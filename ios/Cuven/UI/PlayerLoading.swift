@@ -19,6 +19,8 @@ import Network
 // · 横着的矮屏（高 ≤ 500）：「Cuven」clamp(20, 5.4vh, 30)、「max」clamp(44, 13vh, 68)、进度条上边距 24。
 // · 左上关闭钮（.np-x）：40 点圆、16% 白 + 模糊底、20 点的「×」，离安全区上沿 10、左沿 12；按下缩到 0.92。
 // · 开播：进度条走满，0.26 秒后 0.46 秒淡出（ease），再拿掉窗口。
+// · 起播前就在自动重新连接（PlayerCoordinator 的恢复：断网等网、换线路重试）：提示换成一句实话（setNotice）。
+//   开播以后的重新连接不盖这一整层，用下面的 PlayerReconnectHUD（画面上方一小块，不挡控件）。
 
 /// 加载的阶段：进度条在 [起点, 上限] 里爬（网页版 STAGE）
 enum PlayerLoadStage: Int, Comparable {
@@ -48,6 +50,8 @@ final class PlayerLoadingModel {
     var cap: Double = 0
     var stageAt = Date()
     var leaving = false
+    /// 正在自动重新连接时的那句话（nil：照常轮提示）
+    var notice: String?
 }
 
 /// 顶层窗口的开关：PlayerCoordinator 在每个阶段调一下
@@ -70,6 +74,7 @@ final class PlayerLoadingOverlay {
         model.leaving = false
         model.base = 0
         model.cap = 0
+        model.notice = nil
         current = .open
         apply(.open, force: true)
         guard window == nil else { return }
@@ -85,6 +90,12 @@ final class PlayerLoadingOverlay {
         w.rootViewController = host
         w.isHidden = false
         window = w
+    }
+
+    /// 起播前在自动重新连接：下一句提示换成它（nil 回到平常的提示）
+    func setNotice(_ text: String?) {
+        guard model.notice != text else { return }
+        model.notice = text
     }
 
     func stage(_ s: PlayerLoadStage) {
@@ -289,7 +300,11 @@ struct PlayerLoadingView: View {
             try? await Task.sleep(nanoseconds: 2_400_000_000)
             guard !Task.isCancelled else { return }
             let next: String
-            if tip >= Self.tips.count - 1 {
+            if let n = model.notice {
+                // 正在自动重新连接（断网在等、换线路重试）：说实话，不接着轮「即将完成」
+                next = n
+                if tipText == next { continue }
+            } else if tip >= Self.tips.count - 1 {
                 // 十句都轮完了还没开播（约 24 秒）：不再停在「即将完成」，如实说网络的情况
                 next = LoaderNet.shared.offline ? "网络已断开，恢复后自动继续" : "网络较慢，正在为您缓冲"
                 if tipText == next { continue }
@@ -329,6 +344,115 @@ struct PlayerLoadingView: View {
         .buttonStyle(PressableStyle(scale: 0.92))
         .accessibilityLabel("关闭")
         .accessibilityIdentifier("player-loading-close")
+    }
+}
+
+// MARK: - 播放中自动重新连接的提示
+
+/// 开播以后网络断了、片源出错、卡住不动，播放器正在自己接上（PlayerCoordinator 的恢复）：画面上方正中一小块胶囊（转圈 + 一句话）。
+/// 挂在播放器所在窗口的最上面（半折时面板那一层也盖得住），不接触摸——不挡播放器的控件；接上了就淡出、拿掉
+@MainActor
+final class PlayerReconnectHUD {
+    static let shared = PlayerReconnectHUD()
+    private var badge: PlayerReconnectBadge?
+    private var hideTask: Task<Void, Never>?
+
+    func show(_ text: String, in view: UIView) {
+        guard let window = view.window else { return }
+        hideTask?.cancel()
+        hideTask = nil
+        let b = badge ?? PlayerReconnectBadge(frame: .zero)
+        badge = b
+        if b.superview !== window {
+            b.removeFromSuperview()
+            window.addSubview(b)
+            let g = window.safeAreaLayoutGuide
+            NSLayoutConstraint.activate([
+                b.centerXAnchor.constraint(equalTo: g.centerXAnchor),
+                b.topAnchor.constraint(equalTo: g.topAnchor, constant: 14),
+                b.widthAnchor.constraint(lessThanOrEqualTo: g.widthAnchor, constant: -32),
+            ])
+        } else {
+            window.bringSubviewToFront(b)
+        }
+        b.setText(text)
+        UIView.animate(withDuration: 0.25) { b.alpha = 1 }
+    }
+
+    /// animated = false：马上拿掉（播放器关了、进画中画了）
+    func hide(animated: Bool = true) {
+        guard let b = badge else { return }
+        hideTask?.cancel()
+        hideTask = nil
+        guard animated, b.superview != nil else {
+            b.removeFromSuperview()
+            badge = nil
+            return
+        }
+        UIView.animate(withDuration: 0.3) { b.alpha = 0 }
+        hideTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard let self, !Task.isCancelled else { return }
+            self.badge?.removeFromSuperview()
+            self.badge = nil
+            self.hideTask = nil
+        }
+    }
+}
+
+/// 那一块胶囊：深色薄材质底、白色小转圈、14 号中等粗的字
+private final class PlayerReconnectBadge: UIView {
+    private let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterialDark))
+    private let spinner = UIActivityIndicatorView(style: .medium)
+    private let label = UILabel()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        alpha = 0
+        translatesAutoresizingMaskIntoConstraints = false
+        blur.translatesAutoresizingMaskIntoConstraints = false
+        blur.clipsToBounds = true
+        blur.layer.cornerCurve = .continuous
+        addSubview(blur)
+        spinner.color = .white
+        spinner.startAnimating()
+        label.font = .systemFont(ofSize: 14, weight: .medium)
+        label.textColor = UIColor.white.withAlphaComponent(0.92)
+        label.numberOfLines = 1
+        label.adjustsFontSizeToFitWidth = true
+        label.minimumScaleFactor = 0.8
+        let row = UIStackView(arrangedSubviews: [spinner, label])
+        row.axis = .horizontal
+        row.alignment = .center
+        row.spacing = 8
+        row.translatesAutoresizingMaskIntoConstraints = false
+        blur.contentView.addSubview(row)
+        NSLayoutConstraint.activate([
+            blur.leadingAnchor.constraint(equalTo: leadingAnchor),
+            blur.trailingAnchor.constraint(equalTo: trailingAnchor),
+            blur.topAnchor.constraint(equalTo: topAnchor),
+            blur.bottomAnchor.constraint(equalTo: bottomAnchor),
+            row.leadingAnchor.constraint(equalTo: blur.contentView.leadingAnchor, constant: 14),
+            row.trailingAnchor.constraint(equalTo: blur.contentView.trailingAnchor, constant: -16),
+            row.topAnchor.constraint(equalTo: blur.contentView.topAnchor, constant: 9),
+            row.bottomAnchor.constraint(equalTo: blur.contentView.bottomAnchor, constant: -9),
+        ])
+        isAccessibilityElement = true
+        accessibilityTraits = .updatesFrequently
+        accessibilityIdentifier = "player-reconnecting"
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        blur.layer.cornerRadius = bounds.height / 2
+    }
+
+    func setText(_ text: String) {
+        label.text = text
+        accessibilityLabel = text
     }
 }
 

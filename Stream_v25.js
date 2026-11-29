@@ -1,5 +1,27 @@
 /**
- * Dropbox Video Proxy — Cloudflare Worker (v25.7 · 2026-11-25)
+ * Dropbox Video Proxy — Cloudflare Worker (v25.8 · 2026-11-29)
+ * ────────────────────────────────────────────────────────────────
+ * v25.8 —— 播放稳定性（用户反馈：网络不好时常常播着播着断掉，有时要清缓存 / 重开才能再播一阵）
+ *
+ *   ▸ 单航班（singleFlight）不再卡死：条目有寿命；领头的活挂在 waitUntil 上（领头的请求断开也做完）；
+ *     跟车的最多等几秒，等不到自己做。HLS 索引先查边缘缓存再进航班。
+ *     以前领头的请求一断，这个 isolate 里这部片（链接 / 索引 / 外挂字幕目录）后面的请求全挂在一个永远不落定的
+ *     Promise 上，只有换节点、等 isolate 回收才好 —— 正是「要清缓存、重开才能再播」。
+ *   ▸ 分段不再干等后台预取：按那一路的速度估，1.5 秒内写不完就不等（那一路已读过 85% 再多等一点，总共最多 4 秒），
+ *     直出，那一路看到记号自己停（在它自己的请求里中止）。备选音轨最多等 1.5 秒、不再起一路预取再等；
+ *     内封字幕等别人那一遍最多 3 秒（自己起的预取就等它到快封顶，不再把同一段读两遍）。
+ *     这部片的预取超时或比实时还慢：5 分钟内不再预取；接连 3 次没赶上：停 2 分钟。
+ *   ▸ 临时链接：记下取的时刻，2.5 小时后在后台换新（手里那条照用），换不成接着用还没过期的那条；
+ *     播放路上取链接只重试一次、5 秒超时、限流不空等；Dropbox 回 401 就换令牌重试一次；
+ *     文件被挪走 / 改名（409 not_found）按记下的文件 id（id:…）再取，还找不到回 404 {error:'moved'}（no-store）。
+ *   ▸ 字幕分段永不回 404 / 502：出错、超时（8 秒）回空 VTT（200、no-store）。同目录字幕的目录列表缓存 10 分钟
+ *     （过了先用旧的、后台重列；列不出来用上一份）；主列表 / info.json 最多等外挂字幕 3 秒（与建索引并行）。
+ *   ▸ 分段回源：重连预算按这一段的切片数给（不少于以前的 36），静默 8 秒就重连（以前 20 秒）。
+ *   ▸ 转码音轨：调转码 Worker 15 秒超时、失败重试一次、校验回包；有解码错误（X-TX-Errors）或帧数对不上的照出、不进缓存。
+ *   ▸ 建索引时的瞬时错误（401 / 403 / 404 / 408 / 409 / 410 / 425 / 429）不再当成「格式不支持」缓存一天；
+ *     边缘缓存里旧版记下的这类结果读到也不认，重建。
+ *   ▸ 新变量（都可不设）：HLS_STALL_MS（分段回源静默多久算断，默认 8000）、HLS_OPEN_MAX（每段重连预算，默认按切片数）。
+ *
  * ────────────────────────────────────────────────────────────────
  * v25.7 —— /api/app/runtime：App「获取软件更新」的运行时配置（加速节点表、兼容性组件参数），见 handleAppRuntime。
  *   ▸ 默认回 APP_RUNTIME_DEFAULT；在 Worker 变量里设 APP_RUNTIME（JSON）就能改，不用重新部署代码。
@@ -1024,16 +1046,7 @@ async function handleSubsList(url, env, ctx) {
 
   let entries = [];
   try {
-    entries = await singleFlight(`sub-dir:${folder}`, async () => {
-      const list = [];
-      let res = await dbxListFolder(folder, env);
-      list.push(...(res.entries || []));
-      while (res.has_more) {
-        res = await dbxListFolder(null, env, res.cursor);
-        list.push(...(res.entries || []));
-      }
-      return list;
-    });
+    entries = await subDirList(folder, env, ctx);
   } catch {
     return jsonResponse({ subs: [] });
   }
@@ -2367,15 +2380,36 @@ function cors(response) {
 //  同一 key 的并发请求共享同一个 Promise，
 //  避免 10 个用户同时打开页面 → 10 次 Dropbox API。
 
-const _inflight = new Map();
+//  v25.8：领头的请求被回收时它的 Promise 永远不落定，以前这个 key 就一直挂在表里，
+//  后来的请求全等它（直到 isolate 回收）。现在：
+//    · 条目有寿命（opts.ttlMs，默认 10 分钟）：过了寿命的换一个新的领头；
+//    · opts.ctx：领头的活挂在 waitUntil 上，领头的请求断开也做完；
+//    · opts.waitMs：跟车的最多等这么久（定时器在它自己的请求里），等不到自己做一遍（不共享）。
+//  _inflight 里照旧只放 Promise（别处有直接读它的）。
 
-function singleFlight(key, fn) {
-  if (_inflight.has(key)) return _inflight.get(key);
+const _inflight = new Map();
+const _inflightAt = new Map();     // key → 领头起飞的时刻
+const SF_TTL_DEF = 10 * 60_000;
+const SF_LATE = Symbol('sf-late');
+
+function singleFlight(key, fn, opts = {}) {
+  const ttl = opts.ttlMs > 0 ? opts.ttlMs : SF_TTL_DEF;
+  const cur = _inflight.get(key);
+  if (cur && Date.now() - (_inflightAt.get(key) || 0) < ttl) {
+    if (!(opts.waitMs > 0)) return cur;
+    let tid;
+    const late = new Promise(res => { tid = setTimeout(res, opts.waitMs, SF_LATE); });
+    return Promise.race([cur, late])
+      .finally(() => clearTimeout(tid))
+      .then(r => (r === SF_LATE ? fn() : r));
+  }
   const p = fn().then(
-    result => { _inflight.delete(key); return result; },
-    err    => { _inflight.delete(key); throw err; },
+    result => { if (_inflight.get(key) === p) { _inflight.delete(key); _inflightAt.delete(key); } return result; },
+    err    => { if (_inflight.get(key) === p) { _inflight.delete(key); _inflightAt.delete(key); } throw err; },
   );
   _inflight.set(key, p);
+  _inflightAt.set(key, Date.now());
+  if (opts.ctx) { try { opts.ctx.waitUntil?.(p.catch(() => {})); } catch {} }
   return p;
 }
 
@@ -2476,39 +2510,67 @@ function getAccessToken(env) {
     // 退化成每个请求都刷新 token
     _tokenExp = Date.now() + (data.expires_in ?? 14_400) * 1000;
     return _token;
-  });
+  }, { ttlMs: 30_000, waitMs: 8_000 });   // v25.8：领头的被回收也不会让所有 Dropbox 调用一直等下去
 }
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 //  Dropbox API
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-async function dbxListFolder(folderPath, env, cursor = null) {
-  const token = await getAccessToken(env);
+/**
+ * Dropbox API 的 POST。v25.8：回 401（令牌被吊销 / 轮换了）就扔掉手里的令牌、换一个再试一次 ——
+ * 以前要等到这个令牌自己过期（最长 4 小时），这段时间里每次调用都 401。
+ * prof = fetchRetry 的重试参数（不给用默认）
+ */
+async function dbxPost(endpoint, body, env, prof) {
+  for (let i = 0; ; i++) {
+    const token = await getAccessToken(env);
+    const res = await fetchRetry(endpoint, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }, prof);
+    if (res.status !== 401 || i > 0) return res;
+    try { res.body && await res.body.cancel(); } catch {}
+    if (_token === token) { _token = null; _tokenExp = 0; }
+  }
+}
+
+async function dbxListFolder(folderPath, env, cursor = null, prof) {
   const endpoint = cursor
     ? 'https://api.dropboxapi.com/2/files/list_folder/continue'
     : 'https://api.dropboxapi.com/2/files/list_folder';
   const body = cursor
     ? { cursor }
     : { path: folderPath || '', recursive: false, limit: 2000 };
-  const res = await fetchRetry(endpoint, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
+  const res = await dbxPost(endpoint, body, env, prof);
   if (!res.ok) throw new Error(`list_folder failed: ${res.status}`);
   return res.json();
 }
 
-async function dbxGetTempLink(filePath, env) {
-  const token = await getAccessToken(env);
-  const res = await fetchRetry('https://api.dropboxapi.com/2/files/get_temporary_link', {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ path: filePath }),
-  });
-  if (!res.ok) throw new Error(`get_temporary_link failed: ${res.status}`);
-  return res.json();
+/**
+ * get_temporary_link。v25.8：409 path/not_found（文件被挪走 / 改名）→ 按以前记下的文件 id（id:…）再取一次；
+ * 还是没有 → 抛 code = 'DBX_MOVED'、status = 404（调用方回 404 {error:'moved'}，App 刷新片库，不再一遍遍重试）
+ */
+async function dbxGetTempLink(filePath, env, prof) {
+  const url = 'https://api.dropboxapi.com/2/files/get_temporary_link';
+  const res = await dbxPost(url, { path: filePath }, env, prof);
+  if (res.ok) return res.json();
+  const txt = res.status === 409 ? await res.text().catch(() => '') : '';
+  if (res.status !== 409) { try { res.body && await res.body.cancel(); } catch {} }
+  if (res.status === 409 && /not_found|not found/i.test(txt)) {
+    const id = await linkIdOf(filePath);
+    if (id) {
+      const r2 = await dbxPost(url, { path: id }, env, prof);
+      if (r2.ok) return r2.json();
+      try { r2.body && await r2.body.cancel(); } catch {}
+    }
+    const e = new Error(`get_temporary_link: ${filePath} not found (moved?)`);
+    e.code = 'DBX_MOVED';
+    e.status = 404;
+    throw e;
+  }
+  throw new Error(`get_temporary_link failed: ${res.status}`);
 }
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -7105,31 +7167,117 @@ function handleEdgePing(url) {
 //  这样无论文件多大、播放器怎么 seek，都能正确续播。
 
 const LINK_CACHE = 'https://cache.internal/link-v2/';
-const LINK_TTL = 3 * 3600;
+// v25.8：Dropbox 临时链接 4 小时有效。记下取的时刻：2.5 小时后在后台换新（手里这条照用），
+// 边缘缓存放 3 小时 50 分；取新的失败时，3 小时 55 分以内的那条接着用。
+const LINK_SOFT_MS = 2.5 * 3600_000;
+const LINK_HARD_MS = 3 * 3600_000 + 50 * 60_000;
+const LINK_LAST_MS = 3 * 3600_000 + 55 * 60_000;
+const LINK_FG_PROF = { retries: 1, timeout: 5_000, maxWait: 2_000 };   // 播放路上：最坏 10 秒出头，不再是一分钟
+const LINK_BG_RETRY_MS = 30_000;                                      // 后台换新失败后，这条路径隔这么久再试
+const LINK_ID_TTL = 30 * 86400;                                       // 路径 → 文件 id：文件挪走以后靠它找回来
+const LINK_MEM = new Map();      // 路径 → { data, at, failAt }：每个分段请求不必都 cache.match 一次
+const LINK_IDS = new Map();      // 路径 → 'id:…'
+
+const linkKey = filePath => new Request(`${LINK_CACHE}?p=${encodeURIComponent(filePath)}`);
+const linkIdKey = filePath => new Request(`${LINK_CACHE}id?p=${encodeURIComponent(filePath)}`);
+
+function linkRemember(filePath, data, at) {
+  const ent = { data, at, failAt: 0 };
+  LINK_MEM.delete(filePath);
+  LINK_MEM.set(filePath, ent);
+  while (LINK_MEM.size > 64) LINK_MEM.delete(LINK_MEM.keys().next().value);
+  return ent;
+}
+
+/** 链接过期 / 403 自愈前：边缘缓存、内存、正在取的那一份都扔掉，保证下一次一定是新取的 */
+async function linkForget(filePath) {
+  LINK_MEM.delete(filePath);
+  _inflight.delete(`link:${filePath}`);
+  _inflightAt.delete(`link:${filePath}`);
+  await caches.default.delete(linkKey(filePath)).catch(() => {});
+}
+
+async function linkIdOf(filePath) {
+  if (LINK_IDS.has(filePath)) return LINK_IDS.get(filePath);
+  try {
+    const hit = await caches.default.match(linkIdKey(filePath));
+    if (hit) { const id = (await hit.text()).trim(); if (/^id:/.test(id)) return id; }
+  } catch {}
+  return null;
+}
+
+/** 真去 Dropbox 取一条，记进内存与边缘缓存（顺手记下文件 id） */
+async function linkFetch(filePath, env, ctx, prof) {
+  const data = await dbxGetTempLink(filePath, env, prof);
+  const at = Date.now();
+  linkRemember(filePath, data, at);
+  const sctx = safeCtx(ctx);
+  sctx.waitUntil(caches.default.put(linkKey(filePath), new Response(JSON.stringify({ ...data, at }), {
+    headers: {
+      'Content-Type': 'application/json',
+      'Cache-Control': `public, max-age=${Math.floor(LINK_HARD_MS / 1000)}, s-maxage=${Math.floor(LINK_HARD_MS / 1000)}`,
+    },
+  })).catch(() => {}));
+  const id = data && data.metadata && data.metadata.id;
+  if (typeof id === 'string' && /^id:/.test(id) && LINK_IDS.get(filePath) !== id) {
+    LINK_IDS.set(filePath, id);
+    while (LINK_IDS.size > 256) LINK_IDS.delete(LINK_IDS.keys().next().value);
+    sctx.waitUntil(caches.default.put(linkIdKey(filePath), new Response(id, {
+      headers: { 'Content-Type': 'text/plain', 'Cache-Control': `public, max-age=${LINK_ID_TTL}` },
+    })).catch(() => {}));
+  }
+  return data;
+}
+
+/** 后台换新：失败了记一笔，这条路径 30 秒内不再试（Dropbox 出问题时不一直打它） */
+function linkRefreshBg(filePath, env, ctx, ent) {
+  if (Date.now() - (ent.failAt || 0) < LINK_BG_RETRY_MS) return;
+  const p = singleFlight(`link-bg:${filePath}`, () => linkFetch(filePath, env, ctx), { ctx, ttlMs: 60_000 })
+    .catch(e => {
+      const cur = LINK_MEM.get(filePath);
+      if (cur) cur.failAt = Date.now();
+      console.error('link refresh:', filePath, e && e.message);
+    });
+  safeCtx(ctx).waitUntil(p);
+}
 
 /**
- * 获取临时链接（Edge Cache + Single Flight + 自愈）
+ * 获取临时链接（内存 + Edge Cache + Single Flight + 自愈）
+ * v25.8：2.5 小时后后台换新；前台取失败时用还没过期的那条；播放路上短重试
  */
 async function getTempLink(filePath, env, ctx) {
-  const ck = new Request(`${LINK_CACHE}?p=${encodeURIComponent(filePath)}`);
-  const cache = caches.default;
-
-  const hit = await cache.match(ck);
-  if (hit) {
-    try { return await hit.json(); } catch {}
+  const now = Date.now();
+  let ent = LINK_MEM.get(filePath);
+  if (!ent || now - ent.at >= LINK_SOFT_MS) {
+    // 内存里没有 / 该换了：看一眼边缘缓存（同一机房别的 isolate 可能刚换过）
+    try {
+      const hit = await caches.default.match(linkKey(filePath));
+      if (hit) {
+        const d = await hit.json();
+        if (d && d.link) {
+          // v25.7 存的没有时刻（当时缓存 3 小时）：当它已经 3 小时了 —— 马上在后台换，最多再用 50 分钟
+          const at = Number.isFinite(d.at) ? d.at : now - 3 * 3600_000;
+          if (!ent || at > ent.at) ent = linkRemember(filePath, d, at);
+        }
+      }
+    } catch {}
   }
-
-  return singleFlight(`link:${filePath}`, async () => {
-    const data = await dbxGetTempLink(filePath, env);
-    const resp = new Response(JSON.stringify(data), {
-      headers: {
-        'Content-Type': 'application/json',
-        'Cache-Control': `public, max-age=${LINK_TTL}, s-maxage=${LINK_TTL}`,
-      },
-    });
-    ctx?.waitUntil?.(cache.put(ck, resp));
-    return data;
-  });
+  if (ent && now - ent.at < LINK_SOFT_MS) return ent.data;
+  if (ent && now - ent.at < LINK_HARD_MS) {
+    linkRefreshBg(filePath, env, ctx, ent);
+    return ent.data;
+  }
+  try {
+    return await singleFlight(`link:${filePath}`, () => linkFetch(filePath, env, ctx, LINK_FG_PROF),
+      { ctx, ttlMs: 20_000, waitMs: 8_000 });
+  } catch (e) {
+    const old = LINK_MEM.get(filePath);
+    if (old && Date.now() - old.at < LINK_LAST_MS) {
+      console.error('link fetch failed, using cached:', filePath, e && e.message);
+      return old.data;
+    }
+    throw e;
+  }
 }
 
 /** /stream 公共响应头（GET 主路径与 HEAD 快速路径共用） */
@@ -7253,8 +7401,8 @@ function streamRetryAfterMs(response, fallback = 500) {
  * 上游下载 fetch 的整次请求共享硬预算。v21 把 150 次预算分别发给每个分片，
  * 四个读取器理论上能烧到 600 次；现在所有首片、后台片、接力与直通共用一个计数器。
  */
-function makeStreamBudget(env) {
-  const limit = openMax(env);
+function makeStreamBudget(env, limitOverride) {
+  const limit = limitOverride > 0 ? limitOverride : openMax(env);
   let used = 0;
   return {
     take(label = 'upstream') {
@@ -7323,8 +7471,7 @@ function upstreamOpener(filePath, linkRef, env, ctx, control = {}) {
     if (linkRef.relinks >= 3) throw new Error('temporary-link refresh limit reached');
     linkRef.relinks++;
     linkRef.refreshing = (async () => {
-      await caches.default.delete(new Request(`${LINK_CACHE}?p=${encodeURIComponent(filePath)}`));
-      _inflight.delete(`link:${filePath}`);
+      await linkForget(filePath);
       const fresh = await getTempLink(filePath, env, sctx);
       const id = fresh.metadata?.content_hash || fresh.metadata?.rev || String(fresh.metadata?.size || '');
       // 播放过程中同路径文件被替换时绝不能把新旧字节拼在一起。
@@ -7350,7 +7497,8 @@ function upstreamOpener(filePath, linkRef, env, ctx, control = {}) {
       hedge: control.hedge !== false,
       label: control.label || 'range-open',
     });
-    if (res.status === 403 || res.status === 410) {
+    // v25.8：404 / 409 也换一次链接（文件被挪走后旧链接可能失效；refreshLink 自己有 3 次上限）
+    if (res.status === 403 || res.status === 410 || res.status === 404 || res.status === 409) {
       try { if (res.body) await res.body.cancel(); } catch {}
       await refreshLink();
       res = await fetchStreamHedged(linkRef.link, { headers, signal: activeSignal }, env, 20_000, {
@@ -8016,7 +8164,9 @@ async function handleStream(url, request, env, ctx) {
   let linkData;
   try {
     linkData = await getTempLink(filePath, env, ctx);
-  } catch {
+  } catch (e) {
+    // v25.8：文件被挪走 / 改名、按 id 也找不回来：404 moved（App 刷新片库），不让播放器一遍遍重试 503
+    if (e && e.code === 'DBX_MOVED') return streamFailure(t, 'moved', 404, 0);
     return streamFailure(t, 'Unable to obtain Dropbox download link', 503, 2);
   }
   if (!linkData?.link || !linkData.metadata || !Number.isFinite(linkData.metadata.size)
@@ -8162,11 +8312,8 @@ async function handleStream(url, request, env, ctx) {
   // 3. 自愈：链接过期 → 同步逐出缓存 → 重取链接 → 重试
   if (upstream.status === 403 || upstream.status === 410) {
     try { upstream.body && await upstream.body.cancel(); } catch {} // 释放旧连接
-    // 同步删除缓存（不用 waitUntil），确保 getTempLink 不会命中旧缓存
-    const ck = new Request(`${LINK_CACHE}?p=${encodeURIComponent(filePath)}`);
-    await caches.default.delete(ck);
-    // 清除 singleFlight 中可能残留的 key（防止拿到旧 promise）
-    _inflight.delete(`link:${filePath}`);
+    // 同步删除缓存（不用 waitUntil）、内存里的那条与 singleFlight 中可能残留的 key，确保拿到的是新链接
+    await linkForget(filePath);
     linkData = await getTempLink(filePath, env, ctx);
     const freshIdentity = linkData.metadata.content_hash || linkData.metadata.rev || String(linkData.metadata.size);
     if (freshIdentity !== identity || linkData.metadata.size !== fileSize) {
@@ -8302,6 +8449,11 @@ const HLS_FRAG_SEC = 1;                     // 一个 moof 覆盖约 1 秒
 const HLS_FRAG_BYTES = 6 * 1048576;         // 或累计到 6MB（高码率时控制内存）
 const hlsSegTarget = env => envInt(env.HLS_SEG_SEC, 6, 2, 10);
 const hlsWindow = env => envInt(env.HLS_WINDOW, HLS_WINDOW, 1, 5);
+const HLS_UP_STALL_MS = 8000;               // v25.8：分段回源静默多久就重连（/stream 是 20 秒；HLS 一段只有几秒，等 20 秒播放器早停了）
+const hlsStallMs = env => envInt(env.HLS_STALL_MS, HLS_UP_STALL_MS, 0, 600_000);
+const hlsOpenMax = (env, slices) => (env.HLS_OPEN_MAX != null && env.HLS_OPEN_MAX !== ''
+  ? envInt(env.HLS_OPEN_MAX, OPEN_MAX_DEF, 1, 900)
+  : Math.max(openMax(env), 2 + slices + Math.max(16, slices)));
 const hlsPrefetchN = env => envInt(env.HLS_PREFETCH, 1, 0, 1);
 const HLS_FLIGHT_MAX = 1;                   // 每个 isolate 同时只跑一路后台预取（4K 一段几十 MB，isolate 只有 128MB）
 const HLS_FLIGHT_MS = 25000;                // 后台取段的时限（waitUntil 只给 30 秒）
@@ -8310,6 +8462,15 @@ const HLS_POLL_MS = 50;                     // 等缓存的轮询间隔（只读
 const HLS_SUB_WAIT_MS = 12000;              // 字幕分段最多等视频那一遍这么久
 const HLS_SUB_GRACE_MS = 200;               // 字幕请求常比同一段的视频请求早到一点点
 const HLS_CACHE_RETRY_MS = 600000;          // 缓存写了读不出：这个 isolate 里先停用预取 10 分钟
+// v25.8：播放器的请求不再干等后台那一路（以前最长 25 秒一个字节都不发，超时了还得从头取）
+const HLS_FLIGHT_WAIT_MS = 1500;            // 视频分段最多等后台预取这么久，等不到就直出、让那一路自己停
+const HLS_FLIGHT_NEAR = 0.85;               // 那一路已经读过这么多……
+const HLS_FLIGHT_NEAR_MS = 4000;            // ……就多等一会儿，最多等到这么久
+const HLS_ALT_WAIT_MS = 1500;               // 备选音轨分段最多等视频那一遍这么久
+const HLS_SUB_FAST_MS = 3000;               // 内封字幕分段最多等视频那一遍这么久（之后自己扫）
+const HLS_SUB_MAX_MS = 8000;                // 字幕分段总共最多这么久，到了回空 VTT（不缓存）
+const HLS_XS_WAIT_MS = 3000;                // 主列表 / info.json 最多等同目录字幕的目录列表这么久（大目录要翻几页；等不到这次播放就没有外挂字幕）
+const HLS_PF_SLOW_MS = 300000;              // 这部片的预取超时 / 比实时还慢：5 分钟内不再预取
 
 // ── 字节与编码小工具 ──
 
@@ -10690,16 +10851,19 @@ function hlsByteSource(cx, start, end) {
   const meta = cx.linkData.metadata;
   const linkRef = { link: cx.linkData.link, metadata: meta, size: meta.size,
     identity: meta.content_hash || meta.rev || String(meta.size || '') };
-  const budget = makeStreamBudget(cx.env);
-  const open = upstreamOpener(cx.filePath, linkRef, cx.env, cx.ctx, { budget, signal: aborter.signal, hedge: true, label: 'hls-head' });
-  const openBg = upstreamOpener(cx.filePath, linkRef, cx.env, cx.ctx, { budget, signal: aborter.signal, hedge: false, label: 'hls-slice' });
-  const rOpt = { stallMs: stallMs(cx.env), maxResume: resumeMax(cx.env), maxOpen: openMax(cx.env), signal: aborter.signal };
-  const win = hlsWindow(cx.env);
   const headEnd = Math.min(end, start + HLS_FIRST - 1);
   const rest = end - headEnd;
   const sliceSize = Math.max(HLS_SLICE, Math.ceil(rest / 24 / 1048576) * 1048576);
   const slices = [];
   for (let p = headEnd + 1; p <= end; p += sliceSize) slices.push([p, Math.min(end, p + sliceSize - 1)]);
+  // v25.8：重连预算按这一段的切片数给（首段对冲 2 次 + 每片一次 + 至少 16 次重连），不少于以前固定的 36 ——
+  // 4K remux 一段 20 多片，以前光取一遍就用掉 25 次，破线路上没几次重连就整段断在半路
+  const lim = hlsOpenMax(cx.env, slices.length);
+  const budget = makeStreamBudget(cx.env, lim);
+  const open = upstreamOpener(cx.filePath, linkRef, cx.env, cx.ctx, { budget, signal: aborter.signal, hedge: true, label: 'hls-head' });
+  const openBg = upstreamOpener(cx.filePath, linkRef, cx.env, cx.ctx, { budget, signal: aborter.signal, hedge: false, label: 'hls-slice' });
+  const rOpt = { stallMs: hlsStallMs(cx.env), maxResume: resumeMax(cx.env), maxOpen: lim, signal: aborter.signal };
+  const win = hlsWindow(cx.env);
   const inflight = new Map();
   const launch = i => {
     if (i >= slices.length || inflight.has(i)) return;
@@ -10974,9 +11138,15 @@ async function* hlsSegmentParts(cx, idx, k, sel, opts = {}) {
   const alt = B && B !== A && B.mode === 'copy' ? hlsAltMux(B, k) : null;
   if (alt) { want.add(B.num); if (pass) pass.alt = { i: opts.alt, st: 1 }; }
   const raw = hlsByteSource(cx, plan.start, plan.fetchEnd);
-  // 进度打点：等这一遍的请求（同一段的视频 / 字幕）据此判断它是不是还在动
+  // 进度打点：等这一遍的请求（同一段的视频 / 字幕）据此判断它是不是还在动、读到多少了
+  if (pass) pass.want = plan.fetchEnd - plan.start + 1;
   const src = !pass ? raw : {
-    next: async () => { const r = await raw.next(); pass.tick = Date.now(); return r; },
+    next: async () => {
+      const r = await raw.next();
+      pass.tick = Date.now();
+      if (r && r.value) pass.got += r.value.length;
+      return r;
+    },
     close: reason => raw.close(reason),
   };
   const vid = 1, aid = sel.video ? 2 : 1;
@@ -11529,7 +11699,7 @@ function hlsSmallReader(cx) {
     identity: meta.content_hash || meta.rev || String(meta.size || '') };
   const budget = makeStreamBudget(cx.env);
   const open = upstreamOpener(cx.filePath, linkRef, cx.env, cx.ctx, { budget, signal: cx.signal, hedge: true, label: 'hls-small' });
-  const rOpt = { stallMs: stallMs(cx.env), maxResume: resumeMax(cx.env), maxOpen: openMax(cx.env), signal: cx.signal };
+  const rOpt = { stallMs: hlsStallMs(cx.env), maxResume: resumeMax(cx.env), maxOpen: openMax(cx.env), signal: cx.signal };
   return (a, b) => fetchExact(open, a, Math.min(meta.size - 1, b), rOpt);
 }
 
@@ -11614,8 +11784,66 @@ async function hlsSubSegment(cx, idx, si, k) {
 
 // ── 外挂字幕 ──
 
+/**
+ * 字幕要用的目录列表（/api/subs 与 HLS 外挂字幕共用）。v25.8：以前每个外挂字幕分段都列一次 Dropbox 目录，
+ * 一次限流就是 404。现在边缘缓存 10 分钟（只留字幕和视频文件的几个字段）；列不出来用上一份（边缘缓存或内存里的）。
+ * 新鲜度只看边缘缓存（内存那份只在出错时兜底）：新放进去的字幕最多 10 分钟就看得到
+ */
+const SUBDIR_CACHE = 'https://cache.internal/sub-dir/';
+const SUBDIR_FRESH_MS = 10 * 60_000;
+const SUBDIR_PROF = { retries: 1, timeout: 8_000, maxWait: 2_000 };
+const SUBDIR_MEM = new Map();    // 目录 → { list, at }
+const SUBDIR_FAIL = new Map();   // 目录 → 上次后台重列失败的时刻
+async function subDirList(folder, env, ctx) {
+  const ck = new Request(`${SUBDIR_CACHE}?p=${encodeURIComponent(folder)}`);
+  let have = null;
+  try {
+    const hit = await caches.default.match(ck);
+    if (hit) { const d = await hit.json(); if (d && Array.isArray(d.list)) have = d; }
+  } catch {}
+  if (have && Date.now() - (have.at || 0) < SUBDIR_FRESH_MS) return have.list;
+  const run = () => singleFlight(`sub-dir:${folder}`, async () => {
+    const list = [];
+    const keep = e => e && e['.tag'] === 'file' && (SUB_EXTS.has(getExt(e.name)) || VIDEO_EXTS.has(getExt(e.name)));
+    const slim = e => ({ '.tag': 'file', name: e.name, path_display: e.path_display, rev: e.rev, content_hash: e.content_hash });
+    let res = await dbxListFolder(folder, env, null, SUBDIR_PROF);
+    for (const e of res.entries || []) if (keep(e)) list.push(slim(e));
+    for (let page = 0; res.has_more && page < 50; page++) {
+      res = await dbxListFolder(null, env, res.cursor, SUBDIR_PROF);
+      for (const e of res.entries || []) if (keep(e)) list.push(slim(e));
+    }
+    const at = Date.now();
+    SUBDIR_MEM.delete(folder);
+    SUBDIR_MEM.set(folder, { list, at });
+    while (SUBDIR_MEM.size > 32) SUBDIR_MEM.delete(SUBDIR_MEM.keys().next().value);
+    SUBDIR_FAIL.delete(folder);
+    safeCtx(ctx).waitUntil(caches.default.put(ck, new Response(JSON.stringify({ list, at }), {
+      headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=86400' },
+    })).catch(() => {}));
+    return list;
+  }, { ctx, ttlMs: 30_000, waitMs: 5_000 });
+  // 过了 10 分钟的：先用它，后台重列（Dropbox 慢 / 限流时不拖住主列表）；重列失败的目录 1 分钟内不再试
+  if (have) {
+    if (Date.now() - (SUBDIR_FAIL.get(folder) || 0) > 60_000) {
+      safeCtx(ctx).waitUntil(run().catch(e => {
+        SUBDIR_FAIL.set(folder, Date.now());
+        while (SUBDIR_FAIL.size > 32) SUBDIR_FAIL.delete(SUBDIR_FAIL.keys().next().value);
+        console.error('sub-dir refresh:', folder, e && e.message);
+      }));
+    }
+    return have.list;
+  }
+  try {
+    return await run();
+  } catch (e) {
+    const old = SUBDIR_MEM.get(folder);
+    if (old) return old.list;
+    throw e;
+  }
+}
+
 /** 同目录字幕文件（与 /api/subs 同一套匹配规则） */
-async function hlsSidecarSubs(filePath, env) {
+async function hlsSidecarSubs(filePath, env, ctx) {
   const slash = filePath.lastIndexOf('/');
   const folder = slash > 0 ? filePath.slice(0, slash) : (env.ROOT_FOLDER || '');
   const fileName = filePath.slice(slash + 1);
@@ -11623,16 +11851,7 @@ async function hlsSidecarSubs(filePath, env) {
   const stem = (dot > 0 ? fileName.slice(0, dot) : fileName).toLowerCase();
   let entries = [];
   try {
-    entries = await singleFlight(`sub-dir:${folder}`, async () => {
-      const list = [];
-      let res = await dbxListFolder(folder, env);
-      list.push(...(res.entries || []));
-      while (res.has_more) {
-        res = await dbxListFolder(null, env, res.cursor);
-        list.push(...(res.entries || []));
-      }
-      return list;
-    });
+    entries = await subDirList(folder, env, ctx);
   } catch { return []; }
   const videoCount = entries.filter(e => e['.tag'] === 'file' && VIDEO_EXTS.has(getExt(e.name))).length;
   return entries
@@ -11742,7 +11961,7 @@ async function hlsSidecarCues(x, env, ctx) {
       headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=86400' },
     })).catch(() => {}));
     return cues;
-  });
+  }, { ctx, ttlMs: 30_000, waitMs: 8_000 });
 }
 
 // ── 可选：DTS / TrueHD 等音轨实时转 AC-3（接上转码 Worker 后启用：绑定 AUDIO_TX 或设 AUDIO_TX_URL）──
@@ -11807,7 +12026,67 @@ function hlsOpusSamples(d) {
   return per * n;
 }
 
-async function* hlsTxSegmentParts(cx, idx, k, ai) {
+/**
+ * 调转码 Worker。v25.8：每次 15 秒超时、网络错 / 超时 / 5xx / 回包对不上时重试一次（4xx 不重试：密钥不对之类的再试也一样）；
+ * 回包要对得上（帧数表与数据长度一致）。返回 { samples, clean }：clean = 没有解码错误（X-TX-Errors）且帧数正好，
+ * 不 clean 的照出、但不进缓存 —— 以前转码出错补的静音会在边缘缓存里放一天
+ */
+const HLS_TX_TIMEOUT_MS = 15000;
+async function hlsTxCall(cx, body, frames) {
+  const svc = hlsTxService(cx.env);
+  let last = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (cx.signal?.aborted) throw streamAbortError(cx.signal.reason);
+    if (attempt > 0 && !body.byteLength) break;        // 请求体被运行时转走了：不发空请求，报上一次的错
+    const ac = new AbortController();
+    const onAbort = () => ac.abort(cx.signal.reason);
+    cx.signal?.addEventListener?.('abort', onAbort, { once: true });
+    let tid;
+    const late = new Promise((_, rej) => { tid = setTimeout(() => { ac.abort(new Error('audio-tx timeout')); rej(new Error('audio-tx timeout')); }, HLS_TX_TIMEOUT_MS); });
+    late.catch(() => {});
+    try {
+      const out = await Promise.race([(async () => {
+        const res = await svc.fetch('/encode', { method: 'POST', body, signal: ac.signal });
+        if (!res.ok) {
+          const e = new Error(`audio-tx ${res.status}: ${(await res.text().catch(() => '')).slice(0, 200)}`);
+          e.fatal = res.status < 500;
+          throw e;
+        }
+        const errs = parseInt(res.headers.get('X-TX-Errors') || '0', 10) || 0;
+        return { buf: new Uint8Array(await res.arrayBuffer()), errs };
+      })(), late]);
+      const parsed = hlsTxParse(out.buf);
+      if (!parsed) throw new Error(`audio-tx: bad response (${out.buf.length} bytes)`);
+      return { samples: parsed, clean: out.errs === 0 && parsed.length === frames };
+    } catch (e) {
+      if (cx.signal?.aborted) throw streamAbortError(cx.signal.reason);
+      last = e;
+      if (e && e.fatal) throw e;
+    } finally {
+      clearTimeout(tid);
+      cx.signal?.removeEventListener?.('abort', onAbort);
+    }
+  }
+  throw last || new Error('audio-tx failed');
+}
+/** 转码回包：u32 帧数 n、n 个 u32 帧长、帧数据。长度对不上 → null */
+function hlsTxParse(out) {
+  if (!out || out.length < 4) return null;
+  const dv = new DataView(out.buffer, out.byteOffset, out.byteLength);
+  const n = dv.getUint32(0);
+  if (4 + n * 4 > out.length) return null;
+  let p = 4 + n * 4;
+  const samples = [];
+  for (let i = 0; i < n; i++) {
+    const sz = dv.getUint32(4 + i * 4);
+    if (p + sz > out.length) return null;
+    samples.push({ dur: 1536, size: sz, pieces: [out.subarray(p, p + sz)] });
+    p += sz;
+  }
+  return p === out.length ? samples : null;
+}
+
+async function* hlsTxSegmentParts(cx, idx, k, ai, info = {}) {
   const A = idx.audio[ai], T = A.tx;
   const B = hlsTxBounds(idx, A);
   const S0 = B[k], S1 = B[k + 1];
@@ -11857,18 +12136,9 @@ async function* hlsTxSegmentParts(cx, idx, k, ai) {
   body.set(head, 4);
   let o = 4 + head.length;
   for (const p of parts) { body.set(p, o); o += p.length; }
-  const res = await hlsTxService(cx.env).fetch('/encode', { method: 'POST', body });
-  if (!res.ok) throw new Error(`audio-tx ${res.status}: ${(await res.text()).slice(0, 200)}`);
-  const out = new Uint8Array(await res.arrayBuffer());
-  const dv = new DataView(out.buffer, out.byteOffset);
-  const n = dv.getUint32(0);
-  let p = 4 + n * 4;
-  const samples = [];
-  for (let i = 0; i < n; i++) {
-    const s = dv.getUint32(4 + i * 4);
-    samples.push({ dur: 1536, size: s, pieces: [out.subarray(p, p + s)] });
-    p += s;
-  }
+  const tx = await hlsTxCall(cx, body, frames);
+  const samples = tx.samples;
+  if (!tx.clean) info.noStore = true;
   const seq = k * 10000 + 1;
   const half = Math.ceil(samples.length / 2);
   // 两个 moof：首个更早交付，播放器可以边收边解
@@ -11922,33 +12192,48 @@ function hlsRemember(key, idx) {
   _hlsIdx.set(key, idx);
   while (_hlsIdx.size > 12) _hlsIdx.delete(_hlsIdx.keys().next().value);
 }
+/* v25.8：只有真正的格式结论（解析不了、编码不支持：hlsErr 默认的 422 这一类）才缓存一天。
+   限流、冲突、鉴权、找不到这类瞬时 / 会变的状态不缓存 —— 以前 Dropbox 一次 429 就让这部片一整天「格式不受支持」 */
+const HLS_IDX_TRANSIENT = new Set([401, 403, 404, 408, 409, 410, 425, 429]);
+function hlsIdxVerdict(e) {
+  const st = e && e.status;
+  return st >= 400 && st < 500 && !HLS_IDX_TRANSIENT.has(st) && !e.retryable && !e.code;
+}
 async function hlsIndexFor(cx, opts) {
   const key = `${cx.identity}|${cx.size}|${opts.dv}|${opts.segSec}|v${HLS_VER}`;
   const mem = _hlsIdx.get(key);
   if (mem) { if (mem.error) throw hlsErr(mem.error, mem.status); return mem; }
+  // v25.8：先查边缘缓存再进单航班 —— 缓存里有的请求不用排在别人的建索引后面
+  const ck = new Request(`${HLS_IDX_CACHE}i${HLS_IDX_V}/${encodeURIComponent(key)}`);
+  let hit = null;
+  try { const h = await caches.default.match(ck); if (h) hit = await h.json(); } catch {}
+  // 旧版记下的瞬时错误（429 / 409 …）不认，重建
+  if (hit && (!hit.error || hlsIdxVerdict(hit))) {
+    hlsRemember(key, hit);
+    if (hit.error) throw hlsErr(hit.error, hit.status);
+    return hit;
+  }
   return singleFlight(`hls-idx:${key}`, async () => {
-    const ck = new Request(`${HLS_IDX_CACHE}i${HLS_IDX_V}/${encodeURIComponent(key)}`);
-    let idx = null;
-    try { const hit = await caches.default.match(ck); if (hit) idx = await hit.json(); } catch {}
-    if (!idx) {
-      try {
-        // 不挂请求的中止信号：首个请求被取消也要把索引建完，后面的请求都等着用
-        idx = await hlsBuildIndex({ size: cx.size, read: hlsSmallReader({ ...cx, signal: undefined }) }, opts);
-        idx.idh = fnv1a(key) + (opts.dv !== 'auto' ? `.${opts.dv}` : '')
-          + (idx.video && (idx.video.annexB || idx.video.psRebuilt) ? '.ps' : '');
-      } catch (e) {
-        if (!e.status || e.status >= 500) throw e;       // 瞬时故障不落缓存
-        idx = { error: e.message, status: e.status };
-      }
-      cx.ctx?.waitUntil?.(caches.default.put(ck, new Response(JSON.stringify(idx), {
-        headers: { 'Content-Type': 'application/json',
-          'Cache-Control': `public, max-age=${idx.error ? 86400 : 30 * 86400}` },
-      })).catch(() => {}));
+    const again = _hlsIdx.get(key);
+    if (again) { if (again.error) throw hlsErr(again.error, again.status); return again; }
+    let idx;
+    try {
+      // 不挂请求的中止信号：首个请求被取消也要把索引建完（单航班把它挂在 waitUntil 上），后面的请求都等着用
+      idx = await hlsBuildIndex({ size: cx.size, read: hlsSmallReader({ ...cx, signal: undefined }) }, opts);
+      idx.idh = fnv1a(key) + (opts.dv !== 'auto' ? `.${opts.dv}` : '')
+        + (idx.video && (idx.video.annexB || idx.video.psRebuilt) ? '.ps' : '');
+    } catch (e) {
+      if (!hlsIdxVerdict(e)) throw e;       // 瞬时故障不落缓存
+      idx = { error: e.message, status: e.status };
     }
+    cx.ctx?.waitUntil?.(caches.default.put(ck, new Response(JSON.stringify(idx), {
+      headers: { 'Content-Type': 'application/json',
+        'Cache-Control': `public, max-age=${idx.error ? 86400 : 30 * 86400}` },
+    })).catch(() => {}));
     hlsRemember(key, idx);
     if (idx.error) throw hlsErr(idx.error, idx.status);
     return idx;
-  });
+  }, { ctx: cx.ctx, ttlMs: 60_000, waitMs: 10_000 });
 }
 
 /** 所有媒体列表共用一个 TARGETDURATION（Apple 规范 8.2） */
@@ -12123,10 +12408,16 @@ async function hlsSegResponse(cx, idx, k, sel, type, request) {
 // · *.workers.dev 上 Cache API 不生效：不预取、不等。
 
 const HLS_FLIGHTS = new Map();    // 分段指针键 → 正在后台取的那一段
+const HLS_PF_SLOW = new Map();    // idh → 这个时刻之前不预取（v25.8：预取超时 / 比实时还慢，这条线路上预取只会添堵）
 const HLS_PASSES = new Map();     // `${idh}|${k}` → 正在过这一段视频字节的几遍（直出 / 预取）
 let hlsCacheDeadAt = -Infinity;   // 写进去却读不出来（缓存不生效）的时刻：之后一阵子不再预取
 
 const hlsSleep = ms => new Promise(r => setTimeout(r, ms));
+/** p 在 ms 内落定就用它的结果，否则给 fallback（p 照样跑完；它之后的拒绝也有人接） */
+function hlsWithin(p, ms, fallback) {
+  let tid;
+  return Promise.race([p, new Promise(r => { tid = setTimeout(r, ms, fallback); })]).finally(() => clearTimeout(tid));
+}
 const hlsMainSel = idx => ({ video: true, audio: idx.muxed });
 const hlsSegKey = (idx, k) => `${HLS_SUB_CACHE}seg2/${idx.idh}/v/${k}`;
 
@@ -12150,7 +12441,7 @@ async function hlsSegCached(key, type) {
 function hlsPassBegin(idx, k) {
   const id = `${idx.idh}|${k}`;
   // subs：0 不收字幕 · 1 收集中 · 2 正写进缓存 · 3 已写好 · -1 没写成
-  const p = { id, tick: Date.now(), ended: 0, ok: false, subs: 0 };
+  const p = { id, start: Date.now(), tick: Date.now(), ended: 0, ok: false, subs: 0, got: 0, want: 0 };
   let set = HLS_PASSES.get(id);
   if (!set) {
     if (HLS_PASSES.size >= 64) hlsPrunePasses();
@@ -12184,19 +12475,33 @@ function hlsAhead(cx, idx, k) {
   for (let j = 1; j <= hlsPrefetchN(cx.env); j++) hlsFlight(cx, idx, k + j);
 }
 
-/** 后台把第 k 段取进边缘缓存（在发起它的这条请求里跑）。已在取 / 名额满 → null */
+/** 后台把第 k 段取进边缘缓存（在发起它的这条请求里跑）。已在取 / 名额满 / 这部片暂停预取 → null */
 function hlsFlight(cx, idx, k) {
   if (!(k >= 0 && k < idx.segs.length) || !hlsCacheOn(cx)) return null;
+  const slow = HLS_PF_SLOW.get(idx.idh);
+  if (slow) { if (Date.now() < slow) return null; HLS_PF_SLOW.delete(idx.idh); }
   const key = hlsSegKey(idx, k);
   for (const [fk, f] of HLS_FLIGHTS) {
-    if (!hlsPassAlive(f.pass) && Date.now() - Math.max(f.pass.tick, f.pass.ended) > 30000) HLS_FLIGHTS.delete(fk);
+    // 被直出顶替的那一路正在自己停：不再占名额
+    if (f.superseded || (!hlsPassAlive(f.pass) && Date.now() - Math.max(f.pass.tick, f.pass.ended) > 30000)) HLS_FLIGHTS.delete(fk);
   }
   if (HLS_FLIGHTS.has(key) || HLS_FLIGHTS.size >= HLS_FLIGHT_MAX) return null;
   const pass = hlsPassBegin(idx, k);
-  const f = { pass, done: false, ok: false };
+  const f = { pass, done: false, ok: false, superseded: false, idh: idx.idh };
   HLS_FLIGHTS.set(key, f);
   const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(new Error('prefetch timeout')), HLS_FLIGHT_MS);
+  const t0 = Date.now();
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; ac.abort(new Error('prefetch timeout')); }, HLS_FLIGHT_MS);
+  // 被顶替的记号由别的请求打上；中止在这一路自己的请求里做（定时器是这条请求的），不跨请求动它的 I/O
+  let watch = null;
+  const poll = () => {
+    watch = null;
+    if (f.done) return;
+    if (f.superseded) { if (!ac.signal.aborted) ac.abort(new Error('superseded')); return; }
+    watch = setTimeout(poll, 250);
+  };
+  watch = setTimeout(poll, 250);
   const run = (async () => {
     const have = await hlsSegCached(key, 'video/mp4');
     if (have) { await have.body.cancel().catch(() => {}); return true; }
@@ -12221,26 +12526,66 @@ function hlsFlight(cx, idx, k) {
     return false;
   }).then(ok => {
     clearTimeout(timer);
+    if (watch) clearTimeout(watch);
     if (!pass.ended) { pass.ended = Date.now(); pass.ok = ok; hlsPassDone(pass); }
     f.ok = ok;
     f.done = true;
     if (HLS_FLIGHTS.get(key) === f) HLS_FLIGHTS.delete(key);
+    // 超时了、或者取一段比这一段的片长还久：这条线路上预取跟不上，这部片 5 分钟内不再预取
+    const segMs = (idx.durs && idx.durs[k] > 0 ? idx.durs[k] : hlsSegTarget(cx.env)) * 1000;
+    if (timedOut || (ok && Date.now() - t0 > segMs)) {
+      HLS_PF_SLOW.set(idx.idh, Date.now() + HLS_PF_SLOW_MS);
+      while (HLS_PF_SLOW.size > 32) HLS_PF_SLOW.delete(HLS_PF_SLOW.keys().next().value);
+    }
   });
   cx.ctx?.waitUntil?.(run);
   return f;
 }
 
-/** 等那一路预取写完，再从缓存出。它停住 / 失败 / 写了却读不到 → null，由调用方自己现取 */
+/**
+ * 等那一路预取写完，再从缓存出。它停住 / 失败 / 写了却读不到 → null，由调用方自己现取。
+ * v25.8：按那一路的速度估一下还要多久 —— 估得出 1.5 秒内写不完就不等；估不出时最多等 1.5 秒；
+ * 已读过 85% 的再多等一点，但总共不超过 4 秒。不等了就给它打上「被顶替」的记号，它自己停，调用方直出 ——
+ * 直出第一个 moof 只要一个 TTFB，干等整段写完要几秒到几十秒。同一部片接连被顶替 3 次：预取跟不上这条线路，停 2 分钟
+ */
 async function hlsAfterFlight(f, key, type, signal) {
-  const until = Date.now() + HLS_FLIGHT_MS;
+  const t0 = Date.now();
+  const p = f.pass;
   while (!f.done) {
-    if (signal?.aborted || Date.now() > until || !hlsPassAlive(f.pass)) return null;
+    if (signal?.aborted || f.superseded) return null;
+    const now = Date.now(), waited = now - t0, run = now - p.start;
+    const near = p.want > 0 && p.got >= p.want * HLS_FLIGHT_NEAR;
+    const eta = run > 300 && p.got > 0 && p.want > 0 ? (p.want - p.got) * run / p.got : -1;
+    const late = near ? false : eta >= 0 ? waited + eta > HLS_FLIGHT_WAIT_MS : waited > HLS_FLIGHT_WAIT_MS;
+    if (!hlsPassAlive(p) || waited > HLS_FLIGHT_NEAR_MS || late) {
+      f.superseded = true;
+      hlsPfMiss(f.idh, true);
+      return null;
+    }
     await hlsSleep(HLS_POLL_MS);
   }
   if (!f.ok) return null;
   const res = await hlsSegCached(key, type);
   if (!res) hlsCacheDeadAt = Date.now();
+  else hlsPfMiss(f.idh, false);
   return res;
+}
+/** 记一次「预取没赶上 / 赶上了」：2 分钟内接连 3 次没赶上，这部片停 2 分钟预取 */
+const HLS_PF_MISS = new Map();
+function hlsPfMiss(idh, missed) {
+  if (!idh) return;
+  if (!missed) { HLS_PF_MISS.delete(idh); return; }
+  const now = Date.now();
+  const m = HLS_PF_MISS.get(idh);
+  const n = m && now - m.at < 120000 ? m.n + 1 : 1;
+  if (n >= 3) {
+    HLS_PF_MISS.delete(idh);
+    HLS_PF_SLOW.set(idh, Math.max(HLS_PF_SLOW.get(idh) || 0, now + 120000));
+    while (HLS_PF_SLOW.size > 32) HLS_PF_SLOW.delete(HLS_PF_SLOW.keys().next().value);
+    return;
+  }
+  HLS_PF_MISS.set(idh, { n, at: now });
+  while (HLS_PF_MISS.size > 32) HLS_PF_MISS.delete(HLS_PF_MISS.keys().next().value);
 }
 
 /** 这条内封字幕有没有可用的 Cues（每条都带块内偏移）—— 没有就只能扫字节 */
@@ -12277,9 +12622,8 @@ function hlsSubsWrite(cx, idx, k, grab, pass) {
  * 等第 k 段的某一遍把字幕顺手写进缓存：只要还有一遍在收这一段的字幕块（而且在动），
  * 就轮询缓存。等到 → VTT 文本；没人在收 / 停住了 / 超时 → null
  */
-async function hlsSubAwait(idx, k, ck, signal) {
+async function hlsSubAwait(idx, k, ck, signal, until = Date.now() + HLS_SUB_WAIT_MS) {
   const id = `${idx.idh}|${k}`;
-  const until = Date.now() + HLS_SUB_WAIT_MS;
   for (;;) {
     const set = HLS_PASSES.get(id);
     const live = !!set && [...set].some(p => p.subs === 2 || (p.subs === 1 && hlsPassAlive(p)));
@@ -12356,13 +12700,6 @@ function hlsAltWrite(cx, idx, k, i, frags, pass) {
   cx.ctx?.waitUntil?.(p);
 }
 
-/** 缓存里有没有第 k 段视频（只看指针，不读数据） */
-async function hlsSegHas(idx, k) {
-  const ptr = await caches.default.match(new Request(hlsSegKey(idx, k))).catch(() => null);
-  if (!ptr) return false;
-  await ptr.body?.cancel().catch(() => {});
-  return true;
-}
 /** 第 k 段有没有一遍正在过（在动）；alt = i 时只算顺路收着备选音轨 i 的那几遍 */
 function hlsPassLive(idx, k, alt) {
   const set = HLS_PASSES.get(`${idx.idh}|${k}`);
@@ -12375,9 +12712,9 @@ function hlsPassLive(idx, k, alt) {
 
 /** 缓存里有备选音轨 i 的第 k 段就出；有一遍正顺路收它（而且在动）就轮询缓存等它；都没有 / 停住 / 超时 → null。
  *  没人在收时立刻返回，不空等 */
-async function hlsAltAwait(idx, k, i, signal) {
+async function hlsAltAwait(idx, k, i, signal, waitMs = HLS_SUB_WAIT_MS) {
   const ck = new Request(hlsAltKey(idx, i, k));
-  const until = Date.now() + HLS_SUB_WAIT_MS;
+  const until = Date.now() + waitMs;
   for (;;) {
     const live = hlsPassLive(idx, k, i);
     const h = await caches.default.match(ck).catch(() => null);
@@ -12389,11 +12726,9 @@ async function hlsAltAwait(idx, k, i, signal) {
 
 /** 备选音轨第 k 段：
  *   · 记下「有人在听」，之后的视频遍（直出 / 预取）都顺路收它；
- *   · 缓存里有就直接出；有一遍正顺路收它就等它；
- *   · 视频这一段还没进缓存、也没人在过：现在就起一路预取（视频段顺带进缓存、这条音轨顺路切好），等它 ——
- *     播放器紧接着要的视频段会等这一路，不会再读一遍；
- *   · 视频这一段已经在缓存里（看过 / 换音轨之前就预取好了）或者有一遍不带它在过：不再等，
- *     自己把这段字节读一遍切出来（原路径），切好的也进缓存，拖回来再看不用再读 */
+ *   · 缓存里有就直接出；有一遍正顺路收它就等它，最多 1.5 秒；
+ *   · 等不到 / 没人在收：自己把这段字节读一遍切出来（原路径），切好的也进缓存，拖回来再看不用再读。
+ *     v25.8：不再为它起一路预取再等（以前先等 12 秒、起预取再等 12 秒，一个字节都不发） */
 async function hlsAltSegResponse(cx, idx, k, i, request) {
   if (!(k >= 0 && k < idx.segs.length)) return hlsFail(404, 'no such segment');
   if (request.method === 'HEAD') return new Response(null, { headers: hlsHeaders('audio/mp4', HLS_LONG) });
@@ -12403,12 +12738,8 @@ async function hlsAltSegResponse(cx, idx, k, i, request) {
   }
   HLS_ALT.set(idx.idh, { i, at: Date.now() });
   if (HLS_ALT.size > 32) HLS_ALT.delete(HLS_ALT.keys().next().value);
-  let r = await hlsAltAwait(idx, k, i, request.signal);
+  const r = await hlsAltAwait(idx, k, i, request.signal, HLS_ALT_WAIT_MS);
   if (r) return r;
-  if (!hlsPassLive(idx, k) && !(await hlsSegHas(idx, k)) && hlsFlight(cx, idx, k)) {
-    r = await hlsAltAwait(idx, k, i, request.signal);
-    if (r) return r;
-  }
   // 自己读：照旧边切边交（首字节不等整段），同时留一份，整段正常切完再写进缓存
   const ac = new AbortController();
   const fwd = () => ac.abort(request.signal.reason);
@@ -12455,19 +12786,29 @@ async function hlsAltSegResponse(cx, idx, k, i, request) {
  * 内封字幕第 k 段。有 Cues：精确读那几个字幕块（原路径）。
  * 没有 Cues：用视频那一遍顺手写好的 VTT，同一段字节只从 Dropbox 读一次 ——
  * 有一遍正在过这一段就等它；没人在过就自己起一路预取（视频段顺带进缓存）再等它；
- * 名额满了 / 预取失败才自己扫字节。都不长等：字幕分段迟迟不到，播放器会停住画面。
+ * 名额满了 / 预取失败 / 等别人那一遍满 3 秒（v25.8 封顶）才自己扫字节。字幕分段迟迟不到，播放器会停住画面。
+ * 预取是自己起的：只往缓存写、不受播放器网速拖累，自己再扫一遍只会和它抢同一段字节 —— 等它到快封顶，
+ * 还没好就抛出去（这一段回空 VTT、不缓存）
  */
 async function hlsSubSegmentFast(cx, idx, si, k) {
   const sub = idx.subs[si];
   if (!hlsSubNeedsScan(sub) || !hlsCacheOn(cx)) return hlsSubSegment(cx, idx, si, k);
   const ck = new Request(`${HLS_SUB_CACHE}s${SUB_CLEAN_V}/${idx.idh}/${si}/${k}`);
-  let t = await hlsSubAwait(idx, k, ck, cx.signal);
-  if (t == null) {
+  const t0 = Date.now();
+  const until = t0 + HLS_SUB_FAST_MS;
+  let t = await hlsSubAwait(idx, k, ck, cx.signal, until);
+  if (t == null && Date.now() < until) {
     await hlsSleep(HLS_SUB_GRACE_MS);              // 字幕请求常比同一段的视频请求早到一点点
-    t = await hlsSubAwait(idx, k, ck, cx.signal);
+    t = await hlsSubAwait(idx, k, ck, cx.signal, until);
   }
-  if (t == null && hlsFlight(cx, idx, k)) t = await hlsSubAwait(idx, k, ck, cx.signal);
-  return t != null ? t : hlsSubSegment(cx, idx, si, k);
+  if (t == null && !cx.signal?.aborted && Date.now() < until && hlsFlight(cx, idx, k)) {
+    const own = t0 + HLS_SUB_MAX_MS - 1000;        // 比外层 8 秒封顶早一点：留时间回空 VTT
+    t = await hlsSubAwait(idx, k, ck, cx.signal, own);
+    if (t == null && !cx.signal?.aborted && Date.now() >= own) throw new Error('subtitle prefetch too slow');
+  }
+  if (t != null) return t;
+  if (cx.signal?.aborted) throw streamAbortError(cx.signal.reason);
+  return hlsSubSegment(cx, idx, si, k);
 }
 
 /** 转码分段：整段算完再回（体积小），并进边缘缓存 —— 拖动回看不用再转一遍 */
@@ -12478,8 +12819,10 @@ async function hlsTxSegResponse(cx, idx, k, ai, request) {
   const hit = await caches.default.match(ck).catch(() => null);
   if (hit) return new Response(hit.body, { headers: hlsHeaders('audio/mp4', HLS_LONG) });
   try {
-    const parts = [];
-    for await (const p of hlsTxSegmentParts(cx, idx, k, ai)) parts.push(...p);
+    const parts = [], info = {};
+    for await (const p of hlsTxSegmentParts(cx, idx, k, ai, info)) parts.push(...p);
+    // 转码有错 / 帧数对不上：照出这一次，不进缓存、也不让下游缓存（下次重转）
+    if (info.noStore) return hlsOut(hlsConcat(parts), 'audio/mp4', 'no-store');
     const res = hlsOut(hlsConcat(parts), 'audio/mp4');
     cx.ctx?.waitUntil?.(caches.default.put(ck, res.clone()).catch(() => {}));
     return res;
@@ -12533,7 +12876,10 @@ async function handleHls(url, request, env, ctx) {
   if (!hlsEligible(filePath)) return hlsFail(415, 'only MKV is remuxed to HLS');
   let linkData;
   try { linkData = await getTempLink(filePath, env, ctx); }
-  catch { return hlsFail(503, 'Dropbox link unavailable'); }
+  catch (e) {
+    if (e && e.code === 'DBX_MOVED') return hlsFail(404, 'moved');   // v25.8：挪走了、按 id 也找不回来
+    return hlsFail(503, 'Dropbox link unavailable');
+  }
   const meta = linkData?.metadata;
   if (!linkData?.link || !meta || !Number.isFinite(meta.size)) return hlsFail(502, 'invalid metadata');
   const cx = { filePath, linkData, env, ctx, signal: request.signal, size: meta.size, host: url.hostname,
@@ -12549,15 +12895,18 @@ async function handleHls(url, request, env, ctx) {
     const flag = String(rest[0] || '').split('.')[1];
     if (['dvh1', 'off'].includes(flag)) dv = flag;
   }
+  // v25.8：同目录字幕的目录列表与建索引并行，主列表 / info.json 最多等它 3 秒（列表在后台照样列完、进缓存）
+  const xsP = isRoot ? hlsSidecarSubs(filePath, env, ctx).catch(() => []) : null;
   let idx;
   try { idx = await hlsIndexFor(cx, { dv, segSec: hlsSegTarget(env) }); }
   catch (e) {
+    if (e && e.code === 'DBX_MOVED') return hlsFail(404, 'moved');   // 读索引时换链接才发现挪走了：与上面同一个回复
     if (!e.status || e.status >= 500) console.error('hls index:', filePath, e && e.stack || e);
     return hlsFail(e.status || 503, e.status ? e.message : 'index unavailable');
   }
 
   if (isRoot) {
-    const xs = await hlsSidecarSubs(filePath, env).catch(() => []);
+    const xs = await hlsWithin(xsP, HLS_XS_WAIT_MS, []);
     if (rest[0] === 'info.json') {
       // 打开详情页：没有简体中文字幕的片子，在后台去 OpenSubtitles 找一条（不等）
       if (osOn(env)) ctx?.waitUntil?.(hlsOnline(cx, idx, xs, 0).catch(() => null));
@@ -12602,13 +12951,28 @@ async function handleHls(url, request, env, ctx) {
     if (m[2] === '.mp4') return hlsOut(mp4Init([{ id: 1, kind: 'a', cfg: a }], false), 'audio/mp4');
     if (seg && seg[2] === 'm4s') return hlsTxSegResponse(cx, idx, +seg[1], i, request);
   }
+  // v25.8：字幕分段永不回 404 / 502 —— 出错、超时（8 秒）回空 VTT（200、no-store，下次重取）：
+  // 字幕分段失败，AVPlayer 会把画面也停住
+  const emptyVtt = () => hlsOut(hlsVtt([], idx.dur, { cleaned: true }), 'text/vtt; charset=utf-8', 'no-store');
   if ((m = /^s(\d+)(\.m3u8)?$/.exec(name))) {
     const i = +m[1];
     if (!idx.subs[i]) return hlsFail(404, 'no such subtitle');
     if (m[2]) return hlsOut(hlsMediaPl(idx, null, k => `s${i}/${k}.vtt`, target), HLS_M3U8);
     if (seg && seg[2] === 'vtt' && +seg[1] < idx.segs.length) {
-      try { return await hlsVttResponse(`s${SUB_CLEAN_V}/${idx.idh}/${i}/${seg[1]}`, ctx, () => hlsSubSegmentFast(cx, idx, i, +seg[1])); }
-      catch (e) { console.error('hls subs:', e && e.message); return hlsFail(502, 'subtitle unavailable'); }
+      const k = +seg[1];
+      // 自己的中止信号：超时回了空 VTT 以后，把还在扫的那一遍也停掉（在这条请求里中止）
+      const ac = new AbortController();
+      const fwd = () => ac.abort(request.signal.reason);
+      if (request.signal?.aborted) fwd(); else request.signal?.addEventListener('abort', fwd, { once: true });
+      const scx = { ...cx, signal: ac.signal };
+      try {
+        const r = await hlsWithin(hlsVttResponse(`s${SUB_CLEAN_V}/${idx.idh}/${i}/${k}`, ctx, () => hlsSubSegmentFast(scx, idx, i, k)), HLS_SUB_MAX_MS, null);
+        if (r) return r;
+        console.error('hls subs: timeout', filePath, i, k);
+      } catch (e) { console.error('hls subs:', e && e.message); }
+      finally { request.signal?.removeEventListener('abort', fwd); }
+      ac.abort(new Error('subtitle timeout'));
+      return emptyVtt();
     }
   }
   if ((m = /^x(\d+)(\.m3u8)?$/.exec(name))) {
@@ -12617,15 +12981,19 @@ async function handleHls(url, request, env, ctx) {
     if (seg && seg[2] === 'vtt' && +seg[1] < idx.segs.length) {
       const k = +seg[1];
       try {
-        const xs = await hlsSidecarSubs(filePath, env);
-        const x = xs[i];
-        if (!x) return hlsFail(404, 'no such subtitle');
-        return await hlsVttResponse(`x${SUB_CLEAN_V}/${idx.idh}/${encodeURIComponent(x.path)}/${x.rev}/${k}`, ctx, async () => {
-          const [T1, T2] = hlsSegWindow(idx, k);
-          const all = await subMemo(`x|${x.path}|${x.rev}|${Math.round(idx.dur)}`, async () => subClean(await hlsSidecarCues(x, env, ctx), idx.dur));
-          return hlsVtt(all.filter(c => c.s < T2 && c.e > T1), idx.dur, { cleaned: true });
-        });
-      } catch (e) { console.error('hls sidecar:', e && e.message); return hlsFail(502, 'subtitle unavailable'); }
+        const r = await hlsWithin((async () => {
+          const xs = await hlsSidecarSubs(filePath, env, ctx);
+          const x = xs[i];
+          if (!x) return null;
+          return hlsVttResponse(`x${SUB_CLEAN_V}/${idx.idh}/${encodeURIComponent(x.path)}/${x.rev}/${k}`, ctx, async () => {
+            const [T1, T2] = hlsSegWindow(idx, k);
+            const all = await subMemo(`x|${x.path}|${x.rev}|${Math.round(idx.dur)}`, async () => subClean(await hlsSidecarCues(x, env, ctx), idx.dur));
+            return hlsVtt(all.filter(c => c.s < T2 && c.e > T1), idx.dur, { cleaned: true });
+          });
+        })(), HLS_SUB_MAX_MS, null);
+        if (r) return r;
+      } catch (e) { console.error('hls sidecar:', e && e.message); }
+      return emptyVtt();
     }
   }
   // OpenSubtitles 找来的那一条。记录不在（极少见：别的机房、缓存被挤掉）回空 VTT 而不是 404 ——
