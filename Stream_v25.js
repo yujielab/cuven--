@@ -20,6 +20,8 @@
  *   ▸ 转码音轨：调转码 Worker 15 秒超时、失败重试一次、校验回包；有解码错误（X-TX-Errors）或帧数对不上的照出、不进缓存。
  *   ▸ 建索引时的瞬时错误（401 / 403 / 404 / 408 / 409 / 410 / 425 / 429）不再当成「格式不支持」缓存一天；
  *     边缘缓存里旧版记下的这类结果读到也不认，重建。
+ *   ▸ 片库不再收同步 / 下载到一半的临时文件（.syncthing.*、~syncthing~*、其他以「.」「~」开头的隐藏文件）：
+ *     不完整，点开必然播不了（isVideoName）。
  *   ▸ 新变量（都可不设）：HLS_STALL_MS（分段回源静默多久算断，默认 8000）、HLS_OPEN_MAX（每段重连预算，默认按切片数）。
  *
  * ────────────────────────────────────────────────────────────────
@@ -897,6 +899,12 @@ export default {
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 const VIDEO_EXTS = new Set(['.mp4', '.mkv', '.webm', '.mov', '.avi', '.m4v']);
+// v25.8：同步 / 下载到一半的临时文件（Syncthing 的 .syncthing.* / ~syncthing~*、其他隐藏文件）不算影片 ——
+// 文件不完整，进了片库点开必然「index unavailable」播不了；也不让查重、整理去碰它
+function isVideoName(name) {
+  const n = String(name || '');
+  return VIDEO_EXTS.has(getExt(n)) && !/^[.~]/.test(n);
+}
 const MIME_MAP = {
   '.mp4': 'video/mp4', '.mkv': 'video/x-matroska', '.webm': 'video/webm',
   '.mov': 'video/quicktime', '.avi': 'video/x-msvideo', '.m4v': 'video/x-m4v',
@@ -1051,7 +1059,7 @@ async function handleSubsList(url, env, ctx) {
     return jsonResponse({ subs: [] });
   }
 
-  const videoCount = entries.filter(e => e['.tag'] === 'file' && VIDEO_EXTS.has(getExt(e.name))).length;
+  const videoCount = entries.filter(e => e['.tag'] === 'file' && isVideoName(e.name)).length;
   const subFiles = entries.filter(e => {
     if (e['.tag'] !== 'file') return false;
     const ext = getExt(e.name);
@@ -2789,7 +2797,7 @@ function applyDelta(prev, entries) {
 
     if (e['.tag'] === 'file') {
       // 改名成非视频扩展名 / 转码后换壳 → 从库里移除旧条目
-      if (!VIDEO_EXTS.has(getExt(e.name))) { vids.delete(pl); continue; }
+      if (!isVideoName(e.name)) { vids.delete(pl); continue; }
       vids.set(pl, {
         name: e.name, path: e.path_display, type: 'file',
         size: e.size || 0,
@@ -3069,7 +3077,7 @@ function autoClassify(root, entries, sub = '') {
   };
   const biggest = vids => vids.reduce((a, b) => ((b.size || 0) > (a.size || 0) ? b : a));
   for (const e of entries || []) {
-    if (e['.tag'] !== 'file' || !VIDEO_EXTS.has(getExt(e.name || ''))) continue;
+    if (e['.tag'] !== 'file' || !isVideoName(e.name || '')) continue;
     const disp = e.path_display || '';
     if (!disp.toLowerCase().startsWith(rootLow + '/')) continue;
     const rel = disp.slice(root.length + 1).split('/');
@@ -3134,7 +3142,7 @@ async function autoList(env, { fresh = false, minAt = 0, dbx } = {}) {
 function autoFpOf(env, entries) {
   const a = [];
   for (const e of entries || []) {
-    if (e['.tag'] !== 'file' || !VIDEO_EXTS.has(getExt(e.name || ''))) continue;
+    if (e['.tag'] !== 'file' || !isVideoName(e.name || '')) continue;
     a.push(`${String(e.path_lower || e.path_display || '').toLowerCase()}:${e.size || 0}:${e.server_modified || ''}`);
   }
   return fnv1a(`${autoRoot(env)}|${autoTvSub(env)}\n${a.sort().join('\n')}`);
@@ -4175,7 +4183,7 @@ async function handleHealth(env, request) {
   if (listP.status === 'fulfilled' && listP.value) {
     const entries = listP.value.entries || [];
     c.folder = `${entries.filter(e => e['.tag'] === 'folder').length} dirs, ${entries.length} items`;
-    c.videos = entries.filter(e => e['.tag'] === 'file' && VIDEO_EXTS.has(getExt(e.name))).length;
+    c.videos = entries.filter(e => e['.tag'] === 'file' && isVideoName(e.name)).length;
   }
   c.r2 = r2P.status === 'fulfilled' && !!r2P.value;
 
@@ -4277,7 +4285,7 @@ async function handleList(url, request, env, ctx) {
       entries.push(...result.entries);
     }
     return entries
-      .filter(e => e['.tag'] === 'folder' || VIDEO_EXTS.has(getExt(e.name)))
+      .filter(e => e['.tag'] === 'folder' || isVideoName(e.name))
       .map(e => ({
         name: e.name, path: e.path_display, type: e['.tag'],
         size: e.size || 0,
@@ -4345,7 +4353,7 @@ async function fetchVideosFromDropbox(env, prevAuto) {
   }
 
   const videos = all
-    .filter(e => e['.tag'] === 'file' && VIDEO_EXTS.has(getExt(e.name)))
+    .filter(e => e['.tag'] === 'file' && isVideoName(e.name))
     .map(e => ({
       name: e.name, path: e.path_display, type: 'file',
       size: e.size || 0,
@@ -6549,7 +6557,7 @@ function tvEpisodeList(files) {
 function tvGroup(root, entries, groups, only) {
   const rootLow = root.toLowerCase();
   for (const e of entries) {
-    if (e['.tag'] !== 'file' || !VIDEO_EXTS.has(getExt(e.name || ''))) continue;
+    if (e['.tag'] !== 'file' || !isVideoName(e.name || '')) continue;
     const disp = e.path_display || '';
     if (!disp.toLowerCase().startsWith(rootLow + '/')) continue;
     const rel = disp.slice(root.length + 1).split('/');
@@ -11804,7 +11812,7 @@ async function subDirList(folder, env, ctx) {
   if (have && Date.now() - (have.at || 0) < SUBDIR_FRESH_MS) return have.list;
   const run = () => singleFlight(`sub-dir:${folder}`, async () => {
     const list = [];
-    const keep = e => e && e['.tag'] === 'file' && (SUB_EXTS.has(getExt(e.name)) || VIDEO_EXTS.has(getExt(e.name)));
+    const keep = e => e && e['.tag'] === 'file' && (SUB_EXTS.has(getExt(e.name)) || isVideoName(e.name));
     const slim = e => ({ '.tag': 'file', name: e.name, path_display: e.path_display, rev: e.rev, content_hash: e.content_hash });
     let res = await dbxListFolder(folder, env, null, SUBDIR_PROF);
     for (const e of res.entries || []) if (keep(e)) list.push(slim(e));
@@ -11853,7 +11861,7 @@ async function hlsSidecarSubs(filePath, env, ctx) {
   try {
     entries = await subDirList(folder, env, ctx);
   } catch { return []; }
-  const videoCount = entries.filter(e => e['.tag'] === 'file' && VIDEO_EXTS.has(getExt(e.name))).length;
+  const videoCount = entries.filter(e => e['.tag'] === 'file' && isVideoName(e.name)).length;
   return entries
     .filter(e => e['.tag'] === 'file' && SUB_EXTS.has(getExt(e.name))
       && (e.name.toLowerCase().startsWith(stem) || videoCount <= 1))
