@@ -11,16 +11,21 @@ import Foundation
 //     优选域名，见 Stream_v25.js 开头「优选」那一节）。/api/edge 会把这几个列出来（当前这个排第一）；
 //     「获取软件更新」下发的 pass.edges 也算；
 //   · 加速节点（VPS 上的 nginx，只转发影片、把分段缓存在本机磁盘，部署见 vps/pass-pro/）：「获取软件更新」下发的 pass.nodes。
-// 签名只盖路径不盖主机名，同一条地址换成哪个入口的主机名都有效，不用重新签。资料、接口（小请求）照旧直连 Worker。
+// 签名只盖路径不盖主机名，同一条地址换成哪个入口的主机名都有效，不用重新签。资料、接口（小请求）照旧直连 Worker
+// （签名接口直连问不到时改问 Cloudflare 边缘入口：apiFallbackBase；加速节点的 nginx 不转 /api/*）。
 //
 // 怎么优选（像 CloudflareSpeedTest，但只测自家的几个入口）：
 //   1. 延迟：所有候选同时发空探针（/api/edge/ping?b=0，经入口转到 Worker 的那一条），各取两次里快的那次，3 秒不回的不要；
-//   2. 速度：延迟最低的三个，一个接一个真下一段（NetworkProbe：256 KB 起、按需加大；Wi‑Fi 最多 2 MB，按流量计费的网络最多 512 KB），
-//      按 Mbps 比；差不到 8% 的算一样快，延迟低的胜；
+//   2. 速度：延迟最低的三个，一个接一个真下一段（NetworkProbe：256 KB 起、按需加大；Wi‑Fi 每个最多 1 MB，
+//      按流量计费的网络、延迟 300 ms 以上的 256 KB），按 Mbps 比；差不到 8% 的算一样快，延迟低的胜；
 //   3. 用赢的那个，记在本机：6 小时内、同一种网络（Wi‑Fi / 蜂窝 / 热点）直接用；过期或者换了网络，先照用、后台重新优选。
+//      整轮的排名留在内存里：入口出错时马上换次优的，不用等下一轮。
 // 稳：
-// · 播放前确认入口能用（5 分钟内确认过就不再问；没确认过最多等 2.5 秒）；不能用就走普通线路，后台重新优选
-// · 播放中入口出错：播放器从当前位置改走普通线路接着放（Player.swift）；这个入口 10 分钟内不参加优选，马上从别的里重新选
+// · 播放前确认入口能用（5 分钟内确认过就不再问；没确认过最多等 2.5 秒）；不能用就这一次走普通线路，这个入口记坏、换次优的
+// · 播放中入口出错（Player.swift 调 markDown(base:)）：这个入口 10 分钟内不用、不参加优选，马上换上一轮排名里次优的
+//   （没有就是普通线路；普通线路自己出错也还留着兜底）；播放器换线路问 alternateBase(excluding:)
+// · 少测：播放器开着时只 ping、不测速（要测的等它关了再测）；换了网络等它稳 12 秒再看；没有 markDown 催，5 分钟最多测一轮
+// · 一轮测到一半入口被记坏、换了节点表、换了网络：这一轮作废（gen），不拿旧数据选回出过错的入口
 // · 只认 cuven.us / cuven.online 下面的主机名（RuntimeUpdate.allowedHost）；演示数据不走这条
 
 @MainActor
@@ -51,31 +56,71 @@ final class PassPro {
         var rtt: Int
     }
 
+    /// 一轮优选里一个入口的成绩
+    private struct Rank {
+        var host: String
+        var rtt: Int
+        var mbps: Double?
+    }
+
     private(set) var state: State = .off
     /// 赢的那个入口测出来的下载速度（账户页「加速节点」那一行写）
     private(set) var bestMbps: Double?
-    @ObservationIgnored private var lastOK: Date?
-    @ObservationIgnored private var downUntil: Date?
+    /// 各入口最近一次确认能用的时刻（ping 通、优选时回了话）
+    @ObservationIgnored private var okAt: [String: Date] = [:]
     @ObservationIgnored private var best: Best?
-    /// 出过错的入口：到这个时刻之前不参加优选
+    /// 出过错的入口：到这个时刻之前不用、不参加优选
     @ObservationIgnored private var badUntil: [String: Date] = [:]
     @ObservationIgnored private var optimizing: Task<Void, Never>?
-    /// /api/edge 列出来的 Cloudflare 入口（一次会话里问一次就够，6 小时后再问）
-    @ObservationIgnored private var edgeList: (hosts: [String], at: Date)?
+    /// /api/edge 列出来的 Cloudflare 入口：问到了 6 小时后再问；没问到 1 分钟后再问（先用上次问到的）
+    @ObservationIgnored private var edgeList: (hosts: [String], at: Date, ok: Bool)?
+    /// 上一轮优选的排名（好的在前）和它是在哪一种网络上测的：markDown / alternateBase 从这里挑次优的
+    @ObservationIgnored private var ranking: [Rank] = []
+    @ObservationIgnored private var rankNetwork = ""
+    /// 每次记坏入口、换节点表加一：在这之前就开始的那一轮作废
+    @ObservationIgnored private var gen = 0
+    /// 排着的下一轮（同一时间只排一个）
+    @ObservationIgnored private var pendingRound: Task<Void, Never>?
+    /// markDown / 换节点表要的：不受「5 分钟一轮」的限制（自己也是过一会儿才跑）
+    @ObservationIgnored private var urgentRound = false
+    /// 上一轮跑完的时刻
+    @ObservationIgnored private var lastRoundAt: Date?
+    /// 连着作废了几轮：超过 3 轮不再自己排（等下一次有人要）
+    @ObservationIgnored private var discards = 0
+    /// 播放器开着（.cuvenPlayerPresented 到 .cuvenPlayerClosed）：只 ping、不测速
+    @ObservationIgnored private var playerUp = false
+    /// 播放器开着时攒下的一轮：关了再跑
+    @ObservationIgnored private var deferredRound = false
+    /// 换了网络：等它稳下来再看（每变一次重新计时）
+    @ObservationIgnored private var netSettle: Task<Void, Never>?
+    @ObservationIgnored private var lastNetwork = ""
+    @ObservationIgnored private var observers: [NSObjectProtocol] = []
 
     private init() {
-        if let d = UserDefaults.standard.data(forKey: Self.bestKey), let b = try? JSONDecoder().decode(Best.self, from: d),
-           RuntimeUpdate.allowedHost(b.host) {
+        if let d = UserDefaults.standard.data(forKey: Self.bestKey), var b = try? JSONDecoder().decode(Best.self, from: d),
+           RuntimeUpdate.allowedHost(b.host.lowercased()) {
+            b.host = b.host.lowercased()
             best = b
             host = b.host
             bestMbps = b.mbps
         }
+        let nc = NotificationCenter.default
+        observers = [
+            nc.addObserver(forName: .cuvenPlayerPresented, object: nil, queue: .main) { _ in
+                Task { @MainActor in PassPro.shared.playerShown(true) }
+            },
+            nc.addObserver(forName: .cuvenPlayerClosed, object: nil, queue: .main) { _ in
+                Task { @MainActor in PassPro.shared.playerShown(false) }
+            },
+        ]
         // 一开始就在后台优选一次（结果新的、同一种网络就不测）
-        if isStale { startOptimizing() } else if let b = best { state = .ready(rttMs: b.rtt) }
+        if isStale { requestRound(after: 0) } else if let b = best { state = .ready(rttMs: b.rtt) }
     }
 
     /// 优选结果多久算旧（换了网络也算旧）
     private static let freshFor: TimeInterval = 6 * 3600
+    /// 没有 markDown 催时，两轮之间至少隔这么久
+    private static let minRoundGap: TimeInterval = 300
 
     /// 现在是哪一种网络（Wi‑Fi / 有线 / 蜂窝 / 别的，带不带计费）：优选结果按它分开记
     private var networkKey: String {
@@ -91,77 +136,257 @@ final class PassPro {
     }
 
     /// Worker 直连的那个主机名（优选出来是它，就当普通线路用：出错时不必改道）
-    private static let directHost: String? = defaultHost
+    private static let directHost: String = defaultHost
+
+    /// 影片地址的开头 → 主机名（可能带端口）："https://edge1.cuven.online" → "edge1.cuven.online"
+    private static func hostOf(_ base: String) -> String {
+        var s = base.lowercased()
+        if s.hasPrefix("https://") { s.removeFirst(8) }
+        if let i = s.firstIndex(of: "/") { s = String(s[..<i]) }
+        return s
+    }
+
+    private func isBad(_ h: String, _ now: Date = Date()) -> Bool {
+        (badUntil[h] ?? .distantPast) > now
+    }
 
     /// 播放用哪个地址：优选出来的入口能用就用它（是普通线路就是普通线路）；不能用走普通线路
     func mediaBase() async -> (base: String, viaPass: Bool) {
         guard !DemoData.enabled else { return (APIClient.base, false) }
-        if let u = downUntil, u > Date() { return (APIClient.base, false) }
-        // 优选结果旧了（6 小时、或者换了网络）：这一次先用着现在的，后台重新优选
-        if isStale { startOptimizing() }
-        if host.lowercased() == Self.directHost { return (APIClient.base, false) }
-        if let ok = lastOK, Date().timeIntervalSince(ok) < 300 { return (origin, true) }
-        if await EdgeProbe.ping(host, timeout: 2.5) != nil {
-            lastOK = Date()
-            return (origin, true)
+        // 优选结果旧了（6 小时、或者换了网络）：这一次先用着现在的，后台重新优选（播放器开着时等它关了再测速）
+        if isStale { requestRound(after: 0) }
+        // 出过错的入口不用：换上一轮排名里次优的（没有就是普通线路）
+        if isBad(host) { adoptChoice(runnerUp(excluding: host)) }
+        // 先抄下来：下面等 ping 的时候优选可能换了入口，记坏的、返回的都得是问过的这一个
+        let h = host
+        if h == Self.directHost { return (APIClient.base, false) }
+        if let ok = okAt[h], Date().timeIntervalSince(ok) < 300 { return ("https://" + h, true) }
+        let answered = await EdgeProbe.pingAll([h], timeout: 2.5)
+        if answered[h] != nil, !isBad(h) {
+            okAt[h] = Date()
+            return ("https://" + h, true)
         }
-        // 现在这个入口不通：这一次走普通线路，后台从别的里重新选
-        lastOK = nil
-        badUntil[host] = Date().addingTimeInterval(600)
-        startOptimizing()
+        // 这个入口不通：这一次走普通线路；网是通的才记坏（断网时谁都不通），马上换次优的
+        if answered[h] == nil, NetworkAuto.shared.currentPath?.online != false { markBad(h) }
         return (APIClient.base, false)
     }
 
-    /// 播放中入口出错：这个入口 10 分钟内不参加优选；先走 1 分钟普通线路，同时从别的入口里重新选
-    func markDown() {
-        lastOK = nil
-        badUntil[host] = Date().addingTimeInterval(600)
-        downUntil = Date().addingTimeInterval(60)
+    /// 播放中入口出错：这个入口 10 分钟内不用、不参加优选，马上换上一轮排名里次优的（没有就是普通线路），
+    /// 1 分钟后再从别的入口里重新选（播放器开着就等它关了）。base：出错的那一项用的 mediaBase().base；nil = 现在用的这个
+    func markDown(base: String? = nil) {
+        let h = base.map { Self.hostOf($0) } ?? host
         state = .down
-        startOptimizing()
+        markBad(h)
+    }
+
+    /// 播放器换线路用：除了 base 以外最好的、没出过错的入口（上一轮排名里排在普通线路前面的，同时 ping 一下，最多等 2.5 秒）；
+    /// 没有就是普通线路（base 就是普通线路、别的也都不行时还是普通线路：播放器就再试一次直连）
+    func alternateBase(excluding base: String) async -> (base: String, viaPass: Bool) {
+        let direct: (base: String, viaPass: Bool) = (APIClient.base, false)
+        guard !DemoData.enabled else { return direct }
+        let failed = Self.hostOf(base)
+        let now = Date()
+        var picks: [String] = []
+        let ranked = rankNetwork == networkKey && !ranking.isEmpty
+        if ranked {
+            // 排名里排在普通线路后面的，普通线路就比它们好
+            for r in ranking where r.host != failed && !isBad(r.host, now) {
+                if r.host == Self.directHost { break }
+                picks.append(r.host)
+            }
+        } else if failed == Self.directHost || isBad(Self.directHost, now) {
+            // 这种网络上还没排过名、普通线路自己就是出问题的那个：别的入口都问一下
+            picks = knownCandidates().filter { $0 != failed && $0 != Self.directHost && !isBad($0, now) }
+        }
+        picks = Array(picks.prefix(3))
+        guard !picks.isEmpty else { return direct }
+        var pick: String?
+        // 排第一的 1 分钟内刚确认过能用：不再问
+        if let ok = okAt[picks[0]], now.timeIntervalSince(ok) < 60 {
+            pick = picks[0]
+        } else {
+            let answered = await EdgeProbe.pingAll(picks, timeout: 2.5)
+            let t = Date()
+            for h in picks where answered[h] != nil { okAt[h] = t }
+            let alive = picks.filter { answered[$0] != nil && !isBad($0, t) }
+            // 排过名的按排名；没排过名的挑延迟最低的
+            pick = ranked ? alive.first : alive.min(by: { (answered[$0] ?? .max) < (answered[$1] ?? .max) })
+        }
+        guard let h = pick else { return direct }
+        // 现在用的就是出问题的那个（或者已经记坏了）：之后的播放也换到这个，直到下一轮优选
+        if host == failed || isBad(host) { adoptChoice(h) }
+        return ("https://" + h, true)
+    }
+
+    /// 签名接口（/api/stream-sign）直连没问到时改问的入口：Cloudflare 边缘入口（和直连绑在同一个 Worker 上）——
+    /// 现在用的是边缘入口就用它，否则上一轮排名里最好的那个；加速节点（VPS 的 nginx 不转 /api/*）、普通线路本身、出过错的不算。没有：nil
+    var apiFallbackBase: String? {
+        var nodes = Set(RuntimeUpdate.shared.passNodes)
+        for n in RuntimeConfig.builtIn.pass?.nodes ?? [] { nodes.insert(n.lowercased()) }
+        let now = Date()
+        var edges: [String] = []
+        for raw in (edgeList?.hosts ?? []) + RuntimeUpdate.shared.passEdges {
+            let h = raw.lowercased()
+            if h != Self.directHost, !nodes.contains(h), RuntimeUpdate.allowedHost(h), !isBad(h, now), !edges.contains(h) {
+                edges.append(h)
+            }
+        }
+        guard !edges.isEmpty else { return nil }
+        if edges.contains(host) { return "https://" + host }
+        if rankNetwork == networkKey, let r = ranking.first(where: { edges.contains($0.host) }) { return "https://" + r.host }
+        return "https://" + edges[0]
     }
 
     /// 马上优选一次
     func check() async {
-        await optimize()
+        startOptimizing()
+        await optimizing?.value
     }
 
-    /// 网络变了（NetworkAuto 通知）：换了一种网络、或者结果旧了，等 2 秒（刚换过来常常还不稳）后台重新优选
+    /// 网络变了（NetworkAuto 通知）：等它稳 12 秒（刚换过来常常还不稳，Wi‑Fi 边上会来回跳），还是换了一种网络、或者结果旧了，
+    /// 后台重新优选（5 分钟最多一轮；播放器开着时等它关了）
     func networkChanged(online: Bool) {
-        guard online, !DemoData.enabled, isStale, optimizing == nil else { return }
-        Task { @MainActor in
-            try? await Task.sleep(for: .seconds(2))
-            if self.isStale { self.startOptimizing() }
+        guard !DemoData.enabled else { return }
+        let k = networkKey
+        if k != lastNetwork {
+            // 换了一种网络：之前确认过能用的不算数了（下次播放前再 ping 一下）
+            if !lastNetwork.isEmpty { okAt = [:] }
+            lastNetwork = k
+        }
+        netSettle?.cancel()
+        netSettle = nil
+        guard online else { return }
+        netSettle = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 12_000_000_000)
+            guard !Task.isCancelled else { return }
+            self.netSettle = nil
+            if self.isStale { self.requestRound(after: 0) }
         }
     }
 
     /// 「获取软件更新」换了节点表：重新优选
     func nodesChanged() {
         best = nil
-        lastOK = nil
-        downUntil = nil
+        okAt = [:]
+        ranking = []
+        gen += 1
+        // 现在用的入口不在新的表里了：先回普通线路
+        if !knownCandidates().contains(host) {
+            adoptChoice(Self.directHost)
+            UserDefaults.standard.removeObject(forKey: Self.bestKey)
+        }
+        requestRound(after: 1, urgent: true)
+    }
+
+    // MARK: 内部
+
+    /// 记坏一个入口：10 分钟内不用、不参加优选；正在跑的那一轮作废；现在用的是它就马上换次优的
+    private func markBad(_ h: String) {
+        let now = Date()
+        badUntil[h] = now.addingTimeInterval(600)
+        okAt[h] = nil
+        gen += 1
+        if isBad(host, now) { adoptChoice(runnerUp(excluding: h)) }
+        Perf.log("pass: \(h == Self.directHost ? "direct route" : h) down for 10 min, now \(host == Self.directHost ? "direct" : host)")
+        requestRound(after: 60, urgent: true)
+    }
+
+    /// 上一轮排名里没出过错的第一个（排名得是这一种网络上测的）；没有：普通线路
+    private func runnerUp(excluding failed: String) -> String {
+        let now = Date()
+        if rankNetwork == networkKey, let r = ranking.first(where: { $0.host != failed && !isBad($0.host, now) }) {
+            return r.host
+        }
+        return Self.directHost
+    }
+
+    /// 换成另一个入口（不用等下一轮）：存在本机的那份也跟着改，下次启动接着用它
+    private func adoptChoice(_ h: String) {
+        guard h != host else { return }
+        host = h
+        let r = ranking.first(where: { $0.host == h })
+        bestMbps = r?.mbps
+        if var b = best {
+            b.host = h
+            b.mbps = r?.mbps
+            if let rtt = r?.rtt { b.rtt = rtt }
+            best = b
+            save(b)
+        }
+    }
+
+    private func save(_ b: Best) {
+        if let d = try? JSONEncoder().encode(b) { UserDefaults.standard.set(d, forKey: Self.bestKey) }
+    }
+
+    private func playerShown(_ up: Bool) {
+        playerUp = up
+        if up {
+            // 正在测速的那一轮停下（下载会和影片抢带宽），等播放器关了再测
+            if let t = optimizing {
+                t.cancel()
+                deferredRound = true
+                urgentRound = true
+            }
+        } else if deferredRound {
+            deferredRound = false
+            requestRound(after: 5)
+        }
+    }
+
+    /// 过 delay 秒再看要不要优选一轮（已经排着一个就不再排）
+    private func requestRound(after delay: TimeInterval, urgent: Bool = false) {
+        guard !DemoData.enabled else { return }
+        if urgent { urgentRound = true }
+        guard pendingRound == nil else { return }
+        pendingRound = Task { @MainActor in
+            if delay > 0 { try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
+            self.pendingRound = nil
+            self.fireRound()
+        }
+    }
+
+    private func fireRound() {
+        guard !DemoData.enabled else { return }
+        let urgent = urgentRound
+        guard urgent || isStale else { return }
+        // 断网：等网回来（networkChanged 会再看）
+        guard NetworkAuto.shared.currentPath?.online != false else { return }
+        if playerUp {
+            deferredRound = true
+            return
+        }
+        // 上一轮还在跑：跑完再看
+        if optimizing != nil {
+            requestRound(after: 15)
+            return
+        }
+        if !urgent, let l = lastRoundAt {
+            let wait = Self.minRoundGap - Date().timeIntervalSince(l)
+            if wait > 0 {
+                requestRound(after: wait + 1)
+                return
+            }
+        }
+        urgentRound = false
         startOptimizing()
     }
 
+    /// 同一时间只跑一轮
     private func startOptimizing() {
-        guard optimizing == nil else { return }
-        Task { await optimize() }
-    }
-
-    /// 同一时间只跑一轮：已经在跑就等它跑完
-    private func optimize() async {
-        if let running = optimizing {
-            await running.value
-            return
+        guard optimizing == nil, !DemoData.enabled else { return }
+        optimizing = Task { @MainActor in
+            await self.runOptimize()
+            self.optimizing = nil
         }
-        let t = Task { @MainActor in await self.runOptimize() }
-        optimizing = t
-        await t.value
-        optimizing = nil
     }
 
     private func runOptimize() async {
         guard !DemoData.enabled else { return }
+        let g = gen
+        let net = networkKey
+        // 「5 分钟一轮」从开始算（作废了的也算）
+        lastRoundAt = Date()
         // 已经有能用的入口时不把状态改成「正在检测」（账户页那一行不闪），只有第一次、或者不通了才显示
         if case .ready = state {} else { state = .checking }
         let hosts = await candidates()
@@ -180,60 +405,116 @@ final class PassPro {
                 if let r { rtts.append((h, r)) }
             }
         }
+        guard !Task.isCancelled, g == gen, net == networkKey else {
+            roundDiscarded()
+            return
+        }
+        let now = Date()
+        for r in rtts { okAt[r.host] = now }
         guard !rtts.isEmpty else {
-            lastOK = nil
+            // 一个都没回（网很差、或者刚断）：回普通线路，不留着可能坏了的入口；1 分钟后可以再测
+            okAt = [:]
+            if host != Self.directHost {
+                host = Self.directHost
+                bestMbps = nil
+            }
+            best = nil
             state = .down
+            discards = 0
+            lastRoundAt = now.addingTimeInterval(60 - Self.minRoundGap)
+            Perf.log("pass optimize: 0/\(hosts.count) reachable, using the direct route")
             return
         }
         rtts.sort { $0.rtt < $1.rtt }
         // 2. 速度：延迟最低的三个，一个接一个下（同时下会互相抢带宽，测不准）
-        // 全自动以后每换一种网络都会测：测得省一点（Wi‑Fi 每个最多 1 MB，按流量计费的网络 256 KB）
-        let cap = NetworkAuto.shared.metered ? 256 << 10 : 1 << 20
-        var winner: (host: String, rtt: Int, mbps: Double?) = (rtts[0].host, rtts[0].rtt, nil)
+        // 测得省一点：Wi‑Fi 每个最多 1 MB；按流量计费的网络、或者延迟 300 ms 以上（下得再多也多半在测 TCP 慢启动）256 KB
+        let cap = (NetworkAuto.shared.metered || rtts[0].rtt > 300) ? 256 << 10 : 1 << 20
+        var tested: [Rank] = []
         for c in rtts.prefix(3) {
+            // 播放器开了（这一轮已被取消）：不再下
+            if Task.isCancelled || playerUp { break }
             let r = await NetworkProbe.run(maxBytes: cap, base: "https://" + c.host)
-            guard let m = r.mbps else { continue }
             let rtt = r.rttMs.map { Int($0.rounded()) } ?? c.rtt
-            if let w = winner.mbps {
-                // 快 8% 以上才算更快；差不到 8% 的看延迟
-                if m > w * 1.08 || (m >= w * 0.92 && rtt < winner.rtt) { winner = (c.host, rtt, m) }
+            tested.append(Rank(host: c.host, rtt: rtt, mbps: r.mbps))
+        }
+        guard !Task.isCancelled, !playerUp, g == gen, net == networkKey else {
+            roundDiscarded()
+            return
+        }
+        // 赢的：快 8% 以上才算更快；差不到 8% 的看延迟
+        var winner: Rank?
+        for c in tested {
+            guard let m = c.mbps else { continue }
+            if let w = winner, let wm = w.mbps {
+                if m > wm * 1.08 || (m >= wm * 0.92 && c.rtt < w.rtt) { winner = c }
             } else {
-                winner = (c.host, rtt, m)
+                winner = c
             }
         }
-        host = winner.host
-        bestMbps = winner.mbps
-        lastOK = Date()
-        downUntil = nil
-        state = .ready(rttMs: winner.rtt)
-        let b = Best(host: winner.host, network: networkKey, at: Date(), mbps: winner.mbps, rtt: winner.rtt)
+        let w = winner ?? Rank(host: rtts[0].host, rtt: rtts[0].rtt, mbps: nil)
+        // 排名：赢的、其余测出速度的（按速度）、没测速的（按延迟）、测速没下成的放最后
+        var ranked: [Rank] = [w]
+        ranked += tested.filter { $0.host != w.host && $0.mbps != nil }.sorted { ($0.mbps ?? 0) > ($1.mbps ?? 0) }
+        let probeFailed = tested.filter { $0.host != w.host && $0.mbps == nil }
+        for c in rtts where !ranked.contains(where: { $0.host == c.host }) && !probeFailed.contains(where: { $0.host == c.host }) {
+            ranked.append(Rank(host: c.host, rtt: c.rtt, mbps: nil))
+        }
+        ranked += probeFailed
+        ranking = ranked
+        rankNetwork = net
+        discards = 0
+        // 出过错的不选（全都出过错时也都测了一遍，但还是不用它们）；一个都不行：普通线路
+        let pick = ranked.first(where: { !isBad($0.host) }) ?? Rank(host: Self.directHost, rtt: w.rtt, mbps: nil)
+        host = pick.host
+        bestMbps = pick.mbps
+        state = .ready(rttMs: pick.rtt)
+        let b = Best(host: pick.host, network: net, at: Date(), mbps: pick.mbps, rtt: pick.rtt)
         best = b
-        if let d = try? JSONEncoder().encode(b) { UserDefaults.standard.set(d, forKey: Self.bestKey) }
-        Perf.log("pass optimize: \(rtts.count)/\(hosts.count) reachable, using \(winner.host) (\(winner.rtt) ms, \(winner.mbps.map { String(format: "%.1f", $0) } ?? "-") Mbps)")
+        save(b)
+        Perf.log("pass optimize: \(rtts.count)/\(hosts.count) reachable, using \(pick.host) (\(pick.rtt) ms, \(pick.mbps.map { String(format: "%.1f", $0) } ?? "-") Mbps)")
     }
 
-    /// 参加优选的入口：Worker 列出来的 Cloudflare 入口 + 下发的边缘入口 + 下发的加速节点（去重；最近出过错的先不要）
-    private func candidates() async -> [String] {
+    /// 这一轮作废（播放器开了、中途记坏了入口 / 换了节点表、换了网络）：不改现在用的入口，过会儿再测
+    private func roundDiscarded() {
+        if case .checking = state { state = .off }
+        discards += 1
+        Perf.log("pass optimize: discarded")
+        guard discards <= 3 else { return }
+        urgentRound = true
+        if playerUp { deferredRound = true } else { requestRound(after: 15) }
+    }
+
+    /// 知道的全部入口（不再去问 /api/edge）：Worker 列出来的（还没问到就是 Worker 直连）+ 下发的边缘入口 + 下发的加速节点
+    private func knownCandidates() -> [String] {
         var out: [String] = []
-        func add(_ raw: String) {
+        for raw in (edgeList?.hosts ?? [Self.directHost]) + RuntimeUpdate.shared.passEdges + RuntimeUpdate.shared.passNodes {
             let h = raw.lowercased()
             if RuntimeUpdate.allowedHost(h), !out.contains(h) { out.append(h) }
         }
-        for h in await edgeHosts() { add(h) }
-        for h in RuntimeUpdate.shared.passEdges { add(h) }
-        for h in RuntimeUpdate.shared.passNodes { add(h) }
+        return out
+    }
+
+    /// 参加优选的入口（去重；最近出过错的先不要）
+    private func candidates() async -> [String] {
+        _ = await edgeHosts()
+        let out = knownCandidates()
         let now = Date()
-        let usable = out.filter { (badUntil[$0] ?? .distantPast) < now }
-        // 全都出过错：还是都试一遍（总比一个都不试好）
+        let usable = out.filter { !isBad($0, now) }
+        // 全都出过错：还是都试一遍（选的时候还是不用它们，只为排名）
         return usable.isEmpty ? out : usable
     }
 
-    /// /api/edge 里的 hosts（Worker 变量 EDGE_HOSTS 配的那几个，当前这个排第一）；问不到就只有 Worker 直连那一个
+    /// /api/edge 里的 hosts（Worker 变量 EDGE_HOSTS 配的那几个，当前这个排第一）。
+    /// 问到了记 6 小时；没问到先用上次问到的（一次都没问到就只有 Worker 直连），1 分钟后再问
     private func edgeHosts() async -> [String] {
-        if let e = edgeList, Date().timeIntervalSince(e.at) < Self.freshFor { return e.hosts }
-        let hosts = await EdgeProbe.edgeHosts() ?? Self.directHost.map { [$0] } ?? []
-        edgeList = (hosts, Date())
-        return hosts
+        if let e = edgeList, Date().timeIntervalSince(e.at) < (e.ok ? Self.freshFor : 60) { return e.hosts }
+        if let hosts = await EdgeProbe.edgeHosts() {
+            edgeList = (hosts, Date(), true)
+            return hosts
+        }
+        let keep = edgeList?.hosts ?? [Self.directHost]
+        edgeList = (keep, Date(), false)
+        return keep
     }
 }
 
@@ -255,6 +536,33 @@ enum EdgeProbe {
         guard let (_, resp) = try? await session.data(for: req),
               let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return nil }
         return max(1, Int(Date().timeIntervalSince(t0) * 1000))
+    }
+
+    /// 同时问几个入口，总共最多等 timeout 秒（单个请求的超时只管「多久没动静」，这里把总时间也收住）：回通了的那些和延迟
+    static func pingAll(_ hosts: [String], timeout: TimeInterval) async -> [String: Int] {
+        guard !hosts.isEmpty else { return [:] }
+        return await withTaskGroup(of: (String, Int?)?.self, returning: [String: Int].self) { group in
+            for h in hosts {
+                group.addTask {
+                    let ms = await EdgeProbe.ping(h, timeout: timeout)
+                    return (h, ms)
+                }
+            }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+                return nil
+            }
+            var out: [String: Int] = [:]
+            var left = hosts.count
+            while left > 0, let next = await group.next() {
+                // 到点了：没回的算不通
+                guard let r = next else { break }
+                left -= 1
+                if let ms = r.1 { out[r.0] = ms }
+            }
+            group.cancelAll()
+            return out
+        }
     }
 
     private struct EdgeInfo: Decodable {

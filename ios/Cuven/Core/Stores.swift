@@ -1833,11 +1833,15 @@ final class AppModel {
         return hits.sorted { $0.score != $1.score ? $0.score > $1.score : $0.title < $1.title }.prefix(80).map { $0 }
     }
 
-    /// 清除缓存：片库清单与影片信息（Caches/cuven）、接口回包（URLCache.shared）、海报和剧照（图片管线的磁盘缓存，以前漏了）
+    /// 清除缓存：片库清单与影片信息（Caches/cuven）、接口回包（URLCache.shared）、海报和剧照（图片管线的磁盘缓存，以前漏了）。
+    /// 顺手把播放用的也修一遍（放不了时用户会点这个）：本机代理自检一下（接不上就在同一个端口重开）、改好的初始化分段丢掉；
+    /// 预先缓存 / 下载里空的、坏的文件删掉（之后重新下），签名和线路重新取。下好的、完好的不动，也不算在这里的大小里
     func clearCaches() {
         DiskCache.clear()
         URLCache.shared.removeAllCachedResponses()
         ImagePipeline.shared.clearDisk()
+        PrecacheServer.shared.reset()
+        Precache.shared.verify()
     }
 
     /// 缓存一共占了多少：和 clearCaches 清的是同三样

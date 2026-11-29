@@ -11,8 +11,8 @@ import UIKit
 //   先三次空请求量延迟（取最快的），再下载 256 KB 起、每级 ×4（按流量计费的最多 1 MB，别的最多 4 MB），
 //   哪一级花了 2 秒以上就够准了；一级 8 秒还没下完，按「最多这么快」算。低数据模式、演示数据不测速；
 // · 按下面的规则选百分比（percent），存在本机（NetworkSpeed.autoValueKey），不改手动设的那个数、不同步到账户；
-// · 什么时候重测：按下开启时马上测；换了网络（类型、计费、低数据模式变了）等 2 秒再测；
-//   回到 App 时上次测的超过半小时也重测。只在 App 在前台时测。
+// · 什么时候重测：按下开启时马上测；换了网络（类型、计费、低数据模式变了）等 8 秒（来回跳时不每跳一次测一次）再测；
+//   回到 App 时上次测的超过半小时也重测。只在 App 在前台、播放器没开着时测（几 MB 的测速会和影片抢带宽：关了再测）。
 // 拖滑块（或旁白调）就是要自己定：自动关掉。按胶囊关掉时停在现在的数上（自动选的数变成手动设的，像关掉自动亮度）。
 
 /// 网络情况（从 NWPath 抄出来的几样，可以存、可以比）
@@ -95,6 +95,11 @@ final class NetworkAuto {
     @ObservationIgnored private var started = false
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var pending: Task<Void, Never>?
+    @ObservationIgnored private var observers: [NSObjectProtocol] = []
+    /// 播放器开着（.cuvenPlayerPresented 到 .cuvenPlayerClosed）：不测速
+    @ObservationIgnored private var playerUp = false
+    /// 播放器开着时该测没测的：关了再测
+    @ObservationIgnored private var probeDeferred = false
 
     private static let lastKey = "cuven_network_speed_auto_last"
     /// 开着时多久重测一次（回到 App 时看）
@@ -122,6 +127,15 @@ final class NetworkAuto {
             Task { @MainActor in NetworkAuto.shared.pathChanged(info) }
         }
         monitor.start(queue: DispatchQueue(label: "us.cuven.network-path", qos: .utility))
+        let nc = NotificationCenter.default
+        observers = [
+            nc.addObserver(forName: .cuvenPlayerPresented, object: nil, queue: .main) { _ in
+                Task { @MainActor in NetworkAuto.shared.playerShown(true) }
+            },
+            nc.addObserver(forName: .cuvenPlayerClosed, object: nil, queue: .main) { _ in
+                Task { @MainActor in NetworkAuto.shared.playerShown(false) }
+            },
+        ]
     }
 
     /// 回到 App：开着自动、上次测的超过半小时（或者网络和上次不一样），重测
@@ -162,8 +176,25 @@ final class NetworkAuto {
         }
         if phase == .offline { phase = .idle }
         if fresh(for: info) { return }
-        // 网络刚换过来时常常还不稳：等 2 秒再测
-        schedule(after: 2)
+        // 网络刚换过来时常常还不稳（Wi‑Fi 边上会来回跳）：等 8 秒再测，又变了就重新计时
+        schedule(after: 8)
+    }
+
+    private func playerShown(_ up: Bool) {
+        playerUp = up
+        if up {
+            // 正在测：停下，关了再测
+            if phase == .measuring {
+                task?.cancel()
+                task = nil
+                phase = .idle
+                probeDeferred = true
+            }
+        } else if probeDeferred {
+            probeDeferred = false
+            guard enabled, let p = path, p.online, !fresh(for: p) else { return }
+            schedule(after: 3)
+        }
     }
 
     /// 上次测的就是这种网络、而且没过半小时
@@ -177,6 +208,11 @@ final class NetworkAuto {
         pending = Task { [weak self] in
             try? await Task.sleep(for: .seconds(seconds))
             guard !Task.isCancelled, let self, self.enabled, UIApplication.shared.applicationState == .active else { return }
+            // 播放器开着：不测（和影片抢带宽），关了再测
+            if self.playerUp {
+                self.probeDeferred = true
+                return
+            }
             self.run(user: false)
         }
     }

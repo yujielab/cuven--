@@ -225,8 +225,77 @@ final class APIClient: @unchecked Sendable {
 
     // MARK: 播放
 
+    /// 签名 + HLS 主列表路径。弱网、切网络时常一下子问不到：一时的错（网络错、5xx / 408 / 429）最多问 3 次，
+    /// 中间等 0.5 秒、1.5 秒（断网了不等：交给播放器的恢复等网回来）。第二次改问 Cloudflare 边缘入口
+    /// （PassPro.apiFallbackBase：和直连绑在同一个 Worker 上，有的网络上直连那条正好不好走；没有就还问直连）。
+    /// 都没问到：同一个文件上一次问到的还在有效期里（没有过期时间，或者离过期还有 10 分钟以上）就照用；
+    /// 不然抛原来的错（URLError / APIError），不说成别的
     func streamSign(path: String) async throws -> StreamSign {
-        try await get("/api/stream-sign", [("path", path)], timeout: 12, fresh: true)
+        // 手上已经有这个文件还有效的那份（播放中恢复时常见）：每次少等一点，问不到就早点用它，别让恢复卡在签名上半分钟
+        let timeouts: [TimeInterval] = lastGoodSign(for: path) != nil ? [6, 4, 4] : [12, 8, 8]
+        let waits: [Double] = [0.5, 1.5]
+        var lastError: Error = APIError.badResponse
+        for attempt in 0..<timeouts.count {
+            var base = APIClient.base
+            if attempt == 1 {
+                let edge: String? = await MainActor.run { PassPro.shared.apiFallbackBase }
+                if let edge { base = edge }
+            }
+            do {
+                var req = URLRequest(url: url("/api/stream-sign", [("path", path)], base: base), timeoutInterval: timeouts[attempt])
+                req.cachePolicy = .reloadIgnoringLocalCacheData
+                let (data, resp) = try await load(req)
+                try check(resp, data)
+                let s = try decoder.decode(StreamSign.self, from: data)
+                rememberSign(s, for: path)
+                if attempt > 0 { Perf.log("stream-sign ok on attempt \(attempt + 1)\(base == APIClient.base ? "" : " via edge")") }
+                return s
+            } catch {
+                lastError = error
+                guard attempt < timeouts.count - 1, !Task.isCancelled, Self.transientSignError(error) else { break }
+                // 断网了不等（等也白等）
+                if Self.offlineError(error) { break }
+                let offline: Bool = await MainActor.run { NetworkAuto.shared.currentPath?.online == false }
+                if offline { break }
+                try? await Task.sleep(nanoseconds: UInt64(waits[attempt] * 1_000_000_000))
+            }
+        }
+        if !Task.isCancelled, let s = lastGoodSign(for: path) {
+            Perf.log("stream-sign failed, using the last good one")
+            return s
+        }
+        throw lastError
+    }
+
+    /// 签名接口上一次问到的（按路径，只在内存里）：几次都没问到时，还在有效期里的照用
+    private let signLock = NSLock()
+    private var lastSigns: [String: StreamSign] = [:]
+
+    private func rememberSign(_ s: StreamSign, for path: String) {
+        signLock.withLock {
+            if lastSigns.count >= 256 { lastSigns.removeAll() }
+            lastSigns[path] = s
+        }
+    }
+
+    private func lastGoodSign(for path: String) -> StreamSign? {
+        guard let s = signLock.withLock({ lastSigns[path] }) else { return nil }
+        // 生产环境没开签名：没有过期时间，一直有效（HLS 路径对同一个文件是固定的）
+        guard let exp = s.exp, !exp.isEmpty else { return s }
+        guard let t = Double(exp) else { return nil }
+        return t - Date().timeIntervalSince1970 > 600 ? s : nil
+    }
+
+    /// 一时的错：网络错（不算取消）、5xx、408、429
+    private static func transientSignError(_ error: Error) -> Bool {
+        if let u = error as? URLError { return u.code != .cancelled }
+        if let a = error as? APIError, case .http(let code, _) = a { return code >= 500 || code == 408 || code == 429 }
+        return false
+    }
+
+    private static func offlineError(_ error: Error) -> Bool {
+        guard let u = error as? URLError else { return false }
+        return u.code == .notConnectedToInternet || u.code == .dataNotAllowed || u.code == .internationalRoamingOff
     }
 
     /// HLS 的 info.json：200 且 ok → 能放；4xx（404 除外）→ 这个文件转不了，带着原因；404 / 网络错 → 退回直链

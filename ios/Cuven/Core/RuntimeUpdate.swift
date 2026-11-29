@@ -5,8 +5,9 @@ import Foundation
 //
 // 一份运行时配置，从 stream Worker 的 /api/app/runtime 取（Stream_v25.js 的 handleAppRuntime；
 // 在 Worker 变量 APP_RUNTIME 里改就能下发，不用重新部署代码）：
-//   · pass.nodes：Cuven Pass Pro 的加速节点，按优先顺序。PassPro 检测时从第一个开始试，用第一个通的；
-//     只认 cuven.us / cuven.online 下面的主机名（下发错了也不会把影片送去别处）
+//   · pass.nodes：Cuven Pass Pro 的加速节点，和别的入口一起参加优选；
+//     只认 cuven.us / cuven.online 下面的主机名（下发错了也不会把影片送去别处）。
+//     没有这个键用自带的；下发空表 [] = 不要加速节点（VPS 出了问题时远程撤下）
 //   · compat：改进兼容性改「标记」时用的上限（HEVC / 杜比视界的 level、分辨率、码率、帧率），按安全范围收住
 // 拿到就生效、存在本机，下次启动直接用；没取过或取不到，用 App 里自带的那份（和以前写死的值一样）。
 // 按「获取软件更新」时去取；账户页打开时，离上次取超过一天也会悄悄取一次。
@@ -18,8 +19,8 @@ struct RuntimeConfig: Codable, Equatable {
     var compat: CompatRules?
 
     struct PassNodes: Codable, Equatable {
-        /// 加速节点（VPS）的主机名，按优先顺序
-        var nodes: [String]
+        /// 加速节点（VPS）的主机名，按优先顺序。nil（没下发这个键）：用自带的；空表：不要加速节点
+        var nodes: [String]?
         /// 额外的 Cloudflare 边缘入口（绑到同一个 stream Worker 的优选主机名，可带端口）：和 /api/edge 列出来的一起参加优选
         var edges: [String]?
     }
@@ -113,10 +114,13 @@ final class RuntimeUpdate {
         RuntimeRules.shared.apply(c.compat)
     }
 
-    /// Cuven Pass Pro 的节点（按顺序；下发的不能用就是自带的）
+    /// Cuven Pass Pro 的节点（按顺序）：没下发用自带的；下发了空表就是不要加速节点；下发的全都不能用（写错了）也用自带的
     var passNodes: [String] {
-        let nodes = (config.pass?.nodes ?? []).map { $0.lowercased() }.filter(Self.allowedHost)
-        return nodes.isEmpty ? (RuntimeConfig.builtIn.pass?.nodes ?? ["pass.cuven.us"]) : nodes
+        let builtIn = RuntimeConfig.builtIn.pass?.nodes ?? ["pass.cuven.us"]
+        guard let sent = config.pass?.nodes else { return builtIn }
+        if sent.isEmpty { return [] }
+        let nodes = sent.map { $0.lowercased() }.filter(Self.allowedHost)
+        return nodes.isEmpty ? builtIn : nodes
     }
 
     /// 额外的 Cloudflare 边缘入口（下发的；不能用的去掉）
