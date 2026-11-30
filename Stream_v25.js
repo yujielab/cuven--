@@ -23,6 +23,7 @@
  *   ▸ 片库不再收同步 / 下载到一半的临时文件（.syncthing.*、~syncthing~*、其他以「.」「~」开头的隐藏文件）：
  *     不完整，点开必然播不了（isVideoName）。
  *   ▸ 新变量（都可不设）：HLS_STALL_MS（分段回源静默多久算断，默认 8000）、HLS_OPEN_MAX（每段重连预算，默认按切片数）。
+ *   ▸ v25.8.1：预取交接按吞吐取舍 —— 速度从那一路收到第一个字节算起；它在动、估计比从头直出早写完、总共等不过 8 秒就等它，只有 1.5 秒没新字节 / 起步 1.5 秒没首字节 / 要等过 8 秒（快写完的不算，绝对上限 9 秒）才顶替；「没赶上」只记真停住、失败或比实时还慢的（播放器来得早不记），有请求等着、取完了的慢预取也不再让这部片停预取。
  *
  * ────────────────────────────────────────────────────────────────
  * v25.7 —— /api/app/runtime：App「获取软件更新」的运行时配置（加速节点表、兼容性组件参数），见 handleAppRuntime。
@@ -8471,9 +8472,14 @@ const HLS_SUB_WAIT_MS = 12000;              // 字幕分段最多等视频那一
 const HLS_SUB_GRACE_MS = 200;               // 字幕请求常比同一段的视频请求早到一点点
 const HLS_CACHE_RETRY_MS = 600000;          // 缓存写了读不出：这个 isolate 里先停用预取 10 分钟
 // v25.8：播放器的请求不再干等后台那一路（以前最长 25 秒一个字节都不发，超时了还得从头取）
-const HLS_FLIGHT_WAIT_MS = 1500;            // 视频分段最多等后台预取这么久，等不到就直出、让那一路自己停
-const HLS_FLIGHT_NEAR = 0.85;               // 那一路已经读过这么多……
-const HLS_FLIGHT_NEAR_MS = 4000;            // ……就多等一会儿，最多等到这么久
+// v25.8.1：按吞吐取舍 —— 那一路在动、比从头直出快，就等它（最多 8 秒）；停了 / 起不来才顶替
+const HLS_FLIGHT_CAP_MS = 8000;             // 视频分段打算等后台预取最多这么久（在播放器的分段超时之内，见下），估计等不完就直出
+const HLS_FLIGHT_HARD_MS = 9000;            // 绝对上限：快写完的那一路可以略过 8 秒，但不再多等 —— 这期间播放器一个字节都收不到，
+                                            // 按它约 10 秒「没回应」就超时重来（-12889）算，再留出网络与读缓存的余量
+const HLS_FLIGHT_TTFB_MS = 1500;            // 那一路起步这么久还没收到第一个字节：当它卡住了
+const HLS_FLIGHT_STALL_MS = 1500;           // 那一路这么久没收到新字节：当它停了
+const HLS_FLIGHT_RATE_MS = 1000;            // 速度至少从第一个字节量这么久才拿来估（几条连接各有各的 TTFB，头一秒量的偏低）
+const HLS_FLIGHT_TAIL_MS = 150;             // 字节收齐以后切片、写缓存、再读出来的那一点时间
 const HLS_ALT_WAIT_MS = 1500;               // 备选音轨分段最多等视频那一遍这么久
 const HLS_SUB_FAST_MS = 3000;               // 内封字幕分段最多等视频那一遍这么久（之后自己扫）
 const HLS_SUB_MAX_MS = 8000;                // 字幕分段总共最多这么久，到了回空 VTT（不缓存）
@@ -10827,8 +10833,9 @@ class HlsPieces {
   }
 }
 
-/** 取一个切片，但不拼成大缓冲：只收集上游块的引用（省掉整段 memcpy，CPU 与 GC 都减半） */
-async function hlsFetchChunks(open, start, end, rOpt) {
+/** 取一个切片，但不拼成大缓冲：只收集上游块的引用（省掉整段 memcpy，CPU 与 GC 都减半）。
+ *  onBytes：每收到一块就报一次字节数（切片要整片收齐才交付，等这一遍的请求靠它看出「其实在动」） */
+async function hlsFetchChunks(open, start, end, rOpt, onBytes = null) {
   const rd = resumableReader({ ...rOpt, start, end, open, label: 'hls-slice' });
   const out = [];
   let got = 0, ok = false;
@@ -10838,6 +10845,7 @@ async function hlsFetchChunks(open, start, end, rOpt) {
       if (r.done) break;
       out.push(r.value);
       got += r.value.length;
+      if (onBytes) onBytes(r.value.length);
     }
     if (got !== end - start + 1) throw new Error(`slice short ${got}/${end - start + 1}`);
     ok = true;
@@ -10850,8 +10858,9 @@ async function hlsFetchChunks(open, start, end, rOpt) {
 /**
  * [start, end] 的字节流：首段 1MB 直通（首字节只等一个 TTFB），其余按切片
  * 并行预取、按序交付。切片数封顶 24，给免费计划的子请求上限留余量。
+ * onBytes（可选）：从上游收到字节就报（首段与各切片都算，按收到的时刻，不按交付的时刻）。
  */
-function hlsByteSource(cx, start, end) {
+function hlsByteSource(cx, start, end, onBytes = null) {
   const aborter = new AbortController();
   const outer = cx.signal;
   const fwd = () => aborter.abort(outer.reason);
@@ -10875,7 +10884,7 @@ function hlsByteSource(cx, start, end) {
   const inflight = new Map();
   const launch = i => {
     if (i >= slices.length || inflight.has(i)) return;
-    const pr = hlsFetchChunks(openBg, slices[i][0], slices[i][1], rOpt);
+    const pr = hlsFetchChunks(openBg, slices[i][0], slices[i][1], rOpt, onBytes);
     pr.catch(() => {});
     inflight.set(i, pr);
   };
@@ -10897,7 +10906,7 @@ function hlsByteSource(cx, start, end) {
       }
       if (!headDone) {
         const r = await head.read();
-        if (!r.done) return { done: false, value: r.value };
+        if (!r.done) { if (onBytes) onBytes(r.value.length); return { done: false, value: r.value }; }
         headDone = true;
       }
       if (cur && curAt < cur.length) return { done: false, value: cur[curAt++] };
@@ -11145,7 +11154,8 @@ async function* hlsSegmentParts(cx, idx, k, sel, opts = {}) {
   const B = sel.video && opts.alt >= 0 ? idx.audio[opts.alt] : null;
   const alt = B && B !== A && B.mode === 'copy' ? hlsAltMux(B, k) : null;
   if (alt) { want.add(B.num); if (pass) pass.alt = { i: opts.alt, st: 1 }; }
-  const raw = hlsByteSource(cx, plan.start, plan.fetchEnd);
+  // 收字节打点（v25.8.1）：切片整片收齐才交付，交付的进度一顿一顿的；等这一遍的视频请求按收到的字节估速度、判停
+  const raw = hlsByteSource(cx, plan.start, plan.fetchEnd, pass ? n => hlsPassRx(pass, n) : null);
   // 进度打点：等这一遍的请求（同一段的视频 / 字幕）据此判断它是不是还在动、读到多少了
   if (pass) pass.want = plan.fetchEnd - plan.start + 1;
   const src = !pass ? raw : {
@@ -12449,7 +12459,8 @@ async function hlsSegCached(key, type) {
 function hlsPassBegin(idx, k) {
   const id = `${idx.idh}|${k}`;
   // subs：0 不收字幕 · 1 收集中 · 2 正写进缓存 · 3 已写好 · -1 没写成
-  const p = { id, start: Date.now(), tick: Date.now(), ended: 0, ok: false, subs: 0, got: 0, want: 0 };
+  // first / rx0 / rx / rxAt：从上游收到第一个字节的时刻与那一块的大小、累计收到的字节、最近一次收到的时刻
+  const p = { id, start: Date.now(), tick: Date.now(), ended: 0, ok: false, subs: 0, got: 0, want: 0, first: 0, rx0: 0, rx: 0, rxAt: 0 };
   let set = HLS_PASSES.get(id);
   if (!set) {
     if (HLS_PASSES.size >= 64) hlsPrunePasses();
@@ -12457,6 +12468,13 @@ function hlsPassBegin(idx, k) {
   }
   set.add(p);
   return p;
+}
+/** 这一遍从上游收到 n 个字节 */
+function hlsPassRx(p, n) {
+  const now = Date.now();
+  if (!p.first) { p.first = now; p.rx0 = n; }
+  p.rx += n;
+  p.rxAt = now;
 }
 /** 生成器结束、字幕也落定了，就从登记里摘掉 */
 function hlsPassDone(p) {
@@ -12495,7 +12513,9 @@ function hlsFlight(cx, idx, k) {
   }
   if (HLS_FLIGHTS.has(key) || HLS_FLIGHTS.size >= HLS_FLIGHT_MAX) return null;
   const pass = hlsPassBegin(idx, k);
-  const f = { pass, done: false, ok: false, superseded: false, idh: idx.idh };
+  // segMs：这一段的片长（等它的请求据此判断它是不是比实时还慢）；claimed：有播放器的请求在等它
+  const segMs = (idx.durs && idx.durs[k] > 0 ? idx.durs[k] : hlsSegTarget(cx.env)) * 1000;
+  const f = { pass, done: false, ok: false, superseded: false, claimed: false, idh: idx.idh, segMs };
   HLS_FLIGHTS.set(key, f);
   const ac = new AbortController();
   const t0 = Date.now();
@@ -12539,9 +12559,10 @@ function hlsFlight(cx, idx, k) {
     f.ok = ok;
     f.done = true;
     if (HLS_FLIGHTS.get(key) === f) HLS_FLIGHTS.delete(key);
-    // 超时了、或者取一段比这一段的片长还久：这条线路上预取跟不上，这部片 5 分钟内不再预取
-    const segMs = (idx.durs && idx.durs[k] > 0 ? idx.durs[k] : hlsSegTarget(cx.env)) * 1000;
-    if (timedOut || (ok && Date.now() - t0 > segMs)) {
+    // 超时了、或者取一段比这一段的片长还久：这条线路上预取跟不上，这部片 5 分钟内不再预取。
+    // v25.8.1：有请求等着它、它也取完了的不算 —— 那一段本来就要取，它比那个请求从头直出还早写完；
+    // 慢线路上停预取只会让每一段都从零起步（多一个 TTFB），正是最缺吞吐的时候
+    if (timedOut || (ok && !f.claimed && Date.now() - t0 > segMs)) {
       HLS_PF_SLOW.set(idx.idh, Date.now() + HLS_PF_SLOW_MS);
       while (HLS_PF_SLOW.size > 32) HLS_PF_SLOW.delete(HLS_PF_SLOW.keys().next().value);
     }
@@ -12552,31 +12573,67 @@ function hlsFlight(cx, idx, k) {
 
 /**
  * 等那一路预取写完，再从缓存出。它停住 / 失败 / 写了却读不到 → null，由调用方自己现取。
- * v25.8：按那一路的速度估一下还要多久 —— 估得出 1.5 秒内写不完就不等；估不出时最多等 1.5 秒；
- * 已读过 85% 的再多等一点，但总共不超过 4 秒。不等了就给它打上「被顶替」的记号，它自己停，调用方直出 ——
- * 直出第一个 moof 只要一个 TTFB，干等整段写完要几秒到几十秒。同一部片接连被顶替 3 次：预取跟不上这条线路，停 2 分钟
+ * v25.8.1：按吞吐取舍（hlsFlightVerdict）。它在动、估计写完比从头直出早、总共等不过 8 秒，就等它 ——
+ * 顶替一路好好在取的预取等于把这一段从零再取一遍，还多付一个 TTFB，慢线路上正是最缺吞吐的时候。
+ * 不等了就给它打上「被顶替」的记号，它自己停（在它自己的请求里中止），调用方直出。
+ * 「没赶上」只在它真停住 / 失败 / 比实时还慢时记；播放器只是来得早不记。同一部片接连 3 次：停 2 分钟预取
  */
 async function hlsAfterFlight(f, key, type, signal) {
   const t0 = Date.now();
   const p = f.pass;
+  f.claimed = true;
   while (!f.done) {
     if (signal?.aborted || f.superseded) return null;
-    const now = Date.now(), waited = now - t0, run = now - p.start;
-    const near = p.want > 0 && p.got >= p.want * HLS_FLIGHT_NEAR;
-    const eta = run > 300 && p.got > 0 && p.want > 0 ? (p.want - p.got) * run / p.got : -1;
-    const late = near ? false : eta >= 0 ? waited + eta > HLS_FLIGHT_WAIT_MS : waited > HLS_FLIGHT_WAIT_MS;
-    if (!hlsPassAlive(p) || waited > HLS_FLIGHT_NEAR_MS || late) {
+    const now = Date.now();
+    const v = hlsFlightVerdict(p, f.segMs, now - t0, now);
+    if (v) {
       f.superseded = true;
-      hlsPfMiss(f.idh, true);
+      if (v.miss) hlsPfMiss(f.idh, true);
       return null;
     }
     await hlsSleep(HLS_POLL_MS);
   }
-  if (!f.ok) return null;
+  if (!f.ok) {
+    // 它自己失败了（不是被谁顶替的）：算一次没赶上
+    if (!f.superseded) hlsPfMiss(f.idh, true);
+    return null;
+  }
   const res = await hlsSegCached(key, type);
   if (!res) hlsCacheDeadAt = Date.now();
   else hlsPfMiss(f.idh, false);
   return res;
+}
+
+/**
+ * 正等着的那一路预取还值不值得等：null = 接着等；{ why, miss } = 不等了（miss：算一次「没赶上」）。
+ * · 速度从它收到第一个字节算起（不把它的 TTFB 摊进去 —— 那样刚起步时估得太悲观，好好的一路也被顶掉）；
+ * · 等它：还要 (want − rx) / 速度；从头直出：一个 TTFB（按它自己的）+ want / 同样的速度；
+ * · 失败 / 起步 1.5 秒没收到第一个字节 / 1.5 秒没收到新字节：停了，算没赶上；
+ * · 估计总共要等过 8 秒（或者直出反而更快）：不等了，但只有它比实时还慢才算没赶上（长段落上来得早不算）。
+ *   例外：它快写完了 —— 剩下的比直出拿到第一个分片（TTFB + 约 1 秒的字节）还快，就接着等（最多 9 秒）。
+ *   已经白等了好几秒再从零取，是最糟的那种。
+ * p：那一路的进度（hlsPassBegin）；segMs：这一段的片长；waited：这个请求已经等了多久；now：此刻
+ */
+function hlsFlightVerdict(p, segMs, waited, now) {
+  const seg = segMs > 0 ? segMs : 6000;
+  if (p.ended && !p.ok) return { why: 'failed', miss: true };
+  if (!p.first) return now - p.start > HLS_FLIGHT_TTFB_MS ? { why: 'no-bytes', miss: true } : null;
+  // 字节都收齐了（或生成器已正常结束）：只剩切片、写缓存，不再按「没新字节」判停
+  const all = p.ended || (p.want > 0 && p.rx >= p.want);
+  if (!all && now - p.rxAt > HLS_FLIGHT_STALL_MS) return { why: 'stalled', miss: true };
+  if (waited > HLS_FLIGHT_HARD_MS) return { why: 'hard', miss: now - p.start > seg };
+  // 只剩写缓存 / 速度还没量准（从第一块起量了还不到 1 秒）：接着等 —— 上面几条保证这一步有界
+  const span = now - p.first;
+  if (all || span < HLS_FLIGHT_RATE_MS || !(p.rx > p.rx0) || !(p.want > 0)) return null;
+  const rate = (p.rx - p.rx0) / span;                 // 字节 / 毫秒（第一块落在起点上，不算进速度）
+  const ttfb = p.first - p.start;
+  const eta = (p.want - p.rx) / rate + HLS_FLIGHT_TAIL_MS;
+  if (eta > ttfb + p.want / rate) return { why: 'behind', miss: false };   // 从头直出反而更快（同样的速度下不会发生，留个底）
+  if (waited + eta <= HLS_FLIGHT_CAP_MS) return null;
+  // 估计要等过 8 秒：直出能更早给播放器第一个分片才顶替
+  const moof = Math.min(p.want * HLS_FRAG_SEC * 1000 / seg, HLS_FRAG_BYTES);
+  if (ttfb + moof / rate >= eta) return null;
+  return { why: 'cap', miss: now - p.start + eta > seg };
 }
 /** 记一次「预取没赶上 / 赶上了」：2 分钟内接连 3 次没赶上，这部片停 2 分钟预取 */
 const HLS_PF_MISS = new Map();

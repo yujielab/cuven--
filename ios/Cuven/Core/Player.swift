@@ -247,6 +247,12 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     /// 这个 item 的时间最近一次跳过的时刻（人拖了进度条、跳到接着放的位置）：紧跟着的等待是在等新位置的数据，不算卡顿
     private var lastTimeJump: Date?
     private var lastReroute: Date?
+    /// 掉帧（解码跟不上：画面停在一帧、声音照走）：上次看到的访问日志最后一条（第几条、累计掉了几帧），换了 item 从头算
+    private var dropSeen = (event: -1, frames: 0)
+    /// 2 分钟内一次掉 24 帧以上的时刻
+    private var dropBursts: [Date] = []
+    /// 这一次点播放已经因为掉帧换过版本（只换一次）
+    private var dropSwitchUsed = false
     private var appObservers: [NSObjectProtocol] = []
     private var whenActive: (pending: Pending, gen: Int)?
     /// 每次点播放加一：上一部留下、还没弹的提示对不上就不弹了
@@ -254,12 +260,14 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
 
     private static let unstable = "网络不稳定，正在重新连接…"
     private static let offline = "网络已断开，恢复后自动继续"
+    private static let lighter = "画面跟不上，正在换成更流畅的版本…"
 
     func play(_ req: PlayRequest, model: AppModel) {
         self.model = model
         if DemoData.enabled { alert("演示模式", "演示模式下无法播放。"); return }
         installAppObservers()
         versionsTried = []
+        dropSwitchUsed = false
         compatFloor = .off
         resumeOverride = nil
         mediaResets = 0
@@ -603,6 +611,9 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         holdPaused = resumePaused
         resumePaused = false
         usage.flush(item)                            // 旧片源最后那一截先结清
+        // 掉帧从这个 item 起重新算（新的解码管线）
+        dropSeen = (event: -1, frames: 0)
+        dropBursts = []
         // 要跳到接着放的位置、或者要停着：先停下，免得新片源从头先放一下
         if pendingSeek != nil || holdPaused { p.pause() }
         p.replaceCurrentItem(with: item)
@@ -654,12 +665,57 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         guard let p = player, let item = p.currentItem, item === observedItem, item.status == .readyToPlay, pendingSeek == nil else { return }
         let t = p.currentTime().seconds
         if t.isFinite, t > 0.5 { lastGoodTime = t }
+        // 停着、在等的时候也读一下：基数跟着走，接着放以后不把这段算进来
+        let dropped = droppedFrames(item)
         guard p.timeControlStatus == .playing else { return }
         lastPlayingAt = Date()
         if let h = healthySince, Date().timeIntervalSince(h) >= 60, recoverAttempts > 0 {
             recoverAttempts = 0
             recoverWindowStart = nil
             plog("playing fine for a minute, recovery budget reset")
+        }
+        if dropped >= 12 { noteDrops(dropped, player: p) }
+    }
+
+    /// 上次看过以后掉了几帧：访问日志最后一条的累计数减上次看到的。新开了一条（换了一段播放）从它的 0 算起；
+    /// 这个 item 头一回读到、日志被系统截短了（条数变少）只起算，不算掉帧（起播预热那一下掉的不算）
+    private func droppedFrames(_ item: AVPlayerItem) -> Int {
+        guard let events = item.accessLog()?.events, let ev = events.last else { return 0 }
+        let i = events.count - 1
+        let n = max(0, ev.numberOfDroppedVideoFrames)
+        let previous = dropSeen
+        dropSeen = (event: i, frames: n)
+        if previous.event < 0 { return 0 }
+        if i == previous.event { return max(0, n - previous.frames) }
+        return i > previous.event ? n : 0
+    }
+
+    /// 掉帧（画面停在一帧、声音照走：解码 / 显示跟不上，不是网络）：一次 12 帧以上记一笔。
+    /// 2 分钟里两次 24 帧以上，而且是硬撑着的（改过兼容标记、旧机型、机身已经很热），这部片又有规格更低的版本：换过去。
+    /// 新机型、兼容关着、不热的只记不换（不替人换掉选的版本）
+    private func noteDrops(_ d: Int, player p: AVPlayer) {
+        let info = ProcessInfo.processInfo
+        let thermal = info.thermalState
+        let hot = thermal == .serious || thermal == .critical
+        let compat = source?.compatApplied ?? .off
+        plog("dropped \(d) video frames, thermal \(Self.thermalName(thermal)), low power \(info.isLowPowerModeEnabled ? "on" : "off"), compat \(compat.rawValue)\(Compat.legacyDevice ? ", legacy device" : ""), \(source?.video?.summary ?? "-")")
+        // 投屏、在后台（画面没在本机画）：掉帧数不说明解码跟不上，不算
+        guard d >= 24, !p.isExternalPlaybackActive, UIApplication.shared.applicationState == .active else { return }
+        let now = Date()
+        // 刚跳过位置（拖了进度条、接着放）：那一下掉的不算
+        if let j = lastTimeJump, now.timeIntervalSince(j) < 6 { return }
+        dropBursts = dropBursts.filter { now.timeIntervalSince($0) < 120 } + [now]
+        guard dropBursts.count >= 2, compat != .off || Compat.legacyDevice || hot else { return }
+        switchToLighterVersion()
+    }
+
+    private static func thermalName(_ t: ProcessInfo.ThermalState) -> String {
+        switch t {
+        case .nominal: return "nominal"
+        case .fair: return "fair"
+        case .serious: return "serious"
+        case .critical: return "critical"
+        @unknown default: return "\(t.rawValue)"
         }
     }
 
@@ -884,18 +940,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
 
     /// 增强兼容也放不了：这部电影还有别的版本（同一个 TMDB 编号），挑一个规格更低的（不是杜比视界 / 不是 HDR / 不是 4K / 不是 HEVC 的优先）重新开始
     private func fallBackToVersion() -> Bool {
-        guard let model, let req = current, req.seriesPath == nil,
-              let v = model.videos.first(where: { $0.path == req.path }) else { return false }
+        guard let model, let req = current, let alt = otherVersion(of: req, lower: false) else { return false }
         let mine = Self.risk(req.name)
-        // 风险不高于这一个的（同风险的也试：比如两个 4K 杜比视界，一个 5 档一个 8 档，8 档增强级能按 HDR10 放）；
-        // 风险低的先试，同风险的挑大的（1080p 的 H.264 比 720p 的先试）
-        let alt = model.versions(of: v)
-            .filter { $0.path != req.path && !versionsTried.contains($0.path) && Self.risk($0.name) <= mine }
-            .min { a, b in
-                let ra = Self.risk(a.name), rb = Self.risk(b.name)
-                return ra != rb ? ra < rb : (a.size ?? 0) > (b.size ?? 0)
-            }
-        guard let alt else { return false }
         versionsTried.insert(req.path)
         versionsTried.insert(alt.path)
         plog("start failed with enhanced compat, switching to another version (risk \(mine) → \(Self.risk(alt.name)))")
@@ -906,6 +952,82 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         next.name = alt.name
         begin(next)
         return true
+    }
+
+    /// 这部电影的另一个版本（同一个 TMDB 编号，没试过的）。lower：只要风险比这一个低的（掉帧时换：同风险的一样吃力）；
+    /// 否则风险不高于这一个的（同风险的也试：比如两个 4K 杜比视界，一个 5 档一个 8 档，8 档增强级能按 HDR10 放）。
+    /// 风险低的先试，同风险的挑大的（1080p 的 H.264 比 720p 的先试）
+    private func otherVersion(of req: PlayRequest, lower: Bool) -> Video? {
+        guard let model, req.seriesPath == nil, let v = model.videos.first(where: { $0.path == req.path }) else { return nil }
+        let mine = Self.risk(req.name)
+        return model.versions(of: v)
+            .filter { $0.path != req.path && !versionsTried.contains($0.path) }
+            .filter { lower ? Self.risk($0.name) < mine : Self.risk($0.name) <= mine }
+            .min { a, b in
+                let ra = Self.risk(a.name), rb = Self.risk(b.name)
+                return ra != rb ? ra < rb : (a.size ?? 0) > (b.size ?? 0)
+            }
+    }
+
+    /// 开播以后一直掉帧（noteDrops）：换到这部片规格更低的版本，从现在的位置接着放（这一次点播放只换一次）。
+    /// 和自动恢复一样：画面留在屏上、上方一小块提示；取片源这会儿人按了暂停的，换上以后还停着。取不到就接着放现在这个
+    private func switchToLighterVersion() {
+        guard !dropSwitchUsed, startedPlaying, !recovering, !gaveUp, reloadTask == nil, !inPiP,
+              UIApplication.shared.applicationState == .active,
+              let req = current, let s = source, let alt = otherVersion(of: req, lower: true) else { return }
+        dropSwitchUsed = true
+        versionsTried.insert(req.path)
+        versionsTried.insert(alt.path)
+        plog("dropping frames, switching to a lighter version (risk \(Self.risk(req.name)) → \(Self.risk(alt.name)))")
+        recovering = true
+        recoverWantsPlay = pausedAt == nil
+        reconnecting(Self.lighter)
+        var n = req
+        n.path = alt.path
+        n.name = alt.name
+        // 定成 let 再给下面的 Task 用（不在并发闭包里捕获 var）
+        let next = n
+        // 还走现在这条线路（它是好的，跟不上的是解码）
+        let route: MediaRoute = (base: s.base, viaPass: s.viaPass)
+        reloadGen += 1
+        let gen = reloadGen
+        reloadTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let ns = try await self.resolve(next, route: route)
+                guard gen == self.reloadGen else { return }
+                self.reloadTask = nil
+                guard self.controller != nil || self.inPiP else { return }
+                // 旧的这会儿还在放：位置取换上前那一刻的
+                if let pos = self.capturePosition() { self.resumeOverride = pos }
+                self.resumePaused = self.recovering ? !self.recoverWantsPlay : self.pausedAt != nil
+                // 新版本是另一份片源：本机预先缓存、解码出错重接一次都从头算
+                self.bypassPrecache = false
+                self.formatRetryUsed = false
+                // 文件名上的杜比视界 / HDR 判断跟着换（和 begin() 一样；show() 再按 info.json 更新）
+                self.controller?.tabletop.show(next)
+                self.controller?.interpolation.prepare(name: next.name)
+                self.show(ns, next)
+                // 「继续观看」里不留同一部片的两张卡：旧版本刚存下的进度挪到新版本名下（之后照常按新版本存）
+                if let pb = self.model?.playback, var e = pb.entry(req.path) {
+                    pb.finish(req.path)
+                    e.path = next.path
+                    e.name = next.name
+                    e.updated = Date()
+                    pb.update(e)
+                }
+            } catch {
+                guard gen == self.reloadGen else { return }
+                plog("lighter version not available: \(PlayerErrorText.code(error))")
+                if self.recovering {
+                    self.recovering = false
+                    // 这会儿人按了暂停：记成人停的（之后要恢复也停着）
+                    if !self.recoverWantsPlay { self.pausedAt = .distantPast }
+                    PlayerReconnectHUD.shared.hide()
+                }
+                self.reloadEnded()
+            }
+        }
     }
 
     /// 这个版本有多「挑设备」：杜比视界 4、HDR 2、4K 以上 2、HEVC 1（越小越容易放）
@@ -1153,7 +1275,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
 
     // MARK: 看门狗
 
-    /// 片源在等（起播、卡住、跳到接着放的位置）却一点没往前走：缓冲够了还在等就推一下马上放；开播以后 20 秒（起播前 25 秒）
+    /// 片源在等（起播、卡住、跳到接着放的位置）却一点没往前走：开播以后 20 秒（起播前 25 秒）
     /// 位置没动、缓冲没长、也没收到数据，走恢复（经加速入口的先把入口记坏）。5 秒看一次，换了 item、关掉就停
     private func watch(_ item: AVPlayerItem) {
         watchdog?.cancel()
@@ -1198,13 +1320,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
                     // 开播以后从开始等算起（最多早 5 秒）；起播前、新片源还没准备好的，从挂上这个 item 算起
                     stuckSince = (self.startedPlaying && it.status == .readyToPlay) ? now.addingTimeInterval(-5) : attachedAt
                 }
-                // 缓冲够了还在等（「尽量不卡」等得太保守）：推一下，马上放。推了还是不走的，下面照样按时间走恢复
-                if p.timeControlStatus == .waitingToPlayAtSpecifiedRate, it.status == .readyToPlay,
-                   p.reasonForWaitingToPlay == .toMinimizeStalls || p.reasonForWaitingToPlay == .evaluatingBufferingRate,
-                   ahead >= 8 || it.isPlaybackBufferFull || it.isPlaybackLikelyToKeepUp {
-                    plog(String(format: "nudge: %.0f s buffered", ahead))
-                    p.playImmediately(atRate: p.rate > 0 ? p.rate : 1)
-                }
+                // 在等就让它等，不「推一下」强行放（playImmediately）：音轨单独一路（转码的 t0、换了语种的 a1…）时，
+                // 缓冲看到的多半是跑在前面的音频，强行放就只有声音在走、画面停在一帧等下一段视频。什么时候接着放交给系统
                 let limit: TimeInterval = self.startedPlaying ? 20 : 25
                 if let s = stuckSince, now.timeIntervalSince(s) >= limit {
                     plog("no progress for \(Int(now.timeIntervalSince(s))) s", error: true)

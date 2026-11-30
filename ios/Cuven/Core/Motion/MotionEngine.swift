@@ -23,6 +23,7 @@ import VideoToolbox
 // （上限 90 ms，按实际需要自己收敛，慢慢放回）。还没估完的那一对先原样显示前一帧（等于那一小段没插帧）。
 //
 // 所有状态只在渲染线程上改；别的线程（主线程、GPU 完成回调、VideoToolbox 回调）一律把闭包投到信箱里，下一次刷新时执行。
+// 例外是「心跳」（最后上屏、最后出画面、最后一次刷新回调的时刻）：加锁，主线程直接读，用来发现这一层停在一帧上。
 
 enum MotionTuning {
     static let baseWidth = 960
@@ -300,7 +301,36 @@ final class MotionEngine: NSObject, CAMetalDisplayLinkDelegate, @unchecked Senda
         var neuralMs = 0.0
         var neuralShare = 0.0
         var presented = 0
+        /// 最后一张真正上了屏的画面的时刻（主机时间；0：还没有）
+        var lastPresentHost: CFTimeInterval = 0
         var failure: String?
+    }
+
+    /// 心跳：主线程直接读（加锁，不走信箱——渲染线程、刷新回调卡住时信箱里的快照也回不来）。
+    /// 叠加层靠它看「播着却好一会儿没有新画面上屏」，先把这一层藏起来，露出下面一直在走的系统画面
+    struct Heartbeat: Sendable {
+        /// 最后一张真正上了屏的画面（presentedTime，主机时间；0：还没报上来过）
+        var presented: CFTimeInterval = 0
+        /// 最后一次画了新内容（提交那一刻；层藏着时也照样画，靠它看接上了没有）
+        var drawn: CFTimeInterval = 0
+        var draws = 0
+        /// 刷新回调最后一次来
+        var step: CFTimeInterval = 0
+    }
+
+    private let beatLock = NSLock()
+    private var beat = Heartbeat()
+
+    var heartbeat: Heartbeat {
+        beatLock.lock()
+        defer { beatLock.unlock() }
+        return beat
+    }
+
+    private func markBeat(_ change: (inout Heartbeat) -> Void) {
+        beatLock.lock()
+        change(&beat)
+        beatLock.unlock()
     }
 
     private let gpu: MotionGPU
@@ -450,6 +480,7 @@ final class MotionEngine: NSObject, CAMetalDisplayLinkDelegate, @unchecked Senda
             s.neuralMs = self.statNeuralMs * 1000
             s.neuralShare = self.neuralShare
             s.presented = self.presented
+            s.lastPresentHost = self.heartbeat.presented
             s.failure = self.failure
             done(s)
         }
@@ -508,10 +539,13 @@ final class MotionEngine: NSObject, CAMetalDisplayLinkDelegate, @unchecked Senda
     }
 
     private func step(drawable: any CAMetalDrawable, presentAt: CFTimeInterval) {
+        markBeat { $0.step = CACurrentMediaTime() }
         presentTarget = presentAt
         drainMailbox()
         tick += 1
         gpu.expire(tick: tick)
+        // 纹理缓存里不再用的映射隔一会儿清一次：留着会拖住解码器的缓冲，它出不了新帧
+        if tick % 30 == 0 { CVMetalTextureCacheFlush(gpu.cache, 0) }
         guard failure == nil else { return }
         let host = CACurrentMediaTime()
         rollWindow(host)
@@ -695,6 +729,7 @@ final class MotionEngine: NSObject, CAMetalDisplayLinkDelegate, @unchecked Senda
         lastNow = nil
         lastContent = nil
         lastDrawKey = nil
+        CVMetalTextureCacheFlush(gpu.cache, 0)
     }
 
     private func dropAll() {
@@ -1109,6 +1144,7 @@ final class MotionEngine: NSObject, CAMetalDisplayLinkDelegate, @unchecked Senda
         let slack = 0.6 / Double(max(source.displayRate, 30))
         drawable.addPresentedHandler { [weak self] d in
             let t = d.presentedTime
+            if t > 0 { self?.markBeat { $0.presented = max($0.presented, t) } }
             guard t <= 0 || t - target > slack else { return }
             self?.post { [weak self] in self?.windowLate += 1 }
         }
@@ -1130,6 +1166,11 @@ final class MotionEngine: NSObject, CAMetalDisplayLinkDelegate, @unchecked Senda
         }
         cb.present(drawable)
         cb.commit()
+        let drawnAt = CACurrentMediaTime()
+        markBeat {
+            $0.drawn = drawnAt
+            $0.draws += 1
+        }
     }
 
     private func uniforms(phi: Float, mode: Float, drawable: any CAMetalDrawable) -> MFDraw {
