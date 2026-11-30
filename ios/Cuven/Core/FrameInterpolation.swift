@@ -35,6 +35,12 @@ import os
 // —— 两条管线共用 ——
 // 字幕：这一层盖住了系统画面，也就盖住了系统画的字幕。所以插帧开着时字幕由这里画（AVPlayerItemLegibleOutput，
 // 同时让系统不画，免得两份）；插帧停下（半折、画中画、倍速、投屏、退到后台、过热、低电量模式、出错）时把字幕交还给系统。
+//
+// 不停在一帧上（用户反馈「画面卡在某一帧、声音照常，几秒后恢复，反复」）：这一层盖着的系统画面一直是活的
+// （suppressesPlayerRendering = false）。播着、这一层约 0.35 秒没有新画面，就先把它藏起来露出系统画面；新画面又接上了再露出来。
+// 放弃要算数：30 秒里卡了三回、引擎出错、播放器自己在丢帧（解码吃紧：约 5 秒丢 24 帧以上），这一部就不再插——按片名记住
+// （自动恢复会换 item、甚至换线路；过热、暂停再接也都不重新开），关掉播放器时忘掉。过热停下后要凉够一分钟才重新开。
+// 不插的时候不往 item 上挂取帧的输出（系统插帧那一路停下时也摘掉），不给解码多添一份活。
 
 private let interpLog = Logger(subsystem: "us.cuven.tv", category: "interpolation")
 
@@ -184,7 +190,16 @@ final class InterpolationEngine: @unchecked Sendable {
     private var busy = false
     private var delay = 0.0
     /// 最后送进显示层的那一帧的显示时刻（已含 delay）
-    private var lastEnqueued: Double?
+    private var lastEnqueued: Double? {
+        didSet {
+            edgeLock.lock()
+            edge = lastEnqueued
+            edgeLock.unlock()
+        }
+    }
+    /// lastEnqueued 的副本，加锁给主线程读（这个队列卡住时也读得到）：时基走过了它，显示层就停在最后一帧上
+    private let edgeLock = NSLock()
+    private var edge: Double?
     private var consecutiveErrors = 0
 
     private var callMs = 0.0
@@ -261,6 +276,13 @@ final class InterpolationEngine: @unchecked Sendable {
                 self.sessionOpen = false
             }
         }
+    }
+
+    /// 显示层里排到了哪一刻（播放器时基上的时间；nil：刚清空、还没送）。任何线程都能调
+    func queuedUntil() -> Double? {
+        edgeLock.lock()
+        defer { edgeLock.unlock() }
+        return edge
     }
 
     func snapshot(_ done: @escaping @Sendable (Snapshot) -> Void) {
@@ -737,6 +759,23 @@ private final class LegibleRelay: NSObject, AVPlayerItemLegibleOutputPushDelegat
     }
 }
 
+/// 比一个 item 活得长的记忆（主线程）：
+///   · 哪一部已经放弃插帧：按片名记（自动恢复会换 item、换线路，地址和 item 都会变），播放器关掉时清空；
+///   · 最后一次看到过热的时刻：整台设备的事，凉够一分钟才重新开（不在过热线上来回开关、来回挂输出）
+@MainActor
+private enum InterpolationMemory {
+    static var verdicts: [String: String] = [:]
+    static var lastHot: CFTimeInterval?
+    private static var closeObserver: NSObjectProtocol?
+
+    static func watchClose() {
+        guard closeObserver == nil else { return }
+        closeObserver = NotificationCenter.default.addObserver(forName: .cuvenPlayerClosed, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { InterpolationMemory.verdicts.removeAll() }
+        }
+    }
+}
+
 @MainActor
 final class FrameInterpolationOverlay {
     private let root = InterpolationRootView()
@@ -770,9 +809,39 @@ final class FrameInterpolationOverlay {
     private var motionCrop = SIMD4<Float>(1, 1, 0, 0)
     private var motionRoutes = false
     private var motionShown = false
-    private var motionStarted = Date()
+    private var motionStarted: CFTimeInterval = 0
     private var motionNeural = true
     private var motionHDR = false
+    private var motionStallsSeen = 0
+    private var systemStallsSeen = 0
+
+    // 不停在一帧上（两路共用；同一时间只有一路在跑）
+    /// 播放器这一回从什么时候起一直在播（暂停、缓冲、拖动时是 nil）
+    private var playingSince: CFTimeInterval?
+    /// 这一层停在一帧上、先藏起来了
+    private var staleHidden = false
+    private var hiddenAt: CFTimeInterval = 0
+    private var shownSince: CFTimeInterval = 0
+    /// 进度刚跳过（拖动、快进快退）：新位置的帧要一会儿才出来，这 1 秒里不算停住
+    private var jumpedAt: CFTimeInterval = 0
+    private var hiddenDraws = 0
+    private var freshStreak = 0
+    private var staleHides = 0
+    /// 这一部卡过的回（开始的时刻，留 30 秒）；同一回里接连报的只算一次
+    private var stallEpisodes: [CFTimeInterval] = []
+    private var lastStallEvent: CFTimeInterval = -1000
+    /// 播放器自己丢的帧（访问日志）：插帧开着时每秒取一次，留 5 秒多
+    private var dropSamples: [(t: CFTimeInterval, n: Int)] = []
+    private var dropEvent = -1
+    private var lastDropCheck: CFTimeInterval = 0
+    /// 最后一次往 item 上挂取帧输出的时刻：挂上那一下解码管线要重新配置，会丢几帧，头 2 秒不算
+    private var outputAddedAt: CFTimeInterval = 0
+    private var dropRecent = 0
+
+    /// 这一部的身份：片名（prepare 给的）；没有就用地址的路径（不带主机和端口）
+    private var titleName = ""
+    /// 现在这个 item 属于哪一部（换 item 时定下：自动恢复换的 item 还是同一部）
+    private var itemKey = ""
 
     private var sourceInfo: HLSVideoInfo?
     private var nameSaysHDR = false
@@ -794,6 +863,7 @@ final class FrameInterpolationOverlay {
         container.addSubview(root)
         legibleRelay.onText = { [weak self] text in self?.root.setSubtitle(text) }
         root.onLayout = { [weak self] in self?.layoutMotion() }
+        InterpolationMemory.watchClose()
     }
 
     /// 播放器弹出来（含画中画还原）：开始看片源
@@ -833,11 +903,13 @@ final class FrameInterpolationOverlay {
         decided = false
         pictureInPicture = false
         inBackground = false
+        playingSince = nil
         MotionGPU.shared?.drain()
     }
 
     /// 点了播放 / 换了一集：先按文件名判断（「杜比视界」「HDR」）；服务器的 info.json 晚一点来
     func prepare(name: String) {
+        titleName = name
         let specs = FileName.specs(name)
         nameSaysDolby = specs.contains("杜比视界")
         nameSaysHDR = specs.contains { $0.hasPrefix("HDR") }
@@ -871,6 +943,11 @@ final class FrameInterpolationOverlay {
         let mode = FrameInterpolation.mode
         let current = player()?.currentItem
         if current !== item { switchItem(to: current) }
+        if player()?.timeControlStatus == .playing {
+            if playingSince == nil { playingSince = CACurrentMediaTime() }
+        } else {
+            playingSince = nil
+        }
 
         if mode == .off {
             if engine != nil || motion != nil { tearDown() }
@@ -898,11 +975,19 @@ final class FrameInterpolationOverlay {
             if running, blocked != engineBlocked {
                 engineBlocked = blocked
                 engine.setPaused(blocked)
+                // 停下时取帧的输出也摘掉（播放器不用再给它出帧）；接着插时再挂回去
+                setSystemOutput(!blocked)
                 setLegible(!blocked)
+                // 停下时显示层清空了（下面就是系统画面）：藏着的标记一并收回
+                if blocked, staleHidden { showAgain(root.video) }
             }
-            if running { status = block.map { "暂停（\($0)）" } ?? "插帧中" }
-            engine.snapshot { snap in
-                Task { @MainActor [weak self] in self?.received(snap, from: engine) }
+            if running, !staleHidden { status = block.map { "暂停（\($0)）" } ?? "插帧中" }
+            // 放弃了（拆掉了）就不再要快照
+            let gaveUp = running && !blocked && (guardStaleSystem(engine) || checkDrops())
+            if !gaveUp {
+                engine.snapshot { snap in
+                    Task { @MainActor [weak self] in self?.received(snap, from: engine) }
+                }
             }
         } else if let motion {
             if let block {
@@ -910,10 +995,9 @@ final class FrameInterpolationOverlay {
                 tearDown()
                 decided = false
                 status = "暂停（\(block)）"
-            } else if !motionShown, player()?.rate == 1, Date().timeIntervalSince(motionStarted) > 6 {
-                // 播着，却一直没有一帧上屏（显示层没转起来）：这一集不插了，画面一直是系统播放器的
-                tearDown()
-                verdict("显示层没有启动，原样播放")
+            } else if !motionShown, let since = playingSince, CACurrentMediaTime() - max(since, motionStarted) > 6 {
+                // 一直在播，却一直没有一帧上屏（显示层没转起来）：这一部不插了，画面一直是系统播放器的
+                giveUp("显示层没有启动，原样播放")
             } else {
                 layoutMotion()
                 let routes = FrameInterpolation.diagnostics == .routes
@@ -921,12 +1005,17 @@ final class FrameInterpolationOverlay {
                     motionRoutes = routes
                     motion.setShowRoutes(routes)
                 }
-                motion.snapshot { snap in
-                    Task { @MainActor [weak self] in self?.received(snap, from: motion) }
+                if !guardStaleMotion(motion), !checkDrops() {
+                    motion.snapshot { snap in
+                        Task { @MainActor [weak self] in self?.received(snap, from: motion) }
+                    }
                 }
             }
         } else if !decided {
-            if let block {
+            if let why = InterpolationMemory.verdicts[stickyKey] {
+                // 这一部已经放弃过（自动恢复换了 item、过热或暂停后又能插了）：不重新开
+                verdict(why)
+            } else if let block {
                 status = "暂停（\(block)）"
             } else if mode == .motion {
                 decideMotion()
@@ -948,7 +1037,16 @@ final class FrameInterpolationOverlay {
         let rate = p?.rate ?? 0
         if rate != 0, abs(rate - 1) > 0.01 { return "倍速" }
         let thermal = ProcessInfo.processInfo.thermalState
-        if thermal == .serious || thermal == .critical { return "设备过热" }
+        let now = CACurrentMediaTime()
+        if thermal == .serious || thermal == .critical {
+            InterpolationMemory.lastHot = now
+            return "设备过热"
+        }
+        // 过热停下以后，要凉够一分钟（.fair 及以下）才重新开：不在过热线上来回开关、来回给 item 挂输出
+        if let hot = InterpolationMemory.lastHot {
+            if now - hot < 60 { return "设备降温中" }
+            InterpolationMemory.lastHot = nil
+        }
         if ProcessInfo.processInfo.isLowPowerModeEnabled { return "低电量模式" }
         return nil
     }
@@ -957,8 +1055,12 @@ final class FrameInterpolationOverlay {
         guard e === engine else { return }
         snapshot = snap
         if let failure = snap.failure {
-            tearDown()
-            verdict(failure)
+            giveUp(failure)
+            return
+        }
+        if snap.stalls > systemStallsSeen {
+            systemStallsSeen = snap.stalls
+            _ = noteStall("系统插帧送不出帧", merge: true)
         }
     }
 
@@ -966,10 +1068,155 @@ final class FrameInterpolationOverlay {
         guard e === motion else { return }
         motionSnapshot = snap
         if let failure = snap.failure {
-            tearDown()
-            verdict(failure)
-        } else if snap.presented > 0 {
+            giveUp(failure)
+            return
+        }
+        if snap.stalls > motionStallsSeen {
+            motionStallsSeen = snap.stalls
+            if noteStall("自研取不到画面", merge: true) { return }
+        }
+        if snap.presented > 0, !staleHidden { status = "插帧中" }
+    }
+
+    // MARK: 不停在一帧上、放弃要算数
+
+    /// 「这一部」的记法：模式 + 片名（换了模式算重新试）
+    private var stickyKey: String { FrameInterpolation.mode.rawValue + "|" + itemKey }
+
+    private static func titleKey(name: String, item: AVPlayerItem?) -> String {
+        if !name.isEmpty { return name }
+        // 没有片名：地址的路径（主机、端口、查询都不要——自动恢复会换线路）
+        return (item?.asset as? AVURLAsset)?.url.path ?? ""
+    }
+
+    /// 这一部不插了：拆掉、记住（换 item、过热、暂停再接都不重新开；关掉播放器时忘掉）
+    private func giveUp(_ why: String) {
+        tearDown()
+        if InterpolationMemory.verdicts.count >= 64 { InterpolationMemory.verdicts.removeAll() }
+        InterpolationMemory.verdicts[stickyKey] = why
+        verdict(why)
+    }
+
+    /// 记一回卡住。merge：和前一次相隔不到 2 秒的算同一回（引擎在一次长卡里会接连报）。
+    /// 30 秒里三回：这一部不插了。返回 true 表示已经放弃（拆掉了）
+    private func noteStall(_ what: String, merge: Bool) -> Bool {
+        let now = CACurrentMediaTime()
+        let same = now - lastStallEvent < 2
+        lastStallEvent = now
+        if merge, same { return false }
+        stallEpisodes.append(now)
+        stallEpisodes.removeAll { now - $0 > 30 }
+        ilog("stall: \(what) (\(stallEpisodes.count) in 30 s)")
+        guard stallEpisodes.count >= 3 else { return false }
+        giveUp("30 秒里卡了 \(stallEpisodes.count) 回，这一部改回原样播放")
+        return true
+    }
+
+    private func hideStale(_ view: UIView, _ what: String) -> Bool {
+        view.isHidden = true
+        staleHidden = true
+        hiddenAt = CACurrentMediaTime()
+        freshStreak = 0
+        staleHides += 1
+        status = "画面停住了，先露出系统画面"
+        return noteStall(what, merge: false)
+    }
+
+    private func showAgain(_ view: UIView) {
+        view.isHidden = false
+        staleHidden = false
+        freshStreak = 0
+        shownSince = CACurrentMediaTime()
+    }
+
+    /// 自研那一层不能停在一帧上（下面的系统画面一直是活的）。播着、约 0.35 秒没有新画面上屏 → 先藏起来；
+    /// 藏着时又在连着画新画面（连着两次检查都看到）→ 露出来。这个计时器在主线程上，渲染线程卡住时照样跑。
+    /// 返回 true 表示已经放弃（拆掉了）
+    private func guardStaleMotion(_ e: MotionEngine) -> Bool {
+        guard motionShown, let view = root.metal else { return false }
+        let now = CACurrentMediaTime()
+        let beat = e.heartbeat
+        if !staleHidden {
+            hiddenDraws = beat.draws
+            guard let since = playingSince else { return false }
+            // 上屏时刻一直报不上来（presentedTime 是 0）就按画的时刻算
+            let last = beat.presented > 0 ? beat.presented : beat.drawn
+            guard now - max(last, since, shownSince) > 0.35, now - jumpedAt > 1 else { return false }
+            ilog("motion stale: \(Int((now - last) * 1000)) ms without a new frame, showing the system picture")
+            return hideStale(view, "自研画面停住")
+        }
+        let newDraws = beat.draws - hiddenDraws
+        hiddenDraws = beat.draws
+        if beat.drawn > hiddenAt, now - beat.drawn < 0.15, newDraws >= 2 {
+            freshStreak += 1
+        } else {
+            freshStreak = 0
+        }
+        if freshStreak >= 2 {
+            showAgain(view)
             status = "插帧中"
+        } else if playingSince != nil, now - hiddenAt > 1, now - beat.step > 0.5 {
+            // 藏起来以后刷新回调也不来了（藏着的层可能就不要画面了）：露出来试一下；还是接不上会再藏、再记一回
+            showAgain(view)
+        }
+        return false
+    }
+
+    /// 系统插帧那一层也一样：时基走过了显示层里最后一帧约 0.35 秒（送晚了）→ 先藏起来；又送到前头了 → 露出来。
+    /// 返回 true 表示已经放弃（拆掉了）
+    private func guardStaleSystem(_ e: InterpolationEngine) -> Bool {
+        guard let timebase = item?.timebase else { return false }
+        let time = CMTimebaseGetTime(timebase)
+        guard time.isNumeric else { return false }
+        let now = time.seconds
+        let edge = e.queuedUntil()
+        if !staleHidden {
+            let host = CACurrentMediaTime()
+            guard let since = playingSince, host - max(since, shownSince) > 0.35, host - jumpedAt > 1,
+                  let edge, now - edge > 0.35 else { return false }
+            ilog("system stale: \(Int((now - edge) * 1000)) ms behind, showing the system picture")
+            return hideStale(root.video, "系统插帧送晚了")
+        }
+        if let edge, edge > now {
+            showAgain(root.video)
+            status = "插帧中"
+        }
+        return false
+    }
+
+    /// 解码吃紧（播放器自己在丢帧：访问日志的 numberOfDroppedVideoFrames）：插帧开着时约 5 秒涨了 24 帧以上，
+    /// 这一部不插了（取帧、画面都在跟解码抢）。每秒最多看一次。返回 true 表示已经放弃（拆掉了）
+    private func checkDrops() -> Bool {
+        let now = CACurrentMediaTime()
+        guard now - lastDropCheck >= 1 else { return false }
+        lastDropCheck = now
+        guard let item, let events = item.accessLog()?.events, let ev = events.last else { return false }
+        let n = ev.numberOfDroppedVideoFrames
+        guard n >= 0 else { return false }
+        // 换了一段日志（换线路、换码率）、数字往回走了、没在播、刚拖动过、刚挂上取帧输出：从这里重新量
+        if events.count != dropEvent || (dropSamples.last.map { n < $0.n } ?? false)
+            || playingSince == nil || now - jumpedAt < 2 || now - outputAddedAt < 2 {
+            dropEvent = events.count
+            dropSamples = []
+        }
+        dropSamples.append((t: now, n: n))
+        dropSamples.removeAll { now - $0.t > 5.5 }
+        dropRecent = n - (dropSamples.first?.n ?? n)
+        guard dropRecent >= 24 else { return false }
+        ilog("dropped \(dropRecent) video frames in ~5 s while interpolating, thermal \(ProcessInfo.processInfo.thermalState.rawValue)")
+        giveUp("播放器在丢帧（约 5 秒 \(dropRecent) 帧），这一部改回原样播放")
+        return true
+    }
+
+    /// 系统插帧那一路的取帧输出：停下时摘掉，接着插时挂回去
+    private func setSystemOutput(_ on: Bool) {
+        guard let output, let item else { return }
+        let attached = item.outputs.contains { $0 === output }
+        if on, !attached {
+            item.add(output)
+            outputAddedAt = CACurrentMediaTime()
+        } else if !on, attached {
+            item.remove(output)
         }
     }
 
@@ -978,6 +1225,14 @@ final class FrameInterpolationOverlay {
         if let itemObserver { NotificationCenter.default.removeObserver(itemObserver) }
         itemObserver = nil
         item = current
+        // 换成别的一部才从头数卡了几回；自动恢复换的 item 还是同一部
+        let key = Self.titleKey(name: titleName, item: current)
+        if key != itemKey {
+            itemKey = key
+            stallEpisodes = []
+            lastStallEvent = -1000
+            staleHides = 0
+        }
         decided = false
         status = "等待片源"
         header = ""
@@ -988,6 +1243,7 @@ final class FrameInterpolationOverlay {
                 Task { @MainActor [weak self] in
                     self?.engine?.reset()
                     self?.motion?.reset()
+                    self?.jumpedAt = CACurrentMediaTime()
                 }
             }
         }
@@ -1066,6 +1322,7 @@ final class FrameInterpolationOverlay {
         let out = AVPlayerItemVideoOutput(pixelBufferAttributes: attrs)
         out.suppressesPlayerRendering = false
         item.add(out)
+        outputAddedAt = CACurrentMediaTime()
         motionOutput = out
 
         let view = root.makeMetal()
@@ -1098,7 +1355,8 @@ final class FrameInterpolationOverlay {
         motionSize = CGSize(width: w, height: h)
         motionSnapshot = nil
         motionShown = false
-        motionStarted = Date()
+        motionStarted = CACurrentMediaTime()
+        motionStallsSeen = 0
         motionRoutes = FrameInterpolation.diagnostics == .routes
         motionCrop = SIMD4(1, 1, 0, 0)
         layoutMotion(force: true)
@@ -1114,6 +1372,7 @@ final class FrameInterpolationOverlay {
     private func firstPresent(_ e: MotionEngine) {
         guard e === motion, !motionShown else { return }
         motionShown = true
+        shownSince = CACurrentMediaTime()
         root.metal?.metalLayer.isOpaque = true
         setLegible(true)
         status = "插帧中"
@@ -1222,6 +1481,7 @@ final class FrameInterpolationOverlay {
         let out = AVPlayerItemVideoOutput(pixelBufferAttributes: attrs)
         out.suppressesPlayerRendering = false
         item.add(out)
+        outputAddedAt = CACurrentMediaTime()
         output = out
 
         let layer = root.video.displayLayer
@@ -1232,6 +1492,7 @@ final class FrameInterpolationOverlay {
         running = false
         engineBlocked = false
         snapshot = nil
+        systemStallsSeen = 0
         header = "\(w)×\(h) · \(FrameInterpolation.fourCC(format)) · 屏幕 \(rate) Hz"
         status = "正在载入插帧模型"
         ilog("start \(w)x\(h) \(FrameInterpolation.fourCC(format)) source \(FrameInterpolation.rate(fps)) fps, display \(rate) Hz; \(formatsLine)")
@@ -1243,8 +1504,7 @@ final class FrameInterpolationOverlay {
     private func started(_ e: InterpolationEngine, error: String?) {
         guard e === engine else { return }
         if let error {
-            tearDown()
-            verdict(error)
+            giveUp(error)
             return
         }
         running = true
@@ -1284,6 +1544,17 @@ final class FrameInterpolationOverlay {
         motionSnapshot = nil
         motionShown = false
         root.removeMetal()
+
+        // 藏着的标记收回（系统插帧的显示层是常驻的，上面已经清空；自研的显示层整张拆掉了）
+        if root.video.isHidden { root.video.isHidden = false }
+        staleHidden = false
+        freshStreak = 0
+        shownSince = 0
+        motionStallsSeen = 0
+        systemStallsSeen = 0
+        dropSamples = []
+        dropEvent = -1
+        dropRecent = 0
 
         setLegible(false)
     }
@@ -1334,7 +1605,8 @@ final class FrameInterpolationOverlay {
                 lines.append(String(format: "估运动 %.1f ms · 出画面 %.1f ms", s.analysisMs, s.drawMs))
                 lines.append("可信 \(Int((s.trusted * 100).rounded()))% · 切镜 \(s.cuts) · 没赶上 \(s.misses) · 重接 \(s.stalls)")
                 lines.append("节拍 \(s.cadence.isEmpty ? "—" : s.cadence) · 并掉重复帧 \(s.merged) · 太乱不插 \(s.chaos)")
-                lines.append(String(format: "晚上屏 %.0f 次/秒", s.latePresents))
+                let sincePresent = s.lastPresentHost > 0 ? (CACurrentMediaTime() - s.lastPresentHost) * 1000 : 0
+                lines.append(String(format: "晚上屏 %.0f 次/秒 · 上次上屏 %.0f ms 前", s.latePresents, sincePresent))
                 lines.append(String(format: "神经关键帧 %@ · 用上 %.0f%% · %.1f ms", s.neuralState, s.neuralShare * 100, s.neuralMs))
             }
         } else {
@@ -1357,6 +1629,11 @@ final class FrameInterpolationOverlay {
                 lines.append(String(format: "每次 %.1f ms · 延后 %ld ms", s.callMs, Int(s.delayMs.rounded())))
                 lines.append("迟到 \(s.late) · 切镜 \(s.cuts) · 出错 \(s.errors) · 重接 \(s.stalls)")
             }
+        }
+        if staleHides > 0 || !stallEpisodes.isEmpty || dropRecent > 0 {
+            let now = CACurrentMediaTime()
+            let recent = stallEpisodes.filter { now - $0 <= 30 }.count
+            lines.append("停住让开 \(staleHides) 次 · 30 秒内卡 \(recent) 回 · 播放器丢帧 \(dropRecent)/5 秒")
         }
         let text = lines.joined(separator: "\n")
         if root.hud.text != text {
