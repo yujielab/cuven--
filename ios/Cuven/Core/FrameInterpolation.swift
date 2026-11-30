@@ -1212,7 +1212,7 @@ final class FrameInterpolationOverlay {
     private func setSystemOutput(_ on: Bool) {
         guard let output, let item else { return }
         let attached = item.outputs.contains { $0 === output }
-        if on, !attached, item.canAdd(output) {
+        if on, !attached {
             item.add(output)
             outputAddedAt = CACurrentMediaTime()
         } else if !on, attached {
