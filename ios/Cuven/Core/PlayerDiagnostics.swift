@@ -667,13 +667,16 @@ final class PlayerDiagnosticsHUD: UIView {
         guard let s, !s.isEmpty else { return "" }
         // 一串 contains("x") || … 每个都有好几种重载，类型检查慢：换成一次查字符表
         let marks: Set<Character> = ["/", "?", "=", "%", "&", "@"]
-        let words = s.split(whereSeparator: \.isWhitespace).filter { w in
-            if w.contains(where: { marks.contains($0) }) { return false }
+        var out = ""
+        for w in s.split(whereSeparator: { $0.isWhitespace }) {
+            let word = String(w)
+            if word.contains(where: { marks.contains($0) }) { continue }
             // 中间带点的（a.mkv、主机名）：可能是文件名
-            if let dot = w.firstIndex(of: "."), w.index(after: dot) != w.endIndex { return false }
-            return true
+            if let dot = word.firstIndex(of: "."), word.index(after: dot) != word.endIndex { continue }
+            if !out.isEmpty { out += " " }
+            out += word
         }
-        return clip(words.map(String.init).joined(separator: " "), 40)
+        return clip(out, 40)
     }
 
     nonisolated private static func clip(_ s: String, _ n: Int) -> String {
