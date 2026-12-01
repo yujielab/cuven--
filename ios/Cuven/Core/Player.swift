@@ -9,6 +9,8 @@ private let playerLog = Logger(subsystem: "us.cuven.tv", category: "player")
 private func plog(_ s: String, error: Bool = false) {
     if error { playerLog.error("\(s, privacy: .public)") } else { playerLog.info("\(s, privacy: .public)") }
     Perf.file("player: " + s)
+    // 账户页「播放器诊断」开着：也进画面上那块的「最近事件」（关着时只看一眼缓存的开关）。5 秒一条的进度不进：那块自己显示时间
+    if !s.hasPrefix("time ") { PlayerDiagnostics.events.append(s) }
 }
 
 /// 一次播放请求。剧集带上后面的几集（queue），播完自动接下一集
@@ -42,6 +44,8 @@ final class CuvenPlayerViewController: AVPlayerViewController {
     private(set) lazy var tabletop = TabletopPlayerHost()
     /// 流畅插帧（Core/FrameInterpolation.swift）：盖在系统画面上、控件下面；半折、画中画时停下
     let interpolation = FrameInterpolationOverlay()
+    /// 账户页「播放器诊断」（Core/PlayerDiagnostics.swift）：插帧那一层上面、左上角一小块字；关着时什么都不挂
+    let diagnosticsHUD = PlayerDiagnosticsHUD()
 
     /// 半折面板上的「锁定屏幕」：锁在按下时的方向，转动设备不跟着转（用户要求）。解开、点「全屏」、合上 / 摊平时回到原来的规则
     private var lockedOrientation: UIInterfaceOrientation? {
@@ -69,9 +73,14 @@ final class CuvenPlayerViewController: AVPlayerViewController {
         tabletop.install(in: self) { [weak self] on in
             plog("tabletop \(on ? "on" : "off")")
             self?.interpolation.setSuspended(on)
+            self?.diagnosticsHUD.setSuspended(on)
         }
-        if let overlay = contentOverlayView { interpolation.install(in: overlay) }
+        if let overlay = contentOverlayView {
+            interpolation.install(in: overlay)
+            diagnosticsHUD.install(in: overlay)
+        }
         interpolation.player = { [weak self] in self?.tabletop.model.player ?? self?.player }
+        diagnosticsHUD.player = { [weak self] in self?.tabletop.model.player ?? self?.player }
         interpolation.gravity = { [weak self] in self?.videoGravity ?? .resizeAspect }
         tabletop.model.onOrientationLock = { [weak self] on in
             guard let self else { return }
@@ -95,6 +104,7 @@ final class CuvenPlayerViewController: AVPlayerViewController {
         super.viewWillAppear(animated)
         tabletop.model.visible = true
         interpolation.activate()
+        diagnosticsHUD.activate()
     }
 
     override func viewWillTransition(to size: CGSize, with coordinator: any UIViewControllerTransitionCoordinator) {
@@ -105,6 +115,8 @@ final class CuvenPlayerViewController: AVPlayerViewController {
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         tabletop.model.visible = false
+        // 诊断那块：收起、画中画（系统把播放器收起来）时停下、摘掉取帧输出；再弹出来时 viewWillAppear 重新开始
+        diagnosticsHUD.shutdown()
         if isBeingDismissed || presentingViewController == nil {
             interpolation.shutdown()
             onClose?()
@@ -242,6 +254,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     private var gaveUp = false
     /// 看门狗：在等却一点没往前走（watch）
     private var watchdog: Task<Void, Never>?
+    /// 看门狗看到的「从什么时候起没往前走」（播放器诊断那块显示；不在等时是 nil）
+    private var diagStuckSince: Date?
     /// 开播以后卡顿（缓冲见底）的时刻：2 分钟里卡 3 次就看看有没有更快的线路
     private var stallTimes: [Date] = []
     /// 这个 item 的时间最近一次跳过的时刻（人拖了进度条、跳到接着放的位置）：紧跟着的等待是在等新位置的数据，不算卡顿
@@ -276,6 +290,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         closingAlert = nil
         whenActive = nil
         Haptics.success()
+        // 播放器诊断的「最近事件」从这一部算起
+        PlayerDiagnostics.events.clear()
         plog("tap")
         PlayerLoadingOverlay.shared.onClose = { [weak self] in self?.cancelLoading() }
         presentPlayer(req)
@@ -554,6 +570,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         vc.delegate = self
         vc.modalPresentationStyle = .fullScreen
         vc.onClose = { [weak self] in self?.closedByUser() }
+        vc.diagnosticsHUD.diagState = { [weak self] in self?.diagState() ?? PlayerDiagState() }
         vc.tabletop.model.player = p
         vc.tabletop.model.onNext = { [weak self] in self?.playNext() }
         controller = vc
@@ -1302,6 +1319,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
                 let waiting = p.timeControlStatus == .waitingToPlayAtSpecifiedRate || it.status == .unknown || self.seekingItem == id
                 guard waiting, !resumed, !self.gaveUp, self.reloadTask == nil, !p.isExternalPlaybackActive else {
                     stuckSince = nil
+                    self.diagStuckSince = nil
                     lastPos = t
                     lastAhead = ahead
                     lastBytes = bytes
@@ -1328,6 +1346,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
                     stuckSince = nil
                     self.recover("stall", failed: self.source, blame: true, position: self.capturePosition(), healable: true)
                 }
+                // 诊断那块：这一轮看到了进展（位置、缓冲、数据）就不报「没进展」；没进展时从最后一次进展算起
+                self.diagStuckSince = moved || grew || fed ? nil : stuckSince
             }
         }
     }
@@ -1630,6 +1650,42 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         observedItem = nil
         watchdog?.cancel()
         watchdog = nil
+        diagStuckSince = nil
+    }
+
+    // MARK: 播放器诊断
+
+    /// 账户页「播放器诊断」那块要的（Core/PlayerDiagnostics.swift）：线路只给主机名，不给地址、片名、路径
+    private func diagState() -> PlayerDiagState {
+        var d = PlayerDiagState()
+        if let s = source {
+            let host = URL(string: s.base)?.host?.lowercased() ?? "?"
+            // 加速入口有两种：Cloudflare 边缘入口、加速节点（VPS，「获取软件更新」下发的 pass.nodes，没下发用自带的）
+            let nodes = Set(RuntimeUpdate.shared.passNodes + (RuntimeConfig.builtIn.pass?.nodes ?? []).map { $0.lowercased() })
+            d.route = !s.viaPass ? "直连" : (nodes.contains(host) ? "加速节点 \(host)" : "入口 \(host)")
+            d.precached = s.precached
+            d.compat = s.compatApplied == .off ? nil : s.compatApplied.title
+            if let v = s.video {
+                d.video = v.summary
+                let range = (v.range ?? "").uppercased()
+                d.dolbyVision = v.dvProfile != nil
+                d.hdr = v.dvProfile != nil || range == "PQ" || range == "HLG" || range.contains("HDR")
+            }
+        } else {
+            d.route = current == nil ? "—" : "取片源中"
+        }
+        // 文件名里写着杜比视界 / HDR（直链没有 info.json）：取帧时按它来
+        if let name = current?.name {
+            let specs = FileName.specs(name)
+            if specs.contains("杜比视界") { d.dolbyVision = true }
+            if specs.contains("杜比视界") || specs.contains(where: { $0.hasPrefix("HDR") }) { d.hdr = true }
+        }
+        d.recovering = recovering
+        d.attempt = recoverAttempts
+        d.gaveUp = gaveUp
+        d.reloading = reloadTask != nil
+        d.stuckSeconds = diagStuckSince.map { Date().timeIntervalSince($0) }
+        return d
     }
 
     // MARK: 半折面板自己的画中画（CuvenPlayerView 那一层画面；系统播放器的画中画在下面）
@@ -1664,6 +1720,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         Task { @MainActor in
             self.inPiP = true
             self.controller?.interpolation.setPictureInPicture(true)
+            self.controller?.diagnosticsHUD.setPictureInPicture(true)
             PlayerReconnectHUD.shared.hide(animated: false)
         }
     }
@@ -1672,6 +1729,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         Task { @MainActor in
             self.inPiP = false
             self.controller?.interpolation.setPictureInPicture(false)
+            self.controller?.diagnosticsHUD.setPictureInPicture(false)
             if self.controller?.presentingViewController == nil { self.closedByUser() }
         }
     }

@@ -163,6 +163,8 @@ struct AccountView: View {
     @AppStorage(FrameInterpolation.diagnosticsKey) private var interpolationDiagnostics = FrameInterpolation.Diagnostics.off.rawValue
     @AppStorage(FrameInterpolation.hdrKey) private var interpolationHDR = false
     @AppStorage(FrameInterpolation.neuralKey) private var interpolationNeural = true
+    /// 播放器诊断（Core/PlayerDiagnostics.swift）：关闭 / 基本 / 基本 + 画面帧检测
+    @AppStorage(PlayerDiagnostics.key) private var playerDiagnostics = PlayerDiagnostics.Level.off.rawValue
     /// 改进兼容性（Compat.swift）：没选过的时候按机型（旧机型开）
     /// 改进兼容性的档位：关闭 / 标准 / 增强（Compat.swift）
     @State private var compatLevel = Compat.level
@@ -464,6 +466,8 @@ struct AccountView: View {
                 }
                 AccountDivider()
             }
+            playerDiagnosticsRow
+            AccountDivider()
             // 「影院光影」「光影实验室」两行按用户要求移除（参数固定，模式在播放器 Touch Bar 的「光效」上换）
             // 首选音轨 / 首选字幕（用户要求「允许设置字幕和音轨首选项」）：整行是一颗系统弹出菜单，勾着当前那一项（C11）
             Menu {
@@ -503,6 +507,28 @@ struct AccountView: View {
         .sensoryFeedback(.selection, trigger: subtitlePref)
         .sensoryFeedback(.selection, trigger: interpolationMode)
         .sensoryFeedback(.selection, trigger: interpolationDiagnostics)
+        .sensoryFeedback(.selection, trigger: playerDiagnostics)
+    }
+
+    /// 播放器诊断（用户要求「加一个播放器诊断 hud 设置」：画面停在一帧、声音照走时截图反馈；Core/PlayerDiagnostics.swift）：
+    /// 整行是一颗系统弹出菜单，和「插帧诊断」一样；选了「画面帧检测」说明换成耗电的提醒
+    private var playerDiagnosticsRow: some View {
+        let level = PlayerDiagnostics.Level(rawValue: playerDiagnostics) ?? .off
+        return Menu {
+            Picker("播放器诊断", selection: $playerDiagnostics) {
+                ForEach(PlayerDiagnostics.Level.allCases) { Text($0.label).tag($0.rawValue) }
+            }
+        } label: {
+            // 说明比邻行长，右边的值「基本 + 画面帧检测」又宽：给三行，耗电那句不被截成「…」
+            AccountRow(icon: "stethoscope", title: "播放器诊断", subtitle: level.hint, subtitleLines: 3) {
+                AccountMenuValue(level.label)
+            }
+        }
+        .menuStyle(.button)
+        .buttonStyle(AccountRowPress())
+        .accessibilityLabel("播放器诊断")
+        .accessibilityValue(level.label)
+        .accessibilityHint(level.hint)
     }
 
     private var interpolationDiagnosticsValue: FrameInterpolation.Diagnostics {
