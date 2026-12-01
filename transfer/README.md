@@ -1,11 +1,25 @@
-# Cuven Transfer Worker（transfer.cuven.us，911）
+# Cuven Transfer Worker（transfer.cuven.us）
+
+当前版本 **911**（版本号 `Cuven Bangkok 911 / (S)`）。线上跑的是哪一版，浏览器打开 `https://transfer.cuven.us/version` 就能看到，不经过页面脚本。
 
 PikPak → Dropbox 的传输面板，加上给[请求添加 Worker](../request/README.md) 用的服务端接口。代码见 [`worker.js`](worker.js)。
 
 - 单文件、零绑定：Cloudflare 面板 → Workers → 创建 → 粘贴 `worker.js` → 部署。不需要 wrangler.toml、Durable Object 迁移或 D1。
 - 面板（`GET /`）在浏览器里通过 Worker 调 VPS 上的 rclone rc（`POST /api/rc`），负责部署、传输、配置。
 - 请求添加用 `/api/link/*`，在服务端自己调 rclone，没人开着面板也能把一部片走完。
-- 每个版本改了什么，写在 `worker.js` 开头的注释里。
+- 每个版本改了什么，写在 `worker.js` 开头的注释里（v4 → v11.48 是面板，826s → 906 是面板的后续轮次，907 → 911 是 `/api/link/*`）。
+
+## 路由
+
+| 路由 | 做什么 |
+| --- | --- |
+| `GET /` | 面板。转移：PikPak（WebDAV）→ Dropbox，并行参数在「转移能效设置」里手动调，速度太低自动暂停。配置：Remote、自动分类（落点攒够体量后把散件电影搬进 `ram`、剧集文件夹搬进 `ram2`）。诊断：部署并检查（一键 / 手动分步装 rclone rcd、建 Swap、写 systemd 单元）、诊断工具（体检和自修复）、文件夹名智能处理、完整性检查、Torrent 转磁力后建 PikPak 云下载。可以装到主屏（PWA） |
+| `GET /version`（或 `/v`） | 纯文本：版本号和页面字节数 |
+| `GET /rc-worker.js` | 面板的采集线程（网络往返、JSON 解析、IndexedDB） |
+| `GET /app.webmanifest`、`/icon-*.png` | PWA 的 manifest 和图标（图标随 Worker 走，不外挂图床） |
+| `POST /api/rc` | 浏览器 → Worker → VPS 的 rclone rc 代理。接口白名单（`RC_WHITELIST`）、参数闸（`backend/command` 只放行 `addurl`）、端口白名单，并挡掉内网 / 云元数据地址 |
+| `POST /api/dropbox/token` | Dropbox 授权码换 rclone 用的 token |
+| `POST /api/link/*` | 给请求添加的服务端接口，见下面 |
 
 ## 变量
 
@@ -23,7 +37,8 @@ PikPak → Dropbox 的传输面板，加上给[请求添加 Worker](../request/R
 | `AUTO_DIR` | 文本 | `auto` | 两边都用这个文件夹 |
 | `AUTO_TV_DIR` | 文本 | `ram2` | 剧集区：`auto` 下面放剧集的那一层（PikPak、Dropbox 两边一样）。只能是一层名字 |
 
-面板自己连 VPS 用的端口、用户、密码写在 `worker.js` 里（`const FIX`）。改了 rclone 的密码，要同时改这里和 `VPS_PASS`。
+面板自己连 VPS 用的端口、用户、密码写死在 `worker.js` 里（`const FIX`），页面上只剩「地址」一个要填。改了 rclone 的密码，要同时改这里和 `VPS_PASS`。
+这是公开仓库：新密码只写进部署的那一份，不要提交回来。
 
 ## `/api/link/*`
 
@@ -38,7 +53,7 @@ PikPak → Dropbox 的传输面板，加上给[请求添加 Worker](../request/R
 
 | 接口 | 做什么 |
 | --- | --- |
-| `ping` | 能不能连上 VPS（回 rclone 版本）。910 起多回 `caps: ['sub', 'batch']` 和 `tv`（剧集区的名字） |
+| `ping` | 能不能连上 VPS（回 rclone 版本 `version`、这个 Worker 的版本 `core`）。910 起多回 `caps: ['sub', 'batch']` 和 `tv`（剧集区的名字） |
 | `organize { dir }` | 删剧集文件夹里的广告文件（进 PikPak 回收站）。911 起一次最多删 40 个，多回 `left`（还剩几个没删），见「911 加固」 |
 | `check { dir, total? }` | 整季完整性：ok / short / unsure / busy / skip / nonvid / bare |
 | `rename { dir, sub?, to?, tpl?, lang?, grp? }` | 按发行命名改文件夹名（`sync/move`，异步），回 `{ name, jobid, sub }`。`to` 是改完放在哪个区（不给 = 和 `sub` 一样）。上一次其实已经挪完的，回 `{ name, jobid, sub, done: 1 }`，见下面 |
@@ -164,13 +179,46 @@ Worker 每次调用最多同时开 6 个连接，多出来的要排队。`vpsFet
 
 **要请求添加配合才生效的两处**（不配合也不会更糟）：整理回 `left > 0` 时，下一轮再叫一次 `organize`（最多几次）；`copy` 上一次暂时性失败、没拿到作业号时，带 `retry: 1`。
 
+## 部署现状 / 运维要点
+
+**现状**：仓库里是 911，线上是不是这一版用 `/version` 核对。[请求添加](../request/README.md) 2.9 用到的都在这一版里：批量传输和剧集区（910），整理的 `left`、单项 copy 的 `retry: 1`（911）。
+请求添加按 `ping` 回的 `caps` 决定走不走批量、剧集区，30 分钟问一次。
+
+**部署 / 换版本**
+1. 粘贴 `worker.js`，部署。不改存储，也没有迁移；面板的任务进度存在浏览器本机，重新部署不丢。
+2. 变量见上面的表。`LINK_KEY`、`VPS_PASS` 选「密钥」；`LINK_KEY` 和请求添加的 `LINK_KEY` 是同一串。
+3. VPS 上的 rclone rcd 听在 `VPS_HOST:VPS_PORT`（默认 `vps2.cuven.us:8080`），要有三个 remote：`webdav:`（PikPak 的 WebDAV，读）、`pikpak:`（原生后端：整理、改名、删除、核对）、`dropbox:`。
+   没装的话，面板「诊断 › 部署并检查」给一键命令（装 rclone、建 1G Swap、写 systemd 单元、自启），也有手动分步的。
+4. 部署完打开 `/version` 对一下版本，再在请求添加的面板里点「测试连接」。
+
+**日常看什么**
+- 请求添加面板「系统」卡里传输（VPS）那一行：熔断了说明 VPS 连着几次没回，先看下面的排障。
+- 内存：2G 的 VPS，批量传输 16 路约 480 MB（见「批量传输」）。面板上手动开的转移另算，并行参数在「转移能效设置」里调，别和批量同时开满。
+- 想停一个作业：面板上停，或者 `POST /api/link/stop { jobid }`。请求添加把停掉的批量作业当成传完了：成员照常去两端核对，没传完的离开那一批、一个一个补传。
+
+**排障**
+
+| 现象 | 先看 |
+| --- | --- |
+| `/api/link/*` 回 404「没开放」 | 没配 `LINK_KEY` |
+| 回 401「口令不对」 | 两边的 `LINK_KEY` 不一样 |
+| 回 500「还没配 VPS_PASS」/「VPS_PORT 必须是…」 | 变量没配，或者端口不在 Worker 允许出站的那几个里 |
+| 经常 523 | `vps2.cuven.us` 的 AAAA 记录（VPS 没听 IPv6）；或者配上 `VPS_ALT` |
+| 批量回 409 `nofilter` | 这台 rclone 不认 `_filter`。请求添加自动退回逐个传，6 小时后再试；升级 VPS 上的 rclone |
+| rclone 进程被杀、作业丢了 | 多半是内存。面板「诊断工具」看日志、内存，建 Swap；请求添加会从断点重开（最多 5 次） |
+
+**已知限制**
+- 免费计划一次调用 50 个子请求、调用方 60 秒超时：911 的截止时间、一次最多删 40 个都是按这个算的。
+- 仓库里的测试，rclone 全部是模拟的。rclone 的行为（1.62 起每个 rc 调用都占一个作业号、`_filter` 的 IncludeRule / IgnoreCase、Dropbox 的 `batch_mode=sync`）照 rclone 的文档写进模拟里，没有拿真的 rclone 跑过这几组测试。
+- 16 路批量的内存（约 480 MB）是按分块和缓冲算出来的估计。VPS 换小了、或者调大了 `Transfers`，先在面板「诊断工具」里看内存。
+
 ## 测试
 
 ```sh
 node transfer/tests/run.mjs
 ```
 
-rclone rc 全部模拟，不需要网络和 VPS。共四组：
+rclone rc 全部模拟，不需要网络和 VPS，也不用装依赖。共四组（现在 15 + 11 + 13 + 160 项）：
 - `link.mjs`：接口的基本功能。
 - `retry.mjs`：52x 重试、备用入口、批量接口。
 - `verify.mjs`：逐个文件核对、补传换来源。

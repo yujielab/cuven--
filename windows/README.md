@@ -12,6 +12,15 @@ Windows 10 / 11（x64）上的原生 Cuven：WinUI 3 界面 + 自研的播放管
 | `tools/LinuxCheck/` | 在 Linux 上对着 Windows App SDK 编一遍 App 的 C#（查类型错误；真正的构建在 Windows 上） |
 | `installer/Cuven.iss` | Inno Setup 安装程序（装在当前用户下，不要管理员） |
 
+## 现状
+
+- **版本 1.0.0**（`Cuven.App.csproj`、`installer/Cuven.iss`）；CI 打的包是 `1.0.<CI 编号>`。
+- 功能做完：登录（光学配对 + 账户密码）、主页、资料库、搜索、详情、播放、请求添加、下载、账户与设置。
+  最后一次功能改动是 2026-11-23（光学配对协议第 2 版：快过期时提前换一团、不再存设备令牌）。
+  之后的改动大多在 iOS 和 HLS 那一侧（Cuven Pass Pro 入口优选、iOS 的播放自动恢复、Stream Worker v25.8 的 HLS 稳定性），没有移植过来。
+  Windows 放的是直链（`/stream/`），Worker 对直链的修复照样生效：Dropbox 临时链接提前换新，文件挪走、改名后按文件 id 重取。
+- 只出 x64 的包（项目里也写了 ARM64，但 CI 只编 x64，也没在 ARM64 上试过）。
+
 ## 安装
 
 - **安装程序**：`Cuven-Setup-x64.exe`，装到 `%LOCALAPPDATA%\Programs\Cuven`，开始菜单里有 Cuven；
@@ -50,19 +59,19 @@ Windows 10 / 11（x64）上的原生 Cuven：WinUI 3 界面 + 自研的播放管
 - **播放器**：QuickTime / Apple TV 那样浮在画面下方的一条磨砂玻璃（音量、⏪ ▶ ⏩、下一集、字幕、音轨、全屏；白色进度条，右边是剩余时间），
   左上角磨砂圆钮返回 + 片名；三秒不动连红黄绿一起淡掉。
 - **登录**：浅色底上的蓝色粒子云（光学配对）；账户密码在一张浅色磨砂卡上，登录是蓝色胶囊。
-- **快捷键**：Ctrl+F 搜索、Ctrl+[ / ] 后退 / 前进、Ctrl+1…4 主页 / 资料库 / 请求 / 下载、Ctrl+, 账户与设置；
+- **账户与设置**：HDR 输出、硬件解码、首选音轨、中文字幕、能效模式（Win11）、显卡和屏幕信息（HDR 峰值亮度、SDR 内容亮度、位深）、下载位置、退出登录。
+- **快捷键**：Ctrl+F 搜索、Ctrl+[ / ] 或 Alt+← / → 后退 / 前进、Ctrl+1…4 主页 / 资料库 / 请求 / 下载、Ctrl+, 账户与设置；
   触控板两指往右滑 = 后退（往左 = 前进），鼠标侧键也行。
-
-CI 的 App 自检两种截图都存：`<页>.png` 是从屏幕上截的（磨砂、阴影、粒子云都在），`<页>-xaml.png` 是 XAML 自己渲染的（截不到这些）。
 
 ## 登录
 
-和网页、iOS 一样**先显示配对粒子云**：已登录 Cuven 的 iPhone 打开「账户 → 扫描登录其他设备」对准它，面容 ID 批准就登进来了
-（`check.cuven.us/pair/open` → `/pair/wait` 长轮询；过期自动换一团）。下面「使用账户密码登录」：用户名 + 密码，
-**口令 v3**——本机按账号中心给的 salt / 轮数算 PBKDF2-SHA256，只把结果交给 `/session` 核对，密码不离开这台电脑。
+一打开**先显示配对粒子云**「用 iPhone 扫描登录」：已登录 Cuven 的 iPhone 在「主页」右上角点「光学扫描」对准它，看过确认卡片、面容 ID 批准，
+这台电脑就登进同一个账户（`check.cuven.us/pair/open` → `/pair/wait` 长轮询；快过期、还没人扫过时提前换一团）。
+下面「使用账户密码登录」：用户名 + 密码，**口令 v3**——本机按账号中心给的 salt / 轮数算 PBKDF2-SHA256，只把结果交给 `/session` 核对，
+密码不离开这台电脑。Windows 版只做显示端：不领、不存设备令牌，不能扫码批准别的设备。协议见 [pairing/README.md](../pairing/README.md)。
 
 粒子云是 `web/pair.js` 那两段着色器的 D3D11 移植（点精灵 → 实例化四边形，`native/shaders/cloud.hlsl`），
-粒子（xorshift）、密度校正图（`web/pair-density.png`）、码纹理（C# 按 `pairing/model/cpc1-spec.json` 算，测试里和网页版逐字节比对）全一样；
+粒子（xorshift）、密度校正图（`web/pair-density.png`）、码纹理（C# 按 `pairing/model/cpc1-spec.json` 算，测试里和网页版对照，最多差 1）全一样；
 画在浅色底上、至少按 1.5 倍像素画，和网页版看起来一样，iPhone 解得出来。
 
 ## 播放管线（`native/`）
@@ -108,10 +117,26 @@ dotnet publish windows/src/Cuven.App/Cuven.App.csproj -c Release -r win-x64 -p:P
 copy build\native\Release\CuvenCore.dll + FFmpeg 的 avcodec / avformat / avutil / swresample / swscale 到 out\Cuven
 ```
 
-CI（`.github/workflows/windows.yml`，`windows/**` 有改动时推到 `main` / `claude/**` 就跑）：fxc 先把着色器编一遍 → MSVC 编原生核心 →
-核心测试（含线上接口）→ **WARP 自检**（软件渲染、没有显卡和声卡也能跑）：画 48 帧配对粒子云（存 PNG，`pairing/py/eval.py` 能解）、
-播一部合成的片子（播放、读回画面、精确跳转、暂停）、再播片库里一部 HDR10、一部杜比视界 5 的片头 → `dotnet publish` →
-**App 自检**（`Cuven.exe --selftest <目录>`：依次打开各页截图）→ zip + 安装程序 → `refs/ci/windows/<分支>`。
+CI（`.github/workflows/windows.yml`）：推到 `main` / `claude/**`、改动碰到 `windows/**`、`web/pair-density.png`、`pairing/model/cpc1-spec.json`
+或这个工作流本身时自动跑，也可以手动运行。和 iOS 的 `ios.yml` 互不相干。步骤：
+
+1. 下载 FFmpeg 8.1（BtbN 的 LGPL 共享库），fxc 先把着色器编一遍，MSVC 编原生核心。
+2. 核心测试（`CUVEN_LIVE=1`，含线上接口）。
+3. **WARP 自检**（软件渲染，没有显卡和声卡也能跑）：画 48 帧配对粒子云（存 PNG，`pairing/py/eval.py` 能解），
+   播一部合成的片子（播放、读回画面、精确跳转、暂停），再播片库里一部 HDR10、一部杜比视界 5 的片头（前 120 MB；下不到就跳过）。
+4. `dotnet publish`（`-p:Version=1.0.<CI 编号>`），拷进 CuvenCore.dll 和 FFmpeg 的 DLL，去掉用不到的机器学习运行库。
+5. **App 自检**（`Cuven.exe --selftest <目录>`：依次打开各页截图；失败不挡构建）。截图两种都存：`<页>.png` 是从屏幕上截的
+   （磨砂、阴影、粒子云都在），`<页>-xaml.png` 是 XAML 自己渲染的（截不到这些）。
+6. zip + 安装程序，提交到 `refs/ci/windows/<分支>`；`main` 上另外发布到 Release「windows-latest」。
 
 在 Linux 上能做的：`dotnet run --project windows/tests/Cuven.Core.Tests`；`dotnet build windows/tools/LinuxCheck`（App 的 C# 类型检查）；
 原生核心用 llvm-mingw 交叉编译（`-DCMAKE_TOOLCHAIN_FILE=<mingw 工具链>`）、着色器用 dxc 编一遍查语法。
+
+## 限制
+
+- 没有代码签名：第一次运行 SmartScreen 会拦；安装程序也没签。
+- 只出 x64；最低 Windows 10 2004（19041）。HDR 输出要在 Windows 里打开 HDR；能效模式那几项（EcoQoS / HighQoS）要 Windows 11。
+- 账户：只能用户名 + 密码登录，或者用 iPhone 扫码。没有注册、邮箱验证码、找回密码；还没设过密码的老账户只能扫码登录。
+- 播放只走直连 `stream.cuven.online`：没有 iOS 的 Cuven Pass Pro 入口优选，也没有 iOS 那套播放恢复和卡顿改道。断线、5xx 时 WinHTTP 分段读从断处重连（退避最长 8 秒）；403 / 404 直接报错。
+- 只做配对的显示端，不能扫码批准别的设备。
+- 自带的 FFmpeg 是 LGPL 共享库，许可证拷在 `FFmpeg-LICENSE.txt`。
