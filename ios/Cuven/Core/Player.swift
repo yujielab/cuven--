@@ -267,22 +267,6 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     private var dropBursts: [Date] = []
     /// 这一次点播放已经因为掉帧换过版本（只换一次）
     private var dropSwitchUsed = false
-    /// 画面卡住（状态还是在放、声音照走，视频轨的实时帧率却是 0）：放着时每 0.5 秒看一眼（checkFrames）；停了、换了 item、关掉就停
-    private var frameCheck: Task<Void, Never>?
-    /// 这一轮看帧率从什么时候起算（开始放、卡顿后接上、回到前台）：2 秒内不判断
-    private var frameCheckSince: Date?
-    /// 帧率从什么时候起一直是 0、那时放到哪儿
-    private var frozenSince: (at: Date, position: Double)?
-    /// 这一集真的出过画面（帧率读到过大于 0；重新载入换了 item 也算数）：没出过的不判断（读不到帧率的情况下不乱动）
-    private var framesSeen = false
-    /// 画面接在哪一层（半折时面板那一层）、那一层多大（折起 / 展开、转方向）：换了从头算
-    private var frameSurfaceTabletop = false
-    private var frameSurfaceSize = CGSize.zero
-    /// 这一集为画面卡住动过手的时刻（1 分钟最多 2 次）、每个 10 秒的位置段动过几次（最多 3 次）
-    private var freezeActions: [Date] = []
-    private var freezeBuckets: [Int: Int] = [:]
-    /// 次数用完、只记不动的：这之前不再判断（免得一直卡着时日志刷屏）
-    private var freezeQuietUntil: Date?
     private var appObservers: [NSObjectProtocol] = []
     private var whenActive: (pending: Pending, gen: Int)?
     /// 每次点播放加一：上一部留下、还没弹的提示对不上就不弹了
@@ -291,7 +275,6 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     private static let unstable = "网络不稳定，正在重新连接…"
     private static let offline = "网络已断开，恢复后自动继续"
     private static let lighter = "画面跟不上，正在换成更流畅的版本…"
-    private static let frozen = "画面卡住，正在重新载入这一段…"
 
     func play(_ req: PlayRequest, model: AppModel) {
         self.model = model
@@ -351,10 +334,6 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         formatRetryUsed = false
         stallTimes = []
         lastReroute = nil
-        freezeActions = []
-        freezeBuckets = [:]
-        freezeQuietUntil = nil
-        framesSeen = false
         source = nil
         passFallbackTried = false
         compatLevel = max(Compat.level, compatFloor)
@@ -706,8 +685,6 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         // 停着、在等的时候也读一下：基数跟着走，接着放以后不把这段算进来
         let dropped = droppedFrames(item)
         guard p.timeControlStatus == .playing else { return }
-        // 看帧率的那一轮停过（切到后台、画中画）：回来了在这儿接上
-        if frameCheck == nil, !inPiP, UIApplication.shared.applicationState == .active { startFrameCheck(item) }
         lastPlayingAt = Date()
         if let h = healthySince, Date().timeIntervalSince(h) >= 60, recoverAttempts > 0 {
             recoverAttempts = 0
@@ -784,9 +761,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
             // 重新连接的这会儿人又按了播放：接上以后接着放
             if recovering { recoverWantsPlay = true }
             recovered(held: false)
-            startFrameCheck(item)
         case .waitingToPlayAtSpecifiedRate:
-            stopFrameCheck()
             pausedAt = nil
             healthySince = nil
             // 重新连接的这会儿人按了播放（卡住的那个还在等）：接上以后接着放
@@ -800,7 +775,6 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
             // 开播以后从在放变成等（缓冲见底）：记一次卡顿
             if startedPlaying, previous == .playing, reason == .toMinimizeStalls { noteStall() }
         case .paused:
-            stopFrameCheck()
             healthySince = nil
             // 人按了暂停（不是出错时播放器自己停的、不是为了跳到接着放的位置先停的）
             if startedPlaying, previous != .paused, item.status == .readyToPlay, pendingSeek == nil {
@@ -1433,166 +1407,6 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         }
     }
 
-    // MARK: 画面卡住
-
-    /// 画面停在一帧、声音照走（状态还是在放）：本机缓存的那一段坏了（取的时候两路写进了同一个文件、截在一半），
-    /// 或者画面和声音错开了。放着时每 0.5 秒看一眼视频轨的实时帧率（和播放器诊断那块读的同一个），停了、换了 item、关掉就停
-    private func startFrameCheck(_ item: AVPlayerItem) {
-        guard frameCheck == nil else { return }
-        let id = ObjectIdentifier(item)
-        frameCheckSince = Date()
-        frozenSince = nil
-        frameSurfaceTabletop = controller?.tabletop.model.active ?? false
-        frameSurfaceSize = controller?.viewIfLoaded?.bounds.size ?? .zero
-        frameCheck = Task { @MainActor [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 500_000_000)
-                guard !Task.isCancelled, let self else { return }
-                // 没取消就还是现在这一轮（停下时先取消、再置空）
-                if !self.checkFrames(id) {
-                    self.frameCheck = nil
-                    return
-                }
-            }
-        }
-    }
-
-    private func stopFrameCheck() {
-        frameCheck?.cancel()
-        frameCheck = nil
-        frozenSince = nil
-    }
-
-    /// 看一眼：帧率 0 连着 1.5 秒以上、这期间位置往前走了 1.2 秒以上（声音在走），就是画面卡住了。
-    /// 返回 false 时这一轮停下（换了 item、不在放了、切到后台、画中画；接着放时 controlChanged / tick 再开）
-    private func checkFrames(_ id: ObjectIdentifier) -> Bool {
-        guard let p = player, let item = p.currentItem, ObjectIdentifier(item) == id, item === observedItem,
-              p.timeControlStatus == .playing, !inPiP, UIApplication.shared.applicationState == .active else { return false }
-        let now = Date()
-        // 半折 / 摊平换了画面层，折起 / 展开、转方向（画面那层换了大小）：新的那层接上要一会儿，从头算
-        let tabletop = controller?.tabletop.model.active ?? false
-        let size = controller?.viewIfLoaded?.bounds.size ?? .zero
-        if tabletop != frameSurfaceTabletop || size != frameSurfaceSize {
-            frameSurfaceTabletop = tabletop
-            frameSurfaceSize = size
-            frameCheckSince = now
-            frozenSince = nil
-            return true
-        }
-        guard let track = item.tracks.first(where: { $0.isEnabled && $0.assetTrack?.mediaType == AVMediaType.video }) else {
-            frozenSince = nil
-            return true
-        }
-        if track.currentVideoFrameRate > 0 {
-            framesSeen = true
-            frozenSince = nil
-            return true
-        }
-        let t = p.currentTime().seconds
-        // 片尾 5 秒不算：有的片子视频轨比声音先完，那时帧率是 0、位置照走，不是卡住
-        let d = item.duration.seconds
-        let nearEnd = d.isFinite && d > 0 && t > d - 5
-        guard framesSeen, t.isFinite, !nearEnd, frameCheckAllowed(p, item: item, now: now) else {
-            frozenSince = nil
-            return true
-        }
-        guard let f = frozenSince else {
-            frozenSince = (at: now, position: t)
-            return true
-        }
-        let span = now.timeIntervalSince(f.at)
-        guard span >= 1.5 else { return true }
-        let moved = t - f.position
-        // 位置没往前走（声音也停了：交给看门狗），或者一下跳了一大截（跳过位置）：不是这一种，从这儿重新算
-        guard moved >= 1.2, moved <= span * 3 + 1 else {
-            frozenSince = (at: now, position: t)
-            return true
-        }
-        frozenSince = nil
-        pictureFrozen(p, item: item, from: f.position, to: t, span: span)
-        return true
-    }
-
-    /// 这会儿能不能判断：真的开播了、片源准备好了、不在换片源 / 跳位置 / 恢复、没投屏、播放器在屏上；
-    /// 开始放、跳过位置 2 秒内不算；人在半折面板上拖着进度条不算
-    private func frameCheckAllowed(_ p: AVPlayer, item: AVPlayerItem, now: Date) -> Bool {
-        guard startedPlaying, current != nil, item.status == .readyToPlay, pendingSeek == nil, seekingItem == nil,
-              !recovering, !gaveUp, reloadTask == nil, !p.isExternalPlaybackActive else { return false }
-        // 播放器所在的那个窗口在前台（iPad 多窗口：App 还在前台，放播放器的那个窗口却收到后台了，只有声音在走）
-        guard let scene = controller?.viewIfLoaded?.window?.windowScene else { return false }
-        if scene.activationState == .background || scene.activationState == .unattached { return false }
-        if controller?.tabletop.model.scrub != nil { return false }
-        if let s = frameCheckSince, now.timeIntervalSince(s) < 2 { return false }
-        if let j = lastTimeJump, now.timeIntervalSince(j) < 2 { return false }
-        if let q = freezeQuietUntil, now < q { return false }
-        return true
-    }
-
-    /// 画面卡住了。本机代理放的（预先缓存、兼容代理）：这一截的本机缓存作废，从现在的位置重新载入（第二次起绕开本机缓存）；
-    /// 网上来的：先原地精确跳一下，让画面和声音重新对上；同一段又卡，重新载入一次。
-    /// 1 分钟最多动 2 次、同一个 10 秒的位置段最多 3 次；不弹提示，人停着的照样停着（recover 管）
-    private func pictureFrozen(_ p: AVPlayer, item: AVPlayerItem, from t0: Double, to t: Double, span: Double) {
-        let now = Date()
-        let head = String(format: "picture frozen at %.1f s (no frames for %.1f s, played %.1f s)", t0, span, t - t0)
-        freezeActions = freezeActions.filter { now.timeIntervalSince($0) < 60 }
-        let bucket = Int(t0 / 10)
-        let n = freezeBuckets[bucket] ?? 0
-        guard freezeActions.count < 2, n < 3, let req = current else {
-            freezeQuietUntil = now.addingTimeInterval(10)
-            plog(head + ", limit reached, left alone")
-            return
-        }
-        freezeActions.append(now)
-        freezeBuckets[bucket] = n + 1
-        let local = source?.precached == true || source?.url.host == "127.0.0.1"
-        // 重新载入占自动恢复的次数：快用完了（网络本来就在出问题）只跳一下，不让它停下来问「重试」
-        let canReload = recoverAttempts < 3
-        if local && canReload {
-            plog(head + (n == 0 ? ", local copy: dropping it and reloading" : ", again: dropping it and reloading without the local copy"))
-            var marks = [t0]
-            if t - t0 > 2 { marks.append(t) }
-            reloadFrozen(req, item: item, invalidate: marks, bypass: n > 0)
-        } else if n == 1 && canReload {
-            plog(head + ", again: reloading")
-            reloadFrozen(req, item: item, invalidate: [], bypass: true)
-        } else {
-            plog(head + ", resync seek")
-            resyncSeek(p)
-        }
-    }
-
-    /// 重新载入：先把本机缓存里这一截作废（Precache 那边：代理下次从网上重新取），再走自动恢复从现在的位置换一个新 item。
-    /// 作废的这会儿人按了暂停、拖了进度条、换了一集的：不动
-    private func reloadFrozen(_ req: PlayRequest, item: AVPlayerItem, invalidate marks: [Double], bypass: Bool) {
-        let id = ObjectIdentifier(item)
-        let path = req.path
-        Task { @MainActor [weak self] in
-            for m in marks {
-                _ = await Precache.shared.invalidate(path: path, around: m)
-            }
-            guard let self, let p = self.player, let it = p.currentItem, ObjectIdentifier(it) == id,
-                  it === self.observedItem, p.timeControlStatus == .playing, self.current?.path == path else { return }
-            if bypass { self.bypassPrecache = true }
-            let gen = self.reloadGen
-            self.recover("picture frozen", position: self.capturePosition())
-            // 接手了（没在别的恢复里、次数没用完）：上方那一小块说是画面卡住（断网时照旧说断网）
-            if self.reloadGen != gen, self.recovering, self.reloadTask != nil,
-               NetworkAuto.shared.currentPath?.online != false {
-                self.reconnecting(Self.frozen)
-            }
-        }
-    }
-
-    /// 原地精确跳一下（和半折换画面层时一样）：解码和显示从关键帧重新走一遍、和声音重新对上。紧跟着的等待不算卡顿
-    private func resyncSeek(_ p: AVPlayer) {
-        let now = p.currentTime()
-        guard now.isValid, now.seconds.isFinite else { return }
-        lastTimeJump = Date()
-        p.seek(to: now, toleranceBefore: .zero, toleranceAfter: .zero) { done in
-            Task { @MainActor in plog("picture frozen: resync seek \(done ? "done" : "interrupted")") }
-        }
-    }
-
     // MARK: 媒体服务重置、回到前台、本机代理
 
     /// 媒体服务重置（系统的 mediaserverd 重启过）：原来的播放器、item 都不能用了——音频会话重新开、换一个新的播放器，从断的地方接着放
@@ -1837,7 +1651,6 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         watchdog?.cancel()
         watchdog = nil
         diagStuckSince = nil
-        stopFrameCheck()
     }
 
     // MARK: 播放器诊断
