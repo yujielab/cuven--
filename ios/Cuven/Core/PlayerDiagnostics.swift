@@ -673,7 +673,7 @@ final class PlayerDiagnosticsHUD: UIView {
             if let dot = w.firstIndex(of: "."), w.index(after: dot) != w.endIndex { return false }
             return true
         }
-        return clip(words.joined(separator: " "), 40)
+        return clip(words.map(String.init).joined(separator: " "), 40)
     }
 
     nonisolated private static func clip(_ s: String, _ n: Int) -> String {
