@@ -6,10 +6,8 @@ import UIKit
 //
 // 地址：http://127.0.0.1:<端口>/c/<影片编号>/<Worker 那边 /hls/<签名>/ 后面的那一截>。主列表、二级列表里都是相对地址，
 // 播放器自己会拼到代理上，内容一个字不用改：
-// · 本机有的（预先缓存下好的、之前边看边存下的）直接从本机出，支持 Range；出之前看一眼对不对（空的、坏的删掉，这次去 Worker 取）——
-//   媒体分段这次运行里头一回出时深查一遍（PrecacheCheck.segment：样本排得满、时间戳接得上、NAL / 音频同步字对、时长对得上列表），
-//   在别的线程上读，不占着这条队列；查好的记下来，之后只看一眼大小和修改时间；
-// · 没有的去 Worker 取，边转给播放器边写进缓存（下完整了、大小对、深查也过了才挪成正式的），下次就有了；后台下载正在下这一段就先等它一会儿；
+// · 本机有的（预先缓存下好的、之前边看边存下的）直接从本机出，支持 Range；出之前看一眼对不对（空的、坏的删掉，这次去 Worker 取）；
+// · 没有的去 Worker 取，边转给播放器边写进缓存（下完整了、大小和内容都对才算数），下次就有了；后台下载正在下这一段就先等它一会儿；
 //   还没回播放器之前遇到断网、超时、5xx：隔一会儿再取（最多约 20 秒）；签名过期（401 / 403）重新签一次再取；
 //   已经回了、中途断了：直接掐断连接（播放器知道这一段没取完，会自己再要），不让半截分段被当成完整的；
 //   字幕取不到给一份空的（不让播放器为字幕停下来），字幕的列表取不到就照本机的视频列表现做一份；
@@ -477,51 +475,16 @@ final class PrecacheServer: NSObject, URLSessionDataDelegate, @unchecked Sendabl
         guard !id.isEmpty, id.allSatisfy(\.isHexDigit), PrecacheFiles.safe(rel), !rel.hasSuffix(".part") else { return status(c, 404) }
         if rel == "master.m3u8" { return master(c, id: id, headOnly: headOnly) }
         if rel.contains("/v/") { PrecacheEvents.requested(id: id, rel: rel) }
-        if FileManager.default.fileExists(atPath: PrecacheFiles.file(id, rel).path) {
-            return local(c, id: id, rel: rel, range: range, headOnly: headOnly, relayIfBad: false)
-        }
-        missing(c, id: id, rel: rel, range: range, headOnly: headOnly)
-    }
-
-    /// 本机有这个文件：看过对了才出。媒体分段这次运行里还没深查过的（以前存下的），到别的线程上读一遍查过再出——几十 MB 的分段
-    /// 不占着 q；查过的、别的文件（列表、init、字幕）当场看一眼就出。坏的交给 discard。relayIfBad：坏了直接去 Worker 取（等后台下载那条路上用）
-    private func local(_ c: NWConnection, id: String, rel: String, range: ByteRange?, headOnly: Bool, relayIfBad: Bool) {
         let file = PrecacheFiles.file(id, rel)
-        let stamp = PrecacheCheck.stamp(file)
-        guard PrecacheCheck.needsDeepCheck(file, id: id, rel: rel) else {
-            if PrecacheCheck.file(file, rel: rel, id: id) { return serve(c, file, rel: rel, range: range, headOnly: headOnly) }
-            return discard(c, id: id, rel: rel, stamp: stamp, range: range, headOnly: headOnly, relayIfBad: relayIfBad)
-        }
-        DispatchQueue.global(qos: .userInitiated).async {
-            let ok = PrecacheCheck.file(file, rel: rel, id: id)
-            self.q.async {
-                if !ok {
-                    self.discard(c, id: id, rel: rel, stamp: stamp, range: range, headOnly: headOnly, relayIfBad: relayIfBad)
-                } else if FileManager.default.fileExists(atPath: file.path) {
-                    self.serve(c, file, rel: rel, range: range, headOnly: headOnly)
-                } else {
-                    // 查的这会儿被删了（看过的那几段腾地方、播放器让重新取）：去 Worker 取
-                    self.relay(c, id: id, rel: rel, range: range, headOnly: headOnly)
-                }
-            }
-        }
-    }
-
-    /// 本机这份是空的 / 坏的（以前存下的半截、中间缺一截的、不像样的回包）：删掉（查的这会儿没被换成新的一份才删），告诉 Precache，
-    /// 这次去 Worker 取，边转边存一份好的
-    private func discard(_ c: NWConnection, id: String, rel: String, stamp: PrecacheCheck.Stamp?, range: ByteRange?,
-                         headOnly: Bool, relayIfBad: Bool) {
-        let file = PrecacheFiles.file(id, rel)
-        if let stamp, PrecacheCheck.stamp(file) == stamp {
+        if FileManager.default.fileExists(atPath: file.path) {
+            if PrecacheCheck.file(file, rel: rel) { return serve(c, file, rel: rel, range: range, headOnly: headOnly) }
+            // 本机这份是空的 / 坏的（以前存下的半截、不像样的回包）：删掉，这次去 Worker 取，边转边存一份好的
+            let size = PrecacheFiles.size(file)
             try? FileManager.default.removeItem(at: file)
-            PrecacheEvents.dropped(id: id, rel: rel, size: stamp.size)
+            PrecacheEvents.dropped(id: id, rel: rel, size: size)
             Perf.log("proxy: dropped a bad cached file")
         }
-        if relayIfBad {
-            relay(c, id: id, rel: rel, range: range, headOnly: headOnly)
-        } else {
-            missing(c, id: id, rel: rel, range: range, headOnly: headOnly)
-        }
+        missing(c, id: id, rel: rel, range: range, headOnly: headOnly)
     }
 
     /// 本机没有：后台下载正在下这一个（分段、初始化分段）就先等它，最多 8 秒，下好了从本机出（同一段不取两遍）；不然去 Worker 取
@@ -549,9 +512,9 @@ final class PrecacheServer: NSObject, URLSessionDataDelegate, @unchecked Sendabl
         default:
             break
         }
-        if FileManager.default.fileExists(atPath: PrecacheFiles.file(id, rel).path) {
-            // 后台下载存好了（挪进来之前深查过）：看过对了就出，坏了直接去 Worker 取
-            return local(c, id: id, rel: rel, range: range, headOnly: headOnly, relayIfBad: true)
+        let file = PrecacheFiles.file(id, rel)
+        if FileManager.default.fileExists(atPath: file.path), PrecacheCheck.file(file, rel: rel) {
+            return serve(c, file, rel: rel, range: range, headOnly: headOnly)
         }
         guard Date() < until else { return relay(c, id: id, rel: rel, range: range, headOnly: headOnly) }
         q.asyncAfter(deadline: .now() + 0.25) {
@@ -905,6 +868,7 @@ final class PrecacheServer: NSObject, URLSessionDataDelegate, @unchecked Sendabl
         }
         // HEAD 只有头、没有正文：带着的长度对不上是正常的
         let complete = error == nil && (r.headOnly || r.expected < 0 || r.received == r.expected)
+        commit(r, complete: complete)
         if complete {
             if r.chunked { r.conn.send(content: Data("0\r\n\r\n".utf8), completion: .contentProcessed { _ in }) }
             close(r.conn)
@@ -912,29 +876,20 @@ final class PrecacheServer: NSObject, URLSessionDataDelegate, @unchecked Sendabl
             // 中途断了：直接掐断（播放器看到的是网络错误、会自己再要这一段；不让半截当成完整的）
             r.conn.forceCancel()
         }
-        // 存好了（或者不存）再收尾：收尾时才告诉 Precache「代理不转了」，免得后台下载在挪进去之前又排一遍同一段
-        commit(r, complete: complete) { self.end(r) }
+        end(r)
     }
 
-    /// 取完整了：大小对得上、内容也检查过（媒体分段深查，在别的线程上读，不占着 q），才挪成正式的缓存文件。done 在 q 上叫
-    private func commit(_ r: Relay, complete: Bool, then done: @escaping @Sendable () -> Void) {
-        guard let part = r.part else { return done() }
+    /// 取完整了：大小对得上、内容也检查过，才挪成正式的缓存文件
+    private func commit(_ r: Relay, complete: Bool) {
+        guard let part = r.part else { return }
         r.part = nil
         let fm = FileManager.default
+        defer { if fm.fileExists(atPath: part.path) { try? fm.removeItem(at: part) } }
         guard complete, r.received > 0, PrecacheFiles.size(part) == r.received,
-              fm.fileExists(atPath: PrecacheFiles.dir(r.id).path) else {
-            try? fm.removeItem(at: part)
-            return done()
-        }
-        let id = r.id, rel = r.rel, size = r.received
-        DispatchQueue.global(qos: .utility).async {
-            let fm = FileManager.default
-            if PrecacheCheck.file(part, rel: rel, id: id), fm.fileExists(atPath: PrecacheFiles.dir(id).path),
-               PrecacheFiles.promote(part, to: PrecacheFiles.file(id, rel)) {
-                PrecacheEvents.relayed(id: id, rel: rel, size: size)
-            }
-            if fm.fileExists(atPath: part.path) { try? fm.removeItem(at: part) }
-            self.q.async { done() }
+              fm.fileExists(atPath: PrecacheFiles.dir(r.id).path),
+              PrecacheCheck.file(part, rel: r.rel) else { return }
+        if PrecacheFiles.promote(part, to: PrecacheFiles.file(r.id, r.rel)) {
+            PrecacheEvents.relayed(id: r.id, rel: r.rel, size: r.received)
         }
     }
 

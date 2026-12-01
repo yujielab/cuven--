@@ -295,8 +295,6 @@ final class Precache {
     @ObservationIgnored private var cancelling: [String: Set<String>] = [:]
     /// 正在重新签名的（代理那边几个请求同时撞上过期时只签一次）
     @ObservationIgnored private var renewing: [String: Task<URL?, Never>] = [:]
-    /// 启动时的深查（migrateChecks）正在后台跑
-    @ObservationIgnored private var migrating = false
 
     private init() {
         let url = PrecacheFiles.root.appendingPathComponent(Self.indexName)
@@ -359,7 +357,6 @@ final class Precache {
         items[id] = Item(id: id, path: path, name: name, size: fileSize, target: budget.target, start: from, cursor: from,
                          phase: .preparing, created: now, used: now, idh: nil, title: title, notified: nil, full: nil)
         try? FileManager.default.createDirectory(at: PrecacheFiles.dir(id), withIntermediateDirectories: true)
-        markChecked([id])
         save()
         Perf.log("precache: start (target \(budget.target >> 20) MB)")
         kick(id)
@@ -390,7 +387,6 @@ final class Precache {
             items[id] = Item(id: id, path: path, name: name, size: fileSize, target: max(1, fileSize), start: 0, cursor: 0,
                              phase: .preparing, created: now, used: now, idh: nil, title: title, notified: nil, full: true)
             try? FileManager.default.createDirectory(at: PrecacheFiles.dir(id), withIntermediateDirectories: true)
-            markChecked([id])
         }
         save()
         Perf.log("precache: download (\(fileSize >> 20) MB)")
@@ -492,49 +488,6 @@ final class Precache {
         pump()
     }
 
-    /// 播放器发现这一截从本机放不出来（画面停住、声音照走）：这一部在 [秒 − 2, 秒 + 8] 里的分段（视频、各条音轨；不含 init、播放列表）
-    /// 从本机删掉，播放器下次要的时候经代理去 Worker 重新取。时间按计划算；计划外的音轨（播放时换过、边看边存下的）按本机存着的那条音轨的列表算。
-    /// 不认识这一部就什么都不做
-    func invalidate(path: String, around seconds: Double) {
-        let id = PrecacheFiles.id(for: path)
-        guard items[id] != nil else { return }
-        let lo = seconds - 2, hi = seconds + 8
-        var rels = Set<String>()
-        if let plan = plans[id] {
-            for f in plan.files where f.start >= 0 && f.start < hi && f.end > lo && f.rel.hasSuffix(".m4s") { rels.insert(f.rel) }
-        }
-        let fm = FileManager.default
-        var idh = items[id]?.idh
-        if idh == nil, let text = readCached(id, "master.m3u8") { idh = PrecacheHLS.master(text)?.idh }
-        if let idh {
-            let dir = PrecacheFiles.file(id, idh)
-            for name in (try? fm.contentsOfDirectory(atPath: dir.path)) ?? [] where name.hasSuffix(".m3u8") {
-                guard let text = try? String(contentsOf: dir.appendingPathComponent(name), encoding: .utf8),
-                      PrecacheCheck.playlist(text, master: false) else { continue }
-                for s in PrecacheHLS.media(text, dir: idh + "/").segments where s.start < hi && s.start + s.dur > lo {
-                    if s.rel.hasSuffix(".m4s"), PrecacheFiles.safe(s.rel) { rels.insert(s.rel) }
-                }
-            }
-        }
-        var removed = 0
-        var freed: Int64 = 0
-        for rel in rels {
-            let url = PrecacheFiles.file(id, rel)
-            guard fm.fileExists(atPath: url.path) else { continue }
-            let size = PrecacheFiles.size(url)
-            guard (try? fm.removeItem(at: url)) != nil else { continue }
-            removed += 1
-            if cached[id]?.remove(rel) != nil { freed += size }
-        }
-        Perf.log("precache: invalidated \(removed) files around \(Int(seconds)) s")
-        guard removed > 0 else { return }
-        items[id]?.bytes = max(0, (items[id]?.bytes ?? 0) - freed)
-        if items[id]?.phase == .done { items[id]?.phase = .queued }
-        saveSoon()
-        reconcile(id)
-        pump()
-    }
-
     /// 代理问：后台下载是不是正在下这一个文件（是就先等它下好，同一段不取两遍）
     func isDownloading(id: String, rel: String) -> Bool {
         inflight[id]?.contains(rel) == true
@@ -567,8 +520,7 @@ final class Precache {
         return base
     }
 
-    /// 清除缓存（Stores.clearCaches）：本机的预先缓存过一遍——空的、坏的文件删掉（之后重新下；媒体分段深查，这次运行里查过的不再读）、
-    /// 没收拾的临时文件删掉，重新算有多少；
+    /// 清除缓存（Stores.clearCaches）：本机的预先缓存过一遍——空的、坏的文件删掉（之后重新下）、没收拾的临时文件删掉，重新算有多少；
     /// 连着失败的记录、签名地址都清掉（重新签、重新选线路）。下好的、完好的都留着
     func verify() {
         guard started else { return }
@@ -578,10 +530,9 @@ final class Precache {
         cancelling = [:]
         let jobs = items.keys.map { PrecacheScan(id: $0, rels: plans[$0]?.files.map(\.rel)) }
         guard !jobs.isEmpty else { return }
-        // 深查要把没查过的分段整个读一遍（可能几十 GB）：放在 GCD 上，不长时间占着 Swift 并发的线程
-        DispatchQueue.global(qos: .utility).async {
+        Task.detached(priority: .utility) {
             let done = PrecacheCheck.scan(jobs)
-            Task { @MainActor in Precache.shared.applyScan(done) }
+            await MainActor.run { Precache.shared.applyScan(done) }
         }
     }
 
@@ -600,7 +551,6 @@ final class Precache {
             if !s.removed.isEmpty, items[s.id]?.phase == .done { items[s.id]?.phase = .queued }
         }
         save()
-        markChecked(list.map(\.id))
         Perf.log("precache: verified, \(removed) bad files removed")
         for id in items.keys where items[id]?.phase == .queued || items[id]?.phase == .downloading { kick(id) }
     }
@@ -679,41 +629,6 @@ final class Precache {
             }
             Task { @MainActor in Precache.shared.adopt(found) }
         }
-        migrateChecks()
-    }
-
-    /// 按哪一版深查过（影片编号 → PrecacheCheck.version）
-    private static let checkedKey = "cuven_precache_checked"
-
-    /// 启动时：以前存下、还没按这一版深查过的那几部，在后台一部一部过一遍（PrecacheCheck.scan）。旧版的代理同一段两路一起写过一个临时文件，
-    /// 存下过中间缺一截（全是 0）、长度却对的分段——盒子排得齐，原来只看盒子的检查看不出来，播放时画面停住、声音照走。
-    /// 坏的删掉（之后重新下 / 播放时经代理重新取）、重新算有多少，下好的那部少了文件就接着补；查完一部记一部（中途被挂起，下次接着查）
-    /// 锁着屏（重启后还没解过锁时被后台下载叫醒）不查：数据保护挡着、读不了的文件不能当成坏的删。回到前台时再看一次（enteredForeground）
-    private func migrateChecks() {
-        guard !migrating, UIApplication.shared.isProtectedDataAvailable else { return }
-        let done = (UserDefaults.standard.dictionary(forKey: Self.checkedKey) as? [String: Int]) ?? [:]
-        let ids = items.keys.sorted().filter { (done[$0] ?? 0) < PrecacheCheck.version }
-        guard !ids.isEmpty else { return }
-        migrating = true
-        let jobs = ids.map { PrecacheScan(id: $0, rels: nil) }
-        Perf.log("precache: deep check of \(jobs.count) cached titles")
-        // 一读就是几 GB：放在 GCD 的 utility 队列上（不长时间占着 Swift 并发的线程），一次一个文件（内存只有一个分片那么多）
-        DispatchQueue.global(qos: .utility).async {
-            for job in jobs {
-                let result = PrecacheCheck.scan([job])
-                Task { @MainActor in Precache.shared.applyScan(result) }
-            }
-            Task { @MainActor in Precache.shared.migrating = false }
-        }
-    }
-
-    /// 这几部按这一版深查过了（新开的一部里只有查过才存下的文件，也算）；删掉了的那几部顺手去掉
-    private func markChecked(_ ids: [String]) {
-        let defaults = UserDefaults.standard
-        var done = (defaults.dictionary(forKey: Self.checkedKey) as? [String: Int]) ?? [:]
-        done = done.filter { items[$0.key] != nil }
-        for id in ids where items[id] != nil { done[id] = PrecacheCheck.version }
-        defaults.set(done, forKey: Self.checkedKey)
     }
 
     private func adopt(_ found: [(String, String)]) {
@@ -744,7 +659,6 @@ final class Precache {
     private func enteredForeground() {
         for id in items.keys { trim(id, keep: Self.perItem) }
         pump()
-        migrateChecks()
     }
 
     // MARK: 准备：问片源、读播放列表、排好要下的文件
@@ -1208,11 +1122,10 @@ final class PrecacheSessionDelegate: NSObject, URLSessionDownloadDelegate, @unch
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         let status = (downloadTask.response as? HTTPURLResponse)?.statusCode ?? 0
         var size: Int64 = -1
-        // 只收完整、像样的（空的、不是播放列表 / fMP4 的回包当失败，下次重下；本机原来那份不动）。
-        // 媒体分段挪进去之前深查一遍（PrecacheCheck.segment：样本、时间戳、时长都对得上）
+        // 只收完整、像样的（空的、不是播放列表 / fMP4 的回包当失败，下次重下；本机原来那份不动）
         if status == 200, let p = PrecacheFiles.parse(downloadTask.taskDescription),
            FileManager.default.fileExists(atPath: PrecacheFiles.dir(p.id).path),
-           PrecacheCheck.file(location, rel: p.rel, id: p.id) {
+           PrecacheCheck.file(location, rel: p.rel) {
             let dest = PrecacheFiles.file(p.id, p.rel)
             try? FileManager.default.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
             if PrecacheFiles.promote(location, to: dest) { size = PrecacheFiles.size(dest) }
@@ -1266,26 +1179,15 @@ enum PrecacheEvents {
 
 /// 本机存的文件对不对：存之前、从本机出之前、清除缓存时都看一眼——坏的、空的不用（任何线程都能叫）
 enum PrecacheCheck {
-    /// 深查的版本：规则改了就加一（启动时把还没按这一版查过的缓存再过一遍：Precache.migrateChecks）
-    static let version = 1
-    /// 视频 NAL 里连着这么多个 0x00 就算坏（合规的 NAL 里连三个都不会有：防竞争字节；一截没写上的空洞全是 0）。NAL 末尾的 0 不算
-    static let zeroRunLength = 8
-    /// 分段比播放列表的 EXTINF 短多少秒才算少了分片（视频还要至少两帧；混着的音频也要短这么多，见 inspect 的第 8 条）
-    static let durationSlack = 0.25
-    private static let maxMoof: Int64 = 8 << 20
-    private static let maxSample: Int64 = 64 << 20
-    private static let memo = PrecacheCheckMemo()
-
-    /// 按文件名看：播放列表看开头和结尾，媒体分段深查（segment），初始化分段看盒子排得对不对，字幕要是 WEBVTT、有字幕条；
-    /// 别的只要不是空的。id：这一部的编号——媒体分段要用缓存目录里它旁边的 init 和播放列表（查编码、时长那几条），没给就只查结构
-    static func file(_ url: URL, rel: String, id: String? = nil) -> Bool {
+    /// 按文件名看：播放列表看开头和结尾，fMP4 看盒子排得对不对，字幕要是 WEBVTT、有字幕条；别的只要不是空的
+    static func file(_ url: URL, rel: String) -> Bool {
         let size = PrecacheFiles.size(url)
         guard size > 0 else { return false }
         if rel.hasSuffix(".m3u8") {
             guard size < 16 << 20, let d = try? Data(contentsOf: url) else { return false }
             return playlist(d, master: rel == "master.m3u8")
         }
-        if rel.hasSuffix(".m4s") { return segment(url, rel: rel, id: id) }
+        if rel.hasSuffix(".m4s") { return mp4(url, size: size, isInit: false) }
         if rel.hasSuffix(".mp4") { return mp4(url, size: size, isInit: true) }
         if rel.hasSuffix(".vtt") {
             // 没有字幕条的（在线字幕一时读不到时 Worker 回的空字幕）不存：存了这一段就一直没字幕
@@ -1362,8 +1264,8 @@ enum PrecacheCheck {
         return types
     }
 
-    /// 清除缓存、启动时的深查（Precache.migrateChecks）把每一部的文件过一遍（后台线程上）：坏的、空的删掉；两分钟没动过的临时文件（.part）删掉；
-    /// 有计划的再数一遍还剩哪些、多大。媒体分段深查（这次运行里查过、没动过的不再读）；查的这会儿被换成新的一份（代理刚存好）的不删
+    /// 清除缓存时把每一部的文件过一遍（后台线程上）：坏的、空的删掉；两分钟没动过的临时文件（.part）删掉；
+    /// 有计划的再数一遍还剩哪些、多大
     static func scan(_ list: [PrecacheScan]) -> [PrecacheScan] {
         let fm = FileManager.default
         return list.map { (job: PrecacheScan) -> PrecacheScan in
@@ -1378,15 +1280,11 @@ enum PrecacheCheck {
                     if Date().timeIntervalSince(at) > 120 { try? fm.removeItem(at: url) }
                     continue
                 }
-                // 打不开（还没解过锁时被叫醒、数据保护挡着）不等于坏了：不删
-                guard let probe = try? FileHandle(forReadingFrom: url) else { continue }
-                try? probe.close()
-                let stamped = stamp(url)
-                let good: Bool = autoreleasepool { file(url, rel: sub, id: job.id) }
-                guard !good, let before = stamped, stamp(url) == before else { continue }
+                guard !file(url, rel: sub) else { continue }
+                let size = PrecacheFiles.size(url)
                 try? fm.removeItem(at: url)
                 s.removed.append(sub)
-                s.removedBytes += before.size
+                s.removedBytes += size
             }
             if let rels = job.rels {
                 var have = Set<String>()
@@ -1402,731 +1300,6 @@ enum PrecacheCheck {
             }
             return s
         }
-    }
-
-    // MARK: 文件的戳（大小 + 修改时间）、这次运行里查好的
-
-    struct Stamp: Equatable, Sendable {
-        var size: Int64
-        var mtime: Double
-    }
-
-    static func stamp(_ url: URL) -> Stamp? {
-        guard let a = try? FileManager.default.attributesOfItem(atPath: url.path) else { return nil }
-        let size = (a[.size] as? NSNumber)?.int64Value ?? 0
-        let mtime = (a[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
-        return Stamp(size: size, mtime: mtime)
-    }
-
-    private static func key(_ id: String, _ rel: String, _ s: Stamp) -> String {
-        "\(id)|\(rel)|\(s.size)|\(s.mtime)"
-    }
-
-    /// 这个缓存文件出之前要不要深查（这次运行里还没查过的媒体分段）：要的话别在代理的队列上做
-    static func needsDeepCheck(_ url: URL, id: String, rel: String) -> Bool {
-        guard rel.hasSuffix(".m4s"), let s = stamp(url) else { return false }
-        return !memo.isVerified(key(id, rel, s))
-    }
-
-    // MARK: 深查媒体分段
-
-    /// 深查一个媒体分段（规则见 inspect）。这次运行里查过、没动过的（大小、修改时间都一样）直接算好；查好的记下来——
-    /// 临时文件挪进缓存目录还是同一个戳（改名不改修改时间），代理出它的时候就不用再读一遍
-    static func segment(_ url: URL, rel: String, id: String?) -> Bool {
-        let before = stamp(url)
-        if let id, let before, memo.isVerified(key(id, rel, before)) { return true }
-        let ctx = id.map { context(id: $0, rel: rel) } ?? Context()
-        let why: String? = autoreleasepool {
-            inspect(url, tracks: ctx.tracks, extinf: ctx.extinf, last: ctx.last)
-        }
-        if let why {
-            Perf.log("precache: bad segment (\(why))")
-            return false
-        }
-        // 旁边还没有 init（只查了结构、没查 NAL / 同步字）的不记：出的时候 init 多半已经到了，再完整查一遍
-        if let id, let before, ctx.tracks != nil, stamp(url) == before { memo.markVerified(key(id, rel, before)) }
-        return true
-    }
-
-    /// 分段旁边存着的：init 里各条轨（nil = 没有 / 读不懂）、播放列表里这一段的时长（nil = 没有）、是不是列表的最后一段
-    struct Context {
-        var tracks: [UInt32: PrecacheTrack]?
-        var extinf: Double?
-        var last = false
-    }
-
-    /// 「<idh>/v/499.m4s」→ 列表「<idh>/v.m3u8」里「v/499.m4s」那一条；init 按列表的 EXT-X-MAP（没有就「<idh>/v.mp4」）
-    static func context(id: String, rel: String) -> Context {
-        let parts = rel.split(separator: "/", omittingEmptySubsequences: false)
-        guard parts.count >= 2 else { return Context() }
-        let name = String(parts[parts.count - 1])
-        let rendition = String(parts[parts.count - 2])
-        let dir = parts.dropLast(2).joined(separator: "/")
-        let prefix = dir.isEmpty ? "" : dir + "/"
-        let list = listInfo(PrecacheFiles.file(id, prefix + rendition + ".m3u8"))
-        var initRel = prefix + rendition + ".mp4"
-        if let map = list?.map, PrecacheFiles.safe(prefix + map) { initRel = prefix + map }
-        let uri = rendition + "/" + name
-        var ctx = Context()
-        ctx.tracks = initInfo(PrecacheFiles.file(id, initRel))
-        ctx.extinf = list?.durations[uri]
-        ctx.last = list?.last == uri
-        return ctx
-    }
-
-    /// 一份二级列表里有用的：init（EXT-X-MAP 的地址）、每一段（列表里写的那一行）的时长、最后一段
-    struct ListInfo: Sendable {
-        var map: String?
-        var durations: [String: Double]
-        var last: String?
-    }
-
-    private static func listInfo(_ url: URL) -> ListInfo? {
-        guard let s = stamp(url), s.size > 0, s.size < 16 << 20 else { return nil }
-        let hit = memo.list(url.path, s)
-        if hit.found { return hit.info }
-        var info: ListInfo?
-        if let text = try? String(contentsOf: url, encoding: .utf8), playlist(text, master: false) {
-            let media = PrecacheHLS.media(text, dir: "")
-            var durations: [String: Double] = [:]
-            for seg in media.segments { durations[seg.rel] = seg.dur }
-            info = ListInfo(map: media.map, durations: durations, last: media.segments.last?.rel)
-        }
-        memo.storeList(url.path, s, info)
-        return info
-    }
-
-    private static func initInfo(_ url: URL) -> [UInt32: PrecacheTrack]? {
-        guard let s = stamp(url), s.size > 0, s.size < 4 << 20 else { return nil }
-        let hit = memo.tracks(url.path, s)
-        if hit.found { return hit.tracks }
-        var tracks: [UInt32: PrecacheTrack]?
-        if let d = try? Data(contentsOf: url) { tracks = parseInit([UInt8](d)) }
-        memo.storeTracks(url.path, s, tracks)
-        return tracks
-    }
-
-    /// 深查（参考实现 segcheck.py，规则一模一样）。好的是 nil，坏的给原因（只有结构上的词，不含地址）：
-    /// 1. 顶层的盒子正好排满整个文件，至少一个 moof、一个 mdat；不许有大小写 0（「一直到文件尾」）的顶层盒子——Worker 不写这种，
-    ///    全是 0 的盒子头读出来就是它：空洞正好从一个分片开头起时，不这样就把后面整个文件当成一个盒子跳过去了；
-    /// 2. 每个 moof 后面紧跟着 mdat，每个 mdat 前面是 moof；
-    /// 3. 每个 traf 有 tfhd；trun 按 tfhd 的基准（base-data-offset / default-base-is-moof / 接着上一条轨）和 data_offset 指到的样本，
-    ///    一个 moof 的各条轨正好排满后面那个 mdat 的负载（样本大小加起来 = 负载大小）；
-    /// 4. 每条轨在文件里的 tfdt 接得上（时间刻度按 init）：哪条轨都不许往回走超过 1 秒（被 0 盖掉的 tfdt 往回 10 秒以上：Worker 从 HLS_T0 起），
-    ///    视频不许往前跳超过 1 秒（音频可以：源里断档时 Worker 另起一段）；没有 init 时：不许回到这条轨在文件里第一个 tfdt 之前。
-    ///    不要求分毫不差：源里音频重叠正好落在一次交付之后、Worker 估小了重排深度的 AVC，都会让 tfdt 合法地往回一点；
-    /// 5. 第一个视频样本是关键帧（有样本标记时）；
-    /// 6. 视频（hvc1 / hev1 / dvh1 / dvhe / avc1 / avc3 …）：每个样本里 NAL 长度一个接一个正好排满，没有长度 0 的，
-    ///    forbidden_zero_bit 是 0（H.265 的 nuh_temporal_id_plus1 不是 0），NAL 里没有连着 zeroRunLength 个 0x00——
-    ///    NAL 末尾的 0 不算（有的封装把 Annex B 的 trailing_zero_8bits 留在了 NAL 里，解码器不在意）；
-    /// 7. E-AC-3 / AC-3：每个样本以读得懂的 0x0B77 同步帧头开头（空洞盖住样本开头就是一串 0；帧大小看不出空洞，不查：源里分帧不齐的也放过）；
-    /// 8. 有 init 和播放列表时：视频比 EXTINF 短了 max(durationSlack, 两帧) 以上，并且同一段里混着的音频也短了 durationSlack 以上
-    ///    （少了后面的分片两条都短）。只有视频短是好的：开放 GOP 时这一段带着自己那个关键帧的前导帧、不带下一个的（x265 开放 GOP、
-    ///    8 个以上 B 帧时差 0.3 秒以上），这一段最后一帧也只按一个标称帧长算（可变帧率的静止画面在源里停得更久）。
-    ///    没有混着的音频、列表最后一段（按文件总长算）、没有 init / 列表时不查。
-    /// 一个文件只从头到尾读一遍：moof 整个读进来（很小），mdat 里的样本一个一个读、看完就丢
-    static func inspect(_ url: URL, tracks: [UInt32: PrecacheTrack]?, extinf: Double?, last: Bool) -> String? {
-        let size = PrecacheFiles.size(url)
-        guard size > 0 else { return "empty" }
-        guard let fh = try? FileHandle(forReadingFrom: url) else { return "open" }
-        defer { try? fh.close() }
-        do {
-            try walk(SegmentReader(fh, size: size), tracks: tracks, extinf: extinf, last: last)
-            return nil
-        } catch let bad as Bad {
-            return bad.why
-        } catch {
-            return "read"
-        }
-    }
-
-    fileprivate struct Bad: Error {
-        let why: String
-        init(_ why: String) { self.why = why }
-    }
-
-    private struct Box {
-        var type: String
-        var at: Int
-        var size: Int
-        var hdr: Int
-        var end: Int { at + size }
-    }
-
-    private struct TrackHeader {
-        var track: UInt32
-        var base: UInt64?
-        var fromMoof: Bool
-        var duration: UInt32?
-        var size: UInt32?
-        var flags: UInt32?
-    }
-
-    /// 一条 trun：样本在文件里从 start 起一个接一个
-    private struct Run {
-        var track: UInt32
-        var info: PrecacheTrack?
-        var start: Int64
-        var tfdt: UInt64?
-        var sizes: [UInt32] = []
-        var duration: UInt64 = 0
-        var longest: UInt32 = 0
-        var firstFlags: UInt32?
-    }
-
-    private static func walk(_ r: SegmentReader, tracks: [UInt32: PrecacheTrack]?, extinf: Double?, last: Bool) throws {
-        let size = r.size
-        var ends: [UInt32: UInt64] = [:]
-        /// 每条轨在文件里第一个样本的解码时间
-        var starts: [UInt32: UInt64] = [:]
-        var videoDuration: UInt64 = 0
-        var frame: UInt32 = 0
-        var firstVideo = true
-        var moofs = 0
-        var mdats = 0
-        var pending: [Run]?
-        while r.pos < size {
-            let at = r.pos
-            guard size - at >= 8 else { throw Bad("box header") }
-            var head = try r.bytes(8)
-            var boxSize = Int64(be(head, 0, 4))
-            let type = fourcc(head, 4)
-            var hdr: Int64 = 8
-            if boxSize == 1 {
-                guard size - at >= 16 else { throw Bad("box header") }
-                let ext = try r.bytes(8)
-                head += ext
-                let v = be(head, 8, 8)
-                guard v <= UInt64(Int64.max) else { throw Bad("box size") }
-                boxSize = Int64(v)
-                hdr = 16
-            } else if boxSize == 0 {
-                throw Bad("box size 0")
-            }
-            guard boxSize >= hdr, boxSize <= size - at else { throw Bad("box size") }
-            if pending != nil, type != "mdat" { throw Bad("moof without mdat") }
-            if type == "moof" {
-                guard boxSize <= maxMoof else { throw Bad("moof too big") }
-                let rest = try r.bytes(Int(boxSize - hdr))
-                let runs = try moof(head + rest, hdr: Int(hdr), at: at, tracks: tracks)
-                moofs += 1
-                // 解码时间接得上（按 traf / trun 的先后）
-                for run in runs {
-                    let video = run.info?.isVideo == true
-                    let second = UInt64(run.info?.timescale ?? 0)
-                    if let t = run.tfdt, let end = ends[run.track] {
-                        if second > 0 {
-                            if t &+ second < end { throw Bad("tfdt went backwards") }
-                            if video, t > end &+ second { throw Bad("video tfdt jump") }
-                        } else if let first = starts[run.track], t < first {
-                            throw Bad("tfdt before the first one")
-                        }
-                    }
-                    let base = run.tfdt ?? ends[run.track] ?? 0
-                    ends[run.track] = base &+ run.duration
-                    if !run.sizes.isEmpty, starts[run.track] == nil { starts[run.track] = base }
-                    guard video, !run.sizes.isEmpty else { continue }
-                    if firstVideo, let f = run.firstFlags, f & 0x0001_0000 != 0 { throw Bad("first video sample not sync") }
-                    firstVideo = false
-                    videoDuration = videoDuration &+ run.duration
-                    frame = max(frame, run.longest)
-                }
-                pending = runs
-            } else if type == "mdat" {
-                guard let runs = pending else { throw Bad("mdat without moof") }
-                pending = nil
-                mdats += 1
-                try autoreleasepool {
-                    try samples(r, runs: runs, payload: at + hdr, end: at + boxSize)
-                }
-            } else {
-                try r.skip(boxSize - hdr)
-            }
-        }
-        if pending != nil { throw Bad("moof without mdat") }
-        guard moofs > 0, mdats > 0 else { throw Bad("no moof/mdat") }
-        // 少了后面的分片：视频、混着的音频都比播放列表短。要有 init（时间刻度）和列表；列表最后一段的时长按文件总长算，不查
-        guard let tracks, let extinf, !last, videoDuration > 0 else { return }
-        var scale: UInt32 = 0
-        for k in tracks.keys.sorted() where tracks[k]?.isVideo == true {
-            scale = tracks[k]?.timescale ?? 0
-            break
-        }
-        guard scale > 0 else { return }
-        let got = Double(videoDuration) / Double(scale)
-        let twoFrames = 2 * Double(frame) / Double(scale)
-        let slack = max(twoFrames, durationSlack) + 0.002
-        guard extinf - got > slack else { return }
-        // 只有视频短是好的（开放 GOP 的前导帧、可变帧率的静止画面）：同一段里混着的音频也短了才算
-        for k in tracks.keys.sorted() {
-            guard let info = tracks[k], !info.isVideo, info.timescale > 0, let first = starts[k], let end = ends[k] else { continue }
-            let span = end > first ? end - first : 0
-            let audio = Double(span) / Double(info.timescale)
-            if extinf - audio > durationSlack + 0.002 { throw Bad("short by \(Int((extinf - got) * 1000)) ms") }
-            return
-        }
-    }
-
-    /// 一个 mdat：各条 trun 按位置排好，正好从负载开头排到结尾；视频、AC-3 的样本读出来逐个看，别的跳过
-    private static func samples(_ r: SegmentReader, runs: [Run], payload: Int64, end: Int64) throws {
-        var pos = payload
-        let ordered = runs.filter { !$0.sizes.isEmpty }.sorted { $0.start < $1.start }
-        for run in ordered {
-            guard run.start == pos else { throw Bad("samples do not tile mdat") }
-            let header = run.info?.nalHeader
-            let ac3 = run.info?.isAC3 == true
-            let lengthSize = run.info?.nal ?? 4
-            for s in run.sizes {
-                let n = Int64(s)
-                guard n <= maxSample, n <= end - pos else { throw Bad("sample outside mdat") }
-                if let header {
-                    let d = try r.data(Int(n))
-                    try d.withUnsafeBytes { (p: UnsafeRawBufferPointer) in
-                        try checkNAL(p, lengthSize: lengthSize, header: header)
-                    }
-                } else if ac3 {
-                    let d = try r.data(Int(n))
-                    try d.withUnsafeBytes { (p: UnsafeRawBufferPointer) in
-                        try checkAC3(p)
-                    }
-                } else {
-                    try r.skip(n)
-                }
-                pos += n
-            }
-        }
-        guard pos == end else { throw Bad("mdat payload does not match the samples") }
-    }
-
-    /// 一个 moof（b 是整个盒子）里各条 trun：样本从哪儿起、多大、多长、第一个的标记、tfdt
-    private static func moof(_ b: [UInt8], hdr: Int, at moofAt: Int64, tracks: [UInt32: PrecacheTrack]?) throws -> [Run] {
-        var runs: [Run] = []
-        var previousEnd: Int64?
-        for traf in try children(b, hdr, b.count) where traf.type == "traf" {
-            var header: TrackHeader?
-            var tfdt: UInt64?
-            var truns: [Box] = []
-            for box in try children(b, traf.at + traf.hdr, traf.end) {
-                let p = box.at + box.hdr
-                if box.type == "tfhd" {
-                    header = try trackHeader(b, p, box.end)
-                } else if box.type == "tfdt" {
-                    guard box.end - p >= 8 else { throw Bad("tfdt") }
-                    if b[p] == 1 {
-                        guard box.end - p >= 12 else { throw Bad("tfdt") }
-                        tfdt = be(b, p + 4, 8)
-                    } else {
-                        tfdt = be(b, p + 4, 4)
-                    }
-                } else if box.type == "trun" {
-                    truns.append(box)
-                }
-            }
-            guard let head = header else { throw Bad("traf without tfhd") }
-            let info = tracks?[head.track]
-            if tracks != nil, info == nil { throw Bad("unknown track") }
-            var base: Int64 = moofAt
-            if let absolute = head.base {
-                guard absolute <= UInt64(Int64.max) else { throw Bad("data offset") }
-                base = Int64(absolute)
-            } else if !head.fromMoof, let previousEnd {
-                base = previousEnd
-            }
-            let defaultDuration = head.duration ?? info?.trexDuration
-            let defaultSize = head.size ?? info?.trexSize
-            var cursor: Int64?
-            for (i, box) in truns.enumerated() {
-                let p = box.at + box.hdr
-                guard box.end - p >= 8 else { throw Bad("trun") }
-                let flags = UInt32(be(b, p, 4) & 0xFF_FFFF)
-                let count = Int(be(b, p + 4, 4))
-                guard count <= 1_000_000 else { throw Bad("trun size") }
-                var per = 0
-                if flags & 0x100 != 0 { per += 4 }
-                if flags & 0x200 != 0 { per += 4 }
-                if flags & 0x400 != 0 { per += 4 }
-                if flags & 0x800 != 0 { per += 4 }
-                var q = p + 8
-                var need = q + count * per
-                if flags & 1 != 0 { need += 4 }
-                if flags & 4 != 0 { need += 4 }
-                guard need <= box.end else { throw Bad("trun size") }
-                var offset: Int64?
-                if flags & 1 != 0 {
-                    offset = Int64(Int32(bitPattern: UInt32(be(b, q, 4))))
-                    q += 4
-                }
-                var firstFlags: UInt32?
-                if flags & 4 != 0 {
-                    firstFlags = UInt32(be(b, q, 4))
-                    q += 4
-                }
-                var start = cursor ?? base
-                if let offset { start = base &+ offset }
-                guard start >= 0 else { throw Bad("data offset") }
-                var run = Run(track: head.track, info: info, start: start, tfdt: i == 0 ? tfdt : nil)
-                run.sizes.reserveCapacity(count)
-                var total: Int64 = 0
-                for j in 0..<count {
-                    var duration = defaultDuration
-                    var length = defaultSize
-                    var sampleFlags = head.flags
-                    if j == 0, let firstFlags { sampleFlags = firstFlags }
-                    if flags & 0x100 != 0 {
-                        duration = UInt32(be(b, q, 4))
-                        q += 4
-                    }
-                    if flags & 0x200 != 0 {
-                        length = UInt32(be(b, q, 4))
-                        q += 4
-                    }
-                    if flags & 0x400 != 0 {
-                        sampleFlags = UInt32(be(b, q, 4))
-                        q += 4
-                    }
-                    if flags & 0x800 != 0 { q += 4 }
-                    guard let d = duration, let s = length else { throw Bad("sample size unknown") }
-                    if j == 0 { run.firstFlags = sampleFlags }
-                    run.sizes.append(s)
-                    run.duration = run.duration &+ UInt64(d)
-                    run.longest = max(run.longest, d)
-                    total = total &+ Int64(s)
-                }
-                runs.append(run)
-                cursor = start &+ total
-            }
-            previousEnd = cursor ?? base
-        }
-        return runs
-    }
-
-    private static func trackHeader(_ b: [UInt8], _ p: Int, _ e: Int) throws -> TrackHeader {
-        guard e - p >= 8 else { throw Bad("tfhd") }
-        let flags = UInt32(be(b, p, 4) & 0xFF_FFFF)
-        var need = p + 8
-        if flags & 1 != 0 { need += 8 }
-        if flags & 2 != 0 { need += 4 }
-        if flags & 8 != 0 { need += 4 }
-        if flags & 0x10 != 0 { need += 4 }
-        if flags & 0x20 != 0 { need += 4 }
-        guard need <= e else { throw Bad("tfhd") }
-        let fromMoof = flags & 0x2_0000 != 0
-        var h = TrackHeader(track: UInt32(be(b, p + 4, 4)), base: nil, fromMoof: fromMoof, duration: nil, size: nil, flags: nil)
-        var q = p + 8
-        if flags & 1 != 0 {
-            h.base = be(b, q, 8)
-            q += 8
-        }
-        if flags & 2 != 0 { q += 4 }
-        if flags & 8 != 0 {
-            h.duration = UInt32(be(b, q, 4))
-            q += 4
-        }
-        if flags & 0x10 != 0 {
-            h.size = UInt32(be(b, q, 4))
-            q += 4
-        }
-        if flags & 0x20 != 0 { h.flags = UInt32(be(b, q, 4)) }
-        return h
-    }
-
-    /// 一个视频样本：NAL 长度（lengthSize 个字节）一个接一个正好排满；header：NAL 头几个字节（H.265 两个，H.264 一个）
-    private static func checkNAL(_ p: UnsafeRawBufferPointer, lengthSize: Int, header: Int) throws {
-        let n = p.count
-        guard n > 0 else { throw Bad("empty video sample") }
-        var q = 0
-        while q < n {
-            guard n - q >= lengthSize else { throw Bad("NAL length cut") }
-            var len = 0
-            for i in 0..<lengthSize { len = len << 8 | Int(p[q + i]) }
-            q += lengthSize
-            guard len > 0 else { throw Bad("zero-length NAL") }
-            guard len <= n - q else { throw Bad("NAL overruns sample") }
-            guard len >= header else { throw Bad("NAL header") }
-            guard p[q] & 0x80 == 0 else { throw Bad("forbidden_zero_bit") }
-            if header == 2, p[q + 1] & 7 == 0 { throw Bad("nuh_temporal_id_plus1 0") }
-            // NAL 末尾的 0 不算（封装留下的 trailing_zero_8bits）
-            var tail = q + len
-            while tail > q + header, p[tail - 1] == 0 { tail -= 1 }
-            if zeroRun(p, from: q + header, to: tail) { throw Bad("zero run in NAL") }
-            q += len
-        }
-    }
-
-    /// [start, end) 里有没有连着 zeroRunLength 个 0x00：这么长的一串一定盖住一个「start + k − 1 + 若干个 k」的位置，
-    /// 只看这些位置，碰上 0 再往两边量
-    private static func zeroRun(_ p: UnsafeRawBufferPointer, from start: Int, to end: Int) -> Bool {
-        let k = zeroRunLength
-        var i = start + k - 1
-        while i < end {
-            if p[i] == 0 {
-                var lo = i
-                while lo > start, p[lo - 1] == 0 { lo -= 1 }
-                var hi = i + 1
-                while hi < end, p[hi] == 0, hi - lo < k { hi += 1 }
-                if hi - lo >= k { return true }
-            }
-            i += k
-        }
-        return false
-    }
-
-    /// 一个 E-AC-3 / AC-3 样本：以读得懂的 0x0B77 同步帧头开头（空洞盖住样本开头就是一串 0）。帧大小、后面的附属子流不查：
-    /// 空洞改不了它们，源里分帧不齐的样本照样能放
-    private static func checkAC3(_ p: UnsafeRawBufferPointer) throws {
-        guard p.count > 0 else { throw Bad("empty audio sample") }
-        guard ac3FrameSize(p, 0) != nil else { throw Bad("AC-3 sync") }
-    }
-
-    private static let ac3Kbps = [32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384, 448, 512, 576, 640]
-
-    /// q 起的同步帧有多少字节（E-AC-3：frmsiz；AC-3：码率表），不是同步帧 / 帧头不对是 nil
-    private static func ac3FrameSize(_ p: UnsafeRawBufferPointer, _ q: Int) -> Int? {
-        guard p.count - q >= 6, p[q] == 0x0B, p[q + 1] == 0x77 else { return nil }
-        let bsid = Int(p[q + 5] >> 3)
-        if bsid > 10 {
-            guard bsid <= 16 else { return nil }
-            let frmsiz = Int(p[q + 2] & 7) << 8 | Int(p[q + 3])
-            return (frmsiz + 1) * 2
-        }
-        let fscod = Int(p[q + 4] >> 6)
-        let code = Int(p[q + 4] & 0x3F)
-        guard fscod != 3, code < 38 else { return nil }
-        let kbps = ac3Kbps[code >> 1]
-        var words = kbps * 2
-        if fscod == 2 {
-            words = kbps * 3
-        } else if fscod == 1 {
-            words = kbps * 1000 * 1536 / 44100 / 16 + (code & 1)
-        }
-        return words * 2
-    }
-
-    // MARK: 初始化分段：各条轨
-
-    /// moov 里每条轨：tkhd 的轨道号、mdhd 的时间刻度、hdlr、样本描述（hvcC / avcC 的 NAL 长度）、mvex 里 trex 的默认值。读不懂是 nil
-    static func parseInit(_ b: [UInt8]) -> [UInt32: PrecacheTrack]? {
-        var tracks: [UInt32: PrecacheTrack] = [:]
-        var trex: [UInt32: (duration: UInt32, size: UInt32)] = [:]
-        do {
-            guard let moov = try children(b, 0, b.count).first(where: { $0.type == "moov" }) else { return nil }
-            for box in try children(b, moov.at + moov.hdr, moov.end) {
-                if box.type == "trak" {
-                    if let t = try trak(b, box) { tracks[t.id] = t.track }
-                } else if box.type == "mvex" {
-                    for x in try children(b, box.at + box.hdr, box.end) where x.type == "trex" && x.size >= x.hdr + 24 {
-                        let p = x.at + x.hdr + 4
-                        trex[UInt32(be(b, p, 4))] = (UInt32(be(b, p + 8, 4)), UInt32(be(b, p + 12, 4)))
-                    }
-                }
-            }
-        } catch {
-            return nil
-        }
-        for (id, d) in trex where tracks[id] != nil {
-            tracks[id]?.trexDuration = d.duration
-            tracks[id]?.trexSize = d.size
-        }
-        let usable = tracks.filter { $0.value.timescale > 0 }
-        return usable.isEmpty ? nil : usable
-    }
-
-    private static func trak(_ b: [UInt8], _ trak: Box) throws -> (id: UInt32, track: PrecacheTrack)? {
-        var trackID: UInt32?
-        var t = PrecacheTrack()
-        for box in try children(b, trak.at + trak.hdr, trak.end) {
-            let p = box.at + box.hdr
-            if box.type == "tkhd", box.size >= box.hdr + 24 {
-                let at = b[p] == 1 ? p + 20 : p + 12
-                trackID = UInt32(be(b, at, 4))
-            } else if box.type == "mdia" {
-                for m in try children(b, p, box.end) {
-                    let q = m.at + m.hdr
-                    if m.type == "mdhd", m.size >= m.hdr + 24 {
-                        let at = b[q] == 1 ? q + 20 : q + 12
-                        t.timescale = UInt32(be(b, at, 4))
-                    } else if m.type == "hdlr", m.size >= m.hdr + 12 {
-                        t.handler = fourcc(b, q + 8)
-                    } else if m.type == "minf" {
-                        for s in try children(b, q, m.end) where s.type == "stbl" {
-                            for d in try children(b, s.at + s.hdr, s.end) where d.type == "stsd" && d.size >= d.hdr + 16 {
-                                entry(b, d.at + d.hdr + 8, d.end, &t)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        guard let id = trackID else { return nil }
-        return (id, t)
-    }
-
-    /// 样本描述的第一项：编码（四个字母）；hvcC / avcC 的 lengthSizeMinusOne
-    private static func entry(_ b: [UInt8], _ start: Int, _ end: Int, _ t: inout PrecacheTrack) {
-        guard end - start >= 8 else { return }
-        let size = Int(be(b, start, 4))
-        guard size >= 8, size <= end - start else { return }
-        t.codec = fourcc(b, start + 4)
-        let skip = PrecacheTrack.visualEntries.contains(t.codec) ? 78 : 28
-        guard size >= 8 + skip, let list = try? children(b, start + 8 + skip, start + size) else { return }
-        for x in list {
-            let p = x.at + x.hdr
-            if x.type == "hvcC", x.size >= x.hdr + 22 {
-                t.nal = Int(b[p + 21] & 3) + 1
-            } else if x.type == "avcC", x.size >= x.hdr + 5 {
-                t.nal = Int(b[p + 4] & 3) + 1
-            }
-        }
-    }
-
-    // MARK: 字节
-
-    /// [start, end) 里的盒子（大小 1 = 后面跟 64 位的大小，0 = 到 end）；排不满、越界抛 Bad
-    private static func children(_ b: [UInt8], _ start: Int, _ end: Int) throws -> [Box] {
-        var out: [Box] = []
-        var o = start
-        while o < end {
-            guard end - o >= 8 else { throw Bad("box header") }
-            var size = Int(be(b, o, 4))
-            var hdr = 8
-            if size == 1 {
-                guard end - o >= 16 else { throw Bad("box header") }
-                let v = be(b, o + 8, 8)
-                guard v <= UInt64(Int.max) else { throw Bad("box size") }
-                size = Int(v)
-                hdr = 16
-            } else if size == 0 {
-                size = end - o
-            }
-            guard size >= hdr, size <= end - o else { throw Bad("box size") }
-            out.append(Box(type: fourcc(b, o + 4), at: o, size: size, hdr: hdr))
-            o += size
-        }
-        return out
-    }
-
-    /// 大端无符号数（n ≤ 8 个字节）；调用前已经确认没越界
-    private static func be(_ b: [UInt8], _ at: Int, _ n: Int) -> UInt64 {
-        var v: UInt64 = 0
-        for i in at..<(at + n) { v = v << 8 | UInt64(b[i]) }
-        return v
-    }
-
-    private static func fourcc(_ b: [UInt8], _ at: Int) -> String {
-        String(decoding: b[at..<(at + 4)], as: UTF8.self)
-    }
-}
-
-/// 初始化分段里的一条轨（深查分段时用）
-struct PrecacheTrack: Sendable, Equatable {
-    var handler = ""
-    var timescale: UInt32 = 0
-    /// 样本描述的四个字母：hvc1、dvh1、avc1、ec-3 …
-    var codec = ""
-    /// NAL 长度占几个字节（hvcC / avcC 的 lengthSizeMinusOne + 1，默认 4）
-    var nal = 4
-    var trexDuration: UInt32?
-    var trexSize: UInt32?
-
-    /// 样本描述是视频那种（后面跟着 78 个字节的固定字段，再是 hvcC / avcC 这些子盒子）
-    static let visualEntries: Set<String> = ["hvc1", "hev1", "dvh1", "dvhe", "avc1", "avc2", "avc3", "avc4", "dva1", "dvav",
-                                             "av01", "vp09", "vp08", "mp4v", "encv"]
-
-    var isVideo: Bool { handler == "vide" }
-
-    /// 按 NAL 长度链查的视频：NAL 头的字节数（H.265 两个，H.264 一个）；别的编码 nil（不查样本）
-    var nalHeader: Int? {
-        guard isVideo else { return nil }
-        switch codec {
-        case "hvc1", "hev1", "dvh1", "dvhe": return 2
-        case "avc1", "avc2", "avc3", "avc4", "dva1", "dvav": return 1
-        default: return nil
-        }
-    }
-
-    var isAC3: Bool { handler == "soun" && (codec == "ec-3" || codec == "ac-3") }
-}
-
-/// 深查时按顺序读一个文件（只往后读：样本读出来看，或者跳过）
-private final class SegmentReader {
-    private let fh: FileHandle
-    let size: Int64
-    private(set) var pos: Int64 = 0
-
-    init(_ fh: FileHandle, size: Int64) {
-        self.fh = fh
-        self.size = size
-    }
-
-    func data(_ n: Int) throws -> Data {
-        guard n >= 0, Int64(n) <= size - pos else { throw PrecacheCheck.Bad("short read") }
-        var out = Data()
-        while out.count < n {
-            guard let chunk = try fh.read(upToCount: n - out.count), !chunk.isEmpty else { throw PrecacheCheck.Bad("short read") }
-            if out.isEmpty { out = chunk } else { out.append(chunk) }
-        }
-        pos += Int64(n)
-        return out
-    }
-
-    func bytes(_ n: Int) throws -> [UInt8] {
-        let d = try data(n)
-        return [UInt8](d)
-    }
-
-    func skip(_ n: Int64) throws {
-        guard n >= 0, n <= size - pos else { throw PrecacheCheck.Bad("short read") }
-        pos += n
-        try fh.seek(toOffset: UInt64(pos))
-    }
-}
-
-/// 深查用的小缓存（任何线程都能用）：init 读出来的各条轨、播放列表的时长（按路径，大小 + 修改时间对得上才用）、这次运行里查好的分段
-private final class PrecacheCheckMemo: @unchecked Sendable {
-    private let lock = NSLock()
-    private var inits: [String: (stamp: PrecacheCheck.Stamp, tracks: [UInt32: PrecacheTrack]?)] = [:]
-    private var lists: [String: (stamp: PrecacheCheck.Stamp, info: PrecacheCheck.ListInfo?)] = [:]
-    private var verified = Set<String>()
-
-    func tracks(_ path: String, _ s: PrecacheCheck.Stamp) -> (found: Bool, tracks: [UInt32: PrecacheTrack]?) {
-        lock.lock()
-        defer { lock.unlock() }
-        guard let e = inits[path], e.stamp == s else { return (false, nil) }
-        return (true, e.tracks)
-    }
-
-    func storeTracks(_ path: String, _ s: PrecacheCheck.Stamp, _ tracks: [UInt32: PrecacheTrack]?) {
-        lock.lock()
-        defer { lock.unlock() }
-        if inits.count >= 16 { inits = [:] }
-        inits[path] = (s, tracks)
-    }
-
-    func list(_ path: String, _ s: PrecacheCheck.Stamp) -> (found: Bool, info: PrecacheCheck.ListInfo?) {
-        lock.lock()
-        defer { lock.unlock() }
-        guard let e = lists[path], e.stamp == s else { return (false, nil) }
-        return (true, e.info)
-    }
-
-    func storeList(_ path: String, _ s: PrecacheCheck.Stamp, _ info: PrecacheCheck.ListInfo?) {
-        lock.lock()
-        defer { lock.unlock() }
-        if lists.count >= 16 { lists = [:] }
-        lists[path] = (s, info)
-    }
-
-    func isVerified(_ key: String) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return verified.contains(key)
-    }
-
-    func markVerified(_ key: String) {
-        lock.lock()
-        defer { lock.unlock() }
-        if verified.count >= 100_000 { verified = [] }
-        verified.insert(key)
     }
 }
 
