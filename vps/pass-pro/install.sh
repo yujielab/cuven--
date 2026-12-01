@@ -223,7 +223,7 @@ EDGE="$(curl -fsS --max-time 15 -o /dev/null -w '%{http_code}' "https://$DOMAIN/
 echo "  节点：${PING:-不通}"
 echo "  节点 → Worker：HTTP ${EDGE:-不通}"
 if [ "$EDGE" = "200" ]; then
-  say "装好了：https://$DOMAIN 。在 App 的账户页打开「Cuven Pass Pro」，再点「测速对比」看看快多少。"
+  say "装好了：https://$DOMAIN 。把这个域名写进 Stream Worker 的 APP_RUNTIME → pass.nodes，App 取到运行时配置后会自己测速、自动选最快的线路。"
 else
   say "节点起来了，但转到 Worker 那一条不通：检查这台 VPS 能不能访问 $UPSTREAM（curl -I $UPSTREAM）"
 fi
