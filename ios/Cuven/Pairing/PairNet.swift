@@ -57,7 +57,8 @@ final class PairNet {
         conv8 = lib?.makeFunction(name: "pair_conv8").flatMap { try? dev?.makeComputePipelineState(function: $0) }
         head = lib?.makeFunction(name: "pair_head").flatMap { try? dev?.makeComputePipelineState(function: $0) }
         wbuf = weights.withUnsafeBytes { dev?.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }
-        bufs = (0..<3).compactMap { _ in dev?.makeBuffer(length: maxC * h * w * 4, options: .storageModeShared) }
+        let plane = meta.input[1] * meta.input[2]                      // 闭包里不能碰 self（init 还没完）
+        bufs = (0..<3).compactMap { _ in dev?.makeBuffer(length: maxC * plane * 4, options: .storageModeShared) }
         outBuf = dev?.makeBuffer(length: h * w * 4, options: .storageModeShared)
         usesGPU = queue != nil && conv != nil && conv8 != nil && head != nil && wbuf != nil && bufs.count == 3 && outBuf != nil
     }
