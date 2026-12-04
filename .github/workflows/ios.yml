@@ -79,8 +79,10 @@ jobs:
           ls -lh Cuven-unsigned.ipa
           /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' -c 'Print :CFBundleVersion' -c 'Print :MinimumOSVersion' "$APP/Info.plist"
 
+      # 账户的产物存储满了（每 6–12 小时重算）也别挡住下面两条送 IPA 的路
       - name: 上传构建产物
         uses: actions/upload-artifact@v4
+        continue-on-error: true
         with:
           name: Cuven-ipa-${{ github.run_number }}
           path: Cuven-unsigned.ipa

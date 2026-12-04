@@ -1,0 +1,2 @@
+{"id": "yujieiceyujielab/cuven-arch", "title": "cuven-arch", "code_file": "run.py", "language": "python", "kernel_type": "script",
+ "is_private": true, "enable_gpu": true, "enable_internet": false, "dataset_sources": ["yujieiceyujielab/cuven-pairing"], "competition_sources": [], "kernel_sources": []}

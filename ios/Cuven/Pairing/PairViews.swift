@@ -192,6 +192,7 @@ struct PairScanSheet: View {
     @State private var scannerFailed = false
     @State private var camDenied = false
     @State private var camState: PairScanner.CamState = .starting
+    @State private var netMs: Double = 0                        // 解码网络每帧的毫秒数（真机测速）
     @State private var active = false
     /// 正在问后端扫到的是哪台设备（相机开着，只是先不处理画面）
     @State private var peeking = false
@@ -271,6 +272,11 @@ struct PairScanSheet: View {
                 Text(note).font(.system(size: 15)).foregroundStyle(.black.opacity(0.6)).multilineTextAlignment(.center)
                     .padding(.horizontal, 36).padding(.top, 16)
                     .accessibilityIdentifier("pair-scan-status")
+            }
+            if netMs > 0, camState == .running {
+                Text("解码网络 \(Int(netMs.rounded())) 毫秒 / 帧").font(.system(size: 12).monospacedDigit()).foregroundStyle(.black.opacity(0.35))
+                    .padding(.top, 8)
+                    .accessibilityIdentifier("pair-scan-perf")
             }
             Spacer(minLength: 40)
         }
@@ -461,6 +467,7 @@ struct PairScanSheet: View {
             s.onResult = { id, secret in found(PairService.Target(id: id, secret: secret)) }
             s.onRejectedAgain = { id, secret in seenAgain(id, secret) }
             s.onState = { camState = $0 }
+            s.onPerf = { netMs = $0 }
             s.start()
         }
     }
@@ -708,7 +715,7 @@ struct PairLabView: View {
         guard let net = PairNet(), let dec = PairDecoder(spec: spec, net: net), let r = PairCloudRenderer() else {
             verdict = "失败：Metal / 网络权重不可用"; return
         }
-        log("网络：\(net.usesGPU ? "Metal GPU" : "CPU")，\(net.layers.count) 层")
+        log("网络：\(net.usesGPU ? "Metal GPU" : "CPU")，\(net.layers.count) 层，每次 \(String(format: "%.2f", Double(net.macs) / 1e9)) G 乘加")
         let id: UInt32 = 0x5A3C1F, secret: UInt32 = 0xC0FFEE42
         r.setCode(id: id, secret: secret, spec: spec)
         let side = 600, cam = spec.decode.cam
@@ -740,7 +747,7 @@ struct PairLabView: View {
         }
         let ms = Int(Date().timeIntervalSince(t0) * 1000)
         if let hit, hit.0 == id, hit.1 == secret {
-            log("离屏粒子云解码：\(String(format: "%06X / %08X", hit.0, hit.1))（\(ms) ms，导频 \(String(format: "%.2f", dec.lastScore))）")
+            log("离屏粒子云解码：\(String(format: "%06X / %08X", hit.0, hit.1))（\(ms) ms，导频 \(String(format: "%.2f", dec.lastScore))，网络每帧 \(Int(net.avgMs.rounded())) ms）")
         } else {
             log("离屏粒子云解码失败（导频 \(String(format: "%.2f", dec.lastScore))）"); ok = false
         }

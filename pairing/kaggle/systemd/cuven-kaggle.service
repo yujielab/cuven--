@@ -1,0 +1,6 @@
+[Unit]
+Description=Cuven pairing: Kaggle training scheduler (pairing/kaggle/sched.py)
+[Service]
+Type=oneshot
+WorkingDirectory=/root/cuven/pairing/kaggle
+ExecStart=/root/cuven/pairing/.venv/bin/python sched.py

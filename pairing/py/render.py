@@ -158,7 +158,8 @@ def frame(ink):
     flat = ink.view(B, -1)
     bg = torch.quantile(flat, 0.2, dim=1)
     w = torch.clamp(ink[:, 0] - bg[:, None, None] - 0.04, min=0)
-    yy, xx = torch.meshgrid(torch.arange(CAM).float(), torch.arange(CAM).float(), indexing='ij')
+    dev = ink.device
+    yy, xx = torch.meshgrid(torch.arange(CAM, device=dev).float(), torch.arange(CAM, device=dev).float(), indexing='ij')
     m = w.sum((1, 2)).clamp(min=1e-6)
     mx = (w * xx).sum((1, 2)) / m; my = (w * yy).sum((1, 2)) / m
     dx = xx[None] - mx[:, None, None]; dy = yy[None] - my[:, None, None]
@@ -171,8 +172,8 @@ def frame(ink):
     M0 = V * ax[:, None, :]                                            # 粗映射
     c0 = torch.stack([mx, my], -1)
     # 射线
-    th = torch.arange(N_RAYS).float() / N_RAYS * 2 * math.pi
-    t = torch.linspace(RAY_T0, RAY_T1, RAY_N)
+    th = torch.arange(N_RAYS, device=dev).float() / N_RAYS * 2 * math.pi
+    t = torch.linspace(RAY_T0, RAY_T1, RAY_N, device=dev)
     u = torch.stack([torch.cos(th)[:, None] * t[None], torch.sin(th)[:, None] * t[None]], -1)   # R × N × 2
     pts = c0[:, None, None] + torch.einsum('bij,rnj->brni', M0, u)                              # B × R × N × 2
     grid = pts / (CAM - 1) * 2 - 1
@@ -180,7 +181,7 @@ def frame(ink):
     prof = F.avg_pool1d(prof.reshape(B * N_RAYS, 1, RAY_N), 5, stride=1, padding=2).view(B, N_RAYS, RAY_N)
     lo = int((0.6 - RAY_T0) / (RAY_T1 - RAY_T0) * (RAY_N - 1)); hi = int((1.4 - RAY_T0) / (RAY_T1 - RAY_T0) * (RAY_N - 1))
     pk, pi = prof[:, :, lo:hi + 1].max(-1); pi = pi + lo
-    idx = torch.arange(RAY_N)[None, None]
+    idx = torch.arange(RAY_N, device=dev)[None, None]
     below = (prof < 0.5 * pk[..., None]) & (idx > pi[..., None])
     first = torch.where(below, idx.expand_as(below), torch.full_like(below, RAY_N - 1, dtype=torch.long)).min(-1).values
     # 亚像素：在 first-1 和 first 之间线性插值到半高
@@ -190,13 +191,13 @@ def frame(ink):
     te = RAY_T0 + (f0.float() + frac) / (RAY_N - 1) * (RAY_T1 - RAY_T0)                         # B × R
     e = c0[:, None] + torch.einsum('bij,brj->bri', M0, torch.stack([torch.cos(th)[None] * te, torch.sin(th)[None] * te], -1))
     # 最小二乘：e_k = c + M·(cos θ_k, sin θ_k)
-    A = torch.stack([torch.ones(N_RAYS), torch.cos(th), torch.sin(th)], -1)                    # R × 3
+    A = torch.stack([torch.ones(N_RAYS, device=dev), torch.cos(th), torch.sin(th)], -1)                    # R × 3
     def fit(mask):
         W = mask.float()                                                                       # B × R
-        AtA = torch.einsum('ri,br,rj->bij', A, W, A) + 1e-6 * torch.eye(3)
+        AtA = torch.einsum('ri,br,rj->bij', A, W, A) + 1e-6 * torch.eye(3, device=dev)
         Atb = torch.einsum('ri,br,brk->bik', A, W, e)
         return torch.linalg.solve(AtA, Atb)                                                    # B × 3 × 2
-    sol = fit(torch.ones(B, N_RAYS, dtype=torch.bool))
+    sol = fit(torch.ones(B, N_RAYS, dtype=torch.bool, device=dev))
     res = (e - torch.einsum('ri,bik->brk', A, sol)).norm(dim=-1)
     keep = res <= res.sort(-1).values[:, N_RAYS - 5:N_RAYS - 4]
     sol = fit(keep)
@@ -217,16 +218,16 @@ def canon(M):
     return P
 
 def polar_sample_m(ink, c, M):
-    r, a = polar_grid()
+    r, a = polar_grid(ink.device)
     ex = r * torch.cos(a); ey = r * torch.sin(a)
     px = c[:, 0, None, None] + M[:, 0, 0, None, None] * ex + M[:, 0, 1, None, None] * ey
     py = c[:, 1, None, None] + M[:, 1, 0, None, None] * ex + M[:, 1, 1, None, None] * ey
     grid = torch.stack([px / (CAM - 1) * 2 - 1, py / (CAM - 1) * 2 - 1], -1)
     return F.grid_sample(ink, grid, mode='bilinear', padding_mode='zeros', align_corners=True), px, py
 
-def polar_grid():
-    r = torch.linspace(R_LO, R_HI, PR)
-    a = torch.arange(PA).float() / PA * 2 * math.pi
+def polar_grid(device=None):
+    r = torch.linspace(R_LO, R_HI, PR, device=device)
+    a = torch.arange(PA, device=device).float() / PA * 2 * math.pi
     return r[:, None].expand(PR, PA), a[None, :].expand(PR, PA)
 
 def normalize(pol):
@@ -253,16 +254,31 @@ def _calib():
     EDGE_K = float(torch.median(torch.sqrt(torch.abs(torch.linalg.det(M))) / r))
 _calib()
 
-def batch(B, g, severity=1.0, bits=None, nframes=None):
+def batch(B, g, severity=1.0, bits=None, nframes=None, H=None, theta=None):
     b = bits if bits is not None else torch.randint(0, 2, (B, spec.N_CELLS), generator=g).float() * 2 - 1
-    ink, H, D, theta = camera_ink(b, g, severity, nframes=nframes)
+    ink, H, D, theta = camera_ink(b, g, severity, H=H, nframes=nframes, theta=theta)
     c, M = frame(ink)
     pol, px, py = polar_sample_m(ink, c, M)
-    # 目标：每个取样点 → 云的坐标 → 码平面 → 那里真实的 D
+    Dt, mask = target(px, py, H, theta, D)
+    return normalize(pol), Dt, mask, b, ink
+
+TARGET = os.environ.get('TARGET', 'canon')
+def target(px, py, H, theta, D, kind=None):
+    """网络的目标（tanh(D/0.35)）和掩码。
+    sample：每个取样点 → 云的坐标 → 码平面 → 那里真实的 D（旧的：找框偏了，网络输出跟着偏，解码的模板对不上）
+    canon ：理想几何：极坐标 (r, φ) 直接是云平面上的 (r cos(φ+ψ), r sin(φ+ψ))（ψ：找框的角度 0 对着云的哪个方向，
+            由取样点估出来）。网络要自己把找框的偏差、透视纠正过来，输出和解码模板对得上"""
+    kind = kind or TARGET
     q = torch.stack([px, py, torch.ones_like(px)], -1) @ torch.linalg.inv(H).transpose(1, 2)[:, None]
     sx = q[..., 0] / q[..., 2]; sy = q[..., 1] / q[..., 2]
+    if kind == 'canon':
+        r, a = polar_grid(px.device)
+        d = torch.atan2(sy, sx) - a[None]
+        w = r[None]
+        psi = torch.atan2((torch.sin(d) * w).sum((1, 2)), (torch.cos(d) * w).sum((1, 2)))[:, None, None]
+        sx, sy = r[None] * torch.cos(a[None] + psi), r[None] * torch.sin(a[None] + psi)
     ct, st = torch.cos(theta)[:, None, None], torch.sin(theta)[:, None, None]
     xc, yc = ct * sx - st * sy, st * sx + ct * sy
     Dt = F.grid_sample(D[:, None], torch.stack([xc / EXT, yc / EXT], -1), mode='bilinear', padding_mode='zeros', align_corners=False)
     mask = (torch.hypot(sx, sy) < 1.0).float()[:, None]
-    return normalize(pol), torch.tanh(Dt / 0.35), mask, b, ink
+    return torch.tanh(Dt / 0.35), mask
