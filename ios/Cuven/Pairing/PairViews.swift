@@ -192,7 +192,6 @@ struct PairScanSheet: View {
     @State private var scannerFailed = false
     @State private var camDenied = false
     @State private var camState: PairScanner.CamState = .starting
-    @State private var netMs: Double = 0                        // 解码网络每帧的毫秒数（真机测速）
     @State private var active = false
     /// 正在问后端扫到的是哪台设备（相机开着，只是先不处理画面）
     @State private var peeking = false
@@ -272,11 +271,6 @@ struct PairScanSheet: View {
                 Text(note).font(.system(size: 15)).foregroundStyle(.black.opacity(0.6)).multilineTextAlignment(.center)
                     .padding(.horizontal, 36).padding(.top, 16)
                     .accessibilityIdentifier("pair-scan-status")
-            }
-            if netMs > 0, camState == .running {
-                Text("解码网络 \(Int(netMs.rounded())) 毫秒 / 帧").font(.system(size: 12).monospacedDigit()).foregroundStyle(.black.opacity(0.35))
-                    .padding(.top, 8)
-                    .accessibilityIdentifier("pair-scan-perf")
             }
             Spacer(minLength: 40)
         }
@@ -467,7 +461,6 @@ struct PairScanSheet: View {
             s.onResult = { id, secret in found(PairService.Target(id: id, secret: secret)) }
             s.onRejectedAgain = { id, secret in seenAgain(id, secret) }
             s.onState = { camState = $0 }
-            s.onPerf = { netMs = $0 }
             s.start()
         }
     }
