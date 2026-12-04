@@ -1,5 +1,6 @@
 {
- "version": 1,
+ "version": 2,
+ "kind": "resnet",
  "input": [
   2,
   24,
@@ -8,57 +9,272 @@
  "layers": [
   {
    "cin": 2,
-   "cout": 24,
+   "cout": 64,
    "dr": 1,
    "da": 1,
+   "role": "stem",
    "offset": 0
   },
   {
-   "cin": 24,
-   "cout": 24,
-   "dr": 1,
-   "da": 2,
-   "offset": 456
-  },
-  {
-   "cin": 24,
-   "cout": 24,
-   "dr": 2,
-   "da": 4,
-   "offset": 5664
-  },
-  {
-   "cin": 24,
-   "cout": 24,
-   "dr": 2,
-   "da": 8,
-   "offset": 10872
-  },
-  {
-   "cin": 24,
-   "cout": 24,
-   "dr": 4,
-   "da": 16,
-   "offset": 16080
-  },
-  {
-   "cin": 24,
-   "cout": 24,
-   "dr": 1,
-   "da": 2,
-   "offset": 21288
-  },
-  {
-   "cin": 24,
-   "cout": 24,
+   "cin": 64,
+   "cout": 64,
    "dr": 1,
    "da": 1,
-   "offset": 26496
+   "role": "res_a",
+   "offset": 1216
+  },
+  {
+   "cin": 64,
+   "cout": 64,
+   "dr": 1,
+   "da": 1,
+   "role": "res_b",
+   "offset": 38144
+  },
+  {
+   "cin": 64,
+   "cout": 64,
+   "dr": 1,
+   "da": 2,
+   "role": "res_a",
+   "offset": 75072
+  },
+  {
+   "cin": 64,
+   "cout": 64,
+   "dr": 1,
+   "da": 2,
+   "role": "res_b",
+   "offset": 112000
+  },
+  {
+   "cin": 64,
+   "cout": 64,
+   "dr": 2,
+   "da": 4,
+   "role": "res_a",
+   "offset": 148928
+  },
+  {
+   "cin": 64,
+   "cout": 64,
+   "dr": 2,
+   "da": 4,
+   "role": "res_b",
+   "offset": 185856
+  },
+  {
+   "cin": 64,
+   "cout": 64,
+   "dr": 2,
+   "da": 8,
+   "role": "res_a",
+   "offset": 222784
+  },
+  {
+   "cin": 64,
+   "cout": 64,
+   "dr": 2,
+   "da": 8,
+   "role": "res_b",
+   "offset": 259712
+  },
+  {
+   "cin": 64,
+   "cout": 64,
+   "dr": 4,
+   "da": 16,
+   "role": "res_a",
+   "offset": 296640
+  },
+  {
+   "cin": 64,
+   "cout": 64,
+   "dr": 4,
+   "da": 16,
+   "role": "res_b",
+   "offset": 333568
+  },
+  {
+   "cin": 64,
+   "cout": 64,
+   "dr": 1,
+   "da": 1,
+   "role": "res_a",
+   "offset": 370496
+  },
+  {
+   "cin": 64,
+   "cout": 64,
+   "dr": 1,
+   "da": 1,
+   "role": "res_b",
+   "offset": 407424
+  },
+  {
+   "cin": 64,
+   "cout": 64,
+   "dr": 1,
+   "da": 1,
+   "role": "res_a",
+   "offset": 444352
+  },
+  {
+   "cin": 64,
+   "cout": 64,
+   "dr": 1,
+   "da": 1,
+   "role": "res_b",
+   "offset": 481280
+  },
+  {
+   "cin": 64,
+   "cout": 64,
+   "dr": 1,
+   "da": 2,
+   "role": "res_a",
+   "offset": 518208
+  },
+  {
+   "cin": 64,
+   "cout": 64,
+   "dr": 1,
+   "da": 2,
+   "role": "res_b",
+   "offset": 555136
+  },
+  {
+   "cin": 64,
+   "cout": 64,
+   "dr": 2,
+   "da": 4,
+   "role": "res_a",
+   "offset": 592064
+  },
+  {
+   "cin": 64,
+   "cout": 64,
+   "dr": 2,
+   "da": 4,
+   "role": "res_b",
+   "offset": 628992
+  },
+  {
+   "cin": 64,
+   "cout": 64,
+   "dr": 2,
+   "da": 8,
+   "role": "res_a",
+   "offset": 665920
+  },
+  {
+   "cin": 64,
+   "cout": 64,
+   "dr": 2,
+   "da": 8,
+   "role": "res_b",
+   "offset": 702848
+  },
+  {
+   "cin": 64,
+   "cout": 64,
+   "dr": 4,
+   "da": 16,
+   "role": "res_a",
+   "offset": 739776
+  },
+  {
+   "cin": 64,
+   "cout": 64,
+   "dr": 4,
+   "da": 16,
+   "role": "res_b",
+   "offset": 776704
+  },
+  {
+   "cin": 64,
+   "cout": 64,
+   "dr": 1,
+   "da": 1,
+   "role": "res_a",
+   "offset": 813632
+  },
+  {
+   "cin": 64,
+   "cout": 64,
+   "dr": 1,
+   "da": 1,
+   "role": "res_b",
+   "offset": 850560
+  },
+  {
+   "cin": 64,
+   "cout": 64,
+   "dr": 1,
+   "da": 1,
+   "role": "res_a",
+   "offset": 887488
+  },
+  {
+   "cin": 64,
+   "cout": 64,
+   "dr": 1,
+   "da": 1,
+   "role": "res_b",
+   "offset": 924416
+  },
+  {
+   "cin": 64,
+   "cout": 64,
+   "dr": 1,
+   "da": 2,
+   "role": "res_a",
+   "offset": 961344
+  },
+  {
+   "cin": 64,
+   "cout": 64,
+   "dr": 1,
+   "da": 2,
+   "role": "res_b",
+   "offset": 998272
+  },
+  {
+   "cin": 64,
+   "cout": 64,
+   "dr": 2,
+   "da": 4,
+   "role": "res_a",
+   "offset": 1035200
+  },
+  {
+   "cin": 64,
+   "cout": 64,
+   "dr": 2,
+   "da": 4,
+   "role": "res_b",
+   "offset": 1072128
+  },
+  {
+   "cin": 64,
+   "cout": 64,
+   "dr": 2,
+   "da": 8,
+   "role": "res_a",
+   "offset": 1109056
+  },
+  {
+   "cin": 64,
+   "cout": 64,
+   "dr": 2,
+   "da": 8,
+   "role": "res_b",
+   "offset": 1145984
   }
  ],
  "head": {
-  "cin": 24,
-  "offset": 31704
+  "cin": 64,
+  "offset": 1182912
  },
- "floats": 31729
+ "floats": 1182977
 }

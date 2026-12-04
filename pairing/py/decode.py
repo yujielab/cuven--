@@ -47,6 +47,26 @@ def cell_ls_all(Dhat):
     raw = np.fft.irfft(Fd[None] * TF, n=render.PA, axis=2).sum(1)      # 160 × PA（没除以 TN 的相关）
     return GINV @ raw
 
+# 向量化的 Viterbi（结果和 spec.viterbi 一样，快几十倍）：状态 ns 的两个前驱 p = (ns >> 1) | (hi << 5)，输入位 b = ns & 1
+_NS = np.arange(64)
+_PREV = np.stack([(_NS >> 1), (_NS >> 1) | 32], 1)                      # 64 × 2
+_FULL = (_PREV << 1 | (_NS & 1)[:, None]) & 0x7F
+_par = np.vectorize(lambda x: bin(x).count('1') & 1)
+_O1 = 2.0 * _par(_FULL & spec.G1) - 1; _O2 = 2.0 * _par(_FULL & spec.G2) - 1
+
+def viterbi(soft):
+    n = len(soft) // 2
+    metric = np.full(64, -1e18); metric[0] = 0.0
+    hist = np.zeros((n, 64), np.int64)
+    for t in range(n):
+        cand = metric[_PREV] + _O1 * soft[2 * t] + _O2 * soft[2 * t + 1]     # 64 × 2
+        j = np.argmax(cand, 1)
+        hist[t] = _PREV[_NS, j]; metric = cand[_NS, j]
+    s, bits = 0, []
+    for t in range(n - 1, -1, -1):
+        bits.append(s & 1); s = hist[t][s]
+    return np.array(bits[::-1][:n - (spec.K - 1)], dtype=np.int64)
+
 def decode_ls(Dhat, tries=3):
     L = cell_ls_all(Dhat)
     pil = (spec.PILOTS[:, None] * L[spec.PILOT_IDX]).sum(0)
@@ -54,7 +74,7 @@ def decode_ls(Dhat, tries=3):
     order = np.argsort(-(pil / norm))
     for s in order[:tries]:
         soft = spec.soft_from_cells(L[:, s])
-        bits = spec.viterbi(soft / (np.abs(soft).mean() + 1e-9))
+        bits = viterbi(soft / (np.abs(soft).mean() + 1e-9))
         p = spec.parse_payload(bits)
         if p is not None:
             return p, int(s), L[:, s]

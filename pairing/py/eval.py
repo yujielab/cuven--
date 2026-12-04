@@ -9,7 +9,7 @@ from PIL import Image
 import spec, render, model, decode
 
 torch.set_num_threads(4)
-net = model.Net(); net.load_state_dict(torch.load(sys.argv[1] if len(sys.argv) > 1 else '../model/cpc1.pt')); net.eval()
+net, _ = model.load(sys.argv[1] if len(sys.argv) > 1 else '../model/cpc1.pt'); net.eval()
 
 def polar_of(ink):
     """ink：CAM × CAM（0–1）→ 归一过的极坐标图（1 × 1 × PR × PA）"""

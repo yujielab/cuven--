@@ -1,0 +1,15 @@
+[Unit]
+Description=Cuven pairing model: train / evaluate loop (pairing/py/auto.py)
+After=network.target
+
+[Service]
+WorkingDirectory=/root/cuven/pairing/py
+ExecStart=/root/cuven/pairing/.venv/bin/python -u auto.py
+Restart=always
+RestartSec=30
+Nice=10
+StandardOutput=append:/root/cuven/pairing/runs/service.log
+StandardError=append:/root/cuven/pairing/runs/service.log
+
+[Install]
+WantedBy=multi-user.target

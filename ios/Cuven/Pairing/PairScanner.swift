@@ -33,6 +33,9 @@ final class PairScanner: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
     var onRejectedAgain: ((UInt32, UInt32) -> Void)?
     /// 调试：最近一帧的「看清了几分」（导频的相关度，−√20…√20；背景约 2.2，真码 ≥ 2.5）。在扫描队列上调
     var onScore: ((Float) -> Void)?
+    /// 解码网络每帧平均多少毫秒（主线程上回调，每半秒一次）：扫描页圆圈下面小字显示，真机上看速度
+    var onPerf: ((Double) -> Void)?
+    private var perfAt: CFAbsoluteTime = 0
 
     /// 相机现在的状态（扫描页圆圈下面显示）：以前相机起不来就是一个空圆圈，看不出为什么
     enum CamState: Equatable { case starting, running, noCamera, paused(String), failed(String) }
@@ -205,6 +208,12 @@ final class PairScanner: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
         defer { busy = false }
         let hit = decoder.feed(ink: inkScratch)
         onScore?(decoder.lastScore)
+        let now = CFAbsoluteTimeGetCurrent()
+        if now - perfAt > 0.5, decoder.net.avgMs > 0 {
+            perfAt = now
+            let ms = decoder.net.avgMs
+            DispatchQueue.main.async { self.onPerf?(ms) }
+        }
         if let again = decoder.takeRejectedAgain() {
             DispatchQueue.main.async { self.onRejectedAgain?(again.id, again.secret) }
         }

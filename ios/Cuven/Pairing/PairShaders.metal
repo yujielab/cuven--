@@ -4,13 +4,15 @@ using namespace metal;
 // Cuven 光学配对：解码网络（逐层卷积）、粒子云（复刻的 3D 云 + 码的调制）、相机帧 → 蓝色程度
 // 设计见 PairCodec.swift / PairNet.swift / PairCloud.swift
 
-struct PairConvParams { uint cin; uint cout; uint h; uint w; int dr; int da; uint woff; uint boff; };
+struct PairConvParams { uint cin; uint cout; uint h; uint w; int dr; int da; uint woff; uint boff; uint res; };
 
-// 3×3 空洞卷积 + ReLU：角向（x）首尾相接，径向（y）补 0。数据布局 [通道][行][列]
+// 3×3 空洞卷积 +（残差）+ ReLU：角向（x）首尾相接，径向（y）补 0。数据布局 [通道][行][列]
+// res = 1 时先加上 skip 里同一位置的值再过 ReLU（残差块的第二层）。输出通道数不是 8 的倍数时用这个
 kernel void pair_conv(device const float* inp [[buffer(0)]],
                       device float* outp [[buffer(1)]],
                       device const float* wts [[buffer(2)]],
                       constant PairConvParams& p [[buffer(3)]],
+                      device const float* skip [[buffer(4)]],
                       uint3 gid [[thread_position_in_grid]]) {
     uint x = gid.x, y = gid.y, co = gid.z;
     if (x >= p.w || y >= p.h || co >= p.cout) return;
@@ -29,7 +31,49 @@ kernel void pair_conv(device const float* inp [[buffer(0)]],
             }
         }
     }
-    outp[(co * p.h + y) * p.w + x] = max(acc, 0.0f);
+    uint o = (co * p.h + y) * p.w + x;
+    if (p.res != 0) acc += skip[o];
+    outp[o] = max(acc, 0.0f);
+}
+
+// 同一个卷积，一个线程算 8 个输出通道（输入读一次用 8 遍；深的残差网络每帧几十亿次乘加，靠这个快几倍）。要求 cout % 8 == 0
+kernel void pair_conv8(device const float* inp [[buffer(0)]],
+                       device float* outp [[buffer(1)]],
+                       device const float* wts [[buffer(2)]],
+                       constant PairConvParams& p [[buffer(3)]],
+                       device const float* skip [[buffer(4)]],
+                       uint3 gid [[thread_position_in_grid]]) {
+    uint x = gid.x, y = gid.y, c0 = gid.z * 8;
+    if (x >= p.w || y >= p.h || c0 >= p.cout) return;
+    float acc[8];
+    for (uint k = 0; k < 8; k++) acc[k] = wts[p.boff + c0 + k];
+    int W = int(p.w), H = int(p.h);
+    uint xs[3];
+    for (int kx = 0; kx < 3; kx++) {
+        int xx = (int(x) + (kx - 1) * p.da) % W;
+        if (xx < 0) xx += W;
+        xs[kx] = uint(xx);
+    }
+    uint cstride = p.cin * 9;
+    for (uint ci = 0; ci < p.cin; ci++) {
+        for (int ky = 0; ky < 3; ky++) {
+            int yy = int(y) + (ky - 1) * p.dr;
+            if (yy < 0 || yy >= H) continue;
+            uint rowBase = (ci * p.h + uint(yy)) * p.w;
+            float v0 = inp[rowBase + xs[0]], v1 = inp[rowBase + xs[1]], v2 = inp[rowBase + xs[2]];
+            uint wb = p.woff + (c0 * p.cin + ci) * 9 + uint(ky) * 3;
+            for (uint k = 0; k < 8; k++) {
+                uint q = wb + k * cstride;
+                acc[k] += wts[q] * v0 + wts[q + 1] * v1 + wts[q + 2] * v2;
+            }
+        }
+    }
+    for (uint k = 0; k < 8; k++) {
+        uint o = ((c0 + k) * p.h + y) * p.w + x;
+        float v = acc[k];
+        if (p.res != 0) v += skip[o];
+        outp[o] = max(v, 0.0f);
+    }
 }
 
 // 1×1 卷积 + tanh（最后一层）
