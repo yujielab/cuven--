@@ -259,7 +259,7 @@ html[data-view="eap"]{background-color:var(--accent)}
 }
 .pass{will-change:clip-path}
 /* 撕膜：揭起的那一块是卡片的复制品，沿折痕镜像过去；外层负责投影（clip-path 会把自身的 filter 也裁掉，所以投影放在外层） */
-.peel-lift{position:absolute;inset:0;pointer-events:none;filter:drop-shadow(0 16px 26px rgb(0 0 0/.3)) drop-shadow(0 2px 5px rgb(0 0 0/.2))}
+.peel-lift{position:absolute;inset:0;pointer-events:none}
 .peel-lift .pass-flap{transform-origin:0 0;background:#262627;cursor:auto;pointer-events:none;will-change:transform,clip-path}
 .pass-flap>:not(.peel-sheen){opacity:.14;filter:blur(.7px)}
 .peel-sheen{position:absolute;pointer-events:none;background:linear-gradient(to bottom,rgb(255 255 255/.26),rgb(255 255 255/.08) 30%,rgb(255 255 255/0) 100%)}
@@ -6109,7 +6109,7 @@ function openPeel(a){
   lift.append(flap);
   lift.hidden = true;
   pass.after(lift);
-  peel = {a, w, h, lift, flap, sheen, p: {x: a.x, y: a.y}, raf: 0};
+  peel = {a, w, h, lift, flap, sheen, p: {x: a.x, y: a.y}, pos: {x: a.x, y: a.y}, vel: {x: 0, y: 0}, t: {x: a.x, y: a.y}, spring: SPRING.drag, drive: null, onFrame: null, onRest: null, raf: 0};
 }
 function closePeel(){
   if (!peel) return;
@@ -6133,25 +6133,48 @@ function drawPeel(px, py){
   const c = m.x * n.x + m.y * n.y;
   flap.style.transform = `matrix(${1 - 2 * n.x * n.x},${-2 * n.x * n.y},${-2 * n.x * n.y},${1 - 2 * n.y * n.y},${2 * c * n.x},${2 * c * n.y})`;
   // 高光带贴着折痕，落在揭起的那一侧
-  const L = w + h;
-  sheen.style.cssText = `left:${(m.x - L).toFixed(1)}px;top:${m.y.toFixed(1)}px;width:${2 * L}px;height:${SHEEN}px;transform-origin:${L}px 0;transform:rotate(${Math.atan2(n.x, -n.y).toFixed(4)}rad)`;
+  const L = w + h, up = Math.min(1, len / 260);   // 揭得越多，膜离开卡面越高：投影更大更散，折痕的高光更宽
+  lift.style.filter = `drop-shadow(0 ${(3 + 13 * up).toFixed(1)}px ${(6 + 22 * up).toFixed(1)}px rgb(0 0 0/${(.16 + .16 * up).toFixed(3)})) drop-shadow(0 1px 3px rgb(0 0 0/.2))`;
+  sheen.style.cssText = `left:${(m.x - L).toFixed(1)}px;top:${m.y.toFixed(1)}px;width:${2 * L}px;height:${(SHEEN * (.4 + .6 * up)).toFixed(1)}px;transform-origin:${L}px 0;transform:rotate(${Math.atan2(n.x, -n.y).toFixed(4)}rad)`;
 }
-function tweenPeel(to, ms, ease, step, done){
-  const from = {x: peel.p.x, y: peel.p.y}, t0 = performance.now(), own = peel;
-  cancelAnimationFrame(peel.raf);
+// 手感：膜的角不直接跟手指，而是挂在一根弹簧上追着目标点跑，带一点滞后和重量。
+// 刚开始拉的时候膜还粘着（阻力大，手指走得多、角翘得少），过了粘住的那一段才顺起来。
+const ADHERE = 30;                      // 粘住的那一段，单位 px
+const SPRING = {
+  drag: {k: 260, c: 30},                // 跟手：接近临界阻尼，稍微拖一点
+  back: {k: 150, c: 13},                // 松手贴回：欠阻尼，贴回去时轻轻回弹一下
+  peel: {k: 120, c: 21}                 // 整张撕下：平稳地跟着慢慢推进的目标
+};
+const haptic = ms => { if (navigator.vibrate) try { navigator.vibrate(ms); } catch (err) {} };
+function resist(dx, dy){                // 手指位移 → 角的位移：起步斜率 0.22，越拉越接近 1:1
+  const d = Math.hypot(dx, dy);
+  if (d < .01) return {x: 0, y: 0};
+  const r = d - ADHERE * .78 * (1 - Math.exp(-d / ADHERE));
+  return {x: dx / d * r, y: dy / d * r};
+}
+function runPeel(){
+  if (!peel || peel.raf) return;
+  const own = peel;
+  let last = performance.now();
   const tick = now => {
     if (peel !== own) return;
-    const k = Math.min(1, (now - t0) / ms), e = ease(k);
-    drawPeel(from.x + (to.x - from.x) * e, from.y + (to.y - from.y) * e);
-    if (step) step(k);
-    if (k < 1) peel.raf = requestAnimationFrame(tick); else if (done) done();
+    const dt = Math.min(.05, (now - last) / 1000);
+    last = now;
+    if (own.drive) own.drive(now);
+    const {k, c} = own.spring, steps = Math.max(1, Math.ceil(dt * 240)), h = dt / steps, p = own.pos, v = own.vel, t = own.t;
+    for (let i = 0; i < steps; i++) {
+      v.x += (k * (t.x - p.x) - c * v.x) * h; v.y += (k * (t.y - p.y) - c * v.y) * h;
+      p.x += v.x * h; p.y += v.y * h;
+    }
+    drawPeel(p.x, p.y);
+    if (own.onFrame) own.onFrame();
+    if (peel !== own) return;
+    if (!own.drive && own.onRest && Math.hypot(t.x - p.x, t.y - p.y) < .4 && Math.hypot(v.x, v.y) < 6) { own.raf = 0; own.onRest(); return; }
+    own.raf = requestAnimationFrame(tick);
   };
-  peel.raf = requestAnimationFrame(tick);
+  own.raf = requestAnimationFrame(tick);
 }
-const easeOut = k => 1 - Math.pow(1 - k, 3);
-const easeOutSoft = k => 1 - (1 - k) * (1 - k);
-const easeInOut = k => k < .5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;
-function toss(dx, dy){                  // 整张撕掉：顺着拉的方向一直揭，揭完带着背面飞出去、淡掉
+function toss(dx, dy){                  // 整张撕掉：顺着拉的方向慢慢揭到底，揭完带着背面离开、淡掉
   if (tossing || inside.dataset.pass !== 'open') return;
   const finish = () => {
     tossing = false;
@@ -6169,40 +6192,68 @@ function toss(dx, dy){                  // 整张撕掉：顺着拉的方向一�
   if (len < 4 || (u.x * mid.x + u.y * mid.y) <= 0) { u = {x: mid.x * .55, y: mid.y}; len = Math.hypot(u.x, u.y); }
   u = {x: u.x / len, y: u.y / len};
   // 折痕走过最远的那个角，整张就都揭起来了；再多拉一段让它离开画面
-  const reach = Math.max(...[[0, 0], [w, 0], [w, h], [0, h]].map(([x, y]) => (x - a.x) * u.x + (y - a.y) * u.y));
-  const D = 2 * reach + .7 * Math.max(w, h);
+  const full = 2 * Math.max(...[[0, 0], [w, 0], [w, h], [0, h]].map(([x, y]) => (x - a.x) * u.x + (y - a.y) * u.y));
+  const D = full + .6 * Math.max(w, h);
+  const along = q => (q.x - a.x) * u.x + (q.y - a.y) * u.y;
+  const s0 = Math.min(full, Math.max(0, along(peel.pos)));
+  // 慢慢揭：时间大部分花在卡片真正被揭开的那一段（折痕从角走到最远的角），揭完之后才较快地离开、淡掉。
+  // 叉号 2.8 秒，开头像先抠起一个角那样慢慢起步；手拉的接着手上的进度匀速往下揭，剩得越多走得越久
+  const ms = button ? 2800 : 1600 + 1400 * (1 - s0 / full), t0 = performance.now(), Q = .78;
+  const start = x => x < .25 ? x * x / .25 * .5 : .125 + (x - .25) / .75 * .875;   // 前四分之一加速起步，之后匀速
+  const sAt = k => k < Q ? s0 + (full - s0) * (button ? start(k / Q) : k / Q)
+                         : full + (D - full) * (1 - Math.pow(1 - (k - Q) / (1 - Q), 2));
   let shown = false;
-  tweenPeel({x: a.x + u.x * D, y: a.y + u.y * D}, button ? 1150 : 1000, button ? easeInOut : easeOutSoft, k => {
-    if (!shown && k > .3 && view === 'in') { shown = true; setPass('gone'); }   // 卡片揭开一半时，底下的导航开始由糊变清
-    peel.lift.style.opacity = String(Math.min(1, Math.max(0, (1 - k) / .25)));
-  }, finish);
+  peel.spring = SPRING.peel;
+  peel.onRest = finish;
+  peel.drive = now => {
+    const k = Math.min(1, (now - t0) / ms), s = sAt(k);
+    peel.t = {x: a.x + u.x * s, y: a.y + u.y * s};
+    if (k >= 1) peel.drive = null;
+  };
+  peel.onFrame = () => {
+    const done = along(peel.pos);
+    if (!shown && done > full * .55 && view === 'in') { shown = true; haptic(10); setPass('gone'); }   // 揭过一半：底下的导航开始由糊变清
+    peel.lift.style.opacity = String(Math.min(1, Math.max(0, (D - done) / (.7 * (D - full)))));   // 整张揭下来之后再慢慢淡掉
+  };
+  runPeel();
 }
 pass.addEventListener('pointerdown', e => {
   if (tossing || inside.dataset.pass !== 'open' || (e.target.closest && e.target.closest('button'))) return;
   const box = pass.getBoundingClientRect();
   const lx = e.clientX - box.left, ly = e.clientY - box.top;
-  // 从离手指最近的那个角揭起
-  openPeel({x: lx < box.width / 2 ? 0 : pass.offsetWidth, y: ly < box.height / 2 ? 0 : pass.offsetHeight});
-  grab = {id: e.pointerId, x: e.clientX, y: e.clientY, dx: 0, dy: 0, vx: 0, vy: 0, t: e.timeStamp};
+  openPeel({x: lx < box.width / 2 ? 0 : pass.offsetWidth, y: ly < box.height / 2 ? 0 : pass.offsetHeight});   // 从离手指最近的那个角揭起
+  peel.pos = {x: peel.a.x, y: peel.a.y}; peel.vel = {x: 0, y: 0}; peel.t = {x: peel.a.x, y: peel.a.y};
+  peel.spring = SPRING.drag;
+  grab = {id: e.pointerId, x: e.clientX, y: e.clientY, dx: 0, dy: 0, vx: 0, vy: 0, t: e.timeStamp, freed: false};
+  pass.style.cursor = 'grabbing';
   if (pass.setPointerCapture) try { pass.setPointerCapture(e.pointerId); } catch (err) {}
+  runPeel();
 });
 pass.addEventListener('pointermove', e => {
   if (!grab || e.pointerId !== grab.id || !peel) return;
   const dx = e.clientX - grab.x, dy = e.clientY - grab.y, dt = Math.max(1, e.timeStamp - grab.t);
-  grab.vx = (dx - grab.dx) / dt; grab.vy = (dy - grab.dy) / dt;
+  // 速度做一点平滑，免得最后一帧的抖动决定撕不撕
+  grab.vx = grab.vx * .6 + (dx - grab.dx) / dt * .4; grab.vy = grab.vy * .6 + (dy - grab.dy) / dt * .4;
   grab.dx = dx; grab.dy = dy; grab.t = e.timeStamp;
-  drawPeel(peel.a.x + dx, peel.a.y + dy);
+  if (!grab.freed && Math.hypot(dx, dy) > ADHERE * 1.4) { grab.freed = true; haptic(6); }   // 膜脱开粘住的那一段：轻轻一震
+  const r = resist(dx, dy);
+  peel.t = {x: peel.a.x + r.x, y: peel.a.y + r.y};
 });
 const dropPass = e => {
   if (!grab || e.pointerId !== grab.id) return;
   const held = grab;
   grab = null;
+  pass.style.cursor = '';
   if (!peel) return;
-  const {a, w, h} = peel, inward = held.dx * (w / 2 - a.x) + held.dy * (h / 2 - a.y) > 0;
-  // 往里拉得够远或者松手时够快就整张撕掉，否则贴回去
-  if (e.type === 'pointerup' && inward && (Math.hypot(held.dx, held.dy) > 110 || Math.hypot(held.vx, held.vy) > .7)) { toss(held.dx, held.dy); return; }
+  const {a, w, h} = peel, mid = {x: w / 2 - a.x, y: h / 2 - a.y}, ml = Math.hypot(mid.x, mid.y);
+  const pulled = ((peel.pos.x - a.x) * mid.x + (peel.pos.y - a.y) * mid.y) / ml;    // 往卡片中心方向揭开了多少
+  const speed = (held.vx * mid.x + held.vy * mid.y) / ml;                            // 松手时往里甩的速度
+  // 揭开超过对角线的三成，或者往里甩得够快，就整张撕掉；否则慢慢贴回去
+  if (e.type === 'pointerup' && (pulled > ml * .6 || (speed > .55 && pulled > 20))) { toss(held.dx, held.dy); return; }
   if (calm()) { closePeel(); return; }
-  tweenPeel({x: a.x, y: a.y}, 380, easeOut, null, closePeel);
+  peel.spring = SPRING.back;
+  peel.t = {x: a.x, y: a.y};
+  peel.onRest = closePeel;
 };
 pass.addEventListener('pointerup', dropPass);
 pass.addEventListener('pointercancel', dropPass);
