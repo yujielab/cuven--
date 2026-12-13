@@ -11,8 +11,8 @@
   画面一 #home：标题和选项贴着底边模糊淡入；点 Sign In 后两层内容整块向上换场（#sign-in），登录层多出一行返回箭头，
                各行按 60ms 错开；手机上文字在上、方形画面在下，宽屏上文字在左下、画面占满右侧。
                画面是实时 WebGL2，俯视的布料和小球两种，带景深，可以用指针推、按、点。
-  画面二 #welcome：登录之后的演示画面。一张深色卡片盖在占位导航上，像新手机的保护膜：按住任意一角往里拉就会揭起来，
-               折痕跟着手指走，揭起的部分翻过来露出背面；拉得够远或够快松手就整张撕掉，点右上角的叉从右下角自动揭掉；
+  画面二 #welcome：登录之后的演示画面。一张深色卡片盖在占位导航上，像新手机的保护膜：底边有一条折回来贴在膜上的小拉条，往上拉它，
+               膜就从底边往上揭，折痕跟着手指走，揭起的部分翻过来露出背面；拉得够远或够快松手就整张撕掉，点右上角的叉自动慢慢揭掉；
                卡片离开后导航各行按 70ms 错开，由模糊变清晰。
   画面三 #early-access：白色面板四周留一圈强调色的边，底色从白变到强调色，面板模糊入场；句子表单带自绘光标、填写后反色、出错时整行抖动；
                填对提交后，卡片变成一张纸滑进硬壳信封，封盖合上，信封翻面后停在灰色台面上。
@@ -219,7 +219,8 @@ html[data-view="eap"]{background-color:var(--accent)}
 [data-nav]{opacity:0;filter:blur(var(--enter-blur));translate:0 8px}
 .view-in[data-pass="gone"] [data-nav]{opacity:1;filter:blur(0);translate:0 0}
 /* 深色卡片：四周留一圈白边，底下的白条是封套的前片，中间鼓出一个带绿点的小舌头 */
-.pass{position:absolute;inset:10px 10px 64px;display:flex;flex-direction:column;align-items:flex-start;gap:1.1rem;padding:max(var(--inset),calc(var(--title)/2));border-radius:calc(var(--panel-round) + 8px);background:#161616;color:#fff;font-size:var(--small);line-height:1.3;touch-action:none;cursor:grab;-webkit-user-select:none;user-select:none}
+.pass-wrap{position:absolute;inset:10px 10px 64px}
+.pass{position:absolute;inset:0;display:flex;flex-direction:column;align-items:flex-start;gap:1.1rem;padding:max(var(--inset),calc(var(--title)/2));border-radius:calc(var(--panel-round) + 8px);background:#161616;color:#fff;font-size:var(--small);line-height:1.3;touch-action:none;cursor:grab;-webkit-user-select:none;user-select:none}
 .pass h2{margin:0;max-inline-size:11em;padding-inline-end:1.1em;font:inherit;font-size:var(--title);line-height:1.2;letter-spacing:-.012em}
 .pass-close{position:absolute;inset-block-start:max(6px,calc(var(--title)/2 - 14px));inset-inline-end:max(6px,calc(var(--title)/2 - 14px));inline-size:44px;block-size:44px;border-radius:50%;color:#fff}
 .pass-close svg{inline-size:20px;block-size:20px;vertical-align:middle}
@@ -240,9 +241,12 @@ html[data-view="eap"]{background-color:var(--accent)}
 .sleeve-fold::before{background:linear-gradient(#f2f1f7,#edebf4 45%,#e9e7f1);box-shadow:inset 0 1px 0 rgb(255 255 255/.9),0 -1px 0 rgb(0 0 0/.07)}
 /* 正面：摊开的时候朝外，和上面那截是同一面 */
 .sleeve-fold::after{background:linear-gradient(#e7e5ef,#e1dfea);transform:rotateX(180deg)}
-.sleeve i{position:absolute;inset-block-end:calc(100% - 1px);inset-inline-start:calc(50% - 68px);inline-size:136px;block-size:34px;border-radius:18px 18px 0 0;background:linear-gradient(#eeedf4,#e2e0ea);box-shadow:inset 0 1px 0 rgb(255 255 255/.9),inset 1px 0 0 rgb(255 255 255/.5),inset -1px 0 0 rgb(0 0 0/.04),0 -3px 8px -2px rgb(0 0 0/.22)}
-/* 小舌头上印着的绿色圆和白色向上箭头：是纸面上的印刷图案，不是按钮，所以没有投影和高光，用正片叠底让它吃进纸的颜色和明暗 */
-.sleeve i::after{content:"";position:absolute;inset-block-start:7px;inset-inline-start:calc(50% - 11px);inline-size:22px;block-size:22px;border-radius:50%;background:#3ddc57 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23fff' stroke-width='3.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 18.5V6.5M6.8 11.2 12 6l5.2 5.2'/%3E%3C/svg%3E") center/68% no-repeat;mix-blend-mode:multiply;opacity:.94}
+/* 黑膜的小拉条：长在膜的底边上，往上折回来贴在膜正面，露出来的就是这一截；拉它，膜就从底边往上揭。
+   它在膜的坐标里是「摊开」画的（挂在底边下面），再沿底边镜像上来，所以箭头画成朝下、圆角画在下沿 */
+.pass-tab{position:absolute;inset-block-start:100%;inset-inline-start:calc(50% - 68px);inline-size:136px;block-size:34px;border-radius:0 0 18px 18px;background:linear-gradient(#e2e0ea,#eeedf4);box-shadow:inset 0 -1px 0 rgb(255 255 255/.9);pointer-events:none}
+/* 拉条上印着的绿色圆和白色箭头：印在拉条上，不是按钮 */
+.pass-tab::after{content:"";position:absolute;inset-block-end:7px;inset-inline-start:calc(50% - 11px);inline-size:22px;block-size:22px;border-radius:50%;background:#3ddc57 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23fff' stroke-width='3.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 5.5v12M6.8 12.8 12 18l5.2-5.2'/%3E%3C/svg%3E") center/68% no-repeat;mix-blend-mode:multiply;opacity:.94}
+.peel-lift .pass-flap>.pass-tab{opacity:1;filter:none}
 .view-in[data-pass="sealed"] .sleeve{transform:translateY(calc(-1*var(--strip)))}
 .view-in[data-pass="sealed"] .sleeve-fold{transform:translateZ(.5px) rotateX(-180deg)}
 .view-in[data-pass="gone"] .sleeve{transform:translateY(calc(100% + 56px))}
@@ -254,7 +258,7 @@ html[data-view="eap"]{background-color:var(--accent)}
 }
 @media (min-width:738px){
   .in-page{padding-inline:36px}
-  .pass{inset:14px 14px 72px}
+  .pass-wrap{inset:14px 14px 72px}
   .sleeve{--strip:72px}
 }
 .pass{will-change:clip-path}
@@ -388,6 +392,7 @@ html.folder-stage{transition:none}
       </ul>
       <p class="in-foot" data-nav style="--i:7"><span>Signed in as demo guest · placeholder menu, nothing was sent</span><a id="sign-out" href="#home">Sign out</a></p>
     </div>
+    <div class="pass-wrap" id="pass-wrap">
     <article class="pass" id="pass" aria-label="Welcome">
       <button type="button" class="pass-close" id="pass-close" aria-label="Dismiss"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
       <h2>You're in. This is only a demo.</h2>
@@ -398,10 +403,12 @@ html.folder-stage{transition:none}
       <ol class="pass-lines">
         <li><b style="--i:0">01</b><span>No sign-in service was called</span></li>
         <li><b style="--i:1">02</b><span>Nothing you typed was kept</span></li>
-        <li><b style="--i:2">03</b><span>Peel this card off from a corner, or press the cross</span></li>
+        <li><b style="--i:2">03</b><span>Pull the tab to peel this card off, or press the cross</span></li>
       </ol>
+      <i class="pass-tab" aria-hidden="true"></i>
     </article>
-    <div class="sleeve" aria-hidden="true"><i></i><span class="sleeve-fold"></span></div>
+    </div>
+    <div class="sleeve" aria-hidden="true"><span class="sleeve-fold"></span></div>
   </section>
 </main>
 
@@ -6007,18 +6014,19 @@ resetButton.addEventListener('click', () => {
 refreshFields();
 
 /* ══════════ 登录之后：整页像一张纸那样翻到背面（照参考视频的样子做的演示，不连任何登录服务） ══════════ */
-const inside = views.in, inPage = $('.in-page', inside), pass = $('#pass'), sleeve = $('.sleeve', inside), sleeveFold = $('.sleeve-fold', inside);
+const inside = views.in, inPage = $('.in-page', inside), pass = $('#pass'), passWrap = $('#pass-wrap'), sleeve = $('.sleeve', inside), sleeveFold = $('.sleeve-fold', inside);
 const FLIP_MS = 2400;
 let flip = null, quiet = false, tossing = false, grab = null;
 function setPass(state){                // sealed：翻面途中；open：卡片摊开；gone：卡片甩走，露出导航
   inside.dataset.pass = state;
   inPage.toggleAttribute('inert', state !== 'gone');   // 卡片还盖着的时候，底下的导航不接收焦点和点击
+  if (state !== 'gone' && !peel && !tossing) restPeel();   // 卡片在场时，拉条总是折在膜上
 }
 function resetIn(){
   grab = null;
   closePeel();
-  pass.hidden = false;
-  pass.style.transform = '';
+  passWrap.hidden = false;
+  passWrap.style.transform = '';
   setPass('open');
 }
 function endFlip(arrive){
@@ -6070,7 +6078,7 @@ function signIn(){
       // 背面：纸先摊开盖住卡片下面一截；放大铺满的时候，纸的下半截沿底边往上折起来，同时整张纸往下落到底边，只剩折起来的那一条和小舌头
       sleeve.animate([{offset: 0, transform: `translateY(${-strip}px)`}, {offset: .55, transform: `translateY(${-strip}px)`, easing: 'cubic-bezier(.5,0,.15,1)'}, {offset: 1, transform: 'translateY(0px)'}], opts),
       sleeveFold.animate([{offset: 0, transform: 'translateZ(.5px) rotateX(-180deg)'}, {offset: .55, transform: 'translateZ(.5px) rotateX(-180deg)', easing: 'cubic-bezier(.45,0,.2,1)'}, {offset: 1, transform: 'translateZ(.5px) rotateX(0deg)'}], opts),
-      pass.animate([{offset: 0, transform: 'translateY(5%)'}, {offset: .55, transform: 'translateY(5%)', easing: 'cubic-bezier(.5,0,.15,1)'}, {offset: 1, transform: 'translateY(0)'}], opts)
+      passWrap.animate([{offset: 0, transform: 'translateY(5%)'}, {offset: .55, transform: 'translateY(5%)', easing: 'cubic-bezier(.5,0,.15,1)'}, {offset: 1, transform: 'translateY(0)'}], opts)
     ],
     timer: setTimeout(() => endFlip(true), FLIP_MS + 30)
   };
@@ -6094,6 +6102,7 @@ const toClip = pts => pts.length < 3 ? 'polygon(0 0,0 0,0 0)' : `polygon(${pts.m
 function openPeel(a){
   closePeel();
   const w = pass.offsetWidth, h = pass.offsetHeight;
+  if (!w || !h) return false;
   const lift = document.createElement('div');
   lift.className = 'peel-lift';
   lift.setAttribute('aria-hidden', 'true');
@@ -6109,7 +6118,7 @@ function openPeel(a){
   lift.append(flap);
   lift.hidden = true;
   pass.after(lift);
-  peel = {a, w, h, lift, flap, sheen, p: {x: a.x, y: a.y}, pos: {x: a.x, y: a.y}, vel: {x: 0, y: 0}, t: {x: a.x, y: a.y}, spring: SPRING.drag, drive: null, onFrame: null, onRest: null, raf: 0};
+  peel = {a, w, h, rest: {x: a.x, y: h - TAB.h}, shape: [{x: 0, y: 0}, {x: w, y: 0}, {x: w, y: h}, {x: w / 2 + TAB.w / 2, y: h}, {x: w / 2 + TAB.w / 2, y: h + TAB.h}, {x: w / 2 - TAB.w / 2, y: h + TAB.h}, {x: w / 2 - TAB.w / 2, y: h}, {x: 0, y: h}], lift, flap, sheen, p: {x: a.x, y: a.y}, pos: {x: a.x, y: a.y}, vel: {x: 0, y: 0}, t: {x: a.x, y: a.y}, spring: SPRING.drag, drive: null, onFrame: null, onRest: null, raf: 0};
 }
 function closePeel(){
   if (!peel) return;
@@ -6118,13 +6127,25 @@ function closePeel(){
   peel = null;
   pass.style.clipPath = '';
 }
+// 静止状态：拉条摊开时的尖端是 A（底边下面 34px），折回来贴在膜上时尖端在 A 关于底边的镜像处，这就是「已经揭了一个拉条那么多」的折痕状态
+const TAB = {w: 136, h: 34};
+function restPeel(){
+  if (tossing || grab) return;
+  closePeel();
+  if (openPeel({x: pass.offsetWidth / 2, y: pass.offsetHeight + TAB.h}) === false) return;
+  peel.pos = {x: peel.rest.x, y: peel.rest.y}; peel.t = {x: peel.rest.x, y: peel.rest.y};
+  drawPeel(peel.rest.x, peel.rest.y);
+}
+if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => {
+  if (inside.dataset.pass !== 'gone' && !tossing && !grab && !passWrap.hidden) restPeel();   // 画面出现、或尺寸变了：按新尺寸重新折好拉条
+}).observe(pass);
 function drawPeel(px, py){
   const {a, w, h, lift, flap, sheen} = peel;
   peel.p = {x: px, y: py};
   const dx = px - a.x, dy = py - a.y, len = Math.hypot(dx, dy);
   if (len < .5) { pass.style.clipPath = ''; lift.hidden = true; return; }
   const n = {x: dx / len, y: dy / len}, m = {x: (a.x + px) / 2, y: (a.y + py) / 2};
-  const rect = [{x: 0, y: 0}, {x: w, y: 0}, {x: w, y: h}, {x: 0, y: h}];
+  const rect = peel.shape;   // 膜加上挂在底边下面的拉条
   const stuck = halfPlane(rect, m, n, 1), lifted = halfPlane(rect, m, n, -1);
   pass.style.clipPath = toClip(stuck);
   lift.hidden = lifted.length < 3;
@@ -6174,19 +6195,19 @@ function runPeel(){
   };
   own.raf = requestAnimationFrame(tick);
 }
-function toss(dx, dy){                  // 整张撕掉：顺着拉的方向慢慢揭到底，揭完带着背面离开、淡掉
+function toss(dx, dy, button){                  // 整张撕掉：顺着拉的方向慢慢揭到底，揭完带着背面离开、淡掉
   if (tossing || inside.dataset.pass !== 'open') return;
   const finish = () => {
     tossing = false;
     closePeel();
-    pass.style.transform = '';
-    if (view === 'in') { pass.hidden = true; setPass('gone'); }
+    if (view === 'in') { passWrap.hidden = true; setPass('gone'); }
     else resetIn();
   };
   if (calm() || !window.requestAnimationFrame) { finish(); return; }
   tossing = true;
-  const button = !peel;
-  if (button) openPeel({x: pass.offsetWidth, y: pass.offsetHeight});   // 叉号：从右下角揭
+  grab = null;
+  if (!peel) restPeel();
+  if (!peel) { tossing = false; finish(); return; }
   const {a, w, h} = peel, mid = {x: w / 2 - a.x, y: h / 2 - a.y};
   let u = {x: dx, y: dy}, len = Math.hypot(u.x, u.y);
   if (len < 4 || (u.x * mid.x + u.y * mid.y) <= 0) { u = {x: mid.x * .55, y: mid.y}; len = Math.hypot(u.x, u.y); }
@@ -6197,7 +6218,7 @@ function toss(dx, dy){                  // 整张撕掉：顺着拉的方向慢�
   const along = q => (q.x - a.x) * u.x + (q.y - a.y) * u.y;
   const s0 = Math.min(full, Math.max(0, along(peel.pos)));
   // 慢慢揭：时间大部分花在卡片真正被揭开的那一段（折痕从角走到最远的角），揭完之后才较快地离开、淡掉。
-  // 叉号 2.8 秒，开头像先抠起一个角那样慢慢起步；手拉的接着手上的进度匀速往下揭，剩得越多走得越久
+  // 叉号 2.8 秒，开头像先捏住拉条那样慢慢起步；手拉的接着手上的进度匀速往下揭，剩得越多走得越久
   const ms = button ? 2800 : 1600 + 1400 * (1 - s0 / full), t0 = performance.now(), Q = .78;
   const start = x => x < .25 ? x * x / .25 * .5 : .125 + (x - .25) / .75 * .875;   // 前四分之一加速起步，之后匀速
   const sAt = k => k < Q ? s0 + (full - s0) * (button ? start(k / Q) : k / Q)
@@ -6219,10 +6240,9 @@ function toss(dx, dy){                  // 整张撕掉：顺着拉的方向慢�
 }
 pass.addEventListener('pointerdown', e => {
   if (tossing || inside.dataset.pass !== 'open' || (e.target.closest && e.target.closest('button'))) return;
-  const box = pass.getBoundingClientRect();
-  const lx = e.clientX - box.left, ly = e.clientY - box.top;
-  openPeel({x: lx < box.width / 2 ? 0 : pass.offsetWidth, y: ly < box.height / 2 ? 0 : pass.offsetHeight});   // 从离手指最近的那个角揭起
-  peel.pos = {x: peel.a.x, y: peel.a.y}; peel.vel = {x: 0, y: 0}; peel.t = {x: peel.a.x, y: peel.a.y};
+  if (!peel) restPeel();
+  if (!peel) return;
+  peel.drive = null; peel.onRest = null; peel.onFrame = null;   // 正在贴回去的时候又抓住：接着当前的位置拉
   peel.spring = SPRING.drag;
   grab = {id: e.pointerId, x: e.clientX, y: e.clientY, dx: 0, dy: 0, vx: 0, vy: 0, t: e.timeStamp, freed: false};
   pass.style.cursor = 'grabbing';
@@ -6237,7 +6257,7 @@ pass.addEventListener('pointermove', e => {
   grab.dx = dx; grab.dy = dy; grab.t = e.timeStamp;
   if (!grab.freed && Math.hypot(dx, dy) > ADHERE * 1.4) { grab.freed = true; haptic(6); }   // 膜脱开粘住的那一段：轻轻一震
   const r = resist(dx, dy);
-  peel.t = {x: peel.a.x + r.x, y: peel.a.y + r.y};
+  peel.t = {x: peel.rest.x + r.x, y: peel.rest.y + r.y};   // 不管按在哪里，拉的都是那条拉条
 });
 const dropPass = e => {
   if (!grab || e.pointerId !== grab.id) return;
@@ -6246,18 +6266,18 @@ const dropPass = e => {
   pass.style.cursor = '';
   if (!peel) return;
   const {a, w, h} = peel, mid = {x: w / 2 - a.x, y: h / 2 - a.y}, ml = Math.hypot(mid.x, mid.y);
-  const pulled = ((peel.pos.x - a.x) * mid.x + (peel.pos.y - a.y) * mid.y) / ml;    // 往卡片中心方向揭开了多少
+  const pulled = ((peel.pos.x - peel.rest.x) * mid.x + (peel.pos.y - peel.rest.y) * mid.y) / ml;    // 从拉条的位置往上揭开了多少
   const speed = (held.vx * mid.x + held.vy * mid.y) / ml;                            // 松手时往里甩的速度
-  // 揭开超过对角线的三成，或者往里甩得够快，就整张撕掉；否则慢慢贴回去
+  // 揭开超过膜高度的三成左右，或者往上甩得够快，就整张撕掉；否则慢慢贴回去，拉条重新折好
   if (e.type === 'pointerup' && (pulled > ml * .6 || (speed > .55 && pulled > 20))) { toss(held.dx, held.dy); return; }
-  if (calm()) { closePeel(); return; }
+  if (calm()) { restPeel(); return; }
   peel.spring = SPRING.back;
-  peel.t = {x: a.x, y: a.y};
-  peel.onRest = closePeel;
+  peel.t = {x: peel.rest.x, y: peel.rest.y};
+  peel.onRest = () => {};
 };
 pass.addEventListener('pointerup', dropPass);
 pass.addEventListener('pointercancel', dropPass);
-$('#pass-close').addEventListener('click', () => toss(0, 0));
+$('#pass-close').addEventListener('click', () => toss(0, 0, true));
 
 /* ══════════ 画面切换和路由（只用 #hash） ══════════ */
 function clearTyped(part){              // part 是 'home' 或 'eap' 时只清那一面，不传就全清
