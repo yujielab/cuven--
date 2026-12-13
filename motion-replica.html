@@ -220,34 +220,48 @@ html[data-view="eap"]{background-color:var(--accent)}
 .view-in[data-pass="gone"] [data-nav]{opacity:1;filter:blur(0);translate:0 0}
 /* 深色卡片：四周留一圈白边，底下的白条是封套的前片，中间鼓出一个带绿点的小舌头 */
 .pass-wrap{position:absolute;inset:10px 10px 64px}
-.pass{position:absolute;inset:0;display:flex;flex-direction:column;align-items:flex-start;gap:.85rem;padding:max(var(--inset),calc(var(--title)/2));border-radius:calc(var(--panel-round) + 8px);background:#161616;color:#fff;font-size:var(--small);line-height:1.3;touch-action:none;cursor:grab;-webkit-user-select:none;user-select:none}
-.pass h2{margin:0;max-inline-size:12em;padding-inline-end:1.1em;font:inherit;font-size:calc(var(--title)*.82);line-height:1.15;letter-spacing:-.014em}
-.pass h2 span{display:block;color:#8d8d8d}
-.pass-intro{margin:.2em 0 0;display:flex;flex-direction:column;gap:.1em;line-height:1.1}
-.pass-intro span{color:#8d8d8d}
-.pass-intro strong{font-size:calc(var(--title)*.82);font-weight:600;letter-spacing:-.014em}
-.pass-sign,.pass-hope{margin:0;line-height:1.35}
-.pass-sign span,.pass-hope span{display:block;color:#8d8d8d;font-size:.86em}
-.pass-note{margin:auto 0 0;font-size:.72em;line-height:1.45;color:#7a7a7a}
-.pass-lines sup{font-size:.62em;color:#8d8d8d}
-.pass{padding-block-end:calc(34px + 12px)}   /* 底下留出折在膜上的拉条 */
-@media (max-height:720px){
-  .pass{gap:.6rem}
-  .pass h2,.pass-intro strong{font-size:calc(var(--title)*.68)}
-  .pass-lines li{padding-block:.4em;font-size:.88em;line-height:1.35}
-  .pass-sign,.pass-hope{line-height:1.25}
+/* 膜上的排版：像一封印在膜上的信。上面问候，中间宣布，底下落款，全部左对齐在同一条宽边距上；
+   多出来的高度都分给三段之间的留白。只有产品名是大字，其余两种灰度、安静地排。
+   字号和间距跟着卡片自己的宽高走（容器查询单位），卡片放不下全部内容时，正文在膜里滚动，底边那一条仍然用来拉拉条 */
+.pass{position:absolute;inset:0;container:pass/size;border-radius:calc(var(--panel-round) + 8px);background:#161616;color:#f1f1ef;touch-action:none;cursor:grab;-webkit-user-select:none;user-select:none;
+  --pad-x:clamp(24px,7.5cqw,72px);--pad-top:clamp(28px,6cqh,64px);--tab-room:42px;--zone:clamp(22px,5cqh,64px);
+  --lead:clamp(16px,min(4.6cqw,3.2cqh),24px);--display:clamp(40px,min(12.6cqw,8.6cqh),96px);
+  --body:clamp(13px,min(3.6cqw,2.3cqh),16px);--meta:clamp(12px,min(3.3cqw,2.1cqh),14px);--note:clamp(11px,min(3cqw,1.9cqh),12px);
+  --quiet:#9a9a98;--hush:#80807e}
+.pass-body{position:absolute;inset:0 0 var(--tab-room);display:flex;flex-direction:column;align-items:flex-start;gap:var(--zone);padding:var(--pad-top) var(--pad-x) clamp(10px,2cqh,20px);overflow:hidden;touch-action:none}
+.pass-body :where(p,h2,h3,ul){margin:0}
+.pass-greet{max-inline-size:22em;font-size:var(--lead);font-weight:500;line-height:1.3;letter-spacing:-.006em}
+.pass-greet span{display:block;text-wrap:balance}
+.pass-main{margin-block-start:auto}
+.pass-intro{font-size:var(--lead);line-height:1.3;letter-spacing:-.006em}
+.pass-name{margin-block-start:.04em;margin-inline-start:-.045em;font-size:var(--display);font-weight:500;line-height:1;letter-spacing:-.035em;white-space:nowrap}
+/* 画质和音效的标识：流媒体里常见的那排格式标，压暗一些，按「画面、画面、声音」排 */
+.pass-formats{display:flex;align-items:center;gap:1.1em;margin-block-start:clamp(14px,2.8cqh,28px);font-size:var(--lead)}
+.pass-formats img{display:block;block-size:1.2em;inline-size:auto;opacity:.64;pointer-events:none;-webkit-user-drag:none}
+.pass-formats .hdr{block-size:.84em}
+.pass-feats{max-inline-size:25em;margin-block-start:clamp(18px,4cqh,40px);padding:0;list-style:none;font-size:var(--body);font-weight:400;line-height:1.65;color:var(--quiet)}
+.pass-feats li+li{margin-block-start:.55em}
+.pass-feats sup{font-size:.72em;line-height:0}
+.pass-foot{display:flex;flex-direction:column;gap:clamp(10px,2.2cqh,20px);margin-block-start:auto;font-size:var(--meta);line-height:1.45}
+.pass-from span,.pass-hope span{display:block;font-weight:400;color:var(--quiet)}
+.pass-note{max-inline-size:34em;padding-block-start:clamp(2px,.8cqh,8px);font-size:var(--note);font-weight:400;line-height:1.6;color:var(--hush)}
+/* 放不下：正文在膜里竖着滚，上下边缘渐隐（滚上去的字在叉号底下淡掉，底边提示还有内容）；手指按在正文上是滚动，按在底边那一条才是拉拉条 */
+.pass.is-scroll .pass-body{overflow-y:auto;touch-action:pan-y;overscroll-behavior:contain;scrollbar-width:none;padding-block-end:40px;-webkit-mask-image:linear-gradient(transparent,#000 22px,#000 calc(100% - 40px),transparent);mask-image:linear-gradient(transparent,#000 22px,#000 calc(100% - 40px),transparent)}
+.pass.is-scroll .pass-body::-webkit-scrollbar{display:none}
+/* 宽卡片：三栏。问候占左边两栏；产品名和格式标在左两栏、说明在第三栏，底部对齐；落款、结语、脚注各占一栏，脚注正好落在说明下面 */
+@container pass (min-width:760px){
+  .pass-body{--lead:clamp(18px,min(2.1cqw,3.6cqh),28px);--display:clamp(52px,min(8.4cqw,12cqh),120px);--body:clamp(13px,min(1.3cqw,2.3cqh),16px);--meta:clamp(12px,min(1.15cqw,2cqh),14px);--note:12px;--col:clamp(28px,4cqw,64px);
+    display:grid;grid-template-columns:repeat(3,minmax(0,1fr));grid-template-rows:auto minmax(var(--zone),1fr) auto minmax(var(--zone),.7fr) auto;column-gap:var(--col);row-gap:0}
+  .pass-greet{grid-area:1/1/2/3}
+  .pass-main{grid-area:3/1/4/4;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));column-gap:var(--col);align-items:end;margin:0}
+  .pass-hero{grid-column:1/3}
+  .pass-feats{grid-column:3;margin:0}
+  .pass-foot{grid-area:5/1/6/4;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));column-gap:var(--col);align-items:start;margin:0}
+  .pass-note{padding:0}
 }
-.pass-close{position:absolute;inset-block-start:max(6px,calc(var(--title)/2 - 14px));inset-inline-end:max(6px,calc(var(--title)/2 - 14px));inline-size:44px;block-size:44px;border-radius:50%;color:#fff}
+.pass-close{position:absolute;z-index:1;inset-block-start:calc(var(--pad-top) - 13px);inset-inline-end:calc(var(--pad-x) - 13px);inline-size:44px;block-size:44px;border-radius:50%;color:#f1f1ef}
 .pass-close svg{inline-size:20px;block-size:20px;vertical-align:middle}
 .pass-close:hover,.pass-close:focus-visible{background:rgb(255 255 255/.12);outline:0}
-.pass-pick{display:flex;align-items:center;gap:.8em;color:#9a9a9a}
-.pass-toggle{display:inline-flex;gap:2px;padding:3px;border-radius:999px;background:#2b2b2b}
-.pass-toggle button{padding:.32em .9em;border-radius:999px;color:#a8a8a8}
-.pass-toggle button[aria-pressed="true"]{background:#fff;color:var(--ink)}
-.pass-lines{align-self:stretch;list-style:none;margin:0;padding:0}
-.pass-lines li{display:flex;gap:.9em;padding-block:.55em;font-size:.92em;line-height:1.4;border-block-start:1px solid rgb(255 255 255/.14)}
-.pass-lines b{flex:none;font-weight:500;color:#8d8d8d;font-variant-numeric:tabular-nums;opacity:0}
-.view-in[data-pass="open"] .pass-lines b,.view-in[data-pass="gone"] .pass-lines b{opacity:1}
 /* 卡片外面套着一张浅紫的纸：正面朝外，顶上伸出印着绿箭头的小舌头；纸的下半截往上翻折，盖在正面前面，所以底部那一条看到的是纸的背面。翻折线在纸的底边。翻面途中纸是摊开的（盖住更多卡片），放大铺满时下半截沿底边往上折起来 */
 .sleeve{--strip:64px;position:absolute;inset-inline:0;inset-block-end:0;block-size:var(--strip);background:#e7e5ef;box-shadow:0 -14px 36px rgb(0 0 0/.08);transform-style:preserve-3d;perspective:900px;perspective-origin:50% 0;pointer-events:none}
 .sleeve-fold{position:absolute;inset:0;transform-origin:50% 100%;transform-style:preserve-3d;transform:translateZ(.5px) rotateX(0deg)}
@@ -267,7 +281,6 @@ html[data-view="eap"]{background-color:var(--accent)}
 .view-in[data-pass="gone"] .sleeve{transform:translateY(calc(100% + 56px))}
 @media (prefers-reduced-motion:no-preference){
   .view-in[data-pass="gone"] [data-nav]{transition:opacity .7s var(--enter-ease),filter .7s var(--enter-ease),translate .7s var(--enter-ease);transition-delay:calc(var(--i,0)*70ms)}
-  .view-in[data-pass="open"] .pass-lines b{transition:opacity .5s ease calc(var(--i,0)*130ms + 80ms)}
   .view-in[data-pass="gone"] .sleeve{transition:transform var(--spring)}
   .view-in[data-leaving]{opacity:0;filter:blur(var(--enter-blur));transition:opacity var(--spring),filter var(--spring)}
 }
@@ -408,18 +421,28 @@ html.folder-stage{transition:none}
       <p class="in-foot" data-nav style="--i:7"><span>Signed in as demo guest · placeholder menu, nothing was sent</span><a id="sign-out" href="#home">Sign out</a></p>
     </div>
     <div class="pass-wrap" id="pass-wrap">
-    <article class="pass" id="pass" aria-label="Congratulations">
+    <article class="pass" id="pass" aria-labelledby="pass-title">
       <button type="button" class="pass-close" id="pass-close" aria-label="Dismiss"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
-      <h2>Congratulations, <span>your application has been approved.</span></h2>
-      <p class="pass-intro"><span>Introducing</span> <strong>Cuven Max</strong></p>
-      <ol class="pass-lines">
-        <li><b style="--i:0">01</b><span>提供杜比视界和 HDR10+ 技术打造的生动的 4K 画面，让每一个细节都栩栩如生。</span></li>
-        <li><b style="--i:1">02</b><span>动态空间音频让你沉浸在杜比全景声环绕声中，感觉像是从四面八方传来。</span></li>
-        <li><b style="--i:2">03</b><span>您喜爱的电影或剧集仅需搜索并申请添加<sup>*beta</sup>就可以开始观看</span></li>
-      </ol>
-      <p class="pass-sign">来自 HU YUJIE<span>Former Apple User Experience and UI Interaction Designer</span></p>
-      <p class="pass-hope">希望您喜欢<span>Please enjoy our carefully designed interface and services.</span></p>
-      <p class="pass-note">*目前 Cuven Max 是 beta 版本，您可能遇到播放失败和其他一系列体验不佳的地方，我们建议您使用 WiFi 网络连接以获得最佳体验。</p>
+      <div class="pass-body">
+        <h2 class="pass-greet" id="pass-title"><span>Congratulations,</span> <span>your application has been approved.</span></h2>
+        <div class="pass-main">
+          <div class="pass-hero">
+            <p class="pass-intro">Introducing</p>
+            <h3 class="pass-name">Cuven Max</h3>
+            <p class="pass-formats"><img class="dolby" src="data:image/png;base64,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" width="158" height="58" alt="Dolby Vision" draggable="false"><img class="hdr" src="data:image/png;base64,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" width="176" height="38" alt="HDR10+" draggable="false"><img class="dolby" src="data:image/png;base64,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" width="151" height="56" alt="Dolby Atmos" draggable="false"></p>
+          </div>
+          <ul class="pass-feats">
+            <li>提供杜比视界和 HDR10+ 技术打造的生动的 4K 画面，让每一个细节都栩栩如生。</li>
+            <li>动态空间音频让你沉浸在杜比全景声环绕声中，感觉像是从四面八方传来。</li>
+            <li>您喜爱的电影或剧集仅需搜索并申请添加<sup>*beta</sup>就可以开始观看</li>
+          </ul>
+        </div>
+        <footer class="pass-foot">
+          <p class="pass-from">来自 HU YUJIE<span>Former Apple User Experience and UI Interaction Designer</span></p>
+          <p class="pass-hope">希望您喜欢<span>Please enjoy our carefully designed interface and services.</span></p>
+          <p class="pass-note">*目前 Cuven Max 是 beta 版本，您可能遇到播放失败和其他一系列体验不佳的地方，我们建议您使用 WiFi 网络连接以获得最佳体验。</p>
+        </footer>
+      </div>
       <i class="pass-tab" aria-hidden="true"><svg viewBox="0 0 22 22"><circle cx="11" cy="11" r="11" fill="#3fd55b"/><path d="M11 5.3v11.2M6.6 12.1 11 16.5l4.4-4.4" fill="none" stroke="#eceaf2" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg></i>
     </article>
     </div>
@@ -6133,6 +6156,8 @@ function openPeel(a){
   lift.append(flap);
   lift.hidden = true;
   pass.after(lift);
+  const ghost = $('.pass-body', flap);
+  if (ghost) ghost.scrollTop = passBody.scrollTop;
   peel = {a, w, h, rest: {x: a.x, y: h - TAB.h}, shape: tabShape(w, h), lift, flap, sheen, p: {x: a.x, y: a.y}, pos: {x: a.x, y: a.y}, vel: {x: 0, y: 0}, t: {x: a.x, y: a.y}, spring: SPRING.drag, drive: null, onFrame: null, onRest: null, raf: 0};
 }
 function closePeel(){
@@ -6158,9 +6183,23 @@ function restPeel(){
   peel.pos = {x: peel.rest.x, y: peel.rest.y}; peel.t = {x: peel.rest.x, y: peel.rest.y};
   drawPeel(peel.rest.x, peel.rest.y);
 }
-if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => {
-  if (inside.dataset.pass !== 'gone' && !tossing && !grab && !passWrap.hidden) restPeel();   // 画面出现、或尺寸变了：按新尺寸重新折好拉条
-}).observe(pass);
+// 内容放不下时让正文在膜里滚动（先按不滚的样子量一次）
+const passBody = $('.pass-body', pass);
+function fitPass(){
+  pass.classList.remove('is-scroll');
+  pass.classList.toggle('is-scroll', passBody.scrollHeight > passBody.clientHeight + 1);
+}
+function syncGhost(){                   // 揭起来那块背面上的淡字，滚动位置和正面对齐
+  const ghost = peel && $('.pass-body', peel.flap);
+  if (ghost) ghost.scrollTop = passBody.scrollTop;
+}
+const refit = () => {
+  if (passWrap.hidden || !pass.offsetWidth) return;
+  fitPass();
+  if (inside.dataset.pass !== 'gone' && !tossing && !grab) restPeel();   // 画面出现、或尺寸变了：按新尺寸重新折好拉条
+};
+if (typeof ResizeObserver !== 'undefined') new ResizeObserver(refit).observe(pass);
+if (document.fonts && document.fonts.ready) document.fonts.ready.then(refit);
 function drawPeel(px, py){
   const {a, w, h, lift, flap, sheen} = peel;
   peel.p = {x: px, y: py};
@@ -6230,6 +6269,7 @@ function toss(dx, dy, button){                  // 整张撕掉：顺着拉的�
   grab = null;
   if (!peel) restPeel();
   if (!peel) { tossing = false; finish(); return; }
+  syncGhost();
   const {a, w, h} = peel, mid = {x: w / 2 - a.x, y: h / 2 - a.y};
   let u = {x: dx, y: dy}, len = Math.hypot(u.x, u.y);
   if (len < 4 || (u.x * mid.x + u.y * mid.y) <= 0) { u = {x: mid.x * .55, y: mid.y}; len = Math.hypot(u.x, u.y); }
@@ -6262,8 +6302,11 @@ function toss(dx, dy, button){                  // 整张撕掉：顺着拉的�
 }
 pass.addEventListener('pointerdown', e => {
   if (tossing || inside.dataset.pass !== 'open' || (e.target.closest && e.target.closest('button'))) return;
+  // 正文在滚动时，手指按在正文上是滚动；鼠标照样可以拖
+  if (pass.classList.contains('is-scroll') && e.pointerType !== 'mouse' && e.target.closest && e.target.closest('.pass-body')) return;
   if (!peel) restPeel();
   if (!peel) return;
+  syncGhost();
   peel.drive = null; peel.onRest = null; peel.onFrame = null;   // 正在贴回去的时候又抓住：接着当前的位置拉
   peel.spring = SPRING.drag;
   grab = {id: e.pointerId, x: e.clientX, y: e.clientY, dx: 0, dy: 0, vx: 0, vy: 0, t: e.timeStamp, freed: false};
