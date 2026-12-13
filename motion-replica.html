@@ -232,13 +232,20 @@ html[data-view="eap"]{background-color:var(--accent)}
 .pass-lines li{display:flex;gap:.9em;padding-block:.7em;border-block-start:1px solid rgb(255 255 255/.14)}
 .pass-lines b{flex:none;font-weight:500;color:#8d8d8d;font-variant-numeric:tabular-nums;opacity:0}
 .view-in[data-pass="open"] .pass-lines b,.view-in[data-pass="gone"] .pass-lines b{opacity:1}
-.sleeve{position:absolute;inset-inline:0;inset-block-end:0;block-size:56%;background:linear-gradient(#efedf5,#eae8f2 40%);box-shadow:0 -1px 0 rgb(0 0 0/.07),inset 0 1px 0 rgb(255 255 255/.8),0 -14px 36px rgb(0 0 0/.08);transform:translateY(calc(100% - 64px));pointer-events:none}
-.sleeve::before{content:"";position:absolute;inset:0 0 auto;block-size:1px;background:rgb(0 0 0/.06);z-index:1}
+/* 卡片外面套着一张浅紫的纸：正面朝外，顶上伸出印着绿箭头的小舌头；纸的下半截往上翻折，盖在正面前面，所以底部那一条看到的是纸的背面。翻折线在纸的底边。翻面途中纸是摊开的（盖住更多卡片），放大铺满时下半截沿底边往上折起来 */
+.sleeve{--strip:64px;position:absolute;inset-inline:0;inset-block-end:0;block-size:var(--strip);background:#e7e5ef;box-shadow:0 -14px 36px rgb(0 0 0/.08);transform-style:preserve-3d;perspective:900px;perspective-origin:50% 0;pointer-events:none}
+.sleeve-fold{position:absolute;inset:0;transform-origin:50% 100%;transform-style:preserve-3d;transform:translateZ(.5px) rotateX(0deg)}
+.sleeve-fold::before,.sleeve-fold::after{content:"";position:absolute;inset:0;-webkit-backface-visibility:hidden;backface-visibility:hidden}
+/* 背面：比正面略浅、略冷，上沿是纸的裁切边 */
+.sleeve-fold::before{background:linear-gradient(#f2f1f7,#edebf4 45%,#e9e7f1);box-shadow:inset 0 1px 0 rgb(255 255 255/.9),0 -1px 0 rgb(0 0 0/.07)}
+/* 正面：摊开的时候朝外，和上面那截是同一面 */
+.sleeve-fold::after{background:linear-gradient(#e7e5ef,#e1dfea);transform:rotateX(180deg)}
 .sleeve i{position:absolute;inset-block-end:calc(100% - 1px);inset-inline-start:calc(50% - 68px);inline-size:136px;block-size:34px;border-radius:18px 18px 0 0;background:linear-gradient(#eeedf4,#e2e0ea);box-shadow:inset 0 1px 0 rgb(255 255 255/.9),inset 1px 0 0 rgb(255 255 255/.5),inset -1px 0 0 rgb(0 0 0/.04),0 -3px 8px -2px rgb(0 0 0/.22)}
 /* 小舌头上印着的绿色圆和白色向上箭头：是纸面上的印刷图案，不是按钮，所以没有投影和高光，用正片叠底让它吃进纸的颜色和明暗 */
 .sleeve i::after{content:"";position:absolute;inset-block-start:7px;inset-inline-start:calc(50% - 11px);inline-size:22px;block-size:22px;border-radius:50%;background:#3ddc57 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23fff' stroke-width='3.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 18.5V6.5M6.8 11.2 12 6l5.2 5.2'/%3E%3C/svg%3E") center/68% no-repeat;mix-blend-mode:multiply;opacity:.94}
-.view-in[data-pass="sealed"] .sleeve{transform:none}
-.view-in[data-pass="gone"] .sleeve{transform:translateY(calc(100% + 24px))}
+.view-in[data-pass="sealed"] .sleeve{transform:translateY(calc(-1*var(--strip)))}
+.view-in[data-pass="sealed"] .sleeve-fold{transform:translateZ(.5px) rotateX(-180deg)}
+.view-in[data-pass="gone"] .sleeve{transform:translateY(calc(100% + 56px))}
 @media (prefers-reduced-motion:no-preference){
   .view-in[data-pass="gone"] [data-nav]{transition:opacity .7s var(--enter-ease),filter .7s var(--enter-ease),translate .7s var(--enter-ease);transition-delay:calc(var(--i,0)*70ms)}
   .view-in[data-pass="open"] .pass-lines b{transition:opacity .5s ease calc(var(--i,0)*130ms + 80ms)}
@@ -248,7 +255,7 @@ html[data-view="eap"]{background-color:var(--accent)}
 @media (min-width:738px){
   .in-page{padding-inline:36px}
   .pass{inset:14px 14px 72px}
-  .sleeve{transform:translateY(calc(100% - 72px))}
+  .sleeve{--strip:72px}
 }
 .pass{will-change:clip-path}
 /* 撕膜：揭起的那一块是卡片的复制品，沿折痕镜像过去；外层负责投影（clip-path 会把自身的 filter 也裁掉，所以投影放在外层） */
@@ -394,7 +401,7 @@ html.folder-stage{transition:none}
         <li><b style="--i:2">03</b><span>Peel this card off from a corner, or press the cross</span></li>
       </ol>
     </article>
-    <div class="sleeve" aria-hidden="true"><i></i></div>
+    <div class="sleeve" aria-hidden="true"><i></i><span class="sleeve-fold"></span></div>
   </section>
 </main>
 
@@ -6000,7 +6007,7 @@ resetButton.addEventListener('click', () => {
 refreshFields();
 
 /* ══════════ 登录之后：整页像一张纸那样翻到背面（照参考视频的样子做的演示，不连任何登录服务） ══════════ */
-const inside = views.in, inPage = $('.in-page', inside), pass = $('#pass'), sleeve = $('.sleeve', inside);
+const inside = views.in, inPage = $('.in-page', inside), pass = $('#pass'), sleeve = $('.sleeve', inside), sleeveFold = $('.sleeve-fold', inside);
 const FLIP_MS = 2400;
 let flip = null, quiet = false, tossing = false, grab = null;
 function setPass(state){                // sealed：翻面途中；open：卡片摊开；gone：卡片甩走，露出导航
@@ -6054,14 +6061,15 @@ function signIn(){
     Object.assign({offset: .52, transform: pose(-4, .55, -3, 6, side + 180), backgroundColor: paper, easing: 'cubic-bezier(.5,0,.15,1)'}, sheet),
     Object.assign({offset: 1, transform: pose(0, 1, 0, 0, side + 180), backgroundColor: '#ffffff'}, flat)
   ];
-  const rest = `translateY(calc(100% - ${wideQuery.matches ? 72 : 64}px))`;
+  const strip = wideQuery.matches ? 72 : 64;
   const opts = {duration: FLIP_MS, fill: 'both'};
   flip = {
     anims: [
       home.animate(turn(0, '#f0f0ee'), opts),
       inside.animate(turn(-180, '#ffffff'), opts),
-      // 背面：封套的前片先盖着卡片的下半截，放大的时候滑下去，只留底下一条和带绿点的小舌头
-      sleeve.animate([{offset: 0, transform: 'translateY(0)'}, {offset: .55, transform: 'translateY(0)', easing: 'cubic-bezier(.5,0,.15,1)'}, {offset: 1, transform: rest}], opts),
+      // 背面：纸先摊开盖住卡片下面一截；放大铺满的时候，纸的下半截沿底边往上折起来，同时整张纸往下落到底边，只剩折起来的那一条和小舌头
+      sleeve.animate([{offset: 0, transform: `translateY(${-strip}px)`}, {offset: .55, transform: `translateY(${-strip}px)`, easing: 'cubic-bezier(.5,0,.15,1)'}, {offset: 1, transform: 'translateY(0px)'}], opts),
+      sleeveFold.animate([{offset: 0, transform: 'translateZ(.5px) rotateX(-180deg)'}, {offset: .55, transform: 'translateZ(.5px) rotateX(-180deg)', easing: 'cubic-bezier(.45,0,.2,1)'}, {offset: 1, transform: 'translateZ(.5px) rotateX(0deg)'}], opts),
       pass.animate([{offset: 0, transform: 'translateY(5%)'}, {offset: .55, transform: 'translateY(5%)', easing: 'cubic-bezier(.5,0,.15,1)'}, {offset: 1, transform: 'translateY(0)'}], opts)
     ],
     timer: setTimeout(() => endFlip(true), FLIP_MS + 30)
