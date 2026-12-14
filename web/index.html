@@ -60,9 +60,9 @@
 <link rel="preconnect" href="https://image.tmdb.org" crossorigin>
 <link rel="preconnect" href="https://itunes.apple.com" crossorigin>
 <link rel="preconnect" href="https://is1-ssl.mzstatic.com" crossorigin>
-<link rel="preconnect" href="https://check.cuven.us" crossorigin>
+<link rel="preconnect" href="https://security.cuven.us" crossorigin>
 <link rel="dns-prefetch" href="https://image.tmdb.org">
-<link rel="dns-prefetch" href="https://check.cuven.us">
+<link rel="dns-prefetch" href="https://security.cuven.us">
 
 <style>
 
@@ -7924,7 +7924,7 @@ body.voice-on .dock > *{ pointer-events:none !important; }
         <p class="cvl-sub" id="cvlSiSub">使用你的 Cuven 账户登录 Cuven max。</p>
 
         <div class="cvl-field">
-          <input id="cvlUser" type="text" placeholder="电子邮件或用户名" aria-label="电子邮件或用户名" enterkeyhint="next"
+          <input id="cvlUser" type="email" placeholder="电子邮件" aria-label="电子邮件" enterkeyhint="next"
                  autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false">
           <span class="cvl-chk" id="cvlUserChk" aria-hidden="true">
             <svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>
@@ -8186,21 +8186,238 @@ function stop(){if(raf){cancelAnimationFrame(raf);raf=0}}
 </script>
 
 <script>
+/* ═════════════════════════════════════════════════════════════════
+   CuvenID —— 账户后端 security.cuven.us 的网页端（2026-12-14 起，和 App 同一个后端；旧的 check.cuven.us 不再用）
+     用户要求「重新设计一个新的账户管理后台绑定域名 security.cuven.us……网页版一起切」。
+     · 登录名只用电子邮件；账户只从早期访问申请审批通过后开（不能自己建）。旧账户不迁移。
+     · 令牌：accessToken 15 分钟、refreshToken 每用一次换新的（旧的再用 = 被偷，后端整条登出）。都放 localStorage
+       （cuven_sec_v1），几个标签页共用；换令牌用 Web Locks 排队（同一时间只换一次），换之前先把随机数 nonce 存好再发——
+       回复丢了，下次拿同一张旧令牌、同一个 nonce 重试，后端原样再给一次。
+     · 页面别处照旧看 cuven_login / cuven_login_ts / cuven_username / cuven_email（另加 cuven_user_id）：这里登录、换令牌时写。
+     · 面容 ID 快速登录（本机通行密钥，只在本机核对）：开着的账户退出登录时不在后端登出，刷新令牌挪进 cuven_sec_parked，
+       面容验证通过后拿它换一对新的。没开：退出登录就在后端登出这台设备。
+   ═════════════════════════════════════════════════════════════════ */
+(function () {
+  'use strict';
+  var API = 'https://security.cuven.us';
+  var KEY = 'cuven_sec_v1', PARK = 'cuven_sec_parked';
+  var inflight = null;
+
+  function load(k) { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch (_) { return null; } }
+  function save(k, v) { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, JSON.stringify(v)); } catch (_) {} }
+  function nonce() {
+    var b = crypto.getRandomValues(new Uint8Array(18)), s = '';
+    for (var i = 0; i < b.length; i++) s += String.fromCharCode(b[i]);
+    return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+  /* 登录时报给后端的设备（App「登录的设备」、新设备登录提醒、光学配对的确认卡上显示） */
+  function device() {
+    var ua = navigator.userAgent, os = /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) ? 'iPad' : /Mac/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'Windows' : /Android/.test(ua) ? 'Android' : '电脑';
+    var br = /Edg\//.test(ua) ? 'Edge' : /Chrome\//.test(ua) ? 'Chrome' : /Firefox\//.test(ua) ? 'Firefox' : /Safari\//.test(ua) ? 'Safari' : '浏览器';
+    return { name: os + ' · ' + br, platform: 'web', app: 'Cuven Web' };
+  }
+
+  /* 一次请求 → { ok, status, j }（j：回来的 JSON；没连上 status 是 0） */
+  function req(method, path, body, token) {
+    var h = {};
+    if (body !== undefined) h['content-type'] = 'application/json';
+    if (token) h.authorization = 'Bearer ' + token;
+    return fetch(API + path, { method: method, headers: h, body: body === undefined ? undefined : JSON.stringify(body) })
+      .then(function (r) {
+        return r.json().catch(function () { return null; }).then(function (j) { return { ok: r.ok, status: r.status, j: j }; });
+      }, function () { return { ok: false, status: 0, j: null }; });
+  }
+
+  function state() { var s = load(KEY); return s && s.refresh && s.user ? s : null; }
+
+  /* 页面别处看的登录状态（30 天的 cuven_login_ts 每换一次令牌就续上；后端 90 天没用才登出） */
+  function writeLegacy(u) {
+    try {
+      localStorage.setItem('cuven_login', '1');
+      localStorage.setItem('cuven_login_ts', String(Date.now()));
+      if (u.name) localStorage.setItem('cuven_username', u.name);
+      if (u.email) localStorage.setItem('cuven_email', u.email);
+      localStorage.setItem('cuven_user_id', u.id);
+    } catch (_) {}
+  }
+  function clearLegacy() {
+    try { ['cuven_login', 'cuven_login_ts', 'cuven_username', 'cuven_email', 'cuven_user_id', 'cuven_avatar_cache_v1'].forEach(function (k) { localStorage.removeItem(k); }); } catch (_) {}
+  }
+  function adopt(t) {
+    return { refresh: { token: t.refreshToken, nonce: null, sessionId: t.sessionId, userId: t.user.id }, user: t.user,
+             access: t.accessToken, accessUntil: Date.now() + Math.max(30, (t.expiresIn || 900) - 60) * 1000 };
+  }
+
+  /* 登录成功：令牌、账户存好；这个账户以前停着的另一条登录在后端登出（不留一条没人用的） */
+  function install(t, method) {
+    var s = adopt(t);
+    s.method = method || '';
+    save(KEY, s);
+    writeLegacy(t.user);
+    var pk = load(PARK);
+    if (pk && pk.user && pk.user.id === t.user.id) {
+      save(PARK, null);
+      if (pk.refresh && pk.refresh.sessionId && pk.refresh.sessionId !== t.sessionId) {
+        authed('DELETE', '/v1/devices/' + encodeURIComponent(pk.refresh.sessionId)).catch(function () {});
+      }
+    }
+    return s;
+  }
+
+  /* 后端说这台设备已经登出 / 账户停用：本机也退出，回到登录页 */
+  function ended(j) {
+    if (!load(KEY)) return;
+    save(KEY, null);
+    clearLegacy();
+    try { sessionStorage.setItem('cuven_signout_notice', (j && j.error) === 'account_disabled' ? '这个账户已停用' : '这台设备已经登出，请重新登录'); } catch (_) {}
+    try { if (typeof clearTVLogin === 'function') clearTVLogin(); } catch (_) {}
+    try { if (typeof applyTVAuthAvatar === 'function') applyTVAuthAvatar(); } catch (_) {}
+    try { if (typeof enforceTVLoginGate === 'function') enforceTVLoginGate(); } catch (_) {}
+  }
+
+  function withLock(fn) {
+    try { if (navigator.locks && navigator.locks.request) return navigator.locks.request('cuven-sec-refresh', fn); } catch (_) {}
+    return Promise.resolve().then(fn);
+  }
+
+  /* 用刷新令牌换一对新的（锁里调：几个标签页不会同时换） */
+  function renew() {
+    var s = state();
+    if (!s) return Promise.resolve({ ok: false, status: 401, j: { error: 'signed_out' } });
+    if (!s.refresh.nonce) { s.refresh.nonce = nonce(); save(KEY, s); }   // 先存再发
+    var sid = s.refresh.sessionId;
+    var go = function (tries) {
+      return req('POST', '/v1/auth/refresh', { refreshToken: s.refresh.token, nonce: s.refresh.nonce }).then(function (r) {
+        var cur = state();
+        if (!cur || cur.refresh.sessionId !== sid) return { ok: false, status: 401, j: { error: 'signed_out' } };
+        if (r.ok && r.j && r.j.accessToken) {
+          var next = adopt(r.j);
+          next.method = cur.method;
+          save(KEY, next);
+          writeLegacy(r.j.user);
+          return { ok: true, token: next.access };
+        }
+        if (r.j && r.j.error === 'refresh_race' && tries < 2) return new Promise(function (ok) { setTimeout(ok, 400); }).then(function () { return go(tries + 1); });
+        if (r.status === 401) ended(r.j);
+        return r;
+      });
+    };
+    return go(0);
+  }
+
+  /* 现在能用的访问令牌；快过期了（或 force）先换一张 */
+  function token(force) {
+    var s = state();
+    if (!s) return Promise.resolve({ ok: false, status: 401, j: { error: 'signed_out' } });
+    if (!force && s.access && s.accessUntil > Date.now()) return Promise.resolve({ ok: true, token: s.access });
+    if (inflight) return inflight;
+    var seen = s.access;
+    inflight = withLock(function () {
+      var cur = state();
+      // 等锁的时候别的标签页换好了：直接用它换来的
+      if (cur && cur.access && cur.accessUntil > Date.now() && (!force || cur.access !== seen)) return { ok: true, token: cur.access };
+      return renew();
+    }).then(function (r) { inflight = null; return r; }, function (e) { inflight = null; throw e; });
+    return inflight;
+  }
+
+  /* 要登录的接口：令牌过期（unauthorized）换一张再试一次；这台设备已被登出 → 本机也退出 */
+  function authed(method, path, body) {
+    var once = function (force) {
+      return token(force).then(function (t) {
+        if (!t.ok) return t;
+        return req(method, path, body, t.token).then(function (r) {
+          if (r.status === 401 && r.j && r.j.error === 'unauthorized' && !force) return once(true);
+          if (r.status === 401 && r.j && (r.j.error === 'signed_out' || r.j.error === 'account_disabled')) ended(r.j);
+          return r;
+        });
+      });
+    };
+    return once(false);
+  }
+
+  /* 面容 ID 快速登录：这个电子邮件的账户在本机停着 */
+  function parkedFor(email) {
+    var pk = load(PARK);
+    return !!(pk && pk.user && pk.refresh && String(pk.user.email || '').toLowerCase() === String(email || '').toLowerCase());
+  }
+
+  /* 面容验证通过以后：拿停着的刷新令牌换一对新的（换好的先写回停着的那一份，最后一步 install 才挪回来） */
+  function restoreParked() {
+    var pk = load(PARK);
+    if (!pk || !pk.refresh) return Promise.resolve({ ok: false, status: 401, j: { error: 'signed_out' } });
+    if (!pk.refresh.nonce) { pk.refresh.nonce = nonce(); save(PARK, pk); }
+    return req('POST', '/v1/auth/refresh', { refreshToken: pk.refresh.token, nonce: pk.refresh.nonce }).then(function (r) {
+      if (r.ok && r.j && r.j.accessToken) {
+        save(PARK, { user: r.j.user, refresh: { token: r.j.refreshToken, nonce: null, sessionId: r.j.sessionId, userId: r.j.user.id } });
+        return { ok: true, tokens: r.j };
+      }
+      if (r.status === 401) save(PARK, null);
+      return r;
+    });
+  }
+
+  /* 退出登录：这个账户开着面容 ID 快速登录 → 停着（不在后端登出）；没开 → 后端登出这台设备 */
+  function signOut() {
+    var s = state();
+    if (!s) return;
+    var email = String(s.user.email || '').toLowerCase();
+    var quick = false;
+    try { quick = localStorage.getItem('cuven_faceid_quick') === email && !!localStorage.getItem('cuven_webauthn_cred_' + email); } catch (_) {}
+    save(KEY, null);
+    if (quick) { save(PARK, { user: s.user, refresh: s.refresh }); return; }
+    var tok = s.access && s.accessUntil > Date.now() ? Promise.resolve(s.access)
+      : req('POST', '/v1/auth/refresh', { refreshToken: s.refresh.token, nonce: s.refresh.nonce || nonce() }).then(function (r) { return r.ok && r.j ? r.j.accessToken : null; });
+    tok.then(function (t) { if (t) return req('POST', '/v1/auth/logout', {}, t); }).catch(function () {});
+  }
+
+  /* 资料（R2 的 profile 集合：选的哪个默认头像……）：回 value（没有是 null），读不到回 undefined */
+  function profile() {
+    return authed('GET', '/v1/data/profile').then(function (r) { return r.ok && r.j ? (r.j.value || null) : undefined; });
+  }
+
+  /* 自己的照片（要登录）：取成 blob 地址给 <img>、背景图用 */
+  function ownAvatarURL() {
+    return token(false).then(function (t) {
+      if (!t.ok) return null;
+      return fetch(API + '/v1/me/avatar', { headers: { authorization: 'Bearer ' + t.token } })
+        .then(function (r) { return r.ok ? r.blob() : null; })
+        .then(function (b) { return b ? URL.createObjectURL(b) : null; }, function () { return null; });
+    });
+  }
+
+  window.CuvenID = {
+    API: API,
+    device: device,
+    user: function () { var s = state(); return s ? s.user : null; },
+    lookup: function (email) {
+      return req('POST', '/v1/auth/lookup', { email: email }).then(function (r) { return r.ok && r.j ? r.j : (r.status ? { error: (r.j && r.j.error) || 'http', message: r.j && r.j.message } : null); });
+    },
+    login: function (email, password) { return req('POST', '/v1/auth/login', { email: email, password: password, device: device() }); },
+    sendCode: function (email, purpose) { return req('POST', '/v1/auth/otp/send', { email: email, purpose: purpose }); },
+    verifyCode: function (email, code, purpose) { return req('POST', '/v1/auth/otp/verify', { email: email, code: code, purpose: purpose, device: device() }); },
+    reset: function (ticket, password) { return req('POST', '/v1/auth/reset', { resetToken: ticket, password: password, device: device() }); },
+    install: install,
+    authed: authed,
+    parkedFor: parkedFor,
+    restoreParked: restoreParked,
+    signOut: signOut,
+    profile: profile,
+    ownAvatarURL: ownAvatarURL,
+    presetAvatarURL: function (id) { var n = Number(id); return API + '/v1/avatars/' + (n >= 1 && n <= 7 ? n : 4); }
+  };
+})();
+</script>
+
+<script>
 /* ══════════════════════════════════════════════════════════════════════
    CuvenLogin —— 内联登录模组（完整迁移自 face.html 的鉴权链路）
-     后端：统一 Worker https://check.cuven.us
-       /check/<用户名>                 账户是否存在（附记录）
-       /file/username_<用户名>.json    账户档 v2 读写
-       /file/email_<邮箱>.json         邮箱 → 用户名 正向映射
-       /email-lookup/<邮箱>            旧账户反查兜底
-       /send-code  /verify-code        邮箱验证码
-       /notify                         账户邮件通知（即发即忘）
-     账户档 v2：{version:2, auth:'password', username, email,
-                 pass:{algo,iter,salt,hash}, webauthn:{credId,ts}|null,
-                 created_at, updated_at}
+     后端：security.cuven.us（2026-12-14 起，和 App 同一个；接口都在上面的 CuvenID 里）
+       电子邮件 + 密码登录；忘记密码 = 邮箱验证码 → 设定新密码；光学配对（/v1/pair/*）
+       账户只从早期访问申请审批通过后开：查不到只说找不到（用户要求「不允许主动创建账户」）
      出口契约（与原 face.html 一致，index 的桥接不用改）：
        postMessage {type:'facescan:complete', result, mode, username}
-   ══════════════════════════════════════════════════════════════════════ */
+   ═════════════════════════════════════════════════════════════════ */
 (function () {
   'use strict';
 
@@ -8209,8 +8426,7 @@ function stop(){if(raf){cancelAnimationFrame(raf);raf=0}}
   var $ = function (id) { return document.getElementById(id); };
 
   /* ── 后端与常量 ─────────────────────────────────────────────── */
-  var API = 'https://check.cuven.us';
-  var PBKDF2_ITER = 310000;
+  var ID = window.CuvenID;
   var EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
   var IOS = 'cubic-bezier(.32,.72,0,1)',
       OUT = 'cubic-bezier(.22,1,.36,1)',
@@ -8285,7 +8501,7 @@ function stop(){if(raf){cancelAnimationFrame(raf);raf=0}}
   };
   var anims = [], cdTimer = 0, checkTimer = 0, seq = 0, autoT = 0;
 
-  /* ══ 工具：base64url / PBKDF2 ══════════════════════════════════ */
+  /* ══ 工具：base64url（通行密钥要用）══════════════════════════ */
   function b64uEnc(buf) {
     var b = new Uint8Array(buf), s = '';
     for (var i = 0; i < b.length; i++) s += String.fromCharCode(b[i]);
@@ -8299,97 +8515,17 @@ function stop(){if(raf){cancelAnimationFrame(raf);raf=0}}
     return out.buffer;
   }
   function sha256(s) { return crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)); }
-  function derive(password, saltBuf, iter) {
-    return crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits'])
-      .then(function (key) {
-        return crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: saltBuf, iterations: iter }, key, 256);
-      });
+  /* 密码规矩（和后端、App 同一条）：8 个字符以上、有字母和数字，再加一个大写字母或一个特殊字符 */
+  function pwIssue(p) {
+    if (p.length < 8) return '至少 8 个字符';
+    if (!/[A-Za-z]/.test(p) || !/\d/.test(p)) return '需包含字母和数字';
+    if (!/[A-Z]/.test(p) && !/[^A-Za-z0-9\s]/.test(p)) return '再加一个大写字母或一个特殊字符';
+    return '';
   }
-  function makePass(password) {
-    var salt = crypto.getRandomValues(new Uint8Array(16));
-    return derive(password, salt, PBKDF2_ITER).then(function (bits) {
-      return { algo: 'PBKDF2-SHA256', iter: PBKDF2_ITER, salt: b64uEnc(salt), hash: b64uEnc(bits) };
-    });
-  }
-  /* 设过密码：有盐就算（账号中心开了 STRICT_AUTH 时公开的账户档不带摘要，只有 salt / iter） */
-  function hasPass(r) { return !!(r && r.pass && r.pass.salt); }
-  /* 口令 v3：本机算 PBKDF2 得到 key，只把 key 交给账号中心核对；密码本身不离开浏览器 */
-  function keyOf(password, pass) {
-    return derive(password, b64uDec(pass.salt), pass.iter || PBKDF2_ITER).then(function (bits) { return b64uEnc(bits); });
-  }
-  /* 识别代码（c1.…，5 分钟）：登录 / 验证码核对时账号中心给的；写账户档、邮箱映射时带上（STRICT_AUTH 时必需） */
-  var IDENT = null;
-  function rememberCode(c) { if (c && /^c1\./.test(c)) IDENT = { code: c, until: Date.now() + 280000 }; }
-  function authHeaders(h) { if (IDENT && IDENT.until > Date.now()) h.Authorization = 'Bearer ' + IDENT.code; return h; }
-
-  /* ══ 后端 ══════════════════════════════════════════════════════ */
-  function fetchRecord(name) {
-    return fetch(API + '/check/' + encodeURIComponent(name))
-      .then(function (res) { return res.json(); })
-      .then(function (j) {
-        if (!j.exists) return { exists: false, data: null };
-        if (j.data) return { exists: true, data: j.data };
-        return fetch(API + '/file/' + encodeURIComponent('username_' + name + '.json'))
-          .then(function (f) { return f.ok ? f.json() : null; })
-          .then(function (d) { return { exists: true, data: d }; })
-          .catch(function () { return { exists: true, data: null }; });
-      })
-      .catch(function () { return null; });   // null = 网络 / 跨域失败
-  }
-  function putRecord(rec) {
-    return fetch(API + '/file/' + encodeURIComponent('username_' + rec.username + '.json'), {
-      method: 'PUT', headers: authHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify(rec)
-    }).then(function (r) { return r.ok ? { ok: true } : { ok: false, status: r.status }; })
-      .catch(function () { return { ok: false, status: 0 }; });
-  }
-  function emailFile(email) { return 'email_' + String(email).trim().toLowerCase() + '.json'; }
-  function putEmailMap(email, username) {
-    return fetch(API + '/file/' + encodeURIComponent(emailFile(email)), {
-      method: 'PUT', headers: authHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ username: username, created_at: new Date().toISOString() })
-    }).catch(function () {});
-  }
-  /* 邮箱 → 用户名：先查映射档，再回退旧 /email-lookup。'' = 无绑定，null = 网络错误 */
-  function lookupEmail(rawEmail) {
-    var email = String(rawEmail || '').trim().toLowerCase();
-    return fetch(API + '/file/' + encodeURIComponent(emailFile(email)))
-      .then(function (f) { return f.ok ? f.json() : null; })
-      .then(function (j) {
-        if (j && j.username) return j.username;
-        return fetch(API + '/email-lookup/' + encodeURIComponent(email))
-          .then(function (r) { return r.json(); })
-          .then(function (k) { return (k && k.exists && k.username) ? k.username : ''; })
-          .catch(function () { return null; });
-      })
-      .catch(function () { return null; });
-  }
-  function apiJSON(url, body) {
-    return fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
-      .then(function (r) { return r.json().catch(function () { return null; }); })
-      .catch(function () { return null; });
-  }
-  /* 账户通知：收件人 / IP / 设备 / 时间均由服务端解析，失败不阻塞任何流程 */
-  function notify(type, username, method) {
-    var name = (username || '').trim();
-    if (!type || !name) return;
-    var body = { type: type, username: name };
-    if (method) body.method = method;
-    try {
-      fetch(API + '/notify', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        keepalive: true, body: JSON.stringify(body)
-      }).catch(function () {});
-    } catch (_) {}
-  }
-  function buildRecord(name, email, pass, prev) {
-    return {
-      version: 2, auth: 'password', username: name,
-      email: (email || (prev && prev.email) || '').trim().toLowerCase(),
-      pass: pass,
-      webauthn: (prev && prev.webauthn) || null,
-      created_at: (prev && prev.created_at) || new Date().toISOString(),
-      updated_at: new Date().toISOString()
-    };
+  /* 后端回的错误 → 一句话 */
+  function errText(r, fallback) {
+    if (!r || !r.status) return '无法连接账户服务，请检查网络';
+    return (r.j && r.j.message) || fallback || '服务暂时不可用，请稍后再试';
   }
 
   /* ══ 本地会话 ══════════════════════════════════════════════════ */
@@ -8510,24 +8646,19 @@ function stop(){if(raf){cancelAnimationFrame(raf);raf=0}}
     var lbl = siBtn.querySelector('.lbl');
     fidBtn.hidden = true;
     otpBtn.hidden = true;
-
     if (st.mode === 'login') {
       lbl.textContent = '登录';
       siBtn.disabled = st.busy || !passIn.value;
       otpBtn.textContent = '忘记密码？';
       otpBtn.hidden = false;
-    } else if (st.mode === 'otp') {
-      lbl.textContent = '发送验证码';
-      siBtn.disabled = st.busy;
-      /* 这个邮箱背后的账户有密码 → 给一条软出口，而不是一个硬开关 */
-      if (hasPass(st.record)) { otpBtn.textContent = '改用密码登录'; otpBtn.hidden = false; }
-    } else if (st.mode === 'legacy')   { lbl.textContent = '邮箱验证登录'; siBtn.disabled = st.busy; }
-    else if (st.mode === 'register')   { lbl.textContent = '建立账户';     siBtn.disabled = st.busy; }
-    else if (st.mode === 'reset')      { lbl.textContent = '开始重设';     siBtn.disabled = st.busy; }
-    else                               { lbl.textContent = '继续';         siBtn.disabled = true; }
+      if (st.fid) fidBtn.hidden = false;
+    } else {
+      lbl.textContent = '继续';
+      siBtn.disabled = true;
+    }
   }
   function resetSignin() {
-    st.mode = 'idle'; st.record = null; st.user = '';
+    st.mode = 'idle'; st.record = null; st.user = ''; st.email = ''; st.fid = false;
     userChk.classList.remove('on');
     revealPass(false);
     fidBtn.hidden = true;
@@ -8543,147 +8674,73 @@ function stop(){if(raf){cancelAnimationFrame(raf);raf=0}}
     var mySeq = ++seq;
     resetSignin();
     if (!raw) { setStatus(siStatus, ''); sizeSheet(); return; }
-
-    /* 邮箱还没打完就别去查，否则一路"未找到账户"闪个不停 */
-    if (raw.indexOf('@') >= 0 && !EMAIL_RE.test(raw)) {
-      setStatus(siStatus, '继续输入电子邮件…');
-      sizeSheet();
-      return;
-    }
-
-    /* 重设授权（账户页「面容通行管理 / 重设」下发，10 分钟有效） */
-    if (st.forceReset && raw === st.forceReset) {
-      setStatus(siStatus, '正在查找账户…');
-      fetchRecord(raw).then(function (r) {
-        if (mySeq !== seq) return;
-        st.mode = 'reset'; st.user = raw; st.record = (r && r.data) || null;
-        userChk.classList.add('on');
-        setStatus(siStatus, '重设登录方式 — 将重新设定密码与面容 ID', 'found');
-        syncSigninCTA(); sizeSheet();
-      });
-      return;
-    }
-
+    /* 登录名只用电子邮件；还没打完就别去查，否则一路「未找到账户」闪个不停 */
+    if (raw.indexOf('@') < 0) { setStatus(siStatus, '请输入账户的电子邮件地址'); sizeSheet(); return; }
+    if (!EMAIL_RE.test(raw)) { setStatus(siStatus, '继续输入电子邮件…'); sizeSheet(); return; }
+    var email = raw.toLowerCase();
     setStatus(siStatus, '正在查找账户…');
     sizeSheet();
-
-    var byEmail = raw.indexOf('@') >= 0;
-    var p = byEmail ? lookupEmail(raw) : Promise.resolve(raw);
-
-    p.then(function (name) {
-      if (mySeq !== seq) return null;
-      if (name === null) { setStatus(siStatus, '无法连接账户服务，请检查网络', 'bad'); return null; }
-      if (!name) { setStatus(siStatus, '未找到绑定此邮箱的账户 · 可改用用户名登录', 'bad'); return null; }
-      return fetchRecord(name).then(function (r) { return { name: name, r: r }; });
-    }).then(function (out) {
-      if (mySeq !== seq || !out) { sizeSheet(); return; }
-      var name = out.name, r = out.r;
-
-      if (r === null) { setStatus(siStatus, '无法连接账户服务，请检查网络', 'bad'); sizeSheet(); return; }
-
-      if (r.exists) {
-        if (!r.data) { setStatus(siStatus, '读取账户资料失败，请稍后再试', 'bad'); sizeSheet(); return; }
-        st.record = r.data; st.user = name; st.email = r.data.email || '';
-        userChk.classList.add('on');
-        if (hasPass(r.data)) {
-          if (byEmail) {
-            /* 打的是邮箱 → 直接走验证码，不问密码 */
-            st.mode = 'otp';
-            st.otpEmail = raw.toLowerCase();
-            setStatus(siStatus, '以 ' + name + ' 的身份登录 · 验证码将发送至此邮箱', 'found');
-          } else {
-            st.mode = 'login';
-            setStatus(siStatus, '以 ' + name + ' 的身份登录', 'found');
-            revealPass(true);
-            maybeFid(name);
-            if (opts.focusNext) { try { passIn.focus(); } catch (_) {} }
-          }
-        } else {
-          /* 旧版面容账户：用邮箱验证码验明身份，登录后设定密码完成升级 */
-          if (byEmail) {
-            st.mode = 'otp';
-            st.otpEmail = raw.toLowerCase();
-            setStatus(siStatus, '以 ' + name + ' 的身份登录 · 验证码将发送至此邮箱', 'found');
-          } else {
-            st.mode = 'legacy';
-            setStatus(siStatus, '旧版账户 · 请用邮箱验证码登录', 'found');
-          }
-        }
-      } else {
-        if (byEmail) {
-          setStatus(siStatus, '未找到绑定此邮箱的账户 · 可改用用户名登录', 'bad');
-        } else {
-          st.mode = 'register'; st.user = name;
-          setStatus(siStatus, '新用户 — 将建立您的账户', 'found');
-        }
+    ID.lookup(email).then(function (r) {
+      if (mySeq !== seq) return;
+      if (!r || r.error) { setStatus(siStatus, r ? (r.message || '服务暂时不可用，请稍后再试') : '无法连接账户服务，请检查网络', 'bad'); sizeSheet(); return; }
+      if (!r.exists) {
+        /* 用户要求「不允许主动创建账户」：查不到只说找不到，没有资格的回首页申请早期预览访问 */
+        setStatus(siStatus, '未找到此账户，还没有资格可回首页申请早期预览访问', 'bad');
+        sizeSheet();
+        return;
       }
+      if (r.disabled) { setStatus(siStatus, '此账户已停用', 'bad'); sizeSheet(); return; }
+      st.mode = 'login'; st.user = r.name || ''; st.email = email;
+      userChk.classList.add('on');
+      var notice = '';
+      try { notice = sessionStorage.getItem('cuven_signout_notice') || ''; sessionStorage.removeItem('cuven_signout_notice'); } catch (_) {}
+      if (notice) setStatus(siStatus, notice, 'bad');
+      else setStatus(siStatus, st.user ? '以 ' + st.user + ' 的身份登录' : '找到账户，请输入密码', 'found');
+      revealPass(true);
+      maybeFid(email);
+      if (opts.focusNext) { try { passIn.focus(); } catch (_) {} }
       syncSigninCTA();
       sizeSheet();
     });
   }
 
-  /* 本机存有此账户的面容 ID 凭据 → 提供直接登录 */
-  function maybeFid(name) {
-    var cred = ls('cuven_webauthn_cred_' + name);
-    if (!cred || !window.isSecureContext || !window.PublicKeyCredential) { fidBtn.hidden = true; return; }
+  /* 本机为这个账户录过面容 ID、退出登录时停着 → 提供直接登录 */
+  function maybeFid(email) {
+    var cred = ls('cuven_webauthn_cred_' + email);
+    st.fid = false;
+    if (!cred || !ID.parkedFor(email) || !window.isSecureContext || !window.PublicKeyCredential) { syncSigninCTA(); return; }
     PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()
-      .then(function (ok) { fidBtn.hidden = !(ok && st.mode === 'login'); sizeSheet(); })
-      .catch(function () { fidBtn.hidden = true; });
+      .then(function (ok) { st.fid = !!ok && st.mode === 'login' && st.email === email; syncSigninCTA(); sizeSheet(); })
+      .catch(function () { st.fid = false; syncSigninCTA(); });
   }
 
   function signinSubmit() {
-    if (st.busy) return;
-    if (st.mode === 'otp') { doSend(st.otpEmail || userIn.value, 'login', {}, siBtn, siStatus); return; }
-    if (st.mode === 'legacy')   { openEmail('legacy',   { name: st.user, record: st.record }); return; }
-    if (st.mode === 'register') { openEmail('register', { name: st.user }); return; }
-    if (st.mode === 'reset')    { openPass('reset',     { name: st.user, record: st.record }); return; }
-    if (st.mode !== 'login' || !passIn.value) return;
-
+    if (st.busy || st.mode !== 'login' || !passIn.value) return;
     setBusy(siBtn, true); siBtn.disabled = true;
     setStatus(siStatus, '正在验证…');
-    var rec = st.record;
-    (hasPass(rec) ? Promise.resolve(rec) : fetchRecord(st.user).then(function (r) { return (r && r.data) || null; }))
-      .then(function (r) {
-        if (!hasPass(r)) throw new Error('norec');
-        rec = r;
-        return keyOf(passIn.value, r.pass);
-      })
-      .then(function (key) {
-        /* 账号中心核对 key；旧版账号中心不认 key、或者连不上时退回本机比对账户档里的摘要 */
-        return fetch(API + '/session', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ username: st.user, key: key }) })
-          .then(function (res) { return res.json().catch(function () { return null; }); })
-          .catch(function () { return null; })
-          .then(function (j) {
-            if (j && j.ok) { rememberCode(j.code); return true; }
-            if (j && j.error === 'bad_credentials') return false;
-            if (j && j.error === 'rate_limited') return j.message || '尝试太多次了，15 分钟后再试';
-            return !!(rec.pass && rec.pass.hash && key === rec.pass.hash);
-          });
-      })
-      .then(function (ok) {
-        setBusy(siBtn, false);
-        if (typeof ok === 'string') { syncSigninCTA(); setStatus(siStatus, ok, 'bad'); haptic([40, 60, 40]); return; }
-        if (!ok) {
-          syncSigninCTA();
-          setStatus(siStatus, '密码不正确，请重试', 'bad');
-          haptic([40, 60, 40]);
-          try { passIn.focus(); passIn.select(); } catch (_) {}
-          return;
-        }
-        setStatus(siStatus, '');
-        succeed(st.user, rec.email || '', 'password', 'login');
-      })
-      .catch(function () {
-        setBusy(siBtn, false); syncSigninCTA();
-        setStatus(siStatus, '无法读取账户资料，请稍后再试', 'bad');
-      });
+    ID.login(st.email, passIn.value).then(function (r) {
+      setBusy(siBtn, false);
+      if (r.ok && r.j && r.j.accessToken) { setStatus(siStatus, ''); succeed(r.j, 'password'); return; }
+      syncSigninCTA();
+      var code = r.j && r.j.error;
+      if (code === 'wrong_credentials') {
+        setStatus(siStatus, '密码不正确，请重试', 'bad');
+        try { passIn.focus(); passIn.select(); } catch (_) {}
+      } else if (code === 'account_disabled') {
+        setStatus(siStatus, '此账户已停用', 'bad');
+      } else if (code === 'rate_limited') {
+        setStatus(siStatus, '尝试太多次了，请稍后再试', 'bad');
+      } else {
+        setStatus(siStatus, errText(r), 'bad');
+      }
+      haptic([40, 60, 40]);
+    });
   }
 
   function fidLogin() {
     if (st.busy) return;
-    var name = st.user || userIn.value.trim();
-    var cred = ls('cuven_webauthn_cred_' + name);
+    var email = st.email;
+    var cred = ls('cuven_webauthn_cred_' + email);
     if (!cred) return;
     setBusy(siBtn, true); siBtn.disabled = true;
     setStatus(siStatus, '请在系统弹窗中完成面容验证…');
@@ -8694,17 +8751,28 @@ function stop(){if(raf){cancelAnimationFrame(raf);raf=0}}
       userVerification: 'required',
       allowCredentials: [{ type: 'public-key', id: b64uDec(cred), transports: ['internal'] }]
     }}).then(function (assertion) {
-      setBusy(siBtn, false);
-      if (!assertion) { syncSigninCTA(); setStatus(siStatus, '面容 ID 验证未通过', 'bad'); return; }
-      setStatus(siStatus, '');
-      succeed(name, (st.record && st.record.email) || '', 'faceid', 'login');
+      if (!assertion) { setBusy(siBtn, false); syncSigninCTA(); setStatus(siStatus, '面容 ID 验证未通过', 'bad'); return; }
+      setStatus(siStatus, '正在登录…');
+      return ID.restoreParked().then(function (r) {
+        setBusy(siBtn, false);
+        if (r.ok && r.tokens) { setStatus(siStatus, ''); succeed(r.tokens, 'faceid'); return; }
+        syncSigninCTA();
+        if (r.status === 401) {
+          /* 停着的登录在后端已经没了（别处登出了它、改过密码、太久没用）：这次用密码 */
+          st.fid = false; fidBtn.hidden = true;
+          setStatus(siStatus, '面容 ID 登录已失效，请输入密码登录', 'bad');
+          try { passIn.focus(); } catch (_) {}
+        } else {
+          setStatus(siStatus, errText(r), 'bad');
+        }
+        sizeSheet();
+      });
     }).catch(function (e) {
       setBusy(siBtn, false); syncSigninCTA();
       if (e && e.name === 'NotAllowedError') setStatus(siStatus, '已取消面容 ID 验证');
       else {
         setStatus(siStatus, '面容 ID 不可用，请输入密码登录', 'bad');
-        fidBtn.hidden = true;
-        try { localStorage.removeItem('cuven_webauthn_cred_' + name); } catch (_) {}
+        st.fid = false; fidBtn.hidden = true;
         sizeSheet();
       }
     });
@@ -8712,70 +8780,47 @@ function stop(){if(raf){cancelAnimationFrame(raf);raf=0}}
 
   /* ══ ② 电子邮件 ════════════════════════════════════════════════ */
   var EM_UI = {
-    login:    { title: '电子邮件登录', sub: '输入账户绑定的电子邮件，我们将发送 6 位验证码', verify: '验证并登录' },
-    register: { title: '验证电子邮件', sub: '输入您的电子邮件以绑定账户，我们将发送 6 位验证码', verify: '验证' },
-    legacy:   { title: '旧版账户登录', sub: '此账户建立于旧版本 · 验证绑定的电子邮件后即可登录', verify: '验证并继续' },
-    forgot:   { title: '重设密码',     sub: '验证账户绑定的电子邮件后，即可设定新密码', verify: '验证' }
+    login:  { title: '电子邮件登录', sub: '我们将发送 6 位验证码到账户的电子邮件，验证后直接登录', verify: '验证并登录' },
+    forgot: { title: '重设密码',     sub: '验证账户的电子邮件后，即可设定新密码',               verify: '验证' }
   };
-  function openEmail(intent, ctx) {
-    st.otpIntent = intent || 'login';
-    st.passCtx = ctx || {};
+  function openEmail(intent) {
+    st.otpIntent = EM_UI[intent] ? intent : 'login';
     var ui = EM_UI[st.otpIntent];
     emTitle.textContent = ui.title;
     emSub.textContent = ui.sub;
-    var preset = '';
-    if (st.otpIntent === 'login') preset = ls('cuven_email');
-    else if (st.otpIntent === 'legacy' || st.otpIntent === 'forgot') preset = (ctx && ctx.record && ctx.record.email) || '';
+    var preset = st.email || ls('cuven_email');
     emailIn.value = preset;
     emBtn.disabled = !EMAIL_RE.test(preset.trim());
     setStatus(emStatus, '');
     setBusy(emBtn, false);
     go('email', emailIn);
   }
-  function sendCode() { doSend(emailIn.value, st.otpIntent, st.passCtx, emBtn, emStatus); }
+  function sendCode() { doSend(emailIn.value, emBtn, emStatus); }
 
-  function doSend(rawEmail, intent, ctx, btn, statusEl) {
+  /* 先查有没有这个账户（后端对没有的也回「发了」，这里好直接说找不到），再发验证码 */
+  function doSend(rawEmail, btn, statusEl) {
     if (st.busy) return;
     var email = String(rawEmail || '').trim().toLowerCase();
     if (!EMAIL_RE.test(email)) return;
-    st.otpIntent = intent || 'login';
-    st.passCtx = ctx || {};
-    var fromSignin = (btn === siBtn);
     setBusy(btn, true); btn.disabled = true;
-
-    setStatus(statusEl, st.otpIntent === 'register' ? '正在检查邮箱…' : '正在查找账户…');
-    lookupEmail(email).then(function (found) {
-      if (found === null) throw new Error('net');
-      var it = st.otpIntent;
-      if (it === 'register') {
-        if (found) throw new Error('此电子邮件已绑定其他账户');
-        st.otpUser = (st.passCtx && st.passCtx.name) || '';
-      } else if (it === 'legacy' || it === 'forgot') {
-        if (!found) throw new Error('此电子邮件未绑定任何账户，请确认拼写');
-        if (found !== (st.passCtx && st.passCtx.name)) throw new Error('此邮箱绑定的是其他账户');
-        st.otpUser = st.passCtx.name;
-      } else {
-        if (!found) throw new Error('此电子邮件未绑定任何账户');
-        st.otpUser = found;
-      }
-      st.otpEmail = email;
-      setStatus(statusEl, '正在发送验证码…');
-      return apiJSON(API + '/send-code', { email: email });
-    }).then(function (j) {
-      setBusy(btn, false);
-      if (!(j && j.ok)) {
-        if (fromSignin) syncSigninCTA(); else btn.disabled = false;
-        setStatus(statusEl, (j && j.message) || '发送失败，请稍后再试', 'bad');
-        sizeSheet();
-        return;
-      }
-      setStatus(statusEl, '');
-      openCode();
-    }).catch(function (e) {
-      setBusy(btn, false);
-      if (fromSignin) syncSigninCTA(); else btn.disabled = false;
-      setStatus(statusEl, (e && e.message === 'net') ? '网络错误，请稍后再试' : (e && e.message) || '发送失败，请稍后再试', 'bad');
+    setStatus(statusEl, '正在查找账户…');
+    var fail = function (msg) {
+      setBusy(btn, false); btn.disabled = false;
+      setStatus(statusEl, msg, 'bad');
       sizeSheet();
+    };
+    ID.lookup(email).then(function (r) {
+      if (!r || r.error) { fail(r ? (r.message || '服务暂时不可用，请稍后再试') : '网络错误，请稍后再试'); return; }
+      if (!r.exists) { fail('未找到使用此电子邮件的账户'); return; }
+      if (r.disabled) { fail('此账户已停用'); return; }
+      setStatus(statusEl, '正在发送验证码…');
+      return ID.sendCode(email, st.otpIntent === 'forgot' ? 'reset' : 'login').then(function (j) {
+        if (!j.ok) { fail(j.j && j.j.error === 'rate_limited' ? '发送太频繁了，请稍后再试' : errText(j, '发送失败，请稍后再试')); return; }
+        setBusy(btn, false);
+        st.otpEmail = email;
+        setStatus(statusEl, '');
+        openCode();
+      });
     });
   }
 
@@ -8814,19 +8859,17 @@ function stop(){if(raf){cancelAnimationFrame(raf);raf=0}}
     st.lastTried = code;
     setBusy(coBtn, true); coBtn.disabled = true;
     setStatus(coStatus, '正在验证…');
-
-    /* 带上用户名：邮箱是这个账户绑的就会多回一枚识别代码，接下来写账户档（设定 / 找回密码）要用 */
-    var vUser = st.otpIntent === 'login' ? st.otpUser : ((st.passCtx || {}).name || '');
-    apiJSON(API + '/verify-code', { email: st.otpEmail, code: code, username: vUser || undefined }).then(function (j) {
+    var purpose = st.otpIntent === 'forgot' ? 'reset' : 'login';
+    ID.verifyCode(st.otpEmail, code, purpose).then(function (r) {
       setBusy(coBtn, false);
-      if (j && j.ok) rememberCode(j.code);
-      if (!(j && j.ok)) {
-        var msg = (j && j.message) || '验证失败，请重试';
-        if (j && j.error === 'wrong_code') {
+      if (!r.ok) {
+        var j = r.j || {}, msg = errText(r, '验证失败，请重试');
+        if (j.error === 'wrong_code') {
           msg = '验证码不正确，请重新输入';
           if (typeof j.attemptsLeft === 'number' && j.attemptsLeft <= 2) msg += '（还可尝试 ' + j.attemptsLeft + ' 次）';
-        } else if (j && j.error === 'expired') { msg = '验证码已过期，请重新发送'; }
-        else if (j && j.error === 'too_many_attempts') { msg = '尝试次数过多，请重新发送验证码'; }
+        } else if (j.error === 'expired') { msg = '验证码已过期，请重新发送'; }
+        else if (j.error === 'too_many_attempts') { msg = '尝试次数过多，请重新发送验证码'; }
+        else if (j.error === 'account_disabled') { msg = '此账户已停用'; }
         setStatus(coStatus, msg, 'bad');
         codeRow.classList.add('err');
         boxes.forEach(function (b) { b.value = ''; });
@@ -8835,85 +8878,54 @@ function stop(){if(raf){cancelAnimationFrame(raf);raf=0}}
         haptic([40, 60, 40]);
         return;
       }
-
       stopCd();
-      var it = st.otpIntent, ctx = st.passCtx || {};
-      if (it === 'register') { openPass('register', { name: ctx.name, email: st.otpEmail }); return; }
-      if (it === 'legacy')   { openPass('upgrade',  { name: ctx.name, email: st.otpEmail, record: ctx.record }); return; }
-      if (it === 'forgot')   { openPass('renew',    { name: ctx.name, email: st.otpEmail, record: ctx.record }); return; }
-
-      /* login：旧版账户 → 引导设定密码完成升级；v2 → 直接登录 */
-      setStatus(coStatus, '登录成功，正在读取账户…');
-      fetchRecord(st.otpUser).then(function (r) {
-        var rec = (r && r.data) || null;
-        if (rec && !hasPass(rec)) { setStatus(coStatus, ''); openPass('upgrade', { name: st.otpUser, email: st.otpEmail, record: rec }); return; }
-        succeed(st.otpUser, st.otpEmail, 'email_otp', 'login');
-      });
+      if (purpose === 'reset') { st.resetTicket = r.j.resetToken; openPass(); return; }
+      setStatus(coStatus, '');
+      succeed(r.j, 'otp');
     });
   }
 
-  /* ══ ④ 设定密码 ════════════════════════════════════════════════ */
-  var PW_UI = {
-    register: { title: '设定密码',   sub: '至少 8 个字元，需包含字母与数字',   btn: '继续' },
-    reset:    { title: '设定新密码', sub: '至少 8 个字元，需包含字母与数字',   btn: '继续' },
-    upgrade:  { title: '设定密码',   sub: '为账户设定密码，下次即可直接密码登录', btn: '设定并登录' },
-    renew:    { title: '设定新密码', sub: '验证成功 · 请设定新的登录密码',     btn: '更新并登录' }
-  };
-  function openPass(mode, ctx) {
-    st.passMode = mode; st.passCtx = ctx || {};
-    var ui = PW_UI[mode];
-    pwTitle.textContent = ui.title;
-    pwSub.textContent = ui.sub;
-    pwBtn.querySelector('.lbl').textContent = ui.btn;
+  /* ══ ④ 设定新密码（忘记密码）══════════════════════════════════ */
+  function openPass() {
+    pwTitle.textContent = '设定新密码';
+    pwSub.textContent = '验证成功 · 至少 8 个字符，有字母和数字，再加一个大写字母或特殊字符';
+    pwBtn.querySelector('.lbl').textContent = '更新并登录';
     pw1.value = ''; pw2.value = '';
     pw1.type = pw2.type = 'password';
     pwBtn.disabled = true;
-    pwSkip.hidden = (mode !== 'upgrade');
+    pwSkip.hidden = true;
     setStatus(pwStatus, '');
     setBusy(pwBtn, false);
     go('pass', pw1);
   }
   function pwValidate() {
-    var a = pw1.value, b = pw2.value;
-    var strong = a.length >= 8 && /[A-Za-z]/.test(a) && /\d/.test(a);
-    if (a && !strong)      setStatus(pwStatus, '至少 8 个字元，需包含字母与数字');
+    var a = pw1.value, b = pw2.value, issue = a ? pwIssue(a) : '';
+    if (issue)             setStatus(pwStatus, issue);
     else if (b && a !== b) setStatus(pwStatus, '两次输入的密码不一致');
     else                   setStatus(pwStatus, '');
-    pwBtn.disabled = !(strong && a === b) || st.busy;
+    pwBtn.disabled = !(a && !issue && a === b) || st.busy;
   }
+  /* 新密码交上去：别的设备全部登出、这台直接登录 */
   function pwSubmit() {
-    if (st.busy || pwBtn.disabled) return;
-    var name = st.passCtx.name, email = st.passCtx.email || '', prev = st.passCtx.record || null;
+    if (st.busy || pwBtn.disabled || !st.resetTicket) return;
     setBusy(pwBtn, true); pwBtn.disabled = true;
-    setStatus(pwStatus, '正在加密…');
-
-    makePass(pw1.value).then(function (pass) {
-      var rec = buildRecord(name, email, pass, prev);
-      if (st.passMode === 'register' || st.passMode === 'reset') {
-        if (st.passMode === 'reset') rec.webauthn = null;   // 重设：面容凭据重新注册
-        setBusy(pwBtn, false); setStatus(pwStatus, '');
-        openFace(st.passMode === 'reset' ? 'reset' : 'register', rec);
-        return;
-      }
-      /* upgrade / renew：直接保存并登录（面容 ID 可稍后在账户页开启） */
-      setStatus(pwStatus, '正在保存…');
-      return putRecord(rec).then(function (put) {
-        setBusy(pwBtn, false);
-        if (!put.ok) { pwValidate(); setStatus(pwStatus, '保存失败，请重试', 'bad'); return; }
-        if (rec.email) putEmailMap(rec.email, name);
-        notify(st.passMode === 'renew' ? 'password_changed' : 'password_set', name);
-        succeed(name, rec.email || '', 'email_otp', 'login');
-      });
+    setStatus(pwStatus, '正在保存…');
+    ID.reset(st.resetTicket, pw1.value).then(function (r) {
+      setBusy(pwBtn, false);
+      if (r.ok && r.j && r.j.accessToken) { st.resetTicket = ''; succeed(r.j, 'reset', { title: '密码已更新', sub: '已登录 Cuven Max，' + (r.j.user.name || '') }); return; }
+      pwValidate();
+      var code = r.j && r.j.error;
+      setStatus(pwStatus, code === 'bad_ticket' ? '验证已过期，请返回重新获取验证码' : code === 'weak_password' ? errText(r) : (r.status ? '保存失败，请重试' : '网络连接异常，请重试'), 'bad');
     });
   }
 
   /* ══ ⑤ 面容 ID（WebAuthn 平台验证器）═══════════════════════════ */
   var faceCtx = null, faceBusy = false;
   function openFace(kind, rec) {
-    faceCtx = { kind: kind, record: rec };
+    faceCtx = { kind: kind, record: rec };      // rec：{ email, name }
     faceBusy = false;
-    faTitle.textContent = (kind === 'reset') ? '重设面容 ID' : '启用面容 ID';
-    faBtn.querySelector('.lbl').textContent = (kind === 'reset') ? '重新录入面容 ID' : '启用面容 ID';
+    faTitle.textContent = '启用面容 ID';
+    faBtn.querySelector('.lbl').textContent = '启用面容 ID';
     faBtn.disabled = false;
     setBusy(faBtn, false);
     setStatus(faStatus, '正在准备面容 ID');
@@ -8931,27 +8943,25 @@ function stop(){if(raf){cancelAnimationFrame(raf);raf=0}}
     setBusy(faBtn, true); faBtn.disabled = true;
     setStatus(faStatus, '请在系统弹窗中完成面容验证…');
 
-    sha256(rec.username).then(function (uidBuf) {
+    sha256(rec.email).then(function (uidBuf) {
       return navigator.credentials.create({ publicKey: {
         challenge: crypto.getRandomValues(new Uint8Array(32)),
         rp: { name: 'Cuven persona', id: location.hostname },
-        user: { id: new Uint8Array(uidBuf), name: rec.username, displayName: rec.username },
+        user: { id: new Uint8Array(uidBuf), name: rec.email, displayName: rec.name || rec.email },
         pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
         authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'preferred' },
         timeout: 60000, attestation: 'none'
       }});
     }).then(function (cred) {
       if (!cred) throw new DOMException('empty', 'NotAllowedError');
-      var credId = b64uEnc(cred.rawId);
-      rec.webauthn = { credId: credId, ts: Date.now() };
       try {
-        localStorage.setItem('cuven_webauthn_cred_' + rec.username, credId);
-        localStorage.setItem('cuven_faceid_quick', rec.username);
+        localStorage.setItem('cuven_webauthn_cred_' + rec.email, b64uEnc(cred.rawId));
+        localStorage.setItem('cuven_faceid_quick', rec.email);
       } catch (_) {}
       faceBusy = false; setBusy(faBtn, false);
       setStatus(faStatus, '面容 ID 已启用', 'good');
       haptic([8, 30, 8]);
-      setTimeout(function () { finalize(faceCtx.kind, rec, { fid: true }); }, 520);
+      setTimeout(function () { finalize(); }, 520);
     }).catch(function (e) {
       faceBusy = false; setBusy(faBtn, false); faBtn.disabled = false;
       if (e && e.name === 'NotAllowedError') {
@@ -8959,51 +8969,19 @@ function stop(){if(raf){cancelAnimationFrame(raf);raf=0}}
       } else if (e && e.name === 'InvalidStateError') {
         /* 系统中已存在此账户的凭据 → 视为已启用，沿用本机既有 credId */
         setStatus(faStatus, '此设备已启用过面容 ID', 'good');
-        var credB64 = ls('cuven_webauthn_cred_' + rec.username);
-        if (credB64) rec.webauthn = { credId: credB64, ts: Date.now() };
-        try { localStorage.setItem('cuven_faceid_quick', rec.username); } catch (_) {}
-        setTimeout(function () { finalize(faceCtx.kind, rec, { fid: !!credB64 }); }, 520);
+        if (ls('cuven_webauthn_cred_' + rec.email)) { try { localStorage.setItem('cuven_faceid_quick', rec.email); } catch (_) {} }
+        setTimeout(function () { finalize(); }, 520);
       } else {
         setStatus(faStatus, '此设备暂无法启用面容 ID，可暂不启用', 'bad');
       }
       sizeSheet();
     });
   }
-  /* 保存账户记录 + 邮箱映射 → 成功态 */
-  function finalize(kind, rec, opts) {
-    opts = opts || {};
-    setStatus(faStatus, '正在保存…');
-    setBusy(faBtn, true); faBtn.disabled = true; faSkip.disabled = true;
-    putRecord(rec).then(function (put) {
-      setBusy(faBtn, false); faSkip.disabled = false;
-      if (!put.ok) {
-        faBtn.disabled = false;
-        setStatus(faStatus, '保存失败（' + (put.status || '网络错误') + '）· 请重试', 'bad');
-        return;
-      }
-      if (rec.email) putEmailMap(rec.email, rec.username);
-      if (kind === 'reset') {
-        consumeResetGrant();
-        st.forceReset = '';
-        notify('password_changed', rec.username, opts.fid ? 'reset' : null);
-        if (!rec.webauthn) {
-          try {
-            localStorage.removeItem('cuven_webauthn_cred_' + rec.username);
-            if (ls('cuven_faceid_quick') === rec.username) localStorage.removeItem('cuven_faceid_quick');
-          } catch (_) {}
-        }
-        succeed(rec.username, rec.email || '', 'reset', 'reset', {
-          title: '已完成重设',
-          sub: rec.username + ' 的密码' + (opts.fid ? '与面容 ID ' : '') + '已更新'
-        });
-      } else {
-        notify('welcome', rec.username);
-        succeed(rec.username, rec.email || '', 'register', 'register', {
-          title: '账户已建立',
-          sub: '欢迎加入 Cuven Max，' + rec.username
-        });
-      }
-    });
+  /* 面容 ID 这一页走完（开了或暂不启用）→ 成功页 */
+  function finalize() {
+    var c = faceCtx;
+    faceCtx = null;
+    done(c && c.copy);
   }
 
   /* ══ ⑥ 成功 ════════════════════════════════════════════════════ */
@@ -9016,26 +8994,26 @@ function stop(){if(raf){cancelAnimationFrame(raf);raf=0}}
   }
   function clearAnims() { anims.forEach(function (a) { try { a.cancel(); } catch (_) {} }); anims = []; }
 
-  function succeed(username, email, method, kind, copy) {
-    st.user = username;
-    persistSession(username, email);
-    /* 邮箱登录靠 email_<邮箱>.json 这张正向映射表，而它只在注册/改邮箱时写过。
-       早于该机制建立的账户查不到映射 → 输邮箱一律"未找到"。这里在任意一次
-       成功登录后顺手补写一次（每台设备每个组合只写一次），让老账户自愈。 */
-    if (email && ls('cuven_emailmap_' + username) !== email) {
-      /* 写成功（2xx）才记「补过了」：STRICT_AUTH 下没带识别代码会被拒，下次登录再补 */
-      try {
-        putEmailMap(email, username).then(function (res) {
-          if (res && res.ok) { try { localStorage.setItem('cuven_emailmap_' + username, email); } catch (_) {} }
-        });
-      } catch (_) {}
-    }
-    if (kind === 'login') notify('login_alert', username, method);
-    st.result = (kind === 'register' || kind === 'reset') ? 'register-success' : 'verify-success';
-    st.mode = (kind === 'login' || kind === 'pair') ? 'verify' : 'register';
+  function succeed(t, method, copy) {
+    ID.install(t, method);
+    st.user = t.user.name || '';
+    st.email = String(t.user.email || '').toLowerCase();
+    var email = st.email, asked = 'cuven_faceid_asked_' + t.user.id;
+    var offer = method !== 'faceid' && !ls(asked) && ls('cuven_faceid_quick') !== email && window.isSecureContext && window.PublicKeyCredential;
+    if (!offer) { done(copy); return; }
+    PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable().then(function (ok) {
+      if (!ok) { done(copy); return; }
+      try { localStorage.setItem(asked, '1'); } catch (_) {}
+      openFace('enable', { email: email, name: st.user });
+      if (faceCtx) faceCtx.copy = copy;
+    }, function () { done(copy); });
+  }
 
+  function done(copy) {
+    st.result = 'verify-success';
+    st.mode = 'verify';
     doneTitle.textContent = (copy && copy.title) || '已登录 Cuven Max';
-    doneSub.textContent   = (copy && copy.sub)   || ('欢迎回来，' + username);
+    doneSub.textContent   = (copy && copy.sub)   || (st.user ? '欢迎回来，' + st.user : '欢迎回来');
     playSuccess();
   }
 
@@ -9159,7 +9137,7 @@ function stop(){if(raf){cancelAnimationFrame(raf);raf=0}}
   }
 
   /* ══ 光学配对（web/pair.js，按需加载）══════════════════════════════
-     这台设备开一团粒子云（check.cuven.us/pair/open）→ 已登录的 iPhone 扫到、面容 ID 批准 → /pair/wait 拿到账户
+     这台设备开一团粒子云（security.cuven.us/v1/pair/open）→ 已登录的 iPhone 扫到、面容 ID 批准 → /v1/pair/wait 里拿到一套登录令牌
      （后端批准时已经发过登录提醒，这里不再发）。快过期自动换一团；退回登录页就取消。
      开云的请求不等 pair.js：和下载脚本、建 WebGL 同时进行，开好的交给 CuvenPair.login({ opened })。
      网页不要、也不存设备令牌（能批准别人登录的长期凭证，网页从来用不上）；批准时给的识别代码记下来，写账户档 / 邮箱映射要用 */
@@ -9184,7 +9162,7 @@ function stop(){if(raf){cancelAnimationFrame(raf);raf=0}}
   /* /pair/* 的 POST：text/plain 免预检；回包带 _http、_at（收到的时刻，pair.js 拿它对钟）；15 秒超时 */
   function pairPost(path, body) {
     var ac = typeof AbortController !== 'undefined' ? new AbortController() : null, timer = 0;
-    var req = fetch(API + path, {
+    var req = fetch(ID.API + '/v1' + path, {
       method: 'POST', headers: { 'content-type': 'text/plain' }, body: JSON.stringify(body || {}), signal: ac ? ac.signal : undefined
     }).then(function (r) {
       return r.json().catch(function () { return null; }).then(function (j) {
@@ -9209,19 +9187,18 @@ function stop(){if(raf){cancelAnimationFrame(raf);raf=0}}
     go('pair', null);
     if (pairBroken) { setStatus(stEl, PAIR_NO_GL); return; }
     setStatus(stEl, '正在准备…');
-    var opened = document.hidden ? null : pairPost('/pair/open', { device: pairDeviceName() });
+    var opened = document.hidden ? null : pairPost('/pair/open', { device: ID.device() });
     loadPairJs().then(function () {
       if (g !== pairGen || st.pane !== 'pair') { pairDrop(opened); return; }
       var P = window.CuvenPair;
       if (!P.acceptsOpened) { pairDrop(opened); opened = null; }   // 缓存里还是旧版 pair.js：它自己开
       pairCtl = P.login({
-        api: API, canvas: $('cvlPairCanvas'), opened: opened || undefined,
+        api: ID.API + '/v1', canvas: $('cvlPairCanvas'), opened: opened || undefined,
         onStatus: function (t) { if (g === pairGen) setStatus(stEl, t); },
         onApproved: function (r) {
-          if (g !== pairGen) return;
+          if (g !== pairGen || !r.session) return;
           pairCtl = null;
-          rememberCode(r.code);
-          succeed(r.username, r.email || '', 'pair', 'pair');
+          succeed(r.session, 'pair');
         }
       });
       if (pairCtl && pairCtl.cloud && !pairCtl.cloud.ok) {
@@ -9271,18 +9248,7 @@ function stop(){if(raf){cancelAnimationFrame(raf);raf=0}}
   siBtn.addEventListener('click', signinSubmit);
   fidBtn.addEventListener('click', fidLogin);
   otpBtn.addEventListener('click', function () {
-    if (st.mode === 'login') { openEmail('forgot', { name: st.user, record: st.record }); return; }
-    if (st.mode === 'otp' && hasPass(st.record)) {
-      /* 邮箱那条路的软出口：留在同一屏，只是把密码框展开 */
-      st.mode = 'login';
-      setStatus(siStatus, '以 ' + st.user + ' 的身份登录', 'found');
-      revealPass(true);
-      maybeFid(st.user);
-      syncSigninCTA();
-      sizeSheet();
-      haptic(6);
-      setTimeout(function () { try { passIn.focus(); } catch (_) {} }, 200);
-    }
+    if (st.mode === 'login') openEmail('forgot');
   });
   $('cvlEye').addEventListener('click', function () {
     passIn.type = passIn.type === 'password' ? 'text' : 'password';
@@ -9342,8 +9308,8 @@ function stop(){if(raf){cancelAnimationFrame(raf);raf=0}}
     if (resendBtn.disabled || !st.otpEmail) return;
     resendBtn.disabled = true;
     setStatus(coStatus, '正在重新发送…');
-    apiJSON(API + '/send-code', { email: st.otpEmail }).then(function (j) {
-      if (!(j && j.ok)) { setStatus(coStatus, (j && j.message) || '重新发送失败', 'bad'); resendBtn.disabled = false; return; }
+    ID.sendCode(st.otpEmail, st.otpIntent === 'forgot' ? 'reset' : 'login').then(function (j) {
+      if (!j.ok) { setStatus(coStatus, j.j && j.j.error === 'rate_limited' ? '发送太频繁了，请稍后再试' : '重新发送失败', 'bad'); resendBtn.disabled = false; return; }
       setStatus(coStatus, '验证码已重新发送');
       boxes.forEach(function (b) { b.value = ''; });
       coBtn.disabled = true; codeRow.classList.remove('err'); st.lastTried = '';
@@ -9367,16 +9333,11 @@ function stop(){if(raf){cancelAnimationFrame(raf);raf=0}}
     pw1.type = t; pw2.type = t;
     haptic(6);
   });
-  pwSkip.addEventListener('click', function () {
-    /* 旧账户升级：暂不设定密码，直接登录（记录保持旧版，下次仍走邮箱验证） */
-    if (st.passMode !== 'upgrade' || st.busy) return;
-    succeed(st.passCtx.name, st.passCtx.email || '', 'email_otp', 'login');
-  });
 
   faBtn.addEventListener('click', enrollFace);
   faSkip.addEventListener('click', function () {
     if (faceBusy || !faceCtx) return;
-    finalize(faceCtx.kind, faceCtx.record, { fid: false });
+    finalize();
   });
 
   doneBtn.addEventListener('click', finish);
@@ -9439,12 +9400,13 @@ function stop(){if(raf){cancelAnimationFrame(raf);raf=0}}
     st.opened = true;
 
     /* 账户页下发的重设授权（?user=…&reset=1 的等价物） */
-    var grant = readResetGrant();
+    /* 旧账户页下发的重设授权（按用户名）：新账户（电子邮件登录）用不上，扔掉 */
+    var grant = null;
+    if (readResetGrant()) consumeResetGrant();
     var preset = (opts.user || '').trim();
-    if (grant) { st.forceReset = grant.user; preset = grant.user; }
 
-    /* 面容 ID 快捷登录：本机记过用户名就直接预填并解析 */
-    if (!preset) preset = (ls('cuven_faceid_quick') || ls('cuven_username')).trim();
+    /* 面容 ID 快捷登录：本机记过的电子邮件（或上次登录的）直接预填并解析 */
+    if (!preset) preset = (ls('cuven_faceid_quick') || ls('cuven_email')).trim();
 
     if (preset) {
       userIn.value = preset;
@@ -9639,7 +9601,7 @@ function stop(){if(raf){cancelAnimationFrame(raf);raf=0}}
         var cache = JSON.parse(localStorage.getItem('cuven_avatar_cache_v1') || 'null');
         var av = cache && ((cache.settings && cache.settings.avatar) || cache.avatar);
         if (av && av.type === 'custom' && cache.customURL) out.avatar = cache.customURL;
-        else if (av && av.type === 'default') out.avatar = 'https://check.cuven.us/default/' + (av.id || 4);
+        else if (av && av.type === 'default') out.avatar = window.CuvenID ? CuvenID.presetAvatarURL(av.id) : '';
       } catch (_) {}
     }
     return out;
@@ -22842,7 +22804,8 @@ const AV_TAP_NEED = 3;     // 触发清缓存所需的连击次数
 
 /* 清缓存时保留的键。白名单保留、其余全清 —— 以后新增任何缓存键都不必回来改这张表。 */
 const CACHE_KEEP = new Set([
-  'cuven_login', 'cuven_login_ts', 'cuven_username', 'cuven_email',
+  'cuven_login', 'cuven_login_ts', 'cuven_username', 'cuven_email', 'cuven_user_id',
+  'cuven_sec_v1', 'cuven_sec_parked', 'cuven_faceid_quick',   // 账户后端的登录（令牌）、停着的面容 ID 快速登录
   'cuven_avatar_cache_v1',      // 头像 / 昵称本地副本，属身份而非缓存
   'cuven_profile_v1',           // sessionStorage 的当前会话资料
   'cuven_privacy_consent_v1',   // 隐私同意记录，清掉会重新弹窗
@@ -23006,7 +22969,7 @@ window.LOGIN_MODE = 'on';
 const TV_AUTH = {
   faceSrc: 'face.html',      /* 已内联为 CuvenLogin；字段保留给外部跳转兼容 */
   accountSrc: 'ac.html',
-  avatarApi: 'https://check.cuven.us',   // 统一后端（原 user 子域；头像 /default /user、设置 /settings）
+  avatarApi: 'https://security.cuven.us',   // 账户后端（2026-12-14 起）：默认头像 /v1/avatars/1…7；选了哪个在 profile 集合里（CuvenID）
   loginTTL: 30 * 24 * 60 * 60 * 1000,
   
   get requireLogin(){ return String(window.LOGIN_MODE == null ? 'on' : window.LOGIN_MODE).trim().toLowerCase() !== 'off'; },
@@ -23101,7 +23064,7 @@ function setTVAuthFrameSrc(src, mode) {
 
 function tvAuthDefaultAvatarURL(id) {
   const safeId = Number.isInteger(id) && id >= 1 && id <= 7 ? id : 4;
-  return TV_AUTH.avatarApi + '/default/' + safeId;
+  return TV_AUTH.avatarApi + '/v1/avatars/' + safeId;
 }
 
 function readTVAccountProfile() {
@@ -23130,8 +23093,8 @@ function readTVAccountProfile() {
   if (cache && (!p.name || cache.username === p.name)) {
     const avatar = (cache.settings && cache.settings.avatar) || cache.avatar;
     if (!p.name && cache.username) p.name = cache.username;
-    if (avatar && avatar.type === 'custom' && cache.customURL) {
-      p.avatar = cache.customURL;
+    if (avatar && avatar.type === 'custom' && (window.__cuvenAvatarBlob || cache.customURL)) {
+      p.avatar = window.__cuvenAvatarBlob || cache.customURL;
     } else if (avatar && avatar.type === 'default') {
       p.avatar = tvAuthDefaultAvatarURL(avatar.id);
     }
@@ -23181,8 +23144,10 @@ function setTVLogin(username) {
 
 function clearTVLogin() {
   window.__tvLoggedOut = true;
+  /* 账户后端：开着面容 ID 快速登录就停着，没开就在后端登出这台设备 */
+  try { if (window.CuvenID) CuvenID.signOut(); } catch (_) {}
   try {
-    ['cuven_login','cuven_login_ts','cuven_username','cuven_email','cuven_avatar_cache_v1','cuven_pair_device'].forEach(k => localStorage.removeItem(k));
+    ['cuven_login','cuven_login_ts','cuven_username','cuven_email','cuven_user_id','cuven_avatar_cache_v1','cuven_pair_device'].forEach(k => localStorage.removeItem(k));
     sessionStorage.removeItem('cuven_profile_v1');
   } catch (_) {}
 }
@@ -23210,35 +23175,26 @@ function applyTVAuthAvatar() {
   probe.src = p.avatar;
 }
 
+/* 头像：资料（security.cuven.us 的 profile 集合）里选的默认头像，或自己的照片（要登录：取成 blob 地址，不进 localStorage） */
 async function refreshTVAccountAvatar() {
   const p = readTVAccountProfile();
-  if (!p.name) return;
-  const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), 5000);
+  if (!p.name || !window.CuvenID || !CuvenID.user()) return;
   try {
-    const r = await fetch(TV_AUTH.avatarApi + '/settings/' + encodeURIComponent(p.name), { signal: ctrl.signal });
-    clearTimeout(t);
-    if (!r.ok) return;
-    const j = await r.json().catch(() => null);
-    const settings = j && j.settings;
-    const avatar = settings && settings.avatar;
-    if (!avatar) return;
-    const customURL = avatar.type === 'custom'
-      ? TV_AUTH.avatarApi + '/user/' + encodeURIComponent(p.name) + '?v=' + Date.now()
-      : null;
+    const settings = await CuvenID.profile();
+    if (settings === undefined) return;                          // 没读到：留着本机那一份
+    const avatar = (settings && settings.avatar) || { type: 'default', id: 4 };
+    if (avatar.type === 'custom') {
+      const url = await CuvenID.ownAvatarURL();
+      if (url) {
+        if (window.__cuvenAvatarBlob) { try { URL.revokeObjectURL(window.__cuvenAvatarBlob); } catch (_) {} }
+        window.__cuvenAvatarBlob = url;
+      }
+    }
     try {
-      localStorage.setItem('cuven_avatar_cache_v1', JSON.stringify({
-        username: p.name,
-        avatar,
-        settings,
-        customURL,
-        ts: Date.now(),
-      }));
+      localStorage.setItem('cuven_avatar_cache_v1', JSON.stringify({ username: p.name, avatar, settings, customURL: null, ts: Date.now() }));
     } catch (_) {}
     applyTVAuthAvatar();
-  } catch (_) {
-    clearTimeout(t);
-  }
+  } catch (_) {}
 }
 
 function loadTVAuthMode(mode) {

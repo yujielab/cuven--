@@ -9,7 +9,7 @@ PikPak 云下载、清洗、批量传进 Dropbox。传到以后，App 里就能�
 | --- | --- |
 | 片库与播放（Stream Worker） | stream.cuven.online（优选入口 edge1 / edge2.cuven.online，加速节点 pass.cuven.us） |
 | 网页版 | tv.cuven.us |
-| Cuven 账户、光学配对、云端同步 | security.cuven.us（Worker 源码不在这个公开仓库里；旧的 check.cuven.us 等网页版切过去以后下线） |
+| Cuven 账户、光学配对、云端同步 | security.cuven.us（Worker 源码不在这个公开仓库里；App 和网页版已切过来，Windows 版还在用旧的 check.cuven.us） |
 | 请求添加 / 索引库 / 传输 | tj.cuven.us / lb.cuven.us / transfer.cuven.us |
 
 ## 组成
@@ -87,9 +87,9 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 | 请求添加 `request/` | 2.9 | tj.cuven.us（Worker `cuven-request`，D1 `cuven-request`，每分钟 Cron） |
 | 传输 `transfer/` | 911 | transfer.cuven.us（单文件、零绑定），加上 VPS 上的 rclone rcd |
 | 转码 `audio-tx/` | FFmpeg 6.1.1 精简 WASM | Worker `cuven-audio-tx`（audio.cuven.us 或 Service Binding），可选 |
-| 光学配对 `pairing/` | CPC 规范第 2 版 | 显示端 `web/pair.js` 与 iOS；后端 security.cuven.us `/v1/pair/*`（网页版还在旧的 check.cuven.us） |
+| 光学配对 `pairing/` | CPC 规范第 2 版 | 显示端 `web/pair.js` 与 iOS；后端 security.cuven.us `/v1/pair/*`（Windows 版还在旧的 check.cuven.us） |
 | Pass Pro 节点 `vps/pass-pro/` | `install.sh` 1.0 | VPS，pass.cuven.us（灰云 A 记录） |
-| 账户与同步 | v1 | security.cuven.us（不在本仓库）；旧的 check.cuven.us 等网页版切过去以后下线 |
+| 账户与同步 | v1 | security.cuven.us（不在本仓库）；Windows 版切过去以后下线旧的 check.cuven.us |
 
 ## iOS App「Cuven max」（`ios/`）
 
@@ -439,6 +439,11 @@ token 被对方提前作废（改了密码、在别处登出）时，请求一�
 tv.cuven.us 是一个单文件 SPA（Stream · Cinematic Edition），直连同一个 Stream Worker。播放全部在页面里完成，不依赖 Infuse，
 续播进度记在本地。下面是它的主要行为：
 
+- **登录**（2026-12-14 起和 App 同一个账户后端 security.cuven.us；页面里的 `CuvenID`）：电子邮件 + 密码；「忘记密码？」= 邮箱验证码 →
+  设定新密码；光学配对（粒子云，批准以后直接拿到登录令牌）；本机通行密钥的「面容 ID」快速登录（第一次在这台设备上登录时问一次；
+  开着的话退出登录时不在后端登出，登录停在本机，面容验证后回来）。令牌在 localStorage 里，几个标签页共用、换令牌排队。
+  旧的 check.cuven.us 账户不迁移。
+
 - **点「播放」→ 加载画面 → 系统全屏播放器**，没有自绘的播放页与控件：
   - 点下去到真正开播之间是加载画面：背景逐像素复刻 Framer「Aurora Flow」组件（参照 homely-mindset-354396.framer.app
     那一份的参数，两遍 WebGL2，手指按住拖动会扭动光带），中间叠「Cuven max」，下面是 iOS 更新式的胶囊进度条，
@@ -753,7 +758,7 @@ service = "cuven-audio-tx"
 - [ ] 几个 Worker 之间的版本要求和部署顺序：见 [request/README.md](request/README.md)「另外几个 Worker 要做的」。
 
 **账号中心与光学配对**
-- [ ] check.cuven.us 单独部署，源码不在这个仓库。配对规范或模型改了，要同时换 `web/pair.js` 里的 `SPEC` 和 `ios/Cuven/Pairing/` 下的模型文件（见 [pairing/README.md](pairing/README.md)）。
+- [ ] 账户后端 security.cuven.us 单独部署，源码不在这个仓库（Windows 版还在用旧的 check.cuven.us）。配对规范或模型改了，要同时换 `web/pair.js` 里的 `SPEC` 和 `ios/Cuven/Pairing/` 下的模型文件（见 [pairing/README.md](pairing/README.md)）。
 
 **App**
 - [ ] iOS：`ios.yml` 绿，IPA 在 `refs/ci/ios-ipa/<分支>` 和 Release「ios-latest」。真机上走一遍：登录与光学配对、主页、详情、播放（断网再连上看自动恢复）、

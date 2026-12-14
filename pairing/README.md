@@ -7,18 +7,19 @@ Apple 的协议拿不到、也不该照搬，所以**编码、解码、协议全
 3D 的云在滚、码钉在屏幕平面上；相机几帧一平均，滚动的结构抹平、码显出来，再用一个小卷积网络（GPU）还原。
 
 ```
-要登录的设备                          check.cuven.us                       已登录的 iPhone
-  POST /pair/open ───────────────▶ 开一团（2 分钟）：id、secret、poll
+要登录的设备                        security.cuven.us                     已登录的 iPhone
+  POST /v1/pair/open ────────────▶ 开一团（2 分钟）：id、secret、poll
   画粒子云（id + secret）
-  POST /pair/wait（长轮询 ≤ 20 秒）◀─┐                                  主页「光学扫描」→ 相机扫到 (id, secret)
-                                    │ ◀───────────────── POST /pair/peek（带设备令牌）
-                                    │                     回：哪台设备、在哪里、什么时候、离你近不近 → 确认卡片
-                                    │                                     面容 ID / 设备密码
-                                    │ ◀───────────────── POST /pair/approve
-  回：用户名 + 身份码（iOS 另要一枚设备令牌）◀──┘           账号中心发登录提醒邮件（方式「光学配对」）
+  POST /v1/pair/wait（长轮询 ≤ 20 秒）◀─┐                               主页「光学扫描」→ 相机扫到 (id, secret)
+                                       │ ◀────────────── POST /v1/pair/peek（带自己的访问令牌）
+                                       │                  回：哪台设备、在哪里、什么时候、离你近不近 → 确认卡片
+                                       │                                  面容 ID / 设备密码
+                                       │ ◀────────────── POST /v1/pair/approve
+  回：一套登录令牌（只交一次）◀──────────┘
 ```
 
-> 账号中心 `check.cuven.us` 单独部署，**Worker 源码不在这个公开仓库里**。下面「后端接口」只写客户端看得到的那一面。
+> 账户后端 `security.cuven.us`（2026-12-14 起；App 和网页版用它，Windows 版还在旧的 `check.cuven.us`）单独部署，**Worker 源码不在这个公开仓库里**。
+> 下面「后端接口」只写客户端看得到的那一面。
 
 ## 各端的代码，同一份规范
 
@@ -113,30 +114,25 @@ python3 -c "import model; n,a=model.load('../model/cpc1.pt'); model.export_res(n
 **在 Kaggle 上训练**（`pairing/kaggle/`）：代码、背景帧、评估集打包成私有数据集 `cuven-pairing`，`kaggle kernels push` 推一个 2 × T4 的任务。
 T4 上一步 128 个样本约 0.33 秒（数据整批在 GPU 上生成 + 半精度），一块 GPU 每秒约 400 个样本。`sched.py` 在 VPS 上定时看状态、取回结果、开下一次。
 
-## 后端接口（check.cuven.us）
+## 后端接口（security.cuven.us）
 
-协议第 2 版（2026-11，「优化光学配对的速度和安全性」），已经部署，对已经发出去的 App 向下兼容。下面是客户端（`PairService.swift`、`web/pair.js`、`AccountApi.cs`）用到的那一面。
+每一次配对是一个 Durable Object，两分钟有效，过期自己清掉。
 
 | 接口 | 谁调 | 客户端发什么、拿到什么 |
 | --- | --- | --- |
-| `POST /pair/open {device, want_device?}` | 要登录的设备 | 回 `{id, secret, poll, ttl, exp}`（`ttl` 秒，缺省按 120；`exp` 是后端时钟的毫秒，用来对钟）；另有一个空的 `code`，留给老版 iOS。只有 iOS 带 `want_device: true` |
-| `POST /pair/wait {id, poll, wait, device?}` | 要登录的设备 | 长轮询，`wait` 最多 20000 毫秒。`status`：`open`（带最新的 `exp` 和 `peeked`：有人扫到了没有）/ `approved`（用户名、邮箱、身份码；iOS 带 `device: true` 时另给设备令牌）/ `expired` / `cancelled` / `done`（已批准但这台没收到结果） |
-| `POST /pair/cancel {id, poll}` | 要登录的设备 | 关掉这一团（换码、离开页面时） |
-| `POST /pair/peek {id, secret, device, username, caps: ['near']}` | 扫描端 | 回 `who`（设备名、大概位置、IP 前几段、那边的当地时间）、`near: {level, org, country}`（`same_network` / `same_country` / `foreign` / `unknown`）、`age`（开了多久）。有人扫过，这一团的有效期会延长 |
-| `POST /pair/approve {同上, ack?}` | 扫描端 | 面容 ID 之后批准，回 `{ok, username}`。`near` 是 `foreign` 时要带 `ack: 'far'`，不然回 `far` |
+| `POST /v1/pair/open {device}` | 要登录的设备 | 回 `{id, secret, poll, ttl, exp}`（`ttl` 秒；`exp` 是后端时钟的毫秒，用来对钟）。`device` 是 `{name, platform, app}` 或一个名字 |
+| `POST /v1/pair/wait {id, poll, wait}` | 要登录的设备 | 长轮询，`wait` 最多 20000 毫秒。`status`：`pending` / `peeked`（还在等；`peeked` = 有人扫过，带最新的 `exp`）、`approved`（带 `session`：给这台设备的一套登录令牌，只交一次；再问一次就没有 `session` 了）、`cancelled`、`expired` |
+| `POST /v1/pair/cancel {id, poll}` | 要登录的设备 | 关掉这一团（换码、离开页面时） |
+| `POST /v1/pair/peek {id, secret}` | 扫描端（带访问令牌） | 回 `who`（设备名、大概位置、IP 前几段、那边的当地时间）、`near: {level, org, country}`（`same_network` / `same_country` / `foreign` / `unknown`） |
+| `POST /v1/pair/approve {id, secret, ackFar?}` | 扫描端（带访问令牌） | 面容 ID 之后批准，回 `{ok}`。那台设备不在同一个国家或地区时先回 409 `needs_ack`，确认它就在面前再带 `ackFar: true` |
 
 扫描端处理的错误码：
 
-- `not_found`：编号不存在或密钥不对（两者回一样的），多半是误读。不报错，跳过这个码接着扫；同一个码一直在画面里才提示「让那台设备换一团」。
-- `expired`：真有这一团，但过期、取消或用过了。显示端会换一团，接着扫。
-- `bad_device` / `device_mismatch`：设备令牌作废、过期，或不是现在登录的这个账户的。扔掉令牌，先验证一次身份（密码或邮箱验证码，带 `device: true` 领一枚新的）。
-- `far`：后端比出来不在同一个国家或地区。确认卡片换成红色提示，要再点一次「它就在我面前，仍然登录」。
+- `not_found`：没有这一团或者密钥不对（两者回一样的），多半是误读。不报错，跳过这个码接着扫；同一个码一直在画面里才提示「让那台设备换一团」。
+- `expired` / `used`：真有这一团，但过期、取消或用过了。显示端会换一团，接着扫。
+- `needs_ack`：后端比出来不在同一个国家或地区。确认卡片换成红色提示，要再点一次「它就在我面前，仍然登录」。
 
-**设备令牌**（`d1.<用户名 base64url>.<编号>.<到期>.<签名>`）只有扫描端 iPhone 用，存在钥匙串里。
-客户端从令牌里读出账户名：和现在登录的账户对不上就扔掉（登录、换账户、退出登录、扫描前都会核对），peek / approve 时带上 `username`。
-网页版和 Windows 版不领也不存：网页开机和退出时删掉旧的 `cuven_pair_device`，Windows 开机删掉旧的 `device.bin`。
-
-**6 位数字那条路已经关了**：现在只能扫粒子云。
+扫描端凭自己的登录批准（访问令牌），以前的设备令牌、「先验证一次身份」那一步都没有了。**6 位数字那条路已经关了**：现在只能扫粒子云。
 
 ## 入口
 
