@@ -82,6 +82,10 @@ enum EarlyAccessAPI {
         switch f.code {
         case "network": text = "Could not reach Cuven. Check your connection and try again."
         case "bad_email": text = "Use a valid email address."
+        // 后端的外部检查（2026-12-14 企业级后台）：一次性邮箱、收不到信的邮箱、出现在泄露库里的密码
+        case "disposable_email": text = "Use an email address you check regularly. Temporary inboxes aren’t supported."
+        case "bad_email_domain": text = "That address can’t receive email. Check it and try again."
+        case "pwned_password": text = "This password has appeared in a data breach. Choose a different one."
         case "weak_password": text = "Use 8+ characters with letters, numbers, and an uppercase letter or a symbol."
         case "missing_name": text = "Tell us your name."
         case "missing_want": text = "Tell us what you’d like to use Cuven Max for."
