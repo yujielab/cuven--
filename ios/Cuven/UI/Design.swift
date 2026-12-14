@@ -326,13 +326,60 @@ struct DSSectionLabel: View {
     }
 }
 
+/// 分区标题后面再跟一个去处（用户要求首页「继续观看丨查看您的收藏 >」）：标题后一道灰色的「丨」，
+/// 再是灰字和「›」（和别的分区标题后的「›」同一个大小、同一个灰），只有灰字那一截能点
+struct DSSectionLink {
+    let title: String
+    let route: Route
+}
+
 /// 分区标题（F2：和卡片同一条左边线；F86：不全大写）。有去处时后面一个「›」，整行可点
 struct DSShelfTitle: View {
     let title: String
     let metrics: DSMetrics
     var route: Route? = nil
+    /// 标题本身不点，后面跟一个去处（「继续观看丨查看您的收藏 ›」）
+    var link: DSSectionLink? = nil
 
     var body: some View {
+        if let link {
+            linked(link)
+        } else {
+            plain
+        }
+    }
+
+    private func linked(_ link: DSSectionLink) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
+            Text(title)
+                .font(.dsSectionTitle)
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .layoutPriority(1)
+                .accessibilityAddTraits(.isHeader)
+            Text(verbatim: "丨")
+                .font(.title3)
+                .foregroundStyle(DSInk.tertiary)
+                .accessibilityHidden(true)
+            // 点按区够 44 高（F74），版面不变
+            NavigationLink(value: link.route) {
+                Text("\(link.title) \(Image(systemName: "chevron.forward"))")
+                    .font(Font.title3.weight(.semibold))
+                    .foregroundStyle(DSInk.tertiary)
+                    .lineLimit(1)
+                    .dsTallHitArea()
+            }
+            .buttonStyle(PressableStyle(scale: 0.98))
+            .padding(.vertical, -8)
+            .accessibilityLabel(link.title)
+            .accessibilityIdentifier("section-link-\(title)")
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, metrics.margin)
+    }
+
+    @ViewBuilder
+    private var plain: some View {
         let label = DSSectionLabel(title: title, chevron: route != nil)
             .padding(.horizontal, metrics.margin)
             .accessibilityAddTraits(.isHeader)
@@ -384,11 +431,13 @@ struct DSSection<Content: View>: View {
     let title: String
     let metrics: DSMetrics
     var route: Route? = nil
+    /// 标题后面跟一个去处（「继续观看丨查看您的收藏 ›」）
+    var link: DSSectionLink? = nil
     @ViewBuilder var content: () -> Content
 
     var body: some View {
         VStack(alignment: .leading, spacing: metrics.titleGap) {
-            DSShelfTitle(title: title, metrics: metrics, route: route)
+            DSShelfTitle(title: title, metrics: metrics, route: route, link: link)
             content()
         }
     }
