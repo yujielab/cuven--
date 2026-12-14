@@ -9,7 +9,8 @@
  *  · 码怎么藏进去：每个粒子的光学深度乘上它在屏幕上那一点的 M（不透明度 1 − (1 − a)^(增益·M)）。
  *    3D 的云在滚、码钉在屏幕平面上（慢慢转）：眼睛看是云的浓淡有点起伏，相机几帧一平均，滚动的结构就抹平了，码显出来。
  *    码平面的 y 朝下（和相机拍屏幕的行号同一手性），单位 = 云的半径
- *  · 登录：POST check.cuven.us/pair/open → 显示云 → /pair/wait 长轮询（快过期、手机还没看过就提前换一团）→ 批准了就回调。
+ *  · 登录：POST security.cuven.us/v1/pair/open → 显示云 → /v1/pair/wait 长轮询（快过期、手机还没看过就提前换一团）→ 批准了就回调
+ *    （回调里带一套登录令牌 session，只交一次）。
  *    网页不要设备令牌（不发 want_device / device:true）
  */
 (function () {
@@ -546,14 +547,15 @@
   /**
    * CuvenPair.login({ api, canvas, atlas, opened, onStatus(text), onApproved(r) })
    *   opened：页面先发出去的 /pair/open（Promise，回包同 open）：给了就不再自己开第一团（pair.js 下载、建 WebGL 和它同时进行）
-   *   r = { username, email, code（识别代码 c1.…，5 分钟） }；返回 { cloud, stop() }
+   *   r = { status: 'approved', session: { user, sessionId, accessToken, refreshToken, expiresIn } }；返回 { cloud, stop() }
+   *   api：账户后端加 /v1（默认 https://security.cuven.us/v1）
    *   wait 回 open / approved 以外的（过期、作废、取消、用过、找不到）：旧码立刻不画，再开一团；
    *   快过期、手机还没看过：提前开下一团换上，旧的关掉（关之前那一刻刚好被批准的照样登录）。
    *   标签页在后台：关掉手上这一团、不再轮询，回到前台再开；页面关掉（pagehide）用 keepalive 关掉。
    *   画不了粒子云：不配对，只报一句说明
    */
   function login(o) {
-    var api = (o.api || 'https://check.cuven.us').replace(/\/+$/, '');
+    var api = (o.api || 'https://security.cuven.us/v1').replace(/\/+$/, '');
     var gen = ++GEN, dead = false, paused = false, cur = null, seq = 0, note = '';
     var retryT = 0, hideT = 0, expT = 0;
     var doc = typeof document !== 'undefined' ? document : null;
@@ -618,11 +620,11 @@
       if (!mine.peeked && !mine.noRotate) hold = Math.max(0, Math.min(20000, Math.round(msLeft(mine) - ROTATE_LEAD + 300)));
       call('/pair/wait', { id: mine.id, poll: mine.poll, wait: hold }, WAIT_MS).then(function (r) {
         if (!alive()) return;
-        if (r.status === 'approved') { approved(r, mine); return; }   // 这一次开过的哪一团被批准都算（都是这台设备的）
+        if (r.status === 'approved' && r.session) { approved(r, mine); return; }   // 这一次开过的哪一团被批准都算（都是这台设备的）
         if (mine !== cur || paused) return;
-        if (r.status === 'open') {
+        if (r.status === 'pending' || r.status === 'peeked' || r.status === 'open') {
           if (Number(r.exp) > 0) mine.exp = Number(r.exp);          // 手机看过一眼，服务端会把期限往后延
-          mine.peeked = r.peeked === true;
+          mine.peeked = r.status === 'peeked' || r.peeked === true;
           guard();
           if (!mine.peeked && !mine.noRotate && msLeft(mine) < ROTATE_LEAD) open();
           else wait();
@@ -630,7 +632,7 @@
         }
         if (!r.status && (r._http === 429 || r._http >= 500)) { retryT = setTimeout(wait, 2000); return; }   // 服务端一时不行：码还有效，接着等
         // 过期 / 作废 / 取消 / 用过 / 找不到：旧码立刻不画，再开一团
-        if (r.status === 'done') note = '已在 iPhone 上批准，但这台设备没收到结果，请再扫一次';
+        if (r.status === 'done' || r.status === 'approved') note = '已在 iPhone 上批准，但这台设备没收到结果，请再扫一次';   // 登录只交一次，上一次没收到
         cur = null; clearTimeout(expT);
         if (cloud) cloud.clear();
         open();
@@ -654,7 +656,7 @@
       cancel(p, keep).then(function () {
         if (keep || !alive()) return;
         return call('/pair/wait', { id: p.id, poll: p.poll, wait: 0 }, CALL_MS).then(function (r) {
-          if (r.status === 'approved' && alive()) approved(r, p);
+          if (r.status === 'approved' && r.session && alive()) approved(r, p);
         });
       }).catch(noop);
     }
