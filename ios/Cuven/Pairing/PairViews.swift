@@ -82,7 +82,7 @@ struct PairShowView: View {
     }
 
     private func run(_ g: Int) async {
-        let label = UIDevice.current.userInterfaceIdiom == .pad ? "iPad · Cuven" : "iPhone · Cuven"
+        let label = SecurityAPI.device
         PairCodec.prewarm()                                     // 稀疏基底和 /pair/open 同时在后台建
         func current() -> Bool { !Task.isCancelled && g == gen }
         var cur: Live?
@@ -124,24 +124,24 @@ struct PairShowView: View {
                 try? await Task.sleep(for: .seconds(2)); continue
             }
             guard current() else { return }
-            if r.status == "approved", let u = r.username, !u.isEmpty {
-                signIn(u, r)
+            if r.status == "approved", let t = r.session {
+                signIn(t)
                 return
             }
-            if r.status == "open" {
+            if r.open {
                 if let e = r.exp, e.isFinite { c.exp = e }
-                c.peeked = r.peeked == true
+                c.peeked = r.peeked
                 cur = c
                 continue
             }
-            // 过期 / 作废 / 取消 / 已经用过（done）、或者后端不认这一团了：马上不画它，再开一团
+            // 过期 / 取消 / 已经批准过（登录只交一次，上一次没收到）、或者后端不认这一团了：马上不画它，再开一团
             shown = nil; opened = nil; cur = nil
-            if r.status == "done" { note = "那边已经批准了，但这台设备没收到结果：请再扫一次" }
+            if r.status == "approved" { note = "那边已经批准了，但这台设备没收到结果：请再扫一次" }
         }
     }
 
     /// 开一团：/pair/open → 纹理在后台线程上算（稀疏基底，几毫秒）
-    private func openLive(_ label: String) async -> Live? {
+    private func openLive(_ label: [String: String]) async -> Live? {
         guard let spec = PairSpec.shared, let o = try? await PairService.open(device: label) else { return nil }
         let skew = o.ttl.map { o.exp - Double($0) * 1000 - Date().timeIntervalSince1970 * 1000 } ?? 0
         let id = o.id, secret = o.secret
@@ -149,14 +149,10 @@ struct PairShowView: View {
         return Live(opened: o, code: PairCloudCode(id: id, secret: secret, size: spec.codeGrid, bytes: bytes), skew: skew, exp: o.exp)
     }
 
-    private func signIn(_ u: String, _ r: PairService.Waited) {
-        // 和密码登录一样记下这次的识别代码（5 分钟）：登录后写账户档、邮箱映射都要带上（账号中心开了 STRICT_AUTH 时）
-        AccountAPI.remember(code: r.code)
-        PairService.keepDevice(onlyFor: u)
-        if let d = r.device, PairService.tokenUser(d) == u { PairService.saveDevice(d) }
+    private func signIn(_ t: SecurityAPI.Tokens) {
         opened = nil                                            // 用过了，不用再取消
         Haptics.success()
-        account.signIn(username: u, email: r.email ?? "", method: "pair", alert: false)
+        account.signIn(t, method: "pair")
         dismiss()
     }
 
@@ -178,14 +174,10 @@ struct PairShowView: View {
 struct PairScanSheet: View {
     @Environment(AccountStore.self) private var account
     @Environment(\.dismiss) private var dismiss
-    enum Stage: Equatable { case verify, scanning, confirm, working, done, failed(String) }
+    enum Stage: Equatable { case scanning, confirm, working, done, failed(String) }
     @State private var stage: Stage = .scanning
     @State private var target: PairService.Target?
     @State private var peeked: PairService.Peeked?
-    @State private var password = ""
-    @State private var otpHint: String?
-    @State private var otpCode = ""
-    @State private var verifyError: String?
     @State private var busy = false
     /// 解码器在后台建（第一次约 0.1–0.2 秒，之后整个 App 共用一个）；以前每次初始化这个视图都在主线程上建一遍
     @State private var scanner: PairScanner?
@@ -229,7 +221,6 @@ struct PairScanSheet: View {
 
     @ViewBuilder private var content: some View {
         switch stage {
-        case .verify: verifyView
         case .scanning: scanView
         case .confirm: confirmView
         case .working: VStack(spacing: 16) { ProgressView().controlSize(.large); Text("正在登录…").foregroundStyle(.black.opacity(0.6)) }.padding(.top, 120)
@@ -401,47 +392,11 @@ struct PairScanSheet: View {
         .padding(.top, 110)
     }
 
-    // 第一次扫描：先验证一次身份（领设备令牌）
-    private var verifyView: some View {
-        VStack(spacing: 0) {
-            titleBlock("先验证一下身份", "第一次用这台 iPhone 批准别的设备登录，需要确认是你本人。")
-            Text("账户：\(account.displayName)")
-                .font(.system(size: 15, weight: .medium)).foregroundStyle(.black.opacity(0.55)).padding(.top, 18)
-                .accessibilityIdentifier("pair-verify-account")
-            SecureField("", text: $password, prompt: Text("这个账号的密码").foregroundStyle(.black.opacity(0.35)))
-                .textContentType(.password)
-                .font(.system(size: 18)).foregroundStyle(.black)
-                .padding(16).background(RoundedRectangle(cornerRadius: 14).fill(.white))
-                .padding(.horizontal, 32).padding(.top, 14)
-                .accessibilityIdentifier("pair-verify-password")
-            if let hint = otpHint {
-                TextField("", text: $otpCode, prompt: Text("邮箱验证码（发到 \(hint)）").foregroundStyle(.black.opacity(0.35)))
-                    .keyboardType(.numberPad).font(.system(size: 18)).foregroundStyle(.black)
-                    .padding(16).background(RoundedRectangle(cornerRadius: 14).fill(.white))
-                    .padding(.horizontal, 32).padding(.top, 12)
-            }
-            if let e = verifyError { Text(e).font(.system(size: 14)).foregroundStyle(.red).padding(.top, 10) }
-            Button { Task { await verify() } } label: {
-                HStack { if busy { ProgressView().tint(.white) }; Text("验证").font(.system(size: 18, weight: .semibold)) }
-                    .foregroundStyle(.white).frame(maxWidth: .infinity).frame(height: 56).background(Capsule().fill(Color.black))
-            }
-            .disabled(busy || (password.isEmpty && otpCode.count < 6))
-            .padding(.horizontal, 32).padding(.top, 24)
-            Button(otpHint == nil ? "没有密码？用邮箱验证码" : "重新发送验证码") { Task { await sendOtp() } }
-                .font(.system(size: 15, weight: .semibold)).foregroundStyle(pairBlue).padding(.top, 16)
-        }
-    }
-
     // MARK: 流程
 
     private func begin() {
         guard !active else { return }
         active = true
-        guard PairService.accountDevice(account.displayName) != nil else {
-            stage = .verify
-            Task { _ = await loadScanner() }                         // 验证身份的时候解码器在后台建好
-            return
-        }
         stage = .scanning
         startCamera()
     }
@@ -484,7 +439,7 @@ struct PairScanSheet: View {
     private func peek(_ t: PairService.Target) {
         peeking = true
         Task {
-            let r = await PairService.peek(t, as: account.displayName)
+            let r = await PairService.peek(t)
             peeking = false
             guard active, stage == .scanning else { return }
             switch r {
@@ -495,13 +450,10 @@ struct PairScanSheet: View {
                 target = t; peeked = p
                 confirmError = nil; farRequired = false; farArmedAt = nil
                 stage = .confirm
-            case .failure(.server("bad_device", _)):
-                scanner?.stop()
-                target = t; stage = .verify
-            case .failure(.server("not_found", _)), .failure(.server("wrong", _)):
+            case .failure(.server("not_found", _)):
                 // 没认清（编号不存在 / 密钥不对）：多半是误读。不报错、不关相机，跳过这个码接着扫
                 misread(t)
-            case .failure(.server("expired", let m)):
+            case .failure(.server("expired", let m)), .failure(.server("used", let m)):
                 // 真有这一团，但过期 / 取消 / 用过了：显示端会换一团，接着扫；这一团一直还在画面里才提示
                 expiredKeys[t.key] = m
                 misread(t)
@@ -544,32 +496,14 @@ struct PairScanSheet: View {
         }
         guard active, stage == .confirm else { return }
         stage = .working
-        switch await PairService.approve(t, as: account.displayName, ackFar: far) {
+        switch await PairService.approve(t, ackFar: far) {
         case .success: Haptics.success(); stage = .done
-        case .failure(.server("bad_device", _)): stage = .verify
-        case .failure(.server("far", _)):
+        case .failure(.server("needs_ack", _)):
             // 后端比出来不在同一个国家或地区（peek 时没看出来）：亮出红色提示，再点两下
             farRequired = true; farArmedAt = nil; stage = .confirm
         case .failure(.server(_, let m)): stage = .failed(m)
         case .failure(.network): stage = .failed("连不上账号中心，稍后再试")
         }
-    }
-
-    private func verify() async {
-        busy = true; verifyError = nil
-        defer { busy = false }
-        let name = account.displayName
-        let err = otpCode.count == 6 ? await PairService.verifyOtp(username: name, code: otpCode) : await PairService.verifyPassword(username: name, password: password)
-        if let err { verifyError = err; return }
-        password = ""; otpCode = ""
-        stage = .scanning
-        startCamera()
-        if let t = target { peek(t) }                               // 扫到过（令牌作废才来验证的）：直接接着问
-    }
-
-    private func sendOtp() async {
-        let r = await PairService.sendOtp(username: account.displayName)
-        if let e = r.error { verifyError = e } else { otpHint = r.hint; verifyError = nil }
     }
 }
 

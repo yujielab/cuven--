@@ -259,6 +259,8 @@ struct RootView: View {
             if !account.loginRequired || account.isLoggedIn { model.start() }
             // 小组件（继续观看 / 最新加入）：记下片库，先写一次
             WidgetExport.shared.attach(model)
+            // 想看、观看进度、播放设置存到云端（security.cuven.us → R2）：接上片单和进度，登录着就先拉一遍
+            CloudSync.shared.attach(model)
             // 报告问题时写片库、继续观看的数量
             FeedbackCenter.shared.model = model
             // 编辑推荐预告片的后台下载：一启动就接上（上次没下完的接着下，App 不在时下完的这时交回来）
@@ -282,15 +284,15 @@ struct RootView: View {
             if now { model.start() } else { tab = .home }
         }
         // 头像预先存在本机（用户要求）：一启动、一登录就在后台拉好存上，回到前台再看一眼有没有换（同一张 10 分钟内不重拉）
-        .task(id: account.session?.username) { await account.refreshAvatar() }
-        // 请求添加的进度：登录了就开始轮询（换账户、退出登录时换掉）
-        .task(id: account.session?.username) {
+        .task(id: account.session?.key) { await account.refreshAvatar() }
+        // 请求添加的进度：登录了就开始轮询（换账户、退出登录时换掉）。按账户编号认人（姓名可以重名、可以改）
+        .task(id: account.session?.key) {
             // 有请求刚发行：刷新片库，详情页的「立即播放」马上找得到这部
             RequestStore.shared.onReleased = { [model] in
                 await model.refreshLibrary()
                 await model.refreshSeries()
             }
-            RequestStore.shared.start(user: account.session?.username)
+            RequestStore.shared.start(user: account.session?.key)
         }
         .onChange(of: scenePhase) { _, phase in
             // 探索：离开半小时以上回来换一轮
@@ -299,8 +301,11 @@ struct RootView: View {
                 Task { @MainActor in await account.refreshAvatar() }
                 NetworkAuto.shared.appBecameActive()
                 RequestStore.shared.appBecameActive()
+                CloudSync.shared.appActive()
             } else if phase == .background {
                 RequestStore.shared.scheduleBackgroundRefresh()
+                // 没写上云端的片单、进度、设置马上写
+                CloudSync.shared.appBackground()
                 // 小组件接着显示刚才看到哪
                 WidgetExport.shared.flush()
             }

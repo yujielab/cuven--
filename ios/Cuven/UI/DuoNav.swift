@@ -344,7 +344,7 @@ struct DuoNav: View {
                 .frame(width: 23, height: 23)
         case .avatar:
             // 头像一直是原色（Netflix 那颗没选中也不压暗）；还没有头像就是线条的人像
-            if let img = AvatarCache.shared.avatar(for: account.session?.username) {
+            if let img = AvatarCache.shared.avatar(for: account.session?.key) {
                 Image(uiImage: img)
                     .resizable()
                     .interpolation(.high)

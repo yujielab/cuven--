@@ -9,7 +9,7 @@ PikPak 云下载、清洗、批量传进 Dropbox。传到以后，App 里就能�
 | --- | --- |
 | 片库与播放（Stream Worker） | stream.cuven.online（优选入口 edge1 / edge2.cuven.online，加速节点 pass.cuven.us） |
 | 网页版 | tv.cuven.us |
-| Cuven 账户、光学配对 | check.cuven.us（Worker 源码不在这个公开仓库里） |
+| Cuven 账户、光学配对、云端同步 | security.cuven.us（Worker 源码不在这个公开仓库里；旧的 check.cuven.us 等网页版切过去以后下线） |
 | 请求添加 / 索引库 / 传输 | tj.cuven.us / lb.cuven.us / transfer.cuven.us |
 
 ## 组成
@@ -24,7 +24,7 @@ PikPak 云下载、清洗、批量传进 Dropbox。传到以后，App 里就能�
 | `index/` | Cuven ᴿ 索引库 Worker（lb.cuven.us）：论坛 → TMDB → R2 索引，对照片库标出缺片，给请求添加推 PikPak | [index/README.md](index/README.md) |
 | `request/` | 请求添加 Worker（tj.cuven.us）：五步流程、请求篮、智能凑批、App 接口、控制面板 | [request/README.md](request/README.md) |
 | `transfer/` | 传输 Worker（transfer.cuven.us）：VPS 上 rclone 的面板，加上 `/api/link/*`（PikPak → Dropbox 批量传输、逐个文件核对） | [transfer/README.md](transfer/README.md) |
-| `pairing/` | 光学配对（Cuven 粒子码 CPC）：规范、Python 参考实现、训练与模型；后端在 check.cuven.us | [pairing/README.md](pairing/README.md) |
+| `pairing/` | 光学配对（Cuven 粒子码 CPC）：规范、Python 参考实现、训练与模型；后端在 security.cuven.us | [pairing/README.md](pairing/README.md) |
 | `vps/pass-pro/` | Cuven Pass Pro 加速节点：在 VPS 上一条命令装好 nginx 反向代理和分段缓存 | [vps/pass-pro/README.md](vps/pass-pro/README.md) |
 | `tools/tv-deploy/` | 把 `web/` 的三个文件打进一个小 Worker，发布到 tv.cuven.us | 本文「部署」 |
 | `tests/` | Stream Worker 回归测试（`run.mjs`）、网页版测试（`web.mjs`）、性能基准（`bench.mjs`）、样片脚本 | 本文「测试」 |
@@ -66,13 +66,14 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 **登录与光学配对**（详见 [pairing/README.md](pairing/README.md)）：
 
 ```
-要登录的设备（网页 / Windows / iOS 登录页）  check.cuven.us /pair/*          已登录的 iPhone
+要登录的设备（网页 / Windows / iOS 登录页）  security.cuven.us /v1/pair/*     已登录的 iPhone
   显示蓝色粒子云（码藏在粒子丝里）── open / wait ──▶      ◀── peek / approve ── 相机扫描 → 确认卡片 → 面容 ID
-  拿到身份码，登进同一个账户 ◀──────────────────────────┘
+  拿到一套登录令牌，登进同一个账户 ◀───────────────────────┘
 ```
 
-**Cuven 账户（check.cuven.us，口令 v3）**：iOS、网页版和 Windows 都在本机用账户档里的 salt / iter 算 PBKDF2-SHA256（31 万轮）得到 key，
-只把 key 交给账号中心核对，密码本身不离开设备；验证码、登录提醒走邮件。账号中心的 Worker 单独交付，源码和配置都不在这个仓库里。
+**Cuven 账户（security.cuven.us）**：登录名只用电子邮件；账户只从早期访问申请审批通过后开（App 里不能自己建）。密码经 TLS 交给后端，
+后端加胡椒再 PBKDF2；登录拿到两张令牌（访问令牌 15 分钟、刷新令牌每用一次换新的）。想看、观看进度、播放设置、个人资料存在 R2，
+跨设备同步。验证码、申请结果、登录提醒走 Cloudflare Email Service。后端的 Worker 和管理控制台（`/admin`）不在这个仓库里。
 
 ## 版本与部署现状
 
@@ -86,9 +87,9 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 | 请求添加 `request/` | 2.9 | tj.cuven.us（Worker `cuven-request`，D1 `cuven-request`，每分钟 Cron） |
 | 传输 `transfer/` | 911 | transfer.cuven.us（单文件、零绑定），加上 VPS 上的 rclone rcd |
 | 转码 `audio-tx/` | FFmpeg 6.1.1 精简 WASM | Worker `cuven-audio-tx`（audio.cuven.us 或 Service Binding），可选 |
-| 光学配对 `pairing/` | CPC 规范第 2 版 | 显示端 `web/pair.js` 与 iOS；后端 check.cuven.us `/pair/*` |
+| 光学配对 `pairing/` | CPC 规范第 2 版 | 显示端 `web/pair.js` 与 iOS；后端 security.cuven.us `/v1/pair/*`（网页版还在旧的 check.cuven.us） |
 | Pass Pro 节点 `vps/pass-pro/` | `install.sh` 1.0 | VPS，pass.cuven.us（灰云 A 记录） |
-| 账号中心 | 口令 v3 | check.cuven.us（不在本仓库） |
+| 账户与同步 | v1 | security.cuven.us（不在本仓库）；旧的 check.cuven.us 等网页版切过去以后下线 |
 
 ## iOS App「Cuven max」（`ios/`）
 
@@ -100,8 +101,8 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 | 部分 | 做法 |
 | --- | --- |
 | 导航 | 五格：主页 / 探索 / 请求 / 搜索 / 我的（头像）。**iPhone Duo 折起**（横竖都算）和**展开横拿**时，收起系统标签栏，侧边那一列里换成一枚深色竖向 Liquid Glass 胶囊（`DuoNav.swift`，照 Netflix），选中那一格垫一块亮一点的胶囊、滑过去；边缘折射、反射旁边画面的颜色。**别的 iPhone**（含 Duo 展开竖拿）：底部正中横着同一枚胶囊，同样带光线反射。**iPad**：系统标签栏 / 可变侧边栏。再点当前那一格回到这一格的根页面；接了键盘时 ⌘1–5 切页、⌘F 搜索 |
-| 登录 | 登录首页：品牌蓝底上的「Cuven max」收成 App 图标，「ideas in motion.」，三列海报从上往下流；两颗胶囊「使用光学配对登录」「使用账号密码登录」，标题和胶囊之间一行「还没有资格？注册早期预览访问 →」（申请页 `EarlyAccess.swift`，Apple 蓝底的句子表单；交上去以后的寄信转场原样跑原版 HTML 的 three.js 场景：`EarlyAccessFilm.swift` + `Resources/FolderFilm/`；后端待接）。账号密码流程和网页版逐字一致：用户名或电子邮件、密码（本机 PBKDF2）、6 位邮箱验证码、忘记密码、面容 ID 快速登录（账户存在受生物识别保护的钥匙串里）；App 里不能自己新建账户（用户要求「不允许主动创建账户」：查不到的用户名只说「未找到此账户」，没有资格的回首页申请早期预览访问）。登录页主按钮下面一行「使用触控 ID 登录 / 光学 ID 登录」（面容 ID 的机型写面容 ID；光学 ID 登录就是以前的「用 iPhone 扫描登录」），再下面「忘记密码？」；登录 30 天有效。每次登录成功先撕膜：Apple 白灰的卡片（黑字，Cuven Max 用 Apple 蓝）盖在糊着的主页上，底边拉条往上揭、或点叉自动揭掉（`WelcomePeel.swift`，取代原来的欢迎页；已登录的人更新后第一次打开也出一次），然后是「数据与隐私」同意（和网页版同一个键 `cuven_privacy_consent_v1`，政策版本一换就重新问） |
-| 光学配对 | 主页「主页」大字右边一颗光学扫描钮：扫另一台设备上的粒子云，看确认卡片（哪台设备、在哪里），面容 ID 批准，那台设备就登进同一个账户。设备令牌只认它自己的账户，换账户、退出登录时会扔掉别的账户的令牌 |
+| 登录 | 登录首页：品牌蓝底上的「Cuven max」收成 App 图标，「ideas in motion.」，三列海报从上往下流；两颗胶囊「使用光学配对登录」「使用账号密码登录」，标题和胶囊之间一行「还没有资格？注册早期预览访问 →」（申请页 `EarlyAccess.swift`，Apple 蓝底的句子表单；交上去以后的寄信转场原样跑原版 HTML 的 three.js 场景：`EarlyAccessFilm.swift` + `Resources/FolderFilm/`；交到 security.cuven.us，控制台批准以后开账户、发邮件）。账号密码流程（后端 security.cuven.us）：电子邮件、密码、忘记密码（邮箱验证码 → 设定新密码）、不改密码用验证码登录、面容 ID 快速登录（开着的话退出登录时登录「停」进受面容 ID 保护的钥匙串，解锁就回来）；App 里不能自己新建账户（用户要求「不允许主动创建账户」：查不到只说「未找到此账户」，没有资格的回首页申请早期预览访问）。登录页主按钮下面一行「使用触控 ID 登录 / 光学 ID 登录」（面容 ID 的机型写面容 ID；光学 ID 登录就是以前的「用 iPhone 扫描登录」），再下面「忘记密码？」；90 天没用过自动登出，在别的设备上被登出、改了密码、账户停用时回到登录页并说明原因。想看、观看进度、播放设置、头像和资料存在云端（R2），换设备登录就在。每次登录成功先撕膜：Apple 白灰的卡片（黑字，Cuven Max 用 Apple 蓝）盖在糊着的主页上，底边拉条往上揭、或点叉自动揭掉（`WelcomePeel.swift`，取代原来的欢迎页；已登录的人更新后第一次打开也出一次），然后是「数据与隐私」同意（和网页版同一个键 `cuven_privacy_consent_v1`，政策版本一换就重新问） |
+| 光学配对 | 主页「主页」大字右边一颗光学扫描钮：扫另一台设备上的粒子云，看确认卡片（哪台设备、在哪里），面容 ID 批准，那台设备就登进同一个账户（扫描端凭自己的登录批准；那台设备不在同一个国家或地区时要点两下确认） |
 | 片库与图 | `/api/all` 取片库清单，`/api/tmdb-batch` 一次 80 个文件名取元数据。同一部片（同一个 TMDB 编号）有几个文件时，只显示规格最高的那个，详情页列出全部版本。电影的图先用 Apple TV 官方素材（`POST /api/atv/art`），TMDB 兜底。片库、元数据、图都存在本机：打开先显示上次的，网络回来再换新。字标在 HDR 屏上走 HDR（白字最多 2 倍 SDR 白） |
 | 主页 | 照 Apple TV：铺满的轮播头图（`/api/atv/hero`，Apple TV 无字背景 + 官方字标，7 秒翻一页）→ 继续观看（液态玻璃进度气泡）→ 精选电影（3:4 大竖卡）→ 今年 → 探索片段合集（9:16 竖卡，点开像刷短视频一样看预告片）→ 去年 → 编辑推荐（每天一部，预告片在 Wi‑Fi 下用系统后台下载存到本机，`TrailerCache`）→ 精选剧集（立体海报叠成一扇）→ 动画片区、动作片区、喜剧片区、严苛品质区 → 结尾两排反向慢走的字标卡和「查看全部影片 ›」。卡上只有画面（无字主视觉 + 官方字标），全 App 不写影片计数 |
 | 探索 / 搜索 / 全部影片 | **探索**：只放有预告片的电影，按评分加权随机，一部一章，画幅先铺满整屏再收回 16:9，预告片静音、从第 10 秒起做背景；再点一下「探索」换一轮。**搜索**：中文名、英文名、原名、年份都能搜；「全部 / 电影 / 剧集」三类；结果下面是「可请求添加」。**全部影片**：今年往前七年，一年一节，分「可立即播放 / 可申请」（请求添加的 `/app/years`），每节的「电影 ›」「剧集 ›」进分类页。**合集页**照 Apple「游戏」App 的合集页 |

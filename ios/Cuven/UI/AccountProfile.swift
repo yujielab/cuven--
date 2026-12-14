@@ -13,7 +13,7 @@ import PhotosUI
 
 /// 账户页上打开的弹层
 enum ProfileSheet: String, Identifiable {
-    case avatar, email, rename, faceReset
+    case avatar, email, rename, faceReset, devices
     var id: String { rawValue }
 }
 
@@ -53,7 +53,7 @@ enum ProfileText {
     }
 
     /// 验证码出错（网页版同一套说法）
-    static func codeError(_ r: AccountAPI.CodeReply, fallback: String) -> String {
+    static func codeError(_ r: SecurityAPI.CodeReply, fallback: String) -> String {
         switch r.error {
         case "wrong_code"?:
             var m = "验证码不正确"
@@ -495,6 +495,7 @@ struct ProfileSheetView: View {
         case .email: EmailChangeSheet()
         case .rename: IdentitySheet(mode: .rename)
         case .faceReset: IdentitySheet(mode: .faceReset)
+        case .devices: DevicesSheet()
         }
     }
 }
@@ -902,7 +903,7 @@ struct AvatarPickerSheet: View {
         // 本机那一份马上换：上传的照片就是这份字节；选了默认头像就把那一张拉下来存上
         // （演示数据存不了自己的照片，和网页版一样退回默认头像：照常按设置刷新）
         switch pending {
-        case .photo(let p) where profile.syncEnabled: AvatarCache.shared.store(p.jpeg, for: account.displayName)
+        case .photo(let p) where profile.syncEnabled: AvatarCache.shared.store(p.jpeg, for: account.session?.key ?? "")
         default: Task { await account.refreshAvatar(force: true) }
         }
         UINotificationFeedbackGenerator().notificationOccurred(.success)
@@ -1096,9 +1097,10 @@ struct EmailChangeSheet: View {
         busy = true
         status = .info("正在发送验证码…")
         Task { @MainActor in
-            let reply = await ProfileAPI.sendCode(email)
+            let reply = await ProfileAPI.sendEmailCode(email)
             busy = false
             guard reply.ok == true else {
+                if reply.error == "email_taken" || reply.error == "same_email" { inputError = true }
                 status = .error(reply.message ?? "发送失败，请稍后再试")
                 failures += 1
                 return
@@ -1122,35 +1124,23 @@ struct EmailChangeSheet: View {
         }
         busy = true
         status = .info("正在验证…")
-        let email = pendingEmail
         let typedCode = code
         Task { @MainActor in
-            let reply = await ProfileAPI.verifyCode(email, code: typedCode)
+            // 验证码对了后端就换好（服务器为准；没换成不改本机）
+            let (reply, user) = await ProfileAPI.verifyEmailCode(typedCode)
             guard reply.ok == true else {
                 busy = false
                 codeError = true
-                status = .error(ProfileText.codeError(reply, fallback: "验证失败"))
+                if reply.error == "email_taken" {
+                    status = .error(reply.message ?? "此电子邮件已绑定其他账户，请换一个地址")
+                } else {
+                    status = .error(ProfileText.codeError(reply, fallback: "验证失败"))
+                }
                 failures += 1
                 return
             }
-            // 验证通过 → 写到账户（服务器为准；写不进去不改本机）
-            let name = account.session?.username ?? ""
-            if profile.syncEnabled, !name.isEmpty {
-                status = .info("已验证，正在保存…")
-                let put = await ProfileAPI.putEmail(name, email)
-                guard (200..<300).contains(put) else {
-                    busy = false
-                    codeError = true
-                    failures += 1
-                    if put == 409 {
-                        status = .error("此电子邮件已绑定其他账户，请换一个地址")
-                    } else {
-                        status = .error(put == 0 ? "网络连接异常，请再试一次" : "未能保存，请再试一次")
-                    }
-                    return
-                }
-            }
             busy = false
+            let email = user?.email ?? pendingEmail
             profile.applyEmail(email)
             account.updateEmail(email)
             done = true
@@ -1168,7 +1158,7 @@ struct EmailChangeSheet: View {
         status = .info("正在重新发送…")
         let email = pendingEmail
         Task { @MainActor in
-            let reply = await ProfileAPI.sendCode(email)
+            let reply = await ProfileAPI.sendEmailCode(email)
             busy = false
             guard reply.ok == true else {
                 status = .error(reply.message ?? "重新发送失败")
@@ -1424,9 +1414,8 @@ struct IdentitySheet: View {
     private func sendOtp() {
         guard countdown == 0 else { return }
         otpStatus = .info("正在发送验证码…")
-        let email = otpEmail
         Task { @MainActor in
-            let reply = await ProfileAPI.sendCode(email)
+            let reply = await ProfileAPI.sendIdentityCode()
             if reply.ok == true {
                 otpStatus = .info("验证码已发送")
                 startCountdown()
@@ -1442,10 +1431,9 @@ struct IdentitySheet: View {
         guard !busy, otp.count == 6 else { return }
         busy = true
         otpStatus = .info("正在验证…")
-        let email = otpEmail
         let typedCode = otp
         Task { @MainActor in
-            let reply = await ProfileAPI.verifyCode(email, code: typedCode)
+            let reply = await ProfileAPI.verifyIdentityCode(typedCode)
             busy = false
             guard reply.ok == true else {
                 otpStatus = .error(ProfileText.codeError(reply, fallback: "验证失败，请重试"))
@@ -1483,7 +1471,7 @@ struct IdentitySheet: View {
 
     private var nameStep: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("身份已验证。新的姓名也将作为你的登录名。")
+            Text("身份已验证。姓名只是显示的名字，登录仍然用电子邮件。")
                 .font(.subheadline)
                 .foregroundStyle(DSInk.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -1521,22 +1509,8 @@ struct IdentitySheet: View {
             nameStatus = .error("姓名仅支持中日文、字母、数字、空格及 . - _，最长 64 字")
             return
         }
-        nameStatus = .info("正在检查可用性…")
-        try? await Task.sleep(nanoseconds: 400_000_000)
-        guard !Task.isCancelled else { return }
-        let result = await ProfileAPI.checkName(v)
-        guard !Task.isCancelled, nameInput.trimmingCharacters(in: .whitespacesAndNewlines) == v else { return }
-        switch result {
-        case .taken:
-            nameStatus = .error("该姓名已被使用，请换一个")
-        case .available:
-            nameStatus = .success("此姓名可以使用")
-            nameOK = true
-        case .invalid:
-            nameStatus = .error("检查失败，请稍后再试")
-        case .network:
-            nameStatus = .error("网络错误，无法检查姓名可用性")
-        }
+        nameStatus = .success("此姓名可以使用")
+        nameOK = true
     }
 
     private func next() {
@@ -1552,14 +1526,14 @@ struct IdentitySheet: View {
     private var confirmText: AttributedString {
         if mode == .rename {
             return ProfileText.rich([("将把姓名从 ", false), (accountName, true), (" 更改为 ", false), (newName, true),
-                                     ("。头像、电子邮件和设置会一并保留。", false)])
+                                     ("。头像、电子邮件、设置和登录方式都不变。", false)])
         }
         return ProfileText.rich([("即将重设 ", false), (accountName, true), (" 的登录面容。", false)])
     }
 
     private var confirmWarning: String {
         if mode == .rename {
-            return "为了安全，更改姓名后需要重新录入面容，才能继续使用面容登录。"
+            return "新的姓名会同步到你登录的所有设备。"
         }
         return "按提示完成\(bioName) 验证后即可生效。"
     }
@@ -1608,20 +1582,15 @@ struct IdentitySheet: View {
         }
         busy = true
         confirmStatus = .info("正在更改姓名…")
-        let from = accountName
         let to = newName
         Task { @MainActor in
-            let result = await ProfileAPI.rename(from: from, to: to)
+            let result = await ProfileAPI.rename(to: to)
             busy = false
             switch result {
-            case .ok:
-                profile.applyRename(to: to)
-                account.applyRename(to: to)
+            case .ok(let user):
+                account.applyRename(to: user.name)
                 successes += 1
                 withAnimation(stepAnimation) { step = .done }
-            case .taken:
-                confirmStatus = .error("该姓名刚刚被占用，请返回换一个")
-                failures += 1
             case .failed(let message):
                 confirmStatus = .error(message.map { "更改失败：\($0)" } ?? "更改失败，请检查网络后重试")
                 failures += 1
@@ -1641,13 +1610,13 @@ struct IdentitySheet: View {
 
     private var doneText: AttributedString {
         if mode == .rename {
-            let tail = bioAvailable ? "。\n需要重新录入面容后，才能继续使用面容登录。" : "。"
-            return ProfileText.rich([("姓名已更改为 ", false), (newName, true), (tail, false)])
+            return ProfileText.rich([("姓名已更改为 ", false), (newName, true), ("。", false)])
         }
         return ProfileText.rich([("已重设 ", false), (accountName, true), (" 的登录面容，下次轻点一下即可登录。", false)])
     }
 
-    private var goEnroll: Bool { mode == .rename && bioAvailable }
+    /// 以前改了姓名要重新录入面容（登录名跟着变）；现在登录名是电子邮件，面容 ID 快速登录照常，不用再录
+    private var goEnroll: Bool { false }
 
     private var doneStep: some View {
         VStack(spacing: 0) {

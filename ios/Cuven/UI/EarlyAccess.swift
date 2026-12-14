@@ -15,10 +15,10 @@ import UIKit
 //   透明网页里（EarlyAccessFilm.swift；用户要求「信封转场严格按照原 html 的来」，以前这里是 SwiftUI 的 2.5D 近似），
 //   停在灰色台面上，底下一个「Back」。网页做不了时退回原版的文字切换：句子一个词一个词收走，换成「You’re on the list.」。
 //   减弱动态效果时不抖，寄信直接停在最后一帧（原版的 skip）。
-// · 密码：注册账户那条规矩（PasswordHash.isStrong：至少 8 个字符，有字母和数字）之上，用户要求「需要一个大写字母或一个特殊字符」
-//   （EarlyAccessPassword）；填了但还不合规矩时，句子下面那行先轻轻说缺哪一样，交的时候才算填错。只在本机做 PBKDF2，交出去的是哈希。
-// · 交到哪：EarlyAccessAPI.submit。后端等用户给源码再接；接上以前不联网（只在本机走一遍，好在真机上看界面和动画），
-//   面板下面那行小字写明 nothing is sent yet。
+// · 密码：至少 8 个字符、有字母和数字，用户要求再「需要一个大写字母或一个特殊字符」（EarlyAccessPassword，和后端同一条）；
+//   填了但还不合规矩时，句子下面那行先轻轻说缺哪一样，交的时候才算填错。
+// · 交到哪：security.cuven.us 的 /v1/early-access（EarlyAccessAPI.submit；密码经 TLS 交过去，后端加胡椒再 PBKDF2）。
+//   控制台批准以后开账户、发「已开通」邮件，之后用这个邮箱和密码登录。交不上：收掉寄信动画，回到表单，下面一行说为什么。
 
 /// 句子里的四个空（编号从 1 起，画在胶囊左上角，和 HTML 一样）
 enum EarlyAccessField: Int, CaseIterable, Hashable {
@@ -60,53 +60,46 @@ enum EarlyAccessField: Int, CaseIterable, Hashable {
 
 // MARK: - 交申请
 
-/// 一份申请。密码只放哈希（和注册账户同一套 PBKDF2，就是账户档 v2 的 pass 字段）
-struct EarlyAccessApplication: Encodable {
-    let name: String
-    let want: String
-    let email: String
-    let pass: AccountRecord.PassHash
-    let platform: String
-    let createdAt: String
-
-    enum CodingKeys: String, CodingKey {
-        case name, want, email, pass, platform
-        case createdAt = "created_at"
-    }
-}
-
 enum EarlyAccessAPI {
-    /// 后端接上了没有（等用户给源码）。没接上：不联网，面板下面那行小字写明
-    static let connected = false
+    /// 后端接上了（security.cuven.us 的 /v1/early-access）：面板下面那行小字不再写 nothing is sent yet
+    static let connected = true
 
     static func isEmail(_ s: String) -> Bool {
         s.range(of: #"^[^@\s]+@[^@\s]+\.[^@\s]+$"#, options: .regularExpression) != nil
     }
 
-    /// 在本机把申请做好：密码换成哈希（PBKDF2 31 万轮，PasswordHash.make 自己放到后台线程算）
-    static func application(name: String, want: String, email: String, password: String) async -> EarlyAccessApplication {
-        let pass = await PasswordHash.make(password)
-        return EarlyAccessApplication(name: name, want: want, email: email, pass: pass, platform: "ios",
-                                      createdAt: ISO8601DateFormatter().string(from: Date()))
+    /// 交申请没成：面板下面那行字（这一页是英文的，后端的中文说明换成英文）
+    struct Failure: LocalizedError {
+        let errorDescription: String?
     }
 
-    /// 交申请。后端没接上以前只停一下（确认键上的转圈露个脸），不发请求
-    static func submit(_ application: EarlyAccessApplication) async throws {
-        _ = application
-        try await Task.sleep(for: .milliseconds(500))
+    /// 交申请：姓名、想用来做什么、邮箱、密码（经 TLS 交给后端，后端加胡椒再 PBKDF2，不存明文）。
+    /// 审批通过后用这个邮箱和密码登录；同一个邮箱再交会覆盖待审的那一份
+    static func submit(name: String, want: String, email: String, password: String, platform: String) async throws {
+        let r = await SecurityAPI.earlyAccess(name: name, want: want, email: email, password: password, platform: platform)
+        guard case .failure(let f) = r else { return }
+        let text: String
+        switch f.code {
+        case "network": text = "Could not reach Cuven. Check your connection and try again."
+        case "bad_email": text = "Use a valid email address."
+        case "weak_password": text = "Use 8+ characters with letters, numbers, and an uppercase letter or a symbol."
+        case "missing_name": text = "Tell us your name."
+        case "missing_want": text = "Tell us what you’d like to use Cuven Max for."
+        case "rate_limited": text = "Too many tries. Please wait a minute."
+        default: text = "Could not send. Please try again."
+        }
+        throw Failure(errorDescription: text)
     }
 }
 
-/// 早期访问的密码规矩：注册账户那条（8 个字符以上、有字母和数字）之上，再要一个大写字母或一个特殊字符（用户要求）；
+/// 早期访问的密码规矩：8 个字符以上、有字母和数字，再要一个大写字母或一个特殊字符（用户要求；和后端同一条）；
 /// 不符合时说缺哪一样（文案和 HTML 的提示一个口气）
 enum EarlyAccessPassword {
     static func issue(_ p: String) -> String? {
-        guard PasswordHash.isStrong(p) else {
+        guard PasswordRule.lettersAndDigits(p) else {
             return p.count < 8 ? "Use 8 or more characters." : "Use both letters and numbers."
         }
-        let upper = p.contains { $0.isUppercase }
-        let symbol = p.contains { !$0.isLetter && !$0.isNumber && !$0.isWhitespace }
-        return upper || symbol ? nil : "Add an uppercase letter or a symbol."
+        return PasswordRule.upperOrSymbol(p) ? nil : "Add an uppercase letter or a symbol."
     }
 }
 
@@ -460,10 +453,10 @@ struct EarlyAccessView: View {
             try? await Task.sleep(for: .milliseconds(80))
             mail()
             do {
-                let application = await EarlyAccessAPI.application(name: name, want: want, email: email, password: password)
-                try await EarlyAccessAPI.submit(application)
+                let platform = UIDevice.current.userInterfaceIdiom == .pad ? "ipados" : "ios"
+                try await EarlyAccessAPI.submit(name: name, want: want, email: email, password: password, platform: platform)
             } catch {
-                // 交不上（后端接上以后才会有）：收掉动画，回到表单
+                // 交不上（断网、后端说哪里不对）：收掉动画，回到表单
                 watchdog?.cancel()
                 film?.reset()
                 frozen = nil

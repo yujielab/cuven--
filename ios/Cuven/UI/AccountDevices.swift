@@ -1,0 +1,144 @@
+import SwiftUI
+
+// MARK: - 登录的设备（「我的」›「登录与安全」›「登录的设备」）
+//
+// 新后端（security.cuven.us）一台设备登录一次就是一条：这里列出来（哪台、怎么登录的、在哪儿、最近什么时候用过），
+// 不认识的可以登出（那台设备下次联网就回到登录页）。新设备登录的提醒邮件里让用户来这里登出。
+// 这台自己不能在这里登出（用页面底下的「退出登录」）。
+
+struct DevicesSheet: View {
+    @Environment(AccountStore.self) private var account
+    @State private var devices: [SecurityAPI.Device] = []
+    @State private var loaded = false
+    @State private var status = ProfileStatus.empty
+    @State private var removing: String?
+    @State private var confirm: SecurityAPI.Device?
+
+    var body: some View {
+        ProfileSheetFrame(title: "登录的设备", busy: removing != nil) {
+            VStack(alignment: .leading, spacing: 0) {
+                Text("你的 Cuven 账户正在这些设备上登录。不认识的设备，登出它并修改密码。")
+                    .font(.subheadline)
+                    .foregroundStyle(DSInk.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.bottom, 18)
+                if !loaded {
+                    ProgressView()
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 30)
+                }
+                ForEach(devices) { d in
+                    row(d)
+                    if d.id != devices.last?.id {
+                        Rectangle().fill(Color.white.opacity(0.1)).frame(height: 0.5)
+                    }
+                }
+                ProfileStatusLine(status: status)
+                    .padding(.top, 10)
+            }
+        }
+        .task { await load() }
+        .confirmationDialog("登出这台设备？", isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }),
+                            titleVisibility: .visible, presenting: confirm) { d in
+            Button("登出", role: .destructive) { Task { await remove(d) } }
+            Button("取消", role: .cancel) {}
+        } message: { d in
+            Text("「\(d.name ?? "未知设备")」下次联网就会回到登录页。")
+        }
+    }
+
+    private func row(_ d: SecurityAPI.Device) -> some View {
+        HStack(alignment: .center, spacing: 14) {
+            Image(systemName: icon(d))
+                .font(.title3)
+                .foregroundStyle(.white.opacity(0.85))
+                .frame(width: 30)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(d.name ?? "未知设备")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    if d.current {
+                        Text("这台设备")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(ProfileInk.good)
+                    }
+                }
+                Text(detail(d))
+                    .font(.footnote)
+                    .foregroundStyle(DSInk.tertiary)
+                    .lineLimit(2)
+            }
+            Spacer(minLength: 8)
+            if !d.current {
+                Button {
+                    confirm = d
+                } label: {
+                    if removing == d.id {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Text("登出")
+                            .font(.callout.weight(.semibold))
+                            .foregroundStyle(ProfileInk.bad)
+                    }
+                }
+                .buttonStyle(.plain)
+                .disabled(removing != nil)
+                .accessibilityLabel("登出 \(d.name ?? "未知设备")")
+            }
+        }
+        .padding(.vertical, 12)
+    }
+
+    private func icon(_ d: SecurityAPI.Device) -> String {
+        switch d.platform {
+        case "ipados": return "ipad"
+        case "ios": return "iphone"
+        case "web": return "safari"
+        case "tvos": return "appletv"
+        default: return "desktopcomputer"
+        }
+    }
+
+    private func detail(_ d: SecurityAPI.Device) -> String {
+        var parts: [String] = [AccountView.methodName(d.method ?? "", bio: account.biometryName)]
+        let place = [d.city, d.country.map(Self.region)].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "，")
+        if !place.isEmpty { parts.append(place) }
+        if let t = d.lastSeenAt, t > 0 {
+            let date = Date(timeIntervalSince1970: t / 1000)
+            parts.append(d.current ? "正在使用" : "最近使用 " + date.formatted(.relative(presentation: .named)))
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private static func region(_ cc: String) -> String {
+        Locale(identifier: "zh_Hans").localizedString(forRegionCode: cc.uppercased()) ?? cc
+    }
+
+    private func load() async {
+        switch await SecurityAPI.devices() {
+        case .success(let list):
+            devices = list.sorted { a, b in a.current != b.current ? a.current : (a.lastSeenAt ?? 0) > (b.lastSeenAt ?? 0) }
+            status = .empty
+        case .failure(let f):
+            status = .error(f.isNetwork ? "网络连接异常，请稍后再试" : f.message)
+        }
+        loaded = true
+    }
+
+    private func remove(_ d: SecurityAPI.Device) async {
+        removing = d.id
+        let r = await SecurityAPI.removeDevice(d.id)
+        removing = nil
+        switch r {
+        case .success:
+            withAnimation(.easeOut(duration: 0.25)) { devices.removeAll { $0.id == d.id } }
+            status = .success("已登出「\(d.name ?? "未知设备")」")
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+        case .failure(let f):
+            status = .error(f.isNetwork ? "网络连接异常，请再试一次" : f.message)
+        }
+    }
+}

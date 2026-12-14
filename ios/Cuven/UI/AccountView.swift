@@ -122,7 +122,7 @@ struct AvatarView: View {
     var size: CGFloat = 34
 
     var body: some View {
-        let img = AvatarCache.shared.avatar(for: account.session?.username)
+        let img = AvatarCache.shared.avatar(for: account.session?.key)
         ZStack {
             Circle().fill(Color.white.opacity(0.12))
             if let img {
@@ -136,7 +136,7 @@ struct AvatarView: View {
         .frame(width: size, height: size)
         .clipShape(Circle())
         .overlay(Circle().strokeBorder(.white.opacity(0.22), lineWidth: 0.5))
-        .task(id: account.session?.username) { await account.refreshAvatar() }
+        .task(id: account.session?.key) { await account.refreshAvatar() }
     }
 }
 
@@ -285,9 +285,9 @@ struct AccountView: View {
                 await RuntimeUpdate.shared.checkIfStale()
             }
             // 账户资料（设置、电子邮件）：每次打开都刷新，缓存先上屏（网页版每次进账户屏都刷新）
-            .task(id: account.session?.username) {
+            .task(id: account.session?.key) {
                 guard let s = account.session else { return }
-                await ProfileStore.shared.load(for: s.username, sessionEmail: s.email)
+                await ProfileStore.shared.load(for: s.key, sessionEmail: s.email)
             }
             .task(id: AvatarCache.shared.version) { loadTint() }
             .onChange(of: scenePhase) { _, phase in
@@ -588,6 +588,15 @@ struct AccountView: View {
                 }
                 // 「登录时间」「扫描登录其他设备」两行按用户要求移除（扫描在主页头像旁边的「光学扫描」圆钮）
                 AccountRow(icon: "key", title: "登录方式") { AccountValue(Self.methodName(s.method, bio: account.biometryName)) }
+                // 新后端一台设备一条登录：看有哪些、登出不认识的（新设备登录的提醒邮件让用户来这里）
+                if s.method != "demo" {
+                    AccountDivider()
+                    Button { profileSheet = .devices } label: {
+                        AccountRow(icon: "laptopcomputer.and.iphone", title: "登录的设备", subtitle: "查看并登出其他设备") { AccountChevron() }
+                    }
+                    .buttonStyle(AccountRowPress())
+                    .accessibilityIdentifier("account-devices")
+                }
             }
         }
     }
@@ -633,7 +642,8 @@ struct AccountView: View {
     static func methodName(_ m: String, bio: String) -> String {
         switch m {
         case "password": return "密码"
-        case "email_otp": return "电子邮件验证码"
+        case "otp", "email_otp": return "电子邮件验证码"
+        case "reset": return "重设密码"
         case "faceid": return bio
         case "register": return "新建账户"
         case "pair": return "光学配对"
@@ -644,7 +654,7 @@ struct AccountView: View {
 
     /// 顶上那一截的颜色：取头像的平均色（只用色相，饱和度、亮度压到参考图那样）；头像就是本机存的那一张，不再下载
     private func loadTint() {
-        guard let cg = AvatarCache.shared.avatar(for: account.session?.username)?.cgImage,
+        guard let cg = AvatarCache.shared.avatar(for: account.session?.key)?.cgImage,
               let c = ImageEffects.averageColor(cg, bottom: 1) else { return }
         withAnimation(.easeInOut(duration: 0.6)) { tint = AccountPalette.tint(from: c) }
     }
@@ -707,7 +717,7 @@ struct AccountView: View {
 
     private var faceIDBinding: Binding<Bool> {
         Binding(
-            get: { account.faceIDUser != nil && account.faceIDUser == account.session?.username },
+            get: { account.faceIDUser != nil && account.faceIDUser == account.session?.email },
             set: { on in
                 if on { Task { _ = await account.enableFaceID() } } else { account.disableFaceID() }
             })
