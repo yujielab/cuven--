@@ -114,7 +114,7 @@ struct CuvenWidgetView: View {
         let first = shelf.items[0]
         let artWidth = (size.width * 0.3).rounded()
         let area = size.height - heroHeight - 12 * k
-        let slots = max(1, Int(area / (artWidth * 9 / 16 + 18 * k)))
+        let slots = Self.slots(area, row: artWidth * 9 / 16 + 18 * k)
         return VStack(spacing: 0) {
             Link(destination: first.url ?? Self.fallbackURL) {
                 hero(first, width: size.width, height: heroHeight, k: k)
@@ -133,7 +133,7 @@ struct CuvenWidgetView: View {
         let first = shelf.items[0]
         let artWidth = ((size.width - heroWidth) * 0.36).rounded()
         let area = size.height - 24 * k
-        let slots = max(1, Int(area / (artWidth * 9 / 16 + 18 * k)))
+        let slots = Self.slots(area, row: artWidth * 9 / 16 + 18 * k)
         return HStack(spacing: 0) {
             Link(destination: first.url ?? Self.fallbackURL) {
                 hero(first, width: heroWidth, height: size.height, k: k)
@@ -142,6 +142,12 @@ struct CuvenWidgetView: View {
                 .frame(width: size.width - heroWidth)
                 .padding(.vertical, 12 * k)
         }
+    }
+
+    /// 能放几行。还没量出大小（宽高是 0）时 row 是 0，area / row 是 NaN 或无穷，Int() 会直接闪退：先挡掉
+    private static func slots(_ area: CGFloat, row: CGFloat) -> Int {
+        guard row > 0, area.isFinite, area > 0 else { return 1 }
+        return max(1, Int(min(area / row, 12)))
     }
 
     // MARK: 一部都没有

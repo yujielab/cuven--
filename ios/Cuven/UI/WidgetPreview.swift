@@ -138,14 +138,14 @@ struct WidgetSizeSlider: View {
             let count = max(1, names.count)
             let cell = width / CGFloat(count)
             let x = finger.map { min(max($0 - cell / 2, 0), width - cell) } ?? cell * CGFloat(index)
-            let under = min(count - 1, max(0, Int((x + cell / 2) / cell)))
+            let under = Self.cellIndex((x + cell / 2) / cell, count: count, fallback: index)
             ZStack(alignment: .leading) {
                 Capsule()
                     .fill(Color.white.opacity(0.1))
                     .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 1))
                 Capsule()
                     .fill(Color.white)
-                    .frame(width: cell - Self.inset * 2, height: Self.height - Self.inset * 2)
+                    .frame(width: max(0, cell - Self.inset * 2), height: Self.height - Self.inset * 2)
                     .shadow(color: Color.black.opacity(0.25), radius: 6, y: 2)
                     .offset(x: x + Self.inset)
                 HStack(spacing: 0) {
@@ -179,7 +179,15 @@ struct WidgetSizeSlider: View {
     }
 
     private func pick(_ x: CGFloat, cell: CGFloat, count: Int) {
-        select(min(count - 1, max(0, Int(x / cell))))
+        guard cell > 0 else { return }
+        select(Self.cellIndex(x / cell, count: count, fallback: index))
+    }
+
+    /// 第几格。用户反馈「点击设置→小组件后闪退」（build 436）：页面推进来时先按 0 宽排一次，0 ÷ 0 是 NaN，
+    /// Int(NaN) 直接闪退。先挡掉不是有限数的、再夹在 0…count-1 里才取整
+    private static func cellIndex(_ value: CGFloat, count: Int, fallback: Int) -> Int {
+        guard value.isFinite else { return fallback }
+        return Int(min(max(value, 0), CGFloat(max(0, count - 1))))
     }
 
     /// 换尺寸：轻轻一震，预览跟着弹簧形变
