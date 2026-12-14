@@ -30,6 +30,9 @@ struct CuvenApp: App {
         // 账户在这里建：登录状态（钥匙串里 30 天内的会话）一出来就决定要不要撕膜，第一帧就盖上、主页第一帧就糊着
         let acc = AccountStore()
         _account = State(initialValue: acc)
+        // 晃动反馈（报告问题）：开始听晃动，报告里写登录状态
+        FeedbackCenter.shared.account = acc
+        FeedbackCenter.shared.start()
         let first = WelcomePeelGate.showsAtLaunch(acc)
         _peel = State(initialValue: first)
         _peelBlur = State(initialValue: first)
@@ -254,6 +257,8 @@ struct RootView: View {
             if !account.loginRequired || account.isLoggedIn { model.start() }
             // 小组件（继续观看 / 最新加入）：记下片库，先写一次
             WidgetExport.shared.attach(model)
+            // 报告问题时写片库、继续观看的数量
+            FeedbackCenter.shared.model = model
             // 编辑推荐预告片的后台下载：一启动就接上（上次没下完的接着下，App 不在时下完的这时交回来）
             TrailerCache.shared.start()
             // 弱网预先缓存（详情页「预先画面质量处理」「下载」）的后台下载：一样接上
@@ -333,6 +338,11 @@ private struct NavShell: ViewModifier {
             .environment(\.duoColumn, column)
             .environment(\.duoBottomBar, bottomBar)
             .modifier(DuoBottomInset(on: bottomBar && chrome))
+            // 报告问题时写在哪一个标签页、导航是哪一种形态
+            .onChange(of: tab, initial: true) { _, t in FeedbackCenter.shared.tab = t }
+            .onChange(of: column, initial: true) { _, c in
+                FeedbackCenter.shared.layout = c ? "duo-column" : (bottomBar ? "bottom-bar" : "system-tab-bar")
+            }
             .overlay {
                 if column && chrome {
                     DuoNavLayer(tab: $tab, edge: edge, reselect: reselect)

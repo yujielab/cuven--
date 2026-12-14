@@ -1,0 +1,224 @@
+import SwiftUI
+import UIKit
+
+// MARK: - 「报告问题」
+//
+// 用户要求「添加晃动 iPhone 反馈功能」，UI 照用户发的 ChatGPT「报告问题」那张：浅灰底（亮色，不跟 App 的深色）；
+// 顶上居中「报告问题」、右上角一颗白色圆钮的叉；一张白卡片：左上角刚截的当前页面（右上角小叉可以去掉），下面写描述
+// 「请描述问题及其复现步骤」；一张白卡片：「晃动 iPhone 报告问题」开关（「关闭开关即可禁用」）；深灰胶囊「提交」；
+// 最底下一行灰字说会发什么、发给谁。提交中按钮里转圈；成功换成对勾「已提交，谢谢」，一会儿自己关；失败在按钮上面一行红字，再点重试。
+// 数据、截图、上传在 Core/Feedback.swift。
+
+/// 「报告问题」用 UIKit 从最上面那一层弹出来：播放器、别的弹层盖着的时候也能晃出来（SwiftUI 的 .sheet 挂在根上弹不出来）
+final class FeedbackHost: UIHostingController<FeedbackSheet> {
+    init(screenshot: UIImage?) {
+        super.init(rootView: FeedbackSheet(screenshot: screenshot, onClose: {}))
+        rootView = FeedbackSheet(screenshot: screenshot, onClose: { [weak self] in self?.dismiss(animated: true) })
+        modalPresentationStyle = .pageSheet
+        overrideUserInterfaceStyle = .light
+        if let sheet = sheetPresentationController {
+            sheet.detents = [.large()]
+            sheet.preferredCornerRadius = 38
+        }
+    }
+
+    required init?(coder aDecoder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+}
+
+struct FeedbackSheet: View {
+    let screenshot: UIImage?
+    let onClose: () -> Void
+
+    @AppStorage(FeedbackCenter.shakeKey) private var shake = true
+    @State private var text = ""
+    @State private var keepShot = true
+    @State private var phase = Phase.editing
+    @State private var failure: String?
+    @FocusState private var editing: Bool
+
+    enum Phase { case editing, sending, sent }
+
+    private static let page = Color(red: 0.95, green: 0.95, blue: 0.97)
+    private static let button = Color(red: 0.28, green: 0.28, blue: 0.29)
+    private static let device = UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone"
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 22) {
+                header
+                    .padding(.bottom, 4)
+                reportCard
+                shakeCard
+                    .padding(.top, 12)
+                VStack(spacing: 10) {
+                    if let failure {
+                        Text(failure)
+                            .font(.footnote)
+                            .foregroundStyle(Color.red)
+                            .multilineTextAlignment(.center)
+                    }
+                    submitButton
+                }
+                .padding(.top, 12)
+                Text("提交的截图、描述和诊断信息（设备与 App 状态、最近的日志）会发给 Cuven，只用来诊断问题和改进 App。")
+                    .font(.footnote)
+                    .foregroundStyle(Color(white: 0.45))
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 12)
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 18)
+            .padding(.bottom, 28)
+            .frame(maxWidth: 620)
+            .frame(maxWidth: .infinity)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .background(Self.page.ignoresSafeArea())
+        .environment(\.colorScheme, .light)
+        .interactiveDismissDisabled(phase == .sending)
+    }
+
+    /// 顶上：居中「报告问题」，右上角白色圆钮的叉
+    private var header: some View {
+        ZStack {
+            Text("报告问题")
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(Color.black)
+                .accessibilityAddTraits(.isHeader)
+            HStack {
+                Spacer(minLength: 0)
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 19, weight: .medium))
+                        .foregroundStyle(Color.black)
+                        .frame(width: 48, height: 48)
+                        .background(Circle().fill(Color.white))
+                        .overlay(Circle().strokeBorder(Color.black.opacity(0.08), lineWidth: 1))
+                        .shadow(color: Color.black.opacity(0.12), radius: 10, y: 4)
+                }
+                .buttonStyle(.plain)
+                .disabled(phase == .sending)
+                .accessibilityLabel("关闭")
+            }
+        }
+    }
+
+    /// 白卡片：截图（能去掉）+ 描述
+    private var reportCard: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            if let screenshot, keepShot {
+                thumbnail(screenshot)
+            }
+            TextField("请描述问题及其复现步骤", text: $text, axis: .vertical)
+                .font(.system(size: 18))
+                .foregroundStyle(Color.black)
+                .lineLimit(3...10)
+                .focused($editing)
+                .disabled(phase != .editing)
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 30, style: .continuous).fill(Color.white))
+    }
+
+    private func thumbnail(_ image: UIImage) -> some View {
+        let width: CGFloat = 128
+        let height = min(190, max(80, width * image.size.height / max(1, image.size.width)))
+        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        return Image(uiImage: image)
+            .resizable()
+            .scaledToFill()
+            .frame(width: width, height: height, alignment: .top)
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(Color.black.opacity(0.12), lineWidth: 1))
+            .overlay(alignment: .topTrailing) {
+                Button {
+                    withAnimation(.easeOut(duration: 0.2)) { keepShot = false }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(Color.white)
+                        .frame(width: 30, height: 30)
+                        .background(Circle().fill(Color.black.opacity(0.55)))
+                }
+                .buttonStyle(.plain)
+                .padding(6)
+                .disabled(phase != .editing)
+                .accessibilityLabel("去掉截图")
+            }
+            .accessibilityLabel("当前页面的截图")
+    }
+
+    /// 白卡片：晃动开关
+    private var shakeCard: some View {
+        HStack(spacing: 16) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("晃动 \(Self.device) 报告问题")
+                    .font(.system(size: 18))
+                    .foregroundStyle(Color.black)
+                Text("关闭开关即可禁用")
+                    .font(.system(size: 15))
+                    .foregroundStyle(Color(white: 0.45))
+            }
+            Spacer(minLength: 0)
+            Toggle("晃动 \(Self.device) 报告问题", isOn: $shake)
+                .labelsHidden()
+                .tint(Color(red: 0.2, green: 0.52, blue: 1))
+        }
+        .padding(.horizontal, 22)
+        .padding(.vertical, 20)
+        .background(RoundedRectangle(cornerRadius: 30, style: .continuous).fill(Color.white))
+    }
+
+    /// 深灰胶囊「提交」：写了描述或带着截图才能点
+    private var submitButton: some View {
+        let empty = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !(keepShot && screenshot != nil)
+        return Button(action: submit) {
+            ZStack {
+                switch phase {
+                case .editing:
+                    Text("提交")
+                case .sending:
+                    ProgressView()
+                        .tint(Color.white)
+                case .sent:
+                    Label("已提交，谢谢", systemImage: "checkmark")
+                }
+            }
+            .font(.system(size: 20, weight: .semibold))
+            .foregroundStyle(Color.white)
+            .frame(maxWidth: .infinity)
+            .frame(height: 62)
+            .background(Capsule().fill(Self.button.opacity(empty && phase == .editing ? 0.45 : 1)))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .disabled(empty || phase != .editing)
+    }
+
+    private func submit() {
+        guard phase == .editing else { return }
+        editing = false
+        failure = nil
+        withAnimation(.easeOut(duration: 0.2)) { phase = .sending }
+        let shot = keepShot ? screenshot : nil
+        let description = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task { @MainActor in
+            do {
+                _ = try await FeedbackCenter.shared.submit(description: description, screenshot: shot)
+                Haptics.success()
+                withAnimation(.easeOut(duration: 0.25)) { phase = .sent }
+                try? await Task.sleep(for: .milliseconds(1100))
+                onClose()
+            } catch {
+                Haptics.error()
+                withAnimation(.easeOut(duration: 0.2)) {
+                    failure = (error as? LocalizedError)?.errorDescription ?? "提交失败，请稍后再试"
+                    phase = .editing
+                }
+            }
+        }
+    }
+}
