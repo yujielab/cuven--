@@ -12,7 +12,7 @@ import WidgetKit
 // · 最底下蓝色胶囊「添加小组件」：iOS 不让 App 自己把小组件放到主屏幕上，点了说一下怎么加（用户选的）。
 // 配色跟随系统浅色 / 深色（App 自己总是深色，这一张不跟它）。画面、数据和主屏幕上的小组件是同一套
 // （Shared/WidgetViews.swift、WidgetExport 写出去的那一份）；预览只看不点（翻页时不误开详情页）。
-// 重签时 App Group 权限没带上（主屏幕上的小组件读不到数据）：说明下面多一行提示。
+// App Group：重签改过名的自动改用（说明下面一行小字写着用的是哪个）；权限被去掉了（主屏幕上的小组件读不到数据）也说一声。
 
 struct WidgetGallerySheet: View {
     @Environment(\.dismiss) private var dismiss
@@ -49,8 +49,8 @@ struct WidgetGallerySheet: View {
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 32)
                     .padding(.top, 10)
-                if !WidgetExport.shared.sharedAvailable {
-                    Text("重签时没有带上 App Group，主屏幕上的小组件读不到观看记录")
+                if let note = Self.groupNote {
+                    Text(note)
                         .font(.footnote)
                         .foregroundStyle(ink.secondary)
                         .multilineTextAlignment(.center)
@@ -183,6 +183,15 @@ struct WidgetGallerySheet: View {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+    }
+
+    /// App Group 的情况（只在和工程里写的不一样时说一声）：一个都没有 → 主屏幕上的小组件读不到；
+    /// 重签改过名 → 自动改用的是哪一个（用户要求「允许自动 App Group 覆盖，兼容重签名」）
+    static var groupNote: String? {
+        guard let id = WidgetStore.groupIDs.first else {
+            return "重签时 App Group 权限被去掉了，主屏幕上的小组件读不到观看记录"
+        }
+        return id == WidgetStore.appGroup ? nil : "已自动改用重签后的 App Group：\(id)"
     }
 
     /// 系统的浅色 / 深色：看屏幕的（窗口那一层被 App 定成了深色）
