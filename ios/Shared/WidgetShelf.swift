@@ -8,8 +8,12 @@ import UIKit
 // 配色跟随系统浅色 / 深色；点一部打开它的详情页；预览直接放在「我的」页面里。
 // App（WidgetExport.swift）把要显示的几部写成一份 shelf.json：名字、名字下面那一行、打开详情页的链接，图缩好存成 JPEG，
 // 都放在 App 和小组件共用的 App Group 目录里；小组件只读，不联网。
-// App Group 的名字：AltStore / SideStore 重签时会改名（后面接上开发者团队号），新名字写在 Info.plist 的 ALTAppGroups 里，先看它。
-// 共享目录拿不到（重签时 App Group 权限没带上）：App 退回自己的缓存目录，「我的」里的预览照样能看，
+// App Group 的名字（用户要求「允许自动 App Group 覆盖，兼容重签名」）：重签工具常常给 App Group 改名（后面接团队号、
+// 或者按新的包名整个换掉），写死的名字就对不上了。所以不认死名字，自己找这个程序真正签进去的：
+// 可执行文件里代码签名的权限 → embedded.mobileprovision 里的权限 → AltStore / SideStore 的 ALTAppGroups → 工程里写的名字 →
+// 按新包名推的 group.<包名>；只留系统真给了目录的。App 往每一个拿得到的里面都写一份，小组件在自己拿得到的里面挑最新的一份
+// （App 和小组件各自被改成什么名字都对得上）。
+// 一个都拿不到（重签时 App Group 权限被去掉了）：App 退回自己的缓存目录，预览照样能看，
 // 主屏幕上的小组件读不到，显示「打开 Cuven」。
 
 enum WidgetShelfKind: String, Codable, Hashable {
@@ -60,37 +64,70 @@ enum WidgetStore {
     static let appGroup = "group.us.cuven.tv"
     static let shelfFile = "shelf.json"
 
-    /// 实际的 App Group：AltStore / SideStore 重签时改过名的写在 ALTAppGroups 里
-    static var groupID: String {
-        if let groups = Bundle.main.object(forInfoDictionaryKey: "ALTAppGroups") as? [String],
-           let first = groups.first(where: { !$0.isEmpty }) {
-            return first
+    /// 这个程序（App 或小组件）真正能用的 App Group，按可信的先后排；空的：重签时 App Group 权限被去掉了
+    static let groupIDs: [String] = {
+        let key = "com.apple.security.application-groups"
+        var found: [String] = []
+        func add(_ value: Any?) {
+            for id in (value as? [String]) ?? [] where !id.isEmpty && !found.contains(id) { found.append(id) }
         }
-        return appGroup
+        add(SignedEntitlements.executable()?[key])
+        add(SignedEntitlements.profile()?[key])
+        add(Bundle.main.object(forInfoDictionaryKey: "ALTAppGroups"))
+        add([WidgetStore.appGroup])
+        // 有的工具按新的包名起 App Group：group.<包名>（小组件的包名去掉最后一段就是 App 的）
+        if let id = Bundle.main.bundleIdentifier {
+            add(["group." + id])
+            if Bundle.main.bundleURL.pathExtension == "appex" {
+                add(["group." + id.split(separator: ".").dropLast().joined(separator: ".")])
+            }
+        }
+        return found.filter { FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: $0) != nil }
+    }()
+
+    /// 每个能用的 App Group 里的 Widget/ 目录
+    static var sharedDirectories: [URL] {
+        groupIDs.compactMap {
+            FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: $0)?
+                .appendingPathComponent("Widget", isDirectory: true)
+        }
     }
 
-    /// 共享目录（App Group 里的 Widget/）。nil：重签时 App Group 权限没带上，主屏幕上的小组件读不到
-    static var shared: URL? {
-        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupID)?
+    /// 第一个能用的共享目录。nil：主屏幕上的小组件读不到
+    static var shared: URL? { sharedDirectories.first }
+
+    /// 自己的缓存目录（App Group 一个都拿不到时，App 写在这里给预览用）
+    static var fallback: URL? {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
             .appendingPathComponent("Widget", isDirectory: true)
     }
 
-    /// 读写用的目录：共享目录，拿不到就是自己的缓存目录（App 里的预览照样能看）
-    static var directory: URL? {
-        shared ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
-            .appendingPathComponent("Widget", isDirectory: true)
+    /// App 写数据的地方：每个能用的共享目录；一个都没有就是自己的缓存目录
+    static var writeDirectories: [URL] {
+        let dirs = sharedDirectories
+        return dirs.isEmpty ? (fallback.map { [$0] } ?? []) : dirs
     }
 
+    /// 读图的目录：最近一次 load() 挑中的那一份所在的目录
+    private static var readDirectory: URL?
+
+    /// 在每个能读的目录里找 shelf.json，挑最新的一份（App 和小组件各自签进去的 App Group 可能不止一个）
     static func load() -> WidgetShelf? {
-        guard let dir = directory, let data = try? Data(contentsOf: dir.appendingPathComponent(shelfFile)) else { return nil }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        return try? decoder.decode(WidgetShelf.self, from: data)
+        var best: (shelf: WidgetShelf, dir: URL)?
+        for dir in writeDirectories {
+            guard let data = try? Data(contentsOf: dir.appendingPathComponent(shelfFile)),
+                  let shelf = try? decoder.decode(WidgetShelf.self, from: data) else { continue }
+            if best == nil || shelf.updated > best!.shelf.updated { best = (shelf, dir) }
+        }
+        readDirectory = best?.dir
+        return best?.shelf
     }
 
     /// 读一张缩好的图（读过的记在内存里：预览滚动、小组件几种尺寸一起画时不反复读盘）
     static func image(_ name: String?) -> UIImage? {
-        guard let name, !name.isEmpty, let dir = directory else { return nil }
+        guard let name, !name.isEmpty, let dir = readDirectory ?? writeDirectories.first else { return nil }
         let key = name as NSString
         if let hit = cache.object(forKey: key) { return hit }
         guard let img = UIImage(contentsOfFile: dir.appendingPathComponent(name).path) else { return nil }
@@ -103,4 +140,92 @@ enum WidgetStore {
         c.countLimit = 24
         return c
     }()
+}
+
+/// 这个程序签进去的权限（不用私有接口）：
+/// · executable()：可执行文件末尾的代码签名（LC_CODE_SIGNATURE 指过去的 SuperBlob）里 magic 0xfade7171 那一块 XML plist，
+///   就是重签工具最后写进去的权限，最准；
+/// · profile()：包里 embedded.mobileprovision（CMS 包着的 plist）的 Entitlements。
+enum SignedEntitlements {
+    static func executable() -> [String: Any]? {
+        guard let path = Bundle.main.executablePath, let file = FileHandle(forReadingAtPath: path) else { return nil }
+        defer { try? file.close() }
+        func read(_ offset: UInt64, _ count: Int) -> Data? {
+            guard count > 0, (try? file.seek(toOffset: offset)) != nil else { return nil }
+            return try? file.read(upToCount: count)
+        }
+        guard var header = read(0, 4096), header.count >= 32 else { return nil }
+        var base: UInt64 = 0
+        // 通用二进制（FAT_MAGIC，大端）：找 arm64 那一片
+        if header.u32be(0) == 0xcafe_babe {
+            let n = Int(header.u32be(4))
+            for i in 0..<n where 8 + i * 20 + 20 <= header.count && header.u32be(8 + i * 20) == 0x0100_000c {
+                base = UInt64(header.u32be(8 + i * 20 + 8))
+                break
+            }
+            guard base > 0, let slice = read(base, 4096) else { return nil }
+            header = slice
+        }
+        // 64 位 Mach-O（MH_MAGIC_64，小端）：头 32 字节，后面 ncmds 条加载命令
+        guard header.count >= 32, header.u32le(0) == 0xfeed_facf else { return nil }
+        let ncmds = Int(header.u32le(16))
+        let sizeofcmds = Int(header.u32le(20))
+        guard let commands = read(base, 32 + sizeofcmds) else { return nil }
+        var offset = 32
+        for _ in 0..<ncmds {
+            guard offset + 16 <= commands.count else { return nil }
+            let cmd = commands.u32le(offset)
+            let size = Int(commands.u32le(offset + 4))
+            if cmd == 0x1d {   // LC_CODE_SIGNATURE
+                let dataOffset = UInt64(commands.u32le(offset + 8))
+                let dataSize = Int(commands.u32le(offset + 12))
+                guard let blob = read(base + dataOffset, dataSize) else { return nil }
+                return entitlements(inSuperBlob: blob)
+            }
+            guard size > 0 else { return nil }
+            offset += size
+        }
+        return nil
+    }
+
+    static func profile() -> [String: Any]? {
+        guard let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
+              let data = try? Data(contentsOf: url),
+              let start = data.range(of: Data("<?xml".utf8)),
+              let end = data.range(of: Data("</plist>".utf8), in: start.lowerBound..<data.endIndex) else { return nil }
+        let xml = data.subdata(in: start.lowerBound..<end.upperBound)
+        let plist = (try? PropertyListSerialization.propertyList(from: xml, format: nil)) as? [String: Any]
+        return plist?["Entitlements"] as? [String: Any]
+    }
+
+    /// SuperBlob（大端）：magic 0xfade0cc0、长度、块数，后面每块 (类型, 偏移)；权限块 magic 0xfade7171、长度，后面是 XML plist
+    private static func entitlements(inSuperBlob d: Data) -> [String: Any]? {
+        guard d.count >= 12, d.u32be(0) == 0xfade_0cc0 else { return nil }
+        let count = Int(d.u32be(8))
+        for i in 0..<count {
+            let entry = 12 + i * 8
+            guard entry + 8 <= d.count else { break }
+            let at = Int(d.u32be(entry + 4))
+            guard at + 8 <= d.count, d.u32be(at) == 0xfade_7171 else { continue }
+            let length = Int(d.u32be(at + 4))
+            guard length > 8, at + length <= d.count else { continue }
+            let xml = d.subdata(in: (d.startIndex + at + 8)..<(d.startIndex + at + length))
+            return (try? PropertyListSerialization.propertyList(from: xml, format: nil)) as? [String: Any]
+        }
+        return nil
+    }
+}
+
+private extension Data {
+    func u32le(_ i: Int) -> UInt32 {
+        guard i >= 0, i + 4 <= count else { return 0 }
+        let s = startIndex + i
+        return UInt32(self[s]) | UInt32(self[s + 1]) << 8 | UInt32(self[s + 2]) << 16 | UInt32(self[s + 3]) << 24
+    }
+
+    func u32be(_ i: Int) -> UInt32 {
+        guard i >= 0, i + 4 <= count else { return 0 }
+        let s = startIndex + i
+        return UInt32(self[s]) << 24 | UInt32(self[s + 1]) << 16 | UInt32(self[s + 2]) << 8 | UInt32(self[s + 3])
+    }
 }

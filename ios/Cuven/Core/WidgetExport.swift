@@ -18,8 +18,8 @@ final class WidgetExport {
 
     /// 写出去的那一份（「我的」里的预览读它）
     private(set) var shelf: WidgetShelf?
-    /// App Group 的共享目录拿得到：重签时权限带上了，主屏幕上的小组件读得到
-    let sharedAvailable = WidgetStore.shared != nil
+    /// 有能用的 App Group（自己找出来的，重签改过名也认）：主屏幕上的小组件读得到
+    let sharedAvailable = !WidgetStore.groupIDs.isEmpty
 
     @ObservationIgnored private weak var model: AppModel?
     @ObservationIgnored private var pending: Task<Void, Never>?
@@ -56,8 +56,10 @@ final class WidgetExport {
     }
 
     private func export() async {
-        guard let model, let dir = WidgetStore.directory else { return }
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        // 每个能用的 App Group 都写一份（重签后 App 和小组件各自签进去的可能不一样）；图先下到第一个，再抄到别的
+        let dirs = WidgetStore.writeDirectories
+        guard let model, let dir = dirs.first else { return }
+        for d in dirs { try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true) }
         let (kind, picks) = Self.picks(model)
         var items: [WidgetItem] = []
         for (i, pick) in picks.enumerated() {
@@ -67,13 +69,18 @@ final class WidgetExport {
             items.append(item)
         }
         guard !Task.isCancelled else { return }
-        if let shelf, shelf.kind == kind, shelf.items == items { return }
+        let written = dirs.allSatisfy { FileManager.default.fileExists(atPath: $0.appendingPathComponent(WidgetStore.shelfFile).path) }
+        if written, let shelf, shelf.kind == kind, shelf.items == items { return }
         let next = WidgetShelf(kind: kind, items: items, updated: Date())
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         guard let data = try? encoder.encode(next) else { return }
-        try? data.write(to: dir.appendingPathComponent(WidgetStore.shelfFile), options: .atomic)
-        Self.prune(dir, keep: Set(items.flatMap { [$0.image, $0.hero].compactMap { $0 } }))
+        let keep = Set(items.flatMap { [$0.image, $0.hero].compactMap { $0 } })
+        for d in dirs {
+            if d != dir { Self.copy(keep, from: dir, to: d) }
+            try? data.write(to: d.appendingPathComponent(WidgetStore.shelfFile), options: .atomic)
+            Self.prune(d, keep: keep)
+        }
         shelf = next
         WidgetCenter.shared.reloadTimelines(ofKind: WidgetStore.kind)
     }
@@ -139,6 +146,15 @@ final class WidgetExport {
 
     nonisolated private static func digest(_ s: String) -> String {
         SHA256.hash(data: Data(s.utf8)).prefix(10).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// 图抄到别的共享目录（那边已经有的不抄）
+    private static func copy(_ names: Set<String>, from source: URL, to target: URL) {
+        for name in names {
+            let to = target.appendingPathComponent(name)
+            guard !FileManager.default.fileExists(atPath: to.path) else { continue }
+            try? FileManager.default.copyItem(at: source.appendingPathComponent(name), to: to)
+        }
     }
 
     /// 不再用的图删掉
