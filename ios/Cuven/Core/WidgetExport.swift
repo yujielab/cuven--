@@ -1,0 +1,151 @@
+import CryptoKit
+import Foundation
+import Observation
+import UIKit
+import WidgetKit
+
+// MARK: - 写给小组件（主屏幕小组件和「我的」里的预览）
+//
+// 用户要求的小组件（Shared/WidgetShelf.swift 写了确认下来的细节）：继续观看的前 6 部（每部剧只算最近那一集），
+// 一部没看完的都没有就是片库最新加入的 6 部。名字、名字下面那一行（和主页继续观看那排同一个说法）、打开详情页的链接，
+// 图缩好存成 JPEG（16:9 小图 640 宽；第一部另存一张没有字的大画面 1000 宽），写进 App Group 共享目录，再叫小组件刷新。
+// 播放进度、片库一变就排一次（连着变只写最后一次），退到后台马上写；内容没变不写、不叫刷新。
+
+@MainActor
+@Observable
+final class WidgetExport {
+    static let shared = WidgetExport()
+
+    /// 写出去的那一份（「我的」里的预览读它）
+    private(set) var shelf: WidgetShelf?
+    /// App Group 的共享目录拿得到：重签时权限带上了，主屏幕上的小组件读得到
+    let sharedAvailable = WidgetStore.shared != nil
+
+    @ObservationIgnored private weak var model: AppModel?
+    @ObservationIgnored private var pending: Task<Void, Never>?
+
+    private init() {
+        shelf = WidgetStore.load()
+    }
+
+    /// App 起来了：记下片库，先写一次
+    func attach(_ model: AppModel) {
+        self.model = model
+        schedule()
+    }
+
+    /// 播放进度、片库变了：等一会儿再写（连着变只写最后一次）
+    func schedule(after seconds: Double = 2) {
+        pending?.cancel()
+        pending = Task { [weak self] in
+            if seconds > 0 { try? await Task.sleep(for: .seconds(seconds)) }
+            guard !Task.isCancelled else { return }
+            await self?.export()
+        }
+    }
+
+    /// 退到后台：马上写（小组件接着显示刚才看到哪）
+    func flush() {
+        schedule(after: 0)
+    }
+
+    private struct Pick {
+        var item: WidgetItem
+        var art: URL?
+        var hero: URL?
+    }
+
+    private func export() async {
+        guard let model, let dir = WidgetStore.directory else { return }
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let (kind, picks) = Self.picks(model)
+        var items: [WidgetItem] = []
+        for (i, pick) in picks.enumerated() {
+            var item = pick.item
+            item.image = await Self.store(pick.art, in: dir, width: 640)
+            if i == 0 { item.hero = await Self.store(pick.hero ?? pick.art, in: dir, width: 1000) }
+            items.append(item)
+        }
+        guard !Task.isCancelled else { return }
+        if let shelf, shelf.kind == kind, shelf.items == items { return }
+        let next = WidgetShelf(kind: kind, items: items, updated: Date())
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        guard let data = try? encoder.encode(next) else { return }
+        try? data.write(to: dir.appendingPathComponent(WidgetStore.shelfFile), options: .atomic)
+        Self.prune(dir, keep: Set(items.flatMap { [$0.image, $0.hero].compactMap { $0 } }))
+        shelf = next
+        WidgetCenter.shared.reloadTimelines(ofKind: WidgetStore.kind)
+    }
+
+    /// 要显示哪几部：继续观看（片库里找得到的），没有就是最新加入
+    private static func picks(_ model: AppModel) -> (WidgetShelfKind, [Pick]) {
+        var out: [Pick] = []
+        var seen = Set<String>()
+        for e in model.playback.continueWatching {
+            guard out.count < 6 else { break }
+            let line = PlayerPanelData.remainingLabel(e)
+            if let sp = e.seriesPath {
+                guard let s = model.series.first(where: { $0.path == sp }), seen.insert("s:" + sp).inserted else { continue }
+                let art = model.seriesWideArt(s).url
+                out.append(Pick(item: WidgetItem(id: "s:" + sp, title: e.title, line: line,
+                                                 link: DeepLink.series(path: s.path).absoluteString),
+                                art: art, hero: art))
+            } else if let v = model.video(path: e.path) {
+                guard seen.insert("m:" + v.path).inserted else { continue }
+                out.append(Pick(item: WidgetItem(id: "m:" + v.path, title: e.title, line: line,
+                                                 link: DeepLink.movie(path: v.path, tmdbID: model.meta(v)?.id).absoluteString),
+                                art: model.wideArt(v), hero: TMDBImage.url(model.backgroundArtString(v), "w1280")))
+            }
+        }
+        if !out.isEmpty { return (.continueWatching, out) }
+        for v in model.movies.prefix(6) {
+            let line = model.year(v).map { "最新加入 · \($0)" } ?? "最新加入"
+            out.append(Pick(item: WidgetItem(id: "m:" + v.path, title: model.title(v), line: line,
+                                             link: DeepLink.movie(path: v.path, tmdbID: model.meta(v)?.id).absoluteString),
+                            art: model.wideArt(v), hero: TMDBImage.url(model.backgroundArtString(v), "w1280")))
+        }
+        return (.newest, out)
+    }
+
+    /// 下载一张图、缩到 width 像素宽、存成 JPEG；同一张图（地址 + 宽）存过就不再下
+    private static func store(_ url: URL?, in dir: URL, width: CGFloat) async -> String? {
+        guard let url else { return nil }
+        let name = "art-" + digest(url.absoluteString + "@\(Int(width))") + ".jpg"
+        let file = dir.appendingPathComponent(name)
+        if FileManager.default.fileExists(atPath: file.path) { return name }
+        guard let result = try? await URLSession.shared.data(from: url) else { return nil }
+        let (data, response) = result
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) { return nil }
+        let jpeg = await Task.detached(priority: .utility) { () -> Data? in
+            guard let image = UIImage(data: data) else { return nil }
+            return WidgetExport.downscale(image, width: width).jpegData(compressionQuality: 0.82)
+        }.value
+        guard let jpeg, (try? jpeg.write(to: file, options: .atomic)) != nil else { return nil }
+        return name
+    }
+
+    nonisolated private static func downscale(_ image: UIImage, width: CGFloat) -> UIImage {
+        let pixels = image.size.width * image.scale
+        guard pixels > width else { return image }
+        let size = CGSize(width: width, height: (image.size.height * image.scale * width / pixels).rounded())
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            image.draw(in: CGRect(origin: .zero, size: size))
+        }
+    }
+
+    nonisolated private static func digest(_ s: String) -> String {
+        SHA256.hash(data: Data(s.utf8)).prefix(10).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// 不再用的图删掉
+    private static func prune(_ dir: URL, keep: Set<String>) {
+        guard let files = try? FileManager.default.contentsOfDirectory(atPath: dir.path) else { return }
+        for f in files where f.hasPrefix("art-") && !keep.contains(f) {
+            try? FileManager.default.removeItem(at: dir.appendingPathComponent(f))
+        }
+    }
+}

@@ -1,0 +1,273 @@
+import SwiftUI
+import UIKit
+import WidgetKit
+
+// MARK: - 小组件的画面（主屏幕小组件和「我的」里的预览共用）
+//
+// 照用户发的 Apple TV 继续观看小组件：
+// · 小号：右上角字标，一张 16:9 小图，下面片名、一行灰字；点哪儿都打开这一部。
+// · 中号：两部并排，各自一张小图、片名、灰字。
+// · 大号：顶上一张没有字的大画面（第一部）铺满，片名、灰字压在左下，白色字标在右上；底下一行一部
+//   （小图、片名、灰字，行间细线从字那一列开始）。小组件越高行数越多（大画面高度不变，多出来的高度全给行）。
+// · 特大（iPad）：左半边大画面，右半边一行一部。
+// 右上角的 Apple tv 标换成 Cuven 字标。配色跟随系统：浅色白底黑字、深色深灰底白字，灰字两种都是中灰。
+// 主屏幕「着色 / 透明」样式下图片去色（系统给字和字标上色）。
+
+/// 小组件的配色（跟随系统浅色 / 深色）
+struct CuvenWidgetPalette {
+    let dark: Bool
+
+    var background: Color { dark ? Color(red: 0.11, green: 0.11, blue: 0.12) : .white }
+    var title: Color { dark ? .white : .black }
+    var secondary: Color { dark ? Color(white: 0.56) : Color(white: 0.54) }
+    var hairline: Color { dark ? Color.white.opacity(0.12) : Color.black.opacity(0.1) }
+    var stroke: Color { dark ? Color.white.opacity(0.1) : Color.black.opacity(0.07) }
+    var placeholder: Color { dark ? Color(white: 0.2) : Color(white: 0.9) }
+}
+
+/// 一个小组件的画面。size：小组件多大（点）；底色由外面画（小组件里是 containerBackground，预览里自己画）
+struct CuvenWidgetView: View {
+    let shelf: WidgetShelf
+    let family: WidgetFamily
+    let size: CGSize
+
+    @Environment(\.colorScheme) private var scheme
+
+    private static let fallbackURL = URL(string: "cuven://")!
+
+    var body: some View {
+        let p = CuvenWidgetPalette(dark: scheme == .dark)
+        Group {
+            if shelf.items.isEmpty {
+                empty(p)
+            } else {
+                switch family {
+                case .systemSmall:
+                    small(p)
+                case .systemMedium:
+                    medium(p)
+                case .systemExtraLarge:
+                    extraLarge(p)
+                default:
+                    large(p)
+                }
+            }
+        }
+        .frame(width: size.width, height: size.height, alignment: .topLeading)
+    }
+
+    // MARK: 小号
+
+    private func small(_ p: CuvenWidgetPalette) -> some View {
+        let k = size.width / 158
+        let pad = 15 * k
+        let item = shelf.items[0]
+        return VStack(alignment: .leading, spacing: 0) {
+            mark(15 * k, p.title)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+            Spacer(minLength: 4 * k)
+            thumb(item, width: size.width - pad * 2, k: k, p: p)
+            Spacer(minLength: 6 * k)
+            titles(item, k: k, titleSize: 14, p: p)
+        }
+        .padding(EdgeInsets(top: 12 * k, leading: pad, bottom: 13 * k, trailing: pad))
+        .widgetURL(item.url)
+    }
+
+    // MARK: 中号
+
+    private func medium(_ p: CuvenWidgetPalette) -> some View {
+        let k = size.width / 338
+        let pad = 16 * k
+        let gap = 16 * k
+        let column = (size.width - pad * 2 - gap) / 2
+        return VStack(alignment: .leading, spacing: 0) {
+            mark(15 * k, p.title)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+            Spacer(minLength: 4 * k)
+            HStack(alignment: .top, spacing: gap) {
+                ForEach(Array(shelf.items.prefix(2))) { item in
+                    Link(destination: item.url ?? Self.fallbackURL) {
+                        VStack(alignment: .leading, spacing: 8 * k) {
+                            thumb(item, width: column, k: k, p: p)
+                            titles(item, k: k, titleSize: 14, p: p)
+                        }
+                        .frame(width: column, alignment: .leading)
+                    }
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(EdgeInsets(top: 12 * k, leading: pad, bottom: 12 * k, trailing: pad))
+    }
+
+    // MARK: 大号
+
+    private func large(_ p: CuvenWidgetPalette) -> some View {
+        let k = size.width / 338
+        // 大画面的高：普通大号约占一半；更高的小组件里不再长，多出来的都给行
+        let heroHeight = min(size.height * 0.53, size.width * 0.56).rounded()
+        let first = shelf.items[0]
+        let artWidth = (size.width * 0.3).rounded()
+        let area = size.height - heroHeight - 12 * k
+        let slots = max(1, Int(area / (artWidth * 9 / 16 + 18 * k)))
+        return VStack(spacing: 0) {
+            Link(destination: first.url ?? Self.fallbackURL) {
+                hero(first, width: size.width, height: heroHeight, k: k)
+            }
+            rows(Array(shelf.items.dropFirst().prefix(slots)), slots: slots, height: area, artWidth: artWidth, k: k, p: p)
+                .padding(.vertical, 6 * k)
+            Spacer(minLength: 0)
+        }
+    }
+
+    // MARK: 特大（iPad）
+
+    private func extraLarge(_ p: CuvenWidgetPalette) -> some View {
+        let k = size.height / 354
+        let heroWidth = (size.width * 0.5).rounded()
+        let first = shelf.items[0]
+        let artWidth = ((size.width - heroWidth) * 0.36).rounded()
+        let area = size.height - 24 * k
+        let slots = max(1, Int(area / (artWidth * 9 / 16 + 18 * k)))
+        return HStack(spacing: 0) {
+            Link(destination: first.url ?? Self.fallbackURL) {
+                hero(first, width: heroWidth, height: size.height, k: k)
+            }
+            rows(Array(shelf.items.dropFirst().prefix(slots)), slots: slots, height: area, artWidth: artWidth, k: k, p: p)
+                .frame(width: size.width - heroWidth)
+                .padding(.vertical, 12 * k)
+        }
+    }
+
+    // MARK: 一部都没有
+
+    private func empty(_ p: CuvenWidgetPalette) -> some View {
+        let k = min(size.width, size.height) / 158
+        return VStack(alignment: .leading, spacing: 4 * k) {
+            mark(15 * k, p.title)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+            Spacer(minLength: 0)
+            Text("打开 Cuven 开始看片")
+                .font(.system(size: 15 * k, weight: .semibold))
+                .foregroundStyle(p.title)
+            Text("没看完的电影和剧集会显示在这里")
+                .font(.system(size: 11 * k, weight: .semibold))
+                .foregroundStyle(p.secondary)
+        }
+        .lineLimit(2)
+        .padding(16 * k)
+        .widgetURL(Self.fallbackURL)
+    }
+
+    // MARK: 零件
+
+    /// 右上角的字标（代替 Apple tv 标）
+    private func mark(_ size: CGFloat, _ color: Color) -> some View {
+        Text(verbatim: "Cuven")
+            .font(.system(size: size, weight: .heavy))
+            .tracking(-0.03 * size)
+            .foregroundStyle(color)
+            .widgetAccentable()
+            .accessibilityHidden(true)
+    }
+
+    /// 16:9 小图：圆角、一圈很淡的边、一点投影（和截图一样像一张卡）
+    private func thumb(_ item: WidgetItem, width: CGFloat, k: CGFloat, p: CuvenWidgetPalette) -> some View {
+        let height = (width * 9 / 16).rounded()
+        let shape = RoundedRectangle(cornerRadius: 7 * k, style: .continuous)
+        return ZStack {
+            p.placeholder
+            if let image = WidgetStore.image(item.image) {
+                Image(uiImage: image)
+                    .resizable()
+                    .widgetAccentedRenderingMode(.desaturated)
+                    .aspectRatio(contentMode: .fill)
+                    .frame(width: width, height: height)
+            }
+        }
+        .frame(width: width, height: height)
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(p.stroke, lineWidth: 0.5))
+        .shadow(color: Color.black.opacity(p.dark ? 0.3 : 0.14), radius: 5 * k, y: 2 * k)
+        .accessibilityHidden(true)
+    }
+
+    /// 片名 + 灰字
+    private func titles(_ item: WidgetItem, k: CGFloat, titleSize: CGFloat, p: CuvenWidgetPalette) -> some View {
+        VStack(alignment: .leading, spacing: 2 * k) {
+            Text(item.title)
+                .font(.system(size: titleSize * k, weight: .semibold))
+                .foregroundStyle(p.title)
+            Text(item.line)
+                .font(.system(size: 11 * k, weight: .semibold))
+                .foregroundStyle(p.secondary)
+        }
+        .lineLimit(1)
+        .accessibilityElement(children: .combine)
+    }
+
+    /// 大画面：没有字的剧照铺满，下半截压暗，片名和灰字压在左下，白色字标在右上
+    private func hero(_ item: WidgetItem, width: CGFloat, height: CGFloat, k: CGFloat) -> some View {
+        ZStack(alignment: .bottomLeading) {
+            Color(white: 0.14)
+            if let image = WidgetStore.image(item.hero) ?? WidgetStore.image(item.image) {
+                Image(uiImage: image)
+                    .resizable()
+                    .widgetAccentedRenderingMode(.desaturated)
+                    .aspectRatio(contentMode: .fill)
+                    .frame(width: width, height: height)
+            }
+            LinearGradient(colors: [Color.black.opacity(0.08), Color.black.opacity(0.72)], startPoint: .top, endPoint: .bottom)
+            VStack(alignment: .leading, spacing: 4 * k) {
+                Text(item.title)
+                    .font(.system(size: 20 * k, weight: .semibold))
+                    .foregroundStyle(Color.white)
+                Text(item.line)
+                    .font(.system(size: 12 * k, weight: .semibold))
+                    .foregroundStyle(Color.white.opacity(0.72))
+            }
+            .lineLimit(1)
+            .padding(.horizontal, 16 * k)
+            .padding(.bottom, 14 * k)
+            .accessibilityElement(children: .combine)
+        }
+        .frame(width: width, height: height)
+        .clipped()
+        .overlay(alignment: .topTrailing) {
+            mark(17 * k, .white)
+                .padding(.top, 12 * k)
+                .padding(.trailing, 16 * k)
+        }
+    }
+
+    /// 一行一部：小图、片名、灰字；行间细线从字那一列开始。slots 行平分 height（不够的空着）
+    private func rows(_ items: [WidgetItem], slots: Int, height: CGFloat, artWidth: CGFloat, k: CGFloat,
+                      p: CuvenWidgetPalette) -> some View {
+        let rowHeight = height / CGFloat(max(1, slots))
+        let pad = 16 * k
+        let gap = 14 * k
+        return VStack(spacing: 0) {
+            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                Link(destination: item.url ?? Self.fallbackURL) {
+                    HStack(spacing: gap) {
+                        thumb(item, width: artWidth, k: k, p: p)
+                        titles(item, k: k, titleSize: 17, p: p)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, pad)
+                    .frame(height: rowHeight)
+                    .overlay(alignment: .bottom) {
+                        if index < items.count - 1 {
+                            Rectangle()
+                                .fill(p.hairline)
+                                .frame(height: 0.5)
+                                .padding(.leading, pad + artWidth + gap)
+                                .padding(.trailing, pad)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

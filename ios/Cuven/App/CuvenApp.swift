@@ -213,7 +213,15 @@ struct RootView: View {
             tab = .home
             model.openLink(url)
         }
-        .onChange(of: model.movies.count) { _, _ in model.retryPendingLink() }
+        .onChange(of: model.movies.count) { _, _ in
+            model.retryPendingLink()
+            // 小组件：片库载入了，继续观看找得到片子、没有继续观看时有最新加入
+            WidgetExport.shared.schedule()
+        }
+        .onChange(of: model.series.count) { _, _ in
+            model.retryPendingLink()
+            WidgetExport.shared.schedule()
+        }
         .alert("没有找到这部影片", isPresented: Binding(get: { model.linkMissing }, set: { model.linkMissing = $0 })) {
             Button("好", role: .cancel) {}
         } message: {
@@ -244,6 +252,8 @@ struct RootView: View {
         // 登录以后才开始取片库（登录页盖着的时候不在后面下载整个片库）
         .onAppear {
             if !account.loginRequired || account.isLoggedIn { model.start() }
+            // 小组件（继续观看 / 最新加入）：记下片库，先写一次
+            WidgetExport.shared.attach(model)
             // 编辑推荐预告片的后台下载：一启动就接上（上次没下完的接着下，App 不在时下完的这时交回来）
             TrailerCache.shared.start()
             // 弱网预先缓存（详情页「预先画面质量处理」「下载」）的后台下载：一样接上
@@ -284,6 +294,8 @@ struct RootView: View {
                 RequestStore.shared.appBecameActive()
             } else if phase == .background {
                 RequestStore.shared.scheduleBackgroundRefresh()
+                // 小组件接着显示刚才看到哪
+                WidgetExport.shared.flush()
             }
         }
     }
