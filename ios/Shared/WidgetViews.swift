@@ -10,7 +10,8 @@ import WidgetKit
 // · 大号：顶上一张没有字的大画面（第一部）铺满，片名、灰字压在左下，白色字标在右上；底下一行一部
 //   （小图、片名、灰字，行间细线从字那一列开始）。小组件越高行数越多（大画面高度不变，多出来的高度全给行）。
 // · 特大（iPad）：左半边大画面，右半边一行一部。
-// 右上角的 Apple tv 标换成 Cuven 字标。配色跟随系统：浅色白底黑字、深色深灰底白字，灰字两种都是中灰。
+// 右上角的 Apple tv 标换成 Cuven 的字标，后来用户要求改成「Cuven Today」、用 Playfair Display Black 900 Italic
+// （Shared/Fonts/，OFL；App 和小组件的 Info.plist 都登记了 UIAppFonts）。配色跟随系统：浅色白底黑字、深色深灰底白字，灰字两种都是中灰。
 // 主屏幕「着色 / 透明」样式下图片去色（系统给字和字标上色）。
 //
 // 形变（用户要求小组件页换尺寸时「无缝形变」，后来又要「增强无缝衔接和过渡效果」）：几种尺寸不是各画一套，
@@ -123,7 +124,7 @@ struct CuvenWidgetView: View {
     private func empty(_ p: CuvenWidgetPalette) -> some View {
         let k = min(size.width, size.height) / 158
         return VStack(alignment: .leading, spacing: 4 * k) {
-            WidgetMark(size: 15 * k, hero: 0, dark: p.dark)
+            WidgetMark(size: 16 * k, hero: 0, dark: p.dark)
                 .frame(maxWidth: .infinity, alignment: .trailing)
                 .accessibilityHidden(true)
             Spacer(minLength: 0)
@@ -198,6 +199,9 @@ struct WidgetArrangement {
     /// 一行字大约多高
     private static func lh(_ font: CGFloat) -> CGFloat { font * 1.19 }
 
+    /// 字标那一行多高（Playfair Display：上 1.082、下 0.251 个字号）
+    private static func markLine(_ font: CGFloat) -> CGFloat { font * 1.333 }
+
     /// 片名 + 灰字那一块大约多高
     private static func block(_ title: CGFloat, _ line: CGFloat, _ spacing: CGFloat) -> CGFloat {
         lh(title) + spacing + lh(line)
@@ -222,8 +226,8 @@ struct WidgetArrangement {
         let artW = max(1, w - pad * 2)
         let artH = (artW * 9 / 16).rounded()
         let t = 14 * k, l = 11 * k, s = 2 * k
-        let free = h - 12 * k - 13 * k - lh(15 * k) - artH - block(t, l, s)
-        let artY = 12 * k + lh(15 * k) + max(4 * k, free / 2)
+        let free = h - 12 * k - 13 * k - markLine(16 * k) - artH - block(t, l, s)
+        let artY = 12 * k + markLine(16 * k) + max(4 * k, free / 2)
         let textY = artY + artH + max(6 * k, free / 2)
         var pieces: [Piece] = []
         for i in 0..<count {
@@ -232,7 +236,7 @@ struct WidgetArrangement {
                                 text: CGRect(x: x, y: textY, width: artW, height: 0), titleSize: t, lineSize: l, spacing: s,
                                 visible: i == 0 ? 1 : 0, tap: nil))
         }
-        return WidgetArrangement(pieces: pieces, mark: Mark(trailing: w - pad, top: 12 * k, size: 15 * k, hero: 0),
+        return WidgetArrangement(pieces: pieces, mark: Mark(trailing: w - pad, top: 12 * k, size: 16 * k, hero: 0),
                                  lines: hiddenLines(size, x: pad, width: artW), unit: k)
     }
 
@@ -245,8 +249,8 @@ struct WidgetArrangement {
         let artH = (column * 9 / 16).rounded()
         let t = 14 * k, l = 11 * k, s = 2 * k
         let textGap = 8 * k
-        let free = h - 24 * k - (lh(15 * k) + artH + textGap + block(t, l, s))
-        let artY = 12 * k + lh(15 * k) + max(4 * k, free / 2)
+        let free = h - 24 * k - (markLine(16 * k) + artH + textGap + block(t, l, s))
+        let artY = 12 * k + markLine(16 * k) + max(4 * k, free / 2)
         var pieces: [Piece] = []
         for i in 0..<count {
             let x = pad + CGFloat(i % 2) * (column + gap)
@@ -256,7 +260,7 @@ struct WidgetArrangement {
                                 text: CGRect(x: x, y: y + artH + textGap, width: column, height: 0),
                                 titleSize: t, lineSize: l, spacing: s, visible: i < 2 ? 1 : 0, tap: i < 2 ? tap : nil))
         }
-        return WidgetArrangement(pieces: pieces, mark: Mark(trailing: w - pad, top: 12 * k, size: 15 * k, hero: 0),
+        return WidgetArrangement(pieces: pieces, mark: Mark(trailing: w - pad, top: 12 * k, size: 16 * k, hero: 0),
                                  lines: hiddenLines(size, x: pad, width: column), unit: k)
     }
 
@@ -314,7 +318,7 @@ struct WidgetArrangement {
             Line(rect: CGRect(x: textX, y: rowsTop + CGFloat(r + 1) * rowH - 0.25, width: textW, height: 0.5),
                  visible: r < shownRows - 1 ? 1 : 0)
         }
-        return WidgetArrangement(pieces: pieces, mark: Mark(trailing: hero.maxX - pad, top: 12 * k, size: 17 * k, hero: 1),
+        return WidgetArrangement(pieces: pieces, mark: Mark(trailing: hero.maxX - pad, top: 12 * k, size: 18 * k, hero: 1),
                                  lines: lines, unit: k)
     }
 }
@@ -406,7 +410,7 @@ private struct WidgetTitles: View, Animatable {
     }
 }
 
-/// 右上角的字标：大小和颜色（白底上的黑 ↔ 大画面上的白）都能连续地变
+/// 右上角的字标「Cuven Today」（Playfair Display Black 900 Italic）：大小和颜色（白底上的黑 ↔ 大画面上的白）都能连续地变
 private struct WidgetMark: View, Animatable {
     var size: CGFloat
     var hero: CGFloat
@@ -423,9 +427,10 @@ private struct WidgetMark: View, Animatable {
     var body: some View {
         let h = Double(min(1, max(0, hero)))
         let base: Double = dark ? 1 : 0
-        return Text(verbatim: "Cuven")
-            .font(.system(size: max(1, size), weight: .heavy))
-            .tracking(-0.03 * size)
+        return Text(verbatim: "Cuven Today")
+            .font(.custom("PlayfairDisplay-BlackItalic", fixedSize: max(1, size)))
+            .lineLimit(1)
+            .fixedSize()
             .foregroundStyle(Color(white: base + (1 - base) * h))
             .widgetAccentable()
     }
