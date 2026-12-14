@@ -835,8 +835,9 @@ struct HomeFinale: View {
 }
 
 /// 一排 16:9 的卡，首尾相接地慢慢横着走（每秒约 16 点；一圈是这一行的长度，内容排三遍，接缝看不出来）。
-/// 用 30 帧的 TimelineView 推（不是一直跑满屏幕刷新率的无限动画），卡那一排单独成一块、内容不变就不重算；
-/// 停下（不在屏上、按了暂停）再走时从停下的地方接着走，不跳
+/// 按屏幕的刷新率推（用户要求「改进流畅程度、不降低视觉效果」：以前限 30 帧，ProMotion 屏上每 4 帧才挪一下、
+/// 一下 1.6 像素，慢慢走的一排图看着一顿一顿的）。卡那一排单独成一块、内容不变就不重算，每帧只改位移；
+/// 不在屏上、按了暂停就停；再走时从停下的地方接着走，不跳
 struct TileMarquee: View {
     let tiles: [FinaleTile]
     let tileW: CGFloat
@@ -853,7 +854,7 @@ struct TileMarquee: View {
     var body: some View {
         let unit = (tileW + gap) * CGFloat(tiles.count)
         let row = TileRow(tiles: tiles, tileW: tileW, gap: gap).equatable()
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !running || tiles.count < 2)) { ctx in
+        TimelineView(.animation(paused: !running || tiles.count < 2)) { ctx in
             let t = elapsed + (running ? max(0, ctx.date.timeIntervalSince(since)) : 0)
             let travel = unit > 0 ? CGFloat((t * 16).truncatingRemainder(dividingBy: Double(unit))) : 0
             row.offset(x: shift + (rightward ? travel - unit : -travel))

@@ -33,6 +33,8 @@ struct CuvenApp: App {
         // 晃动反馈（报告问题）：开始听晃动，报告里写登录状态
         FeedbackCenter.shared.account = acc
         FeedbackCenter.shared.start()
+        // 主线程卡顿记录（Release 包里也开；记进晃动报告）
+        StallWatch.shared.start()
         let first = WelcomePeelGate.showsAtLaunch(acc)
         _peel = State(initialValue: first)
         _peelBlur = State(initialValue: first)
