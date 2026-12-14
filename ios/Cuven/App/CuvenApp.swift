@@ -302,10 +302,14 @@ struct RootView: View {
                 NetworkAuto.shared.appBecameActive()
                 RequestStore.shared.appBecameActive()
                 CloudSync.shared.appActive()
+                // 看片流量报给账户服务（风控）：没报的先报，之后每 5 分钟一次
+                UsageReporter.shared.appActive()
             } else if phase == .background {
                 RequestStore.shared.scheduleBackgroundRefresh()
                 // 没写上云端的片单、进度、设置马上写
                 CloudSync.shared.appBackground()
+                // 没报的看片流量马上报
+                UsageReporter.shared.appBackground()
                 // 小组件接着显示刚才看到哪
                 WidgetExport.shared.flush()
             }
