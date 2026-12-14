@@ -196,8 +196,8 @@ struct WidgetArrangement {
         }
     }
 
-    /// 一行字大约多高
-    private static func lh(_ font: CGFloat) -> CGFloat { font * 1.19 }
+    /// 一行字大约多高：片名多是中文（苹方），一行比 SF 的 1.19 高，真机量下来约 1.25 个字号
+    private static func lh(_ font: CGFloat) -> CGFloat { font * 1.26 }
 
     /// 字标那一行多高（Playfair Display：上 1.082、下 0.251 个字号）
     private static func markLine(_ font: CGFloat) -> CGFloat { font * 1.333 }
@@ -213,6 +213,21 @@ struct WidgetArrangement {
         return max(1, Int(min(area / row, 12)))
     }
 
+    /// 小号、中号的字标顶：Playfair 的大写字母顶在它下面 6 左右，离上沿正好 16，跟两边一样
+    private static let markTop: CGFloat = 10
+
+    /// 小号、中号竖着的节奏：上面字标，中间图，下面片名 + 灰字。灰字的行框底离下沿 14（字的底再往上 2 左右，
+    /// 看着跟上边、两边一样是 16，用户要求「中卡片底部要充分留白」）。图最高 16:9，放不下就截短一点
+    /// （中号大约 2.1 : 1、小号 1.86 : 1），不挤掉底下的留白；高出来的地方上下平分
+    private static func stack(h: CGFloat, k: CGFloat, artW: CGFloat, block: CGFloat) -> (artY: CGFloat, artH: CGFloat, textY: CGFloat) {
+        let textGap = 6 * k
+        let top = markTop * k + markLine(16 * k) + 4 * k
+        let room = h - 14 * k - block - textGap - top
+        let artH = max(1, min((artW * 9 / 16).rounded(), room.rounded(.down)))
+        let artY = top + max(0, room - artH) / 2
+        return (artY, artH, artY + artH + textGap)
+    }
+
     /// 用不上的细线：放在下边框外
     private static func hiddenLines(_ size: CGSize, x: CGFloat, width: CGFloat) -> [Line] {
         (0..<maxLines).map { _ in Line(rect: CGRect(x: x, y: size.height + 24, width: max(1, width), height: 0.5), visible: 0) }
@@ -224,11 +239,8 @@ struct WidgetArrangement {
         let k = max(0.01, w / 158)
         let pad = 15 * k
         let artW = max(1, w - pad * 2)
-        let artH = (artW * 9 / 16).rounded()
         let t = 14 * k, l = 11 * k, s = 2 * k
-        let free = h - 12 * k - 13 * k - markLine(16 * k) - artH - block(t, l, s)
-        let artY = 12 * k + markLine(16 * k) + max(4 * k, free / 2)
-        let textY = artY + artH + max(6 * k, free / 2)
+        let (artY, artH, textY) = stack(h: h, k: k, artW: artW, block: block(t, l, s))
         var pieces: [Piece] = []
         for i in 0..<count {
             let x = i == 0 ? pad : w + 16 * k + CGFloat(i - 1) * (artW + 16 * k)
@@ -236,31 +248,29 @@ struct WidgetArrangement {
                                 text: CGRect(x: x, y: textY, width: artW, height: 0), titleSize: t, lineSize: l, spacing: s,
                                 visible: i == 0 ? 1 : 0, tap: nil))
         }
-        return WidgetArrangement(pieces: pieces, mark: Mark(trailing: w - pad, top: 12 * k, size: 16 * k, hero: 0),
+        return WidgetArrangement(pieces: pieces, mark: Mark(trailing: w - pad, top: markTop * k, size: 16 * k, hero: 0),
                                  lines: hiddenLines(size, x: pad, width: artW), unit: k)
     }
 
-    // 中号：两部并排；第三部往后排在下边框外
+    // 中号：两部并排；第三部往后排在下边框外。上下的节奏跟小号一样（stack）
     private static func medium(_ size: CGSize, _ count: Int) -> WidgetArrangement {
         let w = size.width, h = size.height
         let k = max(0.01, w / 338)
         let pad = 16 * k, gap = 16 * k
         let column = max(1, (w - pad * 2 - gap) / 2)
-        let artH = (column * 9 / 16).rounded()
         let t = 14 * k, l = 11 * k, s = 2 * k
-        let textGap = 8 * k
-        let free = h - 24 * k - (markLine(16 * k) + artH + textGap + block(t, l, s))
-        let artY = 12 * k + markLine(16 * k) + max(4 * k, free / 2)
+        let b = block(t, l, s)
+        let (artY, artH, textY) = stack(h: h, k: k, artW: column, block: b)
         var pieces: [Piece] = []
         for i in 0..<count {
             let x = pad + CGFloat(i % 2) * (column + gap)
             let y = i < 2 ? artY : h + 16 * k + CGFloat((i - 2) / 2) * (artH + 48 * k)
-            let tap = CGRect(x: x, y: artY, width: column, height: artH + textGap + block(t, l, s))
+            let tap = CGRect(x: x, y: artY, width: column, height: textY - artY + b)
             pieces.append(Piece(art: CGRect(x: x, y: y, width: column, height: artH), radius: 7 * k, hero: 0,
-                                text: CGRect(x: x, y: y + artH + textGap, width: column, height: 0),
+                                text: CGRect(x: x, y: y + textY - artY, width: column, height: 0),
                                 titleSize: t, lineSize: l, spacing: s, visible: i < 2 ? 1 : 0, tap: i < 2 ? tap : nil))
         }
-        return WidgetArrangement(pieces: pieces, mark: Mark(trailing: w - pad, top: 12 * k, size: 16 * k, hero: 0),
+        return WidgetArrangement(pieces: pieces, mark: Mark(trailing: w - pad, top: markTop * k, size: 16 * k, hero: 0),
                                  lines: hiddenLines(size, x: pad, width: column), unit: k)
     }
 
