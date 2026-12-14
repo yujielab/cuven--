@@ -11,6 +11,8 @@ enum Perf {
     static func log(_ message: String) {
         logger.info("\(message, privacy: .public)")
         file(message)
+        // 报告问题（晃动反馈）时带上最近的这些行：Release 包不写文件，这里留一份在内存里
+        FeedbackLog.append(message)
     }
 
     static func ms(since t: Date) -> Int { Int(Date().timeIntervalSince(t) * 1000) }
