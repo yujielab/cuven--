@@ -364,7 +364,6 @@ struct AccountView: View {
             // 小组件页（用户要求专门一页：上方无缝形变的预览、底部小 / 中 / 大滑块；WidgetPreview.swift）
             NavigationLink {
                 WidgetStudioView()
-                    .duoHidesTabBar()
                     .dsSoftTopEdge()
             } label: {
                 AccountRow(icon: "square.grid.2x2", title: "小组件") { AccountChevron() }
