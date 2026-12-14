@@ -409,7 +409,8 @@ private struct HomeContinueRow: View {
     private func continueWatching(_ m: DSMetrics) -> some View {
         let entries = model.playback.continueWatching
         if !entries.isEmpty {
-            DSSection(title: "继续观看", metrics: m) {
+            // 用户要求标题改成「继续观看丨查看您的收藏 >」：后半截点进「想看」（App 里收藏的那张清单）
+            DSSection(title: "继续观看", metrics: m, link: DSSectionLink(title: "查看您的收藏", route: .shelf(.watchlist))) {
                 DSShelf(metrics: m) {
                     ForEach(entries) { e in
                         let art = continueArt(e)
