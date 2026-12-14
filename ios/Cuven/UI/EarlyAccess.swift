@@ -15,7 +15,8 @@ import UIKit
 //   透明网页里（EarlyAccessFilm.swift；用户要求「信封转场严格按照原 html 的来」，以前这里是 SwiftUI 的 2.5D 近似），
 //   停在灰色台面上，底下一个「Back」。网页做不了时退回原版的文字切换：句子一个词一个词收走，换成「You’re on the list.」。
 //   减弱动态效果时不抖，寄信直接停在最后一帧（原版的 skip）。
-// · 密码和注册账户同一条规矩（PasswordHash.isStrong：至少 8 个字符，有字母和数字），只在本机做 PBKDF2，交出去的是哈希。
+// · 密码：注册账户那条规矩（PasswordHash.isStrong：至少 8 个字符，有字母和数字）之上，用户要求「需要一个大写字母或一个特殊字符」
+//   （EarlyAccessPassword）；填了但还不合规矩时，句子下面那行先轻轻说缺哪一样，交的时候才算填错。只在本机做 PBKDF2，交出去的是哈希。
 // · 交到哪：EarlyAccessAPI.submit。后端等用户给源码再接；接上以前不联网（只在本机走一遍，好在真机上看界面和动画），
 //   面板下面那行小字写明 nothing is sent yet。
 
@@ -93,6 +94,19 @@ enum EarlyAccessAPI {
     static func submit(_ application: EarlyAccessApplication) async throws {
         _ = application
         try await Task.sleep(for: .milliseconds(500))
+    }
+}
+
+/// 早期访问的密码规矩：注册账户那条（8 个字符以上、有字母和数字）之上，再要一个大写字母或一个特殊字符（用户要求）；
+/// 不符合时说缺哪一样（文案和 HTML 的提示一个口气）
+enum EarlyAccessPassword {
+    static func issue(_ p: String) -> String? {
+        guard PasswordHash.isStrong(p) else {
+            return p.count < 8 ? "Use 8 or more characters." : "Use both letters and numbers."
+        }
+        let upper = p.contains { $0.isUppercase }
+        let symbol = p.contains { !$0.isLetter && !$0.isNumber && !$0.isWhitespace }
+        return upper || symbol ? nil : "Add an uppercase letter or a symbol."
     }
 }
 
@@ -287,12 +301,15 @@ struct EarlyAccessView: View {
                     VStack(alignment: .leading, spacing: 0) {
                         sentence(m)
                         // 一直占着一行（HTML 的 .feedback 有最小高度）：出字的时候下面不跳
-                        Text(verbatim: feedback.isEmpty ? " " : feedback)
+                        // 交的时候说哪里不对；还没交、密码填了却不合规矩时，先轻轻说缺哪一样
+                        let note = feedback.isEmpty ? passwordHint : feedback
+                        Text(verbatim: note ?? " ")
                             .font(EAInk.regular(m.small))
                             .foregroundStyle(EAInk.accent)
                             .padding(.top, m.small * 0.35)
-                            .opacity(feedback.isEmpty ? 0 : 1)
-                            .accessibilityHidden(feedback.isEmpty)
+                            .opacity(note == nil ? 0 : 1)
+                            .animation(.easeOut(duration: 0.2), value: note)
+                            .accessibilityHidden(note == nil)
                     }
                     .modifier(EAShake(travel: m.title * 0.16, animatableData: CGFloat(shakes)))
                     .allowsHitTesting(phase == .form)
@@ -319,7 +336,8 @@ struct EarlyAccessView: View {
     }
 
     private func sentence(_ m: EAMetrics) -> some View {
-        EAFlow(spacing: m.title * 0.26, pitch: m.title * 1.2) {
+        // 行距：HTML 是 1.2 倍，空位（带上下内边距）会顶到上下两行；用户要求「调整行距」：拉到 1.42 倍
+        EAFlow(spacing: m.title * 0.26, pitch: m.title * 1.42) {
             ForEach(Array(EASentence.tokens.enumerated()), id: \.offset) { item in
                 token(item.element, m)
                     .modifier(EARoll(shown: phase.editing, index: item.offset, em: m.title, rise: -1, reduceMotion: reduceMotion))
@@ -391,12 +409,19 @@ struct EarlyAccessView: View {
         if v.isEmpty { return .missing }
         switch f {
         case .email: return EarlyAccessAPI.isEmail(v) ? nil : .wrong
-        case .password: return PasswordHash.isStrong(value(f)) ? nil : .weak
+        case .password: return EarlyAccessPassword.issue(value(f)) == nil ? nil : .weak
         case .name, .want: return nil
         }
     }
 
     private var ready: Bool { EarlyAccessField.allCases.allSatisfy { problem(of: $0) == nil } }
+
+    /// 密码填了但还不合规矩：缺哪一样（还没交的时候，句子下面那行轻轻说）
+    private var passwordHint: String? {
+        let p = value(.password)
+        guard phase == .form, !p.isEmpty else { return nil }
+        return EarlyAccessPassword.issue(p)
+    }
 
     /// 键盘上的「下一项」：跳到下一个空；最后一个空按「前往」就交
     private func advance(from f: EarlyAccessField) {
@@ -411,7 +436,7 @@ struct EarlyAccessView: View {
             if kinds.contains(.wrong) {
                 complain("That email does not look right.")
             } else if kinds.contains(.weak) {
-                complain("Use 8 or more characters with letters and numbers.")
+                complain(EarlyAccessPassword.issue(value(.password)) ?? "Use 8 or more characters with letters and numbers.")
             } else {
                 complain("Fill in every field first.")
             }
@@ -589,7 +614,8 @@ private struct EAChip: View {
             .opacity(0)
             .accessibilityHidden(true)
             .overlay(alignment: .leading) {
-                if text.isEmpty {
+                // 提示字只在空着、没在填的时候显示：正在填的时候，输入法还没上屏的字（绑定的值还是空的）不和它叠在一起（用户截图）
+                if text.isEmpty && focus.wrappedValue != field {
                     Text(verbatim: field.placeholder)
                         .lineLimit(1)
                         .opacity(0.55)
@@ -603,10 +629,12 @@ private struct EAChip: View {
     @ViewBuilder
     private var editor: some View {
         Group {
+            // 系统输入框自己的占位字给空：不给（nil）的话 iOS 拿读屏用的名字（「What you want from Cuven Max」「Full name」）
+            // 当占位字画出来，和上面那份提示字叠成重影（用户截图圈出来的两处）
             if field == .password {
-                SecureField(text: $text, prompt: nil) { Text(verbatim: field.spoken) }
+                SecureField(text: $text, prompt: Text(verbatim: "")) { Text(verbatim: field.spoken) }
             } else {
-                TextField(text: $text, prompt: nil) { Text(verbatim: field.spoken) }
+                TextField(text: $text, prompt: Text(verbatim: "")) { Text(verbatim: field.spoken) }
             }
         }
         .textFieldStyle(.plain)
@@ -655,7 +683,7 @@ private struct EAKeyboard: ViewModifier {
 private struct EAFlow: Layout {
     /// 词与词之间的空格
     var spacing: CGFloat
-    /// 相邻两行基线的距离（HTML 的 line-height 1.2）
+    /// 相邻两行基线的距离（HTML 的 line-height 是 1.2；这一页用 1.42，见 sentence）
     var pitch: CGFloat
 
     private struct Item {
