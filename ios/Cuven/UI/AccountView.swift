@@ -147,7 +147,7 @@ struct AvatarView: View {
 ///   顶替以前那颗「个人档案」胶囊钮和它推进去的那一页（那一页的「登录方式」「登录时间」挪到「登录与安全」）；
 /// · 下面每一组是一行粗体的组名 + 一张圆角 26 的半透明卡，卡里一行一项：左边一枚灰色符号，标题 + 一行灰色说明，右边「›」、开关或数值；
 /// · 往上滚过头部，名字接到导航栏里；当弹层用时右上是系统的关闭钮（iOS 26 的玻璃圆钮），当标签页时没有。
-/// 内容：个人资料卡、网络、使用洞察（含「清除缓存」）、观看（含「小组件」预览 sheet、「清除继续观看」）、通知、播放、登录与安全（「片库」「关于」「存储」三组用户要求移除 / 并走），最底下单独一张「退出登录」（先用系统的确认：C44、C47；文案照网页版）。
+/// 内容：个人资料卡、网络、使用洞察（含「清除缓存」）、观看（含「小组件」页、「清除继续观看」）、通知、播放、登录与安全（「片库」「关于」「存储」三组用户要求移除 / 并走），最底下单独一张「退出登录」（先用系统的确认：C44、C47；文案照网页版）。
 /// 「新片上架通知」打开的那一刻才向系统要权限（C78、C79）；系统里关着就多一行「打开设置」（C97）。
 struct AccountView: View {
     /// 是标签栏「我的」那一页（不是弹层）：没有关闭钮
@@ -187,8 +187,6 @@ struct AccountView: View {
     @State private var notifyBlocked = false
     @State private var notifyAsking = false
     @State private var confirmSignOut = false
-    /// 小组件预览的 sheet（「观看」里那一行「小组件」）
-    @State private var showWidgets = false
     /// 顶上那一截的颜色：头像的主色（取不到是紫色）
     @State private var tint = AccountPalette.fallback
 
@@ -273,7 +271,6 @@ struct AccountView: View {
                 Text("退出后，下次使用需要重新登录。")
             }
             .sheet(item: $profileSheet) { ProfileSheetView(sheet: $0) }
-            .sheet(isPresented: $showWidgets) { WidgetGallerySheet() }
             // 网络速度、流量概览展开改了：0.8 秒内不再变就存回账户设置（服务器读回来写进本机时也会走到这里，值没变不发请求）
             .onChange(of: networkSpeed) { _, _ in ProfileStore.shared.scheduleSave() }
             .onChange(of: trafficExpanded) { _, _ in ProfileStore.shared.scheduleSave() }
@@ -364,9 +361,11 @@ struct AccountView: View {
             }
             .buttonStyle(AccountRowPress())
             AccountDivider()
-            // 小组件预览：用户要求用系统小组件库那种 sheet（WidgetPreview.swift）
-            Button {
-                showWidgets = true
+            // 小组件页（用户要求专门一页：上方无缝形变的预览、底部小 / 中 / 大滑块；WidgetPreview.swift）
+            NavigationLink {
+                WidgetStudioView()
+                    .duoHidesTabBar()
+                    .dsSoftTopEdge()
             } label: {
                 AccountRow(icon: "square.grid.2x2", title: "小组件") { AccountChevron() }
             }

@@ -2,187 +2,96 @@ import SwiftUI
 import UIKit
 import WidgetKit
 
-// MARK: - 小组件预览（sheet）
+// MARK: - 小组件页
 //
-// 用户要求「新增小组件功能并允许在设置中预览」，后来又要「使用 sheet 样式预览小组件」（发了系统小组件库里点开 Apple TV 的那张截图）：
-// 「我的」›「观看」里一行「小组件」，点开从底部弹出这一张，照系统小组件库：
-// · 顶上 Cuven 图标和名字，右上角一个叉；
-// · 大标题「继续观看」、一句灰色说明；
-// · 中间各尺寸的预览（小、中、大，iPad 再加特大）左右翻，停在正中，两边露出相邻的、微微转开；下面圆点；
-// · 最底下蓝色胶囊「添加小组件」：iOS 不让 App 自己把小组件放到主屏幕上，点了说一下怎么加（用户选的）。
-// 配色跟随系统浅色 / 深色（App 自己总是深色，这一张不跟它）。画面、数据和主屏幕上的小组件是同一套
-// （Shared/WidgetViews.swift、WidgetExport 写出去的那一份）；预览只看不点（翻页时不误开详情页）。
-// App Group：重签改过名的自动改用（说明下面一行小字写着用的是哪个）；权限被去掉了（主屏幕上的小组件读不到数据）也说一声。
+// 用户要求「新增小组件功能并允许在设置中预览」，后来要 sheet 样式，再后来「为小组件专门设计一个页面，布局可以参考草图，
+// 底部控件是一个小 / 中 / 大的滑块按钮，上方是无缝形变的小组件预览」（发了一张手画的草图：上面一块预览，底下一颗胶囊滑块）。
+// 「我的」›「观看」›「小组件」推进这一页：
+// · 上方一个小组件预览，按主屏幕上的实际大小画（放不下整体缩小），在页面上半截居中；
+// · 底部一条胶囊滑块：「小 / 中 / 大」（iPad 再加「特大」）平分，白色滑块停在选中的那一格；点一格跳过去，
+//   按住拖着走（跟手，过了格子换尺寸、轻轻一震），松手吸到最近的一格；
+// · 换尺寸时预览无缝形变：框的大小、圆角跟着弹簧变，同一部片的图、片名、右上角字标在几种尺寸之间接上
+//   （Shared/WidgetViews.swift 的 namespace；小图长成大号顶上的大画面），别的淡入淡出；
+// · 右上角「+」：iOS 不让 App 自己把小组件放到主屏幕上，点了说一下怎么加。
+// 预览的配色跟随系统浅色 / 深色（App 自己总是深色，预览不跟它）；画面、数据和主屏幕上的小组件是同一套，只看不点。
+// App Group：重签改过名的自动改用（预览下面一行小字写着用的是哪个）；权限被去掉了（主屏幕上的小组件读不到数据）也说一声。
 
-struct WidgetGallerySheet: View {
-    @Environment(\.dismiss) private var dismiss
+struct WidgetStudioView: View {
+    @Environment(\.scenePhase) private var scenePhase
+    @Namespace private var space
+    @State private var index = 0
     /// 系统现在是深色（不是 App 的深色）
-    @State private var dark = WidgetGallerySheet.systemDark()
-    @State private var page: Int? = 0
+    @State private var dark = WidgetStudioView.systemDark()
     @State private var showHowTo = false
 
     var body: some View {
-        let ink = GalleryInk(dark: dark)
         let sizes = WidgetPreviewSize.all
+        let current = sizes[min(index, sizes.count - 1)]
         let shelf = WidgetExport.shared.shelf ?? .empty
+        let note = Self.groupNote
         GeometryReader { geo in
-            let slot = min(geo.size.width * 0.66, 360)
-            // 手机上几种尺寸按同一个比例缩（小号和大号的大小关系不变）；iPad 的特大号单独再缩一点放得下
-            let phoneWidths: [CGFloat] = sizes.filter { $0.family != .systemExtraLarge }.map { $0.size.width }
-            let widest: CGFloat = max(1, phoneWidths.max() ?? slot)
-            let common: CGFloat = min(1, slot / widest)
-            let scales: [CGFloat] = sizes.map { min(common, slot / $0.size.width) }
-            let heights: [CGFloat] = sizes.indices.map { sizes[$0].size.height * scales[$0] }
-            let height: CGFloat = heights.max() ?? 0
+            // 预览能占的地方：页面去掉底部滑块那一截、上下各留一点
+            let room = CGSize(width: max(1, geo.size.width - 40),
+                              height: max(1, geo.size.height - 56 - 28 - 56 - (note == nil ? 0 : 40)))
+            let scale = min(1, room.width / current.size.width, room.height / current.size.height)
             VStack(spacing: 0) {
-                header(ink)
-                    .padding(.horizontal, 20)
-                    .padding(.top, 18)
-                Text("继续观看")
-                    .font(.system(size: 34, weight: .bold))
-                    .foregroundStyle(ink.title)
-                    .padding(.top, 36)
-                    .accessibilityAddTraits(.isHeader)
-                Text("接着看没看完的电影和剧集；都看完了就看看片库里最新加入的。")
-                    .font(.system(size: 17))
-                    .foregroundStyle(ink.secondary)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 32)
-                    .padding(.top, 10)
-                if let note = Self.groupNote {
+                Spacer(minLength: 28)
+                preview(current, shelf: shelf)
+                    .scaleEffect(scale)
+                    .frame(width: current.size.width * scale, height: current.size.height * scale)
+                Spacer(minLength: 28)
+                if let note {
                     Text(note)
                         .font(.footnote)
-                        .foregroundStyle(ink.secondary)
+                        .foregroundStyle(Color.white.opacity(0.55))
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 32)
-                        .padding(.top, 8)
+                        .padding(.bottom, 16)
                 }
-                Spacer(minLength: 12)
-                carousel(sizes: sizes, scales: scales, shelf: shelf, slot: slot, height: height, width: geo.size.width)
-                dots(count: sizes.count, ink: ink)
-                    .padding(.top, 22)
-                Spacer(minLength: 12)
-                addButton(ink)
+                WidgetSizeSlider(names: sizes.map(\.name), index: $index)
+                    .frame(maxWidth: 420)
                     .padding(.horizontal, 24)
-                    .padding(.bottom, 14)
+                    .padding(.bottom, 28)
             }
             .frame(width: geo.size.width, height: geo.size.height)
         }
-        .presentationDetents([.large])
-        .presentationDragIndicator(.visible)
-        .presentationBackground(ink.background)
-        .preferredColorScheme(dark ? .dark : .light)
+        .background { WidgetStudioBackdrop().ignoresSafeArea() }
+        .navigationTitle("小组件")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    showHowTo = true
+                } label: {
+                    Image(systemName: "plus")
+                }
+                .accessibilityLabel("添加小组件")
+            }
+        }
         .alert("添加到主屏幕", isPresented: $showHowTo) {
             Button("好", role: .cancel) {}
         } message: {
             Text("在主屏幕空白处长按，点左上角的「编辑」，选「添加小组件」，搜索「Cuven」，选好尺寸后点「添加小组件」。")
         }
-    }
-
-    /// 顶上：Cuven 图标和名字，右上角一个叉
-    private func header(_ ink: GalleryInk) -> some View {
-        HStack(spacing: 12) {
-            Image("BrandIcon")
-                .resizable()
-                .scaledToFill()
-                .frame(width: 44, height: 44)
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .accessibilityHidden(true)
-            Text(verbatim: "Cuven")
-                .font(.system(size: 22, weight: .semibold))
-                .foregroundStyle(ink.title)
-            Spacer(minLength: 0)
-            Button {
-                dismiss()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 22, weight: .regular))
-                    .foregroundStyle(ink.title)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("关闭")
+        .onAppear { dark = Self.systemDark() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { dark = Self.systemDark() }
         }
     }
 
-    /// 各尺寸的预览左右翻：停在正中，两边露出相邻的、绕竖轴微微转开、略小一点
-    private func carousel(sizes: [WidgetPreviewSize], scales: [CGFloat], shelf: WidgetShelf, slot: CGFloat,
-                          height: CGFloat, width: CGFloat) -> some View {
-        ScrollView(.horizontal) {
-            HStack(spacing: 0) {
-                ForEach(Array(sizes.enumerated()), id: \.offset) { index, size in
-                    tile(size, scale: scales[index], shelf: shelf)
-                        .frame(width: slot, height: height)
-                        .id(index)
-                        .scrollTransition(.interactive, axis: .horizontal) { content, phase in
-                            content
-                                .rotation3DEffect(.degrees(phase.value * -26), axis: (x: 0, y: 1, z: 0), perspective: 0.5)
-                                .scaleEffect(1 - abs(phase.value) * 0.07)
-                        }
-                }
-            }
-            .scrollTargetLayout()
-        }
-        .scrollTargetBehavior(.viewAligned)
-        .scrollPosition(id: $page)
-        .scrollIndicators(.hidden)
-        .contentMargins(.horizontal, max(0, (width - slot) / 2), for: .scrollContent)
-        .frame(height: height + 48)
-    }
-
-    /// 一个预览：按主屏幕上的实际大小画好再整体缩小（字、图、圆角的比例和主屏幕上一样）
-    private func tile(_ s: WidgetPreviewSize, scale: CGFloat, shelf: WidgetShelf) -> some View {
+    /// 一个预览：按主屏幕上的实际大小画；框（底色、圆角）跟着尺寸形变
+    private func preview(_ s: WidgetPreviewSize, shelf: WidgetShelf) -> some View {
         let shape = RoundedRectangle(cornerRadius: s.radius, style: .continuous)
-        return CuvenWidgetView(shelf: shelf, family: s.family, size: s.size)
+        return CuvenWidgetView(shelf: shelf, family: s.family, size: s.size, namespace: space)
             .background(CuvenWidgetPalette(dark: dark).background)
             .clipShape(shape)
             .overlay(shape.strokeBorder(Color.white.opacity(dark ? 0.08 : 0), lineWidth: 1))
-            .shadow(color: Color.black.opacity(dark ? 0.5 : 0.16), radius: 18, y: 8)
+            .shadow(color: Color.black.opacity(0.45), radius: 26, y: 14)
+            .environment(\.colorScheme, dark ? .dark : .light)
             .allowsHitTesting(false)
             .frame(width: s.size.width, height: s.size.height)
-            .scaleEffect(scale)
-            .frame(width: s.size.width * scale, height: s.size.height * scale)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(s.name)号小组件预览")
-    }
-
-    private func dots(count: Int, ink: GalleryInk) -> some View {
-        HStack(spacing: 10) {
-            ForEach(0..<count, id: \.self) { i in
-                Circle()
-                    .fill(i == (page ?? 0) ? ink.title : ink.dot)
-                    .frame(width: 9, height: 9)
-            }
-        }
-        .accessibilityHidden(true)
-    }
-
-    /// 蓝色胶囊「添加小组件」：点了说一下怎么加
-    private func addButton(_ ink: GalleryInk) -> some View {
-        Button {
-            showHowTo = true
-        } label: {
-            HStack(spacing: 10) {
-                ZStack {
-                    Circle()
-                        .fill(Color.white)
-                        .frame(width: 26, height: 26)
-                    Image(systemName: "plus")
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(ink.accent)
-                }
-                Text("添加小组件")
-                    .font(.system(size: 21, weight: .semibold))
-                    .foregroundStyle(Color.white)
-            }
-            .frame(maxWidth: 520)
-            .frame(maxWidth: .infinity)
-            .frame(height: 58)
-            .background(Capsule().fill(ink.accent))
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
     }
 
     /// App Group 的情况（只在和工程里写的不一样时说一声）：一个都没有 → 主屏幕上的小组件读不到；
@@ -200,15 +109,85 @@ struct WidgetGallerySheet: View {
     }
 }
 
-/// sheet 的配色（照系统小组件库：浅色浅灰底，深色近黑底；小组件比底亮一层）
-private struct GalleryInk {
-    let dark: Bool
+/// 页面的底：近黑，预览后面一团很淡的光（像小组件摆在主屏幕上）
+private struct WidgetStudioBackdrop: View {
+    var body: some View {
+        ZStack {
+            Color(red: 0.03, green: 0.03, blue: 0.04)
+            RadialGradient(colors: [Color(red: 0.32, green: 0.42, blue: 0.62).opacity(0.28), .clear],
+                           center: UnitPoint(x: 0.5, y: 0.38), startRadius: 0, endRadius: 420)
+        }
+    }
+}
 
-    var background: Color { dark ? Color(red: 0.06, green: 0.06, blue: 0.07) : Color(red: 0.95, green: 0.95, blue: 0.96) }
-    var title: Color { dark ? .white : .black }
-    var secondary: Color { dark ? Color(white: 0.6) : Color(white: 0.56) }
-    var dot: Color { dark ? Color(white: 0.38) : Color(white: 0.62) }
-    var accent: Color { Color(red: 0.33, green: 0.71, blue: 0.91) }
+/// 底部的尺寸滑块（用户的草图）：一条胶囊轨道，几个尺寸平分；白色滑块停在选中的那一格。
+/// 点一格跳过去；按住拖着走（滑块跟手，过了格子就换尺寸、轻轻一震），松手吸回格子正中
+struct WidgetSizeSlider: View {
+    let names: [String]
+    @Binding var index: Int
+    /// 手指按着时在轨道上的位置（nil：没按着）；松手时滑块弹回格子正中
+    @GestureState(resetTransaction: Transaction(animation: .spring(response: 0.35, dampingFraction: 0.85)))
+    private var finger: CGFloat? = nil
+
+    private static let height: CGFloat = 56
+    private static let inset: CGFloat = 4
+
+    var body: some View {
+        GeometryReader { geo in
+            let width = geo.size.width
+            let count = max(1, names.count)
+            let cell = width / CGFloat(count)
+            let x = finger.map { min(max($0 - cell / 2, 0), width - cell) } ?? cell * CGFloat(index)
+            let under = min(count - 1, max(0, Int((x + cell / 2) / cell)))
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.white.opacity(0.1))
+                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 1))
+                Capsule()
+                    .fill(Color.white)
+                    .frame(width: cell - Self.inset * 2, height: Self.height - Self.inset * 2)
+                    .shadow(color: Color.black.opacity(0.25), radius: 6, y: 2)
+                    .offset(x: x + Self.inset)
+                HStack(spacing: 0) {
+                    ForEach(Array(names.enumerated()), id: \.offset) { i, name in
+                        Text(name)
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(i == under ? Color.black : Color.white.opacity(0.75))
+                            .frame(width: cell, height: Self.height)
+                    }
+                }
+            }
+            .contentShape(Capsule())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .updating($finger) { value, state, _ in state = value.location.x }
+                    .onChanged { value in pick(value.location.x, cell: cell, count: count) }
+                    .onEnded { value in pick(value.location.x, cell: cell, count: count) }
+            )
+        }
+        .frame(height: Self.height)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("小组件尺寸")
+        .accessibilityValue(names.indices.contains(index) ? names[index] : "")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: select(min(names.count - 1, index + 1))
+            case .decrement: select(max(0, index - 1))
+            @unknown default: break
+            }
+        }
+    }
+
+    private func pick(_ x: CGFloat, cell: CGFloat, count: Int) {
+        select(min(count - 1, max(0, Int(x / cell))))
+    }
+
+    /// 换尺寸：轻轻一震，预览跟着弹簧形变
+    private func select(_ i: Int) {
+        guard i != index else { return }
+        Haptics.selection()
+        withAnimation(.spring(response: 0.5, dampingFraction: 0.84)) { index = i }
+    }
 }
 
 /// 预览的几种尺寸：和这台设备主屏幕上的差不多大（按屏幕竖拿的宽估：393 宽的 iPhone 小号 158、中号 338×158、大号 338×354）

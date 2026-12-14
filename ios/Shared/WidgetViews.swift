@@ -12,6 +12,8 @@ import WidgetKit
 // · 特大（iPad）：左半边大画面，右半边一行一部。
 // 右上角的 Apple tv 标换成 Cuven 字标。配色跟随系统：浅色白底黑字、深色深灰底白字，灰字两种都是中灰。
 // 主屏幕「着色 / 透明」样式下图片去色（系统给字和字标上色）。
+// 「我的」里的小组件页（WidgetPreview.swift）切换尺寸时要无缝形变（用户要求）：传进一个 namespace，同一部片的图、
+// 片名和右上角字标在几种尺寸之间用 matchedGeometryEffect 接上（小图长成大号顶上的大画面）；主屏幕上的小组件不传，不受影响。
 
 /// 小组件的配色（跟随系统浅色 / 深色）
 struct CuvenWidgetPalette {
@@ -30,6 +32,8 @@ struct CuvenWidgetView: View {
     let shelf: WidgetShelf
     let family: WidgetFamily
     let size: CGSize
+    /// 形变用（App 里的小组件页切换尺寸时）；主屏幕上的小组件不传
+    var namespace: Namespace.ID? = nil
 
     @Environment(\.colorScheme) private var scheme
 
@@ -169,6 +173,7 @@ struct CuvenWidgetView: View {
             .tracking(-0.03 * size)
             .foregroundStyle(color)
             .widgetAccentable()
+            .morph("mark", in: namespace)
             .accessibilityHidden(true)
     }
 
@@ -176,21 +181,22 @@ struct CuvenWidgetView: View {
     private func thumb(_ item: WidgetItem, width: CGFloat, k: CGFloat, p: CuvenWidgetPalette) -> some View {
         let height = (width * 9 / 16).rounded()
         let shape = RoundedRectangle(cornerRadius: 7 * k, style: .continuous)
-        return ZStack {
-            p.placeholder
-            if let image = WidgetStore.image(item.image) {
-                Image(uiImage: image)
-                    .resizable()
-                    .widgetAccentedRenderingMode(.desaturated)
-                    .aspectRatio(contentMode: .fill)
-                    .frame(width: width, height: height)
+        // 图铺在底色上、裁成圆角，框写在形变外面（形变时图跟着框伸缩）
+        return p.placeholder
+            .overlay {
+                if let image = WidgetStore.image(item.image) {
+                    Image(uiImage: image)
+                        .resizable()
+                        .widgetAccentedRenderingMode(.desaturated)
+                        .aspectRatio(contentMode: .fill)
+                }
             }
-        }
-        .frame(width: width, height: height)
-        .clipShape(shape)
-        .overlay(shape.strokeBorder(p.stroke, lineWidth: 0.5))
-        .shadow(color: Color.black.opacity(p.dark ? 0.3 : 0.14), radius: 5 * k, y: 2 * k)
-        .accessibilityHidden(true)
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(p.stroke, lineWidth: 0.5))
+            .morph("art-" + item.id, in: namespace)
+            .frame(width: width, height: height)
+            .shadow(color: Color.black.opacity(p.dark ? 0.3 : 0.14), radius: 5 * k, y: 2 * k)
+            .accessibilityHidden(true)
     }
 
     /// 片名 + 灰字
@@ -204,21 +210,29 @@ struct CuvenWidgetView: View {
                 .foregroundStyle(p.secondary)
         }
         .lineLimit(1)
+        .morph("title-" + item.id, in: namespace)
         .accessibilityElement(children: .combine)
     }
 
     /// 大画面：没有字的剧照铺满，下半截压暗，片名和灰字压在左下，白色字标在右上
     private func hero(_ item: WidgetItem, width: CGFloat, height: CGFloat, k: CGFloat) -> some View {
         ZStack(alignment: .bottomLeading) {
+            // 大画面和小图是同一个形变（小号、中号的第一张小图长成这里的大画面）
             Color(white: 0.14)
-            if let image = WidgetStore.image(item.hero) ?? WidgetStore.image(item.image) {
-                Image(uiImage: image)
-                    .resizable()
-                    .widgetAccentedRenderingMode(.desaturated)
-                    .aspectRatio(contentMode: .fill)
-                    .frame(width: width, height: height)
-            }
-            LinearGradient(colors: [Color.black.opacity(0.08), Color.black.opacity(0.72)], startPoint: .top, endPoint: .bottom)
+                .overlay {
+                    if let image = WidgetStore.image(item.hero) ?? WidgetStore.image(item.image) {
+                        Image(uiImage: image)
+                            .resizable()
+                            .widgetAccentedRenderingMode(.desaturated)
+                            .aspectRatio(contentMode: .fill)
+                    }
+                }
+                .overlay {
+                    LinearGradient(colors: [Color.black.opacity(0.08), Color.black.opacity(0.72)], startPoint: .top, endPoint: .bottom)
+                }
+                .clipped()
+                .morph("art-" + item.id, in: namespace)
+                .frame(width: width, height: height)
             VStack(alignment: .leading, spacing: 4 * k) {
                 Text(item.title)
                     .font(.system(size: 20 * k, weight: .semibold))
@@ -228,12 +242,12 @@ struct CuvenWidgetView: View {
                     .foregroundStyle(Color.white.opacity(0.72))
             }
             .lineLimit(1)
+            .morph("title-" + item.id, in: namespace)
             .padding(.horizontal, 16 * k)
             .padding(.bottom, 14 * k)
             .accessibilityElement(children: .combine)
         }
         .frame(width: width, height: height)
-        .clipped()
         .overlay(alignment: .topTrailing) {
             mark(17 * k, .white)
                 .padding(.top, 12 * k)
@@ -268,6 +282,18 @@ struct CuvenWidgetView: View {
                     }
                 }
             }
+        }
+    }
+}
+
+private extension View {
+    /// 形变：有 namespace（App 里的小组件页）才接上，主屏幕上的小组件原样
+    @ViewBuilder
+    func morph(_ id: String, in namespace: Namespace.ID?) -> some View {
+        if let namespace {
+            matchedGeometryEffect(id: id, in: namespace)
+        } else {
+            self
         }
     }
 }
