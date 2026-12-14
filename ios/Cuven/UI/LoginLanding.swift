@@ -183,7 +183,7 @@ struct LoginLandingLayout: Equatable, Sendable {
     var buttonHeight: CGFloat
     /// 标题和主按钮之间那一行字（「还没有资格？注册早期预览访问 →」）的中线；行高按点按区域算
     var linkCenterY: CGFloat = 0
-    let linkHeight: CGFloat = 44
+    var linkHeight: CGFloat { 44 }
 
     /// 整屏大小
     var size: CGSize
