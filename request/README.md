@@ -21,7 +21,7 @@ App 的请求中心先把要请求的放进请求篮（最多 50 部电影 / 剧
 | 影片库 [index/](../index/README.md)（lb.cuven.us） | 版本表 `/api/link/versions`、推送 `/api/pikpush`、PikPak 文件夹 `/api/pikpak`、目录 `/api/catalog` | 现在配 v7.3。v7.0 起能用，v7.2 起推送幂等，v7.3 起认 `ystrict` |
 | 传输 [transfer/](../transfer/README.md)（transfer.cuven.us） | `/api/link/*`：整理、核对整季、改名、批量 / 单个传输、两端核对、删 PikPak 那份、发行检查 | 现在配 911。910 起批量和剧集区，909 起逐个文件核对，908 起连 VPS 的 52x 自动重试 |
 | 片库：Stream Worker（stream.cuven.online，代码是仓库根目录的 `Stream_v25.js`） | `/api/auto/sync`（收录 `/auto`、按追踪码找、回 `tvSub`）、`/api/tmdb/season`（分季集数） | 线上 v25.8.1。v25.1 起有 `/auto`，v25.4 起认 `/auto/ram2` |
-| 账户（check.cuven.us） | `/check/<用户名>`：请求要带真实存在的用户名 | — |
+| 账户（security.cuven.us / check.cuven.us） | 新账户：`/v1/users/<账户编号>/exists`（App 带 `u_…` 账户编号）；老账户：`/check/<用户名>` | — |
 | PikPak | 盯云下载、挪文件、改名、删任务；账号在控制面板里填 | 和影片库的 `PIKPAK_USER` 是同一个账号 |
 
 回包里没有新字段（对方是老版本）时，这边照老的做法走，不会出错；下面各节写着老版本时会怎样。
@@ -343,7 +343,7 @@ need = clamp(等着的 + 预计赶得上的 + 预计新来的, 1, batchMin)
 
 ## App 接口
 
-不需要口令。请求类的接口要带 `x-cuven-user`，值是 `encodeURIComponent(用户名)`。这个用户名要在 check.cuven.us 上查得到（`/check/<用户名>` 回 `exists: true`，和 App 登录时同一个接口），核对过的缓存 7 天。
+不需要口令。请求类的接口要带 `x-cuven-user`，值是 `encodeURIComponent(用户名)`。新账户（security.cuven.us，2026-12-14 起 App 用它）带的是账户编号 `u_…`，在 security.cuven.us 上核对（`/v1/users/<账户编号>/exists` 回 `exists: true`）；老账户带用户名，要在 check.cuven.us 上查得到（`/check/<用户名>` 回 `exists: true`，和 App 登录时同一个接口），核对过的缓存 7 天。
 
 | 接口 | 回包 |
 | --- | --- |
@@ -494,7 +494,8 @@ PikPak 密码用 ADMIN_KEY 派生的密钥（AES-GCM）加密后存进 D1。换�
 - `TRANSFER_BASE` = https://transfer.cuven.us
 - `STREAM_BASE` = https://stream.cuven.online（TMDB 分季集数，和 2.2 起的 `/api/auto/sync`）
 - `STREAM_SYNC_KEY`（密钥，可选）：Stream Worker 配了 `AUTO_SYNC_KEY` 时填同一个
-- `ACCOUNT_BASE` = https://check.cuven.us
+- `ACCOUNT_BASE` = https://check.cuven.us（老账户）
+- `SECURITY_BASE` = https://security.cuven.us（新账户，不设就是这个）
 - `AUTO_DIR` = auto
 
 ### wrangler

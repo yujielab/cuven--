@@ -289,7 +289,11 @@ globalThis.fetch = async (url, init = {}) => {
     for (let i = 1; i <= a.total; i++) eps.push({ ep: i, air_date: i <= a.aired ? '2020-01-0' + i : '2999-01-01' });
     return J({ episodes: eps });
   }
-  /* 账户 */
+  /* 账户（新：security.cuven.us 认账户编号；老：check.cuven.us 认用户名） */
+  if (u.host === 'security.cuven.us'){
+    const m2 = p.match(/^\/v1\/users\/([^/]+)\/exists$/);
+    return J({ exists: !!m2 && decodeURIComponent(m2[1]) === 'u_Carol0000001' });
+  }
   if (u.host === 'check.cuven.us'){
     const name = decodeURIComponent(p.replace('/check/', ''));
     return J(['alice', 'bob', '小明'].includes(name) ? { exists: true, data: { username: name } } : { exists: false });
@@ -384,8 +388,11 @@ let movieId;
 {
   ok((await call('POST', '/app/requests', { body: { src: 'movie', id: 550 } }))[0] === 401, '没登录 401');
   ok((await call('POST', '/app/requests', { user: 'mallory', body: { src: 'movie', id: 550 } }))[0] === 401, '不存在的用户名 401');
+  ok((await call('POST', '/app/requests', { user: 'u_Mallory000001', body: { src: 'movie', id: 550 } }))[0] === 401, '不存在的账户编号 401');
   const [s0, none] = await call('POST', '/app/requests', { user: 'alice', body: { src: 'movie', id: 551 } });
   ok(s0 === 404 && none.none === 1, '没有资源的不收', none);
+  const [s0b, noneB] = await call('POST', '/app/requests', { user: 'u_Carol0000001', body: { src: 'movie', id: 551 } });
+  ok(s0b === 404 && noneB.none === 1, '新账户（security.cuven.us 的账户编号）核对得上', noneB);
   ok((await call('POST', '/app/requests', { user: 'alice', body: { src: 'movie', id: 999 } }))[0] === 404, '索引里没有的 404');
   const [s1, a] = await call('POST', '/app/requests', { user: 'alice', body: { src: 'movie', id: 550 } });
   ok(s1 === 200 && a.created === 1 && a.request.step === 1 && a.request.pct === 0 && a.request.label === '等待制片商', '创建：STEP 1 / 0%', a);

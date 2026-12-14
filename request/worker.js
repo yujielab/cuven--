@@ -260,7 +260,8 @@
  *   TRANSFER_BASE  默认 https://transfer.cuven.us
  *   STREAM_BASE    默认 https://stream.cuven.online（TMDB 分季集数；v2.2 起也用它的 /api/auto/sync 让片库收录 /auto）
  *   STREAM_SYNC_KEY  可选（密钥）：Stream Worker 配了 AUTO_SYNC_KEY 时填同一个
- *   ACCOUNT_BASE   默认 https://check.cuven.us（App 用户名核对：请求要带真实存在的用户名）
+ *   ACCOUNT_BASE   默认 https://check.cuven.us（老账户的用户名核对：请求要带真实存在的用户名）
+ *   SECURITY_BASE  默认 https://security.cuven.us（新账户的账户编号核对：App 带 u_… 编号）
  *   AUTO_DIR       默认 auto
  *   定时触发器      * * * * *（每分钟）
  * PikPak 账号和密码在控制面板（https://tj.cuven.us/）里填：清洗（盯任务、移动、删文件夹）用它。
@@ -2775,14 +2776,21 @@ function pickFor(m, id){
   return best;
 }
 
-/* ── 账户：用户名得真实存在（check.cuven.us 上查得到）── */
+/* ── 账户：得真实存在 ──
+   新账户（security.cuven.us，2026-12-14 起 App 用它）：带的是账户编号 u_…（姓名可以重名、可以改），问 /v1/users/<编号>/exists；
+   老账户（check.cuven.us，网页版切过去以前）：带的是用户名，问 /check/<用户名> */
+const ACCOUNT_ID = /^u_[A-Za-z0-9_-]{8,40}$/;
 async function userOK(env, name){
   if (!name || name.length > 64 || /[\/\\\x00-\x1f]/.test(name)) return false;
-  const k = 'u:' + name.toLowerCase();
+  const isId = ACCOUNT_ID.test(name);
+  const k = 'u:' + (isId ? name : name.toLowerCase());
   if (await kvGet(env, k)) return true;
   const c = context(env, CFG_DEF, 4);
-  /* 和 App 登录时同一个接口：/check/<用户名> → { exists }（老账户可能没有 username_ 账户档，不能拿它判断） */
-  const r = await xfetch(c, base(env, 'ACCOUNT_BASE', 'https://check.cuven.us') + '/check/' + encodeURIComponent(name), {}, 10000);
+  const url = isId
+    ? base(env, 'SECURITY_BASE', 'https://security.cuven.us') + '/v1/users/' + encodeURIComponent(name) + '/exists'
+    /* 和 App 以前登录时同一个接口：/check/<用户名> → { exists }（老账户可能没有 username_ 账户档，不能拿它判断） */
+    : base(env, 'ACCOUNT_BASE', 'https://check.cuven.us') + '/check/' + encodeURIComponent(name);
+  const r = await xfetch(c, url, {}, 10000);
   if (r.status === 404) return false;
   if (!r.ok) throw err('暂时核对不了账户，稍后再试', { status: 503 });
   const j = await readJSON(r);
