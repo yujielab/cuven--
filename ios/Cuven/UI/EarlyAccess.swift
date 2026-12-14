@@ -5,10 +5,10 @@ import UIKit
 //
 // 用户要求：登录落地页标题和主按钮之间加一行字「还没有资格？注册早期预览访问 →」（示意图里选了 C：一行文字链接，不加胶囊），
 // 点进来是这一页；「参考这个 HTML」——照 motion-replica.html 的 Early Access 做：
-// · 整屏强调色红（#fd4042），四周留 18 点红边的一张白色面板；面板下面一行白色小字，右边「Back」回落地页。
+// · 整屏强调色（HTML 是红 #fd4042，用户要求换成 Apple 蓝 #0071E3），四周留 18 点色边的一张白色面板；面板下面一行白色小字，右边「Back」回落地页。
 //   进来时面板带 10 点模糊、从 0.985 放大、淡入，1 秒（HTML 的 --enter-*）。
-// · 面板里一句大字的句子表单。空位是带编号的浅红胶囊（#ffecec 底、红字），填了反色（红底白字、编号白底红字）；
-//   交的时候没填好的空位深一点（#ffd3d3），整句左右抖一下，下面一行红字说哪里不对（文案照 HTML）。
+// · 面板里一句大字的句子表单（字号比 HTML 小约三成，用户要求不要拥挤）。空位是带编号的浅色胶囊（强调色 10% 的底、强调色的字），
+//   填了或正在填就反色（实底白字、编号白底）；交的时候没填好的空位深一点（23%），整句左右抖一下，下面一行字说哪里不对（文案照 HTML）。
 // · 句子是用户给的，用户说「你可以看着调整」：原句里「because I want ___」和「The reason I’m joining is ___」意思重复，并成一个空：
 //     Hello, my name is ①. I’d like to try Cuven Max because I want ②. My email is ③, and I’d like my password to be ④.
 // · 交上去以后：句子一个词一个词收走，换成「You’re on the list.」；约 1 秒后白色面板缩成一张纸，滑进黑色硬壳信封（橙色内衬），
@@ -98,10 +98,12 @@ enum EarlyAccessAPI {
 // MARK: - 颜色、字、动效
 
 private enum EAInk {
-    /// HTML 的 --accent、浅红空位、填错的空位、--ink
-    static let accent = LoginInk.rgb(0xfd4042)
-    static let field = LoginInk.rgb(0xffecec)
-    static let invalid = LoginInk.rgb(0xffd3d3)
+    /// HTML 的 --accent、浅色空位、填错的空位、--ink。用户要求「强调色和背景颜色更新为 Apple 蓝」：
+    /// 红（#fd4042）换成 Apple 蓝（#0071E3，和撕膜卡片上「Cuven Max」同一个蓝）；两种浅色空位按 HTML 的比例跟着换
+    /// （浅色空位是强调色在白底上 10%，填错的 23%）
+    static let accent = LoginInk.rgb(0x0071e3)
+    static let field = LoginInk.rgb(0xe6f1fc)
+    static let invalid = LoginInk.rgb(0xc4def9)
     static let ink = LoginInk.rgb(0x151515)
     /// 寄信：灰色台面、黑色硬壳、橙色内衬
     static let table = LoginInk.rgb(0xd2d2cf)
@@ -115,7 +117,7 @@ private enum EAInk {
     /// HTML 的 --enter-*（1 秒，cubic-bezier(.25,.1,.25,1)）
     static let enter = Animation.timingCurve(0.25, 0.1, 0.25, 1, duration: 1)
 
-    /// HTML 用 Helvetica Neue 500；字号按屏幕算好了，不再跟动态字体放大（大字本来就有 35 点以上）
+    /// HTML 用 Helvetica Neue 500；字号按屏幕算好了，不再跟动态字体放大（大字本来就有 24 点以上）
     static func medium(_ size: CGFloat) -> Font { .custom("HelveticaNeue-Medium", fixedSize: size) }
     static func regular(_ size: CGFloat) -> Font { .custom("HelveticaNeue", fixedSize: size) }
 }
@@ -129,8 +131,10 @@ private struct EAMetrics {
 
     /// --inset
     var inset: CGFloat { 18 }
-    /// --title：clamp(35px, min(30px + 1.7vw, 6.5vh), 78px)
-    var title: CGFloat { min(78, max(35, min(30 + size.width * 0.017, screenHeight * 0.065))) }
+    /// 句子的字号。HTML 的 --title 是 clamp(35px, min(30px + 1.7vw, 6.5vh), 78px)，手机上最小也有 35 点，
+    /// 用户反馈「调整文字大小不要拥挤」：缩到约七成——clamp(24, min(20 + 1.6vw, 4.4vh), 56)，
+    /// 手机上约 26 点、iPad 竖着约 33 点（空位、编号、行距都跟着它按比例缩）
+    var title: CGFloat { min(56, max(24, min(20 + size.width * 0.016, screenHeight * 0.044))) }
     /// --small：clamp(15px, min(13.5px + .7vw, 3.1vh), 32.5px)
     var small: CGFloat { min(32.5, max(15, min(13.5 + size.width * 0.007, screenHeight * 0.031))) }
     /// --panel-round：clamp(28px, 6vw, 34px) − 18px
@@ -463,7 +467,10 @@ private struct EAChip: View {
     var focus: FocusState<EarlyAccessField?>.Binding
     let onSubmit: () -> Void
 
-    private var filled: Bool { !text.isEmpty }
+    /// 填了，或者正在填。正在填的时候也按「填了」画（实底、白字），输入框里的字一直是白的、从不换颜色：
+    /// 系统的输入框在编辑中途不换字的颜色——以前空着是强调色的字、打了第一个字才换白，字落在同色的底上看不见，
+    /// 要退出编辑才显示（用户反馈）；中文拼音还没上屏（绑定的值还是空的）时也一样看得见
+    private var filled: Bool { !text.isEmpty || focus.wrappedValue == field }
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: em * 0.22) {
@@ -529,8 +536,9 @@ private struct EAChip: View {
         }
         .textFieldStyle(.plain)
         .focused(focus, equals: field)
-        // 光标：浅红底上是红的，填了反色以后是白的（HTML 的 .caret[data-on="fill"]）
-        .tint(filled ? Color.white : EAInk.accent)
+        // 字和光标一直是白的（正在填的空位一直是实底，见 filled）
+        .foregroundStyle(Color.white)
+        .tint(Color.white)
         .submitLabel(field == .password ? .go : .next)
         .onSubmit(onSubmit)
         .modifier(EAKeyboard(field: field))
