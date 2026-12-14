@@ -221,8 +221,8 @@ struct EarlyAccessView: View {
 
     var body: some View {
         GeometryReader { geo in
-            let screenHeight = geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom
-            formStage(EAMetrics(size: frozen ?? geo.size, screenHeight: screenHeight))
+            let fullHeight = geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom
+            formStage(EAMetrics(size: frozen ?? geo.size, screenHeight: fullHeight))
                 .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
                 .onGeometryChange(for: CGPoint.self) { $0.frame(in: .global).origin } action: { origin = $0 }
                 .onChange(of: geo.size, initial: true) { _, size in
