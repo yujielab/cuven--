@@ -7,7 +7,7 @@ import UIKit
 // · 取代原来的葵花光点欢迎页（Welcome.swift 删掉了）。
 // · 每次登录成功都出（账号密码、光学配对、退出或会话过期后重新登录）；已经登录着的人装上这一版后第一次打开也出一次。
 //   平常打开 App（已登录）不出。-CuvenWelcome YES（UI 测试 / 截图）强制出。
-// · 卡片底下不要 HTML 里那条浅紫色纸套：卡片四周留一圈边，透出后面糊着的主页（CuvenApp 里把 RootView 糊上）。
+// · 卡片底下不要 HTML 里那条浅紫色纸套：卡片四周留一圈边，透出后面糊着的主页（PeelBackdrop：主页上面盖一层系统的背景模糊）。
 // 卡片照 motion-replica.html 的 #welcome（.pass）：深色（#161616）圆角卡片，上面问候，中间「Introducing / Cuven Max」、
 // 杜比视界 · HDR10+ · 杜比全景声三枚标和三条说明，底下落款和 beta 提示，右上角一个叉。字号、间距跟着卡片自己的宽高走
 // （HTML 的容器查询单位）；宽卡片（760 以上：iPad、iPhone Duo 展开）排成三栏。卡片放不下长文案（还要多留 56 点留白）换短文案，
@@ -35,6 +35,39 @@ enum WelcomePeelGate {
 
     static func markSeen() {
         UserDefaults.standard.set(true, forKey: seenKey)
+    }
+}
+
+// MARK: - 后面那层糊
+
+/// 撕膜卡片后面那层糊：系统的背景模糊盖在主页上面，主页上的液态玻璃、视频、Metal 画面一起糊上。
+/// 以前用 SwiftUI 的 .blur 糊整个 RootView：用户 iPhone Duo 折起的截图里，侧边那一列导航的液态玻璃胶囊糊不上，
+/// 变成一块方的灰块。糊上（0.5 秒）、变清（0.7 秒）都交给 UIKit 动画 effect
+struct PeelBackdrop: UIViewRepresentable {
+    /// 糊着
+    let blurred: Bool
+    /// 刚登录：从清楚慢慢糊上（登录层同时淡出）；打开 App 时第一帧就糊着，不闪主页
+    let fadeIn: Bool
+
+    private static func blur() -> UIVisualEffect {
+        UIBlurEffect(style: .systemUltraThinMaterialDark)
+    }
+
+    func makeUIView(context: Context) -> UIVisualEffectView {
+        let v = UIVisualEffectView(effect: blurred && !fadeIn ? Self.blur() : nil)
+        v.isUserInteractionEnabled = false
+        return v
+    }
+
+    func updateUIView(_ v: UIVisualEffectView, context: Context) {
+        let want = blurred
+        // 等这一层进了窗口再动（刚建出来就动，动画会直接跳到头）
+        DispatchQueue.main.async {
+            guard (v.effect != nil) != want else { return }
+            UIView.animate(withDuration: want ? 0.5 : 0.7, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState]) {
+                v.effect = want ? Self.blur() : nil
+            }
+        }
     }
 }
 

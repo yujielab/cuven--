@@ -8,7 +8,7 @@ struct CuvenApp: App {
     /// 撕膜仪式（WelcomePeel.swift，用户要求取代原来只出一次的葵花欢迎页）：每次登录成功都出；
     /// 已经登录着的人装上这一版后第一次打开也出一次。卡片盖着的时候后面的主页糊着
     @State private var peel: Bool
-    /// 主页糊着（撕膜卡片盖着；揭过一半开始由糊变清）
+    /// 主页糊着（撕膜卡片后面那层系统模糊 PeelBackdrop；揭过一半开始由糊变清）
     @State private var peelBlur: Bool
     /// 每出一次换一个号：卡片整个重建（上一次的弹簧、折痕不带过来）
     @State private var peelRun = 0
@@ -38,8 +38,7 @@ struct CuvenApp: App {
     var body: some Scene {
         WindowGroup {
             RootView()
-                // 撕膜卡片盖着：主页糊着、点不动、读屏不念
-                .blur(radius: peelBlur ? 22 : 0, opaque: true)
+                // 撕膜卡片盖着：主页点不动、读屏不念（糊是盖在上面的那层 PeelBackdrop）
                 .allowsHitTesting(!peel)
                 .accessibilityHidden(peel)
                 .overlay { if privacy { PrivacyGateView { privacy = false } } }
@@ -49,9 +48,15 @@ struct CuvenApp: App {
                 // 撕膜卡片整屏盖在最上面（片库在底下照常加载）；揭完淡完就撤掉
                 .overlay {
                     if peel {
-                        WelcomePeelView(onReveal: clearHome, onDone: endPeel)
-                            .id(peelRun)
-                            .transition(.opacity)
+                        ZStack {
+                            PeelBackdrop(blurred: peelBlur, fadeIn: peelRun > 0)
+                                .ignoresSafeArea()
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                            WelcomePeelView(onReveal: clearHome, onDone: endPeel)
+                                .id(peelRun)
+                        }
+                        .transition(.opacity)
                     }
                 }
                 .onAppear { if !peel && PrivacyGate.shouldShow(account) { privacy = true } }
@@ -93,16 +98,16 @@ struct CuvenApp: App {
 
     }
 
-    /// 刚登录成功：主页糊上（登录层同时淡出），盖上撕膜卡片
+    /// 刚登录成功：盖上撕膜卡片，主页慢慢糊上（登录层同时淡出）
     private func startPeel() {
         peelRun += 1
-        withAnimation(.easeOut(duration: 0.5)) { peelBlur = true }
+        peelBlur = true
         peel = true
     }
 
-    /// 揭过一半：主页由糊变清（HTML 里卡片走后导航由糊变清那样，0.7 秒）
+    /// 揭过一半：主页由糊变清（HTML 里卡片走后导航由糊变清那样，0.7 秒；动画在 PeelBackdrop 里）
     private func clearHome() {
-        withAnimation(.timingCurve(0.25, 0.1, 0.25, 1, duration: 0.7)) { peelBlur = false }
+        peelBlur = false
     }
 
     /// 揭完淡完：撤掉这一层，记下这台设备看过了；没同意过隐私就接着盖上隐私闸门
