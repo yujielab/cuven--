@@ -11,9 +11,10 @@ import UIKit
 //   填了或正在填就反色（实底白字、编号白底）；交的时候没填好的空位深一点（23%），整句左右抖一下，下面一行字说哪里不对（文案照 HTML）。
 // · 句子是用户给的，用户说「你可以看着调整」：原句里「because I want ___」和「The reason I’m joining is ___」意思重复，并成一个空：
 //     Hello, my name is ①. I’d like to try Cuven Max because I want ②. My email is ③, and I’d like my password to be ④.
-// · 交上去以后：句子一个词一个词收走，换成「You’re on the list.」；约 1 秒后白色面板缩成一张纸，滑进黑色硬壳信封（橙色内衬），
-//   封盖合上，信封翻面，停在灰色台面上，下面一行字和「Back」。HTML 这一段是 three.js 的 3D 场景（纸会弯、有景深和颗粒），
-//   这里用 SwiftUI 的 2.5D 变换做近似。减弱动态效果时不抖、不寄信，直接换成结果。
+// · 交上去以后：和原版一样，句子原样留在面板上，面板当场变成一张纸寄出去——原版的 three.js 场景原样跑在铺在上面的
+//   透明网页里（EarlyAccessFilm.swift；用户要求「信封转场严格按照原 html 的来」，以前这里是 SwiftUI 的 2.5D 近似），
+//   停在灰色台面上，底下一个「Back」。网页做不了时退回原版的文字切换：句子一个词一个词收走，换成「You’re on the list.」。
+//   减弱动态效果时不抖，寄信直接停在最后一帧（原版的 skip）。
 // · 密码和注册账户同一条规矩（PasswordHash.isStrong：至少 8 个字符，有字母和数字），只在本机做 PBKDF2，交出去的是哈希。
 // · 交到哪：EarlyAccessAPI.submit。后端等用户给源码再接；接上以前不联网（只在本机走一遍，好在真机上看界面和动画），
 //   面板下面那行小字写明 nothing is sent yet。
@@ -105,12 +106,8 @@ private enum EAInk {
     static let field = LoginInk.rgb(0xe6f1fc)
     static let invalid = LoginInk.rgb(0xc4def9)
     static let ink = LoginInk.rgb(0x151515)
-    /// 寄信：灰色台面、黑色硬壳、橙色内衬
-    static let table = LoginInk.rgb(0xd2d2cf)
-    static let shell = LoginInk.rgb(0x18181a)
-    static let shellLight = LoginInk.rgb(0x2b2b2e)
-    static let lining = LoginInk.rgb(0xff7a2e)
-    static let liningDeep = LoginInk.rgb(0xd95a17)
+    /// 交给寄信动画的网页（整屏底色从它渐变到台面灰）
+    static let accentCSS = "#0071e3"
 
     /// HTML 的 --spring（420 毫秒，cubic-bezier(.2,.9,.25,1)）
     static let spring = Animation.timingCurve(0.2, 0.9, 0.25, 1, duration: 0.42)
@@ -182,10 +179,13 @@ private enum EASentence {
 }
 
 private enum EAPhase {
-    case form, sending, joined, mailing, done
+    /// 填着；交上去了、正在截图交给网页（句子原样留着，确认键还是对勾）；退回文字切换；寄信中；寄完停在台面上
+    case form, sealing, joined, mailing, done
 
-    /// 句子还在（没交上去）
-    var editing: Bool { self == .form || self == .sending }
+    /// 句子还在
+    var editing: Bool { self == .form || self == .sealing }
+    /// 寄信动画在场上（原生的面板和那行字收起，网页接手势）
+    var filming: Bool { self == .mailing || self == .done }
 }
 
 // MARK: - 页面
@@ -201,38 +201,57 @@ struct EarlyAccessView: View {
     @State private var feedback = ""
     @State private var phase = EAPhase.form
     @State private var entered = false
-    /// 寄信动画开始的那一刻
-    @State private var mailStart = Date.distantFuture
-    /// 触感：填错、交上去了、封盖合上和信封落下
+    /// 寄信动画（原版 HTML 的 FolderFilm，跑在铺在上面的透明网页里；EarlyAccessFilm.swift）
+    @State private var film: EAFilm?
+    /// 这一刻的版面和它在窗口里的起点：交给网页摆替身、截图用
+    @State private var layout: EAMetrics?
+    @State private var origin = CGPoint.zero
+    /// 句子那一块在窗口里的位置（镜头对焦的地方，原版的 title）
+    @State private var sentenceFrame = CGRect.zero
+    /// 交上去那一刻的大小：键盘收起时面板不跟着变高（截图、动画里的纸和这一刻看到的一样大）
+    @State private var frozen: CGSize?
+    @State private var warming: Task<Void, Never>?
+    @State private var watchdog: Task<Void, Never>?
+    /// 触感：填错、交上去了
     @State private var shakes = 0
     @State private var sent = 0
-    @State private var thuds = 0
 
     private static let top = "early-top"
 
     var body: some View {
         GeometryReader { geo in
-            let m = EAMetrics(size: geo.size,
-                              screenHeight: geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom)
-            Group {
-                if phase == .mailing || phase == .done {
-                    TimelineView(.animation(paused: phase == .done)) { tl in
-                        EAMailScene(t: phase == .done ? EAMail.total : max(0, tl.date.timeIntervalSince(mailStart)),
-                                    m: m, email: value(.email), onBack: onBack)
-                    }
-                } else {
-                    formStage(m)
+            let screenHeight = geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom
+            formStage(EAMetrics(size: frozen ?? geo.size, screenHeight: screenHeight))
+                .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
+                .onGeometryChange(for: CGPoint.self) { $0.frame(in: .global).origin } action: { origin = $0 }
+                .onChange(of: geo.size, initial: true) { _, size in
+                    layout = EAMetrics(size: frozen ?? size,
+                                       screenHeight: size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom)
                 }
-            }
-            .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
         }
         .background { EAInk.accent.ignoresSafeArea() }
+        .overlay {
+            if let film {
+                EAFilmLayer(film: film)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(phase.filming)
+                    .opacity(phase == .joined ? 0 : 1)
+                    .accessibilityHidden(!phase.filming)
+            }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("early-access")
         .sensoryFeedback(.error, trigger: shakes)
         .sensoryFeedback(.success, trigger: sent)
-        .sensoryFeedback(.impact(weight: .light), trigger: thuds)
+        .onChange(of: values) { _, _ in planWarm() }
+        .onDisappear {
+            // 网页的事件回调拽着这一页：离开时断开，网页（和它的 WebGL）跟着这一页一起释放
+            warming?.cancel()
+            watchdog?.cancel()
+            film?.onEvent = { _ in }
+        }
         .onAppear {
+            if film == nil { film = EAFilm() }
             if reduceMotion {
                 entered = true
             } else {
@@ -247,13 +266,13 @@ struct EarlyAccessView: View {
         ZStack(alignment: .topLeading) {
             card(m)
                 .frame(width: m.card.width, height: m.card.height)
-                .opacity(entered ? 1 : 0)
+                .opacity(entered && !phase.filming ? 1 : 0)
                 .scaleEffect(entered ? 1 : 0.985)
                 .blur(radius: entered ? 0 : 10)
                 .offset(x: m.card.minX, y: m.card.minY)
-            EACaption(small: m.small, dark: false, enabled: phase == .form, onBack: onBack)
+            EACaption(small: m.small, dark: false, enabled: phase == .form || phase == .joined, onBack: onBack)
                 .frame(width: m.card.width, height: m.captionHeight)
-                .opacity(entered ? 1 : 0)
+                .opacity(entered && !phase.filming ? 1 : 0)
                 .offset(x: m.card.minX, y: m.card.maxY)
         }
     }
@@ -306,6 +325,7 @@ struct EarlyAccessView: View {
         .font(EAInk.medium(m.title))
         .kerning(-0.012 * m.title)
         .foregroundStyle(EAInk.accent)
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { sentenceFrame = $0 }
     }
 
     @ViewBuilder
@@ -332,17 +352,12 @@ struct EarlyAccessView: View {
         Button(action: submit) {
             ZStack {
                 Capsule().fill(EAInk.accent)
-                if phase == .sending {
-                    ProgressView()
-                        .tint(Color.white)
-                } else {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: m.title * 0.4, weight: .bold))
-                        .foregroundStyle(Color.white)
-                }
+                Image(systemName: "checkmark")
+                    .font(.system(size: m.title * 0.4, weight: .bold))
+                    .foregroundStyle(Color.white)
             }
             .frame(width: m.title * 1.96, height: m.title * 1.1)
-            .opacity(ready || phase == .sending ? 1 : 0.35)
+            .opacity(ready || phase != .form ? 1 : 0.35)
             .contentShape(Capsule())
         }
         .buttonStyle(EAPressStyle())
@@ -404,17 +419,26 @@ struct EarlyAccessView: View {
         invalid = []
         feedback = ""
         focus = nil
-        phase = .sending
+        warming?.cancel()
+        frozen = layout?.size
+        phase = .sealing
+        sent += 1
         let name = value(.name).trimmingCharacters(in: .whitespacesAndNewlines)
         let want = value(.want).trimmingCharacters(in: .whitespacesAndNewlines)
         let email = value(.email).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let password = value(.password)
         Task {
+            // 和原版一样一点确认就开播；交申请同时走。先等一两帧：光标收掉、正在填的空位换回平常的样子再截图
+            try? await Task.sleep(for: .milliseconds(80))
+            mail()
             do {
                 let application = await EarlyAccessAPI.application(name: name, want: want, email: email, password: password)
                 try await EarlyAccessAPI.submit(application)
-                arrive()
             } catch {
+                // 交不上（后端接上以后才会有）：收掉动画，回到表单
+                watchdog?.cancel()
+                film?.reset()
+                frozen = nil
                 phase = .form
                 complain((error as? LocalizedError)?.errorDescription ?? "Could not send. Please try again.")
             }
@@ -432,24 +456,66 @@ struct EarlyAccessView: View {
         }
     }
 
-    /// 交上去了：句子收走、「You’re on the list.」上来；约 1.1 秒后面板变成纸开始寄信
-    private func arrive() {
-        sent += 1
-        guard !reduceMotion else {
-            phase = .done
-            return
+    /// 舞台：面板、句子、下面那行字在窗口里的位置（预热时不带截图）
+    private func stage(_ m: EAMetrics, cardImage: String? = nil, captionImage: String? = nil) -> EAFilmStage {
+        let card = m.card.offsetBy(dx: origin.x, dy: origin.y)
+        let caption = CGRect(x: card.minX, y: card.maxY, width: card.width, height: m.captionHeight)
+        let sentence = sentenceFrame.width > 1 ? sentenceFrame : card.insetBy(dx: m.pad, dy: m.pad)
+        return EAFilmStage(card: .init(card), radius: Double(m.radius), sentence: .init(sentence), caption: .init(caption),
+                           cardImage: cardImage, captionImage: captionImage, accent: EAInk.accentCSS, reduceMotion: reduceMotion)
+    }
+
+    /// 预热（原版：填好并停一下手就预热）：四个空都填好 0.45 秒后先把场景搭好、着色器编好，点确认时立刻开播
+    private func planWarm() {
+        warming?.cancel()
+        guard phase == .form, !reduceMotion, EarlyAccessField.allCases.allSatisfy({ problem(of: $0) == nil }) else { return }
+        warming = Task {
+            try? await Task.sleep(for: .milliseconds(450))
+            guard !Task.isCancelled, phase == .form, let film, film.supported, let m = layout else { return }
+            film.prepare(stage(m))
         }
-        withAnimation(EAInk.spring) { phase = .joined }
-        Task {
-            try? await Task.sleep(for: .milliseconds(1100))
-            mailStart = Date()
-            phase = .mailing
-            try? await Task.sleep(for: .seconds(EAMail.shut.1))
-            thuds += 1
-            try? await Task.sleep(for: .seconds(EAMail.flip.1 - EAMail.shut.1))
-            thuds += 1
-            try? await Task.sleep(for: .seconds(EAMail.total - EAMail.flip.1))
-            phase = .done
+    }
+
+    /// 寄信：截下面板和下面那行字，交给网页开播（原版的 FolderFilm）；做不了就退回原版的文字切换
+    private func mail() {
+        guard phase == .sealing else { return }
+        guard let film, film.supported, let m = layout else { showJoined(); return }
+        let card = m.card.offsetBy(dx: origin.x, dy: origin.y)
+        let caption = CGRect(x: card.minX, y: card.maxY, width: card.width, height: m.captionHeight)
+        guard let cardImage = EAFilm.jpegURL(EAFilm.snapshot(card)) else { showJoined(); return }
+        film.onEvent = { event in filmEvent(event) }
+        film.play(stage(m, cardImage: cardImage, captionImage: EAFilm.pngURL(EAFilm.snapshot(caption))))
+        // 两秒还没开播（网页还没载好、卡住了）：退回文字切换
+        watchdog = Task {
+            try? await Task.sleep(for: .seconds(2))
+            if !Task.isCancelled, phase == .sealing { showJoined() }
+        }
+    }
+
+    private func filmEvent(_ event: String) {
+        switch event {
+        case "started":
+            watchdog?.cancel()
+            if phase == .sealing { phase = .mailing }
+        case "rested":
+            if phase == .mailing { phase = .done }
+        case "failed":
+            if phase == .sealing || phase == .mailing { showJoined() }
+        case "back":
+            onBack()
+        default:
+            break
+        }
+    }
+
+    /// 原版做不了动画时的样子（showJoined）：句子收走、「You’re on the list.」上来，下面那行字和「Back」照旧
+    private func showJoined() {
+        watchdog?.cancel()
+        film?.reset()
+        if reduceMotion {
+            phase = .joined
+        } else {
+            withAnimation(EAInk.spring) { phase = .joined }
         }
     }
 }
@@ -756,284 +822,5 @@ private struct EACaption: View {
         .foregroundStyle(dark ? EAInk.ink : Color.white)
         .padding(.top, 13)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-    }
-}
-
-// MARK: - 寄信
-
-/// 寄信动画的时间点（秒，从面板开始变成纸算）
-private enum EAMail {
-    /// 底色红淡成台面灰
-    static let fade = (0.0, 0.7)
-    /// 面板缩成纸
-    static let morph = (0.05, 0.85)
-    /// 信封从屏幕下面上来
-    static let rise = (0.3, 1.0)
-    /// 纸滑进信封
-    static let insert = (1.0, 1.75)
-    /// 封盖合上
-    static let shut = (1.8, 2.3)
-    /// 信封翻面、落下
-    static let flip = (2.45, 3.25)
-    /// 结尾的字和「Back」
-    static let outro = (3.25, 3.7)
-    static let total = 3.7
-    static let inOut = CSSBezier(0.45, 0, 0.2, 1)
-
-    /// t 在这一段里走到哪了（0…1，过了缓动）
-    static func p(_ t: Double, _ span: (Double, Double), _ ease: CSSBezier = .ios) -> Double {
-        ease(min(1, max(0, (t - span.0) / (span.1 - span.0))))
-    }
-}
-
-private struct EAMailScene: View {
-    let t: Double
-    let m: EAMetrics
-    let email: String
-    let onBack: () -> Void
-
-    var body: some View {
-        let W = m.size.width
-        let H = m.size.height
-        let card = m.card
-        // 信封：竖着的硬壳，宽 58% 屏宽（最宽 280；矮窗口按高再限），停在屏高 56% 附近
-        let ew = max(80, min(280, W * 0.58, H * 0.5 / 1.24))
-        let eh = ew * 1.24
-        let ex = (W - ew) / 2
-        let restY = H * 0.56 - eh / 2
-        let rise = EAMail.p(t, EAMail.rise, .easeOut)
-        let ey = restY + CGFloat(1 - rise) * (H - restY + 60)
-        // 纸：就是那张白色面板，等比缩小（不宽过信封的 86%；进信封以前整张露在信封上面）
-        let room = restY + eh * 0.36 - m.band - 8
-        let s = max(0.05, min(ew * 0.86 / card.width, room / card.height))
-        let morph = EAMail.p(t, EAMail.morph)
-        let insert = EAMail.p(t, EAMail.insert, EAMail.inOut)
-        let top0 = restY + eh * 0.36 - card.height * s
-        let top1 = restY + eh * 0.12 + 4
-        let paperTop = top0 + (top1 - top0) * CGFloat(insert)
-        let k = CGFloat(morph)
-        let scale = 1 + (s - 1) * k
-        let px = card.minX + ((W - card.width * s) / 2 - card.minX) * k
-        let py = card.minY + (paperTop - card.minY) * k
-        // 封盖：180 是完全打开（朝上），0 是合上
-        let flap = 180 * (1 - EAMail.p(t, EAMail.shut, EAMail.inOut))
-        let turn = EAMail.p(t, EAMail.flip, EAMail.inOut)
-        let lift = CGFloat(sin(turn * Double.pi))
-        let outro = EAMail.p(t, EAMail.outro, .easeOut)
-
-        ZStack(alignment: .topLeading) {
-            // 红底在外面一直垫着，这里盖一层台面的灰
-            EAInk.table
-                .opacity(EAMail.p(t, EAMail.fade, .linear))
-                .ignoresSafeArea()
-            // 信封在台面上的影子；翻面抬起来时影子淡一点、散一点
-            RoundedRectangle(cornerRadius: ew * 0.06, style: .continuous)
-                .fill(Color.black.opacity(0.24 * rise * (1 - 0.4 * Double(lift))))
-                .frame(width: ew, height: eh)
-                .blur(radius: 14 + 12 * lift)
-                .offset(x: ex, y: ey + 12 + 16 * lift)
-            if t < EAMail.flip.0 {
-                // 从后往前：内衬、打开的封盖、纸、口袋、合上的封盖
-                EALining(width: ew, height: eh)
-                    .offset(x: ex, y: ey)
-                if flap > 90 {
-                    EAFlap(width: ew, height: eh, angle: flap)
-                        .offset(x: ex, y: ey)
-                }
-                // 纸滑进去以后，伸到信封底边下面的那一截藏起来（当它在信封里）
-                ZStack(alignment: .topLeading) {
-                    EAPaper(m: m, shadow: morph * (1 - insert))
-                        .scaleEffect(scale, anchor: .topLeading)
-                        .offset(x: px, y: py)
-                }
-                .frame(width: W, height: H, alignment: .topLeading)
-                .mask(alignment: .topLeading) {
-                    Rectangle().frame(width: W, height: max(0, t < EAMail.insert.0 ? H * 4 : restY + eh))
-                }
-                EAPocket(width: ew, height: eh)
-                    .offset(x: ex, y: ey + eh * 0.12)
-                if flap <= 90 {
-                    EAFlap(width: ew, height: eh, angle: flap)
-                        .offset(x: ex, y: ey)
-                }
-            } else {
-                EAClosedEnvelope(width: ew, height: eh, front: turn > 0.5)
-                    .rotation3DEffect(.degrees(180 * turn), axis: (x: 0, y: 1, z: 0), perspective: 0.45)
-                    .scaleEffect(1 + 0.06 * lift)
-                    .offset(x: ex, y: ey - 10 * lift)
-            }
-            VStack(spacing: m.small * 0.45) {
-                Text(verbatim: "You’re on the list.")
-                    .font(EAInk.medium(m.title * 0.62))
-                    .kerning(-0.012 * m.title * 0.62)
-                    .foregroundStyle(EAInk.ink)
-                Text(verbatim: "We’ll write to \(email) when you’re in.")
-                    .font(EAInk.regular(m.small))
-                    .foregroundStyle(EAInk.ink.opacity(0.6))
-            }
-            .multilineTextAlignment(.center)
-            .frame(width: max(1, W - m.inset * 2))
-            .offset(x: m.inset, y: restY + eh + 24)
-            .opacity(outro)
-            .accessibilityElement(children: .combine)
-            .accessibilityHidden(outro < 0.5)
-            // 面板下面那行：红底时的白字先淡掉，结尾换成台面上的深色字
-            if t < 0.3 {
-                EACaption(small: m.small, dark: false, enabled: false, onBack: onBack)
-                    .frame(width: card.width, height: m.captionHeight)
-                    .offset(x: card.minX, y: card.maxY)
-                    .opacity(1 - EAMail.p(t, (0, 0.25), .linear))
-            }
-            if t >= EAMail.outro.0 {
-                EACaption(small: m.small, dark: true, enabled: true, onBack: onBack)
-                    .frame(width: card.width, height: m.captionHeight)
-                    .offset(x: card.minX, y: card.maxY)
-                    .opacity(outro)
-            }
-        }
-        .frame(width: W, height: H, alignment: .topLeading)
-    }
-}
-
-/// 交上去以后的白色面板（就是变成纸的那一张）：和表单页的面板一样大、那句字在同一个位置，交接时对得上
-private struct EAPaper: View {
-    let m: EAMetrics
-    /// 拿起来时的影子（0…1）
-    let shadow: Double
-
-    var body: some View {
-        RoundedRectangle(cornerRadius: m.radius, style: .continuous)
-            .fill(Color.white)
-            .frame(width: m.card.width, height: m.card.height)
-            .overlay(alignment: .topLeading) {
-                EAJoinedLine(size: m.title, shown: true, reduceMotion: true)
-                    .frame(width: max(1, m.card.width - m.pad * 2), alignment: .topLeading)
-                    .padding(m.pad)
-            }
-            .shadow(color: Color.black.opacity(0.22 * shadow), radius: 18, y: 10)
-    }
-}
-
-/// 信封远的那一片：朝着我们的是橙色内衬
-private struct EALining: View {
-    let width: CGFloat
-    let height: CGFloat
-
-    var body: some View {
-        RoundedRectangle(cornerRadius: width * 0.05, style: .continuous)
-            .fill(LinearGradient(colors: [EAInk.lining, EAInk.liningDeep], startPoint: .top, endPoint: .bottom))
-            .frame(width: width, height: height)
-    }
-}
-
-/// 信封近的那一片（口袋）：从信封上沿往下 12% 开始，口上正中一个拇指缺口
-private struct EAPocket: View {
-    let width: CGFloat
-    /// 整个信封的高
-    let height: CGFloat
-
-    var body: some View {
-        EAPocketShape(corner: width * 0.05)
-            .fill(LinearGradient(colors: [EAInk.shellLight, EAInk.shell], startPoint: .top, endPoint: .bottom))
-            .frame(width: width, height: height * 0.88)
-    }
-}
-
-/// 封盖：挂在信封上沿，合上时盖住上面 34%；转过 90° 以后看到的是里面（内衬）
-private struct EAFlap: View {
-    let width: CGFloat
-    /// 整个信封的高
-    let height: CGFloat
-    /// 0 合上，180 完全打开（朝上）
-    let angle: Double
-
-    var body: some View {
-        EAFlapShape()
-            .fill(angle > 90 ? EAInk.lining : EAInk.shellLight)
-            .frame(width: width, height: height * 0.34)
-            .shadow(color: Color.black.opacity(angle < 90 ? 0.35 : 0), radius: 4, y: 2)
-            .rotation3DEffect(.degrees(angle), axis: (x: 1, y: 0, z: 0), anchor: .top, perspective: 0.5)
-    }
-}
-
-/// 合上的信封，翻面用：背面是口袋和封盖，正面印着字（转过 90° 以后 SwiftUI 画的是镜像，先镜像回来）
-private struct EAClosedEnvelope: View {
-    let width: CGFloat
-    let height: CGFloat
-    let front: Bool
-
-    var body: some View {
-        ZStack(alignment: .topLeading) {
-            if front {
-                face
-                    .scaleEffect(x: -1, y: 1)
-            } else {
-                EALining(width: width, height: height)
-                EAPocket(width: width, height: height)
-                    .offset(y: height * 0.12)
-                EAFlap(width: width, height: height, angle: 0)
-            }
-        }
-        .frame(width: width, height: height, alignment: .topLeading)
-    }
-
-    /// 正面：印的字（HTML 的 imprint：title + maker 两行；这里换成 Cuven 的）
-    private var face: some View {
-        RoundedRectangle(cornerRadius: width * 0.05, style: .continuous)
-            .fill(LinearGradient(colors: [EAInk.shellLight, EAInk.shell], startPoint: .topLeading, endPoint: .bottomTrailing))
-            .frame(width: width, height: height)
-            .overlay(alignment: .topLeading) {
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(verbatim: "Sent to")
-                    Text(verbatim: "Cuven Max")
-                    Spacer(minLength: 0)
-                    Text(verbatim: "Cuven")
-                        .font(EAInk.regular(width * 0.055))
-                        .foregroundStyle(Color.white.opacity(0.5))
-                    Text(verbatim: "Early Access")
-                        .font(EAInk.regular(width * 0.055))
-                        .foregroundStyle(Color.white.opacity(0.5))
-                }
-                .font(EAInk.medium(width * 0.09))
-                .foregroundStyle(Color.white.opacity(0.92))
-                .padding(width * 0.09)
-                .frame(width: width, height: height, alignment: .topLeading)
-            }
-    }
-}
-
-private struct EAPocketShape: Shape {
-    var corner: CGFloat
-
-    func path(in r: CGRect) -> Path {
-        var p = Path()
-        let notch = r.width * 0.09
-        let c = min(corner, r.height / 2)
-        p.move(to: CGPoint(x: r.minX, y: r.minY))
-        p.addLine(to: CGPoint(x: r.midX - notch * 1.4, y: r.minY))
-        p.addQuadCurve(to: CGPoint(x: r.midX + notch * 1.4, y: r.minY), control: CGPoint(x: r.midX, y: r.minY + notch * 1.6))
-        p.addLine(to: CGPoint(x: r.maxX, y: r.minY))
-        p.addLine(to: CGPoint(x: r.maxX, y: r.maxY - c))
-        p.addQuadCurve(to: CGPoint(x: r.maxX - c, y: r.maxY), control: CGPoint(x: r.maxX, y: r.maxY))
-        p.addLine(to: CGPoint(x: r.minX + c, y: r.maxY))
-        p.addQuadCurve(to: CGPoint(x: r.minX, y: r.maxY - c), control: CGPoint(x: r.minX, y: r.maxY))
-        p.closeSubpath()
-        return p
-    }
-}
-
-private struct EAFlapShape: Shape {
-    func path(in r: CGRect) -> Path {
-        var p = Path()
-        let taper = r.width * 0.08
-        let c = min(r.height * 0.3, r.width * 0.06)
-        p.move(to: CGPoint(x: r.minX, y: r.minY))
-        p.addLine(to: CGPoint(x: r.maxX, y: r.minY))
-        p.addLine(to: CGPoint(x: r.maxX - taper, y: r.maxY - c))
-        p.addQuadCurve(to: CGPoint(x: r.maxX - taper - c, y: r.maxY), control: CGPoint(x: r.maxX - taper, y: r.maxY))
-        p.addLine(to: CGPoint(x: r.minX + taper + c, y: r.maxY))
-        p.addQuadCurve(to: CGPoint(x: r.minX + taper, y: r.maxY - c), control: CGPoint(x: r.minX + taper, y: r.maxY))
-        p.closeSubpath()
-        return p
     }
 }

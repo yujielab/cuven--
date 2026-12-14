@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Cuven</title>
+<style>
+/* Cuven：早期访问寄信动画的舞台（EarlyAccessFilm.swift 把它铺在早期访问页上面，平时整页透明、不接手势）。
+   点确认的那一刻，这里摆上和原生页面一模一样的替身——整屏强调色、白色面板（原生面板的截图）、面板下面那行字（截图），
+   位置是原生交过来的（CSS 像素 = 点）；然后交给 folder-film.js（用户给的 motion-replica.html 里原样的 FolderFilm）。
+   「原版」那几条照抄 motion-replica.html 的样式，别的只是替身 */
+html{-webkit-text-size-adjust:100%}
+html,body{margin:0;height:100%;overflow:hidden;background:transparent;
+  font-family:"Helvetica Neue",Helvetica,Arial,"PingFang SC","Noto Sans SC",system-ui,sans-serif;font-weight:500;
+  -webkit-font-smoothing:antialiased;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent;-webkit-touch-callout:none}
+button{font:inherit;background:none;border:0;margin:0;-webkit-appearance:none;appearance:none;cursor:pointer}
+[hidden]{display:none!important}
+
+/* 原版 */
+.folder-frame{position:fixed;left:var(--view-x,0px);top:var(--view-y,0px);width:var(--view-width,100vw);height:var(--view-height,100vh);z-index:5;pointer-events:none}
+.folder-film{position:absolute;display:block}
+.folder-stage,.folder-stage body{touch-action:none;overscroll-behavior:none}
+html.folder-stage{transition:none}
+.folder-print{position:relative;z-index:4;opacity:var(--live-print,0)}
+.folder-departure .view-eap[inert]>:not(.folder-print){opacity:var(--folder-reveal,0)}
+.film-reset{position:fixed;inset-block-end:max(20px,env(safe-area-inset-bottom,0px));inset-inline-start:50%;translate:-50% 0;z-index:6;padding:8px 14px;font-size:15px;color:#77777a;text-decoration:underline;text-underline-offset:3px;animation:canvas-arrive .6s ease backwards}
+@keyframes canvas-arrive{from{opacity:0}to{opacity:1}}
+
+/* 替身：平时看不见（只是让预热时量得到大小），开播时才露出来 */
+.view-eap{position:fixed;inset:0;margin:0;visibility:hidden}
+.view-eap.live{visibility:visible}
+#card{position:absolute;margin:0;background:#fff no-repeat 0 0/100% 100%}
+#sentence{position:absolute}
+#sentence>i{display:block}
+#caption{position:absolute;display:block}
+#caption:not([src]){display:none}
+</style>
+</head>
+<body>
+<main class="view-eap" id="eap">
+  <div id="card"><div id="sentence"><i></i></div></div>
+  <img id="caption" alt="">
+</main>
+<button type="button" class="film-reset" id="back" hidden>Back</button>
+<script src="folder-film.js"></script>
+<script>
+(() => {
+  'use strict';
+  const post = msg => { try { window.webkit.messageHandlers.film.postMessage(msg); } catch (_) {} };
+  const FILM = window.FolderFilm || null;
+  const $ = id => document.getElementById(id);
+  const eap = $('eap'), card = $('card'), sentence = $('sentence'), caption = $('caption'), back = $('back');
+  const box = sentence.firstElementChild;
+  const webgl = (() => { try { return !!document.createElement('canvas').getContext('webgl2'); } catch (_) { return false; } })();
+  let shot = null, radius = 0, warm = null, film = null, playing = false;
+
+  // 原版的 ink（drawSheet）：把卡片画成那张纸的贴图。这里卡片就是原生面板的截图
+  function ink(page, rect, scale) {
+    const cv = document.createElement('canvas');
+    cv.width = Math.max(2, Math.round(rect.width * scale));
+    cv.height = Math.max(2, Math.round(rect.height * scale));
+    const ctx = cv.getContext('2d');
+    if (!ctx) return null;
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, cv.width, cv.height);
+    if (shot) ctx.drawImage(shot, 0, 0, cv.width, cv.height);
+    return cv;
+  }
+
+  // 和原版 filmOptions 一样，信封正面印的字换成 Cuven 的（原版是占位的「Sent to Your Brand」「The Placeholder Company」）
+  const options = standby => ({
+    imprint: {title: 'Sent to Cuven Max', maker: ['Cuven', 'Early Access']},
+    page: card,
+    main: eap,
+    title: () => sentence,
+    radius: () => radius,
+    ink,
+    standby
+  });
+
+  // 替身摆到原生的位置上；圆角和动画里那张纸用同一条曲线（原版的 shapeCard）
+  function place(s) {
+    const px = v => v + 'px';
+    radius = s.radius;
+    Object.assign(card.style, {left: px(s.card.x), top: px(s.card.y), width: px(s.card.w), height: px(s.card.h), borderRadius: px(radius)});
+    if (FILM) card.style.clipPath = FILM.outline(s.card.w, s.card.h, radius);
+    Object.assign(sentence.style, {left: px(s.sentence.x - s.card.x), top: px(s.sentence.y - s.card.y)});
+    Object.assign(box.style, {width: px(s.sentence.w), height: px(s.sentence.h)});
+    Object.assign(caption.style, {left: px(s.caption.x), top: px(s.caption.y), width: px(s.caption.w), height: px(s.caption.h)});
+  }
+
+  const image = src => new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('image'));
+    img.src = src;
+  });
+
+  function dropWarm() {
+    if (!warm) return;
+    const w = warm;
+    warm = null;
+    try { w.close(); } catch (_) {}
+  }
+
+  window.cuvenFilm = {
+    supported: !!FILM && webgl,
+
+    // 预热（原版的 standby）：四个空都填好就先把场景搭好、着色器编好、测一下这台设备的速度，点确认时立刻开播
+    prepare(s) {
+      if (!this.supported || playing) return;
+      place(s);
+      if (warm && warm.fits()) return;
+      dropWarm();
+      try {
+        const w = warm = FILM.closeFolder(options(true));
+        w.done.then(null, () => { if (warm === w) warm = null; });
+      } catch (_) { warm = null; }
+    },
+
+    // 开播：替身先上屏（这一帧和原生的一模一样），再交给 FolderFilm；开了减弱动态就直接停在最后一帧（原版的 skip）
+    async play(s) {
+      if (playing) return;
+      playing = true;
+      try {
+        if (!this.supported) throw new Error('unsupported');
+        const shots = await Promise.all([image(s.cardImage), s.captionImage ? image(s.captionImage).catch(() => null) : null]);
+        shot = shots[0];
+        place(s);
+        card.style.backgroundImage = 'url("' + s.cardImage + '")';
+        if (shots[1]) caption.src = shots[1].src;
+        document.documentElement.style.backgroundColor = document.body.style.backgroundColor = s.accent;
+        eap.classList.add('live');
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        if (warm && warm.fits()) { film = warm; warm = null; film.start(); }
+        else { dropWarm(); film = FILM.closeFolder(options(false)); }
+        post({event: 'started'});
+        film.done.then(rested => {
+          if (!rested) { post({event: 'failed', reason: 'lost'}); return; }
+          back.hidden = false;
+          post({event: 'rested'});
+        }, err => post({event: 'failed', reason: String(err && err.message || err)}));
+        if (s.reduceMotion) film.skip();
+      } catch (err) {
+        playing = false;
+        post({event: 'failed', reason: String(err && err.message || err)});
+      }
+    }
+  };
+
+  back.addEventListener('click', () => post({event: 'back'}));
+  post({event: 'ready', supported: window.cuvenFilm.supported});
+})();
+</script>
+</body>
+</html>
