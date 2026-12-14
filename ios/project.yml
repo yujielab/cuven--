@@ -19,11 +19,15 @@ targets:
       - path: Cuven
         excludes:
           - Info.plist
+      # 小组件的数据和画面：App 写数据、「我的」里预览，小组件扩展读（两边都编）
+      - path: Shared
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: us.cuven.tv
         PRODUCT_NAME: Cuven
         INFOPLIST_FILE: Cuven/Info.plist
+        # App Group：和小组件共用一个目录（继续观看）。CI 编的是未签名的，打包时按这个文件 ad-hoc 签一遍（ios.yml）
+        CODE_SIGN_ENTITLEMENTS: Entitlements/Cuven.entitlements
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
@@ -32,6 +36,7 @@ targets:
         SWIFT_EMIT_LOC_STRINGS: NO
     dependencies:
       - target: CuvenLighting
+      - target: CuvenWidgets
   # 视频驱动的控制面板光影（Metal + AVFoundation）。单独一个框架、用 Swift 6 语言模式（App 本身还是 Swift 5 模式）；
   # 不依赖 SwiftUI，App 那边用 UIViewRepresentable 把 LightingSurfaceView 挂进去。设计见 docs/ios-lighting.md
   CuvenLighting:
@@ -52,6 +57,25 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         SKIP_INSTALL: YES
         DEFINES_MODULE: YES
+        CODE_SIGN_STYLE: Automatic
+  # 主屏幕小组件（继续观看；用户要求照 Apple TV 的继续观看小组件）。数据由 App 写进 App Group，这里只读
+  CuvenWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: CuvenWidgets
+        excludes:
+          - Info.plist
+      - path: Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: us.cuven.tv.widgets
+        PRODUCT_NAME: CuvenWidgets
+        INFOPLIST_FILE: CuvenWidgets/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Entitlements/CuvenWidgets.entitlements
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SKIP_INSTALL: YES
+        SWIFT_EMIT_LOC_STRINGS: NO
         CODE_SIGN_STYLE: Automatic
   # 模拟器里走一遍主要页面并截图（.github/workflows/ios-preview.yml 用），不进 IPA
   CuvenUITests:

@@ -14,6 +14,8 @@ enum DeepLink {
     struct Target: Equatable {
         var tmdbID: Int?
         var pathID: String?
+        /// 剧集（cuven://series/…：小组件里继续观看的剧）
+        var series = false
     }
 
     static func movie(path: String, tmdbID: Int?) -> URL {
@@ -25,11 +27,22 @@ enum DeepLink {
         return c.url ?? URL(string: "cuven://movie/0")!
     }
 
+    /// 剧集：只带路径编号（小组件里点继续观看的剧，打开这部剧的详情页）
+    static func series(path: String) -> URL {
+        var c = URLComponents()
+        c.scheme = scheme
+        c.host = "series"
+        c.path = "/0"
+        c.queryItems = [URLQueryItem(name: "p", value: PrecacheFiles.id(for: path))]
+        return c.url ?? URL(string: "cuven://series/0")!
+    }
+
     static func parse(_ url: URL) -> Target? {
-        guard url.scheme?.lowercased() == scheme, url.host?.lowercased() == "movie" else { return nil }
+        let host = url.host?.lowercased()
+        guard url.scheme?.lowercased() == scheme, host == "movie" || host == "series" else { return nil }
         let id = Int(url.lastPathComponent).flatMap { $0 > 0 ? $0 : nil }
         let p = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "p" }?.value
         guard id != nil || !(p ?? "").isEmpty else { return nil }
-        return Target(tmdbID: id, pathID: p)
+        return Target(tmdbID: id, pathID: p, series: host == "series")
     }
 }

@@ -150,6 +150,8 @@ final class PlaybackStore {
     }
 
     private func persist() {
+        // 小组件（继续观看）跟着变：WidgetExport 自己防抖，内容没变不写
+        WidgetExport.shared.schedule()
         if DemoData.enabled { return }
         saveTask?.cancel()
         let list = Array(entries.values)
@@ -777,6 +779,17 @@ final class AppModel {
     /// 分享来的链接（cuven://movie/…）：找到这一部就推进它的详情页；片库还没载入就先记着
     func openLink(_ url: URL) {
         guard let t = DeepLink.parse(url) else { return }
+        // 剧集（小组件里点继续观看的剧）：推进这部剧的详情页；剧集清单还没载入就先记着
+        if t.series {
+            if let s = resolveSeriesLink(t) {
+                openRequest = .series(s)
+            } else if series.isEmpty {
+                pendingLink = t
+            } else {
+                linkMissing = true
+            }
+            return
+        }
         if let v = resolveLink(t) {
             openRequest = .movie(v)
         } else if movies.isEmpty {
@@ -788,9 +801,20 @@ final class AppModel {
 
     /// 片库载入了：之前记着的链接再找一次
     func retryPendingLink() {
+        if let t = pendingLink, t.series {
+            guard !series.isEmpty else { return }
+            pendingLink = nil
+            if let s = resolveSeriesLink(t) { openRequest = .series(s) } else { linkMissing = true }
+            return
+        }
         guard let t = pendingLink, !movies.isEmpty else { return }
         pendingLink = nil
         if let v = resolveLink(t) { openRequest = .movie(v) } else { linkMissing = true }
+    }
+
+    private func resolveSeriesLink(_ t: DeepLink.Target) -> Series? {
+        guard let p = t.pathID else { return nil }
+        return series.first { PrecacheFiles.id(for: $0.path) == p }
     }
 
     private func resolveLink(_ t: DeepLink.Target) -> Video? {

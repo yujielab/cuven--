@@ -73,6 +73,16 @@ jobs:
         run: |
           APP="$RUNNER_TEMP/Cuven.xcarchive/Products/Applications/Cuven.app"
           test -d "$APP"
+          # 小组件和 App 共用一个 App Group（继续观看）。编出来的二进制没签名、里面没有权限声明，重签工具（AltStore / SideStore /
+          # Sideloadly）和 TrollStore 都看不出要 App Group：这里先 ad-hoc 签一遍，把权限写进去（重签时换成用户自己的签名，权限照着带上）。
+          # 先签里面的框架和小组件，最后签 App
+          for fw in "$APP"/Frameworks/*.framework; do
+            if [ -d "$fw" ]; then codesign --force --sign - "$fw"; fi
+          done
+          codesign --force --sign - --entitlements ios/Entitlements/CuvenWidgets.entitlements "$APP/PlugIns/CuvenWidgets.appex"
+          codesign --force --sign - --entitlements ios/Entitlements/Cuven.entitlements "$APP"
+          codesign -d --entitlements - "$APP/PlugIns/CuvenWidgets.appex" 2>/dev/null | grep -q "group.us.cuven.tv"
+          codesign -d --entitlements - "$APP" 2>/dev/null | grep -q "group.us.cuven.tv"
           mkdir -p "$RUNNER_TEMP/ipa/Payload"
           cp -R "$APP" "$RUNNER_TEMP/ipa/Payload/"
           (cd "$RUNNER_TEMP/ipa" && zip -qry "$GITHUB_WORKSPACE/Cuven-unsigned.ipa" Payload)
