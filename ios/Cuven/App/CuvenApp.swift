@@ -5,9 +5,14 @@ import AVFoundation
 struct CuvenApp: App {
     @State private var model = AppModel()
     @State private var account: AccountStore
-    /// 欢迎页：只出一次（C75）——第一次以已登录状态打开，或第一次登录成功以后；点「确认并继续」淡出并记下「看过了」
-    @State private var welcome: Bool
-    /// 隐私同意闸门（网页版 __privacyGate）：欢迎页退场 0.5 秒后、或刚登录完，没同意过就盖上
+    /// 撕膜仪式（WelcomePeel.swift，用户要求取代原来只出一次的葵花欢迎页）：每次登录成功都出；
+    /// 已经登录着的人装上这一版后第一次打开也出一次。卡片盖着的时候后面的主页糊着
+    @State private var peel: Bool
+    /// 主页糊着（撕膜卡片盖着；揭过一半开始由糊变清）
+    @State private var peelBlur: Bool
+    /// 每出一次换一个号：卡片整个重建（上一次的弹簧、折痕不带过来）
+    @State private var peelRun = 0
+    /// 隐私同意闸门（网页版 __privacyGate）：撕膜揭完 0.5 秒后，没同意过就盖上
     @State private var privacy = false
     /// 清除缓存动画的预览（UI 测试 / CI 截图用：-CuvenDemo YES -CuvenDissolvePreview YES 一打开就是那一屏，不清真的缓存）
     @State private var dissolvePreview = DemoData.enabled && UserDefaults.standard.bool(forKey: "CuvenDissolvePreview")
@@ -22,41 +27,41 @@ struct CuvenApp: App {
         UserDefaults.standard.removeObject(forKey: "haptics")
         // 网络速度「自动调整」：开始看网络变化（换网络时重测；关着自动调整时只记下现在是什么网络）
         NetworkAuto.shared.start()
-        // 账户在这里建：登录状态（钥匙串里 30 天内的会话）一出来就决定要不要欢迎页，第一帧就盖上，不闪主页
+        // 账户在这里建：登录状态（钥匙串里 30 天内的会话）一出来就决定要不要撕膜，第一帧就盖上、主页第一帧就糊着
         let acc = AccountStore()
         _account = State(initialValue: acc)
-        _welcome = State(initialValue: WelcomeGate.shouldShow(acc))
+        let first = WelcomePeelGate.showsAtLaunch(acc)
+        _peel = State(initialValue: first)
+        _peelBlur = State(initialValue: first)
     }
 
     var body: some Scene {
         WindowGroup {
             RootView()
+                // 撕膜卡片盖着：主页糊着、点不动、读屏不念
+                .blur(radius: peelBlur ? 22 : 0, opaque: true)
+                .allowsHitTesting(!peel)
+                .accessibilityHidden(peel)
                 .overlay { if privacy { PrivacyGateView { privacy = false } } }
                 .fullScreenCover(isPresented: $dissolvePreview) {
                     CacheDissolveSheet(bytes: 1_240_000_000) { try? await Task.sleep(for: .seconds(1)) }
                 }
-                // 和网页版一样整屏盖在最上面（片库在底下照常加载）；退场是 0.45 秒的淡出
+                // 撕膜卡片整屏盖在最上面（片库在底下照常加载）；揭完淡完就撤掉
                 .overlay {
-                    if welcome {
-                        WelcomeView {
-                            WelcomeGate.markSeen()
-                            withAnimation(.timingCurve(0.32, 0.72, 0, 1, duration: 0.45)) { welcome = false }
-                            Task { @MainActor in
-                                try? await Task.sleep(nanoseconds: 500_000_000)
-                                if PrivacyGate.shouldShow(account) { privacy = true }
-                            }
-                        }
-                        .transition(.opacity)
+                    if peel {
+                        WelcomePeelView(onReveal: clearHome, onDone: endPeel)
+                            .id(peelRun)
+                            .transition(.opacity)
                     }
                 }
-                .onAppear { if !welcome && PrivacyGate.shouldShow(account) { privacy = true } }
-                // 刚登录成功：第一次就迎接一下（只此一次：C75），没出欢迎页就直接看要不要问隐私同意
+                .onAppear { if !peel && PrivacyGate.shouldShow(account) { privacy = true } }
+                // 每次登录成功都撕一次膜（登录层淡出的同时主页糊上）；卡片还盖着就退出了登录（会话过期），收起来让登录层露出来
                 .onChange(of: account.isLoggedIn) { _, now in
-                    guard now, !welcome else { return }
-                    if WelcomeGate.shouldShow(account) {
-                        withAnimation(.easeOut(duration: 0.3)) { welcome = true }
-                    } else if PrivacyGate.shouldShow(account) {
-                        privacy = true
+                    if now {
+                        if !peel { startPeel() }
+                    } else if peel {
+                        peel = false
+                        peelBlur = false
                     }
                 }
                 .environment(model)
@@ -86,6 +91,29 @@ struct CuvenApp: App {
             }
         }
 
+    }
+
+    /// 刚登录成功：主页糊上（登录层同时淡出），盖上撕膜卡片
+    private func startPeel() {
+        peelRun += 1
+        withAnimation(.easeOut(duration: 0.5)) { peelBlur = true }
+        peel = true
+    }
+
+    /// 揭过一半：主页由糊变清（HTML 里卡片走后导航由糊变清那样，0.7 秒）
+    private func clearHome() {
+        withAnimation(.timingCurve(0.25, 0.1, 0.25, 1, duration: 0.7)) { peelBlur = false }
+    }
+
+    /// 揭完淡完：撤掉这一层，记下这台设备看过了；没同意过隐私就接着盖上隐私闸门
+    private func endPeel() {
+        WelcomePeelGate.markSeen()
+        if peelBlur { clearHome() }
+        peel = false
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            if PrivacyGate.shouldShow(account) { privacy = true }
+        }
     }
 }
 
