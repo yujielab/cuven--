@@ -2,7 +2,8 @@ import XCTest
 
 /// 新登录落地页（LoginLanding：「ideas in motion.」、品牌蓝收束成图标、海报平面从灵动岛下面涌出来）。
 /// 用户要求「UI 和动效参考我发的视频和文档」：开场那一秒多按参考的时间点对照，所以一打开就尽量密地连拍
-/// （约 0.2、0.6、0.7、0.8、1.0、1.3、1.8、2.5 秒，再补一张约 6 秒），然后截终态、点「使用账号密码登录」、回来、点「使用光学配对登录」。
+/// （约 0.2、0.6、0.7、0.8、1.0、1.3、1.8、2.5 秒，再补一张约 6 秒），然后截终态、点「使用账号密码登录」、回来、
+/// 点「还没有资格？注册早期预览访问 →」（填好四个空、交上去、拍几帧寄信）、回来、点「使用光学配对登录」。
 /// 演示数据 + -CuvenLoginLanding YES 强制出这一层（.github/workflows/ios-dissolve.yml，截图名以 login- 开头）。
 /// 哪一步找不到就记一笔、跳过依赖它的那一步，不卡住整个测试
 final class LoginLandingTests: XCTestCase {
@@ -65,6 +66,38 @@ final class LoginLandingTests: XCTestCase {
             XCTFail("落地页没有 login-account-button")
         }
 
+        // 「还没有资格？注册早期预览访问 →」：申请页（EarlyAccess.swift）。填好四个空交上去，寄信那几秒连拍几张，再点「Back」回来
+        let early = element(app, "login-early-access-link")
+        if early.waitForExistence(timeout: 6) {
+            tap(early, in: app)
+            sleep(2)
+            snap("login-13-early")
+            fill(app, "early-name", "Hu Yujie")
+            fill(app, "early-want", "cinema at home")
+            fill(app, "early-email", "demo@cuven.us")
+            fill(app, "early-password", "cuven2026")
+            snap("login-14-early-filled")
+            let submit = element(app, "early-submit")
+            if submit.exists {
+                tap(submit, in: app)
+                // 交上去约 0.5 秒后句子换掉，再过 1.1 秒开始寄信（3.7 秒）
+                for (i, wait) in [1.0, 1.0, 0.7, 0.7, 0.7, 0.7, 1.2].enumerated() {
+                    usleep(UInt32(wait * 1_000_000))
+                    snap("login-15-early-sent-\(i)")
+                }
+            } else {
+                print("LOGIN early: early-submit not found")
+            }
+            let back = element(app, "early-back")
+            if back.waitForExistence(timeout: 4) {
+                tap(back, in: app)
+                sleep(2)
+            }
+            if !landingShowing(app) { print("LOGIN early: not back on the landing") }
+        } else {
+            XCTFail("落地页没有 login-early-access-link")
+        }
+
         // 「使用光学配对登录」：打开粒子云那一屏（PairShowView，演示数据里不画云）
         if pair.waitForExistence(timeout: 8) {
             tap(pair, in: app)
@@ -118,6 +151,17 @@ final class LoginLandingTests: XCTestCase {
         }
         let named = app.buttons.matching(NSPredicate(format: "label IN {'返回', '关闭', 'Back'}")).firstMatch
         return named.exists ? named : nil
+    }
+
+    /// 点一个空、打字（找不到就记一笔，接着往下走）
+    private func fill(_ app: XCUIApplication, _ id: String, _ text: String) {
+        let e = element(app, id)
+        guard e.waitForExistence(timeout: 3) else {
+            print("LOGIN early: \(id) not found")
+            return
+        }
+        e.tap()
+        e.typeText(text)
     }
 
     private func snap(_ name: String) {
