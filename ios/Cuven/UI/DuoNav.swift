@@ -626,6 +626,10 @@ final class NavAmbient {
     @ObservationIgnored private var hotUntil: CFTimeInterval = 0
     /// 一次取样平均花多久（秒）：太贵就放慢
     @ObservationIgnored private var cost: Double = 0.003
+    /// 取过几次（报告问题时带上：这台机器上侧边胶囊取色有多贵）
+    @ObservationIgnored private(set) var sampleCount = 0
+    /// 一次取样平均花多少毫秒（一位小数）
+    var sampleCostMs: Double { (cost * 10_000).rounded() / 10 }
     @ObservationIgnored private var fast: Bool?
     /// 上一次真的交给画面的颜色：差得够多（1/255 左右）才再交一次，不为看不出来的变化重画
     @ObservationIgnored private var published: [SIMD4<Double>] = []
@@ -738,6 +742,7 @@ final class NavAmbient {
             return done
         }
         cost = cost * 0.8 + (CACurrentMediaTime() - began) * 0.2
+        sampleCount += 1
         guard ok else { return }
         // 每一行取平均（0…1），两行并一个
         var rowsAvg: [SIMD4<Double>] = []

@@ -217,8 +217,49 @@ final class FeedbackCenter {
             ] as [String: Any],
             "settings": Self.settings(),
             "logs": FeedbackLog.snapshot(),
-            "playerEvents": PlayerDiagnostics.events.snapshot()
+            "playerEvents": PlayerDiagnostics.events.snapshot(),
+            "perf": Self.perf()
         ]
+    }
+
+    /// 流畅度：主线程卡了几次、最长多久、最近几次在哪（StallWatch）；侧边胶囊取色一次多贵（NavAmbient）
+    private static func perf() -> [String: Any] {
+        var out = StallWatch.shared.summary()
+        out["navAmbientSamples"] = NavAmbient.shared.sampleCount
+        out["navAmbientSampleMs"] = NavAmbient.shared.sampleCostMs
+        return out
+    }
+
+    /// 眼下在哪：标签页 · 导航形态 · 最上面盖着的（播放器、弹层；只留类名尖括号前面那段）
+    func screenSummary() -> String {
+        var parts = ["\(tab)", layout]
+        if let root = Self.keyWindow()?.rootViewController, var top = root.presentedViewController {
+            while let next = top.presentedViewController { top = next }
+            parts.append(String(String(describing: type(of: top)).prefix { $0 != "<" }))
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    /// 上传不了时（服务器拦着、没网）改用系统的分享：报告 JSON 和截图写成两个临时文件
+    func exportFiles(description: String, screenshot: UIImage?) -> [URL]? {
+        let report = makeReport(description: description, hasScreenshot: screenshot != nil)
+        guard let json = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]) else { return nil }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("cuven-report", isDirectory: true)
+        try? FileManager.default.removeItem(at: dir)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.dateFormat = "yyyyMMdd-HHmmss"
+        let stamp = format.string(from: Date())
+        let file = dir.appendingPathComponent("cuven-report-\(stamp).json")
+        guard (try? json.write(to: file, options: .atomic)) != nil else { return nil }
+        var files = [file]
+        if let jpeg = screenshot?.jpegData(compressionQuality: 0.8) {
+            let shot = dir.appendingPathComponent("cuven-screenshot-\(stamp).jpg")
+            if (try? jpeg.write(to: shot, options: .atomic)) != nil { files.append(shot) }
+        }
+        Perf.log("feedback exported for sharing")
+        return files
     }
 
     /// 几项会影响播放和版面的设置（原样的值）

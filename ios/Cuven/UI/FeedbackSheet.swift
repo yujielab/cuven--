@@ -12,8 +12,10 @@ import UIKit
 /// 「报告问题」用 UIKit 从最上面那一层弹出来：播放器、别的弹层盖着的时候也能晃出来（SwiftUI 的 .sheet 挂在根上弹不出来）
 final class FeedbackHost: UIHostingController<FeedbackSheet> {
     init(screenshot: UIImage?) {
-        super.init(rootView: FeedbackSheet(screenshot: screenshot, onClose: {}))
-        rootView = FeedbackSheet(screenshot: screenshot, onClose: { [weak self] in self?.dismiss(animated: true) })
+        super.init(rootView: FeedbackSheet(screenshot: screenshot, onClose: {}, onShare: { _ in }))
+        rootView = FeedbackSheet(screenshot: screenshot,
+                                 onClose: { [weak self] in self?.dismiss(animated: true) },
+                                 onShare: { [weak self] files in self?.share(files) })
         modalPresentationStyle = .pageSheet
         overrideUserInterfaceStyle = .light
         if let sheet = sheetPresentationController {
@@ -25,11 +27,24 @@ final class FeedbackHost: UIHostingController<FeedbackSheet> {
     required init?(coder aDecoder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
+
+    /// 上传不了时改用系统的分享（iPad 上分享面板要指着一个地方，不然会闪退）
+    private func share(_ files: [URL]) {
+        let sheet = UIActivityViewController(activityItems: files, applicationActivities: nil)
+        if let pop = sheet.popoverPresentationController {
+            pop.sourceView = view
+            pop.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
+            pop.permittedArrowDirections = []
+        }
+        present(sheet, animated: true)
+    }
 }
 
 struct FeedbackSheet: View {
     let screenshot: UIImage?
     let onClose: () -> Void
+    /// 上传不了时改用系统的分享：报告 JSON 和截图两个文件
+    let onShare: ([URL]) -> Void
 
     @AppStorage(FeedbackCenter.shakeKey) private var shake = true
     @State private var text = ""
@@ -58,6 +73,12 @@ struct FeedbackSheet: View {
                             .font(.footnote)
                             .foregroundStyle(Color.red)
                             .multilineTextAlignment(.center)
+                        // 上传不了（服务器拦着、没网）：改用系统的分享，把报告和截图直接发出去
+                        Button("改用分享发送", action: share)
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(Color(red: 0.2, green: 0.52, blue: 1))
+                            .buttonStyle(.plain)
+                            .disabled(phase != .editing)
                     }
                     submitButton
                 }
@@ -196,6 +217,14 @@ struct FeedbackSheet: View {
         }
         .buttonStyle(.plain)
         .disabled(empty || phase != .editing)
+    }
+
+    private func share() {
+        editing = false
+        let shot = keepShot ? screenshot : nil
+        let description = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let files = FeedbackCenter.shared.exportFiles(description: description, screenshot: shot) else { return }
+        onShare(files)
     }
 
     private func submit() {
