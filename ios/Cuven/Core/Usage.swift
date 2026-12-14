@@ -8,8 +8,8 @@ import UIKit
 // · 视频：正片播放器（PlayerCoordinator）每隔几秒看一眼当前片源访问日志（accessLog）里累计收到的字节，只记新增的那一截；
 // · 预告片：主页、资料库里自己放的那段预告片（ShowcaseTrailer），同样的办法；
 // · 图片与资料：海报、剧照、字标真的走了网络的那一次（缓存命中不算），加上片库、影片信息这些接口的回包。
-// 一小时一格、按类记字节，存在 Application Support（不跟着「清除缓存」一起没了），只留最近约两个月；不上传。
-// 演示模式不记、不写文件。
+// 一小时一格、按类记字节，存在 Application Support（不跟着「清除缓存」一起没了），只留最近约两个月。
+// 正片和预告片的字节另外报给账户服务（UsageReporter，风控按 24 小时算流量）；图片与资料不报。演示模式不记、不写文件、不报。
 
 /// 按小时、分三类记这台设备下载的字节数。任何线程都能调 add（内部一把锁）；存盘有节流（最多 15 秒一次，进后台立刻存）
 final class UsageMeter: @unchecked Sendable {
@@ -55,6 +55,8 @@ final class UsageMeter: @unchecked Sendable {
     /// 记一笔：bytes ≤ 0 不记；演示模式不记
     func add(_ bytes: Int64, to category: Category, at date: Date = Date()) {
         guard bytes > 0, !DemoData.enabled else { return }
+        // 看片的流量（正片、预告片）同时攒着报给账户服务
+        if category != .data { UsageReporter.note(bytes) }
         let t = Int64(date.timeIntervalSince1970)
         let schedule: Bool = lock.withLock {
             if t < hourStart || t >= hourEnd {
@@ -299,3 +301,106 @@ enum NetworkSpeed {
     /// 低于 25%：省流量，主页、资料库里的预告片停在第一帧，等人点播放钮
     static var dataSaver: Bool { current < 25 }
 }
+
+// MARK: - 报给账户服务（风控）
+//
+// 用户要求（2026-12-14）「让 App 自己上报」：账户服务（security.cuven.us）的风控按 24 小时算看片流量，超过 50 GB 发提醒、
+// 超过 120 GB 停用账户；播放服务认不出是哪个账户在看，所以由 App 报。流量计记下的正片、预告片字节（PlayerUsage 从访问日志取、
+// 只记新增的那一截）同时攒在这里，每 5 分钟、攒够 1 GB、退到后台的时候 POST /v1/me/usage（SecurityAPI.authedJSON 带登录凭证，
+// 过期了自己换）。没报出去的存在 UserDefaults，下次接着报；没登录、登录失效、账户被停用就丢掉（没有账户可记）；
+// 连不上、被限流留着下次报。演示模式不记也不报（流量计那边就不记）。
+
+@MainActor
+final class UsageReporter {
+    static let shared = UsageReporter()
+
+    private static let key = "cuven_usage_unreported"
+    /// 账户服务一次最多收 20 GB
+    private static let maxPerReport: Int64 = 20_000_000_000
+    /// 攒够这么多就不等 5 分钟
+    private static let eager: Int64 = 1_000_000_000
+
+    private var pending = Int64(UserDefaults.standard.integer(forKey: UsageReporter.key))
+    private var sending = false
+    private var loop: Task<Void, Never>?
+
+    /// 流量计记了一笔看片的流量（任何线程都能调）
+    nonisolated static func note(_ bytes: Int64) {
+        guard bytes > 0 else { return }
+        Task { @MainActor in UsageReporter.shared.add(bytes) }
+    }
+
+    private func add(_ bytes: Int64) {
+        pending += bytes
+        save()
+        if pending >= Self.eager {
+            Task { await self.send() }
+        }
+    }
+
+    /// 回到前台：上次没报的先报，然后每 5 分钟报一次
+    func appActive() {
+        Task { await self.send() }
+        guard loop == nil else { return }
+        loop = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(300))
+                if Task.isCancelled { return }
+                await self?.send()
+            }
+        }
+    }
+
+    /// 退到后台：停掉定时，没报的马上报（向系统多要一点时间）
+    func appBackground() {
+        loop?.cancel()
+        loop = nil
+        guard pending > 0 else { return }
+        let bg = UsageBackgroundTask()
+        bg.id = UIApplication.shared.beginBackgroundTask(withName: "cuven-usage") {
+            MainActor.assumeIsolated { bg.end() }
+        }
+        Task {
+            await self.send()
+            bg.end()
+        }
+    }
+
+    private func send() async {
+        guard !sending, pending > 0, !DemoData.enabled else { return }
+        sending = true
+        defer { sending = false }
+        while pending > 0 {
+            let n = min(pending, Self.maxPerReport)
+            switch await SecurityAPI.authedJSON("POST", "/v1/me/usage", ["bytes": n], as: SecurityAPI.OK.self) {
+            case .success:
+                // 报的时候又记了新的也没关系：只减掉报出去的这一截
+                pending = max(0, pending - n)
+                save()
+            case .failure(let f):
+                // 没登录、登录失效、账户停用、后端不收：没有账户可记，丢掉；连不上、被限流：留着下次报
+                if [400, 401, 403].contains(f.status) {
+                    pending = 0
+                    save()
+                }
+                return
+            }
+        }
+    }
+
+    private func save() {
+        UserDefaults.standard.set(Int(pending), forKey: Self.key)
+    }
+}
+
+@MainActor
+private final class UsageBackgroundTask {
+    var id = UIBackgroundTaskIdentifier.invalid
+
+    func end() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
+    }
+}
+
