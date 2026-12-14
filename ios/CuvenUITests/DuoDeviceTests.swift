@@ -49,20 +49,20 @@ final class DuoDeviceTests: XCTestCase {
         }
     }
 
-    /// 欢迎页（网页版 #wc-root）：已登录时打开 App 先盖这一屏。演示数据默认不出，这里用 -CuvenWelcome YES 强制。
-    /// 只截欢迎页本身（演示账户名、没有头像时的剪影），点「确认并继续」以后不截（后面是片库）
+    /// 撕膜仪式（取代原来的欢迎页，照 motion-replica.html 的 #welcome）：登录以后盖在糊着的主页上。
+    /// 演示数据默认不出，这里用 -CuvenWelcome YES 强制。截卡片本身；点右上角的叉自动揭掉（2.8 秒，揭完淡掉）以后应当到主页
     func testWelcome() {
         XCUIDevice.shared.orientation = .portrait
         let app = launch(welcome: true)
-        let cta = app.buttons["welcome-continue"].firstMatch
-        XCTAssertTrue(cta.waitForExistence(timeout: 15), "欢迎页没出现")
-        sleep(3)                                   // 问候语两行依次模糊淡入（0.2 / 0.55 秒起，各 1 秒）
+        let close = app.buttons["peel-close"].firstMatch
+        XCTAssertTrue(close.waitForExistence(timeout: 15), "撕膜卡片没出现")
+        sleep(2)                                   // 卡片模糊淡入（0.15 秒起，1 秒）
         report(app, "welcome")
         snap("duo-00-welcome")
-        cta.tap()
-        sleep(2)
-        XCTAssertFalse(app.buttons["welcome-continue"].exists, "点了「确认并继续」欢迎页还在")
-        XCTAssertTrue(navButton(app, "主页").waitForExistence(timeout: 10), "欢迎页之后没到主页")
+        close.tap()
+        sleep(5)                                   // 自动揭掉 2.8 秒，揭完淡掉、撤层
+        XCTAssertFalse(app.buttons["peel-close"].exists, "点了叉撕膜卡片还在")
+        XCTAssertTrue(navButton(app, "主页").waitForExistence(timeout: 10), "撕掉以后没到主页")
     }
 
     func testPortrait() {
