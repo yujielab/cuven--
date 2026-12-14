@@ -68,13 +68,17 @@ sealed class PlainProtector : ISecretProtector
     public byte[]? Unprotect(byte[] s) => s;
 }
 
-/// <summary>登录状态 + 偏好（settings.json）。设备令牌不再存（以前的版本加密存在 device.bin，启动时删掉）</summary>
+/// <summary>登录状态 + 偏好（settings.json）。令牌不在这里（TokenStore：auth.bin 加密存）。
+/// 设备令牌不再存（以前的版本加密存在 device.bin，启动时删掉）</summary>
 public sealed class Settings
 {
     public static Settings Shared { get; } = Load();
     public static ISecretProtector Protector { get; set; } = new PlainProtector();
 
+    /// <summary>显示的姓名（以前是用户名；登录名现在是电子邮件）</summary>
     public string? Username { get; set; }
+    /// <summary>账户编号（security.cuven.us）：请求添加按它认人（姓名可以重名、可以改）</summary>
+    public string? UserId { get; set; }
     public string? Email { get; set; }
     public string? Method { get; set; }
     public DateTime? SignedInAt { get; set; }
@@ -98,6 +102,7 @@ public sealed class Settings
         if (Storage.ReadJson("settings.json") is JsonObject o)
         {
             s.Username = (string?)o["username"];
+            s.UserId = (string?)o["userId"];
             s.Email = (string?)o["email"];
             s.Method = (string?)o["method"];
             if (DateTime.TryParse((string?)o["at"], null, System.Globalization.DateTimeStyles.RoundtripKind, out var at)) s.SignedInAt = at;
@@ -110,6 +115,11 @@ public sealed class Settings
             s.DownloadDir = (string?)o["downloads"];
         }
         s.DeviceToken = null;   // 这台电脑不再存设备令牌：以前存下的 device.bin 启动时删掉
+        // 旧的 check.cuven.us 账户（没有账户编号）或者令牌没了：不算登录（用户选了「全新开始」，回到登录页）
+        if (!string.IsNullOrEmpty(s.Username) && (string.IsNullOrEmpty(s.UserId) || TokenStore.Read() is null))
+        {
+            s.Username = null; s.UserId = null; s.Email = null; s.Method = null; s.SignedInAt = null;
+        }
         return s;
     }
 
@@ -117,7 +127,7 @@ public sealed class Settings
     {
         var o = new JsonObject
         {
-            ["username"] = Username, ["email"] = Email, ["method"] = Method, ["at"] = SignedInAt?.ToString("o"),
+            ["username"] = Username, ["userId"] = UserId, ["email"] = Email, ["method"] = Method, ["at"] = SignedInAt?.ToString("o"),
             ["hdr"] = HdrMode, ["hwdec"] = HardwareDecode, ["audio"] = AudioPref, ["subs"] = SubtitlesOn,
             ["volume"] = Volume, ["eco"] = Efficiency, ["downloads"] = DownloadDir,
         };
@@ -153,14 +163,26 @@ public sealed class Settings
 
     public void SignIn(LoginResult r)
     {
-        Username = r.Username; Email = r.Email; Method = r.Method; SignedInAt = DateTime.UtcNow;
+        Username = r.Username; UserId = r.UserId; Email = r.Email; Method = r.Method; SignedInAt = DateTime.UtcNow;
         DeviceToken = null;     // 不留设备令牌（也就不会有上一个账户的令牌留到这个账户）
+        TokenStore.Install(r);
         Save();
     }
 
-    public void SignOut()
+    /// <summary>换令牌时后端带回来的姓名、电子邮件（别的设备上改过）</summary>
+    public void Refresh(LoginResult r)
     {
-        Username = null; Email = null; Method = null; SignedInAt = null; DeviceToken = null;
+        if (UserId != r.UserId || (Username == r.Username && Email == r.Email)) return;
+        Username = r.Username; Email = r.Email;
+        Save();
+    }
+
+    /// <summary>退出登录。remote：后端已经登出了这台电脑（不用再去登出）</summary>
+    public void SignOut(bool remote = false)
+    {
+        if (!remote) AccountApi.Logout();
+        else TokenStore.Clear();
+        Username = null; UserId = null; Email = null; Method = null; SignedInAt = null; DeviceToken = null;
         Save();
     }
 }

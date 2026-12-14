@@ -1,12 +1,12 @@
 # Cuven for Windows
 
 Windows 10 / 11（x64）上的原生 Cuven：WinUI 3 界面 + 自研的播放管线，直连和 iOS / 网页同一套后端
-（片库 `stream.cuven.online`、账号中心 `check.cuven.us`、请求添加 `tj.cuven.us`）。
+（片库 `stream.cuven.online`、账户后端 `security.cuven.us`、请求添加 `tj.cuven.us`）。
 
 | 目录 | 内容 |
 | --- | --- |
 | `native/` | **CuvenCore.dll**（C++20）：共享的 D3D11 设备、SwapChainPanel 用的交换链、配对粒子云、播放器。C 接口见 `native/include/cuven_core.h` |
-| `src/Cuven.Core/` | .NET 10 的跨平台核心：后端接口、口令 v3、光学配对的码、片库、下载、请求进度。Linux 上也能编、能测 |
+| `src/Cuven.Core/` | .NET 10 的跨平台核心：后端接口、账户登录和令牌、光学配对的码、片库、下载、请求进度。Linux 上也能编、能测 |
 | `src/Cuven.App/` | WinUI 3 程序（**不用 XAML**，界面全用 C# 搭）：登录、首页、电影 / 剧集、搜索、详情、播放、请求、下载、账户 |
 | `tests/Cuven.Core.Tests/` | 核心的测试（`dotnet run`；`CUVEN_LIVE=1` 时再打一遍线上接口） |
 | `tools/LinuxCheck/` | 在 Linux 上对着 Windows App SDK 编一遍 App 的 C#（查类型错误；真正的构建在 Windows 上） |
@@ -66,9 +66,12 @@ Windows 10 / 11（x64）上的原生 Cuven：WinUI 3 界面 + 自研的播放管
 ## 登录
 
 一打开**先显示配对粒子云**「用 iPhone 扫描登录」：已登录 Cuven 的 iPhone 在「主页」右上角点「光学扫描」对准它，看过确认卡片、面容 ID 批准，
-这台电脑就登进同一个账户（`check.cuven.us/pair/open` → `/pair/wait` 长轮询；快过期、还没人扫过时提前换一团）。
-下面「使用账户密码登录」：用户名 + 密码，**口令 v3**——本机按账号中心给的 salt / 轮数算 PBKDF2-SHA256，只把结果交给 `/session` 核对，
-密码不离开这台电脑。Windows 版只做显示端：不领、不存设备令牌，不能扫码批准别的设备。协议见 [pairing/README.md](../pairing/README.md)。
+这台电脑就登进同一个账户（`security.cuven.us/v1/pair/open` → `/v1/pair/wait` 长轮询，批准以后 wait 里直接拿到一套登录令牌；
+快过期、还没人扫过时提前换一团）。下面「使用账户密码登录」：**电子邮件** + 密码（2026-12-14 起账户后端换成 security.cuven.us，
+和 App、网页版同一个；旧的 check.cuven.us 账户不迁移，第一次打开新版回到登录页），密码经 TLS 交给后端核对。
+令牌：访问令牌 15 分钟只在内存；刷新令牌用 DPAPI 加密存在 `auth.bin`，每用一次换新的（同一时间只换一次，换之前先存好随机数，
+回复丢了重试拿回同一张）。后端说这台电脑已经登出（别处登出了它、改了密码、账户停用）就回到登录页。请求添加按账户编号认人。
+Windows 版只做显示端：不能扫码批准别的设备。协议见 [pairing/README.md](../pairing/README.md)。
 
 粒子云是 `web/pair.js` 那两段着色器的 D3D11 移植（点精灵 → 实例化四边形，`native/shaders/cloud.hlsl`），
 粒子（xorshift）、密度校正图（`web/pair-density.png`）、码纹理（C# 按 `pairing/model/cpc1-spec.json` 算，测试里和网页版对照，最多差 1）全一样；

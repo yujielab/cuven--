@@ -34,6 +34,15 @@ public sealed partial class MainWindow : Window
     {
         Current = this;
         Title = "Cuven";
+        // 账户后端说这台电脑已经登出（别处登出了它、改了密码、账户停用）：回到登录页；换令牌时带回来的姓名、电子邮件跟着换
+        TokenStore.SignedOutRemotely += _ => DispatcherQueue.TryEnqueue(() =>
+        {
+            if (!Settings.Shared.SignedIn || Settings.Shared.Username == "selftest") return;
+            RequestCenter.Shared.Stop();
+            Settings.Shared.SignOut(remote: true);
+            ShowLogin();
+        });
+        TokenStore.AccountRefreshed += r => DispatcherQueue.TryEnqueue(() => Settings.Shared.Refresh(r));
         Hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
         ExtendsContentIntoTitleBar = true;
         // 窗口本身是磨砂玻璃：桌面在窗口后面被模糊（窗口不在前台时系统自动换成实色，省电）
@@ -152,8 +161,8 @@ public sealed partial class MainWindow : Window
 
     public void SignedIn(LoginResult r)
     {
+        // 新设备登录的提醒邮件由账户后端自己发
         Settings.Shared.SignIn(r);
-        if (r.Method == "password") AccountApi.Notify("login_alert", r.Username, "password");
         ShowShell();
     }
 
