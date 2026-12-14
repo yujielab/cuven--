@@ -144,7 +144,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 
 ### 打包与 CI
 
-- **IPA**（`.github/workflows/ios.yml`）：推到 `main` 或 `claude/**`、改动落在 `ios/**`（或工作流本身）时自动跑，也可以手动运行。
+- **IPA**（`.github/workflows/ios.yml`）：推到 `main`、`claude/**` 或 `cuven/**`、改动落在 `ios/**`（或工作流本身）时自动跑，也可以手动运行。
   在 `xcode-27` 构建机上用 XcodeGen 生成工程，`xcodebuild archive`（Release、不签名），打成 `Cuven-unsigned.ipa`，构建号是这次的运行号。
   产物在三个地方：这次运行的 Artifacts（`Cuven-ipa-<运行号>`）；`refs/ci/ios-ipa/<分支>`（不是分支，只留最新一次）；
   `main` 上的构建另发 Release「ios-latest」。在会话里取 IPA：
