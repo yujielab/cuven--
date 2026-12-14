@@ -8,13 +8,13 @@ import UIKit
 // · 每次登录成功都出（账号密码、光学配对、退出或会话过期后重新登录）；已经登录着的人装上这一版后第一次打开也出一次。
 //   平常打开 App（已登录）不出。-CuvenWelcome YES（UI 测试 / 截图）强制出。
 // · 卡片底下不要 HTML 里那条浅紫色纸套：卡片四周留一圈边，透出后面糊着的主页（PeelBackdrop：主页上面盖一层系统的背景模糊）。
-// 卡片照 motion-replica.html 的 #welcome（.pass）：深色（#161616）圆角卡片，上面问候，中间「Introducing / Cuven Max」、
+// 卡片照 motion-replica.html 的 #welcome（.pass）：圆角卡片，上面问候，中间「Introducing / Cuven Max」、
 // 杜比视界 · HDR10+ · 杜比全景声三枚标和三条说明，底下落款和 beta 提示，右上角一个叉。字号、间距跟着卡片自己的宽高走
 // （HTML 的容器查询单位）；宽卡片（760 以上：iPad、iPhone Duo 展开）排成三栏。卡片放不下长文案（还要多留 56 点留白）换短文案，
 // 短的也放不下就在卡片里滚动，这时只有底边那一条能拉拉条。
 // 撕膜（手感照 HTML）：卡片像新手机的保护膜，底边有一条折回来贴在膜上的浅紫色拉条（印着绿圆和箭头）。
 // · 往上拉：膜从底边往上揭。折痕是「拉条尖端」和「膜角」连线的中垂线；折痕前面还贴着（正面按折痕裁掉一块），
-//   后面揭起来、沿折痕镜像过去露出背面（#262627，正面的字隔着膜淡淡透过来），贴着折痕一道高光，揭得越多投影越大越散。
+//   后面揭起来、沿折痕镜像过去露出背面（比正面深一点的灰，正面的字隔着膜淡淡透过来），贴着折痕一道高光，揭得越多投影越大越散。
 // · 不管按在卡片哪里，拉的都是那条拉条。膜角挂在一根弹簧上追手指；刚开始粘着（起步斜率约 0.22），拉过 42 点脱开、轻轻一震。
 // · 松手时揭开超过膜高度的三成左右、或往上甩得够快，就整张撕掉：顺着拉的方向慢慢揭到底，揭完带着背面离开、淡掉；
 //   否则欠阻尼地贴回去，拉条重新折好。点叉：从拉条开始自动慢慢揭掉（2.8 秒）。
@@ -230,13 +230,16 @@ struct WelcomePeelView: View {
 // MARK: - 颜色、字、尺寸
 
 private enum PeelInk {
-    /// 膜的正面、背面
-    static let face = LoginInk.rgb(0x161616)
-    static let back = LoginInk.rgb(0x262627)
-    /// 字：正文、说明、脚注（HTML 的 #f1f1ef、--quiet、--hush）
-    static let ink = LoginInk.rgb(0xf1f1ef)
-    static let quiet = LoginInk.rgb(0x9a9a98)
-    static let hush = LoginInk.rgb(0x80807e)
+    // 用户要求「改成 Apple 白灰，文字黑色，Cuven Max Apple 蓝」（以前照 HTML 是深色卡片：#161616 底、#f1f1ef 字）
+    /// 膜的正面（Apple 白灰 #F5F5F7）、背面（深一点的灰，揭起来时分得出是背面）
+    static let face = LoginInk.rgb(0xf5f5f7)
+    static let back = LoginInk.rgb(0xe3e3e8)
+    /// 字：正文（Apple 的黑 #1D1D1F）、说明、脚注（Apple 的两种灰）
+    static let ink = LoginInk.rgb(0x1d1d1f)
+    static let quiet = LoginInk.rgb(0x6e6e73)
+    static let hush = LoginInk.rgb(0x86868b)
+    /// 产品名「Cuven Max」：Apple 蓝
+    static let blue = LoginInk.rgb(0x0071e3)
     /// 拉条：浅紫渐变，印着绿圆和浅色箭头
     static let tabTop = LoginInk.rgb(0xe2e0ea)
     static let tabBottom = LoginInk.rgb(0xeeedf4)
@@ -354,13 +357,14 @@ private struct PeelBody: View {
             Text(verbatim: "Cuven Max")
                 .font(PeelInk.medium(m.display))
                 .tracking(-0.035 * m.display)
+                .foregroundStyle(PeelInk.blue)
                 .lineLimit(1)
                 .minimumScaleFactor(0.5)
                 .padding(.vertical, -m.display * 0.09)
                 .padding(.leading, -m.display * 0.045)
                 .padding(.top, m.display * 0.04)
                 .accessibilityAddTraits(.isHeader)
-            // 流媒体里常见的那排格式标，压暗一些：画面、画面、声音
+            // 流媒体里常见的那排格式标（白色透明底的图，按模板染成字的颜色），淡一些：画面、画面、声音
             HStack(spacing: m.lead * 1.1) {
                 logo("PassDolbyVision", height: m.lead * 1.2, label: "Dolby Vision")
                 logo("PassHDR10Plus", height: m.lead * 0.84, label: "HDR10+")
@@ -373,8 +377,10 @@ private struct PeelBody: View {
 
     private func logo(_ name: String, height: CGFloat, label: String) -> some View {
         Image(name)
+            .renderingMode(.template)
             .resizable()
             .scaledToFit()
+            .foregroundStyle(PeelInk.ink)
             .frame(height: height)
             .accessibilityLabel(label)
     }
@@ -644,7 +650,7 @@ private struct PeelCross: Shape {
 private struct PeelCloseStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .background(Circle().fill(Color.white.opacity(configuration.isPressed ? 0.12 : 0)))
+            .background(Circle().fill(Color.black.opacity(configuration.isPressed ? 0.06 : 0)))
     }
 }
 
