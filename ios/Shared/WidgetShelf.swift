@@ -33,6 +33,8 @@ struct WidgetItem: Codable, Hashable, Identifiable {
     var image: String?
     /// 没有字的大画面（大号顶上那张，只有第一部有）
     var hero: String?
+    /// 片名字标（海报 logo，透明底 PNG；只有第一部有）：大号、特大的大画面上代替片名（用户要求「大卡片这个位置使用海报logo」）
+    var logo: String?
     /// 打开详情页（cuven://movie/… 或 cuven://series/…）
     var link: String
 

@@ -9,6 +9,8 @@ import WidgetKit
 // · 中号：两部并排，各自一张小图、片名、灰字。
 // · 大号：顶上一张没有字的大画面（第一部）铺满，片名、灰字压在左下，白色字标在右上；底下一行一部
 //   （小图、片名、灰字，行间细线从字那一列开始）。小组件越高行数越多（大画面高度不变，多出来的高度全给行）。
+//   大画面左下的片名换成这部片的字标（海报 logo，用户要求「大卡片这个位置使用海报logo」）：最宽 190、最高 56，
+//   贴着灰字的上面；没有字标的片还是片名。
 // · 特大（iPad）：左半边大画面，右半边一行一部。
 // 右上角的 Apple tv 标换成 Cuven 的字标，后来用户要求改成「Cuven Today」、用 Playfair Display Black 900 Italic
 // （Shared/Fonts/，OFL；App 和小组件的 Info.plist 都登记了 UIAppFonts）。配色跟随系统：浅色白底黑字、深色深灰底白字，灰字两种都是中灰。
@@ -58,7 +60,10 @@ struct CuvenWidgetView: View {
 
     private func arranged(_ p: CuvenWidgetPalette) -> some View {
         let items = Array(shelf.items.prefix(WidgetArrangement.maxItems))
-        let plan = WidgetArrangement.make(family, size: size, count: items.count)
+        // 第一部的字标：大号、特大的大画面上代替片名
+        let logo = items.first.flatMap { WidgetStore.image($0.logo) }
+        let plan = WidgetArrangement.make(family, size: size, count: items.count,
+                                          logoAspect: logo.map { $0.size.width / max(1, $0.size.height) })
         return ZStack(alignment: .topLeading) {
             // 图（第一部在大号、特大里是大画面）
             ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
@@ -90,7 +95,8 @@ struct CuvenWidgetView: View {
             ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
                 let piece = plan.pieces[index]
                 if morphing || piece.visible > 0 {
-                    WidgetTitles(title: item.title, line: item.line, titleSize: piece.titleSize, lineSize: piece.lineSize,
+                    WidgetTitles(title: item.title, line: item.line, logo: index == 0 ? logo : nil,
+                                 titleSize: piece.titleSize, lineSize: piece.lineSize,
                                  spacing: piece.spacing, hero: piece.hero, dark: p.dark)
                         .frame(width: max(1, piece.text.width), alignment: .leading)
                         .offset(x: piece.text.minX, y: piece.text.minY)
@@ -187,13 +193,21 @@ struct WidgetArrangement {
     /// 这一种尺寸的比例（投影半径跟着它）
     var unit: CGFloat
 
-    static func make(_ family: WidgetFamily, size: CGSize, count: Int) -> WidgetArrangement {
+    /// logoAspect：第一部有字标时它的宽高比（大号、特大的大画面上片名换成字标，那一块高一些）
+    static func make(_ family: WidgetFamily, size: CGSize, count: Int, logoAspect: CGFloat? = nil) -> WidgetArrangement {
         switch family {
         case .systemSmall: return small(size, count)
         case .systemMedium: return medium(size, count)
-        case .systemExtraLarge: return rows(size, count, side: true)
-        default: return rows(size, count, side: false)
+        case .systemExtraLarge: return rows(size, count, side: true, logoAspect: logoAspect)
+        default: return rows(size, count, side: false, logoAspect: logoAspect)
         }
+    }
+
+    /// 大画面上字标多大：按片名字号算一格（20 号字 → 最宽 190、最高 56），字标按自己的宽高比放进去
+    static func logoFit(aspect: CGFloat, titleSize: CGFloat) -> CGSize {
+        guard aspect.isFinite, aspect > 0 else { return .zero }
+        let width = min(titleSize * 9.5, titleSize * 2.8 * aspect)
+        return CGSize(width: width, height: width / aspect)
     }
 
     /// 一行字大约多高：片名多是中文（苹方），一行比 SF 的 1.19 高，真机量下来约 1.25 个字号
@@ -276,7 +290,7 @@ struct WidgetArrangement {
 
     // 大号（side = false）：顶上大画面，底下一行一部；特大（side = true）：左半边大画面，右半边一行一部。
     // 放不下的行排在下边框外
-    private static func rows(_ size: CGSize, _ count: Int, side: Bool) -> WidgetArrangement {
+    private static func rows(_ size: CGSize, _ count: Int, side: Bool, logoAspect: CGFloat?) -> WidgetArrangement {
         let w = size.width, h = size.height
         let k = max(0.01, side ? h / 354 : w / 338)
         let pad = 16 * k, gap = 14 * k
@@ -308,7 +322,9 @@ struct WidgetArrangement {
         var pieces: [Piece] = []
         for i in 0..<count {
             if i == 0 {
-                let textY = hero.maxY - 14 * k - block(ht, hl, hs)
+                // 有字标：片名那一行换成字标（贴着灰字的上面），这一块高一些
+                let titleH = logoAspect.map { max(Self.lh(ht), Self.logoFit(aspect: $0, titleSize: ht).height) } ?? Self.lh(ht)
+                let textY = hero.maxY - 14 * k - (titleH + hs + Self.lh(hl))
                 pieces.append(Piece(art: hero, radius: 0, hero: 1,
                                     text: CGRect(x: hero.minX + pad, y: textY, width: max(1, hero.width - pad * 2), height: 0),
                                     titleSize: ht, lineSize: hl, spacing: hs, visible: 1, tap: hero))
@@ -387,6 +403,8 @@ private struct WidgetArt: View, Animatable {
 private struct WidgetTitles: View, Animatable {
     let title: String
     let line: String
+    /// 片名字标（只有第一部有）：大画面上代替片名；变回小图时字标淡掉、占的高度收起来，片名淡回来
+    let logo: UIImage?
     var titleSize: CGFloat
     var lineSize: CGFloat
     var spacing: CGFloat
@@ -408,9 +426,26 @@ private struct WidgetTitles: View, Animatable {
         let titleBase: Double = dark ? 1 : 0
         let lineBase: Double = dark ? 0.56 : 0.54
         return VStack(alignment: .leading, spacing: max(0, spacing)) {
-            Text(title)
-                .font(.system(size: max(1, titleSize), weight: .semibold))
-                .foregroundStyle(Color(white: titleBase + (1 - titleBase) * h))
+            ZStack(alignment: .bottomLeading) {
+                Text(title)
+                    .font(.system(size: max(1, titleSize), weight: .semibold))
+                    .foregroundStyle(Color(white: titleBase + (1 - titleBase) * h))
+                    .opacity(logo == nil ? 1 : 1 - h)
+                if let logo {
+                    let fit = WidgetArrangement.logoFit(aspect: logo.size.width / max(1, logo.size.height),
+                                                        titleSize: max(1, titleSize))
+                    Color.clear
+                        .frame(width: fit.width, height: fit.height * CGFloat(h))
+                        .overlay(alignment: .bottomLeading) {
+                            Image(uiImage: logo)
+                                .resizable()
+                                .widgetAccentedRenderingMode(.desaturated)
+                                .frame(width: fit.width, height: fit.height)
+                                .accessibilityLabel(Text(title))
+                        }
+                        .opacity(h)
+                }
+            }
             Text(line)
                 .font(.system(size: max(1, lineSize), weight: .semibold))
                 .foregroundStyle(Color(white: lineBase + (1 - lineBase) * h).opacity(1 - 0.28 * h))
