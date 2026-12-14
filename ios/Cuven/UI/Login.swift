@@ -20,7 +20,7 @@ import UIKit
 //        · 用户名、有密码 → 展开密码框登录（本机开过面容 ID 的可以直接用面容 ID）
 //        · 电子邮件       → 直接发 6 位验证码（这个账户有密码时，可以改用密码登录）
 //        · 旧版账户（没设过密码）→ 邮箱验证码，登录后补设密码
-//        · 用户名不存在   → 建立账户：验证邮箱 → 设定密码 → 面容 ID（可以暂不启用）
+//        · 用户名不存在   → 只说找不到（用户要求「不允许主动创建账户」：不再进「建立账户」，没有资格的去落地页申请早期预览访问）
 //   ② 电子邮件 ③ 验证码 ④ 设定密码 ⑤ 面容 ID ⑥ 完成
 // 登录状态在最后一步才写进钥匙串（写进去登录层就淡出了）。
 //
@@ -233,9 +233,8 @@ final class LoginFlow {
             if byEmail {
                 set(.signin, "未找到使用此电子邮件的账户，可改用用户名登录", .bad)
             } else {
-                mode = .register
-                user = name
-                set(.signin, "新用户，将为你创建账户", .found)
+                // 用户要求「不允许主动创建账户」：查不到的用户名不再进「建立账户」（验证邮箱 → 设定密码），只说找不到
+                set(.signin, "未找到此账户，还没有资格可回首页申请早期预览访问", .bad)
             }
         case .found(let rec):
             guard let rec else { set(.signin, "读取账户资料失败，请稍后再试", .bad); return }
@@ -1321,9 +1320,10 @@ private struct LoginScreen: View {
             .accessibilityIdentifier("login-primary")
             .modifier(LoginChildMod(fx: child(p, 5, nil, fx)))
             .padding(.top, 24)
-            if flow.faceIDOffered {
-                LoginAlt(title: "使用\(flow.bio) 登录", enabled: !flow.busy) { Task { await flow.faceIDLogin() } }
-                    .accessibilityIdentifier("login-biometric")
+            // 另外几种登录方式合成一行（用户要求「使用触控 ID 登录 / 光学 ID 登录」），下面一行「忘记密码？」
+            let alts = altItems
+            if !alts.isEmpty {
+                LoginAltRow(items: alts, enabled: !flow.busy)
                     .modifier(LoginChildMod(fx: child(p, 6, 5, fx)))
                     .padding(.top, 6)
             }
@@ -1331,15 +1331,22 @@ private struct LoginScreen: View {
                 LoginAlt(title: alt) { flow.otpAltTapped() }
                     .accessibilityIdentifier("login-alt")
                     .modifier(LoginChildMod(fx: child(p, 7, 6, fx)))
-                    .padding(.top, 6)
-            }
-            if PairSpec.shared != nil {
-                LoginAlt(title: "用 iPhone 扫描登录", enabled: !flow.busy) { pairShowing = true }
-                    .accessibilityIdentifier("login-pair")
-                    .modifier(LoginChildMod(fx: child(p, 8, 7, fx)))
-                    .padding(.top, 6)
+                    .padding(.top, alts.isEmpty ? 6 : 0)
             }
         }
+    }
+
+    /// 主按钮下面那一行：本机为这个账户开过生物识别的「使用触控 ID 登录」（面容 ID 的机型写面容 ID）、
+    /// 能光学配对的「光学 ID 登录」（以前叫「用 iPhone 扫描登录」：这台设备显示粒子云，让另一台已登录的 iPhone 扫）
+    private var altItems: [LoginAltRow.Item] {
+        var items: [LoginAltRow.Item] = []
+        if flow.faceIDOffered {
+            items.append(.init(id: "login-biometric", title: "使用\(flow.bio) 登录") { Task { await flow.faceIDLogin() } })
+        }
+        if PairSpec.shared != nil {
+            items.append(.init(id: "login-pair", title: "光学 ID 登录") { pairShowing = true })
+        }
+        return items
     }
 
     // ② 电子邮件
@@ -2165,6 +2172,46 @@ private struct LoginAlt: View {
                 .contentShape(Capsule())
         }
         .buttonStyle(LoginAltStyle())
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.4)
+        .animation(.easeInOut(duration: 0.2), value: enabled)
+    }
+}
+
+/// 一行里并排的几种登录方式，中间一道淡灰的「/」；只有一种时就是一颗（和 LoginAlt 同样的字、同样的按压）
+private struct LoginAltRow: View {
+    struct Item: Identifiable {
+        let id: String
+        let title: String
+        let action: () -> Void
+    }
+
+    let items: [Item]
+    var enabled = true
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                if index > 0 {
+                    Text(verbatim: "/")
+                        .font(.system(size: 15, weight: .regular))
+                        .foregroundStyle(LoginInk.ink2.opacity(0.45))
+                        .accessibilityHidden(true)
+                }
+                Button(action: item.action) {
+                    Text(item.title)
+                        .font(.system(size: 15, weight: .semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .padding(.horizontal, 12)
+                        .frame(height: 44)
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(LoginAltStyle())
+                .accessibilityIdentifier(item.id)
+            }
+        }
+        .frame(maxWidth: .infinity)
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.4)
         .animation(.easeInOut(duration: 0.2), value: enabled)
