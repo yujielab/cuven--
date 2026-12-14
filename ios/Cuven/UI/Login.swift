@@ -820,6 +820,8 @@ struct LoginView: View {
     @State private var showAccount = false
     /// 落地页上的「使用光学配对登录」：这台设备显示粒子云，让另一台已登录的 iPhone 扫
     @State private var pairShowing = false
+    /// 落地页标题下面那一行「还没有资格？注册早期预览访问 →」：申请页（EarlyAccess.swift），右下角「Back」回落地页
+    @State private var showEarly = false
     /// 打开粒子云那一刻的会话：关掉时会话没换，就是点了它下面的「使用账户密码登录」。
     /// 不看 isLoggedIn：预览时会话本来就在（-CuvenLoginLanding 盖在已登录 / 演示会话上），比的是这次有没有换
     @State private var pairBase: AccountSession?
@@ -834,12 +836,18 @@ struct LoginView: View {
                     .transition(AnyTransition.asymmetric(insertion: .identity,
                                                          removal: AnyTransition.opacity.animation(.linear(duration: 0.12).delay(0.4))))
             }
-            // 落地页一直留着（只是淡出、时间线停下）：从账号密码退回来时开场不重放，封面接着流动
-            LoginLanding(onPair: openPair, onAccount: openAccount, active: !showAccount && !pairShowing)
-                .opacity(showAccount ? 0 : 1)
-                .allowsHitTesting(!showAccount)
-                .accessibilityHidden(showAccount)
+            // 落地页一直留着（只是淡出、时间线停下）：从账号密码、申请页退回来时开场不重放，封面接着流动
+            LoginLanding(onPair: openPair, onAccount: openAccount, onEarlyAccess: openEarly,
+                         active: !showAccount && !pairShowing && !showEarly)
+                .opacity(showAccount || showEarly ? 0 : 1)
+                .allowsHitTesting(!showAccount && !showEarly)
+                .accessibilityHidden(showAccount || showEarly)
                 .zIndex(1)
+            if showEarly {
+                EarlyAccessView(onBack: closeEarly)
+                    .transition(.opacity)
+                    .zIndex(2)
+            }
         }
         .fullScreenCover(isPresented: $pairShowing) { PairShowView().environment(account).environment(\.colorScheme, .light) }
         .onChange(of: pairShowing) { was, now in
@@ -874,6 +882,14 @@ struct LoginView: View {
         } else {
             showAccount = true
         }
+    }
+
+    private func openEarly() {
+        withAnimation(CSSBezier.ios.animation(0.45)) { showEarly = true }
+    }
+
+    private func closeEarly() {
+        withAnimation(CSSBezier.ios.animation(0.45)) { showEarly = false }
     }
 
     private func closeAccount() {

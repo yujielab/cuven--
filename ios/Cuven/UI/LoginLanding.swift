@@ -4,6 +4,8 @@ import SwiftUI
 //
 // 用户要求新登录页的内容：标题「ideas in motion.」、两颗按钮「使用光学配对登录」「使用账号密码登录」；
 // UI、动效和其他细节照用户发的 Brink 录屏和 PDF 做。原来标题下面还有一句说明，用户在真机截图上圈掉了（图标和标题留在原来的位置）。
+// 后来用户在真机截图上框了标题和主按钮之间那块空地，要「使用光学配对或注册早期预览访问」：示意图里选了 C——不加胶囊，
+// 空地正中放一行字「还没有资格？注册早期预览访问 →」，点进申请页（EarlyAccess.swift）。
 // 三层，从下往上：
 // · LoginCoverPlane（LoginCoverPlane.swift）：黑底、顶部柔光（1.27 秒）、三列海报从灵动岛下面钻出来（iPhone Duo 折起时顶上没有灵动岛，
 //   从屏幕上沿出来），沿一条先窄后向外弯开、再竖直往下的花瓶形通道流下来（1.30 秒起，一直流动），
@@ -15,9 +17,10 @@ import SwiftUI
 // 一个时钟（start / pausedAt）：前景和图标按 TimelineView 走，开场放完（3 秒）时间线就停掉（它们不再变）；封面平面拿同一个时钟自己按帧算。
 // 场景不在前台、落地页被账号密码流程或粒子云盖住时停下来，停着的那段不算时间（回来接着放，开场不会被跳过）。
 // 落点（占整屏，Y 从屏顶算；PDF 第 3 页 D）：图标中心 54%、宽 21% 屏宽；标题中心 64%；按钮宽 86%，主按钮上沿 80%、次按钮上沿 87%。
+// 那一行字落在标题下沿和主按钮上沿正中（44 点高的点按区域；空地不够时标题和图标往上让，矮横屏也给它留出一行）。
 // 宽窗口（iPad、iPhone Duo 展开）：图标最大 120、按钮最宽 440、文字最宽 520，竖向比例不变；iPhone Duo 折起照手机的比例
 // （横向在安全区里居中，侧边那一列不算；宽度、字号都按安全区里那一段宽算，和同样大小的 SE 一样）；矮横屏（高不到 500）从按钮往上排。
-// 旁白：只念标题、两颗按钮（开场和封面不进旁白）。动态字体放到 xxLarge 为止。
+// 旁白：只念标题、那一行字、两颗按钮（开场和封面不进旁白）。动态字体放到 xxLarge 为止。
 // 减弱动态效果：不做形变（整屏品牌 0.3 秒淡成图标）、前景同时淡入、不上浮不模糊；封面静止（或很慢）。
 
 /// UI 测试 / 截图：-CuvenLoginLanding YES —— 演示数据、已登录时也盖上登录层，从落地页开始（和 -CuvenWelcome 一样读启动参数）
@@ -28,6 +31,8 @@ enum LoginLandingFlag {
 struct LoginLanding: View {
     let onPair: () -> Void
     let onAccount: () -> Void
+    /// 标题下面那一行「还没有资格？注册早期预览访问 →」
+    let onEarlyAccess: () -> Void
     /// 落地页在不在屏幕上：进了账号密码流程、粒子云盖着的时候传 false，时间线停下来（回来时封面接着流动，开场不重放）
     var active: Bool
 
@@ -45,9 +50,11 @@ struct LoginLanding: View {
     /// 量到的标题一行高（动态字体放大时据此把字和图标往上挪，不压到按钮）
     @State private var titleHeight: CGFloat = 0
 
-    init(onPair: @escaping () -> Void, onAccount: @escaping () -> Void, active: Bool = true) {
+    init(onPair: @escaping () -> Void, onAccount: @escaping () -> Void, onEarlyAccess: @escaping () -> Void = {},
+         active: Bool = true) {
         self.onPair = onPair
         self.onAccount = onAccount
+        self.onEarlyAccess = onEarlyAccess
         self.active = active
     }
 
@@ -146,7 +153,7 @@ struct LoginLanding: View {
                 .accessibilityHidden(true)
             // 前景只在开场那 1.17 秒里变：时间截住以后每帧传进去的都一样，SwiftUI 不再重算它（Equatable）
             LoginLandingForeground(t: min(t, LandingRise.frozen), layout: layout, reduceMotion: reduceMotion,
-                                   onPair: onPair, onAccount: onAccount,
+                                   onPair: onPair, onAccount: onAccount, onEarlyAccess: onEarlyAccess,
                                    measured: { v in if abs(titleHeight - v) > 0.5 { titleHeight = v } })
                 .equatable()
                 // 动态字体放到 xxLarge 为止（标题一行、按钮一行，再大就挤了）
@@ -174,6 +181,9 @@ struct LoginLandingLayout: Equatable, Sendable {
     var secondaryTop: CGFloat
     var buttonWidth: CGFloat
     var buttonHeight: CGFloat
+    /// 标题和主按钮之间那一行字（「还没有资格？注册早期预览访问 →」）的中线；行高按点按区域算
+    var linkCenterY: CGFloat = 0
+    var linkHeight: CGFloat { 44 }
 
     /// 整屏大小
     var size: CGSize
@@ -248,20 +258,25 @@ struct LoginLandingLayout: Equatable, Sendable {
 
     private var estimatedTitleHeight: CGFloat { titleSize * 1.2 }
 
+    /// 那一行字的字号：比按钮上的字小 2 点（14–16）
+    var linkSize: CGFloat { max(14, labelSize - 2) }
+
     /// 按量到的字高再排一遍：标题（动态字体放大、矮窗口）压到按钮时字往上让，图标跟着让
     func fitted(titleHeight: CGFloat) -> LoginLandingLayout {
         var L = self
         let th = titleHeight > 1 ? titleHeight : estimatedTitleHeight
         let block = th
         let iconGap: CGFloat = compact ? 12 : 14
+        // 标题和主按钮之间要放得下那一行字（点按区域 44 点，上下再各让 2 点）
+        let linkRoom = linkHeight + 4
         L.iconRect = nominalIcon
         if compact {
-            // 矮横屏：字块底边离主按钮 16，图标贴在字块上面
-            L.textTop = primaryTop - 16 - block
+            // 矮横屏：字块底边和主按钮之间留出那一行字，图标贴在字块上面
+            L.textTop = primaryTop - linkRoom - block
             L.iconRect.origin.y = L.textTop - iconGap - L.iconRect.height
         } else {
             L.textTop = nominalTitleY - th / 2
-            let over = L.textTop + block - (primaryTop - 18)
+            let over = L.textTop + block - (primaryTop - max(18, linkRoom))
             if over > 0 {
                 L.textTop -= over
                 L.iconRect.origin.y -= over
@@ -277,6 +292,7 @@ struct LoginLandingLayout: Equatable, Sendable {
             L.iconRect = CGRect(x: centerX - s / 2, y: L.textTop - iconGap - s, width: s, height: s)
         }
         L.titleCenterY = L.textTop + th / 2
+        L.linkCenterY = (L.textTop + block + primaryTop) / 2
         return L
     }
 }
@@ -290,6 +306,7 @@ private struct LoginLandingForeground: View, Equatable {
     let reduceMotion: Bool
     let onPair: () -> Void
     let onAccount: () -> Void
+    let onEarlyAccess: () -> Void
     /// 量到的标题一行高
     let measured: (CGFloat) -> Void
 
@@ -299,12 +316,13 @@ private struct LoginLandingForeground: View, Equatable {
     @ScaledMetric(relativeTo: .body) private var bodyScale: CGFloat = 100
 
     init(t: Double, layout: LoginLandingLayout, reduceMotion: Bool, onPair: @escaping () -> Void,
-         onAccount: @escaping () -> Void, measured: @escaping (CGFloat) -> Void) {
+         onAccount: @escaping () -> Void, onEarlyAccess: @escaping () -> Void, measured: @escaping (CGFloat) -> Void) {
         self.t = t
         self.layout = layout
         self.reduceMotion = reduceMotion
         self.onPair = onPair
         self.onAccount = onAccount
+        self.onEarlyAccess = onEarlyAccess
         self.measured = measured
     }
 
@@ -330,6 +348,13 @@ private struct LoginLandingForeground: View, Equatable {
                 .frame(width: L.textWidth)
                 .offset(x: L.centerX - L.textWidth / 2, y: L.textTop)
 
+            // 用户要求（示意图选了 C）：标题和主按钮之间一行字，点进「注册早期预览访问」（EarlyAccess.swift）
+            LandingLink(fontSize: L.linkSize * kb, height: L.linkHeight, action: onEarlyAccess)
+                .accessibilityIdentifier("login-early-access-link")
+                .accessibilitySortPriority(2.5)
+                .frame(width: L.textWidth, height: L.linkHeight)
+                .offset(x: L.centerX - L.textWidth / 2, y: L.linkCenterY - L.linkHeight / 2)
+
             LandingButton(title: "使用光学配对登录", primary: true, fontSize: L.labelSize * kb,
                           width: L.buttonWidth, height: L.buttonHeight, action: onPair)
                 .accessibilityIdentifier("login-pair-button")
@@ -348,6 +373,46 @@ private struct LoginLandingForeground: View, Equatable {
         .opacity(fx.opacity)
         // 还看不清的时候不接触摸
         .allowsHitTesting(fx.opacity > 0.6)
+    }
+}
+
+/// 标题和主按钮之间那一行字：前半句压暗，后半句白色半粗带箭头；点按区域 44 点高、左右各多 12 点（不是整行都能点）
+private struct LandingLink: View {
+    let fontSize: CGFloat
+    let height: CGFloat
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 0) {
+                Text("还没有资格？")
+                    .foregroundStyle(Color.white.opacity(0.55))
+                Text("注册早期预览访问")
+                    .fontWeight(.semibold)
+                    .foregroundStyle(Color.white)
+                Image(systemName: "arrow.right")
+                    .font(.system(size: fontSize * 0.82, weight: .semibold))
+                    .foregroundStyle(Color.white)
+                    .padding(.leading, fontSize * 0.3)
+            }
+            .font(.system(size: fontSize))
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .padding(.horizontal, 12)
+            .frame(height: height)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(LandingLinkStyle())
+        .accessibilityLabel("注册早期预览访问")
+    }
+}
+
+/// 按下压暗一半（和胶囊按钮一样用 easeOut 0.25 秒）
+private struct LandingLinkStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(configuration.isPressed ? 0.5 : 1)
+            .animation(CSSBezier.easeOut.animation(0.25), value: configuration.isPressed)
     }
 }
 
