@@ -32,23 +32,16 @@ import UIKit
 @Observable
 final class LoginFlow {
     enum Pane: Hashable, CaseIterable { case signin, email, code, password, faceID, done }
-    enum Mode { case idle, login, otp, legacy, register }
-    enum Intent { case login, register, legacy, forgot }
-    enum PassMode { case register, upgrade, renew }
-    enum Kind { case login, register }
+    /// ① 登录页：还没认出账户 / 认出了（展开密码框）
+    enum Mode { case idle, login }
+    /// ② 电子邮件那一页是为了什么：验证码登录 / 忘记密码
+    enum Intent { case login, forgot }
     /// 状态行的颜色（网页版 .cvl-status 的 found / good / bad）
     enum Tone { case plain, found, good, bad }
 
     struct Status: Equatable {
         var text = ""
         var tone: Tone = .plain
-    }
-
-    /// 验证邮箱、设定密码时带着的账户（网页版 st.passCtx）
-    struct Context {
-        var name = ""
-        var email = ""
-        var record: AccountRecord?
     }
 
     /// 让界面过一小会儿把光标放进某个字段（网页版 go(name, focusEl) 的 260 毫秒）
@@ -74,16 +67,16 @@ final class LoginFlow {
     // ③ 验证码
     private(set) var code = ""
     private(set) var codeError = false
-    /// 验证通过、正在读账户：主按钮保持不可点
+    /// 验证通过、正在登录：主按钮保持不可点
     private(set) var codeLocked = false
     private(set) var resendLeft = 0
     private(set) var resending = false
 
-    // ④ 设定密码
+    // ④ 设定新密码（忘记密码）
     private(set) var pw1 = ""
     private(set) var pw2 = ""
 
-    // ⑤ 面容 ID
+    // ⑤ 面容 ID（这台设备第一次登录这个账户时问一次）
     private(set) var faceBusy = false
     private(set) var faceSaving = false
 
@@ -104,12 +97,13 @@ final class LoginFlow {
     var onLanding = false
 
     private(set) var intent: Intent = .login
-    private(set) var passMode: PassMode = .register
+    /// 认出的账户：姓名、电子邮件
     private(set) var user = ""
-    private(set) var record: AccountRecord?
+    private var userEmail = ""
     private(set) var otpEmail = ""
-    private var otpUser = ""
-    private var ctx = Context()
+    private var resetTicket = ""
+    /// 被后端登出的原因（别的设备登出了这台、改过密码、账户停用）：认出账户以后在第一行说一次
+    private var notice: String?
     private var codeBack: Pane = .signin
     private var lastTried = ""
     private var lastResolved = ""
@@ -118,24 +112,23 @@ final class LoginFlow {
     private var countdown: Task<Void, Never>?
     private var faceTask: Task<Void, Never>?
     private var autoFinish: Task<Void, Never>?
-    private var faceRecord: AccountRecord?
     private var finished = false
 
-    /// 验证通过、还没写进钥匙串的身份
-    private(set) var pending: AccountSession?
-    private(set) var pendingKind: Kind = .login
+    /// 验证通过、还没写进钥匙串的登录（最后一步 finish 才 signIn：登录层随之淡出）
+    private(set) var pending: SecurityAPI.Tokens?
+    private var pendingMethod = "password"
 
     let account: AccountStore
-    /// 这台设备的生物识别叫什么（面容 ID / 触控 ID / 光学 ID）；网页版写死「面容 ID」
+    /// 这台设备的生物识别叫什么（面容 ID / 触控 ID / 光学 ID）
     let bio: String
-    /// 「请在系统弹窗中完成面容验证…」那一句里的说法
+    /// 「请完成面容验证…」那一句里的说法
     private var bioVerb: String { bio == "面容 ID" ? "面容" : bio + " " }
 
     init(account: AccountStore) {
         self.account = account
         bio = account.biometryName
-        // 网页版：本机开过面容 ID 的账户、或上次登录的账户，直接预填并查找
-        let preset = account.faceIDUser ?? UserDefaults.standard.string(forKey: "cuven_last_user") ?? ""
+        // 本机开过面容 ID 的账户、或上次登录的电子邮件：直接预填并查找
+        let preset = account.faceIDUser ?? UserDefaults.standard.string(forKey: "cuven_last_email") ?? ""
         input = preset.trimmingCharacters(in: .whitespaces)
     }
 
@@ -159,8 +152,13 @@ final class LoginFlow {
         if let f { request(f, after: 0.26) }
     }
 
-    /// 打开登录层：有预填的账户就直接去查（不自动弹键盘：网页版说一进来就弹输入法，屏幕会先被顶一下再回落）
+    /// 打开登录层：有预填的账户就直接去查（不自动弹键盘）；刚被后端登出的话先说一句为什么
     func start() {
+        if let n = account.signOutNotice {
+            account.signOutNotice = nil
+            notice = n
+            set(.signin, n, .bad)
+        }
         if !input.isEmpty { resolveAccount() }
     }
 
@@ -177,7 +175,7 @@ final class LoginFlow {
         }
     }
 
-    /// 回车：马上查，认出是有密码的账户就把光标推到密码框
+    /// 回车：马上查，认出账户就把光标推到密码框
     func userSubmitted() {
         checkTask?.cancel()
         resolveAccount(focusNext: true)
@@ -193,8 +191,8 @@ final class LoginFlow {
 
     private func resetSignin() {
         mode = .idle
-        record = nil
         user = ""
+        userEmail = ""
         accountFound = false
         password = ""
         faceIDUnavailable = false
@@ -208,96 +206,58 @@ final class LoginFlow {
         resetSignin()
         lastResolved = raw
         if raw.isEmpty { set(.signin, ""); return }
-        // 邮箱还没打完就别去查，否则一路「未找到账户」闪个不停
-        if raw.contains("@") && !Self.isEmail(raw) { set(.signin, "继续输入电子邮件…"); return }
+        // 登录名只用电子邮件（用户要求）；邮箱还没打完就别去查，否则一路「未找到账户」闪个不停
+        if !raw.contains("@") { set(.signin, "请输入账户的电子邮件地址"); return }
+        if !Self.isEmail(raw) { set(.signin, "继续输入电子邮件…"); return }
         set(.signin, "正在查找账户…")
-        Task { await resolve(raw, seq: my, focusNext: focusNext) }
+        Task { await resolve(raw.lowercased(), seq: my, focusNext: focusNext) }
     }
 
-    private func resolve(_ raw: String, seq my: Int, focusNext: Bool) async {
-        let byEmail = raw.contains("@")
-        var name = raw
-        if byEmail {
-            let n = await AccountAPI.lookupEmail(raw)
-            guard my == seq else { return }
-            guard let n else { set(.signin, "无法连接账户服务，请检查网络", .bad); return }
-            if n.isEmpty { set(.signin, "未找到使用此电子邮件的账户，可改用用户名登录", .bad); return }
-            name = n
-        }
-        let r = await AccountAPI.fetchRecord(name)
+    private func resolve(_ email: String, seq my: Int, focusNext: Bool) async {
+        let r = await SecurityAPI.lookup(email)
         guard my == seq else { return }
         switch r {
-        case .offline:
-            set(.signin, "无法连接账户服务，请检查网络", .bad)
-        case .missing:
-            if byEmail {
-                set(.signin, "未找到使用此电子邮件的账户，可改用用户名登录", .bad)
-            } else {
-                // 用户要求「不允许主动创建账户」：查不到的用户名不再进「建立账户」（验证邮箱 → 设定密码），只说找不到
+        case .failure(let f):
+            set(.signin, f.isNetwork ? "无法连接账户服务，请检查网络" : f.message, .bad)
+        case .success(let found):
+            guard found.exists else {
+                // 用户要求「不允许主动创建账户」：查不到只说找不到，没有资格的去落地页申请早期预览访问
                 set(.signin, "未找到此账户，还没有资格可回首页申请早期预览访问", .bad)
+                return
             }
-        case .found(let rec):
-            guard let rec else { set(.signin, "读取账户资料失败，请稍后再试", .bad); return }
-            record = rec
-            user = name
+            if found.disabled == true {
+                set(.signin, "此账户已停用", .bad)
+                return
+            }
+            user = found.name ?? ""
+            userEmail = email
             accountFound = true
-            if byEmail {
-                // 打的是邮箱 → 直接走验证码，不问密码（旧版账户也一样）
-                mode = .otp
-                otpEmail = raw.lowercased()
-                set(.signin, "以 \(name) 的身份登录，验证码将发送至此电子邮件", .found)
-            } else if rec.hasPass {
-                mode = .login
-                set(.signin, "以 \(name) 的身份登录", .found)
-                if focusNext { request(.password) }
+            mode = .login
+            if let n = notice {
+                notice = nil
+                set(.signin, n, .bad)
             } else {
-                // 旧版账户：用邮箱验证码验明身份，登录后设定密码完成升级
-                mode = .legacy
-                set(.signin, "请使用电子邮件验证码登录", .found)
+                set(.signin, user.isEmpty ? "找到账户，请输入密码" : "以 \(user) 的身份登录", .found)
             }
+            if focusNext { request(.password) }
         }
     }
 
-    var primaryTitle: String {
-        switch mode {
-        case .idle: return "继续"
-        case .login: return "登录"
-        case .otp: return "发送验证码"
-        case .legacy: return "使用验证码登录"
-        case .register: return "建立账户"
-        }
-    }
+    var primaryTitle: String { mode == .login ? "登录" : "继续" }
 
-    var primaryEnabled: Bool {
-        guard !busy else { return false }
-        switch mode {
-        case .idle: return false
-        case .login: return !password.isEmpty
-        default: return true
-        }
-    }
+    var primaryEnabled: Bool { !busy && mode == .login && !password.isEmpty }
 
-    /// 「使用面容 ID 登录」：本机为这个账户开过面容 ID
+    /// 「使用面容 ID 登录」：本机为这个账户开过面容 ID，退出登录时停着
     var faceIDOffered: Bool {
-        mode == .login && !faceIDUnavailable && account.faceIDUser == user && account.biometryAvailable
+        mode == .login && !faceIDUnavailable && account.canQuickLogin(userEmail)
     }
 
-    /// 次级链接：密码登录时是「忘记密码？」；邮箱登录、而这个账户有密码时是「改用密码登录」
-    var otpAltTitle: String? {
-        if mode == .login { return "忘记密码？" }
-        if mode == .otp && record?.hasPass == true { return "改用密码登录" }
-        return nil
-    }
+    /// 密码框下面那一行：忘记密码（电子邮件那一页还能改成「不改密码，用验证码登录」）
+    var otpAltTitle: String? { mode == .login ? "忘记密码？" : nil }
 
     func signinSubmit() async {
-        guard !busy else { return }
-        switch mode {
-        case .idle: break
-        case .otp: await doSend(email: otpEmail.isEmpty ? input : otpEmail, intent: .login, ctx: Context(), from: .signin)
-        case .legacy: openEmail(.legacy, ctx: Context(name: user, record: record))
-        case .register: openEmail(.register, ctx: Context(name: user))
-        case .login: await passwordLogin()
-        }
+        guard !busy, mode == .login else { return }
+        await passwordLogin()
     }
 
     private func passwordLogin() async {
@@ -305,46 +265,24 @@ final class LoginFlow {
         busy = true
         spinning = .signin
         set(.signin, "正在验证…")
-        var rec = record
-        if rec?.hasPass != true {
-            if case .found(let r) = await AccountAPI.fetchRecord(user) { rec = r } else { rec = nil }
-        }
-        guard let rec, let pass = rec.pass, rec.hasPass, let key = await PasswordHash.key(password, pass) else {
-            busy = false
-            spinning = nil
-            set(.signin, "无法读取账户资料，请稍后再试", .bad)
-            return
-        }
-        // 口令 v3：账号中心核对本机算好的 key（不发密码）；旧版账号中心不认、或者连不上时退回本机比对账户档里的摘要
-        var ok = false
-        var device: String?
-        switch await AccountAPI.session(username: user, key: key) {
-        case .ok(let d):
-            ok = true; device = d
-        case .wrong:
-            ok = false
-        case .throttled(let m):
-            busy = false
-            spinning = nil
-            set(.signin, m, .bad)
-            Haptics.error()
-            return
-        case .unsupported, .offline:
-            ok = !pass.hash.isEmpty && key == pass.hash
-        }
+        let r = await SecurityAPI.login(email: userEmail, password: password, device: SecurityAPI.device)
         busy = false
         spinning = nil
-        guard ok else {
-            set(.signin, "密码不正确，请重试", .bad)
+        switch r {
+        case .success(let t):
+            set(.signin, "")
+            succeed(t, method: "password")
+        case .failure(let f):
+            switch f.code {
+            case "wrong_credentials":
+                set(.signin, "密码不正确，请重试", .bad)
+                request(.password)
+            case "account_disabled": set(.signin, "此账户已停用", .bad)
+            case "rate_limited": set(.signin, "尝试太多次了，请稍后再试", .bad)
+            default: set(.signin, f.isNetwork ? "无法连接账户服务，请检查网络" : f.message, .bad)
+            }
             Haptics.error()
-            request(.password)
-            return
         }
-        set(.signin, "")
-        // 光学配对：设备令牌（以后这台 iPhone 才能「扫描登录其他设备」）。新版账号中心登录时就给了；旧版再去领一次
-        PairService.keepDevice(onlyFor: user)
-        if let device, PairService.tokenUser(device) == user { PairService.saveDevice(device) } else { PairService.fetchDevice(username: user, key: key) }
-        succeed(user, email: rec.email ?? "", method: "password", kind: .login)
     }
 
     func faceIDLogin() async {
@@ -352,76 +290,63 @@ final class LoginFlow {
         busy = true
         spinning = .signin
         set(.signin, "请完成\(bioVerb)验证…")
-        let (session, outcome) = await account.faceIDSession()
+        let r = await account.faceIDLogin()
         busy = false
         spinning = nil
-        if outcome == .ok, let session {
+        switch r {
+        case .ok(let t):
             set(.signin, "")
-            succeed(session.username, email: session.email, method: "faceid", kind: .login)
-            return
-        }
-        switch outcome {
-        case .cancelled:
+            succeed(t, method: "faceid")
+        case .biometric(.cancelled):
             set(.signin, "已取消\(bio) 验证")
-        case .failed:
+        case .biometric(.failed):
             set(.signin, "\(bio) 验证未通过", .bad)
-        case .ok, .unavailable:
+        case .biometric:
             set(.signin, "\(bio) 不可用，请输入密码登录", .bad)
             faceIDUnavailable = true
+        case .expired:
+            // 停着的登录在后端已经没了（别处登出了它、改过密码、太久没用）：这次用密码，登录后可以重新开
+            account.disableFaceID()
+            faceIDUnavailable = true
+            set(.signin, "\(bio) 登录已失效，请输入密码登录", .bad)
+            request(.password)
+        case .failed(let f):
+            set(.signin, f.isNetwork ? "无法连接账户服务，请检查网络" : f.message, .bad)
         }
     }
 
     func otpAltTapped() {
-        if mode == .login {
-            openEmail(.forgot, ctx: Context(name: user, record: record))
-        } else if mode == .otp && record?.hasPass == true {
-            // 邮箱那条路的软出口：留在这一页，只是把密码框展开
-            mode = .login
-            set(.signin, "以 \(user) 的身份登录", .found)
-            Haptics.selection()
-            request(.password, after: 0.2)
-        }
+        guard mode == .login, !busy else { return }
+        openEmail(.forgot)
     }
 
     // MARK: ② 电子邮件
 
-    var emailTitle: String {
-        switch intent {
-        case .login: return "电子邮件登录"
-        case .register: return "验证电子邮件"
-        case .legacy: return "使用验证码登录"
-        case .forgot: return "重设密码"
-        }
-    }
+    var emailTitle: String { intent == .forgot ? "重设密码" : "电子邮件登录" }
 
     var emailSubtitle: String {
-        switch intent {
-        case .login: return "输入账户绑定的电子邮件，我们将发送 6 位验证码"
-        case .register: return "输入你的电子邮件以绑定账户，我们将发送 6 位验证码"
-        case .legacy: return "验证账户绑定的电子邮件后即可登录"
-        case .forgot: return "验证账户绑定的电子邮件后，即可设定新密码"
-        }
+        intent == .forgot ? "验证账户的电子邮件后，即可设定新密码" : "我们将发送 6 位验证码到账户的电子邮件，验证后直接登录"
     }
 
-    var verifyTitle: String {
-        switch intent {
-        case .login: return "验证并登录"
-        case .register, .forgot: return "验证"
-        case .legacy: return "验证并继续"
-        }
+    var verifyTitle: String { intent == .forgot ? "验证" : "验证并登录" }
+
+    /// 电子邮件那一页下面那一行：忘记密码 ↔ 不改密码、直接用验证码登录
+    var emailAltTitle: String { intent == .forgot ? "不改密码，用验证码登录" : "改为重设密码" }
+
+    func emailAltTapped() {
+        guard !busy else { return }
+        intent = intent == .forgot ? .login : .forgot
+        set(.email, "")
+        Haptics.selection()
     }
 
     var emailSendEnabled: Bool {
         !busy && Self.isEmail(emailInput.trimmingCharacters(in: .whitespaces))
     }
 
-    private func openEmail(_ i: Intent, ctx c: Context) {
+    private func openEmail(_ i: Intent) {
         intent = i
-        ctx = c
-        var preset = ""
-        if i == .login { preset = UserDefaults.standard.string(forKey: "cuven_email") ?? "" }
-        else if i == .legacy || i == .forgot { preset = c.record?.email ?? "" }
-        emailInput = preset
+        emailInput = userEmail.isEmpty ? (UserDefaults.standard.string(forKey: "cuven_last_email") ?? "") : userEmail
         set(.email, "")
         spinning = nil
         go(.email, focus: .email)
@@ -432,49 +357,38 @@ final class LoginFlow {
         set(.email, "")
     }
 
+    /// 查邮箱 → 发验证码（后端对没有的账户也回「发了」，这里先查一下好直接说找不到）
     func sendEmailCode() async {
-        await doSend(email: emailInput, intent: intent, ctx: ctx, from: .email)
-    }
-
-    /// 查邮箱 → 发验证码（网页版 doSend；从登录页直接发时，状态写在登录页）
-    private func doSend(email raw: String, intent i: Intent, ctx c: Context, from p: Pane) async {
         guard !busy else { return }
-        let email = raw.trimmingCharacters(in: .whitespaces).lowercased()
+        let email = emailInput.trimmingCharacters(in: .whitespaces).lowercased()
         guard Self.isEmail(email) else { return }
-        intent = i
-        ctx = c
         busy = true
-        spinning = p
-        set(p, i == .register ? "正在检查电子邮件…" : "正在查找账户…")
+        spinning = .email
+        set(.email, "正在查找账户…")
         func fail(_ msg: String) {
             busy = false
             spinning = nil
-            set(p, msg, .bad)
+            set(.email, msg, .bad)
         }
-        guard let found = await AccountAPI.lookupEmail(email) else { fail("网络错误，请稍后再试"); return }
-        switch i {
-        case .register:
-            if !found.isEmpty { fail("此电子邮件已绑定其他账户"); return }
-            otpUser = c.name
-        case .legacy, .forgot:
-            if found.isEmpty { fail("此电子邮件未绑定任何账户，请确认拼写"); return }
-            if found != c.name { fail("此电子邮件绑定的是其他账户"); return }
-            otpUser = c.name
-        case .login:
-            if found.isEmpty { fail("此电子邮件未绑定任何账户"); return }
-            otpUser = found
+        switch await SecurityAPI.lookup(email) {
+        case .failure(let f):
+            fail(f.isNetwork ? "网络错误，请稍后再试" : f.message)
+            return
+        case .success(let found):
+            if !found.exists { fail("未找到使用此电子邮件的账户"); return }
+            if found.disabled == true { fail("此账户已停用"); return }
         }
-        otpEmail = email
-        set(p, "正在发送验证码…")
-        let j = await AccountAPI.sendCode(email)
+        set(.email, "正在发送验证码…")
+        let r = await SecurityAPI.sendCode(email: email, purpose: intent == .forgot ? "reset" : "login")
         busy = false
         spinning = nil
-        guard j?.ok == true else {
-            set(p, j?.message ?? "发送失败，请稍后再试", .bad)
+        if case .failure(let f) = r {
+            set(.email, f.code == "rate_limited" ? "发送太频繁了，请稍后再试" : (f.isNetwork ? "网络错误，请稍后再试" : f.message), .bad)
             return
         }
-        set(p, "")
-        openCode(from: p)
+        otpEmail = email
+        set(.email, "")
+        openCode(from: .email)
     }
 
     // MARK: ③ 验证码
@@ -508,18 +422,20 @@ final class LoginFlow {
         busy = true
         spinning = .code
         set(.code, "正在验证…")
-        // 带上用户名：邮箱是这个账户绑的就会多回一枚识别代码，接下来写账户档（设定 / 找回密码）要用
-        let j = await AccountAPI.verifyCode(otpEmail, code: code, username: intent == .login ? otpUser : ctx.name)
+        let purpose = intent == .forgot ? "reset" : "login"
+        let r = await SecurityAPI.verifyCode(email: otpEmail, code: code, purpose: purpose, device: SecurityAPI.device)
         busy = false
         spinning = nil
-        guard j?.ok == true else {
-            var msg = j?.message ?? "验证失败，请重试"
-            switch j?.error {
-            case "wrong_code"?:
+        switch r {
+        case .failure(let f):
+            var msg = f.isNetwork ? "验证失败，请检查网络后重试" : f.message
+            switch f.code {
+            case "wrong_code":
                 msg = "验证码不正确，请重新输入"
-                if let left = j?.attemptsLeft, left <= 2 { msg += "（还可尝试 \(left) 次）" }
-            case "expired"?: msg = "验证码已过期，请重新发送"
-            case "too_many_attempts"?: msg = "尝试次数过多，请重新发送验证码"
+                if let left = f.attemptsLeft, left <= 2 { msg += "（还可尝试 \(left) 次）" }
+            case "expired": msg = "验证码已过期，请重新发送"
+            case "too_many_attempts": msg = "尝试次数过多，请重新发送验证码"
+            case "account_disabled": msg = "此账户已停用"
             default: break
             }
             set(.code, msg, .bad)
@@ -527,26 +443,15 @@ final class LoginFlow {
             code = ""
             request(.code)
             Haptics.error()
-            return
-        }
-        stopCountdown()
-        switch intent {
-        case .register:
-            openPass(.register, ctx: Context(name: ctx.name, email: otpEmail))
-        case .legacy:
-            openPass(.upgrade, ctx: Context(name: ctx.name, email: otpEmail, record: ctx.record))
-        case .forgot:
-            openPass(.renew, ctx: Context(name: ctx.name, email: otpEmail, record: ctx.record))
-        case .login:
-            // 旧版账户 → 引导设定密码完成升级；v2 → 直接登录
+        case .success(.reset(let ticket)):
+            stopCountdown()
+            resetTicket = ticket
+            openPass()
+        case .success(.tokens(let t)):
+            stopCountdown()
             codeLocked = true
-            set(.code, "登录成功，正在读取账户…")
-            if case .found(let r) = await AccountAPI.fetchRecord(otpUser), let r, !r.hasPass {
-                set(.code, "")
-                openPass(.upgrade, ctx: Context(name: otpUser, email: otpEmail, record: r))
-                return
-            }
-            succeed(otpUser, email: otpEmail, method: "email_otp", kind: .login)
+            set(.code, "")
+            succeed(t, method: "otp")
         }
     }
 
@@ -557,9 +462,9 @@ final class LoginFlow {
         guard resendEnabled, !otpEmail.isEmpty else { return }
         resending = true
         set(.code, "正在重新发送…")
-        let j = await AccountAPI.sendCode(otpEmail)
-        guard j?.ok == true else {
-            set(.code, j?.message ?? "重新发送失败", .bad)
+        let r = await SecurityAPI.sendCode(email: otpEmail, purpose: intent == .forgot ? "reset" : "login")
+        if case .failure(let f) = r {
+            set(.code, f.code == "rate_limited" ? "发送太频繁了，请稍后再试" : "重新发送失败", .bad)
             resending = false
             return
         }
@@ -589,29 +494,15 @@ final class LoginFlow {
         countdown = nil
     }
 
-    // MARK: ④ 设定密码
+    // MARK: ④ 设定新密码（忘记密码）
 
-    var passTitle: String { passMode == .renew ? "设定新密码" : "设定密码" }
-    var passSubtitle: String {
-        switch passMode {
-        case .register: return "至少 8 个字符，需包含字母和数字"
-        case .upgrade: return "设定密码后，下次可直接用密码登录"
-        case .renew: return "验证成功，请设定新密码"
-        }
-    }
-    var passButton: String {
-        switch passMode {
-        case .register: return "继续"
-        case .upgrade: return "设定并登录"
-        case .renew: return "更新并登录"
-        }
-    }
+    var passTitle: String { "设定新密码" }
+    var passSubtitle: String { "验证成功。" + PasswordRule.hint }
+    var passButton: String { "更新并登录" }
 
-    var passEnabled: Bool { PasswordHash.isStrong(pw1) && pw1 == pw2 && !busy }
+    var passEnabled: Bool { PasswordRule.isStrong(pw1) && pw1 == pw2 && !busy }
 
-    private func openPass(_ m: PassMode, ctx c: Context) {
-        passMode = m
-        ctx = c
+    private func openPass() {
         pw1 = ""
         pw2 = ""
         set(.password, "")
@@ -624,52 +515,35 @@ final class LoginFlow {
 
     /// 边打边核对（网页版 pwValidate：提示是灰字，不是红字）
     private func pwValidate() {
-        if !pw1.isEmpty && !PasswordHash.isStrong(pw1) { set(.password, "至少 8 个字符，需包含字母和数字") }
+        if !pw1.isEmpty, let issue = PasswordRule.issue(pw1) { set(.password, issue) }
         else if !pw2.isEmpty && pw1 != pw2 { set(.password, "两次输入的密码不一致") }
         else { set(.password, "") }
     }
 
+    /// 新密码交上去：别的设备全部登出、这台直接登录
     func savePassword() async {
-        guard passEnabled else { return }
-        let name = ctx.name, prev = ctx.record
+        guard passEnabled, !resetTicket.isEmpty else { return }
         busy = true
         spinning = .password
         set(.password, "正在保存…")
-        let pass = await PasswordHash.make(pw1)
-        let rec = AccountRecord.build(name: name, email: ctx.email, pass: pass, previous: prev)
-        if passMode == .register {
-            busy = false
-            spinning = nil
-            // 网页版：注册先到面容 ID 那一页，账户档在那一页最后才写。这台设备没有可用的生物识别就直接保存
-            if account.biometryAvailable {
-                set(.password, "")
-                openFace(rec)
-            } else {
-                await finalize(rec, on: .password)
-            }
-            return
-        }
-        set(.password, "正在保存…")
-        let ok = await AccountAPI.putRecord(rec)
+        let r = await SecurityAPI.resetPassword(ticket: resetTicket, password: pw1, device: SecurityAPI.device)
         busy = false
         spinning = nil
-        guard ok else {
-            pwValidate()
-            set(.password, "保存失败，请重试", .bad)
-            return
+        switch r {
+        case .success(let t):
+            resetTicket = ""
+            succeed(t, method: "reset")
+        case .failure(let f):
+            switch f.code {
+            case "bad_ticket": set(.password, "验证已过期，请返回重新获取验证码", .bad)
+            case "weak_password": set(.password, f.message, .bad)
+            default: set(.password, f.isNetwork ? "网络连接异常，请重试" : "保存失败，请重试", .bad)
+            }
         }
-        if let e = rec.email, !e.isEmpty { Task { await AccountAPI.putEmailMap(e, username: name) } }
-        AccountAPI.notify(passMode == .renew ? "password_changed" : "password_set", username: name)
-        succeed(name, email: rec.email ?? "", method: "email_otp", kind: .login)
     }
 
-    /// 旧版账户：暂不设定密码，直接登录（账户档保持旧版，下次仍走邮箱验证）
-    func skipPassword() {
-        guard passMode == .upgrade, !busy else { return }
-        succeed(ctx.name, email: ctx.email, method: "email_otp", kind: .login)
-    }
-
-    // MARK: ⑤ 面容 ID（只在建立账户时出现，和网页版一样）
+    // MARK: ⑤ 面容 ID
+    // 以前只在建立账户时出现（和网页版一样）；账户现在都由早期访问开好，这台设备第一次登录这个账户就是那一刻：问一次
 
     var faceTitle: String { "启用\(bio)" }
     var faceSubtitle: String {
@@ -677,8 +551,7 @@ final class LoginFlow {
         return "下次轻点即可登录。\(data)仅存储在此设备上，Cuven 无法访问。"
     }
 
-    private func openFace(_ rec: AccountRecord) {
-        faceRecord = rec
+    private func openFace() {
         faceBusy = false
         faceSaving = false
         set(.faceID, "正在准备\(bio)")
@@ -693,28 +566,22 @@ final class LoginFlow {
     }
 
     func enrollFace() async {
-        guard !faceBusy, !faceSaving, let rec = faceRecord else { return }
-        let name = rec.username ?? ""
-        // 这台设备已经为这个账户开过（网页版 InvalidStateError）：当作已启用
-        if account.faceIDUser == name {
-            set(.faceID, "此设备已启用过\(bio)", .good)
-            try? await Task.sleep(for: .milliseconds(520))
-            await finalize(rec, on: .faceID)
-            return
-        }
+        guard !faceBusy, !faceSaving, let t = pending else { return }
         faceBusy = true
         spinning = .faceID
         set(.faceID, "请完成\(bioVerb)验证…")
-        let session = AccountSession(username: name, email: (rec.email ?? "").lowercased(), method: "register", at: Date())
-        let outcome = await account.enableFaceID(for: session)
+        let s = AccountSession(username: t.user.name, email: t.user.email.lowercased(), method: pendingMethod, at: Date(),
+                               userId: t.user.id, avatar: t.user.avatar)
+        let outcome = await account.enableFaceID(for: s)
         faceBusy = false
         spinning = nil
         switch outcome {
         case .ok:
             set(.faceID, "\(bio) 已启用", .good)
             Haptics.success()
+            faceSaving = true
             try? await Task.sleep(for: .milliseconds(520))
-            await finalize(rec, on: .faceID)
+            showDone()
         case .cancelled:
             set(.faceID, "已取消 · 可重试或暂不启用")
         case .failed, .unavailable:
@@ -723,42 +590,34 @@ final class LoginFlow {
     }
 
     func skipFace() async {
-        guard !faceBusy, !faceSaving, let rec = faceRecord else { return }
+        guard !faceBusy, !faceSaving, pending != nil else { return }
         faceTask?.cancel()
-        await finalize(rec, on: .faceID)
-    }
-
-    /// 写账户档 + 邮箱映射 → 成功（网页版 finalize）
-    private func finalize(_ rec: AccountRecord, on p: Pane) async {
-        let name = rec.username ?? ""
-        set(p, "正在保存…")
-        busy = true
-        spinning = p
-        if p == .faceID { faceSaving = true }
-        let code = await AccountAPI.putRecordStatus(rec)
-        busy = false
-        spinning = nil
-        faceSaving = false
-        guard (200..<300).contains(code) else {
-            set(p, code == 0 ? "网络连接异常，请重试" : "保存失败，请重试", .bad)
-            return
-        }
-        if let e = rec.email, !e.isEmpty { Task { await AccountAPI.putEmailMap(e, username: name) } }
-        AccountAPI.notify("welcome", username: name)
-        succeed(name, email: rec.email ?? "", method: "register", kind: .register,
-                title: "账户已创建", sub: "欢迎加入 Cuven max，\(name)")
+        faceSaving = true
+        showDone()
     }
 
     // MARK: ⑥ 完成
 
-    private func succeed(_ name: String, email: String, method: String, kind: Kind, title: String? = nil, sub: String? = nil) {
-        pending = AccountSession(username: name, email: email.lowercased(), method: method, at: Date())
-        pendingKind = kind
-        user = name
-        UserDefaults.standard.set(name, forKey: "cuven_last_user")
-        if !email.isEmpty { UserDefaults.standard.set(email.lowercased(), forKey: "cuven_email") }
-        doneTitle = title ?? "已登录 Cuven max"
-        doneSub = sub ?? "欢迎回来，\(name)"
+    private func succeed(_ t: SecurityAPI.Tokens, method: String) {
+        pending = t
+        pendingMethod = method
+        user = t.user.name
+        let email = t.user.email.lowercased()
+        UserDefaults.standard.set(email, forKey: "cuven_last_email")
+        // 这台设备第一次登录这个账户、能用生物识别、还没开快速登录：问一次要不要开（只问这一次，以后在「我的」里开）
+        let asked = "cuven_faceid_asked_" + t.user.id
+        if method != "faceid", account.biometryAvailable, account.faceIDUser != email, !UserDefaults.standard.bool(forKey: asked) {
+            UserDefaults.standard.set(true, forKey: asked)
+            openFace()
+            return
+        }
+        showDone()
+    }
+
+    private func showDone() {
+        guard let t = pending, successAt == nil else { return }
+        doneTitle = "已登录 Cuven max"
+        doneSub = t.user.name.isEmpty ? "欢迎回来" : "欢迎回来，\(t.user.name)"
         successFrom = pane
         successAt = Date()
         pane = .done
@@ -775,17 +634,18 @@ final class LoginFlow {
 
     /// 写进钥匙串：登录层随之淡出（网页版 closeTVAccount：0.2 秒，cubic-bezier(.55, .06, .68, .35)）
     func finish() {
-        guard !finished, let p = pending else { return }
+        guard !finished, let t = pending else { return }
         finished = true
         autoFinish?.cancel()
+        let method = pendingMethod
         withAnimation(.timingCurve(0.55, 0.06, 0.68, 0.35, duration: 0.2)) {
-            account.signIn(username: p.username, email: p.email, method: p.method, alert: pendingKind == .login)
+            account.signIn(t, method: method)
         }
     }
 
     // MARK: 左上角的返回
 
-    /// nil：不显示（登录页不能关、面容 ID 与完成两页不能退）
+    /// 不显示：登录页不能关、面容 ID 与完成两页不能退
     var navShowsBack: Bool {
         pane == .email || pane == .code || pane == .password
     }
@@ -798,6 +658,7 @@ final class LoginFlow {
             if codeBack == .signin { go(.signin) } else { go(.email, focus: .email) }
         case .email, .password:
             // 中途放弃：回到登录页、重新查一次
+            resetTicket = ""
             go(.signin)
             set(.signin, "")
             resolveAccount()
@@ -1381,6 +1242,10 @@ private struct LoginScreen: View {
             .accessibilityIdentifier("login-send-code")
             .modifier(LoginChildMod(fx: child(p, 4, nil, fx)))
             .padding(.top, 24)
+            LoginAlt(title: flow.emailAltTitle, enabled: !flow.busy) { flow.emailAltTapped() }
+                .accessibilityIdentifier("login-email-alt")
+                .modifier(LoginChildMod(fx: child(p, 5, 4, fx)))
+                .padding(.top, 6)
         }
     }
 
@@ -1468,11 +1333,6 @@ private struct LoginScreen: View {
             .accessibilityIdentifier("login-save-password")
             .modifier(LoginChildMod(fx: child(p, 5, nil, fx)))
             .padding(.top, 24)
-            if flow.passMode == .upgrade {
-                LoginAlt(title: "暂不设定，直接登录") { flow.skipPassword() }
-                    .modifier(LoginChildMod(fx: child(p, 6, 5, fx)))
-                    .padding(.top, 6)
-            }
         }
     }
 
@@ -1520,7 +1380,7 @@ private struct LoginScreen: View {
     private var userField: some View {
         LoginInputBox(focused: focus == .input) {
             TextField("", text: Binding(get: { flow.input }, set: { flow.userTyped($0) }),
-                      prompt: LoginInk.prompt("电子邮件或用户名"))
+                      prompt: LoginInk.prompt("电子邮件"))
                 .textContentType(.username)
                 .keyboardType(.emailAddress)
                 .textInputAutocapitalization(.never)

@@ -57,6 +57,9 @@ final class PlaybackStore {
     private(set) var entries: [String: WatchEntry] = [:]
     private let key = "cuven_progress_v1"
     @ObservationIgnored private var saveTask: Task<Void, Never>?
+    /// 云同步（CloudSync，R2 的 progress 集合）：看完 / 删掉的路径和那一刻（毫秒）。别的设备上那一份合进来时，不让它复活
+    @ObservationIgnored private(set) var removed: [String: Int64] = [:]
+    private let removedKey = "cuven_progress_removed_v1"
 
     init() {
         // 演示数据模式：进度只在内存里，不读也不写本地（截图里不能混进真实的观看记录）
@@ -64,6 +67,9 @@ final class PlaybackStore {
         if let data = UserDefaults.standard.data(forKey: key),
            let list = try? JSONDecoder().decode([WatchEntry].self, from: data) {
             entries = Dictionary(list.map { ($0.path, $0) }, uniquingKeysWith: { a, _ in a })
+        }
+        if let d = UserDefaults.standard.data(forKey: removedKey), let r = try? JSONDecoder().decode([String: Int64].self, from: d) {
+            removed = r
         }
     }
 
@@ -79,18 +85,63 @@ final class PlaybackStore {
         guard e.duration > 0, e.position.isFinite else { return }
         if e.fraction >= 0.95 { finish(e.path); return }
         entries[e.path] = e
+        if removed[e.path] != nil { removed[e.path] = nil; saveRemoved() }     // 看完了又重新看：那一笔作废
         persist()
     }
 
     func finish(_ path: String) {
         guard entries[path] != nil else { return }
         entries[path] = nil
+        tomb([path])
         persist()
     }
 
     func clearAll() {
+        tomb(Array(entries.keys))
         entries = [:]
         persist()
+    }
+
+    /// 记下「这几条没了」（云同步用）
+    private func tomb(_ paths: [String]) {
+        guard !paths.isEmpty else { return }
+        let now = CloudClock.now
+        for p in paths { removed[p] = now }
+        saveRemoved()
+    }
+
+    private func saveRemoved() {
+        guard !DemoData.enabled else { return }
+        CloudClock.prune(&removed)
+        if let d = try? JSONEncoder().encode(removed) { UserDefaults.standard.set(d, forKey: removedKey) }
+    }
+
+    // MARK: 云同步（CloudSync）
+
+    /// 本机这一份（时间都是整毫秒，来回转不走样）
+    func cloudDoc() -> ProgressDoc {
+        ProgressDoc(entries: entries.values.map(CloudProgress.init).sorted { $0.path < $1.path }, removed: removed)
+    }
+
+    /// 合并好的那一份写回本机（不再触发上传）
+    func applyCloud(_ doc: ProgressDoc) {
+        var next: [String: WatchEntry] = [:]
+        for c in doc.entries { next[c.path] = c.entry }
+        if removed != doc.removed {
+            removed = doc.removed
+            saveRemoved()
+        }
+        guard next != entries else { return }
+        entries = next
+        persist(fromCloud: true)
+    }
+
+    /// 换了账户：上一位的进度不留（不合进这个账户）
+    func resetLocal() {
+        entries = [:]
+        removed = [:]
+        saveRemoved()
+        persist(fromCloud: true)
     }
 
     /// 继续观看：每部剧只留最近那一集
@@ -141,7 +192,11 @@ final class PlaybackStore {
                 changed = true
             }
         }
-        if changed { entries = next; persist() }
+        if changed {
+            tomb(entries.keys.filter { next[$0] == nil })                   // 旧路径记一笔：别的设备上的旧路径不再回来
+            entries = next
+            persist()
+        }
     }
 
     /// 剧集表里一季的路径可能带「#S2」（一个文件夹混着几季时拆开的）：文件夹部分
@@ -149,10 +204,11 @@ final class PlaybackStore {
         seriesPath.split(separator: "#", maxSplits: 1).first.map(String.init) ?? seriesPath
     }
 
-    private func persist() {
+    private func persist(fromCloud: Bool = false) {
         // 小组件（继续观看）跟着变：WidgetExport 自己防抖，内容没变不写
         WidgetExport.shared.schedule()
         if DemoData.enabled { return }
+        if !fromCloud { CloudSync.shared.touch(.progress) }
         saveTask?.cancel()
         let list = Array(entries.values)
         let key = self.key
@@ -178,12 +234,18 @@ struct WatchItem: Codable, Hashable {
 final class WatchlistStore {
     private(set) var items: [WatchItem] = []
     private let storeKey = "cuven_watchlist_v1"
+    /// 云同步（CloudSync，R2 的 watchlist 集合）：拿掉的片子和那一刻（毫秒）。别的设备上那一份合进来时，不让它复活
+    @ObservationIgnored private(set) var removed: [String: Int64] = [:]
+    private let removedKey = "cuven_watchlist_removed_v1"
 
     init() {
         // 演示数据模式：只在内存里（截图里不混进真实的片单）
         if DemoData.enabled { return }
         if let d = UserDefaults.standard.data(forKey: storeKey), let list = try? JSONDecoder().decode([WatchItem].self, from: d) {
             items = list
+        }
+        if let d = UserDefaults.standard.data(forKey: removedKey), let r = try? JSONDecoder().decode([String: Int64].self, from: d) {
+            removed = r
         }
     }
 
@@ -192,10 +254,45 @@ final class WatchlistStore {
     func toggle(_ key: String, kind: WatchItem.Kind) {
         if let i = items.firstIndex(where: { $0.key == key }) {
             items.remove(at: i)
+            removed[key] = CloudClock.now
         } else {
             items.insert(WatchItem(key: key, kind: kind, added: Date()), at: 0)
+            removed[key] = nil
         }
+        saveRemoved()
         save()
+    }
+
+    private func saveRemoved() {
+        guard !DemoData.enabled else { return }
+        CloudClock.prune(&removed)
+        if let d = try? JSONEncoder().encode(removed) { UserDefaults.standard.set(d, forKey: removedKey) }
+    }
+
+    // MARK: 云同步（CloudSync）
+
+    func cloudDoc() -> WatchlistDoc {
+        WatchlistDoc(items: items.map(CloudWatchItem.init), removed: removed)
+    }
+
+    /// 合并好的那一份写回本机（不再触发上传）
+    func applyCloud(_ doc: WatchlistDoc) {
+        let next = doc.items.compactMap(\.item)
+        if removed != doc.removed {
+            removed = doc.removed
+            saveRemoved()
+        }
+        guard next != items else { return }
+        items = next
+        save(fromCloud: true)
+    }
+
+    /// 换了账户：上一位的片单不留（不合进这个账户）
+    func resetLocal() {
+        items = []
+        removed = [:]
+        saveRemoved()
+        save(fromCloud: true)
     }
 
     /// 和 PlaybackStore.relink 一样：带追踪码的片子被挪了位置，片单跟到新路径
@@ -207,6 +304,7 @@ final class WatchlistStore {
         guard !movieAt.isEmpty || !seriesAt.isEmpty else { return }
         let live = Set(videos.map(\.path)).union(series.map(\.path))
         var changed = false
+        let before = items
         items = items.map { it in
             guard !live.contains(it.key), let c = AutoTag.code(in: it.key),
                   let np = it.kind == .movie ? movieAt[c] : seriesAt[c], np != it.key else { return it }
@@ -215,12 +313,17 @@ final class WatchlistStore {
             n.key = np
             return n
         }
-        if changed { save() }
+        if changed {
+            for (old, new) in zip(before, items) where old.key != new.key { removed[old.key] = CloudClock.now }
+            saveRemoved()
+            save()
+        }
     }
 
-    private func save() {
+    private func save(fromCloud: Bool = false) {
         guard !DemoData.enabled, let d = try? JSONEncoder().encode(items) else { return }
         UserDefaults.standard.set(d, forKey: storeKey)
+        if !fromCloud { CloudSync.shared.touch(.watchlist) }
     }
 }
 

@@ -6,6 +6,7 @@ import UIKit
 // · 本机一份：Application Support/cuven/avatar 是服务器给的原始字节（不进 iCloud 备份），UserDefaults 里记是谁的。
 //   启动时同步读出来、解码好：主页右上、账户页、欢迎页第一帧就是它。「清除缓存」不清它；退出登录才清，换账户不串。
 // · 登录、启动、回到前台、打开账户页都在后台按账户设置再拉一次（同一张 10 分钟内拉过就不拉）：字节变了才换（淡入），没变不动。
+// · 账户服务（security.cuven.us）：默认头像 /v1/avatars/1…7；自己的照片 /v1/me/avatar 要登录，带令牌取（SecurityAPI.image）。
 // · 「没有头像」要服务器确认才算：设置里写的是默认头像（几号就是几号；从没设置过是 4 号），
 //   或者设置里是自己的照片、照片却 404 / 410——这时才用默认头像（4 号）兜底。
 //   断网、超时、服务器出错、图解不开都不算确认：留着本机那一份；本机也没有，就只是一个空的圆（不写首字母）。
@@ -181,12 +182,24 @@ final class AvatarCache {
             guard let img = DemoData.render(url, maxPixel: px) else { return .failed }
             return .image(Data(), img)
         }
-        guard let (data, resp) = try? await session.data(from: url), let http = resp as? HTTPURLResponse else { return .failed }
-        if http.statusCode == 404 || http.statusCode == 410 { return .missing }
-        guard (200..<300).contains(http.statusCode), !data.isEmpty else { return .failed }
+        var status = 0
+        var data = Data()
+        if url.host() == SecurityAPI.host {
+            // 账户服务上的：自己的照片要登录（带令牌），默认头像不用
+            let r = await SecurityAPI.image(url)
+            status = r.0
+            data = r.1
+        } else {
+            guard let (d, resp) = try? await session.data(from: url), let http = resp as? HTTPURLResponse else { return .failed }
+            status = http.statusCode
+            data = d
+        }
+        if status == 404 || status == 410 { return .missing }
+        guard (200..<300).contains(status), !data.isEmpty else { return .failed }
         UsageMeter.shared.add(data.count, to: .data)
-        guard let img = await Task.detached(priority: .userInitiated, operation: { ImagePipeline.decode(data, maxPixel: px) }).value
+        let bytes = data
+        guard let img = await Task.detached(priority: .userInitiated, operation: { ImagePipeline.decode(bytes, maxPixel: px) }).value
         else { return .failed }
-        return .image(data, img)
+        return .image(bytes, img)
     }
 }
