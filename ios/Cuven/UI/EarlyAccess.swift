@@ -203,8 +203,9 @@ struct EarlyAccessView: View {
     @State private var entered = false
     /// 寄信动画（原版 HTML 的 FolderFilm，跑在铺在上面的透明网页里；EarlyAccessFilm.swift）
     @State private var film: EAFilm?
-    /// 这一刻的版面和它在窗口里的起点：交给网页摆替身、截图用
-    @State private var layout: EAMetrics?
+    /// 这一刻的大小（键盘出来时变矮）、整屏高和在窗口里的起点：交给网页摆替身、截图用
+    @State private var liveSize = CGSize.zero
+    @State private var screenHeight: CGFloat = 0
     @State private var origin = CGPoint.zero
     /// 句子那一块在窗口里的位置（镜头对焦的地方，原版的 title）
     @State private var sentenceFrame = CGRect.zero
@@ -225,8 +226,10 @@ struct EarlyAccessView: View {
                 .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
                 .onGeometryChange(for: CGPoint.self) { $0.frame(in: .global).origin } action: { origin = $0 }
                 .onChange(of: geo.size, initial: true) { _, size in
-                    layout = EAMetrics(size: frozen ?? size,
-                                       screenHeight: size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom)
+                    liveSize = size
+                    screenHeight = size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom
+                    // 键盘收起、转屏：面板大小变了，预热好的场景对不上（原版的 fits），按新的大小再预热
+                    planWarm()
                 }
         }
         .background { EAInk.accent.ignoresSafeArea() }
@@ -454,6 +457,12 @@ struct EarlyAccessView: View {
         } else {
             withAnimation(.linear(duration: 0.45)) { shakes += 1 }
         }
+    }
+
+    /// 版面：交上去以后用冻住的大小（键盘收起时面板不跟着变高），平时跟着这一刻的大小
+    private var layout: EAMetrics? {
+        guard liveSize.width > 0, liveSize.height > 0 else { return nil }
+        return EAMetrics(size: frozen ?? liveSize, screenHeight: screenHeight)
     }
 
     /// 舞台：面板、句子、下面那行字在窗口里的位置（预热时不带截图）
