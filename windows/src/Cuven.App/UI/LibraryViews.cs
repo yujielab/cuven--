@@ -265,7 +265,7 @@ public sealed partial class AccountView : View
     {
         var u = Settings.Shared.Username;
         if (u is null) return;
-        var url = await AccountApi.AvatarAsync(u);
+        var url = await AccountApi.AvatarAsync();
         if (url is not null && U.Bitmap(url, 144) is { } b) pic.ProfilePicture = b;
     }
 }

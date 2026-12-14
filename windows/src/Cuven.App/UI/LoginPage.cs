@@ -24,7 +24,7 @@ public sealed partial class LoginPage : Grid, IDisposable
     readonly StackPanel _pwPane;
     readonly Glass _pwCard;
     readonly TextBlock _status = U.T("", 13, null, Sub, 2);
-    readonly TextBox _user = new() { PlaceholderText = "用户名", Width = 320, Height = 40 };
+    readonly TextBox _user = new() { PlaceholderText = "电子邮件", Width = 320, Height = 40 };
     readonly PasswordBox _pass = new() { PlaceholderText = "密码", Width = 320, Height = 40 };
     readonly TextBlock _pwStatus = U.T("", 13, null, Sub, 3);
     readonly MacButton _signIn;
@@ -182,6 +182,8 @@ public sealed partial class LoginPage : Grid, IDisposable
     {
         var name = _user.Text.Trim();
         if (name.Length == 0) { _user.Focus(FocusState.Keyboard); return; }
+        // 登录名只用电子邮件（账户后端 security.cuven.us）
+        if (!name.Contains('@')) { _pwStatus.Foreground = Bad; _pwStatus.Text = "请输入账户的电子邮件地址"; _user.Focus(FocusState.Keyboard); return; }
         if (_pass.Password.Length == 0) { _pass.Focus(FocusState.Keyboard); return; }
         _signIn.Enabled = false;
         _pwStatus.Foreground = Sub;

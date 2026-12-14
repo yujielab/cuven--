@@ -125,8 +125,9 @@ public sealed partial class Shell : Grid, IDisposable
         };
 
         Root("home");
+        // 请求添加按账户编号认人（姓名可以重名、可以改）
         var user = Settings.Shared.Username;
-        if (user is not null && user != "selftest") RequestCenter.Shared.Start(user);
+        if (user is not null && user != "selftest" && Settings.Shared.UserId is { Length: > 0 } uid) RequestCenter.Shared.Start(uid);
         RequestCenter.Shared.Changed += () => DispatcherQueue.TryEnqueue(() => _dock.Badge("requests", RequestCenter.Shared.ActiveCount));
         RequestCenter.Shared.Milestone += (r, s) => Notifications.Show(r.Title, s);
         DownloadManager.Shared.ResumeAll();
@@ -488,7 +489,7 @@ public sealed partial class Dock : StackPanel
     {
         var u = Settings.Shared.Username;
         if (u is null || u == "selftest") return;
-        var url = await AccountApi.AvatarAsync(u);
+        var url = await AccountApi.AvatarAsync();
         if (url is not null && U.Bitmap(url, 80) is { } b) _avatar.ProfilePicture = b;
     }
 }

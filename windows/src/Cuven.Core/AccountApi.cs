@@ -1,11 +1,20 @@
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 
 namespace Cuven.Core;
 
-/// <summary>登录成功拿到的东西：用户名、邮箱（可能没有）、设备令牌（d1.…；这台电脑不要，恒为 null）、识别代码（c1.…，5 分钟）</summary>
-public sealed record LoginResult(string Username, string Email, string? Device, string? Code, string Method);
+// 账户后端：security.cuven.us（2026-12-14 起；App、网页版、这台电脑同一个后端，旧的 check.cuven.us 下线）。
+// · 登录名只用电子邮件；账户只从早期访问申请审批通过后开（不能自己建）。旧账户不迁移（用户选了「全新开始」）。
+// · 两张令牌：访问令牌 15 分钟，只在内存；刷新令牌加密存在 auth.bin（Settings.Protector：Windows 上是 DPAPI），
+//   每用一次换新的（旧的再用 = 被偷，后端整条登出）。同一时间只换一次；换之前先把随机数 nonce 存好再发——
+//   回复丢了（断网、电脑睡着），下次拿同一张旧令牌、同一个 nonce 重试，后端原样再给一次。
+// · 后端说这台电脑已经登出（别处登出了它、改了密码、账户停用）：本机也退出，回到登录页。
+
+/// <summary>登录拿到的一套令牌</summary>
+public sealed record AuthTokens(string AccessToken, string RefreshToken, string SessionId, int ExpiresIn);
+
+/// <summary>登录成功拿到的东西：账户编号、姓名（显示用）、电子邮件、怎么登录的、令牌</summary>
+public sealed record LoginResult(string UserId, string Username, string Email, string Method, AuthTokens? Tokens = null);
 
 public enum LoginError { None, Wrong, NoAccount, NoPassword, Throttled, Offline, Server }
 
@@ -15,163 +24,252 @@ public sealed class LoginFailure : Exception
     public LoginFailure(LoginError kind, string message) : base(message) { Kind = kind; }
 }
 
-/// <summary>口令 v3：本机算 PBKDF2-SHA256，只把 key 交给账号中心核对，密码不离开这台电脑</summary>
-public static class PasswordKey
-{
-    public const int DefaultIterations = 310_000;
-
-    public static string B64u(ReadOnlySpan<byte> b) => Convert.ToBase64String(b).TrimEnd('=').Replace('+', '-').Replace('/', '_');
-
-    public static byte[] FromB64u(string s)
-    {
-        var t = s.Replace('-', '+').Replace('_', '/');
-        t += (t.Length % 4) switch { 2 => "==", 3 => "=", _ => "" };
-        return Convert.FromBase64String(t);
-    }
-
-    /// <summary>key = base64url(PBKDF2-SHA256(密码, base64url 解出来的 salt, iter, 32 字节))，和网页版 keyOf 一致</summary>
-    public static string Derive(string password, string saltB64u, int iterations)
-    {
-        var bits = Rfc2898DeriveBytes.Pbkdf2(Encoding.UTF8.GetBytes(password), FromB64u(saltB64u),
-            iterations > 0 ? iterations : DefaultIterations, HashAlgorithmName.SHA256, 32);
-        return B64u(bits);
-    }
-}
-
-/// <summary>账号中心（https://check.cuven.us）</summary>
+/// <summary>账户后端（https://security.cuven.us）</summary>
 public static class AccountApi
 {
-    public const string Base = "https://check.cuven.us";
+    public const string Base = "https://security.cuven.us";
     static string U(string path) => Base + path;
 
-    // 识别代码（c1.…，5 分钟）：写账户档时带上（账号中心开了 STRICT_AUTH 以后必需）
-    static (string code, DateTime until)? _identity;
-    public static void Remember(string? code)
+    public static string AppVersion => "Cuven for Windows " + (typeof(AccountApi).Assembly.GetName().Version?.ToString(3) ?? "1.0.0");
+
+    /// <summary>登录时报给后端的这台电脑（App「登录的设备」、新设备登录提醒、光学配对的确认卡上显示）</summary>
+    public static object Device(string? name = null) =>
+        new { name = name ?? "Windows · " + Environment.MachineName, platform = "windows", app = AppVersion };
+
+    /// <summary>登录 / 换令牌的回包 → LoginResult（不是这个样子 → null）</summary>
+    public static LoginResult? FromTokens(JsonElement e, string method)
     {
-        if (code is not null && code.StartsWith("c1.")) _identity = (code, DateTime.UtcNow.AddSeconds(280));
+        if (e.ValueKind != JsonValueKind.Object) return null;
+        if (e.Str("accessToken") is not { Length: > 0 } at || e.Str("refreshToken") is not { Length: > 0 } rt || e.Get("user") is not { } u) return null;
+        if (u.Str("id") is not { Length: > 0 } id) return null;
+        return new LoginResult(id, u.Str("name") ?? "", (u.Str("email") ?? "").ToLowerInvariant(), method,
+            new AuthTokens(at, rt, e.Str("sessionId") ?? "", e.Int("expiresIn") ?? 900));
     }
-    static IEnumerable<KeyValuePair<string, string>>? AuthHeaders() =>
-        _identity is { } i && i.until > DateTime.UtcNow ? new[] { new KeyValuePair<string, string>("Authorization", "Bearer " + i.code) } : null;
 
-    public sealed record PassParams(string Salt, int Iter, string? LegacyHash);
-    public sealed record Account(bool Exists, string? Email, PassParams? Pass);
-
-    /// <summary>账户在不在；在的话带上邮箱和口令参数（离线 → 抛 LoginFailure(Offline)）</summary>
-    public static async Task<Account> CheckAsync(string name, CancellationToken ct = default)
+    /// <summary>电子邮件 + 密码登录（密码经 TLS 交给后端核对；后端加胡椒再 PBKDF2）</summary>
+    public static async Task<LoginResult> PasswordLoginAsync(string email, string password, CancellationToken ct = default)
     {
+        email = email.Trim().ToLowerInvariant();
+        if (!email.Contains('@')) throw new LoginFailure(LoginError.NoAccount, "请输入账户的电子邮件地址");
         Http.Reply r;
-        try { r = await Http.GetAsync(U("/check/" + Http.Enc(name)), TimeSpan.FromSeconds(15), ct, noCache: true); }
-        catch (CuvenException) { throw new LoginFailure(LoginError.Offline, "连不上账号中心，请检查网络后重试"); }
-        if (r.Status == 0 || r.Status >= 500) throw new LoginFailure(LoginError.Offline, "账号中心暂时不可用，请稍后再试");
+        try { r = await Http.PostAsync(U("/v1/auth/login"), new { email, password, device = Device() }, TimeSpan.FromSeconds(20), ct); }
+        catch (CuvenException) { throw new LoginFailure(LoginError.Offline, "连不上账户服务，请检查网络后重试"); }
         using var d = r.Json();
-        if (d is null || d.RootElement.Bool("exists") != true) return new Account(false, null, null);
-        var data = d.RootElement.Get("data");
-        if (data is null)
+        var root = d?.RootElement;
+        if (r.Ok && root is { } ok && FromTokens(ok, "password") is { } res) return res;
+        var err = root?.Str("error");
+        throw err switch
         {
-            var f = await Http.GetAsync(U("/file/" + Http.Enc($"username_{name}.json")), TimeSpan.FromSeconds(15), ct, noCache: true);
-            using var fd = f.Ok ? f.Json() : null;
-            if (fd is not null) return new Account(true, fd.RootElement.Str("email"), Pass(fd.RootElement));
-            return new Account(true, null, null);
-        }
-        return new Account(true, data.Value.Str("email"), Pass(data.Value));
+            "wrong_credentials" => new LoginFailure(LoginError.Wrong, "电子邮件或密码不正确，请重试"),
+            "account_disabled" => new LoginFailure(LoginError.NoAccount, "此账户已停用"),
+            "bad_email" => new LoginFailure(LoginError.NoAccount, "请输入账户的电子邮件地址"),
+            "rate_limited" => new LoginFailure(LoginError.Throttled, root?.Str("message") ?? "尝试太多次了，请稍后再试"),
+            _ when r.Status == 0 || r.Status >= 500 => new LoginFailure(LoginError.Offline, "账户服务暂时不可用，请稍后再试"),
+            _ => new LoginFailure(LoginError.Server, root?.Str("message") ?? "登录失败，请稍后再试"),
+        };
     }
 
-    static PassParams? Pass(JsonElement rec)
+    /// <summary>要登录的接口：带上访问令牌；令牌过期（unauthorized）换一张再试一次；这台电脑已被登出 → 本机也退出。连不上 → null</summary>
+    public static async Task<Http.Reply?> AuthedAsync(HttpMethod method, string path, object? json = null, CancellationToken ct = default)
     {
-        var p = rec.Get("pass");
-        if (p is null || p.Value.ValueKind != JsonValueKind.Object) return null;
-        var salt = p.Value.Str("salt") ?? p.Value.Str("s") ?? "";
-        var iter = p.Value.Int("iter") ?? p.Value.Int("iterations") ?? p.Value.Int("n") ?? PasswordKey.DefaultIterations;
-        return salt.Length == 0 ? null : new PassParams(salt, iter, p.Value.Str("hash"));
-    }
-
-    /// <summary>口令参数：新版账号中心有 /auth/params（不认识的用户名也给一份稳定的假参数），旧版从账户档读</summary>
-    public static async Task<PassParams?> ParamsAsync(string name, CancellationToken ct = default)
-    {
-        try
+        for (var i = 0; i < 2; i++)
         {
-            var r = await Http.GetAsync(U("/auth/params/" + Http.Enc(name)), TimeSpan.FromSeconds(15), ct, noCache: true);
-            using var d = r.Ok ? r.Json() : null;
-            if (d is not null && d.RootElement.Str("salt") is { Length: > 0 } salt)
-                return new PassParams(salt, d.RootElement.Int("iter") ?? PasswordKey.DefaultIterations, null);
+            var tok = await TokenStore.AccessAsync(i > 0, ct);
+            if (tok is null) return null;
+            Http.Reply r;
+            try
+            {
+                r = await Http.SendAsync(method, U(path), json, TimeSpan.FromSeconds(20),
+                    new[] { new KeyValuePair<string, string>("Authorization", "Bearer " + tok) }, ct);
+            }
+            catch (CuvenException) { return null; }
+            if (r.Status == 401)
+            {
+                using var d = r.Json();
+                var err = d?.RootElement.Str("error");
+                if (err == "unauthorized" && i == 0) continue;
+                if (err is "signed_out" or "account_disabled") TokenStore.EndedRemotely(err);
+            }
+            return r;
         }
-        catch (CuvenException) { }
         return null;
     }
 
-    /// <summary>
-    /// 账户密码登录：查账户 → 拿 salt / iter → 本机算 key → /session 核对（拿识别代码）。
-    /// 不领设备令牌：它能批准别的设备登录，电脑上用不着、也不该留着。
-    /// 旧版账号中心不认 key 时退回账户档里的摘要比对（和网页版、iOS 一致）
-    /// </summary>
-    public static async Task<LoginResult> PasswordLoginAsync(string username, string password, CancellationToken ct = default)
+    /// <summary>退出登录：后端登出这台电脑（失败不管，本机照样清掉）</summary>
+    public static void Logout()
     {
-        username = username.Trim();
-        var acct = await CheckAsync(username, ct);
-        if (!acct.Exists) throw new LoginFailure(LoginError.NoAccount, "没有这个账户");
-        var pass = await ParamsAsync(username, ct) ?? acct.Pass;
-        if (pass is null) throw new LoginFailure(LoginError.NoPassword, "这个账户还没有设置密码，请在 iPhone 上扫码登录");
-
-        var key = await Task.Run(() => PasswordKey.Derive(password, pass.Salt, pass.Iter), ct);
-        Http.Reply r;
-        try
-        {
-            r = await Http.PostAsync(U("/session"), new { username, key }, TimeSpan.FromSeconds(20), ct);
-        }
-        catch (CuvenException)
-        {
-            if (acct.Pass?.LegacyHash is { Length: > 0 } h0 && h0 == key) return Done(null);
-            throw new LoginFailure(LoginError.Offline, "连不上账号中心，请检查网络后重试");
-        }
-        using var d = r.Json();
-        var root = d?.RootElement;
-        if (root?.Bool("ok") == true) return Done(root.Value);
-        var err = root?.Str("error");
-        if (err == "bad_credentials") throw new LoginFailure(LoginError.Wrong, "密码不正确，请重试");
-        if (err == "rate_limited") throw new LoginFailure(LoginError.Throttled, root?.Str("message") ?? "尝试太多次了，15 分钟后再试");
-        // 旧版账号中心：本机比对账户档里的摘要
-        if (acct.Pass?.LegacyHash is { Length: > 0 } h && h == key) return Done(null);
-        if (acct.Pass?.LegacyHash is { Length: > 0 }) throw new LoginFailure(LoginError.Wrong, "密码不正确，请重试");
-        throw new LoginFailure(LoginError.Server, "账号中心暂时不可用，请稍后再试");
-
-        LoginResult Done(JsonElement? ok)
-        {
-            var code = ok?.Str("code");
-            Remember(code);
-            return new LoginResult(username, acct.Email ?? "", null, code, "password");
-        }
-    }
-
-    /// <summary>账户通知（登录提醒邮件等）：收件人 / IP / 设备 / 时间由服务端解析；失败不影响任何流程</summary>
-    public static void Notify(string type, string username, string? method = null)
-    {
+        var taken = TokenStore.Take();
+        if (taken is null) return;
         _ = Task.Run(async () =>
         {
-            try { await Http.SendAsync(HttpMethod.Post, U("/notify"), new { type, username, method }, TimeSpan.FromSeconds(15), AuthHeaders()); }
+            try
+            {
+                var tok = taken.Value.access;
+                if (tok is null)
+                {
+                    var s = taken.Value.state;
+                    var r = await Http.PostAsync(U("/v1/auth/refresh"), new { refreshToken = s.RefreshToken, nonce = s.Nonce ?? TokenStore.NewNonce() }, TimeSpan.FromSeconds(15));
+                    using var d = r.Json();
+                    if (r.Ok && d is not null) tok = d.RootElement.Str("accessToken");
+                }
+                if (tok is not null)
+                    await Http.SendAsync(HttpMethod.Post, U("/v1/auth/logout"), "{}", TimeSpan.FromSeconds(15),
+                        new[] { new KeyValuePair<string, string>("Authorization", "Bearer " + tok) });
+            }
             catch { }
         });
     }
 
-    /// <summary>头像地址：账户设置里选的默认头像或自己上传的</summary>
-    public static async Task<string?> AvatarAsync(string username, CancellationToken ct = default)
+    /// <summary>头像：资料（R2 的 profile 集合）里选的默认头像（/v1/avatars/1…7），或自己的照片（要登录：存到本机再给地址）</summary>
+    public static async Task<string?> AvatarAsync(CancellationToken ct = default)
     {
         try
         {
-            var r = await Http.GetAsync(U("/settings/" + Http.Enc(username)), TimeSpan.FromSeconds(10), ct);
-            using var d = r.Ok ? r.Json() : null;
-            var av = d?.RootElement.Get("settings")?.Get("avatar");
-            if (av is null) return null;
-            if (av.Value.Str("type") == "custom") return U("/user/" + Http.Enc(username) + "?v=" + DateTimeOffset.UtcNow.ToUnixTimeSeconds() / 3600);
-            return av.Value.Str("id") is { Length: > 0 } id ? U("/default/" + Http.Enc(id)) : null;
+            var r = await AuthedAsync(HttpMethod.Get, "/v1/data/profile", null, ct);
+            if (r is null || !r.Ok) return null;
+            using var d = r.Json();
+            var av = d?.RootElement.Get("value")?.Get("avatar");
+            if (av?.Str("type") == "custom")
+            {
+                var img = await AuthedAsync(HttpMethod.Get, "/v1/me/avatar", null, ct);
+                if (img is { Ok: true } && img.Body.Length > 0)
+                {
+                    var name = "avatar-" + Convert.ToHexString(SHA256.HashData(img.Body))[..12].ToLowerInvariant();
+                    var p = Path.Combine(Storage.Dir("cache"), name);
+                    if (!File.Exists(p)) Storage.WriteAtomic(p, img.Body);
+                    return new Uri(p).AbsoluteUri;
+                }
+            }
+            var id = av?.Int("id") ?? 4;
+            return U("/v1/avatars/" + Math.Clamp(id, 1, 7));
         }
         catch { return null; }
     }
 }
 
+/// <summary>令牌：刷新令牌加密存在 auth.bin，访问令牌只在内存。换令牌一次只换一个</summary>
+public static class TokenStore
+{
+    public sealed record State(string RefreshToken, string? Nonce, string SessionId, string UserId);
+
+    static readonly SemaphoreSlim Gate = new(1, 1);
+    static readonly object Lock = new();
+    static string? _access;
+    static DateTime _accessUntil;
+
+    /// <summary>后端说这台电脑已经登出 / 账户停用（参数是错误码）：UI 回到登录页</summary>
+    public static event Action<string>? SignedOutRemotely;
+    /// <summary>换令牌时带回来的账户（别的设备上改了姓名、电子邮件）</summary>
+    public static event Action<LoginResult>? AccountRefreshed;
+
+    static string FilePath => Path.Combine(Storage.Root, "auth.bin");
+
+    public static State? Read()
+    {
+        try
+        {
+            if (!File.Exists(FilePath)) return null;
+            var b = Settings.Protector.Unprotect(File.ReadAllBytes(FilePath));
+            return b is null ? null : JsonSerializer.Deserialize<State>(b);
+        }
+        catch { return null; }
+    }
+
+    static void Write(State? s)
+    {
+        try
+        {
+            if (s is null) { if (File.Exists(FilePath)) File.Delete(FilePath); return; }
+            Storage.WriteAtomic(FilePath, Settings.Protector.Protect(JsonSerializer.SerializeToUtf8Bytes(s)));
+        }
+        catch { }
+    }
+
+    public static string NewNonce() => Convert.ToBase64String(RandomNumberGenerator.GetBytes(18)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+
+    /// <summary>登录成功：刷新令牌存好，访问令牌留在内存</summary>
+    public static void Install(LoginResult r)
+    {
+        if (r.Tokens is not { } t) return;
+        lock (Lock)
+        {
+            Write(new State(t.RefreshToken, null, t.SessionId, r.UserId));
+            _access = t.AccessToken;
+            _accessUntil = DateTime.UtcNow.AddSeconds(Math.Max(30, t.ExpiresIn - 60));
+        }
+    }
+
+    /// <summary>退出登录：拿走（并清掉）现在的令牌，交给后端登出用</summary>
+    public static (State state, string? access)? Take()
+    {
+        lock (Lock)
+        {
+            var s = Read();
+            var a = _access is not null && _accessUntil > DateTime.UtcNow ? _access : null;
+            Write(null);
+            _access = null;
+            return s is null ? null : (s, a);
+        }
+    }
+
+    public static void Clear()
+    {
+        lock (Lock) { Write(null); _access = null; }
+    }
+
+    public static void EndedRemotely(string code)
+    {
+        Clear();
+        SignedOutRemotely?.Invoke(code);
+    }
+
+    /// <summary>现在能用的访问令牌；快过期了（或 force）先换一张。没登录 / 被登出 / 连不上 → null</summary>
+    public static async Task<string?> AccessAsync(bool force = false, CancellationToken ct = default)
+    {
+        lock (Lock) { if (!force && _access is { } a && _accessUntil > DateTime.UtcNow) return a; }
+        await Gate.WaitAsync(ct);
+        try
+        {
+            var s = Read();
+            if (s is null) return null;
+            lock (Lock) { if (!force && _access is { } a2 && _accessUntil > DateTime.UtcNow) return a2; }
+            if (s.Nonce is null) { s = s with { Nonce = NewNonce() }; Write(s); }   // 先存再发
+            for (var tries = 0; ; tries++)
+            {
+                Http.Reply r;
+                try
+                {
+                    r = await Http.PostAsync(AccountApi.Base + "/v1/auth/refresh", new { refreshToken = s.RefreshToken, nonce = s.Nonce },
+                        TimeSpan.FromSeconds(20), ct);
+                }
+                catch (CuvenException) { return null; }        // 断网：留着（带 nonce），下次再试
+                using var d = r.Json();
+                var root = d?.RootElement;
+                if (r.Ok && root is { } ok && AccountApi.FromTokens(ok, "refresh") is { Tokens: { } t } res)
+                {
+                    lock (Lock)
+                    {
+                        if (Read()?.SessionId != s.SessionId) return null;     // 换到一半退出登录了：这张不要了
+                        Write(new State(t.RefreshToken, null, t.SessionId, res.UserId));
+                        _access = t.AccessToken;
+                        _accessUntil = DateTime.UtcNow.AddSeconds(Math.Max(30, t.ExpiresIn - 60));
+                    }
+                    AccountRefreshed?.Invoke(res);
+                    return t.AccessToken;
+                }
+                if (root?.Str("error") == "refresh_race" && tries < 2) { await Task.Delay(400, ct); continue; }
+                if (r.Status == 401) EndedRemotely(root?.Str("error") ?? "signed_out");
+                return null;
+            }
+        }
+        finally { Gate.Release(); }
+    }
+}
+
 /// <summary>
-/// 光学配对（要登录的这台电脑这一边）：/pair/open → 显示粒子云 → /pair/wait 长轮询 → iPhone 扫到、面容 ID 批准 → 拿到账户。
-/// 快到期还没人扫：先开好下一团换上，再关掉旧的；wait 回 open / approved 以外的（过期 / 取消 / 用过 / 不认识）→ 马上不画旧码，再开一团。
-/// 这台电脑不要设备令牌（open 不带 want_device、wait 不带 device）。Stop 时 /pair/cancel
+/// 光学配对（要登录的这台电脑这一边）：/v1/pair/open → 显示粒子云 → /v1/pair/wait 长轮询 → iPhone 扫到、面容 ID 批准 → wait 里拿到一套登录令牌。
+/// 快到期还没人扫：先开好下一团换上，再关掉旧的；wait 回 pending / peeked / approved 以外的（过期 / 取消 / 不认识）→ 马上不画旧码，再开一团。
+/// Stop 时 /v1/pair/cancel
 /// </summary>
 public sealed class PairLogin : IDisposable
 {
@@ -184,17 +282,16 @@ public sealed class PairLogin : IDisposable
 
     const int MaxWaitMs = 20_000;      // 服务端一次最多挂 20 秒
     const int RotateMs = 8_000;        // 离到期不到 8 秒、还没人扫：换下一团
-    // wait 的客户端超时 = 挂的时间 + 这么多（服务端读写、网络往返）。20 + 6 秒再隔半秒重试：
-    // 回包悄悄丢了（NAT 掐了连接）的那次批准，重试落在服务端 30 秒的重发窗口里
+    // wait 的客户端超时 = 挂的时间 + 这么多（服务端读写、网络往返）
     const int SlackMs = 6_000;
-    const int RedeliverMs = 35_000;    // 过期以后一直连不上：再试这么久（批准了的回包丢了，服务端 30 秒内照样再给），之后另开一团
+    const int RedeliverMs = 35_000;    // 过期以后一直连不上：再试这么久，之后另开一团
 
     readonly CancellationTokenSource _cts = new();
     readonly string _device;
     readonly string _base;
     Opened? _cur;                      // 正显示的那一团（Stop 时要关掉它）；Interlocked 读写
-    /// <param name="baseUrl">只给测试用（本机假的账号中心）；默认 check.cuven.us</param>
-    public PairLogin(string deviceName, string? baseUrl = null) { _device = deviceName; _base = baseUrl ?? AccountApi.Base; }
+    /// <param name="baseUrl">只给测试用（本机假的账户后端，路径直接是 /pair/…）；默认 security.cuven.us/v1</param>
+    public PairLogin(string deviceName, string? baseUrl = null) { _device = deviceName; _base = baseUrl ?? AccountApi.Base + "/v1"; }
 
     public void Start()
     {
@@ -209,7 +306,7 @@ public sealed class PairLogin : IDisposable
     {
         public required Opened O { get; init; }
         public long ExpAt;          // Environment.TickCount64
-        public long? Offset;        // 服务端毫秒 → 本机；旧版不回 exp 时为 null（只按 ttl 算）
+        public long? Offset;        // 服务端毫秒 → 本机；不回 exp 时为 null（只按 ttl 算）
         public bool Peeked;         // 上一次 wait 说有人扫到了（服务端已经延了期，别换掉它）
         public bool RotateTried;    // 提前换过一次（没开出来就等它过期）
         public void Update(long? serverExp) { if (Offset is { } off && serverExp is > 0 and { } e) ExpAt = e + off; }
@@ -237,7 +334,7 @@ public sealed class PairLogin : IDisposable
     {
         try
         {
-            var r = await Http.PostAsync(_base + "/pair/open", new { device = _device }, TimeSpan.FromSeconds(15), ct);
+            var r = await Http.PostAsync(_base + "/pair/open", new { device = AccountApi.Device(_device) }, TimeSpan.FromSeconds(15), ct);
             var at = Now;
             using var d = r.Json();
             var e = d?.RootElement;
@@ -309,20 +406,17 @@ public sealed class PairLogin : IDisposable
             using var d = r.Json();
             var e = d?.RootElement;
             var st = e?.Str("status");
-            if (st == "approved" && e is { } ok && ok.Str("username") is { Length: > 0 } user)
+            if (st == "approved" && e?.Get("session") is { } session && AccountApi.FromTokens(session, "pair") is { } res)
             {
                 Interlocked.CompareExchange(ref _cur, null, l.O);
                 if (ct.IsCancellationRequested) return true;     // 已经停了（切到密码页 / 关掉了）：不登录
-                var code = ok.Str("code");
-                AccountApi.Remember(code);
-                // 设备令牌不收：没要，服务端也不会给
-                Approved?.Invoke(new LoginResult(user, ok.Str("email") ?? "", null, code, "pair"));
+                Approved?.Invoke(res);
                 return true;
             }
-            if (st == "open" && e is { } op)
+            if ((st is "pending" or "peeked") && e is { } op)
             {
                 l.Update(op.Long("exp"));
-                l.Peeked = op.Bool("peeked") == true;
+                l.Peeked = st == "peeked";
                 continue;
             }
             // 没有 status 的 5xx / 429 / 不是 JSON：算网络问题，同一团接着问
@@ -331,15 +425,14 @@ public sealed class PairLogin : IDisposable
                 if (await Retry()) continue;
                 return false;
             }
-            // 过期 / 取消 / 用过 / 作废 / 不认识（404）：马上不画旧码，外面再开一团
+            // 过期 / 取消 / 已经批准过（登录只交一次，上一次没收到）/ 不认识：马上不画旧码，外面再开一团
             Interlocked.CompareExchange(ref _cur, null, l.O);
             CodeCleared?.Invoke();
             return false;
         }
         return true;
 
-        // 连不上 / 超时：同一团接着问（批准了的回包丢了，服务端 30 秒内照样再给）。
-        // 过了期就先别画它；过期太久还连不上 → false（另开一团）
+        // 连不上 / 超时：同一团接着问。过了期就先别画它；过期太久还连不上 → false（另开一团）
         async Task<bool> Retry()
         {
             var now = Now;

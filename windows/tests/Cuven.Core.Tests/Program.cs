@@ -95,12 +95,13 @@ void DeviceTokenChecks()
     var st = Settings.Shared;
     Check(!File.Exists(bin) && st.DeviceToken is null, "启动时删掉旧的 device.bin");
     File.WriteAllText(bin, "d1.other-account");
-    st.SignIn(new LoginResult("u1", "", "d1.new", "c1.x", "pair"));
-    Check(!File.Exists(bin) && st.DeviceToken is null && st.Username == "u1", "登录不存设备令牌、也不留上一个账户的");
+    st.SignIn(new LoginResult("u_1", "u1", "", "pair"));
+    Check(!File.Exists(bin) && st.DeviceToken is null && st.Username == "u1" && st.UserId == "u_1", "登录不存设备令牌、也不留上一个账户的");
     st.SignOut();
+    Check(st.UserId is null && TokenStore.Read() is null, "退出登录：账户编号、令牌都清掉");
 }
 
-Console.WriteLine("配对显示端（本机假账号中心）：提前换码、作废就不画、批准登录、不要设备令牌");
+Console.WriteLine("配对显示端（本机假账户后端）：提前换码、作废就不画、批准以后拿到登录令牌");
 await PairLoopChecks();
 
 async Task PairLoopChecks()
@@ -144,11 +145,11 @@ async Task PairLoopChecks()
                         // 第一团：按 wait 挂着，一直没人扫（客户端该在到期前 8 秒自己换掉）
                         var w = Math.Clamp(body.GetProperty("wait").GetInt32(), 0, 20_000);
                         await Task.Delay(Math.Min(w, 3000));
-                        reply = new { ok = true, status = "open", exp = exps[1], peeked = false };
+                        reply = new { status = "pending", exp = exps[1] };
                     }
-                    else if (id == 2) reply = new { ok = true, status = "expired" };
-                    else if (id >= 4) { await Task.Delay(800); reply = new { ok = true, status = "approved", username = "late", code = "c1.late" }; }
-                    else reply = new { ok = true, status = "approved", username = "u3", email = "u3@example.com", code = "c1.test", device = "d1.should-not-keep" };
+                    else if (id == 2) reply = new { status = "expired" };
+                    else if (id >= 4) { await Task.Delay(800); reply = new { status = "approved", session = Session("u_late", "late", "late@example.com", "a1.late") }; }
+                    else reply = new { status = "approved", session = Session("u_3", "u3", "U3@Example.com", "a1.test") };
                 }
                 else reply = new { ok = true };
                 var bytes = JsonSerializer.SerializeToUtf8Bytes(reply);
@@ -159,6 +160,9 @@ async Task PairLoopChecks()
             });
         }
     });
+
+    static object Session(string id, string name, string email, string access) =>
+        new { user = new { id, email, name, avatar = (string?)null }, sessionId = "s_" + id, accessToken = access, refreshToken = "s_" + id + ".r", expiresIn = 900 };
 
     var events = new System.Collections.Concurrent.ConcurrentQueue<string>();
     var done = new TaskCompletionSource<LoginResult>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -181,10 +185,11 @@ async Task PairLoopChecks()
     Check(firstWaits.Length >= 1 && firstWaits[0] is > 1000 and <= 2100 && took < 6, $"到期前 8 秒换码（第一次 wait 挂 {string.Join("/", firstWaits)} ms）");
     var opens = log.Where(x => x.path == "/pair/open").Select(x => x.body).ToArray();
     var waits = log.Where(x => x.path == "/pair/wait").Select(x => x.body).ToArray();
-    Check(opens.Length == 3 && opens.All(b => !b.TryGetProperty("want_device", out _)) && waits.All(b => !b.TryGetProperty("device", out _)),
-        "open 不带 want_device、wait 不带 device");
+    Check(opens.Length == 3 && opens.All(b => !b.TryGetProperty("want_device", out _) && b.GetProperty("device").GetProperty("platform").GetString() == "windows")
+        && waits.All(b => !b.TryGetProperty("device", out _)), "open 报这台电脑（platform windows）、wait 不带 device");
     Check(waits.All(b => b.GetProperty("wait").GetInt32() is >= 0 and <= 20_000), "wait 都在 0–20000 ms 之间");
-    Check(finished && done.Task.Result is { Device: null, Code: "c1.test", Method: "pair", Email: "u3@example.com" }, "批准：拿到识别代码，设备令牌不收");
+    Check(finished && done.Task.Result is { UserId: "u_3", Method: "pair", Email: "u3@example.com", Tokens.AccessToken: "a1.test", Tokens.RefreshToken: "s_u_3.r" },
+        "批准：wait 里拿到一套登录令牌（电子邮件转小写）");
 
     // wait 挂着的时候 Stop（切到密码页）：那一团发 /pair/cancel，之后回来的批准不算
     var late = new PairLogin("Windows · TEST", baseUrl);
@@ -205,13 +210,12 @@ async Task PairLoopChecks()
     try { await server; } catch { }
 }
 
-Console.WriteLine("口令 v3（PBKDF2-SHA256，和网页版 keyOf 一致）");
+Console.WriteLine("账户后端的回包（security.cuven.us）");
 {
-    var k = PasswordKey.Derive("password", PasswordKey.B64u("salt"u8), 1);
-    Check(Convert.ToHexString(PasswordKey.FromB64u(k)).ToLowerInvariant() == "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b", "RFC 7914 测试向量");
-    var f = JsonDocument.Parse(File.ReadAllText(Fx("pbkdf2.json"))).RootElement;
-    var key = PasswordKey.Derive(f.GetProperty("password").GetString()!, f.GetProperty("salt").GetString()!, f.GetProperty("iter").GetInt32());
-    Check(key == f.GetProperty("key").GetString(), "31 万轮、中文密码，与 Node 的结果相同");
+    var t = JsonDocument.Parse("""{"user":{"id":"u_x","email":"A@B.com","name":"小明","avatar":null},"sessionId":"s_1","accessToken":"a1.x","refreshToken":"s_1.y","expiresIn":900}""").RootElement;
+    Check(AccountApi.FromTokens(t, "password") is { UserId: "u_x", Username: "小明", Email: "a@b.com", Tokens: { SessionId: "s_1", ExpiresIn: 900 } }, "登录回包 → 账户、令牌");
+    Check(AccountApi.FromTokens(JsonDocument.Parse("""{"error":"wrong_credentials"}""").RootElement, "password") is null, "错误回包不算登录");
+    Check(TokenStore.NewNonce() is { Length: 24 } n1 && n1 != TokenStore.NewNonce(), "换令牌用的随机数");
 }
 
 Console.WriteLine("字幕（WebVTT / SRT）");
@@ -255,8 +259,8 @@ if (Environment.GetEnvironmentVariable("CUVEN_LIVE") == "1")
     Check(tv.Count > 0, $"剧集 {tv.Count} 季");
     var cat = await RequestApi.CatalogAsync();
     Check(cat.Count > 0, $"请求添加目录 {cat.Count} 部");
-    var p = await AccountApi.ParamsAsync("cuven-test-" + Guid.NewGuid().ToString("N")[..8]);
-    Check(p is not null && p.Salt.Length > 0, "口令参数（不认识的用户名也有稳定的假参数）");
+    var h = await Http.GetAsync(AccountApi.Base + "/v1/health");
+    Check(h.Ok, "账户后端（security.cuven.us）活着");
 }
 
 try { Directory.Delete(Storage.Root, true); } catch { }
