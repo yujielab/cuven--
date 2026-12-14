@@ -7,47 +7,33 @@ import WidgetKit
 // 用户要求「新增小组件功能并允许在设置中预览」，后来要 sheet 样式，再后来「为小组件专门设计一个页面，布局可以参考草图，
 // 底部控件是一个小 / 中 / 大的滑块按钮，上方是无缝形变的小组件预览」（发了一张手画的草图：上面一块预览，底下一颗胶囊滑块）。
 // 「我的」›「观看」›「小组件」推进这一页：
-// · 上方一个小组件预览，按主屏幕上的实际大小画（放不下整体缩小），在页面上半截居中；
+// · 上方一个小组件预览，按主屏幕上的实际大小画（放不下整体缩小），在页面上半截居中；亮色（用户要求「小组件为亮色模式」）；
 // · 底部一条胶囊滑块：「小 / 中 / 大」（iPad 再加「特大」）平分，白色滑块停在选中的那一格；点一格跳过去，
 //   按住拖着走（跟手，过了格子换尺寸、轻轻一震），松手吸到最近的一格；
-// · 换尺寸时预览无缝形变：框的大小、圆角跟着弹簧变，同一部片的图、片名、右上角字标在几种尺寸之间接上
-//   （Shared/WidgetViews.swift 的 namespace；小图长成大号顶上的大画面），别的淡入淡出；
+// · 换尺寸时预览无缝形变（用户又要「增强无缝衔接和过渡效果」）：小组件的框跟着弹簧变，里面每一样（图、片名、字标、细线）
+//   都是同一份，只是位置、大小、颜色连续地变过去（Shared/WidgetViews.swift 的 WidgetArrangement），没有一套换另一套的淡入淡出；
 // · 右上角「+」：iOS 不让 App 自己把小组件放到主屏幕上，点了说一下怎么加。
-// 预览的配色跟随系统浅色 / 深色（App 自己总是深色，预览不跟它）；画面、数据和主屏幕上的小组件是同一套，只看不点。
-// App Group：重签改过名的自动改用（预览下面一行小字写着用的是哪个）；权限被去掉了（主屏幕上的小组件读不到数据）也说一声。
+// 这一页收起自己画的导航（用户要求「在小组件页面隐藏侧边导航栏」：iPhone Duo 侧边那一列的竖胶囊、iPhone 底下的横胶囊；
+// iPad 的系统标签栏），侧边那一列的返回、「+」是系统的，照留。预览下面原来那行 App Group 小字也按用户要求去掉了。
 
 struct WidgetStudioView: View {
-    @Environment(\.scenePhase) private var scenePhase
-    @Namespace private var space
     @State private var index = 0
-    /// 系统现在是深色（不是 App 的深色）
-    @State private var dark = WidgetStudioView.systemDark()
     @State private var showHowTo = false
 
     var body: some View {
         let sizes = WidgetPreviewSize.all
         let current = sizes[min(index, sizes.count - 1)]
         let shelf = WidgetExport.shared.shelf ?? .empty
-        let note = Self.groupNote
         GeometryReader { geo in
             // 预览能占的地方：页面去掉底部滑块那一截、上下各留一点
-            let room = CGSize(width: max(1, geo.size.width - 40),
-                              height: max(1, geo.size.height - 56 - 28 - 56 - (note == nil ? 0 : 40)))
+            let room = CGSize(width: max(1, geo.size.width - 40), height: max(1, geo.size.height - 56 - 28 - 64))
             let scale = min(1, room.width / current.size.width, room.height / current.size.height)
             VStack(spacing: 0) {
-                Spacer(minLength: 28)
+                Spacer(minLength: 32)
                 preview(current, shelf: shelf)
                     .scaleEffect(scale)
                     .frame(width: current.size.width * scale, height: current.size.height * scale)
-                Spacer(minLength: 28)
-                if let note {
-                    Text(note)
-                        .font(.footnote)
-                        .foregroundStyle(Color.white.opacity(0.55))
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 32)
-                        .padding(.bottom, 16)
-                }
+                Spacer(minLength: 32)
                 WidgetSizeSlider(names: sizes.map(\.name), index: $index)
                     .frame(maxWidth: 420)
                     .padding(.horizontal, 24)
@@ -73,39 +59,21 @@ struct WidgetStudioView: View {
         } message: {
             Text("在主屏幕空白处长按，点左上角的「编辑」，选「添加小组件」，搜索「Cuven」，选好尺寸后点「添加小组件」。")
         }
-        .onAppear { dark = Self.systemDark() }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active { dark = Self.systemDark() }
-        }
+        .hidesNavChrome()
     }
 
-    /// 一个预览：按主屏幕上的实际大小画；框（底色、圆角）跟着尺寸形变
+    /// 一个预览：按主屏幕上的实际大小画、亮色；框（底色、圆角）跟着尺寸形变，里面的东西连续地变过去
     private func preview(_ s: WidgetPreviewSize, shelf: WidgetShelf) -> some View {
         let shape = RoundedRectangle(cornerRadius: s.radius, style: .continuous)
-        return CuvenWidgetView(shelf: shelf, family: s.family, size: s.size, namespace: space)
-            .background(CuvenWidgetPalette(dark: dark).background)
+        return CuvenWidgetView(shelf: shelf, family: s.family, size: s.size, morphing: true)
+            .background(CuvenWidgetPalette(dark: false).background)
             .clipShape(shape)
-            .overlay(shape.strokeBorder(Color.white.opacity(dark ? 0.08 : 0), lineWidth: 1))
             .shadow(color: Color.black.opacity(0.45), radius: 26, y: 14)
-            .environment(\.colorScheme, dark ? .dark : .light)
+            .environment(\.colorScheme, .light)
             .allowsHitTesting(false)
             .frame(width: s.size.width, height: s.size.height)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(s.name)号小组件预览")
-    }
-
-    /// App Group 的情况（只在和工程里写的不一样时说一声）：一个都没有 → 主屏幕上的小组件读不到；
-    /// 重签改过名 → 自动改用的是哪一个（用户要求「允许自动 App Group 覆盖，兼容重签名」）
-    static var groupNote: String? {
-        guard let id = WidgetStore.groupIDs.first else {
-            return "重签时 App Group 权限被去掉了，主屏幕上的小组件读不到观看记录"
-        }
-        return id == WidgetStore.appGroup ? nil : "已自动改用重签后的 App Group：\(id)"
-    }
-
-    /// 系统的浅色 / 深色：看屏幕的（窗口那一层被 App 定成了深色）
-    static func systemDark() -> Bool {
-        UIScreen.main.traitCollection.userInterfaceStyle == .dark
     }
 }
 
@@ -194,7 +162,8 @@ struct WidgetSizeSlider: View {
     private func select(_ i: Int) {
         guard i != index else { return }
         Haptics.selection()
-        withAnimation(.spring(response: 0.5, dampingFraction: 0.84)) { index = i }
+        // 弹簧放慢一点、少一点回弹：每一样东西连续地变过去，看得清从哪儿到哪儿
+        withAnimation(.spring(response: 0.6, dampingFraction: 0.86)) { index = i }
     }
 }
 

@@ -327,15 +327,19 @@ private struct NavShell: ViewModifier {
 
     func body(content: Content) -> some View {
         let bottomBar = !column && UIDevice.current.userInterfaceIdiom == .phone
+        // 某一页要整屏（小组件页：hidesNavChrome）时自己画的导航收起来，底下给横胶囊留的高度也还回去
+        let chrome = !NavChrome.shared.hidden
         content
             .environment(\.duoColumn, column)
             .environment(\.duoBottomBar, bottomBar)
-            .modifier(DuoBottomInset(on: bottomBar))
+            .modifier(DuoBottomInset(on: bottomBar && chrome))
             .overlay {
-                if column {
+                if column && chrome {
                     DuoNavLayer(tab: $tab, edge: edge, reselect: reselect)
-                } else if bottomBar {
+                        .transition(.opacity)
+                } else if bottomBar && chrome {
                     DuoBottomNavLayer(tab: $tab, reselect: reselect)
+                        .transition(.opacity)
                 }
             }
     }

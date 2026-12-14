@@ -154,6 +154,33 @@ extension View {
     func duoHidesTabBar() -> some View { modifier(DuoHidesTabBar()) }
 }
 
+/// 自己画的导航（iPhone Duo 侧边那一列的竖胶囊、iPhone 底下的横胶囊）要不要收起：某一页要整屏时挂 hidesNavChrome()
+/// （小组件页：用户要求「在小组件页面隐藏侧边导航栏」）。iPad 的系统标签栏一起收起；侧边那一列的返回钮、导航栏上的按钮是系统的，照留
+@MainActor
+@Observable
+final class NavChrome {
+    static let shared = NavChrome()
+    private(set) var hidden = false
+
+    func set(hidden on: Bool) {
+        guard on != hidden else { return }
+        withAnimation(.easeInOut(duration: 0.25)) { hidden = on }
+    }
+}
+
+private struct HidesNavChrome: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .toolbar(.hidden, for: .tabBar)
+            .onAppear { NavChrome.shared.set(hidden: true) }
+            .onDisappear { NavChrome.shared.set(hidden: false) }
+    }
+}
+
+extension View {
+    func hidesNavChrome() -> some View { modifier(HidesNavChrome()) }
+}
+
 // MARK: - 导航本身
 
 /// 竖向玻璃导航（照 Netflix）：一枚胶囊里 主页 / 资料库 / 请求 / 搜索 / 头像，只有图标。
