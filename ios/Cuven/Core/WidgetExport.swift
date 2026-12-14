@@ -53,6 +53,8 @@ final class WidgetExport {
         var item: WidgetItem
         var art: URL?
         var hero: URL?
+        /// 片名字标（Apple → TMDB 的 logo）
+        var logo: URL?
     }
 
     private func export() async {
@@ -65,7 +67,10 @@ final class WidgetExport {
         for (i, pick) in picks.enumerated() {
             var item = pick.item
             item.image = await Self.store(pick.art, in: dir, width: 640)
-            if i == 0 { item.hero = await Self.store(pick.hero ?? pick.art, in: dir, width: 1000) }
+            if i == 0 {
+                item.hero = await Self.store(pick.hero ?? pick.art, in: dir, width: 1000)
+                item.logo = await Self.storeLogo(pick.logo, in: dir)
+            }
             items.append(item)
         }
         guard !Task.isCancelled else { return }
@@ -75,7 +80,7 @@ final class WidgetExport {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         guard let data = try? encoder.encode(next) else { return }
-        let keep = Set(items.flatMap { [$0.image, $0.hero].compactMap { $0 } })
+        let keep = Set(items.flatMap { [$0.image, $0.hero, $0.logo].compactMap { $0 } })
         for d in dirs {
             if d != dir { Self.copy(keep, from: dir, to: d) }
             try? data.write(to: d.appendingPathComponent(WidgetStore.shelfFile), options: .atomic)
@@ -94,15 +99,16 @@ final class WidgetExport {
             let line = PlayerPanelData.remainingLabel(e)
             if let sp = e.seriesPath {
                 guard let s = model.series.first(where: { $0.path == sp }), seen.insert("s:" + sp).inserted else { continue }
-                let art = model.seriesWideArt(s).url
+                let wide = model.seriesWideArt(s)
                 out.append(Pick(item: WidgetItem(id: "s:" + sp, title: e.title, line: line,
                                                  link: DeepLink.series(path: s.path).absoluteString),
-                                art: art, hero: art))
+                                art: wide.url, hero: wide.url, logo: wide.logo))
             } else if let v = model.video(path: e.path) {
                 guard seen.insert("m:" + v.path).inserted else { continue }
                 out.append(Pick(item: WidgetItem(id: "m:" + v.path, title: e.title, line: line,
                                                  link: DeepLink.movie(path: v.path, tmdbID: model.meta(v)?.id).absoluteString),
-                                art: model.wideArt(v), hero: TMDBImage.url(model.backgroundArtString(v), "w1280")))
+                                art: model.wideArt(v), hero: TMDBImage.url(model.backgroundArtString(v), "w1280"),
+                                logo: model.wideLockupArt(v).logo))
             }
         }
         if !out.isEmpty { return (.continueWatching, out) }
@@ -110,7 +116,8 @@ final class WidgetExport {
             let line = model.year(v).map { "最新加入 · \($0)" } ?? "最新加入"
             out.append(Pick(item: WidgetItem(id: "m:" + v.path, title: model.title(v), line: line,
                                              link: DeepLink.movie(path: v.path, tmdbID: model.meta(v)?.id).absoluteString),
-                            art: model.wideArt(v), hero: TMDBImage.url(model.backgroundArtString(v), "w1280")))
+                            art: model.wideArt(v), hero: TMDBImage.url(model.backgroundArtString(v), "w1280"),
+                            logo: model.wideLockupArt(v).logo))
         }
         return (.newest, out)
     }
@@ -132,13 +139,32 @@ final class WidgetExport {
         return name
     }
 
-    nonisolated private static func downscale(_ image: UIImage, width: CGFloat) -> UIImage {
+    /// 片名字标：下载、缩到最宽 600 像素、深色的反白（压暗的大画面上看得清，和 App 深色底上的字标一样），
+    /// 存成 PNG（留着透明底）；同一个字标存过就不再下
+    private static func storeLogo(_ url: URL?, in dir: URL) async -> String? {
+        guard let url else { return nil }
+        let name = "art-" + digest(url.absoluteString + "@logo600") + ".png"
+        let file = dir.appendingPathComponent(name)
+        if FileManager.default.fileExists(atPath: file.path) { return name }
+        guard let result = try? await URLSession.shared.data(from: url) else { return nil }
+        let (data, response) = result
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) { return nil }
+        let png = await Task.detached(priority: .utility) { () -> Data? in
+            guard let image = UIImage(data: data) else { return nil }
+            let small = WidgetExport.downscale(image, width: 600, opaque: false)
+            return (LogoHDR.process(small, invert: true, hdr: false) ?? small).pngData()
+        }.value
+        guard let png, (try? png.write(to: file, options: .atomic)) != nil else { return nil }
+        return name
+    }
+
+    nonisolated private static func downscale(_ image: UIImage, width: CGFloat, opaque: Bool = true) -> UIImage {
         let pixels = image.size.width * image.scale
         guard pixels > width else { return image }
         let size = CGSize(width: width, height: (image.size.height * image.scale * width / pixels).rounded())
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
-        format.opaque = true
+        format.opaque = opaque
         return UIGraphicsImageRenderer(size: size, format: format).image { _ in
             image.draw(in: CGRect(origin: .zero, size: size))
         }
