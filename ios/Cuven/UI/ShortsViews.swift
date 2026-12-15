@@ -98,7 +98,7 @@ struct ShortsGuideCard: View {
         HStack(spacing: 16) {
             Image(systemName: "play.rectangle.on.rectangle")
                 .font(.system(size: 30, weight: .semibold))
-                .foregroundStyle(Theme.accent)
+                .foregroundStyle(ShortStyle.accent)
             VStack(alignment: .leading, spacing: 4) {
                 Text("打开短剧")
                     .font(.headline)
@@ -140,8 +140,6 @@ struct ShortFlowCard: View {
     var badge: String?
     var progress: ShortRef?
 
-    static let warm = Color(red: 1.0, green: 0.64, blue: 0.3)
-
     /// 简介的第一句当看点（太短的不要，太长的截一截）
     static func hook(_ d: ShortDrama) -> String? {
         guard let intro = d.intro else { return nil }
@@ -179,12 +177,11 @@ struct ShortFlowCard: View {
                     if let epsText {
                         HStack(spacing: 4) {
                             Image(systemName: "play.fill").font(.system(size: 8, weight: .bold))
-                            Text(epsText)
+                            Text(epsText).font(ShortStyle.text(11, .semibold, relativeTo: .caption2))
                         }
-                        .font(.caption2.weight(.semibold))
                         .foregroundStyle(.white)
-                        .padding(.horizontal, 9)
-                        .padding(.bottom, fraction == nil ? 8 : 11)
+                        .padding(.horizontal, 10)
+                        .padding(.bottom, fraction == nil ? 9 : 12)
                     }
                 }
                 .overlay(alignment: .bottom) {
@@ -192,7 +189,7 @@ struct ShortFlowCard: View {
                         GeometryReader { g in
                             ZStack(alignment: .leading) {
                                 Rectangle().fill(Color.white.opacity(0.25))
-                                Rectangle().fill(Self.warm).frame(width: g.size.width * CGFloat(f))
+                                Rectangle().fill(ShortStyle.accent).frame(width: g.size.width * CGFloat(f))
                             }
                         }
                         .frame(height: 3)
@@ -201,97 +198,120 @@ struct ShortFlowCard: View {
                 .overlay(alignment: .topTrailing) {
                     if let badge {
                         Text(badge)
-                            .font(.caption2.weight(.semibold))
+                            .font(ShortStyle.text(10.5, .semibold, relativeTo: .caption2))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 7)
                             .padding(.vertical, 3)
                             .background(.black.opacity(0.5), in: Capsule())
-                            .padding(7)
+                            .padding(8)
                     }
                 }
                 .clipped()
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 10) {
                 Text(drama.title)
-                    .font(.subheadline.weight(.semibold))
+                    .font(ShortStyle.title(14, relativeTo: .subheadline))
+                    .tracking(-0.2)
+                    .lineSpacing(2)
                     .foregroundStyle(.white)
                     .multilineTextAlignment(.leading)
-                    .lineLimit(2)
+                    .lineLimit(3)
                     .fixedSize(horizontal: false, vertical: true)
                 if !tags.isEmpty {
                     HStack(spacing: 6) {
                         ForEach(tags, id: \.self) { t in
                             Text(t)
-                                .font(.caption2.weight(.medium))
+                                .font(ShortStyle.text(11, .medium, relativeTo: .caption2))
                                 .foregroundStyle(DSInk.secondary)
                                 .lineLimit(1)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 3)
-                                .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(Color.white.opacity(0.07), in: Capsule())
                         }
                     }
                 }
                 if let hook = Self.hook(drama) {
                     Text("“\(hook)”")
-                        .font(.caption)
-                        .foregroundStyle(Self.warm)
+                        .font(ShortStyle.text(12, relativeTo: .caption1))
+                        .lineSpacing(2)
+                        .foregroundStyle(ShortStyle.accent)
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 6)
-                        .background(Self.warm.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 7)
+                        .background(ShortStyle.accent.opacity(0.1), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.top, 9)
-            .padding(.bottom, 11)
+            .padding(.horizontal, 12)
+            .padding(.top, 11)
+            .padding(.bottom, 13)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.white.opacity(0.06))
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(ShortStyle.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .accessibilityElement(children: .combine)
     }
 }
 
-/// 瀑布流最右那列最上面的「继续看」
+/// 瀑布流最右那列最上面的「继续看」：竖着排（一列只有 150 点上下宽，名字和封面并排会挤得只剩几个字）
 struct ShortResumeCard: View {
     let ref: ShortRef
 
     private var line: String {
-        if let t = ref.total, t > 0 { return "已看到 \(ref.episode)/\(t) 集" }
-        return "已看到第 \(ref.episode) 集"
+        if let t = ref.total, t > 0 { return "第 \(ref.episode) / \(t) 集" }
+        return "第 \(ref.episode) 集"
+    }
+
+    private var fraction: Double? {
+        guard let t = ref.total, t > 0 else { return nil }
+        return min(1, max(0, Double(ref.episode) / Double(t)))
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top, spacing: 10) {
+        VStack(alignment: .leading, spacing: 11) {
+            HStack(spacing: 10) {
                 Color.clear
-                    .frame(width: 54, height: 72)
-                    .overlay { RemoteImage(url: ref.asDrama.coverURL, maxPixel: 220) }
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(ref.title)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .lineLimit(2)
+                    .frame(width: 40, height: 53)
+                    .overlay { RemoteImage(url: ref.asDrama.coverURL, maxPixel: 180) }
+                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("继续看")
+                        .font(ShortStyle.text(11, .semibold, relativeTo: .caption2))
+                        .foregroundStyle(ShortStyle.accent)
                     Text(line)
-                        .font(.caption)
-                        .foregroundStyle(DSInk.tertiary)
+                        .font(ShortStyle.text(12, .medium, relativeTo: .caption1))
+                        .foregroundStyle(DSInk.secondary)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                 }
                 Spacer(minLength: 0)
             }
-            HStack(spacing: 6) {
-                Image(systemName: "play.fill").font(.system(size: 12, weight: .bold))
-                Text("继续播放")
+            Text(ref.title)
+                .font(ShortStyle.title(14, relativeTo: .subheadline))
+                .tracking(-0.2)
+                .lineSpacing(2)
+                .foregroundStyle(.white)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+            if let f = fraction {
+                GeometryReader { g in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.white.opacity(0.14))
+                        Capsule().fill(ShortStyle.accent).frame(width: max(3, g.size.width * CGFloat(f)))
+                    }
+                }
+                .frame(height: 3)
             }
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(ShortFlowCard.warm)
-            .frame(maxWidth: .infinity, minHeight: 40)
-            .background(Color.white.opacity(0.1), in: Capsule())
+            HStack(spacing: 6) {
+                Image(systemName: "play.fill").font(.system(size: 11, weight: .bold))
+                Text("继续播放").font(ShortStyle.text(14, .semibold, relativeTo: .subheadline))
+            }
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity, minHeight: 38)
+            .background(ShortStyle.accent, in: Capsule())
         }
-        .padding(12)
-        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .padding(13)
+        .background(ShortStyle.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("继续播放 \(ref.title)，\(line)")
         .accessibilityAddTraits(.isButton)
@@ -308,7 +328,7 @@ struct ShortsWaterfall: View {
     var removeLabel: String?
     var onRemove: ((ShortFlowSlot) -> Void)?
 
-    static let spacing: CGFloat = 12
+    static let spacing: CGFloat = 14
 
     static func columns(_ width: CGFloat) -> Int {
         width < 560 ? 2 : width < 860 ? 3 : width < 1180 ? 4 : 5
@@ -375,21 +395,22 @@ struct ShortsWaterfall: View {
     static func estimate(_ s: ShortFlowSlot, _ w: CGFloat) -> CGFloat {
         switch s {
         case .resume:
-            return 150
+            return 196
         case .drama(let d, _, _, _):
-            var h = w * 4 / 3 + 20
-            h += CGFloat(min(2, lines(d.title, width: w - 20, size: 15))) * 20
-            if !(d.tags ?? []).isEmpty { h += 28 }
+            // 封面 + 上下留白；名字最多三行（等宽字，英文字母按 0.62 个字宽）；标签一行；看点最多两行
+            var h = w * 4 / 3 + 24
+            h += CGFloat(min(3, lines(d.title, width: w - 24, size: 14, latin: 0.62))) * 19.5
+            if !(d.tags ?? []).isEmpty { h += 32 }
             if let hook = ShortFlowCard.hook(d) {
-                h += CGFloat(min(2, lines("“" + hook + "”", width: w - 36, size: 12))) * 16 + 20
+                h += CGFloat(min(2, lines("“" + hook + "”", width: w - 42, size: 12, latin: 0.52))) * 17.5 + 24
             }
             return h
         }
     }
 
-    /// 估一段字排几行（汉字按一个字宽，英文字母按半个多）
-    static func lines(_ s: String, width: CGFloat, size: CGFloat) -> Int {
-        let units = s.unicodeScalars.reduce(CGFloat(0)) { $0 + ($1.isASCII ? 0.56 : 1) }
+    /// 估一段字排几行（汉字按一个字宽，英文字母按 latin 个字宽）
+    static func lines(_ s: String, width: CGFloat, size: CGFloat, latin: CGFloat) -> Int {
+        let units = s.unicodeScalars.reduce(CGFloat(0)) { $0 + ($1.isASCII ? latin : 1) }
         return max(1, Int(ceil(units * size / max(width, 1))))
     }
 }
@@ -422,7 +443,7 @@ struct ShortsHomeView: View {
         GeometryReader { geo in
             let m = DSMetrics(width: geo.size.width, leadingInset: geo.safeAreaInsets.leading, trailingInset: geo.safeAreaInsets.trailing, height: geo.size.height)
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 16) {
                     content(m, width: max(0, geo.size.width - m.margin * 2))
                 }
                 .padding(.top, 8)
@@ -486,7 +507,7 @@ struct ShortsHomeView: View {
             platformBar(m)
             if let p = platform, p.feeds.count > 1 { feedTabs(p, m) }
             if let note = languageNote {
-                Text(note).font(.caption).foregroundStyle(DSInk.tertiary).padding(.horizontal, m.margin)
+                Text(note).font(ShortStyle.text(12, relativeTo: .caption1)).foregroundStyle(DSInk.tertiary).padding(.horizontal, m.margin)
             }
             ShortsWaterfall(slots: slots, width: width, onNearEnd: { Task { await nextPage() } })
                 .padding(.horizontal, m.margin)
@@ -528,20 +549,19 @@ struct ShortsHomeView: View {
                         let on = p.id == platform?.id
                         Button { store.select(platform: p.id) } label: {
                             HStack(spacing: 5) {
-                                Text(p.name)
+                                Text(p.name).font(ShortStyle.text(14, .semibold, relativeTo: .subheadline))
                                 if p.chinese {
                                     Text("中")
-                                        .font(.caption2.weight(.bold))
+                                        .font(ShortStyle.text(10, .bold, relativeTo: .caption2))
                                         .padding(.horizontal, 4)
-                                        .padding(.vertical, 1)
-                                        .background((on ? Color.black : Color.white).opacity(0.14), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                                        .padding(.vertical, 1.5)
+                                        .background(Color.white.opacity(on ? 0.24 : 0.12), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                                 }
                             }
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(on ? Color.black : Color.white)
+                            .foregroundStyle(on ? Color.white : Color.white.opacity(0.88))
                             .padding(.horizontal, 14)
-                            .frame(minHeight: 36)
-                            .background(on ? Color.white : Color.white.opacity(0.1), in: Capsule())
+                            .frame(minHeight: 34)
+                            .background(on ? ShortStyle.accent : Color.white.opacity(0.08), in: Capsule())
                         }
                         .buttonStyle(PressableStyle())
                         .accessibilityLabel(p.chinese ? "\(p.name)，有中文" : p.name)
@@ -556,16 +576,16 @@ struct ShortsHomeView: View {
     }
 
     private func feedTabs(_ p: ShortPlatform, _ m: DSMetrics) -> some View {
-        HStack(spacing: 18) {
+        HStack(spacing: 22) {
             ForEach(p.feeds, id: \.key) { f in
                 let on = f.key == feed
                 Button { feedKey = f.key } label: {
                     Text(f.name)
-                        .font(.subheadline.weight(on ? .bold : .medium))
+                        .font(ShortStyle.text(15, on ? .semibold : .medium, relativeTo: .subheadline))
                         .foregroundStyle(on ? Color.white : DSInk.tertiary)
-                        .padding(.vertical, 4)
+                        .padding(.vertical, 5)
                         .overlay(alignment: .bottom) {
-                            if on { Capsule().fill(Theme.accent).frame(height: 2).offset(y: 4) }
+                            if on { Capsule().fill(ShortStyle.accent).frame(height: 2.5).offset(y: 5) }
                         }
                 }
                 .buttonStyle(.plain)
@@ -582,7 +602,7 @@ struct ShortsHomeView: View {
                 ProgressView().tint(.white).frame(maxWidth: .infinity).padding(.vertical, 24)
             } else if let e = feedError {
                 VStack(spacing: 10) {
-                    Text(e).font(.footnote).foregroundStyle(DSInk.secondary).multilineTextAlignment(.center)
+                    Text(e).font(ShortStyle.text(13, relativeTo: .footnote)).foregroundStyle(DSInk.secondary).multilineTextAlignment(.center)
                     Button("重试") {
                         more = true
                         Task { await nextPage() }
@@ -592,12 +612,12 @@ struct ShortsHomeView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 20)
             } else if items.isEmpty {
-                Text("这里还没有剧").font(.footnote).foregroundStyle(DSInk.tertiary).frame(maxWidth: .infinity).padding(.vertical, 40)
+                Text("这里还没有剧").font(ShortStyle.text(13, relativeTo: .footnote)).foregroundStyle(DSInk.tertiary).frame(maxWidth: .infinity).padding(.vertical, 40)
             } else if !more {
-                Text("没有更多了").font(.footnote).foregroundStyle(DSInk.tertiary).frame(maxWidth: .infinity).padding(.vertical, 16)
+                Text("没有更多了").font(ShortStyle.text(13, relativeTo: .footnote)).foregroundStyle(DSInk.tertiary).frame(maxWidth: .infinity).padding(.vertical, 16)
             }
             if let note = platform?.note {
-                Text("\(platform?.name ?? "")：\(note)").font(.caption).foregroundStyle(DSInk.tertiary).padding(.horizontal, m.margin)
+                Text("\(platform?.name ?? "")：\(note)").font(ShortStyle.text(12, relativeTo: .caption1)).foregroundStyle(DSInk.tertiary).padding(.horizontal, m.margin)
             }
         }
     }
@@ -607,7 +627,7 @@ struct ShortsHomeView: View {
         if let list = results {
             if list.isEmpty {
                 Text(searchError ?? "\(platform?.name ?? "这家")里没有「\(submitted)」")
-                    .font(.footnote)
+                    .font(ShortStyle.text(13, relativeTo: .footnote))
                     .foregroundStyle(DSInk.tertiary)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: .infinity)
@@ -703,7 +723,7 @@ struct ShortsSavedView: View {
                     .padding(.horizontal, m.margin)
                     if list.isEmpty {
                         Text(kind == .favorites ? "还没有收藏：看剧时点右边的「收藏」" : "还没看过")
-                            .font(.footnote)
+                            .font(ShortStyle.text(13, relativeTo: .footnote))
                             .foregroundStyle(DSInk.tertiary)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 60)
@@ -778,11 +798,11 @@ struct ShortEpisodeGrid: View {
                 let on = ep.n == current
                 Button { pick(ep.n) } label: {
                     Text("\(ep.n)")
-                        .font(.subheadline.weight(on ? .bold : .medium))
+                        .font(ShortStyle.text(15, on ? .bold : .medium, relativeTo: .subheadline))
                         .monospacedDigit()
-                        .foregroundStyle(on ? Color.black : (ep.ok ? (ep.n < watchedUpTo ? DSInk.secondary : Color.white) : DSInk.tertiary))
+                        .foregroundStyle(on ? Color.white : (ep.ok ? (ep.n < watchedUpTo ? DSInk.secondary : Color.white) : DSInk.tertiary))
                         .frame(maxWidth: .infinity, minHeight: 44)
-                        .background(on ? Color.white : Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .background(on ? ShortStyle.accent : Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                         .overlay(alignment: .topTrailing) {
                             if !ep.ok {
                                 Image(systemName: "lock.fill").font(.system(size: 9)).foregroundStyle(DSInk.tertiary).padding(5)
@@ -1053,12 +1073,13 @@ struct ShortWatchView: View {
                 failure(msg) { playback.retry() }
             case .ended where nextEpisode(after: playback.episode) == nil:
                 VStack(spacing: 14) {
-                    Text("全剧终").font(.title2.bold()).foregroundStyle(.white)
-                    Text(drama.title).font(.subheadline).foregroundStyle(DSInk.secondary).multilineTextAlignment(.center)
+                    Text("全剧终").font(ShortStyle.title(26, relativeTo: .title2)).foregroundStyle(.white)
+                    Text(drama.title).font(ShortStyle.text(14, relativeTo: .subheadline)).foregroundStyle(DSInk.secondary).multilineTextAlignment(.center)
                     HStack(spacing: 12) {
                         if let first = episodes.first?.n { Button("从第 1 集重看") { go(first) }.buttonStyle(.bordered) }
                         Button("返回") { dismiss() }.buttonStyle(.borderedProminent)
                     }
+                    .tint(ShortStyle.accent)
                 }
                 .padding(24)
             default:
@@ -1073,7 +1094,7 @@ struct ShortWatchView: View {
                 .font(.system(size: 32))
                 .foregroundStyle(DSInk.secondary)
             Text(msg)
-                .font(.subheadline)
+                .font(ShortStyle.text(15, .medium, relativeTo: .subheadline))
                 .foregroundStyle(.white)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 32)
@@ -1081,6 +1102,7 @@ struct ShortWatchView: View {
                 Button("重试", action: retry).buttonStyle(.bordered)
                 if let next = nextEpisode(after: current) { Button("下一集") { go(next) }.buttonStyle(.bordered) }
             }
+            .tint(ShortStyle.accent)
         }
     }
 
@@ -1102,7 +1124,7 @@ struct ShortWatchView: View {
             Spacer(minLength: 0)
             if let cue = playback.cue, isCurrent {
                 Text(cue)
-                    .font(.system(size: wide ? 20 : 17, weight: .semibold))
+                    .font(ShortStyle.text(wide ? 20 : 17, .semibold, relativeTo: .body))
                     .foregroundStyle(.white)
                     .multilineTextAlignment(.center)
                     .shadow(color: .black.opacity(0.9), radius: 3)
@@ -1141,7 +1163,7 @@ struct ShortWatchView: View {
         let f = playback.duration > 0 ? min(1, max(0, playback.position / playback.duration)) : 0
         return ZStack(alignment: .leading) {
             Rectangle().fill(Color.white.opacity(0.2))
-            Rectangle().fill(Color.white.opacity(0.85)).frame(width: width * CGFloat(f))
+            Rectangle().fill(ShortStyle.accent).frame(width: width * CGFloat(f))
         }
         .frame(width: width, height: 2)
         .frame(maxHeight: .infinity, alignment: .bottom)
@@ -1152,18 +1174,21 @@ struct ShortWatchView: View {
     }
 
     private func info(wide: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             Text(drama.title)
-                .font(.headline)
+                .font(ShortStyle.title(wide ? 22 : 19, relativeTo: .title3))
+                .tracking(-0.3)
+                .lineSpacing(2)
                 .foregroundStyle(.white)
                 .lineLimit(2)
             Text(episodeLine)
-                .font(.footnote.weight(.medium))
+                .font(ShortStyle.text(13, .medium, relativeTo: .footnote))
                 .foregroundStyle(.white.opacity(0.8))
             if !wide {
                 if let intro = drama.intro {
                     Text(intro)
-                        .font(.footnote)
+                        .font(ShortStyle.text(13.5, relativeTo: .footnote))
+                        .lineSpacing(2)
                         .foregroundStyle(.white.opacity(0.75))
                         .lineLimit(introOpen ? 10 : 2)
                         .onTapGesture {
@@ -1178,7 +1203,7 @@ struct ShortWatchView: View {
                     showEpisodes = true
                 } label: {
                     Label("选集 · 共 \(total) 集", systemImage: "square.grid.3x3")
-                        .font(.footnote.weight(.semibold))
+                        .font(ShortStyle.text(13, .semibold, relativeTo: .footnote))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 12)
                         .frame(minHeight: 34)
@@ -1201,7 +1226,7 @@ struct ShortWatchView: View {
     private var railButtons: some View {
         let fav = store.isFavorite(target.platform, target.drama.id)
         return VStack(spacing: 16) {
-            railButton(fav ? "heart.fill" : "heart", fav ? "已收藏" : "收藏", tint: fav ? .pink : .white) {
+            railButton(fav ? "heart.fill" : "heart", fav ? "已收藏" : "收藏", tint: fav ? ShortStyle.accent : .white) {
                 store.toggleFavorite(target.platform, drama)
             }
             Menu {
@@ -1245,7 +1270,7 @@ struct ShortWatchView: View {
                 .frame(width: 44, height: 44)
                 .glassEffect(.regular, in: Circle())
             Text(label)
-                .font(.caption2.weight(.medium))
+                .font(ShortStyle.text(11, .medium, relativeTo: .caption2))
                 .foregroundStyle(.white.opacity(0.85))
                 .shadow(color: .black.opacity(0.6), radius: 3)
         }
@@ -1265,12 +1290,12 @@ struct ShortWatchView: View {
                            showChrome()
                        }
                    })
-            .tint(.white)
+            .tint(ShortStyle.accent)
             .disabled(!isCurrent || playback.duration <= 0)
             .accessibilityLabel("进度")
             Text(clock(playback.duration))
         }
-        .font(.caption2.monospacedDigit())
+        .font(ShortStyle.text(11, .medium, relativeTo: .caption2).monospacedDigit())
         .foregroundStyle(.white.opacity(0.8))
     }
 
@@ -1284,16 +1309,21 @@ struct ShortWatchView: View {
 
     private var sidePanel: some View {
         VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(drama.title).font(.title3.bold()).foregroundStyle(.white).lineLimit(3)
+            VStack(alignment: .leading, spacing: 10) {
+                Text(drama.title)
+                    .font(ShortStyle.title(22, relativeTo: .title3))
+                    .tracking(-0.3)
+                    .lineSpacing(2)
+                    .foregroundStyle(.white)
+                    .lineLimit(3)
                 Text(total > 0 ? "\(store.platformName(target.platform)) · 共 \(total) 集" : store.platformName(target.platform))
-                    .font(.footnote)
+                    .font(ShortStyle.text(13, relativeTo: .footnote))
                     .foregroundStyle(DSInk.tertiary)
                 if let tags = drama.tags, !tags.isEmpty {
-                    Text(tags.joined(separator: " · ")).font(.footnote).foregroundStyle(DSInk.secondary)
+                    Text(tags.joined(separator: " · ")).font(ShortStyle.text(13, .medium, relativeTo: .footnote)).foregroundStyle(DSInk.secondary)
                 }
                 if let intro = drama.intro {
-                    Text(intro).font(.subheadline).foregroundStyle(DSInk.secondary).lineLimit(8)
+                    Text(intro).font(ShortStyle.text(14, relativeTo: .subheadline)).lineSpacing(3).foregroundStyle(DSInk.secondary).lineLimit(8)
                 }
             }
             .padding(20)
