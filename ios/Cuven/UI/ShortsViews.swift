@@ -446,7 +446,7 @@ struct ShortPlatformBadge: View {
     }
 }
 
-/// 选平台：一行名字，下面一个液态玻璃胶囊；「+」展开的面板和胶囊在同一个 GlassEffectContainer 里，
+/// 选平台：一行名字（平台计数用户要求去掉了），下面一个液态玻璃胶囊；「+」展开的面板和胶囊在同一个 GlassEffectContainer 里，
 /// 玻璃从胶囊里长出来、收的时候又化回胶囊（参考视频逐帧分析：大圆角矩形 → 小圆角矩形 → 胶囊 → 融进上面的容器）。
 /// 面板里的字和玻璃分开走：开的时候玻璃先长、字后淡入；关的时候字先淡出（0.12 秒）、玻璃再收——不会有字被挤扁。
 /// 选中的那一家：它的圆章不淡出，从面板那一行单独飞进胶囊（matchedGeometryEffect），胶囊跟着弹宽；
@@ -491,10 +491,6 @@ struct ShortPlatformPicker: View {
                             .background(Color.white.opacity(0.14), in: Capsule())
                     }
                 }
-                Spacer(minLength: 8)
-                Text("\(store.platforms.count) 个平台")
-                    .font(ShortStyle.text(13, .medium, relativeTo: .footnote))
-                    .foregroundStyle(DSInk.tertiary)
             }
             ZStack(alignment: .topTrailing) {
                 GlassEffectContainer(spacing: 18) {
