@@ -415,10 +415,232 @@ struct ShortsWaterfall: View {
     }
 }
 
+// MARK: - 选平台（用户要求 2026-12-15：照参考视频里「Split with」那块的样子和动效改）
+//   上面一行：当前平台的名字（标题字），有中文的带「中文」，右边「17 个平台」。
+//   下面一个胶囊：最近用过的几家叠在一起的圆章（当前那家带粉圈），点一下直接换；最后一个「+」：
+//   点开它转 45° 成「×」、变粉，胶囊下面展开一块毛玻璃面板（全部 / 有中文）；点一家：面板模糊着收起，
+//   那家的圆章从面板里飞进胶囊的最右边（挤掉最早的那家），胶囊跟着弹一下。面板开着时下面的片单模糊变暗，点一下就收起。
+
+/// 平台的圆章：名字里的大写字母（ShortMax → SM），底色是按平台算出来的固定渐变
+struct ShortPlatformBadge: View {
+    let platform: ShortPlatform
+    var size: CGFloat = 40
+
+    static func initials(_ name: String) -> String {
+        let caps = name.filter(\.isUppercase)
+        return String((caps.count >= 2 ? caps : name).prefix(2)).uppercased()
+    }
+
+    private var hue: Double {
+        Double(platform.id.unicodeScalars.reduce(7) { ($0 &* 31 &+ Int($1.value)) % 360 }) / 360
+    }
+
+    var body: some View {
+        Circle()
+            .fill(LinearGradient(colors: [Color(hue: hue, saturation: 0.6, brightness: 0.92),
+                                          Color(hue: (hue + 0.08).truncatingRemainder(dividingBy: 1), saturation: 0.78, brightness: 0.6)],
+                                 startPoint: .topLeading, endPoint: .bottomTrailing))
+            .overlay {
+                Text(Self.initials(platform.name))
+                    .font(.custom("GeistMono-BlackItalic", fixedSize: size * 0.36))
+                    .foregroundStyle(.white)
+                    .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
+            }
+            .frame(width: size, height: size)
+            .accessibilityHidden(true)
+    }
+}
+
+/// 胶囊的位置：面板挂在它下面
+struct ShortPickerAnchor: PreferenceKey {
+    static let defaultValue: Anchor<CGRect>? = nil
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        value = value ?? nextValue()
+    }
+}
+
+/// 模糊着淡入淡出（面板收起时像参考视频那样化开）
+struct ShortBlurFade: ViewModifier {
+    let active: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .blur(radius: active ? 16 : 0)
+            .opacity(active ? 0 : 1)
+            .scaleEffect(active ? 0.94 : 1, anchor: .top)
+    }
+}
+
+extension AnyTransition {
+    static var shortBlurFade: AnyTransition {
+        .modifier(active: ShortBlurFade(active: true), identity: ShortBlurFade(active: false))
+    }
+}
+
+struct ShortPlatformPicker: View {
+    let ns: Namespace.ID
+    @Binding var open: Bool
+    private let store = ShortsStore.shared
+
+    static let spring = Animation.spring(response: 0.48, dampingFraction: 0.8)
+
+    var body: some View {
+        let current = store.platform
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                if let current {
+                    Text(current.name)
+                        .font(ShortStyle.title(20, relativeTo: .title3))
+                        .tracking(-0.3)
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .id(current.id)
+                        .transition(.asymmetric(insertion: .push(from: .bottom), removal: .push(from: .top)).combined(with: .opacity))
+                    if current.chinese {
+                        Text("中文")
+                            .font(ShortStyle.text(11, .semibold, relativeTo: .caption2))
+                            .foregroundStyle(ShortStyle.accent)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(ShortStyle.accent.opacity(0.14), in: Capsule())
+                    }
+                }
+                Spacer(minLength: 8)
+                Text("\(store.platforms.count) 个平台")
+                    .font(ShortStyle.text(13, .medium, relativeTo: .footnote))
+                    .foregroundStyle(DSInk.tertiary)
+            }
+            HStack(spacing: 6) {
+                HStack(spacing: -10) {
+                    ForEach(store.stackPlatforms) { p in
+                        let on = p.id == current?.id
+                        Button {
+                            withAnimation(Self.spring) { store.select(platform: p.id) }
+                        } label: {
+                            ShortPlatformBadge(platform: p)
+                                .padding(2.5)
+                                .background(Circle().fill(on ? ShortStyle.accent : Color(white: 0.06)))
+                        }
+                        .buttonStyle(PressableStyle())
+                        .matchedGeometryEffect(id: p.id, in: ns)
+                        .zIndex(on ? 1 : 0)
+                        .transition(.scale(scale: 0.4).combined(with: .opacity))
+                        .accessibilityLabel(on ? "\(p.name)，正在看" : "换到 \(p.name)")
+                    }
+                }
+                Button {
+                    withAnimation(Self.spring) { open.toggle() }
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 17, weight: .bold))
+                        .foregroundStyle(open ? Color.white : Color.black)
+                        .rotationEffect(.degrees(open ? 45 : 0))
+                        .frame(width: 42, height: 42)
+                        .background(Circle().fill(open ? ShortStyle.accent : Color.white))
+                }
+                .buttonStyle(PressableStyle())
+                .accessibilityLabel(open ? "收起全部平台" : "全部平台")
+            }
+            .padding(5)
+            .background(ShortStyle.surface, in: Capsule())
+            .overlay(Capsule().strokeBorder(Color.white.opacity(0.06)))
+            .anchorPreference(key: ShortPickerAnchor.self, value: .bounds) { $0 }
+        }
+        .sensoryFeedback(.selection, trigger: store.platformID)
+    }
+}
+
+/// 「+」展开的面板：全部平台（全部 / 有中文），点一家就换过去
+struct ShortPlatformPanel: View {
+    let ns: Namespace.ID
+    let maxHeight: CGFloat
+    var onPick: (ShortPlatform) -> Void
+    @State private var chineseOnly = false
+    private let store = ShortsStore.shared
+
+    var body: some View {
+        let inStack = Set(store.stackPlatforms.map(\.id))
+        let list = store.platforms.filter { !chineseOnly || $0.chinese }
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("全部平台")
+                    .font(ShortStyle.text(15, .semibold, relativeTo: .subheadline))
+                    .foregroundStyle(.white)
+                Spacer(minLength: 8)
+                Picker("筛选", selection: $chineseOnly) {
+                    Text("全部").tag(false)
+                    Text("有中文").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 140)
+            }
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(list) { p in row(p, inStack: inStack.contains(p.id)) }
+                }
+            }
+            .scrollIndicators(.hidden)
+        }
+        .padding(14)
+        .frame(height: min(maxHeight, 14 + 32 + 12 + CGFloat(list.count) * 56 + 14))
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).strokeBorder(Color.white.opacity(0.1)))
+        .shadow(color: .black.opacity(0.5), radius: 30, y: 14)
+        .environment(\.colorScheme, .dark)
+    }
+
+    private func row(_ p: ShortPlatform, inStack: Bool) -> some View {
+        let on = p.id == store.platform?.id
+        return Button { onPick(p) } label: {
+            HStack(spacing: 12) {
+                // 不在胶囊里的那几家：圆章和胶囊里的同名，选中后从这儿飞进胶囊
+                ShortPlatformBadge(platform: p, size: 36)
+                    .matchedGeometryEffect(id: inStack ? "panel:" + p.id : p.id, in: ns)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(p.name)
+                        .font(ShortStyle.text(15, .semibold, relativeTo: .subheadline))
+                        .foregroundStyle(.white)
+                    Text(Self.subtitle(p))
+                        .font(ShortStyle.text(12, relativeTo: .caption1))
+                        .foregroundStyle(DSInk.tertiary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                Text(on ? "当前" : "切换")
+                    .font(ShortStyle.text(12, .semibold, relativeTo: .caption1))
+                    .foregroundStyle(.white.opacity(on ? 1 : 0.85))
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 28)
+                    .background(on ? ShortStyle.accent : Color.white.opacity(0.1), in: Capsule())
+            }
+            .padding(.vertical, 8)
+            .padding(.horizontal, 4)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(on ? "\(p.name)，正在看" : "换到 \(p.name)")
+    }
+
+    static func subtitle(_ p: ShortPlatform) -> String {
+        var parts: [String] = []
+        if p.langs.contains(where: { $0.id == "zh" }) {
+            parts.append("简体中文")
+        } else if p.langs.contains(where: { $0.id == "zht" }) {
+            parts.append("繁體中文")
+        }
+        parts.append(p.feeds.map(\.name).joined(separator: " / "))
+        if let note = p.note { parts.append(note) }
+        return parts.joined(separator: " · ")
+    }
+}
+
 // MARK: - 短剧首页
 
 struct ShortsHomeView: View {
     private let store = ShortsStore.shared
+    /// 选平台的面板开着
+    @State private var pickerOpen = false
+    @Namespace private var ns
     @State private var feedKey = ""
     @State private var items: [ShortDrama] = []
     @State private var page = 0
@@ -450,6 +672,18 @@ struct ShortsHomeView: View {
                 .padding(.bottom, 40)
             }
             .scrollDismissesKeyboard(.immediately)
+            // 选平台的面板：挂在胶囊下面，盖在片单上
+            .overlayPreferenceValue(ShortPickerAnchor.self) { anchor in
+                GeometryReader { proxy in
+                    if pickerOpen, let anchor {
+                        let r = proxy[anchor]
+                        ShortPlatformPanel(ns: ns, maxHeight: max(220, proxy.size.height - r.maxY - 24)) { pick($0) }
+                            .frame(width: min(420, proxy.size.width - m.margin * 2))
+                            .offset(x: m.margin, y: r.maxY + 10)
+                            .transition(.shortBlurFade)
+                    }
+                }
+            }
         }
         .background(Color.black)
         .navigationTitle("短剧")
@@ -500,18 +734,43 @@ struct ShortsHomeView: View {
             } else {
                 ProgressView("正在打开…").frame(maxWidth: .infinity, minHeight: 320)
             }
-        } else if !submitted.isEmpty {
-            platformBar(m)
-            searchBlock(m, width: width)
         } else {
-            platformBar(m)
-            if let p = platform, p.feeds.count > 1 { feedTabs(p, m) }
-            if let note = languageNote {
-                Text(note).font(ShortStyle.text(12, relativeTo: .caption1)).foregroundStyle(DSInk.tertiary).padding(.horizontal, m.margin)
-            }
-            ShortsWaterfall(slots: slots, width: width, onNearEnd: { Task { await nextPage() } })
+            ShortPlatformPicker(ns: ns, open: $pickerOpen)
                 .padding(.horizontal, m.margin)
-            footer(m)
+                .padding(.bottom, 2)
+                .zIndex(1)
+            VStack(alignment: .leading, spacing: 16) {
+                if !submitted.isEmpty {
+                    searchBlock(m, width: width)
+                } else {
+                    if let p = platform, p.feeds.count > 1 { feedTabs(p, m) }
+                    if let note = languageNote {
+                        Text(note).font(ShortStyle.text(12, relativeTo: .caption1)).foregroundStyle(DSInk.tertiary).padding(.horizontal, m.margin)
+                    }
+                    ShortsWaterfall(slots: slots, width: width, onNearEnd: { Task { await nextPage() } })
+                        .padding(.horizontal, m.margin)
+                    footer(m)
+                }
+            }
+            // 面板开着：下面模糊变暗，点一下收起
+            .blur(radius: pickerOpen ? 8 : 0)
+            .opacity(pickerOpen ? 0.4 : 1)
+            .allowsHitTesting(!pickerOpen)
+            .overlay {
+                if pickerOpen {
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onTapGesture { withAnimation(ShortPlatformPicker.spring) { pickerOpen = false } }
+                }
+            }
+        }
+    }
+
+    /// 面板里点了一家：面板收起、圆章飞进胶囊、换平台（同一个动画里）
+    private func pick(_ p: ShortPlatform) {
+        withAnimation(ShortPlatformPicker.spring) {
+            pickerOpen = false
+            store.select(platform: p.id)
         }
     }
 
@@ -539,40 +798,6 @@ struct ShortsHomeView: View {
             Image(systemName: "globe")
         }
         .accessibilityLabel("语言：\(ShortsStore.languageName(store.lang) ?? store.lang)")
-    }
-
-    private func platformBar(_ m: DSMetrics) -> some View {
-        ScrollViewReader { proxy in
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(store.platforms) { p in
-                        let on = p.id == platform?.id
-                        Button { store.select(platform: p.id) } label: {
-                            HStack(spacing: 5) {
-                                Text(p.name).font(ShortStyle.text(14, .semibold, relativeTo: .subheadline))
-                                if p.chinese {
-                                    Text("中")
-                                        .font(ShortStyle.text(10, .bold, relativeTo: .caption2))
-                                        .padding(.horizontal, 4)
-                                        .padding(.vertical, 1.5)
-                                        .background(Color.white.opacity(on ? 0.24 : 0.12), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-                                }
-                            }
-                            .foregroundStyle(on ? Color.white : Color.white.opacity(0.88))
-                            .padding(.horizontal, 14)
-                            .frame(minHeight: 34)
-                            .background(on ? ShortStyle.accent : Color.white.opacity(0.08), in: Capsule())
-                        }
-                        .buttonStyle(PressableStyle())
-                        .accessibilityLabel(p.chinese ? "\(p.name)，有中文" : p.name)
-                        .accessibilityAddTraits(on ? .isSelected : [])
-                        .id(p.id)
-                    }
-                }
-                .padding(.horizontal, m.margin)
-            }
-            .onAppear { if let id = platform?.id { proxy.scrollTo(id, anchor: .center) } }
-        }
     }
 
     private func feedTabs(_ p: ShortPlatform, _ m: DSMetrics) -> some View {
