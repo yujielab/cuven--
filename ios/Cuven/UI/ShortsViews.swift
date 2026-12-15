@@ -421,10 +421,14 @@ struct ShortsWaterfall: View {
 //   点开它转 45° 成「×」、变粉，胶囊下面展开一块毛玻璃面板（全部 / 有中文）；点一家：面板模糊着收起，
 //   那家的圆章从面板里飞进胶囊的最右边（挤掉最早的那家），胶囊跟着弹一下。面板开着时下面的片单模糊变暗，点一下就收起。
 
-/// 平台的圆章：名字里的大写字母（ShortMax → SM），底色是按平台算出来的固定渐变
+/// 平台的圆章：打包在 App 里的平台图标（Resources/ShortLogos，用户要求 2026-12-15：Brandfetch 对得上的用它，
+/// 其余用各 App 在 App Store 的官方图标，ShortMax 用用户给的那张）；没有图标的是名字里的大写字母（ShortMax → SM）
+/// 配一个按平台算出来的固定渐变
 struct ShortPlatformBadge: View {
     let platform: ShortPlatform
     var size: CGFloat = 40
+
+    private var logo: UIImage? { UIImage(named: "ShortLogo-\(platform.id)") }
 
     static func initials(_ name: String) -> String {
         let caps = name.filter(\.isUppercase)
@@ -436,6 +440,19 @@ struct ShortPlatformBadge: View {
     }
 
     var body: some View {
+        if let logo {
+            Image(uiImage: logo)
+                .resizable()
+                .scaledToFill()
+                .frame(width: size, height: size)
+                .clipShape(Circle())
+                .accessibilityHidden(true)
+        } else {
+            monogram
+        }
+    }
+
+    private var monogram: some View {
         Circle()
             .fill(LinearGradient(colors: [Color(hue: hue, saturation: 0.6, brightness: 0.92),
                                           Color(hue: (hue + 0.08).truncatingRemainder(dividingBy: 1), saturation: 0.78, brightness: 0.6)],

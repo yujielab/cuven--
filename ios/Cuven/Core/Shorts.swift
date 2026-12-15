@@ -502,6 +502,10 @@ final class ShortPlayback {
     @ObservationIgnored private var watchdog: Task<Void, Never>?
     @ObservationIgnored private var lastSaved = Date.distantPast
     @ObservationIgnored private var userPaused = false
+    /// 这条地址放起来以后查过有没有画面了
+    @ObservationIgnored private var videoChecked = false
+    /// 有一条地址是「只有声音、没有画面」（视频编码 iPhone 解不了）
+    @ObservationIgnored private var sawNoPicture = false
     @ObservationIgnored private var prefetched: [String: (at: Date, info: ShortPlayInfo)] = [:]
 
     private let store = ShortsStore.shared
@@ -529,6 +533,7 @@ final class ShortPlayback {
         cues = []
         hasSubtitles = false
         userPaused = false
+        sawNoPicture = false
         resumeAt = resume
         state = .loading
         stopItem()
@@ -646,6 +651,16 @@ final class ShortPlayback {
             let a = size.width / size.height
             if abs(a - videoAspect) > 0.01 { videoAspect = a }
         }
+        // 只有声音、画面是黑的（比如 HEVC 装在 TS 分段里，用户真机反馈：ReelShort）：放了 2.5 秒还量不出画面大小，
+        // 就换下一条地址，从这一秒接着放
+        if state == .playing, !videoChecked, s > 2.5 {
+            videoChecked = true
+            if player.currentItem?.presentationSize == CGSize.zero {
+                sawNoPicture = true
+                fail(index, token)
+                return
+            }
+        }
         if store.subtitlesOn, !cues.isEmpty {
             let hit = cues.last { $0.start <= s && s < $0.end }
             if hit?.text != cue { cue = hit?.text }
@@ -708,10 +723,15 @@ final class ShortPlayback {
     private func start(_ i: Int, _ mine: Int) {
         guard mine == token else { return }
         guard i < urls.count else {
-            state = .failed(urls.isEmpty ? "这一集现在放不了" : "这一集现在放不了（\(urls.count) 个地址都没放起来），过一会儿再试")
+            if sawNoPicture {
+                state = .failed("这一集的视频格式 iPhone 放不了（只有声音、没有画面），换一集或者换个平台看看")
+            } else {
+                state = .failed(urls.isEmpty ? "这一集现在放不了" : "这一集现在放不了（\(urls.count) 个地址都没放起来），过一会儿再试")
+            }
             return
         }
         index = i
+        videoChecked = false
         clearObservers()
         let item = AVPlayerItem(url: urls[i])
         item.preferredForwardBufferDuration = 8
