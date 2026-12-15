@@ -802,7 +802,9 @@ struct ShortsHomeView: View {
                 }
                 .frame(minHeight: 320)
             } else {
-                ProgressView("正在打开…").frame(maxWidth: .infinity, minHeight: 320)
+                ShortAuroraLoader(target: nil, status: "正在打开短剧…", compact: true)
+                    .frame(height: 300)
+                    .padding(.horizontal, m.margin)
             }
         } else {
             ShortPlatformPicker(ns: ns, open: $pickerOpen, panelWidth: min(420, width), panelMaxHeight: max(260, m.height * 0.58))
@@ -878,7 +880,13 @@ struct ShortsHomeView: View {
     private func footer(_ m: DSMetrics) -> some View {
         Group {
             if loadingGen != nil {
-                ProgressView().tint(.white).frame(maxWidth: .infinity).padding(.vertical, 24)
+                if items.isEmpty {
+                    ShortAuroraLoader(target: nil, status: "正在取片单…", compact: true)
+                        .frame(height: 300)
+                        .padding(.horizontal, m.margin)
+                } else {
+                    ProgressView().tint(.white).frame(maxWidth: .infinity).padding(.vertical, 24)
+                }
             } else if let e = feedError {
                 VStack(spacing: 10) {
                     Text(e).font(ShortStyle.text(13, relativeTo: .footnote)).foregroundStyle(DSInk.secondary).multilineTextAlignment(.center)
@@ -917,7 +925,9 @@ struct ShortsHomeView: View {
                     .padding(.horizontal, m.margin)
             }
         } else {
-            ProgressView().tint(.white).frame(maxWidth: .infinity).padding(.vertical, 40)
+            ShortAuroraLoader(target: nil, status: "正在搜「\(submitted)」…", compact: true)
+                .frame(height: 280)
+                .padding(.horizontal, m.margin)
         }
     }
 
@@ -1134,6 +1144,9 @@ struct ShortWatchView: View {
     /// 底下那块（名字、第几集、简介、选集、进度条）：放着时 3.5 秒没碰就模糊着淡出（底边留一条细进度），点一下画面再出来
     @State private var chromeShown = true
     @State private var hideTask: Task<Void, Never>?
+    /// 加载动画：一集加载超过 0.25 秒才出来（翻过去就已经放起来的不闪一下），放起来就淡出
+    @State private var loaderShown = false
+    @State private var loaderTask: Task<Void, Never>?
 
     /// 收藏、倍速、字幕那一列摆在哪：slot 是那一列多宽（钮在里面居中），offset 是它离屏边多远
     private struct Rail {
@@ -1191,11 +1204,22 @@ struct ShortWatchView: View {
         .task { await load() }
         .onDisappear {
             hideTask?.cancel()
+            loaderTask?.cancel()
             playback.stop()
         }
         .onChange(of: playback.state) { _, s in
             // 放起来了：几秒后收起；停了、出错、放完：一直亮着
             if s == .playing { showChrome() } else if s != .loading { showChrome(autoHide: false) }
+            loaderTask?.cancel()
+            if s == .loading {
+                loaderTask = Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(250))
+                    guard !Task.isCancelled, playback.state == .loading else { return }
+                    withAnimation(.easeOut(duration: 0.3)) { loaderShown = true }
+                }
+            } else if loaderShown {
+                withAnimation(.easeOut(duration: 0.45)) { loaderShown = false }
+            }
         }
         .sheet(isPresented: $showEpisodes, onDismiss: { showChrome() }) { episodeSheet }
     }
@@ -1280,9 +1304,14 @@ struct ShortWatchView: View {
             if let e = loadError {
                 failure(e) { Task { loadError = nil; await load() } }
             } else if episodes.isEmpty {
-                ProgressView().tint(.white).controlSize(.large)
+                ShortAuroraLoader(target: nil, status: "正在打开…")
             } else {
                 pager(size, wide: wide)
+                if isCurrent, loaderShown {
+                    ShortAuroraLoader(target: playback.loadProgress, status: playback.loadProgress < 0.6 ? "正在准备…" : "正在载入画面…")
+                        .transition(.opacity)
+                        .allowsHitTesting(false)
+                }
                 LinearGradient(colors: [.clear, .black.opacity(0.7)], startPoint: .top, endPoint: .bottom)
                     .frame(height: min(320, size.height * 0.42))
                     .frame(maxHeight: .infinity, alignment: .bottom)
@@ -1361,7 +1390,7 @@ struct ShortWatchView: View {
         if isCurrent {
             switch playback.state {
             case .loading:
-                ProgressView().tint(.white).controlSize(.large).allowsHitTesting(false)
+                EmptyView()
             case .paused:
                 Image(systemName: "play.fill")
                     .font(.system(size: 56))
