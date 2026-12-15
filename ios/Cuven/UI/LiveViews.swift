@@ -2,7 +2,7 @@ import AVKit
 import SwiftUI
 
 // 直播的页面（用户要求 2026-12-15；数据和播放见 Core/Live.swift）：
-//   直播首页（主页「直播」一排的「›」、探索右上角的「直播」）：搜台名、收藏、最近看过、按国家和地区、按分类
+//   直播首页（主页「直播」一排的「›」）：搜台名、收藏、最近看过、按国家和地区、按分类
 //   频道列表：某个国家 / 分类 / 收藏 / 最近
 //   看台：上面（宽屏左边）是系统播放器（画中画、隔空播放、全屏），下面（宽屏右边）是同一串里的频道，点一下换台
 // 只有控制台里开通了直播的账户才看得到这些入口（LiveStore.access == .allowed）。
@@ -119,7 +119,7 @@ struct LiveChannelTile: View {
     }
 }
 
-// MARK: - 主页那一排、探索右上角
+// MARK: - 主页那一排
 
 /// 主页「直播」：收藏的台（没有就最近看过的）；都没有时是一张「打开频道导览」的卡
 struct HomeLiveRow: View {
@@ -175,38 +175,6 @@ struct LiveGuideCard: View {
         .padding(20)
         .frame(width: w, height: 96)
         .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: DSRadius.card(w), style: .continuous))
-    }
-}
-
-/// 探索页右上角的「短剧」「直播」（开通了才有；跟着第一章的画面一起滚走）
-struct ExploreQuickLinks: View {
-    let top: CGFloat
-    let trailing: CGFloat
-
-    var body: some View {
-        let live = LiveStore.shared.access == .allowed
-        let shorts = ShortsStore.shared.access == .allowed
-        if live || shorts {
-            HStack(spacing: 8) {
-                if shorts { pill("短剧", "play.rectangle.on.rectangle", .shorts, id: "explore-shorts") }
-                if live { pill("直播", "dot.radiowaves.left.and.right", .live, id: "explore-live") }
-            }
-            .padding(.top, max(top, 24) + 14)
-            .padding(.trailing, trailing)
-        }
-    }
-
-    private func pill(_ title: String, _ icon: String, _ route: Route, id: String) -> some View {
-        NavigationLink(value: route) {
-            Label(title, systemImage: icon)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 14)
-                .frame(minHeight: 36)
-                .glassEffect(.regular, in: Capsule())
-        }
-        .buttonStyle(PressableStyle())
-        .accessibilityIdentifier(id)
     }
 }
 
