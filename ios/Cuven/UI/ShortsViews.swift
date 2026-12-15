@@ -2,8 +2,10 @@ import AVKit
 import SwiftUI
 
 // 短剧的页面（用户要求 2026-12-15；数据和播放见 Core/Shorts.swift）：
-//   短剧首页（主页「短剧」一排的「›」、探索右上角的「短剧」）：继续看、收藏、选平台、片单（翻到底接着取）、在这家里搜
-//   看剧：竖着一屏一集，上下滑换集、放完自动下一集；点一下暂停；收藏、倍速、字幕、隔空播放、选集
+//   短剧首页（主页「短剧」一排的「›」、探索右上角的「短剧」）：选平台、片单（瀑布流，最上面一格「继续看」，翻到底接着取）、
+//   在这家里搜、语言；右上角「书架」是收藏的和看过的
+//   看剧：竖的画面铺满整屏，一屏一集，上下滑换集、放完自动下一集；收藏、倍速、字幕在右边那一列（iPhone Duo 折起时对着状态栏）；
+//   名字、选集、进度条几秒没碰就模糊着淡出，点一下画面再出来（再点一下暂停）
 //   宽屏（iPad、iPhone Duo 展开、横拿）：左边放、右边是简介和选集
 // 只有控制台里开通了的账户才看得到这些入口（ShortsStore.access == .allowed，和直播共用「谁能看」）。
 
@@ -113,6 +115,285 @@ struct ShortsGuideCard: View {
     }
 }
 
+// MARK: - 瀑布流（用户要求 2026-12-15：参考短剧 App 的两列瀑布流，再改进）
+//   深色卡；封面上标集数（看过的标看到第几集，底下一条进度）；名字两行；最多两个标签；简介第一句当看点（暖色引号框）。
+//   最右那列最上面是「继续看」（最近看的那部，一点就接着放）。列数按宽度：手机 2 列（iPhone Duo 折起也是），再宽 3–5 列。
+//   每列各自是 LazyVStack（只建看得到的卡）；按估的高度往最矮的那列放，后面翻页加进来的不会挪动前面的。
+
+enum ShortFlowSlot: Identifiable {
+    /// 「继续看」那一格
+    case resume(ShortRef)
+    /// 一部剧；badge：混着几家时（书架）在封面右上角标平台；progress：看到哪儿
+    case drama(ShortDrama, platform: String, badge: String? = nil, progress: ShortRef? = nil)
+
+    var id: String {
+        switch self {
+        case .resume(let r): return "resume:" + r.id
+        case .drama(let d, let p, _, _): return p + ":" + d.id
+        }
+    }
+}
+
+/// 瀑布流里的一部剧
+struct ShortFlowCard: View {
+    let drama: ShortDrama
+    var badge: String?
+    var progress: ShortRef?
+
+    static let warm = Color(red: 1.0, green: 0.64, blue: 0.3)
+
+    /// 简介的第一句当看点（太短的不要，太长的截一截）
+    static func hook(_ d: ShortDrama) -> String? {
+        guard let intro = d.intro else { return nil }
+        let first = intro.split(whereSeparator: { "。！？!?\n".contains($0) }).first.map { String($0).trimmingCharacters(in: .whitespaces) } ?? ""
+        guard first.count >= 6 else { return nil }
+        return first.count > 34 ? String(first.prefix(33)) + "…" : first
+    }
+
+    private var tags: [String] { Array((drama.tags ?? []).prefix(2)) }
+
+    private var epsText: String? {
+        if let p = progress {
+            if let t = p.total, t > 0 { return "看到 \(p.episode)/\(t) 集" }
+            return "看到第 \(p.episode) 集"
+        }
+        if let n = drama.eps, n > 0 { return "\(n) 集" }
+        return nil
+    }
+
+    private var fraction: Double? {
+        guard let p = progress, let t = p.total, t > 0 else { return nil }
+        return min(1, max(0, Double(p.episode) / Double(t)))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Color.clear
+                .aspectRatio(3 / 4, contentMode: .fit)
+                .overlay { RemoteImage(url: drama.coverURL, maxPixel: 600) }
+                .overlay(alignment: .bottom) {
+                    LinearGradient(colors: [.clear, .black.opacity(0.65)], startPoint: .top, endPoint: .bottom)
+                        .frame(height: 64)
+                }
+                .overlay(alignment: .bottomLeading) {
+                    if let epsText {
+                        HStack(spacing: 4) {
+                            Image(systemName: "play.fill").font(.system(size: 8, weight: .bold))
+                            Text(epsText)
+                        }
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 9)
+                        .padding(.bottom, fraction == nil ? 8 : 11)
+                    }
+                }
+                .overlay(alignment: .bottom) {
+                    if let f = fraction {
+                        GeometryReader { g in
+                            ZStack(alignment: .leading) {
+                                Rectangle().fill(Color.white.opacity(0.25))
+                                Rectangle().fill(Self.warm).frame(width: g.size.width * CGFloat(f))
+                            }
+                        }
+                        .frame(height: 3)
+                    }
+                }
+                .overlay(alignment: .topTrailing) {
+                    if let badge {
+                        Text(badge)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(.black.opacity(0.5), in: Capsule())
+                            .padding(7)
+                    }
+                }
+                .clipped()
+            VStack(alignment: .leading, spacing: 8) {
+                Text(drama.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.leading)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                if !tags.isEmpty {
+                    HStack(spacing: 6) {
+                        ForEach(tags, id: \.self) { t in
+                            Text(t)
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(DSInk.secondary)
+                                .lineLimit(1)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        }
+                    }
+                }
+                if let hook = Self.hook(drama) {
+                    Text("“\(hook)”")
+                        .font(.caption)
+                        .foregroundStyle(Self.warm)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6)
+                        .background(Self.warm.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.top, 9)
+            .padding(.bottom, 11)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.white.opacity(0.06))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// 瀑布流最右那列最上面的「继续看」
+struct ShortResumeCard: View {
+    let ref: ShortRef
+
+    private var line: String {
+        if let t = ref.total, t > 0 { return "已看到 \(ref.episode)/\(t) 集" }
+        return "已看到第 \(ref.episode) 集"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 10) {
+                Color.clear
+                    .frame(width: 54, height: 72)
+                    .overlay { RemoteImage(url: ref.asDrama.coverURL, maxPixel: 220) }
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(ref.title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
+                    Text(line)
+                        .font(.caption)
+                        .foregroundStyle(DSInk.tertiary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            HStack(spacing: 6) {
+                Image(systemName: "play.fill").font(.system(size: 12, weight: .bold))
+                Text("继续播放")
+            }
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(ShortFlowCard.warm)
+            .frame(maxWidth: .infinity, minHeight: 40)
+            .background(Color.white.opacity(0.1), in: Capsule())
+        }
+        .padding(12)
+        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("继续播放 \(ref.title)，\(line)")
+        .accessibilityAddTraits(.isButton)
+    }
+}
+
+struct ShortsWaterfall: View {
+    let slots: [ShortFlowSlot]
+    /// 能用的宽（不含左右留白）
+    let width: CGFloat
+    /// 翻到最后几张时：取下一页
+    var onNearEnd: (() -> Void)?
+    /// 长按菜单里的「去掉」（书架用）
+    var removeLabel: String?
+    var onRemove: ((ShortFlowSlot) -> Void)?
+
+    static let spacing: CGFloat = 12
+
+    static func columns(_ width: CGFloat) -> Int {
+        width < 560 ? 2 : width < 860 ? 3 : width < 1180 ? 4 : 5
+    }
+
+    var body: some View {
+        let n = Self.columns(width)
+        let colW = max(80, floor((width - Self.spacing * CGFloat(n - 1)) / CGFloat(n)))
+        let cols = Self.distribute(slots, columns: n, width: colW)
+        let tail = Set(slots.suffix(6).map(\.id))
+        HStack(alignment: .top, spacing: Self.spacing) {
+            ForEach(0..<n, id: \.self) { c in
+                LazyVStack(spacing: Self.spacing) {
+                    ForEach(cols[c]) { slot in
+                        cell(slot)
+                            .onAppear { if tail.contains(slot.id) { onNearEnd?() } }
+                    }
+                }
+                .frame(width: colW)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func cell(_ slot: ShortFlowSlot) -> some View {
+        switch slot {
+        case .resume(let r):
+            NavigationLink(value: Route.shortWatch(ShortWatchTarget(platform: r.platform, drama: r.asDrama))) {
+                ShortResumeCard(ref: r)
+            }
+            .buttonStyle(PressableStyle())
+        case .drama(let d, let p, let badge, let progress):
+            let link = NavigationLink(value: Route.shortWatch(ShortWatchTarget(platform: p, drama: d))) {
+                ShortFlowCard(drama: d, badge: badge, progress: progress)
+            }
+            .buttonStyle(PressableStyle())
+            if let onRemove, let removeLabel {
+                link.contextMenu {
+                    Button(removeLabel, systemImage: "trash", role: .destructive) { onRemove(slot) }
+                }
+            } else {
+                link
+            }
+        }
+    }
+
+    /// 「继续看」放最右那列的最上面（参考图）；别的按估的高度往最矮的那列放
+    static func distribute(_ slots: [ShortFlowSlot], columns n: Int, width w: CGFloat) -> [[ShortFlowSlot]] {
+        var cols = Array(repeating: [ShortFlowSlot](), count: n)
+        var heights = Array(repeating: CGFloat(0), count: n)
+        for s in slots {
+            let i: Int
+            if case .resume = s {
+                i = n - 1
+            } else {
+                i = heights.indices.min { heights[$0] < heights[$1] } ?? 0
+            }
+            cols[i].append(s)
+            heights[i] += estimate(s, w) + spacing
+        }
+        return cols
+    }
+
+    static func estimate(_ s: ShortFlowSlot, _ w: CGFloat) -> CGFloat {
+        switch s {
+        case .resume:
+            return 150
+        case .drama(let d, _, _, _):
+            var h = w * 4 / 3 + 20
+            h += CGFloat(min(2, lines(d.title, width: w - 20, size: 15))) * 20
+            if !(d.tags ?? []).isEmpty { h += 28 }
+            if let hook = ShortFlowCard.hook(d) {
+                h += CGFloat(min(2, lines("“" + hook + "”", width: w - 36, size: 12))) * 16 + 20
+            }
+            return h
+        }
+    }
+
+    /// 估一段字排几行（汉字按一个字宽，英文字母按半个多）
+    static func lines(_ s: String, width: CGFloat, size: CGFloat) -> Int {
+        let units = s.unicodeScalars.reduce(CGFloat(0)) { $0 + ($1.isASCII ? 0.56 : 1) }
+        return max(1, Int(ceil(units * size / max(width, 1))))
+    }
+}
+
 // MARK: - 短剧首页
 
 struct ShortsHomeView: View {
@@ -141,8 +422,8 @@ struct ShortsHomeView: View {
         GeometryReader { geo in
             let m = DSMetrics(width: geo.size.width, leadingInset: geo.safeAreaInsets.leading, trailingInset: geo.safeAreaInsets.trailing, height: geo.size.height)
             ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    content(m)
+                VStack(alignment: .leading, spacing: 14) {
+                    content(m, width: max(0, geo.size.width - m.margin * 2))
                 }
                 .padding(.top, 8)
                 .padding(.bottom, 40)
@@ -161,7 +442,13 @@ struct ShortsHomeView: View {
             }
         }
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) { languageMenu }
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                NavigationLink(value: Route.shortsSaved(.favorites)) {
+                    Image(systemName: "books.vertical")
+                }
+                .accessibilityLabel("书架：收藏的、看过的")
+                languageMenu
+            }
         }
         .task { await store.refreshIfNeeded() }
         .task(id: "\(platform?.id ?? "")|\(feed)|\(store.lang)|\(reload)") { await firstPage() }
@@ -174,7 +461,7 @@ struct ShortsHomeView: View {
     }
 
     @ViewBuilder
-    private func content(_ m: DSMetrics) -> some View {
+    private func content(_ m: DSMetrics, width: CGFloat) -> some View {
         if store.access == .denied {
             ContentUnavailableView("这个账户没有开通短剧", systemImage: "play.rectangle.on.rectangle",
                                    description: Text("在控制台「直播」页的「谁能看」里加上你的账户邮箱（直播和短剧共用）。"))
@@ -194,22 +481,24 @@ struct ShortsHomeView: View {
             }
         } else if !submitted.isEmpty {
             platformBar(m)
-            searchBlock(m)
+            searchBlock(m, width: width)
         } else {
-            if !store.history.isEmpty { savedShelf("继续看", store.history, .history, m) }
-            if !store.favorites.isEmpty { savedShelf("收藏", store.favorites, .favorites, m) }
-            VStack(alignment: .leading, spacing: 12) {
-                Text("发现")
-                    .font(.title2.bold())
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, m.margin)
-                platformBar(m)
-                if let p = platform, p.feeds.count > 1 { feedTabs(p, m) }
-                if let note = languageNote { Text(note).font(.caption).foregroundStyle(DSInk.tertiary).padding(.horizontal, m.margin) }
+            platformBar(m)
+            if let p = platform, p.feeds.count > 1 { feedTabs(p, m) }
+            if let note = languageNote {
+                Text(note).font(.caption).foregroundStyle(DSInk.tertiary).padding(.horizontal, m.margin)
             }
-            grid(items, m, paging: true)
+            ShortsWaterfall(slots: slots, width: width, onNearEnd: { Task { await nextPage() } })
+                .padding(.horizontal, m.margin)
             footer(m)
         }
+    }
+
+    /// 瀑布流：最近看的那部（「继续看」）+ 这一页的片单
+    private var slots: [ShortFlowSlot] {
+        let pid = platform?.id ?? ""
+        let resume = store.history.first.map { [ShortFlowSlot.resume($0)] } ?? []
+        return resume + items.map { ShortFlowSlot.drama($0, platform: pid, progress: store.progress(pid, $0.id)) }
     }
 
     /// 这家没有选的语言时说一声（后端退到了别的）
@@ -286,36 +575,6 @@ struct ShortsHomeView: View {
         .padding(.horizontal, m.margin)
     }
 
-    private func savedShelf(_ title: String, _ list: [ShortRef], _ kind: ShortSaved, _ m: DSMetrics) -> some View {
-        DSSection(title: title, metrics: m, route: .shortsSaved(kind)) {
-            DSShelf(metrics: m) {
-                ForEach(list.prefix(20)) { ref in
-                    NavigationLink(value: Route.shortWatch(ShortWatchTarget(platform: ref.platform, drama: ref.asDrama))) {
-                        ShortCard(drama: ref.asDrama, width: m.wide ? 132 : 112,
-                                  caption: kind == .history ? shortProgressText(ref) : store.platformName(ref.platform))
-                    }
-                    .buttonStyle(PressableStyle())
-                }
-            }
-        }
-    }
-
-    private func grid(_ list: [ShortDrama], _ m: DSMetrics, paging: Bool) -> some View {
-        let pid = platform?.id ?? ""
-        return LazyVGrid(columns: [GridItem(.adaptive(minimum: m.wide ? 150 : 104, maximum: 220), spacing: 12)], alignment: .leading, spacing: 18) {
-            ForEach(list) { d in
-                NavigationLink(value: Route.shortWatch(ShortWatchTarget(platform: pid, drama: d))) {
-                    ShortCard(drama: d)
-                }
-                .buttonStyle(PressableStyle())
-                .onAppear {
-                    if paging, d.id == list.last?.id { Task { await nextPage() } }
-                }
-            }
-        }
-        .padding(.horizontal, m.margin)
-    }
-
     @ViewBuilder
     private func footer(_ m: DSMetrics) -> some View {
         Group {
@@ -344,7 +603,7 @@ struct ShortsHomeView: View {
     }
 
     @ViewBuilder
-    private func searchBlock(_ m: DSMetrics) -> some View {
+    private func searchBlock(_ m: DSMetrics, width: CGFloat) -> some View {
         if let list = results {
             if list.isEmpty {
                 Text(searchError ?? "\(platform?.name ?? "这家")里没有「\(submitted)」")
@@ -354,7 +613,9 @@ struct ShortsHomeView: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 40)
             } else {
-                grid(list, m, paging: false)
+                let pid = platform?.id ?? ""
+                ShortsWaterfall(slots: list.map { ShortFlowSlot.drama($0, platform: pid, progress: store.progress(pid, $0.id)) }, width: width)
+                    .padding(.horizontal, m.margin)
             }
         } else {
             ProgressView().tint(.white).frame(maxWidth: .infinity).padding(.vertical, 40)
@@ -418,42 +679,61 @@ struct ShortsHomeView: View {
     }
 }
 
-// MARK: - 收藏的、看过的
+// MARK: - 书架（收藏的、看过的）
 
 struct ShortsSavedView: View {
-    let kind: ShortSaved
     private let store = ShortsStore.shared
+    @State private var kind: ShortSaved
+
+    init(kind: ShortSaved) {
+        _kind = State(initialValue: kind)
+    }
 
     var body: some View {
         GeometryReader { geo in
             let m = DSMetrics(width: geo.size.width, leadingInset: geo.safeAreaInsets.leading, trailingInset: geo.safeAreaInsets.trailing, height: geo.size.height)
             let list = kind == .favorites ? store.favorites : store.history
             ScrollView {
-                if list.isEmpty {
-                    Text(kind == .favorites ? "还没有收藏" : "还没看过").foregroundStyle(DSInk.tertiary).frame(maxWidth: .infinity).padding(.vertical, 80)
-                }
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: m.wide ? 150 : 104, maximum: 220), spacing: 12)], alignment: .leading, spacing: 18) {
-                    ForEach(list) { ref in
-                        NavigationLink(value: Route.shortWatch(ShortWatchTarget(platform: ref.platform, drama: ref.asDrama))) {
-                            ShortCard(drama: ref.asDrama, caption: kind == .history ? shortProgressText(ref) : store.platformName(ref.platform))
-                        }
-                        .buttonStyle(PressableStyle())
-                        .contextMenu {
-                            if kind == .history {
-                                Button("从看过的里去掉", systemImage: "trash", role: .destructive) { store.removeHistory(ref) }
-                            } else {
-                                Button("取消收藏", systemImage: "heart.slash", role: .destructive) { store.toggleFavorite(ref.platform, ref.asDrama) }
-                            }
-                        }
+                VStack(alignment: .leading, spacing: 16) {
+                    Picker("书架", selection: $kind) {
+                        Text("收藏").tag(ShortSaved.favorites)
+                        Text("看过").tag(ShortSaved.history)
+                    }
+                    .pickerStyle(.segmented)
+                    .padding(.horizontal, m.margin)
+                    if list.isEmpty {
+                        Text(kind == .favorites ? "还没有收藏：看剧时点右边的「收藏」" : "还没看过")
+                            .font(.footnote)
+                            .foregroundStyle(DSInk.tertiary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 60)
+                    } else {
+                        ShortsWaterfall(
+                            slots: list.map { r in
+                                ShortFlowSlot.drama(r.asDrama, platform: r.platform, badge: store.platformName(r.platform),
+                                                    progress: store.progress(r.platform, r.drama))
+                            },
+                            width: max(0, geo.size.width - m.margin * 2),
+                            removeLabel: kind == .favorites ? "取消收藏" : "从看过的里去掉",
+                            onRemove: { remove($0) })
+                            .padding(.horizontal, m.margin)
                     }
                 }
-                .padding(.horizontal, m.margin)
                 .padding(.vertical, 12)
             }
         }
         .background(Color.black)
-        .navigationTitle(kind.title)
+        .navigationTitle("书架")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func remove(_ slot: ShortFlowSlot) {
+        guard case .drama(let d, let p, _, _) = slot else { return }
+        if kind == .favorites {
+            store.toggleFavorite(p, d)
+        } else if let r = store.history.first(where: { $0.platform == p && $0.drama == d.id }) {
+            store.removeHistory(r)
+        }
     }
 }
 
@@ -483,19 +763,6 @@ struct ShortVideoLayer: UIViewRepresentable {
         let g: AVLayerVideoGravity = fill ? .resizeAspectFill : .resizeAspect
         if v.playerLayer.videoGravity != g { v.playerLayer.videoGravity = g }
     }
-}
-
-/// 隔空播放的按钮
-struct ShortRoutePicker: UIViewRepresentable {
-    func makeUIView(context: Context) -> AVRoutePickerView {
-        let v = AVRoutePickerView()
-        v.tintColor = .white
-        v.activeTintColor = UIColor(Theme.accent)
-        v.prioritizesVideoDevices = true
-        return v
-    }
-
-    func updateUIView(_ v: AVRoutePickerView, context: Context) {}
 }
 
 /// 选集：一格一集，正在看的是白的，放不了的带锁
@@ -535,6 +802,7 @@ struct ShortWatchView: View {
     private let store = ShortsStore.shared
     private let playback = ShortPlayback.shared
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @State private var meta: ShortEpisodes?
     @State private var loadError: String?
     @State private var current: Int?
@@ -544,6 +812,17 @@ struct ShortWatchView: View {
     @State private var resumeEpisode: Int?
     @State private var resumePosition: Double = 0
     @State private var watchedUpTo = 0
+    /// 底下那块（名字、第几集、简介、选集、进度条）：放着时 3.5 秒没碰就模糊着淡出（底边留一条细进度），点一下画面再出来
+    @State private var chromeShown = true
+    @State private var hideTask: Task<Void, Never>?
+
+    /// 收藏、倍速、字幕那一列摆在哪：slot 是那一列多宽（钮在里面居中），offset 是它离屏边多远
+    private struct Rail {
+        let slot: CGFloat
+        let offset: CGFloat
+        let leading: Bool
+        var reserve: CGFloat { slot + offset }
+    }
 
     /// 分集表带回来的名字、封面、简介补上（从收藏、看过进来的只有名字和封面）
     private var drama: ShortDrama {
@@ -568,8 +847,9 @@ struct ShortWatchView: View {
             let full = CGSize(width: geo.size.width + ins.leading + ins.trailing, height: geo.size.height + ins.top + ins.bottom)
             let wide = full.width >= 700 || (full.width > full.height && full.width >= 560)
             let panel: CGFloat = wide ? min(400, max(300, full.width * 0.34)) : 0
+            let rail = railPlacement(ins: ins, wide: wide)
             HStack(spacing: 0) {
-                stage(CGSize(width: full.width - panel, height: full.height), ins: ins, wide: wide)
+                stage(CGSize(width: full.width - panel, height: full.height), ins: ins, wide: wide, rail: rail)
                 if wide {
                     sidePanel
                         .padding(.top, ins.top)
@@ -590,8 +870,39 @@ struct ShortWatchView: View {
         .duoHidesTabBar()
         .persistentSystemOverlays(.hidden)
         .task { await load() }
-        .onDisappear { playback.stop() }
-        .sheet(isPresented: $showEpisodes) { episodeSheet }
+        .onDisappear {
+            hideTask?.cancel()
+            playback.stop()
+        }
+        .onChange(of: playback.state) { _, s in
+            // 放起来了：几秒后收起；停了、出错、放完：一直亮着
+            if s == .playing { showChrome() } else if s != .loading { showChrome(autoHide: false) }
+        }
+        .sheet(isPresented: $showEpisodes, onDismiss: { showChrome() }) { episodeSheet }
+    }
+
+    /// iPhone Duo 折起：放进系统状态栏那一列（用户圈的蓝框），钮的中线对着状态栏的中线（DuoRail：主页侧边导航量到的）；
+    /// 别的 iPhone：右边缘一条 64 点宽；宽屏：画面那块的右边缘
+    private func railPlacement(ins: EdgeInsets, wide: Bool) -> Rail {
+        if !wide, DuoLayout.hasSideColumn(leading: ins.leading, trailing: ins.trailing) {
+            if ins.leading > ins.trailing { return Rail(slot: ins.leading, offset: 0, leading: true) }
+            return Rail(slot: (DuoRail.shared.fromTrailing ?? ins.trailing / 2) * 2, offset: 0, leading: false)
+        }
+        return Rail(slot: 64, offset: wide ? 0 : ins.trailing, leading: false)
+    }
+
+    // MARK: 底下那块：几秒没碰就收起
+
+    private func showChrome(autoHide: Bool = true) {
+        hideTask?.cancel()
+        if !chromeShown { withAnimation(.easeOut(duration: 0.25)) { chromeShown = true } }
+        // 用旁白时不收（收起来就摸不到了）
+        guard autoHide, !voiceOver, playback.state == .playing else { return }
+        hideTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(3.5))
+            guard !Task.isCancelled, scrub == nil, !showEpisodes, playback.state == .playing else { return }
+            withAnimation(.easeInOut(duration: 0.8)) { chromeShown = false }
+        }
     }
 
     // MARK: 取分集表、开第一集
@@ -644,7 +955,7 @@ struct ShortWatchView: View {
 
     // MARK: 画面
 
-    private func stage(_ size: CGSize, ins: EdgeInsets, wide: Bool) -> some View {
+    private func stage(_ size: CGSize, ins: EdgeInsets, wide: Bool, rail: Rail) -> some View {
         ZStack {
             Color.black
             if let e = loadError {
@@ -656,13 +967,16 @@ struct ShortWatchView: View {
                 LinearGradient(colors: [.clear, .black.opacity(0.7)], startPoint: .top, endPoint: .bottom)
                     .frame(height: min(320, size.height * 0.42))
                     .frame(maxHeight: .infinity, alignment: .bottom)
+                    .opacity(chromeShown ? 1 : 0)
                     .allowsHitTesting(false)
                 LinearGradient(colors: [.black.opacity(0.45), .clear], startPoint: .top, endPoint: .bottom)
                     .frame(height: ins.top + 90)
                     .frame(maxHeight: .infinity, alignment: .top)
                     .allowsHitTesting(false)
                 centerState
-                controls(ins: ins, wide: wide)
+                controls(ins: ins, wide: wide, rail: rail)
+                railColumn(ins: ins, rail: rail)
+                if isCurrent, !chromeShown { thinProgress(width: size.width, ins: ins) }
             }
             topBar
                 .padding(.top, ins.top + 4)
@@ -674,9 +988,8 @@ struct ShortWatchView: View {
     }
 
     private func pager(_ size: CGSize, wide: Bool) -> some View {
-        // 竖的画面、竖的屏幕、屏幕比画面窄：铺满（两边各裁一点，字幕在底下不受影响）；不然留黑边
-        let screen = size.width / max(size.height, 1)
-        let fill = !wide && playback.videoAspect < 0.8 && screen <= playback.videoAspect && screen / playback.videoAspect > 0.78
+        // 竖的画面默认铺满整个屏（用户要求：短剧默认覆盖全屏幕；两边或上下裁掉一点）；横的画面、宽屏留黑边
+        let fill = !wide && playback.videoAspect < 1
         return ScrollView(.vertical) {
             LazyVStack(spacing: 0) {
                 ForEach(episodes) { ep in
@@ -693,7 +1006,9 @@ struct ShortWatchView: View {
         .contentMargins(0, for: .scrollContent)
         .ignoresSafeArea()
         .onChange(of: current) { _, n in
-            if let n { open(n) }
+            guard let n else { return }
+            open(n)
+            showChrome()
         }
     }
 
@@ -710,7 +1025,12 @@ struct ShortWatchView: View {
             }
         }
         .contentShape(Rectangle())
-        .onTapGesture { if isCurrent, playback.episode == ep.n { playback.togglePause() } }
+        .onTapGesture {
+            guard isCurrent, playback.episode == ep.n else { return }
+            // 底下那块收着：点一下只把它叫出来；亮着：暂停 / 接着放
+            if chromeShown || voiceOver { playback.togglePause() }
+            showChrome()
+        }
         .accessibilityElement()
         .accessibilityLabel("第 \(ep.n) 集")
         .accessibilityAddTraits(.startsMediaSession)
@@ -776,7 +1096,8 @@ struct ShortWatchView: View {
         .accessibilityLabel("返回")
     }
 
-    private func controls(ins: EdgeInsets, wide: Bool) -> some View {
+    /// 底下那块：字幕（一直在）+ 名字、第几集、简介、选集、进度条（几秒没碰就模糊着淡出）。右边让出收藏那一列
+    private func controls(ins: EdgeInsets, wide: Bool, rail: Rail) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Spacer(minLength: 0)
             if let cue = playback.cue, isCurrent {
@@ -791,16 +1112,43 @@ struct ShortWatchView: View {
                     .frame(maxWidth: .infinity)
                     .allowsHitTesting(false)
             }
-            HStack(alignment: .bottom, spacing: 12) {
+            VStack(alignment: .leading, spacing: 12) {
                 info(wide: wide)
-                Spacer(minLength: 8)
-                rail
+                progressRow
             }
-            progressRow
+            .opacity(chromeShown ? 1 : 0)
+            .blur(radius: chromeShown ? 0 : 18)
+            .allowsHitTesting(chromeShown)
+            .accessibilityHidden(!chromeShown)
         }
-        .padding(.leading, ins.leading + 16)
-        .padding(.trailing, (wide ? 0 : ins.trailing) + 12)
+        .padding(.leading, rail.leading ? rail.reserve + 4 : ins.leading + 16)
+        .padding(.trailing, rail.leading ? (wide ? 0 : ins.trailing) + 12 : rail.reserve + 4)
         .padding(.bottom, ins.bottom + 8)
+    }
+
+    /// 收藏、倍速、字幕：一直在，底边和进度条对齐
+    private func railColumn(ins: EdgeInsets, rail: Rail) -> some View {
+        let edge: Edge.Set = rail.leading ? .leading : .trailing
+        return railButtons
+            .frame(width: rail.slot)
+            .padding(edge, rail.offset)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: rail.leading ? .bottomLeading : .bottomTrailing)
+            .padding(.bottom, ins.bottom + 8)
+    }
+
+    /// 底下那块收起时：底边一条细进度
+    private func thinProgress(width: CGFloat, ins: EdgeInsets) -> some View {
+        let f = playback.duration > 0 ? min(1, max(0, playback.position / playback.duration)) : 0
+        return ZStack(alignment: .leading) {
+            Rectangle().fill(Color.white.opacity(0.2))
+            Rectangle().fill(Color.white.opacity(0.85)).frame(width: width * CGFloat(f))
+        }
+        .frame(width: width, height: 2)
+        .frame(maxHeight: .infinity, alignment: .bottom)
+        .padding(.bottom, max(2, ins.bottom - 10))
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .transition(.opacity)
     }
 
     private func info(wide: Bool) -> some View {
@@ -818,11 +1166,17 @@ struct ShortWatchView: View {
                         .font(.footnote)
                         .foregroundStyle(.white.opacity(0.75))
                         .lineLimit(introOpen ? 10 : 2)
-                        .onTapGesture { withAnimation(.easeInOut(duration: 0.2)) { introOpen.toggle() } }
+                        .onTapGesture {
+                            withAnimation(.easeInOut(duration: 0.2)) { introOpen.toggle() }
+                            showChrome()
+                        }
                         .accessibilityAddTraits(.isButton)
                         .accessibilityHint(introOpen ? "收起简介" : "展开简介")
                 }
-                Button { showEpisodes = true } label: {
+                Button {
+                    hideTask?.cancel()
+                    showEpisodes = true
+                } label: {
                     Label("选集 · 共 \(total) 集", systemImage: "square.grid.3x3")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(.white)
@@ -834,6 +1188,7 @@ struct ShortWatchView: View {
                 .padding(.top, 2)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .shadow(color: .black.opacity(0.4), radius: 6)
     }
 
@@ -843,9 +1198,9 @@ struct ShortWatchView: View {
         return total > 0 ? "第 \(n) 集 · 共 \(total) 集 · \(name)" : "第 \(n) 集 · \(name)"
     }
 
-    private var rail: some View {
+    private var railButtons: some View {
         let fav = store.isFavorite(target.platform, target.drama.id)
-        return VStack(spacing: 14) {
+        return VStack(spacing: 16) {
             railButton(fav ? "heart.fill" : "heart", fav ? "已收藏" : "收藏", tint: fav ? .pink : .white) {
                 store.toggleFavorite(target.platform, drama)
             }
@@ -866,10 +1221,6 @@ struct ShortWatchView: View {
                     store.setSubtitles(!store.subtitlesOn)
                 }
             }
-            ShortRoutePicker()
-                .frame(width: 44, height: 44)
-                .glassEffect(.regular, in: Circle())
-                .accessibilityLabel("隔空播放")
         }
     }
 
@@ -896,6 +1247,7 @@ struct ShortWatchView: View {
             Text(label)
                 .font(.caption2.weight(.medium))
                 .foregroundStyle(.white.opacity(0.85))
+                .shadow(color: .black.opacity(0.6), radius: 3)
         }
     }
 
@@ -905,9 +1257,12 @@ struct ShortWatchView: View {
             Slider(value: Binding(get: { min(scrub ?? playback.position, max(1, playback.duration)) }, set: { scrub = $0 }),
                    in: 0...max(1, playback.duration),
                    onEditingChanged: { editing in
-                       if !editing, let s = scrub {
+                       if editing {
+                           hideTask?.cancel()
+                       } else if let s = scrub {
                            playback.seek(to: s)
                            scrub = nil
+                           showChrome()
                        }
                    })
             .tint(.white)
