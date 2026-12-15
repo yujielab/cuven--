@@ -11,44 +11,34 @@ import SwiftUI
 
 // MARK: - 小零件
 
-/// 一部剧的卡：竖封面（3:4）、集数、名字
+/// 主页「短剧」那一排的卡：只有竖封面（3:4）和集数——封面底下的名字、「看到第几集」用户要求去掉了，
+/// 名字和进度只念给旁白听
 struct ShortCard: View {
     let drama: ShortDrama
     var width: CGFloat?
     var caption: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Color.clear
-                .aspectRatio(3 / 4, contentMode: .fit)
-                .overlay { RemoteImage(url: drama.coverURL, maxPixel: 480) }
-                .overlay(alignment: .bottomLeading) {
-                    if let n = drama.eps, n > 0 {
-                        Text("\(n) 集")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 3)
-                            .background(.black.opacity(0.55), in: Capsule())
-                            .padding(6)
-                    }
+        Color.clear
+            .aspectRatio(3 / 4, contentMode: .fit)
+            .overlay { RemoteImage(url: drama.coverURL, maxPixel: 480) }
+            .overlay(alignment: .bottomLeading) {
+                if let n = drama.eps, n > 0 {
+                    Text("\(n) 集")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(.black.opacity(0.55), in: Capsule())
+                        .padding(6)
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            Text(drama.title)
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(.white)
-                .multilineTextAlignment(.leading)
-                .lineLimit(2, reservesSpace: true)
-            if let caption {
-                Text(caption)
-                    .font(.caption2)
-                    .foregroundStyle(DSInk.tertiary)
-                    .lineLimit(1)
             }
-        }
-        .frame(width: width)
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .frame(width: width)
+            .contentShape(Rectangle())
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel([drama.title, caption].compactMap { $0 }.joined(separator: "，"))
+            .accessibilityAddTraits(.isButton)
     }
 }
 
