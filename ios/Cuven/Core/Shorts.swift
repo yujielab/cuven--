@@ -1,0 +1,723 @@
+import AVFoundation
+import Foundation
+import Observation
+
+// 短剧（用户要求 2026-12-15：「加入短剧支持 兼容 APIShort api」，用户说明有授权）。
+// 平台表、片单、搜索、分集、每集的地址都从账户服务来（security.cuven.us /v1/shorts…；APIShort 的密钥只在后端，
+// 只给控制台「直播 › 谁能看」里的账户）。一集给一串地址按顺序试：直连 → 转播（live.cuven.us）→ 次一档的直连。
+// 收藏、看到第几集第几秒存本机，也同步到云端（集合 shorts）。界面见 UI/ShortsViews.swift。
+
+struct ShortPlatform: Codable, Identifiable, Hashable, Sendable {
+    struct Lang: Codable, Hashable, Sendable {
+        let id: String
+        let name: String
+    }
+
+    struct Feed: Codable, Hashable, Sendable {
+        let key: String
+        let name: String
+        let paged: Bool
+    }
+
+    let id: String
+    let name: String
+    let langs: [Lang]
+    let feeds: [Feed]
+    let note: String?
+
+    var chinese: Bool { langs.contains { $0.id == "zh" || $0.id == "zht" } }
+}
+
+struct ShortDrama: Codable, Identifiable, Hashable, Sendable {
+    let id: String
+    let title: String
+    let cover: String?
+    let intro: String?
+    let eps: Int?
+    let tags: [String]?
+
+    var coverURL: URL? { cover.flatMap { URL(string: $0) } }
+}
+
+/// 一部剧的分集表（不带地址；ok = 这一集有地址）
+struct ShortEpisodes: Decodable, Sendable {
+    struct Ep: Decodable, Hashable, Identifiable, Sendable {
+        let n: Int
+        let dur: Double?
+        let ok: Bool
+        var id: Int { n }
+    }
+
+    let title: String?
+    let cover: String?
+    let intro: String?
+    let total: Int
+    let episodes: [Ep]
+}
+
+/// 一集：按顺序试的地址、字幕、上一集 / 下一集
+struct ShortPlayInfo: Decodable, Sendable {
+    struct Sub: Decodable, Sendable {
+        let lang: String
+        let url: String
+    }
+
+    let n: Int
+    let urls: [String]
+    let quality: Int?
+    let subs: [Sub]
+    let prev: Int?
+    let next: Int?
+    let total: Int
+}
+
+/// 收藏、看过的：哪一部、看到第几集第几秒
+struct ShortRef: Codable, Identifiable, Hashable, Sendable {
+    let platform: String
+    let drama: String
+    var title: String
+    var cover: String?
+    var total: Int?
+    var episode: Int = 1
+    var position: Double = 0
+    /// 最后看的时间（毫秒）
+    var at: Double = 0
+
+    var id: String { "\(platform):\(drama)" }
+    var asDrama: ShortDrama { ShortDrama(id: drama, title: title, cover: cover, intro: nil, eps: total, tags: nil) }
+}
+
+/// 看某一部；episode 为空 = 接着上次看的那一集
+struct ShortWatchTarget: Hashable, Sendable {
+    let platform: String
+    let drama: ShortDrama
+    var episode: Int?
+}
+
+/// 收藏的、看过的整页
+enum ShortSaved: String, Hashable, Sendable {
+    case favorites, history
+
+    var title: String { self == .favorites ? "收藏的短剧" : "看过的短剧" }
+}
+
+@MainActor
+@Observable
+final class ShortsStore {
+    static let shared = ShortsStore()
+
+    enum Access: Equatable { case unknown, allowed, denied }
+
+    private(set) var access: Access = .unknown
+    private(set) var platforms: [ShortPlatform] = []
+    private(set) var failure: String?
+    private(set) var loading = false
+    /// 选中的平台、语言（本机记住；语言：zh 简体 / zht 繁体 / en / ja / ko / id / th，平台没有就由后端往下退）
+    private(set) var platformID: String
+    private(set) var lang: String
+    /// 外挂字幕开不开（有字幕的平台才有这个按钮）
+    private(set) var subtitlesOn: Bool
+    private(set) var speed: Float
+    private(set) var favorites: [ShortRef] = []
+    private(set) var history: [ShortRef] = []
+
+    @ObservationIgnored private var loadedAt: Date?
+    @ObservationIgnored private var owner: String?
+    @ObservationIgnored private var prefsAt: Double = 0
+    @ObservationIgnored private var syncTask: Task<Void, Never>?
+    @ObservationIgnored private var feedCache: [String: (at: Date, reply: FeedReply)] = [:]
+    @ObservationIgnored private var episodeCache: [String: (at: Date, eps: ShortEpisodes)] = [:]
+
+    private static let prefsKey = "cuven_shorts_prefs"
+    private static let uiKey = "cuven_shorts_ui"
+    private static var cacheURL: URL? {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?.appendingPathComponent("shorts-platforms.json")
+    }
+
+    struct Language: Identifiable, Hashable, Sendable {
+        let id: String
+        let name: String
+    }
+
+    static let languages: [Language] = [
+        Language(id: "zh", name: "简体中文"), Language(id: "zht", name: "繁體中文"), Language(id: "en", name: "English"),
+        Language(id: "ja", name: "日本語"), Language(id: "ko", name: "한국어"), Language(id: "id", name: "Bahasa Indonesia"), Language(id: "th", name: "ไทย"),
+    ]
+
+    private struct Prefs: Codable {
+        var owner: String?
+        var fav: [ShortRef]
+        var hist: [ShortRef]
+        var at: Double
+    }
+
+    private struct UIPrefs: Codable {
+        var platform: String
+        var lang: String
+        var subs: Bool
+        var speed: Float
+    }
+
+    struct FeedReply: Decodable, Sendable {
+        let items: [ShortDrama]
+        let more: Bool?
+        /// 实际用的语言（这家没有要的那种时，后端往下退）
+        let lang: String?
+    }
+
+    private struct PlatformsReply: Decodable {
+        let platforms: [ShortPlatform]
+    }
+
+    private struct SearchReply: Decodable {
+        let items: [ShortDrama]
+    }
+
+    init() {
+        let ui = UserDefaults.standard.data(forKey: Self.uiKey).flatMap { try? JSONDecoder().decode(UIPrefs.self, from: $0) }
+        platformID = ui?.platform ?? "shortmax"
+        lang = ui?.lang ?? "zh"
+        subtitlesOn = ui?.subs ?? true
+        speed = ui?.speed ?? 1
+        if let d = UserDefaults.standard.data(forKey: Self.prefsKey), let p = try? JSONDecoder().decode(Prefs.self, from: d) {
+            owner = p.owner
+            favorites = p.fav
+            history = p.hist
+            prefsAt = p.at
+        }
+        // 上次的平台表先摆出来（同一个账户的），后台再刷新
+        if let url = Self.cacheURL, let d = try? Data(contentsOf: url), let r = try? JSONDecoder().decode(PlatformsReply.self, from: d),
+           owner != nil, owner == TokenBroker.stored()?.userId, !r.platforms.isEmpty {
+            platforms = r.platforms
+            access = .allowed
+        }
+    }
+
+    var platform: ShortPlatform? { platforms.first { $0.id == platformID } ?? platforms.first }
+    func platformName(_ id: String) -> String { platforms.first { $0.id == id }?.name ?? id }
+    func isFavorite(_ platform: String, _ drama: String) -> Bool { favorites.contains { $0.platform == platform && $0.drama == drama } }
+    func progress(_ platform: String, _ drama: String) -> ShortRef? { history.first { $0.platform == platform && $0.drama == drama } }
+
+    func select(platform id: String) {
+        guard id != platformID else { return }
+        platformID = id
+        saveUI()
+    }
+
+    func select(lang id: String) {
+        guard id != lang else { return }
+        lang = id
+        feedCache = [:]
+        episodeCache = [:]
+        saveUI()
+    }
+
+    func setSubtitles(_ on: Bool) {
+        subtitlesOn = on
+        saveUI()
+    }
+
+    func setSpeed(_ s: Float) {
+        speed = s
+        saveUI()
+    }
+
+    private func saveUI() {
+        let p = UIPrefs(platform: platformID, lang: lang, subs: subtitlesOn, speed: speed)
+        if let d = try? JSONEncoder().encode(p) { UserDefaults.standard.set(d, forKey: Self.uiKey) }
+    }
+
+    // MARK: 平台表
+
+    /// 打开主页、短剧页时：6 小时内取过就不再取
+    func refreshIfNeeded() async {
+        let uid = TokenBroker.stored()?.userId
+        if uid != owner {
+            // 换了账户：上一个账户的东西不留
+            owner = uid
+            access = .unknown
+            platforms = []
+            favorites = []
+            history = []
+            prefsAt = 0
+            loadedAt = nil
+            feedCache = [:]
+            episodeCache = [:]
+            savePrefs(push: false)
+        }
+        if let t = loadedAt, Date().timeIntervalSince(t) < 6 * 3600, access != .unknown { return }
+        await refresh()
+    }
+
+    func refresh() async {
+        guard !loading, TokenBroker.stored() != nil else { return }
+        loading = true
+        defer { loading = false }
+        switch await SecurityAPI.authed("GET", "/v1/shorts", timeout: 20) {
+        case .success(let data):
+            guard let r = try? JSONDecoder().decode(PlatformsReply.self, from: data) else {
+                failure = "平台表读不出来，请稍后再试"
+                return
+            }
+            platforms = r.platforms
+            access = .allowed
+            failure = nil
+            loadedAt = Date()
+            if let url = Self.cacheURL { try? data.write(to: url, options: .atomic) }
+            await pullPrefs()
+        case .failure(let f):
+            if f.status == 403, f.code == "shorts_not_enabled" {
+                access = .denied
+                platforms = []
+                loadedAt = Date()
+                if let url = Self.cacheURL { try? FileManager.default.removeItem(at: url) }
+            } else if !f.isNetwork {
+                failure = f.message
+            }
+        }
+    }
+
+    // MARK: 片单、搜索、分集、一集
+
+    private static let queryAllowed: CharacterSet = {
+        var s = CharacterSet.urlQueryAllowed
+        s.remove(charactersIn: "&=+?#")
+        return s
+    }()
+
+    private func q(_ s: String) -> String { s.addingPercentEncoding(withAllowedCharacters: Self.queryAllowed) ?? "" }
+
+    /// 片单的一页（同一页 10 分钟内不再取）
+    func feed(_ platform: String, _ feed: String, page: Int) async -> Result<FeedReply, SecurityAPI.Failure> {
+        let key = "\(platform)|\(feed)|\(lang)|\(page)"
+        if let c = feedCache[key], Date().timeIntervalSince(c.at) < 600 { return .success(c.reply) }
+        let r = await SecurityAPI.authedJSON("GET", "/v1/shorts/\(q(platform))/feed/\(q(feed))?page=\(page)&lang=\(q(lang))", as: FeedReply.self)
+        if case .success(let v) = r, !v.items.isEmpty { feedCache[key] = (Date(), v) }
+        return r
+    }
+
+    /// 下拉刷新：片单不走本机的 10 分钟缓存
+    func forgetFeeds() {
+        feedCache = [:]
+    }
+
+    static func languageName(_ id: String?) -> String? {
+        guard let id else { return nil }
+        return languages.first { $0.id == id }?.name
+    }
+
+    func search(_ platform: String, _ text: String) async -> Result<[ShortDrama], SecurityAPI.Failure> {
+        switch await SecurityAPI.authedJSON("GET", "/v1/shorts/\(q(platform))/search?q=\(q(text))&lang=\(q(lang))", as: SearchReply.self) {
+        case .success(let r): return .success(r.items)
+        case .failure(let f): return .failure(f)
+        }
+    }
+
+    func episodes(_ platform: String, _ drama: String) async -> Result<ShortEpisodes, SecurityAPI.Failure> {
+        let key = "\(platform)|\(drama)|\(lang)"
+        if let c = episodeCache[key], Date().timeIntervalSince(c.at) < 900 { return .success(c.eps) }
+        let r = await SecurityAPI.authedJSON("GET", "/v1/shorts/\(q(platform))/drama/\(q(drama))?lang=\(q(lang))", as: ShortEpisodes.self)
+        if case .success(let v) = r { episodeCache[key] = (Date(), v) }
+        return r
+    }
+
+    func play(_ platform: String, _ drama: String, _ n: Int) async -> Result<ShortPlayInfo, SecurityAPI.Failure> {
+        await SecurityAPI.authedJSON("GET", "/v1/shorts/\(q(platform))/play/\(q(drama))/\(n)?lang=\(q(lang))", as: ShortPlayInfo.self)
+    }
+
+    // MARK: 收藏、看到哪儿
+
+    func toggleFavorite(_ platform: String, _ d: ShortDrama) {
+        if let i = favorites.firstIndex(where: { $0.platform == platform && $0.drama == d.id }) {
+            favorites.remove(at: i)
+        } else {
+            favorites.insert(ShortRef(platform: platform, drama: d.id, title: d.title, cover: d.cover, total: d.eps, at: Date().timeIntervalSince1970 * 1000), at: 0)
+        }
+        savePrefs(push: true)
+    }
+
+    /// 看到第几集第几秒：放的时候隔一会儿记一次（只存本机），换集、离开时再同步到云端
+    func noteProgress(_ platform: String, _ d: ShortDrama, episode: Int, position: Double, total: Int?, push: Bool) {
+        var ref = history.first { $0.platform == platform && $0.drama == d.id }
+            ?? ShortRef(platform: platform, drama: d.id, title: d.title, cover: d.cover, total: d.eps)
+        ref.title = d.title
+        if let c = d.cover { ref.cover = c }
+        if let total, total > 0 { ref.total = total }
+        ref.episode = episode
+        ref.position = position
+        ref.at = Date().timeIntervalSince1970 * 1000
+        history.removeAll { $0.platform == platform && $0.drama == d.id }
+        history.insert(ref, at: 0)
+        if history.count > 60 { history.removeLast(history.count - 60) }
+        savePrefs(push: push)
+    }
+
+    func removeHistory(_ ref: ShortRef) {
+        history.removeAll { $0.id == ref.id }
+        savePrefs(push: true)
+    }
+
+    private func savePrefs(push: Bool) {
+        if push { prefsAt = Date().timeIntervalSince1970 * 1000 }
+        let p = Prefs(owner: owner, fav: favorites, hist: history, at: prefsAt)
+        if let d = try? JSONEncoder().encode(p) { UserDefaults.standard.set(d, forKey: Self.prefsKey) }
+        guard push else { return }
+        // 改完 2 秒没再改才往云端写一次（直接盖：一个人用，新的那份赢）
+        syncTask?.cancel()
+        let body = (try? JSONEncoder().encode(Prefs(owner: nil, fav: favorites, hist: history, at: prefsAt))) ?? Data("{}".utf8)
+        syncTask = Task {
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            _ = await CloudData.put("shorts", raw: body, base: .overwrite)
+        }
+    }
+
+    private func pullPrefs() async {
+        guard case .success(let doc) = await CloudData.get("shorts"), let v = doc.value,
+              let p = try? JSONDecoder().decode(Prefs.self, from: v), p.at > prefsAt else { return }
+        favorites = p.fav
+        history = p.hist
+        prefsAt = p.at
+        savePrefs(push: false)
+    }
+}
+
+// MARK: - 字幕（SRT / WebVTT）
+
+struct ShortCue: Sendable {
+    let start: Double
+    let end: Double
+    let text: String
+}
+
+enum ShortSubtitles {
+    static func parse(_ raw: String) -> [ShortCue] {
+        let text = raw.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        var out: [ShortCue] = []
+        for block in text.components(separatedBy: "\n\n") {
+            let lines = block.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
+            guard let ti = lines.firstIndex(where: { $0.contains("-->") }) else { continue }
+            let parts = lines[ti].components(separatedBy: "-->")
+            guard parts.count == 2, let a = time(parts[0]), let b = time(parts[1]), b > a else { continue }
+            let body = lines[(ti + 1)...].joined(separator: "\n")
+                .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+                .replacingOccurrences(of: "\\{\\\\[^}]*\\}", with: "", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !body.isEmpty { out.append(ShortCue(start: a, end: b, text: body)) }
+        }
+        return out.sorted { $0.start < $1.start }
+    }
+
+    /// 「00:01:02,345」「01:02.345」「00:01:02.345 align:start」→ 秒
+    static func time(_ s: String) -> Double? {
+        let token = s.trimmingCharacters(in: .whitespaces).split(separator: " ").first.map(String.init) ?? ""
+        let comps = token.replacingOccurrences(of: ",", with: ".").split(separator: ":").map(String.init)
+        guard (2...3).contains(comps.count) else { return nil }
+        var total = 0.0
+        for c in comps {
+            guard let v = Double(c) else { return nil }
+            total = total * 60 + v
+        }
+        return total
+    }
+
+    static func load(_ url: URL) async -> [ShortCue] {
+        guard url.scheme == "https", let (data, res) = try? await URLSession.shared.data(from: url),
+              (res as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? false else { return [] }
+        let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .utf16) ?? String(decoding: data, as: UTF8.self)
+        return parse(text)
+    }
+}
+
+// MARK: - 放
+
+/// 短剧的播放器：一集的几条地址按顺序试（出错、10 秒还没放起来就换下一条），记看到哪儿，放完告诉界面翻下一集
+@MainActor
+@Observable
+final class ShortPlayback {
+    static let shared = ShortPlayback()
+
+    enum State: Equatable { case idle, loading, playing, paused, ended, failed(String) }
+
+    let player: AVPlayer = {
+        let p = AVPlayer()
+        p.automaticallyWaitsToMinimizeStalling = true
+        p.allowsExternalPlayback = true
+        return p
+    }()
+
+    private(set) var state: State = .idle
+    private(set) var platform: String?
+    private(set) var drama: ShortDrama?
+    private(set) var episode = 0
+    private(set) var info: ShortPlayInfo?
+    private(set) var position: Double = 0
+    private(set) var duration: Double = 0
+    /// 现在这一句字幕（没有或关着就是 nil）
+    private(set) var cue: String?
+    private(set) var hasSubtitles = false
+    /// 画面宽高比（竖屏短剧多是 9:16；界面用它决定铺满还是留黑边）
+    private(set) var videoAspect: CGFloat = 9.0 / 16.0
+
+    /// 一集放完：界面翻到下一集（参数是放完的那一集）
+    @ObservationIgnored var onEnded: ((Int) -> Void)?
+
+    @ObservationIgnored private var urls: [URL] = []
+    @ObservationIgnored private var index = 0
+    @ObservationIgnored private var token = 0
+    @ObservationIgnored private var cues: [ShortCue] = []
+    @ObservationIgnored private var resumeAt: Double = 0
+    @ObservationIgnored private var statusObs: NSKeyValueObservation?
+    @ObservationIgnored private var controlObs: NSKeyValueObservation?
+    @ObservationIgnored private var failObs: NSObjectProtocol?
+    @ObservationIgnored private var endObs: NSObjectProtocol?
+    @ObservationIgnored private var timeObs: Any?
+    @ObservationIgnored private var watchdog: Task<Void, Never>?
+    @ObservationIgnored private var lastSaved = Date.distantPast
+    @ObservationIgnored private var userPaused = false
+    @ObservationIgnored private var prefetched: [String: (at: Date, info: ShortPlayInfo)] = [:]
+
+    private let store = ShortsStore.shared
+
+    init() {
+        timeObs = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 4), queue: .main) { [weak self] t in
+            let s = t.seconds
+            Task { @MainActor [weak self] in self?.tick(s) }
+        }
+    }
+
+    /// 开一集（resume：从第几秒接着放）
+    func open(platform: String, drama: ShortDrama, episode n: Int, resume: Double = 0) {
+        if self.platform == platform, self.drama?.id == drama.id, episode == n, state != .idle, !isFailed { return }
+        saveProgress(push: true)
+        token += 1
+        let mine = token
+        self.platform = platform
+        self.drama = drama
+        episode = n
+        info = nil
+        position = 0
+        duration = 0
+        cue = nil
+        cues = []
+        hasSubtitles = false
+        userPaused = false
+        resumeAt = resume
+        state = .loading
+        stopItem()
+        Task {
+            let key = "\(platform)|\(drama.id)|\(n)"
+            let r: Result<ShortPlayInfo, SecurityAPI.Failure>
+            if let p = prefetched[key], Date().timeIntervalSince(p.at) < 600 {
+                r = .success(p.info)
+            } else {
+                r = await store.play(platform, drama.id, n)
+            }
+            guard mine == token else { return }
+            switch r {
+            case .success(let i):
+                info = i
+                urls = i.urls.compactMap { URL(string: $0) }
+                start(0, mine)
+                if let s = i.subs.first, let u = URL(string: s.url) {
+                    hasSubtitles = true
+                    let loaded = await ShortSubtitles.load(u)
+                    guard mine == token else { return }
+                    cues = loaded
+                    hasSubtitles = !loaded.isEmpty
+                }
+            case .failure(let f):
+                state = .failed(f.isNetwork ? "网络连接异常，请重试" : f.message)
+            }
+        }
+    }
+
+    private var isFailed: Bool {
+        if case .failed = state { return true }
+        return false
+    }
+
+    /// 先把下一集的地址要来（翻过去就不用等）
+    func prefetch(_ n: Int) {
+        guard let platform, let d = drama else { return }
+        let key = "\(platform)|\(d.id)|\(n)"
+        if let p = prefetched[key], Date().timeIntervalSince(p.at) < 600 { return }
+        Task {
+            if case .success(let i) = await store.play(platform, d.id, n) { prefetched[key] = (Date(), i) }
+        }
+    }
+
+    func retry() {
+        guard let platform, let d = drama else { return }
+        let n = episode
+        state = .idle
+        open(platform: platform, drama: d, episode: n, resume: position)
+    }
+
+    func togglePause() {
+        switch state {
+        case .playing:
+            userPaused = true
+            player.pause()
+            state = .paused
+            saveProgress(push: false)
+        case .paused:
+            userPaused = false
+            player.playImmediately(atRate: store.speed)
+            state = .playing
+        case .ended:
+            seek(to: 0)
+            userPaused = false
+            player.playImmediately(atRate: store.speed)
+        default:
+            break
+        }
+    }
+
+    func seek(to s: Double) {
+        let t = max(0, min(s, max(0, duration - 0.5)))
+        position = t
+        player.seek(to: CMTime(seconds: t, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: CMTime(value: 1, timescale: 4))
+        if state == .ended { state = .paused }
+    }
+
+    func setSpeed(_ s: Float) {
+        store.setSpeed(s)
+        player.defaultRate = s
+        if state == .playing { player.rate = s }
+    }
+
+    func stop() {
+        saveProgress(push: true)
+        token += 1
+        stopItem()
+        state = .idle
+        platform = nil
+        drama = nil
+        episode = 0
+        info = nil
+        cue = nil
+        onEnded = nil
+    }
+
+    private func saveProgress(push: Bool) {
+        guard let platform, let d = drama, episode > 0, state != .idle else { return }
+        // 放完了的那一集：下次从下一集开头接着看
+        if state == .ended, let next = info?.next {
+            store.noteProgress(platform, d, episode: next, position: 0, total: info?.total, push: push)
+        } else {
+            store.noteProgress(platform, d, episode: episode, position: position, total: info?.total, push: push)
+        }
+        lastSaved = Date()
+    }
+
+    private func tick(_ s: Double) {
+        guard state == .playing || state == .paused, s.isFinite else { return }
+        position = s
+        if let d = player.currentItem?.duration.seconds, d.isFinite, d > 0 { duration = d }
+        if let size = player.currentItem?.presentationSize, size.width > 0, size.height > 0 {
+            let a = size.width / size.height
+            if abs(a - videoAspect) > 0.01 { videoAspect = a }
+        }
+        if store.subtitlesOn, !cues.isEmpty {
+            let hit = cues.last { $0.start <= s && s < $0.end }
+            if hit?.text != cue { cue = hit?.text }
+        } else if cue != nil {
+            cue = nil
+        }
+        if state == .playing, Date().timeIntervalSince(lastSaved) > 10 { saveProgress(push: false) }
+    }
+
+    private func stopItem() {
+        clearObservers()
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+    }
+
+    private func clearObservers() {
+        watchdog?.cancel()
+        statusObs = nil
+        controlObs = nil
+        if let o = failObs { NotificationCenter.default.removeObserver(o) }
+        if let o = endObs { NotificationCenter.default.removeObserver(o) }
+        failObs = nil
+        endObs = nil
+    }
+
+    private func fail(_ i: Int, _ mine: Int) {
+        guard mine == token, index == i, state == .loading || state == .playing else { return }
+        // 放到一半断了：换下一条地址，从断的地方接着放
+        if position > 3 { resumeAt = position }
+        start(i + 1, mine)
+    }
+
+    private func ready(_ i: Int, _ mine: Int) {
+        guard mine == token, index == i else { return }
+        if resumeAt > 3 {
+            let t = resumeAt
+            resumeAt = 0
+            if let d = player.currentItem?.duration.seconds, d.isFinite, t < d - 5 {
+                player.seek(to: CMTime(seconds: t, preferredTimescale: 600))
+            }
+        }
+    }
+
+    private func controlChanged(_ i: Int, _ mine: Int) {
+        guard mine == token, index == i else { return }
+        if player.timeControlStatus == .playing, state == .loading {
+            state = .playing
+            watchdog?.cancel()
+            if let next = info?.next { prefetch(next) }
+        }
+    }
+
+    private func ended(_ i: Int, _ mine: Int) {
+        guard mine == token, index == i else { return }
+        state = .ended
+        saveProgress(push: true)
+        onEnded?(episode)
+    }
+
+    private func start(_ i: Int, _ mine: Int) {
+        guard mine == token else { return }
+        guard i < urls.count else {
+            state = .failed(urls.isEmpty ? "这一集现在放不了" : "这一集现在放不了（\(urls.count) 个地址都没放起来），过一会儿再试")
+            return
+        }
+        index = i
+        clearObservers()
+        let item = AVPlayerItem(url: urls[i])
+        item.preferredForwardBufferDuration = 8
+        if let d = drama {
+            let title = AVMutableMetadataItem()
+            title.identifier = .commonIdentifierTitle
+            title.value = "\(d.title) · 第 \(episode) 集" as NSString
+            title.extendedLanguageTag = "und"
+            item.externalMetadata = [title]
+        }
+        statusObs = item.observe(\.status, options: [.new]) { [weak self] it, _ in
+            let st = it.status
+            Task { @MainActor [weak self] in
+                if st == .failed { self?.fail(i, mine) } else if st == .readyToPlay { self?.ready(i, mine) }
+            }
+        }
+        controlObs = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor [weak self] in self?.controlChanged(i, mine) }
+        }
+        failObs = NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.fail(i, mine) }
+        }
+        endObs = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.ended(i, mine) }
+        }
+        state = .loading
+        player.replaceCurrentItem(with: item)
+        player.defaultRate = store.speed
+        if !userPaused { player.playImmediately(atRate: store.speed) }
+        watchdog = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(10))
+            guard let self, !Task.isCancelled, self.state == .loading else { return }
+            self.fail(i, mine)
+        }
+    }
+}

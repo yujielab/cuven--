@@ -113,6 +113,8 @@ struct HomeView: View {
                 HomeContinueRow(metrics: m)
                 // 直播（只给开通了的账户）：收藏的台 / 最近看过的，没有就一张「打开频道导览」
                 HomeLiveRow(metrics: m)
+                // 短剧（同一批账户）：接着看的，没看过就一张「打开短剧」
+                HomeShortsRow(metrics: m)
                 // 精选电影紧跟在继续观看下面（用户要求：从编辑推荐上面挪上来）
                 featuredShelf(m)
                 // 今年那一排下面是「探索片段合集」（用户要求：2026 年份下；ClipCollections.swift），再是去年
@@ -126,8 +128,11 @@ struct HomeView: View {
                 ForEach(HomeCategory.allCases) { c in categoryShelf(c, m) }
                 finale(m)
             }
-            // 直播：开没开通、频道表（半小时内取过就不再取）
-            .task { await LiveStore.shared.refreshIfNeeded() }
+            // 直播、短剧：开没开通、频道表 / 平台表（取过一阵内不再取）
+            .task {
+                await LiveStore.shared.refreshIfNeeded()
+                await ShortsStore.shared.refreshIfNeeded()
+            }
         }
     }
 
@@ -467,6 +472,10 @@ struct RouteView: View {
         case .live: LiveHomeView()
         case .liveList(let f): LiveListView(filter: f)
         case .liveWatch(let t): LiveWatchView(target: t)
+        // 短剧（用户要求 2026-12-15；ShortsViews.swift）
+        case .shorts: ShortsHomeView()
+        case .shortsSaved(let k): ShortsSavedView(kind: k)
+        case .shortWatch(let t): ShortWatchView(target: t)
         }
     }
 }

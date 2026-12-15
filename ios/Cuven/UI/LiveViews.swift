@@ -178,26 +178,35 @@ struct LiveGuideCard: View {
     }
 }
 
-/// 探索页右上角的「直播」（跟着第一章的画面一起滚走）
-struct LiveExplorePill: View {
+/// 探索页右上角的「短剧」「直播」（开通了才有；跟着第一章的画面一起滚走）
+struct ExploreQuickLinks: View {
     let top: CGFloat
     let trailing: CGFloat
 
     var body: some View {
-        if LiveStore.shared.access == .allowed {
-            NavigationLink(value: Route.live) {
-                Label("直播", systemImage: "dot.radiowaves.left.and.right")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 14)
-                    .frame(minHeight: 36)
-                    .glassEffect(.regular, in: Capsule())
+        let live = LiveStore.shared.access == .allowed
+        let shorts = ShortsStore.shared.access == .allowed
+        if live || shorts {
+            HStack(spacing: 8) {
+                if shorts { pill("短剧", "play.rectangle.on.rectangle", .shorts, id: "explore-shorts") }
+                if live { pill("直播", "dot.radiowaves.left.and.right", .live, id: "explore-live") }
             }
-            .buttonStyle(PressableStyle())
             .padding(.top, max(top, 24) + 14)
             .padding(.trailing, trailing)
-            .accessibilityIdentifier("explore-live")
         }
+    }
+
+    private func pill(_ title: String, _ icon: String, _ route: Route, id: String) -> some View {
+        NavigationLink(value: route) {
+            Label(title, systemImage: icon)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 14)
+                .frame(minHeight: 36)
+                .glassEffect(.regular, in: Capsule())
+        }
+        .buttonStyle(PressableStyle())
+        .accessibilityIdentifier(id)
     }
 }
 
