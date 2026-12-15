@@ -98,7 +98,7 @@ struct ShortsGuideCard: View {
         HStack(spacing: 16) {
             Image(systemName: "play.rectangle.on.rectangle")
                 .font(.system(size: 30, weight: .semibold))
-                .foregroundStyle(ShortStyle.accent)
+                .foregroundStyle(.white)
             VStack(alignment: .leading, spacing: 4) {
                 Text("打开短剧")
                     .font(.headline)
@@ -116,7 +116,7 @@ struct ShortsGuideCard: View {
 }
 
 // MARK: - 瀑布流（用户要求 2026-12-15：参考短剧 App 的两列瀑布流，再改进）
-//   深色卡；封面上标集数（看过的标看到第几集，底下一条进度）；名字两行；最多两个标签；简介第一句当看点（暖色引号框）。
+//   深色卡；封面上标集数（看过的标看到第几集，底下一条进度）；名字最多三行；最多两个标签（简介那一句看点用户要求去掉了）。
 //   最右那列最上面是「继续看」（最近看的那部，一点就接着放）。列数按宽度：手机 2 列（iPhone Duo 折起也是），再宽 3–5 列。
 //   每列各自是 LazyVStack（只建看得到的卡）；按估的高度往最矮的那列放，后面翻页加进来的不会挪动前面的。
 
@@ -139,14 +139,6 @@ struct ShortFlowCard: View {
     let drama: ShortDrama
     var badge: String?
     var progress: ShortRef?
-
-    /// 简介的第一句当看点（太短的不要，太长的截一截）
-    static func hook(_ d: ShortDrama) -> String? {
-        guard let intro = d.intro else { return nil }
-        let first = intro.split(whereSeparator: { "。！？!?\n".contains($0) }).first.map { String($0).trimmingCharacters(in: .whitespaces) } ?? ""
-        guard first.count >= 6 else { return nil }
-        return first.count > 34 ? String(first.prefix(33)) + "…" : first
-    }
 
     private var tags: [String] { Array((drama.tags ?? []).prefix(2)) }
 
@@ -189,7 +181,7 @@ struct ShortFlowCard: View {
                         GeometryReader { g in
                             ZStack(alignment: .leading) {
                                 Rectangle().fill(Color.white.opacity(0.25))
-                                Rectangle().fill(ShortStyle.accent).frame(width: g.size.width * CGFloat(f))
+                                Rectangle().fill(Color.white).frame(width: g.size.width * CGFloat(f))
                             }
                         }
                         .frame(height: 3)
@@ -229,17 +221,6 @@ struct ShortFlowCard: View {
                         }
                     }
                 }
-                if let hook = Self.hook(drama) {
-                    Text("“\(hook)”")
-                        .font(ShortStyle.text(12, relativeTo: .caption1))
-                        .lineSpacing(2)
-                        .foregroundStyle(ShortStyle.accent)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 7)
-                        .background(ShortStyle.accent.opacity(0.1), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                }
             }
             .padding(.horizontal, 12)
             .padding(.top, 11)
@@ -277,7 +258,7 @@ struct ShortResumeCard: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("继续看")
                         .font(ShortStyle.text(11, .semibold, relativeTo: .caption2))
-                        .foregroundStyle(ShortStyle.accent)
+                        .foregroundStyle(Color.white.opacity(0.7))
                     Text(line)
                         .font(ShortStyle.text(12, .medium, relativeTo: .caption1))
                         .foregroundStyle(DSInk.secondary)
@@ -297,7 +278,7 @@ struct ShortResumeCard: View {
                 GeometryReader { g in
                     ZStack(alignment: .leading) {
                         Capsule().fill(Color.white.opacity(0.14))
-                        Capsule().fill(ShortStyle.accent).frame(width: max(3, g.size.width * CGFloat(f)))
+                        Capsule().fill(Color.white).frame(width: max(3, g.size.width * CGFloat(f)))
                     }
                 }
                 .frame(height: 3)
@@ -306,9 +287,9 @@ struct ShortResumeCard: View {
                 Image(systemName: "play.fill").font(.system(size: 11, weight: .bold))
                 Text("继续播放").font(ShortStyle.text(14, .semibold, relativeTo: .subheadline))
             }
-            .foregroundStyle(.white)
+            .foregroundStyle(ShortStyle.accent)
             .frame(maxWidth: .infinity, minHeight: 38)
-            .background(ShortStyle.accent, in: Capsule())
+            .background(Color.white, in: Capsule())
         }
         .padding(13)
         .background(ShortStyle.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -397,13 +378,10 @@ struct ShortsWaterfall: View {
         case .resume:
             return 196
         case .drama(let d, _, _, _):
-            // 封面 + 上下留白；名字最多三行（等宽字，英文字母按 0.62 个字宽）；标签一行；看点最多两行
+            // 封面 + 上下留白；名字最多三行（等宽字，英文字母按 0.62 个字宽）；标签一行
             var h = w * 4 / 3 + 24
             h += CGFloat(min(3, lines(d.title, width: w - 24, size: 14, latin: 0.62))) * 19.5
             if !(d.tags ?? []).isEmpty { h += 32 }
-            if let hook = ShortFlowCard.hook(d) {
-                h += CGFloat(min(2, lines("“" + hook + "”", width: w - 42, size: 12, latin: 0.52))) * 17.5 + 24
-            }
             return h
         }
     }
@@ -516,10 +494,10 @@ struct ShortPlatformPicker: View {
                     if current.chinese {
                         Text("中文")
                             .font(ShortStyle.text(11, .semibold, relativeTo: .caption2))
-                            .foregroundStyle(ShortStyle.accent)
+                            .foregroundStyle(.white)
                             .padding(.horizontal, 7)
                             .padding(.vertical, 2)
-                            .background(ShortStyle.accent.opacity(0.14), in: Capsule())
+                            .background(Color.white.opacity(0.14), in: Capsule())
                     }
                 }
                 Spacer(minLength: 8)
@@ -537,7 +515,7 @@ struct ShortPlatformPicker: View {
                             } label: {
                                 ShortPlatformBadge(platform: p)
                                     .padding(2.5)
-                                    .background(Circle().fill(on ? ShortStyle.accent : Color(white: 0.06)))
+                                    .background(Circle().fill(on ? Color.white : Color(white: 0.06)))
                             }
                             .buttonStyle(PressableStyle())
                             .matchedGeometryEffect(id: p.id, in: ns)
@@ -551,10 +529,11 @@ struct ShortPlatformPicker: View {
                     } label: {
                         Image(systemName: "plus")
                             .font(.system(size: 17, weight: .bold))
-                            .foregroundStyle(open ? Color.white : Color.black)
+                            .foregroundStyle(open ? Color.white : ShortStyle.accent)
                             .rotationEffect(.degrees(open ? 45 : 0))
                             .frame(width: 42, height: 42)
                             .background(Circle().fill(open ? ShortStyle.accent : Color.white))
+                            .overlay(Circle().strokeBorder(Color.white.opacity(open ? 0.28 : 0), lineWidth: 1))
                     }
                     .buttonStyle(PressableStyle())
                     .accessibilityLabel(open ? "收起全部平台" : "全部平台")
@@ -663,10 +642,10 @@ struct ShortPlatformPanel: View {
                 Spacer(minLength: 8)
                 Text(on ? "当前" : "切换")
                     .font(ShortStyle.text(12, .semibold, relativeTo: .caption1))
-                    .foregroundStyle(.white.opacity(on ? 1 : 0.85))
+                    .foregroundStyle(on ? ShortStyle.accent : Color.white.opacity(0.85))
                     .padding(.horizontal, 12)
                     .frame(minHeight: 28)
-                    .background(on ? ShortStyle.accent : Color.white.opacity(0.1), in: Capsule())
+                    .background(on ? Color.white : Color.white.opacity(0.1), in: Capsule())
             }
             .padding(.vertical, 8)
             .padding(.horizontal, 4)
@@ -845,7 +824,7 @@ struct ShortsHomeView: View {
                         .foregroundStyle(on ? Color.white : DSInk.tertiary)
                         .padding(.vertical, 5)
                         .overlay(alignment: .bottom) {
-                            if on { Capsule().fill(ShortStyle.accent).frame(height: 2.5).offset(y: 5) }
+                            if on { Capsule().fill(Color.white).frame(height: 2.5).offset(y: 5) }
                         }
                 }
                 .buttonStyle(.plain)
@@ -1060,9 +1039,9 @@ struct ShortEpisodeGrid: View {
                     Text("\(ep.n)")
                         .font(ShortStyle.text(15, on ? .bold : .medium, relativeTo: .subheadline))
                         .monospacedDigit()
-                        .foregroundStyle(on ? Color.white : (ep.ok ? (ep.n < watchedUpTo ? DSInk.secondary : Color.white) : DSInk.tertiary))
+                        .foregroundStyle(on ? ShortStyle.accent : (ep.ok ? (ep.n < watchedUpTo ? DSInk.secondary : Color.white) : DSInk.tertiary))
                         .frame(maxWidth: .infinity, minHeight: 44)
-                        .background(on ? ShortStyle.accent : Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .background(on ? Color.white : Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                         .overlay(alignment: .topTrailing) {
                             if !ep.ok {
                                 Image(systemName: "lock.fill").font(.system(size: 9)).foregroundStyle(DSInk.tertiary).padding(5)
@@ -1337,9 +1316,9 @@ struct ShortWatchView: View {
                     Text(drama.title).font(ShortStyle.text(14, relativeTo: .subheadline)).foregroundStyle(DSInk.secondary).multilineTextAlignment(.center)
                     HStack(spacing: 12) {
                         if let first = episodes.first?.n { Button("从第 1 集重看") { go(first) }.buttonStyle(.bordered) }
-                        Button("返回") { dismiss() }.buttonStyle(.borderedProminent)
+                        Button("返回") { dismiss() }.buttonStyle(.bordered)
                     }
-                    .tint(ShortStyle.accent)
+                    .tint(.white)
                 }
                 .padding(24)
             default:
@@ -1362,7 +1341,7 @@ struct ShortWatchView: View {
                 Button("重试", action: retry).buttonStyle(.bordered)
                 if let next = nextEpisode(after: current) { Button("下一集") { go(next) }.buttonStyle(.bordered) }
             }
-            .tint(ShortStyle.accent)
+            .tint(.white)
         }
     }
 
@@ -1423,7 +1402,7 @@ struct ShortWatchView: View {
         let f = playback.duration > 0 ? min(1, max(0, playback.position / playback.duration)) : 0
         return ZStack(alignment: .leading) {
             Rectangle().fill(Color.white.opacity(0.2))
-            Rectangle().fill(ShortStyle.accent).frame(width: width * CGFloat(f))
+            Rectangle().fill(Color.white).frame(width: width * CGFloat(f))
         }
         .frame(width: width, height: 2)
         .frame(maxHeight: .infinity, alignment: .bottom)
@@ -1550,7 +1529,7 @@ struct ShortWatchView: View {
                            showChrome()
                        }
                    })
-            .tint(ShortStyle.accent)
+            .tint(.white)
             .disabled(!isCurrent || playback.duration <= 0)
             .accessibilityLabel("进度")
             Text(clock(playback.duration))

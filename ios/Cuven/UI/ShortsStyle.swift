@@ -6,8 +6,9 @@ import UIKit
 // 两种字都没有中文：中文按差不多的粗细退到苹方（cascade list），不然中英混排一个粗一个细；
 // 字号跟着系统的「更大字体」一起放大（UIFontMetrics）。
 enum ShortStyle {
-    /// 亮粉（强调色）
-    static let accent = Color(red: 1.0, green: 0.24, blue: 0.6)
+    /// 强调色 #161620（用户要求 2026-12-15，原来是亮粉）：很深的蓝黑。用在白色主按钮（继续播放、当前、正在看的那一集）的字上、
+    /// 展开时「×」的底；黑底上的细线、进度、选中的圈、标签用白色（这么深的颜色画在黑底上就看不见了）
+    static let accent = Color(red: 22 / 255, green: 22 / 255, blue: 32 / 255)
     /// 卡片、面板的底
     static let surface = Color.white.opacity(0.06)
 
