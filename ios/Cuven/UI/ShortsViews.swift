@@ -446,41 +446,32 @@ struct ShortPlatformBadge: View {
     }
 }
 
-/// 胶囊的位置：面板挂在它下面
-struct ShortPickerAnchor: PreferenceKey {
-    static let defaultValue: Anchor<CGRect>? = nil
-    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
-        value = value ?? nextValue()
-    }
-}
-
-/// 模糊着淡入淡出（面板收起时像参考视频那样化开）
-struct ShortBlurFade: ViewModifier {
-    let active: Bool
-
-    func body(content: Content) -> some View {
-        content
-            .blur(radius: active ? 16 : 0)
-            .opacity(active ? 0 : 1)
-            .scaleEffect(active ? 0.94 : 1, anchor: .top)
-    }
-}
-
-extension AnyTransition {
-    static var shortBlurFade: AnyTransition {
-        .modifier(active: ShortBlurFade(active: true), identity: ShortBlurFade(active: false))
-    }
-}
-
+/// 选平台：一行名字，下面一个液态玻璃胶囊；「+」展开的面板和胶囊在同一个 GlassEffectContainer 里，
+/// 玻璃从胶囊里长出来、收的时候又化回胶囊（参考视频逐帧分析：大圆角矩形 → 小圆角矩形 → 胶囊 → 融进上面的容器）。
+/// 面板里的字和玻璃分开走：开的时候玻璃先长、字后淡入；关的时候字先淡出（0.12 秒）、玻璃再收——不会有字被挤扁。
+/// 选中的那一家：它的圆章不淡出，从面板那一行单独飞进胶囊（matchedGeometryEffect），胶囊跟着弹宽；
+/// 圆章、胶囊、「+」转「×」都用同一个弹簧（mass 0.8、stiffness 340、damping 23）。
 struct ShortPlatformPicker: View {
     let ns: Namespace.ID
     @Binding var open: Bool
+    /// 面板的宽、最多多高（页面量了给）
+    let panelWidth: CGFloat
+    let panelMaxHeight: CGFloat
     private let store = ShortsStore.shared
+    @Namespace private var glass
+    /// 面板里的字（和没选中的圆章）亮着
+    @State private var contentShown = false
+    /// 正在飞进胶囊的那一家：它的圆章不跟着淡出
+    @State private var flying: String?
+    /// 收面板、换平台那半秒里不接新的点按
+    @State private var busy = false
 
-    static let spring = Animation.spring(response: 0.48, dampingFraction: 0.8)
+    /// 参考视频逐帧分析给的弹簧：阻尼比约 0.7，回弹 4% 上下
+    static let spring = Animation.interpolatingSpring(mass: 0.8, stiffness: 340, damping: 23)
 
     var body: some View {
         let current = store.platform
+        let panelHeight = ShortPlatformPanel.height(count: store.platforms.count, maxHeight: panelMaxHeight)
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 if let current {
@@ -505,48 +496,104 @@ struct ShortPlatformPicker: View {
                     .font(ShortStyle.text(13, .medium, relativeTo: .footnote))
                     .foregroundStyle(DSInk.tertiary)
             }
-            HStack(spacing: 10) {
-                HStack(spacing: 6) {
-                    HStack(spacing: -10) {
-                        ForEach(store.stackPlatforms) { p in
-                            let on = p.id == current?.id
-                            Button {
-                                withAnimation(Self.spring) { store.select(platform: p.id) }
-                            } label: {
-                                ShortPlatformBadge(platform: p)
-                                    .padding(2.5)
-                                    .background(Circle().fill(on ? Color.white : Color(white: 0.06)))
-                            }
-                            .buttonStyle(PressableStyle())
-                            .matchedGeometryEffect(id: p.id, in: ns)
-                            .zIndex(on ? 1 : 0)
-                            .transition(.scale(scale: 0.4).combined(with: .opacity))
-                            .accessibilityLabel(on ? "\(p.name)，正在看" : "换到 \(p.name)")
+            ZStack(alignment: .topTrailing) {
+                GlassEffectContainer(spacing: 18) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        pill(current)
+                            .glassEffect(.regular.interactive(), in: Capsule())
+                            .glassEffectID("pill", in: glass)
+                        if open {
+                            ShortPlatformPanel(ns: ns, contentShown: contentShown, flying: flying) { pick($0) }
+                                .frame(width: panelWidth, height: panelHeight)
+                                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+                                .glassEffectID("panel", in: glass)
                         }
                     }
-                    Button {
-                        withAnimation(Self.spring) { open.toggle() }
-                    } label: {
-                        Image(systemName: "plus")
-                            .font(.system(size: 17, weight: .bold))
-                            .foregroundStyle(open ? Color.white : ShortStyle.accent)
-                            .rotationEffect(.degrees(open ? 45 : 0))
-                            .frame(width: 42, height: 42)
-                            .background(Circle().fill(open ? ShortStyle.accent : Color.white))
-                            .overlay(Circle().strokeBorder(Color.white.opacity(open ? 0.28 : 0), lineWidth: 1))
-                    }
-                    .buttonStyle(PressableStyle())
-                    .accessibilityLabel(open ? "收起全部平台" : "全部平台")
                 }
-                .padding(5)
-                .background(ShortStyle.surface, in: Capsule())
-                .overlay(Capsule().strokeBorder(Color.white.opacity(0.06)))
-                .anchorPreference(key: ShortPickerAnchor.self, value: .bounds) { $0 }
-                Spacer(minLength: 0)
+                // 面板盖在片单上：往下占的地方只算胶囊那一行，不把片单推下去
+                .padding(.bottom, open ? -(panelHeight + 10) : 0)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
                 ShortsQuickActions()
             }
         }
         .sensoryFeedback(.selection, trigger: store.platformID)
+        .onChange(of: open) { _, o in
+            if !o { contentShown = false }
+        }
+    }
+
+    private func pill(_ current: ShortPlatform?) -> some View {
+        HStack(spacing: 6) {
+            HStack(spacing: -10) {
+                ForEach(store.stackPlatforms) { p in
+                    let on = p.id == current?.id
+                    Button {
+                        guard !busy else { return }
+                        withAnimation(Self.spring) { store.select(platform: p.id) }
+                    } label: {
+                        ShortPlatformBadge(platform: p)
+                            .padding(2.5)
+                            .background(Circle().fill(on ? Color.white : Color(white: 0.06)))
+                    }
+                    .buttonStyle(PressableStyle())
+                    .matchedGeometryEffect(id: p.id, in: ns)
+                    .zIndex(on ? 1 : 0)
+                    // 飞进来的那个一直是实的（参考：不透明度始终 100%）；挤掉的那个 0.15 秒淡出
+                    .transition(.asymmetric(insertion: .identity,
+                                            removal: .scale(scale: 0.5).combined(with: .opacity).animation(.easeOut(duration: 0.15))))
+                    .accessibilityLabel(on ? "\(p.name)，正在看" : "换到 \(p.name)")
+                }
+            }
+            Button(action: toggle) {
+                Image(systemName: "plus")
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundStyle(open ? Color.white : ShortStyle.accent)
+                    .rotationEffect(.degrees(open ? 45 : 0))
+                    .frame(width: 42, height: 42)
+                    .background(Circle().fill(open ? ShortStyle.accent : Color.white))
+                    .overlay(Circle().strokeBorder(Color.white.opacity(open ? 0.28 : 0), lineWidth: 1))
+            }
+            .buttonStyle(PressableStyle())
+            .accessibilityLabel(open ? "收起全部平台" : "全部平台")
+        }
+        .padding(5)
+    }
+
+    private func toggle() {
+        guard !busy else { return }
+        if open {
+            close()
+        } else {
+            withAnimation(Self.spring) { open = true }
+            // 玻璃先从胶囊里长出来，字再淡入
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(130))
+                guard open else { return }
+                withAnimation(.easeOut(duration: 0.2)) { contentShown = true }
+            }
+        }
+    }
+
+    /// 收：字先淡出，玻璃再化回胶囊；select 有值就在同一个弹簧里换平台（那家的圆章飞进胶囊）
+    private func close(select id: String? = nil) {
+        busy = true
+        flying = id
+        withAnimation(.easeIn(duration: 0.12)) { contentShown = false }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(100))
+            withAnimation(Self.spring) {
+                open = false
+                if let id { store.select(platform: id) }
+            }
+            try? await Task.sleep(for: .milliseconds(650))
+            flying = nil
+            busy = false
+        }
+    }
+
+    private func pick(_ p: ShortPlatform) {
+        guard !busy else { return }
+        close(select: p.id == store.platformID ? nil : p.id)
     }
 }
 
@@ -584,13 +631,21 @@ struct ShortsQuickActions: View {
     }
 }
 
-/// 「+」展开的面板：全部平台（全部 / 有中文），点一家就换过去
+/// 「+」展开的面板里的东西：全部平台（全部 / 有中文），点一家就换过去。玻璃是外面挂的（和胶囊在同一个容器里变形）
 struct ShortPlatformPanel: View {
     let ns: Namespace.ID
-    let maxHeight: CGFloat
+    /// 字亮着（开的时候后淡入、关的时候先淡出）
+    let contentShown: Bool
+    /// 正飞进胶囊的那家：它的圆章不淡出
+    let flying: String?
     var onPick: (ShortPlatform) -> Void
     @State private var chineseOnly = false
     private let store = ShortsStore.shared
+
+    /// 面板的高：按全部平台算（切「有中文」不变高，免得下面跟着跳），最多 maxHeight，多了在里面滚
+    static func height(count: Int, maxHeight: CGFloat) -> CGFloat {
+        min(maxHeight, 14 + 32 + 12 + CGFloat(count) * 56 + 14)
+    }
 
     var body: some View {
         let inStack = Set(store.stackPlatforms.map(\.id))
@@ -608,6 +663,7 @@ struct ShortPlatformPanel: View {
                 .pickerStyle(.segmented)
                 .frame(width: 140)
             }
+            .opacity(contentShown ? 1 : 0)
             ScrollView {
                 LazyVStack(spacing: 0) {
                     ForEach(list) { p in row(p, inStack: inStack.contains(p.id)) }
@@ -616,10 +672,6 @@ struct ShortPlatformPanel: View {
             .scrollIndicators(.hidden)
         }
         .padding(14)
-        .frame(height: min(maxHeight, 14 + 32 + 12 + CGFloat(list.count) * 56 + 14))
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).strokeBorder(Color.white.opacity(0.1)))
-        .shadow(color: .black.opacity(0.5), radius: 30, y: 14)
         .environment(\.colorScheme, .dark)
     }
 
@@ -630,6 +682,7 @@ struct ShortPlatformPanel: View {
                 // 不在胶囊里的那几家：圆章和胶囊里的同名，选中后从这儿飞进胶囊
                 ShortPlatformBadge(platform: p, size: 36)
                     .matchedGeometryEffect(id: inStack ? "panel:" + p.id : p.id, in: ns)
+                    .opacity(contentShown || p.id == flying ? 1 : 0)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(p.name)
                         .font(ShortStyle.text(15, .semibold, relativeTo: .subheadline))
@@ -639,6 +692,7 @@ struct ShortPlatformPanel: View {
                         .foregroundStyle(DSInk.tertiary)
                         .lineLimit(1)
                 }
+                .opacity(contentShown ? 1 : 0)
                 Spacer(minLength: 8)
                 Text(on ? "当前" : "切换")
                     .font(ShortStyle.text(12, .semibold, relativeTo: .caption1))
@@ -646,6 +700,7 @@ struct ShortPlatformPanel: View {
                     .padding(.horizontal, 12)
                     .frame(minHeight: 28)
                     .background(on ? Color.white : Color.white.opacity(0.1), in: Capsule())
+                    .opacity(contentShown ? 1 : 0)
             }
             .padding(.vertical, 8)
             .padding(.horizontal, 4)
@@ -683,6 +738,8 @@ struct ShortsHomeView: View {
     @State private var gen = 0
     @State private var feedError: String?
     @State private var shownLang: String?
+    /// 换平台 / 片单 / 语言时：旧的那一页压暗留着，新的到了再交叉淡入
+    @State private var refreshing = false
     @State private var query = ""
     @State private var submitted = ""
     @State private var results: [ShortDrama]?
@@ -706,18 +763,6 @@ struct ShortsHomeView: View {
                 .padding(.bottom, 40)
             }
             .scrollDismissesKeyboard(.immediately)
-            // 选平台的面板：挂在胶囊下面，盖在片单上
-            .overlayPreferenceValue(ShortPickerAnchor.self) { anchor in
-                GeometryReader { proxy in
-                    if pickerOpen, let anchor {
-                        let r = proxy[anchor]
-                        ShortPlatformPanel(ns: ns, maxHeight: max(220, proxy.size.height - r.maxY - 24)) { pick($0) }
-                            .frame(width: min(420, proxy.size.width - m.margin * 2))
-                            .offset(x: m.margin, y: r.maxY + 10)
-                            .transition(.shortBlurFade)
-                    }
-                }
-            }
         }
         .background(Color.black)
         .navigationTitle("短剧")
@@ -760,7 +805,7 @@ struct ShortsHomeView: View {
                 ProgressView("正在打开…").frame(maxWidth: .infinity, minHeight: 320)
             }
         } else {
-            ShortPlatformPicker(ns: ns, open: $pickerOpen)
+            ShortPlatformPicker(ns: ns, open: $pickerOpen, panelWidth: min(420, width), panelMaxHeight: max(260, m.height * 0.58))
                 .padding(.horizontal, m.margin)
                 .padding(.bottom, 2)
                 .zIndex(1)
@@ -774,6 +819,8 @@ struct ShortsHomeView: View {
                     }
                     ShortsWaterfall(slots: slots, width: width, onNearEnd: { Task { await nextPage() } })
                         .padding(.horizontal, m.margin)
+                        .opacity(refreshing ? 0.35 : 1)
+                        .animation(.easeOut(duration: 0.18), value: refreshing)
                     footer(m)
                 }
             }
@@ -791,13 +838,6 @@ struct ShortsHomeView: View {
         }
     }
 
-    /// 面板里点了一家：面板收起、圆章飞进胶囊、换平台（同一个动画里）
-    private func pick(_ p: ShortPlatform) {
-        withAnimation(ShortPlatformPicker.spring) {
-            pickerOpen = false
-            store.select(platform: p.id)
-        }
-    }
 
     /// 瀑布流：最近看的那部（「继续看」）+ 这一页的片单
     private var slots: [ShortFlowSlot] {
@@ -883,38 +923,58 @@ struct ShortsHomeView: View {
 
     // MARK: 取
 
+    /// 换平台、换片单、换语言、下拉刷新：旧的先压暗留着，新的取到了再交叉淡入，而且离换的那一下至少 0.4 秒
+    /// （参考视频逐帧分析：下面的列表比头像落进胶囊晚一拍——先有因、后有果）
     private func firstPage() async {
         gen += 1
-        items = []
         page = 0
         more = true
         feedError = nil
         shownLang = nil
-        await nextPage()
+        refreshing = !items.isEmpty
+        await load(page: 1, replacing: true)
     }
 
     private func nextPage() async {
-        guard let p = platform, !feed.isEmpty, more else { return }
+        guard more, loadingGen != gen else { return }
+        await load(page: page + 1, replacing: false)
+    }
+
+    private func load(page next: Int, replacing: Bool) async {
+        guard let p = platform, !feed.isEmpty else {
+            refreshing = false
+            return
+        }
         let g = gen
         let f = feed
-        guard loadingGen != g else { return }
         loadingGen = g
         defer { if loadingGen == g { loadingGen = nil } }
-        let next = page + 1
+        let started = Date()
         let r = await store.feed(p.id, f, page: next)
+        if replacing {
+            let wait = 0.4 - Date().timeIntervalSince(started)
+            if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
+        }
         guard g == gen else { return }
         switch r {
         case .success(let reply):
-            let known = Set(items.map(\.id))
-            let fresh = reply.items.filter { !known.contains($0.id) }
-            items += fresh
-            page = next
-            more = (reply.more ?? false) && !fresh.isEmpty
-            shownLang = reply.lang
-            feedError = nil
+            withAnimation(replacing ? .easeInOut(duration: 0.28) : nil) {
+                let known = replacing ? Set<String>() : Set(items.map(\.id))
+                let fresh = reply.items.filter { !known.contains($0.id) }
+                items = replacing ? fresh : items + fresh
+                page = next
+                more = (reply.more ?? false) && !fresh.isEmpty
+                shownLang = reply.lang
+                feedError = nil
+                refreshing = false
+            }
         case .failure(let e):
             more = false
             feedError = e.isNetwork ? "网络连接异常" : e.message
+            if replacing {
+                items = []
+                refreshing = false
+            }
         }
     }
 
