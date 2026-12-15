@@ -11,44 +11,34 @@ import SwiftUI
 
 // MARK: - 小零件
 
-/// 一部剧的卡：竖封面（3:4）、集数、名字
+/// 主页「短剧」那一排的卡：只有竖封面（3:4）和集数——封面底下的名字、「看到第几集」用户要求去掉了，
+/// 名字和进度只念给旁白听
 struct ShortCard: View {
     let drama: ShortDrama
     var width: CGFloat?
     var caption: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Color.clear
-                .aspectRatio(3 / 4, contentMode: .fit)
-                .overlay { RemoteImage(url: drama.coverURL, maxPixel: 480) }
-                .overlay(alignment: .bottomLeading) {
-                    if let n = drama.eps, n > 0 {
-                        Text("\(n) 集")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 3)
-                            .background(.black.opacity(0.55), in: Capsule())
-                            .padding(6)
-                    }
+        Color.clear
+            .aspectRatio(3 / 4, contentMode: .fit)
+            .overlay { RemoteImage(url: drama.coverURL, maxPixel: 480) }
+            .overlay(alignment: .bottomLeading) {
+                if let n = drama.eps, n > 0 {
+                    Text("\(n) 集")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(.black.opacity(0.55), in: Capsule())
+                        .padding(6)
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            Text(drama.title)
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(.white)
-                .multilineTextAlignment(.leading)
-                .lineLimit(2, reservesSpace: true)
-            if let caption {
-                Text(caption)
-                    .font(.caption2)
-                    .foregroundStyle(DSInk.tertiary)
-                    .lineLimit(1)
             }
-        }
-        .frame(width: width)
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .frame(width: width)
+            .contentShape(Rectangle())
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel([drama.title, caption].compactMap { $0 }.joined(separator: "，"))
+            .accessibilityAddTraits(.isButton)
     }
 }
 
@@ -719,6 +709,195 @@ struct ShortPlatformPanel: View {
     }
 }
 
+// MARK: - 吸顶片单栏、叠卡（用户要求 2026-12-15：照 Adobe Creative Cloud「creativity-and-design」那页从首屏滑到
+//   「All you need for all you make」那一段的动效和版式）
+//   · 片单栏：平时是一条铺满的平栏；滑过去吸在顶上时变成悬浮的圆角毛玻璃卡（左右缩进 10、圆角 22、半透明），
+//     左边多出当前平台的小圆章。到点切换、用弹簧过渡（只在吸上 / 放开那一下重算页面）
+//   · 叠卡：这一页最前面几部做成大卡（名字、整幅封面、简介、播放钮），滑的时候每张到了片单栏下面就吸住，下一张从下面盖上来；
+//     被盖住的往里缩一点、变暗，上沿露出一条（一张比一张窄）；最后一张到位以后整叠一起滑走。
+//     位置用 visualEffect 按滚动算（滑的时候不重算页面）
+
+/// 片单栏吸住以后的下沿（滚动区坐标），叠卡吸在它下面；单独一个小对象，变了只重算叠卡，不重算整页
+@MainActor
+@Observable
+final class ShortScrollMetrics {
+    var barBottom: CGFloat = 0
+}
+
+struct ShortStickyBar: View {
+    let platform: ShortPlatform
+    let current: String
+    @Binding var feedKey: String
+    let pinned: Bool
+    let margin: CGFloat
+    let extra: CGFloat
+    let metrics: ShortScrollMetrics
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: pinned ? 22 : 0, style: .continuous)
+        HStack(spacing: 12) {
+            if pinned {
+                ShortPlatformBadge(platform: platform, size: 26)
+                    .transition(.scale(scale: 0.5).combined(with: .opacity))
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 22) {
+                    ForEach(platform.feeds, id: \.key) { f in
+                        let on = f.key == current
+                        Button { feedKey = f.key } label: {
+                            Text(f.name)
+                                .font(ShortStyle.text(15, on ? .semibold : .medium, relativeTo: .subheadline))
+                                .foregroundStyle(on ? Color.white : DSInk.tertiary)
+                                .padding(.vertical, 5)
+                                .overlay(alignment: .bottom) {
+                                    if on { Capsule().fill(Color.white).frame(height: 2.5).offset(y: 5) }
+                                }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(on ? .isSelected : [])
+                    }
+                }
+                .padding(.vertical, 8)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        }
+        .padding(.horizontal, pinned ? 14 : margin)
+        .frame(height: 50)
+        .background {
+            if pinned { shape.fill(.ultraThinMaterial) } else { shape.fill(Color.black) }
+        }
+        .overlay(shape.strokeBorder(Color.white.opacity(pinned ? 0.1 : 0), lineWidth: 1))
+        .clipShape(shape)
+        .environment(\.colorScheme, .dark)
+        .padding(.horizontal, pinned ? 10 : 0)
+        .padding(.top, pinned ? 6 : 0)
+        .padding(.trailing, extra)
+        // 记下它到过的最高处（吸住时就停在那儿）：叠卡吸在这下面
+        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .scrollView).maxY } action: { v in
+            if metrics.barBottom == 0 || v < metrics.barBottom - 0.5 { metrics.barBottom = v }
+        }
+    }
+}
+
+struct ShortFeatureStack: View {
+    let dramas: [ShortDrama]
+    let platform: String
+    let width: CGFloat
+    let metrics: ShortScrollMetrics
+
+    static let gap: CGFloat = 18
+    /// 被盖住的那几张上沿露出多少
+    static let peek: CGFloat = 12
+
+    var body: some View {
+        let w = min(width, 560)
+        let h = min(w, 520) + 172
+        let n = dramas.count
+        let gap = Self.gap
+        let peek = Self.peek
+        let top = metrics.barBottom + 10
+        VStack(spacing: gap) {
+            ForEach(Array(dramas.enumerated()), id: \.element.id) { i, d in
+                NavigationLink(value: Route.shortWatch(ShortWatchTarget(platform: platform, drama: d))) {
+                    ShortFeatureCard(drama: d, height: h)
+                }
+                .buttonStyle(PressableStyle())
+                .visualEffect { content, proxy in
+                    let minY = proxy.frame(in: .scrollView).minY
+                    let stick = top + CGFloat(i) * peek
+                    let maxOff = CGFloat(n - 1 - i) * (h + gap - peek)
+                    let off = min(max(0, stick - minY), maxOff)
+                    let depth = off / (h + gap)
+                    return content
+                        .offset(y: off)
+                        .scaleEffect(1 - depth * 0.06, anchor: .top)
+                        .brightness(-depth * 0.22)
+                }
+                .zIndex(Double(i))
+            }
+        }
+        .frame(width: w)
+        .frame(maxWidth: .infinity)
+    }
+}
+
+/// 叠卡里的一张：照 Adobe 那张「Video」卡——上面名字，中间整幅封面（左右顶边、圆角），下面一句简介和白色播放钮
+struct ShortFeatureCard: View {
+    let drama: ShortDrama
+    let height: CGFloat
+
+    private var blurb: String {
+        if let intro = drama.intro { return intro }
+        if let tags = drama.tags, !tags.isEmpty { return tags.joined(separator: " · ") }
+        return "从第 1 集开始看"
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 28, style: .continuous)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(drama.title)
+                    .font(ShortStyle.title(22, relativeTo: .title2))
+                    .tracking(-0.3)
+                    .foregroundStyle(.white)
+                    .lineLimit(2)
+                Spacer(minLength: 8)
+                if let n = drama.eps, n > 0 {
+                    Text("\(n) 集")
+                        .font(ShortStyle.text(12, .semibold, relativeTo: .caption1))
+                        .foregroundStyle(DSInk.secondary)
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 20)
+            .padding(.bottom, 16)
+            Color.clear
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay { RemoteImage(url: drama.coverURL, maxPixel: 1000) }
+                .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+            HStack(spacing: 14) {
+                Text(blurb)
+                    .font(ShortStyle.text(14, relativeTo: .subheadline))
+                    .lineSpacing(2)
+                    .foregroundStyle(.white.opacity(0.85))
+                    .lineLimit(2)
+                Spacer(minLength: 8)
+                Image(systemName: "play.fill")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(ShortStyle.accent)
+                    .frame(width: 46, height: 46)
+                    .background(Color.white, in: Circle())
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 16)
+        }
+        .frame(height: height)
+        .background(Color(white: 0.075), in: shape)
+        .clipShape(shape)
+        .contentShape(shape)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// 选平台的面板开着：下面模糊变暗，点一下收起
+private struct ShortPickerDim: ViewModifier {
+    @Binding var open: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .blur(radius: open ? 8 : 0)
+            .opacity(open ? 0.4 : 1)
+            .allowsHitTesting(!open)
+            .overlay {
+                if open {
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onTapGesture { withAnimation(ShortPlatformPicker.spring) { open = false } }
+                }
+            }
+    }
+}
+
 // MARK: - 短剧首页
 
 struct ShortsHomeView: View {
@@ -741,6 +920,10 @@ struct ShortsHomeView: View {
     @State private var results: [ShortDrama]?
     @State private var searchError: String?
     @State private var reload = 0
+    /// 片单栏吸在顶上了（Adobe 那页的悬浮卡）、它在内容里原本在哪、叠卡吸在哪
+    @State private var barPinned = false
+    @State private var barAnchor: CGFloat = .greatestFiniteMagnitude
+    @State private var scrollMetrics = ShortScrollMetrics()
 
     private var platform: ShortPlatform? { store.platform }
     private var feed: String {
@@ -753,14 +936,22 @@ struct ShortsHomeView: View {
             let m = DSMetrics(width: geo.size.width, leadingInset: geo.safeAreaInsets.leading, trailingInset: geo.safeAreaInsets.trailing, height: geo.size.height)
             let extra = Self.freedColumn(geo.safeAreaInsets)
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
+                LazyVStack(alignment: .leading, spacing: 16, pinnedViews: [.sectionHeaders]) {
                     content(m, width: max(0, geo.size.width - m.margin * 2), extra: extra)
                 }
                 .padding(.top, 8)
                 .padding(.bottom, 40)
+                .coordinateSpace(.named("shortsHome"))
             }
             .scrollDismissesKeyboard(.immediately)
             .ignoresSafeArea(.container, edges: extra > 0 ? .trailing : [])
+            // 滑过片单栏原本的位置：它吸上去、变成悬浮卡（只在这一下切换，不是每一帧）
+            .onScrollGeometryChange(for: Bool.self) { g in
+                g.contentOffset.y + g.contentInsets.top > barAnchor + 15
+            } action: { _, now in
+                withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) { barPinned = now }
+            }
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { _ in scrollMetrics.barBottom = 0 }
         }
         .background(Color.black)
         // 场景感知（用户要求）：进短剧，自己画的导航胶囊滑出去、淡掉；离开再回来
@@ -829,44 +1020,58 @@ struct ShortsHomeView: View {
                 .padding(.trailing, extra)
                 .padding(.bottom, 2)
                 .zIndex(1)
-            VStack(alignment: .leading, spacing: 16) {
-                if !submitted.isEmpty {
+            if !submitted.isEmpty {
+                VStack(alignment: .leading, spacing: 16) {
                     searchBlock(m, width: width, extra: extra)
-                } else {
-                    if let p = platform, p.feeds.count > 1 { feedTabs(p, m).padding(.trailing, extra) }
-                    if let note = languageNote {
-                        Text(note).font(ShortStyle.text(12, relativeTo: .caption1)).foregroundStyle(DSInk.tertiary)
-                            .padding(.horizontal, m.margin)
-                            .padding(.trailing, extra)
-                    }
-                    ShortsWaterfall(slots: slots, width: Self.flowWidth(width, m, extra), onNearEnd: { Task { await nextPage() } })
-                        .padding(.leading, m.margin)
-                        .padding(.trailing, extra > 0 ? 14 : m.margin)
-                        .opacity(refreshing ? 0.35 : 1)
-                        .animation(.easeOut(duration: 0.18), value: refreshing)
-                    footer(m).padding(.trailing, extra)
                 }
-            }
-            // 面板开着：下面模糊变暗，点一下收起
-            .blur(radius: pickerOpen ? 8 : 0)
-            .opacity(pickerOpen ? 0.4 : 1)
-            .allowsHitTesting(!pickerOpen)
-            .overlay {
-                if pickerOpen {
-                    Color.clear
-                        .contentShape(Rectangle())
-                        .onTapGesture { withAnimation(ShortPlatformPicker.spring) { pickerOpen = false } }
+                .modifier(ShortPickerDim(open: $pickerOpen))
+            } else {
+                // 片单栏在内容里原本的位置（滑过它就吸上去）
+                Color.clear
+                    .frame(height: 0)
+                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("shortsHome")).minY } action: { barAnchor = $0 }
+                Section {
+                    VStack(alignment: .leading, spacing: 16) {
+                        if let note = languageNote {
+                            Text(note).font(ShortStyle.text(12, relativeTo: .caption1)).foregroundStyle(DSInk.tertiary)
+                                .padding(.horizontal, m.margin)
+                                .padding(.trailing, extra)
+                        }
+                        if !featured.isEmpty {
+                            ShortFeatureStack(dramas: featured, platform: platform?.id ?? "", width: Self.flowWidth(width, m, extra),
+                                              metrics: scrollMetrics)
+                                .padding(.leading, m.margin)
+                                .padding(.trailing, extra > 0 ? 14 : m.margin)
+                                .padding(.bottom, 8)
+                                .opacity(refreshing ? 0.35 : 1)
+                        }
+                        ShortsWaterfall(slots: slots, width: Self.flowWidth(width, m, extra), onNearEnd: { Task { await nextPage() } })
+                            .padding(.leading, m.margin)
+                            .padding(.trailing, extra > 0 ? 14 : m.margin)
+                            .opacity(refreshing ? 0.35 : 1)
+                            .animation(.easeOut(duration: 0.18), value: refreshing)
+                        footer(m).padding(.trailing, extra)
+                    }
+                    .modifier(ShortPickerDim(open: $pickerOpen))
+                } header: {
+                    if let p = platform {
+                        ShortStickyBar(platform: p, current: feed, feedKey: $feedKey, pinned: barPinned,
+                                       margin: m.margin, extra: extra, metrics: scrollMetrics)
+                    }
                 }
             }
         }
     }
+
+    /// 叠卡：这一页最前面 3 部做成大卡（片单够多才放，不然整页都是叠卡）
+    private var featured: [ShortDrama] { items.count >= 8 ? Array(items.prefix(3)) : [] }
 
 
     /// 瀑布流：最近看的那部（「继续看」）+ 这一页的片单
     private var slots: [ShortFlowSlot] {
         let pid = platform?.id ?? ""
         let resume = store.history.first.map { [ShortFlowSlot.resume($0)] } ?? []
-        return resume + items.map { ShortFlowSlot.drama($0, platform: pid, progress: store.progress(pid, $0.id)) }
+        return resume + items.dropFirst(featured.count).map { ShortFlowSlot.drama($0, platform: pid, progress: store.progress(pid, $0.id)) }
     }
 
     /// 这家没有选的语言时说一声（后端退到了别的）
@@ -875,26 +1080,6 @@ struct ShortsHomeView: View {
         let want = ShortsStore.languageName(store.lang) ?? store.lang
         if shown.isEmpty { return "\(p.name) 没有\(want)的版本" }
         return "\(p.name) 没有\(want)的版本，现在是\(ShortsStore.languageName(shown) ?? shown)"
-    }
-
-    private func feedTabs(_ p: ShortPlatform, _ m: DSMetrics) -> some View {
-        HStack(spacing: 22) {
-            ForEach(p.feeds, id: \.key) { f in
-                let on = f.key == feed
-                Button { feedKey = f.key } label: {
-                    Text(f.name)
-                        .font(ShortStyle.text(15, on ? .semibold : .medium, relativeTo: .subheadline))
-                        .foregroundStyle(on ? Color.white : DSInk.tertiary)
-                        .padding(.vertical, 5)
-                        .overlay(alignment: .bottom) {
-                            if on { Capsule().fill(Color.white).frame(height: 2.5).offset(y: 5) }
-                        }
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(on ? .isSelected : [])
-            }
-        }
-        .padding(.horizontal, m.margin)
     }
 
     @ViewBuilder
