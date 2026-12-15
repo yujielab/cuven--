@@ -1,0 +1,9 @@
+// Cuven 直播转播（live.cuven.us）。说明见 live/README.md
+{
+  "name": "cuven-live",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-01",
+  "routes": [{ "pattern": "live.cuven.us", "custom_domain": true }],
+  "workers_dev": false,
+  "observability": { "enabled": true }
+}

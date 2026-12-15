@@ -9,6 +9,7 @@ PikPak 云下载、清洗、批量传进 Dropbox。传到以后，App 里就能�
 | --- | --- |
 | 片库与播放（Stream Worker） | stream.cuven.online（优选入口 edge1 / edge2.cuven.online，加速节点 pass.cuven.us） |
 | 网页版 | tv.cuven.us |
+| 直播转播 | live.cuven.us（频道表、源、开通的账户在 security.cuven.us） |
 | Cuven 账户、光学配对、云端同步 | security.cuven.us（Worker 源码不在这个公开仓库里；App、网页版、Windows 版都用它。旧的 check.cuven.us 2026-12-14 摘掉了域名，旧 Worker 和数据留着） |
 | 请求添加 / 索引库 / 传输 | tj.cuven.us / lb.cuven.us / transfer.cuven.us |
 
@@ -20,6 +21,7 @@ PikPak 云下载、清洗、批量传进 Dropbox。传到以后，App 里就能�
 | `web/` | 网页版（tv.cuven.us，Worker `cuven-tv`）：单文件 SPA `index.html`，加上光学配对的 `pair.js`、`pair-density.png` | 本文「网页版」「部署」 |
 | `ios/` | 原生 iOS App「Cuven max」：SwiftUI + Metal，`CuvenLighting` 光影框架，UI 测试 | 本文「iOS App」；[设计规则](docs/ios-design.md)、[光影框架](docs/ios-lighting.md) |
 | `windows/` | 原生 Windows App：WinUI 3，加上自研播放管线（WinHTTP → FFmpeg → D3D11VA → HLSL 色调映射 / 杜比视界 5 → WASAPI） | [windows/README.md](windows/README.md) |
+| `live/` | 直播转播 Worker（live.cuven.us）：解开账户服务签的通行证，转 IPTV 的 HLS 直播、改写播放列表 | [live/README.md](live/README.md) |
 | `audio-tx/` | 可选的转码 Worker：DTS / TrueHD / Opus / Vorbis / MP2 / MP3 / PCM → AC-3 5.1（精简 FFmpeg 编成 WASM） | 本文「可选：DTS / TrueHD 转码 Worker」 |
 | `index/` | Cuven ᴿ 索引库 Worker（lb.cuven.us）：论坛 → TMDB → R2 索引，对照片库标出缺片，给请求添加推 PikPak | [index/README.md](index/README.md) |
 | `request/` | 请求添加 Worker（tj.cuven.us）：五步流程、请求篮、智能凑批、App 接口、控制面板 | [request/README.md](request/README.md) |

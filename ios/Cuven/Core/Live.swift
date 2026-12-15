@@ -1,0 +1,386 @@
+import AVFoundation
+import AVKit
+import Foundation
+import Observation
+
+// 直播（用户要求 2026-12-15：「帮我在 Cuven Max 中添加 IPTV 源提供的节目或流媒体」「自研转播，支持尽可能多的 iptv」）。
+// 频道表从账户服务来（security.cuven.us /v1/live/channels，只给控制台里开通了直播的账户）；放的时候要一组转播地址
+// （/v1/live/play → https://live.cuven.us/v/<通行证>/index.m3u8，源站地址和账号都在后端）。
+// 一个台有几条流：第一条放不出来（出错、12 秒还没起来）就自动换下一条。收藏、最近看过存本机，也同步到云端（集合 live）。
+
+struct LiveChannel: Codable, Identifiable, Hashable, Sendable {
+    let id: String
+    /// 台名
+    let n: String
+    /// 台标
+    let l: String?
+    /// 国家或地区（两个字母）
+    let c: String?
+    /// 分类
+    let g: [String]?
+    /// 画质（竖向像素，比如 1080）
+    let q: Int?
+    /// 能放的流有几条
+    let s: Int
+
+    var name: String { n }
+    var logo: URL? { l.flatMap { URL(string: $0) } }
+    var country: String? { c }
+    var categories: [String] { g ?? [] }
+
+    /// 「1080p」「720p」
+    var qualityLabel: String? {
+        guard let q, q > 0 else { return nil }
+        return q >= 2160 ? "4K" : "\(q)p"
+    }
+
+    /// 国家或地区的名字（系统按当前语言给）
+    static func regionName(_ code: String?) -> String? {
+        guard let code, !code.isEmpty else { return nil }
+        return Locale.current.localizedString(forRegionCode: code) ?? code
+    }
+
+    /// 列表里第二行：国家 · 分类 · 画质
+    var detail: String {
+        [Self.regionName(c), g?.first, qualityLabel].compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
+struct LiveCatalog: Codable, Sendable {
+    let at: Double
+    let channels: [LiveChannel]
+}
+
+/// 国家或分类，和它下面有几个台
+struct LiveCount: Identifiable, Hashable, Sendable {
+    let key: String
+    let count: Int
+    var id: String { key }
+}
+
+/// 浏览的入口：某个国家、某个分类、收藏、最近
+enum LiveFilter: Hashable, Sendable {
+    case country(String)
+    case category(String)
+    case favorites
+    case recents
+
+    var title: String {
+        switch self {
+        case .country(let c): LiveChannel.regionName(c) ?? c
+        case .category(let g): g
+        case .favorites: "收藏的频道"
+        case .recents: "最近看过"
+        }
+    }
+}
+
+/// 看某一个台；context 是从哪一串里点进来的（上一个 / 下一个台、旁边的频道列表）
+struct LiveWatchTarget: Hashable, Sendable {
+    let id: String
+    let context: [String]
+}
+
+@MainActor
+@Observable
+final class LiveStore {
+    static let shared = LiveStore()
+
+    enum Access: Equatable { case unknown, allowed, denied }
+
+    private(set) var access: Access = .unknown
+    private(set) var channels: [LiveChannel] = []
+    private(set) var loading = false
+    private(set) var failure: String?
+    private(set) var favorites: [String] = []
+    private(set) var recents: [String] = []
+    /// 国家和地区（台多的在前）、分类（台多的在前）：频道表换了才重算
+    private(set) var regions: [LiveCount] = []
+    private(set) var categories: [LiveCount] = []
+
+    @ObservationIgnored private var byID: [String: LiveChannel] = [:]
+    @ObservationIgnored private var loadedAt: Date?
+    @ObservationIgnored private var owner: String?
+    @ObservationIgnored private var syncTask: Task<Void, Never>?
+
+    private static let prefsKey = "cuven_live_prefs"
+    private static var cacheURL: URL? {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?.appendingPathComponent("live-catalog.json")
+    }
+
+    private struct Prefs: Codable {
+        var owner: String?
+        var fav: [String]
+        var recent: [String]
+        /// 上次改的时间（毫秒）：和云端那份比，新的那份赢
+        var at: Double
+    }
+
+    init() {
+        if let d = UserDefaults.standard.data(forKey: Self.prefsKey), let p = try? JSONDecoder().decode(Prefs.self, from: d) {
+            owner = p.owner
+            favorites = p.fav
+            recents = p.recent
+            prefsAt = p.at
+        }
+        // 上次的频道表先摆出来（同一个账户的），后台再刷新
+        if let url = Self.cacheURL, let d = try? Data(contentsOf: url), let c = try? JSONDecoder().decode(LiveCatalog.self, from: d),
+           owner != nil, owner == TokenBroker.stored()?.userId {
+            setChannels(c.channels)
+            access = .allowed
+        }
+    }
+
+    @ObservationIgnored private var prefsAt: Double = 0
+
+    func channel(_ id: String) -> LiveChannel? { byID[id] }
+    func isFavorite(_ id: String) -> Bool { favorites.contains(id) }
+
+    private func setChannels(_ list: [LiveChannel]) {
+        channels = list
+        byID = Dictionary(list.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        var rc: [String: Int] = [:]
+        var gc: [String: Int] = [:]
+        for ch in list {
+            if let c = ch.c { rc[c, default: 0] += 1 }
+            for g in ch.categories { gc[g, default: 0] += 1 }
+        }
+        regions = rc.map { LiveCount(key: $0.key, count: $0.value) }.sorted { $0.count > $1.count || ($0.count == $1.count && $0.key < $1.key) }
+        categories = gc.map { LiveCount(key: $0.key, count: $0.value) }.sorted { $0.count > $1.count || ($0.count == $1.count && $0.key < $1.key) }
+    }
+
+    /// 打开主页、直播页时：半小时内刷新过就不再取（频道表一两兆）
+    func refreshIfNeeded() async {
+        let uid = TokenBroker.stored()?.userId
+        if uid != owner {
+            // 换了账户：上一个账户的东西不留
+            owner = uid
+            access = .unknown
+            setChannels([])
+            favorites = []
+            recents = []
+            prefsAt = 0
+            loadedAt = nil
+            savePrefs(push: false)
+        }
+        if let t = loadedAt, Date().timeIntervalSince(t) < 1800, access != .unknown { return }
+        await refresh()
+    }
+
+    func refresh() async {
+        guard !loading, TokenBroker.stored() != nil else { return }
+        loading = true
+        defer { loading = false }
+        switch await SecurityAPI.authed("GET", "/v1/live/channels", timeout: 40) {
+        case .success(let data):
+            guard let c = try? JSONDecoder().decode(LiveCatalog.self, from: data) else {
+                failure = "频道表读不出来，请稍后再试"
+                return
+            }
+            setChannels(c.channels)
+            access = .allowed
+            failure = nil
+            loadedAt = Date()
+            if let url = Self.cacheURL { try? data.write(to: url, options: .atomic) }
+            await pullPrefs()
+        case .failure(let f):
+            if f.status == 403, f.code == "live_not_enabled" {
+                access = .denied
+                setChannels([])
+                loadedAt = Date()
+                if let url = Self.cacheURL { try? FileManager.default.removeItem(at: url) }
+            } else if !f.isNetwork {
+                failure = f.message
+            }
+        }
+    }
+
+    struct PlayReply: Decodable, Sendable {
+        let id: String
+        let name: String
+        let logo: String?
+        let urls: [String]
+    }
+
+    func playURLs(_ id: String) async -> Result<[URL], SecurityAPI.Failure> {
+        switch await SecurityAPI.authedJSON("POST", "/v1/live/play", ["id": id], as: PlayReply.self) {
+        case .success(let r):
+            let urls = r.urls.compactMap { URL(string: $0) }
+            return urls.isEmpty ? .failure(SecurityAPI.Failure(status: 404, code: "no_stream", message: "这个台现在没有能放的流")) : .success(urls)
+        case .failure(let f):
+            return .failure(f)
+        }
+    }
+
+    // MARK: 收藏、最近看过
+
+    func toggleFavorite(_ id: String) {
+        if let i = favorites.firstIndex(of: id) { favorites.remove(at: i) } else { favorites.insert(id, at: 0) }
+        savePrefs(push: true)
+    }
+
+    func noteWatched(_ id: String) {
+        recents.removeAll { $0 == id }
+        recents.insert(id, at: 0)
+        if recents.count > 30 { recents.removeLast(recents.count - 30) }
+        savePrefs(push: true)
+    }
+
+    private func savePrefs(push: Bool) {
+        if push { prefsAt = Date().timeIntervalSince1970 * 1000 }
+        let p = Prefs(owner: owner, fav: favorites, recent: recents, at: prefsAt)
+        if let d = try? JSONEncoder().encode(p) { UserDefaults.standard.set(d, forKey: Self.prefsKey) }
+        guard push else { return }
+        // 改完 2 秒没再改才往云端写一次（直接盖：一个人用，新的那份赢）
+        syncTask?.cancel()
+        let body = (try? JSONSerialization.data(withJSONObject: ["fav": favorites, "recent": recents, "at": prefsAt])) ?? Data("{}".utf8)
+        syncTask = Task {
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            _ = await CloudData.put("live", raw: body, base: .overwrite)
+        }
+    }
+
+    private func pullPrefs() async {
+        guard case .success(let doc) = await CloudData.get("live"), let v = doc.value,
+              let o = (try? JSONSerialization.jsonObject(with: v)) as? [String: Any] else { return }
+        let at = (o["at"] as? Double) ?? 0
+        guard at > prefsAt else { return }
+        favorites = o["fav"] as? [String] ?? []
+        recents = o["recent"] as? [String] ?? []
+        prefsAt = at
+        savePrefs(push: false)
+    }
+}
+
+// MARK: - 放
+
+/// 直播的播放器：一个台的几条流按顺序试；出错或者 12 秒还没放起来就换下一条，全不行就说一声
+@MainActor
+@Observable
+final class LivePlayback {
+    static let shared = LivePlayback()
+
+    enum State: Equatable { case idle, loading, playing, failed(String) }
+
+    let player: AVPlayer = {
+        let p = AVPlayer()
+        p.automaticallyWaitsToMinimizeStalling = true
+        p.allowsExternalPlayback = true
+        return p
+    }()
+
+    private(set) var current: LiveChannel?
+    private(set) var state: State = .idle
+    /// 第几条流（从 1 数，给界面说「换到第 2 条」）
+    private(set) var streamNumber = 0
+    private(set) var streamCount = 0
+    /// 画中画开着：离开看台的页面也接着放
+    var inPiP = false
+
+    @ObservationIgnored private var urls: [URL] = []
+    @ObservationIgnored private var index = 0
+    @ObservationIgnored private var statusObs: NSKeyValueObservation?
+    @ObservationIgnored private var controlObs: NSKeyValueObservation?
+    @ObservationIgnored private var failObs: NSObjectProtocol?
+    @ObservationIgnored private var watchdog: Task<Void, Never>?
+    @ObservationIgnored private var token = 0
+
+    func play(_ ch: LiveChannel) {
+        token += 1
+        let mine = token
+        current = ch
+        state = .loading
+        streamNumber = 0
+        streamCount = 0
+        stopItem()
+        LiveStore.shared.noteWatched(ch.id)
+        Task {
+            let r = await LiveStore.shared.playURLs(ch.id)
+            guard mine == token else { return }
+            switch r {
+            case .success(let list):
+                urls = list
+                streamCount = list.count
+                start(0, mine)
+            case .failure(let f):
+                state = .failed(f.isNetwork ? "网络连接异常，请重试" : f.message)
+            }
+        }
+    }
+
+    func retry() {
+        if let c = current { play(c) }
+    }
+
+    func stop() {
+        token += 1
+        stopItem()
+        current = nil
+        state = .idle
+    }
+
+    private func stopItem() {
+        clearObservers()
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+    }
+
+    private func clearObservers() {
+        watchdog?.cancel()
+        statusObs = nil
+        controlObs = nil
+        if let o = failObs { NotificationCenter.default.removeObserver(o) }
+        failObs = nil
+    }
+
+    /// 这条流放不了：还是这一条的话换下一条
+    private func fail(_ i: Int, _ mine: Int) {
+        guard mine == token, index == i else { return }
+        start(i + 1, mine)
+    }
+
+    private func controlChanged(_ i: Int, _ mine: Int) {
+        guard mine == token, index == i, player.timeControlStatus == .playing else { return }
+        state = .playing
+        watchdog?.cancel()
+    }
+
+    private func start(_ i: Int, _ mine: Int) {
+        guard mine == token else { return }
+        guard i < urls.count else {
+            state = .failed("这个台现在放不了（\(urls.count) 条流都没放起来），过一会儿再试，或者换个台")
+            return
+        }
+        index = i
+        streamNumber = i + 1
+        clearObservers()
+        let item = AVPlayerItem(url: urls[i])
+        item.preferredForwardBufferDuration = 6
+        if let c = current {
+            let title = AVMutableMetadataItem()
+            title.identifier = .commonIdentifierTitle
+            title.value = c.name as NSString
+            title.extendedLanguageTag = "und"
+            item.externalMetadata = [title]
+        }
+        statusObs = item.observe(\.status, options: [.new]) { [weak self] it, _ in
+            guard it.status == .failed else { return }
+            Task { @MainActor [weak self] in self?.fail(i, mine) }
+        }
+        controlObs = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor [weak self] in self?.controlChanged(i, mine) }
+        }
+        failObs = NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.fail(i, mine) }
+        }
+        state = .loading
+        player.replaceCurrentItem(with: item)
+        player.play()
+        watchdog = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(12))
+            guard let self, !Task.isCancelled, self.state != .playing else { return }
+            self.fail(i, mine)
+        }
+    }
+}
