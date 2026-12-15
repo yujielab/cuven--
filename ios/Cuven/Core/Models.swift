@@ -512,6 +512,10 @@ enum Route: Hashable {
     case live
     case liveList(LiveFilter)
     case liveWatch(LiveWatchTarget)
+    /// 短剧（UI/ShortsViews.swift）：首页、收藏的 / 看过的、看某一部
+    case shorts
+    case shortsSaved(ShortSaved)
+    case shortWatch(ShortWatchTarget)
 }
 
 /// 「全部影片」下面「电影 ›」「剧集 ›」打开的分类页（用户要求：可立即播放、可申请各自一页，电视剧和电影分开，UI 和布局照专区）。

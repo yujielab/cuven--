@@ -78,10 +78,10 @@ struct LibraryView: View {
                                     ShowcaseHeader(top: top, margin: margin).allowsHitTesting(false)
                                 }
                             }
-                            // 开通了直播的账户：右上角一个「直播」（跟着第一章一起滚走）
+                            // 开通了直播 / 短剧的账户：右上角「短剧」「直播」（跟着第一章一起滚走）
                             .overlay(alignment: .topTrailing) {
                                 if e.lap == 0 && e.video.path == feed.first?.video.path {
-                                    LiveExplorePill(top: top, trailing: DSMetrics(width: geo.size.width).margin + trail)
+                                    ExploreQuickLinks(top: top, trailing: DSMetrics(width: geo.size.width).margin + trail)
                                 }
                             }
                         }
@@ -113,7 +113,10 @@ struct LibraryView: View {
         // 打开资料库时把没查过的接着查（单独起一个任务：切走标签不打断它，正在查就什么也不做）
         .onAppear { Task { await model.scanTrailers() } }
         // 直播：开没开通（决定右上角的「直播」出不出来）
-        .task { await LiveStore.shared.refreshIfNeeded() }
+        .task {
+            await LiveStore.shared.refreshIfNeeded()
+            await ShortsStore.shared.refreshIfNeeded()
+        }
     }
 
     /// 有预告片的电影：按资料库的顺序；这一屏上已经排好的保持原位，新查到的接在后面
