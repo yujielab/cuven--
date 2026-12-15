@@ -485,6 +485,9 @@ final class ShortPlayback {
     private(set) var hasSubtitles = false
     /// 画面宽高比（竖屏短剧多是 9:16；界面用它决定铺满还是留黑边）
     private(set) var videoAspect: CGFloat = 9.0 / 16.0
+    /// 这一集加载到哪一步了（给加载动画的进度环）：要地址 0.08 → 拿到地址 0.35 → 播放器就绪 0.6 → 缓冲够 3 秒 0.96 → 放起来 1。
+    /// 一集之内只增不减（换地址重试也不往回退）
+    private(set) var loadProgress: Double = 0
 
     /// 一集放完：界面翻到下一集（参数是放完的那一集）
     @ObservationIgnored var onEnded: ((Int) -> Void)?
@@ -496,6 +499,7 @@ final class ShortPlayback {
     @ObservationIgnored private var resumeAt: Double = 0
     @ObservationIgnored private var statusObs: NSKeyValueObservation?
     @ObservationIgnored private var controlObs: NSKeyValueObservation?
+    @ObservationIgnored private var rangesObs: NSKeyValueObservation?
     @ObservationIgnored private var failObs: NSObjectProtocol?
     @ObservationIgnored private var endObs: NSObjectProtocol?
     @ObservationIgnored private var timeObs: Any?
@@ -535,6 +539,7 @@ final class ShortPlayback {
         userPaused = false
         sawNoPicture = false
         resumeAt = resume
+        loadProgress = 0.08
         state = .loading
         stopItem()
         Task {
@@ -550,6 +555,7 @@ final class ShortPlayback {
             case .success(let i):
                 info = i
                 urls = i.urls.compactMap { URL(string: $0) }
+                loadProgress = max(loadProgress, 0.35)
                 start(0, mine)
                 if let s = i.subs.first, let u = URL(string: s.url) {
                     hasSubtitles = true
@@ -680,6 +686,7 @@ final class ShortPlayback {
         watchdog?.cancel()
         statusObs = nil
         controlObs = nil
+        rangesObs = nil
         if let o = failObs { NotificationCenter.default.removeObserver(o) }
         if let o = endObs { NotificationCenter.default.removeObserver(o) }
         failObs = nil
@@ -695,6 +702,7 @@ final class ShortPlayback {
 
     private func ready(_ i: Int, _ mine: Int) {
         guard mine == token, index == i else { return }
+        loadProgress = max(loadProgress, 0.6)
         if resumeAt > 3 {
             let t = resumeAt
             resumeAt = 0
@@ -707,10 +715,17 @@ final class ShortPlayback {
     private func controlChanged(_ i: Int, _ mine: Int) {
         guard mine == token, index == i else { return }
         if player.timeControlStatus == .playing, state == .loading {
+            loadProgress = 1
             state = .playing
             watchdog?.cancel()
             if let next = info?.next { prefetch(next) }
         }
+    }
+
+    /// 缓冲了多少秒：3 秒算够（进度 0.6 → 0.96）
+    private func buffered(_ secs: Double, _ i: Int, _ mine: Int) {
+        guard mine == token, index == i, state == .loading, secs.isFinite else { return }
+        loadProgress = max(loadProgress, min(0.96, 0.6 + 0.36 * min(1, secs / 3)))
     }
 
     private func ended(_ i: Int, _ mine: Int) {
@@ -750,6 +765,10 @@ final class ShortPlayback {
         }
         controlObs = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
             Task { @MainActor [weak self] in self?.controlChanged(i, mine) }
+        }
+        rangesObs = item.observe(\.loadedTimeRanges, options: [.new]) { [weak self] it, _ in
+            let secs = it.loadedTimeRanges.reduce(0.0) { $0 + $1.timeRangeValue.duration.seconds }
+            Task { @MainActor [weak self] in self?.buffered(secs, i, mine) }
         }
         failObs = NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main) { [weak self] _ in
             Task { @MainActor [weak self] in self?.fail(i, mine) }

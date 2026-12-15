@@ -446,41 +446,32 @@ struct ShortPlatformBadge: View {
     }
 }
 
-/// 胶囊的位置：面板挂在它下面
-struct ShortPickerAnchor: PreferenceKey {
-    static let defaultValue: Anchor<CGRect>? = nil
-    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
-        value = value ?? nextValue()
-    }
-}
-
-/// 模糊着淡入淡出（面板收起时像参考视频那样化开）
-struct ShortBlurFade: ViewModifier {
-    let active: Bool
-
-    func body(content: Content) -> some View {
-        content
-            .blur(radius: active ? 16 : 0)
-            .opacity(active ? 0 : 1)
-            .scaleEffect(active ? 0.94 : 1, anchor: .top)
-    }
-}
-
-extension AnyTransition {
-    static var shortBlurFade: AnyTransition {
-        .modifier(active: ShortBlurFade(active: true), identity: ShortBlurFade(active: false))
-    }
-}
-
+/// 选平台：一行名字（平台计数用户要求去掉了），下面一个液态玻璃胶囊；「+」展开的面板和胶囊在同一个 GlassEffectContainer 里，
+/// 玻璃从胶囊里长出来、收的时候又化回胶囊（参考视频逐帧分析：大圆角矩形 → 小圆角矩形 → 胶囊 → 融进上面的容器）。
+/// 面板里的字和玻璃分开走：开的时候玻璃先长、字后淡入；关的时候字先淡出（0.12 秒）、玻璃再收——不会有字被挤扁。
+/// 选中的那一家：它的圆章不淡出，从面板那一行单独飞进胶囊（matchedGeometryEffect），胶囊跟着弹宽；
+/// 圆章、胶囊、「+」转「×」都用同一个弹簧（mass 0.8、stiffness 340、damping 23）。
 struct ShortPlatformPicker: View {
     let ns: Namespace.ID
     @Binding var open: Bool
+    /// 面板的宽、最多多高（页面量了给）
+    let panelWidth: CGFloat
+    let panelMaxHeight: CGFloat
     private let store = ShortsStore.shared
+    @Namespace private var glass
+    /// 面板里的字（和没选中的圆章）亮着
+    @State private var contentShown = false
+    /// 正在飞进胶囊的那一家：它的圆章不跟着淡出
+    @State private var flying: String?
+    /// 收面板、换平台那半秒里不接新的点按
+    @State private var busy = false
 
-    static let spring = Animation.spring(response: 0.48, dampingFraction: 0.8)
+    /// 参考视频逐帧分析给的弹簧：阻尼比约 0.7，回弹 4% 上下
+    static let spring = Animation.interpolatingSpring(mass: 0.8, stiffness: 340, damping: 23)
 
     var body: some View {
         let current = store.platform
+        let panelHeight = ShortPlatformPanel.height(count: store.platforms.count, maxHeight: panelMaxHeight)
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 if let current {
@@ -500,53 +491,105 @@ struct ShortPlatformPicker: View {
                             .background(Color.white.opacity(0.14), in: Capsule())
                     }
                 }
-                Spacer(minLength: 8)
-                Text("\(store.platforms.count) 个平台")
-                    .font(ShortStyle.text(13, .medium, relativeTo: .footnote))
-                    .foregroundStyle(DSInk.tertiary)
             }
-            HStack(spacing: 10) {
-                HStack(spacing: 6) {
-                    HStack(spacing: -10) {
-                        ForEach(store.stackPlatforms) { p in
-                            let on = p.id == current?.id
-                            Button {
-                                withAnimation(Self.spring) { store.select(platform: p.id) }
-                            } label: {
-                                ShortPlatformBadge(platform: p)
-                                    .padding(2.5)
-                                    .background(Circle().fill(on ? Color.white : Color(white: 0.06)))
-                            }
-                            .buttonStyle(PressableStyle())
-                            .matchedGeometryEffect(id: p.id, in: ns)
-                            .zIndex(on ? 1 : 0)
-                            .transition(.scale(scale: 0.4).combined(with: .opacity))
-                            .accessibilityLabel(on ? "\(p.name)，正在看" : "换到 \(p.name)")
+            ZStack(alignment: .topTrailing) {
+                GlassEffectContainer(spacing: 18) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        pill(current)
+                            .glassEffect(.regular.interactive(), in: Capsule())
+                            .glassEffectID("pill", in: glass)
+                        if open {
+                            ShortPlatformPanel(ns: ns, contentShown: contentShown, flying: flying) { pick($0) }
+                                .frame(width: panelWidth, height: panelHeight)
+                                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+                                .glassEffectID("panel", in: glass)
                         }
                     }
-                    Button {
-                        withAnimation(Self.spring) { open.toggle() }
-                    } label: {
-                        Image(systemName: "plus")
-                            .font(.system(size: 17, weight: .bold))
-                            .foregroundStyle(open ? Color.white : ShortStyle.accent)
-                            .rotationEffect(.degrees(open ? 45 : 0))
-                            .frame(width: 42, height: 42)
-                            .background(Circle().fill(open ? ShortStyle.accent : Color.white))
-                            .overlay(Circle().strokeBorder(Color.white.opacity(open ? 0.28 : 0), lineWidth: 1))
-                    }
-                    .buttonStyle(PressableStyle())
-                    .accessibilityLabel(open ? "收起全部平台" : "全部平台")
                 }
-                .padding(5)
-                .background(ShortStyle.surface, in: Capsule())
-                .overlay(Capsule().strokeBorder(Color.white.opacity(0.06)))
-                .anchorPreference(key: ShortPickerAnchor.self, value: .bounds) { $0 }
-                Spacer(minLength: 0)
+                // 面板盖在片单上：往下占的地方只算胶囊那一行，不把片单推下去
+                .padding(.bottom, open ? -(panelHeight + 10) : 0)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
                 ShortsQuickActions()
             }
         }
         .sensoryFeedback(.selection, trigger: store.platformID)
+        .onChange(of: open) { _, o in
+            if !o { contentShown = false }
+        }
+    }
+
+    private func pill(_ current: ShortPlatform?) -> some View {
+        HStack(spacing: 6) {
+            HStack(spacing: -10) {
+                ForEach(store.stackPlatforms) { p in
+                    let on = p.id == current?.id
+                    Button {
+                        guard !busy else { return }
+                        withAnimation(Self.spring) { store.select(platform: p.id) }
+                    } label: {
+                        ShortPlatformBadge(platform: p)
+                            .padding(2.5)
+                            .background(Circle().fill(on ? Color.white : Color(white: 0.06)))
+                    }
+                    .buttonStyle(PressableStyle())
+                    .matchedGeometryEffect(id: p.id, in: ns)
+                    .zIndex(on ? 1 : 0)
+                    // 飞进来的那个一直是实的（参考：不透明度始终 100%）；挤掉的那个 0.15 秒淡出
+                    .transition(.asymmetric(insertion: .identity,
+                                            removal: .scale(scale: 0.5).combined(with: .opacity).animation(.easeOut(duration: 0.15))))
+                    .accessibilityLabel(on ? "\(p.name)，正在看" : "换到 \(p.name)")
+                }
+            }
+            Button(action: toggle) {
+                Image(systemName: "plus")
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundStyle(open ? Color.white : ShortStyle.accent)
+                    .rotationEffect(.degrees(open ? 45 : 0))
+                    .frame(width: 42, height: 42)
+                    .background(Circle().fill(open ? ShortStyle.accent : Color.white))
+                    .overlay(Circle().strokeBorder(Color.white.opacity(open ? 0.28 : 0), lineWidth: 1))
+            }
+            .buttonStyle(PressableStyle())
+            .accessibilityLabel(open ? "收起全部平台" : "全部平台")
+        }
+        .padding(5)
+    }
+
+    private func toggle() {
+        guard !busy else { return }
+        if open {
+            close()
+        } else {
+            withAnimation(Self.spring) { open = true }
+            // 玻璃先从胶囊里长出来，字再淡入
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(130))
+                guard open else { return }
+                withAnimation(.easeOut(duration: 0.2)) { contentShown = true }
+            }
+        }
+    }
+
+    /// 收：字先淡出，玻璃再化回胶囊；select 有值就在同一个弹簧里换平台（那家的圆章飞进胶囊）
+    private func close(select id: String? = nil) {
+        busy = true
+        flying = id
+        withAnimation(.easeIn(duration: 0.12)) { contentShown = false }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(100))
+            withAnimation(Self.spring) {
+                open = false
+                if let id { store.select(platform: id) }
+            }
+            try? await Task.sleep(for: .milliseconds(650))
+            flying = nil
+            busy = false
+        }
+    }
+
+    private func pick(_ p: ShortPlatform) {
+        guard !busy else { return }
+        close(select: p.id == store.platformID ? nil : p.id)
     }
 }
 
@@ -584,13 +627,21 @@ struct ShortsQuickActions: View {
     }
 }
 
-/// 「+」展开的面板：全部平台（全部 / 有中文），点一家就换过去
+/// 「+」展开的面板里的东西：全部平台（全部 / 有中文），点一家就换过去。玻璃是外面挂的（和胶囊在同一个容器里变形）
 struct ShortPlatformPanel: View {
     let ns: Namespace.ID
-    let maxHeight: CGFloat
+    /// 字亮着（开的时候后淡入、关的时候先淡出）
+    let contentShown: Bool
+    /// 正飞进胶囊的那家：它的圆章不淡出
+    let flying: String?
     var onPick: (ShortPlatform) -> Void
     @State private var chineseOnly = false
     private let store = ShortsStore.shared
+
+    /// 面板的高：按全部平台算（切「有中文」不变高，免得下面跟着跳），最多 maxHeight，多了在里面滚
+    static func height(count: Int, maxHeight: CGFloat) -> CGFloat {
+        min(maxHeight, 14 + 32 + 12 + CGFloat(count) * 56 + 14)
+    }
 
     var body: some View {
         let inStack = Set(store.stackPlatforms.map(\.id))
@@ -608,6 +659,7 @@ struct ShortPlatformPanel: View {
                 .pickerStyle(.segmented)
                 .frame(width: 140)
             }
+            .opacity(contentShown ? 1 : 0)
             ScrollView {
                 LazyVStack(spacing: 0) {
                     ForEach(list) { p in row(p, inStack: inStack.contains(p.id)) }
@@ -616,10 +668,6 @@ struct ShortPlatformPanel: View {
             .scrollIndicators(.hidden)
         }
         .padding(14)
-        .frame(height: min(maxHeight, 14 + 32 + 12 + CGFloat(list.count) * 56 + 14))
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).strokeBorder(Color.white.opacity(0.1)))
-        .shadow(color: .black.opacity(0.5), radius: 30, y: 14)
         .environment(\.colorScheme, .dark)
     }
 
@@ -630,6 +678,7 @@ struct ShortPlatformPanel: View {
                 // 不在胶囊里的那几家：圆章和胶囊里的同名，选中后从这儿飞进胶囊
                 ShortPlatformBadge(platform: p, size: 36)
                     .matchedGeometryEffect(id: inStack ? "panel:" + p.id : p.id, in: ns)
+                    .opacity(contentShown || p.id == flying ? 1 : 0)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(p.name)
                         .font(ShortStyle.text(15, .semibold, relativeTo: .subheadline))
@@ -639,6 +688,7 @@ struct ShortPlatformPanel: View {
                         .foregroundStyle(DSInk.tertiary)
                         .lineLimit(1)
                 }
+                .opacity(contentShown ? 1 : 0)
                 Spacer(minLength: 8)
                 Text(on ? "当前" : "切换")
                     .font(ShortStyle.text(12, .semibold, relativeTo: .caption1))
@@ -646,6 +696,7 @@ struct ShortPlatformPanel: View {
                     .padding(.horizontal, 12)
                     .frame(minHeight: 28)
                     .background(on ? Color.white : Color.white.opacity(0.1), in: Capsule())
+                    .opacity(contentShown ? 1 : 0)
             }
             .padding(.vertical, 8)
             .padding(.horizontal, 4)
@@ -683,6 +734,8 @@ struct ShortsHomeView: View {
     @State private var gen = 0
     @State private var feedError: String?
     @State private var shownLang: String?
+    /// 换平台 / 片单 / 语言时：旧的那一页压暗留着，新的到了再交叉淡入
+    @State private var refreshing = false
     @State private var query = ""
     @State private var submitted = ""
     @State private var results: [ShortDrama]?
@@ -698,28 +751,21 @@ struct ShortsHomeView: View {
     var body: some View {
         GeometryReader { geo in
             let m = DSMetrics(width: geo.size.width, leadingInset: geo.safeAreaInsets.leading, trailingInset: geo.safeAreaInsets.trailing, height: geo.size.height)
+            let extra = Self.freedColumn(geo.safeAreaInsets)
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    content(m, width: max(0, geo.size.width - m.margin * 2))
+                    content(m, width: max(0, geo.size.width - m.margin * 2), extra: extra)
                 }
                 .padding(.top, 8)
                 .padding(.bottom, 40)
             }
             .scrollDismissesKeyboard(.immediately)
-            // 选平台的面板：挂在胶囊下面，盖在片单上
-            .overlayPreferenceValue(ShortPickerAnchor.self) { anchor in
-                GeometryReader { proxy in
-                    if pickerOpen, let anchor {
-                        let r = proxy[anchor]
-                        ShortPlatformPanel(ns: ns, maxHeight: max(220, proxy.size.height - r.maxY - 24)) { pick($0) }
-                            .frame(width: min(420, proxy.size.width - m.margin * 2))
-                            .offset(x: m.margin, y: r.maxY + 10)
-                            .transition(.shortBlurFade)
-                    }
-                }
-            }
+            .ignoresSafeArea(.container, edges: extra > 0 ? .trailing : [])
         }
         .background(Color.black)
+        // 场景感知（用户要求）：进短剧，自己画的导航胶囊滑出去、淡掉；离开再回来
+        .hidesNavChrome()
+        .duoHidesTabBar()
         .navigationTitle("短剧")
         .searchable(text: $query, prompt: platform.map { "在 \($0.name) 里搜剧名" } ?? "搜剧名")
         .onSubmit(of: .search) { submitted = query.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -740,12 +786,26 @@ struct ShortsHomeView: View {
         }
     }
 
+    /// iPhone Duo 折起、导航胶囊收着：侧边那一列底下空出来了，片单伸过去用（上面还有状态栏和返回钮，名字、按钮照旧让开）。
+    /// 返回伸进去多宽（那一列在右边时；在左边、或者胶囊还在就是 0）
+    static func freedColumn(_ ins: EdgeInsets) -> CGFloat {
+        guard NavChrome.shared.hidden, DuoLayout.hasSideColumn(leading: ins.leading, trailing: ins.trailing),
+              ins.trailing > ins.leading else { return 0 }
+        return ins.trailing
+    }
+
+    /// 片单伸进那一列以后的宽：离屏幕右边留 14 点
+    static func flowWidth(_ width: CGFloat, _ m: DSMetrics, _ extra: CGFloat) -> CGFloat {
+        extra > 0 ? width + m.margin + extra - 14 : width
+    }
+
     @ViewBuilder
-    private func content(_ m: DSMetrics, width: CGFloat) -> some View {
+    private func content(_ m: DSMetrics, width: CGFloat, extra: CGFloat) -> some View {
         if store.access == .denied {
             ContentUnavailableView("这个账户没有开通短剧", systemImage: "play.rectangle.on.rectangle",
                                    description: Text("在控制台「直播」页的「谁能看」里加上你的账户邮箱（直播和短剧共用）。"))
                 .frame(minHeight: 320)
+                .padding(.trailing, extra)
         } else if store.platforms.isEmpty {
             if let f = store.failure {
                 ContentUnavailableView {
@@ -756,25 +816,35 @@ struct ShortsHomeView: View {
                     Button("重试") { Task { await store.refresh() } }.buttonStyle(.bordered)
                 }
                 .frame(minHeight: 320)
+                .padding(.trailing, extra)
             } else {
-                ProgressView("正在打开…").frame(maxWidth: .infinity, minHeight: 320)
+                ShortAuroraLoader(target: nil, status: "正在打开短剧…", compact: true)
+                    .frame(height: 300)
+                    .padding(.horizontal, m.margin)
+                    .padding(.trailing, extra)
             }
         } else {
-            ShortPlatformPicker(ns: ns, open: $pickerOpen)
+            ShortPlatformPicker(ns: ns, open: $pickerOpen, panelWidth: min(420, width), panelMaxHeight: max(260, m.height * 0.58))
                 .padding(.horizontal, m.margin)
+                .padding(.trailing, extra)
                 .padding(.bottom, 2)
                 .zIndex(1)
             VStack(alignment: .leading, spacing: 16) {
                 if !submitted.isEmpty {
-                    searchBlock(m, width: width)
+                    searchBlock(m, width: width, extra: extra)
                 } else {
-                    if let p = platform, p.feeds.count > 1 { feedTabs(p, m) }
+                    if let p = platform, p.feeds.count > 1 { feedTabs(p, m).padding(.trailing, extra) }
                     if let note = languageNote {
-                        Text(note).font(ShortStyle.text(12, relativeTo: .caption1)).foregroundStyle(DSInk.tertiary).padding(.horizontal, m.margin)
+                        Text(note).font(ShortStyle.text(12, relativeTo: .caption1)).foregroundStyle(DSInk.tertiary)
+                            .padding(.horizontal, m.margin)
+                            .padding(.trailing, extra)
                     }
-                    ShortsWaterfall(slots: slots, width: width, onNearEnd: { Task { await nextPage() } })
-                        .padding(.horizontal, m.margin)
-                    footer(m)
+                    ShortsWaterfall(slots: slots, width: Self.flowWidth(width, m, extra), onNearEnd: { Task { await nextPage() } })
+                        .padding(.leading, m.margin)
+                        .padding(.trailing, extra > 0 ? 14 : m.margin)
+                        .opacity(refreshing ? 0.35 : 1)
+                        .animation(.easeOut(duration: 0.18), value: refreshing)
+                    footer(m).padding(.trailing, extra)
                 }
             }
             // 面板开着：下面模糊变暗，点一下收起
@@ -791,13 +861,6 @@ struct ShortsHomeView: View {
         }
     }
 
-    /// 面板里点了一家：面板收起、圆章飞进胶囊、换平台（同一个动画里）
-    private func pick(_ p: ShortPlatform) {
-        withAnimation(ShortPlatformPicker.spring) {
-            pickerOpen = false
-            store.select(platform: p.id)
-        }
-    }
 
     /// 瀑布流：最近看的那部（「继续看」）+ 这一页的片单
     private var slots: [ShortFlowSlot] {
@@ -838,7 +901,13 @@ struct ShortsHomeView: View {
     private func footer(_ m: DSMetrics) -> some View {
         Group {
             if loadingGen != nil {
-                ProgressView().tint(.white).frame(maxWidth: .infinity).padding(.vertical, 24)
+                if items.isEmpty {
+                    ShortAuroraLoader(target: nil, status: "正在取片单…", compact: true)
+                        .frame(height: 300)
+                        .padding(.horizontal, m.margin)
+                } else {
+                    ProgressView().tint(.white).frame(maxWidth: .infinity).padding(.vertical, 24)
+                }
             } else if let e = feedError {
                 VStack(spacing: 10) {
                     Text(e).font(ShortStyle.text(13, relativeTo: .footnote)).foregroundStyle(DSInk.secondary).multilineTextAlignment(.center)
@@ -862,7 +931,7 @@ struct ShortsHomeView: View {
     }
 
     @ViewBuilder
-    private func searchBlock(_ m: DSMetrics, width: CGFloat) -> some View {
+    private func searchBlock(_ m: DSMetrics, width: CGFloat, extra: CGFloat) -> some View {
         if let list = results {
             if list.isEmpty {
                 Text(searchError ?? "\(platform?.name ?? "这家")里没有「\(submitted)」")
@@ -871,50 +940,76 @@ struct ShortsHomeView: View {
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 40)
+                    .padding(.trailing, extra)
             } else {
                 let pid = platform?.id ?? ""
-                ShortsWaterfall(slots: list.map { ShortFlowSlot.drama($0, platform: pid, progress: store.progress(pid, $0.id)) }, width: width)
-                    .padding(.horizontal, m.margin)
+                ShortsWaterfall(slots: list.map { ShortFlowSlot.drama($0, platform: pid, progress: store.progress(pid, $0.id)) },
+                                width: Self.flowWidth(width, m, extra))
+                    .padding(.leading, m.margin)
+                    .padding(.trailing, extra > 0 ? 14 : m.margin)
             }
         } else {
-            ProgressView().tint(.white).frame(maxWidth: .infinity).padding(.vertical, 40)
+            ShortAuroraLoader(target: nil, status: "正在搜「\(submitted)」…", compact: true)
+                .frame(height: 280)
+                .padding(.horizontal, m.margin)
+                .padding(.trailing, extra)
         }
     }
 
     // MARK: 取
 
+    /// 换平台、换片单、换语言、下拉刷新：旧的先压暗留着，新的取到了再交叉淡入，而且离换的那一下至少 0.4 秒
+    /// （参考视频逐帧分析：下面的列表比头像落进胶囊晚一拍——先有因、后有果）
     private func firstPage() async {
         gen += 1
-        items = []
         page = 0
         more = true
         feedError = nil
         shownLang = nil
-        await nextPage()
+        refreshing = !items.isEmpty
+        await load(page: 1, replacing: true)
     }
 
     private func nextPage() async {
-        guard let p = platform, !feed.isEmpty, more else { return }
+        guard more, loadingGen != gen else { return }
+        await load(page: page + 1, replacing: false)
+    }
+
+    private func load(page next: Int, replacing: Bool) async {
+        guard let p = platform, !feed.isEmpty else {
+            refreshing = false
+            return
+        }
         let g = gen
         let f = feed
-        guard loadingGen != g else { return }
         loadingGen = g
         defer { if loadingGen == g { loadingGen = nil } }
-        let next = page + 1
+        let started = Date()
         let r = await store.feed(p.id, f, page: next)
+        if replacing {
+            let wait = 0.4 - Date().timeIntervalSince(started)
+            if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
+        }
         guard g == gen else { return }
         switch r {
         case .success(let reply):
-            let known = Set(items.map(\.id))
-            let fresh = reply.items.filter { !known.contains($0.id) }
-            items += fresh
-            page = next
-            more = (reply.more ?? false) && !fresh.isEmpty
-            shownLang = reply.lang
-            feedError = nil
+            withAnimation(replacing ? .easeInOut(duration: 0.28) : nil) {
+                let known = replacing ? Set<String>() : Set(items.map(\.id))
+                let fresh = reply.items.filter { !known.contains($0.id) }
+                items = replacing ? fresh : items + fresh
+                page = next
+                more = (reply.more ?? false) && !fresh.isEmpty
+                shownLang = reply.lang
+                feedError = nil
+                refreshing = false
+            }
         case .failure(let e):
             more = false
             feedError = e.isNetwork ? "网络连接异常" : e.message
+            if replacing {
+                items = []
+                refreshing = false
+            }
         }
     }
 
@@ -952,6 +1047,7 @@ struct ShortsSavedView: View {
         GeometryReader { geo in
             let m = DSMetrics(width: geo.size.width, leadingInset: geo.safeAreaInsets.leading, trailingInset: geo.safeAreaInsets.trailing, height: geo.size.height)
             let list = kind == .favorites ? store.favorites : store.history
+            let extra = ShortsHomeView.freedColumn(geo.safeAreaInsets)
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     Picker("书架", selection: $kind) {
@@ -960,28 +1056,34 @@ struct ShortsSavedView: View {
                     }
                     .pickerStyle(.segmented)
                     .padding(.horizontal, m.margin)
+                    .padding(.trailing, extra)
                     if list.isEmpty {
                         Text(kind == .favorites ? "还没有收藏：看剧时点右边的「收藏」" : "还没看过")
                             .font(ShortStyle.text(13, relativeTo: .footnote))
                             .foregroundStyle(DSInk.tertiary)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 60)
+                            .padding(.trailing, extra)
                     } else {
                         ShortsWaterfall(
                             slots: list.map { r in
                                 ShortFlowSlot.drama(r.asDrama, platform: r.platform, badge: store.platformName(r.platform),
                                                     progress: store.progress(r.platform, r.drama))
                             },
-                            width: max(0, geo.size.width - m.margin * 2),
+                            width: ShortsHomeView.flowWidth(max(0, geo.size.width - m.margin * 2), m, extra),
                             removeLabel: kind == .favorites ? "取消收藏" : "从看过的里去掉",
                             onRemove: { remove($0) })
-                            .padding(.horizontal, m.margin)
+                            .padding(.leading, m.margin)
+                            .padding(.trailing, extra > 0 ? 14 : m.margin)
                     }
                 }
                 .padding(.vertical, 12)
             }
+            .ignoresSafeArea(.container, edges: extra > 0 ? .trailing : [])
         }
         .background(Color.black)
+        .hidesNavChrome()
+        .duoHidesTabBar()
         .navigationTitle(kind == .favorites ? "收藏" : "看过")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -1074,6 +1176,9 @@ struct ShortWatchView: View {
     /// 底下那块（名字、第几集、简介、选集、进度条）：放着时 3.5 秒没碰就模糊着淡出（底边留一条细进度），点一下画面再出来
     @State private var chromeShown = true
     @State private var hideTask: Task<Void, Never>?
+    /// 加载动画：一集加载超过 0.25 秒才出来（翻过去就已经放起来的不闪一下），放起来就淡出
+    @State private var loaderShown = false
+    @State private var loaderTask: Task<Void, Never>?
 
     /// 收藏、倍速、字幕那一列摆在哪：slot 是那一列多宽（钮在里面居中），offset 是它离屏边多远
     private struct Rail {
@@ -1131,11 +1236,22 @@ struct ShortWatchView: View {
         .task { await load() }
         .onDisappear {
             hideTask?.cancel()
+            loaderTask?.cancel()
             playback.stop()
         }
         .onChange(of: playback.state) { _, s in
             // 放起来了：几秒后收起；停了、出错、放完：一直亮着
             if s == .playing { showChrome() } else if s != .loading { showChrome(autoHide: false) }
+            loaderTask?.cancel()
+            if s == .loading {
+                loaderTask = Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(250))
+                    guard !Task.isCancelled, playback.state == .loading else { return }
+                    withAnimation(.easeOut(duration: 0.3)) { loaderShown = true }
+                }
+            } else if loaderShown {
+                withAnimation(.easeOut(duration: 0.45)) { loaderShown = false }
+            }
         }
         .sheet(isPresented: $showEpisodes, onDismiss: { showChrome() }) { episodeSheet }
     }
@@ -1220,9 +1336,14 @@ struct ShortWatchView: View {
             if let e = loadError {
                 failure(e) { Task { loadError = nil; await load() } }
             } else if episodes.isEmpty {
-                ProgressView().tint(.white).controlSize(.large)
+                ShortAuroraLoader(target: nil, status: "正在打开…")
             } else {
                 pager(size, wide: wide)
+                if isCurrent, loaderShown {
+                    ShortAuroraLoader(target: playback.loadProgress, status: playback.loadProgress < 0.6 ? "正在准备…" : "正在载入画面…")
+                        .transition(.opacity)
+                        .allowsHitTesting(false)
+                }
                 LinearGradient(colors: [.clear, .black.opacity(0.7)], startPoint: .top, endPoint: .bottom)
                     .frame(height: min(320, size.height * 0.42))
                     .frame(maxHeight: .infinity, alignment: .bottom)
@@ -1301,7 +1422,7 @@ struct ShortWatchView: View {
         if isCurrent {
             switch playback.state {
             case .loading:
-                ProgressView().tint(.white).controlSize(.large).allowsHitTesting(false)
+                EmptyView()
             case .paused:
                 Image(systemName: "play.fill")
                     .font(.system(size: 56))

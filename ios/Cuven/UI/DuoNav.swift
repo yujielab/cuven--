@@ -161,10 +161,26 @@ extension View {
 final class NavChrome {
     static let shared = NavChrome()
     private(set) var hidden = false
+    /// 正挂着 hidesNavChrome 的页面有几个。场景感知（用户要求 2026-12-15：进短剧自动收起、离开自动回来）：
+    /// 短剧首页 → 看剧这种整屏页之间走，前一页的 onDisappear 和后一页的 onAppear 先后不定，按个数算就不会中间闪出来一下
+    @ObservationIgnored private var holds = 0
 
-    func set(hidden on: Bool) {
+    func hold() {
+        holds += 1
+        update()
+    }
+
+    func release() {
+        holds = max(0, holds - 1)
+        // 下一轮再看：从一个整屏页走到另一个，后一页的 onAppear 可能晚一拍
+        Task { @MainActor in self.update() }
+    }
+
+    private func update() {
+        let on = holds > 0
         guard on != hidden else { return }
-        withAnimation(.easeInOut(duration: 0.25)) { hidden = on }
+        // 收的时候胶囊往屏幕边上滑出去、淡掉（NavShell 里的转场），回来时从边上滑回
+        withAnimation(.spring(response: 0.42, dampingFraction: 0.9)) { hidden = on }
     }
 }
 
@@ -172,8 +188,8 @@ private struct HidesNavChrome: ViewModifier {
     func body(content: Content) -> some View {
         content
             .toolbar(.hidden, for: .tabBar)
-            .onAppear { NavChrome.shared.set(hidden: true) }
-            .onDisappear { NavChrome.shared.set(hidden: false) }
+            .onAppear { NavChrome.shared.hold() }
+            .onDisappear { NavChrome.shared.release() }
     }
 }
 
