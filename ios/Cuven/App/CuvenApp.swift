@@ -355,12 +355,13 @@ private struct NavShell: ViewModifier {
                 FeedbackCenter.shared.layout = c ? "duo-column" : (bottomBar ? "bottom-bar" : "system-tab-bar")
             }
             .overlay {
+                // 收起：侧边那一列的竖胶囊往它那一边的屏幕外滑出去、淡掉；底下的横胶囊往下滑出去、淡掉（用户要求：场景感知）
                 if column && chrome {
                     DuoNavLayer(tab: $tab, edge: edge, reselect: reselect)
-                        .transition(.opacity)
+                        .transition(.offset(x: edge == .leading ? -140 : 140).combined(with: .opacity))
                 } else if bottomBar && chrome {
                     DuoBottomNavLayer(tab: $tab, reselect: reselect)
-                        .transition(.opacity)
+                        .transition(.offset(y: 120).combined(with: .opacity))
                 }
             }
     }

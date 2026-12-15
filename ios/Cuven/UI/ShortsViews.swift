@@ -755,16 +755,21 @@ struct ShortsHomeView: View {
     var body: some View {
         GeometryReader { geo in
             let m = DSMetrics(width: geo.size.width, leadingInset: geo.safeAreaInsets.leading, trailingInset: geo.safeAreaInsets.trailing, height: geo.size.height)
+            let extra = Self.freedColumn(geo.safeAreaInsets)
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    content(m, width: max(0, geo.size.width - m.margin * 2))
+                    content(m, width: max(0, geo.size.width - m.margin * 2), extra: extra)
                 }
                 .padding(.top, 8)
                 .padding(.bottom, 40)
             }
             .scrollDismissesKeyboard(.immediately)
+            .ignoresSafeArea(.container, edges: extra > 0 ? .trailing : [])
         }
         .background(Color.black)
+        // 场景感知（用户要求）：进短剧，自己画的导航胶囊滑出去、淡掉；离开再回来
+        .hidesNavChrome()
+        .duoHidesTabBar()
         .navigationTitle("短剧")
         .searchable(text: $query, prompt: platform.map { "在 \($0.name) 里搜剧名" } ?? "搜剧名")
         .onSubmit(of: .search) { submitted = query.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -785,12 +790,26 @@ struct ShortsHomeView: View {
         }
     }
 
+    /// iPhone Duo 折起、导航胶囊收着：侧边那一列底下空出来了，片单伸过去用（上面还有状态栏和返回钮，名字、按钮照旧让开）。
+    /// 返回伸进去多宽（那一列在右边时；在左边、或者胶囊还在就是 0）
+    static func freedColumn(_ ins: EdgeInsets) -> CGFloat {
+        guard NavChrome.shared.hidden, DuoLayout.hasSideColumn(leading: ins.leading, trailing: ins.trailing),
+              ins.trailing > ins.leading else { return 0 }
+        return ins.trailing
+    }
+
+    /// 片单伸进那一列以后的宽：离屏幕右边留 14 点
+    static func flowWidth(_ width: CGFloat, _ m: DSMetrics, _ extra: CGFloat) -> CGFloat {
+        extra > 0 ? width + m.margin + extra - 14 : width
+    }
+
     @ViewBuilder
-    private func content(_ m: DSMetrics, width: CGFloat) -> some View {
+    private func content(_ m: DSMetrics, width: CGFloat, extra: CGFloat) -> some View {
         if store.access == .denied {
             ContentUnavailableView("这个账户没有开通短剧", systemImage: "play.rectangle.on.rectangle",
                                    description: Text("在控制台「直播」页的「谁能看」里加上你的账户邮箱（直播和短剧共用）。"))
                 .frame(minHeight: 320)
+                .padding(.trailing, extra)
         } else if store.platforms.isEmpty {
             if let f = store.failure {
                 ContentUnavailableView {
@@ -801,29 +820,35 @@ struct ShortsHomeView: View {
                     Button("重试") { Task { await store.refresh() } }.buttonStyle(.bordered)
                 }
                 .frame(minHeight: 320)
+                .padding(.trailing, extra)
             } else {
                 ShortAuroraLoader(target: nil, status: "正在打开短剧…", compact: true)
                     .frame(height: 300)
                     .padding(.horizontal, m.margin)
+                    .padding(.trailing, extra)
             }
         } else {
             ShortPlatformPicker(ns: ns, open: $pickerOpen, panelWidth: min(420, width), panelMaxHeight: max(260, m.height * 0.58))
                 .padding(.horizontal, m.margin)
+                .padding(.trailing, extra)
                 .padding(.bottom, 2)
                 .zIndex(1)
             VStack(alignment: .leading, spacing: 16) {
                 if !submitted.isEmpty {
-                    searchBlock(m, width: width)
+                    searchBlock(m, width: width, extra: extra)
                 } else {
-                    if let p = platform, p.feeds.count > 1 { feedTabs(p, m) }
+                    if let p = platform, p.feeds.count > 1 { feedTabs(p, m).padding(.trailing, extra) }
                     if let note = languageNote {
-                        Text(note).font(ShortStyle.text(12, relativeTo: .caption1)).foregroundStyle(DSInk.tertiary).padding(.horizontal, m.margin)
+                        Text(note).font(ShortStyle.text(12, relativeTo: .caption1)).foregroundStyle(DSInk.tertiary)
+                            .padding(.horizontal, m.margin)
+                            .padding(.trailing, extra)
                     }
-                    ShortsWaterfall(slots: slots, width: width, onNearEnd: { Task { await nextPage() } })
-                        .padding(.horizontal, m.margin)
+                    ShortsWaterfall(slots: slots, width: Self.flowWidth(width, m, extra), onNearEnd: { Task { await nextPage() } })
+                        .padding(.leading, m.margin)
+                        .padding(.trailing, extra > 0 ? 14 : m.margin)
                         .opacity(refreshing ? 0.35 : 1)
                         .animation(.easeOut(duration: 0.18), value: refreshing)
-                    footer(m)
+                    footer(m).padding(.trailing, extra)
                 }
             }
             // 面板开着：下面模糊变暗，点一下收起
@@ -910,7 +935,7 @@ struct ShortsHomeView: View {
     }
 
     @ViewBuilder
-    private func searchBlock(_ m: DSMetrics, width: CGFloat) -> some View {
+    private func searchBlock(_ m: DSMetrics, width: CGFloat, extra: CGFloat) -> some View {
         if let list = results {
             if list.isEmpty {
                 Text(searchError ?? "\(platform?.name ?? "这家")里没有「\(submitted)」")
@@ -919,15 +944,19 @@ struct ShortsHomeView: View {
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 40)
+                    .padding(.trailing, extra)
             } else {
                 let pid = platform?.id ?? ""
-                ShortsWaterfall(slots: list.map { ShortFlowSlot.drama($0, platform: pid, progress: store.progress(pid, $0.id)) }, width: width)
-                    .padding(.horizontal, m.margin)
+                ShortsWaterfall(slots: list.map { ShortFlowSlot.drama($0, platform: pid, progress: store.progress(pid, $0.id)) },
+                                width: Self.flowWidth(width, m, extra))
+                    .padding(.leading, m.margin)
+                    .padding(.trailing, extra > 0 ? 14 : m.margin)
             }
         } else {
             ShortAuroraLoader(target: nil, status: "正在搜「\(submitted)」…", compact: true)
                 .frame(height: 280)
                 .padding(.horizontal, m.margin)
+                .padding(.trailing, extra)
         }
     }
 
@@ -1022,6 +1051,7 @@ struct ShortsSavedView: View {
         GeometryReader { geo in
             let m = DSMetrics(width: geo.size.width, leadingInset: geo.safeAreaInsets.leading, trailingInset: geo.safeAreaInsets.trailing, height: geo.size.height)
             let list = kind == .favorites ? store.favorites : store.history
+            let extra = ShortsHomeView.freedColumn(geo.safeAreaInsets)
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     Picker("书架", selection: $kind) {
@@ -1030,28 +1060,34 @@ struct ShortsSavedView: View {
                     }
                     .pickerStyle(.segmented)
                     .padding(.horizontal, m.margin)
+                    .padding(.trailing, extra)
                     if list.isEmpty {
                         Text(kind == .favorites ? "还没有收藏：看剧时点右边的「收藏」" : "还没看过")
                             .font(ShortStyle.text(13, relativeTo: .footnote))
                             .foregroundStyle(DSInk.tertiary)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 60)
+                            .padding(.trailing, extra)
                     } else {
                         ShortsWaterfall(
                             slots: list.map { r in
                                 ShortFlowSlot.drama(r.asDrama, platform: r.platform, badge: store.platformName(r.platform),
                                                     progress: store.progress(r.platform, r.drama))
                             },
-                            width: max(0, geo.size.width - m.margin * 2),
+                            width: ShortsHomeView.flowWidth(max(0, geo.size.width - m.margin * 2), m, extra),
                             removeLabel: kind == .favorites ? "取消收藏" : "从看过的里去掉",
                             onRemove: { remove($0) })
-                            .padding(.horizontal, m.margin)
+                            .padding(.leading, m.margin)
+                            .padding(.trailing, extra > 0 ? 14 : m.margin)
                     }
                 }
                 .padding(.vertical, 12)
             }
+            .ignoresSafeArea(.container, edges: extra > 0 ? .trailing : [])
         }
         .background(Color.black)
+        .hidesNavChrome()
+        .duoHidesTabBar()
         .navigationTitle(kind == .favorites ? "收藏" : "看过")
         .navigationBarTitleDisplayMode(.inline)
     }
