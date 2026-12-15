@@ -118,6 +118,8 @@ final class ShortsStore {
     /// 外挂字幕开不开（有字幕的平台才有这个按钮）
     private(set) var subtitlesOn: Bool
     private(set) var speed: Float
+    /// 最近用过的平台（按用的先后，最多 4 家）：选平台那个胶囊里叠着的圆章
+    private(set) var recentPlatformIDs: [String]
     private(set) var favorites: [ShortRef] = []
     private(set) var history: [ShortRef] = []
 
@@ -156,6 +158,7 @@ final class ShortsStore {
         var lang: String
         var subs: Bool
         var speed: Float
+        var recent: [String]?
     }
 
     struct FeedReply: Decodable, Sendable {
@@ -179,6 +182,7 @@ final class ShortsStore {
         lang = ui?.lang ?? "zh"
         subtitlesOn = ui?.subs ?? true
         speed = ui?.speed ?? 1
+        recentPlatformIDs = ui?.recent ?? []
         if let d = UserDefaults.standard.data(forKey: Self.prefsKey), let p = try? JSONDecoder().decode(Prefs.self, from: d) {
             owner = p.owner
             favorites = p.fav
@@ -198,10 +202,26 @@ final class ShortsStore {
     func isFavorite(_ platform: String, _ drama: String) -> Bool { favorites.contains { $0.platform == platform && $0.drama == drama } }
     func progress(_ platform: String, _ drama: String) -> ShortRef? { history.first { $0.platform == platform && $0.drama == drama } }
 
+    /// 换平台：没在最近用过的里就加到最后（挤掉最早的那家）
     func select(platform id: String) {
-        guard id != platformID else { return }
+        if !recentPlatformIDs.contains(id) {
+            recentPlatformIDs.append(id)
+            if recentPlatformIDs.count > 4 { recentPlatformIDs.removeFirst(recentPlatformIDs.count - 4) }
+        }
         platformID = id
         saveUI()
+    }
+
+    /// 选平台那个胶囊里叠着的几家：最近用过的（按用的先后；不够拿有中文的补），当前那家一定在里面
+    var stackPlatforms: [ShortPlatform] {
+        var out = recentPlatformIDs.compactMap { id in platforms.first { $0.id == id } }
+        for p in platforms where out.count < 4 && p.chinese && !out.contains(p) { out.append(p) }
+        for p in platforms where out.count < 4 && !out.contains(p) { out.append(p) }
+        if let cur = platform, !out.contains(cur) {
+            if out.count >= 4 { out.removeFirst() }
+            out.append(cur)
+        }
+        return Array(out.suffix(4))
     }
 
     func select(lang id: String) {
@@ -223,7 +243,7 @@ final class ShortsStore {
     }
 
     private func saveUI() {
-        let p = UIPrefs(platform: platformID, lang: lang, subs: subtitlesOn, speed: speed)
+        let p = UIPrefs(platform: platformID, lang: lang, subs: subtitlesOn, speed: speed, recent: recentPlatformIDs)
         if let d = try? JSONEncoder().encode(p) { UserDefaults.standard.set(d, forKey: Self.uiKey) }
     }
 
@@ -263,6 +283,13 @@ final class ShortsStore {
             access = .allowed
             failure = nil
             loadedAt = Date()
+            // 第一次：胶囊里先放当前这家和几家有中文的
+            if recentPlatformIDs.isEmpty, let cur = platform {
+                var seed = [cur.id]
+                for p in platforms where seed.count < 4 && p.chinese && !seed.contains(p.id) { seed.append(p.id) }
+                recentPlatformIDs = seed
+                saveUI()
+            }
             if let url = Self.cacheURL { try? data.write(to: url, options: .atomic) }
             await pullPrefs()
         case .failure(let f):
