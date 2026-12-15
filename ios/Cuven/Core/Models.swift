@@ -508,6 +508,10 @@ enum Route: Hashable {
     case filmCategory(FilmCategory)
     /// 同一种分类页，只看某一年的：全部影片里那一年的「电影 ›」「剧集 ›」（用户要求：按钮挪到每一年的小标题上）
     case filmYear(FilmCategory, Int)
+    /// 直播（UI/LiveViews.swift）：首页、某个国家 / 分类 / 收藏 / 最近的频道列表、看某个台
+    case live
+    case liveList(LiveFilter)
+    case liveWatch(LiveWatchTarget)
 }
 
 /// 「全部影片」下面「电影 ›」「剧集 ›」打开的分类页（用户要求：可立即播放、可申请各自一页，电视剧和电影分开，UI 和布局照专区）。

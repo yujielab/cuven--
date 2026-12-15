@@ -111,6 +111,8 @@ struct HomeView: View {
             VStack(alignment: .leading, spacing: m.shelfGap) {
                 // 继续观看单独成一个视图（卡顿）：播放进度每 5 秒写一次，只让这一排跟着重算
                 HomeContinueRow(metrics: m)
+                // 直播（只给开通了的账户）：收藏的台 / 最近看过的，没有就一张「打开频道导览」
+                HomeLiveRow(metrics: m)
                 // 精选电影紧跟在继续观看下面（用户要求：从编辑推荐上面挪上来）
                 featuredShelf(m)
                 // 今年那一排下面是「探索片段合集」（用户要求：2026 年份下；ClipCollections.swift），再是去年
@@ -124,6 +126,8 @@ struct HomeView: View {
                 ForEach(HomeCategory.allCases) { c in categoryShelf(c, m) }
                 finale(m)
             }
+            // 直播：开没开通、频道表（半小时内取过就不再取）
+            .task { await LiveStore.shared.refreshIfNeeded() }
         }
     }
 
@@ -459,6 +463,10 @@ struct RouteView: View {
         case .filmCategory(let c): FilmCategoryPage(category: c)
         // 全部影片里某一年的「电影 ›」「剧集 ›」：同一种分类页，只看这一年的
         case .filmYear(let c, let y): FilmCategoryPage(category: c, year: y)
+        // 直播（用户要求 2026-12-15；LiveViews.swift）
+        case .live: LiveHomeView()
+        case .liveList(let f): LiveListView(filter: f)
+        case .liveWatch(let t): LiveWatchView(target: t)
         }
     }
 }
