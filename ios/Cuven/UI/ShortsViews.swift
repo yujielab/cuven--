@@ -2,8 +2,8 @@ import AVKit
 import SwiftUI
 
 // 短剧的页面（用户要求 2026-12-15；数据和播放见 Core/Shorts.swift）：
-//   短剧首页（主页「短剧」一排的「›」、探索右上角的「短剧」）：选平台、片单（瀑布流，最上面一格「继续看」，翻到底接着取）、
-//   在这家里搜、语言；右上角「书架」是收藏的和看过的
+//   短剧首页（主页「短剧」一排的「›」）：选平台、片单（瀑布流，最上面一格「继续看」，翻到底接着取）、在这家里搜；
+//   选平台的胶囊右边是收藏（⭐，收藏的和看过的）和语言
 //   看剧：竖的画面铺满整屏，一屏一集，上下滑换集、放完自动下一集；收藏、倍速、字幕在右边那一列（iPhone Duo 折起时对着状态栏）；
 //   名字、选集、进度条几秒没碰就模糊着淡出，点一下画面再出来（再点一下暂停）
 //   宽屏（iPad、iPhone Duo 展开、横拿）：左边放、右边是简介和选集
@@ -510,43 +510,81 @@ struct ShortPlatformPicker: View {
                     .font(ShortStyle.text(13, .medium, relativeTo: .footnote))
                     .foregroundStyle(DSInk.tertiary)
             }
-            HStack(spacing: 6) {
-                HStack(spacing: -10) {
-                    ForEach(store.stackPlatforms) { p in
-                        let on = p.id == current?.id
-                        Button {
-                            withAnimation(Self.spring) { store.select(platform: p.id) }
-                        } label: {
-                            ShortPlatformBadge(platform: p)
-                                .padding(2.5)
-                                .background(Circle().fill(on ? ShortStyle.accent : Color(white: 0.06)))
+            HStack(spacing: 10) {
+                HStack(spacing: 6) {
+                    HStack(spacing: -10) {
+                        ForEach(store.stackPlatforms) { p in
+                            let on = p.id == current?.id
+                            Button {
+                                withAnimation(Self.spring) { store.select(platform: p.id) }
+                            } label: {
+                                ShortPlatformBadge(platform: p)
+                                    .padding(2.5)
+                                    .background(Circle().fill(on ? ShortStyle.accent : Color(white: 0.06)))
+                            }
+                            .buttonStyle(PressableStyle())
+                            .matchedGeometryEffect(id: p.id, in: ns)
+                            .zIndex(on ? 1 : 0)
+                            .transition(.scale(scale: 0.4).combined(with: .opacity))
+                            .accessibilityLabel(on ? "\(p.name)，正在看" : "换到 \(p.name)")
                         }
-                        .buttonStyle(PressableStyle())
-                        .matchedGeometryEffect(id: p.id, in: ns)
-                        .zIndex(on ? 1 : 0)
-                        .transition(.scale(scale: 0.4).combined(with: .opacity))
-                        .accessibilityLabel(on ? "\(p.name)，正在看" : "换到 \(p.name)")
                     }
+                    Button {
+                        withAnimation(Self.spring) { open.toggle() }
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 17, weight: .bold))
+                            .foregroundStyle(open ? Color.white : Color.black)
+                            .rotationEffect(.degrees(open ? 45 : 0))
+                            .frame(width: 42, height: 42)
+                            .background(Circle().fill(open ? ShortStyle.accent : Color.white))
+                    }
+                    .buttonStyle(PressableStyle())
+                    .accessibilityLabel(open ? "收起全部平台" : "全部平台")
                 }
-                Button {
-                    withAnimation(Self.spring) { open.toggle() }
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 17, weight: .bold))
-                        .foregroundStyle(open ? Color.white : Color.black)
-                        .rotationEffect(.degrees(open ? 45 : 0))
-                        .frame(width: 42, height: 42)
-                        .background(Circle().fill(open ? ShortStyle.accent : Color.white))
-                }
-                .buttonStyle(PressableStyle())
-                .accessibilityLabel(open ? "收起全部平台" : "全部平台")
+                .padding(5)
+                .background(ShortStyle.surface, in: Capsule())
+                .overlay(Capsule().strokeBorder(Color.white.opacity(0.06)))
+                .anchorPreference(key: ShortPickerAnchor.self, value: .bounds) { $0 }
+                Spacer(minLength: 0)
+                ShortsQuickActions()
             }
-            .padding(5)
-            .background(ShortStyle.surface, in: Capsule())
-            .overlay(Capsule().strokeBorder(Color.white.opacity(0.06)))
-            .anchorPreference(key: ShortPickerAnchor.self, value: .bounds) { $0 }
         }
         .sensoryFeedback(.selection, trigger: store.platformID)
+    }
+}
+
+/// 胶囊右边：收藏（⭐，收藏的和看过的那一页）、语言。用户要求：从导航栏挪下来，横着放在这儿，收藏的图标换成星星
+struct ShortsQuickActions: View {
+    private let store = ShortsStore.shared
+
+    var body: some View {
+        HStack(spacing: 4) {
+            NavigationLink(value: Route.shortsSaved(.favorites)) {
+                Image(systemName: "star.fill")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(.yellow)
+                    .frame(width: 42, height: 42)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(PressableStyle())
+            .accessibilityLabel("收藏的、看过的")
+            Menu {
+                Picker("语言", selection: Binding(get: { store.lang }, set: { store.select(lang: $0) })) {
+                    ForEach(ShortsStore.languages) { l in Text(l.name).tag(l.id) }
+                }
+            } label: {
+                Image(systemName: "globe")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 42, height: 42)
+                    .contentShape(Circle())
+            }
+            .accessibilityLabel("语言：\(ShortsStore.languageName(store.lang) ?? store.lang)")
+        }
+        .padding(5)
+        .background(ShortStyle.surface, in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.white.opacity(0.06)))
     }
 }
 
@@ -696,15 +734,6 @@ struct ShortsHomeView: View {
                 searchError = nil
             }
         }
-        .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                NavigationLink(value: Route.shortsSaved(.favorites)) {
-                    Image(systemName: "books.vertical")
-                }
-                .accessibilityLabel("书架：收藏的、看过的")
-                languageMenu
-            }
-        }
         .task { await store.refreshIfNeeded() }
         .task(id: "\(platform?.id ?? "")|\(feed)|\(store.lang)|\(reload)") { await firstPage() }
         .task(id: "\(submitted)|\(platform?.id ?? "")|\(store.lang)") { await runSearch() }
@@ -787,17 +816,6 @@ struct ShortsHomeView: View {
         let want = ShortsStore.languageName(store.lang) ?? store.lang
         if shown.isEmpty { return "\(p.name) 没有\(want)的版本" }
         return "\(p.name) 没有\(want)的版本，现在是\(ShortsStore.languageName(shown) ?? shown)"
-    }
-
-    private var languageMenu: some View {
-        Menu {
-            Picker("语言", selection: Binding(get: { store.lang }, set: { store.select(lang: $0) })) {
-                ForEach(ShortsStore.languages) { l in Text(l.name).tag(l.id) }
-            }
-        } label: {
-            Image(systemName: "globe")
-        }
-        .accessibilityLabel("语言：\(ShortsStore.languageName(store.lang) ?? store.lang)")
     }
 
     private func feedTabs(_ p: ShortPlatform, _ m: DSMetrics) -> some View {
@@ -968,7 +986,7 @@ struct ShortsSavedView: View {
             }
         }
         .background(Color.black)
-        .navigationTitle("书架")
+        .navigationTitle(kind == .favorites ? "收藏" : "看过")
         .navigationBarTitleDisplayMode(.inline)
     }
 
@@ -1451,7 +1469,7 @@ struct ShortWatchView: View {
     private var railButtons: some View {
         let fav = store.isFavorite(target.platform, target.drama.id)
         return VStack(spacing: 16) {
-            railButton(fav ? "heart.fill" : "heart", fav ? "已收藏" : "收藏", tint: fav ? ShortStyle.accent : .white) {
+            railButton(fav ? "star.fill" : "star", fav ? "已收藏" : "收藏", tint: fav ? .yellow : .white) {
                 store.toggleFavorite(target.platform, drama)
             }
             Menu {
