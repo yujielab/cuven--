@@ -603,7 +603,11 @@ private struct NavAmbientGlow: UIViewRepresentable {
 /// 抵消延迟（用户要求 2026-12-16「使用算法抵消反射延迟」）：渐变有两份，一份在显示、一份等着接手。
 /// 新的一帧来了：等着的那份换上新颜色，按画面上下走的速度先往前挪「取样到上屏的那点延迟」，再跟着画面匀速一直走下去
 /// （渲染服务器按屏幕刷新率挪，不等下一次取样）；同时和旧的那份交叉淡化——旧的那份也照它自己的速度接着走，
-/// 两份颜色在同一个位置上对得上，淡化看不出接缝。画面没在上下走（左右滑、换页）：两份都不挪，只做一次短的交叉淡化
+/// 两份颜色在同一个位置上对得上，淡化看不出接缝。画面没在上下走（左右滑、换页）：两份都不挪，只做一次短的交叉淡化。
+///
+/// 抗闪烁（用户要求 2026-12-16「抵抗闪烁」）：以前交叉淡化是新的从 0 淡到 1、旧的同时从 1 淡到 0——两层都半透明叠在一起，
+/// 中间那一刻只盖住约 75%，光每次换都暗一下，一秒 8–12 次就是闪。现在新的盖在上面淡进来，旧的在底下保持原样，
+/// 等新的完全盖住了才收走：任何时候盖住的都是 100%
 fileprivate final class NavAmbientGlowView: UIView {
     enum Kind { case inner, rim }
 
@@ -699,6 +703,7 @@ fileprivate final class NavAmbientGlowView: UIView {
         if animated, (incoming.presentation()?.opacity ?? 0) > 0.02 { return }
         let outFrom = outgoing.presentation()?.opacity ?? outgoing.opacity
         strip = (f.top, f.height)
+        // 新的在上面（zPosition：不动层的顺序，正在走的动画不受影响）
         // 往前推最多推到那一条的边上（再推就露出渐变外面的空了）
         let limit = NavAmbient.overhang * 0.9
         let d0 = max(-limit, min(limit, -f.velocity * CGFloat(f.lead)))
@@ -710,6 +715,8 @@ fileprivate final class NavAmbientGlowView: UIView {
         place(incoming)
         incoming.transform = CATransform3DMakeTranslation(0, animated ? d1 : d0, 0)
         incoming.opacity = f.colors.count >= 2 ? 1 : 0
+        incoming.zPosition = 1
+        outgoing.zPosition = 0
         if !animated { outgoing.removeAllAnimations() }
         outgoing.opacity = 0
         CATransaction.commit()
@@ -729,11 +736,12 @@ fileprivate final class NavAmbientGlowView: UIView {
         fadeIn.toValue = 1
         fadeIn.duration = f.fade
         incoming.add(fadeIn, forKey: "fade")
-        let fadeOut = CABasicAnimation(keyPath: "opacity")
-        fadeOut.fromValue = outFrom
-        fadeOut.toValue = 0
-        fadeOut.duration = f.fade
-        outgoing.add(fadeOut, forKey: "fade")
+        // 旧的在底下保持原样，直到新的完全盖住才收走（动画结束回到模型值 0）：两层叠着时不会中间变暗
+        let hold = CABasicAnimation(keyPath: "opacity")
+        hold.fromValue = outFrom
+        hold.toValue = outFrom
+        hold.duration = f.fade
+        outgoing.add(hold, forKey: "fade")
     }
 }
 
@@ -912,9 +920,14 @@ final class NavAmbient {
         if change > 0.012 || abs(moved) >= Self.minSpeed { hotUntil = now + 0.6 }
         let hot = now < hotUntil
         velocity = hot && abs(moved) >= Self.minSpeed ? moved : 0
+        // 抗闪烁：没在上下走、变化又不大（静止的画面、在放的预告片、取样的噪声）：和上一次的颜色混一下（新的 65%），
+        // 压掉一闪一闪的噪声；变化大（换页、新内容）不混，马上跟上
+        if !first, velocity == 0, change < 0.08 {
+            fresh = zip(target, fresh).map { $0 * 0.35 + $1 * 0.65 }
+        }
         target = fresh
-        // 颜色差不到 1/255 左右、也没在动、上一帧也没在动：不换（不为看不出来的变化动画）
-        guard change > 0.004 || velocity != 0 || sentVelocity != 0 else { return }
+        // 颜色差不到 1.5/255 左右、也没在动、上一帧也没在动：不换（不为看不出来的变化动画）
+        guard change > 0.006 || velocity != 0 || sentVelocity != 0 else { return }
         sentVelocity = velocity
         let fps = Double(max(30, win.windowScene?.screen.maximumFramesPerSecond ?? 60))
         publish(AmbientFrame(colors: fresh.map(Self.glow), top: r.minY - capsule.minY, height: r.height,
@@ -927,8 +940,8 @@ final class NavAmbient {
                              fade: first ? 0.3 : hotGap * 0.8))
     }
 
-    /// 比这慢就当没在上下走（点 / 秒）
-    private static let minSpeed: Double = 15
+    /// 比这慢就当没在上下走（点 / 秒；抗闪烁从 15 提到 30）
+    private static let minSpeed: Double = 30
 
     /// 画面在那一条里往上走的速度（点 / 秒，往下是负的）：这一次的 32 行和上一次的对齐。
     /// 两次的那一条不在同一个地方（胶囊挪了）、隔得太久、对不上：当没在动（对不上时把上一次的速度很快地减下去）
@@ -943,6 +956,8 @@ final class NavAmbient {
         guard let s = Self.shift(from: prevRows, to: rows, maxShift: 12) else { return velocity * 0.4 }
         let measured = s * Double(rect.height) / Double(rows.count) / dt
         guard abs(measured) < 6000 else { return velocity * 0.4 }
+        // 方向和上一次相反：这一帧当没在动（抗闪烁：不在两个方向之间来回抖）
+        if measured * velocity < 0 { return 0 }
         // 和上一次的速度混一点（取样的噪声），一下子停住也跟得上
         return measured * 0.65 + velocity * 0.35
     }
@@ -973,6 +988,8 @@ final class NavAmbient {
         let best = k - maxShift
         guard abs(best) < maxShift else { return nil }
         if best != 0, errs[k] > errs[maxShift] * 0.6 { return nil }
+        // 不错开就是最好的：当没在动（抗闪烁：静止的画面、在放的预告片会对出零点几行的假位移，光跟着上下抖）
+        if best == 0 { return 0 }
         var s = Double(best)
         let l = errs[k - 1], m = errs[k], r = errs[k + 1]
         let denom = l - 2 * m + r
@@ -998,12 +1015,14 @@ final class NavAmbient {
         return false
     }
 
-    /// 一段画面的平均色 → 反光的颜色：饱和度 × 1.35、亮度提一点；暗的地方（亮度低于 0.08）不发光
+    /// 一段画面的平均色 → 反光的颜色：饱和度 × 1.35、亮度提一点；暗的地方不发光。
+    /// 亮度 0.06 以下不发光、0.36 以上全亮，中间是平滑的 S 形（抗闪烁：以前是一条直线，噪声在门槛附近一亮一灭）
     private static func glow(_ c: SIMD4<Double>) -> CGColor {
         let ui = UIColor(red: c.x, green: c.y, blue: c.z, alpha: 1)
         var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
         ui.getHue(&h, saturation: &s, brightness: &b, alpha: &a)
-        let alpha = min(1, max(0, (b - 0.08) / 0.25))
+        let t = min(1, max(0, (b - 0.06) / 0.3))
+        let alpha = t * t * (3 - 2 * t)
         return UIColor(hue: h, saturation: min(1, s * 1.35), brightness: min(1, b * 1.25 + 0.1), alpha: alpha * 0.95).cgColor
     }
 }
