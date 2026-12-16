@@ -24,9 +24,20 @@ using namespace metal;
 //   · 每个像素先看「附近最近和最远的深度」（1/4 分辨率上的最大 / 最小值滤波，半径盖住最大的视差），只在这一段里找，
 //     视差大了也不漏细的东西。
 //
+// 第 3 版（用户要求「画面损失减少至极限程度，自研算法最大程度抵消副作用…迭代到你认为已经完美的状态」）：
+// 先在离线验证台（同一个模型、同一套算法的 numpy 复刻，真实照片）上一项项看、一项项改，再搬到这里：
+//   · 背景层：以前「背景深度」只看周围 1/40 画面宽，视差一大，露出来的地方补进的是人自己的颜色（截图里人旁边的「重影」）。
+//     现在前景 = 比周围（半径 = 最大视差能拉开的距离）最远的地方近得多的那些格子；背景深度也用推拉补出来（前景后面那一面的延续）；
+//   · 补洞（露出来的地方）：先找「断层远的那一边」是哪一层（手臂后面是身体，不是远处的墙），从紧挨着洞的那条真实画面平移过来填
+//     （洞宽按两边平滑的平台深度算，逐行不跳，没有条纹），试 3 个来源，深度对得上才用；都不行才用推拉补的颜色；
+//   · 离得最近的东西位移柔和地收（tanh）：中景主体照样明显，最近的不会一挪就露出一大片；
+//   · 不再整体放大裁掉一圈：头挪动时片源外面露出来的地方先照着边镜像延伸，再慢慢变成柔光；
+//   · 轮廓：一个 2 × 2 像素块里深度差得多的地方（前景的边）再取 4 个子像素平均（自适应超采样），不再一级一级。
+//
 // 每一张做了深度的片源帧（计算着色器；低分辨率 = 模型的 518 × 392，高分辨率 = 它的 2 倍）：
 //   ss_depth_norm  模型出来的相对逆深度按这一帧的 2%–98% 分位拉到 0（远）…1（近），和上一张按差异加权混一点（压闪烁；切镜头不混）
-//   ss_min_h/v + ss_box_h/v  背景深度：周围最远的（逆深度的最小值），再抹平，且不比原深度近
+//   ss_fg_seed + 推拉 + ss_box_h/v  背景深度：前景那些格子当洞补上，再抹平，且不比原深度近
+//   ss_plateau + ss_blur_rg_h/v  附近的前景平台（最近）和断层远侧（最远）深度，补洞时算洞宽、判定来源
 //   ss_range_*     附近最近、最远的深度（1/4 分辨率，步进的起点和终点）
 //   ss_glow_build  画面缩成一小张（64 宽），给画面框外面的柔光用
 //   ss_upsample    深度按亮度联合双边上采样到高分辨率
@@ -38,11 +49,12 @@ constexpr sampler ssLinear(coord::normalized, address::clamp_to_edge, filter::li
 
 struct SSPrep {
     float4 norm;    // x 低分位, y 1/(高分位−低分位), z 和上一张混多少（0：切镜头/第一张）, w 差多少以上不混
-    float4 bg;      // x、y 「原深度比背景深度近多少」从 x 到 y 算前景（不当背景用）
+    float4 bg;      // x、y 「原深度比背景深度近多少」从 x 到 y 算前景（不当背景用）, z 屏幕所在深度, w 近处收多少（tanh 的 k，0 不收）
     float4 range;   // Y/CbCr 的范围换算（和 MFDraw.range 同一套）
     float4 toR;
     float4 toG;
     float4 toB;
+    float4 crop;    // 片源里真正的画面（去掉烧进去的黑边）：x、y、宽、高（0…1）
 };
 
 struct SSDraw {
@@ -57,6 +69,7 @@ struct SSDraw {
     float4 toB;
     float4 flags;   // x 暗边多深, y 1：片源比屏幕大（4 点取样）, z 上下方向的视差系数, w 没用
     float4 extra;   // x、y 一个屏幕像素在片源里的 1/4（4 点取样的偏移）, z 框外柔光多亮, w 柔光往外淡得多快
+    float4 crop;    // 片源里真正的画面（去掉烧进去的黑边）：x、y、宽、高（0…1）
 };
 
 struct SSVertexOut {
@@ -100,51 +113,100 @@ static float ss_y_sharp(texture2d<float, access::sample> Y, float2 uv) {
 
 // MARK: - 深度（每张做了深度的帧一次）
 
+static float ss_norm1(float raw, constant SSPrep &P) {
+    float n = saturate((raw - P.norm.x) * P.norm.y);
+    // 比屏幕（主体）近的那一段柔和地收：ws + k·tanh((n − ws)/k)
+    if (P.bg.w > 0.0 && n > P.bg.z) {
+        n = P.bg.z + P.bg.w * tanh((n - P.bg.z) / P.bg.w);
+    }
+    return n;
+}
+
 kernel void ss_depth_norm(texture2d<float, access::read> raw [[texture(0)]],
                           texture2d<float, access::read> prev [[texture(1)]],
                           texture2d<float, access::write> out [[texture(2)]],
                           constant SSPrep &P [[buffer(0)]],
                           uint2 gid [[thread_position_in_grid]]) {
-    if (gid.x >= out.get_width() || gid.y >= out.get_height()) return;
-    float n = saturate((raw.read(gid).r - P.norm.x) * P.norm.y);
+    int w = int(out.get_width());
+    int h = int(out.get_height());
+    if (int(gid.x) >= w || int(gid.y) >= h) return;
+    float n = ss_norm1(raw.read(gid).r, P);
     if (P.norm.z > 0.0) {
+        // 时间上的稳定（像时间抗锯齿）：上一张先夹到这一张周围 3 × 3 的范围里再混——去闪烁，东西动了也不拖影
+        float mn = n;
+        float mx = n;
+        for (int j = -1; j <= 1; j++) {
+            for (int i = -1; i <= 1; i++) {
+                float v = ss_norm1(raw.read(uint2(clamp(int(gid.x) + i, 0, w - 1), clamp(int(gid.y) + j, 0, h - 1))).r, P);
+                mn = min(mn, v);
+                mx = max(mx, v);
+            }
+        }
         uint2 q = min(gid, uint2(prev.get_width() - 1, prev.get_height() - 1));
-        float p = prev.read(q).r;
-        // 差得少（闪烁）才混；差得多（东西在动）直接用新的，不拖影
-        float keep = P.norm.z * (1.0 - smoothstep(P.norm.w, P.norm.w * 3.0, fabs(n - p)));
-        n = mix(n, p, keep);
+        float p = clamp(prev.read(q).r, mn - P.norm.w * 0.5, mx + P.norm.w * 0.5);
+        n = mix(n, p, P.norm.z);
     }
     out.write(float4(n, 0.0, 0.0, 1.0), gid);
 }
 
-kernel void ss_min_h(texture2d<float, access::read> src [[texture(0)]],
-                     texture2d<float, access::write> dst [[texture(1)]],
-                     constant int &radius [[buffer(0)]],
-                     uint2 gid [[thread_position_in_grid]]) {
-    int w = int(src.get_width());
-    int h = int(src.get_height());
-    if (int(gid.x) >= w || int(gid.y) >= h) return;
-    float m = 1.0;
-    for (int d = -radius; d <= radius; d++) {
-        int x = clamp(int(gid.x) + d, 0, w - 1);
-        m = min(m, src.read(uint2(x, gid.y)).r);
-    }
-    dst.write(float4(m, 0.0, 0.0, 1.0), gid);
+/// 背景深度的种子：比周围（范围图的最远，半径盖住最大视差）近得多的算前景（权重 0，推拉时补上），其余照原深度
+kernel void ss_fg_seed(texture2d<float, access::read> low [[texture(0)]],
+                       texture2d<float, access::sample> range [[texture(1)]],
+                       texture2d<float, access::write> out [[texture(2)]],
+                       constant SSPrep &P [[buffer(0)]],
+                       uint2 gid [[thread_position_in_grid]]) {
+    uint W = out.get_width();
+    uint H = out.get_height();
+    if (gid.x >= W || gid.y >= H) return;
+    float d = low.read(gid).r;
+    float farthest = range.sample(ssLinear, (float2(gid) + 0.5) / float2(W, H), level(0)).g;
+    float fg = smoothstep(P.bg.x, P.bg.y, d - farthest);
+    out.write(float4(d, d, d, 1.0 - fg), gid);
 }
 
-kernel void ss_min_v(texture2d<float, access::read> src [[texture(0)]],
-                     texture2d<float, access::write> dst [[texture(1)]],
-                     constant int &radius [[buffer(0)]],
-                     uint2 gid [[thread_position_in_grid]]) {
+/// 附近 9 × 9 里最近（前景平台）和最远（断层远侧）的深度
+kernel void ss_plateau(texture2d<float, access::read> low [[texture(0)]],
+                       texture2d<float, access::write> out [[texture(1)]],
+                       uint2 gid [[thread_position_in_grid]]) {
+    int w = int(low.get_width());
+    int h = int(low.get_height());
+    if (int(gid.x) >= w || int(gid.y) >= h) return;
+    float mx = 0.0;
+    float mn = 1.0;
+    for (int j = -4; j <= 4; j++) {
+        for (int i = -4; i <= 4; i++) {
+            float d = low.read(uint2(clamp(int(gid.x) + i, 0, w - 1), clamp(int(gid.y) + j, 0, h - 1))).r;
+            mx = max(mx, d);
+            mn = min(mn, d);
+        }
+    }
+    out.write(float4(mx, mn, 0.0, 1.0), gid);
+}
+
+kernel void ss_blur_rg_h(texture2d<float, access::read> src [[texture(0)]],
+                         texture2d<float, access::write> dst [[texture(1)]],
+                         uint2 gid [[thread_position_in_grid]]) {
     int w = int(src.get_width());
     int h = int(src.get_height());
     if (int(gid.x) >= w || int(gid.y) >= h) return;
-    float m = 1.0;
-    for (int d = -radius; d <= radius; d++) {
-        int y = clamp(int(gid.y) + d, 0, h - 1);
-        m = min(m, src.read(uint2(gid.x, y)).r);
+    float2 s = float2(0.0);
+    for (int d = -3; d <= 3; d++) {
+        s += src.read(uint2(clamp(int(gid.x) + d, 0, w - 1), gid.y)).rg;
     }
-    dst.write(float4(m, 0.0, 0.0, 1.0), gid);
+    dst.write(float4(s / 7.0, 0.0, 1.0), gid);
+}
+
+kernel void ss_blur_rg_v(texture2d<float, access::read> src [[texture(0)]],
+                         texture2d<float, access::write> dst [[texture(1)]],
+                         uint2 gid [[thread_position_in_grid]]) {
+    int w = int(src.get_width());
+    int h = int(src.get_height());
+    if (int(gid.x) >= w || int(gid.y) >= h) return;
+    float2 s = float2(0.0);
+    for (int d = -3; d <= 3; d++) {
+        s += src.read(uint2(gid.x, clamp(int(gid.y) + d, 0, h - 1))).rg;
+    }
+    dst.write(float4(s / 7.0, 0.0, 1.0), gid);
 }
 
 /// 4 × 4 一块里最近、最远的深度（r 最近 = 最大，g 最远 = 最小）
@@ -212,7 +274,7 @@ kernel void ss_glow_build(texture2d<float, access::sample> Y [[texture(0)]],
     float3 acc = float3(0.0);
     for (int j = 0; j < 4; j++) {
         for (int i = 0; i < 4; i++) {
-            float2 uv = (float2(gid) + (float2(float(i), float(j)) + 0.5) * 0.25) * cell;
+            float2 uv = P.crop.xy + (float2(gid) + (float2(float(i), float(j)) + 0.5) * 0.25) * cell * P.crop.zw;
             acc += ss_rgb(float3(Y.sample(ssLinear, uv, level(0)).r, C.sample(ssLinear, uv, level(0)).rg), P.range, P.toR, P.toG, P.toB);
         }
     }
@@ -252,11 +314,13 @@ kernel void ss_box_v(texture2d<float, access::read> src [[texture(0)]],
     dst.write(float4(b, 0.0, 0.0, 1.0), gid);
 }
 
-/// 联合双边上采样（Kopf 2007）：高分辨率的每一格看周围 4 × 4 个低分辨率深度，离得近、亮度和这一格像的权重大。
-/// 深度的边就贴着画面里亮度变化的地方走（尾翼、天线的边），而不是低分辨率格子糊出来的那条
+/// 联合双边上采样（Kopf 2007）：高分辨率的每一格看周围 4 × 4 个低分辨率深度，离得近、颜色（亮度 + 色度）和这一格像的权重大。
+/// 深度的边就贴着画面里颜色变化的地方走（尾翼、天线的边；亮度一样、颜色不同的边也认得出）
 kernel void ss_upsample(texture2d<float, access::read> low [[texture(0)]],
                         texture2d<float, access::sample> Y [[texture(1)]],
-                        texture2d<float, access::write> out [[texture(2)]],
+                        texture2d<float, access::sample> C [[texture(2)]],
+                        texture2d<float, access::write> out [[texture(3)]],
+                        constant SSPrep &P [[buffer(0)]],
                         uint2 gid [[thread_position_in_grid]]) {
     uint W = out.get_width();
     uint H = out.get_height();
@@ -265,7 +329,8 @@ kernel void ss_upsample(texture2d<float, access::read> low [[texture(0)]],
     int lh = int(low.get_height());
     float2 lsize = float2(lw, lh);
     float2 uv = (float2(gid) + 0.5) / float2(W, H);
-    float g = Y.sample(ssLinear, uv, level(0)).r;
+    float2 vu = P.crop.xy + uv * P.crop.zw;
+    float3 g = float3(Y.sample(ssLinear, vu, level(0)).r, C.sample(ssLinear, vu, level(0)).rg);
     float2 lp = uv * lsize - 0.5;
     float2 base = floor(lp);
     float wsum = 0.0;
@@ -275,16 +340,42 @@ kernel void ss_upsample(texture2d<float, access::read> low [[texture(0)]],
             float2 c = base + float2(float(i), float(j));
             int2 ci = clamp(int2(c), int2(0), int2(lw - 1, lh - 1));
             float d = low.read(uint2(ci)).r;
-            float gl = Y.sample(ssLinear, (float2(ci) + 0.5) / lsize, level(0)).r;
+            float2 cu = P.crop.xy + (float2(ci) + 0.5) / lsize * P.crop.zw;
+            float3 gl = float3(Y.sample(ssLinear, cu, level(0)).r, C.sample(ssLinear, cu, level(0)).rg);
             float2 dxy = lp - c;
             float ws = exp(-dot(dxy, dxy) * 0.78);
-            float dg = g - gl;
-            float wr = max(exp(-dg * dg * 200.0), 1e-3);
+            float3 dg = g - gl;
+            float wr = max(exp(-dot(dg, dg) * 200.0), 1e-3);
             wsum += ws * wr;
             dsum += ws * wr * d;
         }
     }
     out.write(float4(dsum / max(wsum, 1e-6), 0.0, 0.0, 1.0), gid);
+}
+
+/// 边缘吸附（照 One Shot 3D Photography）：3 × 3 里深度差得多的格子，吸到近的或远的那一面（偏向近的：混色的边跟着前景走）。
+/// 上采样的平均会在边上造出「半截深度」，渲染出来就是橡皮一样拉长的墙和漂浮的碎点
+kernel void ss_snap(texture2d<float, access::read> src [[texture(0)]],
+                    texture2d<float, access::write> dst [[texture(1)]],
+                    uint2 gid [[thread_position_in_grid]]) {
+    int w = int(src.get_width());
+    int h = int(src.get_height());
+    if (int(gid.x) >= w || int(gid.y) >= h) return;
+    float d = src.read(gid).r;
+    float mn = d;
+    float mx = d;
+    for (int j = -1; j <= 1; j++) {
+        for (int i = -1; i <= 1; i++) {
+            float v = src.read(uint2(clamp(int(gid.x) + i, 0, w - 1), clamp(int(gid.y) + j, 0, h - 1))).r;
+            mn = min(mn, v);
+            mx = max(mx, v);
+        }
+    }
+    float range = mx - mn;
+    if (range > 0.05) {
+        d = (d - mn) / range > 0.4 ? mx : mn;
+    }
+    dst.write(float4(d, 0.0, 0.0, 1.0), gid);
 }
 
 /// 背景层的种子：这一格的颜色（4 次双线性取样平均）+ 它算不算背景（a：1 是背景，0 是要补的前景）
@@ -303,10 +394,19 @@ kernel void ss_bg_seed(texture2d<float, access::sample> Y [[texture(0)]],
     float3 ycc = float3(0.0);
     for (int i = 0; i < 4; i++) {
         float2 o = (float2(float(i & 1), float(i >> 1)) - 0.5) * 0.5 * px;
-        ycc += float3(Y.sample(ssLinear, uv + o, level(0)).r, C.sample(ssLinear, uv + o, level(0)).rg);
+        float2 vu = P.crop.xy + (uv + o) * P.crop.zw;
+        ycc += float3(Y.sample(ssLinear, vu, level(0)).r, C.sample(ssLinear, vu, level(0)).rg);
     }
     float3 rgb = ss_rgb(ycc * 0.25, P.range, P.toR, P.toG, P.toB);
-    float d = depth.sample(ssLinear, uv, level(0)).r - back.sample(ssLinear, uv, level(0)).r;
+    // 前景边上 2 格的过渡带也不算背景（取周围 5 × 5 里最近的比）：不然前景的颜色渗进背景，补出来带一圈光晕
+    float2 dpx = 1.0 / float2(depth.get_width(), depth.get_height());
+    float dn = 0.0;
+    for (int j = -2; j <= 2; j += 2) {
+        for (int i = -2; i <= 2; i += 2) {
+            dn = max(dn, depth.sample(ssLinear, uv + float2(float(i), float(j)) * dpx, level(0)).r);
+        }
+    }
+    float d = dn - back.sample(ssLinear, uv, level(0)).r;
     float valid = 1.0 - smoothstep(P.bg.x, P.bg.y, d);
     out.write(float4(rgb, valid), gid);
 }
@@ -364,11 +464,12 @@ static float2 ss_source(float2 q, float w, constant SSDraw &D) {
     return 0.5 + (q - 0.5 - h * (D.shape.x * (D.shape.y - w))) / s;
 }
 
-static float3 ss_video(texture2d<float, access::sample> Y, texture2d<float, access::sample> C, float2 u, constant SSDraw &D) {
+static float3 ss_video(texture2d<float, access::sample> Y, texture2d<float, access::sample> C, float2 u0, constant SSDraw &D) {
+    float2 u = D.crop.xy + u0 * D.crop.zw;
     float3 ycc;
     if (D.flags.y > 0.5) {
         // 片源比屏幕大：一个屏幕像素的范围里取 4 个点平均（不然细节会闪、会有锯齿）
-        float2 o = D.extra.xy;
+        float2 o = D.extra.xy * D.crop.zw;
         float2 a = u + float2(-o.x, -o.y);
         float2 b = u + float2(o.x, -o.y);
         float2 c = u + float2(-o.x, o.y);
@@ -404,6 +505,142 @@ static float ss_frame(float2 px, constant SSDraw &D) {
     return 1.0 - D.flags.x * (1.0 - t);
 }
 
+/// 片源上取一点；出了片源（头挪得太远）先照着边镜像延伸（真实的纹理），再往外慢慢变成柔光
+static float3 ss_video_ext(texture2d<float, access::sample> Y, texture2d<float, access::sample> C,
+                           texture2d<float, access::sample> glow, float2 u, constant SSDraw &D) {
+    float2 beyond = max(max(-u, u - 1.0), float2(0.0));
+    float b = max(beyond.x, beyond.y);
+    if (b <= 0.0) { return ss_video(Y, C, u, D); }
+    float2 r = float2(u.x < 0.0 ? -u.x : (u.x > 1.0 ? 2.0 - u.x : u.x),
+                      u.y < 0.0 ? -u.y : (u.y > 1.0 ? 2.0 - u.y : u.y));
+    float k = smoothstep(0.02, 0.08, b);
+    float3 m = ss_video(Y, C, clamp(r, 0.0, 1.0), D);
+    if (k <= 0.0) { return m; }
+    return mix(m, ss_glow(glow, clamp(u, 0.0, 1.0)), k);
+}
+
+/// 画面框外面（黑边）：最远那一层延伸出来的柔光，沿着框边模糊（离得越远越宽），离框越远越暗
+static float3 ss_ambient(float2 q, texture2d<float, access::sample> glow, constant SSDraw &D) {
+    float2 ug = clamp(ss_source(q, 0.0, D), 0.0, 1.0);
+    float2 outside = max(max(-q, q - 1.0), float2(0.0));
+    float away = length(outside * D.rect.zw) / max(D.rect.z, D.rect.w);
+    float spread = 0.02 + away * 1.6;
+    float2 along = outside.y >= outside.x ? float2(1.0, 0.0) : float2(0.0, D.rect.z / D.rect.w);
+    float3 acc = float3(0.0);
+    float wsum = 0.0;
+    for (int k = -4; k <= 4; k++) {
+        float wk = exp(-float(k * k) / 6.25);
+        acc += ss_glow(glow, clamp(ug + along * (float(k) * 0.25 * spread), 0.0, 1.0)) * wk;
+        wsum += wk;
+    }
+    return acc / wsum * D.extra.z * exp(-away * D.extra.w);
+}
+
+/// 画面边上 4% 的深度渐变到屏幕那一层（零视差）：不裁切画面，边上也基本不露出片源外面
+static float ss_ramp(float2 u) {
+    float e = min(min(u.x, 1.0 - u.x), min(u.y, 1.0 - u.y));
+    return smoothstep(0.0, 0.04, e);
+}
+
+/// 一点的深度（乘上「深度用多少」，再按 ss_ramp 往屏幕那一层收）
+static float ss_dep(texture2d<float, access::sample> T, float2 u, constant SSDraw &D) {
+    float k = D.head.w;
+    return mix(D.shape.y * k, T.sample(ssLinear, u, level(0)).r * k, ss_ramp(u));
+}
+
+/// 画面框里的一个点（rgb + 看见的那个面的深度）
+static float4 ss_shade(float2 q, constant SSDraw &D,
+                       texture2d<float, access::sample> Y, texture2d<float, access::sample> C,
+                       texture2d<float, access::sample> depth, texture2d<float, access::sample> back,
+                       texture2d<float, access::sample> color, texture2d<float, access::sample> range,
+                       texture2d<float, access::sample> glow, texture2d<float, access::sample> plateau) {
+    float k = D.head.w;
+    if (k < 0.001) {
+        // 深度还没好：整张当最远的一层（= 窗户效果）
+        float2 u0 = ss_source(q, 0.0, D);
+        return float4(D.view.w > 0.5 ? float3(0.0) : ss_video_ext(Y, C, glow, u0, D), 0.0);
+    }
+    // 1. 只在「附近最近 … 最远」这一段深度里（再含上屏幕那一层：画面边上的深度渐变到它），由近到远一步步找第一个对得上的面
+    float2 mm = range.sample(ssLinear, ss_source(q, D.shape.y, D), level(0)).rg * k;
+    float ws = D.shape.y * k;
+    float top = max(min(1.0, mm.r + 0.03), min(1.0, ws + 0.02));
+    float bottom = max(0.0, min(mm.g - 0.03, ws - 0.02));
+    int steps = clamp(int(ceil(D.march.x * (top - bottom))), 2, 64);
+    float hi = top;
+    float lo = top;
+    float f0 = ss_dep(depth, ss_source(q, top, D), D) - top;
+    if (f0 < 0.0) {
+        lo = bottom;
+        for (int i = 1; i <= steps; i++) {
+            float t = top - (top - bottom) * float(i) / float(steps);
+            float f = ss_dep(depth, ss_source(q, t, D), D) - t;
+            if (f >= 0.0) {
+                lo = t;
+                break;
+            }
+            hi = t;
+        }
+        // 2. 二分细化（hi 那头还没碰到面，lo 那头已经碰到）
+        int refine = int(D.march.y);
+        for (int j = 0; j < refine; j++) {
+            float m = 0.5 * (hi + lo);
+            float f = ss_dep(depth, ss_source(q, m, D), D) - m;
+            if (f >= 0.0) { lo = m; } else { hi = m; }
+        }
+    }
+    float2 u = ss_source(q, lo, D);
+    float wHit = ss_dep(depth, u, D);
+
+    // 3. 落在断层的墙上吗：沿视差方向前后各一格高分辨率深度，差多少、这一刻两边被拉开几个像素
+    float2 h = D.head.xy * float2(1.0, D.flags.z);
+    float hl = length(h);
+    float2 dir = hl > 1e-5 ? h / hl : float2(1.0, 0.0);
+    float2 dd = dir / float2(depth.get_width(), depth.get_height());
+    float dPlus = ss_dep(depth, u + dd, D);
+    float dMinus = ss_dep(depth, u - dd, D);
+    float jump = fabs(dPlus - dMinus);
+    float apart = jump * hl * D.shape.x * length(dir * D.view.xy)
+                + jump * fabs(D.shape.z * D.head.z) * D.shape.w * length((u - 0.5) * D.view.xy);
+    float wall = smoothstep(D.march.z, D.march.w, apart) * smoothstep(0.02, 0.06, jump);
+
+    if (D.view.w > 0.5) {
+        return float4(mix(float3(wHit), float3(wHit) * float3(0.55, 0.75, 1.0), wall), wHit);
+    }
+    float3 rgb = ss_video_ext(Y, C, glow, u, D);
+    if (wall > 0.001) {
+        // 4. 墙上（本来被前景挡着、这一刻露出来的地方）。先备一个推拉补的颜色：背景层按它自己的深度错开（不动点迭代）
+        float2 ub = u;
+        for (int i = 0; i < 3; i++) {
+            ub = ss_source(q, ss_dep(back, ub, D), D);
+        }
+        float3 fill = color.sample(ssLinear, ub, level(0)).rgb;
+        // 再找真实的画面：这个洞里该是「断层远那一边」那一层。它要是没被挡住会在 source(q, d远)；从那里往远的一侧挪
+        // 「这一刻被拉开的量」= 紧挨着洞的那条真实画面。试 3 个距离，深度和远侧对得上才用
+        float2 pl = mix(float2(ws), plateau.sample(ssLinear, u, level(0)).rg * k, ss_ramp(u));
+        float dfar = pl.g;
+        float side = dMinus > dPlus ? 1.0 : -1.0;
+        float2 l = ss_source(q, dfar, D);
+        float sc = D.shape.w * (1.0 + D.shape.z * D.head.z * (dfar - D.shape.y));
+        float gap = D.shape.x * hl * max(pl.r - dfar, 0.0) / sc;
+        float best = 0.0;
+        float3 bestRgb = fill;
+        for (int c = 0; c < 3; c++) {
+            float mult = c == 0 ? 1.0 : (c == 1 ? 1.6 : 2.4);
+            float2 m = l + side * dir * gap * mult;
+            float inside = (m.x >= 0.0 && m.x <= 1.0 && m.y >= 0.0 && m.y <= 1.0) ? 1.0 : 0.0;
+            float mv = (1.0 - smoothstep(0.05, 0.12, fabs(ss_dep(depth, m, D) - dfar))) * inside;
+            if (mv > best + 0.15) {
+                best = mv;
+                bestRgb = ss_video(Y, C, m, D);
+            }
+        }
+        float dist = length((l - u) * D.view.xy);
+        float wm = best * (1.0 - smoothstep(0.04 * D.view.x, 0.16 * D.view.x, dist)) * 0.92;
+        rgb = mix(rgb, mix(fill, bestRgb, wm), wall);
+    }
+    return float4(rgb, wHit);
+}
+
 fragment float4 ss_scene(SSVertexOut in [[stage_in]],
                          constant SSDraw &D [[buffer(0)]],
                          texture2d<float, access::sample> Y [[texture(0)]],
@@ -412,87 +649,27 @@ fragment float4 ss_scene(SSVertexOut in [[stage_in]],
                          texture2d<float, access::sample> back [[texture(3)]],
                          texture2d<float, access::sample> color [[texture(4)]],
                          texture2d<float, access::sample> range [[texture(5)]],
-                         texture2d<float, access::sample> glow [[texture(6)]]) {
+                         texture2d<float, access::sample> glow [[texture(6)]],
+                         texture2d<float, access::sample> plateau [[texture(7)]]) {
     float2 q = (in.position.xy - D.rect.xy) / D.rect.zw;
-    float k = D.head.w;
-    float2 outside = max(max(-q, q - 1.0), float2(0.0));
-
-    // 画面框外面（黑边）：最远那一层延伸出来的柔光，离框越远越暗
-    if (outside.x > 0.0 || outside.y > 0.0) {
-        float2 ug = clamp(ss_source(q, 0.0, D), 0.0, 1.0);
-        float away = length(outside * D.rect.zw) / max(D.rect.z, D.rect.w);
-        float3 g = D.view.w > 0.5 ? float3(0.0) : ss_glow(glow, ug);
-        return float4(g * D.extra.z * exp(-away * D.extra.w), 1.0);
-    }
-
-    float shade = ss_frame(in.position.xy, D);
-    float2 u;
-    float wHit = 0.0;
-    float wall = 0.0;
-    if (k < 0.001) {
-        // 深度还没好：整张当最远的一层（= 窗户效果）
-        u = ss_source(q, 0.0, D);
+    bool outside = q.x < 0.0 || q.x > 1.0 || q.y < 0.0 || q.y > 1.0;
+    float4 res;
+    if (outside) {
+        res = float4(D.view.w > 0.5 ? float3(0.0) : ss_ambient(q, glow, D), -1.0);
     } else {
-        // 1. 只在「附近最近 … 最远」这一段深度里，由近到远一步步找第一个对得上的面
-        float2 mm = range.sample(ssLinear, ss_source(q, D.shape.y, D), level(0)).rg * k;
-        float top = min(1.0, mm.r + 0.03);
-        float bottom = max(0.0, mm.g - 0.03);
-        int steps = clamp(int(ceil(D.march.x * (top - bottom))), 2, 64);
-        float hi = top;
-        float lo = top;
-        float f0 = depth.sample(ssLinear, ss_source(q, top, D), level(0)).r * k - top;
-        if (f0 < 0.0) {
-            lo = bottom;
-            for (int i = 1; i <= steps; i++) {
-                float t = top - (top - bottom) * float(i) / float(steps);
-                float f = depth.sample(ssLinear, ss_source(q, t, D), level(0)).r * k - t;
-                if (f >= 0.0) {
-                    lo = t;
-                    break;
-                }
-                hi = t;
-            }
-            // 2. 二分细化（hi 那头还没碰到面，lo 那头已经碰到）
-            int refine = int(D.march.y);
-            for (int j = 0; j < refine; j++) {
-                float m = 0.5 * (hi + lo);
-                float f = depth.sample(ssLinear, ss_source(q, m, D), level(0)).r * k - m;
-                if (f >= 0.0) { lo = m; } else { hi = m; }
-            }
-        }
-        u = ss_source(q, lo, D);
-        wHit = depth.sample(ssLinear, u, level(0)).r * k;
-
-        // 3. 落在断层的墙上吗：沿视差方向前后各一格高分辨率深度，差多少、这一刻两边被拉开几个像素
-        float2 h = D.head.xy * float2(1.0, D.flags.z);
-        float hl = length(h);
-        float2 dir = hl > 1e-5 ? h / hl : float2(1.0, 0.0);
-        float2 dd = dir / float2(depth.get_width(), depth.get_height());
-        float jump = fabs(depth.sample(ssLinear, u + dd, level(0)).r - depth.sample(ssLinear, u - dd, level(0)).r) * k;
-        float apart = jump * hl * D.shape.x * length(dir * D.view.xy)
-                    + jump * fabs(D.shape.z * D.head.z) * D.shape.w * length((u - 0.5) * D.view.xy);
-        wall = smoothstep(D.march.z, D.march.w, apart) * smoothstep(0.02, 0.06, jump);
+        res = ss_shade(q, D, Y, C, depth, back, color, range, glow, plateau);
     }
-
-    float3 rgb;
-    if (D.view.w > 0.5) {
-        rgb = mix(float3(wHit), float3(wHit) * float3(0.55, 0.75, 1.0), wall);
-    } else {
-        rgb = ss_video(Y, C, u, D);
-        if (wall > 0.001) {
-            // 4. 墙上（本来被前景挡着、这一刻露出来的地方）：背景层自己也按它的深度错开，几次不动点迭代就收敛（背景深度很平滑）
-            float2 ub = u;
-            for (int i = 0; i < 3; i++) {
-                ub = ss_source(q, back.sample(ssLinear, ub, level(0)).r * k, D);
-            }
-            rgb = mix(rgb, color.sample(ssLinear, ub, level(0)).rgb, wall);
-        }
-        // 5. 露出片源外面（头挪得太远）：用柔光接上，不拉丝
-        float2 beyond = max(max(-u, u - 1.0), float2(0.0));
-        float reveal = smoothstep(0.0, 0.012, max(beyond.x, beyond.y));
-        if (reveal > 0.0) {
-            rgb = mix(rgb, ss_glow(glow, clamp(u, 0.0, 1.0)) * D.extra.z, reveal);
-        }
+    // 5. 前景的边（2 × 2 像素块里看见的深度差得多）：再取 4 个子像素（旋转网格）平均，轮廓不再一级一级
+    float edge = fwidth(res.a);
+    if (!outside && edge > 0.04) {
+        float2 px = 1.0 / D.rect.zw;
+        float3 acc = res.rgb;
+        acc += ss_shade(q + float2(0.375, 0.125) * px, D, Y, C, depth, back, color, range, glow, plateau).rgb;
+        acc += ss_shade(q + float2(-0.125, 0.375) * px, D, Y, C, depth, back, color, range, glow, plateau).rgb;
+        acc += ss_shade(q + float2(-0.375, -0.125) * px, D, Y, C, depth, back, color, range, glow, plateau).rgb;
+        acc += ss_shade(q + float2(0.125, -0.375) * px, D, Y, C, depth, back, color, range, glow, plateau).rgb;
+        res.rgb = acc * 0.2;
     }
-    return float4(rgb * shade, 1.0);
+    float shade = outside ? 1.0 : ss_frame(in.position.xy, D);
+    return float4(res.rgb * shade, 1.0);
 }
