@@ -945,3 +945,75 @@ final class ShortPlayback {
         }
     }
 }
+
+// MARK: - 中文分类（用户要求 2026-12-16「改成中文分类」：各家给的类型英文、繁体、简体混着，「类型」里统一成一套简体中文的）
+
+@MainActor
+enum ShortGenre {
+    /// 分类和认它的词（先具体后笼统：「Revenge drama」归复仇、「Contract marriage」归先婚后爱，不落到别的里）。
+    /// 英文的按整词认（小写），中文的按包含认（简繁都写上）
+    private static let table: [(name: String, keys: [String])] = [
+        ("先婚后爱", ["contract marriage", "flash marriage", "marriage first", "arranged marriage", "marriage", "先婚后爱", "先婚後愛", "闪婚", "閃婚", "契约", "契約"]),
+        ("隐藏身份", ["hidden identity", "secret identity", "identity", "disguise", "disguised", "隐藏身份", "隱藏身份", "马甲", "馬甲", "掉马", "掉馬", "身份"]),
+        ("复仇", ["revenge", "vengeance", "clapback", "payback", "复仇", "復仇", "打脸", "打臉", "反击", "反擊"]),
+        ("逆袭", ["comeback", "underdog", "counterattack", "逆袭", "逆襲", "翻身"]),
+        ("霸总", ["ceo", "billionaire", "tycoon", "boss", "president", "霸总", "霸總", "总裁", "總裁"]),
+        ("豪门", ["high society", "wealthy", "rich", "heiress", "heir", "豪门", "豪門", "世家", "千金", "名门", "名門"]),
+        ("萌宝", ["baby", "babies", "cute baby", "kid", "kids", "child", "children", "single mom", "single mother", "萌宝", "萌寶", "带球跑", "帶球跑", "宝宝", "寶寶"]),
+        ("重生", ["rebirth", "reborn", "reincarnation", "second chance", "重生"]),
+        ("穿越", ["time travel", "time traveling", "transmigration", "transmigrated", "穿越", "穿书", "穿書"]),
+        ("狼人吸血鬼", ["werewolf", "werewolves", "alpha", "luna", "lycan", "vampire", "vampires", "狼人", "吸血鬼"]),
+        ("奇幻", ["fantasy", "magic", "supernatural", "xianxia", "cultivation", "immortal", "奇幻", "玄幻", "仙侠", "仙俠", "修仙", "魔法", "异能", "異能"]),
+        ("古装", ["historical", "costume", "ancient", "palace", "dynasty", "古装", "古裝", "宫斗", "宮鬥", "宫廷", "宮廷", "古代"]),
+        ("动漫", ["anime", "animation", "animated", "cartoon", "动漫", "動漫", "漫剧", "漫劇", "动画", "動畫"]),
+        ("战神", ["war god", "martial arts", "warrior", "soldier", "kung fu", "战神", "戰神", "武侠", "武俠", "兵王"]),
+        ("悬疑", ["mystery", "thriller", "suspense", "crime", "detective", "悬疑", "懸疑", "推理", "犯罪"]),
+        ("虐恋", ["angst", "heartbreak", "tragic", "虐恋", "虐戀", "虐心"]),
+        ("甜宠", ["sweet", "romance", "romantic", "love", "甜宠", "甜寵", "恋爱", "戀愛", "爱情", "愛情", "言情"]),
+        ("家庭", ["family", "家庭", "亲情", "親情", "婆媳"]),
+        ("都市", ["modern", "contemporary", "urban", "city", "都市", "现代", "現代", "职场", "職場"]),
+        ("救赎", ["redemption", "救赎", "救贖", "治愈", "治癒"]),
+        ("喜剧", ["comedy", "funny", "喜剧", "喜劇", "搞笑"]),
+        ("青春", ["youth", "campus", "school", "teen", "青春", "校园", "校園"]),
+    ]
+
+    /// 认过的标签（一个标签只算一次）；认不出的英文标签是 ""
+    private static var memo: [String: String] = [:]
+
+    /// 一个类型标签 → 中文分类。表里没有的中文标签转成简体原样用；认不出的英文标签不要
+    static func category(_ tag: String) -> String? {
+        if let hit = memo[tag] { return hit.isEmpty ? nil : hit }
+        let found = lookup(tag)
+        memo[tag] = found ?? ""
+        return found
+    }
+
+    private static func lookup(_ tag: String) -> String? {
+        let raw = tag.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return nil }
+        let lower = raw.lowercased()
+        // 英文按整词：前后补空格，标点当空格
+        let words = " " + lower.map { $0.isLetter || $0.isNumber ? String($0) : " " }.joined() + " "
+        for (name, keys) in table {
+            for k in keys {
+                let ascii = k.unicodeScalars.allSatisfy(\.isASCII)
+                if (ascii ? words.contains(" \(k) ") : raw.contains(k)) { return name }
+            }
+        }
+        let cjk = raw.unicodeScalars.contains { (0x4E00...0x9FFF).contains($0.value) }
+        guard cjk else { return nil }
+        return raw.applyingTransform(StringTransform("Traditional-Simplified"), reverse: false) ?? raw
+    }
+
+    /// 一部剧属于哪几类
+    static func of(_ d: ShortDrama) -> Set<String> {
+        Set((d.tags ?? []).compactMap { category($0) })
+    }
+
+    /// 出现最多的几类（一部剧一类只算一次）
+    static func top(_ list: [ShortDrama], _ n: Int) -> [String] {
+        var count: [String: Int] = [:]
+        for d in list { for c in of(d) { count[c, default: 0] += 1 } }
+        return count.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }.prefix(n).map(\.key)
+    }
+}

@@ -542,7 +542,7 @@ enum ShortFeedSort: String, CaseIterable, Identifiable {
 
 /// 首页的一块：一家平台（学「Must Eat」的一家店；用户要求「每一个这样的区域都是不同的短剧提供商」「这个位置是不同的短剧 不是 剧集」）。
 /// 圆章和名字；收藏了这家几部（用户要求「统一片数改成在收藏中的数量」；语言、类型那一行用户要求去掉）；
-/// 一排横滑的剧（海报、名字、几集，点了就看，右上角收藏）；最前面那部的剧情卡（像它的评价卡，右上角大引号）
+/// 一排横滑的剧（海报、名字、几集，点了就看，右上角收藏）。最下面那张剧情卡用户要求去掉了
 struct ShortProviderEntry: View {
     let platform: ShortPlatform
     let dramas: [ShortDrama]
@@ -558,17 +558,9 @@ struct ShortProviderEntry: View {
     /// 9 : 16（用户要求「调高卡片高度」）
     private var cardH: CGFloat { (cardW * 16 / 9).rounded() }
 
-    /// 出现最多的几个类型
-    static func topTags(_ list: [ShortDrama], _ n: Int) -> [String] {
-        var count: [String: Int] = [:]
-        for d in list { for t in d.tags ?? [] where !t.isEmpty { count[t, default: 0] += 1 } }
-        return count.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }.prefix(n).map(\.key)
-    }
-
     var body: some View {
         let pid = platform.id
         let saved = store.favorites.filter { $0.platform == pid }.count
-        let top = dramas.first { !($0.intro ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 8) {
@@ -590,7 +582,7 @@ struct ShortProviderEntry: View {
             }
             .padding(.horizontal, margin)
             .padding(.trailing, trailing)
-            // 横滑的剧伸进 iPhone Duo 侧边那一列，离屏幕右边留 14 点（用户要求「允许绿色区域越过边界」）；名字、剧情卡照旧让开
+            // 横滑的剧伸进 iPhone Duo 侧边那一列，离屏幕右边留 14 点（用户要求「允许绿色区域越过边界」）；名字照旧让开
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(dramas) { d in card(d) }
@@ -599,12 +591,6 @@ struct ShortProviderEntry: View {
                 .padding(.trailing, trailing > 0 ? 14 : margin)
             }
             .scrollBounceBehavior(.basedOnSize)
-            if let top, let intro = top.intro?.trimmingCharacters(in: .whitespacesAndNewlines) {
-                NavigationLink(value: Route.shortWatch(ShortWatchTarget(platform: pid, drama: top))) { synopsis(top.title, intro) }
-                    .buttonStyle(PressableStyle(scale: 0.98))
-                    .padding(.horizontal, margin)
-                    .padding(.trailing, trailing)
-            }
         }
     }
 
@@ -660,36 +646,6 @@ struct ShortProviderEntry: View {
             .buttonStyle(.plain)
             .sensoryFeedback(.selection, trigger: fav)
             .accessibilityLabel(fav ? "取消收藏" : "收藏")
-        }
-    }
-
-    /// 剧情卡：浅色底、右上角一个大引号；最前面那部的名字和剧情，点了就看
-    private func synopsis(_ title: String, _ intro: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Image(systemName: "text.alignleft").font(.system(size: 10, weight: .semibold))
-                Text(title)
-                    .font(ShortStyle.text(13, .semibold, relativeTo: .footnote))
-                    .lineLimit(1)
-            }
-            .foregroundStyle(.white)
-            .padding(.trailing, 36)
-            Text(intro)
-                .font(ShortStyle.text(13, relativeTo: .footnote))
-                .lineSpacing(3)
-                .foregroundStyle(.white.opacity(0.62))
-                .multilineTextAlignment(.leading)
-                .lineLimit(3)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 13)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(alignment: .topTrailing) {
-            Image(systemName: "quote.closing")
-                .font(.system(size: 22, weight: .black))
-                .foregroundStyle(.white.opacity(0.07))
-                .padding(12)
         }
     }
 }
@@ -764,10 +720,6 @@ struct ShortHomeSkeleton: View {
             .padding(.leading, margin)
             .frame(maxWidth: .infinity, alignment: .leading)
             .clipped()
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .frame(height: 86)
-                .padding(.horizontal, margin)
-                .padding(.trailing, trailing)
         }
     }
 }
@@ -1128,7 +1080,7 @@ struct ShortsHomeView: View {
         return groups.compactMap { g in
             let pid = g.platform.id
             var list = g.dramas
-            if let t = tagFilter { list = list.filter { $0.tags?.contains(t) == true } }
+            if let t = tagFilter { list = list.filter { ShortGenre.of($0).contains(t) } }
             if unwatchedOnly { list = list.filter { store.progress(pid, $0.id) == nil } }
             if favoritesOnly { list = list.filter { store.isFavorite(pid, $0.id) } }
             switch sortMode {
@@ -1140,8 +1092,8 @@ struct ShortsHomeView: View {
         }
     }
 
-    /// 「类型」里列哪些：已经取到的里出现最多的 12 个
-    private var topTags: [String] { ShortProviderEntry.topTags(groups.flatMap(\.dramas), 12) }
+    /// 「类型」里列哪些：已经取到的里出现最多的 12 类（中文分类，用户要求「改成中文分类」）
+    private var topTags: [String] { ShortGenre.top(groups.flatMap(\.dramas), 12) }
 
     /// 一排筛选（学「Must Eat」的「排序方式 · 区域 · 美食 · 营业中」）：最前面那个圆的点了全部清掉。
     /// iPhone Duo 折起：这一排伸进侧边那一列，离屏幕右边留 14 点（用户要求「允许绿色区域越过边界」）
