@@ -25,6 +25,64 @@ import Vision
 // HDR（PQ / HLG）：10 位 YUV 直接进着色器，层按 PQ / HLG 色彩空间 + EDR 显示（和自研插帧同一套）；杜比视界不接，回窗户效果。
 // 设备太热（critical）、拿不到帧、深度一直出错：回窗户效果，屏幕中间说一声。
 
+/// GPU 那边的账：画一帧在 GPU 上花多久、真正显示出来的间隔（掉没掉帧）。
+/// 回调在别的线程，加锁攒着，主线程每半秒取一次（按它调渲染分辨率）
+final class SpatialFrameClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var gpu = 0.0
+    private var gpuCount = 0
+    private var shown = 0
+    private var dropped = 0
+    private var lastShown: CFTimeInterval = 0
+    private var nominal: CFTimeInterval = 1.0 / 120
+
+    /// 显示链这会儿一帧多长（120 / 60 帧，低电量模式也跟着）
+    func setNominal(_ t: CFTimeInterval) {
+        lock.lock()
+        nominal = t
+        lock.unlock()
+    }
+
+    func gpuTime(_ t: Double) {
+        guard t > 0, t < 0.5 else { return }
+        lock.lock()
+        gpu += t
+        gpuCount += 1
+        lock.unlock()
+    }
+
+    /// 一张画好的真正显示出来的时刻（0 = 没显示就被丢了）
+    func presented(at t: CFTimeInterval) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard t > 0 else {
+            dropped += 1
+            return
+        }
+        if lastShown > 0 {
+            let gap = t - lastShown
+            if gap < 0.25 {
+                shown += 1
+                if gap > nominal * 1.5 { dropped += 1 }
+            }
+        }
+        lastShown = t
+    }
+
+    /// 这一段：GPU 平均每帧几秒、显示了几帧、掉了几帧；取完清零
+    func take() -> (gpu: Double, shown: Int, dropped: Int) {
+        lock.lock()
+        defer {
+            gpu = 0
+            gpuCount = 0
+            shown = 0
+            dropped = 0
+            lock.unlock()
+        }
+        return (gpuCount > 0 ? gpu / Double(gpuCount) : 0, shown, dropped)
+    }
+}
+
 /// 计算着色器的参数（和 SpatialScene.metal 的 SSPrep 一一对应）
 struct SSPrep {
     var norm: SIMD4<Float>
@@ -674,6 +732,14 @@ final class SpatialRenderer {
     private var reportStart: CFTimeInterval = 0
     private var reportDepths = 0
     private var reportDraws = 0
+    /// 渲染分辨率（相对屏幕原生像素）：先用原生；掉帧且 GPU 吃紧时降一档，连续 2 秒很闲再升回去
+    private static let renderLevels: [CGFloat] = [1, 0.86, 0.74, 0.64, 0.55]
+    private var renderLevel = 0
+    private var calmWindows = 0
+    private var loadCheckAt: CFTimeInterval = 0
+    private var frameDuration: CFTimeInterval = 1.0 / 120
+    private var gpuMillis = 0.0
+    private let clock = SpatialFrameClock()
 
     private struct Frame {
         let pts: Double
@@ -802,9 +868,13 @@ final class SpatialRenderer {
     // MARK: 每次刷新
 
     /// 显示链的一帧：取帧、排深度、画。head：头的偏移（已按设置反过向），closeness：凑近多少（1 − 远近），amount：视差量
-    func tick(host: CFTimeInterval, dt: CFTimeInterval, head: CGPoint, closeness: CGFloat, amount: CGFloat, debug: Bool,
-              bounds: CGRect, scale: CGFloat) {
+    func tick(host: CFTimeInterval, dt: CFTimeInterval, frame: CFTimeInterval, head: CGPoint, closeness: CGFloat, amount: CGFloat,
+              debug: Bool, bounds: CGRect, scale: CGFloat) {
         guard modelReady, let output else { return }
+        if frame > 0.002, frame < 0.1, abs(frame - frameDuration) > 0.0005 {
+            frameDuration = frame
+            clock.setNominal(frame)
+        }
         if case .failed = phase { return }
         let now = CACurrentMediaTime()
         let thermal = ProcessInfo.processInfo.thermalState
@@ -846,7 +916,37 @@ final class SpatialRenderer {
         if draw(shown, depth: r, head: head, closeness: closeness, amount: amount, debug: debug, bounds: bounds, scale: scale) {
             reportDraws += 1
         }
+        adapt(now)
         report(now)
+    }
+
+    /// 每半秒看一次：掉帧（> 8%）而且 GPU 吃紧（画一帧超过帧长的一半），或者 GPU 已经顶满（> 90%）→ 降一档；
+    /// 一帧不掉、GPU 不到 45% 连着 2 秒 → 升一档（升一档像素多约 35%，不会马上又降回去）
+    private func adapt(_ now: CFTimeInterval) {
+        guard now - loadCheckAt >= 0.5 else { return }
+        loadCheckAt = now
+        let s = clock.take()
+        guard s.shown + s.dropped >= 10, s.gpu > 0 else { return }
+        gpuMillis = s.gpu * 1000
+        let load = s.gpu / max(frameDuration, 1.0 / 240)
+        let dropRate = Double(s.dropped) / Double(s.shown + s.dropped)
+        if (dropRate > 0.08 && load > 0.5) || load > 0.9 {
+            calmWindows = 0
+            if renderLevel < Self.renderLevels.count - 1 {
+                renderLevel += 1
+                Perf.log(String(format: "spatial render %.0f%% (gpu %.1f ms, drop %.0f%%)",
+                                Self.renderLevels[renderLevel] * 100, gpuMillis, dropRate * 100))
+            }
+        } else if s.dropped == 0, load < 0.45, renderLevel > 0 {
+            calmWindows += 1
+            if calmWindows >= 4 {
+                calmWindows = 0
+                renderLevel -= 1
+                Perf.log(String(format: "spatial render %.0f%% (gpu %.1f ms)", Self.renderLevels[renderLevel] * 100, gpuMillis))
+            }
+        } else {
+            calmWindows = 0
+        }
     }
 
     /// 平时只往前取（预取）；刚接上、刚拖过进度条时先把眼前这一张也取上，马上有东西画
@@ -1024,7 +1124,9 @@ final class SpatialRenderer {
                       bounds: CGRect, scale: CGFloat) -> Bool {
         guard let color, let pipeline = gpu.scene(layer.pixelFormat), let planes = gpu.planes(of: f.buffer, tenBit: color.tenBit),
               let flat else { return false }
-        let pixels = CGSize(width: max(2, (bounds.width * scale).rounded()), height: max(2, (bounds.height * scale).rounded()))
+        // 渲染分辨率按 GPU 的负载调（adapt）；层按原生比例摆，画好的那张由系统放大到整块
+        let px = scale * Self.renderLevels[renderLevel]
+        let pixels = CGSize(width: max(2, (bounds.width * px).rounded()), height: max(2, (bounds.height * px).rounded()))
         if layer.contentsScale != scale { layer.contentsScale = scale }
         if layer.drawableSize != pixels { layer.drawableSize = pixels }
         let full = videoSize.width > 1 && videoSize.height > 1
@@ -1057,10 +1159,13 @@ final class SpatialRenderer {
         // 片源比屏幕大：4 点取样（一个屏幕像素在片源里的 1/4）
         let minify: Float = CGFloat(planes.y.width) * CGFloat(cr.z) > fit.width * 1.25 ? 1 : 0
         let foot = SIMD2<Float>(Float(0.25 / fit.width) / overscan, Float(0.25 / fit.height) / overscan)
+        // 「墙」：断层两边这一刻被拉开多少才换成补的背景（按画面宽度算：验证台上 1280 宽时 1.2 … 4 像素；
+        // 更窄的缝照常连着，看不出来）
+        let wallScale = Float(fit.width) / 1280
         var d = SSDraw(head: SIMD4(Float(head.x), Float(head.y), close, r == nil ? 0 : depthMix),
                        shape: SIMD4(a, ws, zoomTerm, overscan),
-                       march: SIMD4(steps, 5, 0.6, 2.0),
-                       view: SIMD4(Float(fit.width), Float(fit.height), Float(14 * scale), debug ? 1 : 0),
+                       march: SIMD4(steps, 5, 1.2 * wallScale, 4.0 * wallScale),
+                       view: SIMD4(Float(fit.width), Float(fit.height), Float(14 * px), debug ? 1 : 0),
                        rect: SIMD4(Float(fit.minX), Float(fit.minY), Float(fit.width), Float(fit.height)),
                        range: color.range, toR: color.toR, toG: color.toG, toB: color.toB,
                        flags: SIMD4(0.12, minify, 1, 0),
@@ -1083,10 +1188,13 @@ final class SpatialRenderer {
         if let g = r?.soft { lastSoft = g }
         let holders = planes.holders
         let buffer = f.buffer
-        cb.addCompletedHandler { _ in
+        let clock = self.clock
+        cb.addCompletedHandler { b in
             _ = holders
             _ = buffer
+            clock.gpuTime(b.gpuEndTime - b.gpuStartTime)
         }
+        drawable.addPresentedHandler { d in clock.presented(at: d.presentedTime) }
         cb.present(drawable)
         cb.commit()
         return true
@@ -1098,7 +1206,9 @@ final class SpatialRenderer {
         let span = now - reportStart
         guard span >= 2 else { return }
         let fps = Double(reportDepths) / span
-        SpatialStatus.shared.detail = String(format: "深度 %.0f 次/秒 · 每次 %.0f 毫秒 · 画面 %.0f 帧/秒", fps, latency * 1000, Double(reportDraws) / span)
+        SpatialStatus.shared.detail = String(format: "深度 %.0f 次/秒 · 每次 %.0f 毫秒 · 画面 %.0f 帧/秒 · 渲染 %.0f%% · GPU %.1f 毫秒",
+                                             fps, latency * 1000, Double(reportDraws) / span,
+                                             Self.renderLevels[renderLevel] * 100, gpuMillis)
         reportStart = now
         reportDepths = 0
         reportDraws = 0

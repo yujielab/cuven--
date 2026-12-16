@@ -645,20 +645,20 @@ static float4 ss_shade(float2 q, constant SSDraw &D,
             ub = ss_source(q, ss_dep(back, ub, D), D);
         }
         float3 fill = color.sample(ssLinear, ub, level(0)).rgb;
-        // 再找真实的画面：这个洞里该是「断层远那一边」那一层。它要是没被挡住会在 source(q, d远)；从那里往远的一侧挪
-        // 「这一刻被拉开的量」= 紧挨着洞的那条真实画面。试 3 个距离，深度和远侧对得上才用
-        float2 pr = plateau.sample(ssLinear, u, level(0)).rg * k;
-        float2 pl = float2(ss_pin(pr.r, ws, u), ss_pin(pr.g, ws, u));
-        float dfar = pl.g;
-        float side = dMinus > dPlus ? 1.0 : -1.0;
+        // 再找真实的画面：这个洞里该是「断层远那一边」那一层，它要是没被挡住会在 l = source(q, d远)。
+        // 断层的边就在撞到的那一点 u（墙上）：照着边把 l 镜像过去（2u − l）= 紧挨着边、远那一侧的真实画面。
+        // 这个对应只和层里的位置有关、和头在哪无关：补出来的纹理跟着那一层一起走，不会从轮廓边上「流」出来
+        // （验证台上按头的位置一行行叠起来看过：以前按这一刻拉开的量平移复制，洞里的纹理比背景走得快）。
+        // 镜像点撞到别的东西（深度和远侧对不上）就沿着边再往外找：1.5、2 倍。
+        // 都再往远的那一侧挪 1.5 格深度：边上那一圈颜色是前景背景混的、深度在半路，用它会贴着洞边留一道淡缝
+        float dfar = ss_pin(plateau.sample(ssLinear, u, level(0)).g * k, ws, u);
         float2 l = ss_source(q, dfar, D);
-        float sc = D.shape.w * (1.0 + D.shape.z * D.head.z * (dfar - D.shape.y));
-        float gap = D.shape.x * hl * max(pl.r - dfar, 0.0) / sc;
+        float2 band = (dMinus > dPlus ? 1.5 : -1.5) * dd;
         float best = 0.0;
         float3 bestRgb = fill;
         for (int c = 0; c < 3; c++) {
-            float mult = c == 0 ? 1.0 : (c == 1 ? 1.6 : 2.4);
-            float2 m = l + side * dir * gap * mult;
+            float mult = c == 0 ? 1.0 : (c == 1 ? 1.5 : 2.0);
+            float2 m = u + (u - l) * mult + band;
             float inside = (m.x >= 0.0 && m.x <= 1.0 && m.y >= 0.0 && m.y <= 1.0) ? 1.0 : 0.0;
             float mv = (1.0 - smoothstep(0.05, 0.12, fabs(ss_dep(depth, m, D) - dfar))) * inside;
             if (mv > best + 0.15) {
@@ -666,8 +666,10 @@ static float4 ss_shade(float2 q, constant SSDraw &D,
                 bestRgb = ss_video(Y, C, m, D);
             }
         }
+        // 离边越远越多用推拉补的（镜像出来的结构离边远了就不像了）；紧挨着洞边全用镜像（那里和真实背景接得上，没有缝）
         float dist = length((l - u) * D.view.xy);
-        float wm = best * (1.0 - smoothstep(0.04 * D.view.x, 0.16 * D.view.x, dist)) * 0.92;
+        float nearPx = 0.04 * D.view.x;
+        float wm = best * (1.0 - smoothstep(nearPx, 0.16 * D.view.x, dist)) * (1.0 - 0.08 * smoothstep(0.0, nearPx, dist));
         rgb = mix(rgb, mix(fill, bestRgb, wm), wall);
     }
     return float4(rgb, wHit);

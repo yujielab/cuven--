@@ -281,7 +281,7 @@ final class ParallaxVideoView: UIView {
     }
 
     /// 显示链的一帧：往追踪到的位置靠（时间常数 35 毫秒：全沉浸要跟手）；空间场景开着时顺手取帧、画
-    fileprivate func step(_ dt: CFTimeInterval, target: CFTimeInterval) {
+    fileprivate func step(_ dt: CFTimeInterval, target: CFTimeInterval, frame: CFTimeInterval) {
         let t = HeadTracker.shared
         let k = CGFloat(1 - exp(-dt / 0.035))
         // 摄像头的头部位置 + 陀螺仪补上的「刚转的那一下」；静着时的小抖动压掉
@@ -302,8 +302,8 @@ final class ParallaxVideoView: UIView {
         if let r = spatial {
             let s = ParallaxSettings.shared
             let scale = window?.windowScene?.screen.nativeScale ?? contentScaleFactor
-            r.tick(host: target, dt: dt, head: s.head(cur), closeness: 1 - curZ, amount: s.strength.depthAmount, debug: s.showDepth,
-                   bounds: bounds, scale: scale)
+            r.tick(host: target, dt: dt, frame: frame, head: s.head(cur), closeness: 1 - curZ, amount: s.strength.depthAmount,
+                   debug: s.showDepth, bounds: bounds, scale: scale)
         }
         guard !spatialLive else { return }
         CATransaction.begin()
@@ -349,7 +349,7 @@ private final class ParallaxTick: NSObject {
         }
         let dt = last == 0 ? 1.0 / 60 : min(0.1, l.timestamp - last)
         last = l.timestamp
-        view.step(dt, target: l.targetTimestamp)
+        view.step(dt, target: l.targetTimestamp, frame: l.targetTimestamp - l.timestamp)
     }
 }
 
