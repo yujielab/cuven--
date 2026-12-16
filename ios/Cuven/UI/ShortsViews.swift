@@ -759,24 +759,20 @@ struct ShortPlatformPanel: View {
     }
 }
 
-// MARK: - 吸顶片单栏、封面展开、叠卡（用户要求 2026-12-15：照 Adobe Creative Cloud「creativity-and-design」那页从首屏滑到
+// MARK: - 吸顶片单栏、封面展开、最前面几排（用户要求 2026-12-15：照 Adobe Creative Cloud「creativity-and-design」那页从首屏滑到
 //   「All you need for all you make」那一段的动效和版式；第二次附了录屏和逐帧分析。
-//   2026-12-16 真机反馈：「改成 9:16 的卡片，移除蓝色区域」——卡改成 9 : 16 整张海报，首屏去掉剧名、简介那几行字；
-//   接着「两列卡片」——一排两张，叠的时候整排一起；再「对齐」——列宽、列距、左右边和下面的瀑布流一样，一列对一列）
+//   2026-12-16 真机反馈一路改下来：卡改成 9 : 16、首屏去掉剧名和简介、两列、和瀑布流对齐、首屏海报不出页边、
+//   卡统一成瀑布流的样子；最后「保留这个设计（吸顶片单栏），移除磁吸叠放卡片」——不再吸住、叠起来）
 //   · 片单栏：平时是一条铺满的平栏；滑过去吸在顶上时变成悬浮的圆角毛玻璃卡（左右缩进 10、圆角 22、半透明），
 //     左边多出当前平台的小圆章。到点切换、用弹簧过渡（只在吸上 / 放开那一下重算页面）
-//   · 首屏：只有海报——这一页第一部的竖版海报在中间，两边各垫着下两部的海报。
-//     三张都摆在页边到页边之间，不出蓝色边界（用户要求 2026-12-16）。
-//     往上滑：左边那张缩一点、淡掉；中间那张撑开成第一排左边那张 9 : 16 的卡，右边那张撑开成右边那张，同时往上走一点。
-//     撑开的是容器（3 : 4 → 9 : 16，裁切跟着变），不是把整张图等比放大；名字、简介、播放钮最后才浮出来，
-//     上面淡入「先追这几部。」。宽高、往上走多少、标题的透明度按逐帧分析里的「复刻用标准化关键帧」，
-//     中间用单调三次插值，不过冲。全程跟着手指，倒着滑就原路退回，随时能停
-//   · 叠卡：两列，一排两张。第一排变完照常往上走，到片单栏下面整排吸住；下一排从下面盖上来，是真的挡住，不变透明、不模糊。
-//     被盖住的往里缩一点（每层 5%），上沿露出一条（每层 10 点）；最后一排到位以后整叠一起滑走。
-//     卡的高按屏幕可视高度算，吸住时一整张都看得见（iPhone Duo 折起时屏幕矮）。
-//     叠卡的位置用 visualEffect 按滚动算；展开那一段才按进度重算这一块，滑过以后不再动
+//   · 首屏：只有海报——这一页第一部的竖版海报在中间，两边各垫着下两部的海报，都摆在页边到页边之间。
+//     往上滑：左边那张缩一点、淡掉；中间那张变成第一排第一张卡的海报，右边那张变成第二张的，同时往上走一点；
+//     卡上的字和底色最后才浮出来，上面淡入「先追这几部。」。宽高、往上走多少、标题的透明度按逐帧分析里的
+//     「复刻用标准化关键帧」，中间用单调三次插值，不过冲。全程跟着手指，倒着滑就原路退回，随时能停
+//   · 最前面几排：和下面的瀑布流同一种卡、同样的列，照常跟着滑（不吸住、不叠）。
+//     展开那一段才按进度重算这一块，滑过以后不再动
 
-/// 片单栏吸住以后的下沿（滚动区坐标），叠卡吸在它下面；单独一个小对象，变了只重算叠卡，不重算整页
+/// 片单栏吸住以后的下沿（滚动区坐标）：首屏按它算展开到哪儿；单独一个小对象，变了只重算这一块，不重算整页
 @MainActor
 @Observable
 final class ShortScrollMetrics {
@@ -861,10 +857,6 @@ struct ShortReelLayout {
     private let decorShift: CGFloat
 
     static let gap = ShortsWaterfall.spacing
-    /// 被盖住的那几排上沿露出多少（录屏里大约 10 点）
-    static let peek: CGFloat = 10
-    /// 每被盖住一层往里缩多少（录屏里大约 4%～5%）
-    static let shrink: CGFloat = 0.05
     /// 首屏海报上面、下面的空。上面留得多一点：展开时海报往上走一段，落到「先追这几部。」下面
     static let heroTop: CGFloat = 64
     static let heroBottom: CGFloat = 40
@@ -1030,8 +1022,8 @@ struct ShortFeatureReel: View {
                 .accessibilityAddTraits(.isHeader)
             VStack(spacing: ShortReelLayout.gap) {
                 ForEach(0..<rows, id: \.self) { r in
-                    row(r, L, rows: rows, top: top + CGFloat(r) * (L.cellH + ShortReelLayout.gap),
-                        morph: r == 0 ? morph : nil, lift: r == 0 ? 0 : lift * 0.65, stick: stick)
+                    row(r, L, top: top + CGFloat(r) * (L.cellH + ShortReelLayout.gap),
+                        morph: r == 0 ? morph : nil, lift: r == 0 ? 0 : lift * 0.65)
                 }
             }
         }
@@ -1070,12 +1062,10 @@ struct ShortFeatureReel: View {
     }
 
     /// 一排（列数和瀑布流一样）。展开那一段，第一排前两张各自从首屏的海报撑开、挪过来，同排别的跟着淡进来；
-    /// 叠：到了片单栏下面整排吸住（一排比一排低 10 点），被盖住几层就往里缩几个 5%；最后一排到位以后整叠一起滑走
-    private func row(_ r: Int, _ L: ShortReelLayout, rows n: Int, top: CGFloat, morph: Morph?, lift: CGFloat, stick: CGFloat) -> some View {
-        let step = L.cellH + ShortReelLayout.gap
-        let peek = ShortReelLayout.peek
-        let shrink = ShortReelLayout.shrink
-        return HStack(spacing: ShortReelLayout.gap) {
+    /// 一排（列数和瀑布流一样）。展开那一段，第一排前两张各自从首屏的海报撑开、挪过来，同排别的跟着淡进来；
+    /// 之后照常跟着滑——不吸住、不叠（用户要求 2026-12-16「移除磁吸叠放卡片」）
+    private func row(_ r: Int, _ L: ShortReelLayout, top: CGFloat, morph: Morph?, lift: CGFloat) -> some View {
+        HStack(spacing: ShortReelLayout.gap) {
             ForEach(0..<L.columns, id: \.self) { c in
                 let i = r * L.columns + c
                 let flow = L.poster(c, top: top)
@@ -1098,17 +1088,6 @@ struct ShortFeatureReel: View {
         }
         .frame(width: L.w, alignment: .leading)
         .offset(y: lift)
-        // 先缩（以上沿为轴）再挪：上沿一直停在吸住的那条线上（反过来的话缩的时候会往上漂，钻到片单栏底下）
-        .visualEffect { content, proxy in
-            let minY = proxy.frame(in: .scrollView).minY
-            let line = stick + CGFloat(r) * peek
-            let maxOff = CGFloat(n - 1 - r) * (step - peek)
-            let off = min(max(0, line - minY), maxOff)
-            return content
-                .scaleEffect(1 - off / step * shrink, anchor: .top)
-                .offset(y: off)
-        }
-        .zIndex(Double(r))
     }
 
     /// 第一排第 c 张的海报展开到一半时在哪：前两张走各自的路线，同排别的只跟着往上挪
