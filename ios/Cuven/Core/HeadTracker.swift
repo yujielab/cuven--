@@ -262,7 +262,10 @@ final class HeadTracker {
         guard o != applied else { return }
         applied = o
         camera.setOrientation(o)
-        recalibrate()
+        // 方向换了，校准作废；没看到脸时状态不变（轮着试方向时提示不来回闪）
+        neutral = nil
+        samples = []
+        if status == .tracking { status = .calibrating }
     }
 
     /// 界面方向相对竖拿转了多少（度）

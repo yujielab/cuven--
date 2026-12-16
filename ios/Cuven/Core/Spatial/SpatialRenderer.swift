@@ -511,6 +511,7 @@ final class SpatialRenderer {
     private var lookahead = 0.1
     private var latency = 0.06
     private var configuredAt: CFTimeInterval = 0
+    private var modelReadyAt: CFTimeInterval = 0
     private var failures = 0
     private var zbuffer: (any MTLTexture)?
     private var flat: (any MTLTexture)?
@@ -553,6 +554,7 @@ final class SpatialRenderer {
                     return
                 }
                 self.modelReady = true
+                self.modelReadyAt = CACurrentMediaTime()
                 if self.phase == .loading { self.phase = .waiting }
             }
         }
@@ -576,6 +578,7 @@ final class SpatialRenderer {
         use(nil)
         player = nil
         onPhase = nil
+        CVMetalTextureCacheFlush(gpu.cache, 0)
     }
 
     private func use(_ it: AVPlayerItem?) {
@@ -611,6 +614,11 @@ final class SpatialRenderer {
         hdr = formats.contains(where: Self.isHDR)
         let hlg = formats.contains { Self.transfer(of: $0) == (kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG as String) }
         videoSize = it.presentationSize
+        addOutput(to: it, hlg: hlg, formats: formats)
+    }
+
+    /// 挂上视频输出（SDR 8 位 / HDR 10 位），层按片源的色彩空间显示
+    private func addOutput(to it: AVPlayerItem, hlg: Bool, formats: [CMFormatDescription]) {
         var attrs: [String: Any] = [:]
         attrs[kCVPixelBufferPixelFormatTypeKey as String] = hdr ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
         attrs[kCVPixelBufferMetalCompatibilityKey as String] = true
@@ -657,7 +665,9 @@ final class SpatialRenderer {
         var index: Int?
         for (i, f) in frames.enumerated() where f.pts <= t + 0.004 { index = i }
         if let i = index, i > 0 { frames.removeFirst(i) }
-        if phase == .waiting, now - configuredAt > 8, frames.isEmpty, (player?.rate ?? 0) != 0 {
+        // 计时从「接上片源」和「模型载好」里晚的那个算（模型第一次在神经网络引擎上准备可能要十几秒）
+        let since = max(configuredAt, modelReadyAt)
+        if phase == .waiting, now - since > 8, frames.isEmpty, (player?.rate ?? 0) != 0 {
             phase = .failed("拿不到画面：先用窗户效果")
             return
         }
@@ -668,7 +678,7 @@ final class SpatialRenderer {
         depthMix += (want - depthMix) * Float(1 - exp(-max(0, dt) / 0.18))
         if phase != .live {
             guard r != nil else {
-                if phase == .waiting, now - configuredAt > 15 { phase = .failed("深度估计跟不上：先用窗户效果") }
+                if phase == .waiting, now - since > 15 { phase = .failed("深度估计跟不上：先用窗户效果") }
                 return
             }
             phase = .live
@@ -679,24 +689,50 @@ final class SpatialRenderer {
         report(now)
     }
 
+    /// 平时只往前取（预取）；刚接上、刚拖过进度条时先把眼前这一张也取上，马上有东西画
     private func fetch(_ out: AVPlayerItemVideoOutput, at t: Double) {
-        for when in [t + lookahead, t] {
+        let targets = frames.isEmpty ? [t, t + lookahead] : [t + lookahead]
+        for when in targets {
             let ct = CMTime(seconds: when, preferredTimescale: 600_000)
             guard out.hasNewPixelBuffer(forItemTime: ct) else { continue }
             var shown = CMTime.invalid
             guard let pb = out.copyPixelBuffer(forItemTime: ct, itemTimeForDisplay: &shown) else { continue }
             let pts = shown.isValid && shown.seconds.isFinite ? shown.seconds : when
-            if pts > lastFetched + 0.0005 {
-                frames.append(Frame(pts: pts, buffer: pb))
-                lastFetched = pts
-                if color == nil { color = Self.colorSpec(pb, hdr: hdr) }
-                if videoSize.width < 2 || videoSize.height < 2 {
-                    videoSize = CGSize(width: CVPixelBufferGetWidth(pb), height: CVPixelBufferGetHeight(pb))
+            guard pts > lastFetched + 0.0005 else { continue }
+            if color == nil {
+                // HLS 的轨道常常不给格式：第一张帧上写着 PQ / HLG 才知道是 HDR，换成 10 位的输出重来
+                if !hdr, let hlg = Self.hdrTransfer(of: pb) {
+                    switchToHDR(hlg: hlg)
+                    return
                 }
+                color = Self.colorSpec(pb, hdr: hdr)
             }
-            break
+            frames.append(Frame(pts: pts, buffer: pb))
+            lastFetched = pts
+            if videoSize.width < 2 || videoSize.height < 2 {
+                videoSize = CGSize(width: CVPixelBufferGetWidth(pb), height: CVPixelBufferGetHeight(pb))
+            }
         }
-        if frames.count > 10 { frames.removeFirst(frames.count - 10) }
+        if frames.count > 8 { frames.removeFirst(frames.count - 8) }
+    }
+
+    /// 帧上的传递函数：PQ → false，HLG → true，SDR → nil
+    private static func hdrTransfer(of pb: CVPixelBuffer) -> Bool? {
+        guard let t = CVBufferCopyAttachment(pb, kCVImageBufferTransferFunctionKey, nil) as? String else { return nil }
+        if t == (kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ as String) { return false }
+        if t == (kCVImageBufferTransferFunction_ITU_R_2100_HLG as String) { return true }
+        return nil
+    }
+
+    private func switchToHDR(hlg: Bool) {
+        guard let it = item else { return }
+        if let out = output, it.outputs.contains(where: { $0 === out }) { it.remove(out) }
+        output = nil
+        flush()
+        color = nil
+        hdr = true
+        addOutput(to: it, hlg: hlg, formats: [])
+        Perf.log("spatial switch to \(hlg ? "HLG" : "PQ") output")
     }
 
     /// 深度这边闲着：把取到的最新一帧（离显示还有一段时间的那张）交过去
