@@ -25,6 +25,64 @@ import Vision
 // HDR（PQ / HLG）：10 位 YUV 直接进着色器，层按 PQ / HLG 色彩空间 + EDR 显示（和自研插帧同一套）；杜比视界不接，回窗户效果。
 // 设备太热（critical）、拿不到帧、深度一直出错：回窗户效果，屏幕中间说一声。
 
+/// GPU 那边的账：画一帧在 GPU 上花多久、真正显示出来的间隔（掉没掉帧）。
+/// 回调在别的线程，加锁攒着，主线程每半秒取一次（按它调渲染分辨率）
+final class SpatialFrameClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var gpu = 0.0
+    private var gpuCount = 0
+    private var shown = 0
+    private var dropped = 0
+    private var lastShown: CFTimeInterval = 0
+    private var nominal: CFTimeInterval = 1.0 / 120
+
+    /// 显示链这会儿一帧多长（120 / 60 帧，低电量模式也跟着）
+    func setNominal(_ t: CFTimeInterval) {
+        lock.lock()
+        nominal = t
+        lock.unlock()
+    }
+
+    func gpuTime(_ t: Double) {
+        guard t > 0, t < 0.5 else { return }
+        lock.lock()
+        gpu += t
+        gpuCount += 1
+        lock.unlock()
+    }
+
+    /// 一张画好的真正显示出来的时刻（0 = 没显示就被丢了）
+    func presented(at t: CFTimeInterval) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard t > 0 else {
+            dropped += 1
+            return
+        }
+        if lastShown > 0 {
+            let gap = t - lastShown
+            if gap < 0.25 {
+                shown += 1
+                if gap > nominal * 1.5 { dropped += 1 }
+            }
+        }
+        lastShown = t
+    }
+
+    /// 这一段：GPU 平均每帧几秒、显示了几帧、掉了几帧；取完清零
+    func take() -> (gpu: Double, shown: Int, dropped: Int) {
+        lock.lock()
+        defer {
+            gpu = 0
+            gpuCount = 0
+            shown = 0
+            dropped = 0
+            lock.unlock()
+        }
+        return (gpuCount > 0 ? gpu / Double(gpuCount) : 0, shown, dropped)
+    }
+}
+
 /// 计算着色器的参数（和 SpatialScene.metal 的 SSPrep 一一对应）
 struct SSPrep {
     var norm: SIMD4<Float>
@@ -33,6 +91,7 @@ struct SSPrep {
     var toR: SIMD4<Float>
     var toG: SIMD4<Float>
     var toB: SIMD4<Float>
+    var crop: SIMD4<Float>
 }
 
 /// 渲染的参数（和 SSDraw 一一对应）
@@ -48,6 +107,7 @@ struct SSDraw {
     var toB: SIMD4<Float>
     var flags: SIMD4<Float>
     var extra: SIMD4<Float>
+    var crop: SIMD4<Float>
 }
 
 /// 片源的 YUV 怎么换成 RGB
@@ -96,8 +156,14 @@ final class SpatialGPU: @unchecked Sendable {
     let queue: any MTLCommandQueue
     let cache: CVMetalTextureCache
     let depthNorm: any MTLComputePipelineState
-    let minH: any MTLComputePipelineState
-    let minV: any MTLComputePipelineState
+    let fgSeed: any MTLComputePipelineState
+    let plateau: any MTLComputePipelineState
+    let blurRGH: any MTLComputePipelineState
+    let blurRGV: any MTLComputePipelineState
+    let snap: any MTLComputePipelineState
+    let blur4H: any MTLComputePipelineState
+    let blur4V: any MTLComputePipelineState
+    let textFill: any MTLComputePipelineState
     let rangeDown: any MTLComputePipelineState
     let rangeH: any MTLComputePipelineState
     let rangeV: any MTLComputePipelineState
@@ -124,17 +190,19 @@ final class SpatialGPU: @unchecked Sendable {
             guard let f = lib.makeFunction(name: name) else { return nil }
             return try? dev.makeComputePipelineState(function: f)
         }
-        guard let k0 = kernel("ss_depth_norm"), let k1 = kernel("ss_min_h"), let k2 = kernel("ss_min_v"),
+        guard let k0 = kernel("ss_depth_norm"), let k1 = kernel("ss_fg_seed"), let k2 = kernel("ss_plateau"),
               let k3 = kernel("ss_range_down"), let k4 = kernel("ss_range_h"), let k5 = kernel("ss_range_v"),
               let k6 = kernel("ss_glow_build"), let k7 = kernel("ss_box_h"), let k8 = kernel("ss_box_v"),
               let k9 = kernel("ss_upsample"), let k10 = kernel("ss_bg_seed"), let k11 = kernel("ss_pull"),
-              let k12 = kernel("ss_push") else { return nil }
+              let k12 = kernel("ss_push"), let k13 = kernel("ss_blur_rg_h"), let k14 = kernel("ss_blur_rg_v"),
+              let k15 = kernel("ss_snap"), let k16 = kernel("ss_blur4_h"), let k17 = kernel("ss_blur4_v"),
+              let k18 = kernel("ss_text_fill") else { return nil }
         device = dev
         queue = q
         cache = c
         library = lib
-        depthNorm = k0; minH = k1; minV = k2; rangeDown = k3; rangeH = k4; rangeV = k5; glowBuild = k6
-        boxH = k7; boxV = k8; upsample = k9; bgSeed = k10; pull = k11; push = k12
+        depthNorm = k0; fgSeed = k1; plateau = k2; rangeDown = k3; rangeH = k4; rangeV = k5; glowBuild = k6
+        boxH = k7; boxV = k8; upsample = k9; bgSeed = k10; pull = k11; push = k12; blurRGH = k13; blurRGV = k14; snap = k15; blur4H = k16; blur4V = k17; textFill = k18
         q.label = "cuven.spatial"
     }
 
@@ -195,8 +263,15 @@ final class SpatialDepth: @unchecked Sendable {
         let color: any MTLTexture
         /// 附近最近、最远的深度（1/4 分辨率，rg）
         let range: any MTLTexture
-        /// 画面缩成的一小张（框外柔光）
+        /// 画面缩成的一小张（框外柔光）和它再模糊一遍的那张
         let glow: any MTLTexture
+        let soft: any MTLTexture
+        /// 附近的前景平台（r，最近）和断层远侧（g，最远）深度（低分辨率）
+        let plateau: any MTLTexture
+        /// 主体所在的深度（零视差放在这里：主体基本不动，背景在后面挪；时间上平滑过，切镜头重来）
+        let plane: Float
+        /// 这张深度对应片源里的哪一块（去掉烧进去的黑边）
+        let crop: SIMD4<Float>
         let cut: Bool
     }
 
@@ -207,22 +282,41 @@ final class SpatialDepth: @unchecked Sendable {
         let color: any MTLTexture
         let range: any MTLTexture
         let glow: any MTLTexture
+        let soft: any MTLTexture
+        let plateau: any MTLTexture
     }
 
     private let gpu: SpatialGPU
     private let queue = DispatchQueue(label: "us.cuven.spatial.depth", qos: .userInitiated)
+    /// 烧进画面的字幕：Vision 一秒找 3 次文字框（自己的队列，不挡深度），深度那边把框里的深度抹平。
+    /// 框是 0…1、左上原点、相对去掉黑边以后的画面
+    private let textQueue = DispatchQueue(label: "us.cuven.spatial.text", qos: .utility)
+    private let textLock = NSLock()
+    private var textBoxes: [CGRect] = []
+    private var textBusy = false
+    private var textAt: CFTimeInterval = 0
+    private var textTmp: (any MTLTexture)?
     private var request: VNCoreMLRequest?
     private var slots: [Slot] = []
     private var ring = 0
     private var raw: (any MTLTexture)?
     private var rawFormat: MTLPixelFormat = .invalid
     private var tmpA: (any MTLTexture)?
-    private var tmpB: (any MTLTexture)?
     private var rangeA: (any MTLTexture)?
     private var rangeB: (any MTLTexture)?
     private var seed: (any MTLTexture)?
     private var pulled: [any MTLTexture] = []
     private var filled: [any MTLTexture] = []
+    /// 背景深度的推拉（低分辨率）
+    private var seedLow: (any MTLTexture)?
+    private var pulledLow: [any MTLTexture] = []
+    private var filledLow: [any MTLTexture] = []
+    private var bgLow: (any MTLTexture)?
+    private var rgA: (any MTLTexture)?
+    private var rgB: (any MTLTexture)?
+    private var hiTmp: (any MTLTexture)?
+    private var glowTmp: (any MTLTexture)?
+    private var plane: Float = 0.5
     private var width = 0
     private var height = 0
     private var glowAspect: CGFloat = 0
@@ -267,19 +361,75 @@ final class SpatialDepth: @unchecked Sendable {
         }
     }
 
-    func run(_ frame: CVPixelBuffer, pts: Double, color: SSColor, done: @escaping @Sendable (Result?) -> Void) {
-        queue.async { self.work(frame, pts: pts, color: color, done: done) }
+    /// 隔 1/3 秒在另一条队列上找一次文字框（上一次还没找完就不叫）；找到的往外放一圈、重叠的并起来
+    private func findText(_ frame: CVPixelBuffer, crop: SIMD4<Float>) {
+        let now = CACurrentMediaTime()
+        let go = textLock.withLock { () -> Bool in
+            guard !textBusy, now - textAt >= 0.33 else { return false }
+            textBusy = true
+            textAt = now
+            return true
+        }
+        guard go else { return }
+        let roi = CGRect(x: CGFloat(crop.x), y: CGFloat(1 - crop.y - crop.w), width: CGFloat(crop.z), height: CGFloat(crop.w))
+        textQueue.async { [weak self] in
+            let request = VNDetectTextRectanglesRequest()
+            request.reportCharacterBoxes = false
+            request.regionOfInterest = roi
+            var found: [CGRect] = []
+            if (try? VNImageRequestHandler(cvPixelBuffer: frame, options: [:]).perform([request])) != nil {
+                // 结果相对感兴趣的那块、左下原点 → 左上原点
+                for o in request.results ?? [] {
+                    let b = o.boundingBox
+                    found.append(CGRect(x: b.minX, y: 1 - b.maxY, width: b.width, height: b.height))
+                }
+            }
+            let merged = SpatialDepth.mergeText(found)
+            guard let self else { return }
+            self.textLock.withLock {
+                self.textBoxes = merged
+                self.textBusy = false
+            }
+        }
     }
 
-    private func work(_ frame: CVPixelBuffer, pts: Double, color: SSColor, done: @escaping @Sendable (Result?) -> Void) {
+    /// 字幕的一行常被拆成好几个框：太矮（< 1.2% 高）、太大（> 35% 面积，多半不是字）的不要；
+    /// 往外放一圈（高度的 35%：笔画边上的描边、阴影也算进去），重叠的并起来；并完还不成「一行」（宽 < 2 倍高）的不要
+    /// （画面里零星的单个字、招牌一角不动它），最多 8 个
+    static func mergeText(_ rects: [CGRect]) -> [CGRect] {
+        var boxes = rects.filter { $0.height > 0.012 && $0.width * $0.height < 0.35 }
+            .map { $0.insetBy(dx: -$0.height * 0.35, dy: -$0.height * 0.35) }
+        var changed = true
+        while changed {
+            changed = false
+            outer: for i in boxes.indices {
+                for j in boxes.indices where j > i && boxes[i].intersects(boxes[j]) {
+                    boxes[i] = boxes[i].union(boxes[j])
+                    boxes.remove(at: j)
+                    changed = true
+                    break outer
+                }
+            }
+        }
+        return Array(boxes.filter { $0.width >= $0.height * 2 }.prefix(8))
+    }
+
+    func run(_ frame: CVPixelBuffer, pts: Double, color: SSColor, crop: SIMD4<Float>, done: @escaping @Sendable (Result?) -> Void) {
+        queue.async { self.work(frame, pts: pts, color: color, crop: crop, done: done) }
+    }
+
+    private func work(_ frame: CVPixelBuffer, pts: Double, color: SSColor, crop: SIMD4<Float>,
+                      done: @escaping @Sendable (Result?) -> Void) {
         guard let request else { done(nil); return }
+        // 只估真正的画面（Vision 的坐标原点在左下）
+        request.regionOfInterest = CGRect(x: CGFloat(crop.x), y: CGFloat(1 - crop.y - crop.w), width: CGFloat(crop.z), height: CGFloat(crop.w))
         do {
             try VNImageRequestHandler(cvPixelBuffer: frame, options: [:]).perform([request])
         } catch {
             done(nil)
             return
         }
-        let aspect = CGFloat(CVPixelBufferGetHeight(frame)) / CGFloat(max(1, CVPixelBufferGetWidth(frame)))
+        let aspect = CGFloat(CVPixelBufferGetHeight(frame)) * CGFloat(crop.w) / CGFloat(max(1, CVPixelBufferGetWidth(frame))) / CGFloat(max(0.01, crop.z))
         guard let out = (request.results?.first as? VNPixelBufferObservation)?.pixelBuffer,
               let stats = upload(out, aspect: aspect) else { done(nil); return }
 
@@ -291,57 +441,57 @@ final class SpatialDepth: @unchecked Sendable {
             cut = diff / Float(thumb.count) > 0.16
         }
         thumb = stats.thumb
+        // 主体平面：中间 60% 里深度的 75 分位，往后让一点（主体略微浮出屏幕），夹在 0.3…0.55
+        // （验证台上比过：放到 0.7 以上时背景挪得太多，画面边上会拉丝；0.55 以下主体照样稳、边上干净）
+        let target = min(0.55, max(0.3, stats.subject - 0.05))
         if cut {
             lo = stats.lo
             hi = stats.hi
+            plane = target
             haveRange = true
         } else {
             lo += (stats.lo - lo) * 0.3
             hi += (stats.hi - hi) * 0.3
+            plane += (target - plane) * 0.12
         }
         let span = max(hi - lo, 1e-4)
+        findText(frame, crop: crop)
+        let text = textLock.withLock { textBoxes }
 
-        guard !slots.isEmpty, let raw, let tmpA, let tmpB, let rangeA, let rangeB, let seed, !pulled.isEmpty,
+        guard !slots.isEmpty, let raw, let tmpA, let rangeA, let rangeB, let seed, !pulled.isEmpty,
+              let seedLow, !pulledLow.isEmpty, let bgLow, let rgA, let rgB, let hiTmp, let glowTmp,
               let planes = gpu.planes(of: frame, tenBit: color.tenBit),
               let cb = gpu.queue.makeCommandBuffer(), let enc = cb.makeComputeCommandEncoder() else { done(nil); return }
         let slot = slots[ring]
         ring = (ring + 1) % slots.count
         let W = width
         let H = height
-        var prep = SSPrep(norm: SIMD4(lo, 1 / span, cut ? 0 : 0.5, 0.04),
-                          bg: SIMD4(0.025, 0.07, 0, 0),
-                          range: color.range, toR: color.toR, toG: color.toG, toB: color.toB)
+        var prep = SSPrep(norm: SIMD4(lo, 1 / span, cut ? 0 : 0.55, 0.04),
+                          bg: SIMD4(0.03, 0.08, plane, SpatialRenderer.nearSqueeze),
+                          range: color.range, toR: color.toR, toG: color.toG, toB: color.toB, crop: crop)
         let prepSize = MemoryLayout<SSPrep>.stride
 
-        // 1. 拉到 0…1，和上一张混一点
+        // 1. 拉到 0…1（比屏幕近的那一段柔和地收），和上一张混一点
+        var boxes = text.map { r in
+            SIMD4<Float>(Float(r.minX) * Float(W), Float(r.minY) * Float(H), Float(r.maxX) * Float(W), Float(r.maxY) * Float(H))
+        }
+        let smoothText = !boxes.isEmpty && textTmp != nil
         enc.setTexture(raw, index: 0)
         enc.setTexture(previous ?? raw, index: 1)
-        enc.setTexture(slot.low, index: 2)
+        enc.setTexture(smoothText ? textTmp : slot.low, index: 2)
         enc.setBytes(&prep, length: prepSize, index: 0)
         gpu.dispatch(enc, gpu.depthNorm, W, H)
+        // 字幕、文字框里的深度换成左右两端之间的线性过渡（整行字一起走）
+        if smoothText, let textTmp {
+            var n = Int32(boxes.count)
+            enc.setTexture(textTmp, index: 0)
+            enc.setTexture(slot.low, index: 1)
+            enc.setBytes(&boxes, length: MemoryLayout<SIMD4<Float>>.stride * boxes.count, index: 0)
+            enc.setBytes(&n, length: 4, index: 1)
+            gpu.dispatch(enc, gpu.textFill, W, H)
+        }
 
-        // 2. 背景深度：周围最远的（半径约画面宽的 1/40），再抹平
-        var reach = Int32(max(4, W / 40))
-        enc.setTexture(slot.low, index: 0)
-        enc.setTexture(tmpA, index: 1)
-        enc.setBytes(&reach, length: 4, index: 0)
-        gpu.dispatch(enc, gpu.minH, W, H)
-        enc.setTexture(tmpA, index: 0)
-        enc.setTexture(tmpB, index: 1)
-        enc.setBytes(&reach, length: 4, index: 0)
-        gpu.dispatch(enc, gpu.minV, W, H)
-        var smooth: Int32 = 3
-        enc.setTexture(tmpB, index: 0)
-        enc.setTexture(tmpA, index: 1)
-        enc.setBytes(&smooth, length: 4, index: 0)
-        gpu.dispatch(enc, gpu.boxH, W, H)
-        enc.setTexture(tmpA, index: 0)
-        enc.setTexture(slot.low, index: 1)
-        enc.setTexture(slot.back, index: 2)
-        enc.setBytes(&smooth, length: 4, index: 0)
-        gpu.dispatch(enc, gpu.boxV, W, H)
-
-        // 3. 附近最近、最远的深度（1/4 分辨率，半径盖住最大的视差）
+        // 2. 附近最近、最远的深度（1/4 分辨率，半径盖住最大的视差）：步进的范围，也是「前景」的判据
         enc.setTexture(slot.low, index: 0)
         enc.setTexture(rangeA, index: 1)
         gpu.dispatch(enc, gpu.rangeDown, rangeA.width, rangeA.height)
@@ -355,20 +505,64 @@ final class SpatialDepth: @unchecked Sendable {
         enc.setBytes(&around, length: 4, index: 0)
         gpu.dispatch(enc, gpu.rangeV, rangeA.width, rangeA.height)
 
-        // 4. 深度按画面亮度联合双边上采样到 2 倍
+        // 3. 背景深度：比周围最远处近得多的当前景、挖掉，推拉补上（前景后面那一面的延续），抹平，且不比原深度近
+        enc.setTexture(slot.low, index: 0)
+        enc.setTexture(slot.range, index: 1)
+        enc.setTexture(seedLow, index: 2)
+        enc.setBytes(&prep, length: prepSize, index: 0)
+        gpu.dispatch(enc, gpu.fgSeed, W, H)
+        encodePushPull(enc, seed: seedLow, pulled: pulledLow, filled: filledLow, out: bgLow)
+        var smooth: Int32 = 2
+        enc.setTexture(bgLow, index: 0)
+        enc.setTexture(tmpA, index: 1)
+        enc.setBytes(&smooth, length: 4, index: 0)
+        gpu.dispatch(enc, gpu.boxH, W, H)
+        enc.setTexture(tmpA, index: 0)
+        enc.setTexture(slot.low, index: 1)
+        enc.setTexture(slot.back, index: 2)
+        enc.setBytes(&smooth, length: 4, index: 0)
+        gpu.dispatch(enc, gpu.boxV, W, H)
+
+        // 4. 附近的前景平台和断层远侧（9 × 9 最大 / 最小，再 7 × 7 抹平）：补洞时算洞宽、判定来源
+        enc.setTexture(slot.low, index: 0)
+        enc.setTexture(rgA, index: 1)
+        gpu.dispatch(enc, gpu.plateau, W, H)
+        enc.setTexture(rgA, index: 0)
+        enc.setTexture(rgB, index: 1)
+        gpu.dispatch(enc, gpu.blurRGH, W, H)
+        enc.setTexture(rgB, index: 0)
+        enc.setTexture(slot.plateau, index: 1)
+        gpu.dispatch(enc, gpu.blurRGV, W, H)
+
+        // 5. 深度按画面颜色联合双边上采样到 2 倍，再把边上的「半截深度」吸到近的或远的那一面
         enc.setTexture(slot.low, index: 0)
         enc.setTexture(planes.y, index: 1)
-        enc.setTexture(slot.depth, index: 2)
-        gpu.dispatch(enc, gpu.upsample, slot.depth.width, slot.depth.height)
+        enc.setTexture(planes.c, index: 2)
+        enc.setTexture(hiTmp, index: 3)
+        enc.setBytes(&prep, length: prepSize, index: 0)
+        gpu.dispatch(enc, gpu.upsample, hiTmp.width, hiTmp.height)
+        enc.setTexture(hiTmp, index: 0)
+        enc.setTexture(slot.depth, index: 1)
+        gpu.dispatch(enc, gpu.snap, slot.depth.width, slot.depth.height)
 
-        // 5. 框外柔光用的小图
+        // 6. 框外柔光用的小图
         enc.setTexture(planes.y, index: 0)
         enc.setTexture(planes.c, index: 1)
         enc.setTexture(slot.glow, index: 2)
         enc.setBytes(&prep, length: prepSize, index: 0)
         gpu.dispatch(enc, gpu.glowBuild, slot.glow.width, slot.glow.height)
+        // 再模糊一遍（半径约小图宽的 1/10）：黑边里离画面远的地方用，渲染时每个像素只取一次
+        var spread = Int32(max(2, slot.glow.width / 10))
+        enc.setTexture(slot.glow, index: 0)
+        enc.setTexture(glowTmp, index: 1)
+        enc.setBytes(&spread, length: 4, index: 0)
+        gpu.dispatch(enc, gpu.blur4H, slot.glow.width, slot.glow.height)
+        enc.setTexture(glowTmp, index: 0)
+        enc.setTexture(slot.soft, index: 1)
+        enc.setBytes(&spread, length: 4, index: 0)
+        gpu.dispatch(enc, gpu.blur4V, slot.glow.width, slot.glow.height)
 
-        // 6. 背景颜色（2 倍）：前景那些地方挖掉
+        // 7. 背景颜色（2 倍）：前景那些地方挖掉，推拉补上（墙上实在找不到真实画面时用）
         enc.setTexture(planes.y, index: 0)
         enc.setTexture(planes.c, index: 1)
         enc.setTexture(slot.depth, index: 2)
@@ -376,8 +570,25 @@ final class SpatialDepth: @unchecked Sendable {
         enc.setTexture(seed, index: 4)
         enc.setBytes(&prep, length: prepSize, index: 0)
         gpu.dispatch(enc, gpu.bgSeed, seed.width, seed.height)
+        encodePushPull(enc, seed: seed, pulled: pulled, filled: filled, out: slot.color)
+        enc.endEncoding()
 
-        // 7. 推拉补洞：一层层收到 1 × 1，再一层层放回来，挖掉的地方从粗一层补
+        previous = slot.low
+        let result = Result(pts: pts, depth: slot.depth, back: slot.back, color: slot.color, range: slot.range, glow: slot.glow,
+                            soft: slot.soft, plateau: slot.plateau, plane: plane, crop: crop, cut: cut)
+        let holders = planes.holders
+        cb.addCompletedHandler { b in
+            // 片源帧和它的纹理撑到 GPU 用完
+            _ = holders
+            _ = frame
+            done(b.status == .completed ? result : nil)
+        }
+        cb.commit()
+    }
+
+    /// 推拉补洞：一层层收到 1 × 1，再一层层放回来，挖掉（权重 0）的地方从粗一层补
+    private func encodePushPull(_ enc: any MTLComputeCommandEncoder, seed: any MTLTexture, pulled: [any MTLTexture],
+                                filled: [any MTLTexture], out: any MTLTexture) {
         var fine: any MTLTexture = seed
         for coarse in pulled {
             enc.setTexture(fine, index: 0)
@@ -389,29 +600,17 @@ final class SpatialDepth: @unchecked Sendable {
         var coarse: any MTLTexture = pulled[n - 1]
         for l in stride(from: n - 1, through: 0, by: -1) {
             let fineLevel = l == 0 ? seed : pulled[l - 1]
-            let out = l == 0 ? slot.color : filled[l - 1]
+            let dst = l == 0 ? out : filled[l - 1]
             enc.setTexture(coarse, index: 0)
             enc.setTexture(fineLevel, index: 1)
-            enc.setTexture(out, index: 2)
-            gpu.dispatch(enc, gpu.push, out.width, out.height)
-            coarse = out
+            enc.setTexture(dst, index: 2)
+            gpu.dispatch(enc, gpu.push, dst.width, dst.height)
+            coarse = dst
         }
-        enc.endEncoding()
-
-        previous = slot.low
-        let result = Result(pts: pts, depth: slot.depth, back: slot.back, color: slot.color, range: slot.range, glow: slot.glow, cut: cut)
-        let holders = planes.holders
-        cb.addCompletedHandler { b in
-            // 片源帧和它的纹理撑到 GPU 用完
-            _ = holders
-            _ = frame
-            done(b.status == .completed ? result : nil)
-        }
-        cb.commit()
     }
 
     /// 模型的输出（518 × 392 的半精度 / 单精度）传进 GPU，顺手抽样算 2%、98% 分位和 16 × 12 的小图
-    private func upload(_ pb: CVPixelBuffer, aspect: CGFloat) -> (lo: Float, hi: Float, thumb: [Float])? {
+    private func upload(_ pb: CVPixelBuffer, aspect: CGFloat) -> (lo: Float, hi: Float, thumb: [Float], subject: Float)? {
         let pixelFormat = CVPixelBufferGetPixelFormatType(pb)
         let half: Bool
         switch pixelFormat {
@@ -440,13 +639,19 @@ final class SpatialDepth: @unchecked Sendable {
         values.reserveCapacity((w / 2 + 1) * (h / 2 + 1))
         var vmin = Float.greatestFiniteMagnitude
         var vmax = -Float.greatestFiniteMagnitude
+        // 主体：画面中间 60% 那一块
+        var middle: [Float] = []
+        middle.reserveCapacity(values.capacity / 2)
+        let x0 = w / 5, x1 = w - w / 5, y0 = h / 5, y1 = h - h / 5
         for y in stride(from: 0, to: h, by: 2) {
             let row = base + y * bpr
             let ty = min(rows - 1, y * rows / h)
+            let inRows = y >= y0 && y < y1
             for x in stride(from: 0, to: w, by: 2) {
                 let v = half ? Float(row.load(fromByteOffset: x * 2, as: Float16.self)) : row.load(fromByteOffset: x * 4, as: Float.self)
                 guard v.isFinite else { continue }
                 values.append(v)
+                if inRows, x >= x0, x < x1 { middle.append(v) }
                 vmin = min(vmin, v)
                 vmax = max(vmax, v)
                 let cell = ty * cols + min(cols - 1, x * cols / w)
@@ -474,7 +679,12 @@ final class SpatialDepth: @unchecked Sendable {
         for i in 0..<small.count where counts[i] > 0 {
             small[i] = min(1, max(0, (sums[i] / Float(counts[i]) - p2) / (p98 - p2)))
         }
-        return (p2, p98, small)
+        var subject: Float = 0.6
+        if middle.count > 64 {
+            middle.sort()
+            subject = min(1, max(0, (middle[middle.count * 3 / 4] - p2) / (p98 - p2)))
+        }
+        return (p2, p98, small, subject)
     }
 
     /// 低分辨率 = 模型的输出（518 × 392），高分辨率 = 2 倍，范围图 = 1/4，柔光小图 64 宽、按片源的宽高比
@@ -491,15 +701,22 @@ final class SpatialDepth: @unchecked Sendable {
         let gh = max(8, min(96, Int((CGFloat(gw) * aspect).rounded())))
         raw = gpu.texture(format, w, h, shared: true)
         tmpA = gpu.texture(.r16Float, w, h)
-        tmpB = gpu.texture(.r16Float, w, h)
+        textTmp = gpu.texture(.r16Float, w, h)
+        rgA = gpu.texture(.rg16Float, w, h)
+        rgB = gpu.texture(.rg16Float, w, h)
+        seedLow = gpu.texture(.rgba16Float, w, h)
+        bgLow = gpu.texture(.rgba16Float, w, h)
+        hiTmp = gpu.texture(.r16Float, hw, hh)
+        glowTmp = gpu.texture(.rgba16Float, gw, gh)
         rangeA = gpu.texture(.rg16Float, rw, rh)
         rangeB = gpu.texture(.rg16Float, rw, rh)
         seed = gpu.texture(.rgba16Float, hw, hh)
         slots = (0..<4).compactMap { _ in
             guard let l = gpu.texture(.r16Float, w, h), let d = gpu.texture(.r16Float, hw, hh),
                   let b = gpu.texture(.r16Float, w, h), let c = gpu.texture(.rgba16Float, hw, hh),
-                  let r = gpu.texture(.rg16Float, rw, rh), let g = gpu.texture(.rgba16Float, gw, gh) else { return nil }
-            return Slot(low: l, depth: d, back: b, color: c, range: r, glow: g)
+                  let r = gpu.texture(.rg16Float, rw, rh), let g = gpu.texture(.rgba16Float, gw, gh),
+                  let p = gpu.texture(.rg16Float, w, h), let sg = gpu.texture(.rgba16Float, gw, gh) else { return nil }
+            return Slot(low: l, depth: d, back: b, color: c, range: r, glow: g, soft: sg, plateau: p)
         }
         pulled = []
         filled = []
@@ -515,11 +732,26 @@ final class SpatialDepth: @unchecked Sendable {
             guard let f = gpu.texture(.rgba16Float, t.width, t.height) else { return false }
             filled.append(f)
         }
+        pulledLow = []
+        filledLow = []
+        lw = w
+        lh = h
+        while lw > 1 || lh > 1 {
+            lw = (lw + 1) / 2
+            lh = (lh + 1) / 2
+            guard let t = gpu.texture(.rgba16Float, lw, lh) else { return false }
+            pulledLow.append(t)
+        }
+        for t in pulledLow.dropLast() {
+            guard let f = gpu.texture(.rgba16Float, t.width, t.height) else { return false }
+            filledLow.append(f)
+        }
         ring = 0
         previous = nil
         haveRange = false
         thumb = []
-        return raw != nil && tmpA != nil && tmpB != nil && rangeA != nil && rangeB != nil && seed != nil
+        return raw != nil && tmpA != nil && rgA != nil && rgB != nil && seedLow != nil && bgLow != nil && hiTmp != nil && glowTmp != nil
+            && rangeA != nil && rangeB != nil && seed != nil && !pulledLow.isEmpty
             && slots.count == 4 && !pulled.isEmpty
     }
 }
@@ -566,10 +798,27 @@ final class SpatialRenderer {
     private var failures = 0
     /// 最近一张柔光小图（拖过进度条、深度还没好时框外先用它）
     private var lastGlow: (any MTLTexture)?
+    private var lastSoft: (any MTLTexture)?
+    /// 片源里真正的画面（去掉烧进去的黑边；x、y、宽、高，0…1）
+    private var crop = SIMD4<Float>(0, 0, 1, 1)
+    /// 黑边检测：前 2.5 秒里每 3 帧看一次，取最小的那次（亮的镜头会把误判的行排除掉）
+    private var barSamples = 0
+    private var barMin: (top: Int, bottom: Int, left: Int, right: Int, w: Int, h: Int)?
+    private var barsDone = false
+    /// 主体平面（零视差）：跟着深度那边给的慢慢挪
+    private var planeEase: Float = 0.5
     private var flat: (any MTLTexture)?
     private var reportStart: CFTimeInterval = 0
     private var reportDepths = 0
     private var reportDraws = 0
+    /// 渲染分辨率（相对屏幕原生像素）：先用原生；掉帧且 GPU 吃紧时降一档，连续 2 秒很闲再升回去
+    private static let renderLevels: [CGFloat] = [1, 0.86, 0.74, 0.64, 0.55]
+    private var renderLevel = 0
+    private var calmWindows = 0
+    private var loadCheckAt: CFTimeInterval = 0
+    private var frameDuration: CFTimeInterval = 1.0 / 120
+    private var gpuMillis = 0.0
+    private let clock = SpatialFrameClock()
 
     private struct Frame {
         let pts: Double
@@ -639,6 +888,10 @@ final class SpatialRenderer {
         item = it
         color = nil
         videoSize = .zero
+        crop = SIMD4(0, 0, 1, 1)
+        barSamples = 0
+        barMin = nil
+        barsDone = false
         flush()
         guard let it else { return }
         if it.status == .readyToPlay {
@@ -694,9 +947,13 @@ final class SpatialRenderer {
     // MARK: 每次刷新
 
     /// 显示链的一帧：取帧、排深度、画。head：头的偏移（已按设置反过向），closeness：凑近多少（1 − 远近），amount：视差量
-    func tick(host: CFTimeInterval, dt: CFTimeInterval, head: CGPoint, closeness: CGFloat, amount: CGFloat, debug: Bool,
-              bounds: CGRect, scale: CGFloat) {
+    func tick(host: CFTimeInterval, dt: CFTimeInterval, frame: CFTimeInterval, head: CGPoint, closeness: CGFloat, amount: CGFloat,
+              debug: Bool, bounds: CGRect, scale: CGFloat) {
         guard modelReady, let output else { return }
+        if frame > 0.002, frame < 0.1, abs(frame - frameDuration) > 0.0005 {
+            frameDuration = frame
+            clock.setNominal(frame)
+        }
         if case .failed = phase { return }
         let now = CACurrentMediaTime()
         let thermal = ProcessInfo.processInfo.thermalState
@@ -725,6 +982,9 @@ final class SpatialRenderer {
         let r = depthFor(shown.pts)
         let want: Float = r == nil ? 0 : 1
         depthMix += (want - depthMix) * Float(1 - exp(-max(0, dt) / 0.18))
+        if let r {
+            planeEase += (r.plane - planeEase) * Float(1 - exp(-max(0, dt) / 0.4))
+        }
         if phase != .live {
             guard r != nil else {
                 if phase == .waiting, now - since > 15 { phase = .failed("深度估计跟不上：先用窗户效果") }
@@ -735,7 +995,37 @@ final class SpatialRenderer {
         if draw(shown, depth: r, head: head, closeness: closeness, amount: amount, debug: debug, bounds: bounds, scale: scale) {
             reportDraws += 1
         }
+        adapt(now)
         report(now)
+    }
+
+    /// 每半秒看一次：掉帧（> 8%）而且 GPU 吃紧（画一帧超过帧长的一半），或者 GPU 已经顶满（> 90%）→ 降一档；
+    /// 一帧不掉、GPU 不到 45% 连着 2 秒 → 升一档（升一档像素多约 35%，不会马上又降回去）
+    private func adapt(_ now: CFTimeInterval) {
+        guard now - loadCheckAt >= 0.5 else { return }
+        loadCheckAt = now
+        let s = clock.take()
+        guard s.shown + s.dropped >= 10, s.gpu > 0 else { return }
+        gpuMillis = s.gpu * 1000
+        let load = s.gpu / max(frameDuration, 1.0 / 240)
+        let dropRate = Double(s.dropped) / Double(s.shown + s.dropped)
+        if (dropRate > 0.08 && load > 0.5) || load > 0.9 {
+            calmWindows = 0
+            if renderLevel < Self.renderLevels.count - 1 {
+                renderLevel += 1
+                Perf.log(String(format: "spatial render %.0f%% (gpu %.1f ms, drop %.0f%%)",
+                                Self.renderLevels[renderLevel] * 100, gpuMillis, dropRate * 100))
+            }
+        } else if s.dropped == 0, load < 0.45, renderLevel > 0 {
+            calmWindows += 1
+            if calmWindows >= 4 {
+                calmWindows = 0
+                renderLevel -= 1
+                Perf.log(String(format: "spatial render %.0f%% (gpu %.1f ms)", Self.renderLevels[renderLevel] * 100, gpuMillis))
+            }
+        } else {
+            calmWindows = 0
+        }
     }
 
     /// 平时只往前取（预取）；刚接上、刚拖过进度条时先把眼前这一张也取上，马上有东西画
@@ -758,6 +1048,7 @@ final class SpatialRenderer {
             }
             frames.append(Frame(pts: pts, buffer: pb))
             lastFetched = pts
+            detectBars(pb)
             if videoSize.width < 2 || videoSize.height < 2 {
                 videoSize = CGSize(width: CVPixelBufferGetWidth(pb), height: CVPixelBufferGetHeight(pb))
             }
@@ -784,6 +1075,72 @@ final class SpatialRenderer {
         Perf.log("spatial switch to \(hlg ? "HLG" : "PQ") output")
     }
 
+    /// 电影常把 2.39 : 1 的画面加黑边存成 16 : 9：黑边要先去掉再估深度、再画（不然黑边自己就成了一层，画面边上一挪就露）
+    private func detectBars(_ pb: CVPixelBuffer) {
+        guard !barsDone else { return }
+        barSamples += 1
+        let elapsed = CACurrentMediaTime() - configuredAt
+        if barSamples % 3 == 0, let b = Self.blackBars(pb) {
+            if let m = barMin {
+                barMin = (min(m.top, b.top), min(m.bottom, b.bottom), min(m.left, b.left), min(m.right, b.right), b.w, b.h)
+            } else {
+                barMin = b
+            }
+        }
+        guard barSamples >= 36 || elapsed > 2.5 else { return }
+        barsDone = true
+        guard let m = barMin else { return }
+        // 一边至少 1%、上下（左右）加起来至少 3% 才算；往里多让 2 像素（黑边和画面之间常有一条过渡）
+        let vertical = m.top >= m.h / 100 && m.bottom >= m.h / 100 && m.top + m.bottom >= m.h * 3 / 100
+        let horizontal = m.left >= m.w / 100 && m.right >= m.w / 100 && m.left + m.right >= m.w * 3 / 100
+        guard vertical || horizontal else { return }
+        let top = vertical ? m.top + 2 : 0
+        let bottom = vertical ? m.bottom + 2 : 0
+        let left = horizontal ? m.left + 2 : 0
+        let right = horizontal ? m.right + 2 : 0
+        let w = Float(m.w)
+        let h = Float(m.h)
+        crop = SIMD4(Float(left) / w, Float(top) / h, Float(m.w - left - right) / w, Float(m.h - top - bottom) / h)
+        flush()
+        Perf.log("spatial letterbox \(top)/\(bottom)/\(left)/\(right) of \(m.w)x\(m.h)")
+    }
+
+    /// 一帧里上下左右的黑边各有几行（列）：一行里所有取样点都接近黑才算；整帧都暗（淡入淡出）的不算数
+    private static func blackBars(_ pb: CVPixelBuffer) -> (top: Int, bottom: Int, left: Int, right: Int, w: Int, h: Int)? {
+        guard CVPixelBufferGetPlaneCount(pb) >= 1 else { return nil }
+        CVPixelBufferLockBaseAddress(pb, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddressOfPlane(pb, 0) else { return nil }
+        let w = CVPixelBufferGetWidthOfPlane(pb, 0)
+        let h = CVPixelBufferGetHeightOfPlane(pb, 0)
+        guard w >= 64, h >= 64 else { return nil }
+        let bpr = CVPixelBufferGetBytesPerRowOfPlane(pb, 0)
+        let format = CVPixelBufferGetPixelFormatType(pb)
+        let wide = format == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange || format == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
+        func luma(_ x: Int, _ y: Int) -> Float {
+            let row = base + y * bpr
+            if wide { return Float(row.load(fromByteOffset: x * 2, as: UInt16.self)) / 65535 }
+            return Float(row.load(fromByteOffset: x, as: UInt8.self)) / 255
+        }
+        let limit: Float = 0.11
+        func rowBlack(_ y: Int) -> Bool {
+            stride(from: w / 40, to: w - w / 40, by: max(1, w / 48)).allSatisfy { luma($0, y) < limit }
+        }
+        func colBlack(_ x: Int) -> Bool {
+            stride(from: h / 40, to: h - h / 40, by: max(1, h / 48)).allSatisfy { luma(x, $0) < limit }
+        }
+        if rowBlack(h / 2) || colBlack(w / 2) { return nil }
+        var top = 0
+        while top < h / 3, rowBlack(top) { top += 1 }
+        var bottom = 0
+        while bottom < h / 3, rowBlack(h - 1 - bottom) { bottom += 1 }
+        var left = 0
+        while left < w / 3, colBlack(left) { left += 1 }
+        var right = 0
+        while right < w / 3, colBlack(w - 1 - right) { right += 1 }
+        return (top, bottom, left, right, w, h)
+    }
+
     /// 深度这边闲着：把取到的最新一帧（离显示还有一段时间的那张）交过去
     private func submit(now: CFTimeInterval, throttled: Bool) {
         guard inflight == 0, let color, let job = frames.last, job.pts > lastSubmitted + 0.0005 else { return }
@@ -792,7 +1149,7 @@ final class SpatialRenderer {
         lastSubmitted = job.pts
         lastSubmitAt = now
         let gen = generation
-        depth.run(job.buffer, pts: job.pts, color: color) { [weak self] result in
+        depth.run(job.buffer, pts: job.pts, color: color, crop: crop) { [weak self] result in
             Task { @MainActor [weak self] in self?.finished(result, generation: gen, started: now) }
         }
     }
@@ -838,17 +1195,24 @@ final class SpatialRenderer {
     }
 
     /// 屏幕所在的深度（0 远 … 1 近）：放在偏远处——背景大致稳在屏幕里，近处的东西反着走、浮在屏幕外面
-    static let screenPlane: Float = 0.35
+    nonisolated static let screenPlane: Float = 0.35
+    /// 比屏幕近的那一段柔和地收多少（tanh 的 k）：离得最近的东西不会一挪就露出一大片
+    nonisolated static let nearSqueeze: Float = 0.5
 
     private func draw(_ f: Frame, depth r: SpatialDepth.Result?, head: CGPoint, closeness: CGFloat, amount: CGFloat, debug: Bool,
                       bounds: CGRect, scale: CGFloat) -> Bool {
         guard let color, let pipeline = gpu.scene(layer.pixelFormat), let planes = gpu.planes(of: f.buffer, tenBit: color.tenBit),
               let flat else { return false }
-        let pixels = CGSize(width: max(2, (bounds.width * scale).rounded()), height: max(2, (bounds.height * scale).rounded()))
+        // 渲染分辨率按 GPU 的负载调（adapt）；层按原生比例摆，画好的那张由系统放大到整块
+        let px = scale * Self.renderLevels[renderLevel]
+        let pixels = CGSize(width: max(2, (bounds.width * px).rounded()), height: max(2, (bounds.height * px).rounded()))
         if layer.contentsScale != scale { layer.contentsScale = scale }
         if layer.drawableSize != pixels { layer.drawableSize = pixels }
-        let video = videoSize.width > 1 && videoSize.height > 1
+        let full = videoSize.width > 1 && videoSize.height > 1
             ? videoSize : CGSize(width: CVPixelBufferGetWidth(f.buffer), height: CVPixelBufferGetHeight(f.buffer))
+        // 深度对应的那一块（去掉黑边）；画面框按它的宽高比放进屏幕
+        let cr = r?.crop ?? crop
+        let video = CGSize(width: full.width * CGFloat(cr.z), height: full.height * CGFloat(cr.w))
         let canvas = CGRect(origin: .zero, size: pixels)
         let fit = AVMakeRect(aspectRatio: video, insideRect: canvas)
         guard fit.width >= 2, fit.height >= 2, let drawable = layer.nextDrawable(), let cb = gpu.queue.makeCommandBuffer() else { return false }
@@ -859,28 +1223,33 @@ final class SpatialRenderer {
         guard let enc = cb.makeRenderCommandEncoder(descriptor: pass) else { return false }
         enc.setViewport(MTLViewport(originX: 0, originY: 0, width: Double(pixels.width), height: Double(pixels.height), znear: 0, zfar: 1))
 
-        let a = Float(amount)
-        let ws = Self.screenPlane
+        // 系统「减弱动态效果」开着：视差减半
+        let a = Float(amount) * (UIAccessibility.isReduceMotionEnabled ? 0.5 : 1)
+        let ws = r == nil ? Self.screenPlane : planeEase
         let close = Float(max(-0.25, min(0.25, closeness)))
         let zoomTerm: Float = 0.35
-        // 整体放大：只盖住最远那一层挪一半的量（再远、更大的头部动作露出来的边由柔光接上），比第 1 版少裁一大圈
-        let overscan = 1 + 0.5 * a * ws + 0.012
+        // 不再整体放大裁掉一圈：头挪动时片源外面露出来的地方照着边镜像延伸、再变成柔光（画面一点不少）
+        let overscan: Float = 1.004
         // 步进：整段（深度 1 → 0）在高分辨率深度上跨几格，就走几步（每次只走「附近最近 … 最远」那一段）
         let depthW = Float(r?.depth.width ?? 64)
         let depthH = Float(r?.depth.height ?? 36)
         let reach = max(abs(Float(head.x)) * depthW, abs(Float(head.y)) * depthH) * a / overscan
         let steps = min(96, ceil(reach) + 4)
         // 片源比屏幕大：4 点取样（一个屏幕像素在片源里的 1/4）
-        let minify: Float = CGFloat(planes.y.width) > fit.width * 1.25 ? 1 : 0
+        let minify: Float = CGFloat(planes.y.width) * CGFloat(cr.z) > fit.width * 1.25 ? 1 : 0
         let foot = SIMD2<Float>(Float(0.25 / fit.width) / overscan, Float(0.25 / fit.height) / overscan)
+        // 「墙」：断层两边这一刻被拉开多少才换成补的背景（按画面宽度算：验证台上 1280 宽时 1.2 … 4 像素；
+        // 更窄的缝照常连着，看不出来）
+        let wallScale = Float(fit.width) / 1280
         var d = SSDraw(head: SIMD4(Float(head.x), Float(head.y), close, r == nil ? 0 : depthMix),
                        shape: SIMD4(a, ws, zoomTerm, overscan),
-                       march: SIMD4(steps, 5, 0.6, 2.0),
-                       view: SIMD4(Float(fit.width), Float(fit.height), Float(14 * scale), debug ? 1 : 0),
+                       march: SIMD4(steps, 5, 1.2 * wallScale, 4.0 * wallScale),
+                       view: SIMD4(Float(fit.width), Float(fit.height), Float(14 * px), debug ? 1 : 0),
                        rect: SIMD4(Float(fit.minX), Float(fit.minY), Float(fit.width), Float(fit.height)),
                        range: color.range, toR: color.toR, toG: color.toG, toB: color.toB,
-                       flags: SIMD4(0.18, minify, 1, 0),
-                       extra: SIMD4(foot.x, foot.y, 0.55, 5))
+                       flags: SIMD4(0.12, minify, 1, 0),
+                       extra: SIMD4(foot.x, foot.y, 0.55, 5),
+                       crop: cr)
         enc.setRenderPipelineState(pipeline)
         enc.setFragmentBytes(&d, length: MemoryLayout<SSDraw>.stride, index: 0)
         enc.setFragmentTexture(planes.y, index: 0)
@@ -890,15 +1259,21 @@ final class SpatialRenderer {
         enc.setFragmentTexture(r?.color ?? flat, index: 4)
         enc.setFragmentTexture(r?.range ?? flat, index: 5)
         enc.setFragmentTexture(r?.glow ?? lastGlow ?? flat, index: 6)
+        enc.setFragmentTexture(r?.plateau ?? flat, index: 7)
+        enc.setFragmentTexture(r?.soft ?? lastSoft ?? flat, index: 8)
         enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         enc.endEncoding()
         if let g = r?.glow { lastGlow = g }
+        if let g = r?.soft { lastSoft = g }
         let holders = planes.holders
         let buffer = f.buffer
-        cb.addCompletedHandler { _ in
+        let clock = self.clock
+        cb.addCompletedHandler { b in
             _ = holders
             _ = buffer
+            clock.gpuTime(b.gpuEndTime - b.gpuStartTime)
         }
+        drawable.addPresentedHandler { d in clock.presented(at: d.presentedTime) }
         cb.present(drawable)
         cb.commit()
         return true
@@ -910,7 +1285,9 @@ final class SpatialRenderer {
         let span = now - reportStart
         guard span >= 2 else { return }
         let fps = Double(reportDepths) / span
-        SpatialStatus.shared.detail = String(format: "深度 %.0f 次/秒 · 每次 %.0f 毫秒 · 画面 %.0f 帧/秒", fps, latency * 1000, Double(reportDraws) / span)
+        SpatialStatus.shared.detail = String(format: "深度 %.0f 次/秒 · 每次 %.0f 毫秒 · 画面 %.0f 帧/秒 · 渲染 %.0f%% · GPU %.1f 毫秒",
+                                             fps, latency * 1000, Double(reportDraws) / span,
+                                             Self.renderLevels[renderLevel] * 100, gpuMillis)
         reportStart = now
         reportDepths = 0
         reportDraws = 0

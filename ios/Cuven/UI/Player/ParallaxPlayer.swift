@@ -46,11 +46,12 @@ enum ParallaxStrength: String, CaseIterable, Identifiable {
     }
     /// 空间场景的视差量：头挪到头时最近、最远两层在画面框里错开多少（占框宽）
     var depthAmount: CGFloat {
+        // 离线验证台上看过：0.22 时离得最近的东西一挪就露出画面宽 10% 以上的洞，补得再好也糊；0.18 + 近处柔和地收最好
         switch self {
         case .low: 0.06
         case .mid: 0.10
-        case .high: 0.15
-        case .immersive: 0.22
+        case .high: 0.14
+        case .immersive: 0.18
         }
     }
     /// 浮在玻璃前面的控件反着挪多少点
@@ -116,6 +117,8 @@ final class ParallaxVideoView: UIView {
     private let edges = CALayer()
     private var link: CADisplayLink?
     private var tracking = false
+    private var hot = false
+    private var lastRateCheck: CFTimeInterval = 0
     private var cur = CGPoint.zero
     private var curZ: CGFloat = 1
     private weak var player: AVPlayer?
@@ -170,7 +173,8 @@ final class ParallaxVideoView: UIView {
         tracking = true
         HeadTracker.shared.start()
         let l = CADisplayLink(target: ParallaxTick(self), selector: #selector(ParallaxTick.tick(_:)))
-        l.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 120, preferred: 60)
+        // ProMotion：120 帧（头一动画面跟得最顺）；设备热了降到 60（step 里每 2 秒看一次）
+        l.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
         l.add(to: .main, forMode: .common)
         link = l
     }
@@ -276,24 +280,45 @@ final class ParallaxVideoView: UIView {
         }
     }
 
-    /// 显示链的一帧：往追踪到的位置靠（时间常数 35 毫秒：全沉浸要跟手）；空间场景开着时顺手取帧、画
-    fileprivate func step(_ dt: CFTimeInterval, target: CFTimeInterval) {
+    /// 显示链的一帧：往追踪到的位置靠（时间常数 25 毫秒：摄像头 60 帧以后一步更小，少平滑一点、跟手更紧）；空间场景开着时顺手取帧、画
+    fileprivate func step(_ dt: CFTimeInterval, target: CFTimeInterval, frame: CFTimeInterval) {
         let t = HeadTracker.shared
-        let k = CGFloat(1 - exp(-dt / 0.035))
-        cur.x += (t.offset.x - cur.x) * k
-        cur.y += (t.offset.y - cur.y) * k
+        let k = CGFloat(1 - exp(-dt / 0.025))
+        // 摄像头的头部位置 + 陀螺仪补上的「刚转的那一下」；静着时的小抖动压掉
+        let aim = Self.deadZone(t.fusedOffset)
+        cur.x += (aim.x - cur.x) * k
+        cur.y += (aim.y - cur.y) * k
         curZ += (t.distance - curZ) * k
+        if target - lastRateCheck > 2 {
+            lastRateCheck = target
+            let nowHot = ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
+            if nowHot != hot {
+                hot = nowHot
+                link?.preferredFrameRateRange = nowHot
+                    ? CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+                    : CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+            }
+        }
         if let r = spatial {
             let s = ParallaxSettings.shared
             let scale = window?.windowScene?.screen.nativeScale ?? contentScaleFactor
-            r.tick(host: target, dt: dt, head: s.head(cur), closeness: 1 - curZ, amount: s.strength.depthAmount, debug: s.showDepth,
-                   bounds: bounds, scale: scale)
+            r.tick(host: target, dt: dt, frame: frame, head: s.head(cur), closeness: 1 - curZ, amount: s.strength.depthAmount,
+                   debug: s.showDepth, bounds: bounds, scale: scale)
         }
         guard !spatialLive else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         apply()
         CATransaction.commit()
+    }
+
+    /// 软死区：0.06 以内按 smoothstep 压小（头静着时的细小抖动不带着画面晃），再往外照常
+    private static func deadZone(_ p: CGPoint) -> CGPoint {
+        func f(_ v: CGFloat) -> CGFloat {
+            let k = min(1, abs(v) / 0.06)
+            return v * k * k * (3 - 2 * k)
+        }
+        return CGPoint(x: f(p.x), y: f(p.y))
     }
 
     private func apply() {
@@ -324,7 +349,7 @@ private final class ParallaxTick: NSObject {
         }
         let dt = last == 0 ? 1.0 / 60 : min(0.1, l.timestamp - last)
         last = l.timestamp
-        view.step(dt, target: l.targetTimestamp)
+        view.step(dt, target: l.targetTimestamp, frame: l.targetTimestamp - l.timestamp)
     }
 }
 

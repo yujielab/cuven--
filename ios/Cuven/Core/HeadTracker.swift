@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreMotion
 import Observation
 import UIKit
 import Vision
@@ -21,6 +22,11 @@ import os
 //   AVCaptureDevice.RotationCoordinator 给（它按重力算：和界面方向不一致时——躺着看、锁了方向——按设备方向和界面方向的差补回来），
 //   每换一次摄像头新建一个。万一还是不对：人脸框会是横着、倒着的（roll 接近 ±90° / 180°），连着几帧这样就把画面再转 90° 试，
 //   一直认不到脸也轮着试，直到认到正着的脸为止。
+// 跟手（用户要求「推到设备端极限…确保高效可靠高级」）：
+// · 视点用两只眼睛的中点（Vision 的五官关键点），比人脸框的中心准、表情一变也不跳；认不到五官时退回人脸框；
+// · 陀螺仪：转手机那一下，摄像头要约 100 毫秒才看出来（取景、认脸、滤波），陀螺仪 10 毫秒就知道。显示用的偏移 =
+//   摄像头量到的头部位置 + 陀螺仪算出来的「刚转的那一下」（高通，0.15 秒后交还给摄像头），转手机时画面立刻跟着动。
+//   陀螺仪换算到屏幕上的方向按设备、界面方向推出来，再拿摄像头量到的移动逐轴核对（一致才用，反了就翻过来；没核对前不用）；
 // · 摄像头离屏幕正中多远不影响左右上下：偏移是相对校准那一刻的头算的，摄像头在角上、在屏下，只是校准时人脸在取景框里的位置不同。
 
 @MainActor
@@ -41,6 +47,21 @@ final class HeadTracker {
     /// iPhone Duo 上现在是哪一颗（「外屏摄像头」/「内屏摄像头」）；别的机型 nil
     private(set) var cameraLabel: String?
 
+    /// 显示链读的偏移：摄像头的头部位置 + 陀螺仪补上的「刚转的那一下」（每秒 100 次，不惊动 SwiftUI）
+    @ObservationIgnored private(set) var fusedOffset: CGPoint = .zero
+    @ObservationIgnored private let motion = CMMotionManager()
+    /// 陀螺仪积分出来的转角（设备坐标，弧度，慢慢漏掉）
+    @ObservationIgnored private var turnX = 0.0
+    @ObservationIgnored private var turnY = 0.0
+    @ObservationIgnored private var tiltRaw = CGPoint.zero
+    @ObservationIgnored private var tiltSlow = CGPoint.zero
+    /// 陀螺仪每个轴的方向（0：还没核对，不用；±1：核对过）
+    @ObservationIgnored private var tiltSign = CGPoint.zero
+    @ObservationIgnored private var evidence = CGPoint.zero
+    @ObservationIgnored private var windowCam = CGPoint.zero
+    @ObservationIgnored private var windowTilt = CGPoint.zero
+    @ObservationIgnored private var windowStart: Double = 0
+    @ObservationIgnored private var lastMotionT: Double = 0
     @ObservationIgnored private var users = 0
     @ObservationIgnored private var camera: HeadCamera?
     @ObservationIgnored private var neutral: Sample?
@@ -77,6 +98,8 @@ final class HeadTracker {
     private static let span = 0.8
     /// 摄像头 → 屏幕大约慢 40 毫秒（取景、认脸、滤波）：按速度往前推这么多
     private static let lead = 0.04
+    /// 手机转 1 弧度相当于头挪了多少（看片时眼睛离屏幕约 35 厘米，0.8 个脸宽约 11.6 厘米）
+    private static let tiltGain = 3.0
     /// 校准取几帧
     private static let calibrationFrames = 12
 
@@ -107,6 +130,7 @@ final class HeadTracker {
                 }
             }
         }
+        startMotion()
         switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .authorized:
             launch()
@@ -127,8 +151,10 @@ final class HeadTracker {
         users = max(0, users - 1)
         guard users == 0 else { return }
         shutCamera()
+        motion.stopDeviceMotionUpdates()
         status = .off
         offset = .zero
+        fusedOffset = .zero
         distance = 1
         cameraLabel = nil
         if let t = thermalObserver {
@@ -164,9 +190,9 @@ final class HeadTracker {
             return
         }
         do {
-            let c = try HeadCamera(report: { box, roll, t in
+            let c = try HeadCamera(report: { face, t in
                 DispatchQueue.main.async {
-                    MainActor.assumeIsolated { HeadTracker.shared.ingest(box, roll: roll, at: t) }
+                    MainActor.assumeIsolated { HeadTracker.shared.ingest(face, at: t) }
                 }
             }, switched: { label in
                 DispatchQueue.main.async {
@@ -217,6 +243,75 @@ final class HeadTracker {
         applied = nil
         applyOrientation()
         Perf.log("parallax camera → \(label ?? "front")")
+    }
+
+    // MARK: 陀螺仪
+
+    private func startMotion() {
+        turnX = 0
+        turnY = 0
+        tiltRaw = .zero
+        tiltSlow = .zero
+        lastMotionT = 0
+        guard motion.isDeviceMotionAvailable, !motion.isDeviceMotionActive else { return }
+        motion.deviceMotionUpdateInterval = 1.0 / 100
+        motion.startDeviceMotionUpdates(to: .main) { m, _ in
+            guard let m else { return }
+            MainActor.assumeIsolated { HeadTracker.shared.motionUpdate(m) }
+        }
+    }
+
+    /// 绕设备 x 轴转（上沿朝人倾）：人相对屏幕像是往上挪了；绕 y 轴转（屏幕朝右偏）：人像是往左挪了
+    private func motionUpdate(_ m: CMDeviceMotion) {
+        let t = m.timestamp
+        let dt = lastMotionT == 0 ? 0.01 : min(0.1, max(0.001, t - lastMotionT))
+        lastMotionT = t
+        let leak = exp(-dt / 4)
+        turnX = turnX * leak + m.rotationRate.x * dt
+        turnY = turnY * leak + m.rotationRate.y * dt
+        let dev = CGPoint(x: -turnY * Self.tiltGain, y: turnX * Self.tiltGain)
+        tiltRaw = Self.toInterface(dev, interface == .unknown ? .landscapeRight : interface)
+        let k = 1 - exp(-dt / 0.15)
+        tiltSlow.x += (tiltRaw.x - tiltSlow.x) * k
+        tiltSlow.y += (tiltRaw.y - tiltSlow.y) * k
+        updateFused()
+    }
+
+    /// 设备坐标（x 向右、y 向上，竖拿时）→ 界面坐标（x 向右、y 向下）
+    private static func toInterface(_ d: CGPoint, _ o: UIInterfaceOrientation) -> CGPoint {
+        switch o {
+        // 界面 landscapeLeft：设备顶朝右
+        case .landscapeLeft: CGPoint(x: d.y, y: d.x)
+        case .landscapeRight: CGPoint(x: -d.y, y: -d.x)
+        case .portraitUpsideDown: CGPoint(x: -d.x, y: d.y)
+        default: CGPoint(x: d.x, y: -d.y)
+        }
+    }
+
+    /// 摄像头量到的移动和陀螺仪算出来的，每 0.25 秒对一次：同向就加分，反向就减分；分数够了才用，反了就翻过来
+    private func checkTilt(_ camDelta: CGPoint, at t: Double) {
+        windowCam.x += camDelta.x
+        windowCam.y += camDelta.y
+        if windowStart == 0 {
+            windowStart = t
+            windowTilt = tiltRaw
+            return
+        }
+        guard t - windowStart >= 0.25 else { return }
+        let dTilt = CGPoint(x: tiltRaw.x - windowTilt.x, y: tiltRaw.y - windowTilt.y)
+        evidence.x = evidence.x * 0.96 + windowCam.x * dTilt.x
+        evidence.y = evidence.y * 0.96 + windowCam.y * dTilt.y
+        if abs(evidence.x) > 0.03 { tiltSign.x = evidence.x > 0 ? 1 : -1 }
+        if abs(evidence.y) > 0.03 { tiltSign.y = evidence.y > 0 ? 1 : -1 }
+        windowCam = .zero
+        windowTilt = tiltRaw
+        windowStart = t
+    }
+
+    private func updateFused() {
+        let x = offset.x + tiltSign.x * (tiltRaw.x - tiltSlow.x)
+        let y = offset.y + tiltSign.y * (tiltRaw.y - tiltSlow.y)
+        fusedOffset = CGPoint(x: min(1.2, max(-1.2, x)), y: min(1.2, max(-1.2, y)))
     }
 
     // MARK: 画面方向
@@ -322,13 +417,16 @@ final class HeadTracker {
 
     // MARK: 一帧
 
-    /// 摄像头那边认完一帧（box：Vision 的人脸框，0…1、原点在左下；没认到是 nil。roll：人脸歪了多少，弧度）
-    private func ingest(_ box: CGRect?, roll: Double?, at t: Double) {
+    /// 摄像头那边认完一帧（Vision 的人脸框和两眼，0…1、原点在左下；没认到是 nil）
+    private func ingest(_ face: HeadFace?, at t: Double) {
         guard users > 0, camera != nil else { return }
-        guard let box, box.width > 0.03 else {
+        guard let face, face.box.width > 0.03 else {
             if t - lastFace > 0.5, status == .tracking || status == .calibrating { status = .noFace }
             // 看不到脸：慢慢回正中
-            if status == .noFace { offset = CGPoint(x: offset.x * 0.9, y: offset.y * 0.9) }
+            if status == .noFace {
+                offset = CGPoint(x: offset.x * 0.9, y: offset.y * 0.9)
+                updateFused()
+            }
             // 这颗摄像头还没认到过正着的脸、又一直认不到：可能是方向不对，轮着转 90° 试
             if !confirmed, t - searchFrom > 2.5, t - lastTurn > 1.2 {
                 lastTurn = t
@@ -337,7 +435,7 @@ final class HeadTracker {
             return
         }
         lastFace = t
-        if let roll {
+        if let roll = face.roll {
             if abs(roll) > 1.1 {
                 // 人脸是横着 / 倒着的：画面方向不对。连着 6 帧这样就再转 90°
                 upright = 0
@@ -352,7 +450,10 @@ final class HeadTracker {
             upright += 1
             if upright >= 10 { confirmed = true }
         }
-        let s = Sample(x: Double(box.midX), y: Double(box.midY), w: Double(box.width))
+        // 视点：两眼中点（认不到五官时按人脸框估：眼睛约在 62% 高）；尺子：两眼距离折成脸宽（约 0.42 个脸宽）
+        let eye = face.eyes ?? CGPoint(x: face.box.midX, y: face.box.minY + face.box.height * 0.62)
+        let width = face.eyeSpan.map { Double($0) / 0.42 } ?? Double(face.box.width)
+        let s = Sample(x: Double(eye.x), y: Double(eye.y), w: width)
         guard let n = neutral else {
             status = .calibrating
             samples.append(s)
@@ -374,8 +475,11 @@ final class HeadTracker {
         let dy = fy.filter((s.y - n.y) / unit, at: t) + fy.velocity * Self.lead
         let dz = fz.filter(n.w / max(s.w, 0.01), at: t)
         // Vision 的 y 向上，屏幕的 y 向下
-        offset = CGPoint(x: min(1, max(-1, dx)), y: min(1, max(-1, -dy)))
+        let next = CGPoint(x: min(1, max(-1, dx)), y: min(1, max(-1, -dy)))
+        checkTilt(CGPoint(x: next.x - offset.x, y: next.y - offset.y), at: t)
+        offset = next
         distance = CGFloat(min(1.6, max(0.6, dz)))
+        updateFused()
     }
 }
 
@@ -425,7 +529,15 @@ enum HeadCameraError: Error {
     case noCamera
 }
 
-/// 前置摄像头 + Vision（自己的串行队列上跑；一秒 30 帧左右，VGA 大小就够认人脸框）
+/// 摄像头一帧认到的：人脸框、歪了多少、两眼的中点和距离（Vision 坐标，0…1、原点在左下）
+struct HeadFace: Sendable {
+    var box: CGRect
+    var roll: Double?
+    var eyes: CGPoint?
+    var eyeSpan: CGFloat?
+}
+
+/// 前置摄像头 + Vision（自己的串行队列上跑；能 60 帧就 60 帧，小尺寸就够认人脸框）
 final class HeadCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
     let device: AVCaptureDevice
     /// iPhone Duo：现在从哪一颗取画面（开始时）
@@ -439,10 +551,18 @@ final class HeadCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
         return r
     }()
     private let orientation = OSAllocatedUnfairLock(initialState: CGImagePropertyOrientation.leftMirrored)
-    private let report: @Sendable (CGRect?, Double?, Double) -> Void
+    private let landmarks: VNDetectFaceLandmarksRequest = {
+        let r = VNDetectFaceLandmarksRequest()
+        r.revision = VNDetectFaceLandmarksRequestRevision3
+        return r
+    }()
+    private let report: @Sendable (HeadFace?, Double) -> Void
     private var constituent: NSKeyValueObservation?
+    /// 选中的那档帧率范围（60 帧那种格式里的）；没有就是 nil，照预设的 30 帧
+    private var rates: AVFrameRateRange?
+    private var thermal: NSObjectProtocol?
 
-    init(report: @escaping @Sendable (CGRect?, Double?, Double) -> Void, switched: @escaping @Sendable (String?) -> Void) throws {
+    init(report: @escaping @Sendable (HeadFace?, Double) -> Void, switched: @escaping @Sendable (String?) -> Void) throws {
         self.report = report
         // iPhone Duo 上这两种都给「虚拟前置摄像头」（跟着 App 所在的那块屏换）；别的机型就是那颗前置摄像头
         let found = AVCaptureDevice.DiscoverySession(deviceTypes: [.builtInWideAngleCamera, .builtInUltraWideCamera],
@@ -465,6 +585,8 @@ final class HeadCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
         }
         session.addInput(input)
         session.addOutput(output)
+        // 一秒 60 帧：头动起来采样间隔减半、跟得更紧（输入加进会话以后再换格式，不然会被会话改回去）
+        rates = HeadCamera.preferFast(device)
         // 画面原样（不让连接自己翻）：转正、翻成镜子都交给 Vision 的方向参数，算法里只有一套规矩
         if let c = output.connection(with: .video), c.isVideoMirroringSupported {
             c.automaticallyAdjustsVideoMirroring = false
@@ -477,6 +599,45 @@ final class HeadCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
                 switched(HeadCamera.label(of: d.activePrimaryConstituent))
             }
         }
+        // 设备热了（serious 以上）降回 30 帧，凉下来再回 60
+        thermal = NotificationCenter.default.addObserver(forName: ProcessInfo.thermalStateDidChangeNotification, object: nil,
+                                                         queue: nil) { [weak self] _ in
+            guard let self else { return }
+            self.queue.async { self.applyRate() }
+        }
+        applyRate()
+    }
+
+    /// 能到 60 帧、也能降到 30 帧（暗处自动曝光要更长的曝光时间：看电影常在暗处）的格式里尺寸最小的
+    private static func preferFast(_ device: AVCaptureDevice) -> AVFrameRateRange? {
+        var best: (format: AVCaptureDevice.Format, range: AVFrameRateRange, pixels: Int)?
+        for f in device.formats {
+            let d = CMVideoFormatDescriptionGetDimensions(f.formatDescription)
+            // 不小于 VGA（人坐得远时脸小，太小的画面五官点会抖），也不要大的（白费 Vision 的时间）
+            guard d.width >= 640, d.width <= 1920, d.height <= 1440 else { continue }
+            for r in f.videoSupportedFrameRateRanges where r.maxFrameRate >= 59 && r.minFrameRate <= 30 {
+                let px = Int(d.width) * Int(d.height)
+                if best == nil || px < best!.pixels { best = (f, r, px) }
+            }
+        }
+        guard let best, (try? device.lockForConfiguration()) != nil else { return nil }
+        device.activeFormat = best.format
+        device.unlockForConfiguration()
+        return best.range
+    }
+
+    /// 帧率：凉的时候最快 60（不快过这一档支持的），暗处可以慢到 30；热了就固定最快 30
+    private func applyRate() {
+        guard let r = rates, (try? device.lockForConfiguration()) != nil else { return }
+        defer { device.unlockForConfiguration() }
+        let hot = ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
+        // 都夹在这一档支持的范围里（超出去会抛 Objective-C 异常）
+        let fastest = r.minFrameDuration
+        let slowest = r.maxFrameDuration
+        func clamp(_ t: CMTime) -> CMTime { CMTimeMaximum(fastest, CMTimeMinimum(slowest, t)) }
+        let thirty = clamp(CMTime(value: 1, timescale: 30))
+        device.activeVideoMinFrameDuration = hot ? thirty : clamp(CMTime(value: 1, timescale: 60))
+        device.activeVideoMaxFrameDuration = thirty
     }
 
     /// iPhone Duo 的两颗前置摄像头
@@ -491,6 +652,7 @@ final class HeadCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
 
     deinit {
         constituent?.invalidate()
+        if let thermal { NotificationCenter.default.removeObserver(thermal) }
     }
 
     func setOrientation(_ o: CGImagePropertyOrientation) {
@@ -519,7 +681,28 @@ final class HeadCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
             return
         }
         // 好几张脸：取最大的（离得最近的那个人）
-        let best = request.results?.max { $0.boundingBox.width < $1.boundingBox.width }
-        report(best?.boundingBox, best?.roll?.doubleValue, t)
+        guard let best = request.results?.max(by: { $0.boundingBox.width < $1.boundingBox.width }) else {
+            report(nil, t)
+            return
+        }
+        // 再认这张脸的五官，取两只眼睛（眼眶各点的平均）
+        var eyes: CGPoint?
+        var span: CGFloat?
+        landmarks.inputFaceObservations = [best]
+        if (try? handler.perform([landmarks])) != nil, let f = landmarks.results?.first, let lm = f.landmarks,
+           let le = lm.leftEye, let re = lm.rightEye, le.pointCount > 2, re.pointCount > 2 {
+            let b = f.boundingBox
+            func center(_ r: VNFaceLandmarkRegion2D) -> CGPoint {
+                let p = r.normalizedPoints
+                let n = CGFloat(max(1, p.count))
+                return CGPoint(x: b.minX + p.reduce(0) { $0 + $1.x } / n * b.width,
+                               y: b.minY + p.reduce(0) { $0 + $1.y } / n * b.height)
+            }
+            let l = center(le)
+            let r = center(re)
+            eyes = CGPoint(x: (l.x + r.x) / 2, y: (l.y + r.y) / 2)
+            span = hypot(l.x - r.x, l.y - r.y)
+        }
+        report(HeadFace(box: best.boundingBox, roll: best.roll?.doubleValue, eyes: eyes, eyeSpan: span), t)
     }
 }
