@@ -489,23 +489,44 @@ struct ShortPlatformPicker: View {
         let current = store.platform
         let panelHeight = ShortPlatformPanel.height(count: store.platforms.count, maxHeight: panelMaxHeight)
         VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                if let current {
-                    Text(current.name)
-                        .font(ShortStyle.title(20, relativeTo: .title3))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                        .id(current.id)
-                        .transition(.asymmetric(insertion: .push(from: .bottom), removal: .push(from: .top)).combined(with: .opacity))
-                    if current.chinese {
-                        Text("中文")
-                            .font(ShortStyle.text(11, .semibold, relativeTo: .caption2))
+            // 大标题（学「Must Eat」的头图）：平台名、「中文」小牌子，下面一行收藏几部、看过几部（点了去书架）
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .center, spacing: 10) {
+                    if let current {
+                        Text(current.name)
+                            .font(ShortStyle.title(32, relativeTo: .largeTitle))
                             .foregroundStyle(.white)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(Color.white.opacity(0.14), in: Capsule())
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                            .id(current.id)
+                            .transition(.asymmetric(insertion: .push(from: .bottom), removal: .push(from: .top)).combined(with: .opacity))
+                        if current.chinese {
+                            Text("中文")
+                                .font(ShortStyle.text(12, .bold, relativeTo: .caption1))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
+                                .background(.ultraThinMaterial, in: Capsule())
+                                .overlay(Capsule().strokeBorder(Color.white.opacity(0.25)))
+                                .environment(\.colorScheme, .dark)
+                        }
                     }
                 }
+                NavigationLink(value: Route.shortsSaved(.favorites)) {
+                    HStack(spacing: 0) {
+                        Text("收藏 ")
+                        Text("\(store.favorites.count)").foregroundStyle(.white).fontWeight(.bold)
+                        Text(" 部 · 看过 ")
+                        Text("\(store.history.count)").foregroundStyle(.white).fontWeight(.bold)
+                        Text(" 部")
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11, weight: .bold))
+                            .padding(.leading, 4)
+                    }
+                    .font(ShortStyle.text(14, .medium, relativeTo: .subheadline))
+                    .foregroundStyle(DSInk.secondary)
+                }
+                .buttonStyle(.plain)
             }
             ZStack(alignment: .topTrailing) {
                 GlassEffectContainer(spacing: 18) {
@@ -745,6 +766,293 @@ struct ShortPlatformPanel: View {
     }
 }
 
+// MARK: - 片单（用户要求 2026-12-16：「学习布局以改进短剧主页」，附 TikTok「Must Eat」两张截图）
+//   照它的版式：上面大标题 + 一行数字（收藏几部、看过几部）；片单做成文件夹页签，选中的那一页和下面连成一片；
+//   一排筛选（排序、类型、没看过、收藏的，都在本机筛已经取到的，不花接口额度）；一部剧一大条——名字和收藏、
+//   平台和集数、一行类型；一排横滑的卡（海报 + 第几集，点哪集从哪集看）；一张「剧情」卡（像它的评价卡，右上角大引号）；
+//   底下浮一个「继续看」（像它的「查看地图」）
+
+/// 文件夹页签：没选的在一条浅色的槽里，选中的那一页是黑的、下沿两边往外翻，和下面的内容连成一片；换页签时那一页滑过去
+struct ShortFolderTabs: View {
+    let platform: ShortPlatform
+    let current: String
+    let select: (String) -> Void
+    @Namespace private var ns
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(platform.feeds, id: \.key) { f in
+                let on = f.key == current
+                Button { select(f.key) } label: {
+                    Text(f.name)
+                        .font(ShortStyle.text(16, on ? .bold : .semibold, relativeTo: .headline))
+                        .foregroundStyle(on ? Color.white : Color.white.opacity(0.5))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 52)
+                        .background {
+                            if on {
+                                ShortFolderTabShape()
+                                    .fill(Color.black)
+                                    .matchedGeometryEffect(id: "tab", in: ns)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .zIndex(on ? 1 : 0)
+                .accessibilityAddTraits(on ? .isSelected : [])
+            }
+        }
+        .background {
+            UnevenRoundedRectangle(topLeadingRadius: 22, topTrailingRadius: 22, style: .continuous)
+                .fill(Color.white.opacity(0.08))
+        }
+        .clipped()
+        .animation(.spring(response: 0.34, dampingFraction: 0.86), value: current)
+    }
+}
+
+/// 选中的那一页：上面两个圆角，下沿两边往外翻成弧（和下面的内容接上）
+struct ShortFolderTabShape: Shape {
+    var radius: CGFloat = 18
+    var flare: CGFloat = 14
+
+    func path(in r: CGRect) -> Path {
+        var p = Path()
+        let c = min(radius, r.height / 2)
+        let f = flare
+        p.move(to: CGPoint(x: r.minX - f, y: r.maxY))
+        p.addQuadCurve(to: CGPoint(x: r.minX, y: r.maxY - f), control: CGPoint(x: r.minX, y: r.maxY))
+        p.addLine(to: CGPoint(x: r.minX, y: r.minY + c))
+        p.addQuadCurve(to: CGPoint(x: r.minX + c, y: r.minY), control: CGPoint(x: r.minX, y: r.minY))
+        p.addLine(to: CGPoint(x: r.maxX - c, y: r.minY))
+        p.addQuadCurve(to: CGPoint(x: r.maxX, y: r.minY + c), control: CGPoint(x: r.maxX, y: r.minY))
+        p.addLine(to: CGPoint(x: r.maxX, y: r.maxY - f))
+        p.addQuadCurve(to: CGPoint(x: r.maxX + f, y: r.maxY), control: CGPoint(x: r.maxX, y: r.maxY))
+        p.closeSubpath()
+        return p
+    }
+}
+
+/// 片单怎么排（本机排已经取到的）
+enum ShortFeedSort: String, CaseIterable, Identifiable {
+    case feed, fewest, most
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .feed: return "默认顺序"
+        case .fewest: return "集数少的先"
+        case .most: return "集数多的先"
+        }
+    }
+}
+
+/// 片单里的一部（学「Must Eat」的一家店）
+struct ShortFeedEntry: View {
+    let drama: ShortDrama
+    let platform: ShortPlatform
+    /// 页面的宽（卡按它定大小）、左右页边、右边让出的那一列（iPhone Duo 侧边）
+    let width: CGFloat
+    let margin: CGFloat
+    let trailing: CGFloat
+    private let store = ShortsStore.shared
+
+    /// 第几集那几张卡取海报的哪一块（同一张海报放大了取不同的地方，一张一个样子）
+    private static let anchors: [UnitPoint] = [.top, .bottom, .topLeading, .bottomTrailing, .leading, .trailing, .topTrailing, .bottomLeading]
+    private static let orange = Color(red: 1, green: 0.62, blue: 0.28)
+
+    private var cardW: CGFloat { min(156, max(116, width * 0.34)).rounded() }
+    private var cardH: CGFloat { (cardW * 4 / 3).rounded() }
+
+    var body: some View {
+        let pid = platform.id
+        let progress = store.progress(pid, drama.id)
+        let fav = store.isFavorite(pid, drama.id)
+        let watch = Route.shortWatch(ShortWatchTarget(platform: pid, drama: drama))
+        let tags = Array((drama.tags ?? []).prefix(3))
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .top, spacing: 12) {
+                    NavigationLink(value: watch) {
+                        Text(drama.title)
+                            .font(ShortStyle.title(21, relativeTo: .title3))
+                            .foregroundStyle(.white)
+                            .multilineTextAlignment(.leading)
+                            .lineLimit(2)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .buttonStyle(.plain)
+                    Button {
+                        store.toggleFavorite(pid, drama)
+                    } label: {
+                        Image(systemName: fav ? "star.fill" : "star")
+                            .font(.system(size: 20, weight: .semibold))
+                            .foregroundStyle(fav ? Color.yellow : Color.white.opacity(0.7))
+                            .frame(width: 36, height: 30)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .sensoryFeedback(.selection, trigger: fav)
+                    .accessibilityLabel(fav ? "取消收藏" : "收藏")
+                }
+                HStack(spacing: 8) {
+                    HStack(spacing: 5) {
+                        ShortPlatformBadge(platform: platform, size: 17)
+                        Text(platform.name)
+                    }
+                    .font(ShortStyle.text(12, .semibold, relativeTo: .caption1))
+                    .foregroundStyle(.white)
+                    .padding(.leading, 3)
+                    .padding(.trailing, 9)
+                    .padding(.vertical, 3)
+                    .background(Color.white.opacity(0.12), in: Capsule())
+                    if let n = drama.eps, n > 0 {
+                        HStack(spacing: 4) {
+                            Image(systemName: "play.fill").font(.system(size: 9, weight: .bold))
+                            Text("\(n) 集")
+                        }
+                        .font(ShortStyle.text(13, .semibold, relativeTo: .footnote))
+                        .foregroundStyle(.white)
+                    }
+                }
+                if progress != nil || !tags.isEmpty {
+                    HStack(spacing: 0) {
+                        if let p = progress {
+                            Text(p.total.map { "看到 \(p.episode)/\($0) 集" } ?? "看到第 \(p.episode) 集")
+                                .foregroundStyle(Self.orange)
+                                .fontWeight(.semibold)
+                            if !tags.isEmpty { Text(" · ").foregroundStyle(DSInk.tertiary) }
+                        }
+                        Text(tags.joined(separator: " · ")).foregroundStyle(DSInk.secondary)
+                    }
+                    .font(ShortStyle.text(14, relativeTo: .subheadline))
+                    .lineLimit(1)
+                }
+            }
+            .padding(.horizontal, margin)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    posterCard(watch, progress: progress)
+                    ForEach(episodeNumbers(progress), id: \.self) { k in
+                        episodeCard(k, pid: pid, mark: progress?.episode == k)
+                    }
+                }
+                .padding(.horizontal, margin)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            if let intro = drama.intro?.trimmingCharacters(in: .whitespacesAndNewlines), !intro.isEmpty {
+                NavigationLink(value: watch) { synopsis(intro) }
+                    .buttonStyle(PressableStyle(scale: 0.98))
+                    .padding(.horizontal, margin)
+            }
+        }
+        .padding(.trailing, trailing)
+    }
+
+    /// 海报后面跟几张「第几集」：从第 1 集起（看过的从第 2 集起，第 1 张就是「继续」），最多 7 张
+    private func episodeNumbers(_ p: ShortRef?) -> [Int] {
+        let total = drama.eps ?? p?.total ?? 6
+        let first = p == nil ? 2 : 1
+        let last = min(max(total, 0), 8)
+        return first <= last ? Array(first...last) : []
+    }
+
+    /// 第一张：整张海报；左下角「第 1 集」或者「继续 · 第 N 集」
+    private func posterCard(_ watch: Route, progress: ShortRef?) -> some View {
+        NavigationLink(value: watch) {
+            Color.clear
+                .frame(width: cardW, height: cardH)
+                .overlay { RemoteImage(url: drama.coverURL, maxPixel: 600) }
+                .overlay(alignment: .bottom) {
+                    LinearGradient(colors: [.clear, .black.opacity(0.7)], startPoint: .top, endPoint: .bottom).frame(height: 70)
+                }
+                .overlay(alignment: .bottomLeading) {
+                    HStack(spacing: 5) {
+                        ShortPlatformBadge(platform: platform, size: 20)
+                        Text(progress.map { "继续 · 第 \($0.episode) 集" } ?? "第 1 集")
+                            .font(ShortStyle.text(12, .semibold, relativeTo: .caption1))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                    }
+                    .padding(10)
+                }
+                .overlay(alignment: .topTrailing) { playMark }
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .buttonStyle(PressableStyle())
+        .accessibilityLabel(progress.map { "继续看第 \($0.episode) 集" } ?? "从第 1 集看")
+    }
+
+    /// 后面几张：同一张海报放大取一块、压暗，大大的集数；点了从这一集看。看到的那一集描白边
+    private func episodeCard(_ k: Int, pid: String, mark: Bool) -> some View {
+        NavigationLink(value: Route.shortWatch(ShortWatchTarget(platform: pid, drama: drama, episode: k))) {
+            Color.clear
+                .frame(width: cardW, height: cardH)
+                .overlay {
+                    RemoteImage(url: drama.coverURL, maxPixel: 600)
+                        .scaleEffect(1.8, anchor: Self.anchors[k % Self.anchors.count])
+                }
+                .overlay { LinearGradient(colors: [.black.opacity(0.15), .black.opacity(0.75)], startPoint: .top, endPoint: .bottom) }
+                .overlay(alignment: .bottomLeading) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(k < 10 ? "0\(k)" : "\(k)")
+                            .font(.system(size: 36, weight: .heavy, design: .rounded))
+                            .foregroundStyle(.white)
+                        Text(mark ? "看到这一集" : "第 \(k) 集")
+                            .font(ShortStyle.text(12, .semibold, relativeTo: .caption1))
+                            .foregroundStyle(.white.opacity(0.85))
+                    }
+                    .padding(12)
+                }
+                .overlay(alignment: .topTrailing) { playMark }
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay {
+                    if mark { RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.white, lineWidth: 2) }
+                }
+        }
+        .buttonStyle(PressableStyle())
+        .accessibilityLabel("从第 \(k) 集看")
+    }
+
+    private var playMark: some View {
+        Image(systemName: "play.fill")
+            .font(.system(size: 13, weight: .bold))
+            .foregroundStyle(.white)
+            .shadow(color: .black.opacity(0.4), radius: 3)
+            .padding(10)
+    }
+
+    /// 剧情卡：像「Must Eat」的评价卡，浅色底、右上角一个大引号
+    private func synopsis(_ intro: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "text.alignleft").font(.system(size: 12, weight: .bold))
+                Text("剧情").font(ShortStyle.text(15, .bold, relativeTo: .subheadline))
+            }
+            .foregroundStyle(.white)
+            Text(intro)
+                .font(ShortStyle.text(14, relativeTo: .subheadline))
+                .lineSpacing(3)
+                .foregroundStyle(.white.opacity(0.78))
+                .multilineTextAlignment(.leading)
+                .lineLimit(3)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(alignment: .topTrailing) {
+            Image(systemName: "quote.closing")
+                .font(.system(size: 30, weight: .black))
+                .foregroundStyle(.white.opacity(0.08))
+                .padding(14)
+        }
+    }
+}
+
 // MARK: - 吸顶片单栏（用户要求 2026-12-15 起照 Adobe Creative Cloud「creativity-and-design」那页改过一轮：
 //   首屏海报展开、磁吸叠卡、9 : 16 卡、两列、对齐瀑布流……2026-12-16 真机反馈最后只留下片单栏「保留这个设计」，
 //   磁吸叠放、首屏那三张海报和展开动效、「先追这几部。」和最前面几排都去掉了，整页就是一个瀑布流）
@@ -760,12 +1068,23 @@ struct ShortStickyBar: View {
     let extra: CGFloat
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: pinned ? 22 : 0, style: .continuous)
-        HStack(spacing: 12) {
+        Group {
             if pinned {
-                ShortPlatformBadge(platform: platform, size: 26)
-                    .transition(.scale(scale: 0.5).combined(with: .opacity))
+                glass.transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
+            } else {
+                // 平时：文件夹页签（学「Must Eat」），和下面的片单连成一片
+                ShortFolderTabs(platform: platform, current: current) { feedKey = $0 }
+                    .padding(.trailing, extra)
+                    .transition(.opacity)
             }
+        }
+    }
+
+    /// 吸在顶上：悬浮的圆角毛玻璃卡（用户要求「保留这个设计」）
+    private var glass: some View {
+        let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+        return HStack(spacing: 12) {
+            ShortPlatformBadge(platform: platform, size: 26)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 22) {
                     ForEach(platform.feeds, id: \.key) { f in
@@ -787,16 +1106,14 @@ struct ShortStickyBar: View {
             }
             .scrollBounceBehavior(.basedOnSize)
         }
-        .padding(.horizontal, pinned ? 14 : margin)
+        .padding(.horizontal, 14)
         .frame(height: 50)
-        .background {
-            if pinned { shape.fill(.ultraThinMaterial) } else { shape.fill(Color.black) }
-        }
-        .overlay(shape.strokeBorder(Color.white.opacity(pinned ? 0.1 : 0), lineWidth: 1))
+        .background(shape.fill(.ultraThinMaterial))
+        .overlay(shape.strokeBorder(Color.white.opacity(0.1), lineWidth: 1))
         .clipShape(shape)
         .environment(\.colorScheme, .dark)
-        .padding(.horizontal, pinned ? 10 : 0)
-        .padding(.top, pinned ? 6 : 0)
+        .padding(.horizontal, 10)
+        .padding(.top, 6)
         .padding(.trailing, extra)
     }
 }
@@ -848,6 +1165,11 @@ struct ShortsHomeView: View {
     /// 片单栏吸在顶上了（Adobe 那页的悬浮卡）、它在内容里原本在哪
     @State private var barPinned = false
     @State private var barAnchor: CGFloat = .greatestFiniteMagnitude
+    /// 一排筛选（学「Must Eat」）：都在本机筛已经取到的，不花接口额度
+    @State private var sortMode: ShortFeedSort = .feed
+    @State private var tagFilter: String?
+    @State private var unwatchedOnly = false
+    @State private var favoritesOnly = false
 
     private var platform: ShortPlatform? { store.platform }
     private var feed: String {
@@ -864,11 +1186,20 @@ struct ShortsHomeView: View {
                     content(m, width: max(0, geo.size.width - m.margin * 2), extra: extra)
                 }
                 .padding(.top, 8)
-                .padding(.bottom, 40)
+                .padding(.bottom, 96)
                 .coordinateSpace(.named("shortsHome"))
             }
             .scrollDismissesKeyboard(.immediately)
             .ignoresSafeArea(.container, edges: extra > 0 ? .trailing : [])
+            // 底下浮一个「继续看」（学「Must Eat」的「查看地图」）：最近看的那部接着看
+            .overlay(alignment: .bottom) {
+                if submitted.isEmpty, !pickerOpen, let ref = store.history.first {
+                    resumeButton(ref)
+                        .padding(.bottom, 12)
+                        .padding(.trailing, extra)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
             // 滑过片单栏原本的位置：它吸上去、变成悬浮卡（只在这一下切换，不是每一帧）
             .onScrollGeometryChange(for: Bool.self) { g in
                 g.contentOffset.y + g.contentInsets.top > barAnchor + 15
@@ -944,7 +1275,9 @@ struct ShortsHomeView: View {
                                 languageNote: languageNote)
                 .padding(.horizontal, m.margin)
                 .padding(.trailing, extra)
-                .padding(.bottom, 2)
+                .padding(.top, 6)
+                .padding(.bottom, 20)
+                .background(alignment: .bottom) { heroBackdrop }
                 .zIndex(1)
             if !submitted.isEmpty {
                 VStack(alignment: .leading, spacing: 16) {
@@ -957,14 +1290,22 @@ struct ShortsHomeView: View {
                     .frame(height: 0)
                     .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("shortsHome")).minY } action: { barAnchor = $0 }
                 Section {
-                    VStack(alignment: .leading, spacing: 16) {
-                        ShortsWaterfall(slots: slots, width: Self.flowWidth(width, m, extra), onNearEnd: { Task { await nextPage() } })
-                            .padding(.leading, m.margin)
-                            .padding(.trailing, extra > 0 ? 14 : m.margin)
+                    VStack(alignment: .leading, spacing: 22) {
+                        filterChips(m, extra: extra)
+                        if let p = platform {
+                            let list = shown
+                            LazyVStack(alignment: .leading, spacing: 40) {
+                                ForEach(Array(list.enumerated()), id: \.element.id) { i, d in
+                                    ShortFeedEntry(drama: d, platform: p, width: m.width, margin: m.margin, trailing: extra)
+                                        .onAppear { if i >= list.count - 3 { Task { await nextPage() } } }
+                                }
+                            }
                             .opacity(refreshing ? 0.35 : 1)
                             .animation(.easeOut(duration: 0.18), value: refreshing)
+                        }
                         footer(m).padding(.trailing, extra)
                     }
+                    .padding(.top, 4)
                     .modifier(ShortPickerDim(open: $pickerOpen))
                 } header: {
                     if let p = platform {
@@ -976,11 +1317,142 @@ struct ShortsHomeView: View {
         }
     }
 
-    /// 瀑布流：最近看的那部（「继续看」）+ 这一页的片单
-    private var slots: [ShortFlowSlot] {
+    /// 这一页的片单按那一排筛选筛过、排过的
+    private var shown: [ShortDrama] {
         let pid = platform?.id ?? ""
-        let resume = store.history.first.map { [ShortFlowSlot.resume($0)] } ?? []
-        return resume + items.map { ShortFlowSlot.drama($0, platform: pid, progress: store.progress(pid, $0.id)) }
+        var list = items
+        if let t = tagFilter { list = list.filter { $0.tags?.contains(t) == true } }
+        if unwatchedOnly { list = list.filter { store.progress(pid, $0.id) == nil } }
+        if favoritesOnly { list = list.filter { store.isFavorite(pid, $0.id) } }
+        switch sortMode {
+        case .feed: break
+        case .fewest: list.sort { ($0.eps ?? .max) < ($1.eps ?? .max) }
+        case .most: list.sort { ($0.eps ?? 0) > ($1.eps ?? 0) }
+        }
+        return list
+    }
+
+    /// 「类型」里列哪些：已经取到的片单里出现最多的 12 个
+    private var topTags: [String] {
+        var count: [String: Int] = [:]
+        for d in items { for t in d.tags ?? [] where !t.isEmpty { count[t, default: 0] += 1 } }
+        return count.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }.prefix(12).map(\.key)
+    }
+
+    private var filtering: Bool { sortMode != .feed || tagFilter != nil || unwatchedOnly || favoritesOnly }
+
+    /// 一排筛选（学「Must Eat」的「排序方式 · 区域 · 美食 · 营业中」）：最前面那个圆的点了全部清掉
+    private func filterChips(_ m: DSMetrics, extra: CGFloat) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                Button {
+                    withAnimation(.snappy) {
+                        sortMode = .feed
+                        tagFilter = nil
+                        unwatchedOnly = false
+                        favoritesOnly = false
+                    }
+                } label: {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(filtering ? ShortStyle.accent : Color.white.opacity(0.88))
+                        .frame(width: 44, height: 36)
+                        .background { Capsule().fill(filtering ? Color.white : Color.clear) }
+                        .overlay { Capsule().strokeBorder(Color.white.opacity(filtering ? 0 : 0.22), lineWidth: 1) }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(filtering ? "清掉筛选" : "筛选")
+                Menu {
+                    Picker("排序方式", selection: $sortMode) {
+                        ForEach(ShortFeedSort.allCases) { Text($0.title).tag($0) }
+                    }
+                } label: {
+                    chip(sortMode == .feed ? "排序方式" : sortMode.title, on: sortMode != .feed, menu: true)
+                }
+                Menu {
+                    Button("全部类型") { tagFilter = nil }
+                    ForEach(topTags, id: \.self) { t in
+                        Button { tagFilter = t } label: {
+                            if t == tagFilter { Label(t, systemImage: "checkmark") } else { Text(t) }
+                        }
+                    }
+                } label: {
+                    chip(tagFilter ?? "类型", on: tagFilter != nil, menu: true)
+                }
+                Button { withAnimation(.snappy) { unwatchedOnly.toggle() } } label: { chip("没看过", on: unwatchedOnly, menu: false) }
+                    .buttonStyle(.plain)
+                Button { withAnimation(.snappy) { favoritesOnly.toggle() } } label: { chip("收藏的", on: favoritesOnly, menu: false) }
+                    .buttonStyle(.plain)
+            }
+            .padding(.horizontal, m.margin)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .padding(.trailing, extra)
+    }
+
+    private func chip(_ text: String, on: Bool, menu: Bool) -> some View {
+        HStack(spacing: 5) {
+            Text(text)
+                .font(ShortStyle.text(14, .medium, relativeTo: .subheadline))
+                .lineLimit(1)
+            if menu { Image(systemName: "chevron.down").font(.system(size: 11, weight: .bold)) }
+        }
+        .foregroundStyle(on ? ShortStyle.accent : Color.white.opacity(0.88))
+        .padding(.horizontal, 15)
+        .frame(height: 36)
+        .background { Capsule().fill(on ? Color.white : Color.clear) }
+        .overlay { Capsule().strokeBorder(Color.white.opacity(on ? 0 : 0.22), lineWidth: 1) }
+        .contentShape(Capsule())
+    }
+
+    /// 选平台那一块后面：这一页第一部的海报，糊掉、压暗、往下渐黑（像「Must Eat」的头图）。往上多铺一截，下拉回弹时不露底
+    private var heroBackdrop: some View {
+        ZStack {
+            if let url = items.first?.coverURL {
+                RemoteImage(url: url, maxPixel: 240)
+                    .blur(radius: 30, opaque: true)
+                    .opacity(0.6)
+                    .transition(.opacity)
+            }
+            LinearGradient(stops: [
+                .init(color: .black.opacity(0.15), location: 0),
+                .init(color: .black.opacity(0.55), location: 0.6),
+                .init(color: .black, location: 1),
+            ], startPoint: .top, endPoint: .bottom)
+        }
+        .padding(.top, -400)
+        .allowsHitTesting(false)
+        .animation(.easeInOut(duration: 0.4), value: items.first?.id)
+    }
+
+    /// 底下浮的「继续看」：白底胶囊，左边那部的封面，「继续看 · 第几集」
+    private func resumeButton(_ ref: ShortRef) -> some View {
+        NavigationLink(value: Route.shortWatch(ShortWatchTarget(platform: ref.platform, drama: ref.asDrama))) {
+            HStack(spacing: 10) {
+                Color.clear
+                    .frame(width: 34, height: 34)
+                    .overlay { RemoteImage(url: ref.cover.flatMap { URL(string: $0) }, maxPixel: 120) }
+                    .clipShape(Circle())
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("继续看 · 第 \(ref.episode) 集")
+                        .font(ShortStyle.text(15, .bold, relativeTo: .subheadline))
+                    Text(ref.title)
+                        .font(ShortStyle.text(11, .medium, relativeTo: .caption2))
+                        .opacity(0.7)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: 190, alignment: .leading)
+                Image(systemName: "play.fill").font(.system(size: 13, weight: .bold))
+            }
+            .foregroundStyle(ShortStyle.accent)
+            .padding(.leading, 7)
+            .padding(.trailing, 18)
+            .padding(.vertical, 7)
+            .background(Color.white, in: Capsule())
+            .shadow(color: .black.opacity(0.45), radius: 14, y: 6)
+        }
+        .buttonStyle(PressableStyle())
+        .accessibilityLabel("继续看\(ref.title)第 \(ref.episode) 集")
     }
 
     /// 这家没有选的语言时说一声（后端退到了别的）
@@ -1159,6 +1631,7 @@ struct ShortsHomeView: View {
     /// 换平台、换片单、换语言、下拉刷新：旧的先压暗留着，新的取到了再交叉淡入，而且离换的那一下至少 0.4 秒
     /// （参考视频逐帧分析：下面的列表比头像落进胶囊晚一拍——先有因、后有果）
     private func firstPage() async {
+        tagFilter = nil
         gen += 1
         page = 0
         more = true
