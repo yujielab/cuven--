@@ -407,11 +407,7 @@ struct ShortsWaterfall: View {
     }
 }
 
-// MARK: - 选平台（用户要求 2026-12-15：照参考视频里「Split with」那块的样子和动效改）
-//   上面一行：当前平台的名字（标题字），有中文的带「中文」，右边「17 个平台」。
-//   下面一个胶囊：最近用过的几家叠在一起的圆章（当前那家带粉圈），点一下直接换；最后一个「+」：
-//   点开它转 45° 成「×」、变粉，胶囊下面展开一块毛玻璃面板（全部 / 有中文）；点一家：面板模糊着收起，
-//   那家的圆章从面板里飞进胶囊的最右边（挤掉最早的那家），胶囊跟着弹一下。面板开着时下面的片单模糊变暗，点一下就收起。
+// MARK: - 平台的圆章
 
 /// 平台的圆章：打包在 App 里的平台图标（Resources/ShortLogos，用户要求 2026-12-15：Brandfetch 对得上的用它，
 /// 其余用各 App 在 App Store 的官方图标，ShortMax 用用户给的那张）；没有图标的是名字里的大写字母（ShortMax → SM）
@@ -460,331 +456,24 @@ struct ShortPlatformBadge: View {
     }
 }
 
-/// 选平台：一行名字（平台计数用户要求去掉了），下面一个液态玻璃胶囊；「+」展开的面板和胶囊在同一个 GlassEffectContainer 里，
-/// 玻璃从胶囊里长出来、收的时候又化回胶囊（参考视频逐帧分析：大圆角矩形 → 小圆角矩形 → 胶囊 → 融进上面的容器）。
-/// 面板里的字和玻璃分开走：开的时候玻璃先长、字后淡入；关的时候字先淡出（0.12 秒）、玻璃再收——不会有字被挤扁。
-/// 选中的那一家：它的圆章不淡出，从面板那一行单独飞进胶囊（matchedGeometryEffect），胶囊跟着弹宽；
-/// 圆章、胶囊、「+」转「×」都用同一个弹簧（mass 0.8、stiffness 340、damping 23）。
-struct ShortPlatformPicker: View {
-    let ns: Namespace.ID
-    @Binding var open: Bool
-    /// 面板的宽、最多多高（页面量了给）
-    let panelWidth: CGFloat
-    let panelMaxHeight: CGFloat
-    /// 这家没有选的语言、后端退到了别的：写在地球菜单的最上面（用户要求 2026-12-16 把首页那行字去掉）
-    var languageNote: String? = nil
-    private let store = ShortsStore.shared
-    @Namespace private var glass
-    /// 面板里的字（和没选中的圆章）亮着
-    @State private var contentShown = false
-    /// 正在飞进胶囊的那一家：它的圆章不跟着淡出
-    @State private var flying: String?
-    /// 收面板、换平台那半秒里不接新的点按
-    @State private var busy = false
-
-    /// 参考视频逐帧分析给的弹簧：阻尼比约 0.7，回弹 4% 上下
-    static let spring = Animation.interpolatingSpring(mass: 0.8, stiffness: 340, damping: 23)
-
-    var body: some View {
-        let current = store.platform
-        let panelHeight = ShortPlatformPanel.height(count: store.platforms.count, maxHeight: panelMaxHeight)
-        VStack(alignment: .leading, spacing: 12) {
-            // 大标题（学「Must Eat」的头图）：平台名、「中文」小牌子，下面一行收藏几部、看过几部（点了去书架）
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .center, spacing: 10) {
-                    if let current {
-                        Text(current.name)
-                            .font(ShortStyle.title(32, relativeTo: .largeTitle))
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.7)
-                            .id(current.id)
-                            .transition(.asymmetric(insertion: .push(from: .bottom), removal: .push(from: .top)).combined(with: .opacity))
-                        if current.chinese {
-                            Text("中文")
-                                .font(ShortStyle.text(12, .bold, relativeTo: .caption1))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 4)
-                                .background(.ultraThinMaterial, in: Capsule())
-                                .overlay(Capsule().strokeBorder(Color.white.opacity(0.25)))
-                                .environment(\.colorScheme, .dark)
-                        }
-                    }
-                }
-                NavigationLink(value: Route.shortsSaved(.favorites)) {
-                    HStack(spacing: 0) {
-                        Text("收藏 ")
-                        Text("\(store.favorites.count)").foregroundStyle(.white).fontWeight(.bold)
-                        Text(" 部 · 看过 ")
-                        Text("\(store.history.count)").foregroundStyle(.white).fontWeight(.bold)
-                        Text(" 部")
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 11, weight: .bold))
-                            .padding(.leading, 4)
-                    }
-                    .font(ShortStyle.text(14, .medium, relativeTo: .subheadline))
-                    .foregroundStyle(DSInk.secondary)
-                }
-                .buttonStyle(.plain)
-            }
-            ZStack(alignment: .topTrailing) {
-                GlassEffectContainer(spacing: 18) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        pill(current)
-                            .glassEffect(.regular.interactive(), in: Capsule())
-                            .glassEffectID("pill", in: glass)
-                        if open {
-                            ShortPlatformPanel(ns: ns, contentShown: contentShown, flying: flying) { pick($0) }
-                                .frame(width: panelWidth, height: panelHeight)
-                                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
-                                .glassEffectID("panel", in: glass)
-                        }
-                    }
-                }
-                // 面板盖在片单上：往下占的地方只算胶囊那一行，不把片单推下去
-                .padding(.bottom, open ? -(panelHeight + 10) : 0)
-                .frame(maxWidth: .infinity, alignment: .topLeading)
-                ShortsQuickActions(note: languageNote)
-            }
-        }
-        .sensoryFeedback(.selection, trigger: store.platformID)
-        .onChange(of: open) { _, o in
-            if !o { contentShown = false }
-        }
-    }
-
-    private func pill(_ current: ShortPlatform?) -> some View {
-        HStack(spacing: 6) {
-            HStack(spacing: -10) {
-                ForEach(store.stackPlatforms) { p in
-                    let on = p.id == current?.id
-                    Button {
-                        guard !busy else { return }
-                        withAnimation(Self.spring) { store.select(platform: p.id) }
-                    } label: {
-                        ShortPlatformBadge(platform: p)
-                            .padding(2.5)
-                            .background(Circle().fill(on ? Color.white : Color(white: 0.06)))
-                    }
-                    .buttonStyle(PressableStyle())
-                    .matchedGeometryEffect(id: p.id, in: ns)
-                    .zIndex(on ? 1 : 0)
-                    // 飞进来的那个一直是实的（参考：不透明度始终 100%）；挤掉的那个 0.15 秒淡出
-                    .transition(.asymmetric(insertion: .identity,
-                                            removal: .scale(scale: 0.5).combined(with: .opacity).animation(.easeOut(duration: 0.15))))
-                    .accessibilityLabel(on ? "\(p.name)，正在看" : "换到 \(p.name)")
-                }
-            }
-            Button(action: toggle) {
-                Image(systemName: "plus")
-                    .font(.system(size: 17, weight: .bold))
-                    .foregroundStyle(open ? Color.white : ShortStyle.accent)
-                    .rotationEffect(.degrees(open ? 45 : 0))
-                    .frame(width: 42, height: 42)
-                    .background(Circle().fill(open ? ShortStyle.accent : Color.white))
-                    .overlay(Circle().strokeBorder(Color.white.opacity(open ? 0.28 : 0), lineWidth: 1))
-            }
-            .buttonStyle(PressableStyle())
-            .accessibilityLabel(open ? "收起全部平台" : "全部平台")
-        }
-        .padding(5)
-    }
-
-    private func toggle() {
-        guard !busy else { return }
-        if open {
-            close()
-        } else {
-            withAnimation(Self.spring) { open = true }
-            // 玻璃先从胶囊里长出来，字再淡入
-            Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(130))
-                guard open else { return }
-                withAnimation(.easeOut(duration: 0.2)) { contentShown = true }
-            }
-        }
-    }
-
-    /// 收：字先淡出，玻璃再化回胶囊；select 有值就在同一个弹簧里换平台（那家的圆章飞进胶囊）
-    private func close(select id: String? = nil) {
-        busy = true
-        flying = id
-        withAnimation(.easeIn(duration: 0.12)) { contentShown = false }
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(100))
-            withAnimation(Self.spring) {
-                open = false
-                if let id { store.select(platform: id) }
-            }
-            try? await Task.sleep(for: .milliseconds(650))
-            flying = nil
-            busy = false
-        }
-    }
-
-    private func pick(_ p: ShortPlatform) {
-        guard !busy else { return }
-        close(select: p.id == store.platformID ? nil : p.id)
-    }
-}
-
-/// 胶囊右边：收藏（⭐，收藏的和看过的那一页）、语言。用户要求：从导航栏挪下来，横着放在这儿，收藏的图标换成星星
-struct ShortsQuickActions: View {
-    /// 「StarShort 没有繁體中文的版本，现在是 English」这种：菜单最上面一行
-    var note: String? = nil
-    private let store = ShortsStore.shared
-
-    private var languages: some View {
-        Picker("语言", selection: Binding(get: { store.lang }, set: { store.select(lang: $0) })) {
-            ForEach(ShortsStore.languages) { l in Text(l.name).tag(l.id) }
-        }
-    }
-
-    var body: some View {
-        HStack(spacing: 4) {
-            NavigationLink(value: Route.shortsSaved(.favorites)) {
-                Image(systemName: "star.fill")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(.yellow)
-                    .frame(width: 42, height: 42)
-                    .contentShape(Circle())
-            }
-            .buttonStyle(PressableStyle())
-            .accessibilityLabel("收藏的、看过的")
-            Menu {
-                if let note {
-                    Section(note) { languages }
-                } else {
-                    languages
-                }
-            } label: {
-                Image(systemName: "globe")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 42, height: 42)
-                    .contentShape(Circle())
-            }
-            .accessibilityLabel("语言：\(ShortsStore.languageName(store.lang) ?? store.lang)")
-            .accessibilityHint(note ?? "")
-        }
-        .padding(5)
-        .background(ShortStyle.surface, in: Capsule())
-        .overlay(Capsule().strokeBorder(Color.white.opacity(0.06)))
-    }
-}
-
-/// 「+」展开的面板里的东西：全部平台（全部 / 有中文），点一家就换过去。玻璃是外面挂的（和胶囊在同一个容器里变形）
-struct ShortPlatformPanel: View {
-    let ns: Namespace.ID
-    /// 字亮着（开的时候后淡入、关的时候先淡出）
-    let contentShown: Bool
-    /// 正飞进胶囊的那家：它的圆章不淡出
-    let flying: String?
-    var onPick: (ShortPlatform) -> Void
-    @State private var chineseOnly = false
-    private let store = ShortsStore.shared
-
-    /// 面板的高：按全部平台算（切「有中文」不变高，免得下面跟着跳），最多 maxHeight，多了在里面滚
-    static func height(count: Int, maxHeight: CGFloat) -> CGFloat {
-        min(maxHeight, 14 + 32 + 12 + CGFloat(count) * 56 + 14)
-    }
-
-    var body: some View {
-        let inStack = Set(store.stackPlatforms.map(\.id))
-        let list = store.platforms.filter { !chineseOnly || $0.chinese }
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("全部平台")
-                    .font(ShortStyle.text(15, .semibold, relativeTo: .subheadline))
-                    .foregroundStyle(.white)
-                Spacer(minLength: 8)
-                Picker("筛选", selection: $chineseOnly) {
-                    Text("全部").tag(false)
-                    Text("有中文").tag(true)
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 140)
-            }
-            .opacity(contentShown ? 1 : 0)
-            ScrollView {
-                LazyVStack(spacing: 0) {
-                    ForEach(list) { p in row(p, inStack: inStack.contains(p.id)) }
-                }
-            }
-            .scrollIndicators(.hidden)
-        }
-        .padding(14)
-        .environment(\.colorScheme, .dark)
-    }
-
-    private func row(_ p: ShortPlatform, inStack: Bool) -> some View {
-        let on = p.id == store.platform?.id
-        return Button { onPick(p) } label: {
-            HStack(spacing: 12) {
-                // 不在胶囊里的那几家：圆章和胶囊里的同名，选中后从这儿飞进胶囊
-                ShortPlatformBadge(platform: p, size: 36)
-                    .matchedGeometryEffect(id: inStack ? "panel:" + p.id : p.id, in: ns)
-                    .opacity(contentShown || p.id == flying ? 1 : 0)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(p.name)
-                        .font(ShortStyle.text(15, .semibold, relativeTo: .subheadline))
-                        .foregroundStyle(.white)
-                    Text(Self.subtitle(p))
-                        .font(ShortStyle.text(12, relativeTo: .caption1))
-                        .foregroundStyle(DSInk.tertiary)
-                        .lineLimit(1)
-                }
-                .opacity(contentShown ? 1 : 0)
-                Spacer(minLength: 8)
-                Text(on ? "当前" : "切换")
-                    .font(ShortStyle.text(12, .semibold, relativeTo: .caption1))
-                    .foregroundStyle(on ? ShortStyle.accent : Color.white.opacity(0.85))
-                    .padding(.horizontal, 12)
-                    .frame(minHeight: 28)
-                    .background(on ? Color.white : Color.white.opacity(0.1), in: Capsule())
-                    .opacity(contentShown ? 1 : 0)
-            }
-            .padding(.vertical, 8)
-            .padding(.horizontal, 4)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(on ? "\(p.name)，正在看" : "换到 \(p.name)")
-    }
-
-    static func subtitle(_ p: ShortPlatform) -> String {
-        var parts: [String] = []
-        if p.langs.contains(where: { $0.id == "zh" }) {
-            parts.append("简体中文")
-        } else if p.langs.contains(where: { $0.id == "zht" }) {
-            parts.append("繁體中文")
-        }
-        parts.append(p.feeds.map(\.name).joined(separator: " / "))
-        if let note = p.note { parts.append(note) }
-        return parts.joined(separator: " · ")
-    }
-}
-
 // MARK: - 片单（用户要求 2026-12-16：「学习布局以改进短剧主页」，附 TikTok「Must Eat」两张截图）
-//   照它的版式：上面大标题 + 一行数字（收藏几部、看过几部）；片单做成文件夹页签，选中的那一页和下面连成一片；
-//   一排筛选（排序、类型、没看过、收藏的，都在本机筛已经取到的，不花接口额度）；一部剧一大条——名字和收藏、
-//   平台和集数、一行类型；一排横滑的卡（海报 + 第几集，点哪集从哪集看）；一张「剧情」卡（像它的评价卡，右上角大引号）；
-//   底下浮一个「继续看」（像它的「查看地图」）
+//   照它的版式：页签做成文件夹页签，选中的那一页和下面连成一片；一排筛选（排序、类型、没看过、收藏的，都在本机筛
+//   已经取到的，不花接口额度）；一部剧一大条——名字和收藏、平台和集数、一行类型；一排横滑的卡（海报 + 第几集，
+//   点哪集从哪集看）；一张「剧情」卡（像它的评价卡，右上角大引号）。
+//   之后（同一天）用户要求只留「热门」「发现」两个页签、各家的剧聚在一起；上面的大标题、底下浮的「继续看」去掉了
 
-/// 文件夹页签：没选的在一条浅色的槽里，选中的那一页是黑的、下沿两边往外翻，和下面的内容连成一片；换页签时那一页滑过去
+/// 文件夹页签（「热门」「发现」）：没选的在一条浅色的槽里，选中的那一页是黑的、下沿两边往外翻，和下面的内容连成一片；换页签时那一页滑过去
 struct ShortFolderTabs: View {
-    let platform: ShortPlatform
-    let current: String
-    let select: (String) -> Void
+    let current: ShortHomeCat
+    let select: (ShortHomeCat) -> Void
     @Namespace private var ns
 
     var body: some View {
         HStack(spacing: 0) {
-            ForEach(platform.feeds, id: \.key) { f in
-                let on = f.key == current
-                Button { select(f.key) } label: {
-                    Text(f.name)
+            ForEach(ShortHomeCat.allCases) { c in
+                let on = c == current
+                Button { select(c) } label: {
+                    Text(c.title)
                         .font(ShortStyle.text(16, on ? .bold : .semibold, relativeTo: .headline))
                         .foregroundStyle(on ? Color.white : Color.white.opacity(0.5))
                         .lineLimit(1)
@@ -889,9 +578,10 @@ struct ShortFeedEntry: View {
                     Button {
                         store.toggleFavorite(pid, drama)
                     } label: {
-                        Image(systemName: fav ? "star.fill" : "star")
-                            .font(.system(size: 20, weight: .semibold))
-                            .foregroundStyle(fav ? Color.yellow : Color.white.opacity(0.7))
+                        // 收藏：叠着的卡（用户要求「更新收藏ico 不要有颜色」，附图 rectangle.stack）
+                        Image(systemName: fav ? "rectangle.stack.fill" : "rectangle.stack")
+                            .font(.system(size: 19, weight: .semibold))
+                            .foregroundStyle(fav ? Color.white : Color.white.opacity(0.7))
                             .frame(width: 36, height: 30)
                             .contentShape(Rectangle())
                     }
@@ -934,6 +624,8 @@ struct ShortFeedEntry: View {
                 }
             }
             .padding(.horizontal, margin)
+            .padding(.trailing, trailing)
+            // 横滑的卡伸进 iPhone Duo 侧边那一列，离屏幕右边留 14 点（用户要求「允许绿色区域越过边界」）；名字、剧情卡照旧让开
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 10) {
                     posterCard(watch, progress: progress)
@@ -941,16 +633,17 @@ struct ShortFeedEntry: View {
                         episodeCard(k, pid: pid, mark: progress?.episode == k)
                     }
                 }
-                .padding(.horizontal, margin)
+                .padding(.leading, margin)
+                .padding(.trailing, trailing > 0 ? 14 : margin)
             }
             .scrollBounceBehavior(.basedOnSize)
             if let intro = drama.intro?.trimmingCharacters(in: .whitespacesAndNewlines), !intro.isEmpty {
                 NavigationLink(value: watch) { synopsis(intro) }
                     .buttonStyle(PressableStyle(scale: 0.98))
                     .padding(.horizontal, margin)
+                    .padding(.trailing, trailing)
             }
         }
-        .padding(.trailing, trailing)
     }
 
     /// 海报后面跟几张「第几集」：从第 1 集起（看过的从第 2 集起，第 1 张就是「继续」），最多 7 张
@@ -1053,18 +746,14 @@ struct ShortFeedEntry: View {
     }
 }
 
-// MARK: - 吸顶片单栏（用户要求 2026-12-15 起照 Adobe Creative Cloud「creativity-and-design」那页改过一轮：
-//   首屏海报展开、磁吸叠卡、9 : 16 卡、两列、对齐瀑布流……2026-12-16 真机反馈最后只留下片单栏「保留这个设计」，
-//   磁吸叠放、首屏那三张海报和展开动效、「先追这几部。」和最前面几排都去掉了，整页就是一个瀑布流）
-//   平时是一条铺满的平栏；滑过去吸在顶上时变成悬浮的圆角毛玻璃卡（左右缩进 10、圆角 22、半透明），
-//   左边多出当前平台的小圆章。到点切换、用弹簧过渡（只在吸上 / 放开那一下重算页面）
+// MARK: - 吸顶页签栏（用户要求 2026-12-15 起照 Adobe Creative Cloud「creativity-and-design」那页改过一轮，
+//   2026-12-16 真机反馈最后只留下这一条「保留这个设计」）：平时是文件夹页签；滑过去吸在顶上时变成悬浮的圆角毛玻璃卡
+//   （左右缩进 10、圆角 22、半透明）。到点切换、用弹簧过渡（只在吸上 / 放开那一下重算页面）
 
 struct ShortStickyBar: View {
-    let platform: ShortPlatform
-    let current: String
-    @Binding var feedKey: String
+    let current: ShortHomeCat
+    let select: (ShortHomeCat) -> Void
     let pinned: Bool
-    let margin: CGFloat
     let extra: CGFloat
 
     var body: some View {
@@ -1072,8 +761,7 @@ struct ShortStickyBar: View {
             if pinned {
                 glass.transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
             } else {
-                // 平时：文件夹页签（学「Must Eat」），和下面的片单连成一片
-                ShortFolderTabs(platform: platform, current: current) { feedKey = $0 }
+                ShortFolderTabs(current: current, select: select)
                     .padding(.trailing, extra)
                     .transition(.opacity)
             }
@@ -1083,30 +771,24 @@ struct ShortStickyBar: View {
     /// 吸在顶上：悬浮的圆角毛玻璃卡（用户要求「保留这个设计」）
     private var glass: some View {
         let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
-        return HStack(spacing: 12) {
-            ShortPlatformBadge(platform: platform, size: 26)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 22) {
-                    ForEach(platform.feeds, id: \.key) { f in
-                        let on = f.key == current
-                        Button { feedKey = f.key } label: {
-                            Text(f.name)
-                                .font(ShortStyle.text(15, on ? .semibold : .medium, relativeTo: .subheadline))
-                                .foregroundStyle(on ? Color.white : DSInk.tertiary)
-                                .padding(.vertical, 5)
-                                .overlay(alignment: .bottom) {
-                                    if on { Capsule().fill(Color.white).frame(height: 2.5).offset(y: 5) }
-                                }
+        return HStack(spacing: 24) {
+            ForEach(ShortHomeCat.allCases) { c in
+                let on = c == current
+                Button { select(c) } label: {
+                    Text(c.title)
+                        .font(ShortStyle.text(15, on ? .semibold : .medium, relativeTo: .subheadline))
+                        .foregroundStyle(on ? Color.white : DSInk.tertiary)
+                        .padding(.vertical, 5)
+                        .overlay(alignment: .bottom) {
+                            if on { Capsule().fill(Color.white).frame(height: 2.5).offset(y: 5) }
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(on ? .isSelected : [])
-                    }
                 }
-                .padding(.vertical, 8)
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(on ? .isSelected : [])
             }
-            .scrollBounceBehavior(.basedOnSize)
+            Spacer(minLength: 0)
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 18)
         .frame(height: 50)
         .background(shape.fill(.ultraThinMaterial))
         .overlay(shape.strokeBorder(Color.white.opacity(0.1), lineWidth: 1))
@@ -1118,42 +800,31 @@ struct ShortStickyBar: View {
     }
 }
 
-/// 选平台的面板开着：下面模糊变暗，点一下收起
-private struct ShortPickerDim: ViewModifier {
-    @Binding var open: Bool
+// MARK: - 短剧首页（用户要求 2026-12-16：「每一个这样的区域都是不同的短剧提供商」「仅保留热门和发现，重新调整短剧分类逻辑，聚合资源」）
+//   不再选平台：所有开着的平台的剧聚在一页，只分「热门」「发现」两个页签（各家的片单在后端归类，GET /v1/shorts/home）。
+//   各家轮着排（每家第 1 部、每家第 2 部……），相邻的两部不同家；一排筛选、一部一大条照旧。
+//   iPhone Duo 折起：横滑的那几排（筛选、每部的卡）伸进侧边那一列（用户要求「允许绿色区域越过边界」）；
+//   收藏挪到那一列的返回钮下面（别的机型在导航栏右上角；用户要求「绿色位置的收藏改到返回按钮下方」）。
+//   去掉了：上面那一块（平台名、「中文」、收藏几部看过几部、选平台的胶囊）、语言（只用简体中文）、底下浮的「继续看」
 
-    func body(content: Content) -> some View {
-        content
-            .blur(radius: open ? 8 : 0)
-            .opacity(open ? 0.4 : 1)
-            .allowsHitTesting(!open)
-            .overlay {
-                if open {
-                    Color.clear
-                        .contentShape(Rectangle())
-                        .onTapGesture { withAnimation(ShortPlatformPicker.spring) { open = false } }
-                }
-            }
-    }
+/// 首页的一部：哪家的哪一部
+struct ShortHomeItem: Identifiable {
+    let platform: ShortPlatform
+    let drama: ShortDrama
+    var id: String { "\(platform.id)/\(drama.id)" }
 }
-
-// MARK: - 短剧首页
 
 struct ShortsHomeView: View {
     private let store = ShortsStore.shared
-    /// 选平台的面板开着
-    @State private var pickerOpen = false
-    @Namespace private var ns
-    @State private var feedKey = ""
-    @State private var items: [ShortDrama] = []
-    @State private var page = 0
-    @State private var more = true
-    @State private var loadingGen: Int?
-    @State private var gen = 0
-    @State private var feedError: String?
-    @State private var shownLang: String?
-    /// 换平台 / 片单 / 语言时：旧的那一页压暗留着，新的到了再交叉淡入
+    @State private var cat: ShortHomeCat = .hot
+    @State private var home: ShortHome?
+    @State private var items: [ShortHomeItem] = []
+    /// 现在摆着的是哪一类（换页签时旧的先压暗留着，新的到了再交叉淡入）
+    @State private var shownCat: ShortHomeCat?
+    @State private var loading = false
     @State private var refreshing = false
+    @State private var gen = 0
+    @State private var homeError: String?
     @State private var query = ""
     @State private var submitted = ""
     /// 聚合搜索的结果（还没回来是 nil）、只看哪一家（nil 是全部）、「继续搜」「重试」正在跑
@@ -1161,8 +832,7 @@ struct ShortsHomeView: View {
     @State private var searchFilter: String?
     @State private var searchingMore = false
     @State private var searchError: String?
-    @State private var reload = 0
-    /// 片单栏吸在顶上了（Adobe 那页的悬浮卡）、它在内容里原本在哪
+    /// 页签栏吸在顶上了（悬浮的毛玻璃卡，用户要求「保留这个设计」）、它在内容里原本在哪
     @State private var barPinned = false
     @State private var barAnchor: CGFloat = .greatestFiniteMagnitude
     /// 一排筛选（学「Must Eat」）：都在本机筛已经取到的，不花接口额度
@@ -1170,48 +840,48 @@ struct ShortsHomeView: View {
     @State private var tagFilter: String?
     @State private var unwatchedOnly = false
     @State private var favoritesOnly = false
-
-    private var platform: ShortPlatform? { store.platform }
-    private var feed: String {
-        guard let p = platform else { return "" }
-        return p.feeds.contains { $0.key == feedKey } ? feedKey : (p.feeds.first?.key ?? "")
-    }
+    /// iPhone Duo 折起时侧边那一列在哪边：收藏放那一列的返回钮下面；没有那一列（nil）时放导航栏右上角
+    @State private var column: HorizontalEdge?
 
     var body: some View {
         GeometryReader { geo in
-            let m = DSMetrics(width: geo.size.width, leadingInset: geo.safeAreaInsets.leading, trailingInset: geo.safeAreaInsets.trailing, height: geo.size.height)
-            let extra = Self.freedColumn(geo.safeAreaInsets)
+            let ins = geo.safeAreaInsets
+            let m = DSMetrics(width: geo.size.width, leadingInset: ins.leading, trailingInset: ins.trailing, height: geo.size.height)
+            let extra = Self.freedColumn(ins)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 16, pinnedViews: [.sectionHeaders]) {
                     content(m, width: max(0, geo.size.width - m.margin * 2), extra: extra)
                 }
                 .padding(.top, 8)
-                .padding(.bottom, 96)
+                .padding(.bottom, 40)
                 .coordinateSpace(.named("shortsHome"))
             }
             .scrollDismissesKeyboard(.immediately)
             .ignoresSafeArea(.container, edges: extra > 0 ? .trailing : [])
-            // 底下浮一个「继续看」（学「Must Eat」的「查看地图」）：最近看的那部接着看
-            .overlay(alignment: .bottom) {
-                if submitted.isEmpty, !pickerOpen, let ref = store.history.first {
-                    resumeButton(ref)
-                        .padding(.bottom, 12)
-                        .padding(.trailing, extra)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
-            }
-            // 滑过片单栏原本的位置：它吸上去、变成悬浮卡（只在这一下切换，不是每一帧）
+            // 滑过页签栏原本的位置：它吸上去、变成悬浮卡（只在这一下切换，不是每一帧）
             .onScrollGeometryChange(for: Bool.self) { g in
                 g.contentOffset.y + g.contentInsets.top > barAnchor + 15
             } action: { _, now in
                 withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) { barPinned = now }
             }
+            .overlay { columnFavorites(ins) }
+            .onChange(of: Self.sideColumn(ins), initial: true) { _, v in column = v }
         }
         .background(Color.black)
         // 场景感知（用户要求）：进短剧，自己画的导航胶囊滑出去、淡掉；离开再回来
         .hidesNavChrome()
         .duoHidesTabBar()
         .navigationTitle("短剧")
+        .toolbar {
+            if column == nil {
+                ToolbarItem(placement: .topBarTrailing) {
+                    NavigationLink(value: Route.shortsSaved(.favorites)) {
+                        Image(systemName: "rectangle.stack.fill").foregroundStyle(.white)
+                    }
+                    .accessibilityLabel("收藏的、看过的")
+                }
+            }
+        }
         // 聚合统一搜索（用户要求 2026-12-16）：一次搜所有平台
         .searchable(text: $query, prompt: "搜全部平台的剧名")
         .onSubmit(of: .search) { submitted = query.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -1223,13 +893,15 @@ struct ShortsHomeView: View {
                 searchError = nil
             }
         }
+        .onChange(of: store.platforms) { _, list in
+            if let h = home { items = Self.interleave(h, list) }
+        }
         .task { await store.refreshIfNeeded() }
-        .task(id: "\(platform?.id ?? "")|\(feed)|\(store.lang)|\(reload)") { await firstPage() }
-        .task(id: "\(submitted)|\(store.lang)") { await runSearch() }
+        .task(id: cat) { await load() }
+        .task(id: submitted) { await runSearch() }
         .refreshable {
-            store.forgetFeeds()
             await store.refresh()
-            reload += 1
+            await load(force: true)
         }
     }
 
@@ -1244,6 +916,41 @@ struct ShortsHomeView: View {
     /// 片单伸进那一列以后的宽：离屏幕右边留 14 点
     static func flowWidth(_ width: CGFloat, _ m: DSMetrics, _ extra: CGFloat) -> CGFloat {
         extra > 0 ? width + m.margin + extra - 14 : width
+    }
+
+    /// iPhone Duo 折起：侧边那一列在哪边（没有是 nil）
+    static func sideColumn(_ ins: EdgeInsets) -> HorizontalEdge? {
+        guard DuoLayout.hasSideColumn(leading: ins.leading, trailing: ins.trailing) else { return nil }
+        return ins.trailing > ins.leading ? .trailing : .leading
+    }
+
+    /// 窗口顶上的安全区（不算导航栏）：返回钮的高低按它算
+    private static var windowTop: CGFloat {
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        return scene?.keyWindow?.safeAreaInsets.top ?? 0
+    }
+
+    /// iPhone Duo 折起：收藏放侧边那一列的返回钮下面，中线对着状态栏的中线（DuoRail）。
+    /// 返回钮在窗口顶上安全区往下 172～218 点（刷视频页的关闭钮也按它对齐，那边是 +168），收藏从 +228 起，隔开 10 点
+    @ViewBuilder
+    private func columnFavorites(_ ins: EdgeInsets) -> some View {
+        if let side = Self.sideColumn(ins) {
+            let slot = side == .trailing ? (DuoRail.shared.fromTrailing ?? ins.trailing / 2) * 2 : ins.leading
+            NavigationLink(value: Route.shortsSaved(.favorites)) {
+                Image(systemName: "rectangle.stack.fill")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 46, height: 46)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .glassEffect(.regular.interactive(), in: Circle())
+            .accessibilityLabel("收藏的、看过的")
+            .frame(width: slot)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: side == .trailing ? .topTrailing : .topLeading)
+            .padding(.top, Self.windowTop + 228)
+            .ignoresSafeArea()
+        }
     }
 
     @ViewBuilder
@@ -1270,78 +977,59 @@ struct ShortsHomeView: View {
                     .padding(.horizontal, m.margin)
                     .padding(.trailing, extra)
             }
+        } else if !submitted.isEmpty {
+            VStack(alignment: .leading, spacing: 16) {
+                searchBlock(m, width: width, extra: extra)
+            }
         } else {
-            ShortPlatformPicker(ns: ns, open: $pickerOpen, panelWidth: min(420, width), panelMaxHeight: max(260, m.height * 0.58),
-                                languageNote: languageNote)
-                .padding(.horizontal, m.margin)
-                .padding(.trailing, extra)
-                .padding(.top, 6)
-                .padding(.bottom, 20)
-                .background(alignment: .bottom) { heroBackdrop }
-                .zIndex(1)
-            if !submitted.isEmpty {
-                VStack(alignment: .leading, spacing: 16) {
-                    searchBlock(m, width: width, extra: extra)
-                }
-                .modifier(ShortPickerDim(open: $pickerOpen))
-            } else {
-                // 片单栏在内容里原本的位置（滑过它就吸上去）
-                Color.clear
-                    .frame(height: 0)
-                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("shortsHome")).minY } action: { barAnchor = $0 }
-                Section {
-                    VStack(alignment: .leading, spacing: 22) {
-                        filterChips(m, extra: extra)
-                        if let p = platform {
-                            let list = shown
-                            LazyVStack(alignment: .leading, spacing: 40) {
-                                ForEach(Array(list.enumerated()), id: \.element.id) { i, d in
-                                    ShortFeedEntry(drama: d, platform: p, width: m.width, margin: m.margin, trailing: extra)
-                                        .onAppear { if i >= list.count - 3 { Task { await nextPage() } } }
-                                }
-                            }
-                            .opacity(refreshing ? 0.35 : 1)
-                            .animation(.easeOut(duration: 0.18), value: refreshing)
+            // 页签栏在内容里原本的位置（滑过它就吸上去）
+            Color.clear
+                .frame(height: 0)
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("shortsHome")).minY } action: { barAnchor = $0 }
+            Section {
+                VStack(alignment: .leading, spacing: 22) {
+                    filterChips(m, extra: extra)
+                    LazyVStack(alignment: .leading, spacing: 40) {
+                        ForEach(shown) { it in
+                            ShortFeedEntry(drama: it.drama, platform: it.platform, width: m.width, margin: m.margin, trailing: extra)
                         }
-                        footer(m).padding(.trailing, extra)
                     }
-                    .padding(.top, 4)
-                    .modifier(ShortPickerDim(open: $pickerOpen))
-                } header: {
-                    if let p = platform {
-                        ShortStickyBar(platform: p, current: feed, feedKey: $feedKey, pinned: barPinned,
-                                       margin: m.margin, extra: extra)
-                    }
+                    .opacity(refreshing ? 0.35 : 1)
+                    .animation(.easeOut(duration: 0.18), value: refreshing)
+                    footer(m).padding(.trailing, extra)
                 }
+                .padding(.top, 4)
+            } header: {
+                ShortStickyBar(current: cat, select: { cat = $0 }, pinned: barPinned, extra: extra)
             }
         }
     }
 
-    /// 这一页的片单按那一排筛选筛过、排过的
-    private var shown: [ShortDrama] {
-        let pid = platform?.id ?? ""
+    /// 按那一排筛选筛过、排过的
+    private var shown: [ShortHomeItem] {
         var list = items
-        if let t = tagFilter { list = list.filter { $0.tags?.contains(t) == true } }
-        if unwatchedOnly { list = list.filter { store.progress(pid, $0.id) == nil } }
-        if favoritesOnly { list = list.filter { store.isFavorite(pid, $0.id) } }
+        if let t = tagFilter { list = list.filter { $0.drama.tags?.contains(t) == true } }
+        if unwatchedOnly { list = list.filter { store.progress($0.platform.id, $0.drama.id) == nil } }
+        if favoritesOnly { list = list.filter { store.isFavorite($0.platform.id, $0.drama.id) } }
         switch sortMode {
         case .feed: break
-        case .fewest: list.sort { ($0.eps ?? .max) < ($1.eps ?? .max) }
-        case .most: list.sort { ($0.eps ?? 0) > ($1.eps ?? 0) }
+        case .fewest: list.sort { ($0.drama.eps ?? .max) < ($1.drama.eps ?? .max) }
+        case .most: list.sort { ($0.drama.eps ?? 0) > ($1.drama.eps ?? 0) }
         }
         return list
     }
 
-    /// 「类型」里列哪些：已经取到的片单里出现最多的 12 个
+    /// 「类型」里列哪些：已经取到的里出现最多的 12 个
     private var topTags: [String] {
         var count: [String: Int] = [:]
-        for d in items { for t in d.tags ?? [] where !t.isEmpty { count[t, default: 0] += 1 } }
+        for it in items { for t in it.drama.tags ?? [] where !t.isEmpty { count[t, default: 0] += 1 } }
         return count.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }.prefix(12).map(\.key)
     }
 
     private var filtering: Bool { sortMode != .feed || tagFilter != nil || unwatchedOnly || favoritesOnly }
 
-    /// 一排筛选（学「Must Eat」的「排序方式 · 区域 · 美食 · 营业中」）：最前面那个圆的点了全部清掉
+    /// 一排筛选（学「Must Eat」的「排序方式 · 区域 · 美食 · 营业中」）：最前面那个圆的点了全部清掉。
+    /// iPhone Duo 折起：这一排伸进侧边那一列，离屏幕右边留 14 点（用户要求「允许绿色区域越过边界」）
     private func filterChips(_ m: DSMetrics, extra: CGFloat) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
@@ -1384,10 +1072,10 @@ struct ShortsHomeView: View {
                 Button { withAnimation(.snappy) { favoritesOnly.toggle() } } label: { chip("收藏的", on: favoritesOnly, menu: false) }
                     .buttonStyle(.plain)
             }
-            .padding(.horizontal, m.margin)
+            .padding(.leading, m.margin)
+            .padding(.trailing, extra > 0 ? 14 : m.margin)
         }
         .scrollBounceBehavior(.basedOnSize)
-        .padding(.trailing, extra)
     }
 
     private func chip(_ text: String, on: Bool, menu: Bool) -> some View {
@@ -1405,94 +1093,61 @@ struct ShortsHomeView: View {
         .contentShape(Capsule())
     }
 
-    /// 选平台那一块后面：这一页第一部的海报，糊掉、压暗、往下渐黑（像「Must Eat」的头图）。往上多铺一截，下拉回弹时不露底
-    private var heroBackdrop: some View {
-        ZStack {
-            if let url = items.first?.coverURL {
-                RemoteImage(url: url, maxPixel: 240)
-                    .blur(radius: 30, opaque: true)
-                    .opacity(0.6)
-                    .transition(.opacity)
-            }
-            LinearGradient(stops: [
-                .init(color: .black.opacity(0.15), location: 0),
-                .init(color: .black.opacity(0.55), location: 0.6),
-                .init(color: .black, location: 1),
-            ], startPoint: .top, endPoint: .bottom)
-        }
-        .padding(.top, -400)
-        .allowsHitTesting(false)
-        .animation(.easeInOut(duration: 0.4), value: items.first?.id)
-    }
-
-    /// 底下浮的「继续看」：白底胶囊，左边那部的封面，「继续看 · 第几集」
-    private func resumeButton(_ ref: ShortRef) -> some View {
-        NavigationLink(value: Route.shortWatch(ShortWatchTarget(platform: ref.platform, drama: ref.asDrama))) {
-            HStack(spacing: 10) {
-                Color.clear
-                    .frame(width: 34, height: 34)
-                    .overlay { RemoteImage(url: ref.cover.flatMap { URL(string: $0) }, maxPixel: 120) }
-                    .clipShape(Circle())
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("继续看 · 第 \(ref.episode) 集")
-                        .font(ShortStyle.text(15, .bold, relativeTo: .subheadline))
-                    Text(ref.title)
-                        .font(ShortStyle.text(11, .medium, relativeTo: .caption2))
-                        .opacity(0.7)
-                        .lineLimit(1)
-                }
-                .frame(maxWidth: 190, alignment: .leading)
-                Image(systemName: "play.fill").font(.system(size: 13, weight: .bold))
-            }
-            .foregroundStyle(ShortStyle.accent)
-            .padding(.leading, 7)
-            .padding(.trailing, 18)
-            .padding(.vertical, 7)
-            .background(Color.white, in: Capsule())
-            .shadow(color: .black.opacity(0.45), radius: 14, y: 6)
-        }
-        .buttonStyle(PressableStyle())
-        .accessibilityLabel("继续看\(ref.title)第 \(ref.episode) 集")
-    }
-
-    /// 这家没有选的语言时说一声（后端退到了别的）
-    private var languageNote: String? {
-        guard let shown = shownLang, shown != store.lang, let p = platform else { return nil }
-        let want = ShortsStore.languageName(store.lang) ?? store.lang
-        if shown.isEmpty { return "\(p.name) 没有\(want)的版本" }
-        return "\(p.name) 没有\(want)的版本，现在是\(ShortsStore.languageName(shown) ?? shown)"
-    }
-
     @ViewBuilder
     private func footer(_ m: DSMetrics) -> some View {
-        Group {
-            if loadingGen != nil {
-                if items.isEmpty {
-                    ShortAuroraLoader(target: nil, status: "正在取片单…", compact: true)
-                        .frame(height: 300)
-                        .padding(.horizontal, m.margin)
-                } else {
-                    ProgressView().tint(.white).frame(maxWidth: .infinity).padding(.vertical, 24)
-                }
-            } else if let e = feedError {
+        if items.isEmpty {
+            if loading || home == nil && homeError == nil {
+                ShortAuroraLoader(target: nil, status: "正在取\(cat.title)…", compact: true)
+                    .frame(height: 300)
+                    .padding(.horizontal, m.margin)
+            } else if let e = homeError {
                 VStack(spacing: 10) {
                     Text(e).font(ShortStyle.text(13, relativeTo: .footnote)).foregroundStyle(DSInk.secondary).multilineTextAlignment(.center)
-                    Button("重试") {
-                        more = true
-                        Task { await nextPage() }
-                    }
-                    .buttonStyle(.bordered)
+                    Button("重试") { Task { await load() } }.buttonStyle(.bordered)
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 20)
-            } else if items.isEmpty {
+            } else {
                 Text("这里还没有剧").font(ShortStyle.text(13, relativeTo: .footnote)).foregroundStyle(DSInk.tertiary).frame(maxWidth: .infinity).padding(.vertical, 40)
-            } else if !more {
-                Text("没有更多了").font(ShortStyle.text(13, relativeTo: .footnote)).foregroundStyle(DSInk.tertiary).frame(maxWidth: .infinity).padding(.vertical, 16)
             }
-            if let note = platform?.note {
-                Text("\(platform?.name ?? "")：\(note)").font(ShortStyle.text(12, relativeTo: .caption1)).foregroundStyle(DSInk.tertiary).padding(.horizontal, m.margin)
+        } else if shown.isEmpty {
+            Text("没有符合筛选的剧").font(ShortStyle.text(13, relativeTo: .footnote)).foregroundStyle(DSInk.tertiary).frame(maxWidth: .infinity).padding(.vertical, 40)
+        }
+        if !items.isEmpty, let h = home {
+            missing(h, m)
+        }
+    }
+
+    /// 最底下：这次没取到的几家——为了省额度没取的（过后自己补上）、出错 / 没响应的；都没有就是「没有更多了」
+    @ViewBuilder
+    private func missing(_ h: ShortHome, _ m: DSMetrics) -> some View {
+        let names = { (ids: [String]) in ids.map { store.platformName($0) }.joined(separator: "、") }
+        if h.skipped.isEmpty && h.failed.isEmpty && homeError == nil {
+            Text("没有更多了").font(ShortStyle.text(13, relativeTo: .footnote)).foregroundStyle(DSInk.tertiary).frame(maxWidth: .infinity).padding(.vertical, 16)
+        } else {
+            VStack(alignment: .leading, spacing: 10) {
+                Group {
+                    if let e = homeError {
+                        Text("这次没刷新成：\(e)")
+                    }
+                    if !h.skipped.isEmpty {
+                        Text("还有 \(h.skipped.count) 个平台这次没取（\(names(h.skipped))）："
+                             + (h.quota.map { "今天的额度只剩 \(Int($0.remaining)) 次，先留给播放，过后会自己补上" } ?? "先留额度给播放，过后会自己补上"))
+                    }
+                    if !h.failed.isEmpty {
+                        Text("\(names(h.failed.map(\.platform))) 这次没取到：\(h.failed[0].message)")
+                    }
+                }
+                .font(ShortStyle.text(12, relativeTo: .caption1))
+                .foregroundStyle(DSInk.tertiary)
+                .fixedSize(horizontal: false, vertical: true)
+                Button(loading ? "正在取…" : "再取一次") { Task { await load(force: true) } }
+                    .buttonStyle(.bordered)
+                    .tint(.white)
+                    .disabled(loading)
             }
+            .padding(.horizontal, m.margin)
+            .padding(.top, 8)
         }
     }
 
@@ -1628,60 +1283,57 @@ struct ShortsHomeView: View {
 
     // MARK: 取
 
-    /// 换平台、换片单、换语言、下拉刷新：旧的先压暗留着，新的取到了再交叉淡入，而且离换的那一下至少 0.4 秒
-    /// （参考视频逐帧分析：下面的列表比头像落进胶囊晚一拍——先有因、后有果）
-    private func firstPage() async {
-        tagFilter = nil
+    /// 换页签、下拉刷新：旧的先压暗留着，新的取到了再交叉淡入
+    private func load(force: Bool = false) async {
         gen += 1
-        page = 0
-        more = true
-        feedError = nil
-        shownLang = nil
-        refreshing = !items.isEmpty
-        await load(page: 1, replacing: true)
-    }
-
-    private func nextPage() async {
-        guard more, loadingGen != gen else { return }
-        await load(page: page + 1, replacing: false)
-    }
-
-    private func load(page next: Int, replacing: Bool) async {
-        guard let p = platform, !feed.isEmpty else {
-            refreshing = false
-            return
-        }
         let g = gen
-        let f = feed
-        loadingGen = g
-        defer { if loadingGen == g { loadingGen = nil } }
+        let c = cat
+        if shownCat != c { tagFilter = nil }
+        refreshing = !items.isEmpty
+        loading = true
+        defer { if g == gen { loading = false } }
         let started = Date()
-        let r = await store.feed(p.id, f, page: next)
-        if replacing {
-            let wait = 0.4 - Date().timeIntervalSince(started)
-            if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
-        }
+        let r = await store.home(c, force: force)
         guard g == gen else { return }
+        if refreshing {
+            let wait = 0.3 - Date().timeIntervalSince(started)
+            if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
+            guard g == gen else { return }
+        }
         switch r {
-        case .success(let reply):
-            withAnimation(replacing ? .easeInOut(duration: 0.28) : nil) {
-                let known = replacing ? Set<String>() : Set(items.map(\.id))
-                let fresh = reply.items.filter { !known.contains($0.id) }
-                items = replacing ? fresh : items + fresh
-                page = next
-                more = (reply.more ?? false) && !fresh.isEmpty
-                shownLang = reply.lang
-                feedError = nil
+        case .success(let h):
+            withAnimation(.easeInOut(duration: 0.28)) {
+                home = h
+                items = Self.interleave(h, store.platforms)
+                shownCat = c
+                homeError = nil
                 refreshing = false
             }
         case .failure(let e):
-            more = false
-            feedError = e.isNetwork ? "网络连接异常" : e.message
-            if replacing {
+            homeError = e.isNetwork ? "网络连接异常" : e.message
+            if shownCat != c {
+                // 换了页签却没取到：不把上一类的摆在这一类底下
+                home = nil
                 items = []
-                refreshing = false
+                shownCat = c
+            }
+            refreshing = false
+        }
+    }
+
+    /// 各家轮着排：每家第 1 部、每家第 2 部……相邻的两部不同家（家的先后后端排好了：有中文的在前）
+    static func interleave(_ h: ShortHome, _ platforms: [ShortPlatform]) -> [ShortHomeItem] {
+        let groups = h.groups.compactMap { g in platforms.first { $0.id == g.platform }.map { (p: $0, items: g.items) } }
+        let rounds = groups.map { $0.items.count }.max() ?? 0
+        var out: [ShortHomeItem] = []
+        var seen = Set<String>()
+        for i in 0..<rounds {
+            for g in groups where i < g.items.count {
+                let it = ShortHomeItem(platform: g.p, drama: g.items[i])
+                if seen.insert(it.id).inserted { out.append(it) }
             }
         }
+        return out
     }
 
     private func runSearch() async {
@@ -1690,30 +1342,13 @@ struct ShortsHomeView: View {
         searchFilter = nil
         searchError = nil
         guard !text.isEmpty else { return }
-        // 常用的几家（当前这家在最前）：额度不够时先搜它们
-        let prefer = ([platform?.id].compactMap { $0 } + store.stackPlatforms.map(\.id)).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+        // 常用的几家（最近看过的）：额度不够时先搜它们
+        let prefer = store.history.map(\.platform).reduce(into: [String]()) { if !$0.contains($1), $0.count < 4 { $0.append($1) } }
         let r = await store.searchAll(text, prefer: prefer)
         guard text == submitted else { return }
         switch r {
         case .success(let v):
             withAnimation(.easeOut(duration: 0.2)) { found = v }
-        case .failure(let e) where e.status == 404 && e.code != "no_platform":
-            // 后端还没有聚合搜索（没更新）：退回只搜这一家
-            await searchOne(text)
-        case .failure(let e):
-            searchError = e.isNetwork ? "网络连接异常" : e.message
-            found = ShortSearchAll(q: text, results: [], empty: [], failed: [], skipped: [], quota: nil)
-        }
-    }
-
-    private func searchOne(_ text: String) async {
-        guard let p = platform else { return }
-        let r = await store.search(p.id, text)
-        guard text == submitted else { return }
-        switch r {
-        case .success(let list):
-            found = ShortSearchAll(q: text, results: list.isEmpty ? [] : [.init(platform: p.id, name: p.name, items: list)],
-                                   empty: list.isEmpty ? [p.id] : [], failed: [], skipped: [], quota: nil)
         case .failure(let e):
             searchError = e.isNetwork ? "网络连接异常" : e.message
             found = ShortSearchAll(q: text, results: [], empty: [], failed: [], skipped: [], quota: nil)
@@ -2434,7 +2069,7 @@ struct ShortWatchView: View {
     private var railButtons: some View {
         let fav = store.isFavorite(target.platform, target.drama.id)
         return VStack(spacing: 16) {
-            railButton(fav ? "star.fill" : "star", fav ? "已收藏" : "收藏", tint: fav ? .yellow : .white) {
+            railButton(fav ? "rectangle.stack.fill" : "rectangle.stack", fav ? "已收藏" : "收藏", tint: .white) {
                 store.toggleFavorite(target.platform, drama)
             }
             Menu {
