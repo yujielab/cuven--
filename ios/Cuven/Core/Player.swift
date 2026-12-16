@@ -42,6 +42,9 @@ final class CuvenPlayerViewController: AVPlayerViewController {
     private lazy var orientation = VideoOrientationLock()
     /// iPhone Duo 半折（横着的折痕）时：上面画面、下面控制面板（用户要求；UI/PlayerTabletop.swift）
     private(set) lazy var tabletop = TabletopPlayerHost()
+    /// 视差观影（Head-Coupled Perspective 第 1 步原型，用户要求 2026-12-16；UI/Player/ParallaxPlayer.swift）：
+    /// 右边中间的小按钮打开，前置摄像头追踪头部，画面像窗外的景、控件浮在玻璃前面
+    private(set) lazy var parallax = ParallaxPlayerHost()
     /// 流畅插帧（Core/FrameInterpolation.swift）：盖在系统画面上、控件下面；半折、画中画时停下
     let interpolation = FrameInterpolationOverlay()
     /// 账户页「播放器诊断」（Core/PlayerDiagnostics.swift）：插帧那一层上面、左上角一小块字；关着时什么都不挂
@@ -74,7 +77,20 @@ final class CuvenPlayerViewController: AVPlayerViewController {
             plog("tabletop \(on ? "on" : "off")")
             self?.interpolation.setSuspended(on)
             self?.diagnosticsHUD.setSuspended(on)
+            // 半折面板接手画面时关掉视差（播放器已经交给面板，不还给系统播放器）；收起时按钮回来
+            self?.parallax.setBlocked(on)
         }
+        parallax.currentPlayer = { [weak self] in self?.tabletop.model.player ?? self?.player }
+        parallax.blocked = { [weak self] in self?.tabletop.model.active ?? false }
+        parallax.onActiveChange = { [weak self] on in
+            guard let self else { return }
+            plog("parallax \(on ? "on" : "off")")
+            // 插帧、诊断那两层画在系统画面上：视差开着时（系统播放器放开了播放器）停下；半折面板开着时照旧停着
+            let suspend = on || self.tabletop.model.active
+            self.interpolation.setSuspended(suspend)
+            self.diagnosticsHUD.setSuspended(suspend)
+        }
+        parallax.install(in: self)
         if let overlay = contentOverlayView {
             interpolation.install(in: overlay)
             diagnosticsHUD.install(in: overlay)
@@ -92,12 +108,17 @@ final class CuvenPlayerViewController: AVPlayerViewController {
     /// 片源挂上来：半折时画面交给面板那一层（这一层不接），别的时候照常
     func attach(_ p: AVPlayer) {
         tabletop.model.player = p
-        if !tabletop.model.active { player = p }
+        if parallax.active {
+            parallax.rebind(p)
+        } else if !tabletop.model.active {
+            player = p
+        }
     }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         tabletop.keepOnTop()
+        parallax.keepOnTop()
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -118,6 +139,8 @@ final class CuvenPlayerViewController: AVPlayerViewController {
         // 诊断那块：收起、画中画（系统把播放器收起来）时停下、摘掉取帧输出；再弹出来时 viewWillAppear 重新开始
         diagnosticsHUD.shutdown()
         if isBeingDismissed || presentingViewController == nil {
+            // 视差开着就收起：摄像头随它的画面层一起停
+            parallax.stop(restore: false)
             interpolation.shutdown()
             onClose?()
         }
