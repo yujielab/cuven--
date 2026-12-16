@@ -600,9 +600,10 @@ private struct NavAmbientGlow: UIViewRepresentable {
 ///
 /// 跟着页面走（用户要求 2026-12-16「会卡 重新设计这个反射管线」）：渐变记着取样时页面滚到哪，页面一滚（NavAmbient 盯着那个
 /// 滚动视图的 contentOffset），就在同一帧里把渐变挪同样的距离——光和画面一起走，不靠猜速度、没有延迟。
+/// 滑得远、挪到取样那一条的边上：光停在边上、越过越淡（最低 30%），停下来取一次再淡回来——滑的时候一次都不取样。
 ///
 /// 换颜色（抗闪烁）：渐变有两份，新的盖在上面从 0 淡到 1，旧的在底下保持原样（也照它自己取样时的位置跟着页面走），
-/// 新的完全盖住才收走：任何时候盖住的都是 100%，不会中间暗一下
+/// 新的完全盖住才收走：任何时候盖住的都是 100%，不会中间暗一下。淡到一半又来了一帧：记着，淡完再换上（不丢）
 fileprivate final class NavAmbientGlowView: UIView {
     enum Kind { case inner, rim }
 
@@ -613,6 +614,8 @@ fileprivate final class NavAmbientGlowView: UIView {
     private let container = CALayer()
     private let shape = CAShapeLayer()
     private let fade = CAGradientLayer()
+    /// 两份：外面一层管交叉淡化（opacity 动画），里面的渐变管跟着页面挪（transform）、挪过头淡下去（opacity）
+    private let holders = [CALayer(), CALayer()]
     private let pair = [CAGradientLayer(), CAGradientLayer()]
     /// 两份渐变各自取样时页面滚到哪、能挪的范围
     private var bases: [CGFloat?] = [nil, nil]
@@ -622,6 +625,11 @@ fileprivate final class NavAmbientGlowView: UIView {
     private var offset: CGFloat = 0
     /// 取样那一条相对胶囊的上沿、高（重新排版时照它摆两份渐变）
     private var strip: (top: CGFloat, height: CGFloat)?
+    /// 这一次交叉淡化什么时候完；还没完时来的那一帧先记着
+    private var fadeEnds: CFTimeInterval = 0
+    private var pending: AmbientFrame?
+    /// 挪过头多少点淡到最低
+    private static let edgeFade: CGFloat = 160
 
     init(kind: Kind, contentLeading: Bool) {
         self.kind = kind
@@ -638,11 +646,12 @@ fileprivate final class NavAmbientGlowView: UIView {
             shape.strokeColor = UIColor.black.cgColor
             shape.lineWidth = 1.8
         }
-        for g in pair {
+        for (h, g) in zip(holders, pair) {
             g.startPoint = CGPoint(x: 0.5, y: 0)
             g.endPoint = CGPoint(x: 0.5, y: 1)
-            g.opacity = 0
-            container.addSublayer(g)
+            h.opacity = 0
+            h.addSublayer(g)
+            container.addSublayer(h)
         }
         container.mask = shape
         layer.addSublayer(container)
@@ -666,6 +675,7 @@ fileprivate final class NavAmbientGlowView: UIView {
         container.frame = b
         shape.frame = b
         fade.frame = b
+        for h in holders { h.frame = b }
         for g in pair { place(g) }
         let lit = CGPoint(x: contentLeading ? 0 : 1, y: 0.5)
         let radius = min(b.width, b.height) / 2
@@ -696,14 +706,19 @@ fileprivate final class NavAmbientGlowView: UIView {
         g.position = CGPoint(x: w / 2, y: top + h / 2)
     }
 
-    /// 第 i 份渐变跟着页面挪：页面往下滚了多少（内容往上走），渐变就往上挪多少；挪到取样那一条的边上就停
+    /// 第 i 份渐变跟着页面挪：页面往下滚了多少（内容往上走），渐变就往上挪多少；挪到取样那一条的边上就停，
+    /// 再往外越过越淡（S 形，最低 30%）：停在边上的光不再对得上画面，淡下去就看不出来
     private func follow(_ i: Int) {
         guard let base = bases[i] else {
             pair[i].transform = CATransform3DIdentity
+            pair[i].opacity = 1
             return
         }
-        let dy = min(ranges[i].upperBound, max(ranges[i].lowerBound, base - offset))
+        let want = base - offset
+        let dy = min(ranges[i].upperBound, max(ranges[i].lowerBound, want))
         pair[i].transform = CATransform3DMakeTranslation(0, dy, 0)
+        let t = max(0, 1 - abs(want - dy) / Self.edgeFade)
+        pair[i].opacity = Float(0.3 + 0.7 * t * t * (3 - 2 * t))
     }
 
     /// 页面滚了（滚动视图的 contentOffset 变了，每一帧都来）：两份渐变在同一帧里跟着挪，不动画
@@ -725,20 +740,25 @@ fileprivate final class NavAmbientGlowView: UIView {
 
     /// 换上新的一帧（y：页面现在滚到哪）。animated = false：直接摆上（刚挂上时），不淡化
     func show(_ f: AmbientFrame, at y: CGFloat, animated: Bool) {
+        let now = CACurrentMediaTime()
+        offset = y
+        // 上一次的交叉淡化还没完：记着这一帧（只留最新的），淡完再换上（flush）
+        if animated, now < fadeEnds {
+            pending = f
+            return
+        }
+        pending = nil
         let n = 1 - active
-        let incoming = pair[n], outgoing = pair[active]
-        // 上一次的交叉淡化还没完：这一帧不接，下一次取样再说
-        if animated, (incoming.presentation()?.opacity ?? 0) > 0.02 { return }
+        let incoming = holders[n], outgoing = holders[active]
         let outFrom = outgoing.presentation()?.opacity ?? outgoing.opacity
         strip = (f.top, f.height)
-        offset = y
         bases[n] = f.base
         ranges[n] = f.range
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         incoming.removeAllAnimations()
-        incoming.colors = f.colors
-        place(incoming)
+        pair[n].colors = f.colors
+        place(pair[n])
         follow(n)
         incoming.opacity = f.colors.count >= 2 ? 1 : 0
         // 新的在上面（zPosition：不动层的顺序，正在走的动画不受影响）
@@ -748,7 +768,11 @@ fileprivate final class NavAmbientGlowView: UIView {
         outgoing.opacity = 0
         CATransaction.commit()
         active = n
-        guard animated, f.colors.count >= 2 else { return }
+        guard animated, f.colors.count >= 2 else {
+            fadeEnds = 0
+            return
+        }
+        fadeEnds = now + f.fade
         let fadeIn = CABasicAnimation(keyPath: "opacity")
         fadeIn.fromValue = 0
         fadeIn.toValue = 1
@@ -761,6 +785,12 @@ fileprivate final class NavAmbientGlowView: UIView {
         hold.duration = f.fade
         outgoing.add(hold, forKey: "fade")
     }
+
+    /// 交叉淡化完了：换上淡化中间来的那一帧（NavAmbient 的定时器每次来问，几乎不花时间）
+    func flush(_ now: CFTimeInterval) {
+        guard let f = pending, now >= fadeEnds else { return }
+        show(f, at: offset, animated: true)
+    }
 }
 
 /// 侧边胶囊的环境反光（用户要求「黄色边缘位置应该反射蓝色区域中的各种主要颜色混合渐变光线」）：
@@ -772,10 +802,12 @@ fileprivate final class NavAmbientGlowView: UIView {
 /// 一次 3–8 毫秒，以前画面一变一秒取 8–12 次，120 帧的屏一帧只有 8.3 毫秒，滑动时几乎每取一次就掉一帧。现在：
 /// · 跟着页面走，不靠取样：找到胶囊旁边那个页面的滚动视图，盯着它的 contentOffset（KVO，每一帧都来），反光层在同一帧里
 ///   挪同样的距离（NavAmbientGlowView.scrolled）——零延迟，也不用再猜速度；
-/// · 取样那一条整个窗口那么高：滑一段还在取过的范围里，接着挪就行；
-/// · 手指按着、页面在滑、在减速：不取样（主线程留给滑动）；滑得快露出那一条的边了，最多 0.35 秒补取一次；
-///   停下来（静止 80 毫秒）取一次，补上滑进来的内容；
-/// · 静止的页面一秒 2 次看看变没变；变了（换页、预告片在放）接下来 0.6 秒一秒 4 次；
+/// · 取样那一条整个窗口那么高：滑一段还在取过的范围里，接着挪就行；滑得更远，光停在那一条的边上、慢慢淡下去；
+/// · 在滑就一次都不取样（主线程全留给滑动）：页面、旁边横着滑的卡片那一排，手指按着、在滑、在减速、0.1 秒内还在动都算；
+///   停下来（静止 80 毫秒）取一次，补上滑进来的内容，淡回来；
+/// · 静止的页面一秒 2 次看看变没变，4 秒没变过就一秒 1 次；变了（换页、图刚出来）接下来 0.6 秒一秒 4 次，
+///   一直在变（预告片在放、骨架屏在闪）超过 1.2 秒就回到一秒 2 次；
+/// · 换标签：胶囊里选中的那块在滑，这段时间（0.45 秒）不取样，滑完马上取一次；
 /// · 换颜色抗闪烁：新旧两层，新的盖上来淡进、旧的在底下保持到新的盖满（不会中间变暗）；没在滑、变化又不大时和上一次的颜色混一下压噪声。
 /// 显示链只用来定时，一秒 10 次左右，每次几乎不花时间。只在胶囊出现、App 在前台时取
 @MainActor
@@ -797,8 +829,13 @@ final class NavAmbient {
     /// 正挂着的反光层（弱引用）
     @ObservationIgnored private var glows: [WeakGlow] = []
     @ObservationIgnored private var lastSample: CFTimeInterval = 0
-    /// 画面在变（不是滑动的那种）：这个时刻之前取得勤一点
+    /// 画面在变（不是滑动的那种）：这个时刻之前取得勤一点；这一阵变化从什么时候开始（一直在变的不再勤取）
     @ObservationIgnored private var hotUntil: CFTimeInterval = 0
+    @ObservationIgnored private var burstFrom: CFTimeInterval = 0
+    /// 最近一次画面变了、滑过的时刻（静止久了取得更少）
+    @ObservationIgnored private var calmSince: CFTimeInterval = 0
+    /// 这个时刻之前不取样（换标签：胶囊里选中的那块在滑）
+    @ObservationIgnored private var holdUntil: CFTimeInterval = 0
     /// 一次取样平均花多久（秒；报告问题时带上）
     @ObservationIgnored private var cost: Double = 0.003
     /// 取过几次（报告问题时带上：这台机器上侧边胶囊取色有多贵）
@@ -808,9 +845,11 @@ final class NavAmbient {
     /// 胶囊旁边那个页面的滚动视图、盯着它的 contentOffset
     @ObservationIgnored private weak var scroll: UIScrollView?
     @ObservationIgnored private var watch: NSKeyValueObservation?
-    /// 页面现在滚到哪、上一次取样时滚到哪
+    /// 胶囊旁边别的滚动视图（横着滑的卡片那一排、外面翻页的）：它们在滑的时候也不取样
+    @ObservationIgnored private var others = NSHashTable<UIScrollView>.weakObjects()
+    /// 页面现在滚到哪、最近一次滚动的时刻
     @ObservationIgnored private var offset: CGFloat = 0
-    @ObservationIgnored private var sampledAt: CGFloat?
+    @ObservationIgnored private var lastScrollEvent: CFTimeInterval = 0
     /// 最近一次在滑（手指按着、页面在滑、在减速）的时刻
     @ObservationIgnored private var lastMove: CFTimeInterval = 0
 
@@ -842,6 +881,14 @@ final class NavAmbient {
         watch?.invalidate()
         watch = nil
         scroll = nil
+        others.removeAllObjects()
+    }
+
+    /// 换了标签：胶囊里选中的那块在滑（主线程在算这段动画），这段时间不取样，滑完马上取一次
+    func poke() {
+        holdUntil = CACurrentMediaTime() + 0.45
+        lastSample = 0
+        calmSince = holdUntil
     }
 
     /// 反光层挂上：先给它最近的一帧（直接摆上），以后取到新的一帧、页面一滚都直接交给它
@@ -858,25 +905,24 @@ final class NavAmbient {
     /// 页面滚了（KVO，滚动的每一帧）：反光层在同一帧里跟着挪
     private func scrolled(_ y: CGFloat) {
         offset = y
+        lastScrollEvent = CACurrentMediaTime()
         for g in glows { g.view?.scrolled(to: y) }
     }
 
     fileprivate func tick(_: CADisplayLink) {
         let now = CACurrentMediaTime()
-        let moving = scroll.map { $0.isTracking || $0.isDragging || $0.isDecelerating } ?? false
-        // 手指按着（滑卡片那一排、拖什么东西）、页面在滑、在减速：不取样，主线程留给滑动
-        if moving || RunLoop.current.currentMode == RunLoop.Mode.tracking {
+        // 交叉淡化中间来的那一帧：淡完了就换上
+        for g in glows { g.view?.flush(now) }
+        // 在滑：手指按着（滑卡片那一排、拖什么东西）、页面或旁边那一排在滑、在减速、0.1 秒内还滚过——
+        // 一次都不取样，主线程全留给滑动（光照样跟着页面走，见 NavAmbientGlowView.follow）
+        let busy = { (s: UIScrollView) in s.isTracking || s.isDragging || s.isDecelerating }
+        if RunLoop.current.currentMode == RunLoop.Mode.tracking || now - lastScrollEvent < 0.1
+            || scroll.map(busy) == true || others.allObjects.contains(where: busy) {
             lastMove = now
-            // 滑得快露出取样那一条的边了：最多 0.35 秒补取一次
-            if let s = scroll, let base = sampledAt, let range = latest?.range, now - lastSample > 0.35 {
-                let room = min(-range.lowerBound, range.upperBound)
-                if abs(s.contentOffset.y - base) > room * 0.7 {
-                    lastSample = now
-                    sample(now: now, fade: 0.2)
-                }
-            }
+            calmSince = now
             return
         }
+        if now < holdUntil { return }
         // 刚停下：等 80 毫秒（减速的最后几帧），然后取一次，补上滑进来的内容
         if now - lastMove < 0.08 { return }
         if lastMove > lastSample {
@@ -884,14 +930,16 @@ final class NavAmbient {
             sample(now: now, fade: 0.25)
             return
         }
-        // 静止：一秒 2 次看看变没变；刚变过（换页、预告片在放）一秒 4 次
-        if now - lastSample >= (now < hotUntil ? 0.25 : 0.5) {
+        // 静止：一秒 2 次看看变没变（4 秒没变过一秒 1 次）；刚变过（换页、图刚出来）一秒 4 次，一直在变的 1.2 秒后不再勤取
+        let hot = now < hotUntil && now - burstFrom < 1.2
+        let gap: CFTimeInterval = hot ? 0.25 : (now - calmSince > 4 ? 1 : 0.5)
+        if now - lastSample >= gap {
             lastSample = now
             sample(now: now, fade: nil)
         }
     }
 
-    /// 取一次样。fade：这一次是滑动带来的（停下来、补取），一定换上、淡化多久；nil：静止时看看变没变
+    /// 取一次样。fade：滑完停下来、换完标签取的这一次，一定换上、淡化多久；nil：静止时看看变没变
     private func sample(now: CFTimeInterval, fade: CFTimeInterval?) {
         guard UIApplication.shared.applicationState == .active, capsule.width > 1,
               let win = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
@@ -945,7 +993,11 @@ final class NavAmbient {
             let d = b - a
             return max(abs(d.x), max(abs(d.y), abs(d.z)))
         }.max() ?? 0)
-        if fade == nil, change > 0.012 { hotUntil = now + 0.6 }
+        if fade == nil, change > 0.012 {
+            if now >= hotUntil { burstFrom = now }
+            hotUntil = now + 0.6
+            calmSince = now
+        }
         // 抗闪烁：静止时变化不大（在放的预告片、取样的噪声）：和上一次的颜色混一下（新的 65%）；变化大马上跟上
         if !first, fade == nil, change < 0.08 {
             fresh = zip(target, fresh).map { $0 * 0.35 + $1 * 0.65 }
@@ -954,7 +1006,6 @@ final class NavAmbient {
         // 静止时颜色差不到 1.5/255 左右：不换（不为看不出来的变化动画）；滑动带来的那几次一定换（位置变了）
         guard first || fade != nil || change > 0.006 else { return }
         let base = scroll?.contentOffset.y
-        sampledAt = base
         if let base { offset = base }
         // 跟着页面挪的范围：往上挪到取样那一条的下沿碰到胶囊下沿为止，往下同理
         let up = max(0, capsule.minY - r.minY - 4), down = max(0, r.maxY - capsule.maxY - 4)
@@ -963,18 +1014,24 @@ final class NavAmbient {
                              fade: first ? 0.3 : fade ?? (now < hotUntil ? 0.22 : 0.35)))
     }
 
-    /// 胶囊旁边那一片底下的竖着滚的页面：取样时顺便找一次（点一下那一片的中间，往上找第一个能竖着滚的滚动视图；
-    /// 横着滑的卡片那一排跳过）。换了页面就换着盯，两份渐变都改成按新页面的位置挪
+    /// 胶囊旁边那一片底下的竖着滚的页面：取样时顺便找一次（在那一片对着胶囊中间、上面、下面各点一下，往上找滚动视图：
+    /// 第一个能竖着滚的就是页面；别的——横着滑的卡片那一排、外面翻页的——记下来，它们在滑的时候也不取样）。
+    /// 换了页面就换着盯，两份渐变都改成按新页面的位置挪
     private func locate(_ win: UIWindow, strip r: CGRect) {
-        var v = win.hitTest(CGPoint(x: r.midX, y: capsule.midY), with: nil)
         var found: UIScrollView?
-        while let cur = v {
-            if let s = cur as? UIScrollView, s.contentSize.height > s.bounds.height + 1 || s.alwaysBounceVertical {
-                found = s
-                break
+        var seen: [UIScrollView] = []
+        for f: CGFloat in [0.5, 0.2, 0.8] {
+            var v = win.hitTest(CGPoint(x: r.midX, y: capsule.minY + capsule.height * f), with: nil)
+            while let cur = v {
+                if let s = cur as? UIScrollView, !seen.contains(where: { $0 === s }) {
+                    seen.append(s)
+                    if found == nil, s.contentSize.height > s.bounds.height + 1 || s.alwaysBounceVertical { found = s }
+                }
+                v = cur.superview
             }
-            v = cur.superview
         }
+        others.removeAllObjects()
+        for s in seen where s !== found { others.add(s) }
         guard found !== scroll else { return }
         watch?.invalidate()
         scroll = found
@@ -982,7 +1039,6 @@ final class NavAmbient {
             MainActor.assumeIsolated { NavAmbient.shared.scrolled(sv.contentOffset.y) }
         }
         offset = found?.contentOffset.y ?? 0
-        sampledAt = nil
         for g in glows { g.view?.rebase(at: offset) }
     }
 
@@ -1131,6 +1187,8 @@ struct DuoNavLayer: View {
                     }
                     .onAppear { NavAmbient.shared.start() }
                     .onDisappear { NavAmbient.shared.stop() }
+                    // 换标签：选中的那块滑完再取色（滑的时候取会让这段动画掉帧），滑完马上取，不等下一次定时
+                    .onChange(of: tab) { _, _ in NavAmbient.shared.poke() }
                     // 记下这条线（DuoRail：刷视频页的关闭钮、页码点也对着它）：列在前缘时记负数，只认后缘的
                     .onChange(of: onLeading ? -rail : rail, initial: true) { _, v in
                         let r: CGFloat? = v > 0 ? v : nil
