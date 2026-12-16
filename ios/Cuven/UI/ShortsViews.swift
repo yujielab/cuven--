@@ -541,12 +541,10 @@ enum ShortFeedSort: String, CaseIterable, Identifiable {
 }
 
 /// 首页的一块：一家平台（学「Must Eat」的一家店；用户要求「每一个这样的区域都是不同的短剧提供商」「这个位置是不同的短剧 不是 剧集」）。
-/// 圆章和名字；几部 · 什么语言；看过几部 · 常见的类型；一排横滑的剧（海报、名字、几集，点了就看，右上角收藏）；
-/// 最前面那部的剧情卡（像它的评价卡，右上角大引号）
+/// 圆章和名字；收藏了这家几部（用户要求「统一片数改成在收藏中的数量」；语言、类型那一行用户要求去掉）；
+/// 一排横滑的剧（海报、名字、几集，点了就看，右上角收藏）；最前面那部的剧情卡（像它的评价卡，右上角大引号）
 struct ShortProviderEntry: View {
     let platform: ShortPlatform
-    /// 后端实际给的语言（这家没有简体中文时往下退）
-    let lang: String?
     let dramas: [ShortDrama]
     /// 页面的宽（卡按它定大小）、左右页边、右边让出的那一列（iPhone Duo 侧边）
     let width: CGFloat
@@ -569,9 +567,7 @@ struct ShortProviderEntry: View {
 
     var body: some View {
         let pid = platform.id
-        let watched = dramas.filter { store.progress(pid, $0.id) != nil }.count
-        let tags = Self.topTags(dramas, 3)
-        let langName = lang.flatMap { l in platform.langs.first { $0.id == l }?.name }
+        let saved = store.favorites.filter { $0.platform == pid }.count
         let top = dramas.first { !($0.intro ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 5) {
@@ -584,28 +580,13 @@ struct ShortProviderEntry: View {
                 }
                 .padding(.bottom, 2)
                 HStack(spacing: 5) {
-                    Image(systemName: "play.rectangle.on.rectangle.fill").font(.system(size: 9, weight: .semibold))
-                    Text("\(dramas.count) 部")
-                    if let langName {
-                        Text("·").foregroundStyle(DSInk.tertiary)
-                        Text(langName)
-                    }
+                    Image(systemName: "rectangle.stack.fill").font(.system(size: 9, weight: .semibold))
+                    Text("\(saved) 部")
                 }
                 .font(ShortStyle.text(12, .medium, relativeTo: .caption1))
                 .foregroundStyle(DSInk.secondary)
-                if watched > 0 || !tags.isEmpty {
-                    HStack(spacing: 0) {
-                        if watched > 0 {
-                            Text("看过 \(watched) 部")
-                                .foregroundStyle(Self.orange)
-                                .fontWeight(.semibold)
-                            if !tags.isEmpty { Text(" · ").foregroundStyle(DSInk.tertiary) }
-                        }
-                        Text(tags.joined(separator: " · ")).foregroundStyle(DSInk.tertiary)
-                    }
-                    .font(ShortStyle.text(12, relativeTo: .caption1))
-                    .lineLimit(1)
-                }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("收藏了 \(saved) 部")
             }
             .padding(.horizontal, margin)
             .padding(.trailing, trailing)
@@ -772,8 +753,7 @@ struct ShortHomeSkeleton: View {
                     Circle().frame(width: 24, height: 24)
                     Capsule().frame(width: 104, height: 15)
                 }
-                Capsule().frame(width: 84, height: 9)
-                Capsule().frame(width: 140, height: 9)
+                Capsule().frame(width: 60, height: 9)
             }
             .padding(.horizontal, margin)
             HStack(spacing: 8) {
@@ -1123,7 +1103,7 @@ struct ShortsHomeView: View {
                         } else {
                             LazyVStack(alignment: .leading, spacing: 44) {
                                 ForEach(rows) { g in
-                                    ShortProviderEntry(platform: g.platform, lang: g.lang, dramas: g.dramas,
+                                    ShortProviderEntry(platform: g.platform, dramas: g.dramas,
                                                        width: m.width, margin: m.margin, trailing: extra)
                                 }
                             }
