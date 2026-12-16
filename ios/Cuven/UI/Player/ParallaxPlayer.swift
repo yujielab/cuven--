@@ -11,7 +11,13 @@ import UIKit
 // · 控件浮在玻璃前面：和画面反着挪几个点，两层一错开就有前后的感觉；
 // · 四边一圈固定的暗边，像窗框，画面像是陷在屏幕后面；
 // · 平滑：追踪一秒 30 次，显示链按 60–120 帧往目标靠（时间常数 70 毫秒），不跳。
-// 这一步没有画面里的深度：前景、背景一起挪，只有「窗户感」；真正前后分层要第 2 步的实时深度。
+// 这一步没有画面里的深度：前景、背景一起挪，只有「窗户感」。
+//
+// 第 2 步（用户要求「可以那就按照Apple 空间场景标准去做」）：空间场景——深度模型估出每一帧的远近，拆成前景、背景两层，
+// 背景挖掉的地方补上，按头的位置各自错开（Core/Spatial/SpatialRenderer.swift）。模型第一次用时下载（约 50 MB），
+// 没下载、这台设备不行、杜比视界、太热时回到上面的窗户效果。字幕改成这一页自己画（AVPlayerItemLegibleOutput），浮在玻璃前面那一层。
+// iPhone Duo（用户提醒「注意iPhone Duo内外屏的摄像头位置」）：摄像头怎么选、画面怎么转见 HeadTracker.swift；
+// 内屏的摄像头开着时屏上多出一块保留区，外屏的一直在角上，这一页的控件按 reservedRegions(kind: .occlusion) 让开（CameraClearance）。
 //
 // 进出：系统播放器右边中间一个小按钮（立方体）。打开时照半折面板的做法——画面交给这一层、系统播放器放开播放器
 // （同一时间只有一层画面，HDR 不乱），换成这里的简单控件；「退出视差」把播放器还给系统播放器。半折面板出来时视差自动关掉。
@@ -35,6 +41,14 @@ enum ParallaxStrength: String, CaseIterable, Identifiable {
         case .high: 1.16
         }
     }
+    /// 空间场景的视差量：头挪到头时最近、最远两层在画面框里错开多少（占框宽）
+    var depthAmount: CGFloat {
+        switch self {
+        case .low: 0.025
+        case .mid: 0.04
+        case .high: 0.06
+        }
+    }
     /// 浮在玻璃前面的控件反着挪多少点
     var front: CGFloat {
         switch self {
@@ -54,6 +68,10 @@ final class ParallaxSettings {
     var strength: ParallaxStrength { didSet { save() } }
     var invertX: Bool { didSet { save() } }
     var invertY: Bool { didSet { save() } }
+    /// 空间场景（深度分层）：默认开；模型没下载时照样是窗户效果
+    var spatial: Bool { didSet { save() } }
+    /// 把深度图画出来（看深度估得准不准）
+    var showDepth: Bool { didSet { save() } }
 
     private static let key = "cuven_parallax"
 
@@ -62,10 +80,13 @@ final class ParallaxSettings {
         strength = ParallaxStrength(rawValue: d["strength"] as? String ?? "") ?? .mid
         invertX = d["invertX"] as? Bool ?? false
         invertY = d["invertY"] as? Bool ?? false
+        spatial = d["spatial"] as? Bool ?? true
+        showDepth = d["showDepth"] as? Bool ?? false
     }
 
     private func save() {
-        UserDefaults.standard.set(["strength": strength.rawValue, "invertX": invertX, "invertY": invertY], forKey: Self.key)
+        UserDefaults.standard.set(["strength": strength.rawValue, "invertX": invertX, "invertY": invertY,
+                                   "spatial": spatial, "showDepth": showDepth], forKey: Self.key)
     }
 
     /// 头的偏移（按方向设置反过来以后）
@@ -76,15 +97,28 @@ final class ParallaxSettings {
 
 // MARK: 画面那一层
 
-/// 窗外的那一层：AVPlayerLayer 放在一个裁边的容器里，按头的位置挪、缩；四边一圈固定的暗边当窗框。
+/// 窗外的那一层。两种画法：
+/// · 窗户效果（第 1 步）：AVPlayerLayer 整张按头的位置挪、缩，四边一圈固定的暗边当窗框；
+/// · 空间场景（第 2 步）：CAMetalLayer，按深度分层画（SpatialRenderer）。深度好了才换过去（换之前一直是窗户效果），
+///   不行了换回来。同一时间只有一层接着播放器的画面（HDR 不乱）。
 /// 挂到窗口上就开始追踪头部，摘下来就停
 final class ParallaxVideoView: UIView {
     let playerLayer = AVPlayerLayer()
+    private let metalLayer = CAMetalLayer()
     private let edges = CALayer()
     private var link: CADisplayLink?
     private var tracking = false
     private var cur = CGPoint.zero
     private var curZ: CGFloat = 1
+    private weak var player: AVPlayer?
+    private var spatial: SpatialRenderer?
+    private var spatialLive = false
+    /// 这一集空间场景不行（杜比视界、拿不到帧、太热…）：换集以前不再试
+    private var spatialRefused = false
+    /// 要不要空间场景（设置开着、模型装好了）
+    var wantsSpatial = false {
+        didSet { if wantsSpatial != oldValue { syncSpatial() } }
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -93,20 +127,34 @@ final class ParallaxVideoView: UIView {
         isUserInteractionEnabled = false
         playerLayer.videoGravity = .resizeAspect
         layer.addSublayer(playerLayer)
+        metalLayer.isHidden = true
+        layer.addSublayer(metalLayer)
         for _ in 0..<4 {
             let g = CAGradientLayer()
             g.colors = [UIColor.black.withAlphaComponent(0.6).cgColor, UIColor.black.withAlphaComponent(0).cgColor]
             edges.addSublayer(g)
         }
         layer.addSublayer(edges)
+        SpatialStatus.shared.mode = .window
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    func setPlayer(_ p: AVPlayer?) {
+        guard p !== player else { return }
+        player = p
+        spatialRefused = false
+        if !spatialLive { playerLayer.player = p }
+        if let p { PlayerVideoSurface.resync(p) }
+        spatial?.attach(p)
+        syncSpatial()
+    }
+
     override func didMoveToWindow() {
         super.didMoveToWindow()
         if window != nil { startTracking() } else { stopTracking() }
+        syncSpatial()
     }
 
     private func startTracking() {
@@ -127,12 +175,75 @@ final class ParallaxVideoView: UIView {
         HeadTracker.shared.stop()
     }
 
+    // MARK: 空间场景开关
+
+    private func syncSpatial() {
+        let want = wantsSpatial && !spatialRefused && window != nil && player != nil
+        if want, spatial == nil {
+            guard let url = DepthModelStore.shared.modelURL, let r = SpatialRenderer(layer: metalLayer, model: url) else {
+                spatialRefused = true
+                SpatialStatus.shared.show("这台设备开不了空间场景：先用窗户效果")
+                return
+            }
+            spatial = r
+            SpatialStatus.shared.mode = .preparing
+            r.onPhase = { [weak self] p in self?.spatialPhase(p) }
+            r.attach(player)
+        } else if !want, spatial != nil {
+            endSpatial()
+        }
+    }
+
+    private func spatialPhase(_ p: SpatialRenderer.Phase) {
+        switch p {
+        case .live:
+            spatialLive = true
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            metalLayer.isHidden = false
+            playerLayer.isHidden = true
+            edges.isHidden = true
+            CATransaction.commit()
+            playerLayer.player = nil
+            SpatialStatus.shared.mode = .spatial
+            Perf.log("parallax spatial live")
+        case .failed(let why):
+            spatialRefused = true
+            SpatialStatus.shared.show(why)
+            Perf.log("parallax spatial off: \(why)")
+            endSpatial()
+        case .loading, .waiting:
+            SpatialStatus.shared.mode = .preparing
+        }
+    }
+
+    /// 回到窗户效果：播放器还给 AVPlayerLayer（中途接上的话原地精确跳一下）
+    private func endSpatial() {
+        let r = spatial
+        spatial = nil
+        r?.detach()
+        let wasLive = spatialLive
+        spatialLive = false
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        metalLayer.isHidden = true
+        playerLayer.isHidden = false
+        edges.isHidden = false
+        CATransaction.commit()
+        if playerLayer.player !== player {
+            playerLayer.player = player
+            if wasLive, let player { PlayerVideoSurface.resync(player) }
+        }
+        SpatialStatus.shared.mode = .window
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         playerLayer.bounds = CGRect(origin: .zero, size: bounds.size)
         playerLayer.position = CGPoint(x: bounds.midX, y: bounds.midY)
+        metalLayer.frame = bounds
         edges.frame = bounds
         layoutEdges()
         apply()
@@ -157,13 +268,20 @@ final class ParallaxVideoView: UIView {
         }
     }
 
-    /// 显示链的一帧：往追踪到的位置靠（时间常数 70 毫秒）
-    fileprivate func step(_ dt: CFTimeInterval) {
+    /// 显示链的一帧：往追踪到的位置靠（时间常数 70 毫秒）；空间场景开着时顺手取帧、画
+    fileprivate func step(_ dt: CFTimeInterval, target: CFTimeInterval) {
         let t = HeadTracker.shared
         let k = CGFloat(1 - exp(-dt / 0.07))
         cur.x += (t.offset.x - cur.x) * k
         cur.y += (t.offset.y - cur.y) * k
         curZ += (t.distance - curZ) * k
+        if let r = spatial {
+            let s = ParallaxSettings.shared
+            let scale = window?.windowScene?.screen.nativeScale ?? contentScaleFactor
+            r.tick(host: target, dt: dt, head: s.head(cur), closeness: 1 - curZ, amount: s.strength.depthAmount, debug: s.showDepth,
+                   bounds: bounds, scale: scale)
+        }
+        guard !spatialLive else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         apply()
@@ -198,36 +316,39 @@ private final class ParallaxTick: NSObject {
         }
         let dt = last == 0 ? 1.0 / 60 : min(0.1, l.timestamp - last)
         last = l.timestamp
-        view.step(dt)
+        view.step(dt, target: l.targetTimestamp)
     }
 }
 
 struct ParallaxSurface: UIViewRepresentable {
     let player: AVPlayer?
+    /// 空间场景：设置开着、模型装好了
+    let spatial: Bool
 
     func makeUIView(context: Context) -> ParallaxVideoView {
         let v = ParallaxVideoView()
-        v.playerLayer.player = player
-        if let player { PlayerVideoSurface.resync(player) }
+        v.setPlayer(player)
+        v.wantsSpatial = spatial
         return v
     }
 
     func updateUIView(_ v: ParallaxVideoView, context: Context) {
-        guard v.playerLayer.player !== player else { return }
-        v.playerLayer.player = player
-        if let player { PlayerVideoSurface.resync(player) }
+        v.setPlayer(player)
+        v.wantsSpatial = spatial
     }
 
     static func dismantleUIView(_ v: ParallaxVideoView, coordinator: ()) {
-        v.playerLayer.player = nil
+        v.wantsSpatial = false
+        v.setPlayer(nil)
     }
 }
 
 // MARK: 追踪的状态、设置
 
-/// 追踪不正常时屏幕中间一小条字（正常时什么都没有）
+/// 追踪不正常、空间场景退回窗户效果时屏幕中间一小条字（正常时什么都没有）
 struct ParallaxStatusBadge: View {
     private let tracker = HeadTracker.shared
+    private let spatial = SpatialStatus.shared
 
     var body: some View {
         if let text {
@@ -244,12 +365,18 @@ struct ParallaxStatusBadge: View {
 
     private var text: String? {
         switch tracker.status {
-        case .off, .tracking: nil
-        case .starting: "正在打开前置摄像头…"
-        case .calibrating: "看着屏幕先别动，正在校准…"
-        case .noFace: "没看到脸：正对屏幕，别离太远"
-        case .denied: "要用前置摄像头追踪头部：到「设置 › Cuven」打开相机"
-        case .unavailable(let m): m
+        case .off, .tracking:
+            return spatial.note
+        case .starting:
+            return "正在打开前置摄像头…"
+        case .calibrating:
+            return "看着屏幕先别动，正在校准" + (tracker.cameraLabel.map { "（\($0)）" } ?? "") + "…"
+        case .noFace:
+            return "没看到脸：正对屏幕，别离太远"
+        case .denied:
+            return "要用前置摄像头追踪头部：到「设置 › Cuven」打开相机"
+        case .unavailable(let m):
+            return m
         }
     }
 }
@@ -257,6 +384,8 @@ struct ParallaxStatusBadge: View {
 /// 视差的设置（菜单里）
 struct ParallaxOptions: View {
     private let settings = ParallaxSettings.shared
+    private let store = DepthModelStore.shared
+    private let spatial = SpatialStatus.shared
 
     var body: some View {
         Button("重新校准（现在的位置当正中）", systemImage: "scope") { HeadTracker.shared.recalibrate() }
@@ -265,22 +394,90 @@ struct ParallaxOptions: View {
         }
         Toggle("左右反向", isOn: Binding(get: { settings.invertX }, set: { settings.invertX = $0 }))
         Toggle("上下反向", isOn: Binding(get: { settings.invertY }, set: { settings.invertY = $0 }))
+        Section("空间场景（按深度分层）") {
+            Toggle("空间场景", isOn: Binding(get: { settings.spatial }, set: { settings.spatial = $0 }))
+            switch store.state {
+            case .ready:
+                Toggle("显示深度图", isOn: Binding(get: { settings.showDepth }, set: { settings.showDepth = $0 }))
+                if spatial.mode == .spatial, let d = spatial.detail {
+                    Text(d)
+                }
+                Button("删除深度模型", systemImage: "trash", role: .destructive) { store.remove() }
+            case .downloading(let p):
+                Text(verbatim: "正在下载深度模型 \(Int(p * 100))%")
+                Button("取消下载", systemImage: "xmark") { store.cancel() }
+            case .preparing:
+                Text("正在准备深度模型…")
+            case .absent, .failed:
+                Button("下载深度模型（\(DepthModelStore.sizeLabel)）", systemImage: "arrow.down.circle") { store.download() }
+            }
+        }
+    }
+}
+
+/// iPhone Duo：摄像头盖住的那一块（外屏那颗一直在角上；内屏那颗开着时才有，系统会让出一块）。
+/// 控件按它让开：哪条边离它最近，就从哪条边让出这么多（frame 已经含着系统要求的边距）
+@MainActor
+enum CameraClearance {
+    static func insets(in proxy: GeometryProxy) -> EdgeInsets {
+        var e = EdgeInsets()
+        if #available(iOS 27.1, *) {
+            let size = proxy.size
+            let bounds = CGRect(origin: .zero, size: size)
+            for r in proxy.reservedRegions(kind: .occlusion) {
+                let f = r.frame
+                guard !f.isEmpty, f.intersects(bounds) else { continue }
+                let top = f.maxY
+                let bottom = size.height - f.minY
+                let leading = f.maxX
+                let trailing = size.width - f.minX
+                let m = min(top, bottom, leading, trailing)
+                // 不贴着哪条边的（占了半个屏那种）不管
+                guard m < max(size.width, size.height) * 0.4 else { continue }
+                if m == top {
+                    e.top = max(e.top, top)
+                } else if m == bottom {
+                    e.bottom = max(e.bottom, bottom)
+                } else if m == leading {
+                    e.leading = max(e.leading, leading)
+                } else {
+                    e.trailing = max(e.trailing, trailing)
+                }
+            }
+        }
+        return e
     }
 }
 
 // MARK: 视差观影那一页（盖在系统播放器上）
 
-/// 播放状态：直接看 AVPlayer（一秒 4 次）
+/// 字幕：系统播放器那一层不接画面了，字幕由这一页自己画
+private final class ParallaxLegibleRelay: NSObject, AVPlayerItemLegibleOutputPushDelegate {
+    var onText: (@MainActor (String?) -> Void)?
+
+    func legibleOutput(_ output: AVPlayerItemLegibleOutput, didOutputAttributedStrings strings: [NSAttributedString],
+                       nativeSampleBuffers nativeSamples: [Any], forItemTime itemTime: CMTime) {
+        let text = strings.map(\.string).joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        MainActor.assumeIsolated { self.onText?(text.isEmpty ? nil : text) }
+    }
+}
+
+/// 播放状态：直接看 AVPlayer（一秒 4 次）；字幕从当前 item 的字幕输出拿
 @MainActor
 @Observable
 final class ParallaxMovieModel {
     private(set) var playing = false
     private(set) var position: Double = 0
     private(set) var duration: Double = 0
+    private(set) var subtitle: String?
     @ObservationIgnored weak var player: AVPlayer?
     @ObservationIgnored private var token: Any?
     @ObservationIgnored private weak var tokenPlayer: AVPlayer?
     @ObservationIgnored private var statusObservation: NSKeyValueObservation?
+    @ObservationIgnored private var itemObservation: NSKeyValueObservation?
+    @ObservationIgnored private var legible: AVPlayerItemLegibleOutput?
+    @ObservationIgnored private weak var legibleItem: AVPlayerItem?
+    @ObservationIgnored private let legibleRelay = ParallaxLegibleRelay()
 
     func bind(_ p: AVPlayer) {
         unbind()
@@ -292,6 +489,11 @@ final class ParallaxMovieModel {
         statusObservation = p.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
             Task { @MainActor [weak self] in self?.refresh() }
         }
+        legibleRelay.onText = { [weak self] text in self?.subtitle = text }
+        itemObservation = p.observe(\.currentItem, options: [.initial, .new]) { [weak self] pl, _ in
+            let it = pl.currentItem
+            Task { @MainActor [weak self] in self?.attachLegible(it) }
+        }
         refresh()
     }
 
@@ -301,6 +503,24 @@ final class ParallaxMovieModel {
         tokenPlayer = nil
         statusObservation?.invalidate()
         statusObservation = nil
+        itemObservation?.invalidate()
+        itemObservation = nil
+        attachLegible(nil)
+    }
+
+    /// 字幕输出挂到这个 item 上（系统那一层不再画字幕）；收起时摘掉，系统播放器照常
+    private func attachLegible(_ item: AVPlayerItem?) {
+        if item === legibleItem, legible != nil { return }
+        if let l = legible, let old = legibleItem, old.outputs.contains(where: { $0 === l }) { old.remove(l) }
+        legible = nil
+        legibleItem = item
+        subtitle = nil
+        guard let item else { return }
+        let l = AVPlayerItemLegibleOutput(mediaSubtypesForNativeRepresentation: [])
+        l.suppressesPlayerRendering = true
+        l.setDelegate(legibleRelay, queue: .main)
+        item.add(l)
+        legible = l
     }
 
     func refresh() {
@@ -336,13 +556,17 @@ struct ParallaxMovieScreen: View {
     @State private var chrome = true
     @State private var hideTask: Task<Void, Never>?
     @State private var scrub: Double?
+    /// 「先用窗户效果」：这一次不再提下载
+    @State private var promptDismissed = false
     private let settings = ParallaxSettings.shared
     private let tracker = HeadTracker.shared
+    private let store = DepthModelStore.shared
+    private let spatial = SpatialStatus.shared
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            ParallaxSurface(player: model.player)
+            ParallaxSurface(player: model.player, spatial: settings.spatial && store.state == .ready)
                 .ignoresSafeArea()
             // 点画面：叫出 / 收起控件
             Color.clear
@@ -352,20 +576,30 @@ struct ParallaxMovieScreen: View {
                     chrome.toggle()
                     if chrome { scheduleHide() }
                 }
-            // 浮在玻璃前面的一层：和画面反着挪
-            VStack(spacing: 0) {
-                if chrome { topBar }
-                Spacer()
-                ParallaxStatusBadge()
-                Spacer()
-                if chrome { bottomBar }
+            // 浮在玻璃前面的一层：和画面反着挪；iPhone Duo 的摄像头那一块让开
+            GeometryReader { proxy in
+                let cam = CameraClearance.insets(in: proxy)
+                VStack(spacing: 0) {
+                    if chrome { topBar }
+                    Spacer(minLength: 8)
+                    if showPrompt { modelCard } else { ParallaxStatusBadge() }
+                    Spacer(minLength: 8)
+                    if let s = model.subtitle { subtitle(s, width: proxy.size.width) }
+                    if chrome { bottomBar.padding(.top, 10) }
+                }
+                .padding(.top, cam.top)
+                .padding(.bottom, cam.bottom)
+                .padding(.leading, cam.leading)
+                .padding(.trailing, cam.trailing)
+                .padding(.horizontal, 24)
+                .padding(.vertical, 14)
+                .frame(width: proxy.size.width, height: proxy.size.height)
+                .offset(front)
+                .animation(.linear(duration: 0.12), value: tracker.offset)
+                .animation(.easeInOut(duration: 0.2), value: chrome)
+                .animation(.easeInOut(duration: 0.2), value: tracker.status)
+                .animation(.easeInOut(duration: 0.2), value: store.state)
             }
-            .padding(.horizontal, 24)
-            .padding(.vertical, 14)
-            .offset(front)
-            .animation(.linear(duration: 0.12), value: tracker.offset)
-            .animation(.easeInOut(duration: 0.2), value: chrome)
-            .animation(.easeInOut(duration: 0.2), value: tracker.status)
         }
         .statusBarHidden()
         .persistentSystemOverlays(.hidden)
@@ -380,6 +614,18 @@ struct ParallaxMovieScreen: View {
         return CGSize(width: -h.x * k, height: -h.y * k)
     }
 
+    private var showPrompt: Bool {
+        settings.spatial && store.state != .ready && !promptDismissed
+    }
+
+    private var title: String {
+        switch spatial.mode {
+        case .spatial: "视差观影 · 空间场景"
+        case .preparing: "视差观影 · 正在准备空间场景"
+        case .window: "视差观影 · 窗户效果"
+        }
+    }
+
     private var topBar: some View {
         HStack(spacing: 12) {
             Button(action: onExit) {
@@ -392,9 +638,10 @@ struct ParallaxMovieScreen: View {
             .foregroundStyle(.white)
             .glassEffect(.regular.interactive(), in: Capsule())
             Spacer()
-            Text("视差观影 · 实验")
+            Text(title)
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(.white.opacity(0.8))
+                .lineLimit(1)
             Spacer()
             Menu {
                 ParallaxOptions()
@@ -408,6 +655,86 @@ struct ParallaxMovieScreen: View {
             .accessibilityLabel("视差设置")
         }
         .transition(.opacity)
+    }
+
+    /// 第一次开、还没有深度模型：说一下是什么、要下载多大
+    private var modelCard: some View {
+        VStack(spacing: 10) {
+            Text("空间场景")
+                .font(.system(size: 16, weight: .semibold))
+            Text("按画面里的远近把前景和背景分开：头一动，前后错开，近处的东西像浮在屏幕外面。照 Apple 空间场景的做法，全部在这台设备上算。要先下载一个深度模型（\(DepthModelStore.sizeLabel)，只下载一次）。")
+                .font(.system(size: 13))
+                .foregroundStyle(.white.opacity(0.85))
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            switch store.state {
+            case .downloading(let p):
+                ProgressView(value: p)
+                    .tint(.white)
+                    .frame(width: 220)
+                Text(verbatim: "正在下载 \(Int(p * 100))%")
+                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.8))
+            case .preparing:
+                ProgressView()
+                    .tint(.white)
+                Text("正在准备模型…")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.8))
+            case .failed(let m):
+                Text(m)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.orange)
+                cardButtons(retry: true)
+            case .absent, .ready:
+                cardButtons(retry: false)
+            }
+        }
+        .foregroundStyle(.white)
+        .padding(18)
+        .frame(maxWidth: 380)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .transition(.opacity)
+    }
+
+    private func cardButtons(retry: Bool) -> some View {
+        HStack(spacing: 10) {
+            Button {
+                promptDismissed = true
+            } label: {
+                Text("先用窗户效果")
+                    .font(.system(size: 14, weight: .medium))
+                    .padding(.horizontal, 14)
+                    .frame(height: 36)
+            }
+            .buttonStyle(.plain)
+            .glassEffect(.regular.interactive(), in: Capsule())
+            Button {
+                store.download()
+            } label: {
+                Text(retry ? "重试" : "下载")
+                    .font(.system(size: 14, weight: .semibold))
+                    .padding(.horizontal, 20)
+                    .frame(height: 36)
+            }
+            .buttonStyle(.plain)
+            .glassEffect(.regular.tint(.white.opacity(0.25)).interactive(), in: Capsule())
+        }
+        .padding(.top, 4)
+    }
+
+    /// 字幕浮在玻璃前面那一层（跟控件一起反着挪，像在屏幕前面）
+    private func subtitle(_ s: String, width: CGFloat) -> some View {
+        Text(s)
+            .font(.system(size: min(28, max(16, width * 0.024)), weight: .semibold))
+            .foregroundStyle(.white)
+            .multilineTextAlignment(.center)
+            .shadow(color: .black.opacity(0.85), radius: 3, x: 0, y: 1)
+            .padding(.horizontal, 8)
+            .frame(maxWidth: .infinity)
+            .padding(.bottom, chrome ? 0 : 10)
+            .allowsHitTesting(false)
+            .transition(.opacity)
     }
 
     private var bottomBar: some View {
@@ -455,7 +782,7 @@ struct ParallaxMovieScreen: View {
         .accessibilityLabel(label)
     }
 
-    /// 放着的时候 4 秒没动就收起控件
+    /// 放着的时候 4 秒没动就收起控件（下载卡片在的时候不收）
     private func scheduleHide() {
         hideTask?.cancel()
         hideTask = Task { @MainActor in
