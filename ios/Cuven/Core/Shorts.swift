@@ -58,6 +58,29 @@ struct ShortSearchAll: Decodable, Sendable {
     var quota: Quota?
 }
 
+/// 首页的两类（用户要求 2026-12-16「仅保留热门和发现，重新调整短剧分类逻辑，聚合资源」）：各家的片单在后端归进这两类，
+/// 一次取齐所有开着的平台（GET /v1/shorts/home）
+enum ShortHomeCat: String, CaseIterable, Identifiable, Sendable {
+    case hot, discover
+
+    var id: String { rawValue }
+    var title: String { self == .hot ? "热门" : "发现" }
+}
+
+/// 首页一类：一家一组（后端排好了先后：有中文的在前）；这次没取到的（出错、为了省额度没取的）分开列
+struct ShortHome: Decodable, Sendable {
+    struct Group: Decodable, Sendable {
+        let platform: String
+        let name: String
+        let items: [ShortDrama]
+    }
+
+    var groups: [Group]
+    var failed: [ShortSearchAll.Failure]
+    var skipped: [String]
+    var quota: ShortSearchAll.Quota?
+}
+
 struct ShortDrama: Codable, Identifiable, Hashable, Sendable {
     let id: String
     let title: String
@@ -142,7 +165,7 @@ final class ShortsStore {
     private(set) var platforms: [ShortPlatform] = []
     private(set) var failure: String?
     private(set) var loading = false
-    /// 选中的平台、语言（本机记住；语言：zh 简体 / zht 繁体 / en / ja / ko / id / th，平台没有就由后端往下退）
+    /// 选中的平台（本机记住）；语言只用简体中文（用户要求 2026-12-16「移除语言设置默认为中文简体」），平台没有就由后端往下退
     private(set) var platformID: String
     private(set) var lang: String
     /// 外挂字幕开不开（有字幕的平台才有这个按钮）
@@ -163,6 +186,7 @@ final class ShortsStore {
     @ObservationIgnored private var prefsAt: Double = 0
     @ObservationIgnored private var syncTask: Task<Void, Never>?
     @ObservationIgnored private var feedCache: [String: (at: Date, reply: FeedReply)] = [:]
+    @ObservationIgnored private var homeCache: [String: (at: Date, home: ShortHome)] = [:]
     @ObservationIgnored private var episodeCache: [String: (at: Date, eps: ShortEpisodes)] = [:]
 
     private static let prefsKey = "cuven_shorts_prefs"
@@ -170,16 +194,6 @@ final class ShortsStore {
     private static var cacheURL: URL? {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?.appendingPathComponent("shorts-platforms.json")
     }
-
-    struct Language: Identifiable, Hashable, Sendable {
-        let id: String
-        let name: String
-    }
-
-    static let languages: [Language] = [
-        Language(id: "zh", name: "简体中文"), Language(id: "zht", name: "繁體中文"), Language(id: "en", name: "English"),
-        Language(id: "ja", name: "日本語"), Language(id: "ko", name: "한국어"), Language(id: "id", name: "Bahasa Indonesia"), Language(id: "th", name: "ไทย"),
-    ]
 
     private struct Prefs: Codable {
         var owner: String?
@@ -215,7 +229,7 @@ final class ShortsStore {
     init() {
         let ui = UserDefaults.standard.data(forKey: Self.uiKey).flatMap { try? JSONDecoder().decode(UIPrefs.self, from: $0) }
         platformID = ui?.platform ?? "shortmax"
-        lang = ui?.lang ?? "zh"
+        lang = "zh"
         subtitlesOn = ui?.subs ?? true
         translateSubs = ui?.trans ?? true
         speed = ui?.speed ?? 1
@@ -238,37 +252,6 @@ final class ShortsStore {
     func platformName(_ id: String) -> String { platforms.first { $0.id == id }?.name ?? id }
     func isFavorite(_ platform: String, _ drama: String) -> Bool { favorites.contains { $0.platform == platform && $0.drama == drama } }
     func progress(_ platform: String, _ drama: String) -> ShortRef? { history.first { $0.platform == platform && $0.drama == drama } }
-
-    /// 换平台：没在最近用过的里就加到最后（挤掉最早的那家）
-    func select(platform id: String) {
-        if !recentPlatformIDs.contains(id) {
-            recentPlatformIDs.append(id)
-            if recentPlatformIDs.count > 4 { recentPlatformIDs.removeFirst(recentPlatformIDs.count - 4) }
-        }
-        platformID = id
-        saveUI()
-    }
-
-    /// 选平台那个胶囊里叠着的几家：最近用过的（按用的先后；不够拿有中文的补），当前那家一定在里面
-    var stackPlatforms: [ShortPlatform] {
-        var out = recentPlatformIDs.compactMap { id in platforms.first { $0.id == id } }
-        for p in platforms where out.count < 4 && p.chinese && !out.contains(p) { out.append(p) }
-        for p in platforms where out.count < 4 && !out.contains(p) { out.append(p) }
-        if let cur = platform, !out.contains(cur) {
-            if out.count >= 4 { out.removeFirst() }
-            out.append(cur)
-        }
-        return Array(out.suffix(4))
-    }
-
-    func select(lang id: String) {
-        guard id != lang else { return }
-        lang = id
-        translationBlocked = false
-        feedCache = [:]
-        episodeCache = [:]
-        saveUI()
-    }
 
     func setSubtitles(_ on: Bool) {
         subtitlesOn = on
@@ -310,6 +293,7 @@ final class ShortsStore {
             prefsAt = 0
             loadedAt = nil
             feedCache = [:]
+            homeCache = [:]
             episodeCache = [:]
             savePrefs(push: false)
         }
@@ -376,9 +360,13 @@ final class ShortsStore {
         feedCache = [:]
     }
 
-    static func languageName(_ id: String?) -> String? {
-        guard let id else { return nil }
-        return languages.first { $0.id == id }?.name
+    /// 首页一类（同一类 10 分钟内不再取；下拉刷新 force：不走本机缓存，后端 30 分钟内取过的照旧给）
+    func home(_ cat: ShortHomeCat, force: Bool = false) async -> Result<ShortHome, SecurityAPI.Failure> {
+        let key = "\(cat.rawValue)|\(lang)"
+        if !force, let c = homeCache[key], Date().timeIntervalSince(c.at) < 600 { return .success(c.home) }
+        let r = await SecurityAPI.authedJSON("GET", "/v1/shorts/home?cat=\(cat.rawValue)&lang=\(q(lang))\(force ? "&force=1" : "")", as: ShortHome.self)
+        if case .success(let v) = r, !v.groups.isEmpty { homeCache[key] = (Date(), v) }
+        return r
     }
 
     func search(_ platform: String, _ text: String) async -> Result<[ShortDrama], SecurityAPI.Failure> {
