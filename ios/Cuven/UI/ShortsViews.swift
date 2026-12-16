@@ -557,7 +557,8 @@ struct ShortProviderEntry: View {
     private static let orange = Color(red: 1, green: 0.62, blue: 0.28)
 
     private var cardW: CGFloat { min(148, max(108, width * 0.32)).rounded() }
-    private var cardH: CGFloat { (cardW * 4 / 3).rounded() }
+    /// 9 : 16（用户要求「调高卡片高度」）
+    private var cardH: CGFloat { (cardW * 16 / 9).rounded() }
 
     /// 出现最多的几个类型
     static func topTags(_ list: [ShortDrama], _ n: Int) -> [String] {
@@ -626,7 +627,8 @@ struct ShortProviderEntry: View {
         }
     }
 
-    /// 一部剧：海报，底下名字和几集（看过的是橙色的「看到第几集」，不描边：用户要求「不要白色描边」）；右上角收藏（叠着的卡，白色）
+    /// 一部剧：9 : 16 的海报，下段渐进式模糊，上面压名字和几集（看过的是橙色的「看到第几集」，不描边：用户要求「不要白色描边」）；
+    /// 右上角收藏（叠着的卡，白色）
     private func card(_ d: ShortDrama) -> some View {
         let pid = platform.id
         let p = store.progress(pid, d.id)
@@ -634,10 +636,12 @@ struct ShortProviderEntry: View {
         return NavigationLink(value: Route.shortWatch(ShortWatchTarget(platform: pid, drama: d))) {
             Color.clear
                 .frame(width: cardW, height: cardH)
-                .overlay { RemoteImage(url: d.coverURL, maxPixel: 600) }
+                // 画面裁成 9 : 16、下段渐进式模糊（用户要求「使用渐近式模糊」；和片段合集的竖卡同一个处理 ImageEffect.clipCard，
+                // 后台算一次、缓存），名字压在糊的那一段上；只再压一层薄薄的暗，托住白字
+                .overlay { RemoteImage(url: d.coverURL, maxPixel: cardW * 3, effect: .clipCard) }
                 .overlay(alignment: .bottom) {
-                    LinearGradient(colors: [.clear, .black.opacity(0.8)], startPoint: .top, endPoint: .bottom)
-                        .frame(height: cardH * 0.5)
+                    LinearGradient(colors: [.clear, .black.opacity(0.4)], startPoint: .top, endPoint: .bottom)
+                        .frame(height: cardH * 0.36)
                 }
                 .overlay(alignment: .bottomLeading) {
                     VStack(alignment: .leading, spacing: 3) {
@@ -748,7 +752,8 @@ struct ShortHomeSkeleton: View {
     let trailing: CGFloat
 
     private var cardW: CGFloat { min(148, max(108, width * 0.32)).rounded() }
-    private var cardH: CGFloat { (cardW * 4 / 3).rounded() }
+    /// 9 : 16（用户要求「调高卡片高度」）
+    private var cardH: CGFloat { (cardW * 16 / 9).rounded() }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 44) {
