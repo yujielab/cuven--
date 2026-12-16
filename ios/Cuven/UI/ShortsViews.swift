@@ -1,5 +1,6 @@
 import AVKit
 import SwiftUI
+import Translation
 
 // 短剧的页面（用户要求 2026-12-15；数据和播放见 Core/Shorts.swift）：
 //   短剧首页（主页「短剧」一排的「›」）：选平台、片单（瀑布流，最上面一格「继续看」，翻到底接着取）、在这家里搜；
@@ -1413,6 +1414,9 @@ struct ShortWatchView: View {
     /// 加载动画：一集加载超过 0.25 秒才出来（翻过去就已经放起来的不闪一下），放起来就淡出
     @State private var loaderShown = false
     @State private var loaderTask: Task<Void, Never>?
+    /// 翻译字幕（用户要求 2026-12-16「加入翻译字幕」）：字幕不是选的语言时，交给系统的翻译在本机整集翻好，放的时候换成译文。
+    /// 有外挂字幕的那几家（NetShort、FlexTV、CubeTV、DramaWave）才有；字幕烧在画面里的翻不了
+    @State private var translation: TranslationSession.Configuration?
 
     /// 收藏、倍速、字幕那一列摆在哪：slot 是那一列多宽（钮在里面居中），offset 是它离屏边多远
     private struct Rail {
@@ -1433,6 +1437,28 @@ struct ShortWatchView: View {
     private var episodes: [ShortEpisodes.Ep] { meta?.episodes ?? [] }
     private var total: Int { max(meta?.total ?? 0, episodes.count, target.drama.eps ?? 0) }
     private var isCurrent: Bool { playback.drama?.id == target.drama.id && playback.platform == target.platform }
+
+    /// 这一集的字幕不是选的语言（认不出是什么语言的也算：交给系统自己认）
+    private var subtitlesForeign: Bool {
+        guard playback.hasSubtitles, let want = ShortTranslate.target(store.lang) else { return false }
+        guard let have = ShortTranslate.source(playback.subsLang) else { return true }
+        return !ShortTranslate.same(have, want)
+    }
+
+    /// 要翻就给翻译的设置（从什么翻成什么），不翻就是 nil；同一对语言换了一集字幕，让它重翻一遍
+    private func refreshTranslation() {
+        guard store.translateSubs, store.subtitlesOn, subtitlesForeign, let want = ShortTranslate.target(store.lang) else {
+            translation = nil
+            return
+        }
+        let have = ShortTranslate.source(playback.subsLang)
+        if var c = translation, c.source == have, c.target == want {
+            c.invalidate()
+            translation = c
+        } else {
+            translation = TranslationSession.Configuration(source: have, target: want)
+        }
+    }
 
     private func nextEpisode(after n: Int?) -> Int? {
         guard let n, let i = episodes.firstIndex(where: { $0.n == n }) else { return nil }
@@ -1488,6 +1514,14 @@ struct ShortWatchView: View {
             }
         }
         .sheet(isPresented: $showEpisodes, onDismiss: { showChrome() }) { episodeSheet }
+        .translationTask(translation) { session in
+            await playback.translate(using: session)
+        }
+        .onAppear { refreshTranslation() }
+        .onChange(of: playback.subtitleVersion) { _, _ in refreshTranslation() }
+        .onChange(of: store.translateSubs) { _, _ in refreshTranslation() }
+        .onChange(of: store.subtitlesOn) { _, _ in refreshTranslation() }
+        .onChange(of: store.lang) { _, _ in refreshTranslation() }
     }
 
     /// iPhone Duo 折起：放进系统状态栏那一列（用户圈的蓝框），钮的中线对着状态栏的中线（DuoRail：主页侧边导航量到的）；
@@ -1717,7 +1751,8 @@ struct ShortWatchView: View {
         VStack(alignment: .leading, spacing: 12) {
             Spacer(minLength: 0)
             if let cue = playback.cue, isCurrent {
-                Text(cue)
+                // 翻好了就是译文，还没翻好（或者翻不了）先显示原文
+                Text((translation != nil ? playback.translated[cue] : nil) ?? cue)
                     .font(ShortStyle.text(wide ? 20 : 17, .semibold, relativeTo: .body))
                     .foregroundStyle(.white)
                     .multilineTextAlignment(.center)
@@ -1838,6 +1873,14 @@ struct ShortWatchView: View {
                 railButton(store.subtitlesOn ? "captions.bubble.fill" : "captions.bubble", "字幕", tint: store.subtitlesOn ? .white : DSInk.tertiary) {
                     store.setSubtitles(!store.subtitlesOn)
                 }
+            }
+            // 字幕不是选的语言：翻成选的语言（白的是开着，灰的是看原文）
+            if playback.hasSubtitles, store.subtitlesOn, subtitlesForeign {
+                railButton("translate", playback.translating && store.translateSubs ? "翻译中" : "翻译",
+                           tint: store.translateSubs ? .white : DSInk.tertiary) {
+                    store.setTranslateSubs(!store.translateSubs)
+                }
+                .accessibilityLabel(store.translateSubs ? "翻译字幕：开" : "翻译字幕：关，现在是原文")
             }
         }
     }

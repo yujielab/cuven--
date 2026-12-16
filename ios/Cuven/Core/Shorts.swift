@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import Observation
+import Translation
 
 // 短剧（用户要求 2026-12-15：「加入短剧支持 兼容 APIShort api」，用户说明有授权）。
 // 平台表、片单、搜索、分集、每集的地址都从账户服务来（security.cuven.us /v1/shorts…；APIShort 的密钥只在后端，
@@ -144,6 +145,8 @@ final class ShortsStore {
     private(set) var lang: String
     /// 外挂字幕开不开（有字幕的平台才有这个按钮）
     private(set) var subtitlesOn: Bool
+    /// 字幕不是选的语言时，在本机翻成选的语言（用户要求 2026-12-16「加入翻译字幕」）
+    private(set) var translateSubs: Bool
     private(set) var speed: Float
     /// 最近用过的平台（按用的先后，最多 4 家）：选平台那个胶囊里叠着的圆章
     private(set) var recentPlatformIDs: [String]
@@ -186,6 +189,7 @@ final class ShortsStore {
         var subs: Bool
         var speed: Float
         var recent: [String]?
+        var trans: Bool?
     }
 
     struct FeedReply: Decodable, Sendable {
@@ -208,6 +212,7 @@ final class ShortsStore {
         platformID = ui?.platform ?? "shortmax"
         lang = ui?.lang ?? "zh"
         subtitlesOn = ui?.subs ?? true
+        translateSubs = ui?.trans ?? true
         speed = ui?.speed ?? 1
         recentPlatformIDs = ui?.recent ?? []
         if let d = UserDefaults.standard.data(forKey: Self.prefsKey), let p = try? JSONDecoder().decode(Prefs.self, from: d) {
@@ -264,13 +269,18 @@ final class ShortsStore {
         saveUI()
     }
 
+    func setTranslateSubs(_ on: Bool) {
+        translateSubs = on
+        saveUI()
+    }
+
     func setSpeed(_ s: Float) {
         speed = s
         saveUI()
     }
 
     private func saveUI() {
-        let p = UIPrefs(platform: platformID, lang: lang, subs: subtitlesOn, speed: speed, recent: recentPlatformIDs)
+        let p = UIPrefs(platform: platformID, lang: lang, subs: subtitlesOn, speed: speed, recent: recentPlatformIDs, trans: translateSubs)
         if let d = try? JSONEncoder().encode(p) { UserDefaults.standard.set(d, forKey: Self.uiKey) }
     }
 
@@ -447,6 +457,41 @@ final class ShortsStore {
 
 // MARK: - 字幕（SRT / WebVTT）
 
+/// 翻译字幕用的语言：App 里选的（zh / zht / en / ja / ko / id / th）、字幕文件标的（各家写法不一：zh-CN、zh_TW、chs、in…）
+enum ShortTranslate {
+    static func target(_ lang: String) -> Locale.Language? {
+        switch lang {
+        case "zh": return Locale.Language(identifier: "zh-Hans")
+        case "zht": return Locale.Language(identifier: "zh-Hant")
+        case "en", "ja", "ko", "id", "th": return Locale.Language(identifier: lang)
+        default: return nil
+        }
+    }
+
+    /// 认不出来是 nil（交给系统自己认）
+    static func source(_ raw: String?) -> Locale.Language? {
+        guard let r = raw?.lowercased().replacingOccurrences(of: "_", with: "-"), !r.isEmpty else { return nil }
+        if r.hasPrefix("zh") || r == "chs" || r == "cht" || r == "cn" {
+            let traditional = r == "cht" || r == "zht" || r.contains("hant") || r.contains("tw") || r.contains("hk") || r.contains("mo")
+            return Locale.Language(identifier: traditional ? "zh-Hant" : "zh-Hans")
+        }
+        let base = String(r.prefix { $0.isLetter })
+        switch base {
+        case "in": return Locale.Language(identifier: "id")
+        case "jp": return Locale.Language(identifier: "ja")
+        case "kr": return Locale.Language(identifier: "ko")
+        case "en", "ja", "ko", "id", "th", "es", "pt", "fr", "de", "it", "ru", "ar", "vi", "tr", "pl", "nl", "hi", "uk": return Locale.Language(identifier: base)
+        default: return nil
+        }
+    }
+
+    /// 同一种语言（中文还要看简繁）就不用翻
+    static func same(_ a: Locale.Language, _ b: Locale.Language) -> Bool {
+        guard let x = a.languageCode, x == b.languageCode else { return false }
+        return x.identifier != "zh" || a.script == b.script
+    }
+}
+
 struct ShortCue: Sendable {
     let start: Double
     let end: Double
@@ -519,6 +564,12 @@ final class ShortPlayback {
     /// 现在这一句字幕（没有或关着就是 nil）
     private(set) var cue: String?
     private(set) var hasSubtitles = false
+    /// 这一集字幕文件标的语言（各家写法不一）、换了一份字幕就加一（翻译跟着重来）
+    private(set) var subsLang: String?
+    private(set) var subtitleVersion = 0
+    /// 本机翻好的字幕（原文 → 译文；这一集的）、正在翻
+    private(set) var translated: [String: String] = [:]
+    private(set) var translating = false
     /// 画面宽高比（竖屏短剧多是 9:16；界面用它决定铺满还是留黑边）
     private(set) var videoAspect: CGFloat = 9.0 / 16.0
     /// 这一集加载到哪一步了（给加载动画的进度环）：要地址 0.08 → 拿到地址 0.35 → 播放器就绪 0.6 → 缓冲够 3 秒 0.96 → 放起来 1。
@@ -572,6 +623,9 @@ final class ShortPlayback {
         cue = nil
         cues = []
         hasSubtitles = false
+        subsLang = nil
+        translated = [:]
+        translating = false
         userPaused = false
         sawNoPicture = false
         resumeAt = resume
@@ -595,10 +649,12 @@ final class ShortPlayback {
                 start(0, mine)
                 if let s = i.subs.first, let u = URL(string: s.url) {
                     hasSubtitles = true
+                    subsLang = s.lang
                     let loaded = await ShortSubtitles.load(u)
                     guard mine == token else { return }
                     cues = loaded
                     hasSubtitles = !loaded.isEmpty
+                    subtitleVersion += 1
                 }
             case .failure(let f):
                 state = .failed(f.isNetwork ? "网络连接异常，请重试" : f.message)
@@ -661,6 +717,24 @@ final class ShortPlayback {
         if state == .playing { player.rate = s }
     }
 
+    /// 把这一集的字幕整份交给系统的翻译（本机，第一次用某种语言系统会问要不要下载）：一次翻完，放的时候直接换成译文。
+    /// 翻不了（不支持、没下载、出错）就照旧显示原文
+    func translate(using session: TranslationSession) async {
+        let mine = token
+        var seen = Set<String>()
+        let lines = cues.map(\.text).filter { seen.insert($0).inserted }
+        guard !lines.isEmpty else { return }
+        translating = true
+        defer { if mine == token { translating = false } }
+        let requests = lines.enumerated().map { TranslationSession.Request(sourceText: $0.element, clientIdentifier: String($0.offset)) }
+        guard let responses = try? await session.translations(from: requests), mine == token else { return }
+        var out: [String: String] = [:]
+        for r in responses {
+            if let id = r.clientIdentifier, let i = Int(id), i < lines.count { out[lines[i]] = r.targetText }
+        }
+        translated = out
+    }
+
     func stop() {
         saveProgress(push: true)
         token += 1
@@ -671,6 +745,7 @@ final class ShortPlayback {
         episode = 0
         info = nil
         cue = nil
+        translated = [:]
         onEnded = nil
     }
 
