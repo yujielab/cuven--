@@ -474,12 +474,12 @@ struct ShortFolderTabs: View {
                 let on = c == current
                 Button { select(c) } label: {
                     Text(c.title)
-                        .font(ShortStyle.text(16, on ? .bold : .semibold, relativeTo: .headline))
-                        .foregroundStyle(on ? Color.white : Color.white.opacity(0.5))
+                        .font(ShortStyle.text(15, on ? .semibold : .medium, relativeTo: .subheadline))
+                        .foregroundStyle(on ? Color.white : Color.white.opacity(0.45))
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
                         .frame(maxWidth: .infinity)
-                        .frame(height: 52)
+                        .frame(height: 44)
                         .background {
                             if on {
                                 ShortFolderTabShape()
@@ -495,8 +495,8 @@ struct ShortFolderTabs: View {
             }
         }
         .background {
-            UnevenRoundedRectangle(topLeadingRadius: 22, topTrailingRadius: 22, style: .continuous)
-                .fill(Color.white.opacity(0.08))
+            UnevenRoundedRectangle(topLeadingRadius: 18, topTrailingRadius: 18, style: .continuous)
+                .fill(Color.white.opacity(0.07))
         }
         .clipped()
         .animation(.spring(response: 0.34, dampingFraction: 0.86), value: current)
@@ -505,8 +505,8 @@ struct ShortFolderTabs: View {
 
 /// 选中的那一页：上面两个圆角，下沿两边往外翻成弧（和下面的内容接上）
 struct ShortFolderTabShape: Shape {
-    var radius: CGFloat = 18
-    var flare: CGFloat = 14
+    var radius: CGFloat = 16
+    var flare: CGFloat = 12
 
     func path(in r: CGRect) -> Path {
         var p = Path()
@@ -541,12 +541,10 @@ enum ShortFeedSort: String, CaseIterable, Identifiable {
 }
 
 /// 首页的一块：一家平台（学「Must Eat」的一家店；用户要求「每一个这样的区域都是不同的短剧提供商」「这个位置是不同的短剧 不是 剧集」）。
-/// 圆章和名字；几部 · 什么语言；看过几部 · 常见的类型；一排横滑的剧（海报、名字、几集，点了就看，右上角收藏）；
-/// 最前面那部的剧情卡（像它的评价卡，右上角大引号）
+/// 圆章和名字；收藏了这家几部（用户要求「统一片数改成在收藏中的数量」；语言、类型那一行用户要求去掉）；
+/// 一排横滑的剧（海报、名字、几集，点了就看，右上角收藏）；最前面那部的剧情卡（像它的评价卡，右上角大引号）
 struct ShortProviderEntry: View {
     let platform: ShortPlatform
-    /// 后端实际给的语言（这家没有简体中文时往下退）
-    let lang: String?
     let dramas: [ShortDrama]
     /// 页面的宽（卡按它定大小）、左右页边、右边让出的那一列（iPhone Duo 侧边）
     let width: CGFloat
@@ -556,8 +554,9 @@ struct ShortProviderEntry: View {
 
     private static let orange = Color(red: 1, green: 0.62, blue: 0.28)
 
-    private var cardW: CGFloat { min(156, max(116, width * 0.34)).rounded() }
-    private var cardH: CGFloat { (cardW * 4 / 3).rounded() }
+    private var cardW: CGFloat { min(148, max(108, width * 0.32)).rounded() }
+    /// 9 : 16（用户要求「调高卡片高度」）
+    private var cardH: CGFloat { (cardW * 16 / 9).rounded() }
 
     /// 出现最多的几个类型
     static func topTags(_ list: [ShortDrama], _ n: Int) -> [String] {
@@ -568,48 +567,32 @@ struct ShortProviderEntry: View {
 
     var body: some View {
         let pid = platform.id
-        let watched = dramas.filter { store.progress(pid, $0.id) != nil }.count
-        let tags = Self.topTags(dramas, 3)
-        let langName = lang.flatMap { l in platform.langs.first { $0.id == l }?.name }
+        let saved = store.favorites.filter { $0.platform == pid }.count
         let top = dramas.first { !($0.intro ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-        VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 10) {
-                    ShortPlatformBadge(platform: platform, size: 30)
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 8) {
+                    ShortPlatformBadge(platform: platform, size: 24)
                     Text(platform.name)
-                        .font(ShortStyle.title(21, relativeTo: .title3))
+                        .font(ShortStyle.title(18, relativeTo: .headline))
                         .foregroundStyle(.white)
                         .lineLimit(1)
                 }
-                HStack(spacing: 6) {
-                    Image(systemName: "play.rectangle.on.rectangle.fill").font(.system(size: 11, weight: .bold))
-                    Text("\(dramas.count) 部")
-                    if let langName {
-                        Text("·").foregroundStyle(DSInk.tertiary)
-                        Text(langName)
-                    }
+                .padding(.bottom, 2)
+                HStack(spacing: 5) {
+                    Image(systemName: "rectangle.stack.fill").font(.system(size: 9, weight: .semibold))
+                    Text("\(saved) 部")
                 }
-                .font(ShortStyle.text(13, .semibold, relativeTo: .footnote))
-                .foregroundStyle(.white)
-                if watched > 0 || !tags.isEmpty {
-                    HStack(spacing: 0) {
-                        if watched > 0 {
-                            Text("看过 \(watched) 部")
-                                .foregroundStyle(Self.orange)
-                                .fontWeight(.semibold)
-                            if !tags.isEmpty { Text(" · ").foregroundStyle(DSInk.tertiary) }
-                        }
-                        Text(tags.joined(separator: " · ")).foregroundStyle(DSInk.secondary)
-                    }
-                    .font(ShortStyle.text(14, relativeTo: .subheadline))
-                    .lineLimit(1)
-                }
+                .font(ShortStyle.text(12, .medium, relativeTo: .caption1))
+                .foregroundStyle(DSInk.secondary)
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("收藏了 \(saved) 部")
             }
             .padding(.horizontal, margin)
             .padding(.trailing, trailing)
             // 横滑的剧伸进 iPhone Duo 侧边那一列，离屏幕右边留 14 点（用户要求「允许绿色区域越过边界」）；名字、剧情卡照旧让开
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
+                HStack(spacing: 8) {
                     ForEach(dramas) { d in card(d) }
                 }
                 .padding(.leading, margin)
@@ -625,7 +608,8 @@ struct ShortProviderEntry: View {
         }
     }
 
-    /// 一部剧：海报，底下名字和几集（看过的是「看到第几集」、描白边）；右上角收藏（叠着的卡，白色）
+    /// 一部剧：9 : 16 的海报，下段渐进式模糊，上面压名字和几集（看过的是橙色的「看到第几集」，不描边：用户要求「不要白色描边」）；
+    /// 右上角收藏（叠着的卡，白色）
     private func card(_ d: ShortDrama) -> some View {
         let pid = platform.id
         let p = store.progress(pid, d.id)
@@ -633,44 +617,43 @@ struct ShortProviderEntry: View {
         return NavigationLink(value: Route.shortWatch(ShortWatchTarget(platform: pid, drama: d))) {
             Color.clear
                 .frame(width: cardW, height: cardH)
-                .overlay { RemoteImage(url: d.coverURL, maxPixel: 600) }
+                // 画面裁成 9 : 16、下段渐进式模糊（用户要求「使用渐近式模糊」；和片段合集的竖卡同一个处理 ImageEffect.clipCard，
+                // 后台算一次、缓存），名字压在糊的那一段上；只再压一层薄薄的暗，托住白字
+                .overlay { RemoteImage(url: d.coverURL, maxPixel: cardW * 3, effect: .clipCard) }
                 .overlay(alignment: .bottom) {
-                    LinearGradient(colors: [.clear, .black.opacity(0.85)], startPoint: .top, endPoint: .bottom)
-                        .frame(height: cardH * 0.55)
+                    LinearGradient(colors: [.clear, .black.opacity(0.4)], startPoint: .top, endPoint: .bottom)
+                        .frame(height: cardH * 0.36)
                 }
                 .overlay(alignment: .bottomLeading) {
-                    VStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .leading, spacing: 3) {
                         Text(d.title)
-                            .font(ShortStyle.text(14, .bold, relativeTo: .subheadline))
+                            .font(ShortStyle.text(13, .semibold, relativeTo: .footnote))
                             .foregroundStyle(.white)
                             .multilineTextAlignment(.leading)
                             .lineLimit(2)
                         if let p {
                             Text("看到第 \(p.episode) 集")
-                                .font(ShortStyle.text(12, .semibold, relativeTo: .caption1))
+                                .font(ShortStyle.text(11, .medium, relativeTo: .caption2))
                                 .foregroundStyle(Self.orange)
                         } else if let n = d.eps, n > 0 {
                             Text("\(n) 集")
-                                .font(ShortStyle.text(12, .semibold, relativeTo: .caption1))
-                                .foregroundStyle(.white.opacity(0.75))
+                                .font(ShortStyle.text(11, .medium, relativeTo: .caption2))
+                                .foregroundStyle(.white.opacity(0.7))
                         }
                     }
-                    .padding(10)
+                    .padding(9)
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay {
-                    if p != nil { RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.white, lineWidth: 2) }
-                }
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .buttonStyle(PressableStyle())
         .accessibilityLabel(p.map { "\(d.title)，看到第 \($0.episode) 集" } ?? d.title)
         .overlay(alignment: .topTrailing) {
             Button { store.toggleFavorite(pid, d) } label: {
                 Image(systemName: fav ? "rectangle.stack.fill" : "rectangle.stack")
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.white)
-                    .frame(width: 32, height: 32)
-                    .background(Color.black.opacity(0.35), in: Circle())
+                    .frame(width: 26, height: 26)
+                    .background(Color.black.opacity(0.3), in: Circle())
                     .padding(6)
                     .contentShape(Rectangle())
             }
@@ -682,30 +665,31 @@ struct ShortProviderEntry: View {
 
     /// 剧情卡：浅色底、右上角一个大引号；最前面那部的名字和剧情，点了就看
     private func synopsis(_ title: String, _ intro: String) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                Image(systemName: "text.alignleft").font(.system(size: 12, weight: .bold))
+                Image(systemName: "text.alignleft").font(.system(size: 10, weight: .semibold))
                 Text(title)
-                    .font(ShortStyle.text(15, .bold, relativeTo: .subheadline))
+                    .font(ShortStyle.text(13, .semibold, relativeTo: .footnote))
                     .lineLimit(1)
             }
             .foregroundStyle(.white)
-            .padding(.trailing, 44)
+            .padding(.trailing, 36)
             Text(intro)
-                .font(ShortStyle.text(14, relativeTo: .subheadline))
+                .font(ShortStyle.text(13, relativeTo: .footnote))
                 .lineSpacing(3)
-                .foregroundStyle(.white.opacity(0.78))
+                .foregroundStyle(.white.opacity(0.62))
                 .multilineTextAlignment(.leading)
                 .lineLimit(3)
         }
-        .padding(16)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 13)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(alignment: .topTrailing) {
             Image(systemName: "quote.closing")
-                .font(.system(size: 30, weight: .black))
-                .foregroundStyle(.white.opacity(0.08))
-                .padding(14)
+                .font(.system(size: 22, weight: .black))
+                .foregroundStyle(.white.opacity(0.07))
+                .padding(12)
         }
     }
 }
@@ -748,11 +732,12 @@ struct ShortHomeSkeleton: View {
     let margin: CGFloat
     let trailing: CGFloat
 
-    private var cardW: CGFloat { min(156, max(116, width * 0.34)).rounded() }
-    private var cardH: CGFloat { (cardW * 4 / 3).rounded() }
+    private var cardW: CGFloat { min(148, max(108, width * 0.32)).rounded() }
+    /// 9 : 16（用户要求「调高卡片高度」）
+    private var cardH: CGFloat { (cardW * 16 / 9).rounded() }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 40) {
+        VStack(alignment: .leading, spacing: 44) {
             ForEach(0..<2, id: \.self) { _ in block }
         }
         .foregroundStyle(Color.white.opacity(0.08))
@@ -762,26 +747,25 @@ struct ShortHomeSkeleton: View {
     }
 
     private var block: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 10) {
-                    Circle().frame(width: 30, height: 30)
-                    Capsule().frame(width: 128, height: 20)
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Circle().frame(width: 24, height: 24)
+                    Capsule().frame(width: 104, height: 15)
                 }
-                Capsule().frame(width: 96, height: 12)
-                Capsule().frame(width: 172, height: 12)
+                Capsule().frame(width: 60, height: 9)
             }
             .padding(.horizontal, margin)
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 ForEach(0..<4, id: \.self) { _ in
-                    RoundedRectangle(cornerRadius: 14, style: .continuous).frame(width: cardW, height: cardH)
+                    RoundedRectangle(cornerRadius: 12, style: .continuous).frame(width: cardW, height: cardH)
                 }
             }
             .padding(.leading, margin)
             .frame(maxWidth: .infinity, alignment: .leading)
             .clipped()
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .frame(height: 104)
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .frame(height: 86)
                 .padding(.horizontal, margin)
                 .padding(.trailing, trailing)
         }
@@ -835,16 +819,16 @@ struct ShortStickyBar: View {
     /// 吸在顶上：悬浮的圆角毛玻璃卡（用户要求「保留这个设计」）
     private var glass: some View {
         let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
-        return HStack(spacing: 24) {
+        return HStack(spacing: 22) {
             ForEach(ShortHomeCat.allCases) { c in
                 let on = c == current
                 Button { select(c) } label: {
                     Text(c.title)
-                        .font(ShortStyle.text(15, on ? .semibold : .medium, relativeTo: .subheadline))
+                        .font(ShortStyle.text(14, on ? .semibold : .medium, relativeTo: .subheadline))
                         .foregroundStyle(on ? Color.white : DSInk.tertiary)
-                        .padding(.vertical, 5)
+                        .padding(.vertical, 4)
                         .overlay(alignment: .bottom) {
-                            if on { Capsule().fill(Color.white).frame(height: 2.5).offset(y: 5) }
+                            if on { Capsule().fill(Color.white).frame(height: 2).offset(y: 4) }
                         }
                 }
                 .buttonStyle(.plain)
@@ -852,8 +836,8 @@ struct ShortStickyBar: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 18)
-        .frame(height: 50)
+        .padding(.horizontal, 16)
+        .frame(height: 44)
         .background(shape.fill(.ultraThinMaterial))
         .overlay(shape.strokeBorder(Color.white.opacity(0.1), lineWidth: 1))
         .clipShape(shape)
@@ -1047,10 +1031,10 @@ struct ShortsHomeView: View {
     private func searchField(_ m: DSMetrics, extra: CGFloat) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
-                .font(.system(size: 16, weight: .semibold))
+                .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(DSInk.tertiary)
             TextField("", text: $query, prompt: Text("搜全部平台的剧名").foregroundStyle(DSInk.tertiary))
-                .font(ShortStyle.text(16, relativeTo: .body))
+                .font(ShortStyle.text(15, relativeTo: .subheadline))
                 .foregroundStyle(.white)
                 .tint(.white)
                 .submitLabel(.search)
@@ -1064,7 +1048,7 @@ struct ShortsHomeView: View {
                     searching = false
                 } label: {
                     Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 17))
+                        .font(.system(size: 15))
                         .foregroundStyle(DSInk.tertiary)
                         .frame(width: 30, height: 30)
                         .contentShape(Rectangle())
@@ -1073,10 +1057,10 @@ struct ShortsHomeView: View {
                 .accessibilityLabel("清掉")
             }
         }
-        .padding(.leading, 14)
-        .padding(.trailing, 8)
-        .frame(height: 46)
-        .background(Color.white.opacity(0.1), in: Capsule())
+        .padding(.leading, 13)
+        .padding(.trailing, 6)
+        .frame(height: 40)
+        .background(Color.white.opacity(0.08), in: Capsule())
         .contentShape(Capsule())
         .onTapGesture { searching = true }
         .padding(.horizontal, m.margin)
@@ -1112,14 +1096,14 @@ struct ShortsHomeView: View {
                     .frame(height: 0)
                     .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("shortsHome")).minY } action: { barAnchor = $0 }
                 Section {
-                    VStack(alignment: .leading, spacing: 22) {
+                    VStack(alignment: .leading, spacing: 20) {
                         filterChips(m, extra: extra)
                         if groups.isEmpty && homeError == nil && (loading || home == nil || store.platforms.isEmpty) {
                             ShortHomeSkeleton(width: m.width, margin: m.margin, trailing: extra)
                         } else {
-                            LazyVStack(alignment: .leading, spacing: 40) {
+                            LazyVStack(alignment: .leading, spacing: 44) {
                                 ForEach(rows) { g in
-                                    ShortProviderEntry(platform: g.platform, lang: g.lang, dramas: g.dramas,
+                                    ShortProviderEntry(platform: g.platform, dramas: g.dramas,
                                                        width: m.width, margin: m.margin, trailing: extra)
                                 }
                             }
@@ -1163,7 +1147,7 @@ struct ShortsHomeView: View {
     /// iPhone Duo 折起：这一排伸进侧边那一列，离屏幕右边留 14 点（用户要求「允许绿色区域越过边界」）
     private func filterChips(_ m: DSMetrics, extra: CGFloat) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
+            HStack(spacing: 7) {
                 Button {
                     withAnimation(.snappy) {
                         sortMode = .feed
@@ -1173,11 +1157,11 @@ struct ShortsHomeView: View {
                     }
                 } label: {
                     Image(systemName: "slider.horizontal.3")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(filtering ? ShortStyle.accent : Color.white.opacity(0.88))
-                        .frame(width: 44, height: 36)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(filtering ? ShortStyle.accent : Color.white.opacity(0.85))
+                        .frame(width: 40, height: 32)
                         .background { Capsule().fill(filtering ? Color.white : Color.clear) }
-                        .overlay { Capsule().strokeBorder(Color.white.opacity(filtering ? 0 : 0.22), lineWidth: 1) }
+                        .overlay { Capsule().strokeBorder(Color.white.opacity(filtering ? 0 : 0.16), lineWidth: 1) }
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(filtering ? "清掉筛选" : "筛选")
@@ -1210,17 +1194,17 @@ struct ShortsHomeView: View {
     }
 
     private func chip(_ text: String, on: Bool, menu: Bool) -> some View {
-        HStack(spacing: 5) {
+        HStack(spacing: 4) {
             Text(text)
-                .font(ShortStyle.text(14, .medium, relativeTo: .subheadline))
+                .font(ShortStyle.text(13, .medium, relativeTo: .footnote))
                 .lineLimit(1)
-            if menu { Image(systemName: "chevron.down").font(.system(size: 11, weight: .bold)) }
+            if menu { Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)) }
         }
-        .foregroundStyle(on ? ShortStyle.accent : Color.white.opacity(0.88))
-        .padding(.horizontal, 15)
-        .frame(height: 36)
+        .foregroundStyle(on ? ShortStyle.accent : Color.white.opacity(0.85))
+        .padding(.horizontal, 13)
+        .frame(height: 32)
         .background { Capsule().fill(on ? Color.white : Color.clear) }
-        .overlay { Capsule().strokeBorder(Color.white.opacity(on ? 0 : 0.22), lineWidth: 1) }
+        .overlay { Capsule().strokeBorder(Color.white.opacity(on ? 0 : 0.16), lineWidth: 1) }
         .contentShape(Capsule())
     }
 
