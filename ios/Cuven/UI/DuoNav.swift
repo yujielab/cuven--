@@ -283,7 +283,7 @@ struct DuoNav: View {
                 // 环境反光（用户要求「边缘应该反射蓝色区域中的各种主要颜色混合渐变光线」）：里面一层柔光。
                 // 只有竖着的要：侧边那一列底下是黑的，玻璃折射不到旁边的画面，得自己取色；
                 // 横着的压在页面上面，画面就在玻璃后面，玻璃自己在 GPU 上折射、反射它（不用取色，不占主线程）
-                if vertical { NavAmbientGlow(layer: .inner, height: h, contentLeading: contentLeading) }
+                if vertical { NavAmbientGlow(layer: .inner, contentLeading: contentLeading) }
             }
             .allowsHitTesting(false)
         }
@@ -292,7 +292,7 @@ struct DuoNav: View {
                 Capsule()
                     .strokeBorder(DuoNavInk.rim, lineWidth: 1)
                 // 边上一道反光
-                if vertical { NavAmbientGlow(layer: .rim, height: h, contentLeading: contentLeading) }
+                if vertical { NavAmbientGlow(layer: .rim, contentLeading: contentLeading) }
             }
             .allowsHitTesting(false)
         }
@@ -565,43 +565,118 @@ enum NavGlyphImage {
     }
 }
 
-/// 胶囊的环境反光（两层：里面一层柔光、边上一道反光）。只有这一小块读 NavAmbient 的颜色：
-/// 颜色每一帧都在往新取到的颜色上走，胶囊的按钮、角标不跟着重画
-private struct NavAmbientGlow: View {
-    enum Layer { case inner, rim }
-    let layer: Layer
-    let height: CGFloat
+/// 胶囊的环境反光（两层：里面一层柔光、边上一道反光）。用户要求 2026-12-16「改进侧边导航栏反射光线流畅度」以后由 Core Animation 画：
+/// 取到新颜色时 NavAmbient 直接交给这一层（不经过 SwiftUI，胶囊的按钮、角标不跟着重画），颜色的过渡交给渲染服务器按屏幕刷新率插值
+private struct NavAmbientGlow: UIViewRepresentable {
+    let layer: NavAmbientGlowView.Kind
     let contentLeading: Bool
 
-    var body: some View {
-        // NavAmbient 从胶囊靠内容那一边外面取的颜色，从上到下一串；取样的那一条比胶囊上下各长 NavAmbient.overhang，
-        // 渐变也一样往外伸，颜色和旁边对得上
-        let stops = NavAmbient.shared.stops
-        let ext = NavAmbient.overhang / max(1, height)
-        let top = UnitPoint(x: 0.5, y: -ext), bottom = UnitPoint(x: 0.5, y: 1 + ext)
-        let lit = contentLeading ? UnitPoint.leading : UnitPoint.trailing
-        if stops.count >= 2 {
-            switch layer {
-            case .inner:
-                // 靠内容那一边亮，往中间淡掉（像旁边画面的光打进玻璃里）
-                // 以前再糊 5 点（blur）：颜色一变整层就要重新糊一遍，滑的时候每帧都在糊，是卡的大头。
-                // 遮罩本来就是从亮边到中线的软渐变，三段式的渐变（亮、半亮、无）看上去和糊过的一样软，省掉那一层滤镜
-                Capsule()
-                    .fill(LinearGradient(colors: stops, startPoint: top, endPoint: bottom))
-                    .mask(LinearGradient(stops: [
-                        .init(color: .white, location: 0),
-                        .init(color: .white.opacity(0.45), location: 0.22),
-                        .init(color: .white.opacity(0), location: 0.5),
-                    ], startPoint: lit, endPoint: contentLeading ? .trailing : .leading))
-                    .opacity(0.6)
-            case .rim:
-                // 旁边画面的主要颜色从上到下混成一条渐变，靠内容那一边最亮，绕到另一边淡掉
-                Capsule()
-                    .strokeBorder(LinearGradient(colors: stops, startPoint: top, endPoint: bottom), lineWidth: 1.8)
-                    .mask(LinearGradient(colors: [.white, .white, .white.opacity(0)], startPoint: lit,
-                                         endPoint: contentLeading ? UnitPoint(x: 0.75, y: 0.5) : UnitPoint(x: 0.25, y: 0.5)))
-            }
+    func makeUIView(context: Context) -> NavAmbientGlowView {
+        NavAmbientGlowView(kind: layer, contentLeading: contentLeading)
+    }
+
+    func updateUIView(_ view: NavAmbientGlowView, context: Context) {
+        view.contentLeading = contentLeading
+    }
+}
+
+/// 反光那一层：一条竖着的渐变（NavAmbient 从胶囊旁边取的颜色，从上到下），裁成胶囊（里面一层：整个胶囊；边上：一道 1.8 点的描边），
+/// 再用一条横着的渐变遮罩让它靠内容那一边亮、往另一边淡掉。取样的那一条比胶囊上下各长 NavAmbient.overhang，渐变也一样往外伸
+fileprivate final class NavAmbientGlowView: UIView {
+    enum Kind { case inner, rim }
+
+    let kind: Kind
+    var contentLeading: Bool {
+        didSet { if oldValue != contentLeading { setNeedsLayout() } }
+    }
+    private let gradient = CAGradientLayer()
+    private let shape = CAShapeLayer()
+    private let fade = CAGradientLayer()
+
+    init(kind: Kind, contentLeading: Bool) {
+        self.kind = kind
+        self.contentLeading = contentLeading
+        super.init(frame: .zero)
+        isUserInteractionEnabled = false
+        backgroundColor = .clear
+        // 里面一层：靠内容那一边亮，往中间淡掉（像旁边画面的光打进玻璃里），整体 60%
+        if kind == .inner { alpha = 0.6 }
+        if kind == .inner {
+            shape.fillColor = UIColor.black.cgColor
+        } else {
+            shape.fillColor = nil
+            shape.strokeColor = UIColor.black.cgColor
+            shape.lineWidth = 1.8
         }
+        gradient.mask = shape
+        gradient.isHidden = true
+        layer.addSublayer(gradient)
+        layer.mask = fade
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil { NavAmbient.shared.attach(self) } else { NavAmbient.shared.detach(self) }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let b = bounds
+        guard b.width > 0, b.height > 0 else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        gradient.frame = b
+        shape.frame = b
+        fade.frame = b
+        let ext = NavAmbient.overhang / b.height
+        gradient.startPoint = CGPoint(x: 0.5, y: -ext)
+        gradient.endPoint = CGPoint(x: 0.5, y: 1 + ext)
+        let lit = CGPoint(x: contentLeading ? 0 : 1, y: 0.5)
+        let radius = min(b.width, b.height) / 2
+        switch kind {
+        case .inner:
+            shape.path = UIBezierPath(roundedRect: b, cornerRadius: radius).cgPath
+            fade.colors = [UIColor.white.cgColor, UIColor.white.withAlphaComponent(0.45).cgColor, UIColor.white.withAlphaComponent(0).cgColor]
+            fade.locations = [0, 0.22, 0.5]
+            fade.startPoint = lit
+            fade.endPoint = CGPoint(x: contentLeading ? 1 : 0, y: 0.5)
+        case .rim:
+            let r = b.insetBy(dx: 0.9, dy: 0.9)
+            shape.path = UIBezierPath(roundedRect: r, cornerRadius: max(0, radius - 0.9)).cgPath
+            fade.colors = [UIColor.white.cgColor, UIColor.white.cgColor, UIColor.white.withAlphaComponent(0).cgColor]
+            fade.locations = nil
+            fade.startPoint = lit
+            fade.endPoint = CGPoint(x: contentLeading ? 0.75 : 0.25, y: 0.5)
+        }
+        CATransaction.commit()
+    }
+
+    /// 换成新颜色：从眼下正显示的颜色（上一段走到一半也接得上）滑过去，由渲染服务器按屏幕刷新率插值（ProMotion 120 帧），
+    /// 主线程忙的时候也照样走。smooth：缓进缓出（单独一次变化）；不然匀速（画面在变，一段接一段，首尾相接不停顿）
+    func show(_ colors: [CGColor], over duration: CFTimeInterval, smooth: Bool) {
+        let from = gradient.presentation()?.colors ?? gradient.colors
+        let wasHidden = gradient.isHidden
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        gradient.colors = colors
+        gradient.isHidden = colors.count < 2
+        CATransaction.commit()
+        guard duration > 0, colors.count >= 2 else {
+            gradient.removeAnimation(forKey: "colors")
+            return
+        }
+        // 刚出现（还没画过）：从透明的同一串颜色淡进来
+        var start: [Any] = colors.map { $0.copy(alpha: 0) ?? $0 }
+        if !wasHidden, let from, from.count == colors.count { start = from }
+        let a = CABasicAnimation(keyPath: "colors")
+        a.fromValue = start
+        a.toValue = colors
+        a.duration = duration
+        a.timingFunction = CAMediaTimingFunction(name: smooth ? .easeInEaseOut : .linear)
+        gradient.add(a, forKey: "colors")
     }
 }
 
@@ -610,14 +685,15 @@ private struct NavAmbientGlow: View {
 /// 把胶囊靠内容那一边外面 64 点宽、上下各长 overhang 的一条，用 drawHierarchy 缩成 4 × 16 像素画下来，
 /// 每一行取平均 → 从上到下 8 个颜色；颜色提一点饱和、亮度，黑的地方不发光（透明）。
 ///
-/// 用户反馈「现在有延时」，以前慢在三处，这一版都改了：
-/// · 以前用 Timer：它只在默认的 run loop 模式里走，手指按着滑的时候（tracking 模式）根本不取样，松手才追上来。
-///   现在是显示链，加在 .common 模式里，滑着也照样取；
-/// · 以前一秒四次，每次还和上一次各混一半，再叠 0.45 秒的动画：颜色落后半秒到一秒。现在画面在变的时候一秒 12 次
-///   （一次取样太贵就降到 8、5 次；30 次的时候用户反馈「有点卡」），停下来以后一秒两次只看看变没变；
-/// · 两次取样之间不跳：显示出来的颜色以 30 帧往最新取到的颜色上走（时间常数 90 毫秒），差不到 1/255 不重画，走到了就不再动；
-/// · 反光那两层不再加模糊滤镜（颜色一变就要重新糊一遍）：遮罩本身就是软渐变。
-/// 只在胶囊出现、App 在前台时取
+/// 取样的节奏（用户反馈「现在有延时」「有点卡」以后定下的）：显示链加在 .common 模式里（手指按着滑也照样取，Timer 不行）；
+/// 画面在变时一秒 12 次（一次取样平均超过 4 毫秒降到 8 次，超过 8 毫秒降到 5 次；手指按着滑时最多 8 次），
+/// 停下来以后一秒两次只看看变没变。反光那两层不加模糊滤镜（遮罩本身就是软渐变）。
+///
+/// 流畅度（用户要求 2026-12-16「改进侧边导航栏反射光线流畅度」）：两次取样之间的颜色过渡，以前由主线程用 30 帧的显示链一步一步推、
+/// 每一步都让 SwiftUI 重画两层渐变——在 120 帧的屏上看得出一格一格，主线程一忙（滑动、取样）就停一下再跳。
+/// 现在取到新颜色直接交给反光那两层（NavAmbientGlowView 的 CAGradientLayer）：从眼下正显示的颜色滑到新颜色，
+/// 由渲染服务器按屏幕刷新率插值，主线程只在取样时动一下。画面在变时每段走「下一次取样的间隔 × 1.3」、匀速，
+/// 一段接一段首尾相接；单独一次变化（换页）0.35 秒、缓进缓出。只在胶囊出现、App 在前台时取
 @MainActor
 @Observable
 final class NavAmbient {
@@ -625,19 +701,18 @@ final class NavAmbient {
     /// 取样那一条比胶囊上下各长多少（渐变也往外伸这么多）
     static let overhang: CGFloat = 48
 
-    /// 从上到下的反光颜色（空的：还没取到，不画反光）
-    private(set) var stops: [Color] = []
-
     /// 胶囊在窗口里的位置、内容在它哪一边（DuoNavLayer 给）
     @ObservationIgnored var capsule: CGRect = .zero
     @ObservationIgnored var contentLeading = true
     @ObservationIgnored private var link: CADisplayLink?
     @ObservationIgnored private var users = 0
-    /// 最新取到的颜色、眼下显示的颜色（0…1 的 RGB）
+    /// 最新取到的颜色（0…1 的 RGB）：和下一次取到的比，看画面变没变
     @ObservationIgnored private var target: [SIMD4<Double>] = []
-    @ObservationIgnored private var shown: [SIMD4<Double>] = []
+    /// 交给反光层的颜色（空的：还没取到，不画反光）
+    @ObservationIgnored private(set) var colors: [CGColor] = []
+    /// 正挂着的反光层（弱引用）
+    @ObservationIgnored private var glows: [WeakGlow] = []
     @ObservationIgnored private var lastSample: CFTimeInterval = 0
-    @ObservationIgnored private var lastTick: CFTimeInterval = 0
     /// 画面在变：这个时刻之前都按快的节奏取
     @ObservationIgnored private var hotUntil: CFTimeInterval = 0
     /// 一次取样平均花多久（秒）：太贵就放慢
@@ -647,10 +722,13 @@ final class NavAmbient {
     /// 一次取样平均花多少毫秒（一位小数）
     var sampleCostMs: Double { (cost * 10_000).rounded() / 10 }
     @ObservationIgnored private var fast: Bool?
-    /// 上一次真的交给画面的颜色：差得够多（1/255 左右）才再交一次，不为看不出来的变化重画
-    @ObservationIgnored private var published: [SIMD4<Double>] = []
 
     private static let cols = 4, rows = 16, outStops = 8
+
+    private final class WeakGlow {
+        weak var view: NavAmbientGlowView?
+        init(_ v: NavAmbientGlowView) { view = v }
+    }
 
     func start() {
         users += 1
@@ -664,7 +742,6 @@ final class NavAmbient {
         fast = nil
         pace(fast: true)
         lastSample = 0
-        lastTick = 0
     }
 
     func stop() {
@@ -674,8 +751,18 @@ final class NavAmbient {
         link = nil
     }
 
-    /// 显示链的帧率：画面在变、颜色还在走的时候 30（渐变的颜色慢慢流过去，30 帧看不出和 60 帧的差别；
-    /// 以前 60，ProMotion 上每帧都在重画反光），停下来降到 5 左右
+    /// 反光层挂上：先给它眼下的颜色（不动画），以后取到新颜色直接交给它
+    fileprivate func attach(_ v: NavAmbientGlowView) {
+        glows.removeAll { $0.view == nil || $0.view === v }
+        glows.append(WeakGlow(v))
+        v.show(colors, over: 0, smooth: false)
+    }
+
+    fileprivate func detach(_ v: NavAmbientGlowView) {
+        glows.removeAll { $0.view == nil || $0.view === v }
+    }
+
+    /// 显示链只用来定什么时候取样（颜色怎么走是渲染服务器的事）：画面在变时 30 帧（一秒 12 次取样够用），停下来 5 帧左右
     private func pace(fast on: Bool) {
         guard fast != on, let link else { return }
         fast = on
@@ -684,52 +771,21 @@ final class NavAmbient {
             : CAFrameRateRange(minimum: 4, maximum: 8, preferred: 5)
     }
 
+    /// 画面在变时多久取一次：一秒 12 次（一次取样平均超过 4 毫秒降到 8 次，超过 8 毫秒降到 5 次）；
+    /// 手指按着滑、松手后还在减速（run loop 在 tracking 模式）时最多一秒 8 次——滑的时候主线程每一帧都很紧，整窗截一张最容易挤掉一帧
+    private var hotGap: Double {
+        let g = cost > 0.008 ? 0.2 : cost > 0.004 ? 0.125 : 0.083
+        return RunLoop.current.currentMode == RunLoop.Mode.tracking ? max(g, 0.125) : g
+    }
+
     fileprivate func tick(_: CADisplayLink) {
         let now = CACurrentMediaTime()
-        let dt = lastTick == 0 ? 1.0 / 60 : min(0.1, max(0.001, now - lastTick))
-        lastTick = now
-        let hot = now < hotUntil
-        // 画面在变：一秒 12 次（一次取样平均超过 4 毫秒降到 8 次，超过 8 毫秒降到 5 次）；停着：一秒 2 次只看变没变。
-        // 以前一秒 30 次：每次都要整窗截一张，滑的时候主线程隔一帧就被占几毫秒，看着一顿一顿的（用户真机反馈「有点卡」）。
-        // 两次取样之间颜色照样每帧往新颜色上走（ease），流过去的样子不变
-        var gap: Double = hot ? (cost > 0.008 ? 0.2 : cost > 0.004 ? 0.125 : 0.083) : 0.5
-        // 手指按着滑、松手后还在减速（run loop 在 tracking 模式）：一秒最多 8 次（和一次取样稍贵时同一档）。
-        // 滑的时候主线程每一帧都很紧，整窗截一张最容易把那一帧挤掉（卡顿）；颜色照样每帧往新取到的上走，停下来马上回到一秒 12 次
-        if hot, RunLoop.current.currentMode == RunLoop.Mode.tracking { gap = max(gap, 0.125) }
+        let gap = now < hotUntil ? hotGap : 0.5
         if now - lastSample >= gap {
             lastSample = now
             sample(now: now)
         }
-        let moving = ease(dt: dt)
-        pace(fast: hot || moving)
-    }
-
-    /// 显示的颜色往最新取到的颜色上走一帧；还没走到返回 true
-    private func ease(dt: Double) -> Bool {
-        guard !target.isEmpty else { return false }
-        var moving = false
-        if shown.count != target.count {
-            shown = target
-        } else {
-            // 时间常数 90 毫秒（取样间隔拉长了，走得稍慢一点，正好接上下一次取样，不停顿）
-            let k = 1 - exp(-dt / 0.09)
-            shown = zip(shown, target).map { (s, t) -> SIMD4<Double> in
-                let d = t - s
-                if max(abs(d.x), max(abs(d.y), abs(d.z))) > 0.004 { moving = true; return s + d * k }
-                return t
-            }
-        }
-        // 和上次交出去的差不到 1/255 左右：不重画
-        if published.count == shown.count {
-            let delta = zip(published, shown).map { (a, b) -> Double in
-                let d = b - a
-                return max(abs(d.x), max(abs(d.y), abs(d.z)))
-            }.max() ?? 0
-            if delta < 0.004 { return moving }
-        }
-        published = shown
-        stops = shown.map(Self.glow)
-        return moving
+        pace(fast: now < hotUntil)
     }
 
     private func sample(now: CFTimeInterval) {
@@ -778,16 +834,24 @@ final class NavAmbient {
             fresh.append(acc / Double(per))
         }
         // 和上一次取到的比：变了（滑动、换页、预告片在放）就接下来 0.6 秒都按快的节奏取
-        if target.count == fresh.count {
-            let change = zip(target, fresh).map { (a, b) -> Double in
-                let d = b - a
-                return max(abs(d.x), max(abs(d.y), abs(d.z)))
-            }.max() ?? 0
-            if change > 0.012 { hotUntil = now + 0.6 }
-        } else {
-            hotUntil = now + 0.6
-        }
+        let first = target.count != fresh.count
+        let change: Double = first ? 1 : (zip(target, fresh).map { (a, b) -> Double in
+            let d = b - a
+            return max(abs(d.x), max(abs(d.y), abs(d.z)))
+        }.max() ?? 0)
+        if change > 0.012 { hotUntil = now + 0.6 }
         target = fresh
+        // 差不到 1/255 左右：不换（不为看不出来的变化动画）
+        guard change > 0.004 else { return }
+        let hot = now < hotUntil
+        publish(fresh.map(Self.glow), over: first ? 0.3 : hot ? hotGap * 1.3 : 0.35, smooth: first || !hot)
+    }
+
+    /// 新颜色交给挂着的反光层（它们自己从眼下的颜色滑过去）
+    private func publish(_ new: [CGColor], over duration: CFTimeInterval, smooth: Bool) {
+        colors = new
+        glows.removeAll { $0.view == nil }
+        for g in glows { g.view?.show(new, over: duration, smooth: smooth) }
     }
 
     /// 有全屏盖上来的页面（播放器、预告片、刷视频页）已经整个挡住 App：胶囊看不见，不取样。
@@ -802,13 +866,12 @@ final class NavAmbient {
     }
 
     /// 一段画面的平均色 → 反光的颜色：饱和度 × 1.35、亮度提一点；暗的地方（亮度低于 0.08）不发光
-    private static func glow(_ c: SIMD4<Double>) -> Color {
+    private static func glow(_ c: SIMD4<Double>) -> CGColor {
         let ui = UIColor(red: c.x, green: c.y, blue: c.z, alpha: 1)
         var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
         ui.getHue(&h, saturation: &s, brightness: &b, alpha: &a)
         let alpha = min(1, max(0, (b - 0.08) / 0.25))
-        return Color(hue: Double(h), saturation: Double(min(1, s * 1.35)), brightness: Double(min(1, b * 1.25 + 0.1)))
-            .opacity(Double(alpha) * 0.95)
+        return UIColor(hue: h, saturation: min(1, s * 1.35), brightness: min(1, b * 1.25 + 0.1), alpha: alpha * 0.95).cgColor
     }
 }
 
