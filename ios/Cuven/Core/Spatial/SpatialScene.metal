@@ -281,6 +281,35 @@ kernel void ss_glow_build(texture2d<float, access::sample> Y [[texture(0)]],
     out.write(float4(acc / 16.0, 1.0), gid);
 }
 
+/// 柔光小图再模糊一遍（rgba，可分离，半径 r）：黑边里离画面远的地方用
+kernel void ss_blur4_h(texture2d<float, access::read> src [[texture(0)]],
+                       texture2d<float, access::write> dst [[texture(1)]],
+                       constant int &radius [[buffer(0)]],
+                       uint2 gid [[thread_position_in_grid]]) {
+    int w = int(src.get_width());
+    int h = int(src.get_height());
+    if (int(gid.x) >= w || int(gid.y) >= h) return;
+    float4 s = float4(0.0);
+    for (int d = -radius; d <= radius; d++) {
+        s += src.read(uint2(clamp(int(gid.x) + d, 0, w - 1), gid.y));
+    }
+    dst.write(s / float(2 * radius + 1), gid);
+}
+
+kernel void ss_blur4_v(texture2d<float, access::read> src [[texture(0)]],
+                       texture2d<float, access::write> dst [[texture(1)]],
+                       constant int &radius [[buffer(0)]],
+                       uint2 gid [[thread_position_in_grid]]) {
+    int w = int(src.get_width());
+    int h = int(src.get_height());
+    if (int(gid.x) >= w || int(gid.y) >= h) return;
+    float4 s = float4(0.0);
+    for (int d = -radius; d <= radius; d++) {
+        s += src.read(uint2(gid.x, clamp(int(gid.y) + d, 0, h - 1)));
+    }
+    dst.write(s / float(2 * radius + 1), gid);
+}
+
 kernel void ss_box_h(texture2d<float, access::read> src [[texture(0)]],
                      texture2d<float, access::write> dst [[texture(1)]],
                      constant int &radius [[buffer(0)]],
@@ -519,33 +548,35 @@ static float3 ss_video_ext(texture2d<float, access::sample> Y, texture2d<float, 
     return mix(m, ss_glow(glow, clamp(u, 0.0, 1.0)), k);
 }
 
-/// 画面框外面（黑边）：最远那一层延伸出来的柔光，沿着框边模糊（离得越远越宽），离框越远越暗
-static float3 ss_ambient(float2 q, texture2d<float, access::sample> glow, constant SSDraw &D) {
+/// 画面框外面（黑边）：最远那一层延伸出来的柔光，离框越远越模糊（换成预先模糊好的那张）、越暗。
+/// 每个像素只取 6 次（iPad 上看宽银幕片，黑边快占半个屏，120 帧时省得多）
+static float3 ss_ambient(float2 q, texture2d<float, access::sample> glow, texture2d<float, access::sample> soft,
+                         constant SSDraw &D) {
     float2 ug = clamp(ss_source(q, 0.0, D), 0.0, 1.0);
     float2 outside = max(max(-q, q - 1.0), float2(0.0));
     float away = length(outside * D.rect.zw) / max(D.rect.z, D.rect.w);
-    float spread = 0.02 + away * 1.6;
-    float2 along = outside.y >= outside.x ? float2(1.0, 0.0) : float2(0.0, D.rect.z / D.rect.w);
-    float3 acc = float3(0.0);
-    float wsum = 0.0;
-    for (int k = -4; k <= 4; k++) {
-        float wk = exp(-float(k * k) / 6.25);
-        acc += ss_glow(glow, clamp(ug + along * (float(k) * 0.25 * spread), 0.0, 1.0)) * wk;
-        wsum += wk;
-    }
-    return acc / wsum * D.extra.z * exp(-away * D.extra.w);
+    float3 near = ss_glow(glow, ug);
+    float3 far = soft.sample(ssLinear, ug, level(0)).rgb;
+    return mix(near, far, smoothstep(0.0, 0.12, away)) * D.extra.z * exp(-away * D.extra.w);
 }
 
-/// 画面边上 4% 的深度渐变到屏幕那一层（零视差）：不裁切画面，边上也基本不露出片源外面
+/// 画面边上 8% 的背景深度渐变到屏幕那一层（零视差）：不裁切画面，边上也基本不露出片源外面
+/// （验证台上比过：4% 时零视差放在主体上、背景挪得多，边上镜像延伸的那一条会拉丝；两边一起收时近物会被拉歪，所以只收背景）
 static float ss_ramp(float2 u) {
     float e = min(min(u.x, 1.0 - u.x), min(u.y, 1.0 - u.y));
-    return smoothstep(0.0, 0.04, e);
+    return smoothstep(0.0, 0.08, e);
 }
 
-/// 一点的深度（乘上「深度用多少」，再按 ss_ramp 往屏幕那一层收）
+/// 单边：只把比屏幕那一层远的（背景，跟着头走、一挪就露出片源外面）在边上往屏幕那一层收；
+/// 近处的东西照常（被画面切掉一半的近物——过肩镜头的肩膀、桌边的花瓶——不会被拉歪）
+static float ss_pin(float d, float ws, float2 u) {
+    return d < ws ? mix(ws, d, ss_ramp(u)) : d;
+}
+
+/// 一点的深度（乘上「深度用多少」，再按 ss_pin 在边上收背景）
 static float ss_dep(texture2d<float, access::sample> T, float2 u, constant SSDraw &D) {
     float k = D.head.w;
-    return mix(D.shape.y * k, T.sample(ssLinear, u, level(0)).r * k, ss_ramp(u));
+    return ss_pin(T.sample(ssLinear, u, level(0)).r * k, D.shape.y * k, u);
 }
 
 /// 画面框里的一个点（rgb + 看见的那个面的深度）
@@ -616,7 +647,8 @@ static float4 ss_shade(float2 q, constant SSDraw &D,
         float3 fill = color.sample(ssLinear, ub, level(0)).rgb;
         // 再找真实的画面：这个洞里该是「断层远那一边」那一层。它要是没被挡住会在 source(q, d远)；从那里往远的一侧挪
         // 「这一刻被拉开的量」= 紧挨着洞的那条真实画面。试 3 个距离，深度和远侧对得上才用
-        float2 pl = mix(float2(ws), plateau.sample(ssLinear, u, level(0)).rg * k, ss_ramp(u));
+        float2 pr = plateau.sample(ssLinear, u, level(0)).rg * k;
+        float2 pl = float2(ss_pin(pr.r, ws, u), ss_pin(pr.g, ws, u));
         float dfar = pl.g;
         float side = dMinus > dPlus ? 1.0 : -1.0;
         float2 l = ss_source(q, dfar, D);
@@ -650,12 +682,13 @@ fragment float4 ss_scene(SSVertexOut in [[stage_in]],
                          texture2d<float, access::sample> color [[texture(4)]],
                          texture2d<float, access::sample> range [[texture(5)]],
                          texture2d<float, access::sample> glow [[texture(6)]],
-                         texture2d<float, access::sample> plateau [[texture(7)]]) {
+                         texture2d<float, access::sample> plateau [[texture(7)]],
+                         texture2d<float, access::sample> soft [[texture(8)]]) {
     float2 q = (in.position.xy - D.rect.xy) / D.rect.zw;
     bool outside = q.x < 0.0 || q.x > 1.0 || q.y < 0.0 || q.y > 1.0;
     float4 res;
     if (outside) {
-        res = float4(D.view.w > 0.5 ? float3(0.0) : ss_ambient(q, glow, D), -1.0);
+        res = float4(D.view.w > 0.5 ? float3(0.0) : ss_ambient(q, glow, soft, D), -1.0);
     } else {
         res = ss_shade(q, D, Y, C, depth, back, color, range, glow, plateau);
     }

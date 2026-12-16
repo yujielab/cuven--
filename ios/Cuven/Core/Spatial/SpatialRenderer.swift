@@ -103,6 +103,8 @@ final class SpatialGPU: @unchecked Sendable {
     let blurRGH: any MTLComputePipelineState
     let blurRGV: any MTLComputePipelineState
     let snap: any MTLComputePipelineState
+    let blur4H: any MTLComputePipelineState
+    let blur4V: any MTLComputePipelineState
     let rangeDown: any MTLComputePipelineState
     let rangeH: any MTLComputePipelineState
     let rangeV: any MTLComputePipelineState
@@ -134,13 +136,13 @@ final class SpatialGPU: @unchecked Sendable {
               let k6 = kernel("ss_glow_build"), let k7 = kernel("ss_box_h"), let k8 = kernel("ss_box_v"),
               let k9 = kernel("ss_upsample"), let k10 = kernel("ss_bg_seed"), let k11 = kernel("ss_pull"),
               let k12 = kernel("ss_push"), let k13 = kernel("ss_blur_rg_h"), let k14 = kernel("ss_blur_rg_v"),
-              let k15 = kernel("ss_snap") else { return nil }
+              let k15 = kernel("ss_snap"), let k16 = kernel("ss_blur4_h"), let k17 = kernel("ss_blur4_v") else { return nil }
         device = dev
         queue = q
         cache = c
         library = lib
         depthNorm = k0; fgSeed = k1; plateau = k2; rangeDown = k3; rangeH = k4; rangeV = k5; glowBuild = k6
-        boxH = k7; boxV = k8; upsample = k9; bgSeed = k10; pull = k11; push = k12; blurRGH = k13; blurRGV = k14; snap = k15
+        boxH = k7; boxV = k8; upsample = k9; bgSeed = k10; pull = k11; push = k12; blurRGH = k13; blurRGV = k14; snap = k15; blur4H = k16; blur4V = k17
         q.label = "cuven.spatial"
     }
 
@@ -201,8 +203,9 @@ final class SpatialDepth: @unchecked Sendable {
         let color: any MTLTexture
         /// 附近最近、最远的深度（1/4 分辨率，rg）
         let range: any MTLTexture
-        /// 画面缩成的一小张（框外柔光）
+        /// 画面缩成的一小张（框外柔光）和它再模糊一遍的那张
         let glow: any MTLTexture
+        let soft: any MTLTexture
         /// 附近的前景平台（r，最近）和断层远侧（g，最远）深度（低分辨率）
         let plateau: any MTLTexture
         /// 主体所在的深度（零视差放在这里：主体基本不动，背景在后面挪；时间上平滑过，切镜头重来）
@@ -219,6 +222,7 @@ final class SpatialDepth: @unchecked Sendable {
         let color: any MTLTexture
         let range: any MTLTexture
         let glow: any MTLTexture
+        let soft: any MTLTexture
         let plateau: any MTLTexture
     }
 
@@ -243,6 +247,7 @@ final class SpatialDepth: @unchecked Sendable {
     private var rgA: (any MTLTexture)?
     private var rgB: (any MTLTexture)?
     private var hiTmp: (any MTLTexture)?
+    private var glowTmp: (any MTLTexture)?
     private var plane: Float = 0.5
     private var width = 0
     private var height = 0
@@ -315,8 +320,9 @@ final class SpatialDepth: @unchecked Sendable {
             cut = diff / Float(thumb.count) > 0.16
         }
         thumb = stats.thumb
-        // 主体平面：中间 60% 里深度的 75 分位，往后让一点（主体略微浮出屏幕），夹在 0.3…0.75
-        let target = min(0.75, max(0.3, stats.subject - 0.05))
+        // 主体平面：中间 60% 里深度的 75 分位，往后让一点（主体略微浮出屏幕），夹在 0.3…0.55
+        // （验证台上比过：放到 0.7 以上时背景挪得太多，画面边上会拉丝；0.55 以下主体照样稳、边上干净）
+        let target = min(0.55, max(0.3, stats.subject - 0.05))
         if cut {
             lo = stats.lo
             hi = stats.hi
@@ -330,7 +336,7 @@ final class SpatialDepth: @unchecked Sendable {
         let span = max(hi - lo, 1e-4)
 
         guard !slots.isEmpty, let raw, let tmpA, let rangeA, let rangeB, let seed, !pulled.isEmpty,
-              let seedLow, !pulledLow.isEmpty, let bgLow, let rgA, let rgB, let hiTmp,
+              let seedLow, !pulledLow.isEmpty, let bgLow, let rgA, let rgB, let hiTmp, let glowTmp,
               let planes = gpu.planes(of: frame, tenBit: color.tenBit),
               let cb = gpu.queue.makeCommandBuffer(), let enc = cb.makeComputeCommandEncoder() else { done(nil); return }
         let slot = slots[ring]
@@ -409,6 +415,16 @@ final class SpatialDepth: @unchecked Sendable {
         enc.setTexture(slot.glow, index: 2)
         enc.setBytes(&prep, length: prepSize, index: 0)
         gpu.dispatch(enc, gpu.glowBuild, slot.glow.width, slot.glow.height)
+        // 再模糊一遍（半径约小图宽的 1/10）：黑边里离画面远的地方用，渲染时每个像素只取一次
+        var spread = Int32(max(2, slot.glow.width / 10))
+        enc.setTexture(slot.glow, index: 0)
+        enc.setTexture(glowTmp, index: 1)
+        enc.setBytes(&spread, length: 4, index: 0)
+        gpu.dispatch(enc, gpu.blur4H, slot.glow.width, slot.glow.height)
+        enc.setTexture(glowTmp, index: 0)
+        enc.setTexture(slot.soft, index: 1)
+        enc.setBytes(&spread, length: 4, index: 0)
+        gpu.dispatch(enc, gpu.blur4V, slot.glow.width, slot.glow.height)
 
         // 7. 背景颜色（2 倍）：前景那些地方挖掉，推拉补上（墙上实在找不到真实画面时用）
         enc.setTexture(planes.y, index: 0)
@@ -423,7 +439,7 @@ final class SpatialDepth: @unchecked Sendable {
 
         previous = slot.low
         let result = Result(pts: pts, depth: slot.depth, back: slot.back, color: slot.color, range: slot.range, glow: slot.glow,
-                            plateau: slot.plateau, plane: plane, crop: crop, cut: cut)
+                            soft: slot.soft, plateau: slot.plateau, plane: plane, crop: crop, cut: cut)
         let holders = planes.holders
         cb.addCompletedHandler { b in
             // 片源帧和它的纹理撑到 GPU 用完
@@ -554,6 +570,7 @@ final class SpatialDepth: @unchecked Sendable {
         seedLow = gpu.texture(.rgba16Float, w, h)
         bgLow = gpu.texture(.rgba16Float, w, h)
         hiTmp = gpu.texture(.r16Float, hw, hh)
+        glowTmp = gpu.texture(.rgba16Float, gw, gh)
         rangeA = gpu.texture(.rg16Float, rw, rh)
         rangeB = gpu.texture(.rg16Float, rw, rh)
         seed = gpu.texture(.rgba16Float, hw, hh)
@@ -561,8 +578,8 @@ final class SpatialDepth: @unchecked Sendable {
             guard let l = gpu.texture(.r16Float, w, h), let d = gpu.texture(.r16Float, hw, hh),
                   let b = gpu.texture(.r16Float, w, h), let c = gpu.texture(.rgba16Float, hw, hh),
                   let r = gpu.texture(.rg16Float, rw, rh), let g = gpu.texture(.rgba16Float, gw, gh),
-                  let p = gpu.texture(.rg16Float, w, h) else { return nil }
-            return Slot(low: l, depth: d, back: b, color: c, range: r, glow: g, plateau: p)
+                  let p = gpu.texture(.rg16Float, w, h), let sg = gpu.texture(.rgba16Float, gw, gh) else { return nil }
+            return Slot(low: l, depth: d, back: b, color: c, range: r, glow: g, soft: sg, plateau: p)
         }
         pulled = []
         filled = []
@@ -596,7 +613,7 @@ final class SpatialDepth: @unchecked Sendable {
         previous = nil
         haveRange = false
         thumb = []
-        return raw != nil && tmpA != nil && rgA != nil && rgB != nil && seedLow != nil && bgLow != nil && hiTmp != nil
+        return raw != nil && tmpA != nil && rgA != nil && rgB != nil && seedLow != nil && bgLow != nil && hiTmp != nil && glowTmp != nil
             && rangeA != nil && rangeB != nil && seed != nil && !pulledLow.isEmpty
             && slots.count == 4 && !pulled.isEmpty
     }
@@ -644,6 +661,7 @@ final class SpatialRenderer {
     private var failures = 0
     /// 最近一张柔光小图（拖过进度条、深度还没好时框外先用它）
     private var lastGlow: (any MTLTexture)?
+    private var lastSoft: (any MTLTexture)?
     /// 片源里真正的画面（去掉烧进去的黑边；x、y、宽、高，0…1）
     private var crop = SIMD4<Float>(0, 0, 1, 1)
     /// 黑边检测：前 2.5 秒里每 3 帧看一次，取最小的那次（亮的镜头会把误判的行排除掉）
@@ -1058,9 +1076,11 @@ final class SpatialRenderer {
         enc.setFragmentTexture(r?.range ?? flat, index: 5)
         enc.setFragmentTexture(r?.glow ?? lastGlow ?? flat, index: 6)
         enc.setFragmentTexture(r?.plateau ?? flat, index: 7)
+        enc.setFragmentTexture(r?.soft ?? lastSoft ?? flat, index: 8)
         enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         enc.endEncoding()
         if let g = r?.glow { lastGlow = g }
+        if let g = r?.soft { lastSoft = g }
         let holders = planes.holders
         let buffer = f.buffer
         cb.addCompletedHandler { _ in
