@@ -1,23 +1,29 @@
+import AVFoundation
 import CoreImage
 import Foundation
 import Observation
+import QuartzCore
 import Vision
 
 /// 烧在画面里的字幕的翻译（用户要求 2026-12-16：翻译字幕上线以后真机截图「没有翻译」——那部剧的英文字幕是烧在画面里的，
-/// 没有字幕文件，按文件翻的那条路用不上）。
-/// 放着的时候每 0.35 秒从画面取一帧，认下面 45% 那块的字（Vision，本机），挑居中、够大的几行连成一句；
-/// 和上一句不一样就交给系统的翻译（ShortWatchView 的 translationTask，本机），译文摆在原来那句上面（两种字都看得到）。
+/// 没有字幕文件，按文件翻的那条路用不上；接着「用算法抵消字幕延迟」）。
+///
+/// 抵消延迟：预读。另开一个静音、不显示的播放器，放同一个地址，跑在正在放的前面 2.5 秒（取最低的清晰度，省流量）。
+/// 从它的画面认下面 45% 那块的字（Vision，本机），挑居中、够大的几行连成一句，记成时间轴——这一句从第几秒到第几秒；
+/// 新的一句一认出来就交给系统的翻译（ShortWatchView 的 translationTask，本机）。认字、翻译加起来零点几秒，
+/// 2.5 秒绰绰有余：放到那一秒时译文早就好了，跟着原文同时出、同时收（起止按两次取帧的中点算，误差几十毫秒）。
+/// 预读那个没跑到前面的时候（刚开始、拖了进度条、网慢），退回认正在放的那一帧（会晚零点几秒）。
 /// · 原文是什么语言：默认英语（用户要求「自动默认为英语翻译」——交给系统自己认的话，短短一句它常认不出，每句都弹「无法自动检测语言」）；
 ///   接连两句都有把握认成别的语言（比如繁体中文）才换过去
-/// · 认出来的已经是选的语言（比如画面里本来就是中文字幕）：接连 3 次这样，这一集就不再认了（省电）
-/// · 好一阵认不出字（没有字幕的片段）：放慢到 1.2 秒一帧，认出字再加快
-/// · 认不准、翻得生硬的时候有：画面里的字是图，不是文字
+/// · 认出来的已经是选的语言（比如画面里本来就是中文字幕）：接连 3 次这样，这一集就不再认了、预读也停（省电）
+/// · 好一阵认不出字（没有字幕的片段）：放慢取帧，认出字再加快
+/// · 代价：视频多下一份（尽量是最低清晰度）、多解一路码、多认字，费一点电和流量
 @MainActor
 @Observable
 final class ShortScreenSubs {
     static let shared = ShortScreenSubs()
 
-    /// 认出来的那句（原文）、译文、原文在画面里的位置（归一化，原点在左上）
+    /// 现在画面上那句（原文）、译文、原文在画面里的位置（归一化，原点在左上）
     private(set) var original: String?
     private(set) var translated: String?
     private(set) var box: CGRect?
@@ -25,7 +31,36 @@ final class ShortScreenSubs {
     private(set) var source = ShortTranslate.english
     private(set) var wantsSession = false
 
-    @ObservationIgnored private var loop: Task<Void, Never>?
+    /// 时间轴上的一句：媒体时间 start 到 end 秒画面里是这句（end 是 nil：还没认到它结束）
+    private struct Entry {
+        var start: Double
+        var end: Double?
+        let text: String
+        var box: CGRect
+    }
+
+    /// 预读跑在前面多少秒（媒体时间）
+    static let lead = 2.5
+
+    private let reader: AVPlayer = {
+        let p = AVPlayer()
+        p.isMuted = true
+        p.allowsExternalPlayback = false
+        p.preventsDisplaySleepDuringVideoPlayback = false
+        return p
+    }()
+    @ObservationIgnored private var readerOutput: AVPlayerItemVideoOutput?
+    @ObservationIgnored private var readerURL: URL?
+    @ObservationIgnored private var timeline: [Entry] = []
+    /// 时间轴里还没结束的那一句、认到了第几秒（媒体时间）、上一次没认出字是第几秒
+    @ObservationIgnored private var open: Int?
+    @ObservationIgnored private var scanned = -1.0
+    @ObservationIgnored private var missAt: Double?
+    @ObservationIgnored private var misses = 0
+    @ObservationIgnored private var lastMain = 0.0
+
+    @ObservationIgnored private var scanLoop: Task<Void, Never>?
+    @ObservationIgnored private var showLoop: Task<Void, Never>?
     @ObservationIgnored private var requests: AsyncStream<String>.Continuation?
     @ObservationIgnored private var cache: [String: String] = [:]
     @ObservationIgnored private var target: Locale.Language?
@@ -35,13 +70,12 @@ final class ShortScreenSubs {
     @ObservationIgnored private var candidate: Locale.Language?
     @ObservationIgnored private var candidateHits = 0
     @ObservationIgnored private var sameLanguage = 0
-    @ObservationIgnored private var misses = 0
     @ObservationIgnored private var done = false
 
     /// 翻译那边每开一个会话，就从这儿领一条新的请求流（一句原文一个请求）
     func makeRequests() -> AsyncStream<String> {
         requests?.finish()
-        let (stream, cont) = AsyncStream<String>.makeStream(bufferingPolicy: .bufferingNewest(4))
+        let (stream, cont) = AsyncStream<String>.makeStream(bufferingPolicy: .bufferingNewest(8))
         requests = cont
         // 会话开起来之前认出来的那几句
         for t in pending where cache[t] == nil { cont.yield(t) }
@@ -56,16 +90,12 @@ final class ShortScreenSubs {
         if original == text { translated = out }
     }
 
-    /// 开始认（drama：哪一部；episode：哪一集。换了一集从头认，换了一部原文语言也回到英语）
+    /// 开始认（drama：哪一部；episode：哪一集。换了一集时间轴从头来，换了一部原文语言也回到英语）
     func start(playback: ShortPlayback, lang: String, drama: String, episode: Int) {
         let key = "\(drama)|\(episode)"
         if key != episodeKey {
             episodeKey = key
-            clear()
-            sameLanguage = 0
-            misses = 0
-            done = false
-            pending = []
+            resetEpisode()
         }
         if drama != dramaKey {
             dramaKey = drama
@@ -75,52 +105,191 @@ final class ShortScreenSubs {
             cache = [:]
         }
         target = ShortTranslate.target(lang)
-        guard loop == nil else { return }
-        loop = Task { @MainActor [weak self] in
-            while !Task.isCancelled {
-                guard let self else { return }
-                await self.sample(playback)
-                try? await Task.sleep(for: .milliseconds(self.misses > 15 ? 1200 : 350))
+        if scanLoop == nil {
+            scanLoop = Task { @MainActor [weak self] in
+                while !Task.isCancelled {
+                    guard let self else { return }
+                    await self.scan(playback)
+                    try? await Task.sleep(for: .milliseconds(self.misses > 15 ? 300 : 150))
+                }
+            }
+        }
+        if showLoop == nil {
+            showLoop = Task { @MainActor [weak self] in
+                while !Task.isCancelled {
+                    self?.show(playback)
+                    try? await Task.sleep(for: .milliseconds(50))
+                }
             }
         }
     }
 
     func stop() {
-        loop?.cancel()
-        loop = nil
+        scanLoop?.cancel()
+        scanLoop = nil
+        showLoop?.cancel()
+        showLoop = nil
         requests?.finish()
         requests = nil
         pending = []
         wantsSession = false
+        episodeKey = ""
+        resetEpisode()
+    }
+
+    private func resetEpisode() {
+        stopReader()
+        timeline = []
+        open = nil
+        scanned = -1
+        missAt = nil
+        misses = 0
+        sameLanguage = 0
+        done = false
+        pending = []
         clear()
     }
 
     private func clear() {
-        original = nil
-        translated = nil
-        box = nil
+        if original != nil { original = nil }
+        if translated != nil { translated = nil }
+        if box != nil { box = nil }
     }
 
-    private func sample(_ playback: ShortPlayback) async {
-        guard !done, playback.state == .playing, let frame = playback.currentFrame() else { return }
+    // MARK: 预读
+
+    private func stopReader() {
+        reader.pause()
+        reader.replaceCurrentItem(with: nil)
+        readerOutput = nil
+        readerURL = nil
+    }
+
+    /// 从正在放的位置开始预读；先快放（最快 2 倍）追到前面去
+    private func startReader(_ url: URL, at t: Double) {
+        readerURL = url
+        let item = AVPlayerItem(url: url)
+        item.preferredPeakBitRate = 800_000
+        item.preferredMaximumResolution = CGSize(width: 540, height: 960)
+        item.preferredForwardBufferDuration = 6
+        let out = AVPlayerItemVideoOutput(pixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
+        item.add(out)
+        readerOutput = out
+        reader.replaceCurrentItem(with: item)
+        reader.seek(to: CMTime(seconds: max(0, t), preferredTimescale: 600), toleranceBefore: .zero,
+                    toleranceAfter: CMTime(seconds: 0.5, preferredTimescale: 600))
+        reader.rate = 2
+    }
+
+    /// 让预读一直跑在正在放的前面 lead 秒：落后了快放追（最快 2 倍）、太前了停下等、拖了进度条直接挪过去
+    private func steer(_ playback: ShortPlayback, main t: Double) {
+        guard let url = playback.currentURL else { return }
+        if url != readerURL {
+            startReader(url, at: t)
+            return
+        }
+        guard reader.currentItem?.status == .readyToPlay else { return }
+        let r = reader.currentTime().seconds
+        guard r.isFinite else { return }
+        let ahead = r - t
+        let pace = Double(max(playback.player.rate, 1))
+        if ahead < -1 || ahead > Self.lead + 8 {
+            reader.seek(to: CMTime(seconds: t, preferredTimescale: 600), toleranceBefore: .zero,
+                        toleranceAfter: CMTime(seconds: 0.5, preferredTimescale: 600))
+            reader.rate = 2
+            return
+        }
+        let want: Float
+        if ahead < Self.lead - 0.4 {
+            want = Float(min(2, pace * 1.6))
+        } else if ahead > Self.lead + 1.5 || (playback.player.rate == 0 && ahead >= Self.lead) {
+            want = 0
+        } else {
+            want = Float(min(2, pace))
+        }
+        if reader.rate != want { reader.rate = want }
+    }
+
+    /// 预读那个这一刻的画面（跑在正在放的前面才要）
+    private func readerFrame(after main: Double) -> (CVPixelBuffer, Double)? {
+        guard let out = readerOutput, reader.currentItem?.status == .readyToPlay else { return nil }
+        let at = out.itemTime(forHostTime: CACurrentMediaTime())
+        let t = at.seconds
+        guard t.isFinite, t > main + 0.3, out.hasNewPixelBuffer(forItemTime: at),
+              let pb = out.copyPixelBuffer(forItemTime: at, itemTimeForDisplay: nil) else { return nil }
+        return (pb, t)
+    }
+
+    // MARK: 认字、记时间轴
+
+    private func scan(_ playback: ShortPlayback) async {
+        guard !done else { return }
+        let main = playback.player.currentTime().seconds
+        guard main.isFinite, playback.state == .playing || playback.state == .loading else { return }
+        // 拖了进度条（往回拖、往前跳）：时间轴留着，从新位置接着认
+        if main < lastMain - 1 || main > lastMain + 4 {
+            if let i = open { timeline[i].end = timeline[i].end ?? lastMain }
+            open = nil
+            scanned = main - 0.05
+            missAt = nil
+        }
+        lastMain = main
+        steer(playback, main: main)
+        let picked: (CVPixelBuffer, Double)?
+        if let ahead = readerFrame(after: main) {
+            picked = ahead
+        } else if playback.state == .playing, let pb = playback.currentFrame() {
+            picked = (pb, main)
+        } else {
+            picked = nil
+        }
+        guard let picked, picked.1 > scanned + 0.04 else { return }
+        let frame = picked.0
+        let t = picked.1
+        let prev = scanned
         let found = await Task.detached(priority: .userInitiated) { Self.read(frame) }.value
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, !done else { return }
+        record(found, at: t, previous: prev)
+    }
+
+    /// 一帧认出来的字记进时间轴。一句的起止取「上一次取帧」和「这一次取帧」的中点（真正换字的那一刻在两次之间）
+    private func record(_ found: Found?, at t: Double, previous: Double) {
+        let edge = previous >= 0 && t - previous < 1 ? (previous + t) / 2 : t
+        scanned = t
         guard let found else {
             misses += 1
-            // 两帧都没字：那句过去了
-            if misses >= 2 { clear() }
+            if misses == 1 { missAt = edge }
+            // 接连两帧都没字：那句到第一次没字的时候就结束了
+            if misses >= 2, let i = open {
+                timeline[i].end = missAt ?? edge
+                open = nil
+            }
             return
         }
         misses = 0
-        if let cur = original, Self.similar(cur, found.text) {
-            box = found.box
+        let gapStart = missAt
+        missAt = nil
+        if let i = open {
+            if Self.similar(timeline[i].text, found.text) {
+                timeline[i].box = found.box
+                return
+            }
+            timeline[i].end = gapStart ?? edge
+            open = nil
+        }
+        // 倒回去重看：认过的同一句接着用
+        if let j = timeline.lastIndex(where: { $0.start <= t + 0.3 && ($0.end ?? .infinity) >= t - 0.3 && Self.similar($0.text, found.text) }) {
+            if let e = timeline[j].end, e < t { timeline[j].end = nil }
+            open = j
             return
         }
         let lang = ShortTranslate.detect(found.text)
-        if let t = target, let lang, ShortTranslate.same(lang, t) {
+        if let want = target, let lang, ShortTranslate.same(lang, want) {
             sameLanguage += 1
-            if sameLanguage >= 3 { done = true }
-            clear()
+            if sameLanguage >= 3 {
+                done = true
+                stopReader()
+            }
             return
         }
         sameLanguage = 0
@@ -137,21 +306,32 @@ final class ShortScreenSubs {
             candidate = nil
             candidateHits = 0
         }
-        original = found.text
-        box = found.box
-        if let hit = cache[found.text] {
-            translated = hit
-        } else {
-            translated = nil
+        timeline.append(Entry(start: gapStart ?? edge, end: nil, text: found.text, box: found.box))
+        open = timeline.count - 1
+        if cache[found.text] == nil {
             wantsSession = true
-            if let r = requests { r.yield(found.text) } else { pending = Array((pending + [found.text]).suffix(4)) }
+            if let r = requests { r.yield(found.text) } else { pending = Array((pending + [found.text]).suffix(8)) }
         }
+    }
+
+    /// 按正在放的那一秒，从时间轴里挑出这一刻的那句（提前 40 毫秒，抵掉画面上屏的那一点时间）
+    private func show(_ playback: ShortPlayback) {
+        let t = playback.player.currentTime().seconds + 0.04
+        guard t.isFinite, let e = timeline.last(where: { $0.start <= t && t < ($0.end ?? .infinity) }) else {
+            clear()
+            return
+        }
+        if original != e.text { original = e.text }
+        if box != e.box { box = e.box }
+        let out = cache[e.text]
+        if translated != out { translated = out }
     }
 
     struct Found: Sendable {
         let text: String
         let box: CGRect
     }
+
 
     /// 认一帧下面 45% 那块的字：中心在 15%～85% 之间（角上的台标、水印不要）、置信度够的行，
     /// 取最靠下的那一组（上下挨着的几行连起来）

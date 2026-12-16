@@ -830,6 +830,9 @@ final class ShortPlayback {
         frames = nil
     }
 
+    /// 正在放的这个地址（预读画面里的字幕用同一个，见 ShortScreenSubs）
+    var currentURL: URL? { index < urls.count ? urls[index] : nil }
+
     /// 正在放的这一帧（没有新的一帧就是 nil）
     func currentFrame() -> CVPixelBuffer? {
         guard let out = frames else { return nil }
