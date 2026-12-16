@@ -1,6 +1,5 @@
 import CoreImage
 import Foundation
-import NaturalLanguage
 import Observation
 import Vision
 
@@ -8,6 +7,8 @@ import Vision
 /// 没有字幕文件，按文件翻的那条路用不上）。
 /// 放着的时候每 0.35 秒从画面取一帧，认下面 45% 那块的字（Vision，本机），挑居中、够大的几行连成一句；
 /// 和上一句不一样就交给系统的翻译（ShortWatchView 的 translationTask，本机），译文摆在原来那句上面（两种字都看得到）。
+/// · 原文是什么语言：默认英语（用户要求「自动默认为英语翻译」——交给系统自己认的话，短短一句它常认不出，每句都弹「无法自动检测语言」）；
+///   接连两句都有把握认成别的语言（比如繁体中文）才换过去
 /// · 认出来的已经是选的语言（比如画面里本来就是中文字幕）：接连 3 次这样，这一集就不再认了（省电）
 /// · 好一阵认不出字（没有字幕的片段）：放慢到 1.2 秒一帧，认出字再加快
 /// · 认不准、翻得生硬的时候有：画面里的字是图，不是文字
@@ -20,12 +21,19 @@ final class ShortScreenSubs {
     private(set) var original: String?
     private(set) var translated: String?
     private(set) var box: CGRect?
+    /// 原文按什么语言翻（默认英语）；认出第一句要翻的字以后才要翻译会话（没字幕的剧不去问系统下载语言包）
+    private(set) var source = ShortTranslate.english
+    private(set) var wantsSession = false
 
     @ObservationIgnored private var loop: Task<Void, Never>?
     @ObservationIgnored private var requests: AsyncStream<String>.Continuation?
     @ObservationIgnored private var cache: [String: String] = [:]
-    @ObservationIgnored private var target: NLLanguage?
+    @ObservationIgnored private var target: Locale.Language?
     @ObservationIgnored private var episodeKey = ""
+    @ObservationIgnored private var dramaKey = ""
+    @ObservationIgnored private var pending: [String] = []
+    @ObservationIgnored private var candidate: Locale.Language?
+    @ObservationIgnored private var candidateHits = 0
     @ObservationIgnored private var sameLanguage = 0
     @ObservationIgnored private var misses = 0
     @ObservationIgnored private var done = false
@@ -35,6 +43,9 @@ final class ShortScreenSubs {
         requests?.finish()
         let (stream, cont) = AsyncStream<String>.makeStream(bufferingPolicy: .bufferingNewest(4))
         requests = cont
+        // 会话开起来之前认出来的那几句
+        for t in pending where cache[t] == nil { cont.yield(t) }
+        pending = []
         return stream
     }
 
@@ -45,16 +56,25 @@ final class ShortScreenSubs {
         if original == text { translated = out }
     }
 
-    /// 开始认（key：哪一集；换了一集从头来）
-    func start(playback: ShortPlayback, lang: String, key: String) {
+    /// 开始认（drama：哪一部；episode：哪一集。换了一集从头认，换了一部原文语言也回到英语）
+    func start(playback: ShortPlayback, lang: String, drama: String, episode: Int) {
+        let key = "\(drama)|\(episode)"
         if key != episodeKey {
             episodeKey = key
             clear()
             sameLanguage = 0
             misses = 0
             done = false
+            pending = []
         }
-        target = Self.language(lang)
+        if drama != dramaKey {
+            dramaKey = drama
+            source = ShortTranslate.english
+            candidate = nil
+            candidateHits = 0
+            cache = [:]
+        }
+        target = ShortTranslate.target(lang)
         guard loop == nil else { return }
         loop = Task { @MainActor [weak self] in
             while !Task.isCancelled {
@@ -68,6 +88,10 @@ final class ShortScreenSubs {
     func stop() {
         loop?.cancel()
         loop = nil
+        requests?.finish()
+        requests = nil
+        pending = []
+        wantsSession = false
         clear()
     }
 
@@ -92,20 +116,35 @@ final class ShortScreenSubs {
             box = found.box
             return
         }
-        if let t = target, Self.detect(found.text) == t {
+        let lang = ShortTranslate.detect(found.text)
+        if let t = target, let lang, ShortTranslate.same(lang, t) {
             sameLanguage += 1
             if sameLanguage >= 3 { done = true }
             clear()
             return
         }
         sameLanguage = 0
+        // 有把握认成别的语言、接连两句都这样：按那种语言翻（换一个翻译会话）
+        if let lang, !ShortTranslate.same(lang, source) {
+            if let c = candidate, ShortTranslate.same(c, lang) { candidateHits += 1 } else { candidate = lang; candidateHits = 1 }
+            if candidateHits >= 2 {
+                source = lang
+                cache = [:]
+                candidate = nil
+                candidateHits = 0
+            }
+        } else {
+            candidate = nil
+            candidateHits = 0
+        }
         original = found.text
         box = found.box
         if let hit = cache[found.text] {
             translated = hit
         } else {
             translated = nil
-            requests?.yield(found.text)
+            wantsSession = true
+            if let r = requests { r.yield(found.text) } else { pending = Array((pending + [found.text]).suffix(4)) }
         }
     }
 
@@ -172,25 +211,5 @@ final class ShortScreenSubs {
             swap(&prev, &cur)
         }
         return prev[b.count]
-    }
-
-    nonisolated static func detect(_ text: String) -> NLLanguage? {
-        let r = NLLanguageRecognizer()
-        r.processString(text)
-        return r.dominantLanguage
-    }
-
-    /// App 里选的语言（zh / zht / en / ja / ko / id / th）
-    static func language(_ lang: String) -> NLLanguage? {
-        switch lang {
-        case "zh": return .simplifiedChinese
-        case "zht": return .traditionalChinese
-        case "en": return .english
-        case "ja": return .japanese
-        case "ko": return .korean
-        case "id": return .indonesian
-        case "th": return .thai
-        default: return nil
-        }
     }
 }

@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import NaturalLanguage
 import Observation
 import QuartzCore
 import Translation
@@ -148,6 +149,9 @@ final class ShortsStore {
     private(set) var subtitlesOn: Bool
     /// 字幕不是选的语言时，在本机翻成选的语言（用户要求 2026-12-16「加入翻译字幕」）
     private(set) var translateSubs: Bool
+    /// 这次打开 App 以后翻不了（系统问下载语言包时关掉了、这对语言不支持）：不再一句一句地问（用户反馈「重复弹出」），
+    /// 点「翻译」再试；不存
+    private(set) var translationBlocked = false
     private(set) var speed: Float
     /// 最近用过的平台（按用的先后，最多 4 家）：选平台那个胶囊里叠着的圆章
     private(set) var recentPlatformIDs: [String]
@@ -260,6 +264,7 @@ final class ShortsStore {
     func select(lang id: String) {
         guard id != lang else { return }
         lang = id
+        translationBlocked = false
         feedCache = [:]
         episodeCache = [:]
         saveUI()
@@ -272,7 +277,12 @@ final class ShortsStore {
 
     func setTranslateSubs(_ on: Bool) {
         translateSubs = on
+        translationBlocked = false
         saveUI()
+    }
+
+    func blockTranslation() {
+        translationBlocked = true
     }
 
     func setSpeed(_ s: Float) {
@@ -486,6 +496,25 @@ enum ShortTranslate {
         }
     }
 
+    /// 认不出来就当英语（用户要求 2026-12-16「自动默认为英语翻译」：别让系统弹「无法自动检测语言」）
+    static let english = Locale.Language(identifier: "en")
+
+    /// 一段字是什么语言（本机认）：最可能的那种有八成把握、而且能翻，才算；不然 nil
+    static func detect(_ text: String) -> Locale.Language? {
+        let r = NLLanguageRecognizer()
+        r.processString(text)
+        guard let best = r.languageHypotheses(withMaximum: 2).max(by: { $0.value < $1.value }), best.value >= 0.8 else { return nil }
+        switch best.key {
+        case .simplifiedChinese: return Locale.Language(identifier: "zh-Hans")
+        case .traditionalChinese: return Locale.Language(identifier: "zh-Hant")
+        case .english, .japanese, .korean, .indonesian, .thai, .spanish, .portuguese, .french, .german, .italian,
+             .russian, .arabic, .vietnamese, .turkish, .polish, .dutch, .hindi, .ukrainian:
+            return Locale.Language(identifier: best.key.rawValue)
+        default:
+            return nil
+        }
+    }
+
     /// 同一种语言（中文还要看简繁）就不用翻
     static func same(_ a: Locale.Language, _ b: Locale.Language) -> Bool {
         guard let x = a.languageCode, x == b.languageCode else { return false }
@@ -568,6 +597,8 @@ final class ShortPlayback {
     /// 这一集字幕文件标的语言（各家写法不一）、换了一份字幕就加一（翻译跟着重来）
     private(set) var subsLang: String?
     private(set) var subtitleVersion = 0
+    /// 字幕文件里的字是什么语言（按字认的；文件标的认不出来时用）
+    private(set) var cueLanguage: Locale.Language?
     /// 本机翻好的字幕（原文 → 译文；这一集的）、正在翻
     private(set) var translated: [String: String] = [:]
     private(set) var translating = false
@@ -627,6 +658,7 @@ final class ShortPlayback {
         cues = []
         hasSubtitles = false
         subsLang = nil
+        cueLanguage = nil
         translated = [:]
         translating = false
         userPaused = false
@@ -657,6 +689,7 @@ final class ShortPlayback {
                     guard mine == token else { return }
                     cues = loaded
                     hasSubtitles = !loaded.isEmpty
+                    cueLanguage = ShortTranslate.detect(loaded.prefix(40).map(\.text).joined(separator: "\n"))
                     subtitleVersion += 1
                 }
             case .failure(let f):
