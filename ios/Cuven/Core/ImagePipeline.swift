@@ -29,8 +29,6 @@ enum ImageEffect: String, Hashable, Sendable {
     /// 精选电影的大竖卡（3 : 4，用户要求「内部四周向内的渐进式模糊」）：先裁成 3 : 4，四边往里渐进式地糊，
     /// 中间清楚；底下那一截糊得高一点（字标和一行字压在上面）
     case bigCard
-    /// 短剧叠卡画面两边的底：整张高斯模糊、压暗一点（解码时做一次；首页滑动、封面展开时不再实时算模糊）
-    case backdrop
 }
 
 /// 图片：内存缓存（NSCache）+ 磁盘缓存（URLCache）+ 按显示尺寸降采样解码 —— 一屏几十张海报也不吃内存。
@@ -202,25 +200,7 @@ enum ImageEffects {
         case .bottomBlurTall: return bottomBlur(image, clearAbove: 0.46, fullBelow: 0.26)
         case .clipCard: return clipCard(image)
         case .bigCard: return bigCard(image)
-        case .backdrop: return backdrop(image)
         }
-    }
-
-    /// 整张糊掉（按长边 5% 的高斯）、压暗一点、饱和度提一点：当竖版海报两边的底
-    static func backdrop(_ image: UIImage) -> UIImage? {
-        guard let cg = image.cgImage else { return nil }
-        let input = CIImage(cgImage: cg)
-        let r = input.extent
-        guard r.width > 8, r.height > 8 else { return nil }
-        // 先把边缘向外延展，糊的时候四边不会渗进透明、发暗
-        let out = input.clampedToExtent()
-            .applyingGaussianBlur(sigma: Double(max(r.width, r.height)) * 0.05)
-            .applyingFilter("CIColorControls", parameters: [kCIInputBrightnessKey: -0.08, kCIInputSaturationKey: 1.15])
-            .cropped(to: r)
-        let space = cg.colorSpace.flatMap { $0.model == .rgb ? $0 : nil }
-        guard let done = space.flatMap({ context.createCGImage(out, from: r, format: .RGBA8, colorSpace: $0) })
-                ?? context.createCGImage(out, from: r) else { return nil }
-        return UIImage(cgImage: done, scale: image.scale, orientation: image.imageOrientation)
     }
 
     /// 精选电影的大竖卡：裁成 3 : 4（和精选卡同一个裁法：很瘦的竖版主视觉从离顶 8% 往下取，2:3 海报居中取），
