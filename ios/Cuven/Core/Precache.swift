@@ -26,6 +26,15 @@ import UserNotifications
 //   不算在「最多 3 部」里、不会被挤掉，播放时也不删看过的；空间要放得下整部（文件大小 + 留着的那一截）；
 // · 演示数据（UI 测试）时不下。
 
+/// 「预先缓存」开关（账户页「网络」那一组；用户要求 2026-12-16「在设置中加一个 预先缓存开关 允许用户关闭自动下载」），默认开着。
+/// 关掉以后 App 不再自己下任何东西：详情页不再把「播放」换成「预先画面质量处理」；正在后台下的（一半那种）停下来，启动、播放、
+/// 回前台、文件坏了都不再自己接着下；编辑推荐、头图的预告片也不再在后台缓存（TrailerCache）。已经下好的照样能放；
+/// 自己按的「下载」（整部）、自己按的「继续」不受影响。再打开：被它停下的那几部接着下
+enum AutoDownload {
+    static let key = "cuven_auto_download"
+    static var enabled: Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? true }
+}
+
 /// 预先缓存的文件放在哪：Library/Caches/Precache/<影片>/<idh>/…（系统空间吃紧时可以清掉；不进 iCloud 备份）
 enum PrecacheFiles {
     static let root: URL = {
@@ -313,7 +322,7 @@ final class Precache {
     /// 详情页要不要把「播放」换成「预先画面质量处理」：网络速度低于 50%，或者测到的网速不够这部片的码率（留 25% 余量）。
     /// 只给 HLS 的片源（MKV：Worker 重封装成 HLS 的那种），离线、演示数据时不给
     func suggested(name: String, size: Int64?, runtime: Int?) -> Bool {
-        guard !DemoData.enabled, name.lowercased().hasSuffix(".mkv") else { return false }
+        guard AutoDownload.enabled, !DemoData.enabled, name.lowercased().hasSuffix(".mkv") else { return false }
         if NetworkSpeed.current < 50 { return true }
         guard let c = NetworkAuto.shared.last, Date().timeIntervalSince(c.at) < 3600, c.path.online else { return false }
         if c.path.constrained { return true }
@@ -414,6 +423,30 @@ final class Precache {
 
     func delete(path: String) { remove(PrecacheFiles.id(for: path)) }
 
+    /// 「预先缓存」开关变了（账户页）：关掉时把正在下的（一半那种；整部的「下载」不动）停下、记下是哪几部；再打开时那几部接着下
+    func setAuto(_ on: Bool) {
+        let d = UserDefaults.standard
+        var held = Set(d.stringArray(forKey: Self.heldKey) ?? [])
+        if on {
+            for id in held where items[id]?.phase == .paused {
+                items[id]?.phase = .queued
+                kick(id)
+            }
+            held = []
+        } else {
+            for (id, it) in items where !it.isFull && (it.phase == .queued || it.phase == .downloading || it.phase == .preparing) {
+                cancelTasks(id)
+                items[id]?.phase = .paused
+                held.insert(id)
+            }
+        }
+        d.set(Array(held), forKey: Self.heldKey)
+        save()
+        pump()
+    }
+
+    private static let heldKey = "cuven_precache_held"
+
     // MARK: 给播放器用
 
     /// 这部片有预先缓存：返回本机代理的地址（播放器从那儿放：有的从本机出，没有的边取边存），并接着往后下；没有就是 nil
@@ -431,7 +464,8 @@ final class Precache {
         }
         playingID = id
         it.used = Date().timeIntervalSince1970
-        if it.phase == .paused || it.phase == .done || it.phase == .failed { it.phase = .queued }
+        // 「预先缓存」关着：一半那种不再自己接着往后下（已经有的照样从本机放，播放器要的那一段代理照样边转边存）
+        if AutoDownload.enabled || it.isFull, it.phase == .paused || it.phase == .done || it.phase == .failed { it.phase = .queued }
         items[id] = it
         kick(id)
         return URL(string: "http://127.0.0.1:\(port)/c/\(id)/master.m3u8")
@@ -443,7 +477,7 @@ final class Precache {
         let f = plan.files[k]
         guard f.isVideo, abs(f.start - it.cursor) > 0.5 else { return }
         it.cursor = f.start
-        if it.phase == .done { it.phase = .queued }
+        if it.phase == .done, AutoDownload.enabled || it.isFull { it.phase = .queued }
         items[id] = it
         playingID = id
         reconcile(id)
@@ -482,7 +516,7 @@ final class Precache {
     fileprivate func dropped(id: String, rel: String, size: Int64) {
         guard items[id] != nil else { return }
         if cached[id]?.remove(rel) != nil { items[id]?.bytes = max(0, (items[id]?.bytes ?? 0) - size) }
-        if items[id]?.phase == .done { items[id]?.phase = .queued }
+        if items[id]?.phase == .done, AutoDownload.enabled || items[id]?.isFull == true { items[id]?.phase = .queued }
         saveSoon()
         reconcile(id)
         pump()
@@ -548,7 +582,7 @@ final class Precache {
                 items[s.id]?.bytes = max(0, (items[s.id]?.bytes ?? 0) - s.removedBytes)
             }
             // 下好的那一部少了文件：接着补上
-            if !s.removed.isEmpty, items[s.id]?.phase == .done { items[s.id]?.phase = .queued }
+            if !s.removed.isEmpty, items[s.id]?.phase == .done, AutoDownload.enabled || items[s.id]?.isFull == true { items[s.id]?.phase = .queued }
         }
         save()
         Perf.log("precache: verified, \(removed) bad files removed")
@@ -639,6 +673,8 @@ final class Precache {
         for id in items.keys where items[id]?.phase == .queued || items[id]?.phase == .downloading {
             kick(id)
         }
+        // 暂停着的（自己按的暂停、「预先缓存」关着时停下的）：上次排给系统、还在下的取消
+        for id in items.keys where items[id]?.phase == .paused && !(inflight[id]?.isEmpty ?? true) { cancelTasks(id) }
     }
 
     private func playerClosed() {

@@ -110,7 +110,7 @@ final class TrailerCache {
     func start() {
         guard !started, !DemoData.enabled else { return }
         started = true
-        lastTier = Tier.of(NetworkSpeed.current)
+        lastTier = Self.tierNow
         let nc = NotificationCenter.default
         observers = [
             nc.addObserver(forName: .cuvenPlayerPresented, object: nil, queue: .main) { _ in
@@ -183,7 +183,7 @@ final class TrailerCache {
         guard !DemoData.enabled else { return }
         start()
         guard adopted else { return }
-        guard let tier = Tier.of(NetworkSpeed.current) else { return }
+        guard let tier = Self.tierNow else { return }
         let list = wanted
         for (k, t) in tasks {
             let w = list.first { $0.key == k }
@@ -248,6 +248,9 @@ final class TrailerCache {
         return s
     }
 
+    /// 现在该下哪一档：「预先缓存」关着（账户页，AutoDownload）时和省流量一样，不下
+    private static var tierNow: Tier? { AutoDownload.enabled ? Tier.of(NetworkSpeed.current) : nil }
+
     private func bestDone(key: String, hls: String) -> Entry? {
         guard localURL(key: key, hls: hls) != nil else { return nil }
         return entries.filter { $0.key == key && $0.hls == hls && $0.done }.max { $0.level < $1.level }
@@ -259,13 +262,13 @@ final class TrailerCache {
         apply()
     }
 
-    /// 存储一有变化系统就叫（自己存记录也会叫）：只在「网络速度」换了档位时才动
+    /// 存储一有变化系统就叫（自己存记录也会叫）：只在「网络速度」换了档位、「预先缓存」开关变了时才动
     private func speedMaybeChanged() {
-        let tier = Tier.of(NetworkSpeed.current)
+        let tier = Self.tierNow
         guard tier != lastTier else { return }
         lastTier = tier
         if tier == nil {
-            // 调到省流量：没下完的不再下（下好的留着，放起来不费流量）
+            // 调到省流量、关了「预先缓存」：没下完的不再下（下好的留着，放起来不费流量）
             for (k, t) in tasks { t.cancel(); tasks[k] = nil }
             entries.removeAll { !$0.done }
             save()
