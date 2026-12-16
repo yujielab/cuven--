@@ -28,6 +28,33 @@ struct ShortPlatform: Codable, Identifiable, Hashable, Sendable {
     var chinese: Bool { langs.contains { $0.id == "zh" || $0.id == "zht" } }
 }
 
+/// 聚合搜索的结果（用户要求 2026-12-16「增强搜索为聚合统一搜索」）：搜到的按平台一组；没搜到的、出错的、
+/// 为了省额度没搜的（App 上可以点「继续搜」）分开列；quota 是上游今天还剩几次（不知道就没有）
+struct ShortSearchAll: Decodable, Sendable {
+    struct Group: Decodable, Sendable {
+        let platform: String
+        let name: String
+        let items: [ShortDrama]
+    }
+
+    struct Failure: Decodable, Sendable {
+        let platform: String
+        let message: String
+    }
+
+    struct Quota: Decodable, Sendable {
+        let remaining: Double
+        let limit: Double
+    }
+
+    var q: String
+    var results: [Group]
+    var empty: [String]
+    var failed: [Failure]
+    var skipped: [String]
+    var quota: Quota?
+}
+
 struct ShortDrama: Codable, Identifiable, Hashable, Sendable {
     let id: String
     let title: String
@@ -338,6 +365,15 @@ final class ShortsStore {
         case .success(let r): return .success(r.items)
         case .failure(let f): return .failure(f)
         }
+    }
+
+    /// 聚合搜索：一次搜所有开着的平台（后端按当天剩下的额度省着搜，见 ShortSearchAll）。
+    /// prefer：常用的几家（额度不够时先搜它们）；only：只搜这几家（「继续搜」「重试」）；force：自己点的「继续搜」
+    func searchAll(_ text: String, prefer: [String], only: [String]? = nil, force: Bool = false) async -> Result<ShortSearchAll, SecurityAPI.Failure> {
+        var path = "/v1/shorts/search?q=\(q(text))&lang=\(q(lang))&prefer=\(q(prefer.joined(separator: ",")))"
+        if let only { path += "&only=\(q(only.joined(separator: ",")))" }
+        if force { path += "&force=1" }
+        return await SecurityAPI.authedJSON("GET", path, as: ShortSearchAll.self)
     }
 
     func episodes(_ platform: String, _ drama: String) async -> Result<ShortEpisodes, SecurityAPI.Failure> {
