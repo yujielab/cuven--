@@ -11,11 +11,14 @@ import Vision
 // Apple 的空间场景只给照片用，视频没有现成的接口，这里照它的做法自己来，全部在设备上：
 //   1. 深度：每张片源帧交给 Depth Anything V2（Core ML，神经网络引擎，约 30 毫秒；模型见 DepthModel.swift），
 //      出来的相对逆深度按这一帧的分位拉到 0（远）…1（近），和上一张按差异加权混一点压闪烁，切镜头不混；
-//   2. 分层：背景层 = 把前景的轮廓用四周最远的深度吃掉（取最小值再抹平），颜色用推拉补洞从四周的背景补上；
-//      前景层 = 原画面贴在按深度起伏的网格上（518 × 392 格，每格两个三角形）；
-//   3. 视角：按头的位置（HeadTracker），比屏幕远的跟着头走、比屏幕近的反着走；凑近时近的变大远的变小。前景网格里
-//      跨着深度断层、这一刻会被拉开的三角形整个丢掉，露出后面补好的背景（像 Apple 那样只在边上露出一点补出来的东西）；
-//   4. 渲染：Metal，深度测试决定谁挡谁；画面框（按比例放进屏幕的那个框）固定不动当窗框，里面的东西整体放大一点留出挪动的余量。
+//      再按画面亮度联合双边上采样到 2 倍，深度的边贴着画面里真正的轮廓；
+//   2. 分层：背景层 = 把前景的轮廓用四周最远的深度吃掉（取最小值再抹平），颜色用推拉补洞从四周的背景补上（2 倍分辨率）；
+//   3. 视角：按头的位置（HeadTracker），比屏幕远的跟着头走、比屏幕近的反着走；凑近时近的变大远的变小；
+//   4. 渲染（逐像素，SpatialScene.metal 的 ss_scene）：每个屏幕像素沿视差方向由近到远找第一个对得上的面，
+//      落在「断层的墙」上（本来被挡着、这一刻露出来）才换成补好的背景，按拉开的像素平滑混——没有台阶状的锯齿；
+//      画面框外面（黑边）用画面边上延伸出来的柔光铺满，整块屏幕都是场景（全沉浸）。
+// 第 1 版前景是一张按深度起伏的网格、跨断层的三角形整格丢掉：用户截图里尾翼一级一级的锯齿、发动机一带糊，就是那样来的
+// （「使用算法抵抗锯齿和减少画面损失」）；3D 感也不够（「我要全沉浸3D」）：视差量加大约 5 倍、屏幕平面挪到偏远处。
 // 时间对齐：深度要几十毫秒，所以从 AVPlayerItemVideoOutput 往前多取一点（预取 ≈ 深度耗时 × 1.4，60–150 毫秒），
 // 先拿到的帧先做深度，轮到它显示时深度已经好了，前景的边和画面的边对得上；做不过来的帧借时间上最近的那张深度。
 // 刚打开、拖过进度条、深度还没好：整张当最远的一层（就是第 1 步的窗户效果），深度到了以后 0.2 秒左右鼓起来。
@@ -36,7 +39,7 @@ struct SSPrep {
 struct SSDraw {
     var head: SIMD4<Float>
     var shape: SIMD4<Float>
-    var grid: SIMD4<Float>
+    var march: SIMD4<Float>
     var view: SIMD4<Float>
     var rect: SIMD4<Float>
     var range: SIMD4<Float>
@@ -44,6 +47,7 @@ struct SSDraw {
     var toG: SIMD4<Float>
     var toB: SIMD4<Float>
     var flags: SIMD4<Float>
+    var extra: SIMD4<Float>
 }
 
 /// 片源的 YUV 怎么换成 RGB
@@ -88,26 +92,25 @@ final class SpatialStatus {
 // MARK: - GPU
 
 final class SpatialGPU: @unchecked Sendable {
-    struct Mesh {
-        let fg: any MTLRenderPipelineState
-        let bg: any MTLRenderPipelineState
-    }
-
     let device: any MTLDevice
     let queue: any MTLCommandQueue
     let cache: CVMetalTextureCache
     let depthNorm: any MTLComputePipelineState
     let minH: any MTLComputePipelineState
     let minV: any MTLComputePipelineState
+    let rangeDown: any MTLComputePipelineState
+    let rangeH: any MTLComputePipelineState
+    let rangeV: any MTLComputePipelineState
+    let glowBuild: any MTLComputePipelineState
     let boxH: any MTLComputePipelineState
     let boxV: any MTLComputePipelineState
+    let upsample: any MTLComputePipelineState
     let bgSeed: any MTLComputePipelineState
     let pull: any MTLComputePipelineState
     let push: any MTLComputePipelineState
-    let depthState: any MTLDepthStencilState
     private let library: any MTLLibrary
     private let lock = NSLock()
-    private var meshes: [UInt: Mesh] = [:]
+    private var scenes: [UInt: any MTLRenderPipelineState] = [:]
 
     /// 建一次就一直留着
     static let shared: SpatialGPU? = SpatialGPU()
@@ -121,39 +124,32 @@ final class SpatialGPU: @unchecked Sendable {
             guard let f = lib.makeFunction(name: name) else { return nil }
             return try? dev.makeComputePipelineState(function: f)
         }
-        let ds = MTLDepthStencilDescriptor()
-        ds.depthCompareFunction = .lessEqual
-        ds.isDepthWriteEnabled = true
         guard let k0 = kernel("ss_depth_norm"), let k1 = kernel("ss_min_h"), let k2 = kernel("ss_min_v"),
-              let k3 = kernel("ss_box_h"), let k4 = kernel("ss_box_v"), let k5 = kernel("ss_bg_seed"),
-              let k6 = kernel("ss_pull"), let k7 = kernel("ss_push"),
-              let state = dev.makeDepthStencilState(descriptor: ds) else { return nil }
+              let k3 = kernel("ss_range_down"), let k4 = kernel("ss_range_h"), let k5 = kernel("ss_range_v"),
+              let k6 = kernel("ss_glow_build"), let k7 = kernel("ss_box_h"), let k8 = kernel("ss_box_v"),
+              let k9 = kernel("ss_upsample"), let k10 = kernel("ss_bg_seed"), let k11 = kernel("ss_pull"),
+              let k12 = kernel("ss_push") else { return nil }
         device = dev
         queue = q
         cache = c
         library = lib
-        depthNorm = k0; minH = k1; minV = k2; boxH = k3; boxV = k4; bgSeed = k5; pull = k6; push = k7
-        depthState = state
+        depthNorm = k0; minH = k1; minV = k2; rangeDown = k3; rangeH = k4; rangeV = k5; glowBuild = k6
+        boxH = k7; boxV = k8; upsample = k9; bgSeed = k10; pull = k11; push = k12
         q.label = "cuven.spatial"
     }
 
-    /// 两层网格的渲染管线（按层的像素格式建一次）
-    func mesh(_ format: MTLPixelFormat) -> Mesh? {
+    /// 逐像素画空间场景的管线（按层的像素格式建一次）
+    func scene(_ format: MTLPixelFormat) -> (any MTLRenderPipelineState)? {
         lock.lock()
         defer { lock.unlock() }
-        if let m = meshes[format.rawValue] { return m }
-        func make(_ fragment: String) -> (any MTLRenderPipelineState)? {
-            let d = MTLRenderPipelineDescriptor()
-            d.vertexFunction = library.makeFunction(name: "ss_mesh")
-            d.fragmentFunction = library.makeFunction(name: fragment)
-            d.colorAttachments[0].pixelFormat = format
-            d.depthAttachmentPixelFormat = .depth32Float
-            return try? device.makeRenderPipelineState(descriptor: d)
-        }
-        guard let fg = make("ss_fg"), let bg = make("ss_bg") else { return nil }
-        let m = Mesh(fg: fg, bg: bg)
-        meshes[format.rawValue] = m
-        return m
+        if let p = scenes[format.rawValue] { return p }
+        let d = MTLRenderPipelineDescriptor()
+        d.vertexFunction = library.makeFunction(name: "ss_quad")
+        d.fragmentFunction = library.makeFunction(name: "ss_scene")
+        d.colorAttachments[0].pixelFormat = format
+        guard let p = try? device.makeRenderPipelineState(descriptor: d) else { return nil }
+        scenes[format.rawValue] = p
+        return p
     }
 
     func texture(_ format: MTLPixelFormat, _ width: Int, _ height: Int, shared: Bool = false) -> (any MTLTexture)? {
@@ -191,16 +187,26 @@ final class SpatialDepth: @unchecked Sendable {
     /// 一张做好的深度（纹理在 4 组里轮流用，渲染那边最多留 3 张）
     struct Result: @unchecked Sendable {
         let pts: Double
+        /// 高分辨率（2 倍）的深度，按画面亮度对齐了边
         let depth: any MTLTexture
+        /// 背景深度（低分辨率，平滑）
         let back: any MTLTexture
+        /// 补好的背景颜色（2 倍）
         let color: any MTLTexture
+        /// 附近最近、最远的深度（1/4 分辨率，rg）
+        let range: any MTLTexture
+        /// 画面缩成的一小张（框外柔光）
+        let glow: any MTLTexture
         let cut: Bool
     }
 
     private struct Slot {
+        let low: any MTLTexture
         let depth: any MTLTexture
         let back: any MTLTexture
         let color: any MTLTexture
+        let range: any MTLTexture
+        let glow: any MTLTexture
     }
 
     private let gpu: SpatialGPU
@@ -212,11 +218,14 @@ final class SpatialDepth: @unchecked Sendable {
     private var rawFormat: MTLPixelFormat = .invalid
     private var tmpA: (any MTLTexture)?
     private var tmpB: (any MTLTexture)?
+    private var rangeA: (any MTLTexture)?
+    private var rangeB: (any MTLTexture)?
     private var seed: (any MTLTexture)?
     private var pulled: [any MTLTexture] = []
     private var filled: [any MTLTexture] = []
     private var width = 0
     private var height = 0
+    private var glowAspect: CGFloat = 0
     private var lo: Float = 0
     private var hi: Float = 1
     private var haveRange = false
@@ -225,6 +234,8 @@ final class SpatialDepth: @unchecked Sendable {
 
     private static let thumbColumns = 16
     private static let thumbRows = 12
+    /// 最大的视差（「沉浸」档 0.22 + 凑近缩放），按它定「附近」有多大
+    static let maxReach = 0.27
 
     init(gpu: SpatialGPU) {
         self.gpu = gpu
@@ -268,8 +279,9 @@ final class SpatialDepth: @unchecked Sendable {
             done(nil)
             return
         }
+        let aspect = CGFloat(CVPixelBufferGetHeight(frame)) / CGFloat(max(1, CVPixelBufferGetWidth(frame)))
         guard let out = (request.results?.first as? VNPixelBufferObservation)?.pixelBuffer,
-              let stats = upload(out) else { done(nil); return }
+              let stats = upload(out, aspect: aspect) else { done(nil); return }
 
         // 切镜头：小图（16 × 12 格的平均深度）差得多
         var cut = !haveRange || previous == nil
@@ -289,7 +301,7 @@ final class SpatialDepth: @unchecked Sendable {
         }
         let span = max(hi - lo, 1e-4)
 
-        guard !slots.isEmpty, let raw, let tmpA, let tmpB, let seed, !pulled.isEmpty,
+        guard !slots.isEmpty, let raw, let tmpA, let tmpB, let rangeA, let rangeB, let seed, !pulled.isEmpty,
               let planes = gpu.planes(of: frame, tenBit: color.tenBit),
               let cb = gpu.queue.makeCommandBuffer(), let enc = cb.makeComputeCommandEncoder() else { done(nil); return }
         let slot = slots[ring]
@@ -304,13 +316,13 @@ final class SpatialDepth: @unchecked Sendable {
         // 1. 拉到 0…1，和上一张混一点
         enc.setTexture(raw, index: 0)
         enc.setTexture(previous ?? raw, index: 1)
-        enc.setTexture(slot.depth, index: 2)
+        enc.setTexture(slot.low, index: 2)
         enc.setBytes(&prep, length: prepSize, index: 0)
         gpu.dispatch(enc, gpu.depthNorm, W, H)
 
         // 2. 背景深度：周围最远的（半径约画面宽的 1/40），再抹平
         var reach = Int32(max(4, W / 40))
-        enc.setTexture(slot.depth, index: 0)
+        enc.setTexture(slot.low, index: 0)
         enc.setTexture(tmpA, index: 1)
         enc.setBytes(&reach, length: 4, index: 0)
         gpu.dispatch(enc, gpu.minH, W, H)
@@ -324,21 +336,48 @@ final class SpatialDepth: @unchecked Sendable {
         enc.setBytes(&smooth, length: 4, index: 0)
         gpu.dispatch(enc, gpu.boxH, W, H)
         enc.setTexture(tmpA, index: 0)
-        enc.setTexture(slot.depth, index: 1)
+        enc.setTexture(slot.low, index: 1)
         enc.setTexture(slot.back, index: 2)
         enc.setBytes(&smooth, length: 4, index: 0)
         gpu.dispatch(enc, gpu.boxV, W, H)
 
-        // 3. 背景颜色：缩小的画面，前景那些格子挖掉
+        // 3. 附近最近、最远的深度（1/4 分辨率，半径盖住最大的视差）
+        enc.setTexture(slot.low, index: 0)
+        enc.setTexture(rangeA, index: 1)
+        gpu.dispatch(enc, gpu.rangeDown, rangeA.width, rangeA.height)
+        var around = Int32(Double(rangeA.width) * Self.maxReach) + 2
+        enc.setTexture(rangeA, index: 0)
+        enc.setTexture(rangeB, index: 1)
+        enc.setBytes(&around, length: 4, index: 0)
+        gpu.dispatch(enc, gpu.rangeH, rangeA.width, rangeA.height)
+        enc.setTexture(rangeB, index: 0)
+        enc.setTexture(slot.range, index: 1)
+        enc.setBytes(&around, length: 4, index: 0)
+        gpu.dispatch(enc, gpu.rangeV, rangeA.width, rangeA.height)
+
+        // 4. 深度按画面亮度联合双边上采样到 2 倍
+        enc.setTexture(slot.low, index: 0)
+        enc.setTexture(planes.y, index: 1)
+        enc.setTexture(slot.depth, index: 2)
+        gpu.dispatch(enc, gpu.upsample, slot.depth.width, slot.depth.height)
+
+        // 5. 框外柔光用的小图
+        enc.setTexture(planes.y, index: 0)
+        enc.setTexture(planes.c, index: 1)
+        enc.setTexture(slot.glow, index: 2)
+        enc.setBytes(&prep, length: prepSize, index: 0)
+        gpu.dispatch(enc, gpu.glowBuild, slot.glow.width, slot.glow.height)
+
+        // 6. 背景颜色（2 倍）：前景那些地方挖掉
         enc.setTexture(planes.y, index: 0)
         enc.setTexture(planes.c, index: 1)
         enc.setTexture(slot.depth, index: 2)
         enc.setTexture(slot.back, index: 3)
         enc.setTexture(seed, index: 4)
         enc.setBytes(&prep, length: prepSize, index: 0)
-        gpu.dispatch(enc, gpu.bgSeed, W, H)
+        gpu.dispatch(enc, gpu.bgSeed, seed.width, seed.height)
 
-        // 4. 推拉补洞：一层层收到 1 × 1，再一层层放回来，挖掉的地方从粗一层补
+        // 7. 推拉补洞：一层层收到 1 × 1，再一层层放回来，挖掉的地方从粗一层补
         var fine: any MTLTexture = seed
         for coarse in pulled {
             enc.setTexture(fine, index: 0)
@@ -359,8 +398,8 @@ final class SpatialDepth: @unchecked Sendable {
         }
         enc.endEncoding()
 
-        previous = slot.depth
-        let result = Result(pts: pts, depth: slot.depth, back: slot.back, color: slot.color, cut: cut)
+        previous = slot.low
+        let result = Result(pts: pts, depth: slot.depth, back: slot.back, color: slot.color, range: slot.range, glow: slot.glow, cut: cut)
         let holders = planes.holders
         cb.addCompletedHandler { b in
             // 片源帧和它的纹理撑到 GPU 用完
@@ -372,7 +411,7 @@ final class SpatialDepth: @unchecked Sendable {
     }
 
     /// 模型的输出（518 × 392 的半精度 / 单精度）传进 GPU，顺手抽样算 2%、98% 分位和 16 × 12 的小图
-    private func upload(_ pb: CVPixelBuffer) -> (lo: Float, hi: Float, thumb: [Float])? {
+    private func upload(_ pb: CVPixelBuffer, aspect: CGFloat) -> (lo: Float, hi: Float, thumb: [Float])? {
         let pixelFormat = CVPixelBufferGetPixelFormatType(pb)
         let half: Bool
         switch pixelFormat {
@@ -384,8 +423,8 @@ final class SpatialDepth: @unchecked Sendable {
         let h = CVPixelBufferGetHeight(pb)
         guard w >= 16, h >= 16 else { return nil }
         let format: MTLPixelFormat = half ? .r16Float : .r32Float
-        if w != width || h != height || format != rawFormat || raw == nil {
-            guard allocate(w, h, format) else { return nil }
+        if w != width || h != height || format != rawFormat || raw == nil || abs(aspect - glowAspect) > 0.01 {
+            guard allocate(w, h, format, aspect: aspect) else { return nil }
         }
         CVPixelBufferLockBaseAddress(pb, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
@@ -438,23 +477,34 @@ final class SpatialDepth: @unchecked Sendable {
         return (p2, p98, small)
     }
 
-    private func allocate(_ w: Int, _ h: Int, _ format: MTLPixelFormat) -> Bool {
+    /// 低分辨率 = 模型的输出（518 × 392），高分辨率 = 2 倍，范围图 = 1/4，柔光小图 64 宽、按片源的宽高比
+    private func allocate(_ w: Int, _ h: Int, _ format: MTLPixelFormat, aspect: CGFloat) -> Bool {
         width = w
         height = h
         rawFormat = format
+        glowAspect = aspect
+        let hw = w * 2
+        let hh = h * 2
+        let rw = (w + 3) / 4
+        let rh = (h + 3) / 4
+        let gw = 64
+        let gh = max(8, min(96, Int((CGFloat(gw) * aspect).rounded())))
         raw = gpu.texture(format, w, h, shared: true)
         tmpA = gpu.texture(.r16Float, w, h)
         tmpB = gpu.texture(.r16Float, w, h)
-        seed = gpu.texture(.rgba16Float, w, h)
+        rangeA = gpu.texture(.rg16Float, rw, rh)
+        rangeB = gpu.texture(.rg16Float, rw, rh)
+        seed = gpu.texture(.rgba16Float, hw, hh)
         slots = (0..<4).compactMap { _ in
-            guard let d = gpu.texture(.r16Float, w, h), let b = gpu.texture(.r16Float, w, h),
-                  let c = gpu.texture(.rgba16Float, w, h) else { return nil }
-            return Slot(depth: d, back: b, color: c)
+            guard let l = gpu.texture(.r16Float, w, h), let d = gpu.texture(.r16Float, hw, hh),
+                  let b = gpu.texture(.r16Float, w, h), let c = gpu.texture(.rgba16Float, hw, hh),
+                  let r = gpu.texture(.rg16Float, rw, rh), let g = gpu.texture(.rgba16Float, gw, gh) else { return nil }
+            return Slot(low: l, depth: d, back: b, color: c, range: r, glow: g)
         }
         pulled = []
         filled = []
-        var lw = w
-        var lh = h
+        var lw = hw
+        var lh = hh
         while lw > 1 || lh > 1 {
             lw = (lw + 1) / 2
             lh = (lh + 1) / 2
@@ -469,7 +519,8 @@ final class SpatialDepth: @unchecked Sendable {
         previous = nil
         haveRange = false
         thumb = []
-        return raw != nil && tmpA != nil && tmpB != nil && seed != nil && slots.count == 4 && !pulled.isEmpty
+        return raw != nil && tmpA != nil && tmpB != nil && rangeA != nil && rangeB != nil && seed != nil
+            && slots.count == 4 && !pulled.isEmpty
     }
 }
 
@@ -513,7 +564,8 @@ final class SpatialRenderer {
     private var configuredAt: CFTimeInterval = 0
     private var modelReadyAt: CFTimeInterval = 0
     private var failures = 0
-    private var zbuffer: (any MTLTexture)?
+    /// 最近一张柔光小图（拖过进度条、深度还没好时框外先用它）
+    private var lastGlow: (any MTLTexture)?
     private var flat: (any MTLTexture)?
     private var reportStart: CFTimeInterval = 0
     private var reportDepths = 0
@@ -523,9 +575,6 @@ final class SpatialRenderer {
         let pts: Double
         let buffer: CVPixelBuffer
     }
-
-    /// 屏幕所在的深度（0 远 … 1 近）：比它远的跟着头走，比它近的反着走（浮在屏幕前面）
-    static let screenDepth: Float = 0.5
 
     init?(layer: CAMetalLayer, model: URL) {
         guard let gpu = SpatialGPU.shared else { return nil }
@@ -788,95 +837,62 @@ final class SpatialRenderer {
         depth.reset()
     }
 
+    /// 屏幕所在的深度（0 远 … 1 近）：放在偏远处——背景大致稳在屏幕里，近处的东西反着走、浮在屏幕外面
+    static let screenPlane: Float = 0.35
+
     private func draw(_ f: Frame, depth r: SpatialDepth.Result?, head: CGPoint, closeness: CGFloat, amount: CGFloat, debug: Bool,
                       bounds: CGRect, scale: CGFloat) -> Bool {
-        guard let color, let mesh = gpu.mesh(layer.pixelFormat), let planes = gpu.planes(of: f.buffer, tenBit: color.tenBit) else { return false }
+        guard let color, let pipeline = gpu.scene(layer.pixelFormat), let planes = gpu.planes(of: f.buffer, tenBit: color.tenBit),
+              let flat else { return false }
         let pixels = CGSize(width: max(2, (bounds.width * scale).rounded()), height: max(2, (bounds.height * scale).rounded()))
         if layer.contentsScale != scale { layer.contentsScale = scale }
         if layer.drawableSize != pixels { layer.drawableSize = pixels }
         let video = videoSize.width > 1 && videoSize.height > 1
             ? videoSize : CGSize(width: CVPixelBufferGetWidth(f.buffer), height: CVPixelBufferGetHeight(f.buffer))
         let canvas = CGRect(origin: .zero, size: pixels)
-        let fitted = AVMakeRect(aspectRatio: video, insideRect: canvas)
-        let fit = CGRect(x: fitted.minX.rounded(), y: fitted.minY.rounded(), width: fitted.width.rounded(), height: fitted.height.rounded())
-            .intersection(canvas)
-        guard fit.width >= 2, fit.height >= 2, let drawable = layer.nextDrawable() else { return false }
-        let target = drawable.texture
-        if zbuffer?.width != target.width || zbuffer?.height != target.height {
-            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .depth32Float, width: target.width, height: target.height, mipmapped: false)
-            d.usage = .renderTarget
-            d.storageMode = .memoryless
-            zbuffer = gpu.device.makeTexture(descriptor: d)
-        }
-        guard let zbuffer, let cb = gpu.queue.makeCommandBuffer() else { return false }
+        let fit = AVMakeRect(aspectRatio: video, insideRect: canvas)
+        guard fit.width >= 2, fit.height >= 2, let drawable = layer.nextDrawable(), let cb = gpu.queue.makeCommandBuffer() else { return false }
         let pass = MTLRenderPassDescriptor()
-        pass.colorAttachments[0].texture = target
-        pass.colorAttachments[0].loadAction = .clear
-        pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1)
+        pass.colorAttachments[0].texture = drawable.texture
+        pass.colorAttachments[0].loadAction = .dontCare
         pass.colorAttachments[0].storeAction = .store
-        pass.depthAttachment.texture = zbuffer
-        pass.depthAttachment.loadAction = .clear
-        pass.depthAttachment.clearDepth = 1
-        pass.depthAttachment.storeAction = .dontCare
         guard let enc = cb.makeRenderCommandEncoder(descriptor: pass) else { return false }
-        enc.setViewport(MTLViewport(originX: Double(fit.minX), originY: Double(fit.minY), width: Double(fit.width), height: Double(fit.height),
-                                    znear: 0, zfar: 1))
-        enc.setScissorRect(MTLScissorRect(x: Int(fit.minX), y: Int(fit.minY), width: Int(fit.width), height: Int(fit.height)))
-        enc.setDepthStencilState(gpu.depthState)
-        enc.setCullMode(.none)
+        enc.setViewport(MTLViewport(originX: 0, originY: 0, width: Double(pixels.width), height: Double(pixels.height), znear: 0, zfar: 1))
 
         let a = Float(amount)
-        let close = Float(max(-0.3, min(0.3, closeness)))
-        let zoomTerm: Float = 0.1
-        // 整体放大：头挪到头时最远那层挪 A·ws、最近那层挪 A·(1 − ws)（都在 A 以内），凑近缩放最多 ±1.5%，再多留 1.2%
-        let overscan = 1 + a + 0.012 + zoomTerm * 0.3 * 0.5
-        let size = MemoryLayout<SSDraw>.stride
-        var d = SSDraw(head: SIMD4(Float(head.x), Float(head.y), close, depthMix),
-                       shape: SIMD4(a, Self.screenDepth, zoomTerm, overscan),
-                       grid: .zero,
-                       view: SIMD4(Float(fit.width), Float(fit.height), Float(18 * scale), debug ? 1 : 0),
+        let ws = Self.screenPlane
+        let close = Float(max(-0.25, min(0.25, closeness)))
+        let zoomTerm: Float = 0.35
+        // 整体放大：只盖住最远那一层挪一半的量（再远、更大的头部动作露出来的边由柔光接上），比第 1 版少裁一大圈
+        let overscan = 1 + 0.5 * a * ws + 0.012
+        // 步进：整段（深度 1 → 0）在高分辨率深度上跨几格，就走几步（每次只走「附近最近 … 最远」那一段）
+        let depthW = Float(r?.depth.width ?? 64)
+        let depthH = Float(r?.depth.height ?? 36)
+        let reach = max(abs(Float(head.x)) * depthW, abs(Float(head.y)) * depthH) * a / overscan
+        let steps = min(96, ceil(reach) + 4)
+        // 片源比屏幕大：4 点取样（一个屏幕像素在片源里的 1/4）
+        let minify: Float = CGFloat(planes.y.width) > fit.width * 1.25 ? 1 : 0
+        let foot = SIMD2<Float>(Float(0.25 / fit.width) / overscan, Float(0.25 / fit.height) / overscan)
+        var d = SSDraw(head: SIMD4(Float(head.x), Float(head.y), close, r == nil ? 0 : depthMix),
+                       shape: SIMD4(a, ws, zoomTerm, overscan),
+                       march: SIMD4(steps, 5, 0.6, 2.0),
+                       view: SIMD4(Float(fit.width), Float(fit.height), Float(14 * scale), debug ? 1 : 0),
                        rect: SIMD4(Float(fit.minX), Float(fit.minY), Float(fit.width), Float(fit.height)),
                        range: color.range, toR: color.toR, toG: color.toG, toB: color.toB,
-                       flags: .zero)
-        // 背景层（只在前景撕开的地方露出来；半分辨率的网格就够）
-        if let r {
-            let cols = (r.back.width + 1) / 2
-            let rows = (r.back.height + 1) / 2
-            d.grid = SIMD4(Float(cols), Float(rows), 1, 1e9)
-            d.flags = SIMD4(0, 0.002, 1, 0)
-            enc.setRenderPipelineState(mesh.bg)
-            enc.setVertexBytes(&d, length: size, index: 0)
-            enc.setFragmentBytes(&d, length: size, index: 0)
-            enc.setVertexTexture(r.back, index: 0)
-            enc.setFragmentTexture(r.color, index: 0)
-            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: cols * rows * 6)
-        }
-        // 前景层：一个深度纹素一格；深度差 0.04 以上、这一刻拉开超过约 1 点的三角形撕开
-        let fgDepth: any MTLTexture
-        let cols: Int
-        let rows: Int
-        if let r {
-            fgDepth = r.depth
-            cols = r.depth.width
-            rows = r.depth.height
-        } else if let flat {
-            fgDepth = flat
-            cols = 32
-            rows = 18
-        } else {
-            enc.endEncoding()
-            return false
-        }
-        d.grid = SIMD4(Float(cols), Float(rows), 0.04, Float(scale))
-        d.flags = SIMD4(1, 0, 1, 0)
-        enc.setRenderPipelineState(mesh.fg)
-        enc.setVertexBytes(&d, length: size, index: 0)
-        enc.setFragmentBytes(&d, length: size, index: 0)
-        enc.setVertexTexture(fgDepth, index: 0)
+                       flags: SIMD4(0.18, minify, 1, 0),
+                       extra: SIMD4(foot.x, foot.y, 0.55, 5))
+        enc.setRenderPipelineState(pipeline)
+        enc.setFragmentBytes(&d, length: MemoryLayout<SSDraw>.stride, index: 0)
         enc.setFragmentTexture(planes.y, index: 0)
         enc.setFragmentTexture(planes.c, index: 1)
-        enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: cols * rows * 6)
+        enc.setFragmentTexture(r?.depth ?? flat, index: 2)
+        enc.setFragmentTexture(r?.back ?? flat, index: 3)
+        enc.setFragmentTexture(r?.color ?? flat, index: 4)
+        enc.setFragmentTexture(r?.range ?? flat, index: 5)
+        enc.setFragmentTexture(r?.glow ?? lastGlow ?? flat, index: 6)
+        enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         enc.endEncoding()
+        if let g = r?.glow { lastGlow = g }
         let holders = planes.holders
         let buffer = f.buffer
         cb.addCompletedHandler { _ in

@@ -8,6 +8,7 @@ import os
 // 前置摄像头 + Vision 认人脸框，算出头相对「校准时的位置」往哪边偏了多少、离屏幕近了还是远了。
 // · 只在视差观影开着时开摄像头（会亮绿点，这是系统的）。画面不存、不传：每一帧只取人脸框的位置、大小、歪了多少，用完就丢；
 // · 偏移按「几个脸宽」算（人脸框的宽当尺子），离远离近都差不多；One Euro 滤波压抖动——慢慢动时稳、快动时跟得上；
+//   摄像头到屏幕约慢 40 毫秒，按滤出来的速度往前推这么多（跟手）；
 // · 开始时（转屏、换摄像头以后也一样）把头的位置当作正中：前 12 帧（约 0.4 秒）取平均；「重新校准」再取一次；
 // · 设备太热（thermalState 严重以上）先停，凉下来再开；退到后台系统会自己停摄像头。
 //
@@ -33,7 +34,7 @@ final class HeadTracker {
     }
 
     private(set) var status: Status = .off
-    /// 头偏了多少：x 向右、y 向下，−1…1（±1 ≈ 挪了 1.2 个脸宽，约 18 厘米）
+    /// 头偏了多少：x 向右、y 向下，−1…1（±1 ≈ 挪了 0.8 个脸宽，约 12 厘米）
     private(set) var offset: CGPoint = .zero
     /// 远近：校准时 1，凑近 < 1，离远 > 1
     private(set) var distance: CGFloat = 1
@@ -44,8 +45,8 @@ final class HeadTracker {
     @ObservationIgnored private var camera: HeadCamera?
     @ObservationIgnored private var neutral: Sample?
     @ObservationIgnored private var samples: [Sample] = []
-    @ObservationIgnored private var fx = OneEuro()
-    @ObservationIgnored private var fy = OneEuro()
+    @ObservationIgnored private var fx = OneEuro(minCutoff: 1.4, beta: 0.9)
+    @ObservationIgnored private var fy = OneEuro(minCutoff: 1.4, beta: 0.9)
     @ObservationIgnored private var fz = OneEuro(minCutoff: 0.5, beta: 0.2)
     @ObservationIgnored private var lastFace: Double = 0
     @ObservationIgnored private var interface: UIInterfaceOrientation = .unknown
@@ -72,8 +73,10 @@ final class HeadTracker {
         var w: Double
     }
 
-    /// 挪多少算到头：1.2 个脸宽
-    private static let span = 1.2
+    /// 挪多少算到头：0.8 个脸宽（约 12 厘米；全沉浸要头稍微一动就看得出来，用户要求「我要全沉浸3D」）
+    private static let span = 0.8
+    /// 摄像头 → 屏幕大约慢 40 毫秒（取景、认脸、滤波）：按速度往前推这么多
+    private static let lead = 0.04
     /// 校准取几帧
     private static let calibrationFrames = 12
 
@@ -367,8 +370,8 @@ final class HeadTracker {
         }
         status = .tracking
         let unit = max(n.w, 0.05) * Self.span
-        let dx = fx.filter((s.x - n.x) / unit, at: t)
-        let dy = fy.filter((s.y - n.y) / unit, at: t)
+        let dx = fx.filter((s.x - n.x) / unit, at: t) + fx.velocity * Self.lead
+        let dy = fy.filter((s.y - n.y) / unit, at: t) + fy.velocity * Self.lead
         let dz = fz.filter(n.w / max(s.w, 0.01), at: t)
         // Vision 的 y 向上，屏幕的 y 向下
         offset = CGPoint(x: min(1, max(-1, dx)), y: min(1, max(-1, -dy)))
@@ -389,6 +392,9 @@ struct OneEuro {
         self.minCutoff = minCutoff
         self.beta = beta
     }
+
+    /// 平滑过的速度（每秒）：拿来往前预测一点
+    var velocity: Double { dx }
 
     mutating func reset() {
         x = nil

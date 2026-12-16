@@ -22,8 +22,9 @@ import UIKit
 // 进出：系统播放器右边中间一个小按钮（立方体）。打开时照半折面板的做法——画面交给这一层、系统播放器放开播放器
 // （同一时间只有一层画面，HDR 不乱），换成这里的简单控件；「退出视差」把播放器还给系统播放器。半折面板出来时视差自动关掉。
 
+/// 强度（用户要求「我要全沉浸3D」：加了「沉浸」档并设成默认，各档的视差量也比第 1 版大了约 4 倍）
 enum ParallaxStrength: String, CaseIterable, Identifiable {
-    case low, mid, high
+    case low, mid, high, immersive
 
     var id: String { rawValue }
     var title: String {
@@ -31,22 +32,25 @@ enum ParallaxStrength: String, CaseIterable, Identifiable {
         case .low: "弱"
         case .mid: "中"
         case .high: "强"
+        case .immersive: "沉浸"
         }
     }
-    /// 画面放大多少（多出来的那一圈留给挪动）
+    /// 窗户效果：画面放大多少（多出来的那一圈留给挪动）
     var overscan: CGFloat {
         switch self {
         case .low: 1.06
         case .mid: 1.10
         case .high: 1.16
+        case .immersive: 1.22
         }
     }
     /// 空间场景的视差量：头挪到头时最近、最远两层在画面框里错开多少（占框宽）
     var depthAmount: CGFloat {
         switch self {
-        case .low: 0.025
-        case .mid: 0.04
-        case .high: 0.06
+        case .low: 0.06
+        case .mid: 0.10
+        case .high: 0.15
+        case .immersive: 0.22
         }
     }
     /// 浮在玻璃前面的控件反着挪多少点
@@ -55,6 +59,7 @@ enum ParallaxStrength: String, CaseIterable, Identifiable {
         case .low: 6
         case .mid: 10
         case .high: 16
+        case .immersive: 22
         }
     }
 }
@@ -74,10 +79,13 @@ final class ParallaxSettings {
     var showDepth: Bool { didSet { save() } }
 
     private static let key = "cuven_parallax"
+    /// 设置的版本：2 起有「沉浸」档，旧版存的强度换成沉浸一次（用户要求全沉浸）
+    private static let version = 2
 
     private init() {
         let d = UserDefaults.standard.dictionary(forKey: Self.key) ?? [:]
-        strength = ParallaxStrength(rawValue: d["strength"] as? String ?? "") ?? .mid
+        let old = (d["v"] as? Int ?? 1) < Self.version
+        strength = old ? .immersive : (ParallaxStrength(rawValue: d["strength"] as? String ?? "") ?? .immersive)
         invertX = d["invertX"] as? Bool ?? false
         invertY = d["invertY"] as? Bool ?? false
         spatial = d["spatial"] as? Bool ?? true
@@ -85,7 +93,7 @@ final class ParallaxSettings {
     }
 
     private func save() {
-        UserDefaults.standard.set(["strength": strength.rawValue, "invertX": invertX, "invertY": invertY,
+        UserDefaults.standard.set(["v": Self.version, "strength": strength.rawValue, "invertX": invertX, "invertY": invertY,
                                    "spatial": spatial, "showDepth": showDepth], forKey: Self.key)
     }
 
@@ -268,10 +276,10 @@ final class ParallaxVideoView: UIView {
         }
     }
 
-    /// 显示链的一帧：往追踪到的位置靠（时间常数 70 毫秒）；空间场景开着时顺手取帧、画
+    /// 显示链的一帧：往追踪到的位置靠（时间常数 35 毫秒：全沉浸要跟手）；空间场景开着时顺手取帧、画
     fileprivate func step(_ dt: CFTimeInterval, target: CFTimeInterval) {
         let t = HeadTracker.shared
-        let k = CGFloat(1 - exp(-dt / 0.07))
+        let k = CGFloat(1 - exp(-dt / 0.035))
         cur.x += (t.offset.x - cur.x) * k
         cur.y += (t.offset.y - cur.y) * k
         curZ += (t.distance - curZ) * k
