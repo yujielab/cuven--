@@ -476,6 +476,7 @@ struct RouteView: View {
         case .shorts: ShortsHomeView()
         case .shortsSaved(let k): ShortsSavedView(kind: k)
         case .shortWatch(let t): ShortWatchView(target: t)
+        case .shortPlatform(let id): ShortPlatformView(platformID: id)
         }
     }
 }
