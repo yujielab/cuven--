@@ -565,8 +565,25 @@ enum NavGlyphImage {
     }
 }
 
-/// 胶囊的环境反光（两层：里面一层柔光、边上一道反光）。用户要求 2026-12-16「改进侧边导航栏反射光线流畅度」以后由 Core Animation 画：
-/// 取到新颜色时 NavAmbient 直接交给这一层（不经过 SwiftUI，胶囊的按钮、角标不跟着重画），颜色的过渡交给渲染服务器按屏幕刷新率插值
+/// 交给反光层的一帧：取样那一条的颜色、它相对胶囊在哪，加上画面上下走的速度（抵消延迟用）
+fileprivate struct AmbientFrame {
+    /// 从上到下的反光颜色
+    var colors: [CGColor]
+    /// 取样那一条的上沿（相对胶囊上沿，一般是 -overhang）和高
+    var top: CGFloat
+    var height: CGFloat
+    /// 画面在那一条里往上走的速度（点 / 秒；往下走是负的；没在上下走是 0）
+    var velocity: CGFloat
+    /// 从取样到显示出来隔了多久（取的是当前这一帧，交出去的动画下一帧才上屏）
+    var lead: CFTimeInterval
+    /// 按速度往前推多久（等下一次取样接手；0 = 不推）
+    var ahead: CFTimeInterval
+    /// 新旧两层交叉淡化多久
+    var fade: CFTimeInterval
+}
+
+/// 胶囊的环境反光（两层：里面一层柔光、边上一道反光），由 Core Animation 画（用户要求「改进侧边导航栏反射光线流畅度」）：
+/// 取到新颜色时 NavAmbient 直接交给这一层（不经过 SwiftUI，胶囊的按钮、角标不跟着重画），动画由渲染服务器按屏幕刷新率走
 private struct NavAmbientGlow: UIViewRepresentable {
     let layer: NavAmbientGlowView.Kind
     let contentLeading: Bool
@@ -580,8 +597,13 @@ private struct NavAmbientGlow: UIViewRepresentable {
     }
 }
 
-/// 反光那一层：一条竖着的渐变（NavAmbient 从胶囊旁边取的颜色，从上到下），裁成胶囊（里面一层：整个胶囊；边上：一道 1.8 点的描边），
-/// 再用一条横着的渐变遮罩让它靠内容那一边亮、往另一边淡掉。取样的那一条比胶囊上下各长 NavAmbient.overhang，渐变也一样往外伸
+/// 反光那一层：竖着的渐变（NavAmbient 从胶囊旁边取的那一条的颜色，从上到下，摆在那一条原本的位置上：比胶囊上下各长 overhang），
+/// 裁成胶囊（里面一层：整个胶囊；边上：一道 1.8 点的描边），再用一条横着的渐变遮罩让它靠内容那一边亮、往另一边淡掉。
+///
+/// 抵消延迟（用户要求 2026-12-16「使用算法抵消反射延迟」）：渐变有两份，一份在显示、一份等着接手。
+/// 新的一帧来了：等着的那份换上新颜色，按画面上下走的速度先往前挪「取样到上屏的那点延迟」，再跟着画面匀速一直走下去
+/// （渲染服务器按屏幕刷新率挪，不等下一次取样）；同时和旧的那份交叉淡化——旧的那份也照它自己的速度接着走，
+/// 两份颜色在同一个位置上对得上，淡化看不出接缝。画面没在上下走（左右滑、换页）：两份都不挪，只做一次短的交叉淡化
 fileprivate final class NavAmbientGlowView: UIView {
     enum Kind { case inner, rim }
 
@@ -589,9 +611,13 @@ fileprivate final class NavAmbientGlowView: UIView {
     var contentLeading: Bool {
         didSet { if oldValue != contentLeading { setNeedsLayout() } }
     }
-    private let gradient = CAGradientLayer()
+    private let container = CALayer()
     private let shape = CAShapeLayer()
     private let fade = CAGradientLayer()
+    private let pair = [CAGradientLayer(), CAGradientLayer()]
+    private var active = 0
+    /// 取样那一条相对胶囊的上沿、高（重新排版时照它摆两份渐变）
+    private var strip: (top: CGFloat, height: CGFloat)?
 
     init(kind: Kind, contentLeading: Bool) {
         self.kind = kind
@@ -608,9 +634,14 @@ fileprivate final class NavAmbientGlowView: UIView {
             shape.strokeColor = UIColor.black.cgColor
             shape.lineWidth = 1.8
         }
-        gradient.mask = shape
-        gradient.isHidden = true
-        layer.addSublayer(gradient)
+        for g in pair {
+            g.startPoint = CGPoint(x: 0.5, y: 0)
+            g.endPoint = CGPoint(x: 0.5, y: 1)
+            g.opacity = 0
+            container.addSublayer(g)
+        }
+        container.mask = shape
+        layer.addSublayer(container)
         layer.mask = fade
     }
 
@@ -628,12 +659,10 @@ fileprivate final class NavAmbientGlowView: UIView {
         guard b.width > 0, b.height > 0 else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        gradient.frame = b
+        container.frame = b
         shape.frame = b
         fade.frame = b
-        let ext = NavAmbient.overhang / b.height
-        gradient.startPoint = CGPoint(x: 0.5, y: -ext)
-        gradient.endPoint = CGPoint(x: 0.5, y: 1 + ext)
+        for g in pair { place(g) }
         let lit = CGPoint(x: contentLeading ? 0 : 1, y: 0.5)
         let radius = min(b.width, b.height) / 2
         switch kind {
@@ -654,51 +683,82 @@ fileprivate final class NavAmbientGlowView: UIView {
         CATransaction.commit()
     }
 
-    /// 换成新颜色：从眼下正显示的颜色（上一段走到一半也接得上）滑过去，由渲染服务器按屏幕刷新率插值（ProMotion 120 帧），
-    /// 主线程忙的时候也照样走。smooth：缓进缓出（单独一次变化）；不然匀速（画面在变，一段接一段，首尾相接不停顿）
-    func show(_ colors: [CGColor], over duration: CFTimeInterval, smooth: Bool) {
-        let from = gradient.presentation()?.colors ?? gradient.colors
-        let wasHidden = gradient.isHidden
+    /// 一份渐变摆到取样那一条原本的位置上（还没取过：比胶囊上下各长 overhang）；挪动是另加的 transform，不动这里
+    private func place(_ g: CAGradientLayer) {
+        let w = bounds.width
+        let top = strip?.top ?? -NavAmbient.overhang
+        let h = strip?.height ?? (bounds.height + NavAmbient.overhang * 2)
+        g.bounds = CGRect(x: 0, y: 0, width: w, height: h)
+        g.position = CGPoint(x: w / 2, y: top + h / 2)
+    }
+
+    /// 换上新的一帧。animated = false：直接摆上（刚挂上时），不挪、不淡化
+    func show(_ f: AmbientFrame, animated: Bool) {
+        let incoming = pair[1 - active], outgoing = pair[active]
+        // 上一次的交叉淡化还没完（取样比淡化快了一点）：这一帧不接，下一次取样再说
+        if animated, (incoming.presentation()?.opacity ?? 0) > 0.02 { return }
+        let outFrom = outgoing.presentation()?.opacity ?? outgoing.opacity
+        strip = (f.top, f.height)
+        // 往前推最多推到那一条的边上（再推就露出渐变外面的空了）
+        let limit = NavAmbient.overhang * 0.9
+        let d0 = max(-limit, min(limit, -f.velocity * CGFloat(f.lead)))
+        let d1 = max(-limit, min(limit, -f.velocity * CGFloat(f.lead + f.ahead)))
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        gradient.colors = colors
-        gradient.isHidden = colors.count < 2
+        incoming.removeAllAnimations()
+        incoming.colors = f.colors
+        place(incoming)
+        incoming.transform = CATransform3DMakeTranslation(0, animated ? d1 : d0, 0)
+        incoming.opacity = f.colors.count >= 2 ? 1 : 0
+        if !animated { outgoing.removeAllAnimations() }
+        outgoing.opacity = 0
         CATransaction.commit()
-        guard duration > 0, colors.count >= 2 else {
-            gradient.removeAnimation(forKey: "colors")
-            return
+        active = 1 - active
+        guard animated, f.colors.count >= 2 else { return }
+        // 跟着画面匀速走：从「取样到上屏的延迟」那么远开始，速度和画面一样，走到推的头（或者那一条的边）停住
+        if f.velocity != 0, abs(d1 - d0) > 0.5 {
+            let flow = CABasicAnimation(keyPath: "transform.translation.y")
+            flow.fromValue = d0
+            flow.toValue = d1
+            flow.duration = Double(abs(d1 - d0) / abs(f.velocity))
+            flow.timingFunction = CAMediaTimingFunction(name: .linear)
+            incoming.add(flow, forKey: "flow")
         }
-        // 刚出现（还没画过）：从透明的同一串颜色淡进来
-        var start: [Any] = colors.map { $0.copy(alpha: 0) ?? $0 }
-        if !wasHidden, let from, from.count == colors.count { start = from }
-        let a = CABasicAnimation(keyPath: "colors")
-        a.fromValue = start
-        a.toValue = colors
-        a.duration = duration
-        a.timingFunction = CAMediaTimingFunction(name: smooth ? .easeInEaseOut : .linear)
-        gradient.add(a, forKey: "colors")
+        let fadeIn = CABasicAnimation(keyPath: "opacity")
+        fadeIn.fromValue = 0
+        fadeIn.toValue = 1
+        fadeIn.duration = f.fade
+        incoming.add(fadeIn, forKey: "fade")
+        let fadeOut = CABasicAnimation(keyPath: "opacity")
+        fadeOut.fromValue = outFrom
+        fadeOut.toValue = 0
+        fadeOut.duration = f.fade
+        outgoing.add(fadeOut, forKey: "fade")
     }
 }
 
 /// 侧边胶囊的环境反光（用户要求「黄色边缘位置应该反射蓝色区域中的各种主要颜色混合渐变光线」）：
 /// 胶囊挨着的那片画面（海报、剧照）不在胶囊正后面——后面是侧边那一列的黑——玻璃自己折射不到，所以自己取色：
-/// 把胶囊靠内容那一边外面 64 点宽、上下各长 overhang 的一条，用 drawHierarchy 缩成 4 × 16 像素画下来，
-/// 每一行取平均 → 从上到下 8 个颜色；颜色提一点饱和、亮度，黑的地方不发光（透明）。
+/// 把胶囊靠内容那一边外面 64 点宽、上下各长 overhang 的一条，用 drawHierarchy 缩成 4 × 32 像素画下来，
+/// 每一行取平均 → 从上到下 16 个颜色；颜色提一点饱和、亮度，黑的地方不发光（透明）。
 ///
 /// 取样的节奏（用户反馈「现在有延时」「有点卡」以后定下的）：显示链加在 .common 模式里（手指按着滑也照样取，Timer 不行）；
 /// 画面在变时一秒 12 次（一次取样平均超过 4 毫秒降到 8 次，超过 8 毫秒降到 5 次；手指按着滑时最多 8 次），
 /// 停下来以后一秒两次只看看变没变。反光那两层不加模糊滤镜（遮罩本身就是软渐变）。
 ///
-/// 流畅度（用户要求 2026-12-16「改进侧边导航栏反射光线流畅度」）：两次取样之间的颜色过渡，以前由主线程用 30 帧的显示链一步一步推、
-/// 每一步都让 SwiftUI 重画两层渐变——在 120 帧的屏上看得出一格一格，主线程一忙（滑动、取样）就停一下再跳。
-/// 现在取到新颜色直接交给反光那两层（NavAmbientGlowView 的 CAGradientLayer）：从眼下正显示的颜色滑到新颜色，
-/// 由渲染服务器按屏幕刷新率插值，主线程只在取样时动一下。画面在变时每段走「下一次取样的间隔 × 1.3」、匀速，
-/// 一段接一段首尾相接；单独一次变化（换页）0.35 秒、缓进缓出。只在胶囊出现、App 在前台时取
+/// 流畅（用户要求「改进侧边导航栏反射光线流畅度」）：颜色交给反光层的 Core Animation，由渲染服务器按屏幕刷新率走，主线程只在取样时动一下。
+///
+/// 抵消延迟（用户要求 2026-12-16「使用算法抵消反射延迟」）：取样一秒只有 8–12 次，以前每次都在原地往新颜色上淡过去，
+/// 滑动时光总落后画面一两次取样（100–250 毫秒）。现在算出画面在那一条里上下走的速度——这一次的 32 行和上一次的对齐：
+/// 错开几行误差最小（再用抛物线插到不足一行），错开的距离 ÷ 两次取样隔的时间——交给反光层：
+/// 新颜色先按速度往前挪「取样到上屏」的那一点延迟，再跟着画面匀速走下去，下一次取样接手（见 NavAmbientGlowView）。
+/// 对不上（左右滑、换页、颜色太平）就当没在上下走：不挪，只做一次短的交叉淡化（比以前那种慢慢淡过去快一半）。
+/// 只在胶囊出现、App 在前台时取
 @MainActor
 @Observable
 final class NavAmbient {
     static let shared = NavAmbient()
-    /// 取样那一条比胶囊上下各长多少（渐变也往外伸这么多）
+    /// 取样那一条比胶囊上下各长多少（反光层的渐变也摆这么长）
     static let overhang: CGFloat = 48
 
     /// 胶囊在窗口里的位置、内容在它哪一边（DuoNavLayer 给）
@@ -706,10 +766,17 @@ final class NavAmbient {
     @ObservationIgnored var contentLeading = true
     @ObservationIgnored private var link: CADisplayLink?
     @ObservationIgnored private var users = 0
-    /// 最新取到的颜色（0…1 的 RGB）：和下一次取到的比，看画面变没变
+    /// 最新取到的颜色（0…1 的 RGB，16 个）：和下一次取到的比，看画面变没变
     @ObservationIgnored private var target: [SIMD4<Double>] = []
-    /// 交给反光层的颜色（空的：还没取到，不画反光）
-    @ObservationIgnored private(set) var colors: [CGColor] = []
+    /// 上一次取到的 32 行、那一条在窗口里的位置、取的时刻：算画面上下走的速度
+    @ObservationIgnored private var prevRows: [SIMD4<Double>] = []
+    @ObservationIgnored private var prevRect: CGRect = .null
+    @ObservationIgnored private var prevTime: CFTimeInterval = 0
+    /// 画面在那一条里往上走的速度（点 / 秒）、上一次交出去的速度
+    @ObservationIgnored private var velocity: Double = 0
+    @ObservationIgnored private var sentVelocity: Double = 0
+    /// 最近交给反光层的一帧（刚挂上的反光层先摆它）
+    @ObservationIgnored private var latest: AmbientFrame?
     /// 正挂着的反光层（弱引用）
     @ObservationIgnored private var glows: [WeakGlow] = []
     @ObservationIgnored private var lastSample: CFTimeInterval = 0
@@ -723,7 +790,7 @@ final class NavAmbient {
     var sampleCostMs: Double { (cost * 10_000).rounded() / 10 }
     @ObservationIgnored private var fast: Bool?
 
-    private static let cols = 4, rows = 16, outStops = 8
+    private static let cols = 4, rows = 32, outStops = 16
 
     private final class WeakGlow {
         weak var view: NavAmbientGlowView?
@@ -751,11 +818,11 @@ final class NavAmbient {
         link = nil
     }
 
-    /// 反光层挂上：先给它眼下的颜色（不动画），以后取到新颜色直接交给它
+    /// 反光层挂上：先给它最近的一帧（直接摆上，不动画），以后取到新的一帧直接交给它
     fileprivate func attach(_ v: NavAmbientGlowView) {
         glows.removeAll { $0.view == nil || $0.view === v }
         glows.append(WeakGlow(v))
-        v.show(colors, over: 0, smooth: false)
+        if let latest { v.show(latest, animated: false) }
     }
 
     fileprivate func detach(_ v: NavAmbientGlowView) {
@@ -795,7 +862,7 @@ final class NavAmbient {
         let w: CGFloat = 64
         let r = CGRect(x: contentLeading ? capsule.minX - 2 - w : capsule.maxX + 2, y: capsule.minY - Self.overhang,
                        width: w, height: capsule.height + Self.overhang * 2).intersection(win.bounds)
-        guard r.width > 4, r.height > 16 else { return }
+        guard r.width > 4, r.height > 32 else { return }
         let cols = Self.cols, rows = Self.rows
         let began = CACurrentMediaTime()
         var px = [UInt8](repeating: 0, count: cols * rows * 4)
@@ -816,7 +883,7 @@ final class NavAmbient {
         cost = cost * 0.8 + (CACurrentMediaTime() - began) * 0.2
         sampleCount += 1
         guard ok else { return }
-        // 每一行取平均（0…1），两行并一个
+        // 每一行取平均（0…1）
         var rowsAvg: [SIMD4<Double>] = []
         for y in 0..<rows {
             var acc = SIMD4<Double>(0, 0, 0, 0)
@@ -826,6 +893,9 @@ final class NavAmbient {
             }
             rowsAvg.append(acc / Double(cols))
         }
+        // 画面在这一条里上下走得多快（和上一次的 32 行对齐）
+        let moved = motion(rowsAvg, rect: r, now: now)
+        // 两行并一个 → 16 个颜色
         let per = rows / Self.outStops
         var fresh: [SIMD4<Double>] = []
         for k in 0..<Self.outStops {
@@ -833,25 +903,88 @@ final class NavAmbient {
             for j in 0..<per { acc += rowsAvg[k * per + j] }
             fresh.append(acc / Double(per))
         }
-        // 和上一次取到的比：变了（滑动、换页、预告片在放）就接下来 0.6 秒都按快的节奏取
+        // 和上一次取到的比：变了（滑动、换页、预告片在放）、或者画面在上下走，就接下来 0.6 秒都按快的节奏取
         let first = target.count != fresh.count
         let change: Double = first ? 1 : (zip(target, fresh).map { (a, b) -> Double in
             let d = b - a
             return max(abs(d.x), max(abs(d.y), abs(d.z)))
         }.max() ?? 0)
-        if change > 0.012 { hotUntil = now + 0.6 }
-        target = fresh
-        // 差不到 1/255 左右：不换（不为看不出来的变化动画）
-        guard change > 0.004 else { return }
+        if change > 0.012 || abs(moved) >= Self.minSpeed { hotUntil = now + 0.6 }
         let hot = now < hotUntil
-        publish(fresh.map(Self.glow), over: first ? 0.3 : hot ? hotGap * 1.3 : 0.35, smooth: first || !hot)
+        velocity = hot && abs(moved) >= Self.minSpeed ? moved : 0
+        target = fresh
+        // 颜色差不到 1/255 左右、也没在动、上一帧也没在动：不换（不为看不出来的变化动画）
+        guard change > 0.004 || velocity != 0 || sentVelocity != 0 else { return }
+        sentVelocity = velocity
+        let fps = Double(max(30, win.windowScene?.screen.maximumFramesPerSecond ?? 60))
+        publish(AmbientFrame(colors: fresh.map(Self.glow), top: r.minY - capsule.minY, height: r.height,
+                             velocity: CGFloat(velocity),
+                             // 取的是当前这一帧，交出去的动画下一帧才上屏：大约一帧半
+                             lead: 1.5 / fps,
+                             // 跟着画面一直走到下一次取样之后一点（两次取样的间隔 × 2）
+                             ahead: velocity != 0 ? hotGap * 2 : 0,
+                             // 交叉淡化：比下一次取样早一点淡完（第一次出现慢一点）
+                             fade: first ? 0.3 : hotGap * 0.8))
     }
 
-    /// 新颜色交给挂着的反光层（它们自己从眼下的颜色滑过去）
-    private func publish(_ new: [CGColor], over duration: CFTimeInterval, smooth: Bool) {
-        colors = new
+    /// 比这慢就当没在上下走（点 / 秒）
+    private static let minSpeed: Double = 15
+
+    /// 画面在那一条里往上走的速度（点 / 秒，往下是负的）：这一次的 32 行和上一次的对齐。
+    /// 两次的那一条不在同一个地方（胶囊挪了）、隔得太久、对不上：当没在动（对不上时把上一次的速度很快地减下去）
+    private func motion(_ rows: [SIMD4<Double>], rect: CGRect, now: CFTimeInterval) -> Double {
+        defer {
+            prevRows = rows
+            prevRect = rect
+            prevTime = now
+        }
+        let dt = now - prevTime
+        guard prevRows.count == rows.count, prevRect == rect, dt > 0.02, dt < 0.6 else { return 0 }
+        guard let s = Self.shift(from: prevRows, to: rows, maxShift: 12) else { return velocity * 0.4 }
+        let measured = s * Double(rect.height) / Double(rows.count) / dt
+        guard abs(measured) < 6000 else { return velocity * 0.4 }
+        // 和上一次的速度混一点（取样的噪声），一下子停住也跟得上
+        return measured * 0.65 + velocity * 0.35
+    }
+
+    /// 这一次比上一次往上错开了几行（可以是小数）：to[i] ≈ from[i + s]。
+    /// 每个错开的行数算一遍重叠那几行的平均误差，取最小的，再用左右两个点的抛物线插到不足一行。
+    /// 颜色太平（没东西可对）、错开到头了（太快）、错开以后也不比不错开好多少（不是上下走）：nil
+    private static func shift(from a: [SIMD4<Double>], to b: [SIMD4<Double>], maxShift: Int) -> Double? {
+        let n = a.count
+        guard n == b.count, n > maxShift * 2 else { return nil }
+        let mean = a.reduce(SIMD4<Double>(0, 0, 0, 0), +) / Double(n)
+        let texture = a.reduce(0.0) { acc, c in
+            let d = c - mean
+            return acc + (d * d).sum()
+        } / Double(n)
+        guard texture > 0.0004 else { return nil }
+        var errs = [Double](repeating: .infinity, count: maxShift * 2 + 1)
+        for s in -maxShift...maxShift {
+            var sum = 0.0, count = 0
+            for i in 0..<n where i + s >= 0 && i + s < n {
+                let d = b[i] - a[i + s]
+                sum += (d * d).sum()
+                count += 1
+            }
+            if count >= n / 2 { errs[s + maxShift] = sum / Double(count) }
+        }
+        guard let k = errs.indices.min(by: { errs[$0] < errs[$1] }), errs[k].isFinite else { return nil }
+        let best = k - maxShift
+        guard abs(best) < maxShift else { return nil }
+        if best != 0, errs[k] > errs[maxShift] * 0.6 { return nil }
+        var s = Double(best)
+        let l = errs[k - 1], m = errs[k], r = errs[k + 1]
+        let denom = l - 2 * m + r
+        if l.isFinite, r.isFinite, denom > 1e-9 { s += max(-0.5, min(0.5, 0.5 * (l - r) / denom)) }
+        return s
+    }
+
+    /// 新的一帧交给挂着的反光层
+    private func publish(_ frame: AmbientFrame) {
+        latest = frame
         glows.removeAll { $0.view == nil }
-        for g in glows { g.view?.show(new, over: duration, smooth: smooth) }
+        for g in glows { g.view?.show(frame, animated: true) }
     }
 
     /// 有全屏盖上来的页面（播放器、预告片、刷视频页）已经整个挡住 App：胶囊看不见，不取样。
