@@ -124,8 +124,7 @@ enum ShortFlowSlot: Identifiable {
     }
 }
 
-/// 瀑布流里的一部剧：上面 3 : 4 海报，下面名字和类型。最前面几排也是这个样子（用户要求 2026-12-16「统一卡片设计为图1」），
-/// 两块拆成 ShortCardPoster、ShortCardText 共用
+/// 瀑布流里的一部剧：上面 3 : 4 海报（ShortCardPoster），下面名字和类型（ShortCardText）
 struct ShortFlowCard: View {
     let drama: ShortDrama
     var badge: String?
@@ -211,11 +210,9 @@ struct ShortCardPoster: View {
     }
 }
 
-/// 卡上海报下面那一块：名字（最多三行）、两个类型标签。
-/// reserve：最前面几排里名字占满两行、标签那一行也留位，一排卡一样高
+/// 卡上海报下面那一块：名字（最多三行）、两个类型标签
 struct ShortCardText: View {
     let drama: ShortDrama
-    var reserve = false
 
     private var tags: [String] { Array((drama.tags ?? []).prefix(2)) }
 
@@ -226,15 +223,11 @@ struct ShortCardText: View {
                 .lineSpacing(2)
                 .foregroundStyle(.white)
                 .multilineTextAlignment(.leading)
-                .lineLimit(reserve ? 2 : 3, reservesSpace: reserve)
+                .lineLimit(3)
                 .fixedSize(horizontal: false, vertical: true)
-            if !tags.isEmpty || reserve {
+            if !tags.isEmpty {
                 HStack(spacing: 6) {
-                    if tags.isEmpty {
-                        chip(" ").hidden()
-                    } else {
-                        ForEach(tags, id: \.self) { chip($0) }
-                    }
+                    ForEach(tags, id: \.self) { chip($0) }
                 }
             }
         }
@@ -751,12 +744,11 @@ struct ShortPlatformPanel: View {
     }
 }
 
-// MARK: - 吸顶片单栏、最前面几排（用户要求 2026-12-15 起照 Adobe Creative Cloud「creativity-and-design」那页改过一轮：
-//   首屏海报展开、磁吸叠卡、9 : 16 卡、两列、对齐瀑布流……2026-12-16 真机反馈最后留下的：
-//   · 片单栏（「保留这个设计」）：平时是一条铺满的平栏；滑过去吸在顶上时变成悬浮的圆角毛玻璃卡（左右缩进 10、圆角 22、
-//     半透明），左边多出当前平台的小圆章。到点切换、用弹簧过渡（只在吸上 / 放开那一下重算页面）
-//   · 「先追这几部。」和最前面几排：和下面的瀑布流同一种卡、同样的列，照常跟着滑。
-//   去掉了的：磁吸叠放（「移除磁吸叠放卡片」）、首屏那三张海报和它们展开成第一排的动效（「不要这个」）
+// MARK: - 吸顶片单栏（用户要求 2026-12-15 起照 Adobe Creative Cloud「creativity-and-design」那页改过一轮：
+//   首屏海报展开、磁吸叠卡、9 : 16 卡、两列、对齐瀑布流……2026-12-16 真机反馈最后只留下片单栏「保留这个设计」，
+//   磁吸叠放、首屏那三张海报和展开动效、「先追这几部。」和最前面几排都去掉了，整页就是一个瀑布流）
+//   平时是一条铺满的平栏；滑过去吸在顶上时变成悬浮的圆角毛玻璃卡（左右缩进 10、圆角 22、半透明），
+//   左边多出当前平台的小圆章。到点切换、用弹簧过渡（只在吸上 / 放开那一下重算页面）
 
 struct ShortStickyBar: View {
     let platform: ShortPlatform
@@ -805,116 +797,6 @@ struct ShortStickyBar: View {
         .padding(.horizontal, pinned ? 10 : 0)
         .padding(.top, pinned ? 6 : 0)
         .padding(.trailing, extra)
-    }
-}
-
-/// 最前面几排的尺寸（卡上海报下面那一块的高是量出来的）。坐标都是这一整块里的（左上角是原点）
-struct ShortReelLayout {
-    /// 整块的宽：和下面的瀑布流一样宽
-    let w: CGFloat
-    /// 列数、列宽、列间距都和瀑布流一样，从左边排起——一列对一列（用户要求 2026-12-16「对齐」）
-    let columns: Int
-    /// 卡：和瀑布流的卡一样——3 : 4 海报 + 下面名字和类型那一块。屏幕太矮放不下一整张时海报矮一点、宽不变，保证还对得齐
-    let cellW: CGFloat
-    let posterH: CGFloat
-    let cellH: CGFloat
-
-    static let gap = ShortsWaterfall.spacing
-
-    init(width: CGFloat, height: CGFloat, columns n: Int, textH: CGFloat) {
-        w = max(1, width)
-        columns = max(2, n)
-        // 和 ShortsWaterfall 里一模一样的算法
-        cellW = max(80, floor((w - Self.gap * CGFloat(columns - 1)) / CGFloat(columns)))
-        let text = textH > 0 ? textH : 96
-        posterH = min((cellW * 4 / 3).rounded(), max(160, height - 96 - text))
-        cellH = posterH + text
-    }
-}
-
-/// 「先追这几部。」和这一页最前面几排（列和下面的瀑布流对齐，同一种卡；一排一样高）
-struct ShortFeatureReel: View {
-    let dramas: [ShortDrama]
-    let columns: Int
-    let platform: ShortPlatform
-    let width: CGFloat
-    /// 可视高度：卡按它封顶
-    let height: CGFloat
-
-    /// 卡上海报下面那一块量出来的高
-    @State private var textH: CGFloat = 0
-    private let store = ShortsStore.shared
-
-    var body: some View {
-        let L = ShortReelLayout(width: width, height: height, columns: columns, textH: textH)
-        let n = L.columns
-        let rows = (dramas.count + n - 1) / n
-        VStack(spacing: 0) {
-            Text("先追这几部。")
-                .font(ShortStyle.title(26, relativeTo: .title1))
-                .foregroundStyle(.white)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-                .frame(maxWidth: .infinity)
-                .padding(.bottom, 16)
-                .accessibilityAddTraits(.isHeader)
-            VStack(spacing: ShortReelLayout.gap) {
-                ForEach(0..<rows, id: \.self) { r in
-                    HStack(spacing: ShortReelLayout.gap) {
-                        ForEach(0..<n, id: \.self) { c in
-                            let i = r * n + c
-                            if i < dramas.count {
-                                NavigationLink(value: Route.shortWatch(ShortWatchTarget(platform: platform.id, drama: dramas[i]))) {
-                                    ShortFeatureCard(drama: dramas[i], cell: CGSize(width: L.cellW, height: L.cellH), posterH: L.posterH,
-                                                     progress: store.progress(platform.id, dramas[i].id),
-                                                     onTextHeight: i == 0 ? { (h: CGFloat) in textH = h } : nil)
-                                }
-                                .buttonStyle(PressableStyle())
-                            }
-                        }
-                    }
-                    .frame(width: L.w, alignment: .leading)
-                }
-            }
-        }
-        .frame(width: L.w, alignment: .leading)
-    }
-}
-
-/// 最前面几排里的一张：和瀑布流的卡一个样子（用户要求 2026-12-16「统一卡片设计为图1」）——3 : 4 海报、左下角集数，
-/// 下面名字和类型。一排卡一样高：名字占满两行、类型那一行留位
-struct ShortFeatureCard: View {
-    let drama: ShortDrama
-    /// 整张卡
-    let cell: CGSize
-    /// 卡上海报的高
-    let posterH: CGFloat
-    var progress: ShortRef? = nil
-    /// 量出下面那一块的高（排版要用；一排卡都一样，量第一张就够）
-    var onTextHeight: ((CGFloat) -> Void)? = nil
-
-    var body: some View {
-        VStack(spacing: 0) {
-            ShortCardPoster(drama: drama, progress: progress, maxPixel: 900)
-                .frame(width: cell.width, height: posterH)
-            ShortCardText(drama: drama, reserve: true)
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onTextHeight?($0) }
-            Spacer(minLength: 0)
-        }
-        .frame(width: cell.width, height: cell.height, alignment: .top)
-        .background(ShortStyle.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Self.label(drama, progress))
-        .accessibilityAddTraits(.isButton)
-    }
-
-    static func label(_ d: ShortDrama, _ p: ShortRef?) -> String {
-        var parts = [d.title]
-        if let p { parts.append(p.total.map { "看到 \(p.episode)/\($0) 集" } ?? "看到第 \(p.episode) 集") } else if let n = d.eps, n > 0 { parts.append("\(n) 集") }
-        if let tags = d.tags, !tags.isEmpty { parts.append(tags.prefix(2).joined(separator: "、")) }
-        return parts.joined(separator: "，")
     }
 }
 
@@ -1074,19 +956,8 @@ struct ShortsHomeView: View {
                     .frame(height: 0)
                     .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("shortsHome")).minY } action: { barAnchor = $0 }
                 Section {
-                    // 最前面几排和瀑布流一样宽、一样的列（用户要求「对齐」）：一列对一列
-                    let flow = Self.flowWidth(width, m, extra)
-                    let columns = ShortsWaterfall.columns(flow)
-                    let picks = featured(columns: columns)
                     VStack(alignment: .leading, spacing: 16) {
-                        if !picks.isEmpty, let p = platform {
-                            ShortFeatureReel(dramas: picks, columns: columns, platform: p, width: flow, height: m.height)
-                                .padding(.leading, m.margin)
-                                .padding(.trailing, extra > 0 ? 14 : m.margin)
-                                .padding(.bottom, 8)
-                                .opacity(refreshing ? 0.35 : 1)
-                        }
-                        ShortsWaterfall(slots: slots(skip: picks.count), width: flow, onNearEnd: { Task { await nextPage() } })
+                        ShortsWaterfall(slots: slots, width: Self.flowWidth(width, m, extra), onNearEnd: { Task { await nextPage() } })
                             .padding(.leading, m.margin)
                             .padding(.trailing, extra > 0 ? 14 : m.margin)
                             .opacity(refreshing ? 0.35 : 1)
@@ -1104,20 +975,11 @@ struct ShortsHomeView: View {
         }
     }
 
-    /// 「先追这几部。」：这一页最前面几排（列数和瀑布流一样）。两列放三排、更宽的放两排；
-    /// 片单少一点少放一排，后面至少还剩 6 部给瀑布流
-    private func featured(columns n: Int) -> [ShortDrama] {
-        for rows in stride(from: n == 2 ? 3 : 2, through: 2, by: -1) where items.count >= n * rows + 6 {
-            return Array(items.prefix(n * rows))
-        }
-        return []
-    }
-
-    /// 瀑布流：最近看的那部（「继续看」）+ 这一页的片单（最前面几排里已经有的不再放）
-    private func slots(skip: Int) -> [ShortFlowSlot] {
+    /// 瀑布流：最近看的那部（「继续看」）+ 这一页的片单
+    private var slots: [ShortFlowSlot] {
         let pid = platform?.id ?? ""
         let resume = store.history.first.map { [ShortFlowSlot.resume($0)] } ?? []
-        return resume + items.dropFirst(skip).map { ShortFlowSlot.drama($0, platform: pid, progress: store.progress(pid, $0.id)) }
+        return resume + items.map { ShortFlowSlot.drama($0, platform: pid, progress: store.progress(pid, $0.id)) }
     }
 
     /// 这家没有选的语言时说一声（后端退到了别的）
