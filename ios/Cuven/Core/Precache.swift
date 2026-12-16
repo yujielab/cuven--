@@ -20,7 +20,8 @@ import UserNotifications
 // · 边看边下：「立即播放」走本机的代理（PrecacheServer：只听 127.0.0.1），有的分段从本机出，没有的去 Worker 取、边转给播放器边存下；
 //   代理看到播放器要到第几段，下载就跟到那儿往后接着下；存满了（50%）就把已经看过的那几段删掉腾地方，一直往后滚（动态的窗口）；
 // · 缓存到 25%（能缓存的上限的四分之一）时发一条通知（用户要求）：「《影片名》现已可供观看，预先品质处理已经完成。」——
-//   App 开着时也弹横幅；正在放这一部时不发（人已经在看）；每部只发一次。按「预先画面质量处理」时才问通知权限（系统还没问过的话）。
+//   静默的（用户要求「在所有下载数据的过程中静默不要触发灵动岛」）：不响、不弹横幅（App 开着时也不弹），只悄悄进通知中心；
+//   正在放这一部时不发（人已经在看）；每部只发一次。按「预先画面质量处理」时才问通知权限（系统还没问过的话）。
 //   退到后台时先只把到 25% 的那一截排给系统：系统下完这一批就叫醒 App，通知按时发出去，再排后面的；
 // · 详情页的「下载」（用户要求「下载指的是预先缓存 100%」）是同一套：整部从头到尾都下（不受一半的上限、不按续播位置裁掉前面），
 //   不算在「最多 3 部」里、不会被挤掉，播放时也不删看过的；空间要放得下整部（文件大小 + 留着的那一截）；
@@ -1356,7 +1357,7 @@ struct PrecacheScan: Sendable {
 enum PrecacheNotice {
     private static let presenter = PrecacheNoticePresenter()
 
-    /// App 开着时也弹横幅（不设的话前台收不到）
+    /// App 开着时收到的通知怎么摆（PrecacheNoticePresenter）：下载的那条静默，别的照旧弹横幅
     static func install() {
         UNUserNotificationCenter.current().delegate = presenter
     }
@@ -1374,15 +1375,23 @@ enum PrecacheNotice {
     static func ready(id: String, title: String) {
         let c = UNMutableNotificationContent()
         c.body = "《\(title)》现已可供观看，预先品质处理已经完成。"
-        c.sound = .default
-        c.threadIdentifier = "precache"
+        // 静默（用户要求 2026-12-16「在所有下载数据的过程中静默不要触发灵动岛」）：不响、不弹横幅、不亮屏，只悄悄放进通知中心
+        c.interruptionLevel = .passive
+        c.threadIdentifier = Self.thread
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "precache-\(id)", content: c, trigger: nil))
     }
+
+    static let thread = "precache"
 }
 
 final class PrecacheNoticePresenter: NSObject, UNUserNotificationCenterDelegate, @unchecked Sendable {
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
                                 withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
-        completionHandler([.banner, .list, .sound])
+        // 下载的那条（预先缓存好了）：App 开着时也不弹横幅、不响（不从灵动岛那儿掉下来），只进通知中心；别的（求片的进度）照旧
+        if notification.request.content.threadIdentifier == PrecacheNotice.thread {
+            completionHandler([.list])
+        } else {
+            completionHandler([.banner, .list, .sound])
+        }
     }
 }
