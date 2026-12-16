@@ -563,13 +563,22 @@ struct ShortProviderEntry: View {
         let saved = store.favorites.filter { $0.platform == pid }.count
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 8) {
-                    ShortPlatformBadge(platform: platform, size: 24)
-                    Text(platform.name)
-                        .font(ShortStyle.title(18, relativeTo: .headline))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
+                // 名字点进这一家的整页：全部片单、分类、横幅（用户要求 2026-12-16「确保所有平台的api接口都用上」）
+                NavigationLink(value: Route.shortPlatform(pid)) {
+                    HStack(spacing: 8) {
+                        ShortPlatformBadge(platform: platform, size: 24)
+                        Text(platform.name)
+                            .font(ShortStyle.title(18, relativeTo: .headline))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(DSInk.tertiary)
+                    }
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityHint("打开这个平台的全部片单和分类")
                 .padding(.bottom, 2)
                 HStack(spacing: 5) {
                     Image(systemName: "rectangle.stack.fill").font(.system(size: 9, weight: .semibold))
@@ -837,6 +846,8 @@ struct ShortsHomeView: View {
     @State private var searchFilter: String?
     @State private var searchingMore = false
     @State private var searchError: String?
+    /// 热搜词（点进搜索框、还没输字时摆在下面）
+    @State private var hotWords: [ShortHotWord] = []
     /// 页签栏吸在顶上了（悬浮的毛玻璃卡，用户要求「保留这个设计」）、它在内容里原本在哪
     @State private var barPinned = false
     @State private var barAnchor: CGFloat = .greatestFiniteMagnitude
@@ -908,6 +919,10 @@ struct ShortsHomeView: View {
             if let h = home { groups = Self.blocks(h, list) }
         }
         .task { await store.refreshIfNeeded() }
+        // 第一次点进搜索框时取热搜词（GoodShort 的热门剧，30 分钟内不再取）
+        .onChange(of: searching) { _, on in
+            if on, hotWords.isEmpty { Task { hotWords = await store.hotWords() } }
+        }
         .task(id: cat) { await load() }
         .task(id: submitted) { await runSearch() }
         .refreshable {
@@ -1038,6 +1053,9 @@ struct ShortsHomeView: View {
             .padding(.trailing, extra)
         } else {
             searchField(m, extra: extra)
+            if submitted.isEmpty, searching, query.isEmpty, !hotWords.isEmpty {
+                hotRow(m, extra: extra)
+            }
             if !submitted.isEmpty {
                 VStack(alignment: .leading, spacing: 16) {
                     searchBlock(m, width: width, extra: extra)
@@ -1143,6 +1161,42 @@ struct ShortsHomeView: View {
             .padding(.trailing, extra > 0 ? 14 : m.margin)
         }
         .scrollBounceBehavior(.basedOnSize)
+    }
+
+    /// 热搜词：带编号的点了直接看那一部，别的当搜索词搜
+    private func hotRow(_ m: DSMetrics, extra: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("热搜")
+                .font(ShortStyle.text(12, .medium, relativeTo: .caption1))
+                .foregroundStyle(DSInk.tertiary)
+                .padding(.horizontal, m.margin)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(hotWords, id: \.self) { w in
+                        if let id = w.id {
+                            NavigationLink(value: Route.shortWatch(ShortWatchTarget(
+                                platform: w.platform,
+                                drama: ShortDrama(id: id, title: w.text, cover: nil, intro: nil, eps: nil, tags: nil)))) {
+                                chip(w.text, on: false, menu: false)
+                            }
+                            .buttonStyle(.plain)
+                        } else {
+                            Button {
+                                query = w.text
+                                submitted = w.text
+                                searching = false
+                            } label: {
+                                chip(w.text, on: false, menu: false)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .padding(.leading, m.margin)
+                .padding(.trailing, extra > 0 ? 14 : m.margin)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        }
     }
 
     private func chip(_ text: String, on: Bool, menu: Bool) -> some View {

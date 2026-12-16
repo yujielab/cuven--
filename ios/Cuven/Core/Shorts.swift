@@ -27,8 +27,25 @@ struct ShortPlatform: Codable, Identifiable, Hashable, Sendable {
     let langs: [Lang]
     let feeds: [Feed]
     let note: String?
+    /// 平台页有没有分类、横幅（用户要求 2026-12-16「确保所有平台的api接口都用上」；以前存下的平台表里没有，是 nil）
+    let cats: Bool?
+    let banner: Bool?
 
     var chinese: Bool { langs.contains { $0.id == "zh" || $0.id == "zht" } }
+}
+
+/// 平台页的一个分类；search：这家没有按分类取片单的接口，点了在这一家里按名字搜
+struct ShortCategory: Decodable, Identifiable, Hashable, Sendable {
+    let id: String
+    let name: String
+    let search: Bool?
+}
+
+/// 搜索页的热搜词（GoodShort 给的那几部热门剧）：带编号的点了直接看
+struct ShortHotWord: Decodable, Hashable, Sendable {
+    let text: String
+    let platform: String
+    let id: String?
 }
 
 /// 聚合搜索的结果（用户要求 2026-12-16「增强搜索为聚合统一搜索」）：搜到的按平台一组；没搜到的、出错的、
@@ -190,6 +207,9 @@ final class ShortsStore {
     @ObservationIgnored private var feedCache: [String: (at: Date, reply: FeedReply)] = [:]
     @ObservationIgnored private var homeCache: [String: (at: Date, home: ShortHome)] = [:]
     @ObservationIgnored private var episodeCache: [String: (at: Date, eps: ShortEpisodes)] = [:]
+    @ObservationIgnored private var categoryCache: [String: (at: Date, list: [ShortCategory])] = [:]
+    @ObservationIgnored private var bannerCache: [String: (at: Date, list: [ShortDrama])] = [:]
+    @ObservationIgnored private var hotCache: (at: Date, words: [ShortHotWord])?
 
     private static let prefsKey = "cuven_shorts_prefs"
     private static let uiKey = "cuven_shorts_ui"
@@ -226,6 +246,14 @@ final class ShortsStore {
 
     private struct SearchReply: Decodable {
         let items: [ShortDrama]
+    }
+
+    private struct CategoriesReply: Decodable {
+        let categories: [ShortCategory]
+    }
+
+    private struct HotReply: Decodable {
+        let words: [ShortHotWord]
     }
 
     init() {
@@ -297,6 +325,9 @@ final class ShortsStore {
             feedCache = [:]
             homeCache = [:]
             episodeCache = [:]
+            categoryCache = [:]
+            bannerCache = [:]
+            hotCache = nil
             savePrefs(push: false)
         }
         if let t = loadedAt, Date().timeIntervalSince(t) < 6 * 3600, access != .unknown { return }
@@ -360,6 +391,48 @@ final class ShortsStore {
     /// 下拉刷新：片单不走本机的 10 分钟缓存
     func forgetFeeds() {
         feedCache = [:]
+        bannerCache = [:]
+    }
+
+    // MARK: 平台页：分类、按分类的片单、横幅；搜索页的热搜词
+
+    /// 一家的分类（30 分钟内不再取）
+    func categories(_ platform: String) async -> Result<[ShortCategory], SecurityAPI.Failure> {
+        let key = "\(platform)|\(lang)"
+        if let c = categoryCache[key], Date().timeIntervalSince(c.at) < 1800 { return .success(c.list) }
+        switch await SecurityAPI.authedJSON("GET", "/v1/shorts/\(q(platform))/categories?lang=\(q(lang))", as: CategoriesReply.self) {
+        case .success(let r):
+            if !r.categories.isEmpty { categoryCache[key] = (Date(), r.categories) }
+            return .success(r.categories)
+        case .failure(let f):
+            return .failure(f)
+        }
+    }
+
+    /// 一个分类的一页（和片单一样 10 分钟内不再取）
+    func category(_ platform: String, _ cid: String, page: Int) async -> Result<FeedReply, SecurityAPI.Failure> {
+        let key = "\(platform)|cat:\(cid)|\(lang)|\(page)"
+        if let c = feedCache[key], Date().timeIntervalSince(c.at) < 600 { return .success(c.reply) }
+        let r = await SecurityAPI.authedJSON("GET", "/v1/shorts/\(q(platform))/category/\(q(cid))?page=\(page)&lang=\(q(lang))", as: FeedReply.self)
+        if case .success(let v) = r, !v.items.isEmpty { feedCache[key] = (Date(), v) }
+        return r
+    }
+
+    /// 一家的横幅（30 分钟内不再取；取不到就是没有）
+    func banner(_ platform: String) async -> [ShortDrama] {
+        let key = "\(platform)|\(lang)"
+        if let c = bannerCache[key], Date().timeIntervalSince(c.at) < 1800 { return c.list }
+        guard case .success(let r) = await SecurityAPI.authedJSON("GET", "/v1/shorts/\(q(platform))/banner?lang=\(q(lang))", as: SearchReply.self) else { return [] }
+        bannerCache[key] = (Date(), r.items)
+        return r.items
+    }
+
+    /// 搜索页的热搜词（30 分钟内不再取；取不到就是没有）
+    func hotWords() async -> [ShortHotWord] {
+        if let c = hotCache, Date().timeIntervalSince(c.at) < 1800 { return c.words }
+        guard case .success(let r) = await SecurityAPI.authedJSON("GET", "/v1/shorts/hot?lang=\(q(lang))", as: HotReply.self) else { return [] }
+        hotCache = (Date(), r.words)
+        return r.words
     }
 
     /// 首页一类 10 分钟内取过的（换页签时直接换上，不闪骨架屏）
