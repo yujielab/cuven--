@@ -72,6 +72,8 @@ struct ShortHome: Decodable, Sendable {
     struct Group: Decodable, Sendable {
         let platform: String
         let name: String
+        /// 实际给的语言（这家没有简体中文时后端往下退）
+        let lang: String?
         let items: [ShortDrama]
     }
 
@@ -358,6 +360,12 @@ final class ShortsStore {
     /// 下拉刷新：片单不走本机的 10 分钟缓存
     func forgetFeeds() {
         feedCache = [:]
+    }
+
+    /// 首页一类 10 分钟内取过的（换页签时直接换上，不闪骨架屏）
+    func cachedHome(_ cat: ShortHomeCat) -> ShortHome? {
+        guard let c = homeCache["\(cat.rawValue)|\(lang)"], Date().timeIntervalSince(c.at) < 600 else { return nil }
+        return c.home
     }
 
     /// 首页一类（同一类 10 分钟内不再取；下拉刷新 force：不走本机缓存，后端 30 分钟内取过的照旧给）
