@@ -456,11 +456,11 @@ struct ShortPlatformBadge: View {
     }
 }
 
-// MARK: - 片单（用户要求 2026-12-16：「学习布局以改进短剧主页」，附 TikTok「Must Eat」两张截图）
+// MARK: - 首页的页签和一块一块（用户要求 2026-12-16：「学习布局以改进短剧主页」，附 TikTok「Must Eat」两张截图）
 //   照它的版式：页签做成文件夹页签，选中的那一页和下面连成一片；一排筛选（排序、类型、没看过、收藏的，都在本机筛
-//   已经取到的，不花接口额度）；一部剧一大条——名字和收藏、平台和集数、一行类型；一排横滑的卡（海报 + 第几集，
-//   点哪集从哪集看）；一张「剧情」卡（像它的评价卡，右上角大引号）。
-//   之后（同一天）用户要求只留「热门」「发现」两个页签、各家的剧聚在一起；上面的大标题、底下浮的「继续看」去掉了
+//   已经取到的，不花接口额度）；一家平台一块（像它的一家店）：名字、几部、一行类型；一排横滑的剧（像它的一排菜的照片）；
+//   一张剧情卡（像它的评价卡，右上角大引号）。之后（同一天）用户要求：只留「热门」「发现」两个页签、各家聚在一页，
+//   横滑的那一排是这家不同的剧（不是一部剧的几集）；上面的大标题、底下浮的「继续看」去掉了
 
 /// 文件夹页签（「热门」「发现」）：没选的在一条浅色的槽里，选中的那一页是黑的、下沿两边往外翻，和下面的内容连成一片；换页签时那一页滑过去
 struct ShortFolderTabs: View {
@@ -540,79 +540,61 @@ enum ShortFeedSort: String, CaseIterable, Identifiable {
     }
 }
 
-/// 片单里的一部（学「Must Eat」的一家店）
-struct ShortFeedEntry: View {
-    let drama: ShortDrama
+/// 首页的一块：一家平台（学「Must Eat」的一家店；用户要求「每一个这样的区域都是不同的短剧提供商」「这个位置是不同的短剧 不是 剧集」）。
+/// 圆章和名字；几部 · 什么语言；看过几部 · 常见的类型；一排横滑的剧（海报、名字、几集，点了就看，右上角收藏）；
+/// 最前面那部的剧情卡（像它的评价卡，右上角大引号）
+struct ShortProviderEntry: View {
     let platform: ShortPlatform
+    /// 后端实际给的语言（这家没有简体中文时往下退）
+    let lang: String?
+    let dramas: [ShortDrama]
     /// 页面的宽（卡按它定大小）、左右页边、右边让出的那一列（iPhone Duo 侧边）
     let width: CGFloat
     let margin: CGFloat
     let trailing: CGFloat
     private let store = ShortsStore.shared
 
-    /// 第几集那几张卡取海报的哪一块（同一张海报放大了取不同的地方，一张一个样子）
-    private static let anchors: [UnitPoint] = [.top, .bottom, .topLeading, .bottomTrailing, .leading, .trailing, .topTrailing, .bottomLeading]
     private static let orange = Color(red: 1, green: 0.62, blue: 0.28)
 
     private var cardW: CGFloat { min(156, max(116, width * 0.34)).rounded() }
     private var cardH: CGFloat { (cardW * 4 / 3).rounded() }
 
+    /// 出现最多的几个类型
+    static func topTags(_ list: [ShortDrama], _ n: Int) -> [String] {
+        var count: [String: Int] = [:]
+        for d in list { for t in d.tags ?? [] where !t.isEmpty { count[t, default: 0] += 1 } }
+        return count.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }.prefix(n).map(\.key)
+    }
+
     var body: some View {
         let pid = platform.id
-        let progress = store.progress(pid, drama.id)
-        let fav = store.isFavorite(pid, drama.id)
-        let watch = Route.shortWatch(ShortWatchTarget(platform: pid, drama: drama))
-        let tags = Array((drama.tags ?? []).prefix(3))
+        let watched = dramas.filter { store.progress(pid, $0.id) != nil }.count
+        let tags = Self.topTags(dramas, 3)
+        let langName = lang.flatMap { l in platform.langs.first { $0.id == l }?.name }
+        let top = dramas.first { !($0.intro ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 8) {
-                HStack(alignment: .top, spacing: 12) {
-                    NavigationLink(value: watch) {
-                        Text(drama.title)
-                            .font(ShortStyle.title(21, relativeTo: .title3))
-                            .foregroundStyle(.white)
-                            .multilineTextAlignment(.leading)
-                            .lineLimit(2)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .buttonStyle(.plain)
-                    Button {
-                        store.toggleFavorite(pid, drama)
-                    } label: {
-                        // 收藏：叠着的卡（用户要求「更新收藏ico 不要有颜色」，附图 rectangle.stack）
-                        Image(systemName: fav ? "rectangle.stack.fill" : "rectangle.stack")
-                            .font(.system(size: 19, weight: .semibold))
-                            .foregroundStyle(fav ? Color.white : Color.white.opacity(0.7))
-                            .frame(width: 36, height: 30)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .sensoryFeedback(.selection, trigger: fav)
-                    .accessibilityLabel(fav ? "取消收藏" : "收藏")
-                }
-                HStack(spacing: 8) {
-                    HStack(spacing: 5) {
-                        ShortPlatformBadge(platform: platform, size: 17)
-                        Text(platform.name)
-                    }
-                    .font(ShortStyle.text(12, .semibold, relativeTo: .caption1))
-                    .foregroundStyle(.white)
-                    .padding(.leading, 3)
-                    .padding(.trailing, 9)
-                    .padding(.vertical, 3)
-                    .background(Color.white.opacity(0.12), in: Capsule())
-                    if let n = drama.eps, n > 0 {
-                        HStack(spacing: 4) {
-                            Image(systemName: "play.fill").font(.system(size: 9, weight: .bold))
-                            Text("\(n) 集")
-                        }
-                        .font(ShortStyle.text(13, .semibold, relativeTo: .footnote))
+                HStack(spacing: 10) {
+                    ShortPlatformBadge(platform: platform, size: 30)
+                    Text(platform.name)
+                        .font(ShortStyle.title(21, relativeTo: .title3))
                         .foregroundStyle(.white)
+                        .lineLimit(1)
+                }
+                HStack(spacing: 6) {
+                    Image(systemName: "play.rectangle.on.rectangle.fill").font(.system(size: 11, weight: .bold))
+                    Text("\(dramas.count) 部")
+                    if let langName {
+                        Text("·").foregroundStyle(DSInk.tertiary)
+                        Text(langName)
                     }
                 }
-                if progress != nil || !tags.isEmpty {
+                .font(ShortStyle.text(13, .semibold, relativeTo: .footnote))
+                .foregroundStyle(.white)
+                if watched > 0 || !tags.isEmpty {
                     HStack(spacing: 0) {
-                        if let p = progress {
-                            Text(p.total.map { "看到 \(p.episode)/\($0) 集" } ?? "看到第 \(p.episode) 集")
+                        if watched > 0 {
+                            Text("看过 \(watched) 部")
                                 .foregroundStyle(Self.orange)
                                 .fontWeight(.semibold)
                             if !tags.isEmpty { Text(" · ").foregroundStyle(DSInk.tertiary) }
@@ -625,20 +607,17 @@ struct ShortFeedEntry: View {
             }
             .padding(.horizontal, margin)
             .padding(.trailing, trailing)
-            // 横滑的卡伸进 iPhone Duo 侧边那一列，离屏幕右边留 14 点（用户要求「允许绿色区域越过边界」）；名字、剧情卡照旧让开
+            // 横滑的剧伸进 iPhone Duo 侧边那一列，离屏幕右边留 14 点（用户要求「允许绿色区域越过边界」）；名字、剧情卡照旧让开
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 10) {
-                    posterCard(watch, progress: progress)
-                    ForEach(episodeNumbers(progress), id: \.self) { k in
-                        episodeCard(k, pid: pid, mark: progress?.episode == k)
-                    }
+                    ForEach(dramas) { d in card(d) }
                 }
                 .padding(.leading, margin)
                 .padding(.trailing, trailing > 0 ? 14 : margin)
             }
             .scrollBounceBehavior(.basedOnSize)
-            if let intro = drama.intro?.trimmingCharacters(in: .whitespacesAndNewlines), !intro.isEmpty {
-                NavigationLink(value: watch) { synopsis(intro) }
+            if let top, let intro = top.intro?.trimmingCharacters(in: .whitespacesAndNewlines) {
+                NavigationLink(value: Route.shortWatch(ShortWatchTarget(platform: pid, drama: top))) { synopsis(top.title, intro) }
                     .buttonStyle(PressableStyle(scale: 0.98))
                     .padding(.horizontal, margin)
                     .padding(.trailing, trailing)
@@ -646,87 +625,72 @@ struct ShortFeedEntry: View {
         }
     }
 
-    /// 海报后面跟几张「第几集」：从第 1 集起（看过的从第 2 集起，第 1 张就是「继续」），最多 7 张
-    private func episodeNumbers(_ p: ShortRef?) -> [Int] {
-        let total = drama.eps ?? p?.total ?? 6
-        let first = p == nil ? 2 : 1
-        let last = min(max(total, 0), 8)
-        return first <= last ? Array(first...last) : []
-    }
-
-    /// 第一张：整张海报；左下角「第 1 集」或者「继续 · 第 N 集」
-    private func posterCard(_ watch: Route, progress: ShortRef?) -> some View {
-        NavigationLink(value: watch) {
+    /// 一部剧：海报，底下名字和几集（看过的是「看到第几集」、描白边）；右上角收藏（叠着的卡，白色）
+    private func card(_ d: ShortDrama) -> some View {
+        let pid = platform.id
+        let p = store.progress(pid, d.id)
+        let fav = store.isFavorite(pid, d.id)
+        return NavigationLink(value: Route.shortWatch(ShortWatchTarget(platform: pid, drama: d))) {
             Color.clear
                 .frame(width: cardW, height: cardH)
-                .overlay { RemoteImage(url: drama.coverURL, maxPixel: 600) }
+                .overlay { RemoteImage(url: d.coverURL, maxPixel: 600) }
                 .overlay(alignment: .bottom) {
-                    LinearGradient(colors: [.clear, .black.opacity(0.7)], startPoint: .top, endPoint: .bottom).frame(height: 70)
+                    LinearGradient(colors: [.clear, .black.opacity(0.85)], startPoint: .top, endPoint: .bottom)
+                        .frame(height: cardH * 0.55)
                 }
                 .overlay(alignment: .bottomLeading) {
-                    HStack(spacing: 5) {
-                        ShortPlatformBadge(platform: platform, size: 20)
-                        Text(progress.map { "继续 · 第 \($0.episode) 集" } ?? "第 1 集")
-                            .font(ShortStyle.text(12, .semibold, relativeTo: .caption1))
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(d.title)
+                            .font(ShortStyle.text(14, .bold, relativeTo: .subheadline))
                             .foregroundStyle(.white)
-                            .lineLimit(1)
+                            .multilineTextAlignment(.leading)
+                            .lineLimit(2)
+                        if let p {
+                            Text("看到第 \(p.episode) 集")
+                                .font(ShortStyle.text(12, .semibold, relativeTo: .caption1))
+                                .foregroundStyle(Self.orange)
+                        } else if let n = d.eps, n > 0 {
+                            Text("\(n) 集")
+                                .font(ShortStyle.text(12, .semibold, relativeTo: .caption1))
+                                .foregroundStyle(.white.opacity(0.75))
+                        }
                     }
                     .padding(10)
                 }
-                .overlay(alignment: .topTrailing) { playMark }
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        }
-        .buttonStyle(PressableStyle())
-        .accessibilityLabel(progress.map { "继续看第 \($0.episode) 集" } ?? "从第 1 集看")
-    }
-
-    /// 后面几张：同一张海报放大取一块、压暗，大大的集数；点了从这一集看。看到的那一集描白边
-    private func episodeCard(_ k: Int, pid: String, mark: Bool) -> some View {
-        NavigationLink(value: Route.shortWatch(ShortWatchTarget(platform: pid, drama: drama, episode: k))) {
-            Color.clear
-                .frame(width: cardW, height: cardH)
-                .overlay {
-                    RemoteImage(url: drama.coverURL, maxPixel: 600)
-                        .scaleEffect(1.8, anchor: Self.anchors[k % Self.anchors.count])
-                }
-                .overlay { LinearGradient(colors: [.black.opacity(0.15), .black.opacity(0.75)], startPoint: .top, endPoint: .bottom) }
-                .overlay(alignment: .bottomLeading) {
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text(k < 10 ? "0\(k)" : "\(k)")
-                            .font(.system(size: 36, weight: .heavy, design: .rounded))
-                            .foregroundStyle(.white)
-                        Text(mark ? "看到这一集" : "第 \(k) 集")
-                            .font(ShortStyle.text(12, .semibold, relativeTo: .caption1))
-                            .foregroundStyle(.white.opacity(0.85))
-                    }
-                    .padding(12)
-                }
-                .overlay(alignment: .topTrailing) { playMark }
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .overlay {
-                    if mark { RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.white, lineWidth: 2) }
+                    if p != nil { RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.white, lineWidth: 2) }
                 }
         }
         .buttonStyle(PressableStyle())
-        .accessibilityLabel("从第 \(k) 集看")
+        .accessibilityLabel(p.map { "\(d.title)，看到第 \($0.episode) 集" } ?? d.title)
+        .overlay(alignment: .topTrailing) {
+            Button { store.toggleFavorite(pid, d) } label: {
+                Image(systemName: fav ? "rectangle.stack.fill" : "rectangle.stack")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 32, height: 32)
+                    .background(Color.black.opacity(0.35), in: Circle())
+                    .padding(6)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .sensoryFeedback(.selection, trigger: fav)
+            .accessibilityLabel(fav ? "取消收藏" : "收藏")
+        }
     }
 
-    private var playMark: some View {
-        Image(systemName: "play.fill")
-            .font(.system(size: 13, weight: .bold))
-            .foregroundStyle(.white)
-            .shadow(color: .black.opacity(0.4), radius: 3)
-            .padding(10)
-    }
-
-    /// 剧情卡：像「Must Eat」的评价卡，浅色底、右上角一个大引号
-    private func synopsis(_ intro: String) -> some View {
+    /// 剧情卡：浅色底、右上角一个大引号；最前面那部的名字和剧情，点了就看
+    private func synopsis(_ title: String, _ intro: String) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Image(systemName: "text.alignleft").font(.system(size: 12, weight: .bold))
-                Text("剧情").font(ShortStyle.text(15, .bold, relativeTo: .subheadline))
+                Text(title)
+                    .font(ShortStyle.text(15, .bold, relativeTo: .subheadline))
+                    .lineLimit(1)
             }
             .foregroundStyle(.white)
+            .padding(.trailing, 44)
             Text(intro)
                 .font(ShortStyle.text(14, relativeTo: .subheadline))
                 .lineSpacing(3)
@@ -743,6 +707,106 @@ struct ShortFeedEntry: View {
                 .foregroundStyle(.white.opacity(0.08))
                 .padding(14)
         }
+    }
+}
+
+// MARK: - 骨架屏（用户要求 2026-12-16「使用骨架屏设计而不是这个」：取的时候不再是转圈的百分比）
+
+/// 骨架屏上从左往右扫过去的一道亮光（「减弱动态效果」打开时不动）
+struct ShortShimmer: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var moving = false
+
+    func body(content: Content) -> some View {
+        content
+            .overlay {
+                if !reduceMotion {
+                    GeometryReader { g in
+                        let band = max(g.size.width * 0.5, 120)
+                        LinearGradient(colors: [.clear, .white.opacity(0.10), .clear], startPoint: .leading, endPoint: .trailing)
+                            .frame(width: band)
+                            .offset(x: moving ? g.size.width : -band)
+                    }
+                    .mask { content }
+                    .allowsHitTesting(false)
+                }
+            }
+            .onAppear {
+                guard !reduceMotion else { return }
+                withAnimation(.linear(duration: 1.4).repeatForever(autoreverses: false)) { moving = true }
+            }
+    }
+}
+
+extension View {
+    func shortShimmer() -> some View { modifier(ShortShimmer()) }
+}
+
+/// 首页的骨架屏：和真的一块（ShortProviderEntry）一样的样子——圆章和名字、两行字、一排卡（伸进侧边那一列）、剧情卡
+struct ShortHomeSkeleton: View {
+    let width: CGFloat
+    let margin: CGFloat
+    let trailing: CGFloat
+
+    private var cardW: CGFloat { min(156, max(116, width * 0.34)).rounded() }
+    private var cardH: CGFloat { (cardW * 4 / 3).rounded() }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 40) {
+            ForEach(0..<2, id: \.self) { _ in block }
+        }
+        .foregroundStyle(Color.white.opacity(0.08))
+        .shortShimmer()
+        .accessibilityElement()
+        .accessibilityLabel("正在加载")
+    }
+
+    private var block: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 10) {
+                    Circle().frame(width: 30, height: 30)
+                    Capsule().frame(width: 128, height: 20)
+                }
+                Capsule().frame(width: 96, height: 12)
+                Capsule().frame(width: 172, height: 12)
+            }
+            .padding(.horizontal, margin)
+            HStack(spacing: 10) {
+                ForEach(0..<4, id: \.self) { _ in
+                    RoundedRectangle(cornerRadius: 14, style: .continuous).frame(width: cardW, height: cardH)
+                }
+            }
+            .padding(.leading, margin)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .clipped()
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .frame(height: 104)
+                .padding(.horizontal, margin)
+                .padding(.trailing, trailing)
+        }
+    }
+}
+
+/// 搜索结果的骨架屏：两列 9 : 16 的卡 + 两行字（和瀑布流一样宽）
+struct ShortGridSkeleton: View {
+    let width: CGFloat
+
+    var body: some View {
+        let w = max(0, (width - 14) / 2)
+        HStack(alignment: .top, spacing: 14) {
+            ForEach(0..<2, id: \.self) { _ in
+                VStack(alignment: .leading, spacing: 8) {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous).frame(width: w, height: w * 16 / 9)
+                    Capsule().frame(width: w * 0.8, height: 12)
+                    Capsule().frame(width: w * 0.5, height: 10)
+                }
+            }
+        }
+        .foregroundStyle(Color.white.opacity(0.08))
+        .shortShimmer()
+        .accessibilityElement()
+        .accessibilityLabel("正在搜索")
     }
 }
 
@@ -801,25 +865,29 @@ struct ShortStickyBar: View {
 }
 
 // MARK: - 短剧首页（用户要求 2026-12-16：「每一个这样的区域都是不同的短剧提供商」「仅保留热门和发现，重新调整短剧分类逻辑，聚合资源」）
-//   不再选平台：所有开着的平台的剧聚在一页，只分「热门」「发现」两个页签（各家的片单在后端归类，GET /v1/shorts/home）。
-//   各家轮着排（每家第 1 部、每家第 2 部……），相邻的两部不同家；一排筛选、一部一大条照旧。
-//   iPhone Duo 折起：横滑的那几排（筛选、每部的卡）伸进侧边那一列（用户要求「允许绿色区域越过边界」）；
-//   收藏挪到那一列的返回钮下面（别的机型在导航栏右上角；用户要求「绿色位置的收藏改到返回按钮下方」）。
-//   去掉了：上面那一块（平台名、「中文」、收藏几部看过几部、选平台的胶囊）、语言（只用简体中文）、底下浮的「继续看」
+//   不再选平台：所有开着的平台聚在一页，只分「热门」「发现」两个页签（各家的片单在后端归类，GET /v1/shorts/home）。
+//   一家平台一块，横滑的那一排是这家的剧（「这个位置是不同的短剧 不是 剧集」）；一排筛选照旧，筛每一块里的剧。
+//   iPhone Duo 折起：横滑的那几排伸进侧边那一列（「允许绿色区域越过边界」）；顶上「短剧」那一行去掉（「移除多余绿色区域」）：
+//   系统导航栏藏起来，返回、收藏自己画在侧边那一列（收藏在返回钮下面，「绿色位置的收藏改到返回按钮下方」）；
+//   别的机型照旧用系统导航栏（不显示标题），收藏在右上角。搜索框放在页面里。取的时候是骨架屏。
+//   去掉了：选平台那一块、语言（只用简体中文）、底下浮的「继续看」
 
-/// 首页的一部：哪家的哪一部
-struct ShortHomeItem: Identifiable {
+/// 首页的一块：一家平台和它在这一类里的剧
+struct ShortHomeGroup: Identifiable {
     let platform: ShortPlatform
-    let drama: ShortDrama
-    var id: String { "\(platform.id)/\(drama.id)" }
+    /// 后端实际给的语言
+    let lang: String?
+    let dramas: [ShortDrama]
+    var id: String { platform.id }
 }
 
 struct ShortsHomeView: View {
     private let store = ShortsStore.shared
+    @Environment(\.dismiss) private var dismiss
     @State private var cat: ShortHomeCat = .hot
     @State private var home: ShortHome?
-    @State private var items: [ShortHomeItem] = []
-    /// 现在摆着的是哪一类（换页签时旧的先压暗留着，新的到了再交叉淡入）
+    @State private var groups: [ShortHomeGroup] = []
+    /// 现在摆着的是哪一类（换了一类先摆骨架屏；同一类下拉刷新时旧的压暗留着）
     @State private var shownCat: ShortHomeCat?
     @State private var loading = false
     @State private var refreshing = false
@@ -827,6 +895,7 @@ struct ShortsHomeView: View {
     @State private var homeError: String?
     @State private var query = ""
     @State private var submitted = ""
+    @FocusState private var searching: Bool
     /// 聚合搜索的结果（还没回来是 nil）、只看哪一家（nil 是全部）、「继续搜」「重试」正在跑
     @State private var found: ShortSearchAll?
     @State private var searchFilter: String?
@@ -840,8 +909,13 @@ struct ShortsHomeView: View {
     @State private var tagFilter: String?
     @State private var unwatchedOnly = false
     @State private var favoritesOnly = false
-    /// iPhone Duo 折起时侧边那一列在哪边：收藏放那一列的返回钮下面；没有那一列（nil）时放导航栏右上角
+    /// iPhone Duo 折起时侧边那一列在哪边（没有是 nil）：有就藏系统导航栏，返回、收藏自己画在那一列
     @State private var column: HorizontalEdge?
+
+    init() {
+        // 第一帧就按窗口判断：免得系统导航栏先露一下再藏起来
+        _column = State(initialValue: Self.windowColumn)
+    }
 
     var body: some View {
         GeometryReader { geo in
@@ -852,7 +926,7 @@ struct ShortsHomeView: View {
                 LazyVStack(alignment: .leading, spacing: 16, pinnedViews: [.sectionHeaders]) {
                     content(m, width: max(0, geo.size.width - m.margin * 2), extra: extra)
                 }
-                .padding(.top, 8)
+                .padding(.top, column != nil ? 14 : 8)
                 .padding(.bottom, 40)
                 .coordinateSpace(.named("shortsHome"))
             }
@@ -864,14 +938,18 @@ struct ShortsHomeView: View {
             } action: { _, now in
                 withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) { barPinned = now }
             }
-            .overlay { columnFavorites(ins) }
+            .overlay { columnButtons(ins) }
             .onChange(of: Self.sideColumn(ins), initial: true) { _, v in column = v }
         }
         .background(Color.black)
         // 场景感知（用户要求）：进短剧，自己画的导航胶囊滑出去、淡掉；离开再回来
         .hidesNavChrome()
         .duoHidesTabBar()
-        .navigationTitle("短剧")
+        .navigationTitle("")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(column != nil ? .hidden : .automatic, for: .navigationBar)
+        // 系统导航栏藏起来以后，边缘右滑返回接回来
+        .background { if column != nil { SwipeBackEnabler() } }
         .toolbar {
             if column == nil {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -882,9 +960,6 @@ struct ShortsHomeView: View {
                 }
             }
         }
-        // 聚合统一搜索（用户要求 2026-12-16）：一次搜所有平台
-        .searchable(text: $query, prompt: "搜全部平台的剧名")
-        .onSubmit(of: .search) { submitted = query.trimmingCharacters(in: .whitespacesAndNewlines) }
         .onChange(of: query) { _, v in
             if v.trimmingCharacters(in: .whitespaces).isEmpty {
                 submitted = ""
@@ -894,7 +969,7 @@ struct ShortsHomeView: View {
             }
         }
         .onChange(of: store.platforms) { _, list in
-            if let h = home { items = Self.interleave(h, list) }
+            if let h = home { groups = Self.blocks(h, list) }
         }
         .task { await store.refreshIfNeeded() }
         .task(id: cat) { await load() }
@@ -924,33 +999,88 @@ struct ShortsHomeView: View {
         return ins.trailing > ins.leading ? .trailing : .leading
     }
 
+    /// 还没排版时按窗口的安全区判断
+    private static var windowColumn: HorizontalEdge? {
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        guard let i = scene?.keyWindow?.safeAreaInsets else { return nil }
+        return sideColumn(EdgeInsets(top: i.top, leading: i.left, bottom: i.bottom, trailing: i.right))
+    }
+
     /// 窗口顶上的安全区（不算导航栏）：返回钮的高低按它算
     private static var windowTop: CGFloat {
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         return scene?.keyWindow?.safeAreaInsets.top ?? 0
     }
 
-    /// iPhone Duo 折起：收藏放侧边那一列的返回钮下面，中线对着状态栏的中线（DuoRail）。
-    /// 返回钮在窗口顶上安全区往下 172～218 点（刷视频页的关闭钮也按它对齐，那边是 +168），收藏从 +228 起，隔开 10 点
+    /// iPhone Duo 折起：系统导航栏藏起来了，返回、收藏自己画在侧边那一列，中线对着状态栏的中线（DuoRail）。
+    /// 返回钮照系统的位置（窗口顶上安全区往下 172～218 点，用户截图量的），收藏在它下面隔 10 点
     @ViewBuilder
-    private func columnFavorites(_ ins: EdgeInsets) -> some View {
+    private func columnButtons(_ ins: EdgeInsets) -> some View {
         if let side = Self.sideColumn(ins) {
             let slot = side == .trailing ? (DuoRail.shared.fromTrailing ?? ins.trailing / 2) * 2 : ins.leading
-            NavigationLink(value: Route.shortsSaved(.favorites)) {
-                Image(systemName: "rectangle.stack.fill")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 46, height: 46)
-                    .contentShape(Circle())
+            VStack(spacing: 10) {
+                Button { dismiss() } label: { Self.columnGlyph("chevron.backward") }
+                    .buttonStyle(.plain)
+                    .glassEffect(.regular.interactive(), in: Circle())
+                    .accessibilityLabel("返回")
+                NavigationLink(value: Route.shortsSaved(.favorites)) { Self.columnGlyph("rectangle.stack.fill") }
+                    .buttonStyle(.plain)
+                    .glassEffect(.regular.interactive(), in: Circle())
+                    .accessibilityLabel("收藏的、看过的")
             }
-            .buttonStyle(.plain)
-            .glassEffect(.regular.interactive(), in: Circle())
-            .accessibilityLabel("收藏的、看过的")
             .frame(width: slot)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: side == .trailing ? .topTrailing : .topLeading)
-            .padding(.top, Self.windowTop + 228)
+            .padding(.top, Self.windowTop + 172)
             .ignoresSafeArea()
         }
+    }
+
+    private static func columnGlyph(_ name: String) -> some View {
+        Image(systemName: name)
+            .font(.system(size: 19, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(width: 46, height: 46)
+            .contentShape(Circle())
+    }
+
+    /// 搜全部平台：放在页面里（顶上「短剧」那一行去掉以后，不再挂在导航栏下面）
+    private func searchField(_ m: DSMetrics, extra: CGFloat) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(DSInk.tertiary)
+            TextField("", text: $query, prompt: Text("搜全部平台的剧名").foregroundStyle(DSInk.tertiary))
+                .font(ShortStyle.text(16, relativeTo: .body))
+                .foregroundStyle(.white)
+                .tint(.white)
+                .submitLabel(.search)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+                .focused($searching)
+                .onSubmit { submitted = query.trimmingCharacters(in: .whitespacesAndNewlines) }
+            if !query.isEmpty {
+                Button {
+                    query = ""
+                    searching = false
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 17))
+                        .foregroundStyle(DSInk.tertiary)
+                        .frame(width: 30, height: 30)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("清掉")
+            }
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 8)
+        .frame(height: 46)
+        .background(Color.white.opacity(0.1), in: Capsule())
+        .contentShape(Capsule())
+        .onTapGesture { searching = true }
+        .padding(.horizontal, m.margin)
+        .padding(.trailing, extra)
     }
 
     @ViewBuilder
@@ -960,73 +1090,74 @@ struct ShortsHomeView: View {
                                    description: Text("在控制台「直播」页的「谁能看」里加上你的账户邮箱（直播和短剧共用）。"))
                 .frame(minHeight: 320)
                 .padding(.trailing, extra)
-        } else if store.platforms.isEmpty {
-            if let f = store.failure {
-                ContentUnavailableView {
-                    Label("短剧没打开", systemImage: "wifi.exclamationmark")
-                } description: {
-                    Text(f)
-                } actions: {
-                    Button("重试") { Task { await store.refresh() } }.buttonStyle(.bordered)
-                }
-                .frame(minHeight: 320)
-                .padding(.trailing, extra)
-            } else {
-                ShortAuroraLoader(target: nil, status: "正在打开短剧…", compact: true)
-                    .frame(height: 300)
-                    .padding(.horizontal, m.margin)
-                    .padding(.trailing, extra)
+        } else if store.platforms.isEmpty, let f = store.failure {
+            ContentUnavailableView {
+                Label("短剧没打开", systemImage: "wifi.exclamationmark")
+            } description: {
+                Text(f)
+            } actions: {
+                Button("重试") { Task { await store.refresh() } }.buttonStyle(.bordered)
             }
-        } else if !submitted.isEmpty {
-            VStack(alignment: .leading, spacing: 16) {
-                searchBlock(m, width: width, extra: extra)
-            }
+            .frame(minHeight: 320)
+            .padding(.trailing, extra)
         } else {
-            // 页签栏在内容里原本的位置（滑过它就吸上去）
-            Color.clear
-                .frame(height: 0)
-                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("shortsHome")).minY } action: { barAnchor = $0 }
-            Section {
-                VStack(alignment: .leading, spacing: 22) {
-                    filterChips(m, extra: extra)
-                    LazyVStack(alignment: .leading, spacing: 40) {
-                        ForEach(shown) { it in
-                            ShortFeedEntry(drama: it.drama, platform: it.platform, width: m.width, margin: m.margin, trailing: extra)
-                        }
-                    }
-                    .opacity(refreshing ? 0.35 : 1)
-                    .animation(.easeOut(duration: 0.18), value: refreshing)
-                    footer(m).padding(.trailing, extra)
+            searchField(m, extra: extra)
+            if !submitted.isEmpty {
+                VStack(alignment: .leading, spacing: 16) {
+                    searchBlock(m, width: width, extra: extra)
                 }
-                .padding(.top, 4)
-            } header: {
-                ShortStickyBar(current: cat, select: { cat = $0 }, pinned: barPinned, extra: extra)
+            } else {
+                // 页签栏在内容里原本的位置（滑过它就吸上去）
+                Color.clear
+                    .frame(height: 0)
+                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("shortsHome")).minY } action: { barAnchor = $0 }
+                Section {
+                    VStack(alignment: .leading, spacing: 22) {
+                        filterChips(m, extra: extra)
+                        if groups.isEmpty && homeError == nil && (loading || home == nil || store.platforms.isEmpty) {
+                            ShortHomeSkeleton(width: m.width, margin: m.margin, trailing: extra)
+                        } else {
+                            LazyVStack(alignment: .leading, spacing: 40) {
+                                ForEach(rows) { g in
+                                    ShortProviderEntry(platform: g.platform, lang: g.lang, dramas: g.dramas,
+                                                       width: m.width, margin: m.margin, trailing: extra)
+                                }
+                            }
+                            .opacity(refreshing ? 0.35 : 1)
+                            .animation(.easeOut(duration: 0.18), value: refreshing)
+                        }
+                        footer(m).padding(.trailing, extra)
+                    }
+                    .padding(.top, 4)
+                } header: {
+                    ShortStickyBar(current: cat, select: { cat = $0 }, pinned: barPinned, extra: extra)
+                }
             }
         }
-    }
-
-    /// 按那一排筛选筛过、排过的
-    private var shown: [ShortHomeItem] {
-        var list = items
-        if let t = tagFilter { list = list.filter { $0.drama.tags?.contains(t) == true } }
-        if unwatchedOnly { list = list.filter { store.progress($0.platform.id, $0.drama.id) == nil } }
-        if favoritesOnly { list = list.filter { store.isFavorite($0.platform.id, $0.drama.id) } }
-        switch sortMode {
-        case .feed: break
-        case .fewest: list.sort { ($0.drama.eps ?? .max) < ($1.drama.eps ?? .max) }
-        case .most: list.sort { ($0.drama.eps ?? 0) > ($1.drama.eps ?? 0) }
-        }
-        return list
-    }
-
-    /// 「类型」里列哪些：已经取到的里出现最多的 12 个
-    private var topTags: [String] {
-        var count: [String: Int] = [:]
-        for it in items { for t in it.drama.tags ?? [] where !t.isEmpty { count[t, default: 0] += 1 } }
-        return count.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }.prefix(12).map(\.key)
     }
 
     private var filtering: Bool { sortMode != .feed || tagFilter != nil || unwatchedOnly || favoritesOnly }
+
+    /// 按那一排筛选筛过、排过的（筛每一块里的剧；筛空了的那家不摆）
+    private var rows: [ShortHomeGroup] {
+        guard filtering else { return groups }
+        return groups.compactMap { g in
+            let pid = g.platform.id
+            var list = g.dramas
+            if let t = tagFilter { list = list.filter { $0.tags?.contains(t) == true } }
+            if unwatchedOnly { list = list.filter { store.progress(pid, $0.id) == nil } }
+            if favoritesOnly { list = list.filter { store.isFavorite(pid, $0.id) } }
+            switch sortMode {
+            case .feed: break
+            case .fewest: list.sort { ($0.eps ?? .max) < ($1.eps ?? .max) }
+            case .most: list.sort { ($0.eps ?? 0) > ($1.eps ?? 0) }
+            }
+            return list.isEmpty ? nil : ShortHomeGroup(platform: g.platform, lang: g.lang, dramas: list)
+        }
+    }
+
+    /// 「类型」里列哪些：已经取到的里出现最多的 12 个
+    private var topTags: [String] { ShortProviderEntry.topTags(groups.flatMap(\.dramas), 12) }
 
     /// 一排筛选（学「Must Eat」的「排序方式 · 区域 · 美食 · 营业中」）：最前面那个圆的点了全部清掉。
     /// iPhone Duo 折起：这一排伸进侧边那一列，离屏幕右边留 14 点（用户要求「允许绿色区域越过边界」）
@@ -1095,25 +1226,21 @@ struct ShortsHomeView: View {
 
     @ViewBuilder
     private func footer(_ m: DSMetrics) -> some View {
-        if items.isEmpty {
-            if loading || home == nil && homeError == nil {
-                ShortAuroraLoader(target: nil, status: "正在取\(cat.title)…", compact: true)
-                    .frame(height: 300)
-                    .padding(.horizontal, m.margin)
-            } else if let e = homeError {
+        if groups.isEmpty {
+            if let e = homeError {
                 VStack(spacing: 10) {
                     Text(e).font(ShortStyle.text(13, relativeTo: .footnote)).foregroundStyle(DSInk.secondary).multilineTextAlignment(.center)
                     Button("重试") { Task { await load() } }.buttonStyle(.bordered)
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 20)
-            } else {
+            } else if !loading, home != nil, !store.platforms.isEmpty {
                 Text("这里还没有剧").font(ShortStyle.text(13, relativeTo: .footnote)).foregroundStyle(DSInk.tertiary).frame(maxWidth: .infinity).padding(.vertical, 40)
             }
-        } else if shown.isEmpty {
+        } else if rows.isEmpty {
             Text("没有符合筛选的剧").font(ShortStyle.text(13, relativeTo: .footnote)).foregroundStyle(DSInk.tertiary).frame(maxWidth: .infinity).padding(.vertical, 40)
         }
-        if !items.isEmpty, let h = home {
+        if let h = home, !loading || !groups.isEmpty {
             missing(h, m)
         }
     }
@@ -1122,12 +1249,10 @@ struct ShortsHomeView: View {
     @ViewBuilder
     private func missing(_ h: ShortHome, _ m: DSMetrics) -> some View {
         let names = { (ids: [String]) in ids.map { store.platformName($0) }.joined(separator: "、") }
-        if h.skipped.isEmpty && h.failed.isEmpty && homeError == nil {
-            Text("没有更多了").font(ShortStyle.text(13, relativeTo: .footnote)).foregroundStyle(DSInk.tertiary).frame(maxWidth: .infinity).padding(.vertical, 16)
-        } else {
+        if !h.skipped.isEmpty || !h.failed.isEmpty || (homeError != nil && !groups.isEmpty) {
             VStack(alignment: .leading, spacing: 10) {
                 Group {
-                    if let e = homeError {
+                    if let e = homeError, !groups.isEmpty {
                         Text("这次没刷新成：\(e)")
                     }
                     if !h.skipped.isEmpty {
@@ -1148,6 +1273,8 @@ struct ShortsHomeView: View {
             }
             .padding(.horizontal, m.margin)
             .padding(.top, 8)
+        } else if !groups.isEmpty {
+            Text("没有更多了").font(ShortStyle.text(13, relativeTo: .footnote)).foregroundStyle(DSInk.tertiary).frame(maxWidth: .infinity).padding(.vertical, 16)
         }
     }
 
@@ -1180,10 +1307,10 @@ struct ShortsHomeView: View {
                 .padding(.horizontal, m.margin)
                 .padding(.trailing, extra)
         } else {
-            ShortAuroraLoader(target: nil, status: "正在搜全部平台的「\(submitted)」…", compact: true)
-                .frame(height: 280)
-                .padding(.horizontal, m.margin)
-                .padding(.trailing, extra)
+            ShortGridSkeleton(width: Self.flowWidth(width, m, extra))
+                .padding(.leading, m.margin)
+                .padding(.trailing, extra > 0 ? 14 : m.margin)
+                .padding(.top, 4)
         }
     }
 
@@ -1283,57 +1410,52 @@ struct ShortsHomeView: View {
 
     // MARK: 取
 
-    /// 换页签、下拉刷新：旧的先压暗留着，新的取到了再交叉淡入
+    /// 换页签：这一类 10 分钟内取过就直接换上，没有就先摆骨架屏再取；下拉刷新：旧的压暗留着，新的到了再换
     private func load(force: Bool = false) async {
         gen += 1
         let g = gen
         let c = cat
-        if shownCat != c { tagFilter = nil }
-        refreshing = !items.isEmpty
+        if shownCat != c {
+            tagFilter = nil
+            shownCat = c
+            if !force, let h = store.cachedHome(c) {
+                home = h
+                groups = Self.blocks(h, store.platforms)
+                homeError = nil
+                refreshing = false
+                return
+            }
+            home = nil
+            groups = []
+        }
+        if groups.isEmpty { homeError = nil }
+        refreshing = !groups.isEmpty
         loading = true
         defer { if g == gen { loading = false } }
-        let started = Date()
         let r = await store.home(c, force: force)
         guard g == gen else { return }
-        if refreshing {
-            let wait = 0.3 - Date().timeIntervalSince(started)
-            if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
-            guard g == gen else { return }
-        }
         switch r {
         case .success(let h):
             withAnimation(.easeInOut(duration: 0.28)) {
                 home = h
-                items = Self.interleave(h, store.platforms)
-                shownCat = c
+                groups = Self.blocks(h, store.platforms)
                 homeError = nil
                 refreshing = false
             }
         case .failure(let e):
             homeError = e.isNetwork ? "网络连接异常" : e.message
-            if shownCat != c {
-                // 换了页签却没取到：不把上一类的摆在这一类底下
-                home = nil
-                items = []
-                shownCat = c
-            }
             refreshing = false
         }
     }
 
-    /// 各家轮着排：每家第 1 部、每家第 2 部……相邻的两部不同家（家的先后后端排好了：有中文的在前）
-    static func interleave(_ h: ShortHome, _ platforms: [ShortPlatform]) -> [ShortHomeItem] {
-        let groups = h.groups.compactMap { g in platforms.first { $0.id == g.platform }.map { (p: $0, items: g.items) } }
-        let rounds = groups.map { $0.items.count }.max() ?? 0
-        var out: [ShortHomeItem] = []
-        var seen = Set<String>()
-        for i in 0..<rounds {
-            for g in groups where i < g.items.count {
-                let it = ShortHomeItem(platform: g.p, drama: g.items[i])
-                if seen.insert(it.id).inserted { out.append(it) }
-            }
+    /// 后端给的一家一组 → 一块一块（家的先后后端排好了：有中文的在前）；平台表里没有的那家跳过，同一家里重复的剧去掉
+    static func blocks(_ h: ShortHome, _ platforms: [ShortPlatform]) -> [ShortHomeGroup] {
+        h.groups.compactMap { g in
+            guard let p = platforms.first(where: { $0.id == g.platform }) else { return nil }
+            var seen = Set<String>()
+            let list = g.items.filter { seen.insert($0.id).inserted }
+            return list.isEmpty ? nil : ShortHomeGroup(platform: p, lang: g.lang, dramas: list)
         }
-        return out
     }
 
     private func runSearch() async {
