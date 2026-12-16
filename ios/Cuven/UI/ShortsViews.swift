@@ -725,7 +725,7 @@ struct ShortPlatformPanel: View {
 // MARK: - 吸顶片单栏、封面展开、叠卡（用户要求 2026-12-15：照 Adobe Creative Cloud「creativity-and-design」那页从首屏滑到
 //   「All you need for all you make」那一段的动效和版式；第二次附了录屏和逐帧分析。
 //   2026-12-16 真机反馈：「改成 9:16 的卡片，移除蓝色区域」——卡改成 9 : 16 整张海报，首屏去掉剧名、简介那几行字；
-//   接着「两列卡片」——一排两张，叠的时候整排一起）
+//   接着「两列卡片」——一排两张，叠的时候整排一起；再「对齐」——列宽、列距、左右边和下面的瀑布流一样，一列对一列）
 //   · 片单栏：平时是一条铺满的平栏；滑过去吸在顶上时变成悬浮的圆角毛玻璃卡（左右缩进 10、圆角 22、半透明），
 //     左边多出当前平台的小圆章。到点切换、用弹簧过渡（只在吸上 / 放开那一下重算页面）
 //   · 首屏：只有海报——这一页第一部的竖版海报在中间，两边各垫着下两部的海报。
@@ -802,20 +802,20 @@ struct ShortStickyBar: View {
 
 /// 首屏、展开和叠卡的尺寸（「先追这几部。」那一行的高是量出来的）。坐标都是这一整块里的（左上角是原点）
 struct ShortReelLayout {
-    /// 整块的宽（两列卡在里面居中）
+    /// 整块的宽：和下面的瀑布流一样宽
     let w: CGFloat
-    /// 卡：9 : 16，两列（用户要求 2026-12-16「两列卡片」）。高还按可视高度封顶：吸在片单栏下面时整张都在屏幕里
+    /// 列数、列宽、列间距都和瀑布流一样，从左边排起——一列对一列（用户要求 2026-12-16「对齐」）
+    let columns: Int
+    /// 卡：9 : 16（屏幕太矮放不下一整张时，高封顶、宽不变，保证还对得齐）
     let cellW: CGFloat
     let cellH: CGFloat
-    let rowW: CGFloat
     /// 首屏中间那张竖版海报（3 : 4），和两边垫着的两张
     let heroW: CGFloat
     let heroH: CGFloat
     let decorW: CGFloat
     let decorH: CGFloat
 
-    static let colGap: CGFloat = 12
-    static let rowGap: CGFloat = 14
+    static let gap = ShortsWaterfall.spacing
     /// 被盖住的那几排上沿露出多少（录屏里大约 10 点）
     static let peek: CGFloat = 10
     /// 每被盖住一层往里缩多少（录屏里大约 4%～5%）
@@ -824,13 +824,12 @@ struct ShortReelLayout {
     static let heroTop: CGFloat = 64
     static let heroBottom: CGFloat = 40
 
-    init(width: CGFloat, height: CGFloat) {
+    init(width: CGFloat, height: CGFloat, columns n: Int) {
         w = max(1, width)
-        let grid = min(w, 720)
-        let tallest = max(300, min(height - 96, 900))
-        cellW = floor(max(60, min((grid - Self.colGap) / 2, tallest * 9 / 16)))
-        cellH = (cellW * 16 / 9).rounded()
-        rowW = cellW * 2 + Self.colGap
+        columns = max(2, n)
+        // 和 ShortsWaterfall 里一模一样的算法
+        cellW = max(80, floor((w - Self.gap * CGFloat(columns - 1)) / CGFloat(columns)))
+        cellH = min((cellW * 16 / 9).rounded(), max(260, height - 96))
         heroW = min(cellW * 1.25, w * 0.58).rounded()
         heroH = (heroW * 4 / 3).rounded()
         decorW = (heroW * 0.62).rounded()
@@ -842,14 +841,14 @@ struct ShortReelLayout {
 
     var hero: CGRect { CGRect(x: (w - heroW) / 2, y: Self.heroTop, width: heroW, height: heroH) }
 
-    /// 首屏左边垫着的那张（第三部，一滑就散开、淡掉；它在第二排左边）
+    /// 首屏左边垫着的那张（第二排第一部，一滑就散开、淡掉）
     var decorLeft: CGRect {
         let cx = w / 2 - heroW / 2 - decorW / 4
         let cy = Self.heroTop + heroH * 0.66
         return CGRect(x: cx - decorW / 2, y: cy - decorH / 2, width: decorW, height: decorH)
     }
 
-    /// 首屏右边垫着的那张（第二部）：展开时变成第一排右边那张卡
+    /// 首屏右边垫着的那张（第二部）：展开时变成第一排第二张卡
     var decorRight: CGRect {
         let cx = w / 2 + heroW / 2 + decorW / 4
         let cy = Self.heroTop + heroH * 0.76
@@ -858,7 +857,7 @@ struct ShortReelLayout {
 
     /// 第 column 列的卡（这一排的上沿在 top）
     func cell(_ column: Int, top: CGFloat) -> CGRect {
-        CGRect(x: (w - rowW) / 2 + CGFloat(column) * (cellW + Self.colGap), y: top, width: cellW, height: cellH)
+        CGRect(x: CGFloat(column) * (cellW + Self.gap), y: top, width: cellW, height: cellH)
     }
 }
 
@@ -918,9 +917,11 @@ struct ShortKeyframes: Sendable {
     static let newTitle = ShortKeyframes([0, 0, 0, 0, 0, 0, 0, 0.2, 0.8, 1, 1])
 }
 
-/// 首屏 + 两列叠卡：这一页最前面几部。第一部的海报做首屏主角，往上滑时变成第一排左边那张卡；右边垫着的第二部变成右边那张
+/// 首屏 + 叠卡：这一页最前面几排（列和下面的瀑布流对齐）。第一部的海报做首屏主角，往上滑时变成第一排第一张卡；
+/// 右边垫着的第二部变成第二张，同一排再往右的（iPad 上三列以上）跟着淡进来
 struct ShortFeatureReel: View {
     let dramas: [ShortDrama]
+    let columns: Int
     let platform: ShortPlatform
     let width: CGFloat
     /// 可视高度：卡按它封顶
@@ -933,25 +934,28 @@ struct ShortFeatureReel: View {
     @State private var progress: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    /// 第一排两张卡展开到一半时海报在哪、多大（整块里的坐标），字浮出来多少
+    /// 第一排展开到一半：前两张海报在哪、多大（整块里的坐标），这一排往上挪了多少，字和同排别的卡浮出来多少
     private struct Morph {
-        let left: CGRect
-        let right: CGRect
+        let first: CGRect
+        let second: CGRect
+        let lift: CGFloat
         let chrome: CGFloat
+        let others: CGFloat
     }
 
     var body: some View {
-        let L = ShortReelLayout(width: width, height: height)
+        let L = ShortReelLayout(width: width, height: height, columns: columns)
+        let n = L.columns
         // 「减弱动态效果」：不要首屏和展开，直接是叠卡
-        let hero = !reduceMotion && !dramas.isEmpty
+        let hero = !reduceMotion && dramas.count >= 2
         let stick = metrics.barBottom + 12
         let span = hero ? L.heroSpan : 0
         let p = hero ? progress : 1
         let top = span + titleH
         let morph = hero && p < 1 ? Self.morphAt(L, p: p, titleH: titleH, span: span) : nil
-        // 第一排往上挪了多少：「先追这几部。」跟着它，下面几排跟着往上提一点（像录屏里下一张卡从底下升上来）
-        let lift = morph.map { $0.left.minY - top } ?? 0
-        let rows = (dramas.count + 1) / 2
+        // 「先追这几部。」跟着第一排，下面几排跟着往上提一点（像录屏里下一张卡从底下升上来）
+        let lift = morph?.lift ?? 0
+        let rows = (dramas.count + n - 1) / n
         VStack(spacing: 0) {
             if hero { heroBlock(L, p: p) }
             Text("先追这几部。")
@@ -966,15 +970,14 @@ struct ShortFeatureReel: View {
                 .opacity(hero ? ShortKeyframes.newTitle(p) : 1)
                 .offset(y: lift)
                 .accessibilityAddTraits(.isHeader)
-            VStack(spacing: ShortReelLayout.rowGap) {
+            VStack(spacing: ShortReelLayout.gap) {
                 ForEach(0..<rows, id: \.self) { r in
-                    row(r, L, rows: rows, top: top + CGFloat(r) * (L.cellH + ShortReelLayout.rowGap),
+                    row(r, L, rows: rows, top: top + CGFloat(r) * (L.cellH + ShortReelLayout.gap),
                         morph: r == 0 ? morph : nil, lift: r == 0 ? 0 : lift * 0.65, stick: stick)
                 }
             }
         }
-        .frame(width: L.w)
-        .frame(maxWidth: .infinity)
+        .frame(width: L.w, alignment: .leading)
         // 首屏的上沿离片单栏下面那条线还有多远：滑过去多少，展开走到多少（取到千分之一，滑一点点不重算）
         .onGeometryChange(for: CGFloat.self) { proxy in
             guard span > 1 else { return 1 }
@@ -983,15 +986,16 @@ struct ShortFeatureReel: View {
         } action: { progress = $0 }
     }
 
-    /// 首屏：只画左边垫着的那张（中间那张是第一排左边的卡、右边那张是第一排右边的卡，都挪上来画在这儿）
+    /// 首屏：只画左边垫着的那张（中间那张、右边那张是第一排的前两张卡，挪上来画在这儿）
     private func heroBlock(_ L: ShortReelLayout, p: CGFloat) -> some View {
         let out = Self.smooth(p / 0.35)
         let r = L.decorLeft
+        let left = dramas.count > L.columns ? dramas[L.columns] : nil
         return Color.clear
             .frame(width: L.w, height: L.heroSpan)
             .overlay(alignment: .topLeading) {
-                if dramas.count > 2 {
-                    poster(dramas[2], r.width, r.height)
+                if let left {
+                    poster(left, r.width, r.height)
                         .scaleEffect(1 - 0.08 * out)
                         .offset(x: r.minX - 36 * out, y: r.minY)
                         .opacity(1 - Self.smooth(p / 0.3))
@@ -1007,31 +1011,31 @@ struct ShortFeatureReel: View {
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
-    /// 一排两张。展开那一段，第一排两张各自从首屏的海报撑开、挪过来；
+    /// 一排（列数和瀑布流一样）。展开那一段，第一排前两张各自从首屏的海报撑开、挪过来，同排别的跟着淡进来；
     /// 叠：到了片单栏下面整排吸住（一排比一排低 10 点），被盖住几层就往里缩几个 5%；最后一排到位以后整叠一起滑走
     private func row(_ r: Int, _ L: ShortReelLayout, rows n: Int, top: CGFloat, morph: Morph?, lift: CGFloat, stick: CGFloat) -> some View {
-        let step = L.cellH + ShortReelLayout.rowGap
+        let step = L.cellH + ShortReelLayout.gap
         let peek = ShortReelLayout.peek
         let shrink = ShortReelLayout.shrink
-        return HStack(spacing: ShortReelLayout.colGap) {
-            ForEach(0..<2, id: \.self) { c in
-                let i = r * 2 + c
+        return HStack(spacing: ShortReelLayout.gap) {
+            ForEach(0..<L.columns, id: \.self) { c in
+                let i = r * L.columns + c
                 let cell = L.cell(c, top: top)
-                let at = morph.map { c == 0 ? $0.left : $0.right } ?? cell
+                let at = Self.place(c, cell: cell, morph: morph)
                 if i < dramas.count {
                     NavigationLink(value: Route.shortWatch(ShortWatchTarget(platform: platform.id, drama: dramas[i]))) {
-                        ShortFeatureCard(drama: dramas[i], cell: cell.size, window: at.size, chrome: morph?.chrome ?? 1)
+                        ShortFeatureCard(drama: dramas[i], cell: cell.size, window: at.size,
+                                         chrome: c < 2 ? (morph?.chrome ?? 1) : 1)
                     }
                     .buttonStyle(PressableStyle())
                     .offset(x: at.minX - cell.minX, y: at.minY - cell.minY)
+                    .opacity(c < 2 ? 1 : (morph?.others ?? 1))
                     // 首屏上右边那张垫在中间那张后面
                     .zIndex(c == 0 ? 1 : 0)
-                } else {
-                    Color.clear.frame(width: L.cellW, height: L.cellH)
                 }
             }
         }
-        .frame(width: L.rowW)
+        .frame(width: L.w, alignment: .leading)
         .offset(y: lift)
         // 先缩（以上沿为轴）再挪：上沿一直停在吸住的那条线上（反过来的话缩的时候会往上漂，钻到片单栏底下）
         .visualEffect { content, proxy in
@@ -1046,7 +1050,17 @@ struct ShortFeatureReel: View {
         .zIndex(Double(r))
     }
 
-    /// 第一排两张展开到 p：宽高、左右按「撑开」的关键帧从首屏的位置走到卡的位置；
+    /// 第一排第 c 张展开到一半时在哪：前两张走各自的路线，同排别的只跟着往上挪
+    private static func place(_ c: Int, cell: CGRect, morph: Morph?) -> CGRect {
+        guard let m = morph else { return cell }
+        switch c {
+        case 0: return m.first
+        case 1: return m.second
+        default: return cell.offsetBy(dx: 0, dy: m.lift)
+        }
+    }
+
+    /// 第一排前两张展开到 p：宽高、左右按「撑开」的关键帧从首屏的位置走到卡的位置；
     /// 上沿（屏幕上）按「往上走」的关键帧走到「先追这几部。」下面——第一排本来在首屏整块后面、跟着内容走，差多少挪多少。
     /// 走完（p = 1）正好回到原位，不跳
     private static func morphAt(_ L: ShortReelLayout, p: CGFloat, titleH: CGFloat, span: CGFloat) -> Morph {
@@ -1059,8 +1073,9 @@ struct ShortFeatureReel: View {
                    width: s.width + (e.width - s.width) * grow,
                    height: s.height + (e.height - s.height) * grow)
         }
-        return Morph(left: path(L.hero, L.cell(0, top: top)), right: path(L.decorRight, L.cell(1, top: top)),
-                     chrome: smooth((p - 0.82) / 0.16))
+        let first = path(L.hero, L.cell(0, top: top))
+        return Morph(first: first, second: path(L.decorRight, L.cell(1, top: top)), lift: first.minY - top,
+                     chrome: smooth((p - 0.82) / 0.16), others: smooth((p - 0.7) / 0.25))
     }
 
     static func smooth(_ x: CGFloat) -> CGFloat {
@@ -1069,7 +1084,7 @@ struct ShortFeatureReel: View {
     }
 }
 
-/// 叠卡里的一张（9 : 16，两列）：整张海报铺满，底下一段渐暗，压名字和一行类型；左上角「▶ 集数」。
+/// 叠卡里的一张（9 : 16）：整张海报铺满，底下一段渐暗，压名字和一行类型；左上角「▶ 集数」。
 /// window 比 cell 小是首屏展开到一半：海报贴着左上角画这么大，字最后才浮出来
 struct ShortFeatureCard: View {
     let drama: ShortDrama
@@ -1299,16 +1314,20 @@ struct ShortsHomeView: View {
                     .frame(height: 0)
                     .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("shortsHome")).minY } action: { barAnchor = $0 }
                 Section {
+                    // 叠卡和瀑布流一样宽、一样的列（用户要求「对齐」）：一列对一列
+                    let flow = Self.flowWidth(width, m, extra)
+                    let columns = ShortsWaterfall.columns(flow)
+                    let picks = featured(columns: columns)
                     VStack(alignment: .leading, spacing: 16) {
-                        if !featured.isEmpty, let p = platform {
-                            // 两列卡照用户画的线：左右留页边、不伸进 iPhone Duo 侧边那一列（上面有时间和返回钮）
-                            ShortFeatureReel(dramas: featured, platform: p, width: width, height: m.height, metrics: scrollMetrics)
-                                .padding(.horizontal, m.margin)
-                                .padding(.trailing, extra)
+                        if !picks.isEmpty, let p = platform {
+                            ShortFeatureReel(dramas: picks, columns: columns, platform: p, width: flow, height: m.height,
+                                             metrics: scrollMetrics)
+                                .padding(.leading, m.margin)
+                                .padding(.trailing, extra > 0 ? 14 : m.margin)
                                 .padding(.bottom, 8)
                                 .opacity(refreshing ? 0.35 : 1)
                         }
-                        ShortsWaterfall(slots: slots, width: Self.flowWidth(width, m, extra), onNearEnd: { Task { await nextPage() } })
+                        ShortsWaterfall(slots: slots(skip: picks.count), width: flow, onNearEnd: { Task { await nextPage() } })
                             .padding(.leading, m.margin)
                             .padding(.trailing, extra > 0 ? 14 : m.margin)
                             .opacity(refreshing ? 0.35 : 1)
@@ -1326,19 +1345,20 @@ struct ShortsHomeView: View {
         }
     }
 
-    /// 首屏 + 两列叠卡：这一页最前面 6 部（三排）、片单少一点就 4 部（两排）；再少不放，不然整页都是叠卡
-    private var featured: [ShortDrama] {
-        if items.count >= 12 { return Array(items.prefix(6)) }
-        if items.count >= 8 { return Array(items.prefix(4)) }
+    /// 首屏 + 叠卡：这一页最前面几排（列数和瀑布流一样）。两列放三排、更宽的放两排；
+    /// 片单少一点少放一排，叠卡后面至少还剩 6 部给瀑布流，不然整页都是叠卡
+    private func featured(columns n: Int) -> [ShortDrama] {
+        for rows in stride(from: n == 2 ? 3 : 2, through: 2, by: -1) where items.count >= n * rows + 6 {
+            return Array(items.prefix(n * rows))
+        }
         return []
     }
 
-
-    /// 瀑布流：最近看的那部（「继续看」）+ 这一页的片单
-    private var slots: [ShortFlowSlot] {
+    /// 瀑布流：最近看的那部（「继续看」）+ 这一页的片单（叠卡里已经有的不再放）
+    private func slots(skip: Int) -> [ShortFlowSlot] {
         let pid = platform?.id ?? ""
         let resume = store.history.first.map { [ShortFlowSlot.resume($0)] } ?? []
-        return resume + items.dropFirst(featured.count).map { ShortFlowSlot.drama($0, platform: pid, progress: store.progress(pid, $0.id)) }
+        return resume + items.dropFirst(skip).map { ShortFlowSlot.drama($0, platform: pid, progress: store.progress(pid, $0.id)) }
     }
 
     /// 这家没有选的语言时说一声（后端退到了别的）
