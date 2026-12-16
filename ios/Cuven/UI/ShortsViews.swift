@@ -724,16 +724,17 @@ struct ShortPlatformPanel: View {
 
 // MARK: - 吸顶片单栏、封面展开、叠卡（用户要求 2026-12-15：照 Adobe Creative Cloud「creativity-and-design」那页从首屏滑到
 //   「All you need for all you make」那一段的动效和版式；第二次附了录屏和逐帧分析。
-//   2026-12-16 真机反馈：「改成 9:16 的卡片，移除蓝色区域」——卡改成 9 : 16 整张海报，首屏去掉剧名、简介那几行字）
+//   2026-12-16 真机反馈：「改成 9:16 的卡片，移除蓝色区域」——卡改成 9 : 16 整张海报，首屏去掉剧名、简介那几行字；
+//   接着「两列卡片」——一排两张，叠的时候整排一起）
 //   · 片单栏：平时是一条铺满的平栏；滑过去吸在顶上时变成悬浮的圆角毛玻璃卡（左右缩进 10、圆角 22、半透明），
 //     左边多出当前平台的小圆章。到点切换、用弹簧过渡（只在吸上 / 放开那一下重算页面）
-//   · 首屏：只有海报——这一页第一部的竖版海报在中间，两边各露出下两部的海报。
-//     往上滑：两边的海报往外散、淡掉；中间那张以水平中心为轴撑开成 9 : 16 的卡，同时往上走一点。
+//   · 首屏：只有海报——这一页第一部的竖版海报在中间，两边各垫着下两部的海报。
+//     往上滑：左边那张往外散、淡掉；中间那张撑开成第一排左边那张 9 : 16 的卡，右边那张撑开成右边那张，同时往上走一点。
 //     撑开的是容器（3 : 4 → 9 : 16，裁切跟着变），不是把整张图等比放大；名字、简介、播放钮最后才浮出来，
 //     上面淡入「先追这几部。」。宽高、往上走多少、标题的透明度按逐帧分析里的「复刻用标准化关键帧」，
 //     中间用单调三次插值，不过冲。全程跟着手指，倒着滑就原路退回，随时能停
-//   · 叠卡：第一张变完照常往上走，到片单栏下面吸住；下一张从下面盖上来，是真的挡住，不变透明、不模糊。
-//     被盖住的往里缩一点（每层 5%），上沿露出一条（每层 10 点）；最后一张到位以后整叠一起滑走。
+//   · 叠卡：两列，一排两张。第一排变完照常往上走，到片单栏下面整排吸住；下一排从下面盖上来，是真的挡住，不变透明、不模糊。
+//     被盖住的往里缩一点（每层 5%），上沿露出一条（每层 10 点）；最后一排到位以后整叠一起滑走。
 //     卡的高按屏幕可视高度算，吸住时一整张都看得见（iPhone Duo 折起时屏幕矮）。
 //     叠卡的位置用 visualEffect 按滚动算；展开那一段才按进度重算这一块，滑过以后不再动
 
@@ -799,33 +800,65 @@ struct ShortStickyBar: View {
     }
 }
 
-/// 首屏、展开和叠卡的尺寸（「先追这几部。」那一行的高是量出来的）
+/// 首屏、展开和叠卡的尺寸（「先追这几部。」那一行的高是量出来的）。坐标都是这一整块里的（左上角是原点）
 struct ShortReelLayout {
-    /// 整块的宽（卡在里面居中）
+    /// 整块的宽（两列卡在里面居中）
     let w: CGFloat
-    /// 卡：9 : 16。高按可视高度算——吸在片单栏下面时（上沿离可视区顶上约 70 点）整张都在屏幕里，播放钮不被切掉
-    let cardW: CGFloat
-    let cardH: CGFloat
-    /// 首屏中间那张竖版海报：3 : 4，卡宽的 75%
+    /// 卡：9 : 16，两列（用户要求 2026-12-16「两列卡片」）。高还按可视高度封顶：吸在片单栏下面时整张都在屏幕里
+    let cellW: CGFloat
+    let cellH: CGFloat
+    let rowW: CGFloat
+    /// 首屏中间那张竖版海报（3 : 4），和两边垫着的两张
     let heroW: CGFloat
     let heroH: CGFloat
+    let decorW: CGFloat
+    let decorH: CGFloat
 
-    static let gap: CGFloat = 18
-    /// 被盖住的那几张上沿露出多少（录屏里大约 10 点）
+    static let colGap: CGFloat = 12
+    static let rowGap: CGFloat = 14
+    /// 被盖住的那几排上沿露出多少（录屏里大约 10 点）
     static let peek: CGFloat = 10
     /// 每被盖住一层往里缩多少（录屏里大约 4%～5%）
     static let shrink: CGFloat = 0.05
     /// 首屏海报上面、下面的空。上面留得多一点：展开时海报往上走一段，落到「先追这几部。」下面
-    static let heroTop: CGFloat = 72
+    static let heroTop: CGFloat = 64
     static let heroBottom: CGFloat = 40
 
     init(width: CGFloat, height: CGFloat) {
         w = max(1, width)
-        let tallest = max(360, min(height - 96, 780))
-        cardW = min(w * 0.8, 440, tallest * 9 / 16).rounded()
-        cardH = (cardW * 16 / 9).rounded()
-        heroW = (cardW * 0.75).rounded()
+        let grid = min(w, 720)
+        let tallest = max(300, min(height - 96, 900))
+        cellW = floor(max(60, min((grid - Self.colGap) / 2, tallest * 9 / 16)))
+        cellH = (cellW * 16 / 9).rounded()
+        rowW = cellW * 2 + Self.colGap
+        heroW = min(cellW * 1.25, w * 0.58).rounded()
         heroH = (heroW * 4 / 3).rounded()
+        decorW = (heroW * 0.62).rounded()
+        decorH = (decorW * 4 / 3).rounded()
+    }
+
+    /// 首屏整块的高（海报滑进片单栏下面这么多，展开就走完）
+    var heroSpan: CGFloat { Self.heroTop + heroH + Self.heroBottom }
+
+    var hero: CGRect { CGRect(x: (w - heroW) / 2, y: Self.heroTop, width: heroW, height: heroH) }
+
+    /// 首屏左边垫着的那张（第三部，一滑就散开、淡掉；它在第二排左边）
+    var decorLeft: CGRect {
+        let cx = w / 2 - heroW / 2 - decorW / 4
+        let cy = Self.heroTop + heroH * 0.66
+        return CGRect(x: cx - decorW / 2, y: cy - decorH / 2, width: decorW, height: decorH)
+    }
+
+    /// 首屏右边垫着的那张（第二部）：展开时变成第一排右边那张卡
+    var decorRight: CGRect {
+        let cx = w / 2 + heroW / 2 + decorW / 4
+        let cy = Self.heroTop + heroH * 0.76
+        return CGRect(x: cx - decorW / 2, y: cy - decorH / 2, width: decorW, height: decorH)
+    }
+
+    /// 第 column 列的卡（这一排的上沿在 top）
+    func cell(_ column: Int, top: CGFloat) -> CGRect {
+        CGRect(x: (w - rowW) / 2 + CGFloat(column) * (cellW + Self.colGap), y: top, width: cellW, height: cellH)
     }
 }
 
@@ -885,12 +918,12 @@ struct ShortKeyframes: Sendable {
     static let newTitle = ShortKeyframes([0, 0, 0, 0, 0, 0, 0, 0.2, 0.8, 1, 1])
 }
 
-/// 首屏 + 叠卡：这一页最前面几部。第一部的海报做首屏主角，往上滑时撑开成第一张卡
+/// 首屏 + 两列叠卡：这一页最前面几部。第一部的海报做首屏主角，往上滑时变成第一排左边那张卡；右边垫着的第二部变成右边那张
 struct ShortFeatureReel: View {
     let dramas: [ShortDrama]
     let platform: ShortPlatform
     let width: CGFloat
-    /// 可视高度：卡按它定高
+    /// 可视高度：卡按它封顶
     let height: CGFloat
     let metrics: ShortScrollMetrics
 
@@ -900,15 +933,25 @@ struct ShortFeatureReel: View {
     @State private var progress: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    /// 第一排两张卡展开到一半时海报在哪、多大（整块里的坐标），字浮出来多少
+    private struct Morph {
+        let left: CGRect
+        let right: CGRect
+        let chrome: CGFloat
+    }
+
     var body: some View {
         let L = ShortReelLayout(width: width, height: height)
         // 「减弱动态效果」：不要首屏和展开，直接是叠卡
         let hero = !reduceMotion && !dramas.isEmpty
         let stick = metrics.barBottom + 12
-        let coverTop = ShortReelLayout.heroTop
-        let span = hero ? coverTop + L.heroH + ShortReelLayout.heroBottom : 0
+        let span = hero ? L.heroSpan : 0
         let p = hero ? progress : 1
-        let shift = hero ? Self.shift(p: p, coverTop: coverTop, titleH: titleH, span: span) : 0
+        let top = span + titleH
+        let morph = hero && p < 1 ? Self.morphAt(L, p: p, titleH: titleH, span: span) : nil
+        // 第一排往上挪了多少：「先追这几部。」跟着它，下面几排跟着往上提一点（像录屏里下一张卡从底下升上来）
+        let lift = morph.map { $0.left.minY - top } ?? 0
+        let rows = (dramas.count + 1) / 2
         VStack(spacing: 0) {
             if hero { heroBlock(L, p: p) }
             Text("先追这几部。")
@@ -921,11 +964,12 @@ struct ShortFeatureReel: View {
                 .padding(.bottom, 16)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { titleH = $0 }
                 .opacity(hero ? ShortKeyframes.newTitle(p) : 1)
-                .offset(y: shift)
+                .offset(y: lift)
                 .accessibilityAddTraits(.isHeader)
-            VStack(spacing: ShortReelLayout.gap) {
-                ForEach(Array(dramas.enumerated()), id: \.element.id) { i, d in
-                    card(i, d, L, morph: i == 0 ? p : 1, shift: i == 0 ? shift : shift * 0.65, stick: stick)
+            VStack(spacing: ShortReelLayout.rowGap) {
+                ForEach(0..<rows, id: \.self) { r in
+                    row(r, L, rows: rows, top: top + CGFloat(r) * (L.cellH + ShortReelLayout.rowGap),
+                        morph: r == 0 ? morph : nil, lift: r == 0 ? 0 : lift * 0.65, stick: stick)
                 }
             }
         }
@@ -939,35 +983,21 @@ struct ShortFeatureReel: View {
         } action: { progress = $0 }
     }
 
-    /// 首屏：中间留一个海报的位（海报是第一张卡，挪上来画在这儿），两边是下两部的海报
+    /// 首屏：只画左边垫着的那张（中间那张是第一排左边的卡、右边那张是第一排右边的卡，都挪上来画在这儿）
     private func heroBlock(_ L: ShortReelLayout, p: CGFloat) -> some View {
-        VStack(spacing: 0) {
-            Color.clear.frame(height: ShortReelLayout.heroTop)
-            Color.clear
-                .frame(width: L.heroW, height: L.heroH)
-                .overlay { decor(L, p: p) }
-            Color.clear.frame(height: ShortReelLayout.heroBottom)
-        }
-        .frame(maxWidth: .infinity)
-        .accessibilityHidden(true)
-    }
-
-    /// 两边各露半张下两部的海报（垫在中间那张后面、低一点）；一滑就往外散、淡掉
-    private func decor(_ L: ShortReelLayout, p: CGFloat) -> some View {
-        let dw = (L.heroW * 0.62).rounded()
-        let dh = (dw * 4 / 3).rounded()
         let out = Self.smooth(p / 0.35)
-        let x = L.heroW / 2 + dw * 0.25 + 36 * out
-        return ZStack {
-            if dramas.count > 1 {
-                poster(dramas[1], dw, dh).offset(x: -x, y: L.heroH * 0.16)
+        let r = L.decorLeft
+        return Color.clear
+            .frame(width: L.w, height: L.heroSpan)
+            .overlay(alignment: .topLeading) {
+                if dramas.count > 2 {
+                    poster(dramas[2], r.width, r.height)
+                        .scaleEffect(1 - 0.08 * out)
+                        .offset(x: r.minX - 36 * out, y: r.minY)
+                        .opacity(1 - Self.smooth(p / 0.3))
+                }
             }
-            if dramas.count > 2 {
-                poster(dramas[2], dw, dh).offset(x: x, y: L.heroH * 0.26)
-            }
-        }
-        .scaleEffect(1 - 0.08 * out)
-        .opacity(1 - Self.smooth(p / 0.3))
+            .accessibilityHidden(true)
     }
 
     private func poster(_ d: ShortDrama, _ w: CGFloat, _ h: CGFloat) -> some View {
@@ -977,37 +1007,60 @@ struct ShortFeatureReel: View {
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
-    private func card(_ i: Int, _ d: ShortDrama, _ L: ShortReelLayout, morph: CGFloat, shift: CGFloat, stick: CGFloat) -> some View {
-        let n = dramas.count
-        let step = L.cardH + ShortReelLayout.gap
+    /// 一排两张。展开那一段，第一排两张各自从首屏的海报撑开、挪过来；
+    /// 叠：到了片单栏下面整排吸住（一排比一排低 10 点），被盖住几层就往里缩几个 5%；最后一排到位以后整叠一起滑走
+    private func row(_ r: Int, _ L: ShortReelLayout, rows n: Int, top: CGFloat, morph: Morph?, lift: CGFloat, stick: CGFloat) -> some View {
+        let step = L.cellH + ShortReelLayout.rowGap
         let peek = ShortReelLayout.peek
         let shrink = ShortReelLayout.shrink
-        return NavigationLink(value: Route.shortWatch(ShortWatchTarget(platform: platform.id, drama: d))) {
-            ShortFeatureCard(drama: d, layout: L, morph: morph)
+        return HStack(spacing: ShortReelLayout.colGap) {
+            ForEach(0..<2, id: \.self) { c in
+                let i = r * 2 + c
+                let cell = L.cell(c, top: top)
+                let at = morph.map { c == 0 ? $0.left : $0.right } ?? cell
+                if i < dramas.count {
+                    NavigationLink(value: Route.shortWatch(ShortWatchTarget(platform: platform.id, drama: dramas[i]))) {
+                        ShortFeatureCard(drama: dramas[i], cell: cell.size, window: at.size, chrome: morph?.chrome ?? 1)
+                    }
+                    .buttonStyle(PressableStyle())
+                    .offset(x: at.minX - cell.minX, y: at.minY - cell.minY)
+                    // 首屏上右边那张垫在中间那张后面
+                    .zIndex(c == 0 ? 1 : 0)
+                } else {
+                    Color.clear.frame(width: L.cellW, height: L.cellH)
+                }
+            }
         }
-        .buttonStyle(PressableStyle())
-        // 展开那一段：挪到首屏海报的位置上（下面几张跟着往上提一点，像录屏里下一张卡从底下升上来）
-        .offset(y: shift)
-        // 叠：到了片单栏下面就吸住（一张比一张低 10 点）；被盖住几层就往里缩几个 5%。
-        // 最后一张到位以后整叠一起滑走
+        .frame(width: L.rowW)
+        .offset(y: lift)
+        // 先缩（以上沿为轴）再挪：上沿一直停在吸住的那条线上（反过来的话缩的时候会往上漂，钻到片单栏底下）
         .visualEffect { content, proxy in
             let minY = proxy.frame(in: .scrollView).minY
-            let line = stick + CGFloat(i) * peek
-            let maxOff = CGFloat(n - 1 - i) * (step - peek)
+            let line = stick + CGFloat(r) * peek
+            let maxOff = CGFloat(n - 1 - r) * (step - peek)
             let off = min(max(0, line - minY), maxOff)
             return content
-                .offset(y: off)
                 .scaleEffect(1 - off / step * shrink, anchor: .top)
+                .offset(y: off)
         }
-        .zIndex(Double(i))
+        .zIndex(Double(r))
     }
 
-    /// 第一张卡要往上挪多少，它才正好在展开路线上：
-    /// 卡的上沿（屏幕上）从首屏海报的位置，按「往上走」的关键帧走到「先追这几部。」下面；
-    /// 第一张卡本来在首屏整块后面、跟着内容走，差多少挪多少。走完（p = 1）正好回到原位，不跳
-    static func shift(p: CGFloat, coverTop: CGFloat, titleH: CGFloat, span: CGFloat) -> CGFloat {
+    /// 第一排两张展开到 p：宽高、左右按「撑开」的关键帧从首屏的位置走到卡的位置；
+    /// 上沿（屏幕上）按「往上走」的关键帧走到「先追这几部。」下面——第一排本来在首屏整块后面、跟着内容走，差多少挪多少。
+    /// 走完（p = 1）正好回到原位，不跳
+    private static func morphAt(_ L: ShortReelLayout, p: CGFloat, titleH: CGFloat, span: CGFloat) -> Morph {
+        let grow = CGFloat(ShortKeyframes.width(p))
         let rise = CGFloat(ShortKeyframes.rise(p))
-        return coverTop - titleH - (1 - p) * span + rise * (titleH - coverTop)
+        let top = span + titleH
+        func path(_ s: CGRect, _ e: CGRect) -> CGRect {
+            CGRect(x: s.minX + (e.minX - s.minX) * grow,
+                   y: s.minY + rise * (titleH - s.minY) + p * span,
+                   width: s.width + (e.width - s.width) * grow,
+                   height: s.height + (e.height - s.height) * grow)
+        }
+        return Morph(left: path(L.hero, L.cell(0, top: top)), right: path(L.decorRight, L.cell(1, top: top)),
+                     chrome: smooth((p - 0.82) / 0.16))
     }
 
     static func smooth(_ x: CGFloat) -> CGFloat {
@@ -1016,84 +1069,78 @@ struct ShortFeatureReel: View {
     }
 }
 
-/// 叠卡里的一张（9 : 16）：整张海报铺满，底下一段渐暗，上面压名字、一句简介和白色播放钮，左上角是集数。
-/// morph < 1 是首屏展开到一半的第一张：海报从首屏那张 3 : 4 的撑开（上沿对齐、左右居中），字最后才浮出来
+/// 叠卡里的一张（9 : 16，两列）：整张海报铺满，底下一段渐暗，压名字和一行类型；左上角「▶ 集数」。
+/// window 比 cell 小是首屏展开到一半：海报贴着左上角画这么大，字最后才浮出来
 struct ShortFeatureCard: View {
     let drama: ShortDrama
-    let layout: ShortReelLayout
-    var morph: CGFloat = 1
+    let cell: CGSize
+    var window: CGSize? = nil
+    var chrome: CGFloat = 1
 
-    static func blurb(_ d: ShortDrama) -> String {
+    /// 卡上那一行：类型优先（短），没有再用一句简介
+    static func subtitle(_ d: ShortDrama) -> String? {
+        if let tags = d.tags, !tags.isEmpty { return tags.prefix(3).joined(separator: " · ") }
         if let intro = d.intro?.trimmingCharacters(in: .whitespacesAndNewlines), !intro.isEmpty { return intro }
-        if let tags = d.tags, !tags.isEmpty { return tags.joined(separator: " · ") }
-        return "从第 1 集开始看"
+        return nil
     }
 
     var body: some View {
-        let L = layout
-        let done = morph >= 1
-        let grow = done ? 1 : CGFloat(ShortKeyframes.width(morph))
-        let size = CGSize(width: L.heroW + (L.cardW - L.heroW) * grow, height: L.heroH + (L.cardH - L.heroH) * grow)
-        let chrome = done ? 1 : ShortFeatureReel.smooth((morph - 0.82) / 0.16)
+        let size = window ?? cell
         Color.clear
             .frame(width: size.width, height: size.height)
-            .overlay { RemoteImage(url: drama.coverURL, maxPixel: 1200) }
+            .overlay { RemoteImage(url: drama.coverURL, maxPixel: 900) }
             // 字按卡最后的大小排好（展开到最后那一点不重排），贴着底
             .overlay(alignment: .bottom) {
                 caption
-                    .frame(width: L.cardW, height: L.cardH)
+                    .frame(width: cell.width, height: cell.height)
                     .opacity(chrome)
             }
-            .clipShape(RoundedRectangle(cornerRadius: 18 + 8 * grow, style: .continuous))
-            .frame(width: L.cardW, height: L.cardH, alignment: .top)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .frame(width: cell.width, height: cell.height, alignment: .topLeading)
             // 展开到一半：只有海报那一块能点
-            .contentShape(Rectangle().path(in: CGRect(x: (L.cardW - size.width) / 2, y: 0, width: size.width, height: size.height)))
+            .contentShape(Rectangle().path(in: CGRect(origin: .zero, size: size)))
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel([drama.title, drama.eps.map { "\($0) 集" }, Self.blurb(drama)].compactMap { $0 }.joined(separator: "，"))
+            .accessibilityLabel([drama.title, drama.eps.map { "\($0) 集" }, Self.subtitle(drama)].compactMap { $0 }.joined(separator: "，"))
             .accessibilityAddTraits(.isButton)
     }
 
     private var caption: some View {
-        ZStack(alignment: .bottom) {
+        let size = min(max(cell.width * 0.09, 14), 20)
+        return ZStack(alignment: .bottom) {
             LinearGradient(stops: [
                 .init(color: .black.opacity(0), location: 0),
-                .init(color: .black.opacity(0.55), location: 0.45),
-                .init(color: .black.opacity(0.9), location: 1),
+                .init(color: .black.opacity(0.6), location: 0.5),
+                .init(color: .black.opacity(0.92), location: 1),
             ], startPoint: .top, endPoint: .bottom)
-            .frame(height: layout.cardH * 0.5)
+            .frame(height: cell.height * 0.55)
             VStack(alignment: .leading, spacing: 0) {
                 if let n = drama.eps, n > 0 {
-                    Text("\(n) 集")
-                        .font(ShortStyle.text(12, .semibold, relativeTo: .caption1))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(Color.black.opacity(0.45), in: Capsule())
+                    HStack(spacing: 4) {
+                        Image(systemName: "play.fill").font(.system(size: 8, weight: .bold))
+                        Text("\(n) 集")
+                    }
+                    .font(ShortStyle.text(11, .semibold, relativeTo: .caption2))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Color.black.opacity(0.45), in: Capsule())
                 }
                 Spacer(minLength: 0)
-                HStack(alignment: .bottom, spacing: 12) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(drama.title)
-                            .font(ShortStyle.title(21, relativeTo: .title3))
-                            .tracking(-0.3)
-                            .foregroundStyle(.white)
-                            .lineLimit(2)
-                            .minimumScaleFactor(0.8)
-                        Text(Self.blurb(drama))
-                            .font(ShortStyle.text(13, relativeTo: .footnote))
-                            .lineSpacing(2)
-                            .foregroundStyle(.white.opacity(0.8))
-                            .lineLimit(2)
-                    }
-                    Spacer(minLength: 4)
-                    Image(systemName: "play.fill")
-                        .font(.system(size: 16, weight: .bold))
-                        .foregroundStyle(ShortStyle.accent)
-                        .frame(width: 46, height: 46)
-                        .background(Color.white, in: Circle())
+                Text(drama.title)
+                    .font(ShortStyle.title(size, relativeTo: .subheadline))
+                    .tracking(-0.2)
+                    .foregroundStyle(.white)
+                    .lineLimit(3)
+                    .minimumScaleFactor(0.85)
+                if let sub = Self.subtitle(drama) {
+                    Text(sub)
+                        .font(ShortStyle.text(11.5, relativeTo: .caption1))
+                        .foregroundStyle(.white.opacity(0.75))
+                        .lineLimit(1)
+                        .padding(.top, 4)
                 }
             }
-            .padding(16)
+            .padding(12)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
     }
@@ -1254,10 +1301,10 @@ struct ShortsHomeView: View {
                 Section {
                     VStack(alignment: .leading, spacing: 16) {
                         if !featured.isEmpty, let p = platform {
-                            ShortFeatureReel(dramas: featured, platform: p, width: Self.flowWidth(width, m, extra), height: m.height,
-                                             metrics: scrollMetrics)
-                                .padding(.leading, m.margin)
-                                .padding(.trailing, extra > 0 ? 14 : m.margin)
+                            // 两列卡照用户画的线：左右留页边、不伸进 iPhone Duo 侧边那一列（上面有时间和返回钮）
+                            ShortFeatureReel(dramas: featured, platform: p, width: width, height: m.height, metrics: scrollMetrics)
+                                .padding(.horizontal, m.margin)
+                                .padding(.trailing, extra)
                                 .padding(.bottom, 8)
                                 .opacity(refreshing ? 0.35 : 1)
                         }
@@ -1279,8 +1326,12 @@ struct ShortsHomeView: View {
         }
     }
 
-    /// 首屏 + 叠卡：这一页最前面 3 部（第一部做首屏主角、撑开成第一张卡）；片单够多才放，不然整页都是叠卡
-    private var featured: [ShortDrama] { items.count >= 8 ? Array(items.prefix(3)) : [] }
+    /// 首屏 + 两列叠卡：这一页最前面 6 部（三排）、片单少一点就 4 部（两排）；再少不放，不然整页都是叠卡
+    private var featured: [ShortDrama] {
+        if items.count >= 12 { return Array(items.prefix(6)) }
+        if items.count >= 8 { return Array(items.prefix(4)) }
+        return []
+    }
 
 
     /// 瀑布流：最近看的那部（「继续看」）+ 这一页的片单
