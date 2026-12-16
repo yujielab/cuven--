@@ -537,7 +537,7 @@ struct HeadFace: Sendable {
     var eyeSpan: CGFloat?
 }
 
-/// 前置摄像头 + Vision（自己的串行队列上跑；一秒 30 帧左右，VGA 大小就够认人脸框）
+/// 前置摄像头 + Vision（自己的串行队列上跑；能 60 帧就 60 帧，小尺寸就够认人脸框）
 final class HeadCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
     let device: AVCaptureDevice
     /// iPhone Duo：现在从哪一颗取画面（开始时）
@@ -558,6 +558,9 @@ final class HeadCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
     }()
     private let report: @Sendable (HeadFace?, Double) -> Void
     private var constituent: NSKeyValueObservation?
+    /// 选中的那档帧率范围（60 帧那种格式里的）；没有就是 nil，照预设的 30 帧
+    private var rates: AVFrameRateRange?
+    private var thermal: NSObjectProtocol?
 
     init(report: @escaping @Sendable (HeadFace?, Double) -> Void, switched: @escaping @Sendable (String?) -> Void) throws {
         self.report = report
@@ -582,6 +585,8 @@ final class HeadCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
         }
         session.addInput(input)
         session.addOutput(output)
+        // 一秒 60 帧：头动起来采样间隔减半、跟得更紧（输入加进会话以后再换格式，不然会被会话改回去）
+        rates = HeadCamera.preferFast(device)
         // 画面原样（不让连接自己翻）：转正、翻成镜子都交给 Vision 的方向参数，算法里只有一套规矩
         if let c = output.connection(with: .video), c.isVideoMirroringSupported {
             c.automaticallyAdjustsVideoMirroring = false
@@ -594,6 +599,45 @@ final class HeadCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
                 switched(HeadCamera.label(of: d.activePrimaryConstituent))
             }
         }
+        // 设备热了（serious 以上）降回 30 帧，凉下来再回 60
+        thermal = NotificationCenter.default.addObserver(forName: ProcessInfo.thermalStateDidChangeNotification, object: nil,
+                                                         queue: nil) { [weak self] _ in
+            guard let self else { return }
+            self.queue.async { self.applyRate() }
+        }
+        applyRate()
+    }
+
+    /// 能到 60 帧、也能降到 30 帧（暗处自动曝光要更长的曝光时间：看电影常在暗处）的格式里尺寸最小的
+    private static func preferFast(_ device: AVCaptureDevice) -> AVFrameRateRange? {
+        var best: (format: AVCaptureDevice.Format, range: AVFrameRateRange, pixels: Int)?
+        for f in device.formats {
+            let d = CMVideoFormatDescriptionGetDimensions(f.formatDescription)
+            // 不小于 VGA（人坐得远时脸小，太小的画面五官点会抖），也不要大的（白费 Vision 的时间）
+            guard d.width >= 640, d.width <= 1920, d.height <= 1440 else { continue }
+            for r in f.videoSupportedFrameRateRanges where r.maxFrameRate >= 59 && r.minFrameRate <= 30 {
+                let px = Int(d.width) * Int(d.height)
+                if best == nil || px < best!.pixels { best = (f, r, px) }
+            }
+        }
+        guard let best, (try? device.lockForConfiguration()) != nil else { return nil }
+        device.activeFormat = best.format
+        device.unlockForConfiguration()
+        return best.range
+    }
+
+    /// 帧率：凉的时候最快 60（不快过这一档支持的），暗处可以慢到 30；热了就固定最快 30
+    private func applyRate() {
+        guard let r = rates, (try? device.lockForConfiguration()) != nil else { return }
+        defer { device.unlockForConfiguration() }
+        let hot = ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
+        // 都夹在这一档支持的范围里（超出去会抛 Objective-C 异常）
+        let fastest = r.minFrameDuration
+        let slowest = r.maxFrameDuration
+        func clamp(_ t: CMTime) -> CMTime { CMTimeMaximum(fastest, CMTimeMinimum(slowest, t)) }
+        let thirty = clamp(CMTime(value: 1, timescale: 30))
+        device.activeVideoMinFrameDuration = hot ? thirty : clamp(CMTime(value: 1, timescale: 60))
+        device.activeVideoMaxFrameDuration = thirty
     }
 
     /// iPhone Duo 的两颗前置摄像头
@@ -608,6 +652,7 @@ final class HeadCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
 
     deinit {
         constituent?.invalidate()
+        if let thermal { NotificationCenter.default.removeObserver(thermal) }
     }
 
     func setOrientation(_ o: CGImagePropertyOrientation) {

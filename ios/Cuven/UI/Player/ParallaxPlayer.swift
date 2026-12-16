@@ -280,10 +280,10 @@ final class ParallaxVideoView: UIView {
         }
     }
 
-    /// 显示链的一帧：往追踪到的位置靠（时间常数 35 毫秒：全沉浸要跟手）；空间场景开着时顺手取帧、画
+    /// 显示链的一帧：往追踪到的位置靠（时间常数 25 毫秒：摄像头 60 帧以后一步更小，少平滑一点、跟手更紧）；空间场景开着时顺手取帧、画
     fileprivate func step(_ dt: CFTimeInterval, target: CFTimeInterval, frame: CFTimeInterval) {
         let t = HeadTracker.shared
-        let k = CGFloat(1 - exp(-dt / 0.035))
+        let k = CGFloat(1 - exp(-dt / 0.025))
         // 摄像头的头部位置 + 陀螺仪补上的「刚转的那一下」；静着时的小抖动压掉
         let aim = Self.deadZone(t.fusedOffset)
         cur.x += (aim.x - cur.x) * k
