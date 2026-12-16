@@ -1441,11 +1441,15 @@ struct ShortWatchView: View {
     private var total: Int { max(meta?.total ?? 0, episodes.count, target.drama.eps ?? 0) }
     private var isCurrent: Bool { playback.drama?.id == target.drama.id && playback.platform == target.platform }
 
-    /// 这一集的字幕不是选的语言（认不出是什么语言的也算：交给系统自己认）
+    /// 这一集字幕文件的语言：文件标的 → 按字认的 → 都认不出就当英语（不交给系统自己认：认不出来它会一直弹「无法自动检测语言」）
+    private var subtitleSource: Locale.Language {
+        ShortTranslate.source(playback.subsLang) ?? playback.cueLanguage ?? ShortTranslate.english
+    }
+
+    /// 这一集的字幕不是选的语言
     private var subtitlesForeign: Bool {
         guard playback.hasSubtitles, let want = ShortTranslate.target(store.lang) else { return false }
-        guard let have = ShortTranslate.source(playback.subsLang) else { return true }
-        return !ShortTranslate.same(have, want)
+        return !ShortTranslate.same(subtitleSource, want)
     }
 
     /// 这一集没有字幕文件（字幕烧在画面里，或者干脆没有）
@@ -1453,23 +1457,37 @@ struct ShortWatchView: View {
 
     /// 认画面里的字幕开不开：开着翻译、这一集没有字幕文件、在放的就是这部
     private func refreshScreenSubs() {
-        guard store.translateSubs, screenOnly, let want = ShortTranslate.target(store.lang) else {
+        guard store.translateSubs, screenOnly, ShortTranslate.target(store.lang) != nil else {
             screenTranslation = nil
             screenSubs.stop()
             return
         }
-        if screenTranslation?.target != want { screenTranslation = TranslationSession.Configuration(source: nil, target: want) }
         screenSubs.start(playback: playback, lang: store.lang,
-                         key: "\(playback.platform ?? "")|\(playback.drama?.id ?? "")|\(playback.episode)")
+                         drama: "\(playback.platform ?? "")|\(playback.drama?.id ?? "")", episode: playback.episode)
+        syncScreenSession()
+    }
+
+    /// 画面里认出第一句要翻的字以后才开翻译会话：原文按认出来的语言（默认英语），翻成选的语言；翻不了就不开（不再问）
+    private func syncScreenSession() {
+        guard store.translateSubs, !store.translationBlocked, screenOnly, screenSubs.wantsSession,
+              let want = ShortTranslate.target(store.lang) else {
+            screenTranslation = nil
+            return
+        }
+        let have = screenSubs.source
+        if screenTranslation?.source != have || screenTranslation?.target != want {
+            screenTranslation = TranslationSession.Configuration(source: have, target: want)
+        }
     }
 
     /// 要翻就给翻译的设置（从什么翻成什么），不翻就是 nil；同一对语言换了一集字幕，让它重翻一遍
     private func refreshTranslation() {
-        guard store.translateSubs, store.subtitlesOn, subtitlesForeign, let want = ShortTranslate.target(store.lang) else {
+        guard store.translateSubs, !store.translationBlocked, store.subtitlesOn, subtitlesForeign,
+              let want = ShortTranslate.target(store.lang) else {
             translation = nil
             return
         }
-        let have = ShortTranslate.source(playback.subsLang)
+        let have = subtitleSource
         if var c = translation, c.source == have, c.target == want {
             c.invalidate()
             translation = c
@@ -1534,11 +1552,24 @@ struct ShortWatchView: View {
             }
         }
         .sheet(isPresented: $showEpisodes, onDismiss: { showChrome() }) { episodeSheet }
+        // 先让系统把语言包备好（没下载过才问一次）；关掉了、不支持就记下来，这次打开 App 不再问（「翻译」钮点一下再试）
         .translationTask(translation) { session in
+            do {
+                try await session.prepareTranslation()
+            } catch {
+                await store.blockTranslation()
+                return
+            }
             await playback.translate(using: session)
         }
-        // 画面里的字幕：认出来一句翻一句（一句一个请求，会话一直开着）
+        // 画面里的字幕：认出来一句翻一句（一句一个请求，会话一直开着）；某一句翻不了就跳过那一句
         .translationTask(screenTranslation) { session in
+            do {
+                try await session.prepareTranslation()
+            } catch {
+                await store.blockTranslation()
+                return
+            }
             for await text in await screenSubs.makeRequests() {
                 let r = try? await session.translate(text)
                 await screenSubs.deliver(text, r?.targetText)
@@ -1560,6 +1591,12 @@ struct ShortWatchView: View {
             refreshTranslation()
             refreshScreenSubs()
         }
+        .onChange(of: store.translationBlocked) { _, _ in
+            refreshTranslation()
+            syncScreenSession()
+        }
+        .onChange(of: screenSubs.wantsSession) { _, _ in syncScreenSession() }
+        .onChange(of: screenSubs.source) { _, _ in syncScreenSession() }
     }
 
     /// iPhone Duo 折起：放进系统状态栏那一列（用户圈的蓝框），钮的中线对着状态栏的中线（DuoRail：主页侧边导航量到的）；
@@ -1945,12 +1982,13 @@ struct ShortWatchView: View {
                 }
             }
             // 字幕不是选的语言：翻成选的语言（白的是开着，灰的是看原文）；没有字幕文件的认画面里的字幕再翻
+            // 灰的：关着，或者这次翻不了（点一下再试）
             if (playback.hasSubtitles && store.subtitlesOn && subtitlesForeign) || screenOnly {
-                railButton("translate", playback.translating && store.translateSubs ? "翻译中" : "翻译",
-                           tint: store.translateSubs ? .white : DSInk.tertiary) {
-                    store.setTranslateSubs(!store.translateSubs)
+                let on = store.translateSubs && !store.translationBlocked
+                railButton("translate", playback.translating && on ? "翻译中" : "翻译", tint: on ? .white : DSInk.tertiary) {
+                    store.setTranslateSubs(store.translationBlocked ? true : !store.translateSubs)
                 }
-                .accessibilityLabel(store.translateSubs ? "翻译字幕：开" : "翻译字幕：关，现在是原文")
+                .accessibilityLabel(on ? "翻译字幕：开" : store.translateSubs ? "翻译字幕：这次翻不了，点一下再试" : "翻译字幕：关，现在是原文")
             }
         }
     }
