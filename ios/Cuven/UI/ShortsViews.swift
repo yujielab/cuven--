@@ -625,7 +625,7 @@ struct ShortProviderEntry: View {
         }
     }
 
-    /// 一部剧：海报，底下名字和几集（看过的是「看到第几集」、描白边）；右上角收藏（叠着的卡，白色）
+    /// 一部剧：海报，底下名字和几集（看过的是橙色的「看到第几集」，不描边：用户要求「不要白色描边」）；右上角收藏（叠着的卡，白色）
     private func card(_ d: ShortDrama) -> some View {
         let pid = platform.id
         let p = store.progress(pid, d.id)
@@ -658,9 +658,6 @@ struct ShortProviderEntry: View {
                     .padding(10)
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay {
-                    if p != nil { RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.white, lineWidth: 2) }
-                }
         }
         .buttonStyle(PressableStyle())
         .accessibilityLabel(p.map { "\(d.title)，看到第 \($0.episode) 集" } ?? d.title)
