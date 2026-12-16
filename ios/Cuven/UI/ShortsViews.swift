@@ -124,13 +124,35 @@ enum ShortFlowSlot: Identifiable {
     }
 }
 
-/// 瀑布流里的一部剧
+/// 瀑布流里的一部剧：上面 3 : 4 海报，下面名字和类型。叠卡也是这个样子（用户要求 2026-12-16「统一卡片设计为图1」），
+/// 两块拆成 ShortCardPoster、ShortCardText 共用
 struct ShortFlowCard: View {
     let drama: ShortDrama
     var badge: String?
     var progress: ShortRef?
 
-    private var tags: [String] { Array((drama.tags ?? []).prefix(2)) }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ShortCardPoster(drama: drama, badge: badge, progress: progress)
+                .aspectRatio(3 / 4, contentMode: .fit)
+            ShortCardText(drama: drama)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(ShortStyle.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// 卡上的海报：铺满（大小由外面给），底下一段渐暗，左下角「▶ 集数」（看过的写「看到 N/M 集」、底边一条进度），
+/// 右上角平台名（混着几家时）。details：角上的字、渐暗、进度条有多显（首屏展开时最后才浮出来）
+struct ShortCardPoster: View {
+    let drama: ShortDrama
+    var badge: String?
+    var progress: ShortRef?
+    var details: CGFloat = 1
+    var maxPixel: CGFloat = 600
 
     private var epsText: String? {
         if let p = progress {
@@ -147,80 +169,95 @@ struct ShortFlowCard: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Color.clear
-                .aspectRatio(3 / 4, contentMode: .fit)
-                .overlay { RemoteImage(url: drama.coverURL, maxPixel: 600) }
-                .overlay(alignment: .bottom) {
-                    LinearGradient(colors: [.clear, .black.opacity(0.65)], startPoint: .top, endPoint: .bottom)
-                        .frame(height: 64)
-                }
-                .overlay(alignment: .bottomLeading) {
-                    if let epsText {
-                        HStack(spacing: 4) {
-                            Image(systemName: "play.fill").font(.system(size: 8, weight: .bold))
-                            Text(epsText).font(ShortStyle.text(11, .semibold, relativeTo: .caption2))
-                        }
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 10)
-                        .padding(.bottom, fraction == nil ? 9 : 12)
+        Color.clear
+            .overlay { RemoteImage(url: drama.coverURL, maxPixel: maxPixel) }
+            .overlay(alignment: .bottom) {
+                LinearGradient(colors: [.clear, .black.opacity(0.65)], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 64)
+                    .opacity(details)
+            }
+            .overlay(alignment: .bottomLeading) {
+                if let epsText {
+                    HStack(spacing: 4) {
+                        Image(systemName: "play.fill").font(.system(size: 8, weight: .bold))
+                        Text(epsText).font(ShortStyle.text(11, .semibold, relativeTo: .caption2))
                     }
-                }
-                .overlay(alignment: .bottom) {
-                    if let f = fraction {
-                        GeometryReader { g in
-                            ZStack(alignment: .leading) {
-                                Rectangle().fill(Color.white.opacity(0.25))
-                                Rectangle().fill(Color.white).frame(width: g.size.width * CGFloat(f))
-                            }
-                        }
-                        .frame(height: 3)
-                    }
-                }
-                .overlay(alignment: .topTrailing) {
-                    if let badge {
-                        Text(badge)
-                            .font(ShortStyle.text(10.5, .semibold, relativeTo: .caption2))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3)
-                            .background(.black.opacity(0.5), in: Capsule())
-                            .padding(8)
-                    }
-                }
-                .clipped()
-            VStack(alignment: .leading, spacing: 10) {
-                Text(drama.title)
-                    .font(ShortStyle.title(14, relativeTo: .subheadline))
-                    .tracking(-0.2)
-                    .lineSpacing(2)
                     .foregroundStyle(.white)
-                    .multilineTextAlignment(.leading)
-                    .lineLimit(3)
-                    .fixedSize(horizontal: false, vertical: true)
-                if !tags.isEmpty {
-                    HStack(spacing: 6) {
-                        ForEach(tags, id: \.self) { t in
-                            Text(t)
-                                .font(ShortStyle.text(11, .medium, relativeTo: .caption2))
-                                .foregroundStyle(DSInk.secondary)
-                                .lineLimit(1)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(Color.white.opacity(0.07), in: Capsule())
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, fraction == nil ? 9 : 12)
+                    .opacity(details)
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if let f = fraction {
+                    GeometryReader { g in
+                        ZStack(alignment: .leading) {
+                            Rectangle().fill(Color.white.opacity(0.25))
+                            Rectangle().fill(Color.white).frame(width: g.size.width * CGFloat(f))
                         }
+                    }
+                    .frame(height: 3)
+                    .opacity(details)
+                }
+            }
+            .overlay(alignment: .topTrailing) {
+                if let badge {
+                    Text(badge)
+                        .font(ShortStyle.text(10.5, .semibold, relativeTo: .caption2))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(.black.opacity(0.5), in: Capsule())
+                        .padding(8)
+                        .opacity(details)
+                }
+            }
+            .clipped()
+    }
+}
+
+/// 卡上海报下面那一块：名字（最多三行）、两个类型标签。
+/// reserve：叠卡里名字占满两行、标签那一行也留位，一排卡一样高（叠的时候按整排算）
+struct ShortCardText: View {
+    let drama: ShortDrama
+    var reserve = false
+
+    private var tags: [String] { Array((drama.tags ?? []).prefix(2)) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(drama.title)
+                .font(ShortStyle.title(14, relativeTo: .subheadline))
+                .tracking(-0.2)
+                .lineSpacing(2)
+                .foregroundStyle(.white)
+                .multilineTextAlignment(.leading)
+                .lineLimit(reserve ? 2 : 3, reservesSpace: reserve)
+                .fixedSize(horizontal: false, vertical: true)
+            if !tags.isEmpty || reserve {
+                HStack(spacing: 6) {
+                    if tags.isEmpty {
+                        chip(" ").hidden()
+                    } else {
+                        ForEach(tags, id: \.self) { chip($0) }
                     }
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.top, 11)
-            .padding(.bottom, 13)
         }
+        .padding(.horizontal, 12)
+        .padding(.top, 11)
+        .padding(.bottom, 13)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(ShortStyle.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .accessibilityElement(children: .combine)
+    }
+
+    private func chip(_ t: String) -> some View {
+        Text(t)
+            .font(ShortStyle.text(11, .medium, relativeTo: .caption2))
+            .foregroundStyle(DSInk.secondary)
+            .lineLimit(1)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(Color.white.opacity(0.07), in: Capsule())
     }
 }
 
@@ -807,8 +844,10 @@ struct ShortReelLayout {
     let w: CGFloat
     /// 列数、列宽、列间距都和瀑布流一样，从左边排起——一列对一列（用户要求 2026-12-16「对齐」）
     let columns: Int
-    /// 卡：9 : 16（屏幕太矮放不下一整张时，高封顶、宽不变，保证还对得齐）
+    /// 卡：和瀑布流的卡一样——3 : 4 海报 + 下面名字和类型那一块（量出来的高），整张差不多 9 : 16。
+    /// 屏幕太矮放不下一整张时海报矮一点、宽不变，保证还对得齐
     let cellW: CGFloat
+    let posterH: CGFloat
     let cellH: CGFloat
     /// 首屏的海报只在这么宽里摆（从左边起，就是页边到页边、不进 iPhone Duo 侧边那一列；用户要求 2026-12-16
     /// 「这个位置的图片不能超过蓝色边界」）。卡还是和瀑布流对齐，展开时从这里头挪出去
@@ -830,12 +869,14 @@ struct ShortReelLayout {
     static let heroTop: CGFloat = 64
     static let heroBottom: CGFloat = 40
 
-    init(width: CGFloat, height: CGFloat, columns n: Int, heroBound bound: CGFloat) {
+    init(width: CGFloat, height: CGFloat, columns n: Int, heroBound bound: CGFloat, textH: CGFloat) {
         w = max(1, width)
         columns = max(2, n)
         // 和 ShortsWaterfall 里一模一样的算法
         cellW = max(80, floor((w - Self.gap * CGFloat(columns - 1)) / CGFloat(columns)))
-        cellH = min((cellW * 16 / 9).rounded(), max(260, height - 96))
+        let text = textH > 0 ? textH : 96
+        posterH = min((cellW * 4 / 3).rounded(), max(160, height - 96 - text))
+        cellH = posterH + text
         heroBound = max(1, min(bound, w))
         heroW = min(cellW * 1.25, heroBound * 0.6).rounded()
         heroH = (heroW * 4 / 3).rounded()
@@ -866,6 +907,11 @@ struct ShortReelLayout {
     /// 第 column 列的卡（这一排的上沿在 top）
     func cell(_ column: Int, top: CGFloat) -> CGRect {
         CGRect(x: CGFloat(column) * (cellW + Self.gap), y: top, width: cellW, height: cellH)
+    }
+
+    /// 第 column 列那张卡上的海报
+    func poster(_ column: Int, top: CGFloat) -> CGRect {
+        CGRect(x: CGFloat(column) * (cellW + Self.gap), y: top, width: cellW, height: posterH)
     }
 }
 
@@ -938,8 +984,10 @@ struct ShortFeatureReel: View {
     let height: CGFloat
     let metrics: ShortScrollMetrics
 
-    /// 「先追这几部。」那一行量出来的高
+    /// 「先追这几部。」那一行、卡上海报下面那一块量出来的高
     @State private var titleH: CGFloat = 0
+    @State private var textH: CGFloat = 0
+    private let store = ShortsStore.shared
     /// 展开进度 0…1 = 首屏整块滑进片单栏下面多少。只在 0 和 1 之间变的时候才重算这一块，滑到叠卡以后不再动
     @State private var progress: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -954,7 +1002,7 @@ struct ShortFeatureReel: View {
     }
 
     var body: some View {
-        let L = ShortReelLayout(width: width, height: height, columns: columns, heroBound: heroBound)
+        let L = ShortReelLayout(width: width, height: height, columns: columns, heroBound: heroBound, textH: textH)
         let n = L.columns
         // 「减弱动态效果」：不要首屏和展开，直接是叠卡
         let hero = !reduceMotion && dramas.count >= 2
@@ -1018,7 +1066,7 @@ struct ShortFeatureReel: View {
         Color.clear
             .frame(width: w, height: h)
             .overlay { RemoteImage(url: d.coverURL, maxPixel: 360) }
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
     /// 一排（列数和瀑布流一样）。展开那一段，第一排前两张各自从首屏的海报撑开、挪过来，同排别的跟着淡进来；
@@ -1030,15 +1078,18 @@ struct ShortFeatureReel: View {
         return HStack(spacing: ShortReelLayout.gap) {
             ForEach(0..<L.columns, id: \.self) { c in
                 let i = r * L.columns + c
-                let cell = L.cell(c, top: top)
-                let at = Self.place(c, cell: cell, morph: morph)
+                let flow = L.poster(c, top: top)
+                let at = Self.place(c, poster: flow, morph: morph)
                 if i < dramas.count {
                     NavigationLink(value: Route.shortWatch(ShortWatchTarget(platform: platform.id, drama: dramas[i]))) {
-                        ShortFeatureCard(drama: dramas[i], cell: cell.size, window: at.size,
-                                         chrome: c < 2 ? (morph?.chrome ?? 1) : 1)
+                        ShortFeatureCard(drama: dramas[i], cell: CGSize(width: L.cellW, height: L.cellH), posterH: L.posterH,
+                                         poster: morph != nil && c < 2 ? at.size : nil,
+                                         chrome: c < 2 ? (morph?.chrome ?? 1) : 1,
+                                         progress: store.progress(platform.id, dramas[i].id),
+                                         onTextHeight: i == 0 ? { (h: CGFloat) in textH = h } : nil)
                     }
                     .buttonStyle(PressableStyle())
-                    .offset(x: at.minX - cell.minX, y: at.minY - cell.minY)
+                    .offset(x: at.minX - flow.minX, y: at.minY - flow.minY)
                     .opacity(c < 2 ? 1 : (morph?.others ?? 1))
                     // 首屏上右边那张垫在中间那张后面
                     .zIndex(c == 0 ? 1 : 0)
@@ -1060,17 +1111,17 @@ struct ShortFeatureReel: View {
         .zIndex(Double(r))
     }
 
-    /// 第一排第 c 张展开到一半时在哪：前两张走各自的路线，同排别的只跟着往上挪
-    private static func place(_ c: Int, cell: CGRect, morph: Morph?) -> CGRect {
-        guard let m = morph else { return cell }
+    /// 第一排第 c 张的海报展开到一半时在哪：前两张走各自的路线，同排别的只跟着往上挪
+    private static func place(_ c: Int, poster: CGRect, morph: Morph?) -> CGRect {
+        guard let m = morph else { return poster }
         switch c {
         case 0: return m.first
         case 1: return m.second
-        default: return cell.offsetBy(dx: 0, dy: m.lift)
+        default: return poster.offsetBy(dx: 0, dy: m.lift)
         }
     }
 
-    /// 第一排前两张展开到 p：宽高、左右按「撑开」的关键帧从首屏的位置走到卡的位置；
+    /// 第一排前两张的海报展开到 p：宽高、左右按「撑开」的关键帧从首屏的位置走到卡上海报的位置；
     /// 上沿（屏幕上）按「往上走」的关键帧走到「先追这几部。」下面——第一排本来在首屏整块后面、跟着内容走，差多少挪多少。
     /// 走完（p = 1）正好回到原位，不跳
     private static func morphAt(_ L: ShortReelLayout, p: CGFloat, titleH: CGFloat, span: CGFloat) -> Morph {
@@ -1083,8 +1134,8 @@ struct ShortFeatureReel: View {
                    width: s.width + (e.width - s.width) * grow,
                    height: s.height + (e.height - s.height) * grow)
         }
-        let first = path(L.hero, L.cell(0, top: top))
-        return Morph(first: first, second: path(L.decorRight, L.cell(1, top: top)), lift: first.minY - top,
+        let first = path(L.hero, L.poster(0, top: top))
+        return Morph(first: first, second: path(L.decorRight, L.poster(1, top: top)), lift: first.minY - top,
                      chrome: smooth((p - 0.82) / 0.16), others: smooth((p - 0.7) / 0.25))
     }
 
@@ -1094,80 +1145,58 @@ struct ShortFeatureReel: View {
     }
 }
 
-/// 叠卡里的一张（9 : 16）：整张海报铺满，底下一段渐暗，压名字和一行类型；左上角「▶ 集数」。
-/// window 比 cell 小是首屏展开到一半：海报贴着左上角画这么大，字最后才浮出来
+/// 叠卡里的一张：和瀑布流的卡一个样子（用户要求 2026-12-16「统一卡片设计为图1」）——3 : 4 海报、左下角集数，下面名字和类型。
+/// 一排卡一样高：名字占满两行、类型那一行留位。底色是不透明的（看上去和瀑布流那种半透明的白一样）：叠的时候下一排真的盖住上一排，
+/// 不透出来。poster 比卡的海报小，是首屏展开到一半：海报贴着左上角画这么大，角上的字、下面那一块和底色最后才浮出来
 struct ShortFeatureCard: View {
     let drama: ShortDrama
+    /// 整张卡
     let cell: CGSize
-    var window: CGSize? = nil
+    /// 卡上海报的高
+    let posterH: CGFloat
+    var poster: CGSize? = nil
     var chrome: CGFloat = 1
+    var progress: ShortRef? = nil
+    /// 量出下面那一块的高（排版要用；一排卡都一样，量第一张就够）
+    var onTextHeight: ((CGFloat) -> Void)? = nil
 
-    /// 卡上那一行：类型优先（短），没有再用一句简介
-    static func subtitle(_ d: ShortDrama) -> String? {
-        if let tags = d.tags, !tags.isEmpty { return tags.prefix(3).joined(separator: " · ") }
-        if let intro = d.intro?.trimmingCharacters(in: .whitespacesAndNewlines), !intro.isEmpty { return intro }
-        return nil
-    }
+    /// 黑底上 6% 的白，换成不透明的同一个颜色
+    static let base = Color(white: 0.06)
 
     var body: some View {
-        let size = window ?? cell
-        Color.clear
-            .frame(width: size.width, height: size.height)
-            .overlay { RemoteImage(url: drama.coverURL, maxPixel: 900) }
-            // 字按卡最后的大小排好（展开到最后那一点不重排），贴着底
-            .overlay(alignment: .bottom) {
-                caption
-                    .frame(width: cell.width, height: cell.height)
-                    .opacity(chrome)
+        let size = poster ?? CGSize(width: cell.width, height: posterH)
+        // 海报下面两个角：浮在首屏时是圆的，接上下面那一块以后是直的
+        let corner = 16 * (1 - chrome)
+        ZStack(alignment: .topLeading) {
+            VStack(spacing: 0) {
+                Color.clear.frame(height: posterH)
+                ShortCardText(drama: drama, reserve: true)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onTextHeight?($0) }
+                Spacer(minLength: 0)
             }
+            .frame(width: cell.width, height: cell.height, alignment: .top)
+            .background(Self.base)
             .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .frame(width: cell.width, height: cell.height, alignment: .topLeading)
-            // 展开到一半：只有海报那一块能点
-            .contentShape(Rectangle().path(in: CGRect(origin: .zero, size: size)))
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel([drama.title, drama.eps.map { "\($0) 集" }, Self.subtitle(drama)].compactMap { $0 }.joined(separator: "，"))
-            .accessibilityAddTraits(.isButton)
+            .opacity(chrome)
+            ShortCardPoster(drama: drama, progress: progress, details: chrome, maxPixel: 900)
+                .frame(width: size.width, height: size.height)
+                .background(Self.base)
+                .clipShape(UnevenRoundedRectangle(topLeadingRadius: 16, bottomLeadingRadius: corner,
+                                                  bottomTrailingRadius: corner, topTrailingRadius: 16, style: .continuous))
+        }
+        .frame(width: cell.width, height: cell.height, alignment: .topLeading)
+        // 展开到一半：只有海报那一块能点
+        .contentShape(Rectangle().path(in: chrome > 0.5 ? CGRect(origin: .zero, size: cell) : CGRect(origin: .zero, size: size)))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Self.label(drama, progress))
+        .accessibilityAddTraits(.isButton)
     }
 
-    private var caption: some View {
-        let size = min(max(cell.width * 0.09, 14), 20)
-        return ZStack(alignment: .bottom) {
-            LinearGradient(stops: [
-                .init(color: .black.opacity(0), location: 0),
-                .init(color: .black.opacity(0.6), location: 0.5),
-                .init(color: .black.opacity(0.92), location: 1),
-            ], startPoint: .top, endPoint: .bottom)
-            .frame(height: cell.height * 0.55)
-            VStack(alignment: .leading, spacing: 0) {
-                if let n = drama.eps, n > 0 {
-                    HStack(spacing: 4) {
-                        Image(systemName: "play.fill").font(.system(size: 8, weight: .bold))
-                        Text("\(n) 集")
-                    }
-                    .font(ShortStyle.text(11, .semibold, relativeTo: .caption2))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(Color.black.opacity(0.45), in: Capsule())
-                }
-                Spacer(minLength: 0)
-                Text(drama.title)
-                    .font(ShortStyle.title(size, relativeTo: .subheadline))
-                    .tracking(-0.2)
-                    .foregroundStyle(.white)
-                    .lineLimit(3)
-                    .minimumScaleFactor(0.85)
-                if let sub = Self.subtitle(drama) {
-                    Text(sub)
-                        .font(ShortStyle.text(11.5, relativeTo: .caption1))
-                        .foregroundStyle(.white.opacity(0.75))
-                        .lineLimit(1)
-                        .padding(.top, 4)
-                }
-            }
-            .padding(12)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        }
+    static func label(_ d: ShortDrama, _ p: ShortRef?) -> String {
+        var parts = [d.title]
+        if let p { parts.append(p.total.map { "看到 \(p.episode)/\($0) 集" } ?? "看到第 \(p.episode) 集") } else if let n = d.eps, n > 0 { parts.append("\(n) 集") }
+        if let tags = d.tags, !tags.isEmpty { parts.append(tags.prefix(2).joined(separator: "、")) }
+        return parts.joined(separator: "，")
     }
 }
 
@@ -1209,7 +1238,10 @@ struct ShortsHomeView: View {
     @State private var refreshing = false
     @State private var query = ""
     @State private var submitted = ""
-    @State private var results: [ShortDrama]?
+    /// 聚合搜索的结果（还没回来是 nil）、只看哪一家（nil 是全部）、「继续搜」「重试」正在跑
+    @State private var found: ShortSearchAll?
+    @State private var searchFilter: String?
+    @State private var searchingMore = false
     @State private var searchError: String?
     @State private var reload = 0
     /// 片单栏吸在顶上了（Adobe 那页的悬浮卡）、它在内容里原本在哪、叠卡吸在哪
@@ -1250,18 +1282,20 @@ struct ShortsHomeView: View {
         .hidesNavChrome()
         .duoHidesTabBar()
         .navigationTitle("短剧")
-        .searchable(text: $query, prompt: platform.map { "在 \($0.name) 里搜剧名" } ?? "搜剧名")
+        // 聚合统一搜索（用户要求 2026-12-16）：一次搜所有平台
+        .searchable(text: $query, prompt: "搜全部平台的剧名")
         .onSubmit(of: .search) { submitted = query.trimmingCharacters(in: .whitespacesAndNewlines) }
         .onChange(of: query) { _, v in
             if v.trimmingCharacters(in: .whitespaces).isEmpty {
                 submitted = ""
-                results = nil
+                found = nil
+                searchFilter = nil
                 searchError = nil
             }
         }
         .task { await store.refreshIfNeeded() }
         .task(id: "\(platform?.id ?? "")|\(feed)|\(store.lang)|\(reload)") { await firstPage() }
-        .task(id: "\(submitted)|\(platform?.id ?? "")|\(store.lang)") { await runSearch() }
+        .task(id: "\(submitted)|\(store.lang)") { await runSearch() }
         .refreshable {
             store.forgetFeeds()
             await store.refresh()
@@ -1412,31 +1446,135 @@ struct ShortsHomeView: View {
         }
     }
 
+    /// 聚合搜索的结果：一句「在几个平台找到几部」、按平台筛的一排、合成一列的瀑布流（卡上标平台）、
+    /// 没搜的「继续搜」和没响应的「重试」
     @ViewBuilder
     private func searchBlock(_ m: DSMetrics, width: CGFloat, extra: CGFloat) -> some View {
-        if let list = results {
-            if list.isEmpty {
-                Text(searchError ?? "\(platform?.name ?? "这家")里没有「\(submitted)」")
-                    .font(ShortStyle.text(13, relativeTo: .footnote))
-                    .foregroundStyle(DSInk.tertiary)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 40)
+        if let r = found {
+            let all = Self.ranked(r)
+            let rows = searchFilter.map { f in all.filter { $0.platform == f } } ?? all
+            Text(all.isEmpty ? (searchError ?? "没找到「\(r.q)」") : "在 \(r.results.count) 个平台找到 \(all.count) 部")
+                .font(ShortStyle.text(13, .medium, relativeTo: .footnote))
+                .foregroundStyle(all.isEmpty ? DSInk.tertiary : DSInk.secondary)
+                .padding(.horizontal, m.margin)
+                .padding(.trailing, extra)
+                .padding(.top, 4)
+            if r.results.count > 1 {
+                searchChips(r, total: all.count, margin: m.margin)
                     .padding(.trailing, extra)
-            } else {
-                let pid = platform?.id ?? ""
-                ShortsWaterfall(slots: list.map { ShortFlowSlot.drama($0, platform: pid, progress: store.progress(pid, $0.id)) },
-                                width: Self.flowWidth(width, m, extra))
+            }
+            if !rows.isEmpty {
+                ShortsWaterfall(slots: rows.map {
+                    ShortFlowSlot.drama($0.drama, platform: $0.platform, badge: searchFilter == nil ? $0.name : nil,
+                                        progress: store.progress($0.platform, $0.drama.id))
+                }, width: Self.flowWidth(width, m, extra))
                     .padding(.leading, m.margin)
                     .padding(.trailing, extra > 0 ? 14 : m.margin)
             }
+            searchFooter(r)
+                .padding(.horizontal, m.margin)
+                .padding(.trailing, extra)
         } else {
-            ShortAuroraLoader(target: nil, status: "正在搜「\(submitted)」…", compact: true)
+            ShortAuroraLoader(target: nil, status: "正在搜全部平台的「\(submitted)」…", compact: true)
                 .frame(height: 280)
                 .padding(.horizontal, m.margin)
                 .padding(.trailing, extra)
         }
     }
+
+    /// 按平台筛：全部 + 搜到的每一家（圆章、名字、几部）
+    private func searchChips(_ r: ShortSearchAll, total: Int, margin: CGFloat) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                searchChip(nil, "全部", total)
+                ForEach(r.results, id: \.platform) { g in searchChip(g.platform, g.name, g.items.count) }
+            }
+            .padding(.horizontal, margin)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+    }
+
+    private func searchChip(_ id: String?, _ name: String, _ n: Int) -> some View {
+        let on = searchFilter == id
+        return Button {
+            withAnimation(.snappy(duration: 0.25)) { searchFilter = id }
+        } label: {
+            HStack(spacing: 6) {
+                if let id, let p = store.platforms.first(where: { $0.id == id }) {
+                    ShortPlatformBadge(platform: p, size: 18)
+                }
+                Text(name).font(ShortStyle.text(13, on ? .semibold : .medium, relativeTo: .footnote))
+                Text("\(n)").font(ShortStyle.text(12, .medium, relativeTo: .caption1)).opacity(0.6)
+            }
+            .foregroundStyle(on ? ShortStyle.accent : Color.white)
+            .padding(.leading, id == nil ? 12 : 6)
+            .padding(.trailing, 12)
+            .padding(.vertical, 6)
+            .background(on ? Color.white : Color.white.opacity(0.08), in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+
+    /// 结果下面：为了省额度没搜的几家（自己点「继续搜」）、出错 / 没响应的几家（「重试」）
+    @ViewBuilder
+    private func searchFooter(_ r: ShortSearchAll) -> some View {
+        let names = { (ids: [String]) in ids.map { id in store.platforms.first { $0.id == id }?.name ?? id }.joined(separator: "、") }
+        if !r.skipped.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("还有 \(r.skipped.count) 个平台没搜（\(names(r.skipped))）"
+                     + (r.quota.map { "：今天的额度还剩 \(Int($0.remaining)) 次，先留给播放" } ?? ""))
+                    .font(ShortStyle.text(12, relativeTo: .caption1))
+                    .foregroundStyle(DSInk.tertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button(searchingMore ? "正在搜…" : "继续搜这 \(r.skipped.count) 家") {
+                    Task { await searchMore(r.skipped, force: true) }
+                }
+                .buttonStyle(.bordered)
+                .tint(.white)
+                .disabled(searchingMore)
+            }
+            .padding(.top, 6)
+        }
+        if !r.failed.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("\(names(r.failed.map(\.platform))) 这次没搜成：\(r.failed[0].message)")
+                    .font(ShortStyle.text(12, relativeTo: .caption1))
+                    .foregroundStyle(DSInk.tertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button(searchingMore ? "正在搜…" : "重试") {
+                    Task { await searchMore(r.failed.map(\.platform), force: false) }
+                }
+                .buttonStyle(.bordered)
+                .tint(.white)
+                .disabled(searchingMore)
+            }
+            .padding(.top, 6)
+        }
+    }
+
+    /// 合成一列：名字完全对上的在前，然后是开头对上的、包含的，再是上游自己模糊匹配的；
+    /// 同一档里各家轮着来（每家的第一部、再每家的第二部……），常用的平台在前
+    static func ranked(_ r: ShortSearchAll) -> [(platform: String, name: String, drama: ShortDrama)] {
+        let key = norm(r.q)
+        var rows: [(score: Int, idx: Int, group: Int, platform: String, name: String, drama: ShortDrama)] = []
+        for (g, group) in r.results.enumerated() {
+            for (i, d) in group.items.enumerated() {
+                let t = norm(d.title)
+                let score = key.isEmpty ? 0 : t == key ? 3 : t.hasPrefix(key) ? 2 : t.contains(key) ? 1 : 0
+                rows.append((score, i, g, group.platform, group.name, d))
+            }
+        }
+        rows.sort { a, b in
+            if a.score != b.score { return a.score > b.score }
+            if a.idx != b.idx { return a.idx < b.idx }
+            return a.group < b.group
+        }
+        return rows.map { ($0.platform, $0.name, $0.drama) }
+    }
+
+    /// 比名字时只看字和数字（大小写、空格、标点不算）
+    static func norm(_ s: String) -> String { String(s.lowercased().filter { $0.isLetter || $0.isNumber }) }
 
     // MARK: 取
 
@@ -1497,20 +1635,57 @@ struct ShortsHomeView: View {
 
     private func runSearch() async {
         let text = submitted
-        guard !text.isEmpty, let p = platform else {
-            results = nil
-            return
-        }
-        results = nil
+        found = nil
+        searchFilter = nil
         searchError = nil
-        let r = await store.search(p.id, text)
-        guard text == submitted, p.id == platform?.id else { return }
+        guard !text.isEmpty else { return }
+        // 常用的几家（当前这家在最前）：额度不够时先搜它们
+        let prefer = ([platform?.id].compactMap { $0 } + store.stackPlatforms.map(\.id)).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+        let r = await store.searchAll(text, prefer: prefer)
+        guard text == submitted else { return }
         switch r {
-        case .success(let list):
-            results = list
+        case .success(let v):
+            withAnimation(.easeOut(duration: 0.2)) { found = v }
+        case .failure(let e) where e.status == 404 && e.code != "no_platform":
+            // 后端还没有聚合搜索（没更新）：退回只搜这一家
+            await searchOne(text)
         case .failure(let e):
             searchError = e.isNetwork ? "网络连接异常" : e.message
-            results = []
+            found = ShortSearchAll(q: text, results: [], empty: [], failed: [], skipped: [], quota: nil)
+        }
+    }
+
+    private func searchOne(_ text: String) async {
+        guard let p = platform else { return }
+        let r = await store.search(p.id, text)
+        guard text == submitted else { return }
+        switch r {
+        case .success(let list):
+            found = ShortSearchAll(q: text, results: list.isEmpty ? [] : [.init(platform: p.id, name: p.name, items: list)],
+                                   empty: list.isEmpty ? [p.id] : [], failed: [], skipped: [], quota: nil)
+        case .failure(let e):
+            searchError = e.isNetwork ? "网络连接异常" : e.message
+            found = ShortSearchAll(q: text, results: [], empty: [], failed: [], skipped: [], quota: nil)
+        }
+    }
+
+    /// 「继续搜」（为了省额度没搜的那几家）、「重试」（没搜成的那几家）：搜完并进现在的结果里
+    private func searchMore(_ ids: [String], force: Bool) async {
+        guard let cur = found, !ids.isEmpty, !searchingMore else { return }
+        searchingMore = true
+        defer { searchingMore = false }
+        let r = await store.searchAll(cur.q, prefer: ids, only: ids, force: force)
+        guard cur.q == submitted, var m = found else { return }
+        switch r {
+        case .success(let v):
+            m.results = m.results.filter { !ids.contains($0.platform) } + v.results
+            m.empty = m.empty.filter { !ids.contains($0) } + v.empty
+            m.failed = m.failed.filter { !ids.contains($0.platform) } + v.failed
+            m.skipped = m.skipped.filter { !ids.contains($0) } + v.skipped
+            m.quota = v.quota ?? m.quota
+            withAnimation(.easeOut(duration: 0.2)) { found = m }
+        case .failure(let e):
+            searchError = e.isNetwork ? "网络连接异常" : e.message
         }
     }
 }
