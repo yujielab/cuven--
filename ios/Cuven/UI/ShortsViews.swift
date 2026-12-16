@@ -228,7 +228,6 @@ struct ShortCardText: View {
         VStack(alignment: .leading, spacing: 10) {
             Text(drama.title)
                 .font(ShortStyle.title(14, relativeTo: .subheadline))
-                .tracking(-0.2)
                 .lineSpacing(2)
                 .foregroundStyle(.white)
                 .multilineTextAlignment(.leading)
@@ -296,7 +295,6 @@ struct ShortResumeCard: View {
             }
             Text(ref.title)
                 .font(ShortStyle.title(14, relativeTo: .subheadline))
-                .tracking(-0.2)
                 .lineSpacing(2)
                 .foregroundStyle(.white)
                 .lineLimit(2)
@@ -464,7 +462,7 @@ struct ShortPlatformBadge: View {
                                  startPoint: .topLeading, endPoint: .bottomTrailing))
             .overlay {
                 Text(Self.initials(platform.name))
-                    .font(.custom("GeistMono-BlackItalic", fixedSize: size * 0.36))
+                    .font(.system(size: size * 0.36, weight: .heavy))
                     .foregroundStyle(.white)
                     .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
             }
@@ -506,7 +504,6 @@ struct ShortPlatformPicker: View {
                 if let current {
                     Text(current.name)
                         .font(ShortStyle.title(20, relativeTo: .title3))
-                        .tracking(-0.3)
                         .foregroundStyle(.white)
                         .lineLimit(1)
                         .id(current.id)
@@ -1010,7 +1007,6 @@ struct ShortFeatureReel: View {
             if hero { heroBlock(L, p: p) }
             Text("先追这几部。")
                 .font(ShortStyle.title(26, relativeTo: .title1))
-                .tracking(-0.4)
                 .foregroundStyle(.white)
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
@@ -2173,7 +2169,6 @@ struct ShortWatchView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(drama.title)
                 .font(ShortStyle.title(wide ? 22 : 19, relativeTo: .title3))
-                .tracking(-0.3)
                 .lineSpacing(2)
                 .foregroundStyle(.white)
                 .lineLimit(2)
@@ -2308,7 +2303,6 @@ struct ShortWatchView: View {
             VStack(alignment: .leading, spacing: 10) {
                 Text(drama.title)
                     .font(ShortStyle.title(22, relativeTo: .title3))
-                    .tracking(-0.3)
                     .lineSpacing(2)
                     .foregroundStyle(.white)
                     .lineLimit(3)
