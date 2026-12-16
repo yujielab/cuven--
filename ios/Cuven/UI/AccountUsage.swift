@@ -18,9 +18,30 @@ struct NetworkSpeedCard: View {
         AccountGroup(title: "网络") {
             NetworkSpeedRow()
             AccountDivider()
+            // 预先缓存（用户要求 2026-12-16「在设置中加一个 预先缓存开关 允许用户关闭自动下载」）
+            AutoDownloadRow()
+            AccountDivider()
             // Cuven Pass Pro 的开关、加速节点、测速对比三行用户要求移除：是否走 Pass、走哪个入口全自动（PassPro）
             // 获取软件更新（用户要求）：热更新 Cuven Pass 的加速节点
             RuntimeUpdateRow(scope: .network)
+        }
+    }
+}
+
+/// 「预先缓存」一行：关掉以后 App 不再自己下东西（弱网预先缓存的自动部分、预告片的后台缓存，见 AutoDownload）
+struct AutoDownloadRow: View {
+    @AppStorage(AutoDownload.key) private var on = true
+
+    var body: some View {
+        AccountRow(icon: "arrow.down.circle", title: "预先缓存",
+                   subtitle: on ? "网络不好时先把影片下到本机，预告片也提前缓存" : "已关闭，不会自动下载") {
+            Toggle("预先缓存", isOn: Binding(get: { on }, set: { v in
+                on = v
+                Precache.shared.setAuto(v)
+            }))
+            .labelsHidden()
+            .tint(.green)
+            .accessibilityIdentifier("account-precache")
         }
     }
 }
