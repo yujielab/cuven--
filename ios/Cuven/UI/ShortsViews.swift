@@ -729,7 +729,8 @@ struct ShortPlatformPanel: View {
 //   · 片单栏：平时是一条铺满的平栏；滑过去吸在顶上时变成悬浮的圆角毛玻璃卡（左右缩进 10、圆角 22、半透明），
 //     左边多出当前平台的小圆章。到点切换、用弹簧过渡（只在吸上 / 放开那一下重算页面）
 //   · 首屏：只有海报——这一页第一部的竖版海报在中间，两边各垫着下两部的海报。
-//     往上滑：左边那张往外散、淡掉；中间那张撑开成第一排左边那张 9 : 16 的卡，右边那张撑开成右边那张，同时往上走一点。
+//     三张都摆在页边到页边之间，不出蓝色边界（用户要求 2026-12-16）。
+//     往上滑：左边那张缩一点、淡掉；中间那张撑开成第一排左边那张 9 : 16 的卡，右边那张撑开成右边那张，同时往上走一点。
 //     撑开的是容器（3 : 4 → 9 : 16，裁切跟着变），不是把整张图等比放大；名字、简介、播放钮最后才浮出来，
 //     上面淡入「先追这几部。」。宽高、往上走多少、标题的透明度按逐帧分析里的「复刻用标准化关键帧」，
 //     中间用单调三次插值，不过冲。全程跟着手指，倒着滑就原路退回，随时能停
@@ -809,11 +810,16 @@ struct ShortReelLayout {
     /// 卡：9 : 16（屏幕太矮放不下一整张时，高封顶、宽不变，保证还对得齐）
     let cellW: CGFloat
     let cellH: CGFloat
+    /// 首屏的海报只在这么宽里摆（从左边起，就是页边到页边、不进 iPhone Duo 侧边那一列；用户要求 2026-12-16
+    /// 「这个位置的图片不能超过蓝色边界」）。卡还是和瀑布流对齐，展开时从这里头挪出去
+    let heroBound: CGFloat
     /// 首屏中间那张竖版海报（3 : 4），和两边垫着的两张
     let heroW: CGFloat
     let heroH: CGFloat
     let decorW: CGFloat
     let decorH: CGFloat
+    /// 两边那两张的中心离中间那张的边多远：在边界里放得下就往外露一点，放不下就往里收
+    private let decorShift: CGFloat
 
     static let gap = ShortsWaterfall.spacing
     /// 被盖住的那几排上沿露出多少（录屏里大约 10 点）
@@ -824,33 +830,35 @@ struct ShortReelLayout {
     static let heroTop: CGFloat = 64
     static let heroBottom: CGFloat = 40
 
-    init(width: CGFloat, height: CGFloat, columns n: Int) {
+    init(width: CGFloat, height: CGFloat, columns n: Int, heroBound bound: CGFloat) {
         w = max(1, width)
         columns = max(2, n)
         // 和 ShortsWaterfall 里一模一样的算法
         cellW = max(80, floor((w - Self.gap * CGFloat(columns - 1)) / CGFloat(columns)))
         cellH = min((cellW * 16 / 9).rounded(), max(260, height - 96))
-        heroW = min(cellW * 1.25, w * 0.58).rounded()
+        heroBound = max(1, min(bound, w))
+        heroW = min(cellW * 1.25, heroBound * 0.6).rounded()
         heroH = (heroW * 4 / 3).rounded()
         decorW = (heroW * 0.62).rounded()
         decorH = (decorW * 4 / 3).rounded()
+        decorShift = min(decorW / 4, heroBound / 2 - heroW / 2 - decorW / 2)
     }
 
     /// 首屏整块的高（海报滑进片单栏下面这么多，展开就走完）
     var heroSpan: CGFloat { Self.heroTop + heroH + Self.heroBottom }
 
-    var hero: CGRect { CGRect(x: (w - heroW) / 2, y: Self.heroTop, width: heroW, height: heroH) }
+    var hero: CGRect { CGRect(x: (heroBound - heroW) / 2, y: Self.heroTop, width: heroW, height: heroH) }
 
-    /// 首屏左边垫着的那张（第二排第一部，一滑就散开、淡掉）
+    /// 首屏左边垫着的那张（第二排第一部，一滑就缩一点、淡掉，不往外散——出不了边界）
     var decorLeft: CGRect {
-        let cx = w / 2 - heroW / 2 - decorW / 4
+        let cx = heroBound / 2 - heroW / 2 - decorShift
         let cy = Self.heroTop + heroH * 0.66
         return CGRect(x: cx - decorW / 2, y: cy - decorH / 2, width: decorW, height: decorH)
     }
 
     /// 首屏右边垫着的那张（第二部）：展开时变成第一排第二张卡
     var decorRight: CGRect {
-        let cx = w / 2 + heroW / 2 + decorW / 4
+        let cx = heroBound / 2 + heroW / 2 + decorShift
         let cy = Self.heroTop + heroH * 0.76
         return CGRect(x: cx - decorW / 2, y: cy - decorH / 2, width: decorW, height: decorH)
     }
@@ -924,6 +932,8 @@ struct ShortFeatureReel: View {
     let columns: Int
     let platform: ShortPlatform
     let width: CGFloat
+    /// 首屏的海报只在左边起这么宽里摆（页边到页边，不进 iPhone Duo 侧边那一列）
+    let heroBound: CGFloat
     /// 可视高度：卡按它封顶
     let height: CGFloat
     let metrics: ShortScrollMetrics
@@ -944,7 +954,7 @@ struct ShortFeatureReel: View {
     }
 
     var body: some View {
-        let L = ShortReelLayout(width: width, height: height, columns: columns)
+        let L = ShortReelLayout(width: width, height: height, columns: columns, heroBound: heroBound)
         let n = L.columns
         // 「减弱动态效果」：不要首屏和展开，直接是叠卡
         let hero = !reduceMotion && dramas.count >= 2
@@ -996,8 +1006,8 @@ struct ShortFeatureReel: View {
             .overlay(alignment: .topLeading) {
                 if let left {
                     poster(left, r.width, r.height)
-                        .scaleEffect(1 - 0.08 * out)
-                        .offset(x: r.minX - 36 * out, y: r.minY)
+                        .scaleEffect(1 - 0.1 * out)
+                        .offset(x: r.minX, y: r.minY + 24 * out)
                         .opacity(1 - Self.smooth(p / 0.3))
                 }
             }
@@ -1320,8 +1330,8 @@ struct ShortsHomeView: View {
                     let picks = featured(columns: columns)
                     VStack(alignment: .leading, spacing: 16) {
                         if !picks.isEmpty, let p = platform {
-                            ShortFeatureReel(dramas: picks, columns: columns, platform: p, width: flow, height: m.height,
-                                             metrics: scrollMetrics)
+                            ShortFeatureReel(dramas: picks, columns: columns, platform: p, width: flow, heroBound: width,
+                                             height: m.height, metrics: scrollMetrics)
                                 .padding(.leading, m.margin)
                                 .padding(.trailing, extra > 0 ? 14 : m.margin)
                                 .padding(.bottom, 8)
