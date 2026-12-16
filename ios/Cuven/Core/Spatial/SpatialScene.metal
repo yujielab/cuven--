@@ -552,6 +552,12 @@ static float3 ss_video(texture2d<float, access::sample> Y, texture2d<float, acce
     return ss_rgb(ycc, D.range, D.toR, D.toG, D.toB);
 }
 
+/// 片源上取一点（双线性，便宜：边上抠图估颜色用）
+static float3 ss_video_fast(texture2d<float, access::sample> Y, texture2d<float, access::sample> C, float2 u0, constant SSDraw &D) {
+    float2 u = D.crop.xy + clamp(u0, 0.0, 1.0) * D.crop.zw;
+    return ss_rgb(float3(Y.sample(ssLinear, u, level(0)).r, C.sample(ssLinear, u, level(0)).rg), D.range, D.toR, D.toG, D.toB);
+}
+
 /// 柔光：小图上 5 点平滑取样（再放大到整块黑边也不见格子）
 static float3 ss_glow(texture2d<float, access::sample> G, float2 uv) {
     float2 t = 1.0 / float2(G.get_width(), G.get_height());
@@ -617,6 +623,51 @@ static float ss_dep(texture2d<float, access::sample> T, float2 u, constant SSDra
     return ss_pin(T.sample(ssLinear, u, level(0)).r * k, D.shape.y * k, u);
 }
 
+/// 边上的混色（局部抠图）：原画面里前景边上那一圈是前景、背景混的颜色 C = α·F + (1 − α)·B（抗锯齿、虚焦，常有好几个像素宽）。
+/// 头一动，前景挪开，背景这边留下一道前景色的淡轮廓（鬼影）；前景那边带着一道旧背景色的边。
+/// 沿视差方向前后 5 格内找断层：背景这边，F 取断层那边前景里面、B 取自己这层再往外的纯色，算 α，
+/// 背景真色 = (C − αF)/(1 − α)——纹理还在原位，只是把混进来的前景色减掉；前景这边反过来减掉旧背景色。
+/// 前景和背景这一刻被拉开得越多越用（头在正中时就是原画面）。验证台上：发丝、帽子边留在背景上的暗线、红点基本消掉
+static float3 ss_matte(float3 c, float2 u, float wHit, float2 dd, float pull, float k,
+                       texture2d<float, access::sample> Y, texture2d<float, access::sample> C,
+                       texture2d<float, access::sample> depth, constant SSDraw &D) {
+    float edge = 0.08 * k;
+    float best = 99.0;
+    float sgn = 0.0;
+    float dEdge = wHit;
+    for (int side = 0; side < 2; side++) {
+        float s = side == 0 ? 1.0 : -1.0;
+        for (int i = 1; i <= 5; i++) {
+            if (float(i) >= best) { break; }
+            float di = ss_dep(depth, u + s * float(i) * dd, D);
+            if (fabs(di - wHit) > edge) {
+                best = float(i);
+                sgn = s;
+                dEdge = di;
+                break;
+            }
+        }
+    }
+    if (best > 5.0) { return c; }
+    bool fgSide = dEdge < wHit;
+    float2 uo = u + sgn * (best + 1.5) * dd;
+    float2 ui = u - sgn * max(1.0, 5.0 - best) * dd;
+    float ownOk = 1.0 - smoothstep(0.03, 0.06, fabs(ss_dep(depth, ui, D) - wHit) / max(k, 0.05));
+    float3 other = ss_video_fast(Y, C, uo, D);
+    float3 own = ss_video_fast(Y, C, ui, D);
+    float3 F = fgSide ? own : other;
+    float3 B = fgSide ? other : own;
+    float3 fb = F - B;
+    float nn = dot(fb, fb);
+    float alpha = saturate(dot(c - B, fb) / max(nn, 1e-4));
+    float3 bgc = alpha > 0.8 ? B : (c - alpha * F) / max(1.0 - alpha, 0.2);
+    float3 fgc = alpha < 0.2 ? F : (c - (1.0 - alpha) * B) / max(alpha, 0.2);
+    float3 clean = clamp(fgSide ? fgc : bgc, 0.0, 1.0);
+    float disp = pull * fabs(dEdge - wHit);
+    float km = smoothstep(0.5, 2.0, disp) * ownOk * smoothstep(0.004, 0.02, nn);
+    return mix(c, clean, km);
+}
+
 /// 画面框里的一个点（rgb + 看见的那个面的深度）
 static float4 ss_shade(float2 q, constant SSDraw &D,
                        texture2d<float, access::sample> Y, texture2d<float, access::sample> C,
@@ -676,6 +727,13 @@ static float4 ss_shade(float2 q, constant SSDraw &D,
         return float4(mix(float3(wHit), float3(wHit) * float3(0.55, 0.75, 1.0), wall), wHit);
     }
     float3 rgb = ss_video_ext(Y, C, glow, u, D);
+    // 边上的混色：附近有断层（前景平台比这里近、或断层远侧比这里远）才去找
+    float2 pn = plateau.sample(ssLinear, u, level(0)).rg * k;
+    if (wall < 0.999 && hl > 1e-4 && (pn.r - wHit > 0.08 * k || wHit - pn.g > 0.08 * k)) {
+        // 深度差 1 时这一刻前景、背景被拉开几个像素（按 1280 宽的画面折算，和验证台一致）
+        float pull = hl * D.shape.x * length(dir * D.view.xy) * 1280.0 / max(D.view.x, 1.0);
+        rgb = ss_matte(rgb, u, wHit, dd, pull, k, Y, C, depth, D);
+    }
     if (wall > 0.001) {
         // 4. 墙上（本来被前景挡着、这一刻露出来的地方）。先备一个推拉补的颜色：背景层按它自己的深度错开（不动点迭代）
         float2 ub = u;
