@@ -187,8 +187,6 @@ struct AccountView: View {
     @State private var notifyBlocked = false
     @State private var notifyAsking = false
     @State private var confirmSignOut = false
-    /// 「清除继续观看」先确认：清掉的观看记录和进度找不回来（HIG：不能撤销的破坏性操作要确认）
-    @State private var confirmClearContinue = false
     /// 「晃动 iPhone 报告问题」（Core/Feedback.swift）
     @AppStorage(FeedbackCenter.shakeKey) private var shakeFeedback = true
     /// 顶上那一截的颜色：头像的主色（取不到是紫色）
@@ -383,32 +381,8 @@ struct AccountView: View {
             AccountDivider()
             // 以前在「存储」那一组；「清除缓存」挪进「使用洞察」那张卡以后，这一组只剩它，挪到这里和继续观看放在一起；
             // 会清掉东西的放在这一组最后（C44）
-            clearContinueRow
-        }
-    }
-
-    /// 清除继续观看：清完给一下成功触感，这一行淡下去、不能再点——以前点了这一页上什么都不变，看不出清没清；
-    /// 本来就没有观看记录时也是淡的（没有可清的）
-    private var clearContinueRow: some View {
-        let empty = model.playback.entries.isEmpty
-        return Button {
-            confirmClearContinue = true
-        } label: {
-            // 和别的页「未能添加」、系统深色下的红同一种（以前是偏粉的 #FF6B61：设计复查）
-            AccountRow(icon: "clock.arrow.circlepath", title: "清除继续观看", titleColor: Color(red: 1.0, green: 0.27, blue: 0.23)) { EmptyView() }
-        }
-        .buttonStyle(AccountRowPress())
-        .disabled(empty)
-        .opacity(empty ? 0.4 : 1)
-        .animation(.easeInOut(duration: 0.25), value: empty)
-        .confirmationDialog("要清除继续观看吗？", isPresented: $confirmClearContinue, titleVisibility: .visible) {
-            Button("清除", role: .destructive) {
-                model.playback.clearAll()
-                Haptics.success()
-            }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("所有影片的观看进度都会被清除，此操作无法撤销。")
+            // 单独一个小视图读观看进度：放片时进度每 5 秒写一次，整个「我的」页不跟着重算（流畅度巡查）
+            AccountClearContinueRow()
         }
     }
 
@@ -421,6 +395,7 @@ struct AccountView: View {
                    subtitle: notifyWanted && notifyBlocked ? "通知已在「设置」中关闭" : "有新影片上架时通知你") {
             Toggle("新片上架通知", isOn: notifyBinding)
                 .labelsHidden()
+                .accessibilityHint("有新影片上架时通知你")
                 .tint(.green)
                 .accessibilityIdentifier("account-notify")
         }
@@ -442,6 +417,7 @@ struct AccountView: View {
             AccountRow(icon: "forward.end", title: "自动播放下一集", subtitle: "一集播完后自动播放下一集") {
                 Toggle("自动播放下一集", isOn: $autoplayNext)
                     .labelsHidden()
+                    .accessibilityHint("一集播完后自动播放下一集")
                     .tint(.green)
             }
             AccountDivider()
@@ -481,12 +457,14 @@ struct AccountView: View {
                 AccountRow(icon: "brain", title: "神经关键帧", subtitle: "画面复杂时改用系统插帧，过渡更自然；关闭后更省电") {
                     Toggle("神经关键帧", isOn: $interpolationNeural)
                         .labelsHidden()
+                        .accessibilityHint("画面复杂时改用系统插帧，过渡更自然；关闭后更省电")
                         .tint(.green)
                 }
                 AccountDivider()
                 AccountRow(icon: "sun.max", title: "HDR 也插帧（实验）", subtitle: "适用于 HDR10 和 HLG，杜比视界始终原样播放") {
                     Toggle("HDR 也插帧（实验）", isOn: $interpolationHDR)
                         .labelsHidden()
+                        .accessibilityHint("适用于 HDR10 和 HLG，杜比视界始终原样播放")
                         .tint(.green)
                 }
                 AccountDivider()
@@ -593,6 +571,7 @@ struct AccountView: View {
                     AccountRow(icon: account.biometrySymbol, title: "使用\(account.biometryName) 登录", subtitle: "下次轻点一下即可登录") {
                         Toggle("使用\(account.biometryName) 登录", isOn: faceIDBinding)
                             .labelsHidden()
+                            .accessibilityHint("下次轻点一下即可登录")
                             .tint(.green)
                     }
                     AccountDivider()
@@ -626,6 +605,7 @@ struct AccountView: View {
             AccountRow(icon: "iphone.radiowaves.left.and.right", title: "晃动报告问题", subtitle: "在任意页面晃动设备即可报告问题") {
                 Toggle("晃动报告问题", isOn: $shakeFeedback)
                     .labelsHidden()
+                    .accessibilityHint("在任意页面晃动设备即可报告问题")
                     .tint(.green)
             }
         }
@@ -744,6 +724,38 @@ struct AccountView: View {
 
 }
 
+/// 清除继续观看：先确认（清掉的进度找不回来：HIG），清完给一下成功触感，这一行淡下去、不能再点；本来就没有观看记录时也是淡的。
+/// 单独一个视图：只有它读 model.playback.entries，放片时进度一写，重算的只是这一行
+private struct AccountClearContinueRow: View {
+    @Environment(AppModel.self) private var model
+    @State private var confirm = false
+
+    var body: some View {
+        let empty = model.playback.entries.isEmpty
+        Button {
+            confirm = true
+        } label: {
+            // 和别的页「未能添加」、系统深色下的红同一种（以前是偏粉的 #FF6B61：设计复查）
+            AccountRow(icon: "clock.arrow.circlepath", title: "清除继续观看", titleColor: Color(red: 1.0, green: 0.27, blue: 0.23)) { EmptyView() }
+        }
+        .buttonStyle(AccountRowPress())
+        .disabled(empty)
+        .opacity(empty ? 0.4 : 1)
+        .animation(.easeInOut(duration: 0.25), value: empty)
+        .confirmationDialog("要清除继续观看吗？", isPresented: $confirm, titleVisibility: .visible) {
+            Button("清除", role: .destructive) {
+                model.playback.clearAll()
+                Haptics.success()
+                // 旁白用户看不到这一行变淡：念一句结果
+                UIAccessibility.post(notification: .announcement, argument: "已清除继续观看")
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("所有影片的观看进度都会被清除，此操作无法撤销。")
+        }
+    }
+}
+
 // 以前这里是「个人档案」那一页（头部胶囊钮推进去：用户名、电子邮件、登录方式、登录时间）。
 // 账户页移植（网页版）后由头部下面的个人资料卡顶替（AccountProfile.swift），登录方式与时间挪到「登录与安全」。
 
@@ -810,8 +822,50 @@ struct AccountRow<Trailing: View>: View {
     @ViewBuilder var trailing: () -> Trailing
     @ScaledMetric(relativeTo: .title3) private var iconSize: CGFloat = 21
     @ScaledMetric(relativeTo: .title3) private var iconColumn: CGFloat = AccountMetrics.iconColumn
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
+        // 辅助功能大字号：右边的开关、数值、「›」挪到字下面，标题和说明占满一行，不被挤成一字一行（HIG Typography）
+        if typeSize.isAccessibilitySize {
+            HStack(alignment: .top, spacing: AccountMetrics.gap) {
+                iconView
+                VStack(alignment: .leading, spacing: 8) {
+                    texts
+                    trailing()
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, AccountMetrics.inset)
+            .padding(.vertical, 12)
+            .contentShape(Rectangle())
+        } else {
+            regular
+        }
+    }
+
+    private var iconView: some View {
+        Image(systemName: icon)
+            .font(.system(size: iconSize, weight: .regular))
+            .foregroundStyle(DSInk.secondary)
+            .frame(width: iconColumn)
+            .accessibilityHidden(true)
+    }
+
+    private var texts: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.body.weight(.semibold))
+                .foregroundStyle(titleColor)
+            if let subtitle {
+                Text(subtitle)
+                    .font(.subheadline)
+                    .foregroundStyle(DSInk.tertiary)
+                    .truncationMode(subtitleTruncation)
+            }
+        }
+    }
+
+    private var regular: some View {
         // 用户要求个人信息页的卡片「在视觉上优雅精致」：标题 Title 3 → Body 半粗（20 → 17 点）、说明 Callout → Subheadline，
         // 符号 24 → 21、符号列 40 → 32、间距 16 → 14，一行 66 / 78 → 54 / 64 点高——
         // 字那一列宽出 16 点，折起的 Duo 上邮箱、「用于登录的面容数据」不再折成两行，整张卡矮了约四分之一
@@ -864,7 +918,7 @@ struct AccountChevron: View {
     var body: some View {
         Image(systemName: "chevron.forward")
             .font(.footnote.weight(.semibold))
-            .foregroundStyle(.white.opacity(0.45))
+            .foregroundStyle(DSInk.tertiary)
             .accessibilityHidden(true)
     }
 }
@@ -895,7 +949,7 @@ struct AccountMenuValue: View {
             AccountValue(text)
             Image(systemName: "chevron.up.chevron.down")
                 .font(.footnote.weight(.semibold))
-                .foregroundStyle(.white.opacity(0.45))
+                .foregroundStyle(DSInk.tertiary)
                 .accessibilityHidden(true)
         }
     }

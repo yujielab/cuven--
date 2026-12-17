@@ -250,6 +250,8 @@ struct RequestCenterView: View {
             }
             .buttonStyle(PressableStyle(scale: 0.95))
             .disabled(basket.submitting)
+            // 旁白不念中间那个「·」
+            .accessibilityLabel(basket.submitting ? "正在提交" : "确认请求 \(basket.items.count) 部")
             .accessibilityIdentifier("basket-confirm")
         }
         // 卡里的字离卡边 20（以前 16）：圆角 22 的卡里字贴着边，看着挤
@@ -281,9 +283,10 @@ struct RequestCenterView: View {
                 .padding(.vertical, 12)
                 .contentShape(Rectangle())
             }
+            // 旁白：在这一行上下滑就能「移除」，不用再找右边那颗圆
+            .accessibilityAction(named: "移除") { removeFromBasket(item) }
             Button {
-                withAnimation(DSMotion.adapt(.smooth(duration: 0.3), reduce: reduceMotion)) { basket.remove(item) }
-                Haptics.light()
+                removeFromBasket(item)
             } label: {
                 Image(systemName: "minus.circle.fill")
                     .font(.title3)
@@ -303,9 +306,15 @@ struct RequestCenterView: View {
         .accessibilityIdentifier("basket-row")
     }
 
+    private func removeFromBasket(_ item: RequestBasket.Item) {
+        guard !basket.submitting else { return }
+        withAnimation(DSMotion.adapt(.smooth(duration: 0.3), reduce: reduceMotion)) { basket.remove(item) }
+        Haptics.light()
+    }
+
     private func confirmBasket() {
         guard !basket.submitting else { return }
-        Haptics.light()
+        // 按下不震：提交完按结果震一次（success / error），不叠两下（HIG Playing haptics）
         Task { @MainActor in
             do {
                 let r = try await basket.submit()
@@ -480,7 +489,7 @@ struct RequestCenterView: View {
         ContentUnavailableView {
             Label("没有请求", systemImage: "tray")
         } description: {
-            Text("搜索片库里没有的影片，打开后上滑申请添加，再回到这里确认。")
+            Text("搜索片库里没有的影片，打开后上滑请求添加，再回到这里确认。")
         } actions: {
             Button("搜索影片") { model.searchRequest = "" }
                 .buttonStyle(.bordered)

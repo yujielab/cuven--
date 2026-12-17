@@ -24,10 +24,10 @@ struct DevicesSheet: View {
                     .foregroundStyle(DSInk.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.bottom, 18)
+                // 载入中：先放三行和设备行一样高的占位（HIG Loading：尽快显示点东西），载入完淡成真的列表
                 if !loaded {
-                    ProgressView()
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 30)
+                    placeholder
+                        .transition(.opacity)
                 }
                 ForEach(devices) { d in
                     row(d)
@@ -58,6 +58,33 @@ struct DevicesSheet: View {
         } message: { d in
             Text("它下次联网时会退出登录，回到登录页。")
         }
+    }
+
+    private var placeholder: some View {
+        VStack(spacing: 0) {
+            ForEach(0..<3, id: \.self) { i in
+                HStack(alignment: .center, spacing: 14) {
+                    Image(systemName: "iphone")
+                        .font(.title3)
+                        .frame(width: 30)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("iPhone 设备名称")
+                            .font(.body.weight(.semibold))
+                        Text("电子邮件验证码 · 城市 · 最近使用")
+                            .font(.footnote)
+                    }
+                    Spacer(minLength: 8)
+                }
+                .padding(.vertical, 12)
+                if i < 2 {
+                    Rectangle().fill(Color.white.opacity(0.1)).frame(height: 0.5)
+                }
+            }
+        }
+        .foregroundStyle(.white.opacity(0.85))
+        .redacted(reason: .placeholder)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("正在载入登录的设备")
     }
 
     private func row(_ d: SecurityAPI.Device) -> some View {
@@ -142,7 +169,7 @@ struct DevicesSheet: View {
         case .failure(let f):
             status = .error(f.isNetwork ? "未接入互联网。请检查网络连接后重试。" : f.message)
         }
-        loaded = true
+        withAnimation(.easeInOut(duration: 0.25)) { loaded = true }
     }
 
     private func remove(_ d: SecurityAPI.Device) async {

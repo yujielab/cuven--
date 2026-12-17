@@ -106,6 +106,11 @@ struct ProfileStatusLine: View {
             .fixedSize(horizontal: false, vertical: true)
             .animation(.easeInOut(duration: 0.25), value: status)
             .accessibilityHidden(status.text.isEmpty)
+            // 出错、成功时旁白念一句（这行字是异步出来的，旁白的焦点不在这里，以前听不到结果）
+            .onChange(of: status) { _, s in
+                guard !s.text.isEmpty, s.kind != .info else { return }
+                UIAccessibility.post(notification: .announcement, argument: s.text)
+            }
     }
 
     private var color: Color {
@@ -698,6 +703,10 @@ struct AvatarPickerSheet: View {
                 .frame(minHeight: 21)
                 .contentTransition(.opacity)
                 .animation(.easeInOut(duration: 0.25), value: subtitle)
+                // 照片读不出来、太大、保存失败：旁白念一句
+                .onChange(of: error) { _, e in
+                    if let e { UIAccessibility.post(notification: .announcement, argument: e) }
+                }
         }
     }
 
@@ -789,7 +798,7 @@ struct AvatarPickerSheet: View {
                         .padding(-5)
                 }
                 .scaleEffect(selected ? 1.08 : 1)
-                .animation(DSMotion.snap, value: selected)
+                .animation(DSMotion.adapt(DSMotion.snap, reduce: reduceMotion), value: selected)
         }
         .buttonStyle(PressableStyle(scale: 0.9))
         .scaleEffect(editing || reduceMotion ? 1 : 0.5)
