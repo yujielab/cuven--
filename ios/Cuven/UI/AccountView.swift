@@ -914,7 +914,7 @@ struct AccountChevron: View {
     var body: some View {
         Image(systemName: "chevron.forward")
             .font(.footnote.weight(.semibold))
-            .foregroundStyle(.white.opacity(0.45))
+            .foregroundStyle(DSInk.tertiary)
             .accessibilityHidden(true)
     }
 }
@@ -945,7 +945,7 @@ struct AccountMenuValue: View {
             AccountValue(text)
             Image(systemName: "chevron.up.chevron.down")
                 .font(.footnote.weight(.semibold))
-                .foregroundStyle(.white.opacity(0.45))
+                .foregroundStyle(DSInk.tertiary)
                 .accessibilityHidden(true)
         }
     }
