@@ -2025,8 +2025,9 @@ final class AppModel {
             if s == 0, let y = year(v), String(y) == q { s = 40 }
             guard s > 0 else { continue }
             let sub = [year(v).map { String($0) }, m?.genres?.prefix(2).joined(separator: " · ")].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+            // 海报地址排完序、只剩前 80 条以后再算（要跑正则换尺寸；输入一个字母能命中上千部，每打一个字都算一遍会卡）
             hits.append(SearchHit(kind: .movie(v), title: title(v), subtitle: sub.isEmpty ? "电影" : sub,
-                                  image: thumbArt(v), score: s))
+                                  image: nil, score: s))
         }
         var showHits: [SearchHit] = []
         for se in series {
@@ -2044,7 +2045,12 @@ final class AppModel {
             if case .series(let s) = h.kind { return s }
             return nil
         }
-        return hits.sorted { $0.score != $1.score ? $0.score > $1.score : $0.title < $1.title }.prefix(80).map { $0 }
+        return hits.sorted { $0.score != $1.score ? $0.score > $1.score : $0.title < $1.title }.prefix(80).map { h in
+            guard case .movie(let v) = h.kind else { return h }
+            var out = h
+            out.image = thumbArt(v)
+            return out
+        }
     }
 
     /// 清除缓存：片库清单与影片信息（Caches/cuven）、接口回包（URLCache.shared）、海报和剧照（图片管线的磁盘缓存，以前漏了）。
