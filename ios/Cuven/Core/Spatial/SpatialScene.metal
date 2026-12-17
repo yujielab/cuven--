@@ -733,10 +733,9 @@ static float4 ss_shade(float2 q, constant SSDraw &D,
         // 这个对应只和层里的位置有关、和头在哪无关：补出来的纹理跟着那一层一起走，不会从轮廓边上「流」出来
         // （验证台上按头的位置一行行叠起来看过：以前按这一刻拉开的量平移复制，洞里的纹理比背景走得快）。
         // 镜像点撞到别的东西（深度和远侧对不上）就沿着边再往外找：1.5、2 倍。
-        // 都再往远的那一侧挪 1.5 格深度：边上那一圈颜色是前景背景混的、深度在半路，用它会贴着洞边留一道淡缝
+        // 镜像的中心不放在边上，放在斜坡背景一侧的坡脚外（见下）：边上那一圈颜色是前景背景混的，用它会留一道细线
         float dfar = ss_pin(plateau.sample(ssLinear, u, level(0)).g * k, ws, u);
         float2 l = ss_source(q, dfar, D);
-        float2 band = (dMinus > dPlus ? 1.5 : -1.5) * dd;
         // 断层的边按深度的「半高等值线」定（双线性插值在格子之间是平滑的），沿法线二分找到边上那一点当镜像的中心：
         // 不跟着格子走台阶，镜像出来的也不再逐行跳（拉丝）
         float mid = 0.5 * (dN + dF);
@@ -747,11 +746,22 @@ static float4 ss_shade(float2 q, constant SSDraw &D,
             if (ss_dep(depth, em, D) > mid) { eb = em; } else { ea = em; }
         }
         float2 e = 0.5 * (ea + eb);
+        // 镜像中心再挪到斜坡在背景一侧的坡脚外（深度落到「远侧 + 15% 落差」以内，再多走 1.5 格）：
+        // 深度模型的边又软又偏，斜坡下半截在深度上算背景、颜色却还是人物边上那圈暗色（头发、脸的阴影边）。
+        // 镜像点落进去，补出来的地方贴着原来轮廓的位置就多一道深色细线（用户截图里脸旁边那条描边）
+        float2 farStep = (dMinus > dPlus ? 1.0 : -1.0) * dd;
+        float footLim = dF + 0.15 * max(drop, 1e-3);
+        float2 cen = e;
+        for (int i = 0; i < 12; i++) {
+            if (ss_dep(depth, cen, D) <= footLim) { break; }
+            cen += farStep;
+        }
+        cen += 1.5 * farStep;
         float best = 0.0;
         float3 bestRgb = fill;
         for (int c = 0; c < 3; c++) {
             float mult = c == 0 ? 1.0 : (c == 1 ? 1.5 : 2.0);
-            float2 m = e + (e - l) * mult + band;
+            float2 m = cen + (cen - l) * mult;
             float inside = (m.x >= 0.0 && m.x <= 1.0 && m.y >= 0.0 && m.y <= 1.0) ? 1.0 : 0.0;
             float mv = (1.0 - smoothstep(0.05, 0.12, fabs(ss_dep(depth, m, D) - dfar))) * inside;
             if (mv > best + 0.15) {
