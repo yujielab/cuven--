@@ -9,6 +9,7 @@ import SwiftUI
 
 struct LightingModePicker: View {
     @State private var settings = CinematicLightingSettings.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -16,7 +17,7 @@ struct LightingModePicker: View {
                 ForEach(LightingPreset.allCases, id: \.self) { preset in
                     let on = settings.mode.preset == preset
                     Button {
-                        withAnimation(.snappy(duration: 0.26)) { settings.setPreset(preset) }
+                        withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : .snappy(duration: 0.26)) { settings.setPreset(preset) }
                     } label: {
                         VStack(spacing: 8) {
                             Image(systemName: preset.symbol)
@@ -36,7 +37,7 @@ struct LightingModePicker: View {
                         }
                         .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                     }
-                    .buttonStyle(PressableStyle(scale: 0.96))
+                    .buttonStyle(PressableStyle(scale: reduceMotion ? 1 : 0.96))
                     .accessibilityLabel(preset.title)
                     .accessibilityAddTraits(on ? .isSelected : [])
                     .accessibilityIdentifier("lighting-preset-\(preset.rawValue)")
@@ -46,6 +47,7 @@ struct LightingModePicker: View {
                 .font(.footnote)
                 .foregroundStyle(DSInk.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+                .contentTransition(.opacity)
                 .animation(.easeInOut(duration: 0.2), value: settings.mode.preset)
         }
         .foregroundStyle(.white)
