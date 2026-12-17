@@ -358,6 +358,11 @@ final class SpatialDepth: @unchecked Sendable {
     private var haveRange = false
     private var thumb: [Float] = []
     private var previous: (any MTLTexture)?
+    /// 上一帧输出的小图（钉住背景用，见 anchor）
+    private var anchorThumb: [Float] = []
+    /// 上一次深度那一帧的亮度小图、时间（切镜头判定用，见 lumaThumb）
+    private var lastLuma: [Float] = []
+    private var lastPts: Double = -1
 
     private static let thumbColumns = 16
     private static let thumbRows = 12
@@ -391,6 +396,8 @@ final class SpatialDepth: @unchecked Sendable {
             self.haveRange = false
             self.thumb = []
             self.previous = nil
+            self.anchorThumb = []
+            self.lastLuma = []
             self.personMisses = 0
             self.personSkips = 0
             self.previousMatte = nil
@@ -484,28 +491,57 @@ final class SpatialDepth: @unchecked Sendable {
         guard let out = (request.results?.first as? VNPixelBufferObservation)?.pixelBuffer,
               let stats = upload(out, aspect: aspect) else { done(nil); return }
 
-        // 切镜头：小图（16 × 12 格的平均深度）差得多
+        // 切镜头：小图（16 × 12 格的平均深度）差得多，或者画面亮度的小图差得多。
+        // 验证台（25 张不相干的画面两两当前后两帧）：只看深度会漏掉 10% 的切镜头；亮度小图的平均差中位 0.25、
+        // 没有一对低于 0.08，同一个镜头里人走过最多 0.025——加上「亮度 > 0.08」一个不漏。钉住背景以后漏判更伤
+        // （新镜头的深度会被对到旧镜头上），误判只是少平滑一帧。两次深度隔得久（跟不上、降频）时亮度放宽到 0.12
+        let luma = Self.lumaThumb(frame, crop: crop, tenBit: color.tenBit)
         var cut = !haveRange || previous == nil
         if !cut, thumb.count == stats.thumb.count, !thumb.isEmpty {
             var diff: Float = 0
             for i in 0..<thumb.count { diff += abs(thumb[i] - stats.thumb[i]) }
             cut = diff / Float(thumb.count) > 0.16
         }
+        if !cut, !luma.isEmpty, luma.count == lastLuma.count {
+            var diff: Float = 0
+            for i in luma.indices { diff += abs(luma[i] - lastLuma[i]) }
+            cut = diff / Float(luma.count) > (pts - lastPts > 0.07 ? 0.12 : 0.08)
+        }
+        lastLuma = luma
+        lastPts = pts
         thumb = stats.thumb
-        // 主体平面：中间 60% 里深度的 75 分位，往后让一点（主体略微浮出屏幕），夹在 0.3…0.55
-        // （验证台上比过：放到 0.7 以上时背景挪得太多，画面边上会拉丝；0.55 以下主体照样稳、边上干净）
-        let target = min(0.55, max(0.3, stats.subject - 0.05))
         if cut {
             lo = stats.lo
             hi = stats.hi
-            plane = target
             haveRange = true
         } else {
             lo += (stats.lo - lo) * 0.3
             hi += (stats.hi - hi) * 0.3
-            plane += (target - plane) * 0.12
         }
         let span = max(hi - lo, 1e-4)
+        // 钉住背景：深度模型给的是相对深度，画面里有东西在动时，它给背景的深度也跟着变，整片背景前后「呼吸」。
+        // 这一帧的小图（换到平滑后的 lo / hi 下）和上一帧输出的小图对一个「缩放 + 偏移」（两遍最小二乘，去掉在动的三成格子），
+        // 只留八成、慢慢回到这一帧自己的归一化（不累积漂移）。验证台的合成视频（人走过、背景不动）：
+        // 背景逐帧的变化 5.37 → 2.89‰、整段起伏 40 → 22.5‰，人和背景的深度差只少 2%
+        var gain: Float = 1
+        var shift: Float = 0
+        let cur = stats.thumb.map { (stats.lo + $0 * (stats.hi - stats.lo) - lo) / span }
+        if !cut, anchorThumb.count == cur.count, cur.count > 8 {
+            (gain, shift) = Self.anchor(cur, to: anchorThumb)
+        }
+        anchorThumb = cur.map { min(1, max(0, gain * $0 + shift)) }
+        // 主体平面：中间 60% 里深度的 75 分位（换到和上面同一套归一化下），往后让一点（主体略微浮出屏幕），夹在 0.3…0.55
+        // （验证台上比过：放到 0.7 以上时背景挪得太多，画面边上会拉丝；0.55 以下主体照样稳、边上干净）
+        let subject = gain * ((stats.lo + stats.subject * (stats.hi - stats.lo) - lo) / span) + shift
+        let target = min(0.55, max(0.3, subject - 0.05))
+        if cut {
+            plane = target
+        } else {
+            plane += (target - plane) * 0.12
+        }
+        // 折进着色器的归一化：gain ·（raw − lo）/ span + shift =（raw − lo′）· inv′
+        let inv = gain / span
+        let anchoredLo = lo - shift / inv
 
         guard !slots.isEmpty, let raw, let tmpA, let rangeA, let rangeB, let seed, !pulled.isEmpty,
               let seedLow, !pulledLow.isEmpty, let bgLow, let rgA, let rgB, let glowTmp,
@@ -515,7 +551,9 @@ final class SpatialDepth: @unchecked Sendable {
         ring = (ring + 1) % slots.count
         let W = width
         let H = height
-        var prep = SSPrep(norm: SIMD4(lo, 1 / span, cut ? 0 : 0.55, 0.04),
+        // 和上一张混 0.7（验证台的合成视频：背景逐帧的抖比 0.55 时少 19–28%，移动的边只多偏 0.06 格；
+        // 人边在后面按同一帧的抠图对齐，不受影响）
+        var prep = SSPrep(norm: SIMD4(anchoredLo, inv, cut ? 0 : 0.7, 0.04),
                           bg: SIMD4(0.03, 0.08, plane, SpatialRenderer.nearSqueeze),
                           range: color.range, toR: color.toR, toG: color.toG, toB: color.toB, crop: crop)
         let prepSize = MemoryLayout<SSPrep>.stride
@@ -761,6 +799,76 @@ final class SpatialDepth: @unchecked Sendable {
             subject = min(1, max(0, (middle[middle.count * 3 / 4] - p2) / (p98 - p2)))
         }
         return (p2, p98, small, subject)
+    }
+
+    /// 画面亮度的 16 × 12 小图（只看真正的画面那块，短边上取约 120 个点；Y 平面 8 位或 10 位）
+    private static func lumaThumb(_ frame: CVPixelBuffer, crop: SIMD4<Float>, tenBit: Bool) -> [Float] {
+        let cols = 16
+        let rows = 12
+        CVPixelBufferLockBaseAddress(frame, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(frame, .readOnly) }
+        guard CVPixelBufferGetPlaneCount(frame) >= 2, let base = CVPixelBufferGetBaseAddressOfPlane(frame, 0) else { return [] }
+        let w = CVPixelBufferGetWidthOfPlane(frame, 0)
+        let h = CVPixelBufferGetHeightOfPlane(frame, 0)
+        let bpr = CVPixelBufferGetBytesPerRowOfPlane(frame, 0)
+        let x0 = min(w - 1, max(0, Int(Float(w) * crop.x)))
+        let y0 = min(h - 1, max(0, Int(Float(h) * crop.y)))
+        let cw = max(cols, min(w - x0, Int(Float(w) * crop.z)))
+        let ch = max(rows, min(h - y0, Int(Float(h) * crop.w)))
+        let step = max(1, min(cw, ch) / 120)
+        var sums = [Float](repeating: 0, count: cols * rows)
+        var counts = [Float](repeating: 0, count: cols * rows)
+        var y = 0
+        while y < ch {
+            let row = base + min(h - 1, y0 + y) * bpr
+            let cy = min(rows - 1, y * rows / ch)
+            var x = 0
+            while x < cw {
+                let px = min(w - 1, x0 + x)
+                let v = tenBit ? Float(row.loadUnaligned(fromByteOffset: px * 2, as: UInt16.self)) / 65535
+                               : Float(row.load(fromByteOffset: px, as: UInt8.self)) / 255
+                let i = cy * cols + min(cols - 1, x * cols / cw)
+                sums[i] += v
+                counts[i] += 1
+                x += step
+            }
+            y += step
+        }
+        return zip(sums, counts).map { $1 > 0 ? $0 / $1 : 0 }
+    }
+
+    /// 「缩放 + 偏移」把这一帧的小图对到上一帧输出的小图上：两遍最小二乘（第二遍去掉残差最大的三成：在动的东西），
+    /// 缩放夹在 0.8…1.25、偏移 ±0.15，只留八成
+    private static func anchor(_ x: [Float], to y: [Float]) -> (Float, Float) {
+        var use = [Bool](repeating: true, count: x.count)
+        var a: Float = 1
+        var b: Float = 0
+        for pass in 0..<2 {
+            var n: Float = 0
+            var sx: Float = 0
+            var sy: Float = 0
+            var sxx: Float = 0
+            var sxy: Float = 0
+            for i in x.indices where use[i] {
+                n += 1
+                sx += x[i]
+                sy += y[i]
+                sxx += x[i] * x[i]
+                sxy += x[i] * y[i]
+            }
+            let det = n * sxx - sx * sx
+            guard n >= 8, abs(det) > 1e-6 else { return (1, 0) }
+            a = (n * sxy - sx * sy) / det
+            b = (sy - a * sx) / n
+            if pass == 0 {
+                let r = x.indices.map { abs(a * x[$0] + b - y[$0]) }
+                let cutoff = r.sorted()[min(r.count - 1, Int(Float(r.count) * 0.7))]
+                for i in x.indices { use[i] = r[i] <= cutoff }
+            }
+        }
+        a = min(1.25, max(0.8, a))
+        b = min(0.15, max(-0.15, b))
+        return (1 + (a - 1) * 0.8, b * 0.8)
     }
 
     /// 低分辨率 = 模型的输出（518 × 392），高分辨率 = 2 倍，范围图 = 1/4，柔光小图 64 宽、按片源的宽高比
