@@ -86,7 +86,7 @@ struct RequestMorphControl: View {
             }
         }()
         // 旁白念「请求添加」（用户要求），语音控制说屏上的「上滑申请添加」也能按
-        let voiceLabels: [Text] = isSend ? [Text("请求添加"), Text("上滑申请添加"), Text("申请添加")] : []
+        let voiceLabels: [Text] = isSend ? [Text("请求添加"), Text("上滑请求添加")] : []
         let soften: Bool = launched && !reduceMotion
         let rise: CGFloat = -shownLift * Self.travel
         // 外面单独一层容器给测试认胶囊（用户要求的上滑发送）：同一串修饰器里再来一次 accessibilityElement 可能把里面那颗
@@ -186,7 +186,7 @@ struct RequestMorphControl: View {
         HStack(spacing: 6) {
             Image(systemName: "arrow.up")
                 .font(.subheadline.weight(.bold))
-            Text("上滑申请添加")
+            Text("上滑请求添加")
                 .font(.headline)
         }
         .foregroundStyle(Color.black)
@@ -222,7 +222,7 @@ struct RequestMorphControl: View {
 
     @ViewBuilder private var releaseHint: some View {
         if isSend && armed && !launched {
-            Text("松手即可申请")
+            Text("松手即可请求")
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(Color.white.opacity(0.8))
                 .offset(y: -8)
@@ -654,7 +654,7 @@ struct CatalogDetailView: View {
 
     private func buttonTitle(available: Bool) -> String {
         if available { return busy ? "正在提交…" : "请求添加" }
-        return loading ? "正在查询…" : "暂时无法申请"
+        return loading ? "正在查询…" : "暂时无法请求"
     }
 
     private var metaLine: String {

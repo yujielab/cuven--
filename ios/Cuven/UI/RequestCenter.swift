@@ -489,7 +489,7 @@ struct RequestCenterView: View {
         ContentUnavailableView {
             Label("没有请求", systemImage: "tray")
         } description: {
-            Text("搜索片库里没有的影片，打开后上滑申请添加，再回到这里确认。")
+            Text("搜索片库里没有的影片，打开后上滑请求添加，再回到这里确认。")
         } actions: {
             Button("搜索影片") { model.searchRequest = "" }
                 .buttonStyle(.bordered)
