@@ -9,14 +9,16 @@ import UIKit
 // 用户要求 2026-12-17「在没有原深感摄像头的机器上做到和有原深感摄像头一样的头部追踪和眼睛追踪」，「直接完整的增强追踪」：
 // iOS 26 能装的机型都是 A12 以后的，ARKit 的面部追踪在这些机型上都能跑——有原深感的用红外点阵量深度（毫米级的距离，
 // 暗处照样追），没有的用前置摄像头 + 系统的神经网络估 3D 人脸。两种给的是同一套东西：头在摄像头前面的 3D 位置和朝向、
-// 两只眼睛的位置和朝向、视线看向哪（lookAtPoint）、眨眼。这里把它换算成和 Vision 那一路（HeadTracker.swift 的 HeadCamera）
-// 一样的「画面里的两眼中点」，后面的校准、滤波、预测、视线校准共用一套；另外直接给眼睛离摄像头的距离（毫米）和视线的原始特征。
+// 两只眼睛的位置和朝向、视线看向哪（lookAtPoint）、眨眼。
 //
-// 画面方向：ARKit 的画面（capturedImage）是传感器原本的横向、不翻转，和 HeadCamera 交给 Vision 的一样，所以投到画面上以后
-// 照同一个 CGImagePropertyOrientation（RotationCoordinator 算的、转正再左右翻成镜子）换到「转正的镜像」里。
-// 两个自检，不靠猜坐标系：
-// · 正不正：人脸的「上」方向投到画面上，应该朝上；不朝上（横着、倒着）把 roll 报给 HeadTracker，它会再转 90° 试；
-// · 是不是镜子：镜子里，你的左眼在左边。投出来左眼在右边（坐标系和猜的反了）就把横坐标翻过来；连着几帧一致才改，有迟滞。
+// 坐标（用户要求 2026-12-17「在iPadPro上支持原深感」）：不再把人脸投到摄像头画面上、再按传感器装的方向转正——那样要猜摄像头
+// 装在哪条边（iPad Pro 2024 以后的原深感在横边上，以前的在竖边上，iPhone 在顶上），画面横竖两个方向的「一格」也不一样长，
+// 摄像头不在屏幕正中时（iPad 上离中心十几厘米）凑近、离远还会被当成上下左右挪。现在直接用 ARKit 的 3D：
+// camera.viewMatrix(for: 界面方向) 把两眼换到「按屏幕摆正」的坐标里（摄像头怎么装的 ARKit 自己知道），单位是米：
+// x 向右、y 向上、z 是离屏幕多远。HeadTracker 按米算偏移（12 厘米一个单位）、按距离比算远近：上下左右同一把尺子，
+// 摄像头在哪条边、界面朝哪边都一样。
+// 镜像自检：从摄像头那边看过来的坐标是反的（像照片，不像镜子）。按「左眼 → 右眼」叉乘「脸的上方向」的符号判断（镜子里是正的；
+// 歪着头、躺着看也不变），连着几帧一致才定，定下来以前不报。
 
 /// 一路追踪的输入（ARKit 或者摄像头 + Vision）：各在自己的队列上算，结果交回主线程的 HeadTracker
 protocol HeadSource: AnyObject, Sendable {
@@ -24,42 +26,55 @@ protocol HeadSource: AnyObject, Sendable {
     var rotationDevice: AVCaptureDevice? { get }
     /// iPhone Duo 上是哪一颗；别的机型 nil
     var label: String? { get }
+    /// 交给 Vision 的画面方向（ARKit 那一路不用）
     func setOrientation(_ o: CGImagePropertyOrientation)
+    /// 界面方向（ARKit 那一路按它摆正坐标）
+    func setInterface(_ o: UIInterfaceOrientation)
     func start()
     func stop()
+}
+
+extension HeadSource {
+    func setInterface(_ o: UIInterfaceOrientation) {}
 }
 
 final class HeadARSource: NSObject, ARSessionDelegate, HeadSource, @unchecked Sendable {
     /// 这台机器能不能跑 ARKit 面部追踪
     static var supported: Bool { ARFaceTrackingConfiguration.isSupported }
 
-    let rotationDevice: AVCaptureDevice?
+    /// 不用旋转协调器：坐标按界面方向摆正由 ARKit 做（viewMatrix(for:)）
+    let rotationDevice: AVCaptureDevice? = nil
     let label: String? = nil
-    /// 有原深感（红外点阵）
+    /// 有原深感（红外点阵）：iPhone、iPad Pro 都是这颗
     let depth: Bool
     private let session = ARSession()
     private let queue = DispatchQueue(label: "us.cuven.headtracker.ar", qos: .userInitiated)
-    private let orientation = OSAllocatedUnfairLock(initialState: CGImagePropertyOrientation.leftMirrored)
+    /// 界面方向（UIInterfaceOrientation 的 rawValue；还不知道时按横屏）
+    private let interface = OSAllocatedUnfairLock(initialState: UIInterfaceOrientation.landscapeRight.rawValue)
     private let report: @Sendable (HeadFace?, Double) -> Void
     private let failed: @Sendable (String) -> Void
-    /// 镜像自检的票数（只在 queue 上动）：> 3 翻，< −3 不翻
+    private let paused: @Sendable (Bool) -> Void
+    /// 镜像自检的票数（只在 queue 上动）：> 3 翻，< −3 不翻；定下来以前不报
     private var mirrorVotes = 0
     private var mirrored = false
+    private var decided = false
 
-    init(report: @escaping @Sendable (HeadFace?, Double) -> Void, failed: @escaping @Sendable (String) -> Void) {
+    init(report: @escaping @Sendable (HeadFace?, Double) -> Void, failed: @escaping @Sendable (String) -> Void,
+         paused: @escaping @Sendable (Bool) -> Void) {
         self.report = report
         self.failed = failed
-        let trueDepth = AVCaptureDevice.default(.builtInTrueDepthCamera, for: .video, position: .front)
-        depth = trueDepth != nil
-        rotationDevice = trueDepth ?? AVCaptureDevice.DiscoverySession(deviceTypes: [.builtInWideAngleCamera, .builtInUltraWideCamera],
-                                                                       mediaType: .video, position: .front).devices.first
+        self.paused = paused
+        depth = AVCaptureDevice.default(.builtInTrueDepthCamera, for: .video, position: .front) != nil
         super.init()
         session.delegate = self
         session.delegateQueue = queue
     }
 
-    func setOrientation(_ o: CGImagePropertyOrientation) {
-        orientation.withLock { $0 = o }
+    func setOrientation(_ o: CGImagePropertyOrientation) {}
+
+    func setInterface(_ o: UIInterfaceOrientation) {
+        guard o != .unknown else { return }
+        interface.withLock { $0 = o.rawValue }
     }
 
     func start() {
@@ -89,8 +104,14 @@ final class HeadARSource: NSObject, ARSessionDelegate, HeadSource, @unchecked Se
         failed(error.localizedDescription)
     }
 
+    func sessionWasInterrupted(_ session: ARSession) {
+        // 摄像头被系统收回了（iPad 分屏、台前调度、来电、退到后台）：画面回正中，等它还回来
+        paused(true)
+    }
+
     func sessionInterruptionEnded(_ session: ARSession) {
-        // 被别的 App 抢了摄像头、回来以后：重新开
+        // 还回来了：重新开、重新校准
+        paused(false)
         start()
     }
 
@@ -102,9 +123,9 @@ final class HeadARSource: NSObject, ARSessionDelegate, HeadSource, @unchecked Se
             report(nil, t)
             return
         }
-        let camera = frame.camera
-        // 人脸在摄像头坐标里的位姿（摄像头朝 −z 看；x 向右、y 向上，按传感器原本的横向）
-        let face = camera.transform.inverse * anchor.transform
+        let ui = UIInterfaceOrientation(rawValue: interface.withLock { $0 }) ?? .landscapeRight
+        // 人脸在「按屏幕摆正」的坐标里（米）：x 向右、y 向上（按这会儿的界面方向），摄像头朝 −z 看
+        let face = frame.camera.viewMatrix(for: ui) * anchor.transform
         let leftEye = Self.position(face * anchor.leftEyeTransform)
         let rightEye = Self.position(face * anchor.rightEyeTransform)
         let mid = (leftEye + rightEye) / 2
@@ -112,86 +133,43 @@ final class HeadARSource: NSObject, ARSessionDelegate, HeadSource, @unchecked Se
             report(nil, t)
             return
         }
-        let o = orientation.withLock { $0 }
-        let K = camera.intrinsics
-        let size = camera.imageResolution
-        // 投到画面上（0…1，左上为原点），再按交给 Vision 的方向换到「转正的镜像」里
-        func project(_ p: SIMD3<Float>) -> CGPoint {
-            let d = max(-p.z, 0.01)
-            let u = (K.columns.0.x * p.x / d + K.columns.2.x) / Float(max(size.width, 1))
-            let v = (K.columns.1.y * -p.y / d + K.columns.2.y) / Float(max(size.height, 1))
-            return Self.oriented(CGPoint(x: CGFloat(u), y: CGFloat(v)), o)
-        }
-        var l = project(leftEye)
-        var r = project(rightEye)
-        var m = project(mid)
-        let upAxis = SIMD3<Float>(face.columns.1.x, face.columns.1.y, face.columns.1.z)
-        var up = project(mid + upAxis * 0.06)
-        // 正不正：「上」投出来朝哪（Vision 坐标 y 向上；正着是 0）
-        var upVec = CGPoint(x: up.x - m.x, y: up.y - m.y)
-        let roll = atan2(Double(upVec.x), Double(upVec.y))
-        // 镜像自检（只在脸大致正着时投票）：镜子里你的左眼在左边
-        if abs(roll) < 0.6 {
-            // 按没翻之前的投影投票：左眼投到了右边，就该翻
-            let leftIsRight = l.x > r.x
-            mirrorVotes = min(10, max(-10, mirrorVotes + (leftIsRight ? 1 : -1)))
-            if mirrorVotes > 3, !mirrored { mirrored = true }
-            if mirrorVotes < -3, mirrored { mirrored = false }
-            // 还没定下来（刚开始那几帧）：先不报，免得翻没翻错的几帧混进「正中」的平均里
-            if abs(mirrorVotes) <= 3 {
-                report(nil, t)
-                return
+        // 镜像自检：「左眼 → 右眼」叉乘「脸的上方向」（只看屏幕那个平面）。镜子里是正的；负的说明是从摄像头那边看过来的，横坐标翻过来。
+        // 脸侧过去太多（两眼在屏幕上几乎叠在一起）的那几帧不投票
+        let across = rightEye - leftEye
+        let up = SIMD3<Float>(face.columns.1.x, face.columns.1.y, face.columns.1.z)
+        let turn = across.x * up.y - across.y * up.x
+        if abs(turn) > 0.01 {
+            mirrorVotes = min(10, max(-10, mirrorVotes + (turn < 0 ? 1 : -1)))
+            if mirrorVotes > 3 {
+                mirrored = true
+                decided = true
+            } else if mirrorVotes < -3 {
+                mirrored = false
+                decided = true
             }
         }
-        if mirrored {
-            l.x = 1 - l.x
-            r.x = 1 - r.x
-            m.x = 1 - m.x
-            up.x = 1 - up.x
-            upVec = CGPoint(x: up.x - m.x, y: up.y - m.y)
+        guard decided else {
+            // 还没定下来（刚开始那几帧）：先不报，免得翻没翻错的几帧混进「正中」的平均里
+            report(nil, t)
+            return
         }
-        let span = hypot(r.x - l.x, r.y - l.y)
-        let faceWidth = span / 0.42
-        let box = CGRect(x: m.x - faceWidth / 2, y: m.y - faceWidth * 0.62, width: faceWidth, height: faceWidth)
-        // 左右转头：人脸朝前的方向（+z）在摄像头坐标里偏了多少
-        let forward = SIMD3<Float>(face.columns.2.x, face.columns.2.y, face.columns.2.z)
-        let yaw = Double(atan2(forward.x, forward.z))
-        // 视线：lookAtPoint（人脸坐标）换到摄像头坐标，从两眼中点射出去，打到摄像头所在的那个平面（z = 0）上的点（米）
+        let sx: Float = mirrored ? -1 : 1
+        // 两眼中点（米）：x 向右、y 向上、z 离屏幕多远（摄像头就在屏幕那个平面上）
+        let eye = SIMD3<Double>(Double(sx * mid.x), Double(mid.y), Double(-mid.z))
+        // 视线：lookAtPoint（人脸坐标）换到同一套坐标里，从两眼中点射出去，打到屏幕所在的平面（z = 0）上的点（米）
         var gaze: SIMD2<Double>?
         let target4 = face * SIMD4<Float>(anchor.lookAtPoint.x, anchor.lookAtPoint.y, anchor.lookAtPoint.z, 1)
         let dir = simd_normalize(SIMD3<Float>(target4.x, target4.y, target4.z) - mid)
         if dir.z > 0.05 {
-            let k = -mid.z / dir.z
-            let hit = mid + dir * k
-            gaze = SIMD2(Double(hit.x), Double(hit.y))
+            let hit = mid + dir * (-mid.z / dir.z)
+            gaze = SIMD2(Double(sx * hit.x), Double(hit.y))
         }
         let blinkL = anchor.blendShapes[.eyeBlinkLeft]?.floatValue ?? 0
         let blinkR = anchor.blendShapes[.eyeBlinkRight]?.floatValue ?? 0
-        report(HeadFace(box: box, roll: atan2(Double(upVec.x), Double(upVec.y)), yaw: yaw, eyes: m, eyeSpan: span,
-                        distanceMM: Double(simd_length(mid)) * 1000, gaze: gaze, blink: max(blinkL, blinkR) > 0.55), t)
+        report(HeadFace(box: .zero, distanceMM: eye.z * 1000, gaze: gaze, blink: max(blinkL, blinkR) > 0.55, metric: eye), t)
     }
 
     private static func position(_ m: simd_float4x4) -> SIMD3<Float> {
         SIMD3(m.columns.3.x, m.columns.3.y, m.columns.3.z)
-    }
-
-    /// 传感器画面上的点（0…1，左上为原点）→ 按 EXIF 方向转正（镜像的方向就是转正以后左右翻）以后的 Vision 坐标（原点在左下）
-    static func oriented(_ p: CGPoint, _ o: CGImagePropertyOrientation) -> CGPoint {
-        let u = p.x
-        let v = p.y
-        let x: CGFloat
-        let top: CGFloat
-        switch o {
-        case .up: (x, top) = (u, v)
-        case .upMirrored: (x, top) = (1 - u, v)
-        case .down: (x, top) = (1 - u, 1 - v)
-        case .downMirrored: (x, top) = (u, 1 - v)
-        case .leftMirrored: (x, top) = (v, u)
-        case .right: (x, top) = (1 - v, u)
-        case .rightMirrored: (x, top) = (1 - v, 1 - u)
-        case .left: (x, top) = (v, 1 - u)
-        @unknown default: (x, top) = (u, v)
-        }
-        return CGPoint(x: x, y: 1 - top)
     }
 }
