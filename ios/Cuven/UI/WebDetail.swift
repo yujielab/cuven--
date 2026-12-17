@@ -1587,7 +1587,7 @@ struct DetailMonogram: View {
         }
         .frame(width: diameter)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel([member.name, role.isEmpty ? nil : "饰 " + role].compactMap { $0 }.joined(separator: "，"))
+        .accessibilityLabel([member.name.isEmpty ? "未知演员" : member.name, role.isEmpty ? nil : "饰 " + role].compactMap { $0 }.joined(separator: "，"))
     }
 }
 
