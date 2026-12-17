@@ -709,7 +709,7 @@ struct ShortHomeSkeleton: View {
         .foregroundStyle(Color.white.opacity(0.08))
         .shortShimmer()
         .accessibilityElement()
-        .accessibilityLabel("正在加载")
+        .accessibilityLabel("正在载入…")
     }
 
     private var block: some View {
@@ -1017,6 +1017,7 @@ struct ShortsHomeView: View {
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
                 .focused($searching)
+                .accessibilityLabel("搜索短剧")
                 .onSubmit { submitted = query.trimmingCharacters(in: .whitespacesAndNewlines) }
             if !query.isEmpty {
                 Button {
@@ -1026,7 +1027,7 @@ struct ShortsHomeView: View {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 15))
                         .foregroundStyle(DSInk.tertiary)
-                        .frame(width: 30, height: 30)
+                        .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -1034,7 +1035,7 @@ struct ShortsHomeView: View {
             }
         }
         .padding(.leading, 13)
-        .padding(.trailing, 6)
+        .padding(.trailing, query.isEmpty ? 6 : -1)
         .frame(height: 40)
         .background(Color.white.opacity(0.08), in: Capsule())
         .contentShape(Capsule())
