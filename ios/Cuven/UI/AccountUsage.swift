@@ -42,6 +42,7 @@ struct AutoDownloadRow: View {
             }))
             .labelsHidden()
             .tint(.green)
+            .accessibilityHint("提前把影片和预告片缓存到本机，网络不好时也能流畅播放")
             .accessibilityIdentifier("account-precache")
         }
     }
