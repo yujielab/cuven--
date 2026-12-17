@@ -360,6 +360,9 @@ final class SpatialDepth: @unchecked Sendable {
     private var previous: (any MTLTexture)?
     /// 上一帧输出的小图（钉住背景用，见 anchor）
     private var anchorThumb: [Float] = []
+    /// 上一次深度那一帧的亮度小图、时间（切镜头判定用，见 lumaThumb）
+    private var lastLuma: [Float] = []
+    private var lastPts: Double = -1
 
     private static let thumbColumns = 16
     private static let thumbRows = 12
@@ -394,6 +397,7 @@ final class SpatialDepth: @unchecked Sendable {
             self.thumb = []
             self.previous = nil
             self.anchorThumb = []
+            self.lastLuma = []
             self.personMisses = 0
             self.personSkips = 0
             self.previousMatte = nil
@@ -487,13 +491,24 @@ final class SpatialDepth: @unchecked Sendable {
         guard let out = (request.results?.first as? VNPixelBufferObservation)?.pixelBuffer,
               let stats = upload(out, aspect: aspect) else { done(nil); return }
 
-        // 切镜头：小图（16 × 12 格的平均深度）差得多
+        // 切镜头：小图（16 × 12 格的平均深度）差得多，或者画面亮度的小图差得多。
+        // 验证台（25 张不相干的画面两两当前后两帧）：只看深度会漏掉 10% 的切镜头；亮度小图的平均差中位 0.25、
+        // 没有一对低于 0.08，同一个镜头里人走过最多 0.025——加上「亮度 > 0.08」一个不漏。钉住背景以后漏判更伤
+        // （新镜头的深度会被对到旧镜头上），误判只是少平滑一帧。两次深度隔得久（跟不上、降频）时亮度放宽到 0.12
+        let luma = Self.lumaThumb(frame, crop: crop, tenBit: color.tenBit)
         var cut = !haveRange || previous == nil
         if !cut, thumb.count == stats.thumb.count, !thumb.isEmpty {
             var diff: Float = 0
             for i in 0..<thumb.count { diff += abs(thumb[i] - stats.thumb[i]) }
             cut = diff / Float(thumb.count) > 0.16
         }
+        if !cut, !luma.isEmpty, luma.count == lastLuma.count {
+            var diff: Float = 0
+            for i in luma.indices { diff += abs(luma[i] - lastLuma[i]) }
+            cut = diff / Float(luma.count) > (pts - lastPts > 0.07 ? 0.12 : 0.08)
+        }
+        lastLuma = luma
+        lastPts = pts
         thumb = stats.thumb
         if cut {
             lo = stats.lo
@@ -784,6 +799,42 @@ final class SpatialDepth: @unchecked Sendable {
             subject = min(1, max(0, (middle[middle.count * 3 / 4] - p2) / (p98 - p2)))
         }
         return (p2, p98, small, subject)
+    }
+
+    /// 画面亮度的 16 × 12 小图（只看真正的画面那块，短边上取约 120 个点；Y 平面 8 位或 10 位）
+    private static func lumaThumb(_ frame: CVPixelBuffer, crop: SIMD4<Float>, tenBit: Bool) -> [Float] {
+        let cols = 16
+        let rows = 12
+        CVPixelBufferLockBaseAddress(frame, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(frame, .readOnly) }
+        guard CVPixelBufferGetPlaneCount(frame) >= 2, let base = CVPixelBufferGetBaseAddressOfPlane(frame, 0) else { return [] }
+        let w = CVPixelBufferGetWidthOfPlane(frame, 0)
+        let h = CVPixelBufferGetHeightOfPlane(frame, 0)
+        let bpr = CVPixelBufferGetBytesPerRowOfPlane(frame, 0)
+        let x0 = min(w - 1, max(0, Int(Float(w) * crop.x)))
+        let y0 = min(h - 1, max(0, Int(Float(h) * crop.y)))
+        let cw = max(cols, min(w - x0, Int(Float(w) * crop.z)))
+        let ch = max(rows, min(h - y0, Int(Float(h) * crop.w)))
+        let step = max(1, min(cw, ch) / 120)
+        var sums = [Float](repeating: 0, count: cols * rows)
+        var counts = [Float](repeating: 0, count: cols * rows)
+        var y = 0
+        while y < ch {
+            let row = base + min(h - 1, y0 + y) * bpr
+            let cy = min(rows - 1, y * rows / ch)
+            var x = 0
+            while x < cw {
+                let px = min(w - 1, x0 + x)
+                let v = tenBit ? Float(row.loadUnaligned(fromByteOffset: px * 2, as: UInt16.self)) / 65535
+                               : Float(row.load(fromByteOffset: px, as: UInt8.self)) / 255
+                let i = cy * cols + min(cols - 1, x * cols / cw)
+                sums[i] += v
+                counts[i] += 1
+                x += step
+            }
+            y += step
+        }
+        return zip(sums, counts).map { $1 > 0 ? $0 / $1 : 0 }
     }
 
     /// 「缩放 + 偏移」把这一帧的小图对到上一帧输出的小图上：两遍最小二乘（第二遍去掉残差最大的三成：在动的东西），
