@@ -92,6 +92,8 @@ enum DetailSurface {
 struct DetailCard<Content: View>: View {
     @ViewBuilder var content: () -> Content
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// 「增强对比度」打开时：卡边描得更清楚
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: DetailSurface.radius, style: .continuous)
@@ -99,7 +101,7 @@ struct DetailCard<Content: View>: View {
         VStack(spacing: 0) { content() }
             .background(shape.fill(DetailSurface.fill))
             .clipShape(shape)
-            .overlay(shape.strokeBorder(DetailSurface.line, lineWidth: 1))
+            .overlay(shape.strokeBorder(contrast == .increased ? Color.white.opacity(0.4) : DetailSurface.line, lineWidth: 1))
             // 滑进屏幕时从 97% 长到原大、淡入（参考图的手感）；「减弱动态效果」时只淡入、不缩放
             // （F59；系统不会替 scrollTransition 关掉缩放，以前这里的注释说会）
             .scrollTransition(.animated(.smooth(duration: 0.35))) { c, phase in
@@ -333,6 +335,7 @@ struct DetailStatTileChrome<Content: View>: View {
     let title: String
     let palette: DetailPalette
     @ViewBuilder var content: () -> Content
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
@@ -355,7 +358,7 @@ struct DetailStatTileChrome<Content: View>: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
             .background(shape.fill(DetailSurface.fill))
-            .overlay(shape.strokeBorder(DetailSurface.line, lineWidth: 1))
+            .overlay(shape.strokeBorder(contrast == .increased ? Color.white.opacity(0.4) : DetailSurface.line, lineWidth: 1))
             .clipShape(shape)
             // 方块是定死的正方形：字放大也不冲出去（放到 xLarge 为止，再大的数按比例收）
             .dynamicTypeSize(...DynamicTypeSize.xLarge)
@@ -699,7 +702,7 @@ struct DetailPinnedBar: View {
             }
             Spacer(minLength: 8)
             Button(action: onPlay) {
-                Text(playTitle.count > 4 ? "播放" : playTitle)
+                Text(Self.shortPlay(playTitle))
                     .font(.headline)
                     .foregroundStyle(.white)
                     .padding(.horizontal, 22)
@@ -713,7 +716,7 @@ struct DetailPinnedBar: View {
             .disabled(playDisabled)
             // 有字标转场时「继续播放」胶囊在 0.9–1.0 这一段跟着字标一起淡入（用户要求）
             .opacity((playDisabled ? 0.5 : 1) * (progress == nil ? 1 : Self.ramp(p, from: 0.9, to: 1)))
-            // 胶囊上只写「播放」，旁白念整句（「继续看第 3 集」）
+            // 胶囊上只写短字（「播放」「继续播放」），旁白念整句（「继续播放第 3 集」）
             .accessibilityLabel(playTitle)
             .accessibilityIdentifier("detail-pinned-play")
         }
@@ -752,6 +755,14 @@ struct DetailPinnedBar: View {
             .accessibilityLabel(title)
             .accessibilityAddTraits(.isHeader)
             .accessibilityIdentifier("detail-pinned-logo")
+    }
+
+    /// 胶囊上的短字：「继续播放第 3 集」写「继续播放」、「重看第 8 集」写「重看」，别的长句写「播放」（整句旁白照念）
+    private static func shortPlay(_ t: String) -> String {
+        if t.count <= 4 { return t }
+        if t.hasPrefix("继续播放") { return "继续播放" }
+        if t.hasPrefix("重看") { return "重看" }
+        return "播放"
     }
 
     /// p 在 a…b 之间从 0 平滑升到 1（smoothstep），外面是 0 / 1
@@ -931,7 +942,8 @@ struct DetailStillsViewer: View {
                     RemoteImage(url: url, maxPixel: 2400, contentMode: .fit, placeholder: .clear)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .tag(i)
-                        .accessibilityLabel("第 \(i + 1) 幕")
+                        .accessibilityLabel("剧照，第 \(i + 1) 幕")
+                        .accessibilityAddTraits(.isImage)
                 }
             }
             .tabViewStyle(.page(indexDisplayMode: stills.count > 1 ? .always : .never))

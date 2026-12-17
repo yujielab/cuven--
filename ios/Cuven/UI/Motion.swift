@@ -131,15 +131,21 @@ enum DSMotion {
 
     /// 「减弱动态效果」打开时：一律换成短淡入，不弹、不缩放
     static func adapt(_ a: Animation, reduce: Bool) -> Animation { reduce ? .easeInOut(duration: 0.2) : a }
+
+    /// 不在视图里（拿不到环境值）时用：按系统现在的「减弱动态效果」换（同 adapt）
+    @MainActor
+    static func adapted(_ a: Animation) -> Animation { adapt(a, reduce: UIAccessibility.isReduceMotionEnabled) }
 }
 
 /// 按下去略缩、略暗，松手带一点弹性回来（Apple TV 卡片的手感）；全 App 的按压反馈都是它（DSMotion.press）
 struct PressableStyle: ButtonStyle {
     var scale: CGFloat = 0.96
+    /// 「减弱动态效果」打开时只压暗、不缩放（HIG：减弱缩放这类动效）
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed ? scale : 1)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? scale : 1)
             .brightness(configuration.isPressed ? -0.06 : 0)
             .animation(DSMotion.press, value: configuration.isPressed)
     }
@@ -210,7 +216,7 @@ struct WatchlistMenuButton: View {
     var body: some View {
         let on = model.watchlist.contains(key)
         Button(on ? "从想看移除" : "加入想看", systemImage: on ? "minus.circle" : "plus.circle") {
-            withAnimation(.snappy) { model.watchlist.toggle(key, kind: kind) }
+            withAnimation(DSMotion.adapted(.snappy)) { model.watchlist.toggle(key, kind: kind) }
             Haptics.light()
         }
     }

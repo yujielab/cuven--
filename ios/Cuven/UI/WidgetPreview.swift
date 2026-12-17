@@ -19,6 +19,8 @@ import WidgetKit
 struct WidgetStudioView: View {
     @State private var index = 0
     @State private var showHowTo = false
+    /// 「减弱动态效果」：换尺寸时不形变，旧的淡出、新的淡入
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let sizes = WidgetPreviewSize.all
@@ -33,6 +35,9 @@ struct WidgetStudioView: View {
                 preview(current, shelf: shelf)
                     .scaleEffect(scale)
                     .frame(width: current.size.width * scale, height: current.size.height * scale)
+                    // 「减弱动态效果」：每个尺寸是一张独立的预览，只淡入淡出；平时同一张预览连续形变
+                    .id(reduceMotion ? current.name : "morph")
+                    .transition(.opacity)
                 Spacer(minLength: 32)
                 WidgetSizeSlider(names: sizes.map(\.name), index: $index)
                     .frame(maxWidth: 420)
@@ -97,6 +102,8 @@ struct WidgetSizeSlider: View {
     @GestureState(resetTransaction: Transaction(animation: .spring(response: 0.35, dampingFraction: 0.85)))
     private var finger: CGFloat? = nil
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     private static let height: CGFloat = 56
     private static let inset: CGFloat = 4
 
@@ -119,7 +126,9 @@ struct WidgetSizeSlider: View {
                 HStack(spacing: 0) {
                     ForEach(Array(names.enumerated()), id: \.offset) { i, name in
                         Text(name)
-                            .font(.system(size: 17, weight: .semibold))
+                            .font(.body.weight(.semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
                             .foregroundStyle(i == under ? Color.black : Color.white.opacity(0.75))
                             .frame(width: cell, height: Self.height)
                     }
@@ -162,8 +171,9 @@ struct WidgetSizeSlider: View {
     private func select(_ i: Int) {
         guard i != index else { return }
         Haptics.selection()
-        // 弹簧放慢一点、少一点回弹：每一样东西连续地变过去，看得清从哪儿到哪儿
-        withAnimation(.spring(response: 0.6, dampingFraction: 0.86)) { index = i }
+        // 弹簧放慢一点、少一点回弹：每一样东西连续地变过去，看得清从哪儿到哪儿；
+        // 「减弱动态效果」时只做一次短的淡入淡出（预览那边按尺寸换一张）
+        withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : .spring(response: 0.6, dampingFraction: 0.86)) { index = i }
     }
 }
 

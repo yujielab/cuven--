@@ -60,6 +60,11 @@ struct PrecachePlayRow: View {
             morphing(minW: minW)
         }
         .animation(reduceMotion ? .easeInOut(duration: 0.25) : .spring(response: 0.55, dampingFraction: 0.82), value: active)
+        // 缓存完成时给一次成功的触感；空间不够、出错时给一次出错的触感（只在这一页开着时）
+        .onChange(of: precache.phase) { was, now in
+            guard was != now else { return }
+            if now == .done { Haptics.success() } else if now == .noSpace || now == .failed { Haptics.error() }
+        }
         .confirmationDialog("预先画面质量处理", isPresented: $showOptions, titleVisibility: .visible) {
             if precache.phase == .paused || precache.phase == .noSpace || precache.phase == .failed {
                 Button("继续缓存", action: precache.onResume)
@@ -100,7 +105,7 @@ struct PrecachePlayRow: View {
         .buttonStyle(PressableStyle())
         .accessibilityLabel(active ? "预先缓存" : "预先画面质量处理")
         .accessibilityValue(active ? spokenState : "")
-        .accessibilityHint(active ? "轻点查看选项" : "先把接下来的画面下载到本机，网络不好也能流畅播放")
+        .accessibilityHint(active ? "轻点查看选项" : "先下载接下来的一段，网络不好时也能流畅播放")
         .accessibilityIdentifier(active ? "detail-precache-status" : "detail-precache")
     }
 
@@ -121,8 +126,8 @@ struct PrecachePlayRow: View {
         let size = ByteCountFormatter.string(fromByteCount: precache.bytes, countStyle: .file)
         switch precache.phase {
         case .done?: return "已缓存 \(size)。播放时会接着缓存后面的内容。"
-        case .noSpace?: return "iPhone 储存空间不足。已缓存 \(size)。"
-        case .paused?: return "已暂停，已缓存 \(size)。"
+        case .noSpace?: return "储存空间不足，已暂停。已缓存 \(size)。"
+        case .paused?: return "已暂停。已缓存 \(size)。"
         case .preparing?, .queued?: return "正在准备，网络好时会同时缓存多部影片。"
         default: return "已缓存 \(Int((precache.progress * 100).rounded()))%（\(size)）。可以先开始播放。"
         }

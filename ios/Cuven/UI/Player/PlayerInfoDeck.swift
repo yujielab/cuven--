@@ -81,6 +81,8 @@ struct PlayerInfoDeck: View {
         let tabs = self.tabs
         let tab = tabs.contains(model.deckTab) ? model.deckTab : tabs.first
         let cardHeight = min(PlayerDeckLayout.maxCardHeight, height - PlayerDeckLayout.tabHeight - PlayerDeckLayout.spacing)
+        // 「减弱动态效果」：换标签只淡入淡出，不横移
+        let page: AnyTransition = reduceMotion ? .opacity : .deckPage
         VStack(alignment: .leading, spacing: PlayerDeckLayout.spacing) {
             GlassEffectContainer(spacing: 10) {
                 HStack(spacing: 10) {
@@ -93,7 +95,7 @@ struct PlayerInfoDeck: View {
                         }
                     }
                     .scrollClipDisabled()
-                    DeckCircleButton(symbol: "pip.enter", label: "小窗口", hint: "画中画，回到主屏幕接着看",
+                    DeckCircleButton(symbol: "pip.enter", label: "画中画", hint: "在小窗口中继续播放",
                                      id: "player-pip", enabled: model.pipPossible) { model.startPiP() }
                     DeckCircleButton(symbol: "xmark", label: "关闭", hint: nil, id: "player-close", enabled: true) {
                         Haptics.light()
@@ -106,16 +108,16 @@ struct PlayerInfoDeck: View {
                 ZStack(alignment: .topLeading) {
                     switch tab {
                     case .insight:
-                        DeckInSight(cast: model.info.cast, height: cardHeight).transition(.deckPage)
+                        DeckInSight(cast: model.info.cast, height: cardHeight).transition(page)
                     case .continueWatching:
-                        DeckContinue(model: model, height: cardHeight).transition(.deckPage)
+                        DeckContinue(model: model, height: cardHeight).transition(page)
                     case .recommend:
-                        DeckRecommend(model: model, height: cardHeight).transition(.deckPage)
+                        DeckRecommend(model: model, height: cardHeight).transition(page)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .topLeading)
                 .frame(height: cardHeight, alignment: .topLeading)
-                .animation(reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.9), value: tab)
+                .animation(reduceMotion ? .easeInOut(duration: 0.2) : .spring(response: 0.42, dampingFraction: 0.9), value: tab)
             }
         }
         .frame(maxWidth: .infinity, alignment: .bottomLeading)
@@ -273,7 +275,7 @@ private struct DeckContinue: View {
                     }
                     .buttonStyle(PressableStyle(scale: 0.97))
                     .accessibilityLabel([item.title, item.subtitle].compactMap { $0 }.joined(separator: "，"))
-                    .accessibilityHint("接着放")
+                    .accessibilityHint("继续播放")
                 }
             }
         }
@@ -305,16 +307,18 @@ private struct DeckRecommend: View {
                             Haptics.success()
                             model.onToggleWatchlist?(item)
                         } label: {
+                            // 看起来 32 点的玻璃圆钮，点得到 44 点（HIG）
                             Image(systemName: saved ? "checkmark" : "plus")
                                 .font(.system(size: 14, weight: .bold))
                                 .foregroundStyle(.white)
                                 .contentTransition(.symbolEffect(.replace.magic(fallback: .replace)))
                                 .frame(width: 32, height: 32)
-                                .contentShape(Circle())
+                                .glassEffect(.regular.interactive(), in: Circle())
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(PressableStyle(scale: 0.9))
-                        .glassEffect(.regular.interactive(), in: Circle())
-                        .padding(8)
+                        .padding(2)
                         .accessibilityLabel(saved ? "从想看移除" : "加入想看")
                     }
                     .accessibilityElement(children: .contain)

@@ -34,7 +34,7 @@ struct AutoDownloadRow: View {
 
     var body: some View {
         AccountRow(icon: "arrow.down.circle", title: "预先缓存",
-                   subtitle: on ? "网络不好时先把影片下到本机，预告片也提前缓存" : "已关闭，不会自动下载") {
+                   subtitle: on ? "提前把影片和预告片缓存到本机，网络不好时也能流畅播放" : "不会提前缓存影片和预告片") {
             Toggle("预先缓存", isOn: Binding(get: { on }, set: { v in
                 on = v
                 Precache.shared.setAuto(v)
@@ -188,7 +188,7 @@ private struct NetworkAutoRow: View {
     private func status(_ engine: NetworkAuto, measuring: Bool) -> String {
         if measuring { return "正在检测网络…" }
         guard auto else { return "根据网络状况自动调整" }
-        if engine.phase == .offline { return "未连接网络" }
+        if engine.phase == .offline { return "未接入互联网" }
         return engine.last?.summary ?? "即将检测"
     }
 
@@ -251,7 +251,7 @@ private struct NetworkWaveSlider: View {
                 if dragging {
                     NetworkSpeedBubble(value: value)
                         .position(x: m.x(value), y: -24)
-                        .transition(.opacity.combined(with: .scale(scale: 0.85, anchor: .bottom)))
+                        .transition(reduceMotion ? AnyTransition.opacity : AnyTransition.opacity.combined(with: .scale(scale: 0.85, anchor: .bottom)))
                 }
             }
             .contentShape(Capsule())

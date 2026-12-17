@@ -18,9 +18,23 @@ struct CollectionPage: View {
         CollectionScaffold(title: shelf.title, titleBottom: { FeaturedCollectionHeader.titleBottom($0) }) { m in
             FeaturedCollectionHeader(title: shelf.title, blurb: shelf.blurb ?? "", covers: covers,
                                      metrics: m, page: true)
-            if entries.isEmpty {
-                ContentUnavailableView("暂无影片", systemImage: "film",
-                                       description: Text("这一类的电影和剧集会显示在这里。"))
+            if entries.isEmpty && libraryLoading {
+                // 片库还在载入（冷启动直接到这一页）：先出和大卡同样大小的占位，不先说「暂无影片」
+                CollectionGrid(metrics: m) { w in
+                    ForEach(0..<2, id: \.self) { _ in CollectionSkeletonCard(width: w) }
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("正在载入")
+            } else if entries.isEmpty {
+                // 空的时候给下一步：去「全部影片」挑（HIG：空状态给下一步）
+                ContentUnavailableView {
+                    Label("暂无影片", systemImage: "film")
+                } description: {
+                    Text("这一类的电影和剧集会显示在这里。")
+                } actions: {
+                    NavigationLink(value: Route.shelf(.all)) { Text("浏览全部影片") }
+                        .buttonStyle(.bordered)
+                }
                     .frame(maxWidth: .infinity)
                     .padding(.top, 12)
             } else {
@@ -29,6 +43,12 @@ struct CollectionPage: View {
                 }
             }
         }
+    }
+
+    /// 片库还没到（载入中，或还没开始）：没问成的照常出空状态
+    private var libraryLoading: Bool {
+        guard model.movies.isEmpty && model.series.isEmpty else { return false }
+        return model.phase == .loading || model.phase == .idle
     }
 
     /// 顶上三张立体海报：排在最前的三部（印着片名的海报）
@@ -290,5 +310,35 @@ struct CollectionCard: View {
         }.value
         guard let t = tint else { return }
         withAnimation(DSMotion.fade) { tone = t }
+    }
+}
+
+/// 合集页载入时的一张占位大卡：和 CollectionCard 一样大（宽银幕的画面 + 底条），圆角、细边一样，到了换成真卡版面不跳
+private struct CollectionSkeletonCard: View {
+    let width: CGFloat
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: DSRadius.feature, style: .continuous)
+        VStack(spacing: 0) {
+            DSFill.placeholder
+                .frame(width: width, height: (width / 1.85).rounded())
+            HStack(spacing: 14) {
+                RoundedRectangle(cornerRadius: DSRadius.thumb(44), style: .continuous)
+                    .fill(DSFill.placeholder)
+                    .frame(width: 44, height: 66)
+                VStack(alignment: .leading, spacing: 8) {
+                    Capsule().fill(DSFill.placeholder).frame(width: width * 0.36, height: 12)
+                    Capsule().fill(DSFill.placeholder).frame(width: width * 0.22, height: 10)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .frame(width: width, alignment: .leading)
+            .background(Color(white: 0.16))
+        }
+        .frame(width: width)
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(DSFill.hairline, lineWidth: 1))
     }
 }

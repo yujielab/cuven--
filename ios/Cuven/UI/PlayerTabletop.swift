@@ -150,7 +150,7 @@ struct TabletopPlayerLayer: View {
                         // 横着的折痕：画面在上、控制在下；竖着的：画面在右页、控制在左页。换姿态时键形变过去
                         CuvenPlayerView(model: model, player: model.player, layout: f.width > f.height ? .tabletop(f) : .book(f),
                                         safeInsets: insets)
-                            .transition(.opacity.combined(with: .scale(scale: 0.98)))
+                            .transition(reduceMotion ? AnyTransition.opacity : AnyTransition.opacity.combined(with: .scale(scale: 0.98)))
                     }
                 }
                 .frame(width: full.size.width, height: full.size.height)
@@ -158,8 +158,8 @@ struct TabletopPlayerLayer: View {
             }
             .ignoresSafeArea()
         }
-        // 半折 / 摊平时整层淡入淡出，带一点弹簧（「减弱动态效果」时直接换：I9）
-        .animation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.88), value: model.active)
+        // 半折 / 摊平时整层淡入淡出，带一点弹簧（「减弱动态效果」时只淡入淡出、不缩放：I9）
+        .animation(reduceMotion ? .easeInOut(duration: 0.2) : .spring(response: 0.32, dampingFraction: 0.88), value: model.active)
     }
 }
 

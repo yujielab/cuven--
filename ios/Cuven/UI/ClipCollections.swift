@@ -407,7 +407,7 @@ struct ClipCollectionsShelf: View {
                         .buttonStyle(PressableStyle())
                         .matchedTransitionSource(id: cover.collection, in: ns)
                         .accessibilityLabel(cover.collection.title)
-                        .accessibilityHint("上下滑动，随心浏览")
+                        .accessibilityHint("全屏浏览这一类的影片和预告片。")
                         .accessibilityIdentifier("clip-collection-\(cover.collection.rawValue)")
                     }
                 }
@@ -669,7 +669,8 @@ struct ClipFeedPage: View {
                             .foregroundStyle(.white)
                             .frame(width: 76, height: 76)
                             .glassEffect(.regular, in: Circle())
-                            .transition(.scale(scale: 0.8).combined(with: .opacity))
+                            // 「减弱动态效果」时只淡入淡出，不缩放
+                            .transition(reduceMotion ? AnyTransition.opacity : AnyTransition.scale(scale: 0.8).combined(with: .opacity))
                     }
                 }
                 .overlay(alignment: .bottom) {
@@ -788,6 +789,8 @@ struct ClipFeedPage: View {
             withAnimation(.snappy) { model.watchlist.toggle(w.key, kind: w.kind) }
         } label: {
             Label(added ? "已在想看" : "加入想看", systemImage: added ? "checkmark" : "plus")
+                // 加号换成对勾：符号原地替换（系统的 replace），不是一下子跳过去
+                .contentTransition(.symbolEffect(.replace))
                 .font(.headline)
                 .foregroundStyle(.white)
                 .padding(.horizontal, 24)
