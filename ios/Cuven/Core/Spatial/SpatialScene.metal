@@ -149,44 +149,6 @@ kernel void ss_depth_norm(texture2d<float, access::read> raw [[texture(0)]],
     out.write(float4(n, 0.0, 0.0, 1.0), gid);
 }
 
-/// 烧进画面的字幕和文字（Vision 找到的文字框，深度图的像素坐标 x0 y0 x1 y1，已经往外放过一圈）：
-/// 框里的深度换成「左右两端框外那一列（整列平均）之间按 x 线性过渡」——整行字像一张硬纸片一起走。
-/// 验证台上比过：原深度在字跨过前景边的地方把字撕成两半；从框外一圈做曲面插值（上下边也算）会把那个台阶原样带进框里；
-/// 只在左右两端之间过渡，字完整、只是整行略微拉伸
-kernel void ss_text_fill(texture2d<float, access::read> src [[texture(0)]],
-                         texture2d<float, access::write> dst [[texture(1)]],
-                         constant float4 *boxes [[buffer(0)]],
-                         constant int &count [[buffer(1)]],
-                         uint2 gid [[thread_position_in_grid]]) {
-    int w = int(src.get_width());
-    int h = int(src.get_height());
-    if (int(gid.x) >= w || int(gid.y) >= h) return;
-    float d = src.read(gid).r;
-    float2 p = float2(gid) + 0.5;
-    for (int i = 0; i < count; i++) {
-        float4 b = boxes[i];
-        if (p.x < b.x || p.x > b.z || p.y < b.y || p.y > b.w) continue;
-        int x0 = clamp(int(floor(b.x)) - 1, 0, w - 1);
-        int x1 = clamp(int(ceil(b.z)), 0, w - 1);
-        int y0 = clamp(int(floor(b.y)), 0, h - 1);
-        int y1 = clamp(int(ceil(b.w)), 0, h - 1);
-        float L = 0.0;
-        float R = 0.0;
-        for (int y = y0; y <= y1; y++) {
-            L += src.read(uint2(x0, y)).r;
-            R += src.read(uint2(x1, y)).r;
-        }
-        float n = float(y1 - y0 + 1);
-        float tx = saturate((p.x - float(x0)) / max(1.0, float(x1 - x0)));
-        float f = mix(L / n, R / n, tx);
-        // 框边上 1.5 格过渡（框已经往外放过一圈，过渡带里没有字）
-        float e = min(min(p.x - b.x, b.z - p.x), min(p.y - b.y, b.w - p.y));
-        d = mix(d, f, smoothstep(0.0, 1.5, e));
-        break;
-    }
-    dst.write(float4(d, 0.0, 0.0, 1.0), gid);
-}
-
 /// 背景深度的种子：比周围（范围图的最远，半径盖住最大视差）近得多的算前景（权重 0，推拉时补上），其余照原深度
 kernel void ss_fg_seed(texture2d<float, access::read> low [[texture(0)]],
                        texture2d<float, access::sample> range [[texture(1)]],

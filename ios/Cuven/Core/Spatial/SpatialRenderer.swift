@@ -163,7 +163,6 @@ final class SpatialGPU: @unchecked Sendable {
     let blurRGV: any MTLComputePipelineState
     let blur4H: any MTLComputePipelineState
     let blur4V: any MTLComputePipelineState
-    let textFill: any MTLComputePipelineState
     /// Lite：抠图的时间稳定（OpticsLite.swift）
     let matteStabilize: any MTLComputePipelineState
     let rangeDown: any MTLComputePipelineState
@@ -198,13 +197,13 @@ final class SpatialGPU: @unchecked Sendable {
               let k9 = kernel("ss_upsample"), let k10 = kernel("ss_bg_seed"), let k11 = kernel("ss_pull"),
               let k12 = kernel("ss_push"), let k13 = kernel("ss_blur_rg_h"), let k14 = kernel("ss_blur_rg_v"),
               let k16 = kernel("ss_blur4_h"), let k17 = kernel("ss_blur4_v"),
-              let k18 = kernel("ss_text_fill"), let k19 = kernel("ol_stabilize") else { return nil }
+              let k19 = kernel("ol_stabilize") else { return nil }
         device = dev
         queue = q
         cache = c
         library = lib
         depthNorm = k0; fgSeed = k1; plateau = k2; rangeDown = k3; rangeH = k4; rangeV = k5; glowBuild = k6
-        boxH = k7; boxV = k8; upsample = k9; bgSeed = k10; pull = k11; push = k12; blurRGH = k13; blurRGV = k14; blur4H = k16; blur4V = k17; textFill = k18; matteStabilize = k19
+        boxH = k7; boxV = k8; upsample = k9; bgSeed = k10; pull = k11; push = k12; blurRGH = k13; blurRGV = k14; blur4H = k16; blur4V = k17; matteStabilize = k19
         q.label = "cuven.spatial"
     }
 
@@ -300,14 +299,6 @@ final class SpatialDepth: @unchecked Sendable {
 
     private let gpu: SpatialGPU
     private let queue = DispatchQueue(label: "us.cuven.spatial.depth", qos: .userInitiated)
-    /// 烧进画面的字幕：Vision 一秒找 3 次文字框（自己的队列，不挡深度），深度那边把框里的深度抹平。
-    /// 框是 0…1、左上原点、相对去掉黑边以后的画面
-    private let textQueue = DispatchQueue(label: "us.cuven.spatial.text", qos: .utility)
-    private let textLock = NSLock()
-    private var textBoxes: [CGRect] = []
-    private var textBusy = false
-    private var textAt: CFTimeInterval = 0
-    private var textTmp: (any MTLTexture)?
     private var request: VNCoreMLRequest?
     private var slots: [Slot] = []
     private var ring = 0
@@ -372,58 +363,6 @@ final class SpatialDepth: @unchecked Sendable {
         }
     }
 
-    /// 隔 1/3 秒在另一条队列上找一次文字框（上一次还没找完就不叫）；找到的往外放一圈、重叠的并起来
-    private func findText(_ frame: CVPixelBuffer, crop: SIMD4<Float>) {
-        let now = CACurrentMediaTime()
-        let go = textLock.withLock { () -> Bool in
-            guard !textBusy, now - textAt >= 0.33 else { return false }
-            textBusy = true
-            textAt = now
-            return true
-        }
-        guard go else { return }
-        let roi = CGRect(x: CGFloat(crop.x), y: CGFloat(1 - crop.y - crop.w), width: CGFloat(crop.z), height: CGFloat(crop.w))
-        textQueue.async { [weak self] in
-            let request = VNDetectTextRectanglesRequest()
-            request.reportCharacterBoxes = false
-            request.regionOfInterest = roi
-            var found: [CGRect] = []
-            if (try? VNImageRequestHandler(cvPixelBuffer: frame, options: [:]).perform([request])) != nil {
-                // 结果相对感兴趣的那块、左下原点 → 左上原点
-                for o in request.results ?? [] {
-                    let b = o.boundingBox
-                    found.append(CGRect(x: b.minX, y: 1 - b.maxY, width: b.width, height: b.height))
-                }
-            }
-            let merged = SpatialDepth.mergeText(found)
-            guard let self else { return }
-            self.textLock.withLock {
-                self.textBoxes = merged
-                self.textBusy = false
-            }
-        }
-    }
-
-    /// 字幕的一行常被拆成好几个框：太矮（< 1.2% 高）、太大（> 35% 面积，多半不是字）的不要；
-    /// 往外放一圈（高度的 35%：笔画边上的描边、阴影也算进去），重叠的并起来；并完还不成「一行」（宽 < 2 倍高）的不要
-    /// （画面里零星的单个字、招牌一角不动它），最多 8 个
-    static func mergeText(_ rects: [CGRect]) -> [CGRect] {
-        var boxes = rects.filter { $0.height > 0.012 && $0.width * $0.height < 0.35 }
-            .map { $0.insetBy(dx: -$0.height * 0.35, dy: -$0.height * 0.35) }
-        var changed = true
-        while changed {
-            changed = false
-            outer: for i in boxes.indices {
-                for j in boxes.indices where j > i && boxes[i].intersects(boxes[j]) {
-                    boxes[i] = boxes[i].union(boxes[j])
-                    boxes.remove(at: j)
-                    changed = true
-                    break outer
-                }
-            }
-        }
-        return Array(boxes.filter { $0.width >= $0.height * 2 }.prefix(8))
-    }
 
     func run(_ frame: CVPixelBuffer, pts: Double, color: SSColor, crop: SIMD4<Float>, done: @escaping @Sendable (Result?) -> Void) {
         queue.async { self.work(frame, pts: pts, color: color, crop: crop, done: done) }
@@ -466,8 +405,6 @@ final class SpatialDepth: @unchecked Sendable {
             plane += (target - plane) * 0.12
         }
         let span = max(hi - lo, 1e-4)
-        findText(frame, crop: crop)
-        let text = textLock.withLock { textBoxes }
 
         guard !slots.isEmpty, let raw, let tmpA, let rangeA, let rangeB, let seed, !pulled.isEmpty,
               let seedLow, !pulledLow.isEmpty, let bgLow, let rgA, let rgB, let glowTmp,
@@ -483,24 +420,11 @@ final class SpatialDepth: @unchecked Sendable {
         let prepSize = MemoryLayout<SSPrep>.stride
 
         // 1. 拉到 0…1（比屏幕近的那一段柔和地收），和上一张混一点
-        var boxes = text.map { r in
-            SIMD4<Float>(Float(r.minX) * Float(W), Float(r.minY) * Float(H), Float(r.maxX) * Float(W), Float(r.maxY) * Float(H))
-        }
-        let smoothText = !boxes.isEmpty && textTmp != nil
         enc.setTexture(raw, index: 0)
         enc.setTexture(previous ?? raw, index: 1)
-        enc.setTexture(smoothText ? textTmp : slot.low, index: 2)
+        enc.setTexture(slot.low, index: 2)
         enc.setBytes(&prep, length: prepSize, index: 0)
         gpu.dispatch(enc, gpu.depthNorm, W, H)
-        // 字幕、文字框里的深度换成左右两端之间的线性过渡（整行字一起走）
-        if smoothText, let textTmp {
-            var n = Int32(boxes.count)
-            enc.setTexture(textTmp, index: 0)
-            enc.setTexture(slot.low, index: 1)
-            enc.setBytes(&boxes, length: MemoryLayout<SIMD4<Float>>.stride * boxes.count, index: 0)
-            enc.setBytes(&n, length: 4, index: 1)
-            gpu.dispatch(enc, gpu.textFill, W, H)
-        }
 
         // 2. 附近最近、最远的深度（1/4 分辨率，半径盖住最大的视差）：步进的范围，也是「前景」的判据
         enc.setTexture(slot.low, index: 0)
@@ -710,7 +634,6 @@ final class SpatialDepth: @unchecked Sendable {
         let gh = max(8, min(96, Int((CGFloat(gw) * aspect).rounded())))
         raw = gpu.texture(format, w, h, shared: true)
         tmpA = gpu.texture(.r16Float, w, h)
-        textTmp = gpu.texture(.r16Float, w, h)
         rgA = gpu.texture(.rg16Float, w, h)
         rgB = gpu.texture(.rg16Float, w, h)
         seedLow = gpu.texture(.rgba16Float, w, h)
