@@ -167,7 +167,7 @@ struct DetailArcMenuLayer: View {
                     .stroke(Color.white, style: StrokeStyle(lineWidth: 2, lineCap: .round))
                     .frame(width: 18, height: 18)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .transition(.opacity.combined(with: .scale(scale: 0.6)))
+                    .transition(reduceMotion ? AnyTransition.opacity : AnyTransition.opacity.combined(with: .scale(scale: 0.6)))
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
@@ -194,6 +194,12 @@ struct DetailArcMenuLayer: View {
         // 收着时旁白直接给几个动作，不必展开
         .accessibilityAction(named: "返回") { close(); dismiss() }
         .accessibilityAction(named: "下载") { runDownload() }
+        // 有进度时弧上多一档「从头播放」：旁白也多一个动作（以前只能展开、调到那一档再轻点两下）
+        .accessibilityActions {
+            if let onRestart {
+                Button("从头播放") { close(); onRestart() }
+            }
+        }
         .accessibilityIdentifier("detail-arc-menu")
     }
 
@@ -324,7 +330,7 @@ struct DetailArcMenuLayer: View {
                 Button("取消下载", role: .destructive) { Precache.shared.delete(path: video.path) }
             }
         }
-        Button("好", role: .cancel) {}
+        Button("取消", role: .cancel) {}
     }
 
     /// 点空白处收起：透明的一层（用户要求不压暗，后面的页面只轻微模糊）

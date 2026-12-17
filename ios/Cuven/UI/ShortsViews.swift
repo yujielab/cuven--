@@ -587,7 +587,7 @@ struct ShortProviderEntry: View {
                 .font(ShortStyle.text(12, .medium, relativeTo: .caption1))
                 .foregroundStyle(DSInk.secondary)
                 .accessibilityElement(children: .combine)
-                .accessibilityLabel("收藏了 \(saved) 部")
+                .accessibilityLabel("已收藏 \(saved) 部")
             }
             .padding(.horizontal, margin)
             .padding(.trailing, trailing)
@@ -792,6 +792,8 @@ struct ShortStickyBar: View {
                         .overlay(alignment: .bottom) {
                             if on { Capsule().fill(Color.white).frame(height: 2).offset(y: 4) }
                         }
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(on ? .isSelected : [])
@@ -1091,7 +1093,11 @@ struct ShortsHomeView: View {
                     }
                     .padding(.top, 4)
                 } header: {
-                    ShortStickyBar(current: cat, select: { cat = $0 }, pinned: barPinned, extra: extra)
+                    ShortStickyBar(current: cat, select: { c in
+                        guard c != cat else { return }
+                        Haptics.selection()
+                        cat = c
+                    }, pinned: barPinned, extra: extra)
                 }
             }
         }
@@ -1159,9 +1165,9 @@ struct ShortsHomeView: View {
                 } label: {
                     chip(tagFilter ?? "类型", on: tagFilter != nil, menu: true)
                 }
-                Button { withAnimation(.snappy) { unwatchedOnly.toggle() } } label: { chip("未看过", on: unwatchedOnly, menu: false) }
+                Button { Haptics.selection(); withAnimation(.snappy) { unwatchedOnly.toggle() } } label: { chip("未看过", on: unwatchedOnly, menu: false) }
                     .buttonStyle(.plain)
-                Button { withAnimation(.snappy) { favoritesOnly.toggle() } } label: { chip("已收藏", on: favoritesOnly, menu: false) }
+                Button { Haptics.selection(); withAnimation(.snappy) { favoritesOnly.toggle() } } label: { chip("已收藏", on: favoritesOnly, menu: false) }
                     .buttonStyle(.plain)
             }
             .padding(.leading, m.margin)
@@ -1219,6 +1225,7 @@ struct ShortsHomeView: View {
         .background { Capsule().fill(on ? Color.white : Color.clear) }
         .overlay { Capsule().strokeBorder(Color.white.opacity(on ? 0 : 0.16), lineWidth: 1) }
         .contentShape(Capsule())
+        .accessibilityAddTraits(on ? .isSelected : [])
     }
 
     @ViewBuilder
@@ -2184,6 +2191,7 @@ struct ShortWatchView: View {
             .tint(.white)
             .disabled(!isCurrent || playback.duration <= 0)
             .accessibilityLabel("进度")
+            .accessibilityValue("\(clock(scrub ?? playback.position))，共 \(clock(playback.duration))")
             Text(clock(playback.duration))
         }
         .font(ShortStyle.text(11, .medium, relativeTo: .caption2).monospacedDigit())
