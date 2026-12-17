@@ -10,7 +10,7 @@ import os
 // · 只在视差观影开着时开摄像头（会亮绿点，这是系统的）。画面不存、不传：每一帧只取人脸框的位置、大小、歪了多少，用完就丢；
 // · 偏移按「几个脸宽」算（人脸框的宽当尺子），离远离近都差不多；One Euro 滤波压抖动——慢慢动时稳、快动时跟得上；
 //   摄像头到屏幕约慢 40 毫秒，按滤出来的速度往前推这么多（跟手）；
-// · 开始时（转屏、换摄像头以后也一样）把头的位置当作正中：前 12 帧（约 0.4 秒）取平均；「重新校准」再取一次；
+// · 开始时（转屏、换摄像头以后也一样）把头的位置当作正中：前 12 帧（约 0.4 秒）取平均（没有手动的「重新校准」，用户要求 2026-12-17 拿掉）；
 // · 设备太热（thermalState 严重以上）先停，凉下来再开；退到后台系统会自己停摄像头。
 //
 // iPhone Duo（用户提醒「注意 iPhone Duo 内外屏的摄像头位置」，照 Apple 的《Choosing a camera by the direction it faces》）：
@@ -166,13 +166,6 @@ final class HeadTracker {
             deviceObserver = nil
             UIDevice.current.endGeneratingDeviceOrientationNotifications()
         }
-    }
-
-    /// 把现在的位置当正中
-    func recalibrate() {
-        neutral = nil
-        samples = []
-        if status == .tracking || status == .noFace { status = .calibrating }
     }
 
     /// 界面转了：画面方向跟着换，重新校准

@@ -23,33 +23,13 @@ import UIKit
 // 打开时提示一句它怎么来的（按两眼的位置和眼睛离屏幕的远近）；增强了两处：离屏幕越近同样挪头错开得越多（看窗外的几何），
 // 四边的「窗框内侧」跟着头露出来（头往右挪，左边那一面窗框内侧露出来，像隔着一扇有厚度的窗看出去）。
 //
-// 两个模式（用户要求 2026-12-17「有两个模式一个是目前的这个名字改成Cuven Optical Immersion，另外一个看我给你的参考图来实现这种假3d效果 系统名字: Cuven Optics Lite」）：
-// · Cuven Optical Immersion：上面这套（头部追踪 + 窗户效果 / 深度分层）；
-// · Cuven Optics Lite：分隔线式的假 3D（画面上下各留一截黑边、两条竖线，人像抠出来盖在上面、伸出画框；Core/Spatial/OpticsLite.swift），
-//   不开前置摄像头、不用下载模型。
+// 名字叫 Cuven Optical Immersion（用户要求 2026-12-17）：上面这套（头部追踪 + 舒适光学系统 / 深度分层）。
+// 同一天加过一个 Cuven Optics Lite（分隔线式的假 3D），后来用户要求「移除lite模式」，已经整个拿掉。
+// 设置菜单精简（用户要求「移除绿色的选项」）：没有「重新校准」「左右反向」「上下反向」——开始追踪时自己校准，转屏、
+// iPhone Duo 换摄像头时自己重新校准。深度分层标成「深度分层*(beta)」，打开时提示还在测试；杜比视界片源不接深度分层，那一项灰掉。
 //
 // 进出：系统播放器右边中间一个小按钮（立方体）。打开时照半折面板的做法——画面交给这一层、系统播放器放开播放器
 // （同一时间只有一层画面，HDR 不乱），换成这里的简单控件；「退出视差」把播放器还给系统播放器。半折面板出来时视差自动关掉。
-
-/// 视差观影的模式
-enum ParallaxMode: String, CaseIterable, Identifiable {
-    case immersion, lite
-
-    var id: String { rawValue }
-    var title: String {
-        switch self {
-        case .immersion: "Cuven Optical Immersion"
-        case .lite: "Cuven Optics Lite"
-        }
-    }
-    /// 菜单里那一行的说明
-    var blurb: String {
-        switch self {
-        case .immersion: "舒适光学系统 + 深度分层（前置摄像头）"
-        case .lite: "分隔线假 3D：人和飞机、车等主体跳出画框（不开摄像头）"
-        }
-    }
-}
 
 /// 强度（用户要求「我要全沉浸3D」：加了「沉浸」档并设成默认，各档的视差量也比第 1 版大了约 4 倍）
 enum ParallaxStrength: String, CaseIterable, Identifiable {
@@ -94,18 +74,14 @@ enum ParallaxStrength: String, CaseIterable, Identifiable {
     }
 }
 
-/// 强度、方向反过来（追踪的方向在某台设备上反了时用）；本机记住
+/// 强度、效果、全屏、显示深度图；本机记住。以前存过的「模式」（Lite）、「左右 / 上下反向」不再读（用户要求 2026-12-17 拿掉），
+/// 下一次存的时候就从记录里去掉
 @MainActor
 @Observable
 final class ParallaxSettings {
     static let shared = ParallaxSettings()
 
-    var mode: ParallaxMode { didSet { save() } }
-    /// Lite：画两条分隔线（关掉时只剩「出框」）
-    var liteBars: Bool { didSet { save() } }
     var strength: ParallaxStrength { didSet { save() } }
-    var invertX: Bool { didSet { save() } }
-    var invertY: Bool { didSet { save() } }
     /// 空间场景（深度分层）：默认开；模型没下载时照样是窗户效果
     var spatial: Bool { didSet { save() } }
     /// 把深度图画出来（看深度估得准不准）
@@ -120,26 +96,16 @@ final class ParallaxSettings {
     private init() {
         let d = UserDefaults.standard.dictionary(forKey: Self.key) ?? [:]
         let old = (d["v"] as? Int ?? 1) < Self.version
-        mode = ParallaxMode(rawValue: d["mode"] as? String ?? "") ?? .immersion
-        liteBars = d["liteBars"] as? Bool ?? true
         strength = old ? .immersive : (ParallaxStrength(rawValue: d["strength"] as? String ?? "") ?? .immersive)
-        invertX = d["invertX"] as? Bool ?? false
-        invertY = d["invertY"] as? Bool ?? false
         spatial = d["spatial"] as? Bool ?? true
         showDepth = d["showDepth"] as? Bool ?? false
         comfortFill = d["comfortFill"] as? Bool ?? false
     }
 
     private func save() {
-        UserDefaults.standard.set(["v": Self.version, "mode": mode.rawValue, "liteBars": liteBars, "strength": strength.rawValue,
-                                   "invertX": invertX, "invertY": invertY, "spatial": spatial, "showDepth": showDepth,
+        UserDefaults.standard.set(["v": Self.version, "strength": strength.rawValue, "spatial": spatial, "showDepth": showDepth,
                                    "comfortFill": comfortFill],
                                   forKey: Self.key)
-    }
-
-    /// 头的偏移（按方向设置反过来以后）
-    func head(_ p: CGPoint) -> CGPoint {
-        CGPoint(x: p.x * (invertX ? -1 : 1), y: p.y * (invertY ? -1 : 1))
     }
 }
 
@@ -157,7 +123,7 @@ final class ParallaxVideoView: UIView {
     private var link: CADisplayLink?
     /// 显示链在跑（挂在窗口上）
     private var tracking = false
-    /// 前置摄像头开着（只在 Immersion）
+    /// 前置摄像头开着
     private var headOn = false
     private var hot = false
     private var lastRateCheck: CFTimeInterval = 0
@@ -171,26 +137,6 @@ final class ParallaxVideoView: UIView {
     /// 要不要空间场景（设置开着、模型装好了）
     var wantsSpatial = false {
         didSet { if wantsSpatial != oldValue { syncSpatial() } }
-    }
-    /// 模式：Lite 不开前置摄像头、不做窗户效果的平移，画面交给 Lite 的渲染（分隔线 + 人像抠图）
-    var mode: ParallaxMode = .immersion {
-        didSet {
-            guard mode != oldValue else { return }
-            spatialRefused = false
-            if spatial != nil { endSpatial() }
-            edges.isHidden = mode == .lite || spatialLive
-            syncHead()
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            apply()
-            CATransaction.commit()
-            syncSpatial()
-            syncGravity()
-        }
-    }
-    /// Lite：画不画两条分隔线
-    var liteBars = true {
-        didSet { spatial?.liteBars = liteBars }
     }
     /// 舒适光学系统「全屏」：画面铺满（ParallaxSettings.comfortFill）
     var fill = false {
@@ -253,9 +199,9 @@ final class ParallaxVideoView: UIView {
         syncHead()
     }
 
-    /// 前置摄像头只在 Immersion 开（Lite 用不着追头）
+    /// 前置摄像头跟着显示链开、关（这一页在屏幕上才追头）
     private func syncHead() {
-        let want = tracking && mode == .immersion
+        let want = tracking
         if want, !headOn {
             headOn = true
             HeadTracker.shared.start()
@@ -268,23 +214,13 @@ final class ParallaxVideoView: UIView {
     // MARK: 空间场景开关
 
     private func syncSpatial() {
-        let want = (mode == .lite || wantsSpatial) && !spatialRefused && window != nil && player != nil
+        let want = wantsSpatial && !spatialRefused && window != nil && player != nil
         if want, spatial == nil {
-            let made: SpatialRenderer?
-            if mode == .lite {
-                made = SpatialRenderer(layer: metalLayer, model: nil, style: .lite)
-            } else if let url = DepthModelStore.shared.modelURL {
-                made = SpatialRenderer(layer: metalLayer, model: url, style: .immersion)
-            } else {
-                made = nil
-            }
-            guard let r = made else {
+            guard let url = DepthModelStore.shared.modelURL, let r = SpatialRenderer(layer: metalLayer, model: url) else {
                 spatialRefused = true
-                SpatialStatus.shared.show(mode == .lite ? "这台设备开不了 Cuven Optics Lite：先正常播放"
-                                                        : "这台设备开不了深度分层：先用舒适光学系统")
+                SpatialStatus.shared.show("这台设备开不了深度分层：先用舒适光学系统")
                 return
             }
-            r.liteBars = liteBars
             spatial = r
             syncGravity()
             SpatialStatus.shared.mode = .preparing
@@ -306,12 +242,11 @@ final class ParallaxVideoView: UIView {
             edges.isHidden = true
             CATransaction.commit()
             playerLayer.player = nil
-            SpatialStatus.shared.mode = mode == .lite ? .lite : .spatial
-            Perf.log("parallax \(mode.rawValue) live")
+            SpatialStatus.shared.mode = .spatial
+            Perf.log("parallax immersion live")
         case .failed(let why):
             spatialRefused = true
-            // Lite 没开成时是正常播放（没有窗户效果那一步）
-            SpatialStatus.shared.show(mode == .lite ? why.replacingOccurrences(of: "先用舒适光学系统", with: "先正常播放") : why)
+            SpatialStatus.shared.show(why)
             Perf.log("parallax spatial off: \(why)")
             endSpatial()
         case .loading, .waiting:
@@ -331,7 +266,7 @@ final class ParallaxVideoView: UIView {
         CATransaction.setDisableActions(true)
         metalLayer.isHidden = true
         playerLayer.isHidden = false
-        edges.isHidden = mode == .lite
+        edges.isHidden = false
         CATransaction.commit()
         if playerLayer.player !== player {
             playerLayer.player = player
@@ -340,10 +275,10 @@ final class ParallaxVideoView: UIView {
         SpatialStatus.shared.mode = .window
     }
 
-    /// 只有舒适光学系统在画的时候（Immersion、没在准备也没在画深度分层）才铺满；别的时候照原样整幅放进屏幕。
+    /// 只有舒适光学系统在画的时候（没在准备也没在画深度分层）才铺满；别的时候照原样整幅放进屏幕。
     /// 用户点「全屏」时铺开 / 收回有 0.35 秒的过渡（AVPlayerLayer 的 videoGravity 能做隐式动画），模式切换时直接换
     private func syncGravity(animated: Bool = false) {
-        let g: AVLayerVideoGravity = fill && mode == .immersion && spatial == nil ? .resizeAspectFill : .resizeAspect
+        let g: AVLayerVideoGravity = fill && spatial == nil ? .resizeAspectFill : .resizeAspect
         guard playerLayer.videoGravity != g else { return }
         CATransaction.begin()
         if animated {
@@ -396,15 +331,13 @@ final class ParallaxVideoView: UIView {
 
     /// 显示链的一帧：往追踪到的位置靠（时间常数 25 毫秒：摄像头 60 帧以后一步更小，少平滑一点、跟手更紧）；空间场景开着时顺手取帧、画
     fileprivate func step(_ dt: CFTimeInterval, target: CFTimeInterval, frame: CFTimeInterval) {
-        if mode == .immersion {
-            let t = HeadTracker.shared
-            let k = CGFloat(1 - exp(-dt / 0.025))
-            // 摄像头的头部位置 + 陀螺仪补上的「刚转的那一下」；静着时的小抖动压掉
-            let aim = Self.deadZone(t.fusedOffset)
-            cur.x += (aim.x - cur.x) * k
-            cur.y += (aim.y - cur.y) * k
-            curZ += (t.distance - curZ) * k
-        }
+        let t = HeadTracker.shared
+        let k = CGFloat(1 - exp(-dt / 0.025))
+        // 摄像头的头部位置 + 陀螺仪补上的「刚转的那一下」；静着时的小抖动压掉
+        let aim = Self.deadZone(t.fusedOffset)
+        cur.x += (aim.x - cur.x) * k
+        cur.y += (aim.y - cur.y) * k
+        curZ += (t.distance - curZ) * k
         if target - lastRateCheck > 2 {
             lastRateCheck = target
             let nowHot = ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
@@ -418,12 +351,8 @@ final class ParallaxVideoView: UIView {
         if let r = spatial {
             let s = ParallaxSettings.shared
             let scale = window?.windowScene?.screen.nativeScale ?? contentScaleFactor
-            if mode == .lite {
-                r.tick(host: target, dt: dt, frame: frame, head: .zero, closeness: 0, amount: 0, debug: false, bounds: bounds, scale: scale)
-            } else {
-                r.tick(host: target, dt: dt, frame: frame, head: s.head(cur), closeness: 1 - curZ, amount: s.strength.depthAmount,
-                       debug: s.showDepth, bounds: bounds, scale: scale)
-            }
+            r.tick(host: target, dt: dt, frame: frame, head: cur, closeness: 1 - curZ, amount: s.strength.depthAmount,
+                   debug: s.showDepth, bounds: bounds, scale: scale)
         }
         guard !spatialLive else { return }
         CATransaction.begin()
@@ -442,13 +371,8 @@ final class ParallaxVideoView: UIView {
     }
 
     private func apply() {
-        // Lite（或 Lite 没开成、正常播放）：画面不挪
-        guard mode == .immersion else {
-            playerLayer.setAffineTransform(.identity)
-            return
-        }
         let s = ParallaxSettings.shared
-        let raw = s.head(cur)
+        let raw = cur
         // 离屏幕越近，同样挪一下头、窗外的景错开得越多（窗外景深 Z 处：错开 ∝ Z /（眼到屏 + Z），这里 Z 取眼到屏的正常距离）
         let near = 2 / (max(0.6, min(1.6, curZ)) + 1)
         let h = CGPoint(x: max(-1, min(1, raw.x * near)), y: max(-1, min(1, raw.y * near)))
@@ -484,29 +408,21 @@ private final class ParallaxTick: NSObject {
 
 struct ParallaxSurface: UIViewRepresentable {
     let player: AVPlayer?
-    /// 深度分层：设置开着、模型装好了（Immersion）
+    /// 深度分层：设置开着、模型装好了、不是杜比视界片源
     let spatial: Bool
-    let mode: ParallaxMode
-    let liteBars: Bool
     /// 舒适光学系统「全屏」
     let fill: Bool
 
     func makeUIView(context: Context) -> ParallaxVideoView {
         let v = ParallaxVideoView()
         v.wantsSpatial = spatial
-        v.mode = mode
-        v.liteBars = liteBars
         v.fill = fill
         v.setPlayer(player)
         return v
     }
 
     func updateUIView(_ v: ParallaxVideoView, context: Context) {
-        // 先给「要不要深度分层」再给模式：从 Lite 一键切回舒适光学系统时两样一起变，模式先到的话会拿着旧的
-        // 「要深度分层」白建一个深度渲染器、白载一遍模型，下一句又拆掉（审查发现）
         v.wantsSpatial = spatial
-        v.mode = mode
-        v.liteBars = liteBars
         v.fill = fill
         v.setPlayer(player)
     }
@@ -555,68 +471,48 @@ struct ParallaxStatusBadge: View {
     }
 }
 
-/// 视差的设置（菜单里）
+/// 视差的设置（菜单里）。用户要求 2026-12-17 精简：没有模式选择（Lite 拿掉了）、「重新校准」「左右反向」「上下反向」
 struct ParallaxOptions: View {
+    /// 这一集是杜比视界：深度分层不接，那一项灰掉
+    let dolbyVision: Bool
     private let settings = ParallaxSettings.shared
     private let store = DepthModelStore.shared
     private let spatial = SpatialStatus.shared
 
     var body: some View {
-        Picker(selection: Binding(get: { settings.mode }, set: { settings.mode = $0 })) {
-            ForEach(ParallaxMode.allCases) { m in
-                VStack {
-                    Text(m.title)
-                    Text(m.blurb)
-                }
-                .tag(m)
-            }
-        } label: {
-            Text("模式")
-        }
-        .pickerStyle(.inline)
-        if settings.mode == .lite {
-            Toggle("分隔线", isOn: Binding(get: { settings.liteBars }, set: { settings.liteBars = $0 }))
-            if spatial.mode == .lite, let d = spatial.detail {
-                Text(d)
-            }
-        } else {
-            immersion
-        }
-    }
-
-    @ViewBuilder
-    private var immersion: some View {
-        Button("重新校准（现在的位置当正中）", systemImage: "scope") { HeadTracker.shared.recalibrate() }
         Picker("强度", selection: Binding(get: { settings.strength }, set: { settings.strength = $0 })) {
             ForEach(ParallaxStrength.allCases) { Text($0.title).tag($0) }
         }
-        Toggle("左右反向", isOn: Binding(get: { settings.invertX }, set: { settings.invertX = $0 }))
-        Toggle("上下反向", isOn: Binding(get: { settings.invertY }, set: { settings.invertY = $0 }))
-        // 效果二选一（用户要求「允许手动启用 舒适光学系统」）：深度分层，或者手动用舒适光学系统（不分层、不要模型）。
-        // 选了深度分层但模型还没下载 / 这一集开不了时，照样自动退回舒适光学系统
-        Picker(selection: Binding(get: { settings.spatial }, set: { settings.spatial = $0 })) {
-            VStack {
-                Text("深度分层")
-                Text("按画面远近把前景、背景分开（要下载深度模型）")
-            }
-            .tag(true)
-            VStack {
-                Text("舒适光学系统")
-                Text("按你的瞳孔和眼睛离屏幕的远近，整幅画面像隔窗看出去")
-            }
-            .tag(false)
-        } label: {
-            Text("效果")
-        }
-        .pickerStyle(.inline)
+        effect
         if spatial.mode == .window {
             Toggle(isOn: Binding(get: { settings.comfortFill }, set: { settings.comfortFill = $0 })) {
                 Text("全屏")
-                Text("舒适光学系统时画面铺满屏幕，长出来的那一截裁掉")
+                Text("舒适光学会将画面铺满屏幕以提供沉浸效果")
             }
         }
-        if settings.spatial {
+        if settings.spatial && !dolbyVision {
             depthModel
+        }
+    }
+
+    /// 效果二选一（用户要求「允许手动启用 舒适光学系统」）：深度分层，或者舒适光学系统（不分层、不要模型）。
+    /// 深度分层还在测试，叫「深度分层*(beta)」（用户要求 2026-12-17）。杜比视界片源不接深度分层：那一项灰掉、勾在舒适光学系统上
+    /// （存着的选择不动，换一部不是杜比视界的片子照旧）。两项是勾选的样子，一次只勾一个：点已经勾着的那一项不变。
+    /// 选了深度分层但模型还没下载 / 这一集开不了时，照样自动退回舒适光学系统
+    @ViewBuilder
+    private var effect: some View {
+        let depthOn = settings.spatial && !dolbyVision
+        Section {
+            Toggle(isOn: Binding(get: { depthOn }, set: { if $0 { settings.spatial = true } })) {
+                Text(verbatim: "深度分层*(beta)")
+                if dolbyVision {
+                    Text("杜比视界片源不可用")
+                }
+            }
+            .disabled(dolbyVision)
+            Toggle(isOn: Binding(get: { !depthOn }, set: { if $0 { settings.spatial = false } })) {
+                Text("舒适光学系统")
+            }
         }
     }
 
@@ -698,6 +594,12 @@ final class ParallaxMovieModel {
     private(set) var position: Double = 0
     private(set) var duration: Double = 0
     private(set) var subtitle: String?
+    /// 这一集是杜比视界（深度分层不接）：播放器那边从片源信息、文件名知道的，或者轨道格式里写着的
+    private(set) var dolbyVision = false
+    /// 播放器那边说是不是杜比视界（CuvenPlayerViewController.parallax.dolbyVision，PlayerCoordinator 给）
+    @ObservationIgnored var dolbyHint: (() -> Bool)?
+    @ObservationIgnored private weak var dolbyCheckedItem: AVPlayerItem?
+    @ObservationIgnored private var dolbyCheckedAt: CFTimeInterval = 0
     @ObservationIgnored weak var player: AVPlayer?
     @ObservationIgnored private var token: Any?
     @ObservationIgnored private weak var tokenPlayer: AVPlayer?
@@ -734,6 +636,7 @@ final class ParallaxMovieModel {
         itemObservation?.invalidate()
         itemObservation = nil
         attachLegible(nil)
+        dolbyCheckedItem = nil
     }
 
     /// 字幕输出挂到这个 item 上（系统那一层不再画字幕）；收起时摘掉，系统播放器照常
@@ -758,6 +661,15 @@ final class ParallaxMovieModel {
         position = t.isFinite ? max(0, t) : 0
         let d = p.currentItem?.duration.seconds ?? 0
         duration = d.isFinite ? max(0, d) : 0
+        // 杜比视界：换了一集马上看，同一集两秒看一次（片源信息、轨道格式可能晚一点才有）
+        let item = p.currentItem
+        let now = CACurrentMediaTime()
+        if item !== dolbyCheckedItem || now - dolbyCheckedAt > 2 {
+            dolbyCheckedItem = item
+            dolbyCheckedAt = now
+            let dv = (dolbyHint?() ?? false) || (item.map { SpatialRenderer.isDolbyVision($0) } ?? false)
+            if dv != dolbyVision { dolbyVision = dv }
+        }
     }
 
     func togglePlay() {
@@ -789,6 +701,10 @@ struct ParallaxMovieScreen: View {
     /// 舒适光学系统的一句说明（这一次打开里提一次，6 秒后收起）
     @State private var comfortHint = false
     @State private var comfortHintShown = false
+    /// 深度分层*(beta) 的提示（打开深度分层时提一次，8 秒后收起；关掉再打开再提）
+    @State private var betaHint = false
+    @State private var betaHintShown = false
+    @State private var betaHintTask: Task<Void, Never>?
     private let settings = ParallaxSettings.shared
     private let tracker = HeadTracker.shared
     private let store = DepthModelStore.shared
@@ -797,8 +713,8 @@ struct ParallaxMovieScreen: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            ParallaxSurface(player: model.player, spatial: settings.spatial && store.state == .ready,
-                            mode: settings.mode, liteBars: settings.liteBars, fill: settings.comfortFill)
+            ParallaxSurface(player: model.player, spatial: settings.spatial && store.state == .ready && !model.dolbyVision,
+                            fill: settings.comfortFill)
                 .ignoresSafeArea()
             // 点画面：叫出 / 收起控件
             Color.clear
@@ -816,6 +732,8 @@ struct ParallaxMovieScreen: View {
                     Spacer(minLength: 8)
                     if showPrompt {
                         modelCard
+                    } else if betaHint {
+                        betaCard
                     } else if comfortHint {
                         comfortCard
                     } else {
@@ -842,42 +760,50 @@ struct ParallaxMovieScreen: View {
         .statusBarHidden()
         .persistentSystemOverlays(.hidden)
         .onChange(of: tracker.status) { maybeComfortHint() }
-        .onChange(of: spatial.mode) { maybeComfortHint() }
-        // 手动换成舒适光学系统：再提一次那句说明
-        .onChange(of: settings.spatial) {
-            if !settings.spatial { comfortHintShown = false }
+        .onChange(of: spatial.mode) {
+            // 深度分层没开成、退回舒适光学系统：测试提示收起，中间那一块让给退回的原因
+            if spatial.mode == .window { hideBetaHint() }
+            maybeBetaHint()
             maybeComfortHint()
         }
-        .onAppear { scheduleHide() }
-        .onDisappear { hideTask?.cancel() }
+        // 手动换成舒适光学系统：再提一次那句说明；手动打开深度分层：再提一次还在测试
+        .onChange(of: settings.spatial) {
+            if settings.spatial {
+                betaHintShown = false
+            } else {
+                comfortHintShown = false
+                hideBetaHint()
+            }
+            maybeBetaHint()
+            maybeComfortHint()
+        }
+        .onChange(of: model.dolbyVision) { dolbyNote() }
+        .onAppear {
+            scheduleHide()
+            dolbyNote()
+        }
+        .onDisappear {
+            hideTask?.cancel()
+            betaHintTask?.cancel()
+        }
     }
 
-    /// 控件反着挪多少（Lite 不追头：不挪）
+    /// 控件反着挪多少
     private var front: CGSize {
-        guard settings.mode == .immersion else { return .zero }
-        let h = settings.head(tracker.offset)
+        let h = tracker.offset
         let k = settings.strength.front
         return CGSize(width: -h.x * k, height: -h.y * k)
     }
 
     private var showPrompt: Bool {
-        settings.mode == .immersion && settings.spatial && store.state != .ready && !promptDismissed
+        settings.spatial && store.state != .ready && !promptDismissed && !model.dolbyVision
     }
 
     private var title: String {
-        switch settings.mode {
-        case .lite:
-            switch spatial.mode {
-            case .preparing: return "Cuven Optics Lite · 正在准备"
-            case .window: return "Cuven Optics Lite · 正常播放"
-            case .spatial, .lite: return "Cuven Optics Lite"
-            }
-        case .immersion:
-            switch spatial.mode {
-            case .spatial, .lite: return "Cuven Optical Immersion"
-            case .preparing: return "Cuven Optical Immersion · 正在准备深度分层"
-            case .window: return "Cuven Optical Immersion · 舒适光学系统"
-            }
+        switch spatial.mode {
+        case .spatial: return "Cuven Optical Immersion"
+        case .preparing: return "Cuven Optical Immersion · 正在准备深度分层"
+        case .window: return "Cuven Optical Immersion · 舒适光学系统"
         }
     }
 
@@ -899,16 +825,11 @@ struct ParallaxMovieScreen: View {
                 .lineLimit(1)
                 .layoutPriority(-1)
             Spacer()
-            // 不在舒适光学系统（深度分层在准备 / 在画，或者在用 Cuven Optics Lite）：一键切回舒适光学系统
-            // （用户要求「允许切回舒适光学系统」；以前要打开设置，从 Lite 回来还得先切模式再选效果）。
+            // 深度分层在准备 / 在画：一键切回舒适光学系统（用户要求「允许切回舒适光学系统」；以前要打开设置）。
             // 切回以后这个位置换成「全屏」，两颗不会同时出现
-            if settings.mode == .lite || spatial.mode == .preparing || spatial.mode == .spatial {
+            if spatial.mode == .preparing || spatial.mode == .spatial {
                 Button {
-                    // 切回来再提示一次那句说明（从 Lite 回来、效果本来就选着舒适光学系统时，settings.spatial 没变，
-                    // 靠 onChange 重置不到——审查发现）
-                    comfortHintShown = false
                     withAnimation(.easeInOut(duration: 0.2)) {
-                        settings.mode = .immersion
                         settings.spatial = false
                     }
                     scheduleHide()
@@ -927,7 +848,7 @@ struct ParallaxMovieScreen: View {
                 .transition(.opacity)
             }
             // 舒适光学系统在画的时候：「全屏」铺满屏幕 / 收回整幅（用户要求「允许在舒适光学时全屏」）
-            if settings.mode == .immersion && spatial.mode == .window {
+            if spatial.mode == .window {
                 Button {
                     settings.comfortFill.toggle()
                     scheduleHide()
@@ -940,11 +861,11 @@ struct ParallaxMovieScreen: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(settings.comfortFill ? "退出全屏" : "全屏")
-                .accessibilityHint(settings.comfortFill ? "整幅画面放回屏幕里" : "画面铺满屏幕，长出来的那一截裁掉")
+                .accessibilityHint(settings.comfortFill ? "整幅画面放回屏幕里" : "舒适光学会将画面铺满屏幕以提供沉浸效果")
                 .transition(.opacity)
             }
             Menu {
-                ParallaxOptions()
+                ParallaxOptions(dolbyVision: model.dolbyVision)
             } label: {
                 Image(systemName: "slider.horizontal.3")
                     .font(.system(size: 16, weight: .semibold))
@@ -959,14 +880,58 @@ struct ParallaxMovieScreen: View {
 
     /// 舒适光学系统开着、头部追踪校准好了：提一句它是怎么来的（用户要求的说法）
     private func maybeComfortHint() {
-        guard !comfortHintShown, settings.mode == .immersion, spatial.mode == .window, tracker.status == .tracking,
-              !showPrompt else { return }
+        guard !comfortHintShown, spatial.mode == .window, tracker.status == .tracking, !showPrompt else { return }
         comfortHintShown = true
         withAnimation(.easeInOut(duration: 0.25)) { comfortHint = true }
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(6))
             withAnimation(.easeInOut(duration: 0.3)) { comfortHint = false }
         }
+    }
+
+    /// 深度分层打开（在准备 / 在画）：提示一次还在测试（用户要求 2026-12-17 的说法），8 秒后收起
+    private func maybeBetaHint() {
+        guard !betaHintShown, settings.spatial, spatial.mode == .preparing || spatial.mode == .spatial else { return }
+        betaHintShown = true
+        withAnimation(.easeInOut(duration: 0.25)) { betaHint = true }
+        betaHintTask?.cancel()
+        betaHintTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(8))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.3)) { betaHint = false }
+        }
+    }
+
+    private func hideBetaHint() {
+        betaHintTask?.cancel()
+        betaHintTask = nil
+        guard betaHint else { return }
+        withAnimation(.easeInOut(duration: 0.2)) { betaHint = false }
+    }
+
+    /// 杜比视界片源、设置里选着深度分层：说一声为什么是舒适光学系统（深度分层不接杜比视界，和以前深度渲染器自己退回时同一句）
+    private func dolbyNote() {
+        guard model.dolbyVision, settings.spatial else { return }
+        SpatialStatus.shared.show("杜比视界片源：先用舒适光学系统")
+    }
+
+    private var betaCard: some View {
+        VStack(spacing: 6) {
+            Text(verbatim: "深度分层*(beta)")
+                .font(.system(size: 15, weight: .semibold))
+            Text("深度分层目前在测试阶段，打开会有画面不稳定和错误产生，并且设备可能会发热。")
+                .font(.system(size: 13))
+                .foregroundStyle(.white.opacity(0.85))
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 14)
+        .frame(maxWidth: 380)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .allowsHitTesting(false)
+        .transition(.opacity)
     }
 
     private var comfortCard: some View {
@@ -993,7 +958,7 @@ struct ParallaxMovieScreen: View {
         VStack(spacing: 10) {
             Text("Cuven Optical Immersion")
                 .font(.system(size: 16, weight: .semibold))
-            Text("按画面里的远近把前景和背景分开：头一动，前后错开，近处的东西像浮在屏幕外面。照 Apple 空间场景的做法，全部在这台设备上算。要先下载一个深度模型（\(DepthModelStore.sizeLabel)，只下载一次）。不想下载可以在设置里换成 Cuven Optics Lite。")
+            Text("按画面里的远近把前景和背景分开：头一动，前后错开，近处的东西像浮在屏幕外面。照 Apple 空间场景的做法，全部在这台设备上算。要先下载一个深度模型（\(DepthModelStore.sizeLabel)，只下载一次）。")
                 .font(.system(size: 13))
                 .foregroundStyle(.white.opacity(0.85))
                 .multilineTextAlignment(.center)
@@ -1215,6 +1180,8 @@ final class ParallaxPlayerHost {
     var currentPlayer: (() -> AVPlayer?)?
     /// 半折面板在用：不开
     var blocked: (() -> Bool)?
+    /// 这部片子是不是杜比视界（PlayerCoordinator 按片源信息、文件名给）：视差那一页的深度分层不接
+    var dolbyVision: (() -> Bool)?
     var onActiveChange: ((Bool) -> Void)?
     private(set) var active = false
 
@@ -1286,6 +1253,7 @@ final class ParallaxPlayerHost {
     func start() {
         guard !active, let vc, let p = currentPlayer?(), !(blocked?() ?? false) else { return }
         active = true
+        model.dolbyHint = { [weak self] in self?.dolbyVision?() ?? false }
         model.bind(p)
         // 同一时间只有一层画面接着播放器（和半折面板一样）：系统播放器那一层先放开
         vc.player = nil

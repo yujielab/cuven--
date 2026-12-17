@@ -594,6 +594,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         vc.modalPresentationStyle = .fullScreen
         vc.onClose = { [weak self] in self?.closedByUser() }
         vc.diagnosticsHUD.diagState = { [weak self] in self?.diagState() ?? PlayerDiagState() }
+        // 视差观影：杜比视界片源不接深度分层（和诊断里同一个判断：片源信息里的 dvProfile，或者文件名写着杜比视界）
+        vc.parallax.dolbyVision = { [weak self] in self?.diagState().dolbyVision ?? false }
         vc.tabletop.model.player = p
         vc.tabletop.model.onNext = { [weak self] in self?.playNext() }
         controller = vc
