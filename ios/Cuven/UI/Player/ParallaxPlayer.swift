@@ -119,6 +119,9 @@ final class ParallaxNote {
 
     func show(_ t: String, seconds: Double = 3) {
         text = t
+        if UIAccessibility.isVoiceOverRunning {
+            UIAccessibility.post(notification: .announcement, argument: t)
+        }
         task?.cancel()
         task = Task { @MainActor in
             try? await Task.sleep(for: .seconds(seconds))
