@@ -21,13 +21,13 @@ extension KeyedDecodingContainer {
     }
     func int(_ key: Key) -> Int? {
         if let i = try? decodeIfPresent(Int.self, forKey: key) { return i }
-        if let d = try? decodeIfPresent(Double.self, forKey: key) { return Int(d) }
+        if let d = try? decodeIfPresent(Double.self, forKey: key) { return Int(exactly: d.rounded(.towardZero)) }
         if let s = try? decodeIfPresent(String.self, forKey: key) { return Int(s) }
         return nil
     }
     func int64(_ key: Key) -> Int64? {
         if let i = try? decodeIfPresent(Int64.self, forKey: key) { return i }
-        if let d = try? decodeIfPresent(Double.self, forKey: key) { return Int64(d) }
+        if let d = try? decodeIfPresent(Double.self, forKey: key) { return Int64(exactly: d.rounded(.towardZero)) }
         return nil
     }
     func double(_ key: Key) -> Double? {
@@ -39,6 +39,18 @@ extension KeyedDecodingContainer {
         if let b = try? decodeIfPresent(Bool.self, forKey: key) { return b }
         if let i = try? decodeIfPresent(Int.self, forKey: key) { return i != 0 }
         return nil
+    }
+}
+
+/// 一个列表里坏了的那一项（null、类型不对）只丢那一项：以前一项解不出来，整个列表（整个片库）都是空的
+fileprivate struct LossyItem<T: Decodable>: Decodable {
+    let value: T?
+    init(from decoder: Decoder) throws { value = try? T(from: decoder) }
+}
+
+extension KeyedDecodingContainer {
+    fileprivate func lossyList<T: Decodable>(_ type: T.Type, _ key: Key) -> [T] {
+        ((try? decodeIfPresent([LossyItem<T>].self, forKey: key)) ?? nil)?.compactMap(\.value) ?? []
     }
 }
 
@@ -84,8 +96,8 @@ struct LibraryPayload: Codable, Sendable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         root = c.str(.root)
-        videos = ((try? c.decode([Video].self, forKey: .videos)) ?? []).filter { !$0.path.isEmpty }
-        folders = ((try? c.decode([LibraryFolder].self, forKey: .folders)) ?? []).filter { !$0.path.isEmpty }
+        videos = c.lossyList(Video.self, .videos).filter { !$0.path.isEmpty }
+        folders = c.lossyList(LibraryFolder.self, .folders).filter { !$0.path.isEmpty }
     }
 }
 
@@ -135,7 +147,7 @@ struct FolderListing: Decodable, Sendable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        items = ((try? c.decode([Item].self, forKey: .items)) ?? []).filter { !$0.path.isEmpty }
+        items = c.lossyList(Item.self, .items).filter { !$0.path.isEmpty }
     }
 }
 
@@ -316,7 +328,7 @@ struct TVPayload: Codable, Sendable {
     enum CodingKeys: String, CodingKey { case series }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        series = ((try? c.decode([Series].self, forKey: .series)) ?? []).filter { !$0.path.isEmpty }
+        series = c.lossyList(Series.self, .series).filter { !$0.path.isEmpty }
     }
 }
 
@@ -343,7 +355,7 @@ struct EpisodesPayload: Codable, Sendable {
     enum CodingKeys: String, CodingKey { case episodes }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        episodes = ((try? c.decode([EpisodeFile].self, forKey: .episodes)) ?? []).filter { !$0.path.isEmpty }
+        episodes = c.lossyList(EpisodeFile.self, .episodes).filter { !$0.path.isEmpty }
     }
 }
 
@@ -375,7 +387,7 @@ struct SeasonPayload: Codable, Sendable {
     enum CodingKeys: String, CodingKey { case episodes }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        episodes = (try? c.decode([SeasonEpisode].self, forKey: .episodes)) ?? []
+        episodes = c.lossyList(SeasonEpisode.self, .episodes)
     }
 }
 
@@ -425,7 +437,7 @@ struct HeroPayload: Codable, Sendable {
     enum CodingKeys: String, CodingKey { case heroes }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        heroes = ((try? c.decode([Hero].self, forKey: .heroes)) ?? []).filter { !$0.path.isEmpty }
+        heroes = c.lossyList(Hero.self, .heroes).filter { !$0.path.isEmpty }
     }
 }
 

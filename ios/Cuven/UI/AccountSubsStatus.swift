@@ -73,6 +73,7 @@ struct SubsStatusRow: View {
     let probe: SubsStatusProbe
     @ScaledMetric(relativeTo: .title3) private var iconSize: CGFloat = 21
     @ScaledMetric(relativeTo: .title3) private var iconColumn: CGFloat = AccountMetrics.iconColumn
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let look = SubsStatusLook(probe.outcome)
@@ -101,11 +102,11 @@ struct SubsStatusRow: View {
                                     .tint(.white)
                             } else if probe.outcome != nil {
                                 SubsStatusBadge(text: look.badge, color: look.color)
-                                    .transition(.opacity.combined(with: .scale(scale: 0.9)))
+                                    .transition(reduceMotion ? AnyTransition.opacity : AnyTransition.opacity.combined(with: .scale(scale: 0.9)))
                             }
                         }
                         .frame(minWidth: 44, minHeight: 26, alignment: .trailing)
-                        .animation(DSMotion.snap, value: probe.checking)
+                        .animation(DSMotion.adapt(DSMotion.snap, reduce: reduceMotion), value: probe.checking)
                     }
                     Text(probe.outcome == nil ? "正在检测…" : look.detail)
                         .font(.subheadline)
@@ -124,7 +125,7 @@ struct SubsStatusRow: View {
         .sensoryFeedback(look.isGood ? .success : .warning, trigger: probe.rechecks)
         .accessibilityLabel("智能字幕")
         .accessibilityValue(probe.outcome == nil ? "正在检测" : "\(look.badge)，\(look.detail)")
-        .accessibilityHint("重新检测")
+        .accessibilityHint("重新检测智能字幕的状态")
         .accessibilityIdentifier("account-subs-status")
         .task { if probe.outcome == nil { await probe.load(fresh: false) } }
     }

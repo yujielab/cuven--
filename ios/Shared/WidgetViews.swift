@@ -43,22 +43,26 @@ struct CuvenWidgetView: View {
     var morphing = false
 
     @Environment(\.colorScheme) private var scheme
+    /// 主屏幕「着色 / 透明」样式（accented）：系统把不是图片的东西都按透明度画成一种颜色，
+    /// 压暗大画面的黑色渐变、小图的投影会变成一层白雾，灰色占位块会变成实心亮块：这几样在这种样式下拿掉 / 压淡
+    @Environment(\.widgetRenderingMode) private var renderingMode
 
     private static let fallbackURL = URL(string: "cuven://")!
 
     var body: some View {
         let p = CuvenWidgetPalette(dark: scheme == .dark)
+        let accented = renderingMode == .accented
         Group {
             if shelf.items.isEmpty {
                 empty(p)
             } else {
-                arranged(p)
+                arranged(p, accented: accented)
             }
         }
         .frame(width: size.width, height: size.height, alignment: .topLeading)
     }
 
-    private func arranged(_ p: CuvenWidgetPalette) -> some View {
+    private func arranged(_ p: CuvenWidgetPalette, accented: Bool) -> some View {
         let items = Array(shelf.items.prefix(WidgetArrangement.maxItems))
         // 第一部的字标：大号、特大的大画面上代替片名
         let logo = items.first.flatMap { WidgetStore.image($0.logo) }
@@ -71,9 +75,11 @@ struct CuvenWidgetView: View {
                 if morphing || piece.visible > 0 {
                     WidgetArt(image: WidgetStore.image(item.image),
                               heroImage: index == 0 ? WidgetStore.image(item.hero) : nil,
-                              radius: piece.radius, hero: piece.hero, placeholder: p.placeholder, stroke: p.stroke)
+                              radius: piece.radius, hero: piece.hero,
+                              placeholder: accented ? Color.white.opacity(0.12) : p.placeholder, stroke: p.stroke,
+                              scrim: !accented)
                         .frame(width: piece.art.width, height: piece.art.height)
-                        .shadow(color: Color.black.opacity((p.dark ? 0.3 : 0.14) * Double(1 - piece.hero)),
+                        .shadow(color: Color.black.opacity(accented ? 0 : (p.dark ? 0.3 : 0.14) * Double(1 - piece.hero)),
                                 radius: 5 * plan.unit, y: 2 * plan.unit)
                         .offset(x: piece.art.minX, y: piece.art.minY)
                         .opacity(piece.visible)
@@ -101,10 +107,13 @@ struct CuvenWidgetView: View {
                         .frame(width: max(1, piece.text.width), alignment: .leading)
                         .offset(x: piece.text.minX, y: piece.text.minY)
                         .opacity(piece.visible)
+                        // 中号往上：读屏读下面那块可以点的（片名 + 灰字），这里不再读一遍
+                        .accessibilityHidden(!morphing && family != .systemSmall)
                 }
             }
             // 右上角的字标（代替 Apple tv 标）
             WidgetMark(size: plan.mark.size, hero: plan.mark.hero, dark: p.dark)
+                .unredacted()
                 .frame(width: max(1, plan.mark.trailing), alignment: .trailing)
                 .offset(y: plan.mark.top)
                 .accessibilityHidden(true)
@@ -115,6 +124,7 @@ struct CuvenWidgetView: View {
                         Link(destination: item.url ?? Self.fallbackURL) {
                             Color.white.opacity(0.001)
                         }
+                        .accessibilityLabel(Text(verbatim: item.line.isEmpty ? item.title : "\(item.title)，\(item.line)"))
                         .frame(width: tap.width, height: tap.height)
                         .offset(x: tap.minX, y: tap.minY)
                     }
@@ -131,13 +141,14 @@ struct CuvenWidgetView: View {
         let k = min(size.width, size.height) / 158
         return VStack(alignment: .leading, spacing: 4 * k) {
             WidgetMark(size: 16 * k, hero: 0, dark: p.dark)
+                .unredacted()
                 .frame(maxWidth: .infinity, alignment: .trailing)
                 .accessibilityHidden(true)
             Spacer(minLength: 0)
-            Text("打开 Cuven 开始看片")
+            Text("还没有在看的影片")
                 .font(.system(size: 15 * k, weight: .semibold))
                 .foregroundStyle(p.title)
-            Text("没看完的电影和剧集会显示在这里")
+            Text("在 Cuven 里开始播放，就会显示在这里。")
                 .font(.system(size: 11 * k, weight: .semibold))
                 .foregroundStyle(p.secondary)
         }
@@ -359,6 +370,8 @@ private struct WidgetArt: View, Animatable {
     var hero: CGFloat
     let placeholder: Color
     let stroke: Color
+    /// 大画面下半截压暗（着色样式下不画，见 CuvenWidgetView.renderingMode）
+    var scrim = true
 
     var animatableData: AnimatablePair<CGFloat, CGFloat> {
         get { AnimatablePair(radius, hero) }
@@ -391,8 +404,10 @@ private struct WidgetArt: View, Animatable {
                 }
             }
             .overlay {
-                LinearGradient(colors: [Color.black.opacity(0.08), Color.black.opacity(0.72)], startPoint: .top, endPoint: .bottom)
-                    .opacity(h)
+                if scrim {
+                    LinearGradient(colors: [Color.black.opacity(0.08), Color.black.opacity(0.72)], startPoint: .top, endPoint: .bottom)
+                        .opacity(h)
+                }
             }
             .clipShape(shape)
             .overlay(shape.strokeBorder(stroke.opacity(1 - h), lineWidth: 0.5))

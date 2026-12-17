@@ -27,7 +27,7 @@ final class PlayerVideoNotice {
         card.isAccessibilityElement = true
         card.accessibilityTraits = .staticText
 
-        icon.image = UIImage(systemName: "eye.slash")
+        icon.image = UIImage(systemName: "video.slash")
         icon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(textStyle: .headline)
         icon.tintColor = .secondaryLabel
         icon.setContentHuggingPriority(.required, for: .horizontal)
@@ -37,7 +37,7 @@ final class PlayerVideoNotice {
         title.adjustsFontForContentSizeCategory = true
         title.textColor = .label
 
-        detail.text = "此设备不支持这部影片的视频格式，只能播放声音。"
+        detail.text = "此设备不支持这部影片的视频格式。声音会照常播放。"
         detail.font = .preferredFont(forTextStyle: .subheadline)
         detail.adjustsFontForContentSizeCategory = true
         detail.textColor = .secondaryLabel
@@ -55,6 +55,9 @@ final class PlayerVideoNotice {
         overlay.addSubview(card)
         card.overrideUserInterfaceStyle = .dark
 
+        // 放在图标下面是「最好」，不是「必须」：横着的矮屏、字放大时卡片放不下，就往上挪（底边和左右不让）
+        let belowIcon = card.topAnchor.constraint(equalTo: overlay.centerYAnchor, constant: 72)
+        belowIcon.priority = .defaultHigh
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: card.contentView.leadingAnchor, constant: 16),
             stack.trailingAnchor.constraint(equalTo: card.contentView.trailingAnchor, constant: -16),
@@ -62,7 +65,8 @@ final class PlayerVideoNotice {
             stack.bottomAnchor.constraint(equalTo: card.contentView.bottomAnchor, constant: -12),
             card.centerXAnchor.constraint(equalTo: overlay.centerXAnchor),
             // QuickTime 图标在画面正中：卡片放在它下面，不挡住它
-            card.topAnchor.constraint(equalTo: overlay.centerYAnchor, constant: 72),
+            belowIcon,
+            card.topAnchor.constraint(greaterThanOrEqualTo: overlay.safeAreaLayoutGuide.topAnchor, constant: 20),
             card.widthAnchor.constraint(lessThanOrEqualToConstant: 380),
             card.leadingAnchor.constraint(greaterThanOrEqualTo: overlay.safeAreaLayoutGuide.leadingAnchor, constant: 20),
             card.trailingAnchor.constraint(lessThanOrEqualTo: overlay.safeAreaLayoutGuide.trailingAnchor, constant: -20),
