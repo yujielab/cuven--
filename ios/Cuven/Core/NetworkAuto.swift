@@ -28,7 +28,7 @@ struct NetworkPath: Equatable, Codable, Sendable {
 
     /// 账户页那一行写的网络名
     var label: String {
-        guard online else { return "未连接网络" }
+        guard online else { return "未接入互联网" }
         switch kind {
         case .wifi: return expensive ? "个人热点" : "Wi‑Fi"
         case .wired: return "有线网络"

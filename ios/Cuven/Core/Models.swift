@@ -561,7 +561,7 @@ enum FilmCategory: String, CaseIterable, Hashable, Sendable {
     func blurb(year: Int?) -> String {
         guard let year else { return blurb }
         return playable ? "片库中 \(year) 年上映的全部\(kind)，新加入的在前。"
-            : "影片库里 \(year) 年上映、片库中还没有的\(kind)，点开可以申请添加。"
+            : "\(year) 年上映、片库中还没有的\(kind)。轻点即可申请添加。"
     }
     var series: Bool { self == .playableSeries || self == .requestableSeries }
     /// 影片库索引的类别（/app/catalog 的 src）
