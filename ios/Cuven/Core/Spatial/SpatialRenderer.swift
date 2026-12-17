@@ -111,6 +111,8 @@ struct SSDraw {
     var crop: SIMD4<Float>
     /// 注视点渲染：注视点（像素）、全清晰的半径、降到最低的半径（和 SpatialScene.metal 的 SSDraw.fovea 一一对应）
     var fovea: SIMD4<Float>
+    /// x 景深增强的强度（0…1），yzw 没用
+    var pop: SIMD4<Float>
 }
 
 /// 片源的 YUV 怎么换成 RGB
@@ -290,6 +292,8 @@ final class SpatialDepth: @unchecked Sendable {
         /// 这张深度对应片源里的哪一块（去掉烧进去的黑边）
         let crop: SIMD4<Float>
         let cut: Bool
+        /// 镜头在动多少（亮度小图上和上一张差几格，切镜头时 0）：视差观影的「轻微浮动」按它减弱
+        let motion: Float
     }
 
     private struct Slot {
@@ -507,6 +511,7 @@ final class SpatialDepth: @unchecked Sendable {
         // 两次深度隔了 3 帧以上（跟不上、降频）时画面本来就差得多，门槛放宽到 0.7
         let luma = Self.lumaThumb(frame, crop: crop, tenBit: color.tenBit)
         let match = Self.lumaMatch(luma, lastLuma)
+        let filmMotion: Float = match.map { (Float($0.dx) * Float($0.dx) + Float($0.dy) * Float($0.dy)).squareRoot() } ?? 0
         var cut = !haveRange || previous == nil
         if !cut, thumb.count == stats.thumb.count, !thumb.isEmpty {
             var diff: Float = 0
@@ -743,7 +748,8 @@ final class SpatialDepth: @unchecked Sendable {
 
         previous = slot.low
         let result = Result(pts: pts, depth: slot.depth, back: slot.back, color: slot.color, range: slot.range, glow: slot.glow,
-                            soft: slot.soft, plateau: slot.plateau, plane: plane, crop: crop, cut: cut)
+                            soft: slot.soft, plateau: slot.plateau, plane: plane, crop: crop, cut: cut,
+                            motion: cut ? 0 : filmMotion)
         let holders = planes.holders
         cb.addCompletedHandler { b in
             // 片源帧和它的纹理撑到 GPU 用完
@@ -1129,6 +1135,12 @@ final class SpatialRenderer {
     private var fitNorm: CGRect?
     /// 眼睛这会儿看着屏幕哪（0…1；不管盯没盯住）：注视点渲染跟着它，没有就在画面中间
     private var lookView: CGPoint?
+    /// 景深增强多强（0…1，按强度设置）
+    private var popAmount: Float = 0
+    /// 片子这会儿：上一次切镜头的时刻、镜头运动量（平滑过）——「轻微浮动」按它减弱
+    private var filmSeenPts: Double = -1
+    private var filmCutAt: CFTimeInterval = 0
+    private var filmMotion: Float = 0
     private var flat: (any MTLTexture)?
     private var reportStart: CFTimeInterval = 0
     private var reportDepths = 0
@@ -1271,9 +1283,10 @@ final class SpatialRenderer {
 
     /// 显示链的一帧：取帧、排深度、画。head：头的偏移（已按设置反过向），closeness：凑近多少（1 − 远近），amount：视差量
     func tick(host: CFTimeInterval, dt: CFTimeInterval, frame: CFTimeInterval, head: CGPoint, closeness: CGFloat, amount: CGFloat,
-              debug: Bool, bounds: CGRect, scale: CGFloat, gaze: CGPoint? = nil, look: CGPoint? = nil) {
+              debug: Bool, bounds: CGRect, scale: CGFloat, gaze: CGPoint? = nil, look: CGPoint? = nil, pop: CGFloat = 0) {
         gazeView = gaze
         lookView = look
+        popAmount = Float(max(0, min(1, pop)))
         guard modelReady, let output else { return }
         if frame > 0.002, frame < 0.1, abs(frame - frameDuration) > 0.0005 {
             frameDuration = frame
@@ -1305,6 +1318,11 @@ final class SpatialRenderer {
         submit(now: now, throttled: thermal == .serious)
         guard index != nil, let shown = frames.first else { return }
         let r = depthFor(shown.pts)
+        if let r, r.pts != filmSeenPts {
+            filmSeenPts = r.pts
+            if r.cut { filmCutAt = now }
+            filmMotion += (r.motion - filmMotion) * 0.3
+        }
         let want: Float = r == nil ? 0 : 1
         depthMix += (want - depthMix) * Float(1 - exp(-max(0, dt) / 0.18))
         if let r {
@@ -1537,6 +1555,15 @@ final class SpatialRenderer {
         depth.reset()
     }
 
+    /// 片子这会儿静不静（0…1）：刚切过镜头（1.2 秒里）、镜头在大幅运动时小。视差观影的「轻微浮动」乘上它：
+    /// 片子自己在动的时候不再额外晃
+    func filmCalm(at host: CFTimeInterval) -> CGFloat {
+        let sinceCut = host - filmCutAt
+        let cutK = CGFloat(min(1, max(0, (sinceCut - 0.2) / 1.0)))
+        let motionK = CGFloat(1 - min(1, max(0, (filmMotion - 0.3) / 1.2)))
+        return cutK * motionK
+    }
+
     /// 屏幕所在的深度（0 远 … 1 近）：放在偏远处——背景大致稳在屏幕里，近处的东西反着走、浮在屏幕外面
     nonisolated static let screenPlane: Float = 0.35
     /// 比屏幕近的那一段柔和地收多少（tanh 的 k）：离得最近的东西不会一挪就露出一大片
@@ -1605,7 +1632,8 @@ final class SpatialRenderer {
                        flags: SIMD4(0.12, minify, 1, blurBand),
                        extra: SIMD4(foot.x, foot.y, 0.55, 5),
                        crop: cr,
-                       fovea: fovea)
+                       fovea: fovea,
+                       pop: SIMD4(popAmount, 0, 0, 0))
         enc.setRenderPipelineState(pipeline)
         enc.setFragmentBytes(&d, length: MemoryLayout<SSDraw>.stride, index: 0)
         enc.setFragmentTexture(planes.y, index: 0)

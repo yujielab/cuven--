@@ -65,6 +65,15 @@ enum ParallaxStrength: String, CaseIterable, Identifiable {
         case .immersive: 0.18
         }
     }
+    /// 景深增强多强（深度分层：近处多一点局部对比和饱和、远处空气透视、近物旁的接触阴影；SpatialScene.metal）
+    var pop: CGFloat {
+        switch self {
+        case .low: 0.4
+        case .mid: 0.6
+        case .high: 0.8
+        case .immersive: 1.0
+        }
+    }
     /// 浮在玻璃前面的控件反着挪多少点
     var front: CGFloat {
         switch self {
@@ -90,6 +99,8 @@ final class ParallaxSettings {
     var showDepth: Bool { didSet { save() } }
     /// 舒适光学系统「全屏」（用户要求 2026-12-17「允许在舒适光学时全屏」）：画面铺满屏幕、不留黑边，长出来的那一截裁掉
     var comfortFill: Bool { didSet { save() } }
+    /// 轻微浮动（用户问「怎么让3D感更强 在手不动和头不动的情况下」）：头和手机都静着时，视点慢慢转一个小圈；默认开
+    var drift: Bool { didSet { save() } }
 
     private static let key = "cuven_parallax"
     /// 设置的版本：2 起有「沉浸」档，旧版存的强度换成沉浸一次（用户要求全沉浸）
@@ -102,11 +113,12 @@ final class ParallaxSettings {
         spatial = d["spatial"] as? Bool ?? true
         showDepth = d["showDepth"] as? Bool ?? false
         comfortFill = d["comfortFill"] as? Bool ?? false
+        drift = d["drift"] as? Bool ?? true
     }
 
     private func save() {
         UserDefaults.standard.set(["v": Self.version, "strength": strength.rawValue, "spatial": spatial, "showDepth": showDepth,
-                                   "comfortFill": comfortFill],
+                                   "comfortFill": comfortFill, "drift": drift],
                                   forKey: Self.key)
     }
 }
@@ -135,6 +147,12 @@ final class ParallaxVideoView: UIView {
     private var lastRateCheck: CFTimeInterval = 0
     private var cur = CGPoint.zero
     private var curZ: CGFloat = 1
+    /// 轻微浮动：上一帧的头、头和手机动得多快（平滑过，每秒）、静了多久、浮动用多少（0…1）、浮动走到哪了
+    private var lastAim = CGPoint.zero
+    private var motionLevel: CGFloat = 0
+    private var stillFor: CFTimeInterval = 0
+    private var driftWeight: CGFloat = 0
+    private var driftClock: CFTimeInterval = 0
     private weak var player: AVPlayer?
     private var spatial: SpatialRenderer?
     private var spatialLive = false
@@ -374,10 +392,12 @@ final class ParallaxVideoView: UIView {
     fileprivate func step(_ dt: CFTimeInterval, target: CFTimeInterval, frame: CFTimeInterval) {
         let t = HeadTracker.shared
         let k = CGFloat(1 - exp(-dt / 0.015))
-        // 按这一帧上屏的时刻推过的头部位置（HeadTracker：头按速度往前推、手机转到哪用陀螺仪的）；静着时的小抖动压掉
-        let aim = Self.deadZone(t.predictedOffset(at: target))
-        cur.x += (aim.x - cur.x) * k
-        cur.y += (aim.y - cur.y) * k
+        // 按这一帧上屏的时刻推过的头部位置（HeadTracker：头按速度往前推、手机转到哪用陀螺仪的）；静着时的小抖动压掉，
+        // 追踪越稳死区越小。头和手机都静着时再加上轻微浮动
+        let aim = Self.deadZone(t.predictedOffset(at: target), radius: Self.deadRadius(t.source))
+        let goal = drift(aim, dt: dt, at: target)
+        cur.x += (goal.x - cur.x) * k
+        cur.y += (goal.y - cur.y) * k
         curZ += (t.distance - curZ) * k
         if target - lastRateCheck > 2 {
             lastRateCheck = target
@@ -393,7 +413,7 @@ final class ParallaxVideoView: UIView {
             let s = ParallaxSettings.shared
             let scale = window?.windowScene?.screen.nativeScale ?? contentScaleFactor
             r.tick(host: target, dt: dt, frame: frame, head: cur, closeness: 1 - curZ, amount: s.strength.depthAmount,
-                   debug: s.showDepth, bounds: bounds, scale: scale, gaze: t.gazeForRender(), look: t.gazeNow())
+                   debug: s.showDepth, bounds: bounds, scale: scale, gaze: t.gazeForRender(), look: t.gazeNow(), pop: s.strength.pop)
         }
         guard !spatialLive else { return }
         CATransaction.begin()
@@ -402,13 +422,45 @@ final class ParallaxVideoView: UIView {
         CATransaction.commit()
     }
 
-    /// 软死区：0.06 以内按 smoothstep 压小（头静着时的细小抖动不带着画面晃），再往外照常
-    private static func deadZone(_ p: CGPoint) -> CGPoint {
+    /// 软死区：radius 以内按 smoothstep 压小（头静着时的细小抖动不带着画面晃），再往外照常
+    private static func deadZone(_ p: CGPoint, radius: CGFloat) -> CGPoint {
         func f(_ v: CGFloat) -> CGFloat {
-            let k = min(1, abs(v) / 0.06)
+            let k = min(1, abs(v) / radius)
             return v * k * k * (3 - 2 * k)
         }
         return CGPoint(x: f(p.x), y: f(p.y))
+    }
+
+    /// 死区按追踪有多稳定：原深感 0.02（约 2.4 毫米）、面部追踪 0.035、摄像头关键点 0.06（以前一律 0.06）。
+    /// 人从来不是完全不动的，头自然晃的那几毫米在稳的追踪上也带出一点真的视差，画面是「活的」
+    private static func deadRadius(_ source: HeadTracker.Source?) -> CGFloat {
+        switch source {
+        case .some(.trueDepth): 0.02
+        case .some(.faceTracking): 0.035
+        default: 0.06
+        }
+    }
+
+    /// 轻微浮动（用户问「怎么让3D感更强 在手不动和头不动的情况下」）：头和手机都静了 2 秒，视点慢慢转一个小圈
+    /// （左右 9 秒、上下 13 秒一个来回，相当于头挪 2–3 厘米），近处、远处的层彼此滑开，人不动也看得出远近（动态深度效应；
+    /// iOS 26 空间场景打开时那一下轻轻的晃动也是这个道理）。一动就淡掉（0.25 秒）、交回真的追踪；静下来再慢慢淡入（1.2 秒）。
+    /// 刚切过镜头、镜头在大幅运动时按 SpatialRenderer.filmCalm 减弱；系统「减弱动态效果」开着时不浮；舒适光学系统（整幅一层）只浮一半
+    private func drift(_ aim: CGPoint, dt: CFTimeInterval, at host: CFTimeInterval) -> CGPoint {
+        let speed = hypot(aim.x - lastAim.x, aim.y - lastAim.y) / CGFloat(max(dt, 1e-3))
+        lastAim = aim
+        motionLevel += (speed - motionLevel) * CGFloat(1 - exp(-dt / 0.25))
+        stillFor = motionLevel < 0.06 ? stillFor + dt : 0
+        let want = ParallaxSettings.shared.drift && !UIAccessibility.isReduceMotionEnabled && stillFor > 2
+        let goalWeight: CGFloat = want ? (spatial?.filmCalm(at: host) ?? 1) : 0
+        let tau: CFTimeInterval = goalWeight > driftWeight ? 1.2 : 0.25
+        driftWeight += (goalWeight - driftWeight) * CGFloat(1 - exp(-dt / tau))
+        guard driftWeight > 0.001 else { return aim }
+        driftClock += dt
+        let amp: CGFloat = spatialLive ? 1 : 0.5
+        let phase = driftClock * 2 * Double.pi
+        let dx = 0.22 * CGFloat(sin(phase / 9)) * driftWeight * amp
+        let dy = 0.10 * CGFloat(sin(phase / 13 + 1.1)) * driftWeight * amp
+        return CGPoint(x: aim.x + dx, y: aim.y + dy)
     }
 
     private func apply() {
@@ -526,6 +578,10 @@ struct ParallaxOptions: View {
     var body: some View {
         Picker("强度", selection: Binding(get: { settings.strength }, set: { settings.strength = $0 })) {
             ForEach(ParallaxStrength.allCases) { Text($0.title).tag($0) }
+        }
+        Toggle(isOn: Binding(get: { settings.drift }, set: { settings.drift = $0 })) {
+            Text("轻微浮动")
+            Text("头和手都不动时，画面轻轻浮动，远近更明显")
         }
         effect
         if spatial.mode == .window {
