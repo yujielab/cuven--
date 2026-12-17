@@ -296,6 +296,7 @@ final class Precache {
     @ObservationIgnored private var retryTask: Task<Void, Never>?
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private var wakeWaiters: [CheckedContinuation<Void, Never>] = []
+    @ObservationIgnored private var wakeGeneration = 0
     /// 播放器开着（.cuvenPlayerPresented 到 .cuvenPlayerClosed）：后台下载让路
     @ObservationIgnored private var playerUp = false
     /// 代理正在边转边存的（后台不再排这几个）
@@ -609,10 +610,14 @@ final class Precache {
     /// 系统为后台下载叫醒了 App（CuvenApp 的 backgroundTask）：接上会话、等它把结果交完（最多 25 秒），再排下一截
     func handleBackgroundWake() async {
         boot()
+        wakeGeneration &+= 1
+        let gen = wakeGeneration
         await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
             wakeWaiters.append(c)
             Task { @MainActor in
                 try? await Task.sleep(nanoseconds: 25_000_000_000)
+                // 上一次叫醒留下的计时到了：不放走这一次的（不然这一次没等结果就去排下一截）
+                guard self.wakeGeneration == gen else { return }
                 self.releaseWaiters()
             }
         }
@@ -1383,7 +1388,9 @@ enum PrecacheNotice {
 
     static func ready(id: String, title: String) {
         let c = UNMutableNotificationContent()
-        c.body = "《\(title)》现已可供观看，预先品质处理已经完成。"
+        // 标题说结果、正文说做完了什么（以前一句里混着两件事，「预先品质处理」也和按钮上的「预先画面质量处理」不是一个说法）
+        c.title = "《\(title)》现已可供观看"
+        c.body = "「预先画面质量处理」已完成。"
         // 响铃、弹横幅（用户要求 2026-12-16「…那条『现已可供观看』的通知会响铃、弹横幅 维持」：先改成静默的那一版退回来了）
         c.sound = .default
         c.threadIdentifier = "precache"
