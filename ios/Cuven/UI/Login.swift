@@ -140,6 +140,10 @@ final class LoginFlow {
 
     private func set(_ p: Pane, _ text: String, _ tone: Tone = .plain) {
         statuses[p] = Status(text: text, tone: tone)
+        // 旁白看不到状态行的颜色：出错、成功的那一句直接读出来（打字时的灰字提示不读，免得一直打断）
+        if tone == .bad || tone == .good, !text.isEmpty, UIAccessibility.isVoiceOverRunning {
+            UIAccessibility.post(notification: .announcement, argument: text)
+        }
     }
 
     private func request(_ f: LoginFocus?, after delay: Double = 0) {
@@ -207,7 +211,7 @@ final class LoginFlow {
         lastResolved = raw
         if raw.isEmpty { set(.signin, ""); return }
         // 登录名只用电子邮件（用户要求）；邮箱还没打完就别去查，否则一路「未找到账户」闪个不停
-        if !raw.contains("@") { set(.signin, "请输入账户的电子邮件地址"); return }
+        if !raw.contains("@") { set(.signin, "输入账户的电子邮件地址。"); return }
         if !Self.isEmail(raw) { set(.signin, "继续输入电子邮件…"); return }
         set(.signin, "正在查找账户…")
         Task { await resolve(raw.lowercased(), seq: my, focusNext: focusNext) }
@@ -218,15 +222,15 @@ final class LoginFlow {
         guard my == seq else { return }
         switch r {
         case .failure(let f):
-            set(.signin, f.isNetwork ? "无法连接账户服务，请检查网络" : f.message, .bad)
+            set(.signin, f.isNetwork ? "无法连接账户服务。请检查网络连接后重试。" : f.message, .bad)
         case .success(let found):
             guard found.exists else {
                 // 用户要求「不允许主动创建账户」：查不到只说找不到，没有资格的去落地页申请早期预览访问
-                set(.signin, "未找到此账户，还没有资格可回首页申请早期预览访问", .bad)
+                set(.signin, "未找到此账户。没有账户的话，可以返回首页申请早期访问。", .bad)
                 return
             }
             if found.disabled == true {
-                set(.signin, "此账户已停用", .bad)
+                set(.signin, "此账户已停用。", .bad)
                 return
             }
             user = found.name ?? ""
@@ -237,7 +241,7 @@ final class LoginFlow {
                 notice = nil
                 set(.signin, n, .bad)
             } else {
-                set(.signin, user.isEmpty ? "找到账户，请输入密码" : "以 \(user) 的身份登录", .found)
+                set(.signin, user.isEmpty ? "输入密码以登录。" : "以 \(user) 的身份登录", .found)
             }
             if focusNext { request(.password) }
         }
@@ -275,11 +279,11 @@ final class LoginFlow {
         case .failure(let f):
             switch f.code {
             case "wrong_credentials":
-                set(.signin, "密码不正确，请重试", .bad)
+                set(.signin, "密码不正确。请再试一次。", .bad)
                 request(.password)
-            case "account_disabled": set(.signin, "此账户已停用", .bad)
-            case "rate_limited": set(.signin, "尝试太多次了，请稍后再试", .bad)
-            default: set(.signin, f.isNetwork ? "无法连接账户服务，请检查网络" : f.message, .bad)
+            case "account_disabled": set(.signin, "此账户已停用。", .bad)
+            case "rate_limited": set(.signin, "尝试次数过多。请稍后再试。", .bad)
+            default: set(.signin, f.isNetwork ? "无法连接账户服务。请检查网络连接后重试。" : f.message, .bad)
             }
             Haptics.error()
         }
@@ -300,18 +304,18 @@ final class LoginFlow {
         case .biometric(.cancelled):
             set(.signin, "已取消\(bio) 验证")
         case .biometric(.failed):
-            set(.signin, "\(bio) 验证未通过", .bad)
+            set(.signin, "\(bio) 验证未通过。请再试一次。", .bad)
         case .biometric:
-            set(.signin, "\(bio) 不可用，请输入密码登录", .bad)
+            set(.signin, "\(bio) 不可用。请使用密码登录。", .bad)
             faceIDUnavailable = true
         case .expired:
             // 停着的登录在后端已经没了（别处登出了它、改过密码、太久没用）：这次用密码，登录后可以重新开
             account.disableFaceID()
             faceIDUnavailable = true
-            set(.signin, "\(bio) 登录已失效，请输入密码登录", .bad)
+            set(.signin, "\(bio) 登录已过期。请使用密码登录。", .bad)
             request(.password)
         case .failed(let f):
-            set(.signin, f.isNetwork ? "无法连接账户服务，请检查网络" : f.message, .bad)
+            set(.signin, f.isNetwork ? "无法连接账户服务。请检查网络连接后重试。" : f.message, .bad)
         }
     }
 
@@ -325,7 +329,7 @@ final class LoginFlow {
     var emailTitle: String { intent == .forgot ? "重设密码" : "电子邮件登录" }
 
     var emailSubtitle: String {
-        intent == .forgot ? "验证账户的电子邮件后，即可设定新密码" : "我们将发送 6 位验证码到账户的电子邮件，验证后直接登录"
+        intent == .forgot ? "验证账户的电子邮件后，即可设定新密码。" : "6 位验证码将发送到账户的电子邮件，验证后即可登录。"
     }
 
     var verifyTitle: String { intent == .forgot ? "验证" : "验证并登录" }
@@ -372,18 +376,18 @@ final class LoginFlow {
         }
         switch await SecurityAPI.lookup(email) {
         case .failure(let f):
-            fail(f.isNetwork ? "网络错误，请稍后再试" : f.message)
+            fail(f.isNetwork ? "无法连接账户服务。请检查网络连接后重试。" : f.message)
             return
         case .success(let found):
-            if !found.exists { fail("未找到使用此电子邮件的账户"); return }
-            if found.disabled == true { fail("此账户已停用"); return }
+            if !found.exists { fail("未找到使用此电子邮件的账户。"); return }
+            if found.disabled == true { fail("此账户已停用。"); return }
         }
         set(.email, "正在发送验证码…")
         let r = await SecurityAPI.sendCode(email: email, purpose: intent == .forgot ? "reset" : "login")
         busy = false
         spinning = nil
         if case .failure(let f) = r {
-            set(.email, f.code == "rate_limited" ? "发送太频繁了，请稍后再试" : (f.isNetwork ? "网络错误，请稍后再试" : f.message), .bad)
+            set(.email, f.code == "rate_limited" ? "发送次数过多。请稍后再试。" : (f.isNetwork ? "无法连接账户服务。请检查网络连接后重试。" : f.message), .bad)
             return
         }
         otpEmail = email
@@ -428,14 +432,14 @@ final class LoginFlow {
         spinning = nil
         switch r {
         case .failure(let f):
-            var msg = f.isNetwork ? "验证失败，请检查网络后重试" : f.message
+            var msg = f.isNetwork ? "无法连接账户服务。请检查网络连接后重试。" : f.message
             switch f.code {
             case "wrong_code":
-                msg = "验证码不正确，请重新输入"
-                if let left = f.attemptsLeft, left <= 2 { msg += "（还可尝试 \(left) 次）" }
-            case "expired": msg = "验证码已过期，请重新发送"
-            case "too_many_attempts": msg = "尝试次数过多，请重新发送验证码"
-            case "account_disabled": msg = "此账户已停用"
+                msg = "验证码不正确。请再试一次。"
+                if let left = f.attemptsLeft, left <= 2 { msg += "还可以尝试 \(left) 次。" }
+            case "expired": msg = "验证码已过期。请轻点「重新发送」。"
+            case "too_many_attempts": msg = "尝试次数过多。请轻点「重新发送」获取新的验证码。"
+            case "account_disabled": msg = "此账户已停用。"
             default: break
             }
             set(.code, msg, .bad)
@@ -464,11 +468,11 @@ final class LoginFlow {
         set(.code, "正在重新发送…")
         let r = await SecurityAPI.sendCode(email: otpEmail, purpose: intent == .forgot ? "reset" : "login")
         if case .failure(let f) = r {
-            set(.code, f.code == "rate_limited" ? "发送太频繁了，请稍后再试" : "重新发送失败", .bad)
+            set(.code, f.code == "rate_limited" ? "发送次数过多。请稍后再试。" : "无法发送验证码。请稍后再试。", .bad)
             resending = false
             return
         }
-        set(.code, "验证码已重新发送")
+        set(.code, "新的验证码已发送。")
         code = ""
         codeError = false
         lastTried = ""
@@ -516,7 +520,7 @@ final class LoginFlow {
     /// 边打边核对（网页版 pwValidate：提示是灰字，不是红字）
     private func pwValidate() {
         if !pw1.isEmpty, let issue = PasswordRule.issue(pw1) { set(.password, issue) }
-        else if !pw2.isEmpty && pw1 != pw2 { set(.password, "两次输入的密码不一致") }
+        else if !pw2.isEmpty && pw1 != pw2 { set(.password, "两次输入的密码不一致。") }
         else { set(.password, "") }
     }
 
@@ -535,9 +539,9 @@ final class LoginFlow {
             succeed(t, method: "reset")
         case .failure(let f):
             switch f.code {
-            case "bad_ticket": set(.password, "验证已过期，请返回重新获取验证码", .bad)
+            case "bad_ticket": set(.password, "验证已过期。请返回并重新获取验证码。", .bad)
             case "weak_password": set(.password, f.message, .bad)
-            default: set(.password, f.isNetwork ? "网络连接异常。请重试。" : "保存失败，请重试", .bad)
+            default: set(.password, f.isNetwork ? "无法连接账户服务。请检查网络连接后重试。" : "无法保存新密码。请再试一次。", .bad)
             }
         }
     }
@@ -554,7 +558,7 @@ final class LoginFlow {
     private func openFace() {
         faceBusy = false
         faceSaving = false
-        set(.faceID, "正在准备\(bio)")
+        set(.faceID, "正在准备\(bio)…")
         go(.faceID)
         faceTask?.cancel()
         // 网页版：进来 0.62 秒后自动弹系统的验证
@@ -577,15 +581,15 @@ final class LoginFlow {
         spinning = nil
         switch outcome {
         case .ok:
-            set(.faceID, "\(bio) 已启用", .good)
+            set(.faceID, "\(bio) 已启用。", .good)
             Haptics.success()
             faceSaving = true
             try? await Task.sleep(for: .milliseconds(520))
             showDone()
         case .cancelled:
-            set(.faceID, "已取消 · 可重试或暂不启用")
+            set(.faceID, "已取消。可以再试一次，或轻点「暂不启用」。")
         case .failed, .unavailable:
-            set(.faceID, "此设备暂无法启用\(bio)，可暂不启用", .bad)
+            set(.faceID, "此设备暂时无法启用\(bio)。可以轻点「暂不启用」继续。", .bad)
         }
     }
 
@@ -622,6 +626,9 @@ final class LoginFlow {
         successAt = Date()
         pane = .done
         Haptics.success()
+        if UIAccessibility.isVoiceOverRunning {
+            UIAccessibility.post(notification: .announcement, argument: doneTitle + "。" + doneSub)
+        }
         // 网页版：整段成功动效（2.27 秒）放完再停 1.4 秒自动进入；「减弱动态效果」时 0.9 秒
         let wait = reduceMotion ? 0.9 : 3.67
         autoFinish?.cancel()
@@ -1303,14 +1310,14 @@ private struct LoginScreen: View {
                     .accessibilityIdentifier("login-new-password")
             } tap: { focus = .pw1 }
             .overlay(alignment: .topTrailing) {
-                LoginEyeButton {
+                LoginEyeButton(revealed: pwRevealed) {
                     let was = focus
                     pwRevealed.toggle()
                     Haptics.selection()
                     keepFocus(was)
                 }
-                .padding(.top, 10)
-                .padding(.trailing, 8)
+                .padding(.top, 8)
+                .padding(.trailing, 6)
             }
             .modifier(LoginChildMod(fx: child(p, 2, 2, fx)))
             .padding(.top, 30)
@@ -1354,7 +1361,7 @@ private struct LoginScreen: View {
             .accessibilityIdentifier("login-enable-biometric")
             .modifier(LoginChildMod(fx: child(p, 3, nil, fx)))
             .padding(.top, 24)
-            LoginAlt(title: "暂不启用，直接完成", enabled: !flow.faceSaving) { Task { await flow.skipFace() } }
+            LoginAlt(title: "暂不启用", enabled: !flow.faceSaving) { Task { await flow.skipFace() } }
                 .modifier(LoginChildMod(fx: child(p, 4, 3, fx)))
                 .padding(.top, 6)
         }
@@ -1388,7 +1395,7 @@ private struct LoginScreen: View {
                 .submitLabel(.next)
                 .focused($focus, equals: .input)
                 .onSubmit { flow.userSubmitted() }
-                .accessibilityLabel("电子邮件或用户名")
+                .accessibilityLabel("电子邮件")
                 .accessibilityIdentifier("login-user")
         } tap: { focus = .input }
         .overlay(alignment: .topTrailing) {
@@ -1417,14 +1424,14 @@ private struct LoginScreen: View {
                 .accessibilityIdentifier("login-password")
         } tap: { focus = .password }
         .overlay(alignment: .topTrailing) {
-            LoginEyeButton {
+            LoginEyeButton(revealed: passRevealed) {
                 let was = focus
                 passRevealed.toggle()
                 Haptics.selection()
                 keepFocus(was)
             }
-            .padding(.top, 10)
-            .padding(.trailing, 8)
+            .padding(.top, 8)
+            .padding(.trailing, 6)
         }
     }
 
@@ -2136,8 +2143,10 @@ private struct LoginGlyph: Shape {
     }
 }
 
-/// 密码框右边的「显示密码」：40 点圆钮、20 点的眼睛、#8e8e93；按下变深、底上一层 6% 黑
+/// 密码框右边的「显示密码」：44 点圆钮（点按区域不小于 44 点）、20 点的眼睛、#8e8e93；按下变深、底上一层 6% 黑。
+/// 旁白按现在的状态念「显示密码」或「隐藏密码」
 private struct LoginEyeButton: View {
+    var revealed = false
     let action: () -> Void
 
     var body: some View {
@@ -2145,11 +2154,11 @@ private struct LoginEyeButton: View {
             LoginGlyph(kind: .eye)
                 .stroke(style: StrokeStyle(lineWidth: 2 * 20 / 24, lineCap: .round, lineJoin: .round))
                 .frame(width: 20, height: 20)
-                .frame(width: 40, height: 40)
+                .frame(width: 44, height: 44)
                 .contentShape(Circle())
         }
         .buttonStyle(LoginEyeStyle())
-        .accessibilityLabel("显示密码")
+        .accessibilityLabel(revealed ? "隐藏密码" : "显示密码")
     }
 }
 
