@@ -52,6 +52,8 @@ struct PrecachePlayRow: View {
                 }
                 .buttonStyle(.dsPlay)
                 .disabled(playDisabled)
+                // 外接键盘：空格就是「立即播放」（和平常的「播放」一样）
+                .keyboardShortcut(.space, modifiers: [])
                 .opacity(playDisabled ? 0.5 : 1)
                 .transition(reduceMotion ? .opacity
                             : .asymmetric(insertion: .opacity.combined(with: .scale(scale: 0.9, anchor: .leading)), removal: .opacity))
