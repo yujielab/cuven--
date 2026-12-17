@@ -123,7 +123,7 @@ struct DevicesSheet: View {
             devices = list.sorted { a, b in a.current != b.current ? a.current : (a.lastSeenAt ?? 0) > (b.lastSeenAt ?? 0) }
             status = .empty
         case .failure(let f):
-            status = .error(f.isNetwork ? "网络连接异常，请稍后再试" : f.message)
+            status = .error(f.isNetwork ? "网络连接异常。请稍后再试。" : f.message)
         }
         loaded = true
     }

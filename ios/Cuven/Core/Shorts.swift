@@ -340,7 +340,7 @@ final class ShortsStore {
         switch await SecurityAPI.authed("GET", "/v1/shorts", timeout: 20) {
         case .success(let data):
             guard let r = try? JSONDecoder().decode(PlatformsReply.self, from: data) else {
-                failure = "平台表读不出来，请稍后再试"
+                failure = "无法载入短剧平台。请稍后再试。"
                 return
             }
             platforms = r.platforms
@@ -759,7 +759,7 @@ final class ShortPlayback {
                     subtitleVersion += 1
                 }
             case .failure(let f):
-                state = .failed(f.isNetwork ? "网络连接异常，请重试" : f.message)
+                state = .failed(f.isNetwork ? "网络连接异常。请重试。" : f.message)
             }
         }
     }

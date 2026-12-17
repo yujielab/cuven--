@@ -174,7 +174,7 @@ final class LiveStore {
         switch await SecurityAPI.authed("GET", "/v1/live/channels", timeout: 40) {
         case .success(let data):
             guard let c = try? JSONDecoder().decode(LiveCatalog.self, from: data) else {
-                failure = "频道表读不出来，请稍后再试"
+                failure = "无法载入频道。请稍后再试。"
                 return
             }
             setChannels(c.channels)
@@ -304,7 +304,7 @@ final class LivePlayback {
                 streamCount = list.count
                 start(0, mine)
             case .failure(let f):
-                state = .failed(f.isNetwork ? "网络连接异常，请重试" : f.message)
+                state = .failed(f.isNetwork ? "网络连接异常。请重试。" : f.message)
             }
         }
     }

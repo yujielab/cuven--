@@ -45,7 +45,7 @@ struct RuntimeUpdateRow: View {
         case .current(let v):
             return "已是最新（第 \(v) 版）"
         case .failed:
-            return "暂时无法获取，请稍后再试"
+            return "暂时无法获取。请稍后再试。"
         }
     }
 }

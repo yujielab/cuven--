@@ -1101,7 +1101,7 @@ struct EmailChangeSheet: View {
             busy = false
             guard reply.ok == true else {
                 if reply.error == "email_taken" || reply.error == "same_email" { inputError = true }
-                status = .error(reply.message ?? "发送失败，请稍后再试")
+                status = .error(reply.message ?? "无法发送。请稍后再试。")
                 failures += 1
                 return
             }
@@ -1386,7 +1386,7 @@ struct IdentitySheet: View {
                 failures += 1
             case .failed, .unavailable:
                 let tail = boundEmail.isEmpty ? "" : "，或改用电子邮件验证码"
-                verifyStatus = .error("\(bioName) 验证未通过，请重试" + tail)
+                verifyStatus = .error("\(bioName) 验证未通过。请重试。" + tail)
                 failures += 1
             }
         }
@@ -1420,9 +1420,9 @@ struct IdentitySheet: View {
                 otpStatus = .info("验证码已发送")
                 startCountdown()
             } else if reply.error == "network" {
-                otpStatus = .error("网络连接异常，请稍后再试")
+                otpStatus = .error("网络连接异常。请稍后再试。")
             } else {
-                otpStatus = .error(reply.message ?? "发送失败，请稍后再试")
+                otpStatus = .error(reply.message ?? "无法发送。请稍后再试。")
             }
         }
     }
@@ -1436,7 +1436,7 @@ struct IdentitySheet: View {
             let reply = await ProfileAPI.verifyIdentityCode(typedCode)
             busy = false
             guard reply.ok == true else {
-                otpStatus = .error(ProfileText.codeError(reply, fallback: "验证失败，请重试"))
+                otpStatus = .error(ProfileText.codeError(reply, fallback: "验证未通过。请重试。"))
                 failures += 1
                 return
             }
@@ -1592,7 +1592,7 @@ struct IdentitySheet: View {
                 successes += 1
                 withAnimation(stepAnimation) { step = .done }
             case .failed(let message):
-                confirmStatus = .error(message.map { "更改失败：\($0)" } ?? "更改失败，请检查网络后重试")
+                confirmStatus = .error(message.map { "更改失败：\($0)" } ?? "无法更改。请检查网络连接后重试。")
                 failures += 1
             }
         }
@@ -1601,7 +1601,7 @@ struct IdentitySheet: View {
     private func faceIDError(_ outcome: BiometricOutcome) -> String {
         switch outcome {
         case .cancelled: return "已取消验证"
-        case .failed: return "\(bioName) 验证未通过，请重试"
+        case .failed: return "\(bioName) 验证未通过。请重试。"
         default: return "这台设备暂时无法使用\(bioName)"
         }
     }
