@@ -106,7 +106,7 @@ struct GazeCalibrationView: View {
         switch step {
         case .intro:
             card(title: "校准视线",
-                 text: "让 Cuven 知道你在看屏幕的哪里：头尽量别动，眼睛依次盯住出现的 7 个白点，大约 15 秒。校准以后，深度分层会把你正看着的东西放在屏幕那一层，头一动它不晃，看久了更舒服。") {
+                 text: "让 Cuven 知道你在看屏幕的哪里：头尽量别动，眼睛依次盯住出现的 7 个白点，大约 15 秒。校准以后，「跟着视线对焦」会让你正看着的那一层清楚、另一层微微虚，像眼睛真的在对焦。") {
                 if tracker.status == .tracking {
                     primary("开始") { begin() }
                 } else {
