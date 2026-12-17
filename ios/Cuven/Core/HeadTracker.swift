@@ -29,7 +29,11 @@ import simd
 //   陀螺仪换算到屏幕上的方向按设备、界面方向推出来，再拿摄像头量到的移动逐轴核对（一致才用，反了就翻过来；没核对前不用）；
 // · 一帧里跳得太远（手挡了一下、认错一帧）丢掉，连着 3 帧都这样才当真；
 // · 视线：校准过（GazeCalibration.swift，7 个点）就把每帧的视线特征换成屏幕上的位置（0…1），滤波、判断是不是正盯着一处看；
-//   深度分层把盯着的那一块放在屏幕那一层（SpatialRenderer）。眨眼的那几帧不算；
+//   「跟着视线对焦」（ParallaxPlayer.swift）按它决定虚哪一层。眨眼的那几帧不算；
+// · 单眼模式（用户要求 2026-12-17「其他全部实现」）：一只眼闭着、另一只睁着连着 0.35 秒，视点换到睁着的那只眼（两只眼各自的位置
+//   和睁闭两路都给）；两只都睁开 0.25 秒换回中点；换的时候 0.12 秒滑过去。看平面画面时两只眼会一起告诉大脑「这是平的」，
+//   闭上一只、视点又对准那只眼，是手机屏幕上最强的立体感；
+// · 玻璃反光的光：ARKit 从脸上的明暗估房间里主光源的方向和亮度（换到屏幕坐标）；没有就按重力当成头顶的灯；
 // · 设备太热（thermalState 严重以上）先停，凉下来再开；退到后台系统会自己停摄像头。
 //
 // iPhone Duo（用户提醒「注意 iPhone Duo 内外屏的摄像头位置」，照 Apple 的《Choosing a camera by the direction it faces》）：
@@ -93,6 +97,22 @@ final class HeadTracker {
 
     /// 视线校准页在收样本：每一帧（追踪着、没眨眼）的视线特征交给它
     @ObservationIgnored var gazeSink: ((GazeFeature) -> Void)?
+    /// 单眼模式开着（ParallaxSettings.mono，视差那一页每一帧照设置给）
+    @ObservationIgnored var monocularEnabled = true
+    /// 单眼模式这会儿用的哪只眼：−1 左眼、1 右眼、0 两只眼的中点（提示用）
+    private(set) var monoEye = 0
+    @ObservationIgnored private var monoUsed = 0
+    @ObservationIgnored private var monoBlend = 0.0
+    @ObservationIgnored private var monoCandidate = 0
+    @ObservationIgnored private var monoCandidateSince = 0.0
+    @ObservationIgnored private var bothOpenSince: Double?
+    @ObservationIgnored private var lastMonoT = 0.0
+    /// 玻璃反光：ARKit 估到的主光源（屏幕坐标里光走的方向：x 向右、y 向上、z 朝人）、亮度（0…1）、最近一次的时刻
+    @ObservationIgnored private var lightDir = SIMD3<Double>(0, -0.6, -0.8)
+    @ObservationIgnored private var lightLevel = 0.5
+    @ObservationIgnored private var lightT = 0.0
+    /// 重力（设备坐标，陀螺仪那边给）：没有 ARKit 的光时当成头顶的灯
+    @ObservationIgnored private var gravity = SIMD3<Double>(0, -1, 0)
 
     @ObservationIgnored private let motion = CMMotionManager()
     /// 陀螺仪积分出来的转角（设备坐标，弧度，慢慢漏掉）
@@ -193,6 +213,7 @@ final class HeadTracker {
         neutral = nil
         samples = []
         arkitOff = false
+        resetMono()
         if thermalObserver == nil {
             thermalObserver = NotificationCenter.default.addObserver(forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: .main) { _ in
                 MainActor.assumeIsolated { HeadTracker.shared.thermalChanged() }
@@ -242,6 +263,8 @@ final class HeadTracker {
         tiltGain = 3.0
         gaze = nil
         fixating = false
+        resetMono()
+        lightT = 0
         if let t = thermalObserver {
             NotificationCenter.default.removeObserver(t)
             thermalObserver = nil
@@ -437,9 +460,90 @@ final class HeadTracker {
         return CGPoint(x: min(1.2, max(-1.2, x)), y: min(1.2, max(-1.2, y)))
     }
 
+    // MARK: 玻璃反光、单眼
+
+    /// 眼睛离屏幕多远（米）；还没量到时按 35 厘米
+    var eyeDistanceM: Double { (distanceMM ?? 350) / 1000 }
+
+    /// 玻璃反光用的光：屏幕坐标（x 向右、y 向上、z 朝人）里光走的方向（单位向量）和亮度（0…1）。
+    /// ARKit 估到的房间主光源（1.5 秒内的）；没有时按重力当成头顶的灯、从人身后斜着照到屏幕上，亮度按一般的室内
+    func glareLight() -> (dir: SIMD3<Double>, level: Double) {
+        if lightT > 0, CACurrentMediaTime() - lightT < 1.5 { return (lightDir, lightLevel) }
+        let g = Self.toInterface(CGPoint(x: gravity.x, y: gravity.y), interface == .unknown ? .landscapeRight : interface)
+        // toInterface 给的是 y 向下；这里 y 向上
+        var d = SIMD3<Double>(Double(g.x), -Double(g.y), gravity.z - 0.7)
+        let n = Self.length(d)
+        d = n > 1e-6 ? d / n : SIMD3(0, -0.6, -0.8)
+        return (d, 0.45)
+    }
+
+    /// ARKit 那一帧估到的光（屏幕坐标里光走的方向 + 亮度，流明）：慢慢跟过去
+    private func noteLight(_ l: SIMD4<Double>, at t: Double) {
+        var d = SIMD3(l.x, l.y, l.z)
+        let n = Self.length(d)
+        guard n > 0.1, l.w.isFinite else { return }
+        d /= n
+        let fresh = lightT == 0 || t - lightT > 1.5
+        let k = fresh ? 1.0 : 0.08
+        let mixed = lightDir + (d - lightDir) * k
+        let m = Self.length(mixed)
+        if m > 1e-6 { lightDir = mixed / m }
+        let level = min(1, max(0, (l.w - 100) / 1600))
+        lightLevel += (level - lightLevel) * k
+        lightT = t
+    }
+
+    private static func length(_ v: SIMD3<Double>) -> Double {
+        (v * v).sum().squareRoot()
+    }
+
+    private func resetMono() {
+        if monoEye != 0 { monoEye = 0 }
+        monoUsed = 0
+        monoBlend = 0
+        monoCandidate = 0
+        bothOpenSince = nil
+        lastMonoT = 0
+    }
+
+    /// 单眼模式：一只眼闭着（> 0.6）、另一只睁着（< 0.35）连着 0.35 秒，视点换到睁着的那只眼；两只都睁开 0.25 秒换回中点；
+    /// 两只都闭（眨眼）不变。换的时候 0.12 秒滑过去，不跳
+    private func monoAdjust(_ s: Sample, _ face: HeadFace, at t: Double) -> Sample {
+        let dt = lastMonoT > 0 ? min(0.2, max(0, t - lastMonoT)) : 0
+        lastMonoT = t
+        var eye = monoEye
+        if monocularEnabled, let l = face.lidL, let r = face.lidR, face.sideL != nil, face.sideR != nil {
+            // 左眼闭着就用右眼（1），右眼闭着就用左眼（−1）
+            let want = l > 0.6 && r < 0.35 ? 1 : (r > 0.6 && l < 0.35 ? -1 : 0)
+            if want != 0 {
+                bothOpenSince = nil
+                if want != monoCandidate {
+                    monoCandidate = want
+                    monoCandidateSince = t
+                }
+                if t - monoCandidateSince >= 0.35 { eye = want }
+            } else if l < 0.35, r < 0.35 {
+                monoCandidate = 0
+                if bothOpenSince == nil { bothOpenSince = t }
+                if let since = bothOpenSince, t - since >= 0.25 { eye = 0 }
+            }
+        } else {
+            eye = 0
+        }
+        if eye != monoEye { monoEye = eye }
+        if eye != 0 { monoUsed = eye }
+        let goal: Double = eye != 0 ? 1 : 0
+        monoBlend += (goal - monoBlend) * (dt > 0 ? 1 - exp(-dt / 0.12) : 1)
+        guard monoBlend > 0.001, let side = monoUsed == 1 ? face.sideR : face.sideL else { return s }
+        var o = s
+        o.x += (side.x - s.x) * monoBlend
+        o.y += (side.y - s.y) * monoBlend
+        return o
+    }
+
     // MARK: 视线
 
-    /// 校准过、正盯着一处看时，视线落在屏幕哪（0…1，左上为原点）；深度分层把那里的东西放在屏幕那一层。不然 nil
+    /// 校准过、正盯着一处看时，视线落在屏幕哪（0…1，左上为原点）；「跟着视线对焦」按它决定虚哪一层。不然 nil
     func gazeForRender() -> CGPoint? {
         guard gazeModel != nil, status == .tracking, fixating, CACurrentMediaTime() - gazeT < 0.3, let gaze,
               (0...1).contains(gaze.x), (0...1).contains(gaze.y) else { return nil }
@@ -480,7 +584,10 @@ final class HeadTracker {
     }
 
     private func updateGaze(_ face: HeadFace, head: CGPoint, at t: Double) {
-        guard let g = face.gaze, !face.blink, g.x.isFinite, g.y.isFinite else { return }
+        // 单眼模式时只看睁着的那只眼眨没眨（闭着的那只一直是「闭」）
+        var blinking = face.blink
+        if monoEye != 0, let l = face.lidL, let r = face.lidR { blinking = (monoEye == 1 ? r : l) > 0.55 }
+        guard let g = face.gaze, !blinking, g.x.isFinite, g.y.isFinite else { return }
         let feature = GazeFeature(g0: g.x, g1: g.y, ex: Double(head.x), ey: Double(head.y))
         gazeSink?(feature)
         guard let model = gazeModel else { return }
@@ -519,6 +626,7 @@ final class HeadTracker {
         let t = m.timestamp
         let dt = lastMotionT == 0 ? 0.01 : min(0.1, max(0.001, t - lastMotionT))
         lastMotionT = t
+        gravity = SIMD3(m.gravity.x, m.gravity.y, m.gravity.z)
         let leak = exp(-dt / 4)
         turnX = turnX * leak + m.rotationRate.x * dt
         turnY = turnY * leak + m.rotationRate.y * dt
@@ -737,7 +845,7 @@ final class HeadTracker {
             upright += 1
             if upright >= 10 { confirmed = true }
         }
-        let s: Sample
+        var s: Sample
         if let m = face.metric {
             // ARKit：两眼中点（米，按屏幕摆正）；尺子固定（12 厘米一个单位）；远近直接按离屏幕的距离
             s = Sample(x: m.x, y: m.y, w: Self.faceWidthM, d: max(m.z, 0.05))
@@ -749,6 +857,8 @@ final class HeadTracker {
             s = Sample(x: Double(eye.x), y: Double(eye.y), w: width, d: 1 / max(width, 0.01))
         }
         if let mm = face.distanceMM, mm.isFinite, mm > 80, mm < 3000 { noteDistance(mm) }
+        if let l = face.light { noteLight(l, at: t) }
+        s = monoAdjust(s, face, at: t)
         guard let n = neutral else {
             status = .calibrating
             samples.append(s)
@@ -870,6 +980,14 @@ struct HeadFace: Sendable {
     var blink = false
     /// ARKit：两眼中点（米，按屏幕摆正：x 向右、y 向上、z 离屏幕多远）。有它就不看上面的人脸框、两眼
     var metric: SIMD3<Double>? = nil
+    /// 单眼模式：左、右眼闭了多少（0 睁开 … 1 闭上）
+    var lidL: Double? = nil
+    var lidR: Double? = nil
+    /// 单眼模式：左、右眼各自的位置（和视点同一套单位：ARKit 是米，Vision 是按画面宽量的坐标；y 向上）
+    var sideL: SIMD2<Double>? = nil
+    var sideR: SIMD2<Double>? = nil
+    /// ARKit 估到的房间主光源：屏幕坐标里光走的方向（x 向右、y 向上、z 朝人）+ 亮度（流明）
+    var light: SIMD4<Double>? = nil
 }
 
 /// 前置摄像头 + Vision（后备的那一路；自己的串行队列上跑；能 60 帧就 60 帧，小尺寸就够认人脸框）
@@ -1062,6 +1180,11 @@ final class HeadCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
             let r = rEye.center
             face.eyes = CGPoint(x: (l.x + r.x) / 2 / ow, y: (l.y + r.y) / 2 / ow)
             face.eyeSpan = hypot((l.x - r.x) / ow, (l.y - r.y) / ow)
+            // 单眼模式：两只眼各自在哪、闭了多少（睁开 ≈ 0.25，闭上 ≈ 0.08：0.2 以上算睁开，0.1 以下算闭上）
+            face.sideL = SIMD2(Double(l.x / ow), Double(l.y / ow))
+            face.sideR = SIMD2(Double(r.x / ow), Double(r.y / ow))
+            face.lidL = Double(min(1, max(0, (0.2 - lEye.openness) / 0.1)))
+            face.lidR = Double(min(1, max(0, (0.2 - rEye.openness) / 0.1)))
             face.blink = (lEye.openness + rEye.openness) / 2 < 0.13
             if let lg = lEye.gaze, let rg = rEye.gaze {
                 face.gaze = SIMD2(Double(lg.x + rg.x) / 2, Double(lg.y + rg.y) / 2)

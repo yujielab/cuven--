@@ -19,6 +19,7 @@ import UIKit
 // 摄像头在哪条边、界面朝哪边都一样。
 // 镜像自检：从摄像头那边看过来的坐标是反的（像照片，不像镜子）。按「左眼 → 右眼」叉乘「脸的上方向」的符号判断（镜子里是正的；
 // 歪着头、躺着看也不变），连着几帧一致才定，定下来以前不报。
+// 另外给：两只眼各自的位置和闭了多少（单眼模式）、ARKit 从脸上的明暗估的房间主光源（玻璃反光；同一套屏幕坐标）。
 
 /// 一路追踪的输入（ARKit 或者摄像头 + Vision）：各在自己的队列上算，结果交回主线程的 HeadTracker
 protocol HeadSource: AnyObject, Sendable {
@@ -80,7 +81,8 @@ final class HeadARSource: NSObject, ARSessionDelegate, HeadSource, @unchecked Se
     func start() {
         let c = ARFaceTrackingConfiguration()
         c.maximumNumberOfTrackedFaces = 1
-        c.isLightEstimationEnabled = false
+        // 玻璃反光要房间主光源的方向（面部追踪按脸上的明暗估，给 ARDirectionalLightEstimate）
+        c.isLightEstimationEnabled = true
         // 能 60 帧就 60 帧，同样帧率里挑画面最小的（省电；人脸在近处，够用）
         let formats = ARFaceTrackingConfiguration.supportedVideoFormats
         let fast = formats.filter { $0.framesPerSecond >= 60 }
@@ -125,7 +127,8 @@ final class HeadARSource: NSObject, ARSessionDelegate, HeadSource, @unchecked Se
         }
         let ui = UIInterfaceOrientation(rawValue: interface.withLock { $0 }) ?? .landscapeRight
         // 人脸在「按屏幕摆正」的坐标里（米）：x 向右、y 向上（按这会儿的界面方向），摄像头朝 −z 看
-        let face = frame.camera.viewMatrix(for: ui) * anchor.transform
+        let view = frame.camera.viewMatrix(for: ui)
+        let face = view * anchor.transform
         let leftEye = Self.position(face * anchor.leftEyeTransform)
         let rightEye = Self.position(face * anchor.rightEyeTransform)
         let mid = (leftEye + rightEye) / 2
@@ -166,7 +169,17 @@ final class HeadARSource: NSObject, ARSessionDelegate, HeadSource, @unchecked Se
         }
         let blinkL = anchor.blendShapes[.eyeBlinkLeft]?.floatValue ?? 0
         let blinkR = anchor.blendShapes[.eyeBlinkRight]?.floatValue ?? 0
-        report(HeadFace(box: .zero, distanceMM: eye.z * 1000, gaze: gaze, blink: max(blinkL, blinkR) > 0.55, metric: eye), t)
+        // 房间主光源：光走的方向（世界坐标）换到同一套屏幕坐标
+        var light: SIMD4<Double>?
+        if let est = frame.lightEstimate as? ARDirectionalLightEstimate {
+            let d = est.primaryLightDirection
+            let dv = view * SIMD4<Float>(d.x, d.y, d.z, 0)
+            light = SIMD4(Double(sx * dv.x), Double(dv.y), Double(-dv.z), Double(est.primaryLightIntensity))
+        }
+        report(HeadFace(box: .zero, distanceMM: eye.z * 1000, gaze: gaze, blink: max(blinkL, blinkR) > 0.55, metric: eye,
+                        lidL: Double(blinkL), lidR: Double(blinkR),
+                        sideL: SIMD2(Double(sx * leftEye.x), Double(leftEye.y)), sideR: SIMD2(Double(sx * rightEye.x), Double(rightEye.y)),
+                        light: light), t)
     }
 
     private static func position(_ m: simd_float4x4) -> SIMD3<Float> {
