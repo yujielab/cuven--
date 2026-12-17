@@ -419,7 +419,10 @@ private final class PlayerReconnectBadge: UIView {
         addSubview(blur)
         spinner.color = .white
         spinner.startAnimating()
-        label.font = .systemFont(ofSize: 14, weight: .medium)
+        // 跟着「更大字体」放大，最大 20 点（一行放不下再缩回 0.8）
+        label.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: .systemFont(ofSize: 14, weight: .medium),
+                                                                          maximumPointSize: 20)
+        label.adjustsFontForContentSizeCategory = true
         label.textColor = UIColor.white.withAlphaComponent(0.92)
         label.numberOfLines = 1
         label.adjustsFontSizeToFitWidth = true

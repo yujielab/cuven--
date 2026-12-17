@@ -66,12 +66,17 @@ struct GazeCalibrationView: View {
                 let cam = CameraClearance.insets(in: proxy)
                 VStack(spacing: 14) {
                     HStack {
-                        Button("取消") { close() }
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 16)
-                            .frame(height: 44)
-                            .glassEffect(.regular.interactive(), in: Capsule())
+                        // 整颗胶囊都能点（以前边距在按钮外面，只有字能点）
+                        Button { close() } label: {
+                            Text("取消")
+                                .font(.subheadline.weight(.semibold))
+                                .padding(.horizontal, 16)
+                                .frame(minHeight: 44)
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.white)
+                        .glassEffect(.regular.interactive(), in: Capsule())
                         Spacer()
                     }
                     Spacer()
@@ -88,6 +93,8 @@ struct GazeCalibrationView: View {
                 .frame(width: proxy.size.width, height: proxy.size.height)
             }
         }
+        // 字跟着「更大字体」变大，最大到辅助功能第 2 档（再大白点那几步的提示和按钮就挤不下了）
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
         .onDisappear {
             run?.cancel()
             tracker.gazeSink = nil
@@ -118,7 +125,7 @@ struct GazeCalibrationView: View {
     private var panel: some View {
         switch step {
         case .intro:
-            card(title: "校准视线",
+            card(symbol: "eye", title: "校准视线",
                  text: "保持头部不动，依次注视屏幕上出现的 7 个白点，大约需要 15 秒。\n校准后，「跟着视线对焦」会让你注视的那一层保持清晰。") {
                 if tracker.status == .tracking {
                     primary("开始") { begin() }
@@ -128,7 +135,7 @@ struct GazeCalibrationView: View {
                             .controlSize(.small)
                             .tint(.white)
                         Text("请正对前置摄像头…")
-                            .font(.system(size: 13))
+                            .font(.footnote)
                             .foregroundStyle(.white.opacity(0.7))
                     }
                     .frame(minHeight: 44)
@@ -136,12 +143,12 @@ struct GazeCalibrationView: View {
             }
         case .point(let i):
             Text("注视白点 \(i + 1)/\(Self.targets.count)")
-                .font(.system(size: 13, weight: .medium).monospacedDigit())
+                .font(.footnote.weight(.medium).monospacedDigit())
                 .foregroundStyle(.white.opacity(0.6))
                 .contentTransition(.numericText())
                 .allowsHitTesting(false)
         case .test(let error):
-            card(title: "校准完成",
+            card(symbol: "checkmark.circle", title: "校准完成",
                  text: "平均偏差约为屏幕的 \(max(1, Int((error * 100).rounded())))%。光点会跟着你的视线移动；如果对不上，可以重新校准。") {
                 HStack(spacing: 10) {
                     secondary("重新校准") { begin() }
@@ -149,7 +156,7 @@ struct GazeCalibrationView: View {
                 }
             }
         case .failed(let why):
-            card(title: "无法完成校准", text: why) {
+            card(symbol: "exclamationmark.circle", title: "无法完成校准", text: why) {
                 HStack(spacing: 10) {
                     secondary("取消") { close() }
                     primary("再试一次") { begin() }
@@ -158,12 +165,18 @@ struct GazeCalibrationView: View {
         }
     }
 
-    private func card<Actions: View>(title: String, text: String, @ViewBuilder actions: () -> Actions) -> some View {
+    /// symbol：标题上面一枚符号（开始前「眼睛」、完成「对勾」、失败「感叹号」），一眼看出是哪一步
+    private func card<Actions: View>(symbol: String, title: String, text: String,
+                                     @ViewBuilder actions: () -> Actions) -> some View {
         VStack(spacing: 10) {
+            Image(systemName: symbol)
+                .font(.title2.weight(.semibold))
+                .foregroundStyle(.white.opacity(0.9))
+                .accessibilityHidden(true)
             Text(title)
-                .font(.system(size: 17, weight: .semibold))
+                .font(.headline)
             Text(text)
-                .font(.system(size: 13))
+                .font(.footnote)
                 .foregroundStyle(.white.opacity(0.85))
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
@@ -179,9 +192,10 @@ struct GazeCalibrationView: View {
     private func primary(_ title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
-                .font(.system(size: 15, weight: .semibold))
+                .font(.subheadline.weight(.semibold))
                 .padding(.horizontal, 22)
-                .frame(height: 44)
+                .frame(minHeight: 44)
+                .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .foregroundStyle(.white)
@@ -191,9 +205,10 @@ struct GazeCalibrationView: View {
     private func secondary(_ title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
-                .font(.system(size: 15, weight: .medium))
+                .font(.subheadline.weight(.medium))
                 .padding(.horizontal, 18)
-                .frame(height: 44)
+                .frame(minHeight: 44)
+                .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .foregroundStyle(.white)
