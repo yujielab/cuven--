@@ -537,7 +537,7 @@ final class LoginFlow {
             switch f.code {
             case "bad_ticket": set(.password, "验证已过期，请返回重新获取验证码", .bad)
             case "weak_password": set(.password, f.message, .bad)
-            default: set(.password, f.isNetwork ? "网络连接异常，请重试" : "保存失败，请重试", .bad)
+            default: set(.password, f.isNetwork ? "网络连接异常。请重试。" : "保存失败，请重试", .bad)
             }
         }
     }

@@ -13473,7 +13473,7 @@ async function handleHls(url, request, env, ctx) {
     return hlsFail(e.status || 503, e.status ? e.message : 'index unavailable');
   }
 
-  if (isStill) return hlsStill(cx, idx, parseFloat(url.searchParams.get('t') || ''));
+  if (isStill) return hlsStill(cx, idx, parseFloat(url.searchParams.get('t') || ''), request);
   if (isRoot) {
     const xs = await hlsWithin(xsP, HLS_XS_WAIT_MS, []);
     if (rest[0] === 'info.json') {
@@ -13737,29 +13737,90 @@ async function hlsStillFrame(body, target) {
   return best;
 }
 
+/**
+ * 只有一帧的普通 MP4（不分片）：moov 里时长、样本表都写实（stts / stss / stsc / stsz / stco 各一项），mdat 紧跟在后面。
+ * AVAssetImageGenerator 对普通 MP4 最稳：分片的那种 mvhd 时长是 0，系统可能当成空文件
+ */
+function mp4Still(V, bytes) {
+  const fd = Math.max(1, V.fd || (V.fps ? Math.round(V.ts / V.fps) : Math.round(V.ts / 24)));
+  const movieDur = Math.max(1, Math.round(fd * 1000 / V.ts));
+  const brands = ['isom', 'iso2', 'mp41', 'mp42'];
+  if (V.dv) brands.push('dby1');
+  const cc = s4 => [...s4].map(c => c.charCodeAt(0));
+  const ftyp = mp4Box('ftyp', cc('isom'), be32(0x200), ...brands.map(cc));
+  const moovWith = offset => {
+    const mvhd = mp4Full('mvhd', 0, 0, be32(0), be32(0), be32(1000), be32(movieDur), be32(0x00010000), be16(0x0100),
+      be16(0), be32(0), be32(0), MP4_MATRIX, new Uint8Array(24), be32(2));
+    const tkhd = mp4Full('tkhd', 0, 3, be32(0), be32(0), be32(1), be32(0), be32(movieDur), be32(0), be32(0),
+      be16(0), be16(0), be16(0), be16(0), MP4_MATRIX, be32((V.dw || V.w) * 65536), be32(V.h * 65536));
+    const mdhd = mp4Full('mdhd', 0, 0, be32(0), be32(0), be32(V.ts), be32(fd), be16(mp4Lang('und')), be16(0));
+    const hdlr = mp4Full('hdlr', 0, 0, be32(0), cc('vide'), be32(0), be32(0), be32(0), cc('VideoHandler'), [0]);
+    const vmhd = mp4Full('vmhd', 0, 1, be16(0), be16(0), be16(0), be16(0));
+    const dinf = mp4Box('dinf', mp4Full('dref', 0, 0, be32(1), mp4Full('url ', 0, 1)));
+    const stbl = mp4Box('stbl',
+      mp4Full('stsd', 0, 0, be32(1), mp4VideoEntry(V)),
+      mp4Full('stts', 0, 0, be32(1), be32(1), be32(fd)),
+      mp4Full('stss', 0, 0, be32(1), be32(1)),
+      mp4Full('stsc', 0, 0, be32(1), be32(1), be32(1), be32(1)),
+      mp4Full('stsz', 0, 0, be32(0), be32(1), be32(bytes.length)),
+      mp4Full('stco', 0, 0, be32(1), be32(offset)));
+    const trak = mp4Box('trak', tkhd, mp4Box('mdia', mdhd, hdlr, mp4Box('minf', vmhd, dinf, stbl)));
+    return mp4Box('moov', mvhd, trak);
+  };
+  const moovLen = moovWith(0).length;
+  const moov = moovWith(ftyp.length + moovLen + 8);
+  const mdatHead = new Uint8Array(8);
+  new DataView(mdatHead.buffer).setUint32(0, 8 + bytes.length);
+  mdatHead.set(cc('mdat'), 4);
+  return hlsConcat([ftyp, moov, mdatHead, bytes]);
+}
+
+/** 刚做好的几张（AVFoundation 对一个地址会分几次按 Range 取：同一个 t 要给出一模一样的字节） */
+const _hlsStills = new Map();
+
 /** /hls/<签名>/still.mp4?t=秒 */
-async function hlsStill(cx, idx, t) {
+async function hlsStill(cx, idx, t, request) {
   if (!Number.isFinite(t) || t < 0) return hlsFail(400, 'bad t');
-  if (!hlsCacheOn(cx)) return hlsFail(404, 'segment cache off');
-  const sec = u => u * idx.scaleNs / 1e9;
-  let k = 0;
-  for (let lo = 0, hi = idx.segs.length - 1; lo <= hi;) {
-    const m = (lo + hi) >> 1;
-    if (sec(idx.segs[m][2]) <= t) { k = m; lo = m + 1; } else hi = m - 1;
+  const key = `${idx.idh}|${t.toFixed(3)}`;
+  let hit = _hlsStills.get(key);
+  if (!hit || Date.now() - hit.at > 60_000) {
+    if (!hlsCacheOn(cx)) return hlsFail(404, 'segment cache off');
+    const sec = u => u * idx.scaleNs / 1e9;
+    let k = 0;
+    for (let lo = 0, hi = idx.segs.length - 1; lo <= hi;) {
+      const m = (lo + hi) >> 1;
+      if (sec(idx.segs[m][2]) <= t) { k = m; lo = m + 1; } else hi = m - 1;
+    }
+    const res = await hlsSegCached(hlsSegKey(idx, k), 'video/mp4');
+    if (!res || !res.body) return hlsFail(404, 'segment not cached');
+    const V = idx.video;
+    const frame = await hlsStillFrame(res.body, Math.round((t + HLS_T0) * V.ts));
+    if (!frame) return hlsFail(404, 'no keyframe');
+    const body = mp4Still(V, frame.bytes);
+    hit = { at: Date.now(), body, time: (frame.pts / V.ts - HLS_T0).toFixed(3),
+      etag: `"st-${idx.idh}-${frame.pts}-${frame.bytes.length}"` };
+    _hlsStills.set(key, hit);
+    while (_hlsStills.size > 6) _hlsStills.delete(_hlsStills.keys().next().value);
   }
-  const res = await hlsSegCached(hlsSegKey(idx, k), 'video/mp4');
-  if (!res || !res.body) return hlsFail(404, 'segment not cached');
-  const V = idx.video;
-  const frame = await hlsStillFrame(res.body, Math.round((t + HLS_T0) * V.ts));
-  if (!frame) return hlsFail(404, 'no keyframe');
-  const fd = V.fd || (V.fps ? Math.round(V.ts / V.fps) : 3750);
-  const init = mp4Init([{ id: 1, kind: 'v', cfg: V }], !!V.dv);
-  const frag = mp4Fragment(1, [{ id: 1, video: true, base: 0,
-    samples: [{ dur: fd, size: frame.bytes.length, flags: 0x02000000, cto: 0, pieces: [frame.bytes] }] }]);
-  const h = hlsHeaders('video/mp4', 'no-store');
-  h['X-Still-Time'] = (frame.pts / V.ts - HLS_T0).toFixed(3);
-  h['Access-Control-Expose-Headers'] = [CORS_HEADERS['Access-Control-Expose-Headers'], 'X-Still-Time'].filter(Boolean).join(', ');
-  return new Response(hlsConcat([init, ...frag]), { headers: h });
+  // 支持 Range：AVFoundation 先要 bytes=0-1 探一下，回整份 200 它会当成「服务器不支持分段」拒绝这个文件
+  const size = hit.body.length;
+  const h = { ...hlsHeaders('video/mp4', 'private, max-age=60'), 'Accept-Ranges': 'bytes', ETag: hit.etag,
+    'X-Still-Time': hit.time,
+    'Access-Control-Expose-Headers': [CORS_HEADERS['Access-Control-Expose-Headers'], 'X-Still-Time'].filter(Boolean).join(', ') };
+  if (request.headers.get('If-None-Match') === hit.etag) return new Response(null, { status: 304, headers: h });
+  let range = request.headers.get('Range');
+  const ifRange = request.headers.get('If-Range');
+  if (ifRange && range && ifRange !== hit.etag) range = null;
+  if (range && range.includes(',')) range = range.split(',')[0].trim();
+  const rr = parseRange(range, size);
+  if (rr === 'unsatisfiable') return new Response(null, { status: 416, headers: { ...h, 'Content-Range': `bytes */${size}` } });
+  if (rr && rr !== 'bad') {
+    h['Content-Range'] = `bytes ${rr.start}-${rr.end}/${size}`;
+    h['Content-Length'] = String(rr.end - rr.start + 1);
+    return new Response(request.method === 'HEAD' ? null : hit.body.subarray(rr.start, rr.end + 1), { status: 206, headers: h });
+  }
+  h['Content-Length'] = String(size);
+  return new Response(request.method === 'HEAD' ? null : hit.body, { status: 200, headers: h });
 }
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━

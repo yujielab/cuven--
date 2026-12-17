@@ -47,7 +47,7 @@ enum SecurityAPI {
 
         static let network = Failure(status: 0, code: "network", message: "无法连接账户服务，请检查网络")
         static let signedOut = Failure(status: 401, code: "signed_out", message: "登录已失效，请重新登录")
-        static let badReply = Failure(status: 200, code: "bad_reply", message: "账户服务回的内容看不懂，请稍后再试")
+        static let badReply = Failure(status: 200, code: "bad_reply", message: "账户服务出现问题。请稍后再试。")
 
         var isNetwork: Bool { status == 0 }
         /// 这台设备在后端已经没有登录了（被登出、账户停用、令牌作废）
@@ -111,7 +111,7 @@ enum SecurityAPI {
         struct E: Decodable { var error: String?; var message: String?; var attemptsLeft: Int? }
         let e = try? JSONDecoder().decode(E.self, from: data)
         return Failure(status: status, code: e?.error ?? "http_\(status)",
-                       message: e?.message ?? "账户服务暂时不可用，请稍后再试（\(status)）", attemptsLeft: e?.attemptsLeft, body: data)
+                       message: e?.message ?? "账户服务暂时不可用（\(status)）。请稍后再试。", attemptsLeft: e?.attemptsLeft, body: data)
     }
 
     static func decode<T: Decodable>(_ status: Int, _ data: Data, as: T.Type) -> Result<T, Failure> {

@@ -1803,7 +1803,7 @@ struct ShortWatchView: View {
             await Task.yield()
             current = n
         case .failure(let e):
-            loadError = e.isNetwork ? "网络连接异常，请重试" : e.message
+            loadError = e.isNetwork ? "网络连接异常。请重试。" : e.message
         }
     }
 

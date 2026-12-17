@@ -6,8 +6,8 @@ enum APIError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .http: return "服务暂时不可用，请稍后再试。"
-        case .badResponse: return "出了点问题，请稍后再试。"
+        case .http: return "服务暂时不可用。请稍后再试。"
+        case .badResponse: return "出现问题。请稍后再试。"
         }
     }
 }
@@ -19,11 +19,11 @@ enum FriendlyError {
         if e.domain == NSURLErrorDomain {
             switch e.code {
             case NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost, NSURLErrorDataNotAllowed:
-                return "网络连接已断开，请检查网络后重试。"
+                return "未接入互联网。请检查网络连接后重试。"
             case NSURLErrorTimedOut:
-                return "连接超时，请稍后再试。"
+                return "连接超时。请稍后再试。"
             case NSURLErrorCannotFindHost, NSURLErrorCannotConnectToHost, NSURLErrorDNSLookupFailed:
-                return "无法连接服务器，请稍后再试。"
+                return "无法连接服务器。请稍后再试。"
             default:
                 break
             }

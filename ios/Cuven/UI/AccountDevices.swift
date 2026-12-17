@@ -17,7 +17,7 @@ struct DevicesSheet: View {
     var body: some View {
         ProfileSheetFrame(title: "登录的设备", busy: removing != nil) {
             VStack(alignment: .leading, spacing: 0) {
-                Text("你的 Cuven 账户正在这些设备上登录。不认识的设备，登出它并修改密码。")
+                Text("你的 Cuven 账户已在这些设备上登录。如果有不认识的设备，请让它退出登录并修改密码。")
                     .font(.subheadline)
                     .foregroundStyle(DSInk.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -38,12 +38,12 @@ struct DevicesSheet: View {
             }
         }
         .task { await load() }
-        .confirmationDialog("登出这台设备？", isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }),
+        .confirmationDialog("要让这台设备退出登录吗？", isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }),
                             titleVisibility: .visible, presenting: confirm) { d in
-            Button("登出", role: .destructive) { Task { await remove(d) } }
+            Button("退出登录", role: .destructive) { Task { await remove(d) } }
             Button("取消", role: .cancel) {}
         } message: { d in
-            Text("「\(d.name ?? "未知设备")」下次联网就会回到登录页。")
+            Text("「\(d.name ?? "未知设备")」下次联网时会退出登录。")
         }
     }
 
@@ -79,14 +79,14 @@ struct DevicesSheet: View {
                     if removing == d.id {
                         ProgressView().controlSize(.small)
                     } else {
-                        Text("登出")
+                        Text("退出登录")
                             .font(.callout.weight(.semibold))
                             .foregroundStyle(ProfileInk.bad)
                     }
                 }
                 .buttonStyle(.plain)
                 .disabled(removing != nil)
-                .accessibilityLabel("登出 \(d.name ?? "未知设备")")
+                .accessibilityLabel("让 \(d.name ?? "未知设备") 退出登录")
             }
         }
         .padding(.vertical, 12)
@@ -123,7 +123,7 @@ struct DevicesSheet: View {
             devices = list.sorted { a, b in a.current != b.current ? a.current : (a.lastSeenAt ?? 0) > (b.lastSeenAt ?? 0) }
             status = .empty
         case .failure(let f):
-            status = .error(f.isNetwork ? "网络连接异常，请稍后再试" : f.message)
+            status = .error(f.isNetwork ? "网络连接异常。请稍后再试。" : f.message)
         }
         loaded = true
     }
@@ -135,7 +135,7 @@ struct DevicesSheet: View {
         switch r {
         case .success:
             withAnimation(.easeOut(duration: 0.25)) { devices.removeAll { $0.id == d.id } }
-            status = .success("已登出「\(d.name ?? "未知设备")」")
+            status = .success("「\(d.name ?? "未知设备")」已退出登录")
             UINotificationFeedbackGenerator().notificationOccurred(.success)
         case .failure(let f):
             status = .error(f.isNetwork ? "网络连接异常，请再试一次" : f.message)

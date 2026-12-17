@@ -96,7 +96,7 @@ struct ShelfView: View {
         switch shelf {
         case .watchlist:
             ContentUnavailableView("还没有想看的影片", systemImage: "plus.circle",
-                                   description: Text("长按海报并选择“加入想看”，影片会显示在这里。"))
+                                   description: Text("长按海报并选择「加入想看」，影片会显示在这里。"))
         case .continueWatching:
             ContentUnavailableView("没有正在观看的内容", systemImage: "play.circle",
                                    description: Text("开始观看但还没看完的电影和剧集会显示在这里。"))

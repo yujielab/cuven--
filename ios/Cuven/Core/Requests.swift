@@ -225,7 +225,7 @@ enum RequestAPI {
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
         if !(200..<300).contains(code) {
             let msg = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
-            throw RequestAPIError.server(msg ?? "服务暂时不可用，请稍后再试。")
+            throw RequestAPIError.server(msg ?? "服务暂时不可用。请稍后再试。")
         }
         return try JSONDecoder().decode(T.self, from: data)
     }
@@ -305,11 +305,11 @@ enum RequestAPI {
         case 200..<300:
             let p = try JSONDecoder().decode(YearsPage.self, from: data)
             // 200 却一年都没有（不是 /app/years 的回包）：当没问成，调用方一年一年问；也不存、不记 ETag
-            guard !p.years.isEmpty else { throw RequestAPIError.server("服务暂时不可用，请稍后再试。") }
+            guard !p.years.isEmpty else { throw RequestAPIError.server("服务暂时不可用。请稍后再试。") }
             return (p, data, http?.value(forHTTPHeaderField: "ETag"), false)
         default:
             let msg = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
-            throw RequestAPIError.server(msg ?? "服务暂时不可用，请稍后再试。")
+            throw RequestAPIError.server(msg ?? "服务暂时不可用。请稍后再试。")
         }
     }
 
@@ -335,7 +335,7 @@ enum RequestAPI {
         case 200..<300: return (try JSONDecoder().decode(Mine.self, from: data).items, tag)
         default:
             let msg = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
-            throw RequestAPIError.server(msg ?? "服务暂时不可用，请稍后再试。")
+            throw RequestAPIError.server(msg ?? "服务暂时不可用。请稍后再试。")
         }
     }
 
@@ -385,7 +385,7 @@ enum RequestAPI {
         if code == 404 { return try await createOneByOne(user: user, items: items) }
         if !(200..<300).contains(code) {
             let msg = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
-            throw RequestAPIError.server(msg ?? "服务暂时不可用，请稍后再试。")
+            throw RequestAPIError.server(msg ?? "服务暂时不可用。请稍后再试。")
         }
         return try JSONDecoder().decode(BatchCreated.self, from: data)
     }
@@ -429,7 +429,7 @@ enum RequestAPI {
         case 304: return (nil, etag, true)
         case 404: return (nil, nil, false)
         case 200..<300: return (try JSONDecoder().decode(RequestFlowInfo.self, from: data), http?.value(forHTTPHeaderField: "ETag"), false)
-        default: throw RequestAPIError.server("服务暂时不可用，请稍后再试。")
+        default: throw RequestAPIError.server("服务暂时不可用。请稍后再试。")
         }
     }
 
@@ -588,7 +588,7 @@ final class RequestStore {
             if names.count > 3 { RequestNotice.post(id: tag, body: many(names.count)) } else { names.forEach { RequestNotice.post(id: tag, body: one($0)) } }
         }
         post(ready, one: { "\($0)已就绪，现在可以观看了。" }, many: { "\($0) 部影片已就绪，现在可以观看了。" }, tag: 1)
-        post(failed, one: { "\($0)暂时无法添加，请稍后再试。" }, many: { "\($0) 部影片暂时无法添加，请稍后再试。" }, tag: 2)
+        post(failed, one: { "\($0)暂时无法添加。请稍后再试。" }, many: { "\($0) 部影片暂时无法添加。请稍后再试。" }, tag: 2)
         post(release, one: { "\($0)已进入最终发行审批，就绪后会再提醒您。" }, many: { "\($0) 部影片已进入最终发行审批，就绪后会再提醒您。" }, tag: 3)
         if !ready.isEmpty { refreshLibraryAfterRelease() }
         items = list

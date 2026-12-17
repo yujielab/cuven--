@@ -31,7 +31,7 @@ enum PlayerDiagnostics {
         var hint: String {
             switch self {
             case .off, .basic: return "播放时在画面上显示片源、缓冲、码率、丢帧和最近的事件，方便截图反馈"
-            case .frames: return "会多取一路解码帧来判断画面是否在走，可能略增耗电"
+            case .frames: return "额外读取解码帧来判断画面是否卡住，耗电略多"
             }
         }
     }

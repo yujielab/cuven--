@@ -244,7 +244,7 @@ struct FeedbackSheet: View {
             } catch {
                 Haptics.error()
                 withAnimation(.easeOut(duration: 0.2)) {
-                    failure = (error as? LocalizedError)?.errorDescription ?? "提交失败，请稍后再试"
+                    failure = (error as? LocalizedError)?.errorDescription ?? "无法提交。请稍后再试。"
                     phase = .editing
                 }
             }

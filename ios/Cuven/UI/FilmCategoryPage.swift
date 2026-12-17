@@ -145,7 +145,7 @@ private struct RequestableCategoryPage: View {
             ContentUnavailableView {
                 Label("无法载入", systemImage: "wifi.exclamationmark")
             } description: {
-                Text("没能取到可申请的\(kind)，请稍后再试。")
+                Text("无法载入可申请的\(kind)。请稍后再试。")
             } actions: {
                 Button("重试") { Task { await feed.retry() } }
                     .buttonStyle(.bordered)
@@ -155,7 +155,7 @@ private struct RequestableCategoryPage: View {
             .padding(.top, 12)
         } else if items.isEmpty && feed.done {
             ContentUnavailableView("暂无可申请的\(kind)", systemImage: category.series ? "tv" : "film",
-                                   description: Text("影片库中的\(kind)都已在片库里。"))
+                                   description: Text("可申请的\(kind)都已加入片库。"))
                 .frame(maxWidth: .infinity)
                 .padding(.top, 12)
         } else {
@@ -186,7 +186,7 @@ private struct RequestableCategoryPage: View {
                 Button {
                     Task { await feed.retry() }
                 } label: {
-                    Label("载入失败，点按重试", systemImage: "arrow.clockwise")
+                    Label("无法载入。轻点以重试。", systemImage: "arrow.clockwise")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 18)
@@ -247,7 +247,7 @@ private struct RequestableYearPage: View {
             ContentUnavailableView {
                 Label("无法载入", systemImage: "wifi.exclamationmark")
             } description: {
-                Text("没能取到 \(year) 年可申请的\(kind)，请稍后再试。")
+                Text("无法载入 \(year) 年可申请的\(kind)。请稍后再试。")
             } actions: {
                 Button("重试") { Task { await catalog.ensure(key, visible: 0) } }
                     .buttonStyle(.bordered)
@@ -257,7 +257,7 @@ private struct RequestableYearPage: View {
             .padding(.top, 12)
         } else if items.isEmpty && p.done {
             ContentUnavailableView("\(year) 年暂无可申请的\(kind)", systemImage: category.series ? "tv" : "film",
-                                   description: Text("影片库中这一年的\(kind)都已在片库里。"))
+                                   description: Text("这一年可申请的\(kind)都已加入片库。"))
                 .frame(maxWidth: .infinity)
                 .padding(.top, 12)
         } else {
@@ -288,7 +288,7 @@ private struct RequestableYearPage: View {
                 Button {
                     Task { await catalog.loadMore(key, user: true) }
                 } label: {
-                    Label("载入失败，点按重试", systemImage: "arrow.clockwise")
+                    Label("无法载入。轻点以重试。", systemImage: "arrow.clockwise")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 18)

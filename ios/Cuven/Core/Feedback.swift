@@ -151,7 +151,7 @@ final class FeedbackCenter {
             switch status {
             case 429: throw FeedbackError.server("提交得太频繁了，过一分钟再试")
             case 413: throw FeedbackError.server("内容太大了，去掉截图再试一次")
-            default: throw FeedbackError.server("提交失败（\(status)），请稍后再试")
+            default: throw FeedbackError.server("无法提交（\(status)）。请稍后再试。")
             }
         }
         Perf.log("feedback sent \(id)")

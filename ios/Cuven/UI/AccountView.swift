@@ -467,13 +467,13 @@ struct AccountView: View {
                 AccountDivider()
             }
             if interpolation == .motion {
-                AccountRow(icon: "brain", title: "神经关键帧", subtitle: "拿不准的地方用系统插帧算的中间帧；关掉更省电") {
+                AccountRow(icon: "brain", title: "神经关键帧", subtitle: "画面复杂时改用系统插帧，过渡更自然；关闭更省电") {
                     Toggle("神经关键帧", isOn: $interpolationNeural)
                         .labelsHidden()
                         .tint(.green)
                 }
                 AccountDivider()
-                AccountRow(icon: "sun.max", title: "HDR 也插帧（实验）", subtitle: "HDR10 和 HLG；杜比视界始终原样播放") {
+                AccountRow(icon: "sun.max", title: "HDR 也插帧（实验）", subtitle: "适用于 HDR10 和 HLG，杜比视界始终原样播放") {
                     Toggle("HDR 也插帧（实验）", isOn: $interpolationHDR)
                         .labelsHidden()
                         .tint(.green)
@@ -592,7 +592,7 @@ struct AccountView: View {
                 if s.method != "demo" {
                     AccountDivider()
                     Button { profileSheet = .devices } label: {
-                        AccountRow(icon: "laptopcomputer.and.iphone", title: "登录的设备", subtitle: "查看并登出其他设备") { AccountChevron() }
+                        AccountRow(icon: "laptopcomputer.and.iphone", title: "登录的设备", subtitle: "查看并管理已登录的设备") { AccountChevron() }
                     }
                     .buttonStyle(AccountRowPress())
                     .accessibilityIdentifier("account-devices")
