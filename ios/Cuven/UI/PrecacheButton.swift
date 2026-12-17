@@ -60,6 +60,11 @@ struct PrecachePlayRow: View {
             morphing(minW: minW)
         }
         .animation(reduceMotion ? .easeInOut(duration: 0.25) : .spring(response: 0.55, dampingFraction: 0.82), value: active)
+        // 缓存完成时给一次成功的触感；空间不够、出错时给一次出错的触感（只在这一页开着时）
+        .onChange(of: precache.phase) { was, now in
+            guard was != now else { return }
+            if now == .done { Haptics.success() } else if now == .noSpace || now == .failed { Haptics.error() }
+        }
         .confirmationDialog("预先画面质量处理", isPresented: $showOptions, titleVisibility: .visible) {
             if precache.phase == .paused || precache.phase == .noSpace || precache.phase == .failed {
                 Button("继续缓存", action: precache.onResume)

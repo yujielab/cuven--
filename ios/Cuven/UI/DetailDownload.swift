@@ -16,22 +16,14 @@ struct DetailDownloadButton: View {
     @State private var confirmDelete = false
 
     var body: some View {
+        // 下完的触感在「播放」那一行（PrecachePlayRow）给：这一部有缓存时那一行一直在，这里不再给一次
         content
-            // 下好的那一下给一次成功的触感（只在这一页开着、亲眼看着它下完时）
-            .onChange(of: finished) { was, now in
-                if !was && now { Haptics.success() }
-            }
             .confirmationDialog("删除下载？", isPresented: $confirmDelete, titleVisibility: .visible) {
                 Button("删除下载", role: .destructive) { Precache.shared.delete(path: video.path) }
                 Button("取消", role: .cancel) {}
             } message: {
                 Text("这部影片会从这台 \(DetailDownloadStarter.deviceName) 上移除。之后可以再次下载。")
             }
-    }
-
-    private var finished: Bool {
-        guard let it = Precache.shared.item(path: video.path) else { return false }
-        return it.isFull && it.phase == .done
     }
 
     @ViewBuilder private var content: some View {

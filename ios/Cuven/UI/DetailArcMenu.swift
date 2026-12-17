@@ -194,6 +194,12 @@ struct DetailArcMenuLayer: View {
         // 收着时旁白直接给几个动作，不必展开
         .accessibilityAction(named: "返回") { close(); dismiss() }
         .accessibilityAction(named: "下载") { runDownload() }
+        // 有进度时弧上多一档「从头播放」：旁白也多一个动作（以前只能展开、调到那一档再轻点两下）
+        .accessibilityActions {
+            if let onRestart {
+                Button("从头播放") { close(); onRestart() }
+            }
+        }
         .accessibilityIdentifier("detail-arc-menu")
     }
 
