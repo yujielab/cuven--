@@ -233,6 +233,8 @@ kernel void ss_snap_apply(texture2d<float, access::read> depth [[texture(0)]],
                           texture2d<float, access::read> mm [[texture(2)]],
                           texture2d<float, access::sample> matte [[texture(3)]],
                           texture2d<float, access::write> dst [[texture(4)]],
+                          texture2d<float, access::read> raw [[texture(5)]],
+                          constant SSPrep &Q [[buffer(0)]],
                           uint2 gid [[thread_position_in_grid]]) {
     uint W = dst.get_width();
     uint H = dst.get_height();
@@ -248,7 +250,28 @@ kernel void ss_snap_apply(texture2d<float, access::read> depth [[texture(0)]],
         float bg = s.w / s.y;
         bool infront = P < 0.5 && D > fg + 0.05;     // 抠图外、比人还近：人前面的东西，不动
         if (fg > bg + 0.02 && !infront) {
-            out = mix(bg, fg, smoothstep(0.35, 0.65, P));
+            float target = mix(bg, fg, smoothstep(0.35, 0.65, P));
+            // 护栏（软门）：对齐是跟着抠图 1 : 1 走的，抠图偏了、滞后了就会把分界线带偏（压测，12 段合成视频的中位：
+            // 偏大 2 格 → 2.1 格、偏大 4 格 → 4.4 格、滞后一帧 → 2.5 格，不对齐只有 1.4 格），还会在深度本来平的地方造台阶。
+            // 所以看目标离「这一帧自己的深度」（归一化以后、还没和上一帧混的）3 × 3 范围有多远：超出的量占人和背景
+            // 深度差的 30% 以内照常对齐，70% 以上不对齐（留着混过的深度），中间平滑过渡——分界线最多离深度自己的边一格多。
+            // 验证台比过五种护栏（不做 / 硬夹 3 × 3 / 硬夹 5 × 5 / 软门参考混过的深度 / 这个）：
+            //   抠图准：不做 0.23 格、这个 0.35 格（不对齐 1.36）；人边逐帧的抖：不做 0.75、这个 1.11（不对齐 1.25）；
+            //   偏大 2 格 1.14、偏大 4 格 1.54、滞后一帧 1.34——都不比不对齐差。
+            //   硬夹 3 × 3 一样抗偏，但会把这一帧的噪声带进来，抖到 2.63；参考混过的深度的软门抖得最少（0.91），
+            //   偏大 2 格却还有 1.78（上一帧对偏了的结果会被当成「已有的深度」）
+            float lo = 1.0;
+            float hi = 0.0;
+            for (int j = -1; j <= 1; j++) {
+                for (int i = -1; i <= 1; i++) {
+                    uint2 q = uint2(clamp(int(gid.x) + i, 0, int(W) - 1), clamp(int(gid.y) + j, 0, int(H) - 1));
+                    float v = ss_norm1(raw.read(q).r, Q);
+                    lo = min(lo, v);
+                    hi = max(hi, v);
+                }
+            }
+            float excess = max(max(lo - target, target - hi), 0.0) / max(fg - bg, 1e-3);
+            out = mix(D, target, 1.0 - smoothstep(0.3, 0.7, excess));
         }
     }
     dst.write(float4(out, 0.0, 0.0, 1.0), gid);
@@ -993,11 +1016,19 @@ fragment float4 ss_lite(SSVertexOut in [[stage_in]],
     // 人、通用主体：抠图覆盖去掉黑边以后的画面，和 q 同一个坐标（主体那张按插出来的位移挪过）。两路取大的；
     // 盖在黑边、分隔线上时边收紧一点（软边留着，不起毛）；各自够大才跳出来，按时间渐变
     float2 pm = ss_lite_masks(matte, subject, q, L);
-    // 这一点被盖住多少（开着的那一路、过了 smoothstep，不含按时间的淡入淡出）
-    float ap = person ? smoothstep(0.3, 0.75, pm.x) : 0.0;
-    float at = thing ? smoothstep(0.3, 0.75, pm.y) : 0.0;
-    float a = max(ap, at);
-    float m = max(ap * L.flags.w, at * L.subject.w);
+    // 两路各自按时间的淡入淡出（没开的那一路算 0）
+    float wp = person ? L.flags.w : 0.0;
+    float wt = thing ? L.subject.w : 0.0;
+    float ap = smoothstep(0.3, 0.75, pm.x);
+    float at = smoothstep(0.3, 0.75, pm.y);
+    float cp = ap * wp;
+    float ct = at * wt;
+    float m = max(cp, ct);
+    // 这一点被盖住多少（去色用）：是抠图本身的覆盖度，和淡入淡出无关——只被一路盖住的点就是那一路的覆盖度；
+    // 两路都盖着的点，一路淡出时从「两路里大的」连续退到「还在的那一路」。审查两轮定下来的：第一版按「这一路开没开」
+    // 硬切，一路淡出的那一秒多里另一路人边的光晕回来、淡到头那一帧跳一下；第二版拿整体的淡入淡出去除，
+    // 只被淡得多的那一路盖住的点覆盖度被算小、减过头，淡入淡出中间描出一圈亮边
+    float a = max(ap * min(1.0, wp / max(ct, 1e-3)), at * min(1.0, wt / max(cp, 1e-3)));
     // 片源的上下边：人在那里被画面的边切断，伸进黑边的那一截往边上淡掉，不是一刀齐
     m *= smoothstep(0.0, 0.035, min(q.y, 1.0 - q.y));
     float3 fg = v;
@@ -1011,7 +1042,7 @@ fragment float4 ss_lite(SSVertexOut in [[stage_in]],
         float2 ex = ss_lite_masks(matte, subject, q + float2(mt.x, 0.0), L) - ss_lite_masks(matte, subject, q - float2(mt.x, 0.0), L);
         float2 ey = ss_lite_masks(matte, subject, q + float2(0.0, mt.y), L) - ss_lite_masks(matte, subject, q - float2(0.0, mt.y), L);
         // 用占上风的那一路的梯度
-        bool usePerson = ap >= at;
+        bool usePerson = ap * wp >= at * wt;
         float gx = usePerson ? ex.x : ex.y;
         float gy = usePerson ? ey.x : ey.y;
         float gl = length(float2(gx, gy));
