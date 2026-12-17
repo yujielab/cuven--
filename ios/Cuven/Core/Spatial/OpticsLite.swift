@@ -16,6 +16,10 @@ import Vision
 // · 时间稳定：和上一张差得少的地方（边上来回闪的那几格）混一半上一张，差得多（人真的动了）照用这一张，不拖影；
 // · 盖到黑边、分隔线上的软边按局部抠图减掉原来的背景色，不带一圈天空、墙的光晕；伸到片源上下边的那一截往边上淡掉；
 // · 人占画面太小（远处的小人）不跳出来，带迟滞、按时间渐变。
+// 通用主体（用户要求「Lite 加上通用主体识别，战斗机也能跳出来」）：Vision 的「抠出主体」（VNGenerateForegroundInstanceMaskRequest），
+// 飞机、车、动物都认。它比人像分割重，跟不上每一帧：自己一条队列，总是挑最新取到、还没显示的那一帧；显示时这一帧有就用，
+// 没有就拿前后两张、按主体重心插出这一帧主体挪到哪，把抠图平移过去（只有前面的就按速度往前推）——飞得快的战斗机也对得上。
+// 和人像那一路合起来取大的；主体太小、或者占了半个画面以上（多半不是主体）不算；设备热了、连着出错就停，只剩人像。
 
 /// 一张人像抠图（0 背景 … 1 人），覆盖去掉黑边以后的画面
 struct OpticsMatte: @unchecked Sendable {
@@ -125,6 +129,100 @@ final class OpticsMatter: @unchecked Sendable {
         let matte = OpticsMatte(pts: pts, texture: out, area: area)
         cb.addCompletedHandler { _ in done(matte) }
         cb.commit()
+    }
+}
+
+/// 一张通用主体抠图（Vision 的「抠出主体」：飞机、车、动物……用户要求「Lite 加上通用主体识别，战斗机也能跳出来」）
+struct OpticsSubject: @unchecked Sendable {
+    let pts: Double
+    /// 没认出主体时 nil
+    let texture: (any MTLTexture)?
+    /// 主体占画面多大（0…1）
+    let area: Float
+    /// 主体的重心（去掉黑边以后的画面里，0…1）：抠图跟不上帧率时，前后两张之间按它插出这一帧主体挪到哪
+    let center: SIMD2<Float>
+}
+
+/// 通用主体抠图（VNGenerateForegroundInstanceMaskRequest，iOS 17 起；比人像分割重，自己一条队列，不挡人像那一路）。
+/// 结果是低分辨率的软边抠图（所有主体合在一起），转成 8 位拷进纹理，8 张轮流用；顺手算面积和重心
+final class OpticsSubjects: @unchecked Sendable {
+    private let gpu: SpatialGPU
+    private let queue = DispatchQueue(label: "us.cuven.optics.subject", qos: .userInitiated)
+    private let request = VNGenerateForegroundInstanceMaskRequest()
+    private var ring: [any MTLTexture] = []
+    private var next = 0
+    private var bytes: [UInt8] = []
+
+    init(gpu: SpatialGPU) {
+        self.gpu = gpu
+    }
+
+    func run(_ frame: CVPixelBuffer, pts: Double, crop: SIMD4<Float>, done: @escaping @Sendable (OpticsSubject?) -> Void) {
+        queue.async { self.work(frame, pts: pts, crop: crop, done: done) }
+    }
+
+    private func work(_ frame: CVPixelBuffer, pts: Double, crop: SIMD4<Float>, done: @escaping @Sendable (OpticsSubject?) -> Void) {
+        request.regionOfInterest = CGRect(x: CGFloat(crop.x), y: CGFloat(1 - crop.y - crop.w), width: CGFloat(crop.z), height: CGFloat(crop.w))
+        do {
+            try VNImageRequestHandler(cvPixelBuffer: frame, options: [:]).perform([request])
+        } catch {
+            done(nil)
+            return
+        }
+        // 没有主体：明确告诉渲染那边（别再用旧的）
+        guard let obs = request.results?.first, !obs.allInstances.isEmpty,
+              let mask = try? obs.generateMask(forInstances: obs.allInstances) else {
+            done(OpticsSubject(pts: pts, texture: nil, area: 0, center: SIMD2(0.5, 0.5)))
+            return
+        }
+        let w = CVPixelBufferGetWidth(mask)
+        let h = CVPixelBufferGetHeight(mask)
+        let format = CVPixelBufferGetPixelFormatType(mask)
+        guard w > 0, h > 0, format == kCVPixelFormatType_OneComponent32Float || format == kCVPixelFormatType_OneComponent8 else {
+            done(nil)
+            return
+        }
+        if ring.first.map({ $0.width != w || $0.height != h }) ?? true {
+            ring = (0..<8).compactMap { _ in gpu.texture(.r8Unorm, w, h, shared: true) }
+            next = 0
+        }
+        guard ring.count == 8 else {
+            done(nil)
+            return
+        }
+        if bytes.count != w * h { bytes = [UInt8](repeating: 0, count: w * h) }
+        CVPixelBufferLockBaseAddress(mask, .readOnly)
+        guard let base = CVPixelBufferGetBaseAddress(mask) else {
+            CVPixelBufferUnlockBaseAddress(mask, .readOnly)
+            done(nil)
+            return
+        }
+        let bpr = CVPixelBufferGetBytesPerRow(mask)
+        var sum: Float = 0
+        var sx: Float = 0
+        var sy: Float = 0
+        var on = 0
+        for y in 0..<h {
+            let row = base + y * bpr
+            for x in 0..<w {
+                let v: Float = format == kCVPixelFormatType_OneComponent8
+                    ? Float(row.load(fromByteOffset: x, as: UInt8.self)) / 255
+                    : min(1, max(0, row.load(fromByteOffset: x * 4, as: Float.self)))
+                bytes[y * w + x] = UInt8(v * 255 + 0.5)
+                if v > 0.5 { on += 1 }
+                sum += v
+                sx += v * (Float(x) + 0.5)
+                sy += v * (Float(y) + 0.5)
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(mask, .readOnly)
+        let tex = ring[next]
+        next = (next + 1) % ring.count
+        bytes.withUnsafeBytes { p in
+            if let a = p.baseAddress { tex.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: a, bytesPerRow: w) }
+        }
+        let center = sum > 0 ? SIMD2(sx / sum / Float(w), sy / sum / Float(h)) : SIMD2<Float>(0.5, 0.5)
+        done(OpticsSubject(pts: pts, texture: tex, area: Float(on) / Float(w * h), center: center))
     }
 }
 

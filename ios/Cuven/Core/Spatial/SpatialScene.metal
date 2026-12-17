@@ -838,9 +838,24 @@ struct SSLite {
     float4 toG;
     float4 toB;
     float4 crop;    // 片源里真正的画面（去掉烧进去的黑边）：x、y、宽、高（0…1）
-    float4 flags;   // x 1：有抠图, y 分隔线的亮度（0 黑）, z 1：片源比屏幕大（4 点取样）, w 没用
+    float4 flags;   // x 1：有人像抠图, y 分隔线的亮度（0 黑）, z 1：片源比屏幕大（4 点取样）, w 人像跳不跳出来（0…1，渐变）
     float4 extra;   // x、y 一个屏幕像素在片源里的 1/4（4 点取样的偏移）
+    float4 subject; // 通用主体：x 1：有抠图, y、z 抠图要平移多少（画面坐标；跟不上帧率时按重心插出来的）, w 跳不跳出来（0…1，渐变）
 };
+
+/// 这一点的人像、通用主体抠图（没有的那一路是 0）
+static float2 ss_lite_masks(texture2d<float, access::sample> matte, texture2d<float, access::sample> subject, float2 q,
+                            constant SSLite &L) {
+    float p = L.flags.x > 0.5 ? matte.sample(ssLinear, q, level(0)).r : 0.0;
+    float s = 0.0;
+    if (L.subject.x > 0.5) {
+        float2 qs = q - L.subject.yz;
+        if (qs.x >= 0.0 && qs.x <= 1.0 && qs.y >= 0.0 && qs.y <= 1.0) {
+            s = subject.sample(ssLinear, qs, level(0)).r;
+        }
+    }
+    return float2(p, s);
+}
 
 /// 片源上取一点（和 ss_video 一样：大片源 4 点平均，小片源亮度按 Catmull-Rom 放大）
 static float3 ss_lite_video(texture2d<float, access::sample> Y, texture2d<float, access::sample> C, float2 q, constant SSLite &L) {
@@ -880,7 +895,8 @@ fragment float4 ss_lite(SSVertexOut in [[stage_in]],
                         constant SSLite &L [[buffer(0)]],
                         texture2d<float, access::sample> Y [[texture(0)]],
                         texture2d<float, access::sample> C [[texture(1)]],
-                        texture2d<float, access::sample> matte [[texture(2)]]) {
+                        texture2d<float, access::sample> matte [[texture(2)]],
+                        texture2d<float, access::sample> subject [[texture(3)]]) {
     float2 q = (in.position.xy - L.rect.xy) / L.rect.zw;
     if (q.x < 0.0 || q.x > 1.0 || q.y < 0.0 || q.y > 1.0) {
         return float4(0.0, 0.0, 0.0, 1.0);
@@ -902,22 +918,31 @@ fragment float4 ss_lite(SSVertexOut in [[stage_in]],
     }
     // 框里、不在分隔线上：背景就是画面本身，人盖不盖都一样，不用看抠图
     float need = max(1.0 - win, bar);
-    if (L.flags.x < 0.5 || L.flags.w < 0.001 || need < 0.001) {
+    bool person = L.flags.x > 0.5 && L.flags.w > 0.001;
+    bool thing = L.subject.x > 0.5 && L.subject.w > 0.001;
+    if ((!person && !thing) || need < 0.001) {
         return float4(bg, 1.0);
     }
-    // 人：抠图覆盖去掉黑边以后的画面，和 q 同一个坐标。盖在黑边、分隔线上时边收紧一点（软边留着，不起毛）；
-    // flags.w：人够大才跳出来（远处的小人不跳），按时间渐变
-    float raw = matte.sample(ssLinear, q, level(0)).r;
-    float m = smoothstep(0.3, 0.75, raw) * L.flags.w;
+    // 人、通用主体：抠图覆盖去掉黑边以后的画面，和 q 同一个坐标（主体那张按插出来的位移挪过）。两路取大的；
+    // 盖在黑边、分隔线上时边收紧一点（软边留着，不起毛）；各自够大才跳出来，按时间渐变
+    float2 pm = ss_lite_masks(matte, subject, q, L);
+    float raw = max(pm.x, pm.y);
+    float m = max(smoothstep(0.3, 0.75, pm.x) * (person ? L.flags.w : 0.0),
+                  smoothstep(0.3, 0.75, pm.y) * (thing ? L.subject.w : 0.0));
     // 片源的上下边：人在那里被画面的边切断，伸进黑边的那一截往边上淡掉，不是一刀齐
     m *= smoothstep(0.0, 0.035, min(q.y, 1.0 - q.y));
     float3 fg = v;
     if (m > 0.01 && raw < 0.97) {
         // 软边上的颜色 = 人 × raw + 背景 × (1 − raw)：背景取抠图往外 2.5 格那一点的画面，减掉，
         // 盖到黑边、分隔线上就不带一圈天空、墙的光晕
-        float2 mt = 1.0 / float2(matte.get_width(), matte.get_height());
-        float gx = matte.sample(ssLinear, q + float2(mt.x, 0.0), level(0)).r - matte.sample(ssLinear, q - float2(mt.x, 0.0), level(0)).r;
-        float gy = matte.sample(ssLinear, q + float2(0.0, mt.y), level(0)).r - matte.sample(ssLinear, q - float2(0.0, mt.y), level(0)).r;
+        float2 mt = L.flags.x > 0.5 ? 1.0 / float2(matte.get_width(), matte.get_height())
+                                    : 1.0 / float2(subject.get_width(), subject.get_height());
+        float2 ex = ss_lite_masks(matte, subject, q + float2(mt.x, 0.0), L) - ss_lite_masks(matte, subject, q - float2(mt.x, 0.0), L);
+        float2 ey = ss_lite_masks(matte, subject, q + float2(0.0, mt.y), L) - ss_lite_masks(matte, subject, q - float2(0.0, mt.y), L);
+        // 用占上风的那一路的梯度
+        bool usePerson = pm.x >= pm.y;
+        float gx = usePerson ? ex.x : ex.y;
+        float gy = usePerson ? ey.x : ey.y;
         float gl = length(float2(gx, gy));
         if (gl > 1e-4) {
             float3 B = ss_lite_video(Y, C, q - float2(gx, gy) / gl * 2.5 * mt, L);

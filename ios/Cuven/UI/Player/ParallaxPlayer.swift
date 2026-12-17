@@ -46,7 +46,7 @@ enum ParallaxMode: String, CaseIterable, Identifiable {
     var blurb: String {
         switch self {
         case .immersion: "舒适光学系统 + 深度分层（前置摄像头）"
-        case .lite: "分隔线假 3D：人跳出画框（不开摄像头）"
+        case .lite: "分隔线假 3D：人和飞机、车等主体跳出画框（不开摄像头）"
         }
     }
 }
