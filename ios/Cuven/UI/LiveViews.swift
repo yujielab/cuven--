@@ -196,7 +196,7 @@ struct LiveHomeView: View {
                                                description: Text("此账户还不能观看直播。如需开通，请联系管理员。"))
                             .frame(minHeight: 320)
                     } else if store.channels.isEmpty {
-                        if let f = store.failure {
+                        if let f = store.failure, !store.loading {
                             ContentUnavailableView {
                                 Label("无法载入频道", systemImage: "wifi.exclamationmark")
                             } description: {
