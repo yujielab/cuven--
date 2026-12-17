@@ -1169,6 +1169,7 @@ struct ParallaxMovieScreen: View {
                     .font(.system(size: 14, weight: .semibold))
                     .padding(.horizontal, 14)
                     .frame(height: 44)
+                    .contentShape(Capsule())
             }
             .buttonStyle(.plain)
             .foregroundStyle(.white)
@@ -1191,6 +1192,7 @@ struct ParallaxMovieScreen: View {
                     .contentTransition(.symbolEffect(.replace))
                     .foregroundStyle(.white)
                     .frame(width: 44, height: 44)
+                    .contentShape(Circle())
                     .glassEffect(.regular.interactive(), in: Circle())
             }
             .buttonStyle(.plain)
@@ -1203,6 +1205,7 @@ struct ParallaxMovieScreen: View {
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(.white)
                     .frame(width: 44, height: 44)
+                    .contentShape(Circle())
                     .glassEffect(.regular.interactive(), in: Circle())
             }
             .accessibilityLabel("视差设置")
