@@ -91,7 +91,7 @@ struct ShortsGuideCard: View {
                 .font(.system(size: 30, weight: .semibold))
                 .foregroundStyle(.white)
             VStack(alignment: .leading, spacing: 4) {
-                Text("打开短剧")
+                Text("浏览短剧")
                     .font(.headline)
                     .foregroundStyle(.white)
                 Text(count > 0 ? "\(count) 个平台，竖屏追剧" : "竖屏追剧")
