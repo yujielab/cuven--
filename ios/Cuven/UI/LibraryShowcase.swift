@@ -137,8 +137,10 @@ struct LibraryView: View {
                 Button("重试") { Task { await model.refreshAll() } }
             }
         } else if model.trailerScanning || !model.trailerScanDone || model.phase != .ready {
-            ProgressView()
-                .controlSize(.large)
+            // 查着的时候：先出和第一章画幅一样的 16:9 占位（和画面没到时同一个骨架屏，「减弱动态效果」时不扫光），
+            // 不再是黑屏中间一个转圈（HIG Loading：先给东西看）
+            ShowcaseSkeleton()
+                .aspectRatio(16 / 9, contentMode: .fit)
                 .frame(maxWidth: .infinity)
         } else if model.trailerScanFailed {
             ContentUnavailableView {

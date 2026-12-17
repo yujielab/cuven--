@@ -319,7 +319,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         closeGen += 1
         closingAlert = nil
         whenActive = nil
-        Haptics.success()
+        // 点了「播放」是一个动作、不是一个结果：轻触一下（HIG Playing haptics）；调用的地方不要再自己震
+        Haptics.light()
         // 播放器诊断的「最近事件」从这一部算起
         PlayerDiagnostics.events.clear()
         plog("tap")

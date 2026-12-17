@@ -30,7 +30,7 @@ struct AllFilmsView: View {
     enum Mode: String, CaseIterable, Identifiable {
         case playable, requestable
         var id: String { rawValue }
-        var title: String { self == .playable ? "可立即播放" : "可申请" }
+        var title: String { self == .playable ? "可立即播放" : "可请求" }
     }
 
     @State private var mode: Mode = .playable
@@ -318,7 +318,7 @@ final class CatalogYears {
             fetchedAt = Date()
             return
         }
-        restore(years)
+        await restore(years)
         if !noYears {
             do {
                 let r = try await RequestAPI.years(from: lo, to: hi, per: 24, etag: pages.isEmpty ? nil : etag)
@@ -377,11 +377,18 @@ final class CatalogYears {
     }
 
     /// 上次 /app/years 的回包（冷启动先有画面，再拿 ETag 问一次：没变就是 304）
-    private func restore(_ years: [Int]) {
+    /// 读文件、解 JSON 放到后台（卡顿）：以前在主线程上，正好撞在「全部影片」推进来的那段转场里，几百条的回包要顿一两帧
+    private func restore(_ years: [Int]) async {
         guard !restored else { return }
         restored = true
-        guard pages.isEmpty, let data = try? Data(contentsOf: Self.file),
-              let p = try? JSONDecoder().decode(RequestAPI.YearsPage.self, from: data) else { return }
+        guard pages.isEmpty else { return }
+        let file = Self.file
+        let saved = await Task.detached(priority: .userInitiated) { () -> RequestAPI.YearsPage? in
+            guard let data = try? Data(contentsOf: file) else { return nil }
+            return try? JSONDecoder().decode(RequestAPI.YearsPage.self, from: data)
+        }.value
+        // 在后台读的这一会儿，网上的那一份可能已经先到了：那就不拿旧的盖回去
+        guard let p = saved, pages.isEmpty else { return }
         etag = UserDefaults.standard.string(forKey: Self.etagKey)
         apply(p, years: years, live: false)
     }
@@ -593,7 +600,7 @@ private struct RequestableYear: View {
         let series = key.src == "tv"
         return KindLabel(title: title, route: .filmYear(FilmCategory(playable: false, series: series), year),
                          id: "all-films-kind-\(series ? "series" : "movie")-\(year)",
-                         hint: "打开 \(year) 年可申请的\(title)", metrics: metrics)
+                         hint: "打开 \(year) 年可请求的\(title)", metrics: metrics)
     }
 
     @ViewBuilder
@@ -731,7 +738,7 @@ struct CatalogRequestState {
         if let s = status, s.state == .active { return YearCardBadge(text: s.stage == "release" ? "发行审批" : "已请求 \(s.pct)%", tone: .plain) }
         if queued { return YearCardBadge(text: "已加入", tone: .plain) }
         if status?.state == .failed { return YearCardBadge(text: "未能添加", tone: .alert) }
-        return YearCardBadge(text: "申请", tone: .accent)
+        return YearCardBadge(text: "请求", tone: .accent)
     }
 
     /// 请求进行中：剧照底边那道细进度

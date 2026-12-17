@@ -194,25 +194,24 @@ struct ShortPlatformView: View {
         let trailing = extra > 0 ? 14 : m.margin
         if items.isEmpty {
             if let failure {
-                VStack(spacing: 10) {
+                ContentUnavailableView {
+                    Label("无法载入", systemImage: "wifi.exclamationmark")
+                } description: {
                     Text(failure)
-                        .font(ShortStyle.text(13, relativeTo: .footnote))
-                        .foregroundStyle(DSInk.secondary)
-                        .multilineTextAlignment(.center)
-                    Button("重试") { Task { await load(reset: true) } }.buttonStyle(.bordered)
+                } actions: {
+                    Button("重试") { Task { await load(reset: true) } }.buttonStyle(.bordered).tint(.white)
                 }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 40)
+                .frame(minHeight: 320)
+                .padding(.trailing, extra)
             } else if loading || pick == nil {
                 ShortGridSkeleton(width: width)
                     .padding(.leading, m.margin)
                     .padding(.trailing, trailing)
             } else {
-                Text("暂时没有短剧")
-                    .font(ShortStyle.text(13, relativeTo: .footnote))
-                    .foregroundStyle(DSInk.tertiary)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 40)
+                ContentUnavailableView("暂时没有短剧", systemImage: "play.rectangle.on.rectangle",
+                                       description: (platform?.feeds.count ?? 0) > 1 || !cats.isEmpty ? Text("试试其他标签或分类。") : nil)
+                    .frame(minHeight: 320)
+                    .padding(.trailing, extra)
             }
         } else {
             ShortsWaterfall(

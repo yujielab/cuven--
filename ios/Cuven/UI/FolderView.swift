@@ -100,8 +100,9 @@ struct FolderView: View {
         // 没有封面的不显示（与资料库同一条规矩）
         let shown = ordered(videos.filter { !model.hidden.contains($0.name) })
         if !subfolders.isEmpty {
-            // 子文件夹：一排（DSShelf：卡停在左边线上，右边露出下一张一截：S8）
-            DSShelf(metrics: metrics) {
+            // 子文件夹：一排（DSShelf：卡停在左边线上，右边露出下一张一截：S8）。
+            // 下面还有影片时两块各带一个标题「文件夹」「影片」（和搜索页同一个样子），一眼分得出哪块是哪块；只有文件夹时不加
+            let row = DSShelf(metrics: metrics) {
                 ForEach(subfolders) { f in
                     ZoomLink(route: .folder(f), slot: "folder") {
                         FolderCard(folder: f, width: metrics.posterWidth)
@@ -109,10 +110,23 @@ struct FolderView: View {
                     .accessibilityIdentifier("folder-card")
                 }
             }
+            if shown.isEmpty {
+                row
+            } else {
+                DSSection(title: "文件夹", metrics: metrics) { row }
+            }
         }
         if !shown.isEmpty {
-            // 只有网格的文件夹：网格到大标题就是 pageTop（和年份页一样），不再另垫 6 点
-            LibraryGrid(videos: shown, metrics: metrics, slot: "folder-grid", identifier: "folder-movie")
+            if subfolders.isEmpty {
+                // 只有网格的文件夹：网格到大标题就是 pageTop（和年份页一样），不再另垫 6 点
+                LibraryGrid(videos: shown, metrics: metrics, slot: "folder-grid", identifier: "folder-movie")
+            } else {
+                // 网格不是横排（没有横排上下那 4 点）：用 blockTitleGap，看上去和「文件夹」标题到那一排一样远（同搜索页）
+                VStack(alignment: .leading, spacing: metrics.blockTitleGap) {
+                    DSShelfTitle(title: "影片", metrics: metrics)
+                    LibraryGrid(videos: shown, metrics: metrics, slot: "folder-grid", identifier: "folder-movie")
+                }
+            }
         }
         if subfolders.isEmpty && shown.isEmpty && !loading {
             // F88：空的时候说下一步，再给一颗钮直接去做（设计轮 2（并行·library）：刚放进去的片子，重新载入就能看到）
@@ -128,13 +142,16 @@ struct FolderView: View {
         }
     }
 
-    /// 新的年份在前（没有年份的排最后），同一年按片名
+    /// 新的年份在前（没有年份的排最后），同一年按片名。
+    /// 年份、片名每部先算一次再排（卡顿）：以前在比较里现算，还没取到资料的那几部每比一次都要跑一遍文件名的正则——
+    /// 几百部的文件夹一次排序要跑几千遍；资料一批一批到（ensureMetas）时这一页跟着重算，每到一批顿一下
     private func ordered(_ list: [Video]) -> [Video] {
-        list.sorted { a, b in
-            let ya = model.year(a) ?? 0, yb = model.year(b) ?? 0
-            if ya != yb { return ya > yb }
-            return model.title(a).localizedCompare(model.title(b)) == .orderedAscending
-        }
+        list.map { (video: $0, year: model.year($0) ?? 0, title: model.title($0)) }
+            .sorted { a, b in
+                if a.year != b.year { return a.year > b.year }
+                return a.title.localizedCompare(b.title) == .orderedAscending
+            }
+            .map(\.video)
     }
 
     private func load() async {
