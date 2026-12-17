@@ -1141,6 +1141,8 @@ struct ParallaxMovieScreen: View {
                 .animation(.easeInOut(duration: 0.2), value: chrome)
                 .animation(.easeInOut(duration: 0.2), value: tracker.status)
             }
+            // iPad 接键盘：系统播放器那一层这时放开了播放器，它自带的空格、← → 不管用了，这里补上（控件收起时也能按）
+            if !gazeCalibrating { keyboardKeys }
             if gazeCalibrating {
                 GazeCalibrationView { endGazeCalibration() }
                     .transition(.opacity)
@@ -1338,6 +1340,25 @@ struct ParallaxMovieScreen: View {
         .transition(.opacity)
     }
 
+    /// 看不见的三个键：空格 播放 / 暂停，← → 后退 / 前进 10 秒（按住 ⌘ 的快捷键面板里也列出来）
+    private var keyboardKeys: some View {
+        ZStack {
+            Button("播放 / 暂停") {
+                model.togglePlay()
+                scheduleHide()
+            }
+            .keyboardShortcut(.space, modifiers: [])
+            Button("后退 10 秒") { model.skip(-10) }
+                .keyboardShortcut(.leftArrow, modifiers: [])
+            Button("前进 10 秒") { model.skip(10) }
+                .keyboardShortcut(.rightArrow, modifiers: [])
+        }
+        .frame(width: 0, height: 0)
+        .opacity(0)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
     private func iconButton(_ icon: String, _ label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon)
@@ -1347,6 +1368,7 @@ struct ParallaxMovieScreen: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .hoverEffect(.highlight)
         .accessibilityLabel(label)
     }
 

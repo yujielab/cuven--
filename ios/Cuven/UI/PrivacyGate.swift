@@ -241,6 +241,8 @@ struct PrivacyGateView: View {
                 .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
             .buttonStyle(PressTint(radius: 14))
+            .contentShape(.hoverEffect, RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .hoverEffect(.highlight)
             .accessibilityIdentifier("pg-disclose")
             .accessibilityValue(expanded ? "已展开" : "已收起")
 
@@ -455,6 +457,10 @@ struct PrivacyGateView: View {
             .buttonStyle(PressScale())
             .scaleEffect(pulse ? 1.025 : 1)
             .disabled(!ready || agreed)
+            .contentShape(.hoverEffect, RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .hoverEffect(.highlight)
+            // 接着键盘的 iPad：勾完以后按回车键即可同意
+            .keyboardShortcut(.defaultAction)
             .animation(.easeOut(duration: 0.2), value: ready)
             .accessibilityIdentifier("pg-agree")
             .accessibilityHint(ready || agreed ? "" : "勾选上面各项后即可继续。")
