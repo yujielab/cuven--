@@ -532,6 +532,8 @@ struct CatalogDetailView: View {
     /// 剧集：选的是哪一季（0 = 还没定，用服务器挑的最新一季）
     @State private var season = 0
     @State private var loading = true
+    /// 没问到服务器（没网等）：按钮换成「重新载入」，不再说「暂时无法申请」误导人
+    @State private var loadFailed = false
     @State private var busy = false
     /// 刚按下去、服务器还没回话：先把卡变出来（第 1 步），回话了换成真的
     @State private var pending: RequestStatus?
@@ -578,7 +580,7 @@ struct CatalogDetailView: View {
             trailerArt: [],
             stills: DetailText.stills(meta),
             customAction: AnyView(
-                RequestMorphControl(mode: mode, wide: false, onRequest: { _ = request() }, onPlay: { playNow() },
+                RequestMorphControl(mode: mode, wide: false, onRequest: { if loadFailed { retryLoad() } else { _ = request() } }, onPlay: { playNow() },
                                     onSend: { request() })
             )
         ) { m in
@@ -603,12 +605,13 @@ struct CatalogDetailView: View {
         }
     }
 
-    /// 头部那颗钮现在是哪个样子：立即播放 / 五步进度卡 / 已加入请求中心 / 上滑申请添加 / 查询中、暂无可用资源
+    /// 头部那颗钮现在是哪个样子：立即播放 / 五步进度卡 / 已加入请求中心 / 上滑申请添加 / 查询中、暂时无法申请（「资源」是用户不该知道的说法）
     private func buttonMode(status: RequestStatus?, done: Bool, available: Bool, queued: Bool) -> RequestButtonMode {
         if done && (showPlay || status == nil) { return .play(busy: opening) }
         if let status { return .progress(status) }
         // 已经在请求中心里：和以前一样，按一下切到请求中心去确认（没有上滑那颗胶囊）
         if queued { return .request(title: "已加入请求中心", symbol: "checkmark", enabled: true) }
+        if loadFailed && !loading { return .request(title: "重新载入", symbol: "arrow.clockwise", enabled: true) }
         // 可以申请：上滑（或按下）发往请求中心（用户要求）
         if available && !busy { return .send }
         return .request(title: buttonTitle(available: available), symbol: available ? "plus" : "clock", enabled: false)
@@ -636,7 +639,7 @@ struct CatalogDetailView: View {
 
     private func buttonTitle(available: Bool) -> String {
         if available { return busy ? "正在提交…" : "请求添加" }
-        return loading ? "正在查询…" : "暂无可用资源"
+        return loading ? "正在查询…" : "暂时无法申请"
     }
 
     private var metaLine: String {
@@ -686,7 +689,7 @@ struct CatalogDetailView: View {
         return Button {
             guard !on else { return }
             Haptics.selection()
-            withAnimation(DSMotion.snap) { season = n; pending = nil }
+            withAnimation(DSMotion.adapt(DSMotion.snap, reduce: reduceMotion)) { season = n; pending = nil }
             Task { await reload(season: n) }
         } label: {
             HStack(spacing: 6) {
@@ -743,11 +746,21 @@ struct CatalogDetailView: View {
         }
         let dd = try? await d
         detail = dd
+        loadFailed = dd == nil
         loading = false
         if let dd {
             store.merge(dd.req)
             for (_, r) in dd.reqs { store.merge(r) }
         }
+    }
+
+    /// 「重新载入」：再问一次服务器（按钮先回到「正在查询…」）
+    private func retryLoad() {
+        guard !loading else { return }
+        Haptics.selection()
+        loading = true
+        loadFailed = false
+        Task { await load() }
     }
 
     private func reload(season n: Int) async {
@@ -945,18 +958,24 @@ struct RequestableSearchSection: View {
     var showEmpty = false
     /// nil = 还在查
     @State private var items: [CatalogItem]?
+    /// 没问到服务器（没网等）：不说「没有结果」，说没能搜索、给一颗「重试」
+    @State private var failed = false
+    /// 按「重试」加一，和搜索词一起当 task 的 id
+    @State private var attempt = 0
 
     var body: some View {
         content
             // 查到了：那一排（或「没有找到」）淡进来，不是啪地冒出来
             .animation(DSMotion.adapt(DSMotion.fade, reduce: reduceMotion), value: items == nil)
-            .task(id: query) {
+            .task(id: "\(attempt)|\(query)") {
                 items = nil
+                failed = false
                 guard !DemoData.enabled else { items = []; return }
                 try? await Task.sleep(for: .milliseconds(450))     // 打字时不每个字都去问
                 guard !Task.isCancelled else { return }
                 let r = try? await RequestAPI.catalog(src: "all", query: query)
                 guard !Task.isCancelled else { return }
+                failed = r == nil
                 items = r ?? []
                 for i in r ?? [] { if let s = i.req { RequestStore.shared.merge(s) } }
             }
@@ -974,6 +993,17 @@ struct RequestableSearchSection: View {
                     ForEach(list.prefix(24), id: \.uid) { it in CatalogPosterLink(item: it, metrics: metrics, slot: "search-request") }
                 }
             }
+            .transition(fadeIn)
+        } else if showEmpty && items != nil && failed {
+            ContentUnavailableView {
+                Label("无法搜索", systemImage: "wifi.exclamationmark")
+            } description: {
+                Text("请检查网络连接后重试。")
+            } actions: {
+                Button("重试") { attempt += 1 }
+                    .buttonStyle(.bordered)
+            }
+            .padding(.top, 60)
             .transition(fadeIn)
         } else if showEmpty && items != nil {
             ContentUnavailableView {
