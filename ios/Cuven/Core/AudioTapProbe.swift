@@ -74,10 +74,10 @@ final class AudioTapProbe {
     enum State: Equatable {
         /// 没挂
         case idle
-        /// 正在找音轨
+        /// 等片子就绪、正在找音轨
         case looking
-        /// 拿不到音轨：audioMix 没有能挂的地方
-        case noTrack
+        /// 片子就绪了还拿不到音轨（找了几次）：audioMix 没有能挂的地方。每 2 秒再找一次，最多 1 分钟
+        case noTrack(Int)
         /// 建 tap 出错
         case failed(Int32)
         /// 挂上了（来不来回调看计数）
@@ -113,30 +113,40 @@ final class AudioTapProbe {
         detach()
         self.item = item
         state = .looking
+        // 片子就绪以前轨道还没出来（第一版一开始就找、找不到就不找了，HLS 上报了「拿不到音轨」，不作数）：
+        // 就绪以后再找；HLS 的音轨只在播放器那边的轨道里（asset 上没有），找不到每 2 秒再找，最多 30 次
         task = Task { @MainActor [weak self, weak item] in
-            guard let item else { return }
-            let track = await AudioTapProbe.audioTrack(item)
-            guard !Task.isCancelled, let self, self.item === item else { return }
-            guard let track else {
-                self.state = .noTrack
-                return
+            var tries = 0
+            var found: AVAssetTrack?
+            while found == nil {
+                guard !Task.isCancelled, let probe = self, let it = item, probe.item === it else { return }
+                if it.status == .readyToPlay {
+                    found = await AudioTapProbe.audioTrack(it)
+                    if found == nil {
+                        tries += 1
+                        probe.state = .noTrack(tries)
+                        if tries >= 30 { return }
+                    }
+                }
+                if found == nil { try? await Task.sleep(for: .seconds(2)) }
             }
+            guard let track = found, !Task.isCancelled, let probe = self, let it = item, probe.item === it else { return }
             let format = await AudioTapProbe.describe(track)
-            guard !Task.isCancelled, self.item === item else { return }
-            self.sourceFormat = format
+            guard !Task.isCancelled, probe.item === it else { return }
+            probe.sourceFormat = format
             let c = AudioTapCounters()
             let made = AudioTapProbe.makeTap(c)
             guard let tap = made.tap else {
-                self.state = .failed(made.status)
+                probe.state = .failed(made.status)
                 return
             }
             let params = AVMutableAudioMixInputParameters(track: track)
             params.audioTapProcessor = tap
             let mix = AVMutableAudioMix()
             mix.inputParameters = [params]
-            item.audioMix = mix
-            self.counters = c
-            self.state = .attached
+            it.audioMix = mix
+            probe.counters = c
+            probe.state = .attached
         }
     }
 

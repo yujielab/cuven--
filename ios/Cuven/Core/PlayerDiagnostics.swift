@@ -517,9 +517,9 @@ final class PlayerDiagnosticsHUD: UIView {
         let source = audioProbe.sourceFormat.map { " · 音轨 \($0)" } ?? ""
         switch audioProbe.state {
         case .idle, .looking:
-            return Line(text: "声音处理：正在找音轨…（\(kind)）", tone: .dim)
-        case .noTrack:
-            return Line(text: "声音处理：拿不到音轨，挂不上（\(kind)）", tone: .warn)
+            return Line(text: "声音处理：等片子就绪再找音轨…（\(kind)）", tone: .dim)
+        case .noTrack(let tries):
+            return Line(text: "声音处理：拿不到音轨，挂不上（找了 \(tries) 次，\(kind)）", tone: .warn)
         case .failed(let status):
             return Line(text: "声音处理：建不成（错误 \(status)，\(kind)）", tone: .warn)
         case .attached:
