@@ -251,7 +251,7 @@ private struct SearchContent: View {
                 if !recent.isEmpty {
                     // 下面是网格不是横排（没有横排上下那 4 点）：用 blockTitleGap，看上去和「文件夹」标题到那一排一样远
                     VStack(alignment: .leading, spacing: metrics.blockTitleGap) {
-                        DSShelfTitle(title: "最近添加", metrics: metrics)
+                        DSShelfTitle(title: "最新加入", metrics: metrics)   // 和主页、整页清单同一个说法（Shelf.newest）
                         LibraryGrid(videos: recent, metrics: metrics, slot: "search-recent", identifier: "search-movie")
                     }
                 }

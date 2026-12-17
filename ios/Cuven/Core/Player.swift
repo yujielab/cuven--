@@ -303,8 +303,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     private var closeGen = 0
 
     private static let unstable = "网络不稳定，正在重新连接…"
-    private static let offline = "网络已断开，恢复后自动继续"
-    private static let lighter = "画面跟不上，正在换成更流畅的版本…"
+    private static let offline = "未接入互联网，连接后会自动继续"
+    private static let lighter = "正在切换到更流畅的版本…"
 
     func play(_ req: PlayRequest, model: AppModel) {
         self.model = model
@@ -1312,7 +1312,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         gaveUp = true
         player?.pause()
         saveProgress()
-        let message = PlayerErrorText.message(error) ?? (error as? APIError)?.errorDescription ?? "网络不稳定，暂时无法继续播放。"
+        let message = PlayerErrorText.message(error) ?? (error as? APIError)?.errorDescription ?? "网络连接不稳定。请检查网络连接后再试。"
         plog("recovery gave up", error: true)
         if UIApplication.shared.applicationState != .active {
             whenActive = (pending: Pending.retry(req: req, message: message, position: pos), gen: closeGen)
@@ -1700,11 +1700,11 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
             guard let self, self.controller == nil, !self.inPiP,
                   Precache.shared.item(path: path) != nil,
                   let top = UIApplication.topViewController(), !(top is UIAlertController) else { return }
-            let a = UIAlertController(title: "移除预处理数据？",
-                                      message: "《\(title)》已看完。移除后可释放 \(size) 空间，再看时会从网络播放。",
+            let a = UIAlertController(title: "删除下载？",
+                                      message: "《\(title)》已看完。删除后可释放 \(size) 空间，再看时会在线播放。",
                                       preferredStyle: .alert)
             a.addAction(UIAlertAction(title: "保留", style: .cancel))
-            a.addAction(UIAlertAction(title: "移除", style: .destructive) { _ in
+            a.addAction(UIAlertAction(title: "删除", style: .destructive) { _ in
                 Task { @MainActor in
                     Precache.shared.delete(path: path)
                     Haptics.success()

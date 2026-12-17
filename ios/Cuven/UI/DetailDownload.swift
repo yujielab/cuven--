@@ -12,15 +12,28 @@ struct DetailDownloadButton: View {
     let title: String
     let runtime: Int?
     @Binding var alert: PrecacheAlert?
+    /// 「删除下载」先问一句（删了要重新下载整部）
+    @State private var confirmDelete = false
 
     var body: some View {
+        // 下完的触感在「播放」那一行（PrecachePlayRow）给：这一部有缓存时那一行一直在，这里不再给一次
+        content
+            .confirmationDialog("删除下载？", isPresented: $confirmDelete, titleVisibility: .visible) {
+                Button("删除下载", role: .destructive) { Precache.shared.delete(path: video.path) }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("这部影片会从这台 \(DetailDownloadStarter.deviceName) 上移除。之后可以再次下载。")
+            }
+    }
+
+    @ViewBuilder private var content: some View {
         let it = Precache.shared.item(path: video.path)
         // 只在预先缓存（不是整部）的，也当还没下载：按了升级成整部
         if let it, it.isFull {
             switch it.phase {
             case .done:
                 Menu {
-                    Button("删除下载", systemImage: "trash", role: .destructive) { Precache.shared.delete(path: video.path) }
+                    Button("删除下载", systemImage: "trash", role: .destructive) { confirmDelete = true }
                 } label: {
                     Image(systemName: "checkmark")
                 }
@@ -43,7 +56,7 @@ struct DetailDownloadButton: View {
                 } label: {
                     DownloadRing(progress: it.progress, running: false)
                 }
-                .accessibilityLabel(it.phase == .noSpace ? "储存空间不足" : "下载已暂停")
+                .accessibilityLabel(it.phase == .noSpace ? "储存空间不足，下载已暂停" : (it.phase == .failed ? "下载未完成" : "下载已暂停"))
                 .accessibilityValue("\(Int((it.progress * 100).rounded()))%")
                 .accessibilityIdentifier("detail-download")
             }
@@ -54,7 +67,7 @@ struct DetailDownloadButton: View {
                 Image(systemName: "arrow.down")
             }
             .accessibilityLabel("下载")
-            .accessibilityHint("把整部影片缓存到这台 iPhone")
+            .accessibilityHint("下载整部影片，没有网络时也能看")
             .accessibilityIdentifier("detail-download")
         }
     }
@@ -62,6 +75,10 @@ struct DetailDownloadButton: View {
 
 /// 开始下载：开不了就回一个提示
 enum DetailDownloadStarter {
+    /// 提示里的设备名：iPad 上写「iPad」，别的写「iPhone」（「设置」里那一项就叫「iPhone 储存空间」「iPad 储存空间」）
+    @MainActor static var deviceName: String { UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone" }
+
+
     @MainActor
     static func start(video: Video, title: String, runtime: Int?) -> PrecacheAlert? {
         switch Precache.shared.download(path: video.path, name: video.name, title: title, size: video.size, runtime: runtime) {
@@ -71,8 +88,8 @@ enum DetailDownloadStarter {
         case .noSpace(let needed):
             Haptics.error()
             let gb = max(1, Int((Double(needed) / 1_000_000_000).rounded(.up)))
-            return PrecacheAlert(title: "iPhone 储存空间不足",
-                                 message: "下载这部影片需要至少 \(gb) GB 可用空间。请在「设置」>「通用」>「iPhone 储存空间」中清理后再试。")
+            return PrecacheAlert(title: "储存空间不足",
+                                 message: "下载这部影片至少需要 \(gb) GB 可用空间。可前往「设置」>「通用」>「\(deviceName) 储存空间」清理后再试。")
         case .unavailable:
             return PrecacheAlert(title: "无法下载", message: "演示模式下无法下载影片。")
         }

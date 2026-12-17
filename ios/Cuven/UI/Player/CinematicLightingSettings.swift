@@ -64,9 +64,9 @@ extension LightingPreset {
 
     var summary: String {
         switch self {
-        case .standard: return "干净的深色控制面板，不随画面变化，最省电。"
-        case .cinematic: return "画面里的光柔和地映在控制卡片上，带一点镜面反射和方向高光。推荐。"
-        case .immersive: return "更细的光源分析、更明显的局部反射、两层高光与边缘光，跟着设备姿态变化。"
+        case .standard: return "深色控制面板，不随画面变化。最省电。"
+        case .cinematic: return "画面里的光会柔和地映在控制面板上，带轻微的反光和高光。推荐。"
+        case .immersive: return "反光和高光更明显，边缘也会亮起，并随设备的角度变化。"
         }
     }
 }
