@@ -187,8 +187,6 @@ struct AccountView: View {
     @State private var notifyBlocked = false
     @State private var notifyAsking = false
     @State private var confirmSignOut = false
-    /// 「清除继续观看」先确认：清掉的观看记录和进度找不回来（HIG：不能撤销的破坏性操作要确认）
-    @State private var confirmClearContinue = false
     /// 「晃动 iPhone 报告问题」（Core/Feedback.swift）
     @AppStorage(FeedbackCenter.shakeKey) private var shakeFeedback = true
     /// 顶上那一截的颜色：头像的主色（取不到是紫色）
@@ -383,34 +381,8 @@ struct AccountView: View {
             AccountDivider()
             // 以前在「存储」那一组；「清除缓存」挪进「使用洞察」那张卡以后，这一组只剩它，挪到这里和继续观看放在一起；
             // 会清掉东西的放在这一组最后（C44）
-            clearContinueRow
-        }
-    }
-
-    /// 清除继续观看：清完给一下成功触感，这一行淡下去、不能再点——以前点了这一页上什么都不变，看不出清没清；
-    /// 本来就没有观看记录时也是淡的（没有可清的）
-    private var clearContinueRow: some View {
-        let empty = model.playback.entries.isEmpty
-        return Button {
-            confirmClearContinue = true
-        } label: {
-            // 和别的页「未能添加」、系统深色下的红同一种（以前是偏粉的 #FF6B61：设计复查）
-            AccountRow(icon: "clock.arrow.circlepath", title: "清除继续观看", titleColor: Color(red: 1.0, green: 0.27, blue: 0.23)) { EmptyView() }
-        }
-        .buttonStyle(AccountRowPress())
-        .disabled(empty)
-        .opacity(empty ? 0.4 : 1)
-        .animation(.easeInOut(duration: 0.25), value: empty)
-        .confirmationDialog("要清除继续观看吗？", isPresented: $confirmClearContinue, titleVisibility: .visible) {
-            Button("清除", role: .destructive) {
-                model.playback.clearAll()
-                Haptics.success()
-                // 旁白用户看不到这一行变淡：念一句结果
-                UIAccessibility.post(notification: .announcement, argument: "已清除继续观看")
-            }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("所有影片的观看进度都会被清除，此操作无法撤销。")
+            // 单独一个小视图读观看进度：放片时进度每 5 秒写一次，整个「我的」页不跟着重算（流畅度巡查）
+            AccountClearContinueRow()
         }
     }
 
@@ -752,6 +724,38 @@ struct AccountView: View {
 
 }
 
+/// 清除继续观看：先确认（清掉的进度找不回来：HIG），清完给一下成功触感，这一行淡下去、不能再点；本来就没有观看记录时也是淡的。
+/// 单独一个视图：只有它读 model.playback.entries，放片时进度一写，重算的只是这一行
+private struct AccountClearContinueRow: View {
+    @Environment(AppModel.self) private var model
+    @State private var confirm = false
+
+    var body: some View {
+        let empty = model.playback.entries.isEmpty
+        Button {
+            confirm = true
+        } label: {
+            // 和别的页「未能添加」、系统深色下的红同一种（以前是偏粉的 #FF6B61：设计复查）
+            AccountRow(icon: "clock.arrow.circlepath", title: "清除继续观看", titleColor: Color(red: 1.0, green: 0.27, blue: 0.23)) { EmptyView() }
+        }
+        .buttonStyle(AccountRowPress())
+        .disabled(empty)
+        .opacity(empty ? 0.4 : 1)
+        .animation(.easeInOut(duration: 0.25), value: empty)
+        .confirmationDialog("要清除继续观看吗？", isPresented: $confirm, titleVisibility: .visible) {
+            Button("清除", role: .destructive) {
+                model.playback.clearAll()
+                Haptics.success()
+                // 旁白用户看不到这一行变淡：念一句结果
+                UIAccessibility.post(notification: .announcement, argument: "已清除继续观看")
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("所有影片的观看进度都会被清除，此操作无法撤销。")
+        }
+    }
+}
+
 // 以前这里是「个人档案」那一页（头部胶囊钮推进去：用户名、电子邮件、登录方式、登录时间）。
 // 账户页移植（网页版）后由头部下面的个人资料卡顶替（AccountProfile.swift），登录方式与时间挪到「登录与安全」。
 
@@ -914,7 +918,7 @@ struct AccountChevron: View {
     var body: some View {
         Image(systemName: "chevron.forward")
             .font(.footnote.weight(.semibold))
-            .foregroundStyle(.white.opacity(0.45))
+            .foregroundStyle(DSInk.tertiary)
             .accessibilityHidden(true)
     }
 }
@@ -945,7 +949,7 @@ struct AccountMenuValue: View {
             AccountValue(text)
             Image(systemName: "chevron.up.chevron.down")
                 .font(.footnote.weight(.semibold))
-                .foregroundStyle(.white.opacity(0.45))
+                .foregroundStyle(DSInk.tertiary)
                 .accessibilityHidden(true)
         }
     }

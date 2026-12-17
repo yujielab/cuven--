@@ -133,6 +133,7 @@ struct HomeLiveRow: View {
         if store.access == .allowed {
             let ids = store.favorites.isEmpty ? store.recents : store.favorites
             let list = Array(ids.compactMap { store.channel($0) }.prefix(20))
+            let listIDs = list.map(\.id)
             DSSection(title: "直播", metrics: metrics, route: .live) {
                 DSShelf(metrics: metrics) {
                     if list.isEmpty {
@@ -142,7 +143,7 @@ struct HomeLiveRow: View {
                         .buttonStyle(PressableStyle())
                     } else {
                         ForEach(list) { ch in
-                            NavigationLink(value: Route.liveWatch(LiveWatchTarget(id: ch.id, context: list.map(\.id)))) {
+                            NavigationLink(value: Route.liveWatch(LiveWatchTarget(id: ch.id, context: listIDs))) {
                                 LiveChannelTile(channel: ch, metrics: metrics)
                             }
                             .buttonStyle(PressableStyle())
@@ -230,13 +231,14 @@ struct LiveHomeView: View {
     private func searchResults(_ m: DSMetrics) -> some View {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
         let hits = Array(store.channels.lazy.filter { $0.name.lowercased().contains(q) }.prefix(200))
+        let hitIDs = hits.map(\.id)
         return LazyVStack(alignment: .leading, spacing: 0) {
             if hits.isEmpty {
                 ContentUnavailableView.search(text: query.trimmingCharacters(in: .whitespaces))
                     .frame(minHeight: 280)
             }
             ForEach(hits) { ch in
-                NavigationLink(value: Route.liveWatch(LiveWatchTarget(id: ch.id, context: hits.map(\.id)))) {
+                NavigationLink(value: Route.liveWatch(LiveWatchTarget(id: ch.id, context: hitIDs))) {
                     LiveChannelRow(channel: ch)
                 }
                 .buttonStyle(.plain)
@@ -281,10 +283,11 @@ struct LiveHomeView: View {
     }
 
     private func tileShelf(_ title: String, _ list: [LiveChannel], filter: LiveFilter, _ m: DSMetrics) -> some View {
-        DSSection(title: title, metrics: m, route: .liveList(filter)) {
+        let ids = list.map(\.id)
+        return DSSection(title: title, metrics: m, route: .liveList(filter)) {
             DSShelf(metrics: m) {
                 ForEach(list.prefix(30)) { ch in
-                    NavigationLink(value: Route.liveWatch(LiveWatchTarget(id: ch.id, context: list.map(\.id)))) {
+                    NavigationLink(value: Route.liveWatch(LiveWatchTarget(id: ch.id, context: ids))) {
                         LiveChannelTile(channel: ch, metrics: m)
                     }
                     .buttonStyle(PressableStyle())
@@ -334,6 +337,8 @@ struct LiveListView: View {
             return n.sorted { $0.value > $1.value }.map(\.key)
         }()
         let shown = category.map { g in all.filter { $0.categories.contains(g) } } ?? all
+        // 换台用的上下文：整张表的 id 只取一次，不在每一行里各复制一遍
+        let shownIDs = shown.map(\.id)
         GeometryReader { geo in
             let m = DSMetrics(width: geo.size.width)
             ScrollView {
@@ -353,7 +358,7 @@ struct LiveListView: View {
                             .frame(minHeight: 280)
                     }
                     ForEach(shown) { ch in
-                        NavigationLink(value: Route.liveWatch(LiveWatchTarget(id: ch.id, context: shown.map(\.id)))) {
+                        NavigationLink(value: Route.liveWatch(LiveWatchTarget(id: ch.id, context: shownIDs))) {
                             LiveChannelRow(channel: ch)
                         }
                         .buttonStyle(.plain)
