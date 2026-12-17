@@ -52,7 +52,7 @@ enum PairService {
     static func open(device: [String: String]) async throws -> Opened {
         switch await SecurityAPI.post("/v1/pair/open", ["device": device], as: Opened.self) {
         case .success(let o): return o
-        case .failure: throw Failure.server("open", "暂时开不了，稍后再试")
+        case .failure: throw Failure.server("open", "无法开始配对。请稍后再试。")
         }
     }
 
@@ -109,7 +109,7 @@ enum PairService {
     }
 
     enum OwnerCheck: Equatable { case ok, cancelled, refused(String) }
-    static let noPasscodeText = "要先在「设置」里设置设备密码，才能批准其他设备登录"
+    static let noPasscodeText = "需要先在「设置」中设置设备密码，才能批准其他设备登录。"
     /// 批准之前：面容 ID / 触控 ID / 设备密码。提示语是固定的（不放那台设备自报的名字）。
     /// 没设设备密码的设备不让批准（以前直接放过：谁拿着没锁的手机都能批准）
     static func confirmOwner() async -> OwnerCheck {
@@ -117,7 +117,7 @@ enum PairService {
         var err: NSError?
         guard ctx.canEvaluatePolicy(.deviceOwnerAuthentication, error: &err) else {
             if let e = err, e.domain == LAErrorDomain, e.code == LAError.Code.passcodeNotSet.rawValue { return .refused(noPasscodeText) }
-            return .refused("这台设备现在验证不了身份（\(err?.code ?? 0)），稍后再试")
+            return .refused("这台设备暂时无法验证身份（\(err?.code ?? 0)）。请稍后再试。")
         }
         do {
             return try await ctx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "批准另一台设备登录你的 Cuven 账户") ? .ok : .cancelled

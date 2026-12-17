@@ -81,7 +81,7 @@ enum PasswordRule {
         if p.count < 8 { return "至少 8 个字符" }
         if !lettersAndDigits(p) { return "需包含字母和数字" }
         if !upperOrSymbol(p) { return "再加一个大写字母或一个特殊字符" }
-        if p.count > 200 { return "密码太长了" }
+        if p.count > 200 { return "密码过长" }
         return nil
     }
 }
@@ -219,7 +219,7 @@ final class AccountStore {
     /// 后端说这台设备已经登出 / 账户停用（TokenBroker 调）：本机也退出，登录页说为什么
     static func remoteSignedOut(_ f: SecurityAPI.Failure) {
         guard let store = current, store.session != nil, store.session?.method != "demo" else { return }
-        store.signOutNotice = f.code == "account_disabled" ? "这个账户已停用" : "这台设备已退出登录。请重新登录。"
+        store.signOutNotice = f.code == "account_disabled" ? "此账户已停用。" : "这台设备已退出登录。请重新登录。"
         store.clearLocal()
     }
 

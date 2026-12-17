@@ -91,8 +91,21 @@ final class TrailerDeck {
 
     func togglePause() {
         guard !failed else { return }
+        // 最后一段放完了（停在末尾）：轻点从头再放这一段，不是按了没反应
+        if paused, progress >= 1 {
+            progress = 0
+            paused = false
+            player.seek(to: .zero)
+            player.play()
+            return
+        }
         paused.toggle()
         if paused { player.pause() } else { player.play() }
+    }
+
+    /// 这一段放不了：再试一次
+    func retry() {
+        load(index)
     }
 
     private func load(_ i: Int) {
@@ -213,9 +226,14 @@ struct TrailerPlayerView: View {
                 VStack(spacing: 10) {
                     Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 30))
                     Text("无法播放这段预告片").font(.subheadline.weight(.semibold))
-                    if deck.index + 1 < deck.trailers.count {
-                        Button("播放下一段") { deck.go(deck.index + 1) }.buttonStyle(.glass)
+                    Text("请检查网络连接后重试。").font(.footnote)
+                    HStack(spacing: 12) {
+                        Button("重试") { deck.retry() }.buttonStyle(.glass)
+                        if deck.index + 1 < deck.trailers.count {
+                            Button("播放下一段") { deck.go(deck.index + 1) }.buttonStyle(.glass)
+                        }
                     }
+                    .padding(.top, 4)
                 }
                 .foregroundStyle(.white.opacity(0.85))
             } else if deck.paused {
