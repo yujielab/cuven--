@@ -74,7 +74,11 @@ struct FeedbackSheet: View {
                             .foregroundStyle(Color.red)
                             .multilineTextAlignment(.center)
                         // 上传不了（服务器拦着、没网）：改用系统的分享，把报告和截图直接发出去
-                        Button("改用分享发送", action: share)
+                        Button(action: share) {
+                            Text("改用分享发送")
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
                             .font(.footnote.weight(.semibold))
                             .foregroundStyle(Color(red: 0.2, green: 0.52, blue: 1))
                             .buttonStyle(.plain)
@@ -105,7 +109,7 @@ struct FeedbackSheet: View {
     private var header: some View {
         ZStack {
             Text("报告问题")
-                .font(.system(size: 20, weight: .semibold))
+                .font(.title3.weight(.semibold))
                 .foregroundStyle(Color.black)
                 .accessibilityAddTraits(.isHeader)
             HStack {
@@ -132,8 +136,8 @@ struct FeedbackSheet: View {
             if let screenshot, keepShot {
                 thumbnail(screenshot)
             }
-            TextField("请描述问题及其复现步骤", text: $text, axis: .vertical)
-                .font(.system(size: 18))
+            TextField("描述遇到的问题，以及怎样操作会出现", text: $text, axis: .vertical)
+                .font(.body)
                 .foregroundStyle(Color.black)
                 .lineLimit(3...10)
                 .focused($editing)
@@ -163,9 +167,12 @@ struct FeedbackSheet: View {
                         .foregroundStyle(Color.white)
                         .frame(width: 30, height: 30)
                         .background(Circle().fill(Color.black.opacity(0.55)))
+                        // 画出来还是 30 点的圆，点按区放到 44（HIG 最小点按区）
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .padding(6)
+                .padding(-1)
                 .disabled(phase != .editing)
                 .accessibilityLabel("去掉截图")
             }
@@ -177,10 +184,10 @@ struct FeedbackSheet: View {
         HStack(spacing: 16) {
             VStack(alignment: .leading, spacing: 6) {
                 Text("晃动 \(Self.device) 报告问题")
-                    .font(.system(size: 18))
+                    .font(.body)
                     .foregroundStyle(Color.black)
-                Text("关闭开关即可禁用")
-                    .font(.system(size: 15))
+                Text("打开后，在任何页面晃动 \(Self.device) 都会打开这一页。")
+                    .font(.subheadline)
                     .foregroundStyle(Color(white: 0.45))
             }
             Spacer(minLength: 0)
@@ -208,10 +215,10 @@ struct FeedbackSheet: View {
                     Label("已提交，谢谢", systemImage: "checkmark")
                 }
             }
-            .font(.system(size: 20, weight: .semibold))
+            .font(.title3.weight(.semibold))
             .foregroundStyle(Color.white)
             .frame(maxWidth: .infinity)
-            .frame(height: 62)
+            .frame(minHeight: 62)
             .background(Capsule().fill(Self.button.opacity(empty && phase == .editing ? 0.45 : 1)))
             .contentShape(Capsule())
         }
@@ -239,14 +246,26 @@ struct FeedbackSheet: View {
                 _ = try await FeedbackCenter.shared.submit(description: description, screenshot: shot)
                 Haptics.success()
                 withAnimation(.easeOut(duration: 0.25)) { phase = .sent }
+                UIAccessibility.post(notification: .announcement, argument: "已提交，谢谢")
                 try? await Task.sleep(for: .milliseconds(1100))
                 onClose()
             } catch {
                 Haptics.error()
+                // 服务器说了原因的照用；网络出错说清楚怎么了（不露系统的原话）
+                let why: String
+                if let e = error as? FeedbackError, let m = e.errorDescription {
+                    why = m
+                } else if (error as NSError).domain == NSURLErrorDomain {
+                    why = FriendlyError.message(error)
+                } else {
+                    why = "无法提交。请稍后再试。"
+                }
                 withAnimation(.easeOut(duration: 0.2)) {
-                    failure = (error as? LocalizedError)?.errorDescription ?? "无法提交。请稍后再试。"
+                    failure = why
                     phase = .editing
                 }
+                // 旁白：红字出现在按钮上面，看不到的人也要知道没提交成
+                UIAccessibility.post(notification: .announcement, argument: why)
             }
         }
     }
