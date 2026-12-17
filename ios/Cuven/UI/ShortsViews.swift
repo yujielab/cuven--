@@ -1527,11 +1527,10 @@ struct ShortsSavedView: View {
                     .padding(.horizontal, m.margin)
                     .padding(.trailing, extra)
                     if list.isEmpty {
-                        Text(kind == .favorites ? "没有收藏的短剧。看剧时轻点右侧的「收藏」即可收藏。" : "没有看过的短剧。看过的短剧会显示在这里。")
-                            .font(ShortStyle.text(13, relativeTo: .footnote))
-                            .foregroundStyle(DSInk.tertiary)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 60)
+                        ContentUnavailableView(kind == .favorites ? "没有收藏的短剧" : "没有看过的短剧",
+                                               systemImage: kind == .favorites ? "rectangle.stack" : "clock",
+                                               description: Text(kind == .favorites ? "看剧时轻点右侧的「收藏」即可收藏。" : "看过的短剧会显示在这里。"))
+                            .frame(minHeight: 320)
                             .padding(.trailing, extra)
                     } else {
                         ShortsWaterfall(
