@@ -603,7 +603,7 @@ struct CatalogDetailView: View {
         }
     }
 
-    /// 头部那颗钮现在是哪个样子：立即播放 / 五步进度卡 / 已加入请求中心 / 上滑申请添加 / 查询中、暂无可用资源
+    /// 头部那颗钮现在是哪个样子：立即播放 / 五步进度卡 / 已加入请求中心 / 上滑申请添加 / 查询中、暂时无法申请（「资源」是用户不该知道的说法）
     private func buttonMode(status: RequestStatus?, done: Bool, available: Bool, queued: Bool) -> RequestButtonMode {
         if done && (showPlay || status == nil) { return .play(busy: opening) }
         if let status { return .progress(status) }
@@ -636,7 +636,7 @@ struct CatalogDetailView: View {
 
     private func buttonTitle(available: Bool) -> String {
         if available { return busy ? "正在提交…" : "请求添加" }
-        return loading ? "正在查询…" : "暂无可用资源"
+        return loading ? "正在查询…" : "暂时无法申请"
     }
 
     private var metaLine: String {
@@ -686,7 +686,7 @@ struct CatalogDetailView: View {
         return Button {
             guard !on else { return }
             Haptics.selection()
-            withAnimation(DSMotion.snap) { season = n; pending = nil }
+            withAnimation(DSMotion.adapt(DSMotion.snap, reduce: reduceMotion)) { season = n; pending = nil }
             Task { await reload(season: n) }
         } label: {
             HStack(spacing: 6) {
