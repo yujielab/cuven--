@@ -39,6 +39,7 @@ struct LightingModePicker: View {
                     }
                     .buttonStyle(PressableStyle(scale: reduceMotion ? 1 : 0.96))
                     .accessibilityLabel(preset.title)
+                    .accessibilityHint(preset.summary)
                     .accessibilityAddTraits(on ? .isSelected : [])
                     .accessibilityIdentifier("lighting-preset-\(preset.rawValue)")
                 }
