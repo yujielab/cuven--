@@ -164,6 +164,8 @@ final class SpatialGPU: @unchecked Sendable {
     let blur4H: any MTLComputePipelineState
     let blur4V: any MTLComputePipelineState
     let textFill: any MTLComputePipelineState
+    /// Lite：抠图的时间稳定（OpticsLite.swift）
+    let matteStabilize: any MTLComputePipelineState
     let rangeDown: any MTLComputePipelineState
     let rangeH: any MTLComputePipelineState
     let rangeV: any MTLComputePipelineState
@@ -196,13 +198,13 @@ final class SpatialGPU: @unchecked Sendable {
               let k9 = kernel("ss_upsample"), let k10 = kernel("ss_bg_seed"), let k11 = kernel("ss_pull"),
               let k12 = kernel("ss_push"), let k13 = kernel("ss_blur_rg_h"), let k14 = kernel("ss_blur_rg_v"),
               let k16 = kernel("ss_blur4_h"), let k17 = kernel("ss_blur4_v"),
-              let k18 = kernel("ss_text_fill") else { return nil }
+              let k18 = kernel("ss_text_fill"), let k19 = kernel("ol_stabilize") else { return nil }
         device = dev
         queue = q
         cache = c
         library = lib
         depthNorm = k0; fgSeed = k1; plateau = k2; rangeDown = k3; rangeH = k4; rangeV = k5; glowBuild = k6
-        boxH = k7; boxV = k8; upsample = k9; bgSeed = k10; pull = k11; push = k12; blurRGH = k13; blurRGV = k14; blur4H = k16; blur4V = k17; textFill = k18
+        boxH = k7; boxV = k8; upsample = k9; bgSeed = k10; pull = k11; push = k12; blurRGH = k13; blurRGV = k14; blur4H = k16; blur4V = k17; textFill = k18; matteStabilize = k19
         q.label = "cuven.spatial"
     }
 
@@ -356,7 +358,7 @@ final class SpatialDepth: @unchecked Sendable {
                 self.request = r
                 done(nil)
             } catch {
-                done("深度模型载入失败：先用窗户效果")
+                done("深度模型载入失败：先用舒适光学系统")
             }
         }
     }
@@ -789,6 +791,8 @@ final class SpatialRenderer {
     private let depth: SpatialDepth
     private let matter: OpticsMatter
     private var mattes: [OpticsMatte] = []
+    /// Lite：人够大才跳出来（远处的小人不跳）；按时间渐变，抠图时有时无也不一闪一闪
+    private var popEase: Float = 0
     private var modelReady = false
     private weak var player: AVPlayer?
     private weak var item: AVPlayerItem?
@@ -936,7 +940,7 @@ final class SpatialRenderer {
     private func configure(_ it: AVPlayerItem) {
         let formats = Self.formats(it)
         if formats.contains(where: Self.isDolbyVision) {
-            phase = .failed("杜比视界片源：先用窗户效果")
+            phase = .failed("杜比视界片源：先用舒适光学系统")
             return
         }
         hdr = formats.contains(where: Self.isHDR)
@@ -984,7 +988,7 @@ final class SpatialRenderer {
         let now = CACurrentMediaTime()
         let thermal = ProcessInfo.processInfo.thermalState
         if thermal == .critical {
-            phase = .failed("设备太热：先用窗户效果")
+            phase = .failed("设备太热：先用舒适光学系统")
             return
         }
         let t = output.itemTime(forHostTime: host).seconds
@@ -1000,15 +1004,21 @@ final class SpatialRenderer {
         // 计时从「接上片源」和「模型载好」里晚的那个算（模型第一次在神经网络引擎上准备可能要十几秒）
         let since = max(configuredAt, modelReadyAt)
         if phase == .waiting, now - since > 8, frames.isEmpty, (player?.rate ?? 0) != 0 {
-            phase = .failed("拿不到画面：先用窗户效果")
+            phase = .failed("拿不到画面：先用舒适光学系统")
             return
         }
         if style == .lite {
-            submitMatte(now: now, throttled: thermal == .serious)
+            submitMatte(now: now, at: t, throttled: thermal == .serious)
             guard index != nil, let shown = frames.first else { return }
             // 抠图还没好（刚打开、刚拖过进度条）也先画：框和分隔线照常，人等抠图到了再盖上来
             if phase != .live { phase = .live }
-            if drawLite(shown, matte: matteFor(shown.pts), bounds: bounds, scale: scale) {
+            let m = matteFor(shown.pts)
+            if let m {
+                // 迟滞：人占画面 1.2% 以上才跳出来，0.6% 以下才收回去
+                let target: Float = m.area > 0.012 ? 1 : (m.area < 0.006 ? 0 : (popEase > 0.5 ? 1 : 0))
+                popEase += (target - popEase) * Float(1 - exp(-max(0, dt) / 0.25))
+            }
+            if drawLite(shown, matte: m, bounds: bounds, scale: scale) {
                 reportDraws += 1
             }
             adapt(now)
@@ -1025,7 +1035,7 @@ final class SpatialRenderer {
         }
         if phase != .live {
             guard r != nil else {
-                if phase == .waiting, now - since > 15 { phase = .failed("深度估计跟不上：先用窗户效果") }
+                if phase == .waiting, now - since > 15 { phase = .failed("深度估计跟不上：先用舒适光学系统") }
                 return
             }
             phase = .live
@@ -1192,9 +1202,11 @@ final class SpatialRenderer {
         }
     }
 
-    /// Lite：把最新取到的那一帧交给人像分割（上一张还没好就不交）
-    private func submitMatte(now: CFTimeInterval, throttled: Bool) {
-        guard inflight == 0, let job = frames.last, job.pts > lastSubmitted + 0.0005 else { return }
+    /// Lite：按顺序把取到的帧交给人像分割（上一张还没好就不交）——每一张要显示的帧都有自己的抠图，人的边和画面对得上；
+    /// 已经过去的不交（跟不上时往后跳）
+    private func submitMatte(now: CFTimeInterval, at t: Double, throttled: Bool) {
+        guard inflight == 0,
+              let job = frames.first(where: { $0.pts > lastSubmitted + 0.0005 && $0.pts > t - 0.03 }) else { return }
         if throttled, now - lastSubmitAt < 0.125 { return }
         inflight += 1
         lastSubmitted = job.pts
@@ -1212,10 +1224,11 @@ final class SpatialRenderer {
         latency = latency * 0.8 + (CACurrentMediaTime() - started) * 0.2
         lookahead = min(0.12, max(0.04, latency * 1.4 + 0.02))
         mattes.append(m)
-        if mattes.count > 3 { mattes.removeFirst(mattes.count - 3) }
+        // 正在显示的那张到往前取的几张都要留着（纹理 8 张轮流用，留 5 张不会被改写）
+        if mattes.count > 5 { mattes.removeFirst(mattes.count - 5) }
     }
 
-    /// 时间上离这张最近的抠图（0.2 秒以内；人动得快，借太远的会对不上）
+    /// 这一帧的抠图（差一帧以内；人动得快，借别的帧的会对不上：宁可这一帧人不跳出来）
     private func matteFor(_ pts: Double) -> OpticsMatte? {
         var best: OpticsMatte?
         var gap = Double.infinity
@@ -1226,7 +1239,7 @@ final class SpatialRenderer {
                 best = m
             }
         }
-        return gap < 0.2 ? best : nil
+        return gap < 0.045 ? best : nil
     }
 
     private func finished(_ r: SpatialDepth.Result?, generation gen: Int, started: CFTimeInterval) {
@@ -1234,7 +1247,7 @@ final class SpatialRenderer {
         guard gen == generation else { return }
         guard let r else {
             failures += 1
-            if failures >= 30 { phase = .failed("深度估计出错：先用窗户效果") }
+            if failures >= 30 { phase = .failed("深度估计出错：先用舒适光学系统") }
             return
         }
         failures = 0
@@ -1263,6 +1276,7 @@ final class SpatialRenderer {
         frames.removeAll()
         results.removeAll()
         mattes.removeAll()
+        matter.reset()
         generation += 1
         lastSubmitted = -.infinity
         lastFetched = -.infinity
@@ -1397,7 +1411,7 @@ final class SpatialRenderer {
                        bars: SIMD4(bars.0, bars.1, OpticsLiteLayout.barHalfWidth, liteBars ? 1 : 0),
                        range: color.range, toR: color.toR, toG: color.toG, toB: color.toB,
                        crop: cr,
-                       flags: SIMD4(m == nil ? 0 : 1, 0, minify, 0),
+                       flags: SIMD4(m == nil ? 0 : 1, 0, minify, popEase),
                        extra: SIMD4(Float(0.25 / fit.width), Float(0.25 / fit.height), 0, 0))
         enc.setRenderPipelineState(pipeline)
         enc.setFragmentBytes(&d, length: MemoryLayout<SSLite>.stride, index: 0)
