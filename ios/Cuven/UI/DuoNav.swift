@@ -320,6 +320,16 @@ struct DuoNav: View {
             if on { reselect(item.tab); Haptics.light() } else { tab = item.tab }
         } label: {
             glyph(item.glyph, on: on)
+                // 选中的那一格：图标轻轻一弹（放大 8% 再回来，约 0.35 秒），确认点到了；
+                // 只弹新选中的那格，「减弱动态效果」打开时不弹
+                .keyframeAnimator(initialValue: CGFloat(1), trigger: on) { view, scale in
+                    view.scaleEffect(scale)
+                } keyframes: { _ in
+                    KeyframeTrack {
+                        CubicKeyframe(on && !reduceMotion ? 1.08 : 1, duration: 0.1)
+                        SpringKeyframe(1, duration: 0.25)
+                    }
+                }
                 .frame(width: vertical ? Self.width : p, height: vertical ? p : Self.width)
                 .background {
                     if on {
