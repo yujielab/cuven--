@@ -830,6 +830,7 @@ struct ShortHomeGroup: Identifiable {
 struct ShortsHomeView: View {
     private let store = ShortsStore.shared
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var cat: ShortHomeCat = .hot
     @State private var home: ShortHome?
     @State private var groups: [ShortHomeGroup] = []
@@ -884,7 +885,7 @@ struct ShortsHomeView: View {
             .onScrollGeometryChange(for: Bool.self) { g in
                 g.contentOffset.y + g.contentInsets.top > barAnchor + 15
             } action: { _, now in
-                withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) { barPinned = now }
+                withAnimation(reduceMotion ? Animation.easeInOut(duration: 0.2) : Animation.spring(response: 0.38, dampingFraction: 0.86)) { barPinned = now }
             }
             .overlay { columnButtons(ins) }
             .onChange(of: Self.sideColumn(ins), initial: true) { _, v in column = v }
@@ -922,7 +923,12 @@ struct ShortsHomeView: View {
         .task { await store.refreshIfNeeded() }
         // 第一次点进搜索框时取热搜词（GoodShort 的热门剧，30 分钟内不再取）
         .onChange(of: searching) { _, on in
-            if on, hotWords.isEmpty { Task { hotWords = await store.hotWords() } }
+            if on, hotWords.isEmpty {
+                Task {
+                    let words = await store.hotWords()
+                    withAnimation(.smooth) { hotWords = words }
+                }
+            }
         }
         .task(id: cat) { await load() }
         .task(id: submitted) { await runSearch() }
@@ -1593,7 +1599,10 @@ struct ShortEpisodeGrid: View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 54), spacing: 10)], spacing: 10) {
             ForEach(episodes) { ep in
                 let on = ep.n == current
-                Button { pick(ep.n) } label: {
+                Button {
+                    if !on { Haptics.selection() }
+                    pick(ep.n)
+                } label: {
                     Text("\(ep.n)")
                         .font(ShortStyle.text(15, on ? .bold : .medium, relativeTo: .subheadline))
                         .monospacedDigit()
@@ -1608,7 +1617,9 @@ struct ShortEpisodeGrid: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(!ep.ok)
-                .accessibilityLabel(on ? "第 \(ep.n) 集，正在看" : "第 \(ep.n) 集")
+                .id(ep.n)
+                .accessibilityLabel(on ? "第 \(ep.n) 集，正在看" : ep.ok ? "第 \(ep.n) 集" : "第 \(ep.n) 集，暂时无法观看")
+                .accessibilityAddTraits(on ? .isSelected : [])
             }
         }
     }
@@ -2207,21 +2218,27 @@ struct ShortWatchView: View {
             }
             .padding(20)
             Divider().overlay(DSFill.hairline)
-            ScrollView {
-                ShortEpisodeGrid(episodes: episodes, current: current, watchedUpTo: watchedUpTo) { go($0) }
-                    .padding(16)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    ShortEpisodeGrid(episodes: episodes, current: current, watchedUpTo: watchedUpTo) { go($0) }
+                        .padding(16)
+                }
+                .onAppear { if let current { proxy.scrollTo(current, anchor: .center) } }
             }
         }
     }
 
     private var episodeSheet: some View {
         NavigationStack {
-            ScrollView {
-                ShortEpisodeGrid(episodes: episodes, current: current, watchedUpTo: watchedUpTo) { n in
-                    showEpisodes = false
-                    go(n)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    ShortEpisodeGrid(episodes: episodes, current: current, watchedUpTo: watchedUpTo) { n in
+                        showEpisodes = false
+                        go(n)
+                    }
+                    .padding(20)
                 }
-                .padding(20)
+                .onAppear { if let current { proxy.scrollTo(current, anchor: .center) } }
             }
             .navigationTitle("选集 · 共 \(total) 集")
             .navigationBarTitleDisplayMode(.inline)
@@ -2230,5 +2247,6 @@ struct ShortWatchView: View {
             }
         }
         .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
     }
 }

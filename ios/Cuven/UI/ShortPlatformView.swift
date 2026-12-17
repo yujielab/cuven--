@@ -67,10 +67,15 @@ struct ShortPlatformView: View {
             return
         }
         pick = p.feeds.first.map { Pick.feed($0.key) }
-        if p.banner == true { Task { banner = await store.banner(p.id) } }
+        if p.banner == true {
+            Task {
+                let list = await store.banner(p.id)
+                withAnimation(.smooth) { banner = list }
+            }
+        }
         if p.cats == true {
             Task {
-                if case .success(let list) = await store.categories(p.id) { cats = list }
+                if case .success(let list) = await store.categories(p.id) { withAnimation(.smooth) { cats = list } }
             }
         }
         await load(reset: true)
@@ -78,7 +83,8 @@ struct ShortPlatformView: View {
 
     private func select(_ next: Pick) {
         guard next != pick else { return }
-        pick = next
+        Haptics.selection()
+        withAnimation(.snappy(duration: 0.2)) { pick = next }
         Task { await load(reset: true) }
     }
 
@@ -117,7 +123,7 @@ struct ShortPlatformView: View {
             more = (v.more ?? false) && !v.items.isEmpty
             page += 1
         case .failure(let f):
-            if items.isEmpty { failure = f.message }
+            if items.isEmpty { failure = f.isNetwork ? "无法连接网络。请检查网络连接后重试。" : f.message }
             more = false
         }
     }
@@ -236,7 +242,8 @@ struct ShortPlatformView: View {
         .frame(height: 32)
         .background { Capsule().fill(on ? Color.white : Color.clear) }
         .overlay { Capsule().strokeBorder(Color.white.opacity(on ? 0 : 0.16), lineWidth: 1) }
-        .contentShape(Capsule())
+        .padding(.vertical, 6)
+        .contentShape(Rectangle())
         .accessibilityAddTraits(on ? .isSelected : [])
     }
 }
