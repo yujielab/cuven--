@@ -46,7 +46,11 @@ struct ActorPage: View {
                         if !movies.isEmpty { worksShelf("片库中的电影", movies, m) }
                         if !shows.isEmpty { worksShelf("片库中的剧集", shows, m) }
                         if works.isEmpty {
-                            Text(info == nil ? "正在载入…" : "片库中还没有这位演员的作品。")
+                            // 还在载入：系统的转圈加一句「正在载入…」（HIG：载入时给看得见的进度）
+                            HStack(spacing: 8) {
+                                if info == nil { ProgressView().tint(palette.ink2) }
+                                Text(info == nil ? "正在载入…" : "片库中还没有这位演员的作品。")
+                            }
                                 .font(.callout)
                                 .foregroundStyle(palette.ink2)
                                 .padding(.horizontal, m.margin)
@@ -376,6 +380,10 @@ struct ActorBioSheet: View {
     let info: PersonInfo?
     let palette: DetailPalette
     @Environment(\.dismiss) private var dismiss
+    /// 辅助功能大字号时一行一项，不挤成两列
+    @Environment(\.dynamicTypeSize) private var typeSize
+    /// 名字的大字跟着系统字号放大（以前写死 40 点）
+    @ScaledMetric(relativeTo: .largeTitle) private var nameSize: CGFloat = 40
 
     var body: some View {
         let name = (info?.name).flatMap { $0.isEmpty ? nil : $0 } ?? (member.name.isEmpty ? "未知演员" : member.name)
@@ -407,7 +415,7 @@ struct ActorBioSheet: View {
                             .clipped()
                             .accessibilityHidden(true)
                             Text(name)
-                                .font(.system(size: 40, weight: .heavy))
+                                .font(.system(size: nameSize, weight: .heavy))
                                 .foregroundStyle(.white)
                                 .lineLimit(2)
                                 .minimumScaleFactor(0.7)
@@ -473,14 +481,15 @@ struct ActorBioSheet: View {
         .presentationCornerRadius(34)
     }
 
-    /// 来自 / 出生（两列）、类型（参考图）；没有的那一格不画
+    /// 来自 / 出生（两列）、职业（参考图）；没有的那一格不画
     private var facts: some View {
         var rows: [(String, String)] = []
         if let p = info?.placeOfBirth, !p.isEmpty { rows.append(("来自", p)) }
         if let d = ActorText.longDate(info?.birthday) { rows.append(("出生", d)) }
         if let d = ActorText.longDate(info?.deathday) { rows.append(("逝世", d)) }
         if let k = ActorText.department(info?.knownFor) { rows.append(("职业", k)) }
-        return LazyVGrid(columns: [GridItem(.flexible(), alignment: .topLeading), GridItem(.flexible(), alignment: .topLeading)],
+        let columns = Array(repeating: GridItem(.flexible(), alignment: .topLeading), count: typeSize.isAccessibilitySize ? 1 : 2)
+        return LazyVGrid(columns: columns,
                          alignment: .leading, spacing: 18) {
             ForEach(Array(rows.enumerated()), id: \.offset) { _, r in
                 VStack(alignment: .leading, spacing: 4) {

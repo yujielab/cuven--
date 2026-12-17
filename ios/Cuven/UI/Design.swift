@@ -201,9 +201,16 @@ extension Font {
 /// 以前同是「第二行」的灰字有 0.55、0.6、0.62、0.72、0.78、0.8、0.85 七种
 enum DSInk {
     /// 次一级：一行信息（「电影 · 2026 · 科幻」）、卡和面板上的第二行（「2026 · 科幻」「▶ 45 分钟」）、说明
-    static let secondary = Color.white.opacity(0.72)
+    static let secondary = contrastAware(0.72, high: 0.86)
     /// 再轻一级：分区标题下的副标题、标题后的「›」、提示
-    static let tertiary = Color.white.opacity(0.55)
+    static let tertiary = contrastAware(0.55, high: 0.75)
+
+    /// 白字的透明度跟着系统「增强对比度」走：打开时灰字更亮（HIG 无障碍：对比度）
+    static func contrastAware(_ normal: CGFloat, high: CGFloat) -> Color {
+        Color(uiColor: UIColor { t in
+            UIColor(white: 1, alpha: t.accessibilityContrast == .high ? high : normal)
+        })
+    }
 }
 
 // MARK: - 形状、底色、取色（设计轮 2（并行·home）：同一种东西同一种圆角、同一种底、同一种取色）
@@ -222,8 +229,8 @@ enum DSRadius {
 enum DSFill {
     /// 以前 0.08、0.1、0.11、0.12 四种灰，载入时一排排卡深浅不一
     static let placeholder = Color(white: 0.11)
-    /// 以前 6%、8% 两种
-    static let hairline = Color.white.opacity(0.08)
+    /// 以前 6%、8% 两种。「增强对比度」打开时亮一些，深色页面上卡的轮廓看得出来
+    static let hairline = DSInk.contrastAware(0.08, high: 0.22)
 }
 
 /// 从画面取的底色（编辑推荐的面板、合集卡的底条同一个算法；以前一个亮度压到 0.2–0.38、一个 0.22–0.42）：
@@ -272,7 +279,10 @@ struct DSViewPill: View {
         // onArt 留着（调用处不动），两种现在一个样子
         Text("查看")
             .font(.subheadline.weight(.semibold))
-            .foregroundStyle(Theme.accent)
+            // 白底上的蓝字取系统浅色模式的蓝（App Store「获取」那种）：比深色模式的亮蓝在白底上更清楚，
+            // 打开「增强对比度」时系统还会再换成更深的蓝（以前固定用 Theme.accent，白底上约 3 : 1）
+            .foregroundStyle(Color.blue)
+            .environment(\.colorScheme, .light)
             .lineLimit(1)
             .padding(.horizontal, compact ? 12 : 16)
             .frame(minHeight: 32)
@@ -611,6 +621,7 @@ struct DSPercentProgress: View {
     let value: Double
     /// 气泡的尖角离进度条上沿多高
     var lift: CGFloat = 3
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     static func percent(_ v: Double) -> Int { Int((min(1, max(0, v)) * 100).rounded()) }
 
@@ -632,7 +643,7 @@ struct DSPercentProgress: View {
                 }
         }
         .frame(height: 4)
-        .animation(.snappy(duration: 0.3), value: lift)
+        .animation(DSMotion.adapt(.snappy(duration: 0.3), reduce: reduceMotion), value: lift)
         .accessibilityHidden(true)
     }
 }
@@ -717,6 +728,7 @@ struct DSMediaCard<MenuItems: View>: View {
     @ViewBuilder var menu: () -> MenuItems
 
     @State private var pressed = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let w = width ?? (tall ? metrics.episodeTallCardWidth : metrics.wideCardWidth)
@@ -749,7 +761,7 @@ struct DSMediaCard<MenuItems: View>: View {
                 .contentShape(shape)
             }
             .buttonStyle(DSPressReporting(pressed: $pressed))
-            .accessibilityLabel([title, detail].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "，"))
+            .accessibilityLabel(spokenLabel)
             .accessibilityIdentifier(identifier)
 
             Menu {
@@ -766,9 +778,17 @@ struct DSMediaCard<MenuItems: View>: View {
             .padding(.bottom, pad - 14)
         }
         .frame(width: w, height: h)
-        .scaleEffect(pressed ? 0.96 : 1)
+        // 「减弱动态效果」打开时只压暗、不缩放（同 PressableStyle）
+        .scaleEffect(pressed && !reduceMotion ? 0.96 : 1)
         .brightness(pressed ? -0.06 : 0)
-        .animation(.spring(response: 0.28, dampingFraction: 0.68), value: pressed)
+        .animation(DSMotion.press, value: pressed)
+    }
+
+    /// 旁白：标题，第二行的字，看到一半时再加「已看百分之几」（进度条只是形状，以前旁白念不出来）
+    private var spokenLabel: String {
+        var parts = [title, detail ?? ""].filter { !$0.isEmpty }
+        if let p = progress, p > 0.01 { parts.append("已看 \(DSPercentProgress.percent(p))%") }
+        return parts.joined(separator: "，")
     }
 
     /// 短文案：标题一行 +「▶ 45 分钟」
@@ -1272,6 +1292,8 @@ struct DSHeroCarousel: View {
             .allowsHitTesting(false)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel([p.title, p.meta].filter { !$0.isEmpty }.joined(separator: "，"))
+            // 页码点不念给旁白：在标题上说是第几页（像系统的页码控件）
+            .accessibilityValue(pageSpoken(p))
             .accessibilityAddTraits(.isHeader)
             HStack(spacing: 12) {
                 // 「播放」比自然宽度宽 45%（用户要求）
@@ -1292,6 +1314,12 @@ struct DSHeroCarousel: View {
         // 下面给页码点留一行（S16）
         .padding(.bottom, pages.count > 1 ? 52 : 32)
         .frame(maxWidth: min(w, leadingInset + metrics.margin + 560), alignment: .leading)
+    }
+
+    /// 「第 2 页，共 5 页」；只有一页时不念
+    private func pageSpoken(_ p: DSHeroPage) -> String {
+        guard pages.count > 1, let i = pages.firstIndex(where: { $0.id == p.id }) else { return "" }
+        return "第 \(i + 1) 页，共 \(pages.count) 页"
     }
 
     /// 「详情」推进和点画面同一个目标：详情页同样从这张画面上放大出来（F57）

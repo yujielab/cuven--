@@ -473,6 +473,9 @@ struct LiveWatchView: View {
         .toolbar(.hidden, for: .tabBar)
         .duoHidesTabBar()
         .onAppear { start(currentID) }
+        .onChange(of: playback.state) { _, s in
+            if case .failed = s { Haptics.error() }
+        }
         .onDisappear {
             // 开着画中画就让它接着放
             if !playback.inPiP { playback.stop() }
@@ -590,6 +593,10 @@ struct LiveWatchView: View {
                 .padding(.vertical, 6)
             }
             .onAppear { proxy.scrollTo(currentID, anchor: .center) }
+            // 用上下箭头换台：换到的台不在视野里时，滚到能看见（已经看得见就不动）
+            .onChange(of: currentID) { _, id in
+                withAnimation(.smooth) { proxy.scrollTo(id) }
+            }
         }
     }
 }

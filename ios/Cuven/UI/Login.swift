@@ -1901,7 +1901,7 @@ private struct LoginFooter: View {
             Rectangle()
                 .fill(LoginInk.line)
                 .frame(height: 1)
-            Text("Cuven max 属于 Cuven 账户体系")
+            Text("Cuven max 使用 Cuven 账户")
                 .font(.system(size: 20, weight: .bold))
                 .tracking(-0.2)
                 .foregroundStyle(LoginInk.footHead)

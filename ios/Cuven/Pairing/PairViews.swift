@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import AVFoundation
 
 // MARK: - 光学配对的界面
@@ -33,25 +34,29 @@ struct PairShowView: View {
             Color.white.ignoresSafeArea()
             VStack(spacing: 0) {
                 Text("用 iPhone 扫描登录")
-                    .font(.system(size: 30, weight: .bold)).foregroundStyle(.black)
+                    .font(.largeTitle.bold()).foregroundStyle(.black)
+                    .accessibilityAddTraits(.isHeader)
                     .padding(.top, 52)
                 Text("Cuven 光学安全保护措施是迄今为止最安全的加密保护措施，Cuven 的安全团队日夜保护您的账户。")
-                    .font(.system(size: 16)).foregroundStyle(.black.opacity(0.6))
+                    .font(.callout).foregroundStyle(.black.opacity(0.6))
                     .multilineTextAlignment(.center).padding(.horizontal, 36).padding(.top, 10)
                 PairCloudView(code: shown)
                     .frame(width: 330, height: 330)
                     .padding(.top, 18)
+                    .accessibilityElement()
+                    .accessibilityLabel("登录图案")
+                    .accessibilityHint("用另一台已登录 Cuven 的 iPhone 扫描这个图案")
                     .accessibilityIdentifier("pair-cloud")
                 if !status.isEmpty {
                     Text(status)
-                        .font(.system(size: 15)).foregroundStyle(.black.opacity(0.55))
+                        .font(.subheadline).foregroundStyle(.black.opacity(0.55))
                         .multilineTextAlignment(.center).padding(.horizontal, 36)
                         .padding(.top, 6)
                 }
                 Spacer()
                 Button { close() } label: {
                     Text("使用账户密码登录")
-                        .font(.system(size: 17, weight: .semibold)).foregroundStyle(.black)
+                        .font(.body.weight(.semibold)).foregroundStyle(.black)
                         .frame(maxWidth: .infinity).frame(height: 54)
                 }
                 .padding(.horizontal, 28).padding(.bottom, 20)
@@ -65,6 +70,8 @@ struct PairShowView: View {
             task = Task { await run(g) }
         }
         .onDisappear { stopPairing() }
+        // 字跟着动态字体走；这一页不滚动、粒子云固定 330 点，太大的字号封顶，免得挤出屏幕
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
     }
 
     /// 一团云：配对、算好的纹理、到期时间（后端的时钟，换算到本机）、上一次 wait 时有没有人扫过
@@ -91,7 +98,7 @@ struct PairShowView: View {
             guard var c = cur else {
                 guard let n = await openLive(label) else {
                     guard current() else { return }
-                    status = "暂时连不上，稍后再试"
+                    status = "无法连接。请检查网络连接，稍后会自动重试。"
                     try? await Task.sleep(for: .seconds(5)); continue
                 }
                 guard current() else { PairService.cancel(n.opened); return }
@@ -136,7 +143,7 @@ struct PairShowView: View {
             }
             // 过期 / 取消 / 已经批准过（登录只交一次，上一次没收到）、或者后端不认这一团了：马上不画它，再开一团
             shown = nil; opened = nil; cur = nil
-            if r.status == "approved" { note = "那边已经批准了，但这台设备没收到结果：请再扫一次" }
+            if r.status == "approved" { note = "另一台设备已批准，但这台设备没有收到结果。请重新扫描。" }
         }
     }
 
@@ -203,20 +210,27 @@ struct PairScanSheet: View {
             HStack {
                 Spacer()
                 Button { dismiss() } label: {
-                    Image(systemName: "xmark").font(.system(size: 17, weight: .semibold)).foregroundStyle(.black.opacity(0.8))
+                    Image(systemName: "xmark").font(.body.weight(.semibold)).foregroundStyle(.black.opacity(0.8))
                         .frame(width: 44, height: 44).background(Circle().fill(Color.black.opacity(0.06)))
                 }
                 .accessibilityLabel("关闭")
             }
             .padding(.horizontal, 18).padding(.top, 16)
+            // 扫描 → 确认 → 登录中 → 完成 / 出错：一步换一步时淡入淡出（不位移，「减弱动态效果」下也一样）
             content
+                .animation(.easeInOut(duration: 0.25), value: stage)
             Spacer(minLength: 0)
         }
         .background(Color(white: 0.89).ignoresSafeArea())
         .presentationDetents([.large])
         .presentationCornerRadius(44)
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .onAppear { begin() }
         .onDisappear { active = false; scanner?.stop() }
+        // 出错时给一下错误触感（成功的触感在 approve 里）
+        .onChange(of: stage) { _, s in
+            if case .failed = s { Haptics.error() }
+        }
     }
 
     @ViewBuilder private var content: some View {
@@ -231,8 +245,9 @@ struct PairScanSheet: View {
 
     private func titleBlock(_ t: String, _ s: String) -> some View {
         VStack(spacing: 10) {
-            Text(t).font(.system(size: 32, weight: .bold)).foregroundStyle(.black).multilineTextAlignment(.center)
-            Text(s).font(.system(size: 17)).foregroundStyle(.black.opacity(0.75)).multilineTextAlignment(.center)
+            Text(t).font(.largeTitle.bold()).foregroundStyle(.black).multilineTextAlignment(.center)
+                .accessibilityAddTraits(.isHeader)
+            Text(s).font(.body).foregroundStyle(.black.opacity(0.75)).multilineTextAlignment(.center)
         }
         .padding(.horizontal, 28)
     }
@@ -243,13 +258,23 @@ struct PairScanSheet: View {
             ZStack {
                 if camDenied {
                     Circle().fill(Color.black.opacity(0.85))
-                    Text("Cuven 没有相机权限。\n到「设置」里打开。").font(.system(size: 15)).foregroundStyle(.white.opacity(0.8)).multilineTextAlignment(.center).padding(30)
+                    VStack(spacing: 14) {
+                        Text("Cuven 无法使用相机。\n请在「设置」中允许访问相机。").font(.subheadline).foregroundStyle(.white.opacity(0.8)).multilineTextAlignment(.center)
+                        // 直接跳到系统设置里 Cuven 那一页（HIG：说明怎么做的同时给一条路）
+                        Button("打开设置") {
+                            if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(pairBlue)
+                        .frame(minHeight: 44)
+                    }
+                    .padding(30)
                 } else if let s = scanner {
                     Circle().fill(Color.black.opacity(0.85))
                     PairCameraPreview(scanner: s, state: camState).clipShape(Circle())
                 } else if scannerFailed {
                     Circle().fill(Color.black.opacity(0.85))
-                    Text("这台设备上扫描用不了（解码器没加载起来）。").font(.system(size: 15)).foregroundStyle(.white.opacity(0.8)).multilineTextAlignment(.center).padding(30)
+                    Text("这台设备暂时无法扫描。请稍后再试。").font(.subheadline).foregroundStyle(.white.opacity(0.8)).multilineTextAlignment(.center).padding(30)
                 } else {
                     Circle().fill(Color.black.opacity(0.85))             // 解码器还在后台建
                 }
@@ -259,7 +284,7 @@ struct PairScanSheet: View {
             .padding(.top, 40)
             .accessibilityIdentifier("pair-scan-viewfinder")
             if let note = scanNote {
-                Text(note).font(.system(size: 15)).foregroundStyle(.black.opacity(0.6)).multilineTextAlignment(.center)
+                Text(note).font(.subheadline).foregroundStyle(.black.opacity(0.6)).multilineTextAlignment(.center)
                     .padding(.horizontal, 36).padding(.top, 16)
                     .accessibilityIdentifier("pair-scan-status")
             }
@@ -275,7 +300,7 @@ struct PairScanSheet: View {
         switch camState {
         case .starting: return "正在打开相机…"
         case .running: return peeking ? "正在确认是哪台设备…" : hint
-        case .noCamera: return "找不到后置相机"
+        case .noCamera: return "未找到后置相机"
         case .paused(let m), .failed(let m): return m
         }
     }
@@ -286,15 +311,15 @@ struct PairScanSheet: View {
         let far = near?.level == "foreign" || farRequired
         let armed = far && farArmedAt != nil
         return VStack(spacing: 0) {
-            titleBlock("让那台设备登录？", "它会登录你的账户「\(account.displayName)」：")
+            titleBlock("允许另一台设备登录？", "它会登录你的账户「\(account.displayName)」：")
             VStack(alignment: .leading, spacing: 14) {
                 row("desktopcomputer", (w?.device).flatMap { $0.isEmpty ? nil : $0 } ?? "未知设备")
                 row("mappin.and.ellipse", place(w))
                 row("clock", when(w))
                 if near?.level == "same_network" {
                     HStack(spacing: 12) {
-                        Image(systemName: "wifi").font(.system(size: 17, weight: .semibold)).foregroundStyle(pairGreen).frame(width: 24)
-                        Text("和你在同一个网络").font(.system(size: 17, weight: .semibold)).foregroundStyle(pairGreen)
+                        Image(systemName: "wifi").font(.body.weight(.semibold)).foregroundStyle(pairGreen).frame(width: 24)
+                        Text("与你在同一网络中").font(.body.weight(.semibold)).foregroundStyle(pairGreen)
                     }
                     .accessibilityIdentifier("pair-near")
                 }
@@ -306,24 +331,24 @@ struct PairScanSheet: View {
             if far {
                 farBanner(near)
             } else {
-                Text("只批准你自己面前的设备。别人发来的粒子云、截图，不要扫。")
-                    .font(.system(size: 14)).foregroundStyle(.black.opacity(0.55)).multilineTextAlignment(.center)
+                Text("只批准你面前的设备。不要扫描别人发来的图案或截图。")
+                    .font(.footnote).foregroundStyle(.black.opacity(0.55)).multilineTextAlignment(.center)
                     .padding(.horizontal, 36).padding(.top, 16)
             }
             if let e = confirmError {
-                Text(e).font(.system(size: 15, weight: .medium)).foregroundStyle(pairRed).multilineTextAlignment(.center)
+                Text(e).font(.subheadline.weight(.medium)).foregroundStyle(pairRed).multilineTextAlignment(.center)
                     .padding(.horizontal, 36).padding(.top, 12)
                     .accessibilityIdentifier("pair-confirm-error")
             }
             Spacer(minLength: 30)
             Button { Task { await approve() } } label: {
-                Text(armed ? "它就在我面前，仍然登录" : "登录").font(.system(size: 18, weight: .semibold)).foregroundStyle(.white)
+                Text(armed ? "它就在我面前，仍然登录" : "允许登录").font(.body.weight(.semibold)).foregroundStyle(.white)
                     .frame(maxWidth: .infinity).frame(height: 58).background(Capsule().fill(armed ? pairRed : Color.black))
             }
             .disabled(busy)
             .padding(.horizontal, 32)
             .accessibilityIdentifier("pair-confirm")
-            Button("取消") { dismiss() }.font(.system(size: 17)).foregroundStyle(.black.opacity(0.7)).padding(.vertical, 16)
+            Button("取消") { dismiss() }.font(.body).foregroundStyle(.black.opacity(0.7)).padding(.vertical, 16)
         }
     }
 
@@ -332,13 +357,13 @@ struct PairScanSheet: View {
         var facts: [String] = []
         if let cc = near?.country, !cc.isEmpty { facts.append("它在\(Self.regionName(cc))") }
         if let org = near?.org, !org.isEmpty { facts.append("网络属于 \(org)") }
-        let detail = (facts.isEmpty ? "" : facts.joined(separator: "，") + "。\n") + "确认它就在你面前再批准；别人发来的图案、截图、视频，点「取消」。"
+        let detail = (facts.isEmpty ? "" : facts.joined(separator: "，") + "。\n") + "确认它就在你面前再批准；别人发来的图案、截图、视频，请轻点「取消」。"
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 16, weight: .semibold))
-                Text("这台设备和你不在同一个国家或地区").font(.system(size: 16, weight: .semibold))
+                Image(systemName: "exclamationmark.triangle.fill").font(.callout.weight(.semibold))
+                Text("这台设备和你不在同一个国家或地区").font(.callout.weight(.semibold))
             }
-            Text(detail).font(.system(size: 15)).fixedSize(horizontal: false, vertical: true)
+            Text(detail).font(.subheadline).fixedSize(horizontal: false, vertical: true)
         }
         .foregroundStyle(pairRed)
         .padding(18)
@@ -367,16 +392,16 @@ struct PairScanSheet: View {
 
     private func row(_ icon: String, _ text: String) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: icon).font(.system(size: 17)).foregroundStyle(.black.opacity(0.55)).frame(width: 24)
-            Text(text).font(.system(size: 17)).foregroundStyle(.black).lineLimit(2)
+            Image(systemName: icon).font(.body).foregroundStyle(.black.opacity(0.55)).frame(width: 24)
+            Text(text).font(.body).foregroundStyle(.black).lineLimit(2)
         }
     }
 
     private var doneView: some View {
         VStack(spacing: 18) {
             Image(systemName: "checkmark.circle.fill").font(.system(size: 76)).foregroundStyle(pairBlue)
-            Text("已登录").font(.system(size: 30, weight: .bold)).foregroundStyle(.black)
-            Text("那台设备已经登录了你的 Cuven 账户。").font(.system(size: 16)).foregroundStyle(.black.opacity(0.6))
+            Text("已登录").font(.largeTitle.bold()).foregroundStyle(.black)
+            Text("另一台设备已登录你的 Cuven 账户。").font(.callout).foregroundStyle(.black.opacity(0.6))
         }
         .padding(.top, 120)
         .task { try? await Task.sleep(for: .seconds(1.6)); dismiss() }
@@ -385,9 +410,9 @@ struct PairScanSheet: View {
     private func failedView(_ m: String) -> some View {
         VStack(spacing: 18) {
             Image(systemName: "exclamationmark.circle").font(.system(size: 64)).foregroundStyle(.black.opacity(0.5))
-            Text(m).font(.system(size: 17)).foregroundStyle(.black.opacity(0.75)).multilineTextAlignment(.center).padding(.horizontal, 36)
+            Text(m).font(.body).foregroundStyle(.black.opacity(0.75)).multilineTextAlignment(.center).padding(.horizontal, 36)
             Button("重新扫描") { rescan() }
-                .font(.system(size: 17, weight: .semibold)).foregroundStyle(pairBlue)
+                .font(.body.weight(.semibold)).foregroundStyle(pairBlue)
         }
         .padding(.top, 110)
     }
@@ -460,21 +485,21 @@ struct PairScanSheet: View {
             case .failure(.server(_, let m)):
                 scanner?.stop(); stage = .failed(m)
             case .failure(.network):
-                scanner?.stop(); stage = .failed("连不上账号中心，稍后再试")
+                scanner?.stop(); stage = .failed("无法连接账户服务。请检查网络连接后重试。")
             }
         }
     }
 
     private func misread(_ t: PairService.Target) {
         misreads += 1
-        if misreads >= 6 { hint = "没认清，靠近一点、拿稳再试" }
+        if misreads >= 6 { hint = "无法识别。请靠近一点并拿稳。" }
         scanner?.resume(skipping: t.id, secret: t.secret)
     }
 
     /// 被拒过的码一直还在画面里（扫描器跳过它好一阵了）：说一句为什么扫不出来
     private func seenAgain(_ id: UInt32, _ secret: UInt32) {
         guard active, stage == .scanning else { return }
-        hint = expiredKeys[PairCodec.key(id: id, secret: secret)] ?? "这团粒子云认不出来，让那台设备换一团"
+        hint = expiredKeys[PairCodec.key(id: id, secret: secret)] ?? "无法识别此图案。请在另一台设备上重新显示图案。"
     }
 
     private func approve() async {
@@ -502,7 +527,7 @@ struct PairScanSheet: View {
             // 后端比出来不在同一个国家或地区（peek 时没看出来）：亮出红色提示，再点两下
             farRequired = true; farArmedAt = nil; stage = .confirm
         case .failure(.server(_, let m)): stage = .failed(m)
-        case .failure(.network): stage = .failed("连不上账号中心，稍后再试")
+        case .failure(.network): stage = .failed("无法连接账户服务。请检查网络连接后重试。")
         }
     }
 }

@@ -187,6 +187,8 @@ struct AccountView: View {
     @State private var notifyBlocked = false
     @State private var notifyAsking = false
     @State private var confirmSignOut = false
+    /// 「清除继续观看」先确认：清掉的观看记录和进度找不回来（HIG：不能撤销的破坏性操作要确认）
+    @State private var confirmClearContinue = false
     /// 「晃动 iPhone 报告问题」（Core/Feedback.swift）
     @AppStorage(FeedbackCenter.shakeKey) private var shakeFeedback = true
     /// 顶上那一截的颜色：头像的主色（取不到是紫色）
@@ -271,6 +273,7 @@ struct AccountView: View {
                     // 登录层淡入（网页版鉴权层打开：0.28 秒 --silk-in）
                     withAnimation(.timingCurve(0.22, 0.68, 0.28, 1, duration: 0.28)) { account.signOut() }
                 }
+                Button("取消", role: .cancel) {}
             } message: {
                 Text("退出后，下次使用需要重新登录。")
             }
@@ -389,8 +392,7 @@ struct AccountView: View {
     private var clearContinueRow: some View {
         let empty = model.playback.entries.isEmpty
         return Button {
-            model.playback.clearAll()
-            Haptics.success()
+            confirmClearContinue = true
         } label: {
             // 和别的页「未能添加」、系统深色下的红同一种（以前是偏粉的 #FF6B61：设计复查）
             AccountRow(icon: "clock.arrow.circlepath", title: "清除继续观看", titleColor: Color(red: 1.0, green: 0.27, blue: 0.23)) { EmptyView() }
@@ -399,6 +401,15 @@ struct AccountView: View {
         .disabled(empty)
         .opacity(empty ? 0.4 : 1)
         .animation(.easeInOut(duration: 0.25), value: empty)
+        .confirmationDialog("要清除继续观看吗？", isPresented: $confirmClearContinue, titleVisibility: .visible) {
+            Button("清除", role: .destructive) {
+                model.playback.clearAll()
+                Haptics.success()
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("所有影片的观看进度都会被清除，此操作无法撤销。")
+        }
     }
 
     /// 新片上架通知：打开开关的那一刻才向系统要通知权限，不在启动时、也不在隐私闸门里问（C78、C79）。
@@ -407,7 +418,7 @@ struct AccountView: View {
     @ViewBuilder
     private var notifyRows: some View {
         AccountRow(icon: "bell", title: "新片上架通知",
-                   subtitle: notifyWanted && notifyBlocked ? "已在“设置”中关闭通知" : "有新影片上架时通知你") {
+                   subtitle: notifyWanted && notifyBlocked ? "通知已在「设置」中关闭" : "有新影片上架时通知你") {
             Toggle("新片上架通知", isOn: notifyBinding)
                 .labelsHidden()
                 .tint(.green)
@@ -416,7 +427,7 @@ struct AccountView: View {
         if notifyWanted && notifyBlocked {
             AccountDivider()
             Button { openNotificationSettings() } label: {
-                AccountRow(icon: "gearshape", title: "打开设置") { AccountChevron() }
+                AccountRow(icon: "gearshape", title: "打开设置", subtitle: "在「设置」中允许 Cuven 发送通知") { AccountChevron() }
             }
             .buttonStyle(AccountRowPress())
             .accessibilityIdentifier("account-notify-settings")
@@ -428,7 +439,7 @@ struct AccountView: View {
         let subtitle = TrackPrefs.Subtitle(rawValue: subtitlePref) ?? .auto
         let interpolation = FrameInterpolation.Mode(rawValue: interpolationMode) ?? .off
         return AccountGroup(title: "播放") {
-            AccountRow(icon: "forward.end", title: "自动播放下一集", subtitle: "看完自动继续") {
+            AccountRow(icon: "forward.end", title: "自动播放下一集", subtitle: "一集播完后自动播放下一集") {
                 Toggle("自动播放下一集", isOn: $autoplayNext)
                     .labelsHidden()
                     .tint(.green)
@@ -456,7 +467,7 @@ struct AccountView: View {
                         ForEach(FrameInterpolation.Diagnostics.allCases) { Text($0.label).tag($0.rawValue) }
                     }
                 } label: {
-                    AccountRow(icon: "waveform.path.ecg", title: "插帧诊断", subtitle: "播放时左上角显示数据") {
+                    AccountRow(icon: "waveform.path.ecg", title: "插帧诊断", subtitle: "播放时在左上角显示插帧数据") {
                         AccountMenuValue(interpolationDiagnosticsValue.label)
                     }
                 }
@@ -467,7 +478,7 @@ struct AccountView: View {
                 AccountDivider()
             }
             if interpolation == .motion {
-                AccountRow(icon: "brain", title: "神经关键帧", subtitle: "画面复杂时改用系统插帧，过渡更自然；关闭更省电") {
+                AccountRow(icon: "brain", title: "神经关键帧", subtitle: "画面复杂时改用系统插帧，过渡更自然；关闭后更省电") {
                     Toggle("神经关键帧", isOn: $interpolationNeural)
                         .labelsHidden()
                         .tint(.green)
@@ -553,7 +564,7 @@ struct AccountView: View {
     private var compatGroup: some View {
         AccountGroup(title: "兼容性") {
             AccountRow(icon: "ipad.landscape", title: "改进兼容性",
-                       subtitle: compatLevel == .enhanced ? "放不了 4K、HDR 或杜比视界的设备和屏幕" : "适用于 iPad（第 9 代）及更早机型") {
+                       subtitle: compatLevel == .enhanced ? "适用于无法播放 4K、HDR 或杜比视界的设备和显示器" : "适用于 iPad（第 9 代）及更早机型") {
                 Picker("改进兼容性", selection: $compatLevel) {
                     ForEach(Compat.Level.allCases) { Text($0.title).tag($0) }
                 }
@@ -607,12 +618,12 @@ struct AccountView: View {
             Button {
                 FeedbackCenter.shared.open()
             } label: {
-                AccountRow(icon: "exclamationmark.bubble", title: "报告问题", subtitle: "截下当前页面，附上诊断信息") { AccountChevron() }
+                AccountRow(icon: "exclamationmark.bubble", title: "报告问题", subtitle: "附上当前页面的截图和诊断信息") { AccountChevron() }
             }
             .buttonStyle(AccountRowPress())
             .accessibilityIdentifier("account-report-problem")
             AccountDivider()
-            AccountRow(icon: "iphone.radiowaves.left.and.right", title: "晃动报告问题", subtitle: "在任何页面晃一下手机就能报告") {
+            AccountRow(icon: "iphone.radiowaves.left.and.right", title: "晃动报告问题", subtitle: "在任意页面晃动设备即可报告问题") {
                 Toggle("晃动报告问题", isOn: $shakeFeedback)
                     .labelsHidden()
                     .tint(.green)
@@ -719,7 +730,15 @@ struct AccountView: View {
         Binding(
             get: { account.faceIDUser != nil && account.faceIDUser == account.session?.email },
             set: { on in
-                if on { Task { _ = await account.enableFaceID() } } else { account.disableFaceID() }
+                guard on else { account.disableFaceID(); return }
+                // 开了给一下成功触感；验证没通过给一下错误触感（开关自己弹回关）；自己取消的不震
+                Task {
+                    switch await account.enableFaceID() {
+                    case .ok: Haptics.success()
+                    case .failed: Haptics.error()
+                    default: break
+                    }
+                }
             })
     }
 
