@@ -92,6 +92,8 @@ enum DetailSurface {
 struct DetailCard<Content: View>: View {
     @ViewBuilder var content: () -> Content
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// 「增强对比度」打开时：卡边描得更清楚
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: DetailSurface.radius, style: .continuous)
@@ -99,7 +101,7 @@ struct DetailCard<Content: View>: View {
         VStack(spacing: 0) { content() }
             .background(shape.fill(DetailSurface.fill))
             .clipShape(shape)
-            .overlay(shape.strokeBorder(DetailSurface.line, lineWidth: 1))
+            .overlay(shape.strokeBorder(contrast == .increased ? Color.white.opacity(0.4) : DetailSurface.line, lineWidth: 1))
             // 滑进屏幕时从 97% 长到原大、淡入（参考图的手感）；「减弱动态效果」时只淡入、不缩放
             // （F59；系统不会替 scrollTransition 关掉缩放，以前这里的注释说会）
             .scrollTransition(.animated(.smooth(duration: 0.35))) { c, phase in
