@@ -818,8 +818,50 @@ struct AccountRow<Trailing: View>: View {
     @ViewBuilder var trailing: () -> Trailing
     @ScaledMetric(relativeTo: .title3) private var iconSize: CGFloat = 21
     @ScaledMetric(relativeTo: .title3) private var iconColumn: CGFloat = AccountMetrics.iconColumn
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
+        // 辅助功能大字号：右边的开关、数值、「›」挪到字下面，标题和说明占满一行，不被挤成一字一行（HIG Typography）
+        if typeSize.isAccessibilitySize {
+            HStack(alignment: .top, spacing: AccountMetrics.gap) {
+                iconView
+                VStack(alignment: .leading, spacing: 8) {
+                    texts
+                    trailing()
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, AccountMetrics.inset)
+            .padding(.vertical, 12)
+            .contentShape(Rectangle())
+        } else {
+            regular
+        }
+    }
+
+    private var iconView: some View {
+        Image(systemName: icon)
+            .font(.system(size: iconSize, weight: .regular))
+            .foregroundStyle(DSInk.secondary)
+            .frame(width: iconColumn)
+            .accessibilityHidden(true)
+    }
+
+    private var texts: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.body.weight(.semibold))
+                .foregroundStyle(titleColor)
+            if let subtitle {
+                Text(subtitle)
+                    .font(.subheadline)
+                    .foregroundStyle(DSInk.tertiary)
+                    .truncationMode(subtitleTruncation)
+            }
+        }
+    }
+
+    private var regular: some View {
         // 用户要求个人信息页的卡片「在视觉上优雅精致」：标题 Title 3 → Body 半粗（20 → 17 点）、说明 Callout → Subheadline，
         // 符号 24 → 21、符号列 40 → 32、间距 16 → 14，一行 66 / 78 → 54 / 64 点高——
         // 字那一列宽出 16 点，折起的 Duo 上邮箱、「用于登录的面容数据」不再折成两行，整张卡矮了约四分之一
