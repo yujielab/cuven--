@@ -1,4 +1,5 @@
 import SwiftUI
+import Accessibility
 
 // MARK: - 账户页移植（网页版）：网络速度、使用洞察 · 流量概览
 //
@@ -670,6 +671,8 @@ private struct UsageHourlyChart: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("近 24 小时流量")
         .accessibilityValue(spokenSummary)
+        // 旁白的「音频图表」：可以一小时一小时地听（柱子是按位置点的，旁白选不了）
+        .accessibilityChartDescriptor(UsageHourlyChartDescriptor(hours: hours))
     }
 
     private var caption: some View {
@@ -1050,5 +1053,22 @@ extension UsageSummary {
         }
         return UsageSummary(hours: hours, monthByCategory: [9_800_000_000, 2_100_000_000, 720_000_000],
                             monthTotal: 12_620_000_000, dailyAverage: 742_000_000, trend: 12, since: nil, isEmpty: false)
+    }
+}
+
+/// 近 24 小时那张图给旁白的描述：横轴是钟点（「14 时」），纵轴是 MB
+private struct UsageHourlyChartDescriptor: AXChartDescriptorRepresentable {
+    let hours: [UsageSummary.Hour]
+
+    func makeChartDescriptor() -> AXChartDescriptor {
+        let labels = hours.map { "\(Calendar.current.component(.hour, from: $0.start)) 时" }
+        let mb = hours.map { Double($0.total) / 1_000_000 }
+        let x = AXCategoricalDataAxisDescriptor(title: "时间", categoryOrder: labels)
+        let y = AXNumericDataAxisDescriptor(title: "流量", range: 0...max(0.1, mb.max() ?? 0.1), gridlinePositions: []) { v in
+            v < 0.1 ? (v <= 0 ? "0 MB" : "不到 0.1 MB") : (v < 10 ? String(format: "%.1f MB", v) : String(format: "%.0f MB", v))
+        }
+        let points = zip(labels, mb).map { AXDataPoint(x: $0.0, y: $0.1) }
+        let series = AXDataSeriesDescriptor(name: "流量", isContinuous: false, dataPoints: points)
+        return AXChartDescriptor(title: "近 24 小时流量", summary: nil, xAxis: x, yAxis: y, additionalAxes: [], series: [series])
     }
 }
