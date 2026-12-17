@@ -191,6 +191,8 @@ struct DetailArcMenuLayer: View {
             @unknown default: break
             }
         }
+        // 展开着时旁白的「两指擦洗」收起（和点空白处一样）
+        .accessibilityAction(.escape) { close() }
         // 收着时旁白直接给几个动作，不必展开
         .accessibilityAction(named: "返回") { close(); dismiss() }
         .accessibilityAction(named: "下载") { runDownload() }
