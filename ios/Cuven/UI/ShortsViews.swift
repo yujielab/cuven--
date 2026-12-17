@@ -709,7 +709,7 @@ struct ShortHomeSkeleton: View {
         .foregroundStyle(Color.white.opacity(0.08))
         .shortShimmer()
         .accessibilityElement()
-        .accessibilityLabel("正在加载")
+        .accessibilityLabel("正在载入…")
     }
 
     private var block: some View {
@@ -1017,6 +1017,7 @@ struct ShortsHomeView: View {
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
                 .focused($searching)
+                .accessibilityLabel("搜索短剧")
                 .onSubmit { submitted = query.trimmingCharacters(in: .whitespacesAndNewlines) }
             if !query.isEmpty {
                 Button {
@@ -1026,7 +1027,7 @@ struct ShortsHomeView: View {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 15))
                         .foregroundStyle(DSInk.tertiary)
-                        .frame(width: 30, height: 30)
+                        .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -1034,7 +1035,7 @@ struct ShortsHomeView: View {
             }
         }
         .padding(.leading, 13)
-        .padding(.trailing, 6)
+        .padding(.trailing, query.isEmpty ? 6 : -1)
         .frame(height: 40)
         .background(Color.white.opacity(0.08), in: Capsule())
         .contentShape(Capsule())
@@ -1527,11 +1528,10 @@ struct ShortsSavedView: View {
                     .padding(.horizontal, m.margin)
                     .padding(.trailing, extra)
                     if list.isEmpty {
-                        Text(kind == .favorites ? "没有收藏的短剧。看剧时轻点右侧的「收藏」即可收藏。" : "没有看过的短剧。看过的短剧会显示在这里。")
-                            .font(ShortStyle.text(13, relativeTo: .footnote))
-                            .foregroundStyle(DSInk.tertiary)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 60)
+                        ContentUnavailableView(kind == .favorites ? "没有收藏的短剧" : "没有看过的短剧",
+                                               systemImage: kind == .favorites ? "rectangle.stack" : "clock",
+                                               description: Text(kind == .favorites ? "看剧时轻点右侧的「收藏」即可收藏。" : "看过的短剧会显示在这里。"))
+                            .frame(minHeight: 320)
                             .padding(.trailing, extra)
                     } else {
                         ShortsWaterfall(
@@ -1559,10 +1559,12 @@ struct ShortsSavedView: View {
 
     private func remove(_ slot: ShortFlowSlot) {
         guard case .drama(let d, let p, _, _) = slot else { return }
-        if kind == .favorites {
-            store.toggleFavorite(p, d)
-        } else if let r = store.history.first(where: { $0.platform == p && $0.drama == d.id }) {
-            store.removeHistory(r)
+        withAnimation(.smooth) {
+            if kind == .favorites {
+                store.toggleFavorite(p, d)
+            } else if let r = store.history.first(where: { $0.platform == p && $0.drama == d.id }) {
+                store.removeHistory(r)
+            }
         }
     }
 }

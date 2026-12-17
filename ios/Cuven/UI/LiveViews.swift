@@ -473,6 +473,9 @@ struct LiveWatchView: View {
         .toolbar(.hidden, for: .tabBar)
         .duoHidesTabBar()
         .onAppear { start(currentID) }
+        .onChange(of: playback.state) { _, s in
+            if case .failed = s { Haptics.error() }
+        }
         .onDisappear {
             // 开着画中画就让它接着放
             if !playback.inPiP { playback.stop() }
