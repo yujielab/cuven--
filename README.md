@@ -241,6 +241,12 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 （接上视频输出，屏上的画面就被改坏），所以另取一路。Worker 从边缘缓存里取出播放器正在放的那一段，找 t 之前最近的视频关键帧，
 做成只有这一帧的小 MP4（init + 一个分片，响应头 `X-Still-Time` 是那一帧的时刻）；App 用 AVAssetImageGenerator 按 SDR 解成小图打光。
 只读缓存里现成的段，不回源 Dropbox：没有就 404（App 照旧用剧照）。直链的 MP4 / MOV 不经这里，App 直接对同一个地址取关键帧。
+`still.mp4` 是只有一帧的普通 MP4（不分片、时长写实），支持 Range（AVFoundation 先用 `bytes=0-1` 探一下，回整份 200 它会拒收）。
+
+**cuven.online 区域的缓存规则**（2026-12-17 加）：stream / edge1 / edge2 上的 `/stream…`、`/hls/…` 不走 CDN 缓存（Bypass cache）。
+网址结尾是 `.mp4` 的请求 Cloudflare 当成可缓存的文件，冷缓存时会去掉播放器的 `Range`、向 Worker 要整份文件
+（真机上《菜单》续播到 31% 时「播放失败」：13GB 从头发，播放器跳不过去）；Worker 自己有缓存（Cache API 不受这条规则影响），
+所以这两个路径不需要 CDN 缓存。规则在 Cloudflare 控制台 › cuven.online › Caching › Cache Rules，删掉即恢复原样。
 
 ### v25.8 / v25.8.1：播放稳定性
 
