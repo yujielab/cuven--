@@ -71,6 +71,7 @@ struct SSDraw {
     float4 extra;   // x、y 一个屏幕像素在片源里的 1/4（4 点取样的偏移）, z 框外柔光多亮, w 柔光往外淡得多快
     float4 crop;    // 片源里真正的画面（去掉烧进去的黑边）：x、y、宽、高（0…1）
     float4 fovea;   // 注视点渲染：x、y 注视点（像素），z 全清晰的半径，w 降到最低的半径（像素；w ≤ z：不降）
+    float4 pop;     // x 景深增强的强度（0…1），yzw 没用
 };
 
 struct SSVertexOut {
@@ -923,7 +924,29 @@ fragment float4 ss_scene(SSVertexOut in [[stage_in]],
         acc += ss_shade(q + float2(0.125, -0.375) * px, D, Y, C, depth, back, color, range, glow, plateau, fov).rgb;
         res.rgb = acc * 0.2;
     }
-    // 6. 边上向内渐进的模糊（照 visionOS 窗口的边）：越靠近画面框的边越糊、越暗，画面像陷在一扇有厚度的窗后面；
+    // 6. 景深增强（和电视的 Object Depth Enhancer 一个思路）：比屏幕那一层近的多一点局部对比和饱和，远的背景往局部平均淡一点、
+    //    灰一点（空气透视），近物旁边落在背景上的那一圈压暗一点（接触阴影）——头和手都不动时，远近也分得出来。
+    //    局部平均取框外柔光那张小图（半径很大）在这个面的位置上；强度跟着「强度」设置，深度刚接上时跟着它一起淡入
+    if (!outside && D.pop.x > 0.001 && D.view.w < 0.5 && D.head.w > 0.001) {
+        float kd = D.head.w;
+        float wsc = D.shape.y * kd;
+        float rel = clamp((res.a - wsc) / max(0.35 * kd, 0.05), -1.0, 1.0);
+        float E = D.pop.x * saturate(kd);
+        float3 around = ss_glow(glow, clamp(ss_source(q, res.a, D), 0.0, 1.0));
+        float luma = dot(res.rgb, float3(0.2126, 0.7152, 0.0722));
+        if (rel > 0.0) {
+            res.rgb += (res.rgb - around) * (0.18 * rel * E);
+            res.rgb = mix(float3(luma), res.rgb, 1.0 + 0.08 * rel * E);
+        } else {
+            float f = -rel * E;
+            res.rgb = mix(res.rgb, around, 0.14 * f);
+            res.rgb = mix(res.rgb, float3(luma), 0.07 * f);
+        }
+        float2 near2 = range.sample(ssLinear, ss_source(q, D.shape.y, D), level(0)).rg * kd;
+        float occl = smoothstep(0.06 * kd, 0.3 * kd, near2.r - res.a);
+        res.rgb = max(res.rgb * (1.0 - 0.08 * occl * E), 0.0);
+    }
+    // 7. 边上向内渐进的模糊（照 visionOS 窗口的边）：越靠近画面框的边越糊、越暗，画面像陷在一扇有厚度的窗后面；
     //    头一挪、边上镜像延伸出来的那一条也藏进去了。糊的那张就是框外柔光用的两张小图（已经模糊好），只多取两次
     if (!outside && D.flags.w > 0.5 && D.view.w < 0.5) {
         float2 a = in.position.xy - D.rect.xy;
