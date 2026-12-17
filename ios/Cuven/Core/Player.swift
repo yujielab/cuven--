@@ -187,6 +187,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         var compatApplied: Compat.Level = .off
         /// info.json 里的视频轨（半折面板的光影、插帧用）
         var video: HLSVideoInfo? = nil
+        /// 服务器上的 HLS 主列表（url 可能换成了本机代理的）：倒影光的关键帧从它同一层的 still.mp4 取
+        var master: URL? = nil
     }
 
     /// 在后台 / 画中画盖在别的 App 上时出的错：回到前台再说
@@ -544,7 +546,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
 
     /// HLS 片源：有预先缓存就从本机代理放；「改进兼容性」开着再换成本机代理改过标记的那一份
     private func hlsSource(_ req: PlayRequest, master: URL, route: MediaRoute, video: HLSVideoInfo?, usePrecache: Bool) async -> Source {
-        var s = Source(url: master, base: route.base, viaPass: route.viaPass, isHLS: true, video: video)
+        var s = Source(url: master, base: route.base, viaPass: route.viaPass, isHLS: true, video: video, master: master)
         var url = master
         if usePrecache, let local = await precached(req, master) {
             url = local
@@ -617,6 +619,17 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
             controller?.tabletop.updateRange(from: v)
             controller?.interpolation.setInfo(v)
         }
+        // 倒影光的关键帧（HDR / 杜比视界也跟着画面）：HLS 从服务器上的主列表那一层取，直链就是这个地址；
+        // 本机代理放的直链（不会有）、本机文件不取
+        let keyframes: LightingKeyframes.Source?
+        if s.isHLS {
+            keyframes = s.master.map { LightingKeyframes.Source.hls(master: $0) }
+        } else if s.url.host == "127.0.0.1" || s.url.isFileURL {
+            keyframes = nil
+        } else {
+            keyframes = LightingKeyframes.Source.file(s.url)
+        }
+        controller?.tabletop.model.keyframeSource = keyframes
 
         let url = s.url
         let item = AVPlayerItem(asset: AVURLAsset(url: url))

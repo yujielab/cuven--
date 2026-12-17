@@ -81,7 +81,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 
 | 组件 | 仓库里的版本 | 跑在哪 |
 | --- | --- | --- |
-| Stream Worker `Stream_v25.js` | v25.8.1（文件头写「v25.8 · 2026-11-29」，v25.8.1 是其中一条） | stream.cuven.online 上线的就是这一版；edge1 / edge2.cuven.online 经 Cloudflare for SaaS 路由到同一个 Worker |
+| Stream Worker `Stream_v25.js` | v25.9（文件头写「v25.9 · 2026-12-17」） | stream.cuven.online 上线的就是这一版（Cloudflare 里的 Worker 名是 `muddy-math-2343`）；edge1 / edge2.cuven.online 经 Cloudflare for SaaS 路由到同一个 Worker |
 | 网页版 `web/` | 没有单独的版本号，以 `main` 为准 | tv.cuven.us，Worker `cuven-tv`，用 `tools/tv-deploy/deploy.py` 发布 |
 | iOS「Cuven max」`ios/` | 1.0（`MARKETING_VERSION`），构建号 = `ios.yml` 的运行号 | 未签名 IPA：`refs/ci/ios-ipa/<分支>`；`main` 上的构建另发 Release「ios-latest」 |
 | Windows `windows/` | 1.0.0 | Release「windows-latest」；每次 CI 的包在 `refs/ci/windows/<分支>` |
@@ -225,6 +225,22 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 杜比视界、AC-3 / E-AC-3 它也解不了，所以不给它 HLS；它能直接播放 MKV。
 
 调试用：`/hls/<token>/info.json` 返回识别结果（编码、HDR / 杜比、各音轨是否可播 / 是否转码）。
+
+### v25.9：参数集只在码流里的 HEVC / 杜比视界 MP4
+
+有的 MP4（Disney+ WEB-DL 的杜比视界 P5，例：《菜单》）样本入口是 `hev1` / `dvhe`，`hvcC` 里一个参数集都没有，VPS / SPS / PPS 只在每个关键帧里。
+苹果的解码器只认 `hvcC` 里的参数集，iPhone 上只有声音、画面是 QuickTime 图标；v24 的热修补只改名，改了名也播不了，所以原样放过。
+
+- 带 `?safari=1` 的 MP4 / MOV 第一次被请求时读文件头 64KB 判断；要补时再读整个 moov 和第一帧的开头，把第一帧里的参数集抄进 `hvcC`，
+  改名 `hvc1` / `dvh1`（规则同 v24）。moov 变长 Δ 字节，后面的字节整体后移 Δ，`stco` / `co64` / `saio` 里的偏移跟着加 Δ。
+- 对播放器是一个大了 Δ 字节的文件：ftyp 和新 moov 从内存出，其余字节照旧经 `/stream` 回源（Range 平移 Δ，拖动的并行预读、对冲、续传都在）。ETag 带 `-ps1`。
+- 判断结果按「路径 + content_hash」记进 R2（`mp4-psfix/v1/…`，不需要补的也记），之后只查内存 / R2。分片 MP4、moov 超过 24MB、第一帧里找不齐参数集的不碰。
+- 变量 `MP4_PSFIX=0` 关掉。
+
+倒影光的关键帧（`/hls/<签名>/still.mp4?t=秒`，和主列表同一个签名、同一个 `dv` 参数）：App 的倒影光不能在正在放的 HDR / 杜比视界 item 上取帧
+（接上视频输出，屏上的画面就被改坏），所以另取一路。Worker 从边缘缓存里取出播放器正在放的那一段，找 t 之前最近的视频关键帧，
+做成只有这一帧的小 MP4（init + 一个分片，响应头 `X-Still-Time` 是那一帧的时刻）；App 用 AVAssetImageGenerator 按 SDR 解成小图打光。
+只读缓存里现成的段，不回源 Dropbox：没有就 404（App 照旧用剧照）。直链的 MP4 / MOV 不经这里，App 直接对同一个地址取关键帧。
 
 ### v25.8 / v25.8.1：播放稳定性
 
@@ -647,6 +663,7 @@ tv.cuven.us 是一个单文件 SPA（Stream · Cinematic Edition），直连同�
 | `EDGE_PROBE_BYTES` | 文本 | `262144` | 网页版实测时每个入口下多少字节 |
 | `APP_RUNTIME` | 文本（JSON） | 代码里的默认 | App「获取软件更新」下发的配置，见上面「优选入口与运行时配置」 |
 | `HLS_DISABLE` | 文本 | — | 设为 `1` 关闭 HLS，MKV 回到直连 |
+| `MP4_PSFIX` | 文本 | 开 | 设为 `0` 关闭 v25.9 的 MP4 参数集补齐（参数集只在码流里的 hev1 / dvhe 片子又会只有声音） |
 | `HLS_SEG_SEC` | 文本 | `6` | 分段目标时长（2~10 秒） |
 | `HLS_DV_MODE` | 文本 | `auto` | `auto`：按 Apple 规范；`dvh1`：P8 改用 `dvh1` 样本入口；`off`：不发杜比信令（按 HDR10 播放，P5 除外）。主列表加 `?dv=` 可临时覆盖 |
 | `HLS_WINDOW` | 文本 | `3` | 每段并行回源的切片数（1~5；加上开头直通那一路，每次调用最多 6 条连接） |
@@ -733,7 +750,7 @@ service = "cuven-audio-tx"
 只写名字，不写值：密钥、口令、胡椒都放在 Cloudflare 或各自的服务里，不进这个公开仓库。
 
 **Stream Worker（stream.cuven.online）**
-- [ ] 部署的是仓库里的 `Stream_v25.js`（v25.8.1），Workers 付费计划。
+- [ ] 部署的是仓库里的 `Stream_v25.js`（v25.9），Workers 付费计划。
 - [ ] 密钥：`DROPBOX_REFRESH_TOKEN`、`DROPBOX_APP_KEY`、`DROPBOX_APP_SECRET`、`TMDB_API_KEY`；在线字幕 `OPENSUBTITLES_API_KEY`
       （加上 `OPENSUBTITLES_USERNAME`、`OPENSUBTITLES_PASSWORD`，用户名不是邮箱）；报告邮件 `RESEND_API_KEY`；转码走公网时 `AUDIO_TX_KEY`。
 - [ ] 变量：`ROOT_FOLDER`、`TV_FOLDER`、`EDGE_HOSTS`、`MAIL_FROM` / `MAIL_TO`。`APP_RUNTIME` 只在要改下发配置时设，而且必须是合法 JSON、

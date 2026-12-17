@@ -149,9 +149,11 @@ public final class VideoFrameProcessor {
         return Frame(texture: texture, holder: cvTexture)
     }
 
-    /// The still the lighting reads when frames cannot be tapped (nil: none). Drawn once into a small BGRA texture
-    /// (aspect-fill into the sample size)
-    func setStill(_ image: CGImage?) {
+    /// The still the lighting reads when frames cannot be tapped (nil: none). Drawn once into a small BGRA texture.
+    /// Artwork is aspect-filled into the sample size; a frame of the video itself (`isVideoFrame`: a keyframe the
+    /// host decoded to SDR on a separate asset, for HDR / Dolby Vision) is scaled to exactly the sample size, the way
+    /// the decoder's scaler delivers the tapped frames, so it maps onto the picture the same way
+    func setStill(_ image: CGImage?, isVideoFrame: Bool = false) {
         stillFeeds = 0
         guard let image else { stillTexture = nil; return }
         let w = sampleWidth, h = sampleHeight
@@ -163,10 +165,14 @@ public final class VideoFrameProcessor {
                                           | CGBitmapInfo.byteOrder32Little.rawValue) else { return false }
             let iw = CGFloat(image.width), ih = CGFloat(image.height)
             guard iw > 0, ih > 0 else { return false }
-            let scale = max(CGFloat(w) / iw, CGFloat(h) / ih)
-            let dw = iw * scale, dh = ih * scale
             ctx.interpolationQuality = .medium
-            ctx.draw(image, in: CGRect(x: (CGFloat(w) - dw) / 2, y: (CGFloat(h) - dh) / 2, width: dw, height: dh))
+            if isVideoFrame {
+                ctx.draw(image, in: CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h)))
+            } else {
+                let scale = max(CGFloat(w) / iw, CGFloat(h) / ih)
+                let dw = iw * scale, dh = ih * scale
+                ctx.draw(image, in: CGRect(x: (CGFloat(w) - dw) / 2, y: (CGFloat(h) - dh) / 2, width: dw, height: dh))
+            }
             return true
         }
         guard drawn else { stillTexture = nil; return }
@@ -179,7 +185,7 @@ public final class VideoFrameProcessor {
                 t.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: base, bytesPerRow: w * 4)
             }
         }
-        t.label = "artwork still"
+        t.label = isVideoFrame ? "keyframe still" : "artwork still"
         stillTexture = t
     }
 

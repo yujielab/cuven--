@@ -27,6 +27,9 @@ final class CuvenPlayerViewModel {
     /// 片源的动态范围（服务器的 info.json、文件名）：HDR / 杜比视界的片子光影不取画面的帧（取了会改变屏上的画面：
     /// 用户真机截图，杜比视界 5 变成一片绿和品红），改用这一集的剧照打光
     var sourceRange: LightingSourceRange = .unknown
+    /// 倒影光取关键帧的地方（LightingKeyframes）：直链的地址或服务器上的 HLS 主列表；光影接不了画面的帧时（HDR / 杜比视界）
+    /// 每隔一会儿从这里取一张「当前时刻之前最近的关键帧」打光，不碰正在放的那个 item
+    var keyframeSource: LightingKeyframes.Source?
 
     /// 横着的折痕（半折）；没有：nil
     private(set) var fold: CGRect?
