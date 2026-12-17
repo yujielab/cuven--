@@ -454,6 +454,7 @@ struct PrivacyGateView: View {
             .disabled(!ready || agreed)
             .animation(.easeOut(duration: 0.2), value: ready)
             .accessibilityIdentifier("pg-agree")
+            .accessibilityHint(ready || agreed ? "" : "勾选上面各项后即可继续。")
         }
         .padding(.leading, 24 + sideL)
         .padding(.trailing, 24 + sideR)

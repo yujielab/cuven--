@@ -373,6 +373,7 @@ final class LoginFlow {
             busy = false
             spinning = nil
             set(.email, msg, .bad)
+            Haptics.error()
         }
         switch await SecurityAPI.lookup(email) {
         case .failure(let f):
@@ -388,6 +389,7 @@ final class LoginFlow {
         spinning = nil
         if case .failure(let f) = r {
             set(.email, f.code == "rate_limited" ? "发送次数过多。请稍后再试。" : (f.isNetwork ? "无法连接账户服务。请检查网络连接后重试。" : f.message), .bad)
+            Haptics.error()
             return
         }
         otpEmail = email
@@ -469,6 +471,7 @@ final class LoginFlow {
         let r = await SecurityAPI.sendCode(email: otpEmail, purpose: intent == .forgot ? "reset" : "login")
         if case .failure(let f) = r {
             set(.code, f.code == "rate_limited" ? "发送次数过多。请稍后再试。" : "无法发送验证码。请稍后再试。", .bad)
+            Haptics.error()
             resending = false
             return
         }
@@ -543,6 +546,7 @@ final class LoginFlow {
             case "weak_password": set(.password, f.message, .bad)
             default: set(.password, f.isNetwork ? "无法连接账户服务。请检查网络连接后重试。" : "无法保存新密码。请再试一次。", .bad)
             }
+            Haptics.error()
         }
     }
 
