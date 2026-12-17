@@ -485,7 +485,7 @@ struct PairScanSheet: View {
             case .failure(.server(_, let m)):
                 scanner?.stop(); stage = .failed(m)
             case .failure(.network):
-                scanner?.stop(); stage = .failed("无法连接到账户服务。请稍后再试。")
+                scanner?.stop(); stage = .failed("无法连接账户服务。请检查网络连接后重试。")
             }
         }
     }
@@ -527,7 +527,7 @@ struct PairScanSheet: View {
             // 后端比出来不在同一个国家或地区（peek 时没看出来）：亮出红色提示，再点两下
             farRequired = true; farArmedAt = nil; stage = .confirm
         case .failure(.server(_, let m)): stage = .failed(m)
-        case .failure(.network): stage = .failed("无法连接到账户服务。请稍后再试。")
+        case .failure(.network): stage = .failed("无法连接账户服务。请检查网络连接后重试。")
         }
     }
 }
