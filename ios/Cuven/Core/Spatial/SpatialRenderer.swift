@@ -320,6 +320,17 @@ final class SpatialDepth: @unchecked Sendable {
     /// 抠图纹理 3 张轮流用（CPU 写进去时，前一两张可能还在给 GPU 读）
     private var mattes: [any MTLTexture] = []
     private var matteNext = 0
+    /// 时间稳定后的抠图（和 Lite 同一个 ol_stabilize：和上一张差得少混一半、差得多照用这一张），3 张轮流用
+    private var stable: [any MTLTexture] = []
+    private var stableNext = 0
+    private var previousMatte: (any MTLTexture)?
+    /// 接连几帧没看到人（风景、空镜）：之后每 6 帧才探一次，看到人再每帧跑（省电）
+    private var personMisses = 0
+    private var personSkips = 0
+    /// 诊断（报告问题时带上）：每 240 次深度记一行——多少次对齐了、人像分割平均多少毫秒
+    private var snapJobs = 0
+    private var snapUsed = 0
+    private var personMillis: Double = 0
     private var slots: [Slot] = []
     private var ring = 0
     private var raw: (any MTLTexture)?
@@ -380,22 +391,56 @@ final class SpatialDepth: @unchecked Sendable {
             self.haveRange = false
             self.thumb = []
             self.previous = nil
+            self.personMisses = 0
+            self.personSkips = 0
+            self.previousMatte = nil
         }
     }
 
     /// 同一帧的人像抠图（只覆盖 crop 那块，和深度一样）；画面里没人、出错时 nil（这一帧不对齐，照原深度）
     private func personMatte(_ handler: VNImageRequestHandler, roi: CGRect) -> (any MTLTexture)? {
+        // 发热降频时（深度每秒只剩 8 次）先不对齐，省下这一份让设备凉下来
+        if ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue { return nil }
+        if personMisses >= 3 {
+            personSkips += 1
+            if personSkips % 6 != 0 { return nil }
+        }
         person.regionOfInterest = roi
         guard (try? handler.perform([person])) != nil,
               let mask = person.results?.first?.pixelBuffer,
               CVPixelBufferGetPixelFormatType(mask) == kCVPixelFormatType_OneComponent8 else { return nil }
         let w = CVPixelBufferGetWidth(mask)
         let h = CVPixelBufferGetHeight(mask)
+        // 有没有人：隔 4 格数一格，人占不到 0.2% 当没有（这一帧不对齐，GPU 那几步也省了）
+        CVPixelBufferLockBaseAddress(mask, .readOnly)
+        var on = 0
+        var all = 0
+        if let base = CVPixelBufferGetBaseAddress(mask) {
+            let bpr = CVPixelBufferGetBytesPerRow(mask)
+            let bytes = base.assumingMemoryBound(to: UInt8.self)
+            for y in stride(from: 0, to: h, by: 4) {
+                let row = bytes + y * bpr
+                for x in stride(from: 0, to: w, by: 4) {
+                    all += 1
+                    if row[x] > 127 { on += 1 }
+                }
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(mask, .readOnly)
+        guard all > 0, Float(on) / Float(all) >= 0.002 else {
+            personMisses += 1
+            return nil
+        }
+        personMisses = 0
+        personSkips = 0
         if mattes.first.map({ $0.width != w || $0.height != h }) ?? true {
             mattes = (0..<3).compactMap { _ in gpu.texture(.r8Unorm, w, h, shared: true) }
+            stable = (0..<3).compactMap { _ in gpu.texture(.r8Unorm, w, h) }
             matteNext = 0
+            stableNext = 0
+            previousMatte = nil
         }
-        guard mattes.count == 3 else { return nil }
+        guard mattes.count == 3, stable.count == 3 else { return nil }
         let tex = mattes[matteNext]
         matteNext = (matteNext + 1) % mattes.count
         CVPixelBufferLockBaseAddress(mask, .readOnly)
@@ -424,7 +469,17 @@ final class SpatialDepth: @unchecked Sendable {
             done(nil)
             return
         }
+        let personStart = CACurrentMediaTime()
         let matte = personMatte(handler, roi: roi)
+        personMillis += (CACurrentMediaTime() - personStart) * 1000
+        snapJobs += 1
+        if matte != nil { snapUsed += 1 }
+        if snapJobs >= 240 {
+            Perf.log(String(format: "spatial snap %d%% of depth frames, person %.1f ms", snapUsed * 100 / snapJobs, personMillis / Double(snapJobs)))
+            snapJobs = 0
+            snapUsed = 0
+            personMillis = 0
+        }
         let aspect = CGFloat(CVPixelBufferGetHeight(frame)) * CGFloat(crop.w) / CGFloat(max(1, CVPixelBufferGetWidth(frame))) / CGFloat(max(0.01, crop.z))
         guard let out = (request.results?.first as? VNPixelBufferObservation)?.pixelBuffer,
               let stats = upload(out, aspect: aspect) else { done(nil); return }
@@ -468,12 +523,29 @@ final class SpatialDepth: @unchecked Sendable {
         // 1. 拉到 0…1（比屏幕近的那一段柔和地收），和上一张混一点
         enc.setTexture(raw, index: 0)
         enc.setTexture(previous ?? raw, index: 1)
-        enc.setTexture(matte != nil ? tmpA : slot.low, index: 2)
+        let snapping = matte != nil && stable.count == 3
+        enc.setTexture(snapping ? tmpA : slot.low, index: 2)
         enc.setBytes(&prep, length: prepSize, index: 0)
         gpu.dispatch(enc, gpu.depthNorm, W, H)
         // 1½. 画面里有人：断层按同一帧的人像抠图重新分界（深度模型的边糊、而且往人里面吃，人边上会拉丝、留描边）。
+        //     抠图每帧独立算（不落后于画面），先和上一张做时间稳定（静止的边不抖、动的地方照用这一张；切镜头不混）。
         //     临时纹理借后面第 3 步才用的 rgA / rgB / seedLow / bgLow（同一个编码器里按顺序执行）
-        if let matte {
+        var snapMatte: (any MTLTexture)?
+        if snapping, let fresh = matte {
+            let out = stable[stableNext]
+            stableNext = (stableNext + 1) % stable.count
+            var keep: Float = cut || previousMatte == nil ? 0 : 0.5
+            enc.setTexture(fresh, index: 0)
+            enc.setTexture(previousMatte ?? fresh, index: 1)
+            enc.setTexture(out, index: 2)
+            enc.setBytes(&keep, length: 4, index: 0)
+            gpu.dispatch(enc, gpu.matteStabilize, out.width, out.height)
+            previousMatte = out
+            snapMatte = out
+        } else {
+            previousMatte = nil
+        }
+        if let matte = snapMatte {
             enc.setTexture(matte, index: 0)
             enc.setTexture(rgA, index: 1)
             gpu.dispatch(enc, gpu.snapMinMaxH, W, H)
@@ -583,6 +655,7 @@ final class SpatialDepth: @unchecked Sendable {
             // 片源帧和它的纹理撑到 GPU 用完
             _ = holders
             _ = matte
+            _ = snapMatte
             _ = frame
             done(b.status == .completed ? result : nil)
         }
