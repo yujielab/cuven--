@@ -38,14 +38,27 @@ jobs:
           xcodebuild -version
           echo "iOS SDK $(xcrun --sdk iphoneos --show-sdk-version)"
 
-      - name: 确保 Metal 工具链（Xcode 26 起是单独下载的组件；新镜像上的 Xcode 27.2 没带，SkyFluid.metal 编不了）
+      - name: 确保 Metal 工具链（Xcode 26 起是单独下载的组件；新镜像上的 Xcode 27.x 没带，SkyFluid.metal 编不了）
         run: |
-          if xcrun metal --version >/dev/null 2>&1; then
+          ready() { xcrun metal --version >/dev/null 2>&1; }
+          # 下完系统还要挂载一会儿：刚下完马上用有时报「missing Metal Toolchain」（第 588 次：下完 0.08 秒就用、失败；
+          # 第 586 次同一个镜像等了 4 秒、成功）。每 5 秒看一次，一分钟还不行用 sudo 再装一遍
+          wait_ready() {
+            for i in $(seq 1 12); do
+              if ready; then xcrun metal --version; return 0; fi
+              sleep 5
+            done
+            return 1
+          }
+          if ready; then
             echo "Metal 工具链已就绪"
-          else
-            xcodebuild -downloadComponent MetalToolchain || sudo xcodebuild -downloadComponent MetalToolchain
-            xcrun metal --version
+            exit 0
           fi
+          xcodebuild -downloadComponent MetalToolchain || sudo xcodebuild -downloadComponent MetalToolchain
+          wait_ready && exit 0
+          echo "还是用不了：用 sudo 再装一遍"
+          sudo xcodebuild -downloadComponent MetalToolchain
+          wait_ready
 
       - name: 生成工程（XcodeGen）
         run: |
