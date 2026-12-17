@@ -25,7 +25,14 @@ struct ShelfView: View {
             let insets = geo.safeAreaInsets
             let metrics = DSMetrics(width: geo.size.width, leadingInset: insets.leading, trailingInset: insets.trailing, height: geo.size.height)
             ScrollView {
-                if entries.isEmpty {
+                if entries.isEmpty && libraryLoading {
+                    // 片库还在载入（冷启动直接到这一页）：先出和网格同样大小的占位，不先说「还没有想看的影片」——
+                    // 想看、继续观看里的那几部要等片库到了才对得上
+                    ShelfSkeletonGrid(metrics: metrics)
+                        .padding(.top, metrics.pageTop)
+                        .padding(.leading, insets.leading)
+                        .padding(.trailing, insets.trailing)
+                } else if entries.isEmpty {
                     // 空状态摆在看得见的那一块的正中偏上（以前钉在离顶 60 点，iPad 上大半屏空着），也留在安全区里：
                     // 折起的 Duo 上以前按整个窗口居中，偏到侧边那一列底下去了
                     emptyState
@@ -51,6 +58,12 @@ struct ShelfView: View {
         .background(Theme.bg)
         .navigationTitle(shelf.title)
         .navigationBarTitleDisplayMode(.large)
+    }
+
+    /// 片库还没到（载入中，或还没开始）：没问成的照常出空状态
+    private var libraryLoading: Bool {
+        guard model.movies.isEmpty && model.series.isEmpty else { return false }
+        return model.phase == .loading || model.phase == .idle
     }
 
     private var entries: [HomeEntry] {
@@ -126,5 +139,27 @@ struct ShelfView: View {
         }
         .buttonStyle(.bordered)
         .accessibilityIdentifier("shelf-empty-browse")
+    }
+}
+
+/// 整页清单载入时的占位：和 EntryGrid 同样的列数、卡宽、行距，排两行；圆角、底色、细边和真卡一样，到了淡成真海报
+private struct ShelfSkeletonGrid: View {
+    let metrics: DSMetrics
+
+    var body: some View {
+        let n = metrics.gridColumns()
+        let w = max(40, metrics.gridCardWidth())
+        let shape = RoundedRectangle(cornerRadius: DSRadius.card(w), style: .continuous)
+        LazyVGrid(columns: Array(repeating: GridItem(.fixed(w), spacing: metrics.gutter, alignment: .top), count: n),
+                  alignment: .leading, spacing: metrics.gridRowGap) {
+            ForEach(0..<(n * 2), id: \.self) { _ in
+                shape.fill(DSFill.placeholder)
+                    .frame(width: w, height: (w * 1.5).rounded())
+                    .overlay(shape.strokeBorder(DSFill.hairline, lineWidth: 1))
+            }
+        }
+        .padding(.horizontal, metrics.margin)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("正在载入")
     }
 }
