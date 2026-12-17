@@ -593,6 +593,8 @@ struct DetailRelatedCard: View {
     private func link<L: View>(_ item: DetailRelatedItem, @ViewBuilder label: () -> L) -> some View {
         NavigationLink(value: item.route) { label() }
             .buttonStyle(DetailRowPress())
+            // iPad 指针：悬停时整行淡淡一层（和按下的效果同一种面）
+            .hoverEffect(.highlight)
             // 旁白念片名和「2024，爱情」，不再把只是样子的「查看」也念一遍（点的是整行）
             .accessibilityLabel(DetailText.spoken(DetailText.line([item.title, item.subtitle])))
             .accessibilityIdentifier("related-card")
@@ -955,6 +957,7 @@ struct DetailStillsViewer: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(role: .close) { dismiss() }
+                        .keyboardShortcut(.cancelAction)
                         .accessibilityIdentifier("stills-close")
                 }
             }
