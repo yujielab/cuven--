@@ -13453,7 +13453,9 @@ async function handleHls(url, request, env, ctx) {
 
   const rest = parts.slice(3);
   let dv = ['auto', 'dvh1', 'off'].includes(env.HLS_DV_MODE) ? env.HLS_DV_MODE : 'auto';
-  const isRoot = rest[0] === 'master.m3u8' || rest[0] === 'info.json';
+  // v25.9：倒影光的关键帧（hlsStill）和主列表同一层：同一个签名、同一个 dv 参数 → 同一份索引、同一套分段缓存键
+  const isStill = rest[0] === 'still.mp4';
+  const isRoot = rest[0] === 'master.m3u8' || rest[0] === 'info.json' || isStill;
   if (isRoot) {
     const q = url.searchParams.get('dv');
     if (['auto', 'dvh1', 'off'].includes(q)) dv = q;
@@ -13462,7 +13464,7 @@ async function handleHls(url, request, env, ctx) {
     if (['dvh1', 'off'].includes(flag)) dv = flag;
   }
   // v25.8：同目录字幕的目录列表与建索引并行，主列表 / info.json 最多等它 3 秒（列表在后台照样列完、进缓存）
-  const xsP = isRoot ? hlsSidecarSubs(filePath, env, ctx).catch(() => []) : null;
+  const xsP = isRoot && !isStill ? hlsSidecarSubs(filePath, env, ctx).catch(() => []) : null;
   let idx;
   try { idx = await hlsIndexFor(cx, { dv, segSec: hlsSegTarget(env) }); }
   catch (e) {
@@ -13471,6 +13473,7 @@ async function handleHls(url, request, env, ctx) {
     return hlsFail(e.status || 503, e.status ? e.message : 'index unavailable');
   }
 
+  if (isStill) return hlsStill(cx, idx, parseFloat(url.searchParams.get('t') || ''));
   if (isRoot) {
     const xs = await hlsWithin(xsP, HLS_XS_WAIT_MS, []);
     if (rest[0] === 'info.json') {
@@ -13578,6 +13581,185 @@ async function handleHls(url, request, env, ctx) {
     }
   }
   return hlsFail(404, 'not found');
+}
+
+// ── v25.9：倒影光的关键帧 ──
+//
+// App 的倒影光（CuvenLighting）不能在正在放的那一路上取 HDR / 杜比视界的帧：接上视频输出，屏上的画面就被改坏
+// （过曝、发绿发紫）。所以另开一路：/hls/<签名>/still.mp4?t=秒（和主列表同一个签名、同一个 dv 参数，索引和分段缓存键都一样），
+// 从边缘缓存里取出播放器正在放的那一段，找 t 之前最近的那个视频关键帧，做成只有这一帧的小 MP4（init + 一个分片）；
+// App 交给 AVAssetImageGenerator，按 SDR 解成一张小图喂给光影（系统自己做 HDR / 杜比视界 → SDR 的映射）。
+// · 只读边缘缓存里现成的段（播放时后台预取进去的），不回源 Dropbox：缓存里没有就 404，App 照旧用剧照。
+// · 读到那一帧就停，后面的字节不读。
+
+/** 流式读字节：按需凑够 n 字节；跳过的块直接丢掉，不拷贝 */
+class HlsStillReader {
+  constructor(stream) { this.r = stream.getReader(); this.q = []; this.len = 0; this.done = false; this.pos = 0; }
+  async fill(n) {
+    while (this.len < n && !this.done) {
+      const x = await this.r.read();
+      if (x.done) { this.done = true; break; }
+      const v = x.value instanceof Uint8Array ? x.value : new Uint8Array(x.value);
+      if (v.length) { this.q.push(v); this.len += v.length; }
+    }
+    return this.len >= n;
+  }
+  /** 取 n 字节（不够返回 null） */
+  async read(n) {
+    if (!(await this.fill(n))) return null;
+    const out = new Uint8Array(n);
+    let o = 0;
+    while (o < n) {
+      const h = this.q[0], k = Math.min(h.length, n - o);
+      out.set(h.subarray(0, k), o);
+      o += k;
+      if (k === h.length) this.q.shift(); else this.q[0] = h.subarray(k);
+    }
+    this.len -= n;
+    this.pos += n;
+    return out;
+  }
+  /** 跳过 n 字节（不够返回 false） */
+  async skip(n) {
+    while (n > 0) {
+      if (!this.len && !(await this.fill(1))) return false;
+      const h = this.q[0], k = Math.min(h.length, n);
+      if (k === h.length) this.q.shift(); else this.q[0] = h.subarray(k);
+      this.len -= k; this.pos += k; n -= k;
+    }
+    return true;
+  }
+  cancel() { try { this.r.cancel('still done').catch(() => {}); } catch {} }
+}
+
+/** moof 里第 id 条轨的样本：{ pts, size, key, off }（off 相对 moof 起点：分片都是 default-base-is-moof） */
+function hlsMoofSamples(moof, id) {
+  const u32 = o => moof[o] * 16777216 + ((moof[o + 1] << 16) | (moof[o + 2] << 8) | moof[o + 3]);
+  const i32 = o => (u32(o) | 0);
+  const kids = (from, to) => {
+    const out = [];
+    for (let o = from; o + 8 <= to;) {
+      const s = u32(o);
+      if (s < 8 || o + s > to) break;
+      out.push({ type: String.fromCharCode(moof[o + 4], moof[o + 5], moof[o + 6], moof[o + 7]), at: o, size: s });
+      o += s;
+    }
+    return out;
+  };
+  const out = [];
+  for (const traf of kids(8, moof.length).filter(b => b.type === 'traf')) {
+    const tk = kids(traf.at + 8, traf.at + traf.size);
+    const tfhd = tk.find(b => b.type === 'tfhd'), tfdt = tk.find(b => b.type === 'tfdt');
+    if (!tfhd || u32(tfhd.at + 12) !== id) continue;
+    const tf = u32(tfhd.at + 8) & 0xFFFFFF;
+    let p = tfhd.at + 16, defDur = 0, defSize = 0, defFlags = 0;
+    if (tf & 0x01) p += 8;
+    if (tf & 0x02) p += 4;
+    if (tf & 0x08) { defDur = u32(p); p += 4; }
+    if (tf & 0x10) { defSize = u32(p); p += 4; }
+    if (tf & 0x20) { defFlags = u32(p); p += 4; }
+    let dts = 0;
+    if (tfdt) dts = moof[tfdt.at + 8] === 1 ? u32(tfdt.at + 12) * 4294967296 + u32(tfdt.at + 16) : u32(tfdt.at + 12);
+    for (const trun of tk.filter(b => b.type === 'trun')) {
+      const ver = moof[trun.at + 8], f = u32(trun.at + 8) & 0xFFFFFF, n = u32(trun.at + 12);
+      let q = trun.at + 16, off = 0, firstFlags = null;
+      if (f & 0x01) { off = i32(q); q += 4; }
+      if (f & 0x04) { firstFlags = u32(q); q += 4; }
+      for (let i = 0; i < n; i++) {
+        const dur = f & 0x100 ? u32(q) : defDur; if (f & 0x100) q += 4;
+        const size = f & 0x200 ? u32(q) : defSize; if (f & 0x200) q += 4;
+        let flags = f & 0x400 ? u32(q) : (i === 0 && firstFlags !== null ? firstFlags : defFlags); if (f & 0x400) q += 4;
+        const cto = f & 0x800 ? (ver ? i32(q) : u32(q)) : 0; if (f & 0x800) q += 4;
+        out.push({ pts: dts + cto, size, key: !(flags & 0x00010000), off });
+        dts += dur;
+        off += size;
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * 缓存里那一段（一串 moof + mdat）里，PTS ≤ target（视频时间刻度，带 HLS_T0）的最后一个视频关键帧：{ bytes, pts }。
+ * 一个都没有（target 在这一段第一个关键帧之前）就给这一段的第一个关键帧
+ */
+async function hlsStillFrame(body, target) {
+  const rd = new HlsStillReader(body);
+  let best = null;
+  try {
+    for (;;) {
+      const start = rd.pos;
+      const h = await rd.read(8);
+      if (!h) break;
+      // 分段是自己写的（mp4Fragment）：盒子都是 32 位大小，不会有 size = 1 / 0
+      const size = h[0] * 16777216 + ((h[1] << 16) | (h[2] << 8) | h[3]);
+      const type = String.fromCharCode(h[4], h[5], h[6], h[7]);
+      if (size < 8) break;
+      if (type !== 'moof') { if (!(await rd.skip(size - 8))) break; continue; }
+      if (size > (4 << 20)) break;
+      const rest = await rd.read(size - 8);
+      if (!rest) break;
+      const moof = new Uint8Array(size);
+      moof.set(h, 0);
+      moof.set(rest, 8);
+      const samples = hlsMoofSamples(moof, 1);
+      const keys = samples.filter(s => s.key);
+      // 这一片里要的那一帧：PTS ≤ target 的最后一个关键帧；还没找到任何关键帧时，先记下这一片的第一个
+      let pick = null;
+      for (const s of keys) if (s.pts <= target) pick = s;
+      if (!pick && !best && keys.length) pick = keys[0];
+      const stop = keys.some(s => s.pts > target);
+      if (pick) {
+        // 分片的 data_offset 从 moof 起点算：mdat 的负载紧跟在 moof 后面那个 mdat 头之后
+        const mh = await rd.read(8);
+        if (!mh || String.fromCharCode(mh[4], mh[5], mh[6], mh[7]) !== 'mdat') break;
+        const payloadAt = start + size + 8;
+        const skipTo = start + pick.off;
+        if (skipTo < payloadAt || !(await rd.skip(skipTo - rd.pos))) break;
+        const bytes = await rd.read(pick.size);
+        if (!bytes) break;
+        best = { bytes, pts: pick.pts };
+        if (stop) break;
+        // 这一片剩下的字节跳过，接着看下一片
+        const mdatEnd = start + size + (mh[0] * 16777216 + ((mh[1] << 16) | (mh[2] << 8) | mh[3]));
+        if (!(await rd.skip(mdatEnd - rd.pos))) break;
+      } else {
+        if (stop && best) break;
+        const mh = await rd.read(8);
+        if (!mh) break;
+        const ms = mh[0] * 16777216 + ((mh[1] << 16) | (mh[2] << 8) | mh[3]);
+        if (ms < 8 || !(await rd.skip(ms - 8))) break;
+      }
+    }
+  } finally {
+    rd.cancel();
+  }
+  return best;
+}
+
+/** /hls/<签名>/still.mp4?t=秒 */
+async function hlsStill(cx, idx, t) {
+  if (!Number.isFinite(t) || t < 0) return hlsFail(400, 'bad t');
+  if (!hlsCacheOn(cx)) return hlsFail(404, 'segment cache off');
+  const sec = u => u * idx.scaleNs / 1e9;
+  let k = 0;
+  for (let lo = 0, hi = idx.segs.length - 1; lo <= hi;) {
+    const m = (lo + hi) >> 1;
+    if (sec(idx.segs[m][2]) <= t) { k = m; lo = m + 1; } else hi = m - 1;
+  }
+  const res = await hlsSegCached(hlsSegKey(idx, k), 'video/mp4');
+  if (!res || !res.body) return hlsFail(404, 'segment not cached');
+  const V = idx.video;
+  const frame = await hlsStillFrame(res.body, Math.round((t + HLS_T0) * V.ts));
+  if (!frame) return hlsFail(404, 'no keyframe');
+  const fd = V.fd || (V.fps ? Math.round(V.ts / V.fps) : 3750);
+  const init = mp4Init([{ id: 1, kind: 'v', cfg: V }], !!V.dv);
+  const frag = mp4Fragment(1, [{ id: 1, video: true, base: 0,
+    samples: [{ dur: fd, size: frame.bytes.length, flags: 0x02000000, cto: 0, pieces: [frame.bytes] }] }]);
+  const h = hlsHeaders('video/mp4', 'no-store');
+  h['X-Still-Time'] = (frame.pts / V.ts - HLS_T0).toFixed(3);
+  h['Access-Control-Expose-Headers'] = [CORS_HEADERS['Access-Control-Expose-Headers'], 'X-Still-Time'].filter(Boolean).join(', ');
+  return new Response(hlsConcat([init, ...frag]), { headers: h });
 }
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
