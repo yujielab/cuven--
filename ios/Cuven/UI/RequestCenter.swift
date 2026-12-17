@@ -200,7 +200,7 @@ struct RequestCenterView: View {
             .frame(maxWidth: 720, alignment: .leading)
             .padding(.horizontal, m.margin)
         }
-        .confirmationDialog("清空请求中心里还没确认的 \(basket.items.count) 部？", isPresented: $basketCleared, titleVisibility: .visible) {
+        .confirmationDialog("要清空 \(basket.items.count) 部未确认的影片吗？", isPresented: $basketCleared, titleVisibility: .visible) {
             Button("清空", role: .destructive) {
                 basket.clear()
                 // 和一部一部移除时同一下轻震

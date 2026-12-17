@@ -28,7 +28,7 @@ struct PlayRequest {
 enum PlayError: LocalizedError {
     /// 这个文件放不了。带着的是服务器给的技术原因：只记进诊断日志，不给人看
     case unsupported(String)
-    var errorDescription: String? { "此视频的格式不受支持。" }
+    var errorDescription: String? { "此设备不支持这部影片的格式。" }
     var detail: String {
         switch self { case .unsupported(let m): return m }
     }
@@ -49,6 +49,8 @@ final class CuvenPlayerViewController: AVPlayerViewController {
     let interpolation = FrameInterpolationOverlay()
     /// 账户页「播放器诊断」（Core/PlayerDiagnostics.swift）：插帧那一层上面、左上角一小块字；关着时什么都不挂
     let diagnosticsHUD = PlayerDiagnosticsHUD()
+    /// 有视频轨却一直解不出画面（只有声音、QuickTime 图标）：画面下面一张小卡片说清楚（PlayerVideoNotice.swift）
+    let videoNotice = PlayerVideoNotice()
 
     /// 半折面板上的「锁定屏幕」：锁在按下时的方向，转动设备不跟着转（用户要求）。解开、点「全屏」、合上 / 摊平时回到原来的规则
     private var lockedOrientation: UIInterfaceOrientation? {
@@ -94,6 +96,7 @@ final class CuvenPlayerViewController: AVPlayerViewController {
         if let overlay = contentOverlayView {
             interpolation.install(in: overlay)
             diagnosticsHUD.install(in: overlay)
+            videoNotice.install(in: overlay)
         }
         interpolation.player = { [weak self] in self?.tabletop.model.player ?? self?.player }
         diagnosticsHUD.player = { [weak self] in self?.tabletop.model.player ?? self?.player }
@@ -268,6 +271,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     private var holdPaused = false
     /// 正在跳到接着放的位置的那个 item（跳的时候播放器是停着的：看门狗照样算在等）
     private var seekingItem: ObjectIdentifier?
+    /// 有视频轨、放了几秒还没有画面：画面下面说一声（PlayerVideoNotice）
+    private var videoWatch: Task<Void, Never>?
     /// 本机预先缓存的那份坏了（开播以后解码出错）：这一集剩下的从网上取
     private var bypassPrecache = false
     /// 开播以后解码出错已经重接过一次
@@ -472,12 +477,12 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     private func alertIfPermanent(_ error: Error) -> Bool {
         if let e = error as? PlayError {
             plog("resolve failed: \(e.detail)", error: true)
-            closeThenAlert("无法播放", e.errorDescription ?? "此视频的格式不受支持。")
+            closeThenAlert("无法播放", e.errorDescription ?? "此设备不支持这部影片的格式。")
             return true
         }
         if let e = error as? APIError, case .http(let code, _) = e, (400..<500).contains(code), code != 408, code != 429 {
             plog("resolve failed: sign \(code)", error: true)
-            closeThenAlert("无法播放", e.errorDescription ?? "服务暂时不可用，请稍后再试。")
+            closeThenAlert("无法播放", e.errorDescription ?? "服务暂时不可用。请稍后再试。")
             return true
         }
         return false
@@ -612,6 +617,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     private func show(_ s: Source, _ req: PlayRequest) {
         saveProgress()
         detachItem()
+        videoWatch?.cancel()
+        controller?.videoNotice.hide()
         current = req
         source = s
         // 半折面板的光影：HDR / 杜比视界的片子不取画面的帧（见 VideoFrameProcessor）；插帧也看它
@@ -870,6 +877,29 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         ]
     }
 
+    /// 有视频轨、却在真正放了 3 秒以后还没有画面（这台设备解不了这种画面格式：系统只放声音、显示 QuickTime 图标）：
+    /// 画面下面一张小卡片说清楚，不弹提醒框打断（声音照样能听）。最多看 20 秒；换片源、有了画面就不再看
+    private func watchVideo(_ item: AVPlayerItem) {
+        videoWatch?.cancel()
+        videoWatch = Task { @MainActor [weak self] in
+            guard let tracks = try? await item.asset.loadTracks(withMediaType: .video), !tracks.isEmpty else { return }
+            var start: Double?
+            for _ in 0..<20 {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled, let self, let p = self.player, p.currentItem === item else { return }
+                if item.presentationSize.width > 0 { return }
+                let t = p.currentTime().seconds
+                guard t.isFinite, p.rate > 0 else { continue }
+                if start == nil { start = t }
+                if let s = start, t - s >= 3 {
+                    plog("no picture after 3 s of playback: video format not decodable here")
+                    self.controller?.videoNotice.show()
+                    return
+                }
+            }
+        }
+    }
+
     private func statusChanged(_ item: AVPlayerItem) {
         guard item === player?.currentItem, item === observedItem else { return }
         switch item.status {
@@ -878,6 +908,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
             plog("ready after \(Perf.ms(since: tapAt)) ms, duration \(d.isFinite ? Int(d) : -1)")
             PlayerLoadingOverlay.shared.stage(.ready)
             reassertTracks(item, at: "ready")
+            watchVideo(item)
             let hold = holdPaused
             holdPaused = false
             if let s = pendingSeek {
@@ -939,7 +970,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
                     if source?.precached == true { bypassPrecache = true }
                     recover("decode error", error: err, failed: source, position: capturePosition())
                 } else {
-                    closeThenAlert("播放中断", PlayerErrorText.message(err) ?? "此视频暂时无法播放，请稍后再试。")
+                    closeThenAlert("播放中断", PlayerErrorText.message(err) ?? "暂时无法播放这部影片。请稍后再试。")
                 }
                 return
             }
@@ -957,7 +988,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
                 recover("\(why) from precache", error: err, failed: s, position: capturePosition())
                 return
             }
-            closeThenAlert("播放失败", PlayerErrorText.message(err, triedEnhanced: source?.compatApplied == .enhanced) ?? "此视频暂时无法播放，请稍后再试。")
+            closeThenAlert("无法播放", PlayerErrorText.message(err, triedEnhanced: source?.compatApplied == .enhanced) ?? "暂时无法播放这部影片。请稍后再试。")
         }
     }
 
@@ -1456,7 +1487,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         if let l = lastMediaReset, Date().timeIntervalSince(l) < 3 { return }
         lastMediaReset = Date()
         guard mediaResets < 3 else {
-            closeThenAlert("播放中断", "播放器出了点问题，请重新打开这部影片。")
+            closeThenAlert("播放中断", "播放器遇到问题。请重新打开这部影片。")
             return
         }
         mediaResets += 1
@@ -1989,7 +2020,7 @@ enum PlayerErrorText {
         for x in all where x.domain == NSURLErrorDomain {
             switch x.code {
             case NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost, NSURLErrorDataNotAllowed:
-                return "网络连接已断开。请连接网络后再试。"
+                return "未接入互联网。请检查网络连接后再试。"
             case NSURLErrorTimedOut:
                 return "连接超时。请稍后再试。"
             case NSURLErrorCannotFindHost, NSURLErrorCannotConnectToHost, NSURLErrorDNSLookupFailed:
@@ -2004,14 +2035,14 @@ enum PlayerErrorText {
                 case .noCompatibleAlternatesForExternalDisplay:
                     // 真的接着外接屏 / 在隔空播放才这么说；别的时候是这台设备的屏（播放器已经按增强兼容、换版本都试过了）
                     if externalScreen {
-                        return "当前显示屏不支持这部影片的画面格式（4K 或 HDR）。请断开外接显示器或隔空播放后再试。"
+                        return "外接显示器不支持这部影片的画面格式。请断开外接显示器或停止隔空播放后再试。"
                     }
                     if triedEnhanced {
-                        return "这台设备放不了这部影片的画面格式（4K、HDR 或杜比视界），已按增强兼容方式试过。可以在详情页换一个规格低一些的版本再试。"
+                        return "此设备不支持这部影片的画面格式。请在详情页选择规格较低的版本。"
                     }
-                    return "这台设备放不了这部影片的画面格式（4K、HDR 或杜比视界）。可以在「账户与设置 › 兼容性」选「增强」，或在详情页换一个规格低一些的版本再试。"
+                    return "此设备不支持这部影片的画面格式。可在「我的 › 改进兼容性」中选择「增强」，或在详情页选择规格较低的版本。"
                 case .decoderNotFound, .decodeFailed, .undecodableMediaData, .fileFormatNotRecognized:
-                    return "这台设备不支持这部影片的视频格式。"
+                    return "此设备不支持这部影片的视频格式。"
                 default:
                     break
                 }

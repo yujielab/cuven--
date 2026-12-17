@@ -57,7 +57,7 @@ struct WidgetStudioView: View {
         .alert("添加到主屏幕", isPresented: $showHowTo) {
             Button("好", role: .cancel) {}
         } message: {
-            Text("在主屏幕空白处长按，点左上角的「编辑」，选「添加小组件」，搜索「Cuven」，选好尺寸后点「添加小组件」。")
+            Text("长按主屏幕的空白处，轻点左上角的「编辑」›「添加小组件」，搜索「Cuven」，选好尺寸后轻点「添加小组件」。")
         }
         .hidesNavChrome()
     }

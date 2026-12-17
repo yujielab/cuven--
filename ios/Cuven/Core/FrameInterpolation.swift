@@ -71,8 +71,8 @@ enum FrameInterpolation {
         var hint: String {
             switch self {
             case .off: return "原样播放"
-            case .motion: return "自己估运动，按屏幕刷新率现画；4K 也可以"
-            case .system: return "只用系统的插帧，1080p 及以下的普通画面"
+            case .motion: return "按屏幕刷新率补出中间帧，4K 也适用"
+            case .system: return "使用系统插帧，适用于 1080p 及以下的普通画面"
             }
         }
     }

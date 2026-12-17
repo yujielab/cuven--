@@ -219,7 +219,7 @@ final class AccountStore {
     /// 后端说这台设备已经登出 / 账户停用（TokenBroker 调）：本机也退出，登录页说为什么
     static func remoteSignedOut(_ f: SecurityAPI.Failure) {
         guard let store = current, store.session != nil, store.session?.method != "demo" else { return }
-        store.signOutNotice = f.code == "account_disabled" ? "这个账户已停用" : "这台设备已经登出，请重新登录"
+        store.signOutNotice = f.code == "account_disabled" ? "这个账户已停用" : "这台设备已退出登录。请重新登录。"
         store.clearLocal()
     }
 
