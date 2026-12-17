@@ -309,14 +309,14 @@ final class SpatialDepth: @unchecked Sendable {
     private let gpu: SpatialGPU
     private let queue = DispatchQueue(label: "us.cuven.spatial.depth", qos: .userInitiated)
     private var request: VNCoreMLRequest?
-    /// 同一帧的人像抠图（对齐深度的断层用，见 SpatialScene.metal 的 ss_snap_*）：balanced、8 位，前后帧连着看（序列处理器）
+    /// 同一帧的人像抠图（对齐深度的断层用，见 SpatialScene.metal 的 ss_snap_*）：balanced、8 位。
+    /// 每帧独立算、不用序列处理器：这条队列跟不上、发热降频时会跳帧，前后帧连着看的抠图会落后于画面，对齐就对到旧位置上了
     private let person: VNGeneratePersonSegmentationRequest = {
         let r = VNGeneratePersonSegmentationRequest()
         r.qualityLevel = .balanced
         r.outputPixelFormat = kCVPixelFormatType_OneComponent8
         return r
     }()
-    private var personSequence = VNSequenceRequestHandler()
     /// 抠图纹理 3 张轮流用（CPU 写进去时，前一两张可能还在给 GPU 读）
     private var mattes: [any MTLTexture] = []
     private var matteNext = 0
@@ -380,14 +380,13 @@ final class SpatialDepth: @unchecked Sendable {
             self.haveRange = false
             self.thumb = []
             self.previous = nil
-            self.personSequence = VNSequenceRequestHandler()
         }
     }
 
     /// 同一帧的人像抠图（只覆盖 crop 那块，和深度一样）；画面里没人、出错时 nil（这一帧不对齐，照原深度）
-    private func personMatte(_ frame: CVPixelBuffer, roi: CGRect) -> (any MTLTexture)? {
+    private func personMatte(_ handler: VNImageRequestHandler, roi: CGRect) -> (any MTLTexture)? {
         person.regionOfInterest = roi
-        guard (try? personSequence.perform([person], on: frame)) != nil,
+        guard (try? handler.perform([person])) != nil,
               let mask = person.results?.first?.pixelBuffer,
               CVPixelBufferGetPixelFormatType(mask) == kCVPixelFormatType_OneComponent8 else { return nil }
         let w = CVPixelBufferGetWidth(mask)
@@ -417,13 +416,15 @@ final class SpatialDepth: @unchecked Sendable {
         // 只估真正的画面（Vision 的坐标原点在左下）
         let roi = CGRect(x: CGFloat(crop.x), y: CGFloat(1 - crop.y - crop.w), width: CGFloat(crop.z), height: CGFloat(crop.w))
         request.regionOfInterest = roi
+        // 同一个处理器：两个请求共用这一帧的预处理
+        let handler = VNImageRequestHandler(cvPixelBuffer: frame, options: [:])
         do {
-            try VNImageRequestHandler(cvPixelBuffer: frame, options: [:]).perform([request])
+            try handler.perform([request])
         } catch {
             done(nil)
             return
         }
-        let matte = personMatte(frame, roi: roi)
+        let matte = personMatte(handler, roi: roi)
         let aspect = CGFloat(CVPixelBufferGetHeight(frame)) * CGFloat(crop.w) / CGFloat(max(1, CVPixelBufferGetWidth(frame))) / CGFloat(max(0.01, crop.z))
         guard let out = (request.results?.first as? VNPixelBufferObservation)?.pixelBuffer,
               let stats = upload(out, aspect: aspect) else { done(nil); return }
