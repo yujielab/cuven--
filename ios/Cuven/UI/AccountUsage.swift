@@ -894,7 +894,7 @@ private struct UsageShare: View {
         .fixedSize()
         .frame(maxWidth: .infinity, alignment: frameAlignment)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(title(c))
+        .accessibilityLabel(spokenTitle(c))
         .accessibilityValue(UsageFormat.spoken(bytes[c.rawValue]))
     }
 
@@ -911,7 +911,7 @@ private struct UsageShare: View {
                     amount(c)
                 }
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel(title(c))
+                .accessibilityLabel(spokenTitle(c))
                 .accessibilityValue(UsageFormat.spoken(bytes[c.rawValue]))
             }
         }
@@ -919,6 +919,11 @@ private struct UsageShare: View {
 
     private func title(_ c: UsageMeter.Category) -> String {
         UsagePalette.name(c) + " · \(percents[c.rawValue])%"
+    }
+
+    /// 给旁白念的：不念「·」
+    private func spokenTitle(_ c: UsageMeter.Category) -> String {
+        UsagePalette.name(c) + "，\(percents[c.rawValue])%"
     }
 
     private func swatch(_ c: UsageMeter.Category) -> some View {
