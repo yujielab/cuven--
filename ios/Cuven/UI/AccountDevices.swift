@@ -13,6 +13,8 @@ struct DevicesSheet: View {
     @State private var status = ProfileStatus.empty
     @State private var removing: String?
     @State private var confirm: SecurityAPI.Device?
+    /// 确认框标题里那台设备的名字：单独存一份，确认框收起时 confirm 清空，标题不会跟着跳成「未知设备」
+    @State private var confirmName = ""
 
     var body: some View {
         ProfileSheetFrame(title: "登录的设备", busy: removing != nil) {
@@ -35,15 +37,26 @@ struct DevicesSheet: View {
                 }
                 ProfileStatusLine(status: status)
                     .padding(.top, 10)
+                // 没载入成功（断网等）：给一颗「重试」，不用关掉弹层再打开
+                if loaded && devices.isEmpty && status.isError {
+                    Button("重试") {
+                        loaded = false
+                        status = .empty
+                        Task { await load() }
+                    }
+                    .font(.body.weight(.semibold))
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .accessibilityIdentifier("devices-retry")
+                }
             }
         }
         .task { await load() }
-        .confirmationDialog("要让这台设备退出登录吗？", isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }),
+        .confirmationDialog("要让「\(confirmName)」退出登录吗？", isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }),
                             titleVisibility: .visible, presenting: confirm) { d in
             Button("退出登录", role: .destructive) { Task { await remove(d) } }
             Button("取消", role: .cancel) {}
         } message: { d in
-            Text("「\(d.name ?? "未知设备")」下次联网时会退出登录。")
+            Text("它下次联网时会退出登录，回到登录页。")
         }
     }
 
@@ -74,6 +87,7 @@ struct DevicesSheet: View {
             Spacer(minLength: 8)
             if !d.current {
                 Button {
+                    confirmName = d.name ?? "未知设备"
                     confirm = d
                 } label: {
                     if removing == d.id {
@@ -85,6 +99,9 @@ struct DevicesSheet: View {
                     }
                 }
                 .buttonStyle(.plain)
+                // 字只有一行高：点按区撑到 44 点（HIG）
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
                 .disabled(removing != nil)
                 .accessibilityLabel("让 \(d.name ?? "未知设备") 退出登录")
             }
