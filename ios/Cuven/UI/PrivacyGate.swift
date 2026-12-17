@@ -59,6 +59,9 @@ struct PrivacyGateView: View {
 
     @AppStorage(PrivacyGate.key) private var consent = ""
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// 字号跟着系统的「文字大小」走（整页能滚，放大不会挤掉内容）；最多放到 1.6 倍，底部按钮里的字还放得下
+    @ScaledMetric(relativeTo: .body) private var textScale: CGFloat = 100
+    private var ts: CGFloat { min(1.6, max(0.85, textScale / 100)) }
 
     @State private var privacy = false
     @State private var crossBorder = false
@@ -171,13 +174,13 @@ struct PrivacyGateView: View {
                 .animation(reduceMotion ? nil : Self.pop.delay(0.32), value: appeared)
                 .accessibilityHidden(true)
             Text("数据与隐私")
-                .font(.system(size: 28, weight: .bold))
+                .font(.system(size: 28 * ts, weight: .bold))
                 .tracking(-0.62)
                 .foregroundStyle(.white)
                 .modifier(Rise(on: shown, delay: 0.42, reduce: reduceMotion))
                 .accessibilityAddTraits(.isHeader)
             Text("Cuven max 在为您呈现高画质影片的同时，也用心保护您的个人信息。")
-                .font(.system(size: 16))
+                .font(.system(size: 16 * ts))
                 .lineSpacing(16 * 0.55 - 4)
                 .foregroundStyle(Self.text2)
                 .multilineTextAlignment(.center)
@@ -199,7 +202,7 @@ struct PrivacyGateView: View {
         return VStack(spacing: 0) {
             ForEach(items.indices, id: \.self) { i in
                 Text(items[i])
-                    .font(.system(size: 16, weight: .medium))
+                    .font(.system(size: 16 * ts, weight: .medium))
                     .tracking(-0.19)
                     .foregroundStyle(.white)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -222,12 +225,12 @@ struct PrivacyGateView: View {
             } label: {
                 HStack(spacing: 12) {
                     Text("阅读完整隐私说明")
-                        .font(.system(size: 15, weight: .medium))
+                        .font(.system(size: 15 * ts, weight: .medium))
                         .tracking(-0.15)
                         .foregroundStyle(.white)
                     Spacer(minLength: 0)
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.system(size: 15 * ts, weight: .semibold))
                         .foregroundStyle(expanded ? Self.blue : Self.text3)
                         .rotationEffect(.degrees(expanded ? 90 : 0))
                         .frame(width: 18, height: 18)
@@ -269,7 +272,7 @@ struct PrivacyGateView: View {
             (Text("Cuven 会在其隐私政策中提供有关我们隐私惯例的声明；此外，针对某些会要求使用您个人信息的产品和功能，Cuven 会嵌入包含此类声明的数据和隐私信息。这些特定于产品的信息会随我们的数据和隐私图标")
              + Text(Image(uiImage: Self.inlineIcon)).baselineOffset(-3.5)
              + Text("一并显示。"))
-                .font(.system(size: 14.5))
+                .font(.system(size: 14.5 * ts))
                 .lineSpacing(14.5 * 0.64 - 5)
                 .foregroundStyle(Self.text2)
                 .fixedSize(horizontal: false, vertical: true)
@@ -284,7 +287,7 @@ struct PrivacyGateView: View {
 
     private func proseHeading(_ t: String, first: Bool = false) -> some View {
         Text(t)
-            .font(.system(size: 16, weight: .semibold))
+            .font(.system(size: 16 * ts, weight: .semibold))
             .tracking(-0.19)
             .foregroundStyle(.white)
             .padding(.top, first ? 4 : 24)
@@ -293,7 +296,7 @@ struct PrivacyGateView: View {
 
     private func proseText(_ t: String) -> some View {
         Text(t)
-            .font(.system(size: 14.5))
+            .font(.system(size: 14.5 * ts))
             .lineSpacing(14.5 * 0.64 - 5)
             .foregroundStyle(Self.text2)
             .fixedSize(horizontal: false, vertical: true)
@@ -303,9 +306,9 @@ struct PrivacyGateView: View {
     /// 跨境接收方：白 5%、圆角 12 的一条，左边公司名（14.5 号 500），右边地区（12.5 号 40% 白）
     private func recipient(_ name: String, _ region: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(name).font(.system(size: 14.5, weight: .medium)).foregroundStyle(.white)
+            Text(name).font(.system(size: 14.5 * ts, weight: .medium)).foregroundStyle(.white)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            Text(region).font(.system(size: 12.5)).foregroundStyle(Self.text3)
+            Text(region).font(.system(size: 12.5 * ts)).foregroundStyle(Self.text3)
         }
         .padding(.horizontal, 15)
         .padding(.vertical, 13)
@@ -331,12 +334,12 @@ struct PrivacyGateView: View {
     private var choices: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text("您的选择")
-                .font(.system(size: 21, weight: .bold))
+                .font(.system(size: 21 * ts, weight: .bold))
                 .tracking(-0.38)
                 .foregroundStyle(.white)
                 .padding(.bottom, 4)
             Text("以下各项均为使用 Cuven max 所必需，需由您逐项勾选。")
-                .font(.system(size: 13))
+                .font(.system(size: 13 * ts))
                 .lineSpacing(2)
                 .foregroundStyle(Self.text2)
                 .fixedSize(horizontal: false, vertical: true)
@@ -361,7 +364,7 @@ struct PrivacyGateView: View {
 
     private func groupLabel(_ t: String) -> some View {
         Text(t)
-            .font(.system(size: 12, weight: .medium))
+            .font(.system(size: 12 * ts, weight: .medium))
             .tracking(0.24)
             .foregroundStyle(Self.text3)
             .padding(.horizontal, 4)
@@ -407,13 +410,13 @@ struct PrivacyGateView: View {
     private func rowText(title: String, note: String?) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title)
-                .font(.system(size: 16))
+                .font(.system(size: 16 * ts))
                 .tracking(-0.19)
                 .foregroundStyle(.white)
                 .multilineTextAlignment(.leading)
             if let note {
                 Text(note)
-                    .font(.system(size: 12.5))
+                    .font(.system(size: 12.5 * ts))
                     .lineSpacing(2)
                     .foregroundStyle(Self.text2)
                     .multilineTextAlignment(.leading)
@@ -430,7 +433,7 @@ struct PrivacyGateView: View {
         let hint = agreed ? "欢迎使用 Cuven max" : (ready ? "已全部勾选" : "还有 \(missing) 项未勾选")
         return VStack(spacing: 0) {
             Text(hint)
-                .font(.system(size: 12))
+                .font(.system(size: 12 * ts))
                 .foregroundStyle(ready || agreed ? Self.green : Self.text3)
                 .frame(maxWidth: .infinity, minHeight: 16)
                 .multilineTextAlignment(.center)
@@ -439,7 +442,7 @@ struct PrivacyGateView: View {
                 .accessibilityIdentifier("pg-hint")
             Button(action: agree) {
                 Text(agreed ? "已同意" : "同意并继续")
-                    .font(.system(size: 17, weight: .semibold))
+                    .font(.system(size: 17 * ts, weight: .semibold))
                     .tracking(-0.2)
                     .foregroundStyle(agreed ? Color(red: 5 / 255, green: 36 / 255, blue: 14 / 255) : (ready ? .white : Self.text3))
                     .frame(maxWidth: .infinity)

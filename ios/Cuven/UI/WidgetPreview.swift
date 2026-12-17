@@ -196,7 +196,9 @@ struct WidgetPreviewSize: Identifiable {
             ]
         }
         let bounds = UIScreen.main.bounds.size
-        let w = min(bounds.width, bounds.height)
+        // 按屏幕短边估；封顶 440（最宽的 iPhone）：iPhone Duo 展开时短边 600 多，不封顶的话小号约 241 点、大号约 520 点，
+        // 比主屏幕上的大一圈（播放器会话巡查发现）
+        let w = min(440, min(bounds.width, bounds.height))
         let small = (w * 0.402).rounded()
         let wide = small * 2 + (w * 0.056).rounded()
         return [

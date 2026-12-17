@@ -1058,7 +1058,7 @@ struct ShortsHomeView: View {
             } description: {
                 Text(f)
             } actions: {
-                Button("重试") { Task { await store.refresh() } }.buttonStyle(.bordered)
+                Button("重试") { Task { await store.refresh() } }.buttonStyle(.bordered).disabled(store.loading)
             }
             .frame(minHeight: 320)
             .padding(.trailing, extra)

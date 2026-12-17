@@ -167,10 +167,10 @@ private struct SubsStatusLook {
             break
         case .serverTooOld:
             badge = "未知"; color = .gray
-            detail = "暂时无法获取状态"
+            detail = "暂时无法获取状态。轻点可重新检测。"
         case .unreachable:
             badge = "无法连接"; color = .red
-            detail = "请检查网络连接后重试"
+            detail = "请检查网络连接，然后轻点重试"
         case .status(let s):
             switch s.state {
             case "ok":
@@ -179,7 +179,7 @@ private struct SubsStatusLook {
             case "quota":
                 badge = "已达上限"; color = .orange
                 let at = Self.resetTime(s.resetAt).map { "\($0)恢复" } ?? "明天恢复"
-                detail = "今天的下载次数已用完，\(at)。已下载的字幕仍可使用"
+                detail = "今天的下载次数已用完，\(at)。已下载的字幕仍可使用。"
             case "off":
                 badge = "未开启"; color = .gray
                 detail = "只使用影片自带的字幕"
