@@ -958,9 +958,26 @@ struct AccountMenuValue: View {
 /// 整行可点的按下效果：底上一层淡白
 struct AccountRowPress: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .background(Color.white.opacity(configuration.isPressed ? 0.07 : 0))
-            .animation(.easeOut(duration: 0.15), value: configuration.isPressed)
+        AccountRowPressBody(configuration: configuration)
+    }
+}
+
+/// iPad 接了触控板 / 鼠标：指针停在一行上，这一行铺一层更淡的白（系统分组列表的悬停高亮），移开淡掉；
+/// 被卡的圆角裁着，第一行、最后一行不露直角。iPhone 停不上指针，不挂观察
+private struct AccountRowPressBody: View {
+    let configuration: ButtonStyleConfiguration
+    @State private var hovering = false
+
+    var body: some View {
+        let fill = configuration.isPressed ? 0.07 : (hovering ? 0.04 : 0)
+        let label = configuration.label
+            .background(Color.white.opacity(fill))
+            .animation(.easeOut(duration: 0.15), value: fill)
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            label
+        } else {
+            label.onHover { hovering = $0 }
+        }
     }
 }
 
