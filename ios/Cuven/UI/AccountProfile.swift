@@ -1480,12 +1480,13 @@ struct IdentitySheet: View {
 
     private var nameStep: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("身份已验证。姓名只是显示的名字，登录仍然用电子邮件。")
+            Text("身份已验证。姓名只用于显示，登录仍使用电子邮件。")
                 .font(.subheadline)
                 .foregroundStyle(DSInk.secondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.bottom, 18)
             TextField("", text: $nameInput, prompt: Text("新的姓名").foregroundStyle(DSInk.tertiary))
+                .textContentType(.name)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .submitLabel(.next)
