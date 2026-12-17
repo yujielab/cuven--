@@ -1472,6 +1472,10 @@ final class AppModel {
 
     /// 主页「精选电影」：评分高的在前（同分的新上映在前、再按入库），只要做得成精选卡的、评分 6 分以上的
     func featuredMovies(limit: Int = .max) -> [Video] {
+        memoized("featured-\(limit)", art: true) { computeFeaturedMovies(limit: limit) }
+    }
+
+    private func computeFeaturedMovies(limit: Int) -> [Video] {
         var list: [(video: Video, rating: Double, release: String)] = []
         for v in movies {
             guard let r = meta(v)?.rating, r >= 6, featuredReady(v) else { continue }
@@ -1796,6 +1800,10 @@ final class AppModel {
     /// 某一年的电影和剧集，最新入库的在前（主页「2026」「2025」两排，年份页一样的顺序）。
     /// 剧集先挑能上卡的再去重：只有一份取到了 TMDB 的时候，这部剧不至于被另一份挤掉
     func homeYear(_ y: Int, limit: Int = .max) -> [HomeEntry] {
+        memoized("year-\(y)-\(limit)") { computeHomeYear(y, limit: limit) }
+    }
+
+    private func computeHomeYear(_ y: Int, limit: Int) -> [HomeEntry] {
         var out: [(key: String, entry: HomeEntry)] = movies(inYear: y).map { ($0.addedKey, .movie($0)) }
         let shows = uniqueShows(series.filter { Int($0.year ?? "") == y && seriesCardReady($0) })
         for s in shows { out.append((s.added ?? "", .series(s))) }
@@ -1806,6 +1814,10 @@ final class AppModel {
     /// 四个大类之一：电影和剧集都算。动画、动作、喜剧按类型认，新的年份在前、同一年按入库时间；严苛品质区见 premiumEntries
     func categoryEntries(_ c: HomeCategory, limit: Int = .max) -> [HomeEntry] {
         if c == .premium { return premiumEntries(limit: limit) }
+        return memoized("cat-\(c.rawValue)-\(limit)") { computeCategoryEntries(c, limit: limit) }
+    }
+
+    private func computeCategoryEntries(_ c: HomeCategory, limit: Int) -> [HomeEntry] {
         var out: [(year: Int, key: String, entry: HomeEntry)] = []
         for v in movies where c.matches(meta(v)?.genres) { out.append((year(v) ?? 0, v.addedKey, .movie(v))) }
         // 同一部剧只出一张卡（用户反馈重复影片）
@@ -1864,6 +1876,10 @@ final class AppModel {
     /// TMDB 评分 7.5 以上的电影和剧集。评分高的在前，同分规格高的在前，再按年份新的在前。
     /// 电影看这部片的所有文件（同一个 TMDB 编号的各个版本），有一个版本够格就算；卡还是平常那张（规格最高的那个版本）
     func premiumEntries(limit: Int = .max) -> [HomeEntry] {
+        memoized("premium-\(limit)") { computePremiumEntries(limit: limit) }
+    }
+
+    private func computePremiumEntries(limit: Int) -> [HomeEntry] {
         var best: [Int: Int] = [:]
         for v in videos {
             guard let id = metas[v.name]?.id else { continue }
@@ -1907,9 +1923,13 @@ final class AppModel {
         return sc
     }
 
-    func movies(inGenre g: String) -> [Video] { movies.filter { meta($0)?.genres?.contains(g) == true } }
+    func movies(inGenre g: String) -> [Video] {
+        memoized("genre-m-\(g)") { movies.filter { meta($0)?.genres?.contains(g) == true } }
+    }
     /// 同一部剧的几季 / 两份只出一张卡（用户反馈重复影片）
-    func series(inGenre g: String) -> [Series] { uniqueShows(series.filter { seriesMetas[$0.path]?.genres?.contains(g) == true }) }
+    func series(inGenre g: String) -> [Series] {
+        memoized("genre-s-\(g)") { uniqueShows(series.filter { seriesMetas[$0.path]?.genres?.contains(g) == true }) }
+    }
 
     /// 详情页「你可能还喜欢」：和这部片同类型的几部，同的类型越多越靠前，再按评分；不含它自己（同一个 TMDB 编号的别的版本也不算）
     func related(to video: Video, limit: Int = 12) -> [Video] {
@@ -1934,7 +1954,46 @@ final class AppModel {
     func movies(inYear y: Int) -> [Video] { yearGroups.first { $0.year == y }?.videos ?? [] }
 
     /// 这一年的剧集（全部影片、年份页）：同一部剧一张卡（用户反馈重复影片）
-    func seriesInYear(_ y: Int) -> [Series] { uniqueShows(series.filter { Int($0.year ?? "") == y }) }
+    func seriesInYear(_ y: Int) -> [Series] {
+        memoized("series-year-\(y)") { uniqueShows(series.filter { Int($0.year ?? "") == y }) }
+    }
+
+    // MARK: 主页几排的缓存
+
+    /// 主页、专区页每次重画都要的几排（大类、年份、精选、类型）：以前每次都把全片库扫一遍，资料一批批到的时候整个主页跟着一遍遍重扫。
+    /// 结果按「片库、资料、剧集、剧集资料（精选还看 Apple TV 素材）」缓存：这几样没变（两份共用一块存储，比一下是 O(1)）就直接给上次的，
+    /// 变了（哪怕只改了一条）整份清掉重算。照旧先把这几样读一遍：调用它的视图照样跟着它们刷新
+    private func memoized<T>(_ key: String, art: Bool = false, _ make: () -> T) -> T {
+        let v = videos, m = metas, s = series, sm = seriesMetas
+        if v != memoVideos || m != memoMetas || s != memoSeries || sm != memoSeriesMetas {
+            memo = [:]
+            memoArt = [:]
+            memoVideos = v; memoMetas = m; memoSeries = s; memoSeriesMetas = sm
+        }
+        if art {
+            let a = atvArtIndex
+            if a != memoArtIndex {
+                memoArt = [:]
+                memoArtIndex = a
+            }
+            if let hit = memoArt[key] as? T { return hit }
+            let out = make()
+            memoArt[key] = out
+            return out
+        }
+        if let hit = memo[key] as? T { return hit }
+        let out = make()
+        memo[key] = out
+        return out
+    }
+
+    @ObservationIgnored private var memo: [String: Any] = [:]
+    @ObservationIgnored private var memoArt: [String: Any] = [:]
+    @ObservationIgnored private var memoVideos: [Video] = []
+    @ObservationIgnored private var memoMetas: [String: Meta] = [:]
+    @ObservationIgnored private var memoSeries: [Series] = []
+    @ObservationIgnored private var memoSeriesMetas: [String: Meta] = [:]
+    @ObservationIgnored private var memoArtIndex: [String: AtvArt] = [:]
 
     /// 首页只出有字标的剧集（与网页版同一条规矩）；先挑有字标的再去重，同一部剧一张卡
     var homeSeries: [Series] {
