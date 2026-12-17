@@ -263,9 +263,12 @@ struct EarlyAccessView: View {
             warming?.cancel()
             watchdog?.cancel()
             film?.onEvent = { _ in }
+            film?.onReady = {}
         }
         .onAppear {
             if film == nil { film = EAFilm() }
+            // 网页载好（刚打开、交不上重新载入以后）补一次预热：四个空早就填好的话，之前那次预热因为网页没载好落空了
+            film?.onReady = { planWarm() }
             if reduceMotion {
                 entered = true
             } else {
@@ -510,16 +513,36 @@ struct EarlyAccessView: View {
     /// 寄信：截下面板和下面那行字，交给网页开播（原版的 FolderFilm）；做不了就退回原版的文字切换
     private func mail() {
         guard phase == .sealing else { return }
-        guard let film, film.supported, let m = layout else { showJoined(); return }
+        guard let film else { showJoined(); return }
+        if film.ready {
+            roll(film)
+            return
+        }
+        // 网页还没载好（刚打开就交、上一次交不上正在重新载入）：等它说完能不能播，最多 5 秒；
+        // 以前这里直接退回文字切换，动画就没了。等的时候面板照原样留在屏上（确认键是对勾）
+        watchdog = Task {
+            let ok = await film.whenReady(timeout: .seconds(5))
+            guard !Task.isCancelled, phase == .sealing else { return }
+            if ok { roll(film) } else { showJoined() }
+        }
+    }
+
+    /// 开播：网页已经说过能不能播
+    private func roll(_ film: EAFilm) {
+        guard film.supported, let m = layout else { showJoined(); return }
         let card = m.card.offsetBy(dx: origin.x, dy: origin.y)
         let caption = CGRect(x: card.minX, y: card.maxY, width: card.width, height: m.captionHeight)
         guard let cardImage = EAFilm.jpegURL(EAFilm.snapshot(card)) else { showJoined(); return }
         film.onEvent = { event in filmEvent(event) }
         film.play(stage(m, cardImage: cardImage, captionImage: EAFilm.pngURL(EAFilm.snapshot(caption))))
-        // 两秒还没开播（网页还没载好、卡住了）：退回文字切换
+        // 没预热到（填完马上点确认、预热还在编着色器）：网页开播前要现场搭场景、编着色器，iPhone 上可能要两三秒，
+        // 以前两秒就放弃、退回文字切换，动画就没了。现在等到 10 秒还没开播才算卡住；网页出错会马上说 failed，不用等这么久
         watchdog = Task {
-            try? await Task.sleep(for: .seconds(2))
-            if !Task.isCancelled, phase == .sealing { showJoined() }
+            try? await Task.sleep(for: .seconds(10))
+            if !Task.isCancelled, phase == .sealing {
+                Perf.log("early access film: no start in 10 s")
+                showJoined()
+            }
         }
     }
 

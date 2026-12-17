@@ -64,8 +64,14 @@ final class EAFilm: NSObject, WKNavigationDelegate {
     let webView: WKWebView
     /// 网页那边说能播（场景代码加载了、有 WebGL2）
     private(set) var supported = false
+    /// 网页载好、说过能不能播了（刚打开、交不上重新载入时还没说）
+    private(set) var ready = false
     /// 网页那边的事：started / rested / failed / back
     var onEvent: (String) -> Void = { _ in }
+    /// 网页刚载好、说能播：早期访问页借这个补一次预热（四个空早就填好了、那时网页还没载好，预热就落空了）
+    var onReady: () -> Void = {}
+    /// 寄信时网页还没载好：等它说完能不能播的人
+    private var waiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
 
     override init() {
         let web = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
@@ -85,24 +91,69 @@ final class EAFilm: NSObject, WKNavigationDelegate {
     }
 
     private func load() {
-        guard let url = Bundle.main.url(forResource: "folder-film", withExtension: "html") else { return }
+        ready = false
+        guard let url = Bundle.main.url(forResource: "folder-film", withExtension: "html") else {
+            // 包里没有网页（不该发生）：当作说过「不能播」，等着的人马上退回文字切换
+            answer(false)
+            return
+        }
         webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
     }
 
     fileprivate func receive(_ body: Any) {
         guard let message = body as? [String: Any], let event = message["event"] as? String else { return }
         if event == "ready" {
-            supported = message["supported"] as? Bool ?? false
+            answer(message["supported"] as? Bool ?? false)
+            if supported { onReady() }
             return
         }
         if event == "failed" { Perf.log("early access film failed: \(message["reason"] as? String ?? "?")") }
         onEvent(event)
     }
 
+    /// 网页说了能不能播：记下来，叫醒等着的人
+    private func answer(_ ok: Bool) {
+        supported = ok
+        ready = true
+        let waiting = waiters
+        waiters = [:]
+        for w in waiting.values { w.resume(returning: ok) }
+    }
+
+    /// 等网页载好（最多 timeout）：回答能不能播；超时算不能播
+    func whenReady(timeout: Duration) async -> Bool {
+        if ready { return supported }
+        let id = UUID()
+        return await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
+            waiters[id] = c
+            Task { @MainActor in
+                try? await Task.sleep(for: timeout)
+                self.waiters.removeValue(forKey: id)?.resume(returning: false)
+            }
+        }
+    }
+
     /// 网页进程被系统收走了：重新载入（重新说一遍能不能播）
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         supported = false
         load()
+    }
+
+    /// 网页没载起来（不该发生）：当作说过「不能播」，等着的人马上退回文字切换，不干等。
+    /// 重新载入时上一次没载完的那次会以「取消」结束，那不算
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        loadFailed(error)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        loadFailed(error)
+    }
+
+    private func loadFailed(_ error: Error) {
+        let e = error as NSError
+        guard !(e.domain == NSURLErrorDomain && e.code == NSURLErrorCancelled) else { return }
+        Perf.log("early access film load failed: \(e.domain) \(e.code)")
+        answer(false)
     }
 
     /// 预热：搭场景、编着色器（这时还不用截图）
