@@ -378,6 +378,8 @@ struct ActorBioSheet: View {
     @Environment(\.dismiss) private var dismiss
     /// 辅助功能大字号时一行一项，不挤成两列
     @Environment(\.dynamicTypeSize) private var typeSize
+    /// 名字的大字跟着系统字号放大（以前写死 40 点）
+    @ScaledMetric(relativeTo: .largeTitle) private var nameSize: CGFloat = 40
 
     var body: some View {
         let name = (info?.name).flatMap { $0.isEmpty ? nil : $0 } ?? (member.name.isEmpty ? "未知演员" : member.name)
@@ -409,7 +411,7 @@ struct ActorBioSheet: View {
                             .clipped()
                             .accessibilityHidden(true)
                             Text(name)
-                                .font(.system(size: 40, weight: .heavy))
+                                .font(.system(size: nameSize, weight: .heavy))
                                 .foregroundStyle(.white)
                                 .lineLimit(2)
                                 .minimumScaleFactor(0.7)
