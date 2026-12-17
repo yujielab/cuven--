@@ -554,14 +554,14 @@ enum FilmCategory: String, CaseIterable, Hashable, Sendable {
     /// 只看某一年的那一页（全部影片里那一年的「电影 ›」「剧集 ›」）：大标题；nil 就是全部年份的那一页
     func title(year: Int?) -> String {
         guard let year else { return title }
-        return playable ? "\(year) · \(kind)" : "\(year) · 可申请\(kind)"
+        return playable ? "\(year) · \(kind)" : "\(year) · 可请求\(kind)"
     }
 
     /// 大标题下那一句灰字（只看某一年的那一页）
     func blurb(year: Int?) -> String {
         guard let year else { return blurb }
         return playable ? "片库中 \(year) 年上映的全部\(kind)，新加入的在前。"
-            : "\(year) 年上映、片库中还没有的\(kind)。轻点即可申请添加。"
+            : "\(year) 年上映、片库中还没有的\(kind)。轻点即可请求添加。"
     }
     var series: Bool { self == .playableSeries || self == .requestableSeries }
     /// 影片库索引的类别（/app/catalog 的 src）
@@ -571,8 +571,8 @@ enum FilmCategory: String, CaseIterable, Hashable, Sendable {
         switch self {
         case .playableMovie: return "可立即播放 · 电影"
         case .playableSeries: return "可立即播放 · 剧集"
-        case .requestableMovie: return "可申请 · 电影"
-        case .requestableSeries: return "可申请 · 剧集"
+        case .requestableMovie: return "可请求 · 电影"
+        case .requestableSeries: return "可请求 · 剧集"
         }
     }
 
@@ -581,8 +581,8 @@ enum FilmCategory: String, CaseIterable, Hashable, Sendable {
         switch self {
         case .playableMovie: return "片库中的全部电影，新上映的在前。"
         case .playableSeries: return "片库中的全部剧集，新上映的在前。"
-        case .requestableMovie: return "片库中还没有、可申请添加的电影。"
-        case .requestableSeries: return "片库中还没有、可申请添加的剧集。"
+        case .requestableMovie: return "片库中还没有、可请求添加的电影。"
+        case .requestableSeries: return "片库中还没有、可请求添加的剧集。"
         }
     }
 }
