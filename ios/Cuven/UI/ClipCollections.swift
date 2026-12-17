@@ -22,7 +22,7 @@ enum ClipCollection: String, CaseIterable, Identifiable, Hashable, Sendable {
 
     var title: String {
         switch self {
-        case .series: return "电视剧"
+        case .series: return "剧集"   // 全 App 同一个说法（不写「电视剧」）
         case .anime: return "动漫"
         case .movies: return "电影"
         case .documentary: return "纪录片"
