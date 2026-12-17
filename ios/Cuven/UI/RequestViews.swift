@@ -532,6 +532,8 @@ struct CatalogDetailView: View {
     /// 剧集：选的是哪一季（0 = 还没定，用服务器挑的最新一季）
     @State private var season = 0
     @State private var loading = true
+    /// 没问到服务器（没网等）：按钮换成「重新载入」，不再说「暂时无法申请」误导人
+    @State private var loadFailed = false
     @State private var busy = false
     /// 刚按下去、服务器还没回话：先把卡变出来（第 1 步），回话了换成真的
     @State private var pending: RequestStatus?
@@ -578,7 +580,7 @@ struct CatalogDetailView: View {
             trailerArt: [],
             stills: DetailText.stills(meta),
             customAction: AnyView(
-                RequestMorphControl(mode: mode, wide: false, onRequest: { _ = request() }, onPlay: { playNow() },
+                RequestMorphControl(mode: mode, wide: false, onRequest: { if loadFailed { retryLoad() } else { _ = request() } }, onPlay: { playNow() },
                                     onSend: { request() })
             )
         ) { m in
@@ -609,6 +611,7 @@ struct CatalogDetailView: View {
         if let status { return .progress(status) }
         // 已经在请求中心里：和以前一样，按一下切到请求中心去确认（没有上滑那颗胶囊）
         if queued { return .request(title: "已加入请求中心", symbol: "checkmark", enabled: true) }
+        if loadFailed && !loading { return .request(title: "重新载入", symbol: "arrow.clockwise", enabled: true) }
         // 可以申请：上滑（或按下）发往请求中心（用户要求）
         if available && !busy { return .send }
         return .request(title: buttonTitle(available: available), symbol: available ? "plus" : "clock", enabled: false)
@@ -743,11 +746,21 @@ struct CatalogDetailView: View {
         }
         let dd = try? await d
         detail = dd
+        loadFailed = dd == nil
         loading = false
         if let dd {
             store.merge(dd.req)
             for (_, r) in dd.reqs { store.merge(r) }
         }
+    }
+
+    /// 「重新载入」：再问一次服务器（按钮先回到「正在查询…」）
+    private func retryLoad() {
+        guard !loading else { return }
+        Haptics.selection()
+        loading = true
+        loadFailed = false
+        Task { await load() }
     }
 
     private func reload(season n: Int) async {
