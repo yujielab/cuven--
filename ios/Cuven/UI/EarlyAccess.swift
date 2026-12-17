@@ -89,7 +89,7 @@ enum EarlyAccessAPI {
         case "weak_password": text = "Use 8+ characters with letters, numbers, and an uppercase letter or a symbol."
         case "missing_name": text = "Tell us your name."
         case "missing_want": text = "Tell us what you’d like to use Cuven Max for."
-        case "rate_limited": text = "Too many tries. Please wait a minute."
+        case "rate_limited": text = "Too many attempts. Try again in a minute."
         default: text = "Could not send. Please try again."
         }
         throw Failure(errorDescription: text)
@@ -385,7 +385,7 @@ struct EarlyAccessView: View {
         .disabled(phase != .form)
         // HTML：vertical-align -.19em，胶囊底边比字的基线低 0.19em
         .alignmentGuide(.firstTextBaseline) { d in d.height * 0.83 }
-        .accessibilityLabel("Submit")
+        .accessibilityLabel("Join the List")
         .accessibilityIdentifier("early-submit")
     }
 
@@ -434,11 +434,11 @@ struct EarlyAccessView: View {
         guard bad.isEmpty else {
             let kinds = bad.compactMap { problem(of: $0) }
             if kinds.contains(.wrong) {
-                complain("That email does not look right.")
+                complain("Enter a valid email address.")
             } else if kinds.contains(.weak) {
                 complain(EarlyAccessPassword.issue(value(.password)) ?? "Use 8 or more characters with letters and numbers.")
             } else {
-                complain("Fill in every field first.")
+                complain("Fill in all four blanks to continue.")
             }
             invalid = Set(bad)
             focus = bad.first
