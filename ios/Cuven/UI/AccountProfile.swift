@@ -489,6 +489,7 @@ struct ProfileSheetFrame<Content: View>: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(role: .close) { dismiss() }
+                        .keyboardShortcut(.cancelAction)
                         .disabled(busy)
                 }
             }
@@ -624,6 +625,7 @@ struct AvatarPickerSheet: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(role: .close) { dismiss() }
+                        .keyboardShortcut(.cancelAction)
                         .disabled(saving)
                 }
             }

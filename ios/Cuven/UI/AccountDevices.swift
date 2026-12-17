@@ -134,6 +134,19 @@ struct DevicesSheet: View {
             }
         }
         .padding(.vertical, 12)
+        // 长按（iPad 上右键）也能让它退出登录，和行尾那颗一样先确认；这台自己没有
+        .contentShape(Rectangle())
+        .contextMenu {
+            if !d.current {
+                Button(role: .destructive) {
+                    confirmName = d.name ?? "未知设备"
+                    confirm = d
+                } label: {
+                    Label("退出登录", systemImage: "rectangle.portrait.and.arrow.right")
+                }
+                .disabled(removing != nil)
+            }
+        }
     }
 
     private func icon(_ d: SecurityAPI.Device) -> String {
