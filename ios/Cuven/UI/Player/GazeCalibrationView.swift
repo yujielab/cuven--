@@ -76,6 +76,7 @@ struct GazeCalibrationView: View {
                     }
                     Spacer()
                     panel
+                        .animation(.easeInOut(duration: 0.2), value: tracker.status == .tracking)
                     Spacer()
                 }
                 .padding(.top, cam.top)
@@ -122,9 +123,15 @@ struct GazeCalibrationView: View {
                 if tracker.status == .tracking {
                     primary("开始") { begin() }
                 } else {
-                    Text("请正对前置摄像头…")
-                        .font(.system(size: 13))
-                        .foregroundStyle(.white.opacity(0.7))
+                    HStack(spacing: 8) {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(.white)
+                        Text("请正对前置摄像头…")
+                            .font(.system(size: 13))
+                            .foregroundStyle(.white.opacity(0.7))
+                    }
+                    .frame(minHeight: 44)
                 }
             }
         case .point(let i):
