@@ -19,8 +19,15 @@ struct CollectionPage: View {
             FeaturedCollectionHeader(title: shelf.title, blurb: shelf.blurb ?? "", covers: covers,
                                      metrics: m, page: true)
             if entries.isEmpty {
-                ContentUnavailableView("暂无影片", systemImage: "film",
-                                       description: Text("这一类的电影和剧集会显示在这里。"))
+                // 空的时候给下一步：去「全部影片」挑（HIG：空状态给下一步）
+                ContentUnavailableView {
+                    Label("暂无影片", systemImage: "film")
+                } description: {
+                    Text("这一类的电影和剧集会显示在这里。")
+                } actions: {
+                    NavigationLink(value: Route.shelf(.all)) { Text("浏览全部影片") }
+                        .buttonStyle(.bordered)
+                }
                     .frame(maxWidth: .infinity)
                     .padding(.top, 12)
             } else {

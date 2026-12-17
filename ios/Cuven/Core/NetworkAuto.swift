@@ -299,7 +299,9 @@ enum NetworkProbe {
             switch await fetch(size, base: entry) {
             case .ok(let s, let n) where n == size:
                 // 扣掉一来一回的延迟才是传输的时间（扣多了也至少算一半）
-                mbps = Double(n) * 8 / max(s - base, s * 0.5) / 1_000_000
+                // 量出来的时间是 0（极少见）会除出无穷大：账户页那一行转整数时会崩，也存不进本机
+                let v = Double(n) * 8 / max(s - base, s * 0.5, 0.001) / 1_000_000
+                mbps = v.isFinite ? min(v, 10_000) : mbps
                 if s > 2 || size >= maxBytes { return (mbps, base * 1000) }
                 size = min(maxBytes, size * 4)
             case .timedOut:

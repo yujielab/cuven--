@@ -169,7 +169,7 @@ struct PrivacyGateView: View {
                 .opacity(shown ? 1 : 0)
                 .scaleEffect(shown ? 1 : 0.78)
                 .animation(reduceMotion ? nil : Self.pop.delay(0.32), value: appeared)
-                .accessibilityLabel("Cuven 数据和隐私图标")
+                .accessibilityHidden(true)
             Text("数据与隐私")
                 .font(.system(size: 28, weight: .bold))
                 .tracking(-0.62)
@@ -335,7 +335,7 @@ struct PrivacyGateView: View {
                 .tracking(-0.38)
                 .foregroundStyle(.white)
                 .padding(.bottom, 4)
-            Text("以下各项均为使用 Cuven max 所必需，我们不会替您预先勾选。")
+            Text("以下各项均为使用 Cuven max 所必需，需由您逐项勾选。")
                 .font(.system(size: 13))
                 .lineSpacing(2)
                 .foregroundStyle(Self.text2)
@@ -385,7 +385,7 @@ struct PrivacyGateView: View {
                         .foregroundStyle(.white)
                         .opacity(isOn.wrappedValue ? 1 : 0)
                         .scaleEffect(isOn.wrappedValue ? 1 : 0.3)
-                        .animation(Self.pop, value: isOn.wrappedValue)
+                        .animation(reduceMotion ? .easeOut(duration: 0.15) : Self.pop, value: isOn.wrappedValue)
                 }
                 .frame(width: 24, height: 24)
                 .animation(.easeOut(duration: 0.2), value: isOn.wrappedValue)
@@ -427,7 +427,7 @@ struct PrivacyGateView: View {
 
     private func footer(bottomInset: CGFloat, sideL: CGFloat, sideR: CGFloat) -> some View {
         let ready = missing == 0
-        let hint = agreed ? "欢迎使用 Cuven max" : (ready ? "已完成全部必选项" : "请完成剩余 \(missing) 项以继续")
+        let hint = agreed ? "欢迎使用 Cuven max" : (ready ? "已全部勾选" : "还有 \(missing) 项未勾选")
         return VStack(spacing: 0) {
             Text(hint)
                 .font(.system(size: 12))
@@ -454,6 +454,7 @@ struct PrivacyGateView: View {
             .disabled(!ready || agreed)
             .animation(.easeOut(duration: 0.2), value: ready)
             .accessibilityIdentifier("pg-agree")
+            .accessibilityHint(ready || agreed ? "" : "勾选上面各项后即可继续。")
         }
         .padding(.leading, 24 + sideL)
         .padding(.trailing, 24 + sideR)
@@ -475,10 +476,12 @@ struct PrivacyGateView: View {
         consent = PrivacyGate.record(privacy: privacy, crossBorder: crossBorder, age: age, notifications: false)
         Haptics.success()
         withAnimation(.easeOut(duration: 0.2)) { agreed = true }
-        // 按钮轻轻鼓一下（网页版 pgPulse）
-        withAnimation(.timingCurve(0.30, 0.52, 0.07, 1, duration: 0.24)) { pulse = true }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) {
-            withAnimation(.timingCurve(0.30, 0.52, 0.07, 1, duration: 0.36)) { pulse = false }
+        // 按钮轻轻鼓一下（网页版 pgPulse）；减弱动态效果时不鼓
+        if !reduceMotion {
+            withAnimation(.timingCurve(0.30, 0.52, 0.07, 1, duration: 0.24)) { pulse = true }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) {
+                withAnimation(.timingCurve(0.30, 0.52, 0.07, 1, duration: 0.36)) { pulse = false }
+            }
         }
         // 0.62 秒后弹层退下去，再交回去
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.62) {
