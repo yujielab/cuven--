@@ -101,11 +101,9 @@ struct HomeView: View {
                 }
                 .frame(maxWidth: .infinity, minHeight: 300)
             default:
-                // 载入中：先出和真货架同样大小的占位（C66）
-                VStack(alignment: .leading, spacing: m.shelfGap) {
-                    SkeletonRow(metrics: m)
-                    SkeletonRow(metrics: m)
-                }
+                // 载入中：先出和真货架同样版式的占位（C66、HIG Loading）：打头一排精选电影那样的 3 : 4 大卡，
+                // 再一排海报；圆角、底色、细边和真卡一样，片库到了淡成真货架，版面少跳一下
+                HomeSkeleton(metrics: m)
             }
         } else {
             VStack(alignment: .leading, spacing: m.shelfGap) {
@@ -465,6 +463,45 @@ private struct HomeContinueMenu: ViewModifier {
             content.movieMenu(v)
         } else {
             content
+        }
+    }
+}
+
+/// 主页货架载入时的占位：一排大竖卡（精选电影）+ 一排海报，每排上面一块标题那么大的灰条。
+/// 只排一屏放得下的几张（多一张露出一截，和真货架一样），宽度裁在内容区里，不把主页那一列撑宽；占位不念给旁白听，只念一句「正在载入」
+private struct HomeSkeleton: View {
+    let metrics: DSMetrics
+
+    var body: some View {
+        let m = metrics
+        let big = m.bigCardWidth
+        VStack(alignment: .leading, spacing: m.shelfGap) {
+            row(cardWidth: big, cardHeight: (big * 4 / 3).rounded(), radius: 24)
+            row(cardWidth: m.posterWidth, cardHeight: (m.posterWidth * 1.5).rounded(), radius: DSRadius.card(m.posterWidth))
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("正在载入")
+    }
+
+    private func row(cardWidth w: CGFloat, cardHeight h: CGFloat, radius: CGFloat) -> some View {
+        let m = metrics
+        let n = max(1, Int(((m.width - m.margin) / (w + m.gutter)).rounded(.up)))
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        return VStack(alignment: .leading, spacing: m.titleGap + 4) {
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(DSFill.placeholder)
+                .frame(width: 132, height: 22)
+                .padding(.leading, m.margin)
+            HStack(spacing: m.gutter) {
+                ForEach(0..<n, id: \.self) { _ in
+                    shape.fill(DSFill.placeholder)
+                        .frame(width: w, height: h)
+                        .overlay(shape.strokeBorder(DSFill.hairline, lineWidth: 1))
+                }
+            }
+            .padding(.leading, m.margin)
+            .frame(width: m.width, alignment: .leading)
+            .clipped()
         }
     }
 }
