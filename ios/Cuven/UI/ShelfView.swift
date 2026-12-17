@@ -8,6 +8,7 @@ import SwiftUI
 
 struct ShelfView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let shelf: Shelf
 
     var body: some View {
@@ -42,6 +43,8 @@ struct ShelfView: View {
                 }
             }
             .scrollIndicators(.hidden)
+            // 长按菜单里「从想看移除」以后：那张卡淡出、后面的补上来，不是一下子跳过去（「减弱动态效果」时只淡入淡出）
+            .animation(DSMotion.adapt(DSMotion.snap, reduce: reduceMotion), value: entries.map(\.id))
             // 整页铺满（连同侧边那一列），网格留在安全区里
             .ignoresSafeArea(edges: .horizontal)
         }
