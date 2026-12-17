@@ -69,15 +69,11 @@ struct MovieDetailView: View {
     @State private var precacheAlert: PrecacheAlert?
     /// 「侧边一列」时弧形菜单的「+」顶替「…」：那一格在屏幕上的框（DetailArcAnchor）
     @State private var arcAnchor = DetailArcAnchor()
-    /// 这一部有没有进度（卡顿）：由 DetailResumeWatch 那一小块读播放进度、只在有 / 没有翻转时写进来。
-    /// 以前在 body 里直接读 playback：放片时进度每 5 秒写一次（画中画、Duo 半折、播放器盖在详情页上），整页跟着重算。
-    /// nil 是第一帧还没写进来：这一帧照旧直接读一次，不先闪一下「播放」再换成「继续播放」
-    @State private var hasResume: Bool?
 
     var body: some View {
         let meta = full ?? model.meta(video)
         // C89：「播放」自己接着上次的地方放，不问；从头看放进「…」菜单
-        let resume = hasResume ?? (model.playback.resumePosition(video.path) != nil)
+        let resume = model.playback.resumePosition(video.path) != nil
 
         DetailScaffold(
             title: model.title(video),
@@ -86,7 +82,7 @@ struct MovieDetailView: View {
             playTitle: resume ? "继续播放" : "播放",
             playID: "detail-play",
             onPlay: { play(meta) },
-            onRestart: restartAction(meta, resume: resume),
+            onRestart: restartAction(meta),
             genres: meta?.genres ?? [],
             overview: meta?.overview,
             director: meta?.director,
@@ -107,8 +103,7 @@ struct MovieDetailView: View {
         // 「下载」「分享」：别的 iPhone、iPad 在右上角。iPhone Duo「侧边一列」的形态里系统把返回、下载、分享竖着排进那一列，
         // 下载 / 分享那一组压到了底下的导航胶囊上（用户截图）：这时导航栏整个收起，换成一颗展开成弧形菜单的「+」（DetailArcMenuLayer）
         .modifier(MovieDetailChrome(video: video, title: model.title(video), runtime: meta?.runtime, tmdbID: meta?.id, column: column,
-                                    alert: $precacheAlert, anchor: arcAnchor, onRestart: restartAction(meta, resume: resume)))
-        .background { DetailResumeWatch(path: video.path, hasResume: $hasResume) }
+                                    alert: $precacheAlert, anchor: arcAnchor, onRestart: restartAction(meta)))
         .alert(precacheAlert?.title ?? "", isPresented: Binding(get: { precacheAlert != nil }, set: { if !$0 { precacheAlert = nil } }),
                presenting: precacheAlert) { _ in
             Button("好", role: .cancel) {}
@@ -250,8 +245,8 @@ struct MovieDetailView: View {
     }
 
     /// 「从头播放」：只在有进度时出现。先清掉这部的进度，播放器就从头开始
-    private func restartAction(_ meta: Meta?, resume: Bool) -> (() -> Void)? {
-        guard resume else { return nil }
+    private func restartAction(_ meta: Meta?) -> (() -> Void)? {
+        guard model.playback.resumePosition(video.path) != nil else { return nil }
         let path = video.path
         return {
             model.playback.finish(path)
@@ -263,22 +258,6 @@ struct MovieDetailView: View {
         PlayerCoordinator.shared.play(PlayRequest(path: video.path, name: video.name, title: model.title(video),
                                                   subtitle: model.year(video).map { String($0) },
                                                   artwork: atv?.background ?? model.backgroundArtString(video) ?? meta?.poster), model: model)
-    }
-}
-
-/// 只读这一部有没有进度的一小块（卡顿）：播放进度每 5 秒写一次时只有它重算，有 / 没有翻转了才写回详情页
-private struct DetailResumeWatch: View {
-    @Environment(AppModel.self) private var model
-    let path: String
-    @Binding var hasResume: Bool?
-
-    var body: some View {
-        let r = model.playback.resumePosition(path) != nil
-        Color.clear
-            .onChange(of: r, initial: true) { _, v in
-                if hasResume != v { hasResume = v }
-            }
-            .accessibilityHidden(true)
     }
 }
 
