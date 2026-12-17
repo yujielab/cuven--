@@ -310,13 +310,19 @@ final class SpatialDepth: @unchecked Sendable {
     private let queue = DispatchQueue(label: "us.cuven.spatial.depth", qos: .userInitiated)
     private var request: VNCoreMLRequest?
     /// 同一帧的人像抠图（对齐深度的断层用，见 SpatialScene.metal 的 ss_snap_*）：balanced、8 位。
-    /// 每帧独立算、不用序列处理器：这条队列跟不上、发热降频时会跳帧，前后帧连着看的抠图会落后于画面，对齐就对到旧位置上了
-    private let person: VNGeneratePersonSegmentationRequest = {
+    /// 这个请求是有状态的（VNStatefulRequest：前后帧的平滑记在请求对象里，换处理器不会清掉——审查发现）。
+    /// 连着跑的时候留着它（边更稳）；中间断过——切镜头、拖进度条、没人时隔几帧才探、发热停跑——下一次先换一个新的，
+    /// 不让上一个镜头 / 好几帧以前的抠图带进来。万一还是落后于画面，ss_snap_apply 的护栏也把它限在 1 格以内
+    private var person = SpatialDepth.makePersonRequest()
+    /// 上一次深度那一帧跑过人像分割、中间没断
+    private var personContinuous = false
+
+    private static func makePersonRequest() -> VNGeneratePersonSegmentationRequest {
         let r = VNGeneratePersonSegmentationRequest()
         r.qualityLevel = .balanced
         r.outputPixelFormat = kCVPixelFormatType_OneComponent8
         return r
-    }()
+    }
     /// 抠图纹理 3 张轮流用（CPU 写进去时，前一两张可能还在给 GPU 读）
     private var mattes: [any MTLTexture] = []
     private var matteNext = 0
@@ -400,6 +406,7 @@ final class SpatialDepth: @unchecked Sendable {
             self.lastLuma = []
             self.personMisses = 0
             self.personSkips = 0
+            self.personContinuous = false
             self.previousMatte = nil
         }
     }
@@ -407,15 +414,26 @@ final class SpatialDepth: @unchecked Sendable {
     /// 同一帧的人像抠图（只覆盖 crop 那块，和深度一样）；画面里没人、出错时 nil（这一帧不对齐，照原深度）
     private func personMatte(_ handler: VNImageRequestHandler, roi: CGRect) -> (any MTLTexture)? {
         // 发热降频时（深度每秒只剩 8 次）先不对齐，省下这一份让设备凉下来
-        if ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue { return nil }
+        if ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue {
+            personContinuous = false
+            return nil
+        }
         if personMisses >= 3 {
             personSkips += 1
-            if personSkips % 6 != 0 { return nil }
+            if personSkips % 6 != 0 {
+                personContinuous = false
+                return nil
+            }
         }
+        if !personContinuous { person = Self.makePersonRequest() }
         person.regionOfInterest = roi
         guard (try? handler.perform([person])) != nil,
               let mask = person.results?.first?.pixelBuffer,
-              CVPixelBufferGetPixelFormatType(mask) == kCVPixelFormatType_OneComponent8 else { return nil }
+              CVPixelBufferGetPixelFormatType(mask) == kCVPixelFormatType_OneComponent8 else {
+            personContinuous = false
+            return nil
+        }
+        personContinuous = true
         let w = CVPixelBufferGetWidth(mask)
         let h = CVPixelBufferGetHeight(mask)
         // 有没有人：隔 4 格数一格，人占不到 0.2% 当没有（这一帧不对齐，GPU 那几步也省了）
@@ -476,6 +494,38 @@ final class SpatialDepth: @unchecked Sendable {
             done(nil)
             return
         }
+        let aspect = CGFloat(CVPixelBufferGetHeight(frame)) * CGFloat(crop.w) / CGFloat(max(1, CVPixelBufferGetWidth(frame))) / CGFloat(max(0.01, crop.z))
+        guard let out = (request.results?.first as? VNPixelBufferObservation)?.pixelBuffer,
+              let stats = upload(out, aspect: aspect) else { done(nil); return }
+
+        // 切镜头：小图（16 × 12 格的平均深度）差得多，或者画面亮度的小图「长得不一样」（lumaMatch：各自标准化、
+        // 再试着平移几格以后还差得多）。只看深度会漏掉一成的切镜头；钉住背景以后漏判更伤（新镜头的深度会被对到
+        // 旧镜头上），误判的代价是那一帧不做时间稳定、范围和主体平面重来。
+        // 第一版拿亮度小图的原始差（> 0.08）：审查和压测发现它把闪光、淡入淡出（整体变亮 1.5 倍：24 / 24 张误判，一闪
+        // 重来两次）、快摇（每帧 40 像素：9 / 24）都当成切镜头，HDR（PQ 码值）下门槛又等于高了一倍。
+        // 现在这一版在同一批画面上：摇到每帧 80 像素、竖摇 40、人每帧走 80 像素、亮度 ×0.5…×1.8、淡到近黑都是 0 误判
+        // （只有每帧推近 25% 的急推 7 / 24）；552 对真切镜头漏 4 对（原来 2 对，其中 2 对是同一张图），深度那一条照旧兜着。
+        // 两次深度隔了 3 帧以上（跟不上、降频）时画面本来就差得多，门槛放宽到 0.7
+        let luma = Self.lumaThumb(frame, crop: crop, tenBit: color.tenBit)
+        let match = Self.lumaMatch(luma, lastLuma)
+        var cut = !haveRange || previous == nil
+        if !cut, thumb.count == stats.thumb.count, !thumb.isEmpty {
+            var diff: Float = 0
+            for i in 0..<thumb.count { diff += abs(thumb[i] - stats.thumb[i]) }
+            cut = diff / Float(thumb.count) > 0.16
+        }
+        if !cut, let match {
+            cut = match.diff > (pts - lastPts > 0.13 ? 0.7 : 0.55)
+        }
+        lastLuma = luma
+        lastPts = pts
+        thumb = stats.thumb
+        // 新镜头：人像那边也重来（上一个镜头没人不代表这个没人；有状态的请求换新的）
+        if cut {
+            personMisses = 0
+            personSkips = 0
+            personContinuous = false
+        }
         let personStart = CACurrentMediaTime()
         let matte = personMatte(handler, roi: roi)
         personMillis += (CACurrentMediaTime() - personStart) * 1000
@@ -487,29 +537,6 @@ final class SpatialDepth: @unchecked Sendable {
             snapUsed = 0
             personMillis = 0
         }
-        let aspect = CGFloat(CVPixelBufferGetHeight(frame)) * CGFloat(crop.w) / CGFloat(max(1, CVPixelBufferGetWidth(frame))) / CGFloat(max(0.01, crop.z))
-        guard let out = (request.results?.first as? VNPixelBufferObservation)?.pixelBuffer,
-              let stats = upload(out, aspect: aspect) else { done(nil); return }
-
-        // 切镜头：小图（16 × 12 格的平均深度）差得多，或者画面亮度的小图差得多。
-        // 验证台（25 张不相干的画面两两当前后两帧）：只看深度会漏掉 10% 的切镜头；亮度小图的平均差中位 0.25、
-        // 没有一对低于 0.08，同一个镜头里人走过最多 0.025——加上「亮度 > 0.08」一个不漏。钉住背景以后漏判更伤
-        // （新镜头的深度会被对到旧镜头上），误判只是少平滑一帧。两次深度隔得久（跟不上、降频）时亮度放宽到 0.12
-        let luma = Self.lumaThumb(frame, crop: crop, tenBit: color.tenBit)
-        var cut = !haveRange || previous == nil
-        if !cut, thumb.count == stats.thumb.count, !thumb.isEmpty {
-            var diff: Float = 0
-            for i in 0..<thumb.count { diff += abs(thumb[i] - stats.thumb[i]) }
-            cut = diff / Float(thumb.count) > 0.16
-        }
-        if !cut, !luma.isEmpty, luma.count == lastLuma.count {
-            var diff: Float = 0
-            for i in luma.indices { diff += abs(luma[i] - lastLuma[i]) }
-            cut = diff / Float(luma.count) > (pts - lastPts > 0.07 ? 0.12 : 0.08)
-        }
-        lastLuma = luma
-        lastPts = pts
-        thumb = stats.thumb
         if cut {
             lo = stats.lo
             hi = stats.hi
@@ -522,12 +549,15 @@ final class SpatialDepth: @unchecked Sendable {
         // 钉住背景：深度模型给的是相对深度，画面里有东西在动时，它给背景的深度也跟着变，整片背景前后「呼吸」。
         // 这一帧的小图（换到平滑后的 lo / hi 下）和上一帧输出的小图对一个「缩放 + 偏移」（两遍最小二乘，去掉在动的三成格子），
         // 只留八成、慢慢回到这一帧自己的归一化（不累积漂移）。验证台的合成视频（人走过、背景不动）：
-        // 背景逐帧的变化 5.37 → 2.89‰、整段起伏 40 → 22.5‰，人和背景的深度差只少 2%
+        // 背景逐帧的变化 5.37 → 2.89‰、整段起伏 40 → 22.5‰，人和背景的深度差只少 2%。
+        // 镜头在摇：压测（46 段合成视频）里每帧 16 像素以内照样有用（按镜头运动对齐后量，背景的抖少两到三成）；
+        // 再快，两张小图错开大半格，最小二乘的斜率被稀释、增益一路掉到下限（深度被压扁 16%）。所以快摇时先按亮度
+        // 小图找到的平移 (dx, dy) 把两张小图对上、只拿重叠的格子来对
         var gain: Float = 1
         var shift: Float = 0
         let cur = stats.thumb.map { (stats.lo + $0 * (stats.hi - stats.lo) - lo) / span }
         if !cut, anchorThumb.count == cur.count, cur.count > 8 {
-            (gain, shift) = Self.anchor(cur, to: anchorThumb)
+            (gain, shift) = Self.anchor(cur, to: anchorThumb, dx: match?.dx ?? 0, dy: match?.dy ?? 0)
         }
         anchorThumb = cur.map { min(1, max(0, gain * $0 + shift)) }
         // 主体平面：中间 60% 里深度的 75 分位（换到和上面同一套归一化下），往后让一点（主体略微浮出屏幕），夹在 0.3…0.55
@@ -602,6 +632,9 @@ final class SpatialDepth: @unchecked Sendable {
             enc.setTexture(rgB, index: 2)
             enc.setTexture(matte, index: 3)
             enc.setTexture(slot.low, index: 4)
+            // 护栏要这一帧没混过的深度：原始输出 + 同一套归一化参数（0 号缓冲刚才被时间稳定的 keep 占了，重新绑）
+            enc.setTexture(raw, index: 5)
+            enc.setBytes(&prep, length: prepSize, index: 0)
             gpu.dispatch(enc, gpu.snapApply, W, H)
         }
 
@@ -837,9 +870,75 @@ final class SpatialDepth: @unchecked Sendable {
         return zip(sums, counts).map { $1 > 0 ? $0 / $1 : 0 }
     }
 
+    /// 两张亮度小图像不像同一个镜头。各自先标准化（减平均、除标准差）：整体变亮变暗（闪光、淡入淡出）不算差别，
+    /// 码值的尺度（SDR 的视频范围、HDR 的 PQ）也不影响门槛；再试着平移 ±2 列、±1 行，取差最小的——镜头在摇不算差别。
+    /// 返回那个最小的平均差，和明显更像（比不平移少三成以上）时的平移量（钉住背景时对齐深度小图用，否则 0、0）。
+    /// 哪一张几乎一片平（全黑、淡到头）时亮度说明不了什么：nil
+    private static func lumaMatch(_ cur: [Float], _ old: [Float]) -> (diff: Float, dx: Int, dy: Int)? {
+        let C = thumbColumns
+        let R = thumbRows
+        guard cur.count == C * R, old.count == cur.count else { return nil }
+        func standardized(_ v: [Float]) -> [Float]? {
+            var mean: Float = 0
+            for x in v { mean += x }
+            mean /= Float(v.count)
+            var spread: Float = 0
+            for x in v { spread += (x - mean) * (x - mean) }
+            let sd = (spread / Float(v.count)).squareRoot()
+            guard sd.isFinite, sd > 0.004 else { return nil }
+            return v.map { ($0 - mean) / sd }
+        }
+        guard let a = standardized(cur), let b = standardized(old) else { return nil }
+        func difference(_ dx: Int, _ dy: Int) -> Float {
+            var sum: Float = 0
+            var n: Float = 0
+            for r in max(0, -dy)..<(R - max(0, dy)) {
+                for c in max(0, -dx)..<(C - max(0, dx)) {
+                    sum += abs(a[r * C + c] - b[(r + dy) * C + c + dx])
+                    n += 1
+                }
+            }
+            return sum / max(1, n)
+        }
+        let still = difference(0, 0)
+        var best = still
+        var bx = 0
+        var by = 0
+        for dy in -1...1 {
+            for dx in -2...2 where dx != 0 || dy != 0 {
+                let v = difference(dx, dy)
+                if v < best {
+                    best = v
+                    bx = dx
+                    by = dy
+                }
+            }
+        }
+        if !(best < 0.7 * still) {
+            bx = 0
+            by = 0
+        }
+        return (best, bx, by)
+    }
+
     /// 「缩放 + 偏移」把这一帧的小图对到上一帧输出的小图上：两遍最小二乘（第二遍去掉残差最大的三成：在动的东西），
     /// 缩放夹在 0.8…1.25、偏移 ±0.15，只留八成
-    private static func anchor(_ x: [Float], to y: [Float]) -> (Float, Float) {
+    private static func anchor(_ cur: [Float], to prev: [Float], dx: Int, dy: Int) -> (Float, Float) {
+        var x = cur
+        var y = prev
+        let C = thumbColumns
+        let R = thumbRows
+        if dx != 0 || dy != 0, cur.count == C * R, abs(dx) < C, abs(dy) < R {
+            // 镜头摇了 (dx, dy) 格：这一帧的 [r][c] 对上一帧的 [r + dy][c + dx]，只用重叠的那一块
+            x = []
+            y = []
+            for r in max(0, -dy)..<(R - max(0, dy)) {
+                for c in max(0, -dx)..<(C - max(0, dx)) {
+                    x.append(cur[r * C + c])
+                    y.append(prev[(r + dy) * C + c + dx])
+                }
+            }
+        }
         var use = [Bool](repeating: true, count: x.count)
         var a: Float = 1
         var b: Float = 0
@@ -987,6 +1086,8 @@ final class SpatialRenderer {
     private var videoSize = CGSize.zero
     private var frames: [Frame] = []
     private var lastFetched = -Double.infinity
+    /// 片源的帧间隔（相邻两次取到的帧的时间差，慢慢跟）；往前取多少帧按它封顶
+    private var sourceInterval = 1.0 / 24
     private var lastItemTime: Double?
     private var inflight = 0
     private var generation = 0
@@ -1268,7 +1369,10 @@ final class SpatialRenderer {
 
     /// 平时只往前取（预取）；刚接上、刚拖过进度条时先把眼前这一张也取上，马上有东西画
     private func fetch(_ out: AVPlayerItemVideoOutput, at t: Double) {
-        let targets = frames.isEmpty ? [t, t + lookahead] : [t + lookahead]
+        // 往前取最多 6 个片源帧间隔：队列留 8 张，50 / 60 帧的片源按秒数往前取会超过 8 张（深度慢的时候 0.15 秒 = 9 张），
+        // 超出去的会把轮到显示的那一帧挤掉、画面停住（审查发现）。深度赶不上的帧照旧借时间上最近的那张深度
+        let ahead = min(lookahead, 6 * sourceInterval)
+        let targets = frames.isEmpty ? [t, t + ahead] : [t + ahead]
         for when in targets {
             let ct = CMTime(seconds: when, preferredTimescale: 600_000)
             guard out.hasNewPixelBuffer(forItemTime: ct) else { continue }
@@ -1276,6 +1380,8 @@ final class SpatialRenderer {
             guard let pb = out.copyPixelBuffer(forItemTime: ct, itemTimeForDisplay: &shown) else { continue }
             let pts = shown.isValid && shown.seconds.isFinite ? shown.seconds : when
             guard pts > lastFetched + 0.0005 else { continue }
+            let gap = pts - lastFetched
+            if gap > 0.004, gap < 0.1 { sourceInterval += (gap - sourceInterval) * 0.2 }
             if color == nil {
                 // HLS 的轨道常常不给格式：第一张帧上写着 PQ / HLG 才知道是 HDR，换成 10 位的输出重来
                 if !hdr, let hlg = Self.hdrTransfer(of: pb) {
@@ -1291,7 +1397,13 @@ final class SpatialRenderer {
                 videoSize = CGSize(width: CVPixelBufferGetWidth(pb), height: CVPixelBufferGetHeight(pb))
             }
         }
-        if frames.count > 8 { frames.removeFirst(frames.count - 8) }
+        if frames.count > 8 {
+            // 只丢已经过去的：轮到显示的那一帧（最后一张 pts ≤ t 的）和它后面的留着；实在太多（> 12 张）才硬砍
+            var due = 0
+            for (i, f) in frames.enumerated() where f.pts <= t + 0.004 { due = i }
+            let drop = max(min(frames.count - 8, due), frames.count - 12)
+            if drop > 0 { frames.removeFirst(drop) }
+        }
     }
 
     /// 帧上的传递函数：PQ → false，HLG → true，SDR → nil

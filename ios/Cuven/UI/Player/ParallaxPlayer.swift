@@ -493,20 +493,22 @@ struct ParallaxSurface: UIViewRepresentable {
 
     func makeUIView(context: Context) -> ParallaxVideoView {
         let v = ParallaxVideoView()
+        v.wantsSpatial = spatial
         v.mode = mode
         v.liteBars = liteBars
         v.fill = fill
         v.setPlayer(player)
-        v.wantsSpatial = spatial
         return v
     }
 
     func updateUIView(_ v: ParallaxVideoView, context: Context) {
+        // 先给「要不要深度分层」再给模式：从 Lite 一键切回舒适光学系统时两样一起变，模式先到的话会拿着旧的
+        // 「要深度分层」白建一个深度渲染器、白载一遍模型，下一句又拆掉（审查发现）
+        v.wantsSpatial = spatial
         v.mode = mode
         v.liteBars = liteBars
         v.fill = fill
         v.setPlayer(player)
-        v.wantsSpatial = spatial
     }
 
     static func dismantleUIView(_ v: ParallaxVideoView, coordinator: ()) {
@@ -902,6 +904,9 @@ struct ParallaxMovieScreen: View {
             // 切回以后这个位置换成「全屏」，两颗不会同时出现
             if settings.mode == .lite || spatial.mode == .preparing || spatial.mode == .spatial {
                 Button {
+                    // 切回来再提示一次那句说明（从 Lite 回来、效果本来就选着舒适光学系统时，settings.spatial 没变，
+                    // 靠 onChange 重置不到——审查发现）
+                    comfortHintShown = false
                     withAnimation(.easeInOut(duration: 0.2)) {
                         settings.mode = .immersion
                         settings.spatial = false

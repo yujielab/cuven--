@@ -233,6 +233,8 @@ kernel void ss_snap_apply(texture2d<float, access::read> depth [[texture(0)]],
                           texture2d<float, access::read> mm [[texture(2)]],
                           texture2d<float, access::sample> matte [[texture(3)]],
                           texture2d<float, access::write> dst [[texture(4)]],
+                          texture2d<float, access::read> raw [[texture(5)]],
+                          constant SSPrep &Q [[buffer(0)]],
                           uint2 gid [[thread_position_in_grid]]) {
     uint W = dst.get_width();
     uint H = dst.get_height();
@@ -248,7 +250,22 @@ kernel void ss_snap_apply(texture2d<float, access::read> depth [[texture(0)]],
         float bg = s.w / s.y;
         bool infront = P < 0.5 && D > fg + 0.05;     // 抠图外、比人还近：人前面的东西，不动
         if (fg > bg + 0.02 && !infront) {
-            out = mix(bg, fg, smoothstep(0.35, 0.65, P));
+            // 护栏：目标夹在这一帧自己的深度（归一化以后、还没和上一帧混的）3 × 3 范围里——分界线最多离深度自己的边 1 格。
+            // 压测（验证台，抠图故意做偏）：没有护栏时对齐是跟着抠图 1 : 1 走的，抠图偏 1 格以上就比不对齐还差
+            // （偏大 2 格：2.70 格，不对齐 1.52；滞后一帧、人每帧走 5 格：3.98 对 1.64），还会在深度本来平的地方造出台阶
+            // （每帧 35 处）；夹住以后偏大 2 格 1.73、滞后 1.60、台阶 0 处，抠图准的时候只从 0.98 让到 1.00。
+            // 用没混过的这一帧而不是上一帧的输出：误差不会一帧一帧爬
+            float lo = 1.0;
+            float hi = 0.0;
+            for (int j = -1; j <= 1; j++) {
+                for (int i = -1; i <= 1; i++) {
+                    uint2 q = uint2(clamp(int(gid.x) + i, 0, int(W) - 1), clamp(int(gid.y) + j, 0, int(H) - 1));
+                    float v = ss_norm1(raw.read(q).r, Q);
+                    lo = min(lo, v);
+                    hi = max(hi, v);
+                }
+            }
+            out = clamp(mix(bg, fg, smoothstep(0.35, 0.65, P)), lo, hi);
         }
     }
     dst.write(float4(out, 0.0, 0.0, 1.0), gid);
@@ -993,11 +1010,15 @@ fragment float4 ss_lite(SSVertexOut in [[stage_in]],
     // 人、通用主体：抠图覆盖去掉黑边以后的画面，和 q 同一个坐标（主体那张按插出来的位移挪过）。两路取大的；
     // 盖在黑边、分隔线上时边收紧一点（软边留着，不起毛）；各自够大才跳出来，按时间渐变
     float2 pm = ss_lite_masks(matte, subject, q, L);
-    // 这一点被盖住多少（开着的那一路、过了 smoothstep，不含按时间的淡入淡出）
-    float ap = person ? smoothstep(0.3, 0.75, pm.x) : 0.0;
-    float at = thing ? smoothstep(0.3, 0.75, pm.y) : 0.0;
-    float a = max(ap, at);
-    float m = max(ap * L.flags.w, at * L.subject.w);
+    // 两路各自按时间的淡入淡出（没开的那一路算 0）
+    float wp = person ? L.flags.w : 0.0;
+    float wt = thing ? L.subject.w : 0.0;
+    float ap = smoothstep(0.3, 0.75, pm.x);
+    float at = smoothstep(0.3, 0.75, pm.y);
+    float m = max(ap * wp, at * wt);
+    // 这一点被盖住多少（去色用）：和 m 同一套带淡入淡出的权重，再除掉整体的淡入淡出。审查发现原来按「这一路开没开」
+    // 硬切：一路正在淡出的那一秒多里，它把另一路人边的去色整个关掉（光晕回来），淡到头的那一帧再跳一下
+    float a = m / max(max(wp, wt), 1e-3);
     // 片源的上下边：人在那里被画面的边切断，伸进黑边的那一截往边上淡掉，不是一刀齐
     m *= smoothstep(0.0, 0.035, min(q.y, 1.0 - q.y));
     float3 fg = v;
@@ -1011,7 +1032,7 @@ fragment float4 ss_lite(SSVertexOut in [[stage_in]],
         float2 ex = ss_lite_masks(matte, subject, q + float2(mt.x, 0.0), L) - ss_lite_masks(matte, subject, q - float2(mt.x, 0.0), L);
         float2 ey = ss_lite_masks(matte, subject, q + float2(0.0, mt.y), L) - ss_lite_masks(matte, subject, q - float2(0.0, mt.y), L);
         // 用占上风的那一路的梯度
-        bool usePerson = ap >= at;
+        bool usePerson = ap * wp >= at * wt;
         float gx = usePerson ? ex.x : ex.y;
         float gy = usePerson ? ey.x : ey.y;
         float gl = length(float2(gx, gy));
