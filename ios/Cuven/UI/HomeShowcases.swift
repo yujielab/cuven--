@@ -808,6 +808,9 @@ struct HomeFinale: View {
         .frame(minHeight: 44)
         .overlay(Capsule().strokeBorder(Color.white.opacity(0.55), lineWidth: 1))
         .contentShape(Capsule())
+        // iPad 指针停在上面：胶囊形的高亮
+        .contentShape(.hoverEffect, Capsule())
+        .hoverEffect(.highlight)
     }
 
     /// 暂停 / 继续两排卡的走动：看上去 36 点的圆，点按区 44（F74）
@@ -824,6 +827,8 @@ struct HomeFinale: View {
                 .animation(DSMotion.snap, value: userPaused)
                 .frame(width: 36, height: 36)
                 .background(Circle().fill(Color.white.opacity(0.16)))
+                .contentShape(.hoverEffect, Circle())
+                .hoverEffect(.highlight)
                 .frame(width: 44, height: 44)
                 .contentShape(Circle())
         }

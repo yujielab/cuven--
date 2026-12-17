@@ -163,6 +163,8 @@ struct SearchView: View {
     @State private var query = ""
     @State private var scope: SearchScope = .all
     @Namespace private var scopeNS
+    /// 搜索框有没有光标：iPad 接着键盘按 ⌘F（或 ⌘4）切到这一页时直接放进去，接着就能打字（AppNav）
+    @FocusState private var searchFocused: Bool
 
     var body: some View {
         ZoomStack {
@@ -179,11 +181,16 @@ struct SearchView: View {
                               scope: $scope, scopeNS: scopeNS)
                     .searchable(text: $query, placement: sideBars ? .navigationBarDrawer(displayMode: .always) : .automatic,
                                 prompt: "电影、剧集、年份")
+                    .searchFocused($searchFocused)
             }
             .background(Theme.bg)
             .navigationTitle("搜索")
             // C13：顶层页用大标题，往上滚收成小标题
             .navigationBarTitleDisplayMode(.large)
+        }
+        // 键盘快捷键切到搜索（⌘F「查找影片」、⌘4）：光标直接放进搜索框，和系统 App 的 ⌘F 一样
+        .onChange(of: AppNav.shared.serial) { _, _ in
+            if AppNav.shared.wanted == .search { searchFocused = true }
         }
         // 详情页演员弹层「在资料库中搜索」：把名字填进搜索框
         .onChange(of: model.searchRequest, initial: true) { _, q in
@@ -334,6 +341,9 @@ private struct SearchContent: View {
                         .background { scopeChipFill(on) }
                         .frame(minHeight: 44)
                         .contentShape(Capsule())
+                        // iPad 指针停在上面：胶囊形的高亮（不是整个矩形）
+                        .contentShape(.hoverEffect, Capsule())
+                        .hoverEffect(.highlight)
                 }
                 .buttonStyle(PressableStyle(scale: 0.94))
                 .accessibilityAddTraits(on ? .isSelected : [])
