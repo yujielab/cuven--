@@ -87,7 +87,7 @@ struct CuvenApp: App {
         .backgroundTask(.appRefresh(RequestStore.refreshTask)) {
             await RequestStore.shared.handleBackgroundRefresh()
         }
-        // iPad（用户要求，按 Apple 的做法）：接了键盘时 ⌘1–4 切换主页 / 资料库 / 请求 / 搜索，⌘F 搜索；
+        // iPad（用户要求，按 Apple 的做法）：接了键盘时 ⌘1–5 切换主页 / 探索 / 请求 / 搜索 / 我的，⌘F 搜索；
         // 按住 ⌘ 出来的快捷键表、iPadOS 26 的菜单栏「前往」里都有这几项
         .commands {
             CommandMenu("前往") {
@@ -230,7 +230,7 @@ struct RootView: View {
         .alert("没有找到这部影片", isPresented: Binding(get: { model.linkMissing }, set: { model.linkMissing = $0 })) {
             Button("好", role: .cancel) {}
         } message: {
-            Text("你的片库里没有这部影片。")
+            Text("可以在「请求」中请求添加。")
         }
         // 没登录：登录层整屏盖在最上面（和网页版的鉴权层一样：冷启动第一帧就盖着，不闪主页；
         // 登录成功淡出 0.2 秒，退出登录时 0.28 秒淡入）。盖着的时候底下的标签页不给读屏念
@@ -340,6 +340,7 @@ private struct NavShell: ViewModifier {
     let column: Bool
     let edge: HorizontalEdge?
     let reselect: (AppTab) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
         let bottomBar = !column && UIDevice.current.userInterfaceIdiom == .phone
@@ -358,10 +359,10 @@ private struct NavShell: ViewModifier {
                 // 收起：侧边那一列的竖胶囊往它那一边的屏幕外滑出去、淡掉；底下的横胶囊往下滑出去、淡掉（用户要求：场景感知）
                 if column && chrome {
                     DuoNavLayer(tab: $tab, edge: edge, reselect: reselect)
-                        .transition(.offset(x: edge == .leading ? -140 : 140).combined(with: .opacity))
+                        .transition(reduceMotion ? AnyTransition.opacity : AnyTransition.offset(x: edge == .leading ? -140 : 140).combined(with: .opacity))
                 } else if bottomBar && chrome {
                     DuoBottomNavLayer(tab: $tab, reselect: reselect)
-                        .transition(.offset(y: 120).combined(with: .opacity))
+                        .transition(reduceMotion ? AnyTransition.opacity : AnyTransition.offset(y: 120).combined(with: .opacity))
                 }
             }
     }

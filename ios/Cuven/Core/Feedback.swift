@@ -149,9 +149,12 @@ final class FeedbackCenter {
         let reply = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         guard status == 200, reply?["ok"] as? Bool == true, let id = reply?["id"] as? String else {
             switch status {
-            case 429: throw FeedbackError.server("提交得太频繁了，过一分钟再试")
-            case 413: throw FeedbackError.server("内容太大了，去掉截图再试一次")
-            default: throw FeedbackError.server("无法提交（\(status)）。请稍后再试。")
+            case 429: throw FeedbackError.server("提交过于频繁。请一分钟后再试。")
+            case 413: throw FeedbackError.server("内容过大。请去掉截图后再试。")
+            default:
+                // 状态码只记进日志，不给人看
+                Perf.log("feedback failed \(status)")
+                throw FeedbackError.server("无法提交。请稍后再试。")
             }
         }
         Perf.log("feedback sent \(id)")

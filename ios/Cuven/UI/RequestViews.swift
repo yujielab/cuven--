@@ -466,8 +466,8 @@ struct RequestProgressCard: View {
         switch status.state {
         case .active: return "您可以返回，我们将在影片就绪时提醒您。添加流程一般不会超过一个小时。"
         case .done: return "影片已就绪，现在可以观看。"
-        case .failed: return "暂时无法添加这部影片，请稍后再试。"
-        case .cancelled: return "这次添加已取消。"
+        case .failed: return "无法添加这部影片。请稍后再试。"
+        case .cancelled: return "已取消添加。"
         }
     }
 
@@ -532,6 +532,8 @@ struct CatalogDetailView: View {
     /// 剧集：选的是哪一季（0 = 还没定，用服务器挑的最新一季）
     @State private var season = 0
     @State private var loading = true
+    /// 没问到服务器（没网等）：按钮换成「重新载入」，不再说「暂时无法申请」误导人
+    @State private var loadFailed = false
     @State private var busy = false
     /// 刚按下去、服务器还没回话：先把卡变出来（第 1 步），回话了换成真的
     @State private var pending: RequestStatus?
@@ -578,7 +580,7 @@ struct CatalogDetailView: View {
             trailerArt: [],
             stills: DetailText.stills(meta),
             customAction: AnyView(
-                RequestMorphControl(mode: mode, wide: false, onRequest: { _ = request() }, onPlay: { playNow() },
+                RequestMorphControl(mode: mode, wide: false, onRequest: { if loadFailed { retryLoad() } else { _ = request() } }, onPlay: { playNow() },
                                     onSend: { request() })
             )
         ) { m in
@@ -603,12 +605,13 @@ struct CatalogDetailView: View {
         }
     }
 
-    /// 头部那颗钮现在是哪个样子：立即播放 / 五步进度卡 / 已加入请求中心 / 上滑申请添加 / 查询中、暂无可用资源
+    /// 头部那颗钮现在是哪个样子：立即播放 / 五步进度卡 / 已加入请求中心 / 上滑申请添加 / 查询中、暂时无法申请（「资源」是用户不该知道的说法）
     private func buttonMode(status: RequestStatus?, done: Bool, available: Bool, queued: Bool) -> RequestButtonMode {
         if done && (showPlay || status == nil) { return .play(busy: opening) }
         if let status { return .progress(status) }
         // 已经在请求中心里：和以前一样，按一下切到请求中心去确认（没有上滑那颗胶囊）
         if queued { return .request(title: "已加入请求中心", symbol: "checkmark", enabled: true) }
+        if loadFailed && !loading { return .request(title: "重新载入", symbol: "arrow.clockwise", enabled: true) }
         // 可以申请：上滑（或按下）发往请求中心（用户要求）
         if available && !busy { return .send }
         return .request(title: buttonTitle(available: available), symbol: available ? "plus" : "clock", enabled: false)
@@ -636,7 +639,7 @@ struct CatalogDetailView: View {
 
     private func buttonTitle(available: Bool) -> String {
         if available { return busy ? "正在提交…" : "请求添加" }
-        return loading ? "正在查询…" : "暂无可用资源"
+        return loading ? "正在查询…" : "暂时无法申请"
     }
 
     private var metaLine: String {
@@ -686,13 +689,15 @@ struct CatalogDetailView: View {
         return Button {
             guard !on else { return }
             Haptics.selection()
-            withAnimation(DSMotion.snap) { season = n; pending = nil }
+            withAnimation(DSMotion.adapt(DSMotion.snap, reduce: reduceMotion)) { season = n; pending = nil }
             Task { await reload(season: n) }
         } label: {
             HStack(spacing: 6) {
                 Text("第 \(n) 季").font(.subheadline.weight(.semibold))
                 if ownedSeasons.contains(n) {
                     Image(systemName: "checkmark.circle.fill").font(.caption)
+                        // 旁白念「已在片库」，不念符号名
+                        .accessibilityLabel("已在片库")
                 } else if let st {
                     Text(st.state == .done ? "已就绪" : st.state == .failed ? "未能添加" : "\(st.pct)%")
                         .font(.caption.weight(.semibold)).monospacedDigit()
@@ -741,11 +746,21 @@ struct CatalogDetailView: View {
         }
         let dd = try? await d
         detail = dd
+        loadFailed = dd == nil
         loading = false
         if let dd {
             store.merge(dd.req)
             for (_, r) in dd.reqs { store.merge(r) }
         }
+    }
+
+    /// 「重新载入」：再问一次服务器（按钮先回到「正在查询…」）
+    private func retryLoad() {
+        guard !loading else { return }
+        Haptics.selection()
+        loading = true
+        loadFailed = false
+        Task { await load() }
     }
 
     private func reload(season n: Int) async {
@@ -765,7 +780,7 @@ struct CatalogDetailView: View {
     @discardableResult
     private func request() -> Bool {
         guard !busy, pending == nil else { return false }
-        if !DemoData.enabled && !account.isLoggedIn { alert = DetailAlert(title: "无法请求添加", message: "登录后才能请求添加。"); return false }
+        if !DemoData.enabled && !account.isLoggedIn { alert = DetailAlert(title: "请先登录", message: "登录后即可请求添加影片。"); return false }
         let s = seasonKey
         if basket.contains(title, season: s) {
             Haptics.selection()
@@ -779,7 +794,7 @@ struct CatalogDetailView: View {
         case .already:
             result = .already(basketDate(season: s) ?? Date())
         case .full:
-            result = .failed("请求中心最多放 \(RequestBasket.limit) 部，先在请求中心确认这一批，再加新的。")
+            result = .failed("请求中心最多可放 \(RequestBasket.limit) 部。请先在请求中心确认这一批，再添加新的。")
         }
         launchSend(result)
         return true
@@ -798,9 +813,11 @@ struct CatalogDetailView: View {
         switch result {
         case .failed(let why):
             Haptics.error()
-            alert = DetailAlert(title: "无法请求添加", message: why)
+            alert = DetailAlert(title: "请求中心已满", message: why)
         case .added, .already:
             Haptics.success()
+            // 旁白：胶囊换了字，按的人不一定听得到，念一句结果
+            UIAccessibility.post(notification: .announcement, argument: "已加入请求中心")
         }
     }
 
@@ -862,7 +879,7 @@ enum RequestPlayback {
         if t.kind == .tv { await model.refreshSeries() }
         if let v = movie(t, model: model) { playMovie(v, model: model, artwork: artwork); return nil }
         if let s = series(t, season: season, model: model) { return await playSeries(s, title: t.title, model: model, artwork: artwork) }
-        return Problem(title: "影片正在上架", message: "影片已经就绪，片库还在更新。请稍后再试一次。")
+        return Problem(title: "影片正在上架", message: "影片已就绪，片库正在更新。请稍后再试。")
     }
 
     private static func playMovie(_ v: Video, model: AppModel, artwork: String?) {
@@ -875,7 +892,7 @@ enum RequestPlayback {
     /// 剧集：从这一季第 1 集放起，后面几集接着排上（看过一半的，播放器自己接着上次的地方）
     private static func playSeries(_ s: Series, title: String, model: AppModel, artwork: String?) async -> Problem? {
         guard let list = try? await APIClient.shared.episodes(seriesPath: s.path), !list.isEmpty else {
-            return Problem(title: "暂时无法播放", message: "无法载入剧集，请稍后再试。")
+            return Problem(title: "无法播放", message: "无法载入剧集。请稍后再试。")
         }
         let files = list.sorted { ($0.ep ?? Int.max, $0.name) < ($1.ep ?? Int.max, $1.name) }
         let sm = model.seriesMetas[s.path]
@@ -941,18 +958,24 @@ struct RequestableSearchSection: View {
     var showEmpty = false
     /// nil = 还在查
     @State private var items: [CatalogItem]?
+    /// 没问到服务器（没网等）：不说「没有结果」，说没能搜索、给一颗「重试」
+    @State private var failed = false
+    /// 按「重试」加一，和搜索词一起当 task 的 id
+    @State private var attempt = 0
 
     var body: some View {
         content
             // 查到了：那一排（或「没有找到」）淡进来，不是啪地冒出来
             .animation(DSMotion.adapt(DSMotion.fade, reduce: reduceMotion), value: items == nil)
-            .task(id: query) {
+            .task(id: "\(attempt)|\(query)") {
                 items = nil
+                failed = false
                 guard !DemoData.enabled else { items = []; return }
                 try? await Task.sleep(for: .milliseconds(450))     // 打字时不每个字都去问
                 guard !Task.isCancelled else { return }
                 let r = try? await RequestAPI.catalog(src: "all", query: query)
                 guard !Task.isCancelled else { return }
+                failed = r == nil
                 items = r ?? []
                 for i in r ?? [] { if let s = i.req { RequestStore.shared.merge(s) } }
             }
@@ -971,11 +994,22 @@ struct RequestableSearchSection: View {
                 }
             }
             .transition(fadeIn)
+        } else if showEmpty && items != nil && failed {
+            ContentUnavailableView {
+                Label("无法搜索", systemImage: "wifi.exclamationmark")
+            } description: {
+                Text("请检查网络连接后重试。")
+            } actions: {
+                Button("重试") { attempt += 1 }
+                    .buttonStyle(.bordered)
+            }
+            .padding(.top, 60)
+            .transition(fadeIn)
         } else if showEmpty && items != nil {
             ContentUnavailableView {
-                Label("没有找到“\(query)”", systemImage: "magnifyingglass")
+                Label("没有“\(query)”的结果", systemImage: "magnifyingglass")
             } description: {
-                Text("请尝试其他片名或年份。")
+                Text("请检查拼写，或换个片名、年份再试。")
             } actions: {
                 NavigationLink(value: Route.shelf(.all)) {
                     Text("浏览所有影片")

@@ -225,9 +225,10 @@ struct PlayerLoadingView: View {
                     .onEnded { _ in aurora.release() })
             }
             .overlay(alignment: .topLeading) {
+                // 看起来 40 点、点得到 44 点（HIG）：外面多出的 2 点从边距里扣，圆钮还在原来的位置
                 closeButton
-                    .padding(.top, insets.top + 10)
-                    .padding(.leading, insets.leading + 12)
+                    .padding(.top, insets.top + 8)
+                    .padding(.leading, insets.leading + 10)
             }
         }
         .ignoresSafeArea()
@@ -271,7 +272,7 @@ struct PlayerLoadingView: View {
         .background(Capsule().fill(Self.ink.opacity(0.14)).padding(-0.5))
         .shadow(color: Self.ink.opacity(0.22), radius: 7, y: 2)
         .accessibilityElement()
-        .accessibilityLabel("加载进度")
+        .accessibilityLabel("载入进度")
         .accessibilityValue("\(Int((p * 100).rounded()))%")
     }
 
@@ -306,7 +307,7 @@ struct PlayerLoadingView: View {
                 if tipText == next { continue }
             } else if tip >= Self.tips.count - 1 {
                 // 十句都轮完了还没开播（约 24 秒）：不再停在「即将完成」，如实说网络的情况
-                next = LoaderNet.shared.offline ? "网络已断开，恢复后自动继续" : "网络较慢，正在为您缓冲"
+                next = LoaderNet.shared.offline ? "未接入互联网，连接后会自动继续" : "网络较慢，正在缓冲…"
                 if tipText == next { continue }
             } else {
                 tip += 1
@@ -339,7 +340,8 @@ struct PlayerLoadingView: View {
             .frame(width: 40, height: 40)
             .background(Circle().fill(Color.white.opacity(0.16)))
             .background(.ultraThinMaterial, in: Circle())
-            .contentShape(Circle())
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
         }
         .buttonStyle(PressableStyle(scale: 0.92))
         .accessibilityLabel("关闭")
@@ -451,8 +453,11 @@ private final class PlayerReconnectBadge: UIView {
     }
 
     func setText(_ text: String) {
+        guard label.text != text else { return }
         label.text = text
         accessibilityLabel = text
+        // 画面上方这块不接触摸、读屏也不会自己移过去：换了一句就念出来（HIG Accessibility）
+        UIAccessibility.post(notification: .announcement, argument: text)
     }
 }
 
