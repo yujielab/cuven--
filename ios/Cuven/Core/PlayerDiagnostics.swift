@@ -19,22 +19,19 @@ enum PlayerDiagnostics {
     static let key = "player_diagnostics_v1"
 
     enum Level: String, CaseIterable, Identifiable {
-        /// audio：Personal Audio 的验证包（用户要求 2026-12-17「先出这个验证包」，AudioTapProbe.swift）
-        case off, basic, frames, audio
+        case off, basic, frames
         var id: String { rawValue }
         var label: String {
             switch self {
             case .off: return "关闭"
             case .basic: return "基本"
             case .frames: return "基本 + 画面帧检测"
-            case .audio: return "基本 + 声音处理检测"
             }
         }
         var hint: String {
             switch self {
             case .off, .basic: return "播放时在画面上显示片源、缓冲、码率、丢帧和最近的事件，方便截图反馈"
             case .frames: return "会多取一路解码帧来判断画面是否在走，可能略增耗电"
-            case .audio: return "挂一个原样直通的声音处理，看系统让不让 App 处理这部片的声音（Personal Audio 用），再显示声音从哪出来"
             }
         }
     }
@@ -151,8 +148,6 @@ struct PlayerDiagState {
     var dolbyVision = false
     /// HDR10 / HLG：取帧要 10 bit
     var hdr = false
-    /// 片源是 HLS（MKV 在服务器上实时转的那种）；false：直连的文件
-    var hls = false
     var recovering = false
     /// 这一轮恢复用掉了几次（共 4 次）
     var attempt = 0
@@ -204,8 +199,6 @@ final class PlayerDiagnosticsHUD: UIView {
     /// 访问日志里累计丢的帧（时刻、累计数），留 5 秒多：算「5 秒 +n」
     private var dropSamples: [(t: CFTimeInterval, n: Int)] = []
     private let probe = FrameProbe()
-    /// 声音处理检测（level == .audio 时挂）
-    private lazy var audioProbe = AudioTapProbe()
 
     private var bodyLines: [Line] = []
     private var eventLines: [String] = []
@@ -325,7 +318,6 @@ final class PlayerDiagnosticsHUD: UIView {
         let current = p?.currentItem
         if current !== item { switchItem(to: current) }
         if level != .frames { detachProbe() }
-        if level != .audio { audioProbe.detach() }
         let s = diagState()
         var out: [Line] = []
         if let p, let item = current {
@@ -336,11 +328,6 @@ final class PlayerDiagnosticsHUD: UIView {
             out.append(sourceLine(s))
             out.append(videoLine(item, s))
             out.append(tracksLine(item))
-            if level == .audio {
-                audioProbe.attach(to: item)
-                out.append(audioLine(p, s))
-                out.append(Line(text: AudioTapProbe.routeText(), tone: .dim))
-            }
             out.append(bufferLine(p, item, t))
             out.append(rateLine(item))
             out.append(contentsOf: errorLines(item))
@@ -511,38 +498,6 @@ final class PlayerDiagnosticsHUD: UIView {
         return Line(text: "恢复：" + (parts.isEmpty ? "无" : parts.joined(separator: " · ")), tone: warn ? .warn : .dim)
     }
 
-    /// 声音处理检测（Personal Audio 的验证包）：原样直通的处理挂没挂上、回调来没来、系统给的格式
-    private func audioLine(_ p: AVPlayer, _ s: PlayerDiagState) -> Line {
-        let kind = s.hls ? "HLS" : "直连"
-        let source = audioProbe.sourceFormat.map { " · 音轨 \($0)" } ?? ""
-        switch audioProbe.state {
-        case .idle, .looking:
-            return Line(text: "声音处理：等片子就绪再找音轨…（\(kind)）", tone: .dim)
-        case .noTrack(let tries):
-            return Line(text: "声音处理：拿不到音轨，挂不上（找了 \(tries) 次，\(kind)）", tone: .warn)
-        case .failed(let status):
-            return Line(text: "声音处理：建不成（错误 \(status)，\(kind)）", tone: .warn)
-        case .attached:
-            guard let r = audioProbe.read(at: CACurrentMediaTime(), playing: p.timeControlStatus == .playing) else {
-                return Line(text: "声音处理：正在找音轨…（\(kind)）", tone: .dim)
-            }
-            if r.callbacks > 0 {
-                var text = "声音处理：已生效（\(kind)）"
-                if r.sampleRate > 0 { text += " · " + String(format: "%g", Double(r.sampleRate) / 1000) + " kHz" }
-                if r.channels > 0 { text += " \(r.channels) 声道" }
-                text += " · 每秒 " + String(format: "%.0f", r.perSecond) + " 次"
-                if r.errors > 0 { text += " · 出错 \(r.errors) 次" }
-                return Line(text: text + source, tone: .normal)
-            }
-            if r.played < 4 {
-                return Line(text: "声音处理：已挂上，等声音…（\(kind)）" + source, tone: .dim)
-            }
-            let waited = String(format: "%.0f", r.played)
-            let prepared = r.prepared > 0 ? "，系统准备过 \(r.prepared) 次" : ""
-            return Line(text: "声音处理：没生效（放了 \(waited) 秒没收到声音\(prepared)，\(kind)）" + source, tone: .warn)
-        }
-    }
-
     private func deviceLine(_ p: AVPlayer?) -> Line {
         let info = ProcessInfo.processInfo
         let thermal = info.thermalState
@@ -555,7 +510,6 @@ final class PlayerDiagnosticsHUD: UIView {
 
     private func switchItem(to new: AVPlayerItem?) {
         detachProbe()
-        audioProbe.detach()
         item = new
         dropSamples = []
         groups = (nil, nil)

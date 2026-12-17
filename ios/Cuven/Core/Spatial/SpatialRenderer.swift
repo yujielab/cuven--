@@ -471,11 +471,13 @@ final class SpatialDepth: @unchecked Sendable {
     }
 
 
-    func run(_ frame: CVPixelBuffer, pts: Double, color: SSColor, crop: SIMD4<Float>, done: @escaping @Sendable (Result?) -> Void) {
-        queue.async { self.work(frame, pts: pts, color: color, crop: crop, done: done) }
+    /// focus：视线落在画面哪（0…1，左上为原点，只算真正的画面那块）；有就按那一块定主体深度，没有按画面中间
+    func run(_ frame: CVPixelBuffer, pts: Double, color: SSColor, crop: SIMD4<Float>, focus: SIMD2<Float>? = nil,
+             done: @escaping @Sendable (Result?) -> Void) {
+        queue.async { self.work(frame, pts: pts, color: color, crop: crop, focus: focus, done: done) }
     }
 
-    private func work(_ frame: CVPixelBuffer, pts: Double, color: SSColor, crop: SIMD4<Float>,
+    private func work(_ frame: CVPixelBuffer, pts: Double, color: SSColor, crop: SIMD4<Float>, focus: SIMD2<Float>?,
                       done: @escaping @Sendable (Result?) -> Void) {
         guard let request else { done(nil); return }
         // 只估真正的画面（Vision 的坐标原点在左下）
@@ -491,7 +493,7 @@ final class SpatialDepth: @unchecked Sendable {
         }
         let aspect = CGFloat(CVPixelBufferGetHeight(frame)) * CGFloat(crop.w) / CGFloat(max(1, CVPixelBufferGetWidth(frame))) / CGFloat(max(0.01, crop.z))
         guard let out = (request.results?.first as? VNPixelBufferObservation)?.pixelBuffer,
-              let stats = upload(out, aspect: aspect) else { done(nil); return }
+              let stats = upload(out, aspect: aspect, focus: focus) else { done(nil); return }
 
         // 切镜头：小图（16 × 12 格的平均深度）差得多，或者画面亮度的小图「长得不一样」（lumaMatch：各自标准化、
         // 再试着平移几格以后还差得多）。只看深度会漏掉一成的切镜头；钉住背景以后漏判更伤（新镜头的深度会被对到
@@ -776,7 +778,7 @@ final class SpatialDepth: @unchecked Sendable {
     }
 
     /// 模型的输出（518 × 392 的半精度 / 单精度）传进 GPU，顺手抽样算 2%、98% 分位和 16 × 12 的小图
-    private func upload(_ pb: CVPixelBuffer, aspect: CGFloat) -> (lo: Float, hi: Float, thumb: [Float], subject: Float)? {
+    private func upload(_ pb: CVPixelBuffer, aspect: CGFloat, focus: SIMD2<Float>?) -> (lo: Float, hi: Float, thumb: [Float], subject: Float)? {
         let pixelFormat = CVPixelBufferGetPixelFormatType(pb)
         let half: Bool
         switch pixelFormat {
@@ -805,10 +807,21 @@ final class SpatialDepth: @unchecked Sendable {
         values.reserveCapacity((w / 2 + 1) * (h / 2 + 1))
         var vmin = Float.greatestFiniteMagnitude
         var vmax = -Float.greatestFiniteMagnitude
-        // 主体：画面中间 60% 那一块
+        // 主体：画面中间 60% 那一块；视线校准过、正盯着一处看时，换成视线周围那一块（宽 24%、高 30%）——
+        // 你看着的东西放在屏幕那一层，头一动它不晃，前后景围着它错开（用户要求「直接完整的增强追踪」，视线接到深度分层上）
         var middle: [Float] = []
         middle.reserveCapacity(values.capacity / 2)
-        let x0 = w / 5, x1 = w - w / 5, y0 = h / 5, y1 = h - h / 5
+        var x0 = w / 5, x1 = w - w / 5, y0 = h / 5, y1 = h - h / 5
+        if let f = focus {
+            let cx = Int(Float(w) * min(1, max(0, f.x)))
+            let cy = Int(Float(h) * min(1, max(0, f.y)))
+            let rx = max(4, w * 12 / 100)
+            let ry = max(4, h * 15 / 100)
+            x0 = max(0, cx - rx)
+            x1 = min(w, cx + rx)
+            y0 = max(0, cy - ry)
+            y1 = min(h, cy + ry)
+        }
         for y in stride(from: 0, to: h, by: 2) {
             let row = base + y * bpr
             let ty = min(rows - 1, y * rows / h)
@@ -1109,6 +1122,9 @@ final class SpatialRenderer {
     private var barsDone = false
     /// 主体平面（零视差）：跟着深度那边给的慢慢挪
     private var planeEase: Float = 0.5
+    /// 视线落在屏幕哪（0…1；HeadTracker 的 gazeForRender，盯着一处看时才有）和上一次画的时候画面框在屏幕里的位置（0…1）
+    private var gazeView: CGPoint?
+    private var fitNorm: CGRect?
     private var flat: (any MTLTexture)?
     private var reportStart: CFTimeInterval = 0
     private var reportDepths = 0
@@ -1251,7 +1267,8 @@ final class SpatialRenderer {
 
     /// 显示链的一帧：取帧、排深度、画。head：头的偏移（已按设置反过向），closeness：凑近多少（1 − 远近），amount：视差量
     func tick(host: CFTimeInterval, dt: CFTimeInterval, frame: CFTimeInterval, head: CGPoint, closeness: CGFloat, amount: CGFloat,
-              debug: Bool, bounds: CGRect, scale: CGFloat) {
+              debug: Bool, bounds: CGRect, scale: CGFloat, gaze: CGPoint? = nil) {
+        gazeView = gaze
         guard modelReady, let output else { return }
         if frame > 0.002, frame < 0.1, abs(frame - frameDuration) > 0.0005 {
             frameDuration = frame
@@ -1463,7 +1480,14 @@ final class SpatialRenderer {
         lastSubmitted = job.pts
         lastSubmitAt = now
         let gen = generation
-        depth.run(job.buffer, pts: job.pts, color: color, crop: crop) { [weak self] result in
+        // 视线换到画面框里（0…1）：框外（黑边、柔光上）不算
+        var focus: SIMD2<Float>?
+        if let g = gazeView, let f = fitNorm, f.width > 0.01, f.height > 0.01 {
+            let u = (g.x - f.minX) / f.width
+            let v = (g.y - f.minY) / f.height
+            if (0...1).contains(u), (0...1).contains(v) { focus = SIMD2(Float(u), Float(v)) }
+        }
+        depth.run(job.buffer, pts: job.pts, color: color, crop: crop, focus: focus) { [weak self] result in
             Task { @MainActor [weak self] in self?.finished(result, generation: gen, started: now) }
         }
     }
@@ -1529,6 +1553,8 @@ final class SpatialRenderer {
         let video = CGSize(width: full.width * CGFloat(cr.z), height: full.height * CGFloat(cr.w))
         let canvas = CGRect(origin: .zero, size: pixels)
         let fit = AVMakeRect(aspectRatio: video, insideRect: canvas)
+        fitNorm = CGRect(x: fit.minX / canvas.width, y: fit.minY / canvas.height,
+                         width: fit.width / canvas.width, height: fit.height / canvas.height)
         guard fit.width >= 2, fit.height >= 2, let drawable = layer.nextDrawable(), let cb = gpu.queue.makeCommandBuffer() else { return false }
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = drawable.texture
