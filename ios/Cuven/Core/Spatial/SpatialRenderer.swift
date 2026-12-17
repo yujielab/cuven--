@@ -515,7 +515,9 @@ final class SpatialDepth: @unchecked Sendable {
         ring = (ring + 1) % slots.count
         let W = width
         let H = height
-        var prep = SSPrep(norm: SIMD4(lo, 1 / span, cut ? 0 : 0.55, 0.04),
+        // 和上一张混 0.7（验证台的合成视频：背景逐帧的抖比 0.55 时少 19–28%，移动的边只多偏 0.06 格；
+        // 人边在后面按同一帧的抠图对齐，不受影响）
+        var prep = SSPrep(norm: SIMD4(lo, 1 / span, cut ? 0 : 0.7, 0.04),
                           bg: SIMD4(0.03, 0.08, plane, SpatialRenderer.nearSqueeze),
                           range: color.range, toR: color.toR, toG: color.toG, toB: color.toB, crop: crop)
         let prepSize = MemoryLayout<SSPrep>.stride
