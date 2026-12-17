@@ -64,15 +64,15 @@ enum FrameInterpolation {
         var label: String {
             switch self {
             case .off: return "关闭"
-            case .motion: return "自研引擎"
-            case .system: return "仅系统插帧"
+            case .motion: return "Cuven 插帧"
+            case .system: return "系统插帧"
             }
         }
         var hint: String {
             switch self {
-            case .off: return "原样播放"
-            case .motion: return "按屏幕刷新率补出中间帧，4K 也适用"
-            case .system: return "使用系统插帧，适用于 1080p 及以下的普通画面"
+            case .off: return "按影片原有的帧率播放"
+            case .motion: return "按屏幕刷新率补出中间帧，让画面更流畅，也适用于 4K"
+            case .system: return "使用 iOS 自带的插帧，适用于 1080p 及以下的非 HDR 画面"
             }
         }
     }

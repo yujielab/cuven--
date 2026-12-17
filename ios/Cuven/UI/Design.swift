@@ -611,6 +611,7 @@ struct DSPercentProgress: View {
     let value: Double
     /// 气泡的尖角离进度条上沿多高
     var lift: CGFloat = 3
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     static func percent(_ v: Double) -> Int { Int((min(1, max(0, v)) * 100).rounded()) }
 
@@ -632,7 +633,7 @@ struct DSPercentProgress: View {
                 }
         }
         .frame(height: 4)
-        .animation(.snappy(duration: 0.3), value: lift)
+        .animation(DSMotion.adapt(.snappy(duration: 0.3), reduce: reduceMotion), value: lift)
         .accessibilityHidden(true)
     }
 }
@@ -717,6 +718,7 @@ struct DSMediaCard<MenuItems: View>: View {
     @ViewBuilder var menu: () -> MenuItems
 
     @State private var pressed = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let w = width ?? (tall ? metrics.episodeTallCardWidth : metrics.wideCardWidth)
@@ -749,7 +751,7 @@ struct DSMediaCard<MenuItems: View>: View {
                 .contentShape(shape)
             }
             .buttonStyle(DSPressReporting(pressed: $pressed))
-            .accessibilityLabel([title, detail].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "，"))
+            .accessibilityLabel(spokenLabel)
             .accessibilityIdentifier(identifier)
 
             Menu {
@@ -766,9 +768,17 @@ struct DSMediaCard<MenuItems: View>: View {
             .padding(.bottom, pad - 14)
         }
         .frame(width: w, height: h)
-        .scaleEffect(pressed ? 0.96 : 1)
+        // 「减弱动态效果」打开时只压暗、不缩放（同 PressableStyle）
+        .scaleEffect(pressed && !reduceMotion ? 0.96 : 1)
         .brightness(pressed ? -0.06 : 0)
-        .animation(.spring(response: 0.28, dampingFraction: 0.68), value: pressed)
+        .animation(DSMotion.press, value: pressed)
+    }
+
+    /// 旁白：标题，第二行的字，看到一半时再加「已看百分之几」（进度条只是形状，以前旁白念不出来）
+    private var spokenLabel: String {
+        var parts = [title, detail ?? ""].filter { !$0.isEmpty }
+        if let p = progress, p > 0.01 { parts.append("已看 \(DSPercentProgress.percent(p))%") }
+        return parts.joined(separator: "，")
     }
 
     /// 短文案：标题一行 +「▶ 45 分钟」
@@ -1272,6 +1282,8 @@ struct DSHeroCarousel: View {
             .allowsHitTesting(false)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel([p.title, p.meta].filter { !$0.isEmpty }.joined(separator: "，"))
+            // 页码点不念给旁白：在标题上说是第几页（像系统的页码控件）
+            .accessibilityValue(pageSpoken(p))
             .accessibilityAddTraits(.isHeader)
             HStack(spacing: 12) {
                 // 「播放」比自然宽度宽 45%（用户要求）
@@ -1292,6 +1304,12 @@ struct DSHeroCarousel: View {
         // 下面给页码点留一行（S16）
         .padding(.bottom, pages.count > 1 ? 52 : 32)
         .frame(maxWidth: min(w, leadingInset + metrics.margin + 560), alignment: .leading)
+    }
+
+    /// 「第 2 页，共 5 页」；只有一页时不念
+    private func pageSpoken(_ p: DSHeroPage) -> String {
+        guard pages.count > 1, let i = pages.firstIndex(where: { $0.id == p.id }) else { return "" }
+        return "第 \(i + 1) 页，共 \(pages.count) 页"
     }
 
     /// 「详情」推进和点画面同一个目标：详情页同样从这张画面上放大出来（F57）

@@ -249,10 +249,42 @@ final class CuvenPlayerViewModel {
             self.legibleGroup = l
             self.audioOptions = a?.options ?? []
             self.subtitleOptions = (l?.options ?? []).filter { !TrackPrefs.isForced($0) }
-            self.audioNames = self.audioOptions.map(\.displayName)
-            self.subtitleNames = self.subtitleOptions.map(\.displayName)
+            self.audioNames = Self.trackLabels(self.audioOptions)
+            self.subtitleNames = Self.trackLabels(self.subtitleOptions)
             self.syncPicks()
         }
+    }
+
+    /// Touch Bar 上念的轨道名：系统的名字，加上听障字幕、口述影像、智能字幕的说明；同名的按顺序编号（「English 2」）
+    private static func trackLabels(_ options: [AVMediaSelectionOption]) -> [String] {
+        let names = options.map { trackLabel($0) }
+        var seen: [String: Int] = [:]
+        return names.map { n in
+            guard names.filter({ $0 == n }).count > 1 else { return n }
+            seen[n, default: 0] += 1
+            return seen[n] == 1 ? n : "\(n) \(seen[n] ?? 1)"
+        }
+    }
+
+    private static func trackLabel(_ o: AVMediaSelectionOption) -> String {
+        var name = o.displayName.trimmingCharacters(in: .whitespaces)
+        // Worker 在线找来的字幕叫「简体中文-(智能)」（旧的写「（在线）」）：统一成「简体中文（智能）」
+        if TrackPrefs.isOnline(o) {
+            for tail in ["-(智能)", "(智能)"] where name.hasSuffix(tail) {
+                name = String(name.dropLast(tail.count)).trimmingCharacters(in: .whitespaces)
+            }
+            if let r = name.range(of: "（在线") { name = String(name[..<r.lowerBound]).trimmingCharacters(in: .whitespaces) }
+            return (name.isEmpty ? "字幕" : name) + "（智能）"
+        }
+        if name.isEmpty { name = o.locale.flatMap { Locale.current.localizedString(forIdentifier: $0.identifier) } ?? "未知" }
+        let lower = name.lowercased()
+        if o.hasMediaCharacteristic(.describesMusicAndSoundForAccessibility),
+           !lower.contains("sdh"), !lower.contains("cc"), !name.contains("听障") {
+            name += "（听障）"
+        } else if o.hasMediaCharacteristic(.describesVideoForAccessibility), !lower.contains(" ad"), !name.contains("口述") {
+            name += "（口述影像）"
+        }
+        return name
     }
 
     private func syncPicks() {

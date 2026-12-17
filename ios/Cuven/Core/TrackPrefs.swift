@@ -33,7 +33,7 @@ enum TrackPrefs {
         var label: String {
             switch self {
             case .auto: return "自动"
-            case .natural: return "自然"
+            case .natural: return "原声"
             case .mandarin: return "国语"
             case .cantonese: return "粤语"
             case .english: return "英语"
@@ -45,9 +45,9 @@ enum TrackPrefs {
         /// 账户页那一行下面的灰字
         var hint: String {
             switch self {
-            case .auto: return "影片默认音轨，通常是原声"
-            case .natural: return "优先原产地语言，其次英语"
-            default: return "优先\(label)，没有时用默认音轨"
+            case .auto: return "使用影片的默认音轨"
+            case .natural: return "优先影片原产地的语言，其次英语"
+            default: return "优先\(label)，没有时使用默认音轨"
             }
         }
 
@@ -83,7 +83,7 @@ enum TrackPrefs {
         var hint: String {
             switch self {
             case .auto: return "优先影片自带的中文字幕，其次智能字幕"
-            case .off: return "不显示字幕"
+            case .off: return "不自动打开字幕"
             default: return "优先\(label)字幕，没有时自动选择"
             }
         }

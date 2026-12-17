@@ -43,10 +43,10 @@ struct ActorPage: View {
                         }
                         let movies = works.filter { if case .movie = $0.entry { return true } else { return false } }
                         let shows = works.filter { if case .series = $0.entry { return true } else { return false } }
-                        if !movies.isEmpty { worksShelf("库中的电影", movies, m) }
-                        if !shows.isEmpty { worksShelf("库中的剧集", shows, m) }
+                        if !movies.isEmpty { worksShelf("片库中的电影", movies, m) }
+                        if !shows.isEmpty { worksShelf("片库中的剧集", shows, m) }
                         if works.isEmpty {
-                            Text(info == nil ? "正在载入…" : "片库中暂无此演员的作品。")
+                            Text(info == nil ? "正在载入…" : "片库中还没有这位演员的作品。")
                                 .font(.callout)
                                 .foregroundStyle(palette.ink2)
                                 .padding(.horizontal, m.margin)
@@ -126,7 +126,7 @@ struct ActorPage: View {
                 HStack(spacing: m.wide ? 22 : 14) {
                     ActorCircleButton(symbol: "info", size: 56, label: "简介", id: "actor-info") { showBio = true }
                     ActorNameCapsule(name: name, wide: m.wide)
-                    ActorCircleButton(symbol: "magnifyingglass", size: 56, label: "在资料库中搜索", id: "actor-search") {
+                    ActorCircleButton(symbol: "magnifyingglass", size: 56, label: "在片库中搜索", id: "actor-search") {
                         let n = name
                         guard !n.isEmpty else { return }
                         model.searchRequest = n
@@ -479,7 +479,7 @@ struct ActorBioSheet: View {
         if let p = info?.placeOfBirth, !p.isEmpty { rows.append(("来自", p)) }
         if let d = ActorText.longDate(info?.birthday) { rows.append(("出生", d)) }
         if let d = ActorText.longDate(info?.deathday) { rows.append(("逝世", d)) }
-        if let k = ActorText.department(info?.knownFor) { rows.append(("类型", k)) }
+        if let k = ActorText.department(info?.knownFor) { rows.append(("职业", k)) }
         return LazyVGrid(columns: [GridItem(.flexible(), alignment: .topLeading), GridItem(.flexible(), alignment: .topLeading)],
                          alignment: .leading, spacing: 18) {
             ForEach(Array(rows.enumerated()), id: \.offset) { _, r in
