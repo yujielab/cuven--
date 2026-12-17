@@ -344,6 +344,19 @@ struct FolderCache: Codable {
     var folders: [LibraryFolder]
 }
 
+/// 启动时并行读本地缓存的结果：每一格只由一条线程写一次，写完（concurrentPerform 返回）才在主线程上读
+private final class RestoreSlots: @unchecked Sendable {
+    var videos: [Video]?
+    var metas: [String: Meta]?
+    var hidden: [String]?
+    var series: [Series]?
+    var seriesMetas: [String: Meta]?
+    var heroes: [Hero]?
+    var folders: FolderCache?
+    var atvArt: AtvArtCache?
+    var trailers: TrailerIndex?
+}
+
 /// 资料库要的：每部电影有没有 Apple TV 预告片（和详情页同一次查询），查过的时间也记下来，第二次打开直接知道
 struct TrailerIndex: Codable {
     var known: [String: Bool] = [:]
@@ -443,17 +456,32 @@ final class AppModel {
 
     private func restore() {
         let t0 = Date()
-        if let v = DiskCache.load([Video].self, "library.json") { videos = v }
-        if let m = DiskCache.load([String: Meta].self, "metas.json") { metas = m }
-        if let h = DiskCache.load([String].self, "hidden.json") { hidden = Set(h) }
-        if let s = DiskCache.load([Series].self, "series.json") { series = s }
-        if let sm = DiskCache.load([String: Meta].self, "series-metas.json") { seriesMetas = sm }
-        if let he = DiskCache.load([Hero].self, "heroes.json") { heroes = he }
-        if let f = DiskCache.load(FolderCache.self, "folders.json") { folders = f.folders; libraryRoot = f.root }
-        if let a = DiskCache.load(AtvArtCache.self, "atv-art.json") {
+        // 九个文件同时读、同时解（启动时第一帧在等这里：以前一个接一个，花的是加起来的时间，现在是最慢那一个的）
+        let r = RestoreSlots()
+        DispatchQueue.concurrentPerform(iterations: 9) { i in
+            switch i {
+            case 0: r.videos = DiskCache.load([Video].self, "library.json")
+            case 1: r.metas = DiskCache.load([String: Meta].self, "metas.json")
+            case 2: r.hidden = DiskCache.load([String].self, "hidden.json")
+            case 3: r.series = DiskCache.load([Series].self, "series.json")
+            case 4: r.seriesMetas = DiskCache.load([String: Meta].self, "series-metas.json")
+            case 5: r.heroes = DiskCache.load([Hero].self, "heroes.json")
+            case 6: r.folders = DiskCache.load(FolderCache.self, "folders.json")
+            case 7: r.atvArt = DiskCache.load(AtvArtCache.self, "atv-art.json")
+            default: r.trailers = DiskCache.load(TrailerIndex.self, "trailer-index.json")
+            }
+        }
+        if let v = r.videos { videos = v }
+        if let m = r.metas { metas = m }
+        if let h = r.hidden { hidden = Set(h) }
+        if let s = r.series { series = s }
+        if let sm = r.seriesMetas { seriesMetas = sm }
+        if let he = r.heroes { heroes = he }
+        if let f = r.folders { folders = f.folders; libraryRoot = f.root }
+        if let a = r.atvArt {
             atvArtIndex = a.items; atvArtStamps = a.stamps; atvArtMisses = a.misses
         }
-        if let t = DiskCache.load(TrailerIndex.self, "trailer-index.json") {
+        if let t = r.trailers {
             trailerKnown = t.known; trailerStamps = t.stamps
         }
         metaReady = !metas.isEmpty
@@ -483,8 +511,9 @@ final class AppModel {
             DiskCache.save(FolderCache(root: libraryRoot, folders: lib.folders), "folders.json")
             metaRound = 0
             await loadMetas()
-            // 片名、年份齐了再挑头图（要按英文名去 Apple TV 查无字背景和字标）
-            await resolveHeroes()
+            // 片名、年份齐了再挑头图（要按英文名去 Apple TV 查无字背景和字标）。放到后台：挑头图要一部部去问 Apple TV，
+            // 「立即播放」刚发行的片子、下拉刷新都在等这个函数返回，不该等头图
+            Task { await self.resolveHeroes() }
             // 资料库：后台查哪些电影有预告片（只放有的）
             Task { await self.scanTrailers() }
             // 再去 Apple TV 对全片库的画面：放到后台，不让下拉刷新等它（一轮可能要一两分钟）
@@ -566,12 +595,20 @@ final class AppModel {
         DiskCache.save(Array(hidden), "hidden.json")
         Perf.log("metas saved in \(Perf.ms(since: t2)) ms")
         let left = videos.contains { metas[$0.name] == nil && !hidden.contains($0.name) }
-        if left && metaRound < 3 {
+        if left && metaRound < 3 && !metaRetryPending {
             metaRound += 1
-            try? await Task.sleep(nanoseconds: 8_000_000_000)
-            await loadMetas()
+            // 没回答的过 8 秒再问：在后台等，不让调用的地方（下拉刷新、「立即播放」刚发行的片子）跟着多等 8 秒、三轮就是半分钟
+            metaRetryPending = true
+            Task {
+                try? await Task.sleep(nanoseconds: 8_000_000_000)
+                self.metaRetryPending = false
+                await self.loadMetas()
+            }
         }
     }
+
+    /// 已经排好一轮「过 8 秒再问」：不再另排
+    @ObservationIgnored private var metaRetryPending = false
 
     /// 一批结果改在副本上、最后各写回一次：观察者只收到一次变更，也不会每改一条就把整张表复制一遍
     private func apply(_ results: [[String: Meta?]]) {
@@ -914,7 +951,23 @@ final class AppModel {
         return FileName.year(v.name)
     }
 
-    func video(path: String) -> Video? { videos.first { $0.path == path } }
+    /// 按路径找一部：主页「想看」「继续观看」每次重画都要对片库找一遍，以前每次都从头翻几千部。
+    /// 按路径建一张索引，片库换了才重建（没换时两份共用一块存储，比一下是 O(1)）；同一路径有几项时和以前一样取第一项
+    func video(path: String) -> Video? {
+        let list = videos
+        if list != indexedVideos {
+            var idx: [String: Int] = [:]
+            idx.reserveCapacity(list.count)
+            for (i, v) in list.enumerated() where idx[v.path] == nil { idx[v.path] = i }
+            pathIndex = idx
+            indexedVideos = list
+        }
+        guard let i = pathIndex[path], i < list.count else { return nil }
+        return list[i]
+    }
+
+    @ObservationIgnored private var indexedVideos: [Video] = []
+    @ObservationIgnored private var pathIndex: [String: Int] = [:]
 
     /// 分享来的链接（cuven://movie/…）：找到这一部就推进它的详情页；片库还没载入就先记着
     func openLink(_ url: URL) {
@@ -1972,8 +2025,9 @@ final class AppModel {
             if s == 0, let y = year(v), String(y) == q { s = 40 }
             guard s > 0 else { continue }
             let sub = [year(v).map { String($0) }, m?.genres?.prefix(2).joined(separator: " · ")].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+            // 海报地址排完序、只剩前 80 条以后再算（要跑正则换尺寸；输入一个字母能命中上千部，每打一个字都算一遍会卡）
             hits.append(SearchHit(kind: .movie(v), title: title(v), subtitle: sub.isEmpty ? "电影" : sub,
-                                  image: thumbArt(v), score: s))
+                                  image: nil, score: s))
         }
         var showHits: [SearchHit] = []
         for se in series {
@@ -1991,7 +2045,12 @@ final class AppModel {
             if case .series(let s) = h.kind { return s }
             return nil
         }
-        return hits.sorted { $0.score != $1.score ? $0.score > $1.score : $0.title < $1.title }.prefix(80).map { $0 }
+        return hits.sorted { $0.score != $1.score ? $0.score > $1.score : $0.title < $1.title }.prefix(80).map { h in
+            guard case .movie(let v) = h.kind else { return h }
+            var out = h
+            out.image = thumbArt(v)
+            return out
+        }
     }
 
     /// 清除缓存：片库清单与影片信息（Caches/cuven）、接口回包（URLCache.shared）、海报和剧照（图片管线的磁盘缓存，以前漏了）。
@@ -2007,9 +2066,10 @@ final class AppModel {
         Precache.shared.verify()
     }
 
-    /// 缓存一共占了多少：和 clearCaches 清的是同三样
+    /// 缓存一共占了多少：和 clearCaches 清的是同几样
     static var cacheUsage: Int64 {
         DiskCache.size() + Int64(URLCache.shared.currentDiskUsage) + ImagePipeline.shared.diskUsage
+            + Int64(APIClient.shared.session.configuration.urlCache?.currentDiskUsage ?? 0)
     }
 }
 
