@@ -258,12 +258,12 @@ private struct DeckContinue: View {
                         Haptics.light()
                         model.onNext?()
                     } label: {
-                        ShelfCard(item: PlayerShelfItem(id: "next", title: model.title, subtitle: model.nextLabel ?? "下一集",
+                        ShelfCard(item: PlayerShelfItem(id: "next", title: model.title, subtitle: model.nextLabel,
                                                         art: TMDBImage.url(model.artwork, "w780")),
                                   width: w, badge: "下一集")
                     }
                     .buttonStyle(PressableStyle(scale: 0.97))
-                    .accessibilityLabel("下一集，\(model.nextLabel ?? "")")
+                    .accessibilityLabel(["下一集", model.nextLabel].compactMap { $0 }.joined(separator: "，"))
                     .accessibilityIdentifier("deck-next")
                 }
                 ForEach(model.continueItems) { item in
@@ -302,6 +302,10 @@ private struct DeckRecommend: View {
                         ShelfCard(item: item, width: w)
                     }
                     .buttonStyle(PressableStyle(scale: 0.97))
+                    // 读屏念「片名，类型 · 年份，评分 7.6」，不念「★」
+                    .accessibilityLabel([item.title, item.subtitle, item.rating.map { "评分 \($0)" }].compactMap { $0 }
+                        .joined(separator: "，"))
+                    .accessibilityHint("播放")
                     .overlay(alignment: .topTrailing) {
                         Button {
                             Haptics.success()
