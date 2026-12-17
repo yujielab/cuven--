@@ -939,7 +939,8 @@ struct DetailStillsViewer: View {
                     RemoteImage(url: url, maxPixel: 2400, contentMode: .fit, placeholder: .clear)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .tag(i)
-                        .accessibilityLabel("第 \(i + 1) 幕")
+                        .accessibilityLabel("剧照，第 \(i + 1) 幕，共 \(stills.count) 幕")
+                        .accessibilityAddTraits(.isImage)
                 }
             }
             .tabViewStyle(.page(indexDisplayMode: stills.count > 1 ? .always : .never))
