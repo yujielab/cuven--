@@ -35,7 +35,7 @@ struct RuntimeUpdateRow: View {
     private var subtitle: String {
         switch updates.phase {
         case .idle:
-            return scope == .network ? "更新 Cuven Pass 加速节点" : "更新兼容性更好的组件"
+            return scope == .network ? "更新 Cuven Pass 加速节点" : "更新用于改进兼容性的组件"
         case .checking:
             return "正在获取…"
         case .updated(let v):
