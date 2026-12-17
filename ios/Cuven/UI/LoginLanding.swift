@@ -355,12 +355,12 @@ private struct LoginLandingForeground: View, Equatable {
                 .frame(width: L.textWidth, height: L.linkHeight)
                 .offset(x: L.centerX - L.textWidth / 2, y: L.linkCenterY - L.linkHeight / 2)
 
-            LandingButton(title: "使用光学配对登录", primary: true, fontSize: L.labelSize * kb,
+            LandingButton(title: "使用光学 ID 登录", primary: true, fontSize: L.labelSize * kb,
                           width: L.buttonWidth, height: L.buttonHeight, action: onPair)
                 .accessibilityIdentifier("login-pair-button")
                 .accessibilitySortPriority(2)
                 .offset(x: L.centerX - L.buttonWidth / 2, y: L.primaryTop)
-            LandingButton(title: "使用账号密码登录", primary: false, fontSize: L.labelSize * kb,
+            LandingButton(title: "使用账户密码登录", primary: false, fontSize: L.labelSize * kb,
                           width: L.buttonWidth, height: L.buttonHeight, action: onAccount)
                 .accessibilityIdentifier("login-account-button")
                 .accessibilitySortPriority(1)
@@ -385,9 +385,9 @@ private struct LandingLink: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 0) {
-                Text("还没有资格？")
+                Text("还没有账户？")
                     .foregroundStyle(Color.white.opacity(0.55))
-                Text("注册早期预览访问")
+                Text("申请早期访问")
                     .fontWeight(.semibold)
                     .foregroundStyle(Color.white)
                 Image(systemName: "arrow.right")
@@ -403,7 +403,7 @@ private struct LandingLink: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(LandingLinkStyle())
-        .accessibilityLabel("注册早期预览访问")
+        .accessibilityLabel("还没有账户？申请早期访问")
     }
 }
 

@@ -883,7 +883,8 @@ struct DSFeatureCard: View {
                     }
                     if !line.isEmpty {
                         Text(line)
-                            .foregroundStyle(.white.opacity(0.6))
+                            // 灰字统一取 DSInk.secondary（F18；以前单写 60%，暗画面上偏淡）
+                            .foregroundStyle(DSInk.secondary)
                             .lineLimit(1)
                     }
                 }
@@ -986,11 +987,13 @@ struct DSPlayButtonStyle: ButtonStyle {
 /// 以前是另一条弹簧（0.3 秒、阻尼 0.8）、按下变半透明
 private struct DSPlayChrome: ViewModifier {
     let pressed: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
         content
             .background(Color.white, in: Capsule())
-            .scaleEffect(pressed ? 0.96 : 1)
+            // 「减弱动态效果」打开时只压暗、不缩放
+            .scaleEffect(pressed && !reduceMotion ? 0.96 : 1)
             .brightness(pressed ? -0.06 : 0)
             .animation(DSMotion.press, value: pressed)
             .contentShape(Capsule())
@@ -1014,6 +1017,8 @@ struct DSWiden: Layout {
 }
 
 struct DSSecondaryButtonStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.headline)
@@ -1025,7 +1030,7 @@ struct DSSecondaryButtonStyle: ButtonStyle {
             .glassEffect(.regular, in: Capsule())
             .environment(\.colorScheme, .dark)
             // 设计轮 2：和「播放」、卡片同一个按压手感（DSMotion.press，略缩略暗）
-            .scaleEffect(configuration.isPressed ? 0.96 : 1)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.96 : 1)
             .brightness(configuration.isPressed ? -0.06 : 0)
             .animation(DSMotion.press, value: configuration.isPressed)
             .contentShape(Capsule())
@@ -1365,6 +1370,7 @@ struct DSPageDots: View {
     /// 这一页开始停留的时刻；nil 就是不自己翻页（胶囊整颗是白的）
     var pageStart: Date? = nil
     var interval: Double = 7
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let list = Array(ids.prefix(10))
@@ -1384,7 +1390,7 @@ struct DSPageDots: View {
             }
         }
         .shadow(color: .black.opacity(0.3), radius: 4, y: 1)
-        .animation(.smooth(duration: 0.35), value: ci)
+        .animation(DSMotion.adapt(.smooth(duration: 0.35), reduce: reduceMotion), value: ci)
         .accessibilityHidden(true)
     }
 

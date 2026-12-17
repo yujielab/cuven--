@@ -58,10 +58,9 @@ struct FolderView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: max(16, metrics.shelfGap - 14)) {
                     if loading && subfolders.isEmpty && videos.isEmpty {
-                        ProgressView()
-                            .controlSize(.large)
-                            .frame(maxWidth: .infinity)
-                            .padding(.top, 80)
+                        // 载入中：先出和真网格同样大小的占位（HIG Loading：先给东西看，不留一个转圈的空页），
+                        // 取到了淡成真海报；占位不念给旁白听，只念一句「正在载入」
+                        FolderSkeletonGrid(metrics: metrics)
                     } else if let failed, subfolders.isEmpty, videos.isEmpty {
                         // F87：不怪人，说怎么办（再试一次）
                         ContentUnavailableView {
@@ -70,6 +69,7 @@ struct FolderView: View {
                             Text(failed)
                         } actions: {
                             Button("重试") { Task { await load() } }
+                                .buttonStyle(.bordered)
                         }
                         .padding(.top, 40)
                     } else {
@@ -117,11 +117,12 @@ struct FolderView: View {
         if subfolders.isEmpty && shown.isEmpty && !loading {
             // F88：空的时候说下一步，再给一颗钮直接去做（设计轮 2（并行·library）：刚放进去的片子，重新载入就能看到）
             ContentUnavailableView {
-                Label("空文件夹", systemImage: "folder")
+                Label("没有影片", systemImage: "folder")
             } description: {
-                Text("此文件夹中没有可播放的影片。")
+                Text("此文件夹中还没有可播放的影片。放入影片后，轻点「重新载入」。")
             } actions: {
                 Button("重新载入") { Task { await load() } }
+                    .buttonStyle(.bordered)
             }
             .padding(.top, 40)
         }
@@ -149,5 +150,28 @@ struct FolderView: View {
             failed = FriendlyError.message(error)
             loading = false
         }
+    }
+}
+
+/// 文件夹页载入时的占位：和 LibraryGrid 同样的列数、卡宽、行距，排两行，一屏里看得出是一面海报墙。
+/// 圆角、底色、细边都和真卡一样（DSRadius.card、DSFill.placeholder、DSFill.hairline），取到了淡成真海报，版面不跳
+private struct FolderSkeletonGrid: View {
+    let metrics: DSMetrics
+
+    var body: some View {
+        let n = metrics.gridColumns()
+        let w = max(40, metrics.gridCardWidth())
+        let shape = RoundedRectangle(cornerRadius: DSRadius.card(w), style: .continuous)
+        LazyVGrid(columns: Array(repeating: GridItem(.fixed(w), spacing: metrics.gutter, alignment: .top), count: n),
+                  alignment: .leading, spacing: metrics.gridRowGap) {
+            ForEach(0..<(n * 2), id: \.self) { _ in
+                shape.fill(DSFill.placeholder)
+                    .frame(width: w, height: (w * 1.5).rounded())
+                    .overlay(shape.strokeBorder(DSFill.hairline, lineWidth: 1))
+            }
+        }
+        .padding(.horizontal, metrics.margin)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("正在载入")
     }
 }
