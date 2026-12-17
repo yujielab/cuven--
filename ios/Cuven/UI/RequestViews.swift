@@ -977,9 +977,9 @@ struct RequestableSearchSection: View {
             .transition(fadeIn)
         } else if showEmpty && items != nil {
             ContentUnavailableView {
-                Label("没有找到“\(query)”", systemImage: "magnifyingglass")
+                Label("没有“\(query)”的结果", systemImage: "magnifyingglass")
             } description: {
-                Text("请尝试其他片名或年份。")
+                Text("请检查拼写，或换个片名、年份再试。")
             } actions: {
                 NavigationLink(value: Route.shelf(.all)) {
                     Text("浏览所有影片")
