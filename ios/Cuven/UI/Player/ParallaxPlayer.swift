@@ -1257,9 +1257,9 @@ struct ParallaxMovieScreen: View {
     private var comfortCard: some View {
         VStack(spacing: 6) {
             Text("舒适光学系统")
-                .font(.system(size: 15, weight: .semibold))
+                .font(.subheadline.weight(.semibold))
             Text("舒适光学系统根据你的瞳孔和眼睛与屏幕的距离量身定制体验，提供空间纵深感")
-                .font(.system(size: 13))
+                .font(.footnote)
                 .foregroundStyle(.white.opacity(0.85))
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
@@ -1268,6 +1268,7 @@ struct ParallaxMovieScreen: View {
         .padding(.horizontal, 18)
         .padding(.vertical, 14)
         .frame(maxWidth: 380)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         .allowsHitTesting(false)
         .transition(.opacity)
