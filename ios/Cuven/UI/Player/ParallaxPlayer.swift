@@ -19,8 +19,33 @@ import UIKit
 // iPhone Duo（用户提醒「注意iPhone Duo内外屏的摄像头位置」）：摄像头怎么选、画面怎么转见 HeadTracker.swift；
 // 内屏的摄像头开着时屏上多出一块保留区，外屏的一直在角上，这一页的控件按 reservedRegions(kind: .occlusion) 让开（CameraClearance）。
 //
+// 两个模式（用户要求 2026-12-17「有两个模式一个是目前的这个名字改成Cuven Optical Immersion，另外一个看我给你的参考图来实现这种假3d效果 系统名字: Cuven Optics Lite」）：
+// · Cuven Optical Immersion：上面这套（头部追踪 + 窗户效果 / 深度分层）；
+// · Cuven Optics Lite：分隔线式的假 3D（画面上下各留一截黑边、两条竖线，人像抠出来盖在上面、伸出画框；Core/Spatial/OpticsLite.swift），
+//   不开前置摄像头、不用下载模型。
+//
 // 进出：系统播放器右边中间一个小按钮（立方体）。打开时照半折面板的做法——画面交给这一层、系统播放器放开播放器
 // （同一时间只有一层画面，HDR 不乱），换成这里的简单控件；「退出视差」把播放器还给系统播放器。半折面板出来时视差自动关掉。
+
+/// 视差观影的模式
+enum ParallaxMode: String, CaseIterable, Identifiable {
+    case immersion, lite
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .immersion: "Cuven Optical Immersion"
+        case .lite: "Cuven Optics Lite"
+        }
+    }
+    /// 菜单里那一行的说明
+    var blurb: String {
+        switch self {
+        case .immersion: "跟着头的位置看，按深度分层（前置摄像头）"
+        case .lite: "分隔线假 3D：人跳出画框（不开摄像头）"
+        }
+    }
+}
 
 /// 强度（用户要求「我要全沉浸3D」：加了「沉浸」档并设成默认，各档的视差量也比第 1 版大了约 4 倍）
 enum ParallaxStrength: String, CaseIterable, Identifiable {
@@ -71,6 +96,9 @@ enum ParallaxStrength: String, CaseIterable, Identifiable {
 final class ParallaxSettings {
     static let shared = ParallaxSettings()
 
+    var mode: ParallaxMode { didSet { save() } }
+    /// Lite：画两条分隔线（关掉时只剩「出框」）
+    var liteBars: Bool { didSet { save() } }
     var strength: ParallaxStrength { didSet { save() } }
     var invertX: Bool { didSet { save() } }
     var invertY: Bool { didSet { save() } }
@@ -86,6 +114,8 @@ final class ParallaxSettings {
     private init() {
         let d = UserDefaults.standard.dictionary(forKey: Self.key) ?? [:]
         let old = (d["v"] as? Int ?? 1) < Self.version
+        mode = ParallaxMode(rawValue: d["mode"] as? String ?? "") ?? .immersion
+        liteBars = d["liteBars"] as? Bool ?? true
         strength = old ? .immersive : (ParallaxStrength(rawValue: d["strength"] as? String ?? "") ?? .immersive)
         invertX = d["invertX"] as? Bool ?? false
         invertY = d["invertY"] as? Bool ?? false
@@ -94,8 +124,9 @@ final class ParallaxSettings {
     }
 
     private func save() {
-        UserDefaults.standard.set(["v": Self.version, "strength": strength.rawValue, "invertX": invertX, "invertY": invertY,
-                                   "spatial": spatial, "showDepth": showDepth], forKey: Self.key)
+        UserDefaults.standard.set(["v": Self.version, "mode": mode.rawValue, "liteBars": liteBars, "strength": strength.rawValue,
+                                   "invertX": invertX, "invertY": invertY, "spatial": spatial, "showDepth": showDepth],
+                                  forKey: Self.key)
     }
 
     /// 头的偏移（按方向设置反过来以后）
@@ -116,7 +147,10 @@ final class ParallaxVideoView: UIView {
     private let metalLayer = CAMetalLayer()
     private let edges = CALayer()
     private var link: CADisplayLink?
+    /// 显示链在跑（挂在窗口上）
     private var tracking = false
+    /// 前置摄像头开着（只在 Immersion）
+    private var headOn = false
     private var hot = false
     private var lastRateCheck: CFTimeInterval = 0
     private var cur = CGPoint.zero
@@ -129,6 +163,25 @@ final class ParallaxVideoView: UIView {
     /// 要不要空间场景（设置开着、模型装好了）
     var wantsSpatial = false {
         didSet { if wantsSpatial != oldValue { syncSpatial() } }
+    }
+    /// 模式：Lite 不开前置摄像头、不做窗户效果的平移，画面交给 Lite 的渲染（分隔线 + 人像抠图）
+    var mode: ParallaxMode = .immersion {
+        didSet {
+            guard mode != oldValue else { return }
+            spatialRefused = false
+            if spatial != nil { endSpatial() }
+            edges.isHidden = mode == .lite || spatialLive
+            syncHead()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            apply()
+            CATransaction.commit()
+            syncSpatial()
+        }
+    }
+    /// Lite：画不画两条分隔线
+    var liteBars = true {
+        didSet { spatial?.liteBars = liteBars }
     }
 
     override init(frame: CGRect) {
@@ -171,12 +224,12 @@ final class ParallaxVideoView: UIView {
     private func startTracking() {
         guard !tracking else { return }
         tracking = true
-        HeadTracker.shared.start()
         let l = CADisplayLink(target: ParallaxTick(self), selector: #selector(ParallaxTick.tick(_:)))
         // ProMotion：120 帧（头一动画面跟得最顺）；设备热了降到 60（step 里每 2 秒看一次）
         l.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
         l.add(to: .main, forMode: .common)
         link = l
+        syncHead()
     }
 
     private func stopTracking() {
@@ -184,19 +237,41 @@ final class ParallaxVideoView: UIView {
         tracking = false
         link?.invalidate()
         link = nil
-        HeadTracker.shared.stop()
+        syncHead()
+    }
+
+    /// 前置摄像头只在 Immersion 开（Lite 用不着追头）
+    private func syncHead() {
+        let want = tracking && mode == .immersion
+        if want, !headOn {
+            headOn = true
+            HeadTracker.shared.start()
+        } else if !want, headOn {
+            headOn = false
+            HeadTracker.shared.stop()
+        }
     }
 
     // MARK: 空间场景开关
 
     private func syncSpatial() {
-        let want = wantsSpatial && !spatialRefused && window != nil && player != nil
+        let want = (mode == .lite || wantsSpatial) && !spatialRefused && window != nil && player != nil
         if want, spatial == nil {
-            guard let url = DepthModelStore.shared.modelURL, let r = SpatialRenderer(layer: metalLayer, model: url) else {
+            let made: SpatialRenderer?
+            if mode == .lite {
+                made = SpatialRenderer(layer: metalLayer, model: nil, style: .lite)
+            } else if let url = DepthModelStore.shared.modelURL {
+                made = SpatialRenderer(layer: metalLayer, model: url, style: .immersion)
+            } else {
+                made = nil
+            }
+            guard let r = made else {
                 spatialRefused = true
-                SpatialStatus.shared.show("这台设备开不了空间场景：先用窗户效果")
+                SpatialStatus.shared.show(mode == .lite ? "这台设备开不了 Cuven Optics Lite：先正常播放"
+                                                        : "这台设备开不了深度分层：先用窗户效果")
                 return
             }
+            r.liteBars = liteBars
             spatial = r
             SpatialStatus.shared.mode = .preparing
             r.onPhase = { [weak self] p in self?.spatialPhase(p) }
@@ -217,11 +292,12 @@ final class ParallaxVideoView: UIView {
             edges.isHidden = true
             CATransaction.commit()
             playerLayer.player = nil
-            SpatialStatus.shared.mode = .spatial
-            Perf.log("parallax spatial live")
+            SpatialStatus.shared.mode = mode == .lite ? .lite : .spatial
+            Perf.log("parallax \(mode.rawValue) live")
         case .failed(let why):
             spatialRefused = true
-            SpatialStatus.shared.show(why)
+            // Lite 没开成时是正常播放（没有窗户效果那一步）
+            SpatialStatus.shared.show(mode == .lite ? why.replacingOccurrences(of: "先用窗户效果", with: "先正常播放") : why)
             Perf.log("parallax spatial off: \(why)")
             endSpatial()
         case .loading, .waiting:
@@ -240,7 +316,7 @@ final class ParallaxVideoView: UIView {
         CATransaction.setDisableActions(true)
         metalLayer.isHidden = true
         playerLayer.isHidden = false
-        edges.isHidden = false
+        edges.isHidden = mode == .lite
         CATransaction.commit()
         if playerLayer.player !== player {
             playerLayer.player = player
@@ -282,13 +358,15 @@ final class ParallaxVideoView: UIView {
 
     /// 显示链的一帧：往追踪到的位置靠（时间常数 25 毫秒：摄像头 60 帧以后一步更小，少平滑一点、跟手更紧）；空间场景开着时顺手取帧、画
     fileprivate func step(_ dt: CFTimeInterval, target: CFTimeInterval, frame: CFTimeInterval) {
-        let t = HeadTracker.shared
-        let k = CGFloat(1 - exp(-dt / 0.025))
-        // 摄像头的头部位置 + 陀螺仪补上的「刚转的那一下」；静着时的小抖动压掉
-        let aim = Self.deadZone(t.fusedOffset)
-        cur.x += (aim.x - cur.x) * k
-        cur.y += (aim.y - cur.y) * k
-        curZ += (t.distance - curZ) * k
+        if mode == .immersion {
+            let t = HeadTracker.shared
+            let k = CGFloat(1 - exp(-dt / 0.025))
+            // 摄像头的头部位置 + 陀螺仪补上的「刚转的那一下」；静着时的小抖动压掉
+            let aim = Self.deadZone(t.fusedOffset)
+            cur.x += (aim.x - cur.x) * k
+            cur.y += (aim.y - cur.y) * k
+            curZ += (t.distance - curZ) * k
+        }
         if target - lastRateCheck > 2 {
             lastRateCheck = target
             let nowHot = ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
@@ -302,8 +380,12 @@ final class ParallaxVideoView: UIView {
         if let r = spatial {
             let s = ParallaxSettings.shared
             let scale = window?.windowScene?.screen.nativeScale ?? contentScaleFactor
-            r.tick(host: target, dt: dt, frame: frame, head: s.head(cur), closeness: 1 - curZ, amount: s.strength.depthAmount,
-                   debug: s.showDepth, bounds: bounds, scale: scale)
+            if mode == .lite {
+                r.tick(host: target, dt: dt, frame: frame, head: .zero, closeness: 0, amount: 0, debug: false, bounds: bounds, scale: scale)
+            } else {
+                r.tick(host: target, dt: dt, frame: frame, head: s.head(cur), closeness: 1 - curZ, amount: s.strength.depthAmount,
+                       debug: s.showDepth, bounds: bounds, scale: scale)
+            }
         }
         guard !spatialLive else { return }
         CATransaction.begin()
@@ -322,6 +404,11 @@ final class ParallaxVideoView: UIView {
     }
 
     private func apply() {
+        // Lite（或 Lite 没开成、正常播放）：画面不挪
+        guard mode == .immersion else {
+            playerLayer.setAffineTransform(.identity)
+            return
+        }
         let s = ParallaxSettings.shared
         let h = s.head(cur)
         // 凑近：缩一点（看得更多）；不小于留出挪动的余量
@@ -355,17 +442,23 @@ private final class ParallaxTick: NSObject {
 
 struct ParallaxSurface: UIViewRepresentable {
     let player: AVPlayer?
-    /// 空间场景：设置开着、模型装好了
+    /// 深度分层：设置开着、模型装好了（Immersion）
     let spatial: Bool
+    let mode: ParallaxMode
+    let liteBars: Bool
 
     func makeUIView(context: Context) -> ParallaxVideoView {
         let v = ParallaxVideoView()
+        v.mode = mode
+        v.liteBars = liteBars
         v.setPlayer(player)
         v.wantsSpatial = spatial
         return v
     }
 
     func updateUIView(_ v: ParallaxVideoView, context: Context) {
+        v.mode = mode
+        v.liteBars = liteBars
         v.setPlayer(player)
         v.wantsSpatial = spatial
     }
@@ -421,14 +514,38 @@ struct ParallaxOptions: View {
     private let spatial = SpatialStatus.shared
 
     var body: some View {
+        Picker(selection: Binding(get: { settings.mode }, set: { settings.mode = $0 })) {
+            ForEach(ParallaxMode.allCases) { m in
+                VStack {
+                    Text(m.title)
+                    Text(m.blurb)
+                }
+                .tag(m)
+            }
+        } label: {
+            Text("模式")
+        }
+        .pickerStyle(.inline)
+        if settings.mode == .lite {
+            Toggle("分隔线", isOn: Binding(get: { settings.liteBars }, set: { settings.liteBars = $0 }))
+            if spatial.mode == .lite, let d = spatial.detail {
+                Text(d)
+            }
+        } else {
+            immersion
+        }
+    }
+
+    @ViewBuilder
+    private var immersion: some View {
         Button("重新校准（现在的位置当正中）", systemImage: "scope") { HeadTracker.shared.recalibrate() }
         Picker("强度", selection: Binding(get: { settings.strength }, set: { settings.strength = $0 })) {
             ForEach(ParallaxStrength.allCases) { Text($0.title).tag($0) }
         }
         Toggle("左右反向", isOn: Binding(get: { settings.invertX }, set: { settings.invertX = $0 }))
         Toggle("上下反向", isOn: Binding(get: { settings.invertY }, set: { settings.invertY = $0 }))
-        Section("空间场景（按深度分层）") {
-            Toggle("空间场景", isOn: Binding(get: { settings.spatial }, set: { settings.spatial = $0 }))
+        Section("深度分层") {
+            Toggle("深度分层", isOn: Binding(get: { settings.spatial }, set: { settings.spatial = $0 }))
             switch store.state {
             case .ready:
                 Toggle("显示深度图", isOn: Binding(get: { settings.showDepth }, set: { settings.showDepth = $0 }))
@@ -599,7 +716,8 @@ struct ParallaxMovieScreen: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            ParallaxSurface(player: model.player, spatial: settings.spatial && store.state == .ready)
+            ParallaxSurface(player: model.player, spatial: settings.spatial && store.state == .ready,
+                            mode: settings.mode, liteBars: settings.liteBars)
                 .ignoresSafeArea()
             // 点画面：叫出 / 收起控件
             Color.clear
@@ -640,22 +758,32 @@ struct ParallaxMovieScreen: View {
         .onDisappear { hideTask?.cancel() }
     }
 
-    /// 控件反着挪多少
+    /// 控件反着挪多少（Lite 不追头：不挪）
     private var front: CGSize {
+        guard settings.mode == .immersion else { return .zero }
         let h = settings.head(tracker.offset)
         let k = settings.strength.front
         return CGSize(width: -h.x * k, height: -h.y * k)
     }
 
     private var showPrompt: Bool {
-        settings.spatial && store.state != .ready && !promptDismissed
+        settings.mode == .immersion && settings.spatial && store.state != .ready && !promptDismissed
     }
 
     private var title: String {
-        switch spatial.mode {
-        case .spatial: "视差观影 · 空间场景"
-        case .preparing: "视差观影 · 正在准备空间场景"
-        case .window: "视差观影 · 窗户效果"
+        switch settings.mode {
+        case .lite:
+            switch spatial.mode {
+            case .preparing: return "Cuven Optics Lite · 正在准备"
+            case .window: return "Cuven Optics Lite · 正常播放"
+            case .spatial, .lite: return "Cuven Optics Lite"
+            }
+        case .immersion:
+            switch spatial.mode {
+            case .spatial, .lite: return "Cuven Optical Immersion"
+            case .preparing: return "Cuven Optical Immersion · 正在准备深度分层"
+            case .window: return "Cuven Optical Immersion · 窗户效果"
+            }
         }
     }
 
@@ -693,9 +821,9 @@ struct ParallaxMovieScreen: View {
     /// 第一次开、还没有深度模型：说一下是什么、要下载多大
     private var modelCard: some View {
         VStack(spacing: 10) {
-            Text("空间场景")
+            Text("Cuven Optical Immersion")
                 .font(.system(size: 16, weight: .semibold))
-            Text("按画面里的远近把前景和背景分开：头一动，前后错开，近处的东西像浮在屏幕外面。照 Apple 空间场景的做法，全部在这台设备上算。要先下载一个深度模型（\(DepthModelStore.sizeLabel)，只下载一次）。")
+            Text("按画面里的远近把前景和背景分开：头一动，前后错开，近处的东西像浮在屏幕外面。照 Apple 空间场景的做法，全部在这台设备上算。要先下载一个深度模型（\(DepthModelStore.sizeLabel)，只下载一次）。不想下载可以在设置里换成 Cuven Optics Lite。")
                 .font(.system(size: 13))
                 .foregroundStyle(.white.opacity(0.85))
                 .multilineTextAlignment(.center)
