@@ -25,10 +25,10 @@ enum FriendlyError {
                 return "连接超时。请稍后再试。"
             case NSURLErrorCannotFindHost, NSURLErrorCannotConnectToHost, NSURLErrorDNSLookupFailed:
                 return "无法连接服务器。请稍后再试。"
-            // 连上了要先登录的 Wi‑Fi（酒店、机场）时常见：证书对不上
+            // 连上了要先登录的无线局域网（酒店、机场）时常见：证书对不上
             case NSURLErrorSecureConnectionFailed, NSURLErrorServerCertificateUntrusted, NSURLErrorServerCertificateHasBadDate,
                  NSURLErrorServerCertificateNotYetValid, NSURLErrorServerCertificateHasUnknownRoot:
-                return "无法安全连接服务器。如果正在使用公共 Wi‑Fi，请先完成登录后重试。"
+                return "无法安全连接服务器。如果正在使用公共无线局域网，请先在浏览器中完成登录，然后重试。"
             default:
                 break
             }

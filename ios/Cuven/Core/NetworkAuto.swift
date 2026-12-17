@@ -30,7 +30,7 @@ struct NetworkPath: Equatable, Codable, Sendable {
     var label: String {
         guard online else { return "未接入互联网" }
         switch kind {
-        case .wifi: return expensive ? "个人热点" : "Wi‑Fi"
+        case .wifi: return expensive ? "个人热点" : "无线局域网"
         case .wired: return "有线网络"
         case .cellular: return "蜂窝网络"
         case .other: return expensive ? "按流量计费的网络" : "网络"
