@@ -123,7 +123,7 @@ struct DevicesSheet: View {
             devices = list.sorted { a, b in a.current != b.current ? a.current : (a.lastSeenAt ?? 0) > (b.lastSeenAt ?? 0) }
             status = .empty
         case .failure(let f):
-            status = .error(f.isNetwork ? "网络连接异常。请稍后再试。" : f.message)
+            status = .error(f.isNetwork ? "未接入互联网。请检查网络连接后重试。" : f.message)
         }
         loaded = true
     }
@@ -136,9 +136,10 @@ struct DevicesSheet: View {
         case .success:
             withAnimation(.easeOut(duration: 0.25)) { devices.removeAll { $0.id == d.id } }
             status = .success("「\(d.name ?? "未知设备")」已退出登录")
-            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            Haptics.success()
         case .failure(let f):
-            status = .error(f.isNetwork ? "网络连接异常，请再试一次" : f.message)
+            status = .error(f.isNetwork ? "未接入互联网。请检查网络连接后重试。" : f.message)
+            Haptics.error()
         }
     }
 }

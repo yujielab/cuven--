@@ -60,9 +60,9 @@ enum ProfileText {
             if let left = r.attemptsLeft, left <= 2 { m += "（还可尝试 \(left) 次）" }
             return m
         case "expired"?:
-            return "验证码已过期，请重新发送"
+            return "验证码已过期。请重新发送。"
         case "too_many_attempts"?:
-            return "尝试次数过多，请重新发送验证码"
+            return "尝试次数过多。请重新发送验证码。"
         default:
             return r.message ?? fallback
         }
@@ -650,8 +650,8 @@ struct AvatarPickerSheet: View {
         if let error { return error }
         if editing { return "选择默认形象，或上传一张照片。" }
         if changed {
-            if case .some(.photo) = pending { return "轻点“完成”保存这张照片。" }
-            return "轻点“完成”保存所选形象。"
+            if case .some(.photo) = pending { return "轻点「完成」保存这张照片。" }
+            return "轻点「完成」保存所选形象。"
         }
         return "选择一个头像，或上传一张照片。"
     }
@@ -805,7 +805,7 @@ struct AvatarPickerSheet: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(saving)
-                .transition(.opacity.combined(with: .scale(scale: 0.8, anchor: .trailing)))
+                .transition(reduceMotion ? AnyTransition.opacity : AnyTransition.opacity.combined(with: .scale(scale: 0.8, anchor: .trailing)))
             }
             Button { mainTapped() } label: {
                 ZStack {
@@ -853,12 +853,12 @@ struct AvatarPickerSheet: View {
         guard editing, !saving else { return }
         guard let data = try? await item.loadTransferable(type: Data.self),
               let prepared = await PreparedAvatar.make(from: data) else {
-            error = "支持 PNG、JPG、WebP 或 GIF"
+            error = "无法读取这张照片。请选择 PNG、JPG、WebP 或 GIF 格式。"
             failures += 1
             return
         }
         guard prepared.jpeg.count <= ProfileAPI.maxUpload else {
-            error = "照片不能超过 5 MB"
+            error = "照片太大。请选择小于 5 MB 的照片。"
             failures += 1
             return
         }
@@ -987,10 +987,10 @@ struct EmailChangeSheet: View {
     private var step1Subtitle: AttributedString {
         let cur = original ?? current
         guard !cur.isEmpty else {
-            return ProfileText.rich([("为保护账户安全，请先验证你可访问此电子邮件地址。我们会发送 6 位验证码。", false)])
+            return ProfileText.rich([("为保护账户安全，请先验证你能收到此地址的邮件。验证码为 6 位数字。", false)])
         }
         return ProfileText.rich([("当前电子邮件：", false), (cur, true),
-                                 ("\n输入新的电子邮件地址。我们会发送 6 位验证码用于确认。", false)])
+                                 ("\n输入新的电子邮件地址，用收到的 6 位验证码确认。", false)])
     }
 
     private var emailStep: some View {
@@ -1132,9 +1132,9 @@ struct EmailChangeSheet: View {
                 busy = false
                 codeError = true
                 if reply.error == "email_taken" {
-                    status = .error(reply.message ?? "此电子邮件已绑定其他账户，请换一个地址")
+                    status = .error(reply.message ?? "此电子邮件地址已用于其他账户。请换一个地址。")
                 } else {
-                    status = .error(ProfileText.codeError(reply, fallback: "验证失败"))
+                    status = .error(ProfileText.codeError(reply, fallback: "无法验证。请重试。"))
                 }
                 failures += 1
                 return
@@ -1145,7 +1145,7 @@ struct EmailChangeSheet: View {
             account.updateEmail(email)
             done = true
             successes += 1
-            status = .success("已验证，电子邮件已更新")
+            status = .success("电子邮件已更新")
             countdownTask?.cancel()
             try? await Task.sleep(nanoseconds: 900_000_000)
             dismiss()
@@ -1161,7 +1161,7 @@ struct EmailChangeSheet: View {
             let reply = await ProfileAPI.sendEmailCode(email)
             busy = false
             guard reply.ok == true else {
-                status = .error(reply.message ?? "重新发送失败")
+                status = .error(reply.message ?? "无法重新发送。请稍后再试。")
                 return
             }
             status = .info("验证码已重新发送")
@@ -1284,12 +1284,12 @@ struct IdentitySheet: View {
 
     private var verifySubtitle: String {
         if DemoData.enabled { return "演示模式下不能更改账户。" }
-        if accountName.isEmpty { return "未检测到登录账户。请先登录后，再进行此操作。" }
-        if mode == .faceReset && !bioAvailable { return "这台设备没有可用的\(bioName)，暂时无法重设登录面容。" }
+        if accountName.isEmpty { return "尚未登录。请先登录。" }
+        if mode == .faceReset && !bioAvailable { return "这台设备无法使用\(bioName)，因此无法重设登录面容。" }
         if !bioAvailable && boundEmail.isEmpty {
-            return "暂时无法验证身份。请先为账户绑定电子邮件。"
+            return "无法验证身份。请先为账户设置电子邮件。"
         }
-        return mode == .rename ? "更改姓名会影响你的登录名与账户数据，请先验证你的身份。" : "重设登录面容前，请先验证你的身份。"
+        return mode == .rename ? "为保护账户安全，更改姓名前请先验证身份。" : "重设登录面容前，请先验证身份。"
     }
 
     private var verifyStep: some View {
@@ -1420,7 +1420,7 @@ struct IdentitySheet: View {
                 otpStatus = .info("验证码已发送")
                 startCountdown()
             } else if reply.error == "network" {
-                otpStatus = .error("网络连接异常。请稍后再试。")
+                otpStatus = .error("未接入互联网。请检查网络连接后重试。")
             } else {
                 otpStatus = .error(reply.message ?? "无法发送。请稍后再试。")
             }
@@ -1506,7 +1506,7 @@ struct IdentitySheet: View {
             return
         }
         guard ProfileStore.isValidName(v) else {
-            nameStatus = .error("姓名仅支持中日文、字母、数字、空格及 . - _，最长 64 字")
+            nameStatus = .error("姓名只能包含中日文、字母、数字、空格和 . - _，最多 64 个字符。")
             return
         }
         nameStatus = .success("此姓名可以使用")
@@ -1592,7 +1592,7 @@ struct IdentitySheet: View {
                 successes += 1
                 withAnimation(stepAnimation) { step = .done }
             case .failed(let message):
-                confirmStatus = .error(message.map { "更改失败：\($0)" } ?? "无法更改。请检查网络连接后重试。")
+                confirmStatus = .error(message.map { "无法更改姓名。\($0)" } ?? "无法更改。请检查网络连接后重试。")
                 failures += 1
             }
         }
