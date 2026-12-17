@@ -8,6 +8,7 @@ import SwiftUI
 
 struct ShelfView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let shelf: Shelf
 
     var body: some View {
@@ -42,6 +43,8 @@ struct ShelfView: View {
                 }
             }
             .scrollIndicators(.hidden)
+            // 长按菜单里「从想看移除」以后：那张卡淡出、后面的补上来，不是一下子跳过去（「减弱动态效果」时只淡入淡出）
+            .animation(DSMotion.adapt(DSMotion.snap, reduce: reduceMotion), value: entries.map(\.id))
             // 整页铺满（连同侧边那一列），网格留在安全区里
             .ignoresSafeArea(edges: .horizontal)
         }
@@ -91,18 +94,37 @@ struct ShelfView: View {
         }
     }
 
-    /// 空的时候告诉人下一步（F88）
+    /// 空的时候告诉人下一步（F88），再给一颗钮直接去做：去「全部影片」挑（HIG：空状态给下一步）
     @ViewBuilder private var emptyState: some View {
         switch shelf {
         case .watchlist:
-            ContentUnavailableView("还没有想看的影片", systemImage: "plus.circle",
-                                   description: Text("长按海报并选择「加入想看」，影片会显示在这里。"))
+            ContentUnavailableView {
+                Label("还没有想看的影片", systemImage: "plus.circle")
+            } description: {
+                Text("长按海报并选择「加入想看」，影片会显示在这里。")
+            } actions: {
+                browseAll
+            }
         case .continueWatching:
-            ContentUnavailableView("没有正在观看的内容", systemImage: "play.circle",
-                                   description: Text("开始观看但还没看完的电影和剧集会显示在这里。"))
+            ContentUnavailableView {
+                Label("没有正在观看的内容", systemImage: "play.circle")
+            } description: {
+                Text("开始观看但还没看完的电影和剧集会显示在这里。")
+            } actions: {
+                browseAll
+            }
         default:
             ContentUnavailableView("暂无影片", systemImage: "film",
                                    description: Text("这一类的电影和剧集会显示在这里。"))
         }
+    }
+
+    /// 「浏览全部影片」：推进全部影片那一页
+    private var browseAll: some View {
+        NavigationLink(value: Route.shelf(.all)) {
+            Text("浏览全部影片")
+        }
+        .buttonStyle(.bordered)
+        .accessibilityIdentifier("shelf-empty-browse")
     }
 }
