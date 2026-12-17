@@ -77,9 +77,16 @@ struct RequestMorphControl: View {
             case .progress: return false
             }
         }()
-        let hint: String = isSend ? "轻点两下发往请求中心" : ""
+        let hint: String = {
+            switch mode {
+            case .send: return "轻点两下发往请求中心"
+            case .request("已加入请求中心", _, true): return "轻点两下前往请求中心确认"
+            case .request("重新载入", _, true): return "轻点两下再查询一次"
+            default: return ""
+            }
+        }()
         // 旁白念「请求添加」（用户要求），语音控制说屏上的「上滑申请添加」也能按
-        let voiceLabels: [Text] = isSend ? [Text("请求添加"), Text("上滑申请添加"), Text("申请添加")] : []
+        let voiceLabels: [Text] = isSend ? [Text("请求添加"), Text("上滑请求添加")] : []
         let soften: Bool = launched && !reduceMotion
         let rise: CGFloat = -shownLift * Self.travel
         // 外面单独一层容器给测试认胶囊（用户要求的上滑发送）：同一串修饰器里再来一次 accessibilityElement 可能把里面那颗
@@ -179,7 +186,7 @@ struct RequestMorphControl: View {
         HStack(spacing: 6) {
             Image(systemName: "arrow.up")
                 .font(.subheadline.weight(.bold))
-            Text("上滑申请添加")
+            Text("上滑请求添加")
                 .font(.headline)
         }
         .foregroundStyle(Color.black)
@@ -215,7 +222,7 @@ struct RequestMorphControl: View {
 
     @ViewBuilder private var releaseHint: some View {
         if isSend && armed && !launched {
-            Text("松手即可申请")
+            Text("松手即可请求")
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(Color.white.opacity(0.8))
                 .offset(y: -8)
@@ -452,7 +459,7 @@ struct RequestProgressCard: View {
         }
         .padding(18)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("请求添加，第 \(status.step) 步，共 \(status.steps) 步：\(RequestStatus.labels[max(0, min(4, status.step - 1))])。\(trailing)。\(footnote)")
+        .accessibilityLabel("请求添加，第 \(status.step) 步，共 \(status.steps) 步：\(RequestStatus.labels[max(0, min(4, status.step - 1))])。\(spokenTrailing)。\(footnote)")
     }
 
     /// 五步的名字都是两个字的动词加对象（等待… / 最终…），在动词后面断行，五个都是整齐的两行；
@@ -476,6 +483,14 @@ struct RequestProgressCard: View {
         case .active, .done: return "\(status.pct)% Complete"
         case .failed: return "未能添加"
         case .cancelled: return "已取消"
+        }
+    }
+
+    /// 旁白念中文（卡上那行「40% Complete」是用户定的英文样子，中文旁白念出来是夹生的）
+    private var spokenTrailing: String {
+        switch status.state {
+        case .active, .done: return "已完成 \(status.pct)%"
+        case .failed, .cancelled: return trailing
         }
     }
 
@@ -639,7 +654,7 @@ struct CatalogDetailView: View {
 
     private func buttonTitle(available: Bool) -> String {
         if available { return busy ? "正在提交…" : "请求添加" }
-        return loading ? "正在查询…" : "暂时无法申请"
+        return loading ? "正在查询…" : "暂时无法请求"
     }
 
     private var metaLine: String {
@@ -883,7 +898,6 @@ enum RequestPlayback {
     }
 
     private static func playMovie(_ v: Video, model: AppModel, artwork: String?) {
-        Haptics.light()
         PlayerCoordinator.shared.play(PlayRequest(path: v.path, name: v.name, title: model.title(v),
                                                   subtitle: model.year(v).map { String($0) },
                                                   artwork: model.backgroundArtString(v) ?? artwork), model: model)
@@ -902,7 +916,6 @@ enum RequestPlayback {
         }
         var first = req(files[0])
         first.queue = files.dropFirst().map(req)
-        Haptics.light()
         PlayerCoordinator.shared.play(first, model: model)
         return nil
     }

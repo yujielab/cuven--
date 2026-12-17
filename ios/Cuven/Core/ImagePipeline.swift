@@ -31,6 +31,14 @@ enum ImageEffect: String, Hashable, Sendable {
     case bigCard
 }
 
+/// Caches/cuven-images：图片管线那份 URLCache 的目录（建不了就是 nil：交给系统放在默认的地方）
+private func imageCacheDirectory() -> URL? {
+    guard let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return nil }
+    let d = base.appendingPathComponent("cuven-images", isDirectory: true)
+    do { try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true) } catch { return nil }
+    return d
+}
+
 /// 图片：内存缓存（NSCache）+ 磁盘缓存（URLCache）+ 按显示尺寸降采样解码 —— 一屏几十张海报也不吃内存。
 actor ImagePipeline {
     static let shared = ImagePipeline()
@@ -48,7 +56,9 @@ actor ImagePipeline {
         memory.totalCostLimit = 160 << 20
         heroCache.countLimit = 24
         let cfg = URLSessionConfiguration.default
-        let cache = URLCache(memoryCapacity: 24 << 20, diskCapacity: 600 << 20)
+        // 自己一个目录：不写目录时几份 URLCache（这里、接口回包、URLCache.shared）都落在同一个默认的库里，容量小的那几份清理时
+        // 会把海报、剧照一起清掉，滑回来又要重新下载
+        let cache = URLCache(memoryCapacity: 24 << 20, diskCapacity: 600 << 20, directory: imageCacheDirectory())
         diskCache = cache
         cfg.urlCache = cache
         cfg.requestCachePolicy = .returnCacheDataElseLoad
@@ -688,14 +698,15 @@ struct LogoImage: View {
             if loadedURL == url, image != nil { return }
             LogoHDR.prepare()
             // 先取原图（字节顺带进了磁盘缓存），再判明暗（读的是缓存里的字节，不再走网络），最后走字标管线（反白 / HDR）
+            // 取不到新的这一枚：别留着上一部的字标（同一个视图换了片子时，会顶着别的片名），换成文字
             guard await ImagePipeline.shared.image(url, maxPixel: ImagePipeline.logoPixel) != nil else {
-                if !Task.isCancelled { failed = true }
+                if !Task.isCancelled { failed = true; image = nil; loadedURL = nil }
                 return
             }
             let d = await LogoTone.shared.isDark(url)
             let img = await ImagePipeline.shared.logo(url, dark: d)
             guard !Task.isCancelled else { return }
-            if let img { withAnimation(.easeOut(duration: 0.36)) { image = img }; loadedURL = url } else { failed = true }
+            if let img { withAnimation(.easeOut(duration: 0.36)) { image = img }; loadedURL = url } else { failed = true; image = nil; loadedURL = nil }
         }
     }
 }

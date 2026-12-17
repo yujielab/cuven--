@@ -304,7 +304,9 @@ final class CuvenPlayerViewModel {
         idleTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(5))
             guard let self, !Task.isCancelled else { return }
-            if self.playing, self.scrub == nil, !self.settingsOpen, self.barMorph == nil {
+            // 读屏、切换控制开着时不自己淡出：控件一藏，读屏的焦点和切换控制的扫描就落空了（HIG Accessibility）
+            let assistive = UIAccessibility.isVoiceOverRunning || UIAccessibility.isSwitchControlRunning
+            if self.playing, self.scrub == nil, !self.settingsOpen, self.barMorph == nil, !assistive {
                 self.controlsVisible = false
             }
         }
