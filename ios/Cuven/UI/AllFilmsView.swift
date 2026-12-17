@@ -25,6 +25,7 @@ import SwiftUI
 
 struct AllFilmsView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     enum Mode: String, CaseIterable, Identifiable {
         case playable, requestable
@@ -68,7 +69,7 @@ struct AllFilmsView: View {
                 .padding(.bottom, m.pageBottom)
                 .padding(.leading, insets.leading)
                 .padding(.trailing, insets.trailing)
-                .animation(.smooth(duration: 0.3), value: mode)
+                .animation(DSMotion.adapt(.smooth(duration: 0.3), reduce: reduceMotion), value: mode)
             }
             .scrollIndicators(.hidden)
             .ignoresSafeArea(edges: .horizontal)
@@ -755,7 +756,7 @@ struct CatalogRequestMenu: View {
         let st = state.status
         if item.src != "tv" && (st == nil || st?.state == .failed) {
             if basket.contains(item.catalogTitle, season: 0) {
-                Button("从请求中心拿掉", systemImage: "minus.circle") {
+                Button("从请求中心移除", systemImage: "minus.circle") {
                     if let i = basket.items.first(where: { $0.kind == .movie && $0.id == item.id }) { basket.remove(i) }
                     Haptics.selection()
                 }

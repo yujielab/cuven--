@@ -113,6 +113,8 @@ final class RequestBasket {
         var joined = 0
         var failedRecently = 0
         var refused = 0
+        /// 这一部没提交成（逐部提交时网络出错等）：留在请求篮里，可以再按一次
+        var errored = 0
     }
 
     private(set) var items: [Item] = []
@@ -200,6 +202,8 @@ final class RequestBasket {
             case "joined": out.joined += 1; answered.insert(k)
             case "failedRecently": out.failedRecently += 1; answered.insert(k)
             case "limit": out.refused += 1
+            // 没提交成的留在请求篮里（以前也从篮子里拿掉了，提示却说「已留在待确认里」）
+            case "error": out.errored += 1
             default: out.refused += 1; answered.insert(k)
             }
             if let s = i.request { RequestStore.shared.adopt(s) }

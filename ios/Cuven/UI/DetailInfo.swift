@@ -699,7 +699,7 @@ struct DetailPinnedBar: View {
             }
             Spacer(minLength: 8)
             Button(action: onPlay) {
-                Text(playTitle.count > 4 ? "播放" : playTitle)
+                Text(Self.shortPlay(playTitle))
                     .font(.headline)
                     .foregroundStyle(.white)
                     .padding(.horizontal, 22)
@@ -713,7 +713,7 @@ struct DetailPinnedBar: View {
             .disabled(playDisabled)
             // 有字标转场时「继续播放」胶囊在 0.9–1.0 这一段跟着字标一起淡入（用户要求）
             .opacity((playDisabled ? 0.5 : 1) * (progress == nil ? 1 : Self.ramp(p, from: 0.9, to: 1)))
-            // 胶囊上只写「播放」，旁白念整句（「继续看第 3 集」）
+            // 胶囊上只写短字（「播放」「继续播放」），旁白念整句（「继续播放第 3 集」）
             .accessibilityLabel(playTitle)
             .accessibilityIdentifier("detail-pinned-play")
         }
@@ -752,6 +752,14 @@ struct DetailPinnedBar: View {
             .accessibilityLabel(title)
             .accessibilityAddTraits(.isHeader)
             .accessibilityIdentifier("detail-pinned-logo")
+    }
+
+    /// 胶囊上的短字：「继续播放第 3 集」写「继续播放」、「重看第 8 集」写「重看」，别的长句写「播放」（整句旁白照念）
+    private static func shortPlay(_ t: String) -> String {
+        if t.count <= 4 { return t }
+        if t.hasPrefix("继续播放") { return "继续播放" }
+        if t.hasPrefix("重看") { return "重看" }
+        return "播放"
     }
 
     /// p 在 a…b 之间从 0 平滑升到 1（smoothstep），外面是 0 / 1
