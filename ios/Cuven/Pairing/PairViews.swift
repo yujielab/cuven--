@@ -508,7 +508,12 @@ struct PairScanSheet: View {
         let far = peeked?.near?.level == "foreign" || farRequired
         if far {
             // 不在同一个国家或地区：第一下只是亮出确认，第二下（隔一会儿，防连点）才批准
-            guard let at = farArmedAt else { farArmedAt = Date(); Haptics.light(); return }
+            guard let at = farArmedAt else {
+                farArmedAt = Date(); Haptics.light()
+                // 旁白：按钮的字换了，焦点没动不会重读，说一句要再点一次
+                UIAccessibility.post(notification: .announcement, argument: "这台设备和你不在同一个国家或地区。确认它就在你面前，再轻点一次即可登录。")
+                return
+            }
             guard Date().timeIntervalSince(at) > 0.6 else { return }
         }
         confirmError = nil

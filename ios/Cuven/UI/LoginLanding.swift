@@ -401,8 +401,10 @@ private struct LandingLink: View {
             .padding(.horizontal, 12)
             .frame(height: height)
             .contentShape(Rectangle())
+            .contentShape(.hoverEffect, Capsule())
         }
         .buttonStyle(LandingLinkStyle())
+        .hoverEffect(.highlight)
         .accessibilityLabel("还没有账户？申请早期访问")
     }
 }
@@ -434,8 +436,10 @@ private struct LandingButton: View {
                 .padding(.horizontal, 20)
                 .frame(width: width, height: height)
                 .contentShape(Capsule())
+                .contentShape(.hoverEffect, Capsule())
         }
         .buttonStyle(LandingButtonStyle(primary: primary))
+        .hoverEffect(.highlight)
     }
 }
 
