@@ -361,7 +361,7 @@ private struct SearchContent: View {
     @ViewBuilder private func allResults(_ q: String, movies: [Video], shows: [Series], seriesFirst: Bool, _ metrics: DSMetrics) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             // 不写「N 个结果」（用户要求全局去掉影片计数）
-            Text("“\(q)”的搜索结果")
+            Text("「\(q)」的搜索结果")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, metrics.margin)
