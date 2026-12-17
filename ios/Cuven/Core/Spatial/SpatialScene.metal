@@ -420,31 +420,6 @@ kernel void ss_upsample(texture2d<float, access::read> low [[texture(0)]],
     out.write(float4(dsum / max(wsum, 1e-6), 0.0, 0.0, 1.0), gid);
 }
 
-/// 边缘吸附（照 One Shot 3D Photography）：3 × 3 里深度差得多的格子，吸到近的或远的那一面（偏向近的：混色的边跟着前景走）。
-/// 上采样的平均会在边上造出「半截深度」，渲染出来就是橡皮一样拉长的墙和漂浮的碎点
-kernel void ss_snap(texture2d<float, access::read> src [[texture(0)]],
-                    texture2d<float, access::write> dst [[texture(1)]],
-                    uint2 gid [[thread_position_in_grid]]) {
-    int w = int(src.get_width());
-    int h = int(src.get_height());
-    if (int(gid.x) >= w || int(gid.y) >= h) return;
-    float d = src.read(gid).r;
-    float mn = d;
-    float mx = d;
-    for (int j = -1; j <= 1; j++) {
-        for (int i = -1; i <= 1; i++) {
-            float v = src.read(uint2(clamp(int(gid.x) + i, 0, w - 1), clamp(int(gid.y) + j, 0, h - 1))).r;
-            mn = min(mn, v);
-            mx = max(mx, v);
-        }
-    }
-    float range = mx - mn;
-    if (range > 0.05) {
-        d = (d - mn) / range > 0.4 ? mx : mn;
-    }
-    dst.write(float4(d, 0.0, 0.0, 1.0), gid);
-}
-
 /// 背景层的种子：这一格的颜色（4 次双线性取样平均）+ 它算不算背景（a：1 是背景，0 是要补的前景）
 kernel void ss_bg_seed(texture2d<float, access::sample> Y [[texture(0)]],
                        texture2d<float, access::sample> C [[texture(1)]],
@@ -711,17 +686,29 @@ static float4 ss_shade(float2 q, constant SSDraw &D,
     float2 u = ss_source(q, lo, D);
     float wHit = ss_dep(depth, u, D);
 
-    // 3. 落在断层的墙上吗：沿视差方向前后各一格高分辨率深度，差多少、这一刻两边被拉开几个像素
+    // 3. 落在断层的墙上吗：按深度的二维梯度（任意方向的陡坡）判，断层两边的深度沿梯度法线 ±2 格取，
+    //    这一刻两边被拉开几个像素按整个断层的落差算。
+    //    以前只沿视差方向看前后各 1 格：斜边上台阶的横段那几行两头落在同一侧、判不出墙，那一行被拉成一根横线（拉丝）
     float2 h = D.head.xy * float2(1.0, D.flags.z);
     float hl = length(h);
     float2 dir = hl > 1e-5 ? h / hl : float2(1.0, 0.0);
-    float2 dd = dir / float2(depth.get_width(), depth.get_height());
+    float2 texel = 1.0 / float2(depth.get_width(), depth.get_height());
+    float2 dd = dir * texel;
     float dPlus = ss_dep(depth, u + dd, D);
     float dMinus = ss_dep(depth, u - dd, D);
-    float jump = fabs(dPlus - dMinus);
-    float apart = jump * hl * D.shape.x * length(dir * D.view.xy)
-                + jump * fabs(D.shape.z * D.head.z) * D.shape.w * length((u - 0.5) * D.view.xy);
-    float wall = smoothstep(D.march.z, D.march.w, apart) * smoothstep(0.02, 0.06, jump);
+    float gx = 0.5 * (ss_dep(depth, u + float2(texel.x, 0.0), D) - ss_dep(depth, u - float2(texel.x, 0.0), D));
+    float gy = 0.5 * (ss_dep(depth, u + float2(0.0, texel.y), D) - ss_dep(depth, u - float2(0.0, texel.y), D));
+    float gm = length(float2(gx, gy));
+    // 法线（格子空间，指向近的那一面）
+    float2 nrm = gm > 1e-6 ? float2(gx, gy) / gm : dir;
+    float dA = ss_dep(depth, u + nrm * 2.0 * texel, D);
+    float dB = ss_dep(depth, u - nrm * 2.0 * texel, D);
+    float dN = max(max(dA, dB), wHit);
+    float dF = min(min(dA, dB), wHit);
+    float drop = dN - dF;
+    float apart = drop * hl * D.shape.x * length(dir * D.view.xy)
+                + drop * fabs(D.shape.z * D.head.z) * D.shape.w * length((u - 0.5) * D.view.xy);
+    float wall = smoothstep(D.march.z, D.march.w, apart) * smoothstep(0.02, 0.06, 2.0 * gm);
 
     if (D.view.w > 0.5) {
         return float4(mix(float3(wHit), float3(wHit) * float3(0.55, 0.75, 1.0), wall), wHit);
@@ -742,7 +729,7 @@ static float4 ss_shade(float2 q, constant SSDraw &D,
         }
         float3 fill = color.sample(ssLinear, ub, level(0)).rgb;
         // 再找真实的画面：这个洞里该是「断层远那一边」那一层，它要是没被挡住会在 l = source(q, d远)。
-        // 断层的边就在撞到的那一点 u（墙上）：照着边把 l 镜像过去（2u − l）= 紧挨着边、远那一侧的真实画面。
+        // 断层的边就在撞到的那一点 u 旁边（墙上，下面沿法线找准）：照着边 e 把 l 镜像过去（2e − l）= 紧挨着边、远那一侧的真实画面。
         // 这个对应只和层里的位置有关、和头在哪无关：补出来的纹理跟着那一层一起走，不会从轮廓边上「流」出来
         // （验证台上按头的位置一行行叠起来看过：以前按这一刻拉开的量平移复制，洞里的纹理比背景走得快）。
         // 镜像点撞到别的东西（深度和远侧对不上）就沿着边再往外找：1.5、2 倍。
@@ -750,11 +737,21 @@ static float4 ss_shade(float2 q, constant SSDraw &D,
         float dfar = ss_pin(plateau.sample(ssLinear, u, level(0)).g * k, ws, u);
         float2 l = ss_source(q, dfar, D);
         float2 band = (dMinus > dPlus ? 1.5 : -1.5) * dd;
+        // 断层的边按深度的「半高等值线」定（双线性插值在格子之间是平滑的），沿法线二分找到边上那一点当镜像的中心：
+        // 不跟着格子走台阶，镜像出来的也不再逐行跳（拉丝）
+        float mid = 0.5 * (dN + dF);
+        float2 ea = u - nrm * 2.0 * texel;
+        float2 eb = u + nrm * 2.0 * texel;
+        for (int i = 0; i < 6; i++) {
+            float2 em = 0.5 * (ea + eb);
+            if (ss_dep(depth, em, D) > mid) { eb = em; } else { ea = em; }
+        }
+        float2 e = 0.5 * (ea + eb);
         float best = 0.0;
         float3 bestRgb = fill;
         for (int c = 0; c < 3; c++) {
             float mult = c == 0 ? 1.0 : (c == 1 ? 1.5 : 2.0);
-            float2 m = u + (u - l) * mult + band;
+            float2 m = e + (e - l) * mult + band;
             float inside = (m.x >= 0.0 && m.x <= 1.0 && m.y >= 0.0 && m.y <= 1.0) ? 1.0 : 0.0;
             float mv = (1.0 - smoothstep(0.05, 0.12, fabs(ss_dep(depth, m, D) - dfar))) * inside;
             if (mv > best + 0.15) {
@@ -763,10 +760,25 @@ static float4 ss_shade(float2 q, constant SSDraw &D,
             }
         }
         // 离边越远越多用推拉补的（镜像出来的结构离边远了就不像了）；紧挨着洞边全用镜像（那里和真实背景接得上，没有缝）
-        float dist = length((l - u) * D.view.xy);
+        float dist = length((l - e) * D.view.xy);
         float nearPx = 0.04 * D.view.x;
         float wm = best * (1.0 - smoothstep(nearPx, 0.16 * D.view.x, dist)) * (1.0 - 0.08 * smoothstep(0.0, nearPx, dist));
-        rgb = mix(rgb, mix(fill, bestRgb, wm), wall);
+        float3 behind = mix(fill, bestRgb, wm);
+        // 5. 前景的轮廓：这一点要是前景，它在前景那一层的 uf；那里的深度过了半高就算前景（覆盖率，平滑过渡）。
+        //    轮廓跟着等值线走（亚格子精度），不按「墙」的格子走台阶；前景边上的颜色也按抠图去掉旧背景
+        float2 uf = ss_source(q, dN, D);
+        float dl = 0.15 * max(drop, 1e-3);
+        float df = ss_dep(depth, uf, D);
+        float cov = drop > 0.05 * k ? smoothstep(mid - dl, mid + dl, df) : 0.0;
+        if (cov > 0.001) {
+            float3 fgc = ss_video_ext(Y, C, glow, uf, D);
+            float pullF = hl * D.shape.x * length(dir * D.view.xy) * 1280.0 / max(D.view.x, 1.0);
+            fgc = ss_matte(fgc, uf, df, dd, pullF, k, Y, C, depth, D);
+            behind = mix(behind, fgc, cov);
+        }
+        rgb = mix(rgb, behind, wall);
+        // 看见的那一面的深度（超采样按它判轮廓）：墙上按覆盖率在前景、背景之间
+        wHit = mix(wHit, mix(dF, dN, cov), wall);
     }
     return float4(rgb, wHit);
 }
