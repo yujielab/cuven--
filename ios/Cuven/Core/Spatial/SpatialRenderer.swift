@@ -793,6 +793,15 @@ final class SpatialRenderer {
     private var mattes: [OpticsMatte] = []
     /// Lite：人够大才跳出来（远处的小人不跳）；按时间渐变，抠图时有时无也不一闪一闪
     private var popEase: Float = 0
+    /// Lite 的通用主体（飞机、车、动物……）：自己一路，慢于帧率
+    private let subjects: OpticsSubjects
+    private var subjectResults: [OpticsSubject] = []
+    private var subjectInflight = false
+    private var subjectSubmitted = -Double.infinity
+    private var subjectLatency = 0.08
+    private var subjectFailures = 0
+    private var subjectOff = false
+    private var subjectEase: Float = 0
     private var modelReady = false
     private weak var player: AVPlayer?
     private weak var item: AVPlayerItem?
@@ -853,6 +862,7 @@ final class SpatialRenderer {
         self.style = style
         depth = SpatialDepth(gpu: gpu)
         matter = OpticsMatter(gpu: gpu)
+        subjects = OpticsSubjects(gpu: gpu)
         layer.device = gpu.device
         layer.framebufferOnly = true
         layer.isOpaque = true
@@ -1009,6 +1019,8 @@ final class SpatialRenderer {
         }
         if style == .lite {
             submitMatte(now: now, at: t, throttled: thermal == .serious)
+            // 通用主体：设备热了不跑
+            if thermal.rawValue < ProcessInfo.ThermalState.serious.rawValue { submitSubject() }
             guard index != nil, let shown = frames.first else { return }
             // 抠图还没好（刚打开、刚拖过进度条）也先画：框和分隔线照常，人等抠图到了再盖上来
             if phase != .live { phase = .live }
@@ -1018,7 +1030,11 @@ final class SpatialRenderer {
                 let target: Float = m.area > 0.012 ? 1 : (m.area < 0.006 ? 0 : (popEase > 0.5 ? 1 : 0))
                 popEase += (target - popEase) * Float(1 - exp(-max(0, dt) / 0.25))
             }
-            if drawLite(shown, matte: m, bounds: bounds, scale: scale) {
+            let sub = subjectFor(shown.pts)
+            // 主体：占画面 0.4% 以上、一半以下才算（太小看不清，太大多半是整片背景），按时间渐变
+            let subTarget: Float = sub.map { $0.area > 0.004 && $0.area < 0.5 ? 1 : 0 } ?? 0
+            subjectEase += (subTarget - subjectEase) * Float(1 - exp(-max(0, dt) / 0.2))
+            if drawLite(shown, matte: m, subject: sub, bounds: bounds, scale: scale) {
                 reportDraws += 1
             }
             adapt(now)
@@ -1217,12 +1233,78 @@ final class SpatialRenderer {
         }
     }
 
+    /// Lite 的通用主体：挑最新取到、还没交过的那一帧（它慢，挑新的才赶得上显示）
+    private func submitSubject() {
+        guard !subjectOff, !subjectInflight, let job = frames.last, job.pts > subjectSubmitted + 0.0005 else { return }
+        subjectInflight = true
+        subjectSubmitted = job.pts
+        let gen = generation
+        let started = CACurrentMediaTime()
+        subjects.run(job.buffer, pts: job.pts, crop: crop) { [weak self] r in
+            Task { @MainActor [weak self] in self?.finishedSubject(r, generation: gen, started: started) }
+        }
+    }
+
+    private func finishedSubject(_ r: OpticsSubject?, generation gen: Int, started: CFTimeInterval) {
+        subjectInflight = false
+        guard gen == generation else { return }
+        guard let r else {
+            subjectFailures += 1
+            // 这台设备上跑不了（或者一直出错）：只剩人像那一路
+            if subjectFailures >= 10 {
+                subjectOff = true
+                Perf.log("optics lite: subject masks off")
+            }
+            return
+        }
+        subjectFailures = 0
+        subjectLatency = subjectLatency * 0.8 + (CACurrentMediaTime() - started) * 0.2
+        subjectResults.append(r)
+        if subjectResults.count > 6 { subjectResults.removeFirst(subjectResults.count - 6) }
+    }
+
+    /// 这一帧的主体抠图，和要平移多少（画面坐标）：这一帧有就直接用；没有就拿前后两张按重心插出主体挪到哪，
+    /// 只有前面的就按前两张的速度往前推（最多推 0.25 秒）
+    private func subjectFor(_ pts: Double) -> (texture: any MTLTexture, shift: SIMD2<Float>, area: Float)? {
+        guard !subjectResults.isEmpty else { return nil }
+        let before = subjectResults.last { $0.pts <= pts + 0.004 }
+        let after = subjectResults.first { $0.pts > pts + 0.004 }
+        if let b = before, pts - b.pts < 0.012 {
+            return b.texture.map { ($0, .zero, b.area) }
+        }
+        if let b = before, let a = after, a.pts - b.pts < 0.35 {
+            let k = Float((pts - b.pts) / max(0.001, a.pts - b.pts))
+            let c = b.center + (a.center - b.center) * k
+            // 离得近的那一张平移过去；没认出主体的那一张不用
+            if k < 0.5, let tb = b.texture { return (tb, c - b.center, b.area) }
+            if let ta = a.texture { return (ta, c - a.center, a.area) }
+            if let tb = b.texture { return (tb, c - b.center, b.area) }
+            return nil
+        }
+        if let b = before, pts - b.pts < 0.25, let tb = b.texture {
+            var shift = SIMD2<Float>(0, 0)
+            if let i = subjectResults.lastIndex(where: { $0.pts == b.pts }), i > 0 {
+                let p = subjectResults[i - 1]
+                if p.texture != nil, b.pts - p.pts < 0.35, b.pts - p.pts > 0.001 {
+                    let v = (b.center - p.center) / Float(b.pts - p.pts) * Float(pts - b.pts)
+                    shift = SIMD2(max(-0.15, min(0.15, v.x)), max(-0.15, min(0.15, v.y)))
+                }
+            }
+            return (tb, shift, b.area)
+        }
+        if let a = after, a.pts - pts < 0.1, let ta = a.texture {
+            return (ta, .zero, a.area)
+        }
+        return nil
+    }
+
     private func finishedMatte(_ m: OpticsMatte?, generation gen: Int, started: CFTimeInterval) {
         inflight = max(0, inflight - 1)
         guard gen == generation, let m else { return }
         reportDepths += 1
         latency = latency * 0.8 + (CACurrentMediaTime() - started) * 0.2
-        lookahead = min(0.12, max(0.04, latency * 1.4 + 0.02))
+        // 往前取多少：人像、通用主体里慢的那一路做完时这一帧还没显示
+        lookahead = min(0.18, max(0.04, max(latency, subjectOff ? 0 : subjectLatency) * 1.3 + 0.02))
         mattes.append(m)
         // 正在显示的那张到往前取的几张都要留着（纹理 8 张轮流用，留 5 张不会被改写）
         if mattes.count > 5 { mattes.removeFirst(mattes.count - 5) }
@@ -1277,6 +1359,8 @@ final class SpatialRenderer {
         results.removeAll()
         mattes.removeAll()
         matter.reset()
+        subjectResults.removeAll()
+        subjectSubmitted = -.infinity
         generation += 1
         lastSubmitted = -.infinity
         lastFetched = -.infinity
@@ -1381,10 +1465,12 @@ final class SpatialRenderer {
         var crop: SIMD4<Float>
         var flags: SIMD4<Float>
         var extra: SIMD4<Float>
+        var subject: SIMD4<Float>
     }
 
     /// Cuven Optics Lite：框里的画面（上下各缩进一截）+ 两条分隔线，人按抠图整个盖在上面（伸进黑边、压过分隔线）
-    private func drawLite(_ f: Frame, matte m: OpticsMatte?, bounds: CGRect, scale: CGFloat) -> Bool {
+    private func drawLite(_ f: Frame, matte m: OpticsMatte?, subject sub: (texture: any MTLTexture, shift: SIMD2<Float>, area: Float)?,
+                          bounds: CGRect, scale: CGFloat) -> Bool {
         guard let color, let pipeline = gpu.lite(layer.pixelFormat), let planes = gpu.planes(of: f.buffer, tenBit: color.tenBit),
               let flat else { return false }
         let px = scale * Self.renderLevels[renderLevel]
@@ -1412,12 +1498,14 @@ final class SpatialRenderer {
                        range: color.range, toR: color.toR, toG: color.toG, toB: color.toB,
                        crop: cr,
                        flags: SIMD4(m == nil ? 0 : 1, 0, minify, popEase),
-                       extra: SIMD4(Float(0.25 / fit.width), Float(0.25 / fit.height), 0, 0))
+                       extra: SIMD4(Float(0.25 / fit.width), Float(0.25 / fit.height), 0, 0),
+                       subject: SIMD4(sub == nil ? 0 : 1, sub?.shift.x ?? 0, sub?.shift.y ?? 0, subjectEase))
         enc.setRenderPipelineState(pipeline)
         enc.setFragmentBytes(&d, length: MemoryLayout<SSLite>.stride, index: 0)
         enc.setFragmentTexture(planes.y, index: 0)
         enc.setFragmentTexture(planes.c, index: 1)
         enc.setFragmentTexture(m?.texture ?? flat, index: 2)
+        enc.setFragmentTexture(sub?.texture ?? flat, index: 3)
         enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         enc.endEncoding()
         let holders = planes.holders

@@ -46,7 +46,7 @@ enum ParallaxMode: String, CaseIterable, Identifiable {
     var blurb: String {
         switch self {
         case .immersion: "舒适光学系统 + 深度分层（前置摄像头）"
-        case .lite: "分隔线假 3D：人跳出画框（不开摄像头）"
+        case .lite: "分隔线假 3D：人和飞机、车等主体跳出画框（不开摄像头）"
         }
     }
 }
@@ -559,8 +559,32 @@ struct ParallaxOptions: View {
         }
         Toggle("左右反向", isOn: Binding(get: { settings.invertX }, set: { settings.invertX = $0 }))
         Toggle("上下反向", isOn: Binding(get: { settings.invertY }, set: { settings.invertY = $0 }))
-        Section("深度分层") {
-            Toggle("深度分层", isOn: Binding(get: { settings.spatial }, set: { settings.spatial = $0 }))
+        // 效果二选一（用户要求「允许手动启用 舒适光学系统」）：深度分层，或者手动用舒适光学系统（不分层、不要模型）。
+        // 选了深度分层但模型还没下载 / 这一集开不了时，照样自动退回舒适光学系统
+        Picker(selection: Binding(get: { settings.spatial }, set: { settings.spatial = $0 })) {
+            VStack {
+                Text("深度分层")
+                Text("按画面远近把前景、背景分开（要下载深度模型）")
+            }
+            .tag(true)
+            VStack {
+                Text("舒适光学系统")
+                Text("按你的瞳孔和眼睛离屏幕的远近，整幅画面像隔窗看出去")
+            }
+            .tag(false)
+        } label: {
+            Text("效果")
+        }
+        .pickerStyle(.inline)
+        if settings.spatial {
+            depthModel
+        }
+    }
+
+    /// 深度模型：下载、准备、删除；显示深度图
+    @ViewBuilder
+    private var depthModel: some View {
+        Section("深度模型") {
             switch store.state {
             case .ready:
                 Toggle("显示深度图", isOn: Binding(get: { settings.showDepth }, set: { settings.showDepth = $0 }))
@@ -780,6 +804,11 @@ struct ParallaxMovieScreen: View {
         .persistentSystemOverlays(.hidden)
         .onChange(of: tracker.status) { maybeComfortHint() }
         .onChange(of: spatial.mode) { maybeComfortHint() }
+        // 手动换成舒适光学系统：再提一次那句说明
+        .onChange(of: settings.spatial) {
+            if !settings.spatial { comfortHintShown = false }
+            maybeComfortHint()
+        }
         .onAppear { scheduleHide() }
         .onDisappear { hideTask?.cancel() }
     }
