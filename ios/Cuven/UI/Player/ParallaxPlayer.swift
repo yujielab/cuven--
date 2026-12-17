@@ -1541,8 +1541,11 @@ final class ParallaxPlayerHost {
         vc.addChild(h)
         h.view.frame = vc.view.bounds
         h.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        // 进来时从黑里淡入（系统播放器那一层已经放开，底下本来就是黑的）；只动透明度，播放器的交接不变。退出照旧立即拿掉
+        h.view.alpha = 0
         vc.view.addSubview(h.view)
         h.didMove(toParent: vc)
+        UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) { h.view.alpha = 1 }
         host = h
         button?.isHidden = true
         onActiveChange?(true)
