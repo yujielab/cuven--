@@ -1165,15 +1165,21 @@ final class AppModel {
     /// 第一轮还在查的时候，还没查到的那一部后面先不放——查到了再往后接，不会插进已经滑过的位置；
     /// 一轮查完以后，这次没问成的先跳过（下次再问）
     var showcaseMovies: [Video] {
+        let order = showcaseOrder, known = trailerKnown, done = trailerScanDone
+        // 探索每次重画都要读一遍（exploreMovies 先算它才看自己的缓存）：片库、预告片索引、查没查完都没变就给上次的
+        if let c = showcaseMoviesCache, c.version == showcaseOrderVersion, c.done == done, c.known == known { return c.list }
         var out: [Video] = []
-        for v in showcaseOrder {
-            guard let has = trailerKnown[v.path] else {
-                if trailerScanDone { continue } else { break }
+        for v in order {
+            guard let has = known[v.path] else {
+                if done { continue } else { break }
             }
             if has { out.append(v) }
         }
+        showcaseMoviesCache = (showcaseOrderVersion, done, known, out)
         return out
     }
+
+    @ObservationIgnored private var showcaseMoviesCache: (version: Int, done: Bool, known: [String: Bool], list: [Video])?
 
     // MARK: 探索（标签栏第二格，以前叫「资料库」）的顺序
 
@@ -1607,6 +1613,10 @@ final class AppModel {
     /// 主页最底下那两排横着走的 16:9 卡（用户要求照 Apple TV+ 那一页的结尾：横版、带片名字标）：最新入库的电影，
     /// Apple 带片名排版的 16:9 成品图优先（字标印在图上，排得最好看）；没有就用无字背景 + 字标；两样都没有的不放。最多 limit 张
     func finaleTiles(limit: Int = 24) -> [FinaleTile] {
+        memoized("finale-\(limit)", art: true) { computeFinaleTiles(limit: limit) }
+    }
+
+    private func computeFinaleTiles(limit: Int) -> [FinaleTile] {
         var out: [FinaleTile] = []
         for v in movies {
             let a = appleArt(v), m = meta(v)
@@ -1624,6 +1634,10 @@ final class AppModel {
 
     /// 主页「精选剧集」：评分 6 分以上、有海报也有剧照的剧，评分高的在前（同分的新的在前）；同一部剧的几季只出一次
     func featuredSeries(limit: Int = .max) -> [Series] {
+        memoized("featured-series-\(limit)") { computeFeaturedSeries(limit: limit) }
+    }
+
+    private func computeFeaturedSeries(limit: Int) -> [Series] {
         var list: [(series: Series, rating: Double, year: String)] = []
         for s in series {
             let m = seriesMetas[s.path]
@@ -1712,6 +1726,10 @@ final class AppModel {
 
     /// 片库里的类型（电影 + 剧集都算），片子多的在前：搜索页「浏览」的格子
     var genres: [(name: String, count: Int)] {
+        memoized("genres") { computeGenres() }
+    }
+
+    private func computeGenres() -> [(name: String, count: Int)] {
         var n: [String: Int] = [:]
         for v in movies { for g in meta(v)?.genres ?? [] { n[g, default: 0] += 1 } }
         for s in series { for g in seriesMetas[s.path]?.genres ?? [] { n[g, default: 0] += 1 } }
@@ -1787,7 +1805,7 @@ final class AppModel {
     }
 
     /// 全部剧集，一部一张卡（剧集表的顺序：最新入库的在前）
-    var uniqueSeries: [Series] { uniqueShows(series) }
+    var uniqueSeries: [Series] { memoized("unique-series") { uniqueShows(series) } }
 
     // MARK: 主页的分区：今年、去年的电影和剧集，然后四个大类
 
@@ -1997,6 +2015,10 @@ final class AppModel {
 
     /// 首页只出有字标的剧集（与网页版同一条规矩）；先挑有字标的再去重，同一部剧一张卡
     var homeSeries: [Series] {
+        memoized("home-series") { computeHomeSeries() }
+    }
+
+    private func computeHomeSeries() -> [Series] {
         uniqueShows(series.filter { s in
             guard let m = seriesMetas[s.path], let logo = m.logo, !logo.isEmpty else { return false }
             return m.hasArt || !(m.backdrop ?? "").isEmpty
