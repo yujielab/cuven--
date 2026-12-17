@@ -67,9 +67,10 @@ struct SSDraw {
     float4 toR;
     float4 toG;
     float4 toB;
-    float4 flags;   // x 暗边多深, y 1：片源比屏幕大（4 点取样）, z 上下方向的视差系数, w 没用
+    float4 flags;   // x 暗边多深, y 1：片源比屏幕大（4 点取样）, z 上下方向的视差系数, w 边上向内渐进模糊的带宽（像素，0：不糊）
     float4 extra;   // x、y 一个屏幕像素在片源里的 1/4（4 点取样的偏移）, z 框外柔光多亮, w 柔光往外淡得多快
     float4 crop;    // 片源里真正的画面（去掉烧进去的黑边）：x、y、宽、高（0…1）
+    float4 fovea;   // 注视点渲染：x、y 注视点（像素），z 全清晰的半径，w 降到最低的半径（像素；w ≤ z：不降）
 };
 
 struct SSVertexOut {
@@ -733,12 +734,19 @@ static float3 ss_matte(float3 c, float2 u, float wHit, float2 dd, float pull, fl
     return mix(c, clean, km);
 }
 
-/// 画面框里的一个点（rgb + 看见的那个面的深度）
+/// 注视点渲染（照 Vision Pro 的做法）：看着的那一块全清晰；往外沿视差找面的步数慢慢减到 45%，断层边上也不再多取 4 个子像素。
+/// 视线校准过跟着眼睛走，没有就在画面中间（固定注视点）；余光里看不出差别，GPU 省下来、少发热
+static float ss_fovea(float2 px, constant SSDraw &D) {
+    if (D.fovea.w <= D.fovea.z) { return 1.0; }
+    return mix(1.0, 0.45, smoothstep(D.fovea.z, D.fovea.w, length(px - D.fovea.xy)));
+}
+
+/// 画面框里的一个点（rgb + 看见的那个面的深度）。fov：注视点那边的权重（1 全清晰）
 static float4 ss_shade(float2 q, constant SSDraw &D,
                        texture2d<float, access::sample> Y, texture2d<float, access::sample> C,
                        texture2d<float, access::sample> depth, texture2d<float, access::sample> back,
                        texture2d<float, access::sample> color, texture2d<float, access::sample> range,
-                       texture2d<float, access::sample> glow, texture2d<float, access::sample> plateau) {
+                       texture2d<float, access::sample> glow, texture2d<float, access::sample> plateau, float fov) {
     float k = D.head.w;
     if (k < 0.001) {
         // 深度还没好：整张当最远的一层（= 窗户效果）
@@ -750,7 +758,7 @@ static float4 ss_shade(float2 q, constant SSDraw &D,
     float ws = D.shape.y * k;
     float top = max(min(1.0, mm.r + 0.03), min(1.0, ws + 0.02));
     float bottom = max(0.0, min(mm.g - 0.03, ws - 0.02));
-    int steps = clamp(int(ceil(D.march.x * (top - bottom))), 2, 64);
+    int steps = clamp(int(ceil(D.march.x * (top - bottom) * fov)), 2, 64);
     float hi = top;
     float lo = top;
     float f0 = ss_dep(depth, ss_source(q, top, D), D) - top;
@@ -896,22 +904,39 @@ fragment float4 ss_scene(SSVertexOut in [[stage_in]],
                          texture2d<float, access::sample> soft [[texture(8)]]) {
     float2 q = (in.position.xy - D.rect.xy) / D.rect.zw;
     bool outside = q.x < 0.0 || q.x > 1.0 || q.y < 0.0 || q.y > 1.0;
+    float fov = ss_fovea(in.position.xy, D);
     float4 res;
     if (outside) {
         res = float4(D.view.w > 0.5 ? float3(0.0) : ss_ambient(q, glow, soft, D), -1.0);
     } else {
-        res = ss_shade(q, D, Y, C, depth, back, color, range, glow, plateau);
+        res = ss_shade(q, D, Y, C, depth, back, color, range, glow, plateau, fov);
     }
-    // 5. 前景的边（2 × 2 像素块里看见的深度差得多）：再取 4 个子像素（旋转网格）平均，轮廓不再一级一级
+    // 5. 前景的边（2 × 2 像素块里看见的深度差得多）：再取 4 个子像素（旋转网格）平均，轮廓不再一级一级。
+    //    只在注视点那一块做（余光里看不出来，这一步最贵）
     float edge = fwidth(res.a);
-    if (!outside && edge > 0.04) {
+    if (!outside && edge > 0.04 && fov > 0.8) {
         float2 px = 1.0 / D.rect.zw;
         float3 acc = res.rgb;
-        acc += ss_shade(q + float2(0.375, 0.125) * px, D, Y, C, depth, back, color, range, glow, plateau).rgb;
-        acc += ss_shade(q + float2(-0.125, 0.375) * px, D, Y, C, depth, back, color, range, glow, plateau).rgb;
-        acc += ss_shade(q + float2(-0.375, -0.125) * px, D, Y, C, depth, back, color, range, glow, plateau).rgb;
-        acc += ss_shade(q + float2(0.125, -0.375) * px, D, Y, C, depth, back, color, range, glow, plateau).rgb;
+        acc += ss_shade(q + float2(0.375, 0.125) * px, D, Y, C, depth, back, color, range, glow, plateau, fov).rgb;
+        acc += ss_shade(q + float2(-0.125, 0.375) * px, D, Y, C, depth, back, color, range, glow, plateau, fov).rgb;
+        acc += ss_shade(q + float2(-0.375, -0.125) * px, D, Y, C, depth, back, color, range, glow, plateau, fov).rgb;
+        acc += ss_shade(q + float2(0.125, -0.375) * px, D, Y, C, depth, back, color, range, glow, plateau, fov).rgb;
         res.rgb = acc * 0.2;
+    }
+    // 6. 边上向内渐进的模糊（照 visionOS 窗口的边）：越靠近画面框的边越糊、越暗，画面像陷在一扇有厚度的窗后面；
+    //    头一挪、边上镜像延伸出来的那一条也藏进去了。糊的那张就是框外柔光用的两张小图（已经模糊好），只多取两次
+    if (!outside && D.flags.w > 0.5 && D.view.w < 0.5) {
+        float2 a = in.position.xy - D.rect.xy;
+        float2 b = D.rect.xy + D.rect.zw - in.position.xy;
+        float e = min(min(a.x, a.y), min(b.x, b.y));
+        float t = 1.0 - smoothstep(0.0, D.flags.w, e);
+        if (t > 0.0) {
+            float2 ug = clamp(ss_source(q, 0.0, D), 0.0, 1.0);
+            float3 near = ss_glow(glow, ug);
+            float3 far = soft.sample(ssLinear, ug, level(0)).rgb;
+            float3 blurred = mix(near, far, smoothstep(0.5, 1.0, t));
+            res.rgb = mix(res.rgb, blurred, smoothstep(0.0, 0.75, t)) * (1.0 - 0.28 * t * t);
+        }
     }
     float shade = outside ? 1.0 : ss_frame(in.position.xy, D);
     return float4(res.rgb * shade, 1.0);

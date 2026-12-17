@@ -109,6 +109,8 @@ struct SSDraw {
     var flags: SIMD4<Float>
     var extra: SIMD4<Float>
     var crop: SIMD4<Float>
+    /// 注视点渲染：注视点（像素）、全清晰的半径、降到最低的半径（和 SpatialScene.metal 的 SSDraw.fovea 一一对应）
+    var fovea: SIMD4<Float>
 }
 
 /// 片源的 YUV 怎么换成 RGB
@@ -1125,6 +1127,8 @@ final class SpatialRenderer {
     /// 视线落在屏幕哪（0…1；HeadTracker 的 gazeForRender，盯着一处看时才有）和上一次画的时候画面框在屏幕里的位置（0…1）
     private var gazeView: CGPoint?
     private var fitNorm: CGRect?
+    /// 眼睛这会儿看着屏幕哪（0…1；不管盯没盯住）：注视点渲染跟着它，没有就在画面中间
+    private var lookView: CGPoint?
     private var flat: (any MTLTexture)?
     private var reportStart: CFTimeInterval = 0
     private var reportDepths = 0
@@ -1267,8 +1271,9 @@ final class SpatialRenderer {
 
     /// 显示链的一帧：取帧、排深度、画。head：头的偏移（已按设置反过向），closeness：凑近多少（1 − 远近），amount：视差量
     func tick(host: CFTimeInterval, dt: CFTimeInterval, frame: CFTimeInterval, head: CGPoint, closeness: CGFloat, amount: CGFloat,
-              debug: Bool, bounds: CGRect, scale: CGFloat, gaze: CGPoint? = nil) {
+              debug: Bool, bounds: CGRect, scale: CGFloat, gaze: CGPoint? = nil, look: CGPoint? = nil) {
         gazeView = gaze
+        lookView = look
         guard modelReady, let output else { return }
         if frame > 0.002, frame < 0.1, abs(frame - frameDuration) > 0.0005 {
             frameDuration = frame
@@ -1581,15 +1586,26 @@ final class SpatialRenderer {
         // 「墙」：断层两边这一刻被拉开多少才换成补的背景（按画面宽度算：验证台上 1280 宽时 1.2 … 4 像素；
         // 更窄的缝照常连着，看不出来）
         let wallScale = Float(fit.width) / 1280
+        // 注视点渲染（照 Vision Pro）：视线校准过就跟着眼睛（全清晰的一圈小一点），没有就在画面中间（固定注视点，圈大一点）
+        let longest = Float(max(pixels.width, pixels.height))
+        let fovea: SIMD4<Float>
+        if let g = lookView {
+            fovea = SIMD4(Float(g.x * pixels.width), Float(g.y * pixels.height), 0.2 * longest, 0.55 * longest)
+        } else {
+            fovea = SIMD4(Float(fit.midX), Float(fit.midY), 0.28 * longest, 0.65 * longest)
+        }
+        // 边上向内渐进的模糊：带宽是画面框短边的 6%
+        let blurBand = Float(min(fit.width, fit.height) * 0.06)
         var d = SSDraw(head: SIMD4(Float(head.x), Float(head.y), close, r == nil ? 0 : depthMix),
                        shape: SIMD4(a, ws, zoomTerm, overscan),
                        march: SIMD4(steps, 5, 1.2 * wallScale, 4.0 * wallScale),
                        view: SIMD4(Float(fit.width), Float(fit.height), Float(14 * px), debug ? 1 : 0),
                        rect: SIMD4(Float(fit.minX), Float(fit.minY), Float(fit.width), Float(fit.height)),
                        range: color.range, toR: color.toR, toG: color.toG, toB: color.toB,
-                       flags: SIMD4(0.12, minify, 1, 0),
+                       flags: SIMD4(0.12, minify, 1, blurBand),
                        extra: SIMD4(foot.x, foot.y, 0.55, 5),
-                       crop: cr)
+                       crop: cr,
+                       fovea: fovea)
         enc.setRenderPipelineState(pipeline)
         enc.setFragmentBytes(&d, length: MemoryLayout<SSDraw>.stride, index: 0)
         enc.setFragmentTexture(planes.y, index: 0)
