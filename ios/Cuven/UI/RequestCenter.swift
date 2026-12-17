@@ -180,6 +180,7 @@ struct RequestCenterView: View {
                     .monospacedDigit()
                     .foregroundStyle(DSInk.tertiary)
                     .contentTransition(.numericText())
+                    .accessibilityLabel("\(basket.items.count) 部，最多 \(RequestBasket.limit) 部")
                     .padding(.trailing, m.margin)
             }
             // 和下面那张卡同宽（卡最宽 720）：iPad 上右边的数停在卡的右边线上，不跑到屏幕最右边去
@@ -207,6 +208,8 @@ struct RequestCenterView: View {
                 Haptics.light()
             }
             Button("取消", role: .cancel) {}
+        } message: {
+            Text("这些影片不会提交，需要时可以重新添加。")
         }
     }
 
@@ -306,17 +309,21 @@ struct RequestCenterView: View {
             do {
                 let r = try await basket.submit()
                 var notes: [String] = []
-                if r.joined > 0 { notes.append("\(r.joined) 部已经有人在请求，已为你跟上。") }
-                if r.failedRecently > 0 { notes.append("\(r.failedRecently) 部刚刚没能添加，请稍后再试。") }
-                if r.refused > 0 { notes.append("\(r.refused) 部超出了同时进行的上限，已留在待确认里。") }
-                if notes.isEmpty {
-                    Haptics.success()
-                } else {
-                    problem = RequestPlayback.Problem(title: "已提交 \(r.accepted + r.joined) 部", message: notes.joined(separator: "\n"))
+                if r.joined > 0 { notes.append("\(r.joined) 部已有人请求，已一并跟进。") }
+                if r.failedRecently > 0 { notes.append("\(r.failedRecently) 部刚才未能添加。请稍后再试。") }
+                if r.refused > 0 { notes.append("\(r.refused) 部超出同时进行的上限，已留在「待确认」中。") }
+                if r.errored > 0 { notes.append("\(r.errored) 部无法提交，已留在「待确认」中。请稍后再试。") }
+                let sent = r.accepted + r.joined
+                // 结果只震一次：有提交上的算成功，一部都没提交上算出错
+                if sent > 0 { Haptics.success() } else { Haptics.error() }
+                if !notes.isEmpty {
+                    problem = RequestPlayback.Problem(title: sent > 0 ? "已提交 \(sent) 部" : "无法提交", message: notes.joined(separator: "\n"))
                 }
             } catch {
                 Haptics.error()
-                problem = RequestPlayback.Problem(title: "没能提交", message: error.localizedDescription)
+                // 服务器给的说明照用；网络出错换成说清楚怎么了、怎么办的那一句（不露系统的原话）
+                let why = (error as? RequestAPIError)?.errorDescription ?? FriendlyError.message(error)
+                problem = RequestPlayback.Problem(title: "无法提交", message: why)
             }
         }
     }
@@ -467,11 +474,11 @@ struct RequestCenterView: View {
 
     private var emptyState: some View {
         ContentUnavailableView {
-            Label("还没有请求", systemImage: "tray")
+            Label("没有请求", systemImage: "tray")
         } description: {
-            Text("在搜索里找到片库还没有的影片，打开详情页点「请求添加」，再回到这里确认。")
+            Text("搜索片库里没有的影片，打开后上滑申请添加，再回到这里确认。")
         } actions: {
-            Button("去搜索") { model.searchRequest = "" }
+            Button("搜索影片") { model.searchRequest = "" }
                 .buttonStyle(.bordered)
                 .accessibilityIdentifier("request-center-search")
         }

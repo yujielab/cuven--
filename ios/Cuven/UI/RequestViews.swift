@@ -466,8 +466,8 @@ struct RequestProgressCard: View {
         switch status.state {
         case .active: return "您可以返回，我们将在影片就绪时提醒您。添加流程一般不会超过一个小时。"
         case .done: return "影片已就绪，现在可以观看。"
-        case .failed: return "暂时无法添加这部影片，请稍后再试。"
-        case .cancelled: return "这次添加已取消。"
+        case .failed: return "无法添加这部影片。请稍后再试。"
+        case .cancelled: return "已取消添加。"
         }
     }
 
@@ -693,6 +693,8 @@ struct CatalogDetailView: View {
                 Text("第 \(n) 季").font(.subheadline.weight(.semibold))
                 if ownedSeasons.contains(n) {
                     Image(systemName: "checkmark.circle.fill").font(.caption)
+                        // 旁白念「已在片库」，不念符号名
+                        .accessibilityLabel("已在片库")
                 } else if let st {
                     Text(st.state == .done ? "已就绪" : st.state == .failed ? "未能添加" : "\(st.pct)%")
                         .font(.caption.weight(.semibold)).monospacedDigit()
@@ -765,7 +767,7 @@ struct CatalogDetailView: View {
     @discardableResult
     private func request() -> Bool {
         guard !busy, pending == nil else { return false }
-        if !DemoData.enabled && !account.isLoggedIn { alert = DetailAlert(title: "无法请求添加", message: "登录后才能请求添加。"); return false }
+        if !DemoData.enabled && !account.isLoggedIn { alert = DetailAlert(title: "请先登录", message: "登录后即可请求添加影片。"); return false }
         let s = seasonKey
         if basket.contains(title, season: s) {
             Haptics.selection()
@@ -779,7 +781,7 @@ struct CatalogDetailView: View {
         case .already:
             result = .already(basketDate(season: s) ?? Date())
         case .full:
-            result = .failed("请求中心最多放 \(RequestBasket.limit) 部，先在请求中心确认这一批，再加新的。")
+            result = .failed("请求中心最多可放 \(RequestBasket.limit) 部。请先在请求中心确认这一批，再添加新的。")
         }
         launchSend(result)
         return true
@@ -798,7 +800,7 @@ struct CatalogDetailView: View {
         switch result {
         case .failed(let why):
             Haptics.error()
-            alert = DetailAlert(title: "无法请求添加", message: why)
+            alert = DetailAlert(title: "请求中心已满", message: why)
         case .added, .already:
             Haptics.success()
         }
@@ -862,7 +864,7 @@ enum RequestPlayback {
         if t.kind == .tv { await model.refreshSeries() }
         if let v = movie(t, model: model) { playMovie(v, model: model, artwork: artwork); return nil }
         if let s = series(t, season: season, model: model) { return await playSeries(s, title: t.title, model: model, artwork: artwork) }
-        return Problem(title: "影片正在上架", message: "影片已经就绪，片库还在更新。请稍后再试一次。")
+        return Problem(title: "影片正在上架", message: "影片已就绪，片库正在更新。请稍后再试。")
     }
 
     private static func playMovie(_ v: Video, model: AppModel, artwork: String?) {
@@ -875,7 +877,7 @@ enum RequestPlayback {
     /// 剧集：从这一季第 1 集放起，后面几集接着排上（看过一半的，播放器自己接着上次的地方）
     private static func playSeries(_ s: Series, title: String, model: AppModel, artwork: String?) async -> Problem? {
         guard let list = try? await APIClient.shared.episodes(seriesPath: s.path), !list.isEmpty else {
-            return Problem(title: "暂时无法播放", message: "无法载入剧集，请稍后再试。")
+            return Problem(title: "无法播放", message: "无法载入剧集。请稍后再试。")
         }
         let files = list.sorted { ($0.ep ?? Int.max, $0.name) < ($1.ep ?? Int.max, $1.name) }
         let sm = model.seriesMetas[s.path]
