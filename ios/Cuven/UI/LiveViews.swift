@@ -590,6 +590,10 @@ struct LiveWatchView: View {
                 .padding(.vertical, 6)
             }
             .onAppear { proxy.scrollTo(currentID, anchor: .center) }
+            // 用上下箭头换台：换到的台不在视野里时，滚到能看见（已经看得见就不动）
+            .onChange(of: currentID) { _, id in
+                withAnimation(.smooth) { proxy.scrollTo(id) }
+            }
         }
     }
 }

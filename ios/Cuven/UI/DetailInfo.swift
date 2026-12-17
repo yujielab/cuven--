@@ -92,6 +92,8 @@ enum DetailSurface {
 struct DetailCard<Content: View>: View {
     @ViewBuilder var content: () -> Content
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// 「增强对比度」打开时：卡边描得更清楚
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: DetailSurface.radius, style: .continuous)
@@ -99,7 +101,7 @@ struct DetailCard<Content: View>: View {
         VStack(spacing: 0) { content() }
             .background(shape.fill(DetailSurface.fill))
             .clipShape(shape)
-            .overlay(shape.strokeBorder(DetailSurface.line, lineWidth: 1))
+            .overlay(shape.strokeBorder(contrast == .increased ? Color.white.opacity(0.4) : DetailSurface.line, lineWidth: 1))
             // 滑进屏幕时从 97% 长到原大、淡入（参考图的手感）；「减弱动态效果」时只淡入、不缩放
             // （F59；系统不会替 scrollTransition 关掉缩放，以前这里的注释说会）
             .scrollTransition(.animated(.smooth(duration: 0.35))) { c, phase in
@@ -333,6 +335,7 @@ struct DetailStatTileChrome<Content: View>: View {
     let title: String
     let palette: DetailPalette
     @ViewBuilder var content: () -> Content
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
@@ -355,7 +358,7 @@ struct DetailStatTileChrome<Content: View>: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
             .background(shape.fill(DetailSurface.fill))
-            .overlay(shape.strokeBorder(DetailSurface.line, lineWidth: 1))
+            .overlay(shape.strokeBorder(contrast == .increased ? Color.white.opacity(0.4) : DetailSurface.line, lineWidth: 1))
             .clipShape(shape)
             // 方块是定死的正方形：字放大也不冲出去（放到 xLarge 为止，再大的数按比例收）
             .dynamicTypeSize(...DynamicTypeSize.xLarge)
@@ -939,7 +942,8 @@ struct DetailStillsViewer: View {
                     RemoteImage(url: url, maxPixel: 2400, contentMode: .fit, placeholder: .clear)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .tag(i)
-                        .accessibilityLabel("第 \(i + 1) 幕")
+                        .accessibilityLabel("剧照，第 \(i + 1) 幕")
+                        .accessibilityAddTraits(.isImage)
                 }
             }
             .tabViewStyle(.page(indexDisplayMode: stills.count > 1 ? .always : .never))
