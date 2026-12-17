@@ -30,7 +30,7 @@ struct AllFilmsView: View {
     enum Mode: String, CaseIterable, Identifiable {
         case playable, requestable
         var id: String { rawValue }
-        var title: String { self == .playable ? "可立即播放" : "可申请" }
+        var title: String { self == .playable ? "可立即播放" : "可请求" }
     }
 
     @State private var mode: Mode = .playable
@@ -593,7 +593,7 @@ private struct RequestableYear: View {
         let series = key.src == "tv"
         return KindLabel(title: title, route: .filmYear(FilmCategory(playable: false, series: series), year),
                          id: "all-films-kind-\(series ? "series" : "movie")-\(year)",
-                         hint: "打开 \(year) 年可申请的\(title)", metrics: metrics)
+                         hint: "打开 \(year) 年可请求的\(title)", metrics: metrics)
     }
 
     @ViewBuilder
@@ -731,7 +731,7 @@ struct CatalogRequestState {
         if let s = status, s.state == .active { return YearCardBadge(text: s.stage == "release" ? "发行审批" : "已请求 \(s.pct)%", tone: .plain) }
         if queued { return YearCardBadge(text: "已加入", tone: .plain) }
         if status?.state == .failed { return YearCardBadge(text: "未能添加", tone: .alert) }
-        return YearCardBadge(text: "申请", tone: .accent)
+        return YearCardBadge(text: "请求", tone: .accent)
     }
 
     /// 请求进行中：剧照底边那道细进度

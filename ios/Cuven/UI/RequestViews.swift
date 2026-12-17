@@ -898,7 +898,6 @@ enum RequestPlayback {
     }
 
     private static func playMovie(_ v: Video, model: AppModel, artwork: String?) {
-        Haptics.light()
         PlayerCoordinator.shared.play(PlayRequest(path: v.path, name: v.name, title: model.title(v),
                                                   subtitle: model.year(v).map { String($0) },
                                                   artwork: model.backgroundArtString(v) ?? artwork), model: model)
@@ -917,7 +916,6 @@ enum RequestPlayback {
         }
         var first = req(files[0])
         first.queue = files.dropFirst().map(req)
-        Haptics.light()
         PlayerCoordinator.shared.play(first, model: model)
         return nil
     }
