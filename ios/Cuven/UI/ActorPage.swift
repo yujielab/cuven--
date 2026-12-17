@@ -46,7 +46,11 @@ struct ActorPage: View {
                         if !movies.isEmpty { worksShelf("片库中的电影", movies, m) }
                         if !shows.isEmpty { worksShelf("片库中的剧集", shows, m) }
                         if works.isEmpty {
-                            Text(info == nil ? "正在载入…" : "片库中还没有这位演员的作品。")
+                            // 还在载入：系统的转圈加一句「正在载入…」（HIG：载入时给看得见的进度）
+                            HStack(spacing: 8) {
+                                if info == nil { ProgressView().tint(palette.ink2) }
+                                Text(info == nil ? "正在载入…" : "片库中还没有这位演员的作品。")
+                            }
                                 .font(.callout)
                                 .foregroundStyle(palette.ink2)
                                 .padding(.horizontal, m.margin)
