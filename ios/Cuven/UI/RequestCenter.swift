@@ -314,7 +314,7 @@ struct RequestCenterView: View {
 
     private func confirmBasket() {
         guard !basket.submitting else { return }
-        Haptics.light()
+        // 按下不震：提交完按结果震一次（success / error），不叠两下（HIG Playing haptics）
         Task { @MainActor in
             do {
                 let r = try await basket.submit()

@@ -188,7 +188,9 @@ final class ParallaxFeatureTip {
         h.view.isUserInteractionEnabled = alpha > 0.5
         if alpha > 0.5, model.shown {
             visibleTime += dt
-            if visibleTime >= Self.readTime { close(animated: true) }
+            // 旁白开着时多留一会儿：念完两句、摸到「不再提醒」要时间
+            let limit = UIAccessibility.isVoiceOverRunning ? Self.readTime * 3 : Self.readTime
+            if visibleTime >= limit { close(animated: true) }
         }
     }
 
