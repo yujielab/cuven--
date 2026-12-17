@@ -85,14 +85,16 @@ struct ParallaxTipBubble: View {
         .opacity(model.shown ? 1 : 0)
         .onTapGesture { model.onTap?() }
         .accessibilityElement(children: .contain)
+        // 跟着「更大字体」变大，但压在播放键上面，最大到 xxxLarge
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 
     private var texts: some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(verbatim: ParallaxFeatureTip.title)
-                .font(.system(size: 15, weight: .semibold))
+                .font(.subheadline.weight(.semibold))
             Text(verbatim: ParallaxFeatureTip.message)
-                .font(.system(size: 13))
+                .font(.footnote)
                 .foregroundStyle(.white.opacity(0.85))
         }
         .foregroundStyle(.white)
@@ -110,7 +112,7 @@ struct ParallaxTipBubble: View {
             model.onNever?()
         } label: {
             Text("不再提醒")
-                .font(.system(size: 13, weight: .semibold))
+                .font(.footnote.weight(.semibold))
                 .foregroundStyle(.white)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
@@ -146,8 +148,8 @@ final class ParallaxFeatureTip {
     private var readySince: CFTimeInterval?
     private var lastTick: CFTimeInterval?
     private var visibleTime: CFTimeInterval = 0
-    /// 按这个宽度量过的高度（宽度不变就不重新量）
-    private var measured: (width: CGFloat, height: CGFloat)?
+    /// 按这个宽度（和这一档字体大小）量过的高度（都不变就不重新量）
+    private var measured: (width: CGFloat, size: UIContentSizeCategory, height: CGFloat)?
 
     /// 每一帧。button：立方体按钮在 vc.view 里的位置；visibility：系统控件这会儿看得见多少（0…1）；
     /// ready：加载画面拿掉了、第一帧出来了、播放器在屏幕上；item：正在播的那一集（换了就是又一次播放）
@@ -268,11 +270,12 @@ final class ParallaxFeatureTip {
         guard let c = columns(root: root, button: button) else { return false }
         let x = c.x, w = c.width
         let height: CGFloat
-        if let m = measured, m.width == w {
+        let size = root.traitCollection.preferredContentSizeCategory
+        if let m = measured, m.width == w, m.size == size {
             height = m.height
         } else {
             height = ceil(h.sizeThatFits(in: CGSize(width: w, height: .greatestFiniteMagnitude)).height)
-            measured = (w, height)
+            measured = (w, size, height)
         }
         let frame = CGRect(x: x, y: button.maxY + 5, width: w, height: height)
         if h.view.frame != frame { h.view.frame = frame }

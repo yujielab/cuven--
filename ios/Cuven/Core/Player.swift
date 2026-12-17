@@ -308,7 +308,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
 
     func play(_ req: PlayRequest, model: AppModel) {
         self.model = model
-        if DemoData.enabled { alert("演示模式", "演示模式下无法播放。"); return }
+        if DemoData.enabled { alert("无法播放", "演示模式下无法播放影片。"); return }
         installAppObservers()
         versionsTried = []
         dropSwitchUsed = false

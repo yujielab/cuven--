@@ -294,7 +294,7 @@ struct LiveHomeView: View {
 
     private func chip(_ flag: String?, _ title: String, _ count: Int) -> some View {
         HStack(spacing: 10) {
-            if let flag { Text(flag).font(.title3) }
+            if let flag { Text(flag).font(.title3).accessibilityHidden(true) }
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.white).lineLimit(1)
                 Text("\(count) 个频道").font(.caption).foregroundStyle(DSInk.tertiary)
@@ -473,6 +473,9 @@ struct LiveWatchView: View {
         .toolbar(.hidden, for: .tabBar)
         .duoHidesTabBar()
         .onAppear { start(currentID) }
+        .onChange(of: playback.state) { _, s in
+            if case .failed = s { Haptics.error() }
+        }
         .onDisappear {
             // 开着画中画就让它接着放
             if !playback.inPiP { playback.stop() }
@@ -590,6 +593,10 @@ struct LiveWatchView: View {
                 .padding(.vertical, 6)
             }
             .onAppear { proxy.scrollTo(currentID, anchor: .center) }
+            // 用上下箭头换台：换到的台不在视野里时，滚到能看见（已经看得见就不动）
+            .onChange(of: currentID) { _, id in
+                withAnimation(.smooth) { proxy.scrollTo(id) }
+            }
         }
     }
 }

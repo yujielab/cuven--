@@ -427,7 +427,7 @@ struct AccountView: View {
         if notifyWanted && notifyBlocked {
             AccountDivider()
             Button { openNotificationSettings() } label: {
-                AccountRow(icon: "gearshape", title: "打开设置") { AccountChevron() }
+                AccountRow(icon: "gearshape", title: "打开设置", subtitle: "在「设置」中允许 Cuven 发送通知") { AccountChevron() }
             }
             .buttonStyle(AccountRowPress())
             .accessibilityIdentifier("account-notify-settings")
