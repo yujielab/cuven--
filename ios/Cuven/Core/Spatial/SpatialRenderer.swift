@@ -160,7 +160,6 @@ final class SpatialGPU: @unchecked Sendable {
     let plateau: any MTLComputePipelineState
     let blurRGH: any MTLComputePipelineState
     let blurRGV: any MTLComputePipelineState
-    let snap: any MTLComputePipelineState
     let blur4H: any MTLComputePipelineState
     let blur4V: any MTLComputePipelineState
     let textFill: any MTLComputePipelineState
@@ -195,14 +194,14 @@ final class SpatialGPU: @unchecked Sendable {
               let k6 = kernel("ss_glow_build"), let k7 = kernel("ss_box_h"), let k8 = kernel("ss_box_v"),
               let k9 = kernel("ss_upsample"), let k10 = kernel("ss_bg_seed"), let k11 = kernel("ss_pull"),
               let k12 = kernel("ss_push"), let k13 = kernel("ss_blur_rg_h"), let k14 = kernel("ss_blur_rg_v"),
-              let k15 = kernel("ss_snap"), let k16 = kernel("ss_blur4_h"), let k17 = kernel("ss_blur4_v"),
+              let k16 = kernel("ss_blur4_h"), let k17 = kernel("ss_blur4_v"),
               let k18 = kernel("ss_text_fill") else { return nil }
         device = dev
         queue = q
         cache = c
         library = lib
         depthNorm = k0; fgSeed = k1; plateau = k2; rangeDown = k3; rangeH = k4; rangeV = k5; glowBuild = k6
-        boxH = k7; boxV = k8; upsample = k9; bgSeed = k10; pull = k11; push = k12; blurRGH = k13; blurRGV = k14; snap = k15; blur4H = k16; blur4V = k17; textFill = k18
+        boxH = k7; boxV = k8; upsample = k9; bgSeed = k10; pull = k11; push = k12; blurRGH = k13; blurRGV = k14; blur4H = k16; blur4V = k17; textFill = k18
         q.label = "cuven.spatial"
     }
 
@@ -314,7 +313,6 @@ final class SpatialDepth: @unchecked Sendable {
     private var bgLow: (any MTLTexture)?
     private var rgA: (any MTLTexture)?
     private var rgB: (any MTLTexture)?
-    private var hiTmp: (any MTLTexture)?
     private var glowTmp: (any MTLTexture)?
     private var plane: Float = 0.5
     private var width = 0
@@ -459,7 +457,7 @@ final class SpatialDepth: @unchecked Sendable {
         let text = textLock.withLock { textBoxes }
 
         guard !slots.isEmpty, let raw, let tmpA, let rangeA, let rangeB, let seed, !pulled.isEmpty,
-              let seedLow, !pulledLow.isEmpty, let bgLow, let rgA, let rgB, let hiTmp, let glowTmp,
+              let seedLow, !pulledLow.isEmpty, let bgLow, let rgA, let rgB, let glowTmp,
               let planes = gpu.planes(of: frame, tenBit: color.tenBit),
               let cb = gpu.queue.makeCommandBuffer(), let enc = cb.makeComputeCommandEncoder() else { done(nil); return }
         let slot = slots[ring]
@@ -534,16 +532,14 @@ final class SpatialDepth: @unchecked Sendable {
         enc.setTexture(slot.plateau, index: 1)
         gpu.dispatch(enc, gpu.blurRGV, W, H)
 
-        // 5. 深度按画面颜色联合双边上采样到 2 倍，再把边上的「半截深度」吸到近的或远的那一面
+        // 5. 深度按画面颜色联合双边上采样到 2 倍。边上不再吸成「非近即远」：留着的那点中间值就是亚格子的边位置，
+        //    渲染时轮廓按半高等值线走、不走台阶（以前吸成二值，轮廓跟着格子一级一级，手机上一级约 2.5 像素）
         enc.setTexture(slot.low, index: 0)
         enc.setTexture(planes.y, index: 1)
         enc.setTexture(planes.c, index: 2)
-        enc.setTexture(hiTmp, index: 3)
+        enc.setTexture(slot.depth, index: 3)
         enc.setBytes(&prep, length: prepSize, index: 0)
-        gpu.dispatch(enc, gpu.upsample, hiTmp.width, hiTmp.height)
-        enc.setTexture(hiTmp, index: 0)
-        enc.setTexture(slot.depth, index: 1)
-        gpu.dispatch(enc, gpu.snap, slot.depth.width, slot.depth.height)
+        gpu.dispatch(enc, gpu.upsample, slot.depth.width, slot.depth.height)
 
         // 6. 框外柔光用的小图
         enc.setTexture(planes.y, index: 0)
@@ -706,7 +702,6 @@ final class SpatialDepth: @unchecked Sendable {
         rgB = gpu.texture(.rg16Float, w, h)
         seedLow = gpu.texture(.rgba16Float, w, h)
         bgLow = gpu.texture(.rgba16Float, w, h)
-        hiTmp = gpu.texture(.r16Float, hw, hh)
         glowTmp = gpu.texture(.rgba16Float, gw, gh)
         rangeA = gpu.texture(.rg16Float, rw, rh)
         rangeB = gpu.texture(.rg16Float, rw, rh)
@@ -750,7 +745,7 @@ final class SpatialDepth: @unchecked Sendable {
         previous = nil
         haveRange = false
         thumb = []
-        return raw != nil && tmpA != nil && rgA != nil && rgB != nil && seedLow != nil && bgLow != nil && hiTmp != nil && glowTmp != nil
+        return raw != nil && tmpA != nil && rgA != nil && rgB != nil && seedLow != nil && bgLow != nil && glowTmp != nil
             && rangeA != nil && rangeB != nil && seed != nil && !pulledLow.isEmpty
             && slots.count == 4 && !pulled.isEmpty
     }
