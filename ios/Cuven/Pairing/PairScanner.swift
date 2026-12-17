@@ -70,10 +70,10 @@ final class PairScanner: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
                 restarted = true
                 self.queue.async {
                     if !self.session.isRunning { self.session.startRunning() }
-                    self.report(self.session.isRunning ? .running : .failed("相机出错了（\(e?.code ?? 0)）"))
+                    self.report(self.session.isRunning ? .running : .failed("无法启动相机（\(e?.code ?? 0)）。"))
                 }
             } else {
-                report(.failed("相机出错了（\(e?.code ?? 0)）"))
+                report(.failed("无法启动相机（\(e?.code ?? 0)）。"))
             }
         })
     }
@@ -98,11 +98,11 @@ final class PairScanner: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
 
     private static func reasonText(_ r: AVCaptureSession.InterruptionReason?) -> String {
         switch r {
-        case .videoDeviceNotAvailableWithMultipleForegroundApps?: return "几个 App 同时在前台时相机被系统暂停了：把 Cuven 切到全屏再试"
-        case .videoDeviceInUseByAnotherClient?: return "相机正被别的 App 用着"
-        case .videoDeviceNotAvailableDueToSystemPressure?: return "手机太热了，相机暂停了一下"
-        case .videoDeviceNotAvailableInBackground?: return "Cuven 在后台，相机暂停了"
-        default: return "相机被系统暂停了"
+        case .videoDeviceNotAvailableWithMultipleForegroundApps?: return "多个 App 同时显示时无法使用相机。请将 Cuven 切换到全屏后重试。"
+        case .videoDeviceInUseByAnotherClient?: return "相机正被其他 App 使用。"
+        case .videoDeviceNotAvailableDueToSystemPressure?: return "设备温度过高，相机已暂停。"
+        case .videoDeviceNotAvailableInBackground?: return "Cuven 在后台，相机已暂停。"
+        default: return "相机已被系统暂停。"
         }
     }
 
@@ -148,8 +148,8 @@ final class PairScanner: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
         if !session.isRunning { session.startRunning() }
         if session.isRunning, let cam = camera { Self.useWideLens(cam) }     // 一般在接相机时就设好了，这里只是保险
         if session.isRunning { report(.running) }
-        else if session.isInterrupted { report(.paused("相机被系统暂停了")) }
-        else { report(.failed("相机没有启动")) }
+        else if session.isInterrupted { report(.paused("相机已被系统暂停。")) }
+        else { report(.failed("无法启动相机。")) }
     }
 
     /// 在 queue 上：第一次用时接好相机和输出。没有相机 → false
