@@ -53,11 +53,16 @@ public final class MetalRenderer: NSObject {
         set { engine.frames.rangeHint = newValue; needsRender = true }
     }
 
-    /// The title's artwork: what the lighting reads while the video itself cannot be tapped
-    public func setStillImage(_ image: CGImage?) {
-        engine.frames.setStill(image)
+    /// The title's artwork: what the lighting reads while the video itself cannot be tapped. With `isVideoFrame`, a
+    /// frame of the video (a keyframe the host decoded to SDR on a separate asset): scaled like the tapped frames
+    public func setStillImage(_ image: CGImage?, isVideoFrame: Bool = false) {
+        engine.frames.setStill(image, isVideoFrame: isVideoFrame)
         needsRender = true
     }
+
+    /// Frames are being tapped from the playing item right now (SDR); false while the lighting reads a still
+    /// (HDR / Dolby Vision, or the source not identified yet) — the host then feeds keyframes as stills
+    public var isTappingVideo: Bool { engine.frames.hasVideo }
 
     public var geometry: LightingGeometry {
         get { engine.geometry }

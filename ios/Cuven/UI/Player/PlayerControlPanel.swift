@@ -51,6 +51,8 @@ final class LightingHost {
     private var hardwareFold: Double?
     private var sourceRange: LightingSourceRange = .unknown
     private var still: CGImage?
+    /// 这个片源最近的一张关键帧（LightingKeyframes）：有了它，剧照就不再盖回去
+    private var frame: CGImage?
     var onDiagnostics: ((LightingDiagnostics) -> Void)? {
         didSet { renderer?.onDiagnostics = onDiagnostics }
     }
@@ -65,7 +67,7 @@ final class LightingHost {
             if let geometry { r.geometry = geometry }
             r.player = player
             r.sourceRange = sourceRange
-            r.setStillImage(still)
+            if let frame { r.setStillImage(frame, isVideoFrame: true) } else { r.setStillImage(still) }
             r.isIdle = idle
             r.onDiagnostics = onDiagnostics
             r.onPalette = onPalette
@@ -119,11 +121,28 @@ final class LightingHost {
         renderer?.sourceRange = range
     }
 
-    /// 这一集的剧照：取不了画面的帧时（HDR、片源还没认出来）光影读它
+    /// 这一集的剧照：取不了画面的帧时（HDR、片源还没认出来）光影读它；已经有关键帧了就不盖回去
     func setStill(_ image: CGImage?) {
         still = image
+        guard frame == nil else { return }
         renderer?.setStillImage(image)
     }
+
+    /// HDR / 杜比视界跟着画面：当前时刻之前最近的关键帧（按 SDR 解好的小图），按视频帧的方式铺满采样框
+    func setFrame(_ image: CGImage) {
+        frame = image
+        renderer?.setStillImage(image, isVideoFrame: true)
+    }
+
+    /// 换了片源：上一个片源的关键帧作废，先回到剧照
+    func resetFrames() {
+        guard frame != nil else { return }
+        frame = nil
+        renderer?.setStillImage(still)
+    }
+
+    /// 光影现在接不了画面的帧（HDR / 杜比视界，或者片源还没认出来）：这时才取关键帧；SDR 的片子画面本身就接着
+    var wantsKeyframes: Bool { renderer.map { !$0.isTappingVideo } ?? false }
 
     /// 闲置：卡片（玻璃）收拢、淡出，只留画面映在面板上的环境光；高光安静一点、更新慢一点
     func setIdle(_ on: Bool) {
@@ -363,6 +382,11 @@ struct PlayerControlPanel: View {
         .onChange(of: model.sourceRange, initial: true) { _, r in host.setSourceRange(r) }
         .onChange(of: player.map(ObjectIdentifier.init), initial: true) { _, _ in host.attach(player: player) }
         .onChange(of: model.controlsVisible, initial: true) { _, visible in host.setIdle(!visible) }
+        // HDR / 杜比视界的倒影光也跟着画面：另开一路取关键帧（LightingKeyframes），不碰正在放的那个 item
+        .task(id: KeyframeKey(source: model.keyframeSource, player: player.map(ObjectIdentifier.init))) {
+            host.resetFrames()
+            await sampleKeyframes(model.keyframeSource)
+        }
         .task(id: model.artwork) {
             // 剧照的地址可能是 TMDB 的相对路径（「/xxx.jpg」）、完整地址或演示数据的 demo://；小一点就够（光影只取 256 × 144）
             guard let url = TMDBImage.url(model.artwork, "w300") else { host.setStill(nil); return }
@@ -375,5 +399,33 @@ struct PlayerControlPanel: View {
     private struct FoldKey: Equatable {
         var simulated: Double?
         var hardware: Double?
+    }
+
+    private struct KeyframeKey: Equatable {
+        var source: LightingKeyframes.Source?
+        var player: ObjectIdentifier?
+    }
+
+    /// 倒影光的关键帧：光影接不了画面的帧时（HDR / 杜比视界），放着的时候每 1.5 秒取一张当前时刻之前最近的关键帧。
+    /// 停着不取（光影停在上一张；停着拖动以后取一张）；取不到（服务器缓存里还没有、网络不好）慢慢放宽到 6 秒一次
+    private func sampleKeyframes(_ source: LightingKeyframes.Source?) async {
+        guard let source else { return }
+        let keyframes = LightingKeyframes()
+        var lastTime = -10.0
+        var misses = 0
+        while !Task.isCancelled {
+            let wait = misses == 0 ? 1.5 : min(6, 1.5 * Double(1 << min(misses, 2)))
+            try? await Task.sleep(for: .seconds(wait))
+            guard !Task.isCancelled, let p = player, host.wantsKeyframes else { continue }
+            let t = p.currentTime().seconds
+            guard t.isFinite, abs(t - lastTime) >= 1 else { continue }
+            if let image = await keyframes.frame(source, at: t), !Task.isCancelled {
+                host.setFrame(image)
+                lastTime = t
+                misses = 0
+            } else {
+                misses += 1
+            }
+        }
     }
 }
