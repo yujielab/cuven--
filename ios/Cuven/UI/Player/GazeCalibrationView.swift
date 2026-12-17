@@ -66,12 +66,17 @@ struct GazeCalibrationView: View {
                 let cam = CameraClearance.insets(in: proxy)
                 VStack(spacing: 14) {
                     HStack {
-                        Button("取消") { close() }
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 16)
-                            .frame(minHeight: 44)
-                            .glassEffect(.regular.interactive(), in: Capsule())
+                        // 整颗胶囊都能点（以前边距在按钮外面，只有字能点）
+                        Button { close() } label: {
+                            Text("取消")
+                                .font(.subheadline.weight(.semibold))
+                                .padding(.horizontal, 16)
+                                .frame(minHeight: 44)
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.white)
+                        .glassEffect(.regular.interactive(), in: Capsule())
                         Spacer()
                     }
                     Spacer()
@@ -190,6 +195,7 @@ struct GazeCalibrationView: View {
                 .font(.subheadline.weight(.semibold))
                 .padding(.horizontal, 22)
                 .frame(minHeight: 44)
+                .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .foregroundStyle(.white)
@@ -202,6 +208,7 @@ struct GazeCalibrationView: View {
                 .font(.subheadline.weight(.medium))
                 .padding(.horizontal, 18)
                 .frame(minHeight: 44)
+                .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .foregroundStyle(.white)
