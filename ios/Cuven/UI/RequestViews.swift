@@ -803,6 +803,8 @@ struct CatalogDetailView: View {
             alert = DetailAlert(title: "请求中心已满", message: why)
         case .added, .already:
             Haptics.success()
+            // 旁白：胶囊换了字，按的人不一定听得到，念一句结果
+            UIAccessibility.post(notification: .announcement, argument: "已加入请求中心")
         }
     }
 

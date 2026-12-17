@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // MARK: - 请求中心（标签栏「请求」）
 //
@@ -316,7 +317,10 @@ struct RequestCenterView: View {
                 let sent = r.accepted + r.joined
                 // 结果只震一次：有提交上的算成功，一部都没提交上算出错
                 if sent > 0 { Haptics.success() } else { Haptics.error() }
-                if !notes.isEmpty {
+                if notes.isEmpty {
+                    // 旁白：待确认那张卡收起来了，念一句结果
+                    UIAccessibility.post(notification: .announcement, argument: "已提交 \(sent) 部")
+                } else {
                     problem = RequestPlayback.Problem(title: sent > 0 ? "已提交 \(sent) 部" : "无法提交", message: notes.joined(separator: "\n"))
                 }
             } catch {
