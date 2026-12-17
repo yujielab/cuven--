@@ -167,6 +167,9 @@ private struct KindLabel: View {
             .padding(.horizontal, 14)
             .frame(minHeight: 34)
             .background(Capsule().fill(Color.white))
+            // iPad 指针停在上面：胶囊形的高亮
+            .contentShape(.hoverEffect, Capsule())
+            .hoverEffect(.highlight)
             .padding(.vertical, 5)
             .contentShape(Capsule())
         }

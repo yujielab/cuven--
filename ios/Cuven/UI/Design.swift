@@ -380,6 +380,8 @@ struct DSShelfTitle: View {
                     .dsTallHitArea()
             }
             .buttonStyle(PressableStyle(scale: 0.98))
+            // iPad 接了触控板 / 鼠标：指针停上去整块高亮（HIG 指针）
+            .hoverEffect(.highlight)
             .padding(.vertical, -8)
             .accessibilityLabel(link.title)
             .accessibilityIdentifier("section-link-\(title)")
@@ -772,6 +774,9 @@ struct DSMediaCard<MenuItems: View>: View {
                     .foregroundStyle(DSInk.secondary)
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
+                    // iPad 指针停上去：圆形高亮（点按区照旧是 44 点的方块）
+                    .contentShape(.hoverEffect, Circle())
+                    .hoverEffect(.highlight)
             }
             .accessibilityLabel("更多")
             .padding(.trailing, pad - 14)
@@ -1017,6 +1022,8 @@ private struct DSPlayChrome: ViewModifier {
             .brightness(pressed ? -0.06 : 0)
             .animation(DSMotion.press, value: pressed)
             .contentShape(Capsule())
+            // iPad 的指针停上去：按钮微微浮起（HIG 指针；手机上不起作用）
+            .hoverEffect(.lift)
     }
 }
 
@@ -1054,6 +1061,7 @@ struct DSSecondaryButtonStyle: ButtonStyle {
             .brightness(configuration.isPressed ? -0.06 : 0)
             .animation(DSMotion.press, value: configuration.isPressed)
             .contentShape(Capsule())
+            .hoverEffect(.lift)
     }
 }
 

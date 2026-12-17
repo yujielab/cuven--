@@ -201,6 +201,7 @@ struct DetailAboutSheet: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(role: .close) { dismiss() }
+                        .keyboardShortcut(.cancelAction)
                         .accessibilityIdentifier("about-close")
                 }
             }

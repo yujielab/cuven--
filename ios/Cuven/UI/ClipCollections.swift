@@ -484,6 +484,15 @@ struct ClipFeedView: View {
                     Color.black.ignoresSafeArea()
                     feed(column: column, insets: ins)
                     controls(column: column, insets: ins)
+                    // iPad 接着键盘：空格暂停 / 接着放正对着的那段预告片（和轻点画面一样）。看不见的一颗钮，只挂快捷键
+                    Button("暂停或播放") {
+                        guard trailer.loaded else { return }
+                        withAnimation(.snappy(duration: 0.25)) { trailer.togglePause() }
+                    }
+                    .keyboardShortcut(.space, modifiers: [])
+                    .opacity(0)
+                    .frame(width: 0, height: 0)
+                    .accessibilityHidden(true)
                 }
             }
             .toolbar(.hidden, for: .navigationBar)
@@ -569,6 +578,8 @@ struct ClipFeedView: View {
         }
         .buttonStyle(.plain)
         .glassEffect(.regular.interactive(), in: Circle())
+        // iPad 接着键盘：Esc 关掉这一层（和系统的全屏弹层一样）
+        .keyboardShortcut(.cancelAction)
         .accessibilityLabel("关闭")
         .accessibilityIdentifier("clip-feed-close")
     }
