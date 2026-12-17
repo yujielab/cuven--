@@ -217,6 +217,13 @@ final class ParallaxVideoView: UIView {
         didSet { if fill != oldValue { syncGravity(animated: true) } }
     }
 
+    /// 正接着播放器的那一层：退出视差时马上放开播放器（不等 SwiftUI 拆这一层），系统播放器接回去时同一时间只有一层接着播放器
+    private static weak var current: ParallaxVideoView?
+
+    static func releaseCurrent() {
+        current?.setPlayer(nil)
+    }
+
     /// iPad Pro（M 系列芯片的 iPad，内存 8 GB 起）：抠图分辨率更高（用户要求的「iPad Pro 抠人更精细」）
     private static let fineMatte = UIDevice.current.userInterfaceIdiom == .pad && ProcessInfo.processInfo.physicalMemory >= 7_500_000_000
     /// 屏幕上一米大约多少点（按每英寸 160 点）
@@ -289,6 +296,7 @@ final class ParallaxVideoView: UIView {
     func setPlayer(_ p: AVPlayer?) {
         guard p !== player else { return }
         player = p
+        if p != nil { Self.current = self }
         playerLayer.player = p
         // 抠图的输出先挂上，下面那一跳之后帧马上开始来
         syncMatte(resync: false)
@@ -995,6 +1003,8 @@ final class ParallaxMovieModel {
         itemObservation?.invalidate()
         itemObservation = nil
         attachLegible(nil)
+        // 画面那一层之后再更新也拿不到这个播放器（不会在系统播放器接回去以后又接上）
+        player = nil
     }
 
     /// 字幕输出挂到这个 item 上（系统那一层不再画字幕）；收起时摘掉，系统播放器照常
@@ -1426,6 +1436,8 @@ final class ParallaxPlayerHost {
     var currentPlayer: (() -> AVPlayer?)?
     /// 半折面板在用：不开
     var blocked: (() -> Bool)?
+    /// 这部片子是杜比视界 / HDR（PlayerCoordinator 按片源信息、文件名给）：人像抠图不碰（挂取帧输出会改变屏上的画面）
+    var hdrHint: (() -> Bool)?
     var onActiveChange: ((Bool) -> Void)?
     private(set) var active = false
 
@@ -1510,6 +1522,7 @@ final class ParallaxPlayerHost {
         active = true
         // 点了立方体按钮：这一次播放不再提示（下一次播放照样提示，只有「不再提醒」才以后都不出）
         tip.close(animated: false)
+        ParallaxMatte.sourceHint = { [weak self] in self?.hdrHint?() ?? false }
         model.bind(p)
         // 同一时间只有一层画面接着播放器（和半折面板一样）：系统播放器那一层先放开
         vc.player = nil
@@ -1536,6 +1549,8 @@ final class ParallaxPlayerHost {
             h.removeFromParent()
         }
         host = nil
+        // 这一层马上放开播放器，再还给系统播放器（不等 SwiftUI 拆它：两层同时接着播放器时，HDR、杜比视界可能只有一层出画面）
+        ParallaxVideoView.releaseCurrent()
         model.unbind()
         if restore, let vc, let p = currentPlayer?() {
             vc.player = p

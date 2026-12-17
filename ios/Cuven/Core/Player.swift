@@ -594,6 +594,11 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         vc.modalPresentationStyle = .fullScreen
         vc.onClose = { [weak self] in self?.closedByUser() }
         vc.diagnosticsHUD.diagState = { [weak self] in self?.diagState() ?? PlayerDiagState() }
+        // 视差观影的人像抠图（画面破框、对焦）不碰杜比视界 / HDR 的片子（和诊断里同一个判断：片源信息、文件名）
+        vc.parallax.hdrHint = { [weak self] in
+            guard let s = self?.diagState() else { return false }
+            return s.dolbyVision || s.hdr
+        }
         vc.tabletop.model.player = p
         vc.tabletop.model.onNext = { [weak self] in self?.playNext() }
         controller = vc

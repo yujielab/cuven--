@@ -21,6 +21,10 @@ import QuartzCore
 /// file name) or from the item itself (HLS variants' VIDEO-RANGE, the video format descriptions: PQ / HLG transfer,
 /// Dolby Vision codec types). Until then, and for HDR, the lighting reads a still image instead (the title's
 /// artwork, set by the host), fed through the same analysis for a couple of seconds and then held.
+/// The still is only a colour wash, never a picture (user report 2026-12-17, iPhone Duo: the sharp, bright artwork
+/// reflected under a black opening logo looked like the reflection was broken): it is shrunk to 8 × 4 so no shape
+/// survives, drawn back up smoothly and dimmed to 40 %, so the panel keeps the film's colours without showing
+/// something that is not on screen.
 @MainActor
 public final class VideoFrameProcessor {
     struct Frame {
@@ -155,18 +159,18 @@ public final class VideoFrameProcessor {
         stillFeeds = 0
         guard let image else { stillTexture = nil; return }
         let w = sampleWidth, h = sampleHeight
+        guard let wash = Self.colourWash(image) else { stillTexture = nil; return }
         var bytes = [UInt8](repeating: 0, count: w * h * 4)
         let drawn: Bool = bytes.withUnsafeMutableBytes { raw in
             guard let ctx = CGContext(data: raw.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
                                       space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
                                       bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
                                           | CGBitmapInfo.byteOrder32Little.rawValue) else { return false }
-            let iw = CGFloat(image.width), ih = CGFloat(image.height)
-            guard iw > 0, ih > 0 else { return false }
-            let scale = max(CGFloat(w) / iw, CGFloat(h) / ih)
-            let dw = iw * scale, dh = ih * scale
-            ctx.interpolationQuality = .medium
-            ctx.draw(image, in: CGRect(x: (CGFloat(w) - dw) / 2, y: (CGFloat(h) - dh) / 2, width: dw, height: dh))
+            // The 8 × 4 wash stretched over the sample size: smooth gradients only
+            ctx.interpolationQuality = .high
+            ctx.draw(wash, in: CGRect(x: 0, y: 0, width: w, height: h))
+            ctx.setFillColor(CGColor(gray: 0, alpha: 0.6))
+            ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
             return true
         }
         guard drawn else { stillTexture = nil; return }
@@ -181,6 +185,22 @@ public final class VideoFrameProcessor {
         }
         t.label = "artwork still"
         stillTexture = t
+    }
+
+    /// The artwork reduced to 8 × 4 pixels (aspect-fill): its colours, none of its shapes
+    private static func colourWash(_ image: CGImage) -> CGImage? {
+        let w = 8, h = 4
+        let iw = CGFloat(image.width), ih = CGFloat(image.height)
+        guard iw > 0, ih > 0,
+              let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
+                                      | CGBitmapInfo.byteOrder32Little.rawValue) else { return nil }
+        let scale = max(CGFloat(w) / iw, CGFloat(h) / ih)
+        let dw = iw * scale, dh = ih * scale
+        ctx.interpolationQuality = .medium
+        ctx.draw(image, in: CGRect(x: (CGFloat(w) - dw) / 2, y: (CGFloat(h) - dh) / 2, width: dw, height: dh))
+        return ctx.makeImage()
     }
 
     func detach() {

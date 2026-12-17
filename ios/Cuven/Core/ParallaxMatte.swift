@@ -15,7 +15,10 @@ import Vision
 // · 稳：缩成小图（160 宽；iPad Pro 256 宽，更精细），和上一张按变化大小混（边上来回闪的那几格多留上一张，人真的动了照用新的），
 //   再糊一圈；切镜头（整幅亮度一下变了很多）、拖进度条、换了分辨率时不混上一张，序列处理器也重来；
 // · 省：一次只算一张（还在算就跳过这一帧）；设备热了（serious）或低电量模式时隔一帧算、一秒最多 12 次，critical 停；
-//   连着出错 30 次这一集就不算了。
+//   连着出错 30 次这一集就不算了；
+// · 只碰 SDR 的片子：HDR、杜比视界的片子挂上取帧输出会改变屏上的画面（倒影弥散光那边在真机上见过：杜比视界过曝、发绿发紫），
+//   所以和倒影弥散光一样，认出是 SDR 才挂（播放器那边的提示、HLS 各档的 VIDEO-RANGE、轨道格式），HDR、杜比视界、认不出的都不挂，
+//   那时破框、对焦不出，画面照原样。
 
 /// 人像抠图：挂在播放器上，显示链每一帧调 tick，新的一张从 onMask 交回主线程
 @MainActor
@@ -32,6 +35,8 @@ final class ParallaxMatte {
     }
 
     var onMask: ((Mask) -> Void)?
+    /// 播放器那边说这部是杜比视界 / HDR（片源信息、文件名；ParallaxPlayerHost 打开视差时给）
+    static var sourceHint: (() -> Bool)?
     private weak var player: AVPlayer?
     private weak var item: AVPlayerItem?
     private var output: AVPlayerItemVideoOutput?
@@ -83,19 +88,61 @@ final class ParallaxMatte {
         worker.reset()
         guard let it else { return }
         if it.status == .readyToPlay {
-            addOutput(to: it)
+            addOutputIfSDR(it)
         } else {
             statusObservation = it.observe(\.status, options: [.new]) { [weak self] i, _ in
                 guard i.status == .readyToPlay else { return }
                 Task { @MainActor [weak self] in
                     guard let self, self.item === i, self.output == nil else { return }
-                    self.addOutput(to: i)
+                    self.addOutputIfSDR(i)
                 }
             }
         }
     }
 
-    /// 8 位的 420 就够（只拿来认人）；HDR、杜比视界的片子由系统转换，画面那一层照原样显示
+    /// 认出是 SDR 才挂取帧输出（HDR、杜比视界、认不出的不挂：挂了会改变屏上的画面）
+    private func addOutputIfSDR(_ it: AVPlayerItem) {
+        let gen = generation
+        Task { @MainActor in
+            let sdr = await Self.isSDR(it)
+            guard sdr, gen == self.generation, self.item === it, self.output == nil else { return }
+            self.addOutput(to: it)
+        }
+    }
+
+    /// 播放器那边说是杜比视界 / HDR 的、HLS 有一档不是 SDR 的、轨道格式写着 PQ / HLG / 杜比视界的都不是 SDR；
+    /// 什么都认不出来也当不是（宁可不破框，不能把画面弄坏）
+    private static func isSDR(_ it: AVPlayerItem) async -> Bool {
+        if sourceHint?() == true { return false }
+        if let asset = it.asset as? AVURLAsset, let variants = try? await asset.load(.variants), !variants.isEmpty {
+            var seen = false
+            for v in variants {
+                guard let a = v.videoAttributes else { continue }
+                seen = true
+                if a.videoRange != .sdr { return false }
+            }
+            if seen { return true }
+        }
+        guard let track = try? await it.asset.loadTracks(withMediaType: .video).first,
+              let formats = try? await track.load(.formatDescriptions), !formats.isEmpty else { return false }
+        return !formats.contains { isDolbyVision($0) || isHDR($0) }
+    }
+
+    nonisolated private static func isDolbyVision(_ fd: CMFormatDescription) -> Bool {
+        let dolbyVision: Set<FourCharCode> = [0x6476_6831, 0x6476_6865, 0x6476_6131, 0x6476_6176]   // dvh1 dvhe dva1 dvav
+        return dolbyVision.contains(CMFormatDescriptionGetMediaSubType(fd))
+    }
+
+    /// PQ / HLG 传递函数
+    nonisolated private static func isHDR(_ fd: CMFormatDescription) -> Bool {
+        guard let t = CMFormatDescriptionGetExtension(fd, extensionKey: kCMFormatDescriptionExtension_TransferFunction) as? String else {
+            return false
+        }
+        return t == (kCMFormatDescriptionTransferFunction_SMPTE_ST_2084_PQ as String)
+            || t == (kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG as String)
+    }
+
+    /// 8 位的 420 就够（只拿来认人）；只在 SDR 的片子上挂（addOutputIfSDR）
     private func addOutput(to it: AVPlayerItem) {
         let attrs: [String: Any] = [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
