@@ -52,7 +52,7 @@ struct CacheDissolveSheet: View {
                     if phase == .idle {
                         prompt
                             .padding(.bottom, 26)
-                            .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                            .transition(reduceMotion ? AnyTransition.opacity : AnyTransition.opacity.combined(with: .scale(scale: 0.96)))
                     }
                     actions
                         .padding(.bottom, Self.bottomPad)
@@ -142,7 +142,7 @@ struct CacheDissolveSheet: View {
                     Image(systemName: "checkmark.circle.fill")
                         .font(.system(size: 17, weight: .semibold))
                         .foregroundStyle(.white)
-                        .transition(.scale.combined(with: .opacity))
+                        .transition(reduceMotion ? AnyTransition.opacity : AnyTransition.scale.combined(with: .opacity))
                 } else {
                     Circle()
                         .trim(from: 0.08, to: 0.78)
@@ -162,6 +162,7 @@ struct CacheDissolveSheet: View {
             .frame(height: 46)
             .glassEffect(.regular, in: Capsule())
         }
+        .accessibilityElement(children: .combine)
         // 胶囊多大：渲染器里那一圈光贴着它的形状
         .onGeometryChange(for: CGSize.self) { $0.size } action: { engine.capsulePt = $0 }
     }
@@ -175,12 +176,14 @@ struct CacheDissolveSheet: View {
         guard phase == .idle else { return }
         engine.reduceMotion = reduceMotion
         engine.start = CACurrentMediaTime()
-        withAnimation(.spring(response: 0.5, dampingFraction: 0.86)) { phase = .clearing }
+        withAnimation(reduceMotion ? .easeInOut(duration: 0.25) : .spring(response: 0.5, dampingFraction: 0.86)) { phase = .clearing }
         let work = Task { @MainActor in await clear() }
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(CacheDissolveEngine.duration))
             await work.value
-            withAnimation(.spring(response: 0.45, dampingFraction: 0.9)) { phase = .done }
+            withAnimation(reduceMotion ? .easeInOut(duration: 0.25) : .spring(response: 0.45, dampingFraction: 0.9)) { phase = .done }
+            // 旁白：清完念一句（进度胶囊自己不会念）
+            AccessibilityNotification.Announcement("已清除 \(sizeText)").post()
             try? await Task.sleep(for: .seconds(1.3))
             dismiss()
         }

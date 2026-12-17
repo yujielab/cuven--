@@ -72,6 +72,11 @@ struct RequestFlowCard: View {
         .onChange(of: category) { _, _ in push() }
         .onChange(of: flow) { _, _ in push() }
         .onChange(of: scenePhase) { _, p in visible = p == .active }
+        // 开着请求中心时去设置里打开「减弱动态效果」：漏斗马上收起能量波（以前要等下次打开才生效）
+        .onChange(of: reduceMotion) { _, r in
+            engine.reduceMotion = r
+            push()
+        }
         .accessibilityElement(children: .contain)
     }
 
@@ -277,7 +282,7 @@ struct RequestFlowCard: View {
                         .frame(height: 4)
                 }
             }
-            .animation(.smooth(duration: 0.4), value: g.ready)
+            .animation(DSMotion.adapt(.smooth(duration: 0.4), reduce: reduceMotion), value: g.ready)
         }
     }
 
@@ -312,6 +317,7 @@ struct FlowProgressBar: View {
     let progress: Double
     let palette: FlowPalette
     var live: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         GeometryReader { geo in
@@ -337,7 +343,7 @@ struct FlowProgressBar: View {
                             .clipShape(Capsule())
                         }
                     }
-                    .animation(.smooth(duration: 0.8), value: w)
+                    .animation(DSMotion.adapt(.smooth(duration: 0.8), reduce: reduceMotion), value: w)
             }
         }
         .accessibilityHidden(true)

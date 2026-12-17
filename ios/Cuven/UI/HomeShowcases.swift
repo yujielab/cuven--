@@ -357,7 +357,7 @@ struct YearTrailerRow: View {
     /// 「2026 ›」+ 灰字（参考图「Arcade 名人堂 › / 知名角色等你來相遇」）
     private var header: some View {
         let current = Calendar.current.component(.year, from: Date())
-        let sub = year == current ? "今年上映的新片与新剧" : "\(year) 年上映的电影和剧集"
+        let sub = year == current ? "今年上映的电影和剧集" : "\(year) 年上映的电影和剧集"
         // 设计轮 1：和别的分区标题同一个部件（DSSectionLabel），只是大一级；副标题从 Title 3 收成 Body，「2026」更突出
         return NavigationLink(value: Route.year(year)) {
             DSSectionLabel(title: String(year), subtitle: sub, chevron: true, showcase: true, wide: metrics.wide)
@@ -829,7 +829,7 @@ struct HomeFinale: View {
         }
         // 和编辑推荐右上那颗播放 / 暂停同一个按压手感（以前 .plain：按下去没有任何反应）
         .buttonStyle(PressableStyle(scale: 0.94))
-        .accessibilityLabel(userPaused ? "继续播放滚动画面" : "暂停滚动画面")
+        .accessibilityLabel(userPaused ? "播放动画" : "暂停动画")
         .accessibilityIdentifier("home-finale-pause")
     }
 }

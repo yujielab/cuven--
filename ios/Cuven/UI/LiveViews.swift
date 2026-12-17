@@ -69,12 +69,14 @@ struct LiveChannelRow: View {
                 Image(systemName: "waveform")
                     .symbolEffect(.variableColor.iterative, options: .repeating)
                     .foregroundStyle(Theme.accent)
-                    .accessibilityLabel("正在看")
+                    .accessibilityLabel("正在播放")
             }
             Button {
-                store.toggleFavorite(channel.id)
+                Haptics.selection()
+                withAnimation(.snappy) { store.toggleFavorite(channel.id) }
             } label: {
                 Image(systemName: store.isFavorite(channel.id) ? "star.fill" : "star")
+                    .contentTransition(.symbolEffect(.replace))
                     .font(.body.weight(.semibold))
                     .foregroundStyle(store.isFavorite(channel.id) ? Color.yellow : DSInk.tertiary)
                     .frame(width: 44, height: 44)
@@ -163,10 +165,10 @@ struct LiveGuideCard: View {
                 .font(.system(size: 30, weight: .semibold))
                 .foregroundStyle(Theme.accent)
             VStack(alignment: .leading, spacing: 4) {
-                Text("打开频道导览")
+                Text("浏览频道")
                     .font(.headline)
                     .foregroundStyle(.white)
-                Text(count > 0 ? "\(count) 个直播频道，按国家和分类找台" : "按国家和分类找台")
+                Text(count > 0 ? "\(count) 个频道，按国家或分类浏览" : "按国家或分类浏览")
                     .font(.footnote)
                     .foregroundStyle(DSInk.tertiary)
             }
@@ -190,13 +192,13 @@ struct LiveHomeView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: m.shelfGap) {
                     if store.access == .denied {
-                        ContentUnavailableView("这个账户没有开通直播", systemImage: "dot.radiowaves.left.and.right",
-                                               description: Text("在控制台「直播」里把你的账户邮箱加进「谁能看」。"))
+                        ContentUnavailableView("直播未开通", systemImage: "dot.radiowaves.left.and.right",
+                                               description: Text("此账户还不能观看直播。如需开通，请联系管理员。"))
                             .frame(minHeight: 320)
                     } else if store.channels.isEmpty {
                         if let f = store.failure {
                             ContentUnavailableView {
-                                Label("频道表没取到", systemImage: "wifi.exclamationmark")
+                                Label("无法载入频道", systemImage: "wifi.exclamationmark")
                             } description: {
                                 Text(f)
                             } actions: {
@@ -204,7 +206,7 @@ struct LiveHomeView: View {
                             }
                             .frame(minHeight: 320)
                         } else {
-                            ProgressView("正在取频道表…").frame(maxWidth: .infinity, minHeight: 320)
+                            ProgressView("正在载入频道…").frame(maxWidth: .infinity, minHeight: 320)
                         }
                     } else if !query.trimmingCharacters(in: .whitespaces).isEmpty {
                         searchResults(m)
@@ -219,7 +221,7 @@ struct LiveHomeView: View {
         }
         .background(Color.black)
         .navigationTitle("直播")
-        .searchable(text: $query, prompt: "搜台名")
+        .searchable(text: $query, prompt: "搜索频道")
         .task { await store.refreshIfNeeded() }
         .refreshable { await store.refresh() }
     }
@@ -229,7 +231,8 @@ struct LiveHomeView: View {
         let hits = Array(store.channels.lazy.filter { $0.name.lowercased().contains(q) }.prefix(200))
         return LazyVStack(alignment: .leading, spacing: 0) {
             if hits.isEmpty {
-                Text("没有叫「\(query)」的台").foregroundStyle(DSInk.tertiary).padding(.vertical, 40).frame(maxWidth: .infinity)
+                ContentUnavailableView.search(text: query.trimmingCharacters(in: .whitespaces))
+                    .frame(minHeight: 280)
             }
             ForEach(hits) { ch in
                 NavigationLink(value: Route.liveWatch(LiveWatchTarget(id: ch.id, context: hits.map(\.id)))) {
@@ -270,7 +273,7 @@ struct LiveHomeView: View {
             }
             .padding(.horizontal, m.margin)
         }
-        Text("\(store.channels.count) 个频道 · 来自 Free-TV、iptv-org 和控制台里加的源")
+        Text("共 \(store.channels.count) 个频道。频道来自 Free-TV、iptv-org 等公开来源。")
             .font(.footnote)
             .foregroundStyle(DSInk.tertiary)
             .padding(.horizontal, m.margin)
@@ -294,7 +297,7 @@ struct LiveHomeView: View {
             if let flag { Text(flag).font(.title3) }
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.white).lineLimit(1)
-                Text("\(count) 个台").font(.caption).foregroundStyle(DSInk.tertiary)
+                Text("\(count) 个频道").font(.caption).foregroundStyle(DSInk.tertiary)
             }
             Spacer(minLength: 0)
         }
@@ -310,6 +313,7 @@ struct LiveListView: View {
     let filter: LiveFilter
     private let store = LiveStore.shared
     @State private var category: String?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var base: [LiveChannel] {
         switch filter {
@@ -336,15 +340,16 @@ struct LiveListView: View {
                     if !cats.isEmpty {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 8) {
-                                pill("全部", selected: category == nil) { category = nil }
-                                ForEach(cats, id: \.self) { g in pill(g, selected: category == g) { category = g } }
+                                pill("全部", selected: category == nil) { pick(nil) }
+                                ForEach(cats, id: \.self) { g in pill(g, selected: category == g) { pick(g) } }
                             }
                             .padding(.horizontal, m.margin)
                             .padding(.vertical, 8)
                         }
                     }
                     if shown.isEmpty {
-                        Text("这里还没有台").foregroundStyle(DSInk.tertiary).frame(maxWidth: .infinity).padding(.vertical, 60)
+                        ContentUnavailableView(filter.emptyTitle, systemImage: filter.emptySymbol, description: Text(filter.emptyHint))
+                            .frame(minHeight: 280)
                     }
                     ForEach(shown) { ch in
                         NavigationLink(value: Route.liveWatch(LiveWatchTarget(id: ch.id, context: shown.map(\.id)))) {
@@ -363,6 +368,12 @@ struct LiveListView: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 
+    private func pick(_ g: String?) {
+        guard category != g else { return }
+        Haptics.selection()
+        withAnimation(reduceMotion ? Animation.easeInOut(duration: 0.2) : Animation.snappy) { category = g }
+    }
+
     private func pill(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
@@ -371,8 +382,11 @@ struct LiveListView: View {
                 .padding(.horizontal, 14)
                 .frame(minHeight: 34)
                 .background(selected ? Color.white : Color.white.opacity(0.1), in: Capsule())
+                .padding(.vertical, 5)
+                .contentShape(Rectangle())
         }
         .buttonStyle(PressableStyle())
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -480,7 +494,7 @@ struct LiveWatchView: View {
             case .loading:
                 VStack(spacing: 10) {
                     ProgressView().tint(.white)
-                    Text(playback.streamCount > 1 ? "正在连接（第 \(playback.streamNumber) / \(playback.streamCount) 条）" : "正在连接…")
+                    Text(playback.streamNumber > 1 ? "正在尝试其他线路（\(playback.streamNumber)/\(playback.streamCount)）" : "正在连接…")
                         .font(.footnote)
                         .foregroundStyle(DSInk.secondary)
                 }
@@ -495,13 +509,21 @@ struct LiveWatchView: View {
                         .foregroundStyle(.white)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 24)
-                    Button("重试") { playback.retry() }
-                        .buttonStyle(.bordered)
+                    HStack(spacing: 12) {
+                        Button("重试") { playback.retry() }
+                            .buttonStyle(.bordered)
+                        if context.count > 1 {
+                            Button("下一个频道") { step(1) }
+                                .buttonStyle(.bordered)
+                        }
+                    }
                 }
+                .transition(.opacity)
             default:
                 EmptyView()
             }
         }
+        .animation(.easeInOut(duration: 0.2), value: playback.state)
     }
 
     private var info: some View {
@@ -516,23 +538,28 @@ struct LiveWatchView: View {
                 }
                 Spacer(minLength: 8)
                 Button { step(-1) } label: {
-                    Image(systemName: "chevron.up").frame(width: 40, height: 40)
+                    Image(systemName: "chevron.up").frame(width: 44, height: 44).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(.white)
                 .disabled(context.count < 2)
-                .accessibilityLabel("上一个台")
+                .accessibilityLabel("上一个频道")
                 Button { step(1) } label: {
-                    Image(systemName: "chevron.down").frame(width: 40, height: 40)
+                    Image(systemName: "chevron.down").frame(width: 44, height: 44).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(.white)
                 .disabled(context.count < 2)
-                .accessibilityLabel("下一个台")
-                Button { store.toggleFavorite(ch.id) } label: {
+                .accessibilityLabel("下一个频道")
+                Button {
+                    Haptics.selection()
+                    withAnimation(.snappy) { store.toggleFavorite(ch.id) }
+                } label: {
                     Image(systemName: store.isFavorite(ch.id) ? "star.fill" : "star")
+                        .contentTransition(.symbolEffect(.replace))
                         .foregroundStyle(store.isFavorite(ch.id) ? Color.yellow : Color.white)
-                        .frame(width: 40, height: 40)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(store.isFavorite(ch.id) ? "取消收藏" : "收藏")
@@ -543,6 +570,7 @@ struct LiveWatchView: View {
     private func step(_ d: Int) {
         let ids = context.map(\.id)
         guard ids.count > 1, let i = ids.firstIndex(of: currentID) else { return }
+        Haptics.selection()
         start(ids[(i + d + ids.count) % ids.count])
     }
 
@@ -562,6 +590,32 @@ struct LiveWatchView: View {
                 .padding(.vertical, 6)
             }
             .onAppear { proxy.scrollTo(currentID, anchor: .center) }
+        }
+    }
+}
+
+private extension LiveFilter {
+    var emptyTitle: String {
+        switch self {
+        case .favorites: "没有收藏的频道"
+        case .recents: "没有最近看过的频道"
+        default: "没有频道"
+        }
+    }
+
+    var emptySymbol: String {
+        switch self {
+        case .favorites: "star"
+        case .recents: "clock"
+        default: "dot.radiowaves.left.and.right"
+        }
+    }
+
+    var emptyHint: String {
+        switch self {
+        case .favorites: "轻点频道旁边的星形即可收藏。"
+        case .recents: "看过的频道会显示在这里。"
+        default: "这里暂时没有可看的频道。"
         }
     }
 }

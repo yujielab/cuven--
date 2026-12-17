@@ -11,10 +11,16 @@ enum DiskCache {
         return d
     }
 
+    /// 写盘的队列（串行）：转 JSON 也挪到这里——几千部片的资料在主线程上转一遍要几十毫秒，启动时滑动会顿一下；
+    /// 串行：同一个文件先存的先写，旧的那份不会晚到、盖掉新的
+    private static let queue = DispatchQueue(label: "us.cuven.disk-cache", qos: .utility)
+
     static func save<T: Encodable>(_ value: T, _ name: String) {
-        guard let data = try? JSONEncoder().encode(value) else { return }
         let url = dir.appendingPathComponent(name)
-        Task.detached(priority: .background) { try? data.write(to: url, options: .atomic) }
+        queue.async {
+            guard let data = try? JSONEncoder().encode(value) else { return }
+            try? data.write(to: url, options: .atomic)
+        }
     }
 
     static func load<T: Decodable>(_ type: T.Type, _ name: String) -> T? {
@@ -23,7 +29,9 @@ enum DiskCache {
     }
 
     static func clear() {
-        try? FileManager.default.removeItem(at: dir)
+        // 排在还没写完的后面：清掉以后不会又被之前排着的那一笔写回来
+        let d = dir
+        queue.sync { _ = try? FileManager.default.removeItem(at: d) }
     }
 
     static func size() -> Int64 {
@@ -82,7 +90,8 @@ final class PlaybackStore {
     func entry(_ path: String) -> WatchEntry? { entries[path] }
 
     func update(_ e: WatchEntry) {
-        guard e.duration > 0, e.position.isFinite else { return }
+        // 时长是无穷大的（直播流、还没读出时长）不记：JSON 写不了无穷大，一条写不了，整份进度都存不下来
+        guard e.duration > 0, e.duration.isFinite, e.position.isFinite, e.position >= 0 else { return }
         if e.fraction >= 0.95 { finish(e.path); return }
         entries[e.path] = e
         if removed[e.path] != nil { removed[e.path] = nil; saveRemoved() }     // 看完了又重新看：那一笔作废
@@ -454,6 +463,8 @@ final class AppModel {
     }
 
     func refreshLibrary() async {
+        // 之前没连上、页上是「重试」：按下以后先回到载入中的样子（占位卡片），不然按了像没反应
+        if case .failed = phase { phase = .loading }
         do {
             let t0 = Date()
             let lib = try await APIClient.shared.library()
@@ -479,10 +490,36 @@ final class AppModel {
             // 再去 Apple TV 对全片库的画面：放到后台，不让下拉刷新等它（一轮可能要一两分钟）
             Task { await self.loadAtvArt() }
         } catch {
-            if videos.isEmpty { phase = .failed(FriendlyError.message(error)) }
+            if videos.isEmpty { phase = .failed(FriendlyError.message(error)) } else if phase == .loading { phase = .ready }
             freezeFresh()   // 没连上：就按上次存下的片库算
+            if videos.isEmpty { retryWhenOnline() }
         }
     }
+
+    /// 一开始就没连上、页上是「无法连接服务器」：网络回来了自己再载入一次，不用人去按「重试」。
+    /// 只在这种情况下看（两秒看一眼系统报的网络状态，最多看 10 分钟），载入成了、或者人按了「重试」就停
+    private func retryWhenOnline() {
+        guard onlineRetry == nil, !DemoData.enabled else { return }
+        let wasOnline = NetworkAuto.shared.currentPath?.online
+        onlineRetry = Task { [weak self] in
+            var sawOffline = wasOnline == false
+            for _ in 0..<300 {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                guard let self, !Task.isCancelled else { return }
+                guard case .failed = self.phase else { break }
+                let online = NetworkAuto.shared.currentPath?.online
+                if online == false { sawOffline = true; continue }
+                // 网络一直是通的（服务器那头出错）：不在这里一直问，交给「重试」
+                guard sawOffline, online == true else { continue }
+                self.onlineRetry = nil
+                await self.refreshAll()
+                return
+            }
+            self?.onlineRetry = nil
+        }
+    }
+
+    @ObservationIgnored private var onlineRetry: Task<Void, Never>?
 
     /// 片库第一次拿到真数据时算一回「新」（网页版 renderHome 之后的 Notify.mount）：
     /// 入库时间（added，没有就 modified）晚于上次记下的水位的算新；第一次打开整个库都比 0 新——那不叫新片，叫片库，
@@ -1204,13 +1241,10 @@ final class AppModel {
         if DemoData.enabled { return nil }
         if let hit = atvCache[s.path] { return hit }
         let m = seriesMetas[s.path]
-        let r = await atvLookup(names: [s.en, m?.en, m?.originalTitle], year: Int(s.year ?? "") ?? m?.year.flatMap { Int($0.prefix(4)) }, type: "Show")
-        atvCache[s.path] = .some(r)
+        let (r, transient) = await atvFetch(names: [s.en, m?.en, m?.originalTitle], year: Int(s.year ?? "") ?? m?.year.flatMap { Int($0.prefix(4)) }, type: "Show")
+        // 和电影一样：网络断了 / 后端出错只算这次没有，不记下来（以前也记成「没有」，这回打开 App 这部剧就再也没有预告片）
+        if !transient { atvCache[s.path] = .some(r) }
         return r
-    }
-
-    private func atvLookup(names: [String?], year: Int?, type: String) async -> AtvLookup? {
-        await atvFetch(names: names, year: year, type: type).0
     }
 
     /// 同上，另外说清楚「没有」是确定的（404、对不上）还是这次没问成（transient：网络断了、后端出错）
@@ -1966,6 +2000,8 @@ final class AppModel {
     func clearCaches() {
         DiskCache.clear()
         URLCache.shared.removeAllCachedResponses()
+        // 接口回包实际存在 APIClient 自己那份 URLCache 里（以前只清了 URLCache.shared，这一份一直没清）
+        APIClient.shared.session.configuration.urlCache?.removeAllCachedResponses()
         ImagePipeline.shared.clearDisk()
         PrecacheServer.shared.reset()
         Precache.shared.verify()
