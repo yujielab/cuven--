@@ -1,5 +1,13 @@
 /**
- * Dropbox Video Proxy — Cloudflare Worker (v25.8 · 2026-11-29)
+ * Dropbox Video Proxy — Cloudflare Worker (v25.9 · 2026-12-17)
+ * ────────────────────────────────────────────────────────────────
+ * v25.9 —— 参数集只在码流里的 HEVC / 杜比视界 MP4 能在 iPhone 上出画面（用户反馈：《菜单》只有声音、画面是 QuickTime 图标）
+ *
+ *   ▸ hev1 / dvhe 的 hvcC 里一个参数集都没有（Disney+ WEB-DL 的杜比视界 P5 常这样），苹果拒绝解码；v24 的热修补只改名，
+ *     这种片子原样放过。现在读文件头和第一帧，把第一帧里的 VPS / SPS / PPS 抄进 hvcC、改名 hvc1 / dvh1，
+ *     moov 变长 Δ 字节、块偏移跟着加 Δ，对播放器是一个大了 Δ 字节的虚拟文件（moov 从内存出，其余字节 Range 平移 Δ 照旧回源）。
+ *   ▸ 只在 ?safari=1 时做；每个文件判断一次记进 R2（mp4-psfix/v1/…，不需要补的也记）。变量 MP4_PSFIX=0 关掉。
+ *
  * ────────────────────────────────────────────────────────────────
  * v25.8 —— 播放稳定性（用户反馈：网络不好时常常播着播着断掉，有时要清缓存 / 重开才能再播一阵）
  *
@@ -2178,6 +2186,492 @@ function wrapSafariMp4PatchStream(readable) {
       }
     },
   }));
+}
+
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+//  v25.9：MP4 参数集补齐 —— hev1 / dvhe 的参数集只在码流里（hvcC 里一个都没有）
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+//  苹果的解码器只认样本入口（hvcC）里的 VPS / SPS / PPS。参数集只放在码流里的 hev1 / dvhe 片子
+//  （Disney+ WEB-DL 的杜比视界 P5 就是这样，例：《菜单》），iPhone 上只有声音、画面是 QuickTime 图标；
+//  v24 的热修补只改名、不加字节，这种片子改了名也播不了，所以原样放过（mp4HvccHasParams）。
+//  这里补上：读文件头和第一帧，把第一帧里的参数集抄进 hvcC，改名 hvc1 / dvh1（规则同 v24）。
+//  moov 变长 Δ 字节，后面的字节整体后移 Δ，所有块偏移（stco / co64 / saio）跟着加 Δ。
+//  对播放器来说这是一个大了 Δ 字节的「虚拟文件」：moov（和它前面的 ftyp）从内存出，其余字节照旧从 Dropbox 取（Range 平移 Δ），
+//  取的时候走的就是 /stream 自己（拖动的并行预读、对冲、断点续传都在）。
+//  · 只在 ?safari=1（App / 网页给 MP4 / MOV 加的）时做。每个文件判断一次，结果记进 R2（不需要补的也记），
+//    之后的请求只查内存 / R2；判断要读文件头 64KB，要补时再读整个 moov 和第一帧的开头。
+//  · 不碰：分片 MP4（有 mvex）、moov 超过 24MB、第一帧里找不齐参数集、32 位偏移加 Δ 会溢出 —— 照旧走原来的路。
+//  · ETag 换成 "<原来的>-ps1"：补过和没补过的字节不会被当成同一个文件拼在一起。
+//  · 判断时回源出错：这次照旧走原来的路（不需要补的片子不受影响），10 秒后再判断。
+//  · 变量 MP4_PSFIX=0 关掉。
+
+const PSFIX_V = 1;
+const PSFIX_R2 = 'mp4-psfix/v1/';
+const PSFIX_MOOV_MAX = 24 << 20;
+/** moov 前面那一截（ftyp 等）不超过这么大就一起记下，从内存出 */
+const PSFIX_PRE_MAX = 1 << 20;
+/** 第一帧最多读这么多（参数集在画面 NAL 前面，几百字节就够） */
+const PSFIX_SAMPLE_MAX = 256 << 10;
+const PSFIX_HEVC = new Set(['hev1', 'hvc1', 'dvhe', 'dvh1']);
+/** 不用补的文件：key → 到期时刻（判断过的一直记着；回源出错的 10 秒） */
+const _psfixNo = new Map();
+/** 补好的：key → plan（最多 3 个，先进先丢；moov 大于 16MB 的不放内存） */
+const _psfixYes = new Map();
+
+const psU32 = (b, o) => b[o] * 16777216 + ((b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]);
+const psU64 = (b, o) => psU32(b, o) * 4294967296 + psU32(b, o + 4);
+function psPut32(b, o, v) { b[o] = (v / 16777216) & 255; b[o + 1] = (v >>> 16) & 255; b[o + 2] = (v >>> 8) & 255; b[o + 3] = v & 255; }
+function psPut64(b, o, v) { psPut32(b, o, Math.floor(v / 4294967296)); psPut32(b, o + 4, v % 4294967296); }
+const psType = (b, o) => String.fromCharCode(b[o], b[o + 1], b[o + 2], b[o + 3]);
+const psPrintable = s => /^[\x20-\x7e]{4}$/.test(s);
+const psEq = (x, y) => x.length === y.length && x.every((v, i) => v === y[i]);
+
+/**
+ * 一层盒子。loose：只要盒子头在 buf 里就算（盒子身子可以超出 buf，标 cut）；不 loose 时超出就当畸形（null）。
+ * 末尾不足 8 字节的零头不管（有的 udta 末尾垫 4 个 0）
+ */
+function psBoxes(b, from, to, loose = false) {
+  const out = [];
+  let o = from;
+  while (o + 8 <= to) {
+    if (o + 8 > b.length) break;
+    let size = psU32(b, o), hdr = 8;
+    if (size === 1) {
+      if (o + 16 > b.length) break;
+      size = psU64(b, o + 8); hdr = 16;
+    } else if (size === 0) size = to - o;
+    const type = psType(b, o + 4);
+    if (size < hdr || o + size > to || !psPrintable(type)) return loose ? out : null;
+    out.push({ type, at: o, size, hdr, cut: o + size > b.length });
+    o += size;
+  }
+  return out;
+}
+const psKids = (b, box, loose) => psBoxes(b, box.at + box.hdr, box.at + box.size, loose);
+const psKid = (kids, type) => kids && kids.find(k => k.type === type);
+
+/** hvcC 的身子里带齐 VPS / SPS / PPS 没有；畸形回 null */
+function psHvccArrays(c) {
+  if (c.length < 23) return null;
+  const arrays = [];
+  let p = 23;
+  for (let a = 0, na = c[22]; a < na; a++) {
+    if (p + 3 > c.length) return null;
+    const first = c[p], cnt = (c[p + 1] << 8) | c[p + 2];
+    p += 3;
+    const nalus = [];
+    for (let k = 0; k < cnt; k++) {
+      if (p + 2 > c.length) return null;
+      const n = (c[p] << 8) | c[p + 1];
+      p += 2;
+      if (p + n > c.length) return null;
+      nalus.push(c.subarray(p, p + n));
+      p += n;
+    }
+    arrays.push({ first, t: first & 0x3F, nalus });
+  }
+  return { arrays, tail: c.subarray(p) };
+}
+const psHasPs = h => [32, 33, 34].every(t => h.arrays.some(a => a.t === t && a.nalus.length));
+
+/**
+ * 读 moov：每条轨的处理类型、样本入口（只认一个入口的 stsd）、块偏移表、第一帧的位置和大小。
+ * loose：只拿到 moov 的开头时用，读不到的地方跳过（那条轨 known = false）
+ */
+function psTraks(mv, moov, loose) {
+  const kids = psKids(mv, moov, loose);
+  if (!kids) return null;
+  const traks = [];
+  let complete = true;
+  for (const k of kids) {
+    if (k.type === 'mvex') return { fragmented: true, traks, complete };
+    if (k.type !== 'trak') continue;
+    const t = { box: k, known: false, chain: [k] };
+    traks.push(t);
+    const mdia = psKid(psKids(mv, k, loose), 'mdia');
+    const mk = mdia && psKids(mv, mdia, loose);
+    const hdlr = psKid(mk, 'hdlr');
+    const minf = psKid(mk, 'minf');
+    const stbl = minf && psKid(psKids(mv, minf, loose), 'stbl');
+    const sk = stbl && psKids(mv, stbl, loose);
+    const stsd = psKid(sk, 'stsd');
+    if (!hdlr || hdlr.at + hdlr.hdr + 12 > mv.length || !stsd || stsd.at + stsd.hdr + 8 > mv.length) { complete = false; continue; }
+    t.handler = psType(mv, hdlr.at + hdlr.hdr + 8);
+    t.chain = [k, mdia, minf, stbl, stsd];
+    t.known = true;
+    t.stbl = stbl;
+    t.tables = sk;
+    const n = psU32(mv, stsd.at + stsd.hdr + 4);
+    const entries = psBoxes(mv, stsd.at + stsd.hdr + 8, stsd.at + stsd.size, loose);
+    if (n !== 1 || !entries || entries.length < 1) continue;
+    const e = entries[0];
+    t.entry = { box: e, type: e.type };
+    if (!PSFIX_HEVC.has(e.type)) continue;
+    // 样本入口的头还没读到（只拿到 moov 开头时）：这条轨算没看清
+    if (e.at + 86 > mv.length) { t.known = false; complete = false; continue; }
+    // VisualSampleEntry：8 字节盒子头 + 78 字节固定字段，后面是子盒子（hvcC、dvcC、pasp……）
+    const ek = psBoxes(mv, e.at + 86, e.at + e.size, loose);
+    const hvcc = psKid(ek, 'hvcC');
+    t.entry.dv = !!(ek && ek.some(x => x.type === 'dvcC' || x.type === 'dvvC' || x.type === 'dvwC'));
+    if (!hvcc || hvcc.cut) { t.known = false; complete = false; continue; }
+    t.entry.hvcc = hvcc;
+    t.entry.parsed = psHvccArrays(mv.subarray(hvcc.at + hvcc.hdr, hvcc.at + hvcc.size));
+  }
+  return { fragmented: false, traks, complete: complete && !kids.some(k => k.cut && k.type !== 'trak') };
+}
+
+/** 要补的视频轨：HEVC 样本入口、hvcC 读得懂、但缺 VPS / SPS / PPS 里的任何一个 */
+const psNeeds = t => t.known && t.handler === 'vide' && t.entry && t.entry.hvcc && t.entry.parsed && !psHasPs(t.entry.parsed);
+
+/** 第一帧里画面 NAL 前面的参数集：{ 32: [...], 33: [...], 34: [...] }；找不齐回 null */
+function psFromSample(b, L) {
+  const got = { 32: [], 33: [], 34: [] };
+  let p = 0;
+  while (p + L <= b.length) {
+    let n = 0;
+    for (let k = 0; k < L; k++) n = n * 256 + b[p + k];
+    p += L;
+    if (n < 2 || p >= b.length) break;
+    const type = (b[p] >> 1) & 0x3F;
+    if (type < 32) break;                    // 第一个画面 NAL：参数集都在它前面
+    if (p + n > b.length) break;
+    if (got[type] && n <= 65535) {
+      const nal = b.slice(p, p + n);
+      if (!got[type].some(x => psEq(x, nal))) got[type].push(nal);
+    }
+    p += n;
+  }
+  return got[32].length && got[33].length && got[34].length ? got : null;
+}
+
+/** 新的 hvcC 盒子：原来的 22 字节头不动，缺的参数集数组补上（VPS、SPS、PPS 排在前面，别的数组照原样跟在后面） */
+function psHvccBox(oldBody, parsed, ps) {
+  const arrays = parsed.arrays.map(a => ({ ...a }));
+  for (const t of [32, 33, 34]) {
+    const a = arrays.find(x => x.t === t);
+    if (a && a.nalus.length) continue;
+    if (a) { a.nalus = ps[t]; a.first = 0x80 | t; } else arrays.push({ first: 0x80 | t, t, nalus: ps[t] });
+  }
+  const rank = t => (t === 32 ? 0 : t === 33 ? 1 : t === 34 ? 2 : 3);
+  arrays.sort((x, y) => rank(x.t) - rank(y.t));
+  let len = 8 + 23 + parsed.tail.length;
+  for (const a of arrays) { len += 3; for (const u of a.nalus) len += 2 + u.length; }
+  const out = new Uint8Array(len);
+  psPut32(out, 0, len);
+  out.set([0x68, 0x76, 0x63, 0x43], 4);   // 'hvcC'
+  out.set(oldBody.subarray(0, 22), 8);
+  out[30] = arrays.length;
+  let p = 31;
+  for (const a of arrays) {
+    out[p] = a.first; out[p + 1] = a.nalus.length >> 8; out[p + 2] = a.nalus.length & 255;
+    p += 3;
+    for (const u of a.nalus) { out[p] = u.length >> 8; out[p + 1] = u.length & 255; out.set(u, p + 2); p += 2 + u.length; }
+  }
+  out.set(parsed.tail, p);
+  return out;
+}
+
+/** 盒子的大小加 d（32 位 / 64 位都认） */
+function psGrow(b, box, d) {
+  if (box.hdr === 16) psPut64(b, box.at + 8, box.size + d);
+  else {
+    if (box.size + d > 0xFFFFFFFF) return false;
+    psPut32(b, box.at, box.size + d);
+  }
+  return true;
+}
+
+/** 块偏移表（stco / co64 / saio）里落在 moov 后面的偏移加 d；表畸形或 32 位溢出回 false */
+function psShift(b, box, end, d) {
+  const base = box.at + box.hdr;
+  const limit = box.at + box.size;
+  if (base + 8 > limit) return false;
+  let p = base + 4, wide;
+  if (box.type === 'stco') wide = false;
+  else if (box.type === 'co64') wide = true;
+  else {                                   // saio
+    wide = b[base] === 1;
+    if (psU32(b, base) & 1) p += 8;          // aux_info_type + aux_info_type_parameter
+  }
+  if (p + 4 > limit) return false;
+  const n = psU32(b, p);
+  p += 4;
+  const w = wide ? 8 : 4;
+  if (p + n * w > limit) return false;
+  for (let i = 0; i < n; i++, p += w) {
+    const o = wide ? psU64(b, p) : psU32(b, p);
+    if (o < end) continue;
+    if (wide) psPut64(b, p, o + d);
+    else if (o + d > 0xFFFFFFFF) return false;
+    else psPut32(b, p, o + d);
+  }
+  return true;
+}
+
+/** 第一帧在原文件里的位置和大小（第一个块的偏移 + stsz 的第一项）；读不出回 null */
+function psFirstSample(mv, t) {
+  const co = t.tables.find(x => x.type === 'stco' || x.type === 'co64');
+  const sz = t.tables.find(x => x.type === 'stsz');
+  if (!co || !sz) return null;
+  const cb = co.at + co.hdr, sb = sz.at + sz.hdr;
+  if (cb + 8 > mv.length || psU32(mv, cb + 4) < 1) return null;
+  const off = co.type === 'co64' ? psU64(mv, cb + 8) : psU32(mv, cb + 8);
+  if (sb + 12 > mv.length) return null;
+  let size = psU32(mv, sb + 4);
+  if (!size) {
+    if (psU32(mv, sb + 8) < 1 || sb + 16 > mv.length) return null;
+    size = psU32(mv, sb + 12);
+  }
+  return size > 0 ? { off, size } : null;
+}
+
+/**
+ * 判断 + 做补丁。read(a, b) 读原文件 [a, b]（两端都含）。
+ * 回 { no: why } 或 { plan: { s, n, d, size, pre, moov } }；回源出错直接抛（调用方当临时状况）
+ */
+async function psfixBuild(read, fileSize) {
+  if (!(fileSize > 64)) return { no: 'tiny' };
+  // 1. 顶层：找 moov。大多数在开头；在末尾的就顺着盒子大小跳过 mdat 去找，最多看 16 个盒子
+  let base = 0, head = await read(0, Math.min(fileSize, 65536) - 1);
+  let S = -1, N = 0;
+  for (let i = 0, o = 0; i < 16 && o + 8 <= fileSize; i++) {
+    if (o + 16 > base + head.length) { base = o; head = await read(o, Math.min(fileSize, o + 65536) - 1); }
+    const r = o - base;
+    let size = psU32(head, r), hdr = 8;
+    if (size === 1) { size = psU64(head, r + 8); hdr = 16; } else if (size === 0) size = fileSize - o;
+    const type = psType(head, r + 4);
+    if (!psPrintable(type) || size < hdr || o + size > fileSize) return { no: 'not mp4' };
+    if (type === 'moov') { S = o; N = size; break; }
+    o += size;
+  }
+  if (S < 0) return { no: 'no moov' };
+  if (N > PSFIX_MOOV_MAX) return { no: 'moov too big' };
+  const moovAt = { type: 'moov', at: 0, size: N, hdr: 8 };
+  // 2. 先看拿到的那一截 moov（文件头那 64KB 里常常已经有视频轨的样本入口）：确定不用补就不读整个 moov
+  let mv = S >= base && S + N <= base + head.length ? head.subarray(S - base, S - base + N) : null;
+  if (!mv) {
+    const part = S >= base && S + 16 <= base + head.length ? head.subarray(S - base) : await read(S, Math.min(S + N, S + 65536) - 1);
+    if (psU32(part, 0) === 1) moovAt.hdr = 16;
+    const peek = psTraks(part, moovAt, true);
+    if (!peek) return { no: 'bad moov' };
+    if (peek.fragmented) return { no: 'fragmented' };
+    const videos = peek.traks.filter(t => t.known && t.handler === 'vide');
+    if (videos.length && !videos.some(psNeeds)) return { no: 'ok' };
+    mv = await read(S, S + N - 1);
+  }
+  if (psU32(mv, 0) === 1) moovAt.hdr = 16;
+  const info = psTraks(mv, moovAt, false);
+  if (!info) return { no: 'bad moov' };
+  if (info.fragmented) return { no: 'fragmented' };
+  const fix = info.traks.filter(psNeeds);
+  if (!fix.length) return { no: 'ok' };
+  // 3. 每条要补的轨：读第一帧开头，抄出参数集，做新的 hvcC
+  const edits = [];
+  let D = 0;
+  for (const t of fix) {
+    const first = psFirstSample(mv, t);
+    if (!first || first.off + first.size > fileSize) return { no: 'no first sample' };
+    const body = mv.subarray(t.entry.hvcc.at + t.entry.hvcc.hdr, t.entry.hvcc.at + t.entry.hvcc.size);
+    const L = (body[21] & 3) + 1;
+    const smp = await read(first.off, first.off + Math.min(first.size, PSFIX_SAMPLE_MAX) - 1);
+    const ps = psFromSample(smp, L);
+    if (!ps) return { no: 'no in-band ps' };
+    const box = psHvccBox(body, t.entry.parsed, ps);
+    const d = box.length - t.entry.hvcc.size;
+    edits.push({ t, box, d });
+    D += d;
+  }
+  // 4. 原地改（不挪字节）：改名、各层盒子的大小、所有块偏移；最后把新的 hvcC 拼进去
+  const out = mv.slice();
+  if (!psGrow(out, moovAt, D)) return { no: 'moov size' };
+  for (const { t, d } of edits) {
+    for (const box of t.chain) if (!psGrow(out, box, d)) return { no: 'box size' };
+    if (!psGrow(out, t.entry.box, d)) return { no: 'entry size' };
+    const name = t.entry.type === 'dvhe' || t.entry.type === 'dvh1' || t.entry.dv ? 'dvh1' : 'hvc1';
+    for (let i = 0; i < 4; i++) out[t.entry.box.at + 4 + i] = name.charCodeAt(i);
+  }
+  for (const t of info.traks) {
+    if (!t.known) return { no: 'unknown trak' };
+    for (const x of t.tables) {
+      if ((x.type === 'stco' || x.type === 'co64' || x.type === 'saio') && !psShift(out, x, S + N, D)) return { no: 'offsets' };
+    }
+  }
+  edits.sort((x, y) => x.t.entry.hvcc.at - y.t.entry.hvcc.at);
+  const moov = new Uint8Array(N + D);
+  let src = 0, dst = 0;
+  for (const { t, box } of edits) {
+    const h = t.entry.hvcc;
+    moov.set(out.subarray(src, h.at), dst); dst += h.at - src;
+    moov.set(box, dst); dst += box.length;
+    src = h.at + h.size;
+  }
+  moov.set(out.subarray(src), dst);
+  // moov 前面那一截（ftyp 等）小就一起记下，开头的请求整段从内存出
+  let pre = null;
+  if (S === 0) pre = new Uint8Array(0);
+  else if (base === 0 && S <= head.length) pre = head.slice(0, S);
+  else if (S <= PSFIX_PRE_MAX) pre = await read(0, S - 1);
+  return { plan: { s: S, n: N, d: D, size: fileSize, pre, moov } };
+}
+
+/** R2 / 内存的键：路径 + 文件指纹（同路径换了文件就换键） */
+const psfixKey = (filePath, identity) => `${fnv1a(filePath)}/${String(identity).slice(0, 96)}`;
+
+function psfixRemember(key, plan) {
+  if (plan.moov.length > (16 << 20)) return;
+  _psfixYes.delete(key);
+  _psfixYes.set(key, plan);
+  while (_psfixYes.size > 3) _psfixYes.delete(_psfixYes.keys().next().value);
+}
+
+async function psfixFromR2(env, key, fileSize) {
+  if (!env.FILE_CACHE) return undefined;
+  let obj;
+  try { obj = await env.FILE_CACHE.get(PSFIX_R2 + key); } catch { return undefined; }
+  if (!obj) return undefined;
+  const m = obj.customMetadata || {};
+  if (m.v !== String(PSFIX_V) || Number(m.size) !== fileSize) { try { await obj.body?.cancel(); } catch {} return undefined; }
+  if (m.fix !== '1') { try { await obj.body?.cancel(); } catch {} return null; }
+  const all = new Uint8Array(await obj.arrayBuffer());
+  const s = Number(m.s), n = Number(m.n), d = Number(m.d), preLen = Number(m.pre);
+  if (!(preLen >= 0) || all.length !== preLen + n + d) return undefined;
+  return { s, n, d, size: fileSize, pre: preLen || s === 0 ? all.slice(0, preLen) : null, moov: all.slice(preLen) };
+}
+
+async function psfixToR2(env, key, fileSize, plan) {
+  if (!env.FILE_CACHE) return;
+  const meta = { v: String(PSFIX_V), size: String(fileSize), fix: plan ? '1' : '0' };
+  let body = new Uint8Array(0);
+  if (plan) {
+    const pre = plan.pre || new Uint8Array(0);
+    body = new Uint8Array(pre.length + plan.moov.length);
+    body.set(pre, 0);
+    body.set(plan.moov, pre.length);
+    Object.assign(meta, { s: String(plan.s), n: String(plan.n), d: String(plan.d), pre: String(plan.pre ? pre.length : 0) });
+  }
+  try { await env.FILE_CACHE.put(PSFIX_R2 + key, body, { customMetadata: meta }); } catch (e) { console.error('psfix r2 put:', e && e.message); }
+}
+
+/**
+ * 这个文件要不要补：要补回 plan，不用补（或这次判断不了）回 null。
+ * 先内存、再 R2、最后才读文件判断（同一个 isolate 里同一个文件只判断一次，跟车的等它）
+ */
+async function psfixPlan(cx) {
+  const key = psfixKey(cx.filePath, cx.identity);
+  const no = _psfixNo.get(key);
+  if (no && no > Date.now()) return null;
+  const hit = _psfixYes.get(key);
+  if (hit && hit.size === cx.fileSize) return hit;
+  try {
+    return await singleFlight('psfix:' + key, async () => {
+      let plan = await psfixFromR2(cx.env, key, cx.fileSize);
+      if (plan === undefined) {
+        const t0 = Date.now();
+        const read = hlsSmallReader({ linkData: cx.linkData, filePath: cx.filePath, env: cx.env, ctx: cx.ctx,
+          signal: AbortSignal.timeout(20000) });
+        const r = await psfixBuild(read, cx.fileSize);
+        plan = r.plan || null;
+        console.log(`psfix ${cx.linkData.metadata.name}: ${plan ? `fix +${plan.d}B` : r.no} in ${Date.now() - t0} ms`);
+        await psfixToR2(cx.env, key, cx.fileSize, plan);
+      }
+      if (plan) psfixRemember(key, plan);
+      else {
+        if (_psfixNo.size > 5000) _psfixNo.clear();
+        _psfixNo.set(key, Infinity);
+      }
+      return plan;
+    }, { ctx: cx.ctx, ttlMs: 60_000, waitMs: 25_000 });
+  } catch (e) {
+    console.error('psfix check failed:', e && e.message);
+    _psfixNo.set(key, Date.now() + 10_000);
+    return null;
+  }
+}
+
+/** 原文件的一段：交给 /stream 自己（去掉 safari=1：不再进这里，也不跑 v24 的热修补） */
+function psfixUpstream(cx, from, to) {
+  const u = new URL(cx.url.toString());
+  u.searchParams.delete('safari');
+  const req = new Request(u.toString(), { method: 'GET', headers: { Range: `bytes=${from}-${to}` }, signal: cx.request.signal });
+  return handleStream(u, req, cx.env, cx.ctx);
+}
+
+/** 补过的虚拟文件：[0, s) 原样 | 新 moov | 原文件 [s+n, size) 整体后移 d */
+async function psfixServe(plan, cx) {
+  const { request, t } = cx;
+  const vsize = plan.size + plan.d;
+  const vEtag = `"${String(cx.etag).replace(/"/g, '')}-ps${PSFIX_V}"`;
+  if (request.headers.get('If-None-Match') === vEtag) {
+    return new Response(null, { status: 304, headers: { ...CORS_HEADERS, ETag: vEtag, 'Server-Timing': t.header() } });
+  }
+  let rangeHeader = request.headers.get('Range');
+  const ifRange = request.headers.get('If-Range');
+  if (ifRange && rangeHeader && ifRange !== vEtag) rangeHeader = null;
+  if (rangeHeader && rangeHeader.includes(',')) rangeHeader = rangeHeader.split(',')[0].trim();
+  let rr = parseRange(rangeHeader, vsize);
+  if (rr === 'unsatisfiable') {
+    return new Response(null, { status: 416, headers: { ...CORS_HEADERS, 'Content-Range': `bytes */${vsize}`, ETag: vEtag,
+      'Server-Timing': t.header(), 'X-Stream-Mode': 'psfix-range-error' } });
+  }
+  if (rr === 'bad') rr = null;
+  const a = rr ? rr.start : 0, b = rr ? rr.end : vsize - 1;
+  const h = buildStreamHeaders(cx.contentType, vEtag, cx.linkData.metadata.name, t);
+  if (rr) h.set('Content-Range', `bytes ${a}-${b}/${vsize}`);
+  h.set('Content-Length', String(b - a + 1));
+  const status = rr ? 206 : 200;
+  if (request.method === 'HEAD') {
+    h.set('X-Stream-Mode', 'psfix-head');
+    return new Response(null, { status, headers: h });
+  }
+  const S = plan.s, E = plan.s + plan.moov.length;
+  const parts = [];
+  if (a < S) {
+    const hi = Math.min(b, S - 1);
+    parts.push(plan.pre ? plan.pre.subarray(a, hi + 1) : { from: a, to: hi });
+  }
+  if (b >= S && a < E) parts.push(plan.moov.subarray(Math.max(a, S) - S, Math.min(b, E - 1) - S + 1));
+  if (b >= E) parts.push({ from: Math.max(a, E) - plan.d, to: b - plan.d });
+  const ups = parts.filter(p => !(p instanceof Uint8Array));
+  // 第一段原文件先开（拿到响应头再回）：出错原样回给播放器（503 + Retry-After 之类），播放器自己重试
+  let first = null;
+  if (ups.length) {
+    first = await psfixUpstream(cx, ups[0].from, ups[0].to);
+    if (first.status !== 206 || !first.body) {
+      if (first.status >= 400) return first;
+      try { await first.body?.cancel(); } catch {}
+      return streamFailure(t, 'Upstream returned an unexpected status', 502, 1);
+    }
+  }
+  const inner = first ? first.headers.get('X-Stream-Mode') || '' : '';
+  h.set('X-Stream-Mode', inner ? `psfix+${inner}` : 'psfix-mem');
+  if (parts.length === 1) {
+    return new Response(parts[0] instanceof Uint8Array ? parts[0] : first.body, { status, headers: h });
+  }
+  let i = 0, reader = null, used = false;
+  const body = new ReadableStream({
+    async pull(c) {
+      for (;;) {
+        if (i >= parts.length) { c.close(); return; }
+        const p = parts[i];
+        if (p instanceof Uint8Array) { i++; if (p.length) { c.enqueue(p); return; } continue; }
+        if (!reader) {
+          let r = first;
+          if (used || !r) r = await psfixUpstream(cx, p.from, p.to);
+          used = true;
+          if (r.status !== 206 || !r.body) throw new Error(`psfix upstream ${r.status}`);
+          reader = r.body.getReader();
+        }
+        const x = await reader.read();
+        if (x.done) { reader = null; i++; continue; }
+        c.enqueue(x.value);
+        return;
+      }
+    },
+    async cancel(reason) {
+      try { if (reader) await reader.cancel(reason); else if (first && !used) await first.body.cancel(reason); } catch {}
+    },
+  });
+  return new Response(body, { status, headers: h });
 }
 
 function getExt(name) {
@@ -8192,6 +8686,13 @@ async function handleStream(url, request, env, ctx) {
     (ext === '.mp4' || ext === '.m4v' || ext === '.mov');
   const etag = `"${linkData.metadata.content_hash || linkData.metadata.rev || fileSize}"`;
   const identity = linkData.metadata.content_hash || linkData.metadata.rev || String(fileSize);
+
+  // v25.9：参数集只在码流里的 hev1 / dvhe MP4（hvcC 是空的，苹果只出声音）—— 补进 hvcC，
+  // 按「大了 Δ 字节的虚拟文件」出（psfixPlan / psfixServe）。不需要补的照旧走下面
+  if (safariPatch && env.MP4_PSFIX !== '0') {
+    const plan = await psfixPlan({ filePath, linkData, fileSize, identity, env, ctx });
+    if (plan) return psfixServe(plan, { url, request, env, ctx, t, linkData, contentType, etag });
+  }
 
   // ETag 304（修复：补 CORS 头。304 不带 CORS 时，跨域播放器的条件请求
   // 会被浏览器判为 CORS 失败，而不是「缓存仍有效」）
