@@ -166,8 +166,8 @@ struct ProfileCard: View {
                     .accessibilityIdentifier("account-email-edit")
             }
             AccountDivider()
-            AccountRow(icon: account.biometrySymbol, title: "登录面容", subtitle: "用于登录的面容数据") {
-                ProfilePill(title: "重设", label: "重设登录面容") { present(.faceReset) }
+            AccountRow(icon: account.biometrySymbol, title: "登录\(loginBioNoun(account.biometryName))", subtitle: "用于快速登录的\(account.biometryName)") {
+                ProfilePill(title: "重设", label: "重设登录\(loginBioNoun(account.biometryName))") { present(.faceReset) }
                     .accessibilityIdentifier("account-face-reset")
             }
             // 「订阅」那一行（Max Core+ 尊享 · 管理）用户要求移除
@@ -315,14 +315,23 @@ struct ProfilePrimaryButton: View {
     }
 }
 
-/// 弹层里的文字钮（「‹ 返回修改电子邮件」「改用邮箱验证码验证」）：点按区 44 高
+/// 弹层里的文字钮（「‹ 更改电子邮件地址」「改用电子邮件验证码」）：点按区 44 高
 struct ProfileLinkButton: View {
     let title: String
+    /// 往回走的那种：前面一枚「‹」符号（以前写在字里，旁白会把「‹」念出来）
+    var back = false
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            Text(title)
+            HStack(spacing: 4) {
+                if back {
+                    Image(systemName: "chevron.backward")
+                        .font(.footnote.weight(.semibold))
+                        .accessibilityHidden(true)
+                }
+                Text(title)
+            }
                 .font(.subheadline)
                 .foregroundStyle(DSInk.secondary)
                 .frame(maxWidth: .infinity, minHeight: 44)
@@ -1036,7 +1045,7 @@ struct EmailChangeSheet: View {
                 if done { dismiss() } else { verify() }
             }
             .padding(.top, 4)
-            ProfileLinkButton(title: "‹ 返回修改电子邮件") { back() }
+            ProfileLinkButton(title: "更改电子邮件地址", back: true) { back() }
                 .padding(.top, 6)
                 .disabled(busy || done)
         }
@@ -1253,7 +1262,7 @@ struct IdentitySheet: View {
     }
 
     var body: some View {
-        ProfileSheetFrame(title: mode == .rename ? "更改姓名" : "重设登录面容", busy: busy) {
+        ProfileSheetFrame(title: mode == .rename ? "更改姓名" : "重设登录\(loginBioNoun(bioName))", busy: busy) {
             ZStack(alignment: .topLeading) {
                 switch step {
                 case .verify:
@@ -1285,11 +1294,11 @@ struct IdentitySheet: View {
     private var verifySubtitle: String {
         if DemoData.enabled { return "演示模式下不能更改账户。" }
         if accountName.isEmpty { return "尚未登录。请先登录。" }
-        if mode == .faceReset && !bioAvailable { return "这台设备无法使用\(bioName)，因此无法重设登录面容。" }
+        if mode == .faceReset && !bioAvailable { return "这台设备无法使用\(bioName)，因此无法重设登录\(loginBioNoun(bioName))。" }
         if !bioAvailable && boundEmail.isEmpty {
             return "无法验证身份。请先为账户设置电子邮件。"
         }
-        return mode == .rename ? "为保护账户安全，更改姓名前请先验证身份。" : "重设登录面容前，请先验证身份。"
+        return mode == .rename ? "为保护账户安全，更改姓名前请先验证身份。" : "重设登录\(loginBioNoun(bioName))前，请先验证身份。"
     }
 
     private var verifyStep: some View {
@@ -1371,7 +1380,7 @@ struct IdentitySheet: View {
         guard !busy else { return }
         busy = true
         verifyStatus = .info("请按提示完成验证…")
-        let reason = mode == .rename ? "验证身份以更改姓名" : "验证身份以重设登录面容"
+        let reason = mode == .rename ? "验证身份以更改姓名" : "验证身份以重设登录\(loginBioNoun(bioName))"
         Task { @MainActor in
             let outcome = await IdentityCheck.biometric(reason: reason)
             busy = false
@@ -1471,12 +1480,13 @@ struct IdentitySheet: View {
 
     private var nameStep: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("身份已验证。姓名只是显示的名字，登录仍然用电子邮件。")
+            Text("身份已验证。姓名只用于显示，登录仍使用电子邮件。")
                 .font(.subheadline)
                 .foregroundStyle(DSInk.secondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.bottom, 18)
             TextField("", text: $nameInput, prompt: Text("新的姓名").foregroundStyle(DSInk.tertiary))
+                .textContentType(.name)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .submitLabel(.next)
@@ -1528,7 +1538,7 @@ struct IdentitySheet: View {
             return ProfileText.rich([("将把姓名从 ", false), (accountName, true), (" 更改为 ", false), (newName, true),
                                      ("。头像、电子邮件、设置和登录方式都不变。", false)])
         }
-        return ProfileText.rich([("即将重设 ", false), (accountName, true), (" 的登录面容。", false)])
+        return ProfileText.rich([("即将重设 ", false), (accountName, true), (" 的登录\(loginBioNoun(bioName))。", false)])
     }
 
     private var confirmWarning: String {
@@ -1549,7 +1559,7 @@ struct IdentitySheet: View {
                 .padding(.horizontal, 4)
             ProfilePrimaryButton(title: mode == .rename ? "确认更改" : "前往重新录入", busy: busy) { confirm() }
                 .padding(.top, 8)
-            ProfileLinkButton(title: "‹ 返回") { backFromConfirm() }
+            ProfileLinkButton(title: "返回", back: true) { backFromConfirm() }
                 .padding(.top, 6)
                 .disabled(busy)
         }
@@ -1612,7 +1622,7 @@ struct IdentitySheet: View {
         if mode == .rename {
             return ProfileText.rich([("姓名已更改为 ", false), (newName, true), ("。", false)])
         }
-        return ProfileText.rich([("已重设 ", false), (accountName, true), (" 的登录面容，下次轻点一下即可登录。", false)])
+        return ProfileText.rich([("已重设 ", false), (accountName, true), (" 的登录\(loginBioNoun(bioName))，下次轻点一下即可登录。", false)])
     }
 
     /// 以前改了姓名要重新录入面容（登录名跟着变）；现在登录名是电子邮件，面容 ID 快速登录照常，不用再录
@@ -1667,5 +1677,14 @@ struct IdentitySheet: View {
                 countdown -= 1
             }
         }
+    }
+}
+
+/// 「登录面容」里的那个词跟着这台设备的生物识别走：触控 ID 的设备（带触控 ID 的 iPad）说「指纹」，光学 ID 说「虹膜」
+fileprivate func loginBioNoun(_ bioName: String) -> String {
+    switch bioName {
+    case "触控 ID": return "指纹"
+    case "光学 ID": return "虹膜"
+    default: return "面容"
     }
 }

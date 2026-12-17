@@ -22,7 +22,21 @@ enum FileName {
     }
 
     /// 片名：年份（或第一个规格词）之前那一截，点与下划线换成空格
+    /// 片名记一份（文件名不会变；搜索每打一个字都要对全片库算一遍，一部要跑两三个正则）。NSCache 本身线程安全
+    nonisolated(unsafe) private static let titleCache: NSCache<NSString, NSString> = {
+        let c = NSCache<NSString, NSString>()
+        c.countLimit = 20_000
+        return c
+    }()
+
     static func title(_ name: String) -> String {
+        if let hit = titleCache.object(forKey: name as NSString) { return hit as String }
+        let t = computeTitle(name)
+        titleCache.setObject(t as NSString, forKey: name as NSString)
+        return t
+    }
+
+    private static func computeTitle(_ name: String) -> String {
         let s = stem(name)
         let ns = s as NSString
         var end = ns.length

@@ -138,7 +138,8 @@ struct CuvenWidgetView: View {
     // MARK: 一部都没有
 
     private func empty(_ p: CuvenWidgetPalette) -> some View {
-        let k = min(size.width, size.height) / 158
+        // 按小号的比例放大，但大号、特大最多放到 1.3 倍（不然字大得像标语）
+        let k = min(min(size.width, size.height) / 158, 1.3)
         return VStack(alignment: .leading, spacing: 4 * k) {
             WidgetMark(size: 16 * k, hero: 0, dark: p.dark)
                 .unredacted()
