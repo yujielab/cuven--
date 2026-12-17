@@ -212,9 +212,9 @@ struct TrailerPlayerView: View {
             if deck.failed {
                 VStack(spacing: 10) {
                     Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 30))
-                    Text("无法播放此预告片").font(.subheadline.weight(.semibold))
+                    Text("无法播放这段预告片").font(.subheadline.weight(.semibold))
                     if deck.index + 1 < deck.trailers.count {
-                        Button("下一段") { deck.go(deck.index + 1) }.buttonStyle(.glass)
+                        Button("播放下一段") { deck.go(deck.index + 1) }.buttonStyle(.glass)
                     }
                 }
                 .foregroundStyle(.white.opacity(0.85))

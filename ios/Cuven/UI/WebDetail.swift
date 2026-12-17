@@ -168,8 +168,8 @@ struct MovieDetailView: View {
         case .noSpace(let needed):
             Haptics.error()
             let gb = max(1, Int((Double(needed) / 1_000_000_000).rounded(.up)))
-            precacheAlert = PrecacheAlert(title: "iPhone 储存空间不足",
-                                          message: "预先缓存这部影片需要至少 \(gb) GB 可用空间。请在「设置」>「通用」>「iPhone 储存空间」中清理后再试。")
+            precacheAlert = PrecacheAlert(title: "储存空间不足",
+                                          message: "预先缓存这部影片至少需要 \(gb) GB 可用空间。可前往「设置」>「通用」>「\(DetailDownloadStarter.deviceName) 储存空间」清理后再试。")
         case .unavailable:
             precacheAlert = PrecacheAlert(title: "无法预先缓存", message: "演示模式下无法缓存影片。")
         }
@@ -261,7 +261,7 @@ struct MovieDetailView: View {
     }
 }
 
-// MARK: - 剧集（同一个页面：按钮写「播放第 1 集 / 继续看第 n 集」，多一段分集）
+// MARK: - 剧集（同一个页面：按钮写「播放第 1 集 / 继续播放第 n 集」，多一段分集）
 
 struct SeriesDetailView: View {
     @Environment(AppModel.self) private var model
@@ -380,11 +380,21 @@ struct SeriesDetailView: View {
                     .accessibilityHidden(true)
                 } else {
                     // F87：说清楚怎么了，不怪人。字和页上别的第二行同一级灰（DSInk.secondary；系统的 .secondary 在染色的底上偏暗）
-                    Text(failed ?? "暂无可播放的剧集")
-                        .font(.subheadline)
-                        .foregroundStyle(DSInk.secondary)
-                        .padding(.horizontal, m.margin)
-                        .padding(.vertical, 8)
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(failed ?? "这一季还没有可播放的剧集。")
+                            .font(.subheadline)
+                            .foregroundStyle(DSInk.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        // 载入出错时给下一步：再试一次（没有剧集就不放）
+                        if failed != nil {
+                            Button("重试") { Task { await load() } }
+                                .font(.subheadline.weight(.semibold))
+                                .buttonStyle(.glass)
+                                .accessibilityIdentifier("episodes-retry")
+                        }
+                    }
+                    .padding(.horizontal, m.margin)
+                    .padding(.vertical, 8)
                 }
             } else {
                 // 两种卡（用户要求）：这一季大半的集有简介就用长文案的方卡，不然用短文案的 16:9 卡；一排里样子统一
@@ -521,8 +531,8 @@ struct SeriesDetailView: View {
             return (first, "播放第 \(first.ep ?? 1) 集")
         }
         let f = files[i]
-        if last.fraction < 0.9 { return (f, "继续看第 \(f.ep ?? i + 1) 集") }
-        if i + 1 < files.count { let n = files[i + 1]; return (n, "继续看第 \(n.ep ?? i + 2) 集") }
+        if last.fraction < 0.9 { return (f, "继续播放第 \(f.ep ?? i + 1) 集") }
+        if i + 1 < files.count { let n = files[i + 1]; return (n, "播放第 \(n.ep ?? i + 2) 集") }
         return (f, "重看第 \(f.ep ?? i + 1) 集")
     }
 
@@ -1039,7 +1049,8 @@ struct DetailScaffold<Episodes: View>: View {
                         Text(metaLine)
                             .font(.subheadline)
                             .foregroundStyle(DSInk.secondary)
-                            .lineLimit(1)
+                            // 大字号时折成两行，不截掉片长、评分（Dynamic Type）
+                            .lineLimit(2)
                             // 旁白不念「黑星」和间隔号：「爱情，2024，1 小时 38 分钟，评分 7.0」
                             .accessibilityLabel(DetailText.spoken(metaLine))
                     }

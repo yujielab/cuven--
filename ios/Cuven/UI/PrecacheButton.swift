@@ -121,8 +121,8 @@ struct PrecachePlayRow: View {
         let size = ByteCountFormatter.string(fromByteCount: precache.bytes, countStyle: .file)
         switch precache.phase {
         case .done?: return "已缓存 \(size)。播放时会接着缓存后面的内容。"
-        case .noSpace?: return "iPhone 储存空间不足。已缓存 \(size)。"
-        case .paused?: return "已暂停，已缓存 \(size)。"
+        case .noSpace?: return "储存空间不足，已暂停。已缓存 \(size)。"
+        case .paused?: return "已暂停。已缓存 \(size)。"
         case .preparing?, .queued?: return "正在准备，网络好时会同时缓存多部影片。"
         default: return "已缓存 \(Int((precache.progress * 100).rounded()))%（\(size)）。可以先开始播放。"
         }

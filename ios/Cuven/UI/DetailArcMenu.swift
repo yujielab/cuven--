@@ -324,7 +324,7 @@ struct DetailArcMenuLayer: View {
                 Button("取消下载", role: .destructive) { Precache.shared.delete(path: video.path) }
             }
         }
-        Button("好", role: .cancel) {}
+        Button("取消", role: .cancel) {}
     }
 
     /// 点空白处收起：透明的一层（用户要求不压暗，后面的页面只轻微模糊）
