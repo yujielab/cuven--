@@ -840,7 +840,7 @@ struct ParallaxStatusBadge: View {
         case .starting:
             return "正在打开前置摄像头…"
         case .calibrating:
-            return "正在校准" + (tracker.cameraLabel.map { "（\($0)）" } ?? "") + "…请看着屏幕，保持不动"
+            return "请看着屏幕并保持不动，正在校准" + (tracker.cameraLabel.map { "（\($0)）" } ?? "") + "…"
         case .noFace:
             return "未检测到面孔。请正对屏幕，靠近一些。"
         case .denied:
@@ -1189,7 +1189,7 @@ struct ParallaxMovieScreen: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(settings.comfortFill ? "退出全屏" : "全屏")
-            .accessibilityHint(settings.comfortFill ? "整幅画面放回屏幕里" : "舒适光学会将画面铺满屏幕以提供沉浸效果")
+            .accessibilityHint(settings.comfortFill ? "显示完整画面" : "舒适光学会将画面铺满屏幕以提供沉浸效果")
             Menu {
                 ParallaxOptions(calibrateGaze: { beginGazeCalibration() })
             } label: {
