@@ -64,12 +64,17 @@ enum FileName {
 }
 
 enum Format {
-    static func size(_ bytes: Int64?) -> String {
-        guard let b = bytes, b > 0 else { return "" }
+    /// 格式器建一次就够（列表里每一行都要用，每次现建一个不便宜）
+    private static let sizeFormatter: ByteCountFormatter = {
         let f = ByteCountFormatter()
         f.allowedUnits = [.useGB, .useMB]
         f.countStyle = .file
-        return f.string(fromByteCount: b)
+        return f
+    }()
+
+    static func size(_ bytes: Int64?) -> String {
+        guard let b = bytes, b > 0 else { return "" }
+        return sizeFormatter.string(fromByteCount: b)
     }
 
     static func runtime(_ minutes: Int?) -> String {
@@ -92,12 +97,18 @@ enum Format {
         if cal.isDateInToday(date) { return "今天" }
         if cal.isDateInYesterday(date) { return "昨天" }
         let days = cal.dateComponents([.day], from: cal.startOfDay(for: date), to: cal.startOfDay(for: Date())).day ?? 0
+        // 比现在还晚（别的设备时钟快了一点同步过来）：不写「-1 天前」
+        if days < 1 { return "今天" }
         if days < 7 { return "\(days) 天前" }
+        return dayFormatter.string(from: date)
+    }
+
+    private static let dayFormatter: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "zh_CN")
         f.dateFormat = "M 月 d 日"
-        return f.string(from: date)
-    }
+        return f
+    }()
 
     private static let iso: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
@@ -105,9 +116,16 @@ enum Format {
         return f
     }()
 
+    /// 带毫秒的（「2026-12-17T10:00:00.123Z」）：只认不带毫秒的那个格式器解不出来
+    private static let isoFraction: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+
     static func date(_ s: String?) -> Date? {
         guard let s, !s.isEmpty else { return nil }
-        return iso.date(from: s)
+        return iso.date(from: s) ?? isoFraction.date(from: s)
     }
 }
 
