@@ -62,6 +62,9 @@ struct CacheDissolveSheet: View {
             .onChange(of: geo.size) { _, _ in place(geo) }
         }
         .preferredColorScheme(.dark)
+        // 旁白的「两指擦洗」：还没开始清时等于「取消」
+        .accessibilityElement(children: .contain)
+        .accessibilityAction(.escape) { if phase == .idle { dismiss() } }
         .statusBarHidden(phase != .idle)
         .sensoryFeedback(.impact(weight: .medium), trigger: phase == .clearing)
         .sensoryFeedback(.success, trigger: phase == .done)
@@ -109,6 +112,12 @@ struct CacheDissolveSheet: View {
                 .font(.title2.bold())
                 .foregroundStyle(.white)
                 .multilineTextAlignment(.center)
+            // 说清清除以后会怎样（和账户页那一行的提示同一句）
+            Text("清除后，片库、海报和影片信息将重新下载。")
+                .font(.subheadline)
+                .foregroundStyle(.white.opacity(0.7))
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, 32)
     }

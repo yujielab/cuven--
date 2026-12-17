@@ -214,6 +214,8 @@ struct DuoNav: View {
     var axis: Axis = .vertical
     @Namespace private var ns
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// 系统「粗体文本」：自己画的线条图标也加粗（SF 符号系统自己会加粗）
+    @Environment(\.legibilityWeight) private var legibility
     @Environment(AccountStore.self) private var account
 
     /// 胶囊宽 56、每格 54，离底 18（Netflix 截图量的是 60 / 58；用户要求「导航栏可以稍微小一点点」）
@@ -349,23 +351,25 @@ struct DuoNav: View {
     private func glyph(_ g: Glyph, on: Bool) -> some View {
         // 没选中的白色 45%（Netflix）；选中的纯白
         let ink = on ? Color.white : DuoNavInk.idle
+        let bold = legibility == .bold
+        let line: CGFloat = bold ? 2.4 : 1.9
         switch g {
         case .symbol(let name):
             Image(systemName: name)
-                .font(.system(size: 19, weight: .medium))
+                .font(.system(size: 19, weight: bold ? .semibold : .medium))
                 .foregroundStyle(ink)
         case .clips:
             ClipsGlyph()
-                .stroke(ink, style: StrokeStyle(lineWidth: 1.9, lineCap: .round, lineJoin: .round))
+                .stroke(ink, style: StrokeStyle(lineWidth: line, lineCap: .round, lineJoin: .round))
                 .overlay { ClipsGlyph.Play().fill(ink) }
                 .frame(width: 17, height: 22.5)
         case .request:
             RequestGlyph()
-                .stroke(ink, style: StrokeStyle(lineWidth: 1.9, lineCap: .round, lineJoin: .round))
+                .stroke(ink, style: StrokeStyle(lineWidth: line, lineCap: .round, lineJoin: .round))
                 .frame(width: 23, height: 23)
         case .home:
             HomeGlyph()
-                .stroke(ink, style: StrokeStyle(lineWidth: 1.9, lineCap: .round, lineJoin: .round))
+                .stroke(ink, style: StrokeStyle(lineWidth: line, lineCap: .round, lineJoin: .round))
                 .frame(width: 23, height: 23)
         case .avatar:
             // 头像一直是原色（Netflix 那颗没选中也不压暗）；还没有头像就是线条的人像
@@ -378,7 +382,7 @@ struct DuoNav: View {
                     .clipShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
             } else {
                 Image(systemName: "person.crop.circle")
-                    .font(.system(size: 20, weight: .medium))
+                    .font(.system(size: 20, weight: bold ? .semibold : .medium))
                     .foregroundStyle(ink)
             }
         }
@@ -427,8 +431,9 @@ private enum DuoNavInk {
         .init(color: .white.opacity(0.28), location: 1),
     ], startPoint: .topLeading, endPoint: .bottomTrailing)
     /// 选中垫的那块：平的、亮一点
-    static let selection = Color.white.opacity(0.1)
-    static let idle = Color.white.opacity(0.45)
+    static let selection = DSInk.contrastAware(0.1, high: 0.2)
+    /// 「增强对比度」打开时没选中的图标亮一些
+    static let idle = DSInk.contrastAware(0.45, high: 0.7)
     static let badge = Color(red: 1, green: 0.23, blue: 0.19)
 }
 

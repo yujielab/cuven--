@@ -121,6 +121,8 @@ struct PlayerInfoDeck: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .bottomLeading)
+        // 字跟着「更大字体」走，但这一块高度有上限（最高 200 点）：放大到 xxLarge 为止，再大就截断了
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("player-deck")
     }
@@ -142,7 +144,7 @@ private struct DeckTabPill: View {
     var body: some View {
         Button(action: action) {
             Text(title)
-                .font(.system(size: 16, weight: .semibold))
+                .font(.callout.weight(.semibold))
                 .foregroundStyle(selected ? Color.black : Color.white)
                 .lineLimit(1)
                 .fixedSize()
@@ -220,11 +222,11 @@ private struct DeckInSight: View {
                                 .overlay(Circle().strokeBorder(.white.opacity(0.15), lineWidth: 0.5))
                             VStack(spacing: 2) {
                                 Text(c.name)
-                                    .font(.system(size: 14, weight: .semibold))
+                                    .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(.white)
                                 if let r = c.role, !r.isEmpty {
                                     Text(r)
-                                        .font(.system(size: 12))
+                                        .font(.caption)
                                         .foregroundStyle(.white.opacity(0.6))
                                 }
                             }
@@ -354,7 +356,7 @@ private struct ShelfCard: View {
                               maxWidth: (width * 0.55).rounded())
                 } else {
                     Text(item.title)
-                        .font(.system(size: 15, weight: .bold))
+                        .font(.subheadline.bold())
                         .foregroundStyle(.white)
                         .lineLimit(1)
                 }
@@ -371,12 +373,12 @@ private struct ShelfCard: View {
                     }
                     if let s = item.subtitle {
                         Text(s)
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(.caption.weight(.semibold))
                             .lineLimit(1)
                     }
                     if let r = item.rating {
                         Text("★ \(r)")
-                            .font(.system(size: 11, weight: .bold))
+                            .font(.caption2.bold())
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1)
                             .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous)
@@ -391,7 +393,7 @@ private struct ShelfCard: View {
         .overlay(alignment: .topLeading) {
             if let badge {
                 Text(badge)
-                    .font(.system(size: 12, weight: .bold))
+                    .font(.caption.bold())
                     .foregroundStyle(.black)
                     .padding(.horizontal, 9)
                     .padding(.vertical, 4)

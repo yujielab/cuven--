@@ -405,6 +405,8 @@ struct AccountView: View {
             Button("清除", role: .destructive) {
                 model.playback.clearAll()
                 Haptics.success()
+                // 旁白用户看不到这一行变淡：念一句结果
+                UIAccessibility.post(notification: .announcement, argument: "已清除继续观看")
             }
             Button("取消", role: .cancel) {}
         } message: {
@@ -421,13 +423,14 @@ struct AccountView: View {
                    subtitle: notifyWanted && notifyBlocked ? "通知已在「设置」中关闭" : "有新影片上架时通知你") {
             Toggle("新片上架通知", isOn: notifyBinding)
                 .labelsHidden()
+                .accessibilityHint("有新影片上架时通知你")
                 .tint(.green)
                 .accessibilityIdentifier("account-notify")
         }
         if notifyWanted && notifyBlocked {
             AccountDivider()
             Button { openNotificationSettings() } label: {
-                AccountRow(icon: "gearshape", title: "打开设置") { AccountChevron() }
+                AccountRow(icon: "gearshape", title: "打开设置", subtitle: "在「设置」中允许 Cuven 发送通知") { AccountChevron() }
             }
             .buttonStyle(AccountRowPress())
             .accessibilityIdentifier("account-notify-settings")
@@ -442,6 +445,7 @@ struct AccountView: View {
             AccountRow(icon: "forward.end", title: "自动播放下一集", subtitle: "一集播完后自动播放下一集") {
                 Toggle("自动播放下一集", isOn: $autoplayNext)
                     .labelsHidden()
+                    .accessibilityHint("一集播完后自动播放下一集")
                     .tint(.green)
             }
             AccountDivider()
@@ -481,12 +485,14 @@ struct AccountView: View {
                 AccountRow(icon: "brain", title: "神经关键帧", subtitle: "画面复杂时改用系统插帧，过渡更自然；关闭后更省电") {
                     Toggle("神经关键帧", isOn: $interpolationNeural)
                         .labelsHidden()
+                        .accessibilityHint("画面复杂时改用系统插帧，过渡更自然；关闭后更省电")
                         .tint(.green)
                 }
                 AccountDivider()
                 AccountRow(icon: "sun.max", title: "HDR 也插帧（实验）", subtitle: "适用于 HDR10 和 HLG，杜比视界始终原样播放") {
                     Toggle("HDR 也插帧（实验）", isOn: $interpolationHDR)
                         .labelsHidden()
+                        .accessibilityHint("适用于 HDR10 和 HLG，杜比视界始终原样播放")
                         .tint(.green)
                 }
                 AccountDivider()
@@ -593,6 +599,7 @@ struct AccountView: View {
                     AccountRow(icon: account.biometrySymbol, title: "使用\(account.biometryName) 登录", subtitle: "下次轻点一下即可登录") {
                         Toggle("使用\(account.biometryName) 登录", isOn: faceIDBinding)
                             .labelsHidden()
+                            .accessibilityHint("下次轻点一下即可登录")
                             .tint(.green)
                     }
                     AccountDivider()
@@ -626,6 +633,7 @@ struct AccountView: View {
             AccountRow(icon: "iphone.radiowaves.left.and.right", title: "晃动报告问题", subtitle: "在任意页面晃动设备即可报告问题") {
                 Toggle("晃动报告问题", isOn: $shakeFeedback)
                     .labelsHidden()
+                    .accessibilityHint("在任意页面晃动设备即可报告问题")
                     .tint(.green)
             }
         }
@@ -810,8 +818,50 @@ struct AccountRow<Trailing: View>: View {
     @ViewBuilder var trailing: () -> Trailing
     @ScaledMetric(relativeTo: .title3) private var iconSize: CGFloat = 21
     @ScaledMetric(relativeTo: .title3) private var iconColumn: CGFloat = AccountMetrics.iconColumn
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
+        // 辅助功能大字号：右边的开关、数值、「›」挪到字下面，标题和说明占满一行，不被挤成一字一行（HIG Typography）
+        if typeSize.isAccessibilitySize {
+            HStack(alignment: .top, spacing: AccountMetrics.gap) {
+                iconView
+                VStack(alignment: .leading, spacing: 8) {
+                    texts
+                    trailing()
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, AccountMetrics.inset)
+            .padding(.vertical, 12)
+            .contentShape(Rectangle())
+        } else {
+            regular
+        }
+    }
+
+    private var iconView: some View {
+        Image(systemName: icon)
+            .font(.system(size: iconSize, weight: .regular))
+            .foregroundStyle(DSInk.secondary)
+            .frame(width: iconColumn)
+            .accessibilityHidden(true)
+    }
+
+    private var texts: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.body.weight(.semibold))
+                .foregroundStyle(titleColor)
+            if let subtitle {
+                Text(subtitle)
+                    .font(.subheadline)
+                    .foregroundStyle(DSInk.tertiary)
+                    .truncationMode(subtitleTruncation)
+            }
+        }
+    }
+
+    private var regular: some View {
         // 用户要求个人信息页的卡片「在视觉上优雅精致」：标题 Title 3 → Body 半粗（20 → 17 点）、说明 Callout → Subheadline，
         // 符号 24 → 21、符号列 40 → 32、间距 16 → 14，一行 66 / 78 → 54 / 64 点高——
         // 字那一列宽出 16 点，折起的 Duo 上邮箱、「用于登录的面容数据」不再折成两行，整张卡矮了约四分之一

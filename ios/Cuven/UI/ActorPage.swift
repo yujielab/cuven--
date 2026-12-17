@@ -46,7 +46,11 @@ struct ActorPage: View {
                         if !movies.isEmpty { worksShelf("片库中的电影", movies, m) }
                         if !shows.isEmpty { worksShelf("片库中的剧集", shows, m) }
                         if works.isEmpty {
-                            Text(info == nil ? "正在载入…" : "片库中还没有这位演员的作品。")
+                            // 还在载入：系统的转圈加一句「正在载入…」（HIG：载入时给看得见的进度）
+                            HStack(spacing: 8) {
+                                if info == nil { ProgressView().tint(palette.ink2) }
+                                Text(info == nil ? "正在载入…" : "片库中还没有这位演员的作品。")
+                            }
                                 .font(.callout)
                                 .foregroundStyle(palette.ink2)
                                 .padding(.horizontal, m.margin)
@@ -442,7 +446,7 @@ struct ActorBioSheet: View {
                                 .padding(.top, 12)
                         } else if info != nil {
                             // TMDB 上中文、英文简介都是空的：说一声，不留一块空白
-                            Text("暂无简介。")
+                            Text("没有可显示的简介。")
                                 .font(.callout)
                                 .foregroundStyle(palette.ink2.opacity(0.75))
                                 .padding(.leading, lead)
