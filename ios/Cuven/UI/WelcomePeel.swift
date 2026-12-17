@@ -468,8 +468,8 @@ private struct PeelBody: View {
 
     private var note: some View {
         Text(verbatim: copy == .long
-             ? "*目前 Cuven Max 是 beta 版本，您可能遇到播放失败和其他一系列体验不佳的地方，我们建议您使用 WiFi 网络连接以获得最佳体验。"
-             : "*Beta 版可能播放失败，建议连接 WiFi。")
+             ? "*Cuven Max 目前是 beta 版本，可能会遇到播放失败等问题。建议连接无线局域网，以获得最佳体验。"
+             : "*Beta 版可能播放失败，建议连接无线局域网。")
             .font(PeelInk.regular(m.note))
             .lineSpacing(m.note * 0.41)
             .foregroundStyle(PeelInk.hush)
