@@ -826,7 +826,8 @@ struct ParallaxStatusBadge: View {
     var body: some View {
         if let text {
             Text(text)
-                .font(.system(size: 13, weight: .medium))
+                .font(.footnote.weight(.medium))
+                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
                 .foregroundStyle(.white)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 14)
@@ -1167,7 +1168,8 @@ struct ParallaxMovieScreen: View {
                 Label("退出视差", systemImage: "xmark")
                     .font(.system(size: 14, weight: .semibold))
                     .padding(.horizontal, 14)
-                    .frame(height: 40)
+                    .frame(height: 44)
+                    .contentShape(Capsule())
             }
             .buttonStyle(.plain)
             .foregroundStyle(.white)
@@ -1181,13 +1183,16 @@ struct ParallaxMovieScreen: View {
             Spacer()
             // 「全屏」铺满屏幕 / 收回整幅（用户要求「允许在舒适光学时全屏」）
             Button {
-                settings.comfortFill.toggle()
+                // 动画只给图标换形用（画面那一层是 UIKit，不跟着 SwiftUI 的动画走）
+                withAnimation(.snappy(duration: 0.25)) { settings.comfortFill.toggle() }
                 scheduleHide()
             } label: {
                 Image(systemName: settings.comfortFill ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
                     .font(.system(size: 15, weight: .semibold))
+                    .contentTransition(.symbolEffect(.replace))
                     .foregroundStyle(.white)
-                    .frame(width: 40, height: 40)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Circle())
                     .glassEffect(.regular.interactive(), in: Circle())
             }
             .buttonStyle(.plain)
@@ -1199,7 +1204,8 @@ struct ParallaxMovieScreen: View {
                 Image(systemName: "slider.horizontal.3")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(.white)
-                    .frame(width: 40, height: 40)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Circle())
                     .glassEffect(.regular.interactive(), in: Circle())
             }
             .accessibilityLabel("视差设置")
@@ -1251,9 +1257,9 @@ struct ParallaxMovieScreen: View {
     private var comfortCard: some View {
         VStack(spacing: 6) {
             Text("舒适光学系统")
-                .font(.system(size: 15, weight: .semibold))
+                .font(.subheadline.weight(.semibold))
             Text("舒适光学系统根据你的瞳孔和眼睛与屏幕的距离量身定制体验，提供空间纵深感")
-                .font(.system(size: 13))
+                .font(.footnote)
                 .foregroundStyle(.white.opacity(0.85))
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
@@ -1262,6 +1268,7 @@ struct ParallaxMovieScreen: View {
         .padding(.horizontal, 18)
         .padding(.vertical, 14)
         .frame(maxWidth: 380)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         .allowsHitTesting(false)
         .transition(.opacity)
@@ -1538,8 +1545,11 @@ final class ParallaxPlayerHost {
         vc.addChild(h)
         h.view.frame = vc.view.bounds
         h.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        // 进来时从黑里淡入（系统播放器那一层已经放开，底下本来就是黑的）；只动透明度，播放器的交接不变。退出照旧立即拿掉
+        h.view.alpha = 0
         vc.view.addSubview(h.view)
         h.didMove(toParent: vc)
+        UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) { h.view.alpha = 1 }
         host = h
         button?.isHidden = true
         onActiveChange?(true)

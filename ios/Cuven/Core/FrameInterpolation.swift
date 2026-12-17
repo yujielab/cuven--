@@ -1595,7 +1595,7 @@ final class FrameInterpolationOverlay {
             return
         }
         let motionMode = FrameInterpolation.mode == .motion
-        var lines = ["\(motionMode ? "自研插帧" : "系统插帧") · \(status)"]
+        var lines = ["\(motionMode ? "Cuven 插帧" : "系统插帧") · \(status)"]
         if !header.isEmpty { lines.append(header) }
         if motionMode {
             if !formatsLine.isEmpty { lines.append(formatsLine) }
