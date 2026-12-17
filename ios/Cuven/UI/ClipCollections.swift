@@ -22,7 +22,7 @@ enum ClipCollection: String, CaseIterable, Identifiable, Hashable, Sendable {
 
     var title: String {
         switch self {
-        case .series: return "电视剧"
+        case .series: return "剧集"   // 全 App 同一个说法（不写「电视剧」）
         case .anime: return "动漫"
         case .movies: return "电影"
         case .documentary: return "纪录片"
@@ -711,6 +711,11 @@ struct ClipFeedPage: View {
             LogoImage(url: model.clipLogo(entry), height: 64, alignment: .center, fallback: title,
                       maxWidth: min(320, width * 0.7))
                 .accessibilityLabel(title)
+                // 轻点画面暂停 / 接着放只有手势，旁白用户触发不了：挂在片名上一个「暂停」「播放」操作（向上 / 向下轻扫选）
+                .accessibilityAction(named: trailer.paused ? "播放" : "暂停") {
+                    guard playing, trailer.loaded else { return }
+                    trailer.togglePause()
+                }
             HStack(spacing: 8) {
                 Image(systemName: isSeries ? "tv" : "film")
                     .font(.footnote.weight(.semibold))

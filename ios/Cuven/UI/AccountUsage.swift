@@ -42,6 +42,7 @@ struct AutoDownloadRow: View {
             }))
             .labelsHidden()
             .tint(.green)
+            .accessibilityHint("提前把影片和预告片缓存到本机，网络不好时也能流畅播放")
             .accessibilityIdentifier("account-precache")
         }
     }
@@ -161,11 +162,16 @@ private struct NetworkAutoRow: View {
     @AppStorage(NetworkSpeed.autoKey) private var auto = false
     @State private var taps = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         let engine = NetworkAuto.shared
         let measuring = engine.phase == .measuring
-        HStack(alignment: .center, spacing: 12) {
+        // 辅助功能大字号：胶囊挪到字下面
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 12))
+        layout {
             VStack(alignment: .leading, spacing: 2) {
                 Text("自动调整")
                     .font(.body.weight(.semibold))
@@ -362,6 +368,7 @@ struct UsageInsightsCard: View {
     @State private var summary: UsageSummary?
     @State private var taps = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(AppModel.self) private var model
     /// 缓存占了多少（AppModel.cacheUsage：片库清单与影片信息、接口回包、海报和剧照）。nil = 还没量过。
     /// 卡顿：以前写成 @State 的初值，账户页的 body 每重算一次（滚过头部那一下也算）这张卡就被重建一次，
@@ -453,7 +460,11 @@ struct UsageInsightsCard: View {
 
     /// 左边「缓存」+ 占了多少，右边一颗和「收起 / 展开」同一种玻璃胶囊「清除缓存」
     private var cacheRow: some View {
-        HStack(alignment: .center, spacing: 12) {
+        // 辅助功能大字号：「清除缓存」挪到字下面
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 12))
+        return layout {
             VStack(alignment: .leading, spacing: 2) {
                 Text("缓存")
                     .font(.body.weight(.semibold))
@@ -883,7 +894,7 @@ private struct UsageShare: View {
         .fixedSize()
         .frame(maxWidth: .infinity, alignment: frameAlignment)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(title(c))
+        .accessibilityLabel(spokenTitle(c))
         .accessibilityValue(UsageFormat.spoken(bytes[c.rawValue]))
     }
 
@@ -900,7 +911,7 @@ private struct UsageShare: View {
                     amount(c)
                 }
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel(title(c))
+                .accessibilityLabel(spokenTitle(c))
                 .accessibilityValue(UsageFormat.spoken(bytes[c.rawValue]))
             }
         }
@@ -908,6 +919,11 @@ private struct UsageShare: View {
 
     private func title(_ c: UsageMeter.Category) -> String {
         UsagePalette.name(c) + " · \(percents[c.rawValue])%"
+    }
+
+    /// 给旁白念的：不念「·」
+    private func spokenTitle(_ c: UsageMeter.Category) -> String {
+        UsagePalette.name(c) + "，\(percents[c.rawValue])%"
     }
 
     private func swatch(_ c: UsageMeter.Category) -> some View {
