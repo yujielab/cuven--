@@ -92,7 +92,7 @@ struct HomeView: View {
             case .failed(let msg):
                 // 连不上：说清楚哪里不对、该怎么办（F87）；按钮是动词（F85）
                 ContentUnavailableView {
-                    Label("无法连接服务器", systemImage: "wifi.exclamationmark")
+                    Label("无法载入片库", systemImage: "wifi.exclamationmark")   // 原因在下面那句（断网、超时、连不上），标题不重复它
                 } description: {
                     Text(msg)
                 } actions: {
