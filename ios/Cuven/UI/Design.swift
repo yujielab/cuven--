@@ -272,7 +272,10 @@ struct DSViewPill: View {
         // onArt 留着（调用处不动），两种现在一个样子
         Text("查看")
             .font(.subheadline.weight(.semibold))
-            .foregroundStyle(Theme.accent)
+            // 白底上的蓝字取系统浅色模式的蓝（App Store「获取」那种）：比深色模式的亮蓝在白底上更清楚，
+            // 打开「增强对比度」时系统还会再换成更深的蓝（以前固定用 Theme.accent，白底上约 3 : 1）
+            .foregroundStyle(Color.blue)
+            .environment(\.colorScheme, .light)
             .lineLimit(1)
             .padding(.horizontal, compact ? 12 : 16)
             .frame(minHeight: 32)
