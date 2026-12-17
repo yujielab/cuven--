@@ -4,7 +4,7 @@ import Translation
 
 // 短剧的页面（用户要求 2026-12-15；数据和播放见 Core/Shorts.swift）：
 //   短剧首页（主页「短剧」一排的「›」）：选平台、片单（瀑布流，最上面一格「继续看」，翻到底接着取）、在这家里搜；
-//   收藏：iPhone Duo 折起时在侧边那一列的返回钮下面，别的机型在导航栏右上角
+//   收藏（收藏的、看过的）：iPhone Duo 折起时在侧边那一列的返回钮下面，别的机型在导航栏右上角
 //   看剧：竖的画面铺满整屏，一屏一集，上下滑换集、放完自动下一集；收藏、倍速、字幕在右边那一列（iPhone Duo 折起时对着状态栏）；
 //   名字、选集、进度条几秒没碰就模糊着淡出，点一下画面再出来（再点一下暂停）
 //   宽屏（iPad、iPhone Duo 展开、横拿）：左边放、右边是简介和选集
@@ -903,7 +903,7 @@ struct ShortsHomeView: View {
                     NavigationLink(value: Route.shortsSaved(.favorites)) {
                         Image(systemName: "rectangle.stack.fill").foregroundStyle(.white)
                     }
-                    .accessibilityLabel("收藏")
+                    .accessibilityLabel("收藏的、看过的")
                 }
             }
         }
@@ -977,7 +977,7 @@ struct ShortsHomeView: View {
                 NavigationLink(value: Route.shortsSaved(.favorites)) { Self.columnGlyph("rectangle.stack.fill") }
                     .buttonStyle(.plain)
                     .glassEffect(.regular.interactive(), in: Circle())
-                    .accessibilityLabel("收藏")
+                    .accessibilityLabel("收藏的、看过的")
             }
             .frame(width: slot)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: side == .trailing ? .topTrailing : .topLeading)
@@ -1488,11 +1488,15 @@ struct ShortsHomeView: View {
     }
 }
 
-// MARK: - 收藏的、看过的
+// MARK: - 书架（收藏的、看过的）
 
 struct ShortsSavedView: View {
-    let kind: ShortSaved
     private let store = ShortsStore.shared
+    @State private var kind: ShortSaved
+
+    init(kind: ShortSaved) {
+        _kind = State(initialValue: kind)
+    }
 
     var body: some View {
         GeometryReader { geo in
@@ -1501,8 +1505,15 @@ struct ShortsSavedView: View {
             let extra = ShortsHomeView.freedColumn(geo.safeAreaInsets)
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
+                    Picker("书架", selection: $kind) {
+                        Text("收藏").tag(ShortSaved.favorites)
+                        Text("看过").tag(ShortSaved.history)
+                    }
+                    .pickerStyle(.segmented)
+                    .padding(.horizontal, m.margin)
+                    .padding(.trailing, extra)
                     if list.isEmpty {
-                        Text(kind == .favorites ? "还没有收藏" : "还没看过")
+                        Text(kind == .favorites ? "还没有收藏：看剧时点右边的「收藏」" : "还没看过")
                             .font(ShortStyle.text(13, relativeTo: .footnote))
                             .foregroundStyle(DSInk.tertiary)
                             .frame(maxWidth: .infinity)
@@ -1528,7 +1539,7 @@ struct ShortsSavedView: View {
         .background(Color.black)
         .hidesNavChrome()
         .duoHidesTabBar()
-        .navigationTitle(kind.title)
+        .navigationTitle(kind == .favorites ? "收藏" : "看过")
         .navigationBarTitleDisplayMode(.inline)
     }
 
