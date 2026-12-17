@@ -217,7 +217,8 @@ struct FlowFunnelCanvas: UIViewRepresentable {
         v.layer.isOpaque = false
         v.backgroundColor = .clear
         v.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
-        v.contentScaleFactor = min(UIScreen.main.scale, 2)
+        // 用这块视图所在屏的倍率（Duo、外接屏上 UIScreen.main 不一定是这块屏）
+        v.contentScaleFactor = min(context.environment.displayScale, 2)
         if let r = FlowFunnelRenderer(engine: engine) {
             v.device = r.device
             v.delegate = r

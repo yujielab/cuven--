@@ -48,6 +48,7 @@ struct LiveChannelRow: View {
     let channel: LiveChannel
     var current = false
     private let store = LiveStore.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(spacing: 14) {
@@ -67,7 +68,7 @@ struct LiveChannelRow: View {
             Spacer(minLength: 8)
             if current {
                 Image(systemName: "waveform")
-                    .symbolEffect(.variableColor.iterative, options: .repeating)
+                    .symbolEffect(.variableColor.iterative, options: .repeating, isActive: !reduceMotion)
                     .foregroundStyle(Theme.accent)
                     .accessibilityLabel("正在播放")
             }
@@ -196,7 +197,7 @@ struct LiveHomeView: View {
                                                description: Text("此账户还不能观看直播。如需开通，请联系管理员。"))
                             .frame(minHeight: 320)
                     } else if store.channels.isEmpty {
-                        if let f = store.failure {
+                        if let f = store.failure, !store.loading {
                             ContentUnavailableView {
                                 Label("无法载入频道", systemImage: "wifi.exclamationmark")
                             } description: {
@@ -294,7 +295,7 @@ struct LiveHomeView: View {
 
     private func chip(_ flag: String?, _ title: String, _ count: Int) -> some View {
         HStack(spacing: 10) {
-            if let flag { Text(flag).font(.title3) }
+            if let flag { Text(flag).font(.title3).accessibilityHidden(true) }
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.white).lineLimit(1)
                 Text("\(count) 个频道").font(.caption).foregroundStyle(DSInk.tertiary)
@@ -431,6 +432,7 @@ struct LiveWatchView: View {
     private let store = LiveStore.shared
     private let playback = LivePlayback.shared
     @State private var currentID: String
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(target: LiveWatchTarget) {
         self.target = target
@@ -595,7 +597,7 @@ struct LiveWatchView: View {
             .onAppear { proxy.scrollTo(currentID, anchor: .center) }
             // 用上下箭头换台：换到的台不在视野里时，滚到能看见（已经看得见就不动）
             .onChange(of: currentID) { _, id in
-                withAnimation(.smooth) { proxy.scrollTo(id) }
+                withAnimation(reduceMotion ? nil : .smooth) { proxy.scrollTo(id) }
             }
         }
     }

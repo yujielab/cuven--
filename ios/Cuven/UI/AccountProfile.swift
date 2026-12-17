@@ -789,7 +789,7 @@ struct AvatarPickerSheet: View {
                         .padding(-5)
                 }
                 .scaleEffect(selected ? 1.08 : 1)
-                .animation(DSMotion.snap, value: selected)
+                .animation(DSMotion.adapt(DSMotion.snap, reduce: reduceMotion), value: selected)
         }
         .buttonStyle(PressableStyle(scale: 0.9))
         .scaleEffect(editing || reduceMotion ? 1 : 0.5)
