@@ -50,7 +50,7 @@ actor ImagePipeline {
     nonisolated(unsafe) private let heroCache = NSCache<NSString, HeroArtBox>()
     private let session: URLSession
     /// 磁盘缓存（URLSession 用的同一个）：命中的那次不算流量。URLCache 本身线程安全：账户页同步查大小、清掉
-    nonisolated(unsafe) private let diskCache: URLCache
+    private let diskCache: URLCache
 
     init() {
         memory.totalCostLimit = 160 << 20
@@ -60,11 +60,21 @@ actor ImagePipeline {
         // 会把海报、剧照一起清掉，滑回来又要重新下载
         let cache = URLCache(memoryCapacity: 24 << 20, diskCapacity: 600 << 20, directory: imageCacheDirectory())
         diskCache = cache
+        Self.dropOldDefaultCacheOnce()
         cfg.urlCache = cache
         cfg.requestCachePolicy = .returnCacheDataElseLoad
         cfg.timeoutIntervalForRequest = 30
         cfg.httpMaximumConnectionsPerHost = 6
         session = URLSession(configuration: cfg)
+    }
+
+    /// 换到自己的目录以前，图都存在系统默认的那个库里（最多 600 MB），换了以后没人再用、也没人清：只清一次。
+    /// 那个库也是 URLCache.shared 的：里面只有能重新下载的回包，清掉不丢东西
+    nonisolated private static func dropOldDefaultCacheOnce() {
+        let key = "cuven_image_cache_moved_v1"
+        guard !UserDefaults.standard.bool(forKey: key) else { return }
+        UserDefaults.standard.set(true, forKey: key)
+        DispatchQueue.global(qos: .utility).async { URLCache.shared.removeAllCachedResponses() }
     }
 
     /// 海报、剧照这些图在磁盘上占了多少（账户页「使用洞察」里的「清除缓存」）
@@ -211,7 +221,7 @@ actor ImagePipeline {
 /// 用低优先级的 GPU 队列：渐进式模糊是在 GPU 上算的，滑一排分集卡、精选卡时每张新卡都要糊一次，
 /// 以前和系统合成画面抢同一块 GPU，滑动掉帧（卡顿）；结果一模一样，只是忙的时候让画面先走
 enum ImageEffects {
-    nonisolated(unsafe) private static let context = CIContext(options: [.cacheIntermediates: false, .priorityRequestLow: true])
+    private static let context = CIContext(options: [.cacheIntermediates: false, .priorityRequestLow: true])
 
     static func apply(_ effect: ImageEffect, to image: UIImage) -> UIImage? {
         switch effect {
