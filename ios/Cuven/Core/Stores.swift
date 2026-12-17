@@ -550,6 +550,28 @@ final class AppModel {
 
     @ObservationIgnored private var onlineRetry: Task<Void, Never>?
 
+    /// 查预告片、对 Apple TV 素材时网断了停下：系统报「断了又连上」以后自己接着来（不用等下一次下拉刷新）。
+    /// 三秒看一眼，最多看 20 分钟；同时只有一个在等
+    private func resumeWhenReconnected() {
+        guard reconnectWait == nil, !DemoData.enabled else { return }
+        let start = NetworkAuto.shared.reconnectCount
+        reconnectWait = Task { [weak self] in
+            for _ in 0..<400 {
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                guard !Task.isCancelled else { return }
+                guard NetworkAuto.shared.reconnectCount != start else { continue }
+                guard let self else { return }
+                self.reconnectWait = nil
+                if self.trailerScanFailed { Task { await self.scanTrailers() } }
+                Task { await self.loadAtvArt() }
+                return
+            }
+            self?.reconnectWait = nil
+        }
+    }
+
+    @ObservationIgnored private var reconnectWait: Task<Void, Never>?
+
     /// 片库第一次拿到真数据时算一回「新」（网页版 renderHome 之后的 Notify.mount）：
     /// 入库时间（added，没有就 modified）晚于上次记下的水位的算新；第一次打开整个库都比 0 新——那不叫新片，叫片库，
     /// 所以首次只记水位、不标新。算完立刻把水位抬到这一回最新的入库时间
@@ -1273,6 +1295,7 @@ final class AppModel {
         // 被取消的（App 退出这一轮）不算出错，也不算查完
         if Task.isCancelled { return }
         trailerScanFailed = streak >= 8
+        if trailerScanFailed { resumeWhenReconnected() }
         trailerScanDone = true
         Perf.log("trailers: \(trailerKnown.values.filter { $0 }.count) of \(trailerKnown.count) movies have one")
     }
@@ -1389,7 +1412,8 @@ final class AppModel {
                 Perf.log("atv-art: endpoint not deployed, TMDB art only")
                 break
             } catch {
-                break      // 网络断了：下次刷新再接着问
+                resumeWhenReconnected()
+                break      // 网络断了：网回来了（或者下次刷新）再接着问
             }
             let pending = Set(resp.pending)
             let stamp = Date().timeIntervalSince1970
