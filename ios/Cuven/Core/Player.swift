@@ -156,8 +156,18 @@ final class CuvenPlayerViewController: AVPlayerViewController {
         let esc = UIKeyCommand(title: "关闭播放器", action: #selector(closeFromKeyboard), input: UIKeyCommand.inputEscape)
         let w = UIKeyCommand(title: "关闭播放器", action: #selector(closeFromKeyboard), input: "w", modifierFlags: .command)
         esc.wantsPriorityOverSystemBehavior = true
-        return [w, esc] + (super.keyCommands ?? [])
+        // 半折时系统播放器放开了播放器（画面交给面板那一层）：它自带的空格、← → 这时什么都不做，交给面板
+        guard tabletop.model.active else { return [w, esc] + (super.keyCommands ?? []) }
+        let space = UIKeyCommand(title: "播放 / 暂停", action: #selector(tabletopTogglePlay), input: " ")
+        let back = UIKeyCommand(title: "后退 10 秒", action: #selector(tabletopBack), input: UIKeyCommand.inputLeftArrow)
+        let forward = UIKeyCommand(title: "前进 10 秒", action: #selector(tabletopForward), input: UIKeyCommand.inputRightArrow)
+        for c in [space, back, forward] { c.wantsPriorityOverSystemBehavior = true }
+        return [w, esc, space, back, forward] + (super.keyCommands ?? [])
     }
+
+    @objc private func tabletopTogglePlay() { tabletop.model.togglePlay() }
+    @objc private func tabletopBack() { tabletop.model.skip(-10) }
+    @objc private func tabletopForward() { tabletop.model.skip(10) }
 
     @objc private func closeFromKeyboard() {
         guard presentedViewController == nil, !isBeingDismissed else { return }

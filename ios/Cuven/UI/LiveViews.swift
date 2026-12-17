@@ -119,6 +119,7 @@ struct LiveChannelTile: View {
                 .frame(width: w, alignment: .leading)
         }
         .accessibilityElement(children: .combine)
+        .hoverEffect(.lift)
     }
 }
 
@@ -179,6 +180,7 @@ struct LiveGuideCard: View {
         .padding(20)
         .frame(width: w, height: 96)
         .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: DSRadius.card(w), style: .continuous))
+        .hoverEffect(.lift)
     }
 }
 
@@ -226,6 +228,9 @@ struct LiveHomeView: View {
         .searchable(text: $query, prompt: "搜索频道")
         .task { await store.refreshIfNeeded() }
         .refreshable { await store.refresh() }
+        .background {
+            ShortcutKey("刷新", "r", modifiers: .command) { Task { await store.refresh() } }
+        }
     }
 
     private func searchResults(_ m: DSMetrics) -> some View {
@@ -308,6 +313,7 @@ struct LiveHomeView: View {
         .padding(.horizontal, 14)
         .frame(minHeight: 56)
         .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .hoverEffect(.lift)
     }
 }
 
@@ -480,6 +486,13 @@ struct LiveWatchView: View {
         .toolbar(.hidden, for: .tabBar)
         .duoHidesTabBar()
         .onAppear { start(currentID) }
+        // iPad 外接键盘：↑ ↓ 换台（空格播放 / 暂停由系统播放器自己处理）
+        .background {
+            ZStack {
+                ShortcutKey("上一个频道", .upArrow) { step(-1) }
+                ShortcutKey("下一个频道", .downArrow) { step(1) }
+            }
+        }
         .onChange(of: playback.state) { _, s in
             if case .failed = s { Haptics.error() }
         }
@@ -631,5 +644,29 @@ private extension LiveFilter {
         case .recents: "看过的频道会显示在这里。"
         default: "这里暂时没有可看的频道。"
         }
+    }
+}
+
+/// iPad 外接键盘的快捷键：不占地方、不给旁白读的空按钮（标题会出现在按住 ⌘ 的快捷键列表里）
+private struct ShortcutKey: View {
+    let title: String
+    let key: KeyEquivalent
+    var modifiers: EventModifiers = []
+    let action: () -> Void
+
+    init(_ title: String, _ key: KeyEquivalent, modifiers: EventModifiers = [], action: @escaping () -> Void) {
+        self.title = title
+        self.key = key
+        self.modifiers = modifiers
+        self.action = action
+    }
+
+    var body: some View {
+        Button(title, action: action)
+            .keyboardShortcut(key, modifiers: modifiers)
+            .opacity(0)
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 }

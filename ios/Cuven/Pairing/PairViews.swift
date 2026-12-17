@@ -214,6 +214,7 @@ struct PairScanSheet: View {
                         .frame(width: 44, height: 44).background(Circle().fill(Color.black.opacity(0.06)))
                 }
                 .accessibilityLabel("关闭")
+                .keyboardShortcut(.cancelAction)
             }
             .padding(.horizontal, 18).padding(.top, 16)
             // 扫描 → 确认 → 登录中 → 完成 / 出错：一步换一步时淡入淡出（不位移，「减弱动态效果」下也一样）

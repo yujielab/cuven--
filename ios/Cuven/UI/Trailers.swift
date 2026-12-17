@@ -266,6 +266,8 @@ struct TrailerPlayerView: View {
                     }
                     .buttonStyle(.glass)
                     .buttonBorderShape(.circle)
+                    // 外接键盘：Esc 关闭
+                    .keyboardShortcut(.cancelAction)
                     .accessibilityLabel("关闭")
                     .accessibilityIdentifier("trailer-close")
                     Spacer()
@@ -284,6 +286,8 @@ struct TrailerPlayerView: View {
                     .buttonBorderShape(.circle)
                     .accessibilityLabel(deck.muted ? "打开声音" : "静音")
                 }
+                // 外接键盘（iPad）：空格 暂停 / 继续，← → 上一段 / 下一段。看不见的钮只为挂快捷键，旁白不念
+                .background { keyboardShortcuts }
                 .padding(.horizontal, 20)
                 .padding(.top, 8)
 
@@ -318,6 +322,22 @@ struct TrailerPlayerView: View {
         .onAppear { deck.start() }
         .onDisappear { deck.stop() }
         .preferredColorScheme(.dark)
+    }
+}
+
+private extension TrailerPlayerView {
+    var keyboardShortcuts: some View {
+        ZStack {
+            Button("暂停或继续") { deck.togglePause() }
+                .keyboardShortcut(.space, modifiers: [])
+            Button("上一段") { deck.go(deck.index - 1) }
+                .keyboardShortcut(.leftArrow, modifiers: [])
+            Button("下一段") { deck.go(deck.index + 1) }
+                .keyboardShortcut(.rightArrow, modifiers: [])
+        }
+        .opacity(0)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 
