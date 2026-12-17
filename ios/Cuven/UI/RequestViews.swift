@@ -958,18 +958,24 @@ struct RequestableSearchSection: View {
     var showEmpty = false
     /// nil = 还在查
     @State private var items: [CatalogItem]?
+    /// 没问到服务器（没网等）：不说「没有结果」，说没能搜索、给一颗「重试」
+    @State private var failed = false
+    /// 按「重试」加一，和搜索词一起当 task 的 id
+    @State private var attempt = 0
 
     var body: some View {
         content
             // 查到了：那一排（或「没有找到」）淡进来，不是啪地冒出来
             .animation(DSMotion.adapt(DSMotion.fade, reduce: reduceMotion), value: items == nil)
-            .task(id: query) {
+            .task(id: "\(attempt)|\(query)") {
                 items = nil
+                failed = false
                 guard !DemoData.enabled else { items = []; return }
                 try? await Task.sleep(for: .milliseconds(450))     // 打字时不每个字都去问
                 guard !Task.isCancelled else { return }
                 let r = try? await RequestAPI.catalog(src: "all", query: query)
                 guard !Task.isCancelled else { return }
+                failed = r == nil
                 items = r ?? []
                 for i in r ?? [] { if let s = i.req { RequestStore.shared.merge(s) } }
             }
@@ -987,6 +993,17 @@ struct RequestableSearchSection: View {
                     ForEach(list.prefix(24), id: \.uid) { it in CatalogPosterLink(item: it, metrics: metrics, slot: "search-request") }
                 }
             }
+            .transition(fadeIn)
+        } else if showEmpty && items != nil && failed {
+            ContentUnavailableView {
+                Label("无法搜索", systemImage: "wifi.exclamationmark")
+            } description: {
+                Text("请检查网络连接后重试。")
+            } actions: {
+                Button("重试") { attempt += 1 }
+                    .buttonStyle(.bordered)
+            }
+            .padding(.top, 60)
             .transition(fadeIn)
         } else if showEmpty && items != nil {
             ContentUnavailableView {
