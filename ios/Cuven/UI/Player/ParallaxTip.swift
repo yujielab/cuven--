@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 import UIKit
 
@@ -9,7 +10,8 @@ import UIKit
 // · 和按钮同一种玻璃（iOS 26 Liquid Glass），带一个往上指的尖；从箭头那儿弹出来（减弱动态效果时只淡入）；
 // · 算是系统控件的一部分：控件淡出它跟着淡出，再点出控件它跟着回来（透明度每一帧跟着按钮）；
 // · 加载画面还盖着、片子第一帧还没出来、半折面板 / 视差那一页开着时不出；
-// · 点气泡、点立方体按钮、或者一共露出满 8 秒：以后不再出（记在本机）。
+// · 每次播放都提示（用户要求「每次播放或重新播放都提示气泡，除非用户点击不再次提醒」）：打开播放器、换下一集、从头再放
+//   都再出一次。点气泡、点立方体按钮、或者这一次一共露出满 8 秒，只收起这一次；点气泡里的「不再提醒」以后都不出（记在本机）。
 
 @Observable
 final class ParallaxTipModel {
@@ -17,7 +19,10 @@ final class ParallaxTipModel {
     /// 箭头尖在气泡里的横坐标（点）
     var arrowX: CGFloat = 40
     var width: CGFloat = 320
+    /// 点气泡：这一次收起
     @ObservationIgnored var onTap: (() -> Void)?
+    /// 点「不再提醒」：以后都不出
+    @ObservationIgnored var onNever: (() -> Void)?
 }
 
 /// 气泡的样子：上面一个圆头的尖、底下圆角矩形，两块合成一个形状（玻璃按这个形状画）
@@ -57,16 +62,17 @@ struct ParallaxTipBubble: View {
 
     var body: some View {
         let shape = ParallaxTipShape(arrowX: model.arrowX, arrowHeight: Self.arrowHeight)
-        VStack(alignment: .leading, spacing: 3) {
-            Text(verbatim: ParallaxFeatureTip.title)
-                .font(.system(size: 15, weight: .semibold))
-            Text(verbatim: ParallaxFeatureTip.message)
-                .font(.system(size: 13))
-                .foregroundStyle(.white.opacity(0.85))
+        // 横着放得下：「不再提醒」在两行字右边（高度和以前一样，不压到中间的播放键）；放不下（竖着、窄屏）：放到字下面
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .center, spacing: 14) {
+                texts
+                neverButton
+            }
+            VStack(alignment: .leading, spacing: 9) {
+                texts
+                neverButton
+            }
         }
-        .foregroundStyle(.white)
-        .multilineTextAlignment(.leading)
-        .fixedSize(horizontal: false, vertical: true)
         .padding(.horizontal, 16)
         .padding(.top, 11 + Self.arrowHeight)
         .padding(.bottom, 12)
@@ -78,28 +84,65 @@ struct ParallaxTipBubble: View {
                      anchor: UnitPoint(x: model.arrowX / max(model.width, 1), y: 0))
         .opacity(model.shown ? 1 : 0)
         .onTapGesture { model.onTap?() }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(ParallaxFeatureTip.title + ParallaxFeatureTip.message)
-        .accessibilityHint("轻点关闭提示")
+        .accessibilityElement(children: .contain)
+    }
+
+    private var texts: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(verbatim: ParallaxFeatureTip.title)
+                .font(.system(size: 15, weight: .semibold))
+            Text(verbatim: ParallaxFeatureTip.message)
+                .font(.system(size: 13))
+                .foregroundStyle(.white.opacity(0.85))
+        }
+        .foregroundStyle(.white)
+        .multilineTextAlignment(.leading)
+        .fixedSize(horizontal: false, vertical: true)
+        // 读屏：两句合成一个，点一下收起这一次
+        .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
+        .accessibilityHint("轻点收起提示")
+        .accessibilityAction { model.onTap?() }
+    }
+
+    private var neverButton: some View {
+        Button {
+            model.onNever?()
+        } label: {
+            Text("不再提醒")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(.white.opacity(0.18), in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .accessibilityHint("以后播放时不再出这个提示")
     }
 }
 
-/// ParallaxPlayerHost 每一帧喂按钮的位置和系统控件的透明度；什么时候出、放哪、什么时候收都在这里
+/// ParallaxPlayerHost 每一帧喂按钮的位置、系统控件的透明度和正在播的那一集；什么时候出、放哪、什么时候收都在这里
 @MainActor
 final class ParallaxFeatureTip {
     nonisolated static let title = "Cuven Max的全新舒适光学观影已推出！"
     nonisolated static let message = "我们为您喜爱的影片添加了纵深感。"
-    private nonisolated static let seenKey = "cuven_parallax_tip_seen_v1"
-    /// 一共露出这么久就算看过了（控件淡出的时候不算）
+    /// 点过「不再提醒」。第一版（build 592）露出 8 秒就记成看过、存在 cuven_parallax_tip_seen_v1，那个不再读：
+    /// 那时没有「不再提醒」可点，记下的不算用户说不要
+    private nonisolated static let neverKey = "cuven_parallax_tip_never_v1"
+    /// 这一次播放一共露出这么久就收起（控件淡出的时候不算）；下一次播放再出
     private static let readTime: CFTimeInterval = 8
     /// 控件完全显示出来以后再等这么久才弹（不和控件的淡入、点开播放器的转场抢）
     private static let settleTime: CFTimeInterval = 0.6
-    private static let maxWidth: CGFloat = 340
+    private static let maxWidth: CGFloat = 420
 
     private let model = ParallaxTipModel()
     private var host: UIHostingController<ParallaxTipBubble>?
-    private var done = UserDefaults.standard.bool(forKey: ParallaxFeatureTip.seenKey)
+    private var neverAgain = UserDefaults.standard.bool(forKey: ParallaxFeatureTip.neverKey)
+    /// 这一次播放（这一集）：换了就重新提示
+    private weak var playback: AVPlayerItem?
+    /// 这一次播放里已经收起（点了气泡、点了立方体按钮、露出够久）
+    private var closedThisPlayback = false
     private var readySince: CFTimeInterval?
     private var lastTick: CFTimeInterval?
     private var visibleTime: CFTimeInterval = 0
@@ -107,11 +150,22 @@ final class ParallaxFeatureTip {
     private var measured: (width: CGFloat, height: CGFloat)?
 
     /// 每一帧。button：立方体按钮在 vc.view 里的位置；visibility：系统控件这会儿看得见多少（0…1）；
-    /// ready：加载画面拿掉了、第一帧出来了、播放器在屏幕上
-    func follow(button: CGRect, visibility v: CGFloat, ready: Bool, in vc: UIViewController, now: CFTimeInterval) {
+    /// ready：加载画面拿掉了、第一帧出来了、播放器在屏幕上；item：正在播的那一集（换了就是又一次播放）
+    func follow(button: CGRect, visibility v: CGFloat, ready: Bool, item: AVPlayerItem?, in vc: UIViewController, now: CFTimeInterval) {
         let dt = lastTick.map { min(max(now - $0, 0), 0.1) } ?? 0
         lastTick = now
-        guard !done, let root = vc.view else { return }
+        if item !== playback {
+            // 换了一集 / 从头再放：上一次的「收起」清掉，这一次再提示（上一次还挂着的气泡先拿掉）
+            playback = item
+            closedThisPlayback = false
+            visibleTime = 0
+            readySince = nil
+            if let h = host {
+                host = nil
+                Self.remove(h)
+            }
+        }
+        guard !neverAgain, !closedThisPlayback, item != nil, let root = vc.view else { return }
         guard let h = host else {
             // 还没出：控件完全显示出来、稳住一小会儿再弹
             guard ready, v > 0.98 else {
@@ -132,7 +186,7 @@ final class ParallaxFeatureTip {
         h.view.isUserInteractionEnabled = alpha > 0.5
         if alpha > 0.5, model.shown {
             visibleTime += dt
-            if visibleTime >= Self.readTime { finish(animated: true) }
+            if visibleTime >= Self.readTime { close(animated: true) }
         }
     }
 
@@ -146,12 +200,13 @@ final class ParallaxFeatureTip {
         }
     }
 
-    /// 看过了（点了气泡、点了立方体按钮、露出够久）：收起来，以后不再出
-    func finish(animated: Bool) {
-        if !done {
-            done = true
-            UserDefaults.standard.set(true, forKey: Self.seenKey)
+    /// 收起。forever：点了「不再提醒」，以后都不出（记在本机）；不然只是这一次播放不再出，下一次播放照样提示
+    func close(animated: Bool, forever: Bool = false) {
+        if forever, !neverAgain {
+            neverAgain = true
+            UserDefaults.standard.set(true, forKey: Self.neverKey)
         }
+        closedThisPlayback = true
         guard let h = host else { return }
         host = nil
         guard animated, h.view.alpha > 0.01 else {
@@ -178,7 +233,8 @@ final class ParallaxFeatureTip {
         h.safeAreaRegions = []
         h.overrideUserInterfaceStyle = .dark
         model.shown = false
-        model.onTap = { [weak self] in self?.finish(animated: true) }
+        model.onTap = { [weak self] in self?.close(animated: true) }
+        model.onNever = { [weak self] in self?.close(animated: true, forever: true) }
         guard place(h, root: root, button: button) else { return }
         vc.addChild(h)
         root.addSubview(h.view)

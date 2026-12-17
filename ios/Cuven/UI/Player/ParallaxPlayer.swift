@@ -1166,7 +1166,7 @@ private final class ParallaxButtonTick: NSObject {
 }
 
 /// CuvenPlayerViewController 里挂的：系统播放器顶上那一排控件里一个玻璃圆钮；点了盖上视差观影那一页，画面交给那一层。
-/// 第一次看片时按钮下面挂一个新功能提示气泡（用户要求 2026-12-17，ParallaxTip.swift）
+/// 每次播放时按钮下面挂一个新功能提示气泡（用户要求 2026-12-17，ParallaxTip.swift）
 @MainActor
 final class ParallaxPlayerHost {
     private weak var vc: AVPlayerViewController?
@@ -1177,7 +1177,7 @@ final class ParallaxPlayerHost {
     private var anchorFoundOnce = false
     private var lastScan: CFTimeInterval = 0
     private let model = ParallaxMovieModel()
-    /// 按钮下面的新功能提示气泡（ParallaxTip.swift；只出一次）
+    /// 按钮下面的新功能提示气泡（ParallaxTip.swift；每次播放都出，点了「不再提醒」才不出）
     private lazy var tip = ParallaxFeatureTip()
     /// 现在的播放器（半折面板那边也挂着同一个）
     var currentPlayer: (() -> AVPlayer?)?
@@ -1233,7 +1233,7 @@ final class ParallaxPlayerHost {
             if abs(b.alpha - v) > 0.01 { b.alpha = v }
             // 提示气泡：加载画面拿掉了、第一帧出来了才出
             let ready = root.window != nil && vc.isReadyForDisplay && !PlayerLoadingOverlay.shared.isShowing
-            tip.follow(button: frame, visibility: v, ready: ready, in: vc, now: now)
+            tip.follow(button: frame, visibility: v, ready: ready, item: currentPlayer?()?.currentItem, in: vc, now: now)
         } else if anchorFoundOnce {
             // 找到过、这会儿找不到：系统控件收起来了
             if b.alpha != 0 { b.alpha = 0 }
@@ -1265,8 +1265,8 @@ final class ParallaxPlayerHost {
     func start() {
         guard !active, let vc, let p = currentPlayer?(), !(blocked?() ?? false) else { return }
         active = true
-        // 点过立方体按钮就算知道这个功能了：提示收起、以后不出
-        tip.finish(animated: false)
+        // 点了立方体按钮：这一次播放不再提示（下一次播放照样提示，只有「不再提醒」才以后都不出）
+        tip.close(animated: false)
         model.dolbyHint = { [weak self] in self?.dolbyVision?() ?? false }
         model.bind(p)
         // 同一时间只有一层画面接着播放器（和半折面板一样）：系统播放器那一层先放开
