@@ -588,7 +588,7 @@ final class RequestStore {
             if names.count > 3 { RequestNotice.post(id: tag, body: many(names.count)) } else { names.forEach { RequestNotice.post(id: tag, body: one($0)) } }
         }
         post(ready, one: { "\($0)已就绪，现在可以观看了。" }, many: { "\($0) 部影片已就绪，现在可以观看了。" }, tag: 1)
-        post(failed, one: { "\($0)暂时无法添加。请稍后再试。" }, many: { "\($0) 部影片暂时无法添加。请稍后再试。" }, tag: 2)
+        post(failed, one: { "\($0)未能添加。可以稍后再次请求。" }, many: { "\($0) 部影片未能添加。可以稍后再次请求。" }, tag: 2)
         post(release, one: { "\($0)已进入最终发行审批，就绪后会再提醒您。" }, many: { "\($0) 部影片已进入最终发行审批，就绪后会再提醒您。" }, tag: 3)
         if !ready.isEmpty { refreshLibraryAfterRelease() }
         items = list
