@@ -446,7 +446,7 @@ struct ActorBioSheet: View {
                                 .padding(.top, 12)
                         } else if info != nil {
                             // TMDB 上中文、英文简介都是空的：说一声，不留一块空白
-                            Text("暂无简介。")
+                            Text("没有可显示的简介。")
                                 .font(.callout)
                                 .foregroundStyle(palette.ink2.opacity(0.75))
                                 .padding(.leading, lead)
