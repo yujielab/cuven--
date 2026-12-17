@@ -53,6 +53,7 @@ struct CastSheet: View {
     private var closeButton: some ToolbarContent {
         ToolbarItem(placement: .topBarTrailing) {
             Button(role: .close) { dismiss() }
+                .keyboardShortcut(.cancelAction)
                 .accessibilityIdentifier("sheet-cancel")
         }
     }

@@ -483,6 +483,7 @@ struct SeriesDetailView: View {
             .padding(.vertical, 12)
             .contentShape(Rectangle())
         }
+        .hoverEffect(.highlight)
         .padding(.vertical, -12)
         // 旁白：「选择季，第 1 季」（以前念「第 1 季」再加上下箭头符号的名字）
         .accessibilityLabel("选择季")
@@ -1107,6 +1108,8 @@ struct DetailScaffold<Episodes: View>: View {
         .buttonStyle(.dsPlay)
         .disabled(playDisabled)
         .opacity(playDisabled ? 0.5 : 1)
+        // 外接键盘（iPad）：空格就是「播放」（全 App 约定：空格 播放 / 暂停）
+        .keyboardShortcut(.space, modifiers: [])
         .accessibilityIdentifier(playID)
     }
 
@@ -1129,6 +1132,8 @@ struct DetailScaffold<Episodes: View>: View {
                 .environment(\.colorScheme, .dark)
                 .contentShape(Circle())
         }
+        .contentShape(.hoverEffect, Circle())
+        .hoverEffect(.highlight)
         .accessibilityLabel("更多")
         .accessibilityIdentifier("detail-more")
     }
@@ -1204,6 +1209,8 @@ struct DetailScaffold<Episodes: View>: View {
                     ZoomLink(route: .person(c), slot: "cast-\(i)") {
                         DetailMonogram(member: c, diameter: d, metrics: m)
                     }
+                    // iPad 指针：悬停时整个人（照片 + 名字）浮起一点
+                    .hoverEffect(.lift)
                     .accessibilityIdentifier("cast-card")
                 }
             }
@@ -1552,6 +1559,7 @@ struct DetailLinkHeader: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(PressableStyle(scale: 0.98))
+        .hoverEffect(.highlight)
         .padding(.vertical, -10)
         .padding(.horizontal, metrics.margin)
         .accessibilityAddTraits(.isHeader)

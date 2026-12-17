@@ -163,6 +163,8 @@ struct SearchView: View {
     @State private var query = ""
     @State private var scope: SearchScope = .all
     @Namespace private var scopeNS
+    /// 搜索框有没有光标：iPad 接着键盘按 ⌘F（或 ⌘4）切到这一页时直接放进去，接着就能打字（AppNav）
+    @FocusState private var searchFocused: Bool
 
     var body: some View {
         ZoomStack {
@@ -179,11 +181,16 @@ struct SearchView: View {
                               scope: $scope, scopeNS: scopeNS)
                     .searchable(text: $query, placement: sideBars ? .navigationBarDrawer(displayMode: .always) : .automatic,
                                 prompt: "电影、剧集、年份")
+                    .searchFocused($searchFocused)
             }
             .background(Theme.bg)
             .navigationTitle("搜索")
             // C13：顶层页用大标题，往上滚收成小标题
             .navigationBarTitleDisplayMode(.large)
+        }
+        // 键盘快捷键切到搜索（⌘F「查找影片」、⌘4）：光标直接放进搜索框，和系统 App 的 ⌘F 一样
+        .onChange(of: AppNav.shared.serial) { _, _ in
+            if AppNav.shared.wanted == .search { searchFocused = true }
         }
         // 详情页演员弹层「在资料库中搜索」：把名字填进搜索框
         .onChange(of: model.searchRequest, initial: true) { _, q in
@@ -334,6 +341,9 @@ private struct SearchContent: View {
                         .background { scopeChipFill(on) }
                         .frame(minHeight: 44)
                         .contentShape(Capsule())
+                        // iPad 指针停在上面：胶囊形的高亮（不是整个矩形）
+                        .contentShape(.hoverEffect, Capsule())
+                        .hoverEffect(.highlight)
                 }
                 .buttonStyle(PressableStyle(scale: 0.94))
                 .accessibilityAddTraits(on ? .isSelected : [])
@@ -459,6 +469,19 @@ private struct SearchSkeletonGrid: View {
     }
 }
 
+/// 搜索结果那一行的长按菜单：电影挂电影的，剧集挂剧集的
+private struct SearchRowMenu: ViewModifier {
+    let entry: HomeEntry
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        switch entry {
+        case .movie(let v): content.movieMenu(v)
+        case .series(let s): content.seriesMenu(s)
+        }
+    }
+}
+
 /// 列表里的一行：缩略图（电影竖海报 70 宽、剧集 16:9 横图）→ 片名（Headline）和一行灰字「电影 · 动作 · 2026 年」→ 右边「•••」菜单。
 /// 整行点了进详情（从缩略图上放大出来），「•••」单独一颗、点按区 44（F74）；行间一道细线，从字的左边线开始（C51）
 struct SearchResultRow: View {
@@ -491,6 +514,8 @@ struct SearchResultRow: View {
                     .contentShape(Rectangle())
                 }
                 .accessibilityIdentifier(isMovie ? "search-row-movie" : "search-row-series")
+                // 长按（iPad 上右键）整行也是同一份「播放 / 想看」菜单：和网格里的卡一样，不必瞄准右边那颗「•••」
+                .modifier(SearchRowMenu(entry: entry))
                 Menu {
                     switch entry {
                     case .movie(let v): MovieMenuItems(video: v)
