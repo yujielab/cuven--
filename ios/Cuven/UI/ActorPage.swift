@@ -184,6 +184,9 @@ struct ActorPage: View {
                 .overlay(RoundedRectangle(cornerRadius: DetailSurface.radius, style: .continuous).strokeBorder(DetailSurface.line, lineWidth: 1))
                 .contentShape(RoundedRectangle(cornerRadius: DetailSurface.radius, style: .continuous))
             }
+            // iPad 指针：悬停时整张卡淡淡一层，形状和卡一样
+            .contentShape(.hoverEffect, RoundedRectangle(cornerRadius: DetailSurface.radius, style: .continuous))
+            .hoverEffect(.highlight)
             .accessibilityIdentifier("actor-latest")
             Button {
                 model.watchlist.toggle(item.key, kind: item.kind)
@@ -217,6 +220,7 @@ struct ActorPage: View {
                     ZoomLink(route: item.route, slot: "actor-\(title)") {
                         ActorWorkCard(poster: item.poster, logo: item.logo, title: item.title, role: w.character, width: m.posterWidth)
                     }
+                    .hoverEffect(.lift)
                     .accessibilityIdentifier("actor-work")
                 }
             }
@@ -473,6 +477,7 @@ struct ActorBioSheet: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(role: .close) { dismiss() }
+                        .keyboardShortcut(.cancelAction)
                         .accessibilityIdentifier("actor-bio-close")
                 }
             }
