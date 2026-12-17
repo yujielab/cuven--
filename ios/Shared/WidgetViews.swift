@@ -77,7 +77,8 @@ struct CuvenWidgetView: View {
                               heroImage: index == 0 ? WidgetStore.image(item.hero) : nil,
                               radius: piece.radius, hero: piece.hero,
                               placeholder: accented ? Color.white.opacity(0.12) : p.placeholder, stroke: p.stroke,
-                              scrim: !accented)
+                              scrim: !accented,
+                              sample: item.id.hasPrefix("sample-") && !accented ? index : nil)
                         .frame(width: piece.art.width, height: piece.art.height)
                         .shadow(color: Color.black.opacity(accented ? 0 : (p.dark ? 0.3 : 0.14) * Double(1 - piece.hero)),
                                 radius: 5 * plan.unit, y: 2 * plan.unit)
@@ -373,6 +374,18 @@ private struct WidgetArt: View, Animatable {
     let stroke: Color
     /// 大画面下半截压暗（着色样式下不画，见 CuvenWidgetView.renderingMode）
     var scrim = true
+    /// 示例（系统小组件库里预览、还没数据时）：没有图，画一块电影感的渐变代替灰块（HIG：预览要像真的）
+    var sample: Int? = nil
+
+    /// 示例用的几种渐变：偏暗、低饱和，像海报的底色
+    private static let sampleGradients: [[Color]] = [
+        [Color(red: 0.16, green: 0.22, blue: 0.38), Color(red: 0.55, green: 0.38, blue: 0.30)],
+        [Color(red: 0.10, green: 0.28, blue: 0.30), Color(red: 0.56, green: 0.66, blue: 0.56)],
+        [Color(red: 0.28, green: 0.16, blue: 0.30), Color(red: 0.84, green: 0.48, blue: 0.36)],
+        [Color(red: 0.12, green: 0.14, blue: 0.18), Color(red: 0.40, green: 0.46, blue: 0.58)],
+        [Color(red: 0.30, green: 0.22, blue: 0.12), Color(red: 0.80, green: 0.62, blue: 0.38)],
+        [Color(red: 0.08, green: 0.20, blue: 0.22), Color(red: 0.30, green: 0.52, blue: 0.62)],
+    ]
 
     var animatableData: AnimatablePair<CGFloat, CGFloat> {
         get { AnimatablePair(radius, hero) }
@@ -386,6 +399,12 @@ private struct WidgetArt: View, Animatable {
         let shape = RoundedRectangle(cornerRadius: max(0, radius), style: .continuous)
         let h = Double(min(1, max(0, hero)))
         return placeholder
+            .overlay {
+                if image == nil, let sample {
+                    let colors = Self.sampleGradients[sample % Self.sampleGradients.count]
+                    LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)
+                }
+            }
             .overlay {
                 if let image {
                     Image(uiImage: image)

@@ -952,6 +952,8 @@ private struct LoginScreen: View {
                 if showsBack {
                     Button { backTapped() } label: { LoginNavGlyph() }
                         .buttonStyle(LoginNavStyle())
+                        .hoverEffect(.highlight)
+                        .keyboardShortcut(.cancelAction)
                         .accessibilityLabel("返回")
                         .accessibilityIdentifier("login-back")
                         // 横拿时让开灵动岛那一侧的安全区；入场时跟着暗幕一起淡入
@@ -1082,6 +1084,8 @@ private struct LoginScreen: View {
                     if showsBack {
                         Button { backTapped() } label: { LoginNavGlyph(onLight: true) }
                             .buttonStyle(LoginNavStyle(onLight: true))
+                            .hoverEffect(.highlight)
+                            .keyboardShortcut(.cancelAction)
                             .accessibilityLabel("返回")
                             .accessibilityIdentifier("login-back")
                             .transition(.opacity)
@@ -2004,8 +2008,10 @@ private struct LoginCTA: View {
             .frame(maxWidth: .infinity)
             .frame(height: 56)
             .contentShape(Capsule())
+            .contentShape(.hoverEffect, Capsule())
         }
         .buttonStyle(LoginCTAStyle(enabled: enabled, dark: dark))
+        .hoverEffect(.highlight)
         .disabled(!enabled)
     }
 }
@@ -2041,8 +2047,10 @@ private struct LoginAlt: View {
                 .frame(maxWidth: .infinity)
                 .frame(height: 44)
                 .contentShape(Capsule())
+                .contentShape(.hoverEffect, Capsule())
         }
         .buttonStyle(LoginAltStyle())
+        .hoverEffect(.highlight)
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.4)
         .animation(.easeInOut(duration: 0.2), value: enabled)
@@ -2077,8 +2085,10 @@ private struct LoginAltRow: View {
                         .padding(.horizontal, 12)
                         .frame(height: 44)
                         .contentShape(Capsule())
+                        .contentShape(.hoverEffect, Capsule())
                 }
                 .buttonStyle(LoginAltStyle())
+                .hoverEffect(.highlight)
                 .accessibilityIdentifier(item.id)
             }
         }
@@ -2160,8 +2170,10 @@ private struct LoginEyeButton: View {
                 .frame(width: 20, height: 20)
                 .frame(width: 44, height: 44)
                 .contentShape(Circle())
+                .contentShape(.hoverEffect, Circle())
         }
         .buttonStyle(LoginEyeStyle())
+        .hoverEffect(.highlight)
         .accessibilityLabel(revealed ? "隐藏密码" : "显示密码")
     }
 }
@@ -2185,6 +2197,7 @@ private struct LoginNavGlyph: View {
             .frame(width: 18, height: 18)
             .frame(width: 40, height: 40)
             .contentShape(Circle())
+            .contentShape(.hoverEffect, Circle())
     }
 }
 
