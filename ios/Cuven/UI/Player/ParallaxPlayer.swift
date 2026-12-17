@@ -1168,7 +1168,7 @@ struct ParallaxMovieScreen: View {
                 Label("退出视差", systemImage: "xmark")
                     .font(.system(size: 14, weight: .semibold))
                     .padding(.horizontal, 14)
-                    .frame(height: 40)
+                    .frame(height: 44)
             }
             .buttonStyle(.plain)
             .foregroundStyle(.white)
@@ -1182,13 +1182,15 @@ struct ParallaxMovieScreen: View {
             Spacer()
             // 「全屏」铺满屏幕 / 收回整幅（用户要求「允许在舒适光学时全屏」）
             Button {
-                settings.comfortFill.toggle()
+                // 动画只给图标换形用（画面那一层是 UIKit，不跟着 SwiftUI 的动画走）
+                withAnimation(.snappy(duration: 0.25)) { settings.comfortFill.toggle() }
                 scheduleHide()
             } label: {
                 Image(systemName: settings.comfortFill ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
                     .font(.system(size: 15, weight: .semibold))
+                    .contentTransition(.symbolEffect(.replace))
                     .foregroundStyle(.white)
-                    .frame(width: 40, height: 40)
+                    .frame(width: 44, height: 44)
                     .glassEffect(.regular.interactive(), in: Circle())
             }
             .buttonStyle(.plain)
@@ -1200,7 +1202,7 @@ struct ParallaxMovieScreen: View {
                 Image(systemName: "slider.horizontal.3")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(.white)
-                    .frame(width: 40, height: 40)
+                    .frame(width: 44, height: 44)
                     .glassEffect(.regular.interactive(), in: Circle())
             }
             .accessibilityLabel("视差设置")

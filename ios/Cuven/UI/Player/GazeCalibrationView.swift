@@ -120,7 +120,7 @@ struct GazeCalibrationView: View {
     private var panel: some View {
         switch step {
         case .intro:
-            card(title: "校准视线",
+            card(symbol: "eye", title: "校准视线",
                  text: "保持头部不动，依次注视屏幕上出现的 7 个白点，大约需要 15 秒。\n校准后，「跟着视线对焦」会让你注视的那一层保持清晰。") {
                 if tracker.status == .tracking {
                     primary("开始") { begin() }
@@ -143,7 +143,7 @@ struct GazeCalibrationView: View {
                 .contentTransition(.numericText())
                 .allowsHitTesting(false)
         case .test(let error):
-            card(title: "校准完成",
+            card(symbol: "checkmark.circle", title: "校准完成",
                  text: "平均偏差约为屏幕的 \(max(1, Int((error * 100).rounded())))%。光点会跟着你的视线移动；如果对不上，可以重新校准。") {
                 HStack(spacing: 10) {
                     secondary("重新校准") { begin() }
@@ -151,7 +151,7 @@ struct GazeCalibrationView: View {
                 }
             }
         case .failed(let why):
-            card(title: "无法完成校准", text: why) {
+            card(symbol: "exclamationmark.circle", title: "无法完成校准", text: why) {
                 HStack(spacing: 10) {
                     secondary("取消") { close() }
                     primary("再试一次") { begin() }
@@ -160,8 +160,14 @@ struct GazeCalibrationView: View {
         }
     }
 
-    private func card<Actions: View>(title: String, text: String, @ViewBuilder actions: () -> Actions) -> some View {
+    /// symbol：标题上面一枚符号（开始前「眼睛」、完成「对勾」、失败「感叹号」），一眼看出是哪一步
+    private func card<Actions: View>(symbol: String, title: String, text: String,
+                                     @ViewBuilder actions: () -> Actions) -> some View {
         VStack(spacing: 10) {
+            Image(systemName: symbol)
+                .font(.title2.weight(.semibold))
+                .foregroundStyle(.white.opacity(0.9))
+                .accessibilityHidden(true)
             Text(title)
                 .font(.headline)
             Text(text)
