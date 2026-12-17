@@ -993,27 +993,31 @@ fragment float4 ss_lite(SSVertexOut in [[stage_in]],
     // 人、通用主体：抠图覆盖去掉黑边以后的画面，和 q 同一个坐标（主体那张按插出来的位移挪过）。两路取大的；
     // 盖在黑边、分隔线上时边收紧一点（软边留着，不起毛）；各自够大才跳出来，按时间渐变
     float2 pm = ss_lite_masks(matte, subject, q, L);
-    float raw = max(pm.x, pm.y);
-    float m = max(smoothstep(0.3, 0.75, pm.x) * (person ? L.flags.w : 0.0),
-                  smoothstep(0.3, 0.75, pm.y) * (thing ? L.subject.w : 0.0));
+    // 这一点被盖住多少（开着的那一路、过了 smoothstep，不含按时间的淡入淡出）
+    float ap = person ? smoothstep(0.3, 0.75, pm.x) : 0.0;
+    float at = thing ? smoothstep(0.3, 0.75, pm.y) : 0.0;
+    float a = max(ap, at);
+    float m = max(ap * L.flags.w, at * L.subject.w);
     // 片源的上下边：人在那里被画面的边切断，伸进黑边的那一截往边上淡掉，不是一刀齐
     m *= smoothstep(0.0, 0.035, min(q.y, 1.0 - q.y));
     float3 fg = v;
-    if (m > 0.01 && raw < 0.97) {
-        // 软边上的颜色 = 人 × raw + 背景 × (1 − raw)：背景取抠图往外 2.5 格那一点的画面，减掉，
-        // 盖到黑边、分隔线上就不带一圈天空、墙的光晕
+    if (m > 0.01 && a < 0.97) {
+        // 软边上的颜色 = 人 × a + 背景 × (1 − a)：背景取抠图往外 2.5 格那一点的画面，减掉，
+        // 盖到黑边、分隔线上就不带一圈天空、墙的光晕。
+        // 透明度用和贴上去同一个 a，不用放大后的糊抠图：验证台（合成画面，真实前景、透明度已知）上，
+        // 用糊抠图时人里面那一圈也小于 1、被减暗（边带误差 0.105，比不去色的 0.068 还差）；用 a 是 0.051，10 张张张更好
         float2 mt = L.flags.x > 0.5 ? 1.0 / float2(matte.get_width(), matte.get_height())
                                     : 1.0 / float2(subject.get_width(), subject.get_height());
         float2 ex = ss_lite_masks(matte, subject, q + float2(mt.x, 0.0), L) - ss_lite_masks(matte, subject, q - float2(mt.x, 0.0), L);
         float2 ey = ss_lite_masks(matte, subject, q + float2(0.0, mt.y), L) - ss_lite_masks(matte, subject, q - float2(0.0, mt.y), L);
         // 用占上风的那一路的梯度
-        bool usePerson = pm.x >= pm.y;
+        bool usePerson = ap >= at;
         float gx = usePerson ? ex.x : ex.y;
         float gy = usePerson ? ey.x : ey.y;
         float gl = length(float2(gx, gy));
         if (gl > 1e-4) {
             float3 B = ss_lite_video(Y, C, q - float2(gx, gy) / gl * 2.5 * mt, L);
-            fg = clamp((v - (1.0 - raw) * B) / max(raw, 0.25), 0.0, 1.0);
+            fg = clamp((v - (1.0 - a) * B) / max(a, 0.25), 0.0, 1.0);
         }
     }
     return float4(mix(bg, fg, m), 1.0);
