@@ -895,7 +895,32 @@ struct ParallaxMovieScreen: View {
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(.white.opacity(0.8))
                 .lineLimit(1)
+                .layoutPriority(-1)
             Spacer()
+            // 不在舒适光学系统（深度分层在准备 / 在画，或者在用 Cuven Optics Lite）：一键切回舒适光学系统
+            // （用户要求「允许切回舒适光学系统」；以前要打开设置，从 Lite 回来还得先切模式再选效果）。
+            // 切回以后这个位置换成「全屏」，两颗不会同时出现
+            if settings.mode == .lite || spatial.mode == .preparing || spatial.mode == .spatial {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        settings.mode = .immersion
+                        settings.spatial = false
+                    }
+                    scheduleHide()
+                } label: {
+                    Label("舒适光学系统", systemImage: "eye")
+                        .font(.system(size: 14, weight: .semibold))
+                        .lineLimit(1)
+                        .padding(.horizontal, 14)
+                        .frame(height: 40)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.white)
+                .glassEffect(.regular.interactive(), in: Capsule())
+                .accessibilityLabel("切回舒适光学系统")
+                .accessibilityHint("不分层，整幅画面跟着头像隔窗看出去")
+                .transition(.opacity)
+            }
             // 舒适光学系统在画的时候：「全屏」铺满屏幕 / 收回整幅（用户要求「允许在舒适光学时全屏」）
             if settings.mode == .immersion && spatial.mode == .window {
                 Button {
