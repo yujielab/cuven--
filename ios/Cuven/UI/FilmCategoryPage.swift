@@ -3,7 +3,7 @@ import UIKit
 
 // MARK: - 全部影片的分类页（分段控件下面「电影 ›」「剧集 ›」进来的）
 //
-// 用户要求：「为可立即播放的影片和电视剧与可申请的影片和电视剧添加打开分类按钮，电视剧和电影分开，UI 和布局参考（专区），
+// 用户要求：「为可立即播放的影片和电视剧与可请求的影片和电视剧添加打开分类按钮，电视剧和电影分开，UI 和布局参考（专区），
 // 并且使用 3 个可滑动卡片（参考图片，3 个卡片中的图片我等等提供）替换 3D 卡片区」。四页：可立即播放 / 可申请 × 电影 / 剧集。
 // · 版式和专区（CollectionPage）一样：页顶一片从排在最前那部取的主色、往下沉到黑；大号粗体标题 + 一句灰字，滚过大标题才接到导航栏里；
 //   下面一列同一张大卡（CollectionCard），折起一列、宽的屏一行两张 / 三张（CollectionScaffold、CollectionGrid、CollectionHeader 都是共用的）
@@ -150,7 +150,7 @@ private struct RequestableCategoryPage: View {
             ContentUnavailableView {
                 Label("无法载入", systemImage: "wifi.exclamationmark")
             } description: {
-                Text("无法载入可申请的\(kind)。请稍后再试。")
+                Text("无法载入可请求的\(kind)。请稍后再试。")
             } actions: {
                 Button("重试") { Task { await feed.retry() } }
                     .buttonStyle(.bordered)
@@ -159,8 +159,8 @@ private struct RequestableCategoryPage: View {
             .frame(maxWidth: .infinity)
             .padding(.top, 12)
         } else if items.isEmpty && feed.done {
-            ContentUnavailableView("暂无可申请的\(kind)", systemImage: category.series ? "tv" : "film",
-                                   description: Text("可申请的\(kind)都已加入片库。"))
+            ContentUnavailableView("暂无可请求的\(kind)", systemImage: category.series ? "tv" : "film",
+                                   description: Text("可请求的\(kind)都已加入片库。"))
                 .frame(maxWidth: .infinity)
                 .padding(.top, 12)
         } else {
@@ -177,7 +177,7 @@ private struct RequestableCategoryPage: View {
                     // 换了编号的骨架卡再「出现」一次，接着取；滑走了的不会出现，不会一直往后取
                     let n = m.collectionGrid.columns * (items.isEmpty ? 2 : 1)
                     // 骨架卡旁白听不到：第一张给旁白念一句在载入（首屏一张都没有时，旁白不至于念完标题就没声了）
-                    let loadingLabel = items.isEmpty ? "正在载入可申请的\(kind)" : "正在载入更多\(kind)"
+                    let loadingLabel = items.isEmpty ? "正在载入可请求的\(kind)" : "正在载入更多\(kind)"
                     ForEach((0..<n).map { feed.next * 100 + $0 }, id: \.self) { k in
                         SkeletonCollectionCard(width: w, label: k % 100 == 0 ? loadingLabel : nil)
                             .onAppear {
@@ -252,7 +252,7 @@ private struct RequestableYearPage: View {
             ContentUnavailableView {
                 Label("无法载入", systemImage: "wifi.exclamationmark")
             } description: {
-                Text("无法载入 \(year) 年可申请的\(kind)。请稍后再试。")
+                Text("无法载入 \(year) 年可请求的\(kind)。请稍后再试。")
             } actions: {
                 Button("重试") { Task { await catalog.ensure(key, visible: 0) } }
                     .buttonStyle(.bordered)
@@ -261,8 +261,8 @@ private struct RequestableYearPage: View {
             .frame(maxWidth: .infinity)
             .padding(.top, 12)
         } else if items.isEmpty && p.done {
-            ContentUnavailableView("\(year) 年暂无可申请的\(kind)", systemImage: category.series ? "tv" : "film",
-                                   description: Text("这一年可申请的\(kind)都已加入片库。"))
+            ContentUnavailableView("\(year) 年暂无可请求的\(kind)", systemImage: category.series ? "tv" : "film",
+                                   description: Text("这一年可请求的\(kind)都已加入片库。"))
                 .frame(maxWidth: .infinity)
                 .padding(.top, 12)
         } else {
@@ -277,7 +277,7 @@ private struct RequestableYearPage: View {
                 if !p.done && !p.failed {
                     // 骨架卡：一行（一张都还没有时两行）；编号跟着下一页走，出现了就接着取（还没问过第一页的先问第一页）
                     let n = m.collectionGrid.columns * (items.isEmpty ? 2 : 1)
-                    let loadingLabel = items.isEmpty ? "正在载入 \(year) 年可申请的\(kind)" : "正在载入更多\(kind)"
+                    let loadingLabel = items.isEmpty ? "正在载入 \(year) 年可请求的\(kind)" : "正在载入更多\(kind)"
                     ForEach((0..<n).map { p.next * 100 + $0 }, id: \.self) { k in
                         SkeletonCollectionCard(width: w, label: k % 100 == 0 ? loadingLabel : nil)
                             .onAppear {
@@ -311,7 +311,7 @@ private struct RequestableYearPage: View {
     }
 }
 
-/// 可申请的一张大卡：和专区同一张（CollectionCard）。画面是影片库那一部的剧照（还没取到时是海报），
+/// 可请求的一张大卡：和专区同一张（CollectionCard）。画面是影片库那一部的剧照（还没取到时是海报），
 /// 片名上面那一行小字不写（「Cuven 独占」是片库里的才有），右边那颗是请求的状态，请求进行中画面底边一道进度
 private struct CatalogCollectionCard: View {
     let item: CatalogItem
@@ -643,7 +643,7 @@ private struct CategoryCardRemoteImage: View {
     }
 }
 
-// MARK: - 可申请的全部：一页一页往后取
+// MARK: - 可请求的全部：一页一页往后取
 
 /// 影片库索引里有、片库里没有的全部（/app/catalog，own=hide、新的在前，不分年份）：电影、剧集各一份，全 App 共用——
 /// 再打开分类页直接是上次的；5 分钟以前问的、又没往后翻过的，从第一页重问一次（问到了才换掉）
