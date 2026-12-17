@@ -826,3 +826,68 @@ fragment float4 ss_scene(SSVertexOut in [[stage_in]],
     float shade = outside ? 1.0 : ss_frame(in.position.xy, D);
     return float4(res.rgb * shade, 1.0);
 }
+
+// MARK: - Cuven Optics Lite（分隔线式的假 3D：框里的画面 + 两条黑线，人按抠像整个盖在上面、伸出画框）
+
+struct SSLite {
+    float4 rect;    // 画面在屏幕上的位置（像素）：x、y、宽、高
+    float4 window;  // 看得见背景的那一块（画面里的比例）：x0、y0、x1、y1
+    float4 bars;    // x、y 两条分隔线的中心（画面宽的比例），z 半宽，w 1：画分隔线
+    float4 range;
+    float4 toR;
+    float4 toG;
+    float4 toB;
+    float4 crop;    // 片源里真正的画面（去掉烧进去的黑边）：x、y、宽、高（0…1）
+    float4 flags;   // x 1：有抠图, y 分隔线的亮度（0 黑）, z 1：片源比屏幕大（4 点取样）, w 没用
+    float4 extra;   // x、y 一个屏幕像素在片源里的 1/4（4 点取样的偏移）
+};
+
+/// 片源上取一点（和 ss_video 一样：大片源 4 点平均，小片源亮度按 Catmull-Rom 放大）
+static float3 ss_lite_video(texture2d<float, access::sample> Y, texture2d<float, access::sample> C, float2 q, constant SSLite &L) {
+    float2 u = L.crop.xy + clamp(q, 0.0, 1.0) * L.crop.zw;
+    float3 ycc;
+    if (L.flags.z > 0.5) {
+        float2 o = L.extra.xy * L.crop.zw;
+        float2 a = u + float2(-o.x, -o.y);
+        float2 b = u + float2(o.x, -o.y);
+        float2 c = u + float2(-o.x, o.y);
+        float2 d = u + float2(o.x, o.y);
+        float y = Y.sample(ssLinear, a, level(0)).r + Y.sample(ssLinear, b, level(0)).r
+                + Y.sample(ssLinear, c, level(0)).r + Y.sample(ssLinear, d, level(0)).r;
+        float2 ch = C.sample(ssLinear, a, level(0)).rg + C.sample(ssLinear, b, level(0)).rg
+                  + C.sample(ssLinear, c, level(0)).rg + C.sample(ssLinear, d, level(0)).rg;
+        ycc = float3(y * 0.25, ch * 0.25);
+    } else {
+        ycc = float3(ss_y_sharp(Y, u), C.sample(ssLinear, u, level(0)).rg);
+    }
+    return ss_rgb(ycc, L.range, L.toR, L.toG, L.toB);
+}
+
+fragment float4 ss_lite(SSVertexOut in [[stage_in]],
+                        constant SSLite &L [[buffer(0)]],
+                        texture2d<float, access::sample> Y [[texture(0)]],
+                        texture2d<float, access::sample> C [[texture(1)]],
+                        texture2d<float, access::sample> matte [[texture(2)]]) {
+    float2 q = (in.position.xy - L.rect.xy) / L.rect.zw;
+    if (q.x < 0.0 || q.x > 1.0 || q.y < 0.0 || q.y > 1.0) {
+        return float4(0.0, 0.0, 0.0, 1.0);
+    }
+    float3 v = ss_lite_video(Y, C, q, L);
+    // 一个屏幕像素在画面里多大（边上 1 像素平滑过渡，不起锯齿）
+    float px = 1.0 / L.rect.z;
+    float py = 1.0 / L.rect.w;
+    float wx = smoothstep(L.window.x - px, L.window.x + px, q.x) * (1.0 - smoothstep(L.window.z - px, L.window.z + px, q.x));
+    float wy = smoothstep(L.window.y - py, L.window.y + py, q.y) * (1.0 - smoothstep(L.window.w - py, L.window.w + py, q.y));
+    float3 bg = v * (wx * wy);
+    if (L.bars.w > 0.5) {
+        float b1 = 1.0 - smoothstep(L.bars.z - px, L.bars.z + px, fabs(q.x - L.bars.x));
+        float b2 = 1.0 - smoothstep(L.bars.z - px, L.bars.z + px, fabs(q.x - L.bars.y));
+        bg = mix(bg, float3(L.flags.y), max(b1, b2) * wy);
+    }
+    // 人：抠图覆盖去掉黑边以后的画面，和 q 同一个坐标；边稍微收紧一点（软边留着，不起毛）
+    float m = 0.0;
+    if (L.flags.x > 0.5) {
+        m = smoothstep(0.2, 0.8, matte.sample(ssLinear, q, level(0)).r);
+    }
+    return float4(mix(bg, v, m), 1.0);
+}

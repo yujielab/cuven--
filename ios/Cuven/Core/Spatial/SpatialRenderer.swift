@@ -127,7 +127,8 @@ final class SpatialStatus {
     static let shared = SpatialStatus()
 
     enum Mode: Equatable {
-        case window, preparing, spatial
+        /// window：Immersion 的窗户效果 / Lite 没开成时的正常播放；spatial：Immersion 深度分层在画；lite：Cuven Optics Lite 在画
+        case window, preparing, spatial, lite
     }
 
     var mode: Mode = .window
@@ -175,7 +176,7 @@ final class SpatialGPU: @unchecked Sendable {
     let push: any MTLComputePipelineState
     private let library: any MTLLibrary
     private let lock = NSLock()
-    private var scenes: [UInt: any MTLRenderPipelineState] = [:]
+    private var scenes: [String: any MTLRenderPipelineState] = [:]
 
     /// 建一次就一直留着
     static let shared: SpatialGPU? = SpatialGPU()
@@ -207,15 +208,25 @@ final class SpatialGPU: @unchecked Sendable {
 
     /// 逐像素画空间场景的管线（按层的像素格式建一次）
     func scene(_ format: MTLPixelFormat) -> (any MTLRenderPipelineState)? {
+        pipeline("ss_scene", format)
+    }
+
+    /// Cuven Optics Lite 的管线（框里的画面 + 分隔线 + 人盖在上面）
+    func lite(_ format: MTLPixelFormat) -> (any MTLRenderPipelineState)? {
+        pipeline("ss_lite", format)
+    }
+
+    private func pipeline(_ fragment: String, _ format: MTLPixelFormat) -> (any MTLRenderPipelineState)? {
         lock.lock()
         defer { lock.unlock() }
-        if let p = scenes[format.rawValue] { return p }
+        let key = "\(fragment)/\(format.rawValue)"
+        if let p = scenes[key] { return p }
         let d = MTLRenderPipelineDescriptor()
         d.vertexFunction = library.makeFunction(name: "ss_quad")
-        d.fragmentFunction = library.makeFunction(name: "ss_scene")
+        d.fragmentFunction = library.makeFunction(name: fragment)
         d.colorAttachments[0].pixelFormat = format
         guard let p = try? device.makeRenderPipelineState(descriptor: d) else { return nil }
-        scenes[format.rawValue] = p
+        scenes[key] = p
         return p
     }
 
@@ -760,14 +771,24 @@ final class SpatialRenderer {
         case failed(String)
     }
 
+    /// immersion：Cuven Optical Immersion（深度分层 + 头部追踪）；lite：Cuven Optics Lite（分隔线 + 人像抠图，见 OpticsLite.swift）
+    enum Style {
+        case immersion, lite
+    }
+
     private(set) var phase: Phase = .loading {
         didSet { if phase != oldValue { onPhase?(phase) } }
     }
     var onPhase: ((Phase) -> Void)?
 
+    let style: Style
+    /// Lite：画不画两条分隔线（设置里那个开关）
+    var liteBars = true
     private let layer: CAMetalLayer
     private let gpu: SpatialGPU
     private let depth: SpatialDepth
+    private let matter: OpticsMatter
+    private var mattes: [OpticsMatte] = []
     private var modelReady = false
     private weak var player: AVPlayer?
     private weak var item: AVPlayerItem?
@@ -820,11 +841,14 @@ final class SpatialRenderer {
         let buffer: CVPixelBuffer
     }
 
-    init?(layer: CAMetalLayer, model: URL) {
-        guard let gpu = SpatialGPU.shared else { return nil }
+    /// model：深度模型（Immersion 要；Lite 不用模型，传 nil）
+    init?(layer: CAMetalLayer, model: URL?, style: Style = .immersion) {
+        guard let gpu = SpatialGPU.shared, style == .lite || model != nil else { return nil }
         self.gpu = gpu
         self.layer = layer
+        self.style = style
         depth = SpatialDepth(gpu: gpu)
+        matter = OpticsMatter(gpu: gpu)
         layer.device = gpu.device
         layer.framebufferOnly = true
         layer.isOpaque = true
@@ -838,6 +862,13 @@ final class SpatialRenderer {
             var zero = Float16(0)
             t.replace(region: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0, withBytes: &zero, bytesPerRow: 2)
             flat = t
+        }
+        guard style == .immersion, let model else {
+            // Lite：系统自带的人像分割，不用等模型；第一张画面到了就能画
+            modelReady = true
+            modelReadyAt = CACurrentMediaTime()
+            phase = .waiting
+            return
         }
         depth.load(model) { [weak self] error in
             Task { @MainActor [weak self] in
@@ -970,6 +1001,18 @@ final class SpatialRenderer {
         let since = max(configuredAt, modelReadyAt)
         if phase == .waiting, now - since > 8, frames.isEmpty, (player?.rate ?? 0) != 0 {
             phase = .failed("拿不到画面：先用窗户效果")
+            return
+        }
+        if style == .lite {
+            submitMatte(now: now, throttled: thermal == .serious)
+            guard index != nil, let shown = frames.first else { return }
+            // 抠图还没好（刚打开、刚拖过进度条）也先画：框和分隔线照常，人等抠图到了再盖上来
+            if phase != .live { phase = .live }
+            if drawLite(shown, matte: matteFor(shown.pts), bounds: bounds, scale: scale) {
+                reportDraws += 1
+            }
+            adapt(now)
+            report(now)
             return
         }
         submit(now: now, throttled: thermal == .serious)
@@ -1149,6 +1192,43 @@ final class SpatialRenderer {
         }
     }
 
+    /// Lite：把最新取到的那一帧交给人像分割（上一张还没好就不交）
+    private func submitMatte(now: CFTimeInterval, throttled: Bool) {
+        guard inflight == 0, let job = frames.last, job.pts > lastSubmitted + 0.0005 else { return }
+        if throttled, now - lastSubmitAt < 0.125 { return }
+        inflight += 1
+        lastSubmitted = job.pts
+        lastSubmitAt = now
+        let gen = generation
+        matter.run(job.buffer, pts: job.pts, crop: crop) { [weak self] m in
+            Task { @MainActor [weak self] in self?.finishedMatte(m, generation: gen, started: now) }
+        }
+    }
+
+    private func finishedMatte(_ m: OpticsMatte?, generation gen: Int, started: CFTimeInterval) {
+        inflight = max(0, inflight - 1)
+        guard gen == generation, let m else { return }
+        reportDepths += 1
+        latency = latency * 0.8 + (CACurrentMediaTime() - started) * 0.2
+        lookahead = min(0.12, max(0.04, latency * 1.4 + 0.02))
+        mattes.append(m)
+        if mattes.count > 3 { mattes.removeFirst(mattes.count - 3) }
+    }
+
+    /// 时间上离这张最近的抠图（0.2 秒以内；人动得快，借太远的会对不上）
+    private func matteFor(_ pts: Double) -> OpticsMatte? {
+        var best: OpticsMatte?
+        var gap = Double.infinity
+        for m in mattes {
+            let g = abs(m.pts - pts)
+            if g < gap {
+                gap = g
+                best = m
+            }
+        }
+        return gap < 0.2 ? best : nil
+    }
+
     private func finished(_ r: SpatialDepth.Result?, generation gen: Int, started: CFTimeInterval) {
         inflight = max(0, inflight - 1)
         guard gen == generation else { return }
@@ -1182,6 +1262,7 @@ final class SpatialRenderer {
     private func flush() {
         frames.removeAll()
         results.removeAll()
+        mattes.removeAll()
         generation += 1
         lastSubmitted = -.infinity
         lastFetched = -.infinity
@@ -1274,14 +1355,79 @@ final class SpatialRenderer {
         return true
     }
 
+    /// Lite 画的参数（和 SpatialScene.metal 的 SSLite 一一对应）
+    private struct SSLite {
+        var rect: SIMD4<Float>
+        var window: SIMD4<Float>
+        var bars: SIMD4<Float>
+        var range: SIMD4<Float>
+        var toR: SIMD4<Float>
+        var toG: SIMD4<Float>
+        var toB: SIMD4<Float>
+        var crop: SIMD4<Float>
+        var flags: SIMD4<Float>
+        var extra: SIMD4<Float>
+    }
+
+    /// Cuven Optics Lite：框里的画面（上下各缩进一截）+ 两条分隔线，人按抠图整个盖在上面（伸进黑边、压过分隔线）
+    private func drawLite(_ f: Frame, matte m: OpticsMatte?, bounds: CGRect, scale: CGFloat) -> Bool {
+        guard let color, let pipeline = gpu.lite(layer.pixelFormat), let planes = gpu.planes(of: f.buffer, tenBit: color.tenBit),
+              let flat else { return false }
+        let px = scale * Self.renderLevels[renderLevel]
+        let pixels = CGSize(width: max(2, (bounds.width * px).rounded()), height: max(2, (bounds.height * px).rounded()))
+        if layer.contentsScale != scale { layer.contentsScale = scale }
+        if layer.drawableSize != pixels { layer.drawableSize = pixels }
+        let full = videoSize.width > 1 && videoSize.height > 1
+            ? videoSize : CGSize(width: CVPixelBufferGetWidth(f.buffer), height: CVPixelBufferGetHeight(f.buffer))
+        let cr = crop
+        let video = CGSize(width: full.width * CGFloat(cr.z), height: full.height * CGFloat(cr.w))
+        let fit = AVMakeRect(aspectRatio: video, insideRect: CGRect(origin: .zero, size: pixels))
+        guard fit.width >= 2, fit.height >= 2, let drawable = layer.nextDrawable(), let cb = gpu.queue.makeCommandBuffer() else { return false }
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = drawable.texture
+        pass.colorAttachments[0].loadAction = .dontCare
+        pass.colorAttachments[0].storeAction = .store
+        guard let enc = cb.makeRenderCommandEncoder(descriptor: pass) else { return false }
+        enc.setViewport(MTLViewport(originX: 0, originY: 0, width: Double(pixels.width), height: Double(pixels.height), znear: 0, zfar: 1))
+        let minify: Float = CGFloat(planes.y.width) * CGFloat(cr.z) > fit.width * 1.25 ? 1 : 0
+        let inset = OpticsLiteLayout.inset
+        let bars = OpticsLiteLayout.bars
+        var d = SSLite(rect: SIMD4(Float(fit.minX), Float(fit.minY), Float(fit.width), Float(fit.height)),
+                       window: SIMD4(0, inset, 1, 1 - inset),
+                       bars: SIMD4(bars.0, bars.1, OpticsLiteLayout.barHalfWidth, liteBars ? 1 : 0),
+                       range: color.range, toR: color.toR, toG: color.toG, toB: color.toB,
+                       crop: cr,
+                       flags: SIMD4(m == nil ? 0 : 1, 0, minify, 0),
+                       extra: SIMD4(Float(0.25 / fit.width), Float(0.25 / fit.height), 0, 0))
+        enc.setRenderPipelineState(pipeline)
+        enc.setFragmentBytes(&d, length: MemoryLayout<SSLite>.stride, index: 0)
+        enc.setFragmentTexture(planes.y, index: 0)
+        enc.setFragmentTexture(planes.c, index: 1)
+        enc.setFragmentTexture(m?.texture ?? flat, index: 2)
+        enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        enc.endEncoding()
+        let holders = planes.holders
+        let buffer = f.buffer
+        let clock = self.clock
+        cb.addCompletedHandler { b in
+            _ = holders
+            _ = buffer
+            clock.gpuTime(b.gpuEndTime - b.gpuStartTime)
+        }
+        drawable.addPresentedHandler { d in clock.presented(at: d.presentedTime) }
+        cb.present(drawable)
+        cb.commit()
+        return true
+    }
+
     /// 每 2 秒给设置里那一行报一次：深度每秒几次、从交过去到做好多久
     private func report(_ now: CFTimeInterval) {
         if reportStart == 0 { reportStart = now }
         let span = now - reportStart
         guard span >= 2 else { return }
         let fps = Double(reportDepths) / span
-        SpatialStatus.shared.detail = String(format: "深度 %.0f 次/秒 · 每次 %.0f 毫秒 · 画面 %.0f 帧/秒 · 渲染 %.0f%% · GPU %.1f 毫秒",
-                                             fps, latency * 1000, Double(reportDraws) / span,
+        SpatialStatus.shared.detail = String(format: "%@ %.0f 次/秒 · 每次 %.0f 毫秒 · 画面 %.0f 帧/秒 · 渲染 %.0f%% · GPU %.1f 毫秒",
+                                             style == .lite ? "抠像" : "深度", fps, latency * 1000, Double(reportDraws) / span,
                                              Self.renderLevels[renderLevel] * 100, gpuMillis)
         reportStart = now
         reportDepths = 0
