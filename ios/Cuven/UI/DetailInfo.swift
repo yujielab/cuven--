@@ -335,6 +335,7 @@ struct DetailStatTileChrome<Content: View>: View {
     let title: String
     let palette: DetailPalette
     @ViewBuilder var content: () -> Content
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
@@ -357,7 +358,7 @@ struct DetailStatTileChrome<Content: View>: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
             .background(shape.fill(DetailSurface.fill))
-            .overlay(shape.strokeBorder(DetailSurface.line, lineWidth: 1))
+            .overlay(shape.strokeBorder(contrast == .increased ? Color.white.opacity(0.4) : DetailSurface.line, lineWidth: 1))
             .clipShape(shape)
             // 方块是定死的正方形：字放大也不冲出去（放到 xLarge 为止，再大的数按比例收）
             .dynamicTypeSize(...DynamicTypeSize.xLarge)
