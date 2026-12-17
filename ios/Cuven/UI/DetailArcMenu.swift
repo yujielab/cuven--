@@ -167,7 +167,7 @@ struct DetailArcMenuLayer: View {
                     .stroke(Color.white, style: StrokeStyle(lineWidth: 2, lineCap: .round))
                     .frame(width: 18, height: 18)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .transition(.opacity.combined(with: .scale(scale: 0.6)))
+                    .transition(reduceMotion ? AnyTransition.opacity : AnyTransition.opacity.combined(with: .scale(scale: 0.6)))
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
