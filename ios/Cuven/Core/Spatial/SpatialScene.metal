@@ -863,6 +863,19 @@ static float3 ss_lite_video(texture2d<float, access::sample> Y, texture2d<float,
     return ss_rgb(ycc, L.range, L.toR, L.toG, L.toB);
 }
 
+/// 抠图的时间稳定：和上一张差得少（边上那几格来回闪）就混一半上一张，差得多（人真的动了）就用这一张——不拖影
+kernel void ol_stabilize(texture2d<float, access::read> raw [[texture(0)]],
+                         texture2d<float, access::read> prev [[texture(1)]],
+                         texture2d<float, access::write> out [[texture(2)]],
+                         constant float &keep [[buffer(0)]],
+                         uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= out.get_width() || gid.y >= out.get_height()) return;
+    float r = raw.read(gid).r;
+    float p = prev.read(min(gid, uint2(prev.get_width() - 1, prev.get_height() - 1))).r;
+    float w = keep * (1.0 - smoothstep(0.12, 0.35, fabs(r - p)));
+    out.write(float4(mix(r, p, w), 0.0, 0.0, 1.0), gid);
+}
+
 fragment float4 ss_lite(SSVertexOut in [[stage_in]],
                         constant SSLite &L [[buffer(0)]],
                         texture2d<float, access::sample> Y [[texture(0)]],
@@ -878,16 +891,38 @@ fragment float4 ss_lite(SSVertexOut in [[stage_in]],
     float py = 1.0 / L.rect.w;
     float wx = smoothstep(L.window.x - px, L.window.x + px, q.x) * (1.0 - smoothstep(L.window.z - px, L.window.z + px, q.x));
     float wy = smoothstep(L.window.y - py, L.window.y + py, q.y) * (1.0 - smoothstep(L.window.w - py, L.window.w + py, q.y));
-    float3 bg = v * (wx * wy);
+    float win = wx * wy;
+    float3 bg = v * win;
+    float bar = 0.0;
     if (L.bars.w > 0.5) {
         float b1 = 1.0 - smoothstep(L.bars.z - px, L.bars.z + px, fabs(q.x - L.bars.x));
         float b2 = 1.0 - smoothstep(L.bars.z - px, L.bars.z + px, fabs(q.x - L.bars.y));
-        bg = mix(bg, float3(L.flags.y), max(b1, b2) * wy);
+        bar = max(b1, b2) * wy;
+        bg = mix(bg, float3(L.flags.y), bar);
     }
-    // 人：抠图覆盖去掉黑边以后的画面，和 q 同一个坐标；边稍微收紧一点（软边留着，不起毛）
-    float m = 0.0;
-    if (L.flags.x > 0.5) {
-        m = smoothstep(0.2, 0.8, matte.sample(ssLinear, q, level(0)).r);
+    // 框里、不在分隔线上：背景就是画面本身，人盖不盖都一样，不用看抠图
+    float need = max(1.0 - win, bar);
+    if (L.flags.x < 0.5 || L.flags.w < 0.001 || need < 0.001) {
+        return float4(bg, 1.0);
     }
-    return float4(mix(bg, v, m), 1.0);
+    // 人：抠图覆盖去掉黑边以后的画面，和 q 同一个坐标。盖在黑边、分隔线上时边收紧一点（软边留着，不起毛）；
+    // flags.w：人够大才跳出来（远处的小人不跳），按时间渐变
+    float raw = matte.sample(ssLinear, q, level(0)).r;
+    float m = smoothstep(0.3, 0.75, raw) * L.flags.w;
+    // 片源的上下边：人在那里被画面的边切断，伸进黑边的那一截往边上淡掉，不是一刀齐
+    m *= smoothstep(0.0, 0.035, min(q.y, 1.0 - q.y));
+    float3 fg = v;
+    if (m > 0.01 && raw < 0.97) {
+        // 软边上的颜色 = 人 × raw + 背景 × (1 − raw)：背景取抠图往外 2.5 格那一点的画面，减掉，
+        // 盖到黑边、分隔线上就不带一圈天空、墙的光晕
+        float2 mt = 1.0 / float2(matte.get_width(), matte.get_height());
+        float gx = matte.sample(ssLinear, q + float2(mt.x, 0.0), level(0)).r - matte.sample(ssLinear, q - float2(mt.x, 0.0), level(0)).r;
+        float gy = matte.sample(ssLinear, q + float2(0.0, mt.y), level(0)).r - matte.sample(ssLinear, q - float2(0.0, mt.y), level(0)).r;
+        float gl = length(float2(gx, gy));
+        if (gl > 1e-4) {
+            float3 B = ss_lite_video(Y, C, q - float2(gx, gy) / gl * 2.5 * mt, L);
+            fg = clamp((v - (1.0 - raw) * B) / max(raw, 0.25), 0.0, 1.0);
+        }
+    }
+    return float4(mix(bg, fg, m), 1.0);
 }

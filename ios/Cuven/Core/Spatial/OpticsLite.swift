@@ -8,16 +8,24 @@ import Vision
 // 参考图是「分隔线」式的假 3D（split depth）：画面上下各留一截黑边，画面里竖着两条黑线；人物盖在黑线上面，
 // 还伸出画面框、伸进黑边里——眼睛拿黑线和画框当参照，觉得人从屏幕里跳了出来。不用眼镜，不用摄像头追头。
 // 做法：每一帧用系统自带的 Vision 人像分割（VNGeneratePersonSegmentationRequest，为实时视频做的，边是软的）抠出人，
-// Metal 里先画「框里的画面 + 黑线」，再把人按抠像整个盖上去（框外、黑线上都盖）。不用下载模型、不开前置摄像头、很省电。
+// Metal 里先画「框里的画面 + 黑线」，再把人按抠图整个盖上去（框外、黑线上都盖）。不用下载模型、不开前置摄像头、很省电。
 // 取帧、HDR、片源黑边、渲染分辨率自适应都和 Cuven Optical Immersion 共用 SpatialRenderer。
+//
+// 稳定性、副作用（用户要求「改进lite的抠图稳定性和抵押副作用，完善算法」）：
+// · 每一帧按顺序各自抠图，只用这一帧（差一帧以内）的抠图——人的边和画面对得上，不借别的帧（借了人一动就错位）；
+// · 时间稳定：和上一张差得少的地方（边上来回闪的那几格）混一半上一张，差得多（人真的动了）照用这一张，不拖影；
+// · 盖到黑边、分隔线上的软边按局部抠图减掉原来的背景色，不带一圈天空、墙的光晕；伸到片源上下边的那一截往边上淡掉；
+// · 人占画面太小（远处的小人）不跳出来，带迟滞、按时间渐变。
 
 /// 一张人像抠图（0 背景 … 1 人），覆盖去掉黑边以后的画面
 struct OpticsMatte: @unchecked Sendable {
     let pts: Double
     let texture: any MTLTexture
+    /// 人占画面多大（0…1，抠图过半的格子占多少）
+    let area: Float
 }
 
-/// 人像分割（自己的串行队列；输出是 8 位单通道，拷进 Metal 纹理，4 张轮流用：渲染那边最多留 3 张）
+/// 人像分割（自己的串行队列）：Vision 的 8 位抠图拷进纹理，GPU 上和上一张做时间稳定，结果 8 张轮流用（渲染那边最多留 5 张）
 final class OpticsMatter: @unchecked Sendable {
     private let gpu: SpatialGPU
     private let queue = DispatchQueue(label: "us.cuven.optics.matte", qos: .userInitiated)
@@ -30,11 +38,19 @@ final class OpticsMatter: @unchecked Sendable {
     }()
     /// 人像分割是「有状态」的请求（前后帧连着看，边更稳）：视频要用序列处理器，一直用同一个
     private let sequence = VNSequenceRequestHandler()
+    private var raws: [any MTLTexture] = []
+    private var rawNext = 0
     private var ring: [any MTLTexture] = []
     private var next = 0
+    private var previous: (any MTLTexture)?
 
     init(gpu: SpatialGPU) {
         self.gpu = gpu
+    }
+
+    /// 拖过进度条、换了片源：时间稳定从头来
+    func reset() {
+        queue.async { self.previous = nil }
     }
 
     /// crop：片源里真正的画面（x、y、宽、高，0…1，左上原点）；抠图只覆盖这一块
@@ -58,24 +74,57 @@ final class OpticsMatter: @unchecked Sendable {
         let w = CVPixelBufferGetWidth(mask)
         let h = CVPixelBufferGetHeight(mask)
         if ring.first.map({ $0.width != w || $0.height != h }) ?? true {
-            ring = (0..<4).compactMap { _ in gpu.texture(.r8Unorm, w, h, shared: true) }
+            raws = (0..<2).compactMap { _ in gpu.texture(.r8Unorm, w, h, shared: true) }
+            ring = (0..<8).compactMap { _ in gpu.texture(.r8Unorm, w, h) }
+            rawNext = 0
             next = 0
+            previous = nil
         }
-        guard ring.count == 4 else {
+        guard raws.count == 2, ring.count == 8 else {
             done(nil)
             return
         }
-        let tex = ring[next]
-        next = (next + 1) % ring.count
+        let raw = raws[rawNext]
+        rawNext = (rawNext + 1) % raws.count
         CVPixelBufferLockBaseAddress(mask, .readOnly)
-        defer { CVPixelBufferUnlockBaseAddress(mask, .readOnly) }
         guard let base = CVPixelBufferGetBaseAddress(mask) else {
+            CVPixelBufferUnlockBaseAddress(mask, .readOnly)
             done(nil)
             return
         }
-        tex.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: base,
-                    bytesPerRow: CVPixelBufferGetBytesPerRow(mask))
-        done(OpticsMatte(pts: pts, texture: tex))
+        let bpr = CVPixelBufferGetBytesPerRow(mask)
+        raw.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: base, bytesPerRow: bpr)
+        // 人占多大：隔一格数一格
+        var on = 0
+        var all = 0
+        let bytes = base.assumingMemoryBound(to: UInt8.self)
+        for y in stride(from: 0, to: h, by: 2) {
+            let row = bytes + y * bpr
+            for x in stride(from: 0, to: w, by: 2) {
+                all += 1
+                if row[x] > 127 { on += 1 }
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(mask, .readOnly)
+        let area = all > 0 ? Float(on) / Float(all) : 0
+
+        let out = ring[next]
+        next = (next + 1) % ring.count
+        guard let cb = gpu.queue.makeCommandBuffer(), let enc = cb.makeComputeCommandEncoder() else {
+            done(nil)
+            return
+        }
+        var keep: Float = previous == nil ? 0 : 0.5
+        enc.setTexture(raw, index: 0)
+        enc.setTexture(previous ?? raw, index: 1)
+        enc.setTexture(out, index: 2)
+        enc.setBytes(&keep, length: 4, index: 0)
+        gpu.dispatch(enc, gpu.matteStabilize, w, h)
+        enc.endEncoding()
+        previous = out
+        let matte = OpticsMatte(pts: pts, texture: out, area: area)
+        cb.addCompletedHandler { _ in done(matte) }
+        cb.commit()
     }
 }
 

@@ -19,6 +19,10 @@ import UIKit
 // iPhone Duo（用户提醒「注意iPhone Duo内外屏的摄像头位置」）：摄像头怎么选、画面怎么转见 HeadTracker.swift；
 // 内屏的摄像头开着时屏上多出一块保留区，外屏的一直在角上，这一页的控件按 reservedRegions(kind: .occlusion) 让开（CameraClearance）。
 //
+// 「舒适光学系统」就是第 1 步的窗户效果（用户要求 2026-12-17「舒适光学系统就是窗户效果」）：界面上都叫这个名字，
+// 打开时提示一句它怎么来的（按两眼的位置和眼睛离屏幕的远近）；增强了两处：离屏幕越近同样挪头错开得越多（看窗外的几何），
+// 四边的「窗框内侧」跟着头露出来（头往右挪，左边那一面窗框内侧露出来，像隔着一扇有厚度的窗看出去）。
+//
 // 两个模式（用户要求 2026-12-17「有两个模式一个是目前的这个名字改成Cuven Optical Immersion，另外一个看我给你的参考图来实现这种假3d效果 系统名字: Cuven Optics Lite」）：
 // · Cuven Optical Immersion：上面这套（头部追踪 + 窗户效果 / 深度分层）；
 // · Cuven Optics Lite：分隔线式的假 3D（画面上下各留一截黑边、两条竖线，人像抠出来盖在上面、伸出画框；Core/Spatial/OpticsLite.swift），
@@ -41,7 +45,7 @@ enum ParallaxMode: String, CaseIterable, Identifiable {
     /// 菜单里那一行的说明
     var blurb: String {
         switch self {
-        case .immersion: "跟着头的位置看，按深度分层（前置摄像头）"
+        case .immersion: "舒适光学系统 + 深度分层（前置摄像头）"
         case .lite: "分隔线假 3D：人跳出画框（不开摄像头）"
         }
     }
@@ -268,7 +272,7 @@ final class ParallaxVideoView: UIView {
             guard let r = made else {
                 spatialRefused = true
                 SpatialStatus.shared.show(mode == .lite ? "这台设备开不了 Cuven Optics Lite：先正常播放"
-                                                        : "这台设备开不了深度分层：先用窗户效果")
+                                                        : "这台设备开不了深度分层：先用舒适光学系统")
                 return
             }
             r.liteBars = liteBars
@@ -297,7 +301,7 @@ final class ParallaxVideoView: UIView {
         case .failed(let why):
             spatialRefused = true
             // Lite 没开成时是正常播放（没有窗户效果那一步）
-            SpatialStatus.shared.show(mode == .lite ? why.replacingOccurrences(of: "先用窗户效果", with: "先正常播放") : why)
+            SpatialStatus.shared.show(mode == .lite ? why.replacingOccurrences(of: "先用舒适光学系统", with: "先正常播放") : why)
             Perf.log("parallax spatial off: \(why)")
             endSpatial()
         case .loading, .waiting:
@@ -339,14 +343,21 @@ final class ParallaxVideoView: UIView {
         if let o = window?.windowScene?.effectiveGeometry.interfaceOrientation { HeadTracker.shared.setOrientation(o) }
     }
 
-    private func layoutEdges() {
-        let d: CGFloat = 18
+    /// 四边的窗框（上、下、左、右各多宽）：头正着时一圈 14 点的暗边；头往哪边挪，对面那一面「窗框内侧」露出来
+    /// （头往右，左边那一面露出来；头往下，上边那一面露出来——隔着一扇有厚度的窗看出去就是这样）
+    private func layoutEdges(_ h: CGPoint = .zero) {
+        let base: CGFloat = 14
         let b = bounds
+        let wall = min(b.width, b.height) * 0.07
+        let top = base + wall * max(0, h.y)
+        let bottom = base + wall * max(0, -h.y)
+        let left = base + wall * max(0, h.x)
+        let right = base + wall * max(0, -h.x)
         let specs: [(CGRect, CGPoint, CGPoint)] = [
-            (CGRect(x: 0, y: 0, width: b.width, height: d), CGPoint(x: 0.5, y: 0), CGPoint(x: 0.5, y: 1)),
-            (CGRect(x: 0, y: b.height - d, width: b.width, height: d), CGPoint(x: 0.5, y: 1), CGPoint(x: 0.5, y: 0)),
-            (CGRect(x: 0, y: 0, width: d, height: b.height), CGPoint(x: 0, y: 0.5), CGPoint(x: 1, y: 0.5)),
-            (CGRect(x: b.width - d, y: 0, width: d, height: b.height), CGPoint(x: 1, y: 0.5), CGPoint(x: 0, y: 0.5)),
+            (CGRect(x: 0, y: 0, width: b.width, height: top), CGPoint(x: 0.5, y: 0), CGPoint(x: 0.5, y: 1)),
+            (CGRect(x: 0, y: b.height - bottom, width: b.width, height: bottom), CGPoint(x: 0.5, y: 1), CGPoint(x: 0.5, y: 0)),
+            (CGRect(x: 0, y: 0, width: left, height: b.height), CGPoint(x: 0, y: 0.5), CGPoint(x: 1, y: 0.5)),
+            (CGRect(x: b.width - right, y: 0, width: right, height: b.height), CGPoint(x: 1, y: 0.5), CGPoint(x: 0, y: 0.5)),
         ]
         for (g, s) in zip(edges.sublayers ?? [], specs) {
             guard let g = g as? CAGradientLayer else { continue }
@@ -410,12 +421,16 @@ final class ParallaxVideoView: UIView {
             return
         }
         let s = ParallaxSettings.shared
-        let h = s.head(cur)
+        let raw = s.head(cur)
+        // 离屏幕越近，同样挪一下头、窗外的景错开得越多（窗外景深 Z 处：错开 ∝ Z /（眼到屏 + Z），这里 Z 取眼到屏的正常距离）
+        let near = 2 / (max(0.6, min(1.6, curZ)) + 1)
+        let h = CGPoint(x: max(-1, min(1, raw.x * near)), y: max(-1, min(1, raw.y * near)))
         // 凑近：缩一点（看得更多）；不小于留出挪动的余量
         let zoom = max(1.02, s.strength.overscan - 0.08 * (1 - curZ))
         let room = (zoom - 1) / 2
         playerLayer.setAffineTransform(CGAffineTransform(translationX: h.x * room * bounds.width, y: h.y * room * bounds.height)
             .scaledBy(x: zoom, y: zoom))
+        layoutEdges(h)
     }
 }
 
@@ -706,8 +721,11 @@ struct ParallaxMovieScreen: View {
     @State private var chrome = true
     @State private var hideTask: Task<Void, Never>?
     @State private var scrub: Double?
-    /// 「先用窗户效果」：这一次不再提下载
+    /// 「先用舒适光学系统」：这一次不再提下载
     @State private var promptDismissed = false
+    /// 舒适光学系统的一句说明（这一次打开里提一次，6 秒后收起）
+    @State private var comfortHint = false
+    @State private var comfortHintShown = false
     private let settings = ParallaxSettings.shared
     private let tracker = HeadTracker.shared
     private let store = DepthModelStore.shared
@@ -733,7 +751,13 @@ struct ParallaxMovieScreen: View {
                 VStack(spacing: 0) {
                     if chrome { topBar }
                     Spacer(minLength: 8)
-                    if showPrompt { modelCard } else { ParallaxStatusBadge() }
+                    if showPrompt {
+                        modelCard
+                    } else if comfortHint {
+                        comfortCard
+                    } else {
+                        ParallaxStatusBadge()
+                    }
                     Spacer(minLength: 8)
                     if let s = model.subtitle { subtitle(s, width: proxy.size.width) }
                     if chrome { bottomBar.padding(.top, 10) }
@@ -754,6 +778,8 @@ struct ParallaxMovieScreen: View {
         }
         .statusBarHidden()
         .persistentSystemOverlays(.hidden)
+        .onChange(of: tracker.status) { maybeComfortHint() }
+        .onChange(of: spatial.mode) { maybeComfortHint() }
         .onAppear { scheduleHide() }
         .onDisappear { hideTask?.cancel() }
     }
@@ -782,7 +808,7 @@ struct ParallaxMovieScreen: View {
             switch spatial.mode {
             case .spatial, .lite: return "Cuven Optical Immersion"
             case .preparing: return "Cuven Optical Immersion · 正在准备深度分层"
-            case .window: return "Cuven Optical Immersion · 窗户效果"
+            case .window: return "Cuven Optical Immersion · 舒适光学系统"
             }
         }
     }
@@ -815,6 +841,37 @@ struct ParallaxMovieScreen: View {
             }
             .accessibilityLabel("视差设置")
         }
+        .transition(.opacity)
+    }
+
+    /// 舒适光学系统开着、头部追踪校准好了：提一句它是怎么来的（用户要求的说法）
+    private func maybeComfortHint() {
+        guard !comfortHintShown, settings.mode == .immersion, spatial.mode == .window, tracker.status == .tracking,
+              !showPrompt else { return }
+        comfortHintShown = true
+        withAnimation(.easeInOut(duration: 0.25)) { comfortHint = true }
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(6))
+            withAnimation(.easeInOut(duration: 0.3)) { comfortHint = false }
+        }
+    }
+
+    private var comfortCard: some View {
+        VStack(spacing: 6) {
+            Text("舒适光学系统")
+                .font(.system(size: 15, weight: .semibold))
+            Text("舒适光学系统根据你的瞳孔和眼睛与屏幕的距离量身定制体验，提供空间纵深感")
+                .font(.system(size: 13))
+                .foregroundStyle(.white.opacity(0.85))
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 14)
+        .frame(maxWidth: 380)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .allowsHitTesting(false)
         .transition(.opacity)
     }
 
@@ -863,7 +920,7 @@ struct ParallaxMovieScreen: View {
             Button {
                 promptDismissed = true
             } label: {
-                Text("先用窗户效果")
+                Text("先用舒适光学系统")
                     .font(.system(size: 14, weight: .medium))
                     .padding(.horizontal, 14)
                     .frame(height: 36)
@@ -962,12 +1019,84 @@ struct ParallaxMovieScreen: View {
 
 // MARK: 挂进系统播放器
 
-/// CuvenPlayerViewController 里挂的：右边中间一个小按钮；点了盖上视差观影那一页，画面交给那一层
+/// 系统播放器顶上那一排控件（用户要求 2026-12-17：按钮「放置在这 做为播放器控件的一部分」——画中画 / 隔空播放那一组右边）。
+/// iOS 没有往系统播放器控件条里加按钮的接口（tvOS 才有 transportBarCustomMenuItems），只能在运行时找到那一组：
+/// 顶上左半边、最靠右的那个系统按钮，再往上找它外面那个玻璃胶囊；按钮贴在胶囊右边，透明度每一帧跟着系统控件
+/// （系统点一下显示、几秒后淡出，按钮跟着一起）。找不到（系统改了结构）就回到右边中间、一直显示
+@MainActor
+private enum PlayerChromeAnchor {
+    /// 左上那一组（关闭、画中画、隔空播放）里最靠右的按钮外面的胶囊（在 root 的坐标里）
+    static func find(in root: UIView, excluding: [UIView]) -> UIView? {
+        let b = root.bounds
+        guard b.width > 100, b.height > 100 else { return nil }
+        var best: (view: UIView, frame: CGRect)?
+        func walk(_ v: UIView) {
+            if v.isHidden || excluding.contains(where: { v === $0 }) { return }
+            // 只认按钮（音量条那种滑块不算：iPhone 横屏时它可能也在左半边）
+            if v is UIControl, !(v is UISlider) {
+                let f = v.convert(v.bounds, to: root)
+                if f.width >= 18, f.height >= 18, f.width <= 90, f.height <= 90, f.minY < b.height * 0.22,
+                   f.midX < b.width * 0.5, best.map({ f.maxX > $0.frame.maxX }) ?? true {
+                    best = (v, f)
+                }
+            }
+            for s in v.subviews { walk(s) }
+        }
+        walk(root)
+        guard let best else { return nil }
+        // 外面的胶囊：往上第一个明显更宽、但不怎么更高的
+        var cur = best.view.superview
+        while let c = cur, c !== root {
+            let f = c.convert(c.bounds, to: root)
+            if f.height > best.frame.height * 1.8 || f.width > b.width * 0.5 { break }
+            if f.width >= best.frame.width * 1.4 { return c }
+            cur = c.superview
+        }
+        return best.view
+    }
+
+    /// 屏幕上实际看得见多少（一路往上乘透明度；动画中按正在显示的那个值）
+    static func visibility(_ v: UIView, root: UIView) -> CGFloat {
+        var a: CGFloat = 1
+        var cur: UIView? = v
+        while let c = cur {
+            if c.isHidden { return 0 }
+            a *= CGFloat(c.layer.presentation()?.opacity ?? c.layer.opacity)
+            if c === root { break }
+            cur = c.superview
+        }
+        return a
+    }
+}
+
+/// 显示链的目标：弱引用（显示链强引用它的目标）
+@MainActor
+private final class ParallaxButtonTick: NSObject {
+    weak var host: ParallaxPlayerHost?
+
+    init(_ h: ParallaxPlayerHost) {
+        host = h
+    }
+
+    @objc func tick(_ l: CADisplayLink) {
+        guard let host else {
+            l.invalidate()
+            return
+        }
+        host.followChrome(at: l.timestamp)
+    }
+}
+
+/// CuvenPlayerViewController 里挂的：系统播放器顶上那一排控件里一个玻璃圆钮；点了盖上视差观影那一页，画面交给那一层
 @MainActor
 final class ParallaxPlayerHost {
     private weak var vc: AVPlayerViewController?
     private var button: UIButton?
     private var host: UIHostingController<ParallaxMovieScreen>?
+    private var link: CADisplayLink?
+    private weak var anchor: UIView?
+    private var anchorFoundOnce = false
+    private var lastScan: CFTimeInterval = 0
     private let model = ParallaxMovieModel()
     /// 现在的播放器（半折面板那边也挂着同一个）
     var currentPlayer: (() -> AVPlayer?)?
@@ -978,22 +1107,54 @@ final class ParallaxPlayerHost {
 
     func install(in vc: AVPlayerViewController) {
         self.vc = vc
-        var cfg = UIButton.Configuration.filled()
-        cfg.image = UIImage(systemName: "cube.transparent", withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold))
-        cfg.baseBackgroundColor = UIColor.black.withAlphaComponent(0.45)
+        // 和系统控件一样的玻璃圆钮（iOS 26 的 Liquid Glass）
+        var cfg = UIButton.Configuration.glass()
+        cfg.image = UIImage(systemName: "cube.transparent", withConfiguration: UIImage.SymbolConfiguration(pointSize: 19, weight: .medium))
         cfg.baseForegroundColor = .white
         cfg.cornerStyle = .capsule
         let b = UIButton(configuration: cfg, primaryAction: UIAction { [weak self] _ in self?.start() })
-        b.accessibilityLabel = "视差观影（实验）"
-        b.translatesAutoresizingMaskIntoConstraints = false
+        b.accessibilityLabel = "视差观影"
+        b.frame = CGRect(x: 0, y: 0, width: 48, height: 48)
+        b.alpha = 0
         vc.view.addSubview(b)
-        NSLayoutConstraint.activate([
-            b.trailingAnchor.constraint(equalTo: vc.view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
-            b.centerYAnchor.constraint(equalTo: vc.view.centerYAnchor),
-            b.widthAnchor.constraint(equalToConstant: 44),
-            b.heightAnchor.constraint(equalToConstant: 44),
-        ])
         button = b
+        let l = CADisplayLink(target: ParallaxButtonTick(self), selector: #selector(ParallaxButtonTick.tick(_:)))
+        l.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+        l.add(to: .main, forMode: .common)
+        link = l
+    }
+
+    /// 每一帧：找到系统顶上那一组控件，按钮贴在它右边、跟着它显示 / 淡出
+    fileprivate func followChrome(at now: CFTimeInterval) {
+        guard let vc, let b = button, let root = vc.view else { return }
+        guard !active, !b.isHidden else { return }
+        if anchor?.window == nil || now - lastScan > 1 {
+            lastScan = now
+            let skip: [UIView] = [b, host?.view].compactMap { $0 }
+            if let a = PlayerChromeAnchor.find(in: root, excluding: skip) {
+                anchor = a
+                anchorFoundOnce = true
+            } else {
+                anchor = nil
+            }
+        }
+        if let a = anchor {
+            let f = a.convert(a.bounds, to: root)
+            let side = max(40, min(56, f.height))
+            let frame = CGRect(x: f.maxX + 12, y: f.midY - side / 2, width: side, height: side)
+            if b.frame != frame { b.frame = frame }
+            let v = PlayerChromeAnchor.visibility(a, root: root)
+            if abs(b.alpha - v) > 0.01 { b.alpha = v }
+        } else if anchorFoundOnce {
+            // 找到过、这会儿找不到：系统控件收起来了
+            if b.alpha != 0 { b.alpha = 0 }
+        } else {
+            // 一直找不到（系统改了结构）：右边中间、一直显示
+            let safe = root.safeAreaInsets
+            let frame = CGRect(x: root.bounds.width - safe.right - 12 - 48, y: root.bounds.midY - 24, width: 48, height: 48)
+            if b.frame != frame { b.frame = frame }
+            if b.alpha != 1 { b.alpha = 1 }
+        }
     }
 
     /// 系统播放器自己也往 view 里加东西：每次排版把按钮和这一页放回最上面
