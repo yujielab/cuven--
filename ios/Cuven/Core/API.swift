@@ -25,10 +25,10 @@ enum FriendlyError {
                 return "连接超时。请稍后再试。"
             case NSURLErrorCannotFindHost, NSURLErrorCannotConnectToHost, NSURLErrorDNSLookupFailed:
                 return "无法连接服务器。请稍后再试。"
-            // 连上了要先登录的 Wi‑Fi（酒店、机场）时常见：证书对不上
+            // 连上了要先登录的无线局域网（酒店、机场）时常见：证书对不上
             case NSURLErrorSecureConnectionFailed, NSURLErrorServerCertificateUntrusted, NSURLErrorServerCertificateHasBadDate,
                  NSURLErrorServerCertificateNotYetValid, NSURLErrorServerCertificateHasUnknownRoot:
-                return "无法安全连接服务器。如果正在使用公共 Wi‑Fi，请先完成登录后重试。"
+                return "无法安全连接服务器。如果正在使用公共无线局域网，请先在浏览器中完成登录，然后重试。"
             default:
                 break
             }
@@ -55,8 +55,18 @@ final class APIClient: @unchecked Sendable {
         cfg.timeoutIntervalForResource = 120
         cfg.waitsForConnectivity = false
         cfg.httpAdditionalHeaders = ["Accept": "application/json"]
-        cfg.urlCache = URLCache(memoryCapacity: 8 << 20, diskCapacity: 64 << 20)
+        // 自己一个目录：不写目录时几份 URLCache（这里、图片管线、URLCache.shared）都落在同一个默认的库里，
+        // 容量最小的这一份（64 MB）清理时会把海报、剧照（图片管线那 600 MB）一起清掉，滑回来又要重新下载
+        cfg.urlCache = URLCache(memoryCapacity: 8 << 20, diskCapacity: 64 << 20, directory: APIClient.cacheDirectory("cuven-api"))
         session = URLSession(configuration: cfg)
+    }
+
+    /// Caches 下给某一份 URLCache 用的目录（建不了就是 nil：交给系统放在默认的地方）
+    private static func cacheDirectory(_ name: String) -> URL? {
+        guard let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return nil }
+        let d = base.appendingPathComponent(name, isDirectory: true)
+        do { try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true) } catch { return nil }
+        return d
     }
 
     /// 拼 URL。查询值里的「+」要转成 %2B：后端按 URLSearchParams 解，裸的 + 会被当成空格
