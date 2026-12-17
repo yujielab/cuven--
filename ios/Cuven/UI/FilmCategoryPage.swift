@@ -56,7 +56,12 @@ private struct PlayableCategoryPage: View {
         CollectionScaffold(title: category.title(year: year), titleBottom: { CategoryHeader.titleBottom($0) }) { m in
             CategoryHeader(category: category, arts: headerArts(head),
                            lead: head.first.flatMap { CollectionPage.cover($0, model: model) }, metrics: m, year: year)
-            if entries.isEmpty {
+            if entries.isEmpty && model.movies.isEmpty && model.series.isEmpty && (model.phase == .loading || model.phase == .idle) {
+                // 片库还在载入（冷启动直接到这一页）：先出骨架卡，不先说「暂无电影」
+                CollectionGrid(metrics: m) { w in
+                    ForEach(0..<2, id: \.self) { i in SkeletonCollectionCard(width: w, label: i == 0 ? "正在载入" : nil) }
+                }
+            } else if entries.isEmpty {
                 ContentUnavailableView(year.map { "\($0) 年暂无\(kind)" } ?? "暂无\(kind)", systemImage: category.series ? "tv" : "film",
                                        description: Text("片库中的\(kind)会显示在这里。"))
                     .frame(maxWidth: .infinity)
