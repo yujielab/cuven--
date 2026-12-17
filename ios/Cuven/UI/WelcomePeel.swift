@@ -597,6 +597,9 @@ private struct PeelSheet: View {
                 PeelCrossGlyph()
             }
             .buttonStyle(PeelCloseStyle())
+            .hoverEffect(.highlight)
+            // 接着键盘的 iPad：按 Esc 和点叉一样
+            .keyboardShortcut(.cancelAction)
             .accessibilityLabel("关闭")
             .accessibilityIdentifier("peel-close")
             .offset(x: x, y: y)
