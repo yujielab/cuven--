@@ -759,7 +759,7 @@ final class ShortPlayback {
                     subtitleVersion += 1
                 }
             case .failure(let f):
-                state = .failed(f.isNetwork ? "网络连接异常。请重试。" : f.message)
+                state = .failed(f.isNetwork ? "无法连接网络。请检查网络连接后重试。" : f.message)
             }
         }
     }
@@ -952,9 +952,9 @@ final class ShortPlayback {
         guard mine == token else { return }
         guard i < urls.count else {
             if sawNoPicture {
-                state = .failed("这一集的视频格式 iPhone 放不了（只有声音、没有画面），换一集或者换个平台看看")
+                state = .failed("此设备无法显示这一集的画面。请换一集，或换个平台观看。")
             } else {
-                state = .failed(urls.isEmpty ? "这一集现在放不了" : "这一集现在放不了（\(urls.count) 个地址都没放起来），过一会儿再试")
+                state = .failed("这一集暂时无法播放。请稍后再试。")
             }
             return
         }
