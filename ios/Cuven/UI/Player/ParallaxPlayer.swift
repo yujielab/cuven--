@@ -110,6 +110,8 @@ final class ParallaxSettings {
     var spatial: Bool { didSet { save() } }
     /// 把深度图画出来（看深度估得准不准）
     var showDepth: Bool { didSet { save() } }
+    /// 舒适光学系统「全屏」（用户要求 2026-12-17「允许在舒适光学时全屏」）：画面铺满屏幕、不留黑边，长出来的那一截裁掉
+    var comfortFill: Bool { didSet { save() } }
 
     private static let key = "cuven_parallax"
     /// 设置的版本：2 起有「沉浸」档，旧版存的强度换成沉浸一次（用户要求全沉浸）
@@ -125,11 +127,13 @@ final class ParallaxSettings {
         invertY = d["invertY"] as? Bool ?? false
         spatial = d["spatial"] as? Bool ?? true
         showDepth = d["showDepth"] as? Bool ?? false
+        comfortFill = d["comfortFill"] as? Bool ?? false
     }
 
     private func save() {
         UserDefaults.standard.set(["v": Self.version, "mode": mode.rawValue, "liteBars": liteBars, "strength": strength.rawValue,
-                                   "invertX": invertX, "invertY": invertY, "spatial": spatial, "showDepth": showDepth],
+                                   "invertX": invertX, "invertY": invertY, "spatial": spatial, "showDepth": showDepth,
+                                   "comfortFill": comfortFill],
                                   forKey: Self.key)
     }
 
@@ -181,11 +185,16 @@ final class ParallaxVideoView: UIView {
             apply()
             CATransaction.commit()
             syncSpatial()
+            syncGravity()
         }
     }
     /// Lite：画不画两条分隔线
     var liteBars = true {
         didSet { spatial?.liteBars = liteBars }
+    }
+    /// 舒适光学系统「全屏」：画面铺满（ParallaxSettings.comfortFill）
+    var fill = false {
+        didSet { if fill != oldValue { syncGravity(animated: true) } }
     }
 
     override init(frame: CGRect) {
@@ -277,6 +286,7 @@ final class ParallaxVideoView: UIView {
             }
             r.liteBars = liteBars
             spatial = r
+            syncGravity()
             SpatialStatus.shared.mode = .preparing
             r.onPhase = { [weak self] p in self?.spatialPhase(p) }
             r.attach(player)
@@ -314,6 +324,7 @@ final class ParallaxVideoView: UIView {
         let r = spatial
         spatial = nil
         r?.detach()
+        syncGravity()
         let wasLive = spatialLive
         spatialLive = false
         CATransaction.begin()
@@ -327,6 +338,22 @@ final class ParallaxVideoView: UIView {
             if wasLive, let player { PlayerVideoSurface.resync(player) }
         }
         SpatialStatus.shared.mode = .window
+    }
+
+    /// 只有舒适光学系统在画的时候（Immersion、没在准备也没在画深度分层）才铺满；别的时候照原样整幅放进屏幕。
+    /// 用户点「全屏」时铺开 / 收回有 0.35 秒的过渡（AVPlayerLayer 的 videoGravity 能做隐式动画），模式切换时直接换
+    private func syncGravity(animated: Bool = false) {
+        let g: AVLayerVideoGravity = fill && mode == .immersion && spatial == nil ? .resizeAspectFill : .resizeAspect
+        guard playerLayer.videoGravity != g else { return }
+        CATransaction.begin()
+        if animated {
+            CATransaction.setAnimationDuration(0.35)
+            CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeInEaseOut))
+        } else {
+            CATransaction.setDisableActions(true)
+        }
+        playerLayer.videoGravity = g
+        CATransaction.commit()
     }
 
     override func layoutSubviews() {
@@ -461,11 +488,14 @@ struct ParallaxSurface: UIViewRepresentable {
     let spatial: Bool
     let mode: ParallaxMode
     let liteBars: Bool
+    /// 舒适光学系统「全屏」
+    let fill: Bool
 
     func makeUIView(context: Context) -> ParallaxVideoView {
         let v = ParallaxVideoView()
         v.mode = mode
         v.liteBars = liteBars
+        v.fill = fill
         v.setPlayer(player)
         v.wantsSpatial = spatial
         return v
@@ -474,6 +504,7 @@ struct ParallaxSurface: UIViewRepresentable {
     func updateUIView(_ v: ParallaxVideoView, context: Context) {
         v.mode = mode
         v.liteBars = liteBars
+        v.fill = fill
         v.setPlayer(player)
         v.wantsSpatial = spatial
     }
@@ -576,6 +607,12 @@ struct ParallaxOptions: View {
             Text("效果")
         }
         .pickerStyle(.inline)
+        if spatial.mode == .window {
+            Toggle(isOn: Binding(get: { settings.comfortFill }, set: { settings.comfortFill = $0 })) {
+                Text("全屏")
+                Text("舒适光学系统时画面铺满屏幕，长出来的那一截裁掉")
+            }
+        }
         if settings.spatial {
             depthModel
         }
@@ -759,7 +796,7 @@ struct ParallaxMovieScreen: View {
         ZStack {
             Color.black.ignoresSafeArea()
             ParallaxSurface(player: model.player, spatial: settings.spatial && store.state == .ready,
-                            mode: settings.mode, liteBars: settings.liteBars)
+                            mode: settings.mode, liteBars: settings.liteBars, fill: settings.comfortFill)
                 .ignoresSafeArea()
             // 点画面：叫出 / 收起控件
             Color.clear
@@ -859,6 +896,23 @@ struct ParallaxMovieScreen: View {
                 .foregroundStyle(.white.opacity(0.8))
                 .lineLimit(1)
             Spacer()
+            // 舒适光学系统在画的时候：「全屏」铺满屏幕 / 收回整幅（用户要求「允许在舒适光学时全屏」）
+            if settings.mode == .immersion && spatial.mode == .window {
+                Button {
+                    settings.comfortFill.toggle()
+                    scheduleHide()
+                } label: {
+                    Image(systemName: settings.comfortFill ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 40, height: 40)
+                        .glassEffect(.regular.interactive(), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(settings.comfortFill ? "退出全屏" : "全屏")
+                .accessibilityHint(settings.comfortFill ? "整幅画面放回屏幕里" : "画面铺满屏幕，长出来的那一截裁掉")
+                .transition(.opacity)
+            }
             Menu {
                 ParallaxOptions()
             } label: {
