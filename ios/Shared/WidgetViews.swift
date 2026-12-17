@@ -105,6 +105,7 @@ struct CuvenWidgetView: View {
             }
             // 右上角的字标（代替 Apple tv 标）
             WidgetMark(size: plan.mark.size, hero: plan.mark.hero, dark: p.dark)
+                .unredacted()
                 .frame(width: max(1, plan.mark.trailing), alignment: .trailing)
                 .offset(y: plan.mark.top)
                 .accessibilityHidden(true)
@@ -131,13 +132,14 @@ struct CuvenWidgetView: View {
         let k = min(size.width, size.height) / 158
         return VStack(alignment: .leading, spacing: 4 * k) {
             WidgetMark(size: 16 * k, hero: 0, dark: p.dark)
+                .unredacted()
                 .frame(maxWidth: .infinity, alignment: .trailing)
                 .accessibilityHidden(true)
             Spacer(minLength: 0)
-            Text("打开 Cuven 开始看片")
+            Text("还没有在看的影片")
                 .font(.system(size: 15 * k, weight: .semibold))
                 .foregroundStyle(p.title)
-            Text("没看完的电影和剧集会显示在这里")
+            Text("在 Cuven 里开始播放，就会显示在这里。")
                 .font(.system(size: 11 * k, weight: .semibold))
                 .foregroundStyle(p.secondary)
         }

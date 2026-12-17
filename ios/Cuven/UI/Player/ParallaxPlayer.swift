@@ -840,11 +840,11 @@ struct ParallaxStatusBadge: View {
         case .starting:
             return "正在打开前置摄像头…"
         case .calibrating:
-            return "看着屏幕先别动，正在校准" + (tracker.cameraLabel.map { "（\($0)）" } ?? "") + "…"
+            return "正在校准" + (tracker.cameraLabel.map { "（\($0)）" } ?? "") + "…请看着屏幕，保持不动"
         case .noFace:
-            return "没看到脸：正对屏幕，别离太远"
+            return "未检测到面孔。请正对屏幕，靠近一些。"
         case .denied:
-            return "要用前置摄像头追踪头部：到「设置 › Cuven」打开相机"
+            return "视差需要使用相机。请前往「设置」>「Cuven」打开「相机」。"
         case .unavailable(let m):
             return m
         }
@@ -865,19 +865,19 @@ struct ParallaxOptions: View {
         }
         Toggle(isOn: Binding(get: { settings.drift }, set: { settings.drift = $0 })) {
             Text("轻微浮动")
-            Text("头和手都不动时，画面轻轻浮动，远近更明显")
+            Text("头和设备都不动时，画面轻轻浮动，远近层次更明显")
         }
         Toggle(isOn: Binding(get: { settings.breakout }, set: { settings.breakout = $0 })) {
             Text("画面破框")
-            Text("画面里的人走到边上时，压在窗框上面，像伸出了窗外")
+            Text("人物走到画面边缘时会叠在边框上，像走出了画面")
         }
         Toggle(isOn: Binding(get: { settings.mono }, set: { settings.mono = $0 })) {
             Text("单眼模式")
-            Text("闭上一只眼时，视点换到睁着的那只眼，立体感更强")
+            Text("闭上一只眼时，视点切换到睁开的那只眼，立体感更强")
         }
         Toggle(isOn: Binding(get: { settings.glare }, set: { settings.glare = $0 })) {
             Text("玻璃反光")
-            Text("画面边上的玻璃按房间里的灯反光")
+            Text("画面边缘的玻璃会随房间里的光线反光")
         }
         Toggle(isOn: Binding(get: { settings.comfortFill }, set: { settings.comfortFill = $0 })) {
             Text("全屏")
@@ -889,7 +889,7 @@ struct ParallaxOptions: View {
                 calibrateGaze()
             } label: {
                 Label {
-                    Text("校准视线（7 点）")
+                    Text("校准视线")
                     Text(trackingSummary)
                 } icon: {
                     Image(systemName: "eye")
@@ -897,7 +897,7 @@ struct ParallaxOptions: View {
             }
             Toggle(isOn: Binding(get: { settings.gazeFocus }, set: { settings.gazeFocus = $0 })) {
                 Text("跟着视线对焦")
-                Text("校准过视线后，看人时背景微微虚，看背景时人微微虚")
+                Text("校准视线后，看人物时背景微微虚化，看背景时人物微微虚化")
             }
         }
     }
@@ -1136,7 +1136,7 @@ struct ParallaxMovieScreen: View {
         .onChange(of: tracker.monoEye) {
             guard tracker.monoEye != 0, monoNotedAt.map({ Date().timeIntervalSince($0) > 20 }) ?? true else { return }
             monoNotedAt = Date()
-            ParallaxNote.shared.show("单眼模式：视点在睁着的那只眼")
+            ParallaxNote.shared.show("单眼模式：视点已切换到睁开的那只眼")
         }
         .onAppear { scheduleHide() }
         .onDisappear { hideTask?.cancel() }
@@ -1280,7 +1280,7 @@ struct ParallaxMovieScreen: View {
     }
 
     private var bottomBar: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 10) {
             iconButton("gobackward.10", "后退 10 秒") { model.skip(-10) }
             iconButton(model.playing ? "pause.fill" : "play.fill", model.playing ? "暂停" : "播放") {
                 model.togglePlay()
@@ -1302,6 +1302,8 @@ struct ParallaxMovieScreen: View {
                        }
                    })
                    .tint(.white)
+                   .accessibilityLabel("播放进度")
+                   .accessibilityValue("\(clock(scrub ?? model.position))，共 \(clock(model.duration))")
             Text(clock(model.duration))
                 .font(.system(size: 12, weight: .medium).monospacedDigit())
                 .foregroundStyle(.white.opacity(0.6))
@@ -1317,7 +1319,7 @@ struct ParallaxMovieScreen: View {
             Image(systemName: icon)
                 .font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(.white)
-                .frame(width: 36, height: 36)
+                .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1452,6 +1454,7 @@ final class ParallaxPlayerHost {
         cfg.cornerStyle = .capsule
         let b = UIButton(configuration: cfg, primaryAction: UIAction { [weak self] _ in self?.start() })
         b.accessibilityLabel = "视差观影"
+        b.accessibilityHint = "画面会随头部移动，带来空间纵深感"
         b.frame = CGRect(x: 0, y: 0, width: 48, height: 48)
         b.alpha = 0
         vc.view.addSubview(b)

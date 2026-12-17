@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // MARK: - 视线校准（7 点）
 //
@@ -28,6 +29,9 @@ struct GazeCalibrationView: View {
 
     @State private var step: Step = .intro
     @State private var run: Task<Void, Never>?
+    /// 正在收这个点的样本（白点外圈跟着走一圈，告诉用户「在记了，再盯一会儿」）
+    @State private var sampling = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let tracker = HeadTracker.shared
 
     var body: some View {
@@ -40,7 +44,7 @@ struct GazeCalibrationView: View {
                     if case .point(let i) = step {
                         target
                             .position(x: Self.targets[i].x * size.width, y: Self.targets[i].y * size.height)
-                            .transition(.opacity)
+                            .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.6)))
                             .id(i)
                     }
                     if case .test = step {
@@ -66,7 +70,7 @@ struct GazeCalibrationView: View {
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 16)
-                            .frame(height: 38)
+                            .frame(height: 44)
                             .glassEffect(.regular.interactive(), in: Capsule())
                         Spacer()
                     }
@@ -89,16 +93,24 @@ struct GazeCalibrationView: View {
         }
     }
 
-    /// 要看的那个点：白芯 + 一圈
+    /// 要看的那个点：白芯 + 一圈。收样本的那 1 秒外圈亮着走一圈（减弱动态效果时只是整圈亮起来）
     private var target: some View {
         ZStack {
             Circle()
-                .stroke(.white.opacity(0.45), lineWidth: 2)
+                .stroke(.white.opacity(0.3), lineWidth: 2)
                 .frame(width: 40, height: 40)
+            Circle()
+                .trim(from: 0, to: sampling || reduceMotion ? 1 : 0)
+                .stroke(.white, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+                .frame(width: 40, height: 40)
+                .opacity(sampling ? 1 : 0)
+                .animation(sampling ? (reduceMotion ? .easeOut(duration: 0.2) : .linear(duration: 1)) : nil, value: sampling)
             Circle()
                 .fill(.white)
                 .frame(width: 14, height: 14)
         }
+        .accessibilityHidden(true)
     }
 
     @ViewBuilder
@@ -106,30 +118,31 @@ struct GazeCalibrationView: View {
         switch step {
         case .intro:
             card(title: "校准视线",
-                 text: "让 Cuven 知道你在看屏幕的哪里：头尽量别动，眼睛依次盯住出现的 7 个白点，大约 15 秒。校准以后，「跟着视线对焦」会让你正看着的那一层清楚、另一层微微虚，像眼睛真的在对焦。") {
+                 text: "保持头部不动，依次注视屏幕上出现的 7 个白点，大约需要 15 秒。\n校准后，「跟着视线对焦」会让你注视的那一层保持清晰。") {
                 if tracker.status == .tracking {
                     primary("开始") { begin() }
                 } else {
-                    Text("先让前置摄像头看到你的脸…")
+                    Text("请正对前置摄像头…")
                         .font(.system(size: 13))
                         .foregroundStyle(.white.opacity(0.7))
                 }
             }
         case .point(let i):
-            Text("盯住白点（\(i + 1) / \(Self.targets.count)）")
-                .font(.system(size: 13, weight: .medium))
+            Text("注视白点 \(i + 1)/\(Self.targets.count)")
+                .font(.system(size: 13, weight: .medium).monospacedDigit())
                 .foregroundStyle(.white.opacity(0.6))
+                .contentTransition(.numericText())
                 .allowsHitTesting(false)
         case .test(let error):
-            card(title: "校准好了",
-                 text: "平均偏差约屏幕的 \(max(1, Int((error * 100).rounded())))%。看看光点是不是跟着你看的地方走；对不上可以重新校准。") {
+            card(title: "校准完成",
+                 text: "平均偏差约为屏幕的 \(max(1, Int((error * 100).rounded())))%。光点会跟着你的视线移动；如果对不上，可以重新校准。") {
                 HStack(spacing: 10) {
                     secondary("重新校准") { begin() }
                     primary("完成") { close() }
                 }
             }
         case .failed(let why):
-            card(title: "没校准好", text: why) {
+            card(title: "无法完成校准", text: why) {
                 HStack(spacing: 10) {
                     secondary("取消") { close() }
                     primary("再试一次") { begin() }
@@ -161,7 +174,7 @@ struct GazeCalibrationView: View {
             Text(title)
                 .font(.system(size: 15, weight: .semibold))
                 .padding(.horizontal, 22)
-                .frame(height: 38)
+                .frame(height: 44)
         }
         .buttonStyle(.plain)
         .foregroundStyle(.white)
@@ -173,7 +186,7 @@ struct GazeCalibrationView: View {
             Text(title)
                 .font(.system(size: 15, weight: .medium))
                 .padding(.horizontal, 18)
-                .frame(height: 38)
+                .frame(height: 44)
         }
         .buttonStyle(.plain)
         .foregroundStyle(.white)
@@ -195,13 +208,19 @@ struct GazeCalibrationView: View {
             for (i, point) in Self.targets.enumerated() {
                 var got: GazeFeature?
                 for _ in 0..<2 {
+                    sampling = false
                     withAnimation(.easeOut(duration: 0.25)) { step = .point(i) }
+                    if UIAccessibility.isVoiceOverRunning {
+                        UIAccessibility.post(notification: .announcement, argument: "注视白点 \(i + 1)/\(Self.targets.count)")
+                    }
                     try? await Task.sleep(for: .milliseconds(700))
                     if Task.isCancelled { return }
                     let box = GazeSampleBox()
                     tracker.gazeSink = { box.items.append($0) }
+                    sampling = true
                     try? await Task.sleep(for: .milliseconds(1000))
                     tracker.gazeSink = nil
+                    sampling = false
                     if Task.isCancelled { return }
                     if box.items.count >= 8 {
                         got = GazeModel.median(box.items)
@@ -209,17 +228,20 @@ struct GazeCalibrationView: View {
                     }
                 }
                 guard let got else {
-                    withAnimation { step = .failed("第 \(i + 1) 个点没看清你的眼睛。脸对着屏幕、光线亮一点，再试一次。") }
+                    Haptics.error()
+                    withAnimation { step = .failed("无法识别你注视第 \(i + 1) 个白点时的眼睛。请正对屏幕，在光线更亮的地方再试一次。") }
                     return
                 }
                 rows.append((feature: got, target: point))
             }
             // 偏差是「留一个点」量的（GazeModel.fit）：平均超过屏幕的 20% 就算没校准好
             guard let model = GazeModel.fit(rows), model.error < 0.2 else {
-                withAnimation { step = .failed("这一次的视线对不上。头尽量别动、眼睛盯住每个点，再试一次。") }
+                Haptics.error()
+                withAnimation { step = .failed("视线和白点的位置对不上。请保持头部不动，注视每个白点，然后再试一次。") }
                 return
             }
             tracker.saveGaze(model)
+            Haptics.success()
             withAnimation { step = .test(model.error) }
         }
     }
