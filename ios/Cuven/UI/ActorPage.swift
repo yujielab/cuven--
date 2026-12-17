@@ -477,6 +477,7 @@ struct ActorBioSheet: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(role: .close) { dismiss() }
+                        .keyboardShortcut(.cancelAction)
                         .accessibilityIdentifier("actor-bio-close")
                 }
             }
