@@ -35,6 +35,7 @@ struct PairShowView: View {
             VStack(spacing: 0) {
                 Text("用 iPhone 扫描登录")
                     .font(.system(size: 30, weight: .bold)).foregroundStyle(.black)
+                    .accessibilityAddTraits(.isHeader)
                     .padding(.top, 52)
                 Text("Cuven 光学安全保护措施是迄今为止最安全的加密保护措施，Cuven 的安全团队日夜保护您的账户。")
                     .font(.system(size: 16)).foregroundStyle(.black.opacity(0.6))
@@ -42,6 +43,9 @@ struct PairShowView: View {
                 PairCloudView(code: shown)
                     .frame(width: 330, height: 330)
                     .padding(.top, 18)
+                    .accessibilityElement()
+                    .accessibilityLabel("登录图案")
+                    .accessibilityHint("用另一台已登录 Cuven 的 iPhone 扫描这个图案")
                     .accessibilityIdentifier("pair-cloud")
                 if !status.isEmpty {
                     Text(status)
@@ -210,7 +214,9 @@ struct PairScanSheet: View {
                 .accessibilityLabel("关闭")
             }
             .padding(.horizontal, 18).padding(.top, 16)
+            // 扫描 → 确认 → 登录中 → 完成 / 出错：一步换一步时淡入淡出（不位移，「减弱动态效果」下也一样）
             content
+                .animation(.easeInOut(duration: 0.25), value: stage)
             Spacer(minLength: 0)
         }
         .background(Color(white: 0.89).ignoresSafeArea())
@@ -218,6 +224,10 @@ struct PairScanSheet: View {
         .presentationCornerRadius(44)
         .onAppear { begin() }
         .onDisappear { active = false; scanner?.stop() }
+        // 出错时给一下错误触感（成功的触感在 approve 里）
+        .onChange(of: stage) { _, s in
+            if case .failed = s { Haptics.error() }
+        }
     }
 
     @ViewBuilder private var content: some View {
@@ -233,6 +243,7 @@ struct PairScanSheet: View {
     private func titleBlock(_ t: String, _ s: String) -> some View {
         VStack(spacing: 10) {
             Text(t).font(.system(size: 32, weight: .bold)).foregroundStyle(.black).multilineTextAlignment(.center)
+                .accessibilityAddTraits(.isHeader)
             Text(s).font(.system(size: 17)).foregroundStyle(.black.opacity(0.75)).multilineTextAlignment(.center)
         }
         .padding(.horizontal, 28)
