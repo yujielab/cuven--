@@ -56,6 +56,7 @@ struct NetworkSpeedRow: View {
     /// 和 AccountRow 的符号一样大（21 点；以前这里还是 24）
     @ScaledMetric(relativeTo: .title3) private var iconSize: CGFloat = 21
     @ScaledMetric(relativeTo: .title3) private var iconColumn: CGFloat = AccountMetrics.iconColumn
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     static let hint = "调高更流畅，调低更省流量。"
 
@@ -121,7 +122,7 @@ struct NetworkSpeedRow: View {
                         .foregroundStyle(.white)
                         // 自动调整选了新的数：数字滚过去（手指拖的时候不滚，跟手）
                         .contentTransition(.numericText(value: Double(shown)))
-                        .animation(dragValue == nil ? Animation.smooth(duration: 0.5) : nil, value: shown)
+                        .animation(dragValue == nil ? DSMotion.adapt(Animation.smooth(duration: 0.5), reduce: reduceMotion) : nil, value: shown)
                 }
                 Text(Self.hint)
                     .font(.subheadline)
@@ -133,7 +134,7 @@ struct NetworkSpeedRow: View {
 
     private func drag(_ v: Int) {
         if dragValue == nil {
-            withAnimation(DSMotion.snap) { dragValue = v }
+            withAnimation(DSMotion.adapt(DSMotion.snap, reduce: reduceMotion)) { dragValue = v }
         } else if dragValue != v {
             dragValue = v
         }
@@ -142,7 +143,7 @@ struct NetworkSpeedRow: View {
     private func commit() {
         guard let v = dragValue else { return }
         setManual(v)
-        withAnimation(DSMotion.snap) { dragValue = nil }
+        withAnimation(DSMotion.adapt(DSMotion.snap, reduce: reduceMotion)) { dragValue = nil }
     }
 
     /// 手动定一个数（拖滑块、旁白上下轻扫）：就是要自己定，自动调整跟着关掉
@@ -595,9 +596,9 @@ private struct UsageStats: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            tile("本月", UsageFormat.bytes(summary.monthTotal), spoken: UsageFormat.text(summary.monthTotal))
+            tile("本月", UsageFormat.bytes(summary.monthTotal), spoken: UsageFormat.spoken(summary.monthTotal))
             separator
-            tile("日均", UsageFormat.bytes(summary.dailyAverage), spoken: UsageFormat.text(summary.dailyAverage))
+            tile("日均", UsageFormat.bytes(summary.dailyAverage), spoken: UsageFormat.spoken(summary.dailyAverage))
             separator
             tile("较上月", UsageFormat.trend(summary.trend), spoken: UsageFormat.spokenTrend(summary.trend))
         }
@@ -807,7 +808,7 @@ private struct UsageHourlyChart: View {
         guard sum > 0, let top = hours.indices.max(by: { hours[$0].total < hours[$1].total }) else {
             return "过去 24 小时未使用流量"
         }
-        return "共 \(UsageFormat.text(sum))，\(Self.hour(hours[top].start)) 点最多，为 \(UsageFormat.text(hours[top].total))"
+        return "共 \(UsageFormat.spoken(sum))，\(Self.hour(hours[top].start)) 点最多，为 \(UsageFormat.spoken(hours[top].total))"
     }
 
     private static func hour(_ d: Date) -> Int {
@@ -880,7 +881,7 @@ private struct UsageShare: View {
         .frame(maxWidth: .infinity, alignment: frameAlignment)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title(c))
-        .accessibilityValue(UsageFormat.text(bytes[c.rawValue]))
+        .accessibilityValue(UsageFormat.spoken(bytes[c.rawValue]))
     }
 
     private var rows: some View {
@@ -897,7 +898,7 @@ private struct UsageShare: View {
                 }
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(title(c))
-                .accessibilityValue(UsageFormat.text(bytes[c.rawValue]))
+                .accessibilityValue(UsageFormat.spoken(bytes[c.rawValue]))
             }
         }
     }
@@ -991,6 +992,13 @@ enum UsageFormat {
     static func text(_ b: Int64) -> String {
         let v = bytes(b)
         return v.number + " " + v.unit
+    }
+
+    /// 给旁白念的：「<0.1 MB」念成「不到 0.1 MB」（旁白会把「<」念成符号名）
+    static func spoken(_ b: Int64) -> String {
+        let v = bytes(b)
+        let n = v.number.hasPrefix("<") ? "不到 " + String(v.number.dropFirst()) : v.number
+        return n + " " + v.unit
     }
 
     /// 较上月：「↑12 %」「↓8 %」，没有上个月的数据是「—」

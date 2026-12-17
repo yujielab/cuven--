@@ -315,14 +315,23 @@ struct ProfilePrimaryButton: View {
     }
 }
 
-/// 弹层里的文字钮（「‹ 返回修改电子邮件」「改用邮箱验证码验证」）：点按区 44 高
+/// 弹层里的文字钮（「‹ 更改电子邮件地址」「改用电子邮件验证码」）：点按区 44 高
 struct ProfileLinkButton: View {
     let title: String
+    /// 往回走的那种：前面一枚「‹」符号（以前写在字里，旁白会把「‹」念出来）
+    var back = false
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            Text(title)
+            HStack(spacing: 4) {
+                if back {
+                    Image(systemName: "chevron.backward")
+                        .font(.footnote.weight(.semibold))
+                        .accessibilityHidden(true)
+                }
+                Text(title)
+            }
                 .font(.subheadline)
                 .foregroundStyle(DSInk.secondary)
                 .frame(maxWidth: .infinity, minHeight: 44)
@@ -1036,7 +1045,7 @@ struct EmailChangeSheet: View {
                 if done { dismiss() } else { verify() }
             }
             .padding(.top, 4)
-            ProfileLinkButton(title: "‹ 返回修改电子邮件") { back() }
+            ProfileLinkButton(title: "更改电子邮件地址", back: true) { back() }
                 .padding(.top, 6)
                 .disabled(busy || done)
         }
@@ -1549,7 +1558,7 @@ struct IdentitySheet: View {
                 .padding(.horizontal, 4)
             ProfilePrimaryButton(title: mode == .rename ? "确认更改" : "前往重新录入", busy: busy) { confirm() }
                 .padding(.top, 8)
-            ProfileLinkButton(title: "‹ 返回") { backFromConfirm() }
+            ProfileLinkButton(title: "返回", back: true) { backFromConfirm() }
                 .padding(.top, 6)
                 .disabled(busy)
         }
