@@ -114,7 +114,13 @@ final class HeadTracker {
     @ObservationIgnored private var distanceMM: Double?
     @ObservationIgnored private var users = 0
     @ObservationIgnored private var input: (any HeadSource)?
+    /// 每开一路加 1：换了一路以后，旧的那一路还在排队的帧不要
+    @ObservationIgnored private var generation = 0
+    /// 这一路（重新）开始认脸的时刻：开的时候、回到前台、画面换了尺寸（iPhone Duo 合上 / 翻开）都重来
     @ObservationIgnored private var sourceStart: Double = 0
+    /// 上一帧的时刻（隔了 1 秒以上没帧：被打断了、退到过后台）
+    @ObservationIgnored private var lastFrameT: Double = 0
+    @ObservationIgnored private var screenSize: CGSize?
     /// ARKit 这一回开不起来、或者一直认不到脸：这次（关掉视差以前）就用 Vision
     @ObservationIgnored private var arkitOff = false
     @ObservationIgnored private var neutral: Sample?
@@ -219,6 +225,7 @@ final class HeadTracker {
         distance = 1
         cameraLabel = nil
         source = nil
+        screenSize = nil
         resetWorld()
         distanceMM = nil
         tiltGain = 3.0
@@ -233,6 +240,17 @@ final class HeadTracker {
             deviceObserver = nil
             UIDevice.current.endGeneratingDeviceOrientationNotifications()
         }
+    }
+
+    /// 画面换了尺寸（iPhone Duo 合上 / 翻开、转屏、iPad 分屏）：ARKit 从现在起再给 5 秒认脸，认不到换 Vision
+    func noteScreen(_ size: CGSize) {
+        guard size.width > 1, size.height > 1 else { return }
+        if let last = screenSize, abs(last.width - size.width) < last.width * 0.1, abs(last.height - size.height) < last.height * 0.1 {
+            return
+        }
+        let first = screenSize == nil
+        screenSize = size
+        if !first { sourceStart = CACurrentMediaTime() }
     }
 
     /// 界面转了：画面方向跟着换，重新校准；视线换成这个方向的那份校准
@@ -252,38 +270,41 @@ final class HeadTracker {
             status = .unavailable("设备太热，视差先停了")
             return
         }
+        let gen = generation + 1
         if !arkitOff, HeadARSource.supported {
             let s = HeadARSource(report: { face, t in
                 DispatchQueue.main.async {
-                    MainActor.assumeIsolated { HeadTracker.shared.ingest(face, at: t) }
+                    MainActor.assumeIsolated { HeadTracker.shared.ingest(face, at: t, generation: gen) }
                 }
             }, failed: { why in
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated { HeadTracker.shared.arkitFailed(why) }
                 }
             })
-            begin(s, as: s.depth ? .trueDepth : .faceTracking)
+            begin(s, as: s.depth ? .trueDepth : .faceTracking, generation: gen)
             return
         }
         do {
             let c = try HeadCamera(report: { face, t in
                 DispatchQueue.main.async {
-                    MainActor.assumeIsolated { HeadTracker.shared.ingest(face, at: t) }
+                    MainActor.assumeIsolated { HeadTracker.shared.ingest(face, at: t, generation: gen) }
                 }
             }, switched: { label in
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated { HeadTracker.shared.cameraSwitched(label) }
                 }
             })
-            begin(c, as: .vision)
+            begin(c, as: .vision, generation: gen)
         } catch {
             status = .unavailable("前置摄像头打不开")
         }
     }
 
-    private func begin(_ s: any HeadSource, as kind: Source) {
+    private func begin(_ s: any HeadSource, as kind: Source, generation gen: Int) {
+        generation = gen
         input = s
         source = kind
+        lastFrameT = 0
         cameraLabel = s.label
         sourceStart = CACurrentMediaTime()
         lastFace = 0
@@ -625,11 +646,14 @@ final class HeadTracker {
     // MARK: 一帧
 
     /// 追踪那边认完一帧（人脸框、两眼都是 Vision 坐标：0…1、原点在左下；没认到是 nil）。captured：那一帧拍下的时刻（主机时钟）
-    private func ingest(_ face: HeadFace?, at captured: Double) {
-        guard users > 0, input != nil else { return }
+    private func ingest(_ face: HeadFace?, at captured: Double, generation gen: Int) {
+        guard users > 0, input != nil, gen == generation else { return }
         let now = CACurrentMediaTime()
         // 万一给的不是同一个钟：按收到的时刻
         let t = abs(captured - now) < 2 ? captured : now
+        // 隔了 1 秒以上才来帧（被打断、退到过后台）：认脸从现在重新算时间，不当成「一直认不到」
+        if lastFrameT > 0, t - lastFrameT > 1 { sourceStart = now }
+        lastFrameT = t
         guard let face, face.box.width > 0.03 else {
             if t - lastFace > 0.5, status == .tracking || status == .calibrating { status = .noFace }
             // 看不到脸：慢慢回正中，不再往前推
@@ -640,8 +664,9 @@ final class HeadTracker {
                 fixating = false
             }
             if source == .trueDepth || source == .faceTracking {
-                // ARKit 一直认不到脸（iPhone Duo 合上 / 翻开以后它可能还盯着另一块屏的摄像头）：换 Vision
-                if now - max(lastFace, sourceStart) > Self.arkitGiveUp {
+                // ARKit 从（重新）开始到现在一张脸都没认到（iPhone Duo 合上 / 翻开以后它可能还盯着另一块屏的摄像头）：换 Vision。
+                // 认到过又看不到了（人走开了）不算
+                if lastFace < sourceStart, now - sourceStart > Self.arkitGiveUp {
                     fallBackToVision("\(Int(Self.arkitGiveUp)) 秒没认到脸")
                 }
             } else if !confirmed, t - searchFrom > 2.5, t - lastTurn > 1.2 {

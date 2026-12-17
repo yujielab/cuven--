@@ -57,23 +57,31 @@ struct GazeCalibrationView: View {
                 }
             }
             .ignoresSafeArea()
-            // 字和按钮：让开安全区
-            VStack(spacing: 14) {
-                HStack {
-                    Button("取消") { close() }
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 16)
-                        .frame(height: 38)
-                        .glassEffect(.regular.interactive(), in: Capsule())
+            // 字和按钮：让开安全区和 iPhone Duo 摄像头那一块（和视差那一页的控件一样，CameraClearance）
+            GeometryReader { proxy in
+                let cam = CameraClearance.insets(in: proxy)
+                VStack(spacing: 14) {
+                    HStack {
+                        Button("取消") { close() }
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 16)
+                            .frame(height: 38)
+                            .glassEffect(.regular.interactive(), in: Capsule())
+                        Spacer()
+                    }
+                    Spacer()
+                    panel
                     Spacer()
                 }
-                Spacer()
-                panel
-                Spacer()
+                .padding(.top, cam.top)
+                .padding(.bottom, cam.bottom)
+                .padding(.leading, cam.leading)
+                .padding(.trailing, cam.trailing)
+                .padding(.horizontal, 24)
+                .padding(.vertical, 16)
+                .frame(width: proxy.size.width, height: proxy.size.height)
             }
-            .padding(.horizontal, 24)
-            .padding(.vertical, 16)
         }
         .onDisappear {
             run?.cancel()
@@ -206,6 +214,7 @@ struct GazeCalibrationView: View {
                 }
                 rows.append((feature: got, target: point))
             }
+            // 偏差是「留一个点」量的（GazeModel.fit）：平均超过屏幕的 20% 就算没校准好
             guard let model = GazeModel.fit(rows), model.error < 0.2 else {
                 withAnimation { step = .failed("这一次的视线对不上。头尽量别动、眼睛盯住每个点，再试一次。") }
                 return

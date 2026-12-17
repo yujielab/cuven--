@@ -45,23 +45,50 @@ struct GazeModel: Codable, Sendable {
         return CGPoint(x: x, y: y)
     }
 
-    /// 每个校准点一行：（这个点上特征的中位数，点在屏幕上的位置 0…1）
+    /// 每个校准点一行：（这个点上特征的中位数，点在屏幕上的位置 0…1）。error 按「留一个点」量：拿另外 6 个点拟合、
+    /// 看留下的那个点差多少（在拟合用过的点上量，5 个系数对 7 个点，总是很小、太乐观）
     static func fit(_ rows: [(feature: GazeFeature, target: CGPoint)]) -> GazeModel? {
-        guard rows.count >= 5 else { return nil }
+        guard rows.count >= 5, var model = solve(rows) else { return nil }
+        var total = 0.0
+        var counted = 0
+        for k in 0..<rows.count {
+            var rest = rows
+            rest.remove(at: k)
+            guard let m = solve(rest) else { continue }
+            let p = m.apply(rows[k].feature)
+            total += hypot(Double(p.x - rows[k].target.x), Double(p.y - rows[k].target.y))
+            counted += 1
+        }
+        model.error = counted > 0 ? total / Double(counted) : 1
+        return model
+    }
+
+    /// 标准化 + 岭回归。头的偏移那两维不按校准时的散布放大、而且重罚：校准时头基本不动，散布只有 0.01 左右，
+    /// 一放大，看片时头一挪视线就整个跑偏（审查时模拟：头挪 3 厘米，一半的情况偏出屏幕 30% 以上）
+    private static func solve(_ rows: [(feature: GazeFeature, target: CGPoint)]) -> GazeModel? {
+        guard rows.count >= 4 else { return nil }
         let X = rows.map { $0.feature.vector }
         var mean = [Double](repeating: 0, count: 4)
         var scale = [Double](repeating: 1, count: 4)
         for i in 0..<4 {
-            let col = X.map { $0[i] }
-            let m = col.reduce(0, +) / Double(col.count)
-            let sd = (col.map { ($0 - m) * ($0 - m) }.reduce(0, +) / Double(col.count)).squareRoot()
+            var m = 0.0
+            for r in X { m += r[i] }
+            m /= Double(X.count)
+            var v = 0.0
+            for r in X { v += (r[i] - m) * (r[i] - m) }
+            let sd = (v / Double(X.count)).squareRoot()
             mean[i] = m
-            scale[i] = sd > 1e-9 ? sd : 1
+            scale[i] = i >= 2 ? 1 : (sd > 1e-9 ? sd : 1)
         }
-        let Z = X.map { r in (0..<4).map { (r[$0] - mean[$0]) / scale[$0] } + [1] }
-        // 7 个点、5 个系数：轻轻罚一下（常数项不罚），头没怎么动时「头的偏移」那两列不会乱跳
-        let lambda = 0.08
-        func solve(_ target: [Double]) -> [Double]? {
+        var Z: [[Double]] = []
+        for r in X {
+            var z = [Double](repeating: 1, count: 5)
+            for i in 0..<4 { z[i] = (r[i] - mean[i]) / scale[i] }
+            Z.append(z)
+        }
+        // 视线两维轻轻罚，头的偏移两维重罚，常数项不罚
+        let lambdas: [Double] = [0.08, 0.08, 1.0, 1.0]
+        func axis(_ target: [Double]) -> [Double]? {
             var a = [[Double]](repeating: [Double](repeating: 0, count: 5), count: 5)
             var b = [Double](repeating: 0, count: 5)
             for (z, t) in zip(Z, target) {
@@ -70,18 +97,11 @@ struct GazeModel: Codable, Sendable {
                     for j in 0..<5 { a[i][j] += z[i] * z[j] }
                 }
             }
-            for i in 0..<4 { a[i][i] += lambda }
+            for i in 0..<4 { a[i][i] += lambdas[i] }
             return gauss(a, b)
         }
-        guard let wx = solve(rows.map { Double($0.target.x) }), let wy = solve(rows.map { Double($0.target.y) }) else { return nil }
-        var model = GazeModel(mean: mean, scale: scale, wx: wx, wy: wy, error: 0)
-        var total = 0.0
-        for r in rows {
-            let p = model.apply(r.feature)
-            total += hypot(Double(p.x - r.target.x), Double(p.y - r.target.y))
-        }
-        model.error = total / Double(rows.count)
-        return model
+        guard let wx = axis(rows.map { Double($0.target.x) }), let wy = axis(rows.map { Double($0.target.y) }) else { return nil }
+        return GazeModel(mean: mean, scale: scale, wx: wx, wy: wy, error: 0)
     }
 
     /// 高斯消元（5 × 5，选主元）

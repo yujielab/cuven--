@@ -137,6 +137,11 @@ final class HeadARSource: NSObject, ARSessionDelegate, HeadSource, @unchecked Se
             mirrorVotes = min(10, max(-10, mirrorVotes + (leftIsRight ? 1 : -1)))
             if mirrorVotes > 3, !mirrored { mirrored = true }
             if mirrorVotes < -3, mirrored { mirrored = false }
+            // 还没定下来（刚开始那几帧）：先不报，免得翻没翻错的几帧混进「正中」的平均里
+            if abs(mirrorVotes) <= 3 {
+                report(nil, t)
+                return
+            }
         }
         if mirrored {
             l.x = 1 - l.x

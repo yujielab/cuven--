@@ -305,6 +305,7 @@ final class ParallaxVideoView: UIView {
         apply()
         CATransaction.commit()
         if let o = window?.windowScene?.effectiveGeometry.interfaceOrientation { HeadTracker.shared.setOrientation(o) }
+        HeadTracker.shared.noteScreen(bounds.size)
     }
 
     /// 四边的窗框（上、下、左、右各多宽）：头正着时一圈 14 点的暗边；头往哪边挪，对面那一面「窗框内侧」露出来
