@@ -216,7 +216,7 @@ struct PlayerTouchBar: View {
 
     private func labels(_ k: TouchBarKey) -> [String] {
         switch k {
-        case .subtitles: ["关"] + model.subtitleNames
+        case .subtitles: ["关闭"] + model.subtitleNames
         case .audio: model.audioNames.isEmpty ? ["默认"] : model.audioNames
         case .effects: LightingPreset.allCases.map(\.title)
         default: []
@@ -380,7 +380,7 @@ struct PlayerTouchBar: View {
             .buttonStyle(PressableStyle(scale: 0.9))
             .disabled(model.fold == nil)
             .accessibilityLabel("全屏")
-            .accessibilityHint("退出半折的版面，回到全屏播放")
+            .accessibilityHint("改用全屏播放")
             .accessibilityIdentifier("player-fullscreen")
         case .transport:
             transport
@@ -530,7 +530,6 @@ struct PlayerTouchBar: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(isBrightness ? "亮度" : (model.muted ? "声音，已静音" : "声音"))
         .accessibilityValue("\(Int((value * 100).rounded()))%")
-        .accessibilityHint(isBrightness ? "点按展开，再点按或滑动调整" : "点按展开，再点按或滑动调整音量")
         .accessibilityAdjustableAction { direction in
             let d = direction == .increment ? 0.1 : -0.1
             if isBrightness { model.setBrightness(value + d) } else { model.setVolume(value + d) }
@@ -604,8 +603,6 @@ struct PlayerTouchBar: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(k == .subtitles ? "字幕" : k == .audio ? "音轨" : "光效")
         .accessibilityValue(names.indices.contains(current) ? names[current] : "")
-        .accessibilityHint(k == .subtitles ? "点按展开，再点按选择字幕"
-                           : k == .audio ? "点按展开，再点按选择音轨" : "点按展开，再点按选择光影模式")
         .accessibilityAdjustableAction { direction in
             let n = names.count
             guard n > 0 else { return }
