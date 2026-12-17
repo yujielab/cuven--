@@ -926,7 +926,7 @@ struct AvatarPickerSheet: View {
         case .photo(let p) where profile.syncEnabled: AvatarCache.shared.store(p.jpeg, for: account.session?.key ?? "")
         default: Task { await account.refreshAvatar(force: true) }
         }
-        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        Haptics.success()
         dismiss()
     }
 }

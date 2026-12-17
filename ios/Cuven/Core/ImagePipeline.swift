@@ -458,6 +458,8 @@ struct RemoteImage: View {
     private struct LoadKey: Equatable {
         let url: URL?
         let pixel: Int
+        /// 网断了又连上：取不到的那几张再取一次（已经有图的在 task 里直接返回，不重取）
+        let reconnect: Int
     }
 
     var body: some View {
@@ -473,7 +475,7 @@ struct RemoteImage: View {
             }
         }
         .onAppear { if image != nil { onLoad?() } }
-        .task(id: LoadKey(url: url, pixel: maxPixel.isFinite ? Int(maxPixel) : 0)) {
+        .task(id: LoadKey(url: url, pixel: maxPixel.isFinite ? Int(maxPixel) : 0, reconnect: NetworkAuto.shared.reconnectCount)) {
             guard let url else { image = nil; loadedURL = nil; loadedPixel = 0; return }
             guard maxPixel.isFinite, maxPixel >= Self.minPixel else { return }
             let sameURL = loadedURL == url && image != nil
@@ -528,6 +530,7 @@ struct RemoteImageChain: View {
     private struct LoadKey: Equatable {
         let urls: [URL]
         let pixel: Int
+        let reconnect: Int
     }
 
     var body: some View {
@@ -540,7 +543,7 @@ struct RemoteImageChain: View {
                     .transition(reduceMotion ? .opacity : .dsBlurFade(radius: 8))
             }
         }
-        .task(id: LoadKey(urls: urls, pixel: maxPixel.isFinite ? Int(maxPixel) : 0)) {
+        .task(id: LoadKey(urls: urls, pixel: maxPixel.isFinite ? Int(maxPixel) : 0, reconnect: NetworkAuto.shared.reconnectCount)) {
             guard maxPixel.isFinite, maxPixel >= RemoteImage.minPixel else { return }
             for url in urls {
                 // 排在它前面的都取不到，它已经在画面上了：不用再取
@@ -659,6 +662,11 @@ struct LogoImage: View {
     @State private var loadedURL: URL?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private struct LogoKey: Equatable {
+        let url: URL?
+        let reconnect: Int
+    }
+
     /// 内存里已经有这枚处理好的字标（明暗也判过了）：第一次画就直接是它
     init(url: URL?, height: CGFloat, alignment: Alignment = .center, fallback: String? = nil, maxWidth: CGFloat = .infinity) {
         self.url = url
@@ -702,7 +710,8 @@ struct LogoImage: View {
                 Color.clear.frame(height: height)
             }
         }
-        .task(id: url) {
+        // 网断了又连上：取不到的字标再取一次（取到了的在 task 里直接返回）
+        .task(id: LogoKey(url: url, reconnect: NetworkAuto.shared.reconnectCount)) {
             failed = false
             guard let url else { image = nil; return }
             if loadedURL == url, image != nil { return }

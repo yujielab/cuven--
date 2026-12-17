@@ -89,6 +89,8 @@ final class NetworkAuto {
     private(set) var last: NetworkCheck?
     /// 按「开启」以后测完的次数：账户页据此给一下成功触感（换网络时后台自己测的不震）
     private(set) var userRuns = 0
+    /// 断网以后又连上了几次：图片、字标取不到时看着它，网回来了自己再取一次（不用滑走再滑回来）
+    private(set) var reconnectCount = 0
 
     private let monitor = NWPathMonitor()
     @ObservationIgnored private var path: NetworkPath?
@@ -166,6 +168,7 @@ final class NetworkAuto {
     // MARK: 内部
 
     private func pathChanged(_ info: NetworkPath) {
+        if path?.online == false, info.online { reconnectCount += 1 }
         path = info
         // Cuven Pass Pro 全自动（用户要求）：换了网络就看要不要重新优选入口（和「自动调整」开没开无关）
         PassPro.shared.networkChanged(online: info.online)
