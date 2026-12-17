@@ -229,7 +229,12 @@ private struct SearchContent: View {
     /// 没输入：文件夹（片库根下一级，有才有）和最近入库的 12 部（每行 3 / 4 / 6 张都正好排满）
     @ViewBuilder private func landing(_ metrics: DSMetrics) -> some View {
         let recent = Array(model.movies.sorted { $0.addedKey > $1.addedKey }.prefix(12))
-        if recent.isEmpty && model.folders.isEmpty {
+        if recent.isEmpty && model.folders.isEmpty && model.series.isEmpty
+            && (model.phase == .loading || model.phase == .idle) {
+            // 片库还在载入（冷启动直接到搜索）：先出「最新加入」那一面网格的占位，到了淡成真海报（HIG Loading）
+            SearchSkeletonGrid(metrics: metrics)
+                .padding(.top, metrics.pageTop)
+        } else if recent.isEmpty && model.folders.isEmpty {
             // F88：空的时候告诉人下一步
             ContentUnavailableView("搜索电影、剧集", systemImage: "magnifyingglass",
                                    description: Text("输入片名或年份。"))
@@ -429,6 +434,28 @@ private struct SearchContent: View {
                 SearchResultRow(entry: e, metrics: metrics, divider: i < entries.count - 1)
             }
         }
+    }
+}
+
+/// 搜索页没输入、片库还在载入时的占位：和「最新加入」网格同样的列数、卡宽、行距，排两行；占位只念一句「正在载入」
+private struct SearchSkeletonGrid: View {
+    let metrics: DSMetrics
+
+    var body: some View {
+        let n = metrics.gridColumns()
+        let w = max(40, metrics.gridCardWidth())
+        let shape = RoundedRectangle(cornerRadius: DSRadius.card(w), style: .continuous)
+        LazyVGrid(columns: Array(repeating: GridItem(.fixed(w), spacing: metrics.gutter, alignment: .top), count: n),
+                  alignment: .leading, spacing: metrics.gridRowGap) {
+            ForEach(0..<(n * 2), id: \.self) { _ in
+                shape.fill(DSFill.placeholder)
+                    .frame(width: w, height: (w * 1.5).rounded())
+                    .overlay(shape.strokeBorder(DSFill.hairline, lineWidth: 1))
+            }
+        }
+        .padding(.horizontal, metrics.margin)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("正在载入")
     }
 }
 
