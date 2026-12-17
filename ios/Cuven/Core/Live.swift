@@ -206,7 +206,7 @@ final class LiveStore {
         switch await SecurityAPI.authedJSON("POST", "/v1/live/play", ["id": id], as: PlayReply.self) {
         case .success(let r):
             let urls = r.urls.compactMap { URL(string: $0) }
-            return urls.isEmpty ? .failure(SecurityAPI.Failure(status: 404, code: "no_stream", message: "这个台现在没有能放的流")) : .success(urls)
+            return urls.isEmpty ? .failure(SecurityAPI.Failure(status: 404, code: "no_stream", message: "这个频道暂时无法播放。请换个频道试试。")) : .success(urls)
         case .failure(let f):
             return .failure(f)
         }
@@ -304,7 +304,7 @@ final class LivePlayback {
                 streamCount = list.count
                 start(0, mine)
             case .failure(let f):
-                state = .failed(f.isNetwork ? "网络连接异常。请重试。" : f.message)
+                state = .failed(f.isNetwork ? "无法连接网络。请检查网络连接后重试。" : f.message)
             }
         }
     }
@@ -349,7 +349,7 @@ final class LivePlayback {
     private func start(_ i: Int, _ mine: Int) {
         guard mine == token else { return }
         guard i < urls.count else {
-            state = .failed("这个台现在放不了（\(urls.count) 条流都没放起来），过一会儿再试，或者换个台")
+            state = .failed("这个频道暂时无法播放。请稍后再试，或换个频道。")
             return
         }
         index = i

@@ -45,8 +45,8 @@ enum SecurityAPI {
         /// 回来的原样（409 冲突时带着云端现在那一份）
         var body: Data? = nil
 
-        static let network = Failure(status: 0, code: "network", message: "无法连接账户服务，请检查网络")
-        static let signedOut = Failure(status: 401, code: "signed_out", message: "登录已失效，请重新登录")
+        static let network = Failure(status: 0, code: "network", message: "无法连接账户服务。请检查网络连接后重试。")
+        static let signedOut = Failure(status: 401, code: "signed_out", message: "登录已过期。请重新登录。")
         static let badReply = Failure(status: 200, code: "bad_reply", message: "账户服务出现问题。请稍后再试。")
 
         var isNetwork: Bool { status == 0 }
