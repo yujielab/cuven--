@@ -469,6 +469,19 @@ private struct SearchSkeletonGrid: View {
     }
 }
 
+/// 搜索结果那一行的长按菜单：电影挂电影的，剧集挂剧集的
+private struct SearchRowMenu: ViewModifier {
+    let entry: HomeEntry
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        switch entry {
+        case .movie(let v): content.movieMenu(v)
+        case .series(let s): content.seriesMenu(s)
+        }
+    }
+}
+
 /// 列表里的一行：缩略图（电影竖海报 70 宽、剧集 16:9 横图）→ 片名（Headline）和一行灰字「电影 · 动作 · 2026 年」→ 右边「•••」菜单。
 /// 整行点了进详情（从缩略图上放大出来），「•••」单独一颗、点按区 44（F74）；行间一道细线，从字的左边线开始（C51）
 struct SearchResultRow: View {
@@ -501,6 +514,8 @@ struct SearchResultRow: View {
                     .contentShape(Rectangle())
                 }
                 .accessibilityIdentifier(isMovie ? "search-row-movie" : "search-row-series")
+                // 长按（iPad 上右键）整行也是同一份「播放 / 想看」菜单：和网格里的卡一样，不必瞄准右边那颗「•••」
+                .modifier(SearchRowMenu(entry: entry))
                 Menu {
                     switch entry {
                     case .movie(let v): MovieMenuItems(video: v)
