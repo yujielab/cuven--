@@ -118,14 +118,14 @@ struct ParallaxTipBubble: View {
         }
         .buttonStyle(.plain)
         .fixedSize()
-        .accessibilityHint("以后播放时不再出这个提示")
+        .accessibilityHint("以后播放时不再显示此提示")
     }
 }
 
 /// ParallaxPlayerHost 每一帧喂按钮的位置、系统控件的透明度和正在播的那一集；什么时候出、放哪、什么时候收都在这里
 @MainActor
 final class ParallaxFeatureTip {
-    nonisolated static let title = "Cuven Max的全新舒适光学观影已推出！"
+    nonisolated static let title = "Cuven Max 的全新舒适光学观影已推出！"
     nonisolated static let message = "我们为您喜爱的影片添加了纵深感。"
     /// 点过「不再提醒」。第一版（build 592）露出 8 秒就记成看过、存在 cuven_parallax_tip_seen_v1，那个不再读：
     /// 那时没有「不再提醒」可点，记下的不算用户说不要
@@ -213,7 +213,7 @@ final class ParallaxFeatureTip {
             Self.remove(h)
             return
         }
-        withAnimation(.easeIn(duration: 0.2)) { model.shown = false }
+        withAnimation(UIAccessibility.isReduceMotionEnabled ? .easeOut(duration: 0.2) : .smooth(duration: 0.22)) { model.shown = false }
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(240))
             ParallaxFeatureTip.remove(h)
@@ -244,7 +244,7 @@ final class ParallaxFeatureTip {
         Task { @MainActor [weak self] in
             guard let self, self.host === h else { return }
             let reduce = UIAccessibility.isReduceMotionEnabled
-            withAnimation(reduce ? .easeOut(duration: 0.25) : .spring(duration: 0.5, bounce: 0.3)) { self.model.shown = true }
+            withAnimation(reduce ? .easeOut(duration: 0.25) : .spring(duration: 0.45, bounce: 0.22)) { self.model.shown = true }
             if UIAccessibility.isVoiceOverRunning {
                 UIAccessibility.post(notification: .announcement, argument: ParallaxFeatureTip.title + ParallaxFeatureTip.message)
             }
