@@ -744,6 +744,8 @@ struct DetailArt: Equatable {
 }
 
 struct DetailScaffold<Episodes: View>: View {
+    /// 只在演员长按菜单的动作里用（换到搜索）：body 里不读它，不因片库变化重算
+    @Environment(AppModel.self) private var model
     let title: String
     /// 头部的画面和字标；nil 是还没定（只有底色，字标那一格空着，定了再模糊淡入）
     let art: DetailArt?
@@ -1289,6 +1291,12 @@ struct DetailScaffold<Episodes: View>: View {
                     }
                     // iPad 指针：悬停时整个人（照片 + 名字）浮起一点
                     .hoverEffect(.lift)
+                    // 长按 / 右键（HIG：常用的下一步放进菜单）：在片库中搜这一位，和演员页的放大镜同一件事
+                    .contextMenu {
+                        if !c.name.isEmpty {
+                            Button("在片库中搜索", systemImage: "magnifyingglass") { model.searchRequest = c.name }
+                        }
+                    }
                     .accessibilityIdentifier("cast-card")
                 }
             }
