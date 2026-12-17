@@ -159,8 +159,18 @@ struct RootView: View {
     /// UI 测试 / 截图（用户要求的新登录落地页）：-CuvenLoginLanding YES 演示数据、已登录时也盖上登录层，从落地页开始；
     /// 在里面登录成功（会话一变）就撤掉
     @State private var loginPreview = LoginLandingFlag.forced
+    /// 这一次换标签是 App 自己换的（打开链接、退出登录、跳去搜索 / 请求）：不震。触感只回应人点的那一下（HIG 触感）
+    @State private var quietTab = false
 
     private var showsLogin: Bool { (account.loginRequired && !account.isLoggedIn) || loginPreview }
+
+    /// App 自己换标签：这一次不给换标签的触感（下一轮再放开）
+    private func switchQuietly(_ t: AppTab) {
+        guard tab != t else { return }
+        quietTab = true
+        tab = t
+        Task { @MainActor in quietTab = false }
+    }
 
     var body: some View {
         let column = barEdge != nil || DuoLayout.isColumn(window: window)
@@ -196,10 +206,8 @@ struct RootView: View {
                 SearchView().duoHidesTabBar().tint(.white).id(roots[.search, default: 0])
             }
         }
-        // 换标签：一下选择触感（系统标签栏和自己画的导航都走这里）
-        .sensoryFeedback(.selection, trigger: tab)
         // 自己画的导航：侧边一列的形态竖着那枚；别的 iPhone 形态底下横着那枚（NavShell）
-        .modifier(NavShell(tab: $tab, column: column, edge: barEdge) { t in
+        .modifier(NavShell(tab: $tab, column: column, edge: barEdge, quiet: quietTab) { t in
             roots[t, default: 0] += 1
             // 在「探索」上再点一下「探索」：换一轮（新的随机顺序）
             if t == .library { model.reshuffleExplore() }
@@ -208,14 +216,14 @@ struct RootView: View {
         .modifier(SideColumnProbe(window: $window, sideInsets: $sideInsets, probeEdge: $probeEdge,
                                   barEdge: $barEdge, barWindow: $barWindow))
         // 标签栏不在滚动时缩小：HIG 只在标签栏带附件（迷你播放器之类）时这么做（C10）；标签名一字一词（C8）。
-        // 换标签的触感只有上面 .sensoryFeedback 那一下：以前这里还多一句 onChange 里的 Haptics.selection()，每换一次震两下
-        .onChange(of: model.searchRequest) { _, q in if q != nil { tab = .search } }
-        .modifier(BasketOpensRequests(tab: $tab))
+        // 换标签的触感只有 NavShell 里 .sensoryFeedback 那一下：以前这里还多一句 onChange 里的 Haptics.selection()，每换一次震两下
+        .onChange(of: model.searchRequest) { _, q in if q != nil { switchQuietly(.search) } }
+        .modifier(BasketOpensRequests(tab: $tab, quiet: $quietTab))
         // iPad：标签栏能展开成侧边栏（iPadOS 26 浮在顶上的那一条）；13 寸横拿这种特别宽的窗口一打开就是侧边栏
         .modifier(PadTabStyle(wide: window.width >= DSMetrics.xlWidth))
         // 分享来的链接（隔空投送的 cuven://movie/…）：切到主页、推进那一部的详情页（DeepLink）
         .onOpenURL { url in
-            tab = .home
+            switchQuietly(.home)
             model.openLink(url)
         }
         .onChange(of: model.movies.count) { _, _ in
@@ -281,7 +289,7 @@ struct RootView: View {
             #endif
         }
         .onChange(of: account.isLoggedIn) { _, now in
-            if now { model.start() } else { tab = .home }
+            if now { model.start() } else { switchQuietly(.home) }
         }
         // 头像预先存在本机（用户要求）：一启动、一登录就在后台拉好存上，回到前台再看一眼有没有换（同一张 10 分钟内不重拉）
         .task(id: account.session?.key) { await account.refreshAvatar() }
@@ -339,6 +347,8 @@ private struct NavShell: ViewModifier {
     @Binding var tab: AppTab
     let column: Bool
     let edge: HorizontalEdge?
+    /// App 自己换的标签（RootView.switchQuietly）：不给触感
+    let quiet: Bool
     let reselect: (AppTab) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -350,6 +360,8 @@ private struct NavShell: ViewModifier {
             .environment(\.duoColumn, column)
             .environment(\.duoBottomBar, bottomBar)
             .modifier(DuoBottomInset(on: bottomBar && chrome))
+            // 换标签：一下选择触感（系统标签栏和自己画的导航都走这里；App 自己换的不震）
+            .sensoryFeedback(.selection, trigger: tab) { _, _ in !quiet }
             // 报告问题时写在哪一个标签页、导航是哪一种形态
             .onChange(of: tab, initial: true) { _, t in FeedbackCenter.shared.tab = t }
             .onChange(of: column, initial: true) { _, c in
@@ -413,16 +425,22 @@ private struct SideColumnProbe: ViewModifier {
     }
 }
 
-/// 详情页上已经加进请求中心的那部再按一下：切到「请求」去确认；键盘 ⌘1–4 / ⌘F（AppNav）切标签。
+/// 详情页上已经加进请求中心的那部再按一下：切到「请求」去确认；键盘 ⌘1–5 / ⌘F（AppNav）切标签。
 /// 单独一个修饰器：RootView 那一长串修饰器再长，编译器就推不动类型了
 private struct BasketOpensRequests: ViewModifier {
     @Binding var tab: AppTab
+    /// App 自己换的标签不震（RootView.switchQuietly）
+    @Binding var quiet: Bool
 
     func body(content: Content) -> some View {
         content
             .onChange(of: RequestBasket.shared.openCenter) { _, go in
                 guard go else { return }
-                tab = .requests
+                if tab != .requests {
+                    quiet = true
+                    tab = .requests
+                    Task { @MainActor in quiet = false }
+                }
                 RequestBasket.shared.openCenter = false
             }
             .onChange(of: AppNav.shared.serial) { _, _ in
