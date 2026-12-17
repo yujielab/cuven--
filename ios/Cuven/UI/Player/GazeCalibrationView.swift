@@ -67,10 +67,10 @@ struct GazeCalibrationView: View {
                 VStack(spacing: 14) {
                     HStack {
                         Button("取消") { close() }
-                            .font(.system(size: 15, weight: .semibold))
+                            .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 16)
-                            .frame(height: 44)
+                            .frame(minHeight: 44)
                             .glassEffect(.regular.interactive(), in: Capsule())
                         Spacer()
                     }
@@ -88,6 +88,8 @@ struct GazeCalibrationView: View {
                 .frame(width: proxy.size.width, height: proxy.size.height)
             }
         }
+        // 字跟着「更大字体」变大，最大到辅助功能第 2 档（再大白点那几步的提示和按钮就挤不下了）
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
         .onDisappear {
             run?.cancel()
             tracker.gazeSink = nil
@@ -128,7 +130,7 @@ struct GazeCalibrationView: View {
                             .controlSize(.small)
                             .tint(.white)
                         Text("请正对前置摄像头…")
-                            .font(.system(size: 13))
+                            .font(.footnote)
                             .foregroundStyle(.white.opacity(0.7))
                     }
                     .frame(minHeight: 44)
@@ -136,7 +138,7 @@ struct GazeCalibrationView: View {
             }
         case .point(let i):
             Text("注视白点 \(i + 1)/\(Self.targets.count)")
-                .font(.system(size: 13, weight: .medium).monospacedDigit())
+                .font(.footnote.weight(.medium).monospacedDigit())
                 .foregroundStyle(.white.opacity(0.6))
                 .contentTransition(.numericText())
                 .allowsHitTesting(false)
@@ -161,9 +163,9 @@ struct GazeCalibrationView: View {
     private func card<Actions: View>(title: String, text: String, @ViewBuilder actions: () -> Actions) -> some View {
         VStack(spacing: 10) {
             Text(title)
-                .font(.system(size: 17, weight: .semibold))
+                .font(.headline)
             Text(text)
-                .font(.system(size: 13))
+                .font(.footnote)
                 .foregroundStyle(.white.opacity(0.85))
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
@@ -179,9 +181,9 @@ struct GazeCalibrationView: View {
     private func primary(_ title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
-                .font(.system(size: 15, weight: .semibold))
+                .font(.subheadline.weight(.semibold))
                 .padding(.horizontal, 22)
-                .frame(height: 44)
+                .frame(minHeight: 44)
         }
         .buttonStyle(.plain)
         .foregroundStyle(.white)
@@ -191,9 +193,9 @@ struct GazeCalibrationView: View {
     private func secondary(_ title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
-                .font(.system(size: 15, weight: .medium))
+                .font(.subheadline.weight(.medium))
                 .padding(.horizontal, 18)
-                .frame(height: 44)
+                .frame(minHeight: 44)
         }
         .buttonStyle(.plain)
         .foregroundStyle(.white)
