@@ -312,6 +312,9 @@ struct TrailerPlayerView: View {
         .foregroundStyle(.white)
         .animation(.snappy(duration: 0.25), value: deck.paused)
         .animation(.snappy(duration: 0.25), value: deck.failed)
+        // 旁白的「两指擦洗」关掉全屏预告片（和左上角的关闭、往下滑一样）
+        .accessibilityElement(children: .contain)
+        .accessibilityAction(.escape) { leave() }
         .onAppear { deck.start() }
         .onDisappear { deck.stop() }
         .preferredColorScheme(.dark)

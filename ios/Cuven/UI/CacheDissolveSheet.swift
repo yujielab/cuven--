@@ -62,6 +62,9 @@ struct CacheDissolveSheet: View {
             .onChange(of: geo.size) { _, _ in place(geo) }
         }
         .preferredColorScheme(.dark)
+        // 旁白的「两指擦洗」：还没开始清时等于「取消」
+        .accessibilityElement(children: .contain)
+        .accessibilityAction(.escape) { if phase == .idle { dismiss() } }
         .statusBarHidden(phase != .idle)
         .sensoryFeedback(.impact(weight: .medium), trigger: phase == .clearing)
         .sensoryFeedback(.success, trigger: phase == .done)
