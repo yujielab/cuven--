@@ -458,26 +458,22 @@ struct LiveWatchView: View {
     var body: some View {
         GeometryReader { geo in
             let wide = geo.size.width >= 600 || geo.size.width > geo.size.height
-            if wide {
-                HStack(spacing: 0) {
-                    playerArea
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    VStack(spacing: 0) {
-                        info.padding(16)
-                        Divider().overlay(DSFill.hairline)
-                        list
-                    }
-                    .frame(width: min(380, max(280, geo.size.width * 0.34)))
-                    .background(Color(white: 0.06))
-                }
-            } else {
+            // 宽屏左右、窄屏上下：用同一棵视图换排法（iPhone Duo 折起 / 展开、iPad 转屏时，
+            // 系统播放器和频道列表不重建：画面不闪、列表不跳回顶部）
+            let layout = wide ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
+            layout {
+                playerArea
+                    .frame(maxWidth: .infinity, maxHeight: wide ? .infinity : geo.size.width * 9 / 16)
                 VStack(spacing: 0) {
-                    playerArea
-                        .aspectRatio(16 / 9, contentMode: .fit)
-                    info.padding(.horizontal, 20).padding(.vertical, 14)
+                    info
+                        .padding(.horizontal, wide ? 16 : 20)
+                        .padding(.vertical, wide ? 16 : 14)
                     Divider().overlay(DSFill.hairline)
                     list
                 }
+                .frame(width: wide ? min(380, max(280, geo.size.width * 0.34)) : nil)
+                .frame(maxHeight: .infinity)
+                .background(wide ? Color(white: 0.06) : Color.clear)
             }
         }
         .background(Color.black)
