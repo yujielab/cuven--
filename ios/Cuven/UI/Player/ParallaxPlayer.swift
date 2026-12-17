@@ -850,6 +850,19 @@ struct ParallaxStatusBadge: View {
         case .denied:
             return "视差需要使用相机。请前往「设置」>「Cuven」打开「相机」。"
         case .unavailable(let m):
+            return Self.plain(m)
+        }
+    }
+
+    /// HeadTracker 给的原因（那个文件只读）在这里换成 Apple 式的说法；认不出来的照原样
+    private static func plain(_ m: String) -> String {
+        switch m {
+        case "设备太热，视差先停了": return "设备温度过高，视差已暂停。"
+        case "前置摄像头打不开": return "无法打开前置摄像头。"
+        default:
+            if m.hasPrefix("前置摄像头暂时被系统收回") {
+                return "前置摄像头暂时不可用（分屏、台前调度或通话时会这样）。恢复后会自动继续。"
+            }
             return m
         }
     }
@@ -909,7 +922,8 @@ struct ParallaxOptions: View {
     /// 「原深感面部追踪 · 眼睛离屏幕约 38 厘米 · 视线已校准」
     private var trackingSummary: String {
         var parts: [String] = []
-        if let s = tracker.source { parts.append(s.title) }
+        // 「摄像头关键点」是术语：设置里说成「前置摄像头追踪」（HeadTracker 只读，这里换）
+        if let s = tracker.source { parts.append(s == .vision ? "前置摄像头追踪" : s.title) }
         if let cm = tracker.eyeDistanceCM { parts.append("眼睛离屏幕约 \(cm) 厘米") }
         parts.append(tracker.gazeCalibrated ? "视线已校准" : "视线未校准")
         return parts.joined(separator: " · ")
@@ -1341,7 +1355,8 @@ struct ParallaxMovieScreen: View {
         hideTask?.cancel()
         hideTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(4))
-            guard !Task.isCancelled, model.playing, scrub == nil else { return }
+            // 旁白开着时不自动收：控件收起来旁白就找不到了（HIG：别让要操作的东西自己消失）
+            guard !Task.isCancelled, model.playing, scrub == nil, !UIAccessibility.isVoiceOverRunning else { return }
             chrome = false
         }
     }
