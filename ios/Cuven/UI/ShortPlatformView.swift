@@ -209,7 +209,7 @@ struct ShortPlatformView: View {
                     .padding(.trailing, trailing)
             } else {
                 ContentUnavailableView("暂时没有短剧", systemImage: "play.rectangle.on.rectangle",
-                                       description: (platform?.feeds.count ?? 0) > 1 || !cats.isEmpty ? Text("换个片单或分类看看。") : nil)
+                                       description: (platform?.feeds.count ?? 0) > 1 || !cats.isEmpty ? Text("试试其他标签或分类。") : nil)
                     .frame(minHeight: 320)
                     .padding(.trailing, extra)
             }

@@ -294,7 +294,7 @@ struct LiveHomeView: View {
 
     private func chip(_ flag: String?, _ title: String, _ count: Int) -> some View {
         HStack(spacing: 10) {
-            if let flag { Text(flag).font(.title3) }
+            if let flag { Text(flag).font(.title3).accessibilityHidden(true) }
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.white).lineLimit(1)
                 Text("\(count) 个频道").font(.caption).foregroundStyle(DSInk.tertiary)

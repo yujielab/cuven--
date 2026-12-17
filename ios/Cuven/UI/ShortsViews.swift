@@ -364,6 +364,7 @@ struct ShortsWaterfall: View {
                 link.contextMenu {
                     Button(removeLabel, systemImage: "trash", role: .destructive) { onRemove(slot) }
                 }
+                .accessibilityAction(named: removeLabel) { onRemove(slot) }
             } else {
                 link
             }
@@ -1749,6 +1750,7 @@ struct ShortWatchView: View {
         .onChange(of: playback.state) { _, s in
             // 放起来了：几秒后收起；停了、出错、放完：一直亮着
             if s == .playing { showChrome() } else if s != .loading { showChrome(autoHide: false) }
+            if s == .ended, isCurrent, nextEpisode(after: playback.episode) == nil { Haptics.success() }
             loaderTask?.cancel()
             if s == .loading {
                 loaderTask = Task { @MainActor in
