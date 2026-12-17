@@ -201,9 +201,16 @@ extension Font {
 /// 以前同是「第二行」的灰字有 0.55、0.6、0.62、0.72、0.78、0.8、0.85 七种
 enum DSInk {
     /// 次一级：一行信息（「电影 · 2026 · 科幻」）、卡和面板上的第二行（「2026 · 科幻」「▶ 45 分钟」）、说明
-    static let secondary = Color.white.opacity(0.72)
+    static let secondary = contrastAware(0.72, high: 0.86)
     /// 再轻一级：分区标题下的副标题、标题后的「›」、提示
-    static let tertiary = Color.white.opacity(0.55)
+    static let tertiary = contrastAware(0.55, high: 0.75)
+
+    /// 白字的透明度跟着系统「增强对比度」走：打开时灰字更亮（HIG 无障碍：对比度）
+    static func contrastAware(_ normal: CGFloat, high: CGFloat) -> Color {
+        Color(uiColor: UIColor { t in
+            UIColor(white: 1, alpha: t.accessibilityContrast == .high ? high : normal)
+        })
+    }
 }
 
 // MARK: - 形状、底色、取色（设计轮 2（并行·home）：同一种东西同一种圆角、同一种底、同一种取色）
@@ -222,8 +229,8 @@ enum DSRadius {
 enum DSFill {
     /// 以前 0.08、0.1、0.11、0.12 四种灰，载入时一排排卡深浅不一
     static let placeholder = Color(white: 0.11)
-    /// 以前 6%、8% 两种
-    static let hairline = Color.white.opacity(0.08)
+    /// 以前 6%、8% 两种。「增强对比度」打开时亮一些，深色页面上卡的轮廓看得出来
+    static let hairline = DSInk.contrastAware(0.08, high: 0.22)
 }
 
 /// 从画面取的底色（编辑推荐的面板、合集卡的底条同一个算法；以前一个亮度压到 0.2–0.38、一个 0.22–0.42）：

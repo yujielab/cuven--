@@ -427,8 +427,9 @@ private enum DuoNavInk {
         .init(color: .white.opacity(0.28), location: 1),
     ], startPoint: .topLeading, endPoint: .bottomTrailing)
     /// 选中垫的那块：平的、亮一点
-    static let selection = Color.white.opacity(0.1)
-    static let idle = Color.white.opacity(0.45)
+    static let selection = DSInk.contrastAware(0.1, high: 0.2)
+    /// 「增强对比度」打开时没选中的图标亮一些
+    static let idle = DSInk.contrastAware(0.45, high: 0.7)
     static let badge = Color(red: 1, green: 0.23, blue: 0.19)
 }
 
