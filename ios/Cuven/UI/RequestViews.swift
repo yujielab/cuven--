@@ -77,7 +77,14 @@ struct RequestMorphControl: View {
             case .progress: return false
             }
         }()
-        let hint: String = isSend ? "轻点两下发往请求中心" : ""
+        let hint: String = {
+            switch mode {
+            case .send: return "轻点两下发往请求中心"
+            case .request("已加入请求中心", _, true): return "轻点两下前往请求中心确认"
+            case .request("重新载入", _, true): return "轻点两下再查询一次"
+            default: return ""
+            }
+        }()
         // 旁白念「请求添加」（用户要求），语音控制说屏上的「上滑申请添加」也能按
         let voiceLabels: [Text] = isSend ? [Text("请求添加"), Text("上滑申请添加"), Text("申请添加")] : []
         let soften: Bool = launched && !reduceMotion
@@ -452,7 +459,7 @@ struct RequestProgressCard: View {
         }
         .padding(18)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("请求添加，第 \(status.step) 步，共 \(status.steps) 步：\(RequestStatus.labels[max(0, min(4, status.step - 1))])。\(trailing)。\(footnote)")
+        .accessibilityLabel("请求添加，第 \(status.step) 步，共 \(status.steps) 步：\(RequestStatus.labels[max(0, min(4, status.step - 1))])。\(spokenTrailing)。\(footnote)")
     }
 
     /// 五步的名字都是两个字的动词加对象（等待… / 最终…），在动词后面断行，五个都是整齐的两行；
@@ -476,6 +483,14 @@ struct RequestProgressCard: View {
         case .active, .done: return "\(status.pct)% Complete"
         case .failed: return "未能添加"
         case .cancelled: return "已取消"
+        }
+    }
+
+    /// 旁白念中文（卡上那行「40% Complete」是用户定的英文样子，中文旁白念出来是夹生的）
+    private var spokenTrailing: String {
+        switch status.state {
+        case .active, .done: return "已完成 \(status.pct)%"
+        case .failed, .cancelled: return trailing
         }
     }
 

@@ -250,6 +250,8 @@ struct RequestCenterView: View {
             }
             .buttonStyle(PressableStyle(scale: 0.95))
             .disabled(basket.submitting)
+            // 旁白不念中间那个「·」
+            .accessibilityLabel(basket.submitting ? "正在提交" : "确认请求 \(basket.items.count) 部")
             .accessibilityIdentifier("basket-confirm")
         }
         // 卡里的字离卡边 20（以前 16）：圆角 22 的卡里字贴着边，看着挤
@@ -281,9 +283,10 @@ struct RequestCenterView: View {
                 .padding(.vertical, 12)
                 .contentShape(Rectangle())
             }
+            // 旁白：在这一行上下滑就能「移除」，不用再找右边那颗圆
+            .accessibilityAction(named: "移除") { removeFromBasket(item) }
             Button {
-                withAnimation(DSMotion.adapt(.smooth(duration: 0.3), reduce: reduceMotion)) { basket.remove(item) }
-                Haptics.light()
+                removeFromBasket(item)
             } label: {
                 Image(systemName: "minus.circle.fill")
                     .font(.title3)
@@ -301,6 +304,12 @@ struct RequestCenterView: View {
         // 「移除」那颗圆（约 24 点宽，在 44 点的点按区正中）右边线离卡边 20：和底下白胶囊、另外两张卡的「播放」「›」同一条线（以前 6，圆比它们靠外 4 点）
         .padding(.trailing, 10)
         .accessibilityIdentifier("basket-row")
+    }
+
+    private func removeFromBasket(_ item: RequestBasket.Item) {
+        guard !basket.submitting else { return }
+        withAnimation(DSMotion.adapt(.smooth(duration: 0.3), reduce: reduceMotion)) { basket.remove(item) }
+        Haptics.light()
     }
 
     private func confirmBasket() {
