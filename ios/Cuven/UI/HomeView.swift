@@ -429,6 +429,8 @@ private struct HomeContinueRow: View {
                                 .downloadBadge(e.seriesPath == nil ? e.path : nil, inset: 10)
                         }
                         .buttonStyle(PressableStyle())
+                        // 长按和主页别的卡一样是「播放 / 想看」菜单（以前这一排长按没有反应）
+                        .modifier(HomeContinueMenu(entry: e))
                         .accessibilityIdentifier("continue-card")
                     }
                 }
@@ -447,6 +449,23 @@ private struct HomeContinueRow: View {
 
     private func resume(_ e: WatchEntry) {
         PlayerCoordinator.shared.resume(e, model: model)
+    }
+}
+
+/// 继续观看那张卡的长按菜单：剧集挂剧集的菜单，电影挂电影的；片库里找不到的（刚被移走）不挂
+private struct HomeContinueMenu: ViewModifier {
+    @Environment(AppModel.self) private var model
+    let entry: WatchEntry
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if let sp = entry.seriesPath, let s = model.series.first(where: { $0.path == sp }) {
+            content.seriesMenu(s)
+        } else if entry.seriesPath == nil, let v = model.video(path: entry.path) {
+            content.movieMenu(v)
+        } else {
+            content
+        }
     }
 }
 
