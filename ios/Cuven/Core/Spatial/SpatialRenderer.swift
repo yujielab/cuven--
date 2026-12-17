@@ -517,6 +517,30 @@ final class SpatialDepth: @unchecked Sendable {
         if !cut, let match {
             cut = match.diff > (pts - lastPts > 0.13 ? 0.7 : 0.55)
         }
+        // 亮度小图找到的平移，要深度小图也「平移以后更像」才拿去对齐（钉住背景用）。压测核查发现：人一直在画面
+        // 中间、背景快摇时，平移对背景是对的，却把人在深度小图里错开一格，增益反而掉到下限（人和背景的深度差少 16%）
+        var shiftX = 0
+        var shiftY = 0
+        if !cut, let match, match.dx != 0 || match.dy != 0, thumb.count == stats.thumb.count,
+           thumb.count == Self.thumbColumns * Self.thumbRows {
+            let C = Self.thumbColumns
+            let R = Self.thumbRows
+            var plain: Float = 0
+            for i in 0..<thumb.count { plain += abs(stats.thumb[i] - thumb[i]) }
+            plain /= Float(thumb.count)
+            var aligned: Float = 0
+            var n: Float = 0
+            for r in max(0, -match.dy)..<(R - max(0, match.dy)) {
+                for c in max(0, -match.dx)..<(C - max(0, match.dx)) {
+                    aligned += abs(stats.thumb[r * C + c] - thumb[(r + match.dy) * C + c + match.dx])
+                    n += 1
+                }
+            }
+            if n > 0, aligned / n < plain {
+                shiftX = match.dx
+                shiftY = match.dy
+            }
+        }
         lastLuma = luma
         lastPts = pts
         thumb = stats.thumb
@@ -557,7 +581,7 @@ final class SpatialDepth: @unchecked Sendable {
         var shift: Float = 0
         let cur = stats.thumb.map { (stats.lo + $0 * (stats.hi - stats.lo) - lo) / span }
         if !cut, anchorThumb.count == cur.count, cur.count > 8 {
-            (gain, shift) = Self.anchor(cur, to: anchorThumb, dx: match?.dx ?? 0, dy: match?.dy ?? 0)
+            (gain, shift) = Self.anchor(cur, to: anchorThumb, dx: shiftX, dy: shiftY)
         }
         anchorThumb = cur.map { min(1, max(0, gain * $0 + shift)) }
         // 主体平面：中间 60% 里深度的 75 分位（换到和上面同一套归一化下），往后让一点（主体略微浮出屏幕），夹在 0.3…0.55
