@@ -1194,14 +1194,18 @@ struct DSHeroCarousel: View {
             onScreen = visible
             trailer?.setCovered(!visible)
         }
-        .task(id: [touched, holding]) {
+        // onScreen 也在 id 里：头图滑出屏幕（往下看货架）时这个循环被取消、整个停下，不再每 0.25 秒醒一次看它回来没有（省电）；
+        // 回到屏上重新开始，这一页再停满 7 秒（滑出去时页码胶囊是满的、看不见，回来从头填）
+        .task(id: [touched, holding, onScreen]) {
             // 自己翻页：没被碰过、没开「减弱动态效果」和旁白时才翻
             guard !touched, !reduceMotion, !voiceOver, pages.count > 1 else {
                 pageStart = nil
                 return
             }
-            // 这一页的预告片在放：不按 7 秒翻，放完了再翻（advanceAfterTrailer）
-            if holding {
+            // 这一页的预告片在放：不按 7 秒翻，放完了再翻（advanceAfterTrailer）。
+            // 头图不在屏上：不在看不见的地方翻页（翻一页的活都在主线程上：横向滚动、整屏画面的模糊淡入淡出、挂下一页的预告片，
+            // 以前滑货架时每 7 秒就卡一下）；pageStart 放掉，胶囊画满，它那一秒 30 次的 TimelineView 也停下来
+            if holding || !onScreen {
                 pageStart = nil
                 return
             }
@@ -1214,16 +1218,7 @@ struct DSHeroCarousel: View {
             while !Task.isCancelled {
                 pageStart = Date()
                 try? await Task.sleep(nanoseconds: UInt64(Self.interval * 1_000_000_000))
-                guard !Task.isCancelled, !touched else { return }
-                // 头图滑出了屏幕（往下看货架）：不在看不见的地方翻页。翻一页的活都在主线程上——横向滚过去的动画、
-                // 整屏画面的模糊淡入淡出、挂下一页的预告片——以前滑货架时每 7 秒就卡一下（卡顿）。
-                // 等它回到屏上再翻：这时页码胶囊正好是满的，一回来就翻，看上去和原来一样。
-                // 等着的时候把 pageStart 放掉：胶囊照样是满的（nil 就画满），它那一秒 30 次的 TimelineView 停下来
-                while !onScreen {
-                    if pageStart != nil { pageStart = nil }
-                    try? await Task.sleep(nanoseconds: 250_000_000)
-                    guard !Task.isCancelled, !touched else { return }
-                }
+                guard !Task.isCancelled, !touched, onScreen else { return }
                 let ids = pages.map(\.id)
                 let i = ids.firstIndex(of: current ?? ids[0]) ?? 0
                 withAnimation(.smooth(duration: 0.8)) { current = ids[(i + 1) % ids.count] }
