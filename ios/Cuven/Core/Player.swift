@@ -1690,7 +1690,6 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
             d.route = !s.viaPass ? "直连" : (nodes.contains(host) ? "加速节点 \(host)" : "入口 \(host)")
             d.precached = s.precached
             d.compat = s.compatApplied == .off ? nil : s.compatApplied.title
-            d.hls = s.isHLS
             if let v = s.video {
                 d.video = v.summary
                 let range = (v.range ?? "").uppercased()

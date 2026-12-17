@@ -27,6 +27,8 @@ import UIKit
 // 同一天加过一个 Cuven Optics Lite（分隔线式的假 3D），后来用户要求「移除lite模式」，已经整个拿掉。
 // 设置菜单精简（用户要求「移除绿色的选项」）：没有「重新校准」「左右反向」「上下反向」——开始追踪时自己校准，转屏、
 // iPhone Duo 换摄像头时自己重新校准。深度分层标成「深度分层*(beta)」，打开时提示还在测试；杜比视界片源不接深度分层，那一项灰掉。
+// 追踪（2026-12-17「直接完整的增强追踪」，HeadTracker.swift / HeadARSource.swift）：ARKit 面部追踪为主、Vision 后备；
+// 设置里多一项「校准视线（7 点）」（GazeCalibrationView.swift），校准过以后深度分层把你正看着的东西放在屏幕那一层。
 //
 // 进出：系统播放器右边中间一个小按钮（立方体）。打开时照半折面板的做法——画面交给这一层、系统播放器放开播放器
 // （同一时间只有一层画面，HDR 不乱），换成这里的简单控件；「退出视差」把播放器还给系统播放器。半折面板出来时视差自动关掉。
@@ -303,6 +305,7 @@ final class ParallaxVideoView: UIView {
         apply()
         CATransaction.commit()
         if let o = window?.windowScene?.effectiveGeometry.interfaceOrientation { HeadTracker.shared.setOrientation(o) }
+        HeadTracker.shared.noteScreen(bounds.size)
     }
 
     /// 四边的窗框（上、下、左、右各多宽）：头正着时一圈 14 点的暗边；头往哪边挪，对面那一面「窗框内侧」露出来
@@ -333,8 +336,8 @@ final class ParallaxVideoView: UIView {
     fileprivate func step(_ dt: CFTimeInterval, target: CFTimeInterval, frame: CFTimeInterval) {
         let t = HeadTracker.shared
         let k = CGFloat(1 - exp(-dt / 0.025))
-        // 摄像头的头部位置 + 陀螺仪补上的「刚转的那一下」；静着时的小抖动压掉
-        let aim = Self.deadZone(t.fusedOffset)
+        // 按这一帧上屏的时刻推过的头部位置（HeadTracker：头按速度往前推、手机转到哪用陀螺仪的）；静着时的小抖动压掉
+        let aim = Self.deadZone(t.predictedOffset(at: target))
         cur.x += (aim.x - cur.x) * k
         cur.y += (aim.y - cur.y) * k
         curZ += (t.distance - curZ) * k
@@ -352,7 +355,7 @@ final class ParallaxVideoView: UIView {
             let s = ParallaxSettings.shared
             let scale = window?.windowScene?.screen.nativeScale ?? contentScaleFactor
             r.tick(host: target, dt: dt, frame: frame, head: cur, closeness: 1 - curZ, amount: s.strength.depthAmount,
-                   debug: s.showDepth, bounds: bounds, scale: scale)
+                   debug: s.showDepth, bounds: bounds, scale: scale, gaze: t.gazeForRender())
         }
         guard !spatialLive else { return }
         CATransaction.begin()
@@ -475,6 +478,9 @@ struct ParallaxStatusBadge: View {
 struct ParallaxOptions: View {
     /// 这一集是杜比视界：深度分层不接，那一项灰掉
     let dolbyVision: Bool
+    /// 打开视线校准（7 点）
+    let calibrateGaze: () -> Void
+    private let tracker = HeadTracker.shared
     private let settings = ParallaxSettings.shared
     private let store = DepthModelStore.shared
     private let spatial = SpatialStatus.shared
@@ -490,9 +496,31 @@ struct ParallaxOptions: View {
                 Text("舒适光学会将画面铺满屏幕以提供沉浸效果")
             }
         }
+        Section {
+            // 视线校准（用户要求「直接完整的增强追踪」；GazeCalibrationView.swift）：下面一行写着用的哪一路追踪、眼睛离屏幕多远、校准过没有
+            Button {
+                calibrateGaze()
+            } label: {
+                Label {
+                    Text("校准视线（7 点）")
+                    Text(trackingSummary)
+                } icon: {
+                    Image(systemName: "eye")
+                }
+            }
+        }
         if settings.spatial && !dolbyVision {
             depthModel
         }
+    }
+
+    /// 「原深感面部追踪 · 眼睛离屏幕约 38 厘米 · 视线已校准」
+    private var trackingSummary: String {
+        var parts: [String] = []
+        if let s = tracker.source { parts.append(s.title) }
+        if let cm = tracker.eyeDistanceCM { parts.append("眼睛离屏幕约 \(cm) 厘米") }
+        parts.append(tracker.gazeCalibrated ? "视线已校准" : "视线未校准")
+        return parts.joined(separator: " · ")
     }
 
     /// 效果二选一（用户要求「允许手动启用 舒适光学系统」）：深度分层，或者舒适光学系统（不分层、不要模型）。
@@ -705,6 +733,9 @@ struct ParallaxMovieScreen: View {
     @State private var betaHint = false
     @State private var betaHintShown = false
     @State private var betaHintTask: Task<Void, Never>?
+    /// 视线校准页盖着；校准前在放的话，完了接着放
+    @State private var gazeCalibrating = false
+    @State private var resumeAfterGaze = false
     private let settings = ParallaxSettings.shared
     private let tracker = HeadTracker.shared
     private let store = DepthModelStore.shared
@@ -755,6 +786,11 @@ struct ParallaxMovieScreen: View {
                 .animation(.easeInOut(duration: 0.2), value: chrome)
                 .animation(.easeInOut(duration: 0.2), value: tracker.status)
                 .animation(.easeInOut(duration: 0.2), value: store.state)
+            }
+            if gazeCalibrating {
+                GazeCalibrationView { endGazeCalibration() }
+                    .transition(.opacity)
+                    .zIndex(10)
             }
         }
         .statusBarHidden()
@@ -865,7 +901,7 @@ struct ParallaxMovieScreen: View {
                 .transition(.opacity)
             }
             Menu {
-                ParallaxOptions(dolbyVision: model.dolbyVision)
+                ParallaxOptions(dolbyVision: model.dolbyVision, calibrateGaze: { beginGazeCalibration() })
             } label: {
                 Image(systemName: "slider.horizontal.3")
                     .font(.system(size: 16, weight: .semibold))
@@ -876,6 +912,23 @@ struct ParallaxMovieScreen: View {
             .accessibilityLabel("视差设置")
         }
         .transition(.opacity)
+    }
+
+    /// 视线校准（菜单里）：先停下片子、收起控件，盖上校准页；完了接着放
+    private func beginGazeCalibration() {
+        resumeAfterGaze = model.playing
+        if model.playing { model.togglePlay() }
+        hideTask?.cancel()
+        withAnimation(.easeInOut(duration: 0.25)) {
+            chrome = false
+            gazeCalibrating = true
+        }
+    }
+
+    private func endGazeCalibration() {
+        withAnimation(.easeInOut(duration: 0.25)) { gazeCalibrating = false }
+        if resumeAfterGaze, !model.playing { model.togglePlay() }
+        resumeAfterGaze = false
     }
 
     /// 舒适光学系统开着、头部追踪校准好了：提一句它是怎么来的（用户要求的说法）
