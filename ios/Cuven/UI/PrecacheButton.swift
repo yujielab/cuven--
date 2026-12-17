@@ -105,7 +105,7 @@ struct PrecachePlayRow: View {
         .buttonStyle(PressableStyle())
         .accessibilityLabel(active ? "预先缓存" : "预先画面质量处理")
         .accessibilityValue(active ? spokenState : "")
-        .accessibilityHint(active ? "轻点查看选项" : "先把接下来的画面下载到本机，网络不好也能流畅播放")
+        .accessibilityHint(active ? "轻点查看选项" : "先下载接下来的一段，网络不好时也能流畅播放")
         .accessibilityIdentifier(active ? "detail-precache-status" : "detail-precache")
     }
 

@@ -538,7 +538,7 @@ struct SeriesDetailView: View {
 
     private func playLabel(_ next: (file: EpisodeFile, label: String)?) -> String {
         if let next { return next.label }
-        return loading ? "播放第 1 集" : "暂无可播放的剧集"
+        return loading ? "播放第 1 集" : "没有可播放的剧集"
     }
 
     /// 「从头播放」：要放的那一集有进度时才有，清掉它的进度再放
