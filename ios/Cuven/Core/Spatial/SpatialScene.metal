@@ -149,6 +149,111 @@ kernel void ss_depth_norm(texture2d<float, access::read> raw [[texture(0)]],
     out.write(float4(n, 0.0, 0.0, 1.0), gid);
 }
 
+// MARK: 人像抠图对齐深度的断层
+//
+// 深度模型的边是糊的，而且偏：验证台上（人按已知轮廓贴到 10 张不同背景上，跑同一份 Depth Anything V2 Small）
+// 深度「一半」那条分界线离真实轮廓平均 1.9 格（深度图的格；手机上一格约 5 像素），其中往人里面吃进去 0.75 格——
+// 人边上那一圈被当成背景留在后面，头一动就拉出丝、留下一道描边。同一帧的人像抠图（Vision，边比深度锐利得多）
+// 告诉我们轮廓到底在哪：边带里两边各取「离轮廓 3 格以外」的可信深度求平均，按抠图重新分界。
+// 验证台上分界线的误差 1.91 → 1.21 格，往里吃的 0.75 → 0.10 格；人前面更近的东西（抠图外、比人还近）不动。
+// 抠图和深度都只覆盖真正的画面（同一个 crop、都是拉伸），深度格子的中心直接按 0…1 去取抠图。
+
+/// 横着 7 格里抠图的最小、最大（判「离轮廓 3 格以外」用）
+kernel void ss_snap_minmax_h(texture2d<float, access::sample> matte [[texture(0)]],
+                             texture2d<float, access::write> dst [[texture(1)]],
+                             uint2 gid [[thread_position_in_grid]]) {
+    uint W = dst.get_width();
+    uint H = dst.get_height();
+    if (gid.x >= W || gid.y >= H) return;
+    float y = (float(gid.y) + 0.5) / float(H);
+    float mn = 1.0;
+    float mx = 0.0;
+    for (int d = -3; d <= 3; d++) {
+        float x = (clamp(float(gid.x) + float(d), 0.0, float(W) - 1.0) + 0.5) / float(W);
+        float v = matte.sample(ssLinear, float2(x, y), level(0)).r;
+        mn = min(mn, v);
+        mx = max(mx, v);
+    }
+    dst.write(float4(mn, mx, 0.0, 1.0), gid);
+}
+
+/// 竖着 7 格：合成 7 × 7 的最小、最大
+kernel void ss_snap_minmax_v(texture2d<float, access::read> src [[texture(0)]],
+                             texture2d<float, access::write> dst [[texture(1)]],
+                             uint2 gid [[thread_position_in_grid]]) {
+    int w = int(src.get_width());
+    int h = int(src.get_height());
+    if (int(gid.x) >= w || int(gid.y) >= h) return;
+    float mn = 1.0;
+    float mx = 0.0;
+    for (int d = -3; d <= 3; d++) {
+        float2 v = src.read(uint2(gid.x, clamp(int(gid.y) + d, 0, h - 1))).rg;
+        mn = min(mn, v.x);
+        mx = max(mx, v.y);
+    }
+    dst.write(float4(mn, mx, 0.0, 1.0), gid);
+}
+
+/// 横着 17 格的平均：（可信的人, 可信的背景, 人那边的深度, 背景那边的深度）
+kernel void ss_snap_box_h(texture2d<float, access::read> mm [[texture(0)]],
+                          texture2d<float, access::read> depth [[texture(1)]],
+                          texture2d<float, access::write> dst [[texture(2)]],
+                          uint2 gid [[thread_position_in_grid]]) {
+    int w = int(dst.get_width());
+    int h = int(dst.get_height());
+    if (int(gid.x) >= w || int(gid.y) >= h) return;
+    float4 s = float4(0.0);
+    for (int d = -8; d <= 8; d++) {
+        uint2 q = uint2(clamp(int(gid.x) + d, 0, w - 1), gid.y);
+        float2 m = mm.read(q).rg;
+        float D = depth.read(q).r;
+        float F = m.x > 0.9 ? 1.0 : 0.0;
+        float G = m.y < 0.1 ? 1.0 : 0.0;
+        s += float4(F, G, D * F, D * G);
+    }
+    dst.write(s / 17.0, gid);
+}
+
+kernel void ss_snap_box_v(texture2d<float, access::read> src [[texture(0)]],
+                          texture2d<float, access::write> dst [[texture(1)]],
+                          uint2 gid [[thread_position_in_grid]]) {
+    int w = int(src.get_width());
+    int h = int(src.get_height());
+    if (int(gid.x) >= w || int(gid.y) >= h) return;
+    float4 s = float4(0.0);
+    for (int d = -8; d <= 8; d++) {
+        s += src.read(uint2(gid.x, clamp(int(gid.y) + d, 0, h - 1)));
+    }
+    dst.write(s / 17.0, gid);
+}
+
+/// 边带里按抠图重新分界：目标 = mix(背景那边的平均深度, 人那边的, smoothstep(0.35, 0.65, 抠图))
+kernel void ss_snap_apply(texture2d<float, access::read> depth [[texture(0)]],
+                          texture2d<float, access::read> sums [[texture(1)]],
+                          texture2d<float, access::read> mm [[texture(2)]],
+                          texture2d<float, access::sample> matte [[texture(3)]],
+                          texture2d<float, access::write> dst [[texture(4)]],
+                          uint2 gid [[thread_position_in_grid]]) {
+    uint W = dst.get_width();
+    uint H = dst.get_height();
+    if (gid.x >= W || gid.y >= H) return;
+    float D = depth.read(gid).r;
+    float4 s = sums.read(gid);
+    float2 m = mm.read(gid).rg;
+    float P = matte.sample(ssLinear, (float2(gid) + 0.5) / float2(W, H), level(0)).r;
+    float out = D;
+    // 两边都有可信的格子、附近确实有轮廓、人比背景近
+    if (s.x > 0.01 && s.y > 0.01 && m.x < 0.95 && m.y > 0.05) {
+        float fg = s.z / s.x;
+        float bg = s.w / s.y;
+        bool infront = P < 0.5 && D > fg + 0.05;     // 抠图外、比人还近：人前面的东西，不动
+        if (fg > bg + 0.02 && !infront) {
+            out = mix(bg, fg, smoothstep(0.35, 0.65, P));
+        }
+    }
+    dst.write(float4(out, 0.0, 0.0, 1.0), gid);
+}
+
 /// 背景深度的种子：比周围（范围图的最远，半径盖住最大视差）近得多的算前景（权重 0，推拉时补上），其余照原深度
 kernel void ss_fg_seed(texture2d<float, access::read> low [[texture(0)]],
                        texture2d<float, access::sample> range [[texture(1)]],

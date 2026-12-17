@@ -11,6 +11,7 @@ import Vision
 // Apple 的空间场景只给照片用，视频没有现成的接口，这里照它的做法自己来，全部在设备上：
 //   1. 深度：每张片源帧交给 Depth Anything V2（Core ML，神经网络引擎，约 30 毫秒；模型见 DepthModel.swift），
 //      出来的相对逆深度按这一帧的分位拉到 0（远）…1（近），和上一张按差异加权混一点压闪烁，切镜头不混；
+//      画面里有人时，断层按同一帧的人像抠图重新分界（深度模型的边糊、还往人里面吃 → 人边上拉丝、留描边）；
 //      再按画面亮度联合双边上采样到 2 倍，深度的边贴着画面里真正的轮廓；
 //   2. 分层：背景层 = 把前景的轮廓用四周最远的深度吃掉（取最小值再抹平），颜色用推拉补洞从四周的背景补上（2 倍分辨率）；
 //   3. 视角：按头的位置（HeadTracker），比屏幕远的跟着头走、比屏幕近的反着走；凑近时近的变大远的变小；
@@ -165,6 +166,12 @@ final class SpatialGPU: @unchecked Sendable {
     let blur4V: any MTLComputePipelineState
     /// Lite：抠图的时间稳定（OpticsLite.swift）
     let matteStabilize: any MTLComputePipelineState
+    /// 深度分层：人像抠图对齐深度的断层（7 × 7 最小最大、17 × 17 两边平均、按抠图重新分界）
+    let snapMinMaxH: any MTLComputePipelineState
+    let snapMinMaxV: any MTLComputePipelineState
+    let snapBoxH: any MTLComputePipelineState
+    let snapBoxV: any MTLComputePipelineState
+    let snapApply: any MTLComputePipelineState
     let rangeDown: any MTLComputePipelineState
     let rangeH: any MTLComputePipelineState
     let rangeV: any MTLComputePipelineState
@@ -197,13 +204,15 @@ final class SpatialGPU: @unchecked Sendable {
               let k9 = kernel("ss_upsample"), let k10 = kernel("ss_bg_seed"), let k11 = kernel("ss_pull"),
               let k12 = kernel("ss_push"), let k13 = kernel("ss_blur_rg_h"), let k14 = kernel("ss_blur_rg_v"),
               let k16 = kernel("ss_blur4_h"), let k17 = kernel("ss_blur4_v"),
-              let k19 = kernel("ol_stabilize") else { return nil }
+              let k19 = kernel("ol_stabilize"), let k20 = kernel("ss_snap_minmax_h"), let k21 = kernel("ss_snap_minmax_v"),
+              let k22 = kernel("ss_snap_box_h"), let k23 = kernel("ss_snap_box_v"), let k24 = kernel("ss_snap_apply") else { return nil }
         device = dev
         queue = q
         cache = c
         library = lib
         depthNorm = k0; fgSeed = k1; plateau = k2; rangeDown = k3; rangeH = k4; rangeV = k5; glowBuild = k6
         boxH = k7; boxV = k8; upsample = k9; bgSeed = k10; pull = k11; push = k12; blurRGH = k13; blurRGV = k14; blur4H = k16; blur4V = k17; matteStabilize = k19
+        snapMinMaxH = k20; snapMinMaxV = k21; snapBoxH = k22; snapBoxV = k23; snapApply = k24
         q.label = "cuven.spatial"
     }
 
@@ -300,6 +309,17 @@ final class SpatialDepth: @unchecked Sendable {
     private let gpu: SpatialGPU
     private let queue = DispatchQueue(label: "us.cuven.spatial.depth", qos: .userInitiated)
     private var request: VNCoreMLRequest?
+    /// 同一帧的人像抠图（对齐深度的断层用，见 SpatialScene.metal 的 ss_snap_*）：balanced、8 位，前后帧连着看（序列处理器）
+    private let person: VNGeneratePersonSegmentationRequest = {
+        let r = VNGeneratePersonSegmentationRequest()
+        r.qualityLevel = .balanced
+        r.outputPixelFormat = kCVPixelFormatType_OneComponent8
+        return r
+    }()
+    private var personSequence = VNSequenceRequestHandler()
+    /// 抠图纹理 3 张轮流用（CPU 写进去时，前一两张可能还在给 GPU 读）
+    private var mattes: [any MTLTexture] = []
+    private var matteNext = 0
     private var slots: [Slot] = []
     private var ring = 0
     private var raw: (any MTLTexture)?
@@ -360,7 +380,30 @@ final class SpatialDepth: @unchecked Sendable {
             self.haveRange = false
             self.thumb = []
             self.previous = nil
+            self.personSequence = VNSequenceRequestHandler()
         }
+    }
+
+    /// 同一帧的人像抠图（只覆盖 crop 那块，和深度一样）；画面里没人、出错时 nil（这一帧不对齐，照原深度）
+    private func personMatte(_ frame: CVPixelBuffer, roi: CGRect) -> (any MTLTexture)? {
+        person.regionOfInterest = roi
+        guard (try? personSequence.perform([person], on: frame)) != nil,
+              let mask = person.results?.first?.pixelBuffer,
+              CVPixelBufferGetPixelFormatType(mask) == kCVPixelFormatType_OneComponent8 else { return nil }
+        let w = CVPixelBufferGetWidth(mask)
+        let h = CVPixelBufferGetHeight(mask)
+        if mattes.first.map({ $0.width != w || $0.height != h }) ?? true {
+            mattes = (0..<3).compactMap { _ in gpu.texture(.r8Unorm, w, h, shared: true) }
+            matteNext = 0
+        }
+        guard mattes.count == 3 else { return nil }
+        let tex = mattes[matteNext]
+        matteNext = (matteNext + 1) % mattes.count
+        CVPixelBufferLockBaseAddress(mask, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(mask, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(mask) else { return nil }
+        tex.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: base, bytesPerRow: CVPixelBufferGetBytesPerRow(mask))
+        return tex
     }
 
 
@@ -372,13 +415,15 @@ final class SpatialDepth: @unchecked Sendable {
                       done: @escaping @Sendable (Result?) -> Void) {
         guard let request else { done(nil); return }
         // 只估真正的画面（Vision 的坐标原点在左下）
-        request.regionOfInterest = CGRect(x: CGFloat(crop.x), y: CGFloat(1 - crop.y - crop.w), width: CGFloat(crop.z), height: CGFloat(crop.w))
+        let roi = CGRect(x: CGFloat(crop.x), y: CGFloat(1 - crop.y - crop.w), width: CGFloat(crop.z), height: CGFloat(crop.w))
+        request.regionOfInterest = roi
         do {
             try VNImageRequestHandler(cvPixelBuffer: frame, options: [:]).perform([request])
         } catch {
             done(nil)
             return
         }
+        let matte = personMatte(frame, roi: roi)
         let aspect = CGFloat(CVPixelBufferGetHeight(frame)) * CGFloat(crop.w) / CGFloat(max(1, CVPixelBufferGetWidth(frame))) / CGFloat(max(0.01, crop.z))
         guard let out = (request.results?.first as? VNPixelBufferObservation)?.pixelBuffer,
               let stats = upload(out, aspect: aspect) else { done(nil); return }
@@ -422,9 +467,32 @@ final class SpatialDepth: @unchecked Sendable {
         // 1. 拉到 0…1（比屏幕近的那一段柔和地收），和上一张混一点
         enc.setTexture(raw, index: 0)
         enc.setTexture(previous ?? raw, index: 1)
-        enc.setTexture(slot.low, index: 2)
+        enc.setTexture(matte != nil ? tmpA : slot.low, index: 2)
         enc.setBytes(&prep, length: prepSize, index: 0)
         gpu.dispatch(enc, gpu.depthNorm, W, H)
+        // 1½. 画面里有人：断层按同一帧的人像抠图重新分界（深度模型的边糊、而且往人里面吃，人边上会拉丝、留描边）。
+        //     临时纹理借后面第 3 步才用的 rgA / rgB / seedLow / bgLow（同一个编码器里按顺序执行）
+        if let matte {
+            enc.setTexture(matte, index: 0)
+            enc.setTexture(rgA, index: 1)
+            gpu.dispatch(enc, gpu.snapMinMaxH, W, H)
+            enc.setTexture(rgA, index: 0)
+            enc.setTexture(rgB, index: 1)
+            gpu.dispatch(enc, gpu.snapMinMaxV, W, H)
+            enc.setTexture(rgB, index: 0)
+            enc.setTexture(tmpA, index: 1)
+            enc.setTexture(seedLow, index: 2)
+            gpu.dispatch(enc, gpu.snapBoxH, W, H)
+            enc.setTexture(seedLow, index: 0)
+            enc.setTexture(bgLow, index: 1)
+            gpu.dispatch(enc, gpu.snapBoxV, W, H)
+            enc.setTexture(tmpA, index: 0)
+            enc.setTexture(bgLow, index: 1)
+            enc.setTexture(rgB, index: 2)
+            enc.setTexture(matte, index: 3)
+            enc.setTexture(slot.low, index: 4)
+            gpu.dispatch(enc, gpu.snapApply, W, H)
+        }
 
         // 2. 附近最近、最远的深度（1/4 分辨率，半径盖住最大的视差）：步进的范围，也是「前景」的判据
         enc.setTexture(slot.low, index: 0)
@@ -513,6 +581,7 @@ final class SpatialDepth: @unchecked Sendable {
         cb.addCompletedHandler { b in
             // 片源帧和它的纹理撑到 GPU 用完
             _ = holders
+            _ = matte
             _ = frame
             done(b.status == .completed ? result : nil)
         }
