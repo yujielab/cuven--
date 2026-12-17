@@ -142,13 +142,16 @@ struct FolderView: View {
         }
     }
 
-    /// 新的年份在前（没有年份的排最后），同一年按片名
+    /// 新的年份在前（没有年份的排最后），同一年按片名。
+    /// 年份、片名每部先算一次再排（卡顿）：以前在比较里现算，还没取到资料的那几部每比一次都要跑一遍文件名的正则——
+    /// 几百部的文件夹一次排序要跑几千遍；资料一批一批到（ensureMetas）时这一页跟着重算，每到一批顿一下
     private func ordered(_ list: [Video]) -> [Video] {
-        list.sorted { a, b in
-            let ya = model.year(a) ?? 0, yb = model.year(b) ?? 0
-            if ya != yb { return ya > yb }
-            return model.title(a).localizedCompare(model.title(b)) == .orderedAscending
-        }
+        list.map { (video: $0, year: model.year($0) ?? 0, title: model.title($0)) }
+            .sorted { a, b in
+                if a.year != b.year { return a.year > b.year }
+                return a.title.localizedCompare(b.title) == .orderedAscending
+            }
+            .map(\.video)
     }
 
     private func load() async {
