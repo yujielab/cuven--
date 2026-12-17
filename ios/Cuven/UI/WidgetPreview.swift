@@ -146,6 +146,10 @@ struct WidgetSizeSlider: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("小组件尺寸")
         .accessibilityValue(names.indices.contains(index) ? names[index] : "")
+        // iPad 接了键盘：Tab 到这条滑块上，←、→ 换尺寸（和旁白上下轻扫一样一格一格走）
+        .focusable()
+        .onKeyPress(.leftArrow) { select(max(0, index - 1)); return .handled }
+        .onKeyPress(.rightArrow) { select(min(names.count - 1, index + 1)); return .handled }
         .accessibilityAdjustableAction { direction in
             switch direction {
             case .increment: select(min(names.count - 1, index + 1))
