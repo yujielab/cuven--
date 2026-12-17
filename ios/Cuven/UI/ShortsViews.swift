@@ -369,7 +369,14 @@ struct ShortsWaterfall: View {
                 }
                 .accessibilityAction(named: removeLabel) { onRemove(slot) }
             } else {
-                link
+                // 长按 / 右键：收藏或取消收藏（和卡片右上角、看剧时右侧的「收藏」是同一个）
+                let fav = ShortsStore.shared.isFavorite(p, d.id)
+                link.contextMenu {
+                    Button(fav ? "取消收藏" : "收藏", systemImage: fav ? "rectangle.stack.badge.minus" : "rectangle.stack.badge.plus") {
+                        Haptics.selection()
+                        withAnimation(.snappy) { ShortsStore.shared.toggleFavorite(p, d) }
+                    }
+                }
             }
         }
     }
