@@ -63,7 +63,7 @@ struct ShortPlatformView: View {
         guard pick == nil else { return }
         if store.platforms.isEmpty { await store.refreshIfNeeded() }
         guard let p = platform else {
-            failure = "没有这个平台"
+            failure = "找不到这个平台。"
             return
         }
         pick = p.feeds.first.map { Pick.feed($0.key) }
@@ -202,7 +202,7 @@ struct ShortPlatformView: View {
                     .padding(.leading, m.margin)
                     .padding(.trailing, trailing)
             } else {
-                Text("这里还没有剧")
+                Text("暂时没有短剧")
                     .font(ShortStyle.text(13, relativeTo: .footnote))
                     .foregroundStyle(DSInk.tertiary)
                     .frame(maxWidth: .infinity)

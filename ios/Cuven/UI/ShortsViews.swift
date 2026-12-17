@@ -94,7 +94,7 @@ struct ShortsGuideCard: View {
                 Text("打开短剧")
                     .font(.headline)
                     .foregroundStyle(.white)
-                Text(count > 0 ? "\(count) 个平台，竖屏一集一集看" : "竖屏一集一集看")
+                Text(count > 0 ? "\(count) 个平台，竖屏追剧" : "竖屏追剧")
                     .font(.footnote)
                     .foregroundStyle(DSInk.tertiary)
             }
@@ -534,8 +534,8 @@ enum ShortFeedSort: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .feed: return "默认顺序"
-        case .fewest: return "集数少的先"
-        case .most: return "集数多的先"
+        case .fewest: return "集数从少到多"
+        case .most: return "集数从多到少"
         }
     }
 }
@@ -578,7 +578,7 @@ struct ShortProviderEntry: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityHint("打开这个平台的全部片单和分类")
+                .accessibilityHint("查看这个平台的全部短剧和分类")
                 .padding(.bottom, 2)
                 HStack(spacing: 5) {
                     Image(systemName: "rectangle.stack.fill").font(.system(size: 9, weight: .semibold))
@@ -643,13 +643,14 @@ struct ShortProviderEntry: View {
         .buttonStyle(PressableStyle())
         .accessibilityLabel(p.map { "\(d.title)，看到第 \($0.episode) 集" } ?? d.title)
         .overlay(alignment: .topTrailing) {
-            Button { store.toggleFavorite(pid, d) } label: {
+            Button { withAnimation(.snappy) { store.toggleFavorite(pid, d) } } label: {
                 Image(systemName: fav ? "rectangle.stack.fill" : "rectangle.stack")
+                    .contentTransition(.symbolEffect(.replace))
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.white)
                     .frame(width: 26, height: 26)
                     .background(Color.black.opacity(0.3), in: Circle())
-                    .padding(6)
+                    .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -903,7 +904,7 @@ struct ShortsHomeView: View {
                     NavigationLink(value: Route.shortsSaved(.favorites)) {
                         Image(systemName: "rectangle.stack.fill").foregroundStyle(.white)
                     }
-                    .accessibilityLabel("收藏的、看过的")
+                    .accessibilityLabel("收藏和看过")
                 }
             }
         }
@@ -977,7 +978,7 @@ struct ShortsHomeView: View {
                 NavigationLink(value: Route.shortsSaved(.favorites)) { Self.columnGlyph("rectangle.stack.fill") }
                     .buttonStyle(.plain)
                     .glassEffect(.regular.interactive(), in: Circle())
-                    .accessibilityLabel("收藏的、看过的")
+                    .accessibilityLabel("收藏和看过")
             }
             .frame(width: slot)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: side == .trailing ? .topTrailing : .topLeading)
@@ -1000,7 +1001,7 @@ struct ShortsHomeView: View {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(DSInk.tertiary)
-            TextField("", text: $query, prompt: Text("搜全部平台的剧名").foregroundStyle(DSInk.tertiary))
+            TextField("", text: $query, prompt: Text("搜索所有平台的短剧").foregroundStyle(DSInk.tertiary))
                 .font(ShortStyle.text(15, relativeTo: .subheadline))
                 .foregroundStyle(.white)
                 .tint(.white)
@@ -1021,7 +1022,7 @@ struct ShortsHomeView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("清掉")
+                .accessibilityLabel("清除")
             }
         }
         .padding(.leading, 13)
@@ -1037,13 +1038,13 @@ struct ShortsHomeView: View {
     @ViewBuilder
     private func content(_ m: DSMetrics, width: CGFloat, extra: CGFloat) -> some View {
         if store.access == .denied {
-            ContentUnavailableView("这个账户没有开通短剧", systemImage: "play.rectangle.on.rectangle",
-                                   description: Text("在控制台「直播」页的「谁能看」里加上你的账户邮箱（直播和短剧共用）。"))
+            ContentUnavailableView("短剧未开通", systemImage: "play.rectangle.on.rectangle",
+                                   description: Text("此账户还不能观看短剧。如需开通，请联系管理员。"))
                 .frame(minHeight: 320)
                 .padding(.trailing, extra)
         } else if store.platforms.isEmpty, let f = store.failure {
             ContentUnavailableView {
-                Label("短剧没打开", systemImage: "wifi.exclamationmark")
+                Label("无法载入短剧", systemImage: "wifi.exclamationmark")
             } description: {
                 Text(f)
             } actions: {
@@ -1134,7 +1135,7 @@ struct ShortsHomeView: View {
                         .overlay { Capsule().strokeBorder(Color.white.opacity(filtering ? 0 : 0.16), lineWidth: 1) }
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(filtering ? "清掉筛选" : "筛选")
+                .accessibilityLabel(filtering ? "清除筛选" : "筛选")
                 Menu {
                     Picker("排序方式", selection: $sortMode) {
                         ForEach(ShortFeedSort.allCases) { Text($0.title).tag($0) }
@@ -1152,9 +1153,9 @@ struct ShortsHomeView: View {
                 } label: {
                     chip(tagFilter ?? "类型", on: tagFilter != nil, menu: true)
                 }
-                Button { withAnimation(.snappy) { unwatchedOnly.toggle() } } label: { chip("没看过", on: unwatchedOnly, menu: false) }
+                Button { withAnimation(.snappy) { unwatchedOnly.toggle() } } label: { chip("未看过", on: unwatchedOnly, menu: false) }
                     .buttonStyle(.plain)
-                Button { withAnimation(.snappy) { favoritesOnly.toggle() } } label: { chip("收藏的", on: favoritesOnly, menu: false) }
+                Button { withAnimation(.snappy) { favoritesOnly.toggle() } } label: { chip("已收藏", on: favoritesOnly, menu: false) }
                     .buttonStyle(.plain)
             }
             .padding(.leading, m.margin)
@@ -1225,10 +1226,10 @@ struct ShortsHomeView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 20)
             } else if !loading, home != nil, !store.platforms.isEmpty {
-                Text("这里还没有剧").font(ShortStyle.text(13, relativeTo: .footnote)).foregroundStyle(DSInk.tertiary).frame(maxWidth: .infinity).padding(.vertical, 40)
+                Text("暂时没有短剧").font(ShortStyle.text(13, relativeTo: .footnote)).foregroundStyle(DSInk.tertiary).frame(maxWidth: .infinity).padding(.vertical, 40)
             }
         } else if rows.isEmpty {
-            Text("没有符合筛选的剧").font(ShortStyle.text(13, relativeTo: .footnote)).foregroundStyle(DSInk.tertiary).frame(maxWidth: .infinity).padding(.vertical, 40)
+            Text("没有符合条件的短剧").font(ShortStyle.text(13, relativeTo: .footnote)).foregroundStyle(DSInk.tertiary).frame(maxWidth: .infinity).padding(.vertical, 40)
         }
         if let h = home, !loading || !groups.isEmpty {
             missing(h, m)
@@ -1243,20 +1244,20 @@ struct ShortsHomeView: View {
             VStack(alignment: .leading, spacing: 10) {
                 Group {
                     if let e = homeError, !groups.isEmpty {
-                        Text("这次没刷新成：\(e)")
+                        Text("无法刷新：\(e)")
                     }
                     if !h.skipped.isEmpty {
-                        Text("还有 \(h.skipped.count) 个平台这次没取（\(names(h.skipped))）："
-                             + (h.quota.map { "今天的额度只剩 \(Int($0.remaining)) 次，先留给播放，过后会自己补上" } ?? "先留额度给播放，过后会自己补上"))
+                        Text("\(names(h.skipped)) 这次没有载入，稍后会自动补上。"
+                             + (h.quota.map { "今日额度剩 \(Int($0.remaining)) 次，优先留给播放。" } ?? "额度优先留给播放。"))
                     }
                     if !h.failed.isEmpty {
-                        Text("\(names(h.failed.map(\.platform))) 这次没取到：\(h.failed[0].message)")
+                        Text("无法载入\(names(h.failed.map(\.platform)))：\(h.failed[0].message)")
                     }
                 }
                 .font(ShortStyle.text(12, relativeTo: .caption1))
                 .foregroundStyle(DSInk.tertiary)
                 .fixedSize(horizontal: false, vertical: true)
-                Button(loading ? "正在取…" : "再取一次") { Task { await load(force: true) } }
+                Button(loading ? "正在载入…" : "重新载入") { Task { await load(force: true) } }
                     .buttonStyle(.bordered)
                     .tint(.white)
                     .disabled(loading)
@@ -1275,7 +1276,7 @@ struct ShortsHomeView: View {
         if let r = found {
             let all = Self.ranked(r)
             let rows = searchFilter.map { f in all.filter { $0.platform == f } } ?? all
-            Text(all.isEmpty ? (searchError ?? "没找到「\(r.q)」") : "在 \(r.results.count) 个平台找到 \(all.count) 部")
+            Text(all.isEmpty ? (searchError ?? "没有找到「\(r.q)」") : "在 \(r.results.count) 个平台找到 \(all.count) 部")
                 .font(ShortStyle.text(13, .medium, relativeTo: .footnote))
                 .foregroundStyle(all.isEmpty ? DSInk.tertiary : DSInk.secondary)
                 .padding(.horizontal, m.margin)
@@ -1344,12 +1345,12 @@ struct ShortsHomeView: View {
         let names = { (ids: [String]) in ids.map { id in store.platforms.first { $0.id == id }?.name ?? id }.joined(separator: "、") }
         if !r.skipped.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
-                Text("还有 \(r.skipped.count) 个平台没搜（\(names(r.skipped))）"
-                     + (r.quota.map { "：今天的额度还剩 \(Int($0.remaining)) 次，先留给播放" } ?? ""))
+                Text("还有 \(r.skipped.count) 个平台未搜索（\(names(r.skipped))）。"
+                     + (r.quota.map { "今日额度剩 \(Int($0.remaining)) 次，优先留给播放。" } ?? ""))
                     .font(ShortStyle.text(12, relativeTo: .caption1))
                     .foregroundStyle(DSInk.tertiary)
                     .fixedSize(horizontal: false, vertical: true)
-                Button(searchingMore ? "正在搜…" : "继续搜这 \(r.skipped.count) 家") {
+                Button(searchingMore ? "正在搜索…" : "搜索其余 \(r.skipped.count) 个平台") {
                     Task { await searchMore(r.skipped, force: true) }
                 }
                 .buttonStyle(.bordered)
@@ -1360,11 +1361,11 @@ struct ShortsHomeView: View {
         }
         if !r.failed.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
-                Text("\(names(r.failed.map(\.platform))) 这次没搜成：\(r.failed[0].message)")
+                Text("无法搜索\(names(r.failed.map(\.platform)))：\(r.failed[0].message)")
                     .font(ShortStyle.text(12, relativeTo: .caption1))
                     .foregroundStyle(DSInk.tertiary)
                     .fixedSize(horizontal: false, vertical: true)
-                Button(searchingMore ? "正在搜…" : "重试") {
+                Button(searchingMore ? "正在搜索…" : "重试") {
                     Task { await searchMore(r.failed.map(\.platform), force: false) }
                 }
                 .buttonStyle(.bordered)
@@ -1433,7 +1434,7 @@ struct ShortsHomeView: View {
                 refreshing = false
             }
         case .failure(let e):
-            homeError = e.isNetwork ? "网络连接异常" : e.message
+            homeError = e.isNetwork ? "无法连接网络。请检查网络连接。" : e.message
             refreshing = false
         }
     }
@@ -1462,7 +1463,7 @@ struct ShortsHomeView: View {
         case .success(let v):
             withAnimation(.easeOut(duration: 0.2)) { found = v }
         case .failure(let e):
-            searchError = e.isNetwork ? "网络连接异常" : e.message
+            searchError = e.isNetwork ? "无法连接网络。请检查网络连接。" : e.message
             found = ShortSearchAll(q: text, results: [], empty: [], failed: [], skipped: [], quota: nil)
         }
     }
@@ -1483,7 +1484,7 @@ struct ShortsHomeView: View {
             m.quota = v.quota ?? m.quota
             withAnimation(.easeOut(duration: 0.2)) { found = m }
         case .failure(let e):
-            searchError = e.isNetwork ? "网络连接异常" : e.message
+            searchError = e.isNetwork ? "无法连接网络。请检查网络连接。" : e.message
         }
     }
 }
@@ -1513,7 +1514,7 @@ struct ShortsSavedView: View {
                     .padding(.horizontal, m.margin)
                     .padding(.trailing, extra)
                     if list.isEmpty {
-                        Text(kind == .favorites ? "还没有收藏：看剧时点右边的「收藏」" : "还没看过")
+                        Text(kind == .favorites ? "没有收藏的短剧。看剧时轻点右侧的「收藏」即可收藏。" : "没有看过的短剧。看过的短剧会显示在这里。")
                             .font(ShortStyle.text(13, relativeTo: .footnote))
                             .foregroundStyle(DSInk.tertiary)
                             .frame(maxWidth: .infinity)
@@ -1526,7 +1527,7 @@ struct ShortsSavedView: View {
                                                     progress: store.progress(r.platform, r.drama))
                             },
                             width: ShortsHomeView.flowWidth(max(0, geo.size.width - m.margin * 2), m, extra),
-                            removeLabel: kind == .favorites ? "取消收藏" : "从看过的里去掉",
+                            removeLabel: kind == .favorites ? "取消收藏" : "从「看过」中移除",
                             onRemove: { remove($0) })
                             .padding(.leading, m.margin)
                             .padding(.trailing, extra > 0 ? 14 : m.margin)
@@ -1619,6 +1620,7 @@ struct ShortWatchView: View {
     private let playback = ShortPlayback.shared
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var meta: ShortEpisodes?
     @State private var loadError: String?
     @State private var current: Int?
@@ -1788,7 +1790,7 @@ struct ShortWatchView: View {
         switch await store.episodes(target.platform, target.drama.id) {
         case .success(let m):
             guard !m.episodes.isEmpty else {
-                loadError = "这部剧现在没有能看的集"
+                loadError = "这部短剧暂时没有可看的剧集。"
                 return
             }
             meta = m
@@ -1803,7 +1805,7 @@ struct ShortWatchView: View {
             await Task.yield()
             current = n
         case .failure(let e):
-            loadError = e.isNetwork ? "网络连接异常。请重试。" : e.message
+            loadError = e.isNetwork ? "无法连接网络。请检查网络连接后重试。" : e.message
         }
     }
 
@@ -1816,8 +1818,8 @@ struct ShortWatchView: View {
 
     private func go(_ n: Int) {
         guard n != current else { return }
-        if let c = current, abs(n - c) == 1 {
-            withAnimation(.easeInOut(duration: 0.35)) { current = n }
+        if let c = current, abs(n - c) == 1, !reduceMotion {
+            withAnimation(.smooth(duration: 0.35)) { current = n }
         } else {
             current = n
         }
@@ -1826,7 +1828,11 @@ struct ShortWatchView: View {
     /// 一集放完：翻到下一集；最后一集就停在「全剧终」
     private func advance(after n: Int) {
         guard let next = nextEpisode(after: n) else { return }
-        withAnimation(.easeInOut(duration: 0.4)) { current = next }
+        if reduceMotion {
+            current = next
+        } else {
+            withAnimation(.smooth(duration: 0.4)) { current = next }
+        }
     }
 
     // MARK: 画面
@@ -1855,6 +1861,7 @@ struct ShortWatchView: View {
                     .frame(maxHeight: .infinity, alignment: .top)
                     .allowsHitTesting(false)
                 centerState
+                    .animation(.snappy(duration: 0.2), value: isCurrent ? playback.state : ShortPlayback.State.idle)
                 controls(ins: ins, wide: wide, rail: rail)
                 railColumn(ins: ins, rail: rail)
                 if isCurrent, !chromeShown { thinProgress(width: size.width, ins: ins) }
@@ -1886,8 +1893,9 @@ struct ShortWatchView: View {
         .scrollIndicators(.hidden)
         .contentMargins(0, for: .scrollContent)
         .ignoresSafeArea()
-        .onChange(of: current) { _, n in
+        .onChange(of: current) { old, n in
             guard let n else { return }
+            if old != nil { Haptics.selection() }
             open(n)
             showChrome()
         }
@@ -1930,6 +1938,7 @@ struct ShortWatchView: View {
                     .foregroundStyle(.white.opacity(0.9))
                     .shadow(color: .black.opacity(0.5), radius: 12)
                     .allowsHitTesting(false)
+                    .transition(reduceMotion ? AnyTransition.opacity : AnyTransition.opacity.combined(with: .scale(scale: 0.8)))
             case .failed(let msg):
                 failure(msg) { playback.retry() }
             case .ended where nextEpisode(after: playback.episode) == nil:
@@ -1937,7 +1946,7 @@ struct ShortWatchView: View {
                     Text("全剧终").font(ShortStyle.title(26, relativeTo: .title2)).foregroundStyle(.white)
                     Text(drama.title).font(ShortStyle.text(14, relativeTo: .subheadline)).foregroundStyle(DSInk.secondary).multilineTextAlignment(.center)
                     HStack(spacing: 12) {
-                        if let first = episodes.first?.n { Button("从第 1 集重看") { go(first) }.buttonStyle(.bordered) }
+                        if let first = episodes.first?.n { Button("从第 1 集看") { go(first) }.buttonStyle(.bordered) }
                         Button("返回") { dismiss() }.buttonStyle(.bordered)
                     }
                     .tint(.white)
@@ -2088,7 +2097,8 @@ struct ShortWatchView: View {
         let fav = store.isFavorite(target.platform, target.drama.id)
         return VStack(spacing: 16) {
             railButton(fav ? "rectangle.stack.fill" : "rectangle.stack", fav ? "已收藏" : "收藏", tint: .white) {
-                store.toggleFavorite(target.platform, drama)
+                Haptics.selection()
+                withAnimation(.snappy) { store.toggleFavorite(target.platform, drama) }
             }
             Menu {
                 ForEach([0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { (s: Double) in
@@ -2113,7 +2123,7 @@ struct ShortWatchView: View {
                 railButton("translate", playback.translating && on ? "翻译中" : "翻译", tint: on ? .white : DSInk.tertiary) {
                     store.setTranslateSubs(store.translationBlocked ? true : !store.translateSubs)
                 }
-                .accessibilityLabel(on ? "翻译字幕：开" : store.translateSubs ? "翻译字幕：这次翻不了，点一下再试" : "翻译字幕：关，现在是原文")
+                .accessibilityLabel(on ? "翻译字幕：开" : store.translateSubs ? "翻译字幕：暂时无法翻译，轻点重试" : "翻译字幕：关")
             }
         }
     }
@@ -2134,6 +2144,7 @@ struct ShortWatchView: View {
     private func railLabel(_ icon: String, _ label: String, tint: Color) -> some View {
         VStack(spacing: 4) {
             Image(systemName: icon)
+                .contentTransition(.symbolEffect(.replace))
                 .font(.system(size: 20, weight: .semibold))
                 .foregroundStyle(tint)
                 .frame(width: 44, height: 44)
