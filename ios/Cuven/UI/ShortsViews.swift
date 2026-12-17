@@ -1558,10 +1558,12 @@ struct ShortsSavedView: View {
 
     private func remove(_ slot: ShortFlowSlot) {
         guard case .drama(let d, let p, _, _) = slot else { return }
-        if kind == .favorites {
-            store.toggleFavorite(p, d)
-        } else if let r = store.history.first(where: { $0.platform == p && $0.drama == d.id }) {
-            store.removeHistory(r)
+        withAnimation(.smooth) {
+            if kind == .favorites {
+                store.toggleFavorite(p, d)
+            } else if let r = store.history.first(where: { $0.platform == p && $0.drama == d.id }) {
+                store.removeHistory(r)
+            }
         }
     }
 }
