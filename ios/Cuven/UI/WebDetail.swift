@@ -69,11 +69,15 @@ struct MovieDetailView: View {
     @State private var precacheAlert: PrecacheAlert?
     /// 「侧边一列」时弧形菜单的「+」顶替「…」：那一格在屏幕上的框（DetailArcAnchor）
     @State private var arcAnchor = DetailArcAnchor()
+    /// 这一部有没有进度（卡顿）：由 DetailResumeWatch 那一小块读播放进度、只在有 / 没有翻转时写进来。
+    /// 以前在 body 里直接读 playback：放片时进度每 5 秒写一次（画中画、Duo 半折、播放器盖在详情页上），整页跟着重算。
+    /// nil 是第一帧还没写进来：这一帧照旧直接读一次，不先闪一下「播放」再换成「继续播放」
+    @State private var hasResume: Bool?
 
     var body: some View {
         let meta = full ?? model.meta(video)
         // C89：「播放」自己接着上次的地方放，不问；从头看放进「…」菜单
-        let resume = model.playback.resumePosition(video.path) != nil
+        let resume = hasResume ?? (model.playback.resumePosition(video.path) != nil)
 
         DetailScaffold(
             title: model.title(video),
@@ -82,7 +86,7 @@ struct MovieDetailView: View {
             playTitle: resume ? "继续播放" : "播放",
             playID: "detail-play",
             onPlay: { play(meta) },
-            onRestart: restartAction(meta),
+            onRestart: restartAction(meta, resume: resume),
             genres: meta?.genres ?? [],
             overview: meta?.overview,
             director: meta?.director,
@@ -103,7 +107,8 @@ struct MovieDetailView: View {
         // 「下载」「分享」：别的 iPhone、iPad 在右上角。iPhone Duo「侧边一列」的形态里系统把返回、下载、分享竖着排进那一列，
         // 下载 / 分享那一组压到了底下的导航胶囊上（用户截图）：这时导航栏整个收起，换成一颗展开成弧形菜单的「+」（DetailArcMenuLayer）
         .modifier(MovieDetailChrome(video: video, title: model.title(video), runtime: meta?.runtime, tmdbID: meta?.id, column: column,
-                                    alert: $precacheAlert, anchor: arcAnchor, onRestart: restartAction(meta)))
+                                    alert: $precacheAlert, anchor: arcAnchor, onRestart: restartAction(meta, resume: resume)))
+        .background { DetailResumeWatch(path: video.path, hasResume: $hasResume) }
         .alert(precacheAlert?.title ?? "", isPresented: Binding(get: { precacheAlert != nil }, set: { if !$0 { precacheAlert = nil } }),
                presenting: precacheAlert) { _ in
             Button("好", role: .cancel) {}
@@ -245,8 +250,8 @@ struct MovieDetailView: View {
     }
 
     /// 「从头播放」：只在有进度时出现。先清掉这部的进度，播放器就从头开始
-    private func restartAction(_ meta: Meta?) -> (() -> Void)? {
-        guard model.playback.resumePosition(video.path) != nil else { return nil }
+    private func restartAction(_ meta: Meta?, resume: Bool) -> (() -> Void)? {
+        guard resume else { return nil }
         let path = video.path
         return {
             model.playback.finish(path)
@@ -258,6 +263,22 @@ struct MovieDetailView: View {
         PlayerCoordinator.shared.play(PlayRequest(path: video.path, name: video.name, title: model.title(video),
                                                   subtitle: model.year(video).map { String($0) },
                                                   artwork: atv?.background ?? model.backgroundArtString(video) ?? meta?.poster), model: model)
+    }
+}
+
+/// 只读这一部有没有进度的一小块（卡顿）：播放进度每 5 秒写一次时只有它重算，有 / 没有翻转了才写回详情页
+private struct DetailResumeWatch: View {
+    @Environment(AppModel.self) private var model
+    let path: String
+    @Binding var hasResume: Bool?
+
+    var body: some View {
+        let r = model.playback.resumePosition(path) != nil
+        Color.clear
+            .onChange(of: r, initial: true) { _, v in
+                if hasResume != v { hasResume = v }
+            }
+            .accessibilityHidden(true)
     }
 }
 
@@ -275,6 +296,9 @@ struct SeriesDetailView: View {
     @State private var atv: AtvLookup?
     /// 头部的画面和字标：定下来就不再换（换季也不换：同一部剧）
     @State private var art: DetailArt?
+    /// 下一集放哪一集、按钮怎么写、有没有进度（卡顿）：由 SeriesNextWatch 那一小块读播放进度，只在结果变了时写进来。
+    /// 以前在整页的 body 里读：放片时进度每 5 秒写一次，整页（连同每张分集卡）跟着重算
+    @State private var nextUp: SeriesNextUp?
 
     private var current: Series { picked ?? series }
 
@@ -297,7 +321,7 @@ struct SeriesDetailView: View {
 
     var body: some View {
         let meta = model.seriesMetas[current.path]
-        let next = nextEpisode()
+        let next = resolvedNext()
         let fallbackArt = atv?.background ?? meta?.backdrop
 
         DetailScaffold(
@@ -321,6 +345,9 @@ struct SeriesDetailView: View {
             stills: DetailText.stills(meta)
         ) { m in
             episodes(m, fallbackArt: fallbackArt)
+        }
+        .background {
+            SeriesNextWatch(files: files, seriesPath: current.path, value: $nextUp)
         }
         .task(id: current.path) { await load() }
         .task(id: current.path) {
@@ -401,64 +428,14 @@ struct SeriesDetailView: View {
                 let long = files.filter { !(($0.ep.flatMap { info[$0]?.overview }) ?? "").isEmpty }.count * 2 >= files.count
                 DSShelf(metrics: m) {
                     ForEach(Array(files.enumerated()), id: \.element.id) { i, f in
-                        episodeCard(f, index: i, metrics: m, fallbackArt: fallbackArt, long: long)
+                        SeriesEpisodeCard(file: f, ep: f.ep.flatMap { info[$0] }, fallbackArt: fallbackArt, long: long,
+                                          metrics: m, play: { play(index: i) })
                     }
                 }
             }
         }
         // 占位卡换成真的分集卡（换季时再换回占位卡）：淡过去，不是一下子换掉
         .animation(DSMotion.fade, value: files.isEmpty)
-    }
-
-    /// 一集：16:9 剧照，字压在底部的渐进式模糊上（Apple TV 的分集卡）：「第 1 集 · 集名」和「▶ 45 分钟」；
-    /// 看到一半是「▶ ▬▬ 剩余 12 分钟」，看完的写「已看」（F36：状态不只靠颜色）。点一下就放这一集（C88）；
-    /// 右下的「•••」和长按是同一份菜单，长按的预览是这一集的整段简介（C21）
-    private func episodeCard(_ f: EpisodeFile, index i: Int, metrics m: DSMetrics, fallbackArt: String?, long: Bool) -> some View {
-        let ep = f.ep.flatMap { info[$0] }
-        let entry = model.playback.entry(f.path)
-        let fraction = entry?.fraction ?? 0
-        let done = fraction >= 0.9
-        let partial = !done && model.playback.resumePosition(f.path) != nil
-        let art = TMDBImage.url(ep?.still ?? fallbackArt, "w780")
-        let runtime = Format.runtime(ep?.runtime)
-        let detail: String
-        if done {
-            detail = DetailText.line([runtime, "已看"])
-        } else if partial, let e = entry {
-            detail = "剩余 " + Format.runtime(max(1, Int((e.remaining / 60).rounded())))
-        } else {
-            detail = runtime
-        }
-        // 长文案：上面一行「第 2 集」、标题只写集名（没有集名就写「第 2 集」、上面那行不写），下面两行简介（用户要求折起来，整段在长按的预览里）
-        let name = Self.episodeName(ep)
-        return DSMediaCard(art: art,
-                           title: long ? (name ?? Self.badge(f)) : Self.episodeTitle(f, ep),
-                           detail: detail,
-                           progress: partial ? fraction : nil,
-                           tall: long,
-                           kicker: long && name != nil ? Self.badge(f) : nil,
-                           overview: long ? ep?.overview : nil,
-                           metrics: m, identifier: "episode-card",
-                           action: { play(index: i) }) {
-            episodeMenu(f, index: i, done: done, partial: partial)
-        }
-        .contextMenu {
-            episodeMenu(f, index: i, done: done, partial: partial)
-        } preview: {
-            DetailEpisodePreview(art: art, kicker: DetailText.line([Self.badge(f), runtime]),
-                                 title: Self.episodeName(ep) ?? Self.badge(f), overview: ep?.overview)
-        }
-    }
-
-    /// 一集的菜单（「•••」和长按共用）：播放 / 继续播放 / 重看，有进度时「从头播放」（C45）
-    @ViewBuilder private func episodeMenu(_ f: EpisodeFile, index i: Int, done: Bool, partial: Bool) -> some View {
-        Button(done ? "重看这一集" : (partial ? "继续播放" : "播放这一集"), systemImage: "play.fill") { play(index: i) }
-        if partial {
-            Button("从头播放", systemImage: "arrow.counterclockwise") {
-                model.playback.finish(f.path)
-                play(index: i)
-            }
-        }
     }
 
     /// 季：分区标题右边一个系统菜单（C45：用来挑一个值的控件是菜单；C31：当前那一季打勾）
@@ -525,26 +502,41 @@ struct SeriesDetailView: View {
     }
 
     /// 网页版 tvNextEp：没看过是第 1 集；看过就接着下一集（这一集没看完就还是这一集）；看到最后一集是「重看」
-    private func nextEpisode() -> (file: EpisodeFile, label: String)? {
+    fileprivate static func nextUp(files: [EpisodeFile], playback: PlaybackStore, seriesPath: String) -> SeriesNextUp? {
         guard let first = files.first else { return nil }
-        guard let last = model.playback.lastEpisode(of: current.path),
-              let i = files.firstIndex(where: { $0.path == last.path }) else {
-            return (first, "播放第 \(first.ep ?? 1) 集")
+        let pick: (EpisodeFile, String)
+        if let last = playback.lastEpisode(of: seriesPath), let i = files.firstIndex(where: { $0.path == last.path }) {
+            let f = files[i]
+            if last.fraction < 0.9 { pick = (f, "继续播放第 \(f.ep ?? i + 1) 集") }
+            else if i + 1 < files.count { let n = files[i + 1]; pick = (n, "播放第 \(n.ep ?? i + 2) 集") }
+            else { pick = (f, "重看第 \(f.ep ?? i + 1) 集") }
+        } else {
+            pick = (first, "播放第 \(first.ep ?? 1) 集")
         }
-        let f = files[i]
-        if last.fraction < 0.9 { return (f, "继续播放第 \(f.ep ?? i + 1) 集") }
-        if i + 1 < files.count { let n = files[i + 1]; return (n, "播放第 \(n.ep ?? i + 2) 集") }
-        return (f, "重看第 \(f.ep ?? i + 1) 集")
+        return SeriesNextUp(path: pick.0.path, label: pick.1, resumable: playback.resumePosition(pick.0.path) != nil)
     }
 
-    private func playLabel(_ next: (file: EpisodeFile, label: String)?) -> String {
+    /// 这一帧用的下一集：那一小块写进来的结果对得上现在这一季的分集就用它；还没写进来（第一帧）、
+    /// 或者刚换季还是上一季的，就照旧直接算一次（这一次读进度，下一帧那一小块接手）
+    private func resolvedNext() -> (file: EpisodeFile, label: String, resumable: Bool)? {
+        let up: SeriesNextUp?
+        if let n = nextUp, files.contains(where: { $0.path == n.path }) {
+            up = n
+        } else {
+            up = Self.nextUp(files: files, playback: model.playback, seriesPath: current.path)
+        }
+        guard let up, let f = files.first(where: { $0.path == up.path }) else { return nil }
+        return (f, up.label, up.resumable)
+    }
+
+    private func playLabel(_ next: (file: EpisodeFile, label: String, resumable: Bool)?) -> String {
         if let next { return next.label }
         return loading ? "播放第 1 集" : "没有可播放的剧集"
     }
 
     /// 「从头播放」：要放的那一集有进度时才有，清掉它的进度再放
-    private func restartAction(_ next: (file: EpisodeFile, label: String)?) -> (() -> Void)? {
-        guard let next, model.playback.resumePosition(next.file.path) != nil,
+    private func restartAction(_ next: (file: EpisodeFile, label: String, resumable: Bool)?) -> (() -> Void)? {
+        guard let next, next.resumable,
               let i = files.firstIndex(of: next.file) else { return nil }
         let path = next.file.path
         return {
@@ -642,6 +634,92 @@ struct SeriesDetailView: View {
     }
 }
 
+/// 剧集「播放」那一格要的：放哪一集、按钮怎么写、那一集有没有进度（有才有「从头播放」）
+fileprivate struct SeriesNextUp: Equatable {
+    var path: String
+    var label: String
+    var resumable: Bool
+}
+
+/// 只读播放进度的一小块（卡顿）：进度每 5 秒写一次时只有它重算，算出来的下一集变了才写回剧集页
+private struct SeriesNextWatch: View {
+    @Environment(AppModel.self) private var model
+    let files: [EpisodeFile]
+    let seriesPath: String
+    @Binding var value: SeriesNextUp?
+
+    var body: some View {
+        let up = SeriesDetailView.nextUp(files: files, playback: model.playback, seriesPath: seriesPath)
+        Color.clear
+            .onChange(of: up, initial: true) { _, v in
+                if value != v { value = v }
+            }
+            .accessibilityHidden(true)
+    }
+}
+
+/// 一集：16:9 剧照，字压在底部的渐进式模糊上（Apple TV 的分集卡）：「第 1 集 · 集名」和「▶ 45 分钟」；
+/// 看到一半是「▶ ▬▬ 剩余 12 分钟」，看完的写「已看」（F36：状态不只靠颜色）。点一下就放这一集（C88）；
+/// 右下的「•••」和长按是同一份菜单，长按的预览是这一集的整段简介（C21）。
+/// 单独一个视图（卡顿）：这一集的进度只让这一张卡重算，不再连带整页
+private struct SeriesEpisodeCard: View {
+    @Environment(AppModel.self) private var model
+    let file: EpisodeFile
+    let ep: SeasonEpisode?
+    let fallbackArt: String?
+    let long: Bool
+    let metrics: DSMetrics
+    let play: () -> Void
+
+    var body: some View {
+        let f = file
+        let entry = model.playback.entry(f.path)
+        let fraction = entry?.fraction ?? 0
+        let done = fraction >= 0.9
+        let partial = !done && model.playback.resumePosition(f.path) != nil
+        let art = TMDBImage.url(ep?.still ?? fallbackArt, "w780")
+        let runtime = Format.runtime(ep?.runtime)
+        let detail: String
+        if done {
+            detail = DetailText.line([runtime, "已看"])
+        } else if partial, let e = entry {
+            detail = "剩余 " + Format.runtime(max(1, Int((e.remaining / 60).rounded())))
+        } else {
+            detail = runtime
+        }
+        // 长文案：上面一行「第 2 集」、标题只写集名（没有集名就写「第 2 集」、上面那行不写），下面两行简介（用户要求折起来，整段在长按的预览里）
+        let name = SeriesDetailView.episodeName(ep)
+        return DSMediaCard(art: art,
+                           title: long ? (name ?? SeriesDetailView.badge(f)) : SeriesDetailView.episodeTitle(f, ep),
+                           detail: detail,
+                           progress: partial ? fraction : nil,
+                           tall: long,
+                           kicker: long && name != nil ? SeriesDetailView.badge(f) : nil,
+                           overview: long ? ep?.overview : nil,
+                           metrics: metrics, identifier: "episode-card",
+                           action: play) {
+            menu(done: done, partial: partial)
+        }
+        .contextMenu {
+            menu(done: done, partial: partial)
+        } preview: {
+            DetailEpisodePreview(art: art, kicker: DetailText.line([SeriesDetailView.badge(f), runtime]),
+                                 title: SeriesDetailView.episodeName(ep) ?? SeriesDetailView.badge(f), overview: ep?.overview)
+        }
+    }
+
+    /// 一集的菜单（「•••」和长按共用）：播放 / 继续播放 / 重看，有进度时「从头播放」（C45）
+    @ViewBuilder private func menu(done: Bool, partial: Bool) -> some View {
+        Button(done ? "重看这一集" : (partial ? "继续播放" : "播放这一集"), systemImage: "play.fill", action: play)
+        if partial {
+            Button("从头播放", systemImage: "arrow.counterclockwise") {
+                model.playback.finish(file.path)
+                play()
+            }
+        }
+    }
+}
+
 // MARK: - 骨架（电影、剧集共用）
 
 /// 「信息」里的一行：左边灰色的项，右边白色的值
@@ -666,6 +744,8 @@ struct DetailArt: Equatable {
 }
 
 struct DetailScaffold<Episodes: View>: View {
+    /// 只在演员长按菜单的动作里用（换到搜索）：body 里不读它，不因片库变化重算
+    @Environment(AppModel.self) private var model
     let title: String
     /// 头部的画面和字标；nil 是还没定（只有底色，字标那一格空着，定了再模糊淡入）
     let art: DetailArt?
@@ -1211,6 +1291,12 @@ struct DetailScaffold<Episodes: View>: View {
                     }
                     // iPad 指针：悬停时整个人（照片 + 名字）浮起一点
                     .hoverEffect(.lift)
+                    // 长按 / 右键（HIG：常用的下一步放进菜单）：在片库中搜这一位，和演员页的放大镜同一件事
+                    .contextMenu {
+                        if !c.name.isEmpty {
+                            Button("在片库中搜索", systemImage: "magnifyingglass") { model.searchRequest = c.name }
+                        }
+                    }
                     .accessibilityIdentifier("cast-card")
                 }
             }

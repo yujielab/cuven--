@@ -118,14 +118,20 @@ private struct PointerLift: ViewModifier {
 /// 全 App 的动效令牌（docs/ios-design.md「动效规范」）：按压、切换、出现 / 消散、大块进出、淡入淡出各一种，
 /// 新写的动效都从这里取，同一类东西动起来是同一个手感；「减弱动态效果」打开时换成短淡入（F59）
 enum DSMotion {
+    // 下面四种在「减弱动态效果」打开时自己换成短淡入（读系统设置），调用处不用再包 adapt：
+    // 以前有几页直接拿它们做位移、缩放，打开了这个设置照样弹
     /// 按下去略缩略暗、松手带弹性回来（卡片、按钮、标题链接）
-    static let press = Animation.spring(response: 0.28, dampingFraction: 0.68)
+    static var press: Animation { reduced(.spring(response: 0.28, dampingFraction: 0.68)) }
     /// 小切换：开关、符号替换、选中的那块滑过去
-    static let snap = Animation.snappy(duration: 0.26)
+    static var snap: Animation { reduced(.snappy(duration: 0.26)) }
     /// 出现 / 消散：从略小、略糊里弹出来
-    static let appear = Animation.spring(response: 0.5, dampingFraction: 0.86)
+    static var appear: Animation { reduced(.spring(response: 0.5, dampingFraction: 0.86)) }
     /// 大块进出：钉住的条、弹层里的整页、名字和主按钮
-    static let hero = Animation.spring(response: 0.6, dampingFraction: 0.82)
+    static var hero: Animation { reduced(.spring(response: 0.6, dampingFraction: 0.82)) }
+
+    private static func reduced(_ a: Animation) -> Animation {
+        UIAccessibility.isReduceMotionEnabled ? .easeInOut(duration: 0.2) : a
+    }
     /// 颜色和画面的淡入淡出（取色、预告片出画面）
     static let fade = Animation.easeInOut(duration: 0.4)
 
