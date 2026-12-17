@@ -344,6 +344,19 @@ struct FolderCache: Codable {
     var folders: [LibraryFolder]
 }
 
+/// 启动时并行读本地缓存的结果：每一格只由一条线程写一次，写完（concurrentPerform 返回）才在主线程上读
+private final class RestoreSlots: @unchecked Sendable {
+    var videos: [Video]?
+    var metas: [String: Meta]?
+    var hidden: [String]?
+    var series: [Series]?
+    var seriesMetas: [String: Meta]?
+    var heroes: [Hero]?
+    var folders: FolderCache?
+    var atvArt: AtvArtCache?
+    var trailers: TrailerIndex?
+}
+
 /// 资料库要的：每部电影有没有 Apple TV 预告片（和详情页同一次查询），查过的时间也记下来，第二次打开直接知道
 struct TrailerIndex: Codable {
     var known: [String: Bool] = [:]
@@ -443,17 +456,32 @@ final class AppModel {
 
     private func restore() {
         let t0 = Date()
-        if let v = DiskCache.load([Video].self, "library.json") { videos = v }
-        if let m = DiskCache.load([String: Meta].self, "metas.json") { metas = m }
-        if let h = DiskCache.load([String].self, "hidden.json") { hidden = Set(h) }
-        if let s = DiskCache.load([Series].self, "series.json") { series = s }
-        if let sm = DiskCache.load([String: Meta].self, "series-metas.json") { seriesMetas = sm }
-        if let he = DiskCache.load([Hero].self, "heroes.json") { heroes = he }
-        if let f = DiskCache.load(FolderCache.self, "folders.json") { folders = f.folders; libraryRoot = f.root }
-        if let a = DiskCache.load(AtvArtCache.self, "atv-art.json") {
+        // 九个文件同时读、同时解（启动时第一帧在等这里：以前一个接一个，花的是加起来的时间，现在是最慢那一个的）
+        let r = RestoreSlots()
+        DispatchQueue.concurrentPerform(iterations: 9) { i in
+            switch i {
+            case 0: r.videos = DiskCache.load([Video].self, "library.json")
+            case 1: r.metas = DiskCache.load([String: Meta].self, "metas.json")
+            case 2: r.hidden = DiskCache.load([String].self, "hidden.json")
+            case 3: r.series = DiskCache.load([Series].self, "series.json")
+            case 4: r.seriesMetas = DiskCache.load([String: Meta].self, "series-metas.json")
+            case 5: r.heroes = DiskCache.load([Hero].self, "heroes.json")
+            case 6: r.folders = DiskCache.load(FolderCache.self, "folders.json")
+            case 7: r.atvArt = DiskCache.load(AtvArtCache.self, "atv-art.json")
+            default: r.trailers = DiskCache.load(TrailerIndex.self, "trailer-index.json")
+            }
+        }
+        if let v = r.videos { videos = v }
+        if let m = r.metas { metas = m }
+        if let h = r.hidden { hidden = Set(h) }
+        if let s = r.series { series = s }
+        if let sm = r.seriesMetas { seriesMetas = sm }
+        if let he = r.heroes { heroes = he }
+        if let f = r.folders { folders = f.folders; libraryRoot = f.root }
+        if let a = r.atvArt {
             atvArtIndex = a.items; atvArtStamps = a.stamps; atvArtMisses = a.misses
         }
-        if let t = DiskCache.load(TrailerIndex.self, "trailer-index.json") {
+        if let t = r.trailers {
             trailerKnown = t.known; trailerStamps = t.stamps
         }
         metaReady = !metas.isEmpty
@@ -2032,9 +2060,10 @@ final class AppModel {
         Precache.shared.verify()
     }
 
-    /// 缓存一共占了多少：和 clearCaches 清的是同三样
+    /// 缓存一共占了多少：和 clearCaches 清的是同几样
     static var cacheUsage: Int64 {
         DiskCache.size() + Int64(URLCache.shared.currentDiskUsage) + ImagePipeline.shared.diskUsage
+            + Int64(APIClient.shared.session.configuration.urlCache?.currentDiskUsage ?? 0)
     }
 }
 
