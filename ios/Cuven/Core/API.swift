@@ -18,15 +18,24 @@ enum FriendlyError {
         let e = error as NSError
         if e.domain == NSURLErrorDomain {
             switch e.code {
-            case NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost, NSURLErrorDataNotAllowed:
+            case NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost, NSURLErrorDataNotAllowed,
+                 NSURLErrorInternationalRoamingOff, NSURLErrorCallIsActive:
                 return "未接入互联网。请检查网络连接后重试。"
             case NSURLErrorTimedOut:
                 return "连接超时。请稍后再试。"
             case NSURLErrorCannotFindHost, NSURLErrorCannotConnectToHost, NSURLErrorDNSLookupFailed:
                 return "无法连接服务器。请稍后再试。"
+            // 连上了要先登录的 Wi‑Fi（酒店、机场）时常见：证书对不上
+            case NSURLErrorSecureConnectionFailed, NSURLErrorServerCertificateUntrusted, NSURLErrorServerCertificateHasBadDate,
+                 NSURLErrorServerCertificateNotYetValid, NSURLErrorServerCertificateHasUnknownRoot:
+                return "无法安全连接服务器。如果正在使用公共 Wi‑Fi，请先完成登录后重试。"
             default:
                 break
             }
+        }
+        // 服务器出错（5xx 等）：「服务暂时不可用。请稍后再试。」
+        if let api = error as? APIError, case .http(let code, _) = api, code >= 500 {
+            return api.errorDescription ?? "请稍后再试。"
         }
         return "请稍后再试。"
     }
@@ -52,12 +61,17 @@ final class APIClient: @unchecked Sendable {
 
     /// 拼 URL。查询值里的「+」要转成 %2B：后端按 URLSearchParams 解，裸的 + 会被当成空格
     func url(_ path: String, _ query: [(String, String)] = [], base: String = APIClient.base) -> URL {
-        var comps = URLComponents(string: base + path)!
+        // 路径里有空格、中文等没编码的字（扩展名、入口地址异常时）也不崩：先原样拼，拼不出来再按路径规则编码一遍
+        let raw = base + path
+        guard var comps = URLComponents(string: raw)
+                ?? raw.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed).flatMap({ URLComponents(string: $0) }) else {
+            return URL(string: APIClient.base)!
+        }
         if !query.isEmpty {
             comps.queryItems = query.map { URLQueryItem(name: $0.0, value: $0.1) }
             comps.percentEncodedQuery = comps.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         }
-        return comps.url!
+        return comps.url ?? URL(string: APIClient.base)!
     }
 
     private func check(_ resp: URLResponse, _ data: Data) throws {

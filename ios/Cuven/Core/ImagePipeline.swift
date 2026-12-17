@@ -105,12 +105,23 @@ actor ImagePipeline {
         guard effect != .none else { return await image(url, maxPixel: maxPixel) }
         let key = Self.key(url, maxPixel, effect)
         if let hit = memory.object(forKey: key) { return hit }
-        guard let base = await image(url, maxPixel: maxPixel) else { return nil }
-        let out = await Task.detached(priority: .userInitiated) { ImageEffects.apply(effect, to: base) }.value ?? base
+        // 同一张卡同时出现在两处（两排里都有这一部）：只糊一次，后到的等前面那一份
+        if let t = effectInflight[key as String] { return await t.value }
+        let task = Task<UIImage?, Never> {
+            guard let base = await self.image(url, maxPixel: maxPixel) else { return nil }
+            return await Task.detached(priority: .userInitiated) { ImageEffects.apply(effect, to: base) }.value ?? base
+        }
+        effectInflight[key as String] = task
+        let out = await task.value
+        effectInflight[key as String] = nil
+        guard let out else { return nil }
         let cost = Int(out.size.width * out.size.height * out.scale * out.scale * 4)
         memory.setObject(out, forKey: key, cost: cost)
         return out
     }
+
+    /// 正在做的处理（按「地址 + 尺寸 + 处理」）
+    private var effectInflight: [String: Task<UIImage?, Never>] = [:]
 
     /// 字标按这个尺寸取（最长边 900 像素：详情页最大的字标 320 点宽，3 倍屏下也够）
     static let logoPixel: CGFloat = 900
@@ -534,7 +545,7 @@ struct RemoteImageChain: View {
 final class LogoTone {
     static let shared = LogoTone()
     private var known: [String: Bool] = [:]
-    private var pending: [String: Task<Bool, Never>] = [:]
+    private var pending: [String: Task<Bool?, Never>] = [:]
     private let key = "logo_tone_v1"
 
     init() {
@@ -551,14 +562,16 @@ final class LogoTone {
     func isDark(_ url: URL) async -> Bool {
         let k = id(url)
         if let v = known[k] { return v }
-        if let t = pending[k] { return await t.value }
-        let t = Task<Bool, Never> {
-            guard let data = await ImagePipeline.shared.data(url) else { return false }
+        if let t = pending[k] { return await t.value ?? false }
+        // 取不到字节（断网、超时）：这次先按浅色画，不记下来——以前也记成「浅色」还存进本机，深色字标就一直是黑的、看不见
+        let t = Task<Bool?, Never> {
+            guard let data = await ImagePipeline.shared.data(url) else { return nil }
             return await Task.detached(priority: .utility) { LogoTone.measure(data) }.value
         }
         pending[k] = t
-        let v = await t.value
+        let measured = await t.value
         pending[k] = nil
+        guard let v = measured else { return false }
         known[k] = v
         if known.count > 800 { known.removeAll() }
         saveSoon()

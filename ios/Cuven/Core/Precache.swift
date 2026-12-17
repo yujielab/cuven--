@@ -302,6 +302,10 @@ final class Precache {
     @ObservationIgnored private var relaying: [String: Set<String>] = [:]
     /// 自己取消了、系统还没交回结果的（交回来之前不再排，免得同一个文件排两遍）
     @ObservationIgnored private var cancelling: [String: Set<String>] = [:]
+    /// pump 里签名过期、正在换新签名的（只换一次）
+    @ObservationIgnored private var resigning = Set<String>()
+    /// 上次看可用空间的时候（每下完一个文件都要看：问系统要可用空间不便宜，几秒看一次就够）
+    @ObservationIgnored private var spaceCheckedAt: Date?
     /// 正在重新签名的（代理那边几个请求同时撞上过期时只签一次）
     @ObservationIgnored private var renewing: [String: Task<URL?, Never>] = [:]
 
@@ -857,9 +861,13 @@ final class Precache {
                 continue
             }
             guard let base = bases[it.id]?.url, Date().timeIntervalSince(bases[it.id]?.at ?? .distantPast) < 6 * 3600 else {
-                // 签名快过期了：先换一个再排
+                // 签名快过期了：先换一个再排（每下完一个文件都会走到这里：同一部正在换的不再另起一次，免得一下子问好几遍签名）
+                let id = it.id
+                guard resigning.insert(id).inserted else { continue }
                 Task { @MainActor in
-                    if await self.freshBase(it.id) != nil { self.pump() } else { self.waitAndRetry(it.id) }
+                    let ok = await self.freshBase(id) != nil
+                    self.resigning.remove(id)
+                    if ok { self.pump() } else { self.waitAndRetry(id) }
                 }
                 continue
             }
@@ -1097,6 +1105,8 @@ final class Precache {
 
     /// 下的过程中：可用空间掉到留着的那一截以下就都停下（「储存空间不足」）
     private func checkSpace() {
+        if let t = spaceCheckedAt, Date().timeIntervalSince(t) < 5 { return }
+        spaceCheckedAt = Date()
         let space = Self.freeSpace()
         let reserve = max(Int64(5) << 30, space.total / 10)
         guard space.total > 0, space.free < reserve else { return }

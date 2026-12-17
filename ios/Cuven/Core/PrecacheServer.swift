@@ -152,6 +152,8 @@ final class PrecacheServer: NSObject, URLSessionDataDelegate, @unchecked Sendabl
         }
 
         func resolve(size: Int64) -> (from: Int64, to: Int64)? {
+            // 空文件没有能给的字节（不然「bytes=-500」会算出 0…-1，切数据时越界）
+            guard size > 0 else { return nil }
             if let s = start {
                 let e = min(end ?? size - 1, size - 1)
                 return s <= e ? (s, e) : nil
@@ -655,7 +657,9 @@ final class PrecacheServer: NSObject, URLSessionDataDelegate, @unchecked Sendabl
         guard let range else { return send(c, data, type: type, headOnly: headOnly) }
         let size = Int64(data.count)
         guard let r = range.resolve(size: size) else { return status(c, 416, extra: "Content-Range: bytes */\(size)\r\n") }
-        let slice = data.subdata(in: Int(r.from)..<Int(r.to + 1))
+        // Data 可能是别的数据切出来的一截（下标不从 0 起）：按它自己的起点算
+        let at = data.startIndex
+        let slice = data.subdata(in: (at + Int(r.from))..<(at + Int(r.to + 1)))
         let h = "HTTP/1.1 206 Partial Content\r\nContent-Type: \(type)\r\nContent-Length: \(slice.count)\r\n"
             + "Content-Range: bytes \(r.from)-\(r.to)/\(size)\r\nAccept-Ranges: bytes\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
         c.send(content: Data(h.utf8), completion: .contentProcessed { _ in })

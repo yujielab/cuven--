@@ -11,10 +11,16 @@ enum DiskCache {
         return d
     }
 
+    /// 写盘的队列（串行）：转 JSON 也挪到这里——几千部片的资料在主线程上转一遍要几十毫秒，启动时滑动会顿一下；
+    /// 串行：同一个文件先存的先写，旧的那份不会晚到、盖掉新的
+    private static let queue = DispatchQueue(label: "us.cuven.disk-cache", qos: .utility)
+
     static func save<T: Encodable>(_ value: T, _ name: String) {
-        guard let data = try? JSONEncoder().encode(value) else { return }
         let url = dir.appendingPathComponent(name)
-        Task.detached(priority: .background) { try? data.write(to: url, options: .atomic) }
+        queue.async {
+            guard let data = try? JSONEncoder().encode(value) else { return }
+            try? data.write(to: url, options: .atomic)
+        }
     }
 
     static func load<T: Decodable>(_ type: T.Type, _ name: String) -> T? {
@@ -23,7 +29,9 @@ enum DiskCache {
     }
 
     static func clear() {
-        try? FileManager.default.removeItem(at: dir)
+        // 排在还没写完的后面：清掉以后不会又被之前排着的那一笔写回来
+        let d = dir
+        queue.sync { _ = try? FileManager.default.removeItem(at: d) }
     }
 
     static func size() -> Int64 {
@@ -454,6 +462,8 @@ final class AppModel {
     }
 
     func refreshLibrary() async {
+        // 之前没连上、页上是「重试」：按下以后先回到载入中的样子（占位卡片），不然按了像没反应
+        if case .failed = phase { phase = .loading }
         do {
             let t0 = Date()
             let lib = try await APIClient.shared.library()
@@ -479,7 +489,7 @@ final class AppModel {
             // 再去 Apple TV 对全片库的画面：放到后台，不让下拉刷新等它（一轮可能要一两分钟）
             Task { await self.loadAtvArt() }
         } catch {
-            if videos.isEmpty { phase = .failed(FriendlyError.message(error)) }
+            if videos.isEmpty { phase = .failed(FriendlyError.message(error)) } else if phase == .loading { phase = .ready }
             freezeFresh()   // 没连上：就按上次存下的片库算
         }
     }
