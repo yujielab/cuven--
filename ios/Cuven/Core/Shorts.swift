@@ -364,6 +364,9 @@ final class ShortsStore {
                 if let url = Self.cacheURL { try? FileManager.default.removeItem(at: url) }
             } else if !f.isNetwork {
                 failure = f.message
+            } else if platforms.isEmpty {
+                // 没联网、手里也没有存着的：别一直转圈，说清楚怎么办（有存着的就照旧显示存着的）
+                failure = "无法连接网络。请检查网络连接后重试。"
             }
         }
     }
