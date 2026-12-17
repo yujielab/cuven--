@@ -129,6 +129,10 @@ struct FeedbackSheet: View {
                         .shadow(color: Color.black.opacity(0.12), radius: 10, y: 4)
                 }
                 .buttonStyle(.plain)
+                .contentShape(.hoverEffect, Circle())
+                .hoverEffect(.highlight)
+                // 外接键盘：Esc 关闭
+                .keyboardShortcut(.cancelAction)
                 .disabled(phase == .sending)
                 .accessibilityLabel("关闭")
             }
@@ -228,6 +232,10 @@ struct FeedbackSheet: View {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .contentShape(.hoverEffect, Capsule())
+        .hoverEffect(.highlight)
+        // 外接键盘：⌘↩ 提交（描述框里回车是换行）
+        .keyboardShortcut(.return, modifiers: .command)
         .disabled(empty || phase != .editing)
     }
 
