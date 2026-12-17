@@ -103,6 +103,7 @@ struct ShortsGuideCard: View {
         .padding(20)
         .frame(width: w, height: 96)
         .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: DSRadius.card(w), style: .continuous))
+        .hoverEffect(.lift)
     }
 }
 
@@ -353,11 +354,13 @@ struct ShortsWaterfall: View {
         case .resume(let r):
             NavigationLink(value: Route.shortWatch(ShortWatchTarget(platform: r.platform, drama: r.asDrama))) {
                 ShortResumeCard(ref: r)
+                    .hoverEffect(.lift)
             }
             .buttonStyle(PressableStyle())
         case .drama(let d, let p, let badge, let progress):
             let link = NavigationLink(value: Route.shortWatch(ShortWatchTarget(platform: p, drama: d))) {
                 ShortFlowCard(drama: d, badge: badge, progress: progress)
+                    .hoverEffect(.lift)
             }
             .buttonStyle(PressableStyle())
             if let onRemove, let removeLabel {
@@ -938,6 +941,14 @@ struct ShortsHomeView: View {
         .refreshable {
             await store.refresh()
             await load(force: true)
+        }
+        .background {
+            ShortcutKey("刷新", "r", modifiers: .command) {
+                Task {
+                    await store.refresh()
+                    await load(force: true)
+                }
+            }
         }
     }
 
@@ -1619,6 +1630,8 @@ struct ShortEpisodeGrid: View {
                         .foregroundStyle(on ? ShortStyle.accent : (ep.ok ? (ep.n < watchedUpTo ? DSInk.secondary : Color.white) : DSInk.tertiary))
                         .frame(maxWidth: .infinity, minHeight: 44)
                         .background(on ? Color.white : Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .contentShape(.hoverEffect, RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .hoverEffect(.highlight)
                         .overlay(alignment: .topTrailing) {
                             if !ep.ok {
                                 Image(systemName: "lock.fill").font(.system(size: 9)).foregroundStyle(DSInk.tertiary).padding(5)
@@ -1713,6 +1726,11 @@ struct ShortWatchView: View {
         return episodes[(i + 1)...].first { $0.ok }?.n
     }
 
+    private func previousEpisode(before n: Int?) -> Int? {
+        guard let n, let i = episodes.firstIndex(where: { $0.n == n }) else { return nil }
+        return episodes[..<i].last { $0.ok }?.n
+    }
+
     var body: some View {
         GeometryReader { geo in
             let ins = geo.safeAreaInsets
@@ -1741,6 +1759,19 @@ struct ShortWatchView: View {
         .hidesNavChrome()
         .duoHidesTabBar()
         .persistentSystemOverlays(.hidden)
+        // iPad 外接键盘：空格 播放 / 暂停，↑ ↓ 上一集 / 下一集，Esc 返回
+        .background {
+            ZStack {
+                ShortcutKey("播放或暂停", .space) {
+                    guard isCurrent else { return }
+                    playback.togglePause()
+                    showChrome()
+                }
+                ShortcutKey("上一集", .upArrow) { if let p = previousEpisode(before: current) { go(p) } }
+                ShortcutKey("下一集", .downArrow) { if let n = nextEpisode(after: current) { go(n) } }
+                ShortcutKey("返回", .escape) { dismiss() }
+            }
+        }
         .task { await load() }
         .onDisappear {
             hideTask?.cancel()
@@ -2160,6 +2191,7 @@ struct ShortWatchView: View {
     private func railButton(_ icon: String, _ label: String, tint: Color, action: @escaping () -> Void) -> some View {
         Button(action: action) { railLabel(icon, label, tint: tint) }
             .buttonStyle(.plain)
+            .hoverEffect(.highlight)
             .accessibilityLabel(label)
     }
 
@@ -2260,5 +2292,29 @@ struct ShortWatchView: View {
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
+    }
+}
+
+/// iPad 外接键盘的快捷键：不占地方、不给旁白读的空按钮（标题会出现在按住 ⌘ 的快捷键列表里）
+private struct ShortcutKey: View {
+    let title: String
+    let key: KeyEquivalent
+    var modifiers: EventModifiers = []
+    let action: () -> Void
+
+    init(_ title: String, _ key: KeyEquivalent, modifiers: EventModifiers = [], action: @escaping () -> Void) {
+        self.title = title
+        self.key = key
+        self.modifiers = modifiers
+        self.action = action
+    }
+
+    var body: some View {
+        Button(title, action: action)
+            .keyboardShortcut(key, modifiers: modifiers)
+            .opacity(0)
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 }
