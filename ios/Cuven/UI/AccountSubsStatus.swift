@@ -93,7 +93,8 @@ struct SubsStatusRow: View {
                         Text("智能字幕")
                             .font(.body.weight(.semibold))
                             .foregroundStyle(.white)
-                            .lineLimit(1)
+                            // 大字号时胶囊不缩，标题可以折成两行，不截成「智能…」
+                            .lineLimit(2)
                         Spacer(minLength: 8)
                         Group {
                             if probe.checking {
