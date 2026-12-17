@@ -122,6 +122,10 @@ final class ParallaxVideoView: UIView {
     let playerLayer = AVPlayerLayer()
     private let metalLayer = CAMetalLayer()
     private let edges = CALayer()
+    /// 四条边向内渐进的模糊（照 visionOS 窗口的边：越靠边越糊，画面像陷在一扇有厚度的窗后面；用户要求「边缘会有纵深感的向内渐近式模糊」）。
+    /// 四块各管一条边、各带一个渐变遮罩（整块屏幕糊一遍太费，只糊边上那一条）。深度分层在着色器里自己糊，那时藏起来
+    private let edgeBlurs: [UIVisualEffectView] = (0..<4).map { _ in UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark)) }
+    private let edgeMasks: [CAGradientLayer] = (0..<4).map { _ in CAGradientLayer() }
     private var link: CADisplayLink?
     /// 显示链在跑（挂在窗口上）
     private var tracking = false
@@ -160,6 +164,16 @@ final class ParallaxVideoView: UIView {
             edges.addSublayer(g)
         }
         layer.addSublayer(edges)
+        for (blur, mask) in zip(edgeBlurs, edgeMasks) {
+            blur.isUserInteractionEnabled = false
+            // 从边上（全糊）往里淡到透明，中间多一个停顿：越靠边越糊
+            mask.colors = [UIColor.black.cgColor, UIColor.black.withAlphaComponent(0.55).cgColor, UIColor.clear.cgColor]
+            mask.locations = [0, 0.35, 1]
+            let holder = UIView()
+            holder.layer.addSublayer(mask)
+            blur.mask = holder
+            addSubview(blur)
+        }
         SpatialStatus.shared.mode = .window
     }
 
@@ -243,6 +257,7 @@ final class ParallaxVideoView: UIView {
             playerLayer.isHidden = true
             edges.isHidden = true
             CATransaction.commit()
+            for blur in edgeBlurs { blur.isHidden = true }
             playerLayer.player = nil
             SpatialStatus.shared.mode = .spatial
             Perf.log("parallax immersion live")
@@ -270,6 +285,7 @@ final class ParallaxVideoView: UIView {
         playerLayer.isHidden = false
         edges.isHidden = false
         CATransaction.commit()
+        for blur in edgeBlurs { blur.isHidden = false }
         if playerLayer.player !== player {
             playerLayer.player = player
             if wasLive, let player { PlayerVideoSurface.resync(player) }
@@ -302,6 +318,7 @@ final class ParallaxVideoView: UIView {
         metalLayer.frame = bounds
         edges.frame = bounds
         layoutEdges()
+        layoutEdgeBlur()
         apply()
         CATransaction.commit()
         if let o = window?.windowScene?.effectiveGeometry.interfaceOrientation { HeadTracker.shared.setOrientation(o) }
@@ -332,10 +349,31 @@ final class ParallaxVideoView: UIView {
         }
     }
 
-    /// 显示链的一帧：往追踪到的位置靠（时间常数 25 毫秒：摄像头 60 帧以后一步更小，少平滑一点、跟手更紧）；空间场景开着时顺手取帧、画
+    /// 四条边的模糊各放在自己那条边上：带宽是短边的 7%
+    private func layoutEdgeBlur() {
+        let b = bounds
+        let band = min(b.width, b.height) * 0.07
+        let frames = [CGRect(x: 0, y: 0, width: b.width, height: band),
+                      CGRect(x: 0, y: b.height - band, width: b.width, height: band),
+                      CGRect(x: 0, y: 0, width: band, height: b.height),
+                      CGRect(x: b.width - band, y: 0, width: band, height: b.height)]
+        let directions: [(CGPoint, CGPoint)] = [(CGPoint(x: 0.5, y: 0), CGPoint(x: 0.5, y: 1)), (CGPoint(x: 0.5, y: 1), CGPoint(x: 0.5, y: 0)),
+                                                (CGPoint(x: 0, y: 0.5), CGPoint(x: 1, y: 0.5)), (CGPoint(x: 1, y: 0.5), CGPoint(x: 0, y: 0.5))]
+        for i in 0..<4 {
+            let blur = edgeBlurs[i]
+            blur.frame = frames[i]
+            blur.mask?.frame = blur.bounds
+            edgeMasks[i].frame = blur.bounds
+            edgeMasks[i].startPoint = directions[i].0
+            edgeMasks[i].endPoint = directions[i].1
+        }
+    }
+
+    /// 显示链的一帧：往追踪到的位置靠（时间常数 15 毫秒：追踪那边已经按上屏的时刻推过了，这里只抹平 60 帧摄像头在 120 帧屏幕上的台阶；
+    /// 以前是 25 毫秒）；空间场景开着时顺手取帧、画
     fileprivate func step(_ dt: CFTimeInterval, target: CFTimeInterval, frame: CFTimeInterval) {
         let t = HeadTracker.shared
-        let k = CGFloat(1 - exp(-dt / 0.025))
+        let k = CGFloat(1 - exp(-dt / 0.015))
         // 按这一帧上屏的时刻推过的头部位置（HeadTracker：头按速度往前推、手机转到哪用陀螺仪的）；静着时的小抖动压掉
         let aim = Self.deadZone(t.predictedOffset(at: target))
         cur.x += (aim.x - cur.x) * k
@@ -355,7 +393,7 @@ final class ParallaxVideoView: UIView {
             let s = ParallaxSettings.shared
             let scale = window?.windowScene?.screen.nativeScale ?? contentScaleFactor
             r.tick(host: target, dt: dt, frame: frame, head: cur, closeness: 1 - curZ, amount: s.strength.depthAmount,
-                   debug: s.showDepth, bounds: bounds, scale: scale, gaze: t.gazeForRender())
+                   debug: s.showDepth, bounds: bounds, scale: scale, gaze: t.gazeForRender(), look: t.gazeNow())
         }
         guard !spatialLive else { return }
         CATransaction.begin()
@@ -755,6 +793,23 @@ struct ParallaxMovieScreen: View {
                     chrome.toggle()
                     if chrome { scheduleHide() }
                 }
+            // 控件后面那一条：从屏幕边往里渐进的模糊（照 visionOS / iOS 26 的边缘效果），控件像浮在画面前面，底下的字幕也更清楚。
+            // 钉在窗口的边上，不跟着控件那一层挪
+            ZStack {
+                if chrome {
+                    VStack(spacing: 0) {
+                        edgeFade(fromTop: true)
+                            .frame(height: 118)
+                        Spacer(minLength: 0)
+                        edgeFade(fromTop: false)
+                            .frame(height: 150)
+                    }
+                    .transition(.opacity)
+                }
+            }
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+            .animation(.easeInOut(duration: 0.25), value: chrome)
             // 浮在玻璃前面的一层：和画面反着挪；iPhone Duo 的摄像头那一块让开
             GeometryReader { proxy in
                 let cam = CameraClearance.insets(in: proxy)
@@ -912,6 +967,19 @@ struct ParallaxMovieScreen: View {
             .accessibilityLabel("视差设置")
         }
         .transition(.opacity)
+    }
+
+    /// 一条从边往里渐进的模糊：材质的模糊 + 渐变遮罩（边上全糊、往里淡掉），暗色
+    private func edgeFade(fromTop: Bool) -> some View {
+        Rectangle()
+            .fill(.ultraThinMaterial)
+            .environment(\.colorScheme, .dark)
+            .mask {
+                LinearGradient(stops: [.init(color: .black, location: 0),
+                                       .init(color: .black.opacity(0.55), location: 0.4),
+                                       .init(color: .clear, location: 1)],
+                               startPoint: fromTop ? .top : .bottom, endPoint: fromTop ? .bottom : .top)
+            }
     }
 
     /// 视线校准（菜单里）：先停下片子、收起控件，盖上校准页；完了接着放
