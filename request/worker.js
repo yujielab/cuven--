@@ -1,5 +1,17 @@
 /**
- * Cuven 请求添加 Worker（tj.cuven.us）v3.0
+ * Cuven 请求添加 Worker（tj.cuven.us）v3.1
+ *
+ * v3.1：共用并行预算（线上实测：批量 #19 传了 13 / 15 个文件以后只剩 2 个 4K REMUX 在传，每个约 5 MB/s 还要 3 小时；
+ *   rclone 往 Dropbox 一个文件不能多线程，每一批至少要「最大那个文件 ÷ 5 MB/s」。以前严格轮流（批量 → 单个补传 → 下一批），
+ *   VPS 能跑 16 路，大部分时间只跑 2 路）
+ *   · 预算 B = 面板的 xfers（默认 16）。用了的 = 在 copy、有作业的批量各自的 inflight（实时进度 3 分钟内、CheckFirst 核完了时 = 还在传的文件数，
+ *     最多它开批时的 xf；不然按 xf 算）+ 在跑的单个传输（文件 1 路、文件夹 4 路）
+ *   · 单个传输：批量在传时空得出它要的路数、VPS 同时传输没满就开（以前一律等批量传完）；文件夹补传在传输 914（caps 有 xf）时带 transfers: 4
+ *   · 收尾接力：一批在传、空出 relayFree（8）路以上、没有排队 / 在跑的单个传输、凑批条件照旧 → 下一批接着开，transfers = min(B, 空出的)，
+ *     记在 b.d.xf；同时最多 2 批（库里的保险改成「在 copy 的还是这一轮看到的那几批」）。什么都没在跑时空出的 = B，和以前一样
+ *   · batchStep 每轮问所有在 copy 的批量（最多 2 批）；没作业的（看门狗停掉、作业丢了）别的批在传时空出 8 路才重开
+ *   · 显示：有作业的批量成员不再写「排队」；state.batches 列出在 copy 的全部（state.batch 照旧）；slots.budget = { B, used, free }
+ *   · 批量的作业报 404（failed to open source object: Not Found）：第一次补传就从 PikPak 原生接口拿（以前第二次才换）
  *
  * v3.0：少失败、失败了能自己好，给控制台的自动处理更好用的数据（只加字段和接口，App 用的接口一个字没动）
  *   · 「整理并核对整季一直出错：directory not found」：整理、核对整季走 rclone 的原生 pikpak 后端，rclone 给 PikPak 的名字做转写
@@ -298,7 +310,7 @@
  * 控制面板接口（x-admin-key: ADMIN_KEY）：/admin/api/state · cfg · pk · links · req · add · tick
  */
 
-const VER = 'tj 3.0.1';
+const VER = 'tj 3.1';
 const MIN = 60000, HOUR = 3600000, DAY = 86400000;
 const LIMIT = {
   userActive: 50,         // 一个用户同时进行中的请求（2.6：请求中心一次能提交 50 部）
@@ -377,6 +389,11 @@ const LIMIT = {
   failedDays: 14,         // /admin/api/failed 默认看几天
   failedMax: 1000,        // /admin/api/failed 最多回几条
   reqBatch: 100,          // POST /admin/api/req 批量一次最多几条
+  /* 3.1 共用并行预算 */
+  liveFresh: 3 * MIN,     // 批量的实时进度（b.d.live）多新才信它「还剩几个文件在传」
+  relayFree: 8,           // 一批收尾时空出这么多路以上，下一批接着开（接力）
+  maxRuns: 2,             // 同时在 copy 的批量最多几批
+  dirCost: 4,             // 单个传输一个文件夹占几路（传输 914 起目录收 transfers；老版本也按 4 算，偏保守）
 };
 const ACTIVE = ['queued', 'download', 'clean', 'check', 'rename', 'ready', 'copy', 'verify', 'purge', 'release'];
 const ENDED = ['done', 'failed', 'cancelled'];
@@ -764,7 +781,7 @@ function capsOf(cfg, v, st){
   const caps = v.caps || [];
   const mismatch = !!(want && caps.includes('sub') && v.tv && v.tv !== want);
   const tfSub = want && caps.includes('sub') && !mismatch ? want : '';
-  return { known: true, batch: caps.includes('batch') && !(v.nofilter > now()), sub: tfSub && sv.stOk ? tfSub : '', tfSub,
+  return { known: true, batch: caps.includes('batch') && !(v.nofilter > now()), xf: caps.includes('xf'), sub: tfSub && sv.stOk ? tfSub : '', tfSub,
            tv: v.tv || '', core: v.core || '', nofilter: v.nofilter > now() ? v.nofilter : 0, mismatch, ...sv };
 }
 async function capsSet(c, patch){
@@ -1212,14 +1229,45 @@ async function drop(c, r, why){
 /** 这个规格在 PikPak / 传输上的一切都忘掉（试过哪些不动）。2.6 起 ready 那一步能换规格，追踪码（tag）也得忘掉，下一个规格重新加 */
 const DROP_KEYS = ['cur', 'task', 'file', 'fname', 'fkind', 'item', 'kind', 'job', 'newname', 'pmax', 'pat', 'org', 'check',
                    'busySince', 'ctries', 'rtries', 'lost', 'cb', 'cbAt', 'rb', 'rbAt', 'wait', 'vbad', 'vtries', 'fromPk', 'batch', 'sub', 'tag', 'rode',
-                   'junk', 'orgN', 'cretry', 'rre'];
+                   'junk', 'orgN', 'cretry', 'rre', 'b404'];
 function forget(r){ for (const k of DROP_KEYS) delete r.d[k]; r.bat = 0; }
 /** 资源位：PikPak 同时云下载几个、VPS 同时传几个（面板里可调）。满了就排队等，不算出错。
     批量传输在跑（2.6）：它一个作业就占着 VPS，单个传输一律等它传完（16 路并行已经把 rclone 的内存用到头了） */
-function slotFree(c, kind){
-  if (kind === 'vps' && c.slots && c.slots.batch) return false;
+function slotFree(c, kind, cost){
   const s = c.slots && c.slots[kind];
+  /* 3.1：批量在传时不再一律等它传完 —— 共用并行预算里空得出这一个要的路数（文件 1 路、文件夹 4 路），VPS 同时传输也没满，就开 */
+  if (kind === 'vps' && c.slots && c.slots.batch) return (!s || s.used < s.max) && budget(c).free >= (cost || LIMIT.dirCost);
   return !s || s.used < s.max;
+}
+/* ── 3.1 共用并行预算 ──
+   用户实测（批量 #19）：rclone 往 Dropbox 一个文件最快约 5 MB/s，一批要「最大那个文件 ÷ 5 MB/s」（80 GB 的 REMUX 约 4.4 小时）；
+   以前严格轮流（批量 → 单个补传 → 下一批），每一段都卡在自己最大的那个文件上，16 路的 VPS 大部分时间只跑 2 路。
+   现在所有传输共用一个预算 B = 面板的 xfers（默认 16；内存出事时调低它）：
+   · 在 copy、有作业的批量各占 inflight（实时进度新鲜、CheckFirst 核完了（done ≥ 1）时 = 还在传的文件数，最多它开批时的 xf；不然按 xf 算）
+   · 在跑的单个传输各占 cost（文件 1、文件夹 4）
+   · 单个传输：批量在传时空得出它的 cost 就开（slotFree）；一批收尾空出 relayFree（8）路以上、没有排队的单个传输，下一批接着开（batchGate），
+     transfers = min(B, 空出的)；同时最多 2 批。什么都没在跑时空出的 = B，和以前一样 */
+const budgetOf = (cfg) => clamp(cfg.xfers || CFG_DEF.xfers, 1, 16);
+/** 这一批开作业时给的 transfers（3.1 的 xf；2.6–3.0 开的批次只记了 xfers；都没有按现在的 B） */
+const xfOf = (c, b) => clamp(b.d.xf || b.d.xfers || budgetOf(c.cfg), 1, 16);
+const liveFresh = (b, t) => !!(b.d.live && t - (Number(b.d.live.at) || 0) < LIMIT.liveFresh);
+/** 在占着 VPS 的批量：在 copy、有作业（或者 910 说在传、作业号还没接上） */
+const holdsVps = (b) => b.stage === 'copy' && !b.ended && !!(b.d.job || b.d.running);
+/** 这一批现在占几路 */
+function inflight(c, b, t){
+  const xf = xfOf(c, b), l = b.d.live;
+  if (liveFresh(b, t) && Number(l.files) > 0 && Number(l.done) >= 1) return clamp(l.files - l.done, 0, xf);
+  return xf;
+}
+/** 单个传输占几路：文件 1，文件夹（不知道的也算）4 */
+const costOf = (r) => r.d.kind === 'file' ? 1 : LIMIT.dirCost;
+/** 预算：B、用了几路、空几路、哪几批占着（except = 不算这一批，它要重开） */
+function budget(c, except){
+  const t = now(), B = budgetOf(c.cfg), run = c.memo.copying;
+  const runs = (c.memo.runs || []).filter(b => b !== except && (!run || run.has(b.id)) && holdsVps(b));
+  let used = (c.slots && c.slots.vpsCost) || 0;
+  for (const b of runs) used += inflight(c, b, t);
+  return { B, used, free: Math.max(0, B - used), runs };
 }
 /** 作业进度：这一轮批量问过（/api/link/jobs）就用那一份，没有再单独问 */
 async function jobStatus(c, id){
@@ -1768,7 +1816,9 @@ async function stCopy(c, r){
     if (b === undefined || !run){ r.next = t + MIN; return; }
     /* 自己那一批还在 copy（不管是不是正在传的那一批：排在后面、还没开作业的也算）：接着停着 */
     if (run.has(r.d.batch)){
-      if (b && b.id !== r.d.batch) r.note = '批量 #' + r.d.batch + ' 排队：等批量 #' + b.id + ' 传完再开';
+      /* 3.1：自己那一批有作业了（接力开的第二批）就是在传，进度由 batchStep 写，不再写「排队」 */
+      const own = (c.memo.runs || []).find(x => x.id === r.d.batch);
+      if (b && b.id !== r.d.batch && !(own && holdsVps(own))) r.note = '批量 #' + r.d.batch + ' 排队：等批量 #' + b.id + ' 传完再开';
       r.next = t + LIMIT.memberPark; return;
     }
     /* 那一批已经传完了，这一条没赶上一起去核对（面板刚改过它）：去核对，对不上再单个补传 */
@@ -1778,10 +1828,11 @@ async function stCopy(c, r){
     return;
   }
   if (!r.d.job){
-    if (!slotFree(c, 'vps')){
+    if (!slotFree(c, 'vps', costOf(r))){
       r.d.wait = 'vps';
-      r.note = c.slots.batch ? '排队：批量 #' + c.slots.batch + ' 正在传，等它传完再传'
-                             : '排队：VPS 同时传输已满（' + c.slots.vps.used + ' / ' + c.slots.vps.max + '）';
+      const full = c.slots.vps.used >= c.slots.vps.max;
+      r.note = c.slots.batch && !full ? '排队：批量 #' + c.slots.batch + ' 正在传，空出的并行路数不够（空 ' + budget(c).free + ' 路，要 ' + costOf(r) + ' 路），空出来就传'
+                                      : '排队：VPS 同时传输已满（' + c.slots.vps.used + ' / ' + c.slots.vps.max + '）';
       r.next = t + 2 * MIN;
       return;
     }
@@ -1793,6 +1844,8 @@ async function stCopy(c, r){
        在跑就接上（reused），不开第二个 rclone 作业。老版本不认 retry，照旧开 */
     const body = r.d.fromPk ? { item: r.d.item, kind: r.d.kind, from: 'pikpak', sizeOnly: 1 } : { item: r.d.item, kind: r.d.kind };
     if (r.d.cretry) body.retry = 1;
+    /* 3.1：传输 914 起目录收 transfers（每路和批量一样约 24 MiB 内存）：按共用预算里它占的那几路开 */
+    if (r.d.kind !== 'file' && (await tfCaps(c)).xf) body.transfers = LIMIT.dirCost;
     let j;
     try { j = await tf(c, 'copy', withSub(r, body)); }
     catch (e){ if (transientErr(e)) r.d.cretry = 1; throw e; }      // 超时、断线、5xx：那边可能开了，下一次带 retry
@@ -1883,7 +1936,8 @@ async function stVerify(c, r){
   r.d.vbad = 0;
   r.d.vtries = (r.d.vtries || 0) + 1;
   if (r.d.vtries > LIMIT.recopyMax) return fail(r, '补传 ' + LIMIT.recopyMax + ' 次后两端还是对不上（' + what + '）', 'verify');
-  r.d.fromPk = r.d.vtries >= 2;
+  /* 3.1：批量的作业报 404（WebDAV 打不开来源：failed to open source object: Not Found）→ 第一次补传就从 PikPak 原生接口拿，不再先走一遍 WebDAV */
+  r.d.fromPk = r.d.vtries >= 2 || !!r.d.b404;
   /* 批量里对不上的（2.6）：离开那一批，走原来一个一个补传的路（那一批的作业已经传完了；别的批在传时排队等） */
   if (r.bat){ await clog(c, r.id, '离开批量 #' + r.bat + '，单个补传'); r.d.rode = r.bat; r.bat = 0; delete r.d.batch; }
   go(r, 'copy', '补传 ' + (miss + diff || '') + (miss + diff ? ' 个文件' : '缺的文件') + (r.d.fromPk ? '（改从 PikPak 原生接口）' : ''));
@@ -2121,13 +2175,13 @@ function schedule(rows){
 }
 async function loadSlots(c){
   const rows = (await (await db(c.env)).prepare("SELECT stage, data FROM tj_req WHERE stage IN ('download', 'copy')").all()).results || [];
-  let pk = 0, vps = 0;
+  let pk = 0, vps = 0, cost = 0;
   for (const x of rows){
     if (x.stage === 'download'){ pk++; continue; }
-    try { if ((JSON.parse(x.data || '{}') || {}).job) vps++; } catch {}
+    try { const dd = JSON.parse(x.data || '{}') || {}; if (dd.job){ vps++; cost += costOf({ d: dd }); } } catch {}
   }
-  /* batch = 正在传的那一批（2.6，batchStep 填）：它一个作业占着 VPS */
-  c.slots = { pk: { used: pk, max: c.cfg.pkSlots || CFG_DEF.pkSlots }, vps: { used: vps, max: c.cfg.vpsSlots || CFG_DEF.vpsSlots }, batch: 0 };
+  /* batch = 正在传的那一批（2.6，batchStep 填）：它一个作业占着 VPS。vpsCost（3.1）= 在跑的单个传输一共占几路（共用并行预算） */
+  c.slots = { pk: { used: pk, max: c.cfg.pkSlots || CFG_DEF.pkSlots }, vps: { used: vps, max: c.cfg.vpsSlots || CFG_DEF.vpsSlots }, batch: 0, vpsCost: cost };
   return c.slots;
 }
 /** 这一轮要问的东西先一次问完：批量的核对和删除（2.6）、rclone 作业（传输 / 改名）、发行检查、片库收录、新请求查重。
@@ -2535,8 +2589,33 @@ async function batchStep(c){
     await saveBatch(c, y);
   }
   if (!b || depOpenUntil(c, 'vps')) return;
-  /* 还没开成（上一轮 VPS 抖了）/ 停掉重开 / 作业丢了：同一个 key 再开 */
-  if (!b.d.job) return batchLaunch(c, b);
+  /* 3.1：在 copy 的批量每轮都问（最多 2 批；以前只问最早的那一批，后面的停着等）。有作业的先问（实时进度新了，预算才算得准），
+     再看没作业的要不要（重）开。库里万一多于 2 批（以前撞出来的）：编号小的 2 批先来，后面的等前面传完 */
+  const two = runs.slice(0, LIMIT.maxRuns).sort((x, y) => (holdsVps(y) - holdsVps(x)) || x.id - y.id);
+  for (const x of two) if (c.memo.copying.has(x.id)) await batchStepOne(c, x);
+}
+/** 一批的一轮（3.1 从 batchStep 抽出来）：没作业 → 预算够就（重）开；有作业 → 问进度、看门狗、传完了去核对 */
+async function batchStepOne(c, b){
+  const d = await db(c.env);
+  /* 还没开成（上一轮 VPS 抖了）/ 停掉重开 / 作业丢了：同一个 key 再开。
+     3.1：别的批在传时，空出 relayFree（8）路以上才开，transfers = min(B, 空出的)（它自己不在 used 里：没作业的不算）；
+     只有它自己时照旧马上开（单个传输最多占 vpsSlots × 4 路，空出的一般够；不够就按空出的开，至少 1 路）。
+     910 说在传、作业号没接上（running）的不用看预算：同一个 key 再问，不会开第二个 */
+  if (!b.d.job){
+    /* 这一轮刚有一批传完（batchDone）：下一轮再开（成员刚去核对，这一轮的预算还没重算） */
+    if (c.memo.endedNow) return;
+    if (!b.d.running){
+      const g = budget(c, b);
+      const others = g.runs.length > 0;
+      if (others && g.free < Math.min(LIMIT.relayFree, g.B)){
+        if (b.d.wait !== 'budget'){ b.d.wait = 'budget'; await saveBatch(c, b); }
+        return;
+      }
+      delete b.d.wait;
+      b.d.xf = clamp(Math.min(g.B, g.free), 1, 16);
+    }
+    return batchLaunch(c, b);
+  }
   let s;
   try { s = await tf(c, 'job', { jobid: b.d.job, detail: 1 }); }
   catch (e){
@@ -2594,7 +2673,8 @@ async function batchLaunch(c, b){
   if (b.d.tryAt && now() - b.d.tryAt < (b.d.running ? LIMIT.jobless : 70000)) return;
   b.d.tryAt = now();
   await saveBatch(c, b);
-  const xfers = clamp(c.cfg.xfers || CFG_DEF.xfers, 1, 16), checkers = clamp(c.cfg.checkers || CFG_DEF.checkers, 1, 16);
+  /* 3.1：transfers = 开批 / 重开时按共用预算定下的 xf（没定过 = 面板的 xfers） */
+  const xfers = xfOf(c, b), checkers = clamp(c.cfg.checkers || CFG_DEF.checkers, 1, 16);
   let j;
   try {
     j = await tf(c, 'batch-copy', { key: String(b.id), items: rows.map(bItem), transfers: xfers, checkers });
@@ -2631,7 +2711,7 @@ async function batchLaunch(c, b){
   const t = now(), first = !b.d.job && !b.d.started;
   /* 接上的是同一个作业：字节数接着算（看门狗不重新计时）；新开的作业从 0 算起 */
   if (!j.reused || !b.d.cbAt){ b.d.cb = 0; b.d.cbAt = t; }
-  b.d.job = j.jobid; b.d.started = b.d.started || t; b.d.xfers = xfers; b.d.checkers = checkers;
+  b.d.job = j.jobid; b.d.started = b.d.started || t; b.d.xfers = xfers; b.d.xf = xfers; b.d.checkers = checkers;
   delete b.d.err; delete b.d.errSince; delete b.d.running;
   if (j.total != null && !(b.d.total > 0)) b.d.total = Number(j.total) || 0;
   if (j.files != null && !(b.d.files > 0)) b.d.files = Number(j.files) || 0;
@@ -2665,6 +2745,7 @@ async function batchDone(c, b, s){
   for (const r of rows){
     if (r.stage === 'copy' && r.d.batch === b.id){
       delete r.d.batch; r.d.ctries = 0;
+      if (!s.success && B404.test(String(s.error || ''))) r.d.b404 = 1;
       go(r, 'verify', '批量 #' + b.id + ' 传完，等两边的列表刷新一下再核对');
       r.next = t + LIMIT.verifySettle;
       await clog(c, r.id, '批量 #' + b.id + (s.success ? ' 传完' : ' 的作业出错（' + String(s.error || '未知').slice(0, 80) + '），照样核对，缺的单个补传') + ' → 核对两端');
@@ -2673,7 +2754,7 @@ async function batchDone(c, b, s){
       await clog(c, r.id, '批量 #' + b.id + ' 传完了：这一条已经取消，不核对、不删；它传到 Dropbox 的那份留在原处（dropbox:' + autoPath(c, r) + '）');
     }
   }
-  b.d.job = 0; b.d.fin = t; b.d.ok = s.success ? 1 : 0;
+  b.d.job = 0; b.d.fin = t; b.d.ok = s.success ? 1 : 0; c.memo.endedNow = 1;
   if (!s.success) b.d.err = String(s.error || '').slice(0, 160);
   else if (b.d.total) b.d.live = { ...(b.d.live || {}), bytes: b.d.total, at: t };
   b.stage = n ? 'verify' : 'done';
@@ -2682,6 +2763,8 @@ async function batchDone(c, b, s){
   batchNext(c, b);
   await saveBatch(c, b);
 }
+/** WebDAV 打不开来源（PikPak 的 WebDAV 列表里没有 / 拿不到）：补传直接走原生 pikpak（3.1） */
+const B404 = /failed to open source object|not found|\b404\b/i;
 /** 这一批不在 copy 了（传完、退回单个传输、成员都取消了）：排在后面、也在 copy 的下一批接着占着 VPS（下一轮开它的作业），
     这一轮不凑新的一批、单个补传也接着等；一批都没有了才腾出来。以前这里直接清空，下一批还没开就又凑出一批，两个作业一起跑 */
 function batchNext(c, b){
@@ -2704,14 +2787,19 @@ async function batchGate(c){
   if (c.memo.gated || c.memo.batch === undefined) return;
   const cfg = c.cfg, smart = smartOn(cfg);
   const showErr = (e) => console.error('凑批计划：', e && e.message);     // 只是给 App 看的，算不成不耽误这一轮
+  let relay = null;
   if (c.memo.batch){
-    /* 一批在传：不开。2.9：下一批的凑批计划照样算（开批时刻不早于这一批传完：按它的剩余时间，不知道就不给。
+    /* 一批在传：3.1 起它收尾时（空出 relayFree 路以上）可以接着开下一批（relayCheck）；接不了就不开。
+       2.9：下一批的凑批计划照样算（开批时刻不早于这一批传完：按它的剩余时间，不知道就不给。
        2.9 复查：rclone 没给剩余时间、b.d.live 停在好几轮以前（VPS 熔断中、作业丢了没更新）算出来已经过了的，都是「不知道」） */
-    if (smart){
-      const b = c.memo.batch, l = b.d.live;
-      await gateShow(c, null, '批量 #' + b.id + ' 在传，传完再开下一批', l && l.eta != null ? (l.at || now()) + l.eta * 1000 : 0).catch(showErr);
+    relay = relayCheck(c);
+    if (!relay.ok){
+      if (smart){
+        const b = relay.b || c.memo.batch, l = b.d.live;
+        await gateShow(c, null, relay.why, l && l.eta != null ? (l.at || now()) + l.eta * 1000 : 0).catch(showErr);
+      }
+      return;
     }
-    return;
   }
   const d = await db(c.env), t = now();
   const all = ((await d.prepare("SELECT * FROM tj_req WHERE stage = 'ready' ORDER BY since, id LIMIT 200").all()).results || []).map(rowOf);
@@ -2728,25 +2816,30 @@ async function batchGate(c){
     c.memo.gated = 1;
     return;
   }
-  if (!caps.known || c.slots.vps.used > 0 || c.n > c.max - 3) return c.slots.vps.used > 0 ? show('单个传输在传，传完再开', 0) : show('');
+  if (!caps.known || c.slots.vps.used > 0 || c.n > c.max - 3) return c.slots.vps.used > 0 ? show((relay ? relay.why + '；' : '') + '单个传输在传，传完再开', 0) : show('');
   /* 排着队的单个传输（补传、老路的；长时间退避的不算）：等它们先传完。
      +bat：别用 bat 的索引（bat = 0 差不多是整张表），走 stage 的 */
   const solo = await d.prepare("SELECT COUNT(*) AS n FROM tj_req WHERE stage = 'copy' AND +bat = 0 AND next <= ?").bind(t + LIMIT.stuck).first();
-  if (solo && solo.n) return show('排队的单个传输先传，传完再开', 0);
-  const why = await gateWhy(c, all, ready);
-  if (!why) return;
+  if (solo && solo.n) return show((relay ? relay.why + '；' : '') + '排队的单个传输先传，传完再开', 0);
+  const why0 = await gateWhy(c, all, ready);
+  if (!why0) return;
+  /* 3.1 接力开的：原因里写上前一批只剩几个在传、这一批开几路 */
+  const why = relay ? why0 + '；' + relay.why : why0;
+  const xf = relay ? relay.xf : budgetOf(cfg);
   c.memo.plan = null;                                // 2.9：开了 = 等着的已经走了，这一轮记下的凑批计划作废
   const max = clamp(cfg.batchMax || CFG_DEF.batchMax, 1, LIMIT.batchMax);
   const pick = ready.slice().sort((a, b) => (a.since || 0) - (b.since || 0) || b.users.length - a.users.length || a.id - b.id).slice(0, max);
-  /* 一次只跑一批，在库里也挡住：已经有一批在 copy 就不插（2.6 的面板「推进一轮」不拿租约，和定时任务撞上时两边都走到这儿；
-     2.7 起面板也拿租约，这里留着兜底） */
+  /* 在库里也挡住：在 copy 的批次还是这一轮看到的那几批（3.1：以前是「一批都没有」，现在接力时是「还是那一批」，
+     所以同时最多 maxRuns 批）。2.6 的面板「推进一轮」不拿租约，和定时任务撞上时两边都走到这儿；2.7 起面板也拿租约，这里留着兜底 */
+  const seen = c.memo.copying.size;
   const res = await d.prepare(`INSERT INTO tj_batch (stage, items, data, created, updated) SELECT ?, ?, ?, ?, ?
-      WHERE NOT EXISTS (SELECT 1 FROM tj_batch WHERE ended = 0 AND stage = 'copy')`)
-    .bind('copy', JSON.stringify(pick.map(r => ({ rid: r.id, ...bItem(r) }))), JSON.stringify({ why }), t, t).run();
+      WHERE (SELECT COUNT(*) FROM tj_batch WHERE ended = 0 AND stage = 'copy') = ? AND ? < ?`)
+    .bind('copy', JSON.stringify(pick.map(r => ({ rid: r.id, ...bItem(r) }))), JSON.stringify({ why, xf }), t, t, seen, seen, LIMIT.maxRuns).run();
   if (!(res.meta && res.meta.changes)){
     /* 另一边刚开了一批：这一轮不开，也当它在传（单个传输接着排队，那一批的成员停着） */
-    const x = await d.prepare("SELECT * FROM tj_batch WHERE ended = 0 AND stage = 'copy' ORDER BY id LIMIT 1").first();
-    if (x){ const o = batchOf(x); c.memo.runs.push(o); c.memo.copying.add(o.id); c.memo.batch = o; c.slots.batch = o.id; }
+    const xs = ((await d.prepare("SELECT * FROM tj_batch WHERE ended = 0 AND stage = 'copy' ORDER BY id").all()).results || []).map(batchOf);
+    for (const o of xs) if (!c.memo.copying.has(o.id)){ c.memo.runs.push(o); c.memo.copying.add(o.id); }
+    if (!c.memo.batch && xs.length){ c.memo.batch = xs[0]; c.slots.batch = xs[0].id; }
     c.memo.gated = 1;
     return;
   }
@@ -2758,12 +2851,33 @@ async function batchGate(c){
     c.pending.push(r);
   }
   await flush(c);                                    // 先记下成员，再开作业（开了作业没记下来，下一轮同一个 key 再开也不会开出两个）
-  const b = batchOf({ id, stage: 'copy', items: '[]', data: JSON.stringify({ why }), created: t, updated: t, ended: 0 });
+  const b = batchOf({ id, stage: 'copy', items: '[]', data: JSON.stringify({ why, xf }), created: t, updated: t, ended: 0 });
   c.memo.runs.push(b); c.memo.copying.add(id);
-  c.memo.batch = b; c.slots.batch = id; c.memo.gated = 1;
-  c.memo.launch = { id, items: pick.length, why };
+  if (!c.memo.batch){ c.memo.batch = b; c.slots.batch = id; }
+  c.memo.gated = 1;
+  c.memo.launch = { id, items: pick.length, why, xf };
   await clog(c, 0, '凑批：批量 #' + id + '，' + pick.length + ' 部（' + why + '）');
   await batchLaunch(c, b);
+}
+/** 一批在传时能不能接着开下一批（3.1 接力）。全部成立才行：在 copy 的少于 maxRuns 批；在 copy 的都开起来了、实时进度都是新的
+    （每轮 batchStep 刚问过）；共用预算空出 relayFree（8）路以上。（没有排队 / 在跑的单个传输、别的凑批条件在 batchGate 里照旧看。）
+    回 { ok, why, xf = min(B, 空出的), b = 挡着的那一批 }。纯计算，不发请求 */
+function relayCheck(c){
+  const t = now(), runs = (c.memo.runs || []).filter(b => c.memo.copying && c.memo.copying.has(b.id));
+  const first = c.memo.batch || runs[0];
+  const old = { ok: false, why: '批量 #' + (first ? first.id : '?') + ' 在传，传完再开下一批', b: first };
+  if (!runs.length) return { ok: true, why: '', xf: budgetOf(c.cfg) };
+  if (runs.length >= LIMIT.maxRuns) return { ...old, why: '批量 ' + runs.map(b => '#' + b.id).join('、') + ' 在传，传完一批再开下一批' };
+  const stale = runs.find(b => !holdsVps(b) || !liveFresh(b, t));
+  if (stale) return { ...old, b: stale, why: '批量 #' + stale.id + ' 在传，传完再开下一批' };
+  const g = budget(c);
+  const left = runs.map(b => inflight(c, b, t)).reduce((a, x) => a + x, 0);
+  const known = runs.every(b => Number(b.d.live.files) > 0 && Number(b.d.live.done) >= 1);
+  if (g.free < Math.min(LIMIT.relayFree, g.B)){
+    return known ? { ...old, why: '批量 #' + first.id + ' 在传（还有 ' + left + ' 个文件在传，空出 ' + g.free + ' 路，要 ' + Math.min(LIMIT.relayFree, g.B) + ' 路才接着开下一批）' } : old;
+  }
+  return { ok: true, xf: clamp(Math.min(g.B, g.free), 1, 16),
+           why: '批量 #' + first.id + ' 只剩 ' + left + ' 个文件在传，空出 ' + g.free + ' 路，下一批接着开' };
 }
 async function gateWhy(c, all, ready){
   const cfg = c.cfg, t = now();
@@ -2898,6 +3012,7 @@ async function tickRun(env, cfg, t){
       if (r.stage === 'ready' && r.d.tag !== undefined) c.memo.fresh = 1;   // 这一轮加好了追踪码（或者醒过来）的等待凑批
       c.slots.pk.used += (r.stage === 'download' ? 1 : 0) - (held.pk ? 1 : 0);
       c.slots.vps.used += (r.stage === 'copy' && r.d.job ? 1 : 0) - (held.vps ? 1 : 0);
+      c.slots.vpsCost += (r.stage === 'copy' && r.d.job ? costOf(r) : 0) - (held.vps ? costOf(r) : 0);
       if (r.stage !== from) clog(c, r.id, STAGE_TEXT[from] + ' → ' + STAGE_TEXT[r.stage]);
       c.pending.push(r);
       out.steps.push({ id: r.id, from, to: r.stage, note: r.note });
@@ -2907,7 +3022,7 @@ async function tickRun(env, cfg, t){
     /* 这一轮刚加好追踪码、凑得上的：这一轮就开批（不用等下一轮）。开头那一次一个加好追踪码的都没看到、
        这一轮也没有新加好的：不再查一遍（空转的每一轮少读一次） */
     await flush(c);
-    if (!c.memo.gated && !c.memo.batch && (c.memo.gateSaw !== 0 || c.memo.fresh) && now() - c.t0 < LIMIT.tickMs){
+    if (!c.memo.gated && (!c.memo.batch || relayCheck(c).ok) && (c.memo.gateSaw !== 0 || c.memo.fresh) && now() - c.t0 < LIMIT.tickMs){
       try { await batchGate(c); }
       catch (e){ if (!e.budget) console.error('凑批：', e && e.message); }
     }
@@ -3500,9 +3615,20 @@ async function adminState(env){
               jobless: b.stage === 'copy' && !b.d.job && b.d.running ? 1 : 0 };
     if (b.stage === 'copy' && !b.ended) slots.batch = b.id;
   }
+  /* 3.1：在 copy 的全部批量（接力时可能两批），各自的 transfers（xf）、进度、速度、剩余时间、文件数；batch 照旧是上面那一批 */
+  const t3 = now(), cx = { cfg, memo: {} };
+  const batches = (((await d.prepare("SELECT * FROM tj_batch WHERE ended = 0 AND stage = 'copy' ORDER BY id").all()).results) || []).map(batchOf).map(b => {
+    const live = b.d.live || {}, shown = batchShown(b), running = !!b.d.job;
+    return { id: b.id, items: b.items.length, job: b.d.job || 0, xf: xfOf(cx, b), inflight: holdsVps(b) ? inflight(cx, b, t3) : 0,
+             pct: Math.round(shown.pct * 100), bytes: shown.bytes, total: shown.total, speed: running ? live.speed || 0 : 0,
+             eta: running ? live.eta ?? null : null, files: Number(live.files) || b.d.files || 0, done: Number(live.done) || 0,
+             fresh: liveFresh(b, t3) ? 1 : 0, started: b.d.started || 0, wait: b.d.wait || '' };
+  });
+  slots.budget = { B: budgetOf(cfg), used: (slots.vpsCost || 0) + batches.reduce((a, x) => a + x.inflight, 0) };
+  slots.budget.free = Math.max(0, slots.budget.B - slots.budget.used);
   /* 2.8：片库认不认剧集区（st:sub）一起算进去：面板上写清楚剧集放哪儿、为什么 */
   const caps = capsOf(cfg, await kvGet(env, 'tf:caps'), await kvGet(env, 'st:sub').catch(() => null));
-  return { ver: VER, now: now(), health, slots, tick: await kvGet(env, 'tick:last'), queued: queued.length, gate, batch, caps,
+  return { ver: VER, now: now(), health, slots, tick: await kvGet(env, 'tick:last'), queued: queued.length, gate, batch, batches, caps,
     cfg: { pkUser: mask(cfg.pkUser), pkSet: !!(cfg.pkUser && cfg.pkPass), tpl: cfg.tpl, lang: cfg.lang, grp: cfg.grp,
            userCap: cfg.userCap, globalCap: cfg.globalCap, paused: !!cfg.paused, pkToken: tok ? { exp: tok.exp } : null,
            pkSlots: cfg.pkSlots, vpsSlots: cfg.vpsSlots, autoReady: cfg.autoReady !== false, tagNames: cfg.tagNames !== false,
