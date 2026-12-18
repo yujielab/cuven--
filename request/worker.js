@@ -1,5 +1,18 @@
 /**
- * Cuven 请求添加 Worker（tj.cuven.us）v2.9
+ * Cuven 请求添加 Worker（tj.cuven.us）v3.0
+ *
+ * v3.0：少失败、失败了能自己好，给控制台的自动处理更好用的数据（只加字段和接口，App 用的接口一个字没动）
+ *   · 「整理并核对整季一直出错：directory not found」：整理、核对整季走 rclone 的原生 pikpak 后端，rclone 给 PikPak 的名字做转写
+ *     （全角 ：？＊｜ 这些、开头结尾的空格、结尾的点），名字里本来就有这些字符时原样交给它就找不到。下完先把名字改安全（pkSafeName）；
+ *     传输还是说找不到（healMissing）就按文件编号问 PikPak：不见了换规格、名字不对改过来、不在该在的地方挪回去、
+ *     /auto 下面有两个 ram2（PikPak 允许重名）就挪回 /auto；一个规格最多纠正 4 次，然后换规格；为这个换掉 2 个规格判失败 dir_missing
+ *   · 「该帖没有种子附件，也没有磁力链接」：记进 tj_kv 的 bad:tid（7 天），所有请求拿规格时都跳过它，全是这种的直接失败、一次都不推
+ *   · 失败带原因码 r.d.code（fail 的第三个参数；没给按原因文字归类 failCode）：nores、pk_full、dropbox_full、auth、dir_missing、
+ *     verify、rename、stall、vps、dep、internal、other。/admin/api/state 每条多 code、hold（卡在账号 / 依赖上的原因）、parks
+ *   · GET /admin/api/failed?days=14：这几天失败的全部（最多 1000 条），带原因码、最后 5 条日志
+ *   · POST /admin/api/req 收批量 { ids, act }，每条照单条的规则，回每条的结果
+ *   · 能自己好的先不判死（park）：VPS 反复重启丢作业、传输卡住、传输出错（Dropbox 满、授权、找不到除外）先退避 30、60 分钟自己再来，
+ *     一条最多 2 次；改名一直不成：文件夹还在原处、没挪一半就照原名往下传（发行名只是名字）
  *
  * v2.9：智能凑批（用户要求：「有的时候所有用户加起来的请求也没有凑满 16 个，所以需要智能调整来解决」）
  *   · 原因：凑批固定要 batchMin（16）部。所有人加起来不到 16 部时，2.6 的退路只在「前面什么都没有了」「这几次提交都清洗好了」才马上开；
@@ -283,7 +296,7 @@
  * 控制面板接口（x-admin-key: ADMIN_KEY）：/admin/api/state · cfg · pk · links · req · add · tick
  */
 
-const VER = 'tj 2.9';
+const VER = 'tj 3.0';
 const MIN = 60000, HOUR = 3600000, DAY = 86400000;
 const LIMIT = {
   userActive: 50,         // 一个用户同时进行中的请求（2.6：请求中心一次能提交 50 部）
@@ -350,6 +363,16 @@ const LIMIT = {
   smartGain: 5 * MIN,     // 离最晚开批不到这么久：早开省不了几分钟，预计只晚这么久以内的也算赶得上（最晚开批照样开）
   soloHold: 4 * MIN,      // 只有 1 部、等「马上清洗好」的那一部：最多等到它进等待凑批以后这么久（下一轮加追踪码 + soonGap + 一轮的误差）
   arriveBurst: 10 * MIN,  // 来速：一个人一部一部提交的（bid = 0）这么久之内算一次提交
+  /* 3.0 自愈 */
+  parkMax: 2,             // 能自己好的失败（VPS 反复重启、传输卡住 / 出错）先自己再来几次，用完了才失败
+  parkWait: 30 * MIN,     // 第一次等这么久，之后翻倍
+  missMax: 4,             // 传输说文件夹找不到：同一个规格最多纠正几次（改名字、挪回去、等列表同步），还不行换规格
+  missDrops: 2,           // 因为「文件夹找不到」换掉几个规格以后就不再换（是系统问题，不是资源问题）：判失败 dir_missing
+  badTidAge: 7 * DAY,     // 没有种子附件 / 磁力链接的帖子：记多久（这期间所有请求都跳过它）
+  badTidMax: 3000,        // 最多记几个
+  failedDays: 14,         // /admin/api/failed 默认看几天
+  failedMax: 1000,        // /admin/api/failed 最多回几条
+  reqBatch: 100,          // POST /admin/api/req 批量一次最多几条
 };
 const ACTIVE = ['queued', 'download', 'clean', 'check', 'rename', 'ready', 'copy', 'verify', 'purge', 'release'];
 const ENDED = ['done', 'failed', 'cancelled'];
@@ -1112,7 +1135,7 @@ async function kidFind(c, parent, name){
    ══════════════════════════════════════════════════════════════════ */
 const FLOW = {
   queued: ['queued', 'download'], download: ['clean', 'check', 'queued'], clean: ['ready', 'copy', 'queued'], check: ['rename', 'queued'],
-  rename: ['ready', 'copy'], ready: ['copy', 'queued'], copy: ['verify', 'ready'], verify: ['purge', 'copy'], purge: ['release'], release: [],
+  rename: ['ready', 'copy', 'queued'], ready: ['copy', 'queued'], copy: ['verify', 'ready'], verify: ['purge', 'copy'], purge: ['release'], release: [],
 };
 function go(r, stage, note){
   if (FLOW[r.stage] && !FLOW[r.stage].includes(stage)) throw err('状态不能从 ' + r.stage + ' 跳到 ' + stage, { bug: 1 });
@@ -1120,9 +1143,47 @@ function go(r, stage, note){
   r.note = note || STAGE_TEXT[stage] || '';
   r.d.errs = 0; delete r.d.errSince;
 }
-function fail(r, why){
+/** 失败（3.0：多记一个机器能读的原因码 r.d.code，控制台按它决定怎么处理；没给就按原因文字归类） */
+function fail(r, why, code){
   r.d.lastStage = r.stage;
+  r.d.code = FAIL_CODES.includes(code) ? code : failCode(why, r.stage);
   r.stage = 'failed'; r.since = now(); r.next = 0; r.note = why;
+}
+/* 3.0 原因码（控制台的「失败处理」按它走，不再拿正则猜 note）：
+   nores 没资源 · pk_full PikPak 空间满 · dropbox_full Dropbox 满 · auth 授权 / 登录失效 · dir_missing 文件夹找不到 ·
+   verify 两端核对对不上 · rename 改名失败 · stall 传输卡住 · vps VPS / rclone 不稳 · dep 别的依赖一直连不上 ·
+   internal 内部状态出错 · other 别的 */
+const FAIL_CODES = ['nores', 'pk_full', 'dropbox_full', 'auth', 'dir_missing', 'verify', 'rename', 'stall', 'vps', 'dep', 'internal', 'other'];
+const VPS_STAGES = new Set(['check', 'rename', 'copy', 'verify', 'purge']);
+/** 原因文字 → 原因码。fail() 没给码时用；/admin/api/state、/admin/api/failed 给 3.0 以前失败的（没存码）也用它补上 */
+function failCode(why, stage){
+  const s = String(why || '');
+  if (/^内部状态出错/.test(s)) return 'internal';
+  if (/所有规格都试过了|还没有这.{0,4}(季|部片)的(整季)?资源|索引里没有这部片/.test(s)) return 'nores';
+  if (/insufficient_space|insufficient space|dropbox.{0,40}(满|full|quota|空间)/i.test(s)) return 'dropbox_full';
+  if (/PikPak.{0,20}空间|空间不够|cloud storage|file_space_not_enough|storage.{0,10}(full|quota|exceed)/i.test(s)) return 'pk_full';
+  if (/授权|登录不上|登录失效|验证码|captcha|unauthori[sz]ed|invalid_grant|(expired|invalid)_access_token|\b40[13]\b/i.test(s)) return 'auth';
+  if (/directory not found|object not found|dir(ectory)? not found|找不到.{0,10}文件夹|文件夹.{0,6}(不见了|找不到)|doesn't exist/i.test(s)) return 'dir_missing';
+  if (/对不上|不一致/.test(s)) return 'verify';
+  if (/改名/.test(s) && !/作业一直丢/.test(s)) return 'rename';
+  if (/没有进展|卡住/.test(s)) return 'stall';
+  if (/VPS|rclone|作业一直丢|传输/.test(s) || (/依赖一天都连不上/.test(s) && VPS_STAGES.has(stage))) return 'vps';
+  if (/依赖|连不上|暂时不可用|超时/.test(s)) return 'dep';
+  return 'other';
+}
+/** 一条请求的原因码（失败的才有）：存了用存的，3.0 以前失败的按 note 补 */
+const codeOf = (r) => r.stage === 'failed' ? (FAIL_CODES.includes(r.d.code) ? r.d.code : failCode(r.note, r.d.lastStage)) : '';
+/** 能自己好的失败先不判死（3.0）：退避 30 分钟、60 分钟各自己再来一次（一条请求最多 LIMIT.parkMax 次，面板 / 控制台重试清零），
+    日志写清楚；用完了才失败（带原因码）。reset = 清掉这一步的计数，回来时从头数 */
+function park(c, r, why, code, reset){
+  const n = r.d.parks || 0;
+  if (n >= LIMIT.parkMax) return fail(r, why, code);
+  r.d.parks = n + 1;
+  if (reset) reset();
+  const w = LIMIT.parkWait * 2 ** n;
+  r.note = why + '：' + durText(w) + '后自己再试（第 ' + r.d.parks + ' / ' + LIMIT.parkMax + ' 次）';
+  r.next = now() + w;
+  return clog(c, r.id, why + '，先不判失败：' + durText(w) + '后自己再试（第 ' + r.d.parks + ' / ' + LIMIT.parkMax + ' 次）');
 }
 /** 这一轮里写日志：先攒着，和请求的更新一起一次写进 D1（不在一轮里的直接写） */
 function clog(c, rid, msg){
@@ -1204,7 +1265,7 @@ async function stQueued(c, r){
   if (!r.d.vers || !r.d.versAt || t - r.d.versAt > 6 * HOUR){
     let v;
     try { v = await lbVersions(c, r.src, r.tmdb, r.src === 'tv' ? r.season : 0); }
-    catch (e){ if (e.status === 404) return fail(r, '影片库的索引里没有这部片了'); throw e; }
+    catch (e){ if (e.status === 404) return fail(r, '影片库的索引里没有这部片了', 'nores'); throw e; }
     r.d.vers = (v.items || []).map(x => ({ tid: x.tid, t: String(x.title || '').slice(0, 200), mb: x.mb || 0, size: x.size || '',
       res: x.res || '', labels: (x.labels || []).slice(0, 6), total: x.total || 0 }));
     r.d.versAt = t;
@@ -1212,11 +1273,21 @@ async function stQueued(c, r){
     if (v.year) r.year = String(v.year);
     if (v.poster) r.poster = v.poster;
   }
+  /* 3.0：别的请求推过、影片库说「该帖没有种子附件，也没有磁力链接」的帖子（tj_kv 的 bad:tid，记 7 天）：直接跳过，算试过，
+     不再每条请求都去推一次（影片库每推一次都要去论坛读一遍帖子）。上一次结果不明的那个（pushTry）不跳 */
+  const bad = await badTids(c);
+  const skipped = [];
+  for (const x of r.d.vers){
+    if (bad[badKey(r.src, x.tid)] && !(r.d.tried || []).includes(x.tid) && !(r.d.pushTry && r.d.pushTry.tid === x.tid)){
+      r.d.tried = [...(r.d.tried || []), x.tid]; skipped.push(x.t);
+    }
+  }
+  if (skipped.length) await clog(c, r.id, '跳过 ' + skipped.length + ' 个没有种子的帖子（别的请求推过，影片库说没有种子附件也没有磁力链接）：' + skipped.slice(0, 3).join('；').slice(0, 300));
   const tried = new Set(r.d.tried || []);
   /* 2.8：上一次推送结果不明的那个规格（pushTry）先推：版本表 6 小时一刷、顺序变了，也先把它对清楚，不把可能已经建成的任务晾在 PikPak 上 */
   const pt = r.d.pushTry;
   const v = (pt && r.d.vers.find(x => x.tid === pt.tid && !tried.has(x.tid))) || r.d.vers.find(x => !tried.has(x.tid));
-  if (!v) return fail(r, r.d.vers.length ? '所有规格都试过了，没有一个能完整下完' : (r.src === 'tv' ? '影片库里还没有这一季的整季资源' : '影片库里还没有这部片的资源'));
+  if (!v) return fail(r, r.d.vers.length ? '所有规格都试过了，没有一个能完整下完' : (r.src === 'tv' ? '影片库里还没有这一季的整季资源' : '影片库里还没有这部片的资源'), 'nores');
   if (pt && pt.tid !== v.tid) delete r.d.pushTry;          // 那个规格已经不在版本表里了 / 试过了
   /* 2.8：这一轮前面那条推送刚碰上论坛账号 / PikPak 账号层面的问题：这一条也先不推（结果一样，白花一个子请求） */
   if (c.memo.lbHold){ r.d.wait = 'hold'; r.note = c.memo.lbHold + '，等它恢复（不换规格）'; r.next = t + LIMIT.pushHold; return; }
@@ -1293,9 +1364,28 @@ async function stQueued(c, r){
   }
   r.d.tried = [...tried, v.tid];
   delete r.d.pushTry;
+  /* 3.0：帖子里根本没有种子 / 磁力：记下来，别的请求不再推它 */
+  if (NO_TORRENT.test(String(it.err || ''))) await markBad(c, r.src, v.tid, it.err);
   await clog(c, r.id, '推不了 ' + v.t + '：' + (it.err || '未知原因'));
   r.note = '这个规格推不了，换下一个';
   r.next = t;
+}
+/* ── 没有种子的帖子（3.0）：tj_kv 的 bad:tid = { 'movie:123': { at, why } }，记 7 天、最多 3000 个；一轮只读一次 ── */
+const NO_TORRENT = /没有种子|没有磁力|种子附件|no (torrent|magnet)/i;
+const badKey = (src, tid) => src + ':' + tid;
+async function badTids(c){
+  if (c.memo.bad) return c.memo.bad;
+  const m = (await kvGet(c.env, 'bad:tid').catch(() => null)) || {};
+  const t = now();
+  for (const k of Object.keys(m)) if (!m[k] || t - (m[k].at || 0) > LIMIT.badTidAge) delete m[k];
+  return (c.memo.bad = m);
+}
+async function markBad(c, src, tid, why){
+  const m = await badTids(c);
+  m[badKey(src, tid)] = { at: now(), why: String(why || '').slice(0, 60) };
+  const keys = Object.keys(m);
+  if (keys.length > LIMIT.badTidMax) keys.sort((a, b) => m[a].at - m[b].at).slice(0, keys.length - LIMIT.badTidMax).forEach(k => delete m[k]);
+  await kvPut(c.env, 'bad:tid', m).catch(() => {});
 }
 /** 推送结果不明（2.8）：记下这个规格和 info hash，下一次推它带 check: 1（影片库先在任务列表里找，找到就认领）。
     btih 照样带上，影片库 v7.2 不看它（按自己记下的任务编号、重新从帖子里取的 info hash 和名字找）。
@@ -1362,6 +1452,8 @@ async function stDownload(c, r){
   r.d.fkind = f.kind === 'drive#folder' ? 'dir' : 'file';
   r.d.bytes = Number(f.size) || 0;
   await clog(c, r.id, 'PikPak 云下载完成：' + r.d.fname);
+  /* 3.0：名字里有 rclone 会转写的字符（全角 ：？｜ 这些、开头结尾的空格、结尾的点）先改掉，不然传输 Worker 找不到这个文件夹 */
+  r.d.fname = await pkSafeName(c, r, r.d.file, r.d.fname);
   go(r, r.src === 'tv' ? 'check' : 'clean');
 }
 
@@ -1396,6 +1488,7 @@ async function stClean(c, r){
   if (String(f.parent_id || '') !== parent){ await pkMove(c, [String(f.id)], parent); if (c.memo.kids) c.memo.kids.delete(parent); }
   const moved = (await pkFile(c, String(f.id))) || f;
   r.d.item = String(moved.name || f.name); r.d.kind = 'file'; r.d.bytes = Number(moved.size) || Number(f.size) || 0;
+  r.d.item = await pkSafeName(c, r, String(f.id), r.d.item);          // 3.0：见 pkSafeName
   if (r.d.junk){
     /* 删原文件夹：预算用完、熔断、PikPak 抖了 → 往上抛，下一轮再删（视频已经在 /auto，不会再挪）；别的错写进日志接着走 */
     await pkTrash(c, [r.d.junk]).catch(e => { keepTrying(e); return clog(c, r.id, '原文件夹没删掉：' + e.message); });
@@ -1405,8 +1498,96 @@ async function stClean(c, r){
   return go(r, to);
 }
 
-/** 剧集：整理（删广告垃圾）→ 核对整季 */
+/* ── 3.0 名字和「文件夹找不到」──
+   线上 3 条剧集停在「整理并核对整季一直出错：传输：error in ListJSON: directory not found」。整理、核对整季走的是 VPS 上
+   rclone 的原生 pikpak 后端（pikpak:auto/ram2/<名字>），rclone 给 PikPak 的名字做转写：ASCII 的 : ? * " < > | \ 存成全角，
+   原本就是全角的 ：？＊＂＜＞｜＼／ 前面要加 ‛，开头结尾的空格、结尾的点也换成别的字。名字里本来就有这些字符（中文帖子名常见全角冒号、竖线）
+   时，原样交给 rclone 就去找一个不存在的名字。所以：
+   · 下完先把名字改成两边都不转写的（pkSafeName：全角 / 半角的 ：| \ / 换成 -，？＊＜＞ 去掉，引号换成 '，去掉控制字符、开头结尾的空格和结尾的点）
+   · 传输还是说找不到（healMissing）：按文件编号问 PikPak 它在哪、叫什么 —— 不见了换规格；名字不对 / 不安全改过来；
+     不在该在的文件夹挪回去；名字、位置都对还找不到（PikPak 允许同名文件夹，/auto 下面可能有两个 ram2，rclone 找的是另一个）
+     → 剧集挪回 /auto、不放剧集区；再不行等列表同步。同一个规格最多纠正 4 次，然后换规格；因为这个换掉 2 个规格就判失败 dir_missing */
+const RC_SWAP = { ':': '-', '：': '-', '|': '-', '｜': '-', '\\': '-', '＼': '-', '／': '-', '"': "'", '＂': "'", '‛': "'",
+                  '?': '', '？': '', '*': '', '＊': '', '<': '', '＜': '', '>': '', '＞': '' };
+const RC_BAD = /[:：|｜\\＼／"＂‛?？*＊<＜>＞\u0000-\u001F\u007F\u2400-\u241F]/g;
+function safeName(name){
+  const s0 = String(name || '');
+  const s = s0.replace(RC_BAD, ch => RC_SWAP[ch] ?? '').replace(/ {2,}/g, ' ').replace(/^\s+|[\s.]+$/g, '');
+  return s || s0;
+}
+/** 名字不安全就在 PikPak 上改掉，回改好的名字（改不成就照原名，写日志；预算用完、PikPak 抖了往上抛，下一轮再来） */
+async function pkSafeName(c, r, id, name){
+  const want = safeName(name);
+  if (!id || want === name) return name;
+  try { await pkCall(c, 'PATCH', '/drive/v1/files/' + encodeURIComponent(id), { body: { name: want } }); }
+  catch (e){ if (e.budget || e.circuit || e.cool || transientErr(e)) throw e; await clog(c, r.id, '名字里有传输认不得的字符，想改成 ' + want + ' 没改成（' + String(e.message).slice(0, 60) + '），照原名'); return name; }
+  const back = await pkFile(c, id).catch(e => { if (e.budget) throw e; return null; });
+  const got = String((back && back.name) || want);
+  if (c.memo.kids) c.memo.kids.clear();
+  await clog(c, r.id, '名字里有传输认不得的字符，改名：' + name + ' → ' + got);
+  return got;
+}
+/** 传输 Worker 说这个文件夹找不到（rclone directory not found；不是作业没了、不是 VPS 坏了） */
+const dirMissing = (e) => !!(e && e.tf && !e.budget && !e.circuit && !transientErr(e) && srcGone(e.message));
+/** 能用 PikPak 接口查这一条吗：要有文件编号、填了 PikPak 账号 */
+const canHeal = (c, r) => !!(r.d.file && c.cfg.pkUser && c.cfg.pkPass);
+async function healMissing(c, r, e){
+  const t = now(), why = String(e.message || '').replace(/^传输：/, '').slice(0, 80);
+  r.d.miss = (r.d.miss || 0) + 1;
+  if (r.d.miss > LIMIT.missMax) return missDrop(c, r, '传输一直找不到这个文件夹（' + why + '）');
+  const f = await pkFile(c, r.d.file);
+  if (!f || f.trashed) return missDrop(c, r, '下下来的文件夹在 PikPak 上不见了');
+  const home = await homeOf(c, r);
+  const name = String(f.name || '');
+  /* 改名那一步：其实已经改成新名字了 */
+  if (r.stage === 'rename' && r.d.newname && name === r.d.newname && String(f.parent_id || '') === home){
+    await clog(c, r.id, '传输说原名找不到（' + why + '），PikPak 上已经是新名字 ' + name + '：上一次其实改完了');
+    r.d.fname = name; return renamed(c, r);
+  }
+  const safe = await pkSafeName(c, r, r.d.file, name);
+  if (safe !== r.d.fname){
+    await clog(c, r.id, '传输说找不到 ' + r.d.fname + '（' + why + '）：PikPak 上它叫 ' + safe + '，改用这个名字');
+    r.d.fname = safe;
+    if (r.stage === 'rename'){ r.d.job = 0; delete r.d.newname; }
+    r.note = '名字对上了，马上再试'; r.next = t;
+    return;
+  }
+  if (String(f.parent_id || '') !== home){
+    await pkMove(c, [String(r.d.file)], home);
+    if (c.memo.kids) c.memo.kids.clear();
+    await clog(c, r.id, '传输说找不到 ' + r.d.fname + '（' + why + '）：它不在 /' + (c.env.AUTO_DIR || 'auto') + (r.d.sub ? '/' + r.d.sub : '') + ' 里，挪回去');
+    r.note = '挪回该在的文件夹了，马上再试'; r.next = t + MIN;
+    return;
+  }
+  if (r.d.sub){
+    const auto = await autoFolder(c);
+    const twins = (await pkChildren(c, auto).catch(x => { if (x.budget) throw x; return []; })).filter(x => x.name === r.d.sub && x.kind === 'drive#folder').length;
+    await pkMove(c, [String(r.d.file)], auto);
+    if (c.memo.kids) c.memo.kids.clear();
+    await clog(c, r.id, '传输说找不到 ' + r.d.fname + '（' + why + '），可 PikPak 上它就在剧集区' +
+      (twins > 1 ? '（/' + (c.env.AUTO_DIR || 'auto') + ' 下面有 ' + twins + ' 个叫 ' + r.d.sub + ' 的文件夹，rclone 找的是另一个）' : '') + '：这一季挪回 /' + (c.env.AUTO_DIR || 'auto') + '，不放剧集区');
+    delete r.d.sub;
+    r.note = '挪回 /' + (c.env.AUTO_DIR || 'auto') + ' 了，马上再试'; r.next = t + MIN;
+    return;
+  }
+  /* 名字、位置都对：PikPak 刚建好的东西 rclone 那边可能还列不到，等一会儿 */
+  r.note = '传输暂时找不到这个文件夹（' + why + '），' + (5 * r.d.miss) + ' 分钟后再试';
+  r.next = t + 5 * r.d.miss * MIN;
+  await clog(c, r.id, '传输说找不到 ' + r.d.fname + '（' + why + '），PikPak 上名字、位置都对：' + (5 * r.d.miss) + ' 分钟后再试（第 ' + r.d.miss + ' / ' + LIMIT.missMax + ' 次）');
+}
+/** 「文件夹找不到」纠正不过来：换规格；已经因为这个换掉 2 个了 = 系统问题，判失败 dir_missing（不把规格烧光、误报成没资源） */
+async function missDrop(c, r, why){
+  r.d.missDrops = (r.d.missDrops || 0) + 1;
+  if (r.d.missDrops > LIMIT.missDrops){ await clog(c, r.id, why + '：已经因为这个换过 ' + LIMIT.missDrops + ' 个规格，停下'); return fail(r, why, 'dir_missing'); }
+  return drop(c, r, why);
+}
+
+/** 剧集：整理（删广告垃圾）→ 核对整季。3.0：传输说文件夹找不到 → healMissing（以前算出错，20 次后失败） */
 async function stCheck(c, r){
+  try { return await stCheckRun(c, r); }
+  catch (e){ if (dirMissing(e) && canHeal(c, r)) return healMissing(c, r, e); throw e; }
+}
+async function stCheckRun(c, r){
   const t = now();
   if (r.d.fkind !== 'dir') return drop(c, r, '下下来的是单个文件，不是整季');
   const dir = r.d.fname;
@@ -1469,6 +1650,8 @@ async function stRename(c, r){
         await clog(c, r.id, '发行名 ' + (e.body.name || '') + ' 在 PikPak 上已经有了，照原名传');
         r.d.newname = r.d.fname; return renamed(c, r);
       }
+      /* 3.0：原名找不到（第一个作业、不是挪完了的那种）：按文件编号问 PikPak 它到底叫什么、在哪 */
+      if (dirMissing(e) && canHeal(c, r)) return healMissing(c, r, e);
       throw e;
     }
     if (j.same){ r.d.newname = r.d.fname; return renamed(c, r); }
@@ -1483,7 +1666,7 @@ async function stRename(c, r){
     /* VPS 重启过，作业没了：重新发一次改名（原名已经不在 = 其实改完了，上面那个分支会接住） */
     r.d.job = 0; r.d.lost = (r.d.lost || 0) + 1; r.d.rre = 1;
     await clog(c, r.id, '改名作业没了（VPS 重启过？），重来');
-    if (r.d.lost > LIMIT.lostMax) return fail(r, '改名作业一直丢（VPS 反复重启）');
+    if (r.d.lost > LIMIT.lostMax) return park(c, r, '改名作业一直丢（VPS 反复重启）', 'vps', () => { r.d.lost = 0; });
     r.next = t; return;
   }
   if (!s.finished){
@@ -1492,7 +1675,7 @@ async function stRename(c, r){
       await stopJob(c, r.d.job);
       r.d.job = 0; r.d.rtries = (r.d.rtries || 0) + 1; r.d.rre = 1;
       await clog(c, r.id, '改名 ' + Math.round(LIMIT.renameStall / MIN) + ' 分钟没有进展，停掉重来');
-      if (r.d.rtries >= 3) return fail(r, '改名一直没有进展');
+      if (r.d.rtries >= 3) return renameGiveUp(c, r, '改名一直没有进展');
       r.next = t + MIN; return;
     }
     r.pct = s.total ? clamp(s.bytes / s.total, 0, 1) : 0.5; r.next = t + 30000; return;
@@ -1510,13 +1693,29 @@ async function stRename(c, r){
       await clog(c, r.id, '改名作业报原名找不到（' + String(s.error).slice(0, 80) + '）：上一次其实已经改完了，用新名字 ' + r.d.newname);
       r.d.fname = r.d.newname; return renamed(c, r);
     }
+    /* 3.0：第一个作业就报原名找不到（原名本来就不在）：按文件编号问 PikPak 它到底叫什么、在哪，不再白白重试 3 次判死 */
+    if (srcGone(s.error) && canHeal(c, r)) return healMissing(c, r, err('传输：' + (s.error || 'directory not found'), { tf: 1, status: 404 }));
     /* 跑完是别的失败（没权限、中途断了…）：可能已经挪了一部分 / 挪完了，下一次重发再报原名找不到就认新名字 */
     if (!srcGone(s.error)) r.d.rre = 1;
     r.d.rtries = (r.d.rtries || 0) + 1;
     await clog(c, r.id, '改名出错：' + (s.error || '未知'));
-    if (r.d.rtries >= 3) return fail(r, '改名失败：' + String(s.error || '').slice(0, 80));
+    if (r.d.rtries >= 3) return renameGiveUp(c, r, '改名失败：' + String(s.error || '').slice(0, 80));
     r.note = '改名出错，重试'; r.next = t + 2 * MIN; return;
   }
+  return renamed(c, r);
+}
+/** 改名一直不成（3.0）：发行名只是个名字，不值得为它判失败 —— 按文件编号问 PikPak：文件夹还在原处、新名字的文件夹不在（没挪了一半），
+    就照现在的名字往下传（和「发行名已经有了，照原名传」一样）；查不了 / 不在原处 / 可能挪了一半 → 照旧判失败（rename） */
+async function renameGiveUp(c, r, why){
+  if (!canHeal(c, r)) return fail(r, why, 'rename');
+  const f = await pkFile(c, r.d.file);
+  if (!f || f.trashed) return missDrop(c, r, '改名时文件夹在 PikPak 上不见了');
+  const home = await homeOf(c, r);
+  if (String(f.parent_id || '') !== home) return fail(r, why + '（文件夹也不在该在的地方了）', 'rename');
+  const name = String(f.name || '');
+  if (r.d.newname && r.d.newname !== name && await kidFind(c, home, r.d.newname)) return fail(r, why + '（新名字的文件夹也在，可能挪了一半）', 'rename');
+  r.d.fname = r.d.newname = await pkSafeName(c, r, r.d.file, name);
+  await clog(c, r.id, why + '：不按发行命名了，照 PikPak 上现在的名字传：' + r.d.fname);
   return renamed(c, r);
 }
 /** 原名不在了（rclone：directory not found / object not found；PikPak：file_not_found）。作业没了（job not found）不算 */
@@ -1591,7 +1790,7 @@ async function stCopy(c, r){
     /* VPS 重启过，作业没了：重新开（rclone copy 会跳过已经传完的文件） */
     r.d.job = 0; r.d.lost = (r.d.lost || 0) + 1;
     await clog(c, r.id, '传输作业没了（VPS 重启过？），从断点重开');
-    if (r.d.lost > LIMIT.lostMax) return fail(r, '传输作业一直丢（VPS 反复重启）');
+    if (r.d.lost > LIMIT.lostMax) return park(c, r, '传输作业一直丢（VPS 反复重启）', 'vps', () => { r.d.lost = 0; });
     r.next = t; return;
   }
   if (!s.finished){
@@ -1601,7 +1800,7 @@ async function stCopy(c, r){
       await stopJob(c, r.d.job);
       r.d.job = 0; r.d.ctries = (r.d.ctries || 0) + 1;
       await clog(c, r.id, '传输 ' + Math.round(LIMIT.copyStall / MIN) + ' 分钟没有进展，停掉重开（第 ' + r.d.ctries + ' 次）');
-      if (r.d.ctries >= LIMIT.copyTries) return fail(r, '传输一直没有进展');
+      if (r.d.ctries >= LIMIT.copyTries) return park(c, r, '传输一直没有进展', 'stall', () => { r.d.ctries = 0; });
       r.next = t + MIN; return;
     }
     const p = s.total ? clamp(s.bytes / s.total, 0, 0.99) : r.pct;
@@ -1614,7 +1813,12 @@ async function stCopy(c, r){
   if (!s.success){
     r.d.ctries = (r.d.ctries || 0) + 1;
     await clog(c, r.id, '传输出错（第 ' + r.d.ctries + ' 次）：' + (s.error || '未知'));
-    if (r.d.ctries >= LIMIT.copyTries) return fail(r, '传输失败：' + String(s.error || '').slice(0, 80));
+    if (r.d.ctries >= LIMIT.copyTries){
+      /* 3.0：Dropbox 满了、授权失效、来源找不到：自己再试也没用，直接失败（带原因码）；别的（VPS / rclone 抖）先自己再来 */
+      const why = '传输失败：' + String(s.error || '').slice(0, 80), code = failCode(why, 'copy');
+      if (['dropbox_full', 'auth', 'dir_missing'].includes(code)) return fail(r, why, code);
+      return park(c, r, why, 'vps', () => { r.d.ctries = 0; });
+    }
     r.note = '传输出错，重试'; r.next = t + 2 * MIN; return;
   }
   r.pct = 1;
@@ -1660,7 +1864,7 @@ async function stVerify(c, r){
   }
   r.d.vbad = 0;
   r.d.vtries = (r.d.vtries || 0) + 1;
-  if (r.d.vtries > LIMIT.recopyMax) return fail(r, '补传 ' + LIMIT.recopyMax + ' 次后两端还是对不上（' + what + '）');
+  if (r.d.vtries > LIMIT.recopyMax) return fail(r, '补传 ' + LIMIT.recopyMax + ' 次后两端还是对不上（' + what + '）', 'verify');
   r.d.fromPk = r.d.vtries >= 2;
   /* 批量里对不上的（2.6）：离开那一批，走原来一个一个补传的路（那一批的作业已经传完了；别的批在传时排队等） */
   if (r.bat){ await clog(c, r.id, '离开批量 #' + r.bat + '，单个补传'); r.d.rode = r.bat; r.bat = 0; delete r.d.batch; }
@@ -1853,7 +2057,7 @@ async function advance(c, r){
        所以这里和推送碰上的一样：原地等 10 分钟、不算出错次数，这一轮后面排队的也不再去问（c.memo.lbHold）——
        不然每一条都去列一次、每一条都记一次出错 */
     if (e.acct) return pushHold(c, r, lbHoldWhy(e));
-    if (e.bug){ await clog(c, r.id, '内部状态出错：' + e.message); return fail(r, '内部状态出错：' + e.message); }
+    if (e.bug){ await clog(c, r.id, '内部状态出错：' + e.message); return fail(r, '内部状态出错：' + e.message, 'internal'); }
     const transient = transientErr(e) || !!e.cool;
     r.d.errs = (r.d.errs || 0) + 1;
     r.d.errSince = r.d.errSince || now();
@@ -3251,7 +3455,9 @@ async function adminState(env){
   const reqs = [...byId.values()].sort((a, b) => (ENDED.includes(a.stage) - ENDED.includes(b.stage)) || b.id - a.id).slice(0, 200)
     .map(x => { const r = rowOf(x); return { ...view(r, true), users: r.users, item: r.d.item || '', cur: r.d.cur ? r.d.cur.t : '', tried: (r.d.tried || []).length,
       tag: r.d.tag || '', home: r.d.home ? (r.d.home.gone ? '找不到了（改了名或删了）' : r.d.home.path) : '', sub: r.d.sub || '', bat: r.bat || 0, bid: r.bid || 0,
-      vers: (r.d.vers || []).length, next: r.next || 0, since: r.since || 0, errs: r.d.errs || 0, check: r.d.check || null }; });
+      vers: (r.d.vers || []).length, next: r.next || 0, since: r.since || 0, errs: r.d.errs || 0, check: r.d.check || null,
+      /* 3.0：code = 失败的原因码（不是失败的为空）；hold = 进行中、卡在账号 / 依赖上原地等的原因码（PikPak 空间满、登录不上…；没卡为空） */
+      code: codeOf(r), hold: r.d.wait === 'hold' && !ENDED.includes(r.stage) ? failCode(r.note, r.stage) : '', parks: r.d.parks || 0 }; });
   const logs = ((await d.prepare('SELECT * FROM tj_log ORDER BY id DESC LIMIT 200').all()).results || []);
   const tok = await kvGet(env, 'pk:tok');
   /* 排队位置：和定时任务同一套排序（每个人的第一个先上、人多的优先、先来后到） */
@@ -3287,19 +3493,37 @@ async function adminState(env){
            STREAM_BASE: base(env, 'STREAM_BASE', 'https://stream.cuven.online') },
     reqs, logs };
 }
+/** POST /admin/api/req：单条 { id, act }（回包和 2.9 一样）；3.0 起也收批量 { ids: [..], act }，每条照单条的规则做，
+    回 { ok: 做成了几条, n: 一共几条, results: [{ id, status, ok, error?, request? }] }（一次最多 100 条，一条一条做，重复的只做一次） */
 async function adminReq(env, body){
-  const r = await getReq(env, parseInt(body.id, 10) || 0);
-  if (!r) return json({ error: '没有这条请求' }, 404);
-  const act = String(body.act || '');
-  const cfg = await loadCfg(env);
+  if (Array.isArray(body.ids)){
+    const ids = [...new Set(body.ids.map(x => parseInt(x, 10)).filter(x => x > 0))];
+    if (!ids.length) return json({ error: 'ids 是空的' }, 400);
+    if (ids.length > LIMIT.reqBatch) return json({ error: '一次最多 ' + LIMIT.reqBatch + ' 条' }, 400);
+    const cfg = await loadCfg(env);
+    const results = [];
+    for (const id of ids){
+      let status, j;
+      try { [status, j] = await adminReqOne(env, cfg, id, String(body.act || '')); }
+      catch (e){ status = 500; j = { error: (e && e.message) || String(e) }; }
+      results.push({ id, status, ok: status === 200 && j.ok ? 1 : 0, ...(j.error ? { error: j.error } : {}), ...(j.request ? { request: j.request } : {}) });
+    }
+    return json({ ok: results.filter(x => x.ok).length, n: results.length, results });
+  }
+  const [status, j] = await adminReqOne(env, await loadCfg(env), parseInt(body.id, 10) || 0, String(body.act || ''));
+  return json(j, status);
+}
+async function adminReqOne(env, cfg, id, act){
+  const r = await getReq(env, id);
+  if (!r) return [404, { error: '没有这条请求' }];
   const c = context(env, cfg, 20);
   if (act === 'delete'){
     await (await db(env)).prepare('DELETE FROM tj_req WHERE id = ?').bind(r.id).run();
     await logMsg(env, r.id, '面板：删除');
-    return json({ ok: 1 });
+    return [200, { ok: 1 }];
   }
   if (act === 'cancel'){
-    if (ENDED.includes(r.stage)) return json({ error: '已经结束了' }, 400);
+    if (ENDED.includes(r.stage)) return [400, { error: '已经结束了' }];
     r.d.lastStage = r.stage;
     /* 等待凑批的（2.6）也还只在 PikPak 上：一起删 */
     if (['download', 'clean', 'check', 'ready'].includes(r.stage) && cfg.pkUser){
@@ -3315,10 +3539,10 @@ async function adminReq(env, body){
   } else if (act === 'retry'){
     /* 失败 / 取消的：从出事的那一步重来（推送之前的就从头来，试过的规格清零） */
     let from = ENDED.includes(r.stage) ? (r.d.lastStage || 'queued') : r.stage;
-    if (r.stage === 'done') return json({ error: '已经发行了' }, 400);
+    if (r.stage === 'done') return [400, { error: '已经发行了' }];
     const live = await (await db(env)).prepare(`SELECT id FROM tj_req WHERE src = ? AND tmdb = ? AND season = ? AND id != ? AND stage NOT IN ('done','failed','cancelled')`)
       .bind(r.src, r.tmdb, r.season, r.id).first();
-    if (live) return json({ error: '同一部 / 同一季已经有一条在进行中（#' + live.id + '）' }, 409);
+    if (live) return [409, { error: '同一部 / 同一季已经有一条在进行中（#' + live.id + '）' }];
     /* 等待凑批时取消的（2.6）：取消时 PikPak 那份已经删了，从推送那一步重来（同一个规格可以再推） */
     if (r.stage === 'cancelled' && from === 'ready' && cfg.pkUser){ forget(r); from = 'queued'; }
     if (from === 'queued'){ r.d.tried = []; delete r.d.versAt; }
@@ -3328,18 +3552,41 @@ async function adminReq(env, body){
       delete r.d.batch; r.bat = 0;
     }
     r.d.errs = 0; r.d.ctries = 0; r.d.rtries = 0; r.d.job = 0;
+    /* 3.0：重试 = 人 / 控制台看过了，自愈的次数、原因码从头算 */
+    delete r.d.code; delete r.d.parks; delete r.d.miss; delete r.d.missDrops; delete r.d.lost;
     r.stage = from; r.next = now(); r.since = now(); r.note = '面板：重试';
   } else if (act === 'skip'){
-    if (!['download', 'clean', 'check', 'queued', 'ready'].includes(r.stage)) return json({ error: '只有推送 / 下载 / 清洗 / 等待凑批阶段能换规格' }, 400);
-    if (!cfg.pkUser) return json({ error: '先填 PikPak 账号' }, 400);
+    if (!['download', 'clean', 'check', 'queued', 'ready'].includes(r.stage)) return [400, { error: '只有推送 / 下载 / 清洗 / 等待凑批阶段能换规格' }];
+    if (!cfg.pkUser) return [400, { error: '先填 PikPak 账号' }];
     await drop(c, r, '面板：换下一个规格');
   } else if (act === 'now'){
     r.next = 0;
-  } else return json({ error: '未知操作' }, 400);
+  } else return [400, { error: '未知操作' }];
   if (r.stage === 'failed' || r.stage === 'cancelled') r.d.lastStage = r.d.lastStage || 'queued';
   const ok = await saveReq(env, r);
   await logMsg(env, r.id, '面板：' + act);
-  return json({ ok: ok ? 1 : 0, request: view(r, true) });
+  return [200, { ok: ok ? 1 : 0, request: view(r, true) }];
+}
+/** GET /admin/api/failed?days=14（3.0）：这几天里失败的全部（不只最近 200 条，最多 1000 条），控制台的「失败处理」用。
+    每条带原因码、原因、在哪一步失败的、试过 / 一共几个规格、最后 5 条日志 */
+async function adminFailed(env, Q){
+  const d = await db(env);
+  const days = clamp(parseInt(Q.get('days') || '', 10) || LIMIT.failedDays, 1, 90);
+  const rows = ((await d.prepare("SELECT * FROM tj_req INDEXED BY tj_req_stage WHERE stage = 'failed' AND since >= ? ORDER BY since DESC LIMIT ?")
+    .bind(now() - days * DAY, LIMIT.failedMax).all()).results || []).map(rowOf);
+  const logs = new Map();
+  if (rows.length){
+    const ls = (await d.prepare(`SELECT rid, at, msg FROM (SELECT rid, at, msg, ROW_NUMBER() OVER (PARTITION BY rid ORDER BY id DESC) AS n
+        FROM tj_log WHERE rid IN (SELECT value FROM json_each(?))) WHERE n <= 5 ORDER BY rid, at DESC`).bind(JSON.stringify(rows.map(r => r.id))).all()).results || [];
+    for (const l of ls){ if (!logs.has(l.rid)) logs.set(l.rid, []); logs.get(l.rid).push({ at: l.at, msg: l.msg }); }
+  }
+  const items = rows.map(r => ({ id: r.id, src: r.src, tmdb: r.tmdb, season: r.season || 0, title: r.title || '', year: r.year || '',
+    code: codeOf(r), note: r.note || '', lastStage: r.d.lastStage || 'queued', failedAt: r.since || 0, created: r.created || 0,
+    users: r.users.length, tried: (r.d.tried || []).length, vers: (r.d.vers || []).length, versAt: r.d.versAt || 0,
+    cur: r.d.cur ? r.d.cur.t : '', sub: r.d.sub || '', errs: r.d.errs || 0, parks: r.d.parks || 0, logs: logs.get(r.id) || [] }));
+  const by = {};
+  for (const x of items) by[x.code] = (by[x.code] || 0) + 1;
+  return { ver: VER, now: now(), days, n: items.length, by, items };
 }
 async function adminPk(env){
   const cfg = await loadCfg(env);
@@ -3446,6 +3693,7 @@ export default {
         if (op === 'req') return await adminReq(env, body || {});
         if (op === 'add') return await createReq(env, 'admin', body || {}, true);
         if (op === 'tick') return json(await tick(env, { force: true }));
+        if (op === 'failed') return json(await adminFailed(env, Q));
         if (op === 'log'){
           const rid = parseInt(Q.get('id') || '0', 10) || 0;
           const rows = (await (await db(env)).prepare('SELECT * FROM tj_log WHERE rid = ? ORDER BY id DESC LIMIT 200').bind(rid).all()).results || [];

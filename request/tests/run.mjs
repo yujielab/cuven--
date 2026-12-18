@@ -3223,8 +3223,8 @@ env.DB.prepare = prepSt;
     return { s: r.status, j: await r.json() };
   };
   const [, vj] = await call('GET', '/version');
-  /* 2.9 改了：VER 是 tj 2.9（下面几条都按 vj.ver 比，部署前的 tj 2.8 缓存照旧不用） */
-  ok(vj && vj.ver === 'tj 2.9', 'VER 是 tj 2.9', vj);
+  /* 2.9 改了：VER 是 tj 2.9；3.0 又改成 tj 3.0（下面几条都按 vj.ver 比，部署前的 tj 2.8 缓存照旧不用） */
+  ok(vj && vj.ver === 'tj 3.0', 'VER 是 tj 3.0', vj);
 
   /* 部署之前（tj 2.8）这一个小时里缓存下的：目录页一格一份（宽的、还新鲜）、默认参数拼好的回包。key 和 2.8 算出来的一模一样。
      影片库已经是认 ystrict 的（strict = true）= README 写的顺序：先影片库 v7.3、再 tj 2.8.1 */
@@ -3743,6 +3743,178 @@ env.DB.prepare = prepSt;
 
   await reset29(SMART);
   await setCfg({ smart: SMART, batchWait: 30 });
+}
+
+/* ══ 3.0：失败带原因码、「文件夹找不到」自己纠正、没有种子的帖子记下来、能自己好的先不判死、批量操作 ══ */
+{
+  reset26(); W.caps = ['sub', 'batch']; W.pushSeq = [];
+  env.DB.db.exec("DELETE FROM tj_kv WHERE k = 'bad:tid'");
+  await call('POST', '/admin/api/cfg', { admin: true, body: { pkUser: 'pk@x.com', pkPass: 'pkpass', batch: false, autoReady: false, pkSlots: 16, vpsSlots: 4, userCap: 50, globalCap: 200 } });
+  const front = () => env.DB.db.exec('UPDATE tj_req SET next = 0');
+  /* rclone 的 pikpak 后端：名字里有它会转写的字符就找不到；剧集区按 W.rcSub 找（模拟 /auto 下面有两个 ram2，rclone 找的是另一个） */
+  const RCBAD = /[:：|｜\\＼／"＂‛?？*＊<＜>＞]|^\s|[\s.]$/;
+  const rcNever = new Set();
+  W.rcSub = null;
+  const ram2 = [...W.files.values()].find(f => f.parent_id === 'AUTO' && f.name === 'ram2' && f.kind === 'drive#folder' && !f.trashed)
+            || (W.files.set('RAM2A', { id: 'RAM2A', name: 'ram2', kind: 'drive#folder', parent_id: 'AUTO', size: '0', phase: 'PHASE_TYPE_COMPLETE', trashed: false }), W.files.get('RAM2A'));
+  const area = (sub) => sub ? (W.rcSub || ram2.id) : 'AUTO';
+  W.hook = (u, m, body) => {
+    if (u.host !== 'transfer.cuven.us') return;
+    const op = u.pathname.replace('/api/link/', '');
+    if (op !== 'organize' && op !== 'check') return;
+    const parent = area(body.sub);
+    if (!RCBAD.test(body.dir) && !rcNever.has(body.dir) && [...W.files.values()].some(f => f.parent_id === parent && f.name === body.dir && !f.trashed)) return;
+    W.tf.push([op, body]);
+    return J({ error: 'error in ListJSON: directory not found' }, 404);
+  };
+  const dirAt = (name, parent) => { const id = 'H' + (W.seq++); W.files.set(id, { id, name, kind: 'drive#folder', parent_id: parent, size: '0', phase: 'PHASE_TYPE_COMPLETE', trashed: false }); return id; };
+  const tvRow = (name, parent, extra = {}, tmdb) => insTv28('check', { fname: name, fkind: 'dir', file: dirAt(name, parent), cur: { tid: 11, t: 'x', total: 4 }, tried: [], ...extra }, tmdb);
+
+  /* a 名字里有全角冒号、竖线、结尾空格（rclone 会转写）· b 记的名字和 PikPak 上的不一样 · c 不在 /auto 里 ·
+     d 在剧集区，可 /auto 下面有两个 ram2 · e 文件夹被删了 */
+  const a = tvRow('Show：A.S01｜1080p ', 'AUTO', {}, 9901);
+  const b = tvRow('Real.Name.S01.1080p', 'AUTO', {}, 9902);
+  env.DB.db.prepare('UPDATE tj_req SET data = json_set(data, \'$.fname\', \'Old.Name.S01.1080p\') WHERE id = ?').run(b);
+  const cc = tvRow('Moved.S01.1080p', 'X', {}, 9903);
+  const twin = dirAt('ram2', 'AUTO'); W.rcSub = twin;
+  const dd = tvRow('Twin.S01.1080p', ram2.id, { sub: 'ram2' }, 9904);
+  const e = tvRow('Gone.S01.1080p', 'AUTO', { task: '' }, 9905);
+  W.files.get(row27(e).d.file).trashed = true;
+  await tick();
+  let ra = row27(a), rb = row27(b), rc = row27(cc), rd = row27(dd), re = row27(e);
+  ok(ra.stage === 'check' && ra.d.fname === 'Show-A.S01-1080p' && W.files.get(ra.d.file).name === 'Show-A.S01-1080p' && ra.d.miss === 1 &&
+     logs27(a).some(m => /改名：Show：A\.S01｜1080p\s*→ Show-A\.S01-1080p/.test(m)) && !ra.d.errs,
+     '3.0 文件夹找不到：名字里有 rclone 会转写的字符（全角：｜、结尾空格）→ 在 PikPak 上改成安全的名字，不算出错', { d: ra.d, logs: logs27(a) });
+  ok(rb.stage === 'check' && rb.d.fname === 'Real.Name.S01.1080p' && logs27(b).some(m => /PikPak 上它叫 Real\.Name/.test(m)),
+     '3.0 文件夹找不到：记的名字和 PikPak 上的不一样 → 改用 PikPak 上的名字', rb.d);
+  ok(rc.stage === 'check' && W.files.get(rc.d.file).parent_id === 'AUTO' && logs27(cc).some(m => /挪回去/.test(m)),
+     '3.0 文件夹找不到：不在 /auto 里 → 挪回去', { d: rc.d, f: W.files.get(rc.d.file) });
+  ok(rd.stage === 'check' && !rd.d.sub && W.files.get(rd.d.file).parent_id === 'AUTO' && logs27(dd).some(m => /有 2 个叫 ram2 的文件夹/.test(m)),
+     '3.0 文件夹找不到：名字、位置都对，/auto 下面有两个 ram2 → 这一季挪回 /auto、不放剧集区', { d: rd.d, logs: logs27(dd) });
+  ok(re.stage === 'queued' && re.d.tried.includes(11) && re.d.missDrops === 1 && /换下一个规格/.test(re.note),
+     '3.0 文件夹找不到：PikPak 上也不见了 → 换规格（不是 20 次后失败）', { stage: re.stage, d: re.d });
+  front(); await tick();
+  ra = row27(a); rb = row27(b); rc = row27(cc); rd = row27(dd);
+  ok([ra, rb, rc, rd].every(r => r.stage === 'rename' && !r.d.errs), '3.0：纠正以后下一轮整理、核对整季都过了 → 改名',
+     [ra, rb, rc, rd].map(r => [r.stage, r.note, r.d.errs]));
+  ok(W.tf.some(([op, x]) => op === 'check' && x.dir === 'Twin.S01.1080p' && !x.sub), '3.0：挪回 /auto 的那一季之后的调用不带 sub');
+
+  /* 名字、位置都对，传输还是找不到：等列表同步（5 分钟、10 分钟…）；一个规格纠正 4 次还不行换规格；因为这个换掉 2 个规格以后判失败 dir_missing */
+  rcNever.add('Never.S01.1080p'); rcNever.add('Never2.S01.1080p');
+  const f1 = tvRow('Never.S01.1080p', 'AUTO', {}, 9906);
+  await tick();
+  let rf = row27(f1);
+  ok(rf.stage === 'check' && rf.d.miss === 1 && rf.next > Date.now() + 4 * 60000 && /5 分钟后再试/.test(rf.note), '3.0：名字位置都对还是找不到 → 5 分钟后再试', { note: rf.note, d: rf.d });
+  const f2 = tvRow('Never2.S01.1080p', 'AUTO', { miss: 4, missDrops: 2 }, 9907);
+  await tick();
+  rf = row27(f2);
+  ok(rf.stage === 'failed' && rf.d.code === 'dir_missing' && rf.d.lastStage === 'check', '3.0：因为「文件夹找不到」换掉 2 个规格以后还找不到 → 判失败 dir_missing（不把规格烧光、误报没资源）', { stage: rf.stage, d: rf.d });
+  W.hook = null;
+
+  /* 改名一直不成：发行名只是个名字，文件夹还在原处、没挪了一半 → 照原名往下传 */
+  env.DB.db.exec('DELETE FROM tj_req');
+  const g = insTv28('rename', { fname: 'Keep.S01.1080p', newname: 'Keep.S01.1080p.[Full-4]-Cuven®', fkind: 'dir', file: dirAt('Keep.S01.1080p', 'AUTO'), job: 7901, rtries: 2,
+                                rb: 0, rbAt: Date.now(), rre: 1, cur: { tid: 11, t: 'x' }, tried: [] }, 9908);
+  W.job[7901] = { finished: true, success: false, error: 'permission denied' };
+  await tick();
+  let rg = row27(g);
+  ok(['ready', 'copy'].includes(rg.stage) && rg.d.item === 'Keep.S01.1080p' && logs27(g).some(m => /不按发行命名了/.test(m)),
+     '3.0 改名失败 3 次：文件夹还在原处、新名字的不在 → 照原名往下传（以前判失败）', { stage: rg.stage, d: rg.d });
+  const g2 = insTv28('rename', { fname: 'Half.S01.1080p', newname: 'Half.S01.1080p.[Full-4]-Cuven®', fkind: 'dir', file: dirAt('Half.S01.1080p', 'AUTO'), job: 7902, rtries: 2,
+                                 rb: 0, rbAt: Date.now(), rre: 1, cur: { tid: 11, t: 'x' }, tried: [] }, 9909);
+  dirAt('Half.S01.1080p.[Full-4]-Cuven®', 'AUTO');
+  W.job[7902] = { finished: true, success: false, error: 'permission denied' };
+  await tick();
+  rg = row27(g2);
+  ok(rg.stage === 'failed' && rg.d.code === 'rename' && /可能挪了一半/.test(rg.note), '3.0 改名失败 3 次、新名字的文件夹也在（可能挪了一半）→ 照旧失败，原因码 rename', { stage: rg.stage, note: rg.note });
+
+  /* 能自己好的失败先不判死：传输出错 3 次 → 30 分钟、60 分钟各自己再来一次，用完了才失败（vps）；Dropbox 满了直接失败 */
+  env.DB.db.exec('DELETE FROM tj_req');
+  const h = ins27('copy', { item: 'Park.mkv', kind: 'file', tag: '', job: 5101, cstart: Date.now(), ctries: 2, cur: { tid: 1, t: 'x' } });
+  W.job[5101] = { finished: true, success: false, error: 'connection reset by peer' };
+  await tick();
+  let rh = row27(h);
+  ok(rh.stage === 'copy' && rh.d.parks === 1 && rh.d.ctries === 0 && rh.next > Date.now() + 25 * 60000 && /30 分钟后自己再试（第 1 \/ 2 次）/.test(rh.note),
+     '3.0：传输出错 3 次 → 先不判失败，30 分钟后自己再试', { note: rh.note, d: rh.d });
+  for (const [job, n] of [[5102, 2], [5103, 3]]){
+    env.DB.db.prepare('UPDATE tj_req SET next = 0, data = json_set(data, \'$.ctries\', 2, \'$.job\', ?) WHERE id = ?').run(job, h);
+    W.job[job] = { finished: true, success: false, error: 'connection reset by peer' };
+    await tick();
+  }
+  rh = row27(h);
+  ok(rh.stage === 'failed' && rh.d.code === 'vps' && rh.d.parks === 2 && /传输失败：connection reset/.test(rh.note), '3.0：自己再来 2 次还不行 → 失败，原因码 vps', { stage: rh.stage, d: rh.d, note: rh.note });
+  const k = ins27('copy', { item: 'Full.mkv', kind: 'file', tag: '', job: 5104, cstart: Date.now(), ctries: 2, cur: { tid: 1, t: 'x' } });
+  W.job[5104] = { finished: true, success: false, error: 'upload failed: insufficient_space/' };
+  await tick();
+  ok(row27(k).stage === 'failed' && row27(k).d.code === 'dropbox_full' && !row27(k).d.parks, '3.0：Dropbox 满了 → 不自己再试，直接失败 dropbox_full', row27(k).d);
+
+  /* 没有种子附件 / 磁力链接的帖子：记下来，别的请求不再推它；全是这种的直接失败 nores、一次都不推 */
+  env.DB.db.exec('DELETE FROM tj_req');
+  mv28(9911, [70, 71]); mv28(9912, [70, 72]); mv28(9913, [70]);
+  const push0 = W.push.length;
+  const n1 = (await call('POST', '/app/requests', { user: 'alice', body: { src: 'movie', id: 9911 } }))[1].request.id;
+  W.pushSeq = ['bad'];
+  await tick();
+  ok(row27(n1).d.tried.includes(70) && JSON.parse(env.DB.db.prepare("SELECT v FROM tj_kv WHERE k = 'bad:tid'").get().v)['movie:70'],
+     '3.0：影片库说「该帖没有种子附件，也没有磁力链接」→ 记进 bad:tid', row27(n1).d);
+  const n2 = (await call('POST', '/app/requests', { user: 'alice', body: { src: 'movie', id: 9912 } }))[1].request.id;
+  const n3 = (await call('POST', '/app/requests', { user: 'alice', body: { src: 'movie', id: 9913 } }))[1].request.id;
+  front(); await tick();
+  const pushed70 = W.push.slice(push0).filter(x => x.tid === 70).length;
+  ok(pushed70 === 1 && row27(n2).stage === 'download' && W.push.slice(push0).some(x => x.tid === 72) && logs27(n2).some(m => /跳过 1 个没有种子的帖子/.test(m)),
+     '3.0：别的请求不再推这个帖子，直接推下一个规格', { pushed70, n2: row27(n2).stage });
+  ok(row27(n3).stage === 'failed' && row27(n3).d.code === 'nores' && /所有规格都试过了/.test(row27(n3).note),
+     '3.0：只剩没有种子的帖子 → 一次都不推，直接失败 nores（note 照旧）', { stage: row27(n3).stage, note: row27(n3).note });
+  const [, appList] = await call('GET', '/app/requests', { user: 'alice' });
+  const mineF = appList.items.find(x => x.id === n3);
+  ok(mineF && mineF.state === 'failed' && !('code' in mineF) && !('note' in mineF), '3.0：App 的接口一个字没动（不带 code）', mineF);
+
+  /* /admin/api/state 的 code / hold；3.0 以前失败的（没存码）按 note 补 */
+  const old1 = ins27('failed', { lastStage: 'check' }); env.DB.db.prepare("UPDATE tj_req SET note = '整理并核对整季一直出错：传输：error in ListJSON: directory not found' WHERE id = ?").run(old1);
+  const old2 = ins27('failed', { lastStage: 'queued' }); env.DB.db.prepare("UPDATE tj_req SET note = '所有规格都试过了，没有一个能完整下完' WHERE id = ?").run(old2);
+  const old3 = ins27('failed', { lastStage: 'queued' }, { since: Date.now() - 20 * 86400000 }); env.DB.db.prepare("UPDATE tj_req SET note = '内部状态出错：x' WHERE id = ?").run(old3);
+  const held = ins27('queued', { wait: 'hold' }, { next: Date.now() + 3600e3 }); env.DB.db.prepare("UPDATE tj_req SET note = '影片库推不了：PikPak 空间不够了：Insufficient cloud storage，等它恢复（不换规格）' WHERE id = ?").run(held);
+  const [, st] = await call('GET', '/admin/api/state', { admin: true });
+  const S = (id) => st.reqs.find(x => x.id === id);
+  ok(S(old1).code === 'dir_missing' && S(old2).code === 'nores' && S(n3).code === 'nores' && S(held).code === '' && S(held).hold === 'pk_full' && S(n2).code === '' && S(n2).hold === '',
+     '3.0 /admin/api/state：每条多 code（失败的原因码，3.0 以前的按 note 补）、hold（卡在账号 / 依赖上的原因）', [old1, old2, n3, held, n2].map(id => [S(id).code, S(id).hold]));
+  for (let i = 0; i < 8; i++) env.DB.db.prepare('INSERT INTO tj_log (rid, at, msg) VALUES (?, ?, ?)').run(old1, Date.now() + i, 'log ' + i);
+  const [fs, fl] = await call('GET', '/admin/api/failed', { admin: true });
+  const F = (id) => fl.items.find(x => x.id === id);
+  ok(fs === 200 && fl.days === 14 && F(old1) && F(old2) && F(n3) && !F(old3) && !F(held) && F(old1).logs.length === 5 && F(old1).logs[0].msg === 'log 7' &&
+     F(old1).code === 'dir_missing' && F(old1).lastStage === 'check' && F(n3).tried === 1 && F(n3).vers === 1 && fl.by.nores === 2,
+     '3.0 GET /admin/api/failed：14 天里失败的全部，带 code、note、lastStage、tried、vers、最后 5 条日志', fl);
+  const [, fl30] = await call('GET', '/admin/api/failed?days=30', { admin: true });
+  ok(fl30.items.some(x => x.id === old3 && x.code === 'internal'), '3.0 /admin/api/failed?days=30：更早的也在', fl30.by);
+  ok((await call('GET', '/admin/api/failed', { admin: 'wrong' }))[0] === 401, '3.0 /admin/api/failed 要口令');
+
+  /* POST /admin/api/req 批量：每条照单条的规则，回每条的结果 */
+  const [bs, bj] = await call('POST', '/admin/api/req', { admin: true, body: { ids: [old1, old2, 9999999, old1], act: 'retry' } });
+  ok(bs === 200 && bj.n === 3 && bj.ok === 2 && bj.results.find(x => x.id === 9999999).status === 404 &&
+     row27(old1).stage === 'check' && !row27(old1).d.code && row27(old2).stage === 'queued',
+     '3.0 POST /admin/api/req 批量 { ids, act }：一条一条做、重复的只做一次、每条回结果（没有的 404）', bj);
+  const [bs2, bj2] = await call('POST', '/admin/api/req', { admin: true, body: { ids: [n2, held], act: 'cancel' } });
+  ok(bs2 === 200 && bj2.ok === 2 && row27(n2).stage === 'cancelled' && row27(held).stage === 'cancelled', '3.0 批量取消', bj2);
+  const [bs3, bj3] = await call('POST', '/admin/api/req', { admin: true, body: { ids: [n2], act: 'cancel' } });
+  ok(bs3 === 200 && bj3.ok === 0 && bj3.results[0].status === 400 && /已经结束了/.test(bj3.results[0].error), '3.0 批量里不能做的那条回它自己的错', bj3);
+  ok((await call('POST', '/admin/api/req', { admin: true, body: { ids: [], act: 'now' } }))[0] === 400, '3.0 批量 ids 是空的 400');
+  const [s1, j1] = await call('POST', '/admin/api/req', { admin: true, body: { id: old3, act: 'now' } });
+  ok(s1 === 200 && j1.ok === 1 && j1.request && j1.request.id === old3, '3.0 单条 { id, act } 照旧', j1);
+  ok((await call('POST', '/admin/api/req', { admin: true, body: { id: 9999999, act: 'now' } }))[0] === 404, '3.0 单条没有这条照旧 404');
+
+  /* 下完先把名字改安全：电影（文件夹和挑中的视频）都改 */
+  env.DB.db.exec('DELETE FROM tj_req');
+  LAYOUT[61] = () => ['Movie：Bad? 1080p ', [['Movie：Bad？.mkv', 5e9]]];
+  mv28(9961, [61]);
+  const m = (await call('POST', '/app/requests', { user: 'alice', body: { src: 'movie', id: 9961 } }))[1].request.id;
+  await tick();
+  for (const t of [...W.tasks.keys()]) finishTask(t);
+  front(); await tick();
+  ok(row27(m).stage === 'clean' && row27(m).d.fname === 'Movie-Bad 1080p', '3.0：云下载完成 → 名字里有 rclone 会转写的字符先改掉', row27(m).d);
+  front(); await tick();
+  ok(row27(m).stage === 'copy' && row27(m).d.item === 'Movie-Bad.mkv', '3.0：清洗挑中的视频名字也改安全', row27(m).d);
+  env.DB.db.exec('DELETE FROM tj_req');
+  W.pushSeq = [];
 }
 
 /* ── 共用的 D1：别人的表原样不动，自己的表缺的列补上了 ── */
