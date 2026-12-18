@@ -140,9 +140,53 @@ struct AvatarView: View {
     }
 }
 
+/// 查看头像（用户要求 2026-12-18「改成查看头像按钮」）：黑底上一张大头像（整张照片，不裁成圆，圆角方块），
+/// 从头像那里放大出来（zoom 转场，往下拉也能关）；点一下空白、或者右上角的 × 关掉
+struct AvatarViewer: View {
+    @Environment(AccountStore.self) private var account
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        GeometryReader { geo in
+            let side = min(600, min(geo.size.width, geo.size.height) - 40)
+            ZStack {
+                Color.black.ignoresSafeArea()
+                if let img = AvatarCache.shared.avatar(for: account.session?.key) {
+                    Image(uiImage: img)
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFit()
+                        .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+                        .frame(maxWidth: max(0, side), maxHeight: max(0, side))
+                        .accessibilityLabel("头像")
+                        .accessibilityAddTraits(.isImage)
+                }
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+            .contentShape(Rectangle())
+            .onTapGesture { dismiss() }
+        }
+        .overlay(alignment: .topTrailing) {
+            Button { dismiss() } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Circle())
+                    .glassEffect(.regular.interactive(), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .padding(16)
+            .accessibilityLabel("关闭")
+        }
+        .background(Color.black)
+        .environment(\.colorScheme, .dark)
+    }
+}
+
 /// 账户与设置：标签栏的「我的」（用户要求照 Netflix，头像是导航的最后一格；以前是主页右上的头像点开的弹层）。照用户给的参考图（Apple「游戏」App 的个人页）重做：
 /// · 底：从头像取主色（取不到用紫色）往下渐暗到深灰，顶上那一截是这个颜色；
-/// · 头部居中：88 点的圆头像（右下角一枚 Cuven 小图标；点它换头像）、大号粗体的名字；
+/// · 头部居中：88 点的圆头像（点它换头像；右下角一颗「查看」整屏看大头像）、大号粗体的名字；
 /// · 头部下面是个人资料卡（账户页移植（网页版）：头像、姓名、电子邮件、登录面容，见 AccountProfile.swift；「订阅」那一行用户要求移除），
 ///   顶替以前那颗「个人档案」胶囊钮和它推进去的那一页（那一页的「登录方式」「登录时间」挪到「登录与安全」）；
 /// · 下面每一组是一行粗体的组名 + 一张圆角 26 的半透明卡，卡里一行一项：左边一枚灰色符号，标题 + 一行灰色说明，右边「›」、开关或数值；
@@ -181,6 +225,9 @@ struct AccountView: View {
     @AppStorage(ProfileKeys.trafficExpanded) private var trafficExpanded = true
     /// 个人资料卡、头部头像打开的弹层（头像、电子邮件、更改姓名、重设登录面容）
     @State private var profileSheet: ProfileSheet?
+    /// 查看头像（头像右下角的「查看」）：整屏看大头像，从头像那里放大出来
+    @State private var viewingAvatar = false
+    @Namespace private var avatarZoom
     /// 在线字幕服务的状态（「播放」里「首选字幕」下面那一行）：每次打开账户页问一次（后端缓存 10 分钟）
     @State private var subsProbe = SubsStatusProbe()
     /// 顶上导航栏那一截有多高（滚动区顶部的安全区）：滚过头部以后「头像 + 名字」那一行放在这一截里
@@ -280,6 +327,10 @@ struct AccountView: View {
                 Text("退出后，下次使用需要重新登录。")
             }
             .sheet(item: $profileSheet) { ProfileSheetView(sheet: $0) }
+            .fullScreenCover(isPresented: $viewingAvatar) {
+                AvatarViewer()
+                    .navigationTransition(.zoom(sourceID: "header-avatar", in: avatarZoom))
+            }
             // 网络速度、流量概览展开改了：0.8 秒内不再变就存回账户设置（服务器读回来写进本机时也会走到这里，值没变不发请求）
             .onChange(of: networkSpeed) { _, _ in ProfileStore.shared.scheduleSave() }
             .onChange(of: trafficExpanded) { _, _ in ProfileStore.shared.scheduleSave() }
@@ -305,7 +356,7 @@ struct AccountView: View {
 
     // MARK: 头部
 
-    /// 头像（右下角一枚 Cuven 小图标；点它打开头像选择，和资料卡「头像」那一行同一个）、名字。
+    /// 头像（点它打开头像选择，和资料卡「头像」那一行同一个；右下角一颗「查看」，整屏看大头像）、名字。
     /// 以前名字下面还有一颗「个人档案」胶囊钮，推进去看用户名、电子邮件、登录方式与时间：
     /// 现在由下面的个人资料卡顶替（登录方式、登录时间挪到「登录与安全」）
     private var header: some View {
@@ -324,25 +375,36 @@ struct AccountView: View {
     private var headerLift: CGFloat { max(0, 52 - navTop) }
 
     private var headerAvatar: some View {
-        Button { profileSheet = .avatar } label: {
-            AvatarView(size: 88)
-                // 一团很淡的软影：头像从渐变的底上浮起来一点（头像选择里的大头像也有影子）
-                .shadow(color: .black.opacity(0.25), radius: 14, y: 8)
-                .overlay(alignment: .bottomTrailing) {
-                    Image("BrandIcon")
-                        .resizable()
-                        .frame(width: 30, height: 30)
-                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(.black.opacity(0.2), lineWidth: 0.5))
-                        .shadow(color: .black.opacity(0.35), radius: 6, y: 2)
-                        .offset(x: 6, y: 4)
-                        .accessibilityHidden(true)
+        ZStack(alignment: .bottomTrailing) {
+            Button { profileSheet = .avatar } label: {
+                AvatarView(size: 88)
+                    .matchedTransitionSource(id: "header-avatar", in: avatarZoom)
+                    // 一团很淡的软影：头像从渐变的底上浮起来一点（头像选择里的大头像也有影子）
+                    .shadow(color: .black.opacity(0.25), radius: 14, y: 8)
+            }
+            .buttonStyle(PressableStyle(scale: 0.96))
+            .accessibilityLabel("头像")
+            .accessibilityHint("更改头像")
+            .accessibilityIdentifier("account-header-avatar")
+            // 右下角以前是一枚 Cuven 小图标，用户要求（2026-12-18「改成查看头像按钮」）换成「查看」：
+            // 和卡片上的「查看」同一个样子（白底蓝字的小胶囊），点了整屏看大头像。还没有头像照片时不出
+            if AvatarCache.shared.avatar(for: account.session?.key) != nil {
+                Button {
+                    Haptics.selection()
+                    viewingAvatar = true
+                } label: {
+                    DSViewPill(onArt: false, compact: true)
+                        .shadow(color: .black.opacity(0.3), radius: 6, y: 2)
+                        // 点得到的范围够 44 点高，胶囊本身照旧 32 点
+                        .padding(6)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(PressableStyle(scale: 0.94))
+                .offset(x: 24, y: 10)
+                .accessibilityLabel("查看头像")
+                .accessibilityIdentifier("account-header-avatar-view")
+            }
         }
-        .buttonStyle(PressableStyle(scale: 0.96))
-        .accessibilityLabel("头像")
-        .accessibilityHint("更改头像")
-        .accessibilityIdentifier("account-header-avatar")
     }
 
     private var headerName: some View {
