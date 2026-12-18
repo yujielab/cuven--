@@ -1037,13 +1037,13 @@ struct DetailScaffold<Episodes: View>: View {
         // 粒子层得重切一遍，这段时间里只能交叉淡入淡出
         if logoImage != nil, logoImageURL == url { return }
         LogoHDR.prepare()
-        if let d = LogoTone.shared.cached(url), let hit = ImagePipeline.shared.cachedLogo(url, dark: d) {
+        if let d = LogoTone.shared.cached(url), let hit = ImagePipeline.shared.cachedLogo(url, ink: d) {
             setLogoImage(hit, for: url)
             return
         }
         guard await ImagePipeline.shared.image(url, maxPixel: ImagePipeline.logoPixel) != nil, !Task.isCancelled else { return }
-        let d = await LogoTone.shared.isDark(url)
-        let img = await ImagePipeline.shared.logo(url, dark: d)
+        let d = await LogoTone.shared.ink(url)
+        let img = await ImagePipeline.shared.logo(url, ink: d)
         guard !Task.isCancelled else { return }
         setLogoImage(img, for: url)
     }

@@ -193,8 +193,10 @@ struct ProfileCard: View {
             AccountDivider()
             // 唯一的用户名（用户要求 2026-12-18）：好友在「与好友一起看」里输 @用户名 邀请你
             AccountRow(icon: "at", title: "用户名", subtitle: usernameText, subtitleLines: 1) {
-                ProfilePill(title: hasUsername ? "更改" : "设置", label: hasUsername ? "更改用户名" : "设置用户名",
-                            prominent: !hasUsername && !placeholderOnly) { present(.username) }
+                // 还不知道有没有设（第一次、还没拿到）：按钮先是普通的「更改」，不先闪一个蓝色的「设置」
+                ProfilePill(title: hasUsername || !usernameKnown ? "更改" : "设置",
+                            label: hasUsername || !usernameKnown ? "更改用户名" : "设置用户名",
+                            prominent: !hasUsername && usernameKnown && !placeholderOnly) { present(.username) }
                     .accessibilityIdentifier("account-username-edit")
             }
             AccountDivider()
@@ -217,9 +219,13 @@ struct ProfileCard: View {
 
     private var hasUsername: Bool { !placeholderOnly && !(profile.username ?? "").isEmpty }
 
+    /// 用户名的情况知道了（本机缓存或服务器）：之前不说「未设置」
+    private var usernameKnown: Bool { placeholderOnly || profile.usernameKnown }
+
     private var usernameText: String {
         if placeholderOnly { return "—" }
-        return hasUsername ? "@" + (profile.username ?? "") : "未设置，好友可以 @ 你一起看"
+        if hasUsername { return "@" + (profile.username ?? "") }
+        return usernameKnown ? "未设置，好友可以 @ 你一起看" : "—"
     }
 
     /// 演示数据 / 没登录：「—」；有账户没设：「未设置」
