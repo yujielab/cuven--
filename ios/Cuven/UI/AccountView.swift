@@ -165,6 +165,8 @@ struct AccountView: View {
     @AppStorage(FrameInterpolation.neuralKey) private var interpolationNeural = true
     /// 播放器诊断（Core/PlayerDiagnostics.swift）：关闭 / 基本 / 基本 + 画面帧检测
     @AppStorage(PlayerDiagnostics.key) private var playerDiagnostics = PlayerDiagnostics.Level.off.rawValue
+    /// 诊断（插帧诊断、播放器诊断）只给控制台里指定的账户（用户要求 2026-12-18「给所有人移除诊断入口只给指定人开放」）
+    @AppStorage(PlayerDiagnostics.allowedKey) private var diagnosticsAllowed = false
     /// 改进兼容性（Compat.swift）：没选过的时候按机型（旧机型开）
     /// 改进兼容性的档位：关闭 / 标准 / 增强（Compat.swift）
     @State private var compatLevel = Compat.level
@@ -439,13 +441,13 @@ struct AccountView: View {
             .accessibilityValue(interpolation.label)
             .accessibilityHint(interpolation.hint)
             AccountDivider()
-            if interpolation != .off {
+            if interpolation != .off, diagnosticsAllowed {
                 Menu {
                     Picker("插帧诊断", selection: $interpolationDiagnostics) {
                         ForEach(FrameInterpolation.Diagnostics.allCases) { Text($0.label).tag($0.rawValue) }
                     }
                 } label: {
-                    AccountRow(icon: "waveform.path.ecg", title: "插帧诊断", subtitle: "播放时在左上角显示插帧数据") {
+                    AccountRow(icon: "waveform.path.ecg", title: "插帧诊断", subtitle: "在左上角显示插帧数据") {
                         AccountMenuValue(interpolationDiagnosticsValue.label)
                     }
                 }
@@ -471,8 +473,10 @@ struct AccountView: View {
                 }
                 AccountDivider()
             }
-            playerDiagnosticsRow
-            AccountDivider()
+            if diagnosticsAllowed {
+                playerDiagnosticsRow
+                AccountDivider()
+            }
             // 「影院光影」「光影实验室」两行按用户要求移除（参数固定，模式在播放器 Touch Bar 的「光效」上换）
             // 首选音轨 / 首选字幕（用户要求「允许设置字幕和音轨首选项」）：整行是一颗系统弹出菜单，勾着当前那一项（C11）
             Menu {
@@ -524,8 +528,7 @@ struct AccountView: View {
                 ForEach(PlayerDiagnostics.Level.allCases) { Text($0.label).tag($0.rawValue) }
             }
         } label: {
-            // 说明比邻行长，右边的值「基本 + 画面帧检测」又宽：给三行，耗电那句不被截成「…」
-            AccountRow(icon: "stethoscope", title: "播放器诊断", subtitle: level.hint, subtitleLines: 3) {
+            AccountRow(icon: "stethoscope", title: "播放器诊断", subtitle: level.hint) {
                 AccountMenuValue(level.label)
             }
         }
@@ -541,20 +544,21 @@ struct AccountView: View {
     }
 
     /// 3D 光学重建的四样效果（用户要求 2026-12-18「移动至设置界面 这里不再出现」：以前在播放器右上角的菜单里）。
-    /// 都默认开，本机记住（ParallaxSettings）；强度、全屏、校准视线、跟着视线对焦还在播放器的菜单里
+    /// 都默认开，本机记住（ParallaxSettings）；强度、全屏、校准视线、跟着视线对焦还在播放器的菜单里。
+    /// 说明一行说完、说看到什么（用户要求「优化文案现在太长不直观」）
     private var opticsGroup: some View {
         let p = ParallaxSettings.shared
         return AccountGroup(title: "3D 光学重建") {
-            opticsRow("rotate.3d", "轻微浮动", "头和设备都不动时，画面轻轻浮动，远近层次更明显",
+            opticsRow("rotate.3d", "轻微浮动", "静止时也有立体感",
                       Binding(get: { p.drift }, set: { p.drift = $0 }))
             AccountDivider()
-            opticsRow("person.crop.rectangle", "画面破框", "人物走到画面边缘时会叠在边框上，像走出了画面",
+            opticsRow("person.crop.rectangle", "画面破框", "人物可以走出画框",
                       Binding(get: { p.breakout }, set: { p.breakout = $0 }))
             AccountDivider()
-            opticsRow("eye", "单眼模式", "闭上一只眼时，视点切换到睁开的那只眼，立体感更强",
+            opticsRow("eye", "单眼模式", "闭上一只眼，立体感更强",
                       Binding(get: { p.mono }, set: { p.mono = $0 }))
             AccountDivider()
-            opticsRow("sparkles", "玻璃反光", "画面边缘的玻璃会随房间里的光线反光",
+            opticsRow("sparkles", "玻璃反光", "画框边缘随灯光反光",
                       Binding(get: { p.glare }, set: { p.glare = $0 }))
         }
     }

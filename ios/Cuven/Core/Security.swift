@@ -25,6 +25,8 @@ enum SecurityAPI {
         var email: String
         var name: String
         var avatar: String?
+        /// 能不能用诊断（只有 GET /v1/me 带；控制台「诊断」里填的账户是 true）
+        var diagnostics: Bool? = nil
     }
 
     /// 登录成功（密码、验证码、重设密码、光学配对、换令牌）回的那一套

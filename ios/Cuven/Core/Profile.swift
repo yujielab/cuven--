@@ -359,6 +359,7 @@ final class ProfileStore {
             avatarTag = u.avatar
             writeCache()
             AccountStore.refreshed(u)
+            PlayerDiagnostics.applyAccess(u.diagnostics == true)
         case .failure:
             if email == nil, !fallback.isEmpty { email = fallback }
         }
