@@ -14,24 +14,45 @@ import QuartzCore
 ///   so a paused or stalled video costs nothing and the last analysed frame keeps lighting the cards.
 /// · The current item is checked every tick, so a new episode, a looped item or a new local file just works.
 ///
-/// HDR and Dolby Vision sources are never tapped. On a real device, adding a video output to an item that plays
-/// Dolby Vision changed what the screen showed: an overexposed picture with a plain BGRA output, and a green and
-/// magenta one (profile 5 decoded without its Dolby Vision processing) with an explicit Rec. 709 output. So the
-/// output goes on an item only once it is known to be SDR — from the host's hint (the server's stream info, the
-/// file name) or from the item itself (HLS variants' VIDEO-RANGE, the video format descriptions: PQ / HLG transfer,
-/// Dolby Vision codec types). Until then, and for HDR, the lighting reads a still image instead (the title's
-/// artwork, set by the host), fed through the same analysis for a couple of seconds and then held.
+/// HDR and Dolby Vision are tapped too, in real time (user, 2026-12-18: 「使用实时倒影光算法 低延迟 正确反射光线」),
+/// but never with a converting output. On a real device, an output that asked for 8-bit BGRA made the picture on
+/// screen overexposed, and one that asked for Rec. 709 turned Dolby Vision 5 green and magenta: the conversion an
+/// output asks for is done in the decode path the screen shares. So an HDR item gets an output that asks for exactly
+/// what the decoder makes — 4:2:0 10-bit planes, full size, wide colour allowed, no colour properties — and the
+/// conversion (PQ / HLG / Dolby Vision 5's IPT → linear light, tone-mapped to SDR) happens on the GPU in the first
+/// analysis pass (cuven_sampleVideoHDR). If such an output delivers nothing for 3 s of playback, or the HDR pipeline
+/// is unavailable, the item falls back to the host's keyframes (a still on the player's clock), as before.
+/// The output goes on an item only once its range is known — from the host's hint (the server's stream info, the
+/// file name) or from the item itself (HLS variants' VIDEO-RANGE and codecs, the video format descriptions: PQ / HLG
+/// transfer, Dolby Vision codec types and configuration). Until then the lighting reads the still image (the
+/// title's artwork, set by the host).
 @MainActor
 public final class VideoFrameProcessor {
     struct Frame {
         let texture: any MTLTexture
         /// Keeps the frame's storage alive until the GPU is done with it
         let holder: AnyObject
+        /// HDR / Dolby Vision straight from the decoder: `texture` is the luma plane, this the rest
+        var hdr: ColorAnalysisEngine.HDRPlanes? = nil
+    }
+
+    private enum Tap {
+        case sdr, hdr
     }
 
     public weak var player: AVPlayer?
     private weak var item: AVPlayerItem?
     private var output: AVPlayerItemVideoOutput?
+    /// What the attached output delivers
+    private var tap: Tap?
+    /// The HDR pipeline compiled (set by the engine); without it HDR items stay on keyframes
+    var hdrPipelineReady = false
+    /// How to read this item's HDR frames: 0 PQ, 1 HLG, 2 Dolby Vision 5 (IPT); nil until the item says
+    private var detectedKind: UInt32?
+    /// The native HDR output gave nothing (or something unreadable) on this item: keyframes instead
+    private var hdrTapFailed = false
+    private var attachedAt: CFTimeInterval = 0
+    private var framesFromOutput = 0
     private let textureCache: CVMetalTextureCache
     private let device: any MTLDevice
     /// Frames taken since the source last changed
@@ -121,6 +142,8 @@ public final class VideoFrameProcessor {
             removeOutput()
             item = current
             detectedRange = .unknown
+            detectedKind = nil
+            hdrTapFailed = false
             detection?.cancel()
             detection = nil
             if let current { detect(current) }
@@ -130,25 +153,48 @@ public final class VideoFrameProcessor {
             changed = true
         }
         guard let current else { return changed }
-        let allowed = effectiveRange == .sdr
-        if allowed, output == nil || needsNewOutput {
+        // The native HDR output gave nothing for 3 s of playback: keyframes instead (for this item)
+        if tap == .hdr, output != nil, framesFromOutput == 0, player?.timeControlStatus == .playing,
+           CACurrentMediaTime() - attachedAt > 3 {
+            hdrTapFailed = true
+        }
+        let want: Tap?
+        switch effectiveRange {
+        case .sdr: want = .sdr
+        case .hdr: want = hdrPipelineReady && !hdrTapFailed ? .hdr : nil
+        case .unknown: want = nil
+        }
+        guard want != tap || (want == .sdr && needsNewOutput) else { return changed }
+        // Never two outputs on one item, and never the 8-bit one on an HDR item (it changes the picture on screen)
+        removeOutput()
+        guard let want else { return changed }
+        let settings: [String: any Sendable]
+        switch want {
+        case .sdr:
             needsNewOutput = false
-            removeOutput()
-            let settings: [String: any Sendable] = [
+            settings = [
                 kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
                 kCVPixelBufferWidthKey as String: sampleWidth,
                 kCVPixelBufferHeightKey as String: sampleHeight,
                 kCVPixelBufferMetalCompatibilityKey as String: true,
                 kCVPixelBufferIOSurfacePropertiesKey as String: [String: any Sendable](),
             ]
-            let o = AVPlayerItemVideoOutput(outputSettings: settings)
-            o.suppressesPlayerRendering = false
-            current.add(o)
-            output = o
-        } else if !allowed, output != nil {
-            // Learned late that this is HDR: take the tap off again
-            removeOutput()
+        case .hdr:
+            // Exactly what the decoder makes: no size, no colour properties, wide colour allowed — nothing to convert
+            settings = [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+                kCVPixelBufferMetalCompatibilityKey as String: true,
+                kCVPixelBufferIOSurfacePropertiesKey as String: [String: any Sendable](),
+                AVVideoAllowWideColorKey: true,
+            ]
         }
+        let o = AVPlayerItemVideoOutput(outputSettings: settings)
+        o.suppressesPlayerRendering = false
+        current.add(o)
+        output = o
+        tap = want
+        attachedAt = CACurrentMediaTime()
+        framesFromOutput = 0
         return changed
     }
 
@@ -180,6 +226,7 @@ public final class VideoFrameProcessor {
         let itemTime = output.itemTime(forHostTime: hostTime)
         guard itemTime.isValid, output.hasNewPixelBuffer(forItemTime: itemTime),
               let pixelBuffer = output.copyPixelBuffer(forItemTime: itemTime, itemTimeForDisplay: nil) else { return nil }
+        if tap == .hdr { return hdrFrame(pixelBuffer) }
         let w = CVPixelBufferGetWidth(pixelBuffer)
         let h = CVPixelBufferGetHeight(pixelBuffer)
         var cvTexture: CVMetalTexture?
@@ -308,6 +355,32 @@ public final class VideoFrameProcessor {
         return Frame(texture: tex, holder: tex)
     }
 
+    /// The decoder's 10-bit planes as two textures (zero copy), read by cuven_sampleVideoHDR
+    private func hdrFrame(_ pixelBuffer: CVPixelBuffer) -> Frame? {
+        let format = CVPixelBufferGetPixelFormatType(pixelBuffer)
+        guard CVPixelBufferGetPlaneCount(pixelBuffer) == 2,
+              format == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange || format == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange else {
+            // Not what was asked for: do not guess at it, use the keyframes for this item
+            hdrTapFailed = true
+            return nil
+        }
+        var cvLuma: CVMetalTexture?
+        var cvChroma: CVMetalTexture?
+        CVMetalTextureCacheCreateTextureFromImage(kCFAllocatorDefault, textureCache, pixelBuffer, nil, .r16Unorm,
+                                                  CVPixelBufferGetWidthOfPlane(pixelBuffer, 0),
+                                                  CVPixelBufferGetHeightOfPlane(pixelBuffer, 0), 0, &cvLuma)
+        CVMetalTextureCacheCreateTextureFromImage(kCFAllocatorDefault, textureCache, pixelBuffer, nil, .rg16Unorm,
+                                                  CVPixelBufferGetWidthOfPlane(pixelBuffer, 1),
+                                                  CVPixelBufferGetHeightOfPlane(pixelBuffer, 1), 1, &cvChroma)
+        guard let cvLuma, let cvChroma, let luma = CVMetalTextureGetTexture(cvLuma),
+              let chroma = CVMetalTextureGetTexture(cvChroma) else { return nil }
+        framesFromOutput += 1
+        framesSinceSourceChange += 1
+        // Which HDR: from the item (Dolby Vision configuration, codec, transfer); PQ until it says
+        return Frame(texture: luma, holder: [cvLuma, cvChroma] as NSArray,
+                     hdr: ColorAnalysisEngine.HDRPlanes(chroma: chroma, kind: detectedKind ?? 0))
+    }
+
     func detach() {
         removeOutput()
         detection?.cancel()
@@ -321,6 +394,7 @@ public final class VideoFrameProcessor {
             item.remove(output)
         }
         output = nil
+        tap = nil
     }
 
     /// Let go of cached textures (background, memory warning)
@@ -334,16 +408,18 @@ public final class VideoFrameProcessor {
         let asset = UncheckedSendable(value: item.asset)
         detection = Task { @MainActor [weak self, weak item] in
             // 1. Files: the video track's format descriptions
-            if let range = await Self.trackRange(of: asset), !Task.isCancelled {
-                self?.finish(range, for: item)
+            if let found = await Self.trackRange(of: asset), !Task.isCancelled {
+                self?.finish(found.range, kind: found.kind, for: item)
                 return
             }
-            // 2. HLS: the variants' VIDEO-RANGE (only an HDR answer is trusted: a missing attribute reads as SDR)
-            if await Self.variantsAreHDR(asset), !Task.isCancelled {
-                self?.finish(.hdr, for: item)
-                return
+            // 2. HLS: the variants' VIDEO-RANGE and codecs (only an HDR answer is trusted: a missing attribute reads as SDR)
+            var hdrFromVariants = false
+            if let kind = await Self.variantsHDRKind(asset), !Task.isCancelled {
+                self?.finish(.hdr, kind: kind, for: item)
+                hdrFromVariants = true
             }
             // 3. HLS once playing: the player item's tracks carry the current variant's format descriptions
+            //    (after the variants said HDR: still read them — the Dolby Vision configuration says which profile)
             for _ in 0..<60 {
                 if Task.isCancelled { return }
                 guard let item else { return }
@@ -352,7 +428,12 @@ public final class VideoFrameProcessor {
                     .filter { $0.mediaType == .video }
                     .flatMap { Self.descriptions(of: $0) }
                 if !descriptions.isEmpty {
-                    self?.finish(descriptions.contains(where: Self.isHDRFormat) ? .hdr : .sdr, for: item)
+                    let hdr = descriptions.contains(where: Self.isHDRFormat)
+                    if hdrFromVariants {
+                        if let kind = Self.hdrKind(descriptions) { self?.finish(.hdr, kind: kind, for: item) }
+                    } else {
+                        self?.finish(hdr ? .hdr : .sdr, kind: hdr ? Self.hdrKind(descriptions) : nil, for: item)
+                    }
                     return
                 }
                 try? await Task.sleep(for: .milliseconds(500))
@@ -360,28 +441,64 @@ public final class VideoFrameProcessor {
         }
     }
 
-    private func finish(_ range: LightingSourceRange, for item: AVPlayerItem?) {
+    private func finish(_ range: LightingSourceRange, kind: UInt32?, for item: AVPlayerItem?) {
         guard let item, item === self.item else { return }
         detectedRange = range
+        if let kind { detectedKind = kind }
     }
 
-    private nonisolated static func trackRange(of asset: UncheckedSendable<AVAsset>) async -> LightingSourceRange? {
+    private nonisolated static func trackRange(of asset: UncheckedSendable<AVAsset>) async -> (range: LightingSourceRange, kind: UInt32?)? {
         guard let tracks = try? await asset.value.loadTracks(withMediaType: .video), !tracks.isEmpty else { return nil }
-        var found = false
+        var all: [CMFormatDescription] = []
         for t in tracks {
             guard let fds = try? await t.load(.formatDescriptions) else { continue }
-            if fds.contains(where: isHDRFormat) { return .hdr }
-            if !fds.isEmpty { found = true }
+            all.append(contentsOf: fds)
         }
-        return found ? .sdr : nil
+        guard !all.isEmpty else { return nil }
+        return all.contains(where: isHDRFormat) ? (range: .hdr, kind: hdrKind(all)) : (range: .sdr, kind: nil)
     }
 
-    private nonisolated static func variantsAreHDR(_ asset: UncheckedSendable<AVAsset>) async -> Bool {
-        guard let urlAsset = asset.value as? AVURLAsset, let variants = try? await urlAsset.load(.variants) else { return false }
-        return variants.contains { v in
-            guard let range = v.videoAttributes?.videoRange else { return false }
-            return range != .sdr
+    /// The variants' answer: nil when none is HDR; otherwise how to read it (Dolby Vision 5 codecs → 2, HLG → 1, PQ → 0)
+    private nonisolated static func variantsHDRKind(_ asset: UncheckedSendable<AVAsset>) async -> UInt32? {
+        guard let urlAsset = asset.value as? AVURLAsset, let variants = try? await urlAsset.load(.variants) else { return nil }
+        let hdr = variants.compactMap(\.videoAttributes).filter { $0.videoRange != .sdr }
+        guard !hdr.isEmpty else { return nil }
+        if hdr.contains(where: { $0.codecTypes.contains(where: dolbyVisionNonCompatible.contains) }) { return 2 }
+        return hdr.contains(where: { $0.videoRange == .hlg }) ? 1 : 0
+    }
+
+    /// dvh1 / dvhe: Dolby Vision without an HDR10-compatible base layer (profile 5, IPT-PQ-c2)
+    private nonisolated static let dolbyVisionNonCompatible: Set<FourCharCode> = [0x6476_6831, 0x6476_6865]
+
+    /// How to read an HDR track's frames: its Dolby Vision configuration when there is one (profile 5 → IPT; 8.x →
+    /// its base layer: HLG for 8.4, PQ otherwise), else the codec type, else the transfer function. nil: not HDR / unknown
+    nonisolated static func hdrKind(_ fds: [CMFormatDescription]) -> UInt32? {
+        var kind: UInt32?
+        for fd in fds {
+            if let dv = dolbyVisionConfig(fd) {
+                if dv.profile == 5 { return 2 }
+                if dv.profile == 8 { return dv.compatibility == 4 ? 1 : 0 }
+            }
+            if dolbyVisionNonCompatible.contains(CMFormatDescriptionGetMediaSubType(fd)) { return 2 }
+            if let t = CMFormatDescriptionGetExtension(fd, extensionKey: kCMFormatDescriptionExtension_TransferFunction) as? String {
+                if t == (kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG as String) { kind = 1 }
+                else if t == (kCMFormatDescriptionTransferFunction_SMPTE_ST_2084_PQ as String) { kind = kind ?? 0 }
+            }
         }
+        return kind
+    }
+
+    /// The Dolby Vision decoder configuration record (dvcC / dvvC / dvwC): profile and base-layer compatibility id
+    private nonisolated static func dolbyVisionConfig(_ fd: CMFormatDescription) -> (profile: Int, compatibility: Int)? {
+        guard let atoms = CMFormatDescriptionGetExtension(fd, extensionKey: kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms)
+                as? [String: Any] else { return nil }
+        for key in ["dvcC", "dvvC", "dvwC"] {
+            if let d = atoms[key] as? Data, d.count >= 5 {
+                let b = [UInt8](d)
+                return (Int(b[2] >> 1) & 0x7f, Int(b[4] >> 4) & 0x0f)
+            }
+        }
+        return nil
     }
 
     /// The synchronous accessor (deprecated, still served): the player item's tracks are already loaded

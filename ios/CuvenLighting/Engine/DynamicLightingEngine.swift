@@ -47,6 +47,8 @@ final class DynamicLightingEngine {
         self.analysis = analysis
         self.frames = VideoFrameProcessor(textureCache: shaders.textureCache, device: shaders.device)
         self.spatial = SpatialResponseEngine()
+        // HDR / Dolby Vision in real time only with its conversion pass compiled (otherwise keyframes)
+        frames.hdrPipelineReady = shaders.sampleVideoHDR != nil
     }
 
     /// The picture's aspect-fit rect inside the container (letterbox bars do not emit light)
@@ -162,7 +164,7 @@ final class DynamicLightingEngine {
         var u = uniforms
         u.analysis.x = Float(min(max(now - lastAnalysis, 1.0 / 120), 0.25))
         lastAnalysis = now
-        analysis.encode(frame: frame.texture, into: commandBuffer, uniforms: u)
+        analysis.encode(frame: frame.texture, hdr: frame.hdr, into: commandBuffer, uniforms: u)
         return frame.holder
     }
 

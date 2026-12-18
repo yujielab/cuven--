@@ -66,9 +66,17 @@ final class ColorAnalysisEngine {
 
     private var needsClear = true
 
+    /// An HDR / Dolby Vision frame straight from the decoder: `frame` is its 10-bit luma plane, this the chroma plane and
+    /// how to read them (0 PQ, 1 HLG, 2 Dolby Vision 5 IPT) — see cuven_sampleVideoHDR
+    struct HDRPlanes {
+        let chroma: any MTLTexture
+        let kind: UInt32
+    }
+
     /// Encode the whole analysis for one video frame
-    func encode(frame: any MTLTexture, into commandBuffer: any MTLCommandBuffer, uniforms: GPUFrameUniforms) {
-        guard let sample = shaders.sampleVideo, let analyze = shaders.analyzeScene, let temporal = shaders.temporalBlend,
+    func encode(frame: any MTLTexture, hdr: HDRPlanes? = nil, into commandBuffer: any MTLCommandBuffer, uniforms: GPUFrameUniforms) {
+        guard let sample = hdr == nil ? shaders.sampleVideo : shaders.sampleVideoHDR,
+              let analyze = shaders.analyzeScene, let temporal = shaders.temporalBlend,
               let blur = shaders.gaussianBlur, let select = shaders.selectLights,
               let raw, let scratch = blurScratch, let near, let far, smoothed.count == 2 else { return }
         if needsClear { clearMaps(commandBuffer) }
@@ -78,10 +86,17 @@ final class ColorAnalysisEngine {
         var u = uniforms
         let mapGrid = MTLSize(width: GPULayout.lightmapWidth, height: GPULayout.lightmapHeight, depth: 1)
 
-        // 1. video → raw light map
+        // 1. video → raw light map (HDR: the decoder's planes, converted to linear light per tap)
         encoder.setComputePipelineState(sample)
         encoder.setTexture(frame, index: 0)
-        encoder.setTexture(raw, index: 1)
+        if let hdr {
+            encoder.setTexture(hdr.chroma, index: 1)
+            encoder.setTexture(raw, index: 2)
+            var kind = hdr.kind
+            encoder.setBytes(&kind, length: MemoryLayout<UInt32>.stride, index: 0)
+        } else {
+            encoder.setTexture(raw, index: 1)
+        }
         dispatch(encoder, sample, grid: mapGrid)
 
         // 2. scene statistics (one threadgroup, one thread per cell)

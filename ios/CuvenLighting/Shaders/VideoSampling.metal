@@ -40,3 +40,100 @@ kernel void cuven_sampleVideo(texture2d<float, access::sample> video [[texture(0
     }
     lightmap.write(float4(sum / weightSum, peak), gid);
 }
+
+// HDR / Dolby Vision — the decoder's own 10-bit frame → the same raw light map, in SDR-referred linear light.
+//
+// The video output on an HDR item asks for the decoder's native 4:2:0 10-bit planes and no colour conversion (an 8-bit
+// or Rec. 709 output changed the picture on screen: overexposed, or green for Dolby Vision 5). The conversion happens
+// here instead, per tap, before anything is averaged (light adds up in linear light, not in PQ code values):
+//   kind 0  PQ, BT.2020 (HDR10; Dolby Vision 8.1 reads its HDR10 base layer)
+//   kind 1  HLG, BT.2020 (Dolby Vision 8.4 too): inverse OETF, then the OOTF of a 1000-nit display (system gamma 1.2)
+//   kind 2  Dolby Vision 5, IPT-PQ-c2: IPT → L′M′S′ → PQ → LMS → BT.2020 (the per-frame reshaping in its metadata is
+//           not applied — close enough for light; without this step the picture reads green and magenta)
+// then BT.2020 → BT.709, 203 nits (HDR reference white) = 1.0, and a soft knee above 0.75 so a sunlit sky or a lamp
+// stays a light instead of washing the whole panel white. The frame is full size here (the output is not scaled), so
+// each texel takes 6 × 6 taps instead of 4 × 4; bright taps weigh up the same way as in cuven_sampleVideo.
+namespace {
+
+inline float3 pqToNits(float3 e) {
+    const float m1 = 0.1593017578125f, m2 = 78.84375f, c1 = 0.8359375f, c2 = 18.8515625f, c3 = 18.6875f;
+    const float3 p = pow(max(e, 0.0f), float3(1.0f / m2));
+    return 10000.0f * pow(max(p - c1, 0.0f) / max(c2 - c3 * p, 1e-6f), float3(1.0f / m1));
+}
+
+inline float3 hlgToNits(float3 e) {
+    const float a = 0.17883277f, b = 0.28466892f, c = 0.55991073f;
+    const float3 lo = e * e / 3.0f;
+    const float3 hi = (exp((e - c) / a) + b) / 12.0f;
+    const float3 s = select(hi, lo, e <= 0.5f);
+    const float ys = dot(s, float3(0.2627f, 0.6780f, 0.0593f));
+    return 1000.0f * s * pow(max(ys, 1e-6f), 0.2f);
+}
+
+inline float3 nitsToLinear709(float3 nits) {
+    float3 rgb = float3(dot(nits, float3( 1.6605f, -0.5876f, -0.0728f)),
+                        dot(nits, float3(-0.1246f,  1.1329f, -0.0083f)),
+                        dot(nits, float3(-0.0182f, -0.1006f,  1.1187f)));
+    rgb = max(rgb, 0.0f) / 203.0f;
+    const float l = cuven::luma(rgb);
+    if (l <= 1e-5f) { return float3(0.0f); }
+    const float k = 0.75f;
+    const float t = l <= k ? l : k + (1.0f - k) * (1.0f - exp(-(l - k) / (1.0f - k)));
+    return saturate(rgb * (t / l));
+}
+
+inline float3 decodeHDR(float y, float2 c, uint kind) {
+    // Video range, 10-bit codes in 16-bit containers (read as unorm)
+    const float Y = (y - 64.0f / 1023.0f) * (1023.0f / 876.0f);
+    const float Cb = (c.x - 512.0f / 1023.0f) * (1023.0f / 896.0f);
+    const float Cr = (c.y - 512.0f / 1023.0f) * (1023.0f / 896.0f);
+    float3 nits;
+    if (kind == 2u) {
+        const float3 lmsP = float3(Y + 0.0975689f * Cb + 0.205226f * Cr,
+                                   Y - 0.1138760f * Cb + 0.133217f * Cr,
+                                   Y + 0.0326151f * Cb - 0.676887f * Cr);
+        const float3 lms = pqToNits(saturate(lmsP));
+        nits = float3(dot(lms, float3( 3.06441879f, -2.16597676f,  0.10155818f)),
+                      dot(lms, float3(-0.65612108f,  1.78554118f, -0.12943749f)),
+                      dot(lms, float3( 0.01736321f, -0.04725154f,  1.03004253f)));
+    } else {
+        const float3 rgbP = saturate(float3(Y + 1.4746f * Cr, Y - 0.16455f * Cb - 0.57135f * Cr, Y + 1.8814f * Cb));
+        nits = kind == 1u ? hlgToNits(rgbP) : pqToNits(rgbP);
+    }
+    return nitsToLinear709(max(nits, 0.0f));
+}
+
+}
+
+kernel void cuven_sampleVideoHDR(texture2d<float, access::sample> luma [[texture(0)]],
+                                 texture2d<float, access::sample> chroma [[texture(1)]],
+                                 texture2d<float, access::write> lightmap [[texture(2)]],
+                                 constant uint &kind [[buffer(0)]],
+                                 uint2 gid [[thread_position_in_grid]])
+{
+    const uint w = lightmap.get_width();
+    const uint h = lightmap.get_height();
+    if (gid.x >= w || gid.y >= h) { return; }
+
+    constexpr sampler linearClamp(coord::normalized, address::clamp_to_edge, filter::linear);
+    const float2 cell = 1.0f / float2(float(w), float(h));
+    const float2 origin = float2(gid) * cell;
+
+    float3 sum = float3(0.0f);
+    float weightSum = 0.0f;
+    float peak = 0.0f;
+    for (int j = 0; j < 6; ++j) {
+        for (int i = 0; i < 6; ++i) {
+            const float2 uv = origin + (float2(float(i), float(j)) + 0.5f) / 6.0f * cell;
+            const float y = luma.sample(linearClamp, uv, level(0.0f)).r;
+            const float2 cc = chroma.sample(linearClamp, uv, level(0.0f)).rg;
+            const float3 c = decodeHDR(y, cc, kind);
+            const float l = cuven::luma(c);
+            const float weight = 1.0f + 6.0f * smoothstep(0.2f, 0.85f, l);
+            sum += c * weight;
+            weightSum += weight;
+            peak = max(peak, l);
+        }
+    }
+    lightmap.write(float4(sum / weightSum, peak), gid);
+}
