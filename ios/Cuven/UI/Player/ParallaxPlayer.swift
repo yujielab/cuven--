@@ -29,7 +29,7 @@ import UIKit
 // 设置菜单（用户要求精简）：没有「重新校准」「左右反向」「上下反向」——开始追踪时自己校准，转屏、iPhone Duo 换摄像头时自己重新校准。
 //
 // 进出：系统播放器顶上那一排控件里的立方体按钮。打开时照半折面板的做法——画面交给这一层、系统播放器放开播放器
-// （同一时间只有一层画面，HDR、杜比视界照原样），换成这里的简单控件；「退出视差」把播放器还给系统播放器。半折面板出来时视差自动关掉。
+// （同一时间只有一层画面，HDR、杜比视界照原样），换成这里的简单控件；「退出 3D 光学重建」把播放器还给系统播放器。半折面板出来时视差自动关掉。
 
 /// 强度（用户要求「我要全沉浸3D」：加了「沉浸」档并设成默认，各档的视差量也比第 1 版大了约 4 倍）
 enum ParallaxStrength: String, CaseIterable, Identifiable {
@@ -1181,8 +1181,10 @@ struct ParallaxMovieScreen: View {
     private var topBar: some View {
         HStack(spacing: 12) {
             Button(action: onExit) {
-                Label("退出视差", systemImage: "xmark")
+                // 用户要求 2026-12-18：「退出视差」改成「退出 3D 光学重建」
+                Label("退出 3D 光学重建", systemImage: "xmark")
                     .font(.system(size: 14, weight: .semibold))
+                    .lineLimit(1)
                     .padding(.horizontal, 14)
                     .frame(height: 44)
                     .contentShape(Capsule())
