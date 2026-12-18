@@ -1209,6 +1209,10 @@ struct DetailScaffold<Episodes: View>: View {
                     moreMenu
                 }
             }
+            // 这一行的左边（「播放」的左边）：「+」展开的那条胶囊往左一直长到这里（用户要求 2026-12-18「调整长度」）
+            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minX } action: { x in
+                if let arcAnchor, !arcAnchor.frozen, arcAnchor.leading != x { arcAnchor.leading = x }
+            }
             .padding(.top, 4)
             // 第一次见到「一起看」的入口：一行小字说怎么用（出现 3 次、或者用过一次就不再出现）
             if watchInvite != nil, customAction == nil, !playDisabled, watchTipCount < 3 {
