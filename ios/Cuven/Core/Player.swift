@@ -51,6 +51,8 @@ final class CuvenPlayerViewController: AVPlayerViewController {
     let diagnosticsHUD = PlayerDiagnosticsHUD()
     /// 有视频轨却一直解不出画面（只有声音、QuickTime 图标）：画面下面一张小卡片说清楚（PlayerVideoNotice.swift）
     let videoNotice = PlayerVideoNotice()
+    /// 与好友一起看：系统控件那一排里、3D 按钮旁边的「一起看」按钮（用户要求做成系统播放控件；WatchPartyViews.swift）
+    let watchButton = WatchChromeButton()
 
     /// 半折面板上的「锁定屏幕」：锁在按下时的方向，转动设备不跟着转（用户要求）。解开、点「全屏」、合上 / 摊平时回到原来的规则
     private var lockedOrientation: UIInterfaceOrientation? {
@@ -93,6 +95,8 @@ final class CuvenPlayerViewController: AVPlayerViewController {
             self.diagnosticsHUD.setSuspended(suspend)
         }
         parallax.install(in: self)
+        watchButton.install(in: self)
+        parallax.companion = { [weak self] slot, visibility in self?.watchButton.place(slot, visibility: visibility) }
         if let overlay = contentOverlayView {
             interpolation.install(in: overlay)
             diagnosticsHUD.install(in: overlay)
@@ -121,6 +125,7 @@ final class CuvenPlayerViewController: AVPlayerViewController {
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         tabletop.keepOnTop()
+        watchButton.keepOnTop()
         parallax.keepOnTop()
     }
 

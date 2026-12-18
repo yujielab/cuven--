@@ -433,11 +433,12 @@ struct AccountView: View {
             }
             .buttonStyle(AccountRowPress())
             AccountDivider()
-            // 与好友一起看：输入好友发来的房间码（邀请链接点不开时用；发起是在详情页按住「播放」）
+            // 与好友一起看：收到的邀请（往上推掉的、App 关着时收到的都在这里；发起是在详情页按住「播放」@ 好友）。
+            // 不给人看房间码（用户要求）
             Button {
-                WatchParty.shared.openCodeEntry(model: model)
+                WatchParty.shared.openInvites(model: model)
             } label: {
-                AccountRow(icon: "person.2", title: "加入一起看", subtitle: "输入好友发来的房间码") { AccountChevron() }
+                AccountRow(icon: "person.2", title: "一起看邀请", subtitle: watchInviteText) { AccountChevron() }
             }
             .buttonStyle(AccountRowPress())
             .accessibilityIdentifier("account-watch-join")
@@ -460,6 +461,12 @@ struct AccountView: View {
             // 单独一个小视图读观看进度：放片时进度每 5 秒写一次，整个「我的」页不跟着重算（流畅度巡查）
             AccountClearContinueRow()
         }
+    }
+
+    /// 「一起看邀请」那一行的说明：有几个邀请；没有就说怎么会有
+    private var watchInviteText: String {
+        let n = WatchInboxStore.shared.invites.count
+        return n > 0 ? "\(n) 个好友邀请你一起看" : "好友 @ 你一起看时会出现在这里"
     }
 
     /// 新片上架通知：打开开关的那一刻才向系统要通知权限，不在启动时、也不在隐私闸门里问（C78、C79）。

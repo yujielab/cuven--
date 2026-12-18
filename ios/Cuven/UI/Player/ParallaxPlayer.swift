@@ -1471,6 +1471,9 @@ final class ParallaxPlayerHost {
     /// 这部片子是杜比视界 / HDR（PlayerCoordinator 按片源信息、文件名给）：人像抠图不碰（挂取帧输出会改变屏上的画面）
     var hdrHint: (() -> Bool)?
     var onActiveChange: ((Bool) -> Void)?
+    /// 立方体按钮右边那一格（和它一样高、同一行），和系统控件一起显示 / 淡出的程度（0…1）：「一起看」按钮放这里（WatchChromeButton）。
+    /// nil = 这会儿没有那一格（视差开着、系统控件没找到）
+    var companion: ((CGRect?, CGFloat) -> Void)?
     private(set) var active = false
 
     func install(in vc: AVPlayerViewController) {
@@ -1500,6 +1503,7 @@ final class ParallaxPlayerHost {
         guard let vc, let b = button, let root = vc.view else { return }
         guard !active, !b.isHidden else {
             tip.conceal()
+            companion?(nil, 0)
             return
         }
         if anchor?.window == nil || now - lastScan > 1 {
@@ -1522,10 +1526,12 @@ final class ParallaxPlayerHost {
             // 提示气泡：加载画面拿掉了、第一帧出来了才出
             let ready = root.window != nil && vc.isReadyForDisplay && !PlayerLoadingOverlay.shared.isShowing
             tip.follow(button: frame, visibility: v, ready: ready, item: currentPlayer?()?.currentItem, in: vc, now: now)
+            companion?(CGRect(x: frame.maxX + 12, y: frame.minY, width: frame.height, height: frame.height), v)
         } else if anchorFoundOnce {
             // 找到过、这会儿找不到：系统控件收起来了
             if b.alpha != 0 { b.alpha = 0 }
             tip.conceal()
+            companion?(nil, 0)
         } else {
             tip.conceal()
             // 一直找不到（系统改了结构）：右边中间、一直显示
@@ -1533,6 +1539,8 @@ final class ParallaxPlayerHost {
             let frame = CGRect(x: root.bounds.width - safe.right - 12 - 48, y: root.bounds.midY - 24, width: 48, height: 48)
             if b.frame != frame { b.frame = frame }
             if b.alpha != 1 { b.alpha = 1 }
+            // 「一起看」放在它下面
+            companion?(CGRect(x: frame.minX, y: frame.maxY + 12, width: 48, height: 48), 1)
         }
     }
 

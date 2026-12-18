@@ -116,7 +116,7 @@ function cleanMedia(m) {
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-/** 分享出去的链接点开的那一页：谁邀请你看什么、房间码、「在 Cuven 里打开」 */
+/** 分享出去的链接点开的那一页：谁邀请你看什么、「在 Cuven 里打开」（不给人看房间码：用户要求「移除房间号概念」） */
 async function landing(env, code) {
   let info = null;
   try {
@@ -130,8 +130,7 @@ async function landing(env, code) {
   const body = alive
     ? `${poster}<h1>${esc(info.host)} 邀请你一起看</h1><p class="film">《${esc(info.title)}》</p>
        <a class="open" href="${esc(open)}">在 Cuven 里打开</a>
-       <p class="code">房间码 <b>${code.slice(0, 3)} ${code.slice(3)}</b></p>
-       <p class="hint">没有反应？先安装 Cuven，再在「我的」›「加入一起看」里输入房间码。<br><a href="https://share.cuven.us">下载 Cuven</a></p>`
+       <p class="hint">没有反应？先安装 Cuven，再回来点一次「在 Cuven 里打开」。<br><a href="https://share.cuven.us">下载 Cuven</a></p>`
     : `<h1>这个邀请已失效</h1><p class="hint">一起看已经结束，或者邀请已超过 2 小时。请对方重新邀请你。</p>`;
   const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
@@ -146,7 +145,6 @@ main{padding:40px 28px;max-width:420px}
 h1{font-size:22px;margin:0 0 6px;font-weight:700}
 .film{font-size:19px;margin:0 0 28px;color:#d1d1d6}
 .open{display:inline-block;background:#fff;color:#000;text-decoration:none;font-weight:600;padding:14px 34px;border-radius:999px}
-.code{margin:26px 0 0;color:#a1a1a6}.code b{color:#fff;font-size:24px;letter-spacing:2px;margin-left:6px}
 .hint{color:#8e8e93;font-size:14px;margin-top:22px}.hint a{color:#64a8ff}
 </style></head><body><main>${body}</main>
 ${alive ? `<script>setTimeout(function(){location.href=${JSON.stringify(open)}},300)</script>` : ''}

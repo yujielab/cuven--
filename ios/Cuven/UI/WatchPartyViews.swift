@@ -3,13 +3,15 @@ import UIKit
 
 // MARK: - 与好友一起看：界面（同步引擎在 Core/WatchParty.swift）
 //
-// · 等候室（WatchLobby）：从最上面那一层弹出的表单。详情页长按「播放」、邀请链接（cuven://watch/房间码）、账户页「加入一起看」都走这里。
-//   发起：建房 → 房间码 + 「邀请好友」（系统分享：链接 + 房间码）→ 谁进来了 → 「开始播放」（自己看过一部分：「从 12:34 继续」/「从头开始」）。
+// · 等候室（WatchLobby）：从最上面那一层弹出的表单。详情页长按「播放」@ 邀请、邀请链接、账户页「一起看邀请」都走这里。
+//   发起：@ 邀请 → 谁进来了、谁还在等 → 「开始播放」（自己看过一部分：「从 12:34 继续」/「从头开始」）；也可以发邀请链接。
+//   不给人看房间码（用户要求「移除房间号概念，用户不需要知道」）：房间码只在链接里、程序里用。
 //   被邀请：先看是什么房间（海报、谁邀请的、谁已经在）→「加入」→ 房间已经开始就直接进播放器跟上，没开始就在这里等。
 //   在房间里时不能下滑关掉（免得一滑就悄悄离开了）：左上「离开」/「结束」。
 // · 播放器上那一层（WatchOverlay）：单独一个透明窗口，只有胶囊和面板接手势，别的地方点下去还是播放器的。
 //   顶上正中一颗胶囊（头像叠在一起、人数、聊天未读），一会儿没动静就变淡；下面是「某某暂停了」这类提示条、「等待 某某…」。
-//   点胶囊打开面板（横着在右边，竖着在下半屏）：房间码和邀请、谁在、聊天、离开 / 结束。画中画时不显示。
+//   打开面板的是系统控件那一排里、3D 按钮旁边的「一起看」按钮（WatchChromeButton，用户要求做成系统播放控件）；
+//   面板（横着在右边，竖着在下半屏）：@ 邀请、谁在、聊天、离开 / 结束。画中画时不显示。
 
 // MARK: 邀请链接
 
@@ -36,7 +38,7 @@ enum WatchLobby {
 
     static var isShowing: Bool { controller?.presentingViewController != nil }
 
-    /// invite：被邀请的房间码（先看是什么房间再加入）；entry：输入房间码
+    /// invite：邀请链接里的房间（先看是什么房间再加入）；entry：收到的邀请（账户页「一起看邀请」）
     static func present(invite: String? = nil, entry: Bool = false, attempt: Int = 0) {
         if let c = controller, c.presentingViewController != nil, !c.isBeingDismissed { return }
         // 冷启动从邀请链接进来：窗口还没好，等一下再弹
@@ -80,12 +82,10 @@ struct WatchLobbyView: View {
     let inviteCode: String?
     let entry: Bool
 
-    @State private var code = ""
     @State private var info: WatchParty.RoomInfo?
     @State private var infoError: String?
     @State private var loadingInfo = false
     @State private var confirmEnd = false
-    @FocusState private var codeFocused: Bool
 
     private var party: WatchParty { WatchParty.shared }
 
@@ -194,63 +194,36 @@ struct WatchLobbyView: View {
                 .font(.body)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
-            Button("好") {
-                if entry && infoError != nil {
-                    // 输入的房间码不对：回到输入
-                    infoError = nil
-                    code = ""
-                    codeFocused = true
-                } else {
-                    WatchLobby.dismiss()
-                }
-            }
+            Button("好") { WatchLobby.dismiss() }
             .buttonStyle(.dsSecondary)
         }
         .padding(32)
         .frame(maxWidth: 420)
     }
 
-    // MARK: 输入房间码
+    // MARK: 收到的邀请（账户页「一起看邀请」）
 
     private var codeEntry: some View {
         VStack(spacing: 20) {
-            if !WatchInboxStore.shared.invites.isEmpty {
+            if WatchInboxStore.shared.invites.isEmpty {
+                Spacer(minLength: 24)
+                Image(systemName: "person.2.fill")
+                    .font(.system(size: 40))
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                Text("还没有人邀请你")
+                    .font(.headline)
+                Text("好友在影片详情页按住「播放」、@ 你的用户名或电子邮件，邀请就会出现在这里。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                Spacer()
+            } else {
                 receivedInvites
+                Spacer()
             }
-            Spacer(minLength: 24)
-            Image(systemName: "person.2.fill")
-                .font(.system(size: 40))
-                .foregroundStyle(.secondary)
-                .accessibilityHidden(true)
-            Text("输入好友发来的 6 位房间码")
-                .font(.headline)
-            TextField("", text: $code, prompt: Text("000000").foregroundStyle(.white.opacity(0.18)))
-                .font(.system(size: 40, weight: .semibold, design: .rounded))
-                .monospacedDigit()
-                .kerning(6)
-                .multilineTextAlignment(.center)
-                .keyboardType(.numberPad)
-                .focused($codeFocused)
-                .frame(maxWidth: 280)
-                .padding(.vertical, 10)
-                .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .accessibilityLabel("房间码")
-                .onChange(of: code) { _, v in
-                    let digits = String(v.filter { $0.isASCII && $0.isNumber }.prefix(6))
-                    if digits != v { code = digits; return }
-                    if digits.count == 6 {
-                        codeFocused = false
-                        Task { await load(digits) }
-                    }
-                }
-            Text("要发起一起看，在影片详情页按住「播放」。")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-            Spacer()
         }
         .padding(.horizontal, 24)
-        .onAppear { codeFocused = true }
     }
 
     /// 收到的邀请（往上推掉的、App 关着时收到的都在这里）：点「加入」直接进
@@ -398,51 +371,35 @@ struct WatchLobbyView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// 没有用户名、不在 Cuven 里的朋友：发邀请链接（房间码也写着，可以念给对方）
+    /// 没有用户名的朋友：发一个邀请链接（点开就进 Cuven 加入）
     private var codeCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("也可以发邀请链接")
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(.secondary)
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("房间码")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Text(party.displayCode)
-                        .font(.system(size: 26, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
-                        .textSelection(.enabled)
-                        .accessibilityLabel(Text(spokenCode))
-                }
-                Spacer(minLength: 0)
-                if let url = party.inviteURL {
-                    ShareLink(item: url, subject: Text("一起看《\(party.media?.title ?? "")》"), message: Text(inviteMessage)) {
-                        Label("发送链接", systemImage: "square.and.arrow.up")
-                            .font(.subheadline.weight(.semibold))
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 10)
-                            .glassEffect(.regular.interactive(), in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("也可以发邀请链接")
+                    .font(.footnote.weight(.semibold))
+                Text("对方点开链接就能加入。2 小时内有效，最多 8 人。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
-            Text("链接 2 小时内有效，最多 8 人，对方也需要登录 Cuven。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            Spacer(minLength: 0)
+            if let url = party.inviteURL {
+                ShareLink(item: url, subject: Text("一起看《\(party.media?.title ?? "")》"), message: Text(inviteMessage)) {
+                    Label("发送链接", systemImage: "square.and.arrow.up")
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .glassEffect(.regular.interactive(), in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 
-    /// 旁白一位一位念房间码
-    private var spokenCode: String {
-        "房间码 " + (party.code ?? "").map { String($0) }.joined(separator: " ")
-    }
-
     private var inviteMessage: String {
-        "来 Cuven 和我一起看《\(party.media?.title ?? "")》。点链接加入，或者在 Cuven 里输入房间码 \(party.displayCode)。"
+        "来 Cuven 和我一起看《\(party.media?.title ?? "")》，点链接就能加入。"
     }
 
     private var memberList: some View {
@@ -699,8 +656,6 @@ final class WatchOverlay {
 
 struct WatchOverlayView: View {
     private var party: WatchParty { WatchParty.shared }
-    @State private var dimmed = false
-    @State private var dimTask: Task<Void, Never>?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -710,8 +665,16 @@ struct WatchOverlayView: View {
                 Color.clear
                     .allowsHitTesting(false)
                 if party.overlayVisible {
+                    // 打开面板的按钮在系统控件那一排里（3D 按钮旁边，WatchChromeButton）；这里只放提示
                     VStack(spacing: 8) {
-                        capsule
+                        if party.reconnecting {
+                            pill {
+                                ProgressView()
+                                    .controlSize(.small)
+                                    .tint(.white)
+                                Text("一起看正在重新连接…")
+                            }
+                        }
                         if let wait = party.waitingText {
                             pill {
                                 ProgressView()
@@ -750,75 +713,8 @@ struct WatchOverlayView: View {
             .animation(reduceMotion ? Animation.easeInOut(duration: 0.2) : Animation.snappy(duration: 0.32), value: party.toasts)
             .animation(reduceMotion ? Animation.easeInOut(duration: 0.2) : Animation.snappy(duration: 0.36), value: party.panelOpen)
             .animation(Animation.easeInOut(duration: 0.25), value: party.notice)
+            .animation(Animation.easeInOut(duration: 0.25), value: party.reconnecting)
         }
-        .onChange(of: activity) { _, _ in wake() }
-        .onAppear { wake() }
-    }
-
-    /// 有动静（提示、有人进出、新消息、等人、重连）：胶囊亮起来，5 秒没动静再变淡
-    private var activity: String {
-        "\(party.toasts.count)|\(party.members.count)|\(party.unread)|\(party.waitingName ?? "")|\(party.reconnecting)|\(party.panelOpen)"
-    }
-
-    private func wake() {
-        withAnimation(.easeOut(duration: 0.2)) { dimmed = false }
-        dimTask?.cancel()
-        dimTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(5))
-            guard !Task.isCancelled, !party.panelOpen, party.waitingName == nil, !party.reconnecting else { return }
-            withAnimation(.easeInOut(duration: 0.6)) { dimmed = true }
-        }
-    }
-
-    private var capsule: some View {
-        Button {
-            Haptics.selection()
-            party.panelOpen.toggle()
-        } label: {
-            HStack(spacing: 8) {
-                WatchAvatarStack(members: party.members, size: 24)
-                if party.reconnecting {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .tint(.white)
-                    Text("正在重新连接")
-                } else {
-                    Text("一起看 · \(party.members.count)")
-                        .monospacedDigit()
-                }
-                if party.unread > 0 {
-                    Text("\(min(party.unread, 99))")
-                        .font(.caption2.weight(.bold))
-                        .monospacedDigit()
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(.red, in: Capsule())
-                } else {
-                    Image(systemName: "bubble.left.fill")
-                        .font(.caption)
-                }
-            }
-            .font(.footnote.weight(.semibold))
-            .foregroundStyle(.white)
-            .padding(.leading, 6)
-            .padding(.trailing, 12)
-            .padding(.vertical, 6)
-            .glassEffect(.regular.interactive(), in: Capsule())
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .opacity(dimmed ? 0.42 : 1)
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { WatchOverlay.shared.setHit("capsule", $0) }
-        .onDisappear { WatchOverlay.shared.setHit("capsule", nil) }
-        .accessibilityLabel(Text(capsuleLabel))
-        .accessibilityHint(Text(party.panelOpen ? "关闭一起看面板" : "打开一起看面板：成员、聊天、邀请"))
-    }
-
-    private var capsuleLabel: String {
-        if party.reconnecting { return "一起看，正在重新连接" }
-        var s = "一起看，\(party.members.count) 人"
-        if party.unread > 0 { s += "，\(party.unread) 条新消息" }
-        return s
     }
 
     private func pill<C: View>(@ViewBuilder _ content: () -> C) -> some View {
@@ -833,7 +729,7 @@ struct WatchOverlayView: View {
     }
 }
 
-/// 点胶囊打开的面板：房间码和邀请、谁在、聊天、离开 / 结束
+/// 系统控件里的「一起看」按钮打开的面板：@ 邀请、谁在、聊天、离开 / 结束
 struct WatchPanel: View {
     let narrow: Bool
     let maxHeight: CGFloat
@@ -878,14 +774,14 @@ struct WatchPanel: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("一起看")
                     .font(.headline)
-                Text("房间码 \(party.displayCode)")
+                Text("\(party.members.count) 人在看")
                     .font(.caption)
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
             if let url = party.inviteURL {
-                ShareLink(item: url, message: Text("来 Cuven 和我一起看《\(party.media?.title ?? "")》。房间码 \(party.displayCode)")) {
+                ShareLink(item: url, message: Text("来 Cuven 和我一起看《\(party.media?.title ?? "")》，点链接就能加入。")) {
                     Image(systemName: "person.badge.plus")
                         .font(.body.weight(.semibold))
                         .frame(width: 36, height: 36)
@@ -1058,5 +954,86 @@ struct WatchChatBubble: View {
             if !mine { Spacer(minLength: 36) }
         }
         .accessibilityElement(children: .combine)
+    }
+}
+
+// MARK: 播放器顶上那一排系统控件里的「一起看」按钮（用户要求：做成系统播放控件，放在 3D 按钮旁边）
+
+/// 和立方体按钮一样的玻璃胶囊：两个人的图标 + 人数，有没看的聊天时右上角一个红点；点一下打开 / 收起一起看面板。
+/// 位置、显隐跟着立方体按钮（ParallaxPlayerHost.companion 每一帧给）：系统控件收起时一起淡出；不在一起看时不出现
+@MainActor
+final class WatchChromeButton {
+    private struct Look: Equatable {
+        var show: Bool
+        var count: Int
+        var unread: Bool
+    }
+
+    private weak var root: UIView?
+    private var button: UIButton?
+    private let dot = UIView()
+    private var look: Look?
+
+    func install(in vc: UIViewController) {
+        root = vc.view
+        var cfg = UIButton.Configuration.glass()
+        cfg.image = UIImage(systemName: "person.2.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold))
+        cfg.baseForegroundColor = .white
+        cfg.cornerStyle = .capsule
+        cfg.imagePadding = 6
+        cfg.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 14, bottom: 0, trailing: 16)
+        cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { a in
+            var a = a
+            a.font = UIFont.monospacedDigitSystemFont(ofSize: 16, weight: .semibold)
+            return a
+        }
+        let b = UIButton(configuration: cfg, primaryAction: UIAction { _ in
+            Haptics.selection()
+            WatchParty.shared.panelOpen.toggle()
+        })
+        b.alpha = 0
+        b.isHidden = true
+        b.accessibilityHint = "打开一起看：邀请、成员、聊天"
+        dot.backgroundColor = .systemRed
+        dot.layer.cornerRadius = 5
+        dot.isUserInteractionEnabled = false
+        dot.isHidden = true
+        b.addSubview(dot)
+        vc.view.addSubview(b)
+        button = b
+    }
+
+    /// 每一帧（立方体按钮那边调）：slot 是立方体右边那一格；visibility 是系统控件这会儿看得见多少（0…1）
+    func place(_ slot: CGRect?, visibility: CGFloat) {
+        guard let b = button else { return }
+        let party = WatchParty.shared
+        let now = Look(show: party.phase == .watching && slot != nil, count: max(1, party.members.count), unread: party.unread > 0)
+        if now != look { apply(now) }
+        guard now.show, let slot else {
+            if b.alpha != 0 { b.alpha = 0 }
+            return
+        }
+        let w = max(slot.height, ceil(b.intrinsicContentSize.width))
+        let f = CGRect(x: slot.minX, y: slot.minY, width: w, height: slot.height)
+        if b.frame != f { b.frame = f }
+        if abs(b.alpha - visibility) > 0.01 { b.alpha = visibility }
+        b.isUserInteractionEnabled = visibility > 0.5
+        dot.frame = CGRect(x: f.width - 13, y: 3, width: 10, height: 10)
+    }
+
+    private func apply(_ l: Look) {
+        look = l
+        guard let b = button else { return }
+        b.isHidden = !l.show
+        var cfg = b.configuration
+        cfg?.title = "\(l.count)"
+        b.configuration = cfg
+        dot.isHidden = !l.unread
+        b.accessibilityLabel = "一起看，\(l.count) 人" + (l.unread ? "，有新消息" : "")
+    }
+
+    /// 系统播放器自己也往 view 里加东西：每次排版放回上面
+    func keepOnTop() {
+        if let b = button, let r = root { r.bringSubviewToFront(b) }
     }
 }

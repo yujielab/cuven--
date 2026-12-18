@@ -111,7 +111,7 @@ final class WatchParty {
             case .ended: return "这次一起看已经结束了。"
             case .expired: return "这个邀请已失效。请对方重新邀请你。"
             case .full: return "房间已满（最多 8 人）。"
-            case .notFound: return "房间码不对，或者邀请已失效。"
+            case .notFound: return "这个邀请已失效。请对方重新邀请你。"
             case .server(let m): return m
             }
         }
@@ -151,7 +151,6 @@ final class WatchParty {
     var isHost: Bool { meUID != nil && meUID == hostID }
     var inRoom: Bool { phase != .idle }
     var inviteURL: URL? { code.map { Self.base.appendingPathComponent("w").appendingPathComponent($0) } }
-    var displayCode: String { code.map { "\($0.prefix(3)) \($0.suffix(3))" } ?? "" }
     /// 房间正在等谁缓冲（大家停着等他）
     var waitingName: String? { !state.playing && state.cause == "wait" ? state.byName : nil }
     /// 画面上那一条：「等待 某某…」；等的是自己就说「正在缓冲，大家在等你…」
@@ -289,8 +288,8 @@ final class WatchParty {
         WatchLobby.present(invite: c)
     }
 
-    /// 账户页「加入一起看」：输入好友发来的房间码
-    func openCodeEntry(model: AppModel) {
+    /// 账户页「一起看邀请」：收到的邀请（往上推掉的、App 关着时收到的）
+    func openInvites(model: AppModel) {
         if DemoData.enabled { return }
         self.model = model
         if inRoom {
