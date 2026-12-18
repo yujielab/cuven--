@@ -1,6 +1,6 @@
 # Cuven 请求添加 Worker（tj.cuven.us）
 
-当前版本 **tj 3.0**（`GET /version` 回 `{ "ver": "tj 3.0" }`）。代码见 [`worker.js`](worker.js)（控制面板也在里面，每一版改了什么写在开头的注释里），测试见 [`tests/run.mjs`](tests/run.mjs)。
+当前版本 **tj 3.0.1**（`GET /version` 回 `{ "ver": "tj 3.0.1" }`）。3.0.1：PikPak 云下载从开始就一直 0%（死种居多）满 1 小时就换规格（`LIMIT.dlZero`），不再等满 2 小时；下过一点的照旧按 2 小时没进度算。代码见 [`worker.js`](worker.js)（控制面板也在里面，每一版改了什么写在开头的注释里），测试见 [`tests/run.mjs`](tests/run.mjs)。
 
 App 里点「请求添加」，这个 Worker 就接管整条链：
 

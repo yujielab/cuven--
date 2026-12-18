@@ -298,7 +298,7 @@
  * 控制面板接口（x-admin-key: ADMIN_KEY）：/admin/api/state · cfg · pk · links · req · add · tick
  */
 
-const VER = 'tj 3.0';
+const VER = 'tj 3.0.1';
 const MIN = 60000, HOUR = 3600000, DAY = 86400000;
 const LIMIT = {
   userActive: 50,         // 一个用户同时进行中的请求（2.6：请求中心一次能提交 50 部）
@@ -310,6 +310,7 @@ const LIMIT = {
   minCall: 5000,          // 只读的调用最少要剩这么久（2.7）
   fetches: 42,            // 一轮的子请求预算（免费计划 50）
   dlStall: 2 * HOUR,      // 云下载这么久没进度就换规格
+  dlZero: 1 * HOUR,       // [3.0.1] 从开始就一直 0%（死种居多）：这么久就换规格，不用等满 dlStall
   dlMax: 12 * HOUR,       // 云下载最长等多久
   busyMax: 30 * MIN,      // 剧集文件夹里一直有没下完的分段文件
   copyTries: 3,           // 传输作业失败 / 卡住最多重来几次
@@ -1427,6 +1428,7 @@ async function stDownload(c, r){
     const p = clamp((Number(task.progress) || 0) / 100, 0, 1);
     if (r.d.pmax == null || p > r.d.pmax + 0.001){ r.d.pmax = p; r.d.pat = t; }
     r.pct = p;
+    if (!(r.d.pmax > 0) && t - r.since > LIMIT.dlZero) return drop(c, r, '云下载 1 小时还是 0%（多半是死种）');
     if (t - (r.d.pat || r.since) > LIMIT.dlStall) return drop(c, r, '云下载 2 小时没有进度');
     if (t - r.since > LIMIT.dlMax) return drop(c, r, '云下载 12 小时还没完成');
     r.note = 'PikPak 云下载 ' + Math.round(p * 100) + '%';

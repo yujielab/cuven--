@@ -3224,7 +3224,7 @@ env.DB.prepare = prepSt;
   };
   const [, vj] = await call('GET', '/version');
   /* 2.9 改了：VER 是 tj 2.9；3.0 又改成 tj 3.0（下面几条都按 vj.ver 比，部署前的 tj 2.8 缓存照旧不用） */
-  ok(vj && vj.ver === 'tj 3.0', 'VER 是 tj 3.0', vj);
+  ok(vj && vj.ver === 'tj 3.0.1', 'VER 是 tj 3.0.1', vj);
 
   /* 部署之前（tj 2.8）这一个小时里缓存下的：目录页一格一份（宽的、还新鲜）、默认参数拼好的回包。key 和 2.8 算出来的一模一样。
      影片库已经是认 ystrict 的（strict = true）= README 写的顺序：先影片库 v7.3、再 tj 2.8.1 */
@@ -3588,7 +3588,18 @@ env.DB.prepare = prepSt;
     r = await runT(10);
     if (smart) ok(r.at === 1 && r.n === 5 && r.why === '智能凑批：所有人加起来这会儿只凑得到 5 部（其余 1 部一时半会儿清洗不好）',
                   '2.9 复查：同一次提交的那一部推了 60 分钟还是 0%（死种）：不等它，第一轮就开 5 部', r);
-    else ok(r.at === 10 && r.n === 5 && /最早的一部等了 3\d 分钟/.test(r.why), '（关了智能凑批）死种：照 2.8 干等 30 分钟', r);
+    // 3.0.1 起：一直 0% 满 1 小时的死种先换规格（dlZero），关了智能凑批也不再干等它 30 分钟
+    else ok(r.at <= 3 && r.n === 5 && r.why === '前面没有还会清洗好的了', '（关了智能凑批）3.0.1：一直 0% 满 1 小时的死种先换掉，不再干等 30 分钟', r);
+  }
+  /* 3.0.1：从开始就一直 0% 满 1 小时（死种居多）：换规格，不用等满 2 小时；下过一点的照旧按 2 小时没进度算 */
+  {
+    await reset29(true);
+    const [{ id: dead }] = down29(1, 9, 61 * M, 0, 60 * M);
+    const [{ id: slow }] = down29(1, 9, 61 * M, 0.05, 30 * M);
+    await runT(1);
+    const rowOf = (id) => env.DB.db.prepare('SELECT stage, note FROM tj_req WHERE id = ?').get(id);
+    ok(rowOf(dead).stage !== 'download', '3.0.1：一直 0% 满 1 小时 → 换规格（不再等满 2 小时）', rowOf(dead));
+    ok(rowOf(slow).stage === 'download', '3.0.1：下过一点、半小时前还在动的 → 照旧等', rowOf(slow));
   }
   await reset29(true);
   ready29(5, 7); down29(1, 7, 60 * M, 0.99, 35 * M);
