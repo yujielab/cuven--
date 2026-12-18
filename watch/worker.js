@@ -1,0 +1,590 @@
+// watch.cuven.us —「与好友一起看」的房间服务（用户要求 2026-12-18：长按「播放」和好友在各自设备上看同一部片）。
+//
+// 只转发控制信号、心跳和聊天，不经手视频：每个人照旧从串流服务拉片。
+// 每个房间一个 Durable Object（WatchRoom），用 WebSocket 休眠：没人说话时不计时，几乎不花钱。
+// 登录：App 带 Cuven 的访问令牌（Authorization: Bearer …），经服务绑定 SECURITY 问账户服务 /v1/me 认人（不另存密钥）。
+//
+// 接口
+//   POST /v1/rooms                建房。{ media: { path, title, poster?, kind, seriesPath?, episode? } } → { code, url, room }
+//   GET  /v1/rooms/:code          房间信息（加入前的确认页）
+//   GET  /v1/rooms/:code/ws       WebSocket（同上要登录）
+//   GET  /w/:code                 分享出去的链接：落地页，点一下用 cuven://watch/:code 打开 App
+//
+// 用户定的规则：所有人都能控制播放；有人缓冲时大家一起停，最多等 10 秒；带文字聊天。
+// 邀请 2 小时内有效（房间里还有人在看时一直能加入）；最多 8 人。
+//
+// WebSocket 消息（JSON，字段 t 是类型）
+//   客户端 → 服务器
+//     hello  { avatar? }                            连上以后第一条（avatar：小头像 JPEG 的 base64，≤ 12 KB，可不带）
+//     ping   { c }                                  校时：回 pong { c, s }（s 是服务器毫秒时间）
+//     play   { pos } / pause { pos } / seek { pos }  播放、暂停、拖动（pos：秒）
+//     buffer { on, pos }                            自己在缓冲 / 缓冲完了
+//     media  { media }                              换片（连续剧的下一集）
+//     chat   { text }                               文字聊天（≤ 300 字）
+//     bye                                           自己离开
+//     end                                           发起人结束（所有人）
+//   服务器 → 客户端
+//     welcome { you, room, members, state, chat, s }
+//     state   { state: { playing, pos, at, by, cause } }   at 是服务器毫秒时间：playing 时现在的位置 = pos + (现在 - at) / 1000
+//     media   { media, state, by }
+//     member  { ev: join | leave | away | back | buffer | ready, member }
+//     chat    { msg: { id, from: { id, name }, text, at } }
+//     pong    { c, s }
+//     ended   { by }
+//     error   { code, message }
+
+const MAX_MEMBERS = 8;
+const JOIN_WINDOW = 2 * 3600_000;     // 邀请 2 小时内有效
+const MAX_AGE = 12 * 3600_000;        // 一个房间最长 12 小时
+const EMPTY_GRACE = 10 * 60_000;      // 人都走了 10 分钟后清掉
+const AWAY_GRACE = 60_000;            // 掉线 60 秒内回来不算离开
+const WAIT_MAX = 10_000;              // 有人缓冲：大家最多等 10 秒
+const WAIT_BUDGET = 3;                // 同一个人 2 分钟内最多让大家等 3 次，再卡就不等了（自己追）
+const WAIT_BUDGET_WINDOW = 120_000;
+const CHAT_KEEP = 100;
+const CHAT_MAX = 300;
+const CHAT_RATE = 5;                  // 每人 10 秒最多 5 条
+const AVATAR_MAX = 16_000;            // base64 字符数
+
+const CODE_RE = /^\d{6}$/;
+
+class HttpError extends Error {
+  constructor(status, code, message) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+const json = (data, status = 200, headers = {}) =>
+  new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers } });
+
+function stub(env, code) {
+  return env.WATCH.get(env.WATCH.idFromName('room:' + code));
+}
+
+/** 问账户服务这是谁（令牌由账户服务认；这里只要 id 和名字） */
+async function whoami(env, request) {
+  const auth = request.headers.get('Authorization') || '';
+  if (!/^Bearer\s+\S+/.test(auth)) throw new HttpError(401, 'unauthorized', '请先登录');
+  // 账户服务每次认人都会过一遍风控（看 User-Agent、来源 IP）：原样带上这个人设备的。
+  // 不带 User-Agent 会被当成「用脚本调接口」直接停用账户（风控规则 client），千万别删
+  const headers = { Authorization: auth, 'User-Agent': request.headers.get('User-Agent') || 'Cuven' };
+  const ip = request.headers.get('CF-Connecting-IP');
+  if (ip) headers['CF-Connecting-IP'] = ip;
+  let res;
+  try {
+    res = await env.SECURITY.fetch('https://security.cuven.us/v1/me', { headers });
+  } catch {
+    throw new HttpError(502, 'account_unavailable', '账户服务暂时不可用，请稍后再试');
+  }
+  if (res.status === 401) throw new HttpError(401, 'unauthorized', '登录已过期，请重新登录');
+  if (!res.ok) throw new HttpError(502, 'account_unavailable', '账户服务暂时不可用，请稍后再试');
+  const body = await res.json().catch(() => null);
+  const u = body && body.user;
+  if (!u || !u.id) throw new HttpError(502, 'account_unavailable', '账户服务暂时不可用，请稍后再试');
+  return { id: String(u.id), name: String(u.name || '').trim().slice(0, 40) || '朋友' };
+}
+
+/** 片子的信息：只收这几样，字段长度有上限 */
+function cleanMedia(m) {
+  if (!m || typeof m !== 'object') throw new HttpError(400, 'bad_media', '缺少影片信息');
+  const path = String(m.path || '').slice(0, 1000);
+  const title = String(m.title || '').trim().slice(0, 200);
+  if (!path || !title) throw new HttpError(400, 'bad_media', '缺少影片信息');
+  const out = { path, title, kind: m.kind === 'episode' ? 'episode' : 'movie' };
+  if (m.poster) out.poster = String(m.poster).slice(0, 500);
+  if (m.subtitle) out.subtitle = String(m.subtitle).slice(0, 200);
+  if (m.seriesPath) out.seriesPath = String(m.seriesPath).slice(0, 1000);
+  if (Number.isInteger(m.episode)) out.episode = m.episode;
+  if (Number.isFinite(m.duration) && m.duration > 0) out.duration = Math.min(m.duration, 86400);
+  return out;
+}
+
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+/** 分享出去的链接点开的那一页：谁邀请你看什么、房间码、「在 Cuven 里打开」 */
+async function landing(env, code) {
+  let info = null;
+  try {
+    const r = await stub(env, code).fetch('https://room/public');
+    if (r.ok) info = await r.json();
+  } catch {}
+  const open = `cuven://watch/${code}`;
+  const alive = info && !info.ended;
+  const title = alive ? `${info.host}邀请你一起看《${info.title}》` : '这个邀请已失效';
+  const poster = alive && info.poster ? `<img class="poster" src="${esc(info.poster)}" alt="">` : '';
+  const body = alive
+    ? `${poster}<h1>${esc(info.host)} 邀请你一起看</h1><p class="film">《${esc(info.title)}》</p>
+       <a class="open" href="${esc(open)}">在 Cuven 里打开</a>
+       <p class="code">房间码 <b>${code.slice(0, 3)} ${code.slice(3)}</b></p>
+       <p class="hint">没有反应？先安装 Cuven，再在「我的」›「加入一起看」里输入房间码。<br><a href="https://share.cuven.us">下载 Cuven</a></p>`
+    : `<h1>这个邀请已失效</h1><p class="hint">一起看已经结束，或者邀请已超过 2 小时。请对方重新邀请你。</p>`;
+  const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>${esc(title)}</title><meta property="og:title" content="${esc(title)}">
+${alive && info.poster ? `<meta property="og:image" content="${esc(info.poster)}">` : ''}
+<style>
+:root{color-scheme:dark}
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0b0b0c;color:#f5f5f7;
+font:16px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Helvetica Neue",sans-serif;text-align:center}
+main{padding:40px 28px;max-width:420px}
+.poster{width:180px;aspect-ratio:2/3;object-fit:cover;border-radius:16px;box-shadow:0 20px 60px rgba(0,0,0,.6);margin-bottom:24px}
+h1{font-size:22px;margin:0 0 6px;font-weight:700}
+.film{font-size:19px;margin:0 0 28px;color:#d1d1d6}
+.open{display:inline-block;background:#fff;color:#000;text-decoration:none;font-weight:600;padding:14px 34px;border-radius:999px}
+.code{margin:26px 0 0;color:#a1a1a6}.code b{color:#fff;font-size:24px;letter-spacing:2px;margin-left:6px}
+.hint{color:#8e8e93;font-size:14px;margin-top:22px}.hint a{color:#64a8ff}
+</style></head><body><main>${body}</main>
+${alive ? `<script>setTimeout(function(){location.href=${JSON.stringify(open)}},300)</script>` : ''}
+</body></html>`;
+  return new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } });
+}
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    const method = request.method;
+    try {
+      if (url.pathname === '/v1/health') return json({ ok: true, service: 'cuven-watch', time: Date.now() });
+      let m = /^\/w\/(\d{6})\/?$/.exec(url.pathname);
+      if (m && method === 'GET') return landing(env, m[1]);
+
+      if (url.pathname === '/v1/rooms' && method === 'POST') {
+        const user = await whoami(env, request);
+        const b = await request.json().catch(() => ({}));
+        const media = cleanMedia(b.media);
+        for (let i = 0; i < 8; i++) {
+          const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1_000_000).padStart(6, '0');
+          const res = await stub(env, code).fetch('https://room/create', { method: 'POST', body: JSON.stringify({ code, host: user, media }) });
+          if (res.status === 409) continue;
+          if (!res.ok) return res;
+          const room = await res.json();
+          return json({ code, url: `https://watch.cuven.us/w/${code}`, room });
+        }
+        throw new HttpError(503, 'busy', '一起看服务忙，请稍后再试');
+      }
+
+      m = /^\/v1\/rooms\/(\d{6})$/.exec(url.pathname);
+      if (m && method === 'GET') {
+        await whoami(env, request);
+        return stub(env, m[1]).fetch('https://room/info');
+      }
+
+      m = /^\/v1\/rooms\/(\d{6})\/ws$/.exec(url.pathname);
+      if (m) {
+        if ((request.headers.get('Upgrade') || '').toLowerCase() !== 'websocket') throw new HttpError(426, 'upgrade_required', '需要 WebSocket');
+        const user = await whoami(env, request);
+        const h = new Headers(request.headers);
+        h.set('X-Watch-User', encodeURIComponent(JSON.stringify(user)));
+        return stub(env, m[1]).fetch(new Request('https://room/ws', { headers: h }));
+      }
+      return json({ error: 'not_found', message: '没有这个接口' }, 404);
+    } catch (e) {
+      if (e instanceof HttpError) return json({ error: e.code, message: e.message }, e.status);
+      console.error('watch:', e && (e.stack || e.message));
+      return json({ error: 'internal', message: '一起看服务出错了，请稍后再试' }, 500);
+    }
+  },
+};
+
+// MARK: 房间（Durable Object）
+
+export class WatchRoom {
+  constructor(ctx, env) {
+    this.ctx = ctx;
+    this.env = env;
+    this.room = null;     // { code, host: { id, name }, media, created, ended }
+    this.state = null;    // { playing, pos, at, by: { id, name } | null, cause }
+    this.wait = null;     // { ids: [...], until, from }
+    this.away = {};       // id → { name, until }
+    this.waits = {};      // id → [让大家等的时刻…]（WAIT_BUDGET）
+    this.chatTimes = {};  // id → [发言时刻…]（CHAT_RATE）
+    ctx.blockConcurrencyWhile(async () => {
+      const v = await ctx.storage.get(['room', 'state', 'wait', 'away']);
+      this.room = v.get('room') || null;
+      this.state = v.get('state') || null;
+      this.wait = v.get('wait') || null;
+      this.away = v.get('away') || {};
+    });
+  }
+
+  // MARK: HTTP（外面那个 Worker 转进来的）
+
+  async fetch(request) {
+    const path = new URL(request.url).pathname;
+    if (path === '/create') {
+      const b = await request.json();
+      const now = Date.now();
+      if (this.room && !this.room.ended && now < this.room.created + MAX_AGE) return json({ error: 'in_use' }, 409);
+      await this.ctx.storage.deleteAll();
+      this.room = { code: b.code, host: b.host, media: b.media, created: now, ended: false };
+      this.state = { playing: false, pos: 0, at: now, by: null, cause: 'created' };
+      this.wait = null;
+      this.away = {};
+      await this.persist();
+      await this.schedule();
+      return json(this.publicRoom());
+    }
+    if (path === '/info') {
+      if (!this.room) return json({ error: 'not_found', message: '没有这个房间' }, 404);
+      if (this.room.ended) return json({ error: 'ended', message: '这次一起看已经结束了' }, 410);
+      if (!this.joinable(null)) return json({ error: 'expired', message: '邀请已过期' }, 410);
+      return json({ room: this.publicRoom(), members: this.members().map(m => ({ id: m.id, name: m.name })), state: this.state, s: Date.now() });
+    }
+    if (path === '/public') {
+      if (!this.room) return json({ ended: true });
+      return json({ ended: this.room.ended || !this.joinable(null), host: this.room.host.name, title: this.room.media.title, poster: this.room.media.poster || null, count: this.members().length });
+    }
+    if (path === '/ws') return this.accept(request);
+    return json({ error: 'not_found' }, 404);
+  }
+
+  publicRoom() {
+    const r = this.room;
+    return { code: r.code, host: r.host, media: r.media, created: r.created, joinUntil: r.created + JOIN_WINDOW, started: !!r.started };
+  }
+
+  /** 还能不能加入：没结束、没超过最长时间；邀请 2 小时内有效，房间里有人时一直能进；已经在里面（重连）的随时能回来 */
+  joinable(userId) {
+    const r = this.room;
+    if (!r || r.ended) return false;
+    const now = Date.now();
+    if (now > r.created + MAX_AGE) return false;
+    if (userId && (this.members().some(m => m.id === userId) || this.away[userId])) return true;
+    return now < r.created + JOIN_WINDOW || this.members().length > 0;
+  }
+
+  async accept(request) {
+    let user;
+    try { user = JSON.parse(decodeURIComponent(request.headers.get('X-Watch-User') || '')); } catch { user = null; }
+    if (!user || !user.id) return json({ error: 'unauthorized', message: '请先登录' }, 401);
+    if (!this.room) return json({ error: 'not_found', message: '没有这个房间' }, 404);
+    if (this.room.ended) return json({ error: 'ended', message: '这次一起看已经结束了' }, 410);
+    if (!this.joinable(user.id)) return json({ error: 'expired', message: '邀请已过期' }, 410);
+    const present = this.members();
+    if (!present.some(m => m.id === user.id) && present.length >= MAX_MEMBERS) {
+      return json({ error: 'full', message: `房间已满（最多 ${MAX_MEMBERS} 人）` }, 409);
+    }
+    const pair = new WebSocketPair();
+    const [client, server] = Object.values(pair);
+    // 同一个人重连：旧的那条关掉（不算离开）
+    for (const old of this.ctx.getWebSockets(user.id)) {
+      try { old.serializeAttachment({ ...(old.deserializeAttachment() || {}), replaced: true }); old.close(4001, 'replaced'); } catch {}
+    }
+    this.ctx.acceptWebSocket(server, [user.id]);
+    server.serializeAttachment({ id: user.id, name: user.name, buffering: false, hello: false, joined: Date.now() });
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  // MARK: WebSocket（休眠 API）
+
+  async webSocketMessage(ws, raw) {
+    if (typeof raw !== 'string' || raw.length > 64_000) return;
+    let msg;
+    try { msg = JSON.parse(raw); } catch { return; }
+    const me = ws.deserializeAttachment();
+    if (!me || !this.room) return;
+    const now = Date.now();
+    if (this.room.ended) {
+      this.send(ws, { t: 'ended', by: null });
+      return;
+    }
+    switch (msg.t) {
+      case 'ping':
+        this.send(ws, { t: 'pong', c: msg.c, s: now });
+        return;
+      case 'hello': {
+        const avatar = typeof msg.avatar === 'string' && msg.avatar.length <= AVATAR_MAX && /^[A-Za-z0-9+/=]+$/.test(msg.avatar) ? msg.avatar : null;
+        if (avatar) await this.ctx.storage.put('avatar:' + me.id, avatar);
+        const back = !!this.away[me.id] || me.hello;
+        delete this.away[me.id];
+        ws.serializeAttachment({ ...me, hello: true });
+        await this.persist();
+        const chat = (await this.ctx.storage.get('chat')) || [];
+        this.send(ws, { t: 'welcome', you: { id: me.id, name: me.name }, room: this.publicRoom(), members: await this.memberList(true), state: this.state, chat, s: now });
+        this.broadcast({ t: 'member', ev: back ? 'back' : 'join', member: await this.memberCard(me.id, me.name, true) }, ws);
+        await this.schedule();
+        return;
+      }
+      case 'start': {
+        // 等候室里有人点了「开始播放」：大家先把片子准备好、停在起点，都好了（或者等够 10 秒）一起放
+        if (this.room.started) return;
+        this.room.started = true;
+        this.loadWait(clampPos(msg.pos), me, 'start', now);
+        await this.persist();
+        this.broadcast({ t: 'state', state: this.state });
+        await this.schedule();
+        return;
+      }
+      case 'loaded': {
+        // 这个人的播放器把这一集准备好了
+        if (!this.wait || !this.wait.load || !this.wait.ids.includes(me.id)) return;
+        if (msg.path && this.room.media && msg.path !== this.room.media.path) return;
+        this.wait.ids = this.wait.ids.filter(x => x !== me.id);
+        if (!this.wait.ids.length) await this.resume('resume');
+        else await this.persist();
+        return;
+      }
+      case 'play':
+      case 'pause':
+      case 'seek': {
+        const pos = clampPos(msg.pos);
+        const playing = msg.t === 'play' ? true : msg.t === 'pause' ? false : (this.wait ? true : this.state.playing);
+        this.wait = null;
+        this.room.started = true;
+        this.state = { playing, pos, at: now, by: { id: me.id, name: me.name }, cause: msg.t };
+        await this.persist();
+        this.broadcast({ t: 'state', state: this.state });
+        await this.schedule();
+        return;
+      }
+      case 'buffer': {
+        const on = !!msg.on;
+        if (on === !!me.buffering) return;
+        ws.serializeAttachment({ ...me, buffering: on });
+        this.broadcast({ t: 'member', ev: on ? 'buffer' : 'ready', member: { id: me.id, name: me.name } }, ws);
+        if (on) {
+          const playing = this.state.playing || !!this.wait;
+          const times = (this.waits[me.id] || []).filter(x => now - x < WAIT_BUDGET_WINDOW);
+          if (playing && times.length < WAIT_BUDGET) {
+            times.push(now);
+            this.waits[me.id] = times;
+            if (!this.wait) {
+              // 大家停在他卡住的地方（比服务器算的位置早，最多早 5 秒），等他最多 10 秒
+              const at = expected(this.state, now);
+              const his = Number.isFinite(Number(msg.pos)) ? clampPos(msg.pos) : at;
+              const pos = Math.min(at, Math.max(at - 5, his));
+              this.wait = { ids: [me.id], until: now + WAIT_MAX, from: pos };
+              this.state = { playing: false, pos, at: now, by: { id: me.id, name: me.name }, cause: 'wait' };
+              this.broadcast({ t: 'state', state: this.state });
+            } else if (!this.wait.ids.includes(me.id)) {
+              this.wait.ids.push(me.id);
+            }
+            await this.persist();
+            await this.schedule();
+          }
+        } else if (this.wait) {
+          this.wait.ids = this.wait.ids.filter(x => x !== me.id);
+          if (!this.wait.ids.length) await this.resume('resume');
+          else await this.persist();
+        }
+        return;
+      }
+      case 'media': {
+        let media;
+        try { media = cleanMedia(msg.media); } catch { return; }
+        // 播完时每个人的播放器都会自己接下一集：第一个说的算，后面同一集的不再重来
+        if (this.room.media && media.path === this.room.media.path) return;
+        this.room.media = media;
+        this.room.started = true;
+        this.loadWait(0, me, 'media', now);
+        await this.persist();
+        this.broadcast({ t: 'media', media, state: this.state, by: { id: me.id, name: me.name } });
+        await this.schedule();
+        return;
+      }
+      case 'chat': {
+        const text = String(msg.text || '').replace(/\s+/g, ' ').trim().slice(0, CHAT_MAX);
+        if (!text) return;
+        const times = (this.chatTimes[me.id] || []).filter(x => now - x < 10_000);
+        if (times.length >= CHAT_RATE) {
+          this.send(ws, { t: 'error', code: 'chat_rate', message: '发得太快了，稍等一下' });
+          return;
+        }
+        times.push(now);
+        this.chatTimes[me.id] = times;
+        const item = { id: crypto.randomUUID(), from: { id: me.id, name: me.name }, text, at: now };
+        const chat = ((await this.ctx.storage.get('chat')) || []).concat(item).slice(-CHAT_KEEP);
+        await this.ctx.storage.put('chat', chat);
+        this.broadcast({ t: 'chat', msg: item });
+        return;
+      }
+      case 'bye':
+        ws.serializeAttachment({ ...me, left: true });
+        try { ws.close(1000, 'bye'); } catch {}
+        await this.left(me, ws);
+        return;
+      case 'end': {
+        if (me.id !== this.room.host.id) {
+          this.send(ws, { t: 'error', code: 'not_host', message: '只有发起人能结束一起看' });
+          return;
+        }
+        this.room.ended = true;
+        await this.persist();
+        this.broadcast({ t: 'ended', by: { id: me.id, name: me.name } });
+        for (const s of this.ctx.getWebSockets()) { try { s.close(1000, 'ended'); } catch {} }
+        await this.ctx.storage.setAlarm(Date.now() + 60_000);
+        return;
+      }
+      default:
+        return;
+    }
+  }
+
+  async webSocketClose(ws, code) {
+    const me = ws.deserializeAttachment();
+    if (!me || me.left || me.replaced || !this.room || this.room.ended) return;
+    try { ws.close(code === 1005 ? 1000 : code, 'closed'); } catch {}
+    // 掉线：60 秒内回来不算离开（先告诉大家「暂时离开」）
+    this.away[me.id] = { name: me.name, until: Date.now() + AWAY_GRACE };
+    if (this.wait && this.wait.ids.includes(me.id)) {
+      this.wait.ids = this.wait.ids.filter(x => x !== me.id);
+      if (!this.wait.ids.length) await this.resume('resume');
+    }
+    await this.persist();
+    this.broadcast({ t: 'member', ev: 'away', member: { id: me.id, name: me.name } });
+    await this.schedule();
+  }
+
+  async webSocketError(ws) {
+    await this.webSocketClose(ws, 1011);
+  }
+
+  async left(me) {
+    delete this.away[me.id];
+    if (this.wait && this.wait.ids.includes(me.id)) {
+      this.wait.ids = this.wait.ids.filter(x => x !== me.id);
+      if (!this.wait.ids.length) await this.resume('resume');
+    }
+    await this.persist();
+    this.broadcast({ t: 'member', ev: 'leave', member: { id: me.id, name: me.name } });
+    await this.schedule();
+  }
+
+  /** 等的人都好了（或者等够 10 秒）：从停下的地方接着放。等够 10 秒的那次带上还没好的人的名字 */
+  async resume(cause) {
+    const now = Date.now();
+    const pos = this.wait ? this.wait.from : this.state.pos;
+    const late = cause === 'timeout' && this.wait ? this.wait.ids.map(id => this.nameOf(id)).filter(Boolean) : [];
+    this.wait = null;
+    this.state = { playing: true, pos, at: now, by: null, cause };
+    if (late.length) this.state.late = late.slice(0, 3);
+    await this.persist();
+    this.broadcast({ t: 'state', state: this.state });
+  }
+
+  /** 开播、换集：连着的人都把片子准备好（停在 pos）再一起放，最多等 10 秒 */
+  loadWait(pos, me, cause, now) {
+    const ids = this.members().map(a => a.id);
+    this.wait = { ids, until: now + WAIT_MAX, from: pos, load: true };
+    this.state = { playing: false, pos, at: now, by: { id: me.id, name: me.name }, cause };
+  }
+
+  nameOf(id) {
+    for (const ws of this.ctx.getWebSockets()) {
+      const a = ws.deserializeAttachment();
+      if (a && a.id === id) return a.name;
+    }
+    return this.away[id] ? this.away[id].name : null;
+  }
+
+  // MARK: 闹钟：缓冲等够了、掉线的人没回来、空房间、到期
+
+  async alarm() {
+    if (!this.room) return;
+    const now = Date.now();
+    if (this.room.ended || now > this.room.created + MAX_AGE) {
+      if (!this.room.ended) {
+        this.room.ended = true;
+        this.broadcast({ t: 'ended', by: null });
+        for (const s of this.ctx.getWebSockets()) { try { s.close(1000, 'ended'); } catch {} }
+      }
+      await this.ctx.storage.deleteAlarm();
+      await this.ctx.storage.deleteAll();
+      this.room = null;
+      return;
+    }
+    if (this.wait && now >= this.wait.until) await this.resume('timeout');
+    let changed = false;
+    for (const [id, a] of Object.entries(this.away)) {
+      if (now >= a.until) {
+        delete this.away[id];
+        changed = true;
+        this.broadcast({ t: 'member', ev: 'leave', member: { id, name: a.name } });
+      }
+    }
+    if (changed) await this.persist();
+    if (!this.members().length && !Object.keys(this.away).length) {
+      const emptySince = (await this.ctx.storage.get('emptySince')) || now;
+      if (now - emptySince >= EMPTY_GRACE && now > this.room.created + JOIN_WINDOW) {
+        await this.ctx.storage.deleteAlarm();
+        await this.ctx.storage.deleteAll();
+        this.room = null;
+        return;
+      }
+      await this.ctx.storage.put('emptySince', emptySince);
+    } else {
+      await this.ctx.storage.delete('emptySince');
+    }
+    await this.schedule();
+  }
+
+  async schedule() {
+    if (!this.room) return;
+    const now = Date.now();
+    const times = [this.room.created + MAX_AGE];
+    if (this.wait) times.push(this.wait.until);
+    for (const a of Object.values(this.away)) times.push(a.until);
+    if (!this.members().length) times.push(Math.max(now + EMPTY_GRACE, this.room.created + JOIN_WINDOW));
+    else times.push(now + 30 * 60_000);
+    const next = Math.max(now + 1000, Math.min(...times));
+    await this.ctx.storage.setAlarm(next);
+  }
+
+  async persist() {
+    await this.ctx.storage.put({ room: this.room, state: this.state, wait: this.wait, away: this.away });
+  }
+
+  // MARK: 人
+
+  /** 连着的人（打过招呼的；同一个人只算一次） */
+  members() {
+    const seen = new Map();
+    for (const ws of this.ctx.getWebSockets()) {
+      const a = ws.deserializeAttachment();
+      if (!a || a.left || a.replaced || !a.hello) continue;
+      seen.set(a.id, a);
+    }
+    return [...seen.values()];
+  }
+
+  async memberCard(id, name, withAvatar) {
+    const card = { id, name };
+    if (withAvatar) {
+      const av = await this.ctx.storage.get('avatar:' + id);
+      if (av) card.avatar = av;
+    }
+    return card;
+  }
+
+  async memberList(withAvatar) {
+    const out = [];
+    for (const a of this.members()) out.push({ ...(await this.memberCard(a.id, a.name, withAvatar)), buffering: !!a.buffering });
+    for (const [id, a] of Object.entries(this.away)) out.push({ ...(await this.memberCard(id, a.name, withAvatar)), away: true });
+    return out;
+  }
+
+  send(ws, data) {
+    try { ws.send(JSON.stringify(data)); } catch {}
+  }
+
+  broadcast(data, except) {
+    const s = JSON.stringify(data);
+    for (const ws of this.ctx.getWebSockets()) {
+      if (ws === except) continue;
+      const a = ws.deserializeAttachment();
+      if (!a || !a.hello || a.left || a.replaced) continue;
+      try { ws.send(s); } catch {}
+    }
+  }
+}
+
+function clampPos(v) {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.min(Math.max(0, n), 86400) : 0;
+}
+
+function expected(state, now) {
+  return state.playing ? state.pos + (now - state.at) / 1000 : state.pos;
+}

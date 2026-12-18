@@ -433,6 +433,15 @@ struct AccountView: View {
             }
             .buttonStyle(AccountRowPress())
             AccountDivider()
+            // 与好友一起看：输入好友发来的房间码（邀请链接点不开时用；发起是在详情页按住「播放」）
+            Button {
+                WatchParty.shared.openCodeEntry(model: model)
+            } label: {
+                AccountRow(icon: "person.2", title: "加入一起看", subtitle: "输入好友发来的房间码") { AccountChevron() }
+            }
+            .buttonStyle(AccountRowPress())
+            .accessibilityIdentifier("account-watch-join")
+            AccountDivider()
             // 小组件页（用户要求专门一页：上方无缝形变的预览、底部小 / 中 / 大滑块；WidgetPreview.swift）
             NavigationLink {
                 WidgetStudioView()

@@ -87,6 +87,7 @@ struct MovieDetailView: View {
             playID: "detail-play",
             onPlay: { play(meta) },
             onRestart: restartAction(meta, resume: resume),
+            onWatchTogether: { watchTogether(meta) },
             genres: meta?.genres ?? [],
             overview: meta?.overview,
             director: meta?.director,
@@ -260,9 +261,18 @@ struct MovieDetailView: View {
     }
 
     private func play(_ meta: Meta?) {
-        PlayerCoordinator.shared.play(PlayRequest(path: video.path, name: video.name, title: model.title(video),
-                                                  subtitle: model.year(video).map { String($0) },
-                                                  artwork: atv?.background ?? model.backgroundArtString(video) ?? meta?.poster), model: model)
+        PlayerCoordinator.shared.play(request(meta), model: model)
+    }
+
+    private func request(_ meta: Meta?) -> PlayRequest {
+        PlayRequest(path: video.path, name: video.name, title: model.title(video),
+                    subtitle: model.year(video).map { String($0) },
+                    artwork: atv?.background ?? model.backgroundArtString(video) ?? meta?.poster)
+    }
+
+    /// 长按「播放」：和好友一起看这一部（邀请页上用竖的海报）
+    private func watchTogether(_ meta: Meta?) {
+        WatchParty.shared.host(request(meta), poster: TMDBImage.url(meta?.poster ?? meta?.posterClean, "w342"), model: model)
     }
 }
 
@@ -333,6 +343,7 @@ struct SeriesDetailView: View {
             playDisabled: next == nil,
             onPlay: { if let next, let i = files.firstIndex(of: next.file) { play(index: i) } },
             onRestart: restartAction(next),
+            onWatchTogether: next == nil ? nil : { if let next, let i = files.firstIndex(of: next.file) { watchTogether(index: i) } },
             genres: meta?.genres ?? [],
             overview: meta?.overview,
             director: meta?.director,
@@ -632,6 +643,15 @@ struct SeriesDetailView: View {
         req.queue = files[(index + 1)...].map { request($0) }
         PlayerCoordinator.shared.play(req, model: model)
     }
+
+    /// 长按「播放」：和好友一起看这一集（后面几集带着，「下一集」大家一起换）
+    private func watchTogether(index: Int) {
+        guard files.indices.contains(index) else { return }
+        var req = request(files[index])
+        req.queue = files[(index + 1)...].map { request($0) }
+        let meta = model.seriesMetas[current.path]
+        WatchParty.shared.host(req, poster: TMDBImage.url(meta?.poster ?? meta?.posterClean, "w342"), model: model)
+    }
 }
 
 /// 剧集「播放」那一格要的：放哪一集、按钮怎么写、那一集有没有进度（有才有「从头播放」）
@@ -757,6 +777,8 @@ struct DetailScaffold<Episodes: View>: View {
     let onPlay: () -> Void
     /// 「从头播放」：有进度才有
     var onRestart: (() -> Void)? = nil
+    /// 长按「播放」：与好友一起看（WatchParty）。能直接播的电影、剧集才有；「可请求」的那种没有
+    var onWatchTogether: (() -> Void)? = nil
     /// 「简介」卡：类型（弹层里用）、整段简介、导演
     let genres: [String]
     let overview: String?
@@ -788,6 +810,10 @@ struct DetailScaffold<Episodes: View>: View {
 
     /// 头部画面底边的主色：整页跟着染（DetailPalette）
     @State private var edge: UIColor?
+    /// 长按「播放」刚打开了「一起看」：松手那一下不再当成「播放」
+    @State private var heldPlay = false
+    /// 「按住『播放』可以和好友一起看」这句提示出现过几次（出现 3 次、或者用过一次就不再出现）
+    @AppStorage("cuven_watch_tip_v1") private var watchTipCount = 0
     @State private var castSheet: CastSheetRequest?
     /// 点开的是第几张剧照（全屏大图，从那张卡上放大出来）
     @State private var stillPick: DetailStillPick?
@@ -1172,6 +1198,13 @@ struct DetailScaffold<Episodes: View>: View {
                 }
             }
             .padding(.top, 4)
+            // 第一次见到「一起看」的入口：一行小字说怎么用（出现 3 次、或者用过一次就不再出现）
+            if onWatchTogether != nil, customAction == nil, !playDisabled, watchTipCount < 3 {
+                Label("按住「播放」，可以和好友一起看", systemImage: "person.2.fill")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .onAppear { watchTipCount += 1 }
+            }
         }
         .frame(maxWidth: maxW, alignment: .leading)
     }
@@ -1180,7 +1213,14 @@ struct DetailScaffold<Episodes: View>: View {
     private func playButton(_ m: DSMetrics) -> some View {
         let minW: CGFloat = m.wide ? 180 : 0
         let maxW: CGFloat? = m.wide ? nil : CGFloat.infinity
-        return Button(action: onPlay) {
+        return Button {
+            // 长按刚打开了「一起看」（或者等候室开着）：松手这一下不是「播放」
+            if heldPlay || WatchLobby.isShowing {
+                heldPlay = false
+                return
+            }
+            onPlay()
+        } label: {
             Label(playTitle, systemImage: "play.fill")
                 .lineLimit(1)
                 .frame(minWidth: minW, maxWidth: maxW)
@@ -1188,8 +1228,21 @@ struct DetailScaffold<Episodes: View>: View {
         .buttonStyle(.dsPlay)
         .disabled(playDisabled)
         .opacity(playDisabled ? 0.5 : 1)
+        // 长按 0.4 秒：与好友一起看（用户要求）。和点按同时认：没按够还是「播放」
+        .simultaneousGesture(
+            LongPressGesture(minimumDuration: 0.4)
+                .onChanged { _ in if heldPlay { heldPlay = false } }
+                .onEnded { _ in
+                    guard let onWatchTogether, !playDisabled else { return }
+                    heldPlay = true
+                    watchTipCount = 99
+                    Haptics.light()
+                    onWatchTogether()
+                }
+        )
         // 外接键盘（iPad）：空格就是「播放」（全 App 约定：空格 播放 / 暂停）
         .keyboardShortcut(.space, modifiers: [])
+        .modifier(WatchTogetherAction(action: playDisabled ? nil : onWatchTogether))
         .accessibilityIdentifier(playID)
     }
 
@@ -1752,3 +1805,18 @@ enum DetailText {
 }
 
 
+
+
+/// 旁白里「播放」钮多一个动作：与好友一起看（长按做不到时用）
+private struct WatchTogetherAction: ViewModifier {
+    let action: (() -> Void)?
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if let action {
+            content.accessibilityAction(named: "与好友一起看", action)
+        } else {
+            content
+        }
+    }
+}

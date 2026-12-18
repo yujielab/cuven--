@@ -28,6 +28,7 @@ PikPak 云下载、清洗、批量传进 Dropbox。传到以后，App 里就能�
 | `transfer/` | 传输 Worker（transfer.cuven.us）：VPS 上 rclone 的面板，加上 `/api/link/*`（PikPak → Dropbox 批量传输、逐个文件核对） | [transfer/README.md](transfer/README.md) |
 | `pairing/` | 光学配对（Cuven 粒子码 CPC）：规范、Python 参考实现、训练与模型；后端在 security.cuven.us | [pairing/README.md](pairing/README.md) |
 | `vps/pass-pro/` | Cuven Pass Pro 加速节点：在 VPS 上一条命令装好 nginx 反向代理和分段缓存 | [vps/pass-pro/README.md](vps/pass-pro/README.md) |
+| `watch/` | 「一起看」房间服务（watch.cuven.us，Worker `cuven-watch`）：每个房间一个 Durable Object，同步播放、等缓冲、聊天、邀请落地页 | [watch/README.md](watch/README.md) |
 | `tools/tv-deploy/` | 把 `web/` 的三个文件打进一个小 Worker，发布到 tv.cuven.us | 本文「部署」 |
 | `tests/` | Stream Worker 回归测试（`run.mjs`）、网页版测试（`web.mjs`）、性能基准（`bench.mjs`）、样片脚本 | 本文「测试」 |
 | `docs/` | iOS 设计规则（每条带 HIG 出处编号）、光影框架设计、HIG 摘录（`docs/hig/`） | [docs/ios-design.md](docs/ios-design.md) |
@@ -92,6 +93,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 | 光学配对 `pairing/` | CPC 规范第 2 版 | 显示端 `web/pair.js`、iOS、Windows；后端 security.cuven.us `/v1/pair/*` |
 | Pass Pro 节点 `vps/pass-pro/` | `install.sh` 1.0 | VPS，pass.cuven.us（灰云 A 记录） |
 | 账户与同步 | v1 | security.cuven.us（不在本仓库）；旧的 check.cuven.us 已下线（只摘了域名） |
+| 一起看 `watch/` | v1（迁移标签 v1） | watch.cuven.us，Worker `cuven-watch`，用 `watch/deploy.py` 发布（还没上线：等确认） |
 
 ## iOS App「Cuven max」（`ios/`）
 
