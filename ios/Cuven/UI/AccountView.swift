@@ -203,7 +203,7 @@ struct AvatarViewer: View {
 
 /// 账户与设置：标签栏的「我的」（用户要求照 Netflix，头像是导航的最后一格；以前是主页右上的头像点开的弹层）。照用户给的参考图（Apple「游戏」App 的个人页）重做：
 /// · 底：从头像取主色（取不到用紫色）往下渐暗到深灰，顶上那一截是这个颜色；
-/// · 头部居中：88 点的圆头像（点它换头像；右下角一颗「查看」整屏看大头像）、大号粗体的名字；
+/// · 头部居中：88 点的圆头像（点它整屏看大头像）、大号粗体的名字；
 /// · 头部下面是个人资料卡（账户页移植（网页版）：头像、姓名、电子邮件、登录面容，见 AccountProfile.swift；「订阅」那一行用户要求移除），
 ///   顶替以前那颗「个人档案」胶囊钮和它推进去的那一页（那一页的「登录方式」「登录时间」挪到「登录与安全」）；
 /// · 下面每一组是一行粗体的组名 + 一张圆角 26 的半透明卡，卡里一行一项：左边一枚灰色符号，标题 + 一行灰色说明，右边「›」、开关或数值；
@@ -242,7 +242,7 @@ struct AccountView: View {
     @AppStorage(ProfileKeys.trafficExpanded) private var trafficExpanded = true
     /// 个人资料卡、头部头像打开的弹层（头像、电子邮件、更改姓名、重设登录面容）
     @State private var profileSheet: ProfileSheet?
-    /// 查看头像（头像底下的「查看」）：整屏看大头像
+    /// 查看头像（点头部的头像）：整屏看大头像
     @State private var viewingAvatar = false
     /// 在线字幕服务的状态（「播放」里「首选字幕」下面那一行）：每次打开账户页问一次（后端缓存 10 分钟）
     @State private var subsProbe = SubsStatusProbe()
@@ -368,7 +368,7 @@ struct AccountView: View {
 
     // MARK: 头部
 
-    /// 头像（点它打开头像选择，和资料卡「头像」那一行同一个；右下角一颗「查看」，整屏看大头像）、名字。
+    /// 头像（点它整屏看大头像；还没有头像照片时打开头像选择）、名字。
     /// 以前名字下面还有一颗「个人档案」胶囊钮，推进去看用户名、电子邮件、登录方式与时间：
     /// 现在由下面的个人资料卡顶替（登录方式、登录时间挪到「登录与安全」）
     private var header: some View {
@@ -387,36 +387,25 @@ struct AccountView: View {
     private var headerLift: CGFloat { max(0, 52 - navTop) }
 
     private var headerAvatar: some View {
-        ZStack(alignment: .bottom) {
-            Button { profileSheet = .avatar } label: {
-                AvatarView(size: 88)
-                    // 一团很淡的软影：头像从渐变的底上浮起来一点（头像选择里的大头像也有影子）
-                    .shadow(color: .black.opacity(0.25), radius: 14, y: 8)
+        // 点头像整屏看大头像（用户要求 2026-12-18「移除查看按钮 之后改用点击头像」：以前右下 / 底下有一颗「查看」）；
+        // 还没有头像照片时没有可看的，点了打开头像选择。换头像在下面资料卡「头像」那一行
+        let hasPhoto = AvatarCache.shared.avatar(for: account.session?.key) != nil
+        return Button {
+            if hasPhoto {
+                Haptics.selection()
+                viewingAvatar = true
+            } else {
+                profileSheet = .avatar
             }
-            .buttonStyle(PressableStyle(scale: 0.96))
-            .accessibilityLabel("头像")
-            .accessibilityHint("更改头像")
-            .accessibilityIdentifier("account-header-avatar")
-            // 以前右下角是一枚 Cuven 小图标，用户要求（2026-12-18「改成查看头像按钮」）换成「查看」，
-            // 再要求「放置居中位置」：压在头像底边的正中。和卡片上的「查看」同一个样子（白底蓝字的小胶囊），
-            // 点了整屏看大头像。还没有头像照片时不出
-            if AvatarCache.shared.avatar(for: account.session?.key) != nil {
-                Button {
-                    Haptics.selection()
-                    viewingAvatar = true
-                } label: {
-                    DSViewPill(onArt: false, compact: true)
-                        .shadow(color: .black.opacity(0.3), radius: 6, y: 2)
-                        // 点得到的范围够 44 点高，胶囊本身照旧 32 点
-                        .padding(6)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(PressableStyle(scale: 0.94))
-                .offset(y: 12)
-                .accessibilityLabel("查看头像")
-                .accessibilityIdentifier("account-header-avatar-view")
-            }
+        } label: {
+            AvatarView(size: 88)
+                // 一团很淡的软影：头像从渐变的底上浮起来一点（头像选择里的大头像也有影子）
+                .shadow(color: .black.opacity(0.25), radius: 14, y: 8)
         }
+        .buttonStyle(PressableStyle(scale: 0.96))
+        .accessibilityLabel("头像")
+        .accessibilityHint(hasPhoto ? "查看大头像" : "更改头像")
+        .accessibilityIdentifier("account-header-avatar")
     }
 
     private var headerName: some View {
