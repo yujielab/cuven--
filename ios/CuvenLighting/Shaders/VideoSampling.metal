@@ -57,8 +57,8 @@ namespace {
 
 inline float3 pqToNits(float3 e) {
     const float m1 = 0.1593017578125f, m2 = 78.84375f, c1 = 0.8359375f, c2 = 18.8515625f, c3 = 18.6875f;
-    const float3 p = pow(max(e, 0.0f), float3(1.0f / m2));
-    return 10000.0f * pow(max(p - c1, 0.0f) / max(c2 - c3 * p, 1e-6f), float3(1.0f / m1));
+    const float3 p = pow(max(e, float3(0.0f)), float3(1.0f / m2));
+    return 10000.0f * pow(max(p - c1, float3(0.0f)) / max(c2 - c3 * p, float3(1e-6f)), float3(1.0f / m1));
 }
 
 inline float3 hlgToNits(float3 e) {
@@ -74,7 +74,7 @@ inline float3 nitsToLinear709(float3 nits) {
     float3 rgb = float3(dot(nits, float3( 1.6605f, -0.5876f, -0.0728f)),
                         dot(nits, float3(-0.1246f,  1.1329f, -0.0083f)),
                         dot(nits, float3(-0.0182f, -0.1006f,  1.1187f)));
-    rgb = max(rgb, 0.0f) / 203.0f;
+    rgb = max(rgb, float3(0.0f)) / 203.0f;
     const float l = cuven::luma(rgb);
     if (l <= 1e-5f) { return float3(0.0f); }
     const float k = 0.75f;
@@ -100,7 +100,7 @@ inline float3 decodeHDR(float y, float2 c, uint kind) {
         const float3 rgbP = saturate(float3(Y + 1.4746f * Cr, Y - 0.16455f * Cb - 0.57135f * Cr, Y + 1.8814f * Cb));
         nits = kind == 1u ? hlgToNits(rgbP) : pqToNits(rgbP);
     }
-    return nitsToLinear709(max(nits, 0.0f));
+    return nitsToLinear709(max(nits, float3(0.0f)));
 }
 
 }
