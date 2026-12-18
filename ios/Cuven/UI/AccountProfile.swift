@@ -152,7 +152,8 @@ struct ProfileCard: View {
     private var rows: some View {
         VStack(spacing: 0) {
             Button { present(.avatar) } label: {
-                AccountRow(icon: "person.crop.circle", title: "头像", subtitle: "个人形象") {
+                // 说明写「更新头像」（用户要求 2026-12-18；以前是「个人形象」）：点头部的头像现在是看大头像，换头像在这一行
+                AccountRow(icon: "person.crop.circle", title: "头像", subtitle: "更新头像") {
                     AvatarView(size: 40)
                 }
             }
@@ -202,7 +203,7 @@ struct ProfileCard: View {
 private struct ProfileSkeleton: View {
     var body: some View {
         VStack(spacing: 0) {
-            row("person.crop.circle", "头像", "个人形象", round: true)
+            row("person.crop.circle", "头像", "更新头像", round: true)
             AccountDivider()
             row("person.text.rectangle", "姓名", "用户名占位")
             AccountDivider()
