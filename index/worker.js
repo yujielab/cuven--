@@ -11,6 +11,15 @@
  *     推送 / 取件的报错照这个说人话（真没有的照旧是「该帖没有种子附件，也没有磁力链接」）。
  *   · 记进 KV 的 nt（每站一份，{ tid: [原因, 时刻] }，最多 3000 条、14 天过期）；/api/link/versions 把它们挪出 items、放进 skipped
  *     （带 why / whyText）。再推成一次就拿掉。限速、断网、预算、账号层面的不记。
+ *   自动化：
+ *   · 体检每一项都带 auto（能不能无人值守地修）；不正常又不能自己修的带 human（人要做什么）或 self（会自己好）。
+ *   · /api/repair?do=fix：体检一遍，把 auto 的挨个修了（一次最多 4 个动作、25 秒），回 done / skipped / human。
+ *     失败的按 KV 的 fixlog 退避（10 分钟起翻倍，最多 6 小时），好了就清掉 —— 论坛 / PikPak 密码错了不会每 10 分钟去撞一次。
+ *   · 新的修复动作：build（跑一轮建索引）、libscan（同步片库清单、认一批待认定）、pkRelogin（丢掉令牌重登 PikPak）、
+ *     pkTrash（清空 PikPak 回收站：删了找不回，不在 auto 里，只有控制台明确调 do=pkTrash 才做）。
+ *   · 危险动作 rebuildSource / restore / resetYear 要带 &sure=1（页面按钮带着），自动巡检碰不到。
+ *   · 体检多三项：PikPak 账号（登不上 → pkRelogin）、PikPak 空间（≥90% 报，给 pkTrash，要人点）、拿不到种子的帖子（统计）。
+ *   · 每天的定时任务：连续中断 ≥3 次、没人占着锁时自动「重置任务」（以前要人点）。
  */
 /**
  * [v7.4] PikPak 账号可以从账户控制台设置 / 更新（用户要求 2026-12-18「允许手动设置和更新 pikpak 账号」）：
@@ -2648,6 +2657,15 @@ async function orphanSweep(env, state){
 async function maintain(env){
   const st = await r2get(env, IDX.state, null).catch(() => null);
   if (!st) return;
+  /* [v7.5] 连续中断 3 次以上：每轮批量已经降到 1/8 以下，常常就此一直慢下去（跑完一整轮才清零，而小批量很难跑完一整轮）。
+     以前要人点「重置任务」；现在每天的定时任务做一次（没人占着锁时）。下一轮还被掐，计数会再涨上来，不会掩盖问题 */
+  if ((st.deaths || 0) >= 3){
+    const at = lockAt(st.lock);
+    if (!at || Date.now() - at > LOCK_MS){
+      const r = await repair(env, 'resetTask').catch(e => ({ err: e.message || String(e) }));
+      trace('sys', '连续中断 ' + st.deaths + ' 次：自动重置任务（批量恢复正常）' + (r.err ? '没成：' + r.err : ''), { lvl: r.err ? 'warn' : 'info' });
+    }
+  }
   if (st.heal || st.resync){
     const r = await repair(env, st.resync ? st.resync.act : 'resync').catch(e => ({ err: e.message || String(e) }));
     trace('sys', '自动重算汇总：' + (r.err || r.msg || ''), { lvl: r.err ? 'warn' : 'info' });
@@ -3716,7 +3734,7 @@ async function diagnose(env){
     const d = await r2get(env, LIB.list, null);
     if (d && d.v === 8){
       const left = (d.todo || []).length + (d.part || 0);
-      return { level: left ? 'warn' : 'ok',
+      return { level: left ? 'warn' : 'ok', fix: left ? 'libscan' : null,
         detail: '实时清单（' + (d.via === 'r2' ? '公开 R2' : 'Stream 接口') + '）· 片库 ' + (d.files || 0) + ' 个文件 → ' + (d.mine || 0) + ' 部 · '
           + (d.ids || []).length + ' 部带 TMDB id（总账 ' + (d.viaLedger || 0) + ' · 这边认定 ' + (d.viaTmdb || 0) + '）'
           + (left ? ' · 还有 ' + left + ' 个待认定（片库面板点「认定」，或等定时任务）' : '')
@@ -3735,7 +3753,7 @@ async function diagnose(env){
           (d.missed ? ' · ' + d.missed + ' 部总账里也没认出来，退模糊兜底' : '') +
           ' · 片库共 ' + (d.files||0) + ' 个文件' };
     }
-    if (!d || d.v !== 5) return { level:'warn', detail:'还没有成品，去片库面板点「重新同步」生成' };
+    if (!d || d.v !== 5) return { level:'warn', detail:'还没有成品（会自动同步一次）', fix:'libscan' };
     const left = (d.todo||[]).length;
     return { level: left ? 'warn' : 'ok',
       detail: (d.ids||[]).length+' 部已认定 TMDB · 认过但 TMDB 没有 '+((d.miss||[]).length||0)+
@@ -3872,17 +3890,155 @@ async function diagnose(env){
       add('idx.migrate','v3 遗留数据','warn','还有 '+notMig.length+' 年没从 v3 迁过来','migrate');
   }
 
+  /* [v7.5] PikPak：登得上吗、空间还够吗（只在配了账号时看；一次 about 调用） */
+  if (pkOn(env)){
+    const st = await pkStatus(env).catch(e => ({ ok: 0, err: e.message || String(e) }));
+    if (!st.ok) add('pk.login', 'PikPak 账号', 'fail', '登不上：' + (st.err || '未知原因') + (st.captcha ? '（要人机验证）' : ''), st.captcha ? null : 'pkRelogin');
+    else {
+      const pct = st.limit ? Math.round(st.usage / st.limit * 100) : 0;
+      const gib = (n) => (n / 2 ** 30).toFixed(1) + ' GiB';
+      add('pk.space', 'PikPak 空间', !st.limit ? 'warn' : pct >= 100 ? 'fail' : pct >= 90 ? 'warn' : 'ok',
+        '账号 ' + st.user + '（' + (st.src === 'console' ? '控制台设的' : 'Worker 变量') + '）· 用了 ' + gib(st.usage) + ' / ' + gib(st.limit) + (st.limit ? '（' + pct + '%）' : '')
+          + (pct >= 90 ? ' · 推送会因为空间不够失败。回收站里的也占空间（清空回收站要控制台明确点，不自动做）；会员过期的要续费' : ''),
+        pct >= 90 ? 'pkTrash' : null);
+    }
+  }
+  /* [v7.5] 拿不到种子的帖子：多少个、什么原因（版本表已经不给出去了，这里只是让人知道） */
+  {
+    const nt = await ntLoad(env).catch(() => ({}));
+    const live = Object.values(nt).filter(x => Array.isArray(x) && Date.now() - x[1] < NT.days * 86400e3);
+    const by = {};
+    for (const x of live) by[x[0]] = (by[x[0]] || 0) + 1;
+    add('pk.nt', '拿不到种子的帖子', 'ok', live.length
+      ? live.length + ' 个（' + Object.entries(by).map(([k, n]) => (NT_WHY[k] || k).replace(/（.*$/, '') + ' ' + n).join(' · ') + '），版本表里已经不给出去，' + NT.days + ' 天后再试'
+      : '没有');
+  }
+
+  /* [v7.5] 每一项都说清楚怎么办：auto = 能无人值守地修（控制台巡检 / do=fix 会做）；
+     human = 要人来处理（配置、续费、改代码、危险动作）；self = 会自己好（等着就行） */
+  const SELF = {
+    'net.rate': '冷却会自己过去；提前清掉等于接着撞限速',
+    'idx.pages': '下一次定时任务 / 增量会先重试这些页',
+    'idx.unmatched': '极限模式排队的、可重试的会在之后几轮认完',
+  };
+  const HUMAN = {
+    'bind.r2': '在 Worker 设置里绑定 R2（变量名 R2）', 'bind.kv': '在 Worker 设置里绑定 KV（变量名 KV）',
+    'sec.site': '在 Worker 变量里加 SITE_USER / SITE_PASS', 'sec.tmdb': '在 Worker 变量里加 TMDB_KEY', 'sec.gate': '在 Worker 变量里加 GATE',
+    'lib.cfg': '在 Worker 变量里配 RECV_BASE 或 STREAM_BASE', 'net.forum': '论坛连不上：等它恢复（推送 / 增量会自己重试）；一直这样要看论坛地址变没变',
+    'net.board': '版块页的写法变了，要改解析代码', 'net.tmdb': 'TMDB 连不上或 TMDB_KEY 失效',
+    'net.login': '论坛登录不上：看看账号密码、是不是要验证码', 'idx.read': '索引文件读不了：从备份恢复（带 &sure=1）',
+    'idx.shard': '缺分片：先「重算汇总」（resync，带上 &year 不用），还缺就从备份恢复', 'idx.garbled': '片名乱码：重建本源索引（会清空本源，带 &sure=1）',
+    'idx.unmatched.legacy': '「重扫未匹配」倒回游标重走列表页，做一次就够，要人点', 'pk.login': 'PikPak 要人机验证或账号密码不对：在控制台重设账号',
+    'pk.space': 'PikPak 空间满了：会员过期的要续费；回收站可以在控制台清空（pkTrash）',
+    'net.lib': '片库清单拿不到：看 RECV_BASE / STREAM_BASE 的配置和 Stream 那边', 'lib.list': '片库对照的数据太旧：看 Stream 那边的实时清单',
+    'idx.part': '分片偏大：「拆分大片」（split）会自动做', 'idx.match': '抽查的片名一组都没认下：看 TMDB 和片名解析',
+  };
+  for (const c of checks){
+    /* 缺分片可能是 R2 一时读不到（head 失败也算缺），自动 resync 会把它当真缺处理：要人看一眼 */
+    c.auto = !!(c.fix && AUTO_FIX.has(c.fix)) && c.id !== 'idx.shard';
+    if (c.level === 'ok') continue;
+    if (!c.auto){
+      if (SELF[c.id]) c.self = SELF[c.id];
+      else c.human = HUMAN[c.id] || (c.fix ? '这个动作要人来决定（' + c.fix + '）' : '要人来处理');
+    }
+  }
   const fails = checks.filter(c=>c.level==='fail').length;
   const warns = checks.filter(c=>c.level==='warn').length;
   return {
     at: Date.now(), fails, warns, ok: checks.length-fails-warns,
+    auto: checks.filter(c => c.level !== 'ok' && c.auto).length,
+    human: checks.filter(c => c.level !== 'ok' && c.human).length,
     verdict: fails ? '有故障，先修 fail 项' : warns ? '能跑，但有 '+warns+' 项建议处理' : '一切正常',
     gap: GOV.gap, cooling: Math.ceil(cool/1000),
     checks, recent: TRACE.slice(0, 20),
   };
 }
 
-async function repair(env, action, arg){
+/* [v7.5] 体检里每一项的 fix 能不能无人值守地做（控制台巡检 / do=fix 只做这些）。
+   不在这里的：rebuildSource（清空整源重抓）、restore（从备份恢复）、resetYear —— 要带 &sure=1 才做，只给人点；
+   rescanUnmatched（倒回游标重走列表页，一次就够，反复做白费请求）、cooldown（冷却会自己过去，提前清掉等于接着撞限速）、
+   pkTrash（清空 PikPak 回收站，删了找不回，只有控制台明确调 /api/repair?do=pkTrash 才做）。 */
+const AUTO_FIX = new Set(['unlock', 'resetTask', 'relogin', 'prune', 'resync', 'retryUnmatched', 'split', 'optimize', 'migrate',
+  'backup', 'build', 'libscan', 'pkRelogin']);
+const SURE_FIX = new Set(['rebuildSource', 'restore', 'resetYear']);
+/* 自动修复的退避：同一个动作失败了，下一次至少等 10 分钟 × 2^(连续失败次数 - 1)，最多 6 小时；
+   成功了清零。记在 KV 的 fixlog（每站一份）。这样论坛密码错了、PikPak 登不上时，不会每 10 分钟去撞一次 */
+const FIXLOG_MAX = 6 * 3600e3;
+async function fixLogGet(env){ return (await jget(env, kkey(env, 'fixlog')).catch(() => null)) || {}; }
+async function fixLogPut(env, log){ await jput(env, kkey(env, 'fixlog'), log, 7 * 86400).catch(() => {}); }
+const fixWait = (e) => e && e.n ? Math.min(FIXLOG_MAX, 600e3 * Math.pow(2, e.n - 1)) - (Date.now() - e.at) : 0;
+/**
+ * [v7.5] do=fix：体检一遍，把能自己修的（AUTO_FIX）挨个修了，返回做了什么。
+ * 一次最多做 4 个动作、最多 25 秒；失败的按 fixlog 退避；每个动作写一行日志。
+ * 控制台巡检调它就行（不用再自己挑 fix、也不会碰危险的动作）。
+ */
+async function autoFix(env){
+  const t0 = Date.now();
+  const d = await diagnose(env);
+  const log = await fixLogGet(env);
+  const done = [], skipped = [], seen = new Set();
+  for (const c of d.checks){
+    if (c.level === 'ok' || !c.fix) continue;
+    const key = c.fix + (c.arg ? ':' + c.arg : '');
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (!c.auto){ skipped.push({ id: c.id, fix: c.fix, why: c.human || '要人来决定' }); continue; }
+    const w = fixWait(log[key]);
+    if (w > 0){ skipped.push({ id: c.id, fix: c.fix, why: '上次没修好，' + Math.ceil(w / 60000) + ' 分钟后再试' }); continue; }
+    if (done.length >= 4 || Date.now() - t0 > 25000 || subLeft() < 8){ skipped.push({ id: c.id, fix: c.fix, why: '这一次的时间 / 请求额度用完了，下次接着修' }); continue; }
+    try {
+      const r = await repair(env, c.fix, c.arg);
+      delete log[key];
+      const msg = String((r && (r.msg || r.err)) || '完成').slice(0, 160);
+      done.push({ id: c.id, fix: c.fix, ok: 1, msg, ...(r && r.left ? { left: r.left } : {}) });
+      trace('sys', '自动修复「' + c.name + '」（' + c.fix + '）：' + msg, { lvl: 'info' });
+    } catch (e){
+      const n = ((log[key] && log[key].n) || 0) + 1;
+      log[key] = { n, at: Date.now(), err: String(e.message || e).slice(0, 120) };
+      done.push({ id: c.id, fix: c.fix, ok: 0, err: log[key].err, retryIn: Math.round(Math.min(FIXLOG_MAX, 600e3 * Math.pow(2, n - 1)) / 60000) });
+      trace('sys', '自动修复「' + c.name + '」（' + c.fix + '）没成：' + log[key].err + '，' + Math.round(Math.min(FIXLOG_MAX, 600e3 * Math.pow(2, n - 1)) / 60000) + ' 分钟后再试', { lvl: 'warn' });
+    }
+  }
+  /* 已经好了的（别的路径修好了、自己好了）：退避记录清掉，下次再坏从 10 分钟算起 */
+  for (const k of Object.keys(log)) if (!seen.has(k)) delete log[k];
+  await fixLogPut(env, log);
+  const human = d.checks.filter(c => c.level !== 'ok' && !c.auto && (c.human || c.fix)).map(c => ({ id: c.id, name: c.name, level: c.level, detail: c.detail, fix: c.fix, human: c.human || '' }));
+  return { ok: 1, before: { fails: d.fails, warns: d.warns, verdict: d.verdict }, done, skipped, human,
+    msg: done.length ? '修了 ' + done.filter(x => x.ok).length + ' 项' + (done.some(x => !x.ok) ? '，' + done.filter(x => !x.ok).length + ' 项没修好（会退避后再试）' : '')
+      : (human.length ? '没有能自己修的；' + human.length + ' 项要人来处理' : '没有要修的') };
+}
+async function repair(env, action, arg, opt = {}){
+  if (SURE_FIX.has(action) && !opt.sure && !opt.internal)
+    throw Object.assign(new Error('「' + action + '」会动整个索引，要带 &sure=1 才做（自动巡检不做这个）'), { status: 400 });
+  if (action === 'fix') return autoFix(env);
+  /* [v7.5] 去建索引：跑一轮（和定时任务的一轮一样，有锁、有预算），没建完回 left */
+  if (action === 'build'){
+    const r = await buildChunk(env);
+    const st = await r2get(env, IDX.state, null).catch(() => null);
+    const left = st ? BUILD_ORDER.filter(y => !(st.years && st.years[y] && st.years[y].done)).length : 0;
+    return { ok: true, left, msg: left ? '建了一轮，还有 ' + left + ' 个年份没建完（定时任务 / 下一次巡检接着建）' : '索引建完了', r: r && typeof r === 'object' ? { pages: r.pages, added: r.added } : undefined };
+  }
+  /* [v7.5] 片库对照：强制同步一次实时清单 / 总账，有待认定的认一批 */
+  if (action === 'libscan'){
+    const v = await libSyncAny(env, true);
+    const d = await libDoc(env).catch(() => null);
+    let rs = null;
+    if (d && (d.todo || []).length && subLeft() > 10) rs = await libResolveStep(env).catch(e => ({ err: e.message || String(e) }));
+    if (!v && !rs) throw new Error('片库清单 / 总账都拿不到');
+    return { ok: true, msg: '片库已同步' + (v && v.mode ? '（' + v.mode + '）' : '') + (rs ? (rs.err ? '；认定没成：' + rs.err : '；认了一批待认定的') : '') };
+  }
+  /* [v7.5] PikPak 重新登录：丢掉存着的令牌和登录失败的冷却，登一次、回状态 */
+  if (action === 'pkRelogin'){
+    if (!pkOn(env)) throw new Error('还没配 PikPak 账号');
+    PK_MEM = null; PK_FAIL = null;
+    await kv(env).delete(PK.key).catch(() => {});
+    const st = await pkStatus(env);
+    if (!st.ok) throw new Error('PikPak 还是登不上：' + (st.err || '未知原因'));
+    return { ok: true, msg: 'PikPak 重新登录成功' };
+  }
+  /* [v7.5] 清空 PikPak 回收站：只在控制台明确调 /api/repair?do=pkTrash 时做（不在 AUTO_FIX 里，do=fix 不会碰）。
+     回收站里的文件也占空间；清掉就找不回了 */
+  if (action === 'pkTrash') return pkTrashEmpty(env);
   if (action === 'unlock'){
     let had = false;
     await stateMutate(env, (st) => { had = !!lockAt(st.lock); if (!had) return false; delete st.lock; });
@@ -6781,6 +6937,18 @@ async function pkStatus(env){
   } catch (e){ if (e.budget) throw e; out.ok = 0; out.err = e.message || String(e); out.captcha = e.captcha ? 1 : 0; }
   return out;
 }
+/** [v7.5] 清空 PikPak 回收站（App / 网页版用的同一个接口：PATCH /drive/v1/files/trash:empty）。前后各看一次用量，回腾出了多少 */
+async function pkTrashEmpty(env){
+  if (!pkOn(env)) throw new Error('还没配 PikPak 账号');
+  const use = async () => { try { const a = await pkCall(env, 'GET', '/drive/v1/about'); return Number(((a && a.quota) || {}).usage) || 0; } catch (e){ if (e.budget) throw e; return null; } };
+  const before = await use();
+  await pkCall(env, 'PATCH', '/drive/v1/files/trash:empty', { body: {} });
+  const after = await use();
+  const freed = before != null && after != null ? Math.max(0, before - after) : null;
+  trace('pikpak', '清空了 PikPak 回收站' + (freed != null ? '，腾出 ' + (freed / 2 ** 30).toFixed(1) + ' GiB' : ''), { lvl: 'info' });
+  return { ok: true, before, after, freed,
+    msg: '回收站清空了' + (freed != null ? '，腾出 ' + (freed / 2 ** 30).toFixed(1) + ' GiB' : '') + '（PikPak 的用量有时要过几分钟才更新）' };
+}
 /** 一个文件夹下面的子文件夹（只要文件夹）。parent 空 = 根目录 */
 async function pkList(env, parent){
   const folders = [];
@@ -7548,7 +7716,10 @@ export default {
       }
       if (p==='/api/incremental') return json(await incremental(env, Number(Q.get('pages')||0)));
       if (p==='/api/diagnose')    return json(await diagnose(env));
-      if (p==='/api/repair')      return json(await repair(env, Q.get('do')||'', Q.get('year')||null));
+      if (p==='/api/repair'){
+        try { return json(await repair(env, Q.get('do')||'', Q.get('year')||null, { sure: Q.get('sure') === '1' })); }
+        catch (e){ if (e.status === 400) return json({ error: e.message, sure: 1 }, 400); throw e; }
+      }
       if (p==='/api/unlock')      return json(await repair(env, 'unlock'));
       if (p==='/api/migrate')     return json(await migrateYear(env, Q.get('year')||null));
       if (p==='/api/optimize')    return json(await optimizeYear(env, Q.get('year')||BUILD_ORDER[0], Q.get('part')));
@@ -12097,13 +12268,13 @@ function runIncremental(){
 var FIXNAME = { unlock:'强制解锁', resetTask:'重置任务', cooldown:'清除冷却', relogin:'重新登录',
   prune:'清理孤儿', resync:'重算汇总', retryUnmatched:'重试匹配', rescanUnmatched:'重扫未匹配',
   optimize:'重训码本', migrate:'从 v3 迁移', build:'去建索引', split:'拆分大片', libscan:'重新扫描片库',
-  restore:'从备份恢复', backup:'立即备份', rebuildSource:'重建本源索引' };
+  restore:'从备份恢复', backup:'立即备份', rebuildSource:'重建本源索引', pkRelogin:'重新登录 PikPak', pkTrash:'清空 PikPak 回收站' };
 /* [v6.4] 重建本源索引：服务端先备份、再清空，然后用当前模式（默认极限）从第 1 页重抓 */
 function rebuildSource(btn){
   if (RUN.on){ toast('有任务在跑，先停止'); return; }
   if (btn){ btn.disabled = true; btn.textContent = '重建中…'; }
   S.logch = 'run';
-  api('/api/repair?do=rebuildSource').then(function(r){
+  api('/api/repair?do=rebuildSource&sure=1').then(function(r){
     say(r.msg || '已清空，开始重抓');
     pageCache = {}; pre = {};
     runBuild(null);
@@ -12113,7 +12284,8 @@ function rebuildSource(btn){
   });
 }
 function runFix(act, arg, onStep, done){
-  var url = '/api/repair?do=' + encodeURIComponent(act) + (arg ? '&year=' + encodeURIComponent(arg) : '');
+  var url = '/api/repair?do=' + encodeURIComponent(act) + (arg ? '&year=' + encodeURIComponent(arg) : '')
+    + (act === 'restore' || act === 'rebuildSource' || act === 'resetYear' ? '&sure=1' : '');
   var n = 0;
   (function step(){
     api(url).then(function(r){
@@ -12136,7 +12308,8 @@ function runDiagnose(btn){
     h += d.checks.map(function(c){
       return '<div class="dg"><span class="dot ' + esc(c.level) + '"></span>'
         + '<div style="flex:1;min-width:0"><div class="nm">' + esc(c.name) + '</div>'
-        + '<div class="dt">' + esc(c.detail || '') + '</div></div>'
+        + '<div class="dt">' + esc(c.detail || '') + '</div>'
+        + (c.human ? '<div class="dt">要人处理：' + esc(c.human) + '</div>' : c.self ? '<div class="dt">' + esc(c.self) + '</div>' : '') + '</div>'
         + (c.fix ? '<button class="btn sm fixed fx" data-fix="' + esc(c.fix) + '"'
             + (c.arg ? ' data-arg="' + esc(c.arg) + '"' : '') + '>'
             + esc(FIXNAME[c.fix] || c.fix) + '</button>' : '') + '</div>';

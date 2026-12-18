@@ -163,7 +163,10 @@ export async function pikpakMock(W, kind, url, init = {}) {
   }
   const tok = (H.get('authorization') || '').replace(/^Bearer /, '');
   if (!P.access.has(tok)) return err(401, 'unauthenticated', 16, 'Unauthenticated');
-  if (p === '/drive/v1/about') return Response.json({ kind: 'drive#about', quota: { kind: 'drive#quota', limit: '6597069766656', usage: '1099511627776' } });
+  /* about：P.about = { limit, usage } 可以改；回收站里的 P.trashBytes 也算进用量 */
+  if (p === '/drive/v1/about') { const a = P.about || { limit: 6597069766656, usage: 1099511627776 };
+    return Response.json({ kind: 'drive#about', quota: { kind: 'drive#quota', limit: String(a.limit), usage: String(a.usage + (P.trashBytes || 0)) } }); }
+  if (p === '/drive/v1/files/trash:empty' && init.method === 'PATCH') { P.trashEmptied = (P.trashEmptied || 0) + 1; P.trashBytes = 0; return Response.json({}); }
   /* 云下载任务列表（filters.phase.in 逗号分隔）：带 params.url、reference_resource.parent_id，和 App 拿到的一样 */
   if (p === '/drive/v1/tasks' && (init.method || 'GET') === 'GET') {
     P.taskLists = (P.taskLists || 0) + 1;

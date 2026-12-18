@@ -344,12 +344,12 @@ console.log('\n■ R2 读失败：绝不拿空表覆盖');
   ok(r1.status >= 400 && /不是合法的 JSON/.test(j1.error) && r2.m.get(NS + 'movies.json').etag === 'bad', '影片表被写坏：建索引拒绝往下跑，坏文件原样留着（不会被空表覆盖）');
   const dg = await (await I.call('/api/diagnose')).json();
   ok(dg.checks.some(c => c.id === 'idx.read' && c.level === 'fail' && c.fix === 'restore'), '体检报出来，修复动作是「从备份恢复」');
-  const rs = await (await I.call('/api/repair?do=restore')).json();
+  const rs = await (await I.call('/api/repair?do=restore&sure=1')).json();
   ok(rs.ok && Object.keys(r2.json(NS + 'movies.json').m).length === Object.keys(JSON.parse(good).m).length, '从备份恢复：' + (rs.msg || rs.error));
   r2.m.delete(NS + 'movies.json');
   const j2 = await (await I.call('/api/build')).json();
   ok(/不见了/.test(j2.error || '') && !r2.m.has(NS + 'movies.json'), '影片表不见了（state 里还记着片数）：拒绝从空表重建');
-  await I.call('/api/repair?do=restore');
+  await I.call('/api/repair?do=restore&sure=1');
   const b = await buildAll(H.isolate(env, W));
   await H.isolate(env, W).cron();
   verify(H.isolate(env, W).c, r2, W, '恢复之后接着跑完');
@@ -657,7 +657,7 @@ console.log('\n■ 剧集版块是 UTF-8：按真实编码解码，旧版存下�
       `旧版把 UTF-8 的剧集页当 GBK 解：留底里 ${samples.length} 条全是乱码（例如「${String(samples[0]).slice(0, 12)}…」），新版认得出来，体检给「重建本源索引」`);
     const real = ['跟踪者的猎物2 Stalkers.Prey.2.2020.1080p', '亚历克斯·费尔南德斯:全球最佳喜剧演员', '[全18集][中文字幕]', '余生有你'];
     ok(real.every(t => !N.k.mojibake(t)), '正常的中文标题不会被当成乱码（' + real.length + ' 条）');
-    const rb = await (await N.call('/api/repair?do=rebuildSource&src=tv')).json();
+    const rb = await (await N.call('/api/repair?do=rebuildSource&src=tv&sure=1')).json();
     const tvm = r2.json('idx/tv/movies.json');
     ok(rb.ok && r2.keys('bak/tv/').some(k => k.endsWith('movies.json')) && Object.keys(tvm.m).length === 0 && !Object.keys((r2.json('idx/tv/pending.json') || { q: {} }).q).length,
       `重建：先备份（bak/tv/），再清空剧集索引（清掉 ${rb.dropped} 部）`);
@@ -2210,6 +2210,65 @@ console.log('\n■ v7.5 种子解析：帖子的各种写法、拿不到种子�
   L.clock.off += 15 * 86400e3;
   const v2 = await (await L.call('/api/link/versions?src=movie&id=900075')).json();
   ok(v2.items.some(x => x.tid === 71011) && !v2.skipped, '记录 14 天后过期：版本表又给出去（帖子可能补了种子）');
+}
+
+console.log('\n■ v7.5 体检：每一项都说清楚怎么办、do=fix 自己修、危险动作要 sure、PikPak 回收站');
+{
+  const { env, r2, W } = H.makeEnv({ PIKPAK_USER: 'me@pk.test', PIKPAK_PASS: 'pk-secret' });
+  makeForum(W, { films: 4 });
+  const I = H.isolate(env, W);
+  for (let i = 0; i < 12; i++) await I.cron();
+  /* 造两个能自己修的问题：残留锁 + 连续中断 4 次 */
+  const st = r2.json(NS + 'state.json');
+  st.lock = { at: Date.now() - 10 * 60000, id: 'dead', deaths: 4 }; st.deaths = 4;
+  await r2.put(NS + 'state.json', JSON.stringify(st));
+  const dg = await (await I.call('/api/diagnose')).json();
+  const bad = dg.checks.filter(c => c.level !== 'ok');
+  const unclear = bad.filter(c => !c.auto && !c.human && !c.self);
+  ok(bad.length && !unclear.length && dg.checks.every(c => typeof c.auto === 'boolean'),
+    '体检：每个不正常的项都说清楚 —— 能自己修（auto）/ 要人处理（human）/ 会自己好（self）' + (unclear.length ? '；没说清楚：' + unclear.map(c => c.id).join('、') : '') + '（' + bad.map(c => c.id + (c.auto ? '·auto' : '')).join(' ') + '）');
+  ok(dg.checks.find(c => c.id === 'idx.lock').auto && dg.checks.find(c => c.id === 'idx.deaths').auto, '残留锁、连续中断：都标成能自己修');
+  const fx = await (await I.call('/api/repair?do=fix')).json();
+  const st2 = r2.json(NS + 'state.json');
+  ok(fx.ok && fx.done.some(x => x.fix === 'unlock' && x.ok) && !st2.lock && !(st2.deaths || 0), 'do=fix：体检一遍、自己修了（' + fx.done.map(x => x.fix + (x.ok ? '✓' : '✗')).join(' ') + '）—— 锁解了、中断计数清零');
+  const dg2 = await (await I.call('/api/diagnose')).json();
+  ok(dg2.checks.find(c => c.id === 'idx.lock').level === 'ok' && dg2.checks.find(c => c.id === 'idx.deaths').level === 'ok', '修完再体检：这两项都正常了');
+
+  /* 危险动作：没有 sure=1 不做 */
+  const before = r2.json(NS + 'movies.json');
+  const rb = await I.call('/api/repair?do=rebuildSource');
+  const rs = await I.call('/api/repair?do=restore');
+  ok(rb.status === 400 && rs.status === 400 && /sure=1/.test((await rb.json()).error) && JSON.stringify(r2.json(NS + 'movies.json')) === JSON.stringify(before),
+    '重建本源 / 从备份恢复：不带 &sure=1 回 400，索引一个字节都没动（自动巡检碰不到它们）');
+
+  /* PikPak 登不上：自动重登，失败了退避 */
+  W.pk.pass = 'changed-elsewhere';
+  const J = H.isolate(env, W);
+  await env.KV.delete('pk:tok');
+  const d3 = await (await J.call('/api/diagnose')).json();
+  const pl = d3.checks.find(c => c.id === 'pk.login');
+  ok(pl && pl.level === 'fail' && pl.fix === 'pkRelogin' && pl.auto, 'PikPak 登不上：体检报出来，给「重新登录 PikPak」（能自己做）');
+  const f1 = await (await J.call('/api/repair?do=fix')).json();
+  const f2 = await (await J.call('/api/repair?do=fix')).json();
+  const tried = f1.done.find(x => x.fix === 'pkRelogin'), wait = f2.skipped.find(x => x.fix === 'pkRelogin');
+  ok(tried && !tried.ok && tried.retryIn === 10 && wait && /分钟后再试/.test(wait.why) && !f2.done.some(x => x.fix === 'pkRelogin'),
+    '重登没成：记下来，10 分钟内的下一次巡检不再去撞（' + (wait && wait.why) + '），连续失败等得更久，最多 6 小时');
+  W.pk.pass = 'pk-secret';
+  J.clock.off += 11 * 60000;
+  const f3 = await (await J.call('/api/repair?do=fix')).json();
+  const fl = JSON.parse(await env.KV.get('fixlog') || '{}');
+  ok(!f3.done.some(x => x.fix === 'pkRelogin') && !fl.pkRelogin && !f3.human.some(x => x.id === 'pk.login'),
+    '密码改回来、登录冷却过了：体检时就登上了，不用再修；退避记录清掉（下次再坏从 10 分钟算起）');
+
+  /* PikPak 空间满了：报出来，清空回收站只给人点 */
+  W.pk.about = { limit: 6 * 2 ** 30, usage: 5.8 * 2 ** 30 }; W.pk.trashBytes = 2 * 2 ** 30;
+  const d4 = await (await J.call('/api/diagnose')).json();
+  const sp = d4.checks.find(c => c.id === 'pk.space');
+  const f4 = await (await J.call('/api/repair?do=fix')).json();
+  ok(sp && sp.level === 'fail' && sp.fix === 'pkTrash' && !sp.auto && /续费/.test(sp.human) && !W.pk.trashEmptied && f4.human.some(x => x.id === 'pk.space'),
+    'PikPak 满了：体检报 fail，给「清空回收站」但标成要人处理，do=fix 不碰（回收站没被清）');
+  const tr = await (await J.call('/api/repair?do=pkTrash')).json();
+  ok(tr.ok && W.pk.trashEmptied === 1 && Math.round(tr.freed / 2 ** 30) === 2, '控制台明确调 do=pkTrash：清空回收站，回腾出了多少（' + tr.msg + '）');
 }
 
 console.log('\n■ 页面里的脚本都能解析');

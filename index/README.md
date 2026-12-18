@@ -107,6 +107,25 @@
 - `/api/link/versions` 把记过的帖子挪出 `items`，放进 `skipped: [{ tid, title, why, whyText, at }]`。请求添加不用再一个个试到失败。
 - 帖子后来补了种子：推成一次就从 `nt` 里拿掉。
 
+**少点按钮：能自己修的自己修**
+- 体检（`/api/diagnose`）每一项多一个 `auto`：这个 `fix` 能不能无人值守地做。不正常、又不能自己修的，带 `human`（人要做什么）或 `self`（会自己好，等着就行）。
+  回包多 `auto` / `human` 两个计数。
+- `/api/repair?do=fix`：体检一遍，把 `auto` 的挨个修了，回 `done`（做了什么、成没成）/ `skipped`（为什么没做）/ `human`（要人处理的）。
+  一次最多 4 个动作、25 秒。失败的退避：10 分钟起，连续失败翻倍，最多 6 小时；好了就清零（记在 KV 的 `fixlog`）。
+  这样论坛或 PikPak 的密码错了，不会每 10 分钟去撞一次。**控制台巡检调这一个就够了**。
+- 能自己修的：`unlock` `resetTask` `relogin` `prune` `resync` `retryUnmatched` `split` `optimize` `migrate` `backup` `build` `libscan` `pkRelogin`。
+- 不自己修的：
+  - `rebuildSource`（清空本源重抓）、`restore`（从备份恢复）、`resetYear`：要带 `&sure=1` 才做，不带回 400。页面按钮带着。
+  - `rescanUnmatched`：倒回游标重走列表页，做一次就够。`cooldown`：冷却会自己过去，提前清掉等于接着撞限速。
+  - `pkTrash`：清空 PikPak 回收站。删了找不回，只有控制台明确调 `/api/repair?do=pkTrash` 才做。回 `freed`（腾出多少字节）。
+  - 缺分片（`idx.shard`）：可能只是 R2 一时读不到，要人看一眼。
+- 新动作：`build`（跑一轮建索引）、`libscan`（同步片库清单、认一批待认定）、`pkRelogin`（丢掉令牌重登 PikPak）、`pkTrash`。
+- 体检多三项：PikPak 账号（登不上给 `pkRelogin`）、PikPak 空间（用了 90% 以上报出来，给 `pkTrash`，要人点；会员过期的要续费）、拿不到种子的帖子（统计）。
+- 每天的定时任务：连续中断 3 次以上、没人占着锁时，自动「重置任务」。以前要人点。下一轮还被掐，计数会再涨上来，不会掩盖问题。
+
+**升级**：直接覆盖部署，不用新绑定、新变量。KV 多两个键：`nt`、`fixlog`（剧集源前面带站点前缀）。
+控制台的巡检改成调 `/api/repair?do=fix`；它要调 `restore` / `rebuildSource` 的话带上 `&sure=1`。
+
 ### v7.4：PikPak 账号可以从控制台设置 / 更新
 
 用户要求「允许手动设置和更新 pikpak 账号」（PikPak 会员到期、空间不够时要换账号，以前只能去 Cloudflare 后台改变量）。
@@ -578,7 +597,7 @@ Cuven索引库-20261112/
 ## 测试
 
 ```sh
-node index/tests/run.mjs        # 主套件，现在 300 项。不用网络、不用装依赖
+node index/tests/run.mjs        # 主套件，现在 309 项。不用网络、不用装依赖
 node index/tests/ui.mjs         # 页面（Playwright）：要能 require('playwright')，例如在仓库根目录
                                 #   npm i --no-save playwright && npx playwright install chromium
 node index/tests/workerd.mjs    # 真 workerd 冒烟：用 npx 拉 wrangler@3.114.0 起 wrangler dev --local（要能连 npm）
@@ -604,6 +623,8 @@ node index/tests/match-synth.mjs [旧版 worker.js]    # 大样本压测；给�
   论坛搜索（GBK 搜索词、限频、片名年份核对、换名字再搜）、浏览器打包的目录结构、推送到 PikPak（登录 / 令牌存 KV / 续期、列和建文件夹、
   种子算磁力建任务、空间满整批停、文件夹被删整批 404、密码错不反复试、要滑块时的提示）。
 - **存储与兜底**：备份恢复、v5.4 升级、剧集源、修复动作、种子 bencode、取件重试、页面里的脚本都能解析。
+- **v7.5**：帖子的各种写法（真实 Discuz 页面形状）、远程附件 / zip / 多附件、拿不到种子的原因与 `nt`、版本表的 `skipped`、
+  体检的 `auto` / `human` / `self`、`do=fix` 与退避、`sure=1`、PikPak 重登与回收站。
 
 `ui.mjs`：手机 / 手机深色 / 桌面 / 平板竖屏四种尺寸下的坞、thumb、胶囊、详情页顶栏、没有横向滚动、外观切换、极限模式开关、片库对照面板、
 导入清单、开始下载 → 本机打包 → 解开核对目录、推送到 PikPak，以及零脚本报错。
