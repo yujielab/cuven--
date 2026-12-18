@@ -48,6 +48,12 @@ const CHAT_KEEP = 100;
 const CHAT_MAX = 300;
 const CHAT_RATE = 5;                  // 每人 10 秒最多 5 条
 const AVATAR_MAX = 16_000;            // base64 字符数
+// 同步（用户要求 2026-12-18「双方毫秒级同步」）
+const LEAD_MIN = 150;                 // 一起开始（准备好了、缓冲好了）：定在稍后的同一时刻，至少留 150 毫秒
+const LEAD_MAX = 800;
+const LEAD_DEFAULT = 300;             // 还不知道大家网络多快时
+const AT_PAST = 5_000;                // 客户端说「我在服务器时间几点按的」：最多信 5 秒前
+const AT_FUTURE = 500;
 
 const CODE_RE = /^\d{6}$/;
 
@@ -285,7 +291,7 @@ export class WatchRoom {
       if (this.room && !this.room.ended && now < this.room.created + MAX_AGE) return json({ error: 'in_use' }, 409);
       await this.ctx.storage.deleteAll();
       this.room = { code: b.code, host: b.host, media: b.media, created: now, ended: false };
-      this.state = { playing: false, pos: 0, at: now, by: null, cause: 'created' };
+      this.state = { playing: false, pos: 0, at: now, by: null, cause: 'created', seq: 1 };
       this.wait = null;
       this.away = {};
       this.invited = {};
@@ -386,9 +392,20 @@ export class WatchRoom {
       return;
     }
     switch (msg.t) {
-      case 'ping':
-        this.send(ws, { t: 'pong', c: msg.c, s: now });
+      case 'ping': {
+        // 这台设备量到的来回时间（r，毫秒）、和房间的时间线差多少（d，毫秒；没在放时 null）：记在连接上
+        // （一起开始时按最慢的那台留时间；回 pong 时带上别人的 d，面板上显示大家同步得怎样）。不多发消息
+        const next = { ...me };
+        let changed = false;
+        const rtt = Number(msg.r);
+        if (msg.r != null && Number.isFinite(rtt) && rtt >= 0 && rtt < 10_000 && Math.abs((me.rtt ?? -1e9) - rtt) >= 10) { next.rtt = Math.round(rtt); changed = true; }
+        const d = Number(msg.d);
+        if (msg.d === null && me.drift != null) { delete next.drift; changed = true; }
+        else if (msg.d != null && Number.isFinite(d) && Math.abs(d) < 3_600_000 && Math.round(d) !== me.drift) { next.drift = Math.round(d); changed = true; }
+        if (changed) ws.serializeAttachment(next);
+        this.send(ws, { t: 'pong', c: msg.c, s: now, sync: this.syncMap(ws) });
         return;
+      }
       case 'hello': {
         const avatar = typeof msg.avatar === 'string' && msg.avatar.length <= AVATAR_MAX && /^[A-Za-z0-9+/=]+$/.test(msg.avatar) ? msg.avatar : null;
         if (avatar) await this.ctx.storage.put('avatar:' + (me.uid || me.id), avatar);
@@ -411,8 +428,8 @@ export class WatchRoom {
         if (this.room.started) return;
         this.room.started = true;
         this.loadWait(clampPos(msg.pos), me, 'start', now);
-        await this.persist();
         this.broadcast({ t: 'state', state: this.state });
+        await this.persist();
         await this.schedule();
         return;
       }
@@ -430,11 +447,15 @@ export class WatchRoom {
       case 'seek': {
         const pos = clampPos(msg.pos);
         const playing = msg.t === 'play' ? true : msg.t === 'pause' ? false : (this.wait ? true : this.state.playing);
+        // 放着时的时间线用按的那一刻（客户端换算成服务器时间带过来，at）：比服务器收到时早半个来回，别人不会因此慢半拍
+        const at = playing ? clampAt(msg.at, now) : now;
         this.wait = null;
         this.room.started = true;
-        this.state = { playing, pos, at: now, by: { id: me.id, name: me.name }, cause: msg.t };
-        await this.persist();
+        // id：这一下操作的编号，原样带回去（按的那台认得出自己的回声）
+        this.setState({ playing, pos, at, by: { id: me.id, name: me.name }, cause: msg.t }, cleanID(msg.id));
+        // 先发再存：播放状态不用等写盘确认（写盘时发出去的消息会被一起拦着）
         this.broadcast({ t: 'state', state: this.state });
+        await this.persist();
         await this.schedule();
         return;
       }
@@ -455,7 +476,7 @@ export class WatchRoom {
               const his = Number.isFinite(Number(msg.pos)) ? clampPos(msg.pos) : at;
               const pos = Math.min(at, Math.max(at - 5, his));
               this.wait = { ids: [me.id], until: now + WAIT_MAX, from: pos };
-              this.state = { playing: false, pos, at: now, by: { id: me.id, name: me.name }, cause: 'wait' };
+              this.setState({ playing: false, pos, at: now, by: { id: me.id, name: me.name }, cause: 'wait' });
               this.broadcast({ t: 'state', state: this.state });
             } else if (!this.wait.ids.includes(me.id)) {
               this.wait.ids.push(me.id);
@@ -478,8 +499,8 @@ export class WatchRoom {
         this.room.media = media;
         this.room.started = true;
         this.loadWait(0, me, 'media', now);
-        await this.persist();
         this.broadcast({ t: 'media', media, state: this.state, by: { id: me.id, name: me.name } });
+        await this.persist();
         await this.schedule();
         return;
       }
@@ -551,23 +572,51 @@ export class WatchRoom {
     await this.schedule();
   }
 
-  /** 等的人都好了（或者等够 10 秒）：从停下的地方接着放。等够 10 秒的那次带上还没好的人的名字 */
+  /** 等的人都好了（或者等够 10 秒）：从停下的地方接着放。等够 10 秒的那次带上还没好的人的名字。
+   *  不是「收到就放」：定在稍后的同一时刻（at 在将来，留够最慢那台收到消息的时间），大家停在同一格、到点同时放 */
   async resume(cause) {
     const now = Date.now();
     const pos = this.wait ? this.wait.from : this.state.pos;
     const late = cause === 'timeout' && this.wait ? this.wait.ids.map(id => this.nameOf(id)).filter(Boolean) : [];
     this.wait = null;
-    this.state = { playing: true, pos, at: now, by: null, cause };
+    this.setState({ playing: true, pos, at: now + this.lead(), by: null, cause });
     if (late.length) this.state.late = late.slice(0, 3);
-    await this.persist();
     this.broadcast({ t: 'state', state: this.state });
+    await this.persist();
+  }
+
+  /** 一起开始要留多久（毫秒）：最慢那台的单程（来回的一半）再加 120 毫秒余量，150～800 */
+  lead() {
+    let worst = -1;
+    for (const a of this.members()) if (Number.isFinite(a.rtt)) worst = Math.max(worst, a.rtt);
+    if (worst < 0) return LEAD_DEFAULT;
+    return Math.round(Math.min(LEAD_MAX, Math.max(LEAD_MIN, worst / 2 + 120)));
+  }
+
+  /** 换一个播放状态：编号（seq）加一，客户端据此丢掉过时的；id 是引起它的那一下操作 */
+  setState(s, id) {
+    this.state = { ...s, seq: ((this.state && this.state.seq) || 0) + 1 };
+    if (id) this.state.id = id;
+    return this.state;
+  }
+
+  /** 别人和房间的时间线差多少（毫秒）：{ 设备那一条的 id: 差 }，没在放的不带 */
+  syncMap(except) {
+    const out = {};
+    for (const ws of this.ctx.getWebSockets()) {
+      if (ws === except) continue;
+      const a = ws.deserializeAttachment();
+      if (!a || !a.hello || a.left || a.replaced) continue;
+      if (Number.isFinite(a.drift)) out[a.id] = a.drift;
+    }
+    return out;
   }
 
   /** 开播、换集：连着的人都把片子准备好（停在 pos）再一起放，最多等 10 秒 */
   loadWait(pos, me, cause, now) {
     const ids = this.members().map(a => a.id);
     this.wait = { ids, until: now + WAIT_MAX, from: pos, load: true };
-    this.state = { playing: false, pos, at: now, by: { id: me.id, name: me.name }, cause };
+    this.setState({ playing: false, pos, at: now, by: { id: me.id, name: me.name }, cause });
   }
 
   nameOf(id) {
@@ -687,7 +736,18 @@ function clampPos(v) {
 }
 
 function expected(state, now) {
-  return state.playing ? state.pos + (now - state.at) / 1000 : state.pos;
+  // at 可能在将来（定好了一起开始的时刻）：没到点就还在 pos
+  return state.playing ? state.pos + Math.max(0, now - state.at) / 1000 : state.pos;
+}
+
+/** 客户端带来的「服务器时间几点」：5 秒前到 0.5 秒后之间才信，不然用服务器收到的时刻 */
+function clampAt(v, now) {
+  const n = Number(v);
+  return v != null && Number.isFinite(n) && n >= now - AT_PAST && n <= now + AT_FUTURE ? n : now;
+}
+
+function cleanID(v) {
+  return typeof v === 'string' && /^[A-Za-z0-9-]{1,40}$/.test(v) ? v : undefined;
 }
 
 // MARK: 收件箱（Durable Object，每个账户一个）

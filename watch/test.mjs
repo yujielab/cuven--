@@ -142,6 +142,32 @@ sa = await A.next('state');
 ok(sa && !sa.state.playing && sa.state.pos === 300 && sa.state.cause === 'seek', '拖动：停着的还是停着、位置跳过去');
 await B.next('state'); await B.next('state'); await B.next('state');
 
+console.log('■ 毫秒级同步：编号、回声、按下的时刻、一起开始的时刻');
+A.inbox.length = 0; B.inbox.length = 0;
+const tPress = Date.now() - 800;
+A.send({ t: 'play', pos: 40, at: tPress, id: 'cmd-a1' });
+sa = await A.next('state'); sb = await B.next('state');
+ok(sa && sa.state.id === 'cmd-a1' && sb && sb.state.id === 'cmd-a1', '带回这一下的编号（按的人认得出自己的回声）');
+ok(sb && sb.state.at === tPress && sb.state.pos === 40 && sb.state.playing, '放着的时间线用按下的那一刻（客户端带的服务器时间），不是服务器收到的时刻');
+const seq1 = sb && sb.state.seq;
+B.send({ t: 'pause', pos: 41.2, at: Date.now() - 100, id: 'cmd-b1' });
+sa = await A.next('state'); await B.next('state');
+ok(sa && sa.state.seq === seq1 + 1 && !sa.state.playing && sa.state.pos === 41.2 && Math.abs(sa.state.at - Date.now()) < 1000, '状态编号一次加一；暂停用停下的位置');
+A.send({ t: 'play', pos: 41.2, at: Date.now() + 60_000, id: 'bad id!' });
+sa = await A.next('state'); await B.next('state');
+ok(sa && Math.abs(sa.state.at - Date.now()) < 1000 && sa.state.id === undefined, '带来的时刻离谱（1 分钟后）、编号不合格：用服务器收到的时刻、不带编号');
+A.send({ t: 'ping', c: 1, r: 400, d: 12 });
+await A.next('pong');
+B.send({ t: 'ping', c: 2, r: 60, d: -7 });
+let pb = await B.next('pong');
+ok(pb && pb.sync && pb.sync.u1 === 12 && pb.sync.u2 === undefined, `pong 带上别人和房间差多少（小明看到 Solomon 差 ${pb && pb.sync && pb.sync.u1} 毫秒，不带自己的）`);
+A.send({ t: 'ping', c: 3, r: 400, d: null });
+await A.next('pong');
+B.send({ t: 'ping', c: 4 });
+pb = await B.next('pong');
+ok(pb && pb.sync && pb.sync.u1 === undefined, '没在放（d 为 null）：不再带');
+A.inbox.length = 0; B.inbox.length = 0;
+
 console.log('■ 有人缓冲：大家等，最多 10 秒');
 A.send({ t: 'play', pos: 300 });
 await A.next('state'); await B.next('state');
@@ -153,7 +179,9 @@ ev = await A.next('member');
 ok(ev && ev.ev === 'buffer' && ev.member.name === '小明', 'Solomon 看到小明在缓冲');
 B.send({ t: 'buffer', on: false });
 sa = await A.next('state');
+const ahead = sa ? sa.state.at - Date.now() : -1;
 ok(sa && sa.state.playing && sa.state.cause === 'resume', '小明好了：一起接着放');
+ok(ahead > 200 && ahead <= 340, `不是收到就放：定在 ${Math.round(ahead)} 毫秒后的同一时刻（最慢那台来回 400 毫秒 → 留 320 毫秒）`);
 await B.next('state'); await B.next('state');
 
 // 小明又卡住、一直没好：10 秒后其他人继续（他好了再自己追上）

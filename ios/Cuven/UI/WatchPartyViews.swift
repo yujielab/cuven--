@@ -840,6 +840,16 @@ struct WatchPanel: View {
                             .font(.caption2)
                             .lineLimit(1)
                             .frame(maxWidth: 56)
+                        // 和房间的时间线差多少（用户要求「毫秒级同步」：看得到）
+                        if let ms = syncValue(m) {
+                            Text(Self.syncText(ms))
+                                .font(.system(size: 10, weight: .medium))
+                                .monospacedDigit()
+                                .foregroundStyle(Self.syncColor(ms))
+                                .lineLimit(1)
+                                .fixedSize()
+                                .contentTransition(.numericText())
+                        }
                     }
                     .opacity(m.away ? 0.45 : 1)
                     .accessibilityElement(children: .ignore)
@@ -855,7 +865,26 @@ struct WatchPanel: View {
         var s = m.id == party.meID ? "你" : party.displayName(m)
         if m.uid == party.hostID { s += "，发起人" }
         if m.away { s += "，网络断了" } else if m.buffering { s += "，正在缓冲" }
+        if let ms = syncValue(m) { s += "，和大家相差 \(Self.syncText(ms))" }
         return s
+    }
+
+    /// 和房间的时间线差多少（毫秒）：缓冲、掉线、没在放时不显示；自己的用这边量的，别人的是他那边量了带过来的
+    private func syncValue(_ m: WatchParty.Member) -> Int? {
+        if m.away || m.buffering { return nil }
+        return m.id == party.meID ? party.mySync : m.sync
+    }
+
+    /// 「8 毫秒」「1.2 秒」
+    private static func syncText(_ ms: Int) -> String {
+        let a = abs(ms)
+        return a < 1000 ? "\(a) 毫秒" : String(format: "%.1f 秒", Double(a) / 1000)
+    }
+
+    /// 一帧以内（40 毫秒）绿，0.25 秒以内黄，再多橙
+    private static func syncColor(_ ms: Int) -> Color {
+        let a = abs(ms)
+        return a <= 40 ? .green : a <= 250 ? .yellow : .orange
     }
 
     private var chat: some View {

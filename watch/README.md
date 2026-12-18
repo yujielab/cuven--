@@ -33,12 +33,17 @@
 
 WebSocket 消息（`t` 是类型）：
 
-- 客户端发：`hello{avatar?}`、`ping{c}`、`play|pause|seek{pos}`、`start{pos}`（等候室里开始）、`loaded{path}`（这一集准备好了）、
+- 客户端发：`hello{avatar?}`、`ping{c,r?,d?}`（r：自己量到的来回毫秒；d：和房间时间线差多少毫秒，没在放时 null）、
+  `play|pause|seek{pos,at?,id?}`（at：按下那一刻的服务器时间，5 秒前到 0.5 秒后之间才信；id：这一下的编号，原样带回）、`start{pos}`（等候室里开始）、`loaded{path}`（这一集准备好了）、
   `buffer{on,pos}`、`media{media}`（换集）、`chat{text}`、`bye`、`end`（发起人结束）。
 - 服务器发：`welcome{you,room,members,invited,state,chat,s}`、`invited{member,by}`（有人被邀请了）、`state{state}`、`media{media,state,by}`、`member{ev,member}`（join / back / away / leave / buffer / ready）、
-  `chat{msg}`、`pong{c,s}`、`ended{by}`、`error{code,message}`。
-- `state` 是「在服务器时间 `at`（毫秒）时，停着 / 放着，在 `pos` 秒」；`cause` 说为什么（play、pause、seek、wait、start、media、resume、timeout），
-  `timeout` 时 `late` 是还没好的人。客户端用 ping / pong 校出服务器时间，算出现在该在哪。
+  `chat{msg}`、`pong{c,s,sync}`（sync：别人和房间差多少毫秒）、`ended{by}`、`error{code,message}`。
+- `state` 是一条时间线「从服务器时间 `at`（毫秒）起，停着 / 放着，从 `pos` 秒开始」；`cause` 说为什么（play、pause、seek、wait、start、media、resume、timeout），
+  `timeout` 时 `late` 是还没好的人；`seq` 每次加一（客户端丢掉过时的），`id` 是引起它的那一下操作。
+- 同步（用户要求「一按就生效、双方毫秒级同步」）：放着的时间线用按下那一刻（客户端带来的 `at`），不是服务器收到的时刻；
+  开播、换集、缓冲好了（resume / timeout）不是收到就放，`at` 定在将来（最慢那台单程 + 120 毫秒，150～800 毫秒），大家停在同一格、到点同时放。
+  客户端校时取来回最快的那一次；跟上别人时先精确跳到「稍后某个时刻该在的那一格」再到点开播，放着时差一点点就微调速度（最多 5%）追平。
+  状态先发再存（播放状态不用等写盘确认）。
 
 ## 存储与费用
 
@@ -48,7 +53,8 @@ WebSocket 消息（`t` 是类型）：
 
 ## 测试与发布
 
-- 本地测试：`node watch/test.mjs watch/worker.js`（Miniflare 跑真的 Worker 和 Durable Object，账户服务用替身）：建房、加入、同步、缓冲等待、
+- 本地测试：`node watch/test.mjs watch/worker.js`（Miniflare 跑真的 Worker 和 Durable Object，账户服务用替身）：建房、加入、同步（编号、回声、按下的时刻、
+  定在将来的一起开始、大家差多少）、缓冲等待、
   开播 / 换集一起准备、聊天、掉线重连、同账户多设备、@ 邀请与收件箱、结束、满员。
 - 发布：`CLOUDFLARE_API_TOKEN=… python3 watch/deploy.py`（迁移 v1 → v2 加收件箱；`--check` 只看线上状态）。
   @ 邀请要账户服务先有 `/v1/people/find`、`/v1/watch/invite` 和用户名（账户服务不在这个仓库）。

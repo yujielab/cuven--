@@ -8,18 +8,24 @@ import UIKit
 // 房间服务在 watch.cuven.us（仓库 watch/worker.js：每个房间一个 Durable Object，只转控制信号、校时和聊天；视频照旧各自从串流服务拉）。
 // 用户定的规则：所有人都能控制播放；有人缓冲时大家一起停，最多等 10 秒（服务器计时）；带文字聊天。
 //
-// 怎么跟着房间放（这一个类管）：
-//   · 房间的状态是服务器给的「在服务器时间 at 时停 / 放在 pos 秒」；现在该在的位置 = pos + (服务器现在 - at) / 1000。
-//     服务器时间靠 ping / pong 校出来（取最近几次的中位数），各自手机的钟不准也不影响。
-//   · 开播、换集：服务器让大家先把片子准备好、停在起点（state 的 cause 是 start / media），每个人的播放器准备好就报 loaded，
-//     都好了（或者等够 10 秒）服务器说「放」，大家一起从同一个位置开始——谁也不会因为加载慢错过开头。
-//   · 不拦播放器的每一个按钮：只盯 AVPlayer 本身（rate、timeControlStatus、时间跳变）。系统播放器的按钮、拖进度条、
-//     半折面板、视差播放器、锁屏、画中画，按了都落到 AVPlayer 上，这里都看得到。
-//   · 自己改播放器（跟着别人停、对齐位置）之前先「静一会儿」（quietUntil），那一下引起的变化不当成自己的操作，不回传（回声）。
-//     换上片源以后、真的放起来 1.5 秒之前（播放器自己在跳到起点、缓冲）也不算。
-//   · 本地的变化合并 0.35 秒再报（拖进度条时系统播放器会先停、再跳、再放），报合并后的结果：放 / 停 / 跳到哪。
-//   · 每 0.5 秒对一次：该放没放、该停没停就照办；位置差超过 0.8 秒（停着时 0.3 秒）就跳过去（放着时往前多跳 0.1 秒抵消跳转的时间）。
-//   · 自己缓冲超过 0.6 秒：告诉房间（大家停下等）；好了再说一声。房间等够 10 秒先放了的话，好了以后照上面那条自己跳过去追上。
+// 怎么跟着房间放（这一个类管；用户要求 2026-12-18「控制要一按就生效、双方毫秒级同步」）：
+//   · 房间的状态是一条时间线：「从服务器时间 at 起，从 pos 秒开始放 / 停在 pos」；现在该在的位置 = pos + (服务器现在 - at) / 1000。
+//     at 可以在将来（定好了大家一起开始的时刻）。每个状态带编号 seq，过时的不用。
+//   · 校时：ping / pong 量来回时间，取最近十几次里来回最快的那一次（误差最小，最多是它的一半）；本机用单调时钟（改系统时间、
+//     锁屏睡眠都不影响）。两台设备的误差一般在十几毫秒以内。
+//   · 人按的操作（不拦播放器的按钮，只盯 AVPlayer 本身：速度通知、时间跳变）：这边让播放器做的事都记着（wantPlaying、
+//     自己发起的跳转），和它一致的是回声；不一致的才是人按的——系统播放器、半折面板、3D、锁屏、画中画都一样。
+//     人按了马上停止「纠正」播放器（以前的毛病：收齐操作的那 0.35 秒里每 0.5 秒的对齐把播放器拉回去，接着又静一秒，
+//     人按的就丢了，要连点好几下），收 50 毫秒（拖进度条 280 毫秒）合成一下发出去，带上「在服务器时间几点、放到哪儿」
+//     和这一下的编号；房间的状态先按自己的改，服务器的回声认得出，在它之前到的旧状态不再把画面拉回去。
+//   · 跟上别人「放」：不是收到就放（那样会晚一个网络单程）。挑一个稍后的服务器时刻（来得及跳到那一格），先停下精确跳过去，
+//     到点（提前这台设备起步要的那一点点，量出来的）开播——起步就和按的人对齐。开播、换集、缓冲好了，服务器直接定一个
+//     将来的时刻，大家停在同一格、到点同时放。
+//   · 放着时每 0.25 秒量一次差多少：差 0.25 秒以上重新对齐、到点再放；差一点点就把速度调快 / 调慢最多 5%（音高不变）
+//     慢慢追平，画面不跳。跳一下要多久、起步要多久都是这台设备自己量着学的。
+//   · 跟上别人「停」：马上停下，再精确跳到按的人停的那一格（大家停在同一帧）。
+//   · 自己缓冲超过 0.6 秒：告诉房间（大家停下等）；数据到了先停在房间停的那一格再说「好了」，大家到点一起接着放。
+//     房间等够 10 秒先放了的话，好了以后照上面自己对齐追上。
 
 @MainActor
 @Observable
@@ -47,6 +53,8 @@ final class WatchParty {
         var avatar: UIImage?
         var buffering = false
         var away = false
+        /// 和房间的时间线差多少（毫秒，别人那边量的，ping 时带过来）；没在放时 nil
+        var sync: Int?
     }
 
     /// 邀请了、还没进来的人（按账户）
@@ -74,6 +82,10 @@ final class WatchParty {
         var cause = "created"
         /// 等够 10 秒还没好的人（timeout 时才有）
         var late: [String] = []
+        /// 服务器给的编号（一次加一）：比手上的旧就不用
+        var seq = 0
+        /// 引起这个状态的那一下操作的编号（自己发的认得出回声）
+        var id: String?
     }
 
     struct Toast: Identifiable, Equatable {
@@ -140,6 +152,8 @@ final class WatchParty {
     private(set) var unread = 0
     /// 离开房间以后还要说的一句（「某某结束了一起看」）：播放器上方显示几秒
     private(set) var notice: String?
+    /// 自己和房间的时间线差多少（毫秒，面板上显示）；没在放时 nil
+    private(set) var mySync: Int?
     var panelOpen = false {
         didSet {
             guard panelOpen != oldValue else { return }
@@ -172,21 +186,54 @@ final class WatchParty {
     @ObservationIgnored private var pingTask: Task<Void, Never>?
     @ObservationIgnored private var reconnectTask: Task<Void, Never>?
     @ObservationIgnored private var disconnectedSince: Date?
-    @ObservationIgnored private var offsets: [Double] = []
+    /// 校时：最近几次的（来回时间，服务器时间 - 本机时间），毫秒
+    @ObservationIgnored private var samples: [(rtt: Double, offset: Double)] = []
     @ObservationIgnored private var offsetMS: Double = 0
+    /// 最近的来回时间（毫秒，ping 时告诉房间：一起开始时按最慢的留时间）
+    @ObservationIgnored private var rttMS: Double?
+    /// 服务器是新的（状态带编号）：才认自己操作的回声
+    @ObservationIgnored private var serverSeq = false
+    /// 发出去、还没收到回声的那一下（在它之前到的旧状态不用）
+    @ObservationIgnored private var pendingID: String?
+    @ObservationIgnored private var pendingSince: Double = 0
 
     // MARK: 播放器
 
     @ObservationIgnored private weak var player: AVPlayer?
     @ObservationIgnored private var attachedPath: String?
-    @ObservationIgnored private var rateObs: NSKeyValueObservation?
     @ObservationIgnored private var controlObs: NSKeyValueObservation?
     @ObservationIgnored private var statusObs: NSKeyValueObservation?
     @ObservationIgnored private var jumpObs: NSObjectProtocol?
+    @ObservationIgnored private var rateNote: NSObjectProtocol?
     @ObservationIgnored private var ticker: Timer?
-    /// 换上片源以后真的放起来的那一刻（之前播放器自己在跳、在缓冲：不算人的操作）
-    @ObservationIgnored private var settledAt: Date?
-    @ObservationIgnored private var quietUntil = Date.distantPast
+    /// 这边让播放器放着（true）还是停着：速度通知和它一致的是自己的回声，不一致的才是人按的
+    @ObservationIgnored private var wantPlaying = false
+    /// 换上片源以后第一次对上房间的时刻（毫秒；之前播放器自己在跳到起点、缓冲：不算人的操作）
+    @ObservationIgnored private var armedAt: Double?
+    /// 人正在按（收齐了才发）：到这个时刻（毫秒）之前不去纠正播放器
+    @ObservationIgnored private var holdUntil: Double = 0
+    /// 系统把播放器停了（切到后台、来电）：回到前台或者人按了之前不去放
+    @ObservationIgnored private var systemHeld = false
+    /// 自己发起的精确跳转：还有几个没跳完、目标、跳完以后一小会儿（时间跳变的通知认得出是自己的）
+    @ObservationIgnored private var seeksInFlight = 0
+    @ObservationIgnored private var seekTarget: Double?
+    @ObservationIgnored private var seekGraceUntil: Double = 0
+    /// 正在「对齐、到点开播」（planGen 每次加一，旧的作废）
+    @ObservationIgnored private var planning = false
+    @ObservationIgnored private var planGen = 0
+    @ObservationIgnored private var startTimer: DispatchSourceTimer?
+    /// 这台设备精确跳一下要多久、从「放」到真的放起来要多久（秒，量着学）
+    @ObservationIgnored private var seekEst = 0.15
+    @ObservationIgnored private var startLat = 0.04
+    /// 到点开播的时刻（毫秒）：之后第一次量到的差用来修正 startLat
+    @ObservationIgnored private var firedAt: Double?
+    @ObservationIgnored private var lastResync: Double = 0
+    /// 正在微调速度追平
+    @ObservationIgnored private var nudging = false
+    /// 停着时跳到过的那一格（同一个位置不反复跳）
+    @ObservationIgnored private var parked: (pos: Double, at: Double)?
+    /// 最近量到的和房间的差（毫秒）
+    @ObservationIgnored private var driftMS: Double?
     @ObservationIgnored private var localTask: Task<Void, Never>?
     @ObservationIgnored private var bufferTask: Task<Void, Never>?
     @ObservationIgnored private var localBuffering = false
@@ -397,7 +444,13 @@ final class WatchParty {
         unread = 0
         panelOpen = false
         toasts = []
-        offsets = []
+        samples = []
+        offsetMS = 0
+        rttMS = nil
+        serverSeq = false
+        pendingID = nil
+        mySync = nil
+        driftMS = nil
         disconnectedSince = nil
         ownRequest = nil
         attachedPath = nil
@@ -587,10 +640,14 @@ final class WatchParty {
             var n = 0
             while !Task.isCancelled {
                 guard let self, gen == self.socketGen else { return }
-                self.sendJSON(["t": "ping", "c": Self.nowMS()])
+                // 带上自己的来回时间、和房间的差（没在放时 null）
+                var o: [String: Any] = ["t": "ping", "c": Self.nowMS()]
+                if let r = self.rttMS { o["r"] = Int(r.rounded()) }
+                o["d"] = self.driftMS.map { Int($0.rounded()) } ?? NSNull()
+                self.sendJSON(o)
                 n += 1
-                // 刚连上时连着校几次，之后 10 秒一次（也是心跳）
-                try? await Task.sleep(for: .seconds(n < 4 ? 0.4 : 10))
+                // 刚连上时连着校 6 次（0.25 秒一次），之后 10 秒一次（也是心跳）
+                try? await Task.sleep(for: .seconds(n < 6 ? 0.25 : 10))
             }
         }
     }
@@ -619,7 +676,10 @@ final class WatchParty {
             let present = Set(members.map(\.uid))
             invited = (o["invited"] as? [[String: Any]] ?? []).compactMap { Self.invitee(from: $0) }.filter { !present.contains($0.id) }
             messages = (o["chat"] as? [[String: Any]] ?? []).compactMap { Self.message(from: $0) }
-            if let s = (o["s"] as? NSNumber)?.doubleValue { offsetMS = s - Self.nowMS() }
+            // 先粗校一下（差一个单程）；ping / pong 马上校准
+            if samples.isEmpty, let s = (o["s"] as? NSNumber)?.doubleValue { offsetMS = s - Self.nowMS() }
+            serverSeq = (o["state"] as? [String: Any])?["seq"] != nil
+            pendingID = nil
             state = Self.state(from: o["state"] as? [String: Any])
             startPing(socketGen)
             if phase == .joining { phase = .lobby }
@@ -627,24 +687,37 @@ final class WatchParty {
             if phase == .lobby, started || state.playing || preparing { enterPlayer() }
             if phase == .watching {
                 if again { toast("已重新连接") }
-                applyNow(force: true)
+                align()
                 reportLoadedIfReady()
             }
             WatchOverlay.shared.update()
         case "state":
+            let s = Self.state(from: o["state"] as? [String: Any])
+            if let pid = pendingID {
+                if s.id == pid {
+                    pendingID = nil
+                } else if Self.nowMS() - pendingSince < 3000 {
+                    // 自己刚按的那一下之前的状态（服务器先处理的）：已经被自己的盖过了，不再把画面拉回去
+                    return
+                } else {
+                    pendingID = nil
+                }
+            }
+            if s.seq > 0, s.seq < state.seq { return }
             let old = state
-            state = Self.state(from: o["state"] as? [String: Any])
+            state = s
             if state.cause == "start" { started = true }
             announce(state, old: old)
             if phase == .lobby, state.playing || preparing { enterPlayer() }
             syncLoadingNotice()
-            applyNow(force: true)
+            align()
             reportLoadedIfReady()
         case "media":
             guard let m = Self.media(from: o["media"] as? [String: Any]) else { return }
             let by = o["by"] as? [String: Any]
             media = m
             started = true
+            pendingID = nil
             state = Self.state(from: o["state"] as? [String: Any])
             if (by?["id"] as? String) != meID, attachedPath != m.path {
                 let who = (by?["name"] as? String) ?? "有人"
@@ -654,7 +727,7 @@ final class WatchParty {
             }
             if phase == .lobby { enterPlayer() }
             syncLoadingNotice()
-            applyNow(force: true)
+            align()
             reportLoadedIfReady()
         case "member":
             guard let ev = o["ev"] as? String, let d = o["member"] as? [String: Any], let id = d["id"] as? String else { return }
@@ -710,9 +783,14 @@ final class WatchParty {
             guard let c = (o["c"] as? NSNumber)?.doubleValue, let s = (o["s"] as? NSNumber)?.doubleValue else { return }
             let rtt = Self.nowMS() - c
             guard rtt >= 0, rtt < 5000 else { return }
-            offsets.append(s - (c + rtt / 2))
-            if offsets.count > 7 { offsets.removeFirst(offsets.count - 7) }
-            offsetMS = offsets.sorted()[offsets.count / 2]
+            clockSample(rtt: rtt, offset: s - (c + rtt / 2))
+            // 别人和房间差多少（面板上显示）
+            if let sync = o["sync"] as? [String: Any] {
+                for i in members.indices where members[i].id != meID {
+                    let v = (sync[members[i].id] as? NSNumber)?.intValue
+                    if members[i].sync != v { members[i].sync = v }
+                }
+            }
         case "ended":
             let by = (o["by"] as? [String: Any])?["name"] as? String
             let wasWatching = phase == .watching
@@ -788,10 +866,11 @@ final class WatchParty {
 
     // MARK: 播放器（PlayerCoordinator 调）
 
-    /// 换上片源之前问：一起看里放这一集从哪儿开始、要不要先停着（等大家准备好）。nil = 不归一起看管，照常
+    /// 换上片源之前问：一起看里放这一集从哪儿开始。nil = 不归一起看管，照常。
+    /// 一起看时一律先停着（hold）：片源好了由这里按房间的时间线对齐、到点开播（各家加载快慢不一，不让播放器自己先放起来）
     func startPoint(for req: PlayRequest) -> (pos: Double, hold: Bool)? {
         guard phase == .watching, let m = media else { return nil }
-        if req.path == m.path { return (expected(), !state.playing) }
+        if req.path == m.path { return (expected(), true) }
         // 自己换到同一部剧的另一集（「下一集」、播完接着放）：大家从这一集开头一起开始
         if let s = req.seriesPath, s == m.seriesPath { return (0, true) }
         return nil
@@ -809,7 +888,8 @@ final class WatchParty {
                 let nm = Media(path: request.path, title: request.title, poster: m.poster, subtitle: request.subtitle,
                                kind: "episode", seriesPath: s, episode: request.episode)
                 media = nm
-                state = PlayState(playing: false, pos: 0, at: serverNow(), byID: meID, cause: "media")
+                pendingID = nil
+                state = PlayState(playing: false, pos: 0, at: serverNow(), byID: meID, cause: "media", seq: state.seq)
                 sendJSON(["t": "media", "media": Self.json(nm)])
             } else if request.title != m.title {
                 // 在一起看的播放器里开始看别的片子（半折面板的「继续观看」）：离开这次一起看（别人接着看原来那部）
@@ -823,9 +903,18 @@ final class WatchParty {
         player = p
         // 换了版本也算在放房间里的这一部
         attachedPath = media.map { m in request.path == m.path || request.title == m.title ? m.path : request.path } ?? request.path
-        settledAt = nil
-        rateObs = p.observe(\.rate, options: [.new]) { [weak self] _, _ in
-            Task { @MainActor in self?.localChanged() }
+        // 新的片源：对上房间以后才把人的操作当真（之前播放器自己在跳到起点、缓冲）
+        armedAt = nil
+        holdUntil = 0
+        systemHeld = false
+        firedAt = nil
+        rateNote = NotificationCenter.default.addObserver(forName: AVPlayer.rateDidChangeNotification, object: p, queue: .main) { [weak self] note in
+            // 系统停的（切到后台、来电）不是人按的
+            let info = note.userInfo?[AVPlayer.rateDidChangeReasonKey]
+            let reason = (info as? AVPlayer.RateDidChangeReason)?.rawValue ?? (info as? String)
+            let system = reason == AVPlayer.RateDidChangeReason.appBackgrounded.rawValue
+                || reason == AVPlayer.RateDidChangeReason.audioSessionInterrupted.rawValue
+            Task { @MainActor in self?.rateChanged(system: system) }
         }
         controlObs = p.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
             Task { @MainActor in self?.controlChanged() }
@@ -834,19 +923,21 @@ final class WatchParty {
             Task { @MainActor in self?.itemReady() }
         }
         jumpObs = NotificationCenter.default.addObserver(forName: AVPlayerItem.timeJumpedNotification, object: item, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.localChanged() }
+            Task { @MainActor in self?.timeJumped() }
         }
-        let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.applyNow(force: false) }
+        // 一秒四次对一下房间的时间线
+        let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.align() }
         }
+        timer.tolerance = 0.02
         RunLoop.main.add(timer, forMode: .common)
         ticker = timer
         playerVisible = true
         // 加载画面是换片源时重新盖上的（提示清空了）：要的话重新写上
         loadingNotice = false
         syncLoadingNotice()
-        // 换上片源后播放器会自己放：大家还在准备，先停着
-        if preparing, p.rate != 0 { p.pause() }
+        // 先停着：片源好了按房间的时间线对齐、到点开播
+        drivePause(p)
         WatchOverlay.shared.update()
     }
 
@@ -857,7 +948,8 @@ final class WatchParty {
     }
 
     private func detachPlayer() {
-        rateObs = nil
+        if let o = rateNote { NotificationCenter.default.removeObserver(o) }
+        rateNote = nil
         controlObs = nil
         statusObs = nil
         if let o = jumpObs { NotificationCenter.default.removeObserver(o) }
@@ -867,6 +959,12 @@ final class WatchParty {
         localTask?.cancel()
         bufferTask?.cancel()
         localBuffering = false
+        cancelPlan()
+        seeksInFlight = 0
+        // 正在微调速度：恢复正常速度
+        if nudging, let p = player, p.rate != 0 { p.rate = 1 }
+        nudging = false
+        setSync(nil)
         player = nil
     }
 
@@ -892,12 +990,15 @@ final class WatchParty {
         nc.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.inRoom else { return }
-                // 回到前台：连接断了马上重连；播放器跟上大家
+                // 回到前台：连接断了马上重连（连着的话重新校几次时）；播放器跟上大家
+                self.systemHeld = false
                 if !self.connected, self.code != nil {
                     self.reconnectTask?.cancel()
                     self.connect()
+                } else if self.connected {
+                    self.startPing(self.socketGen)
                 }
-                self.applyNow(force: true)
+                self.align()
             }
         }
     }
@@ -918,6 +1019,7 @@ final class WatchParty {
         } else if !state.playing, PlayerLoadingOverlay.shared.isShowing {
             PlayerLoadingOverlay.shared.finish()
         }
+        align()
     }
 
     /// 这一集准备好了（开播 / 换集时大家在等）：告诉房间
@@ -929,59 +1031,113 @@ final class WatchParty {
 
     // MARK: 本地的变化 → 房间
 
+    /// 人的操作能不能当真、发出去：在房间里连着、片源好了、对上过房间（之前播放器自己的跳转、缓冲不算），App 在前台（或画中画）
     private var canSendLocal: Bool {
         guard phase == .watching, connected, let p = player, p.currentItem?.status == .readyToPlay,
-              let s = settledAt, Date().timeIntervalSince(s) > 1.5, Date() >= quietUntil else { return false }
-        // 后台（没开画中画）时播放器被系统停下的不算人的操作
+              let a = armedAt, Self.nowMS() - a > 600 else { return false }
         return UIApplication.shared.applicationState == .active || pipActive
     }
 
-    private func localChanged() {
+    /// 播放器的速度变了：和这边让它做的一致是自己的回声（包括微调速度）；不一致才是人按的
+    private func rateChanged(system: Bool) {
         guard phase == .watching, let p = player else { return }
-        // 大家在准备开播 / 换集时播放器自己放起来了（换上片源后的自动播放）：先停着，等房间说放
-        if preparing, p.rate != 0 {
-            quiet(0.6)
-            p.pause()
+        let playing = p.rate != 0
+        guard playing != wantPlaying else { return }
+        // 大家在准备开播 / 换集：先停着，等房间说放
+        if preparing {
+            if playing { drivePause(p) }
             return
         }
+        // 切到后台、来电：系统停的（回到前台再跟上）
+        if system {
+            if !playing { systemHeld = true }
+            return
+        }
+        guard armedAt != nil else { return }
+        noteLocal(seek: false)
+    }
+
+    /// 片子的时间跳了：自己让它跳的（落在目标附近）不算；别的是人拖了进度条、按了快进快退
+    private func timeJumped() {
+        guard phase == .watching, let p = player, armedAt != nil, !preparing else { return }
+        if seeksInFlight > 0 || Self.nowMS() < seekGraceUntil {
+            let cur = p.currentTime().seconds
+            guard let t = seekTarget, cur.isFinite, abs(cur - t) > 1.5 else { return }
+        }
+        noteLocal(seek: true)
+    }
+
+    /// 人按了什么：马上停止纠正播放器，收一小会儿（拖进度条时系统播放器会先停、连着跳好几下、再放），收齐了一次发出去
+    private func noteLocal(seek: Bool) {
         guard canSendLocal else { return }
+        holdUntil = max(holdUntil, Self.nowMS() + (seek ? 700 : 400))
+        cancelPlan()
         localTask?.cancel()
         localTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(350))
-            guard let self, !Task.isCancelled, self.canSendLocal, let p = self.player else { return }
-            let pos = p.currentTime().seconds
-            guard pos.isFinite else { return }
-            let playing = p.rate != 0
-            // 播到片尾自己停下的不算「暂停」（接下来是换下一集或者关掉）
-            if !playing, let d = p.currentItem?.duration.seconds, d.isFinite, d > 0, pos >= d - 1 { return }
-            if playing != self.state.playing {
-                // 放 / 停（大家在等别人缓冲时自己按了播放：不等了，大家接着放）
-                self.report(playing ? "play" : "pause", pos: pos)
-            } else if abs(pos - self.expected()) > 1.0 {
-                self.report("seek", pos: pos)
-            }
+            try? await Task.sleep(for: .milliseconds(seek ? 280 : 50))
+            guard let self, !Task.isCancelled else { return }
+            self.flushLocal()
         }
     }
 
-    private func report(_ t: String, pos: Double) {
-        sendJSON(["t": t, "pos": pos])
-        // 先按自己的操作改房间的状态（服务器回来的再盖上），每 0.5 秒的对齐不会把它改回去
-        let playing = t == "play" ? true : t == "pause" ? false : state.playing
-        state = PlayState(playing: playing, pos: pos, at: serverNow(), byID: meID, cause: t)
+    /// 收齐了：看播放器现在是放是停、在哪儿，和房间不一样就发出去（放 / 停 / 跳），房间的状态先按自己的改
+    private func flushLocal() {
+        holdUntil = 0
+        guard canSendLocal, let p = player else { return }
+        let pos = p.currentTime().seconds
+        guard pos.isFinite else { return }
+        let playing = p.rate != 0
+        // 播到片尾自己停下的不算「暂停」（接下来是换下一集或者关掉）
+        if !playing, let d = p.currentItem?.duration.seconds, d.isFinite, d > 0, pos >= d - 1 {
+            wantPlaying = false
+            return
+        }
+        wantPlaying = playing
+        systemHeld = false
+        if nudging {
+            nudging = false
+            if playing, p.rate != 1 { p.rate = 1 }
+        }
+        let cause: String
+        if playing != state.playing {
+            cause = playing ? "play" : "pause"
+        } else if abs(pos - expected()) > (playing ? 0.35 : 0.08) {
+            cause = "seek"
+        } else {
+            return
+        }
+        command(cause, pos: pos, playing: playing)
+    }
+
+    /// 发一个操作：带上「在服务器时间几点、放到哪儿」和这一下的编号（服务器原样带回来，认得出是自己的回声）
+    private func command(_ t: String, pos: Double, playing: Bool) {
+        let id = String(UUID().uuidString.prefix(8))
+        let at = serverNow()
+        sendJSON(["t": t, "pos": pos, "at": at, "id": id])
+        if serverSeq {
+            pendingID = id
+            pendingSince = Self.nowMS()
+        }
+        state = PlayState(playing: playing, pos: pos, at: at, byID: meID, cause: t, seq: state.seq, id: id)
+        lastResync = Self.nowMS()
     }
 
     private func controlChanged() {
         guard phase == .watching, let p = player else { return }
         switch p.timeControlStatus {
         case .playing:
-            if settledAt == nil { settledAt = Date() }
             bufferTask?.cancel()
             if localBuffering {
                 localBuffering = false
+                // 数据到了：房间在等自己的话，先停在房间停的那一格，再告诉大家「好了」——大家（包括自己）到点一起放
+                if !state.playing {
+                    drivePause(p)
+                    exactSeek(p, to: state.pos)
+                }
                 sendJSON(["t": "buffer", "on": false])
             }
         case .waitingToPlayAtSpecifiedRate:
-            guard settledAt != nil, p.reasonForWaitingToPlay == .toMinimizeStalls else { return }
+            guard armedAt != nil, p.reasonForWaitingToPlay == .toMinimizeStalls else { return }
             bufferTask?.cancel()
             bufferTask = Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(600))
@@ -989,6 +1145,8 @@ final class WatchParty {
                       self.state.playing, !self.localBuffering, self.connected else { return }
                 let pos = p.currentTime().seconds
                 self.localBuffering = true
+                self.cancelPlan()
+                self.setSync(nil)
                 self.sendJSON(["t": "buffer", "on": true, "pos": pos.isFinite ? pos : self.expected()])
             }
         case .paused:
@@ -1004,56 +1162,211 @@ final class WatchParty {
 
     // MARK: 房间 → 播放器
 
-    /// 照房间的状态摆播放器：该放没放、该停没停；位置差太多就跳过去
-    private func applyNow(force: Bool) {
+    /// 照房间的时间线摆播放器（收到房间的消息时、每 0.25 秒）：该停就停在那一格；该放就对齐、到点开播；
+    /// 放着时量一下差多少——差 0.25 秒以上重新对齐，差一点点就微调速度慢慢追平（画面不跳）
+    private func align() {
         guard phase == .watching, connected, let p = player, let item = p.currentItem, item.status == .readyToPlay,
-              attachedPath == media?.path else { return }
-        if !force && Date() < quietUntil { return }
+              attachedPath == media?.path, !PlayerCoordinator.shared.isPreparingStart else { return }
+        let now = Self.nowMS()
+        // 人正在按（收齐了才发）：不去动播放器
+        if now < holdUntil { return }
+        // 在等数据：房间知道了（大家在等）；这边不去停它，数据到了再说
         if localBuffering { return }
-        // 切到别的 App（没开画中画）：不在后台把片子放起来；回到前台再跟上
-        if UIApplication.shared.applicationState == .background && !pipActive { return }
         let cur = p.currentTime().seconds
         guard cur.isFinite else { return }
-        let target = expected()
-        if state.playing {
-            if abs(cur - target) > 0.8 {
-                seek(p, to: target + 0.1)
+        let wasArmed = armedAt != nil
+        if !wasArmed { armedAt = now }
+        // 播放器的放 / 停和这边让它做的不一样：是人刚按的（通知还在路上）——当人的操作处理，不把它拉回去
+        if wasArmed, !preparing, !systemHeld, (p.rate != 0) != wantPlaying, canSendLocal {
+            noteLocal(seek: false)
+            return
+        }
+        if !state.playing {
+            cancelPlan()
+            drivePause(p)
+            // 停在房间停的那一格（同一个位置跳过一次就不再反复跳，3 秒后还不对再跳）
+            if seeksInFlight == 0, abs(cur - state.pos) > 0.03, parked?.pos != state.pos || now - (parked?.at ?? 0) > 3000 {
+                parked = (pos: state.pos, at: now)
+                exactSeek(p, to: state.pos)
             }
-            if p.rate == 0 {
-                quiet(1.0)
-                p.play()
-            }
+            setSync(nil)
+            return
+        }
+        // 切到别的 App（没开画中画）、系统停了（来电）：不在后台把片子放起来；回到前台再跟上
+        if (UIApplication.shared.applicationState != .active && !pipActive) || systemHeld { return }
+        // 房间这一集放完了：停在片尾等换下一集（不反复去放）
+        let dur = item.duration.seconds
+        if dur.isFinite, dur > 0, expected() >= dur - 0.5 {
+            cancelPlan()
+            drivePause(p)
+            setSync(nil)
+            return
+        }
+        // 正在对齐、等着到点开播
+        if planning { return }
+        // 没在放、或者放早了（房间定的开始时刻还远：到点开播是提前 startLat 按的，这一点不算早）：对齐、到点开播
+        if p.rate == 0 || state.at > serverNow() + startLat * 1000 + 120 {
+            startOnTime(p)
+            return
+        }
+        wantPlaying = true
+        // 在缓冲、在跳：等它好了再量
+        guard p.timeControlStatus == .playing, seeksInFlight == 0 else { return }
+        let d = cur - expected()
+        setSync(d)
+        // 到点开播后第一次量到的差：开早了还是晚了，下次的提前量照这个改
+        if let f = firedAt, now - f > 400 {
+            firedAt = nil
+            if abs(d) < 0.3 { startLat = min(0.3, max(0, startLat - d * 0.6)) }
+        }
+        // 差得多：重新对齐（刚对齐过 2.5 秒内只在差 0.6 秒以上时再来，免得来回折腾；其余的交给微调速度）
+        if abs(d) > 0.6 || (abs(d) > 0.25 && now - lastResync > 2500) {
+            startOnTime(p)
         } else {
-            if p.rate != 0 {
-                quiet(1.0)
-                p.pause()
+            nudge(p, d)
+        }
+    }
+
+    /// 对齐、到点开播：挑一个稍后的服务器时刻（来得及先跳到那一格；房间定好了将来的时刻就用它），先停下精确跳过去，
+    /// 到点（提前这台设备起步要的那一点点）开播
+    private func startOnTime(_ p: AVPlayer) {
+        cancelPlan()
+        let gen = planGen
+        planning = true
+        lastResync = Self.nowMS()
+        let startAt = max(state.at, serverNow() + (seekEst + 0.06) * 1000)
+        let target = max(0, state.pos + (startAt - state.at) / 1000)
+        drivePause(p)
+        let cur = p.currentTime().seconds
+        if cur.isFinite, abs(cur - target) < 0.012 {
+            scheduleStart(gen, at: startAt)
+            return
+        }
+        let t0 = Self.nowMS()
+        exactSeek(p, to: target) { [weak self] finished in
+            guard let self, gen == self.planGen else { return }
+            guard finished else {
+                self.planning = false
+                return
             }
-            if abs(cur - target) > 0.3 {
-                seek(p, to: target)
+            // 这台设备精确跳一下要多久：记着（下次留够）
+            let took = (Self.nowMS() - t0) / 1000
+            self.seekEst = min(0.8, max(0.04, self.seekEst * 0.7 + took * 0.3))
+            self.scheduleStart(gen, at: startAt)
+        }
+    }
+
+    /// 到点开播：用不受计时器合并影响的精确计时（误差在 1 毫秒内）
+    private func scheduleStart(_ gen: Int, at startAt: Double) {
+        let delay = (startAt - serverNow()) / 1000 - startLat
+        let fire: @MainActor () -> Void = { [weak self] in
+            guard let self, gen == self.planGen else { return }
+            self.planning = false
+            self.startTimer = nil
+            guard self.phase == .watching, self.state.playing, let p = self.player else { return }
+            self.firedAt = Self.nowMS()
+            self.drivePlay(p, immediately: true)
+        }
+        if delay <= 0.002 {
+            fire()
+            return
+        }
+        let t = DispatchSource.makeTimerSource(flags: .strict, queue: .main)
+        t.schedule(deadline: .now() + delay, leeway: .nanoseconds(0))
+        t.setEventHandler { MainActor.assumeIsolated { fire() } }
+        startTimer = t
+        t.resume()
+    }
+
+    private func cancelPlan() {
+        planGen += 1
+        planning = false
+        startTimer?.cancel()
+        startTimer = nil
+    }
+
+    /// 让播放器放（这边让的：速度通知回来时认得出是自己）。immediately：到点开播用，数据够就不再等缓冲评估，起步时间稳定
+    private func drivePlay(_ p: AVPlayer, immediately: Bool = false) {
+        wantPlaying = true
+        nudging = false
+        // 一起看时大家都是正常速度
+        if p.defaultRate != 1 { p.defaultRate = 1 }
+        if immediately, p.currentItem?.isPlaybackLikelyToKeepUp == true {
+            p.playImmediately(atRate: 1)
+        } else if p.rate == 0 {
+            p.play()
+        } else if p.rate != 1 {
+            p.rate = 1
+        }
+    }
+
+    private func drivePause(_ p: AVPlayer) {
+        wantPlaying = false
+        nudging = false
+        if p.rate != 0 { p.pause() }
+    }
+
+    /// 精确跳到某一格（前后都不容差）：记下目标、这次跳是自己发起的（时间跳变的通知认得出）
+    private func exactSeek(_ p: AVPlayer, to t: Double, done: (@MainActor (Bool) -> Void)? = nil) {
+        let target = max(0, t)
+        seeksInFlight += 1
+        seekTarget = target
+        p.seek(to: CMTime(seconds: target, preferredTimescale: 90_000), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
+            Task { @MainActor in
+                guard let self else { return }
+                self.seeksInFlight = max(0, self.seeksInFlight - 1)
+                self.seekGraceUntil = Self.nowMS() + 350
+                done?(finished)
             }
         }
     }
 
-    private func seek(_ p: AVPlayer, to t: Double) {
-        quiet(1.2)
-        p.seek(to: CMTime(seconds: max(0, t), preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
-            Task { @MainActor in self?.quiet(0.6) }
+    /// 差一点点：把速度调快 / 调慢一点点（最多 5%，音高不变），一两秒内追平，画面不跳
+    private func nudge(_ p: AVPlayer, _ d: Double) {
+        let a = abs(d)
+        if a < (nudging ? 0.008 : 0.025) {
+            if nudging {
+                nudging = false
+                if p.rate != 1 { p.rate = 1 }
+            }
+            return
         }
+        nudging = true
+        // 快了（d > 0）放慢，慢了加快：差 0.1 秒用 5%，差得越少调得越少
+        let r = Float(1 - max(-0.05, min(0.05, d * 0.6)))
+        if abs(p.rate - r) > 0.002 { p.rate = r }
     }
 
-    private func quiet(_ s: Double) {
-        let until = Date().addingTimeInterval(s)
-        if until > quietUntil { quietUntil = until }
+    /// 自己和房间差多少（毫秒）：ping 时带给房间；面板上显示的变化超过 5 毫秒才更新（免得一直重画）
+    private func setSync(_ d: Double?) {
+        driftMS = d.map { $0 * 1000 }
+        guard let d else {
+            if mySync != nil { mySync = nil }
+            return
+        }
+        let v = Int((d * 1000).rounded())
+        if let m = mySync, abs(m - v) < 5 { return }
+        mySync = v
     }
 
     // MARK: 时间
 
-    private static func nowMS() -> Double { Date().timeIntervalSince1970 * 1000 }
+    /// 本机的单调时钟（毫秒）：不受改系统时间影响，锁屏睡眠时也在走
+    private static func nowMS() -> Double { Double(clock_gettime_nsec_np(CLOCK_MONOTONIC)) / 1_000_000 }
     private func serverNow() -> Double { Self.nowMS() + offsetMS }
 
-    /// 房间里现在该放到哪儿（秒）
+    /// 校时：最近 12 次里来回最快的那一次（它的误差最小，最多是来回时间的一半）；来回时间取最近 5 次的中位数（告诉房间）
+    private func clockSample(rtt: Double, offset: Double) {
+        samples.append((rtt: rtt, offset: offset))
+        if samples.count > 12 { samples.removeFirst(samples.count - 12) }
+        if let best = samples.min(by: { $0.rtt < $1.rtt }) { offsetMS = best.offset }
+        let recent = samples.suffix(5).map { $0.rtt }.sorted()
+        rttMS = recent[recent.count / 2]
+    }
+
+    /// 房间里现在该放到哪儿（秒）。at 在将来（定好了一起开始的时刻）：没到点就还在 pos
     func expected() -> Double {
-        state.playing ? max(0, state.pos + (serverNow() - state.at) / 1000) : state.pos
+        state.playing ? max(0, state.pos + max(0, serverNow() - state.at) / 1000) : state.pos
     }
 
     static func clock(_ t: Double) -> String {
@@ -1105,10 +1418,12 @@ final class WatchParty {
         let by = d["by"] as? [String: Any]
         return PlayState(playing: d["playing"] as? Bool ?? false,
                          pos: (d["pos"] as? NSNumber)?.doubleValue ?? 0,
-                         at: (d["at"] as? NSNumber)?.doubleValue ?? nowMS(),
+                         at: (d["at"] as? NSNumber)?.doubleValue ?? 0,
                          byID: by?["id"] as? String, byName: by?["name"] as? String,
                          cause: d["cause"] as? String ?? "",
-                         late: d["late"] as? [String] ?? [])
+                         late: d["late"] as? [String] ?? [],
+                         seq: (d["seq"] as? NSNumber)?.intValue ?? 0,
+                         id: d["id"] as? String)
     }
 
     static func request(for m: Media) -> PlayRequest {
