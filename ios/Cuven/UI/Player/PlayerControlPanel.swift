@@ -406,26 +406,18 @@ struct PlayerControlPanel: View {
         var player: ObjectIdentifier?
     }
 
-    /// 倒影光的关键帧：光影接不了画面的帧时（HDR / 杜比视界），放着的时候每 1.5 秒取一张当前时刻之前最近的关键帧。
-    /// 停着不取（光影停在上一张；停着拖动以后取一张）；取不到（服务器缓存里还没有、网络不好）慢慢放宽到 6 秒一次
+    /// 倒影光的关键帧：光影接不了画面的帧时（HDR / 杜比视界）才取。提前取、按播放器的时钟准点换上，
+    /// 同一个镜头里往下一张渐变（抵消延迟，见 LightingKeyframes.swift 的 KeyframeScheduler）。
+    /// 停着不探（光影停在上一张；停着拖动以后取一张）；卡住缓冲时不算在走
     private func sampleKeyframes(_ source: LightingKeyframes.Source?) async {
         guard let source else { return }
-        let keyframes = LightingKeyframes()
-        var lastTime = -10.0
-        var misses = 0
-        while !Task.isCancelled {
-            let wait = misses == 0 ? 1.5 : min(6, 1.5 * Double(1 << min(misses, 2)))
-            try? await Task.sleep(for: .seconds(wait))
-            guard !Task.isCancelled, let p = player, host.wantsKeyframes else { continue }
-            let t = p.currentTime().seconds
-            guard t.isFinite, abs(t - lastTime) >= 1 else { continue }
-            if let image = await keyframes.frame(source, at: t), !Task.isCancelled {
-                host.setFrame(image)
-                lastTime = t
-                misses = 0
-            } else {
-                misses += 1
-            }
-        }
+        let host = self.host, player = self.player
+        await KeyframeScheduler(source: source).run(
+            clock: {
+                guard let p = player else { return nil }
+                return (p.currentTime().seconds, p.timeControlStatus == .playing ? p.rate : 0)
+            },
+            wants: { host.wantsKeyframes },
+            show: { host.setFrame($0) })
     }
 }
