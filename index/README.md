@@ -1,6 +1,6 @@
 # Cuven ᴿ 索引库 Worker（lb.cuven.us）
 
-当前版本 **v7.4**。代码：[`worker.js`](worker.js)，单文件，页面也在里面；每一版改了什么写在开头的注释里。
+当前版本 **v7.5**。代码：[`worker.js`](worker.js)，单文件，页面也在里面；每一版改了什么写在开头的注释里。
 
 论坛（电影 fid=44 / 剧集 fid=2）→ TMDB 认定 → R2 索引；对照片库标出「库中已有」，目录默认只显示缺片。
 片单里的种子由浏览器攒齐、本地打成一个 zip，也可以直接推进 PikPak 云下载。
@@ -82,6 +82,30 @@
 - 从 v5.4：直接覆盖部署，v6 能读 v5.4 的索引接着建。**不能直接退回 v5.4**：v6 写过之后老键名会被替换并清掉，要退回得先把 R2 的 `idx/` 前缀整个备份出来。
 
 ## 版本记录
+
+### v7.5：拿不到种子的帖子
+
+请求添加里有一批失败，日志都是「该帖没有种子附件，也没有磁力链接」：一部片的每个版本都推一遍、都失败。
+
+**解析修好了**（`parseThread`）。以前只认一种写法：`<a href="forum.php?mod=attachment&amp;aid=…">`，而且 `href` 必须是第一个属性。现在：
+- 附件链接：`href` 在哪个位置都行；`&amp;` 或裸 `&`；相对或绝对地址；`attachment.php?aid=`。
+- `aid` 后面跟着别的参数（`&nothumb=yes`）时，以前整串当成 `aid`，下载必错；现在只取 `aid`。
+- Discuz 的 `aidencode`（百分号编码的 base64，常带 `%3D`）：以前原样再编码一次成 `%253D`，论坛解不开；现在只解一次。
+- 文件名看不出扩展名的，靠前面的文件类型图标（`filetype/torrent.gif`）认。直接贴的 `.torrent` 地址也认。
+- 磁力只在 `href` 里（文字是「点击下载」）、大写、百分号编码的都认；只贴了 40 位特征码的拼成磁力。
+
+**下载更稳**：
+- 优先用帖子里那条链接本身（带着论坛给的全部参数）。
+- 远程附件：`mod=attachment` 302 到别的域名，以前直接报「附件不可直接下载」，现在跟过去（最多两跳；别的域名不带论坛 Cookie）。
+- zip 里的种子解出来用（stored / deflate）。rar / 7z 解不了。
+- 一个帖子有几个种子附件就挨个试，第一个坏了换下一个；都不行再用帖子里的磁力。
+
+**拿不到的说清楚原因，版本表不再给出去**：
+- 原因：已删除（`gone`）、回复可见（`reply`）、要购买（`buy`）、只有 rar / 7z（`rar`）、压缩包里没种子（`zip`）、附件没了（`dead`）、真的没有（`none`）。
+  推送 / 取件的报错照这个写；真的没有的照旧是「该帖没有种子附件，也没有磁力链接」。
+- 记进 KV 的 `nt`（每个站点一份，最多 3000 条，14 天过期，过期了会再给出去试一次）。限速、断网、预算、论坛账号层面的不记。
+- `/api/link/versions` 把记过的帖子挪出 `items`，放进 `skipped: [{ tid, title, why, whyText, at }]`。请求添加不用再一个个试到失败。
+- 帖子后来补了种子：推成一次就从 `nt` 里拿掉。
 
 ### v7.4：PikPak 账号可以从控制台设置 / 更新
 
@@ -554,7 +578,7 @@ Cuven索引库-20261112/
 ## 测试
 
 ```sh
-node index/tests/run.mjs        # 主套件，现在 284 项。不用网络、不用装依赖
+node index/tests/run.mjs        # 主套件，现在 300 项。不用网络、不用装依赖
 node index/tests/ui.mjs         # 页面（Playwright）：要能 require('playwright')，例如在仓库根目录
                                 #   npm i --no-save playwright && npx playwright install chromium
 node index/tests/workerd.mjs    # 真 workerd 冒烟：用 npx 拉 wrangler@3.114.0 起 wrangler dev --local（要能连 npm）

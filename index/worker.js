@@ -1,4 +1,18 @@
 /**
+ * [v7.5] 拿不到种子的帖子：解析修好、记下来、版本表不再给出去
+ *   起因：请求添加里 10 条失败，日志都是「该帖没有种子附件，也没有磁力链接」—— 每个版本都推一遍、都失败。
+ *   · 解析（parseThread，纯函数）：附件链接 href 在哪个属性位置都行、&amp; 或裸 &、相对 / 绝对地址、attachment.php；
+ *     aid 后面跟着别的参数（&nothumb=yes）不再整串当 aid；Discuz 的 aidencode（百分号编码的 base64）只解一次（以前再编码成 %253D，
+ *     论坛解不开）；看不出扩展名的靠前面的 torrent 图标认；直接贴的 .torrent 地址；磁力只在 href 里（文字是「点击下载」）、
+ *     大写、百分号编码的；只贴了 40 位特征码的拼成磁力。
+ *   · 下载：优先用帖子里那条链接本身；远程附件（mod=attachment 302 到别的域名）跟过去（最多两跳，别的域名不带论坛 Cookie）；
+ *     zip 里的种子解出来（stored / deflate）；一个帖子几个种子附件挨个试，第一个坏了换下一个，都不行再用磁力。
+ *   · 拿不到的原因分得清：gone 已删除 · reply 回复可见 · buy 要购买 · rar 只有 rar / 7z · zip 压缩包里没种子 · dead 附件没了 · none 真没有；
+ *     推送 / 取件的报错照这个说人话（真没有的照旧是「该帖没有种子附件，也没有磁力链接」）。
+ *   · 记进 KV 的 nt（每站一份，{ tid: [原因, 时刻] }，最多 3000 条、14 天过期）；/api/link/versions 把它们挪出 items、放进 skipped
+ *     （带 why / whyText）。再推成一次就拿掉。限速、断网、预算、账号层面的不记。
+ */
+/**
  * [v7.4] PikPak 账号可以从账户控制台设置 / 更新（用户要求 2026-12-18「允许手动设置和更新 pikpak 账号」）：
  *   POST /api/pikpak?do=account（走 GATE）正文 { user, pass } 存进 KV 的 pk:acct（密码用 GATE 派生的密钥 AES-GCM 加密，
  *   回包、页面、日志里都不出现密码），{ clear: 1 } 清掉、回到变量。有它就盖过 Worker 变量 PIKPAK_USER / PIKPAK_PASS：
@@ -6151,6 +6165,105 @@ async function fsearchItem(env, item, kwOver, ctx){
 }
 
 /* ══════════ 主题 / 种子 ══════════ */
+/* [v7.5] 帖子页 → 附件 / 磁力 / 拿不到种子的原因。纯函数（不碰网络），测试直接调。
+   v7.4 只认一种写法：<a href="forum.php?mod=attachment&amp;aid=…"> 而且 href 必须是第一个属性。请求添加里
+   一批「该帖没有种子附件，也没有磁力链接」就是这么来的。现在认这些：
+     · 附件链接：href 在哪个属性位置都行；&amp; 或 &；相对 / 绝对地址；forum.php?mod=attachment 或 attachment.php；
+       aid 后面还跟着 &nothumb=yes 之类的参数（以前整串当成 aid，下载必错）；aid 是百分号编码的（Discuz 的 aidencode，
+       以前原样再编码一次 → %253D，论坛解不开）。
+     · 看不出扩展名的附件：链接前面的图标是 filetype/torrent 的，也算种子。
+     · 直接贴的 .torrent 地址（data/attachment/… 之类）。
+     · 磁力：链接文字是「点击下载」、磁力只在 href 里的；大写 MAGNET:；百分号编码的 urn%3Abtih%3A；
+       只贴了 40 位特征码（「特征码 / info hash / btih」后面跟着）的，拼成磁力。
+     · 压缩包（zip）：里面的种子在下载那一步解出来（torrentOfZip）；rar / 7z 解不了。
+   都没有时，说清楚是哪一种，好让推送说人话、/api/link/versions 不再把它当能用的版本给出去：
+     gone 帖子已被删除 / 不存在 · reply 种子在回复可见的隐藏内容里 · buy 要付费购买（帖子或附件）
+     · rar 只有 rar / 7z 压缩包 · none 真的没有 */
+const NT_WHY = {
+  gone: '帖子已被删除或不存在',
+  reply: '种子在「回复可见」的隐藏内容里（要回复帖子才看得到）',
+  buy: '种子要花论坛积分购买',
+  rar: '只有 rar / 7z 压缩包，解不开',
+  zip: '压缩包里没有种子',
+  dead: '种子附件已经下不了（附件不存在或已被删除）',
+  none: '该帖没有种子附件，也没有磁力链接',
+};
+const safeDec = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
+function parseThread(html){
+  html = String(html || '');
+  const attachments = [], byAid = new Map(), magnets = [], mset = new Set();
+  const addMag = (raw) => {
+    let s = ents(String(raw)).replace(/^magnet:/i, 'magnet:');
+    if (/urn%3Abtih%3A/i.test(s)) s = safeDec(s);
+    const m = /^magnet:\?(?:[^#\s"'<>]*?&)?xt=urn:btih:([0-9a-zA-Z]{32,40})(?![0-9a-zA-Z])/i.exec(s);
+    if (!m || (m[1].length !== 40 && m[1].length !== 32)) return;
+    if (m[1].length === 40 && !/^[0-9a-f]{40}$/i.test(m[1])) return;
+    const h = m[1].toLowerCase();
+    if (mset.has(h)) return;
+    mset.add(h);
+    /* 原样留下 dn / tr 等参数，只把 xt 放到最前面（以前的磁力也是这个形状，PikPak 认） */
+    const rest = s.slice(s.indexOf('?') + 1).split(/[^\x21-\x7e]|["'<>]/)[0].split('&').filter(p => p && !/^xt=/i.test(p)).slice(0, 12);
+    magnets.push('magnet:?xt=urn:btih:' + m[1] + (rest.length ? '&' + rest.join('&') : ''));
+  };
+  const re = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
+  let m;
+  while ((m = re.exec(html))){
+    const attrs = m[1];
+    const hq = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(attrs);
+    const href = hq ? ents(hq[1] ?? hq[2] ?? hq[3] ?? '').trim() : '';
+    const raw = strip(m[2]);
+    if (/^magnet:/i.test(href)){ addMag(href); continue; }
+    let aid = null, pay = 0, url = '';
+    const am = /(?:forum\.php\?(?:[^#]*?&)?mod=attachment|attachment\.php\?)(?:[^#]*?&)?aid=([^&#\s]+)/i.exec(href);
+    const pm = /mod=misc&(?:[^#]*?&)?action=attachpay&(?:[^#]*?&)?aid=([^&#\s]+)/i.exec(href);
+    if (am) aid = safeDec(am[1]);
+    else if (pm){ aid = safeDec(pm[1]); pay = 1; }
+    else if (/^(?:https?:\/\/[^\/]+\/|\/)?[^?#\s]*\.torrent(?:[?#]|$)/i.test(href) && !/^javascript:/i.test(href)){ url = href; aid = 'u:' + href; }
+    if (!aid) continue;
+    /* 链接前面 300 个字符里的文件类型图标（Discuz：static/image/filetype/torrent.gif） */
+    const before = html.slice(Math.max(0, m.index - 300), m.index);
+    const icon = (before.match(/filetype\/(\w+)\.(?:gif|png|svg)/gi) || []).pop() || '';
+    const name = raw.replace(/\s*\([\d.]+\s*[KMG]B\)\s*$/i, '').trim()
+      || ents((/\btitle\s*=\s*"([^"]*)"/i.exec(attrs) || [])[1] || '').trim();
+    /* 同一个附件常出现两次（文件名一次、「下载」按钮一次）：留文件名像样的那条 */
+    const isTorrent = /\.torrent\b/i.test(name) || /filetype\/torrent\./i.test(icon) || !!url;
+    const zip = !isTorrent && (/\.zip\b/i.test(name) || /filetype\/zip\./i.test(icon) && !/\.(rar|7z)\b/i.test(name));
+    const rar = !isTorrent && !zip && /\.(rar|7z)\b/i.test(name);
+    const a = { aid, filename: name || ('附件 ' + aid.slice(0, 12)),
+      filesize: raw.match(/\(([\d.]+\s*[KMG]B)\)\s*$/i)?.[1] || (html.slice(m.index + m[0].length, m.index + m[0].length + 120).match(/^\s*(?:<[^>]+>\s*)*\(([\d.]+\s*[KMG]B)/i) || [])[1] || null,
+      isTorrent, ...(zip ? { zip: 1 } : {}), ...(rar ? { rar: 1 } : {}), ...(pay ? { pay: 1 } : {}),
+      ...(am && href.length <= 400 ? { href } : {}), ...(url ? { url } : {}) };
+    const old = byAid.get(aid);
+    if (old){
+      if ((!old.isTorrent && a.isTorrent) || (!/\.\w{2,7}$/.test(old.filename) && /\.\w{2,7}$/.test(a.filename))) Object.assign(old, a);
+      if (!pay) delete old.pay;
+      continue;
+    }
+    byAid.set(aid, a); attachments.push(a);
+    if (attachments.length >= 30) break;
+  }
+  /* 正文里贴的磁力（包括 <a> 里的文字、代码块）；百分号编码的也认 */
+  const text = ents(html.replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, ' '));
+  for (const x of (text.match(/magnet:\?[^\s"'<>]{20,1500}/gi) || [])) { addMag(x); if (magnets.length >= 10) break; }
+  for (const x of (html.match(/magnet:\?xt=urn%3Abtih%3A[0-9a-zA-Z]{32,40}[^\s"'<>]{0,1500}/gi) || [])) addMag(x);
+  /* 只贴了特征码的：「特征码 / info hash / btih / hash」后面 0–20 个字符里的 40 位十六进制 */
+  if (!magnets.length){
+    const hm = /(?:特征码|特徵碼|info\s*_?hash|btih|种子哈希)\s*[:：=]?[^0-9a-fA-F\n]{0,20}\b([0-9a-fA-F]{40})\b/i.exec(text);
+    if (hm) addMag('magnet:?xt=urn:btih:' + hm[1]);
+  }
+  /* 拿不到的原因（有可用的种子 / 磁力时不看） */
+  const usable = attachments.some(a => (a.isTorrent || a.zip) && !a.pay) || magnets.length;
+  let why = '';
+  if (!usable){
+    const msg = strip((/<div[^>]+id="messagetext"[^>]*>([\s\S]{0,600}?)<\/div>/i.exec(html) || [])[1] || '');
+    if (/主题不存在|已被删除|正在被审核|帖子不存在|指定的主题/.test(msg) || (!/class="t_f"|id="postmessage_/.test(html) && /抱歉，指定的主题不存在|该主题已被删除/.test(html))) why = 'gone';
+    else if (/本帖隐藏的内容需要回复|回复才可以浏览|如果您要查看本帖隐藏内容请|本帖内容需要回复|回复后可见|回复可见/.test(text)) why = 'reply';
+    else if (attachments.some(a => a.pay) || /本帖需要付费|购买主题|您需要购买|售价[:：]?\s*\d+/.test(text) && /购买/.test(text)) why = 'buy';
+    else if (attachments.some(a => a.rar)) why = 'rar';
+    else why = 'none';
+  }
+  return { attachments, magnets: magnets.slice(0, 10), why };
+}
 async function threadDetail(env, tid, ctx){
   const k = kkey(env,'t:'+tid);
   const hit = await jget(env,k);
@@ -6172,16 +6285,9 @@ async function threadDetail(env, tid, ctx){
     await session(env, true);
   }
   govReward();
-  const attachments = [];
-  const re = /<a href="forum\.php\?mod=attachment&amp;aid=([^"]+)"[^>]*>([\s\S]*?)<\/a>/g;
-  let m;
-  while ((m = re.exec(html))){
-    const raw = strip(m[2]);
-    attachments.push({ aid:m[1],
-      filename: raw.replace(/\s*\([\d.]+\s*[KMG]B\)\s*$/i,'').trim(),
-      filesize: raw.match(/\(([\d.]+\s*[KMG]B)\)\s*$/i)?.[1]||null,
-      isTorrent: /\.torrent\b/i.test(raw) });
-  }
+  /* [v7.5] 解析挪进 parseThread：附件链接的各种写法、磁力只在 href 里、回复可见 / 付费 / 已删除都认得出 */
+  const P = parseThread(html);
+  const attachments = P.attachments;
   const text = ents(html.replace(/<br\s*\/?>/gi,'\n').replace(/<[^>]+>/g,' '));
   const pick = (rx)=>text.match(rx)?.[1]?.trim()||null;
   const out = { tid: Number(tid), sid: sidOf(tid),
@@ -6189,10 +6295,11 @@ async function threadDetail(env, tid, ctx){
     doubanScore: pick(/豆瓣评分\s*([\d.]+\/10)/),
     fileSize: pick(/◎文件大小\s*([^\n]{2,40})/),
     attachments,
-    magnets: [...new Set(text.match(/magnet:\?xt=urn:btih:[0-9a-zA-Z]{32,40}/g)||[])].slice(0,10) };
+    magnets: P.magnets,
+    ...(P.why ? { why: P.why, whyText: NT_WHY[P.why] } : {}) };
   /* [v7.2] 一个种子、一条磁力都没解析出来的帖子只缓存 60 秒（KV 的下限）：多半是页面这会儿不对，
      缓存一小时的话，问题过去了推送也还在拿这份空的报「没有种子」 */
-  const w = jput(env,k,out,(attachments.length || out.magnets.length) ? TTL.thread : 60).catch(()=>{});
+  const w = jput(env,k,out,(attachments.length || out.magnets.length || P.why === 'gone') ? TTL.thread : 60).catch(()=>{});
   ctx ? ctx.waitUntil(w) : await w;
   return out;
 }
@@ -6268,10 +6375,63 @@ function torrentMeta(b){
 }
 /* 老接口留着（内部只剩 magnetOf 用过）：语义改由 torrentMeta 提供 */
 function infoBounds(b){ return torrentMeta(b).info; }
-async function torrentBytes(env, aid){
-  const r = await authed(env,'forum.php?mod=attachment&aid='+encodeURIComponent(aid));
+/* [v7.5] 下载附件：优先用帖子里那条链接本身（带着论坛给的全部参数）；论坛把附件放在别的域名上（远程附件）时
+   mod=attachment 回 302 —— 以前直接报「附件不可直接下载」，现在跟过去（最多两跳，去登录页的不跟）。
+   论坛自己的域名带会话，别的域名不带 Cookie */
+async function attachResp(env, aid, a){
+  const B = base(env), bh = hostOf(B);
+  let path = (a && (a.url || a.href)) || (String(aid).startsWith('u:') ? String(aid).slice(2) : 'forum.php?mod=attachment&aid=' + encodeURIComponent(aid));
+  let abs;
+  try { abs = new URL(path, B).toString(); } catch { abs = B + 'forum.php?mod=attachment&aid=' + encodeURIComponent(aid); }
+  if (!/^https?:/i.test(abs) || (!a && hostOf(abs) !== bh)) throw Object.assign(new Error('附件地址不对'), { hard: 1 });
+  const get = (u) => hostOf(u) === bh ? authed(env, u) : req(env, u);
+  let r = await get(abs);
+  for (let hop = 0; hop < 2 && r.status >= 300 && r.status < 400; hop++){
+    const loc = r.headers.get('location') || '';
+    if (!loc || /action=login/.test(loc)) break;
+    let nx; try { nx = new URL(loc, abs).toString(); } catch { break; }
+    if (!/^https?:/i.test(nx)) break;
+    abs = nx; r = await get(nx);
+  }
   if (r.status>=300 && r.status<400) throw new Error('附件不可直接下载');
-  const buf = new Uint8Array(await r.arrayBuffer());
+  if (r.status === 404) throw Object.assign(new Error('返回的不是种子（附件不存在，HTTP 404）'), { hard: 1 });
+  return r;
+}
+/* [v7.5] zip 里的种子：读中央目录，取最大的一个 .torrent（stored / deflate；加密的跳过）。rar / 7z 不认 */
+async function torrentOfZip(buf){
+  const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  let eo = -1;
+  for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65557); i--) if (dv.getUint32(i, true) === 0x06054b50){ eo = i; break; }
+  if (eo < 0) throw Object.assign(new Error('压缩包不完整'), { parse: 1 });
+  const n = dv.getUint16(eo + 10, true);
+  let p = dv.getUint32(eo + 16, true), best = null;
+  for (let k = 0; k < n && p + 46 <= buf.length; k++){
+    if (dv.getUint32(p, true) !== 0x02014b50) break;
+    const flags = dv.getUint16(p + 8, true), method = dv.getUint16(p + 10, true);
+    const csize = dv.getUint32(p + 20, true), usize = dv.getUint32(p + 24, true);
+    const nl = dv.getUint16(p + 28, true), xl = dv.getUint16(p + 30, true), cl = dv.getUint16(p + 32, true);
+    const lo = dv.getUint32(p + 42, true);
+    const name = String.fromCharCode.apply(null, buf.subarray(p + 46, p + 46 + Math.min(nl, 400)));
+    if (/\.torrent$/i.test(name) && !(flags & 1) && (method === 0 || method === 8) && usize > 0 && usize < (4 << 20) && (!best || usize > best.usize))
+      best = { method, csize, usize, lo };
+    p += 46 + nl + xl + cl;
+  }
+  if (!best) throw Object.assign(new Error(NT_WHY.zip), { hard: 1, nt: 'zip' });
+  if (best.lo + 30 > buf.length || dv.getUint32(best.lo, true) !== 0x04034b50) throw Object.assign(new Error('压缩包不完整'), { parse: 1 });
+  const ds = best.lo + 30 + dv.getUint16(best.lo + 26, true) + dv.getUint16(best.lo + 28, true);
+  const raw = buf.slice(ds, ds + best.csize);
+  if (best.method === 0) return raw;
+  const out = new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());
+  return out;
+}
+async function torrentBytes(env, aid, a){
+  const r = await attachResp(env, aid, a);
+  let buf = new Uint8Array(await r.arrayBuffer());
+  /* [v7.5] zip：解出里面的种子 */
+  if (buf.length > 30 && buf[0] === 0x50 && buf[1] === 0x4b && buf[2] === 0x03 && buf[3] === 0x04){
+    try { buf = await torrentOfZip(buf); }
+    catch (e){ if (e.nt || e.parse) throw e; throw Object.assign(new Error('压缩包解不开：' + (e.message || e)), { hard: 1 }); }
+  }
   if (buf[0]!==0x64){
     const head = strip(decodeHTML(buf.slice(0,300), r)).slice(0,60);
     /* 空壳页 = 被限速（会过去）；有内容的提示页 = 积分 / 权限（不会过去） */
@@ -6288,11 +6448,11 @@ async function torrentBytes(env, aid){
   catch (e){ const x = new Error('种子文件不完整：' + e.message); x.parse = 1; throw x; }
   return buf;
 }
-async function magnetOf(env, aid, ctx){
+async function magnetOf(env, aid, ctx, a){
   const k = kkey(env,'m:'+aid);
   const hit = await jget(env,k);
   if (hit) return hit;
-  const buf = await torrentBytes(env, aid);
+  const buf = await torrentBytes(env, aid, a);
   const meta = torrentMeta(buf);
   const [s,e] = meta.info;
   const d = await crypto.subtle.digest('SHA-1', buf.slice(s,e));
@@ -6356,13 +6516,10 @@ async function grabItems(env, items){
   const res = await pool(items, 3, async (it) => {
     if (subLeft() < 4){ const e = new Error('本轮子请求预算已尽'); e.budget = 1; throw e; }
     const d = await threadDetail(env, it.tid);
-    const att = (d.attachments || []).filter(a => a.isTorrent);
-    if (att.length){
-      const buf = await torrentBytes(env, att[0].aid);
-      return { kind:'torrent', b64: b64of(buf), bytes: buf.length, src: att[0].filename };
-    }
-    if ((d.magnets || []).length) return { kind:'magnet', magnet: d.magnets[0] };
-    throw Object.assign(new Error('该帖没有种子附件，也没有磁力链接'), { hard: 1 });
+    /* [v7.5] 几个附件挨个试；都不行用磁力；都没有记进 nt */
+    const r = await threadPick(env, it.tid, d, (a) => torrentBytes(env, a.aid, a));
+    if (r) return { kind:'torrent', b64: b64of(r.v), bytes: r.v.length, src: r.a.filename };
+    return { kind:'magnet', magnet: d.magnets[0] };
   });
 
   const out = [];
@@ -6655,22 +6812,97 @@ async function pkMkdir(env, parent, name){
   if (!f || !f.id) throw Object.assign(new Error('PikPak 没建成这个文件夹'), { pk: 1 });
   return { id: String(f.id), name: String(f.name || name) };
 }
+/* ══════════════════════════════════════════════════════════════════
+   [v7.5] 拿不到种子的帖子：记下来，版本表不再给出去
+   ──────────────────────────────────────────────────────────────────
+   请求添加按 /api/link/versions 的顺序一个个推，每个拿不到种子的帖子都要白推一次、记一次「推不了」。
+   现在推送 / 取件发现一个帖子确实拿不到（已删除、回复可见、要购买、附件没了、真的没有），就记进 KV 的 nt
+   （每个站点一份，{ tid: [原因, 时刻] }，最多 NT.cap 条，NT.days 天后过期 —— 过期了会再试一次，帖子可能补了种子）。
+   /api/link/versions 把这些挪出 items、放进 skipped（带原因）。再推成功一次就从表里拿掉。
+   限速、断网、预算这些「这会儿拿不到」的不记。 */
+const NT = { cap: 3000, days: 14 };
+const NT_MEM = new Map();          // kkey → { at, v }：每个 isolate 一分钟读一次 KV
+async function ntLoad(env){
+  const k = kkey(env, 'nt'), c = NT_MEM.get(k);
+  if (c && Date.now() - c.at < 60000) return c.v;
+  const v = (await jget(env, k).catch(() => null)) || {};
+  NT_MEM.set(k, { at: Date.now(), v });
+  return v;
+}
+async function ntSave(env, v){
+  const k = kkey(env, 'nt'), now = Date.now(), ttl = NT.days * 86400e3;
+  let e = Object.entries(v).filter(([, x]) => Array.isArray(x) && now - (x[1] || 0) < ttl);
+  if (e.length > NT.cap) e = e.sort((a, b) => b[1][1] - a[1][1]).slice(0, NT.cap);
+  const o = Object.fromEntries(e);
+  NT_MEM.set(k, { at: now, v: o });
+  await jput(env, k, o, NT.days * 86400 + 86400);
+  return o;
+}
+async function ntMark(env, tid, why){
+  try {
+    const v = await ntLoad(env);
+    const cur = v[tid];
+    if (cur && cur[0] === why && Date.now() - cur[1] < 86400e3) return;
+    await ntSave(env, { ...v, [tid]: [why, Date.now()] });
+    trace('net', '帖子 ' + tid + ' 拿不到种子（' + (NT_WHY[why] || why) + '），版本表里先不给它', { lvl: 'info' });
+  } catch (e){ trace('sys', '记「拿不到种子」失败：' + (e.message || e), { lvl: 'warn' }); }
+}
+async function ntClear(env, tid){
+  try {
+    const v = await ntLoad(env);
+    if (!v[tid]) return;
+    const o = { ...v }; delete o[tid];
+    await ntSave(env, o);
+  } catch {}
+}
+const ntErr = (why, msg) => Object.assign(new Error(msg || NT_WHY[why] || NT_WHY.none), { hard: 1, nt: why });
+/** 一个帖子里能试的附件：种子在前，zip 在后（不付费的），最多 3 个 */
+const threadCands = (d) => (d.attachments || []).filter(a => a.isTorrent && !a.pay)
+  .concat((d.attachments || []).filter(a => a.zip && !a.isTorrent && !a.pay)).slice(0, 3);
+/** 帖子拿不到种子的原因（没有可试的附件、也没有磁力时） */
+function threadWhy(d){
+  if (d.why && NT_WHY[d.why]) return d.why;
+  const at = d.attachments || [];
+  if (at.some(a => a.pay)) return 'buy';
+  if (at.some(a => a.rar)) return 'rar';
+  return 'none';
+}
+/**
+ * [v7.5] 按顺序试帖子里的附件：fn(a) 拿到就返回 { a, v }。
+ * 一个附件坏了（不存在 / 要购买 / 不是种子 / 种子不完整）换下一个；论坛账号层面的（acct）、限速断网、预算直接往外抛。
+ * 都不行：有磁力回 null（调用方用磁力）；没有磁力就记进 nt、抛「这一部推不了」。
+ */
+async function threadPick(env, tid, d, fn, ctx){
+  const mg = (d.magnets || [])[0] || '';
+  const cands = threadCands(d);
+  let last = null;
+  for (const a of cands){
+    try { const v = await fn(a); if (ctx && ctx.waitUntil) ctx.waitUntil(ntClear(env, tid)); else await ntClear(env, tid); return { a, v }; }
+    catch (e){
+      if (e.budget || (RETRYABLE.has(classify(e)) && !e.hard && !e.parse && !e.acct)) throw e;
+      /* [v7.2] 种子拿不到（积分 / 权限 / 种子坏了），帖子里又贴着磁力：用磁力 */
+      if (e.acct && !mg) throw e;
+      last = e;
+      if (e.acct) break;
+      trace('net', '帖子 ' + tid + ' 的附件「' + String(a.filename || a.aid).slice(0, 40) + '」拿不到（' + String(e.message || e).slice(0, 60) + '）' + (mg ? '，改用帖子里的磁力' : ''));
+    }
+  }
+  if (mg){ if (ctx && ctx.waitUntil) ctx.waitUntil(ntClear(env, tid)); else await ntClear(env, tid); return null; }
+  if (last){
+    if (!last.parse) await ntMark(env, tid, last.nt || 'dead');
+    throw last;
+  }
+  const why = threadWhy(d);
+  await ntMark(env, tid, why);
+  throw ntErr(why);
+}
 /** 一个帖子 → 磁力链接：有种子附件就从种子算（带 tracker），没有就用帖子里贴的磁力 */
 async function magnetOfThread(env, tid, ctx){
   const d = await threadDetail(env, tid, ctx);
-  const att = (d.attachments || []).filter(a => a.isTorrent);
-  const mg = (d.magnets || [])[0] || '';
-  if (att.length){
-    try { const m = await magnetOf(env, att[0].aid, ctx); return { magnet: m.magnet, name: m.name || att[0].filename || '', btih: m.btih }; }
-    catch (e){
-      /* [v7.2] 种子拿不到（积分 / 权限 / 种子坏了），帖子里又贴着磁力：用磁力。
-         预算、限速、断网这类过一会儿就好的照旧往外抛（推送回「稍后再推」，下次还用种子，带 tracker 找得快） */
-      if (!mg || e.budget || (RETRYABLE.has(classify(e)) && !e.hard && !e.parse && !e.acct)) throw e;
-      trace('net', '帖子 ' + tid + ' 的种子拿不到（' + String(e.message || e).slice(0, 60) + '），改用帖子里的磁力');
-    }
-  }
-  if (mg) return { magnet: mg, name: '', btih: (mg.match(/btih:([0-9a-zA-Z]+)/) || [])[1] || '' };
-  throw Object.assign(new Error('该帖没有种子附件，也没有磁力链接'), { hard: 1 });
+  const r = await threadPick(env, tid, d, (a) => magnetOf(env, a.aid, ctx, a), ctx);
+  if (r) return { magnet: r.v.magnet, name: r.v.name || r.a.filename || '', btih: r.v.btih };
+  const mg = d.magnets[0];
+  return { magnet: mg, name: '', btih: (mg.match(/btih:([0-9a-zA-Z]+)/) || [])[1] || '' };
 }
 /* ══════════════════════════════════════════════════════════════════
    [v7.2] 推送记录：同一部别建两个云下载任务
@@ -7057,7 +7289,13 @@ export default {
         }
         /* [v7.2] own（片库里有没有）改成 &own=1 才算：请求添加不看它，以前每次都要建整张缺片判定表，
            还会顺手起一次片库后台刷新、把源闸门攥住几秒到几十秒。要的时候也只看一眼内存 / R2 里的成品，不刷新 */
-        const out = { id:+id, src:SRC.id, title:m[F.N], original:m[F.O], year:m[F.Y], poster:m[F.P], seasons, season, items: items.slice(0, 16) };
+        /* [v7.5] 推送 / 取件时发现拿不到种子的帖子（nt）：挪出 items，放进 skipped（带原因），请求添加不用再一个个试到失败。
+           记录 14 天后过期，到时候会再给出去试一次（帖子可能补了种子） */
+        const nt = await ntLoad(env).catch(() => ({}));
+        const skipped = [];
+        items = items.filter(x => { const n = nt[x.tid]; if (!n || !(Date.now() - n[1] < NT.days * 86400e3)) return true; skipped.push({ tid: x.tid, title: x.title, why: n[0], whyText: NT_WHY[n[0]] || '', at: n[1] }); return false; });
+        const out = { id:+id, src:SRC.id, title:m[F.N], original:m[F.O], year:m[F.Y], poster:m[F.P], seasons, season, items: items.slice(0, 16),
+          ...(skipped.length ? { skipped: skipped.slice(0, 16) } : {}) };
         if (Q.get('own') === '1'){ const lib = await libPeek(env).catch(() => null); out.own = libHasId(movies, ver, lib, id); }
         return json(out);
       }
@@ -10072,7 +10310,7 @@ function openThread(el, tid){
         + '<button class="btn sm cp" data-m="' + esc(m) + '">复制</button></div>';
     });
     if (!(j.attachments || []).length && !(j.magnets || []).length)
-      h += '<p class="lede">这一帖没有种子附件，也没有磁力链接。</p>';
+      h += '<p class="lede">' + esc(j.whyText || '这一帖没有种子附件，也没有磁力链接') + '。</p>';
     slot.innerHTML = h + '</div>';
     [].forEach.call(slot.querySelectorAll('.cp'), function(b){
       b.onclick = function(ev){ ev.stopPropagation(); copy(b.dataset.m); };
