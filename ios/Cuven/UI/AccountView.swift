@@ -141,43 +141,45 @@ struct AvatarView: View {
 }
 
 /// 查看头像（用户要求 2026-12-18「改成查看头像按钮」）：黑底上一张大头像（整张照片，不裁成圆，圆角方块），
-/// 从头像那里放大出来（zoom 转场，往下拉也能关）；点一下空白、或者右上角的 × 关掉
+/// 从头像那里放大出来（zoom 转场，往下拉也能关）。关掉的按钮在头像下面：液态玻璃胶囊「返回个人设置」
+/// （用户要求「按钮放置位置改成头像下方 改成(返回个人设置)」，以前是右上角的 ×）；点一下空白也能关
 struct AvatarViewer: View {
     @Environment(AccountStore.self) private var account
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         GeometryReader { geo in
-            let side = min(600, min(geo.size.width, geo.size.height) - 40)
+            // 头像下面留出按钮（48）和间距（28），四周再留 20
+            let side = min(600, geo.size.width - 40, geo.size.height - 40 - 76)
             ZStack {
                 Color.black.ignoresSafeArea()
-                if let img = AvatarCache.shared.avatar(for: account.session?.key) {
-                    Image(uiImage: img)
-                        .resizable()
-                        .interpolation(.high)
-                        .scaledToFit()
-                        .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
-                        .frame(maxWidth: max(0, side), maxHeight: max(0, side))
-                        .accessibilityLabel("头像")
-                        .accessibilityAddTraits(.isImage)
+                    .contentShape(Rectangle())
+                    .onTapGesture { dismiss() }
+                VStack(spacing: 28) {
+                    if let img = AvatarCache.shared.avatar(for: account.session?.key) {
+                        Image(uiImage: img)
+                            .resizable()
+                            .interpolation(.high)
+                            .scaledToFit()
+                            .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+                            .frame(maxWidth: max(0, side), maxHeight: max(0, side))
+                            .accessibilityLabel("头像")
+                            .accessibilityAddTraits(.isImage)
+                    }
+                    Button { dismiss() } label: {
+                        Text("返回个人设置")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 24)
+                            .frame(minHeight: 48)
+                            .glassEffect(.regular.interactive(), in: Capsule())
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("avatar-viewer-back")
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height)
-            .contentShape(Rectangle())
-            .onTapGesture { dismiss() }
-        }
-        .overlay(alignment: .topTrailing) {
-            Button { dismiss() } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Circle())
-                    .glassEffect(.regular.interactive(), in: Circle())
-            }
-            .buttonStyle(.plain)
-            .padding(16)
-            .accessibilityLabel("关闭")
         }
         .background(Color.black)
         .environment(\.colorScheme, .dark)
@@ -375,7 +377,7 @@ struct AccountView: View {
     private var headerLift: CGFloat { max(0, 52 - navTop) }
 
     private var headerAvatar: some View {
-        ZStack(alignment: .bottomTrailing) {
+        ZStack(alignment: .bottom) {
             Button { profileSheet = .avatar } label: {
                 AvatarView(size: 88)
                     .matchedTransitionSource(id: "header-avatar", in: avatarZoom)
@@ -386,8 +388,9 @@ struct AccountView: View {
             .accessibilityLabel("头像")
             .accessibilityHint("更改头像")
             .accessibilityIdentifier("account-header-avatar")
-            // 右下角以前是一枚 Cuven 小图标，用户要求（2026-12-18「改成查看头像按钮」）换成「查看」：
-            // 和卡片上的「查看」同一个样子（白底蓝字的小胶囊），点了整屏看大头像。还没有头像照片时不出
+            // 以前右下角是一枚 Cuven 小图标，用户要求（2026-12-18「改成查看头像按钮」）换成「查看」，
+            // 再要求「放置居中位置」：压在头像底边的正中。和卡片上的「查看」同一个样子（白底蓝字的小胶囊），
+            // 点了整屏看大头像。还没有头像照片时不出
             if AvatarCache.shared.avatar(for: account.session?.key) != nil {
                 Button {
                     Haptics.selection()
@@ -400,7 +403,7 @@ struct AccountView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(PressableStyle(scale: 0.94))
-                .offset(x: 24, y: 10)
+                .offset(y: 12)
                 .accessibilityLabel("查看头像")
                 .accessibilityIdentifier("account-header-avatar-view")
             }
