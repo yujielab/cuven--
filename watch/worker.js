@@ -8,6 +8,8 @@
 //   POST /v1/rooms                建房。{ media: { path, title, poster?, kind, seriesPath?, episode? } } → { code, url, room }
 //   GET  /v1/rooms/:code          房间信息（加入前的确认页）
 //   GET  /v1/rooms/:code/ws       WebSocket（同上要登录）
+//   POST /v1/rooms/:code/invite   @ 邀请：{ to: 用户名或电子邮件 }。账户服务认人、发邀请邮件；记进房间的「已邀请」，推到对方的收件箱
+//   GET  /v1/inbox/ws             收件箱 WebSocket（App 在前台时连着）：别人发来的邀请马上弹出；没连着的下次连上时补发（2 小时内有效）
 //   GET  /w/:code                 分享出去的链接：落地页，点一下用 cuven://watch/:code 打开 App
 //
 // 用户定的规则：所有人都能控制播放；有人缓冲时大家一起停，最多等 10 秒；带文字聊天。
@@ -24,7 +26,8 @@
 //     bye                                           自己离开
 //     end                                           发起人结束（所有人）
 //   服务器 → 客户端
-//     welcome { you, room, members, state, chat, s }
+//     welcome { you, room, members, invited, state, chat, s }    invited：邀请了、还没进来的人
+//     invited { member: { uid, name, username }, by }          有人被邀请了（等候室里显示「等待加入」）
 //     state   { state: { playing, pos, at, by, cause } }   at 是服务器毫秒时间：playing 时现在的位置 = pos + (现在 - at) / 1000
 //     media   { media, state, by }
 //     member  { ev: join | leave | away | back | buffer | ready, member }
@@ -63,15 +66,25 @@ function stub(env, code) {
   return env.WATCH.get(env.WATCH.idFromName('room:' + code));
 }
 
+function inbox(env, uid) {
+  return env.INBOX.get(env.INBOX.idFromName('inbox:' + uid));
+}
+
+/** 转给账户服务的请求头：令牌、这个人设备的 User-Agent 和 IP（账户服务认人时要过风控，见下） */
+function securityHeaders(request) {
+  const headers = { Authorization: request.headers.get('Authorization') || '', 'User-Agent': request.headers.get('User-Agent') || 'Cuven' };
+  const ip = request.headers.get('CF-Connecting-IP');
+  if (ip) headers['CF-Connecting-IP'] = ip;
+  return headers;
+}
+
 /** 问账户服务这是谁（令牌由账户服务认；这里只要 id 和名字） */
 async function whoami(env, request) {
   const auth = request.headers.get('Authorization') || '';
   if (!/^Bearer\s+\S+/.test(auth)) throw new HttpError(401, 'unauthorized', '请先登录');
   // 账户服务每次认人都会过一遍风控（看 User-Agent、来源 IP）：原样带上这个人设备的。
   // 不带 User-Agent 会被当成「用脚本调接口」直接停用账户（风控规则 client），千万别删
-  const headers = { Authorization: auth, 'User-Agent': request.headers.get('User-Agent') || 'Cuven' };
-  const ip = request.headers.get('CF-Connecting-IP');
-  if (ip) headers['CF-Connecting-IP'] = ip;
+  const headers = securityHeaders(request);
   let res;
   try {
     res = await env.SECURITY.fetch('https://security.cuven.us/v1/me', { headers });
@@ -141,6 +154,47 @@ ${alive ? `<script>setTimeout(function(){location.href=${JSON.stringify(open)}},
   return new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } });
 }
 
+/** @ 邀请：房间里的人邀请别人。账户服务认被邀请的人（用户名或电子邮件）并发邮件；这里记进房间、推到对方收件箱 */
+async function invite(env, request, code) {
+  const user = await whoami(env, request);
+  const b = await request.json().catch(() => ({}));
+  const to = String(b.to || '').trim().slice(0, 254);
+  if (!to.replace(/^@+/, '')) throw new HttpError(400, 'bad_to', '输入对方的用户名或电子邮件');
+  const room = stub(env, code);
+  const check = await room.fetch('https://room/invite-check', { method: 'POST', body: JSON.stringify({ uid: user.id }) });
+  if (!check.ok) return check;
+  const { media, avatar } = await check.json();
+  let res;
+  try {
+    res = await env.SECURITY.fetch('https://security.cuven.us/v1/watch/invite', {
+      method: 'POST',
+      headers: { ...securityHeaders(request), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ to, code, title: media.title }),
+    });
+  } catch {
+    throw new HttpError(502, 'account_unavailable', '账户服务暂时不可用，请稍后再试');
+  }
+  const body = await res.json().catch(() => null);
+  if (!res.ok) {
+    if (body && body.error && res.status < 500) return json({ error: body.error, message: body.message || '邀请没有发出去' }, res.status);
+    throw new HttpError(502, 'account_unavailable', '账户服务暂时不可用，请稍后再试');
+  }
+  const who = body && body.user;
+  if (!who || !who.id) throw new HttpError(502, 'account_unavailable', '账户服务暂时不可用，请稍后再试');
+  const invitee = { id: String(who.id), name: String(who.name || '').slice(0, 40) || '朋友', username: who.username || null };
+  await room.fetch('https://room/invited', { method: 'POST', body: JSON.stringify({ user: invitee, by: { id: user.id, name: user.name } }) });
+  const now = Date.now();
+  const card = {
+    id: crypto.randomUUID(), code,
+    from: { id: user.id, name: user.name, ...(avatar ? { avatar } : {}) },
+    media: { title: media.title, subtitle: media.subtitle, poster: media.poster, kind: media.kind },
+    at: now, expires: now + JOIN_WINDOW,
+  };
+  const push = await inbox(env, invitee.id).fetch('https://inbox/push', { method: 'POST', body: JSON.stringify(card) });
+  const online = push.ok ? (await push.json()).online : 0;
+  return json({ ok: true, user: invitee, mailed: !!body.mailed, online: online > 0 });
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -182,6 +236,14 @@ export default {
         h.set('X-Watch-User', encodeURIComponent(JSON.stringify(user)));
         return stub(env, m[1]).fetch(new Request('https://room/ws', { headers: h }));
       }
+      m = /^\/v1\/rooms\/(\d{6})\/invite$/.exec(url.pathname);
+      if (m && method === 'POST') return invite(env, request, m[1]);
+
+      if (url.pathname === '/v1/inbox/ws') {
+        if ((request.headers.get('Upgrade') || '').toLowerCase() !== 'websocket') throw new HttpError(426, 'upgrade_required', '需要 WebSocket');
+        const user = await whoami(env, request);
+        return inbox(env, user.id).fetch(new Request('https://inbox/ws', { headers: request.headers }));
+      }
       return json({ error: 'not_found', message: '没有这个接口' }, 404);
     } catch (e) {
       if (e instanceof HttpError) return json({ error: e.code, message: e.message }, e.status);
@@ -203,12 +265,14 @@ export class WatchRoom {
     this.away = {};       // id → { name, until }
     this.waits = {};      // id → [让大家等的时刻…]（WAIT_BUDGET）
     this.chatTimes = {};  // id → [发言时刻…]（CHAT_RATE）
+    this.invited = {};    // 账户 → { uid, name, username, at, by }：邀请了、还没进来的人
     ctx.blockConcurrencyWhile(async () => {
-      const v = await ctx.storage.get(['room', 'state', 'wait', 'away']);
+      const v = await ctx.storage.get(['room', 'state', 'wait', 'away', 'invited']);
       this.room = v.get('room') || null;
       this.state = v.get('state') || null;
       this.wait = v.get('wait') || null;
       this.away = v.get('away') || {};
+      this.invited = v.get('invited') || {};
     });
   }
 
@@ -225,9 +289,36 @@ export class WatchRoom {
       this.state = { playing: false, pos: 0, at: now, by: null, cause: 'created' };
       this.wait = null;
       this.away = {};
+      this.invited = {};
       await this.persist();
       await this.schedule();
       return json(this.publicRoom());
+    }
+    if (path === '/invite-check') {
+      // 能不能从这个房间邀请别人：房间还在、邀请人在房间里（发起人、在线的、掉线还没过 60 秒的）
+      const b = await request.json();
+      if (!this.room) return json({ error: 'not_found', message: '没有这个房间' }, 404);
+      if (this.room.ended) return json({ error: 'ended', message: '这次一起看已经结束了' }, 410);
+      if (!this.joinable(null)) return json({ error: 'expired', message: '邀请已过期' }, 410);
+      const uid = String(b.uid || '');
+      const inRoom = String(this.room.host.id) === uid || this.members().some(m => (m.uid || m.id) === uid) || Object.values(this.away).some(a => a.uid === uid);
+      if (!inRoom) return json({ error: 'not_member', message: '先加入这次一起看，才能邀请别人' }, 403);
+      if (this.members().length >= MAX_MEMBERS) return json({ error: 'full', message: `房间已满（最多 ${MAX_MEMBERS} 人）` }, 409);
+      const avatar = await this.ctx.storage.get('avatar:' + uid);
+      return json({ media: this.room.media, avatar: avatar || null });
+    }
+    if (path === '/invited') {
+      const b = await request.json();
+      const u = b.user || {};
+      if (!this.room || this.room.ended || !u.id) return json({ ok: false });
+      if (!this.members().some(m => (m.uid || m.id) === u.id)) {
+        this.invited[u.id] = { uid: u.id, name: u.name, username: u.username || null, at: Date.now(), by: b.by || null };
+        const keep = Object.values(this.invited).sort((x, y) => y.at - x.at).slice(0, 16);
+        this.invited = Object.fromEntries(keep.map(x => [x.uid, x]));
+        await this.persist();
+        this.broadcast({ t: 'invited', member: this.invited[u.id], by: b.by || null });
+      }
+      return json({ ok: true });
     }
     if (path === '/info') {
       if (!this.room) return json({ error: 'not_found', message: '没有这个房间' }, 404);
@@ -306,11 +397,12 @@ export class WatchRoom {
         if (label) me.label = label;
         const back = !!this.away[me.id] || me.hello;
         delete this.away[me.id];
+        if (this.invited[me.uid || me.id]) delete this.invited[me.uid || me.id];
         ws.serializeAttachment({ ...me, hello: true });
         me.hello = true;
         await this.persist();
         const chat = (await this.ctx.storage.get('chat')) || [];
-        this.send(ws, { t: 'welcome', you: { id: me.id, uid: me.uid || me.id, name: me.name }, room: this.publicRoom(), members: await this.memberList(true), state: this.state, chat, s: now });
+        this.send(ws, { t: 'welcome', you: { id: me.id, uid: me.uid || me.id, name: me.name }, room: this.publicRoom(), members: await this.memberList(true), invited: Object.values(this.invited), state: this.state, chat, s: now });
         this.broadcast({ t: 'member', ev: back ? 'back' : 'join', member: await this.memberCard(me, true) }, ws);
         await this.schedule();
         return;
@@ -541,7 +633,7 @@ export class WatchRoom {
   }
 
   async persist() {
-    await this.ctx.storage.put({ room: this.room, state: this.state, wait: this.wait, away: this.away });
+    await this.ctx.storage.put({ room: this.room, state: this.state, wait: this.wait, away: this.away, invited: this.invited });
   }
 
   // MARK: 人
@@ -597,4 +689,90 @@ function clampPos(v) {
 
 function expected(state, now) {
   return state.playing ? state.pos + (now - state.at) / 1000 : state.pos;
+}
+
+// MARK: 收件箱（Durable Object，每个账户一个）
+//
+// App 在前台时连着（GET /v1/inbox/ws）：有人 @ 邀请就马上收到 invite；连上时先收到还有效的那些（invites）。
+// 点「加入」或「忽略」：dismiss → 这个账户所有设备上的那一条都收起来（removed）。
+// 心跳 {"t":"ping"} 由运行时直接回 {"t":"pong"}，不叫醒这个对象：一直连着也几乎不花钱。
+
+const INBOX_KEEP = 20;
+
+export class WatchInbox {
+  constructor(ctx, env) {
+    this.ctx = ctx;
+    this.env = env;
+    this.invites = [];
+    try { ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('{"t":"ping"}', '{"t":"pong"}')); } catch {}
+    ctx.blockConcurrencyWhile(async () => {
+      this.invites = (await ctx.storage.get('invites')) || [];
+    });
+  }
+
+  live() {
+    const now = Date.now();
+    return this.invites.filter(i => i.expires > now);
+  }
+
+  async fetch(request) {
+    const path = new URL(request.url).pathname;
+    if (path === '/push') {
+      const card = await request.json();
+      this.invites = [card, ...this.live().filter(i => i.code !== card.code)].slice(0, INBOX_KEEP);
+      await this.ctx.storage.put('invites', this.invites);
+      await this.schedule();
+      this.broadcast({ t: 'invite', invite: card });
+      return json({ ok: true, online: this.ctx.getWebSockets().length });
+    }
+    if (path === '/ws') {
+      const pair = new WebSocketPair();
+      const [client, server] = Object.values(pair);
+      this.ctx.acceptWebSocket(server);
+      server.send(JSON.stringify({ t: 'invites', list: this.live() }));
+      return new Response(null, { status: 101, webSocket: client });
+    }
+    return json({ error: 'not_found' }, 404);
+  }
+
+  async webSocketMessage(ws, raw) {
+    let msg;
+    try { msg = JSON.parse(typeof raw === 'string' ? raw : new TextDecoder().decode(raw)); } catch { return; }
+    if (msg.t === 'dismiss' && typeof msg.code === 'string') {
+      const before = this.invites.length;
+      this.invites = this.live().filter(i => i.code !== msg.code);
+      if (this.invites.length !== before) await this.ctx.storage.put('invites', this.invites);
+      this.broadcast({ t: 'removed', code: msg.code });
+    }
+  }
+
+  async webSocketClose(ws, code) {
+    try { ws.close(code === 1005 ? 1000 : code, 'closed'); } catch {}
+  }
+
+  async webSocketError(ws) {
+    try { ws.close(1011, 'error'); } catch {}
+  }
+
+  async schedule() {
+    const next = Math.min(...this.live().map(i => i.expires));
+    if (Number.isFinite(next)) await this.ctx.storage.setAlarm(next + 1000);
+  }
+
+  async alarm() {
+    this.invites = this.live();
+    if (this.invites.length) {
+      await this.ctx.storage.put('invites', this.invites);
+      await this.schedule();
+    } else {
+      await this.ctx.storage.deleteAll();
+    }
+  }
+
+  broadcast(data) {
+    const s = JSON.stringify(data);
+    for (const ws of this.ctx.getWebSockets()) {
+      try { ws.send(s); } catch {}
+    }
+  }
 }

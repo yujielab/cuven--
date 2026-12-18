@@ -214,6 +214,9 @@ struct WatchLobbyView: View {
 
     private var codeEntry: some View {
         VStack(spacing: 20) {
+            if !WatchInboxStore.shared.invites.isEmpty {
+                receivedInvites
+            }
             Spacer(minLength: 24)
             Image(systemName: "person.2.fill")
                 .font(.system(size: 40))
@@ -248,6 +251,43 @@ struct WatchLobbyView: View {
         }
         .padding(.horizontal, 24)
         .onAppear { codeFocused = true }
+    }
+
+    /// 收到的邀请（往上推掉的、App 关着时收到的都在这里）：点「加入」直接进
+    private var receivedInvites: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("收到的邀请")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.secondary)
+            ForEach(WatchInboxStore.shared.invites) { inv in
+                HStack(spacing: 12) {
+                    WatchAvatar(image: inv.fromAvatar, size: 38)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("\(inv.fromName) 邀请你一起看")
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                        Text("《\(inv.title)》")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                    Button { WatchInboxStore.shared.accept(inv) } label: {
+                        Text("加入")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.black)
+                            .padding(.horizontal, 16)
+                            .frame(minHeight: 34)
+                            .background(Color.white, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: 480, alignment: .leading)
+        .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .padding(.top, 12)
     }
 
     private func load(_ c: String) async {
@@ -331,8 +371,9 @@ struct WatchLobbyView: View {
                         Spacer(minLength: 0)
                     }
                 }
-                codeCard
+                inviteSection
                 memberList
+                codeCard
             }
             .padding(.horizontal, 20)
             .padding(.top, 8)
@@ -342,36 +383,57 @@ struct WatchLobbyView: View {
         .safeAreaInset(edge: .bottom) { startButtons }
     }
 
-    private var codeCard: some View {
-        VStack(spacing: 10) {
-            Text("房间码")
-                .font(.footnote)
+    /// @ 邀请（用户要求：输对方的用户名或电子邮件）：对方开着 Cuven 马上弹出，另外收到一封邮件
+    private var inviteSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("邀请好友")
+                .font(.footnote.weight(.semibold))
                 .foregroundStyle(.secondary)
-            Text(party.displayCode)
-                .font(.system(size: 38, weight: .semibold, design: .rounded))
-                .monospacedDigit()
-                .textSelection(.enabled)
-                .accessibilityLabel(Text(spokenCode))
-            if let url = party.inviteURL {
-                ShareLink(item: url, subject: Text("一起看《\(party.media?.title ?? "")》"), message: Text(inviteMessage)) {
-                    Label("邀请好友", systemImage: "square.and.arrow.up")
-                        .font(.body.weight(.semibold))
-                        .padding(.horizontal, 22)
-                        .padding(.vertical, 11)
-                        .glassEffect(.regular.interactive(), in: Capsule())
-                }
-                .buttonStyle(.plain)
-                .padding(.top, 4)
-            }
-            Text("邀请 2 小时内有效，最多 8 人。对方也需要登录 Cuven。")
+            WatchInviteField(look: .onGlass, send: { await party.invite($0) }, autoFocus: false)
+                .glassEffect(.regular.interactive(), in: Capsule())
+            Text("输入对方的用户名或电子邮件。对方开着 Cuven 会马上收到，同时会收到一封邮件。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
         }
-        .padding(.vertical, 20)
-        .padding(.horizontal, 16)
-        .frame(maxWidth: .infinity)
-        .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// 没有用户名、不在 Cuven 里的朋友：发邀请链接（房间码也写着，可以念给对方）
+    private var codeCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("也可以发邀请链接")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.secondary)
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("房间码")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text(party.displayCode)
+                        .font(.system(size: 26, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .textSelection(.enabled)
+                        .accessibilityLabel(Text(spokenCode))
+                }
+                Spacer(minLength: 0)
+                if let url = party.inviteURL {
+                    ShareLink(item: url, subject: Text("一起看《\(party.media?.title ?? "")》"), message: Text(inviteMessage)) {
+                        Label("发送链接", systemImage: "square.and.arrow.up")
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                            .glassEffect(.regular.interactive(), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            Text("链接 2 小时内有效，最多 8 人，对方也需要登录 Cuven。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 
     /// 旁白一位一位念房间码
@@ -414,7 +476,33 @@ struct WatchLobbyView: View {
                 .opacity(m.away ? 0.5 : 1)
                 .accessibilityElement(children: .combine)
             }
-            if party.members.count < 2 {
+            ForEach(party.invited) { inv in
+                HStack(spacing: 12) {
+                    WatchAvatar(image: nil, size: 38)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(inv.name)
+                            .font(.body)
+                            .lineLimit(1)
+                        if let u = inv.username {
+                            Text("@" + u)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                    HStack(spacing: 6) {
+                        ProgressView()
+                            .controlSize(.mini)
+                        Text("等待加入")
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+                .opacity(0.7)
+                .accessibilityElement(children: .combine)
+            }
+            if party.members.count < 2 && party.invited.isEmpty {
                 HStack(spacing: 10) {
                     ProgressView()
                     Text("等好友加入…")
@@ -426,6 +514,7 @@ struct WatchLobbyView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .animation(.snappy, value: party.members.map(\.id))
+        .animation(.snappy, value: party.invited.map(\.id))
     }
 
     private var startButtons: some View {
@@ -757,6 +846,10 @@ struct WatchPanel: View {
     var body: some View {
         VStack(spacing: 0) {
             header
+            WatchInviteField(look: .onGlass, send: { await party.invite($0) }, autoFocus: false)
+                .glassEffect(.regular.interactive(), in: Capsule())
+                .padding(.horizontal, 12)
+                .padding(.bottom, 12)
             members
             Divider().opacity(0.4)
             chat

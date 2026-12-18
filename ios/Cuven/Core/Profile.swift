@@ -239,6 +239,8 @@ final class ProfileStore {
     private(set) var avatarTag: String?
     /// 电子邮件（服务器为准）；nil = 还不知道
     private(set) var email: String?
+    /// 唯一的用户名（好友 @ 它邀请你一起看）；还没设 / 还没拉到是 nil
+    private(set) var username: String?
     /// 第一次拿到资料（缓存或服务器）之前是 false：个人资料卡显示骨架
     private(set) var loaded = false
     /// settings 是真拿到的（缓存或服务器），不是默认值：没拿到之前不往回写，免得把云端的头像盖成默认的
@@ -287,6 +289,7 @@ final class ProfileStore {
         avatarTag = tag
         settings = .defaults
         email = nil
+        username = nil
         known = false
         loaded = false
         guard syncEnabled else {
@@ -356,6 +359,7 @@ final class ProfileStore {
         switch r {
         case .success(let u):
             email = u.email
+            username = u.username
             avatarTag = u.avatar
             writeCache()
             AccountStore.refreshed(u)
@@ -464,9 +468,15 @@ final class ProfileStore {
         settings = .defaults
         avatarTag = nil
         email = nil
+        username = nil
         known = false
         loaded = false
         UserDefaults.standard.removeObject(forKey: Self.cacheKey)
+    }
+
+    /// 用户名改好了（个人资料里的「用户名」）
+    func usernameSaved(_ u: String?) {
+        username = u
     }
 
     // MARK: 缓存

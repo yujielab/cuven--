@@ -87,7 +87,7 @@ struct MovieDetailView: View {
             playID: "detail-play",
             onPlay: { play(meta) },
             onRestart: restartAction(meta, resume: resume),
-            onWatchTogether: { watchTogether(meta) },
+            watchInvite: { to in await watchInvite(meta, to: to) },
             genres: meta?.genres ?? [],
             overview: meta?.overview,
             director: meta?.director,
@@ -270,9 +270,9 @@ struct MovieDetailView: View {
                     artwork: atv?.background ?? model.backgroundArtString(video) ?? meta?.poster)
     }
 
-    /// 长按「播放」：和好友一起看这一部（邀请页上用竖的海报）
-    private func watchTogether(_ meta: Meta?) {
-        WatchParty.shared.host(request(meta), poster: TMDBImage.url(meta?.poster ?? meta?.posterClean, "w342"), model: model)
+    /// 长按「播放」变成的 @ 输入框发出邀请：没有房间先建一个（邀请页、邮件里用竖的海报）
+    private func watchInvite(_ meta: Meta?, to: String) async -> String? {
+        await WatchParty.shared.hostAndInvite(request(meta), poster: TMDBImage.url(meta?.poster ?? meta?.posterClean, "w342"), model: model, to: to)
     }
 }
 
@@ -343,7 +343,10 @@ struct SeriesDetailView: View {
             playDisabled: next == nil,
             onPlay: { if let next, let i = files.firstIndex(of: next.file) { play(index: i) } },
             onRestart: restartAction(next),
-            onWatchTogether: next == nil ? nil : { if let next, let i = files.firstIndex(of: next.file) { watchTogether(index: i) } },
+            watchInvite: next == nil ? nil : { (to: String) async -> String? in
+                guard let next, let i = files.firstIndex(of: next.file) else { return "这一集现在不能播放。" }
+                return await watchInvite(index: i, to: to)
+            },
             genres: meta?.genres ?? [],
             overview: meta?.overview,
             director: meta?.director,
@@ -644,13 +647,13 @@ struct SeriesDetailView: View {
         PlayerCoordinator.shared.play(req, model: model)
     }
 
-    /// 长按「播放」：和好友一起看这一集（后面几集带着，「下一集」大家一起换）
-    private func watchTogether(index: Int) {
-        guard files.indices.contains(index) else { return }
+    /// 长按「播放」变成的 @ 输入框发出邀请：一起看这一集（后面几集带着，「下一集」大家一起换）
+    private func watchInvite(index: Int, to: String) async -> String? {
+        guard files.indices.contains(index) else { return "这一集现在不能播放。" }
         var req = request(files[index])
         req.queue = files[(index + 1)...].map { request($0) }
         let meta = model.seriesMetas[current.path]
-        WatchParty.shared.host(req, poster: TMDBImage.url(meta?.poster ?? meta?.posterClean, "w342"), model: model)
+        return await WatchParty.shared.hostAndInvite(req, poster: TMDBImage.url(meta?.poster ?? meta?.posterClean, "w342"), model: model, to: to)
     }
 }
 
@@ -777,8 +780,9 @@ struct DetailScaffold<Episodes: View>: View {
     let onPlay: () -> Void
     /// 「从头播放」：有进度才有
     var onRestart: (() -> Void)? = nil
-    /// 长按「播放」：与好友一起看（WatchParty）。能直接播的电影、剧集才有；「可请求」的那种没有
-    var onWatchTogether: (() -> Void)? = nil
+    /// 长按「播放」：这颗胶囊原地变成「@」输入框，输对方的用户名或电子邮件邀请一起看（WatchInvite.swift）。
+    /// 发出去：成了返回 nil，不成返回原因。能直接播的电影、剧集才有；「可请求」的那种没有
+    var watchInvite: ((String) async -> String?)? = nil
     /// 「简介」卡：类型（弹层里用）、整段简介、导演
     let genres: [String]
     let overview: String?
@@ -810,8 +814,14 @@ struct DetailScaffold<Episodes: View>: View {
 
     /// 头部画面底边的主色：整页跟着染（DetailPalette）
     @State private var edge: UIColor?
-    /// 长按「播放」刚打开了「一起看」：松手那一下不再当成「播放」
+    /// 长按「播放」刚变成了输入框：松手那一下不再当成「播放」
     @State private var heldPlay = false
+    /// 「播放」变成了 @ 输入框（里面的字和图标交叉淡入淡出）
+    @State private var inviting = false
+    /// 输入框那一层盖在「播放」上面（变回去的动画放完才拿掉）
+    @State private var inviteOverlay = false
+    /// 「播放」那颗胶囊多大：输入框和它一样大
+    @State private var playSize: CGSize = .zero
     /// 「按住『播放』可以和好友一起看」这句提示出现过几次（出现 3 次、或者用过一次就不再出现）
     @AppStorage("cuven_watch_tip_v1") private var watchTipCount = 0
     @State private var castSheet: CastSheetRequest?
@@ -1199,8 +1209,8 @@ struct DetailScaffold<Episodes: View>: View {
             }
             .padding(.top, 4)
             // 第一次见到「一起看」的入口：一行小字说怎么用（出现 3 次、或者用过一次就不再出现）
-            if onWatchTogether != nil, customAction == nil, !playDisabled, watchTipCount < 3 {
-                Label("按住「播放」，可以和好友一起看", systemImage: "person.2.fill")
+            if watchInvite != nil, customAction == nil, !playDisabled, watchTipCount < 3 {
+                Label("按住「播放」，@ 好友一起看", systemImage: "person.2.fill")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .onAppear { watchTipCount += 1 }
@@ -1209,41 +1219,86 @@ struct DetailScaffold<Episodes: View>: View {
         .frame(maxWidth: maxW, alignment: .leading)
     }
 
-    /// 主操作：白色胶囊黑字（S17、C35：一页只有这一颗醒目的钮）；折起时拉满一行，展开时按字的宽度
+    /// 主操作：白色胶囊黑字（S17、C35：一页只有这一颗醒目的钮）；折起时拉满一行，展开时按字的宽度。
+    /// 按住 0.4 秒（用户要求 2026-12-18）：这颗胶囊原地无缝变成同样大小的输入框，前面一个「@」，输对方的用户名或电子邮件邀请一起看
     private func playButton(_ m: DSMetrics) -> some View {
         let minW: CGFloat = m.wide ? 180 : 0
         let maxW: CGFloat? = m.wide ? nil : CGFloat.infinity
-        return Button {
-            // 长按刚打开了「一起看」（或者等候室开着）：松手这一下不是「播放」
-            if heldPlay || WatchLobby.isShowing {
-                heldPlay = false
-                return
-            }
-            onPlay()
-        } label: {
-            Label(playTitle, systemImage: "play.fill")
-                .lineLimit(1)
-                .frame(minWidth: minW, maxWidth: maxW)
-        }
-        .buttonStyle(.dsPlay)
-        .disabled(playDisabled)
-        .opacity(playDisabled ? 0.5 : 1)
-        // 长按 0.4 秒：与好友一起看（用户要求）。和点按同时认：没按够还是「播放」
-        .simultaneousGesture(
-            LongPressGesture(minimumDuration: 0.4)
-                .onChanged { _ in if heldPlay { heldPlay = false } }
-                .onEnded { _ in
-                    guard let onWatchTogether, !playDisabled else { return }
-                    heldPlay = true
-                    watchTipCount = 99
-                    Haptics.light()
-                    onWatchTogether()
+        return ZStack {
+            Button {
+                // 长按刚变成了输入框（或者等候室开着）：松手这一下不是「播放」
+                if heldPlay || WatchLobby.isShowing {
+                    heldPlay = false
+                    return
                 }
-        )
-        // 外接键盘（iPad）：空格就是「播放」（全 App 约定：空格 播放 / 暂停）
-        .keyboardShortcut(.space, modifiers: [])
-        .modifier(WatchTogetherAction(action: playDisabled ? nil : onWatchTogether))
-        .accessibilityIdentifier(playID)
+                onPlay()
+            } label: {
+                Label(playTitle, systemImage: "play.fill")
+                    .lineLimit(1)
+                    .frame(minWidth: minW, maxWidth: maxW)
+            }
+            .buttonStyle(.dsPlay)
+            .disabled(playDisabled)
+            .opacity(playDisabled ? 0.5 : 1)
+            .simultaneousGesture(
+                LongPressGesture(minimumDuration: 0.4)
+                    .onChanged { _ in if heldPlay { heldPlay = false } }
+                    .onEnded { _ in
+                        guard watchInvite != nil, !playDisabled else { return }
+                        heldPlay = true
+                        beginInvite()
+                    }
+            )
+            // 外接键盘（iPad）：空格就是「播放」（全 App 约定：空格 播放 / 暂停）
+            .keyboardShortcut(.space, modifiers: [])
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { playSize = $0 }
+            .allowsHitTesting(!inviteOverlay)
+            .accessibilityHidden(inviteOverlay)
+            .modifier(WatchTogetherAction(action: playDisabled || watchInvite == nil ? nil : { beginInvite() }))
+            .accessibilityIdentifier(playID)
+            if inviteOverlay, let watchInvite {
+                // 同一颗白胶囊（不淡入淡出，免得两层叠着时中间发灰），里面「▶ 播放」模糊淡出、「@」和光标淡入
+                ZStack {
+                    Label(playTitle, systemImage: "play.fill")
+                        .font(.headline)
+                        .foregroundStyle(.black)
+                        .lineLimit(1)
+                        .opacity(inviting ? 0 : 1)
+                        .blur(radius: inviting ? 6 : 0)
+                        .scaleEffect(inviting ? 0.9 : 1)
+                        .accessibilityHidden(true)
+                    WatchInviteField(look: .onWhite, send: watchInvite,
+                                     onClose: { endInvite(abandon: true) },
+                                     onSent: { endInvite(abandon: false) })
+                        .opacity(inviting ? 1 : 0)
+                        .blur(radius: inviting ? 0 : 6)
+                        .allowsHitTesting(inviting)
+                }
+                .frame(width: playSize.width > 1 ? playSize.width : nil, height: playSize.height > 1 ? playSize.height : 48)
+                .background(Color.white, in: Capsule())
+                .accessibilityIdentifier("detail-watch-invite")
+            }
+        }
+    }
+
+    /// 「播放」→ @ 输入框
+    private func beginInvite() {
+        guard watchInvite != nil, !inviteOverlay else { return }
+        watchTipCount = 99
+        Haptics.light()
+        inviteOverlay = true
+        withAnimation(.smooth(duration: 0.34)) { inviting = true }
+    }
+
+    /// @ 输入框 → 「播放」。abandon：一个人都没邀请成就收起来了，刚建的房间不要了
+    private func endInvite(abandon: Bool) {
+        heldPlay = false
+        withAnimation(.smooth(duration: 0.3)) {
+            inviting = false
+        } completion: {
+            inviteOverlay = false
+        }
+        if abandon { WatchParty.shared.abandonIfUnused() }
     }
 
     /// 「…」：系统菜单，符号是不带圈的 ellipsis（C11、C15、C45）；底是一层 Liquid Glass，像 tvOS 没聚焦的钮（S17、C35）。
@@ -1807,7 +1862,7 @@ enum DetailText {
 
 
 
-/// 旁白里「播放」钮多一个动作：与好友一起看（长按做不到时用）
+/// 旁白里「播放」钮多一个动作：与好友一起看（长按做不到时用；打开 @ 输入框）
 private struct WatchTogetherAction: ViewModifier {
     let action: (() -> Void)?
 

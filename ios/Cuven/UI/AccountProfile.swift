@@ -13,7 +13,7 @@ import PhotosUI
 
 /// 账户页上打开的弹层
 enum ProfileSheet: String, Identifiable {
-    case avatar, email, rename, faceReset, devices
+    case avatar, email, rename, username, faceReset, devices
     var id: String { rawValue }
 }
 
@@ -191,6 +191,13 @@ struct ProfileCard: View {
                     .accessibilityIdentifier("account-name-edit")
             }
             AccountDivider()
+            // 唯一的用户名（用户要求 2026-12-18）：好友在「与好友一起看」里输 @用户名 邀请你
+            AccountRow(icon: "at", title: "用户名", subtitle: usernameText, subtitleLines: 1) {
+                ProfilePill(title: hasUsername ? "更改" : "设置", label: hasUsername ? "更改用户名" : "设置用户名",
+                            prominent: !hasUsername && !placeholderOnly) { present(.username) }
+                    .accessibilityIdentifier("account-username-edit")
+            }
+            AccountDivider()
             // 地址一行放下，放不下从中间省略（以前在「gmail.」后面折成两行：用户截图）
             AccountRow(icon: "envelope", title: "电子邮件", subtitle: emailText, subtitleLines: 1, subtitleTruncation: .middle) {
                 ProfilePill(title: hasEmail ? "更改" : "设置", label: hasEmail ? "更改电子邮件" : "设置电子邮件",
@@ -207,6 +214,13 @@ struct ProfileCard: View {
     }
 
     private var nameText: String { account.displayName.isEmpty ? "—" : account.displayName }
+
+    private var hasUsername: Bool { !placeholderOnly && !(profile.username ?? "").isEmpty }
+
+    private var usernameText: String {
+        if placeholderOnly { return "—" }
+        return hasUsername ? "@" + (profile.username ?? "") : "未设置，好友可以 @ 你一起看"
+    }
 
     /// 演示数据 / 没登录：「—」；有账户没设：「未设置」
     private var placeholderOnly: Bool { DemoData.enabled || account.session == nil }
@@ -232,6 +246,8 @@ private struct ProfileSkeleton: View {
             row("person.crop.circle", "头像", "更新头像", round: true)
             AccountDivider()
             row("person.text.rectangle", "姓名", "用户名占位")
+            AccountDivider()
+            row("at", "用户名", "@username")
             AccountDivider()
             row("envelope", "电子邮件", "user@example.com")
             AccountDivider()
@@ -536,6 +552,7 @@ struct ProfileSheetView: View {
         case .avatar: AvatarPickerSheet()
         case .email: EmailChangeSheet()
         case .rename: IdentitySheet(mode: .rename)
+        case .username: UsernameSheet()
         case .faceReset: IdentitySheet(mode: .faceReset)
         case .devices: DevicesSheet()
         }
@@ -1724,5 +1741,151 @@ fileprivate func loginBioNoun(_ bioName: String) -> String {
     case "触控 ID": return "指纹"
     case "光学 ID": return "虹膜"
     default: return "面容"
+    }
+}
+
+
+// MARK: - 用户名（与好友一起看：好友输 @用户名 邀请你）
+
+/// 设定唯一的用户名：输着的时候停 0.4 秒就问一下能不能用（格式、保留词、有没有人用了），能用才能点「完成」
+struct UsernameSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var text = ""
+    @State private var check: SecurityAPI.UsernameCheck?
+    @State private var checking = false
+    @State private var saving = false
+    @State private var error: String?
+    @State private var task: Task<Void, Never>?
+    @FocusState private var focused: Bool
+
+    private var profile: ProfileStore { .shared }
+    private var canSave: Bool { !saving && check?.available == true && check?.mine != true && check?.username == text }
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 4) {
+                    Text("@")
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                    TextField("用户名", text: $text)
+                        .font(.title3.weight(.semibold))
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.asciiCapable)
+                        .submitLabel(.done)
+                        .focused($focused)
+                        .onSubmit { Task { await save() } }
+                        .accessibilityLabel("用户名")
+                    statusIcon
+                }
+                .padding(.horizontal, 16)
+                .frame(minHeight: 54)
+                .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                Text(statusLine)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(statusColor)
+                    .frame(minHeight: 18, alignment: .leading)
+                    .animation(.easeOut(duration: 0.15), value: statusLine)
+                Text("好友在「与好友一起看」里输入 @用户名，就能邀请你一起看。3–20 位，以字母开头，可以用字母、数字、下划线和点。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+            }
+            .padding(20)
+            .navigationTitle("用户名")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    if saving {
+                        ProgressView()
+                    } else {
+                        Button("完成") { Task { await save() } }
+                            .disabled(!canSave)
+                    }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        .interactiveDismissDisabled(saving)
+        .onAppear {
+            text = profile.username ?? ""
+            focused = true
+        }
+        .onChange(of: text) { _, v in changed(v) }
+    }
+
+    @ViewBuilder
+    private var statusIcon: some View {
+        if checking {
+            ProgressView()
+        } else if let check, check.username == text, !text.isEmpty {
+            Image(systemName: check.available ? "checkmark.circle.fill" : "xmark.circle.fill")
+                .foregroundStyle(check.available ? .green : .red)
+                .accessibilityHidden(true)
+        }
+    }
+
+    private var statusLine: String {
+        if let error { return error }
+        guard let check, check.username == text, !text.isEmpty else { return "" }
+        if check.mine == true { return "这是你现在的用户名" }
+        return check.available ? "可以使用" : (check.reason ?? "不能使用")
+    }
+
+    private var statusColor: Color {
+        if error != nil { return .red }
+        guard let check, check.username == text else { return .secondary }
+        return check.available ? .green : .red
+    }
+
+    private func changed(_ v: String) {
+        // 只认小写字母、数字、下划线和点；前面的 @ 和空格不要
+        let clean = v.lowercased().replacingOccurrences(of: " ", with: "").replacingOccurrences(of: "^@+", with: "", options: .regularExpression)
+        if clean != v {
+            text = clean
+            return
+        }
+        error = nil
+        task?.cancel()
+        guard !clean.isEmpty else {
+            check = nil
+            checking = false
+            return
+        }
+        checking = true
+        task = Task {
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled else { return }
+            let r = await SecurityAPI.checkUsername(clean)
+            guard !Task.isCancelled, text == clean else { return }
+            checking = false
+            switch r {
+            case .success(let c): check = c
+            case .failure(let f): error = f.message
+            }
+        }
+    }
+
+    private func save() async {
+        guard canSave else { return }
+        saving = true
+        let r = await SecurityAPI.setUsername(text)
+        saving = false
+        switch r {
+        case .success(let u):
+            profile.usernameSaved(u.username)
+            Haptics.success()
+            dismiss()
+        case .failure(let f):
+            error = f.message
+            Haptics.error()
+        }
     }
 }

@@ -5,18 +5,31 @@ import fs from 'node:fs';
 
 const script = fs.readFileSync(process.argv[2], 'utf8');
 const seenUA = [];
-const users = { 'tok-a': { id: 'u1', name: 'Solomon' }, 'tok-b': { id: 'u2', name: '小明' }, 'tok-c': { id: 'u3', name: '小红' } };
+const users = { 'tok-a': { id: 'u1', name: 'Solomon', username: 'solomon', email: 'a@example.com' }, 'tok-b': { id: 'u2', name: '小明', username: 'xiaoming', email: 'b@example.com' }, 'tok-c': { id: 'u3', name: '小红', username: 'xiaohong', email: 'c@example.com' } };
+const invitesSent = [];
 const mf = new Miniflare({
   modules: true,
   script,
   compatibilityDate: '2026-08-01',
-  durableObjects: { WATCH: 'WatchRoom' },
+  durableObjects: { WATCH: 'WatchRoom', INBOX: 'WatchInbox' },
   serviceBindings: {
     SECURITY: async req => {
       seenUA.push(req.headers.get('User-Agent') || '');
       const t = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/, '');
       const u = users[t];
-      return u ? new Response(JSON.stringify({ user: u })) : new Response(JSON.stringify({ error: 'unauthorized' }), { status: 401 });
+      if (!u) return new Response(JSON.stringify({ error: 'unauthorized' }), { status: 401 });
+      const p = new URL(req.url).pathname;
+      if (p === '/v1/watch/invite') {
+        // 账户服务的替身：按用户名或电子邮件认人（真的在 secinv 里测过）
+        const b = await req.json();
+        invitesSent.push(b);
+        const q = String(b.to).replace(/^@+/, '').toLowerCase();
+        const target = Object.values(users).find(x => x.username === q || x.email === q);
+        if (!target) return new Response(JSON.stringify({ error: 'not_found', message: '找不到这个人' }), { status: 404 });
+        if (target.id === u.id) return new Response(JSON.stringify({ error: 'self', message: '不能邀请自己' }), { status: 400 });
+        return new Response(JSON.stringify({ user: { id: target.id, name: target.name, username: target.username }, mailed: true }));
+      }
+      return new Response(JSON.stringify({ user: { id: u.id, name: u.name } }));
     },
   },
 });
@@ -24,6 +37,25 @@ const mf = new Miniflare({
 let pass = 0, fail = 0;
 const ok = (c, m) => { if (c) { pass++; console.log('  ✓', m); } else { fail++; console.log('  ✗', m); } };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+async function connectInbox(tok) {
+  const res = await mf.dispatchFetch('https://watch.cuven.us/v1/inbox/ws', { headers: { Upgrade: 'websocket', Authorization: 'Bearer ' + tok, 'User-Agent': 'Cuven%20max/840 CFNetwork' } });
+  if (res.status !== 101) return { status: res.status };
+  const ws = res.webSocket;
+  const inbox = [];
+  ws.addEventListener('message', e => inbox.push(JSON.parse(e.data)));
+  ws.accept();
+  return { ws, inbox, status: 101, send: o => ws.send(JSON.stringify(o)),
+    async next(t, ms = 2000) {
+      const end = Date.now() + ms;
+      while (Date.now() < end) {
+        const i = inbox.findIndex(m => m.t === t);
+        if (i >= 0) return inbox.splice(i, 1)[0];
+        await sleep(20);
+      }
+      return null;
+    } };
+}
 
 async function connect(code, tok, dev) {
   const res = await mf.dispatchFetch(`https://watch.cuven.us/v1/rooms/${code}/ws${dev ? '?d=' + dev : ''}`, { headers: { Upgrade: 'websocket', Authorization: 'Bearer ' + tok, 'User-Agent': 'Cuven%20max/836 CFNetwork/3826 Darwin/25.0.0' } });
@@ -205,6 +237,53 @@ r = await mf.dispatchFetch(`https://watch.cuven.us/v1/rooms/${code}`, { headers:
 ok(r.status === 410, '结束以后：房间信息说已经结束');
 const late = await connect(code, 'tok-c');
 ok(late.status === 410, '结束以后不能再加入');
+
+console.log('■ @ 邀请：认人、记进房间、推到对方的收件箱');
+r = await mf.dispatchFetch('https://watch.cuven.us/v1/rooms', { method: 'POST', headers: { Authorization: 'Bearer tok-a' }, body: JSON.stringify({ media }) });
+const code3 = (await r.json()).code;
+const H = await connect(code3, 'tok-a');
+H.send({ t: 'hello', avatar: 'QUJD' });
+await H.next('welcome');
+const inboxC = await connectInbox('tok-c');
+const first = await inboxC.next('invites');
+ok(inboxC.status === 101 && first && Array.isArray(first.list) && first.list.length === 0, '小红的收件箱连上：现在没有邀请');
+inboxC.ws.send('{"t":"ping"}');
+ok(!!(await inboxC.next('pong')), '收件箱心跳：运行时直接回 pong');
+const inv = async (tok, to) => { const res = await mf.dispatchFetch(`https://watch.cuven.us/v1/rooms/${code3}/invite`, { method: 'POST', headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' }, body: JSON.stringify({ to }) }); return { status: res.status, j: await res.json() }; };
+let iv = await inv('tok-a', '@XiaoHong');
+ok(iv.status === 200 && iv.j.user.id === 'u3' && iv.j.user.name === '小红' && iv.j.mailed === true && iv.j.online === true, 'Solomon @XiaoHong：认出小红、发了邮件、她在线', JSON.stringify(iv.j));
+ok(invitesSent.length && invitesSent[invitesSent.length - 1].code === code3 && invitesSent[invitesSent.length - 1].title === media.title, '账户服务收到的是这个房间的房间码和片名（不是客户端随便填的）');
+let card = await inboxC.next('invite');
+ok(card && card.invite.code === code3 && card.invite.from.name === 'Solomon' && card.invite.from.avatar === 'QUJD' && card.invite.media.title === media.title && card.invite.expires > Date.now(), '小红马上收到邀请：谁、哪部片、头像、有效期', JSON.stringify(card));
+let ev2 = await H.next('invited');
+ok(ev2 && ev2.member.uid === 'u3' && ev2.member.name === '小红' && ev2.by.name === 'Solomon', '房间里看到「已邀请 小红」');
+iv = await inv('tok-a', '@nobody_here');
+ok(iv.status === 404 && iv.j.message === '找不到这个人', '没有这个人：说找不到');
+iv = await inv('tok-a', 'a@example.com');
+ok(iv.status === 400 && iv.j.error === 'self', '邀请自己：不行');
+iv = await inv('tok-b', '@xiaohong');
+ok(iv.status === 403 && iv.j.error === 'not_member', '不在房间里的人不能从这个房间邀请别人');
+const inboxC2 = await connectInbox('tok-c');
+const later = await inboxC2.next('invites');
+ok(later && later.list.length === 1 && later.list[0].code === code3, '小红另一台设备后连上：补上这条邀请');
+const G = await connect(code3, 'tok-b');
+G.send({ t: 'hello' });
+let wg = await G.next('welcome');
+ok(wg && wg.invited.length === 1 && wg.invited[0].uid === 'u3', '后进来的人看到「已邀请 小红、等待加入」');
+const Cm = await connect(code3, 'tok-c');
+Cm.send({ t: 'hello' });
+await Cm.next('welcome');
+const G2 = await connect(code3, 'tok-b', 'dev-xm-0000-2');
+G2.send({ t: 'hello' });
+wg = await G2.next('welcome');
+ok(wg && wg.invited.length === 0, '小红进来了：不再算「等待加入」');
+inboxC.send({ t: 'dismiss', code: code3 });
+const rm1 = await inboxC.next('removed'), rm2 = await inboxC2.next('removed');
+ok(rm1 && rm2 && rm1.code === code3, '小红点了加入：她所有设备上的这条邀请都收起来');
+const inboxC3 = await connectInbox('tok-c');
+const after = await inboxC3.next('invites');
+ok(after && after.list.length === 0, '再连上：收件箱空了');
+for (const c of [H, G, Cm, G2]) c.send({ t: 'bye' });
 
 console.log('■ 满员');
 r = await mf.dispatchFetch('https://watch.cuven.us/v1/rooms', { method: 'POST', headers: { Authorization: 'Bearer tok-a' }, body: JSON.stringify({ media }) });

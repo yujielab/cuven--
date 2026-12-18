@@ -301,6 +301,10 @@ struct RootView: View {
         }
         // 头像预先存在本机（用户要求）：一启动、一登录就在后台拉好存上，回到前台再看一眼有没有换（同一张 10 分钟内不重拉）
         .task(id: account.session?.key) { await account.refreshAvatar() }
+        // 与好友一起看的收件箱：前台时连着，别人 @ 你就从顶上弹出邀请（WatchInvite.swift）
+        .task(id: account.session?.key) {
+            if account.session != nil { WatchInboxStore.shared.start(model: model) } else { WatchInboxStore.shared.stop() }
+        }
         // 请求添加的进度：登录了就开始轮询（换账户、退出登录时换掉）。按账户编号认人（姓名可以重名、可以改）
         .task(id: account.session?.key) {
             // 有请求刚发行：刷新片库，详情页的「立即播放」马上找得到这部

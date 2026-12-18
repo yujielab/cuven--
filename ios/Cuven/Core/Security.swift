@@ -27,6 +27,8 @@ enum SecurityAPI {
         var avatar: String?
         /// 能不能用诊断（只有 GET /v1/me 带；控制台「诊断」里填的账户是 true）
         var diagnostics: Bool? = nil
+        /// 唯一的用户名（存小写；好友在「与好友一起看」里 @ 它邀请你）。没设是 nil
+        var username: String? = nil
     }
 
     /// 登录成功（密码、验证码、重设密码、光学配对、换令牌）回的那一套
@@ -229,6 +231,47 @@ enum SecurityAPI {
     static func me() async -> Result<User, Failure> {
         struct R: Decodable { var user: User }
         return await authedJSON("GET", "/v1/me", as: R.self).map(\.user)
+    }
+
+    // MARK: 用户名、找人（与好友一起看：@ 用户名或电子邮件邀请）
+
+    /// 找到的人：编号、姓名、用户名
+    struct Person: Decodable, Equatable, Sendable {
+        var id: String
+        var name: String
+        var username: String?
+    }
+
+    struct PersonFound: Decodable, Sendable {
+        var user: Person
+        var isSelf: Bool?
+        enum CodingKeys: String, CodingKey { case user, isSelf = "self" }
+    }
+
+    /// 按用户名（可以带 @）或电子邮件找一个人（输入时预览用）：找不到是 404
+    static func findPerson(_ q: String) async -> Result<PersonFound, Failure> {
+        await authedJSON("POST", "/v1/people/find", ["q": q], as: PersonFound.self)
+    }
+
+    struct UsernameCheck: Decodable, Sendable {
+        var username: String
+        var available: Bool
+        var reason: String?
+        var mine: Bool?
+    }
+
+    /// 这个用户名能不能用（格式、保留词、有没有人用了）
+    static func checkUsername(_ u: String) async -> Result<UsernameCheck, Failure> {
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: "&+=?#@")
+        let q = u.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
+        return await authedJSON("GET", "/v1/me/username?u=\(q)", as: UsernameCheck.self)
+    }
+
+    /// 设定用户名（空字符串 = 不要了）
+    static func setUsername(_ u: String) async -> Result<User, Failure> {
+        struct R: Decodable { var user: User }
+        return await authedJSON("PATCH", "/v1/me", ["username": u], as: R.self).map(\.user)
     }
 
     static func rename(_ name: String) async -> Result<User, Failure> {

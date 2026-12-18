@@ -49,6 +49,13 @@ final class WatchParty {
         var away = false
     }
 
+    /// 邀请了、还没进来的人（按账户）
+    struct Invitee: Identifiable, Equatable {
+        let id: String
+        var name: String
+        var username: String?
+    }
+
     struct Message: Identifiable, Equatable {
         let id: String
         let fromID: String
@@ -120,6 +127,8 @@ final class WatchParty {
     /// 自己的账户（发起人按账户认：发起人的哪台设备都能结束）
     private(set) var meUID: String?
     private(set) var members: [Member] = []
+    /// 邀请了、还没进来的人（等候室里「等待加入」）
+    private(set) var invited: [Invitee] = []
     private(set) var messages: [Message] = []
     private(set) var state = PlayState()
     private(set) var started = false
@@ -195,40 +204,77 @@ final class WatchParty {
 
     // MARK: 建房 / 加入 / 离开
 
-    /// 详情页长按「播放」：建一个房间，打开等候室（邀请、等人、开始播放）
-    func host(_ req: PlayRequest, poster: URL?, model: AppModel) {
-        if DemoData.enabled { return }
-        if inRoom, media?.path == req.path {
-            if phase != .watching { WatchLobby.present() }
-            return
+    /// 详情页按住「播放」、在 @ 输入框里发出邀请（用户要求 2026-12-18）：还没有这部片的房间就先悄悄建一个（不弹等候室），
+    /// 再按用户名或电子邮件邀请；邀请成了打开等候室（看着谁进来、一起开始）。不成返回说给人听的一句（输入框里抖一下、显示它）
+    func hostAndInvite(_ req: PlayRequest, poster: URL?, model: AppModel, to: String) async -> String? {
+        if DemoData.enabled { return "演示模式下不能一起看。" }
+        if !(inRoom && phase != .watching && media?.path == req.path && code != nil) {
+            installObservers()
+            leaveQuietly()
+            self.model = model
+            ownRequest = req
+            phase = .joining
+            lastError = nil
+            media = Media(path: req.path, title: req.title, poster: poster?.absoluteString ?? req.artwork, subtitle: req.subtitle,
+                          kind: req.seriesPath == nil ? "movie" : "episode", seriesPath: req.seriesPath, episode: req.episode)
+            if let e = await createRoom() { return e }
         }
-        installObservers()
-        leaveQuietly()
-        self.model = model
-        ownRequest = req
-        phase = .joining
-        lastError = nil
-        media = Media(path: req.path, title: req.title, poster: poster?.absoluteString ?? req.artwork, subtitle: req.subtitle,
-                      kind: req.seriesPath == nil ? "movie" : "episode", seriesPath: req.seriesPath, episode: req.episode)
+        if let e = await invite(to) { return e }
         WatchLobby.present()
-        Task { await createRoom() }
+        return nil
     }
 
-    private func createRoom() async {
-        guard let m = media else { return }
+    /// 建房（不弹等候室）：成了返回 nil
+    private func createRoom() async -> String? {
+        guard let m = media else { return WatchError.network.errorDescription }
         do {
             let data = try await call("POST", "v1/rooms", body: ["media": Self.json(m)])
-            guard phase == .joining, code == nil, media?.path == m.path else { return }
+            guard phase == .joining, code == nil, media?.path == m.path else { return "已取消。" }
             guard let o = try JSONSerialization.jsonObject(with: data) as? [String: Any], let c = o["code"] as? String else { throw WatchError.network }
             code = c
             connect()
+            return nil
         } catch {
-            guard phase == .joining, code == nil else { return }
-            phase = .idle
-            media = nil
-            ownRequest = nil
-            lastError = (error as? WatchError)?.errorDescription ?? WatchError.network.errorDescription
+            if phase == .joining, code == nil { teardown() }
+            return (error as? WatchError)?.errorDescription ?? WatchError.network.errorDescription
         }
+    }
+
+    /// @ 邀请一个人（用户名或电子邮件，前面的 @ 可带可不带）：账户服务认人、发邀请邮件，对方 App 开着就马上弹出。
+    /// 成了返回 nil（这个人进「等待加入」），不成返回说给人听的一句（找不到这个人、不能邀请自己……）
+    func invite(_ to: String) async -> String? {
+        guard let code else { return "还没有房间。" }
+        let q = to.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.replacingOccurrences(of: "@", with: "").isEmpty else { return "输入对方的用户名或电子邮件。" }
+        let (status, data) = await callRaw("POST", "v1/rooms/\(code)/invite", body: ["to": q.hasPrefix("@") ? q : "@" + q])
+        let o = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        switch status {
+        case 200..<300:
+            if let u = o?["user"] as? [String: Any], let inv = Self.invitee(from: u) { addInvited(inv) }
+            return nil
+        case 0: return WatchError.network.errorDescription
+        case 401: return WatchError.signedOut.errorDescription
+        default: return (o?["message"] as? String) ?? "邀请没有发出去，请稍后再试。"
+        }
+    }
+
+    private func addInvited(_ inv: Invitee) {
+        guard !members.contains(where: { $0.uid == inv.id }) else { return }
+        if let i = invited.firstIndex(where: { $0.id == inv.id }) { invited[i] = inv } else { invited.append(inv) }
+    }
+
+    /// 详情页的 @ 输入框收起来了、一个人都没邀请成：刚建的房间不要了（悄悄结束）
+    func abandonIfUnused() {
+        guard inRoom, phase != .watching, ownRequest != nil, invited.isEmpty, members.count <= 1, !WatchLobby.isShowing else { return }
+        sendJSON(["t": "end"])
+        teardown()
+    }
+
+    /// 邀请弹窗上点了「加入」：直接进房间（等候室里等大家，或者跟上已经在放的）
+    func joinFromInvite(code c: String, model: AppModel) {
+        if DemoData.enabled { return }
+        join(code: c, model: model)
+        WatchLobby.present()
     }
 
     /// 邀请链接：先打开等候室，看看是什么房间，再点「加入」
@@ -343,6 +389,7 @@ final class WatchParty {
         meID = nil
         meUID = nil
         members = []
+        invited = []
         messages = []
         state = PlayState()
         started = false
@@ -398,6 +445,29 @@ final class WatchParty {
         let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
         if (200..<300).contains(status) { return data }
         throw Self.error(status: status, data: data)
+    }
+
+    /// 同上，不抛错：状态码和原样的回复（@ 邀请要用账户服务自己的那句「找不到这个人」）
+    private func callRaw(_ method: String, _ path: String, body: [String: Any]? = nil) async -> (Int, Data?) {
+        let token: String
+        switch await TokenBroker.shared.token() {
+        case .success(let t): token = t
+        case .failure: return (401, nil)
+        }
+        var r = URLRequest(url: Self.base.appendingPathComponent(path))
+        r.httpMethod = method
+        r.timeoutInterval = 20
+        r.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        if let body {
+            r.httpBody = try? JSONSerialization.data(withJSONObject: body)
+            r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
+        do {
+            let (data, resp) = try await session.data(for: r)
+            return ((resp as? HTTPURLResponse)?.statusCode ?? 0, data)
+        } catch {
+            return (0, nil)
+        }
     }
 
     private static func error(status: Int, data: Data?) -> WatchError {
@@ -547,6 +617,8 @@ final class WatchParty {
                 if let m = Self.media(from: room["media"] as? [String: Any]) { media = m }
             }
             members = (o["members"] as? [[String: Any]] ?? []).map { Self.member(from: $0) }
+            let present = Set(members.map(\.uid))
+            invited = (o["invited"] as? [[String: Any]] ?? []).compactMap { Self.invitee(from: $0) }.filter { !present.contains($0.id) }
             messages = (o["chat"] as? [[String: Any]] ?? []).compactMap { Self.message(from: $0) }
             if let s = (o["s"] as? NSNumber)?.doubleValue { offsetMS = s - Self.nowMS() }
             state = Self.state(from: o["state"] as? [String: Any])
@@ -597,6 +669,7 @@ final class WatchParty {
                 } else {
                     members.append(m)
                 }
+                invited.removeAll { $0.id == m.uid }
                 if ev == "join" {
                     toast("\(name) 加入了", member: id)
                     Haptics.light()
@@ -615,6 +688,13 @@ final class WatchParty {
                 break
             }
             WatchOverlay.shared.update()
+        case "invited":
+            guard let d = o["member"] as? [String: Any], let inv = Self.invitee(from: d) else { return }
+            addInvited(inv)
+            let by = o["by"] as? [String: Any]
+            if let byID = by?["id"] as? String, byID != meUID, let byName = by?["name"] as? String {
+                toast("\(byName) 邀请了 \(inv.name)")
+            }
         case "chat":
             guard let m = Self.message(from: o["msg"] as? [String: Any]) else { return }
             if !messages.contains(where: { $0.id == m.id }) { messages.append(m) }
@@ -1007,6 +1087,11 @@ final class WatchParty {
         m.buffering = d["buffering"] as? Bool ?? false
         m.away = d["away"] as? Bool ?? false
         return m
+    }
+
+    private static func invitee(from d: [String: Any]) -> Invitee? {
+        guard let id = (d["uid"] as? String) ?? (d["id"] as? String) else { return nil }
+        return Invitee(id: id, name: d["name"] as? String ?? "朋友", username: d["username"] as? String)
     }
 
     private static func message(from d: [String: Any]?) -> Message? {
