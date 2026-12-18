@@ -1180,6 +1180,8 @@ struct ParallaxMovieScreen: View {
                 .lineLimit(1)
                 .layoutPriority(-1)
             Spacer()
+            // 一起看时：系统控件这会儿不在，「一起看」按钮在这一排（不在一起看时不出现）
+            WatchPartyControl()
             // 「全屏」铺满屏幕 / 收回整幅（用户要求「允许在舒适光学时全屏」）
             Button {
                 // 动画只给图标换形用（画面那一层是 UIKit，不跟着 SwiftUI 的动画走）

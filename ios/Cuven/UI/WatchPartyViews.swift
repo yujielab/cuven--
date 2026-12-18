@@ -11,6 +11,7 @@ import UIKit
 // · 播放器上那一层（WatchOverlay）：单独一个透明窗口，只有胶囊和面板接手势，别的地方点下去还是播放器的。
 //   顶上正中一颗胶囊（头像叠在一起、人数、聊天未读），一会儿没动静就变淡；下面是「某某暂停了」这类提示条、「等待 某某…」。
 //   打开面板的是系统控件那一排里、3D 按钮旁边的「一起看」按钮（WatchChromeButton，用户要求做成系统播放控件）；
+//   3D 打开、半折时系统控件不在，同样的按钮在 3D 顶上那一排、半折面板标签那一排（WatchPartyControl）；
 //   面板（横着在右边，竖着在下半屏）：@ 邀请、谁在、聊天、离开 / 结束。画中画时不显示。
 
 // MARK: 邀请链接
@@ -954,6 +955,50 @@ struct WatchChatBubble: View {
             if !mine { Spacer(minLength: 36) }
         }
         .accessibilityElement(children: .combine)
+    }
+}
+
+// MARK: 自己画控件的地方（3D 画面顶上那一排、半折面板标签那一排）用的「一起看」按钮
+//
+// 系统控件那一排用的是下面的 WatchChromeButton；3D 打开、半折时系统控件不在，按钮就在这两处的控件里，
+// 和旁边的玻璃键一样高。不在一起看时不出现
+
+struct WatchPartyControl: View {
+    var height: CGFloat = 44
+    private var party: WatchParty { WatchParty.shared }
+
+    var body: some View {
+        if party.phase == .watching {
+            let count = max(1, party.members.count)
+            let unread = party.unread > 0
+            Button {
+                Haptics.selection()
+                party.panelOpen.toggle()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "person.2.fill")
+                    Text("\(count)")
+                        .monospacedDigit()
+                }
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 14)
+                .frame(height: height)
+                .overlay(alignment: .topTrailing) {
+                    if unread {
+                        Circle()
+                            .fill(.red)
+                            .frame(width: 10, height: 10)
+                            .offset(x: -3, y: 3)
+                    }
+                }
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .glassEffect(.regular.interactive(), in: Capsule())
+            .accessibilityLabel("一起看，\(count) 人" + (unread ? "，有新消息" : ""))
+            .accessibilityHint("打开一起看：邀请、成员、聊天")
+        }
     }
 }
 
