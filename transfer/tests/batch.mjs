@@ -203,7 +203,7 @@ world();
 /* ping：caps + 剧集区名字 */
 reset();
 let [s, j] = await call('ping');
-ok(s === 200 && same(j.caps, ['sub', 'batch']) && j.tv === 'ram2' && /911/.test(j.core), 'ping 回 caps 和剧集区', j);
+ok(s === 200 && same(j.caps, ['sub', 'batch']) && j.tv === 'ram2' && /912/.test(j.core), 'ping 回 caps 和剧集区', j);
 
 /* ══ batch-copy ══ */
 const BATCH = [
@@ -939,7 +939,7 @@ RUNNING_IDS = false; FLAP = new Set();
 globalThis.fetch = plain911;
 
 const v = await worker.fetch(new Request('https://transfer.cuven.us/version'), env);
-ok(/911/.test(await v.text()), '版本号 911');
+ok(/912/.test(await v.text()), '版本号 912');
 
 console.log(`\n传输 Worker 910 批量 + 911 加固：${pass} 项通过，${fail} 项失败`);
 process.exit(fail ? 1 : 0);

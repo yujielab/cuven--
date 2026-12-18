@@ -1,10 +1,10 @@
 # Cuven Transfer Worker（transfer.cuven.us）
 
-当前版本 **911**（版本号 `Cuven Bangkok 911 / (S)`）。线上跑的是哪一版，浏览器打开 `https://transfer.cuven.us/version` 就能看到，不经过页面脚本。
+当前版本 **912**（版本号 `Cuven Bangkok 912 / (S)`）。线上跑的是哪一版，浏览器打开 `https://transfer.cuven.us/version` 就能看到，不经过页面脚本。
 
 PikPak → Dropbox 的传输面板，加上给[请求添加 Worker](../request/README.md) 用的服务端接口。代码见 [`worker.js`](worker.js)。
 
-- 单文件、零绑定：Cloudflare 面板 → Workers → 创建 → 粘贴 `worker.js` → 部署。不需要 wrangler.toml、Durable Object 迁移或 D1。
+- 单文件：Cloudflare 面板 → Workers → 创建 → 粘贴 `worker.js` → 部署。不需要 wrangler.toml、Durable Object 迁移或 D1。912 起可以绑一个 KV（`CFG`），让账户控制台编辑传输设置（见「传输设置（912）」）；不绑照旧只读变量。
 - 面板（`GET /`）在浏览器里通过 Worker 调 VPS 上的 rclone rc（`POST /api/rc`），负责部署、传输、配置。
 - 请求添加用 `/api/link/*`，在服务端自己调 rclone，没人开着面板也能把一部片走完。
 - 每个版本改了什么，写在 `worker.js` 开头的注释里（v4 → v11.48 是面板，826s → 906 是面板的后续轮次，907 → 911 是 `/api/link/*`）。
@@ -40,6 +40,19 @@ PikPak → Dropbox 的传输面板，加上给[请求添加 Worker](../request/R
 面板自己连 VPS 用的端口、用户、密码写死在 `worker.js` 里（`const FIX`），页面上只剩「地址」一个要填。改了 rclone 的密码，要同时改这里和 `VPS_PASS`。
 这是公开仓库：新密码只写进部署的那一份，不要提交回来。
 
+## 传输设置（912）
+
+用户要求「允许编辑和填写传输系统设置」：账户控制台「服务 › 传输」里能改 `/api/link/*` 用的那些设置，不用再去 Cloudflare 后台改变量。
+
+- 存在 KV 绑定 `CFG` 的 `tf:cfg` 里，有哪项就盖过同名变量：地址 `VPS_HOST`、备用入口 `VPS_ALT`、端口 `VPS_PORT`、用户名 `VPS_USER`、密码 `VPS_PASS`、
+  三个远端 `RC_WEBDAV` / `RC_PIKPAK` / `RC_DROPBOX`、落点 `AUTO_DIR`、剧集区 `AUTO_TV_DIR`。没存的照旧读变量、再用默认值。
+- 密码用 `LINK_KEY` 派生的密钥 AES-GCM 加密存；回包只说设没设。换了 `LINK_KEY` 解不开：当没设、回到 `VPS_PASS`。
+- 每个 isolate 30 秒读一次 KV（`/api/link/*` 一进门读），改了最多 30 秒生效。
+- `POST /api/link/config`：`{}` 看现在的设置（每项写着来源 `console` / `env` / `default`）；`{ set: {...} }` 逐项校验后存、马上用新设置连一次 rclone（回 `ping`）；
+  `{ reset: true }` 清掉、回到变量。没绑 `CFG` 时改不了（409）。地址不许是内网 / 保留地址，端口只能是 Worker 能出站的那几个，远端要写成「名字:」，剧集区只能是一层名字。
+- `POST /api/link/stats`：rclone 的 `core/stats` 和 `job/list`，控制台看实时速度、作业列表用（用这里的设置连 VPS，控制台不用知道 VPS 密码）。
+- 面板（`GET /` 和 `/api/rc`）不受影响：面板连 VPS 用的还是页面上填的地址和代码里的 `FIX`。
+
 ## `/api/link/*`
 
 都是 POST JSON，口令放在 `x-cuven-link` 请求头里。所有名字都只能是一层：不许有斜杠，不许有 `..`。
@@ -54,6 +67,8 @@ PikPak → Dropbox 的传输面板，加上给[请求添加 Worker](../request/R
 | 接口 | 做什么 |
 | --- | --- |
 | `ping` | 能不能连上 VPS（回 rclone 版本 `version`、这个 Worker 的版本 `core`）。910 起多回 `caps: ['sub', 'batch']` 和 `tv`（剧集区的名字） |
+| `config {}` / `config { set }` / `config { reset }` | 912：看 / 改 / 清掉传输设置，见上面「传输设置（912）」 |
+| `stats` | 912：rclone 的 `core/stats` + `job/list` |
 | `organize { dir }` | 删剧集文件夹里的广告文件（进 PikPak 回收站）。911 起一次最多删 40 个，多回 `left`（还剩几个没删），见「911 加固」 |
 | `check { dir, total? }` | 整季完整性：ok / short / unsure / busy / skip / nonvid / bare |
 | `rename { dir, sub?, to?, tpl?, lang?, grp? }` | 按发行命名改文件夹名（`sync/move`，异步），回 `{ name, jobid, sub }`。`to` 是改完放在哪个区（不给 = 和 `sub` 一样）。上一次其实已经挪完的，回 `{ name, jobid, sub, done: 1 }`，见下面 |

@@ -2377,7 +2377,7 @@ function isBlockedHost(host) {
 /* 版本标识单一来源。核心名与编号分开存，是因为编号每次都动、名字不动；
    拼好的 VER 同时供 /version、关于卡、window.Cuven 三处消费，不会走散。 */
 const CORE  = 'Cuven Bangkok';
-const BUILD = '911 / (S)';
+const BUILD = '912 / (S)';
 const VER   = CORE + ' ' + BUILD;
 
 export default {
@@ -13629,21 +13629,103 @@ const LINK_RC = new Set([
   'sync/copy', 'sync/move'
 ]);
 
-const linkCfg = env => ({
-  host: String(env.VPS_HOST || 'vps2.cuven.us').trim(),
-  /* [908] 同一台 VPS 的备用入口（可选）：比如一个不走 Cloudflare 代理的灰云子域名，或者 VPS 的 IP。
-     主入口回 52x / 连不上时，重试轮流走它 */
-  alt: String(env.VPS_ALT || '').trim(),
-  port: parseInt(env.VPS_PORT || '8080', 10),
-  user: String(env.VPS_USER || 'admin'),
-  pass: String(env.VPS_PASS || ''),
-  webdav: String(env.RC_WEBDAV || 'webdav:'),
-  pikpak: String(env.RC_PIKPAK || 'pikpak:'),
-  dropbox: String(env.RC_DROPBOX || 'dropbox:'),
-  auto: String(env.AUTO_DIR || 'auto').replace(/^\/+|\/+$/g, ''),
-  /* [910] 剧集区：auto 下面固定的一层名字（PikPak、Dropbox 两边一样），不收路径 */
-  tv: linkName(env.AUTO_TV_DIR) || 'ram2'
-});
+/* [912] 传输设置可以从账户控制台编辑 / 填写（用户要求 2026-12-18「允许编辑和填写传输系统设置」）：
+   KV 绑定 CFG 的 tf:cfg 存一份覆盖，有哪项就盖过同名变量（VPS_HOST、VPS_ALT、VPS_PORT、VPS_USER、VPS_PASS、RC_WEBDAV、RC_PIKPAK、RC_DROPBOX、
+   AUTO_DIR、AUTO_TV_DIR），没有的照 911 读变量、再用默认值。密码用 LINK_KEY 派生的密钥 AES-GCM 加密，回包只说设没设。
+   每个 isolate 30 秒读一次 KV（/api/link/* 一进门读，linkCfg 还是同步的）。改了 LINK_KEY 解不开存的密码：当没设，回到 VPS_PASS。 */
+const TF_CFG_KEY = 'tf:cfg';
+const TF_CFG_FIELDS = { host: 'VPS_HOST', alt: 'VPS_ALT', port: 'VPS_PORT', user: 'VPS_USER', pass: 'VPS_PASS', webdav: 'RC_WEBDAV',
+                        pikpak: 'RC_PIKPAK', dropbox: 'RC_DROPBOX', auto: 'AUTO_DIR', tv: 'AUTO_TV_DIR' };
+let TF_CFG = { at: 0, v: null, k: null };      // k：读的时候用的 LINK_KEY（换了口令就重读）
+const tfB64 = u8 => { let s = ''; for (const b of u8) s += String.fromCharCode(b); return btoa(s); };
+const tfUnb64 = s => Uint8Array.from(atob(String(s)), c => c.charCodeAt(0));
+async function tfCfgKey(env) {
+  const h = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('cuven-transfer-cfg:' + String(env.LINK_KEY || '')));
+  return crypto.subtle.importKey('raw', h, 'AES-GCM', false, ['encrypt', 'decrypt']);
+}
+/** 读 KV 里的覆盖（解开密码）；没绑 CFG、没存过、读不了都当没有 */
+async function tfCfgLoad(env, fresh) {
+  if (!env.CFG) { TF_CFG = { at: Date.now(), v: null, k: env.LINK_KEY }; return null; }
+  if (!fresh && TF_CFG.at && TF_CFG.k === env.LINK_KEY && Date.now() - TF_CFG.at < 30000) return TF_CFG.v;
+  let v = null;
+  try {
+    const raw = await env.CFG.get(TF_CFG_KEY);
+    const o = raw ? JSON.parse(raw) : null;
+    if (o && typeof o === 'object') {
+      v = {};
+      for (const k of Object.keys(TF_CFG_FIELDS)) if (k !== 'pass' && o[k] != null) v[k] = o[k];
+      if (o.iv && o.ct) {
+        try { v.pass = new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: tfUnb64(o.iv) }, await tfCfgKey(env), tfUnb64(o.ct))); }
+        catch (e) { /* 改了 LINK_KEY：密码当没设，回到 VPS_PASS */ }
+      }
+    }
+  } catch (e) { v = null; }
+  TF_CFG = { at: Date.now(), v, k: env.LINK_KEY };
+  return v;
+}
+const linkCfg = env => {
+  const o = TF_CFG.v || {};
+  const pick = (k, d) => (o[k] != null ? o[k] : (env[TF_CFG_FIELDS[k]] != null && env[TF_CFG_FIELDS[k]] !== '' ? env[TF_CFG_FIELDS[k]] : d));
+  return {
+    host: String(pick('host', 'vps2.cuven.us')).trim(),
+    /* [908] 同一台 VPS 的备用入口（可选）：比如一个不走 Cloudflare 代理的灰云子域名，或者 VPS 的 IP。
+       主入口回 52x / 连不上时，重试轮流走它 */
+    alt: String(pick('alt', '')).trim(),
+    port: parseInt(pick('port', '8080'), 10),
+    user: String(pick('user', 'admin')),
+    pass: String(pick('pass', '')),
+    webdav: String(pick('webdav', 'webdav:')),
+    pikpak: String(pick('pikpak', 'pikpak:')),
+    dropbox: String(pick('dropbox', 'dropbox:')),
+    auto: String(pick('auto', 'auto')).replace(/^\/+|\/+$/g, ''),
+    /* [910] 剧集区：auto 下面固定的一层名字（PikPak、Dropbox 两边一样），不收路径 */
+    tv: linkName(pick('tv', '')) || 'ram2'
+  };
+};
+/** 每一项是哪里来的：console = 控制台设的（KV）、env = Worker 变量、default = 默认值 */
+function tfCfgSrc(env) {
+  const o = TF_CFG.v || {}, out = {};
+  for (const [k, e] of Object.entries(TF_CFG_FIELDS)) out[k] = o[k] != null ? 'console' : (env[e] != null && env[e] !== '' ? 'env' : 'default');
+  return out;
+}
+/** 控制台填的一组设置：逐项校验，回 [清洗过的, 出错的说明] */
+function tfCfgClean(set, cur) {
+  const out = {}, bad = [];
+  const host = v => /^[a-zA-Z0-9.\-]{1,253}$/.test(v) && !isBlockedHost(v);
+  const remote = v => /^[A-Za-z0-9_\-]{1,40}:$/.test(v);
+  for (const [k, raw] of Object.entries(set || {})) {
+    if (!Object.hasOwn(TF_CFG_FIELDS, k) || raw == null) continue;
+    const v = String(raw).trim();
+    if (k === 'pass') { if (v) { if (v.length > 200) bad.push('密码太长'); else out.pass = String(raw); } continue; }
+    if (k === 'host') { if (host(v)) out.host = v; else bad.push('VPS 地址只能是域名或公网 IP，不带 http:// 和端口'); }
+    else if (k === 'alt') { if (!v || host(v)) out.alt = v; else bad.push('备用入口只能是域名或公网 IP（不要就留空）'); }
+    else if (k === 'port') { const n = parseInt(v, 10); if (ALLOWED_PORTS.has(n)) out.port = String(n); else bad.push('端口必须是 80 / 8080 / 8880 / 2052 / 2082 / 2086 / 2095 之一（Cloudflare Worker 出站限制）'); }
+    else if (k === 'user') { if (v && v.length <= 64 && !v.includes(':')) out.user = v; else bad.push('用户名 1–64 个字符，不能有冒号'); }
+    else if (k === 'webdav' || k === 'pikpak' || k === 'dropbox') { if (remote(v)) out[k] = v; else bad.push(k + ' 远端要写成「名字:」，比如 ' + k + ':'); }
+    else if (k === 'auto') { if (v && v.length <= 80 && !/(^|\/)\.\.(\/|$)|[:\\]/.test(v)) out.auto = v.replace(/^\/+|\/+$/g, ''); else bad.push('落点文件夹不对（不能有 .. 和冒号）'); }
+    else if (k === 'tv') { const n = linkName(v); if (n) out.tv = n; else bad.push('剧集区只能是一层名字（不能有斜杠、..）'); }
+  }
+  return [out, bad];
+}
+async function tfCfgSave(env, set) {
+  const raw = await env.CFG.get(TF_CFG_KEY);
+  const prev = raw ? JSON.parse(raw) : {};
+  const next = { ...prev, at: Date.now() };
+  for (const k of Object.keys(TF_CFG_FIELDS)) if (k !== 'pass' && set[k] != null) next[k] = set[k];
+  if (set.pass) {
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    next.iv = tfB64(iv);
+    next.ct = tfB64(new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await tfCfgKey(env), new TextEncoder().encode(set.pass))));
+  }
+  await env.CFG.put(TF_CFG_KEY, JSON.stringify(next));
+  TF_CFG = { at: 0, v: null, k: null };
+}
+/** 回给控制台看的设置：密码只说设没设 */
+function tfCfgView(env) {
+  const c = linkCfg(env);
+  return { host: c.host, alt: c.alt, port: c.port, user: c.user, pass: !!c.pass, webdav: c.webdav, pikpak: c.pikpak, dropbox: c.dropbox,
+           auto: c.auto, tv: c.tv, src: tfCfgSrc(env), store: !!env.CFG, ports: [...ALLOWED_PORTS] };
+}
 
 /* [911] rclone 回 5xx 时，哪些消息算「后端暂时不行」（回 502，算 VPS / 网盘抖了）。只认整词和带前缀的状态码：
    光秃秃的 429 / 503 / EOF / tls 会撞上文件名、路径里的数字和字母 */
@@ -13999,6 +14081,8 @@ async function linkApi(request, env, p) {
   let b = {};
   try { b = await request.json(); } catch (e) { return json({ error: '请求体不是 JSON' }, 400); }
   if (!b || typeof b !== 'object') b = {};
+  /* [912] 控制台编辑的设置（KV 覆盖）先读进来：这里的 c 和下面每一次 linkRc 用的 linkCfg 都按它 */
+  await tfCfgLoad(env);
   const c = linkCfg(env);
   const fail = (r) => json({ error: r.error || '出错了' }, r.status || 502);
   /* [910] 路径只从这里拼：remote + auto + [/sub] + [/name]。sub 为空时和 909 一个字节都不差 */
@@ -14006,6 +14090,26 @@ async function linkApi(request, env, p) {
   const dirOf = sub => [c.auto, sub].filter(Boolean).join('/');
   const gone = r => !!(r.rc && /not found|doesn't exist/i.test(r.error || ''));
   try {
+    if (p === '/api/link/config') {
+      if (b.set || b.reset) {
+        if (!env.CFG) return json({ error: '这个传输 Worker 还没绑 KV（CFG）：设置只能看不能改' }, 409);
+        if (b.reset) { await env.CFG.delete(TF_CFG_KEY); TF_CFG = { at: 0, v: null, k: null }; }
+        else {
+          const [clean, bad] = tfCfgClean(b.set, linkCfg(env));
+          if (bad.length) return json({ error: bad.join('；') }, 400);
+          await tfCfgSave(env, clean);
+        }
+        await tfCfgLoad(env, true);
+        const r = await linkRc(env, 'core/version', {}, 15000);
+        return json({ saved: 1, ping: r.ok ? { ok: 1, version: (r.data || {}).version || '' } : { ok: 0, error: r.error }, config: tfCfgView(env) });
+      }
+      return json({ config: tfCfgView(env) });
+    }
+    if (p === '/api/link/stats') {
+      const [st, jl] = await Promise.all([linkRc(env, 'core/stats', {}, 15000), linkRc(env, 'job/list', {}, 15000)]);
+      if (!st.ok && !jl.ok) return fail(st);
+      return json({ stats: st.ok ? st.data : { error: st.error }, jobs: jl.ok ? jl.data : { error: jl.error } });
+    }
     if (p === '/api/link/ping') {
       const r = await linkRc(env, 'core/version', {}, 15000);
       /* [910] caps：请求添加据此决定走不走批量 / 剧集区（909 不认识的接口回 400「item 不对」，不是 404） */
