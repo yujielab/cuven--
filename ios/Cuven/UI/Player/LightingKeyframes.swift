@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreGraphics
+import CuvenLighting
 import Foundation
 import QuartzCore
 
@@ -15,8 +16,9 @@ import QuartzCore
 //   找 t 之前最近的关键帧，做成只有这一帧的小 MP4；这里照样交给 AVAssetImageGenerator。缓存里没有（刚起播、刚拖过）
 //   就 404，等下一轮。
 // · 两路都按 SDR 解（dynamicRangePolicy = .forceSDR）：HDR / 杜比视界 → SDR 的映射交给系统，颜色和屏上看到的一致。
-// · 小图（最大 320 × 180）当「剧照」交给光影（按视频帧的方式铺满采样框）；光影引擎自己把前后几张平滑过渡。
-// · 什么时候取、什么时候换上：KeyframeScheduler（下面）。提前取、按播放器的时钟准点换，抵消取图和关键帧本身的延迟。
+// · 小图（最大 320 × 180）连同它在片子里的时刻交给光影（按视频帧的方式铺满采样框）。
+// · 什么时候取：KeyframeScheduler（下面）提前取；什么时候换上：光影引擎每画一帧，按那一帧到屏上的时刻在播放器的时钟上
+//   挑该亮的那一张（不再这边轮询着换）。
 
 @MainActor
 final class LightingKeyframes {
@@ -130,14 +132,16 @@ final class LightingKeyframes {
 // · 提前取：取的是「现在 + 提前量」那一刻之前最近的关键帧。提前量按量到的取图耗时自己调（耗时 × 2 + 探的间隔，1.5–4 秒）；
 //   往前每推进 1 秒探一次。带着上一张的 ETag 问，还是那一张服务器就回 304，不下载画面（比以前每 1.5 秒下一整张还省）。
 //   播放器至少往前缓冲 60 秒（Player.swift），这几秒的分段早就在服务器的边缘缓存里，取得到。
-// · 准点换：取到的关键帧按它在片子里的时刻排进时间表，每秒约 30 次对一下播放器的时钟，到点就换上——
-//   换镜头几乎都落在关键帧上（编码器在切镜头处插关键帧；量过《菜单》：2141 段里只有 42 段在两张关键帧中间切），
-//   光和画面同一刻变。再提前 0.05 秒：交上去以后引擎下一帧就分析、切镜头直接换（不再淡入），只差一两帧的显示。
+// · 准点换（用户 2026-12-18「彻底消除延迟」）：取到的关键帧按它在片子里的时刻排进时间表，整张表交给光影引擎；
+//   引擎每画一帧，用显示链接给的「这一帧到屏上的时刻」换算成播放器的时间（经 item 的 timebase，停着、缓冲都准），
+//   挑出那一刻屏上该是哪一张，同一次刷新里分析、亮起来——换镜头几乎都落在关键帧上（编码器在切镜头处插关键帧；
+//   量过《菜单》：2141 段里只有 42 段在两张关键帧中间切），光和画面在同一次刷新变。
+//   以前是这边每 33 毫秒看一次时钟、提前 0.05 秒交上去，引擎下一帧再分析：早早晚晚差一两帧，现在没有这段了。
 // · 补漏（用户 2026-12-18：还有肉眼可见的延迟）：服务器只回「这一刻之前最近的那一张」，一秒探一次时，
 //   一秒里有两张关键帧（快剪，最近的只隔 0.4 秒）前一张就被跳过，光晚一整段才切。往前探到一张新的，
 //   就接着探它前一点点，直到回到已经确认过的那一张：中间夹着的都找出来（多一次请求，大多是 304）。
-// · 两张关键帧之间：同一个镜头（两张小图差得不多），按播放进度从这一张渐变到下一张（摇镜头、光线慢慢变的时候跟得上）；
-//   差得多就是切镜头：停在这一张，到点一下换过去（不提前把下一个镜头的光透出来）。
+// · 两张关键帧之间：同一个镜头（两张小图差得不多），引擎按显示时刻从这一张渐变到下一张（分 16 档；摇镜头、光线慢慢变的
+//   时候跟得上）；差得多就是切镜头：停在这一张，到点一下换过去（不提前把下一个镜头的光透出来）。
 // · 拖动、跳转（时钟跳了 0.75 秒以上）：时间表清空，马上取一张现在的；停着不探（停在上一张）；卡住缓冲时不算在走。
 // · 取不到（刚起播、刚拖过，服务器缓存里还没有）：0.5、1、2 秒后再试，不推进探的位置。
 
@@ -153,8 +157,6 @@ final class KeyframeScheduler {
 
     /// 往前每推进这么多秒探一次
     private static let step = 1.0
-    /// 比关键帧的时刻提前这么多秒换上：交上去到屏上亮起来还要一两帧（引擎下一帧就分析，切镜头直接换，不再淡入）
-    private static let presentAhead = 0.05
     /// 两张小图的平均色差在这以下算同一个镜头（0…1）
     private static let sameShot: Float = 0.085
 
@@ -173,16 +175,17 @@ final class KeyframeScheduler {
     /// 取不到：这个时刻（CACurrentMediaTime）之前不再取；连续取不到几次
     private var retryAt: CFTimeInterval = 0
     private var misses = 0
-    /// 上一次换上去的是哪一张、渐变到第几档（不重复交同一张）
-    private var shown: (time: Double, step: Int)?
+    /// 时间表变了、还没交给光影
+    private var dirty = false
     private var lastClock: (time: Double, wall: CFTimeInterval)?
 
     init(source: LightingKeyframes.Source) {
         self.source = source
     }
 
-    /// 一直跑到任务被取消。clock：播放器现在的时刻和速度（卡住缓冲、停着给 0）；wants：光影现在要不要关键帧；show：换上一张
-    func run(clock: () -> (time: Double, rate: Float)?, wants: () -> Bool, show: (CGImage) -> Void) async {
+    /// 一直跑到任务被取消。clock：播放器现在的时刻和速度（卡住缓冲、停着给 0）；wants：光影现在要不要关键帧；
+    /// publish：时间表变了（交给光影，它按每一帧到屏上的时刻挑；空表 = 停在上一张）
+    func run(clock: () -> (time: Double, rate: Float)?, wants: () -> Bool, publish: ([LightingKeyframe]) -> Void) async {
         defer { fetching?.cancel() }
         while !Task.isCancelled {
             try? await Task.sleep(for: .milliseconds(33))
@@ -190,7 +193,11 @@ final class KeyframeScheduler {
             let now = CACurrentMediaTime()
             if let lc = lastClock, abs(c.time - (lc.time + (now - lc.wall) * Double(c.rate))) > 0.75 { reset() }
             lastClock = (c.time, now)
-            present(at: c.time, show: show)
+            prune(at: c.time)
+            if dirty {
+                dirty = false
+                publish(timeline())
+            }
             if fetching == nil, now >= retryAt { schedule(at: c.time, rate: c.rate) }
         }
     }
@@ -202,9 +209,9 @@ final class KeyframeScheduler {
         entries.removeAll()
         frontier = -.infinity
         backfill = nil
-        shown = nil
         retryAt = 0
         misses = 0
+        dirty = true
     }
 
     /// 该不该取、取哪一刻：手上没有现在用得上的就马上取现在的；在放就往前看
@@ -219,7 +226,7 @@ final class KeyframeScheduler {
             target = b.below - 0.002
             known = entries.last(where: { $0.time <= frontier + 0.001 }).map { (time: $0.time, etag: $0.etag) }
             forward = false
-        } else if !entries.contains(where: { $0.time <= t + Self.presentAhead }) {
+        } else if !entries.contains(where: { $0.time <= t }) {
             target = t
             known = entries.last.map { (time: $0.time, etag: $0.etag) }
             forward = false
@@ -261,6 +268,7 @@ final class KeyframeScheduler {
             if !entries.contains(where: { abs($0.time - k.time) < 0.001 }) {
                 entries.append(Entry(time: k.time, image: k.image, etag: k.etag, thumb: Self.thumb(k.image)))
                 entries.sort { $0.time < $1.time }
+                dirty = true
             }
             if let b = backfill {
                 if k.time <= frontier + 0.001 {
@@ -279,26 +287,25 @@ final class KeyframeScheduler {
         }
     }
 
-    /// 按播放器的时钟换上该用的那一张；同一个镜头里往下一张渐变（分 10 档，变了一档才交一次）
-    private func present(at t: Double, show: (CGImage) -> Void) {
-        let tt = t + Self.presentAhead
-        guard let i = entries.lastIndex(where: { $0.time <= tt }) else { return }
-        if i > 0 { entries.removeFirst(i) }
-        let cur = entries[0]
-        var step = 0
-        var image = cur.image
-        if entries.count > 1 {
-            let next = entries[1]
-            let gap = next.time - cur.time
-            if gap > 0.2, gap < 10, Self.distance(cur.thumb, next.thumb) < Self.sameShot {
-                step = min(10, max(0, Int(((tt - cur.time) / gap * 10).rounded(.down))))
-                if step > 0, let mixed = Self.blend(cur.image, next.image, Double(step) / 10) { image = mixed }
-                else { step = 0 }
+    /// 播过去的扔掉：留着正在用的那一张（现在之前最近的）和后面的
+    private func prune(at t: Double) {
+        guard let i = entries.lastIndex(where: { $0.time <= t }), i > 0 else { return }
+        entries.removeFirst(i)
+        dirty = true
+    }
+
+    /// 交给光影的时间表：每一张带上「下一张是不是同一个镜头」（是就渐变过去，不是就到点一下换）
+    private func timeline() -> [LightingKeyframe] {
+        entries.indices.map { i in
+            let e = entries[i]
+            var same = false
+            if i + 1 < entries.count {
+                let n = entries[i + 1]
+                let gap = n.time - e.time
+                same = gap > 0.2 && gap < 10 && Self.distance(e.thumb, n.thumb) < Self.sameShot
             }
+            return LightingKeyframe(time: e.time, image: e.image, continuesShot: same)
         }
-        if let s = shown, abs(s.time - cur.time) < 0.001, s.step == step { return }
-        shown = (cur.time, step)
-        show(image)
     }
 
     /// 8 × 5 的平均色（RGB，0…1）
@@ -330,20 +337,5 @@ final class KeyframeScheduler {
         var sum: Float = 0
         for i in 0..<a.count { sum += abs(a[i] - b[i]) }
         return sum / Float(a.count)
-    }
-
-    /// a、b 按 w（0…1，b 的份量）混成一张（和 a 一样大）
-    private static func blend(_ a: CGImage, _ b: CGImage, _ w: Double) -> CGImage? {
-        let width = a.width, height = a.height
-        guard width > 0, height > 0,
-              let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
-                                  space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
-                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-        let r = CGRect(x: 0, y: 0, width: width, height: height)
-        ctx.interpolationQuality = .medium
-        ctx.draw(a, in: r)
-        ctx.setAlpha(CGFloat(w))
-        ctx.draw(b, in: r)
-        return ctx.makeImage()
     }
 }

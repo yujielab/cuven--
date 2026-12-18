@@ -150,11 +150,11 @@ kernel void cuven_selectLights(texture2d<float, access::read> smoothed [[texture
         }
     }
 
-    // Track the four slots over time: glide (τ 0.15 s, shorter as the picture changes more) within a shot; on a cut
-    // (change ≥ 0.6) k = 1, so the old lights go and the new ones are there in the same analysis pass
+    // Track the four slots over time: glide (τ 0.10 s, shorter as the picture changes more) within a shot; on a cut
+    // (change ≥ 0.45) k = 1, so the old lights go and the new ones are there in the same analysis pass
     const float dt = max(u.analysis.x, 0.0f);
     const float change = scene->stats.x;
-    const float k = change >= 0.6f ? 1.0f : 1.0f - exp(-dt / mix(0.15f, 0.06f, change));
+    const float k = change >= 0.45f ? 1.0f : 1.0f - exp(-dt / mix(0.10f, 0.04f, change));
     bool used[CUVEN_MAX_LIGHTS] = { false, false, false, false };
     CuvenLightSource next[CUVEN_MAX_LIGHTS];
     for (uint s = 0; s < CUVEN_MAX_LIGHTS; ++s) {

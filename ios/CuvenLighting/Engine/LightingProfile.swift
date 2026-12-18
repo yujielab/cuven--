@@ -38,7 +38,9 @@ public struct LightingProfile: Sendable, Equatable {
     /// Highest linear luminance light may push a dark card to (white symbols stay ≥ 4.5 : 1)
     public var readabilityCap: Float
 
-    // Pacing
+    // Pacing. Idle (controls hidden) is when the light is watched: the same refresh as with controls — at 30 Hz the
+    // light could only change every other refresh and trailed the picture by up to one more. Frames with nothing new
+    // are skipped anyway, so a still picture costs nothing
     public var displayFPS: Int
     public var idleDisplayFPS: Int
 
@@ -55,13 +57,13 @@ public struct LightingProfile: Sendable, Equatable {
                                    sampleWidth: 256, sampleHeight: 144, gridColumns: 16, gridRows: 9, lightCount: 2,
                                    intensity: 0.9, ambient: 1.0, mirror: 0.45, specular: 0.65, edgeGlow: 0.8, blur: 0.6,
                                    multiLayer: 0, backdrop: 0.6, spatial: 0.5, readabilityCap: 0.12,
-                                   displayFPS: 60, idleDisplayFPS: 30)
+                                   displayFPS: 60, idleDisplayFPS: 60)
         case .immersive:
             return LightingProfile(analysisEnabled: true, analysisHz: 30, idleAnalysisHz: 30,
                                    sampleWidth: 384, sampleHeight: 216, gridColumns: 32, gridRows: 18, lightCount: 4,
                                    intensity: 1.0, ambient: 1.15, mirror: 0.75, specular: 1.0, edgeGlow: 1.0, blur: 0.35,
                                    multiLayer: 1, backdrop: 0.85, spatial: 1.0, readabilityCap: 0.13,
-                                   displayFPS: 60, idleDisplayFPS: 30)
+                                   displayFPS: 60, idleDisplayFPS: 60)
         }
     }
 
@@ -80,6 +82,7 @@ public struct LightingProfile: Sendable, Equatable {
             p.gridRows = min(gridRows, 9)
             p.multiLayer = 0
             p.displayFPS = 30
+            p.idleDisplayFPS = 30
         case .minimal, .suspended:
             // Frozen on the last analysed frame: the light stays, nothing new is computed
             p.analysisHz = 0

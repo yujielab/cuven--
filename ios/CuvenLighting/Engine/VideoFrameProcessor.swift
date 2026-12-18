@@ -47,6 +47,27 @@ public final class VideoFrameProcessor {
 
     /// Still image used when frames cannot be tapped
     private var stillTexture: (any MTLTexture)?
+
+    /// HDR / Dolby Vision keyframes on the player's clock (nil: not in use — the still is read; empty: hold the last one)
+    private struct TimedEntry {
+        let time: Double
+        let image: CGImage
+        let continuesShot: Bool
+    }
+    private struct TimedKey: Equatable {
+        let time: Double
+        let step: Int
+    }
+    private var timeline: [TimedEntry]?
+    /// Uploaded keyframes (by time), reused while they stay on the timeline
+    private var timedTextures: [Double: any MTLTexture] = [:]
+    private var shownKey: TimedKey?
+    private var timedTexture: (any MTLTexture)?
+    private var timedFeeds = 0
+    /// Feeds per new keyframe (or blend step): lets the temporal smoothing settle on it, then the light is held
+    private static let timedFeedLimit = 8
+    /// Steps a within-shot blend toward the next keyframe is cut into
+    private static let blendSteps = 16
     private var stillFeeds = 0
     /// Analysis passes a still gets before the light is simply held (lets the temporal smoothing settle)
     private let stillFeedLimit = 72
@@ -74,7 +95,7 @@ public final class VideoFrameProcessor {
 
     /// A still arrived and has not been analysed yet (the host's keyframe for HDR / Dolby Vision, put up on the
     /// player's clock, or the artwork): the engine analyses it on the very next frame instead of waiting for its tick
-    var hasFreshStill: Bool { output == nil && stillTexture != nil && stillFeeds == 0 }
+    var hasFreshStill: Bool { output == nil && timeline == nil && stillTexture != nil && stillFeeds == 0 }
 
     /// The current source is known to be HDR / Dolby Vision (lit from the still image)
     var isHighDynamicRange: Bool { effectiveRange == .hdr }
@@ -131,10 +152,26 @@ public final class VideoFrameProcessor {
         return changed
     }
 
-    /// The newest decoded frame for this host time, if there is one we have not seen; the still image while the
-    /// video cannot be tapped
+    /// Is there something new to analyse for the light shown at this host time: a decoded video frame we have not
+    /// seen (SDR), a keyframe or blend step that is due (HDR / Dolby Vision), the still still settling
+    func hasNewFrame(hostTime: CFTimeInterval) -> Bool {
+        if let output {
+            let t = output.itemTime(forHostTime: hostTime)
+            return t.isValid && output.hasNewPixelBuffer(forItemTime: t)
+        }
+        if let timeline {
+            guard let key = timedKey(at: hostTime, timeline) else { return false }
+            return key != shownKey || timedFeeds < Self.timedFeedLimit
+        }
+        return stillTexture != nil && stillFeeds < stillFeedLimit
+    }
+
+    /// The decoded frame that is on screen at this host time (pass the moment the light frame will be displayed: the
+    /// light then changes on the same refresh as the picture), if there is one we have not seen; for HDR / Dolby Vision
+    /// the keyframe (or blend toward the next) that belongs to that moment; the still image otherwise
     func nextFrame(hostTime: CFTimeInterval) -> Frame? {
         guard let output else {
+            if let timeline { return timedFrame(at: hostTime, timeline) }
             guard let stillTexture, stillFeeds < stillFeedLimit else { return nil }
             stillFeeds += 1
             framesSinceSourceChange += 1
@@ -160,6 +197,12 @@ public final class VideoFrameProcessor {
     func setStill(_ image: CGImage?, isVideoFrame: Bool = false) {
         stillFeeds = 0
         guard let image else { stillTexture = nil; return }
+        stillTexture = makeTexture(image, isVideoFrame: isVideoFrame)
+    }
+
+    /// Draw an image into a small BGRA texture of the sample size (a video frame scaled to exactly that size, artwork
+    /// aspect-filled); with `blend`, a second frame drawn over it at that weight (within-shot easing between keyframes)
+    private func makeTexture(_ image: CGImage, isVideoFrame: Bool, blend: (image: CGImage, weight: Double)? = nil) -> (any MTLTexture)? {
         let w = sampleWidth, h = sampleHeight
         var bytes = [UInt8](repeating: 0, count: w * h * 4)
         let drawn: Bool = bytes.withUnsafeMutableBytes { raw in
@@ -171,7 +214,12 @@ public final class VideoFrameProcessor {
             guard iw > 0, ih > 0 else { return false }
             ctx.interpolationQuality = .medium
             if isVideoFrame {
-                ctx.draw(image, in: CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h)))
+                let r = CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h))
+                ctx.draw(image, in: r)
+                if let blend, blend.weight > 0 {
+                    ctx.setAlpha(CGFloat(min(blend.weight, 1)))
+                    ctx.draw(blend.image, in: r)
+                }
             } else {
                 let scale = max(CGFloat(w) / iw, CGFloat(h) / ih)
                 let dw = iw * scale, dh = ih * scale
@@ -179,18 +227,85 @@ public final class VideoFrameProcessor {
             }
             return true
         }
-        guard drawn else { stillTexture = nil; return }
+        guard drawn else { return nil }
         let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: false)
         d.usage = [.shaderRead]
         d.storageMode = .shared
-        guard let t = device.makeTexture(descriptor: d) else { stillTexture = nil; return }
+        guard let t = device.makeTexture(descriptor: d) else { return nil }
         bytes.withUnsafeBytes { raw in
             if let base = raw.baseAddress {
                 t.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: base, bytesPerRow: w * 4)
             }
         }
         t.label = isVideoFrame ? "keyframe still" : "artwork still"
-        stillTexture = t
+        return t
+    }
+
+    // MARK: Keyframes on the player's clock (HDR / Dolby Vision)
+
+    /// The host's keyframe timeline (nil: not in use; empty: hold the last one). Uploaded keyframes that stay are kept
+    func setTimeline(_ frames: [LightingKeyframe]?) {
+        guard let frames else {
+            timeline = nil
+            timedTextures = [:]
+            shownKey = nil
+            timedTexture = nil
+            return
+        }
+        timeline = frames.map { TimedEntry(time: $0.time, image: $0.image, continuesShot: $0.continuesShot) }
+        let keep = Set(frames.map(\.time))
+        timedTextures = timedTextures.filter { keep.contains($0.key) }
+    }
+
+    /// The player's clock at a host time (through the item's timebase: exact, paused and stalled included)
+    private func itemSeconds(at hostTime: CFTimeInterval) -> Double? {
+        guard let item = player?.currentItem else { return nil }
+        if let tb = item.timebase {
+            let host = CMTime(seconds: hostTime, preferredTimescale: 1_000_000_000)
+            let t = CMSyncConvertTime(host, from: CMClockGetHostTimeClock(), to: tb).seconds
+            if t.isFinite { return t }
+        }
+        let t = item.currentTime().seconds
+        return t.isFinite ? t : nil
+    }
+
+    /// Which keyframe is on screen at this host time, and how far toward the next one (same shot only)
+    private func timedKey(at hostTime: CFTimeInterval, _ list: [TimedEntry]) -> TimedKey? {
+        guard let t = itemSeconds(at: hostTime), let i = list.lastIndex(where: { $0.time <= t + 0.0005 }) else { return nil }
+        let cur = list[i]
+        var step = 0
+        if cur.continuesShot, i + 1 < list.count {
+            let gap = list[i + 1].time - cur.time
+            if gap > 0.2, gap < 10 {
+                step = min(Self.blendSteps - 1, max(0, Int(((t - cur.time) / gap * Double(Self.blendSteps)).rounded(.down))))
+            }
+        }
+        return TimedKey(time: cur.time, step: step)
+    }
+
+    private func timedFrame(at hostTime: CFTimeInterval, _ list: [TimedEntry]) -> Frame? {
+        guard let key = timedKey(at: hostTime, list) else { return nil }
+        if key != shownKey {
+            guard let i = list.firstIndex(where: { $0.time == key.time }) else { return nil }
+            let cur = list[i]
+            let base: (any MTLTexture)?
+            if key.step == 0 {
+                base = timedTextures[cur.time] ?? makeTexture(cur.image, isVideoFrame: true)
+                if let base { timedTextures[cur.time] = base }
+            } else {
+                // A fresh texture per step: the previous one may still be read by a frame in flight
+                base = makeTexture(cur.image, isVideoFrame: true,
+                                   blend: (list[i + 1].image, Double(key.step) / Double(Self.blendSteps)))
+            }
+            guard let base else { return nil }
+            shownKey = key
+            timedTexture = base
+            timedFeeds = 0
+        }
+        guard timedFeeds < Self.timedFeedLimit, let tex = timedTexture else { return nil }
+        timedFeeds += 1
+        framesSinceSourceChange += 1
+        return Frame(texture: tex, holder: tex)
     }
 
     func detach() {

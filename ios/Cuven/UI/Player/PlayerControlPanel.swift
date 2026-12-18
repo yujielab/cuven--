@@ -51,8 +51,8 @@ final class LightingHost {
     private var hardwareFold: Double?
     private var sourceRange: LightingSourceRange = .unknown
     private var still: CGImage?
-    /// 这个片源最近的一张关键帧（LightingKeyframes）：有了它，剧照就不再盖回去
-    private var frame: CGImage?
+    /// 这个片源的关键帧时间表（LightingKeyframes；空表 = 停在上一张）：有过它，剧照就不再盖回去
+    private var keyframes: [LightingKeyframe]?
     var onDiagnostics: ((LightingDiagnostics) -> Void)? {
         didSet { renderer?.onDiagnostics = onDiagnostics }
     }
@@ -67,7 +67,8 @@ final class LightingHost {
             if let geometry { r.geometry = geometry }
             r.player = player
             r.sourceRange = sourceRange
-            if let frame { r.setStillImage(frame, isVideoFrame: true) } else { r.setStillImage(still) }
+            r.setStillImage(still)
+            if let keyframes { r.setKeyframes(keyframes) }
             r.isIdle = idle
             r.onDiagnostics = onDiagnostics
             r.onPalette = onPalette
@@ -124,20 +125,23 @@ final class LightingHost {
     /// 这一集的剧照：取不了画面的帧时（HDR、片源还没认出来）光影读它；已经有关键帧了就不盖回去
     func setStill(_ image: CGImage?) {
         still = image
-        guard frame == nil else { return }
+        guard keyframes == nil else { return }
         renderer?.setStillImage(image)
     }
 
-    /// HDR / 杜比视界跟着画面：当前时刻之前最近的关键帧（按 SDR 解好的小图），按视频帧的方式铺满采样框
-    func setFrame(_ image: CGImage) {
-        frame = image
-        renderer?.setStillImage(image, isVideoFrame: true)
+    /// HDR / 杜比视界跟着画面：关键帧（按 SDR 解好的小图）连同它在片子里的时刻。光影每画一帧按那一帧到屏上的时刻挑该亮的那张
+    /// （同一个镜头里往下一张渐变）。还没有过关键帧时的空表不算（照旧用剧照）
+    func setKeyframes(_ list: [LightingKeyframe]) {
+        if keyframes == nil, list.isEmpty { return }
+        keyframes = list
+        renderer?.setKeyframes(list)
     }
 
     /// 换了片源：上一个片源的关键帧作废，先回到剧照
     func resetFrames() {
-        guard frame != nil else { return }
-        frame = nil
+        guard keyframes != nil else { return }
+        keyframes = nil
+        renderer?.setKeyframes(nil)
         renderer?.setStillImage(still)
     }
 
@@ -406,8 +410,8 @@ struct PlayerControlPanel: View {
         var player: ObjectIdentifier?
     }
 
-    /// 倒影光的关键帧：光影接不了画面的帧时（HDR / 杜比视界）才取。提前取、按播放器的时钟准点换上，
-    /// 同一个镜头里往下一张渐变（抵消延迟，见 LightingKeyframes.swift 的 KeyframeScheduler）。
+    /// 倒影光的关键帧：光影接不了画面的帧时（HDR / 杜比视界）才取。提前取，整张时间表交给光影，光影按每一帧到屏上的时刻
+    /// 挑该亮的那张、同一个镜头里往下一张渐变（见 LightingKeyframes.swift 的 KeyframeScheduler）。
     /// 停着不探（光影停在上一张；停着拖动以后取一张）；卡住缓冲时不算在走
     private func sampleKeyframes(_ source: LightingKeyframes.Source?) async {
         guard let source else { return }
@@ -418,6 +422,6 @@ struct PlayerControlPanel: View {
                 return (p.currentTime().seconds, p.timeControlStatus == .playing ? p.rate : 0)
             },
             wants: { host.wantsKeyframes },
-            show: { host.setFrame($0) })
+            publish: { host.setKeyframes($0) })
     }
 }
