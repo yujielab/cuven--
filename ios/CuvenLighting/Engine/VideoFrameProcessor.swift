@@ -3,6 +3,7 @@ import CoreVideo
 import Foundation
 import Metal
 import QuartzCore
+import simd
 
 /// Taps the decoded frames of whatever AVPlayer is playing, without touching the picture on screen.
 ///
@@ -55,6 +56,22 @@ public final class VideoFrameProcessor {
     private var hdrTapFailed = false
     private var attachedAt: CFTimeInterval = 0
     private var framesFromOutput = 0
+
+    /// Calibration against the system's own HDR → SDR (user, 2026-12-18: the light read green on an orange scene —
+    /// a Dolby Vision 8 stream labelled dvh1 had been read as profile 5). The host's keyframes are frames AVFoundation
+    /// itself decoded to SDR (forceSDR: full Dolby Vision processing, correct colours). When playback reaches one, the
+    /// frame tapped here is the same picture: decode a grid of it every way (PQ, HLG, Dolby Vision 5 IPT), keep the
+    /// way that matches the system's colours, then a per-channel gain that takes out what is left (Dolby Vision 5's
+    /// reshaping, the two tone curves). Nothing matches three times in a row: back to the keyframes for this item.
+    private struct Calibration {
+        var votes: [UInt32: Int] = [:]
+        var kind: UInt32?
+        var gain = SIMD3<Float>(1, 1, 1)
+        var misses = 0
+        var lockedMisses = 0
+        var used: Set<Double> = []
+    }
+    private var calibration = Calibration()
     private let textureCache: CVMetalTextureCache
     private let device: any MTLDevice
     /// Frames taken since the source last changed
@@ -116,6 +133,9 @@ public final class VideoFrameProcessor {
     /// Frames are being tapped from the video right now
     var hasVideo: Bool { output != nil }
 
+    /// The tap on the current item is the HDR one
+    var isTappingHDR: Bool { output != nil && tap == .hdr }
+
     /// A still arrived and has not been analysed yet (the host's keyframe for HDR / Dolby Vision, put up on the
     /// player's clock, or the artwork): the engine analyses it on the very next frame instead of waiting for its tick
     var hasFreshStill: Bool { output == nil && timeline == nil && stillTexture != nil && stillFeeds == 0 }
@@ -146,6 +166,7 @@ public final class VideoFrameProcessor {
             detectedRange = .unknown
             detectedKind = nil
             hdrTapFailed = false
+            calibration = Calibration()
             detection?.cancel()
             detection = nil
             if let current { detect(current) }
@@ -226,9 +247,10 @@ public final class VideoFrameProcessor {
             return Frame(texture: stillTexture, holder: stillTexture)
         }
         let itemTime = output.itemTime(forHostTime: hostTime)
+        var shown = CMTime.invalid
         guard itemTime.isValid, output.hasNewPixelBuffer(forItemTime: itemTime),
-              let pixelBuffer = output.copyPixelBuffer(forItemTime: itemTime, itemTimeForDisplay: nil) else { return nil }
-        if tap == .hdr { return hdrFrame(pixelBuffer) }
+              let pixelBuffer = output.copyPixelBuffer(forItemTime: itemTime, itemTimeForDisplay: &shown) else { return nil }
+        if tap == .hdr { return hdrFrame(pixelBuffer, time: shown.isValid ? shown.seconds : itemTime.seconds) }
         let w = CVPixelBufferGetWidth(pixelBuffer)
         let h = CVPixelBufferGetHeight(pixelBuffer)
         var cvTexture: CVMetalTexture?
@@ -358,7 +380,7 @@ public final class VideoFrameProcessor {
     }
 
     /// The decoder's 10-bit planes as two textures (zero copy), read by cuven_sampleVideoHDR
-    private func hdrFrame(_ pixelBuffer: CVPixelBuffer) -> Frame? {
+    private func hdrFrame(_ pixelBuffer: CVPixelBuffer, time: Double) -> Frame? {
         let format = CVPixelBufferGetPixelFormatType(pixelBuffer)
         guard CVPixelBufferGetPlaneCount(pixelBuffer) == 2,
               format == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange || format == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange else {
@@ -378,9 +400,206 @@ public final class VideoFrameProcessor {
               let chroma = CVMetalTextureGetTexture(cvChroma) else { return nil }
         framesFromOutput += 1
         framesSinceSourceChange += 1
-        // Which HDR: from the item (Dolby Vision configuration, codec, transfer); PQ until it says
+        // A keyframe the system decoded for this very frame: check (and correct) how this item is read
+        if time.isFinite, let list = timeline,
+           let ref = list.first(where: { abs($0.time - time) < 0.03 && !calibration.used.contains($0.time) }) {
+            calibrate(pixelBuffer, against: ref)
+        }
+        // How to read it: what the calibration found, else the host's word, else the item's own description; PQ until then
+        let kind = calibration.kind ?? hdrFormatHint?.rawValue ?? detectedKind ?? 0
         return Frame(texture: luma, holder: [cvLuma, cvChroma] as NSArray,
-                     hdr: ColorAnalysisEngine.HDRPlanes(chroma: chroma, kind: hdrFormatHint?.rawValue ?? detectedKind ?? 0))
+                     hdr: ColorAnalysisEngine.HDRPlanes(chroma: chroma, kind: kind, gain: calibration.gain))
+    }
+
+    // MARK: Calibration (see `Calibration`)
+
+    private func calibrate(_ pixelBuffer: CVPixelBuffer, against ref: TimedEntry) {
+        calibration.used.insert(ref.time)
+        if calibration.used.count > 64 { calibration.used.removeAll() }
+        guard let reference = Self.blockAverages(ref.image), let samples = Self.sampleBlocks(pixelBuffer) else { return }
+        var results: [(kind: UInt32, d: Float, blocks: [SIMD3<Float>])] = []
+        for kind: UInt32 in [0, 1, 2] {
+            let blocks = samples.map { pts -> SIMD3<Float> in
+                var sum = SIMD3<Float>(repeating: 0)
+                for p in pts { sum += Self.decode(p, kind: kind) }
+                return sum / Float(max(pts.count, 1))
+            }
+            results.append((kind: kind, d: Self.distance(blocks.map(Self.encode), reference), blocks: blocks))
+        }
+        let dPQ = results[0].d, dHLG = results[1].d, dDV5 = results[2].d
+        results.sort { $0.d < $1.d }
+        let best = results[0], second = results[1]
+        lightingLog.info("hdr calibration at \(ref.time, privacy: .public): pq \(dPQ, privacy: .public) hlg \(dHLG, privacy: .public) dv5 \(dDV5, privacy: .public)")
+        if let kind = calibration.kind {
+            // Locked: keep checking; three clear misses in a row and the lock goes (votes start over)
+            guard let mine = results.first(where: { $0.kind == kind }) else { return }
+            if mine.d >= 0.25, best.kind != kind {
+                calibration.lockedMisses += 1
+                if calibration.lockedMisses >= 3 { calibration = Calibration() }
+                return
+            }
+            calibration.lockedMisses = 0
+            updateGain(mine.blocks, reference)
+            return
+        }
+        if best.d < 0.15, second.d - best.d > 0.03 {
+            calibration.misses = 0
+            let v = (calibration.votes[best.kind] ?? 0) + 1
+            calibration.votes[best.kind] = v
+            if v >= 2 {
+                calibration.kind = best.kind
+                updateGain(best.blocks, reference)
+                lightingLog.info("hdr calibration: reads as \(best.kind, privacy: .public)")
+            }
+        } else if best.d >= 0.2 {
+            calibration.misses += 1
+            if calibration.misses >= 3 {
+                // No way of reading it matches what the system shows: keyframes for this item
+                hdrTapFailed = true
+                lightingLog.info("hdr calibration: no match, back to keyframes")
+            }
+        }
+    }
+
+    /// Per-channel gain from this keyframe (linear light, colourful and unclipped blocks only), eased over keyframes
+    private func updateGain(_ ours: [SIMD3<Float>], _ reference: [SIMD3<Float>]) {
+        var r = SIMD3<Float>(repeating: 0), o = SIMD3<Float>(repeating: 0)
+        for i in 0..<min(ours.count, reference.count) {
+            let ref = Self.linear(reference[i]), mine = ours[i]
+            let lr = Self.luma(ref), lo = Self.luma(mine)
+            guard lr > 0.03, lo > 0.03, max(ref.x, ref.y, ref.z) < 0.95, max(mine.x, mine.y, mine.z) < 0.95 else { continue }
+            r += ref
+            o += mine
+        }
+        guard o.x > 0.05, o.y > 0.05, o.z > 0.05, r.x > 0.05, r.y > 0.05, r.z > 0.05 else { return }
+        let g = simd_clamp(r / o, SIMD3<Float>(repeating: 0.6), SIMD3<Float>(repeating: 1.6))
+        calibration.gain = calibration.gain * 0.6 + g * 0.4
+    }
+
+    /// 8 × 5 blocks, 4 × 4 points each, of the decoder's 10-bit planes (values as the shader reads them: unorm16)
+    private static func sampleBlocks(_ pb: CVPixelBuffer) -> [[SIMD3<Float>]]? {
+        guard CVPixelBufferLockBaseAddress(pb, .readOnly) == kCVReturnSuccess else { return nil }
+        defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
+        guard let yBase = CVPixelBufferGetBaseAddressOfPlane(pb, 0), let cBase = CVPixelBufferGetBaseAddressOfPlane(pb, 1) else { return nil }
+        let w = CVPixelBufferGetWidthOfPlane(pb, 0), h = CVPixelBufferGetHeightOfPlane(pb, 0)
+        let cw = CVPixelBufferGetWidthOfPlane(pb, 1), ch = CVPixelBufferGetHeightOfPlane(pb, 1)
+        let yRow = CVPixelBufferGetBytesPerRowOfPlane(pb, 0), cRow = CVPixelBufferGetBytesPerRowOfPlane(pb, 1)
+        guard w > 0, h > 0, cw > 0, ch > 0 else { return nil }
+        var out: [[SIMD3<Float>]] = []
+        out.reserveCapacity(40)
+        for by in 0..<5 {
+            for bx in 0..<8 {
+                var pts: [SIMD3<Float>] = []
+                pts.reserveCapacity(16)
+                for j in 0..<4 {
+                    for i in 0..<4 {
+                        let x = min(w - 1, Int((Float(bx) + (Float(i) + 0.5) / 4) / 8 * Float(w)))
+                        let y = min(h - 1, Int((Float(by) + (Float(j) + 0.5) / 4) / 5 * Float(h)))
+                        let yv = yBase.advanced(by: y * yRow + x * 2).assumingMemoryBound(to: UInt16.self).pointee
+                        let cx = min(cw - 1, x / 2), cy = min(ch - 1, y / 2)
+                        let c = cBase.advanced(by: cy * cRow + cx * 4).assumingMemoryBound(to: UInt16.self)
+                        pts.append(SIMD3(Float(yv) / 65535, Float(c[0]) / 65535, Float(c[1]) / 65535))
+                    }
+                }
+                out.append(pts)
+            }
+        }
+        return out
+    }
+
+    /// The keyframe (SDR, as the system decoded it) averaged into the same 8 × 5 blocks, sRGB 0…1
+    private static func blockAverages(_ image: CGImage) -> [SIMD3<Float>]? {
+        let w = 8, h = 5
+        var px = [UInt8](repeating: 0, count: w * h * 4)
+        let ok: Bool = px.withUnsafeMutableBytes { raw in
+            guard let ctx = CGContext(data: raw.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                      space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            ctx.interpolationQuality = .medium
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return true
+        }
+        guard ok else { return nil }
+        // Row 0 in memory is the top of the image: the same order as the decoder's planes
+        return (0..<(w * h)).map { i in SIMD3(Float(px[i * 4]), Float(px[i * 4 + 1]), Float(px[i * 4 + 2])) / 255 }
+    }
+
+    /// The same decode as cuven_sampleVideoHDR (linear BT.709, SDR-referred, 0…1), on the CPU
+    private static func decode(_ s: SIMD3<Float>, kind: UInt32) -> SIMD3<Float> {
+        let Y = (s.x - 64.0 / 1023.0) * (1023.0 / 876.0)
+        let cb = (s.y - 512.0 / 1023.0) * (1023.0 / 896.0)
+        let cr = (s.z - 512.0 / 1023.0) * (1023.0 / 896.0)
+        let nits: SIMD3<Float>
+        if kind == 2 {
+            let lmsP = simd_clamp(SIMD3(Y + 0.0975689 * cb + 0.205226 * cr,
+                                        Y - 0.1138760 * cb + 0.133217 * cr,
+                                        Y + 0.0326151 * cb - 0.676887 * cr), SIMD3(repeating: 0), SIMD3(repeating: 1))
+            let lms = pq(lmsP)
+            nits = SIMD3(3.06441879 * lms.x - 2.16597676 * lms.y + 0.10155818 * lms.z,
+                         -0.65612108 * lms.x + 1.78554118 * lms.y - 0.12943749 * lms.z,
+                         0.01736321 * lms.x - 0.04725154 * lms.y + 1.03004253 * lms.z)
+        } else {
+            let rgbP = simd_clamp(SIMD3(Y + 1.4746 * cr, Y - 0.16455 * cb - 0.57135 * cr, Y + 1.8814 * cb),
+                                  SIMD3(repeating: 0), SIMD3(repeating: 1))
+            nits = kind == 1 ? hlg(rgbP) : pq(rgbP)
+        }
+        return toSDR709(simd_max(nits, SIMD3(repeating: 0)))
+    }
+
+    private static func pq(_ e: SIMD3<Float>) -> SIMD3<Float> {
+        func one(_ v: Float) -> Float {
+            let p = powf(max(v, 0), 1 / 78.84375)
+            return 10000 * powf(max(p - 0.8359375, 0) / max(18.8515625 - 18.6875 * p, 1e-6), 1 / 0.1593017578125)
+        }
+        return SIMD3(one(e.x), one(e.y), one(e.z))
+    }
+
+    private static func hlg(_ e: SIMD3<Float>) -> SIMD3<Float> {
+        func one(_ v: Float) -> Float { v <= 0.5 ? v * v / 3 : (expf((v - 0.55991073) / 0.17883277) + 0.28466892) / 12 }
+        let s = SIMD3(one(e.x), one(e.y), one(e.z))
+        let ys = 0.2627 * s.x + 0.6780 * s.y + 0.0593 * s.z
+        return 1000 * s * powf(max(ys, 1e-6), 0.2)
+    }
+
+    private static func toSDR709(_ n: SIMD3<Float>) -> SIMD3<Float> {
+        var rgb = SIMD3<Float>(1.6605 * n.x - 0.5876 * n.y - 0.0728 * n.z,
+                               -0.1246 * n.x + 1.1329 * n.y - 0.0083 * n.z,
+                               -0.0182 * n.x - 0.1006 * n.y + 1.1187 * n.z)
+        rgb = simd_max(rgb, SIMD3(repeating: 0)) / 203
+        let l = luma(rgb)
+        guard l > 1e-5 else { return SIMD3(repeating: 0) }
+        let k: Float = 0.75
+        let t = l <= k ? l : k + (1 - k) * (1 - expf(-(l - k) / (1 - k)))
+        return simd_clamp(rgb * (t / l), SIMD3(repeating: 0), SIMD3(repeating: 1))
+    }
+
+    private static func luma(_ c: SIMD3<Float>) -> Float { 0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z }
+
+    /// sRGB encode / decode (the keyframe blocks are sRGB)
+    private static func encode(_ c: SIMD3<Float>) -> SIMD3<Float> {
+        func one(_ v: Float) -> Float { v <= 0.0031308 ? 12.92 * v : 1.055 * powf(v, 1 / 2.4) - 0.055 }
+        return SIMD3(one(c.x), one(c.y), one(c.z))
+    }
+
+    private static func linear(_ c: SIMD3<Float>) -> SIMD3<Float> {
+        func one(_ v: Float) -> Float { v <= 0.04045 ? v / 12.92 : powf((v + 0.055) / 1.055, 2.4) }
+        return SIMD3(one(c.x), one(c.y), one(c.z))
+    }
+
+    /// How far two sets of blocks are apart (sRGB): mostly the colour (chromaticity), a little the brightness;
+    /// near-black blocks carry no colour and are left out
+    private static func distance(_ a: [SIMD3<Float>], _ b: [SIMD3<Float>]) -> Float {
+        var sum: Float = 0
+        var n: Float = 0
+        for i in 0..<min(a.count, b.count) {
+            let x = a[i], y = b[i]
+            let lx = luma(x), ly = luma(y)
+            if max(lx, ly) < 0.04 { continue }
+            let cx = x / max(x.x + x.y + x.z, 0.05), cy = y / max(y.x + y.y + y.z, 0.05)
+            sum += abs(cx.x - cy.x) + abs(cx.y - cy.y) + abs(cx.z - cy.z) + 0.5 * abs(lx - ly)
+            n += 1
+        }
+        return n > 0 ? sum / n : .infinity
     }
 
     func detach() {

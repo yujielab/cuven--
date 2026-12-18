@@ -74,6 +74,10 @@ public final class MetalRenderer: NSObject {
     /// (HDR / Dolby Vision, or the source not identified yet) — the host then feeds keyframes as stills
     public var isTappingVideo: Bool { engine.frames.hasVideo }
 
+    /// Tapping an HDR / Dolby Vision item's frames: the host keeps the keyframes coming anyway — they are what the
+    /// colours are checked against (the system's own HDR → SDR)
+    public var isTappingHDR: Bool { engine.frames.isTappingHDR }
+
     public var geometry: LightingGeometry {
         get { engine.geometry }
         set {

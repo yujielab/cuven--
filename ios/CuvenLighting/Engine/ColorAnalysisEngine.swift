@@ -71,6 +71,8 @@ final class ColorAnalysisEngine {
     struct HDRPlanes {
         let chroma: any MTLTexture
         let kind: UInt32
+        /// Per-channel correction from the calibration against the system's own decode (1, 1, 1 until then)
+        var gain = SIMD3<Float>(1, 1, 1)
     }
 
     /// Encode the whole analysis for one video frame
@@ -92,8 +94,8 @@ final class ColorAnalysisEngine {
         if let hdr {
             encoder.setTexture(hdr.chroma, index: 1)
             encoder.setTexture(raw, index: 2)
-            var kind = hdr.kind
-            encoder.setBytes(&kind, length: MemoryLayout<UInt32>.stride, index: 0)
+            var params = SIMD4<Float>(hdr.gain.x, hdr.gain.y, hdr.gain.z, Float(hdr.kind))
+            encoder.setBytes(&params, length: MemoryLayout<SIMD4<Float>>.stride, index: 0)
         } else {
             encoder.setTexture(raw, index: 1)
         }

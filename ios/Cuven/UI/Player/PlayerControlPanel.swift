@@ -153,8 +153,9 @@ final class LightingHost {
         renderer?.setStillImage(still)
     }
 
-    /// 光影现在接不了画面的帧（HDR / 杜比视界，或者片源还没认出来）：这时才取关键帧；SDR 的片子画面本身就接着
-    var wantsKeyframes: Bool { renderer.map { !$0.isTappingVideo } ?? false }
+    /// 光影现在接不了画面的帧（片源还没认出来、HDR 取帧不成）：这时取关键帧打光；HDR / 杜比视界实时取帧时也取——
+    /// 关键帧是系统自己按 SDR 解的（颜色对），光影拿它校准自己读 HDR 帧的方式和颜色。SDR 的片子画面本身就接着，不取
+    var wantsKeyframes: Bool { renderer.map { !$0.isTappingVideo || $0.isTappingHDR } ?? false }
 
     /// 闲置：卡片（玻璃）收拢、淡出，只留画面映在面板上的环境光；高光安静一点、更新慢一点
     func setIdle(_ on: Bool) {

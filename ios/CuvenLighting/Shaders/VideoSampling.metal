@@ -108,9 +108,12 @@ inline float3 decodeHDR(float y, float2 c, uint kind) {
 kernel void cuven_sampleVideoHDR(texture2d<float, access::sample> luma [[texture(0)]],
                                  texture2d<float, access::sample> chroma [[texture(1)]],
                                  texture2d<float, access::write> lightmap [[texture(2)]],
-                                 constant uint &kind [[buffer(0)]],
+                                 constant float4 &params [[buffer(0)]],
                                  uint2 gid [[thread_position_in_grid]])
 {
+    // params: xyz = per-channel gain from the calibration against the system's own decode, w = how to read the frame
+    const uint kind = uint(params.w + 0.5f);
+    const float3 gain = params.xyz;
     const uint w = lightmap.get_width();
     const uint h = lightmap.get_height();
     if (gid.x >= w || gid.y >= h) { return; }
@@ -127,7 +130,7 @@ kernel void cuven_sampleVideoHDR(texture2d<float, access::sample> luma [[texture
             const float2 uv = origin + (float2(float(i), float(j)) + 0.5f) / 6.0f * cell;
             const float y = luma.sample(linearClamp, uv, level(0.0f)).r;
             const float2 cc = chroma.sample(linearClamp, uv, level(0.0f)).rg;
-            const float3 c = decodeHDR(y, cc, kind);
+            const float3 c = saturate(decodeHDR(y, cc, kind) * gain);
             const float l = cuven::luma(c);
             const float weight = 1.0f + 6.0f * smoothstep(0.2f, 0.85f, l);
             sum += c * weight;
