@@ -50,6 +50,7 @@ final class LightingHost {
     private var simulatedFold: Double?
     private var hardwareFold: Double?
     private var sourceRange: LightingSourceRange = .unknown
+    private var hdrFormat: LightingHDRFormat?
     private var still: CGImage?
     /// 这个片源的关键帧时间表（LightingKeyframes；空表 = 停在上一张）：有过它，剧照就不再盖回去
     private var keyframes: [LightingKeyframe]?
@@ -67,6 +68,7 @@ final class LightingHost {
             if let geometry { r.geometry = geometry }
             r.player = player
             r.sourceRange = sourceRange
+            r.hdrFormat = hdrFormat
             r.setStillImage(still)
             if let keyframes { r.setKeyframes(keyframes) }
             r.isIdle = idle
@@ -120,6 +122,12 @@ final class LightingHost {
     func setSourceRange(_ range: LightingSourceRange) {
         sourceRange = range
         renderer?.sourceRange = range
+    }
+
+    /// HDR 的片源怎么读（服务器说的杜比视界档位、动态范围）：光影实时取 HDR 帧时按这个转颜色
+    func setHDRFormat(_ format: LightingHDRFormat?) {
+        hdrFormat = format
+        renderer?.hdrFormat = format
     }
 
     /// 这一集的剧照：取不了画面的帧时（HDR、片源还没认出来）光影读它；已经有关键帧了就不盖回去
@@ -384,6 +392,7 @@ struct PlayerControlPanel: View {
             host.setFold(simulated: k.simulated, hardware: k.hardware)
         }
         .onChange(of: model.sourceRange, initial: true) { _, r in host.setSourceRange(r) }
+        .onChange(of: model.hdrFormat, initial: true) { _, f in host.setHDRFormat(f) }
         .onChange(of: player.map(ObjectIdentifier.init), initial: true) { _, _ in host.attach(player: player) }
         .onChange(of: model.controlsVisible, initial: true) { _, visible in host.setIdle(!visible) }
         // HDR / 杜比视界的倒影光也跟着画面：另开一路取关键帧（LightingKeyframes），不碰正在放的那个 item

@@ -47,7 +47,9 @@ public final class VideoFrameProcessor {
     private var tap: Tap?
     /// The HDR pipeline compiled (set by the engine); without it HDR items stay on keyframes
     var hdrPipelineReady = false
-    /// How to read this item's HDR frames: 0 PQ, 1 HLG, 2 Dolby Vision 5 (IPT); nil until the item says
+    /// How the host says HDR frames read (the server's Dolby Vision profile and range): wins over the item's own hints
+    public var hdrFormatHint: LightingHDRFormat?
+    /// How to read this item's HDR frames by its own descriptions: 0 PQ, 1 HLG, 2 Dolby Vision 5 (IPT); nil until sure
     private var detectedKind: UInt32?
     /// The native HDR output gave nothing (or something unreadable) on this item: keyframes instead
     private var hdrTapFailed = false
@@ -378,7 +380,7 @@ public final class VideoFrameProcessor {
         framesSinceSourceChange += 1
         // Which HDR: from the item (Dolby Vision configuration, codec, transfer); PQ until it says
         return Frame(texture: luma, holder: [cvLuma, cvChroma] as NSArray,
-                     hdr: ColorAnalysisEngine.HDRPlanes(chroma: chroma, kind: detectedKind ?? 0))
+                     hdr: ColorAnalysisEngine.HDRPlanes(chroma: chroma, kind: hdrFormatHint?.rawValue ?? detectedKind ?? 0))
     }
 
     func detach() {
@@ -414,8 +416,8 @@ public final class VideoFrameProcessor {
             }
             // 2. HLS: the variants' VIDEO-RANGE and codecs (only an HDR answer is trusted: a missing attribute reads as SDR)
             var hdrFromVariants = false
-            if let kind = await Self.variantsHDRKind(asset), !Task.isCancelled {
-                self?.finish(.hdr, kind: kind, for: item)
+            if let v = await Self.variantsHDRKind(asset), v.hdr, !Task.isCancelled {
+                self?.finish(.hdr, kind: v.kind, for: item)
                 hdrFromVariants = true
             }
             // 3. HLS once playing: the player item's tracks carry the current variant's format descriptions
@@ -458,32 +460,41 @@ public final class VideoFrameProcessor {
         return all.contains(where: isHDRFormat) ? (range: .hdr, kind: hdrKind(all)) : (range: .sdr, kind: nil)
     }
 
-    /// The variants' answer: nil when none is HDR; otherwise how to read it (Dolby Vision 5 codecs → 2, HLG → 1, PQ → 0)
-    private nonisolated static func variantsHDRKind(_ asset: UncheckedSendable<AVAsset>) async -> UInt32? {
+    /// The variants' answer: nil when none is HDR; otherwise HDR, and how to read it when that is certain (HLG → 1;
+    /// PQ without Dolby Vision → 0). A Dolby Vision codec name says nothing about the profile (dvh1 is used for profile 8
+    /// as well): left open for the track's own description or the host's hint
+    private nonisolated static func variantsHDRKind(_ asset: UncheckedSendable<AVAsset>) async -> (kind: UInt32?, hdr: Bool)? {
         guard let urlAsset = asset.value as? AVURLAsset, let variants = try? await urlAsset.load(.variants) else { return nil }
         let hdr = variants.compactMap(\.videoAttributes).filter { $0.videoRange != .sdr }
         guard !hdr.isEmpty else { return nil }
-        if hdr.contains(where: { $0.codecTypes.contains(where: dolbyVisionNonCompatible.contains) }) { return 2 }
-        return hdr.contains(where: { $0.videoRange == .hlg }) ? 1 : 0
+        if hdr.contains(where: { $0.videoRange == .hlg }) { return (kind: 1, hdr: true) }
+        if hdr.contains(where: { $0.codecTypes.contains(where: dolbyVisionCodecs.contains) }) { return (kind: nil, hdr: true) }
+        return (kind: 0, hdr: true)
     }
 
-    /// dvh1 / dvhe: Dolby Vision without an HDR10-compatible base layer (profile 5, IPT-PQ-c2)
-    private nonisolated static let dolbyVisionNonCompatible: Set<FourCharCode> = [0x6476_6831, 0x6476_6865]
+    /// dvh1 / dvhe / dva1 / dvav
+    private nonisolated static let dolbyVisionCodecs: Set<FourCharCode> = [0x6476_6831, 0x6476_6865, 0x6476_6131, 0x6476_6176]
 
-    /// How to read an HDR track's frames: its Dolby Vision configuration when there is one (profile 5 → IPT; 8.x →
-    /// its base layer: HLG for 8.4, PQ otherwise), else the codec type, else the transfer function. nil: not HDR / unknown
+    /// How to read an HDR track's frames, only from firm evidence: its Dolby Vision configuration when there is one
+    /// (profile 5 → IPT; 8.x → its base layer: HLG for 8.4, PQ otherwise); a Dolby Vision codec with the HDR10 signalling
+    /// (PQ / HLG transfer) → profile 8's base layer; a Dolby Vision codec with no transfer at all → profile 5 (IPT has
+    /// nothing to signal there); else the transfer function. nil: not HDR / unknown
     nonisolated static func hdrKind(_ fds: [CMFormatDescription]) -> UInt32? {
         var kind: UInt32?
         for fd in fds {
             if let dv = dolbyVisionConfig(fd) {
                 if dv.profile == 5 { return 2 }
-                if dv.profile == 8 { return dv.compatibility == 4 ? 1 : 0 }
+                return dv.compatibility == 4 ? 1 : 0
             }
-            if dolbyVisionNonCompatible.contains(CMFormatDescriptionGetMediaSubType(fd)) { return 2 }
-            if let t = CMFormatDescriptionGetExtension(fd, extensionKey: kCMFormatDescriptionExtension_TransferFunction) as? String {
-                if t == (kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG as String) { kind = 1 }
-                else if t == (kCMFormatDescriptionTransferFunction_SMPTE_ST_2084_PQ as String) { kind = kind ?? 0 }
+            let transfer = CMFormatDescriptionGetExtension(fd, extensionKey: kCMFormatDescriptionExtension_TransferFunction) as? String
+            let hlg = transfer == (kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG as String)
+            let pq = transfer == (kCMFormatDescriptionTransferFunction_SMPTE_ST_2084_PQ as String)
+            if dolbyVisionCodecs.contains(CMFormatDescriptionGetMediaSubType(fd)) {
+                if hlg { return 1 }
+                if pq { return 0 }
+                if transfer == nil { return 2 }
             }
+            if hlg { kind = 1 } else if pq { kind = kind ?? 0 }
         }
         return kind
     }
@@ -493,7 +504,9 @@ public final class VideoFrameProcessor {
         guard let atoms = CMFormatDescriptionGetExtension(fd, extensionKey: kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms)
                 as? [String: Any] else { return nil }
         for key in ["dvcC", "dvvC", "dvwC"] {
-            if let d = atoms[key] as? Data, d.count >= 5 {
+            // One atom: data; several of a kind: an array of data
+            let value = atoms[key]
+            if let d = (value as? Data) ?? (value as? [Data])?.first, d.count >= 5 {
                 let b = [UInt8](d)
                 return (Int(b[2] >> 1) & 0x7f, Int(b[4] >> 4) & 0x0f)
             }

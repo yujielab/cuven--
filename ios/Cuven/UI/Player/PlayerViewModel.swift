@@ -27,6 +27,9 @@ final class CuvenPlayerViewModel {
     /// 片源的动态范围（服务器的 info.json、文件名）：HDR / 杜比视界的片子光影不取画面的帧（取了会改变屏上的画面：
     /// 用户真机截图，杜比视界 5 变成一片绿和品红），改用这一集的剧照打光
     var sourceRange: LightingSourceRange = .unknown
+    /// HDR 的片源怎么读（服务器 info.json 的杜比视界档位和动态范围）：5 档是 IPT，8 档读它的 HDR10 / HLG 基础层。
+    /// 光影实时取 HDR 帧时按这个转颜色（以前只看编码名 dvh1 就当 5 档，8 档的片子光成了绿的）
+    var hdrFormat: LightingHDRFormat?
     /// 倒影光取关键帧的地方（LightingKeyframes）：直链的地址或服务器上的 HLS 主列表；光影接不了画面的帧时（HDR / 杜比视界）
     /// 每隔一会儿从这里取一张「当前时刻之前最近的关键帧」打光，不碰正在放的那个 item
     var keyframeSource: LightingKeyframes.Source?

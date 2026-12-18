@@ -66,6 +66,14 @@ public struct LightingKeyframe {
     }
 }
 
+/// How an HDR source's decoded frames read (the host knows it from the server's stream info: the Dolby Vision profile
+/// and the range): PQ / HLG over BT.2020 YCbCr, or Dolby Vision 5's IPT-PQ-c2 (no HDR10 base layer)
+public enum LightingHDRFormat: UInt32, Sendable, Equatable {
+    case pq = 0
+    case hlg = 1
+    case dolbyVisionIPT = 2
+}
+
 public enum LightingSourceRange: Sendable, Equatable {
     case unknown
     /// Standard range: frames can be tapped for the lighting

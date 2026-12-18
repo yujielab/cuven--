@@ -56,6 +56,13 @@ public final class MetalRenderer: NSObject {
         set { engine.frames.rangeHint = newValue; needsRender = true }
     }
 
+    /// What the host knows about how an HDR source reads (the server's Dolby Vision profile and range). It wins over
+    /// what the item's own descriptions suggest — a profile 8 stream tagged dvh1 reads as HDR10, not as profile 5's IPT
+    public var hdrFormat: LightingHDRFormat? {
+        get { engine.frames.hdrFormatHint }
+        set { engine.frames.hdrFormatHint = newValue; needsRender = true }
+    }
+
     /// The title's artwork: what the lighting reads while the video itself cannot be tapped. With `isVideoFrame`, a
     /// frame of the video (a keyframe the host decoded to SDR on a separate asset): scaled like the tapped frames
     public func setStillImage(_ image: CGImage?, isVideoFrame: Bool = false) {

@@ -108,6 +108,7 @@ final class TabletopPlayerHost {
         model.nextLabel = req.queue.first.map { $0.subtitle ?? $0.title }
         // 文件名先给一个判断（「杜比视界」「HDR」）；拿到服务器的 info.json 以后 PlayerCoordinator 再更新
         model.sourceRange = Self.range(fromName: req.name)
+        model.hdrFormat = nil
     }
 
     /// 文件名里写着杜比视界 / HDR：当 HDR；没写：不知道（交给光影引擎自己从片源认）
@@ -122,6 +123,12 @@ final class TabletopPlayerHost {
         let range = (video.range ?? "").uppercased()
         if video.dvProfile != nil || range == "PQ" || range == "HLG" || range.contains("HDR") {
             model.sourceRange = .hdr
+            // 怎么读：杜比视界 5 档是 IPT（没有 HDR10 基础层）；别的档位、普通 HDR 按动态范围（HLG / PQ）
+            if video.dvProfile == 5 {
+                model.hdrFormat = .dolbyVisionIPT
+            } else {
+                model.hdrFormat = range == "HLG" ? .hlg : .pq
+            }
         } else if range == "SDR", model.sourceRange != .hdr {
             model.sourceRange = .sdr
         }
