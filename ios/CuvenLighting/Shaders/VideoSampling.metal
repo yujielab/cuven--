@@ -82,11 +82,21 @@ inline float3 nitsToLinear709(float3 nits) {
     return saturate(rgb * (t / l));
 }
 
-inline float3 decodeHDR(float y, float2 c, uint kind, float4 fix) {
-    // Video range, 10-bit codes in 16-bit containers (read as unorm; fix.w = 64 when the bits sit low)
-    const float Y = (y * fix.w - 64.0f / 1023.0f) * (1023.0f / 876.0f);
-    float Cb = (c.x * fix.w - 512.0f / 1023.0f) * (1023.0f / 896.0f);
-    float Cr = (c.y * fix.w - 512.0f / 1023.0f) * (1023.0f / 896.0f);
+inline float3 srgbEncode(float3 c) {
+    const float3 x = max(c, float3(0.0f));
+    return select(1.055f * pow(x, float3(1.0f / 2.4f)) - 0.055f, 12.92f * x, x <= 0.0031308f);
+}
+
+inline float3 srgbDecode(float3 c) {
+    const float3 x = saturate(c);
+    return select(pow((x + 0.055f) / 1.055f, float3(2.4f)), x / 12.92f, x <= 0.04045f);
+}
+
+inline float3 decodeHDR(float y, float2 c, uint kind, float3 fix, float valueScale) {
+    // Video range, 10-bit codes in 16-bit containers (read as unorm; valueScale = 64 when the bits sit low)
+    const float Y = (y * valueScale - 64.0f / 1023.0f) * (1023.0f / 876.0f);
+    float Cb = (c.x * valueScale - 512.0f / 1023.0f) * (1023.0f / 896.0f);
+    float Cr = (c.y * valueScale - 512.0f / 1023.0f) * (1023.0f / 896.0f);
     float3 nits;
     if (kind == 2u) {
         // The chroma fix the calibration fitted against the system's own decode (Dolby Vision 5's reshaping, roughly)
@@ -114,11 +124,12 @@ kernel void cuven_sampleVideoHDR(texture2d<float, access::sample> luma [[texture
                                  constant float4 *params [[buffer(0)]],
                                  uint2 gid [[thread_position_in_grid]])
 {
-    // params[0]: xyz = per-channel gain from the calibration against the system's own decode, w = how to read the frame;
-    // params[1]: Dolby Vision 5's chroma fix (P offset, T offset, scale), w = where the 10 bits sit (1 high, 64 low)
-    const uint kind = uint(params[0].w + 0.5f);
-    const float3 gain = params[0].xyz;
-    const float4 fix = params[1];
+    // params[0…2]: the colour transform learned against the system's own decode (rows · (sRGB, 1));
+    // params[3]: x = how to read the frame, y = where the 10 bits sit (1 high, 64 low);
+    // params[4]: Dolby Vision 5's chroma fix (P offset, T offset, scale)
+    const uint kind = uint(params[3].x + 0.5f);
+    const float valueScale = params[3].y;
+    const float3 fix = params[4].xyz;
     const uint w = lightmap.get_width();
     const uint h = lightmap.get_height();
     if (gid.x >= w || gid.y >= h) { return; }
@@ -135,7 +146,10 @@ kernel void cuven_sampleVideoHDR(texture2d<float, access::sample> luma [[texture
             const float2 uv = origin + (float2(float(i), float(j)) + 0.5f) / 6.0f * cell;
             const float y = luma.sample(linearClamp, uv, level(0.0f)).r;
             const float2 cc = chroma.sample(linearClamp, uv, level(0.0f)).rg;
-            const float3 c = saturate(decodeHDR(y, cc, kind, fix) * gain);
+            const float3 e = srgbEncode(decodeHDR(y, cc, kind, fix, valueScale));
+            const float3 c = srgbDecode(float3(dot(params[0].xyz, e) + params[0].w,
+                                               dot(params[1].xyz, e) + params[1].w,
+                                               dot(params[2].xyz, e) + params[2].w));
             const float l = cuven::luma(c);
             const float weight = 1.0f + 6.0f * smoothstep(0.2f, 0.85f, l);
             sum += c * weight;

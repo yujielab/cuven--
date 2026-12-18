@@ -71,10 +71,12 @@ final class ColorAnalysisEngine {
     struct HDRPlanes {
         let chroma: any MTLTexture
         let kind: UInt32
-        /// Per-channel correction from the calibration against the system's own decode (1, 1, 1 until then)
-        var gain = SIMD3<Float>(1, 1, 1)
-        /// Dolby Vision 5's chroma fix (P offset, T offset, scale) and where the 10 bits sit (1 high, 64 low)
-        var fix = SIMD4<Float>(0, 0, 1, 1)
+        /// The colour transform learned against the system's own decode (rows · (sRGB, 1)); identity until then
+        var transform: [SIMD4<Float>] = [SIMD4(1, 0, 0, 0), SIMD4(0, 1, 0, 0), SIMD4(0, 0, 1, 0)]
+        /// Dolby Vision 5's chroma fix (P offset, T offset, scale)
+        var fix = SIMD3<Float>(0, 0, 1)
+        /// Where the 10 bits sit (1 high, 64 low)
+        var valueScale: Float = 1
     }
 
     /// Encode the whole analysis for one video frame
@@ -96,8 +98,10 @@ final class ColorAnalysisEngine {
         if let hdr {
             encoder.setTexture(hdr.chroma, index: 1)
             encoder.setTexture(raw, index: 2)
-            var params = [SIMD4<Float>(hdr.gain.x, hdr.gain.y, hdr.gain.z, Float(hdr.kind)), hdr.fix]
-            encoder.setBytes(&params, length: MemoryLayout<SIMD4<Float>>.stride * 2, index: 0)
+            var params = hdr.transform.count == 3 ? hdr.transform : [SIMD4(1, 0, 0, 0), SIMD4(0, 1, 0, 0), SIMD4(0, 0, 1, 0)]
+            params.append(SIMD4<Float>(Float(hdr.kind), hdr.valueScale, 0, 0))
+            params.append(SIMD4<Float>(hdr.fix.x, hdr.fix.y, hdr.fix.z, 0))
+            encoder.setBytes(&params, length: MemoryLayout<SIMD4<Float>>.stride * 5, index: 0)
         } else {
             encoder.setTexture(raw, index: 1)
         }

@@ -66,7 +66,11 @@ public final class VideoFrameProcessor {
     private struct Calibration {
         var votes: [UInt32: Int] = [:]
         var kind: UInt32?
-        var gain = SIMD3<Float>(1, 1, 1)
+        /// The learned colour transform (ours → the system's, in sRGB) and its least-squares sums
+        var transform = ColorTransform()
+        var normalA = [Float](repeating: 0, count: 16)
+        var normalB = [Float](repeating: 0, count: 12)
+        var normalWeight: Float = 0
         /// Dolby Vision 5: an offset and scale on its two chroma channels (IPT's P and T), fitted against the system's
         /// decode — what its per-frame reshaping does to the colours, roughly (without it the light read green)
         var fix = ChromaFix()
@@ -75,6 +79,17 @@ public final class VideoFrameProcessor {
         var lockedMisses = 0
         var used: Set<Double> = []
     }
+    /// out = rows · (in, 1), per channel, in sRGB 0…1
+    struct ColorTransform {
+        var rows: [SIMD4<Float>] = [SIMD4(1, 0, 0, 0), SIMD4(0, 1, 0, 0), SIMD4(0, 0, 1, 0)]
+
+        func apply(_ c: SIMD3<Float>) -> SIMD3<Float> {
+            let x = SIMD4<Float>(c.x, c.y, c.z, 1)
+            return simd_clamp(SIMD3((rows[0] * x).sum(), (rows[1] * x).sum(), (rows[2] * x).sum()),
+                              SIMD3(repeating: 0), SIMD3(repeating: 1))
+        }
+    }
+
     struct ChromaFix: Equatable {
         var dp: Float = 0
         var dt: Float = 0
@@ -425,8 +440,8 @@ public final class VideoFrameProcessor {
         let kind = calibration.kind ?? hdrFormatHint?.rawValue ?? detectedKind ?? 0
         let fix = kind == 2 ? calibration.fix : ChromaFix()
         return Frame(texture: luma, holder: [cvLuma, cvChroma] as NSArray,
-                     hdr: ColorAnalysisEngine.HDRPlanes(chroma: chroma, kind: kind, gain: calibration.gain,
-                                                        fix: SIMD4(fix.dp, fix.dt, fix.scale, valueScale ?? 1)))
+                     hdr: ColorAnalysisEngine.HDRPlanes(chroma: chroma, kind: kind, transform: calibration.transform.rows,
+                                                        fix: SIMD3(fix.dp, fix.dt, fix.scale), valueScale: valueScale ?? 1))
     }
 
     // MARK: Calibration (see `Calibration`)
@@ -434,28 +449,32 @@ public final class VideoFrameProcessor {
     private func calibrate(_ pixelBuffer: CVPixelBuffer, against ref: TimedEntry) {
         calibration.used.insert(ref.time)
         if calibration.used.count > 64 { calibration.used.removeAll() }
-        guard let reference = Self.blockAverages(ref.image),
-              let samples = Self.sampleBlocks(pixelBuffer, scale: valueScale ?? 1) else { return }
-        func blocks(_ kind: UInt32, _ fix: ChromaFix, _ pts: [[SIMD3<Float>]]) -> [SIMD3<Float>] {
-            pts.map { block in
+        guard let reference = Self.referenceCells(ref.image),
+              let samples = Self.sampleCells(pixelBuffer, scale: valueScale ?? 1),
+              reference.count == samples.count else { return }
+        func cells(_ kind: UInt32, _ fix: ChromaFix, _ pts: [[SIMD3<Float>]]) -> [SIMD3<Float>] {
+            pts.map { cell in
                 var sum = SIMD3<Float>(repeating: 0)
-                for p in block { sum += Self.decode(p, kind: kind, fix: fix) }
-                return sum / Float(max(block.count, 1))
+                for p in cell { sum += Self.decode(p, kind: kind, fix: fix) }
+                return sum / Float(max(cell.count, 1))
             }
         }
-        var results: [(kind: UInt32, d: Float, blocks: [SIMD3<Float>], fix: ChromaFix)] = []
+        var results: [(kind: UInt32, d: Float, cells: [SIMD3<Float>], fix: ChromaFix)] = []
         for kind: UInt32 in [0, 1] {
-            let b = blocks(kind, ChromaFix(), samples)
-            results.append((kind: kind, d: Self.distance(b.map(Self.encode), reference), blocks: b, fix: ChromaFix()))
+            let c = cells(kind, ChromaFix(), samples)
+            results.append((kind: kind, d: Self.distance(c.map(Self.encode), reference), cells: c, fix: ChromaFix()))
         }
-        // Dolby Vision 5: search the chroma fix, coarse then fine, on 2 points a block (cheap), then score it on all 16
-        let few = samples.map { Array($0.prefix(2)) }
-        func score(_ f: ChromaFix) -> Float { Self.distance(blocks(2, f, few).map(Self.encode), reference) }
+        // Dolby Vision 5: search the chroma fix, coarse then fine, on one point of every fourth cell (cheap), then
+        // score the best one on everything
+        let pick = stride(from: 0, to: samples.count, by: 4).map { $0 }
+        let few = pick.map { [samples[$0][samples[$0].count / 2]] }
+        let fewRef = pick.map { reference[$0] }
+        func score(_ f: ChromaFix) -> Float { Self.distance(cells(2, f, few).map(Self.encode), fewRef) }
         var bestFix = ChromaFix()
         var bestScore = score(bestFix)
         for scale: Float in [1.0, 1.4, 1.8] {
-            for dp: Float in stride(from: -0.08, through: 0.08, by: 0.04) {
-                for dt: Float in stride(from: -0.08, through: 0.08, by: 0.04) {
+            for dp: Float in [-0.08, -0.04, 0, 0.04, 0.08] {
+                for dt: Float in [-0.08, -0.04, 0, 0.04, 0.08] {
                     let f = ChromaFix(dp: dp, dt: dt, scale: scale)
                     let d = score(f)
                     if d < bestScore { bestScore = d; bestFix = f }
@@ -472,8 +491,8 @@ public final class VideoFrameProcessor {
                 }
             }
         }
-        let b2 = blocks(2, bestFix, samples)
-        results.append((kind: 2, d: Self.distance(b2.map(Self.encode), reference), blocks: b2, fix: bestFix))
+        let c2 = cells(2, bestFix, samples)
+        results.append((kind: 2, d: Self.distance(c2.map(Self.encode), reference), cells: c2, fix: bestFix))
         let dPQ = results[0].d, dHLG = results[1].d, dDV5 = results[2].d
         results.sort { $0.d < $1.d }
         let best = results[0], second = results[1]
@@ -487,7 +506,13 @@ public final class VideoFrameProcessor {
                 return
             }
             calibration.lockedMisses = 0
-            updateGain(mine.blocks, reference)
+            // Dolby Vision 5: the chroma fix keeps following (eased), the colour transform learns on top of it
+            if kind == 2, mine.fix.near(calibration.fix) {
+                calibration.fix = ChromaFix(dp: calibration.fix.dp * 0.7 + mine.fix.dp * 0.3,
+                                            dt: calibration.fix.dt * 0.7 + mine.fix.dt * 0.3,
+                                            scale: calibration.fix.scale * 0.7 + mine.fix.scale * 0.3)
+            }
+            learn(kind == 2 ? cells(2, calibration.fix, samples) : mine.cells, reference)
             return
         }
         if best.d < 0.15, second.d - best.d > 0.03 {
@@ -503,7 +528,7 @@ public final class VideoFrameProcessor {
             calibration.votes[best.kind] = v
             if v >= 2 || (best.kind == 2 && v >= 1) {
                 calibration.kind = best.kind
-                updateGain(best.blocks, reference)
+                learn(best.kind == 2 ? cells(2, calibration.fix, samples) : best.cells, reference)
                 lightingLog.info("hdr calibration: reads as \(best.kind, privacy: .public)")
             }
         } else if best.d >= 0.2 {
@@ -516,19 +541,81 @@ public final class VideoFrameProcessor {
         }
     }
 
-    /// Per-channel gain from this keyframe (linear light, colourful and unclipped blocks only), eased over keyframes
-    private func updateGain(_ ours: [SIMD3<Float>], _ reference: [SIMD3<Float>]) {
-        var r = SIMD3<Float>(repeating: 0), o = SIMD3<Float>(repeating: 0)
-        for i in 0..<min(ours.count, reference.count) {
-            let ref = Self.linear(reference[i]), mine = ours[i]
-            let lr = Self.luma(ref), lo = Self.luma(mine)
-            guard lr > 0.03, lo > 0.03, max(ref.x, ref.y, ref.z) < 0.95, max(mine.x, mine.y, mine.z) < 0.95 else { continue }
-            r += ref
-            o += mine
+    /// Learn the colour transform (3 × 3 and an offset, in sRGB, ours → the system's) from this keyframe's cells.
+    /// Least squares over every keyframe so far (older ones count less: × 0.6 per keyframe), pulled toward "no change"
+    /// (ridge), each coefficient kept in a sane range; it replaces the current one only when it fits this picture better
+    /// than both no change and the current one. Cells that are black (letterbox) or clipped on either side are left out
+    private func learn(_ ours: [SIMD3<Float>], _ reference: [SIMD3<Float>]) {
+        let mine = ours.map(Self.encode)
+        var valid: [Int] = []
+        for i in 0..<min(mine.count, reference.count) {
+            let a = mine[i], b = reference[i]
+            guard Self.luma(a) > 0.03, Self.luma(b) > 0.03,
+                  max(a.x, a.y, a.z) < 0.98, max(b.x, b.y, b.z) < 0.98 else { continue }
+            valid.append(i)
         }
-        guard o.x > 0.05, o.y > 0.05, o.z > 0.05, r.x > 0.05, r.y > 0.05, r.z > 0.05 else { return }
-        let g = simd_clamp(r / o, SIMD3<Float>(repeating: 0.6), SIMD3<Float>(repeating: 1.6))
-        calibration.gain = calibration.gain * 0.6 + g * 0.4
+        guard valid.count >= 24 else { return }
+        let keep: Float = 0.6
+        for k in 0..<16 { calibration.normalA[k] *= keep }
+        for k in 0..<12 { calibration.normalB[k] *= keep }
+        calibration.normalWeight *= keep
+        for i in valid {
+            let x = [mine[i].x, mine[i].y, mine[i].z, 1]
+            let y = [reference[i].x, reference[i].y, reference[i].z]
+            for r in 0..<4 {
+                for c in 0..<4 { calibration.normalA[r * 4 + c] += x[r] * x[c] }
+                for ch in 0..<3 { calibration.normalB[r * 3 + ch] += x[r] * y[ch] }
+            }
+            calibration.normalWeight += 1
+        }
+        // Ridge toward "no change" on the 3 × 3 part
+        let alpha = 0.05 * calibration.normalWeight
+        var a = calibration.normalA
+        for d in 0..<3 { a[d * 4 + d] += alpha }
+        var rows: [SIMD4<Float>] = []
+        for ch in 0..<3 {
+            var b = (0..<4).map { calibration.normalB[$0 * 3 + ch] }
+            b[ch] += alpha
+            guard let m = Self.solve4(a, b) else { return }
+            var row = SIMD4<Float>(m[0], m[1], m[2], m[3])
+            for k in 0..<3 { row[k] = k == ch ? min(max(row[k], 0.5), 2.0) : min(max(row[k], -0.6), 0.6) }
+            row.w = min(max(row.w, -0.2), 0.2)
+            rows.append(row)
+        }
+        let fitted = ColorTransform(rows: rows)
+        func error(_ t: ColorTransform) -> Float {
+            var e: Float = 0
+            for i in valid {
+                let o = t.apply(mine[i]) - reference[i]
+                e += abs(o.x) + abs(o.y) + abs(o.z)
+            }
+            return e / Float(valid.count)
+        }
+        let before = min(error(ColorTransform()), error(calibration.transform))
+        let after = error(fitted)
+        lightingLog.info("hdr colour transform: error \(before, privacy: .public) → \(after, privacy: .public)")
+        if after < before * 0.98 { calibration.transform = fitted }
+    }
+
+    /// A x = b, 4 × 4, Gaussian elimination with partial pivoting; nil when singular
+    private static func solve4(_ a: [Float], _ b: [Float]) -> [Float]? {
+        var m = a, v = b
+        for c in 0..<4 {
+            var p = c
+            for r in (c + 1)..<4 where abs(m[r * 4 + c]) > abs(m[p * 4 + c]) { p = r }
+            guard abs(m[p * 4 + c]) > 1e-8 else { return nil }
+            if p != c {
+                for k in 0..<4 { m.swapAt(c * 4 + k, p * 4 + k) }
+                v.swapAt(c, p)
+            }
+            for r in 0..<4 where r != c {
+                let f = m[r * 4 + c] / m[c * 4 + c]
+                if f == 0 { continue }
+                for k in c..<4 { m[r * 4 + k] -= f * m[c * 4 + k] }
+                v[r] -= f * v[c]
+            }
+        }
+        return (0..<4).map { v[$0] / m[$0 * 4 + $0] }
     }
 
     /// Where the 10 bits sit: the largest of a spread of luma values; under 1024 they are in the low bits (scale 64)
@@ -549,9 +636,9 @@ public final class VideoFrameProcessor {
         return top < 1024 ? 64 : 1
     }
 
-    /// 8 × 5 blocks, 4 × 4 points each, of the decoder's 10-bit planes (values as the shader reads them: unorm16,
+    /// 32 × 18 cells, 3 × 3 points each, of the decoder's 10-bit planes (values as the shader reads them: unorm16,
     /// times `scale` when the bits sit low)
-    private static func sampleBlocks(_ pb: CVPixelBuffer, scale: Float) -> [[SIMD3<Float>]]? {
+    private static func sampleCells(_ pb: CVPixelBuffer, scale: Float) -> [[SIMD3<Float>]]? {
         guard CVPixelBufferLockBaseAddress(pb, .readOnly) == kCVReturnSuccess else { return nil }
         defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
         guard let yBase = CVPixelBufferGetBaseAddressOfPlane(pb, 0), let cBase = CVPixelBufferGetBaseAddressOfPlane(pb, 1) else { return nil }
@@ -560,18 +647,17 @@ public final class VideoFrameProcessor {
         let yRow = CVPixelBufferGetBytesPerRowOfPlane(pb, 0), cRow = CVPixelBufferGetBytesPerRowOfPlane(pb, 1)
         guard w > 0, h > 0, cw > 0, ch > 0 else { return nil }
         var out: [[SIMD3<Float>]] = []
-        out.reserveCapacity(40)
-        for by in 0..<5 {
-            for bx in 0..<8 {
+        out.reserveCapacity(cellsX * cellsY)
+        for cy in 0..<cellsY {
+            for cx in 0..<cellsX {
                 var pts: [SIMD3<Float>] = []
-                pts.reserveCapacity(16)
-                for j in 0..<4 {
-                    for i in 0..<4 {
-                        let x = min(w - 1, Int((Float(bx) + (Float(i) + 0.5) / 4) / 8 * Float(w)))
-                        let y = min(h - 1, Int((Float(by) + (Float(j) + 0.5) / 4) / 5 * Float(h)))
+                pts.reserveCapacity(9)
+                for j in 0..<3 {
+                    for i in 0..<3 {
+                        let x = min(w - 1, Int((Float(cx) + (Float(i) + 0.5) / 3) / Float(cellsX) * Float(w)))
+                        let y = min(h - 1, Int((Float(cy) + (Float(j) + 0.5) / 3) / Float(cellsY) * Float(h)))
                         let yv = yBase.advanced(by: y * yRow + x * 2).assumingMemoryBound(to: UInt16.self).pointee
-                        let cx = min(cw - 1, x / 2), cy = min(ch - 1, y / 2)
-                        let c = cBase.advanced(by: cy * cRow + cx * 4).assumingMemoryBound(to: UInt16.self)
+                        let c = cBase.advanced(by: min(ch - 1, y / 2) * cRow + min(cw - 1, x / 2) * 4).assumingMemoryBound(to: UInt16.self)
                         pts.append(SIMD3(Float(yv) / 65535, Float(c[0]) / 65535, Float(c[1]) / 65535) * scale)
                     }
                 }
@@ -581,20 +667,23 @@ public final class VideoFrameProcessor {
         return out
     }
 
-    /// The keyframe (SDR, as the system decoded it) averaged into the same 8 × 5 blocks, sRGB 0…1
-    private static func blockAverages(_ image: CGImage) -> [SIMD3<Float>]? {
-        let w = 8, h = 5
+    private static let cellsX = 32
+    private static let cellsY = 18
+
+    /// The keyframe (SDR, as the system decoded it) scaled down to the same 32 × 18 cells (high-quality filtering:
+    /// each cell is the average of its area), sRGB 0…1. Row 0 in memory is the top: the same order as the planes
+    private static func referenceCells(_ image: CGImage) -> [SIMD3<Float>]? {
+        let w = cellsX, h = cellsY
         var px = [UInt8](repeating: 0, count: w * h * 4)
         let ok: Bool = px.withUnsafeMutableBytes { raw in
             guard let ctx = CGContext(data: raw.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
                                       space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
-            ctx.interpolationQuality = .medium
+            ctx.interpolationQuality = .high
             ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
             return true
         }
         guard ok else { return nil }
-        // Row 0 in memory is the top of the image: the same order as the decoder's planes
         return (0..<(w * h)).map { i in SIMD3(Float(px[i * 4]), Float(px[i * 4 + 1]), Float(px[i * 4 + 2])) / 255 }
     }
 
