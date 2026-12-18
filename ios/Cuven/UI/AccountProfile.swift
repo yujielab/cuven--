@@ -154,19 +154,32 @@ struct ProfileCard: View {
             Button { present(.avatar) } label: {
                 // 说明写「更新头像」（用户要求 2026-12-18；以前是「个人形象」）：点头部的头像现在是看大头像，换头像在这一行
                 AccountRow(icon: "person.crop.circle", title: "头像", subtitle: "更新头像") {
-                    AvatarView(size: 40)
-                        // 右下角一颗圆形毛玻璃包着的「+」：告诉人点这一行能换头像（用户要求 2026-12-18「添加一个圆形毛玻璃包裹的+ 添加按钮 引导用户」）。
-                        // 整行本来就是按钮，「+」跟着整行点，旁白不另念
-                        .overlay(alignment: .bottomTrailing) {
-                            Image(systemName: "plus")
-                                .font(.system(size: 11, weight: .bold))
-                                .foregroundStyle(.white)
-                                .frame(width: 22, height: 22)
-                                .background(.ultraThinMaterial, in: Circle())
-                                .overlay(Circle().strokeBorder(.white.opacity(0.35), lineWidth: 0.5))
-                                .shadow(color: .black.opacity(0.3), radius: 3, y: 1)
-                                .offset(x: 6, y: 4)
-                                .accessibilityHidden(true)
+                    // 和下面几行的「更改」「重设」在同一根竖线上居中（用户要求「视觉上应该居中对齐」：以前头像靠右，
+                    // 比胶囊的中线偏右 8 点多）：拿一颗看不见、和「更改」一样大的胶囊撑出位置（字号跟着系统字号变），头像压在它正中
+                    Text("更改")
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                        .padding(.horizontal, 13)
+                        .frame(minHeight: 40)
+                        .fixedSize()
+                        .hidden()
+                        .overlay {
+                            AvatarView(size: 40)
+                                // 右下角一颗圆形毛玻璃包着的「+」：告诉人点这一行能换头像（用户要求 2026-12-18「添加一个圆形毛玻璃包裹的+ 添加按钮 引导用户」）。
+                                // 整行本来就是按钮，「+」跟着整行点，旁白不另念
+                                .overlay(alignment: .bottomTrailing) {
+                                    Image(systemName: "plus")
+                                        .font(.system(size: 11, weight: .bold))
+                                        .foregroundStyle(.white)
+                                        .frame(width: 22, height: 22)
+                                        .background(.ultraThinMaterial, in: Circle())
+                                        .overlay(Circle().strokeBorder(.white.opacity(0.35), lineWidth: 0.5))
+                                        .shadow(color: .black.opacity(0.3), radius: 3, y: 1)
+                                        .offset(x: 6, y: 4)
+                                        .accessibilityHidden(true)
+                                }
+                                // 「+」往右多出 6 点：头像连「+」一起看是居中的，头像本身往左让 3 点
+                                .offset(x: -3)
                         }
                 }
             }
