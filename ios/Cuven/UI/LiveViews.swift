@@ -125,15 +125,15 @@ struct LiveChannelTile: View {
 
 // MARK: - 主页那一排
 
-/// 主页「直播」：收藏的台（没有就最近看过的）；都没有时是一张「打开频道导览」的卡
+/// 主页「直播」：随机挑的 10 个频道（这次打开 App 挑一次，LiveStore.homeChannels）；频道表还没到时是一张「浏览频道」的卡
 struct HomeLiveRow: View {
     let metrics: DSMetrics
     private let store = LiveStore.shared
 
     var body: some View {
         if store.access == .allowed {
-            let ids = store.favorites.isEmpty ? store.recents : store.favorites
-            let list = Array(ids.compactMap { store.channel($0) }.prefix(20))
+            // 随机挑的 10 个（用户要求 2026-12-18；以前是收藏的、没收藏就是最近看的，常常只有两三个）：这次打开 App 挑一次，见 LiveStore.homeChannels
+            let list = store.homeChannels()
             let listIDs = list.map(\.id)
             DSSection(title: "直播", metrics: metrics, route: .live) {
                 DSShelf(metrics: metrics) {

@@ -136,6 +136,20 @@ final class LiveStore {
     func channel(_ id: String) -> LiveChannel? { byID[id] }
     func isFavorite(_ id: String) -> Bool { favorites.contains(id) }
 
+    /// 主页「直播」那一排随机挑的频道（用户要求 2026-12-18「随机调选10个频道来展示」）：这次打开 App 挑一次，
+    /// 来回切页面不换；频道表换了（换账户、刷新后台数变了）再挑。只挑有台标的（没台标的格子是空的），不挑成人分类的
+    @ObservationIgnored private var homePicks: (count: Int, ids: [String])?
+
+    func homeChannels(_ n: Int = 10) -> [LiveChannel] {
+        if let p = homePicks, p.count == channels.count { return p.ids.compactMap { byID[$0] } }
+        let pool = channels.filter { ch in
+            ch.l?.isEmpty == false && !ch.categories.contains { ["xxx", "adult"].contains($0.lowercased()) }
+        }
+        let ids = pool.shuffled().prefix(n).map(\.id)
+        homePicks = (channels.count, ids)
+        return ids.compactMap { byID[$0] }
+    }
+
     private func setChannels(_ list: [LiveChannel]) {
         channels = list
         byID = Dictionary(list.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
