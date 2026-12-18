@@ -375,7 +375,6 @@ struct UsageInsightsCard: View {
     /// 初值跟着在主线程上列一遍缓存目录、问两次磁盘用量；现在只在第一次画、出现时量
     @State private var cacheBytes: Int64?
     @State private var clearing = false
-    @State private var cleared = 0
     /// 清除缓存的整屏动画（CacheDissolveSheet：卡化成光流）
     @State private var dissolving = false
 
@@ -499,7 +498,6 @@ struct UsageInsightsCard: View {
         }
         .buttonStyle(.plain)
         .disabled(clearing)
-        .sensoryFeedback(.success, trigger: cleared)
         .accessibilityLabel("清除缓存")
         .accessibilityHint("清除后，片库、海报和影片信息将重新下载。")
         .accessibilityIdentifier("account-clear-cache")
@@ -513,7 +511,8 @@ struct UsageInsightsCard: View {
         return s.isEmpty ? "0 MB" : s
     }
 
-    /// 清掉三样缓存，再把片库重新取一遍（和以前「存储」里那一行一样），完了给一下成功触感。
+    /// 清掉三样缓存，再把片库重新取一遍（和以前「存储」里那一行一样）。成功触感由清除动画在播完时给一次
+    /// （CacheDissolveSheet），这里不再另给：以前清完、动画播完各震一下，连着两下。
     /// 由清除动画（CacheDissolveSheet）在点「清除」时调用，动画和它同时进行
     @MainActor
     private func clearCache() async {
@@ -523,7 +522,6 @@ struct UsageInsightsCard: View {
         await model.refreshAll()
         withAnimation(.snappy) { cacheBytes = AppModel.cacheUsage }
         clearing = false
-        cleared += 1
     }
 }
 
