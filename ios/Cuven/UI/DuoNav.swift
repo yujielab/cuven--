@@ -654,6 +654,13 @@ fileprivate final class NavAmbientGlowView: UIView {
     private var pending: AmbientFrame?
     /// 挪过头多少点淡到最低
     private static let edgeFade: CGFloat = 160
+    /// 实时那条路（NavLive）：门户视图照着旁边的画面 → 沿靠内容那条边翻过来 → 高斯模糊、提饱和度 → 裁成胶囊 / 边。
+    /// 走这条路时上面那两份渐变不用（藏起来），NavAmbient 也不为这一层取样
+    private var live: (box: UIView, mask: CAShapeLayer, holder: UIView, mirror: UIView, portal: UIView)?
+    /// 镜像的是哪个视图（窗口里的标签控制器的视图：页面都在里面，DuoNav 叠在它外面）
+    private weak var liveSource: UIView?
+    /// 模糊半径（点）：取样那条路把 64 点宽、约 25 点高的一片平均成一个颜色，这里用高斯模糊在 GPU 上做同样的事
+    private static let liveBlur: CGFloat = 18
 
     init(kind: Kind, contentLeading: Bool) {
         self.kind = kind
@@ -687,7 +694,18 @@ fileprivate final class NavAmbientGlowView: UIView {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window != nil { NavAmbient.shared.attach(self) } else { NavAmbient.shared.detach(self) }
+        guard let win = window else {
+            NavAmbient.shared.detach(self)
+            NavAmbient.shared.detachLive(self)
+            return
+        }
+        if startLive(in: win) {
+            NavAmbient.shared.detach(self)
+            NavAmbient.shared.attachLive(self)
+        } else {
+            NavAmbient.shared.detachLive(self)
+            NavAmbient.shared.attach(self)
+        }
     }
 
     override func layoutSubviews() {
@@ -718,6 +736,7 @@ fileprivate final class NavAmbientGlowView: UIView {
             fade.startPoint = lit
             fade.endPoint = CGPoint(x: contentLeading ? 0.75 : 0.25, y: 0.5)
         }
+        if let live { layoutLive(live, bounds: b) }
         CATransaction.commit()
     }
 
@@ -815,9 +834,162 @@ fileprivate final class NavAmbientGlowView: UIView {
         guard let f = pending, now >= fadeEnds else { return }
         show(f, at: offset, animated: true)
     }
+
+    // MARK: 实时那条路（NavLive）
+
+    /// 走实时那条路：系统有门户视图和高斯模糊、找得到页面那一层、门户视图的属性读回来都对，才走；否则 false（照旧取色）
+    private func startLive(in win: UIWindow) -> Bool {
+        guard NavLive.available, let source = NavLive.source(in: win) else {
+            tearDownLive()
+            return false
+        }
+        if live != nil, liveSource === source {
+            setNeedsLayout()
+            return true
+        }
+        tearDownLive()
+        guard let portal = NavLive.portal(of: source),
+              let blur = NavLive.filter("gaussianBlur", ["inputRadius": Self.liveBlur, "inputNormalizeEdges": true]) else { return false }
+        let box = UIView(), holder = UIView(), mirror = UIView()
+        for v in [box, holder, mirror] {
+            v.isUserInteractionEnabled = false
+            v.backgroundColor = .clear
+            v.accessibilityElementsHidden = true
+        }
+        // 先糊再裁：模糊挂在 holder 上（比胶囊四边各大一圈，糊的时候用得到胶囊外面的画面），裁成胶囊 / 边的遮罩挂在 box 上
+        let mask = CAShapeLayer()
+        box.layer.mask = mask
+        holder.clipsToBounds = true
+        var filters: [Any] = [blur]
+        // 饱和度提一点（取样那条路是 × 1.35）：没有这种滤镜就不提
+        if let sat = NavLive.filter("colorSaturate", ["inputAmount": 1.4]) { filters.append(sat) }
+        holder.layer.filters = filters
+        // 沿竖着的中线翻过来：胶囊里离靠内容那条边 d 点的地方，照出窗口里离那条边 d 点外的画面（像镜面里的倒影）
+        mirror.transform = CGAffineTransform(scaleX: -1, y: 1)
+        mirror.addSubview(portal)
+        holder.addSubview(mirror)
+        box.addSubview(holder)
+        addSubview(box)
+        // 两份渐变不用了；「滤色」叠到深色的身子上：暗的画面不发光、亮的打出光（取样那条路要自己设门槛）
+        container.isHidden = true
+        layer.compositingFilter = "screenBlendMode"
+        live = (box, mask, holder, mirror, portal)
+        liveSource = source
+        setNeedsLayout()
+        return true
+    }
+
+    /// 收起实时那一层，回到两份渐变（取色）
+    private func tearDownLive() {
+        guard let live else { return }
+        live.box.removeFromSuperview()
+        self.live = nil
+        liveSource = nil
+        container.isHidden = false
+        layer.compositingFilter = nil
+    }
+
+    /// 页面那一层换了（换账户、TabView 重建）或者丢了：重新找；找不到就退回取色。胶囊挪了也走这里重新对位置
+    func refreshLive() {
+        guard live != nil, let win = window else { return }
+        if liveSource == nil || liveSource?.window !== win || NavLive.source(in: win) !== liveSource {
+            if !startLive(in: win) {
+                NavAmbient.shared.detachLive(self)
+                NavAmbient.shared.attach(self)
+            }
+            return
+        }
+        setNeedsLayout()
+    }
+
+    /// 门户视图摆进镜面里：镜面翻过来以前的坐标 u 对应胶囊里的 x = 外框宽 − u。
+    /// 要胶囊里离靠内容那条边 d 点处照出窗口里离那条边 d 点外的画面、上下对齐，门户视图（和页面那一层一样大）的左上角就摆在：
+    /// 内容在左边：x = 页面左边 + 胶囊宽 + 外圈 − 胶囊左边；内容在右边：x = 页面左边 + 外圈 − 胶囊右边；y = 页面上边 + 外圈 − 胶囊上边
+    private func layoutLive(_ live: (box: UIView, mask: CAShapeLayer, holder: UIView, mirror: UIView, portal: UIView), bounds b: CGRect) {
+        live.box.frame = b
+        live.mask.frame = b
+        live.mask.path = shape.path
+        live.mask.fillColor = shape.fillColor
+        live.mask.strokeColor = shape.strokeColor
+        live.mask.lineWidth = shape.lineWidth
+        let m = Self.liveBlur + 6
+        let hb = b.insetBy(dx: -m, dy: -m)
+        live.holder.frame = hb
+        live.mirror.bounds = CGRect(origin: .zero, size: hb.size)
+        live.mirror.center = CGPoint(x: hb.width / 2, y: hb.height / 2)
+        guard let src = liveSource, let win = window, src.window === win else { return }
+        let s = src.convert(src.bounds, to: win)
+        let g = convert(b, to: win)
+        let x = contentLeading ? s.minX + b.width + m - g.minX : s.minX + m - g.maxX
+        live.portal.frame = CGRect(x: x, y: s.minY + m - g.minY, width: s.width, height: s.height)
+    }
 }
 
-/// 侧边胶囊的环境反光（用户要求「黄色边缘位置应该反射蓝色区域中的各种主要颜色混合渐变光线」）：
+/// 侧边胶囊的实时反光（用户要求「fix 导航栏实时反射 无延迟 高效算法」，2026-12-18）。
+/// 取色那条路（下面的 NavAmbient）要在主线程上截整个窗口（drawHierarchy，一次 3–8 毫秒），所以滑动时不取、静止时一秒只取 2–4 次、
+/// 换色还要淡 0.2–0.35 秒：横着滑的卡片、自动翻的头图、正在放的预告片，光都慢半拍。
+/// 这条路让系统的渲染服务器来做：门户视图（_UIPortalView）每一帧照页面那一层现在的样子再画一份（只画胶囊这一小块，
+/// 画面不动时它也不重画），沿胶囊靠内容那条边翻过来（像镜面里的倒影），Core Animation 的高斯模糊、饱和度滤镜（CAFilter）
+/// 在 GPU 上把它糊成光，「滤色」叠到深色的身子上。主线程一点不占，光和画面在同一帧。
+/// 都是系统内部的类（App 不上架 App Store）：哪一样没有、门户视图的属性读回来不对（尤其「藏起原画面」必须是关的），
+/// 就退回取色那条路
+@MainActor
+enum NavLive {
+    /// 门户视图的类：要用的几个属性都在才用
+    private static let portalClass: NSObject.Type? = {
+        guard let c = NSClassFromString("_UIPortalView") as? NSObject.Type,
+              c.isSubclass(of: UIView.self) else { return nil }
+        let keys = ["setSourceView:", "setHidesSourceView:", "setMatchesPosition:", "setMatchesTransform:", "setMatchesAlpha:",
+                    "sourceView", "hidesSourceView", "matchesPosition"]
+        return keys.allSatisfy { c.instancesRespond(to: NSSelectorFromString($0)) } ? c : nil
+    }()
+
+    /// Core Animation 的滤镜（CAFilter，系统的模糊、材质都是它）；没有这个类或这种滤镜回 nil
+    static func filter(_ type: String, _ values: [String: Any]) -> NSObject? {
+        guard let cls = NSClassFromString("CAFilter") as? NSObject.Type else { return nil }
+        let sel = NSSelectorFromString("filterWithType:")
+        guard cls.responds(to: sel),
+              let f = cls.perform(sel, with: type)?.takeUnretainedValue() as? NSObject else { return nil }
+        for (k, v) in values { f.setValue(v, forKey: k) }
+        return f
+    }
+
+    /// 这台机器上能不能走实时这条路（门户视图、高斯模糊都要有）
+    static let available: Bool = portalClass != nil && filter("gaussianBlur", [:]) != nil
+
+    /// 照着 source 画的门户视图：不藏原画面、不跟原画面的位置 / 变换 / 透明度（位置由 NavAmbientGlowView 自己摆）。
+    /// 属性读回来有一样不对就不用（回 nil）——「藏起原画面」要是开着，整个页面会从屏幕上消失
+    static func portal(of source: UIView) -> UIView? {
+        guard let c = portalClass,
+              let v = c.perform(NSSelectorFromString("new"))?.takeRetainedValue() as? UIView else { return nil }
+        v.setValue(false, forKey: "hidesSourceView")
+        v.setValue(false, forKey: "matchesPosition")
+        v.setValue(false, forKey: "matchesTransform")
+        v.setValue(false, forKey: "matchesAlpha")
+        if v.responds(to: NSSelectorFromString("setAllowsHitTesting:")) { v.setValue(false, forKey: "allowsHitTesting") }
+        v.setValue(source, forKey: "sourceView")
+        guard (v.value(forKey: "hidesSourceView") as? Bool) == false,
+              (v.value(forKey: "matchesPosition") as? Bool) == false,
+              (v.value(forKey: "sourceView") as? UIView) === source else { return nil }
+        v.isUserInteractionEnabled = false
+        v.accessibilityElementsHidden = true
+        return v
+    }
+
+    /// 页面那一层：窗口里的标签控制器的视图（每个标签页的内容都在里面；DuoNav 叠在 TabView 外面、不在里面，镜像里不会照出胶囊自己）
+    static func source(in window: UIWindow) -> UIView? {
+        func find(_ vc: UIViewController?) -> UITabBarController? {
+            guard let vc else { return nil }
+            if let t = vc as? UITabBarController { return t }
+            for c in vc.children { if let t = find(c) { return t } }
+            return nil
+        }
+        return find(window.rootViewController)?.view
+    }
+}
+
+/// 侧边胶囊的环境反光（用户要求「黄色边缘位置应该反射蓝色区域中的各种主要颜色混合渐变光线」）——取色那条路，
+/// 现在只在系统没有门户视图 / 高斯模糊时用（见上面的 NavLive）：
 /// 胶囊挨着的那片画面（海报、剧照）不在胶囊正后面——后面是侧边那一列的黑——玻璃自己折射不到，所以自己取色：
 /// 把胶囊靠内容那一边外面 64 点宽、整个窗口那么高的一条，用 drawHierarchy 缩成 4 × 64 像素画下来，
 /// 每一行取平均 → 从上到下 32 个颜色；颜色提一点饱和、亮度，暗处平滑地不发光。
@@ -841,8 +1013,10 @@ final class NavAmbient {
     /// 还没取过样时，反光层的渐变比胶囊上下各长多少
     static let overhang: CGFloat = 48
 
-    /// 胶囊在窗口里的位置、内容在它哪一边（DuoNavLayer 给）
-    @ObservationIgnored var capsule: CGRect = .zero
+    /// 胶囊在窗口里的位置、内容在它哪一边（DuoNavLayer 给）。胶囊挪了：实时那几层重新对位置（不动画，下一次排版就到）
+    @ObservationIgnored var capsule: CGRect = .zero {
+        didSet { if capsule != oldValue { for g in liveGlows { g.view?.refreshLive() } } }
+    }
     @ObservationIgnored var contentLeading = true
     @ObservationIgnored private var link: CADisplayLink?
     @ObservationIgnored private var users = 0
@@ -850,8 +1024,12 @@ final class NavAmbient {
     @ObservationIgnored private var target: [SIMD4<Double>] = []
     /// 最近交给反光层的一帧（刚挂上的反光层先摆它）
     @ObservationIgnored private var latest: AmbientFrame?
-    /// 正挂着的反光层（弱引用）
+    /// 正挂着的反光层（弱引用）：走取色那条路的
     @ObservationIgnored private var glows: [WeakGlow] = []
+    /// 走实时那条路的反光层（NavLive：渲染服务器每一帧自己照，不用取样）
+    @ObservationIgnored private var liveGlows: [WeakGlow] = []
+    /// 走实时那条路的有几层（报告问题时带上：0 就是这台机器在用取色）
+    var liveCount: Int { liveGlows.filter { $0.view != nil }.count }
     @ObservationIgnored private var lastSample: CFTimeInterval = 0
     /// 画面在变（不是滑动的那种）：这个时刻之前取得勤一点；这一阵变化从什么时候开始（一直在变的不再勤取）
     @ObservationIgnored private var hotUntil: CFTimeInterval = 0
@@ -913,6 +1091,8 @@ final class NavAmbient {
         holdUntil = CACurrentMediaTime() + 0.45
         lastSample = 0
         calmSince = holdUntil
+        // 实时那几层：页面那一层一般不换（标签控制器的视图），换了（TabView 重建）就重新找
+        for g in liveGlows { g.view?.refreshLive() }
     }
 
     /// 反光层挂上：先给它最近的一帧（直接摆上），以后取到新的一帧、页面一滚都直接交给它
@@ -926,6 +1106,15 @@ final class NavAmbient {
         glows.removeAll { $0.view == nil || $0.view === v }
     }
 
+    fileprivate func attachLive(_ v: NavAmbientGlowView) {
+        liveGlows.removeAll { $0.view == nil || $0.view === v }
+        liveGlows.append(WeakGlow(v))
+    }
+
+    fileprivate func detachLive(_ v: NavAmbientGlowView) {
+        liveGlows.removeAll { $0.view == nil || $0.view === v }
+    }
+
     /// 页面滚了（KVO，滚动的每一帧）：反光层在同一帧里跟着挪
     private func scrolled(_ y: CGFloat) {
         offset = y
@@ -934,6 +1123,9 @@ final class NavAmbient {
     }
 
     fileprivate func tick(_: CADisplayLink) {
+        // 没有走取色那条路的反光层（都在走实时那条路，或者还没挂上）：什么都不做，不截图
+        glows.removeAll { $0.view == nil }
+        guard !glows.isEmpty else { return }
         let now = CACurrentMediaTime()
         // 交叉淡化中间来的那一帧：淡完了就换上
         for g in glows { g.view?.flush(now) }

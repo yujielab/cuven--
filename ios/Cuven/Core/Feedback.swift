@@ -230,6 +230,8 @@ final class FeedbackCenter {
         var out = StallWatch.shared.summary()
         out["navAmbientSamples"] = NavAmbient.shared.sampleCount
         out["navAmbientSampleMs"] = NavAmbient.shared.sampleCostMs
+        // 侧边胶囊的反光走的是哪条路：> 0 是实时（门户视图），0 是取色
+        out["navAmbientLive"] = NavAmbient.shared.liveCount
         return out
     }
 
