@@ -1235,8 +1235,9 @@ function forget(r){ for (const k of DROP_KEYS) delete r.d[k]; r.bat = 0; }
     批量传输在跑（2.6）：它一个作业就占着 VPS，单个传输一律等它传完（16 路并行已经把 rclone 的内存用到头了） */
 function slotFree(c, kind, cost){
   const s = c.slots && c.slots[kind];
-  /* 3.1：批量在传时不再一律等它传完 —— 共用并行预算里空得出这一个要的路数（文件 1 路、文件夹 4 路），VPS 同时传输也没满，就开 */
-  if (kind === 'vps' && c.slots && c.slots.batch) return (!s || s.used < s.max) && budget(c).free >= (cost || LIMIT.dirCost);
+  /* 3.1：批量在传时不再一律等它传完 —— 共用并行预算里空得出这一个要的路数（文件 1 路、文件夹 4 路），VPS 同时传输也没满，就开。
+     没有批量在传时也看预算（统筹复查）：不然面板把 VPS 同时传输调到 8，8 个文件夹 × 4 路 = 32 路，超过 rclone 的内存 */
+  if (kind === 'vps' && c.slots && c.memo) return (!s || s.used < s.max) && budget(c).free >= (cost || LIMIT.dirCost);
   return !s || s.used < s.max;
 }
 /* ── 3.1 共用并行预算 ──
