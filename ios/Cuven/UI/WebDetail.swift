@@ -1097,6 +1097,8 @@ struct DetailScaffold<Episodes: View>: View {
         let pick = art.flatMap { tall ? ($0.tall ?? $0.wide) : ($0.wide ?? $0.tall) }
         // 字块的顶边从栏底下 40 点开始淡，升到栏底上方 40 点时淡完（没滚动时字块离栏底远得多，是全亮的）
         let fadeFrom = barBottom - 40
+        // 按住「播放」变成的 @ 输入框开着时不淡：键盘升起来会把输入框推到上面，字块一淡，输入框跟着发灰（用户真机 2026-12-18）
+        let hold = inviteOverlay
         return ZStack(alignment: .bottomLeading) {
             DetailHeroBackdrop(url: TMDBImage.url(pick, "w1280"), width: width, height: height, imageHeight: imageH) { e in
                 if edge != e { withAnimation(.easeInOut(duration: 0.8)) { edge = e } }
@@ -1112,7 +1114,7 @@ struct DetailScaffold<Episodes: View>: View {
                 .visualEffect { c, proxy in
                     // 字块升到导航栏底下就淡出，片名交给导航栏（C12）；淡入淡出在「减弱动态效果」时也合适（F60）
                     let y = proxy.frame(in: .scrollView(axis: .vertical)).minY
-                    return c.opacity(Double(max(0, min(1, (y - fadeFrom) / 80))))
+                    return c.opacity(hold ? 1 : Double(max(0, min(1, (y - fadeFrom) / 80))))
                 }
         }
         .frame(width: width, height: height)
@@ -1239,7 +1241,9 @@ struct DetailScaffold<Episodes: View>: View {
             }
             .buttonStyle(.dsPlay)
             .disabled(playDisabled)
-            .opacity(playDisabled ? 0.5 : 1)
+            // @ 输入框盖在上面时藏起来：外面的淡出是一层一层分别淡的，底下这颗「▶ 继续播放」会从输入框里透出来，和提示字叠在一起（用户真机 2026-12-18）。
+            // 输入框那一层一开始画的就是同一颗胶囊、同一行字，换手看不出来
+            .opacity(inviteOverlay ? 0 : (playDisabled ? 0.5 : 1))
             .simultaneousGesture(
                 LongPressGesture(minimumDuration: 0.4)
                     .onChanged { _ in if heldPlay { heldPlay = false } }
