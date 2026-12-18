@@ -1,5 +1,14 @@
 /**
- * Dropbox Video Proxy — Cloudflare Worker (v25.10 · 2026-12-18)
+ * Dropbox Video Proxy — Cloudflare Worker (v25.11 · 2026-12-18)
+ * ────────────────────────────────────────────────────────────────
+ * v25.11 —— 影片字幕只用内封的和 API 拉的（用户要求「影片字幕只允许从api拉取或内嵌」）
+ *
+ *   ▸ 同目录的外挂字幕文件（.srt / .ass / .ssa / .vtt）不再列出：HLS 主列表、info.json、/api/subs 里都没有它们，
+ *     /api/subs/vtt 也不再转换外挂文件（回 404；OpenSubtitles 那条 os=1 照旧）。不再为找外挂字幕去列 Dropbox 目录。
+ *   ▸ 网页播放器（/ 与弹窗）拿掉「挂载本地字幕」。
+ *   ▸ 留下的：片子内封的文字字幕、OpenSubtitles API 找来的那条（「智能字幕」）。在线那条的自动对齐照旧用内封字幕、
+ *     再不行用 OpenSubtitles 上同哈希的字幕当参照（不再拿外挂文件当参照）。开关是 SIDECAR_SUBS。
+ *
  * ────────────────────────────────────────────────────────────────
  * v25.10 —— 视频轨被停用的 MP4 能出画面（用户反馈：《菜单》补齐参数集以后还是只有声音、画面是 QuickTime 图标）
  *
@@ -934,6 +943,8 @@ const MIME_MAP = {
 
 const SUB_EXTS = new Set(['.srt', '.ass', '.ssa', '.vtt']);
 const SUB_CACHE = 'https://cache.internal/sub-vtt-v1/';
+/** v25.11：同目录的外挂字幕文件要不要列出、转换。影片字幕只用内封的和 API 拉的（用户要求「影片字幕只允许从api拉取或内嵌」） */
+const SIDECAR_SUBS = false;
 
 function inferSubLang(subName, videoStem) {
   const rest = subName.slice(0, subName.lastIndexOf('.'))
@@ -1071,10 +1082,12 @@ async function handleSubsList(url, env, ctx) {
   const stem = (dot > 0 ? fileName.slice(0, dot) : fileName).toLowerCase();
 
   let entries = [];
-  try {
-    entries = await subDirList(folder, env, ctx);
-  } catch {
-    return jsonResponse({ subs: [] });
+  if (SIDECAR_SUBS) {
+    try {
+      entries = await subDirList(folder, env, ctx);
+    } catch {
+      return jsonResponse({ subs: [] });
+    }
   }
 
   const videoCount = entries.filter(e => e['.tag'] === 'file' && isVideoName(e.name)).length;
@@ -1149,6 +1162,7 @@ async function handleSubVtt(url, env, ctx) {
       headers: { 'Content-Type': 'text/vtt; charset=utf-8', 'Cache-Control': 'public, max-age=3600' },
     });
   }
+  if (!SIDECAR_SUBS) return new Response('Not found', { status: 404 });
   const ext = getExt(filePath);
   if (!SUB_EXTS.has(ext)) return new Response('Unsupported subtitle format', { status: 400 });
 
@@ -12400,8 +12414,9 @@ async function subDirList(folder, env, ctx) {
   }
 }
 
-/** 同目录字幕文件（与 /api/subs 同一套匹配规则） */
+/** 同目录字幕文件（与 /api/subs 同一套匹配规则）。v25.11 起关着（SIDECAR_SUBS）：一条都不给 */
 async function hlsSidecarSubs(filePath, env, ctx) {
+  if (!SIDECAR_SUBS) return [];
   const slash = filePath.lastIndexOf('/');
   const folder = slash > 0 ? filePath.slice(0, slash) : (env.ROOT_FOLDER || '');
   const fileName = filePath.slice(slash + 1);
@@ -14171,7 +14186,6 @@ h1{font-size:32px;font-weight:700;letter-spacing:-.02em}
   </div>
   <div class=menu id=mamenu></div>
   <div class=menu id=msmenu></div>
-  <input type=file id=msubfile accept=".srt,.ass,.ssa,.vtt" style="display:none">
   <div class=mpw><video id=mv controls playsinline preload=auto crossorigin=anonymous></video></div>
 </div>
 <div class=toast id=mtoast></div>
@@ -14317,7 +14331,6 @@ msbtn.onclick=function(){
     var on=tts[j].mode==='showing';
     h+='<button class="mi'+(on?' act':'')+'" data-s="'+j+'"><span>'+E(tts[j].label||tts[j].language||('轨道 #'+(j+1)))+'</span><span>'+(on?'✓':'')+'</span></button>';
   }
-  h+='<div class=mh style="margin-top:6px">本地字幕</div><button class=mi id=mpick><span>+ 挂载本地字幕 (.srt/.ass/.vtt)</span></button>';
   msmenu.innerHTML=h;
   msmenu.classList.toggle('open');
   var bs=msmenu.querySelectorAll('[data-s]');
@@ -14328,25 +14341,6 @@ msbtn.onclick=function(){
       msmenu.classList.remove('open');
     };
   }
-  var pk=document.getElementById('mpick');
-  if(pk)pk.onclick=function(){msmenu.classList.remove('open');msubfile.click()};
-};
-
-msubfile.onchange=async function(){
-  var f=msubfile.files&&msubfile.files[0];
-  if(!f)return;
-  var u8=new Uint8Array(await f.arrayBuffer()),txt='';
-  try{txt=new TextDecoder('utf-8',{fatal:true}).decode(u8)}
-  catch(e){try{txt=new TextDecoder('gb18030').decode(u8)}catch(e2){txt=new TextDecoder().decode(u8)}}
-  var ext=f.name.slice(f.name.lastIndexOf('.')).toLowerCase();
-  var cues=parseClientSubToCues(txt,ext);
-  var tr=MV.addTextTrack('subtitles',f.name.replace(/\.[^.]+$/,''),'zh');
-  var Cue=window.VTTCue||window.TextTrackCue;
-  for(var i=0;i<cues.length;i++){try{tr.addCue(new Cue(cues[i].start,cues[i].end,cues[i].text))}catch(e){}}
-  for(var k=0;k<MV.textTracks.length;k++)MV.textTracks[k].mode='disabled';
-  tr.mode='showing';
-  toast('已加载本地字幕：'+f.name);
-  msubfile.value='';
 };
 
 MV.addEventListener('loadedmetadata',function(){
@@ -14457,7 +14451,6 @@ video::cue{background:rgba(0,0,0,.62);color:#fff;font-family:-apple-system,Blink
 </div>
 <div class=menu id=amenu></div>
 <div class=menu id=smenu></div>
-<input type=file id=subfile accept=".srt,.ass,.ssa,.vtt" style="display:none">
 <div class=pw><video id=v controls autoplay playsinline preload=auto crossorigin=anonymous></video></div>
 <div class=eb id=eb></div>
 <script>
@@ -14526,7 +14519,6 @@ sbtn.onclick=function(){
     var t=tts[j],on=t.mode==='showing';
     html+='<button class="mi'+(on?' act':'')+'" data-sub="'+j+'"><span>'+(t.label||t.language||('轨道 #'+(j+1)))+'</span><span>'+(on?'✓':'')+'</span></button>';
   }
-  html+='<div class=mh style="margin-top:6px">本地文件</div><button class=mi id=picksub><span>+ 挂载本地字幕 (.srt/.ass/.vtt)</span></button>';
   smenu.innerHTML=html;
   smenu.classList.toggle('open');
   var btns=smenu.querySelectorAll('[data-sub]');
@@ -14537,25 +14529,6 @@ sbtn.onclick=function(){
       smenu.classList.remove('open');
     };
   }
-  var pk=document.getElementById('picksub');
-  if(pk)pk.onclick=function(){smenu.classList.remove('open');subfile.click()};
-};
-
-subfile.onchange=async function(){
-  var f=subfile.files&&subfile.files[0];
-  if(!f)return;
-  var buf=new Uint8Array(await f.arrayBuffer()),txt='';
-  try{txt=new TextDecoder('utf-8',{fatal:true}).decode(buf)}
-  catch(e){try{txt=new TextDecoder('gb18030').decode(buf)}catch(e2){txt=new TextDecoder().decode(buf)}}
-  var ext=f.name.slice(f.name.lastIndexOf('.')).toLowerCase();
-  var cues=parseClientSubToCues(txt,ext);
-  var tr=V.addTextTrack('subtitles',f.name.replace(/\.[^.]+$/,''),'zh');
-  var Cue=window.VTTCue||window.TextTrackCue;
-  for(var i=0;i<cues.length;i++){try{tr.addCue(new Cue(cues[i].start,cues[i].end,cues[i].text))}catch(e){}}
-  for(var k=0;k<V.textTracks.length;k++)V.textTracks[k].mode='disabled';
-  tr.mode='showing';
-  say('已加载本地字幕：'+f.name+'（'+cues.length+' 句）');
-  subfile.value='';
 };
 
 V.addEventListener('loadedmetadata',function(){

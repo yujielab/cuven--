@@ -81,7 +81,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 
 | 组件 | 仓库里的版本 | 跑在哪 |
 | --- | --- | --- |
-| Stream Worker `Stream_v25.js` | v25.10（文件头写「v25.10 · 2026-12-18」） | stream.cuven.online 上线的就是这一版（Cloudflare 里的 Worker 名是 `muddy-math-2343`）；edge1 / edge2.cuven.online 经 Cloudflare for SaaS 路由到同一个 Worker |
+| Stream Worker `Stream_v25.js` | v25.11（文件头写「v25.11 · 2026-12-18」） | stream.cuven.online 上线的就是这一版（Cloudflare 里的 Worker 名是 `muddy-math-2343`）；edge1 / edge2.cuven.online 经 Cloudflare for SaaS 路由到同一个 Worker |
 | 网页版 `web/` | 没有单独的版本号，以 `main` 为准 | tv.cuven.us，Worker `cuven-tv`，用 `tools/tv-deploy/deploy.py` 发布 |
 | iOS「Cuven max」`ios/` | 1.0（`MARKETING_VERSION`），构建号 = `ios.yml` 的运行号 | 未签名 IPA：`refs/ci/ios-ipa/<分支>`；`main` 上的构建另发 Release「ios-latest」 |
 | Windows `windows/` | 1.0.0 | Release「windows-latest」；每次 CI 的包在 `refs/ci/windows/<分支>` |
@@ -225,6 +225,17 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 杜比视界、AC-3 / E-AC-3 它也解不了，所以不给它 HLS；它能直接播放 MKV。
 
 调试用：`/hls/<token>/info.json` 返回识别结果（编码、HDR / 杜比、各音轨是否可播 / 是否转码）。
+
+### v25.11：影片字幕只用内封的和 API 拉的
+
+用户要求「影片字幕只允许从api拉取或内嵌」：
+
+- 同目录的外挂字幕文件（`.srt / .ass / .ssa / .vtt`）不再列出：HLS 主列表、`info.json`、`/api/subs` 里都没有它们，
+  `/api/subs/vtt` 也不再转换外挂文件（回 404；OpenSubtitles 那条 `os=1` 照旧）。不再为找外挂字幕去列 Dropbox 目录。
+- 网页播放器（首页弹窗与独立页）拿掉「挂载本地字幕」。
+- 留下的：片子内封的文字字幕、OpenSubtitles API 找来的那条（App 里叫「智能字幕」）。没有内封中文的片子，在线那条默认打开。
+  在线那条的自动对齐照旧先用内封字幕，再不行用 OpenSubtitles 上同哈希的字幕当参照（不再拿外挂文件当参照）。
+- 开关在代码里：`SIDECAR_SUBS`（`false`）。下面几节里关于「同目录外挂字幕」的说法是 v25.10 以前的行为。
 
 ### v25.10：视频轨被停用的 MP4
 
@@ -766,7 +777,7 @@ service = "cuven-audio-tx"
 只写名字，不写值：密钥、口令、胡椒都放在 Cloudflare 或各自的服务里，不进这个公开仓库。
 
 **Stream Worker（stream.cuven.online）**
-- [ ] 部署的是仓库里的 `Stream_v25.js`（v25.10），Workers 付费计划。
+- [ ] 部署的是仓库里的 `Stream_v25.js`（v25.11），Workers 付费计划。
 - [ ] 密钥：`DROPBOX_REFRESH_TOKEN`、`DROPBOX_APP_KEY`、`DROPBOX_APP_SECRET`、`TMDB_API_KEY`；在线字幕 `OPENSUBTITLES_API_KEY`
       （加上 `OPENSUBTITLES_USERNAME`、`OPENSUBTITLES_PASSWORD`，用户名不是邮箱）；报告邮件 `RESEND_API_KEY`；转码走公网时 `AUDIO_TX_KEY`。
 - [ ] 变量：`ROOT_FOLDER`、`TV_FOLDER`、`EDGE_HOSTS`、`MAIL_FROM` / `MAIL_TO`。`APP_RUNTIME` 只在要改下发配置时设，而且必须是合法 JSON、
