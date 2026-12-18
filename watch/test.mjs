@@ -25,8 +25,8 @@ let pass = 0, fail = 0;
 const ok = (c, m) => { if (c) { pass++; console.log('  ✓', m); } else { fail++; console.log('  ✗', m); } };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-async function connect(code, tok) {
-  const res = await mf.dispatchFetch(`https://watch.cuven.us/v1/rooms/${code}/ws`, { headers: { Upgrade: 'websocket', Authorization: 'Bearer ' + tok, 'User-Agent': 'Cuven%20max/836 CFNetwork/3826 Darwin/25.0.0' } });
+async function connect(code, tok, dev) {
+  const res = await mf.dispatchFetch(`https://watch.cuven.us/v1/rooms/${code}/ws${dev ? '?d=' + dev : ''}`, { headers: { Upgrade: 'websocket', Authorization: 'Bearer ' + tok, 'User-Agent': 'Cuven%20max/836 CFNetwork/3826 Darwin/25.0.0' } });
   if (res.status !== 101) return { status: res.status, body: await res.text() };
   const ws = res.webSocket;
   const inbox = [];
@@ -178,6 +178,20 @@ ok(w && ev && ev.ev === 'back', '小红 60 秒内回来：算回来、不算新�
 C2.send({ t: 'bye' });
 ev = await A.next('member');
 ok(ev && ev.ev === 'leave' && ev.member.name === '小红', '小红自己离开：大家看到「离开了」');
+
+console.log('■ 同一个账户的两台设备');
+A.inbox.length = 0; B.inbox.length = 0;
+const A2 = await connect(code, 'tok-a', 'ipad-0000-1111');
+A2.send({ t: 'hello', device: 'iPad' });
+w = await A2.next('welcome');
+ok(w && w.you.uid === 'u1' && w.you.id === 'u1:ipad-0000-1111' && w.members.some(m => m.id === 'u1') && w.members.some(m => m.id === 'u1:ipad-0000-1111' && m.device === 'iPad'),
+   'Solomon 的 iPad 也进来：和他的 iPhone 各算一个，都在房间里');
+ev = await A.next('member');
+ok(ev && ev.ev === 'join' && ev.member.uid === 'u1' && ev.member.device === 'iPad' && !(await A.next('error', 200)), 'iPhone 那台没被挤掉，看到 iPad 加入');
+A2.send({ t: 'bye' });
+ev = await A.next('member');
+ok(ev && ev.ev === 'leave' && ev.member.id === 'u1:ipad-0000-1111', 'iPad 离开：只走了 iPad');
+A.inbox.length = 0; B.inbox.length = 0;
 
 console.log('■ 结束');
 B.inbox.length = 0;

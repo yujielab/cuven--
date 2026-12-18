@@ -391,10 +391,10 @@ struct WatchLobbyView: View {
             ForEach(party.members) { m in
                 HStack(spacing: 12) {
                     WatchAvatar(image: m.avatar, size: 38)
-                    Text(m.name)
+                    Text(party.displayName(m))
                         .font(.body)
                         .lineLimit(1)
-                    if m.id == party.hostID {
+                    if m.uid == party.hostID {
                         Text("发起人")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
@@ -846,7 +846,7 @@ struct WatchPanel: View {
                                         .background(.black.opacity(0.6), in: Circle())
                                 }
                             }
-                        Text(m.id == party.meID ? "你" : m.name)
+                        Text(m.id == party.meID ? "你" : party.displayName(m))
                             .font(.caption2)
                             .lineLimit(1)
                             .frame(maxWidth: 56)
@@ -862,8 +862,8 @@ struct WatchPanel: View {
     }
 
     private func memberLabel(_ m: WatchParty.Member) -> String {
-        var s = m.id == party.meID ? "你" : m.name
-        if m.id == party.hostID { s += "，发起人" }
+        var s = m.id == party.meID ? "你" : party.displayName(m)
+        if m.uid == party.hostID { s += "，发起人" }
         if m.away { s += "，网络断了" } else if m.buffering { s += "，正在缓冲" }
         return s
     }

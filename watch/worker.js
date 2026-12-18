@@ -175,6 +175,9 @@ export default {
       if (m) {
         if ((request.headers.get('Upgrade') || '').toLowerCase() !== 'websocket') throw new HttpError(426, 'upgrade_required', '需要 WebSocket');
         const user = await whoami(env, request);
+        // 同一个账户的几台设备（自己的 iPhone、iPad）各算一个人：设备编号在 ?d= 里
+        const d = url.searchParams.get('d') || '';
+        if (/^[A-Za-z0-9-]{8,64}$/.test(d)) user.device = d;
         const h = new Headers(request.headers);
         h.set('X-Watch-User', encodeURIComponent(JSON.stringify(user)));
         return stub(env, m[1]).fetch(new Request('https://room/ws', { headers: h }));
@@ -261,19 +264,21 @@ export class WatchRoom {
     if (!user || !user.id) return json({ error: 'unauthorized', message: '请先登录' }, 401);
     if (!this.room) return json({ error: 'not_found', message: '没有这个房间' }, 404);
     if (this.room.ended) return json({ error: 'ended', message: '这次一起看已经结束了' }, 410);
-    if (!this.joinable(user.id)) return json({ error: 'expired', message: '邀请已过期' }, 410);
+    // 房间里的「一个人」是一台设备：账户 + 设备编号（同一个账户的几台设备可以一起进来）
+    const key = user.device ? `${user.id}:${user.device}` : String(user.id);
+    if (!this.joinable(key)) return json({ error: 'expired', message: '邀请已过期' }, 410);
     const present = this.members();
-    if (!present.some(m => m.id === user.id) && present.length >= MAX_MEMBERS) {
+    if (!present.some(m => m.id === key) && present.length >= MAX_MEMBERS) {
       return json({ error: 'full', message: `房间已满（最多 ${MAX_MEMBERS} 人）` }, 409);
     }
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
-    // 同一个人重连：旧的那条关掉（不算离开）
-    for (const old of this.ctx.getWebSockets(user.id)) {
+    // 同一台设备重连：旧的那条关掉（不算离开）
+    for (const old of this.ctx.getWebSockets(key)) {
       try { old.serializeAttachment({ ...(old.deserializeAttachment() || {}), replaced: true }); old.close(4001, 'replaced'); } catch {}
     }
-    this.ctx.acceptWebSocket(server, [user.id]);
-    server.serializeAttachment({ id: user.id, name: user.name, buffering: false, hello: false, joined: Date.now() });
+    this.ctx.acceptWebSocket(server, [key]);
+    server.serializeAttachment({ id: key, uid: String(user.id), name: user.name, buffering: false, hello: false, joined: Date.now() });
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -296,14 +301,17 @@ export class WatchRoom {
         return;
       case 'hello': {
         const avatar = typeof msg.avatar === 'string' && msg.avatar.length <= AVATAR_MAX && /^[A-Za-z0-9+/=]+$/.test(msg.avatar) ? msg.avatar : null;
-        if (avatar) await this.ctx.storage.put('avatar:' + me.id, avatar);
+        if (avatar) await this.ctx.storage.put('avatar:' + (me.uid || me.id), avatar);
+        const label = typeof msg.device === 'string' ? msg.device.replace(/[^\p{L}\p{N} ]/gu, '').slice(0, 20) : '';
+        if (label) me.label = label;
         const back = !!this.away[me.id] || me.hello;
         delete this.away[me.id];
         ws.serializeAttachment({ ...me, hello: true });
+        me.hello = true;
         await this.persist();
         const chat = (await this.ctx.storage.get('chat')) || [];
-        this.send(ws, { t: 'welcome', you: { id: me.id, name: me.name }, room: this.publicRoom(), members: await this.memberList(true), state: this.state, chat, s: now });
-        this.broadcast({ t: 'member', ev: back ? 'back' : 'join', member: await this.memberCard(me.id, me.name, true) }, ws);
+        this.send(ws, { t: 'welcome', you: { id: me.id, uid: me.uid || me.id, name: me.name }, room: this.publicRoom(), members: await this.memberList(true), state: this.state, chat, s: now });
+        this.broadcast({ t: 'member', ev: back ? 'back' : 'join', member: await this.memberCard(me, true) }, ws);
         await this.schedule();
         return;
       }
@@ -406,7 +414,7 @@ export class WatchRoom {
         await this.left(me, ws);
         return;
       case 'end': {
-        if (me.id !== this.room.host.id) {
+        if ((me.uid || me.id) !== String(this.room.host.id)) {
           this.send(ws, { t: 'error', code: 'not_host', message: '只有发起人能结束一起看' });
           return;
         }
@@ -427,7 +435,7 @@ export class WatchRoom {
     if (!me || me.left || me.replaced || !this.room || this.room.ended) return;
     try { ws.close(code === 1005 ? 1000 : code, 'closed'); } catch {}
     // 掉线：60 秒内回来不算离开（先告诉大家「暂时离开」）
-    this.away[me.id] = { name: me.name, until: Date.now() + AWAY_GRACE };
+    this.away[me.id] = { name: me.name, uid: me.uid || me.id, label: me.label || '', until: Date.now() + AWAY_GRACE };
     if (this.wait && this.wait.ids.includes(me.id)) {
       this.wait.ids = this.wait.ids.filter(x => x !== me.id);
       if (!this.wait.ids.length) await this.resume('resume');
@@ -549,10 +557,12 @@ export class WatchRoom {
     return [...seen.values()];
   }
 
-  async memberCard(id, name, withAvatar) {
-    const card = { id, name };
+  /** 一个人的卡片：设备那一条（id）、账户（uid）、名字、设备（同一个账户进来几台时界面上用来分）、头像（按账户存） */
+  async memberCard(a, withAvatar) {
+    const card = { id: a.id, uid: a.uid || a.id, name: a.name };
+    if (a.label) card.device = a.label;
     if (withAvatar) {
-      const av = await this.ctx.storage.get('avatar:' + id);
+      const av = await this.ctx.storage.get('avatar:' + card.uid);
       if (av) card.avatar = av;
     }
     return card;
@@ -560,8 +570,8 @@ export class WatchRoom {
 
   async memberList(withAvatar) {
     const out = [];
-    for (const a of this.members()) out.push({ ...(await this.memberCard(a.id, a.name, withAvatar)), buffering: !!a.buffering });
-    for (const [id, a] of Object.entries(this.away)) out.push({ ...(await this.memberCard(id, a.name, withAvatar)), away: true });
+    for (const a of this.members()) out.push({ ...(await this.memberCard(a, withAvatar)), buffering: !!a.buffering });
+    for (const [id, a] of Object.entries(this.away)) out.push({ ...(await this.memberCard({ id, ...a }, withAvatar)), away: true });
     return out;
   }
 

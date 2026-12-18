@@ -37,9 +37,13 @@ final class WatchParty {
         var episode: Int?
     }
 
+    /// 房间里的一个人 = 一台设备（同一个账户的 iPhone、iPad 各算一个）：id 是这台设备那一条，uid 是账户
     struct Member: Identifiable {
         let id: String
+        var uid: String
         var name: String
+        /// 设备（iPhone / iPad）：同一个账户进来几台时名字后面带上，分得清
+        var device: String?
         var avatar: UIImage?
         var buffering = false
         var away = false
@@ -113,6 +117,8 @@ final class WatchParty {
     private(set) var media: Media?
     private(set) var hostID: String?
     private(set) var meID: String?
+    /// 自己的账户（发起人按账户认：发起人的哪台设备都能结束）
+    private(set) var meUID: String?
     private(set) var members: [Member] = []
     private(set) var messages: [Message] = []
     private(set) var state = PlayState()
@@ -133,7 +139,7 @@ final class WatchParty {
         }
     }
 
-    var isHost: Bool { meID != nil && meID == hostID }
+    var isHost: Bool { meUID != nil && meUID == hostID }
     var inRoom: Bool { phase != .idle }
     var inviteURL: URL? { code.map { Self.base.appendingPathComponent("w").appendingPathComponent($0) } }
     var displayCode: String { code.map { "\($0.prefix(3)) \($0.suffix(3))" } ?? "" }
@@ -335,6 +341,7 @@ final class WatchParty {
         media = nil
         hostID = nil
         meID = nil
+        meUID = nil
         members = []
         messages = []
         state = PlayState()
@@ -424,13 +431,17 @@ final class WatchParty {
                 return
             }
             guard gen == self.socketGen else { return }
-            var r = URLRequest(url: Self.base.appendingPathComponent("v1/rooms/\(code)/ws"))
+            // 带上这台设备的编号：同一个账户的几台设备各算一个人，不会互相挤掉
+            var comps = URLComponents(url: Self.base.appendingPathComponent("v1/rooms/\(code)/ws"), resolvingAgainstBaseURL: false)
+            comps?.queryItems = [URLQueryItem(name: "d", value: Self.deviceID)]
+            guard let url = comps?.url else { return }
+            var r = URLRequest(url: url)
             r.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
             r.timeoutInterval = 20
             let task = self.session.webSocketTask(with: r)
             self.socket = task
             task.resume()
-            var hello: [String: Any] = ["t": "hello"]
+            var hello: [String: Any] = ["t": "hello", "device": UIDevice.current.model]
             if let a = Self.avatarBase64() { hello["avatar"] = a }
             self.sendJSON(hello)
             self.receive(task, gen)
@@ -527,7 +538,9 @@ final class WatchParty {
             connected = true
             reconnecting = false
             disconnectedSince = nil
-            meID = (o["you"] as? [String: Any])?["id"] as? String
+            let you = o["you"] as? [String: Any]
+            meID = you?["id"] as? String
+            meUID = (you?["uid"] as? String) ?? meID
             if let room = o["room"] as? [String: Any] {
                 hostID = (room["host"] as? [String: Any])?["id"] as? String
                 started = room["started"] as? Bool ?? started
@@ -677,6 +690,21 @@ final class WatchParty {
     func member(_ id: String?) -> Member? {
         guard let id else { return nil }
         return members.first { $0.id == id }
+    }
+
+    /// 界面上的名字：同一个账户进来了几台设备时带上设备（「Solomon · iPad」）
+    func displayName(_ m: Member) -> String {
+        guard let d = m.device, !d.isEmpty, members.filter({ $0.uid == m.uid }).count > 1 else { return m.name }
+        return "\(m.name) · \(d)"
+    }
+
+    /// 这台设备在一起看里的编号（装上 App 时生成一次，存在本机）
+    private static var deviceID: String {
+        let key = "cuven_watch_device"
+        if let v = UserDefaults.standard.string(forKey: key), !v.isEmpty { return v }
+        let v = UUID().uuidString
+        UserDefaults.standard.set(v, forKey: key)
+        return v
     }
 
     // MARK: 播放器（PlayerCoordinator 调）
@@ -973,7 +1001,8 @@ final class WatchParty {
     }
 
     private static func member(from d: [String: Any]) -> Member {
-        var m = Member(id: d["id"] as? String ?? UUID().uuidString, name: d["name"] as? String ?? "朋友")
+        let id = d["id"] as? String ?? UUID().uuidString
+        var m = Member(id: id, uid: d["uid"] as? String ?? id, name: d["name"] as? String ?? "朋友", device: d["device"] as? String)
         if let a = d["avatar"] as? String, let data = Data(base64Encoded: a) { m.avatar = UIImage(data: data) }
         m.buffering = d["buffering"] as? Bool ?? false
         m.away = d["away"] as? Bool ?? false
