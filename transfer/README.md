@@ -1,6 +1,6 @@
 # Cuven Transfer Worker（transfer.cuven.us）
 
-当前版本 **913**（版本号 `Cuven Bangkok 913 / (S)`）。线上跑的是哪一版，浏览器打开 `https://transfer.cuven.us/version` 就能看到，不经过页面脚本。
+当前版本 **914**（版本号 `Cuven Bangkok 914 / (S)`）。线上跑的是哪一版，浏览器打开 `https://transfer.cuven.us/version` 就能看到，不经过页面脚本。
 
 PikPak → Dropbox 的传输面板，加上给[请求添加 Worker](../request/README.md) 用的服务端接口。代码见 [`worker.js`](worker.js)。
 
@@ -110,6 +110,39 @@ const t = head + '.' + b64u(new Uint8Array(await crypto.subtle.sign('HMAC', key,
   控制台拿 `pikpak.id` 和请求添加 `/admin/api/pk` 回的 `auto.id` 比，不一样就推一次 `pikpak-auth`。
 - `POST /api/link/about {}`：两边网盘的容量（`operations/about`，两边同时问、各 30 秒），回 `{ dropbox: { ok, total, used, free, trashed }, pikpak: {...} }`，单位字节，网盘没回的项是 `null`；问不到的那边是 `{ ok: 0, error }`。控制台拿它做容量预测。
 
+## 单项复制的内存（914）
+
+请求添加改成「共用并行预算」：批量收尾时接着开下一批，补传在空出来的路数里跑。这要求单项复制每路的内存和批量一样能算清楚。以前 `copy` 用 rclone 的默认值：
+Dropbox 分块 48Mi、BufferSize 16Mi，每路约 64 MiB，路数由守护进程决定（默认 4）。914 起：
+
+| | 目录（`sync/copy`） | 文件（`operations/copyfile`） |
+| --- | --- | --- |
+| Dropbox 连接串 | `chunk_size=16Mi,batch_mode=sync`（和 `batch-copy` 一样） | 同左 |
+| `_config` | `Transfers` = `transfers`（1–16，默认 4）、`Checkers` = min(2 × transfers, 16)、`BufferSize: 8Mi` | `BufferSize: 8Mi` |
+| 每路内存 | 约 16 + 8 = 24 MiB | 约 24 MiB |
+
+- `sizeOnly` 的 `SizeOnly: true` 合进同一个 `_config`。统计组、`retry: 1` 接上、先建目录都没变。
+- `ping` 的 `caps` 多一个 `'xf'`：有它，`copy` 才认 `transfers`。老的请求添加不带 `transfers`，照旧 4 路，只是每路内存小了。
+- 算预算：批量 16 路约 16 × 24 = 384 MiB，加 rclone 本身约 100 MiB。单项复制按 `transfers × 24 MiB` 算进同一个预算。
+- Dropbox 的 rclone 后端不支持多线程上传：单个文件一路最快约 5 MB/s，大文件（比如 80 GB 的 REMUX）只能靠多个文件同时传来提速。
+
+**批量为什么默认从 WebDAV 拿，要不要改成原生 pikpak**（只给结论，默认先不改）
+
+- 为什么是 WebDAV：历史原因，不是测出来的。面板最早就是 PikPak WebDAV → Dropbox；原生后端是 829g 为了改名、删除才加的（WebDAV 网关是只读的）。
+  代码和更新记录里没有「原生后端下载慢 / 被限流」的记录。
+- #18 剧集大量 `failed to open source object: Not Found: 404` 很像 WebDAV 的缓存：请求添加先用原生后端把剧集文件夹改名，WebDAV 那边的列表 / 路径还停在旧名字上，
+  列到了新名字的文件、按路径去打开时网关找不到。909 起核对已经用原生后端列（同样的原因），传输还是 WebDAV。
+- 改成原生后端的风险：
+  - **API 调用多**：原生后端每打开一个文件都要先向 PikPak 的 API 要一个下载链接，16 路同时开、再加上断点续传的重开，API 调用比 WebDAV 多得多。
+    PikPak 的 API 有频率限制，偶尔要 captcha 令牌，rclone 有退避，但撞上了会整批变慢、零散报错。小文件（字幕、图片）多的剧集最容易撞。
+  - **速度**：下载走 PikPak 的 CDN，和 WebDAV 网关比，一般不会更慢，常常更快。但这台 VPS 上没测过。
+  - **长时间传输**：下载链接会过期，rclone 断了会重新要链接，所以大文件传几个小时也接得上；只是每次重开又多一次 API 调用。
+- 结论：
+  - **剧集（改过名的，`sub` 是剧集区，或者刚改过名）走原生 `from: 'pikpak'`**：风险小、正好对着 404。剧集一批文件少、单个大，API 调用不多。
+  - **电影批量先保持 WebDAV**：电影没被改名，WebDAV 没有缓存问题，16 路同时开原生后端的限流风险没必要冒。
+  - 想整体换：先拿一批试（`batch-copy` 带 `from: 'pikpak'`），看 `job { detail: 1 }` 的速度和 `errors` / `lastError` 里有没有 `too many requests` / captcha。
+  - 不管默认走哪边，请求添加最好做一个兜底：批量里某一项报 `failed to open source object` / 404 的，补传时自动带 `from: 'pikpak'`（`copy` 和 `batch-copy` 都已经支持）。
+
 ## 自己恢复（913）
 
 把和 VPS / rclone 打交道的路径过了一遍。908 起 `vpsFetch` 已经按「请求有没有可能到了 rclone」分情况重试（边缘没连上源站的 52x 任何接口都重试；502 / 503 / 520 / 连接中途断只有只读 / 幂等的接口重试；超时不重试；最多 3 次、0.4 秒 / 1.2 秒退避、不超过原来的超时；有备用入口轮流走）。913 补上这几处一次抖动就要人管的地方：
@@ -151,7 +184,7 @@ const t = head + '.' + b64u(new Uint8Array(await crypto.subtle.sign('HMAC', key,
 | `rename { dir, sub?, to?, tpl?, lang?, grp? }` | 按发行命名改文件夹名（`sync/move`，异步），回 `{ name, jobid, sub }`。`to` 是改完放在哪个区（不给 = 和 `sub` 一样）。上一次其实已经挪完的，回 `{ name, jobid, sub, done: 1 }`，见下面 |
 | `job { jobid, detail? }` / `jobs { ids }` | 作业进度。作业不见了（rclone 重启过）回 `missing`。`detail: 1` 多回 ETA、文件数、正在传的文件（见下面） |
 | `stop { jobid }` | 停一个作业 |
-| `copy { item, kind, from?, sizeOnly?, retry? }` | `webdav:auto/<item>` → `dropbox:auto/<item>`。补传时可以用 `from: 'pikpak'` 改从原生后端拿，`sizeOnly` 只按大小判断。`retry: 1`（911）：上一次没拿到回答，先看那个作业是不是还在跑，在跑就接上（`reused: true`） |
+| `copy { item, kind, from?, sizeOnly?, retry?, transfers? }` | `webdav:auto/<item>` → `dropbox:auto/<item>`。补传时可以用 `from: 'pikpak'` 改从原生后端拿，`sizeOnly` 只按大小判断。`retry: 1`（911）：上一次没拿到回答，先看那个作业是不是还在跑，在跑就接上（`reused: true`）。914：目录收 `transfers`（1–16，默认 4，回包里有），每路约 24 MiB（见「单项复制的内存（914）」） |
 | `verify { item, kind }` | 两端逐个文件核对（见下面），回 `ok`，以及缺了哪些（`missing`）、哪些大小不对（`differ`）、Dropbox 那边多了几个（`extra`） |
 | `purge { item, kind }` | 删 PikPak 那份。本来就没了回 `{ ok: 1, gone: 1 }`（911） |
 | `exists { item, sub? }` / `exists { items, tv? }` | `dropbox:auto` 里还在不在（不在了 = 已经人工发行）。`tv` 里是剧集区下面的名字，回 `{ exists, tv }` |
@@ -273,7 +306,7 @@ Worker 每次调用最多同时开 6 个连接，多出来的要排队。`vpsFet
 
 ## 部署现状 / 运维要点
 
-**现状**：仓库里是 913，线上是不是这一版用 `/version` 核对。[请求添加](../request/README.md) 2.9 用到的都在这一版里：批量传输和剧集区（910），整理的 `left`、单项 copy 的 `retry: 1`（911）。
+**现状**：仓库里是 914，线上是不是这一版用 `/version` 核对。[请求添加](../request/README.md) 2.9 用到的都在这一版里：批量传输和剧集区（910），整理的 `left`、单项 copy 的 `retry: 1`（911）。
 请求添加按 `ping` 回的 `caps` 决定走不走批量、剧集区，30 分钟问一次。
 
 **部署 / 换版本**
@@ -312,8 +345,8 @@ Worker 每次调用最多同时开 6 个连接，多出来的要排队。`vpsFet
 node transfer/tests/run.mjs
 ```
 
-rclone rc 全部模拟，不需要网络和 VPS，也不用装依赖。共七组（现在 15 + 11 + 13 + 160 + 16 + 38 + 15 项）：
-- `link.mjs`：接口的基本功能。
+rclone rc 全部模拟，不需要网络和 VPS，也不用装依赖。共七组（现在 21 + 11 + 13 + 160 + 16 + 38 + 15 项）：
+- `link.mjs`：接口的基本功能；914 的单项复制参数（分块、缓冲、`transfers` 的上下限和默认、`SizeOnly` 合进同一个 `_config`）。
 - `retry.mjs`：52x 重试、备用入口、批量接口。
 - `verify.mjs`：逐个文件核对、补传换来源。
 - `batch.mjs`（910、911）：批量传输 / 核对 / 删除、剧集区 `sub`、改名挪进剧集区、`exists { tv }`、作业 detail、并发上限。模拟的 rclone 按 `_filter` 的 IncludeRule 匹配，认反斜杠转义和 IgnoreCase。作业号和统计组也照真的 rclone 来：每个调用都占一个作业号（放在 `X-Rclone-Jobid` 里），`job/list` 只回 `jobids`，`core/group-list` 按建组的先后排。另外还测了：两轮之间隔了很多调用的重来、重开换统计组、改名「挪完了但回包丢了」，以及用虚拟时钟测的 40 秒截止。911 一节每条加固各有回归测试（虚拟时钟测总时长，子请求数，rclone 500 的分类，回包丢了以后的重来）。模拟的 rclone 也改得和真的一样：`_async` 的 `sync/move` 来源不在了，是当场回作业号、作业失败，不是同步回 404。

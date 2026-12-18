@@ -2320,6 +2320,10 @@
 //    · 自己恢复：KV 读一次失败再读、读不到用上次的；rclone 401 先重读设置再试一次（控制台刚改了密码）；
 //      /api/link/ping 多回 ms / retried / via / errors（最近的错误，isolate + KV tf:err）/ pass / store / login
 //    · /api/link/* 原有的一行没变（还是 x-cuven-link），ping 多了几个字段；新增 pikpak-auth / pikpak-check（换 PikPak 账号后重建原生远端）、about（两边容量）
+//  914 单项复制（/api/link/copy）的内存和批量一样可控（请求添加改成「共用并行预算」，补传在批量空出来的路数里跑）
+//    · Dropbox 连接串和 batch-copy 一样 chunk_size=16Mi、batch_mode=sync；BufferSize 8Mi —— 每路约 24 MiB（以前约 64 MiB）
+//    · 目录收 transfers（1–16，默认 4），Checkers = min(2 × transfers, 16)；文件只设 BufferSize；sizeOnly 合进同一个 _config
+//    · ping 的 caps 多一个 'xf'（认 transfers）；老的请求添加不带 transfers 照旧 4 路
 //  注意: Worker 出站仅支持 HTTP 端口 80/8080/8880/2052/2082/2086/2095
 //        因此 VPS 面板服务默认跑在 8080
 // ============================================================
@@ -2385,7 +2389,7 @@ function isBlockedHost(host) {
 /* 版本标识单一来源。核心名与编号分开存，是因为编号每次都动、名字不动；
    拼好的 VER 同时供 /version、关于卡、window.Cuven 三处消费，不会走散。 */
 const CORE  = 'Cuven Bangkok';
-const BUILD = '913 / (S)';
+const BUILD = '914 / (S)';
 const VER   = CORE + ' ' + BUILD;
 
 export default {
@@ -14372,7 +14376,7 @@ async function linkApi(request, env, p) {
       const h = { core: VER, build: BUILD, ms: r.ms, retried: r.retried || 0, via: r.via || '',
                   errors: await tfErrors(env), pass: !!c.pass, store: !!env.CFG, login: 1 };
       /* [910] caps：请求添加据此决定走不走批量 / 剧集区（909 不认识的接口回 400「item 不对」，不是 404） */
-      return r.ok ? json(Object.assign({ ok: 1, version: (r.data || {}).version || '', caps: ['sub', 'batch'], tv: c.tv }, h))
+      return r.ok ? json(Object.assign({ ok: 1, version: (r.data || {}).version || '', caps: ['sub', 'batch', 'xf'], tv: c.tv }, h))
                   : json(Object.assign({ ok: 0, error: r.error || '出错了' }, h), r.status || 502);
     }
 
@@ -14650,7 +14654,17 @@ async function linkApi(request, env, p) {
          sizeOnly —— 只按大小判断要不要传（两个后端的修改时间对不上，不加这个会把传好的也重传一遍） */
       const from = b.from === 'pikpak' ? 'pikpak' : 'webdav';
       const srcRemote = from === 'pikpak' ? c.pikpak : c.webdav;
-      const extra = b.sizeOnly ? { _config: { SizeOnly: true } } : {};
+      /* [914] 单项复制的内存和批量一样可控（请求添加改成「共用并行预算」：批量收尾时接着开下一批，补传在空出来的路数里跑）：
+         · Dropbox 连接串和 batch-copy 一样：chunk_size=16Mi、batch_mode=sync（以前用远端默认的 48Mi 分块）
+         · BufferSize 8Mi —— 每路约 16 + 8 = 24 MiB（以前约 48 + 16 = 64 MiB）
+         · 目录收 transfers（1–16，默认 4，和以前守护进程的默认一样），Checkers = min(2 × transfers, 16)
+         · sizeOnly 的 SizeOnly 合进同一个 _config
+         老的调用方不带 transfers：照旧 4 路，只是每路内存小了。ping 的 caps 里有 'xf' 说明认 transfers */
+      const xf = Math.min(16, Math.max(1, parseInt(b.transfers, 10) || 4));
+      const cfg = kind === 'dir' ? { Transfers: xf, Checkers: Math.min(2 * xf, 16), BufferSize: '8Mi' } : { BufferSize: '8Mi' };
+      if (b.sizeOnly) cfg.SizeOnly = true;
+      const dst = linkTuned(c.dropbox, 'chunk_size=16Mi,batch_mode=sync');
+      const extra = { _config: cfg };
       /* [911] 单项复制也认统计组（以前一个都不带）：开出去的回包丢了（520、连接断了，sync/copy 不重试），调用方下一轮再来，
          以前就再开一个 —— 两个 rclone 作业往同一个地方传同一项，带宽、内存翻倍，多出来那个作业号谁都不知道，看门狗也停不了它。
          · 组名 tjc/<[sub/]item>/<开的那一刻的毫秒数>：每次开都是新组，同一项补传不和上一次的统计累加（同 910 审查后 ③），
@@ -14676,9 +14690,9 @@ async function linkApi(request, env, p) {
       await mk;
       if (Date.now() - t0 > 28000) return json({ error: 'VPS 太慢，这一轮没开传输（下一轮再来）', retry: 1 }, 503);
       const r = kind === 'dir'
-        ? await linkRc(env, 'sync/copy', Object.assign({ srcFs: at(srcRemote, item, sub), dstFs: at(c.dropbox, item, sub), _async: true, _group: group }, extra), 30000)
-        : await linkRc(env, 'operations/copyfile', Object.assign({ srcFs: at(srcRemote, '', sub), srcRemote: item, dstFs: at(c.dropbox, '', sub), dstRemote: item, _async: true, _group: group }, extra), 30000);
-      return r.ok ? json({ jobid: (r.data || {}).jobid, from: from }) : fail(r);
+        ? await linkRc(env, 'sync/copy', Object.assign({ srcFs: at(srcRemote, item, sub), dstFs: at(dst, item, sub), _async: true, _group: group }, extra), 30000)
+        : await linkRc(env, 'operations/copyfile', Object.assign({ srcFs: at(srcRemote, '', sub), srcRemote: item, dstFs: at(dst, '', sub), dstRemote: item, _async: true, _group: group }, extra), 30000);
+      return r.ok ? json(Object.assign({ jobid: (r.data || {}).jobid, from: from }, kind === 'dir' ? { transfers: xf } : {})) : fail(r);
     }
 
     if (p === '/api/link/verify') {
