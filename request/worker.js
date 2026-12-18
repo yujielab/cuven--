@@ -6,8 +6,10 @@
  *     （全角 ：？＊｜ 这些、开头结尾的空格、结尾的点），名字里本来就有这些字符时原样交给它就找不到。下完先把名字改安全（pkSafeName）；
  *     传输还是说找不到（healMissing）就按文件编号问 PikPak：不见了换规格、名字不对改过来、不在该在的地方挪回去、
  *     /auto 下面有两个 ram2（PikPak 允许重名）就挪回 /auto；一个规格最多纠正 4 次，然后换规格；为这个换掉 2 个规格判失败 dir_missing
+ *     名字、位置都对、只有一个 ram2 = 多半是 VPS 上 rclone 的 pikpak: 远端和这边登的不是同一个账号（线上实测：换了 PikPak 账号，pikpak: 还登着旧号）：
+ *     不挪、不换规格，原地等 5、10、20、30… 分钟（hold: pk_mismatch），远端修好了下一次就过；等 8 次还不行失败 pk_mismatch
  *   · 「该帖没有种子附件，也没有磁力链接」：记进 tj_kv 的 bad:tid（7 天），所有请求拿规格时都跳过它，全是这种的直接失败、一次都不推
- *   · 失败带原因码 r.d.code（fail 的第三个参数；没给按原因文字归类 failCode）：nores、pk_full、dropbox_full、auth、dir_missing、
+ *   · 失败带原因码 r.d.code（fail 的第三个参数；没给按原因文字归类 failCode）：nores、pk_mismatch、pk_full、dropbox_full、auth、dir_missing、
  *     verify、rename、stall、vps、dep、internal、other。/admin/api/state 每条多 code、hold（卡在账号 / 依赖上的原因）、parks
  *   · GET /admin/api/failed?days=14：这几天失败的全部（最多 1000 条），带原因码、最后 5 条日志
  *   · POST /admin/api/req 收批量 { ids, act }，每条照单条的规则，回每条的结果
@@ -366,6 +368,7 @@ const LIMIT = {
   /* 3.0 自愈 */
   parkMax: 2,             // 能自己好的失败（VPS 反复重启、传输卡住 / 出错）先自己再来几次，用完了才失败
   parkWait: 30 * MIN,     // 第一次等这么久，之后翻倍
+  mmMax: 8,               // rclone 的 pikpak: 远端看不到、PikPak 接口看得到（账号不一致）：原地等几次（5、10、20、30、30… 分钟，约 3 小时）
   missMax: 4,             // 传输说文件夹找不到：同一个规格最多纠正几次（改名字、挪回去、等列表同步），还不行换规格
   missDrops: 2,           // 因为「文件夹找不到」换掉几个规格以后就不再换（是系统问题，不是资源问题）：判失败 dir_missing
   badTidAge: 7 * DAY,     // 没有种子附件 / 磁力链接的帖子：记多久（这期间所有请求都跳过它）
@@ -1150,15 +1153,16 @@ function fail(r, why, code){
   r.stage = 'failed'; r.since = now(); r.next = 0; r.note = why;
 }
 /* 3.0 原因码（控制台的「失败处理」按它走，不再拿正则猜 note）：
-   nores 没资源 · pk_full PikPak 空间满 · dropbox_full Dropbox 满 · auth 授权 / 登录失效 · dir_missing 文件夹找不到 ·
+   nores 没资源 · pk_mismatch VPS 上 rclone 的 pikpak: 远端和这边登的不是同一个 PikPak 账号 · pk_full PikPak 空间满 · dropbox_full Dropbox 满 · auth 授权 / 登录失效 · dir_missing 文件夹找不到 ·
    verify 两端核对对不上 · rename 改名失败 · stall 传输卡住 · vps VPS / rclone 不稳 · dep 别的依赖一直连不上 ·
    internal 内部状态出错 · other 别的 */
-const FAIL_CODES = ['nores', 'pk_full', 'dropbox_full', 'auth', 'dir_missing', 'verify', 'rename', 'stall', 'vps', 'dep', 'internal', 'other'];
+const FAIL_CODES = ['nores', 'pk_mismatch', 'pk_full', 'dropbox_full', 'auth', 'dir_missing', 'verify', 'rename', 'stall', 'vps', 'dep', 'internal', 'other'];
 const VPS_STAGES = new Set(['check', 'rename', 'copy', 'verify', 'purge']);
 /** 原因文字 → 原因码。fail() 没给码时用；/admin/api/state、/admin/api/failed 给 3.0 以前失败的（没存码）也用它补上 */
 function failCode(why, stage){
   const s = String(why || '');
   if (/^内部状态出错/.test(s)) return 'internal';
+  if (/pikpak: 远端/.test(s)) return 'pk_mismatch';
   if (/所有规格都试过了|还没有这.{0,4}(季|部片)的(整季)?资源|索引里没有这部片/.test(s)) return 'nores';
   if (/insufficient_space|insufficient space|dropbox.{0,40}(满|full|quota|空间)/i.test(s)) return 'dropbox_full';
   if (/PikPak.{0,20}空间|空间不够|cloud storage|file_space_not_enough|storage.{0,10}(full|quota|exceed)/i.test(s)) return 'pk_full';
@@ -1507,9 +1511,9 @@ async function stClean(c, r){
    · 传输还是说找不到（healMissing）：按文件编号问 PikPak 它在哪、叫什么 —— 不见了换规格；名字不对 / 不安全改过来；
      不在该在的文件夹挪回去；名字、位置都对还找不到（PikPak 允许同名文件夹，/auto 下面可能有两个 ram2，rclone 找的是另一个）
      → 剧集挪回 /auto、不放剧集区；再不行等列表同步。同一个规格最多纠正 4 次，然后换规格；因为这个换掉 2 个规格就判失败 dir_missing */
-const RC_SWAP = { ':': '-', '：': '-', '|': '-', '｜': '-', '\\': '-', '＼': '-', '／': '-', '"': "'", '＂': "'", '‛': "'",
+const RC_SWAP = { '/': '-', ':': '-', '：': '-', '|': '-', '｜': '-', '\\': '-', '＼': '-', '／': '-', '"': "'", '＂': "'", '‛': "'",
                   '?': '', '？': '', '*': '', '＊': '', '<': '', '＜': '', '>': '', '＞': '' };
-const RC_BAD = /[:：|｜\\＼／"＂‛?？*＊<＜>＞\u0000-\u001F\u007F\u2400-\u241F]/g;
+const RC_BAD = /[/:：|｜\\＼／"＂‛?？*＊<＜>＞\u0000-\u001F\u007F\u2400-\u241F]/g;
 function safeName(name){
   const s0 = String(name || '');
   const s = s0.replace(RC_BAD, ch => RC_SWAP[ch] ?? '').replace(/ {2,}/g, ' ').replace(/^\s+|[\s.]+$/g, '');
@@ -1559,21 +1563,33 @@ async function healMissing(c, r, e){
     r.note = '挪回该在的文件夹了，马上再试'; r.next = t + MIN;
     return;
   }
+  /* 名字、位置都对，rclone 还是找不到。剧集区先看 /auto 下面是不是有两个 ram2（PikPak 允许重名，rclone 找的是另一个）→ 这一季挪回 /auto */
   if (r.d.sub){
     const auto = await autoFolder(c);
     const twins = (await pkChildren(c, auto).catch(x => { if (x.budget) throw x; return []; })).filter(x => x.name === r.d.sub && x.kind === 'drive#folder').length;
-    await pkMove(c, [String(r.d.file)], auto);
-    if (c.memo.kids) c.memo.kids.clear();
-    await clog(c, r.id, '传输说找不到 ' + r.d.fname + '（' + why + '），可 PikPak 上它就在剧集区' +
-      (twins > 1 ? '（/' + (c.env.AUTO_DIR || 'auto') + ' 下面有 ' + twins + ' 个叫 ' + r.d.sub + ' 的文件夹，rclone 找的是另一个）' : '') + '：这一季挪回 /' + (c.env.AUTO_DIR || 'auto') + '，不放剧集区');
-    delete r.d.sub;
-    r.note = '挪回 /' + (c.env.AUTO_DIR || 'auto') + ' 了，马上再试'; r.next = t + MIN;
-    return;
+    if (twins > 1){
+      await pkMove(c, [String(r.d.file)], auto);
+      if (c.memo.kids) c.memo.kids.clear();
+      await clog(c, r.id, '传输说找不到 ' + r.d.fname + '（' + why + '），可 PikPak 上它就在剧集区（/' + (c.env.AUTO_DIR || 'auto') + ' 下面有 ' + twins + ' 个叫 ' +
+        r.d.sub + ' 的文件夹，rclone 找的是另一个）：这一季挪回 /' + (c.env.AUTO_DIR || 'auto') + '，不放剧集区');
+      delete r.d.sub;
+      r.note = '挪回 /' + (c.env.AUTO_DIR || 'auto') + ' 了，马上再试'; r.next = t + MIN;
+      return;
+    }
   }
-  /* 名字、位置都对：PikPak 刚建好的东西 rclone 那边可能还列不到，等一会儿 */
-  r.note = '传输暂时找不到这个文件夹（' + why + '），' + (5 * r.d.miss) + ' 分钟后再试';
-  r.next = t + 5 * r.d.miss * MIN;
-  await clog(c, r.id, '传输说找不到 ' + r.d.fname + '（' + why + '），PikPak 上名字、位置都对：' + (5 * r.d.miss) + ' 分钟后再试（第 ' + r.d.miss + ' / ' + LIMIT.missMax + ' 次）');
+  /* 没有同名的剧集区：PikPak 接口（这边和影片库用的账号）看得到，VPS 上 rclone 的 pikpak: 远端看不到 = 多半是两边登的不是同一个 PikPak 账号
+     （线上实测：控制台换了 PikPak 账号，webdav: 换了、pikpak: 还登着旧号）；也可能是 rclone 那边的列表还没同步。
+     这是环境问题，不是资源问题：不换规格、不挪文件，原地等（5、10、20、30 分钟…），面板 / 控制台看得到 hold: pk_mismatch；
+     远端修好了下一次就过。等了 LIMIT.mmMax 次（约 3 小时）还不行才失败 pk_mismatch */
+  r.d.miss--;                      // 不算「纠正」的次数，不会因为这个换规格
+  r.d.mm = (r.d.mm || 0) + 1;
+  const MM = 'VPS 上 rclone 的 pikpak: 远端看不到这个文件夹，PikPak 上它的名字、位置都对：多半是 pikpak: 远端和这边登的不是同一个 PikPak 账号';
+  if (r.d.mm > LIMIT.mmMax){ await clog(c, r.id, MM + '（' + why + '），等了 ' + LIMIT.mmMax + ' 次还不行，停下'); return fail(r, MM + '（' + why + '）', 'pk_mismatch'); }
+  const w = Math.min(30, 5 * 2 ** (r.d.mm - 1)) * MIN;
+  r.d.wait = 'hold';
+  r.note = MM + '，' + durText(w) + '后再试（不换规格）';
+  r.next = t + w;
+  await clog(c, r.id, '传输说找不到 ' + r.d.fname + '（' + why + '）。' + MM + '（或者 rclone 的列表还没同步）：' + durText(w) + '后再试（第 ' + r.d.mm + ' / ' + LIMIT.mmMax + ' 次，不换规格）');
 }
 /** 「文件夹找不到」纠正不过来：换规格；已经因为这个换掉 2 个了 = 系统问题，判失败 dir_missing（不把规格烧光、误报成没资源） */
 async function missDrop(c, r, why){
@@ -2038,6 +2054,8 @@ async function advance(c, r){
   if (NEEDS_PK.has(r.stage) && !(c.cfg.pkUser && c.cfg.pkPass)){
     r.note = '等控制面板填 PikPak 账号和密码'; r.next = now() + 5 * MIN; return;
   }
+  /* 3.0：整理 / 改名时原地等 pikpak: 远端（healMissing 记的 hold）：这一次重新看，还找不到它再记上 */
+  if (r.d.wait === 'hold' && r.stage !== 'queued') delete r.d.wait;
   try {
     await fn(c, r);
     if (r.stage === before && r.d.errs){ r.d.errs = 0; delete r.d.errSince; }
@@ -3457,7 +3475,7 @@ async function adminState(env){
       tag: r.d.tag || '', home: r.d.home ? (r.d.home.gone ? '找不到了（改了名或删了）' : r.d.home.path) : '', sub: r.d.sub || '', bat: r.bat || 0, bid: r.bid || 0,
       vers: (r.d.vers || []).length, next: r.next || 0, since: r.since || 0, errs: r.d.errs || 0, check: r.d.check || null,
       /* 3.0：code = 失败的原因码（不是失败的为空）；hold = 进行中、卡在账号 / 依赖上原地等的原因码（PikPak 空间满、登录不上…；没卡为空） */
-      code: codeOf(r), hold: r.d.wait === 'hold' && !ENDED.includes(r.stage) ? failCode(r.note, r.stage) : '', parks: r.d.parks || 0 }; });
+      code: codeOf(r), hold: r.d.wait === 'hold' && ['queued', 'check', 'rename'].includes(r.stage) ? failCode(r.note, r.stage) : '', parks: r.d.parks || 0 }; });
   const logs = ((await d.prepare('SELECT * FROM tj_log ORDER BY id DESC LIMIT 200').all()).results || []);
   const tok = await kvGet(env, 'pk:tok');
   /* 排队位置：和定时任务同一套排序（每个人的第一个先上、人多的优先、先来后到） */
@@ -3553,7 +3571,7 @@ async function adminReqOne(env, cfg, id, act){
     }
     r.d.errs = 0; r.d.ctries = 0; r.d.rtries = 0; r.d.job = 0;
     /* 3.0：重试 = 人 / 控制台看过了，自愈的次数、原因码从头算 */
-    delete r.d.code; delete r.d.parks; delete r.d.miss; delete r.d.missDrops; delete r.d.lost;
+    delete r.d.code; delete r.d.parks; delete r.d.miss; delete r.d.missDrops; delete r.d.lost; delete r.d.mm;
     r.stage = from; r.next = now(); r.since = now(); r.note = '面板：重试';
   } else if (act === 'skip'){
     if (!['download', 'clean', 'check', 'queued', 'ready'].includes(r.stage)) return [400, { error: '只有推送 / 下载 / 清洗 / 等待凑批阶段能换规格' }];

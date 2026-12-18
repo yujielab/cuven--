@@ -3799,12 +3799,27 @@ env.DB.prepare = prepSt;
      [ra, rb, rc, rd].map(r => [r.stage, r.note, r.d.errs]));
   ok(W.tf.some(([op, x]) => op === 'check' && x.dir === 'Twin.S01.1080p' && !x.sub), '3.0：挪回 /auto 的那一季之后的调用不带 sub');
 
-  /* 名字、位置都对，传输还是找不到：等列表同步（5 分钟、10 分钟…）；一个规格纠正 4 次还不行换规格；因为这个换掉 2 个规格以后判失败 dir_missing */
-  rcNever.add('Never.S01.1080p'); rcNever.add('Never2.S01.1080p');
-  const f1 = tvRow('Never.S01.1080p', 'AUTO', {}, 9906);
+  /* 名字、位置都对，传输还是找不到（剧集区也只有一个 ram2）= VPS 上 rclone 的 pikpak: 远端和这边登的不是同一个账号（线上实测：换了 PikPak 账号，
+     pikpak: 远端还登着旧号）：不换规格、不挪文件，原地等（5、10、20、30 分钟…），hold = pk_mismatch；远端修好了下一次就过；等 8 次还不行失败 pk_mismatch */
+  W.rcSub = 'NOPE';                 // 剧集区：rclone 那边哪个 ram2 都看不到（账号不一致），PikPak 上只有一个 ram2
+  W.files.get(twin).trashed = true;
+  rcNever.add('Never2.S01.1080p');
+  const f1 = tvRow('Never.S01.1080p', ram2.id, { sub: 'ram2' }, 9906);
   await tick();
   let rf = row27(f1);
-  ok(rf.stage === 'check' && rf.d.miss === 1 && rf.next > Date.now() + 4 * 60000 && /5 分钟后再试/.test(rf.note), '3.0：名字位置都对还是找不到 → 5 分钟后再试', { note: rf.note, d: rf.d });
+  ok(rf.stage === 'check' && rf.d.sub === 'ram2' && W.files.get(rf.d.file).parent_id === ram2.id && rf.d.mm === 1 && !rf.d.miss && !rf.d.tried.length &&
+     rf.next > Date.now() + 4 * 60000 && /pikpak: 远端/.test(rf.note) && rf.d.wait === 'hold',
+     '3.0：名字、位置都对、只有一个 ram2，rclone 还是看不到 → 多半是 pikpak: 远端账号不一致：不挪、不换规格，5 分钟后再试', { note: rf.note, d: rf.d });
+  const [, stM] = await call('GET', '/admin/api/state', { admin: true });
+  ok(stM.reqs.find(x => x.id === f1).hold === 'pk_mismatch', '3.0：面板 / 控制台看得到 hold: pk_mismatch', stM.reqs.find(x => x.id === f1));
+  W.rcSub = null;                   // pikpak: 远端修好了
+  front(); await tick();
+  rf = row27(f1);
+  ok(rf.stage === 'rename' && rf.d.wait !== 'hold' && !rf.d.tried.length, '3.0：pikpak: 远端修好了 → 下一次就过，规格一个没烧', { stage: rf.stage, d: rf.d });
+  const fm = tvRow('Never2.S01.1080p', 'AUTO', { mm: 8 }, 9910);
+  await tick();
+  rf = row27(fm);
+  ok(rf.stage === 'failed' && rf.d.code === 'pk_mismatch' && !rf.d.tried.length, '3.0：等 8 次还看不到 → 失败 pk_mismatch（不换规格）', { stage: rf.stage, d: rf.d });
   const f2 = tvRow('Never2.S01.1080p', 'AUTO', { miss: 4, missDrops: 2 }, 9907);
   await tick();
   rf = row27(f2);
