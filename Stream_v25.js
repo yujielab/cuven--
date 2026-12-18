@@ -1,5 +1,14 @@
 /**
- * Dropbox Video Proxy — Cloudflare Worker (v25.9 · 2026-12-17)
+ * Dropbox Video Proxy — Cloudflare Worker (v25.10 · 2026-12-18)
+ * ────────────────────────────────────────────────────────────────
+ * v25.10 —— 视频轨被停用的 MP4 能出画面（用户反馈：《菜单》补齐参数集以后还是只有声音、画面是 QuickTime 图标）
+ *
+ *   ▸ 《菜单》的视频轨 tkhd 标志是 0（没启用、不在影片里），苹果的播放器跳过停用的轨道，只放声音。
+ *     片子里一条启用的视频轨都没有时，把停用的那条（第一条）改成「启用 + 在影片里」；只改 3 个字节，文件大小不变。
+ *     有启用的视频轨就不动（杜比视界双轨片的增强层、备用角度本来就该关着）。
+ *   ▸ 和参数集补齐走同一条路（psfix）：判断版本 1 → 2（R2 里的旧判断作废、重判一次；ETag 后缀 -ps2）。
+ *     只需要改标志的片子，moov 从内存出时也做 v24 的改名（hev1 → hvc1、带杜比视界配置盒的 → dvh1）。
+ *
  * ────────────────────────────────────────────────────────────────
  * v25.9 —— 参数集只在码流里的 HEVC / 杜比视界 MP4 能在 iPhone 上出画面（用户反馈：《菜单》只有声音、画面是 QuickTime 图标）
  *
@@ -2204,8 +2213,11 @@ function wrapSafariMp4PatchStream(readable) {
 //  · ETag 换成 "<原来的>-ps1"：补过和没补过的字节不会被当成同一个文件拼在一起。
 //  · 判断时回源出错：这次照旧走原来的路（不需要补的片子不受影响），10 秒后再判断。
 //  · 变量 MP4_PSFIX=0 关掉。
+//  v25.10：同一条路再管一件事 —— 视频轨被停用（tkhd 标志 enabled = 0，例：《菜单》）。片子里一条启用的视频轨都没有时，
+//  把第一条视频轨的标志改成 启用 | 在影片里（3 个字节，大小不变，Δ 可以是 0）。只改标志的片子 moov 也从内存出，
+//  所以在内存里的 moov 上补做 v24 的改名（patchSafariMp4Buffer；已经改好名的不会再动）。
 
-const PSFIX_V = 1;
+const PSFIX_V = 2;
 const PSFIX_R2 = 'mp4-psfix/v1/';
 const PSFIX_MOOV_MAX = 24 << 20;
 /** moov 前面那一截（ftyp 等）不超过这么大就一起记下，从内存出 */
@@ -2288,7 +2300,14 @@ function psTraks(mv, moov, loose) {
     if (k.type !== 'trak') continue;
     const t = { box: k, known: false, chain: [k] };
     traks.push(t);
-    const mdia = psKid(psKids(mv, k, loose), 'mdia');
+    const tk = psKids(mv, k, loose);
+    const tkhd = psKid(tk, 'tkhd');
+    // tkhd 是完整盒子：版本 1 字节 + 标志 3 字节（低位 1 = 启用，2 = 在影片里）
+    if (tkhd && tkhd.at + tkhd.hdr + 4 <= mv.length) {
+      const f = tkhd.at + tkhd.hdr;
+      t.tkhd = { at: f, flags: (mv[f + 1] << 16) | (mv[f + 2] << 8) | mv[f + 3] };
+    }
+    const mdia = psKid(tk, 'mdia');
     const mk = mdia && psKids(mv, mdia, loose);
     const hdlr = psKid(mk, 'hdlr');
     const minf = psKid(mk, 'minf');
@@ -2322,6 +2341,16 @@ function psTraks(mv, moov, loose) {
 
 /** 要补的视频轨：HEVC 样本入口、hvcC 读得懂、但缺 VPS / SPS / PPS 里的任何一个 */
 const psNeeds = t => t.known && t.handler === 'vide' && t.entry && t.entry.hvcc && t.entry.parsed && !psHasPs(t.entry.parsed);
+
+/**
+ * 要打开的视频轨（v25.10）：片子里一条启用的视频轨都没有时，第一条视频轨；有启用的就一条也不开
+ * （杜比视界双轨片的增强层、备用角度本来就该关着）。看不清 tkhd 的轨不算数
+ */
+function psToEnable(traks) {
+  const vids = traks.filter(t => t.known && t.handler === 'vide' && t.tkhd);
+  if (!vids.length || vids.some(t => (t.tkhd.flags & 1) === 1)) return [];
+  return [vids[0]];
+}
 
 /** 第一帧里画面 NAL 前面的参数集：{ 32: [...], 33: [...], 34: [...] }；找不齐回 null */
 function psFromSample(b, L) {
@@ -2456,7 +2485,7 @@ async function psfixBuild(read, fileSize) {
     if (!peek) return { no: 'bad moov' };
     if (peek.fragmented) return { no: 'fragmented' };
     const videos = peek.traks.filter(t => t.known && t.handler === 'vide');
-    if (videos.length && !videos.some(psNeeds)) return { no: 'ok' };
+    if (videos.length && !videos.some(psNeeds) && !psToEnable(peek.traks).length) return { no: 'ok' };
     mv = await read(S, S + N - 1);
   }
   if (psU32(mv, 0) === 1) moovAt.hdr = 16;
@@ -2464,7 +2493,8 @@ async function psfixBuild(read, fileSize) {
   if (!info) return { no: 'bad moov' };
   if (info.fragmented) return { no: 'fragmented' };
   const fix = info.traks.filter(psNeeds);
-  if (!fix.length) return { no: 'ok' };
+  const enable = psToEnable(info.traks);
+  if (!fix.length && !enable.length) return { no: 'ok' };
   // 3. 每条要补的轨：读第一帧开头，抄出参数集，做新的 hvcC
   const edits = [];
   let D = 0;
@@ -2492,9 +2522,15 @@ async function psfixBuild(read, fileSize) {
   }
   for (const t of info.traks) {
     if (!t.known) return { no: 'unknown trak' };
+    if (!D) continue;
     for (const x of t.tables) {
       if ((x.type === 'stco' || x.type === 'co64' || x.type === 'saio') && !psShift(out, x, S + N, D)) return { no: 'offsets' };
     }
+  }
+  // v25.10：停用的视频轨打开（启用 | 在影片里），tkhd 在 hvcC 前面，下面拼新 moov 时原样带过去
+  for (const t of enable) {
+    const f = t.tkhd.flags | 3;
+    out[t.tkhd.at + 1] = (f >>> 16) & 255; out[t.tkhd.at + 2] = (f >>> 8) & 255; out[t.tkhd.at + 3] = f & 255;
   }
   edits.sort((x, y) => x.t.entry.hvcc.at - y.t.entry.hvcc.at);
   const moov = new Uint8Array(N + D);
@@ -2506,12 +2542,15 @@ async function psfixBuild(read, fileSize) {
     src = h.at + h.size;
   }
   moov.set(out.subarray(src), dst);
+  // moov 从内存出、不再经过 v24 的热修补：在这里补做改名（hev1 → hvc1、带杜比视界配置盒的 → dvh1；已经改好名的不会再动）
+  patchSafariMp4Buffer(moov);
+  const what = [fix.length ? `ps +${D}B` : '', enable.length ? `enable trak ${info.traks.indexOf(enable[0]) + 1}` : ''].filter(Boolean).join(', ');
   // moov 前面那一截（ftyp 等）小就一起记下，开头的请求整段从内存出
   let pre = null;
   if (S === 0) pre = new Uint8Array(0);
   else if (base === 0 && S <= head.length) pre = head.slice(0, S);
   else if (S <= PSFIX_PRE_MAX) pre = await read(0, S - 1);
-  return { plan: { s: S, n: N, d: D, size: fileSize, pre, moov } };
+  return { plan: { s: S, n: N, d: D, size: fileSize, pre, moov }, what };
 }
 
 /** R2 / 内存的键：路径 + 文件指纹（同路径换了文件就换键） */
@@ -2571,7 +2610,7 @@ async function psfixPlan(cx) {
           signal: AbortSignal.timeout(20000) });
         const r = await psfixBuild(read, cx.fileSize);
         plan = r.plan || null;
-        console.log(`psfix ${cx.linkData.metadata.name}: ${plan ? `fix +${plan.d}B` : r.no} in ${Date.now() - t0} ms`);
+        console.log(`psfix ${cx.linkData.metadata.name}: ${plan ? `fix (${r.what})` : r.no} in ${Date.now() - t0} ms`);
         await psfixToR2(cx.env, key, cx.fileSize, plan);
       }
       if (plan) psfixRemember(key, plan);

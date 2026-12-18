@@ -81,7 +81,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 
 | 组件 | 仓库里的版本 | 跑在哪 |
 | --- | --- | --- |
-| Stream Worker `Stream_v25.js` | v25.9（文件头写「v25.9 · 2026-12-17」） | stream.cuven.online 上线的就是这一版（Cloudflare 里的 Worker 名是 `muddy-math-2343`）；edge1 / edge2.cuven.online 经 Cloudflare for SaaS 路由到同一个 Worker |
+| Stream Worker `Stream_v25.js` | v25.10（文件头写「v25.10 · 2026-12-18」） | stream.cuven.online 上线的就是这一版（Cloudflare 里的 Worker 名是 `muddy-math-2343`）；edge1 / edge2.cuven.online 经 Cloudflare for SaaS 路由到同一个 Worker |
 | 网页版 `web/` | 没有单独的版本号，以 `main` 为准 | tv.cuven.us，Worker `cuven-tv`，用 `tools/tv-deploy/deploy.py` 发布 |
 | iOS「Cuven max」`ios/` | 1.0（`MARKETING_VERSION`），构建号 = `ios.yml` 的运行号 | 未签名 IPA：`refs/ci/ios-ipa/<分支>`；`main` 上的构建另发 Release「ios-latest」 |
 | Windows `windows/` | 1.0.0 | Release「windows-latest」；每次 CI 的包在 `refs/ci/windows/<分支>` |
@@ -225,6 +225,16 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 杜比视界、AC-3 / E-AC-3 它也解不了，所以不给它 HLS；它能直接播放 MKV。
 
 调试用：`/hls/<token>/info.json` 返回识别结果（编码、HDR / 杜比、各音轨是否可播 / 是否转码）。
+
+### v25.10：视频轨被停用的 MP4
+
+《菜单》补齐参数集（v25.9）以后还是只有声音、画面是 QuickTime 图标：它的视频轨 `tkhd` 标志是 `0`（没启用、不在影片里），
+苹果的播放器跳过停用的轨道，只放音轨。
+
+- 片子里一条启用的视频轨都没有时，把第一条视频轨的 `tkhd` 标志改成「启用 + 在影片里」（`0x000003`；只改标志字节，文件大小不变）。
+  有启用的视频轨就不动（杜比视界双轨片的增强层、备用角度本来就该关着）。
+- 和参数集补齐走同一条路（下面 v25.9 那一节）：判断版本 1 → 2，R2 里的旧判断作废、每个文件重判一次；ETag 后缀变成 `-ps2`。
+  只需要改标志的片子 Δ = 0，moov 也从内存出，所以在内存里的 moov 上补做 v24 的改名（`hev1` → `hvc1`、带杜比视界配置盒的 → `dvh1`）。
 
 ### v25.9：参数集只在码流里的 HEVC / 杜比视界 MP4
 
@@ -669,7 +679,7 @@ tv.cuven.us 是一个单文件 SPA（Stream · Cinematic Edition），直连同�
 | `EDGE_PROBE_BYTES` | 文本 | `262144` | 网页版实测时每个入口下多少字节 |
 | `APP_RUNTIME` | 文本（JSON） | 代码里的默认 | App「获取软件更新」下发的配置，见上面「优选入口与运行时配置」 |
 | `HLS_DISABLE` | 文本 | — | 设为 `1` 关闭 HLS，MKV 回到直连 |
-| `MP4_PSFIX` | 文本 | 开 | 设为 `0` 关闭 v25.9 的 MP4 参数集补齐（参数集只在码流里的 hev1 / dvhe 片子又会只有声音） |
+| `MP4_PSFIX` | 文本 | 开 | 设为 `0` 关闭 v25.9 / v25.10 的 MP4 修补（参数集只在码流里、或视频轨被停用的片子又会只有声音） |
 | `HLS_SEG_SEC` | 文本 | `6` | 分段目标时长（2~10 秒） |
 | `HLS_DV_MODE` | 文本 | `auto` | `auto`：按 Apple 规范；`dvh1`：P8 改用 `dvh1` 样本入口；`off`：不发杜比信令（按 HDR10 播放，P5 除外）。主列表加 `?dv=` 可临时覆盖 |
 | `HLS_WINDOW` | 文本 | `3` | 每段并行回源的切片数（1~5；加上开头直通那一路，每次调用最多 6 条连接） |
@@ -756,7 +766,7 @@ service = "cuven-audio-tx"
 只写名字，不写值：密钥、口令、胡椒都放在 Cloudflare 或各自的服务里，不进这个公开仓库。
 
 **Stream Worker（stream.cuven.online）**
-- [ ] 部署的是仓库里的 `Stream_v25.js`（v25.9），Workers 付费计划。
+- [ ] 部署的是仓库里的 `Stream_v25.js`（v25.10），Workers 付费计划。
 - [ ] 密钥：`DROPBOX_REFRESH_TOKEN`、`DROPBOX_APP_KEY`、`DROPBOX_APP_SECRET`、`TMDB_API_KEY`；在线字幕 `OPENSUBTITLES_API_KEY`
       （加上 `OPENSUBTITLES_USERNAME`、`OPENSUBTITLES_PASSWORD`，用户名不是邮箱）；报告邮件 `RESEND_API_KEY`；转码走公网时 `AUDIO_TX_KEY`。
 - [ ] 变量：`ROOT_FOLDER`、`TV_FOLDER`、`EDGE_HOSTS`、`MAIL_FROM` / `MAIL_TO`。`APP_RUNTIME` 只在要改下发配置时设，而且必须是合法 JSON、
