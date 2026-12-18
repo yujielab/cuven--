@@ -597,7 +597,7 @@ Cuven索引库-20261112/
 ## 测试
 
 ```sh
-node index/tests/run.mjs        # 主套件，现在 309 项。不用网络、不用装依赖
+node index/tests/run.mjs        # 主套件，现在 310 项。不用网络、不用装依赖
 node index/tests/ui.mjs         # 页面（Playwright）：要能 require('playwright')，例如在仓库根目录
                                 #   npm i --no-save playwright && npx playwright install chromium
 node index/tests/workerd.mjs    # 真 workerd 冒烟：用 npx 拉 wrangler@3.114.0 起 wrangler dev --local（要能连 npm）
