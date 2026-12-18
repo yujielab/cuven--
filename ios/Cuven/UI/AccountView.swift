@@ -141,11 +141,14 @@ struct AvatarView: View {
 }
 
 /// 查看头像（用户要求 2026-12-18「改成查看头像按钮」）：黑底上一张大头像（整张照片，不裁成圆，圆角方块），
-/// 从头像那里放大出来（zoom 转场，往下拉也能关）。关掉的按钮在头像下面：液态玻璃胶囊「返回个人设置」
-/// （用户要求「按钮放置位置改成头像下方 改成(返回个人设置)」，以前是右上角的 ×）；点一下空白也能关
+/// 关掉的按钮在头像下面：液态玻璃胶囊「返回个人设置」（用户要求「按钮放置位置改成头像下方 改成(返回个人设置)」，
+/// 以前是右上角的 ×）；点一下空白、往下拉也能关
 struct AvatarViewer: View {
     @Environment(AccountStore.self) private var account
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// 往下拉了多少（拉过 120 点、或者甩下去就关）
+    @State private var pull: CGFloat = 0
 
     var body: some View {
         GeometryReader { geo in
@@ -178,6 +181,18 @@ struct AvatarViewer: View {
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("avatar-viewer-back")
                 }
+                .offset(y: pull)
+                .gesture(
+                    DragGesture(minimumDistance: 12)
+                        .onChanged { v in pull = max(0, v.translation.height) }
+                        .onEnded { v in
+                            if v.translation.height > 120 || v.predictedEndTranslation.height > 260 {
+                                dismiss()
+                            } else {
+                                withAnimation(reduceMotion ? .easeOut(duration: 0.2) : .snappy) { pull = 0 }
+                            }
+                        }
+                )
             }
             .frame(width: geo.size.width, height: geo.size.height)
         }
@@ -227,9 +242,8 @@ struct AccountView: View {
     @AppStorage(ProfileKeys.trafficExpanded) private var trafficExpanded = true
     /// 个人资料卡、头部头像打开的弹层（头像、电子邮件、更改姓名、重设登录面容）
     @State private var profileSheet: ProfileSheet?
-    /// 查看头像（头像右下角的「查看」）：整屏看大头像，从头像那里放大出来
+    /// 查看头像（头像底下的「查看」）：整屏看大头像
     @State private var viewingAvatar = false
-    @Namespace private var avatarZoom
     /// 在线字幕服务的状态（「播放」里「首选字幕」下面那一行）：每次打开账户页问一次（后端缓存 10 分钟）
     @State private var subsProbe = SubsStatusProbe()
     /// 顶上导航栏那一截有多高（滚动区顶部的安全区）：滚过头部以后「头像 + 名字」那一行放在这一截里
@@ -327,10 +341,8 @@ struct AccountView: View {
                 Text("退出后，下次使用需要重新登录。")
             }
             .sheet(item: $profileSheet) { ProfileSheetView(sheet: $0) }
-            .fullScreenCover(isPresented: $viewingAvatar) {
-                AvatarViewer()
-                    .navigationTransition(.zoom(sourceID: "header-avatar", in: avatarZoom))
-            }
+            // 不用 zoom 转场：它给头像套了一层方的容器，头像的软影落在方块上，头像四周出现一圈方形的暗影（用户截图）
+            .fullScreenCover(isPresented: $viewingAvatar) { AvatarViewer() }
             // 网络速度、流量概览展开改了：0.8 秒内不再变就存回账户设置（服务器读回来写进本机时也会走到这里，值没变不发请求）
             .onChange(of: networkSpeed) { _, _ in ProfileStore.shared.scheduleSave() }
             .onChange(of: trafficExpanded) { _, _ in ProfileStore.shared.scheduleSave() }
@@ -378,7 +390,6 @@ struct AccountView: View {
         ZStack(alignment: .bottom) {
             Button { profileSheet = .avatar } label: {
                 AvatarView(size: 88)
-                    .matchedTransitionSource(id: "header-avatar", in: avatarZoom)
                     // 一团很淡的软影：头像从渐变的底上浮起来一点（头像选择里的大头像也有影子）
                     .shadow(color: .black.opacity(0.25), radius: 14, y: 8)
             }
