@@ -87,11 +87,13 @@ struct LiveLogoStage: View {
     let look: LiveLogoLook?
     /// 台标占这块的多大（宽、高各占的比例）
     var logoFraction: CGFloat = 0.5
+    /// false：底色由外面画（头条把底色铺进侧边那一列，台标还在安全区里居中）
+    var drawsBackground = true
 
     var body: some View {
         GeometryReader { geo in
             ZStack {
-                background
+                if drawsBackground { Self.backdrop(look) }
                 if let url = channel.logo {
                     RemoteImage(url: url, maxPixel: max(geo.size.width, geo.size.height) * 2, contentMode: .fit, placeholder: .clear)
                         .frame(width: geo.size.width * logoFraction, height: geo.size.height * logoFraction)
@@ -107,7 +109,7 @@ struct LiveLogoStage: View {
         .accessibilityHidden(true)
     }
 
-    private var background: LinearGradient {
+    static func backdrop(_ look: LiveLogoLook?) -> LinearGradient {
         if look?.dark == true {
             return LinearGradient(colors: [Color(white: 0.96), Color(white: 0.84)], startPoint: .top, endPoint: .bottom)
         }
@@ -253,12 +255,16 @@ struct LiveHero: View {
 
     var body: some View {
         let height = min(max(metrics.width * (metrics.wide ? 0.42 : 0.78), 300), 520)
+        let tone = look ?? LiveLogoTone.cached(channel.logo)
         VStack(alignment: .leading, spacing: 0) {
             ZStack(alignment: .bottomLeading) {
-                LiveLogoStage(channel: channel, look: look ?? LiveLogoTone.cached(channel.logo), logoFraction: metrics.wide ? 0.34 : 0.46)
+                LiveLogoStage(channel: channel, look: tone, logoFraction: metrics.wide ? 0.34 : 0.46, drawsBackground: false)
                     .frame(height: height)
+                // 往下渐黑也铺进侧边那一列（和底色一起，那一列跟着页面一起渐黑）
                 LinearGradient(stops: [.init(color: .clear, location: 0.35), .init(color: .black.opacity(0.75), location: 0.78), .init(color: .black, location: 1)],
                                startPoint: .top, endPoint: .bottom)
+                    .padding(.leading, -metrics.leadingInset)
+                    .padding(.trailing, -metrics.trailingInset)
                 VStack(alignment: .leading, spacing: 12) {
                     if let g = channel.categories.first {
                         Text(LiveChannel.categoryName(g))
@@ -281,6 +287,13 @@ struct LiveHero: View {
                 .padding(.bottom, 8)
                 .accessibilityElement(children: .combine)
                 .accessibilityAddTraits(.isHeader)
+            }
+            // 底色铺满整宽：连同 iPhone Duo 折起时侧边那一列、iPhone 横着时两边的安全区
+            // （用户要求 2026-12-18「允许颜色扩展出边界」；和 DSShelf 一样按安全区往外伸）。台标、字、按钮还在安全区里
+            .background {
+                LiveLogoStage.backdrop(tone)
+                    .padding(.leading, -metrics.leadingInset)
+                    .padding(.trailing, -metrics.trailingInset)
             }
             NavigationLink(value: Route.liveWatch(LiveWatchTarget(id: channel.id, context: context))) {
                 Label("立即观看", systemImage: "play.fill")
