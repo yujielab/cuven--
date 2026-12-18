@@ -2166,6 +2166,8 @@ console.log('\n■ v7.5 种子解析：帖子的各种写法、拿不到种子�
   ok(['gone', 'reply', 'buy', 'rar', 'none'].join() === [71011, 71012, 71013, 71014, 71015].map(t => P(TH[t].html).why).join(),
     '拿不到的原因分得清：已删除 / 回复可见 / 要购买 / 只有 rar / 真的没有');
   ok(!P(TH[71001].html).why && !P(TH[71003].html).why, '有种子或磁力的帖子不带原因');
+  const two = P(POST('<img src="static/image/filetype/torrent.gif" /><a href="forum.php?mod=attachment&amp;aid=T1">Film.torrent</a> <a href="forum.php?mod=attachment&amp;aid=T2">说明</a>')).attachments;
+  ok(two.length === 2 && two[0].isTorrent && !two[1].isTorrent, '文件类型图标只算紧跟着的那个附件，不借给后面的「说明」');
 
   /* 推送：能拿到的都推成 */
   const push = async (tids) => (await I.call('/api/pikpush', { method: 'POST', headers: { 'content-type': 'application/json' },

@@ -3755,7 +3755,7 @@ async function diagnose(env){
     }
     if (!d || d.v !== 5) return { level:'warn', detail:'还没有成品（会自动同步一次）', fix:'libscan' };
     const left = (d.todo||[]).length;
-    return { level: left ? 'warn' : 'ok',
+    return { level: left ? 'warn' : 'ok', fix: left ? 'libscan' : null,
       detail: (d.ids||[]).length+' 部已认定 TMDB · 认过但 TMDB 没有 '+((d.miss||[]).length||0)+
         ' · 模糊兜底键 '+(((d.weak||[]).length)+((d.loose||[]).length))+
         (left ? ' · 还有 '+left+' 个待认定（继续点「认定」即可）'
@@ -6377,7 +6377,9 @@ function parseThread(html){
     else if (/^(?:https?:\/\/[^\/]+\/|\/)?[^?#\s]*\.torrent(?:[?#]|$)/i.test(href) && !/^javascript:/i.test(href)){ url = href; aid = 'u:' + href; }
     if (!aid) continue;
     /* 链接前面 300 个字符里的文件类型图标（Discuz：static/image/filetype/torrent.gif） */
-    const before = html.slice(Math.max(0, m.index - 300), m.index);
+    let before = html.slice(Math.max(0, m.index - 300), m.index);
+    const lastA = before.lastIndexOf('</a>');
+    if (lastA >= 0) before = before.slice(lastA);           // 只看这个附件自己的图标，不借上一个附件的
     const icon = (before.match(/filetype\/(\w+)\.(?:gif|png|svg)/gi) || []).pop() || '';
     const name = raw.replace(/\s*\([\d.]+\s*[KMG]B\)\s*$/i, '').trim()
       || ents((/\btitle\s*=\s*"([^"]*)"/i.exec(attrs) || [])[1] || '').trim();
