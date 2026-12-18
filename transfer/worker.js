@@ -2319,7 +2319,7 @@
 //    · 部署命令里的用户名、密码改成在 VPS 上现场输入（RC_USER / RC_PASS），页面里只剩变量名
 //    · 自己恢复：KV 读一次失败再读、读不到用上次的；rclone 401 先重读设置再试一次（控制台刚改了密码）；
 //      /api/link/ping 多回 ms / retried / via / errors（最近的错误，isolate + KV tf:err）/ pass / store / login
-//    · /api/link/* 原有的一行没变（还是 x-cuven-link），ping 多了几个字段；新增 pikpak-auth / pikpak-check（换 PikPak 账号后重建原生远端）
+//    · /api/link/* 原有的一行没变（还是 x-cuven-link），ping 多了几个字段；新增 pikpak-auth / pikpak-check（换 PikPak 账号后重建原生远端）、about（两边容量）
 //  注意: Worker 出站仅支持 HTTP 端口 80/8080/8880/2052/2082/2086/2095
 //        因此 VPS 面板服务默认跑在 8080
 // ============================================================
@@ -13683,7 +13683,8 @@ const LINK_RC = new Set([
   'operations/list', 'operations/size', 'operations/stat', 'operations/mkdir',
   'operations/deletefile', 'operations/purge', 'operations/copyfile',
   'sync/copy', 'sync/move',
-  'config/create', 'fscache/clear'                                     // [913] pikpak-auth：换 PikPak 账号
+  'config/create', 'fscache/clear',                                    // [913] pikpak-auth：换 PikPak 账号
+  'operations/about'                                                   // [913] about：两边网盘的容量
 ]);
 
 /* [912] 传输设置可以从账户控制台编辑 / 填写（用户要求 2026-12-18「允许编辑和填写传输系统设置」）：
@@ -14346,6 +14347,18 @@ async function linkApi(request, env, p) {
       await linkRc(env, 'fscache/clear', {}, 5000);
       const pk = await look(c.pikpak);
       return json({ ok: pk.ok ? 1 : 0, remote: c.pikpak, autoId: pk.id || '', error: pk.ok ? undefined : scrub(pk.error) });
+    }
+    /* [913] 两边网盘的容量（字节）：控制台拿去做容量预测（Dropbox 剩的不够下一批就先停、提前告警）。
+       只读，两边同时问，各 30 秒；网盘没回的项是 null */
+    if (p === '/api/link/about') {
+      const one = async (remote) => {
+        const r = await linkRc(env, 'operations/about', { fs: remote }, 30000);
+        if (!r.ok) return { ok: 0, error: String(r.error || '出错了').slice(0, 300) };
+        const d = r.data || {}, n = v => (v == null || !Number.isFinite(Number(v)) ? null : Number(v));
+        return { ok: 1, total: n(d.total), used: n(d.used), free: n(d.free), trashed: n(d.trashed) };
+      };
+      const [dropbox, pikpak] = await Promise.all([one(c.dropbox), one(c.pikpak)]);
+      return json({ dropbox, pikpak });
     }
     if (p === '/api/link/stats') {
       const [st, jl] = await Promise.all([linkRc(env, 'core/stats', {}, 15000), linkRc(env, 'job/list', {}, 15000)]);

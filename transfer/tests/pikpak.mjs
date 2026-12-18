@@ -1,4 +1,4 @@
-// [913] 换 PikPak 账号：/api/link/pikpak-auth 重建原生远端、/api/link/pikpak-check 看两边 auto
+// [913] 换 PikPak 账号、两边容量：/api/link/pikpak-auth 重建原生远端、/api/link/pikpak-check 看两边 auto
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import path from 'node:path';
 const worker = (await import(pathToFileURL(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'worker.js')).href)).default;
@@ -16,6 +16,8 @@ globalThis.fetch = async (url, init) => {
     if (createFails) return new Response(JSON.stringify({ error: createFails }), { status: 500 });
     account = b.parameters.user; return okj({});
   }
+  if (p === 'operations/about') return b.fs === 'dropbox:' ? okj({ total: 3e12, used: 2e12, free: 1e12 })
+    : new Response('{"error":"about failed: timeout"}', { status: 500 });
   if (p === 'fscache/clear') return noCacheClear ? new Response('{"error":"couldn\'t find method"}', { status: 404 }) : okj({});
   if (p === 'operations/stat') {
     if (b.fs === 'webdav:') return okj({ item: { Path: 'auto', IsDir: true, ID: 'W1' } });
@@ -64,6 +66,13 @@ ok(s === 200 && j.ok === 0 && j.autoId === '' && /不在/.test(j.error), '建好
 // 远端名字不对
 [s, j] = await call('pikpak-check', {}, 'k', { ...env, RC_PIKPAK: 'pikpak:sub' });
 ok(s === 500, 'RC_PIKPAK 不是「名字:」：500', j);
+
+// about：两边容量，一边失败不拖另一边
+[s, j] = await call('about', {}, 'bad');
+ok(s === 401, 'about：口令不对 401');
+[s, j] = await call('about');
+ok(s === 200 && j.dropbox.ok === 1 && j.dropbox.total === 3e12 && j.dropbox.used === 2e12 && j.dropbox.free === 1e12 && j.dropbox.trashed === null
+   && j.pikpak.ok === 0 && /timeout/.test(j.pikpak.error), 'about：Dropbox 的容量（没回的项是 null），PikPak 失败写 ok 0 和原因', j);
 
 console.log(fail ? `✗ ${pass} 通过，${fail} 失败` : `✓ PikPak 账号 ${pass} 项全部通过`);
 process.exit(fail ? 1 : 0);

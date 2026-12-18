@@ -98,7 +98,7 @@ const t = head + '.' + b64u(new Uint8Array(await crypto.subtle.sign('HMAC', key,
 **面板连 VPS**：浏览器只说想连哪个地址（不填 = 设置里那台），账号密码由服务器填。不是设置里的地址（主入口或备用入口）一律拒，密码不会被带去别的机器。
 要换机器，到控制台「传输」设置里改「VPS 地址」。
 
-## 换 PikPak 账号（913）
+## 换 PikPak 账号、网盘容量（913）
 
 控制台换了 PikPak 账号以后，rclone 的 `webdav:` 跟着换了，原生 `pikpak:` 远端还登在旧账号上，整理 / 核对一直报 `directory not found`。两个接口（都只认 `x-cuven-link`，不用面板登录）：
 
@@ -108,6 +108,7 @@ const t = head + '.' + b64u(new Uint8Array(await crypto.subtle.sign('HMAC', key,
   密码不进回包、不进最近的错误（`config/create` 失败只记「PikPak 远端重建失败」，rclone 的报错里出现密码会抹成 `***`）。
 - `POST /api/link/pikpak-check {}`：两边各 `operations/stat` 一次 auto，回 `{ pikpak: { ok, exists, id } , webdav: { ok, exists }, auto }`（看不到时有 `error`）。
   控制台拿 `pikpak.id` 和请求添加 `/admin/api/pk` 回的 `auto.id` 比，不一样就推一次 `pikpak-auth`。
+- `POST /api/link/about {}`：两边网盘的容量（`operations/about`，两边同时问、各 30 秒），回 `{ dropbox: { ok, total, used, free, trashed }, pikpak: {...} }`，单位字节，网盘没回的项是 `null`；问不到的那边是 `{ ok: 0, error }`。控制台拿它做容量预测。
 
 ## 自己恢复（913）
 
@@ -311,11 +312,11 @@ Worker 每次调用最多同时开 6 个连接，多出来的要排队。`vpsFet
 node transfer/tests/run.mjs
 ```
 
-rclone rc 全部模拟，不需要网络和 VPS，也不用装依赖。共七组（现在 15 + 11 + 13 + 160 + 16 + 38 + 13 项）：
+rclone rc 全部模拟，不需要网络和 VPS，也不用装依赖。共七组（现在 15 + 11 + 13 + 160 + 16 + 38 + 15 项）：
 - `link.mjs`：接口的基本功能。
 - `retry.mjs`：52x 重试、备用入口、批量接口。
 - `verify.mjs`：逐个文件核对、补传换来源。
 - `batch.mjs`（910、911）：批量传输 / 核对 / 删除、剧集区 `sub`、改名挪进剧集区、`exists { tv }`、作业 detail、并发上限。模拟的 rclone 按 `_filter` 的 IncludeRule 匹配，认反斜杠转义和 IgnoreCase。作业号和统计组也照真的 rclone 来：每个调用都占一个作业号（放在 `X-Rclone-Jobid` 里），`job/list` 只回 `jobids`，`core/group-list` 按建组的先后排。另外还测了：两轮之间隔了很多调用的重来、重开换统计组、改名「挪完了但回包丢了」，以及用虚拟时钟测的 40 秒截止。911 一节每条加固各有回归测试（虚拟时钟测总时长，子请求数，rclone 500 的分类，回包丢了以后的重来）。模拟的 rclone 也改得和真的一样：`_async` 的 `sync/move` 来源不在了，是当场回作业号、作业失败，不是同步回 404。
 - `config.mjs`（912）：传输设置的看 / 改 / 清掉、KV 覆盖变量、密码加密、`stats`。
 - `auth.mjs`（913）：通行证（对、过期、签名不对、换了前半段、有效期太长、重放、没绑 KV）、会话 cookie（改过、过期、换了 `LINK_KEY`、通行证冒充）、没登录 `/api/rc` 被拒且一次 VPS 都不连、密码只从服务器拿、别的地址被拒、Origin 检查、`/api/link/*` 照旧、`ping` 的健康信息、改密码后 401 自己接上、KV 读一次失败接上。
-- `pikpak.mjs`（913）：`pikpak-auth` 重建原生远端（参数、清缓存、回 auto 的 ID、老 rclone 没有 `fscache/clear`、失败时抹掉密码、错误记录里没有密码）、`pikpak-check` 换账号前后。
+- `pikpak.mjs`（913）：`pikpak-auth` 重建原生远端（参数、清缓存、回 auto 的 ID、老 rclone 没有 `fscache/clear`、失败时抹掉密码、错误记录里没有密码）、`pikpak-check` 换账号前后、`about` 两边容量。
