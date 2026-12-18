@@ -1,6 +1,6 @@
 # Cuven ᴿ 索引库 Worker（lb.cuven.us）
 
-当前版本 **v7.3**。代码：[`worker.js`](worker.js)，单文件，页面也在里面；每一版改了什么写在开头的注释里。
+当前版本 **v7.4**。代码：[`worker.js`](worker.js)，单文件，页面也在里面；每一版改了什么写在开头的注释里。
 
 论坛（电影 fid=44 / 剧集 fid=2）→ TMDB 认定 → R2 索引；对照片库标出「库中已有」，目录默认只显示缺片。
 片单里的种子由浏览器攒齐、本地打成一个 zip，也可以直接推进 PikPak 云下载。
@@ -30,7 +30,7 @@
 | 片库对照 | `/api/lib`（带 `scan` / `resolve` / `refresh` 算重活） |
 | 取件 | `POST /api/fetch`（一次最多 8 部）、`/api/thread`、`/api/magnet`、`/api/torrent`。`/api/pack` 已下线，回 410 |
 | 导入 | `POST /api/import`、`POST /api/fsearch` |
-| PikPak | `/api/pikpak?do=status\|ls\|mkdir`（不排源闸门）、`POST /api/pikpush` |
+| PikPak | `/api/pikpak?do=status\|ls\|mkdir`（不排源闸门）、`POST /api/pikpak?do=account`（v7.4：控制台设置 / 更新账号）、`POST /api/pikpush` |
 | 请求添加 | `GET /api/link/versions?src=movie\|tv&id=<TMDB>[&season=N][&own=1]` |
 | 体检 / 修复 | `/api/diagnose`、`/api/repair?do=`、`/api/unlock`、`/api/migrate`、`/api/optimize`、`/api/split`、`/api/reset` |
 
@@ -54,7 +54,7 @@
 | `TMDB_BASE` | 文本 | 可选 | TMDB 走反代时填，默认 `https://api.themoviedb.org/3` |
 | `TURBO` | 文本 | 可选 | 填 `0` 关掉极限模式（默认开） |
 | `PLAN` | 文本 | 可选 | 填 `paid` 放宽子请求预算（一次调用 900 个；默认按免费计划 42 个，平台上限 50） |
-| `PIKPAK_USER` / `PIKPAK_PASS` | 文本 / 密钥 | 推 PikPak 才要 | PikPak 账号。必须和请求添加面板里填的是同一个 |
+| `PIKPAK_USER` / `PIKPAK_PASS` | 文本 / 密钥 | 推 PikPak 才要 | PikPak 账号。必须和请求添加面板里填的是同一个。v7.4 起可以在账户控制台「服务 › 索引库」里换（存进 KV、盖过这两个变量，见版本记录） |
 | `PIKPAK_USER_BASE` / `PIKPAK_API_BASE` | 文本 | 可选 | PikPak 走自己的反代时填，测试里也用它们 |
 
 ## 部署现状 / 运维要点
@@ -82,6 +82,18 @@
 - 从 v5.4：直接覆盖部署，v6 能读 v5.4 的索引接着建。**不能直接退回 v5.4**：v6 写过之后老键名会被替换并清掉，要退回得先把 R2 的 `idx/` 前缀整个备份出来。
 
 ## 版本记录
+
+### v7.4：PikPak 账号可以从控制台设置 / 更新
+
+用户要求「允许手动设置和更新 pikpak 账号」（PikPak 会员到期、空间不够时要换账号，以前只能去 Cloudflare 后台改变量）。
+
+- `POST /api/pikpak?do=account`（走 GATE），正文 `{ user, pass }`：存进 KV 的 `pk:acct`，密码用 GATE 派生的密钥 AES-GCM 加密；存完马上拿新账号登录一次，回 `/api/pikpak` 的状态（不回密码）。
+  `{ clear: 1 }` 清掉，回到 Worker 变量。没设 GATE 不让存（密码没有钥匙加密）。
+- 有 `pk:acct` 就盖过 `PIKPAK_USER` / `PIKPAK_PASS`：`fetch` / `scheduled` 一进门叠一层 env（每个 isolate 一分钟读一次 KV）。
+  令牌的标签本来就是账号 + 密码的 md5，换了账号旧令牌、登录失败的冷却自然作废；推送记录（`pk:push:*`）的键本来就带账号。
+- `/api/pikpak` 的状态多回 `src`：`console` = 控制台设的，`env` = Worker 变量。改了 GATE 解不开存的密码：当没设、回到变量，在控制台重填一次。
+- 账户控制台「服务 › 索引库 / 请求添加」的「PikPak 账号」卡一次换两边（两边必须是同一个账号）：先换这里，再换请求添加，最后让请求添加测一次（顺带重新认新账号里的 `/auto`，没有就建）。
+
 
 ### v7.3：目录按年份严格筛（`ystrict=1`）
 
