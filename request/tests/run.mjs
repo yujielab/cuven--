@@ -3224,7 +3224,7 @@ env.DB.prepare = prepSt;
   };
   const [, vj] = await call('GET', '/version');
   /* 2.9 改了：VER 是 tj 2.9；3.0 又改成 tj 3.0（下面几条都按 vj.ver 比，部署前的 tj 2.8 缓存照旧不用） */
-  ok(vj && vj.ver === 'tj 3.0.1', 'VER 是 tj 3.0.1', vj);
+  ok(vj && vj.ver === 'tj 3.1', 'VER 是 tj 3.1', vj);
 
   /* 部署之前（tj 2.8）这一个小时里缓存下的：目录页一格一份（宽的、还新鲜）、默认参数拼好的回包。key 和 2.8 算出来的一模一样。
      影片库已经是认 ystrict 的（strict = true）= README 写的顺序：先影片库 v7.3、再 tj 2.8.1 */
@@ -3941,6 +3941,148 @@ env.DB.prepare = prepSt;
   ok(row27(m).stage === 'copy' && row27(m).d.item === 'Movie-Bad.mkv', '3.0：清洗挑中的视频名字也改安全', row27(m).d);
   env.DB.db.exec('DELETE FROM tj_req');
   W.pushSeq = [];
+}
+
+/* ══ 3.1 共用并行预算：一批收尾时接着开下一批、单个补传按预算开、同时最多 2 批、库里撞车的退路 ══ */
+{
+  let seq = 0;
+  const ins = (stage, data, extra = {}) => {
+    const t = Date.now(), tmdb = 7600 + (seq++);
+    return Number(env.DB.db.prepare(`INSERT INTO tj_req (src, tmdb, season, title, users, stage, note, data, created, updated, since, next, bid, bat)
+      VALUES ('movie', ?, 0, 'x', '["alice"]', ?, '', ?, ?, ?, ?, ?, ?, ?)`)
+      .run(tmdb, stage, JSON.stringify(data), t, t, extra.since ?? t - 60000, extra.next ?? t + 3600e3, extra.bid ?? 0, extra.bat ?? 0).lastInsertRowid);
+  };
+  const row = (id) => { const x = env.DB.db.prepare('SELECT stage, bat, note, data, next FROM tj_req WHERE id = ?').get(id); return { ...x, d: JSON.parse(x.data) }; };
+  const brow = (id) => { const x = env.DB.db.prepare('SELECT * FROM tj_batch WHERE id = ?').get(id); return { ...x, d: JSON.parse(x.data) }; };
+  const copies = () => env.DB.db.prepare("SELECT id FROM tj_batch WHERE ended = 0 AND stage = 'copy' ORDER BY id").all().map(x => x.id);
+  /* 一批在传：W.job 带 rclone 的 totalTransfers（一共几个文件）/ transfers（传完几个） */
+  const runBatch = (job, files, done, xf = 16, n = 2) => {
+    const t = Date.now();
+    const id = Number(env.DB.db.prepare('INSERT INTO tj_batch (stage, items, data, created, updated) VALUES (?, ?, ?, ?, ?)')
+      .run('copy', '[]', JSON.stringify({ job, xf, started: t, cbAt: t, cb: 1, total: 100e9 }), t, t).lastInsertRowid);
+    W.job[job] = { finished: false, success: false, bytes: 5e9, total: 100e9, totalTransfers: files, transfers: done };
+    W.batchRun[String(id)] = job;
+    const mem = [];
+    for (let i = 0; i < n; i++) mem.push(ins('copy', { item: 'B' + id + '-' + i + '.mkv', kind: 'file', tag: '', batch: id }, { bat: id, next: t + 15 * 60000 }));
+    return { id, mem };
+  };
+  const readyN = (n, p) => Array.from({ length: n }, (_, i) => ins('ready', { item: p + i + '.mkv', kind: 'file', tag: '' }));
+  const setup = async (extra = {}) => {
+    reset26(); W.caps = ['sub', 'batch']; W.copyJobs = []; W.hook = null;
+    await call('POST', '/admin/api/cfg', { admin: true, body: { batch: true, batchMin: 2, batchMax: 16, batchWait: 600, vpsSlots: 2, xfers: 16, tagNames: true, autoReady: true, ...extra } });
+    await call('POST', '/admin/api/links', { admin: true, body: {} });
+  };
+
+  /* 收尾：第一批只剩 2 个文件在传（16 个里传完 14 个）→ 空出 14 路，下一批接着开，transfers = 14 */
+  await setup();
+  const A = runBatch(5201, 16, 14);
+  const r2 = readyN(2, 'Relay');
+  W.batchJobs = [5202];
+  await tick();
+  const ids = copies(), b2 = ids.find(x => x !== A.id);
+  ok(W.batchCalls.length === 1 && W.batchCalls[0].transfers === 14 && ids.length === 2 && brow(b2).d.xf === 14 && brow(b2).d.job === 5202 &&
+     r2.every(id => row(id).stage === 'copy' && row(id).bat === b2) && /只剩 2 个文件在传，空出 14 路，下一批接着开/.test(brow(b2).d.why),
+     '3.1 收尾接力：第一批只剩 2 个文件在传 → 下一批接着开，transfers = 14（空出的路数）', { calls: W.batchCalls, ids, b2: brow(b2) && brow(b2).d });
+  /* 成员的说明：接力开的第二批有作业了，成员不再写「排队：等批量 #x 传完再开」 */
+  W.job[5202] = { finished: false, success: false, bytes: 1e9, total: 50e9, totalTransfers: 2, transfers: 0 };
+  env.DB.db.prepare('UPDATE tj_req SET next = 0 WHERE bat = ?').run(b2);
+  await tick();
+  ok(r2.every(id => !/排队/.test(row(id).note) && row(id).stage === 'copy'), '3.1：接力开的那一批的成员不写「排队」', r2.map(id => row(id).note));
+  const [, st] = await call('GET', '/admin/api/state', { admin: true });
+  ok(st.batch && st.batch.id === A.id && Array.isArray(st.batches) && st.batches.map(x => x.id).join() === [A.id, b2].join() &&
+     st.batches[0].xf === 16 && st.batches[1].xf === 14 && st.batches[0].files === 16 && st.batches[0].done === 14 && st.slots.budget.used <= 16,
+     '3.1 state：batch 照旧是前面那一批；batches 列出在 copy 的全部（xf、文件数、传完几个）', { batch: st.batch, batches: st.batches, budget: st.slots.budget });
+  /* 不会开第三批 */
+  const r3 = readyN(2, 'Third');
+  await tick(); await tick();
+  ok(W.batchCalls.length === 1 && copies().length === 2 && r3.every(id => row(id).stage === 'ready'), '3.1：已经两批在 copy → 不开第三批', { calls: W.batchCalls.length, copies: copies() });
+  /* 两批在 copy 时 batchDone 正常：第一批传完 → 它的成员去核对，第二批的接着传 */
+  W.job[5201] = { finished: true, success: true, bytes: 100e9, total: 100e9 };
+  await tick();
+  ok(A.mem.every(id => row(id).stage === 'verify') && r2.every(id => row(id).stage === 'copy' && row(id).bat === b2) && brow(A.id).stage === 'verify' && brow(b2).stage === 'copy',
+     '3.1：两批在 copy，第一批传完 → 只有它的成员去核对，第二批接着传', { a: A.mem.map(row).map(x => x.stage), b: r2.map(row).map(x => x.stage) });
+  W.job[5202] = { finished: true, success: true, bytes: 50e9, total: 50e9 };
+  await tick();
+  ok(r2.every(id => row(id).stage === 'verify') && brow(b2).stage === 'verify', '3.1：第二批传完 → 它的成员也去核对', r2.map(row).map(x => x.stage));
+
+  /* 预算满（第一批 16 路都在传：实时进度不新鲜 / 不知道几个文件，按 xf 算）→ 和以前一样：单个补传排队、不接力 */
+  await setup();
+  const F = runBatch(5211, 0, 0);
+  const soloF = ins('copy', { item: 'SoloFull.mkv', kind: 'file', tag: '', vtries: 1 }, { next: 0 });
+  const rF = readyN(2, 'Full');
+  const tfF = W.tf.length;
+  await tick();
+  ok(!W.tf.slice(tfF).some(([op]) => op === 'copy') && /空出的并行路数不够/.test(row(soloF).note) && W.batchCalls.length === 0 && rF.every(id => row(id).stage === 'ready'),
+     '3.1 预算满：单个补传排队（写清楚空几路、要几路）、不接力开下一批', { note: row(soloF).note, calls: W.batchCalls.length });
+
+  /* 两批都大时不超预算：第一批还有 9 个在传（空 7 路）→ 不接力；剩 2 个 → 接力开 14 路；之后单个补传等空出来 */
+  await setup();
+  const G = runBatch(5221, 16, 7);
+  const rG = readyN(2, 'Big');
+  W.batchJobs = [5222];
+  await tick();
+  ok(W.batchCalls.length === 0 && copies().length === 1, '3.1：第一批还有 9 个文件在传（只空 7 路，不到 8 路）→ 不接力', { calls: W.batchCalls.length });
+  W.job[5221].transfers = 14;
+  await tick();
+  W.job[5222] = { finished: false, success: false, bytes: 1, total: 50e9, totalTransfers: 2, transfers: 0 };
+  const soloG = ins('copy', { item: 'SoloBig.mkv', kind: 'file', tag: '', vtries: 1 }, { next: 0 });
+  const tfG = W.tf.length;
+  await tick();
+  const [, stG] = await call('GET', '/admin/api/state', { admin: true });
+  ok(W.batchCalls.length === 1 && W.batchCalls[0].transfers === 14 && stG.slots.budget.used === 16 && stG.slots.budget.free === 0 &&
+     !W.tf.slice(tfG).some(([op]) => op === 'copy') && /空出的并行路数不够/.test(row(soloG).note),
+     '3.1：两批一共 16 路（2 + 14），不超预算：单个补传等着', { budget: stG.slots.budget, note: row(soloG).note });
+
+  /* 收尾时单个补传按预算开：第一批只剩 2 个在传 → 文件夹补传（4 路）照开；传输 914 认 transfers 时带上 transfers: 4 */
+  await setup();
+  runBatch(5231, 16, 14);
+  const dirA = ins('copy', { item: 'Season.A', kind: 'dir', tag: '', vtries: 1 }, { next: 0 });
+  W.copyJobs = [5232, 5233];
+  W.job[5232] = W.job[5233] = { finished: false, success: false, bytes: 1, total: 9 };
+  const tfS = W.tf.length;
+  await tick();
+  const c1 = W.tf.slice(tfS).find(([op, b]) => op === 'copy' && b.item === 'Season.A');
+  ok(c1 && c1[1].transfers === undefined && row(dirA).d.job === 5232, '3.1：批量收尾时单个补传（文件夹 4 路）按预算开；传输 Worker 不认 transfers 就不带', c1 && c1[1]);
+  W.caps = ['sub', 'batch', 'xf'];
+  await call('POST', '/admin/api/links', { admin: true, body: {} });
+  const dirB = ins('copy', { item: 'Season.B', kind: 'dir', tag: '', vtries: 1 }, { next: 0 });
+  await tick();
+  const c2 = W.tf.slice(tfS).find(([op, b]) => op === 'copy' && b.item === 'Season.B');
+  ok(c2 && c2[1].transfers === 4 && row(dirB).d.job === 5233, '3.1：传输 914（caps 有 xf）：文件夹补传带 transfers: 4', c2 && c2[1]);
+  const dirC = ins('copy', { item: 'Season.C', kind: 'dir', tag: '', vtries: 1 }, { next: 0 });
+  await tick();
+  ok(!row(dirC).d.job && /VPS 同时传输已满（2 \/ 2）/.test(row(dirC).note), '3.1：VPS 同时传输照旧最多 vpsSlots 个', row(dirC).note);
+
+  /* 库里撞车：这一轮决定接力的时候，另一边刚开了一批（库里在 copy 的已经是两批）→ 这一批不开，等着的留着；撞出来的那一批照常处理 */
+  await setup();
+  const K = runBatch(5241, 16, 14);
+  const rK = readyN(2, 'Clash');
+  let other = 0;
+  W.hook = (u, m, body) => {
+    if (other || u.host !== 'transfer.cuven.us' || u.pathname !== '/api/link/job' || body.jobid !== 5241) return;
+    const t = Date.now();
+    other = Number(env.DB.db.prepare('INSERT INTO tj_batch (stage, items, data, created, updated) VALUES (?, ?, ?, ?, ?)').run('copy', '[]', '{}', t, t).lastInsertRowid);
+  };
+  await tick();
+  W.hook = null;
+  ok(other > 0 && W.batchCalls.length === 0 && rK.every(id => row(id).stage === 'ready' && row(id).bat === 0) && copies().join() === [K.id, other].join(),
+     '3.1 库里撞车：在 copy 的批次数和这一轮看到的不一样 → 不插、不开，等着的留着', { other, copies: copies(), calls: W.batchCalls.length });
+  await tick();
+  ok(brow(other).stage === 'done' && copies()[0] === K.id && copies().length <= 2, '3.1：撞出来的那一批（没有成员）下一轮收尾（之后等着的照常接力，最多两批）', { other: brow(other), copies: copies() });
+
+  /* 补传第一次：批量的作业报 404（WebDAV 打不开来源）→ 直接从 PikPak 原生接口拿 */
+  await setup();
+  const P = runBatch(5251, 4, 3, 16, 1);
+  W.vbad.set('B' + P.id + '-0.mkv', 2);
+  W.job[5251] = { finished: true, success: false, error: 'failed to open source object: Not Found', bytes: 1, total: 9 };
+  W.copyJobs = [5252]; W.job[5252] = { finished: false, success: false, bytes: 1, total: 9 };
+  const tfP = W.tf.length;
+  for (let i = 0; i < 6 && !W.tf.slice(tfP).some(([op]) => op === 'copy'); i++){ env.DB.db.prepare('UPDATE tj_req SET next = 0 WHERE id = ?').run(P.mem[0]); await tick(); }
+  const cp = W.tf.slice(tfP).find(([op]) => op === 'copy');
+  ok(cp && cp[1].from === 'pikpak' && cp[1].sizeOnly === 1 && row(P.mem[0]).d.vtries === 1,
+     '3.1：批量作业报 404（failed to open source object）→ 第一次补传就从 PikPak 原生接口拿（不再先走一遍 WebDAV）', { cp: cp && cp[1], d: row(P.mem[0]).d });
+  reset26(); W.caps = ['sub', 'batch']; W.copyJobs = []; W.vbad = new Map();
+  await call('POST', '/admin/api/cfg', { admin: true, body: { batchMin: 16, batchWait: 30 } });
 }
 
 /* ── 共用的 D1：别人的表原样不动，自己的表缺的列补上了 ── */
