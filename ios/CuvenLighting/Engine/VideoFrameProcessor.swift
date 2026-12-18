@@ -67,11 +67,25 @@ public final class VideoFrameProcessor {
         var votes: [UInt32: Int] = [:]
         var kind: UInt32?
         var gain = SIMD3<Float>(1, 1, 1)
+        /// Dolby Vision 5: an offset and scale on its two chroma channels (IPT's P and T), fitted against the system's
+        /// decode — what its per-frame reshaping does to the colours, roughly (without it the light read green)
+        var fix = ChromaFix()
+        var lastFix: ChromaFix?
         var misses = 0
         var lockedMisses = 0
         var used: Set<Double> = []
     }
+    struct ChromaFix: Equatable {
+        var dp: Float = 0
+        var dt: Float = 0
+        var scale: Float = 1
+
+        func near(_ o: ChromaFix) -> Bool { abs(dp - o.dp) <= 0.025 && abs(dt - o.dt) <= 0.025 && abs(scale - o.scale) <= 0.2 }
+    }
     private var calibration = Calibration()
+    /// Where the 10 bits sit in each 16-bit value: 1 = the high bits (what the format promises), 64 = the low bits
+    /// (read from the frame itself on the first one: video-range black alone is 64 << 6 in the high bits)
+    private var valueScale: Float?
     private let textureCache: CVMetalTextureCache
     private let device: any MTLDevice
     /// Frames taken since the source last changed
@@ -167,6 +181,7 @@ public final class VideoFrameProcessor {
             detectedKind = nil
             hdrTapFailed = false
             calibration = Calibration()
+            valueScale = nil
             detection?.cancel()
             detection = nil
             if let current { detect(current) }
@@ -400,6 +415,7 @@ public final class VideoFrameProcessor {
               let chroma = CVMetalTextureGetTexture(cvChroma) else { return nil }
         framesFromOutput += 1
         framesSinceSourceChange += 1
+        if valueScale == nil { valueScale = Self.probeScale(pixelBuffer) }
         // A keyframe the system decoded for this very frame: check (and correct) how this item is read
         if time.isFinite, let list = timeline,
            let ref = list.first(where: { abs($0.time - time) < 0.03 && !calibration.used.contains($0.time) }) {
@@ -407,8 +423,10 @@ public final class VideoFrameProcessor {
         }
         // How to read it: what the calibration found, else the host's word, else the item's own description; PQ until then
         let kind = calibration.kind ?? hdrFormatHint?.rawValue ?? detectedKind ?? 0
+        let fix = kind == 2 ? calibration.fix : ChromaFix()
         return Frame(texture: luma, holder: [cvLuma, cvChroma] as NSArray,
-                     hdr: ColorAnalysisEngine.HDRPlanes(chroma: chroma, kind: kind, gain: calibration.gain))
+                     hdr: ColorAnalysisEngine.HDRPlanes(chroma: chroma, kind: kind, gain: calibration.gain,
+                                                        fix: SIMD4(fix.dp, fix.dt, fix.scale, valueScale ?? 1)))
     }
 
     // MARK: Calibration (see `Calibration`)
@@ -416,20 +434,50 @@ public final class VideoFrameProcessor {
     private func calibrate(_ pixelBuffer: CVPixelBuffer, against ref: TimedEntry) {
         calibration.used.insert(ref.time)
         if calibration.used.count > 64 { calibration.used.removeAll() }
-        guard let reference = Self.blockAverages(ref.image), let samples = Self.sampleBlocks(pixelBuffer) else { return }
-        var results: [(kind: UInt32, d: Float, blocks: [SIMD3<Float>])] = []
-        for kind: UInt32 in [0, 1, 2] {
-            let blocks = samples.map { pts -> SIMD3<Float> in
+        guard let reference = Self.blockAverages(ref.image),
+              let samples = Self.sampleBlocks(pixelBuffer, scale: valueScale ?? 1) else { return }
+        func blocks(_ kind: UInt32, _ fix: ChromaFix, _ pts: [[SIMD3<Float>]]) -> [SIMD3<Float>] {
+            pts.map { block in
                 var sum = SIMD3<Float>(repeating: 0)
-                for p in pts { sum += Self.decode(p, kind: kind) }
-                return sum / Float(max(pts.count, 1))
+                for p in block { sum += Self.decode(p, kind: kind, fix: fix) }
+                return sum / Float(max(block.count, 1))
             }
-            results.append((kind: kind, d: Self.distance(blocks.map(Self.encode), reference), blocks: blocks))
         }
+        var results: [(kind: UInt32, d: Float, blocks: [SIMD3<Float>], fix: ChromaFix)] = []
+        for kind: UInt32 in [0, 1] {
+            let b = blocks(kind, ChromaFix(), samples)
+            results.append((kind: kind, d: Self.distance(b.map(Self.encode), reference), blocks: b, fix: ChromaFix()))
+        }
+        // Dolby Vision 5: search the chroma fix, coarse then fine, on 2 points a block (cheap), then score it on all 16
+        let few = samples.map { Array($0.prefix(2)) }
+        func score(_ f: ChromaFix) -> Float { Self.distance(blocks(2, f, few).map(Self.encode), reference) }
+        var bestFix = ChromaFix()
+        var bestScore = score(bestFix)
+        for scale: Float in [1.0, 1.4, 1.8] {
+            for dp: Float in stride(from: -0.08, through: 0.08, by: 0.04) {
+                for dt: Float in stride(from: -0.08, through: 0.08, by: 0.04) {
+                    let f = ChromaFix(dp: dp, dt: dt, scale: scale)
+                    let d = score(f)
+                    if d < bestScore { bestScore = d; bestFix = f }
+                }
+            }
+        }
+        let coarse = bestFix
+        for ds: Float in [-0.2, 0, 0.2] {
+            for ddp: Float in [-0.02, -0.01, 0, 0.01, 0.02] {
+                for ddt: Float in [-0.02, -0.01, 0, 0.01, 0.02] {
+                    let f = ChromaFix(dp: coarse.dp + ddp, dt: coarse.dt + ddt, scale: max(0.8, coarse.scale + ds))
+                    let d = score(f)
+                    if d < bestScore { bestScore = d; bestFix = f }
+                }
+            }
+        }
+        let b2 = blocks(2, bestFix, samples)
+        results.append((kind: 2, d: Self.distance(b2.map(Self.encode), reference), blocks: b2, fix: bestFix))
         let dPQ = results[0].d, dHLG = results[1].d, dDV5 = results[2].d
         results.sort { $0.d < $1.d }
         let best = results[0], second = results[1]
-        lightingLog.info("hdr calibration at \(ref.time, privacy: .public): pq \(dPQ, privacy: .public) hlg \(dHLG, privacy: .public) dv5 \(dDV5, privacy: .public)")
+        lightingLog.info("hdr calibration at \(ref.time, privacy: .public) (bits ×\(self.valueScale ?? 1, privacy: .public)): pq \(dPQ, privacy: .public) hlg \(dHLG, privacy: .public) dv5 \(dDV5, privacy: .public) with P \(bestFix.dp, privacy: .public) T \(bestFix.dt, privacy: .public) ×\(bestFix.scale, privacy: .public)")
         if let kind = calibration.kind {
             // Locked: keep checking; three clear misses in a row and the lock goes (votes start over)
             guard let mine = results.first(where: { $0.kind == kind }) else { return }
@@ -444,9 +492,16 @@ public final class VideoFrameProcessor {
         }
         if best.d < 0.15, second.d - best.d > 0.03 {
             calibration.misses = 0
+            // Dolby Vision 5 counts only when two keyframes (two pictures) want about the same chroma fix
+            if best.kind == 2 {
+                defer { calibration.lastFix = best.fix }
+                guard let last = calibration.lastFix, last.near(best.fix) else { return }
+                calibration.fix = ChromaFix(dp: (last.dp + best.fix.dp) / 2, dt: (last.dt + best.fix.dt) / 2,
+                                            scale: (last.scale + best.fix.scale) / 2)
+            }
             let v = (calibration.votes[best.kind] ?? 0) + 1
             calibration.votes[best.kind] = v
-            if v >= 2 {
+            if v >= 2 || (best.kind == 2 && v >= 1) {
                 calibration.kind = best.kind
                 updateGain(best.blocks, reference)
                 lightingLog.info("hdr calibration: reads as \(best.kind, privacy: .public)")
@@ -476,8 +531,27 @@ public final class VideoFrameProcessor {
         calibration.gain = calibration.gain * 0.6 + g * 0.4
     }
 
-    /// 8 × 5 blocks, 4 × 4 points each, of the decoder's 10-bit planes (values as the shader reads them: unorm16)
-    private static func sampleBlocks(_ pb: CVPixelBuffer) -> [[SIMD3<Float>]]? {
+    /// Where the 10 bits sit: the largest of a spread of luma values; under 1024 they are in the low bits (scale 64)
+    private static func probeScale(_ pb: CVPixelBuffer) -> Float? {
+        guard CVPixelBufferLockBaseAddress(pb, .readOnly) == kCVReturnSuccess else { return nil }
+        defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddressOfPlane(pb, 0) else { return nil }
+        let w = CVPixelBufferGetWidthOfPlane(pb, 0), h = CVPixelBufferGetHeightOfPlane(pb, 0)
+        let row = CVPixelBufferGetBytesPerRowOfPlane(pb, 0)
+        guard w > 0, h > 0 else { return nil }
+        var top: UInt16 = 0
+        for j in 0..<16 {
+            for i in 0..<16 {
+                let x = min(w - 1, (i * 2 + 1) * w / 32), y = min(h - 1, (j * 2 + 1) * h / 32)
+                top = max(top, base.advanced(by: y * row + x * 2).assumingMemoryBound(to: UInt16.self).pointee)
+            }
+        }
+        return top < 1024 ? 64 : 1
+    }
+
+    /// 8 × 5 blocks, 4 × 4 points each, of the decoder's 10-bit planes (values as the shader reads them: unorm16,
+    /// times `scale` when the bits sit low)
+    private static func sampleBlocks(_ pb: CVPixelBuffer, scale: Float) -> [[SIMD3<Float>]]? {
         guard CVPixelBufferLockBaseAddress(pb, .readOnly) == kCVReturnSuccess else { return nil }
         defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
         guard let yBase = CVPixelBufferGetBaseAddressOfPlane(pb, 0), let cBase = CVPixelBufferGetBaseAddressOfPlane(pb, 1) else { return nil }
@@ -498,7 +572,7 @@ public final class VideoFrameProcessor {
                         let yv = yBase.advanced(by: y * yRow + x * 2).assumingMemoryBound(to: UInt16.self).pointee
                         let cx = min(cw - 1, x / 2), cy = min(ch - 1, y / 2)
                         let c = cBase.advanced(by: cy * cRow + cx * 4).assumingMemoryBound(to: UInt16.self)
-                        pts.append(SIMD3(Float(yv) / 65535, Float(c[0]) / 65535, Float(c[1]) / 65535))
+                        pts.append(SIMD3(Float(yv) / 65535, Float(c[0]) / 65535, Float(c[1]) / 65535) * scale)
                     }
                 }
                 out.append(pts)
@@ -525,12 +599,14 @@ public final class VideoFrameProcessor {
     }
 
     /// The same decode as cuven_sampleVideoHDR (linear BT.709, SDR-referred, 0…1), on the CPU
-    private static func decode(_ s: SIMD3<Float>, kind: UInt32) -> SIMD3<Float> {
+    private static func decode(_ s: SIMD3<Float>, kind: UInt32, fix: ChromaFix = ChromaFix()) -> SIMD3<Float> {
         let Y = (s.x - 64.0 / 1023.0) * (1023.0 / 876.0)
-        let cb = (s.y - 512.0 / 1023.0) * (1023.0 / 896.0)
-        let cr = (s.z - 512.0 / 1023.0) * (1023.0 / 896.0)
+        var cb = (s.y - 512.0 / 1023.0) * (1023.0 / 896.0)
+        var cr = (s.z - 512.0 / 1023.0) * (1023.0 / 896.0)
         let nits: SIMD3<Float>
         if kind == 2 {
+            cb = cb * fix.scale + fix.dp
+            cr = cr * fix.scale + fix.dt
             let lmsP = simd_clamp(SIMD3(Y + 0.0975689 * cb + 0.205226 * cr,
                                         Y - 0.1138760 * cb + 0.133217 * cr,
                                         Y + 0.0326151 * cb - 0.676887 * cr), SIMD3(repeating: 0), SIMD3(repeating: 1))

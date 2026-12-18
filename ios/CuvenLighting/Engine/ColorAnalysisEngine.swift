@@ -73,6 +73,8 @@ final class ColorAnalysisEngine {
         let kind: UInt32
         /// Per-channel correction from the calibration against the system's own decode (1, 1, 1 until then)
         var gain = SIMD3<Float>(1, 1, 1)
+        /// Dolby Vision 5's chroma fix (P offset, T offset, scale) and where the 10 bits sit (1 high, 64 low)
+        var fix = SIMD4<Float>(0, 0, 1, 1)
     }
 
     /// Encode the whole analysis for one video frame
@@ -94,8 +96,8 @@ final class ColorAnalysisEngine {
         if let hdr {
             encoder.setTexture(hdr.chroma, index: 1)
             encoder.setTexture(raw, index: 2)
-            var params = SIMD4<Float>(hdr.gain.x, hdr.gain.y, hdr.gain.z, Float(hdr.kind))
-            encoder.setBytes(&params, length: MemoryLayout<SIMD4<Float>>.stride, index: 0)
+            var params = [SIMD4<Float>(hdr.gain.x, hdr.gain.y, hdr.gain.z, Float(hdr.kind)), hdr.fix]
+            encoder.setBytes(&params, length: MemoryLayout<SIMD4<Float>>.stride * 2, index: 0)
         } else {
             encoder.setTexture(raw, index: 1)
         }
