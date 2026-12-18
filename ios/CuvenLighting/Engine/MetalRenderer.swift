@@ -15,8 +15,9 @@ import os
 ///
 /// Per display frame (60 Hz; 30 Hz when idle, warm, in Low Power Mode or on battery saver):
 ///   · resolve the profile (preset × tuning × adaptive quality × idle), ease the look toward it;
-///   · when an analysis is due (Cinematic 24 Hz, Immersive 30 Hz; half of that idle or reduced; never in Standard
-///     or when the device is critically hot): pull a new video frame if there is one and encode the analysis,
+///   · when an analysis is due (Cinematic 24 Hz, Immersive 30 Hz, idle too; half of that reduced; never in Standard
+///     or when the device is critically hot; at once when a new still or keyframe arrives): pull a new video frame
+///     if there is one and encode the analysis,
 ///     then re-project the irradiance (also when the layout or the fold angle changed);
 ///   · draw the backdrop and the cards, the highlights, composite into the drawable.
 ///   Frames where nothing changed (paused video, no animation, Standard at rest) are skipped entirely.

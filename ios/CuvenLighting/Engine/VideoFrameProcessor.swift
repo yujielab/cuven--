@@ -72,6 +72,10 @@ public final class VideoFrameProcessor {
     /// Frames are being tapped from the video right now
     var hasVideo: Bool { output != nil }
 
+    /// A still arrived and has not been analysed yet (the host's keyframe for HDR / Dolby Vision, put up on the
+    /// player's clock, or the artwork): the engine analyses it on the very next frame instead of waiting for its tick
+    var hasFreshStill: Bool { output == nil && stillTexture != nil && stillFeeds == 0 }
+
     /// The current source is known to be HDR / Dolby Vision (lit from the still image)
     var isHighDynamicRange: Bool { effectiveRange == .hdr }
 

@@ -634,14 +634,16 @@ struct DetailRelatedCard: View {
     }
 
     /// 「查看」：小一号（30 高、左右 14；以前 34 高、左右 18），只是样子——点的是整行。
-    /// 白色磨砂玻璃 + 蓝字（用户要求全局同类型的按钮都是这样，DSGlass.whiteFrost）
+    /// 白色底 + 蓝字（用户要求全局同类型的按钮都是这样，2026-12-18 从白色磨砂玻璃改成白色底，见 DSViewPill）。
+    /// 白底上的蓝取系统浅色模式的蓝（主题蓝是给黑底配的，在白底上偏浅）
     private var pill: some View {
         Text("查看")
             .font(.subheadline.weight(.semibold))
-            .foregroundStyle(Theme.accent)
+            .foregroundStyle(Color.blue)
+            .environment(\.colorScheme, .light)
             .padding(.horizontal, 14)
             .frame(minHeight: 30)
-            .glassEffect(DSGlass.whiteFrost, in: Capsule())
+            .background(.white, in: Capsule())
             .accessibilityHidden(true)
     }
 }

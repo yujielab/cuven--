@@ -142,8 +142,12 @@ final class DynamicLightingEngine {
 
     /// Is a new analysis due now?
     func analysisDue(now: CFTimeInterval) -> Bool {
+        guard profile.analysisEnabled else { return false }
+        // A keyframe the host just put up (it is timed to the moment its shot starts): analyse it on this frame.
+        // Waiting for the next tick added up to one analysis interval of lag. Not while the light is frozen (hot device)
+        if frames.hasFreshStill, profile.analysisHz > 0 || profile.idleAnalysisHz > 0 { return true }
         let hz = targetAnalysisHz
-        guard profile.analysisEnabled, hz > 0 else { return false }
+        guard hz > 0 else { return false }
         return now - lastAnalysis >= 1.0 / Double(hz) - 0.002
     }
 

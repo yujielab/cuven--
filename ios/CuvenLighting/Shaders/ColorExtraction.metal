@@ -4,9 +4,11 @@ using namespace metal;
 
 // Stage 3 — colour extraction: temporal smoothing and diffusion of the light map.
 //
-// cuven_temporalBlend   smoothed = mix(previous, current, k), k = 1 − e^(−dt/τ). τ is short (0.10 s) while the
-//                       picture changes a little — a flame still flickers on the controls — and stretches to 0.38 s
-//                       when cuven_analyzeScene reports a cut, so a new scene cross-fades in instead of popping.
+// cuven_temporalBlend   smoothed = mix(previous, current, k), k = 1 − e^(−dt/τ). While the picture changes a little
+//                       (a flame flickering, a slow pan) τ runs from 0.08 s down to 0.03 s as the change grows, which
+//                       keeps flicker off the controls. On a cut (cuven_analyzeScene's change ≥ 0.6) the new frame
+//                       replaces the light at once (k = 1): the picture cuts, the light cuts with it. It used to
+//                       stretch τ to 0.38 s on a cut, and the light visibly trailed the picture.
 // cuven_gaussianBlur    separable 9-tap Gaussian (run horizontally, then vertically). Two strengths:
 //                       "near" (σ ≈ 1.5 texels) for directional reflections and the irradiance projection,
 //                       "far" (σ ≈ 4.5 texels) for rough, soft ambient reflection.
@@ -21,8 +23,8 @@ kernel void cuven_temporalBlend(texture2d<float, access::read> current [[texture
 {
     if (gid.x >= output.get_width() || gid.y >= output.get_height()) { return; }
     const float change = scene->stats.x;
-    const float tau = mix(0.10f, 0.38f, change);
-    const float k = 1.0f - exp(-max(u.analysis.x, 0.0f) / tau);
+    const float tau = mix(0.08f, 0.03f, change);
+    const float k = change >= 0.6f ? 1.0f : 1.0f - exp(-max(u.analysis.x, 0.0f) / tau);
     output.write(mix(previous.read(gid), current.read(gid), k), gid);
 }
 

@@ -7,13 +7,15 @@ using namespace metal;
 // cuven_analyzeScene   reads the raw light map of this frame:
 //   · per-cell average colour and luminance (cells[0…143], also read back for the sampled-colour visualisation);
 //   · how much the picture changed since the previous analysed frame (cells[144…287] keep the previous frame),
-//     condensed into one "scene change" value 0…1 that the temporal smoothing uses to cross-fade scene cuts;
+//     condensed into one "scene change" value 0…1: on a cut the temporal smoothing and the light tracking take the
+//     new frame at once instead of easing toward it;
 //   · average colour, peak luminance and bright coverage of the whole frame.
 //
 // cuven_selectLights   reads the temporally smoothed light map and finds up to four localized light sources:
 //   score = brightness × how much it stands out, picked greedily with non-maximum suppression, refined to the
 //   weighted centroid of the 3 × 3 neighbourhood. The four slots are tracked over time (matched to the nearest
-//   previous light, eased toward it, faded in and out), so specular highlights glide instead of jumping.
+//   previous light, eased toward it, faded in and out), so specular highlights glide instead of jumping while a
+//   shot moves; on a cut they switch to the new shot's lights at once.
 // Nothing comes back to the CPU for rendering: the light list stays in a GPU buffer the highlight pass reads.
 
 kernel void cuven_analyzeScene(texture2d<float, access::read> lightmap [[texture(0)]],
@@ -148,9 +150,11 @@ kernel void cuven_selectLights(texture2d<float, access::read> smoothed [[texture
         }
     }
 
-    // Track the four slots over time
+    // Track the four slots over time: glide (τ 0.15 s, shorter as the picture changes more) within a shot; on a cut
+    // (change ≥ 0.6) k = 1, so the old lights go and the new ones are there in the same analysis pass
     const float dt = max(u.analysis.x, 0.0f);
-    const float k = 1.0f - exp(-dt / 0.25f);
+    const float change = scene->stats.x;
+    const float k = change >= 0.6f ? 1.0f : 1.0f - exp(-dt / mix(0.15f, 0.06f, change));
     bool used[CUVEN_MAX_LIGHTS] = { false, false, false, false };
     CuvenLightSource next[CUVEN_MAX_LIGHTS];
     for (uint s = 0; s < CUVEN_MAX_LIGHTS; ++s) {

@@ -7,7 +7,9 @@ public struct LightingProfile: Sendable, Equatable {
     // Analysis
     /// Video frames are analysed at all
     public var analysisEnabled: Bool
-    /// Analysis updates per second while the controls are shown / while idle
+    /// Analysis updates per second while the controls are shown / while idle. Idle is the same rate: the controls
+    /// fade out while a film plays, so idle is when the light is watched (halving it there made the light trail the
+    /// picture by up to 1/12 s more, and more on warm devices)
     public var analysisHz: Int
     public var idleAnalysisHz: Int
     /// Size the video output delivers frames at (the decoder's scaler does the work)
@@ -49,13 +51,13 @@ public struct LightingProfile: Sendable, Equatable {
                                    multiLayer: 0, backdrop: 0, spatial: 0, readabilityCap: 0.12,
                                    displayFPS: 60, idleDisplayFPS: 30)
         case .cinematic:
-            return LightingProfile(analysisEnabled: true, analysisHz: 24, idleAnalysisHz: 12,
+            return LightingProfile(analysisEnabled: true, analysisHz: 24, idleAnalysisHz: 24,
                                    sampleWidth: 256, sampleHeight: 144, gridColumns: 16, gridRows: 9, lightCount: 2,
                                    intensity: 0.9, ambient: 1.0, mirror: 0.45, specular: 0.65, edgeGlow: 0.8, blur: 0.6,
                                    multiLayer: 0, backdrop: 0.6, spatial: 0.5, readabilityCap: 0.12,
                                    displayFPS: 60, idleDisplayFPS: 30)
         case .immersive:
-            return LightingProfile(analysisEnabled: true, analysisHz: 30, idleAnalysisHz: 15,
+            return LightingProfile(analysisEnabled: true, analysisHz: 30, idleAnalysisHz: 30,
                                    sampleWidth: 384, sampleHeight: 216, gridColumns: 32, gridRows: 18, lightCount: 4,
                                    intensity: 1.0, ambient: 1.15, mirror: 0.75, specular: 1.0, edgeGlow: 1.0, blur: 0.35,
                                    multiLayer: 1, backdrop: 0.85, spatial: 1.0, readabilityCap: 0.13,

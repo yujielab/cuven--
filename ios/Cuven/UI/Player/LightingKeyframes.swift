@@ -131,8 +131,11 @@ final class LightingKeyframes {
 //   往前每推进 1 秒探一次。带着上一张的 ETag 问，还是那一张服务器就回 304，不下载画面（比以前每 1.5 秒下一整张还省）。
 //   播放器至少往前缓冲 60 秒（Player.swift），这几秒的分段早就在服务器的边缘缓存里，取得到。
 // · 准点换：取到的关键帧按它在片子里的时刻排进时间表，每秒约 30 次对一下播放器的时钟，到点就换上——
-//   换镜头几乎都落在关键帧上（编码器在切镜头处插关键帧），光和画面同一刻变。再提前 0.12 秒：
-//   光影引擎换场景时自己会淡一下（ColorExtraction.metal：τ 最长 0.38 秒），提前一点，切镜头那一刻光已经变了一半。
+//   换镜头几乎都落在关键帧上（编码器在切镜头处插关键帧；量过《菜单》：2141 段里只有 42 段在两张关键帧中间切），
+//   光和画面同一刻变。再提前 0.05 秒：交上去以后引擎下一帧就分析、切镜头直接换（不再淡入），只差一两帧的显示。
+// · 补漏（用户 2026-12-18：还有肉眼可见的延迟）：服务器只回「这一刻之前最近的那一张」，一秒探一次时，
+//   一秒里有两张关键帧（快剪，最近的只隔 0.4 秒）前一张就被跳过，光晚一整段才切。往前探到一张新的，
+//   就接着探它前一点点，直到回到已经确认过的那一张：中间夹着的都找出来（多一次请求，大多是 304）。
 // · 两张关键帧之间：同一个镜头（两张小图差得不多），按播放进度从这一张渐变到下一张（摇镜头、光线慢慢变的时候跟得上）；
 //   差得多就是切镜头：停在这一张，到点一下换过去（不提前把下一个镜头的光透出来）。
 // · 拖动、跳转（时钟跳了 0.75 秒以上）：时间表清空，马上取一张现在的；停着不探（停在上一张）；卡住缓冲时不算在走。
@@ -150,8 +153,8 @@ final class KeyframeScheduler {
 
     /// 往前每推进这么多秒探一次
     private static let step = 1.0
-    /// 比关键帧的时刻提前这么多秒换上（抵消光影引擎换场景时自己的淡入）
-    private static let presentAhead = 0.12
+    /// 比关键帧的时刻提前这么多秒换上：交上去到屏上亮起来还要一两帧（引擎下一帧就分析，切镜头直接换，不再淡入）
+    private static let presentAhead = 0.05
     /// 两张小图的平均色差在这以下算同一个镜头（0…1）
     private static let sameShot: Float = 0.085
 
@@ -159,8 +162,11 @@ final class KeyframeScheduler {
     private let fetcher = LightingKeyframes()
     /// 时间表：按时刻排，第一张是正在用的（更早的已经扔了）
     private var entries: [Entry] = []
-    /// 已经探到哪（片子里的秒）
+    /// 已经探到哪（片子里的秒）：这之前（从正在用的那一张起）的关键帧都在时间表里了
     private var frontier = -Double.infinity
+    /// 补漏：往前探到一张新的关键帧，它和 frontier 之间可能还夹着别的。top：那一次探的时刻（补完确认到这里）；
+    /// below：这一轮找到的最早的一张（下一次探它前一点点）
+    private var backfill: (top: Double, below: Double)?
     /// 取图（下载 + 解码）平均花多久（秒）
     private var latency = 0.5
     private var fetching: Task<Void, Never>?
@@ -195,6 +201,7 @@ final class KeyframeScheduler {
         fetching = nil
         entries.removeAll()
         frontier = -.infinity
+        backfill = nil
         shown = nil
         retryAt = 0
         misses = 0
@@ -203,40 +210,72 @@ final class KeyframeScheduler {
     /// 该不该取、取哪一刻：手上没有现在用得上的就马上取现在的；在放就往前看
     private func schedule(at t: Double, rate: Float) {
         let target: Double
-        if !entries.contains(where: { $0.time <= t + Self.presentAhead }) {
+        /// 拿哪一张问服务器「还是不是它」（还是它就回 304）
+        let known: (time: Double, etag: String?)?
+        /// 这一次是往前探（探到新的一张要补漏）
+        let forward: Bool
+        if let b = backfill {
+            // 补漏：探上一轮找到的那一张前一点点。拿已经确认过的最后一张问：还是它（服务器回 304），中间就没有别的了
+            target = b.below - 0.002
+            known = entries.last(where: { $0.time <= frontier + 0.001 }).map { (time: $0.time, etag: $0.etag) }
+            forward = false
+        } else if !entries.contains(where: { $0.time <= t + Self.presentAhead }) {
             target = t
+            known = entries.last.map { (time: $0.time, etag: $0.etag) }
+            forward = false
         } else {
             guard rate > 0 else { return }
             let lead = min(4, max(1.5, latency * 2 + Self.step)) * Double(max(rate, 1))
             let L = t + lead
             guard L - frontier >= Self.step else { return }
             target = L
+            known = entries.last.map { (time: $0.time, etag: $0.etag) }
+            forward = true
         }
-        let last = entries.last.map { (time: $0.time, etag: $0.etag) }
         let began = CACurrentMediaTime()
         fetching = Task { [weak self, fetcher, source] in
-            let r = await fetcher.keyframe(source, atOrBefore: target, last: last)
+            let r = await fetcher.keyframe(source, atOrBefore: target, last: known)
             guard !Task.isCancelled, let self else { return }
             self.fetching = nil
-            self.landed(r, target: target, cost: CACurrentMediaTime() - began)
+            self.landed(r, target: target, forward: forward, cost: CACurrentMediaTime() - began)
         }
     }
 
-    private func landed(_ r: LightingKeyframes.Fetch, target: Double, cost: Double) {
+    private func landed(_ r: LightingKeyframes.Fetch, target: Double, forward: Bool, cost: Double) {
         switch r {
         case .miss:
             misses += 1
             retryAt = CACurrentMediaTime() + min(2, 0.5 * Double(1 << min(misses - 1, 2)))
         case .same:
             misses = 0
-            frontier = max(frontier, target)
+            if let b = backfill {
+                // 夹缝里没有别的关键帧：确认到那一次往前探的位置
+                frontier = max(frontier, b.top)
+                backfill = nil
+            } else {
+                frontier = max(frontier, target)
+            }
         case .frame(let k):
             misses = 0
-            frontier = max(frontier, target)
             latency = latency * 0.7 + min(3, cost) * 0.3
-            guard !entries.contains(where: { abs($0.time - k.time) < 0.001 }) else { return }
-            entries.append(Entry(time: k.time, image: k.image, etag: k.etag, thumb: Self.thumb(k.image)))
-            entries.sort { $0.time < $1.time }
+            if !entries.contains(where: { abs($0.time - k.time) < 0.001 }) {
+                entries.append(Entry(time: k.time, image: k.image, etag: k.etag, thumb: Self.thumb(k.image)))
+                entries.sort { $0.time < $1.time }
+            }
+            if let b = backfill {
+                if k.time <= frontier + 0.001 {
+                    frontier = max(frontier, b.top)
+                    backfill = nil
+                } else {
+                    // 夹缝里又找到一张：接着探它前面
+                    backfill = (b.top, min(b.below, k.time))
+                }
+            } else if forward, frontier.isFinite, k.time > frontier + 0.001 {
+                // 往前探到一张新的：它和 frontier 之间先补一遍，补完才算确认到 target
+                backfill = (target, k.time)
+            } else {
+                frontier = max(frontier, target)
+            }
         }
     }
 
