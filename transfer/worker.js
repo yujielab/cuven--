@@ -2319,7 +2319,7 @@
 //    · 部署命令里的用户名、密码改成在 VPS 上现场输入（RC_USER / RC_PASS），页面里只剩变量名
 //    · 自己恢复：KV 读一次失败再读、读不到用上次的；rclone 401 先重读设置再试一次（控制台刚改了密码）；
 //      /api/link/ping 多回 ms / retried / via / errors（最近的错误，isolate + KV tf:err）/ pass / store / login
-//    · /api/link/* 一行没变（还是 x-cuven-link），只是 ping 多了几个字段
+//    · /api/link/* 原有的一行没变（还是 x-cuven-link），ping 多了几个字段；新增 pikpak-auth / pikpak-check（换 PikPak 账号后重建原生远端）
 //  注意: Worker 出站仅支持 HTTP 端口 80/8080/8880/2052/2082/2086/2095
 //        因此 VPS 面板服务默认跑在 8080
 // ============================================================
@@ -13682,7 +13682,8 @@ const LINK_RC = new Set([
   'core/group-list', 'job/stopgroup',                                  // [910] 批量传输的幂等（linkBatchSlot）
   'operations/list', 'operations/size', 'operations/stat', 'operations/mkdir',
   'operations/deletefile', 'operations/purge', 'operations/copyfile',
-  'sync/copy', 'sync/move'
+  'sync/copy', 'sync/move',
+  'config/create', 'fscache/clear'                                     // [913] pikpak-auth：换 PikPak 账号
 ]);
 
 /* [912] 传输设置可以从账户控制台编辑 / 填写（用户要求 2026-12-18「允许编辑和填写传输系统设置」）：
@@ -13940,7 +13941,8 @@ async function linkRc(env, path, payload, ms, again) {
   const x = await vpsFetch({ hosts: [c.host, alt], port: c.port, path: path, timeout: ms || 25000,
                              auth: 'Basic ' + btoa(c.user + ':' + c.pass), body: JSON.stringify(payload || {}) });
   const took = Date.now() - t0;
-  const bad = async (o) => { await tfNote(env, path, o.status, o.error); return Object.assign(o, { ms: took, via: x.host, retried: x.attempts - 1 }); };
+  /* config/create 的错误不记：里面可能带着参数（PikPak 密码） */
+  const bad = async (o) => { if (path !== 'config/create') await tfNote(env, path, o.status, o.error); return Object.assign(o, { ms: took, via: x.host, retried: x.attempts - 1 }); };
   if (x.thrown) {
     if (x.timedOut) return bad({ ok: false, status: 504, error: 'VPS 响应超时' });
     return bad({ ok: false, status: 502, error: '连不上 VPS（' + (x.thrown && x.thrown.message || x.thrown) + '）' + (x.attempts > 1 ? '，已重试 ' + (x.attempts - 1) + ' 次' : '') });
@@ -14313,6 +14315,37 @@ async function linkApi(request, env, p) {
         return json({ saved: 1, ping: r.ok ? { ok: 1, version: (r.data || {}).version || '' } : { ok: 0, error: r.error }, config: tfCfgView(env) });
       }
       return json({ config: tfCfgView(env) });
+    }
+    /* [913] 控制台换了 PikPak 账号：rclone 的 webdav: 跟着换了，原生 pikpak: 远端还登在旧账号上，
+       整理 / 核对一直报「directory not found」。pikpak-auth 用新账号重建原生远端；pikpak-check 看两边 auto 在不在、
+       pikpak 那边 auto 的文件夹 ID（控制台拿去和请求添加的 auto.id 比，不一样就推一次账号）。口令不进回包、不进错误记录 */
+    if (p === '/api/link/pikpak-auth' || p === '/api/link/pikpak-check') {
+      const name = /^[A-Za-z0-9_\-]{1,40}:$/.test(c.pikpak) ? c.pikpak.slice(0, -1) : '';
+      if (!name) return json({ error: '原生 PikPak 远端的名字不对（RC_PIKPAK 要写成「名字:」）' }, 500);
+      const look = async (remote) => {
+        const r = await linkRc(env, 'operations/stat', { fs: remote, remote: c.auto, opt: { noModTime: true, noMimeType: true } }, 20000);
+        if (!r.ok) return { ok: 0, error: String(r.error || '出错了').slice(0, 300) };
+        const it = (r.data || {}).item;
+        return it ? { ok: 1, exists: 1, id: String(it.ID || '') } : { ok: 0, exists: 0, error: c.auto + ' 文件夹不在（账号不对，或者还没建）' };
+      };
+      if (p === '/api/link/pikpak-check') {
+        const [pk, wd] = await Promise.all([look(c.pikpak), look(c.webdav)]);
+        delete wd.id;
+        return json({ pikpak: pk, webdav: wd, auto: c.auto });
+      }
+      const user = String(b.user == null ? '' : b.user).trim(), pw = String(b.pass == null ? '' : b.pass);
+      if (!user || !pw || user.length > 200 || pw.length > 200) return json({ error: 'PikPak 账号和密码都要填（各最多 200 个字符）' }, 400);
+      const scrub = t => String(t || '').split(pw).join('***').slice(0, 300);
+      const r = await linkRc(env, 'config/create', { name: name, type: 'pikpak', parameters: { user: user, pass: pw },
+                                                     opt: { obscure: true, nonInteractive: true } }, 30000);
+      if (!r.ok) {
+        await tfNote(env, 'config/create', r.status, 'PikPak 远端重建失败');
+        return json({ error: 'PikPak 远端没重建成：' + scrub(r.error) }, r.status || 502);
+      }
+      /* rclone 缓存着用旧账号建的远端：清掉（老的 rclone 没有 fscache/clear，不管结果） */
+      await linkRc(env, 'fscache/clear', {}, 5000);
+      const pk = await look(c.pikpak);
+      return json({ ok: pk.ok ? 1 : 0, remote: c.pikpak, autoId: pk.id || '', error: pk.ok ? undefined : scrub(pk.error) });
     }
     if (p === '/api/link/stats') {
       const [st, jl] = await Promise.all([linkRc(env, 'core/stats', {}, 15000), linkRc(env, 'job/list', {}, 15000)]);
