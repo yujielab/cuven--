@@ -248,6 +248,8 @@ struct LiveHero: View {
     let context: [String]
     let metrics: DSMetrics
     @State private var look: LiveLogoLook?
+    /// 大字台名跟着系统的「更大字体」放大（放不下时 minimumScaleFactor 再缩回去）
+    @ScaledMetric(relativeTo: .largeTitle) private var titleScale: CGFloat = 1
 
     var body: some View {
         let height = min(max(metrics.width * (metrics.wide ? 0.42 : 0.78), 300), 520)
@@ -267,16 +269,18 @@ struct LiveHero: View {
                             .background(LiveChannel.categoryColor(g), in: Capsule())
                     }
                     Text(channel.name)
-                        .font(.system(size: metrics.wide ? 46 : 34, weight: .bold))
+                        .font(.system(size: (metrics.wide ? 46 : 34) * titleScale, weight: .bold))
                         .foregroundStyle(.white)
                         .lineLimit(2)
-                        .minimumScaleFactor(0.7)
+                        .minimumScaleFactor(0.5)
                     Text(channel.cardMeta)
                         .font(.headline)
                         .foregroundStyle(.white.opacity(0.8))
                 }
                 .padding(.horizontal, metrics.margin)
                 .padding(.bottom, 8)
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isHeader)
             }
             NavigationLink(value: Route.liveWatch(LiveWatchTarget(id: channel.id, context: context))) {
                 Label("立即观看", systemImage: "play.fill")
@@ -287,6 +291,8 @@ struct LiveHero: View {
                     .background(Color(white: 0.15), in: Capsule())
             }
             .buttonStyle(PressableStyle())
+            .liveFavoriteMenu(channel)
+            .accessibilityLabel("立即观看 \(channel.name)")
             .padding(.horizontal, metrics.margin)
             .padding(.top, 20)
         }
@@ -323,6 +329,7 @@ struct LiveSpotlight: View {
                                 .frame(width: cardW, height: cardW * 0.8)
                         }
                         .buttonStyle(PressableStyle())
+                        .liveFavoriteMenu(ch)
                         .id(ch.id)
                     }
                 }
@@ -711,6 +718,7 @@ struct LiveHomeView: View {
                             .frame(width: m.wide ? 260 : 220)
                     }
                     .buttonStyle(PressableStyle())
+                    .liveFavoriteMenu(ch)
                 }
             }
         }
@@ -750,6 +758,7 @@ struct LiveHomeView: View {
                         LiveChannelCard(channel: ch)
                     }
                     .buttonStyle(PressableStyle())
+                    .liveFavoriteMenu(ch)
                 }
             }
             .padding(.horizontal, m.margin)
@@ -792,10 +801,13 @@ struct LiveHomeView: View {
                     .frame(minHeight: 280)
             }
             ForEach(hits) { ch in
-                NavigationLink(value: Route.liveWatch(LiveWatchTarget(id: ch.id, context: hitIDs))) {
-                    LiveChannelRow(channel: ch)
+                HStack(spacing: 0) {
+                    NavigationLink(value: Route.liveWatch(LiveWatchTarget(id: ch.id, context: hitIDs))) {
+                        LiveChannelRow(channel: ch)
+                    }
+                    .buttonStyle(.plain)
+                    LiveFavoriteStar(channel: ch)
                 }
-                .buttonStyle(.plain)
                 Divider().overlay(DSFill.hairline)
             }
         }

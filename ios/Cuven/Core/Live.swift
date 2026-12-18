@@ -335,6 +335,139 @@ final class LivePlayback {
     /// 画中画开着：离开看台的页面也接着放
     var inPiP = false
 
+    // MARK: 字幕（用户要求 2026-12-18「为直播接入字幕」）
+    //
+    // 频道自己带的字幕：HLS 里的字幕轨（WebVTT），电视台的隐藏式字幕（CEA-608 / 708，HLS 里声明成 CLOSED-CAPTIONS）。
+    // 字幕的样子交给系统播放器，照用户在「设置 › 辅助功能 › 字幕与隐藏式字幕」里选的画。
+    // 没选过：交给播放器按系统设置自动选（开了「隐藏式字幕 + SDH」就自动出）。
+    // 选过一次（这里的菜单、系统播放器自己的字幕菜单、键盘 C）就记住开 / 关和语言，换台、换线路照这个来。
+    // 台里没有字幕就说没有：HLS 的声音 App 拿不到，没法现场转成文字。
+
+    struct Caption: Identifiable, Hashable {
+        let id: String
+        let name: String
+        let language: String?
+    }
+
+    /// 这一路流里能选的字幕（空的：这个台没有，或者还没读到）
+    private(set) var captions: [Caption] = []
+    /// 开着的那一条（nil：关）
+    private(set) var captionID: String?
+    /// 这一路流的字幕已经读过了（读过还是空的，才说「没有字幕」）
+    private(set) var captionsLoaded = false
+    @ObservationIgnored private var captionGroup: AVMediaSelectionGroup?
+    @ObservationIgnored private var captionOptions: [String: AVMediaSelectionOption] = [:]
+    @ObservationIgnored private var selectionObs: NSObjectProtocol?
+
+    private static let captionsKey = "cuven_live_captions"
+    private static let captionLanguageKey = "cuven_live_caption_language"
+
+    /// 选一条（nil：关），记住开 / 关和语言
+    func selectCaption(_ id: String?) {
+        guard let item = player.currentItem, let group = captionGroup else { return }
+        let opt = id.flatMap { captionOptions[$0] }
+        item.select(opt, in: group)
+        captionID = opt == nil ? nil : id
+        rememberCaption(opt)
+    }
+
+    private func rememberCaption(_ opt: AVMediaSelectionOption?) {
+        UserDefaults.standard.set(opt == nil ? "off" : "on", forKey: Self.captionsKey)
+        if let lang = opt?.extendedLanguageTag ?? opt?.locale?.identifier {
+            UserDefaults.standard.set(lang, forKey: Self.captionLanguageKey)
+        }
+    }
+
+    /// 开 / 关（外接键盘的 C）
+    func toggleCaptions() {
+        if captionID != nil {
+            selectCaption(nil)
+        } else if let c = preferredCaption() {
+            selectCaption(c.id)
+        }
+    }
+
+    /// 上次选的语言 → 系统语言 → 第一条
+    private func preferredCaption() -> Caption? {
+        func same(_ c: Caption, _ lang: String?) -> Bool {
+            guard let lang, let l = c.language else { return false }
+            return l.lowercased().prefix(2) == lang.lowercased().prefix(2)
+        }
+        let saved = UserDefaults.standard.string(forKey: Self.captionLanguageKey)
+        let system = Locale.preferredLanguages.first
+        return captions.first { same($0, saved) } ?? captions.first { same($0, system) } ?? captions.first
+    }
+
+    /// 这一路流的字幕：读出来，按偏好开 / 关；系统播放器自己的字幕菜单换了也跟上
+    private func loadCaptions(_ item: AVPlayerItem, _ i: Int, _ mine: Int) {
+        Task { @MainActor [weak self] in
+            let group = try? await item.asset.loadMediaSelectionGroup(for: .legible)
+            guard let self, mine == self.token, self.index == i, self.player.currentItem === item else { return }
+            self.captionGroup = group
+            var list: [Caption] = []
+            var map: [String: AVMediaSelectionOption] = [:]
+            for (n, opt) in (group?.options ?? []).enumerated() where !opt.hasMediaCharacteristic(.containsOnlyForcedSubtitles) {
+                let id = "\(n)"
+                map[id] = opt
+                list.append(Caption(id: id, name: Self.captionName(opt), language: opt.extendedLanguageTag ?? opt.locale?.identifier))
+            }
+            self.captions = list
+            self.captionOptions = map
+            self.captionsLoaded = true
+            if let o = self.selectionObs { NotificationCenter.default.removeObserver(o) }
+            self.selectionObs = NotificationCenter.default.addObserver(forName: AVPlayerItem.mediaSelectionDidChangeNotification,
+                                                                      object: item, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.syncCaption(item, byUser: true) }
+            }
+            // 没有能选的（只有「强制字幕」或者根本没有）：不动，留给播放器
+            guard let group, !list.isEmpty else { return }
+            switch UserDefaults.standard.string(forKey: Self.captionsKey) {
+            case "on":
+                if let c = self.preferredCaption(), let opt = map[c.id] {
+                    item.select(opt, in: group)
+                    self.captionID = c.id
+                }
+            case "off":
+                item.select(nil, in: group)
+                self.captionID = nil
+            default:
+                // 没选过：播放器按系统设置自动选
+                self.syncCaption(item, byUser: false)
+            }
+        }
+    }
+
+    /// 播放器里的字幕变了：跟上；放起来以后变的（多半是用户在系统播放器的字幕菜单里换的）也记住
+    private func syncCaption(_ item: AVPlayerItem, byUser: Bool) {
+        guard item === player.currentItem, let group = captionGroup else { return }
+        let selected = item.currentMediaSelection.selectedMediaOption(in: group)
+        let id = selected.flatMap { s in captionOptions.first { $0.value == s }?.key }
+        guard id != captionID else { return }
+        captionID = id
+        if byUser, state == .playing, selected == nil || id != nil {
+            rememberCaption(selected)
+        }
+    }
+
+    private func clearCaptions() {
+        captions = []
+        captionID = nil
+        captionsLoaded = false
+        captionGroup = nil
+        captionOptions = [:]
+        if let o = selectionObs { NotificationCenter.default.removeObserver(o) }
+        selectionObs = nil
+    }
+
+    /// 菜单里的名字：语言 +（隐藏式字幕 / 听障）
+    private static func captionName(_ opt: AVMediaSelectionOption) -> String {
+        let lang = (opt.extendedLanguageTag ?? opt.locale?.identifier).flatMap { Locale.current.localizedString(forIdentifier: $0) }
+        if opt.mediaType == .closedCaption { return lang.map { "\($0)（隐藏式字幕）" } ?? "隐藏式字幕" }
+        let name = opt.displayName(with: Locale.current)
+        if opt.hasMediaCharacteristic(.describesMusicAndSoundForAccessibility) { return "\(name)（听障）" }
+        return name
+    }
+
     @ObservationIgnored private var urls: [URL] = []
     @ObservationIgnored private var index = 0
     @ObservationIgnored private var statusObs: NSKeyValueObservation?
@@ -389,6 +522,7 @@ final class LivePlayback {
         controlObs = nil
         if let o = failObs { NotificationCenter.default.removeObserver(o) }
         failObs = nil
+        clearCaptions()
     }
 
     /// 这条流放不了：还是这一条的话换下一条
@@ -434,6 +568,7 @@ final class LivePlayback {
         state = .loading
         player.replaceCurrentItem(with: item)
         player.play()
+        loadCaptions(item, i, mine)
         watchdog = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(12))
             guard let self, !Task.isCancelled, self.state != .playing else { return }

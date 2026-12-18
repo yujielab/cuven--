@@ -29,6 +29,8 @@ enum ImageEffect: String, Hashable, Sendable {
     /// 精选电影的大竖卡（3 : 4，用户要求「内部四周向内的渐进式模糊」）：先裁成 3 : 4，四边往里渐进式地糊，
     /// 中间清楚；底下那一截糊得高一点（字标和一行字压在上面）
     case bigCard
+    /// 直播台标变成白 / 灰（用户要求 2026-12-18「给所有在主页展示直播 logo 使用滤镜算法改成白色的（允许白色 灰色）」）：见 ImageEffects.monoLogo
+    case monoLogo
 }
 
 /// Caches/cuven-images：图片管线那份 URLCache 的目录（建不了就是 nil：交给系统放在默认的地方）
@@ -231,7 +233,94 @@ enum ImageEffects {
         case .bottomBlurTall: return bottomBlur(image, clearAbove: 0.46, fullBelow: 0.26)
         case .clipCard: return clipCard(image)
         case .bigCard: return bigCard(image)
+        case .monoLogo: return monoLogo(image)
         }
+    }
+
+    /// 直播台标 → 白 / 灰（黑底上都看得清；同一个台标里两种颜色仍分得出来：一个白、一个浅灰）。先看台标是哪一种：
+    /// · 透明底（大多数）：只留形状。占面积最多的那种颜色成纯白，和它差得越多越灰（最灰 62%）——
+    ///   黑字、深蓝字的台标整个成白；红字 + 小白字的，红字成白、小字成浅灰。只有一种颜色的整个成白。
+    /// · 白底的方块：把白底抠掉（越白越透明），剩下的成白；黑底的方块：把黑底抠掉，亮的成白。
+    /// · 照片一样的方块（底色不是黑白）：去色成灰阶，提亮到 30–100%（灰色，不会成一块白）
+    nonisolated static func monoLogo(_ image: UIImage) -> UIImage? {
+        guard let cg = image.cgImage else { return nil }
+        let w = cg.width, h = cg.height
+        guard w > 2, h > 2, w * h <= 4_000_000 else { return nil }
+        var px = [UInt8](repeating: 0, count: w * h * 4)
+        let space = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        let info = CGImageAlphaInfo.premultipliedLast.rawValue
+        let drawn: Bool = px.withUnsafeMutableBytes { raw in
+            guard let ctx = CGContext(data: raw.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                      space: space, bitmapInfo: info) else { return false }
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return true
+        }
+        guard drawn else { return nil }
+        // 每个像素的亮度（去预乘）、透明度；亮度直方图（取 5% / 95% 两头，不让抗锯齿的边干扰）
+        let n = w * h
+        var lum = [Float](repeating: 0, count: n)
+        var hist = [Int](repeating: 0, count: 256)
+        var opaque = 0, transparent = 0
+        var border: Float = 0, borderN = 0
+        for i in 0..<n {
+            let a = Float(px[i * 4 + 3]) / 255
+            if a < 0.5 { transparent += 1 }
+            guard a > 0.02 else { continue }
+            let r = Float(px[i * 4]) / 255 / a, g = Float(px[i * 4 + 1]) / 255 / a, b = Float(px[i * 4 + 2]) / 255 / a
+            let l = min(1, max(0, 0.2126 * r + 0.7152 * g + 0.0722 * b))
+            lum[i] = l
+            if a > 0.5 {
+                opaque += 1
+                hist[Int(l * 255)] += 1
+                let x = i % w, y = i / w
+                if x < 2 || y < 2 || x >= w - 2 || y >= h - 2 { border += l; borderN += 1 }
+            }
+        }
+        guard opaque > 4 else { return nil }
+        func percentile(_ q: Float) -> Float {
+            let target = Int(Float(opaque) * q)
+            var acc = 0
+            for (v, c) in hist.enumerated() {
+                acc += c
+                if acc > target { return Float(v) / 255 }
+            }
+            return 1
+        }
+        enum Kind { case cutout, whiteBox, blackBox, photo }
+        let borderLum = borderN > 0 ? border / Float(borderN) : 0.5
+        let kind: Kind = Float(transparent) / Float(n) > 0.15 ? .cutout
+            : (borderLum > 0.9 ? .whiteBox : (borderLum < 0.1 ? .blackBox : .photo))
+        // 占面积最多的颜色（亮度的中位数）成白，两头（5% / 95%）离它最远的成最灰
+        let lo = percentile(0.05), mid = percentile(0.5), hi = percentile(0.95)
+        let reach = max(mid - lo, hi - mid, 0.08)
+        var out = [UInt8](repeating: 0, count: n * 4)
+        for i in 0..<n {
+            let a = Float(px[i * 4 + 3]) / 255
+            guard a > 0.02 else { continue }
+            let l = lum[i]
+            var v: Float = 1, alpha = a
+            switch kind {
+            case .cutout:
+                v = 1 - 0.38 * min(1, max(0, abs(l - mid) / reach))
+            case .whiteBox:
+                alpha = a * min(1, max(0, (1 - l) * 1.5))
+            case .blackBox:
+                alpha = a * min(1, max(0, l * 1.3))
+            case .photo:
+                v = 0.3 + 0.7 * l
+            }
+            let c = UInt8(min(255, max(0, (v * alpha * 255).rounded())))
+            out[i * 4] = c
+            out[i * 4 + 1] = c
+            out[i * 4 + 2] = c
+            out[i * 4 + 3] = UInt8(min(255, max(0, (alpha * 255).rounded())))
+        }
+        let made: CGImage? = out.withUnsafeMutableBytes { raw in
+            CGContext(data: raw.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                      space: space, bitmapInfo: info)?.makeImage()
+        }
+        guard let made else { return nil }
+        return UIImage(cgImage: made, scale: image.scale, orientation: image.imageOrientation)
     }
 
     /// 精选电影的大竖卡：裁成 3 : 4（和精选卡同一个裁法：很瘦的竖版主视觉从离顶 8% 往下取，2:3 海报居中取），
