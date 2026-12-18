@@ -93,7 +93,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 | 光学配对 `pairing/` | CPC 规范第 2 版 | 显示端 `web/pair.js`、iOS、Windows；后端 security.cuven.us `/v1/pair/*` |
 | Pass Pro 节点 `vps/pass-pro/` | `install.sh` 1.0 | VPS，pass.cuven.us（灰云 A 记录） |
 | 账户与同步 | v1 | security.cuven.us（不在本仓库）；旧的 check.cuven.us 已下线（只摘了域名） |
-| 一起看 `watch/` | v1（迁移标签 v1） | watch.cuven.us，Worker `cuven-watch`，用 `watch/deploy.py` 发布（还没上线：等确认） |
+| 一起看 `watch/` | v1（迁移标签 v1） | watch.cuven.us，Worker `cuven-watch`（2026-12-18 上线），用 `watch/deploy.py` 发布 |
 
 ## iOS App「Cuven max」（`ios/`）
 
