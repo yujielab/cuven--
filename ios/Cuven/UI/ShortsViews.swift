@@ -50,34 +50,86 @@ func shortProgressText(_ ref: ShortRef) -> String {
 
 // MARK: - 主页那一排
 
-/// 主页「短剧」：接着看的；还没看过就是一张「打开短剧」的卡
+/// 主页「短剧」：按热度的前 10 部（用户要求 2026-12-18「短剧按照热度这主页显示10个」；以前放的是接着看的，只看过一部就只有一张）。
+/// 用的是后端的热门片单（GET /v1/shorts/home?cat=hot，和短剧首页「热门」同一份：本机 10 分钟、后端 30 分钟内不重取，不多花额度）。
+/// 它一家一组、组里按这家自己的热度排，各家之间没有能比的热度数，所以按名次轮着取：每家的第 1 名，再每家的第 2 名……
+/// （家的先后后端排好了：有中文的在前），同名的只放一次，取满 10 部。看过的点进去接着上次那一集放（ShortWatchView 按进度）。
+/// 热门还没取到（刚打开、没网）先放接着看的；都没有就是「浏览短剧」那张卡
 struct HomeShortsRow: View {
     let metrics: DSMetrics
     private let store = ShortsStore.shared
+    /// 热门的前 10 部（取到以前是空的）
+    @State private var hot: [HomeShortPick] = []
 
     var body: some View {
         if store.access == .allowed {
-            let list = Array(store.history.prefix(20))
             DSSection(title: "短剧", metrics: metrics, route: .shorts) {
                 DSShelf(metrics: metrics) {
-                    if list.isEmpty {
-                        NavigationLink(value: Route.shorts) {
-                            ShortsGuideCard(count: store.platforms.count, metrics: metrics)
+                    if !hot.isEmpty {
+                        ForEach(hot) { pick in
+                            NavigationLink(value: Route.shortWatch(ShortWatchTarget(platform: pick.platform, drama: pick.drama))) {
+                                ShortCard(drama: pick.drama, width: metrics.wide ? 132 : 112,
+                                          caption: store.progress(pick.platform, pick.drama.id).map(shortProgressText))
+                            }
+                            .buttonStyle(PressableStyle())
+                            .accessibilityIdentifier("shorts-tile")
                         }
-                        .buttonStyle(PressableStyle())
-                    } else {
-                        ForEach(list) { ref in
+                    } else if !store.history.isEmpty {
+                        ForEach(Array(store.history.prefix(10))) { ref in
                             NavigationLink(value: Route.shortWatch(ShortWatchTarget(platform: ref.platform, drama: ref.asDrama))) {
                                 ShortCard(drama: ref.asDrama, width: metrics.wide ? 132 : 112, caption: shortProgressText(ref))
                             }
                             .buttonStyle(PressableStyle())
                             .accessibilityIdentifier("shorts-tile")
                         }
+                    } else {
+                        NavigationLink(value: Route.shorts) {
+                            ShortsGuideCard(count: store.platforms.count, metrics: metrics)
+                        }
+                        .buttonStyle(PressableStyle())
                     }
                 }
             }
+            // 平台表到了（主页一打开就取）再取热门：轮着取要知道有哪几家
+            .task(id: store.platforms.count) { await loadHot() }
         }
     }
+
+    private func loadHot() async {
+        guard !store.platforms.isEmpty else { return }
+        if hot.isEmpty, let h = store.cachedHome(.hot) { hot = Self.top(h, store.platforms) }
+        guard case .success(let h) = await store.home(.hot) else { return }
+        let picks = Self.top(h, store.platforms)
+        if !picks.isEmpty, picks != hot { hot = picks }
+    }
+
+    /// 每家按名次轮着取（第 1 名一轮、第 2 名一轮……），同名的只放一次，最多 limit 部
+    static func top(_ h: ShortHome, _ platforms: [ShortPlatform], limit: Int = 10) -> [HomeShortPick] {
+        let groups = ShortsHomeView.blocks(h, platforms)
+        var out: [HomeShortPick] = []
+        var titles = Set<String>()
+        var rank = 0
+        while out.count < limit {
+            var more = false
+            for g in groups where rank < g.dramas.count {
+                more = true
+                let d = g.dramas[rank]
+                guard titles.insert(d.title.trimmingCharacters(in: .whitespacesAndNewlines)).inserted else { continue }
+                out.append(HomeShortPick(platform: g.platform.id, drama: d))
+                if out.count == limit { break }
+            }
+            guard more else { break }
+            rank += 1
+        }
+        return out
+    }
+}
+
+/// 主页「短剧」那一排里的一部：哪一家、哪一部
+struct HomeShortPick: Identifiable, Hashable {
+    let platform: String
+    let drama: ShortDrama
+    var id: String { platform + ":" + drama.id }
 }
 
 struct ShortsGuideCard: View {
