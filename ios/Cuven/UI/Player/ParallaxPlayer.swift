@@ -64,7 +64,8 @@ enum ParallaxStrength: String, CaseIterable, Identifiable {
     }
 }
 
-/// 强度、全屏、轻微浮动、画面破框、单眼模式、玻璃反光、跟着视线对焦；本机记住。以前存过的「模式」（Lite）、「左右 / 上下反向」、
+/// 强度、全屏、跟着视线对焦；本机记住。轻微浮动、画面破框、单眼模式、玻璃反光一直开着、不能关
+/// （用户要求 2026-12-18「移除设置不再允许关闭」，以前存过的开关不再读）。以前存过的「模式」（Lite）、「左右 / 上下反向」、
 /// 深度分层的开关、「显示深度图」不再读（用户要求拿掉），下一次存的时候就从记录里去掉
 @MainActor
 @Observable
@@ -74,14 +75,14 @@ final class ParallaxSettings {
     var strength: ParallaxStrength { didSet { save() } }
     /// 舒适光学系统「全屏」（用户要求 2026-12-17「允许在舒适光学时全屏」）：画面铺满屏幕、不留黑边，长出来的那一截裁掉
     var comfortFill: Bool { didSet { save() } }
-    /// 轻微浮动（用户问「怎么让3D感更强 在手不动和头不动的情况下」）：头和手机都静着时，视点慢慢转一个小圈；默认开
-    var drift: Bool { didSet { save() } }
-    /// 画面破框：人走到画面边上时压在窗框上面；默认开
-    var breakout: Bool { didSet { save() } }
-    /// 单眼模式：闭上一只眼时，视点换到睁着的那只眼；默认开
-    var mono: Bool { didSet { save() } }
-    /// 玻璃反光：画面边上的玻璃按房间里的灯反光；默认开
-    var glare: Bool { didSet { save() } }
+    /// 轻微浮动（用户问「怎么让3D感更强 在手不动和头不动的情况下」）：头和手机都静着时，视点慢慢转一个小圈。一直开着
+    var drift: Bool { true }
+    /// 画面破框：人走到画面边上时压在窗框上面。一直开着
+    var breakout: Bool { true }
+    /// 单眼模式：闭上一只眼时，视点换到睁着的那只眼。一直开着
+    var mono: Bool { true }
+    /// 玻璃反光：画面边上的玻璃按房间里的灯反光。一直开着
+    var glare: Bool { true }
     /// 跟着视线对焦：校准过视线后，没在看的那一层微微虚；默认开
     var gazeFocus: Bool { didSet { save() } }
 
@@ -94,16 +95,11 @@ final class ParallaxSettings {
         let old = (d["v"] as? Int ?? 1) < Self.version
         strength = old ? .immersive : (ParallaxStrength(rawValue: d["strength"] as? String ?? "") ?? .immersive)
         comfortFill = d["comfortFill"] as? Bool ?? false
-        drift = d["drift"] as? Bool ?? true
-        breakout = d["breakout"] as? Bool ?? true
-        mono = d["mono"] as? Bool ?? true
-        glare = d["glare"] as? Bool ?? true
         gazeFocus = d["gazeFocus"] as? Bool ?? true
     }
 
     private func save() {
-        UserDefaults.standard.set(["v": Self.version, "strength": strength.rawValue, "comfortFill": comfortFill, "drift": drift,
-                                   "breakout": breakout, "mono": mono, "glare": glare, "gazeFocus": gazeFocus],
+        UserDefaults.standard.set(["v": Self.version, "strength": strength.rawValue, "comfortFill": comfortFill, "gazeFocus": gazeFocus],
                                   forKey: Self.key)
     }
 }
@@ -869,8 +865,8 @@ struct ParallaxStatusBadge: View {
 }
 
 /// 视差的设置（菜单里）。用户要求精简：没有模式选择、「重新校准」「左右反向」「上下反向」；深度分层拿掉了（用户要求「移除深度分层模式」）。
-/// 轻微浮动、画面破框、单眼模式、玻璃反光四个开关挪到了「账户与设置」的「3D 光学重建」一组
-/// （用户要求 2026-12-18「移动至设置界面 这里不再出现」，AccountView.opticsGroup）；这里留强度、全屏、校准视线、跟着视线对焦
+/// 轻微浮动、画面破框、单眼模式、玻璃反光四个开关拿掉了：先挪到设置里（「移动至设置界面 这里不再出现」），
+/// 后来用户要求「移除设置不再允许关闭」，现在一直开着（ParallaxSettings）；这里留强度、全屏、校准视线、跟着视线对焦
 struct ParallaxOptions: View {
     /// 打开视线校准（7 点）
     let calibrateGaze: () -> Void
