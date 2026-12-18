@@ -12,7 +12,8 @@ import WidgetKit
 //   大画面左下的片名换成这部片的字标（海报 logo，用户要求「大卡片这个位置使用海报logo」）：最宽 190、最高 56，
 //   贴着灰字的上面；没有字标的片还是片名。
 // · 特大（iPad）：左半边大画面，右半边一行一部。
-// 右上角的 Apple tv 标换成 Cuven 的字标，后来用户要求改成「Cuven Today」、用 Playfair Display Black 900 Italic
+// 右上角的 Apple tv 标换成 Cuven 的字标，后来用户要求改成「Cuven Today」、用 Playfair Display Black 900 Italic，
+// 再后来（2026-12-18）只写「Today」
 // （Shared/Fonts/，OFL；App 和小组件的 Info.plist 都登记了 UIAppFonts）。配色跟随系统：浅色白底黑字、深色深灰底白字，灰字两种都是中灰。
 // 主屏幕「着色 / 透明」样式下图片去色（系统给字和字标上色）。
 //
@@ -490,7 +491,7 @@ private struct WidgetTitles: View, Animatable {
     }
 }
 
-/// 右上角的字标「Cuven Today」（Playfair Display Black 900 Italic）：大小和颜色（白底上的黑 ↔ 大画面上的白）都能连续地变
+/// 右上角的字标「Today」（Playfair Display Black 900 Italic）：大小和颜色（白底上的黑 ↔ 大画面上的白）都能连续地变
 private struct WidgetMark: View, Animatable {
     var size: CGFloat
     var hero: CGFloat
@@ -507,7 +508,7 @@ private struct WidgetMark: View, Animatable {
     var body: some View {
         let h = Double(min(1, max(0, hero)))
         let base: Double = dark ? 1 : 0
-        return Text(verbatim: "Cuven Today")
+        return Text(verbatim: "Today")
             .font(.custom("PlayfairDisplay-BlackItalic", fixedSize: max(1, size)))
             .lineLimit(1)
             .fixedSize()
