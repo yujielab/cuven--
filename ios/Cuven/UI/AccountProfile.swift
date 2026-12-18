@@ -155,6 +155,19 @@ struct ProfileCard: View {
                 // 说明写「更新头像」（用户要求 2026-12-18；以前是「个人形象」）：点头部的头像现在是看大头像，换头像在这一行
                 AccountRow(icon: "person.crop.circle", title: "头像", subtitle: "更新头像") {
                     AvatarView(size: 40)
+                        // 右下角一颗圆形毛玻璃包着的「+」：告诉人点这一行能换头像（用户要求 2026-12-18「添加一个圆形毛玻璃包裹的+ 添加按钮 引导用户」）。
+                        // 整行本来就是按钮，「+」跟着整行点，旁白不另念
+                        .overlay(alignment: .bottomTrailing) {
+                            Image(systemName: "plus")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 22, height: 22)
+                                .background(.ultraThinMaterial, in: Circle())
+                                .overlay(Circle().strokeBorder(.white.opacity(0.35), lineWidth: 0.5))
+                                .shadow(color: .black.opacity(0.3), radius: 3, y: 1)
+                                .offset(x: 6, y: 4)
+                                .accessibilityHidden(true)
+                        }
                 }
             }
             .buttonStyle(AccountRowPress())
