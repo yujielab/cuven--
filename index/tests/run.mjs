@@ -1313,6 +1313,37 @@ console.log('\n■ 推送到 PikPak：登录、选文件夹、建云下载任务
   ok(!r2.keys('').some(k => /pikpak|pk:/i.test(k)), 'R2 里不留 PikPak 的东西（令牌只在 KV）');
 }
 
+console.log('\n■ v7.4 PikPak 账号从控制台设置 / 更新');
+{
+  const G = { 'x-gate': 'g8', 'content-type': 'application/json' };
+  const { env, kv, W } = H.makeEnv({ PIKPAK_USER: 'old@pk.test', PIKPAK_PASS: 'old-pass', GATE: 'g8' });
+  W.pk.user = 'new@pk.test'; W.pk.pass = 'new-pass';            // PikPak 那边只认新账号
+  const I = H.isolate(env, W);
+  const call = async (u, body) => (await I.call(u, body ? { method: 'POST', headers: G, body: JSON.stringify(body) } : { headers: G })).json();
+  const s0 = await call('/api/pikpak');
+  ok(s0.ok === 0 && s0.src === 'env', '变量里的旧账号登录不上；状态里写着账号来自 Worker 变量（src: env）');
+  const nogate = await I.call('/api/pikpak?do=account', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ user: 'x@y.z', pass: 'p' }) });
+  ok(nogate.status === 401 && !(await kv.get('pk:acct')), '不带 GATE：改不了账号（401，什么都没存）');
+  const half = await call('/api/pikpak?do=account', { user: 'new@pk.test' });
+  ok(/都要填/.test(half.error || '') && !(await kv.get('pk:acct')), '只填账号不填密码：不存');
+  const sv = await call('/api/pikpak?do=account', { user: 'new@pk.test', pass: 'new-pass' });
+  ok(sv.saved === 1 && sv.ok === 1 && sv.src === 'console' && sv.user === 'ne***@pk.test' && !JSON.stringify(sv).includes('new-pass'),
+    '控制台填了新账号：马上拿新账号登录成功（刚才旧账号失败的冷却不挡它），回包只有打码的账号、没有密码');
+  const raw = await kv.get('pk:acct');
+  ok(raw && !raw.includes('new-pass') && JSON.parse(raw).u === 'new@pk.test', 'KV 里存的密码是加密的');
+  const s2 = await (await H.isolate(env, W).call('/api/pikpak', { headers: G })).json();
+  ok(s2.ok === 1 && s2.src === 'console', '换一个 isolate 照样用控制台设的账号');
+  const root = await call('/api/pikpak?do=ls');
+  ok(Array.isArray(root.folders), '用新账号列文件夹');
+  const s3 = await (await H.isolate({ ...env, GATE: 'other' }, W).call('/api/pikpak', { headers: { 'x-gate': 'other' } })).json();
+  ok(s3.src === 'env', '改了 GATE 解不开存的密码：当没设，回到 Worker 变量');
+  const cl = await call('/api/pikpak?do=account', { clear: 1 });
+  ok(cl.saved === 1 && cl.src === 'env' && !(await kv.get('pk:acct')), '清掉：回到 Worker 变量');
+  const e4 = H.makeEnv({ PIKPAK_USER: 'old@pk.test', PIKPAK_PASS: 'old-pass' });
+  const r4 = await (await H.isolate(e4.env, e4.W).call('/api/pikpak?do=account', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ user: 'a@b.c', pass: 'p' }) })).json();
+  ok(/没设 GATE/.test(r4.error || ''), '没设 GATE：不让存（密码没有钥匙加密）');
+}
+
 console.log('\n■ v7.2 请求添加的突发推送：不重复建任务、时限、论坛账号层面的错、PikPak 5xx 与状态码');
 {
   const pad = (h) => h + '<!--' + 'x'.repeat(1200) + '-->';

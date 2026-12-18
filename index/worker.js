@@ -1,4 +1,13 @@
 /**
+ * [v7.4] PikPak 账号可以从账户控制台设置 / 更新（用户要求 2026-12-18「允许手动设置和更新 pikpak 账号」）：
+ *   POST /api/pikpak?do=account（走 GATE）正文 { user, pass } 存进 KV 的 pk:acct（密码用 GATE 派生的密钥 AES-GCM 加密，
+ *   回包、页面、日志里都不出现密码），{ clear: 1 } 清掉、回到变量。有它就盖过 Worker 变量 PIKPAK_USER / PIKPAK_PASS：
+ *   fetch / scheduled 一进门叠一层 env（每个 isolate 一分钟读一次 KV）。令牌的标签本来就是账号 + 密码的 md5，换了账号
+ *   旧令牌、登录失败的冷却自然作废；推送记录按账号分开（pk:push 的键带账号）。/api/pikpak 的状态多回 src：
+ *   console = 控制台设的，env = Worker 变量。改了 GATE 解不开存的密码：当没设，回到变量，控制台里重填一次。
+ *   不设 GATE 不让存（密码没有钥匙加密）。
+ */
+/**
  * [v7.3] 目录按年份「严格」筛：/api/catalog?year=YYYY&ystrict=1 只给影片自己的年份（TMDB 上映 / 首播年）就是这一年的
  *   原因：按年份筛一直是宽口径 —— 任何一个发行帖的年份（论坛年份版块，r.ys）是这一年就留下（queryCatalog 里
  *   `!r.ys.includes(yr) && r.y !== yr`），一部 2019 年的片 2020 年出了新版就算 2020 年的。请求添加（tj 2.8.1）的
@@ -6406,6 +6415,50 @@ const pkOn = (env) => !!(env.PIKPAK_USER && env.PIKPAK_PASS);
 const pkUserBase = (env) => String(env.PIKPAK_USER_BASE || 'https://user.mypikpak.com').replace(/\/+$/, '');
 const pkApiBase = (env) => String(env.PIKPAK_API_BASE || 'https://api-drive.mypikpak.com').replace(/\/+$/, '');
 
+/* [v7.4] 控制台设的 PikPak 账号（KV 的 pk:acct，密码用 GATE 派生的密钥 AES-GCM 加密）：有它就盖过变量 */
+const PK_ACCT = 'pk:acct';
+let PK_ACCT_MEM = null;      // { at, v: { user, pass } | null }：每个 isolate 一分钟读一次 KV
+const pkB64 = (u8) => { let s = ''; for (const b of u8) s += String.fromCharCode(b); return btoa(s); };
+const pkUnb64 = (s) => Uint8Array.from(atob(String(s)), (c) => c.charCodeAt(0));
+async function pkAcctKey(env){
+  const h = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('cuven-lb-pikpak:' + String(env.GATE || '')));
+  return crypto.subtle.importKey('raw', h, 'AES-GCM', false, ['encrypt', 'decrypt']);
+}
+async function pkAcctLoad(env, fresh){
+  if (!env.GATE) return null;
+  if (!fresh && PK_ACCT_MEM && Date.now() - PK_ACCT_MEM.at < 60000) return PK_ACCT_MEM.v;
+  let v = null;
+  try {
+    const st = await jget(env, PK_ACCT);
+    if (st && st.u && st.iv && st.ct){
+      const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: pkUnb64(st.iv) }, await pkAcctKey(env), pkUnb64(st.ct));
+      v = { user: String(st.u), pass: new TextDecoder().decode(pt) };
+    }
+  } catch (e){ v = null; }          // 改了 GATE 解不开：当没设，回到变量
+  PK_ACCT_MEM = { at: Date.now(), v };
+  return v;
+}
+/** 叠一层 env：控制台设了账号就用它（__pkBase 记着原来的 env，再叠一次不会叠在旧账号上） */
+async function pkAcctEnv(env, fresh){
+  const base = env.__pkBase || env;
+  const a = await pkAcctLoad(base, fresh).catch(() => null);
+  return a ? Object.assign(Object.create(base), { PIKPAK_USER: a.user, PIKPAK_PASS: a.pass, __pkSrc: 'console', __pkBase: base }) : base;
+}
+async function pkAcctSave(env, user, pass){
+  const base = env.__pkBase || env;
+  if (!base.GATE) throw Object.assign(new Error('没设 GATE：密码没有钥匙加密，不能存。先给这个 Worker 设 GATE'), { status: 400 });
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await pkAcctKey(base), new TextEncoder().encode(pass)));
+  await kv(base).put(PK_ACCT, JSON.stringify({ u: user, iv: pkB64(iv), ct: pkB64(ct), at: Date.now() }));
+  PK_ACCT_MEM = null; PK_MEM = null; PK_FAIL = null;
+  trace('pikpak', 'PikPak 账号换成了 ' + pkMask(user) + '（控制台）');
+}
+async function pkAcctClear(env){
+  await kv(env.__pkBase || env).delete(PK_ACCT);
+  PK_ACCT_MEM = null; PK_MEM = null; PK_FAIL = null;
+  trace('pikpak', 'PikPak 账号回到 Worker 变量（控制台清掉了）');
+}
+
 /* MD5（PikPak 的设备号和验证签名要用；WebCrypto 标准里没有 MD5，自己算，测试里对着 Node 的结果核过） */
 const MD5_S = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21];
 const MD5_K = Array.from({ length: 64 }, (_, i) => Math.floor(Math.abs(Math.sin(i + 1)) * 4294967296) >>> 0);
@@ -6562,8 +6615,8 @@ async function pkCall(env, method, path, opt = {}){
   }
 }
 async function pkStatus(env){
-  if (!pkOn(env)) return { on: 0, hint: '在 Worker 的变量里加 PIKPAK_USER（邮箱 / 手机号）和 PIKPAK_PASS（密码，类型选「密钥」），保存后刷新' };
-  const out = { on: 1, user: pkMask(env.PIKPAK_USER), batch: PK.batch };
+  if (!pkOn(env)) return { on: 0, hint: '在账户控制台「服务 › 索引库」里填 PikPak 账号，或者在 Worker 的变量里加 PIKPAK_USER（邮箱 / 手机号）和 PIKPAK_PASS（密码，类型选「密钥」），保存后刷新' };
+  const out = { on: 1, user: pkMask(env.PIKPAK_USER), src: env.__pkSrc || 'env', batch: PK.batch };
   try {
     const a = await pkCall(env, 'GET', '/drive/v1/about');
     const q = (a && a.quota) || {};
@@ -6834,6 +6887,7 @@ export default {
   async scheduled(event, env, ctx){
     const tok = subEnter(env, true);
     ctx.waitUntil((async () => {
+      env = await pkAcctEnv(env);        // [v7.4] 控制台设了 PikPak 账号就用它
       /* 两个源轮流来，共用同一份子请求预算：先跑的先吃，剩得不够就收工，
          下一次 cron 从另一头接着跑（顺序每次都一样，但增量本来就是幂等的）。 */
       for (const id of Object.keys(SOURCES)){
@@ -6848,6 +6902,7 @@ export default {
   },
 
   async fetch(request, env, ctx){
+    env = await pkAcctEnv(env);          // [v7.4] 控制台设了 PikPak 账号就用它
     const url = new URL(request.url), p = url.pathname;
     if (p==='/'||p==='/index.html'){
       /* [v5.3] 页面按 ETag 协商：没变就回 304，不再每次重传整页。
@@ -6910,6 +6965,18 @@ export default {
         const envP = Object.assign(Object.create(env), { __sub: { n: 0, max: PLAN.sub }, __dl: arrived + 35000 });
         const act = Q.get('do') || 'status';
         try {
+          /* [v7.4] 控制台设置 / 更新 / 清掉 PikPak 账号：存完马上拿新账号登录一次，回状态（不回密码） */
+          if (act === 'account'){
+            if (request.method !== 'POST' || !body) return json({ error:'请用 POST，正文是 { user, pass } 或 { clear: 1 }' }, 405);
+            if (body.clear) await pkAcctClear(env);
+            else {
+              const u = String(body.user || '').trim(), pw = String(body.pass || '');
+              if (!u || !pw || u.length > 120 || pw.length > 200) return json({ error:'账号和密码都要填（账号最长 120 个字符，密码最长 200）' }, 400);
+              try { await pkAcctSave(env, u, pw); } catch (e){ if (e.status) return json({ error: e.message }, e.status); throw e; }
+            }
+            const fresh = await pkAcctEnv(env, true);
+            return json({ saved: 1, ...(await pkStatus(Object.assign(Object.create(fresh), { __sub: envP.__sub, __dl: envP.__dl }))) });
+          }
           if (act === 'status') return json(await pkStatus(envP));
           if (act === 'ls') return json(await pkList(envP, Q.get('parent') || ''));
           if (act === 'mkdir'){
