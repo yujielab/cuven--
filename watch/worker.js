@@ -202,7 +202,7 @@ export default {
     try {
       if (url.pathname === '/v1/health') return json({ ok: true, service: 'cuven-watch', time: Date.now() });
       let m = /^\/w\/(\d{6})\/?$/.exec(url.pathname);
-      if (m && method === 'GET') return landing(env, m[1]);
+      if (m && method === 'GET') return await landing(env, m[1]);
 
       if (url.pathname === '/v1/rooms' && method === 'POST') {
         const user = await whoami(env, request);
@@ -222,7 +222,7 @@ export default {
       m = /^\/v1\/rooms\/(\d{6})$/.exec(url.pathname);
       if (m && method === 'GET') {
         await whoami(env, request);
-        return stub(env, m[1]).fetch('https://room/info');
+        return await stub(env, m[1]).fetch('https://room/info');
       }
 
       m = /^\/v1\/rooms\/(\d{6})\/ws$/.exec(url.pathname);
@@ -234,15 +234,16 @@ export default {
         if (/^[A-Za-z0-9-]{8,64}$/.test(d)) user.device = d;
         const h = new Headers(request.headers);
         h.set('X-Watch-User', encodeURIComponent(JSON.stringify(user)));
-        return stub(env, m[1]).fetch(new Request('https://room/ws', { headers: h }));
+        return await stub(env, m[1]).fetch(new Request('https://room/ws', { headers: h }));
       }
       m = /^\/v1\/rooms\/(\d{6})\/invite$/.exec(url.pathname);
-      if (m && method === 'POST') return invite(env, request, m[1]);
+      // 一定要 await：不然里面抛的错（没登录、找不到人）绕过下面的 catch，变成 500
+      if (m && method === 'POST') return await invite(env, request, m[1]);
 
       if (url.pathname === '/v1/inbox/ws') {
         if ((request.headers.get('Upgrade') || '').toLowerCase() !== 'websocket') throw new HttpError(426, 'upgrade_required', '需要 WebSocket');
         const user = await whoami(env, request);
-        return inbox(env, user.id).fetch(new Request('https://inbox/ws', { headers: request.headers }));
+        return await inbox(env, user.id).fetch(new Request('https://inbox/ws', { headers: request.headers }));
       }
       return json({ error: 'not_found', message: '没有这个接口' }, 404);
     } catch (e) {
