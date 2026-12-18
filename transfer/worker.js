@@ -2315,6 +2315,15 @@
 //  注意: Worker 出站仅支持 HTTP 端口 80/8080/8880/2052/2082/2086/2095
 //        因此 VPS 面板服务默认跑在 8080
 // ============================================================
+//
+//  913 面板要登录、页面里不再有 rclone 密码（安全）+ 自己恢复
+//    · 以前：页面里写死 rclone 的密码（const FIX），/api/rc、/api/dropbox/token 不用登录 —— 谁都能借面板让 rclone 动网盘里的文件
+//    · 现在：账户控制台签 5 分钟一次性通行证 → /auth 换 12 小时会话 cookie（tf_s，HttpOnly / Secure / SameSite=Strict，LINK_KEY 签）；
+//      没登录打开面板是一页「请从账户控制台打开」；/api/rc 的地址 / 账号 / 密码由服务器按传输设置（控制台 / 变量）填，别的地址拒绝
+//    · 部署命令里的用户名、密码改成在 VPS 上现场输入（RC_USER / RC_PASS），页面里只剩变量名
+//    · 自己恢复：KV 读一次失败再读、读不到用上次的；rclone 401 先重读设置再试一次（控制台刚改了密码）；
+//      /api/link/ping 多回 ms / retried / via / errors（最近的错误，isolate + KV tf:err）/ pass / store / login
+//    · /api/link/* 一行没变（还是 x-cuven-link），只是 ping 多了几个字段
 
 const ALLOWED_PORTS = new Set([80, 8080, 8880, 2052, 2082, 2086, 2095]);
 const RC_WHITELIST = new Set([
@@ -2377,7 +2386,7 @@ function isBlockedHost(host) {
 /* 版本标识单一来源。核心名与编号分开存，是因为编号每次都动、名字不动；
    拼好的 VER 同时供 /version、关于卡、window.Cuven 三处消费，不会走散。 */
 const CORE  = 'Cuven Bangkok';
-const BUILD = '912 / (S)';
+const BUILD = '913 / (S)';
 const VER   = CORE + ' ' + BUILD;
 
 export default {
@@ -2386,6 +2395,10 @@ export default {
     const p = url.pathname;
     // [907] 给「请求添加」Worker 用的服务端接口（见文件末尾 linkApi）
     if (p.startsWith('/api/link/')) return linkApi(request, env || {}, p);
+    env = env || {};
+    /* [913] 面板要登录：账户控制台签一张 5 分钟的一次性通行证 → /auth 换成 12 小时的会话 cookie（见 tfAuth） */
+    if (request.method === 'GET' && p === '/auth') return tfAuth(request, env, url);
+    if (p === '/logout') return tfLock(env, 'out');
     // 查线上到底部署的是哪一版：浏览器直接打开 /version，不经过页面 JS
     if (request.method === 'GET' && (p === '/version' || p === '/v')) {
       return new Response(VER + '\nhtml ' + HTML.length + ' bytes\n', {
@@ -2393,6 +2406,7 @@ export default {
       });
     }
     if (request.method === 'GET' && (p === '/' || p === '/index.html')) {
+      if (!await tfSession(request, env)) return tfLock(env, 'need');
       // 版本号单一来源：页面里是占位符，下发时才由 BUILD 填上，不会跟 /version 走散
       return new Response(HTML.split('__BUILD__').join(VER), {
         headers: { 'content-type': 'text/html;charset=utf-8', 'cache-control': 'no-store',
@@ -2422,8 +2436,14 @@ export default {
         'content-type': 'text/javascript;charset=utf-8',
         'cache-control': 'public,max-age=600', 'x-content-type-options': 'nosniff' } });
     }
-    if (request.method === 'POST' && p === '/api/rc') return rcProxy(request);
-    if (request.method === 'POST' && p === '/api/dropbox/token') return dbxToken(request);
+    if (request.method === 'POST' && (p === '/api/rc' || p === '/api/dropbox/token')) {
+      /* [913] 以前这两条谁都能用（/api/rc 等于把 rclone 借给全世界）。现在要会话 cookie；
+         Origin 不是本站的也拒（SameSite=Strict 挡不住同一个 cuven.us 下的别的子域名） */
+      const og = request.headers.get('origin');
+      if (og && og !== url.origin) return json({ error: '不是从面板发的请求' }, 403);
+      if (!await tfSession(request, env)) return json({ error: '没登录或登录过期了：从账户控制台 › 服务 › 传输 打开面板', login: 1 }, 401);
+      return p === '/api/rc' ? rcProxy(request, env) : dbxToken(request);
+    }
     return json({ error: 'not found' }, 404);
   }
 };
@@ -2527,7 +2547,7 @@ async function rcCall(t, path, payload) {
              error: '连不上 VPS（服务未启动 / 端口未放行 / IP 不对）' + (x.attempts > 1 ? '，已重试 ' + (x.attempts - 1) + ' 次' : '') };
   }
   const r = x.r, text = x.text;
-  if (r.status === 401) return { ok: false, status: 401, error: '认证失败，检查面板用户名/密码', up: up };
+  if (r.status === 401) return { ok: false, status: 401, error: 'rclone 认证失败：VPS 上的密码和账户控制台 › 服务 › 传输 里填的不一样', up: up };
   let data = null; try { data = JSON.parse(text); } catch (e) {}
   if (!r.ok) return { ok: false, status: r.status, up: up, retried: x.attempts - 1,
     error: (data && data.error) || edgeErr(r.status, text, x.attempts - 1), data: data };
@@ -2554,12 +2574,35 @@ function edgeErr(status, text, retried) {
   return 'HTTP ' + status + tail;
 }
 
-async function rcProxy(request) {
+/* [913] 面板连哪台、用什么账号密码，由服务器定：传输设置（控制台 / 变量）里的那台。
+   浏览器只说它想连的地址（不填 = 设置里的那台）；不是设置里的地址（主入口或备用入口）就拒，
+   密码不会被带去别的机器 */
+async function rcTarget(env, t, fresh) {
+  await tfCfgLoad(env, fresh);
+  const c = linkCfg(env);
+  const want = String((t || {}).host || '').trim().toLowerCase();
+  if (want && want !== c.host.toLowerCase() && want !== String(c.alt || '').toLowerCase())
+    return { error: '面板只能连传输设置里的那台 VPS（' + c.host + '）。要换机器，到账户控制台 › 服务 › 传输 改「VPS 地址」' };
+  if (!c.pass) return { error: '还没设 rclone 密码：到账户控制台 › 服务 › 传输 填上', status: 500 };
+  const alt = c.alt && /^[a-zA-Z0-9.\-]{1,253}$/.test(c.alt) && !isBlockedHost(c.alt) ? c.alt : '';
+  return { host: c.host, alt: alt, port: c.port, user: c.user, pass: c.pass };
+}
+
+async function rcProxy(request, env) {
   let b;
   try { b = await request.json(); } catch (e) { return json({ error: '请求体不是 JSON' }, 400); }
+  if (!b || typeof b !== 'object') b = {};
   const path = String(b.path || '');
+  let tg = await rcTarget(env || {}, b.target);
+  if (tg.error) return json({ error: tg.error }, tg.status || 400);
   // 护栏（host 白名单 / SSRF / 端口 / 接口 / 分级超时）全在 rcCall 里，这里不再抄一份
-  const r = await rcCall(b.target || {}, path, b.payload || {});
+  let r = await rcCall(tg, path, b.payload || {});
+  /* [913] 密码刚在控制台改过：别的 isolate 手里还是 30 秒内的旧设置。401 就重读一次设置，密码变了再试一次 */
+  if (r.status === 401) {
+    const t2 = await rcTarget(env || {}, b.target, true);
+    if (!t2.error && (t2.pass !== tg.pass || t2.user !== tg.user)) { tg = t2; r = await rcCall(tg, path, b.payload || {}); }
+  }
+  if (!r.ok && (r.status >= 500 || r.status === 401)) await tfNote(env || {}, 'rc:' + path, r.status, r.error);
   /* 边缘→VPS 的耗时用标准的 Server-Timing 回：浏览器侧 Resource Timing 只量得到
      「浏览器→边缘→VPS」的总和，减掉这一段才分得清是本地网络慢还是 VPS 远。 */
   const st = 'vps;dur=' + (r.up == null ? 0 : r.up);
@@ -4671,7 +4714,7 @@ const HTML = `
           <pre id="cmd-fixsvc" data-c="fixsvc" tabindex="0"></pre>
           <div class="row"><span class="lb">端口没放行（本机防火墙）</span><span class="sp"></span><span class="cph" data-cp="fixport">点击代码复制</span></div>
           <pre id="cmd-fixport" data-c="fixport" tabindex="0"></pre>
-          <div class="row"><span class="lb">认证失败（按面板密码重写）</span><span class="sp"></span><span class="cph" data-cp="fixauth">点击代码复制</span></div>
+          <div class="row"><span class="lb">认证失败（按新密码重写服务）</span><span class="sp"></span><span class="cph" data-cp="fixauth">点击代码复制</span></div>
           <pre id="cmd-fixauth" data-c="fixauth" tabindex="0"></pre>
           <div class="row"><span class="lb">内存吃紧 / 被 OOM（建 Swap）</span><span class="sp"></span><span class="cph" data-cp="fixswap">点击代码复制</span></div>
           <pre id="cmd-fixswap" data-c="fixswap" tabindex="0"></pre>
@@ -5739,7 +5782,7 @@ const HTML = `
     clsacct: '分类要用<b>另一个 Dropbox 账号</b>的 remote —— ac 是两个账号之间的共享文件夹，<code>ram</code> 与 <code>ram2</code> 只长在分类账号那边，传输用的那份凭证看不见它们。先在上面「Remote 设置」里建好（例如 <code>dropbox2</code>），再在这里选中。<br><br><b>ac 在分类账号里的路径</b>：同一个共享文件夹，两边挂载的位置可以不一样，按分类账号自己看到的填。<br><br>搬运在<b>同一个 remote 内</b>完成，rclone 会优先让服务端自己移，不经过 VPS，也不吃带宽。<br><br>三条护栏：路径不能留空（留空等于拿账号根目录当落点）；两个目标不能就是落点本身，也不能在落点里面 —— 否则会把刚搬进去的东西再搬一遍。',
     clsrun: '逐项搬，一项一行。电影走 <code>operations/movefile</code>（单个文件），剧集走同 remote 内的 <code>sync/move</code>（整个目录）。<br><br>队列存在本机：中途关页面或断线，下次打开会从没搬完的那一项接着跑，已搬走的不会重来。<br><br>某一项失败不会连累其余项；连续撞上限流会自己减速。目标里已有同名内容时会被覆盖 —— 同一个发布名就是同一份东西。',
     host: 'VPS 的公网 IP，或已经解析到它的域名。不要带 <code>http://</code>，也不要带端口。用域名的话可以套 Cloudflare 代理，但套了之后端口就只能是 CF 可达的那几个。',
-    depcheck: '面板本身跑在 Cloudflare Worker 上，只是个前端；真正干活的是 VPS 上的 <b>rclone rcd</b> 守护进程。<br><br>一张卡走完一趟：填地址 → 把部署命令复制到 VPS 跑 → 回来点「开始检测」，四项全绿就算部署完成。<br><br>端口 <code>8080</code>、用户 <code>admin</code>、面板密码这三项<b>已经写死在这一版里</b>，部署命令和自检都直接用它们，所以只要填地址。端口固定 8080 是因为 Worker 出站只允许 <b>8080 / 80 / 8880 / 2052 / 2082 / 2086 / 2095</b>；VPS 那边的云厂商安全组也得放行它。<br><br>部署命令做四件事：装 rclone、建 1G swap、写 systemd 单元、设开机自启，全部<b>在页面里即时生成</b>，不走托管脚本。',
+    depcheck: '面板本身跑在 Cloudflare Worker 上，只是个前端；真正干活的是 VPS 上的 <b>rclone rcd</b> 守护进程。<br><br>一张卡走完一趟：填地址 → 把部署命令复制到 VPS 跑 → 回来点「开始检测」，四项全绿就算部署完成。<br><br>端口固定 <code>8080</code>；rclone 的用户名和密码<b>不在页面里</b>：面板连 VPS 时由服务器按「账户控制台 › 服务 › 传输」的设置填上，部署命令会在 VPS 上现场问你一次，填同一个密码就行。所以这里只要填地址。端口固定 8080 是因为 Worker 出站只允许 <b>8080 / 80 / 8880 / 2052 / 2082 / 2086 / 2095</b>；VPS 那边的云厂商安全组也得放行它。<br><br>部署命令做四件事：装 rclone、建 1G swap、写 systemd 单元、设开机自启，全部<b>在页面里即时生成</b>，不走托管脚本。',
     check: '依次验四件事：端口能否连通且认证正确、rclone 版本、进程内存占用、已配置的 remote。四项全绿才算部署完成，任何一项红了下面都会写清楚该查什么。',
     deploycmd: '两种方式：<b>一键</b>整段粘贴、全自动幂等；<b>手动分步</b>把六步拆开逐条跑，第 4 步可以先前台试跑看报错。<br><br>端口和密码已经写死，命令内容因此是固定的 —— 换一台 VPS 直接复制同一份跑就行，跟上面填的地址无关。',
     tools: '两组都是发给 VPS 的 shell 命令，按上面填的端口和密码即时生成，复制到 root shell 就能跑。<br><br><b>诊断与自修复</b>：出问题先跑一键诊断，七项体检各给一行结论，哪一项不对就复制对应的修复命令。<br><br><b>维护命令</b>：状态 / 重启 / 日志 / 卸载四条常用的。卸载只删服务，不动 rclone 的配置文件。<br><br>全部幂等，跑错也不会把环境弄坏。',
@@ -5838,15 +5881,15 @@ const HTML = `
      结构上仍然是「一条记录」而不是散落的全局变量 —— 连接、自检结论、
      测速结果、调优、当前任务都挂在同一个对象上，读起来比十几个平行的
      全局量清楚，也让「断开 / 重连 / 换机器」只需要动一处。 */
-  /* 连接参数写死：端口 / 用户 / 面板密码不再上表单，部署命令、自检、rc 调用
-     全部直接取这三个常量，页面上只剩「地址」一个要填的。
-     改这三个值 = 改部署命令，所以 VPS 上的服务也要按新值重跑一次部署。 */
-  const FIX = { port: '8080', user: 'admin', pass: '1234561Hu' };
+  /* [913] 页面里不再有 rclone 的用户名和密码：/api/rc 由 Worker 按账户控制台 › 服务 › 传输 的设置
+     （或 Worker 变量 VPS_USER / VPS_PASS）在服务器端填上。页面只认地址和端口；
+     部署命令里的用户名、密码改成在 VPS 上现场输入（RC_USER / RC_PASS），不再拼进命令。 */
+  const FIX = { port: '8080' };
   /* auto 本版不读（智能档已拆，恒手动），字段留着是为了和双机版的配置互通 ——
      那边还有智能档，抹掉这条会让换回去时默认落到手动 */
   const mkTune = () => ({ auto: true, transfers: 8, checkers: 16, chunk: 48, buf: 16, batch: 'sync', budget: 512 });
   const mkSrv = id => ({
-    id: id, host: '', port: FIX.port, user: FIX.user, pass: FIX.pass,
+    id: id, host: '', port: FIX.port, user: '', pass: '',
     on: true,
     ok: false,                 // 自检通过
     ver: null, remotes: [],
@@ -5924,7 +5967,7 @@ const HTML = `
   /* si = 机位下标。不传就是第 0 台 —— 单机时所有既有调用点一字未动。 */
   function target(si) {
     const x = srvOf(si || 0);
-    if (x.host) return { host: x.host, port: x.port, user: x.user, pass: x.pass };
+    if (x.host) return { host: x.host, port: x.port };
     return readForm();                        // 还没落库时（首次自检前）读表单
   }
   async function once(path, payload, ms, si) {
@@ -5974,19 +6017,18 @@ const HTML = `
       try { const d = await once(path, payload, per, si); failStreak = 0; lastOK = Date.now(); return d; }
       catch (e) {
         last = e;
-        if (String(e.message).indexOf('认证失败') >= 0) break;
+        if (String(e.message).indexOf('认证失败') >= 0 || String(e.message).indexOf('没登录') >= 0) break;   // [913] 登录过期：重试没用
         if (i < tries - 1) await sleep(350 * Math.pow(2.2, i));
       }
     }
     failStreak++; throw last;
   }
-  const readForm = () => ({ host: $('cHost').value.trim(),
-    port: FIX.port, user: FIX.user, pass: FIX.pass });
+  const readForm = () => ({ host: $('cHost').value.trim(), port: FIX.port });
   /* 表单 ⇄ 记录：连接信息的唯一真相在 SRV[0] 上，输入框只是它的视图。
      提交前先写回，避免「用户改了框但没触发 change」这类经典漏字段。 */
   function formToSrv() {
     const x = SRV[0], f = readForm();
-    x.host = f.host; x.port = f.port; x.user = f.user; x.pass = f.pass;
+    x.host = f.host; x.port = f.port;
   }
   function srvToForm() { $('cHost').value = SRV[0].host; }
 
@@ -8326,13 +8368,17 @@ const HTML = `
   const swapBlock = 'swapon --show | grep -q . || { fallocate -l 1G /swapfile || '
     + 'dd if=/dev/zero of=/swapfile bs=1M count=1024; chmod 600 /swapfile; mkswap /swapfile; '
     + 'swapon /swapfile; grep -q /swapfile /etc/fstab || echo "/swapfile none swap sw 0 0" >> /etc/fstab; }';
+  /* [913] 用户名、密码在 VPS 上现场输入：命令里只有变量名，复制、截图都不会带出密码 */
+  const askBlock = 'read -rp "rclone 用户名（直接回车 = admin）：" RC_USER; [ -n "$RC_USER" ] || RC_USER=admin; '
+    + 'read -rsp "rclone 密码（和账户控制台 › 服务 › 传输 里填的一样）：" RC_PASS; echo';
   function buildCmds() {
     const f = readForm();
-    const port = f.port, user = f.user, pass = f.pass;   // 恒为 FIX 三兄弟
+    const port = f.port, user = '$RC_USER', pass = '$RC_PASS';
     $('cmd-boot').textContent = [
       'command -v curl >/dev/null && command -v unzip >/dev/null || { apt-get update -qq; apt-get install -y -qq curl unzip; }',
       'command -v rclone >/dev/null || curl -fsSL https://rclone.org/install.sh | bash',
       swapBlock,
+      askBlock,
       unitBlock(port, user, pass),
       'systemctl daemon-reload; systemctl enable --now cuven-panel; sleep 1',
       'systemctl is-active cuven-panel && ss -tlnp | grep :' + port + ' && echo "部署完成，回面板点开始检测"'
@@ -8341,6 +8387,7 @@ const HTML = `
       'echo "== 1/7 rclone =="; rclone version 2>/dev/null | head -1 || echo "未装 rclone：先跑一键部署"',
       'echo "== 2/7 服务 =="; systemctl is-active cuven-panel || journalctl -u cuven-panel -n 8 --no-pager',
       'echo "== 3/7 端口监听 =="; ss -tlnp | grep :' + port + ' || echo "没在监听 :' + port + '"',
+      askBlock,
       'echo "== 4/7 本机认证 =="; curl -s -m 5 -u "' + user + ':' + pass + '" -X POST http://127.0.0.1:' + port + '/core/version | head -c 100; echo " <- 应含 version 字样；空=服务没通，Unauthorized=密码不对"',
       'echo "== 5/7 内存 =="; free -m | sed -n "1,3p"',
       'echo "== 6/7 磁盘 =="; df -h / | sed -n "2p"',
@@ -8353,7 +8400,7 @@ const HTML = `
       + 'iptables -C INPUT -p tcp --dport ' + port + ' -j ACCEPT 2>/dev/null || iptables -I INPUT -p tcp --dport ' + port + ' -j ACCEPT; '
       + 'echo "本机已放行 :' + port + '（云厂商安全组要在控制台另开）"';
     $('cmd-fixauth').textContent =
-      unitBlock(port, user, pass) + '\\nsystemctl daemon-reload; systemctl restart cuven-panel; echo "已按当前面板密码重写服务"';
+      askBlock + '\\n' + unitBlock(port, user, pass) + '\\nsystemctl daemon-reload; systemctl restart cuven-panel; echo "已按刚输入的密码重写服务"';
     $('cmd-fixswap').textContent = swapBlock + '\\nfree -m | sed -n "2,3p"';
     $('cmd-fixrclone').textContent =
       'curl -fsSL https://rclone.org/install.sh | bash; rclone version | head -1; systemctl restart cuven-panel';
@@ -8364,9 +8411,9 @@ const HTML = `
       + 'chmod 600 /swapfile; mkswap /swapfile; swapon /swapfile\\n'
       + 'grep -q /swapfile /etc/fstab || echo "/swapfile none swap sw 0 0" >> /etc/fstab\\n'
       + 'free -m | sed -n "2,3p"';
-    $('cmd-mtry').textContent =
+    $('cmd-mtry').textContent = askBlock + '\\n' +
       'rclone rcd --rc-addr=0.0.0.0:' + port + ' --rc-user=' + user + ' --rc-pass=' + pass + ' --log-level INFO';
-    $('cmd-munit').textContent = unitBlock(port, user, pass);
+    $('cmd-munit').textContent = askBlock + '\\n' + unitBlock(port, user, pass);
     $('cmd-mstart').textContent =
       'systemctl daemon-reload; systemctl enable --now cuven-panel; sleep 1\\n'
       + 'systemctl is-active cuven-panel && ss -tlnp | grep :' + port + ' && echo "部署完成，回面板点开始检测"';
@@ -8455,7 +8502,7 @@ const HTML = `
       if (!live().length) { connected = false; showConnected(false); }
       return;
     }
-    cfg = { host: x.host, port: x.port, user: x.user, pass: x.pass };
+    cfg = { host: x.host, port: x.port };
     saveCfg();
     showConnected(true); setPill('', '空闲');
     loadRemotes(); if (!await restoreJob()) adopt();
@@ -8600,7 +8647,7 @@ const HTML = `
     const x = SRV[0];
     store('cuven_cfg', JSON.stringify({
       v: 2, cur: 0,
-      srv: [{ id: x.id, host: x.host, port: x.port, user: x.user, pass: x.pass,
+      srv: [{ id: x.id, host: x.host, port: x.port, user: '', pass: '',
               on: true, ok: x.ok, bw: x.bw, up: x.up, line: x.line,
               rtt: x.rtt, jit: x.jit, vps: x.vps, tune: x.tune }]
     }));
@@ -10302,11 +10349,11 @@ const HTML = `
   {
     /* 开机静默重连：每台各探一次 core/version。一台通就能用（单机模式跑），
        两台都通才恢复并行。不通的那台标 ok=false，界面照实说。 */
-    const cands = SRV.filter(x => x.on && x.ok && x.host && x.pass);
+    const cands = SRV.filter(x => x.on && x.ok && x.host);
     if (cands.length) {
-      cfg = { host: cands[0].host, port: cands[0].port, user: cands[0].user, pass: cands[0].pass };
+      cfg = { host: cands[0].host, port: cands[0].port };
       Promise.all(SRV.map(async (x, i) => {
-        if (!x.on || !x.host || !x.pass) { x.ok = false; return; }
+        if (!x.on || !x.host) { x.ok = false; return; }
         try { x.ver = await api('core/version', {}, i);
           try { const d = await api('config/listremotes', {}, i); x.remotes = d.remotes || []; } catch (e) {}
           x.ok = true;
@@ -10314,7 +10361,7 @@ const HTML = `
       })).then(async () => {
             if (!live().length) { cfg = null; setPill('lost', '未连接'); return; }
         const first = live()[0];
-        cfg = { host: first.host, port: first.port, user: first.user, pass: first.pass };
+        cfg = { host: first.host, port: first.port };
         showConnected(true); setPill('', '空闲');
         restoreForm(); loadRemotes(); switchTab('trans');
         if (!await restoreJob()) adopt();
@@ -13291,9 +13338,19 @@ const HTML = `
      '服务器正忙或正在重启，缓一会儿再试。'],
 
     /* ── 面板认证与地址校验 ── */
+    /* [913] 登录过期、地址不是设置里那台、还没设密码：都要去账户控制台 */
+    [['没登录'],
+     '登录过期了',
+     '回到账户控制台，进入「服务 › 传输」，再点一次「打开原面板」。'],
+    [['只能连传输设置里的那台'],
+     '这台不是设置里的 VPS',
+     '把地址清空（用设置里的那台），或者到账户控制台 › 服务 › 传输 改「VPS 地址」。'],
+    [['还没设 rclone 密码'],
+     '还没设 rclone 密码',
+     '到账户控制台 › 服务 › 传输 填上 rclone 的密码。'],
     [['认证失败', 'unauthorized', 'http 401', '401 '],
-     '面板密码不对',
-     '用户名或密码和服务器上的不一致。去「配置」页重填，或在「部署」里重设一次密码。'],
+     'rclone 密码不对',
+     'VPS 上 rclone 的用户名或密码和账户控制台 › 服务 › 传输 里填的不一样。改成一样的：要么改控制台的设置，要么在「部署」里用「认证失败」那条命令按新密码重写服务。'],
     [['host 只能填', '内网或保留地址', '端口必须是', '不允许的接口'],
      '地址填得不对',
      '去「配置」页按提示重填服务器地址和端口（不带 http:// 和端口号）。'],
@@ -13647,9 +13704,19 @@ async function tfCfgKey(env) {
 async function tfCfgLoad(env, fresh) {
   if (!env.CFG) { TF_CFG = { at: Date.now(), v: null, k: env.LINK_KEY }; return null; }
   if (!fresh && TF_CFG.at && TF_CFG.k === env.LINK_KEY && Date.now() - TF_CFG.at < 30000) return TF_CFG.v;
-  let v = null;
+  let v = null, raw;
+  /* [913] KV 读一次失败（偶发）就再读一次；还不行就接着用上一次读到的（30 秒后再试）——
+     以前直接当「没设」，控制台填的密码瞬间不见，回到 VPS_PASS，一批调用全成认证失败 */
+  for (let i = 0; ; i++) {
+    try { raw = await env.CFG.get(TF_CFG_KEY); break; }
+    catch (e) {
+      if (i < 1) { await new Promise(res => setTimeout(res, 150)); continue; }
+      if (TF_CFG.v && TF_CFG.k === env.LINK_KEY) { TF_CFG.at = Date.now(); return TF_CFG.v; }
+      TF_CFG = { at: Date.now() - 25000, v: null, k: env.LINK_KEY };      // 5 秒后再试
+      return null;
+    }
+  }
   try {
-    const raw = await env.CFG.get(TF_CFG_KEY);
     const o = raw ? JSON.parse(raw) : null;
     if (o && typeof o === 'object') {
       v = {};
@@ -13727,27 +13794,169 @@ function tfCfgView(env) {
            auto: c.auto, tv: c.tv, src: tfCfgSrc(env), store: !!env.CFG, ports: [...ALLOWED_PORTS] };
 }
 
+/* ══════════════════ [913] 面板登录 ══════════════════
+   以前面板（/）和 /api/rc、/api/dropbox/token 谁都能打开、谁都能用：/api/rc 等于把 VPS 上的 rclone 借给全世界，
+   页面里还写着 rclone 的密码。现在：
+     · 账户控制台签一张通行证 t = base64url(JSON {exp, sub, n}) + "." + base64url(HMAC-SHA256(LINK_KEY, 前半段))
+       exp 是毫秒时间戳，离现在不能超过 5 分钟（多给 1 分钟时钟误差）；n 是随机数（8–128 个 A-Z a-z 0-9 _ -），
+       绑了 KV（CFG）就记下用过的 n（10 分钟），同一张只能用一次；没绑 KV 只靠 5 分钟过期
+     · 浏览器打开 /auth?t=… → 验过了发会话 cookie（tf_s，12 小时，HttpOnly、Secure、SameSite=Strict，
+       同样用 LINK_KEY 签，签的时候前面加 "sess." —— 通行证拿来当 cookie 用不了），跳回 /
+     · 没登录打开面板：一页「请从账户控制台打开」；/logout 清掉 cookie
+     · 换了 LINK_KEY：所有通行证和会话一起作废 */
+const TF_SESS = 'tf_s';
+const TF_SESS_MS = 12 * 3600 * 1000;
+const TF_PASS_MS = 5 * 60 * 1000;
+const tfEnc = s => new TextEncoder().encode(s);
+const b64u = u8 => tfB64(u8).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const unb64u = s => { s = String(s); if (!/^[A-Za-z0-9_-]*$/.test(s) || s.length % 4 === 1) throw new Error('b64');
+  return tfUnb64(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4)); };
+const tfHmacKey = env => crypto.subtle.importKey('raw', tfEnc(String(env.LINK_KEY)), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
+const tfSign = async (env, msg) => b64u(new Uint8Array(await crypto.subtle.sign('HMAC', await tfHmacKey(env), tfEnc(msg))));
+/** 「前半段.签名」：签名对得上就回前半段解出来的 JSON，对不上回 null（比较用 subtle.verify，不按字节提前退出） */
+async function tfOpen(env, tok, prefix) {
+  const parts = String(tok || '').split('.');
+  if (parts.length !== 2 || !parts[0] || !parts[1] || tok.length > 2048) return null;
+  let sig, body;
+  try { sig = unb64u(parts[1]); } catch (e) { return null; }
+  if (!await crypto.subtle.verify('HMAC', await tfHmacKey(env), sig, tfEnc(prefix + parts[0]))) return null;
+  try { body = JSON.parse(new TextDecoder().decode(unb64u(parts[0]))); } catch (e) { return null; }
+  return body && typeof body === 'object' ? body : null;
+}
+/** 验通行证：回 { ok, sub } 或 { why: 'format' | 'sig' | 'expired' | 'used' } */
+async function tfPassCheck(env, t) {
+  if (!t || String(t).split('.').length !== 2) return { why: 'format' };
+  const o = await tfOpen(env, String(t), '');
+  if (!o) return { why: 'sig' };
+  const now = Date.now(), exp = Number(o.exp);
+  if (!Number.isFinite(exp) || exp <= now) return { why: 'expired' };
+  if (exp - now > TF_PASS_MS + 60000) return { why: 'format' };          // 有效期超过 5 分钟的不认
+  const n = String(o.n || '');
+  if (!/^[A-Za-z0-9_-]{8,128}$/.test(n)) return { why: 'format' };
+  if (env.CFG) {
+    /* KV 读写出错（偶发）不拦人：退回只靠 5 分钟过期 */
+    try {
+      if (await env.CFG.get('tf:n:' + n)) return { why: 'used' };
+      await env.CFG.put('tf:n:' + n, '1', { expirationTtl: 600 });
+    } catch (e) {}
+  }
+  return { ok: 1, sub: String(o.sub || '').slice(0, 128) };
+}
+/** 会话 cookie 对不对、过没过期：对就回 { sub, exp }，不对回 null */
+async function tfSession(request, env) {
+  if (!env.LINK_KEY) return null;
+  const ck = request.headers.get('cookie') || '';
+  const m = ck.match(/(?:^|;\s*)tf_s=([A-Za-z0-9_.-]+)/);
+  if (!m) return null;
+  const o = await tfOpen(env, m[1], 'sess.');
+  if (!o || o.k !== 's' || !(Number(o.exp) > Date.now())) return null;
+  return { sub: String(o.sub || ''), exp: Number(o.exp) };
+}
+async function tfAuth(request, env, url) {
+  if (!env.LINK_KEY) return tfLock(env, 'off');
+  const v = await tfPassCheck(env, url.searchParams.get('t') || '');
+  if (!v.ok) return tfLock(env, 'bad', v.why);
+  const head = b64u(tfEnc(JSON.stringify({ exp: Date.now() + TF_SESS_MS, sub: v.sub, k: 's' })));
+  const val = head + '.' + await tfSign(env, 'sess.' + head);
+  return new Response(null, { status: 302, headers: {
+    location: '/', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
+    'set-cookie': TF_SESS + '=' + val + '; Path=/; Max-Age=' + (TF_SESS_MS / 1000) + '; HttpOnly; Secure; SameSite=Strict' } });
+}
+/** 没登录 / 链接用不了 / 已退出：一页说清楚怎么办 */
+function tfLock(env, kind, why) {
+  const T = {
+    need: ['请从账户控制台打开', '传输面板要先登录。打开账户控制台，进入「服务 › 传输」，点「打开原面板」。', 401],
+    bad: [why === 'expired' ? '链接已过期' : why === 'used' ? '链接已经用过了' : '链接不对',
+          '打开面板的链接 5 分钟内有效，只能用一次。回到账户控制台，再点一次「打开原面板」。', 403],
+    out: ['已退出', '要再用面板，从账户控制台打开。', 200],
+    off: ['面板登录还没开', '这个传输 Worker 没配 LINK_KEY，没法登录。在 Cloudflare 里给它加上 LINK_KEY（和账户控制台用的同一个）。', 503]
+  }[kind] || [];
+  const html = '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
+    + '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">'
+    + '<meta name="color-scheme" content="light dark"><meta name="robots" content="noindex">'
+    + '<title>Cuven Transfer</title><link rel="icon" href="/icon-192.png"><style>'
+    + ':root{--bg:#f5f5f7;--card:#fff;--fg:#1d1d1f;--sub:#6e6e73;--ac:#0071e3}'
+    + '@media (prefers-color-scheme:dark){:root{--bg:#000;--card:#1c1c1e;--fg:#f5f5f7;--sub:#98989d;--ac:#2997ff}}'
+    + '*{box-sizing:border-box}html,body{margin:0;height:100%}'
+    + 'body{background:var(--bg);color:var(--fg);font:17px/1.47 -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Helvetica Neue",sans-serif;'
+    + '-webkit-font-smoothing:antialiased;display:flex;align-items:center;justify-content:center;padding:24px 16px}'
+    + 'main{background:var(--card);border-radius:22px;padding:40px 32px 32px;max-width:400px;width:100%;text-align:center;'
+    + 'box-shadow:0 1px 2px rgba(0,0,0,.04),0 8px 30px rgba(0,0,0,.06)}'
+    + 'img{width:64px;height:64px;border-radius:15px}'
+    + 'h1{font-size:24px;line-height:1.17;font-weight:600;letter-spacing:-.01em;margin:20px 0 10px}'
+    + 'p{color:var(--sub);margin:0 0 28px}'
+    + 'a{display:inline-block;background:var(--ac);color:#fff;text-decoration:none;font-weight:500;border-radius:980px;padding:11px 22px}'
+    + 'a:active{opacity:.8}</style></head><body><main><img src="/icon-192.png" alt="">'
+    + '<h1>' + T[0] + '</h1><p>' + T[1] + '</p>'
+    + '<a href="https://security.cuven.us/">打开账户控制台</a></main></body></html>';
+  const h = { 'content-type': 'text/html;charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
+              'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY' };
+  if (why) h['x-cuven-auth'] = why;
+  if (kind === 'out') h['set-cookie'] = TF_SESS + '=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict';
+  return new Response(html, { status: T[2] || 401, headers: h });
+}
+
+/* [913] 最近的错误：这个 isolate 记 8 条；绑了 KV 就最多 5 分钟写一次 tf:err（存 7 天），
+   /api/link/ping 把两边合起来回最近 5 条 —— 控制台、请求添加一看就知道最近哪里不对 */
+const TF_ERRS = [];
+let TF_ERR_PUT = 0;
+async function tfNote(env, path, status, error) {
+  TF_ERRS.unshift({ at: Date.now(), path: String(path || '').slice(0, 60), status: status || 0, error: String(error || '').slice(0, 200) });
+  if (TF_ERRS.length > 8) TF_ERRS.length = 8;
+  if (!env || !env.CFG || Date.now() - TF_ERR_PUT < 300000) return;
+  TF_ERR_PUT = Date.now();
+  try {
+    const prev = JSON.parse(await env.CFG.get('tf:err') || '[]');
+    await env.CFG.put('tf:err', JSON.stringify(tfMergeErr(TF_ERRS, Array.isArray(prev) ? prev : []).slice(0, 8)), { expirationTtl: 604800 });
+  } catch (e) {}
+}
+function tfMergeErr(a, b) {
+  const seen = new Set(), out = [];
+  for (const e of [...a, ...b]) {
+    if (!e || typeof e !== 'object') continue;
+    const k = e.at + '|' + e.path;
+    if (!seen.has(k)) { seen.add(k); out.push(e); }
+  }
+  return out.sort((x, y) => (y.at || 0) - (x.at || 0));
+}
+async function tfErrors(env) {
+  let kv = [];
+  if (env.CFG) { try { const v = JSON.parse(await env.CFG.get('tf:err') || '[]'); if (Array.isArray(v)) kv = v; } catch (e) {} }
+  return tfMergeErr(TF_ERRS, kv).slice(0, 5);
+}
+
 /* [911] rclone 回 5xx 时，哪些消息算「后端暂时不行」（回 502，算 VPS / 网盘抖了）。只认整词和带前缀的状态码：
    光秃秃的 429 / 503 / EOF / tls 会撞上文件名、路径里的数字和字母 */
 const LINK_TRANSIENT = /\b(timeout|timed out|deadline exceeded|connection (reset|refused)|unexpected EOF|broken pipe|no such host|TLS handshake|too_many_requests|too_many_write_operations|too many requests|rate.?limit(ed|_exceeded|exceeded)?|service unavailable|bad gateway|gateway timeout|internal server error|temporar(y|ily)|try again)\b|\b(HTTP|status|error)[ :]*(429|50[0234])\b/i;
 
 /** 服务端自己调 rclone rc：同样的 host / 端口护栏，自己的接口白名单，异步作业不占边缘的超时 */
-async function linkRc(env, path, payload, ms) {
+async function linkRc(env, path, payload, ms, again) {
   const c = linkCfg(env);
   if (!LINK_RC.has(path)) return { ok: false, status: 400, error: '不允许的接口: ' + path };
   if (!/^[a-zA-Z0-9.\-]{1,253}$/.test(c.host) || isBlockedHost(c.host)) return { ok: false, status: 500, error: 'VPS_HOST 不对' };
   if (!ALLOWED_PORTS.has(c.port)) return { ok: false, status: 500, error: 'VPS_PORT 必须是 80/8080/8880/2052/2082/2086/2095 之一' };
   if (!c.pass) return { ok: false, status: 500, error: '还没配 VPS_PASS（rclone rcd 的密码）' };
   const alt = c.alt && /^[a-zA-Z0-9.\-]{1,253}$/.test(c.alt) && !isBlockedHost(c.alt) ? c.alt : '';
+  const t0 = Date.now();
   const x = await vpsFetch({ hosts: [c.host, alt], port: c.port, path: path, timeout: ms || 25000,
                              auth: 'Basic ' + btoa(c.user + ':' + c.pass), body: JSON.stringify(payload || {}) });
+  const took = Date.now() - t0;
+  const bad = async (o) => { await tfNote(env, path, o.status, o.error); return Object.assign(o, { ms: took, via: x.host, retried: x.attempts - 1 }); };
   if (x.thrown) {
-    if (x.timedOut) return { ok: false, status: 504, error: 'VPS 响应超时' };
-    return { ok: false, status: 502, error: '连不上 VPS（' + (x.thrown && x.thrown.message || x.thrown) + '）' + (x.attempts > 1 ? '，已重试 ' + (x.attempts - 1) + ' 次' : '') };
+    if (x.timedOut) return bad({ ok: false, status: 504, error: 'VPS 响应超时' });
+    return bad({ ok: false, status: 502, error: '连不上 VPS（' + (x.thrown && x.thrown.message || x.thrown) + '）' + (x.attempts > 1 ? '，已重试 ' + (x.attempts - 1) + ' 次' : '') });
   }
   const r = x.r, text = x.text;
   let data = null; try { data = JSON.parse(text); } catch (e) {}
-  if (r.status === 401) return { ok: false, status: 502, error: 'VPS 认证失败（VPS_USER / VPS_PASS 不对）' };
+  if (r.status === 401) {
+    /* [913] 密码刚在控制台改过、这个 isolate 还拿着 30 秒内的旧设置：重读一次，账号密码变了就再试一次 */
+    if (!again) {
+      await tfCfgLoad(env, true);
+      const n = linkCfg(env);
+      if (n.pass !== c.pass || n.user !== c.user) return linkRc(env, path, payload, ms, true);
+    }
+    return bad({ ok: false, status: 502, error: 'VPS 认证失败（rclone 的用户名 / 密码和传输设置里的不一样）' });
+  }
   /* rclone 自己回的错（JSON 里有 error，比如 job not found / directory not found）是 4xx 语义：不是 VPS 坏了。
      [911] 但 rclone 的 rc 只有「没找到」回 404、参数不对回 400，后端出的事（PikPak / Dropbox 超时、限流、5xx、
      token 刷不下来）一律 HTTP 500 + JSON error —— 以前这些也回 422，请求添加当成逻辑错误：熔断永远不开，
@@ -13756,11 +13965,12 @@ async function linkRc(env, path, payload, ms) {
   if (!r.ok) {
     const msg = (data && data.error) || '';
     const transient = !!msg && r.status >= 500 && LINK_TRANSIENT.test(msg);
-    return { ok: false, status: msg ? (transient ? 502 : 422) : 502, rc: !!msg, rcStatus: r.status,
-             error: msg || edgeErr(r.status, text, x.attempts - 1), data: data };
+    const o = { ok: false, status: msg ? (transient ? 502 : 422) : 502, rc: !!msg, rcStatus: r.status,
+                error: msg || edgeErr(r.status, text, x.attempts - 1), data: data };
+    return o.status === 422 ? o : bad(o);
   }
   /* [910] rcid：rclone 1.62 起同步调用也占一个作业号，放在 X-Rclone-Jobid 里（批量传输找作业时跳过自己这几次调用） */
-  return { ok: true, status: 200, data: data || {}, retried: x.attempts - 1,
+  return { ok: true, status: 200, data: data || {}, retried: x.attempts - 1, ms: took, via: x.host,
            rcid: parseInt(r.headers && r.headers.get('x-rclone-jobid'), 10) || 0 };
 }
 
@@ -14112,8 +14322,13 @@ async function linkApi(request, env, p) {
     }
     if (p === '/api/link/ping') {
       const r = await linkRc(env, 'core/version', {}, 15000);
+      /* [913] 健康信息：ms = 这一次连 rclone 用了多久（含重试），retried = 重试了几次，via = 哪个入口答的，
+         errors = 最近的错误（这个 isolate 记的 + KV 里存的，新的在前，最多 5 条），pass = 设没设密码，login = 面板登录开没开 */
+      const h = { core: VER, build: BUILD, ms: r.ms, retried: r.retried || 0, via: r.via || '',
+                  errors: await tfErrors(env), pass: !!c.pass, store: !!env.CFG, login: 1 };
       /* [910] caps：请求添加据此决定走不走批量 / 剧集区（909 不认识的接口回 400「item 不对」，不是 404） */
-      return r.ok ? json({ ok: 1, version: (r.data || {}).version || '', core: VER, caps: ['sub', 'batch'], tv: c.tv }) : fail(r);
+      return r.ok ? json(Object.assign({ ok: 1, version: (r.data || {}).version || '', caps: ['sub', 'batch'], tv: c.tv }, h))
+                  : json(Object.assign({ ok: 0, error: r.error || '出错了' }, h), r.status || 502);
     }
 
     if (p === '/api/link/organize' || p === '/api/link/check' || p === '/api/link/rename') {
