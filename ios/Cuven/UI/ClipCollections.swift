@@ -22,7 +22,7 @@ enum ClipCollection: String, CaseIterable, Identifiable, Hashable, Sendable {
 
     var title: String {
         switch self {
-        case .series: return "电视剧"
+        case .series: return "剧集"   // 全 App 同一个说法（不写「电视剧」）
         case .anime: return "动漫"
         case .movies: return "电影"
         case .documentary: return "纪录片"
@@ -484,6 +484,15 @@ struct ClipFeedView: View {
                     Color.black.ignoresSafeArea()
                     feed(column: column, insets: ins)
                     controls(column: column, insets: ins)
+                    // iPad 接着键盘：空格暂停 / 接着放正对着的那段预告片（和轻点画面一样）。看不见的一颗钮，只挂快捷键
+                    Button("暂停或播放") {
+                        guard trailer.loaded else { return }
+                        withAnimation(.snappy(duration: 0.25)) { trailer.togglePause() }
+                    }
+                    .keyboardShortcut(.space, modifiers: [])
+                    .opacity(0)
+                    .frame(width: 0, height: 0)
+                    .accessibilityHidden(true)
                 }
             }
             .toolbar(.hidden, for: .navigationBar)
@@ -569,6 +578,8 @@ struct ClipFeedView: View {
         }
         .buttonStyle(.plain)
         .glassEffect(.regular.interactive(), in: Circle())
+        // iPad 接着键盘：Esc 关掉这一层（和系统的全屏弹层一样）
+        .keyboardShortcut(.cancelAction)
         .accessibilityLabel("关闭")
         .accessibilityIdentifier("clip-feed-close")
     }
@@ -711,6 +722,11 @@ struct ClipFeedPage: View {
             LogoImage(url: model.clipLogo(entry), height: 64, alignment: .center, fallback: title,
                       maxWidth: min(320, width * 0.7))
                 .accessibilityLabel(title)
+                // 轻点画面暂停 / 接着放只有手势，旁白用户触发不了：挂在片名上一个「暂停」「播放」操作（向上 / 向下轻扫选）
+                .accessibilityAction(named: trailer.paused ? "播放" : "暂停") {
+                    guard playing, trailer.loaded else { return }
+                    trailer.togglePause()
+                }
             HStack(spacing: 8) {
                 Image(systemName: isSeries ? "tv" : "film")
                     .font(.footnote.weight(.semibold))

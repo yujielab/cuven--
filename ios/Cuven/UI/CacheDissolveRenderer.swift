@@ -585,7 +585,7 @@ struct CacheDissolveCanvas: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> MTKView {
-        let v = MTKView()
+        let v = CacheDissolveMTKView()
         v.colorPixelFormat = .bgra8Unorm
         v.framebufferOnly = true
         // ProMotion（iPad Pro、iPhone Pro）上 120 帧：粒子和拖尾都按真实时间走（dt），帧多了只是更顺，不会变快、拖尾也不会变长变亮；旧机型照旧 60
@@ -611,5 +611,15 @@ struct CacheDissolveCanvas: UIViewRepresentable {
         v.isPaused = true
         v.delegate = nil
         coordinator.renderer = nil
+    }
+}
+
+/// 放进窗口以后按它所在的那块屏重设倍率和帧率：iPhone Duo 折起 / 展开、接外接屏时 UIScreen.main 不一定是这块屏
+private final class CacheDissolveMTKView: MTKView {
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard let screen = window?.windowScene?.screen else { return }
+        preferredFramesPerSecond = Compat.legacyDevice ? 60 : min(120, max(60, screen.maximumFramesPerSecond))
+        contentScaleFactor = min(screen.scale, 2)
     }
 }

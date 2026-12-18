@@ -36,6 +36,8 @@ final class CatalogArt {
     @ObservationIgnored private var batchOffUntil: Date?
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private var loaded = false
+    /// 本机那一份读完了（读之前排进来的先攒着，读完再问：本机有的就不用问了）
+    @ObservationIgnored private var diskReady = false
 
     private static let ttl: Double = 30 * 86_400
     /// 半份过多久再问（TMDB 那一下抖动一般早过去了；不必每次卡片出现都问）
@@ -47,7 +49,7 @@ final class CatalogArt {
         return d.appendingPathComponent("catalog-art.v1.json")
     }
 
-    /// 第一次用到时（「全部影片」打开）把本机存的读进来：不在画卡的时候改状态
+    /// 第一次用到时（「全部影片」打开）把本机存的读进来：在后台读、解（最多 3000 部，以前在主线程上读，打开时顿一下），读完再合进来
     private init() { loadIfNeeded() }
 
     static func key(_ item: CatalogItem) -> String { (item.src == "tv" ? "tv" : "movie") + ":" + String(item.id) }
@@ -83,6 +85,11 @@ final class CatalogArt {
         let batch = pending
         pending = [:]
         guard !batch.isEmpty else { return }
+        // 本机那一份还没读完：先放回去，读完再问（loadIfNeeded 读完会再排一次）
+        guard diskReady else {
+            pending.merge(batch) { a, _ in a }
+            return
+        }
         inflight.formUnion(batch.keys)
         defer { inflight.subtract(batch.keys) }
         var left = batch
@@ -153,11 +160,30 @@ final class CatalogArt {
     private func loadIfNeeded() {
         guard !loaded else { return }
         loaded = true
-        guard !DemoData.enabled, let data = try? Data(contentsOf: Self.file),
-              let all = try? JSONDecoder().decode([String: Art].self, from: data) else { return }
-        let now = Date().timeIntervalSince1970
-        // 半份不该在文件里；老版本存的没有 checked：有字标的一定问全了，留着，没字标的分不清是「TMDB 上没有」还是半份，丢掉再问一次
-        arts = all.filter { now - $0.value.at < Self.ttl && ($0.value.checked == true || ($0.value.checked == nil && $0.value.logo != nil)) }
+        guard !DemoData.enabled else { diskReady = true; return }
+        let url = Self.file, ttl = Self.ttl
+        Task.detached(priority: .userInitiated) { [weak self] in
+            var kept: [String: Art] = [:]
+            if let data = try? Data(contentsOf: url), let all = try? JSONDecoder().decode([String: Art].self, from: data) {
+                let now = Date().timeIntervalSince1970
+                // 半份不该在文件里；老版本存的没有 checked：有字标的一定问全了，留着，没字标的分不清是「TMDB 上没有」还是半份，丢掉再问一次
+                kept = all.filter { now - $0.value.at < ttl && ($0.value.checked == true || ($0.value.checked == nil && $0.value.logo != nil)) }
+            }
+            await self?.finishLoad(kept)
+        }
+    }
+
+    /// 本机那一份读完了：合进来（读的时候已经问到的新结果优先），读之前排进来的、本机没有的再去问
+    private func finishLoad(_ kept: [String: Art]) {
+        if !kept.isEmpty {
+            var merged = kept
+            for (k, v) in arts { merged[k] = v }
+            arts = merged
+        }
+        diskReady = true
+        for (k, _) in pending where arts[k] != nil && arts[k]?.checked != false { pending.removeValue(forKey: k) }
+        guard !pending.isEmpty, flushTask == nil else { return }
+        flushTask = Task { [weak self] in await self?.flush() }
     }
 
     private func scheduleSave() {

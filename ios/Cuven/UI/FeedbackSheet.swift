@@ -15,7 +15,9 @@ final class FeedbackHost: UIHostingController<FeedbackSheet> {
         super.init(rootView: FeedbackSheet(screenshot: screenshot, onClose: {}, onShare: { _ in }))
         rootView = FeedbackSheet(screenshot: screenshot,
                                  onClose: { [weak self] in self?.dismiss(animated: true) },
-                                 onShare: { [weak self] files in self?.share(files) })
+                                 onShare: { [weak self] files in self?.share(files) },
+                                 // 提交中不让下滑关掉（UIKit 弹出来的，SwiftUI 的 interactiveDismissDisabled 管不到）
+                                 onBusy: { [weak self] busy in self?.isModalInPresentation = busy })
         modalPresentationStyle = .pageSheet
         overrideUserInterfaceStyle = .light
         if let sheet = sheetPresentationController {
@@ -45,6 +47,8 @@ struct FeedbackSheet: View {
     let onClose: () -> Void
     /// 上传不了时改用系统的分享：报告 JSON 和截图两个文件
     let onShare: ([URL]) -> Void
+    /// 正在提交：外面那个 UIKit 弹层据此不让下滑关掉
+    var onBusy: (Bool) -> Void = { _ in }
 
     @AppStorage(FeedbackCenter.shakeKey) private var shake = true
     @State private var text = ""
@@ -103,6 +107,7 @@ struct FeedbackSheet: View {
         .background(Self.page.ignoresSafeArea())
         .environment(\.colorScheme, .light)
         .interactiveDismissDisabled(phase == .sending)
+        .onChange(of: phase) { _, p in onBusy(p == .sending) }
     }
 
     /// 顶上：居中「报告问题」，右上角白色圆钮的叉
@@ -124,6 +129,10 @@ struct FeedbackSheet: View {
                         .shadow(color: Color.black.opacity(0.12), radius: 10, y: 4)
                 }
                 .buttonStyle(.plain)
+                .contentShape(.hoverEffect, Circle())
+                .hoverEffect(.highlight)
+                // 外接键盘：Esc 关闭
+                .keyboardShortcut(.cancelAction)
                 .disabled(phase == .sending)
                 .accessibilityLabel("关闭")
             }
@@ -223,6 +232,10 @@ struct FeedbackSheet: View {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .contentShape(.hoverEffect, Capsule())
+        .hoverEffect(.highlight)
+        // 外接键盘：⌘↩ 提交（描述框里回车是换行）
+        .keyboardShortcut(.return, modifiers: .command)
         .disabled(empty || phase != .editing)
     }
 

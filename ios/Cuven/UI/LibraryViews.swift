@@ -163,6 +163,8 @@ struct SearchView: View {
     @State private var query = ""
     @State private var scope: SearchScope = .all
     @Namespace private var scopeNS
+    /// 搜索框有没有光标：iPad 接着键盘按 ⌘F（或 ⌘4）切到这一页时直接放进去，接着就能打字（AppNav）
+    @FocusState private var searchFocused: Bool
 
     var body: some View {
         ZoomStack {
@@ -179,11 +181,16 @@ struct SearchView: View {
                               scope: $scope, scopeNS: scopeNS)
                     .searchable(text: $query, placement: sideBars ? .navigationBarDrawer(displayMode: .always) : .automatic,
                                 prompt: "电影、剧集、年份")
+                    .searchFocused($searchFocused)
             }
             .background(Theme.bg)
             .navigationTitle("搜索")
             // C13：顶层页用大标题，往上滚收成小标题
             .navigationBarTitleDisplayMode(.large)
+        }
+        // 键盘快捷键切到搜索（⌘F「查找影片」、⌘4）：光标直接放进搜索框，和系统 App 的 ⌘F 一样
+        .onChange(of: AppNav.shared.serial) { _, _ in
+            if AppNav.shared.wanted == .search { searchFocused = true }
         }
         // 详情页演员弹层「在资料库中搜索」：把名字填进搜索框
         .onChange(of: model.searchRequest, initial: true) { _, q in
@@ -229,7 +236,12 @@ private struct SearchContent: View {
     /// 没输入：文件夹（片库根下一级，有才有）和最近入库的 12 部（每行 3 / 4 / 6 张都正好排满）
     @ViewBuilder private func landing(_ metrics: DSMetrics) -> some View {
         let recent = Array(model.movies.sorted { $0.addedKey > $1.addedKey }.prefix(12))
-        if recent.isEmpty && model.folders.isEmpty {
+        if recent.isEmpty && model.folders.isEmpty && model.series.isEmpty
+            && (model.phase == .loading || model.phase == .idle) {
+            // 片库还在载入（冷启动直接到搜索）：先出「最新加入」那一面网格的占位，到了淡成真海报（HIG Loading）
+            SearchSkeletonGrid(metrics: metrics)
+                .padding(.top, metrics.pageTop)
+        } else if recent.isEmpty && model.folders.isEmpty {
             // F88：空的时候告诉人下一步
             ContentUnavailableView("搜索电影、剧集", systemImage: "magnifyingglass",
                                    description: Text("输入片名或年份。"))
@@ -329,6 +341,9 @@ private struct SearchContent: View {
                         .background { scopeChipFill(on) }
                         .frame(minHeight: 44)
                         .contentShape(Capsule())
+                        // iPad 指针停在上面：胶囊形的高亮（不是整个矩形）
+                        .contentShape(.hoverEffect, Capsule())
+                        .hoverEffect(.highlight)
                 }
                 .buttonStyle(PressableStyle(scale: 0.94))
                 .accessibilityAddTraits(on ? .isSelected : [])
@@ -361,7 +376,7 @@ private struct SearchContent: View {
     @ViewBuilder private func allResults(_ q: String, movies: [Video], shows: [Series], seriesFirst: Bool, _ metrics: DSMetrics) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             // 不写「N 个结果」（用户要求全局去掉影片计数）
-            Text("“\(q)”的搜索结果")
+            Text("「\(q)」的搜索结果")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, metrics.margin)
@@ -432,6 +447,41 @@ private struct SearchContent: View {
     }
 }
 
+/// 搜索页没输入、片库还在载入时的占位：和「最新加入」网格同样的列数、卡宽、行距，排两行；占位只念一句「正在载入」
+private struct SearchSkeletonGrid: View {
+    let metrics: DSMetrics
+
+    var body: some View {
+        let n = metrics.gridColumns()
+        let w = max(40, metrics.gridCardWidth())
+        let shape = RoundedRectangle(cornerRadius: DSRadius.card(w), style: .continuous)
+        LazyVGrid(columns: Array(repeating: GridItem(.fixed(w), spacing: metrics.gutter, alignment: .top), count: n),
+                  alignment: .leading, spacing: metrics.gridRowGap) {
+            ForEach(0..<(n * 2), id: \.self) { _ in
+                shape.fill(DSFill.placeholder)
+                    .frame(width: w, height: (w * 1.5).rounded())
+                    .overlay(shape.strokeBorder(DSFill.hairline, lineWidth: 1))
+            }
+        }
+        .padding(.horizontal, metrics.margin)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("正在载入")
+    }
+}
+
+/// 搜索结果那一行的长按菜单：电影挂电影的，剧集挂剧集的
+private struct SearchRowMenu: ViewModifier {
+    let entry: HomeEntry
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        switch entry {
+        case .movie(let v): content.movieMenu(v)
+        case .series(let s): content.seriesMenu(s)
+        }
+    }
+}
+
 /// 列表里的一行：缩略图（电影竖海报 70 宽、剧集 16:9 横图）→ 片名（Headline）和一行灰字「电影 · 动作 · 2026 年」→ 右边「•••」菜单。
 /// 整行点了进详情（从缩略图上放大出来），「•••」单独一颗、点按区 44（F74）；行间一道细线，从字的左边线开始（C51）
 struct SearchResultRow: View {
@@ -464,6 +514,8 @@ struct SearchResultRow: View {
                     .contentShape(Rectangle())
                 }
                 .accessibilityIdentifier(isMovie ? "search-row-movie" : "search-row-series")
+                // 长按（iPad 上右键）整行也是同一份「播放 / 想看」菜单：和网格里的卡一样，不必瞄准右边那颗「•••」
+                .modifier(SearchRowMenu(entry: entry))
                 Menu {
                     switch entry {
                     case .movie(let v): MovieMenuItems(video: v)

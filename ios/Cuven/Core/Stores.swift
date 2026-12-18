@@ -344,6 +344,19 @@ struct FolderCache: Codable {
     var folders: [LibraryFolder]
 }
 
+/// 启动时并行读本地缓存的结果：每一格只由一条线程写一次，写完（concurrentPerform 返回）才在主线程上读
+private final class RestoreSlots: @unchecked Sendable {
+    var videos: [Video]?
+    var metas: [String: Meta]?
+    var hidden: [String]?
+    var series: [Series]?
+    var seriesMetas: [String: Meta]?
+    var heroes: [Hero]?
+    var folders: FolderCache?
+    var atvArt: AtvArtCache?
+    var trailers: TrailerIndex?
+}
+
 /// 资料库要的：每部电影有没有 Apple TV 预告片（和详情页同一次查询），查过的时间也记下来，第二次打开直接知道
 struct TrailerIndex: Codable {
     var known: [String: Bool] = [:]
@@ -443,17 +456,32 @@ final class AppModel {
 
     private func restore() {
         let t0 = Date()
-        if let v = DiskCache.load([Video].self, "library.json") { videos = v }
-        if let m = DiskCache.load([String: Meta].self, "metas.json") { metas = m }
-        if let h = DiskCache.load([String].self, "hidden.json") { hidden = Set(h) }
-        if let s = DiskCache.load([Series].self, "series.json") { series = s }
-        if let sm = DiskCache.load([String: Meta].self, "series-metas.json") { seriesMetas = sm }
-        if let he = DiskCache.load([Hero].self, "heroes.json") { heroes = he }
-        if let f = DiskCache.load(FolderCache.self, "folders.json") { folders = f.folders; libraryRoot = f.root }
-        if let a = DiskCache.load(AtvArtCache.self, "atv-art.json") {
+        // 九个文件同时读、同时解（启动时第一帧在等这里：以前一个接一个，花的是加起来的时间，现在是最慢那一个的）
+        let r = RestoreSlots()
+        DispatchQueue.concurrentPerform(iterations: 9) { i in
+            switch i {
+            case 0: r.videos = DiskCache.load([Video].self, "library.json")
+            case 1: r.metas = DiskCache.load([String: Meta].self, "metas.json")
+            case 2: r.hidden = DiskCache.load([String].self, "hidden.json")
+            case 3: r.series = DiskCache.load([Series].self, "series.json")
+            case 4: r.seriesMetas = DiskCache.load([String: Meta].self, "series-metas.json")
+            case 5: r.heroes = DiskCache.load([Hero].self, "heroes.json")
+            case 6: r.folders = DiskCache.load(FolderCache.self, "folders.json")
+            case 7: r.atvArt = DiskCache.load(AtvArtCache.self, "atv-art.json")
+            default: r.trailers = DiskCache.load(TrailerIndex.self, "trailer-index.json")
+            }
+        }
+        if let v = r.videos { videos = v }
+        if let m = r.metas { metas = m }
+        if let h = r.hidden { hidden = Set(h) }
+        if let s = r.series { series = s }
+        if let sm = r.seriesMetas { seriesMetas = sm }
+        if let he = r.heroes { heroes = he }
+        if let f = r.folders { folders = f.folders; libraryRoot = f.root }
+        if let a = r.atvArt {
             atvArtIndex = a.items; atvArtStamps = a.stamps; atvArtMisses = a.misses
         }
-        if let t = DiskCache.load(TrailerIndex.self, "trailer-index.json") {
+        if let t = r.trailers {
             trailerKnown = t.known; trailerStamps = t.stamps
         }
         metaReady = !metas.isEmpty
@@ -483,8 +511,9 @@ final class AppModel {
             DiskCache.save(FolderCache(root: libraryRoot, folders: lib.folders), "folders.json")
             metaRound = 0
             await loadMetas()
-            // 片名、年份齐了再挑头图（要按英文名去 Apple TV 查无字背景和字标）
-            await resolveHeroes()
+            // 片名、年份齐了再挑头图（要按英文名去 Apple TV 查无字背景和字标）。放到后台：挑头图要一部部去问 Apple TV，
+            // 「立即播放」刚发行的片子、下拉刷新都在等这个函数返回，不该等头图
+            Task { await self.resolveHeroes() }
             // 资料库：后台查哪些电影有预告片（只放有的）
             Task { await self.scanTrailers() }
             // 再去 Apple TV 对全片库的画面：放到后台，不让下拉刷新等它（一轮可能要一两分钟）
@@ -520,6 +549,28 @@ final class AppModel {
     }
 
     @ObservationIgnored private var onlineRetry: Task<Void, Never>?
+
+    /// 查预告片、对 Apple TV 素材时网断了停下：系统报「断了又连上」以后自己接着来（不用等下一次下拉刷新）。
+    /// 三秒看一眼，最多看 20 分钟；同时只有一个在等
+    private func resumeWhenReconnected() {
+        guard reconnectWait == nil, !DemoData.enabled else { return }
+        let start = NetworkAuto.shared.reconnectCount
+        reconnectWait = Task { [weak self] in
+            for _ in 0..<400 {
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                guard !Task.isCancelled else { return }
+                guard NetworkAuto.shared.reconnectCount != start else { continue }
+                guard let self else { return }
+                self.reconnectWait = nil
+                if self.trailerScanFailed { Task { await self.scanTrailers() } }
+                Task { await self.loadAtvArt() }
+                return
+            }
+            self?.reconnectWait = nil
+        }
+    }
+
+    @ObservationIgnored private var reconnectWait: Task<Void, Never>?
 
     /// 片库第一次拿到真数据时算一回「新」（网页版 renderHome 之后的 Notify.mount）：
     /// 入库时间（added，没有就 modified）晚于上次记下的水位的算新；第一次打开整个库都比 0 新——那不叫新片，叫片库，
@@ -566,12 +617,20 @@ final class AppModel {
         DiskCache.save(Array(hidden), "hidden.json")
         Perf.log("metas saved in \(Perf.ms(since: t2)) ms")
         let left = videos.contains { metas[$0.name] == nil && !hidden.contains($0.name) }
-        if left && metaRound < 3 {
+        if left && metaRound < 3 && !metaRetryPending {
             metaRound += 1
-            try? await Task.sleep(nanoseconds: 8_000_000_000)
-            await loadMetas()
+            // 没回答的过 8 秒再问：在后台等，不让调用的地方（下拉刷新、「立即播放」刚发行的片子）跟着多等 8 秒、三轮就是半分钟
+            metaRetryPending = true
+            Task {
+                try? await Task.sleep(nanoseconds: 8_000_000_000)
+                self.metaRetryPending = false
+                await self.loadMetas()
+            }
         }
     }
+
+    /// 已经排好一轮「过 8 秒再问」：不再另排
+    @ObservationIgnored private var metaRetryPending = false
 
     /// 一批结果改在副本上、最后各写回一次：观察者只收到一次变更，也不会每改一条就把整张表复制一遍
     private func apply(_ results: [[String: Meta?]]) {
@@ -914,7 +973,23 @@ final class AppModel {
         return FileName.year(v.name)
     }
 
-    func video(path: String) -> Video? { videos.first { $0.path == path } }
+    /// 按路径找一部：主页「想看」「继续观看」每次重画都要对片库找一遍，以前每次都从头翻几千部。
+    /// 按路径建一张索引，片库换了才重建（没换时两份共用一块存储，比一下是 O(1)）；同一路径有几项时和以前一样取第一项
+    func video(path: String) -> Video? {
+        let list = videos
+        if list != indexedVideos {
+            var idx: [String: Int] = [:]
+            idx.reserveCapacity(list.count)
+            for (i, v) in list.enumerated() where idx[v.path] == nil { idx[v.path] = i }
+            pathIndex = idx
+            indexedVideos = list
+        }
+        guard let i = pathIndex[path], i < list.count else { return nil }
+        return list[i]
+    }
+
+    @ObservationIgnored private var indexedVideos: [Video] = []
+    @ObservationIgnored private var pathIndex: [String: Int] = [:]
 
     /// 分享来的链接（cuven://movie/…）：找到这一部就推进它的详情页；片库还没载入就先记着
     func openLink(_ url: URL) {
@@ -1112,15 +1187,21 @@ final class AppModel {
     /// 第一轮还在查的时候，还没查到的那一部后面先不放——查到了再往后接，不会插进已经滑过的位置；
     /// 一轮查完以后，这次没问成的先跳过（下次再问）
     var showcaseMovies: [Video] {
+        let order = showcaseOrder, known = trailerKnown, done = trailerScanDone
+        // 探索每次重画都要读一遍（exploreMovies 先算它才看自己的缓存）：片库、预告片索引、查没查完都没变就给上次的
+        if let c = showcaseMoviesCache, c.version == showcaseOrderVersion, c.done == done, c.known == known { return c.list }
         var out: [Video] = []
-        for v in showcaseOrder {
-            guard let has = trailerKnown[v.path] else {
-                if trailerScanDone { continue } else { break }
+        for v in order {
+            guard let has = known[v.path] else {
+                if done { continue } else { break }
             }
             if has { out.append(v) }
         }
+        showcaseMoviesCache = (showcaseOrderVersion, done, known, out)
         return out
     }
+
+    @ObservationIgnored private var showcaseMoviesCache: (version: Int, done: Bool, known: [String: Bool], list: [Video])?
 
     // MARK: 探索（标签栏第二格，以前叫「资料库」）的顺序
 
@@ -1214,6 +1295,7 @@ final class AppModel {
         // 被取消的（App 退出这一轮）不算出错，也不算查完
         if Task.isCancelled { return }
         trailerScanFailed = streak >= 8
+        if trailerScanFailed { resumeWhenReconnected() }
         trailerScanDone = true
         Perf.log("trailers: \(trailerKnown.values.filter { $0 }.count) of \(trailerKnown.count) movies have one")
     }
@@ -1330,7 +1412,8 @@ final class AppModel {
                 Perf.log("atv-art: endpoint not deployed, TMDB art only")
                 break
             } catch {
-                break      // 网络断了：下次刷新再接着问
+                resumeWhenReconnected()
+                break      // 网络断了：网回来了（或者下次刷新）再接着问
             }
             let pending = Set(resp.pending)
             let stamp = Date().timeIntervalSince1970
@@ -1419,6 +1502,10 @@ final class AppModel {
 
     /// 主页「精选电影」：评分高的在前（同分的新上映在前、再按入库），只要做得成精选卡的、评分 6 分以上的
     func featuredMovies(limit: Int = .max) -> [Video] {
+        memoized("featured-\(limit)", art: true) { computeFeaturedMovies(limit: limit) }
+    }
+
+    private func computeFeaturedMovies(limit: Int) -> [Video] {
         var list: [(video: Video, rating: Double, release: String)] = []
         for v in movies {
             guard let r = meta(v)?.rating, r >= 6, featuredReady(v) else { continue }
@@ -1550,6 +1637,10 @@ final class AppModel {
     /// 主页最底下那两排横着走的 16:9 卡（用户要求照 Apple TV+ 那一页的结尾：横版、带片名字标）：最新入库的电影，
     /// Apple 带片名排版的 16:9 成品图优先（字标印在图上，排得最好看）；没有就用无字背景 + 字标；两样都没有的不放。最多 limit 张
     func finaleTiles(limit: Int = 24) -> [FinaleTile] {
+        memoized("finale-\(limit)", art: true) { computeFinaleTiles(limit: limit) }
+    }
+
+    private func computeFinaleTiles(limit: Int) -> [FinaleTile] {
         var out: [FinaleTile] = []
         for v in movies {
             let a = appleArt(v), m = meta(v)
@@ -1567,6 +1658,10 @@ final class AppModel {
 
     /// 主页「精选剧集」：评分 6 分以上、有海报也有剧照的剧，评分高的在前（同分的新的在前）；同一部剧的几季只出一次
     func featuredSeries(limit: Int = .max) -> [Series] {
+        memoized("featured-series-\(limit)") { computeFeaturedSeries(limit: limit) }
+    }
+
+    private func computeFeaturedSeries(limit: Int) -> [Series] {
         var list: [(series: Series, rating: Double, year: String)] = []
         for s in series {
             let m = seriesMetas[s.path]
@@ -1655,6 +1750,10 @@ final class AppModel {
 
     /// 片库里的类型（电影 + 剧集都算），片子多的在前：搜索页「浏览」的格子
     var genres: [(name: String, count: Int)] {
+        memoized("genres") { computeGenres() }
+    }
+
+    private func computeGenres() -> [(name: String, count: Int)] {
         var n: [String: Int] = [:]
         for v in movies { for g in meta(v)?.genres ?? [] { n[g, default: 0] += 1 } }
         for s in series { for g in seriesMetas[s.path]?.genres ?? [] { n[g, default: 0] += 1 } }
@@ -1730,7 +1829,7 @@ final class AppModel {
     }
 
     /// 全部剧集，一部一张卡（剧集表的顺序：最新入库的在前）
-    var uniqueSeries: [Series] { uniqueShows(series) }
+    var uniqueSeries: [Series] { memoized("unique-series") { uniqueShows(series) } }
 
     // MARK: 主页的分区：今年、去年的电影和剧集，然后四个大类
 
@@ -1743,6 +1842,10 @@ final class AppModel {
     /// 某一年的电影和剧集，最新入库的在前（主页「2026」「2025」两排，年份页一样的顺序）。
     /// 剧集先挑能上卡的再去重：只有一份取到了 TMDB 的时候，这部剧不至于被另一份挤掉
     func homeYear(_ y: Int, limit: Int = .max) -> [HomeEntry] {
+        memoized("year-\(y)-\(limit)") { computeHomeYear(y, limit: limit) }
+    }
+
+    private func computeHomeYear(_ y: Int, limit: Int) -> [HomeEntry] {
         var out: [(key: String, entry: HomeEntry)] = movies(inYear: y).map { ($0.addedKey, .movie($0)) }
         let shows = uniqueShows(series.filter { Int($0.year ?? "") == y && seriesCardReady($0) })
         for s in shows { out.append((s.added ?? "", .series(s))) }
@@ -1753,6 +1856,10 @@ final class AppModel {
     /// 四个大类之一：电影和剧集都算。动画、动作、喜剧按类型认，新的年份在前、同一年按入库时间；严苛品质区见 premiumEntries
     func categoryEntries(_ c: HomeCategory, limit: Int = .max) -> [HomeEntry] {
         if c == .premium { return premiumEntries(limit: limit) }
+        return memoized("cat-\(c.rawValue)-\(limit)") { computeCategoryEntries(c, limit: limit) }
+    }
+
+    private func computeCategoryEntries(_ c: HomeCategory, limit: Int) -> [HomeEntry] {
         var out: [(year: Int, key: String, entry: HomeEntry)] = []
         for v in movies where c.matches(meta(v)?.genres) { out.append((year(v) ?? 0, v.addedKey, .movie(v))) }
         // 同一部剧只出一张卡（用户反馈重复影片）
@@ -1811,6 +1918,10 @@ final class AppModel {
     /// TMDB 评分 7.5 以上的电影和剧集。评分高的在前，同分规格高的在前，再按年份新的在前。
     /// 电影看这部片的所有文件（同一个 TMDB 编号的各个版本），有一个版本够格就算；卡还是平常那张（规格最高的那个版本）
     func premiumEntries(limit: Int = .max) -> [HomeEntry] {
+        memoized("premium-\(limit)") { computePremiumEntries(limit: limit) }
+    }
+
+    private func computePremiumEntries(limit: Int) -> [HomeEntry] {
         var best: [Int: Int] = [:]
         for v in videos {
             guard let id = metas[v.name]?.id else { continue }
@@ -1854,9 +1965,13 @@ final class AppModel {
         return sc
     }
 
-    func movies(inGenre g: String) -> [Video] { movies.filter { meta($0)?.genres?.contains(g) == true } }
+    func movies(inGenre g: String) -> [Video] {
+        memoized("genre-m-\(g)") { movies.filter { meta($0)?.genres?.contains(g) == true } }
+    }
     /// 同一部剧的几季 / 两份只出一张卡（用户反馈重复影片）
-    func series(inGenre g: String) -> [Series] { uniqueShows(series.filter { seriesMetas[$0.path]?.genres?.contains(g) == true }) }
+    func series(inGenre g: String) -> [Series] {
+        memoized("genre-s-\(g)") { uniqueShows(series.filter { seriesMetas[$0.path]?.genres?.contains(g) == true }) }
+    }
 
     /// 详情页「你可能还喜欢」：和这部片同类型的几部，同的类型越多越靠前，再按评分；不含它自己（同一个 TMDB 编号的别的版本也不算）
     func related(to video: Video, limit: Int = 12) -> [Video] {
@@ -1881,10 +1996,53 @@ final class AppModel {
     func movies(inYear y: Int) -> [Video] { yearGroups.first { $0.year == y }?.videos ?? [] }
 
     /// 这一年的剧集（全部影片、年份页）：同一部剧一张卡（用户反馈重复影片）
-    func seriesInYear(_ y: Int) -> [Series] { uniqueShows(series.filter { Int($0.year ?? "") == y }) }
+    func seriesInYear(_ y: Int) -> [Series] {
+        memoized("series-year-\(y)") { uniqueShows(series.filter { Int($0.year ?? "") == y }) }
+    }
+
+    // MARK: 主页几排的缓存
+
+    /// 主页、专区页每次重画都要的几排（大类、年份、精选、类型）：以前每次都把全片库扫一遍，资料一批批到的时候整个主页跟着一遍遍重扫。
+    /// 结果按「片库、资料、剧集、剧集资料（精选还看 Apple TV 素材）」缓存：这几样没变（两份共用一块存储，比一下是 O(1)）就直接给上次的，
+    /// 变了（哪怕只改了一条）整份清掉重算。照旧先把这几样读一遍：调用它的视图照样跟着它们刷新
+    private func memoized<T>(_ key: String, art: Bool = false, _ make: () -> T) -> T {
+        let v = videos, m = metas, s = series, sm = seriesMetas
+        if v != memoVideos || m != memoMetas || s != memoSeries || sm != memoSeriesMetas {
+            memo = [:]
+            memoArt = [:]
+            memoVideos = v; memoMetas = m; memoSeries = s; memoSeriesMetas = sm
+        }
+        if art {
+            let a = atvArtIndex
+            if a != memoArtIndex {
+                memoArt = [:]
+                memoArtIndex = a
+            }
+            if let hit = memoArt[key] as? T { return hit }
+            let out = make()
+            memoArt[key] = out
+            return out
+        }
+        if let hit = memo[key] as? T { return hit }
+        let out = make()
+        memo[key] = out
+        return out
+    }
+
+    @ObservationIgnored private var memo: [String: Any] = [:]
+    @ObservationIgnored private var memoArt: [String: Any] = [:]
+    @ObservationIgnored private var memoVideos: [Video] = []
+    @ObservationIgnored private var memoMetas: [String: Meta] = [:]
+    @ObservationIgnored private var memoSeries: [Series] = []
+    @ObservationIgnored private var memoSeriesMetas: [String: Meta] = [:]
+    @ObservationIgnored private var memoArtIndex: [String: AtvArt] = [:]
 
     /// 首页只出有字标的剧集（与网页版同一条规矩）；先挑有字标的再去重，同一部剧一张卡
     var homeSeries: [Series] {
+        memoized("home-series") { computeHomeSeries() }
+    }
+
+    private func computeHomeSeries() -> [Series] {
         uniqueShows(series.filter { s in
             guard let m = seriesMetas[s.path], let logo = m.logo, !logo.isEmpty else { return false }
             return m.hasArt || !(m.backdrop ?? "").isEmpty
@@ -1972,8 +2130,9 @@ final class AppModel {
             if s == 0, let y = year(v), String(y) == q { s = 40 }
             guard s > 0 else { continue }
             let sub = [year(v).map { String($0) }, m?.genres?.prefix(2).joined(separator: " · ")].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+            // 海报地址排完序、只剩前 80 条以后再算（要跑正则换尺寸；输入一个字母能命中上千部，每打一个字都算一遍会卡）
             hits.append(SearchHit(kind: .movie(v), title: title(v), subtitle: sub.isEmpty ? "电影" : sub,
-                                  image: thumbArt(v), score: s))
+                                  image: nil, score: s))
         }
         var showHits: [SearchHit] = []
         for se in series {
@@ -1991,7 +2150,12 @@ final class AppModel {
             if case .series(let s) = h.kind { return s }
             return nil
         }
-        return hits.sorted { $0.score != $1.score ? $0.score > $1.score : $0.title < $1.title }.prefix(80).map { $0 }
+        return hits.sorted { $0.score != $1.score ? $0.score > $1.score : $0.title < $1.title }.prefix(80).map { h in
+            guard case .movie(let v) = h.kind else { return h }
+            var out = h
+            out.image = thumbArt(v)
+            return out
+        }
     }
 
     /// 清除缓存：片库清单与影片信息（Caches/cuven）、接口回包（URLCache.shared）、海报和剧照（图片管线的磁盘缓存，以前漏了）。
@@ -2007,9 +2171,10 @@ final class AppModel {
         Precache.shared.verify()
     }
 
-    /// 缓存一共占了多少：和 clearCaches 清的是同三样
+    /// 缓存一共占了多少：和 clearCaches 清的是同几样
     static var cacheUsage: Int64 {
         DiskCache.size() + Int64(URLCache.shared.currentDiskUsage) + ImagePipeline.shared.diskUsage
+            + Int64(APIClient.shared.session.configuration.urlCache?.currentDiskUsage ?? 0)
     }
 }
 

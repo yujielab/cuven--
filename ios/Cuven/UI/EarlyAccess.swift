@@ -382,6 +382,8 @@ struct EarlyAccessView: View {
             .contentShape(Capsule())
         }
         .buttonStyle(EAPressStyle())
+        .contentShape(.hoverEffect, Capsule())
+        .hoverEffect(.highlight)
         .disabled(phase != .form)
         // HTML：vertical-align -.19em，胶囊底边比字的基线低 0.19em
         .alignmentGuide(.firstTextBaseline) { d in d.height * 0.83 }
@@ -872,6 +874,8 @@ private struct EACaption: View {
                     .padding(.horizontal, -10)
             }
             .buttonStyle(EAPressStyle())
+            .hoverEffect(.highlight)
+            .keyboardShortcut(.cancelAction)
             .disabled(!enabled)
             .accessibilityIdentifier("early-back")
         }

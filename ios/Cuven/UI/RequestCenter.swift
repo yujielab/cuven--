@@ -228,6 +228,9 @@ struct RequestCenterView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(PressableStyle(scale: 0.95))
+            // iPad 接了触控板 / 鼠标：指针停上去有系统的高亮（HIG Pointing devices）
+            .contentShape(.hoverEffect, RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .hoverEffect(.highlight)
             .disabled(basket.submitting)
             .accessibilityIdentifier("basket-clear")
             Spacer(minLength: 8)
@@ -249,7 +252,11 @@ struct RequestCenterView: View {
                 .contentShape(Capsule())
             }
             .buttonStyle(PressableStyle(scale: 0.95))
+            .contentShape(.hoverEffect, Capsule())
+            .hoverEffect(.highlight)
             .disabled(basket.submitting)
+            // 旁白不念中间那个「·」
+            .accessibilityLabel(basket.submitting ? "正在提交" : "确认请求 \(basket.items.count) 部")
             .accessibilityIdentifier("basket-confirm")
         }
         // 卡里的字离卡边 20（以前 16）：圆角 22 的卡里字贴着边，看着挤
@@ -281,9 +288,17 @@ struct RequestCenterView: View {
                 .padding(.vertical, 12)
                 .contentShape(Rectangle())
             }
+            // 旁白：在这一行上下滑就能「移除」，不用再找右边那颗圆
+            .accessibilityAction(named: "移除") { removeFromBasket(item) }
+            // 长按（iPad 上右键）：和右边那颗圆一样能移除
+            .contextMenu {
+                Button(role: .destructive) { removeFromBasket(item) } label: {
+                    Label("移除", systemImage: "minus.circle")
+                }
+                .disabled(basket.submitting)
+            }
             Button {
-                withAnimation(DSMotion.adapt(.smooth(duration: 0.3), reduce: reduceMotion)) { basket.remove(item) }
-                Haptics.light()
+                removeFromBasket(item)
             } label: {
                 Image(systemName: "minus.circle.fill")
                     .font(.title3)
@@ -293,6 +308,8 @@ struct RequestCenterView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .contentShape(.hoverEffect, Circle())
+            .hoverEffect(.highlight)
             .disabled(basket.submitting)
             .accessibilityLabel("从请求中心移除 \(item.title)")
             .accessibilityIdentifier("basket-remove")
@@ -303,9 +320,15 @@ struct RequestCenterView: View {
         .accessibilityIdentifier("basket-row")
     }
 
+    private func removeFromBasket(_ item: RequestBasket.Item) {
+        guard !basket.submitting else { return }
+        withAnimation(DSMotion.adapt(.smooth(duration: 0.3), reduce: reduceMotion)) { basket.remove(item) }
+        Haptics.light()
+    }
+
     private func confirmBasket() {
         guard !basket.submitting else { return }
-        Haptics.light()
+        // 按下不震：提交完按结果震一次（success / error），不叠两下（HIG Playing haptics）
         Task { @MainActor in
             do {
                 let r = try await basket.submit()
@@ -414,6 +437,8 @@ struct RequestCenterView: View {
                 .contentShape(Rectangle())
             }
             .accessibilityIdentifier("request-center-row")
+            // 已就绪的：长按（iPad 上右键）直接播放；别的行不挂菜单（空菜单也会把整行浮起来）
+            .modifier(RequestCenterPlayMenu(enabled: s.state == .done) { play(s) })
             if s.state == .done { playButton(s) }
         }
         // 和待确认那张卡一样离卡边 20，细线也跟着从 20 + 44 + 14 起
@@ -423,14 +448,7 @@ struct RequestCenterView: View {
     /// 已就绪的：半透明胶囊「播放」，直接放片库里的这部。
     /// 以前是白胶囊黑字，几部就绪时右边一列白胶囊，抢了「确认请求」那颗主操作；一行一颗的操作改成轻的（16% 白底白字，和详情页相关卡的胶囊一样：设计复查）
     private func playButton(_ s: RequestStatus) -> some View {
-        Button {
-            guard opening == nil else { return }
-            opening = s.id
-            Task { @MainActor in
-                problem = await RequestPlayback.play(s.catalogTitle, season: s.season, model: model, artwork: nil)
-                opening = nil
-            }
-        } label: {
+        Button { play(s) } label: {
             HStack(spacing: 6) {
                 // 转圈压在三角那一格上（三角只是藏起来、位置还占着）：等片库的那一会儿胶囊不变宽、「播放」两个字不挪，两样交叉淡入淡出
                 Image(systemName: "play.fill").font(.footnote.weight(.bold))
@@ -449,8 +467,20 @@ struct RequestCenterView: View {
             .contentShape(Capsule())
         }
         .buttonStyle(PressableStyle(scale: 0.94))
+        .contentShape(.hoverEffect, Capsule())
+        .hoverEffect(.highlight)
         .accessibilityLabel("播放 \(s.title)")
         .accessibilityIdentifier("request-center-play")
+    }
+
+    /// 放片库里的这部（「播放」那颗胶囊、长按菜单共用）
+    private func play(_ s: RequestStatus) {
+        guard opening == nil else { return }
+        opening = s.id
+        Task { @MainActor in
+            problem = await RequestPlayback.play(s.catalogTitle, season: s.season, model: model, artwork: nil)
+            opening = nil
+        }
     }
 
     private func statusLine(_ s: RequestStatus) -> String {
@@ -480,7 +510,7 @@ struct RequestCenterView: View {
         ContentUnavailableView {
             Label("没有请求", systemImage: "tray")
         } description: {
-            Text("搜索片库里没有的影片，打开后上滑申请添加，再回到这里确认。")
+            Text("搜索片库里没有的影片，打开后上滑请求添加，再回到这里确认。")
         } actions: {
             Button("搜索影片") { model.searchRequest = "" }
                 .buttonStyle(.bordered)
@@ -534,5 +564,21 @@ struct RequestCenterCard: View {
         [status.src == "tv" ? "剧集" : "电影",
          status.season > 0 ? "第 \(status.season) 季" : nil,
          status.year.isEmpty ? nil : status.year].compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
+/// 请求中心「已就绪」那一行的长按 / 右键菜单：只有一项「播放」；enabled 为 false 时什么都不挂
+private struct RequestCenterPlayMenu: ViewModifier {
+    let enabled: Bool
+    let action: () -> Void
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.contextMenu {
+                Button(action: action) { Label("播放", systemImage: "play.fill") }
+            }
+        } else {
+            content
+        }
     }
 }

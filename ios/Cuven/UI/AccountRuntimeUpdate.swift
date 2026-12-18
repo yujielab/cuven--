@@ -15,7 +15,7 @@ struct RuntimeUpdateRow: View {
             Haptics.light()
             Task { await updates.check() }
         } label: {
-            AccountRow(icon: "arrow.down.circle", title: "获取软件更新", subtitle: subtitle) {
+            AccountRow(icon: "arrow.triangle.2.circlepath", title: "获取软件更新", subtitle: subtitle) {
                 RuntimeUpdatePill(busy: updates.phase == .checking)
             }
         }

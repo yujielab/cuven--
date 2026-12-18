@@ -31,6 +31,14 @@ enum ImageEffect: String, Hashable, Sendable {
     case bigCard
 }
 
+/// Caches/cuven-images：图片管线那份 URLCache 的目录（建不了就是 nil：交给系统放在默认的地方）
+private func imageCacheDirectory() -> URL? {
+    guard let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return nil }
+    let d = base.appendingPathComponent("cuven-images", isDirectory: true)
+    do { try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true) } catch { return nil }
+    return d
+}
+
 /// 图片：内存缓存（NSCache）+ 磁盘缓存（URLCache）+ 按显示尺寸降采样解码 —— 一屏几十张海报也不吃内存。
 actor ImagePipeline {
     static let shared = ImagePipeline()
@@ -42,19 +50,31 @@ actor ImagePipeline {
     nonisolated(unsafe) private let heroCache = NSCache<NSString, HeroArtBox>()
     private let session: URLSession
     /// 磁盘缓存（URLSession 用的同一个）：命中的那次不算流量。URLCache 本身线程安全：账户页同步查大小、清掉
-    nonisolated(unsafe) private let diskCache: URLCache
+    private let diskCache: URLCache
 
     init() {
         memory.totalCostLimit = 160 << 20
         heroCache.countLimit = 24
         let cfg = URLSessionConfiguration.default
-        let cache = URLCache(memoryCapacity: 24 << 20, diskCapacity: 600 << 20)
+        // 自己一个目录：不写目录时几份 URLCache（这里、接口回包、URLCache.shared）都落在同一个默认的库里，容量小的那几份清理时
+        // 会把海报、剧照一起清掉，滑回来又要重新下载
+        let cache = URLCache(memoryCapacity: 24 << 20, diskCapacity: 600 << 20, directory: imageCacheDirectory())
         diskCache = cache
+        Self.dropOldDefaultCacheOnce()
         cfg.urlCache = cache
         cfg.requestCachePolicy = .returnCacheDataElseLoad
         cfg.timeoutIntervalForRequest = 30
         cfg.httpMaximumConnectionsPerHost = 6
         session = URLSession(configuration: cfg)
+    }
+
+    /// 换到自己的目录以前，图都存在系统默认的那个库里（最多 600 MB），换了以后没人再用、也没人清：只清一次。
+    /// 那个库也是 URLCache.shared 的：里面只有能重新下载的回包，清掉不丢东西
+    nonisolated private static func dropOldDefaultCacheOnce() {
+        let key = "cuven_image_cache_moved_v1"
+        guard !UserDefaults.standard.bool(forKey: key) else { return }
+        UserDefaults.standard.set(true, forKey: key)
+        DispatchQueue.global(qos: .utility).async { URLCache.shared.removeAllCachedResponses() }
     }
 
     /// 海报、剧照这些图在磁盘上占了多少（账户页「使用洞察」里的「清除缓存」）
@@ -201,7 +221,7 @@ actor ImagePipeline {
 /// 用低优先级的 GPU 队列：渐进式模糊是在 GPU 上算的，滑一排分集卡、精选卡时每张新卡都要糊一次，
 /// 以前和系统合成画面抢同一块 GPU，滑动掉帧（卡顿）；结果一模一样，只是忙的时候让画面先走
 enum ImageEffects {
-    nonisolated(unsafe) private static let context = CIContext(options: [.cacheIntermediates: false, .priorityRequestLow: true])
+    private static let context = CIContext(options: [.cacheIntermediates: false, .priorityRequestLow: true])
 
     static func apply(_ effect: ImageEffect, to image: UIImage) -> UIImage? {
         switch effect {
@@ -438,6 +458,8 @@ struct RemoteImage: View {
     private struct LoadKey: Equatable {
         let url: URL?
         let pixel: Int
+        /// 网断了又连上：取不到的那几张再取一次（已经有图的在 task 里直接返回，不重取）
+        let reconnect: Int
     }
 
     var body: some View {
@@ -453,7 +475,7 @@ struct RemoteImage: View {
             }
         }
         .onAppear { if image != nil { onLoad?() } }
-        .task(id: LoadKey(url: url, pixel: maxPixel.isFinite ? Int(maxPixel) : 0)) {
+        .task(id: LoadKey(url: url, pixel: maxPixel.isFinite ? Int(maxPixel) : 0, reconnect: NetworkAuto.shared.reconnectCount)) {
             guard let url else { image = nil; loadedURL = nil; loadedPixel = 0; return }
             guard maxPixel.isFinite, maxPixel >= Self.minPixel else { return }
             let sameURL = loadedURL == url && image != nil
@@ -508,6 +530,7 @@ struct RemoteImageChain: View {
     private struct LoadKey: Equatable {
         let urls: [URL]
         let pixel: Int
+        let reconnect: Int
     }
 
     var body: some View {
@@ -520,7 +543,7 @@ struct RemoteImageChain: View {
                     .transition(reduceMotion ? .opacity : .dsBlurFade(radius: 8))
             }
         }
-        .task(id: LoadKey(urls: urls, pixel: maxPixel.isFinite ? Int(maxPixel) : 0)) {
+        .task(id: LoadKey(urls: urls, pixel: maxPixel.isFinite ? Int(maxPixel) : 0, reconnect: NetworkAuto.shared.reconnectCount)) {
             guard maxPixel.isFinite, maxPixel >= RemoteImage.minPixel else { return }
             for url in urls {
                 // 排在它前面的都取不到，它已经在画面上了：不用再取
@@ -639,6 +662,11 @@ struct LogoImage: View {
     @State private var loadedURL: URL?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private struct LogoKey: Equatable {
+        let url: URL?
+        let reconnect: Int
+    }
+
     /// 内存里已经有这枚处理好的字标（明暗也判过了）：第一次画就直接是它
     init(url: URL?, height: CGFloat, alignment: Alignment = .center, fallback: String? = nil, maxWidth: CGFloat = .infinity) {
         self.url = url
@@ -682,20 +710,22 @@ struct LogoImage: View {
                 Color.clear.frame(height: height)
             }
         }
-        .task(id: url) {
+        // 网断了又连上：取不到的字标再取一次（取到了的在 task 里直接返回）
+        .task(id: LogoKey(url: url, reconnect: NetworkAuto.shared.reconnectCount)) {
             failed = false
             guard let url else { image = nil; return }
             if loadedURL == url, image != nil { return }
             LogoHDR.prepare()
             // 先取原图（字节顺带进了磁盘缓存），再判明暗（读的是缓存里的字节，不再走网络），最后走字标管线（反白 / HDR）
+            // 取不到新的这一枚：别留着上一部的字标（同一个视图换了片子时，会顶着别的片名），换成文字
             guard await ImagePipeline.shared.image(url, maxPixel: ImagePipeline.logoPixel) != nil else {
-                if !Task.isCancelled { failed = true }
+                if !Task.isCancelled { failed = true; image = nil; loadedURL = nil }
                 return
             }
             let d = await LogoTone.shared.isDark(url)
             let img = await ImagePipeline.shared.logo(url, dark: d)
             guard !Task.isCancelled else { return }
-            if let img { withAnimation(.easeOut(duration: 0.36)) { image = img }; loadedURL = url } else { failed = true }
+            if let img { withAnimation(.easeOut(duration: 0.36)) { image = img }; loadedURL = url } else { failed = true; image = nil; loadedURL = nil }
         }
     }
 }

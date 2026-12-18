@@ -146,6 +146,10 @@ struct WidgetSizeSlider: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("小组件尺寸")
         .accessibilityValue(names.indices.contains(index) ? names[index] : "")
+        // iPad 接了键盘：Tab 到这条滑块上，←、→ 换尺寸（和旁白上下轻扫一样一格一格走）
+        .focusable()
+        .onKeyPress(.leftArrow) { select(max(0, index - 1)); return .handled }
+        .onKeyPress(.rightArrow) { select(min(names.count - 1, index + 1)); return .handled }
         .accessibilityAdjustableAction { direction in
             switch direction {
             case .increment: select(min(names.count - 1, index + 1))
@@ -196,7 +200,9 @@ struct WidgetPreviewSize: Identifiable {
             ]
         }
         let bounds = UIScreen.main.bounds.size
-        let w = min(bounds.width, bounds.height)
+        // 按屏幕短边估；封顶 440（最宽的 iPhone）：iPhone Duo 展开时短边 600 多，不封顶的话小号约 241 点、大号约 520 点，
+        // 比主屏幕上的大一圈（播放器会话巡查发现）
+        let w = min(440, min(bounds.width, bounds.height))
         let small = (w * 0.402).rounded()
         let wide = small * 2 + (w * 0.056).rounded()
         return [

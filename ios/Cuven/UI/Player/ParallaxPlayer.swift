@@ -850,6 +850,19 @@ struct ParallaxStatusBadge: View {
         case .denied:
             return "视差需要使用相机。请前往「设置」>「Cuven」打开「相机」。"
         case .unavailable(let m):
+            return Self.plain(m)
+        }
+    }
+
+    /// HeadTracker 给的原因（那个文件只读）在这里换成 Apple 式的说法；认不出来的照原样
+    private static func plain(_ m: String) -> String {
+        switch m {
+        case "设备太热，视差先停了": return "设备温度过高，视差已暂停。"
+        case "前置摄像头打不开": return "无法打开前置摄像头。"
+        default:
+            if m.hasPrefix("前置摄像头暂时被系统收回") {
+                return "前置摄像头暂时不可用（分屏、台前调度或通话时会这样）。恢复后会自动继续。"
+            }
             return m
         }
     }
@@ -909,7 +922,8 @@ struct ParallaxOptions: View {
     /// 「原深感面部追踪 · 眼睛离屏幕约 38 厘米 · 视线已校准」
     private var trackingSummary: String {
         var parts: [String] = []
-        if let s = tracker.source { parts.append(s.title) }
+        // 「摄像头关键点」是术语：设置里说成「前置摄像头追踪」（HeadTracker 只读，这里换）
+        if let s = tracker.source { parts.append(s == .vision ? "前置摄像头追踪" : s.title) }
         if let cm = tracker.eyeDistanceCM { parts.append("眼睛离屏幕约 \(cm) 厘米") }
         parts.append(tracker.gazeCalibrated ? "视线已校准" : "视线未校准")
         return parts.joined(separator: " · ")
@@ -1127,6 +1141,8 @@ struct ParallaxMovieScreen: View {
                 .animation(.easeInOut(duration: 0.2), value: chrome)
                 .animation(.easeInOut(duration: 0.2), value: tracker.status)
             }
+            // iPad 接键盘：系统播放器那一层这时放开了播放器，它自带的空格、← → 不管用了，这里补上（控件收起时也能按）
+            if !gazeCalibrating { keyboardKeys }
             if gazeCalibrating {
                 GazeCalibrationView { endGazeCalibration() }
                     .transition(.opacity)
@@ -1324,6 +1340,25 @@ struct ParallaxMovieScreen: View {
         .transition(.opacity)
     }
 
+    /// 看不见的三个键：空格 播放 / 暂停，← → 后退 / 前进 10 秒（按住 ⌘ 的快捷键面板里也列出来）
+    private var keyboardKeys: some View {
+        ZStack {
+            Button("播放 / 暂停") {
+                model.togglePlay()
+                scheduleHide()
+            }
+            .keyboardShortcut(.space, modifiers: [])
+            Button("后退 10 秒") { model.skip(-10) }
+                .keyboardShortcut(.leftArrow, modifiers: [])
+            Button("前进 10 秒") { model.skip(10) }
+                .keyboardShortcut(.rightArrow, modifiers: [])
+        }
+        .frame(width: 0, height: 0)
+        .opacity(0)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
     private func iconButton(_ icon: String, _ label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon)
@@ -1333,6 +1368,7 @@ struct ParallaxMovieScreen: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .hoverEffect(.highlight)
         .accessibilityLabel(label)
     }
 
@@ -1341,7 +1377,8 @@ struct ParallaxMovieScreen: View {
         hideTask?.cancel()
         hideTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(4))
-            guard !Task.isCancelled, model.playing, scrub == nil else { return }
+            // 旁白开着时不自动收：控件收起来旁白就找不到了（HIG：别让要操作的东西自己消失）
+            guard !Task.isCancelled, model.playing, scrub == nil, !UIAccessibility.isVoiceOverRunning else { return }
             chrome = false
         }
     }

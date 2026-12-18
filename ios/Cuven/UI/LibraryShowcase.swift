@@ -18,7 +18,10 @@ import AVFoundation
 
 struct LibraryView: View {
     @Environment(AppModel.self) private var model
-    @State private var trailer = ShowcaseTrailer()
+    /// 预告片播放器第一次用时才建（和编辑推荐、片段合集的 TrailerBox 同一个做法）：@State 的初值在这一页每次被父视图重建时都会再算一遍
+    /// （SwiftUI 只留第一份），以前每算一遍就白建一个 AVPlayer、往通知中心挂四个观察者，丢掉的那些观察者一直留着；现在只多建一个空盒子
+    @State private var trailerBox = LibraryTrailerBox()
+    private var trailer: ShowcaseTrailer { trailerBox.trailer }
     /// 正跨着屏幕中线的那一章（id 带着圈数：同一部片转第二圈是另一章）
     @State private var active: String?
     @State private var covered = false
@@ -137,8 +140,10 @@ struct LibraryView: View {
                 Button("重试") { Task { await model.refreshAll() } }
             }
         } else if model.trailerScanning || !model.trailerScanDone || model.phase != .ready {
-            ProgressView()
-                .controlSize(.large)
+            // 查着的时候：先出和第一章画幅一样的 16:9 占位（和画面没到时同一个骨架屏，「减弱动态效果」时不扫光），
+            // 不再是黑屏中间一个转圈（HIG Loading：先给东西看）
+            ShowcaseSkeleton()
+                .aspectRatio(16 / 9, contentMode: .fit)
                 .frame(maxWidth: .infinity)
         } else if model.trailerScanFailed {
             ContentUnavailableView {
@@ -614,6 +619,12 @@ private struct ShowcaseStill: View {
             .overlay(shape.strokeBorder(DSFill.hairline, lineWidth: 1))
             .accessibilityHidden(true)
     }
+}
+
+/// 探索页的预告片播放器：第一次读 trailer 时才建（见 LibraryView.trailerBox）
+@MainActor
+private final class LibraryTrailerBox {
+    lazy var trailer = ShowcaseTrailer()
 }
 
 // MARK: - 预告片：同一时刻只挂一段（在屏幕中间那一章），静音、从第 10 秒起、放完回到第 10 秒

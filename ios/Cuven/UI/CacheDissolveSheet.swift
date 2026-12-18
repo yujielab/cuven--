@@ -62,6 +62,9 @@ struct CacheDissolveSheet: View {
             .onChange(of: geo.size) { _, _ in place(geo) }
         }
         .preferredColorScheme(.dark)
+        // 旁白的「两指擦洗」：还没开始清时等于「取消」
+        .accessibilityElement(children: .contain)
+        .accessibilityAction(.escape) { if phase == .idle { dismiss() } }
         .statusBarHidden(phase != .idle)
         .sensoryFeedback(.impact(weight: .medium), trigger: phase == .clearing)
         .sensoryFeedback(.success, trigger: phase == .done)
@@ -125,6 +128,8 @@ struct CacheDissolveSheet: View {
             HStack(spacing: 14) {
                 Button("取消") { dismiss() }
                     .buttonStyle(CacheDissolvePill(prominent: false))
+                    // 外接键盘：Esc 等于「取消」（「清除」会删东西，不给回车）
+                    .keyboardShortcut(.cancelAction)
                     .accessibilityIdentifier("cache-dissolve-cancel")
                 Button("清除") { start() }
                     .buttonStyle(CacheDissolvePill(prominent: true))

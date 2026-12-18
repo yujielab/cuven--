@@ -31,6 +31,8 @@ struct GazeCalibrationView: View {
     @State private var run: Task<Void, Never>?
     /// 正在收这个点的样本（白点外圈跟着走一圈，告诉用户「在记了，再盯一会儿」）
     @State private var sampling = false
+    /// 视线测试里最近一次认到眼睛的时刻（只在画的时候读写，不触发重画）
+    @State private var gazeSeen = GazeSeenBox()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let tracker = HeadTracker.shared
 
@@ -48,13 +50,21 @@ struct GazeCalibrationView: View {
                             .id(i)
                     }
                     if case .test = step {
-                        TimelineView(.animation) { _ in
+                        TimelineView(.animation) { timeline in
                             if let g = tracker.gazeNow() {
+                                let _ = gazeSeen.mark(timeline.date)
                                 Circle()
                                     .fill(.white.opacity(0.9))
                                     .frame(width: 22, height: 22)
                                     .shadow(color: .white.opacity(0.8), radius: 14)
                                     .position(x: g.x * size.width, y: g.y * size.height)
+                            } else if timeline.date.timeIntervalSince(gazeSeen.last) > 0.8 {
+                                // 好一会儿没认到眼睛（眨眼那几帧不算）：光点不见了，说一声为什么（不然像是坏了）
+                                Text("看不到你的眼睛。请正对屏幕。")
+                                    .font(.footnote.weight(.medium))
+                                    .foregroundStyle(.white.opacity(0.6))
+                                    .position(x: size.width / 2, y: size.height * 0.2)
+                                    .allowsHitTesting(false)
                             }
                         }
                     }
@@ -263,9 +273,21 @@ struct GazeCalibrationView: View {
                 return
             }
             tracker.saveGaze(model)
+            gazeSeen.last = Date()
             Haptics.success()
             withAnimation { step = .test(model.error) }
         }
+    }
+}
+
+/// 视线测试：最近一次认到眼睛的时刻
+private final class GazeSeenBox {
+    var last = Date()
+
+    @discardableResult
+    func mark(_ date: Date) -> Bool {
+        last = date
+        return true
     }
 }
 
