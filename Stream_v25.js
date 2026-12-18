@@ -1,13 +1,14 @@
 /**
- * Dropbox Video Proxy — Cloudflare Worker (v25.11 · 2026-12-18)
+ * Dropbox Video Proxy — Cloudflare Worker (v25.12 · 2026-12-18)
  * ────────────────────────────────────────────────────────────────
- * v25.11 —— 影片字幕只用内封的和 API 拉的（用户要求「影片字幕只允许从api拉取或内嵌」）
+ * v25.12 —— 外挂字幕只当备用（用户要求「外挂字幕为备用选择」）
  *
- *   ▸ 同目录的外挂字幕文件（.srt / .ass / .ssa / .vtt）不再列出：HLS 主列表、info.json、/api/subs 里都没有它们，
- *     /api/subs/vtt 也不再转换外挂文件（回 404；OpenSubtitles 那条 os=1 照旧）。不再为找外挂字幕去列 Dropbox 目录。
- *   ▸ 网页播放器（/ 与弹窗）拿掉「挂载本地字幕」。
- *   ▸ 留下的：片子内封的文字字幕、OpenSubtitles API 找来的那条（「智能字幕」）。在线那条的自动对齐照旧用内封字幕、
- *     再不行用 OpenSubtitles 上同哈希的字幕当参照（不再拿外挂文件当参照）。开关是 SIDECAR_SUBS。
+ *   ▸ v25.11 按「影片字幕只允许从api拉取或内嵌」拿掉了同目录的外挂字幕和网页的「挂载本地字幕」；
+ *     这一版都放回来，但外挂字幕只是备用：照样列在字幕菜单里，名字后面带「（备用）」，排在内封和在线（API）那条后面。
+ *   ▸ 默认打开哪一条：内封的中文（简体优先）→ OpenSubtitles API 找来的中文（「智能字幕」）→ 内封的繁体 / 粤语
+ *     → 外挂的中文（都没有时才轮到它）。外挂的中文不再算「片子自带的简体」：起播会等在线那条（最多 OS_WAIT_MS），
+ *     在线那条也不再因为有外挂中文就只当备选。直连（/api/subs）里在线那条排在外挂前面，外挂的带 backup: true。
+ *   ▸ 在线那条的自动对齐照旧：内封字幕优先，再外挂，最后 OpenSubtitles 上同哈希的字幕。
  *
  * ────────────────────────────────────────────────────────────────
  * v25.10 —— 视频轨被停用的 MP4 能出画面（用户反馈：《菜单》补齐参数集以后还是只有声音、画面是 QuickTime 图标）
@@ -943,8 +944,6 @@ const MIME_MAP = {
 
 const SUB_EXTS = new Set(['.srt', '.ass', '.ssa', '.vtt']);
 const SUB_CACHE = 'https://cache.internal/sub-vtt-v1/';
-/** v25.11：同目录的外挂字幕文件要不要列出、转换。影片字幕只用内封的和 API 拉的（用户要求「影片字幕只允许从api拉取或内嵌」） */
-const SIDECAR_SUBS = false;
 
 function inferSubLang(subName, videoStem) {
   const rest = subName.slice(0, subName.lastIndexOf('.'))
@@ -1082,12 +1081,10 @@ async function handleSubsList(url, env, ctx) {
   const stem = (dot > 0 ? fileName.slice(0, dot) : fileName).toLowerCase();
 
   let entries = [];
-  if (SIDECAR_SUBS) {
-    try {
-      entries = await subDirList(folder, env, ctx);
-    } catch {
-      return jsonResponse({ subs: [] });
-    }
+  try {
+    entries = await subDirList(folder, env, ctx);
+  } catch {
+    return jsonResponse({ subs: [] });
   }
 
   const videoCount = entries.filter(e => e['.tag'] === 'file' && isVideoName(e.name)).length;
@@ -1104,12 +1101,14 @@ async function handleSubsList(url, env, ctx) {
     const sign = env.AUTH_SECRET ? await signStreamPath(f.path_display, env) : null;
     const qs = new URLSearchParams({ path: f.path_display });
     if (sign) { qs.set('exp', String(sign.exp)); qs.set('sig', sign.sig); }
+    // v25.12：外挂字幕只当备用（名字带「（备用）」，排在在线那条后面；默认不先开它）
     return {
       name: f.name,
       path: f.path_display,
       ext: getExt(f.name),
       srclang: meta.srclang,
-      label: meta.label,
+      label: `${meta.label}（备用）`,
+      backup: true,
       url: `/api/subs/vtt?${qs.toString()}`,
     };
   }));
@@ -1124,7 +1123,7 @@ async function handleSubsList(url, env, ctx) {
       const qs = new URLSearchParams({ path: filePath, os: '1' });
       if (sign) { qs.set('exp', String(sign.exp)); qs.set('sig', sign.sig); }
       qs.set('v', `${(os.rec.src && os.rec.src.file) || ''}.${syncId(os.rec.sync)}`);   // 换了字幕或对齐：链接跟着变，浏览器不会拿旧时间
-      subs.push({ name: osLabel(os.rec), path: filePath, ext: '.vtt', srclang: os.rec.lang, label: osLabel(os.rec), online: true,
+      subs.unshift({ name: osLabel(os.rec), path: filePath, ext: '.vtt', srclang: os.rec.lang, label: osLabel(os.rec), online: true,
         url: `/api/subs/vtt?${qs.toString()}` });
     }
     pending = !!(os && !os.rec && os.pending);                 // 还在查：别让浏览器缓存这份「还没有」
@@ -1139,7 +1138,7 @@ async function subsOnline(filePath, fileName, stem, subFiles, env, ctx, waitMs) 
   if (!meta || !Number.isFinite(meta.size)) return null;
   const tracks = subFiles.map((f, i) => {
     const x = { path: f.path_display, rev: f.rev || f.content_hash || '', ext: getExt(f.name) };
-    return { id: 'x' + i, lang: inferSubLang(f.name, stem).srclang, rev: x.rev,
+    return { id: 'x' + i, lang: inferSubLang(f.name, stem).srclang, rev: x.rev, backup: true,
       sample: async () => (await hlsSidecarCues(x, env, ctx)).slice(0, 400).map(c => c.text).join('\n') };
   });
   const cx = { filePath, linkData, env, ctx };
@@ -1162,7 +1161,6 @@ async function handleSubVtt(url, env, ctx) {
       headers: { 'Content-Type': 'text/vtt; charset=utf-8', 'Cache-Control': 'public, max-age=3600' },
     });
   }
-  if (!SIDECAR_SUBS) return new Response('Not found', { status: 404 });
   const ext = getExt(filePath);
   if (!SUB_EXTS.has(ext)) return new Response('Unsupported subtitle format', { status: 400 });
 
@@ -1685,13 +1683,14 @@ async function osNeed(sig, tracks) {
   const real = tracks.filter(t => !t.forced);
   let res;
   if (!real.length) res = { need: true, own: false, allowEn: !tracks.length, trad: [] };
-  else if (real.some(t => t.lang === 'zh-Hans')) res = { need: true, own: true, allowEn: false, trad: [] };
+  // v25.12：外挂字幕（backup）只是备用，不算「片子自带能用的简体」——有外挂中文也照样等在线那条、让它默认
+  else if (real.some(t => t.lang === 'zh-Hans' && !t.backup)) res = { need: true, own: true, allowEn: false, trad: [] };
   else {
     const trad = [];
     let simp = false;
     for (const t of real.filter(t => t.lang === 'zh')) {
       const sc = zhScript(await Promise.resolve().then(t.sample).catch(() => ''));
-      if (sc === 'hant') trad.push(t.id); else { simp = true; break; }
+      if (sc === 'hant') trad.push(t.id); else if (!t.backup) { simp = true; break; }
     }
     res = simp ? { need: true, own: true, allowEn: false, trad: [] } : { need: true, own: false, allowEn: false, trad };
   }
@@ -12414,9 +12413,8 @@ async function subDirList(folder, env, ctx) {
   }
 }
 
-/** 同目录字幕文件（与 /api/subs 同一套匹配规则）。v25.11 起关着（SIDECAR_SUBS）：一条都不给 */
+/** 同目录字幕文件（与 /api/subs 同一套匹配规则） */
 async function hlsSidecarSubs(filePath, env, ctx) {
-  if (!SIDECAR_SUBS) return [];
   const slash = filePath.lastIndexOf('/');
   const folder = slash > 0 ? filePath.slice(0, slash) : (env.ROOT_FOLDER || '');
   const fileName = filePath.slice(slash + 1);
@@ -12440,7 +12438,7 @@ function hlsOnline(cx, idx, xs, waitMs) {
   const bg = { ...cx, signal: undefined };                    // 后台读：请求结束了也要读完
   const tracks = [
     ...idx.subs.map((s, i) => ({ id: 's' + i, lang: s.lang, forced: s.forced, sample: () => hlsSubSample(bg, idx, i) })),
-    ...xs.map((x, i) => ({ id: 'x' + i, lang: x.srclang, rev: x.rev,
+    ...xs.map((x, i) => ({ id: 'x' + i, lang: x.srclang, rev: x.rev, backup: true,
       sample: async () => (await hlsSidecarCues(x, cx.env, cx.ctx)).slice(0, 400).map(c => c.text).join('\n') })),
   ];
   // 对齐参照：内封（不花一个字节）优先，再外挂
@@ -12849,19 +12847,21 @@ function hlsMaster(idx, xs, env, os) {
 
   // 只标了「中文」、抽样认出是繁体的那几条：改标繁体中文（在线找来的简体就排到它前面）
   const trad = new Set((os && os.need && os.need.trad) || []);
-  const subs = [
-    ...idx.subs.map((s, i) => trad.has('s' + i)
-      ? { uri: `${idh}/s${i}.m3u8`, lang: 'zh-Hant', name: '繁体中文', forced: s.forced, hi: s.hi }
-      : { uri: `${idh}/s${i}.m3u8`, lang: s.lang, name: s.name, forced: s.forced, hi: s.hi }),
-    ...xs.map((x, i) => trad.has('x' + i)
-      ? { uri: `${idh}/x${i}.m3u8`, lang: 'zh-Hant', name: '繁体中文', forced: false, hi: false }
-      : { uri: `${idh}/x${i}.m3u8`, lang: x.srclang || 'und', name: x.label, forced: false, hi: false }),
-  ];
+  // 菜单里的顺序：内封的 → 在线（API）那条 → 外挂的（v25.12：外挂只当备用，排最后）
+  const subs = idx.subs.map((s, i) => trad.has('s' + i)
+    ? { uri: `${idh}/s${i}.m3u8`, lang: 'zh-Hant', name: '繁体中文', forced: s.forced, hi: s.hi }
+    : { uri: `${idh}/s${i}.m3u8`, lang: s.lang, name: s.name, forced: s.forced, hi: s.hi });
   if (os && os.rec) subs.push({ uri: `${idh}/o0.m3u8`, lang: os.rec.lang, name: osLabel(os.rec), forced: false, hi: false, online: true });
+  subs.push(...xs.map((x, i) => trad.has('x' + i)
+    ? { uri: `${idh}/x${i}.m3u8`, lang: 'zh-Hant', name: '繁体中文（备用）', forced: false, hi: false, backup: true }
+    : { uri: `${idh}/x${i}.m3u8`, lang: x.srclang || 'und', name: `${x.label}（备用）`, forced: false, hi: false, backup: true }));
   // 默认显示哪一条：片子自带的中文优先（简体 > 中文），在线那条只兜底——自带里没有能用的中文才默认打开它；
   // 自带的只有繁体时，在线找来的简体排在它前面（在线那条本来就是给它找的简体）。
   // 一条字幕都没有的片子，在线找来的那条（哪怕是英文）也默认打开 —— 本来就是为它找的
-  const rank = s => s.online ? (/^zh/.test(s.lang) ? 3 : 8) : ({ 'zh-Hans': 1, zh: 2, 'zh-Hant': 4, yue: 5 }[s.lang] || 9);
+  // v25.12：外挂字幕只当备用——内封的中文、在线（API）的中文、内封的繁体 / 粤语都没有时才默认打开它
+  const rank = s => s.online ? (/^zh/.test(s.lang) ? 3 : 8)
+    : s.backup ? ({ 'zh-Hans': 6, zh: 6.5, 'zh-Hant': 7, yue: 7.5 }[s.lang] || 9)
+    : ({ 'zh-Hans': 1, zh: 2, 'zh-Hant': 4, yue: 5 }[s.lang] || 9);
   const best = subs.filter(s => !s.forced).sort((a, b) => rank(a) - rank(b))[0];
   const usedS = new Set();
   for (const s of subs) {
@@ -14186,6 +14186,7 @@ h1{font-size:32px;font-weight:700;letter-spacing:-.02em}
   </div>
   <div class=menu id=mamenu></div>
   <div class=menu id=msmenu></div>
+  <input type=file id=msubfile accept=".srt,.ass,.ssa,.vtt" style="display:none">
   <div class=mpw><video id=mv controls playsinline preload=auto crossorigin=anonymous></video></div>
 </div>
 <div class=toast id=mtoast></div>
@@ -14331,6 +14332,7 @@ msbtn.onclick=function(){
     var on=tts[j].mode==='showing';
     h+='<button class="mi'+(on?' act':'')+'" data-s="'+j+'"><span>'+E(tts[j].label||tts[j].language||('轨道 #'+(j+1)))+'</span><span>'+(on?'✓':'')+'</span></button>';
   }
+  h+='<div class=mh style="margin-top:6px">本地字幕</div><button class=mi id=mpick><span>+ 挂载本地字幕 (.srt/.ass/.vtt)</span></button>';
   msmenu.innerHTML=h;
   msmenu.classList.toggle('open');
   var bs=msmenu.querySelectorAll('[data-s]');
@@ -14341,6 +14343,25 @@ msbtn.onclick=function(){
       msmenu.classList.remove('open');
     };
   }
+  var pk=document.getElementById('mpick');
+  if(pk)pk.onclick=function(){msmenu.classList.remove('open');msubfile.click()};
+};
+
+msubfile.onchange=async function(){
+  var f=msubfile.files&&msubfile.files[0];
+  if(!f)return;
+  var u8=new Uint8Array(await f.arrayBuffer()),txt='';
+  try{txt=new TextDecoder('utf-8',{fatal:true}).decode(u8)}
+  catch(e){try{txt=new TextDecoder('gb18030').decode(u8)}catch(e2){txt=new TextDecoder().decode(u8)}}
+  var ext=f.name.slice(f.name.lastIndexOf('.')).toLowerCase();
+  var cues=parseClientSubToCues(txt,ext);
+  var tr=MV.addTextTrack('subtitles',f.name.replace(/\.[^.]+$/,''),'zh');
+  var Cue=window.VTTCue||window.TextTrackCue;
+  for(var i=0;i<cues.length;i++){try{tr.addCue(new Cue(cues[i].start,cues[i].end,cues[i].text))}catch(e){}}
+  for(var k=0;k<MV.textTracks.length;k++)MV.textTracks[k].mode='disabled';
+  tr.mode='showing';
+  toast('已加载本地字幕：'+f.name);
+  msubfile.value='';
 };
 
 MV.addEventListener('loadedmetadata',function(){
@@ -14451,6 +14472,7 @@ video::cue{background:rgba(0,0,0,.62);color:#fff;font-family:-apple-system,Blink
 </div>
 <div class=menu id=amenu></div>
 <div class=menu id=smenu></div>
+<input type=file id=subfile accept=".srt,.ass,.ssa,.vtt" style="display:none">
 <div class=pw><video id=v controls autoplay playsinline preload=auto crossorigin=anonymous></video></div>
 <div class=eb id=eb></div>
 <script>
@@ -14519,6 +14541,7 @@ sbtn.onclick=function(){
     var t=tts[j],on=t.mode==='showing';
     html+='<button class="mi'+(on?' act':'')+'" data-sub="'+j+'"><span>'+(t.label||t.language||('轨道 #'+(j+1)))+'</span><span>'+(on?'✓':'')+'</span></button>';
   }
+  html+='<div class=mh style="margin-top:6px">本地文件</div><button class=mi id=picksub><span>+ 挂载本地字幕 (.srt/.ass/.vtt)</span></button>';
   smenu.innerHTML=html;
   smenu.classList.toggle('open');
   var btns=smenu.querySelectorAll('[data-sub]');
@@ -14529,6 +14552,25 @@ sbtn.onclick=function(){
       smenu.classList.remove('open');
     };
   }
+  var pk=document.getElementById('picksub');
+  if(pk)pk.onclick=function(){smenu.classList.remove('open');subfile.click()};
+};
+
+subfile.onchange=async function(){
+  var f=subfile.files&&subfile.files[0];
+  if(!f)return;
+  var buf=new Uint8Array(await f.arrayBuffer()),txt='';
+  try{txt=new TextDecoder('utf-8',{fatal:true}).decode(buf)}
+  catch(e){try{txt=new TextDecoder('gb18030').decode(buf)}catch(e2){txt=new TextDecoder().decode(buf)}}
+  var ext=f.name.slice(f.name.lastIndexOf('.')).toLowerCase();
+  var cues=parseClientSubToCues(txt,ext);
+  var tr=V.addTextTrack('subtitles',f.name.replace(/\.[^.]+$/,''),'zh');
+  var Cue=window.VTTCue||window.TextTrackCue;
+  for(var i=0;i<cues.length;i++){try{tr.addCue(new Cue(cues[i].start,cues[i].end,cues[i].text))}catch(e){}}
+  for(var k=0;k<V.textTracks.length;k++)V.textTracks[k].mode='disabled';
+  tr.mode='showing';
+  say('已加载本地字幕：'+f.name+'（'+cues.length+' 句）');
+  subfile.value='';
 };
 
 V.addEventListener('loadedmetadata',function(){

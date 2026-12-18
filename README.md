@@ -81,7 +81,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 
 | 组件 | 仓库里的版本 | 跑在哪 |
 | --- | --- | --- |
-| Stream Worker `Stream_v25.js` | v25.11（文件头写「v25.11 · 2026-12-18」） | stream.cuven.online 上线的就是这一版（Cloudflare 里的 Worker 名是 `muddy-math-2343`）；edge1 / edge2.cuven.online 经 Cloudflare for SaaS 路由到同一个 Worker |
+| Stream Worker `Stream_v25.js` | v25.12（文件头写「v25.12 · 2026-12-18」） | stream.cuven.online 上线的就是这一版（Cloudflare 里的 Worker 名是 `muddy-math-2343`）；edge1 / edge2.cuven.online 经 Cloudflare for SaaS 路由到同一个 Worker |
 | 网页版 `web/` | 没有单独的版本号，以 `main` 为准 | tv.cuven.us，Worker `cuven-tv`，用 `tools/tv-deploy/deploy.py` 发布 |
 | iOS「Cuven max」`ios/` | 1.0（`MARKETING_VERSION`），构建号 = `ios.yml` 的运行号 | 未签名 IPA：`refs/ci/ios-ipa/<分支>`；`main` 上的构建另发 Release「ios-latest」 |
 | Windows `windows/` | 1.0.0 | Release「windows-latest」；每次 CI 的包在 `refs/ci/windows/<分支>` |
@@ -226,7 +226,18 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 
 调试用：`/hls/<token>/info.json` 返回识别结果（编码、HDR / 杜比、各音轨是否可播 / 是否转码）。
 
-### v25.11：影片字幕只用内封的和 API 拉的
+### v25.12：外挂字幕只当备用
+
+用户要求「外挂字幕为备用选择」（接着 v25.11）：
+
+- 同目录的外挂字幕（`.srt / .ass / .ssa / .vtt`）和网页的「挂载本地字幕」都放回来，但外挂字幕只是备用：
+  照样在字幕菜单里，名字后面带「（备用）」，排在内封和在线（API）那条后面；直连的 `/api/subs` 里在线那条排前面，外挂的带 `backup: true`。
+- 默认打开哪一条：内封的中文（简体优先）→ OpenSubtitles API 找来的中文（App 里的「智能字幕」）→ 内封的繁体 / 粤语
+  → 外挂的中文（前面都没有时才轮到它）。外挂的中文不再算「片子自带的简体」：起播照样等在线那条（最多 `OS_WAIT_MS`）。
+- 网页版（`web/index.html`）直连时也一样：在线的中文优先，外挂的中文只在没有在线中文时默认打开。
+- 在线那条的自动对齐照旧：内封字幕优先，再外挂，最后 OpenSubtitles 上同哈希的字幕。
+
+### v25.11：影片字幕只用内封的和 API 拉的（已被 v25.12 取代）
 
 用户要求「影片字幕只允许从api拉取或内嵌」：
 
@@ -235,7 +246,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 - 网页播放器（首页弹窗与独立页）拿掉「挂载本地字幕」。
 - 留下的：片子内封的文字字幕、OpenSubtitles API 找来的那条（App 里叫「智能字幕」）。没有内封中文的片子，在线那条默认打开。
   在线那条的自动对齐照旧先用内封字幕，再不行用 OpenSubtitles 上同哈希的字幕当参照（不再拿外挂文件当参照）。
-- 开关在代码里：`SIDECAR_SUBS`（`false`）。下面几节里关于「同目录外挂字幕」的说法是 v25.10 以前的行为。
+- 开关在代码里：`SIDECAR_SUBS`（`false`）。v25.12 去掉了这个开关，外挂字幕回来当备用（见上一节）。
 
 ### v25.10：视频轨被停用的 MP4
 
@@ -777,7 +788,7 @@ service = "cuven-audio-tx"
 只写名字，不写值：密钥、口令、胡椒都放在 Cloudflare 或各自的服务里，不进这个公开仓库。
 
 **Stream Worker（stream.cuven.online）**
-- [ ] 部署的是仓库里的 `Stream_v25.js`（v25.11），Workers 付费计划。
+- [ ] 部署的是仓库里的 `Stream_v25.js`（v25.12），Workers 付费计划。
 - [ ] 密钥：`DROPBOX_REFRESH_TOKEN`、`DROPBOX_APP_KEY`、`DROPBOX_APP_SECRET`、`TMDB_API_KEY`；在线字幕 `OPENSUBTITLES_API_KEY`
       （加上 `OPENSUBTITLES_USERNAME`、`OPENSUBTITLES_PASSWORD`，用户名不是邮箱）；报告邮件 `RESEND_API_KEY`；转码走公网时 `AUDIO_TX_KEY`。
 - [ ] 变量：`ROOT_FOLDER`、`TV_FOLDER`、`EDGE_HOSTS`、`MAIL_FROM` / `MAIL_TO`。`APP_RUNTIME` 只在要改下发配置时设，而且必须是合法 JSON、
