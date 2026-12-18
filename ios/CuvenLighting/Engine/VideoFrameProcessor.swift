@@ -662,20 +662,29 @@ public final class VideoFrameProcessor {
         return SIMD3(one(c.x), one(c.y), one(c.z))
     }
 
-    /// How far two sets of blocks are apart (sRGB): mostly the colour (chromaticity), a little the brightness;
-    /// near-black blocks carry no colour and are left out
+    /// How far two sets of blocks are apart (sRGB): mostly the colour (chromaticity), a little the brightness —
+    /// each block's brightness relative to its own picture's average, so a brighter or darker tone curve on one side
+    /// does not count, only where light and dark are. Near-black blocks carry no colour and are left out
     private static func distance(_ a: [SIMD3<Float>], _ b: [SIMD3<Float>]) -> Float {
-        var sum: Float = 0
-        var n: Float = 0
-        for i in 0..<min(a.count, b.count) {
-            let x = a[i], y = b[i]
-            let lx = luma(x), ly = luma(y)
-            if max(lx, ly) < 0.04 { continue }
-            let cx = x / max(x.x + x.y + x.z, 0.05), cy = y / max(y.x + y.y + y.z, 0.05)
-            sum += abs(cx.x - cy.x) + abs(cx.y - cy.y) + abs(cx.z - cy.z) + 0.5 * abs(lx - ly)
-            n += 1
+        let count = min(a.count, b.count)
+        var keep: [Int] = []
+        var ma: Float = 0, mb: Float = 0
+        for i in 0..<count where max(luma(a[i]), luma(b[i])) >= 0.04 {
+            keep.append(i)
+            ma += luma(a[i])
+            mb += luma(b[i])
         }
-        return n > 0 ? sum / n : .infinity
+        guard !keep.isEmpty, ma > 0, mb > 0 else { return .infinity }
+        ma /= Float(keep.count)
+        mb /= Float(keep.count)
+        var sum: Float = 0
+        for i in keep {
+            let x = a[i], y = b[i]
+            let cx = x / max(x.x + x.y + x.z, 0.05), cy = y / max(y.x + y.y + y.z, 0.05)
+            let rel = abs(luma(x) / ma - luma(y) / mb)
+            sum += abs(cx.x - cy.x) + abs(cx.y - cy.y) + abs(cx.z - cy.z) + 0.15 * min(rel, 2)
+        }
+        return sum / Float(keep.count)
     }
 
     func detach() {
