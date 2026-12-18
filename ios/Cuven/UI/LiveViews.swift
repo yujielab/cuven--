@@ -2,7 +2,7 @@ import AVKit
 import SwiftUI
 
 // 直播的页面（用户要求 2026-12-15；数据和播放见 Core/Live.swift）：
-//   直播首页（主页「直播」一排的「›」）：搜台名、收藏、最近看过、按国家和地区、按分类
+//   直播首页（主页「直播」一排的「›」）：LiveHome.swift——先选国家和地区；头条、精选、收藏、看过、按分类的频道卡
 //   频道列表：某个国家 / 分类 / 收藏 / 最近
 //   看台：上面（宽屏左边）是系统播放器（画中画、隔空播放、全屏），下面（宽屏右边）是同一串里的频道，点一下换台
 // 只有控制台里开通了直播的账户才看得到这些入口（LiveStore.access == .allowed）。
@@ -184,138 +184,7 @@ struct LiveGuideCard: View {
     }
 }
 
-// MARK: - 直播首页
-
-struct LiveHomeView: View {
-    private let store = LiveStore.shared
-    @State private var query = ""
-
-    var body: some View {
-        GeometryReader { geo in
-            let m = DSMetrics(width: geo.size.width, leadingInset: geo.safeAreaInsets.leading, trailingInset: geo.safeAreaInsets.trailing, height: geo.size.height)
-            ScrollView {
-                VStack(alignment: .leading, spacing: m.shelfGap) {
-                    if store.access == .denied {
-                        ContentUnavailableView("直播未开通", systemImage: "dot.radiowaves.left.and.right",
-                                               description: Text("此账户还不能观看直播。如需开通，请联系管理员。"))
-                            .frame(minHeight: 320)
-                    } else if store.channels.isEmpty {
-                        if let f = store.failure, !store.loading {
-                            ContentUnavailableView {
-                                Label("无法载入频道", systemImage: "wifi.exclamationmark")
-                            } description: {
-                                Text(f)
-                            } actions: {
-                                Button("重试") { Task { await store.refresh() } }.buttonStyle(.bordered)
-                            }
-                            .frame(minHeight: 320)
-                        } else {
-                            ProgressView("正在载入频道…").frame(maxWidth: .infinity, minHeight: 320)
-                        }
-                    } else if !query.trimmingCharacters(in: .whitespaces).isEmpty {
-                        searchResults(m)
-                    } else {
-                        sections(m)
-                    }
-                }
-                .padding(.top, 8)
-                .padding(.bottom, 40)
-            }
-            .scrollDismissesKeyboard(.immediately)
-        }
-        .background(Color.black)
-        .navigationTitle("直播")
-        .searchable(text: $query, prompt: "搜索频道")
-        .task { await store.refreshIfNeeded() }
-        .refreshable { await store.refresh() }
-        .background {
-            ShortcutKey("刷新", "r", modifiers: .command) { Task { await store.refresh() } }
-        }
-    }
-
-    private func searchResults(_ m: DSMetrics) -> some View {
-        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
-        let hits = Array(store.channels.lazy.filter { $0.name.lowercased().contains(q) }.prefix(200))
-        let hitIDs = hits.map(\.id)
-        return LazyVStack(alignment: .leading, spacing: 0) {
-            if hits.isEmpty {
-                ContentUnavailableView.search(text: query.trimmingCharacters(in: .whitespaces))
-                    .frame(minHeight: 280)
-            }
-            ForEach(hits) { ch in
-                NavigationLink(value: Route.liveWatch(LiveWatchTarget(id: ch.id, context: hitIDs))) {
-                    LiveChannelRow(channel: ch)
-                }
-                .buttonStyle(.plain)
-                Divider().overlay(DSFill.hairline)
-            }
-        }
-        .padding(.horizontal, m.margin)
-    }
-
-    @ViewBuilder
-    private func sections(_ m: DSMetrics) -> some View {
-        let fav = store.favorites.compactMap { store.channel($0) }
-        let recent = store.recents.compactMap { store.channel($0) }
-        if !fav.isEmpty { tileShelf("收藏的频道", fav, filter: .favorites, m) }
-        if !recent.isEmpty { tileShelf("最近看过", recent, filter: .recents, m) }
-        DSSection(title: "国家和地区", metrics: m) {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: m.wide ? 180 : 150), spacing: 12)], alignment: .leading, spacing: 12) {
-                ForEach(store.regions) { r in
-                    NavigationLink(value: Route.liveList(.country(r.key))) {
-                        chip(liveFlag(r.key), LiveChannel.regionName(r.key) ?? r.key, r.count)
-                    }
-                    .buttonStyle(PressableStyle())
-                }
-            }
-            .padding(.horizontal, m.margin)
-        }
-        DSSection(title: "分类", metrics: m) {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: m.wide ? 180 : 150), spacing: 12)], alignment: .leading, spacing: 12) {
-                ForEach(store.categories) { c in
-                    NavigationLink(value: Route.liveList(.category(c.key))) {
-                        chip(nil, c.key, c.count)
-                    }
-                    .buttonStyle(PressableStyle())
-                }
-            }
-            .padding(.horizontal, m.margin)
-        }
-        Text("共 \(store.channels.count) 个频道。频道来自 Free-TV、iptv-org 等公开来源。")
-            .font(.footnote)
-            .foregroundStyle(DSInk.tertiary)
-            .padding(.horizontal, m.margin)
-    }
-
-    private func tileShelf(_ title: String, _ list: [LiveChannel], filter: LiveFilter, _ m: DSMetrics) -> some View {
-        let ids = list.map(\.id)
-        return DSSection(title: title, metrics: m, route: .liveList(filter)) {
-            DSShelf(metrics: m) {
-                ForEach(list.prefix(30)) { ch in
-                    NavigationLink(value: Route.liveWatch(LiveWatchTarget(id: ch.id, context: ids))) {
-                        LiveChannelTile(channel: ch, metrics: m)
-                    }
-                    .buttonStyle(PressableStyle())
-                }
-            }
-        }
-    }
-
-    private func chip(_ flag: String?, _ title: String, _ count: Int) -> some View {
-        HStack(spacing: 10) {
-            if let flag { Text(flag).font(.title3).accessibilityHidden(true) }
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.white).lineLimit(1)
-                Text("\(count) 个频道").font(.caption).foregroundStyle(DSInk.tertiary)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 14)
-        .frame(minHeight: 56)
-        .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .hoverEffect(.lift)
-    }
-}
+// MARK: - 直播首页：LiveHome.swift（2026-12-18 照 Apple Newsroom 重新设计，进来先选国家和地区）
 
 // MARK: - 频道列表
 

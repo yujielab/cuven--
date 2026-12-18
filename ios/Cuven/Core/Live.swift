@@ -136,17 +136,57 @@ final class LiveStore {
     func channel(_ id: String) -> LiveChannel? { byID[id] }
     func isFavorite(_ id: String) -> Bool { favorites.contains(id) }
 
+    // MARK: 国家和地区（用户要求 2026-12-18「进入直播页面需要先选择国家和地区 并允许更改」）
+
+    /// 选「所有国家和地区」时存的值
+    static let allRegions = "ALL"
+    /// 选的国家或地区（两个字母的代码，或 allRegions）；还没选是 nil：直播页先请人选。存在本机（换账户不清）
+    private(set) var region: String? = UserDefaults.standard.string(forKey: "cuven_live_region")
+
+    func setRegion(_ code: String) {
+        guard code != region else { return }
+        region = code
+        UserDefaults.standard.set(code, forKey: "cuven_live_region")
+        homePicks = nil
+        featuredPicks = nil
+    }
+
+    /// 选的地区里的台（没选、选了「所有国家和地区」：全部）
+    var regionChannels: [LiveChannel] {
+        guard let r = region, r != Self.allRegions else { return channels }
+        return channels.filter { $0.c == r }
+    }
+
+    /// 能拿来推荐的：有台标（没台标的格子是空的），不是成人分类
+    private static func showable(_ ch: LiveChannel) -> Bool {
+        ch.l?.isEmpty == false && !ch.categories.contains { ["xxx", "adult"].contains($0.lowercased()) }
+    }
+
     /// 主页「直播」那一排随机挑的频道（用户要求 2026-12-18「随机调选10个频道来展示」）：这次打开 App 挑一次，
-    /// 来回切页面不换；频道表换了（换账户、刷新后台数变了）再挑。只挑有台标的（没台标的格子是空的），不挑成人分类的
-    @ObservationIgnored private var homePicks: (count: Int, ids: [String])?
+    /// 来回切页面不换；频道表换了、换了国家和地区再挑。先从选的地区里挑，不够 10 个再从全部里补
+    @ObservationIgnored private var homePicks: (key: String, ids: [String])?
 
     func homeChannels(_ n: Int = 10) -> [LiveChannel] {
-        if let p = homePicks, p.count == channels.count { return p.ids.compactMap { byID[$0] } }
-        let pool = channels.filter { ch in
-            ch.l?.isEmpty == false && !ch.categories.contains { ["xxx", "adult"].contains($0.lowercased()) }
+        let key = "\(channels.count)|\(region ?? "-")"
+        if let p = homePicks, p.key == key { return p.ids.compactMap { byID[$0] } }
+        var ids = regionChannels.filter(Self.showable).shuffled().prefix(n).map(\.id)
+        if ids.count < n {
+            let have = Set(ids)
+            ids += channels.filter { Self.showable($0) && !have.contains($0.id) }.shuffled().prefix(n - ids.count).map(\.id)
         }
-        let ids = pool.shuffled().prefix(n).map(\.id)
-        homePicks = (channels.count, ids)
+        homePicks = (key, ids)
+        return ids.compactMap { byID[$0] }
+    }
+
+    /// 直播页顶上的大图和「精选频道」：这个地区里画质高、源多的前 30 个随机挑 n 个（这次打开 App 定一次，换地区再挑）
+    @ObservationIgnored private var featuredPicks: (key: String, ids: [String])?
+
+    func featuredChannels(_ n: Int = 7) -> [LiveChannel] {
+        let key = "\(channels.count)|\(region ?? "-")"
+        if let p = featuredPicks, p.key == key { return p.ids.compactMap { byID[$0] } }
+        let ranked = regionChannels.filter(Self.showable).sorted { ($0.q ?? 0, $0.s) > ($1.q ?? 0, $1.s) }
+        let ids = ranked.prefix(30).shuffled().prefix(n).map(\.id)
+        featuredPicks = (key, ids)
         return ids.compactMap { byID[$0] }
     }
 
