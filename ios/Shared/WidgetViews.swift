@@ -16,6 +16,8 @@ import WidgetKit
 // 再后来（2026-12-18）只写「Today」
 // （Shared/Fonts/，OFL；App 和小组件的 Info.plist 都登记了 UIAppFonts）。配色跟随系统：浅色白底黑字、深色深灰底白字，灰字两种都是中灰。
 // 主屏幕「着色 / 透明」样式下图片去色（系统给字和字标上色）。
+// 片名放不下一行时换到第二行，不省略（用户要求 2026-12-18「允许换行不省略文字」）：排版时按字号、宽度量一下片名要一行还是两行，
+// 小号、中号的图跟着矮一点让出那一行，大号、特大一行一部的那几行按实际高度上下居中；两行还放不下才把字缩小一点（最多缩到 85%）。
 //
 // 形变（用户要求小组件页换尺寸时「无缝形变」，后来又要「增强无缝衔接和过渡效果」）：几种尺寸不是各画一套，
 // 而是同一套东西——每部片一张图、一块片名，一枚字标，几条细线——按尺寸算各自摆在哪、多大、看不看得见（WidgetArrangement）。
@@ -68,7 +70,8 @@ struct CuvenWidgetView: View {
         // 第一部的字标：大号、特大的大画面上代替片名
         let logo = items.first.flatMap { WidgetStore.image($0.logo) }
         let plan = WidgetArrangement.make(family, size: size, count: items.count,
-                                          logoAspect: logo.map { $0.size.width / max(1, $0.size.height) })
+                                          logoAspect: logo.map { $0.size.width / max(1, $0.size.height) },
+                                          titles: items.map(\.title))
         return ZStack(alignment: .topLeading) {
             // 图（第一部在大号、特大里是大画面）
             ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
@@ -208,13 +211,22 @@ struct WidgetArrangement {
     var unit: CGFloat
 
     /// logoAspect：第一部有字标时它的宽高比（大号、特大的大画面上片名换成字标，那一块高一些）
-    static func make(_ family: WidgetFamily, size: CGSize, count: Int, logoAspect: CGFloat? = nil) -> WidgetArrangement {
+    /// titles：每部的片名（量一下要一行还是两行）
+    static func make(_ family: WidgetFamily, size: CGSize, count: Int, logoAspect: CGFloat? = nil,
+                     titles: [String] = []) -> WidgetArrangement {
         switch family {
-        case .systemSmall: return small(size, count)
-        case .systemMedium: return medium(size, count)
-        case .systemExtraLarge: return rows(size, count, side: true, logoAspect: logoAspect)
-        default: return rows(size, count, side: false, logoAspect: logoAspect)
+        case .systemSmall: return small(size, count, titles)
+        case .systemMedium: return medium(size, count, titles)
+        case .systemExtraLarge: return rows(size, count, side: true, logoAspect: logoAspect, titles: titles)
+        default: return rows(size, count, side: false, logoAspect: logoAspect, titles: titles)
         }
+    }
+
+    /// 第 i 部的片名要几行（最多两行）：这个字号（半粗）一行有多宽，超过 width 就是两行。量不到（没有片名、宽是 0）当一行
+    static func titleLines(_ titles: [String], _ i: Int, font: CGFloat, width: CGFloat) -> Int {
+        guard titles.indices.contains(i), !titles[i].isEmpty, font > 0, width > 1 else { return 1 }
+        let one = (titles[i] as NSString).size(withAttributes: [.font: UIFont.systemFont(ofSize: font, weight: .semibold)]).width
+        return one > width - 2 ? 2 : 1
     }
 
     /// 大画面上字标多大：按片名字号算一格（20 号字 → 最宽 190、最高 56），字标按自己的宽高比放进去
@@ -230,9 +242,9 @@ struct WidgetArrangement {
     /// 字标那一行多高（Playfair Display：上 1.082、下 0.251 个字号）
     private static func markLine(_ font: CGFloat) -> CGFloat { font * 1.333 }
 
-    /// 片名 + 灰字那一块大约多高
-    private static func block(_ title: CGFloat, _ line: CGFloat, _ spacing: CGFloat) -> CGFloat {
-        lh(title) + spacing + lh(line)
+    /// 片名 + 灰字那一块大约多高（片名 lines 行）
+    private static func block(_ title: CGFloat, _ line: CGFloat, _ spacing: CGFloat, lines: Int = 1) -> CGFloat {
+        lh(title) * CGFloat(max(1, lines)) + spacing + lh(line)
     }
 
     /// 能放几行。还没量出大小（宽高是 0）时 row 是 0，area / row 是 NaN 或无穷，Int() 会直接闪退：先挡掉
@@ -262,13 +274,15 @@ struct WidgetArrangement {
     }
 
     // 小号：右上角字标，中间一张小图，下面片名；第二部往后排在右边框外
-    private static func small(_ size: CGSize, _ count: Int) -> WidgetArrangement {
+    private static func small(_ size: CGSize, _ count: Int, _ titles: [String]) -> WidgetArrangement {
         let w = size.width, h = size.height
         let k = max(0.01, w / 158)
         let pad = 15 * k
         let artW = max(1, w - pad * 2)
         let t = 14 * k, l = 11 * k, s = 2 * k
-        let (artY, artH, textY) = stack(h: h, k: k, artW: artW, block: block(t, l, s))
+        // 片名两行时图矮一点，让出那一行
+        let lines = titleLines(titles, 0, font: t, width: artW)
+        let (artY, artH, textY) = stack(h: h, k: k, artW: artW, block: block(t, l, s, lines: lines))
         var pieces: [Piece] = []
         for i in 0..<count {
             let x = i == 0 ? pad : w + 16 * k + CGFloat(i - 1) * (artW + 16 * k)
@@ -281,13 +295,15 @@ struct WidgetArrangement {
     }
 
     // 中号：两部并排；第三部往后排在下边框外。上下的节奏跟小号一样（stack）
-    private static func medium(_ size: CGSize, _ count: Int) -> WidgetArrangement {
+    private static func medium(_ size: CGSize, _ count: Int, _ titles: [String]) -> WidgetArrangement {
         let w = size.width, h = size.height
         let k = max(0.01, w / 338)
         let pad = 16 * k, gap = 16 * k
         let column = max(1, (w - pad * 2 - gap) / 2)
         let t = 14 * k, l = 11 * k, s = 2 * k
-        let b = block(t, l, s)
+        // 两部并排、图一样高：哪一部的片名要两行，两边的图都矮一点
+        let lines = max(titleLines(titles, 0, font: t, width: column), titleLines(titles, 1, font: t, width: column))
+        let b = block(t, l, s, lines: lines)
         let (artY, artH, textY) = stack(h: h, k: k, artW: column, block: b)
         var pieces: [Piece] = []
         for i in 0..<count {
@@ -304,7 +320,7 @@ struct WidgetArrangement {
 
     // 大号（side = false）：顶上大画面，底下一行一部；特大（side = true）：左半边大画面，右半边一行一部。
     // 放不下的行排在下边框外
-    private static func rows(_ size: CGSize, _ count: Int, side: Bool, logoAspect: CGFloat?) -> WidgetArrangement {
+    private static func rows(_ size: CGSize, _ count: Int, side: Bool, logoAspect: CGFloat?, titles: [String]) -> WidgetArrangement {
         let w = size.width, h = size.height
         let k = max(0.01, side ? h / 354 : w / 338)
         let pad = 16 * k, gap = 14 * k
@@ -336,8 +352,11 @@ struct WidgetArrangement {
         var pieces: [Piece] = []
         for i in 0..<count {
             if i == 0 {
-                // 有字标：片名那一行换成字标（贴着灰字的上面），这一块高一些
-                let titleH = logoAspect.map { max(Self.lh(ht), Self.logoFit(aspect: $0, titleSize: ht).height) } ?? Self.lh(ht)
+                // 有字标：片名那一行换成字标（贴着灰字的上面），这一块高一些。片名要两行时按两行算
+                // （有字标时片名是透明的，但还占着高度：字标贴底，照样在灰字上面）
+                let heroLines = titleLines(titles, 0, font: ht, width: hero.width - pad * 2)
+                let textH = Self.lh(ht) * CGFloat(heroLines)
+                let titleH = logoAspect.map { max(textH, Self.logoFit(aspect: $0, titleSize: ht).height) } ?? textH
                 let textY = hero.maxY - 14 * k - (titleH + hs + Self.lh(hl))
                 pieces.append(Piece(art: hero, radius: 0, hero: 1,
                                     text: CGRect(x: hero.minX + pad, y: textY, width: max(1, hero.width - pad * 2), height: 0),
@@ -349,7 +368,8 @@ struct WidgetArrangement {
             let shown = r < slotCount
             pieces.append(Piece(art: CGRect(x: rowsX + pad, y: top + (rowH - artH) / 2, width: artW, height: artH),
                                 radius: 7 * k, hero: 0,
-                                text: CGRect(x: textX, y: top + (rowH - block(rt, rl, rs)) / 2, width: textW, height: 0),
+                                text: CGRect(x: textX, y: top + (rowH - block(rt, rl, rs, lines: titleLines(titles, i, font: rt, width: textW))) / 2,
+                                             width: textW, height: 0),
                                 titleSize: rt, lineSize: rl, spacing: rs, visible: shown ? 1 : 0,
                                 tap: shown ? CGRect(x: rowsX, y: top, width: rowsW, height: rowH) : nil))
         }
@@ -463,9 +483,13 @@ private struct WidgetTitles: View, Animatable {
         let lineBase: Double = dark ? 0.56 : 0.54
         return VStack(alignment: .leading, spacing: max(0, spacing)) {
             ZStack(alignment: .bottomLeading) {
+                // 放不下一行就换行（最多两行，不省略）；两行还放不下才缩小一点
                 Text(title)
                     .font(.system(size: max(1, titleSize), weight: .semibold))
                     .foregroundStyle(Color(white: titleBase + (1 - titleBase) * h))
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.85)
+                    .multilineTextAlignment(.leading)
                     .opacity(logo == nil ? 1 : 1 - h)
                 if let logo {
                     let fit = WidgetArrangement.logoFit(aspect: logo.size.width / max(1, logo.size.height),
@@ -485,8 +509,9 @@ private struct WidgetTitles: View, Animatable {
             Text(line)
                 .font(.system(size: max(1, lineSize), weight: .semibold))
                 .foregroundStyle(Color(white: lineBase + (1 - lineBase) * h).opacity(1 - 0.28 * h))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
         }
-        .lineLimit(1)
         .accessibilityElement(children: .combine)
     }
 }
