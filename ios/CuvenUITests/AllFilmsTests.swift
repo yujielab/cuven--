@@ -1,7 +1,7 @@
 import XCTest
 
 /// 全部影片（AllFilmsView）：演示数据里直接推进这一页（-CuvenAllFilmsPreview YES），截「可立即播放」的头几节、往下滑，
-/// 再切到「可申请」截一遍；再截分类页（「电影 ›」「剧集 ›」点进去的那几页）（.github/workflows/ios-dissolve.yml，截图名以 films- 开头）
+/// 再切到「可请求」截一遍；再截分类页（「电影 ›」「剧集 ›」点进去的那几页）（.github/workflows/ios-dissolve.yml，截图名以 films- 开头）
 final class AllFilmsTests: XCTestCase {
     override func setUp() { continueAfterFailure = true }
 
@@ -17,7 +17,7 @@ final class AllFilmsTests: XCTestCase {
         snap("films-3-playable-more")
         for _ in 0..<3 { app.swipeDown() }
         sleep(1)
-        let req = mode.buttons["可申请"].firstMatch
+        let req = mode.buttons["可请求"].firstMatch
         if req.waitForExistence(timeout: 4) { req.tap() }
         sleep(2)
         snap("films-4-requestable-top")
@@ -25,9 +25,9 @@ final class AllFilmsTests: XCTestCase {
         snap("films-5-requestable-scrolled")
     }
 
-    /// 分类页（用户要求：「可立即播放」「可申请」下面加打开分类的按钮，电影和剧集分开，版式照专区；专区的立体海报换成三张可以横着滑的大卡）。
+    /// 分类页（用户要求：「可立即播放」「可请求」下面加打开分类的按钮，电影和剧集分开，版式照专区；专区的立体海报换成三张可以横着滑的大卡）。
     /// 重开一次 App，和上面那段互不影响：「可立即播放」点「电影 ›」截一张，顶上的大卡往左滑一张再截，往上滑到下面的大卡列表截一张；
-    /// 返回，切到「可申请」点「剧集 ›」截一张。哪一步找不到就记一笔、跳过后面依赖它的截图，不卡住整个测试
+    /// 返回，切到「可请求」点「剧集 ›」截一张。哪一步找不到就记一笔、跳过后面依赖它的截图，不卡住整个测试
     func testCategoryPages() {
         let app = launch()
         let mode = app.segmentedControls["all-films-mode"].firstMatch
@@ -43,17 +43,17 @@ final class AllFilmsTests: XCTestCase {
             snap("films-8-cat-list")
             back(app)
         }
-        // 回到全部影片：分段控件还在原处，切到「可申请」，按钮跟着换成可申请的电影 / 剧集
+        // 回到全部影片：分段控件还在原处，切到「可请求」，按钮跟着换成可请求的电影 / 剧集
         if mode.waitForExistence(timeout: 6) {
-            let req = mode.buttons["可申请"].firstMatch
+            let req = mode.buttons["可请求"].firstMatch
             if req.waitForExistence(timeout: 4) { req.tap() }
             sleep(1)
         } else {
             print("FILMS back: all-films-mode not found")
         }
         if openCategory(app, "all-films-kind-series-") {
-            if !headerCard(app).waitForExistence(timeout: 10) { XCTFail("可申请 · 剧集：顶上没有大卡（category-header-card）") }
-            sleep(3)                              // 可申请那一页先出骨架卡，剧照按编号取（演示数据是本地合成的）
+            if !headerCard(app).waitForExistence(timeout: 10) { XCTFail("可请求 · 剧集：顶上没有大卡（category-header-card）") }
+            sleep(3)                              // 可请求那一页先出骨架卡，剧照按编号取（演示数据是本地合成的）
             snap("films-9-cat-requestable-series")
         }
     }

@@ -32,8 +32,8 @@ final class PadLayoutTests: XCTestCase {
         if mode.waitForExistence(timeout: 20) {
             sleep(2)
             snap("pad-\(tag)-6-allfilms")
-            // 可申请那一边（和可立即播放同一种横卡）
-            let req = mode.buttons["可申请"].firstMatch
+            // 可请求那一边（和可立即播放同一种横卡）
+            let req = mode.buttons["可请求"].firstMatch
             if req.waitForExistence(timeout: 4) {
                 req.tap(); sleep(3)
                 snap("pad-\(tag)-7-requestable")
