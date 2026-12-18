@@ -145,6 +145,8 @@ private struct TabBarGuard: UIViewControllerRepresentable {
                     tabs.setTabBarHidden(self.hidden, animated: false)
                     Perf.log("tab bar \(self.hidden ? "hidden" : "shown") by the guard")
                 }
+                // iPad：侧边栏每一行照 Apple TV 的样子（PadSidebar.swift）。已经包着就什么也不做；SwiftUI 换回它自己的代理就再包上
+                PadSidebarStyle.attach(tabs)
             }
         }
     }

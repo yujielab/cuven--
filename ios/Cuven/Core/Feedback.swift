@@ -232,6 +232,8 @@ final class FeedbackCenter {
         out["navAmbientSampleMs"] = NavAmbient.shared.sampleCostMs
         // 侧边胶囊的反光走的是哪条路：> 0 是实时（门户视图），0 是取色
         out["navAmbientLive"] = NavAmbient.shared.liveCount
+        // iPad 侧边栏的样子包上没有、包的是谁的代理（PadSidebar.swift）
+        out["padSidebar"] = PadSidebarStyle.note
         return out
     }
 

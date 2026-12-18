@@ -206,6 +206,9 @@ struct RootView: View {
                 SearchView().duoHidesTabBar().tint(.white).id(roots[.search, default: 0])
             }
         }
+        // iPad 侧边栏最上面一行头像 + 名字，点它去「我的」（用户参考图 IMG_4050：Apple TV 的侧边栏；PadSidebar.swift）。
+        // 只有侧边栏露出来时才有；iPhone（含 iPhone Duo）没有侧边栏，这一句不起作用
+        .tabViewSidebarHeader { PadSidebarHeader(tab: $tab, account: account) }
         // 自己画的导航：侧边一列的形态竖着那枚；别的 iPhone 形态底下横着那枚（NavShell）
         .modifier(NavShell(tab: $tab, column: column, edge: barEdge, quiet: quietTab) { t in
             roots[t, default: 0] += 1
@@ -467,7 +470,8 @@ final class AppNav {
 /// iPad 上的标签栏：iPadOS 26 浮在顶上、能展开成侧边栏的那种（sidebarAdaptable）；特别宽的窗口默认就是侧边栏。
 /// 只认 iPad：iPhone（含展开的 Duo）照旧是底下的标签栏 / Duo 自己画的侧边导航。
 /// 选中的颜色：App 全局是白色，侧边栏却拿它整条填底、字是白的，选中那一行成了一条看不见字的白条（iPad 截图）；
-/// 标签栏、侧边栏用系统的蓝（Apple 自己的做法：顶上那一条选中的字、侧边栏选中那一行的底），页面里面每一页自己再设回白色
+/// 顶上那一条标签栏用系统的蓝，页面里面每一页自己再设回白色。侧边栏每一行的样子另外照 Apple TV 改（白胶囊黑字，PadSidebar.swift），
+/// 不走这个颜色；那边没包上时（SwiftUI 换了做法）退回这个蓝，选中那一行照样看得见字
 private struct PadTabStyle: ViewModifier {
     let wide: Bool
 
