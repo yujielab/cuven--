@@ -144,6 +144,8 @@ final class WatchParty {
     private(set) var messages: [Message] = []
     private(set) var state = PlayState()
     private(set) var started = false
+    /// 邀请到什么时候还能进来（服务器 publicRoom 的 joinUntil）：等候室的通行证上倒数
+    private(set) var joinUntil: Date?
     private(set) var connected = false
     private(set) var reconnecting = false
     private(set) var toasts: [Toast] = []
@@ -439,6 +441,7 @@ final class WatchParty {
         messages = []
         state = PlayState()
         started = false
+        joinUntil = nil
         connected = false
         reconnecting = false
         unread = 0
@@ -670,6 +673,7 @@ final class WatchParty {
             if let room = o["room"] as? [String: Any] {
                 hostID = (room["host"] as? [String: Any])?["id"] as? String
                 started = room["started"] as? Bool ?? started
+                if let j = (room["joinUntil"] as? NSNumber)?.doubleValue { joinUntil = Date(timeIntervalSince1970: j / 1000) }
                 if let m = Self.media(from: room["media"] as? [String: Any]) { media = m }
             }
             members = (o["members"] as? [[String: Any]] ?? []).map { Self.member(from: $0) }

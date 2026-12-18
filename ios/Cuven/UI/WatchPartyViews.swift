@@ -32,6 +32,12 @@ enum WatchLink {
 }
 
 // MARK: 等候室
+//
+// 用户要求 2026-12-18（Flighty「Passport」三张截图，「全新等待室设计参考」「忽略地图 等待室是 sheet」）：
+// 等候室是一张从下面升起的白色 sheet——先停在七成高，往上拉满；里面照参考的样子：左上大标题、右上白色圆钮，
+// 一排胶囊（从哪儿开始），一叠圆角卡片：浅灰的邀请卡（右边是这部片的海报斜着垫两张「票」，像参考里的护照和登机牌）、
+// 深蓝渐变的「一起看通行证」（大数字：成员、邀请还有多久、影片）、红色的「在路上」（邀请了还没进来的人），
+// 再下面是房间里的人；最下面钉着黑色的大胶囊「开始播放」。
 
 @MainActor
 enum WatchLobby {
@@ -52,12 +58,18 @@ enum WatchLobby {
             return
         }
         let host = UIHostingController(rootView: WatchLobbyView(inviteCode: invite, entry: entry))
+        // iPhone 是从下面升起的 sheet；iPad 是居中的卡片；横放（高度紧）时铺满，和以前一样
         host.modalPresentationStyle = .formSheet
-        host.overrideUserInterfaceStyle = .dark
+        // 参考是白色的卡片（App 别处是深色的）
+        host.overrideUserInterfaceStyle = .light
         host.isModalInPresentation = WatchParty.shared.inRoom
         if let sheet = host.sheetPresentationController {
-            sheet.detents = [.large()]
-            sheet.preferredCornerRadius = 28
+            let rest = UISheetPresentationController.Detent.Identifier("lobby")
+            sheet.detents = [.custom(identifier: rest) { ctx in ctx.maximumDetentValue * 0.7 }, .large()]
+            sheet.selectedDetentIdentifier = rest
+            sheet.prefersGrabberVisible = false
+            sheet.preferredCornerRadius = 40
+            sheet.prefersScrollingExpandsWhenScrolledToEdge = true
         }
         controller = host
         top.present(host, animated: true)
@@ -87,181 +99,222 @@ struct WatchLobbyView: View {
     @State private var infoError: String?
     @State private var loadingInfo = false
     @State private var confirmEnd = false
+    /// 有上次看到的位置时：从那儿接着（true）还是从头
+    @State private var fromResume = true
 
     private var party: WatchParty { WatchParty.shared }
 
     var body: some View {
-        NavigationStack {
-            content
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .navigationTitle("与好友一起看")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { closeButton }
+        content
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .background(Color(uiColor: .systemBackground))
+            .task {
+                if let inviteCode { await load(inviteCode) }
+            }
+            .onChange(of: party.inRoom) { _, v in WatchLobby.lock(v) }
+            .confirmationDialog("结束这次一起看？", isPresented: $confirmEnd, titleVisibility: .visible) {
+                Button("结束一起看", role: .destructive) {
+                    party.endForAll()
+                    WatchLobby.dismiss()
                 }
-        }
-        .task {
-            if let inviteCode { await load(inviteCode) }
-        }
-        .onChange(of: party.inRoom) { _, v in WatchLobby.lock(v) }
-        .confirmationDialog("结束这次一起看？", isPresented: $confirmEnd, titleVisibility: .visible) {
-            Button("结束一起看", role: .destructive) {
-                party.endForAll()
-                WatchLobby.dismiss()
+                Button("只有我离开") {
+                    party.leave()
+                    WatchLobby.dismiss()
+                }
+            } message: {
+                Text("已经加入的人会留在房间里，你结束后他们也会退出。")
             }
-            Button("只有我离开") {
-                party.leave()
-                WatchLobby.dismiss()
-            }
-        } message: {
-            Text("已经加入的人会留在房间里，你结束后他们也会退出。")
-        }
     }
 
     @ViewBuilder
     private var content: some View {
         switch party.phase {
         case .joining:
-            progress(party.code == nil ? "正在创建房间…" : "正在加入…")
+            status(party.code == nil ? "正在创建房间…" : "正在加入…")
         case .lobby:
             lobby
         case .watching:
-            progress("正在打开…")
+            status("正在打开…")
         case .idle:
             if let e = party.lastError {
                 failure(e)
             } else if let info {
                 invite(info)
             } else if loadingInfo {
-                progress("正在查找房间…")
+                status("正在查找房间…")
             } else if let infoError {
                 failure(infoError)
             } else {
-                codeEntry
+                received
             }
         }
     }
 
-    // MARK: 左上角
+    // MARK: 大标题那一行
 
+    private func header(_ title: String, share: Bool = false) -> some View {
+        HStack(alignment: .center, spacing: 10) {
+            Text(title)
+                .font(.system(size: 40, weight: .bold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 8)
+            if share, let url = party.inviteURL {
+                ShareLink(item: url, subject: Text("一起看《\(party.media?.title ?? "")》"), message: Text(inviteMessage)) {
+                    LobbyCircle(symbol: "square.and.arrow.up")
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("发送邀请链接")
+            }
+            corner
+        }
+        .padding(.horizontal, 24)
+        .padding(.top, 30)
+        .padding(.bottom, 4)
+    }
+
+    /// 右上角：在房间里是「更多」（结束 / 离开）；别的时候是关闭
     @ViewBuilder
-    private var closeButton: some View {
+    private var corner: some View {
         switch party.phase {
         case .lobby:
-            if party.isHost {
-                Button("结束") {
-                    if party.members.count > 1 {
-                        confirmEnd = true
-                    } else {
-                        party.endForAll()
+            Menu {
+                if party.isHost {
+                    Button(role: .destructive) { endTapped() } label: {
+                        Label("结束一起看", systemImage: "xmark.circle")
+                    }
+                } else {
+                    Button(role: .destructive) {
+                        party.leave()
                         WatchLobby.dismiss()
+                    } label: {
+                        Label("离开", systemImage: "rectangle.portrait.and.arrow.right")
                     }
                 }
-            } else {
-                Button("离开") {
-                    party.leave()
-                    WatchLobby.dismiss()
-                }
+            } label: {
+                LobbyCircle(symbol: "ellipsis")
             }
+            .accessibilityLabel("更多")
         case .joining:
-            Button("取消") {
+            Button {
                 party.leave()
                 WatchLobby.dismiss()
+            } label: {
+                LobbyCircle(symbol: "xmark")
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel("取消")
         default:
-            Button("取消") { WatchLobby.dismiss() }
+            Button { WatchLobby.dismiss() } label: {
+                LobbyCircle(symbol: "xmark")
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("关闭")
+        }
+    }
+
+    private func endTapped() {
+        if party.members.count > 1 {
+            confirmEnd = true
+        } else {
+            party.endForAll()
+            WatchLobby.dismiss()
         }
     }
 
     // MARK: 状态
 
-    private func progress(_ text: String) -> some View {
-        VStack(spacing: 14) {
-            ProgressView()
-                .controlSize(.large)
-            Text(text)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+    private func status(_ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            header("一起看")
+            VStack(spacing: 14) {
+                ProgressView()
+                    .controlSize(.large)
+                Text(text)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
     private func failure(_ text: String) -> some View {
-        VStack(spacing: 18) {
-            Image(systemName: "person.2.slash")
-                .font(.system(size: 44, weight: .regular))
-                .foregroundStyle(.secondary)
-                .accessibilityHidden(true)
-            Text(text)
-                .font(.body)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-            Button("好") { WatchLobby.dismiss() }
-            .buttonStyle(.dsSecondary)
+        VStack(alignment: .leading, spacing: 16) {
+            header("一起看")
+            VStack(alignment: .leading, spacing: 14) {
+                Image(systemName: "person.2.slash")
+                    .font(.system(size: 34, weight: .regular))
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                Text(text)
+                    .font(.system(size: 19, weight: .semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .lobbyCard()
+            .padding(.horizontal, 16)
+            Spacer(minLength: 0)
+            LobbyCapsuleButton(title: "好", symbol: nil) { WatchLobby.dismiss() }
+                .padding(.horizontal, 20)
+                .padding(.bottom, 16)
         }
-        .padding(32)
-        .frame(maxWidth: 420)
+        .frame(maxWidth: 560)
+        .frame(maxWidth: .infinity)
     }
 
     // MARK: 收到的邀请（账户页「一起看邀请」）
 
-    private var codeEntry: some View {
-        VStack(spacing: 20) {
-            if WatchInboxStore.shared.invites.isEmpty {
-                Spacer(minLength: 24)
-                Image(systemName: "person.2.fill")
-                    .font(.system(size: 40))
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-                Text("还没有人邀请你")
-                    .font(.headline)
-                Text("好友在影片详情页按住「播放」、@ 你的用户名或电子邮件，邀请就会出现在这里。")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                Spacer()
-            } else {
-                receivedInvites
-                Spacer()
-            }
-        }
-        .padding(.horizontal, 24)
-    }
-
-    /// 收到的邀请（往上推掉的、App 关着时收到的都在这里）：点「加入」直接进
-    private var receivedInvites: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("收到的邀请")
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(.secondary)
-            ForEach(WatchInboxStore.shared.invites) { inv in
-                HStack(spacing: 12) {
-                    WatchAvatar(image: inv.fromAvatar, size: 38)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("\(inv.fromName) 邀请你一起看")
-                            .font(.subheadline.weight(.semibold))
-                            .lineLimit(1)
-                        Text("《\(inv.title)》")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+    private var received: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                header("邀请")
+                VStack(spacing: 14) {
+                    if WatchInboxStore.shared.invites.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            LobbyTag(text: "一起看")
+                            Text("还没有人邀请你")
+                                .font(.system(size: 22, weight: .semibold))
+                            Text("好友在影片详情页按住「播放」、@ 你的用户名或电子邮件，邀请就会出现在这里。")
+                                .font(.system(size: 16))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .lobbyCard()
+                    } else {
+                        ForEach(WatchInboxStore.shared.invites) { inv in
+                            HStack(spacing: 14) {
+                                WatchAvatar(image: inv.fromAvatar, size: 46)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("\(inv.fromName) 邀请你一起看")
+                                        .font(.system(size: 17, weight: .semibold))
+                                        .lineLimit(1)
+                                    Text("《\(inv.title)》")
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 0)
+                                Button { WatchInboxStore.shared.accept(inv) } label: {
+                                    Text("加入")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 18)
+                                        .frame(minHeight: 38)
+                                        .background(Color.black, in: Capsule())
+                                }
+                                .buttonStyle(PressableStyle(scale: 0.95))
+                            }
+                            .lobbyCard(padding: 16)
+                        }
                     }
-                    Spacer(minLength: 0)
-                    Button { WatchInboxStore.shared.accept(inv) } label: {
-                        Text("加入")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.black)
-                            .padding(.horizontal, 16)
-                            .frame(minHeight: 34)
-                            .background(Color.white, in: Capsule())
-                    }
-                    .buttonStyle(.plain)
                 }
+                .padding(.horizontal, 16)
             }
+            .padding(.bottom, 24)
+            .frame(maxWidth: 560)
+            .frame(maxWidth: .infinity)
         }
-        .padding(16)
-        .frame(maxWidth: 480, alignment: .leading)
-        .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .padding(.top, 12)
+        .scrollIndicators(.hidden)
     }
 
     private func load(_ c: String) async {
@@ -279,150 +332,197 @@ struct WatchLobbyView: View {
 
     private func invite(_ info: WatchParty.RoomInfo) -> some View {
         ScrollView {
-            VStack(spacing: 14) {
-                WatchPoster(url: info.media.poster, width: 150)
-                    .padding(.top, 12)
-                Text("\(info.hostName) 邀请你一起看")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                Text(info.media.title)
-                    .font(.title2.bold())
-                    .multilineTextAlignment(.center)
-                if let s = info.media.subtitle, !s.isEmpty {
-                    Text(s)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 16) {
+                header("一起看")
+                VStack(spacing: 14) {
+                    HStack(alignment: .top, spacing: 12) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            LobbyTag(text: "邀请")
+                            Text("\(info.hostName) 邀请你一起看")
+                                .font(.system(size: 22, weight: .semibold))
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text(info.media.subtitle.map { "《\(info.media.title)》\($0)" } ?? "《\(info.media.title)》")
+                                .font(.system(size: 16))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 0)
+                        LobbyTicketArt(poster: info.media.poster)
+                            .frame(width: 112, height: 132)
+                    }
+                    .lobbyCard()
+                    LobbyPassCard(stats: [
+                        .init(label: "已经在房间里", value: "\(info.members.count)",
+                              sub: info.members.isEmpty ? "你会是第一个" : Self.names(info.members)),
+                        .init(label: "状态", value: info.started ? "在放" : "等大家",
+                              sub: info.started ? "加入后跳到同一个位置" : "加入后一起开始"),
+                    ], film: info.media)
                 }
-                if !info.members.isEmpty {
-                    Text("\(Self.names(info.members)) 已经在房间里")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                }
-                Text(info.started ? "大家已经开始看了。加入后会跳到同一个位置。" : "加入后在这里等大家，一起开始。")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .padding(.top, 4)
+                .padding(.horizontal, 16)
             }
-            .padding(.horizontal, 24)
+            .padding(.bottom, 24)
+            .frame(maxWidth: 560)
             .frame(maxWidth: .infinity)
         }
+        .scrollIndicators(.hidden)
         .safeAreaInset(edge: .bottom) {
-            Button {
-                guard let model = party.model else { return }
-                party.join(code: info.code, model: model)
-            } label: {
-                Text("加入")
-                    .frame(maxWidth: .infinity)
+            bottomBar(caption: info.started ? "大家已经开始看了。加入后会跳到同一个位置。" : "加入后在这里等大家，一起开始。") {
+                LobbyCapsuleButton(title: "加入", symbol: "person.2.fill") {
+                    guard let model = party.model else { return }
+                    party.join(code: info.code, model: model)
+                }
             }
-            .buttonStyle(.dsPlay)
-            .padding(.horizontal, 24)
-            .padding(.bottom, 16)
-            .frame(maxWidth: 480)
         }
     }
 
     // MARK: 等候室
 
     private var lobby: some View {
-        ScrollView {
-            VStack(spacing: 24) {
-                if let m = party.media {
-                    HStack(spacing: 16) {
-                        WatchPoster(url: m.poster, width: 76)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(m.title)
-                                .font(.title3.bold())
-                                .lineLimit(2)
-                            if let s = m.subtitle, !s.isEmpty {
-                                Text(s)
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
-                        }
-                        Spacer(minLength: 0)
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    header("一起看", share: true)
+                    startPills
+                        .padding(.horizontal, 20)
+                    VStack(spacing: 14) {
+                        inviteCard
+                        LobbyPassCard(stats: passStats, film: party.media, share: party.inviteURL.map { ($0, inviteMessage) },
+                                      action: ("全部成员", { withAnimation(.snappy) { proxy.scrollTo("members", anchor: .top) } }))
+                        if !party.invited.isEmpty { onTheWay }
+                        members
+                            .id("members")
                     }
+                    .padding(.horizontal, 16)
                 }
-                inviteSection
-                memberList
-                codeCard
+                .padding(.bottom, 24)
+                .frame(maxWidth: 560)
+                .frame(maxWidth: .infinity)
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 8)
-            .frame(maxWidth: 520)
-            .frame(maxWidth: .infinity)
+            .scrollIndicators(.hidden)
+            .safeAreaInset(edge: .bottom) {
+                bottomBar(caption: party.isHost ? "开始以后大家会一起准备，都好了再同时开始。" : "谁都可以开始；开始以后大家一起准备，都好了再同时开始。") {
+                    LobbyCapsuleButton(title: startTitle, symbol: "play.fill") { startTapped() }
+                }
+            }
         }
-        .safeAreaInset(edge: .bottom) { startButtons }
     }
 
-    /// @ 邀请（用户要求：输对方的用户名或电子邮件）：对方开着 Cuven 马上弹出，另外收到一封邮件
-    private var inviteSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("邀请好友")
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(.secondary)
-            WatchInviteField(look: .onGlass, send: { await party.invite($0) }, autoFocus: false)
-                .glassEffect(.regular.interactive(), in: Capsule())
-            Text("输入对方的用户名或电子邮件。对方开着 Cuven 会马上收到，同时会收到一封邮件。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
+    /// 上次看到的位置（房间还没开始、看过 30 秒以上才有）
+    private var resumeAt: Double? {
+        guard !(party.started || party.state.playing), let m = party.media,
+              let r = party.model?.playback.resumePosition(m.path), r > 30 else { return nil }
+        return r
     }
 
-    /// 没有用户名的朋友：发一个邀请链接（点开就进 Cuven 加入）
-    private var codeCard: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("也可以发邀请链接")
-                    .font(.footnote.weight(.semibold))
-                Text("对方点开链接就能加入。2 小时内有效，最多 8 人。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 0)
-            if let url = party.inviteURL {
-                ShareLink(item: url, subject: Text("一起看《\(party.media?.title ?? "")》"), message: Text(inviteMessage)) {
-                    Label("发送链接", systemImage: "square.and.arrow.up")
-                        .font(.subheadline.weight(.semibold))
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 10)
-                        .glassEffect(.regular.interactive(), in: Capsule())
-                }
-                .buttonStyle(.plain)
+    /// 参考里「All-Time / 2026」那排胶囊：这里是从哪儿开始
+    @ViewBuilder
+    private var startPills: some View {
+        HStack(spacing: 8) {
+            if party.started || party.state.playing {
+                LobbyPill(title: "大家已经开始了", selected: true) {}
+            } else if let r = resumeAt {
+                LobbyPill(title: "从 \(WatchParty.clock(r)) 继续", selected: fromResume) { fromResume = true }
+                LobbyPill(title: "从头开始", selected: !fromResume) { fromResume = false }
+            } else {
+                LobbyPill(title: "从头开始", selected: true) {}
             }
         }
-        .padding(16)
+    }
+
+    private var startTitle: String {
+        if party.started || party.state.playing { return "跟上大家" }
+        if let r = resumeAt, fromResume { return "从 \(WatchParty.clock(r)) 继续" }
+        return "开始播放"
+    }
+
+    private func startTapped() {
+        if party.started || party.state.playing {
+            party.start(from: 0)
+        } else if let r = resumeAt, fromResume {
+            party.start(from: r)
+        } else {
+            party.start(from: 0)
+        }
+    }
+
+    /// 浅灰的邀请卡（参考里「NEW · Your 2026 Passport」那张）：@ 用户名或电子邮件
+    private var inviteCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top, spacing: 12) {
+                VStack(alignment: .leading, spacing: 8) {
+                    LobbyTag(text: "邀请")
+                    Text("邀请好友一起看")
+                        .font(.system(size: 22, weight: .semibold))
+                    Text("输入对方的用户名或电子邮件。对方开着 Cuven 马上就会收到，也会收到一封邮件。")
+                        .font(.system(size: 16))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+                LobbyTicketArt(poster: party.media?.poster)
+                    .frame(width: 112, height: 132)
+            }
+            WatchInviteField(look: .onWhite, send: { await party.invite($0) }, autoFocus: false)
+                .padding(.horizontal, 4)
+                .background(Color(uiColor: .systemBackground), in: Capsule())
+                .overlay(Capsule().stroke(Color.primary.opacity(0.08), lineWidth: 1))
+        }
+        .lobbyCard()
+    }
+
+    /// 深蓝的「一起看通行证」上的几格
+    private var passStats: [LobbyPassCard.Stat] {
+        let invited = party.invited.count
+        return [
+            .init(label: "成员", value: "\(party.members.count)",
+                  sub: invited > 0 ? "\(invited) 人在路上" : "最多 8 人"),
+            .init(label: "邀请还有", value: nil, sub: "过期后要重新邀请", until: party.joinUntil),
+        ]
+    }
+
+    /// 红色的「在路上」（参考里「2 hours lost from delays」那张）：邀请了、还没进来的人
+    private var onTheWay: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("\(party.invited.count)")
+                .font(.system(size: 72, weight: .heavy, design: .rounded))
+                .contentTransition(.numericText())
+            Text("位好友在路上")
+                .font(.system(size: 24, weight: .semibold))
+            Text(Self.names(party.invited.map(\.name)))
+                .font(.system(size: 16))
+                .opacity(0.8)
+                .lineLimit(2)
+        }
+        .foregroundStyle(.white)
+        .padding(22)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .background(LinearGradient(colors: [Color(red: 0.62, green: 0.13, blue: 0.11), Color(red: 0.33, green: 0.05, blue: 0.06)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing),
+                    in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+        .accessibilityElement(children: .combine)
     }
 
     private var inviteMessage: String {
         "来 Cuven 和我一起看《\(party.media?.title ?? "")》，点链接就能加入。"
     }
 
-    private var memberList: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("已加入 · \(party.members.count)")
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(.secondary)
+    /// 房间里的人（浅灰卡）
+    private var members: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            LobbyTag(text: "房间里 · \(party.members.count)")
             ForEach(party.members) { m in
                 HStack(spacing: 12) {
-                    WatchAvatar(image: m.avatar, size: 38)
-                    Text(party.displayName(m))
-                        .font(.body)
-                        .lineLimit(1)
-                    if m.uid == party.hostID {
-                        Text("发起人")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                    }
-                    if m.id == party.meID {
-                        Text("你")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
+                    WatchAvatar(image: m.avatar, size: 42)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(party.displayName(m))
+                            .font(.system(size: 17, weight: .semibold))
+                            .lineLimit(1)
+                        let tags = [m.uid == party.hostID ? "发起人" : nil, m.id == party.meID ? "你" : nil].compactMap { $0 }
+                        if !tags.isEmpty {
+                            Text(tags.joined(separator: " · "))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                     Spacer(minLength: 0)
                     if m.away {
@@ -436,10 +536,10 @@ struct WatchLobbyView: View {
             }
             ForEach(party.invited) { inv in
                 HStack(spacing: 12) {
-                    WatchAvatar(image: nil, size: 38)
+                    WatchAvatar(image: nil, size: 42)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(inv.name)
-                            .font(.body)
+                            .font(.system(size: 17, weight: .semibold))
                             .lineLimit(1)
                         if let u = inv.username {
                             Text("@" + u)
@@ -467,52 +567,304 @@ struct WatchLobbyView: View {
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
-                .padding(.top, 2)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .lobbyCard()
         .animation(.snappy, value: party.members.map(\.id))
         .animation(.snappy, value: party.invited.map(\.id))
     }
 
-    private var startButtons: some View {
-        let resume = party.media.flatMap { m in party.model?.playback.resumePosition(m.path) }
-        return VStack(spacing: 10) {
-            if party.started || party.state.playing {
-                Button { party.start(from: 0) } label: {
-                    Label("跟上大家", systemImage: "play.fill").frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.dsPlay)
-            } else if let r = resume, r > 30 {
-                Button { party.start(from: r) } label: {
-                    Label("从 \(WatchParty.clock(r)) 继续", systemImage: "play.fill").frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.dsPlay)
-                Button { party.start(from: 0) } label: {
-                    Text("从头开始").frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.dsSecondary)
-            } else {
-                Button { party.start(from: 0) } label: {
-                    Label("开始播放", systemImage: "play.fill").frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.dsPlay)
-            }
-            Text(party.isHost ? "开始以后大家会一起准备，都好了再同时开始。" : "谁都可以开始；开始以后大家一起准备，都好了再同时开始。")
-                .font(.caption)
+    /// 底下钉着的那条：黑色大胶囊 + 一行说明
+    private func bottomBar<B: View>(caption: String, @ViewBuilder button: () -> B) -> some View {
+        VStack(spacing: 8) {
+            button()
+            Text(caption)
+                .font(.footnote)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
         }
-        .padding(.horizontal, 24)
-        .padding(.top, 10)
-        .padding(.bottom, 14)
-        .frame(maxWidth: 480)
+        .padding(.horizontal, 20)
+        .padding(.top, 12)
+        .padding(.bottom, 12)
+        .frame(maxWidth: 560)
         .frame(maxWidth: .infinity)
-        .background(.bar)
+        .background(.regularMaterial)
     }
 
     static func names(_ list: [String]) -> String {
         list.count <= 3 ? list.joined(separator: "、") : list.prefix(3).joined(separator: "、") + " 等 \(list.count) 人"
+    }
+}
+
+// MARK: 等候室的零件
+
+/// 参考里的白色圆钮：白底、细灰边、一点影子
+private struct LobbyCircle: View {
+    let symbol: String
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: 18, weight: .semibold))
+            .foregroundStyle(.primary)
+            .frame(width: 46, height: 46)
+            .background(Color(uiColor: .systemBackground), in: Circle())
+            .overlay(Circle().stroke(Color.primary.opacity(0.1), lineWidth: 1))
+            .shadow(color: .black.opacity(0.08), radius: 8, y: 3)
+            .contentShape(Circle())
+    }
+}
+
+/// 参考里「All-Time / 2026」的胶囊：选中的白底细边带影子，没选中的只有灰字
+private struct LobbyPill: View {
+    let title: String
+    let selected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 18, weight: .regular))
+                .monospacedDigit()
+                .foregroundStyle(selected ? Color.primary : Color.secondary)
+                .padding(.horizontal, 20)
+                .frame(height: 48)
+                .background {
+                    if selected {
+                        Capsule()
+                            .fill(Color(uiColor: .systemBackground))
+                            .overlay(Capsule().stroke(Color.primary.opacity(0.1), lineWidth: 1))
+                            .shadow(color: .black.opacity(0.07), radius: 8, y: 3)
+                    }
+                }
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .animation(.snappy, value: selected)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+/// 参考里「NEW」那种描边小标签
+private struct LobbyTag: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 14, weight: .semibold))
+            .tracking(1)
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 5)
+            .overlay(Capsule().stroke(Color.primary.opacity(0.16), lineWidth: 1.5))
+    }
+}
+
+/// 黑色的大胶囊按钮（白色的 sheet 上：参考里的主按钮是深色的）
+private struct LobbyCapsuleButton: View {
+    let title: String
+    let symbol: String?
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                if let symbol { Image(systemName: symbol) }
+                Text(title)
+            }
+            .font(.system(size: 19, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity)
+            .frame(height: 58)
+            .background(Color.black, in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(PressableStyle(scale: 0.97))
+    }
+}
+
+/// 参考里护照 + 登机牌的小插画：这部片的海报斜着放，后面垫两张白色的「票」
+private struct LobbyTicketArt: View {
+    let poster: String?
+
+    var body: some View {
+        ZStack {
+            ticket
+                .rotationEffect(.degrees(-16))
+                .offset(x: -24, y: 6)
+            ticket
+                .rotationEffect(.degrees(-7))
+                .offset(x: -12, y: 2)
+            WatchPoster(url: poster, width: 80)
+                .rotationEffect(.degrees(5))
+                .shadow(color: .black.opacity(0.28), radius: 9, y: 5)
+                .offset(x: 12)
+        }
+        .accessibilityHidden(true)
+    }
+
+    private var ticket: some View {
+        RoundedRectangle(cornerRadius: 6, style: .continuous)
+            .fill(Color.white)
+            .frame(width: 70, height: 114)
+            .overlay(alignment: .topLeading) {
+                VStack(alignment: .leading, spacing: 5) {
+                    ForEach(0..<5, id: \.self) { i in
+                        Capsule()
+                            .fill(Color.black.opacity(i == 0 ? 0.55 : 0.16))
+                            .frame(width: i == 0 ? 36 : CGFloat(18 + (i * 9) % 22), height: 3)
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "barcode")
+                        .font(.system(size: 20))
+                        .foregroundStyle(Color.black.opacity(0.55))
+                }
+                .padding(9)
+            }
+            .shadow(color: .black.opacity(0.14), radius: 4, y: 2)
+    }
+}
+
+/// 深蓝渐变的「一起看通行证」（参考里「2026 FLIGHTY PASSPORT」那张）：标题、三种语言的小字、两格大数字、影片、底下一条按钮
+private struct LobbyPassCard: View {
+    struct Stat: Identifiable {
+        let label: String
+        let value: String?
+        let sub: String?
+        /// 倒计时（「邀请还有」）：给了就按它显示剩多久
+        var until: Date? = nil
+        var id: String { label }
+    }
+
+    let stats: [Stat]
+    let film: WatchParty.Media?
+    var share: (URL, String)? = nil
+    var action: (String, () -> Void)? = nil
+
+    private static let lavender = Color(red: 0.7, green: 0.69, blue: 0.98)
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("一起看通行证")
+                        .font(.system(size: 26, weight: .medium).width(.condensed))
+                    HStack(spacing: 6) {
+                        Image(systemName: "ticket.fill")
+                        Text("WATCH PARTY · 一起看 · ENSEMBLE")
+                    }
+                    .font(.system(size: 14, weight: .semibold).width(.condensed))
+                    .foregroundStyle(Self.lavender)
+                }
+                Spacer(minLength: 0)
+                if let share {
+                    ShareLink(item: share.0, message: Text(share.1)) {
+                        Image(systemName: "square.and.arrow.up")
+                            .font(.system(size: 20, weight: .medium))
+                            .frame(width: 40, height: 40)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("发送邀请链接")
+                }
+            }
+            HStack(alignment: .top, spacing: 12) {
+                ForEach(stats) { s in
+                    cell(s)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            if let film {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("影片")
+                        .font(.system(size: 15, weight: .medium).width(.condensed))
+                        .foregroundStyle(Self.lavender)
+                    Text(film.title)
+                        .font(.system(size: 26, weight: .bold, design: .rounded))
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.7)
+                    if let s = film.subtitle, !s.isEmpty {
+                        Text(s)
+                            .font(.system(size: 15, weight: .medium).width(.condensed))
+                            .foregroundStyle(Self.lavender)
+                            .lineLimit(1)
+                    }
+                }
+            }
+            if let action {
+                Button(action: action.1) {
+                    HStack {
+                        Text(action.0)
+                            .font(.system(size: 18, weight: .medium))
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 17, weight: .semibold))
+                    }
+                    .padding(.horizontal, 18)
+                    .frame(height: 52)
+                    .background(.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(.white.opacity(0.18), lineWidth: 1))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PressableStyle(scale: 0.98))
+            }
+        }
+        .foregroundStyle(.white)
+        .padding(22)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(LinearGradient(colors: [Color(red: 0.08, green: 0.04, blue: 0.27),
+                                            Color(red: 0.11, green: 0.15, blue: 0.45),
+                                            Color(red: 0.24, green: 0.33, blue: 0.62)],
+                                   startPoint: .top, endPoint: .bottom),
+                    in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+    }
+
+    @ViewBuilder
+    private func cell(_ s: Stat) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(s.label)
+                .font(.system(size: 15, weight: .medium).width(.condensed))
+                .foregroundStyle(Self.lavender)
+            if let until = s.until {
+                TimelineView(.periodic(from: .now, by: 30)) { ctx in
+                    big(Self.remaining(until, now: ctx.date))
+                }
+            } else {
+                big(s.value ?? "—")
+            }
+            if let sub = s.sub, !sub.isEmpty {
+                Text(sub)
+                    .font(.system(size: 15, weight: .medium).width(.condensed))
+                    .foregroundStyle(Self.lavender)
+                    .lineLimit(2)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func big(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 44, weight: .bold, design: .rounded))
+            .monospacedDigit()
+            .lineLimit(1)
+            .minimumScaleFactor(0.5)
+    }
+
+    /// 「1:43」（小时:分）；不到一小时「43 分」；过了「已过期」
+    static func remaining(_ until: Date, now: Date) -> String {
+        let s = Int(until.timeIntervalSince(now))
+        guard s > 0 else { return "已过期" }
+        let m = (s + 59) / 60
+        return m >= 60 ? String(format: "%d:%02d", m / 60, m % 60) : "\(m) 分"
+    }
+}
+
+private extension View {
+    /// 浅灰的圆角卡（参考里「NEW」那张的底）
+    func lobbyCard(padding: CGFloat = 20) -> some View {
+        self
+            .padding(padding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 28, style: .continuous))
     }
 }
 
@@ -525,7 +877,7 @@ struct WatchPoster: View {
 
     var body: some View {
         RoundedRectangle(cornerRadius: width * 0.08, style: .continuous)
-            .fill(.white.opacity(0.08))
+            .fill(Color.primary.opacity(0.08))
             .frame(width: width, height: width * 1.5)
             .overlay {
                 if let s = url, let u = URL(string: s) {
@@ -554,10 +906,10 @@ struct WatchAvatar: View {
                     .scaledToFill()
             } else {
                 ZStack {
-                    Color.white.opacity(0.16)
+                    Color.primary.opacity(0.16)
                     Image(systemName: "person.fill")
                         .font(.system(size: size * 0.48))
-                        .foregroundStyle(.white.opacity(0.8))
+                        .foregroundStyle(Color.primary.opacity(0.8))
                 }
             }
         }
