@@ -223,6 +223,8 @@ struct AccountView: View {
                         // 通知并进了「观看」那一组（用户要求）
                         watchingGroup
                         playbackGroup
+                        // 3D 光学重建的四样效果（用户要求 2026-12-18：从播放器的菜单挪到这里）
+                        opticsGroup
                         compatGroup
                         // 反馈（用户要求的晃动反馈：不晃也能从这里报告问题，晃动开关也在这里）
                         feedbackGroup
@@ -536,6 +538,34 @@ struct AccountView: View {
 
     private var interpolationDiagnosticsValue: FrameInterpolation.Diagnostics {
         FrameInterpolation.Diagnostics(rawValue: interpolationDiagnostics) ?? .off
+    }
+
+    /// 3D 光学重建的四样效果（用户要求 2026-12-18「移动至设置界面 这里不再出现」：以前在播放器右上角的菜单里）。
+    /// 都默认开，本机记住（ParallaxSettings）；强度、全屏、校准视线、跟着视线对焦还在播放器的菜单里
+    private var opticsGroup: some View {
+        let p = ParallaxSettings.shared
+        return AccountGroup(title: "3D 光学重建") {
+            opticsRow("rotate.3d", "轻微浮动", "头和设备都不动时，画面轻轻浮动，远近层次更明显",
+                      Binding(get: { p.drift }, set: { p.drift = $0 }))
+            AccountDivider()
+            opticsRow("person.crop.rectangle", "画面破框", "人物走到画面边缘时会叠在边框上，像走出了画面",
+                      Binding(get: { p.breakout }, set: { p.breakout = $0 }))
+            AccountDivider()
+            opticsRow("eye", "单眼模式", "闭上一只眼时，视点切换到睁开的那只眼，立体感更强",
+                      Binding(get: { p.mono }, set: { p.mono = $0 }))
+            AccountDivider()
+            opticsRow("sparkles", "玻璃反光", "画面边缘的玻璃会随房间里的光线反光",
+                      Binding(get: { p.glare }, set: { p.glare = $0 }))
+        }
+    }
+
+    private func opticsRow(_ icon: String, _ title: String, _ hint: String, _ isOn: Binding<Bool>) -> some View {
+        AccountRow(icon: icon, title: title, subtitle: hint) {
+            Toggle(title, isOn: isOn)
+                .labelsHidden()
+                .accessibilityHint(hint)
+                .tint(.green)
+        }
     }
 
     /// 改进兼容性（用户要求：iPad（第 9 代）和更早的机型放不了）。说明照实写：改的是片源的规格标记，画面数据不变

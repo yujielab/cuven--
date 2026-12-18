@@ -869,7 +869,8 @@ struct ParallaxStatusBadge: View {
 }
 
 /// 视差的设置（菜单里）。用户要求精简：没有模式选择、「重新校准」「左右反向」「上下反向」；深度分层拿掉了（用户要求「移除深度分层模式」）。
-/// 用户要求「其他全部实现」的几样各一个开关，都默认开
+/// 轻微浮动、画面破框、单眼模式、玻璃反光四个开关挪到了「账户与设置」的「3D 光学重建」一组
+/// （用户要求 2026-12-18「移动至设置界面 这里不再出现」，AccountView.opticsGroup）；这里留强度、全屏、校准视线、跟着视线对焦
 struct ParallaxOptions: View {
     /// 打开视线校准（7 点）
     let calibrateGaze: () -> Void
@@ -879,22 +880,6 @@ struct ParallaxOptions: View {
     var body: some View {
         Picker("强度", selection: Binding(get: { settings.strength }, set: { settings.strength = $0 })) {
             ForEach(ParallaxStrength.allCases) { Text($0.title).tag($0) }
-        }
-        Toggle(isOn: Binding(get: { settings.drift }, set: { settings.drift = $0 })) {
-            Text("轻微浮动")
-            Text("头和设备都不动时，画面轻轻浮动，远近层次更明显")
-        }
-        Toggle(isOn: Binding(get: { settings.breakout }, set: { settings.breakout = $0 })) {
-            Text("画面破框")
-            Text("人物走到画面边缘时会叠在边框上，像走出了画面")
-        }
-        Toggle(isOn: Binding(get: { settings.mono }, set: { settings.mono = $0 })) {
-            Text("单眼模式")
-            Text("闭上一只眼时，视点切换到睁开的那只眼，立体感更强")
-        }
-        Toggle(isOn: Binding(get: { settings.glare }, set: { settings.glare = $0 })) {
-            Text("玻璃反光")
-            Text("画面边缘的玻璃会随房间里的光线反光")
         }
         Toggle(isOn: Binding(get: { settings.comfortFill }, set: { settings.comfortFill = $0 })) {
             Text("全屏")
