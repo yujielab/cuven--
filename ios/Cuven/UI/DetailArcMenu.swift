@@ -16,6 +16,7 @@ import UIKit
 // 用户要求 2026-12-18（截图圈出这条胶囊）：「调整长度 底色改成灰色，选中项强调色为 HDR 高亮」——
 //   · 胶囊往左一直长到这一行的左边（和「播放」的左边对齐），右端还是「+」原来的地方；档位在中间平分；
 //   · 轨道从青绿改成灰色；滑块头（选中的那一档）是 HDR 的白：能显示 HDR 的屏上比 SDR 白亮一倍多，和字标的 HDR 同一套做法。
+//   · 后来（截图圈出胶囊上方三个位置）：每一档的名字都写在它正上方，选中的那个是 HDR 白、呼吸光一下，别的白色半透明。
 // 下载在下载中 / 已下载时，选它弹出系统的选项（暂停 / 继续 / 取消 / 删除下载），和别的 iPhone 右上角那颗菜单一样。
 // 旁白：收着时这颗钮上直接有「返回」「下载」「从头播放」几个动作，不必展开。
 // 系统返回钮藏起来以后边缘右滑返回会失灵：同一页里把它接回来（SwipeBackEnabler）。
@@ -110,10 +111,15 @@ struct DetailArcMenuLayer: View {
             let width = 2 * Self.endInset + step * CGFloat(n - 1)
             ZStack(alignment: .topLeading) {
                 if open { scrim }
+                // 每一档的名字都写在它正上方（用户要求 2026-12-18「三个选项的名字应该都要出现」），选中的那个高亮、呼吸光一下
                 if open {
-                    label
-                        .position(x: center.x + Self.endInset - width / 2, y: center.y - Self.barHeight / 2 - 26)
-                        .transition(.opacity)
+                    let left = center.x + Self.endInset - width
+                    ForEach(0..<n, id: \.self) { i in
+                        ArcStopLabel(title: stops.indices.contains(i) ? stops[i].title : "", selected: i == currentIndex,
+                                     reduceMotion: reduceMotion)
+                            .position(x: left + Self.endInset + step * CGFloat(i), y: center.y - Self.barHeight / 2 - 26)
+                            .transition(.opacity)
+                    }
                 }
                 control(width: width, step: step, count: n)
                     .frame(width: open ? width : Self.button, height: open ? Self.barHeight : Self.button)
@@ -132,20 +138,6 @@ struct DetailArcMenuLayer: View {
         .confirmationDialog(downloadStop.title, isPresented: $downloadOptions, titleVisibility: .visible) {
             downloadOptionButtons
         }
-    }
-
-    /// 胶囊上方的大字：滑块现在在哪一档（参考图的「高」）
-    private var label: some View {
-        let i = currentIndex
-        return Text(stops.indices.contains(i) ? stops[i].title : "")
-            .font(.title3.weight(.bold))
-            .foregroundStyle(.white)
-            .shadow(color: .black.opacity(0.35), radius: 8, y: 2)
-            .contentTransition(.opacity)
-            .animation(DSMotion.adapt(DSMotion.snap, reduce: reduceMotion), value: i)
-            .fixedSize()
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
     }
 
     /// 手指在哪一档上（拖着时按位置算，没拖时是 selected）
@@ -346,6 +338,42 @@ struct DetailArcMenuLayer: View {
             .contentShape(Rectangle())
             .onTapGesture { toggle() }
             .transition(.opacity)
+            .accessibilityHidden(true)
+    }
+}
+
+/// 胶囊上方一档的名字：没选中的白色半透明；选中的是 HDR 的白（和滑块头同一块，按字形裁出来），
+/// 刚选中时字的周围亮起一圈光、再暗回去（呼吸一下，0.85 秒）；「减弱动态效果」时只换颜色、不呼吸
+private struct ArcStopLabel: View {
+    let title: String
+    let selected: Bool
+    let reduceMotion: Bool
+    @State private var pulse = 0
+
+    var body: some View {
+        let font = Font.subheadline.weight(.bold)
+        Text(title)
+            .font(font)
+            .foregroundStyle(Color.white.opacity(selected ? 0 : 0.55))
+            .overlay {
+                if selected {
+                    ArcKnobFill()
+                        .mask { Text(title).font(font) }
+                        .transition(.opacity)
+                }
+            }
+            .fixedSize()
+            .scaleEffect(selected ? 1.08 : 1)
+            .shadow(color: .black.opacity(0.35), radius: 6, y: 2)
+            .phaseAnimator([0.0, 1.0, 0.0], trigger: pulse) { content, phase in
+                content.shadow(color: Color.white.opacity(0.9 * phase), radius: 12 * phase)
+            } animation: { _ in
+                .easeInOut(duration: 0.42)
+            }
+            .animation(.snappy(duration: 0.25), value: selected)
+            .onAppear { if selected && !reduceMotion { pulse += 1 } }
+            .onChange(of: selected) { _, on in if on && !reduceMotion { pulse += 1 } }
+            .allowsHitTesting(false)
             .accessibilityHidden(true)
     }
 }
