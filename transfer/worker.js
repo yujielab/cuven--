@@ -2312,10 +2312,6 @@
 //    要请求添加配合才生效的两处（老的请求添加照旧能用）：整理回 left > 0 时再叫一次 organize；copy 上一次暂时性失败、
 //    没拿到作业号时带 retry: 1
 //    测试：tests/batch.mjs 的「911 加固」一节（模拟的 rclone 改成和真的一样：_async 的 sync/move 来源不在了是作业失败）
-//  注意: Worker 出站仅支持 HTTP 端口 80/8080/8880/2052/2082/2086/2095
-//        因此 VPS 面板服务默认跑在 8080
-// ============================================================
-//
 //  913 面板要登录、页面里不再有 rclone 密码（安全）+ 自己恢复
 //    · 以前：页面里写死 rclone 的密码（const FIX），/api/rc、/api/dropbox/token 不用登录 —— 谁都能借面板让 rclone 动网盘里的文件
 //    · 现在：账户控制台签 5 分钟一次性通行证 → /auth 换 12 小时会话 cookie（tf_s，HttpOnly / Secure / SameSite=Strict，LINK_KEY 签）；
@@ -2324,6 +2320,9 @@
 //    · 自己恢复：KV 读一次失败再读、读不到用上次的；rclone 401 先重读设置再试一次（控制台刚改了密码）；
 //      /api/link/ping 多回 ms / retried / via / errors（最近的错误，isolate + KV tf:err）/ pass / store / login
 //    · /api/link/* 一行没变（还是 x-cuven-link），只是 ping 多了几个字段
+//  注意: Worker 出站仅支持 HTTP 端口 80/8080/8880/2052/2082/2086/2095
+//        因此 VPS 面板服务默认跑在 8080
+// ============================================================
 
 const ALLOWED_PORTS = new Set([80, 8080, 8880, 2052, 2082, 2086, 2095]);
 const RC_WHITELIST = new Set([
