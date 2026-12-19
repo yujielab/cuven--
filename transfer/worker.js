@@ -2413,7 +2413,7 @@ function isBlockedHost(host) {
 /* 版本标识单一来源。核心名与编号分开存，是因为编号每次都动、名字不动；
    拼好的 VER 同时供 /version、关于卡、window.Cuven 三处消费，不会走散。 */
 const CORE  = 'Cuven Bangkok';
-const BUILD = '919 / (S)';
+const BUILD = '920 / (S)';
 const VER   = CORE + ' ' + BUILD;
 
 export default {
@@ -13751,7 +13751,8 @@ const LINK_RC = new Set([
   'sync/copy', 'sync/move',
   'config/create', 'fscache/clear',                                    // [913] pikpak-auth：换 PikPak 账号
   'operations/about',                                                  // [913] about：两边网盘的容量
-  'config/listremotes'                                                 // [915] 存「更多 Dropbox 目标」前核对远端在不在
+  'config/listremotes',                                                // [915] 存「更多 Dropbox 目标」前核对远端在不在
+  'core/stats-delete'                                                  // [920] pikpak-probe 探完删掉自己的统计组
 ]);
 
 /* [912] 传输设置可以从账户控制台编辑 / 填写（用户要求 2026-12-18「允许编辑和填写传输系统设置」）：
@@ -14140,6 +14141,8 @@ function linkSub(v, c) {
 }
 
 /** [910] 名字 + sub 一起验：sub 为空时名字不许就是剧集区本身（不然 purge / verify 'ram2' 碰到的是整个剧集区） */
+/* [920] 从 PikPak 下载被它的风控拦了（rclone 原生 pikpak：captcha_invalid、unauthenticated / please re-login），和请求添加的 PK_VERIFY 一样 */
+const PK_PROBE_VERIFY = /captcha_invalid|captcha_required|verification code is invalid|unauthenticated|please re-?login/i;
 function linkWhere(name, sub, c, what) {
   const n = linkName(name);
   if (!n) return { error: what + ' 不对（只能是 ' + c.auto + ' 下面的一层名字）' };
@@ -14504,7 +14507,7 @@ async function linkApi(request, env, p) {
       const h = { core: VER, build: BUILD, ms: r.ms, retried: r.retried || 0, via: r.via || '',
                   errors: await tfErrors(env), pass: !!c.pass, store: !!env.CFG, login: 1 };
       /* [910] caps：请求添加据此决定走不走批量 / 剧集区（909 不认识的接口回 400「item 不对」，不是 404） */
-      return r.ok ? json(Object.assign({ ok: 1, version: (r.data || {}).version || '', caps: ['sub', 'batch', 'xf', 'dst', 'drop'], tv: c.tv, dsts: [primary].concat(c.dropboxes.filter(x => x !== primary)) }, h))
+      return r.ok ? json(Object.assign({ ok: 1, version: (r.data || {}).version || '', caps: ['sub', 'batch', 'xf', 'dst', 'drop', 'probe'], tv: c.tv, dsts: [primary].concat(c.dropboxes.filter(x => x !== primary)) }, h))
                   : json(Object.assign({ ok: 0, error: r.error || '出错了' }, h), r.status || 502);
     }
 
@@ -14783,6 +14786,49 @@ async function linkApi(request, env, p) {
     if (w.error) return json({ error: w.error }, 400);
     const item = w.name, sub = w.sub;
     const kind = b.kind === 'dir' ? 'dir' : 'file';
+
+    /* [920] 原生 PikPak 远端现在能不能下载（请求添加 3.3.11：「要人机验证」以后自己确认恢复了没有，恢复了收掉控制台的提示；
+       以前要等一部走原生接口的补传传完才知道，被拦过的都改走了 WebDAV，提示就一直挂着）。
+       从这一项里挑最小的文件（文件夹递归列一次；单个文件就是它），用原生 pikpak 后端读最多 2 MB 到内存（:memory:，读到上限就停：
+       不落盘、不写 Dropbox），读完删掉。回 { ok: 1, bytes } = 能下载；{ ok: 0, verify: 1 } = 还要人机验证；
+       { ok: 0, error } = 没探成（都是 200，不算 VPS 出错，不撞请求添加的熔断）；连不上 rclone 照旧 5xx */
+    if (p === '/api/link/pikpak-probe') {
+      let fs = at(c.pikpak, '', sub), name = item;
+      if (kind === 'dir') {
+        let list;
+        try { list = await linkFiles(env, at(c.pikpak, item, sub), null, 15000); }
+        catch (e) {
+          if (e.notFound) return json({ error: 'PikPak 上没有这一项了' }, 422);
+          if (PK_PROBE_VERIFY.test(e.message || '')) return json({ ok: 0, verify: 1, error: String(e.message).slice(0, 300) });
+          return e.status >= 500 && !e.rc ? fail({ error: e.message, status: e.status }) : json({ ok: 0, error: '列不出这一项：' + String(e.message || '').slice(0, 200) });
+        }
+        const f = list.filter(x => x.size > 0).sort((a, b) => a.size - b.size)[0];
+        if (!f) return json({ ok: 0, error: '这一项里没有文件' });
+        fs = at(c.pikpak, item, sub); name = f.path;
+      }
+      const t0 = Date.now(), group = 'tjp/' + t0, mem = ':memory:cuven-pkprobe', key = 'probe-' + t0;
+      const r = await linkRc(env, 'operations/copyfile', { srcFs: fs, srcRemote: name, dstFs: mem, dstRemote: key, _async: true, _group: group,
+                                                           _config: { MaxTransfer: '2M', CutoffMode: 'hard', LowLevelRetries: 1, Retries: 1 } }, 15000);
+      if (!r.ok) return r.rc ? json({ ok: 0, error: String(r.error || '').slice(0, 300) }) : fail(r);
+      const id = (r.data || {}).jobid;
+      const wait = Math.max(10, Number(env.LINK_PROBE_WAIT_MS) || 20000), until = Date.now() + wait;
+      let s = null;
+      do {
+        await new Promise(res => setTimeout(res, Math.min(1500, wait)));
+        const q = await linkRc(env, 'job/status', { jobid: id }, 8000);
+        if (q.ok) s = q.data || {};
+      } while (!(s && s.finished) && Date.now() < until);
+      const st = await linkRc(env, 'core/stats', { group: group }, 8000);
+      const bytes = st.ok ? Number((st.data || {}).bytes) || 0 : 0;
+      /* 20 秒还没读完 2 MB（被限速）：停掉；读到了字节就算能下载。读完的小文件在内存里，删掉；统计组也删掉 */
+      const tidy = [linkRc(env, 'operations/deletefile', { fs: mem, remote: key }, 5000), linkRc(env, 'core/stats-delete', { group: group }, 5000)];
+      if (!(s && s.finished)) tidy.push(linkRc(env, 'job/stop', { jobid: id }, 5000));
+      await Promise.all(tidy);
+      const e = String((s && s.error) || '');
+      if ((s && s.success) || /max transfer limit reached/i.test(e) || bytes > 0) return json({ ok: 1, bytes: bytes });
+      if (PK_PROBE_VERIFY.test(e)) return json({ ok: 0, verify: 1, error: e.slice(0, 300) });
+      return json({ ok: 0, error: (e || (s ? '20 秒一个字节都没读到' : '作业状态没问到')).slice(0, 300) });
+    }
 
     if (p === '/api/link/copy') {
       /* [909] from: 'pikpak' —— 补传时改从 rclone 原生 pikpak 后端拿（WebDAV 列表里没有 / 拿不到的文件）；

@@ -122,7 +122,7 @@ ok(r.status === 200 && /Max-Age=0/.test(r.headers.get('set-cookie') || '') && /�
 const link = (p, b, e = env, key = 'k') => worker.fetch(new Request('https://transfer.cuven.us/api/link/' + p, { method: 'POST', headers: { 'x-cuven-link': key }, body: JSON.stringify(b || {}) }), e);
 r = await link('ping');
 let j = await r.json();
-ok(r.status === 200 && j.ok === 1 && j.version === 'v1.71' && /919/.test(j.core) && j.build === '919 / (S)', '/api/link/ping 照旧（不要 cookie）', j);
+ok(r.status === 200 && j.ok === 1 && j.version === 'v1.71' && /920/.test(j.core) && j.build === '920 / (S)', '/api/link/ping 照旧（不要 cookie）', j);
 ok(typeof j.ms === 'number' && j.retried === 0 && j.via === 'vps2.cuven.us' && Array.isArray(j.errors) && j.pass === true && j.login === 1, 'ping 带健康信息：延迟、重试、入口、最近的错误', j);
 ok((await link('ping', {}, env, 'bad')).status === 401, '/api/link/* 口令不对照旧 401');
 // 连不上一次：重试接上；一直连不上：ping 回 ok: 0、最近的错误里有它
@@ -133,7 +133,7 @@ down = 99;
 r = await link('ping');
 j = await r.json();
 down = 0;
-ok(r.status === 502 && j.ok === 0 && j.errors.length >= 1 && j.errors[0].path === 'core/version' && /919/.test(j.core), '连不上：ping 回 ok: 0 和最近的错误', j);
+ok(r.status === 502 && j.ok === 0 && j.errors.length >= 1 && j.errors[0].path === 'core/version' && /920/.test(j.core), '连不上：ping 回 ok: 0 和最近的错误', j);
 ok(/tf:err/.test([...kv.m.keys()].join()), '最近的错误存进 KV（别的 isolate 也看得到）');
 
 // 控制台刚改了密码、这个 isolate 还拿着旧的：401 自己重读设置再试一次

@@ -255,6 +255,7 @@ globalThis.fetch = async (url, init = {}) => {
       case 'job': return J({ error: '', speed: 2097152, ...jobOf(body.jobid) });
       case 'jobs': return J({ jobs: Object.fromEntries(body.ids.map(id => [id, { error: '', speed: 1, ...jobOf(id) }])) });
       case 'stop': (W.stopped = W.stopped || []).push(body.jobid); return J({ ok: 1 });
+      case 'pikpak-probe': return J(W.probe ? W.probe(body) : { ok: 1, bytes: 2097152 });   // 3.3.11（传输 920）
       case 'verify': {
         if (W.verifyDown){ W.verifyDown--; return J({ error: '核对时列 Dropbox 那边失败：HTTP 524', side: 'dst' }, 502); }
         const good = W.verifySeq && W.verifySeq.length ? W.verifySeq.shift() : W.verifyOK;
@@ -3233,7 +3234,7 @@ env.DB.prepare = prepSt;
   };
   const [, vj] = await call('GET', '/version');
   /* 2.9 改了：VER 是 tj 2.9；3.0 又改成 tj 3.0（下面几条都按 vj.ver 比，部署前的 tj 2.8 缓存照旧不用） */
-  ok(vj && vj.ver === 'tj 3.3.10', 'VER 是 tj 3.3.10', vj);
+  ok(vj && vj.ver === 'tj 3.3.11', 'VER 是 tj 3.3.11', vj);
 
   /* 部署之前（tj 2.8）这一个小时里缓存下的：目录页一格一份（宽的、还新鲜）、默认参数拼好的回包。key 和 2.8 算出来的一模一样。
      影片库已经是认 ystrict 的（strict = true）= README 写的顺序：先影片库 v7.3、再 tj 2.8.1 */
@@ -4609,6 +4610,171 @@ env.DB.prepare = prepSt;
   await tick();
   ok(W.renames.length === 1, '3.3.10：只改一次', W.renames);
   env.DB.db.exec('DELETE FROM tj_req WHERE id = ' + id); W.files.delete('hf1');
+}
+
+/* ══ 3.3.11 「要人机验证」自己探原生接口（传输 920 的 pikpak-probe）；PikPak 限速的文件歇一阵再换来源传 ══ */
+{
+  let seq = 0;
+  const ins = (stage, data, extra = {}) => {
+    const t = Date.now(), tmdb = 9800 + (seq++);
+    return Number(env.DB.db.prepare(`INSERT INTO tj_req (src, tmdb, season, title, users, stage, note, data, created, updated, since, next, bid, bat)
+      VALUES ('movie', ?, 0, 'x', '["alice"]', ?, '', ?, ?, ?, ?, ?, ?, ?)`)
+      .run(tmdb, stage, JSON.stringify(data), t, t, t - 60000, extra.next ?? t + 3600e3, 0, extra.bat ?? 0).lastInsertRowid);
+  };
+  const row = (id) => { const x = env.DB.db.prepare('SELECT stage, bat, note, data, next FROM tj_req WHERE id = ?').get(id); return { ...x, d: JSON.parse(x.data) }; };
+  const pkv = () => { const x = env.DB.db.prepare("SELECT v FROM tj_kv WHERE k = 'pk:verify'").get(); try { return x && JSON.parse(x.v); } catch { return null; } };
+  const setPkv = (v) => env.DB.db.prepare("INSERT OR REPLACE INTO tj_kv (k, v, exp) VALUES ('pk:verify', ?, 0)").run(JSON.stringify(v));
+  const probes = (from) => W.tf.slice(from).filter(([op]) => op === 'pikpak-probe').map(([, b]) => b);
+  const setup = async (caps = ['sub', 'batch', 'probe']) => {
+    reset26(); W.caps = caps; W.copyJobs = []; W.hook = null; W.nofilter = false; W.batchJobs = []; W.probe = null;
+    env.DB.db.exec("DELETE FROM tj_kv WHERE k = 'pk:verify'");
+    await call('POST', '/admin/api/cfg', { admin: true, body: { batch: true, batchMin: 2, batchMax: 16, batchWait: 600, vpsSlots: 4, xfers: 16 } });
+    await call('POST', '/admin/api/links', { admin: true, body: {} });
+  };
+  /* 一部走 WebDAV 在传的（被拦过、改走了 WebDAV）：没有走原生接口的 */
+  const webRow = (job) => {
+    W.job[job] = { finished: false, success: false, bytes: 1e9, total: 2e9, speed: 5e6 };
+    return ins('copy', { item: 'Probe.Movie.[auto-m9800-r1].mkv', kind: 'file', tag: '', webTried: 1, vtries: 1, job, cstart: Date.now() - 5 * 60000, cb: 1, cbAt: Date.now() });
+  };
+
+  /* 记号挂了 1 小时、没有走原生接口的在传 → 自己探一次：读到了 → 清掉，日志写清楚 */
+  await setup();
+  setPkv({ at: Date.now() - 60 * 60000, err: 'captcha_invalid', rid: 1 });
+  const w1 = webRow(9801);
+  let tf0 = W.tf.length;
+  await tick();
+  const p1 = probes(tf0);
+  const lg1 = env.DB.db.prepare("SELECT msg FROM tj_log WHERE msg LIKE 'PikPak 原生接口自检%' ORDER BY id DESC LIMIT 1").get();
+  ok(p1.length === 1 && p1[0].item === 'Probe.Movie.[auto-m9800-r1].mkv' && p1[0].kind === 'file' && !pkv() && lg1 && /能下载了（读到 2048 KB）/.test(lg1.msg),
+     '3.3.11：「要人机验证」挂了 1 小时、没有走原生接口的在传 → 自己探一次原生接口，读到了就清掉（控制台跟着收）', { p1, pkv: pkv(), lg1 });
+  tf0 = W.tf.length;
+  await tick();
+  ok(probes(tf0).length === 0, '3.3.11：清掉以后不再探', probes(tf0));
+  const [, st1] = await call('GET', '/admin/api/state', { admin: true });
+  ok(st1.pkVerify === null, '3.3.11：state.pkVerify 跟着没了', st1.pkVerify);
+
+  /* 还拦着 → 被拦的时间记成现在（since 接着用），30 分钟内不再探；过了再探 */
+  await setup();
+  const since0 = Date.now() - 100 * 60000;
+  setPkv({ at: Date.now() - 40 * 60000, since: since0, err: 'captcha_invalid', rid: 1 });
+  webRow(9802);
+  W.probe = () => ({ ok: 0, verify: 1, error: 'can\'t download: Error "captcha_invalid" (9): Verification code is invalid' });
+  tf0 = W.tf.length;
+  await tick();
+  const v2 = pkv();
+  ok(probes(tf0).length === 1 && v2 && Date.now() - v2.at < 5 * 60000 && v2.since === since0 && v2.probeAt === v2.at && /captcha_invalid/.test(v2.err),
+     '3.3.11：探了还拦着 → 被拦的时间记成现在，since 接着用（控制台按它算连着被拦了多久）', v2);
+  tf0 = W.tf.length;
+  await tick(); await tick();
+  ok(probes(tf0).length === 0, '3.3.11：还拦着：30 分钟内不再探', probes(tf0).length);
+  advance(31 * 60000);
+  W.probe = null;
+  tf0 = W.tf.length;
+  await tick();
+  ok(probes(tf0).length === 1 && !pkv(), '3.3.11：过了 30 分钟再探，这次能下载了 → 清掉', { n: probes(tf0).length, pkv: pkv() });
+
+  /* 没探成（VPS 那边出错）：记下探的时间，被拦的时间不动（走原生接口的那一部照旧按 3.3.3 去试） */
+  await setup();
+  const at3 = Date.now() - 45 * 60000;
+  setPkv({ at: at3, err: 'captcha_invalid', rid: 1 });
+  webRow(9803);
+  W.probe = () => ({ ok: 0, error: '列不出这一项：timeout' });
+  await tick();
+  const v3 = pkv();
+  ok(v3 && v3.at === at3 && v3.probeAt > at3 && /timeout/.test(v3.probeErr), '3.3.11：没探成 → 只记下探的时间，被拦的时间不动', v3);
+
+  /* 有走原生接口的在传：它自己就是在试，不探；传输是老版本（ping 没有 probe）：不探 */
+  await setup();
+  setPkv({ at: Date.now() - 45 * 60000, err: 'captcha_invalid', rid: 1 });
+  W.job[9804] = { finished: false, success: false, bytes: 1e9, total: 2e9, speed: 5e6 };
+  ins('copy', { item: 'Native.Try.S01', kind: 'dir', tag: '', fromPk: 1, vtries: 1, job: 9804, cstart: Date.now() - 5 * 60000, cb: 1, cbAt: Date.now() });
+  tf0 = W.tf.length;
+  await tick();
+  ok(probes(tf0).length === 0 && pkv(), '3.3.11：有走原生接口的在传 → 不另外探（它传成功了自己会清）', probes(tf0));
+  await setup(['sub', 'batch']);
+  setPkv({ at: Date.now() - 45 * 60000, err: 'captcha_invalid', rid: 1 });
+  webRow(9805);
+  tf0 = W.tf.length;
+  await tick();
+  ok(probes(tf0).length === 0 && pkv(), '3.3.11：传输是 920 以前的（没有 pikpak-probe）→ 不探，照旧', probes(tf0));
+
+  /* 3.3.1 的被拦：since 记成第一次被拦的时候，连着被拦接着用 */
+  await setup();
+  const nf = ins('copy', { item: 'Cap.Native.S01', kind: 'dir', tag: '', fromPk: 1, vtries: 1, job: 9806, cstart: Date.now() - 5 * 60000, cb: 1, cbAt: Date.now() }, { next: 0 });
+  W.job[9806] = { finished: true, success: false, bytes: 0, total: 9, error: 'failed to open source object: can\'t download: Error "captcha_invalid" (9): Verification code is invalid' };
+  await tick();
+  const v6 = pkv();
+  ok(v6 && v6.since === v6.at && v6.rid === nf && row(nf).d.wait === 'pkverify', '3.3.11：第一次被拦：since = 被拦的时候', v6);
+
+  /* PikPak 限速：单个传输开了 40 分钟，0.1 MB/s，还剩 76 GB → 停掉，歇 4 小时，改走原生接口；不算出错次数 */
+  await setup();
+  const sl = ins('copy', { item: 'Slow.REMUX.[auto-m9811-r2].mkv', kind: 'file', tag: '', webTried: 1, vtries: 1, job: 9811, cstart: Date.now() - 40 * 60000, cb: 2e8, cbAt: Date.now() }, { next: 0 });
+  W.job[9811] = { finished: false, success: false, bytes: 2.4e8, total: 76e9, speed: 1e5 };
+  let sp0 = (W.stopped || []).length;
+  await tick();
+  let d = row(sl).d;
+  ok((W.stopped || []).slice(sp0).includes(9811) && !d.job && d.crawl === 1 && d.wait === 'crawl' && d.fromPk === 1 && !d.webTried && !d.ctries
+     && Math.abs(d.restUntil - (Date.now() + 4 * 3600e3)) < 5 * 60000 && row(sl).next === d.restUntil && /PikPak 给这个文件限速了（WebDAV 0\.10 MB\/s，照这样还要 \d+(\.\d)? 天）：歇到 \d\d:\d\d 再从原生接口传/.test(row(sl).note),
+     '3.3.11：单个传输 0.1 MB/s、还剩 76 GB（要 8 天）→ 停掉，歇 4 小时，下一次改走原生接口；不算出错次数', { d, note: row(sl).note });
+  const lg7 = env.DB.db.prepare('SELECT msg FROM tj_log WHERE rid = ? ORDER BY id DESC LIMIT 1').get(sl);
+  ok(lg7 && /传输太慢（WebDAV 0\.10 MB\/s，还剩 70\.\d\d GB，照这样要 [\d.]+ 天）：PikPak 给这个文件限速了，停掉，第 1 次歇到 \d\d:\d\d，到时候改走原生接口/.test(lg7.msg), '3.3.11：日志写清楚多慢、还剩多少、歇到几点、换哪个来源', lg7);
+  /* 歇着：到点前叫醒也不传（面板「立即」除外） */
+  env.DB.db.prepare('UPDATE tj_req SET next = 0 WHERE id = ?').run(sl);
+  tf0 = W.tf.length;
+  await tick();
+  ok(!W.tf.slice(tf0).some(([op, b]) => op === 'copy' && b.item === 'Slow.REMUX.[auto-m9811-r2].mkv') && row(sl).d.restUntil === d.restUntil && !row(sl).d.job,
+     '3.3.11：歇着的不到点不传（不占路数）', row(sl).d);
+  /* 到点：改走原生接口（按大小认） */
+  advance(4 * 3600e3);
+  env.DB.db.prepare('UPDATE tj_req SET next = 0 WHERE id = ?').run(sl);
+  W.copyJobs = [9812]; W.job[9812] = { finished: false, success: false, bytes: 0, total: 76e9, speed: 0 };
+  tf0 = W.tf.length;
+  await tick();
+  const c8 = W.tf.slice(tf0).find(([op, b]) => op === 'copy' && b.item === 'Slow.REMUX.[auto-m9811-r2].mkv');
+  ok(c8 && c8[1].from === 'pikpak' && c8[1].sizeOnly === 1 && row(sl).d.job === 9812 && !row(sl).d.restUntil && !row(sl).d.wait,
+     '3.3.11：歇够了 → 改走原生接口再传（sizeOnly）', { call: c8 && c8[1], d: row(sl).d });
+  /* 原生接口也慢：第 2 次歇 8 小时，换回 WebDAV */
+  advance(31 * 60000);
+  W.job[9812] = { finished: false, success: false, bytes: 6e8, total: 76e9, speed: 3e5 };
+  env.DB.db.prepare('UPDATE tj_req SET next = 0 WHERE id = ?').run(sl);
+  sp0 = (W.stopped || []).length;
+  await tick();
+  d = row(sl).d;
+  ok((W.stopped || []).slice(sp0).includes(9812) && d.crawl === 2 && !d.fromPk && d.webTried === 1 && Math.abs(d.restUntil - (Date.now() + 8 * 3600e3)) < 5 * 60000,
+     '3.3.11：原生接口也慢 → 第 2 次歇 8 小时，换回 WebDAV', d);
+  /* 面板「立即」：提前叫醒 */
+  W.copyJobs = [9813]; W.job[9813] = { finished: false, success: false, bytes: 0, total: 76e9, speed: 0 };
+  await call('POST', '/admin/api/req', { admin: true, body: { id: sl, act: 'now' } });
+  tf0 = W.tf.length;
+  await tick();
+  const c9 = W.tf.slice(tf0).find(([op, b]) => op === 'copy' && b.item === 'Slow.REMUX.[auto-m9811-r2].mkv');
+  ok(c9 && c9[1].from === undefined && c9[1].sizeOnly === 1 && row(sl).d.job === 9813, '3.3.11：面板「立即」提前叫醒歇着的，按换好的来源传', { call: c9 && c9[1], d: row(sl).d });
+
+  /* 不停：速度正常的；慢但剩得不多（照这样 8 小时传完）；开了不到 30 分钟的 */
+  await setup();
+  const fast = ins('copy', { item: 'Fast.mkv', kind: 'file', tag: '', vtries: 1, job: 9821, cstart: Date.now() - 40 * 60000, cb: 1, cbAt: Date.now() }, { next: 0 });
+  W.job[9821] = { finished: false, success: false, bytes: 20e9, total: 60e9, speed: 9e6 };
+  const small = ins('copy', { item: 'Small.mkv', kind: 'file', tag: '', vtries: 1, job: 9822, cstart: Date.now() - 40 * 60000, cb: 1, cbAt: Date.now() }, { next: 0 });
+  W.job[9822] = { finished: false, success: false, bytes: 1e8, total: 3e9, speed: 1e5 };
+  const young = ins('copy', { item: 'Young.mkv', kind: 'file', tag: '', vtries: 1, job: 9823, cstart: Date.now() - 20 * 60000, cb: 1, cbAt: Date.now() }, { next: 0 });
+  W.job[9823] = { finished: false, success: false, bytes: 1e8, total: 76e9, speed: 1e5 };
+  sp0 = (W.stopped || []).length;
+  await tick();
+  ok(![9821, 9822, 9823].some(j => (W.stopped || []).slice(sp0).includes(j)) && [fast, small, young].every(id => row(id).d.job && !row(id).d.crawl),
+     '3.3.11：速度正常的、慢但照这样 12 小时内传完的、开了不到 30 分钟的 → 不停', [fast, small, young].map(id => row(id).d));
+
+  /* 歇着的不算「排队的单个传输」，不挡开批 */
+  await setup();
+  const t9 = Date.now();
+  ins('copy', { item: 'Rest.mkv', kind: 'file', tag: '', vtries: 1, crawl: 1, restUntil: t9 + 5 * 60000, wait: 'crawl', fromPk: 1 }, { next: t9 + 5 * 60000 });
+  const rdy = [ins('ready', { item: 'R0.mkv', kind: 'file', tag: '' }), ins('ready', { item: 'R1.mkv', kind: 'file', tag: '' })];
+  W.batchJobs = [9831];
+  const bc0 = W.batchCalls.length;
+  await tick();
+  ok(W.batchCalls.length === bc0 + 1 && rdy.every(id => row(id).stage === 'copy' && row(id).bat > 0), '3.3.11：歇着的（限速）不挡开批', { calls: W.batchCalls.slice(bc0), rows: rdy.map(row) });
+  env.DB.db.exec("DELETE FROM tj_kv WHERE k = 'pk:verify'");
+  env.DB.db.exec('DELETE FROM tj_req'); env.DB.db.exec('DELETE FROM tj_batch');
+  W.batchJobs = []; W.copyJobs = []; W.probe = null; W.caps = ['sub', 'batch'];
 }
 
 /* ── 共用的 D1：别人的表原样不动，自己的表缺的列补上了 ── */
