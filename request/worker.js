@@ -1,5 +1,7 @@
 /**
- * Cuven 请求添加 Worker（tj.cuven.us）v3.1
+ * Cuven 请求添加 Worker（tj.cuven.us）v3.1.1
+ *
+ * v3.1.1：/admin/api/state 里互不依赖的十几次读（D1 / KV）一起发，控制台「请求添加」页从 4–6 秒变快；回包一字不变
  *
  * v3.1：共用并行预算（线上实测：批量 #19 传了 13 / 15 个文件以后只剩 2 个 4K REMUX 在传，每个约 5 MB/s 还要 3 小时；
  *   rclone 往 Dropbox 一个文件不能多线程，每一批至少要「最大那个文件 ÷ 5 MB/s」。以前严格轮流（批量 → 单个补传 → 下一批），
@@ -310,7 +312,7 @@
  * 控制面板接口（x-admin-key: ADMIN_KEY）：/admin/api/state · cfg · pk · links · req · add · tick
  */
 
-const VER = 'tj 3.1';
+const VER = 'tj 3.1.1';
 const MIN = 60000, HOUR = 3600000, DAY = 86400000;
 const LIMIT = {
   userActive: 50,         // 一个用户同时进行中的请求（2.6：请求中心一次能提交 50 部）
@@ -3584,8 +3586,26 @@ async function adminState(env){
   const cfg = await loadCfg(env);
   /* 进行中的在前、再是最近结束的，最多 200 条。2.7：分两次取（进行中的走 stage 的索引；最近的 200 条按主键倒着读），
      以前整张表按「结束没有」排一遍序，面板开着每 15 秒读一遍整张 tj_req */
-  const act = (await d.prepare(`SELECT * FROM tj_req INDEXED BY tj_req_stage WHERE ${ACTIVE_SQL} ORDER BY id DESC LIMIT 200`).all()).results || [];
-  const recent = (await d.prepare('SELECT * FROM tj_req ORDER BY id DESC LIMIT 200').all()).results || [];
+  /* 3.1.1：互不依赖的读一起发（以前十几次一个接一个，控制台的「请求添加」页打开要 4–6 秒） */
+  const c = context(env, cfg, 1);
+  const [actR, recentR, logsR, tok, queuedR, slots, health, gate, bx, batchesR, tfCapsV, stSubV, tickLast] = await Promise.all([
+    d.prepare(`SELECT * FROM tj_req INDEXED BY tj_req_stage WHERE ${ACTIVE_SQL} ORDER BY id DESC LIMIT 200`).all(),
+    d.prepare('SELECT * FROM tj_req ORDER BY id DESC LIMIT 200').all(),
+    d.prepare('SELECT * FROM tj_log ORDER BY id DESC LIMIT 200').all(),
+    kvGet(env, 'pk:tok'),
+    d.prepare("SELECT * FROM tj_req WHERE stage = 'queued'").all(),
+    loadSlots(c),
+    loadHealth(env),
+    /* 批量（2.6）：凑批进度、最近一批（在传的优先）、传输 Worker 会什么 */
+    gateInfo(env, cfg),
+    d.prepare("SELECT * FROM tj_batch ORDER BY (ended = 0) DESC, (stage = 'copy') DESC, CASE WHEN stage = 'copy' THEN -id ELSE id END DESC LIMIT 1").first(),
+    d.prepare("SELECT * FROM tj_batch WHERE ended = 0 AND stage = 'copy' ORDER BY id").all(),
+    kvGet(env, 'tf:caps'),
+    kvGet(env, 'st:sub').catch(() => null),
+    kvGet(env, 'tick:last')
+  ]);
+  const act = actR.results || [];
+  const recent = recentR.results || [];
   const byId = new Map();
   for (const x of act.concat(recent)) byId.set(x.id, x);
   const reqs = [...byId.values()].sort((a, b) => (ENDED.includes(a.stage) - ENDED.includes(b.stage)) || b.id - a.id).slice(0, 200)
@@ -3594,18 +3614,11 @@ async function adminState(env){
       vers: (r.d.vers || []).length, next: r.next || 0, since: r.since || 0, errs: r.d.errs || 0, check: r.d.check || null,
       /* 3.0：code = 失败的原因码（不是失败的为空）；hold = 进行中、卡在账号 / 依赖上原地等的原因码（PikPak 空间满、登录不上…；没卡为空） */
       code: codeOf(r), hold: r.d.wait === 'hold' && ['queued', 'check', 'rename'].includes(r.stage) ? failCode(r.note, r.stage) : '', parks: r.d.parks || 0 }; });
-  const logs = ((await d.prepare('SELECT * FROM tj_log ORDER BY id DESC LIMIT 200').all()).results || []);
-  const tok = await kvGet(env, 'pk:tok');
+  const logs = logsR.results || [];
   /* 排队位置：和定时任务同一套排序（每个人的第一个先上、人多的优先、先来后到） */
-  const queued = schedule(((await d.prepare("SELECT * FROM tj_req WHERE stage = 'queued'").all()).results || []));
+  const queued = schedule(queuedR.results || []);
   const pos = new Map(queued.map((r, i) => [r.id, i + 1]));
   for (const r of reqs) if (pos.has(r.id)) r.pos = pos.get(r.id);
-  const c = context(env, cfg, 1);
-  const slots = await loadSlots(c);
-  const health = await loadHealth(env);
-  /* 批量（2.6）：凑批进度、最近一批（在传的优先）、传输 Worker 会什么 */
-  const gate = await gateInfo(env, cfg);
-  const bx = await d.prepare("SELECT * FROM tj_batch ORDER BY (ended = 0) DESC, (stage = 'copy') DESC, CASE WHEN stage = 'copy' THEN -id ELSE id END DESC LIMIT 1").first();
   let batch = null;
   if (bx){
     const b = batchOf(bx), live = b.d.live || {}, shown = batchShown(b), running = b.stage === 'copy' && !!b.d.job;
@@ -3618,7 +3631,7 @@ async function adminState(env){
   }
   /* 3.1：在 copy 的全部批量（接力时可能两批），各自的 transfers（xf）、进度、速度、剩余时间、文件数；batch 照旧是上面那一批 */
   const t3 = now(), cx = { cfg, memo: {} };
-  const batches = (((await d.prepare("SELECT * FROM tj_batch WHERE ended = 0 AND stage = 'copy' ORDER BY id").all()).results) || []).map(batchOf).map(b => {
+  const batches = (batchesR.results || []).map(batchOf).map(b => {
     const live = b.d.live || {}, shown = batchShown(b), running = !!b.d.job;
     return { id: b.id, items: b.items.length, job: b.d.job || 0, xf: xfOf(cx, b), inflight: holdsVps(b) ? inflight(cx, b, t3) : 0,
              pct: Math.round(shown.pct * 100), bytes: shown.bytes, total: shown.total, speed: running ? live.speed || 0 : 0,
@@ -3628,8 +3641,8 @@ async function adminState(env){
   slots.budget = { B: budgetOf(cfg), used: (slots.vpsCost || 0) + batches.reduce((a, x) => a + x.inflight, 0) };
   slots.budget.free = Math.max(0, slots.budget.B - slots.budget.used);
   /* 2.8：片库认不认剧集区（st:sub）一起算进去：面板上写清楚剧集放哪儿、为什么 */
-  const caps = capsOf(cfg, await kvGet(env, 'tf:caps'), await kvGet(env, 'st:sub').catch(() => null));
-  return { ver: VER, now: now(), health, slots, tick: await kvGet(env, 'tick:last'), queued: queued.length, gate, batch, batches, caps,
+  const caps = capsOf(cfg, tfCapsV, stSubV);
+  return { ver: VER, now: now(), health, slots, tick: tickLast, queued: queued.length, gate, batch, batches, caps,
     cfg: { pkUser: mask(cfg.pkUser), pkSet: !!(cfg.pkUser && cfg.pkPass), tpl: cfg.tpl, lang: cfg.lang, grp: cfg.grp,
            userCap: cfg.userCap, globalCap: cfg.globalCap, paused: !!cfg.paused, pkToken: tok ? { exp: tok.exp } : null,
            pkSlots: cfg.pkSlots, vpsSlots: cfg.vpsSlots, autoReady: cfg.autoReady !== false, tagNames: cfg.tagNames !== false,
