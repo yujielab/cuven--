@@ -402,7 +402,7 @@ final class WatchInboxStore {
         invites.removeAll { $0.code == inv.code }
         setShown(nil)
         guard let model else { return }
-        WatchParty.shared.joinFromInvite(code: inv.code, model: model)
+        WatchParty.shared.joinFromInvite(code: inv.code, model: model, ticket: WatchJoinTicket(invite: inv))
     }
 
     /// ×：不去了（所有设备上都收起来）

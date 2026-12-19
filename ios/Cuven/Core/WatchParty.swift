@@ -321,10 +321,11 @@ final class WatchParty {
     }
 
     /// 邀请弹窗上点了「加入」：直接进房间（等候室里等大家，或者跟上已经在放的）
-    func joinFromInvite(code c: String, model: AppModel) {
+    func joinFromInvite(code c: String, model: AppModel, ticket: WatchJoinTicket? = nil) {
         if DemoData.enabled { return }
         join(code: c, model: model)
-        WatchLobby.present()
+        // 带上这个邀请：等候室先显示加入页（正在加入 → 加入成功放波纹）
+        WatchLobby.present(joining: phase == .joining ? ticket : nil)
     }
 
     /// 邀请链接：先打开等候室，看看是什么房间，再点「加入」
