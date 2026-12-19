@@ -51,6 +51,8 @@ final class CuvenPlayerViewController: AVPlayerViewController {
     let diagnosticsHUD = PlayerDiagnosticsHUD()
     /// 有视频轨却一直解不出画面（只有声音、QuickTime 图标）：画面下面一张小卡片说清楚（PlayerVideoNotice.swift）
     let videoNotice = PlayerVideoNotice()
+    /// 与好友一起看：系统控件那一排里、3D 按钮旁边的「一起看」按钮（用户要求做成系统播放控件；WatchPartyViews.swift）
+    let watchButton = WatchChromeButton()
 
     /// 半折面板上的「锁定屏幕」：锁在按下时的方向，转动设备不跟着转（用户要求）。解开、点「全屏」、合上 / 摊平时回到原来的规则
     private var lockedOrientation: UIInterfaceOrientation? {
@@ -93,6 +95,8 @@ final class CuvenPlayerViewController: AVPlayerViewController {
             self.diagnosticsHUD.setSuspended(suspend)
         }
         parallax.install(in: self)
+        watchButton.install(in: self)
+        parallax.companion = { [weak self] slot, visibility in self?.watchButton.place(slot, visibility: visibility) }
         if let overlay = contentOverlayView {
             interpolation.install(in: overlay)
             diagnosticsHUD.install(in: overlay)
@@ -121,6 +125,7 @@ final class CuvenPlayerViewController: AVPlayerViewController {
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         tabletop.keepOnTop()
+        watchButton.keepOnTop()
         parallax.keepOnTop()
     }
 
@@ -249,6 +254,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     /// 换了版本以后从哪一档兼容开始（不再从原样、标准重新试一遍），和接着放的位置（原来那个版本看到哪儿了）
     private var compatFloor: Compat.Level = .off
     private var resumeOverride: Double?
+    /// 正在开（或开着）的是哪一个（换上片源之前 current 还是上一个）：一起看跟着换集时不重复开
+    private var beganPath: String?
     /// 已经处理过出错的那个 item（同一个 item 又报 failed 又报播不到头时，不处理两遍）
     private weak var fallbackItem: AVPlayerItem?
     /// 现在这个 item 的片源（show() 时才换上）
@@ -281,6 +288,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     private var holdPaused = false
     /// 正在跳到接着放的位置的那个 item（跳的时候播放器是停着的：看门狗照样算在等）
     private var seekingItem: ObjectIdentifier?
+    /// 一起看：换上片源后自己的第一次跳转（跳到接着放的位置）还没做完——这时候一起看别去动播放器（两边的跳转会互相打断）
+    var isPreparingStart: Bool { pendingSeek != nil || seekingItem != nil }
     /// 有视频轨、放了几秒还没有画面：画面下面说一声（PlayerVideoNotice）
     private var videoWatch: Task<Void, Never>?
     /// 本机预先缓存的那份坏了（开播以后解码出错）：这一集剩下的从网上取
@@ -353,6 +362,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     /// 开始准备一集（新点的，或者播完接着的下一集）
     private func begin(_ req: PlayRequest) {
         tapAt = Date()
+        beganPath = req.path
         endedPath = nil
         startedPlaying = false
         lastWaitReason = nil
@@ -681,10 +691,12 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         // 接着外接显示器（镜像）时画面照旧在本机放（系统默认就是这样；兼容开着时走本机代理，上面已经关了隔空播放）
         p.usesExternalPlaybackWhileExternalScreenIsActive = false
         // 接着放的位置：换了版本、自动恢复时是断的那一刻（直接从播放器取的，不经「继续观看」的 30 秒 / 95% 过滤）
-        pendingSeek = resumeOverride ?? model?.playback.resumePosition(req.path)
+        // 一起看：新开的这一集从房间的位置开始，大家还在准备时先停着（WatchParty.startPoint；自动恢复、换版本照上面的位置）
+        let party = resumeOverride == nil ? WatchParty.shared.startPoint(for: req) : nil
+        pendingSeek = resumeOverride ?? party?.pos ?? model?.playback.resumePosition(req.path)
         resumeOverride = nil
         // 自动恢复前人是停着的：新片源准备好就停在原处，不自己放
-        holdPaused = resumePaused
+        holdPaused = resumePaused || (party?.hold ?? false)
         resumePaused = false
         usage.flush(item)                            // 旧片源最后那一截先结清
         // 掉帧从这个 item 起重新算（新的解码管线）
@@ -699,6 +711,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         plog("attach after \(Perf.ms(since: tapAt)) ms\(s.viaPass ? ", via pass pro" : "")\(s.precached ? ", precache" : "")")
         if pendingSeek == nil && !holdPaused { p.play() }
         watch(item)
+        // 一起看：盯着这个播放器（同步、换集告诉大家）
+        WatchParty.shared.attached(player: p, item: item, request: req)
     }
 
     private func coverTitle(_ req: PlayRequest) -> String {
@@ -1640,10 +1654,33 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
             // 恢复时记下的位置是这一集的：下一集照常从「继续观看」的位置开始
             resumeOverride = nil
             begin(next)
+        } else if WatchParty.shared.staysAtEnd {
+            // 一起看连续剧、这边没有下一集（从邀请链接进来的）：播放器不关，等房间换到下一集
+            endedPath = req.path
         } else {
             endedPath = req.path
             controller?.dismiss(animated: true)
         }
+    }
+
+    /// 一起看：房间换到了另一集（别人点了「下一集」）。这边的队列里有就照「下一集」接着放（播放器不关），
+    /// 播放器没开着就按给的请求开
+    func follow(_ req: PlayRequest, model: AppModel) {
+        guard beganPath != req.path else { return }
+        guard let cur = current, controller?.presentingViewController != nil || inPiP else {
+            play(req, model: model)
+            return
+        }
+        var next = req
+        if let i = cur.queue.firstIndex(where: { $0.path == req.path }) {
+            next = cur.queue[i]
+            next.queue = Array(cur.queue.dropFirst(i + 1))
+        }
+        plog("next by watch party")
+        saveProgress()
+        usage.flush(player?.currentItem)
+        resumeOverride = nil
+        begin(next)
     }
 
     /// 半折面板上的「下一集」：这一集的进度照常存着（没看完不清），接着放下一集（播放器不关，盖上加载画面）
@@ -1683,6 +1720,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         player = nil
         controller = nil
         current = nil
+        beganPath = nil
         source = nil
         NotificationCenter.default.post(name: .cuvenPlayerClosed, object: nil)
         if let watched { askRemovePrecache(path: watched.path, title: watched.title) }
@@ -1802,6 +1840,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     nonisolated func playerViewControllerWillStartPictureInPicture(_ playerViewController: AVPlayerViewController) {
         Task { @MainActor in
             self.inPiP = true
+            WatchParty.shared.pictureInPicture(true)
             self.controller?.interpolation.setPictureInPicture(true)
             self.controller?.diagnosticsHUD.setPictureInPicture(true)
             PlayerReconnectHUD.shared.hide(animated: false)
@@ -1811,6 +1850,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     nonisolated func playerViewControllerDidStopPictureInPicture(_ playerViewController: AVPlayerViewController) {
         Task { @MainActor in
             self.inPiP = false
+            WatchParty.shared.pictureInPicture(false)
             self.controller?.interpolation.setPictureInPicture(false)
             self.controller?.diagnosticsHUD.setPictureInPicture(false)
             if self.controller?.presentingViewController == nil { self.closedByUser() }

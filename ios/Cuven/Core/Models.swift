@@ -833,6 +833,21 @@ enum HomeCategory: String, CaseIterable, Identifiable, Hashable, Sendable {
         guard let genres, !genres.isEmpty else { return false }
         return genres.contains { g in keywords.contains { g.localizedCaseInsensitiveContains($0) } }
     }
+
+    /// 这部片的主分类：一部片只进一个类型区（用户要求 2026-12-18「避免出现相同的 影片遵循主分类」：
+    /// 以前同时带动画、动作的片子，动画片区、动作片区各出一次）。
+    /// 动画是形式不是题材：带动画类型的一律进动画片区；其余按这部片自己的类型顺序（TMDB 给的，主要的在前），
+    /// 第一个对得上动作 / 喜剧的就是它的区。一个都对不上的不进类型区（严苛品质区不按类型，不受影响）
+    static func primary(_ genres: [String]?) -> HomeCategory? {
+        guard let genres, !genres.isEmpty else { return nil }
+        if HomeCategory.animation.matches(genres) { return .animation }
+        for g in genres {
+            for c in [HomeCategory.action, .comedy] where c.keywords.contains(where: { g.localizedCaseInsensitiveContains($0) }) {
+                return c
+            }
+        }
+        return nil
+    }
 }
 
 /// 严苛品质区的门槛（用户：「规格高评价好」）。规格从文件名读（MediaSpec，和详情页「影片详细信息」同一套认法），评分是 TMDB 的

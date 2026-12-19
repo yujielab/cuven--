@@ -95,6 +95,8 @@ struct PlayerInfoDeck: View {
                         }
                     }
                     .scrollClipDisabled()
+                    // 一起看时：半折时系统控件不在，「一起看」按钮在这一排（不在一起看时不出现）
+                    WatchPartyControl(height: PlayerDeckLayout.tabHeight)
                     DeckCircleButton(symbol: "pip.enter", label: "画中画", hint: "在小窗口中继续播放",
                                      id: "player-pip", enabled: model.pipPossible) { model.startPiP() }
                     DeckCircleButton(symbol: "xmark", label: "关闭", hint: nil, id: "player-close", enabled: true) {

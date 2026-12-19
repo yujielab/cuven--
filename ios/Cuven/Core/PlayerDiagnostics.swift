@@ -18,6 +18,20 @@ import UIKit
 enum PlayerDiagnostics {
     static let key = "player_diagnostics_v1"
 
+    /// 这个账户能不能用诊断（播放器诊断、插帧诊断）：控制台「诊断」里填的账户才能用（用户要求 2026-12-18
+    /// 「给所有人移除诊断入口只给指定人开放」）。打开账户页时跟着 /v1/me 的 diagnostics 更新；没拿到过就是不能用
+    static let allowedKey = "cuven_diag_allowed"
+    static var allowed: Bool { UserDefaults.standard.bool(forKey: allowedKey) }
+
+    /// 后端说了能不能用：不能用就把两个诊断都关掉（以前打开过的人画面上不再出现）
+    static func applyAccess(_ ok: Bool) {
+        let d = UserDefaults.standard
+        if d.bool(forKey: allowedKey) != ok { d.set(ok, forKey: allowedKey) }
+        guard !ok else { return }
+        if d.string(forKey: key) != nil { d.removeObject(forKey: key) }
+        if d.string(forKey: FrameInterpolation.diagnosticsKey) != nil { d.removeObject(forKey: FrameInterpolation.diagnosticsKey) }
+    }
+
     enum Level: String, CaseIterable, Identifiable {
         case off, basic, frames
         var id: String { rawValue }
@@ -30,13 +44,16 @@ enum PlayerDiagnostics {
         }
         var hint: String {
             switch self {
-            case .off, .basic: return "播放时在画面左上角显示片源、缓冲、码率和丢帧等信息，便于截图反馈"
-            case .frames: return "另外检查画面是否停住，耗电略多"
+            case .off, .basic: return "在左上角显示播放数据，方便截图反馈"
+            case .frames: return "另外检查画面是否停住，更耗电"
             }
         }
     }
 
-    static var level: Level { Level(rawValue: UserDefaults.standard.string(forKey: key) ?? "") ?? .off }
+    static var level: Level {
+        guard allowed else { return .off }
+        return Level(rawValue: UserDefaults.standard.string(forKey: key) ?? "") ?? .off
+    }
 
     /// 最近的播放器事件（Player.swift 的 plog 写进来，画面上那块显示）
     static let events = PlayerEventRing()

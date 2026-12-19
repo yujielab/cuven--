@@ -1,6 +1,6 @@
 # Cuven ᴿ 索引库 Worker（lb.cuven.us）
 
-当前版本 **v7.3**。代码：[`worker.js`](worker.js)，单文件，页面也在里面；每一版改了什么写在开头的注释里。
+当前版本 **v7.5**。代码：[`worker.js`](worker.js)，单文件，页面也在里面；每一版改了什么写在开头的注释里。
 
 论坛（电影 fid=44 / 剧集 fid=2）→ TMDB 认定 → R2 索引；对照片库标出「库中已有」，目录默认只显示缺片。
 片单里的种子由浏览器攒齐、本地打成一个 zip，也可以直接推进 PikPak 云下载。
@@ -30,7 +30,7 @@
 | 片库对照 | `/api/lib`（带 `scan` / `resolve` / `refresh` 算重活） |
 | 取件 | `POST /api/fetch`（一次最多 8 部）、`/api/thread`、`/api/magnet`、`/api/torrent`。`/api/pack` 已下线，回 410 |
 | 导入 | `POST /api/import`、`POST /api/fsearch` |
-| PikPak | `/api/pikpak?do=status\|ls\|mkdir`（不排源闸门）、`POST /api/pikpush` |
+| PikPak | `/api/pikpak?do=status\|ls\|mkdir`（不排源闸门）、`POST /api/pikpak?do=account`（v7.4：控制台设置 / 更新账号）、`POST /api/pikpush` |
 | 请求添加 | `GET /api/link/versions?src=movie\|tv&id=<TMDB>[&season=N][&own=1]` |
 | 体检 / 修复 | `/api/diagnose`、`/api/repair?do=`、`/api/unlock`、`/api/migrate`、`/api/optimize`、`/api/split`、`/api/reset` |
 
@@ -54,7 +54,7 @@
 | `TMDB_BASE` | 文本 | 可选 | TMDB 走反代时填，默认 `https://api.themoviedb.org/3` |
 | `TURBO` | 文本 | 可选 | 填 `0` 关掉极限模式（默认开） |
 | `PLAN` | 文本 | 可选 | 填 `paid` 放宽子请求预算（一次调用 900 个；默认按免费计划 42 个，平台上限 50） |
-| `PIKPAK_USER` / `PIKPAK_PASS` | 文本 / 密钥 | 推 PikPak 才要 | PikPak 账号。必须和请求添加面板里填的是同一个 |
+| `PIKPAK_USER` / `PIKPAK_PASS` | 文本 / 密钥 | 推 PikPak 才要 | PikPak 账号。必须和请求添加面板里填的是同一个。v7.4 起可以在账户控制台「服务 › 索引库」里换（存进 KV、盖过这两个变量，见版本记录） |
 | `PIKPAK_USER_BASE` / `PIKPAK_API_BASE` | 文本 | 可选 | PikPak 走自己的反代时填，测试里也用它们 |
 
 ## 部署现状 / 运维要点
@@ -82,6 +82,61 @@
 - 从 v5.4：直接覆盖部署，v6 能读 v5.4 的索引接着建。**不能直接退回 v5.4**：v6 写过之后老键名会被替换并清掉，要退回得先把 R2 的 `idx/` 前缀整个备份出来。
 
 ## 版本记录
+
+### v7.5：拿不到种子的帖子
+
+请求添加里有一批失败，日志都是「该帖没有种子附件，也没有磁力链接」：一部片的每个版本都推一遍、都失败。
+
+**解析修好了**（`parseThread`）。以前只认一种写法：`<a href="forum.php?mod=attachment&amp;aid=…">`，而且 `href` 必须是第一个属性。现在：
+- 附件链接：`href` 在哪个位置都行；`&amp;` 或裸 `&`；相对或绝对地址；`attachment.php?aid=`。
+- `aid` 后面跟着别的参数（`&nothumb=yes`）时，以前整串当成 `aid`，下载必错；现在只取 `aid`。
+- Discuz 的 `aidencode`（百分号编码的 base64，常带 `%3D`）：以前原样再编码一次成 `%253D`，论坛解不开；现在只解一次。
+- 文件名看不出扩展名的，靠前面的文件类型图标（`filetype/torrent.gif`）认。直接贴的 `.torrent` 地址也认。
+- 磁力只在 `href` 里（文字是「点击下载」）、大写、百分号编码的都认；只贴了 40 位特征码的拼成磁力。
+
+**下载更稳**：
+- 优先用帖子里那条链接本身（带着论坛给的全部参数）。
+- 远程附件：`mod=attachment` 302 到别的域名，以前直接报「附件不可直接下载」，现在跟过去（最多两跳；别的域名不带论坛 Cookie）。
+- zip 里的种子解出来用（stored / deflate）。rar / 7z 解不了。
+- 一个帖子有几个种子附件就挨个试，第一个坏了换下一个；都不行再用帖子里的磁力。
+
+**拿不到的说清楚原因，版本表不再给出去**：
+- 原因：已删除（`gone`）、回复可见（`reply`）、要购买（`buy`）、只有 rar / 7z（`rar`）、压缩包里没种子（`zip`）、附件没了（`dead`）、真的没有（`none`）。
+  推送 / 取件的报错照这个写；真的没有的照旧是「该帖没有种子附件，也没有磁力链接」。
+- 记进 KV 的 `nt`（每个站点一份，最多 3000 条，14 天过期，过期了会再给出去试一次）。限速、断网、预算、论坛账号层面的不记。
+- `/api/link/versions` 把记过的帖子挪出 `items`，放进 `skipped: [{ tid, title, why, whyText, at }]`。请求添加不用再一个个试到失败。
+- 帖子后来补了种子：推成一次就从 `nt` 里拿掉。
+
+**少点按钮：能自己修的自己修**
+- 体检（`/api/diagnose`）每一项多一个 `auto`：这个 `fix` 能不能无人值守地做。不正常、又不能自己修的，带 `human`（人要做什么）或 `self`（会自己好，等着就行）。
+  回包多 `auto` / `human` 两个计数。
+- `/api/repair?do=fix`：体检一遍，把 `auto` 的挨个修了，回 `done`（做了什么、成没成）/ `skipped`（为什么没做）/ `human`（要人处理的）。
+  一次最多 4 个动作、25 秒。失败的退避：10 分钟起，连续失败翻倍，最多 6 小时；好了就清零（记在 KV 的 `fixlog`）。
+  这样论坛或 PikPak 的密码错了，不会每 10 分钟去撞一次。**控制台巡检调这一个就够了**。
+- 能自己修的：`unlock` `resetTask` `relogin` `prune` `resync` `retryUnmatched` `split` `optimize` `migrate` `backup` `build` `libscan` `pkRelogin`。
+- 不自己修的：
+  - `rebuildSource`（清空本源重抓）、`restore`（从备份恢复）、`resetYear`：要带 `&sure=1` 才做，不带回 400。页面按钮带着。
+  - `rescanUnmatched`：倒回游标重走列表页，做一次就够。`cooldown`：冷却会自己过去，提前清掉等于接着撞限速。
+  - `pkTrash`：清空 PikPak 回收站。删了找不回，只有控制台明确调 `/api/repair?do=pkTrash` 才做。回 `freed`（腾出多少字节）。
+  - 缺分片（`idx.shard`）：可能只是 R2 一时读不到，要人看一眼。
+- 新动作：`build`（跑一轮建索引）、`libscan`（同步片库清单、认一批待认定）、`pkRelogin`（丢掉令牌重登 PikPak）、`pkTrash`。
+- 体检多三项：PikPak 账号（登不上给 `pkRelogin`）、PikPak 空间（用了 90% 以上报出来，给 `pkTrash`，要人点；会员过期的要续费）、拿不到种子的帖子（统计）。
+- 每天的定时任务：连续中断 3 次以上、没人占着锁时，自动「重置任务」。以前要人点。下一轮还被掐，计数会再涨上来，不会掩盖问题。
+
+**升级**：直接覆盖部署，不用新绑定、新变量。KV 多两个键：`nt`、`fixlog`（剧集源前面带站点前缀）。
+控制台的巡检改成调 `/api/repair?do=fix`；它要调 `restore` / `rebuildSource` 的话带上 `&sure=1`。
+
+### v7.4：PikPak 账号可以从控制台设置 / 更新
+
+用户要求「允许手动设置和更新 pikpak 账号」（PikPak 会员到期、空间不够时要换账号，以前只能去 Cloudflare 后台改变量）。
+
+- `POST /api/pikpak?do=account`（走 GATE），正文 `{ user, pass }`：存进 KV 的 `pk:acct`，密码用 GATE 派生的密钥 AES-GCM 加密；存完马上拿新账号登录一次，回 `/api/pikpak` 的状态（不回密码）。
+  `{ clear: 1 }` 清掉，回到 Worker 变量。没设 GATE 不让存（密码没有钥匙加密）。
+- 有 `pk:acct` 就盖过 `PIKPAK_USER` / `PIKPAK_PASS`：`fetch` / `scheduled` 一进门叠一层 env（每个 isolate 一分钟读一次 KV）。
+  令牌的标签本来就是账号 + 密码的 md5，换了账号旧令牌、登录失败的冷却自然作废；推送记录（`pk:push:*`）的键本来就带账号。
+- `/api/pikpak` 的状态多回 `src`：`console` = 控制台设的，`env` = Worker 变量。改了 GATE 解不开存的密码：当没设、回到变量，在控制台重填一次。
+- 账户控制台「服务 › 索引库 / 请求添加」的「PikPak 账号」卡一次换两边（两边必须是同一个账号）：先换这里，再换请求添加，最后让请求添加测一次（顺带重新认新账号里的 `/auto`，没有就建）。
+
 
 ### v7.3：目录按年份严格筛（`ystrict=1`）
 
@@ -542,7 +597,7 @@ Cuven索引库-20261112/
 ## 测试
 
 ```sh
-node index/tests/run.mjs        # 主套件，现在 284 项。不用网络、不用装依赖
+node index/tests/run.mjs        # 主套件，现在 310 项。不用网络、不用装依赖
 node index/tests/ui.mjs         # 页面（Playwright）：要能 require('playwright')，例如在仓库根目录
                                 #   npm i --no-save playwright && npx playwright install chromium
 node index/tests/workerd.mjs    # 真 workerd 冒烟：用 npx 拉 wrangler@3.114.0 起 wrangler dev --local（要能连 npm）
@@ -568,6 +623,8 @@ node index/tests/match-synth.mjs [旧版 worker.js]    # 大样本压测；给�
   论坛搜索（GBK 搜索词、限频、片名年份核对、换名字再搜）、浏览器打包的目录结构、推送到 PikPak（登录 / 令牌存 KV / 续期、列和建文件夹、
   种子算磁力建任务、空间满整批停、文件夹被删整批 404、密码错不反复试、要滑块时的提示）。
 - **存储与兜底**：备份恢复、v5.4 升级、剧集源、修复动作、种子 bencode、取件重试、页面里的脚本都能解析。
+- **v7.5**：帖子的各种写法（真实 Discuz 页面形状）、远程附件 / zip / 多附件、拿不到种子的原因与 `nt`、版本表的 `skipped`、
+  体检的 `auto` / `human` / `self`、`do=fix` 与退避、`sure=1`、PikPak 重登与回收站。
 
 `ui.mjs`：手机 / 手机深色 / 桌面 / 平板竖屏四种尺寸下的坞、thumb、胶囊、详情页顶栏、没有横向滚动、外观切换、极限模式开关、片库对照面板、
 导入清单、开始下载 → 本机打包 → 解开核对目录、推送到 PikPak，以及零脚本报错。

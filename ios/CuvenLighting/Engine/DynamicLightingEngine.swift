@@ -47,6 +47,8 @@ final class DynamicLightingEngine {
         self.analysis = analysis
         self.frames = VideoFrameProcessor(textureCache: shaders.textureCache, device: shaders.device)
         self.spatial = SpatialResponseEngine()
+        // HDR / Dolby Vision in real time only with its conversion pass compiled (otherwise keyframes)
+        frames.hdrPipelineReady = shaders.sampleVideoHDR != nil
     }
 
     /// The picture's aspect-fit rect inside the container (letterbox bars do not emit light)
@@ -140,21 +142,29 @@ final class DynamicLightingEngine {
     /// Analysis updates per second right now
     var targetAnalysisHz: Int { idle ? profile.idleAnalysisHz : profile.analysisHz }
 
-    /// Is a new analysis due now?
-    func analysisDue(now: CFTimeInterval) -> Bool {
+    /// Is a new analysis due for the light frame displayed at `target` (the display link's target time)?
+    /// At full rate (24 Hz and up) every new video frame — or keyframe, or blend step — is analysed for the very refresh
+    /// it appears on: locked to the picture instead of a separate 24 / 30 Hz tick that trailed it by up to one tick.
+    /// Reduced quality keeps a ceiling (half rate), still only when there is something new
+    func analysisDue(now: CFTimeInterval, target: CFTimeInterval) -> Bool {
+        guard profile.analysisEnabled else { return false }
+        // The artwork the host just put up: analyse it on this frame. Not while the light is frozen (hot device)
+        if frames.hasFreshStill, profile.analysisHz > 0 || profile.idleAnalysisHz > 0 { return true }
         let hz = targetAnalysisHz
-        guard profile.analysisEnabled, hz > 0 else { return false }
-        return now - lastAnalysis >= 1.0 / Double(hz) - 0.002
+        guard hz > 0 else { return false }
+        if hz < 24, now - lastAnalysis < 1.0 / Double(hz) - 0.002 { return false }
+        return frames.hasNewFrame(hostTime: target)
     }
 
-    /// Pull a frame (or the still) and encode the analysis; returns what to keep alive until the GPU is done
-    func encodeAnalysis(now: CFTimeInterval, commandBuffer: any MTLCommandBuffer, uniforms: GPUFrameUniforms) -> AnyObject? {
+    /// Pull the frame that is on screen at `target` (or the keyframe / still) and encode the analysis; returns what to
+    /// keep alive until the GPU is done
+    func encodeAnalysis(now: CFTimeInterval, target: CFTimeInterval, commandBuffer: any MTLCommandBuffer, uniforms: GPUFrameUniforms) -> AnyObject? {
         syncSource()
-        guard let frame = frames.nextFrame(hostTime: now) else { return nil }
+        guard let frame = frames.nextFrame(hostTime: target) else { return nil }
         var u = uniforms
         u.analysis.x = Float(min(max(now - lastAnalysis, 1.0 / 120), 0.25))
         lastAnalysis = now
-        analysis.encode(frame: frame.texture, into: commandBuffer, uniforms: u)
+        analysis.encode(frame: frame.texture, hdr: frame.hdr, into: commandBuffer, uniforms: u)
         return frame.holder
     }
 

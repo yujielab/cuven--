@@ -1,11 +1,11 @@
 # Cuven Transfer Worker（transfer.cuven.us）
 
-当前版本 **911**（版本号 `Cuven Bangkok 911 / (S)`）。线上跑的是哪一版，浏览器打开 `https://transfer.cuven.us/version` 就能看到，不经过页面脚本。
+当前版本 **915**（版本号 `Cuven Bangkok 915 / (S)`）。线上跑的是哪一版，浏览器打开 `https://transfer.cuven.us/version` 就能看到，不经过页面脚本。
 
 PikPak → Dropbox 的传输面板，加上给[请求添加 Worker](../request/README.md) 用的服务端接口。代码见 [`worker.js`](worker.js)。
 
-- 单文件、零绑定：Cloudflare 面板 → Workers → 创建 → 粘贴 `worker.js` → 部署。不需要 wrangler.toml、Durable Object 迁移或 D1。
-- 面板（`GET /`）在浏览器里通过 Worker 调 VPS 上的 rclone rc（`POST /api/rc`），负责部署、传输、配置。
+- 单文件：Cloudflare 面板 → Workers → 创建 → 粘贴 `worker.js` → 部署。不需要 wrangler.toml、Durable Object 迁移或 D1。912 起可以绑一个 KV（`CFG`），让账户控制台编辑传输设置（见「传输设置（912）」）；不绑照旧只读变量。
+- 面板（`GET /`）在浏览器里通过 Worker 调 VPS 上的 rclone rc（`POST /api/rc`），负责部署、传输、配置。913 起面板要登录：从账户控制台 › 服务 › 传输 点「打开原面板」进来（见「面板登录（913）」）。
 - 请求添加用 `/api/link/*`，在服务端自己调 rclone，没人开着面板也能把一部片走完。
 - 每个版本改了什么，写在 `worker.js` 开头的注释里（v4 → v11.48 是面板，826s → 906 是面板的后续轮次，907 → 911 是 `/api/link/*`）。
 
@@ -13,20 +13,22 @@ PikPak → Dropbox 的传输面板，加上给[请求添加 Worker](../request/R
 
 | 路由 | 做什么 |
 | --- | --- |
-| `GET /` | 面板。转移：PikPak（WebDAV）→ Dropbox，并行参数在「转移能效设置」里手动调，速度太低自动暂停。配置：Remote、自动分类（落点攒够体量后把散件电影搬进 `ram`、剧集文件夹搬进 `ram2`）。诊断：部署并检查（一键 / 手动分步装 rclone rcd、建 Swap、写 systemd 单元）、诊断工具（体检和自修复）、文件夹名智能处理、完整性检查、Torrent 转磁力后建 PikPak 云下载。可以装到主屏（PWA） |
-| `GET /version`（或 `/v`） | 纯文本：版本号和页面字节数 |
+| `GET /` | 面板（要登录，没登录是一页「请从账户控制台打开」）。转移：PikPak（WebDAV）→ Dropbox，并行参数在「转移能效设置」里手动调，速度太低自动暂停。配置：Remote、自动分类（落点攒够体量后把散件电影搬进 `ram`、剧集文件夹搬进 `ram2`）。诊断：部署并检查（一键 / 手动分步装 rclone rcd、建 Swap、写 systemd 单元）、诊断工具（体检和自修复）、文件夹名智能处理、完整性检查、Torrent 转磁力后建 PikPak 云下载。可以装到主屏（PWA） |
+| `GET /auth?t=…` | 用账户控制台签的通行证登录：发 12 小时的会话 cookie，跳回 `/` |
+| `GET /logout` | 退出（清掉会话 cookie） |
+| `GET /version`（或 `/v`） | 纯文本：版本号和页面字节数（不用登录） |
 | `GET /rc-worker.js` | 面板的采集线程（网络往返、JSON 解析、IndexedDB） |
 | `GET /app.webmanifest`、`/icon-*.png` | PWA 的 manifest 和图标（图标随 Worker 走，不外挂图床） |
-| `POST /api/rc` | 浏览器 → Worker → VPS 的 rclone rc 代理。接口白名单（`RC_WHITELIST`）、参数闸（`backend/command` 只放行 `addurl`）、端口白名单，并挡掉内网 / 云元数据地址 |
-| `POST /api/dropbox/token` | Dropbox 授权码换 rclone 用的 token |
+| `POST /api/rc` | 要登录。浏览器 → Worker → VPS 的 rclone rc 代理；连哪台、用什么账号密码由服务器按传输设置定。接口白名单（`RC_WHITELIST`）、参数闸（`backend/command` 只放行 `addurl`）、端口白名单，并挡掉内网 / 云元数据地址 |
+| `POST /api/dropbox/token` | 要登录。Dropbox 授权码换 rclone 用的 token |
 | `POST /api/link/*` | 给请求添加的服务端接口，见下面 |
 
 ## 变量
 
 | 变量 | 类型 | 默认 | 用途 |
 | --- | --- | --- | --- |
-| `LINK_KEY` | 密钥 | — | `/api/link/*` 的口令（请求头 `x-cuven-link`），和请求添加 Worker 填同一串。不配，这组接口就整组关着 |
-| `VPS_PASS` | 密钥 | — | VPS 上 rclone rcd 的密码（`/api/link/*` 用） |
+| `LINK_KEY` | 密钥 | — | `/api/link/*` 的口令（请求头 `x-cuven-link`），和请求添加 Worker 填同一串。不配，这组接口就整组关着，面板也登录不了。913 起面板的通行证和会话 cookie 也用它签 |
+| `VPS_PASS` | 密钥 | — | VPS 上 rclone rcd 的密码（`/api/link/*` 和面板都用；控制台「传输」设置里填了就用那个） |
 | `VPS_HOST` | 文本 | `vps2.cuven.us` | VPS 地址 |
 | `VPS_PORT` | 文本 | `8080` | 必须是 Worker 允许出站的 HTTP 端口：80 / 8080 / 8880 / 2052 / 2082 / 2086 / 2095 |
 | `VPS_USER` | 文本 | `admin` | rclone rcd 用户名 |
@@ -35,10 +37,148 @@ PikPak → Dropbox 的传输面板，加上给[请求添加 Worker](../request/R
 | `RC_PIKPAK` | 文本 | `pikpak:` | rclone 原生 PikPak 后端：整理、改名、删除、核对 |
 | `RC_DROPBOX` | 文本 | `dropbox:` | 传输的目标 |
 | `AUTO_DIR` | 文本 | `auto` | 两边都用这个文件夹 |
+| `RC_DROPBOX_MORE` | 文本 | 空 | 915：更多 Dropbox 目标，「名字:」用逗号隔开（比如 `dropbox2:,dropbox3:`）。见「多个 Dropbox 目标（915）」 |
 | `AUTO_TV_DIR` | 文本 | `ram2` | 剧集区：`auto` 下面放剧集的那一层（PikPak、Dropbox 两边一样）。只能是一层名字 |
 
-面板自己连 VPS 用的端口、用户、密码写死在 `worker.js` 里（`const FIX`），页面上只剩「地址」一个要填。改了 rclone 的密码，要同时改这里和 `VPS_PASS`。
-这是公开仓库：新密码只写进部署的那一份，不要提交回来。
+913 起代码和页面里都没有 rclone 的用户名和密码了：面板的 `/api/rc` 也在服务器端用传输设置（控制台填的，或者 `VPS_USER` / `VPS_PASS`）。
+
+## 传输设置（912）
+
+用户要求「允许编辑和填写传输系统设置」：账户控制台「服务 › 传输」里能改 `/api/link/*` 用的那些设置，不用再去 Cloudflare 后台改变量。
+
+- 存在 KV 绑定 `CFG` 的 `tf:cfg` 里，有哪项就盖过同名变量：地址 `VPS_HOST`、备用入口 `VPS_ALT`、端口 `VPS_PORT`、用户名 `VPS_USER`、密码 `VPS_PASS`、
+  三个远端 `RC_WEBDAV` / `RC_PIKPAK` / `RC_DROPBOX`、落点 `AUTO_DIR`、剧集区 `AUTO_TV_DIR`。没存的照旧读变量、再用默认值。
+- 密码用 `LINK_KEY` 派生的密钥 AES-GCM 加密存；回包只说设没设。换了 `LINK_KEY` 解不开：当没设、回到 `VPS_PASS`。
+- 每个 isolate 30 秒读一次 KV（`/api/link/*` 一进门读），改了最多 30 秒生效。
+- `POST /api/link/config`：`{}` 看现在的设置（每项写着来源 `console` / `env` / `default`）；`{ set: {...} }` 逐项校验后存、马上用新设置连一次 rclone（回 `ping`）；
+  `{ reset: true }` 清掉、回到变量。没绑 `CFG` 时改不了（409）。地址不许是内网 / 保留地址，端口只能是 Worker 能出站的那几个，远端要写成「名字:」，剧集区只能是一层名字。
+- `POST /api/link/stats`：rclone 的 `core/stats` 和 `job/list`，控制台看实时速度、作业列表用（用这里的设置连 VPS，控制台不用知道 VPS 密码）。
+- 913 起面板（`/api/rc`）也用这里的设置：地址、端口、用户名、密码都以这里为准。
+
+## 面板登录（913）
+
+912 以前面板谁都能打开，页面里写着 rclone 的密码，`/api/rc` 不用登录就能让 VPS 上的 rclone 动 Dropbox / PikPak 里的文件。913 改成：
+
+**必须先做的一件事（只能你来）：换 rclone 的密码。** 旧密码在公开仓库的历史里、在 912 以前的页面里，已经公开了。
+1. 在 VPS 上换：面板「诊断 › 诊断与自修复」里「认证失败（按新密码重写服务）」那条命令，或者手动改 `/etc/systemd/system/cuven-panel.service` 里的 `--rc-pass=`，然后
+   `systemctl daemon-reload; systemctl restart cuven-panel`。913 的部署命令会在 VPS 上现场问用户名和密码，命令里不带密码。
+2. 到账户控制台 › 服务 › 传输，把新密码填进设置里的「密码」，保存。保存时会马上用新密码连一次 rclone，「连上了」就好了。
+   （没绑 KV 的话改 Worker 变量 `VPS_PASS`。）别的 isolate 最多 30 秒后用上新密码；这 30 秒里碰上 401，会自己重读一次设置再试。
+
+**登录怎么走**
+1. 账户控制台签一张通行证，打开 `https://transfer.cuven.us/auth?t=<通行证>`。
+2. 通行证对：设会话 cookie `tf_s`（12 小时；`HttpOnly`、`Secure`、`SameSite=Strict`、`Path=/`），302 回 `/`。
+   不对：一页说明（过期 / 用过了 / 不对），响应头 `x-cuven-auth` 是 `expired` / `used` / `sig` / `format`。
+3. 没登录打开 `/`：一页「请从账户控制台打开」（401）。`/api/rc`、`/api/dropbox/token` 没登录回 401 `{ error, login: 1 }`；
+   带了 `Origin` 又不是 `https://transfer.cuven.us` 的回 403。
+4. `/logout` 清掉 cookie。换了 `LINK_KEY`，所有通行证和会话一起作废。
+
+**通行证格式**（控制台按这个签）
+
+```
+t = base64url(JSON) + "." + base64url(HMAC-SHA256(key = LINK_KEY, data = 前半段那串字符))
+JSON = { "exp": <毫秒时间戳，现在 + 最多 5 分钟>, "sub": "<谁，可选，最多 128 字>", "n": "<随机数，8–128 个 A-Z a-z 0-9 _ ->" }
+```
+
+- base64url 不带 `=`。HMAC 的输入是前半段的 base64url 字符串本身（不是解码后的 JSON）。
+- `exp` 离现在超过 6 分钟（5 分钟 + 1 分钟时钟误差）的不认；过了 `exp` 的不认。
+- 一次性：绑了 KV（`CFG`）就把用过的 `n` 记 10 分钟（`tf:n:<n>`），同一张第二次用回「已经用过了」。没绑 KV 只靠 5 分钟过期。
+  KV 是最终一致的：两个不同地方几乎同时用同一张，可能都放过去——所以过期时间也要短。
+- 控制台的例子（Workers 里）：
+
+```js
+const b64u = u8 => btoa(String.fromCharCode(...u8)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const head = b64u(new TextEncoder().encode(JSON.stringify({ exp: Date.now() + 5 * 60 * 1000, sub: 'owner', n: crypto.randomUUID().replace(/-/g, '') })));
+const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(env.LINK_KEY), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+const t = head + '.' + b64u(new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(head))));
+// 「打开原面板」：window.open('https://transfer.cuven.us/auth?t=' + encodeURIComponent(t))
+```
+
+会话 cookie 同样用 `LINK_KEY` 签，签之前在前半段前面加 `sess.`，内容多一个 `k: 's'`——通行证拿来当 cookie 用不了，反过来也一样。
+
+**面板连 VPS**：浏览器只说想连哪个地址（不填 = 设置里那台），账号密码由服务器填。不是设置里的地址（主入口或备用入口）一律拒，密码不会被带去别的机器。
+要换机器，到控制台「传输」设置里改「VPS 地址」。
+
+## 换 PikPak 账号、网盘容量（913）
+
+控制台换了 PikPak 账号以后，rclone 的 `webdav:` 跟着换了，原生 `pikpak:` 远端还登在旧账号上，整理 / 核对一直报 `directory not found`。两个接口（都只认 `x-cuven-link`，不用面板登录）：
+
+- `POST /api/link/pikpak-auth { user, pass }`：用 `config/create`（`type: pikpak`，`opt: { obscure: true, nonInteractive: true }`）按新账号重建原生远端（名字取 `RC_PIKPAK` 去掉冒号），
+  再清一次 rclone 的远端缓存（`fscache/clear`，老 rclone 没有就跳过），然后看一眼 `pikpak:auto`。
+  回 `{ ok, remote, autoId, error? }`：`ok: 1` 是 auto 看得到，`autoId` 是它的文件夹 ID。重建失败回 4xx / 5xx `{ error }`。
+  密码不进回包、不进最近的错误（`config/create` 失败只记「PikPak 远端重建失败」，rclone 的报错里出现密码会抹成 `***`）。
+- `POST /api/link/pikpak-check {}`：两边各 `operations/stat` 一次 auto，回 `{ pikpak: { ok, exists, id } , webdav: { ok, exists }, auto }`（看不到时有 `error`）。
+  控制台拿 `pikpak.id` 和请求添加 `/admin/api/pk` 回的 `auto.id` 比，不一样就推一次 `pikpak-auth`。
+- `POST /api/link/about {}`：两边网盘的容量（`operations/about`，两边同时问、各 30 秒），回 `{ dropbox: { ok, total, used, free, trashed }, pikpak: {...} }`，单位字节，网盘没回的项是 `null`；问不到的那边是 `{ ok: 0, error }`。控制台拿它做容量预测。
+
+## 多个 Dropbox 目标（915）
+
+用户要求「允许设置多个 dropbox 以提供更多空间」。只改传输链路：片库、播放不动。
+
+- **设置**：传输设置多一项「更多 Dropbox 目标」（键名 `more`），存在 `tf:cfg`，没存就读变量 `RC_DROPBOX_MORE`。主目标还是 `dropbox`。
+  - `POST /api/link/config { set: { more: ['dropbox2:', 'dropbox3:'] } }`，也收逗号隔开的字符串。每个要写成「名字:」，最多 8 个，重复的去掉。`''` 或 `[]` 是清空，`reset` 也清掉。
+  - 存之前用 `config/listremotes` 核对 rclone 里有没有这些远端：没有的回 400 `{ error, missing: [...] }`，不存；核对不了也不存。
+  - 新的远端在面板「添加 Remote › 添加 Dropbox」里授权建好。
+  - 看设置时回 `config.more` 数组，`src.more` 写着从哪来。
+- **`dst`**：每个 `/api/link/*` 都收可选的 `dst`，这一次写 / 看哪个 Dropbox。必须是主目标或「更多」里的一个，不然回 400。不给 = 主目标，老调用方完全不变。
+  - 用到 Dropbox 的地方都跟着 `dst` 走：`copy`（含先建目录）、`batch-copy`（含建目录）、`verify`、`batch-verify`、`exists`。
+  - 统计组、`retry: 1` 接上、`linkTuned` 的 `chunk_size=16Mi,batch_mode=sync` 都照旧套在 `dst` 上。
+  - 同一个 `key` 的批量（`tjb/<key>`）不看 `dst`：请求添加同一批要一直用同一个 `dst`。
+- **`about`**：多回 `dropboxes: [{ remote, ok, total, used, free, trashed, error? }]`，每个目标一项、主目标在第一个，各问各的、同时发、各 30 秒。`dropbox` 字段还是主目标。
+- **`ping`**：`caps` 多一个 `'dst'`，多回 `dsts`（主目标在第一个）。
+
+## 单项复制的内存（914）
+
+请求添加改成「共用并行预算」：批量收尾时接着开下一批，补传在空出来的路数里跑。这要求单项复制每路的内存和批量一样能算清楚。以前 `copy` 用 rclone 的默认值：
+Dropbox 分块 48Mi、BufferSize 16Mi，每路约 64 MiB，路数由守护进程决定（默认 4）。914 起：
+
+| | 目录（`sync/copy`） | 文件（`operations/copyfile`） |
+| --- | --- | --- |
+| Dropbox 连接串 | `chunk_size=16Mi,batch_mode=sync`（和 `batch-copy` 一样） | 同左 |
+| `_config` | `Transfers` = `transfers`（1–16，默认 4）、`Checkers` = min(2 × transfers, 16)、`BufferSize: 8Mi` | `BufferSize: 8Mi` |
+| 每路内存 | 约 16 + 8 = 24 MiB | 约 24 MiB |
+
+- `sizeOnly` 的 `SizeOnly: true` 合进同一个 `_config`。统计组、`retry: 1` 接上、先建目录都没变。
+- `ping` 的 `caps` 多一个 `'xf'`：有它，`copy` 才认 `transfers`。老的请求添加不带 `transfers`，照旧 4 路，只是每路内存小了。
+- 算预算：批量 16 路约 16 × 24 = 384 MiB，加 rclone 本身约 100 MiB。单项复制按 `transfers × 24 MiB` 算进同一个预算。
+- Dropbox 的 rclone 后端不支持多线程上传：单个文件一路最快约 5 MB/s，大文件（比如 80 GB 的 REMUX）只能靠多个文件同时传来提速。
+
+**批量为什么默认从 WebDAV 拿，要不要改成原生 pikpak**（只给结论，默认先不改）
+
+- 为什么是 WebDAV：历史原因，不是测出来的。面板最早就是 PikPak WebDAV → Dropbox；原生后端是 829g 为了改名、删除才加的（WebDAV 网关是只读的）。
+  代码和更新记录里没有「原生后端下载慢 / 被限流」的记录。
+- #18 剧集大量 `failed to open source object: Not Found: 404` 很像 WebDAV 的缓存：请求添加先用原生后端把剧集文件夹改名，WebDAV 那边的列表 / 路径还停在旧名字上，
+  列到了新名字的文件、按路径去打开时网关找不到。909 起核对已经用原生后端列（同样的原因），传输还是 WebDAV。
+- 改成原生后端的风险：
+  - **API 调用多**：原生后端每打开一个文件都要先向 PikPak 的 API 要一个下载链接，16 路同时开、再加上断点续传的重开，API 调用比 WebDAV 多得多。
+    PikPak 的 API 有频率限制，偶尔要 captcha 令牌，rclone 有退避，但撞上了会整批变慢、零散报错。小文件（字幕、图片）多的剧集最容易撞。
+  - **速度**：下载走 PikPak 的 CDN，和 WebDAV 网关比，一般不会更慢，常常更快。但这台 VPS 上没测过。
+  - **长时间传输**：下载链接会过期，rclone 断了会重新要链接，所以大文件传几个小时也接得上；只是每次重开又多一次 API 调用。
+- 结论：
+  - **剧集（改过名的，`sub` 是剧集区，或者刚改过名）走原生 `from: 'pikpak'`**：风险小、正好对着 404。剧集一批文件少、单个大，API 调用不多。
+  - **电影批量先保持 WebDAV**：电影没被改名，WebDAV 没有缓存问题，16 路同时开原生后端的限流风险没必要冒。
+  - 想整体换：先拿一批试（`batch-copy` 带 `from: 'pikpak'`），看 `job { detail: 1 }` 的速度和 `errors` / `lastError` 里有没有 `too many requests` / captcha。
+  - 不管默认走哪边，请求添加最好做一个兜底：批量里某一项报 `failed to open source object` / 404 的，补传时自动带 `from: 'pikpak'`（`copy` 和 `batch-copy` 都已经支持）。
+
+## 自己恢复（913）
+
+把和 VPS / rclone 打交道的路径过了一遍。908 起 `vpsFetch` 已经按「请求有没有可能到了 rclone」分情况重试（边缘没连上源站的 52x 任何接口都重试；502 / 503 / 520 / 连接中途断只有只读 / 幂等的接口重试；超时不重试；最多 3 次、0.4 秒 / 1.2 秒退避、不超过原来的超时；有备用入口轮流走）。913 补上这几处一次抖动就要人管的地方：
+
+- **KV 读一次失败**：以前 `tf:cfg` 读不到就当「没设」，控制台填的密码瞬间不见，回到 `VPS_PASS`，接下来 30 秒的调用全成认证失败。现在再读一次；还不行接着用上一次读到的。
+- **控制台刚改了密码**：别的 isolate 手里还是 30 秒内的旧设置，rclone 回 401。现在 401 先重读一次设置，账号密码变了就再试一次（`/api/link/*` 和面板都是）。
+- **面板登录过期**：页面里只读接口的重试碰上「没登录」直接停，不再白试三次。
+- 会重复执行的操作（开传输、删除、改名）照旧不重试。
+
+**`/api/link/ping` 的健康信息**（向下兼容，多回这些字段）：
+
+| 字段 | 意思 |
+| --- | --- |
+| `ok` | 1 连上了 / 0 没连上（没连上时 HTTP 状态是 502 / 504 等，同时有 `error`） |
+| `version`、`core`、`build` | rclone 版本、Worker 版本（`Cuven Bangkok 913 / (S)`、`913 / (S)`） |
+| `ms` | 这一次问 rclone 用了多少毫秒（含重试） |
+| `retried`、`via` | 重试了几次、最后是哪个入口答的（主入口 / 备用入口） |
+| `errors` | 最近的错误，新的在前，最多 5 条：`{ at, path, status, error }`。这个 isolate 记的 + KV 里存的（`tf:err`，最多 5 分钟写一次，存 7 天）。rclone 自己回的逻辑错误（422，比如 job not found）不记 |
+| `pass`、`store`、`login` | 设没设 rclone 密码、绑没绑 KV、面板登录开着（913 起恒为 1） |
 
 ## `/api/link/*`
 
@@ -54,12 +194,14 @@ PikPak → Dropbox 的传输面板，加上给[请求添加 Worker](../request/R
 | 接口 | 做什么 |
 | --- | --- |
 | `ping` | 能不能连上 VPS（回 rclone 版本 `version`、这个 Worker 的版本 `core`）。910 起多回 `caps: ['sub', 'batch']` 和 `tv`（剧集区的名字） |
+| `config {}` / `config { set }` / `config { reset }` | 912：看 / 改 / 清掉传输设置，见上面「传输设置（912）」 |
+| `stats` | 912：rclone 的 `core/stats` + `job/list` |
 | `organize { dir }` | 删剧集文件夹里的广告文件（进 PikPak 回收站）。911 起一次最多删 40 个，多回 `left`（还剩几个没删），见「911 加固」 |
 | `check { dir, total? }` | 整季完整性：ok / short / unsure / busy / skip / nonvid / bare |
 | `rename { dir, sub?, to?, tpl?, lang?, grp? }` | 按发行命名改文件夹名（`sync/move`，异步），回 `{ name, jobid, sub }`。`to` 是改完放在哪个区（不给 = 和 `sub` 一样）。上一次其实已经挪完的，回 `{ name, jobid, sub, done: 1 }`，见下面 |
 | `job { jobid, detail? }` / `jobs { ids }` | 作业进度。作业不见了（rclone 重启过）回 `missing`。`detail: 1` 多回 ETA、文件数、正在传的文件（见下面） |
 | `stop { jobid }` | 停一个作业 |
-| `copy { item, kind, from?, sizeOnly?, retry? }` | `webdav:auto/<item>` → `dropbox:auto/<item>`。补传时可以用 `from: 'pikpak'` 改从原生后端拿，`sizeOnly` 只按大小判断。`retry: 1`（911）：上一次没拿到回答，先看那个作业是不是还在跑，在跑就接上（`reused: true`） |
+| `copy { item, kind, from?, sizeOnly?, retry?, transfers? }` | `webdav:auto/<item>` → `dropbox:auto/<item>`。补传时可以用 `from: 'pikpak'` 改从原生后端拿，`sizeOnly` 只按大小判断。`retry: 1`（911）：上一次没拿到回答，先看那个作业是不是还在跑，在跑就接上（`reused: true`）。914：目录收 `transfers`（1–16，默认 4，回包里有），每路约 24 MiB（见「单项复制的内存（914）」） |
 | `verify { item, kind }` | 两端逐个文件核对（见下面），回 `ok`，以及缺了哪些（`missing`）、哪些大小不对（`differ`）、Dropbox 那边多了几个（`extra`） |
 | `purge { item, kind }` | 删 PikPak 那份。本来就没了回 `{ ok: 1, gone: 1 }`（911） |
 | `exists { item, sub? }` / `exists { items, tv? }` | `dropbox:auto` 里还在不在（不在了 = 已经人工发行）。`tv` 里是剧集区下面的名字，回 `{ exists, tv }` |
@@ -181,7 +323,7 @@ Worker 每次调用最多同时开 6 个连接，多出来的要排队。`vpsFet
 
 ## 部署现状 / 运维要点
 
-**现状**：仓库里是 911，线上是不是这一版用 `/version` 核对。[请求添加](../request/README.md) 2.9 用到的都在这一版里：批量传输和剧集区（910），整理的 `left`、单项 copy 的 `retry: 1`（911）。
+**现状**：仓库里是 915，线上是不是这一版用 `/version` 核对。[请求添加](../request/README.md) 2.9 用到的都在这一版里：批量传输和剧集区（910），整理的 `left`、单项 copy 的 `retry: 1`（911）。
 请求添加按 `ping` 回的 `caps` 决定走不走批量、剧集区，30 分钟问一次。
 
 **部署 / 换版本**
@@ -201,6 +343,8 @@ Worker 每次调用最多同时开 6 个连接，多出来的要排队。`vpsFet
 | 现象 | 先看 |
 | --- | --- |
 | `/api/link/*` 回 404「没开放」 | 没配 `LINK_KEY` |
+| 面板一直是「请从账户控制台打开」 | 从控制台「传输」点「打开原面板」进来；还不行看两边的 `LINK_KEY` 是不是同一串、两台机器的时间差没超过 1 分钟 |
+| 面板说「只能连传输设置里的那台 VPS」 | 面板上填的地址和传输设置里的不一样：清空地址，或者到控制台改设置 |
 | 回 401「口令不对」 | 两边的 `LINK_KEY` 不一样 |
 | 回 500「还没配 VPS_PASS」/「VPS_PORT 必须是…」 | 变量没配，或者端口不在 Worker 允许出站的那几个里 |
 | 经常 523 | `vps2.cuven.us` 的 AAAA 记录（VPS 没听 IPv6）；或者配上 `VPS_ALT` |
@@ -218,8 +362,12 @@ Worker 每次调用最多同时开 6 个连接，多出来的要排队。`vpsFet
 node transfer/tests/run.mjs
 ```
 
-rclone rc 全部模拟，不需要网络和 VPS，也不用装依赖。共四组（现在 15 + 11 + 13 + 160 项）：
-- `link.mjs`：接口的基本功能。
+rclone rc 全部模拟，不需要网络和 VPS，也不用装依赖。共八组（现在 21 + 11 + 13 + 160 + 16 + 38 + 15 + 22 项）：
+- `link.mjs`：接口的基本功能；914 的单项复制参数（分块、缓冲、`transfers` 的上下限和默认、`SizeOnly` 合进同一个 `_config`）。
 - `retry.mjs`：52x 重试、备用入口、批量接口。
 - `verify.mjs`：逐个文件核对、补传换来源。
 - `batch.mjs`（910、911）：批量传输 / 核对 / 删除、剧集区 `sub`、改名挪进剧集区、`exists { tv }`、作业 detail、并发上限。模拟的 rclone 按 `_filter` 的 IncludeRule 匹配，认反斜杠转义和 IgnoreCase。作业号和统计组也照真的 rclone 来：每个调用都占一个作业号（放在 `X-Rclone-Jobid` 里），`job/list` 只回 `jobids`，`core/group-list` 按建组的先后排。另外还测了：两轮之间隔了很多调用的重来、重开换统计组、改名「挪完了但回包丢了」，以及用虚拟时钟测的 40 秒截止。911 一节每条加固各有回归测试（虚拟时钟测总时长，子请求数，rclone 500 的分类，回包丢了以后的重来）。模拟的 rclone 也改得和真的一样：`_async` 的 `sync/move` 来源不在了，是当场回作业号、作业失败，不是同步回 404。
+- `config.mjs`（912）：传输设置的看 / 改 / 清掉、KV 覆盖变量、密码加密、`stats`。
+- `auth.mjs`（913）：通行证（对、过期、签名不对、换了前半段、有效期太长、重放、没绑 KV）、会话 cookie（改过、过期、换了 `LINK_KEY`、通行证冒充）、没登录 `/api/rc` 被拒且一次 VPS 都不连、密码只从服务器拿、别的地址被拒、Origin 检查、`/api/link/*` 照旧、`ping` 的健康信息、改密码后 401 自己接上、KV 读一次失败接上。
+- `pikpak.mjs`（913）：`pikpak-auth` 重建原生远端（参数、清缓存、回 auto 的 ID、老 rclone 没有 `fscache/clear`、失败时抹掉密码、错误记录里没有密码）、`pikpak-check` 换账号前后、`about` 两边容量。
+- `dst.mjs`（915）：「更多 Dropbox 目标」的存（格式不对、rclone 里没有、核对不了都不存；去重；清空；变量），每个碰 Dropbox 的接口带 `dst`、不给 `dst`、不在名单里的 `dst`，`about` 的 `dropboxes`（一个失败不拖别的），`ping` 的 `dsts`。

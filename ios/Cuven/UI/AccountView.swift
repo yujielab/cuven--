@@ -140,9 +140,70 @@ struct AvatarView: View {
     }
 }
 
+/// 查看头像（用户要求 2026-12-18「改成查看头像按钮」）：黑底上一张大头像（整张照片，不裁成圆，圆角方块），
+/// 关掉的按钮在头像下面：液态玻璃胶囊「返回个人设置」（用户要求「按钮放置位置改成头像下方 改成(返回个人设置)」，
+/// 以前是右上角的 ×）；点一下空白、往下拉也能关
+struct AvatarViewer: View {
+    @Environment(AccountStore.self) private var account
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// 往下拉了多少（拉过 120 点、或者甩下去就关）
+    @State private var pull: CGFloat = 0
+
+    var body: some View {
+        GeometryReader { geo in
+            // 头像下面留出按钮（48）和间距（28），四周再留 20
+            let side = min(600, geo.size.width - 40, geo.size.height - 40 - 76)
+            ZStack {
+                Color.black.ignoresSafeArea()
+                    .contentShape(Rectangle())
+                    .onTapGesture { dismiss() }
+                VStack(spacing: 28) {
+                    if let img = AvatarCache.shared.avatar(for: account.session?.key) {
+                        Image(uiImage: img)
+                            .resizable()
+                            .interpolation(.high)
+                            .scaledToFit()
+                            .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+                            .frame(maxWidth: max(0, side), maxHeight: max(0, side))
+                            .accessibilityLabel("头像")
+                            .accessibilityAddTraits(.isImage)
+                    }
+                    Button { dismiss() } label: {
+                        Text("返回个人设置")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 24)
+                            .frame(minHeight: 48)
+                            .glassEffect(.regular.interactive(), in: Capsule())
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("avatar-viewer-back")
+                }
+                .offset(y: pull)
+                .gesture(
+                    DragGesture(minimumDistance: 12)
+                        .onChanged { v in pull = max(0, v.translation.height) }
+                        .onEnded { v in
+                            if v.translation.height > 120 || v.predictedEndTranslation.height > 260 {
+                                dismiss()
+                            } else {
+                                withAnimation(reduceMotion ? .easeOut(duration: 0.2) : .snappy) { pull = 0 }
+                            }
+                        }
+                )
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+        }
+        .background(Color.black)
+        .environment(\.colorScheme, .dark)
+    }
+}
+
 /// 账户与设置：标签栏的「我的」（用户要求照 Netflix，头像是导航的最后一格；以前是主页右上的头像点开的弹层）。照用户给的参考图（Apple「游戏」App 的个人页）重做：
 /// · 底：从头像取主色（取不到用紫色）往下渐暗到深灰，顶上那一截是这个颜色；
-/// · 头部居中：88 点的圆头像（右下角一枚 Cuven 小图标；点它换头像）、大号粗体的名字；
+/// · 头部居中：88 点的圆头像（点它整屏看大头像）、大号粗体的名字；
 /// · 头部下面是个人资料卡（账户页移植（网页版）：头像、姓名、电子邮件、登录面容，见 AccountProfile.swift；「订阅」那一行用户要求移除），
 ///   顶替以前那颗「个人档案」胶囊钮和它推进去的那一页（那一页的「登录方式」「登录时间」挪到「登录与安全」）；
 /// · 下面每一组是一行粗体的组名 + 一张圆角 26 的半透明卡，卡里一行一项：左边一枚灰色符号，标题 + 一行灰色说明，右边「›」、开关或数值；
@@ -165,6 +226,8 @@ struct AccountView: View {
     @AppStorage(FrameInterpolation.neuralKey) private var interpolationNeural = true
     /// 播放器诊断（Core/PlayerDiagnostics.swift）：关闭 / 基本 / 基本 + 画面帧检测
     @AppStorage(PlayerDiagnostics.key) private var playerDiagnostics = PlayerDiagnostics.Level.off.rawValue
+    /// 诊断（插帧诊断、播放器诊断）只给控制台里指定的账户（用户要求 2026-12-18「给所有人移除诊断入口只给指定人开放」）
+    @AppStorage(PlayerDiagnostics.allowedKey) private var diagnosticsAllowed = false
     /// 改进兼容性（Compat.swift）：没选过的时候按机型（旧机型开）
     /// 改进兼容性的档位：关闭 / 标准 / 增强（Compat.swift）
     @State private var compatLevel = Compat.level
@@ -179,6 +242,8 @@ struct AccountView: View {
     @AppStorage(ProfileKeys.trafficExpanded) private var trafficExpanded = true
     /// 个人资料卡、头部头像打开的弹层（头像、电子邮件、更改姓名、重设登录面容）
     @State private var profileSheet: ProfileSheet?
+    /// 查看头像（点头部的头像）：整屏看大头像
+    @State private var viewingAvatar = false
     /// 在线字幕服务的状态（「播放」里「首选字幕」下面那一行）：每次打开账户页问一次（后端缓存 10 分钟）
     @State private var subsProbe = SubsStatusProbe()
     /// 顶上导航栏那一截有多高（滚动区顶部的安全区）：滚过头部以后「头像 + 名字」那一行放在这一截里
@@ -276,6 +341,8 @@ struct AccountView: View {
                 Text("退出后，下次使用需要重新登录。")
             }
             .sheet(item: $profileSheet) { ProfileSheetView(sheet: $0) }
+            // 不用 zoom 转场：它给头像套了一层方的容器，头像的软影落在方块上，头像四周出现一圈方形的暗影（用户截图）
+            .fullScreenCover(isPresented: $viewingAvatar) { AvatarViewer() }
             // 网络速度、流量概览展开改了：0.8 秒内不再变就存回账户设置（服务器读回来写进本机时也会走到这里，值没变不发请求）
             .onChange(of: networkSpeed) { _, _ in ProfileStore.shared.scheduleSave() }
             .onChange(of: trafficExpanded) { _, _ in ProfileStore.shared.scheduleSave() }
@@ -301,7 +368,7 @@ struct AccountView: View {
 
     // MARK: 头部
 
-    /// 头像（右下角一枚 Cuven 小图标；点它打开头像选择，和资料卡「头像」那一行同一个）、名字。
+    /// 头像（点它整屏看大头像；还没有头像照片时打开头像选择）、名字。
     /// 以前名字下面还有一颗「个人档案」胶囊钮，推进去看用户名、电子邮件、登录方式与时间：
     /// 现在由下面的个人资料卡顶替（登录方式、登录时间挪到「登录与安全」）
     private var header: some View {
@@ -320,24 +387,24 @@ struct AccountView: View {
     private var headerLift: CGFloat { max(0, 52 - navTop) }
 
     private var headerAvatar: some View {
-        Button { profileSheet = .avatar } label: {
+        // 点头像整屏看大头像（用户要求 2026-12-18「移除查看按钮 之后改用点击头像」：以前右下 / 底下有一颗「查看」）；
+        // 还没有头像照片时没有可看的，点了打开头像选择。换头像在下面资料卡「头像」那一行
+        let hasPhoto = AvatarCache.shared.avatar(for: account.session?.key) != nil
+        return Button {
+            if hasPhoto {
+                Haptics.selection()
+                viewingAvatar = true
+            } else {
+                profileSheet = .avatar
+            }
+        } label: {
             AvatarView(size: 88)
                 // 一团很淡的软影：头像从渐变的底上浮起来一点（头像选择里的大头像也有影子）
                 .shadow(color: .black.opacity(0.25), radius: 14, y: 8)
-                .overlay(alignment: .bottomTrailing) {
-                    Image("BrandIcon")
-                        .resizable()
-                        .frame(width: 30, height: 30)
-                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(.black.opacity(0.2), lineWidth: 0.5))
-                        .shadow(color: .black.opacity(0.35), radius: 6, y: 2)
-                        .offset(x: 6, y: 4)
-                        .accessibilityHidden(true)
-                }
         }
         .buttonStyle(PressableStyle(scale: 0.96))
         .accessibilityLabel("头像")
-        .accessibilityHint("更改头像")
+        .accessibilityHint(hasPhoto ? "查看大头像" : "更改头像")
         .accessibilityIdentifier("account-header-avatar")
     }
 
@@ -366,6 +433,16 @@ struct AccountView: View {
             }
             .buttonStyle(AccountRowPress())
             AccountDivider()
+            // 与好友一起看：收到的邀请（往上推掉的、App 关着时收到的都在这里；发起是在详情页按住「播放」@ 好友）。
+            // 不给人看房间码（用户要求）
+            Button {
+                WatchParty.shared.openInvites(model: model)
+            } label: {
+                AccountRow(icon: "person.2", title: "一起看邀请", subtitle: watchInviteText) { AccountChevron() }
+            }
+            .buttonStyle(AccountRowPress())
+            .accessibilityIdentifier("account-watch-join")
+            AccountDivider()
             // 小组件页（用户要求专门一页：上方无缝形变的预览、底部小 / 中 / 大滑块；WidgetPreview.swift）
             NavigationLink {
                 WidgetStudioView()
@@ -384,6 +461,12 @@ struct AccountView: View {
             // 单独一个小视图读观看进度：放片时进度每 5 秒写一次，整个「我的」页不跟着重算（流畅度巡查）
             AccountClearContinueRow()
         }
+    }
+
+    /// 「一起看邀请」那一行的说明：有几个邀请；没有就说怎么会有
+    private var watchInviteText: String {
+        let n = WatchInboxStore.shared.invites.count
+        return n > 0 ? "\(n) 个好友邀请你一起看" : "好友 @ 你一起看时会出现在这里"
     }
 
     /// 新片上架通知：打开开关的那一刻才向系统要通知权限，不在启动时、也不在隐私闸门里问（C78、C79）。
@@ -437,13 +520,13 @@ struct AccountView: View {
             .accessibilityValue(interpolation.label)
             .accessibilityHint(interpolation.hint)
             AccountDivider()
-            if interpolation != .off {
+            if interpolation != .off, diagnosticsAllowed {
                 Menu {
                     Picker("插帧诊断", selection: $interpolationDiagnostics) {
                         ForEach(FrameInterpolation.Diagnostics.allCases) { Text($0.label).tag($0.rawValue) }
                     }
                 } label: {
-                    AccountRow(icon: "waveform.path.ecg", title: "插帧诊断", subtitle: "播放时在左上角显示插帧数据") {
+                    AccountRow(icon: "waveform.path.ecg", title: "插帧诊断", subtitle: "在左上角显示插帧数据") {
                         AccountMenuValue(interpolationDiagnosticsValue.label)
                     }
                 }
@@ -469,8 +552,10 @@ struct AccountView: View {
                 }
                 AccountDivider()
             }
-            playerDiagnosticsRow
-            AccountDivider()
+            if diagnosticsAllowed {
+                playerDiagnosticsRow
+                AccountDivider()
+            }
             // 「影院光影」「光影实验室」两行按用户要求移除（参数固定，模式在播放器 Touch Bar 的「光效」上换）
             // 首选音轨 / 首选字幕（用户要求「允许设置字幕和音轨首选项」）：整行是一颗系统弹出菜单，勾着当前那一项（C11）
             Menu {
@@ -522,8 +607,7 @@ struct AccountView: View {
                 ForEach(PlayerDiagnostics.Level.allCases) { Text($0.label).tag($0.rawValue) }
             }
         } label: {
-            // 说明比邻行长，右边的值「基本 + 画面帧检测」又宽：给三行，耗电那句不被截成「…」
-            AccountRow(icon: "stethoscope", title: "播放器诊断", subtitle: level.hint, subtitleLines: 3) {
+            AccountRow(icon: "stethoscope", title: "播放器诊断", subtitle: level.hint) {
                 AccountMenuValue(level.label)
             }
         }

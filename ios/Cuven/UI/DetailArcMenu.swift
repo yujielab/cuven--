@@ -13,6 +13,10 @@ import UIKit
 //   · 档位（从左到右）：返回、下载（状态跟着变：下载 / 下载中 42% / 已暂停 / 已下载）、有进度时「从头播放」、收起
 //   · 按住滑块往左拖，经过一档轻震一下、上面的字跟着换；松手停在哪一档就做哪一件事。也可以直接点某一档：滑块滑过去再做
 //   · 后面的页面轻微模糊（用户要求，像 Vision Pro 的景深：详情页那一层做；后来要求不往后退、不压暗）；点空白处收起
+// 用户要求 2026-12-18（截图圈出这条胶囊）：「调整长度 底色改成灰色，选中项强调色为 HDR 高亮」——
+//   · 胶囊往左一直长到这一行的左边（和「播放」的左边对齐），右端还是「+」原来的地方；档位在中间平分；
+//   · 轨道从青绿改成灰色；滑块头（选中的那一档）是 HDR 的白：能显示 HDR 的屏上比 SDR 白亮一倍多，和字标的 HDR 同一套做法。
+//   · 后来（截图圈出胶囊上方三个位置）：每一档的名字都写在它正上方，选中的那个是 HDR 白、呼吸光一下，别的白色半透明。
 // 下载在下载中 / 已下载时，选它弹出系统的选项（暂停 / 继续 / 取消 / 删除下载），和别的 iPhone 右上角那颗菜单一样。
 // 旁白：收着时这颗钮上直接有「返回」「下载」「从头播放」几个动作，不必展开。
 // 系统返回钮藏起来以后边缘右滑返回会失灵：同一页里把它接回来（SwipeBackEnabler）。
@@ -22,6 +26,8 @@ import UIKit
 @MainActor @Observable
 final class DetailArcAnchor {
     var rect: CGRect = .zero
+    /// 「播放」那一行的左边（窗口坐标）：展开的胶囊往左长到这里；还没量到是 0
+    var leading: CGFloat = 0
     /// 展开着（和刚收起那一会儿）：后面的页面往后退（缩一点），那一格的框跟着变，「+」不能跟着挪——这时不再更新 rect
     @ObservationIgnored var frozen = false
 }
@@ -49,19 +55,18 @@ struct DetailArcMenuLayer: View {
     @State private var downloadOptions = false
     @State private var releaser: Task<Void, Never>?
 
-    /// 收着的圆钮多大；展开的胶囊多高；轨道离胶囊边多远；滑块头离轨道边多远；相邻两档隔多远（最多）
+    /// 收着的圆钮多大；展开的胶囊多高；轨道离胶囊边多远；滑块头离轨道边多远
     private static let button: CGFloat = 48
     private static let barHeight: CGFloat = 60
     private static let trackInset: CGFloat = 7
     private static let knobInset: CGFloat = 4
-    private static let maxStep: CGFloat = 66
     private static var knob: CGFloat { barHeight - 2 * trackInset - 2 * knobInset }
     /// 滑块头的圆心离胶囊左右两端多远（第一档、最后一档）
     private static var endInset: CGFloat { trackInset + knobInset + knob / 2 }
     /// 收着的玻璃深一点（白色「+」看得清）；展开是白色磨砂（参考图）
     private static let darkGlass = Glass.regular.tint(Color.black.opacity(0.32)).interactive()
-    /// 轨道的青绿（参考图）
-    private static let track = Color(red: 0.33, green: 0.72, blue: 0.63)
+    /// 轨道：灰色（用户要求 2026-12-18，以前是参考图的青绿）；滑块头里的符号也用它
+    private static let track = Color(white: 0.42)
 
     private struct Stop: Equatable {
         let id: String
@@ -99,16 +104,22 @@ struct DetailArcMenuLayer: View {
             // 还没量到那一格（第一帧）也先藏着
             let visible = anchored && center.y > 96 && center.y < full.size.height - 24
             let n = stops.count
-            // 胶囊多宽：每档最多隔 66，左边不超出页面边距（留 16）
-            let room = max(Self.button, center.x + Self.endInset - 16)
-            let step = min(Self.maxStep, max(36, (room - 2 * Self.endInset) / CGFloat(max(1, n - 1))))
+            // 胶囊多宽：左边长到「播放」那一行的左边（还没量到时留 16 的页边距），档位在中间平分
+            let left = anchor.leading > 0 ? anchor.leading - ff.minX : 16
+            let room = max(Self.button, center.x + Self.endInset - left)
+            let step = max(36, (room - 2 * Self.endInset) / CGFloat(max(1, n - 1)))
             let width = 2 * Self.endInset + step * CGFloat(n - 1)
             ZStack(alignment: .topLeading) {
                 if open { scrim }
+                // 每一档的名字都写在它正上方（用户要求 2026-12-18「三个选项的名字应该都要出现」），选中的那个高亮、呼吸光一下
                 if open {
-                    label
-                        .position(x: center.x + Self.endInset - width / 2, y: center.y - Self.barHeight / 2 - 26)
-                        .transition(.opacity)
+                    let left = center.x + Self.endInset - width
+                    ForEach(0..<n, id: \.self) { i in
+                        ArcStopLabel(title: stops.indices.contains(i) ? stops[i].title : "", selected: i == currentIndex,
+                                     reduceMotion: reduceMotion)
+                            .position(x: left + Self.endInset + step * CGFloat(i), y: center.y - Self.barHeight / 2 - 26)
+                            .transition(.opacity)
+                    }
                 }
                 control(width: width, step: step, count: n)
                     .frame(width: open ? width : Self.button, height: open ? Self.barHeight : Self.button)
@@ -127,20 +138,6 @@ struct DetailArcMenuLayer: View {
         .confirmationDialog(downloadStop.title, isPresented: $downloadOptions, titleVisibility: .visible) {
             downloadOptionButtons
         }
-    }
-
-    /// 胶囊上方的大字：滑块现在在哪一档（参考图的「高」）
-    private var label: some View {
-        let i = currentIndex
-        return Text(stops.indices.contains(i) ? stops[i].title : "")
-            .font(.title3.weight(.bold))
-            .foregroundStyle(.white)
-            .shadow(color: .black.opacity(0.35), radius: 8, y: 2)
-            .contentTransition(.opacity)
-            .animation(DSMotion.adapt(DSMotion.snap, reduce: reduceMotion), value: i)
-            .fixedSize()
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
     }
 
     /// 手指在哪一档上（拖着时按位置算，没拖时是 selected）
@@ -205,7 +202,7 @@ struct DetailArcMenuLayer: View {
         .accessibilityIdentifier("detail-arc-menu")
     }
 
-    /// 展开以后胶囊里面：青绿的轨道、各档的淡点、白色滑块头（头里是这一档的符号）
+    /// 展开以后胶囊里面：灰色的轨道、各档的淡点、HDR 白的滑块头（头里是这一档的符号）
     private func expanded(width: CGFloat, step: CGFloat, count n: Int) -> some View {
         let knobX = dragX ?? (Self.endInset + step * CGFloat(selected))
         return ZStack(alignment: .leading) {
@@ -218,8 +215,8 @@ struct DetailArcMenuLayer: View {
                     .frame(width: 12, height: 12)
                     .position(x: Self.endInset + step * CGFloat(i), y: Self.barHeight / 2)
             }
-            Circle()
-                .fill(Color.white)
+            ArcKnobFill()
+                .clipShape(Circle())
                 .shadow(color: .black.opacity(0.22), radius: 6, y: 2)
                 .frame(width: Self.knob, height: Self.knob)
                 .overlay {
@@ -342,6 +339,96 @@ struct DetailArcMenuLayer: View {
             .onTapGesture { toggle() }
             .transition(.opacity)
             .accessibilityHidden(true)
+    }
+}
+
+/// 胶囊上方一档的名字：没选中的白色半透明；选中的是 HDR 的白（和滑块头同一块，按字形裁出来），
+/// 刚选中时字的周围亮起一圈光、再暗回去（呼吸一下，0.85 秒）；「减弱动态效果」时只换颜色、不呼吸
+private struct ArcStopLabel: View {
+    let title: String
+    let selected: Bool
+    let reduceMotion: Bool
+    @State private var pulse = 0
+
+    var body: some View {
+        let font = Font.subheadline.weight(.bold)
+        Text(title)
+            .font(font)
+            .foregroundStyle(Color.white.opacity(selected ? 0 : 0.55))
+            .overlay {
+                if selected {
+                    ArcKnobFill()
+                        .mask { Text(title).font(font) }
+                        .transition(.opacity)
+                }
+            }
+            .fixedSize()
+            .scaleEffect(selected ? 1.08 : 1)
+            .shadow(color: .black.opacity(0.35), radius: 6, y: 2)
+            .phaseAnimator([0.0, 1.0, 0.0], trigger: pulse) { content, phase in
+                content.shadow(color: Color.white.opacity(0.9 * phase), radius: 12 * phase)
+            } animation: { _ in
+                .easeInOut(duration: 0.42)
+            }
+            .animation(.snappy(duration: 0.25), value: selected)
+            .onAppear { if selected && !reduceMotion { pulse += 1 } }
+            .onChange(of: selected) { _, on in if on && !reduceMotion { pulse += 1 } }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
+/// 滑块头的底：HDR 的白（用户要求「选中项强调色为 HDR 高亮」）。能显示 HDR 的屏上是一小块 16 位浮点、扩展线性 Display P3 的白，
+/// 亮度是 SDR 白的 2.4 倍，Image 允许高动态范围才亮得出来（和字标的 HDR 同一套：LogoHDR）；屏幕余量不够时系统自己压回去。
+/// 不能显示 HDR 的屏上就是普通的白
+private struct ArcKnobFill: View {
+    var body: some View {
+        if let hdr = ArcHDRWhite.image {
+            Image(uiImage: hdr)
+                .resizable()
+                .allowedDynamicRange(.high)
+        } else {
+            Color.white
+        }
+    }
+}
+
+@MainActor
+private enum ArcHDRWhite {
+    /// 线性光里是 SDR 白的几倍
+    static let peak: Float = 2.4
+    private static var made = false
+    private static var cached: UIImage?
+
+    /// 第一次要画时做一次（之后一直用这一张；不能显示 HDR 的屏上是 nil）
+    static var image: UIImage? {
+        if !made {
+            cached = make()
+            made = true
+        }
+        return cached
+    }
+
+    private static func make() -> UIImage? {
+        LogoHDR.prepare()
+        guard LogoHDR.enabled, let space = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3) else { return nil }
+        let side = 8
+        let v = LogoHDR.halfBits(peak), one = LogoHDR.halfBits(1)
+        var px = [UInt16](repeating: 0, count: side * side * 4)
+        for i in 0..<(side * side) {
+            px[i * 4] = v
+            px[i * 4 + 1] = v
+            px[i * 4 + 2] = v
+            px[i * 4 + 3] = one
+        }
+        let info = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue
+                                | CGBitmapInfo.floatComponents.rawValue | CGBitmapInfo.byteOrder16Little.rawValue)
+        let data = px.withUnsafeBytes { Data($0) }
+        guard let provider = CGDataProvider(data: data as CFData),
+              let cg = CGImage(width: side, height: side, bitsPerComponent: 16, bitsPerPixel: 64, bytesPerRow: side * 8, space: space,
+                               bitmapInfo: info, provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+        else { return nil }
+        return UIImage(cgImage: cg)
     }
 }
 

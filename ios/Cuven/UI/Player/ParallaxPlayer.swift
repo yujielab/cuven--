@@ -29,7 +29,7 @@ import UIKit
 // 设置菜单（用户要求精简）：没有「重新校准」「左右反向」「上下反向」——开始追踪时自己校准，转屏、iPhone Duo 换摄像头时自己重新校准。
 //
 // 进出：系统播放器顶上那一排控件里的立方体按钮。打开时照半折面板的做法——画面交给这一层、系统播放器放开播放器
-// （同一时间只有一层画面，HDR、杜比视界照原样），换成这里的简单控件；「退出视差」把播放器还给系统播放器。半折面板出来时视差自动关掉。
+// （同一时间只有一层画面，HDR、杜比视界照原样），换成这里的简单控件；「退出 3D 光学重建」把播放器还给系统播放器。半折面板出来时视差自动关掉。
 
 /// 强度（用户要求「我要全沉浸3D」：加了「沉浸」档并设成默认，各档的视差量也比第 1 版大了约 4 倍）
 enum ParallaxStrength: String, CaseIterable, Identifiable {
@@ -64,7 +64,8 @@ enum ParallaxStrength: String, CaseIterable, Identifiable {
     }
 }
 
-/// 强度、全屏、轻微浮动、画面破框、单眼模式、玻璃反光、跟着视线对焦；本机记住。以前存过的「模式」（Lite）、「左右 / 上下反向」、
+/// 强度、全屏、跟着视线对焦；本机记住。轻微浮动、画面破框、单眼模式、玻璃反光一直开着、不能关
+/// （用户要求 2026-12-18「移除设置不再允许关闭」，以前存过的开关不再读）。以前存过的「模式」（Lite）、「左右 / 上下反向」、
 /// 深度分层的开关、「显示深度图」不再读（用户要求拿掉），下一次存的时候就从记录里去掉
 @MainActor
 @Observable
@@ -74,14 +75,14 @@ final class ParallaxSettings {
     var strength: ParallaxStrength { didSet { save() } }
     /// 舒适光学系统「全屏」（用户要求 2026-12-17「允许在舒适光学时全屏」）：画面铺满屏幕、不留黑边，长出来的那一截裁掉
     var comfortFill: Bool { didSet { save() } }
-    /// 轻微浮动（用户问「怎么让3D感更强 在手不动和头不动的情况下」）：头和手机都静着时，视点慢慢转一个小圈；默认开
-    var drift: Bool { didSet { save() } }
-    /// 画面破框：人走到画面边上时压在窗框上面；默认开
-    var breakout: Bool { didSet { save() } }
-    /// 单眼模式：闭上一只眼时，视点换到睁着的那只眼；默认开
-    var mono: Bool { didSet { save() } }
-    /// 玻璃反光：画面边上的玻璃按房间里的灯反光；默认开
-    var glare: Bool { didSet { save() } }
+    /// 轻微浮动（用户问「怎么让3D感更强 在手不动和头不动的情况下」）：头和手机都静着时，视点慢慢转一个小圈。一直开着
+    var drift: Bool { true }
+    /// 画面破框：人走到画面边上时压在窗框上面。一直开着
+    var breakout: Bool { true }
+    /// 单眼模式：闭上一只眼时，视点换到睁着的那只眼。一直开着
+    var mono: Bool { true }
+    /// 玻璃反光：画面边上的玻璃按房间里的灯反光。一直开着
+    var glare: Bool { true }
     /// 跟着视线对焦：校准过视线后，没在看的那一层微微虚；默认开
     var gazeFocus: Bool { didSet { save() } }
 
@@ -94,16 +95,11 @@ final class ParallaxSettings {
         let old = (d["v"] as? Int ?? 1) < Self.version
         strength = old ? .immersive : (ParallaxStrength(rawValue: d["strength"] as? String ?? "") ?? .immersive)
         comfortFill = d["comfortFill"] as? Bool ?? false
-        drift = d["drift"] as? Bool ?? true
-        breakout = d["breakout"] as? Bool ?? true
-        mono = d["mono"] as? Bool ?? true
-        glare = d["glare"] as? Bool ?? true
         gazeFocus = d["gazeFocus"] as? Bool ?? true
     }
 
     private func save() {
-        UserDefaults.standard.set(["v": Self.version, "strength": strength.rawValue, "comfortFill": comfortFill, "drift": drift,
-                                   "breakout": breakout, "mono": mono, "glare": glare, "gazeFocus": gazeFocus],
+        UserDefaults.standard.set(["v": Self.version, "strength": strength.rawValue, "comfortFill": comfortFill, "gazeFocus": gazeFocus],
                                   forKey: Self.key)
     }
 }
@@ -869,7 +865,8 @@ struct ParallaxStatusBadge: View {
 }
 
 /// 视差的设置（菜单里）。用户要求精简：没有模式选择、「重新校准」「左右反向」「上下反向」；深度分层拿掉了（用户要求「移除深度分层模式」）。
-/// 用户要求「其他全部实现」的几样各一个开关，都默认开
+/// 轻微浮动、画面破框、单眼模式、玻璃反光四个开关拿掉了：先挪到设置里（「移动至设置界面 这里不再出现」），
+/// 后来用户要求「移除设置不再允许关闭」，现在一直开着（ParallaxSettings）；这里留强度、全屏、校准视线、跟着视线对焦
 struct ParallaxOptions: View {
     /// 打开视线校准（7 点）
     let calibrateGaze: () -> Void
@@ -879,22 +876,6 @@ struct ParallaxOptions: View {
     var body: some View {
         Picker("强度", selection: Binding(get: { settings.strength }, set: { settings.strength = $0 })) {
             ForEach(ParallaxStrength.allCases) { Text($0.title).tag($0) }
-        }
-        Toggle(isOn: Binding(get: { settings.drift }, set: { settings.drift = $0 })) {
-            Text("轻微浮动")
-            Text("头和设备都不动时，画面轻轻浮动，远近层次更明显")
-        }
-        Toggle(isOn: Binding(get: { settings.breakout }, set: { settings.breakout = $0 })) {
-            Text("画面破框")
-            Text("人物走到画面边缘时会叠在边框上，像走出了画面")
-        }
-        Toggle(isOn: Binding(get: { settings.mono }, set: { settings.mono = $0 })) {
-            Text("单眼模式")
-            Text("闭上一只眼时，视点切换到睁开的那只眼，立体感更强")
-        }
-        Toggle(isOn: Binding(get: { settings.glare }, set: { settings.glare = $0 })) {
-            Text("玻璃反光")
-            Text("画面边缘的玻璃会随房间里的光线反光")
         }
         Toggle(isOn: Binding(get: { settings.comfortFill }, set: { settings.comfortFill = $0 })) {
             Text("全屏")
@@ -1181,8 +1162,10 @@ struct ParallaxMovieScreen: View {
     private var topBar: some View {
         HStack(spacing: 12) {
             Button(action: onExit) {
-                Label("退出视差", systemImage: "xmark")
+                // 用户要求 2026-12-18：「退出视差」改成「退出 3D 光学重建」
+                Label("退出 3D 光学重建", systemImage: "xmark")
                     .font(.system(size: 14, weight: .semibold))
+                    .lineLimit(1)
                     .padding(.horizontal, 14)
                     .frame(height: 44)
                     .contentShape(Capsule())
@@ -1197,6 +1180,8 @@ struct ParallaxMovieScreen: View {
                 .lineLimit(1)
                 .layoutPriority(-1)
             Spacer()
+            // 一起看时：系统控件这会儿不在，「一起看」按钮在这一排（不在一起看时不出现）
+            WatchPartyControl()
             // 「全屏」铺满屏幕 / 收回整幅（用户要求「允许在舒适光学时全屏」）
             Button {
                 // 动画只给图标换形用（画面那一层是 UIKit，不跟着 SwiftUI 的动画走）
@@ -1488,6 +1473,9 @@ final class ParallaxPlayerHost {
     /// 这部片子是杜比视界 / HDR（PlayerCoordinator 按片源信息、文件名给）：人像抠图不碰（挂取帧输出会改变屏上的画面）
     var hdrHint: (() -> Bool)?
     var onActiveChange: ((Bool) -> Void)?
+    /// 立方体按钮右边那一格（和它一样高、同一行），和系统控件一起显示 / 淡出的程度（0…1）：「一起看」按钮放这里（WatchChromeButton）。
+    /// nil = 这会儿没有那一格（视差开着、系统控件没找到）
+    var companion: ((CGRect?, CGFloat) -> Void)?
     private(set) var active = false
 
     func install(in vc: AVPlayerViewController) {
@@ -1517,6 +1505,7 @@ final class ParallaxPlayerHost {
         guard let vc, let b = button, let root = vc.view else { return }
         guard !active, !b.isHidden else {
             tip.conceal()
+            companion?(nil, 0)
             return
         }
         if anchor?.window == nil || now - lastScan > 1 {
@@ -1539,10 +1528,12 @@ final class ParallaxPlayerHost {
             // 提示气泡：加载画面拿掉了、第一帧出来了才出
             let ready = root.window != nil && vc.isReadyForDisplay && !PlayerLoadingOverlay.shared.isShowing
             tip.follow(button: frame, visibility: v, ready: ready, item: currentPlayer?()?.currentItem, in: vc, now: now)
+            companion?(CGRect(x: frame.maxX + 12, y: frame.minY, width: frame.height, height: frame.height), v)
         } else if anchorFoundOnce {
             // 找到过、这会儿找不到：系统控件收起来了
             if b.alpha != 0 { b.alpha = 0 }
             tip.conceal()
+            companion?(nil, 0)
         } else {
             tip.conceal()
             // 一直找不到（系统改了结构）：右边中间、一直显示
@@ -1550,6 +1541,8 @@ final class ParallaxPlayerHost {
             let frame = CGRect(x: root.bounds.width - safe.right - 12 - 48, y: root.bounds.midY - 24, width: 48, height: 48)
             if b.frame != frame { b.frame = frame }
             if b.alpha != 1 { b.alpha = 1 }
+            // 「一起看」放在它下面
+            companion?(CGRect(x: frame.minX, y: frame.maxY + 12, width: 48, height: 48), 1)
         }
     }
 

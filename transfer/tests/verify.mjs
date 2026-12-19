@@ -84,7 +84,7 @@ ok(s === 200 && j.from === 'pikpak' && sc[1].srcFs === 'pikpak:auto/Show.S01' &&
 calls.length = 0;
 [s, j] = await call('copy', { item: 'Show.S01', kind: 'dir' });
 const sc2 = calls.find(([p]) => p === 'sync/copy');
-ok(sc2[1].srcFs === 'webdav:auto/Show.S01' && !sc2[1]._config, '平常还是从 WebDAV 传', sc2);
+ok(sc2[1].srcFs === 'webdav:auto/Show.S01' && !sc2[1]._config.SizeOnly, '平常还是从 WebDAV 传（不带 SizeOnly）', sc2);
 
 console.log(`\n传输 Worker 909 核对：${pass} 项通过，${fail} 项失败`);
 process.exit(fail ? 1 : 0);

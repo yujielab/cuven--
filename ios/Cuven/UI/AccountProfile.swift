@@ -13,7 +13,7 @@ import PhotosUI
 
 /// 账户页上打开的弹层
 enum ProfileSheet: String, Identifiable {
-    case avatar, email, rename, faceReset, devices
+    case avatar, email, rename, username, faceReset, devices
     var id: String { rawValue }
 }
 
@@ -152,8 +152,35 @@ struct ProfileCard: View {
     private var rows: some View {
         VStack(spacing: 0) {
             Button { present(.avatar) } label: {
-                AccountRow(icon: "person.crop.circle", title: "头像", subtitle: "个人形象") {
-                    AvatarView(size: 40)
+                // 说明写「更新头像」（用户要求 2026-12-18；以前是「个人形象」）：点头部的头像现在是看大头像，换头像在这一行
+                AccountRow(icon: "person.crop.circle", title: "头像", subtitle: "更新头像") {
+                    // 和下面几行的「更改」「重设」在同一根竖线上居中（用户要求「视觉上应该居中对齐」：以前头像靠右，
+                    // 比胶囊的中线偏右 8 点多）：拿一颗看不见、和「更改」一样大的胶囊撑出位置（字号跟着系统字号变），头像压在它正中
+                    Text("更改")
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                        .padding(.horizontal, 13)
+                        .frame(minHeight: 40)
+                        .fixedSize()
+                        .hidden()
+                        .overlay {
+                            AvatarView(size: 40)
+                                // 右下角一颗圆形毛玻璃包着的「+」：告诉人点这一行能换头像（用户要求 2026-12-18「添加一个圆形毛玻璃包裹的+ 添加按钮 引导用户」）。
+                                // 整行本来就是按钮，「+」跟着整行点，旁白不另念
+                                .overlay(alignment: .bottomTrailing) {
+                                    Image(systemName: "plus")
+                                        .font(.system(size: 11, weight: .bold))
+                                        .foregroundStyle(.white)
+                                        .frame(width: 22, height: 22)
+                                        .background(.ultraThinMaterial, in: Circle())
+                                        .overlay(Circle().strokeBorder(.white.opacity(0.35), lineWidth: 0.5))
+                                        .shadow(color: .black.opacity(0.3), radius: 3, y: 1)
+                                        .offset(x: 6, y: 4)
+                                        .accessibilityHidden(true)
+                                }
+                                // 「+」往右多出 6 点：头像连「+」一起看是居中的，头像本身往左让 3 点
+                                .offset(x: -3)
+                        }
                 }
             }
             .buttonStyle(AccountRowPress())
@@ -162,6 +189,15 @@ struct ProfileCard: View {
             AccountRow(icon: "person.text.rectangle", title: "姓名", subtitle: nameText, subtitleLines: 1) {
                 ProfilePill(title: "更改", label: "更改姓名") { present(.rename) }
                     .accessibilityIdentifier("account-name-edit")
+            }
+            AccountDivider()
+            // 唯一的用户名（用户要求 2026-12-18）：好友在「与好友一起看」里输 @用户名 邀请你
+            AccountRow(icon: "at", title: "用户名", subtitle: usernameText, subtitleLines: 1) {
+                // 还不知道有没有设（第一次、还没拿到）：按钮先是普通的「更改」，不先闪一个蓝色的「设置」
+                ProfilePill(title: hasUsername || !usernameKnown ? "更改" : "设置",
+                            label: hasUsername || !usernameKnown ? "更改用户名" : "设置用户名",
+                            prominent: !hasUsername && usernameKnown && !placeholderOnly) { present(.username) }
+                    .accessibilityIdentifier("account-username-edit")
             }
             AccountDivider()
             // 地址一行放下，放不下从中间省略（以前在「gmail.」后面折成两行：用户截图）
@@ -180,6 +216,17 @@ struct ProfileCard: View {
     }
 
     private var nameText: String { account.displayName.isEmpty ? "—" : account.displayName }
+
+    private var hasUsername: Bool { !placeholderOnly && !(profile.username ?? "").isEmpty }
+
+    /// 用户名的情况知道了（本机缓存或服务器）：之前不说「未设置」
+    private var usernameKnown: Bool { placeholderOnly || profile.usernameKnown }
+
+    private var usernameText: String {
+        if placeholderOnly { return "—" }
+        if hasUsername { return "@" + (profile.username ?? "") }
+        return usernameKnown ? "未设置，好友可以 @ 你一起看" : "—"
+    }
 
     /// 演示数据 / 没登录：「—」；有账户没设：「未设置」
     private var placeholderOnly: Bool { DemoData.enabled || account.session == nil }
@@ -202,9 +249,11 @@ struct ProfileCard: View {
 private struct ProfileSkeleton: View {
     var body: some View {
         VStack(spacing: 0) {
-            row("person.crop.circle", "头像", "个人形象", round: true)
+            row("person.crop.circle", "头像", "更新头像", round: true)
             AccountDivider()
             row("person.text.rectangle", "姓名", "用户名占位")
+            AccountDivider()
+            row("at", "用户名", "@username")
             AccountDivider()
             row("envelope", "电子邮件", "user@example.com")
             AccountDivider()
@@ -509,6 +558,7 @@ struct ProfileSheetView: View {
         case .avatar: AvatarPickerSheet()
         case .email: EmailChangeSheet()
         case .rename: IdentitySheet(mode: .rename)
+        case .username: UsernameSheet()
         case .faceReset: IdentitySheet(mode: .faceReset)
         case .devices: DevicesSheet()
         }
@@ -1697,5 +1747,151 @@ fileprivate func loginBioNoun(_ bioName: String) -> String {
     case "触控 ID": return "指纹"
     case "光学 ID": return "虹膜"
     default: return "面容"
+    }
+}
+
+
+// MARK: - 用户名（与好友一起看：好友输 @用户名 邀请你）
+
+/// 设定唯一的用户名：输着的时候停 0.4 秒就问一下能不能用（格式、保留词、有没有人用了），能用才能点「完成」
+struct UsernameSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var text = ""
+    @State private var check: SecurityAPI.UsernameCheck?
+    @State private var checking = false
+    @State private var saving = false
+    @State private var error: String?
+    @State private var task: Task<Void, Never>?
+    @FocusState private var focused: Bool
+
+    private var profile: ProfileStore { .shared }
+    private var canSave: Bool { !saving && check?.available == true && check?.mine != true && check?.username == text }
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 4) {
+                    Text("@")
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                    TextField("用户名", text: $text)
+                        .font(.title3.weight(.semibold))
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.asciiCapable)
+                        .submitLabel(.done)
+                        .focused($focused)
+                        .onSubmit { Task { await save() } }
+                        .accessibilityLabel("用户名")
+                    statusIcon
+                }
+                .padding(.horizontal, 16)
+                .frame(minHeight: 54)
+                .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                Text(statusLine)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(statusColor)
+                    .frame(minHeight: 18, alignment: .leading)
+                    .animation(.easeOut(duration: 0.15), value: statusLine)
+                Text("好友在「与好友一起看」里输入 @用户名，就能邀请你一起看。3–20 位，以字母开头，可以用字母、数字、下划线和点。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+            }
+            .padding(20)
+            .navigationTitle("用户名")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    if saving {
+                        ProgressView()
+                    } else {
+                        Button("完成") { Task { await save() } }
+                            .disabled(!canSave)
+                    }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        .interactiveDismissDisabled(saving)
+        .onAppear {
+            text = profile.username ?? ""
+            focused = true
+        }
+        .onChange(of: text) { _, v in changed(v) }
+    }
+
+    @ViewBuilder
+    private var statusIcon: some View {
+        if checking {
+            ProgressView()
+        } else if let check, check.username == text, !text.isEmpty {
+            Image(systemName: check.available ? "checkmark.circle.fill" : "xmark.circle.fill")
+                .foregroundStyle(check.available ? .green : .red)
+                .accessibilityHidden(true)
+        }
+    }
+
+    private var statusLine: String {
+        if let error { return error }
+        guard let check, check.username == text, !text.isEmpty else { return "" }
+        if check.mine == true { return "这是你现在的用户名" }
+        return check.available ? "可以使用" : (check.reason ?? "不能使用")
+    }
+
+    private var statusColor: Color {
+        if error != nil { return .red }
+        guard let check, check.username == text else { return .secondary }
+        return check.available ? .green : .red
+    }
+
+    private func changed(_ v: String) {
+        // 只认小写字母、数字、下划线和点；前面的 @ 和空格不要
+        let clean = v.lowercased().replacingOccurrences(of: " ", with: "").replacingOccurrences(of: "^@+", with: "", options: .regularExpression)
+        if clean != v {
+            text = clean
+            return
+        }
+        error = nil
+        task?.cancel()
+        guard !clean.isEmpty else {
+            check = nil
+            checking = false
+            return
+        }
+        checking = true
+        task = Task {
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled else { return }
+            let r = await SecurityAPI.checkUsername(clean)
+            guard !Task.isCancelled, text == clean else { return }
+            checking = false
+            switch r {
+            case .success(let c): check = c
+            case .failure(let f): error = f.message
+            }
+        }
+    }
+
+    private func save() async {
+        guard canSave else { return }
+        saving = true
+        let r = await SecurityAPI.setUsername(text)
+        saving = false
+        switch r {
+        case .success(let u):
+            profile.usernameSaved(u.username)
+            Haptics.success()
+            dismiss()
+        case .failure(let f):
+            error = f.message
+            Haptics.error()
+        }
     }
 }

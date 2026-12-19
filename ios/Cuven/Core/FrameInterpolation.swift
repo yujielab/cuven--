@@ -91,8 +91,10 @@ enum FrameInterpolation {
     }
 
     static var mode: Mode { Mode(rawValue: UserDefaults.standard.string(forKey: key) ?? "") ?? .off }
+    /// 只有能用诊断的账户（PlayerDiagnostics.allowed）才看得到
     static var diagnostics: Diagnostics {
-        Diagnostics(rawValue: UserDefaults.standard.string(forKey: diagnosticsKey) ?? "") ?? .off
+        guard PlayerDiagnostics.allowed else { return .off }
+        return Diagnostics(rawValue: UserDefaults.standard.string(forKey: diagnosticsKey) ?? "") ?? .off
     }
     /// HDR10 / HLG 也插帧（实验项，只有自研引擎；杜比视界不管开不开都原样播放）
     static var hdr: Bool { UserDefaults.standard.bool(forKey: hdrKey) }

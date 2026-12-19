@@ -13,11 +13,14 @@ import os
 /// the layout geometry, the cards, the mode and the idle state; nothing here updates SwiftUI state per frame —
 /// diagnostics and the sampled palette are delivered through callbacks a few times a second.
 ///
-/// Per display frame (60 Hz; 30 Hz when idle, warm, in Low Power Mode or on battery saver):
+/// Per display frame (60 Hz, idle too; 30 Hz when warm, in Low Power Mode or on battery saver), driven by a display
+/// link that says when the frame being drawn will be on screen (its target time):
 ///   · resolve the profile (preset × tuning × adaptive quality × idle), ease the look toward it;
-///   · when an analysis is due (Cinematic 24 Hz, Immersive 30 Hz; half of that idle or reduced; never in Standard
-///     or when the device is critically hot): pull a new video frame if there is one and encode the analysis,
-///     then re-project the irradiance (also when the layout or the fold angle changed);
+///   · when there is a new video frame for that target time — the frame the screen shows on the same refresh — (or a
+///     keyframe / blend step due then, for HDR / Dolby Vision): analyse it at once. Full quality analyses every new
+///     frame (locked to the picture: no separate analysis tick to trail it); reduced keeps a ceiling of half rate;
+///     never in Standard or when the device is critically hot. Then re-project the irradiance (also when the layout
+///     or the fold angle changed);
 ///   · draw the backdrop and the cards, the highlights, composite into the drawable.
 ///   Frames where nothing changed (paused video, no animation, Standard at rest) are skipped entirely.
 /// At most three frames are in flight; if the GPU falls behind, the frame is skipped rather than blocking the main
@@ -53,6 +56,13 @@ public final class MetalRenderer: NSObject {
         set { engine.frames.rangeHint = newValue; needsRender = true }
     }
 
+    /// What the host knows about how an HDR source reads (the server's Dolby Vision profile and range). It wins over
+    /// what the item's own descriptions suggest — a profile 8 stream tagged dvh1 reads as HDR10, not as profile 5's IPT
+    public var hdrFormat: LightingHDRFormat? {
+        get { engine.frames.hdrFormatHint }
+        set { engine.frames.hdrFormatHint = newValue; needsRender = true }
+    }
+
     /// The title's artwork: what the lighting reads while the video itself cannot be tapped. With `isVideoFrame`, a
     /// frame of the video (a keyframe the host decoded to SDR on a separate asset): scaled like the tapped frames
     public func setStillImage(_ image: CGImage?, isVideoFrame: Bool = false) {
@@ -63,6 +73,10 @@ public final class MetalRenderer: NSObject {
     /// Frames are being tapped from the playing item right now (SDR); false while the lighting reads a still
     /// (HDR / Dolby Vision, or the source not identified yet) — the host then feeds keyframes as stills
     public var isTappingVideo: Bool { engine.frames.hasVideo }
+
+    /// Tapping an HDR / Dolby Vision item's frames: the host keeps the keyframes coming anyway — they are what the
+    /// colours are checked against (the system's own HDR → SDR)
+    public var isTappingHDR: Bool { engine.frames.isTappingHDR }
 
     public var geometry: LightingGeometry {
         get { engine.geometry }
@@ -102,6 +116,11 @@ public final class MetalRenderer: NSObject {
     private var isActive = false
     private var isForeground = true
     private var needsRender = true
+    /// Drives the frames (the view's own timer stays off): its target time is when the frame being drawn reaches the
+    /// screen, so the video frame for exactly that moment is the one analysed
+    private var link: CADisplayLink?
+    private var presentAt: CFTimeInterval = 0
+    private var displayFPS = 60
     private var lastDraw: CFTimeInterval = 0
     private var lastPublish: CFTimeInterval = 0
     private var lastPalette: CFTimeInterval = 0
@@ -172,10 +191,19 @@ public final class MetalRenderer: NSObject {
         needsRender = true
     }
 
+    /// HDR / Dolby Vision following the picture: the host's keyframes (decoded to SDR on a separate asset) on the
+    /// player's clock. Each light frame puts up the one that is on screen when it is displayed, easing toward the next
+    /// within a shot. nil: not in use (the still image is read); empty: hold the last one (after a seek, until new ones come)
+    public func setKeyframes(_ frames: [LightingKeyframe]?) {
+        engine.frames.setTimeline(frames)
+        needsRender = true
+    }
+
     /// Release the GPU resources and stop sensors (the host's dismantle)
     public func stop() {
         isActive = false
-        view.isPaused = true
+        link?.invalidate()
+        link = nil
         engine.spatial.stop()
         engine.release()
         pool.recycle(surfaceTarget)
@@ -191,17 +219,40 @@ public final class MetalRenderer: NSObject {
     func windowChanged(inWindow: Bool) {
         isActive = inWindow
         if inWindow {
-            view.isPaused = !isForeground
+            runLink(isForeground)
             needsRender = true
         } else {
             engine.spatial.stop()
-            view.isPaused = true
+            runLink(false)
         }
+    }
+
+    /// Start / pause the display link (created on first use; the view's own timer is never used)
+    private func runLink(_ on: Bool) {
+        if on, link == nil {
+            let l = CADisplayLink(target: DisplayLinkTarget(self), selector: #selector(DisplayLinkTarget.tick(_:)))
+            l.preferredFrameRateRange = Self.range(displayFPS)
+            l.add(to: .main, forMode: .common)
+            link = l
+        }
+        link?.isPaused = !on
+    }
+
+    private static func range(_ fps: Int) -> CAFrameRateRange {
+        let f = Float(max(fps, 1))
+        return CAFrameRateRange(minimum: min(f, 30), maximum: f, preferred: f)
+    }
+
+    /// One refresh: remember when this frame reaches the screen, then draw (through the view, which hands out and
+    /// releases the drawable around its draw)
+    fileprivate func displayTick(_ l: CADisplayLink) {
+        presentAt = l.targetTimestamp
+        view.draw()
     }
 
     @objc private func didEnterBackground() {
         isForeground = false
-        view.isPaused = true
+        runLink(false)
         adaptive.setBackground()
         engine.spatial.stop()
         engine.frames.flush()
@@ -211,7 +262,7 @@ public final class MetalRenderer: NSObject {
     @objc private func willEnterForeground() {
         isForeground = true
         adaptive.resetClock()
-        if isActive { view.isPaused = false }
+        if isActive { runLink(true) }
         needsRender = true
     }
 
@@ -227,7 +278,10 @@ public final class MetalRenderer: NSObject {
         engine.resolve(quality: adaptive.quality)
         let p = engine.profile
         let fps = engine.idle ? p.idleDisplayFPS : p.displayFPS
-        if view.preferredFramesPerSecond != fps { view.preferredFramesPerSecond = fps }
+        if fps != displayFPS {
+            displayFPS = fps
+            link?.preferredFrameRateRange = Self.range(fps)
+        }
         // Core Motion only while something uses it (Standard and spatial-off never start the sensors)
         if isActive && isForeground && engine.wantsMotion { engine.spatial.start() } else { engine.spatial.stop() }
     }
@@ -236,6 +290,9 @@ public final class MetalRenderer: NSObject {
 
     func draw(in view: LightingSurfaceView) {
         let now = CACurrentMediaTime()
+        // When this frame reaches the screen (the display link's target): the video frame shown then is the one analysed,
+        // so the light changes on the same refresh as the picture instead of one or two refreshes after it
+        let target = presentAt > now ? presentAt : now + 1.0 / Double(max(displayFPS, 1))
         let dt = lastDraw == 0 ? 1.0 / 60 : min(now - lastDraw, 0.1)
         lastDraw = now
         updatePacing(now: now)
@@ -250,7 +307,7 @@ public final class MetalRenderer: NSObject {
         engine.spatial.update(dt: dt, layoutFoldDegrees: engine.geometry.layoutFoldDegrees, orientation: orientation)
         engine.step(dt: dt)
         surfaces.step(dt: dt)
-        let analysisDue = engine.analysisDue(now: now)
+        let analysisDue = engine.analysisDue(now: now, target: target)
         let spatialMoved = engine.lightingMix > 0 && engine.spatial.state != lastSpatial
         if size != lastSize { needsRender = true; lastSize = size }
         guard needsRender || analysisDue || spatialMoved || surfaces.isAnimating || engine.isEasing else {
@@ -278,7 +335,7 @@ public final class MetalRenderer: NSObject {
         let uniforms = engine.uniforms(viewSize: size, scale: scale, time: now, dt: dt, cardCount: surfaces.instances.count)
         var holder: AnyObject?
         if analysisDue {
-            holder = engine.encodeAnalysis(now: now, commandBuffer: commandBuffer, uniforms: uniforms)
+            holder = engine.encodeAnalysis(now: now, target: target, commandBuffer: commandBuffer, uniforms: uniforms)
             if holder != nil { lightingTicks.tick(now) }
         } else {
             engine.syncSource()
@@ -363,6 +420,20 @@ public final class MetalRenderer: NSObject {
         d.effectiveSpecular = engine.look.y
         d.lightingMix = engine.lightingMix
         onDiagnostics(d)
+    }
+}
+
+/// The display link's target, holding the renderer weakly (a display link retains its target)
+@MainActor
+private final class DisplayLinkTarget: NSObject {
+    weak var renderer: MetalRenderer?
+
+    init(_ renderer: MetalRenderer) {
+        self.renderer = renderer
+    }
+
+    @objc func tick(_ link: CADisplayLink) {
+        renderer?.displayTick(link)
     }
 }
 

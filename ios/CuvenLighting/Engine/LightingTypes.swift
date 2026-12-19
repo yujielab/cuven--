@@ -50,6 +50,30 @@ public struct LightingGeometry: Sendable, Equatable {
 }
 
 /// Dynamic range of the video source, as far as it is known
+/// HDR / Dolby Vision following the picture: a keyframe the host decoded to SDR on a separate asset, with the time it
+/// belongs to on the player's clock. The renderer puts up the one that is on screen at the moment each light frame is
+/// displayed — no polling in between — and, within a shot, eases toward the next one as playback moves between them.
+public struct LightingKeyframe {
+    public let time: Double
+    public let image: CGImage
+    /// The next keyframe continues this shot (blend toward it); false: a cut follows (hold this one, switch on time)
+    public let continuesShot: Bool
+
+    public init(time: Double, image: CGImage, continuesShot: Bool) {
+        self.time = time
+        self.image = image
+        self.continuesShot = continuesShot
+    }
+}
+
+/// How an HDR source's decoded frames read (the host knows it from the server's stream info: the Dolby Vision profile
+/// and the range): PQ / HLG over BT.2020 YCbCr, or Dolby Vision 5's IPT-PQ-c2 (no HDR10 base layer)
+public enum LightingHDRFormat: UInt32, Sendable, Equatable {
+    case pq = 0
+    case hlg = 1
+    case dolbyVisionIPT = 2
+}
+
 public enum LightingSourceRange: Sendable, Equatable {
     case unknown
     /// Standard range: frames can be tapped for the lighting

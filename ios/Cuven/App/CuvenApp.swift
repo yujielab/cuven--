@@ -206,6 +206,9 @@ struct RootView: View {
                 SearchView().duoHidesTabBar().tint(.white).id(roots[.search, default: 0])
             }
         }
+        // iPad 侧边栏最上面一行头像 + 名字，点它去「我的」（用户参考图 IMG_4050：Apple TV 的侧边栏；PadSidebar.swift）。
+        // 只有侧边栏露出来时才有；iPhone（含 iPhone Duo）没有侧边栏，这一句不起作用
+        .tabViewSidebarHeader { PadSidebarHeader(tab: $tab, account: account) }
         // 自己画的导航：侧边一列的形态竖着那枚；别的 iPhone 形态底下横着那枚（NavShell）
         .modifier(NavShell(tab: $tab, column: column, edge: barEdge, quiet: quietTab) { t in
             roots[t, default: 0] += 1
@@ -223,6 +226,11 @@ struct RootView: View {
         .modifier(PadTabStyle(wide: window.width >= DSMetrics.xlWidth))
         // 分享来的链接（隔空投送的 cuven://movie/…）：切到主页、推进那一部的详情页（DeepLink）
         .onOpenURL { url in
+            // 一起看的邀请（cuven://watch/房间码）：打开等候室，不换标签
+            if let code = WatchLink.code(from: url) {
+                WatchParty.shared.openInvite(code: code, model: model)
+                return
+            }
             switchQuietly(.home)
             model.openLink(url)
         }
@@ -293,6 +301,10 @@ struct RootView: View {
         }
         // 头像预先存在本机（用户要求）：一启动、一登录就在后台拉好存上，回到前台再看一眼有没有换（同一张 10 分钟内不重拉）
         .task(id: account.session?.key) { await account.refreshAvatar() }
+        // 与好友一起看的收件箱：前台时连着，别人 @ 你就从顶上弹出邀请（WatchInvite.swift）
+        .task(id: account.session?.key) {
+            if account.session != nil { WatchInboxStore.shared.start(model: model) } else { WatchInboxStore.shared.stop() }
+        }
         // 请求添加的进度：登录了就开始轮询（换账户、退出登录时换掉）。按账户编号认人（姓名可以重名、可以改）
         .task(id: account.session?.key) {
             // 有请求刚发行：刷新片库，详情页的「立即播放」马上找得到这部
@@ -467,7 +479,8 @@ final class AppNav {
 /// iPad 上的标签栏：iPadOS 26 浮在顶上、能展开成侧边栏的那种（sidebarAdaptable）；特别宽的窗口默认就是侧边栏。
 /// 只认 iPad：iPhone（含展开的 Duo）照旧是底下的标签栏 / Duo 自己画的侧边导航。
 /// 选中的颜色：App 全局是白色，侧边栏却拿它整条填底、字是白的，选中那一行成了一条看不见字的白条（iPad 截图）；
-/// 标签栏、侧边栏用系统的蓝（Apple 自己的做法：顶上那一条选中的字、侧边栏选中那一行的底），页面里面每一页自己再设回白色
+/// 顶上那一条标签栏用系统的蓝，页面里面每一页自己再设回白色。侧边栏每一行的样子另外照 Apple TV 改（白胶囊黑字，PadSidebar.swift），
+/// 不走这个颜色；那边没包上时（SwiftUI 换了做法）退回这个蓝，选中那一行照样看得见字
 private struct PadTabStyle: ViewModifier {
     let wide: Bool
 

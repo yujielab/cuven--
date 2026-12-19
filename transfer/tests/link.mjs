@@ -54,9 +54,21 @@ ok(s === 400, '名字里有 .. / 斜杠：拒绝', j);
 ok(s === 200 && j.finished && j.success && j.total === 300, '作业进度', j);
 [s, j] = await call('copy', { item: 'X', kind: 'dir' });
 const cp = calls.find(([p]) => p === 'sync/copy');
-ok(s === 200 && j.jobid === 7 && cp[1].srcFs === 'webdav:auto/X' && cp[1].dstFs === 'dropbox:auto/X', '复制文件夹：webdav → dropbox', cp);
+ok(s === 200 && j.jobid === 7 && cp[1].srcFs === 'webdav:auto/X' && cp[1].dstFs === 'dropbox,chunk_size=16Mi,batch_mode=sync:auto/X'
+   && cp[1]._config.Transfers === 4 && cp[1]._config.Checkers === 8 && cp[1]._config.BufferSize === '8Mi' && j.transfers === 4, '复制文件夹：webdav → dropbox（914：16Mi 分块、8Mi 缓冲、默认 4 路）', cp);
 [s, j] = await call('copy', { item: 'm.mkv', kind: 'file' });
-ok(s === 200 && calls.some(([p, b]) => p === 'operations/copyfile' && b.srcRemote === 'm.mkv' && b.dstFs === 'dropbox:auto'), '复制单个文件');
+ok(s === 200 && calls.some(([p, b]) => p === 'operations/copyfile' && b.srcRemote === 'm.mkv' && b.dstFs === 'dropbox,chunk_size=16Mi,batch_mode=sync:auto' && b._config.BufferSize === '8Mi' && !b._config.Transfers), '复制单个文件（914：16Mi 分块、8Mi 缓冲）');
+// [914] transfers：1–16，Checkers = min(2 × transfers, 16)；sizeOnly 合进同一个 _config
+for (const [t, want, ck] of [[8, 8, 16], [1, 1, 2], [99, 16, 16], ['x', 4, 8], [0, 4, 8]]) {
+  calls.length = 0;
+  [s, j] = await call('copy', { item: 'X', kind: 'dir', transfers: t, sizeOnly: true });
+  const c2 = calls.find(([p]) => p === 'sync/copy');
+  ok(s === 200 && c2[1]._config.Transfers === want && c2[1]._config.Checkers === ck && c2[1]._config.SizeOnly === true && c2[1]._config.BufferSize === '8Mi' && j.transfers === want, 'transfers ' + t + ' → ' + want + ' 路、检查 ' + ck + '，SizeOnly 没被盖掉', c2);
+}
+calls.length = 0;
+[s, j] = await call('copy', { item: 'm.mkv', kind: 'file', sizeOnly: true, transfers: 8 });
+const c3 = calls.find(([p]) => p === 'operations/copyfile');
+ok(s === 200 && c3[1]._config.SizeOnly === true && c3[1]._config.BufferSize === '8Mi' && !c3[1]._config.Transfers && j.transfers === undefined, '单个文件：SizeOnly 和 BufferSize 在同一个 _config，不认 transfers', c3);
 [s, j] = await call('purge', { item: 'm.mkv', kind: 'file' });
 ok(s === 200 && calls.some(([p, b]) => p === 'operations/deletefile' && b.fs === 'pikpak:auto' && b.remote === 'm.mkv'), '删 PikPak 那份');
 [s, j] = await call('exists', { item: 'gone.mkv' });
@@ -64,7 +76,7 @@ ok(s === 200 && j.exists === 0, '发行检查：不在了', j);
 [s, j] = await call('exists', { item: 'm.mkv' });
 ok(s === 200 && j.exists === 1, '发行检查：还在', j);
 const v = await worker.fetch(new Request('https://transfer.cuven.us/version'), env);
-ok(/911/.test(await v.text()), '版本号 911');
+ok(/917/.test(await v.text()), '版本号 917');
 
 console.log(`\n传输 Worker /api/link 基本功能：${pass} 项通过，${fail} 项失败`);
 process.exit(fail ? 1 : 0);

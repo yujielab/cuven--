@@ -20,6 +20,9 @@ public final class MetalShaderLibrary {
     public private(set) var failures: [String] = []
 
     let sampleVideo: (any MTLComputePipelineState)?
+    /// HDR / Dolby Vision frames straight from the decoder (optional: without it those sources fall back to keyframes;
+    /// it never counts against `isComplete`)
+    let sampleVideoHDR: (any MTLComputePipelineState)?
     let analyzeScene: (any MTLComputePipelineState)?
     let selectLights: (any MTLComputePipelineState)?
     let temporalBlend: (any MTLComputePipelineState)?
@@ -99,6 +102,11 @@ public final class MetalShaderLibrary {
         }
 
         sampleVideo = kernel("cuven_sampleVideo")
+        if let library, let f = library.makeFunction(name: "cuven_sampleVideoHDR") {
+            sampleVideoHDR = try? device.makeComputePipelineState(function: f)
+        } else {
+            sampleVideoHDR = nil
+        }
         analyzeScene = kernel("cuven_analyzeScene")
         selectLights = kernel("cuven_selectLights")
         temporalBlend = kernel("cuven_temporalBlend")
