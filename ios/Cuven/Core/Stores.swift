@@ -1519,6 +1519,41 @@ final class AppModel {
         return list.prefix(limit).map(\.video)
     }
 
+    /// 主页「精选电影」那一排每隔多久换一批（用户要求 2026-12-19「精选电影每5个小时轮换一次」）
+    static let featuredEvery: TimeInterval = 5 * 3600
+
+    /// 现在是第几批：从 1970 年起每 5 小时一批（所有人同一时间看到同一批）
+    static func featuredSlot(_ date: Date) -> Int {
+        Int((date.timeIntervalSince1970 / featuredEvery).rounded(.down))
+    }
+
+    /// 这一批从什么时候开始（主页按它排下一次换批的时间）
+    static func featuredSlotStart(_ date: Date) -> Date {
+        Date(timeIntervalSince1970: Double(featuredSlot(date)) * featuredEvery)
+    }
+
+    /// 主页「精选电影」那一排：每 5 小时换一批。候选还是做得成精选卡、6 分以上的（featuredMovies）；
+    /// 每一批拿这一批的编号当种子加权随机排（ExploreOrder：分高的更常出现，同一类型、同一年不挨着），
+    /// 去掉上一批排在前面的那几部（同一部不连着两批出），取前 limit 部。同一批里所有人、每次打开看到的都一样
+    func featuredRotation(limit: Int, at date: Date = .now) -> [Video] {
+        let slot = Self.featuredSlot(date)
+        return memoized("featured-rot-\(limit)-\(slot)", art: true) {
+            let pool = featuredMovies()
+            guard pool.count > limit else { return pool }
+            let prev = Set(featuredOrder(pool, slot: slot - 1).prefix(limit).map(\.path))
+            let order = featuredOrder(pool, slot: slot)
+            let fresh = order.filter { !prev.contains($0.path) }
+            return Array((fresh.count >= limit ? fresh : order).prefix(limit))
+        }
+    }
+
+    /// 某一批的排法：种子由批号散开（相邻两批的种子差得远）
+    private func featuredOrder(_ pool: [Video], slot: Int) -> [Video] {
+        let seed = (UInt64(bitPattern: Int64(slot)) &* 0x9E37_79B9_7F4A_7C15) | 1
+        return ExploreOrder.order(pool, seed: seed, score: { meta($0)?.rating ?? 6 },
+                                  genre: { meta($0)?.genres?.first }, year: { year($0) })
+    }
+
     /// 精选区顶上的立体海报封面：印着片名的海报（一眼认得出是哪一部）——Apple 海报 → TMDB 海报 → Apple 竖版主视觉
     func coverArt(_ v: Video) -> URL? {
         let a = appleArt(v)

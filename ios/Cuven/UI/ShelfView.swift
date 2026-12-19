@@ -95,7 +95,10 @@ struct ShelfView: View {
         case .category(let c):
             return model.categoryEntries(c)
         case .featured:
-            return model.featuredMovies().map { .movie($0) }
+            // 主页那一排的这一批在前（每 5 小时换一批），后面是其余的、评分高的在前
+            let batch = model.featuredRotation(limit: 10)
+            let shown = Set(batch.map(\.path))
+            return (batch + model.featuredMovies().filter { !shown.contains($0.path) }).map { .movie($0) }
         case .featuredSeries:
             return model.featuredSeries().map { .series($0) }
         case .all:

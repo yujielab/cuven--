@@ -164,15 +164,20 @@ struct HomeView: View {
         }
     }
 
-    /// 精选电影：评分高的在前。用户要求「整个精选电影区使用大卡片设计」（参考图：Apple TV「What We're Watching」）：
-    /// 不再是立体海报封面 + 大标题 + 说明 + 一排带底栏的卡，整个区就是分区标题「精选电影 ›」（点进合集页）+ 一排 3 : 4 的大竖卡
+    /// 精选电影：每 5 小时换一批（用户要求 2026-12-19「精选电影每5个小时轮换一次」；分高的更常出现，见 featuredRotation）。
+    /// 用户要求「整个精选电影区使用大卡片设计」（参考图：Apple TV「What We're Watching」）：
+    /// 整个区就是分区标题「精选电影 ›」（点进合集页）+ 一排 3 : 4 的大竖卡。
+    /// 一直开着也会换：按批的开始时间每 5 小时（多 1 秒，免得刚好卡在换批那一刻之前）重算一次
     @ViewBuilder
     private func featuredShelf(_ m: DSMetrics) -> some View {
-        let items = model.featuredMovies(limit: 10)
-        if !items.isEmpty {
-            DSSection(title: Shelf.featured.title, metrics: m, route: .shelf(.featured)) {
-                DSShelf(metrics: m) {
-                    ForEach(items, id: \.path) { v in featuredCard(v, m) }
+        // 一部做得成精选卡的都没有就整块不出（不留一块空的占着分区间距）
+        if !model.featuredMovies(limit: 1).isEmpty {
+            TimelineView(.periodic(from: AppModel.featuredSlotStart(.now).addingTimeInterval(1), by: AppModel.featuredEvery)) { _ in
+                let items = model.featuredRotation(limit: 10, at: Date())
+                DSSection(title: Shelf.featured.title, metrics: m, route: .shelf(.featured)) {
+                    DSShelf(metrics: m) {
+                        ForEach(items, id: \.path) { v in featuredCard(v, m) }
+                    }
                 }
             }
         }
