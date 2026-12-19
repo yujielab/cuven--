@@ -347,6 +347,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         PlayerLoadingOverlay.shared.onClose = { [weak self] in self?.cancelLoading() }
         presentPlayer(req)
         begin(req)
+        // 在线字幕只有英文的片子：边放边在本机翻成简体中文传上去，下次播放（任何设备）就有「简体中文-(翻译)」
+        SubsTranslate.kick(path: req.path)
     }
 
     /// 加载画面上点了关闭：收起加载画面和播放器（播放器收起时走 closedByUser）
