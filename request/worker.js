@@ -1,5 +1,8 @@
 /**
- * Cuven 请求添加 Worker（tj.cuven.us）v3.1.2
+ * Cuven 请求添加 Worker（tj.cuven.us）v3.1.3
+ *
+ * v3.1.3（用户要求「自动化系统传输任务不要广播给所有用户」）：/app/flow 只给和这个人有关的——批量只给里面有他自己请求的那一批
+ *   （两批同时在传时给有他的那一批），凑批进度只在他自己有等着凑批的时候给；App 不用改（gate / batch 为 null 就不显示）
  *
  * v3.1.2（审查）：面板把并行传输调到 4 以下时，文件夹补传要的路数封顶到 B（以前永远凑不出 4 路、一直排队）；
  *   推进前就算好单个传输占的路数（推进里 forget() 删了 kind 时不再算错）
@@ -315,7 +318,7 @@
  * 控制面板接口（x-admin-key: ADMIN_KEY）：/admin/api/state · cfg · pk · links · req · add · tick
  */
 
-const VER = 'tj 3.1.2';
+const VER = 'tj 3.1.3';
 const MIN = 60000, HOUR = 3600000, DAY = 86400000;
 const LIMIT = {
   userActive: 50,         // 一个用户同时进行中的请求（2.6：请求中心一次能提交 50 部）
@@ -3550,12 +3553,18 @@ async function flowLive(env, cfg, b){
 async function appFlow(env, user, request){
   const d = await db(env);
   const cfg = await loadCfg(env);
-  const gate = await gateInfo(env, cfg);
-  const mineReady = await d.prepare(`SELECT COUNT(*) AS n FROM tj_req WHERE stage = 'ready' AND EXISTS (SELECT 1 FROM json_each(tj_req.users) WHERE value = ?)`)
-    .bind(user).first();
+  /* 3.1.3（用户要求 2026-12-19「自动化系统传输任务不要广播给所有用户」）：只给和这个人有关的——
+     · 批量：只给「里面有他自己的请求」的那一批（自动拉片这类系统自己开的批次、别人的批次都不给）；
+       两批同时在传（3.1 收尾接力）时给有他的那一批：在 copy 的优先、同样的挑编号小的，收尾中的取最新的
+     · 凑批进度：他自己有等着凑批的才给（以前所有人都看得到「凑批 x / 16」，哪怕等着的全是别人的、自动拉片的） */
+  const [gate, mineReady, bx] = await Promise.all([
+    gateInfo(env, cfg),
+    d.prepare(`SELECT COUNT(*) AS n FROM tj_req WHERE stage = 'ready' AND EXISTS (SELECT 1 FROM json_each(tj_req.users) WHERE value = ?)`).bind(user).first(),
+    d.prepare(`SELECT b.* FROM tj_batch b WHERE b.ended = 0 AND EXISTS (SELECT 1 FROM tj_req r WHERE r.bat = b.id AND r.stage NOT IN ('cancelled', 'failed')
+        AND EXISTS (SELECT 1 FROM json_each(r.users) WHERE value = ?))
+      ORDER BY (b.stage = 'copy') DESC, CASE WHEN b.stage = 'copy' THEN -b.id ELSE b.id END DESC LIMIT 1`).bind(user).first()
+  ]);
   gate.mine = (mineReady && mineReady.n) || 0;
-  /* 在 copy 的取最早的那一批（正在传的就是它，batchStep 也这么挑；排在后面的还没开作业），收尾中的取最新的 */
-  const bx = await d.prepare("SELECT * FROM tj_batch WHERE ended = 0 ORDER BY (stage = 'copy') DESC, CASE WHEN stage = 'copy' THEN -id ELSE id END DESC LIMIT 1").first();
   let batch = null;
   if (bx){
     const b = batchOf(bx);
@@ -3572,7 +3581,7 @@ async function appFlow(env, user, request){
               files: { done: copying ? live.done || 0 : (b.d.files || live.files || 0), total: b.d.files || live.files || 0 },
               started: b.d.started || 0, pct: copying ? Math.round(shown.pct * 100) : 100 };
   }
-  const out = { gate, batch, poll: batch && batch.stage === 'copy' ? 5 : 20 };
+  const out = { gate: gate.mine ? gate : null, batch, poll: batch && batch.stage === 'copy' ? 5 : 20 };
   const tag = 'W/"' + md5(JSON.stringify(out)).slice(0, 20) + '"';
   const h = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', etag: tag };
   if (request && request.headers.get('if-none-match') === tag) return new Response(null, { status: 304, headers: h });

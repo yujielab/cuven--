@@ -1124,7 +1124,7 @@ const flowGet = async (user, tag) => {
   ok(fs2 === 304, '/app/flow 没变：304', fs2);
   ok(nLive() - l0 === 1, '实时进度缓存 5 秒：两次只问了一次传输 Worker', nLive() - l0);
   const [, , fb] = await flowGet('bob');
-  ok(fb.batch.mine.length === 0 && fb.gate.mine === 0 && !/Movie|Show|搏击|权力/.test(JSON.stringify(fb)), '/app/flow 只有汇总：不带别人的请求和片名', fb);
+  ok(fb.batch === null && fb.gate === null && fb.poll === 20 && !/Movie|Show|搏击|权力/.test(JSON.stringify(fb)), '3.1.3 /app/flow：批量、凑批里没有他自己的请求就都不给（自动拉片 / 别人的不广播），20 秒问一次', fb);
   ok((await call('GET', '/app/flow'))[0] === 401, '/app/flow 要登录');
 
   /* 批量里取消一部：这一批照常跑完 */
@@ -1195,7 +1195,7 @@ const flowGet = async (user, tag) => {
   ok(['organize', 'check', 'rename', 'batch-copy', 'batch-verify', 'batch-purge', 'copy', 'verify', 'purge'].every(o => ops.has(o)),
      '（整理、核对整季、改名、批量传输 / 核对 / 删除、单个补传 / 核对 / 删除都覆盖到了）', [...ops]);
   const [, , f3] = await flowGet('alice');
-  ok(f3.batch === null && f3.poll === 20 && f3.gate.ready === 0, '都传完了：/app/flow 没有在传的批，20 秒问一次', f3);
+  ok(f3.batch === null && f3.poll === 20 && f3.gate === null, '都传完了：/app/flow 没有在传的批、没有他等着凑批的，20 秒问一次', f3);
 }
 
 /* ── 凑批的几条退路（假时钟）：老版本 App 的等 10 分钟、请求中心的等 30 分钟、这一次提交的都清洗好了、前面没有了、退避很久的不等 ── */
@@ -3224,7 +3224,7 @@ env.DB.prepare = prepSt;
   };
   const [, vj] = await call('GET', '/version');
   /* 2.9 改了：VER 是 tj 2.9；3.0 又改成 tj 3.0（下面几条都按 vj.ver 比，部署前的 tj 2.8 缓存照旧不用） */
-  ok(vj && vj.ver === 'tj 3.1.2', 'VER 是 tj 3.1.2', vj);
+  ok(vj && vj.ver === 'tj 3.1.3', 'VER 是 tj 3.1.3', vj);
 
   /* 部署之前（tj 2.8）这一个小时里缓存下的：目录页一格一份（宽的、还新鲜）、默认参数拼好的回包。key 和 2.8 算出来的一模一样。
      影片库已经是认 ystrict 的（strict = true）= README 写的顺序：先影片库 v7.3、再 tj 2.8.1 */
@@ -3418,7 +3418,7 @@ env.DB.prepare = prepSt;
       ok(launched() === 0 && g.ready === 5 && g.need === 8 && g.full === 16 && /^所有人加起来能凑 8 部：等前面 3 部清洗好（约 \d+ 分钟）$/.test(g.why) &&
          g.launchBy > Date.now() && g.launchBy < t0 + 30 * M && g.launchBy % M === 0,
          '2.9 /app/flow：5 部等着、前面 3 部预计 10 分钟内清洗好 → need 8、full 16、why、launchBy（预计凑满的时刻，早于最晚开批）', g);
-      ok(fb.need === 8 && fb.why === g.why && w.length === 5 && w.every(x => x.wait && x.wait.ready === 5 && x.wait.need === 8), '2.9：别人看到的一样；我的请求里等着的 wait 也是 5 / 8', { fb, w: w.map(x => x.wait) });
+      ok(fb === null && w.length === 5 && w.every(x => x.wait && x.wait.ready === 5 && x.wait.need === 8), '3.1.3：别人（自己没有等着凑批的）不给凑批进度；我的请求里等着的 wait 照旧 5 / 8', { fb, w: w.map(x => x.wait) });
       const st = (await call('GET', '/admin/api/state', { admin: true }))[1];
       ok(st.gate.need === 8 && st.gate.full === 16 && st.gate.why === g.why && st.cfg.smart === true, '2.9 面板：凑批 5 / 8、满批 16、为什么、智能凑批开着', st.gate);
     } else {
@@ -4064,6 +4064,17 @@ env.DB.prepare = prepSt;
   await tick();
   const cL = W.tf.slice(tfL).find(([op, b]) => op === 'copy' && b.item === 'Season.Low');
   ok(cL && cL[1].transfers === 3 && row(dirLow).d.job === 5251, '3.1.2：并行传输调到 3：文件夹补传照开、按 3 路开', { call: cL && cL[1], note: row(dirLow).note });
+
+  /* 3.1.3：两批同时在传，他的请求只在第二批里 → /app/flow 给第二批；系统自己的批次（只有自动拉片的）不给 */
+  await setup();
+  const S1 = runBatch(5261, 16, 14);
+  env.DB.db.prepare('UPDATE tj_req SET users = ? WHERE bat = ?').run('["auto"]', S1.id);
+  const S2 = runBatch(5262, 16, 0);
+  env.DB.db.prepare('UPDATE tj_req SET users = ? WHERE bat = ?').run('["carol"]', S2.id);
+  const [, , fc] = await flowGet('carol');
+  const [, , fd] = await flowGet('dave');
+  ok(fc.batch && fc.batch.id === S2.id && fc.batch.mine.length === S2.mem.length && fd.batch === null && fd.gate === null,
+     '3.1.3 /app/flow：两批在传时给有他的那一批；只有自动拉片的那一批不给任何用户', { carol: fc.batch && fc.batch.id, s2: S2.id, dave: fd });
 
   /* 库里撞车：这一轮决定接力的时候，另一边刚开了一批（库里在 copy 的已经是两批）→ 这一批不开，等着的留着；撞出来的那一批照常处理 */
   await setup();
