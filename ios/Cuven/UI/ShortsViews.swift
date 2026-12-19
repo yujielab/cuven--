@@ -1,4 +1,5 @@
 import AVKit
+import BorderBeamKit
 import SwiftUI
 import Translation
 
@@ -364,6 +365,62 @@ struct ShortResumeCard: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("继续播放 \(ref.title)，\(line)")
         .accessibilityAddTraits(.isButton)
+    }
+}
+
+/// 短剧页的搜索框套上 Libraries.dev 的 Border beam（用户要求 2026-12-20：「仅加在搜索框 点击触发播放一次 不循环」）。
+/// 配置照用户在 Libraries.dev Studio 手调的，数值一个不改（line · ocean · 圆角 16），只换里面的内容；
+/// 点进搜索框（trigger 变成 true）走一遍光就停，不循环：
+///   · 这一款的光按一个全局时钟走（一圈 3.1 秒，Libraries.dev 的默认；亮的那一段在一圈的 12.5% 到 87.5%），没有「从头放一遍」的开关。
+///     点的那一刻把一圈的长度对齐，让这一刻正好是一遍的开头——还是 3.1 秒（差别不到一亿分之一秒），快慢和样子都不变；
+///   · 这一遍走完（2.3 秒）就关掉：active = false，淡出 0.5 秒后整层拿掉，平时不跑、不占 GPU；
+///   · 正在走的时候再点不叠、不从头来；这一款不看系统的「减弱动态效果」，打开时 App 里就不放
+struct BeamOnce<Content: View>: View {
+    var trigger: Bool
+    @ViewBuilder var content: () -> Content
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var on = false
+    @State private var cycle = BeamOnceClock.cycle
+    @State private var run = 0
+
+    var body: some View {
+        BorderBeam(
+            size: .line,
+            colorVariant: .ocean,
+            duration: cycle,
+            active: on,
+            borderRadius: 16
+        ) {
+            content()
+        }
+        .onChange(of: trigger) { _, now in if now { play() } }
+    }
+
+    private func play() {
+        guard !reduceMotion, !on else { return }
+        cycle = BeamOnceClock.alignedCycle(startingAt: Date())
+        run += 1
+        let mine = run
+        on = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + BeamOnceClock.visible) {
+            if run == mine { on = false }
+        }
+    }
+}
+
+/// BeamOnce 的时钟：Libraries.dev 的 line 一圈 3.1 秒（beam-spec.json 的 defaults.duration.line），
+/// 光从一圈的 12.5% 开始亮（edgeFade），到 87.5% 全暗
+enum BeamOnceClock {
+    static let cycle = 3.1
+    static let lightStart = 0.125
+    static let lightEnd = 0.875
+    /// 一遍亮多久
+    static var visible: Double { (lightEnd - lightStart) * cycle }
+    /// 一圈的长度（≈ 3.1 秒）：让 date 这一刻正好落在一遍的开头（BorderBeam 的相位 = 绝对时间 / 一圈 的小数部分）
+    static func alignedCycle(startingAt date: Date) -> Double {
+        let t = date.timeIntervalSinceReferenceDate
+        let k = (t / cycle - lightStart).rounded()
+        return t / (k + lightStart)
     }
 }
 
@@ -1075,43 +1132,46 @@ struct ShortsHomeView: View {
             .contentShape(Circle())
     }
 
-    /// 搜全部平台：放在页面里（顶上「短剧」那一行去掉以后，不再挂在导航栏下面）
+    /// 搜全部平台：放在页面里（顶上「短剧」那一行去掉以后，不再挂在导航栏下面）。
+    /// 点进去时框边走一遍 Libraries.dev 的光（BeamOnce：只走一遍，不循环）
     private func searchField(_ m: DSMetrics, extra: CGFloat) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(DSInk.tertiary)
-            TextField("", text: $query, prompt: Text("搜索所有平台的短剧").foregroundStyle(DSInk.tertiary))
-                .font(ShortStyle.text(15, relativeTo: .subheadline))
-                .foregroundStyle(.white)
-                .tint(.white)
-                .submitLabel(.search)
-                .autocorrectionDisabled()
-                .textInputAutocapitalization(.never)
-                .focused($searching)
-                .accessibilityLabel("搜索短剧")
-                .onSubmit { submitted = query.trimmingCharacters(in: .whitespacesAndNewlines) }
-            if !query.isEmpty {
-                Button {
-                    query = ""
-                    searching = false
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 15))
-                        .foregroundStyle(DSInk.tertiary)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
+        BeamOnce(trigger: searching) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(DSInk.tertiary)
+                TextField("", text: $query, prompt: Text("搜索所有平台的短剧").foregroundStyle(DSInk.tertiary))
+                    .font(ShortStyle.text(15, relativeTo: .subheadline))
+                    .foregroundStyle(.white)
+                    .tint(.white)
+                    .submitLabel(.search)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .focused($searching)
+                    .accessibilityLabel("搜索短剧")
+                    .onSubmit { submitted = query.trimmingCharacters(in: .whitespacesAndNewlines) }
+                if !query.isEmpty {
+                    Button {
+                        query = ""
+                        searching = false
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 15))
+                            .foregroundStyle(DSInk.tertiary)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("清除")
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("清除")
             }
+            .padding(.leading, 13)
+            .padding(.trailing, query.isEmpty ? 6 : -1)
+            .frame(height: 40)
+            .background(Color.white.opacity(0.08), in: Capsule())
+            .contentShape(Capsule())
+            .onTapGesture { searching = true }
         }
-        .padding(.leading, 13)
-        .padding(.trailing, query.isEmpty ? 6 : -1)
-        .frame(height: 40)
-        .background(Color.white.opacity(0.08), in: Capsule())
-        .contentShape(Capsule())
-        .onTapGesture { searching = true }
         .padding(.horizontal, m.margin)
         .padding(.trailing, extra)
     }
