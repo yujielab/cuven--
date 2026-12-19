@@ -1,6 +1,6 @@
 # Cuven Transfer Worker（transfer.cuven.us）
 
-当前版本 **914**（版本号 `Cuven Bangkok 914 / (S)`）。线上跑的是哪一版，浏览器打开 `https://transfer.cuven.us/version` 就能看到，不经过页面脚本。
+当前版本 **915**（版本号 `Cuven Bangkok 915 / (S)`）。线上跑的是哪一版，浏览器打开 `https://transfer.cuven.us/version` 就能看到，不经过页面脚本。
 
 PikPak → Dropbox 的传输面板，加上给[请求添加 Worker](../request/README.md) 用的服务端接口。代码见 [`worker.js`](worker.js)。
 
@@ -37,6 +37,7 @@ PikPak → Dropbox 的传输面板，加上给[请求添加 Worker](../request/R
 | `RC_PIKPAK` | 文本 | `pikpak:` | rclone 原生 PikPak 后端：整理、改名、删除、核对 |
 | `RC_DROPBOX` | 文本 | `dropbox:` | 传输的目标 |
 | `AUTO_DIR` | 文本 | `auto` | 两边都用这个文件夹 |
+| `RC_DROPBOX_MORE` | 文本 | 空 | 915：更多 Dropbox 目标，「名字:」用逗号隔开（比如 `dropbox2:,dropbox3:`）。见「多个 Dropbox 目标（915）」 |
 | `AUTO_TV_DIR` | 文本 | `ram2` | 剧集区：`auto` 下面放剧集的那一层（PikPak、Dropbox 两边一样）。只能是一层名字 |
 
 913 起代码和页面里都没有 rclone 的用户名和密码了：面板的 `/api/rc` 也在服务器端用传输设置（控制台填的，或者 `VPS_USER` / `VPS_PASS`）。
@@ -109,6 +110,22 @@ const t = head + '.' + b64u(new Uint8Array(await crypto.subtle.sign('HMAC', key,
 - `POST /api/link/pikpak-check {}`：两边各 `operations/stat` 一次 auto，回 `{ pikpak: { ok, exists, id } , webdav: { ok, exists }, auto }`（看不到时有 `error`）。
   控制台拿 `pikpak.id` 和请求添加 `/admin/api/pk` 回的 `auto.id` 比，不一样就推一次 `pikpak-auth`。
 - `POST /api/link/about {}`：两边网盘的容量（`operations/about`，两边同时问、各 30 秒），回 `{ dropbox: { ok, total, used, free, trashed }, pikpak: {...} }`，单位字节，网盘没回的项是 `null`；问不到的那边是 `{ ok: 0, error }`。控制台拿它做容量预测。
+
+## 多个 Dropbox 目标（915）
+
+用户要求「允许设置多个 dropbox 以提供更多空间」。只改传输链路：片库、播放不动。
+
+- **设置**：传输设置多一项「更多 Dropbox 目标」（`dropboxes`），存在 `tf:cfg`，没存就读变量 `RC_DROPBOX_MORE`。主目标还是 `dropbox`。
+  - `POST /api/link/config { set: { dropboxes: ['dropbox2:', 'dropbox3:'] } }`，也收逗号隔开的字符串。每个要写成「名字:」，最多 8 个，重复的去掉。`''` 或 `[]` 是清空。
+  - 存之前用 `config/listremotes` 核对 rclone 里有没有这些远端：没有的回 400 `{ error, missing: [...] }`，不存；核对不了也不存。
+  - 新的远端在面板「添加 Remote › 添加 Dropbox」里授权建好。
+  - 看设置时回 `dropboxes` 数组，`src.dropboxes` 写着从哪来。
+- **`dst`**：每个 `/api/link/*` 都收可选的 `dst`，这一次写 / 看哪个 Dropbox。必须是主目标或「更多」里的一个，不然回 400。不给 = 主目标，老调用方完全不变。
+  - 用到 Dropbox 的地方都跟着 `dst` 走：`copy`（含先建目录）、`batch-copy`（含建目录）、`verify`、`batch-verify`、`exists`。
+  - 统计组、`retry: 1` 接上、`linkTuned` 的 `chunk_size=16Mi,batch_mode=sync` 都照旧套在 `dst` 上。
+  - 同一个 `key` 的批量（`tjb/<key>`）不看 `dst`：请求添加同一批要一直用同一个 `dst`。
+- **`about`**：多回 `dropboxes: [{ remote, ok, total, used, free, trashed, error? }]`，每个目标一项、主目标在第一个，各问各的、同时发、各 30 秒。`dropbox` 字段还是主目标。
+- **`ping`**：`caps` 多一个 `'dst'`，多回 `dsts`（主目标在第一个）。
 
 ## 单项复制的内存（914）
 
@@ -306,7 +323,7 @@ Worker 每次调用最多同时开 6 个连接，多出来的要排队。`vpsFet
 
 ## 部署现状 / 运维要点
 
-**现状**：仓库里是 914，线上是不是这一版用 `/version` 核对。[请求添加](../request/README.md) 2.9 用到的都在这一版里：批量传输和剧集区（910），整理的 `left`、单项 copy 的 `retry: 1`（911）。
+**现状**：仓库里是 915，线上是不是这一版用 `/version` 核对。[请求添加](../request/README.md) 2.9 用到的都在这一版里：批量传输和剧集区（910），整理的 `left`、单项 copy 的 `retry: 1`（911）。
 请求添加按 `ping` 回的 `caps` 决定走不走批量、剧集区，30 分钟问一次。
 
 **部署 / 换版本**
@@ -345,7 +362,7 @@ Worker 每次调用最多同时开 6 个连接，多出来的要排队。`vpsFet
 node transfer/tests/run.mjs
 ```
 
-rclone rc 全部模拟，不需要网络和 VPS，也不用装依赖。共七组（现在 21 + 11 + 13 + 160 + 16 + 38 + 15 项）：
+rclone rc 全部模拟，不需要网络和 VPS，也不用装依赖。共八组（现在 21 + 11 + 13 + 160 + 16 + 38 + 15 + 21 项）：
 - `link.mjs`：接口的基本功能；914 的单项复制参数（分块、缓冲、`transfers` 的上下限和默认、`SizeOnly` 合进同一个 `_config`）。
 - `retry.mjs`：52x 重试、备用入口、批量接口。
 - `verify.mjs`：逐个文件核对、补传换来源。
@@ -353,3 +370,4 @@ rclone rc 全部模拟，不需要网络和 VPS，也不用装依赖。共七组
 - `config.mjs`（912）：传输设置的看 / 改 / 清掉、KV 覆盖变量、密码加密、`stats`。
 - `auth.mjs`（913）：通行证（对、过期、签名不对、换了前半段、有效期太长、重放、没绑 KV）、会话 cookie（改过、过期、换了 `LINK_KEY`、通行证冒充）、没登录 `/api/rc` 被拒且一次 VPS 都不连、密码只从服务器拿、别的地址被拒、Origin 检查、`/api/link/*` 照旧、`ping` 的健康信息、改密码后 401 自己接上、KV 读一次失败接上。
 - `pikpak.mjs`（913）：`pikpak-auth` 重建原生远端（参数、清缓存、回 auto 的 ID、老 rclone 没有 `fscache/clear`、失败时抹掉密码、错误记录里没有密码）、`pikpak-check` 换账号前后、`about` 两边容量。
+- `dst.mjs`（915）：「更多 Dropbox 目标」的存（格式不对、rclone 里没有、核对不了都不存；去重；清空；变量），每个碰 Dropbox 的接口带 `dst`、不给 `dst`、不在名单里的 `dst`，`about` 的 `dropboxes`（一个失败不拖别的），`ping` 的 `dsts`。
