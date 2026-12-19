@@ -104,7 +104,7 @@ final class ParallaxSettings {
     }
 }
 
-/// 屏幕中间一小条字（几秒后自己消失）：单眼模式打开时说一声
+/// 画面最下面一小条字（几秒后自己消失），留给偶尔要说一声的事（单眼模式那一句按用户要求「不再提醒」拿掉了）
 @MainActor
 @Observable
 final class ParallaxNote {
@@ -814,7 +814,9 @@ struct ParallaxSurface: UIViewRepresentable {
 
 // MARK: 追踪的状态、设置
 
-/// 追踪不正常时屏幕中间一小条字；正常时只有偶尔的提示（比如单眼模式打开了）
+/// 画面最下面一小条字（用户要求 2026-12-19「提示应该出现在下方不遮挡内容，不再提醒用户未检测到面容等等」）：
+/// 打开摄像头、校准、看不到脸都不出字——追踪自己处理（看不到脸先停住、再慢慢回正中，找回来平滑过渡，见 HeadTracker）。
+/// 只剩用户得自己动手、或者得知道为什么停了的：没给相机权限、设备太热、分屏时摄像头被收回
 struct ParallaxStatusBadge: View {
     private let tracker = HeadTracker.shared
     private let note = ParallaxNote.shared
@@ -829,6 +831,7 @@ struct ParallaxStatusBadge: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
                 .glassEffect(.regular, in: Capsule())
+                .padding(.top, 8)
                 .transition(.opacity)
         }
     }
@@ -837,12 +840,8 @@ struct ParallaxStatusBadge: View {
         switch tracker.status {
         case .off, .tracking:
             return note.text
-        case .starting:
-            return "正在打开前置摄像头…"
-        case .calibrating:
-            return "请看着屏幕并保持不动，正在校准" + (tracker.cameraLabel.map { "（\($0)）" } ?? "") + "…"
-        case .noFace:
-            return "未检测到面孔。请正对屏幕，靠近一些。"
+        case .starting, .calibrating, .noFace:
+            return nil
         case .denied:
             return "视差需要使用相机。请前往「设置」>「Cuven」打开「相机」。"
         case .unavailable(let m):
@@ -1060,8 +1059,6 @@ struct ParallaxMovieScreen: View {
     /// 视线校准页盖着；校准前在放的话，完了接着放
     @State private var gazeCalibrating = false
     @State private var resumeAfterGaze = false
-    /// 单眼模式上一次提示的时刻（20 秒内不再提）
-    @State private var monoNotedAt: Date?
     private let settings = ParallaxSettings.shared
     private let tracker = HeadTracker.shared
 
@@ -1101,13 +1098,13 @@ struct ParallaxMovieScreen: View {
                 VStack(spacing: 0) {
                     if chrome { topBar.floatingShadow(shadowShift) }
                     Spacer(minLength: 8)
+                    if let s = model.subtitle { subtitle(s, width: proxy.size.width) }
+                    // 提示在最下面（字幕下面、控件上面），不盖画面（用户要求「提示应该出现在下方不遮挡内容」）
                     if comfortHint {
                         comfortCard
                     } else {
                         ParallaxStatusBadge()
                     }
-                    Spacer(minLength: 8)
-                    if let s = model.subtitle { subtitle(s, width: proxy.size.width) }
                     if chrome { bottomBar.floatingShadow(shadowShift).padding(.top, 10) }
                 }
                 .padding(.top, cam.top)
@@ -1133,12 +1130,6 @@ struct ParallaxMovieScreen: View {
         .statusBarHidden()
         .persistentSystemOverlays(.hidden)
         .onChange(of: tracker.status) { maybeComfortHint() }
-        // 单眼模式打开了：说一声（20 秒内不重复）
-        .onChange(of: tracker.monoEye) {
-            guard tracker.monoEye != 0, monoNotedAt.map({ Date().timeIntervalSince($0) > 20 }) ?? true else { return }
-            monoNotedAt = Date()
-            ParallaxNote.shared.show("单眼模式：视点已切换到睁开的那只眼")
-        }
         .onAppear { scheduleHide() }
         .onDisappear { hideTask?.cancel() }
     }
@@ -1255,24 +1246,32 @@ struct ParallaxMovieScreen: View {
         }
     }
 
+    /// 放在最下面的一小块（用户要求「提示应该出现在下方不遮挡内容」）：左边一个图标，右边标题和一行说明
     private var comfortCard: some View {
-        VStack(spacing: 6) {
-            Text("舒适光学系统")
-                .font(.subheadline.weight(.semibold))
-            Text("舒适光学系统根据你的瞳孔和眼睛与屏幕的距离量身定制体验，提供空间纵深感")
-                .font(.footnote)
-                .foregroundStyle(.white.opacity(0.85))
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "cube.transparent")
+                .font(.system(size: 17, weight: .semibold))
+                .padding(.top, 1)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("舒适光学系统")
+                    .font(.footnote.weight(.semibold))
+                Text("舒适光学系统根据你的瞳孔和眼睛与屏幕的距离量身定制体验，提供空间纵深感")
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.85))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .foregroundStyle(.white)
-        .padding(.horizontal, 18)
-        .padding(.vertical, 14)
-        .frame(maxWidth: 380)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .frame(maxWidth: 420, alignment: .leading)
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .padding(.top, 8)
         .allowsHitTesting(false)
-        .transition(.opacity)
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+        .accessibilityElement(children: .combine)
     }
 
     /// 字幕浮在玻璃前面那一层（跟控件一起反着挪，像在屏幕前面）：贴身那一圈深色描边保证看得清，再加一层落在画面上的淡影子
