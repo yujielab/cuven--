@@ -133,7 +133,7 @@ struct FolderView: View {
             ContentUnavailableView {
                 Label("没有影片", systemImage: "folder")
             } description: {
-                Text("此文件夹中还没有可播放的影片。放入影片后，轻点「重新载入」。")
+                Text("此文件夹中还没有可播放的影片。")
             } actions: {
                 Button("重新载入") { Task { await load() } }
                     .buttonStyle(.bordered)

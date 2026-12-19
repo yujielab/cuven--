@@ -46,7 +46,8 @@ final class SubsStatusProbe {
     private(set) var rechecks = 0
 
     func load(fresh: Bool) async {
-        guard !checking else { return }
+        // 只给诊断账户（账户页里这一行也只对它们出现）：别的账户不发这个检测
+        guard PlayerDiagnostics.allowed, !checking else { return }
         checking = true
         defer {
             checking = false

@@ -222,11 +222,11 @@ final class LoginFlow {
         guard my == seq else { return }
         switch r {
         case .failure(let f):
-            set(.signin, f.isNetwork ? "无法连接账户服务。请检查网络连接后重试。" : f.message, .bad)
+            set(.signin, f.isNetwork ? "无法连接到 Cuven。请检查网络连接后重试。" : f.message, .bad)
         case .success(let found):
             guard found.exists else {
                 // 用户要求「不允许主动创建账户」：查不到只说找不到，没有资格的去落地页申请早期预览访问
-                set(.signin, "未找到此账户。没有账户的话，可以返回首页申请早期访问。", .bad)
+                set(.signin, "未找到此账户。如果还没有账户，请返回并申请早期访问。", .bad)
                 return
             }
             if found.disabled == true {
@@ -283,7 +283,7 @@ final class LoginFlow {
                 request(.password)
             case "account_disabled": set(.signin, "此账户已停用。", .bad)
             case "rate_limited": set(.signin, "尝试次数过多。请稍后再试。", .bad)
-            default: set(.signin, f.isNetwork ? "无法连接账户服务。请检查网络连接后重试。" : f.message, .bad)
+            default: set(.signin, f.isNetwork ? "无法连接到 Cuven。请检查网络连接后重试。" : f.message, .bad)
             }
             Haptics.error()
         }
@@ -315,7 +315,7 @@ final class LoginFlow {
             set(.signin, "\(bio) 登录已过期。请使用密码登录。", .bad)
             request(.password)
         case .failed(let f):
-            set(.signin, f.isNetwork ? "无法连接账户服务。请检查网络连接后重试。" : f.message, .bad)
+            set(.signin, f.isNetwork ? "无法连接到 Cuven。请检查网络连接后重试。" : f.message, .bad)
         }
     }
 
@@ -377,7 +377,7 @@ final class LoginFlow {
         }
         switch await SecurityAPI.lookup(email) {
         case .failure(let f):
-            fail(f.isNetwork ? "无法连接账户服务。请检查网络连接后重试。" : f.message)
+            fail(f.isNetwork ? "无法连接到 Cuven。请检查网络连接后重试。" : f.message)
             return
         case .success(let found):
             if !found.exists { fail("未找到使用此电子邮件的账户。"); return }
@@ -388,7 +388,7 @@ final class LoginFlow {
         busy = false
         spinning = nil
         if case .failure(let f) = r {
-            set(.email, f.code == "rate_limited" ? "发送次数过多。请稍后再试。" : (f.isNetwork ? "无法连接账户服务。请检查网络连接后重试。" : f.message), .bad)
+            set(.email, f.code == "rate_limited" ? "发送次数过多。请稍后再试。" : (f.isNetwork ? "无法连接到 Cuven。请检查网络连接后重试。" : f.message), .bad)
             Haptics.error()
             return
         }
@@ -434,7 +434,7 @@ final class LoginFlow {
         spinning = nil
         switch r {
         case .failure(let f):
-            var msg = f.isNetwork ? "无法连接账户服务。请检查网络连接后重试。" : f.message
+            var msg = f.isNetwork ? "无法连接到 Cuven。请检查网络连接后重试。" : f.message
             switch f.code {
             case "wrong_code":
                 msg = "验证码不正确。请再试一次。"
@@ -544,7 +544,7 @@ final class LoginFlow {
             switch f.code {
             case "bad_ticket": set(.password, "验证已过期。请返回并重新获取验证码。", .bad)
             case "weak_password": set(.password, f.message, .bad)
-            default: set(.password, f.isNetwork ? "无法连接账户服务。请检查网络连接后重试。" : "无法保存新密码。请再试一次。", .bad)
+            default: set(.password, f.isNetwork ? "无法连接到 Cuven。请检查网络连接后重试。" : "无法保存新密码。请再试一次。", .bad)
             }
             Haptics.error()
         }

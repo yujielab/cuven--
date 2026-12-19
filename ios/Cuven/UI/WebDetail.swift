@@ -348,7 +348,7 @@ struct SeriesDetailView: View {
             onPlay: { if let next, let i = files.firstIndex(of: next.file) { play(index: i) } },
             onRestart: restartAction(next),
             watchInvite: next == nil ? nil : { (to: String) async -> String? in
-                guard let next, let i = files.firstIndex(of: next.file) else { return "这一集现在不能播放。" }
+                guard let next, let i = files.firstIndex(of: next.file) else { return "无法播放这一集。" }
                 return await watchInvite(index: i, to: to)
             },
             genres: meta?.genres ?? [],
@@ -486,9 +486,9 @@ struct SeriesDetailView: View {
         .accessibilityIdentifier("season-menu")
     }
 
-    /// 「第 1 集」（没有集号就是文件名）
+    /// 「第 1 集」（没有集号就用从文件名里读出来的名字：不给用户看原始文件名里的发布组、编码这些标记，2026-12-19 发行前文案整理）
     static func badge(_ f: EpisodeFile) -> String {
-        f.ep.map { "第 \($0) 集" } ?? FileName.stem(f.name)
+        f.ep.map { "第 \($0) 集" } ?? FileName.title(f.name)
     }
 
     /// 集名（空的算没有）
@@ -653,7 +653,7 @@ struct SeriesDetailView: View {
 
     /// 长按「播放」变成的 @ 输入框发出邀请：一起看这一集（后面几集带着，「下一集」大家一起换）
     private func watchInvite(index: Int, to: String) async -> String? {
-        guard files.indices.contains(index) else { return "这一集现在不能播放。" }
+        guard files.indices.contains(index) else { return "无法播放这一集。" }
         var req = request(files[index])
         req.queue = files[(index + 1)...].map { request($0) }
         let meta = model.seriesMetas[current.path]
@@ -1220,7 +1220,7 @@ struct DetailScaffold<Episodes: View>: View {
             .padding(.top, 4)
             // 第一次见到「一起看」的入口：一行小字说怎么用（出现 3 次、或者用过一次就不再出现）
             if watchInvite != nil, customAction == nil, !playDisabled, watchTipCount < 3 {
-                Label("按住「播放」，@ 好友一起看", systemImage: "person.2.fill")
+                Label("按住「播放」可邀请好友一起看", systemImage: "person.2.fill")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .onAppear { watchTipCount += 1 }

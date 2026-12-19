@@ -119,12 +119,12 @@ final class WatchParty {
         var errorDescription: String? {
             switch self {
             case .signedOut: return "请先登录。"
-            case .network: return "无法连接一起看服务。请检查网络连接后重试。"
-            case .ended: return "这次一起看已经结束了。"
-            case .expired: return "这个邀请已失效。请对方重新邀请你。"
+            case .network: return "无法连接一起看。请检查网络连接后重试。"
+            case .ended: return "这次一起看已结束。"
+            case .expired: return "这个邀请已失效。请让对方重新邀请你。"
             case .full: return "房间已满（最多 8 人）。"
-            case .notFound: return "这个邀请已失效。请对方重新邀请你。"
-            case .server(let m): return m
+            case .notFound: return "这个邀请已失效。请让对方重新邀请你。"
+            case .server: return "暂时无法使用一起看。请稍后再试。"
             }
         }
     }
@@ -255,7 +255,7 @@ final class WatchParty {
     /// 详情页按住「播放」、在 @ 输入框里发出邀请（用户要求 2026-12-18）：还没有这部片的房间就先悄悄建一个（不弹等候室），
     /// 再按用户名或电子邮件邀请；邀请成了打开等候室（看着谁进来、一起开始）。不成返回说给人听的一句（输入框里抖一下、显示它）
     func hostAndInvite(_ req: PlayRequest, poster: URL?, model: AppModel, to: String) async -> String? {
-        if DemoData.enabled { return "演示模式下不能一起看。" }
+        if DemoData.enabled { return "演示模式下无法使用一起看。" }
         if !(inRoom && phase != .watching && media?.path == req.path && code != nil) {
             installObservers()
             leaveQuietly()
@@ -293,7 +293,7 @@ final class WatchParty {
     func invite(_ to: String) async -> String? {
         guard let code else { return "还没有房间。" }
         let q = to.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.replacingOccurrences(of: "@", with: "").isEmpty else { return "输入对方的用户名或电子邮件。" }
+        guard !q.replacingOccurrences(of: "@", with: "").isEmpty else { return "请输入对方的用户名或电子邮件。" }
         let (status, data) = await callRaw("POST", "v1/rooms/\(code)/invite", body: ["to": q.hasPrefix("@") ? q : "@" + q])
         let o = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
         switch status {
@@ -302,7 +302,9 @@ final class WatchParty {
             return nil
         case 0: return WatchError.network.errorDescription
         case 401: return WatchError.signedOut.errorDescription
-        default: return (o?["message"] as? String) ?? "邀请没有发出去，请稍后再试。"
+        // 服务端出错（5xx）时的原话可能带内部说法：不给用户看（2026-12-19 发行前文案整理）；4xx 的原话照说（找不到这个人、不能邀请自己、房间已满…）
+        case 500...: return "无法发送邀请。请稍后再试。"
+        default: return (o?["message"] as? String) ?? "无法发送邀请。请稍后再试。"
         }
     }
 
@@ -626,7 +628,7 @@ final class WatchParty {
         let wasWatching = phase == .watching
         teardown()
         if wasWatching {
-            showNotice(e == .network ? "与一起看的连接断开了，你可以接着自己看。" : (e.errorDescription ?? "已离开一起看。"))
+            showNotice(e == .network ? "已断开与一起看的连接。你可以继续观看。" : (e.errorDescription ?? "已离开一起看。"))
         } else {
             lastError = e.errorDescription
         }
@@ -757,7 +759,7 @@ final class WatchParty {
                 toast("\(name) 离开了", member: id)
             case "away":
                 if let i = members.firstIndex(where: { $0.id == id }) { members[i].away = true }
-                toast("\(name) 的网络断了，正在等他回来", member: id)
+                toast("\(name) 已断开连接，正在等待重新连接", member: id)
             case "buffer", "ready":
                 if let i = members.firstIndex(where: { $0.id == id }) { members[i].buffering = ev == "buffer" }
             default:
@@ -799,8 +801,8 @@ final class WatchParty {
             let by = (o["by"] as? [String: Any])?["name"] as? String
             let wasWatching = phase == .watching
             teardown()
-            let text = by.map { "\($0) 结束了一起看。" } ?? "这次一起看已经结束了。"
-            if wasWatching { showNotice(text + "你可以接着自己看。") } else { lastError = text }
+            let text = by.map { "\($0) 结束了一起看。" } ?? "这次一起看已结束。"
+            if wasWatching { showNotice(text + "你可以继续观看。") } else { lastError = text }
         case "error":
             if let m = o["message"] as? String { toast(m) }
         default:
@@ -821,7 +823,7 @@ final class WatchParty {
         case "timeout":
             let names = s.late.isEmpty ? (old.byName.map { [$0] } ?? []) : s.late
             let list = names.isEmpty ? "有人" : names.joined(separator: "、")
-            text = old.cause == "wait" ? "\(list) 的网络比较慢，先继续了" : "\(list) 还没准备好，先开始了"
+            text = old.cause == "wait" ? "\(list) 的网络较慢，已先继续播放" : "\(list) 尚未准备好，已先开始播放"
         default: text = nil      // wait：画面上有「等待 某某…」；start / media：加载画面上写着「等大家准备好…」
         }
         if let text { toast(text, member: s.byID) }
@@ -898,7 +900,7 @@ final class WatchParty {
             } else if request.title != m.title {
                 // 在一起看的播放器里开始看别的片子（半折面板的「继续观看」）：离开这次一起看（别人接着看原来那部）
                 leave()
-                showNotice("你开始看别的影片，已离开一起看。")
+                showNotice("你开始观看其他影片，已离开一起看。")
                 return
             }
             // 同一部片换了版本（片名一样、路径不同）：照旧跟着房间
@@ -1012,7 +1014,7 @@ final class WatchParty {
         let want = phase == .watching && preparing
         guard want != loadingNotice else { return }
         loadingNotice = want
-        PlayerLoadingOverlay.shared.setNotice(want ? "等大家准备好…" : nil)
+        PlayerLoadingOverlay.shared.setNotice(want ? "正在等待所有人准备好…" : nil)
     }
 
     /// 片源准备好了：大家在准备就报 loaded；房间只是停着（中途加入时有人暂停了）就收起加载画面，停在大家的位置

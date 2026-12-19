@@ -79,7 +79,6 @@ enum FileName {
         if has("atmos") { out.append("杜比全景声") }
         else if has("truehd") { out.append("TrueHD") }
         else if has("dts[ ._-]?(hd|x)") { out.append("DTS-HD") }
-        if has("remux") { out.append("REMUX") }
         if has("imax") { out.append("IMAX") }
         return out
     }

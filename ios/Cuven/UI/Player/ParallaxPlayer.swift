@@ -857,7 +857,7 @@ struct ParallaxStatusBadge: View {
         case "前置摄像头打不开": return "无法打开前置摄像头。"
         default:
             if m.hasPrefix("前置摄像头暂时被系统收回") {
-                return "前置摄像头暂时不可用（分屏、台前调度或通话时会这样）。恢复后会自动继续。"
+                return "使用分屏浏览、台前调度或通话时，前置摄像头暂时不可用。恢复后会自动继续。"
             }
             return m
         }

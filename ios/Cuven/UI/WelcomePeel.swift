@@ -403,7 +403,7 @@ private struct PeelBody: View {
         case .long:
             return [AttributedString("提供杜比视界和 HDR10+ 技术打造的生动的 4K 画面，让每一个细节都栩栩如生。"),
                     AttributedString("动态空间音频让你沉浸在杜比全景声环绕声中，感觉像是从四面八方传来。"),
-                    beta("您喜爱的电影或剧集仅需搜索并请求添加", "就可以开始观看")]
+                    beta("你喜爱的电影或剧集仅需搜索并请求添加", "就可以开始观看")]
         case .short:
             return [AttributedString("杜比视界与 HDR10+ 的 4K 画面，栩栩如生"),
                     AttributedString("杜比全景声空间音频，声音从四面八方传来"),
@@ -453,7 +453,7 @@ private struct PeelBody: View {
 
     private var hope: some View {
         VStack(alignment: .leading, spacing: m.meta * 0.26) {
-            Text(verbatim: "希望您喜欢")
+            Text(verbatim: "希望你喜欢")
                 .font(PeelInk.medium(m.meta))
             if copy == .long {
                 Text(verbatim: "Please enjoy our carefully designed interface and services.")

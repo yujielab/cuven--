@@ -179,7 +179,7 @@ struct PrivacyGateView: View {
                 .foregroundStyle(.white)
                 .modifier(Rise(on: shown, delay: 0.42, reduce: reduceMotion))
                 .accessibilityAddTraits(.isHeader)
-            Text("Cuven max 在为您呈现高画质影片的同时，也用心保护您的个人信息。")
+            Text("Cuven max 在为你呈现高画质影片的同时，也用心保护你的个人信息。")
                 .font(.system(size: 16 * ts))
                 .lineSpacing(16 * 0.55 - 4)
                 .foregroundStyle(Self.text2)
@@ -198,7 +198,7 @@ struct PrivacyGateView: View {
 
     /// 四条要点：16 号 500，行间一条白 8% 的线，依次升上来（0.56 / 0.62 / 0.68 / 0.74 秒）
     private var points: some View {
-        let items = ["只收集必需的信息", "仅在有正当依据时使用", "您始终掌控自己的信息", "传输全程加密"]
+        let items = ["只收集必需的信息", "仅在有正当依据时使用", "你始终掌控自己的信息", "传输全程加密"]
         return VStack(spacing: 0) {
             ForEach(items.indices, id: \.self) { i in
                 Text(items[i])
@@ -335,12 +335,12 @@ struct PrivacyGateView: View {
 
     private var choices: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("您的选择")
+            Text("你的选择")
                 .font(.system(size: 21 * ts, weight: .bold))
                 .tracking(-0.38)
                 .foregroundStyle(.white)
                 .padding(.bottom, 4)
-            Text("以下各项均为使用 Cuven max 所必需，需由您逐项勾选。")
+            Text("以下各项均为使用 Cuven max 所必需，请逐项勾选。")
                 .font(.system(size: 13 * ts))
                 .lineSpacing(2)
                 .foregroundStyle(Self.text2)

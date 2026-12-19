@@ -341,7 +341,7 @@ final class ShortsStore {
         switch await SecurityAPI.authed("GET", "/v1/shorts", timeout: 20) {
         case .success(let data):
             guard let r = try? JSONDecoder().decode(PlatformsReply.self, from: data) else {
-                failure = "无法载入短剧平台。请稍后再试。"
+                failure = "请稍后再试。"
                 return
             }
             platforms = r.platforms
@@ -364,7 +364,7 @@ final class ShortsStore {
                 loadedAt = Date()
                 if let url = Self.cacheURL { try? FileManager.default.removeItem(at: url) }
             } else if !f.isNetwork {
-                failure = f.message
+                failure = "请稍后再试。"
             } else if platforms.isEmpty {
                 // 没联网、手里也没有存着的：别一直转圈，说清楚怎么办（有存着的就照旧显示存着的）
                 failure = "无法连接网络。请检查网络连接后重试。"
@@ -766,7 +766,7 @@ final class ShortPlayback {
                     subtitleVersion += 1
                 }
             case .failure(let f):
-                state = .failed(f.isNetwork ? "无法连接网络。请检查网络连接后重试。" : f.message)
+                state = .failed(f.isNetwork ? "无法连接网络。请检查网络连接后重试。" : "这一集暂时无法播放。请稍后再试。")
             }
         }
     }

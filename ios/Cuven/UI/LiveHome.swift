@@ -456,7 +456,7 @@ struct LiveRegionPicker: View {
                     .font(.largeTitle.bold())
                     .foregroundStyle(.white)
                     .padding(.top, 64)
-                Text("直播页会先给你看这个地区的频道。之后可以随时在直播页顶上更改。")
+                Text("直播页会优先显示所选地区的频道。你可以随时在直播页顶部更改。")
                     .font(.subheadline)
                     .foregroundStyle(DSInk.secondary)
                     .padding(.top, 10)
@@ -603,8 +603,8 @@ struct LiveHomeView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     if store.access == .denied {
-                        ContentUnavailableView("直播未开通", systemImage: "dot.radiowaves.left.and.right",
-                                               description: Text("此账户还不能观看直播。如需开通，请联系管理员。"))
+                        ContentUnavailableView("直播不可用", systemImage: "dot.radiowaves.left.and.right",
+                                               description: Text("此账户无法观看直播。"))
                             .frame(minHeight: 320)
                     } else if store.channels.isEmpty {
                         if let f = store.failure, !store.loading {
@@ -625,7 +625,7 @@ struct LiveHomeView: View {
                         ContentUnavailableView {
                             Label("先选择国家和地区", systemImage: "globe")
                         } description: {
-                            Text("直播页会先给你看这个地区的频道。")
+                            Text("直播页会优先显示所选地区的频道。")
                         } actions: {
                             Button("选择国家和地区") { picking = true }
                                 .buttonStyle(.borderedProminent)
@@ -714,7 +714,7 @@ struct LiveHomeView: View {
         if !recent.isEmpty { shelf("最近看过", recent, filter: .recents, m).padding(.top, m.shelfGap) }
         allChannels(list, ids: listIDs, m)
             .padding(.top, m.shelfGap)
-        Text("\(liveRegionTitle(store.region)) · \(list.count) 个频道。频道来自 Free-TV、iptv-org 等公开来源。")
+        Text("\(liveRegionTitle(store.region)) · \(list.count) 个频道")
             .font(.footnote)
             .foregroundStyle(DSInk.tertiary)
             .padding(.horizontal, m.margin)

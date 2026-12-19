@@ -37,7 +37,7 @@ struct PairShowView: View {
                     .font(.largeTitle.bold()).foregroundStyle(.black)
                     .accessibilityAddTraits(.isHeader)
                     .padding(.top, 52)
-                Text("Cuven 光学安全保护措施是迄今为止最安全的加密保护措施，Cuven 的安全团队日夜保护您的账户。")
+                Text("Cuven 光学安全保护措施是迄今为止最安全的加密保护措施，Cuven 的安全团队日夜保护你的账户。")
                     .font(.callout).foregroundStyle(.black.opacity(0.6))
                     .multilineTextAlignment(.center).padding(.horizontal, 36).padding(.top, 10)
                 PairCloudView(code: shown)
@@ -486,7 +486,7 @@ struct PairScanSheet: View {
             case .failure(.server(_, let m)):
                 scanner?.stop(); stage = .failed(m)
             case .failure(.network):
-                scanner?.stop(); stage = .failed("无法连接账户服务。请检查网络连接后重试。")
+                scanner?.stop(); stage = .failed("无法连接到 Cuven。请检查网络连接后重试。")
             }
         }
     }
@@ -533,7 +533,7 @@ struct PairScanSheet: View {
             // 后端比出来不在同一个国家或地区（peek 时没看出来）：亮出红色提示，再点两下
             farRequired = true; farArmedAt = nil; stage = .confirm
         case .failure(.server(_, let m)): stage = .failed(m)
-        case .failure(.network): stage = .failed("无法连接账户服务。请检查网络连接后重试。")
+        case .failure(.network): stage = .failed("无法连接到 Cuven。请检查网络连接后重试。")
         }
     }
 }

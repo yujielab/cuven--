@@ -191,7 +191,7 @@ final class RequestBasket {
             items = []
             return Outcome(accepted: list.count)
         }
-        guard let user, !user.isEmpty else { throw RequestAPIError.server("登录后才能请求添加。") }
+        guard let user, !user.isEmpty else { throw RequestAPIError.server("登录后即可请求添加。") }
         let r = try await RequestAPI.createBatch(user: user, items: list)
         var out = Outcome()
         var answered = Set<String>()
@@ -252,9 +252,9 @@ enum RequestFlowStats {
         }
     }
 
-    static let stageNames = ["已确认", "已下载", "已清洗", "已入库"]
+    static let stageNames = ["已确认", "已受理", "已质检", "已就绪"]
     /// 「最大落差」那颗小标签说的是卡在哪一步
-    static let gapNames = ["云下载", "清洗", "传输"]
+    static let gapNames = ["受理", "质检", "传输"]
 
     private static let afterDownload: Set<String> = ["clean", "check", "rename", "ready", "copy", "verify", "purge", "release", "done"]
     private static let afterClean: Set<String> = ["ready", "copy", "verify", "purge", "release", "done"]
