@@ -1,4 +1,5 @@
 import AVKit
+import BorderBeamKit
 import SwiftUI
 import Translation
 
@@ -367,6 +368,28 @@ struct ShortResumeCard: View {
     }
 }
 
+/// 「继续观看」那张卡套上 Libraries.dev 的 Border beam（用户要求 2026-12-20）：一道海蓝色的光沿着卡边跑。
+/// 配置是用户在 Libraries.dev Studio 里手调好的，数值一个不改（line、ocean、圆角 16，和卡本身的圆角一样）；只换里面的内容。
+/// 这一款不看系统的「减弱动态效果」，App 里自己挡：打开时就是原来那张卡，不加光
+struct ShortResumeBeamCard: View {
+    let ref: ShortRef
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        if reduceMotion {
+            ShortResumeCard(ref: ref)
+        } else {
+            BorderBeam(
+                size: .line,
+                colorVariant: .ocean,
+                borderRadius: 16
+            ) {
+                ShortResumeCard(ref: ref)
+            }
+        }
+    }
+}
+
 struct ShortsWaterfall: View {
     let slots: [ShortFlowSlot]
     /// 能用的宽（不含左右留白）
@@ -406,7 +429,7 @@ struct ShortsWaterfall: View {
         switch slot {
         case .resume(let r):
             NavigationLink(value: Route.shortWatch(ShortWatchTarget(platform: r.platform, drama: r.asDrama))) {
-                ShortResumeCard(ref: r)
+                ShortResumeBeamCard(ref: r)
                     .hoverEffect(.lift)
             }
             .buttonStyle(PressableStyle())
