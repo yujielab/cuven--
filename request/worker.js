@@ -1,6 +1,9 @@
 /**
  * Cuven 请求添加 Worker（tj.cuven.us）v3.2
  *
+ * v3.3.8：「排队的单个传输」只算还没开作业的（在传的每分钟问一次进度，next 总在 10 分钟以内，3.3.7 把它们也当成排队，
+ *   线上三部在传的大文件挡着开批）
+ *
  * v3.3.7：单个传输在传时不再一律等它们传完才开下一批（线上：两部 60 GB 的 REMUX 走 WebDAV 0.1 MB/s，22 部等着）——
  *   和接力一样看共用预算：空出 relayFree（8）路以上就开，transfers = 空出的。排队的单个补传里，等人机验证、等空间的不算；
  *   单个传输的名额（vpsSlots）已经满了时，排队的也挡不住批量（它们反正得等在传的那几个传完）
@@ -366,7 +369,7 @@
  * 控制面板接口（x-admin-key: ADMIN_KEY）：/admin/api/state · cfg · pk · links · req · add · tick
  */
 
-const VER = 'tj 3.3.7';
+const VER = 'tj 3.3.8';
 const MIN = 60000, HOUR = 3600000, DAY = 86400000;
 const LIMIT = {
   userActive: 50,         // 一个用户同时进行中的请求（2.6：请求中心一次能提交 50 部）
@@ -3287,6 +3290,7 @@ async function batchGate(c){
      单个传输的名额已经满了也不等（排队的反正要等在传的传完）。+bat：别用 bat 的索引（bat = 0 差不多是整张表），走 stage 的 */
   if (c.slots.vps.used < c.slots.vps.max){
     const solo = await d.prepare(`SELECT COUNT(*) AS n FROM tj_req WHERE stage = 'copy' AND +bat = 0 AND next <= ?
+        AND COALESCE(json_extract(data, '$.job'), 0) = 0
         AND COALESCE(json_extract(data, '$.wait'), '') NOT IN ('pkverify', 'space')`).bind(t + LIMIT.stuck).first();
     if (solo && solo.n) return show((relay ? relay.why + '；' : '') + '排队的单个传输先传，传完再开', 0);
   }
