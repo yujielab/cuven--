@@ -82,7 +82,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 
 | 组件 | 仓库里的版本 | 跑在哪 |
 | --- | --- | --- |
-| Stream Worker `Stream_v25.js` | v25.16（文件头写「v25.16 · 2026-12-19」） | stream.cuven.online 上线的就是这一版（Cloudflare 里的 Worker 名是 `muddy-math-2343`）；edge1 / edge2.cuven.online 经 Cloudflare for SaaS 路由到同一个 Worker |
+| Stream Worker `Stream_v25.js` | v25.17（文件头写「v25.17 · 2026-12-19」） | stream.cuven.online 上线的就是这一版（Cloudflare 里的 Worker 名是 `muddy-math-2343`）；edge1 / edge2.cuven.online 经 Cloudflare for SaaS 路由到同一个 Worker |
 | 网页版 `web/` | 没有单独的版本号，以 `main` 为准 | tv.cuven.us，Worker `cuven-tv`，用 `tools/tv-deploy/deploy.py` 发布 |
 | iOS「Cuven max」`ios/` | 1.0（`MARKETING_VERSION`），构建号 = `ios.yml` 的运行号 | 未签名 IPA：`refs/ci/ios-ipa/<分支>`；`main` 上的构建另发 Release「ios-latest」 |
 | Windows `windows/` | 1.0.0 | Release「windows-latest」；每次 CI 的包在 `refs/ci/windows/<分支>` |
@@ -238,6 +238,17 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
   → 外挂的中文（前面都没有时才轮到它）。外挂的中文不再算「片子自带的简体」：起播照样等在线那条（最多 `OS_WAIT_MS`）。
 - 网页版（`web/index.html`）直连时也一样：在线的中文优先，外挂的中文只在没有在线中文时默认打开。
 - 在线那条的自动对齐照旧：内封字幕优先，再外挂，最后 OpenSubtitles 上同哈希的字幕。
+
+### v25.17：OpenSubtitles 上所有语言的字幕、增强搜索、后台看得到每一次调用
+
+用户：「应提供 OpenSubtitles api 获取的所有语言字幕，编写增强型 OpenSubtitles 搜索，并在后台让我可以查看调用和信息以供诊断和定位」。
+
+- 目录：打开详情页时在后台查一遍这部片在 OpenSubtitles 上的所有语言（不限语言、最多翻 4 页），按语言分组，每种语言留 3 条候选，存 R2（`opensubs/cat/v1/`），7 天再查。搜索不花下载配额。
+- 增强搜索（在线那条和目录共用）：文件哈希 + TMDB 编号一起查；按编号一条都没搜到（或者认不出编号）再按片名查（文件名里的、TMDB 英文名、原名，搜到就停）；同一条字幕只留一份，哈希命中的优先。
+- 主列表：片子自带和在线那条没有的语言，每种一条「法语-(智能)」（`ol-<语言>`），有人选了才下载（1 次配额），存 R2、所有设备共用，对齐和在线那条一样。下载额度快用完（剩 ≤ 5 次）不再为别的语言下载、只列下载好的；在线那条不是中文、片子自带已经有同一种语言时不再重复列（系统菜单只按语言起名字），改成默认打开自带的那条。
+- 调用记录：每次操作的每个请求（方法、路径参数、状态码、耗时、条数、剩余下载次数、出错原因）写进 R2（`oslog/v1/`，桶的生命周期规则 30 天自动删），不记 API Key、账号、密码、token、下载链接。
+- 后台诊断接口 `/api/admin/os/*`（`Authorization: Bearer <OS_ADMIN_TOKEN>`；没配就 404）：`status`、`log`（筛出错 / 操作 / 片名）、`log/item`、`file?path=`（在线那条、目录、各语言下载过没有）、`file/refresh`（重新查）、`search`（手动搜，只搜不下载）。security.cuven.us「在线字幕」页用它。
+- 测试：`node tests/os-cat.mjs`（29 项）。
 
 ### v25.16：图形字幕里粤语的那几条标成 yue-Hans / yue-Hant
 
