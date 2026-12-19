@@ -82,7 +82,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 
 | 组件 | 仓库里的版本 | 跑在哪 |
 | --- | --- | --- |
-| Stream Worker `Stream_v25.js` | v25.12（文件头写「v25.12 · 2026-12-18」） | stream.cuven.online 上线的就是这一版（Cloudflare 里的 Worker 名是 `muddy-math-2343`）；edge1 / edge2.cuven.online 经 Cloudflare for SaaS 路由到同一个 Worker |
+| Stream Worker `Stream_v25.js` | v25.15（文件头写「v25.15 · 2026-12-19」） | stream.cuven.online 上线的就是这一版（Cloudflare 里的 Worker 名是 `muddy-math-2343`）；edge1 / edge2.cuven.online 经 Cloudflare for SaaS 路由到同一个 Worker |
 | 网页版 `web/` | 没有单独的版本号，以 `main` 为准 | tv.cuven.us，Worker `cuven-tv`，用 `tools/tv-deploy/deploy.py` 发布 |
 | iOS「Cuven max」`ios/` | 1.0（`MARKETING_VERSION`），构建号 = `ios.yml` 的运行号 | 未签名 IPA：`refs/ci/ios-ipa/<分支>`；`main` 上的构建另发 Release「ios-latest」 |
 | Windows `windows/` | 1.0.0 | Release「windows-latest」；每次 CI 的包在 `refs/ci/windows/<分支>` |
@@ -238,6 +238,17 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
   → 外挂的中文（前面都没有时才轮到它）。外挂的中文不再算「片子自带的简体」：起播照样等在线那条（最多 `OS_WAIT_MS`）。
 - 网页版（`web/index.html`）直连时也一样：在线的中文优先，外挂的中文只在没有在线中文时默认打开。
 - 在线那条的自动对齐照旧：内封字幕优先，再外挂，最后 OpenSubtitles 上同哈希的字幕。
+
+### v25.15：内嵌的图形字幕（PGS）不再丢掉
+
+用户：「影片如果本身有携带字幕或内嵌字幕不用丢了」。蓝光原盘带的字幕是图（PGS），HLS 只认文字字幕，以前一律不列。
+
+- 索引（`HLS_IDX_V` 3）记下每条 PGS 轨每个显示集在文件里的位置（Cues 里就有），不多读一个字节。
+- `/hls/<签名>/pgs.json`：列出图形字幕轨；`?tracks=&t0=&t1=` 按时间段一次给几条轨（同一时刻的字幕块在同一个簇里挨着，一个簇读一次），
+  服务器解出每一句、画成黑字白底的 1 位 PNG（几百字节到一两 KB）；`POST ?track=` 收 App 认出来的字（条数要对，先到先得），存 R2。
+- App（`PGSText`）在本机用 Vision 认字（不是翻译，是片子自带的字幕），打开详情页、开始播放时在后台做；认好的轨道进主列表（`g<轨号>`），
+  名字按轨道名（「简体中文（粤语）」），和内封文字字幕一样排：没有别的中文时简体中文默认打开。
+- v25.13 的本机翻译撤回（用户要求电影字幕不翻译）；v25.14：只找到英文的片子每 3 天再去 OpenSubtitles 找一次中文。
 
 ### v25.11：影片字幕只用内封的和 API 拉的（已被 v25.12 取代）
 

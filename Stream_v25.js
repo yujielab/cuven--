@@ -1,5 +1,16 @@
 /**
- * Dropbox Video Proxy — Cloudflare Worker (v25.14 · 2026-12-19)
+ * Dropbox Video Proxy — Cloudflare Worker (v25.15 · 2026-12-19)
+ * ────────────────────────────────────────────────────────────────
+ * v25.15 —— 内嵌的图形字幕（PGS）不再丢掉：App 在本机认出字，所有设备的字幕菜单里都有
+ *
+ *   ▸ 用户：「影片如果本身有携带字幕或内嵌字幕不用丢了」。《捕风追影》自带 5 条字幕（CHS 粤语 / CHS 国语 / CHT 国语 /
+ *     CHT 粤语 / ENG），全是蓝光的图形字幕（PGS）；HLS 只认文字字幕，以前一律不列（v22 起就是这样）。
+ *   ▸ 索引（HLS_IDX_V 3）记下每条 PGS 轨每个显示集在文件里的位置（簇 + 簇内位置，来自 Cues），不多读一个字节。
+ *   ▸ /hls/<签名>/pgs.json：列出图形字幕轨（认没认过字）；?track=&from=&n= 一批给原始的显示集（只读字幕块，
+ *     不读视频）；POST ?track= 收 App 认出来的字（条数要和显示集一样；先到先得），存 R2。
+ *   ▸ 认好字的轨道进主列表（g<轨号>），和内封的文字字幕一样排：简体中文默认打开；名字按轨道名（「简体中文（粤语）」）。
+ *   ▸ 认字在 App 里做（Apple 的 Vision，本机、不花服务器的钱）：不是翻译，是片子自带的那几条字幕。
+ *
  * ────────────────────────────────────────────────────────────────
  * v25.14 —— 只找到英文的片子，每 3 天再去 OpenSubtitles 找一次中文（不翻译）
  *
@@ -9026,7 +9037,7 @@ async function handleStream(url, request, env, ctx) {
 
 const HLS_VER = 1;                          // 输出格式变更时 +1：播放列表与缓存一起换代
 const HLS_IDX_CACHE = 'https://cache.internal/hls-idx/';
-const HLS_IDX_V = 2;                          // 索引结构变更时 +1（只换索引缓存，不动分段缓存）：v2 参数集重建 / Annex B
+const HLS_IDX_V = 3;                          // 索引结构变更时 +1（只换索引缓存，不动分段缓存）：v2 参数集重建 / Annex B；v3 图形字幕的块位置（pgs）
 const HLS_SUB_CACHE = 'https://cache.internal/hls-sub/';
 const HLS_T0 = 10;                          // 秒
 const HLS_HEAD = 512 * 1024;                // 索引首读
@@ -11106,6 +11117,15 @@ async function hlsBuildIndex(src, opts) {
     subRefs.push({ num: t.num, lang: hlsLang(t), codec: t.codecId, forced: !!t.forced,
       t: list.map(c => Math.round(c[0] * scaleNs / 1e6)) });
   }
+  // v25.15：PGS 图形字幕：每个显示集（出现、消失各一个）在哪个簇、簇内哪个位置（Cues 里就有），App 取原始数据在本机认字
+  const pgs = [];
+  for (const t of tracks) {
+    if (t.type !== 17 || t.codecId !== 'S_HDMV/PGS' || t.encrypted) continue;
+    const list = (cues.get(t.num) || []).filter(c => c[2] >= 0);
+    if (!list.length) continue;
+    pgs.push({ num: t.num, lang: hlsLang(t), name: t.name || '', forced: !!t.forced, def: !!t.def,
+      strip: t.strip ? hlsB64(t.strip) : null, zlib: !!t.zlib, cues: list.map(c => [c[0], c[1], c[2]]) });
+  }
 
   // 分段：以视频关键帧为界，尽量贴近目标时长，并且不让单段超过目标 0.5s 以上
   const toSec = u => u * scaleNs / 1e9;
@@ -11141,7 +11161,7 @@ async function hlsBuildIndex(src, opts) {
 
   return {
     v: HLS_VER, size, scaleNs, segStart, firstCluster, clustersEnd, dur: durSec,
-    video, audio, muxed, subs, subRefs,
+    video, audio, muxed, subs, subRefs, pgs,
     segs: segs.map(s => [s.cl, s.rel, s.t]),
     durs: durs.map(d => Math.max(0.001, Math.round(d * 1000) / 1000)),
     bw: { peak: Math.ceil(peak * 1.1), avg: Math.ceil(total / Math.max(1, durSec)) },
@@ -12291,11 +12311,11 @@ function hlsSegWindow(idx, k) {
 }
 
 /** 读一小段字节（字幕块 / 簇头），走与 /stream 相同的可续传上游 */
-function hlsSmallReader(cx) {
+function hlsSmallReader(cx, opens) {
   const meta = cx.linkData.metadata;
   const linkRef = { link: cx.linkData.link, metadata: meta, size: meta.size,
     identity: meta.content_hash || meta.rev || String(meta.size || '') };
-  const budget = makeStreamBudget(cx.env);
+  const budget = makeStreamBudget(cx.env, opens);            // opens：v25.15 图形字幕一批要读几十个块，给它单独的上限
   const open = upstreamOpener(cx.filePath, linkRef, cx.env, cx.ctx, { budget, signal: cx.signal, hedge: true, label: 'hls-small' });
   const rOpt = { stallMs: hlsStallMs(cx.env), maxResume: resumeMax(cx.env), maxOpen: openMax(cx.env), signal: cx.signal };
   return (a, b) => fetchExact(open, a, Math.min(meta.size - 1, b), rOpt);
@@ -12843,7 +12863,7 @@ function hlsTarget(idx, env) {
   return Math.max(1, max);
 }
 
-function hlsMaster(idx, xs, env, os) {
+function hlsMaster(idx, xs, env, os, pg) {
   const V = idx.video, idh = idx.idh;
   const L = ['#EXTM3U', '#EXT-X-VERSION:7', '#EXT-X-INDEPENDENT-SEGMENTS'];
   const codecs = [V.codecs];
@@ -12878,6 +12898,8 @@ function hlsMaster(idx, xs, env, os) {
   const subs = idx.subs.map((s, i) => trad.has('s' + i)
     ? { uri: `${idh}/s${i}.m3u8`, lang: 'zh-Hant', name: '繁体中文', forced: s.forced, hi: s.hi }
     : { uri: `${idh}/s${i}.m3u8`, lang: s.lang, name: s.name, forced: s.forced, hi: s.hi });
+  // v25.15：内封的图形字幕（PGS）认好字的：和内封的文字字幕一样（简体中文默认），排在在线那条前面
+  for (const p of pg || []) subs.push({ uri: `${idh}/g${p.num}.m3u8`, lang: p.lang, name: p.label, forced: p.forced, hi: false });
   if (os && os.rec) subs.push({ uri: `${idh}/o0.m3u8`, lang: os.rec.lang, name: osLabel(os.rec), forced: false, hi: false, online: true });
   subs.push(...xs.map((x, i) => trad.has('x' + i)
     ? { uri: `${idh}/x${i}.m3u8`, lang: 'zh-Hant', name: '繁体中文（备用）', forced: false, hi: false, backup: true }
@@ -13479,6 +13501,335 @@ async function hlsTxSegResponse(cx, idx, k, ai, request) {
   }
 }
 
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+//  v25.15：内嵌图形字幕（PGS）转文字。服务器只读字幕块、存 App 认出来的字；认字在 App 里（Vision，本机）
+//  · GET  pgs.json                  → { dur(毫秒), tracks: [{ num, name, lang, label, forced, n, have }] }
+//  · GET  pgs.json?tracks=6,7&t0=&t1= → 这段时间（毫秒）里这几条轨的显示集：{ t0, upto, tracks: { 轨号: [{ i, t(毫秒), k, png? }] } }。
+//    几条轨同一时刻的字幕块在同一个簇里挨着，一个簇读一次就够；一次最多 PGS_CLUSTERS 个簇，没读完的从 upto 接着要。
+//    k 0 = 这一刻没有字（消失）/ 读不到，
+//    1 = 有字（png：认字用的黑字白底 1 位图，几块字按位置拼好、四周留白），2 = 和上一张一样（淡入淡出、只改调色板的显示集）。
+//    服务器解 PGS（RLE + 调色板）、画成 PNG：比原始数据小三四倍，App 只管认字
+//  · POST pgs.json?track=  { lines } → 条数要和显示集一样（消失的那几个是空串）；去掉控制字符、尖括号，每条最多 3 行、
+//    PGS_LINE 字；同一条轨已经有了就不覆盖（先到先得）。存 R2（pgsocr/v1/<文件键>-<轨号>.json，没绑 R2 放边缘缓存）
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+const PGS_R2 = 'pgsocr/v1/';
+const PGS_CACHE = 'https://cache.internal/pgsocr-v1/';
+const PGS_CLUSTERS = 70;                             // 一次最多读几个簇（每个读簇头 + 字幕块附近一小窗两次）
+const PGS_OPENS = 180;                               // 这一次最多回源几次（付费计划一次请求 1000 个子请求）
+const PGS_LINE = 300;
+const PGS_MEM = new Map();                           // 键 → { at, rec }（没有的只信 60 秒：别的机房刚存的要看得到）
+const pgsKey = async (cx, num) => (await osKeyOf(cx.identity)) + '-' + num;
+async function pgsLoad(env, key) {
+  const m = PGS_MEM.get(key);
+  if (m && (m.rec || Date.now() - m.at < 60_000)) return m.rec;
+  let rec = await r2GetJson(env, PGS_R2 + key + '.json');
+  if (!rec) {
+    const h = await caches.default.match(new Request(PGS_CACHE + key)).catch(() => null);
+    if (h) rec = await h.json().catch(() => null);
+  }
+  if (!rec || rec.v !== 1 || !Array.isArray(rec.lines)) rec = null;
+  PGS_MEM.delete(key);
+  PGS_MEM.set(key, { at: Date.now(), rec });
+  while (PGS_MEM.size > 64) PGS_MEM.delete(PGS_MEM.keys().next().value);
+  return rec;
+}
+async function pgsSave(env, key, rec) {
+  await r2PutJson(env, PGS_R2 + key + '.json', rec);
+  await caches.default.put(new Request(PGS_CACHE + key), new Response(JSON.stringify(rec), {
+    headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=2592000' },
+  })).catch(() => {});
+  PGS_MEM.set(key, { at: Date.now(), rec });
+}
+/** 这条轨是什么文字：轨道名里的 CHS / CHT / ENG 优先（蓝光常写「CHS（粤语）」，hlsLang 会把它认成粤语）；
+ *  只写了「中文」的，认好字以后按字形认繁简 */
+function pgsLang(t, rec) {
+  const n = String(t.name || '');
+  if (/\bCHS\b|简|簡体|\bSC\b|simplified|\bGB\b/i.test(n)) return 'zh-Hans';
+  if (/\bCHT\b|繁|\bTC\b|traditional|big5/i.test(n)) return 'zh-Hant';
+  if (/\bENG?\b|english/i.test(n)) return 'en';
+  if ((t.lang === 'zh' || t.lang === 'yue') && rec) {
+    const sc = zhScript(rec.lines.filter(Boolean).slice(0, 300).join(''));
+    if (sc === 'hant') return 'zh-Hant';
+    if (sc === 'hans') return 'zh-Hans';
+  }
+  return t.lang || 'und';
+}
+/** 菜单里的名字：语言 +（括号里的说明，比如「粤语」「国语」） */
+function pgsLabel(t, lang) {
+  const sub = /[（(]([^）)]{1,16})[）)]/.exec(String(t.name || ''));
+  const base = hlsLangName(lang);
+  return sub ? `${base}（${sub[1]}）` : base;
+}
+/** 一条认出来的字：去掉控制字符、尖括号、VTT 箭头，最多 3 行 */
+function pgsClean(x) {
+  return String(x == null ? '' : x)
+    .replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, ' ')
+    .replace(/-->/g, '→').replace(/<[^>]*>/g, '').replace(/[<>]/g, '')
+    .split('\n').map(l => l.replace(/\s+/g, ' ').trim()).filter(Boolean).slice(0, 3).join('\n')
+    .slice(0, PGS_LINE);
+}
+/** 主列表用：认好字的那几条轨 */
+async function pgsReady(cx, idx) {
+  const out = [];
+  for (const t of idx.pgs || []) {
+    const rec = await pgsLoad(cx.env, await pgsKey(cx, t.num)).catch(() => null);
+    if (!rec) continue;
+    const lang = pgsLang(t, rec);
+    out.push({ num: t.num, lang, label: pgsLabel(t, lang), forced: t.forced });
+  }
+  return out;
+}
+/** 认出来的字 → 字幕：出现的那一刻到下一个显示集（最多 10 秒）；挨着的同一句接起来（淡入淡出、重复的显示集） */
+function pgsCues(idx, t, rec) {
+  const sec = u => u * idx.scaleNs / 1e9;
+  const out = [];
+  for (let i = 0; i < t.cues.length; i++) {
+    const text = rec.lines[i];
+    if (!text) continue;
+    const s = sec(t.cues[i][0]);
+    const next = i + 1 < t.cues.length ? sec(t.cues[i + 1][0]) : s + 4;
+    const e = Math.min(next, s + 10);
+    if (e <= s + 0.04) continue;
+    const last = out[out.length - 1];
+    if (last && last.text === text && s - last.e < 0.08) { last.e = e; continue; }
+    out.push({ s, e, text });
+  }
+  return out;
+}
+/** PGS 的一个显示集（MKV 块里是一串段：类型 1 字节 + 长度 2 字节 + 数据）：PCS（位置）、PDS（调色板）、ODS（字块） */
+function pgsParse(u8) {
+  let p = 0, pcs = null;
+  const pals = new Map(), ods = new Map();
+  while (p + 3 <= u8.length) {
+    const type = u8[p], len = (u8[p + 1] << 8) | u8[p + 2], d = p + 3, end = d + len;
+    if (end > u8.length) break;
+    if (type === 0x16 && len >= 11) {                      // PCS
+      const objs = [];
+      let q = d + 11;
+      for (let k = 0; k < u8[d + 10] && q + 8 <= end; k++) {
+        const o = { id: (u8[q] << 8) | u8[q + 1], x: (u8[q + 4] << 8) | u8[q + 5], y: (u8[q + 6] << 8) | u8[q + 7], crop: null };
+        const cropped = u8[q + 3] & 0x40;
+        q += 8;
+        if (cropped && q + 8 <= end) { o.crop = { x: (u8[q] << 8) | u8[q + 1], y: (u8[q + 2] << 8) | u8[q + 3], w: (u8[q + 4] << 8) | u8[q + 5], h: (u8[q + 6] << 8) | u8[q + 7] }; q += 8; }
+        objs.push(o);
+      }
+      pcs = { palId: u8[d + 9], objs };
+    } else if (type === 0x14 && len >= 2) {                // PDS：调色板编号、版本，然后每 5 字节一色（编号、Y、Cr、Cb、不透明度）
+      const pal = pals.get(u8[d]) || new Map();
+      for (let q = d + 2; q + 5 <= end; q += 5) pal.set(u8[q], [u8[q + 1], u8[q + 4]]);
+      pals.set(u8[d], pal);
+    } else if (type === 0x15 && len >= 4) {                // ODS：第一段带长度、宽、高
+      const id = (u8[d] << 8) | u8[d + 1], seq = u8[d + 3];
+      if ((seq & 0x80) && len >= 11) ods.set(id, { w: (u8[d + 7] << 8) | u8[d + 8], h: (u8[d + 9] << 8) | u8[d + 10], parts: [u8.subarray(d + 11, end)] });
+      else if (ods.has(id)) ods.get(id).parts.push(u8.subarray(d + 4, end));
+    }
+    p = end;
+  }
+  return { pcs, pals, ods };
+}
+/** PGS 的游程编码 → 每个像素的调色板编号 */
+function pgsRle(data, w, h) {
+  const out = new Uint8Array(w * h);
+  let x = 0, y = 0, i = 0;
+  while (i < data.length && y < h) {
+    const b = data[i++];
+    let color = 0, run = 1;
+    if (b) color = b;
+    else {
+      const f = data[i++];
+      if (f === 0 || f === undefined) { x = 0; y++; continue; }     // 一行完
+      if ((f & 0xC0) === 0x00) run = f & 0x3F;
+      else if ((f & 0xC0) === 0x40) run = ((f & 0x3F) << 8) | data[i++];
+      else if ((f & 0xC0) === 0x80) { run = f & 0x3F; color = data[i++]; }
+      else { run = ((f & 0x3F) << 8) | data[i++]; color = data[i++]; }
+    }
+    if (color && x < w) { const o = y * w + x; out.fill(color, o, o + Math.min(run, w - x)); }
+    x += run;
+  }
+  return out;
+}
+let _pgsCrc = null;
+function pgsCrc32(u8) {
+  if (!_pgsCrc) {
+    _pgsCrc = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; _pgsCrc[n] = c >>> 0; }
+  }
+  let c = 0xFFFFFFFF;
+  for (let i = 0; i < u8.length; i++) c = _pgsCrc[(c ^ u8[i]) & 0xFF] ^ (c >>> 8);
+  return (c ^ 0xFFFFFFFF) >>> 0;
+}
+/** 1 位灰度 PNG：ink 里 1 = 字（黑），0 = 底（白） */
+async function pgsPng(ink, w, h) {
+  const rb = (w + 7) >> 3, raw = new Uint8Array((rb + 1) * h).fill(0xFF);
+  for (let y = 0; y < h; y++) {
+    const o = y * (rb + 1);
+    raw[o] = 0;                                              // 滤波：无
+    for (let x = 0; x < w; x++) if (ink[y * w + x]) raw[o + 1 + (x >> 3)] &= ~(0x80 >> (x & 7));
+  }
+  const z = new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new CompressionStream('deflate'))).arrayBuffer());
+  const chunk = (type, data) => {
+    const c = new Uint8Array(12 + data.length), dv = new DataView(c.buffer);
+    dv.setUint32(0, data.length);
+    for (let i = 0; i < 4; i++) c[4 + i] = type.charCodeAt(i);
+    c.set(data, 8);
+    dv.setUint32(8 + data.length, pgsCrc32(c.subarray(4, 8 + data.length)));
+    return c;
+  };
+  const ihdr = new Uint8Array(13), hv = new DataView(ihdr.buffer);
+  hv.setUint32(0, w); hv.setUint32(4, h); ihdr[8] = 1;      // 1 位、灰度、不隔行
+  return hlsConcat([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', z), chunk('IEND', new Uint8Array(0))]);
+}
+/** 一个显示集画成认字用的图：几块字按位置拼好，亮的、不透明的像素算字（白字黑边的黑边不算），四周留白 16 像素。
+ *  st：这一批里前面显示集给过的字块、调色板（只改调色板 / 位置的显示集接着用）。回 { clear } / { missing } / { ink, w, h } */
+function pgsRender(set, st) {
+  for (const [id, pal] of set.pals) st.pals.set(id, pal);
+  for (const [id, o] of set.ods) {
+    if (o.w > 0 && o.h > 0 && o.w * o.h <= 4e6) st.objs.set(id, { w: o.w, h: o.h, pix: pgsRle(hlsConcat(o.parts), o.w, o.h) });
+  }
+  const pcs = set.pcs;
+  if (!pcs || !pcs.objs.length) return { clear: true };
+  const pal = st.pals.get(pcs.palId);
+  if (!pal) return { missing: true };
+  const ink = new Uint8Array(256);
+  for (const [k, v] of pal) ink[k] = v[0] >= 96 && v[1] >= 96 ? 1 : 0;
+  const ps = [];
+  for (const c of pcs.objs) {
+    const o = st.objs.get(c.id);
+    if (!o) return { missing: true };
+    const r = c.crop || { x: 0, y: 0, w: o.w, h: o.h };
+    ps.push({ o, x: c.x, y: c.y, cx: r.x, cy: r.y, w: Math.min(r.w, o.w - r.x), h: Math.min(r.h, o.h - r.y) });
+  }
+  let x0 = Infinity, y0 = Infinity, x1 = 0, y1 = 0;
+  for (const p of ps) { x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x + p.w); y1 = Math.max(y1, p.y + p.h); }
+  const M = 16, W = x1 - x0 + 2 * M, H = y1 - y0 + 2 * M;
+  if (!(W > 2 * M && H > 2 * M) || W * H > 6e6) return { missing: true };
+  const out = new Uint8Array(W * H);
+  let any = 0;
+  for (const p of ps) {
+    for (let y = 0; y < p.h; y++) {
+      const sr = (y + p.cy) * p.o.w + p.cx, dr = (p.y - y0 + M + y) * W + (p.x - x0 + M);
+      for (let x = 0; x < p.w; x++) if (ink[p.o.pix[sr + x]]) { out[dr + x] = 1; any = 1; }
+    }
+  }
+  return any ? { ink: out, w: W, h: H } : { clear: true };
+}
+/** 读一段时间里几条轨的显示集（只读字幕块：簇头 16 字节 + 块附近一小窗，几条轨的块挨着，一个簇读一次），解出来画成 PNG。
+ *  一次最多 PGS_CLUSTERS 个簇；upto = 下次从哪一刻接着要 */
+async function pgsReadWindow(cx, idx, tracks, t0, t1) {
+  const read = hlsSmallReader(cx, PGS_OPENS);
+  const toMs = u => Math.round(u * idx.scaleNs / 1e6);
+  let want = [];
+  for (const t of tracks) t.cues.forEach((c, i) => { const ms = toMs(c[0]); if (ms >= t0 && ms < t1) want.push({ t, i, ms, cl: c[1], rel: c[2] }); });
+  want.sort((a, b) => a.ms - b.ms || a.t.num - b.t.num);
+  // 按簇分，簇按时间排；超过 PGS_CLUSTERS 个簇的留给下一次（同一个簇里的不拆开）
+  const byCl = new Map();
+  let upto = t1;
+  for (const e of want) {
+    if (!byCl.has(e.cl)) {
+      if (byCl.size >= PGS_CLUSTERS) { upto = e.ms; break; }
+      byCl.set(e.cl, []);
+    }
+    byCl.get(e.cl).push(e);
+  }
+  if (upto < t1) want = want.filter(e => e.ms < upto);
+  const got = new Map();
+  await Promise.all([...byCl].map(async ([cl, es]) => {
+    const abs = idx.segStart + cl;
+    const wins = [];
+    for (const e of es.sort((a, b) => a.rel - b.rel)) {
+      const w = wins[wins.length - 1];
+      if (w && e.rel - w.hi < 65536) { w.hi = e.rel; w.es.push(e); }
+      else wins.push({ lo: e.rel, hi: e.rel, es: [e] });
+    }
+    const hdrP = read(abs, abs + 15);
+    const bufs = wins.map(w => read(abs + 5 + w.lo, abs + 12 + w.hi + 32767));
+    const hdr = await hdrP;
+    const id = ebmlId(hdr, 0, hdr.length), sz = id && ebmlSize(hdr, id[1], hdr.length);
+    if (!id || id[0] !== MKV.Cluster || !sz) return;
+    const data = abs + id[1] + sz[1];
+    for (let i = 0; i < wins.length; i++) {
+      const buf = await bufs[i];
+      const base = abs + 5 + wins[i].lo;
+      for (const e of wins[i].es) {
+        let at = data + e.rel - base, b = buf;
+        let el = ebmlChildren(b, at, b.length).next().value;
+        if (el && el.cut && el.size < 4 * 1048576) {
+          b = await read(base + at, base + el.end - 1);       // 大的显示集：补读整块
+          at = 0;
+          el = ebmlChildren(b, 0, b.length).next().value;
+        }
+        if (!el || el.cut) continue;
+        const blk = mkvParseBlockEl(b, el);
+        if (!blk || blk.track !== e.t.num || !blk.frames[0]) continue;
+        got.set(e.t.num + ':' + e.i, await hlsSubDecode(e.t, blk.frames[0]));
+      }
+    }
+  }));
+  // 每条轨按时间顺序画：后面的显示集可以接着用前面给的字块、调色板；和上一张一样的不再给图
+  const out = {};
+  for (const t of tracks) {
+    const st = { objs: new Map(), pals: new Map() };
+    const list = [];
+    let last = '';
+    for (const e of want.filter(x => x.t === t).sort((a, b) => a.i - b.i)) {
+      const raw = got.get(t.num + ':' + e.i);
+      if (!raw) { list.push({ i: e.i, t: e.ms, k: 0 }); continue; }
+      let r;
+      try { r = pgsRender(pgsParse(raw), st); } catch { r = { missing: true }; }
+      if (r.clear) { list.push({ i: e.i, t: e.ms, k: 0 }); last = ''; continue; }
+      if (r.missing) { list.push({ i: e.i, t: e.ms, k: 2 }); continue; }
+      const png = hlsB64(await pgsPng(r.ink, r.w, r.h));
+      if (png === last) { list.push({ i: e.i, t: e.ms, k: 2 }); continue; }
+      last = png;
+      list.push({ i: e.i, t: e.ms, k: 1, png });
+    }
+    out[t.num] = list;
+  }
+  return { upto, tracks: out };
+}
+async function hlsPgs(cx, idx, url, request) {
+  const tracks = idx.pgs || [];
+  const ok = (o, st = 200) => new Response(JSON.stringify(o), { status: st, headers: hlsHeaders('application/json; charset=utf-8', 'no-store') });
+  const num = parseInt(url.searchParams.get('track') || '', 10);
+  const t = num ? tracks.find(x => x.num === num) : null;
+  if (num && !t) return ok({ error: '没有这条图形字幕轨' }, 404);
+  if (request.method === 'POST') {
+    if (!t) return ok({ error: '要带 track' }, 400);
+    const key = await pgsKey(cx, t.num);
+    if (await pgsLoad(cx.env, key).catch(() => null)) return ok({ ok: 1, kept: 1 });     // 先到先得
+    const raw = await request.text().catch(() => '');
+    if (raw.length > 1_500_000) return ok({ error: '太大了' }, 413);
+    let b = null;
+    try { b = JSON.parse(raw); } catch {}
+    const lines = b && Array.isArray(b.lines) ? b.lines.map(pgsClean) : null;
+    if (!lines) return ok({ error: '请求体不对' }, 400);
+    if (lines.length !== t.cues.length) return ok({ error: `条数不对（要 ${t.cues.length} 条，给了 ${lines.length} 条）` }, 400);
+    if (!lines.some(Boolean)) return ok({ error: '一句字都没有' }, 422);
+    await pgsSave(cx.env, key, { v: 1, at: Date.now(), num: t.num, name: t.name, lines });
+    return ok({ ok: 1, n: lines.filter(Boolean).length });
+  }
+  const want = String(url.searchParams.get('tracks') || '').split(',').map(x => parseInt(x, 10)).filter(Boolean);
+  if (!t && !want.length) {
+    const recs = await Promise.all(tracks.map(async x => pgsLoad(cx.env, await pgsKey(cx, x.num)).catch(() => null)));
+    return ok({ v: 1, dur: Math.round((idx.dur || 0) * 1000), tracks: tracks.map((x, i) => {
+      const lang = pgsLang(x, recs[i]);
+      return { num: x.num, name: x.name, lang, label: pgsLabel(x, lang), forced: x.forced, n: x.cues.length, have: recs[i] ? 1 : 0 };
+    }) });
+  }
+  const sel = tracks.filter(x => want.includes(x.num));
+  if (!sel.length) return ok({ error: '没有这些图形字幕轨' }, 404);
+  const t0 = Math.max(0, parseInt(url.searchParams.get('t0') || '0', 10) || 0);
+  const t1 = Math.max(t0 + 1, Math.min(t0 + 600_000, parseInt(url.searchParams.get('t1') || '', 10) || t0 + 60_000));
+  // 同一个文件、同几条轨、同一段：结果是定的，边缘缓存一天（重试、换台设备都不用再读 Dropbox）
+  const ck = new Request(`${PGS_CACHE}w1/${idx.idh}/${sel.map(x => x.num).join(',')}/${t0}/${t1}`);
+  const hit = await caches.default.match(ck).catch(() => null);
+  if (hit) return new Response(hit.body, { headers: hlsHeaders('application/json; charset=utf-8', 'no-store') });
+  const r = await pgsReadWindow(cx, idx, sel, t0, t1);
+  const body = JSON.stringify({ t0, upto: r.upto, tracks: r.tracks });
+  cx.ctx?.waitUntil?.(caches.default.put(ck, new Response(body, { headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=86400' } })).catch(() => {}));
+  return new Response(body, { headers: hlsHeaders('application/json; charset=utf-8', 'no-store') });
+}
+
 async function hlsVttResponse(key, ctx, make) {
   const ck = new Request(`${HLS_SUB_CACHE}${key}`);
   const hit = await caches.default.match(ck).catch(() => null);
@@ -13536,7 +13887,8 @@ async function handleHls(url, request, env, ctx) {
   let dv = ['auto', 'dvh1', 'off'].includes(env.HLS_DV_MODE) ? env.HLS_DV_MODE : 'auto';
   // v25.9：倒影光的关键帧（hlsStill）和主列表同一层：同一个签名、同一个 dv 参数 → 同一份索引、同一套分段缓存键
   const isStill = rest[0] === 'still.mp4';
-  const isRoot = rest[0] === 'master.m3u8' || rest[0] === 'info.json' || isStill;
+  const isPgs = rest[0] === 'pgs.json';                    // v25.15：图形字幕的原始数据 / 认出来的字
+  const isRoot = rest[0] === 'master.m3u8' || rest[0] === 'info.json' || isStill || isPgs;
   if (isRoot) {
     const q = url.searchParams.get('dv');
     if (['auto', 'dvh1', 'off'].includes(q)) dv = q;
@@ -13545,7 +13897,7 @@ async function handleHls(url, request, env, ctx) {
     if (['dvh1', 'off'].includes(flag)) dv = flag;
   }
   // v25.8：同目录字幕的目录列表与建索引并行，主列表 / info.json 最多等它 3 秒（列表在后台照样列完、进缓存）
-  const xsP = isRoot && !isStill ? hlsSidecarSubs(filePath, env, ctx).catch(() => []) : null;
+  const xsP = isRoot && !isStill && !isPgs ? hlsSidecarSubs(filePath, env, ctx).catch(() => []) : null;
   let idx;
   try { idx = await hlsIndexFor(cx, { dv, segSec: hlsSegTarget(env) }); }
   catch (e) {
@@ -13555,6 +13907,7 @@ async function handleHls(url, request, env, ctx) {
   }
 
   if (isStill) return hlsStill(cx, idx, parseFloat(url.searchParams.get('t') || ''), request);
+  if (isPgs) return hlsPgs(cx, idx, url, request);
   if (isRoot) {
     const xs = await hlsWithin(xsP, HLS_XS_WAIT_MS, []);
     if (rest[0] === 'info.json') {
@@ -13567,9 +13920,11 @@ async function handleHls(url, request, env, ctx) {
     // 把第 0 段取进缓存，它来了等一下就从缓存出（只是预取：不跟车、不共享流）
     if (hlsCacheOn(cx)) hlsFlight(cx, idx, 0);
     // 在线字幕：详情页打开时多半已经查好了；还在查就最多等 OS_WAIT_MS
-    const os = osOn(env) ? await Promise.race([hlsOnline(cx, idx, xs, OS_WAIT_MS).catch(() => null),
-      new Promise(r => setTimeout(() => r(null), OS_WAIT_MS + 800))]) : null;
-    return hlsOut(hlsMaster(idx, xs, env, os), HLS_M3U8, 'no-store');
+    const [os, pg] = await Promise.all([
+      osOn(env) ? Promise.race([hlsOnline(cx, idx, xs, OS_WAIT_MS).catch(() => null),
+        new Promise(r => setTimeout(() => r(null), OS_WAIT_MS + 800))]) : null,
+      pgsReady(cx, idx).catch(() => [])]);                 // v25.15：认好字的图形字幕轨
+    return hlsOut(hlsMaster(idx, xs, env, os, pg), HLS_M3U8, 'no-store');
   }
   // 文件被替换 / 引擎升级 → 旧播放列表作废，让播放页重新取主列表
   if (rest[0] !== idx.idh) return hlsFail(410, 'playlist expired');
@@ -13644,6 +13999,22 @@ async function handleHls(url, request, env, ctx) {
         if (r) return r;
       } catch (e) { console.error('hls sidecar:', e && e.message); }
       return emptyVtt();
+    }
+  }
+  // v25.15：图形字幕认出来的字（g<轨号>）。还没认好 / 记录不在：回空 VTT（不 404，播放器不会停）
+  if ((m = /^g(\d+)(\.m3u8)?$/.exec(name))) {
+    const t = (idx.pgs || []).find(x => x.num === +m[1]);
+    if (!t) return hlsFail(404, 'no such subtitle track');
+    if (m[2]) return hlsOut(hlsMediaPl(idx, null, k => `g${t.num}/${k}.vtt`, target), HLS_M3U8);
+    if (seg && seg[2] === 'vtt' && +seg[1] < idx.segs.length) {
+      const k = +seg[1];
+      const rec = await pgsLoad(env, await pgsKey(cx, t.num)).catch(() => null);
+      if (!rec) return hlsOut(hlsVtt([]), 'text/vtt; charset=utf-8', 'no-store');
+      return await hlsVttResponse(`g${SUB_CLEAN_V}/${idx.idh}/${t.num}/${rec.at}/${k}`, ctx, async () => {
+        const [T1, T2] = hlsSegWindow(idx, k);
+        const all = await subMemo(`g|${idx.idh}|${t.num}|${rec.at}`, () => pgsCues(idx, t, rec));
+        return hlsVtt(all.filter(c => c.s < T2 && c.e > T1), idx.dur, { cleaned: true });
+      });
     }
   }
   // OpenSubtitles 找来的那一条。记录不在（极少见：别的机房、缓存被挤掉）回空 VTT 而不是 404 ——
