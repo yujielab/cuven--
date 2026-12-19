@@ -1,6 +1,14 @@
 /**
  * Cuven 请求添加 Worker（tj.cuven.us）v3.2
  *
+ * v3.3.3：批量收尾、PikPak 人机验证时不再把并行路数占满（线上：批量 #21 只剩 1 个 33 GB 的文件 0.1 MB/s，22 部等着开下一批）
+ *   · 这一批的作业列完了（传完过一个文件，或者作业开了 5 分钟以上）就按「还剩几个文件」算它占几路；以前要传完过一个才信，
+ *     重开的作业只剩一两个大文件时一直按 8 路算，下一批接不上
+ *   · 拖尾：作业里只剩 2 个以内的文件、按这会儿的速度还要 6 小时以上，连着 30 分钟都这样 → 停掉作业，这一批照常核对：
+ *     传完的成员先上线，没传完的单个补传（不再挡着同一批的其他成员和下一批）
+ *   · PikPak 要人机验证时，要走原生接口的补传：上一次被拦以后 30 分钟内都不开，之后一次只放一部去试，过了才放其他的
+ *     （以前 6 部一起开，每部卡 15 分钟才报错，两部文件夹就占掉 8 路）
+ *
  * v3.3.1：从 PikPak 下载被它的风控拦了（captcha_invalid、unauthenticated / please re-login）：记下 state.pkVerify（控制台告诉你
  *   用这个账号在 PikPak 的 App / 网页登录一次过验证），这一条 30 分钟后再试、不算出错次数（以前三次就判失败，再被当成「授权失效」）；
  *   原生接口下载成功一次就清掉
@@ -344,7 +352,7 @@
  * 控制面板接口（x-admin-key: ADMIN_KEY）：/admin/api/state · cfg · pk · links · req · add · tick
  */
 
-const VER = 'tj 3.3.2';
+const VER = 'tj 3.3.3';
 const MIN = 60000, HOUR = 3600000, DAY = 86400000;
 const LIMIT = {
   userActive: 50,         // 一个用户同时进行中的请求（2.6：请求中心一次能提交 50 部）
@@ -428,6 +436,12 @@ const LIMIT = {
   relayFree: 8,           // 一批收尾时空出这么多路以上，下一批接着开（接力）
   maxRuns: 2,             // 同时在 copy 的批量最多几批
   dirCost: 4,             // 单个传输一个文件夹占几路（传输 914 起目录收 transfers；老版本也按 4 算，偏保守）
+  /* 3.3.3 */
+  listSettle: 5 * MIN,    // 批量作业开了这么久 = 列完了（rclone 一边列一边排队，列完以前 totalTransfers 偏小；开批前传输已经试列过一遍，列得很快）
+  tailFiles: 2,           // 拖尾：作业里只剩这么多个以内的文件
+  tailEta: 6 * HOUR,      // 拖尾：按这会儿的速度还要这么久以上
+  tailWait: 30 * MIN,     // 拖尾：连着这么久都这样才拆
+  pkProbeGap: 30 * MIN,   // PikPak 要人机验证：上一次被拦以后这么久内，走原生接口的补传都不开
   /* 3.2 多个 Dropbox */
   spaceEvery: 10 * MIN,   // 多久问一次各 Dropbox 剩多少（/api/link/about）
   spaceMargin: 20 * 1073741824,   // 挑目标时多留这么多（另外再乘 1.1）
@@ -1300,11 +1314,23 @@ const xfOf = (c, b) => clamp(b.d.xf || b.d.xfers || budgetOf(c.cfg), 1, 16);
 const liveFresh = (b, t) => !!(b.d.live && t - (Number(b.d.live.at) || 0) < LIMIT.liveFresh);
 /** 在占着 VPS 的批量：在 copy、有作业（或者 910 说在传、作业号还没接上） */
 const holdsVps = (b) => b.stage === 'copy' && !b.ended && !!(b.d.job || b.d.running);
+/** 3.3.3：这一批的作业列完了没有（rclone 一边列一边排队，列完以前 totalTransfers 偏小）：传完过一个文件，或者作业开了 listSettle 以上。
+    以前只认「传完过一个」：重开的作业只剩一两个大文件时一直不认，按 xf（8 路）算它占着，下一批接不上 */
+const listed = (b, l, t) => Number(l.done) >= 1 || (Number(b.d.jobAt) > 0 && t - Number(b.d.jobAt) >= LIMIT.listSettle);
 /** 这一批现在占几路 */
 function inflight(c, b, t){
   const xf = xfOf(c, b), l = b.d.live;
-  if (liveFresh(b, t) && Number(l.files) > 0 && Number(l.done) >= 1) return clamp(l.files - l.done, 0, xf);
+  if (liveFresh(b, t) && Number(l.files) > 0 && listed(b, l, t)) return clamp(l.files - l.done, 0, xf);
   return xf;
+}
+/** 3.3.3 拖尾：作业列完了、只剩 tailFiles 个以内的文件、按这会儿的速度还要 tailEta 以上，而且这一批不只这几部（拆出去才有用） */
+function tailSlow(b, l, t){
+  if (!(Number(l.files) > 0) || !listed(b, l, t)) return 0;
+  const left = l.files - l.done;
+  if (left < 1 || left > LIMIT.tailFiles || (b.items || []).length <= left) return 0;
+  const rem = Math.max(0, (Number(l.total) || 0) - (Number(l.bytes) || 0));
+  const secs = rem / Math.max(Number(l.speed) || 0, 1);
+  return secs * 1000 > LIMIT.tailEta ? secs : 0;
 }
 /* ── 3.3 多个 Dropbox（传输 915 起 ping 的 caps 有 'dst'、dsts 主目标在第一个；copy / batch-copy / verify / batch-verify / exists 收 dst；917 起有 drop）──
    用户 2026-12-19：「允许设置多个 dropbox 以提供更多空间」「仅传输」；「剧集应该跟随文件夹，容量不足的时候应该整组切换到另外一个 dropbox，
@@ -1327,6 +1353,17 @@ const SPACE_ERR = /insufficient_space|insufficient space|over_quota|storage quot
 /* 3.3.1：从 PikPak 下载被它的风控拦了（rclone 原生 pikpak：captcha_invalid、unauthenticated / please re-login）——
    机器自己过不了人机验证；重登只会更像机器人。等你用这个账号在 PikPak 的 App / 网页登录一次过验证 */
 const PK_VERIFY = /captcha_invalid|captcha_required|verification code is invalid|unauthenticated|please re-?login/i;
+/** 3.3.3：走原生接口的补传现在能不能开。pk:verify 记着（被拦过、还没有成功过）：被拦以后 pkProbeGap 内都不开；
+    之后已经有一部走原生接口在传（在试）就等着，没有就放这一部去试。回不能开的原因（空 = 能开） */
+async function pkHold(c, t){
+  if (c.memo.pkv === undefined) c.memo.pkv = await kvGet(c.env, 'pk:verify').catch(() => null);
+  const v = c.memo.pkv;
+  if (!(v && v.at)) return '';
+  const wait = Number(v.at) + LIMIT.pkProbeGap - t;
+  if (wait > 0) return 'PikPak 要人机验证：' + Math.ceil(wait / MIN) + ' 分钟后先让一部去试，过了再传这一部';
+  if (c.slots && c.slots.native > 0) return 'PikPak 要人机验证：正在让另一部去试，过了再传这一部';
+  return '';
+}
 async function spaceOf(c){
   if (c.memo.space !== undefined) return c.memo.space;
   let v = await kvGet(c.env, 'tf:space').catch(() => null);
@@ -2089,6 +2126,11 @@ async function stCopy(c, r){
   /* 3.3：在传的单个作业，同一部剧整组换了目标：停掉，整个文件夹传到新的（下一轮开） */
   if (r.d.job && r.d.dst){ const was = r.d.dst; await followGroup(c, r); if (r.d.dst !== was) return; }
   if (!r.d.job){
+    /* 3.3.3：PikPak 要人机验证时，走原生接口的补传：上一次被拦以后 30 分钟内都不开，之后一次只放一部去试（过了就都放） */
+    if (r.d.fromPk){
+      const hold = await pkHold(c, t);
+      if (hold){ r.d.wait = 'pkverify'; r.note = hold; r.next = t + 5 * MIN; return; }
+    }
     if (!slotFree(c, 'vps', costOf(r))){
       r.d.wait = 'vps';
       const full = c.slots.vps.used >= c.slots.vps.max;
@@ -2163,7 +2205,8 @@ async function stCopy(c, r){
   if (!s.success){
     /* 3.3.1：PikPak 要人机验证：记下（state.pkVerify，控制台据此告诉你怎么办），30 分钟后再试，不算出错次数 */
     if (PK_VERIFY.test(String(s.error || ''))){
-      await kvPut(c.env, 'pk:verify', { at: t, err: String(s.error || '').slice(0, 200), rid: r.id }).catch(() => {});
+      c.memo.pkv = { at: t, err: String(s.error || '').slice(0, 200), rid: r.id };
+      await kvPut(c.env, 'pk:verify', c.memo.pkv).catch(() => {});
       await clog(c, r.id, '传输出错：' + String(s.error || '').slice(0, 160) + '（PikPak 要人机验证，30 分钟后再试，不算出错次数）');
       r.d.wait = 'pkverify';
       r.note = 'PikPak 要人机验证：用这个 PikPak 账号在 App 或网页上登录一次过验证；30 分钟后自己再试';
@@ -2187,7 +2230,7 @@ async function stCopy(c, r){
   }
   r.pct = 1;
   /* 3.3.1：从 PikPak 原生接口下载成功了 = 验证过了：清掉记号（控制台的告警跟着收） */
-  if (r.d.fromPk) await kvPut(c.env, 'pk:verify', null).catch(() => {});
+  if (r.d.fromPk){ c.memo.pkv = null; await kvPut(c.env, 'pk:verify', null).catch(() => {}); }
   go(r, 'verify');
   r.next = now() + LIMIT.verifySettle;          // 两边的目录列表刷新一下再核对
 }
@@ -2506,13 +2549,13 @@ function schedule(rows){
 }
 async function loadSlots(c){
   const rows = (await (await db(c.env)).prepare("SELECT stage, data FROM tj_req WHERE stage IN ('download', 'copy')").all()).results || [];
-  let pk = 0, vps = 0, cost = 0;
+  let pk = 0, vps = 0, cost = 0, native = 0;
   for (const x of rows){
     if (x.stage === 'download'){ pk++; continue; }
-    try { const dd = JSON.parse(x.data || '{}') || {}; if (dd.job){ vps++; cost += costOf({ d: dd }); } } catch {}
+    try { const dd = JSON.parse(x.data || '{}') || {}; if (dd.job){ vps++; cost += costOf({ d: dd }); if (dd.fromPk) native++; } } catch {}
   }
   /* batch = 正在传的那一批（2.6，batchStep 填）：它一个作业占着 VPS。vpsCost（3.1）= 在跑的单个传输一共占几路（共用并行预算） */
-  c.slots = { pk: { used: pk, max: c.cfg.pkSlots || CFG_DEF.pkSlots }, vps: { used: vps, max: c.cfg.vpsSlots || CFG_DEF.vpsSlots }, batch: 0, vpsCost: cost };
+  c.slots = { pk: { used: pk, max: c.cfg.pkSlots || CFG_DEF.pkSlots }, vps: { used: vps, max: c.cfg.vpsSlots || CFG_DEF.vpsSlots }, batch: 0, vpsCost: cost, native };
   return c.slots;
 }
 /** 这一轮要问的东西先一次问完：批量的核对和删除（2.6）、rclone 作业（传输 / 改名）、发行检查、片库收录、新请求查重。
@@ -2981,6 +3024,21 @@ async function batchStepOne(c, b){
       return saveBatch(c, b);
     }
     b.d.live = { ...live, at: t };
+    if (!b.d.jobAt) b.d.jobAt = t;                     // 3.3.3 以前开的作业：从第一次问到进度算起
+    /* 3.3.3 拖尾：只剩一两个文件、慢到还要 6 小时以上，连着 30 分钟 → 停掉作业，这一批照常核对：传完的先上线，没传完的单个补传
+       （线上：33 GB 的 REMUX 0.1 MB/s 要传 4 天，同一批另外 9 部一直停在 87%，下一批也开不了） */
+    const slow = tailSlow(b, live, t);
+    if (slow){
+      b.d.slowAt = b.d.slowAt || t;
+      if (t - b.d.slowAt >= LIMIT.tailWait){
+        const left = live.files - live.done;
+        await stopJob(c, b.d.job);
+        delete b.d.slowAt;
+        await clog(c, 0, '批量 #' + b.id + ' 只剩 ' + left + ' 个文件在传，' + (live.speed / 1048576).toFixed(1) + ' MB/s 还要约 ' + Math.round(slow / 3600) +
+          ' 小时：停掉作业，这一批先核对，传完的先上线，没传完的单个补传');
+        return batchDone(c, b, { finished: true, success: false, error: '最后 ' + left + ' 个文件传得太慢，单个补传' });
+      }
+    } else delete b.d.slowAt;
     const p = b.d.pmax = Math.max(b.d.pmax || 0, batchPct(b, live));      // 只往前走（2.7，见 batchShown）
     await saveBatch(c, b);
     /* 成员的进度一条 SQL 一起改：往前走了 0.5% 以上才改（2.7：只往前，重开以后不往回跳）；
@@ -3054,6 +3112,7 @@ async function batchLaunch(c, b){
   /* 接上的是同一个作业：字节数接着算（看门狗不重新计时）；新开的作业从 0 算起 */
   if (!j.reused || !b.d.cbAt){ b.d.cb = 0; b.d.cbAt = t; }
   b.d.job = j.jobid; b.d.started = b.d.started || t; b.d.xfers = xfers; b.d.xf = xfers; b.d.checkers = checkers;
+  if (!j.reused || !b.d.jobAt) b.d.jobAt = t;        // 3.3.3：这个作业什么时候开的（列完没有按它算）
   delete b.d.err; delete b.d.errSince; delete b.d.running;
   if (j.total != null && !(b.d.total > 0)) b.d.total = Number(j.total) || 0;
   if (j.files != null && !(b.d.files > 0)) b.d.files = Number(j.files) || 0;
@@ -3247,7 +3306,7 @@ function relayCheck(c){
   if (stale) return { ...old, b: stale, why: '批量 #' + stale.id + ' 在传，传完再开下一批' };
   const g = budget(c);
   const left = runs.map(b => inflight(c, b, t)).reduce((a, x) => a + x, 0);
-  const known = runs.every(b => Number(b.d.live.files) > 0 && Number(b.d.live.done) >= 1);
+  const known = runs.every(b => Number(b.d.live.files) > 0 && listed(b, b.d.live, t));
   if (g.free < Math.min(LIMIT.relayFree, g.B)){
     return known ? { ...old, why: '批量 #' + first.id + ' 在传（还有 ' + left + ' 个文件在传，空出 ' + g.free + ' 路，要 ' + Math.min(LIMIT.relayFree, g.B) + ' 路才接着开下一批）' } : old;
   }
@@ -3382,6 +3441,7 @@ async function tickRun(env, cfg, t){
       const from = r.stage;
       const held = { pk: from === 'download', vps: from === 'copy' && !!r.d.job };
       const heldCost = held.vps ? costOf(r) : 0;          // 推进前就算好：推进里 forget() 会删掉 kind，之后再算会把文件当成文件夹（3.1.2 审查）
+      const heldNative = held.vps && !!r.d.fromPk;
       const sig = appSig(r);
       await advance(c, r);
       r.touch = appSig(r) !== sig;                     // App 看到的变了才动 updated（2.7，见 saveStmt）
@@ -3389,6 +3449,7 @@ async function tickRun(env, cfg, t){
       c.slots.pk.used += (r.stage === 'download' ? 1 : 0) - (held.pk ? 1 : 0);
       c.slots.vps.used += (r.stage === 'copy' && r.d.job ? 1 : 0) - (held.vps ? 1 : 0);
       c.slots.vpsCost += (r.stage === 'copy' && r.d.job ? costOf(r) : 0) - heldCost;
+      c.slots.native = (c.slots.native || 0) + (r.stage === 'copy' && r.d.job && r.d.fromPk ? 1 : 0) - (heldNative ? 1 : 0);
       if (r.stage !== from) clog(c, r.id, STAGE_TEXT[from] + ' → ' + STAGE_TEXT[r.stage]);
       c.pending.push(r);
       out.steps.push({ id: r.id, from, to: r.stage, note: r.note });
