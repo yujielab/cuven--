@@ -1399,6 +1399,8 @@ final class WatchChromeButton {
     private var button: UIButton?
     private let dot = UIView()
     private var look: Look?
+    /// 按钮本身（立方体那边找系统控件时跳过它，不然两个一起往右跑）
+    var view: UIView? { button }
 
     func install(in vc: UIViewController) {
         root = vc.view

@@ -140,6 +140,8 @@ final class ParallaxFeatureTip {
 
     private let model = ParallaxTipModel()
     private var host: UIHostingController<ParallaxTipBubble>?
+    /// 气泡那一层（找系统控件时跳过）
+    var view: UIView? { host?.view }
     private var neverAgain = UserDefaults.standard.bool(forKey: ParallaxFeatureTip.neverKey)
     /// 这一次播放（这一集）：换了就重新提示
     private weak var playback: AVPlayerItem?

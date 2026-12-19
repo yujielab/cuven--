@@ -97,6 +97,7 @@ final class CuvenPlayerViewController: AVPlayerViewController {
         parallax.install(in: self)
         watchButton.install(in: self)
         parallax.companion = { [weak self] slot, visibility in self?.watchButton.place(slot, visibility: visibility) }
+        parallax.companionView = { [weak self] in self?.watchButton.view }
         if let overlay = contentOverlayView {
             interpolation.install(in: overlay)
             diagnosticsHUD.install(in: overlay)

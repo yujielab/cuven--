@@ -1476,6 +1476,10 @@ final class ParallaxPlayerHost {
     /// 立方体按钮右边那一格（和它一样高、同一行），和系统控件一起显示 / 淡出的程度（0…1）：「一起看」按钮放这里（WatchChromeButton）。
     /// nil = 这会儿没有那一格（视差开着、系统控件没找到）
     var companion: ((CGRect?, CGFloat) -> Void)?
+    /// 那一格里放的按钮本身：找系统那一组控件时跳过它。不跳的话它会被当成系统按钮（左上半边、最靠右），
+    /// 立方体贴到它右边、它又贴到立方体右边，一帧一帧往右跑出屏幕，每次重找又闪回来
+    /// （用户 2026-12-19「一起看时 3D 和打开聊天按钮会向右漂移闪现消失」）
+    var companionView: (() -> UIView?)?
     private(set) var active = false
 
     func install(in vc: AVPlayerViewController) {
@@ -1510,7 +1514,8 @@ final class ParallaxPlayerHost {
         }
         if anchor?.window == nil || now - lastScan > 1 {
             lastScan = now
-            let skip: [UIView] = [b, host?.view].compactMap { $0 }
+            // 自己加的都跳过：立方体、视差那一页、提示气泡、旁边的「一起看」
+            let skip: [UIView] = [b, host?.view, tip.view, companionView?()].compactMap { $0 }
             if let a = PlayerChromeAnchor.find(in: root, excluding: skip) {
                 anchor = a
                 anchorFoundOnce = true
