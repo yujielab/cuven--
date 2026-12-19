@@ -242,6 +242,53 @@ final class APIClient: @unchecked Sendable {
         if r?.subs?.contains(where: { $0.online == true }) == true { SubsReady.mark(path) }
     }
 
+    // MARK: 片子自带的图形字幕转文字（Stream v25.15 的 /hls/<签名>/pgs.json，见 PGSText）
+
+    struct PGSList: Decodable, Sendable {
+        struct Track: Decodable, Sendable {
+            var num: Int
+            var lang: String?
+            var n: Int
+            var have: Int?
+        }
+        /// 片长（毫秒）
+        var dur: Int?
+        var tracks: [Track]?
+    }
+
+    struct PGSWindow: Decodable, Sendable {
+        struct Event: Decodable, Sendable {
+            var i: Int
+            /// 0 = 这一刻没有字，1 = 有字（png），2 = 和上一句一样
+            var k: Int
+            var png: String?
+        }
+        /// 下次从哪一刻（毫秒）接着要
+        var upto: Int?
+        var tracks: [String: [Event]]?
+    }
+
+    /// hls：主列表所在的那一层（「/hls/<签名>/」）
+    func pgsList(hls: String) async throws -> PGSList {
+        try await get(hls + "pgs.json", [], timeout: 30, fresh: true)
+    }
+
+    func pgsWindow(hls: String, tracks: [Int], t0: Int, t1: Int) async throws -> PGSWindow {
+        try await get(hls + "pgs.json", [("tracks", tracks.map(String.init).joined(separator: ",")),
+                                          ("t0", String(t0)), ("t1", String(t1))], timeout: 90, fresh: true)
+    }
+
+    private struct PGSLines: Encodable, Sendable { let lines: [String] }
+
+    func pgsPost(hls: String, track: Int, lines: [String]) async throws {
+        var req = URLRequest(url: url(hls + "pgs.json", [("track", String(track))]), timeoutInterval: 60)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONEncoder().encode(PGSLines(lines: lines))
+        let (data, resp) = try await load(req)
+        try check(resp, data)
+    }
+
     /// 在线字幕服务的状态（账户页「播放」里「在线字幕」那一行）。fresh：点了那一行重新检测（后端 1 分钟内最多真问一次 OpenSubtitles）
     func subsStatus(fresh: Bool) async throws -> SubsServiceStatus {
         try await get("/api/subs/status", fresh ? [("fresh", "1")] : [], timeout: 20, fresh: true)

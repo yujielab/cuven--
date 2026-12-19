@@ -126,6 +126,8 @@ struct MovieDetailView: View {
         .task(id: video.path) {
             guard !DemoData.enabled else { return }
             await APIClient.shared.warmSubs(path: video.path)
+            // 片子自带的图形字幕（蓝光 PGS）：后台认成文字传上去，所有设备的字幕菜单里都有（PGSText）
+            PGSText.kick(path: video.path)
         }
         .task(id: video.path) {
             // 画面和字标只定一次（用户要求：不先出一张、过一会儿又跳成另一张）：
