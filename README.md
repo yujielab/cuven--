@@ -127,6 +127,15 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 | iPad | 按窗口宽度分档（`DSMetrics.Tier`），网格、卡宽、头图高度跟着档走；宽窗口里请求中心左右两栏、详情页「简介」和「影片详细信息」并排；触控板指针悬停、ProMotion 120 帧、HDR 字标。多窗口没开：全 App 只有一个播放器 |
 | iPhone Duo | 按 Apple 的 [Designing for iPhone Duo](https://developer.apple.com/design/human-interface-guidelines/designing-for-iphone-duo)：内容只按安全区和尺寸类别排版，不认机型；所有页面全屏，横排一直铺到侧边那一列底下，字和按钮留在安全区里。展开以后是 tvOS 的样子：同一套部件按可用宽度长大。用 Xcode 26 编的包在 Duo 上只能待在状态栏那一列左边，所以 IPA 在 Xcode 27 上打 |
 
+### 后台锁定所有人的 App（`Core/MaintenanceLock.swift`，build 886 起）
+
+用户：「允许后台锁定所有人的App 显示 Cuven Max正在进行内部数据迁移 请等待片刻」。security.cuven.us「片库」页锁定以后：
+
+- App 开着时每分钟问一次 `GET security.cuven.us/v1/app/status`（锁着时 15 秒一次，回到前台马上问），回 `{ lock: { title, message, at } | null }`。
+- 锁着就在最上层另开一个整屏窗口盖住（播放器、弹出来的页面都盖住），正在放的停下，键盘收起；解了自己淡出，App 接着用。
+- 底图是用户给的那张（黑底上糊开的 Cuven max，`Assets.xcassets/MigrationBackdrop`），慢慢呼吸；中间是后台填的标题和说明（默认「Cuven Max 正在进行内部数据迁移」「请等待片刻」）。
+- 上一次的结果记在本机（6 小时内有效）：锁着时重开 App 一出来就盖上。控制台里放行的账户（App 带登录令牌问）照常能用。
+
 ### 播放稳定性（`Core/Player.swift`）
 
 - **出错先分类**：网络 / HTTP 的错自动恢复，不动兼容档位。格式的错，起播前先一档档往上试兼容，再换同一部规格更低的版本。

@@ -186,6 +186,9 @@ final class CuvenPlayerViewController: AVPlayerViewController {
 @MainActor
 final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     static let shared = PlayerCoordinator()
+
+    /// 后台锁定了所有人的 App（MaintenanceLock，数据迁移时）：正在放的先停下——等待屏盖在播放器上面，声音不能还在放
+    func pauseForMaintenance() { player?.pause() }
     /// 账户与设置里的「自动播放下一集」
     nonisolated static let autoplayKey = "autoplay_next"
     private var autoplayNext: Bool { UserDefaults.standard.object(forKey: Self.autoplayKey) as? Bool ?? true }

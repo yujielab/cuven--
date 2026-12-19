@@ -35,6 +35,8 @@ struct CuvenApp: App {
         FeedbackCenter.shared.start()
         // 主线程卡顿记录（Release 包里也开；记进晃动报告）
         StallWatch.shared.start()
+        // 后台「锁定所有人的 App」（数据迁移时）：开着时定时问一下，锁着就整屏盖住
+        MaintenanceLock.shared.start()
         let first = WelcomePeelGate.showsAtLaunch(acc)
         _peel = State(initialValue: first)
         _peelBlur = State(initialValue: first)
