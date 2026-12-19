@@ -1853,7 +1853,8 @@ final class AppModel {
         return out.prefix(limit).map(\.entry)
     }
 
-    /// 四个大类之一：电影和剧集都算。动画、动作、喜剧按类型认，新的年份在前、同一年按入库时间；严苛品质区见 premiumEntries
+    /// 四个大类之一：电影和剧集都算。动画、动作、喜剧按主分类认（一部片只进一个区，HomeCategory.primary），
+    /// 新的年份在前、同一年按入库时间；严苛品质区见 premiumEntries
     func categoryEntries(_ c: HomeCategory, limit: Int = .max) -> [HomeEntry] {
         if c == .premium { return premiumEntries(limit: limit) }
         return memoized("cat-\(c.rawValue)-\(limit)") { computeCategoryEntries(c, limit: limit) }
@@ -1861,9 +1862,9 @@ final class AppModel {
 
     private func computeCategoryEntries(_ c: HomeCategory, limit: Int) -> [HomeEntry] {
         var out: [(year: Int, key: String, entry: HomeEntry)] = []
-        for v in movies where c.matches(meta(v)?.genres) { out.append((year(v) ?? 0, v.addedKey, .movie(v))) }
-        // 同一部剧只出一张卡（用户反馈重复影片）
-        let shows = uniqueShows(series.filter { seriesCardReady($0) && c.matches(seriesMetas[$0.path]?.genres) })
+        for v in movies where HomeCategory.primary(meta(v)?.genres) == c { out.append((year(v) ?? 0, v.addedKey, .movie(v))) }
+        // 同一部剧只出一张卡（用户反馈重复影片）；也只进它的主分类那一个区
+        let shows = uniqueShows(series.filter { seriesCardReady($0) && HomeCategory.primary(seriesMetas[$0.path]?.genres) == c })
         for s in shows { out.append((Int(s.year ?? "") ?? 0, s.added ?? "", .series(s))) }
         out.sort { $0.year != $1.year ? $0.year > $1.year : $0.key > $1.key }
         return out.prefix(limit).map(\.entry)

@@ -66,9 +66,23 @@ final class ColorAnalysisEngine {
 
     private var needsClear = true
 
+    /// An HDR / Dolby Vision frame straight from the decoder: `frame` is its 10-bit luma plane, this the chroma plane and
+    /// how to read them (0 PQ, 1 HLG, 2 Dolby Vision 5 IPT) — see cuven_sampleVideoHDR
+    struct HDRPlanes {
+        let chroma: any MTLTexture
+        let kind: UInt32
+        /// The colour transform learned against the system's own decode (rows · (sRGB, 1)); identity until then
+        var transform: [SIMD4<Float>] = [SIMD4(1, 0, 0, 0), SIMD4(0, 1, 0, 0), SIMD4(0, 0, 1, 0)]
+        /// Dolby Vision 5's chroma fix (P offset, T offset, scale)
+        var fix = SIMD3<Float>(0, 0, 1)
+        /// Where the 10 bits sit (1 high, 64 low)
+        var valueScale: Float = 1
+    }
+
     /// Encode the whole analysis for one video frame
-    func encode(frame: any MTLTexture, into commandBuffer: any MTLCommandBuffer, uniforms: GPUFrameUniforms) {
-        guard let sample = shaders.sampleVideo, let analyze = shaders.analyzeScene, let temporal = shaders.temporalBlend,
+    func encode(frame: any MTLTexture, hdr: HDRPlanes? = nil, into commandBuffer: any MTLCommandBuffer, uniforms: GPUFrameUniforms) {
+        guard let sample = hdr == nil ? shaders.sampleVideo : shaders.sampleVideoHDR,
+              let analyze = shaders.analyzeScene, let temporal = shaders.temporalBlend,
               let blur = shaders.gaussianBlur, let select = shaders.selectLights,
               let raw, let scratch = blurScratch, let near, let far, smoothed.count == 2 else { return }
         if needsClear { clearMaps(commandBuffer) }
@@ -78,10 +92,19 @@ final class ColorAnalysisEngine {
         var u = uniforms
         let mapGrid = MTLSize(width: GPULayout.lightmapWidth, height: GPULayout.lightmapHeight, depth: 1)
 
-        // 1. video → raw light map
+        // 1. video → raw light map (HDR: the decoder's planes, converted to linear light per tap)
         encoder.setComputePipelineState(sample)
         encoder.setTexture(frame, index: 0)
-        encoder.setTexture(raw, index: 1)
+        if let hdr {
+            encoder.setTexture(hdr.chroma, index: 1)
+            encoder.setTexture(raw, index: 2)
+            var params = hdr.transform.count == 3 ? hdr.transform : [SIMD4(1, 0, 0, 0), SIMD4(0, 1, 0, 0), SIMD4(0, 0, 1, 0)]
+            params.append(SIMD4<Float>(Float(hdr.kind), hdr.valueScale, 0, 0))
+            params.append(SIMD4<Float>(hdr.fix.x, hdr.fix.y, hdr.fix.z, 0))
+            encoder.setBytes(&params, length: MemoryLayout<SIMD4<Float>>.stride * 5, index: 0)
+        } else {
+            encoder.setTexture(raw, index: 1)
+        }
         dispatch(encoder, sample, grid: mapGrid)
 
         // 2. scene statistics (one threadgroup, one thread per cell)

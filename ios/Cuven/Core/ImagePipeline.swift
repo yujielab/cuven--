@@ -29,6 +29,8 @@ enum ImageEffect: String, Hashable, Sendable {
     /// 精选电影的大竖卡（3 : 4，用户要求「内部四周向内的渐进式模糊」）：先裁成 3 : 4，四边往里渐进式地糊，
     /// 中间清楚；底下那一截糊得高一点（字标和一行字压在上面）
     case bigCard
+    /// 直播台标变成白 / 灰（用户要求 2026-12-18「给所有在主页展示直播 logo 使用滤镜算法改成白色的（允许白色 灰色）」）：见 ImageEffects.monoLogo
+    case monoLogo
 }
 
 /// Caches/cuven-images：图片管线那份 URLCache 的目录（建不了就是 nil：交给系统放在默认的地方）
@@ -146,27 +148,29 @@ actor ImagePipeline {
     /// 字标按这个尺寸取（最长边 900 像素：详情页最大的字标 320 点宽，3 倍屏下也够）
     static let logoPixel: CGFloat = 900
 
-    /// 字标：解码好的原图 → 深色的反白、能显示 HDR 的屏上亮部扩展到 HDR（LogoHDR）；结果按「地址 + 明暗 + HDR」记在内存里
-    func logo(_ url: URL, dark: Bool) async -> UIImage? {
+    /// 字标：解码好的原图 → 深色的整枚反白、黑白混合的只把黑 / 灰墨变白（LogoTone.Ink），能显示 HDR 的屏上亮部扩展到 HDR
+    /// （LogoHDR）；结果按「地址 + 墨色 + HDR」记在内存里
+    func logo(_ url: URL, ink: LogoTone.Ink) async -> UIImage? {
         let hdr = LogoHDR.enabled
-        guard dark || hdr else { return await image(url, maxPixel: Self.logoPixel) }
-        let key = Self.logoKey(url, dark: dark, hdr: hdr)
+        guard ink != .light || hdr else { return await image(url, maxPixel: Self.logoPixel) }
+        let key = Self.logoKey(url, ink: ink, hdr: hdr)
         if let hit = memory.object(forKey: key) { return hit }
         guard let base = await image(url, maxPixel: Self.logoPixel) else { return nil }
-        let out = await Task.detached(priority: .userInitiated) { LogoHDR.process(base, invert: dark, hdr: hdr) }.value ?? base
+        let out = await Task.detached(priority: .userInitiated) { LogoHDR.process(base, ink: ink, hdr: hdr) }.value ?? base
         memory.setObject(out, forKey: key, cost: Self.cost(out))
         return out
     }
 
     /// 处理好的字标，内存里有就同步给（滑回来的卡、再打开的详情页，字标第一帧就在）
-    nonisolated func cachedLogo(_ url: URL, dark: Bool) -> UIImage? {
+    nonisolated func cachedLogo(_ url: URL, ink: LogoTone.Ink) -> UIImage? {
         let hdr = LogoHDR.enabled
-        guard dark || hdr else { return cached(url, maxPixel: Self.logoPixel) }
-        return memory.object(forKey: Self.logoKey(url, dark: dark, hdr: hdr))
+        guard ink != .light || hdr else { return cached(url, maxPixel: Self.logoPixel) }
+        return memory.object(forKey: Self.logoKey(url, ink: ink, hdr: hdr))
     }
 
-    nonisolated private static func logoKey(_ url: URL, dark: Bool, hdr: Bool) -> NSString {
-        "\(url.absoluteString)#logo\(dark ? "-dark" : "")\(hdr ? "-hdr" : "")" as NSString
+    nonisolated private static func logoKey(_ url: URL, ink: LogoTone.Ink, hdr: Bool) -> NSString {
+        let tone = ink == .dark ? "-dark" : ink == .mixed ? "-mixed" : ""
+        return "\(url.absoluteString)#logo\(tone)\(hdr ? "-hdr" : "")" as NSString
     }
 
     /// 一张图在内存里占多少（HDR 字标是 16 位浮点，一个像素 8 字节）
@@ -231,7 +235,94 @@ enum ImageEffects {
         case .bottomBlurTall: return bottomBlur(image, clearAbove: 0.46, fullBelow: 0.26)
         case .clipCard: return clipCard(image)
         case .bigCard: return bigCard(image)
+        case .monoLogo: return monoLogo(image)
         }
+    }
+
+    /// 直播台标 → 白 / 灰（黑底上都看得清；同一个台标里两种颜色仍分得出来：一个白、一个浅灰）。先看台标是哪一种：
+    /// · 透明底（大多数）：只留形状。占面积最多的那种颜色成纯白，和它差得越多越灰（最灰 62%）——
+    ///   黑字、深蓝字的台标整个成白；红字 + 小白字的，红字成白、小字成浅灰。只有一种颜色的整个成白。
+    /// · 白底的方块：把白底抠掉（越白越透明），剩下的成白；黑底的方块：把黑底抠掉，亮的成白。
+    /// · 照片一样的方块（底色不是黑白）：去色成灰阶，提亮到 30–100%（灰色，不会成一块白）
+    nonisolated static func monoLogo(_ image: UIImage) -> UIImage? {
+        guard let cg = image.cgImage else { return nil }
+        let w = cg.width, h = cg.height
+        guard w > 2, h > 2, w * h <= 4_000_000 else { return nil }
+        var px = [UInt8](repeating: 0, count: w * h * 4)
+        let space = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        let info = CGImageAlphaInfo.premultipliedLast.rawValue
+        let drawn: Bool = px.withUnsafeMutableBytes { raw in
+            guard let ctx = CGContext(data: raw.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                      space: space, bitmapInfo: info) else { return false }
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return true
+        }
+        guard drawn else { return nil }
+        // 每个像素的亮度（去预乘）、透明度；亮度直方图（取 5% / 95% 两头，不让抗锯齿的边干扰）
+        let n = w * h
+        var lum = [Float](repeating: 0, count: n)
+        var hist = [Int](repeating: 0, count: 256)
+        var opaque = 0, transparent = 0
+        var border: Float = 0, borderN = 0
+        for i in 0..<n {
+            let a = Float(px[i * 4 + 3]) / 255
+            if a < 0.5 { transparent += 1 }
+            guard a > 0.02 else { continue }
+            let r = Float(px[i * 4]) / 255 / a, g = Float(px[i * 4 + 1]) / 255 / a, b = Float(px[i * 4 + 2]) / 255 / a
+            let l = min(1, max(0, 0.2126 * r + 0.7152 * g + 0.0722 * b))
+            lum[i] = l
+            if a > 0.5 {
+                opaque += 1
+                hist[Int(l * 255)] += 1
+                let x = i % w, y = i / w
+                if x < 2 || y < 2 || x >= w - 2 || y >= h - 2 { border += l; borderN += 1 }
+            }
+        }
+        guard opaque > 4 else { return nil }
+        func percentile(_ q: Float) -> Float {
+            let target = Int(Float(opaque) * q)
+            var acc = 0
+            for (v, c) in hist.enumerated() {
+                acc += c
+                if acc > target { return Float(v) / 255 }
+            }
+            return 1
+        }
+        enum Kind { case cutout, whiteBox, blackBox, photo }
+        let borderLum = borderN > 0 ? border / Float(borderN) : 0.5
+        let kind: Kind = Float(transparent) / Float(n) > 0.15 ? .cutout
+            : (borderLum > 0.9 ? .whiteBox : (borderLum < 0.1 ? .blackBox : .photo))
+        // 占面积最多的颜色（亮度的中位数）成白，两头（5% / 95%）离它最远的成最灰
+        let lo = percentile(0.05), mid = percentile(0.5), hi = percentile(0.95)
+        let reach = max(mid - lo, hi - mid, 0.08)
+        var out = [UInt8](repeating: 0, count: n * 4)
+        for i in 0..<n {
+            let a = Float(px[i * 4 + 3]) / 255
+            guard a > 0.02 else { continue }
+            let l = lum[i]
+            var v: Float = 1, alpha = a
+            switch kind {
+            case .cutout:
+                v = 1 - 0.38 * min(1, max(0, abs(l - mid) / reach))
+            case .whiteBox:
+                alpha = a * min(1, max(0, (1 - l) * 1.5))
+            case .blackBox:
+                alpha = a * min(1, max(0, l * 1.3))
+            case .photo:
+                v = 0.3 + 0.7 * l
+            }
+            let c = UInt8(min(255, max(0, (v * alpha * 255).rounded())))
+            out[i * 4] = c
+            out[i * 4 + 1] = c
+            out[i * 4 + 2] = c
+            out[i * 4 + 3] = UInt8(min(255, max(0, (alpha * 255).rounded())))
+        }
+        let made: CGImage? = out.withUnsafeMutableBytes { raw in
+            CGContext(data: raw.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                      space: space, bitmapInfo: info)?.makeImage()
+        }
+        guard let made else { return nil }
+        return UIImage(cgImage: made, scale: image.scale, orientation: image.imageOrientation)
     }
 
     /// 精选电影的大竖卡：裁成 3 : 4（和精选卡同一个裁法：很瘦的竖版主视觉从离顶 8% 往下取，2:3 海报居中取），
@@ -560,19 +651,29 @@ struct RemoteImageChain: View {
     }
 }
 
-/// 深色字标自动反白（与网页版同一套判断）：
-/// 读一张缩小的字标，只看实心像素（alpha ≥ 0.5），按相对亮度分暗墨（< 0.13）与亮墨（> 0.30）；
-/// 暗墨七成以上、亮墨不到一成，才算深色字标 —— 贴在压暗的画面上看不见，要反相（再把色相转半圈，彩色点缀保留色相）。
-/// 纯红、白字黑描边、白字都不动。结果按 URL 记在内存和本地。
+/// 字标的墨色（深色字标自动反白；与网页版同一套判断，再加「混合」一种）：
+/// 读一张缩小的字标，只看实心像素（alpha ≥ 0.5），按相对亮度分暗墨（< 0.13）与亮墨（> 0.30），暗墨里再数无彩的（黑 / 灰）；
+/// · 深色：暗墨七成以上、亮墨不到一成 —— 贴在压暗的画面上看不见，整枚反白（亮度倒过来，彩色点缀保留色相）；
+/// · 混合（用户 2026-12-18 截图：《坏蛋联盟 2》黑字配红色的「2」，黑字压在深色画面上看不见，要「用滤镜算法自动把黑色改成白色」）：
+///   黑 / 灰墨占两成以上、亮墨不到一半 —— 只把黑 / 灰的部分变白，彩色和亮的部分不动（LogoHDR）；
+/// · 浅色：别的都不动 —— 纯红、白字黑描边（亮墨过半，描边不变白，字不会糊成一片）、白字。
+/// 结果按 URL 记在内存和本地。
 @MainActor
 final class LogoTone {
+    enum Ink: Int {
+        case light = 0
+        case dark = 1
+        case mixed = 2
+    }
+
     static let shared = LogoTone()
-    private var known: [String: Bool] = [:]
-    private var pending: [String: Task<Bool?, Never>] = [:]
-    private let key = "logo_tone_v1"
+    private var known: [String: Int] = [:]
+    private var pending: [String: Task<Ink?, Never>] = [:]
+    /// v2：多了「混合」，以前记下的「浅色」要重判
+    private let key = "logo_tone_v2"
 
     init() {
-        if let d = UserDefaults.standard.dictionary(forKey: key) as? [String: Bool] { known = d }
+        if let d = UserDefaults.standard.dictionary(forKey: key) as? [String: Int] { known = d }
     }
 
     private func id(_ url: URL) -> String {
@@ -580,22 +681,22 @@ final class LogoTone {
         (url.host ?? "").contains("tmdb") ? url.lastPathComponent : url.absoluteString
     }
 
-    func cached(_ url: URL) -> Bool? { known[id(url)] }
+    func cached(_ url: URL) -> Ink? { known[id(url)].flatMap(Ink.init(rawValue:)) }
 
-    func isDark(_ url: URL) async -> Bool {
+    func ink(_ url: URL) async -> Ink {
         let k = id(url)
-        if let v = known[k] { return v }
-        if let t = pending[k] { return await t.value ?? false }
+        if let v = known[k].flatMap(Ink.init(rawValue:)) { return v }
+        if let t = pending[k] { return await t.value ?? .light }
         // 取不到字节（断网、超时）：这次先按浅色画，不记下来——以前也记成「浅色」还存进本机，深色字标就一直是黑的、看不见
-        let t = Task<Bool?, Never> {
+        let t = Task<Ink?, Never> {
             guard let data = await ImagePipeline.shared.data(url) else { return nil }
             return await Task.detached(priority: .utility) { LogoTone.measure(data) }.value
         }
         pending[k] = t
         let measured = await t.value
         pending[k] = nil
-        guard let v = measured else { return false }
-        known[k] = v
+        guard let v = measured else { return .light }
+        known[k] = v.rawValue
         if known.count > 800 { known.removeAll() }
         saveSoon()
         return v
@@ -615,10 +716,10 @@ final class LogoTone {
         }
     }
 
-    nonisolated static func measure(_ data: Data) -> Bool {
-        guard let img = ImagePipeline.decode(data, maxPixel: 160), let cg = img.cgImage else { return false }
+    nonisolated static func measure(_ data: Data) -> Ink {
+        guard let img = ImagePipeline.decode(data, maxPixel: 160), let cg = img.cgImage else { return .light }
         let w = cg.width, h = cg.height
-        guard w > 0, h > 0 else { return false }
+        guard w > 0, h > 0 else { return .light }
         var px = [UInt8](repeating: 0, count: w * h * 4)
         let space = CGColorSpaceCreateDeviceRGB()
         let ok: Bool = px.withUnsafeMutableBytes { buf in
@@ -627,9 +728,9 @@ final class LogoTone {
             ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
             return true
         }
-        guard ok else { return false }
+        guard ok else { return .light }
         func lin(_ v: Double) -> Double { v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }
-        var ink = 0, dim = 0, lit = 0
+        var ink = 0, dim = 0, lit = 0, black = 0
         var i = 0
         while i < px.count {
             let a = Double(px[i + 3])
@@ -638,12 +739,21 @@ final class LogoTone {
                 let r = min(1, Double(px[i]) / a), g = min(1, Double(px[i + 1]) / a), b = min(1, Double(px[i + 2]) / a)
                 let L = 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
                 ink += 1
-                if L < 0.13 { dim += 1 } else if L > 0.3 { lit += 1 }
+                if L < 0.13 {
+                    dim += 1
+                    // 无彩的暗墨（黑 / 深灰）：三个通道差不多
+                    if max(r, g, b) - min(r, g, b) < 0.12 { black += 1 }
+                } else if L > 0.3 {
+                    lit += 1
+                }
             }
             i += 4
         }
-        guard ink >= 24 else { return false }
-        return Double(dim) >= Double(ink) * 0.7 && Double(lit) <= Double(ink) * 0.1
+        guard ink >= 24 else { return .light }
+        let n = Double(ink)
+        if Double(dim) >= n * 0.7 && Double(lit) <= n * 0.1 { return .dark }
+        if Double(black) >= n * 0.2 && Double(lit) < n * 0.5 { return .mixed }
+        return .light
     }
 }
 
@@ -675,7 +785,7 @@ struct LogoImage: View {
         self.fallback = fallback
         self.maxWidth = maxWidth
         LogoHDR.prepare()
-        if let url, let d = LogoTone.shared.cached(url), let hit = ImagePipeline.shared.cachedLogo(url, dark: d) {
+        if let url, let d = LogoTone.shared.cached(url), let hit = ImagePipeline.shared.cachedLogo(url, ink: d) {
             _image = State(initialValue: hit)
             _loadedURL = State(initialValue: url)
         }
@@ -722,8 +832,8 @@ struct LogoImage: View {
                 if !Task.isCancelled { failed = true; image = nil; loadedURL = nil }
                 return
             }
-            let d = await LogoTone.shared.isDark(url)
-            let img = await ImagePipeline.shared.logo(url, dark: d)
+            let d = await LogoTone.shared.ink(url)
+            let img = await ImagePipeline.shared.logo(url, ink: d)
             guard !Task.isCancelled else { return }
             if let img { withAnimation(.easeOut(duration: 0.36)) { image = img }; loadedURL = url } else { failed = true; image = nil; loadedURL = nil }
         }

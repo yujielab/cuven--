@@ -17,7 +17,8 @@ import Network
 // · 提示：上边距 18、15 号中等粗、字距 0.02em、86% 白；每 2.4 秒换一句：旧的 0.52 秒里模糊 10、放大到 1.06、淡出，
 //   再换字、从模糊 10、0.94 倍缩回清楚（cubic-bezier(.4,0,.2,1)）；十句都轮完还没开播，如实说网络的情况。
 // · 横着的矮屏（高 ≤ 500）：「Cuven」clamp(20, 5.4vh, 30)、「max」clamp(44, 13vh, 68)、进度条上边距 24。
-// · 左上关闭钮（.np-x）：40 点圆、16% 白 + 模糊底、20 点的「×」，离安全区上沿 10、左沿 12；按下缩到 0.92。
+// · 取消（用户要求 2026-12-18 IMG_4064：从左上角的圆「×」挪到底部正中）：一颗液态玻璃胶囊「× 取消播放」，
+//   和标志、进度条在同一条中线上，离底部安全区 28 点（网页版还是左上的 .np-x）。
 // · 开播：进度条走满，0.26 秒后 0.46 秒淡出（ease），再拿掉窗口。
 // · 起播前就在自动重新连接（PlayerCoordinator 的恢复：断网等网、换线路重试）：提示换成一句实话（setNotice）。
 //   开播以后的重新连接不盖这一整层，用下面的 PlayerReconnectHUD（画面上方一小块，不挡控件）。
@@ -196,7 +197,7 @@ struct PlayerLoadingView: View {
 
     var body: some View {
         GeometryReader { geo in
-            // 整个屏幕（这一层铺满、不让安全区）；安全区只用来摆左上的关闭钮
+            // 整个屏幕（这一层铺满、不让安全区）；安全区只用来摆底下的「取消播放」
             let insets = geo.safeAreaInsets
             let W = geo.size.width
             let H = geo.size.height
@@ -224,11 +225,10 @@ struct PlayerLoadingView: View {
                     .onChanged { aurora.pointer($0.location) }
                     .onEnded { _ in aurora.release() })
             }
-            .overlay(alignment: .topLeading) {
-                // 看起来 40 点、点得到 44 点（HIG）：外面多出的 2 点从边距里扣，圆钮还在原来的位置
-                closeButton
-                    .padding(.top, insets.top + 8)
-                    .padding(.leading, insets.leading + 10)
+            .overlay(alignment: .bottom) {
+                // 底部正中（和标志、进度条同一条中线）
+                cancelButton
+                    .padding(.bottom, max(insets.bottom, 12) + 28)
             }
         }
         .ignoresSafeArea()
@@ -327,24 +327,25 @@ struct PlayerLoadingView: View {
         }
     }
 
-    /// 左上关闭（网页版 .np-x）：40 点圆、16% 白 + 模糊底、20 点的「×」（线宽 2.2 / 24）
-    private var closeButton: some View {
+    /// 「× 取消播放」：液态玻璃胶囊（用户要求 2026-12-18；以前是左上角的圆「×」，网页版 .np-x）。
+    /// 看上去 48 点高，按得到的区域不小于 44 点；玻璃一直按深色画（这一层是单独的窗口，不跟系统的浅色走）
+    private var cancelButton: some View {
         Button(action: onClose) {
-            Path { p in
-                p.move(to: CGPoint(x: 6.5, y: 6.5)); p.addLine(to: CGPoint(x: 17.5, y: 17.5))
-                p.move(to: CGPoint(x: 17.5, y: 6.5)); p.addLine(to: CGPoint(x: 6.5, y: 17.5))
+            HStack(spacing: 8) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 15, weight: .bold))
+                Text("取消播放")
+                    .font(.system(size: 16, weight: .semibold))
             }
-            .stroke(Color.white, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
-            .frame(width: 24, height: 24)
-            .scaleEffect(20.0 / 24.0)
-            .frame(width: 40, height: 40)
-            .background(Circle().fill(Color.white.opacity(0.16)))
-            .background(.ultraThinMaterial, in: Circle())
-            .frame(width: 44, height: 44)
-            .contentShape(Rectangle())
+            .foregroundStyle(.white)
+            .padding(.horizontal, 24)
+            .frame(minHeight: 48)
+            .glassEffect(.regular.interactive(), in: Capsule())
+            .contentShape(Capsule())
         }
-        .buttonStyle(PressableStyle(scale: 0.92))
-        .accessibilityLabel("关闭")
+        .buttonStyle(.plain)
+        .environment(\.colorScheme, .dark)
+        .accessibilityLabel("取消播放")
         .accessibilityIdentifier("player-loading-close")
     }
 }

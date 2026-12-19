@@ -214,6 +214,7 @@ final class AccountStore {
         ProfileStore.shared.reset()
         AvatarCache.shared.clear()
         CloudSync.shared.signedOut()
+        PlayerDiagnostics.applyAccess(false)
     }
 
     /// 后端说这台设备已经登出 / 账户停用（TokenBroker 调）：本机也退出，登录页说为什么

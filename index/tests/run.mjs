@@ -344,12 +344,12 @@ console.log('\n■ R2 读失败：绝不拿空表覆盖');
   ok(r1.status >= 400 && /不是合法的 JSON/.test(j1.error) && r2.m.get(NS + 'movies.json').etag === 'bad', '影片表被写坏：建索引拒绝往下跑，坏文件原样留着（不会被空表覆盖）');
   const dg = await (await I.call('/api/diagnose')).json();
   ok(dg.checks.some(c => c.id === 'idx.read' && c.level === 'fail' && c.fix === 'restore'), '体检报出来，修复动作是「从备份恢复」');
-  const rs = await (await I.call('/api/repair?do=restore')).json();
+  const rs = await (await I.call('/api/repair?do=restore&sure=1')).json();
   ok(rs.ok && Object.keys(r2.json(NS + 'movies.json').m).length === Object.keys(JSON.parse(good).m).length, '从备份恢复：' + (rs.msg || rs.error));
   r2.m.delete(NS + 'movies.json');
   const j2 = await (await I.call('/api/build')).json();
   ok(/不见了/.test(j2.error || '') && !r2.m.has(NS + 'movies.json'), '影片表不见了（state 里还记着片数）：拒绝从空表重建');
-  await I.call('/api/repair?do=restore');
+  await I.call('/api/repair?do=restore&sure=1');
   const b = await buildAll(H.isolate(env, W));
   await H.isolate(env, W).cron();
   verify(H.isolate(env, W).c, r2, W, '恢复之后接着跑完');
@@ -657,7 +657,7 @@ console.log('\n■ 剧集版块是 UTF-8：按真实编码解码，旧版存下�
       `旧版把 UTF-8 的剧集页当 GBK 解：留底里 ${samples.length} 条全是乱码（例如「${String(samples[0]).slice(0, 12)}…」），新版认得出来，体检给「重建本源索引」`);
     const real = ['跟踪者的猎物2 Stalkers.Prey.2.2020.1080p', '亚历克斯·费尔南德斯:全球最佳喜剧演员', '[全18集][中文字幕]', '余生有你'];
     ok(real.every(t => !N.k.mojibake(t)), '正常的中文标题不会被当成乱码（' + real.length + ' 条）');
-    const rb = await (await N.call('/api/repair?do=rebuildSource&src=tv')).json();
+    const rb = await (await N.call('/api/repair?do=rebuildSource&src=tv&sure=1')).json();
     const tvm = r2.json('idx/tv/movies.json');
     ok(rb.ok && r2.keys('bak/tv/').some(k => k.endsWith('movies.json')) && Object.keys(tvm.m).length === 0 && !Object.keys((r2.json('idx/tv/pending.json') || { q: {} }).q).length,
       `重建：先备份（bak/tv/），再清空剧集索引（清掉 ${rb.dropped} 部）`);
@@ -1311,6 +1311,37 @@ console.log('\n■ 推送到 PikPak：登录、选文件夹、建云下载任务
   const cs = await (await H.isolate(e3.env, e3.W).call('/api/pikpak')).json();
   ok(cs.ok === 0 && cs.captcha === 1 && /App 或网页上登录一次/.test(cs.err), 'PikPak 要求滑块验证：说明 Worker 过不了，先在 App / 网页上登录一次再试');
   ok(!r2.keys('').some(k => /pikpak|pk:/i.test(k)), 'R2 里不留 PikPak 的东西（令牌只在 KV）');
+}
+
+console.log('\n■ v7.4 PikPak 账号从控制台设置 / 更新');
+{
+  const G = { 'x-gate': 'g8', 'content-type': 'application/json' };
+  const { env, kv, W } = H.makeEnv({ PIKPAK_USER: 'old@pk.test', PIKPAK_PASS: 'old-pass', GATE: 'g8' });
+  W.pk.user = 'new@pk.test'; W.pk.pass = 'new-pass';            // PikPak 那边只认新账号
+  const I = H.isolate(env, W);
+  const call = async (u, body) => (await I.call(u, body ? { method: 'POST', headers: G, body: JSON.stringify(body) } : { headers: G })).json();
+  const s0 = await call('/api/pikpak');
+  ok(s0.ok === 0 && s0.src === 'env', '变量里的旧账号登录不上；状态里写着账号来自 Worker 变量（src: env）');
+  const nogate = await I.call('/api/pikpak?do=account', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ user: 'x@y.z', pass: 'p' }) });
+  ok(nogate.status === 401 && !(await kv.get('pk:acct')), '不带 GATE：改不了账号（401，什么都没存）');
+  const half = await call('/api/pikpak?do=account', { user: 'new@pk.test' });
+  ok(/都要填/.test(half.error || '') && !(await kv.get('pk:acct')), '只填账号不填密码：不存');
+  const sv = await call('/api/pikpak?do=account', { user: 'new@pk.test', pass: 'new-pass' });
+  ok(sv.saved === 1 && sv.ok === 1 && sv.src === 'console' && sv.user === 'ne***@pk.test' && !JSON.stringify(sv).includes('new-pass'),
+    '控制台填了新账号：马上拿新账号登录成功（刚才旧账号失败的冷却不挡它），回包只有打码的账号、没有密码');
+  const raw = await kv.get('pk:acct');
+  ok(raw && !raw.includes('new-pass') && JSON.parse(raw).u === 'new@pk.test', 'KV 里存的密码是加密的');
+  const s2 = await (await H.isolate(env, W).call('/api/pikpak', { headers: G })).json();
+  ok(s2.ok === 1 && s2.src === 'console', '换一个 isolate 照样用控制台设的账号');
+  const root = await call('/api/pikpak?do=ls');
+  ok(Array.isArray(root.folders), '用新账号列文件夹');
+  const s3 = await (await H.isolate({ ...env, GATE: 'other' }, W).call('/api/pikpak', { headers: { 'x-gate': 'other' } })).json();
+  ok(s3.src === 'env', '改了 GATE 解不开存的密码：当没设，回到 Worker 变量');
+  const cl = await call('/api/pikpak?do=account', { clear: 1 });
+  ok(cl.saved === 1 && cl.src === 'env' && !(await kv.get('pk:acct')), '清掉：回到 Worker 变量');
+  const e4 = H.makeEnv({ PIKPAK_USER: 'old@pk.test', PIKPAK_PASS: 'old-pass' });
+  const r4 = await (await H.isolate(e4.env, e4.W).call('/api/pikpak?do=account', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ user: 'a@b.c', pass: 'p' }) })).json();
+  ok(/没设 GATE/.test(r4.error || ''), '没设 GATE：不让存（密码没有钥匙加密）');
 }
 
 console.log('\n■ v7.2 请求添加的突发推送：不重复建任务、时限、论坛账号层面的错、PikPak 5xx 与状态码');
@@ -2060,6 +2091,186 @@ print(json.dumps({'bad':bad,'top':top,'root':sorted(os.listdir(r)),'subs':subs,'
   ok(py.dirs.length === 4 && py.attr.every(a => (a & 0x10) === 0x10), '根文件夹和子文件夹都有目录条目（带目录属性），各种解压工具都会建成文件夹');
   const L2 = ctx.packLayout(items.slice(0, 3), byTid, {}, root, 20);
   ok(L2.dirs === 1 && L2.files.some(f => f.name === root + '/001-003/'), '不到 20 部：也是一个子文件夹（001-003）');
+}
+
+console.log('\n■ v7.5 种子解析：帖子的各种写法、拿不到种子的帖子不再给出去');
+{
+  /* 帖子页的形状照 Discuz X3.4 真实页面写（账号、Cookie 都是假的） */
+  const HDR = '<div id="um"><a id="extcreditmenu">积分: 2367</a> | <a href="member.php?mod=logging&amp;action=logout&amp;formhash=fh">退出</a></div>';
+  const POST = (body) => HDR + '<div id="postlist"><div id="post_1"><table><tr><td class="t_f" id="postmessage_1">◎文件大小 10 GB<br>' + body + '</td></tr></table></div></div>';
+  const tor = (n) => H.torrent({ name: n, length: 9, 'piece length': 16384, pieces: Buffer.alloc(20, n.length) });
+  /* 一个最小的 zip（deflate）：里面一个 txt、一个种子 */
+  const zipOf = (files) => {
+    const locals = [], cds = []; let off = 0;
+    for (const [name, data] of files) {
+      const nb = Buffer.from(name), raw = Buffer.from(data), comp = zlib.deflateRawSync(raw);
+      const crc = zlib.crc32 ? zlib.crc32(raw) : 0;
+      const lh = Buffer.alloc(30); lh.writeUInt32LE(0x04034b50, 0); lh.writeUInt16LE(20, 4); lh.writeUInt16LE(8, 8);
+      lh.writeUInt32LE(crc >>> 0, 14); lh.writeUInt32LE(comp.length, 18); lh.writeUInt32LE(raw.length, 22); lh.writeUInt16LE(nb.length, 26);
+      const ch = Buffer.alloc(46); ch.writeUInt32LE(0x02014b50, 0); ch.writeUInt16LE(20, 4); ch.writeUInt16LE(20, 6); ch.writeUInt16LE(8, 10);
+      ch.writeUInt32LE(crc >>> 0, 16); ch.writeUInt32LE(comp.length, 20); ch.writeUInt32LE(raw.length, 24); ch.writeUInt16LE(nb.length, 28); ch.writeUInt32LE(off, 42);
+      locals.push(lh, nb, comp); cds.push(ch, nb); off += 30 + nb.length + comp.length;
+    }
+    const cd = Buffer.concat(cds), eo = Buffer.alloc(22);
+    eo.writeUInt32LE(0x06054b50, 0); eo.writeUInt16LE(files.length, 8); eo.writeUInt16LE(files.length, 10); eo.writeUInt32LE(cd.length, 12); eo.writeUInt32LE(off, 16);
+    return new Uint8Array(Buffer.concat([...locals, cd, eo]));
+  };
+  const T = { a: tor('Film.A.2160p'), b: tor('Film.BB.2160p'), c: tor('Film.CCC.2160p'), d: tor('Film.DDDD.2160p'), e: tor('Film.EEEEE.2160p'), f: tor('Film.FFFFFF.2160p') };
+  const HASH = 'f'.repeat(8) + '0123456789abcdef0123456789abcdef';
+  const { env, W } = H.makeEnv({ RECV_BASE: 'https://recv.test', PIKPAK_USER: 'me@pk.test', PIKPAK_PASS: 'pk-secret' });
+  W.pk.folders.push({ id: 'f-auto', name: 'auto', parent: '' });
+  W.forum.files = {};
+  W.ext = { 'cdn.test': (u) => u.pathname === '/att/a.torrent' ? new Response(T.d.bytes) : new Response('nf', { status: 404 }) };
+  const TH = W.forum.threads;
+  /* ① aid 是 Discuz 的 aidencode（百分号编码的 base64，带「=」），href 不在第一个属性，后面跟着 &nothumb=yes，附件出现两次（文件名 + 「下载」） */
+  TH[71001] = { attach: [{ aid: 'MTIzfGFiY3w=', name: 'a.torrent', bytes: T.a.bytes }], html: POST(
+    '<ignore_js_op><img src="static/image/filetype/torrent.gif" border="0" class="vm" alt="" /> <span style="white-space: nowrap" id="attach_123">'
+    + '<a id="aid123" onmouseover="showMenu({\'ctrlid\':this.id})" href="forum.php?mod=attachment&amp;aid=MTIzfGFiY3w%3D&amp;nothumb=yes" target="_blank">Film.A.2160p.torrent</a></span>'
+    + ' <em class="xg1">(23.44 KB, 下载次数: 12)</em>'
+    + '<a href="forum.php?mod=attachment&amp;aid=MTIzfGFiY3w%3D&amp;nothumb=yes" class="xi2">下载</a></ignore_js_op>') };
+  /* ② UTF-8 站：链接里是裸的「&」、绝对地址；文件名看不出扩展名，前面的图标是 torrent */
+  TH[71002] = { attach: [{ aid: 'K2', name: 'x', bytes: T.b.bytes }], html: POST(
+    '<dl class="tattl"><dt><img src="static/image/filetype/torrent.gif" /></dt><dd><p class="attnm"><a target="_blank" href="https://forum.test/forum.php?mod=attachment&aid=K2">种子下载</a></p></dd></dl>') };
+  /* ③ 磁力只在 href 里，链接文字是「点击下载」 */
+  TH[71003] = { html: POST('下载地址：<a href="magnet:?xt=urn:btih:' + 'c'.repeat(40) + '&amp;dn=Film.C" target="_blank">点击下载</a>') };
+  /* ④ 远程附件：mod=attachment 302 到 CDN（别的域名，不带论坛 Cookie） */
+  TH[71004] = { attach: [{ aid: 'R4', name: 'd.torrent', redirect: 'https://cdn.test/att/a.torrent' }], html: POST('<a href="forum.php?mod=attachment&amp;aid=R4" target="_blank">Film.D.torrent</a>') };
+  /* ⑤ zip 里装着种子 */
+  TH[71005] = { attach: [{ aid: 'Z5', name: 'e.zip', bytes: zipOf([['说明.txt', 'hello'], ['Film.E.2160p.torrent', T.e.bytes]]) }], html: POST(
+    '<img src="static/image/filetype/zip.gif" /><a href="forum.php?mod=attachment&amp;aid=Z5" target="_blank">Film.E.2160p.zip</a>') };
+  /* ⑥ 第一个种子附件已经被删了，第二个能用 */
+  TH[71006] = { attach: [{ aid: 'F2', name: 'f2.torrent', bytes: T.f.bytes }], html: POST(
+    '<a href="forum.php?mod=attachment&amp;aid=F1" target="_blank">Film.F.old.torrent</a><br><a href="forum.php?mod=attachment&amp;aid=F2" target="_blank">Film.F.2160p.torrent</a>') };
+  /* ⑦ 只贴了特征码 */
+  TH[71007] = { html: POST('◎种子特征码：' + HASH.toUpperCase() + '<br>') };
+  /* ⑧ 直接贴的 .torrent 地址 */
+  W.forum.files['/data/attachment/forum/202612/a.torrent'] = T.a.bytes;
+  TH[71008] = { html: POST('<a href="data/attachment/forum/202612/a.torrent">种子</a>') };
+  /* 拿不到的几种 */
+  TH[71011] = { html: HDR + '<div id="messagetext" class="alert_error"><p>抱歉，指定的主题不存在或已被删除或正在被审核</p></div>' };
+  TH[71012] = { html: POST('<div class="locked">本帖隐藏的内容需要回复才可以浏览</div>') };
+  TH[71013] = { html: POST('<a href="forum.php?mod=misc&amp;action=attachpay&amp;aid=99&amp;tid=71013" onclick="showWindow(\'attachpay\', this.href)" target="_blank">Film.M.torrent</a> 售价: 5 金币 [记录] [购买]') };
+  TH[71014] = { html: POST('<a href="forum.php?mod=attachment&amp;aid=R14" target="_blank">Film.N.rar</a>') };
+  TH[71015] = { html: POST('这里什么都没有') };
+
+  const I = H.isolate(env, W, { expose: ['parseThread'] });
+  const P = (h) => I.k.parseThread(h);
+  const p1 = P(TH[71001].html);
+  ok(p1.attachments.length === 1 && p1.attachments[0].aid === 'MTIzfGFiY3w=' && p1.attachments[0].isTorrent && p1.attachments[0].filename === 'Film.A.2160p.torrent' && p1.attachments[0].filesize === '23.44 KB',
+    'Discuz 的 aidencode：百分号解开一次（以前再编码一次成 %253D，论坛解不开）、不带 &nothumb=yes，重复的「下载」链接并成一条，文件名 / 大小都在');
+  ok(P(TH[71002].html).attachments[0].isTorrent && P(TH[71002].html).attachments[0].aid === 'K2', '裸「&」、绝对地址、href 不在第一个属性；看不出扩展名，靠前面的 torrent 图标认出是种子');
+  ok(P(TH[71003].html).magnets[0] === 'magnet:?xt=urn:btih:' + 'c'.repeat(40) + '&dn=Film.C', '磁力只在 href 里（文字是「点击下载」）：认得出，dn 留着');
+  ok(P(TH[71007].html).magnets[0] === 'magnet:?xt=urn:btih:' + HASH.toUpperCase(), '只贴了 40 位特征码：拼成磁力');
+  ok(P(POST('magnet:?xt=urn%3Abtih%3A' + 'd'.repeat(40) + '%26dn%3DX')).magnets[0].startsWith('magnet:?xt=urn:btih:' + 'd'.repeat(40)), '百分号编码的磁力：认得出');
+  ok(P(POST('magnet:?xt=urn:btih:' + 'z'.repeat(40))).magnets.length === 0, '40 位但不是十六进制的「磁力」不要');
+  ok(['gone', 'reply', 'buy', 'rar', 'none'].join() === [71011, 71012, 71013, 71014, 71015].map(t => P(TH[t].html).why).join(),
+    '拿不到的原因分得清：已删除 / 回复可见 / 要购买 / 只有 rar / 真的没有');
+  ok(!P(TH[71001].html).why && !P(TH[71003].html).why, '有种子或磁力的帖子不带原因');
+  const two = P(POST('<img src="static/image/filetype/torrent.gif" /><a href="forum.php?mod=attachment&amp;aid=T1">Film.torrent</a> <a href="forum.php?mod=attachment&amp;aid=T2">说明</a>')).attachments;
+  ok(two.length === 2 && two[0].isTorrent && !two[1].isTorrent, '文件类型图标只算紧跟着的那个附件，不借给后面的「说明」');
+
+  /* 推送：能拿到的都推成 */
+  const push = async (tids) => (await I.call('/api/pikpush', { method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ parent: 'f-auto', items: tids.map(tid => ({ tid })) }) })).json();
+  const res = {};
+  for (let i = 71001; i <= 71008; i += 4) for (const x of (await push([i, i + 1, i + 2, i + 3].filter(t => t <= 71008))).items) res[x.tid] = x;
+  const want = { 71001: T.a.btih, 71002: T.b.btih, 71003: 'c'.repeat(40), 71004: T.d.btih, 71005: T.e.btih, 71006: T.f.btih, 71007: HASH.toUpperCase(), 71008: T.a.btih };
+  const bad = Object.entries(want).filter(([t, h]) => !(res[t] && res[t].ok && String(res[t].btih).toLowerCase() === h.toLowerCase())).map(([t]) => t + '：' + (res[t] && (res[t].err || '')));
+  ok(!bad.length, '8 种写法都推成了（aidencode / 裸 & / href 里的磁力 / 远程附件 302 / zip / 第一个附件坏了换第二个 / 特征码 / 直贴地址）' + (bad.length ? '；没成：' + bad.join('；') : ''));
+  ok((W.extCalls || []).length === 1 && !W.extCalls[0].cookie, '远程附件跟过去取，不把论坛的 Cookie 带给别的域名');
+
+  /* 拿不到的：说人话，不重试，记进 nt */
+  const r2 = (await push([71011, 71012, 71013, 71014])).items;
+  ok(/删除/.test(r2[0].err) && /回复/.test(r2[1].err) && /购买/.test(r2[2].err) && /rar/.test(r2[3].err) && r2.every(x => !x.ok && !x.retry),
+    '拿不到的四种：原因说清楚（' + r2.map(x => x.err).join(' / ') + '），不重试');
+  const nt = JSON.parse(await env.KV.get('nt') || '{}');
+  ok(['gone', 'reply', 'buy', 'rar'].join() === [71011, 71012, 71013, 71014].map(t => (nt[t] || [])[0]).join() && !nt[71001], '这几个帖子记进 nt（带原因）；推成的不记');
+
+  /* /api/link/versions：记过的帖子挪进 skipped */
+  W.tmdb.movie.push({ id: 900075, title: '测试片', original_title: 'Test Film', release_date: '2025-05-01', poster_path: '/t.jpg', popularity: 50, vote_average: 7, vote_count: 900 });
+  W.forum.boards['44'] = { 'movie_nianfen=32': [
+    { tid: 71011, title: '测试片 Test.Film.2025.2160p.WEB-DL.HEVC 20.5GB' }, { tid: 71001, title: '测试片 Test.Film.2025.1080p.BluRay.x264 10.1GB' },
+    { tid: 71015, title: '测试片 Test.Film.2025.720p.WEB-DL.x264 4.1GB' }] };
+  const J = H.isolate(env, W);
+  for (let i = 0; i < 12; i++) await J.cron();
+  const v = await (await J.call('/api/link/versions?src=movie&id=900075')).json();
+  ok(v.items && v.items.map(x => x.tid).join() === '71001,71015' && v.skipped && v.skipped[0].tid === 71011 && v.skipped[0].why === 'gone' && /删除/.test(v.skipped[0].whyText),
+    '版本表：已删除的 4K 帖子挪进 skipped（带原因），请求添加不用再白推一次：' + (v.items || []).map(x => x.tid).join('、'));
+  /* 取件那条路也记；之后帖子补了种子，推成一次就从表里拿掉 */
+  const f = (await (await J.call('/api/fetch', { method: 'POST', body: JSON.stringify({ items: [{ tid: 71015, name: 'x' }] }) })).json()).items[0];
+  const nt2 = JSON.parse(await env.KV.get('nt') || '{}');
+  ok(!f.ok && !f.retry && /没有种子附件/.test(f.err) && nt2[71015] && nt2[71015][0] === 'none', '取件发现没有种子：照旧报「没有种子附件，也没有磁力链接」，也记进 nt');
+  TH[71015] = { attach: [{ aid: 'G1', name: 'g.torrent', bytes: T.a.bytes }] };
+  await env.KV.delete('t:71015');
+  const K = H.isolate(env, W);
+  const g = (await (await K.call('/api/pikpush', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ parent: 'f-auto', items: [{ tid: 71015 }] }) })).json()).items[0];
+  await K.settle();
+  const nt3 = JSON.parse(await env.KV.get('nt') || '{}');
+  ok(g.ok && !nt3[71015] && nt3[71011], '帖子后来补了种子：推成之后从 nt 里拿掉，别的记录不动');
+  /* 14 天后过期：再给出去试一次 */
+  const L = H.isolate(env, W);
+  L.clock.off += 15 * 86400e3;
+  const v2 = await (await L.call('/api/link/versions?src=movie&id=900075')).json();
+  ok(v2.items.some(x => x.tid === 71011) && !v2.skipped, '记录 14 天后过期：版本表又给出去（帖子可能补了种子）');
+}
+
+console.log('\n■ v7.5 体检：每一项都说清楚怎么办、do=fix 自己修、危险动作要 sure、PikPak 回收站');
+{
+  const { env, r2, W } = H.makeEnv({ PIKPAK_USER: 'me@pk.test', PIKPAK_PASS: 'pk-secret' });
+  makeForum(W, { films: 4 });
+  const I = H.isolate(env, W);
+  for (let i = 0; i < 12; i++) await I.cron();
+  /* 造两个能自己修的问题：残留锁 + 连续中断 4 次 */
+  const st = r2.json(NS + 'state.json');
+  st.lock = { at: Date.now() - 10 * 60000, id: 'dead', deaths: 4 }; st.deaths = 4;
+  await r2.put(NS + 'state.json', JSON.stringify(st));
+  const dg = await (await I.call('/api/diagnose')).json();
+  const bad = dg.checks.filter(c => c.level !== 'ok');
+  const unclear = bad.filter(c => !c.auto && !c.human && !c.self);
+  ok(bad.length && !unclear.length && dg.checks.every(c => typeof c.auto === 'boolean'),
+    '体检：每个不正常的项都说清楚 —— 能自己修（auto）/ 要人处理（human）/ 会自己好（self）' + (unclear.length ? '；没说清楚：' + unclear.map(c => c.id).join('、') : '') + '（' + bad.map(c => c.id + (c.auto ? '·auto' : '')).join(' ') + '）');
+  ok(dg.checks.find(c => c.id === 'idx.lock').auto && dg.checks.find(c => c.id === 'idx.deaths').auto, '残留锁、连续中断：都标成能自己修');
+  const fx = await (await I.call('/api/repair?do=fix')).json();
+  const st2 = r2.json(NS + 'state.json');
+  ok(fx.ok && fx.done.some(x => x.fix === 'unlock' && x.ok) && !st2.lock && !(st2.deaths || 0), 'do=fix：体检一遍、自己修了（' + fx.done.map(x => x.fix + (x.ok ? '✓' : '✗')).join(' ') + '）—— 锁解了、中断计数清零');
+  const dg2 = await (await I.call('/api/diagnose')).json();
+  ok(dg2.checks.find(c => c.id === 'idx.lock').level === 'ok' && dg2.checks.find(c => c.id === 'idx.deaths').level === 'ok', '修完再体检：这两项都正常了');
+
+  /* 危险动作：没有 sure=1 不做 */
+  const before = r2.json(NS + 'movies.json');
+  const rb = await I.call('/api/repair?do=rebuildSource');
+  const rs = await I.call('/api/repair?do=restore');
+  ok(rb.status === 400 && rs.status === 400 && /sure=1/.test((await rb.json()).error) && JSON.stringify(r2.json(NS + 'movies.json')) === JSON.stringify(before),
+    '重建本源 / 从备份恢复：不带 &sure=1 回 400，索引一个字节都没动（自动巡检碰不到它们）');
+
+  /* PikPak 登不上：自动重登，失败了退避 */
+  W.pk.pass = 'changed-elsewhere';
+  const J = H.isolate(env, W);
+  await env.KV.delete('pk:tok');
+  const d3 = await (await J.call('/api/diagnose')).json();
+  const pl = d3.checks.find(c => c.id === 'pk.login');
+  ok(pl && pl.level === 'fail' && pl.fix === 'pkRelogin' && pl.auto, 'PikPak 登不上：体检报出来，给「重新登录 PikPak」（能自己做）');
+  const f1 = await (await J.call('/api/repair?do=fix')).json();
+  const f2 = await (await J.call('/api/repair?do=fix')).json();
+  const tried = f1.done.find(x => x.fix === 'pkRelogin'), wait = f2.skipped.find(x => x.fix === 'pkRelogin');
+  ok(tried && !tried.ok && tried.retryIn === 10 && wait && /分钟后再试/.test(wait.why) && !f2.done.some(x => x.fix === 'pkRelogin'),
+    '重登没成：记下来，10 分钟内的下一次巡检不再去撞（' + (wait && wait.why) + '），连续失败等得更久，最多 6 小时');
+  W.pk.pass = 'pk-secret';
+  J.clock.off += 11 * 60000;
+  const f3 = await (await J.call('/api/repair?do=fix')).json();
+  const fl = JSON.parse(await env.KV.get('fixlog') || '{}');
+  ok(!f3.done.some(x => x.fix === 'pkRelogin') && !fl.pkRelogin && !f3.human.some(x => x.id === 'pk.login'),
+    '密码改回来、登录冷却过了：体检时就登上了，不用再修；退避记录清掉（下次再坏从 10 分钟算起）');
+
+  /* PikPak 空间满了：报出来，清空回收站只给人点 */
+  W.pk.about = { limit: 6 * 2 ** 30, usage: 5.8 * 2 ** 30 }; W.pk.trashBytes = 2 * 2 ** 30;
+  const d4 = await (await J.call('/api/diagnose')).json();
+  const sp = d4.checks.find(c => c.id === 'pk.space');
+  const f4 = await (await J.call('/api/repair?do=fix')).json();
+  ok(sp && sp.level === 'fail' && sp.fix === 'pkTrash' && !sp.auto && /续费/.test(sp.human) && !W.pk.trashEmptied && f4.human.some(x => x.id === 'pk.space'),
+    'PikPak 满了：体检报 fail，给「清空回收站」但标成要人处理，do=fix 不碰（回收站没被清）');
+  const tr = await (await J.call('/api/repair?do=pkTrash')).json();
+  ok(tr.ok && W.pk.trashEmptied === 1 && Math.round(tr.freed / 2 ** 30) === 2, '控制台明确调 do=pkTrash：清空回收站，回腾出了多少（' + tr.msg + '）');
 }
 
 console.log('\n■ 页面里的脚本都能解析');

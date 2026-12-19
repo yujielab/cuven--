@@ -1,3 +1,4 @@
+import CoreMotion
 import SwiftUI
 import UIKit
 import WidgetKit
@@ -15,10 +16,14 @@ import WidgetKit
 // · 右上角「+」：iOS 不让 App 自己把小组件放到主屏幕上，点了说一下怎么加。
 // 这一页收起自己画的导航（用户要求「在小组件页面隐藏侧边导航栏」：iPhone Duo 侧边那一列的竖胶囊、iPhone 底下的横胶囊；
 // iPad 的系统标签栏），侧边那一列的返回、「+」是系统的，照留。预览下面原来那行 App Group 小字也按用户要求去掉了。
+// · 预览跟着手机倾斜（用户要求「调用陀螺仪并带限位和阻尼感来给卡片动态效果」）：见下面的 WidgetTiltMotion。
 
 struct WidgetStudioView: View {
     @State private var index = 0
     @State private var showHowTo = false
+    /// 陀螺仪倾斜（这一页看得见、App 在前台、没开「减弱动态效果」时才转）
+    @State private var tilt = WidgetTiltMotion()
+    @Environment(\.scenePhase) private var scenePhase
     /// 「减弱动态效果」：换尺寸时不形变，旧的淡出、新的淡入
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -32,12 +37,14 @@ struct WidgetStudioView: View {
             let scale = min(1, room.width / current.size.width, room.height / current.size.height)
             VStack(spacing: 0) {
                 Spacer(minLength: 32)
-                preview(current, shelf: shelf)
-                    .scaleEffect(scale)
-                    .frame(width: current.size.width * scale, height: current.size.height * scale)
-                    // 「减弱动态效果」：每个尺寸是一张独立的预览，只淡入淡出；平时同一张预览连续形变
-                    .id(reduceMotion ? current.name : "morph")
-                    .transition(.opacity)
+                WidgetTiltCard(motion: tilt, scale: scale) {
+                    preview(current, shelf: shelf)
+                        .scaleEffect(scale)
+                        .frame(width: current.size.width * scale, height: current.size.height * scale)
+                }
+                // 「减弱动态效果」：每个尺寸是一张独立的预览，只淡入淡出；平时同一张预览连续形变
+                .id(reduceMotion ? current.name : "morph")
+                .transition(.opacity)
                 Spacer(minLength: 32)
                 WidgetSizeSlider(names: sizes.map(\.name), index: $index)
                     .frame(maxWidth: 420)
@@ -65,6 +72,14 @@ struct WidgetStudioView: View {
             Text("长按主屏幕的空白处，轻点左上角的「编辑」›「添加小组件」，搜索「Cuven」，选好尺寸后轻点「添加小组件」。")
         }
         .hidesNavChrome()
+        .onAppear { if !reduceMotion { tilt.start() } }
+        .onDisappear { tilt.stop() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active, !reduceMotion { tilt.start() } else if phase != .active { tilt.stop() }
+        }
+        .onChange(of: reduceMotion) { _, on in
+            if on { tilt.stop() } else if scenePhase == .active { tilt.start() }
+        }
     }
 
     /// 一个预览：按主屏幕上的实际大小画、亮色；框（底色、圆角）跟着尺寸形变，里面的东西连续地变过去
@@ -72,13 +87,240 @@ struct WidgetStudioView: View {
         let shape = RoundedRectangle(cornerRadius: s.radius, style: .continuous)
         return CuvenWidgetView(shelf: shelf, family: s.family, size: s.size, morphing: true)
             .background(CuvenWidgetPalette(dark: false).background)
+            // 倾斜时滑过的一道高光（影子在外面那层跟着倾斜画：WidgetTiltCard）
+            .overlay { WidgetTiltSheen(motion: tilt) }
             .clipShape(shape)
-            .shadow(color: Color.black.opacity(0.45), radius: 26, y: 14)
             .environment(\.colorScheme, .light)
             .allowsHitTesting(false)
             .frame(width: s.size.width, height: s.size.height)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(s.name)号小组件预览")
+    }
+}
+
+// MARK: 预览跟着手机倾斜（陀螺仪）
+//
+// 用户要求 2026-12-18：「调用陀螺仪并带限位和阻尼感来给卡片动态效果」。
+// · 陀螺仪：CMDeviceMotion.rotationRate（系统已扣掉零偏），换到界面的横轴、竖轴（横放时轴跟着转），积分成手机转了多少；
+//   积分慢慢漏回 0（时间常数 1.6 秒）：手机怎么拿着都行，停住一会儿卡片自己回正，转动的那一下才倾过来。
+// · 卡片往反方向倾，像吊在屏幕里、有一点重量：手机转多少它先反着倾多少，看起来卡片在空间里没跟着转。
+// · 限位：目标角用 tanh 软限在 ±11° 以内（越靠近越拧不动），弹簧出来的角度再硬挡在 ±12°（挡住时往外的速度清零）。
+// · 阻尼：卡片的角度是弹簧—阻尼系统追着目标走（固有频率 11 rad/s、阻尼比 0.7：跟得上、慢半拍、带一点点回弹），每帧分小步算。
+// · 跟着倾斜：一道斜的高光在卡片上滑过，影子往反方向挪一点。
+// · 没在动时显示链降到 30 帧、不重画；「减弱动态效果」打开、没有陀螺仪（模拟器）时不动；离开这一页、App 不在前台时停掉。
+
+@MainActor
+@Observable
+final class WidgetTiltMotion {
+    /// 卡片绕横轴转的角度（度；正：上边往里倒）
+    private(set) var x: Double = 0
+    /// 卡片绕竖轴转的角度（度；正：右边往里倒）
+    private(set) var y: Double = 0
+
+    /// 软限位：目标角最多到这么大（度）
+    nonisolated static let limit = 11.0
+    /// 硬限位（度）
+    private static let hardStop = 12.0
+    /// 手机转动量漏回 0 的时间常数（秒）
+    private static let leak = 1.6
+    /// 弹簧的固有频率（rad/s）、阻尼比
+    private static let omega = 11.0
+    private static let zeta = 0.7
+    /// 陀螺仪静止时的抖动不算（rad/s）
+    private static let deadband = 0.015
+
+    @ObservationIgnored private var manager: CMMotionManager?
+    @ObservationIgnored private var link: CADisplayLink?
+    @ObservationIgnored private var fast = true
+    @ObservationIgnored private var lastFrame: CFTimeInterval = 0
+    @ObservationIgnored private var lastSample: TimeInterval = 0
+    /// 手机绕界面横轴、竖轴转了多少（弧度，慢慢漏回 0）
+    @ObservationIgnored private var turnX = 0.0
+    @ObservationIgnored private var turnY = 0.0
+    /// 弹簧上的角度、角速度（度、度/秒）
+    @ObservationIgnored private var posX = 0.0
+    @ObservationIgnored private var posY = 0.0
+    @ObservationIgnored private var velX = 0.0
+    @ObservationIgnored private var velY = 0.0
+    @ObservationIgnored private weak var scene: UIWindowScene?
+
+    func start() {
+        guard link == nil else { return }
+        let m = manager ?? CMMotionManager()
+        manager = m
+        guard m.isDeviceMotionAvailable else { return }
+        scene = VideoOrientation.activeScene
+        m.deviceMotionUpdateInterval = 1.0 / 100
+        m.startDeviceMotionUpdates()
+        let proxy = WidgetTiltTick()
+        proxy.owner = self
+        let l = CADisplayLink(target: proxy, selector: #selector(WidgetTiltTick.tick(_:)))
+        l.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        l.add(to: .main, forMode: .common)
+        link = l
+        fast = true
+        lastFrame = 0
+        lastSample = 0
+    }
+
+    func stop() {
+        link?.invalidate()
+        link = nil
+        if let m = manager, m.isDeviceMotionActive { m.stopDeviceMotionUpdates() }
+        turnX = 0
+        turnY = 0
+        posX = 0
+        posY = 0
+        velX = 0
+        velY = 0
+        if x != 0 || y != 0 {
+            withAnimation(.smooth(duration: 0.35)) {
+                x = 0
+                y = 0
+            }
+        }
+    }
+
+    fileprivate func tick(_ link: CADisplayLink) {
+        let now = link.targetTimestamp
+        let dt = lastFrame == 0 ? 1.0 / 60 : min(max(now - lastFrame, 1.0 / 240), 1.0 / 20)
+        lastFrame = now
+
+        // 陀螺仪：只积新来的那一笔（显示链比陀螺仪快时不重复积分）
+        if let d = manager?.deviceMotion, d.timestamp > lastSample {
+            let span = lastSample == 0 ? 0 : min(d.timestamp - lastSample, 0.05)
+            lastSample = d.timestamp
+            if scene == nil { scene = VideoOrientation.activeScene }
+            let axes = Self.screenAxes(d.rotationRate, scene?.effectiveGeometry.interfaceOrientation ?? .portrait)
+            turnX += Self.quiet(axes.x) * span
+            turnY += Self.quiet(axes.y) * span
+        }
+        let keep = exp(-dt / Self.leak)
+        turnX *= keep
+        turnY *= keep
+
+        // 目标角：反着倾，软限位
+        let deg = 180 / Double.pi
+        let tx = Self.soft(turnX * deg)
+        let ty = Self.soft(-turnY * deg)
+
+        // 弹簧—阻尼，每 1/240 秒一小步（帧率低时也稳）
+        let k = Self.omega * Self.omega
+        let c = 2 * Self.zeta * Self.omega
+        let steps = max(1, Int((dt * 240).rounded(.up)))
+        let h = dt / Double(steps)
+        for _ in 0..<steps {
+            velX += (k * (tx - posX) - c * velX) * h
+            velY += (k * (ty - posY) - c * velY) * h
+            posX += velX * h
+            posY += velY * h
+        }
+        // 硬限位：挡住，往外的速度清零
+        if abs(posX) > Self.hardStop {
+            posX = posX < 0 ? -Self.hardStop : Self.hardStop
+            if posX * velX > 0 { velX = 0 }
+        }
+        if abs(posY) > Self.hardStop {
+            posY = posY < 0 ? -Self.hardStop : Self.hardStop
+            if posY * velY > 0 { velY = 0 }
+        }
+
+        // 变化太小不写（SwiftUI 不白重画）；回到正中时落在 0
+        let settled = abs(posX) < 0.01 && abs(posY) < 0.01 && abs(velX) < 0.05 && abs(velY) < 0.05
+        if settled {
+            if x != 0 || y != 0 {
+                x = 0
+                y = 0
+            }
+        } else if abs(posX - x) > 0.005 || abs(posY - y) > 0.005 {
+            x = posX
+            y = posY
+        }
+
+        // 没在动：显示链降到 30 帧（陀螺仪照样读，一动就升回 120）
+        let moving = !settled || abs(tx) > 0.01 || abs(ty) > 0.01
+        if moving != fast {
+            fast = moving
+            link.preferredFrameRateRange = moving
+                ? CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+                : CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
+        }
+    }
+
+    /// ±limit 以内的软限位：小角度差不多 1:1，越靠近 limit 越拧不动
+    private static func soft(_ v: Double) -> Double { limit * tanh(v / limit) }
+
+    /// 静止时的抖动不算，超过的部分照算（不跳）
+    private static func quiet(_ w: Double) -> Double {
+        abs(w) <= deadband ? 0 : w - (w < 0 ? -deadband : deadband)
+    }
+
+    /// 陀螺仪的轴（设备竖拿时 x 朝右、y 朝上、z 朝人）换到界面的横轴、竖轴：横放时跟着界面转
+    private static func screenAxes(_ r: CMRotationRate, _ o: UIInterfaceOrientation) -> (x: Double, y: Double) {
+        switch o {
+        case .landscapeLeft: return (r.y, -r.x)
+        case .landscapeRight: return (-r.y, r.x)
+        case .portraitUpsideDown: return (-r.x, -r.y)
+        default: return (r.x, r.y)
+        }
+    }
+}
+
+/// 显示链的目标：弱引用 WidgetTiltMotion（显示链强引用它的目标）
+@MainActor
+private final class WidgetTiltTick: NSObject {
+    weak var owner: WidgetTiltMotion?
+
+    @objc func tick(_ link: CADisplayLink) {
+        guard let owner else {
+            link.invalidate()
+            return
+        }
+        owner.tick(link)
+    }
+}
+
+/// 卡片按陀螺仪倾斜：两个角合成一次转动（只有一个透视），影子跟着往反方向挪一点
+private struct WidgetTiltCard<Content: View>: View {
+    let motion: WidgetTiltMotion
+    let scale: CGFloat
+    let content: Content
+
+    init(motion: WidgetTiltMotion, scale: CGFloat, @ViewBuilder content: () -> Content) {
+        self.motion = motion
+        self.scale = scale
+        self.content = content()
+    }
+
+    var body: some View {
+        let x = motion.x
+        let y = motion.y
+        let a = (x * x + y * y).squareRoot()
+        let ax: CGFloat = a > 0.0001 ? CGFloat(x / a) : 1
+        let ay: CGFloat = a > 0.0001 ? CGFloat(y / a) : 0
+        content
+            .rotation3DEffect(.degrees(a), axis: (x: ax, y: ay, z: 0), perspective: 0.7)
+            .shadow(color: Color.black.opacity(0.45), radius: 26 * scale,
+                    x: CGFloat(-y) * 1.1 * scale, y: (14 + CGFloat(x) * 0.8) * scale)
+    }
+}
+
+/// 倾斜时滑过卡片的一道斜高光（很淡；卡片放平时没有）
+private struct WidgetTiltSheen: View {
+    let motion: WidgetTiltMotion
+
+    var body: some View {
+        let nx = motion.y / WidgetTiltMotion.limit
+        let ny = motion.x / WidgetTiltMotion.limit
+        let strength = min(1, (nx * nx + ny * ny).squareRoot())
+        let cx = 0.5 - nx * 0.75
+        let cy = 0.5 + ny * 0.75
+        LinearGradient(colors: [Color.white.opacity(0), Color.white.opacity(0.22 * strength), Color.white.opacity(0)],
+                       startPoint: UnitPoint(x: cx - 0.45, y: cy - 0.45),
+                       endPoint: UnitPoint(x: cx + 0.45, y: cy + 0.45))
+            .blendMode(.plusLighter)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 }
 

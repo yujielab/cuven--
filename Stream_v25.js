@@ -1,5 +1,24 @@
 /**
- * Dropbox Video Proxy — Cloudflare Worker (v25.9 · 2026-12-17)
+ * Dropbox Video Proxy — Cloudflare Worker (v25.12 · 2026-12-18)
+ * ────────────────────────────────────────────────────────────────
+ * v25.12 —— 外挂字幕只当备用（用户要求「外挂字幕为备用选择」）
+ *
+ *   ▸ v25.11 按「影片字幕只允许从api拉取或内嵌」拿掉了同目录的外挂字幕和网页的「挂载本地字幕」；
+ *     这一版都放回来，但外挂字幕只是备用：照样列在字幕菜单里，名字后面带「（备用）」，排在内封和在线（API）那条后面。
+ *   ▸ 默认打开哪一条：内封的中文（简体优先）→ OpenSubtitles API 找来的中文（「智能字幕」）→ 内封的繁体 / 粤语
+ *     → 外挂的中文（都没有时才轮到它）。外挂的中文不再算「片子自带的简体」：起播会等在线那条（最多 OS_WAIT_MS），
+ *     在线那条也不再因为有外挂中文就只当备选。直连（/api/subs）里在线那条排在外挂前面，外挂的带 backup: true。
+ *   ▸ 在线那条的自动对齐照旧：内封字幕优先，再外挂，最后 OpenSubtitles 上同哈希的字幕。
+ *
+ * ────────────────────────────────────────────────────────────────
+ * v25.10 —— 视频轨被停用的 MP4 能出画面（用户反馈：《菜单》补齐参数集以后还是只有声音、画面是 QuickTime 图标）
+ *
+ *   ▸ 《菜单》的视频轨 tkhd 标志是 0（没启用、不在影片里），苹果的播放器跳过停用的轨道，只放声音。
+ *     片子里一条启用的视频轨都没有时，把停用的那条（第一条）改成「启用 + 在影片里」；只改 3 个字节，文件大小不变。
+ *     有启用的视频轨就不动（杜比视界双轨片的增强层、备用角度本来就该关着）。
+ *   ▸ 和参数集补齐走同一条路（psfix）：判断版本 1 → 2（R2 里的旧判断作废、重判一次；ETag 后缀 -ps2）。
+ *     只需要改标志的片子，moov 从内存出时也做 v24 的改名（hev1 → hvc1、带杜比视界配置盒的 → dvh1）。
+ *
  * ────────────────────────────────────────────────────────────────
  * v25.9 —— 参数集只在码流里的 HEVC / 杜比视界 MP4 能在 iPhone 上出画面（用户反馈：《菜单》只有声音、画面是 QuickTime 图标）
  *
@@ -1082,12 +1101,14 @@ async function handleSubsList(url, env, ctx) {
     const sign = env.AUTH_SECRET ? await signStreamPath(f.path_display, env) : null;
     const qs = new URLSearchParams({ path: f.path_display });
     if (sign) { qs.set('exp', String(sign.exp)); qs.set('sig', sign.sig); }
+    // v25.12：外挂字幕只当备用（名字带「（备用）」，排在在线那条后面；默认不先开它）
     return {
       name: f.name,
       path: f.path_display,
       ext: getExt(f.name),
       srclang: meta.srclang,
-      label: meta.label,
+      label: `${meta.label}（备用）`,
+      backup: true,
       url: `/api/subs/vtt?${qs.toString()}`,
     };
   }));
@@ -1102,7 +1123,7 @@ async function handleSubsList(url, env, ctx) {
       const qs = new URLSearchParams({ path: filePath, os: '1' });
       if (sign) { qs.set('exp', String(sign.exp)); qs.set('sig', sign.sig); }
       qs.set('v', `${(os.rec.src && os.rec.src.file) || ''}.${syncId(os.rec.sync)}`);   // 换了字幕或对齐：链接跟着变，浏览器不会拿旧时间
-      subs.push({ name: osLabel(os.rec), path: filePath, ext: '.vtt', srclang: os.rec.lang, label: osLabel(os.rec), online: true,
+      subs.unshift({ name: osLabel(os.rec), path: filePath, ext: '.vtt', srclang: os.rec.lang, label: osLabel(os.rec), online: true,
         url: `/api/subs/vtt?${qs.toString()}` });
     }
     pending = !!(os && !os.rec && os.pending);                 // 还在查：别让浏览器缓存这份「还没有」
@@ -1117,7 +1138,7 @@ async function subsOnline(filePath, fileName, stem, subFiles, env, ctx, waitMs) 
   if (!meta || !Number.isFinite(meta.size)) return null;
   const tracks = subFiles.map((f, i) => {
     const x = { path: f.path_display, rev: f.rev || f.content_hash || '', ext: getExt(f.name) };
-    return { id: 'x' + i, lang: inferSubLang(f.name, stem).srclang, rev: x.rev,
+    return { id: 'x' + i, lang: inferSubLang(f.name, stem).srclang, rev: x.rev, backup: true,
       sample: async () => (await hlsSidecarCues(x, env, ctx)).slice(0, 400).map(c => c.text).join('\n') };
   });
   const cx = { filePath, linkData, env, ctx };
@@ -1662,13 +1683,14 @@ async function osNeed(sig, tracks) {
   const real = tracks.filter(t => !t.forced);
   let res;
   if (!real.length) res = { need: true, own: false, allowEn: !tracks.length, trad: [] };
-  else if (real.some(t => t.lang === 'zh-Hans')) res = { need: true, own: true, allowEn: false, trad: [] };
+  // v25.12：外挂字幕（backup）只是备用，不算「片子自带能用的简体」——有外挂中文也照样等在线那条、让它默认
+  else if (real.some(t => t.lang === 'zh-Hans' && !t.backup)) res = { need: true, own: true, allowEn: false, trad: [] };
   else {
     const trad = [];
     let simp = false;
     for (const t of real.filter(t => t.lang === 'zh')) {
       const sc = zhScript(await Promise.resolve().then(t.sample).catch(() => ''));
-      if (sc === 'hant') trad.push(t.id); else { simp = true; break; }
+      if (sc === 'hant') trad.push(t.id); else if (!t.backup) { simp = true; break; }
     }
     res = simp ? { need: true, own: true, allowEn: false, trad: [] } : { need: true, own: false, allowEn: false, trad };
   }
@@ -2204,8 +2226,11 @@ function wrapSafariMp4PatchStream(readable) {
 //  · ETag 换成 "<原来的>-ps1"：补过和没补过的字节不会被当成同一个文件拼在一起。
 //  · 判断时回源出错：这次照旧走原来的路（不需要补的片子不受影响），10 秒后再判断。
 //  · 变量 MP4_PSFIX=0 关掉。
+//  v25.10：同一条路再管一件事 —— 视频轨被停用（tkhd 标志 enabled = 0，例：《菜单》）。片子里一条启用的视频轨都没有时，
+//  把第一条视频轨的标志改成 启用 | 在影片里（3 个字节，大小不变，Δ 可以是 0）。只改标志的片子 moov 也从内存出，
+//  所以在内存里的 moov 上补做 v24 的改名（patchSafariMp4Buffer；已经改好名的不会再动）。
 
-const PSFIX_V = 1;
+const PSFIX_V = 2;
 const PSFIX_R2 = 'mp4-psfix/v1/';
 const PSFIX_MOOV_MAX = 24 << 20;
 /** moov 前面那一截（ftyp 等）不超过这么大就一起记下，从内存出 */
@@ -2288,7 +2313,14 @@ function psTraks(mv, moov, loose) {
     if (k.type !== 'trak') continue;
     const t = { box: k, known: false, chain: [k] };
     traks.push(t);
-    const mdia = psKid(psKids(mv, k, loose), 'mdia');
+    const tk = psKids(mv, k, loose);
+    const tkhd = psKid(tk, 'tkhd');
+    // tkhd 是完整盒子：版本 1 字节 + 标志 3 字节（低位 1 = 启用，2 = 在影片里）
+    if (tkhd && tkhd.at + tkhd.hdr + 4 <= mv.length) {
+      const f = tkhd.at + tkhd.hdr;
+      t.tkhd = { at: f, flags: (mv[f + 1] << 16) | (mv[f + 2] << 8) | mv[f + 3] };
+    }
+    const mdia = psKid(tk, 'mdia');
     const mk = mdia && psKids(mv, mdia, loose);
     const hdlr = psKid(mk, 'hdlr');
     const minf = psKid(mk, 'minf');
@@ -2322,6 +2354,16 @@ function psTraks(mv, moov, loose) {
 
 /** 要补的视频轨：HEVC 样本入口、hvcC 读得懂、但缺 VPS / SPS / PPS 里的任何一个 */
 const psNeeds = t => t.known && t.handler === 'vide' && t.entry && t.entry.hvcc && t.entry.parsed && !psHasPs(t.entry.parsed);
+
+/**
+ * 要打开的视频轨（v25.10）：片子里一条启用的视频轨都没有时，第一条视频轨；有启用的就一条也不开
+ * （杜比视界双轨片的增强层、备用角度本来就该关着）。看不清 tkhd 的轨不算数
+ */
+function psToEnable(traks) {
+  const vids = traks.filter(t => t.known && t.handler === 'vide' && t.tkhd);
+  if (!vids.length || vids.some(t => (t.tkhd.flags & 1) === 1)) return [];
+  return [vids[0]];
+}
 
 /** 第一帧里画面 NAL 前面的参数集：{ 32: [...], 33: [...], 34: [...] }；找不齐回 null */
 function psFromSample(b, L) {
@@ -2456,7 +2498,7 @@ async function psfixBuild(read, fileSize) {
     if (!peek) return { no: 'bad moov' };
     if (peek.fragmented) return { no: 'fragmented' };
     const videos = peek.traks.filter(t => t.known && t.handler === 'vide');
-    if (videos.length && !videos.some(psNeeds)) return { no: 'ok' };
+    if (videos.length && !videos.some(psNeeds) && !psToEnable(peek.traks).length) return { no: 'ok' };
     mv = await read(S, S + N - 1);
   }
   if (psU32(mv, 0) === 1) moovAt.hdr = 16;
@@ -2464,7 +2506,8 @@ async function psfixBuild(read, fileSize) {
   if (!info) return { no: 'bad moov' };
   if (info.fragmented) return { no: 'fragmented' };
   const fix = info.traks.filter(psNeeds);
-  if (!fix.length) return { no: 'ok' };
+  const enable = psToEnable(info.traks);
+  if (!fix.length && !enable.length) return { no: 'ok' };
   // 3. 每条要补的轨：读第一帧开头，抄出参数集，做新的 hvcC
   const edits = [];
   let D = 0;
@@ -2492,9 +2535,15 @@ async function psfixBuild(read, fileSize) {
   }
   for (const t of info.traks) {
     if (!t.known) return { no: 'unknown trak' };
+    if (!D) continue;
     for (const x of t.tables) {
       if ((x.type === 'stco' || x.type === 'co64' || x.type === 'saio') && !psShift(out, x, S + N, D)) return { no: 'offsets' };
     }
+  }
+  // v25.10：停用的视频轨打开（启用 | 在影片里），tkhd 在 hvcC 前面，下面拼新 moov 时原样带过去
+  for (const t of enable) {
+    const f = t.tkhd.flags | 3;
+    out[t.tkhd.at + 1] = (f >>> 16) & 255; out[t.tkhd.at + 2] = (f >>> 8) & 255; out[t.tkhd.at + 3] = f & 255;
   }
   edits.sort((x, y) => x.t.entry.hvcc.at - y.t.entry.hvcc.at);
   const moov = new Uint8Array(N + D);
@@ -2506,12 +2555,15 @@ async function psfixBuild(read, fileSize) {
     src = h.at + h.size;
   }
   moov.set(out.subarray(src), dst);
+  // moov 从内存出、不再经过 v24 的热修补：在这里补做改名（hev1 → hvc1、带杜比视界配置盒的 → dvh1；已经改好名的不会再动）
+  patchSafariMp4Buffer(moov);
+  const what = [fix.length ? `ps +${D}B` : '', enable.length ? `enable trak ${info.traks.indexOf(enable[0]) + 1}` : ''].filter(Boolean).join(', ');
   // moov 前面那一截（ftyp 等）小就一起记下，开头的请求整段从内存出
   let pre = null;
   if (S === 0) pre = new Uint8Array(0);
   else if (base === 0 && S <= head.length) pre = head.slice(0, S);
   else if (S <= PSFIX_PRE_MAX) pre = await read(0, S - 1);
-  return { plan: { s: S, n: N, d: D, size: fileSize, pre, moov } };
+  return { plan: { s: S, n: N, d: D, size: fileSize, pre, moov }, what };
 }
 
 /** R2 / 内存的键：路径 + 文件指纹（同路径换了文件就换键） */
@@ -2571,7 +2623,7 @@ async function psfixPlan(cx) {
           signal: AbortSignal.timeout(20000) });
         const r = await psfixBuild(read, cx.fileSize);
         plan = r.plan || null;
-        console.log(`psfix ${cx.linkData.metadata.name}: ${plan ? `fix +${plan.d}B` : r.no} in ${Date.now() - t0} ms`);
+        console.log(`psfix ${cx.linkData.metadata.name}: ${plan ? `fix (${r.what})` : r.no} in ${Date.now() - t0} ms`);
         await psfixToR2(cx.env, key, cx.fileSize, plan);
       }
       if (plan) psfixRemember(key, plan);
@@ -12386,7 +12438,7 @@ function hlsOnline(cx, idx, xs, waitMs) {
   const bg = { ...cx, signal: undefined };                    // 后台读：请求结束了也要读完
   const tracks = [
     ...idx.subs.map((s, i) => ({ id: 's' + i, lang: s.lang, forced: s.forced, sample: () => hlsSubSample(bg, idx, i) })),
-    ...xs.map((x, i) => ({ id: 'x' + i, lang: x.srclang, rev: x.rev,
+    ...xs.map((x, i) => ({ id: 'x' + i, lang: x.srclang, rev: x.rev, backup: true,
       sample: async () => (await hlsSidecarCues(x, cx.env, cx.ctx)).slice(0, 400).map(c => c.text).join('\n') })),
   ];
   // 对齐参照：内封（不花一个字节）优先，再外挂
@@ -12795,19 +12847,21 @@ function hlsMaster(idx, xs, env, os) {
 
   // 只标了「中文」、抽样认出是繁体的那几条：改标繁体中文（在线找来的简体就排到它前面）
   const trad = new Set((os && os.need && os.need.trad) || []);
-  const subs = [
-    ...idx.subs.map((s, i) => trad.has('s' + i)
-      ? { uri: `${idh}/s${i}.m3u8`, lang: 'zh-Hant', name: '繁体中文', forced: s.forced, hi: s.hi }
-      : { uri: `${idh}/s${i}.m3u8`, lang: s.lang, name: s.name, forced: s.forced, hi: s.hi }),
-    ...xs.map((x, i) => trad.has('x' + i)
-      ? { uri: `${idh}/x${i}.m3u8`, lang: 'zh-Hant', name: '繁体中文', forced: false, hi: false }
-      : { uri: `${idh}/x${i}.m3u8`, lang: x.srclang || 'und', name: x.label, forced: false, hi: false }),
-  ];
+  // 菜单里的顺序：内封的 → 在线（API）那条 → 外挂的（v25.12：外挂只当备用，排最后）
+  const subs = idx.subs.map((s, i) => trad.has('s' + i)
+    ? { uri: `${idh}/s${i}.m3u8`, lang: 'zh-Hant', name: '繁体中文', forced: s.forced, hi: s.hi }
+    : { uri: `${idh}/s${i}.m3u8`, lang: s.lang, name: s.name, forced: s.forced, hi: s.hi });
   if (os && os.rec) subs.push({ uri: `${idh}/o0.m3u8`, lang: os.rec.lang, name: osLabel(os.rec), forced: false, hi: false, online: true });
+  subs.push(...xs.map((x, i) => trad.has('x' + i)
+    ? { uri: `${idh}/x${i}.m3u8`, lang: 'zh-Hant', name: '繁体中文（备用）', forced: false, hi: false, backup: true }
+    : { uri: `${idh}/x${i}.m3u8`, lang: x.srclang || 'und', name: `${x.label}（备用）`, forced: false, hi: false, backup: true }));
   // 默认显示哪一条：片子自带的中文优先（简体 > 中文），在线那条只兜底——自带里没有能用的中文才默认打开它；
   // 自带的只有繁体时，在线找来的简体排在它前面（在线那条本来就是给它找的简体）。
   // 一条字幕都没有的片子，在线找来的那条（哪怕是英文）也默认打开 —— 本来就是为它找的
-  const rank = s => s.online ? (/^zh/.test(s.lang) ? 3 : 8) : ({ 'zh-Hans': 1, zh: 2, 'zh-Hant': 4, yue: 5 }[s.lang] || 9);
+  // v25.12：外挂字幕只当备用——内封的中文、在线（API）的中文、内封的繁体 / 粤语都没有时才默认打开它
+  const rank = s => s.online ? (/^zh/.test(s.lang) ? 3 : 8)
+    : s.backup ? ({ 'zh-Hans': 6, zh: 6.5, 'zh-Hant': 7, yue: 7.5 }[s.lang] || 9)
+    : ({ 'zh-Hans': 1, zh: 2, 'zh-Hant': 4, yue: 5 }[s.lang] || 9);
   const best = subs.filter(s => !s.forced).sort((a, b) => rank(a) - rank(b))[0];
   const usedS = new Set();
   for (const s of subs) {

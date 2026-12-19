@@ -1,4 +1,36 @@
 /**
+ * [v7.5] 拿不到种子的帖子：解析修好、记下来、版本表不再给出去
+ *   起因：请求添加里 10 条失败，日志都是「该帖没有种子附件，也没有磁力链接」—— 每个版本都推一遍、都失败。
+ *   · 解析（parseThread，纯函数）：附件链接 href 在哪个属性位置都行、&amp; 或裸 &、相对 / 绝对地址、attachment.php；
+ *     aid 后面跟着别的参数（&nothumb=yes）不再整串当 aid；Discuz 的 aidencode（百分号编码的 base64）只解一次（以前再编码成 %253D，
+ *     论坛解不开）；看不出扩展名的靠前面的 torrent 图标认；直接贴的 .torrent 地址；磁力只在 href 里（文字是「点击下载」）、
+ *     大写、百分号编码的；只贴了 40 位特征码的拼成磁力。
+ *   · 下载：优先用帖子里那条链接本身；远程附件（mod=attachment 302 到别的域名）跟过去（最多两跳，别的域名不带论坛 Cookie）；
+ *     zip 里的种子解出来（stored / deflate）；一个帖子几个种子附件挨个试，第一个坏了换下一个，都不行再用磁力。
+ *   · 拿不到的原因分得清：gone 已删除 · reply 回复可见 · buy 要购买 · rar 只有 rar / 7z · zip 压缩包里没种子 · dead 附件没了 · none 真没有；
+ *     推送 / 取件的报错照这个说人话（真没有的照旧是「该帖没有种子附件，也没有磁力链接」）。
+ *   · 记进 KV 的 nt（每站一份，{ tid: [原因, 时刻] }，最多 3000 条、14 天过期）；/api/link/versions 把它们挪出 items、放进 skipped
+ *     （带 why / whyText）。再推成一次就拿掉。限速、断网、预算、账号层面的不记。
+ *   自动化：
+ *   · 体检每一项都带 auto（能不能无人值守地修）；不正常又不能自己修的带 human（人要做什么）或 self（会自己好）。
+ *   · /api/repair?do=fix：体检一遍，把 auto 的挨个修了（一次最多 4 个动作、25 秒），回 done / skipped / human。
+ *     失败的按 KV 的 fixlog 退避（10 分钟起翻倍，最多 6 小时），好了就清掉 —— 论坛 / PikPak 密码错了不会每 10 分钟去撞一次。
+ *   · 新的修复动作：build（跑一轮建索引）、libscan（同步片库清单、认一批待认定）、pkRelogin（丢掉令牌重登 PikPak）、
+ *     pkTrash（清空 PikPak 回收站：删了找不回，不在 auto 里，只有控制台明确调 do=pkTrash 才做）。
+ *   · 危险动作 rebuildSource / restore / resetYear 要带 &sure=1（页面按钮带着），自动巡检碰不到。
+ *   · 体检多三项：PikPak 账号（登不上 → pkRelogin）、PikPak 空间（≥90% 报，给 pkTrash，要人点）、拿不到种子的帖子（统计）。
+ *   · 每天的定时任务：连续中断 ≥3 次、没人占着锁时自动「重置任务」（以前要人点）。
+ */
+/**
+ * [v7.4] PikPak 账号可以从账户控制台设置 / 更新（用户要求 2026-12-18「允许手动设置和更新 pikpak 账号」）：
+ *   POST /api/pikpak?do=account（走 GATE）正文 { user, pass } 存进 KV 的 pk:acct（密码用 GATE 派生的密钥 AES-GCM 加密，
+ *   回包、页面、日志里都不出现密码），{ clear: 1 } 清掉、回到变量。有它就盖过 Worker 变量 PIKPAK_USER / PIKPAK_PASS：
+ *   fetch / scheduled 一进门叠一层 env（每个 isolate 一分钟读一次 KV）。令牌的标签本来就是账号 + 密码的 md5，换了账号
+ *   旧令牌、登录失败的冷却自然作废；推送记录按账号分开（pk:push 的键带账号）。/api/pikpak 的状态多回 src：
+ *   console = 控制台设的，env = Worker 变量。改了 GATE 解不开存的密码：当没设，回到变量，控制台里重填一次。
+ *   不设 GATE 不让存（密码没有钥匙加密）。
+ */
+/**
  * [v7.3] 目录按年份「严格」筛：/api/catalog?year=YYYY&ystrict=1 只给影片自己的年份（TMDB 上映 / 首播年）就是这一年的
  *   原因：按年份筛一直是宽口径 —— 任何一个发行帖的年份（论坛年份版块，r.ys）是这一年就留下（queryCatalog 里
  *   `!r.ys.includes(yr) && r.y !== yr`），一部 2019 年的片 2020 年出了新版就算 2020 年的。请求添加（tj 2.8.1）的
@@ -2625,6 +2657,15 @@ async function orphanSweep(env, state){
 async function maintain(env){
   const st = await r2get(env, IDX.state, null).catch(() => null);
   if (!st) return;
+  /* [v7.5] 连续中断 3 次以上：每轮批量已经降到 1/8 以下，常常就此一直慢下去（跑完一整轮才清零，而小批量很难跑完一整轮）。
+     以前要人点「重置任务」；现在每天的定时任务做一次（没人占着锁时）。下一轮还被掐，计数会再涨上来，不会掩盖问题 */
+  if ((st.deaths || 0) >= 3){
+    const at = lockAt(st.lock);
+    if (!at || Date.now() - at > LOCK_MS){
+      const r = await repair(env, 'resetTask').catch(e => ({ err: e.message || String(e) }));
+      trace('sys', '连续中断 ' + st.deaths + ' 次：自动重置任务（批量恢复正常）' + (r.err ? '没成：' + r.err : ''), { lvl: r.err ? 'warn' : 'info' });
+    }
+  }
   if (st.heal || st.resync){
     const r = await repair(env, st.resync ? st.resync.act : 'resync').catch(e => ({ err: e.message || String(e) }));
     trace('sys', '自动重算汇总：' + (r.err || r.msg || ''), { lvl: r.err ? 'warn' : 'info' });
@@ -3693,7 +3734,7 @@ async function diagnose(env){
     const d = await r2get(env, LIB.list, null);
     if (d && d.v === 8){
       const left = (d.todo || []).length + (d.part || 0);
-      return { level: left ? 'warn' : 'ok',
+      return { level: left ? 'warn' : 'ok', fix: left ? 'libscan' : null,
         detail: '实时清单（' + (d.via === 'r2' ? '公开 R2' : 'Stream 接口') + '）· 片库 ' + (d.files || 0) + ' 个文件 → ' + (d.mine || 0) + ' 部 · '
           + (d.ids || []).length + ' 部带 TMDB id（总账 ' + (d.viaLedger || 0) + ' · 这边认定 ' + (d.viaTmdb || 0) + '）'
           + (left ? ' · 还有 ' + left + ' 个待认定（片库面板点「认定」，或等定时任务）' : '')
@@ -3712,9 +3753,9 @@ async function diagnose(env){
           (d.missed ? ' · ' + d.missed + ' 部总账里也没认出来，退模糊兜底' : '') +
           ' · 片库共 ' + (d.files||0) + ' 个文件' };
     }
-    if (!d || d.v !== 5) return { level:'warn', detail:'还没有成品，去片库面板点「重新同步」生成' };
+    if (!d || d.v !== 5) return { level:'warn', detail:'还没有成品（会自动同步一次）', fix:'libscan' };
     const left = (d.todo||[]).length;
-    return { level: left ? 'warn' : 'ok',
+    return { level: left ? 'warn' : 'ok', fix: left ? 'libscan' : null,
       detail: (d.ids||[]).length+' 部已认定 TMDB · 认过但 TMDB 没有 '+((d.miss||[]).length||0)+
         ' · 模糊兜底键 '+(((d.weak||[]).length)+((d.loose||[]).length))+
         (left ? ' · 还有 '+left+' 个待认定（继续点「认定」即可）'
@@ -3849,17 +3890,155 @@ async function diagnose(env){
       add('idx.migrate','v3 遗留数据','warn','还有 '+notMig.length+' 年没从 v3 迁过来','migrate');
   }
 
+  /* [v7.5] PikPak：登得上吗、空间还够吗（只在配了账号时看；一次 about 调用） */
+  if (pkOn(env)){
+    const st = await pkStatus(env).catch(e => ({ ok: 0, err: e.message || String(e) }));
+    if (!st.ok) add('pk.login', 'PikPak 账号', 'fail', '登不上：' + (st.err || '未知原因') + (st.captcha ? '（要人机验证）' : ''), st.captcha ? null : 'pkRelogin');
+    else {
+      const pct = st.limit ? Math.round(st.usage / st.limit * 100) : 0;
+      const gib = (n) => (n / 2 ** 30).toFixed(1) + ' GiB';
+      add('pk.space', 'PikPak 空间', !st.limit ? 'warn' : pct >= 100 ? 'fail' : pct >= 90 ? 'warn' : 'ok',
+        '账号 ' + st.user + '（' + (st.src === 'console' ? '控制台设的' : 'Worker 变量') + '）· 用了 ' + gib(st.usage) + ' / ' + gib(st.limit) + (st.limit ? '（' + pct + '%）' : '')
+          + (pct >= 90 ? ' · 推送会因为空间不够失败。回收站里的也占空间（清空回收站要控制台明确点，不自动做）；会员过期的要续费' : ''),
+        pct >= 90 ? 'pkTrash' : null);
+    }
+  }
+  /* [v7.5] 拿不到种子的帖子：多少个、什么原因（版本表已经不给出去了，这里只是让人知道） */
+  {
+    const nt = await ntLoad(env).catch(() => ({}));
+    const live = Object.values(nt).filter(x => Array.isArray(x) && Date.now() - x[1] < NT.days * 86400e3);
+    const by = {};
+    for (const x of live) by[x[0]] = (by[x[0]] || 0) + 1;
+    add('pk.nt', '拿不到种子的帖子', 'ok', live.length
+      ? live.length + ' 个（' + Object.entries(by).map(([k, n]) => (NT_WHY[k] || k).replace(/（.*$/, '') + ' ' + n).join(' · ') + '），版本表里已经不给出去，' + NT.days + ' 天后再试'
+      : '没有');
+  }
+
+  /* [v7.5] 每一项都说清楚怎么办：auto = 能无人值守地修（控制台巡检 / do=fix 会做）；
+     human = 要人来处理（配置、续费、改代码、危险动作）；self = 会自己好（等着就行） */
+  const SELF = {
+    'net.rate': '冷却会自己过去；提前清掉等于接着撞限速',
+    'idx.pages': '下一次定时任务 / 增量会先重试这些页',
+    'idx.unmatched': '极限模式排队的、可重试的会在之后几轮认完',
+  };
+  const HUMAN = {
+    'bind.r2': '在 Worker 设置里绑定 R2（变量名 R2）', 'bind.kv': '在 Worker 设置里绑定 KV（变量名 KV）',
+    'sec.site': '在 Worker 变量里加 SITE_USER / SITE_PASS', 'sec.tmdb': '在 Worker 变量里加 TMDB_KEY', 'sec.gate': '在 Worker 变量里加 GATE',
+    'lib.cfg': '在 Worker 变量里配 RECV_BASE 或 STREAM_BASE', 'net.forum': '论坛连不上：等它恢复（推送 / 增量会自己重试）；一直这样要看论坛地址变没变',
+    'net.board': '版块页的写法变了，要改解析代码', 'net.tmdb': 'TMDB 连不上或 TMDB_KEY 失效',
+    'net.login': '论坛登录不上：看看账号密码、是不是要验证码', 'idx.read': '索引文件读不了：从备份恢复（带 &sure=1）',
+    'idx.shard': '缺分片：先「重算汇总」（resync，带上 &year 不用），还缺就从备份恢复', 'idx.garbled': '片名乱码：重建本源索引（会清空本源，带 &sure=1）',
+    'idx.unmatched.legacy': '「重扫未匹配」倒回游标重走列表页，做一次就够，要人点', 'pk.login': 'PikPak 要人机验证或账号密码不对：在控制台重设账号',
+    'pk.space': 'PikPak 空间满了：会员过期的要续费；回收站可以在控制台清空（pkTrash）',
+    'net.lib': '片库清单拿不到：看 RECV_BASE / STREAM_BASE 的配置和 Stream 那边', 'lib.list': '片库对照的数据太旧：看 Stream 那边的实时清单',
+    'idx.part': '分片偏大：「拆分大片」（split）会自动做', 'idx.match': '抽查的片名一组都没认下：看 TMDB 和片名解析',
+  };
+  for (const c of checks){
+    /* 缺分片可能是 R2 一时读不到（head 失败也算缺），自动 resync 会把它当真缺处理：要人看一眼 */
+    c.auto = !!(c.fix && AUTO_FIX.has(c.fix)) && c.id !== 'idx.shard';
+    if (c.level === 'ok') continue;
+    if (!c.auto){
+      if (SELF[c.id]) c.self = SELF[c.id];
+      else c.human = HUMAN[c.id] || (c.fix ? '这个动作要人来决定（' + c.fix + '）' : '要人来处理');
+    }
+  }
   const fails = checks.filter(c=>c.level==='fail').length;
   const warns = checks.filter(c=>c.level==='warn').length;
   return {
     at: Date.now(), fails, warns, ok: checks.length-fails-warns,
+    auto: checks.filter(c => c.level !== 'ok' && c.auto).length,
+    human: checks.filter(c => c.level !== 'ok' && c.human).length,
     verdict: fails ? '有故障，先修 fail 项' : warns ? '能跑，但有 '+warns+' 项建议处理' : '一切正常',
     gap: GOV.gap, cooling: Math.ceil(cool/1000),
     checks, recent: TRACE.slice(0, 20),
   };
 }
 
-async function repair(env, action, arg){
+/* [v7.5] 体检里每一项的 fix 能不能无人值守地做（控制台巡检 / do=fix 只做这些）。
+   不在这里的：rebuildSource（清空整源重抓）、restore（从备份恢复）、resetYear —— 要带 &sure=1 才做，只给人点；
+   rescanUnmatched（倒回游标重走列表页，一次就够，反复做白费请求）、cooldown（冷却会自己过去，提前清掉等于接着撞限速）、
+   pkTrash（清空 PikPak 回收站，删了找不回，只有控制台明确调 /api/repair?do=pkTrash 才做）。 */
+const AUTO_FIX = new Set(['unlock', 'resetTask', 'relogin', 'prune', 'resync', 'retryUnmatched', 'split', 'optimize', 'migrate',
+  'backup', 'build', 'libscan', 'pkRelogin']);
+const SURE_FIX = new Set(['rebuildSource', 'restore', 'resetYear']);
+/* 自动修复的退避：同一个动作失败了，下一次至少等 10 分钟 × 2^(连续失败次数 - 1)，最多 6 小时；
+   成功了清零。记在 KV 的 fixlog（每站一份）。这样论坛密码错了、PikPak 登不上时，不会每 10 分钟去撞一次 */
+const FIXLOG_MAX = 6 * 3600e3;
+async function fixLogGet(env){ return (await jget(env, kkey(env, 'fixlog')).catch(() => null)) || {}; }
+async function fixLogPut(env, log){ await jput(env, kkey(env, 'fixlog'), log, 7 * 86400).catch(() => {}); }
+const fixWait = (e) => e && e.n ? Math.min(FIXLOG_MAX, 600e3 * Math.pow(2, e.n - 1)) - (Date.now() - e.at) : 0;
+/**
+ * [v7.5] do=fix：体检一遍，把能自己修的（AUTO_FIX）挨个修了，返回做了什么。
+ * 一次最多做 4 个动作、最多 25 秒；失败的按 fixlog 退避；每个动作写一行日志。
+ * 控制台巡检调它就行（不用再自己挑 fix、也不会碰危险的动作）。
+ */
+async function autoFix(env){
+  const t0 = Date.now();
+  const d = await diagnose(env);
+  const log = await fixLogGet(env);
+  const done = [], skipped = [], seen = new Set();
+  for (const c of d.checks){
+    if (c.level === 'ok' || !c.fix) continue;
+    const key = c.fix + (c.arg ? ':' + c.arg : '');
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (!c.auto){ skipped.push({ id: c.id, fix: c.fix, why: c.human || '要人来决定' }); continue; }
+    const w = fixWait(log[key]);
+    if (w > 0){ skipped.push({ id: c.id, fix: c.fix, why: '上次没修好，' + Math.ceil(w / 60000) + ' 分钟后再试' }); continue; }
+    if (done.length >= 4 || Date.now() - t0 > 25000 || subLeft() < 8){ skipped.push({ id: c.id, fix: c.fix, why: '这一次的时间 / 请求额度用完了，下次接着修' }); continue; }
+    try {
+      const r = await repair(env, c.fix, c.arg);
+      delete log[key];
+      const msg = String((r && (r.msg || r.err)) || '完成').slice(0, 160);
+      done.push({ id: c.id, fix: c.fix, ok: 1, msg, ...(r && r.left ? { left: r.left } : {}) });
+      trace('sys', '自动修复「' + c.name + '」（' + c.fix + '）：' + msg, { lvl: 'info' });
+    } catch (e){
+      const n = ((log[key] && log[key].n) || 0) + 1;
+      log[key] = { n, at: Date.now(), err: String(e.message || e).slice(0, 120) };
+      done.push({ id: c.id, fix: c.fix, ok: 0, err: log[key].err, retryIn: Math.round(Math.min(FIXLOG_MAX, 600e3 * Math.pow(2, n - 1)) / 60000) });
+      trace('sys', '自动修复「' + c.name + '」（' + c.fix + '）没成：' + log[key].err + '，' + Math.round(Math.min(FIXLOG_MAX, 600e3 * Math.pow(2, n - 1)) / 60000) + ' 分钟后再试', { lvl: 'warn' });
+    }
+  }
+  /* 已经好了的（别的路径修好了、自己好了）：退避记录清掉，下次再坏从 10 分钟算起 */
+  for (const k of Object.keys(log)) if (!seen.has(k)) delete log[k];
+  await fixLogPut(env, log);
+  const human = d.checks.filter(c => c.level !== 'ok' && !c.auto && (c.human || c.fix)).map(c => ({ id: c.id, name: c.name, level: c.level, detail: c.detail, fix: c.fix, human: c.human || '' }));
+  return { ok: 1, before: { fails: d.fails, warns: d.warns, verdict: d.verdict }, done, skipped, human,
+    msg: done.length ? '修了 ' + done.filter(x => x.ok).length + ' 项' + (done.some(x => !x.ok) ? '，' + done.filter(x => !x.ok).length + ' 项没修好（会退避后再试）' : '')
+      : (human.length ? '没有能自己修的；' + human.length + ' 项要人来处理' : '没有要修的') };
+}
+async function repair(env, action, arg, opt = {}){
+  if (SURE_FIX.has(action) && !opt.sure && !opt.internal)
+    throw Object.assign(new Error('「' + action + '」会动整个索引，要带 &sure=1 才做（自动巡检不做这个）'), { status: 400 });
+  if (action === 'fix') return autoFix(env);
+  /* [v7.5] 去建索引：跑一轮（和定时任务的一轮一样，有锁、有预算），没建完回 left */
+  if (action === 'build'){
+    const r = await buildChunk(env);
+    const st = await r2get(env, IDX.state, null).catch(() => null);
+    const left = st ? BUILD_ORDER.filter(y => !(st.years && st.years[y] && st.years[y].done)).length : 0;
+    return { ok: true, left, msg: left ? '建了一轮，还有 ' + left + ' 个年份没建完（定时任务 / 下一次巡检接着建）' : '索引建完了', r: r && typeof r === 'object' ? { pages: r.pages, added: r.added } : undefined };
+  }
+  /* [v7.5] 片库对照：强制同步一次实时清单 / 总账，有待认定的认一批 */
+  if (action === 'libscan'){
+    const v = await libSyncAny(env, true);
+    const d = await libDoc(env).catch(() => null);
+    let rs = null;
+    if (d && (d.todo || []).length && subLeft() > 10) rs = await libResolveStep(env).catch(e => ({ err: e.message || String(e) }));
+    if (!v && !rs) throw new Error('片库清单 / 总账都拿不到');
+    return { ok: true, msg: '片库已同步' + (v && v.mode ? '（' + v.mode + '）' : '') + (rs ? (rs.err ? '；认定没成：' + rs.err : '；认了一批待认定的') : '') };
+  }
+  /* [v7.5] PikPak 重新登录：丢掉存着的令牌和登录失败的冷却，登一次、回状态 */
+  if (action === 'pkRelogin'){
+    if (!pkOn(env)) throw new Error('还没配 PikPak 账号');
+    PK_MEM = null; PK_FAIL = null;
+    await kv(env).delete(PK.key).catch(() => {});
+    const st = await pkStatus(env);
+    if (!st.ok) throw new Error('PikPak 还是登不上：' + (st.err || '未知原因'));
+    return { ok: true, msg: 'PikPak 重新登录成功' };
+  }
+  /* [v7.5] 清空 PikPak 回收站：只在控制台明确调 /api/repair?do=pkTrash 时做（不在 AUTO_FIX 里，do=fix 不会碰）。
+     回收站里的文件也占空间；清掉就找不回了 */
+  if (action === 'pkTrash') return pkTrashEmpty(env);
   if (action === 'unlock'){
     let had = false;
     await stateMutate(env, (st) => { had = !!lockAt(st.lock); if (!had) return false; delete st.lock; });
@@ -6142,6 +6321,107 @@ async function fsearchItem(env, item, kwOver, ctx){
 }
 
 /* ══════════ 主题 / 种子 ══════════ */
+/* [v7.5] 帖子页 → 附件 / 磁力 / 拿不到种子的原因。纯函数（不碰网络），测试直接调。
+   v7.4 只认一种写法：<a href="forum.php?mod=attachment&amp;aid=…"> 而且 href 必须是第一个属性。请求添加里
+   一批「该帖没有种子附件，也没有磁力链接」就是这么来的。现在认这些：
+     · 附件链接：href 在哪个属性位置都行；&amp; 或 &；相对 / 绝对地址；forum.php?mod=attachment 或 attachment.php；
+       aid 后面还跟着 &nothumb=yes 之类的参数（以前整串当成 aid，下载必错）；aid 是百分号编码的（Discuz 的 aidencode，
+       以前原样再编码一次 → %253D，论坛解不开）。
+     · 看不出扩展名的附件：链接前面的图标是 filetype/torrent 的，也算种子。
+     · 直接贴的 .torrent 地址（data/attachment/… 之类）。
+     · 磁力：链接文字是「点击下载」、磁力只在 href 里的；大写 MAGNET:；百分号编码的 urn%3Abtih%3A；
+       只贴了 40 位特征码（「特征码 / info hash / btih」后面跟着）的，拼成磁力。
+     · 压缩包（zip）：里面的种子在下载那一步解出来（torrentOfZip）；rar / 7z 解不了。
+   都没有时，说清楚是哪一种，好让推送说人话、/api/link/versions 不再把它当能用的版本给出去：
+     gone 帖子已被删除 / 不存在 · reply 种子在回复可见的隐藏内容里 · buy 要付费购买（帖子或附件）
+     · rar 只有 rar / 7z 压缩包 · none 真的没有 */
+const NT_WHY = {
+  gone: '帖子已被删除或不存在',
+  reply: '种子在「回复可见」的隐藏内容里（要回复帖子才看得到）',
+  buy: '种子要花论坛积分购买',
+  rar: '只有 rar / 7z 压缩包，解不开',
+  zip: '压缩包里没有种子',
+  dead: '种子附件已经下不了（附件不存在或已被删除）',
+  none: '该帖没有种子附件，也没有磁力链接',
+};
+const safeDec = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
+function parseThread(html){
+  html = String(html || '');
+  const attachments = [], byAid = new Map(), magnets = [], mset = new Set();
+  const addMag = (raw) => {
+    let s = ents(String(raw)).replace(/^magnet:/i, 'magnet:');
+    if (/urn%3Abtih%3A/i.test(s)) s = safeDec(s);
+    const m = /^magnet:\?(?:[^#\s"'<>]*?&)?xt=urn:btih:([0-9a-zA-Z]{32,40})(?![0-9a-zA-Z])/i.exec(s);
+    if (!m || (m[1].length !== 40 && m[1].length !== 32)) return;
+    if (m[1].length === 40 && !/^[0-9a-f]{40}$/i.test(m[1])) return;
+    const h = m[1].toLowerCase();
+    if (mset.has(h)) return;
+    mset.add(h);
+    /* 原样留下 dn / tr 等参数，只把 xt 放到最前面（以前的磁力也是这个形状，PikPak 认） */
+    const rest = s.slice(s.indexOf('?') + 1).split(/[^\x21-\x7e]|["'<>]/)[0].split('&').filter(p => p && !/^xt=/i.test(p)).slice(0, 12);
+    magnets.push('magnet:?xt=urn:btih:' + m[1] + (rest.length ? '&' + rest.join('&') : ''));
+  };
+  const re = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
+  let m;
+  while ((m = re.exec(html))){
+    const attrs = m[1];
+    const hq = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(attrs);
+    const href = hq ? ents(hq[1] ?? hq[2] ?? hq[3] ?? '').trim() : '';
+    const raw = strip(m[2]);
+    if (/^magnet:/i.test(href)){ addMag(href); continue; }
+    let aid = null, pay = 0, url = '';
+    const am = /(?:forum\.php\?(?:[^#]*?&)?mod=attachment|attachment\.php\?)(?:[^#]*?&)?aid=([^&#\s]+)/i.exec(href);
+    const pm = /mod=misc&(?:[^#]*?&)?action=attachpay&(?:[^#]*?&)?aid=([^&#\s]+)/i.exec(href);
+    if (am) aid = safeDec(am[1]);
+    else if (pm){ aid = safeDec(pm[1]); pay = 1; }
+    else if (/^(?:https?:\/\/[^\/]+\/|\/)?[^?#\s]*\.torrent(?:[?#]|$)/i.test(href) && !/^javascript:/i.test(href)){ url = href; aid = 'u:' + href; }
+    if (!aid) continue;
+    /* 链接前面 300 个字符里的文件类型图标（Discuz：static/image/filetype/torrent.gif） */
+    let before = html.slice(Math.max(0, m.index - 300), m.index);
+    const lastA = before.lastIndexOf('</a>');
+    if (lastA >= 0) before = before.slice(lastA);           // 只看这个附件自己的图标，不借上一个附件的
+    const icon = (before.match(/filetype\/(\w+)\.(?:gif|png|svg)/gi) || []).pop() || '';
+    const name = raw.replace(/\s*\([\d.]+\s*[KMG]B\)\s*$/i, '').trim()
+      || ents((/\btitle\s*=\s*"([^"]*)"/i.exec(attrs) || [])[1] || '').trim();
+    /* 同一个附件常出现两次（文件名一次、「下载」按钮一次）：留文件名像样的那条 */
+    const isTorrent = /\.torrent\b/i.test(name) || /filetype\/torrent\./i.test(icon) || !!url;
+    const zip = !isTorrent && (/\.zip\b/i.test(name) || /filetype\/zip\./i.test(icon) && !/\.(rar|7z)\b/i.test(name));
+    const rar = !isTorrent && !zip && /\.(rar|7z)\b/i.test(name);
+    const a = { aid, filename: name || ('附件 ' + aid.slice(0, 12)),
+      filesize: raw.match(/\(([\d.]+\s*[KMG]B)\)\s*$/i)?.[1] || (html.slice(m.index + m[0].length, m.index + m[0].length + 120).match(/^\s*(?:<[^>]+>\s*)*\(([\d.]+\s*[KMG]B)/i) || [])[1] || null,
+      isTorrent, ...(zip ? { zip: 1 } : {}), ...(rar ? { rar: 1 } : {}), ...(pay ? { pay: 1 } : {}),
+      ...(am && href.length <= 400 ? { href } : {}), ...(url ? { url } : {}) };
+    const old = byAid.get(aid);
+    if (old){
+      if ((!old.isTorrent && a.isTorrent) || (!/\.\w{2,7}$/.test(old.filename) && /\.\w{2,7}$/.test(a.filename))) Object.assign(old, a);
+      if (!pay) delete old.pay;
+      continue;
+    }
+    byAid.set(aid, a); attachments.push(a);
+    if (attachments.length >= 30) break;
+  }
+  /* 正文里贴的磁力（包括 <a> 里的文字、代码块）；百分号编码的也认 */
+  const text = ents(html.replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, ' '));
+  for (const x of (text.match(/magnet:\?[^\s"'<>]{20,1500}/gi) || [])) { addMag(x); if (magnets.length >= 10) break; }
+  for (const x of (html.match(/magnet:\?xt=urn%3Abtih%3A[0-9a-zA-Z]{32,40}[^\s"'<>]{0,1500}/gi) || [])) addMag(x);
+  /* 只贴了特征码的：「特征码 / info hash / btih / hash」后面 0–20 个字符里的 40 位十六进制 */
+  if (!magnets.length){
+    const hm = /(?:特征码|特徵碼|info\s*_?hash|btih|种子哈希)\s*[:：=]?[^0-9a-fA-F\n]{0,20}\b([0-9a-fA-F]{40})\b/i.exec(text);
+    if (hm) addMag('magnet:?xt=urn:btih:' + hm[1]);
+  }
+  /* 拿不到的原因（有可用的种子 / 磁力时不看） */
+  const usable = attachments.some(a => (a.isTorrent || a.zip) && !a.pay) || magnets.length;
+  let why = '';
+  if (!usable){
+    const msg = strip((/<div[^>]+id="messagetext"[^>]*>([\s\S]{0,600}?)<\/div>/i.exec(html) || [])[1] || '');
+    if (/主题不存在|已被删除|正在被审核|帖子不存在|指定的主题/.test(msg) || (!/class="t_f"|id="postmessage_/.test(html) && /抱歉，指定的主题不存在|该主题已被删除/.test(html))) why = 'gone';
+    else if (/本帖隐藏的内容需要回复|回复才可以浏览|如果您要查看本帖隐藏内容请|本帖内容需要回复|回复后可见|回复可见/.test(text)) why = 'reply';
+    else if (attachments.some(a => a.pay) || /本帖需要付费|购买主题|您需要购买|售价[:：]?\s*\d+/.test(text) && /购买/.test(text)) why = 'buy';
+    else if (attachments.some(a => a.rar)) why = 'rar';
+    else why = 'none';
+  }
+  return { attachments, magnets: magnets.slice(0, 10), why };
+}
 async function threadDetail(env, tid, ctx){
   const k = kkey(env,'t:'+tid);
   const hit = await jget(env,k);
@@ -6163,16 +6443,9 @@ async function threadDetail(env, tid, ctx){
     await session(env, true);
   }
   govReward();
-  const attachments = [];
-  const re = /<a href="forum\.php\?mod=attachment&amp;aid=([^"]+)"[^>]*>([\s\S]*?)<\/a>/g;
-  let m;
-  while ((m = re.exec(html))){
-    const raw = strip(m[2]);
-    attachments.push({ aid:m[1],
-      filename: raw.replace(/\s*\([\d.]+\s*[KMG]B\)\s*$/i,'').trim(),
-      filesize: raw.match(/\(([\d.]+\s*[KMG]B)\)\s*$/i)?.[1]||null,
-      isTorrent: /\.torrent\b/i.test(raw) });
-  }
+  /* [v7.5] 解析挪进 parseThread：附件链接的各种写法、磁力只在 href 里、回复可见 / 付费 / 已删除都认得出 */
+  const P = parseThread(html);
+  const attachments = P.attachments;
   const text = ents(html.replace(/<br\s*\/?>/gi,'\n').replace(/<[^>]+>/g,' '));
   const pick = (rx)=>text.match(rx)?.[1]?.trim()||null;
   const out = { tid: Number(tid), sid: sidOf(tid),
@@ -6180,10 +6453,11 @@ async function threadDetail(env, tid, ctx){
     doubanScore: pick(/豆瓣评分\s*([\d.]+\/10)/),
     fileSize: pick(/◎文件大小\s*([^\n]{2,40})/),
     attachments,
-    magnets: [...new Set(text.match(/magnet:\?xt=urn:btih:[0-9a-zA-Z]{32,40}/g)||[])].slice(0,10) };
+    magnets: P.magnets,
+    ...(P.why ? { why: P.why, whyText: NT_WHY[P.why] } : {}) };
   /* [v7.2] 一个种子、一条磁力都没解析出来的帖子只缓存 60 秒（KV 的下限）：多半是页面这会儿不对，
      缓存一小时的话，问题过去了推送也还在拿这份空的报「没有种子」 */
-  const w = jput(env,k,out,(attachments.length || out.magnets.length) ? TTL.thread : 60).catch(()=>{});
+  const w = jput(env,k,out,(attachments.length || out.magnets.length || P.why === 'gone') ? TTL.thread : 60).catch(()=>{});
   ctx ? ctx.waitUntil(w) : await w;
   return out;
 }
@@ -6259,10 +6533,63 @@ function torrentMeta(b){
 }
 /* 老接口留着（内部只剩 magnetOf 用过）：语义改由 torrentMeta 提供 */
 function infoBounds(b){ return torrentMeta(b).info; }
-async function torrentBytes(env, aid){
-  const r = await authed(env,'forum.php?mod=attachment&aid='+encodeURIComponent(aid));
+/* [v7.5] 下载附件：优先用帖子里那条链接本身（带着论坛给的全部参数）；论坛把附件放在别的域名上（远程附件）时
+   mod=attachment 回 302 —— 以前直接报「附件不可直接下载」，现在跟过去（最多两跳，去登录页的不跟）。
+   论坛自己的域名带会话，别的域名不带 Cookie */
+async function attachResp(env, aid, a){
+  const B = base(env), bh = hostOf(B);
+  let path = (a && (a.url || a.href)) || (String(aid).startsWith('u:') ? String(aid).slice(2) : 'forum.php?mod=attachment&aid=' + encodeURIComponent(aid));
+  let abs;
+  try { abs = new URL(path, B).toString(); } catch { abs = B + 'forum.php?mod=attachment&aid=' + encodeURIComponent(aid); }
+  if (!/^https?:/i.test(abs) || (!a && hostOf(abs) !== bh)) throw Object.assign(new Error('附件地址不对'), { hard: 1 });
+  const get = (u) => hostOf(u) === bh ? authed(env, u) : req(env, u);
+  let r = await get(abs);
+  for (let hop = 0; hop < 2 && r.status >= 300 && r.status < 400; hop++){
+    const loc = r.headers.get('location') || '';
+    if (!loc || /action=login/.test(loc)) break;
+    let nx; try { nx = new URL(loc, abs).toString(); } catch { break; }
+    if (!/^https?:/i.test(nx)) break;
+    abs = nx; r = await get(nx);
+  }
   if (r.status>=300 && r.status<400) throw new Error('附件不可直接下载');
-  const buf = new Uint8Array(await r.arrayBuffer());
+  if (r.status === 404) throw Object.assign(new Error('返回的不是种子（附件不存在，HTTP 404）'), { hard: 1 });
+  return r;
+}
+/* [v7.5] zip 里的种子：读中央目录，取最大的一个 .torrent（stored / deflate；加密的跳过）。rar / 7z 不认 */
+async function torrentOfZip(buf){
+  const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  let eo = -1;
+  for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65557); i--) if (dv.getUint32(i, true) === 0x06054b50){ eo = i; break; }
+  if (eo < 0) throw Object.assign(new Error('压缩包不完整'), { parse: 1 });
+  const n = dv.getUint16(eo + 10, true);
+  let p = dv.getUint32(eo + 16, true), best = null;
+  for (let k = 0; k < n && p + 46 <= buf.length; k++){
+    if (dv.getUint32(p, true) !== 0x02014b50) break;
+    const flags = dv.getUint16(p + 8, true), method = dv.getUint16(p + 10, true);
+    const csize = dv.getUint32(p + 20, true), usize = dv.getUint32(p + 24, true);
+    const nl = dv.getUint16(p + 28, true), xl = dv.getUint16(p + 30, true), cl = dv.getUint16(p + 32, true);
+    const lo = dv.getUint32(p + 42, true);
+    const name = String.fromCharCode.apply(null, buf.subarray(p + 46, p + 46 + Math.min(nl, 400)));
+    if (/\.torrent$/i.test(name) && !(flags & 1) && (method === 0 || method === 8) && usize > 0 && usize < (4 << 20) && (!best || usize > best.usize))
+      best = { method, csize, usize, lo };
+    p += 46 + nl + xl + cl;
+  }
+  if (!best) throw Object.assign(new Error(NT_WHY.zip), { hard: 1, nt: 'zip' });
+  if (best.lo + 30 > buf.length || dv.getUint32(best.lo, true) !== 0x04034b50) throw Object.assign(new Error('压缩包不完整'), { parse: 1 });
+  const ds = best.lo + 30 + dv.getUint16(best.lo + 26, true) + dv.getUint16(best.lo + 28, true);
+  const raw = buf.slice(ds, ds + best.csize);
+  if (best.method === 0) return raw;
+  const out = new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());
+  return out;
+}
+async function torrentBytes(env, aid, a){
+  const r = await attachResp(env, aid, a);
+  let buf = new Uint8Array(await r.arrayBuffer());
+  /* [v7.5] zip：解出里面的种子 */
+  if (buf.length > 30 && buf[0] === 0x50 && buf[1] === 0x4b && buf[2] === 0x03 && buf[3] === 0x04){
+    try { buf = await torrentOfZip(buf); }
+    catch (e){ if (e.nt || e.parse) throw e; throw Object.assign(new Error('压缩包解不开：' + (e.message || e)), { hard: 1 }); }
+  }
   if (buf[0]!==0x64){
     const head = strip(decodeHTML(buf.slice(0,300), r)).slice(0,60);
     /* 空壳页 = 被限速（会过去）；有内容的提示页 = 积分 / 权限（不会过去） */
@@ -6279,11 +6606,11 @@ async function torrentBytes(env, aid){
   catch (e){ const x = new Error('种子文件不完整：' + e.message); x.parse = 1; throw x; }
   return buf;
 }
-async function magnetOf(env, aid, ctx){
+async function magnetOf(env, aid, ctx, a){
   const k = kkey(env,'m:'+aid);
   const hit = await jget(env,k);
   if (hit) return hit;
-  const buf = await torrentBytes(env, aid);
+  const buf = await torrentBytes(env, aid, a);
   const meta = torrentMeta(buf);
   const [s,e] = meta.info;
   const d = await crypto.subtle.digest('SHA-1', buf.slice(s,e));
@@ -6347,13 +6674,10 @@ async function grabItems(env, items){
   const res = await pool(items, 3, async (it) => {
     if (subLeft() < 4){ const e = new Error('本轮子请求预算已尽'); e.budget = 1; throw e; }
     const d = await threadDetail(env, it.tid);
-    const att = (d.attachments || []).filter(a => a.isTorrent);
-    if (att.length){
-      const buf = await torrentBytes(env, att[0].aid);
-      return { kind:'torrent', b64: b64of(buf), bytes: buf.length, src: att[0].filename };
-    }
-    if ((d.magnets || []).length) return { kind:'magnet', magnet: d.magnets[0] };
-    throw Object.assign(new Error('该帖没有种子附件，也没有磁力链接'), { hard: 1 });
+    /* [v7.5] 几个附件挨个试；都不行用磁力；都没有记进 nt */
+    const r = await threadPick(env, it.tid, d, (a) => torrentBytes(env, a.aid, a));
+    if (r) return { kind:'torrent', b64: b64of(r.v), bytes: r.v.length, src: r.a.filename };
+    return { kind:'magnet', magnet: d.magnets[0] };
   });
 
   const out = [];
@@ -6405,6 +6729,50 @@ const PK = {
 const pkOn = (env) => !!(env.PIKPAK_USER && env.PIKPAK_PASS);
 const pkUserBase = (env) => String(env.PIKPAK_USER_BASE || 'https://user.mypikpak.com').replace(/\/+$/, '');
 const pkApiBase = (env) => String(env.PIKPAK_API_BASE || 'https://api-drive.mypikpak.com').replace(/\/+$/, '');
+
+/* [v7.4] 控制台设的 PikPak 账号（KV 的 pk:acct，密码用 GATE 派生的密钥 AES-GCM 加密）：有它就盖过变量 */
+const PK_ACCT = 'pk:acct';
+let PK_ACCT_MEM = null;      // { at, v: { user, pass } | null }：每个 isolate 一分钟读一次 KV
+const pkB64 = (u8) => { let s = ''; for (const b of u8) s += String.fromCharCode(b); return btoa(s); };
+const pkUnb64 = (s) => Uint8Array.from(atob(String(s)), (c) => c.charCodeAt(0));
+async function pkAcctKey(env){
+  const h = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('cuven-lb-pikpak:' + String(env.GATE || '')));
+  return crypto.subtle.importKey('raw', h, 'AES-GCM', false, ['encrypt', 'decrypt']);
+}
+async function pkAcctLoad(env, fresh){
+  if (!env.GATE) return null;
+  if (!fresh && PK_ACCT_MEM && Date.now() - PK_ACCT_MEM.at < 60000) return PK_ACCT_MEM.v;
+  let v = null;
+  try {
+    const st = await jget(env, PK_ACCT);
+    if (st && st.u && st.iv && st.ct){
+      const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: pkUnb64(st.iv) }, await pkAcctKey(env), pkUnb64(st.ct));
+      v = { user: String(st.u), pass: new TextDecoder().decode(pt) };
+    }
+  } catch (e){ v = null; }          // 改了 GATE 解不开：当没设，回到变量
+  PK_ACCT_MEM = { at: Date.now(), v };
+  return v;
+}
+/** 叠一层 env：控制台设了账号就用它（__pkBase 记着原来的 env，再叠一次不会叠在旧账号上） */
+async function pkAcctEnv(env, fresh){
+  const base = env.__pkBase || env;
+  const a = await pkAcctLoad(base, fresh).catch(() => null);
+  return a ? Object.assign(Object.create(base), { PIKPAK_USER: a.user, PIKPAK_PASS: a.pass, __pkSrc: 'console', __pkBase: base }) : base;
+}
+async function pkAcctSave(env, user, pass){
+  const base = env.__pkBase || env;
+  if (!base.GATE) throw Object.assign(new Error('没设 GATE：密码没有钥匙加密，不能存。先给这个 Worker 设 GATE'), { status: 400 });
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await pkAcctKey(base), new TextEncoder().encode(pass)));
+  await kv(base).put(PK_ACCT, JSON.stringify({ u: user, iv: pkB64(iv), ct: pkB64(ct), at: Date.now() }));
+  PK_ACCT_MEM = null; PK_MEM = null; PK_FAIL = null;
+  trace('pikpak', 'PikPak 账号换成了 ' + pkMask(user) + '（控制台）');
+}
+async function pkAcctClear(env){
+  await kv(env.__pkBase || env).delete(PK_ACCT);
+  PK_ACCT_MEM = null; PK_MEM = null; PK_FAIL = null;
+  trace('pikpak', 'PikPak 账号回到 Worker 变量（控制台清掉了）');
+}
 
 /* MD5（PikPak 的设备号和验证签名要用；WebCrypto 标准里没有 MD5，自己算，测试里对着 Node 的结果核过） */
 const MD5_S = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21];
@@ -6562,14 +6930,26 @@ async function pkCall(env, method, path, opt = {}){
   }
 }
 async function pkStatus(env){
-  if (!pkOn(env)) return { on: 0, hint: '在 Worker 的变量里加 PIKPAK_USER（邮箱 / 手机号）和 PIKPAK_PASS（密码，类型选「密钥」），保存后刷新' };
-  const out = { on: 1, user: pkMask(env.PIKPAK_USER), batch: PK.batch };
+  if (!pkOn(env)) return { on: 0, hint: '在账户控制台「服务 › 索引库」里填 PikPak 账号，或者在 Worker 的变量里加 PIKPAK_USER（邮箱 / 手机号）和 PIKPAK_PASS（密码，类型选「密钥」），保存后刷新' };
+  const out = { on: 1, user: pkMask(env.PIKPAK_USER), src: env.__pkSrc || 'env', batch: PK.batch };
   try {
     const a = await pkCall(env, 'GET', '/drive/v1/about');
     const q = (a && a.quota) || {};
     out.ok = 1; out.limit = Number(q.limit) || 0; out.usage = Number(q.usage) || 0;
   } catch (e){ if (e.budget) throw e; out.ok = 0; out.err = e.message || String(e); out.captcha = e.captcha ? 1 : 0; }
   return out;
+}
+/** [v7.5] 清空 PikPak 回收站（App / 网页版用的同一个接口：PATCH /drive/v1/files/trash:empty）。前后各看一次用量，回腾出了多少 */
+async function pkTrashEmpty(env){
+  if (!pkOn(env)) throw new Error('还没配 PikPak 账号');
+  const use = async () => { try { const a = await pkCall(env, 'GET', '/drive/v1/about'); return Number(((a && a.quota) || {}).usage) || 0; } catch (e){ if (e.budget) throw e; return null; } };
+  const before = await use();
+  await pkCall(env, 'PATCH', '/drive/v1/files/trash:empty', { body: {} });
+  const after = await use();
+  const freed = before != null && after != null ? Math.max(0, before - after) : null;
+  trace('pikpak', '清空了 PikPak 回收站' + (freed != null ? '，腾出 ' + (freed / 2 ** 30).toFixed(1) + ' GiB' : ''), { lvl: 'info' });
+  return { ok: true, before, after, freed,
+    msg: '回收站清空了' + (freed != null ? '，腾出 ' + (freed / 2 ** 30).toFixed(1) + ' GiB' : '') + '（PikPak 的用量有时要过几分钟才更新）' };
 }
 /** 一个文件夹下面的子文件夹（只要文件夹）。parent 空 = 根目录 */
 async function pkList(env, parent){
@@ -6602,22 +6982,97 @@ async function pkMkdir(env, parent, name){
   if (!f || !f.id) throw Object.assign(new Error('PikPak 没建成这个文件夹'), { pk: 1 });
   return { id: String(f.id), name: String(f.name || name) };
 }
+/* ══════════════════════════════════════════════════════════════════
+   [v7.5] 拿不到种子的帖子：记下来，版本表不再给出去
+   ──────────────────────────────────────────────────────────────────
+   请求添加按 /api/link/versions 的顺序一个个推，每个拿不到种子的帖子都要白推一次、记一次「推不了」。
+   现在推送 / 取件发现一个帖子确实拿不到（已删除、回复可见、要购买、附件没了、真的没有），就记进 KV 的 nt
+   （每个站点一份，{ tid: [原因, 时刻] }，最多 NT.cap 条，NT.days 天后过期 —— 过期了会再试一次，帖子可能补了种子）。
+   /api/link/versions 把这些挪出 items、放进 skipped（带原因）。再推成功一次就从表里拿掉。
+   限速、断网、预算这些「这会儿拿不到」的不记。 */
+const NT = { cap: 3000, days: 14 };
+const NT_MEM = new Map();          // kkey → { at, v }：每个 isolate 一分钟读一次 KV
+async function ntLoad(env){
+  const k = kkey(env, 'nt'), c = NT_MEM.get(k);
+  if (c && Date.now() - c.at < 60000) return c.v;
+  const v = (await jget(env, k).catch(() => null)) || {};
+  NT_MEM.set(k, { at: Date.now(), v });
+  return v;
+}
+async function ntSave(env, v){
+  const k = kkey(env, 'nt'), now = Date.now(), ttl = NT.days * 86400e3;
+  let e = Object.entries(v).filter(([, x]) => Array.isArray(x) && now - (x[1] || 0) < ttl);
+  if (e.length > NT.cap) e = e.sort((a, b) => b[1][1] - a[1][1]).slice(0, NT.cap);
+  const o = Object.fromEntries(e);
+  NT_MEM.set(k, { at: now, v: o });
+  await jput(env, k, o, NT.days * 86400 + 86400);
+  return o;
+}
+async function ntMark(env, tid, why){
+  try {
+    const v = await ntLoad(env);
+    const cur = v[tid];
+    if (cur && cur[0] === why && Date.now() - cur[1] < 86400e3) return;
+    await ntSave(env, { ...v, [tid]: [why, Date.now()] });
+    trace('net', '帖子 ' + tid + ' 拿不到种子（' + (NT_WHY[why] || why) + '），版本表里先不给它', { lvl: 'info' });
+  } catch (e){ trace('sys', '记「拿不到种子」失败：' + (e.message || e), { lvl: 'warn' }); }
+}
+async function ntClear(env, tid){
+  try {
+    const v = await ntLoad(env);
+    if (!v[tid]) return;
+    const o = { ...v }; delete o[tid];
+    await ntSave(env, o);
+  } catch {}
+}
+const ntErr = (why, msg) => Object.assign(new Error(msg || NT_WHY[why] || NT_WHY.none), { hard: 1, nt: why });
+/** 一个帖子里能试的附件：种子在前，zip 在后（不付费的），最多 3 个 */
+const threadCands = (d) => (d.attachments || []).filter(a => a.isTorrent && !a.pay)
+  .concat((d.attachments || []).filter(a => a.zip && !a.isTorrent && !a.pay)).slice(0, 3);
+/** 帖子拿不到种子的原因（没有可试的附件、也没有磁力时） */
+function threadWhy(d){
+  if (d.why && NT_WHY[d.why]) return d.why;
+  const at = d.attachments || [];
+  if (at.some(a => a.pay)) return 'buy';
+  if (at.some(a => a.rar)) return 'rar';
+  return 'none';
+}
+/**
+ * [v7.5] 按顺序试帖子里的附件：fn(a) 拿到就返回 { a, v }。
+ * 一个附件坏了（不存在 / 要购买 / 不是种子 / 种子不完整）换下一个；论坛账号层面的（acct）、限速断网、预算直接往外抛。
+ * 都不行：有磁力回 null（调用方用磁力）；没有磁力就记进 nt、抛「这一部推不了」。
+ */
+async function threadPick(env, tid, d, fn, ctx){
+  const mg = (d.magnets || [])[0] || '';
+  const cands = threadCands(d);
+  let last = null;
+  for (const a of cands){
+    try { const v = await fn(a); if (ctx && ctx.waitUntil) ctx.waitUntil(ntClear(env, tid)); else await ntClear(env, tid); return { a, v }; }
+    catch (e){
+      if (e.budget || (RETRYABLE.has(classify(e)) && !e.hard && !e.parse && !e.acct)) throw e;
+      /* [v7.2] 种子拿不到（积分 / 权限 / 种子坏了），帖子里又贴着磁力：用磁力 */
+      if (e.acct && !mg) throw e;
+      last = e;
+      if (e.acct) break;
+      trace('net', '帖子 ' + tid + ' 的附件「' + String(a.filename || a.aid).slice(0, 40) + '」拿不到（' + String(e.message || e).slice(0, 60) + '）' + (mg ? '，改用帖子里的磁力' : ''));
+    }
+  }
+  if (mg){ if (ctx && ctx.waitUntil) ctx.waitUntil(ntClear(env, tid)); else await ntClear(env, tid); return null; }
+  if (last){
+    if (!last.parse) await ntMark(env, tid, last.nt || 'dead');
+    throw last;
+  }
+  const why = threadWhy(d);
+  await ntMark(env, tid, why);
+  throw ntErr(why);
+}
 /** 一个帖子 → 磁力链接：有种子附件就从种子算（带 tracker），没有就用帖子里贴的磁力 */
 async function magnetOfThread(env, tid, ctx){
   const d = await threadDetail(env, tid, ctx);
-  const att = (d.attachments || []).filter(a => a.isTorrent);
-  const mg = (d.magnets || [])[0] || '';
-  if (att.length){
-    try { const m = await magnetOf(env, att[0].aid, ctx); return { magnet: m.magnet, name: m.name || att[0].filename || '', btih: m.btih }; }
-    catch (e){
-      /* [v7.2] 种子拿不到（积分 / 权限 / 种子坏了），帖子里又贴着磁力：用磁力。
-         预算、限速、断网这类过一会儿就好的照旧往外抛（推送回「稍后再推」，下次还用种子，带 tracker 找得快） */
-      if (!mg || e.budget || (RETRYABLE.has(classify(e)) && !e.hard && !e.parse && !e.acct)) throw e;
-      trace('net', '帖子 ' + tid + ' 的种子拿不到（' + String(e.message || e).slice(0, 60) + '），改用帖子里的磁力');
-    }
-  }
-  if (mg) return { magnet: mg, name: '', btih: (mg.match(/btih:([0-9a-zA-Z]+)/) || [])[1] || '' };
-  throw Object.assign(new Error('该帖没有种子附件，也没有磁力链接'), { hard: 1 });
+  const r = await threadPick(env, tid, d, (a) => magnetOf(env, a.aid, ctx, a), ctx);
+  if (r) return { magnet: r.v.magnet, name: r.v.name || r.a.filename || '', btih: r.v.btih };
+  const mg = d.magnets[0];
+  return { magnet: mg, name: '', btih: (mg.match(/btih:([0-9a-zA-Z]+)/) || [])[1] || '' };
 }
 /* ══════════════════════════════════════════════════════════════════
    [v7.2] 推送记录：同一部别建两个云下载任务
@@ -6834,6 +7289,7 @@ export default {
   async scheduled(event, env, ctx){
     const tok = subEnter(env, true);
     ctx.waitUntil((async () => {
+      env = await pkAcctEnv(env);        // [v7.4] 控制台设了 PikPak 账号就用它
       /* 两个源轮流来，共用同一份子请求预算：先跑的先吃，剩得不够就收工，
          下一次 cron 从另一头接着跑（顺序每次都一样，但增量本来就是幂等的）。 */
       for (const id of Object.keys(SOURCES)){
@@ -6848,6 +7304,7 @@ export default {
   },
 
   async fetch(request, env, ctx){
+    env = await pkAcctEnv(env);          // [v7.4] 控制台设了 PikPak 账号就用它
     const url = new URL(request.url), p = url.pathname;
     if (p==='/'||p==='/index.html'){
       /* [v5.3] 页面按 ETag 协商：没变就回 304，不再每次重传整页。
@@ -6910,6 +7367,18 @@ export default {
         const envP = Object.assign(Object.create(env), { __sub: { n: 0, max: PLAN.sub }, __dl: arrived + 35000 });
         const act = Q.get('do') || 'status';
         try {
+          /* [v7.4] 控制台设置 / 更新 / 清掉 PikPak 账号：存完马上拿新账号登录一次，回状态（不回密码） */
+          if (act === 'account'){
+            if (request.method !== 'POST' || !body) return json({ error:'请用 POST，正文是 { user, pass } 或 { clear: 1 }' }, 405);
+            if (body.clear) await pkAcctClear(env);
+            else {
+              const u = String(body.user || '').trim(), pw = String(body.pass || '');
+              if (!u || !pw || u.length > 120 || pw.length > 200) return json({ error:'账号和密码都要填（账号最长 120 个字符，密码最长 200）' }, 400);
+              try { await pkAcctSave(env, u, pw); } catch (e){ if (e.status) return json({ error: e.message }, e.status); throw e; }
+            }
+            const fresh = await pkAcctEnv(env, true);
+            return json({ saved: 1, ...(await pkStatus(Object.assign(Object.create(fresh), { __sub: envP.__sub, __dl: envP.__dl }))) });
+          }
           if (act === 'status') return json(await pkStatus(envP));
           if (act === 'ls') return json(await pkList(envP, Q.get('parent') || ''));
           if (act === 'mkdir'){
@@ -6990,7 +7459,13 @@ export default {
         }
         /* [v7.2] own（片库里有没有）改成 &own=1 才算：请求添加不看它，以前每次都要建整张缺片判定表，
            还会顺手起一次片库后台刷新、把源闸门攥住几秒到几十秒。要的时候也只看一眼内存 / R2 里的成品，不刷新 */
-        const out = { id:+id, src:SRC.id, title:m[F.N], original:m[F.O], year:m[F.Y], poster:m[F.P], seasons, season, items: items.slice(0, 16) };
+        /* [v7.5] 推送 / 取件时发现拿不到种子的帖子（nt）：挪出 items，放进 skipped（带原因），请求添加不用再一个个试到失败。
+           记录 14 天后过期，到时候会再给出去试一次（帖子可能补了种子） */
+        const nt = await ntLoad(env).catch(() => ({}));
+        const skipped = [];
+        items = items.filter(x => { const n = nt[x.tid]; if (!n || !(Date.now() - n[1] < NT.days * 86400e3)) return true; skipped.push({ tid: x.tid, title: x.title, why: n[0], whyText: NT_WHY[n[0]] || '', at: n[1] }); return false; });
+        const out = { id:+id, src:SRC.id, title:m[F.N], original:m[F.O], year:m[F.Y], poster:m[F.P], seasons, season, items: items.slice(0, 16),
+          ...(skipped.length ? { skipped: skipped.slice(0, 16) } : {}) };
         if (Q.get('own') === '1'){ const lib = await libPeek(env).catch(() => null); out.own = libHasId(movies, ver, lib, id); }
         return json(out);
       }
@@ -7243,7 +7718,10 @@ export default {
       }
       if (p==='/api/incremental') return json(await incremental(env, Number(Q.get('pages')||0)));
       if (p==='/api/diagnose')    return json(await diagnose(env));
-      if (p==='/api/repair')      return json(await repair(env, Q.get('do')||'', Q.get('year')||null));
+      if (p==='/api/repair'){
+        try { return json(await repair(env, Q.get('do')||'', Q.get('year')||null, { sure: Q.get('sure') === '1' })); }
+        catch (e){ if (e.status === 400) return json({ error: e.message, sure: 1 }, 400); throw e; }
+      }
       if (p==='/api/unlock')      return json(await repair(env, 'unlock'));
       if (p==='/api/migrate')     return json(await migrateYear(env, Q.get('year')||null));
       if (p==='/api/optimize')    return json(await optimizeYear(env, Q.get('year')||BUILD_ORDER[0], Q.get('part')));
@@ -10005,7 +10483,7 @@ function openThread(el, tid){
         + '<button class="btn sm cp" data-m="' + esc(m) + '">复制</button></div>';
     });
     if (!(j.attachments || []).length && !(j.magnets || []).length)
-      h += '<p class="lede">这一帖没有种子附件，也没有磁力链接。</p>';
+      h += '<p class="lede">' + esc(j.whyText || '这一帖没有种子附件，也没有磁力链接') + '。</p>';
     slot.innerHTML = h + '</div>';
     [].forEach.call(slot.querySelectorAll('.cp'), function(b){
       b.onclick = function(ev){ ev.stopPropagation(); copy(b.dataset.m); };
@@ -11792,13 +12270,13 @@ function runIncremental(){
 var FIXNAME = { unlock:'强制解锁', resetTask:'重置任务', cooldown:'清除冷却', relogin:'重新登录',
   prune:'清理孤儿', resync:'重算汇总', retryUnmatched:'重试匹配', rescanUnmatched:'重扫未匹配',
   optimize:'重训码本', migrate:'从 v3 迁移', build:'去建索引', split:'拆分大片', libscan:'重新扫描片库',
-  restore:'从备份恢复', backup:'立即备份', rebuildSource:'重建本源索引' };
+  restore:'从备份恢复', backup:'立即备份', rebuildSource:'重建本源索引', pkRelogin:'重新登录 PikPak', pkTrash:'清空 PikPak 回收站' };
 /* [v6.4] 重建本源索引：服务端先备份、再清空，然后用当前模式（默认极限）从第 1 页重抓 */
 function rebuildSource(btn){
   if (RUN.on){ toast('有任务在跑，先停止'); return; }
   if (btn){ btn.disabled = true; btn.textContent = '重建中…'; }
   S.logch = 'run';
-  api('/api/repair?do=rebuildSource').then(function(r){
+  api('/api/repair?do=rebuildSource&sure=1').then(function(r){
     say(r.msg || '已清空，开始重抓');
     pageCache = {}; pre = {};
     runBuild(null);
@@ -11808,7 +12286,8 @@ function rebuildSource(btn){
   });
 }
 function runFix(act, arg, onStep, done){
-  var url = '/api/repair?do=' + encodeURIComponent(act) + (arg ? '&year=' + encodeURIComponent(arg) : '');
+  var url = '/api/repair?do=' + encodeURIComponent(act) + (arg ? '&year=' + encodeURIComponent(arg) : '')
+    + (act === 'restore' || act === 'rebuildSource' || act === 'resetYear' ? '&sure=1' : '');
   var n = 0;
   (function step(){
     api(url).then(function(r){
@@ -11831,7 +12310,8 @@ function runDiagnose(btn){
     h += d.checks.map(function(c){
       return '<div class="dg"><span class="dot ' + esc(c.level) + '"></span>'
         + '<div style="flex:1;min-width:0"><div class="nm">' + esc(c.name) + '</div>'
-        + '<div class="dt">' + esc(c.detail || '') + '</div></div>'
+        + '<div class="dt">' + esc(c.detail || '') + '</div>'
+        + (c.human ? '<div class="dt">要人处理：' + esc(c.human) + '</div>' : c.self ? '<div class="dt">' + esc(c.self) + '</div>' : '') + '</div>'
         + (c.fix ? '<button class="btn sm fixed fx" data-fix="' + esc(c.fix) + '"'
             + (c.arg ? ' data-arg="' + esc(c.arg) + '"' : '') + '>'
             + esc(FIXNAME[c.fix] || c.fix) + '</button>' : '') + '</div>';

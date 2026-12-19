@@ -220,6 +220,10 @@ private struct ProfileCache: Codable {
     var owner: String
     var settings: ProfileSettings
     var email: String?
+    /// 用户名也存在本机（用户 2026-12-18：打开个人资料先闪一下「未设置」，等服务器回来才变成 @用户名）。
+    /// usernameKnown：这份缓存记着用户名的情况（设了 / 没设）；更早的缓存没有这两项，读出来是 nil = 还不知道
+    var username: String?
+    var usernameKnown: Bool?
     var at: Date
 }
 
@@ -239,6 +243,10 @@ final class ProfileStore {
     private(set) var avatarTag: String?
     /// 电子邮件（服务器为准）；nil = 还不知道
     private(set) var email: String?
+    /// 唯一的用户名（好友 @ 它邀请你一起看）；还没设 / 还没拉到是 nil
+    private(set) var username: String?
+    /// 知道用户名的情况了（本机缓存或服务器给过）：之前界面上不说「未设置」，免得先闪一下错的
+    private(set) var usernameKnown = false
     /// 第一次拿到资料（缓存或服务器）之前是 false：个人资料卡显示骨架
     private(set) var loaded = false
     /// settings 是真拿到的（缓存或服务器），不是默认值：没拿到之前不往回写，免得把云端的头像盖成默认的
@@ -287,6 +295,8 @@ final class ProfileStore {
         avatarTag = tag
         settings = .defaults
         email = nil
+        username = nil
+        usernameKnown = false
         known = false
         loaded = false
         guard syncEnabled else {
@@ -297,6 +307,11 @@ final class ProfileStore {
         if let c = readCache(key) {
             settings = c.settings
             email = c.email
+            // 用户名先用本机记着的（马上就有，不等服务器）；服务器回来再核对
+            if c.usernameKnown == true {
+                username = c.username
+                usernameKnown = true
+            }
             known = true
             loaded = true
         }
@@ -356,9 +371,12 @@ final class ProfileStore {
         switch r {
         case .success(let u):
             email = u.email
+            username = u.username
+            usernameKnown = true
             avatarTag = u.avatar
             writeCache()
             AccountStore.refreshed(u)
+            PlayerDiagnostics.applyAccess(u.diagnostics == true)
         case .failure:
             if email == nil, !fallback.isEmpty { email = fallback }
         }
@@ -463,9 +481,18 @@ final class ProfileStore {
         settings = .defaults
         avatarTag = nil
         email = nil
+        username = nil
+        usernameKnown = false
         known = false
         loaded = false
         UserDefaults.standard.removeObject(forKey: Self.cacheKey)
+    }
+
+    /// 用户名改好了（个人资料里的「用户名」）：本机缓存一起更新，下次打开马上就是新的
+    func usernameSaved(_ u: String?) {
+        username = u
+        usernameKnown = true
+        writeCache()
     }
 
     // MARK: 缓存
@@ -479,7 +506,8 @@ final class ProfileStore {
 
     private func writeCache() {
         guard syncEnabled, known else { return }
-        let c = ProfileCache(owner: owner, settings: settings, email: email, at: Date())
+        let c = ProfileCache(owner: owner, settings: settings, email: email,
+                             username: username, usernameKnown: usernameKnown ? true : nil, at: Date())
         if let d = try? JSONEncoder().encode(c) { UserDefaults.standard.set(d, forKey: Self.cacheKey) }
     }
 

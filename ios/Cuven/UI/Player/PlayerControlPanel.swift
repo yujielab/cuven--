@@ -50,9 +50,10 @@ final class LightingHost {
     private var simulatedFold: Double?
     private var hardwareFold: Double?
     private var sourceRange: LightingSourceRange = .unknown
+    private var hdrFormat: LightingHDRFormat?
     private var still: CGImage?
-    /// 这个片源最近的一张关键帧（LightingKeyframes）：有了它，剧照就不再盖回去
-    private var frame: CGImage?
+    /// 这个片源的关键帧时间表（LightingKeyframes；空表 = 停在上一张）：有过它，剧照就不再盖回去
+    private var keyframes: [LightingKeyframe]?
     var onDiagnostics: ((LightingDiagnostics) -> Void)? {
         didSet { renderer?.onDiagnostics = onDiagnostics }
     }
@@ -67,7 +68,9 @@ final class LightingHost {
             if let geometry { r.geometry = geometry }
             r.player = player
             r.sourceRange = sourceRange
-            if let frame { r.setStillImage(frame, isVideoFrame: true) } else { r.setStillImage(still) }
+            r.hdrFormat = hdrFormat
+            r.setStillImage(still)
+            if let keyframes { r.setKeyframes(keyframes) }
             r.isIdle = idle
             r.onDiagnostics = onDiagnostics
             r.onPalette = onPalette
@@ -121,28 +124,38 @@ final class LightingHost {
         renderer?.sourceRange = range
     }
 
+    /// HDR 的片源怎么读（服务器说的杜比视界档位、动态范围）：光影实时取 HDR 帧时按这个转颜色
+    func setHDRFormat(_ format: LightingHDRFormat?) {
+        hdrFormat = format
+        renderer?.hdrFormat = format
+    }
+
     /// 这一集的剧照：取不了画面的帧时（HDR、片源还没认出来）光影读它；已经有关键帧了就不盖回去
     func setStill(_ image: CGImage?) {
         still = image
-        guard frame == nil else { return }
+        guard keyframes == nil else { return }
         renderer?.setStillImage(image)
     }
 
-    /// HDR / 杜比视界跟着画面：当前时刻之前最近的关键帧（按 SDR 解好的小图），按视频帧的方式铺满采样框
-    func setFrame(_ image: CGImage) {
-        frame = image
-        renderer?.setStillImage(image, isVideoFrame: true)
+    /// HDR / 杜比视界跟着画面：关键帧（按 SDR 解好的小图）连同它在片子里的时刻。光影每画一帧按那一帧到屏上的时刻挑该亮的那张
+    /// （同一个镜头里往下一张渐变）。还没有过关键帧时的空表不算（照旧用剧照）
+    func setKeyframes(_ list: [LightingKeyframe]) {
+        if keyframes == nil, list.isEmpty { return }
+        keyframes = list
+        renderer?.setKeyframes(list)
     }
 
     /// 换了片源：上一个片源的关键帧作废，先回到剧照
     func resetFrames() {
-        guard frame != nil else { return }
-        frame = nil
+        guard keyframes != nil else { return }
+        keyframes = nil
+        renderer?.setKeyframes(nil)
         renderer?.setStillImage(still)
     }
 
-    /// 光影现在接不了画面的帧（HDR / 杜比视界，或者片源还没认出来）：这时才取关键帧；SDR 的片子画面本身就接着
-    var wantsKeyframes: Bool { renderer.map { !$0.isTappingVideo } ?? false }
+    /// 光影现在接不了画面的帧（片源还没认出来、HDR 取帧不成）：这时取关键帧打光；HDR / 杜比视界实时取帧时也取——
+    /// 关键帧是系统自己按 SDR 解的（颜色对），光影拿它校准自己读 HDR 帧的方式和颜色。SDR 的片子画面本身就接着，不取
+    var wantsKeyframes: Bool { renderer.map { !$0.isTappingVideo || $0.isTappingHDR } ?? false }
 
     /// 闲置：卡片（玻璃）收拢、淡出，只留画面映在面板上的环境光；高光安静一点、更新慢一点
     func setIdle(_ on: Bool) {
@@ -380,6 +393,7 @@ struct PlayerControlPanel: View {
             host.setFold(simulated: k.simulated, hardware: k.hardware)
         }
         .onChange(of: model.sourceRange, initial: true) { _, r in host.setSourceRange(r) }
+        .onChange(of: model.hdrFormat, initial: true) { _, f in host.setHDRFormat(f) }
         .onChange(of: player.map(ObjectIdentifier.init), initial: true) { _, _ in host.attach(player: player) }
         .onChange(of: model.controlsVisible, initial: true) { _, visible in host.setIdle(!visible) }
         // HDR / 杜比视界的倒影光也跟着画面：另开一路取关键帧（LightingKeyframes），不碰正在放的那个 item
@@ -406,26 +420,18 @@ struct PlayerControlPanel: View {
         var player: ObjectIdentifier?
     }
 
-    /// 倒影光的关键帧：光影接不了画面的帧时（HDR / 杜比视界），放着的时候每 1.5 秒取一张当前时刻之前最近的关键帧。
-    /// 停着不取（光影停在上一张；停着拖动以后取一张）；取不到（服务器缓存里还没有、网络不好）慢慢放宽到 6 秒一次
+    /// 倒影光的关键帧：光影接不了画面的帧时（HDR / 杜比视界）才取。提前取，整张时间表交给光影，光影按每一帧到屏上的时刻
+    /// 挑该亮的那张、同一个镜头里往下一张渐变（见 LightingKeyframes.swift 的 KeyframeScheduler）。
+    /// 停着不探（光影停在上一张；停着拖动以后取一张）；卡住缓冲时不算在走
     private func sampleKeyframes(_ source: LightingKeyframes.Source?) async {
         guard let source else { return }
-        let keyframes = LightingKeyframes()
-        var lastTime = -10.0
-        var misses = 0
-        while !Task.isCancelled {
-            let wait = misses == 0 ? 1.5 : min(6, 1.5 * Double(1 << min(misses, 2)))
-            try? await Task.sleep(for: .seconds(wait))
-            guard !Task.isCancelled, let p = player, host.wantsKeyframes else { continue }
-            let t = p.currentTime().seconds
-            guard t.isFinite, abs(t - lastTime) >= 1 else { continue }
-            if let image = await keyframes.frame(source, at: t), !Task.isCancelled {
-                host.setFrame(image)
-                lastTime = t
-                misses = 0
-            } else {
-                misses += 1
-            }
-        }
+        let host = self.host, player = self.player
+        await KeyframeScheduler(source: source).run(
+            clock: {
+                guard let p = player else { return nil }
+                return (p.currentTime().seconds, p.timeControlStatus == .playing ? p.rate : 0)
+            },
+            wants: { host.wantsKeyframes },
+            publish: { host.setKeyframes($0) })
     }
 }

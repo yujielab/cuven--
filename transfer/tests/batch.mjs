@@ -203,7 +203,7 @@ world();
 /* ping：caps + 剧集区名字 */
 reset();
 let [s, j] = await call('ping');
-ok(s === 200 && same(j.caps, ['sub', 'batch']) && j.tv === 'ram2' && /911/.test(j.core), 'ping 回 caps 和剧集区', j);
+ok(s === 200 && same(j.caps, ['sub', 'batch', 'xf', 'dst']) && j.tv === 'ram2' && /915/.test(j.core), 'ping 回 caps 和剧集区', j);
 
 /* ══ batch-copy ══ */
 const BATCH = [
@@ -508,12 +508,12 @@ ok(s === 200 && find('operations/list', b => b.fs === 'pikpak:auto/ram2/' + TV2)
 reset();
 [s, j] = await call('copy', { item: TV1, kind: 'dir', sub: 'RAM2' });
 let cp = find('sync/copy');
-ok(s === 200 && cp[1].srcFs === 'webdav:auto/ram2/' + TV1 && cp[1].dstFs === 'dropbox:auto/ram2/' + TV1 && !cp[1]._config && !cp[1]._filter
-   && find('operations/mkdir', b => b.remote === 'auto/ram2'), '单项复制剧集：auto/ram2/<item>（sub 不分大小写），不带 _config', cp);
+ok(s === 200 && cp[1].srcFs === 'webdav:auto/ram2/' + TV1 && cp[1].dstFs === 'dropbox,chunk_size=16Mi,batch_mode=sync:auto/ram2/' + TV1 && cp[1]._config.Transfers === 4 && !cp[1]._filter
+   && find('operations/mkdir', b => b.remote === 'auto/ram2'), '单项复制剧集：auto/ram2/<item>（sub 不分大小写），不带 _filter', cp);
 reset();
 [s, j] = await call('copy', { item: 'x.mkv', kind: 'file', sub: 'ram2' });
 cp = find('operations/copyfile');
-ok(s === 200 && cp[1].srcFs === 'webdav:auto/ram2' && cp[1].dstFs === 'dropbox:auto/ram2' && cp[1].srcRemote === 'x.mkv', '单项复制文件：fs 是 auto/ram2', cp);
+ok(s === 200 && cp[1].srcFs === 'webdav:auto/ram2' && cp[1].dstFs === 'dropbox,chunk_size=16Mi,batch_mode=sync:auto/ram2' && cp[1].srcRemote === 'x.mkv', '单项复制文件：fs 是 auto/ram2', cp);
 FS.dropbox = new Map();
 put('dropbox', 'auto/ram2/' + TV1 + '/E01.mkv', 100); put('dropbox', 'auto/ram2/' + TV1 + '/E02.mkv', 200); put('dropbox', 'auto/ram2/' + TV1 + '/Subs/Café.srt', 5);
 put('pikpak', 'auto/ram2/m.mkv', 9); put('dropbox', 'auto/ram2/m.mkv', 9);
@@ -939,7 +939,7 @@ RUNNING_IDS = false; FLAP = new Set();
 globalThis.fetch = plain911;
 
 const v = await worker.fetch(new Request('https://transfer.cuven.us/version'), env);
-ok(/911/.test(await v.text()), '版本号 911');
+ok(/915/.test(await v.text()), '版本号 915');
 
 console.log(`\n传输 Worker 910 批量 + 911 加固：${pass} 项通过，${fail} 项失败`);
 process.exit(fail ? 1 : 0);

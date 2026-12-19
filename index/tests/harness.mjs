@@ -163,7 +163,10 @@ export async function pikpakMock(W, kind, url, init = {}) {
   }
   const tok = (H.get('authorization') || '').replace(/^Bearer /, '');
   if (!P.access.has(tok)) return err(401, 'unauthenticated', 16, 'Unauthenticated');
-  if (p === '/drive/v1/about') return Response.json({ kind: 'drive#about', quota: { kind: 'drive#quota', limit: '6597069766656', usage: '1099511627776' } });
+  /* about：P.about = { limit, usage } 可以改；回收站里的 P.trashBytes 也算进用量 */
+  if (p === '/drive/v1/about') { const a = P.about || { limit: 6597069766656, usage: 1099511627776 };
+    return Response.json({ kind: 'drive#about', quota: { kind: 'drive#quota', limit: String(a.limit), usage: String(a.usage + (P.trashBytes || 0)) } }); }
+  if (p === '/drive/v1/files/trash:empty' && init.method === 'PATCH') { P.trashEmptied = (P.trashEmptied || 0) + 1; P.trashBytes = 0; return Response.json({}); }
   /* 云下载任务列表（filters.phase.in 逗号分隔）：带 params.url、reference_resource.parent_id，和 App 拿到的一样 */
   if (p === '/drive/v1/tasks' && (init.method || 'GET') === 'GET') {
     P.taskLists = (P.taskLists || 0) + 1;
@@ -284,15 +287,22 @@ function forumPage(W, u) {
   }
   if (q.get('mod') === 'viewthread') {
     const t = F.threads[q.get('tid')] || { attach: [], magnets: [] };
+    /* html：整页原样给（测各种帖子写法用） */
+    if (t.html != null) return new Response(gbk(pad(t.html)));
     let html = '<div class="t_f">◎文件大小 10 GB<br>';
     for (const a of t.attach || []) html += `<a href="forum.php?mod=attachment&amp;aid=${a.aid}" target="_blank">${a.name} (12 KB)</a>`;
     for (const m of t.magnets || []) html += ` ${m} `;
     return new Response(gbk(pad(html + '</div>')));
   }
   if (q.get('mod') === 'attachment') {
-    for (const t of Object.values(F.threads)) for (const a of t.attach || []) if (String(a.aid) === q.get('aid')) return new Response(a.bytes);
+    for (const t of Object.values(F.threads)) for (const a of t.attach || []) if (String(a.aid) === q.get('aid')) {
+      if (a.redirect) return new Response('', { status: 302, headers: { location: a.redirect } });
+      return new Response(a.bytes);
+    }
     return new Response(gbk(pad('<p>附件不存在</p>')));
   }
+  /* 直接贴的附件地址（data/attachment/…） */
+  if (F.files && F.files[u.pathname]) return new Response(F.files[u.pathname]);
   return new Response('not found', { status: 404 });
 }
 
@@ -400,6 +410,8 @@ export function isolate(env, W, opt = {}) {
       if (W.img.fail) throw new TypeError('fetch failed');
       return new Response(new Uint8Array([0xff, 0xd8, 0xff]), { headers: { 'content-type': 'image/jpeg' } });
     }
+    /* 别的主机（远程附件的 CDN 之类）：测试自己挂 W.ext[host] = (url, init) => Response */
+    if (W.ext && W.ext[url.host]) { W.extCalls = (W.extCalls || []); W.extCalls.push({ url: url.href, cookie: String((init && init.headers && (init.headers.Cookie || init.headers.cookie)) || '') }); return W.ext[url.host](url, init); }
     throw new TypeError('fetch failed: 没有模拟 ' + url.host);
   };
   const caches = { default: opt.cache || new MemCache() };
@@ -409,7 +421,7 @@ export function isolate(env, W, opt = {}) {
     setTimeout: fast, clearTimeout, setInterval, clearInterval, queueMicrotask, structuredClone,
     Date: FakeDate, Math, JSON, Promise, Map, Set, WeakMap, Array, Object, String, Number, Boolean, RegExp, Error, TypeError,
     Uint8Array, Uint32Array, Int8Array, Int32Array, Float64Array, ArrayBuffer, DataView, Symbol, BigInt, Intl, DOMException,
-    ReadableStream, Blob, performance, caches, fetch: fetchMock,
+    ReadableStream, Blob, performance, caches, fetch: fetchMock, DecompressionStream,
   };
   const c = vm.createContext(ctxObj);
   const src = fs.readFileSync(opt.file || SRC_FILE, 'utf8')

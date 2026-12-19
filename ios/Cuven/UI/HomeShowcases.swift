@@ -682,7 +682,8 @@ struct YearTrailerCard: View {
     }
 }
 
-/// 年份卡右边那颗胶囊换成的状态：和「查看」同一个样子（白色磨砂玻璃），只是字不同：申请、进度这些是主题蓝，没能添加是红的
+/// 年份卡右边那颗胶囊换成的状态：和「查看」同一个样子（白色底，2026-12-18 以前是白色磨砂玻璃），只是字不同：
+/// 申请、进度这些是蓝的，没能添加是红的（白底上取系统浅色模式的蓝和红）
 struct YearCardBadge: Equatable {
     enum Tone: Equatable { case accent, plain, alert }
     var text: String
@@ -693,13 +694,14 @@ struct YearCardBadge: Equatable {
         Text(text)
             .font(.subheadline.weight(.semibold))
             .monospacedDigit()
-            .foregroundStyle(tone == .alert ? Color(red: 1.0, green: 0.27, blue: 0.23) : Theme.accent)
+            .foregroundStyle(tone == .alert ? Color.red : Color.blue)
+            .environment(\.colorScheme, .light)
             .lineLimit(1)
             // 这一行实在放不下（窄窗口里 200 出头的卡、特大字号）：字缩一点，不再把整行撑得比卡还宽
             .minimumScaleFactor(0.6)
             .padding(.horizontal, compact ? 12 : 16)
             .frame(minHeight: 32)
-            .glassEffect(DSGlass.whiteFrost, in: Capsule())
+            .background(.white, in: Capsule())
             // 只定高、不定宽：以前 .fixedSize() 连宽也定死，放不下时整行冲到旁边那张卡上
             .fixedSize(horizontal: false, vertical: true)
             // 宁可片名截断，状态不被挤扁（和「查看」同一条规矩）：排的时候先给它宽，放得下就是原来的大小，放不下才缩字

@@ -6,8 +6,10 @@ import CoreGraphics
 // 「海报 logo」是片名字标（用户之前说「红色位置应该显示海报 logo」指的就是它）。字标都是 SDR 的 PNG（Apple TV / TMDB），
 // 全 App 的字标都经过 LogoImage → ImagePipeline.logo，在后台多走这一道：
 // 1. 画进 8 位、预乘 alpha 的 Display P3（CoreGraphics 负责换色彩空间；宽色域的字标不被压成 sRGB），逐像素去掉预乘；
-// 2. 深色字标反白（判断不变，见 LogoTone）：在伽马空间里把 HSL 的亮度倒过来（每个通道加上 1 − 最大 − 最小），色相、饱和度不变。
+// 2. 深色字标反白（判断见 LogoTone）：在伽马空间里把 HSL 的亮度倒过来（每个通道加上 1 − 最大 − 最小），色相、饱和度不变。
 //    以前是 SwiftUI 的 colorInvert + hueRotation(180°)，挪进管线以后 HDR 的值不再经过 SwiftUI 的颜色滤镜；
+//    黑白混合的字标（LogoTone 的「混合」，用户 2026-12-18「用滤镜算法自动把黑色改成白色」）：同样的亮度反转，但逐像素按
+//    「有多暗 × 有多无彩」的权重做——黑、深灰的墨变白 / 浅灰，彩色的（红色的「2」）、亮的部分原样不动，边缘的过渡像素按权重平滑；
 // 3. 亮部扩展（只在能显示 HDR 的屏上）：转成线性光，按最亮那个通道 v 算一个增益——v ≤ 0.25（约 sRGB 的 54%）不动，
 //    往上沿平滑曲线升到 v = 1 时的 2 倍（SDR 白的两倍亮，正好一档）；三个通道乘同一个数，色相、饱和度不变。
 //    中间调和暗部和原来一样，只有白字和亮色的部分「发光」；
@@ -38,9 +40,15 @@ enum LogoHDR {
         return c <= 0.04045 ? c / 12.92 : powf((c + 0.055) / 1.055, 2.4)
     }
 
-    /// 深色反白 + 亮部扩展。hdr 为 false：只反白，出 8 位 Display P3；两样都不用做：原图
+    /// 旧的入口（小组件导出用）：invert = 整枚反白
     static func process(_ image: UIImage, invert: Bool, hdr: Bool) -> UIImage? {
-        guard invert || hdr else { return image }
+        process(image, ink: invert ? .dark : .light, hdr: hdr)
+    }
+
+    /// 深色整枚反白 / 混合的只把黑灰墨变白 + 亮部扩展。hdr 为 false：只处理墨色，出 8 位 Display P3；都不用做：原图
+    static func process(_ image: UIImage, ink: LogoTone.Ink, hdr: Bool) -> UIImage? {
+        let invert = ink == .dark, mixed = ink == .mixed
+        guard invert || mixed || hdr else { return image }
         guard let src = image.cgImage else { return nil }
         let w = src.width, h = src.height
         guard w > 0, h > 0, w * h <= 4_000_000,
@@ -73,6 +81,19 @@ enum LogoHDR {
                 r = min(1, max(0, r + d))
                 g = min(1, max(0, g + d))
                 b = min(1, max(0, b + d))
+            } else if mixed {
+                // 只动黑 / 灰墨：HSL 亮度 0.2 以下全倒、0.45 以上不动；颜色差（最大 − 最小）0.1 以下全倒、0.3 以上不动
+                let hi = max(r, g, b), lo = min(r, g, b)
+                let light = (hi + lo) / 2
+                let dark = smooth(0.45, 0.2, light)
+                let gray = smooth(0.3, 0.1, hi - lo)
+                let w = dark * gray
+                if w > 0 {
+                    let d = (1 - hi - lo) * w
+                    r = min(1, max(0, r + d))
+                    g = min(1, max(0, g + d))
+                    b = min(1, max(0, b + d))
+                }
             }
             if hdr {
                 var lr = lut[Int(r * 4095 + 0.5)], lg = lut[Int(g * 4095 + 0.5)], lb = lut[Int(b * 4095 + 0.5)]
@@ -112,6 +133,12 @@ enum LogoHDR {
         }
         guard let cg else { return nil }
         return UIImage(cgImage: cg, scale: image.scale, orientation: image.imageOrientation)
+    }
+
+    /// 0…1 的平滑过渡：x 在 from 时 0、在 to 时 1（from 可以比 to 大：反过来的过渡）
+    @inline(__always) private static func smooth(_ from: Float, _ to: Float, _ x: Float) -> Float {
+        let t = min(1, max(0, (x - from) / (to - from)))
+        return t * t * (3 - 2 * t)
     }
 
     /// 32 位浮点 → 16 位浮点的位（四舍五入；小到看不出来的当 0，超出范围的取最大的有限值）
