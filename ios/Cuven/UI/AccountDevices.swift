@@ -19,7 +19,7 @@ struct DevicesSheet: View {
     var body: some View {
         ProfileSheetFrame(title: "登录的设备", busy: removing != nil) {
             VStack(alignment: .leading, spacing: 0) {
-                Text("你的 Cuven 账户已在这些设备上登录。如果有不认识的设备，请让它退出登录并修改密码。")
+                Text("你的 Cuven 账户已在这些设备上登录。如果有不认识的设备，请让它退出登录并更改密码。")
                     .font(.subheadline)
                     .foregroundStyle(DSInk.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -160,7 +160,7 @@ struct DevicesSheet: View {
     }
 
     private func detail(_ d: SecurityAPI.Device) -> String {
-        var parts: [String] = [AccountView.methodName(d.method ?? "", bio: account.biometryName)]
+        var parts: [String] = [AccountView.methodName(d.method ?? "", bio: account.biometryName)].filter { !$0.isEmpty }
         let place = [d.city, d.country.map(Self.region)].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "，")
         if !place.isEmpty { parts.append(place) }
         if let t = d.lastSeenAt, t > 0 {

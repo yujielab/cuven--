@@ -67,7 +67,7 @@ enum DemoData {
             var meta = Meta(id: 9000 + i, title: t, en: english[i], year: String(year),
                                poster: url("poster", i, t), posterClean: url("poster", i), backdrop: url("backdrop", i),
                                logo: url("logo", i, t, sub: english[i], dark: i % 5 == 2),
-                               overview: "这是演示数据里的一部片：用来核对版面，不是真实的片库内容。画面、片名与简介都是本地生成的。",
+                               overview: "一场意外，让几个素不相识的人走到了一起。在漫长的一夜结束之前，每个人都必须做出自己的选择。",
                                rating: 6 + Double(i % 7) * 0.5, type: "movie", runtime: 92 + i * 3, genres: genres[i % genres.count])
             meta.cast = cast(i)
             meta.director = people[(i + 5) % people.count]
@@ -97,7 +97,7 @@ enum DemoData {
             sm[path] = Meta(id: 7000 + i, title: t, en: english[(i * 3) % english.count], year: year,
                             poster: url("poster", 40 + i, t), posterClean: url("poster", 40 + i), backdrop: url("backdrop", 40 + i),
                             logo: url("logo", 40 + i, t, sub: english[(i * 3) % english.count], dark: i % 4 == 1),
-                            overview: "演示剧集：本地生成的画面与分集，用来核对版面。", rating: 8, type: "tv", genres: ["剧情"],
+                            overview: "一条老街，几户人家，和他们彼此交织的寻常日子。", rating: 8, type: "tv", genres: ["剧情"],
                             stills: [Still(url: url("backdrop", 60 + i), thumb: url("backdrop", 60 + i))])
         }
         // 第一部剧再多一季（同一个 TMDB 编号）：剧集详情的季切换有东西可切
@@ -107,7 +107,7 @@ enum DemoData {
         sm[s2] = Meta(id: 7000, title: seriesTitles[0], en: english[0], year: "2026",
                       poster: url("poster", 48, seriesTitles[0]), posterClean: url("poster", 48), backdrop: url("backdrop", 48),
                       logo: url("logo", 40, seriesTitles[0], sub: english[0]),
-                      overview: "演示剧集第二季：本地生成的画面与分集，用来核对季切换。", rating: 8.4, type: "tv", genres: ["剧情"],
+                      overview: "新邻居搬进老街，一段尘封多年的往事也随之浮出水面。", rating: 8.4, type: "tv", genres: ["剧情"],
                       stills: [Still(url: url("backdrop", 68), thumb: url("backdrop", 68))])
         m.series = series
         m.seriesMetas = sm
@@ -144,8 +144,8 @@ enum DemoData {
         for n in 1...(s.episodes ?? 8) {
             // 第 1 集的简介故意写长：超过三行，卡上第三行末尾才会压一枚「更多」（核对分集「更多」弹层）
             let overview = n == 1
-                ? "演示分集简介：本地生成，用来核对分集清单的版面。这一集的简介故意写得长一些，好让卡片下面的字超过三行——超过三行时，第三行末尾压一枚「更多」，点开是整段简介的弹层，和网页版一样。弹层里能滚，底下是「关闭」。"
-                : "演示分集简介：本地生成，用来核对分集清单的版面。"
+                ? "雨夜，末班车停在老街口。下车的陌生人说自己是来寻找一位多年未见的故人，却对自己的来历闭口不谈。与此同时，街口小店的店主在整理旧物时翻出一张泛黄的合影，照片背面写着的名字，正是陌生人要找的那个人。两件看似无关的事，在这一夜悄悄连在了一起。"
+                : "老街上的日子照旧，几户人家各自的心事却越来越难藏住。"
             d[n] = SeasonEpisode(ep: n, name: "第 \(n) 个故事", overview: overview,
                                  still: "demo://backdrop/\(100 + n)", runtime: 42 + n)
         }
@@ -207,9 +207,9 @@ extension DemoData {
         let year = 1968 + seed % 30
         let month = 1 + seed % 12
         let day = 1 + seed % 27
-        let bio = "\(m.name.isEmpty ? "这位演员" : m.name)是演示数据里的一位演员，用来核对演员个人页的版面：照片、名字、简介、来自与出生都是本地生成的。"
+        let bio = "\(m.name.isEmpty ? "这位演员" : m.name)毕业于戏剧学院表演系，早年在话剧舞台上磨炼多年，后来转向电影与电视剧，凭借一部小成本文艺片崭露头角。"
             + "从影以来塑造过许多让人记得住的角色，戏路宽，既能演细腻的文艺片，也能撑起节奏很快的类型片。"
-            + "这段文字故意写得长一些，好看出简介弹层里「关于」那一段的排版和行距。"
+            + "近年也开始尝试幕后工作，参与编剧与制作，作品曾多次入围国内外电影节。"
         return PersonInfo(id: m.id ?? seed, name: m.name, biography: bio,
                           birthday: String(format: "%04ld-%02ld-%02ld", year, month, day), deathday: nil,
                           placeOfBirth: places[seed % places.count], knownFor: "Acting",

@@ -28,19 +28,19 @@ struct RuntimeUpdateRow: View {
             default: return false
             }
         }
-        .accessibilityHint(scope == .network ? "更新 Cuven Pass 的加速节点" : "更新兼容性组件")
+        .accessibilityHint(scope == .network ? "更新网络组件" : "更新兼容性组件")
         .accessibilityIdentifier(scope == .network ? "account-update-network" : "account-update-compat")
     }
 
     private var subtitle: String {
         switch updates.phase {
         case .idle:
-            return scope == .network ? "更新 Cuven Pass 加速节点" : "更新用于改进兼容性的组件"
+            return scope == .network ? "更新网络组件，让播放更流畅" : "更新用于改进兼容性的组件"
         case .checking:
             return "正在获取…"
         case .updated(let v):
             return scope == .network
-                ? "已更新到第 \(v) 版 · 加速节点 \(updates.passNodes.count) 个"
+                ? "已更新到第 \(v) 版"
                 : "已更新到第 \(v) 版，下次播放生效"
         case .current(let v):
             return "已是最新（第 \(v) 版）"

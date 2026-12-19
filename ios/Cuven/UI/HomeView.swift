@@ -356,7 +356,7 @@ private struct HomeHero: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("光学扫描")
-        .accessibilityHint("扫描另一台设备上的粒子云，让它登录你的账户")
+        .accessibilityHint("扫描另一台设备上的登录图案，让它登录你的账户")
         .accessibilityIdentifier("home-pair-scan")
     }
 

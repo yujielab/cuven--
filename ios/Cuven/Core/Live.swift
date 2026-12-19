@@ -228,7 +228,7 @@ final class LiveStore {
         switch await SecurityAPI.authed("GET", "/v1/live/channels", timeout: 40) {
         case .success(let data):
             guard let c = try? JSONDecoder().decode(LiveCatalog.self, from: data) else {
-                failure = "无法载入频道。请稍后再试。"
+                failure = "请稍后再试。"
                 return
             }
             setChannels(c.channels)
@@ -244,7 +244,7 @@ final class LiveStore {
                 loadedAt = Date()
                 if let url = Self.cacheURL { try? FileManager.default.removeItem(at: url) }
             } else if !f.isNetwork {
-                failure = f.message
+                failure = "请稍后再试。"
             } else if channels.isEmpty {
                 // 没联网、手里也没有存着的：别一直转圈，说清楚怎么办（有存着的就照旧显示存着的）
                 failure = "无法连接网络。请检查网络连接后重试。"
@@ -263,7 +263,7 @@ final class LiveStore {
         switch await SecurityAPI.authedJSON("POST", "/v1/live/play", ["id": id], as: PlayReply.self) {
         case .success(let r):
             let urls = r.urls.compactMap { URL(string: $0) }
-            return urls.isEmpty ? .failure(SecurityAPI.Failure(status: 404, code: "no_stream", message: "这个频道暂时无法播放。请换个频道试试。")) : .success(urls)
+            return urls.isEmpty ? .failure(SecurityAPI.Failure(status: 404, code: "no_stream", message: "这个频道暂时无法播放。请尝试其他频道。")) : .success(urls)
         case .failure(let f):
             return .failure(f)
         }
@@ -494,7 +494,7 @@ final class LivePlayback {
                 streamCount = list.count
                 start(0, mine)
             case .failure(let f):
-                state = .failed(f.isNetwork ? "无法连接网络。请检查网络连接后重试。" : f.message)
+                state = .failed(f.isNetwork ? "无法连接网络。请检查网络连接后重试。" : "这个频道暂时无法播放。请稍后再试，或尝试其他频道。")
             }
         }
     }
@@ -540,7 +540,7 @@ final class LivePlayback {
     private func start(_ i: Int, _ mine: Int) {
         guard mine == token else { return }
         guard i < urls.count else {
-            state = .failed("这个频道暂时无法播放。请稍后再试，或换个频道。")
+            state = .failed("这个频道暂时无法播放。请稍后再试，或尝试其他频道。")
             return
         }
         index = i

@@ -453,7 +453,7 @@ struct LiveWatchView: View {
             case .loading:
                 VStack(spacing: 10) {
                     ProgressView().tint(.white)
-                    Text(playback.streamNumber > 1 ? "正在尝试其他线路（\(playback.streamNumber)/\(playback.streamCount)）" : "正在连接…")
+                    Text(playback.streamNumber > 1 ? "正在重新连接…" : "正在连接…")
                         .font(.footnote)
                         .foregroundStyle(DSInk.secondary)
                 }
@@ -555,7 +555,7 @@ struct LiveWatchView: View {
     private var statusText: String {
         switch playback.state {
         case .idle: ""
-        case .loading: playback.streamNumber > 1 ? "正在尝试其他线路" : "正在连接"
+        case .loading: playback.streamNumber > 1 ? "正在重新连接" : "正在连接"
         case .playing: "正在播放"
         case .failed: "无法播放"
         }

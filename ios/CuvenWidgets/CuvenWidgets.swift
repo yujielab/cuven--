@@ -20,7 +20,7 @@ struct CuvenContinueWidget: Widget {
             CuvenWidgetEntryView(entry: entry)
         }
         .configurationDisplayName("继续观看")
-        .description("从上次停下的地方接着看。没有在看的影片时，显示片库里最新加入的影片。")
+        .description("从上次停下的地方继续观看，或查看最新加入的影片。")
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge, .systemExtraLarge])
         // 大号的大画面要铺到边上：边距自己留
         .contentMarginsDisabled()

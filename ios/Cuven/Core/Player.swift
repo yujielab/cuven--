@@ -1338,7 +1338,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         gaveUp = true
         player?.pause()
         saveProgress()
-        let message = PlayerErrorText.message(error) ?? (error as? APIError)?.errorDescription ?? "网络连接不稳定。请检查网络连接后再试。"
+        let message = PlayerErrorText.message(error) ?? (error as? APIError)?.errorDescription ?? "网络连接不稳定。请检查网络连接后重试。"
         plog("recovery gave up", error: true)
         if UIApplication.shared.applicationState != .active {
             whenActive = (pending: Pending.retry(req: req, message: message, position: pos), gen: closeGen)
@@ -2072,7 +2072,7 @@ enum PlayerErrorText {
         for x in all where x.domain == NSURLErrorDomain {
             switch x.code {
             case NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost, NSURLErrorDataNotAllowed:
-                return "未接入互联网。请检查网络连接后再试。"
+                return "未接入互联网。请检查网络连接后重试。"
             case NSURLErrorTimedOut:
                 return "连接超时。请稍后再试。"
             case NSURLErrorCannotFindHost, NSURLErrorCannotConnectToHost, NSURLErrorDNSLookupFailed:

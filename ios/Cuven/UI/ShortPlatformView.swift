@@ -123,7 +123,7 @@ struct ShortPlatformView: View {
             more = (v.more ?? false) && !v.items.isEmpty
             page += 1
         case .failure(let f):
-            if items.isEmpty { failure = f.isNetwork ? "无法连接网络。请检查网络连接后重试。" : f.message }
+            if items.isEmpty { failure = f.isNetwork ? "无法连接网络。请检查网络连接后重试。" : "请稍后再试。" }
             more = false
         }
     }
@@ -209,7 +209,7 @@ struct ShortPlatformView: View {
                     .padding(.trailing, trailing)
             } else {
                 ContentUnavailableView("暂时没有短剧", systemImage: "play.rectangle.on.rectangle",
-                                       description: (platform?.feeds.count ?? 0) > 1 || !cats.isEmpty ? Text("试试其他标签或分类。") : nil)
+                                       description: (platform?.feeds.count ?? 0) > 1 || !cats.isEmpty ? Text("请尝试其他标签或分类。") : nil)
                     .frame(minHeight: 320)
                     .padding(.trailing, extra)
             }

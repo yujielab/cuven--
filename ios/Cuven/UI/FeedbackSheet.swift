@@ -195,7 +195,7 @@ struct FeedbackSheet: View {
                 Text("晃动 \(Self.device) 报告问题")
                     .font(.body)
                     .foregroundStyle(Color.black)
-                Text("打开后，在任何页面晃动 \(Self.device) 都会打开这一页。")
+                Text("在任意页面晃动 \(Self.device) 即可报告问题。")
                     .font(.subheadline)
                     .foregroundStyle(Color(white: 0.45))
             }

@@ -122,7 +122,7 @@ struct WatchLobbyView: View {
                     WatchLobby.dismiss()
                 }
             } message: {
-                Text("已经加入的人会留在房间里，你结束后他们也会退出。")
+                Text("如果只有你离开，已加入的人会留下；如果结束一起看，所有人都会退出。")
             }
     }
 
@@ -272,9 +272,9 @@ struct WatchLobbyView: View {
                     if WatchInboxStore.shared.invites.isEmpty {
                         VStack(alignment: .leading, spacing: 10) {
                             LobbyTag(text: "一起看")
-                            Text("还没有人邀请你")
+                            Text("没有邀请")
                                 .font(.system(size: 22, weight: .semibold))
-                            Text("好友在影片详情页按住「播放」、@ 你的用户名或电子邮件，邀请就会出现在这里。")
+                            Text("好友在影片详情页按住「播放」并输入你的用户名或电子邮件后，邀请会显示在这里。")
                                 .font(.system(size: 16))
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -352,9 +352,9 @@ struct WatchLobbyView: View {
                     }
                     .lobbyCard()
                     LobbyPassCard(stats: [
-                        .init(label: "已经在房间里", value: "\(info.members.count)",
+                        .init(label: "已加入", value: "\(info.members.count)",
                               sub: info.members.isEmpty ? "你会是第一个" : Self.names(info.members)),
-                        .init(label: "状态", value: info.started ? "在放" : "等大家",
+                        .init(label: "状态", value: info.started ? "播放中" : "未开始",
                               sub: info.started ? "加入后跳到同一个位置" : "加入后一起开始"),
                     ], film: info.media)
                 }
@@ -366,7 +366,7 @@ struct WatchLobbyView: View {
         }
         .scrollIndicators(.hidden)
         .safeAreaInset(edge: .bottom) {
-            bottomBar(caption: info.started ? "大家已经开始看了。加入后会跳到同一个位置。" : "加入后在这里等大家，一起开始。") {
+            bottomBar(caption: info.started ? "其他人已开始观看。加入后会跳到相同位置。" : "加入后在这里等待，然后一起开始。") {
                 LobbyCapsuleButton(title: "加入", symbol: "person.2.fill") {
                     guard let model = party.model else { return }
                     party.join(code: info.code, model: model)
@@ -400,7 +400,7 @@ struct WatchLobbyView: View {
             }
             .scrollIndicators(.hidden)
             .safeAreaInset(edge: .bottom) {
-                bottomBar(caption: party.isHost ? "开始以后大家会一起准备，都好了再同时开始。" : "谁都可以开始；开始以后大家一起准备，都好了再同时开始。") {
+                bottomBar(caption: party.isHost ? "开始后，所有人准备好时会同时播放。" : "任何人都可以开始。开始后，所有人准备好时会同时播放。") {
                     LobbyCapsuleButton(title: startTitle, symbol: "play.fill") { startTapped() }
                 }
             }
@@ -419,7 +419,7 @@ struct WatchLobbyView: View {
     private var startPills: some View {
         HStack(spacing: 8) {
             if party.started || party.state.playing {
-                LobbyPill(title: "大家已经开始了", selected: true) {}
+                LobbyPill(title: "已开始播放", selected: true) {}
             } else if let r = resumeAt {
                 LobbyPill(title: "从 \(WatchParty.clock(r)) 继续", selected: fromResume) { fromResume = true }
                 LobbyPill(title: "从头开始", selected: !fromResume) { fromResume = false }
@@ -453,7 +453,7 @@ struct WatchLobbyView: View {
                     LobbyTag(text: "邀请")
                     Text("邀请好友一起看")
                         .font(.system(size: 22, weight: .semibold))
-                    Text("输入对方的用户名或电子邮件。对方开着 Cuven 马上就会收到，也会收到一封邮件。")
+                    Text("输入对方的用户名或电子邮件。对方正在使用 Cuven 时会立即收到邀请，同时也会收到一封电子邮件。")
                         .font(.system(size: 16))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -476,7 +476,7 @@ struct WatchLobbyView: View {
         return [
             .init(label: "成员", value: "\(party.members.count)",
                   sub: invited > 0 ? "\(invited) 人在路上" : "最多 8 人"),
-            .init(label: "邀请还有", value: nil, sub: "过期后要重新邀请", until: party.joinUntil),
+            .init(label: "邀请还有", value: nil, sub: "过期后需要重新邀请", until: party.joinUntil),
         ]
     }
 
@@ -526,7 +526,7 @@ struct WatchLobbyView: View {
                     }
                     Spacer(minLength: 0)
                     if m.away {
-                        Text("网络断了")
+                        Text("已断开连接")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -563,7 +563,7 @@ struct WatchLobbyView: View {
             if party.members.count < 2 && party.invited.isEmpty {
                 HStack(spacing: 10) {
                     ProgressView()
-                    Text("等好友加入…")
+                    Text("正在等待好友加入…")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
@@ -1114,11 +1114,11 @@ struct WatchPanel: View {
         .confirmationDialog("结束这次一起看？", isPresented: $confirmEnd, titleVisibility: .visible) {
             Button("结束一起看", role: .destructive) {
                 party.endForAll()
-                party.showNotice("一起看已结束，你可以接着自己看。")
+                party.showNotice("一起看已结束。你可以继续观看。")
             }
             Button("只有我离开") { leave() }
         } message: {
-            Text("结束后其他人会接着自己看。")
+            Text("结束后，其他人会继续各自观看。")
         }
     }
 
@@ -1216,7 +1216,7 @@ struct WatchPanel: View {
     private func memberLabel(_ m: WatchParty.Member) -> String {
         var s = m.id == party.meID ? "你" : party.displayName(m)
         if m.uid == party.hostID { s += "，发起人" }
-        if m.away { s += "，网络断了" } else if m.buffering { s += "，正在缓冲" }
+        if m.away { s += "，已断开连接" } else if m.buffering { s += "，正在缓冲" }
         if let ms = syncValue(m) { s += "，和大家相差 \(Self.syncText(ms))" }
         return s
     }
@@ -1302,7 +1302,7 @@ struct WatchPanel: View {
     private func leave() {
         typing = false
         party.leave()
-        party.showNotice("你已离开一起看，可以接着自己看。")
+        party.showNotice("你已离开一起看。你可以继续观看。")
     }
 }
 

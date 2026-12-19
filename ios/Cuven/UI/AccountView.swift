@@ -592,9 +592,12 @@ struct AccountView: View {
             .accessibilityLabel("首选字幕")
             .accessibilityValue(subtitle.label)
             .accessibilityHint(subtitle.hint)
-            AccountDivider()
             // 在线字幕服务的状态（用户要求）：正常 / 额度用完 / 账号不对 / 连不上 / 没开启；点一下重新检测（AccountSubsStatus.swift）
-            SubsStatusRow(probe: subsProbe)
+            // 只给诊断账户（和「播放器诊断」同一道闸）：这一行不出现，它 .task 里的检测也就不会发出去
+            if diagnosticsAllowed {
+                AccountDivider()
+                SubsStatusRow(probe: subsProbe)
+            }
         }
         .sensoryFeedback(.selection, trigger: audioPref)
         .sensoryFeedback(.selection, trigger: subtitlePref)
@@ -743,7 +746,9 @@ struct AccountView: View {
         case "register": return "新建账户"
         case "pair": return "光学配对"
         case "demo": return "演示"
-        default: return m
+        // 不认得的方式不把服务端的代码原样给人看（2026-12-19 发行前文案整理）；空的就不写
+        case "": return ""
+        default: return "其他方式"
         }
     }
 

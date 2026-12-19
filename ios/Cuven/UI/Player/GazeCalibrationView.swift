@@ -60,7 +60,7 @@ struct GazeCalibrationView: View {
                                     .position(x: g.x * size.width, y: g.y * size.height)
                             } else if timeline.date.timeIntervalSince(gazeSeen.last) > 0.8 {
                                 // 好一会儿没认到眼睛（眨眼那几帧不算）：光点不见了，说一声为什么（不然像是坏了）
-                                Text("看不到你的眼睛。请正对屏幕。")
+                                Text("未检测到眼睛。请正对屏幕。")
                                     .font(.footnote.weight(.medium))
                                     .foregroundStyle(.white.opacity(0.6))
                                     .position(x: size.width / 2, y: size.height * 0.2)

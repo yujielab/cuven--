@@ -809,7 +809,7 @@ struct CatalogDetailView: View {
         case .already:
             result = .already(basketDate(season: s) ?? Date())
         case .full:
-            result = .failed("请求中心最多可放 \(RequestBasket.limit) 部。请先在请求中心确认这一批，再添加新的。")
+            result = .failed("请求中心最多可放 \(RequestBasket.limit) 部影片。请先确认请求中心里的影片，然后再添加。")
         }
         launchSend(result)
         return true
@@ -840,7 +840,7 @@ struct CatalogDetailView: View {
     private func loadDemo() {
         var m = Meta(id: title.id, title: title.title, en: "The Long Night", year: title.year,
                      poster: title.poster, posterClean: title.poster, backdrop: "demo://backdrop/12",
-                     overview: "演示数据：影片库索引里有、片库里还没有的一部。按「请求添加」以后，这块玻璃会变成五步进度卡。",
+                     overview: "漫长的冬夜里，小镇唯一的医生被一通电话叫醒。这次风雪中的出诊，把她卷进了一桩尘封多年的旧案。",
                      rating: 8.1, type: title.kind.rawValue, runtime: 52, genres: ["剧情", "悬疑"])
         m.director = "林夏"
         meta = m

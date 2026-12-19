@@ -387,7 +387,7 @@ final class WatchInboxStore {
         setShown(next)
         if announce {
             Haptics.success()
-            UIAccessibility.post(notification: .announcement, argument: "\(next.fromName)邀请你一起看《\(next.title)》")
+            UIAccessibility.post(notification: .announcement, argument: "\(next.fromName) 邀请你一起看《\(next.title)》")
         }
     }
 
@@ -548,7 +548,7 @@ struct WatchInviteBannerView: View {
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("不去")
+            .accessibilityLabel("拒绝")
         }
         .foregroundStyle(.white)
         .padding(.leading, 12)

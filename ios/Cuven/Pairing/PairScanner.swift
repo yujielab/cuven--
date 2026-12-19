@@ -64,16 +64,15 @@ final class PairScanner: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
         })
         observers.append(nc.addObserver(forName: AVCaptureSession.runtimeErrorNotification, object: session, queue: nil) { [weak self] n in
             guard let self else { return }
-            let e = n.userInfo?[AVCaptureSessionErrorKey] as? NSError
             // 媒体服务重置之类：重启一次；再坏就报出来
             if !restarted {
                 restarted = true
                 self.queue.async {
                     if !self.session.isRunning { self.session.startRunning() }
-                    self.report(self.session.isRunning ? .running : .failed("无法启动相机（\(e?.code ?? 0)）。"))
+                    self.report(self.session.isRunning ? .running : .failed("无法启动相机。请稍后再试。"))
                 }
             } else {
-                report(.failed("无法启动相机（\(e?.code ?? 0)）。"))
+                report(.failed("无法启动相机。请稍后再试。"))
             }
         })
     }
@@ -149,7 +148,7 @@ final class PairScanner: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
         if session.isRunning, let cam = camera { Self.useWideLens(cam) }     // 一般在接相机时就设好了，这里只是保险
         if session.isRunning { report(.running) }
         else if session.isInterrupted { report(.paused("相机已被系统暂停。")) }
-        else { report(.failed("无法启动相机。")) }
+        else { report(.failed("无法启动相机。请稍后再试。")) }
     }
 
     /// 在 queue 上：第一次用时接好相机和输出。没有相机 → false

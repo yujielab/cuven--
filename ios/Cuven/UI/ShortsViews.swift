@@ -325,7 +325,7 @@ struct ShortResumeCard: View {
                     .overlay { RemoteImage(url: ref.asDrama.coverURL, maxPixel: 180) }
                     .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("继续看")
+                    Text("继续观看")
                         .font(ShortStyle.text(11, .semibold, relativeTo: .caption2))
                         .foregroundStyle(Color.white.opacity(0.7))
                     Text(line)
@@ -1119,8 +1119,8 @@ struct ShortsHomeView: View {
     @ViewBuilder
     private func content(_ m: DSMetrics, width: CGFloat, extra: CGFloat) -> some View {
         if store.access == .denied {
-            ContentUnavailableView("短剧未开通", systemImage: "play.rectangle.on.rectangle",
-                                   description: Text("此账户还不能观看短剧。如需开通，请联系管理员。"))
+            ContentUnavailableView("短剧不可用", systemImage: "play.rectangle.on.rectangle",
+                                   description: Text("此账户无法观看短剧。"))
                 .frame(minHeight: 320)
                 .padding(.trailing, extra)
         } else if store.platforms.isEmpty, let f = store.failure {
@@ -1330,14 +1330,13 @@ struct ShortsHomeView: View {
             VStack(alignment: .leading, spacing: 10) {
                 Group {
                     if let e = homeError, !groups.isEmpty {
-                        Text("无法刷新：\(e)")
+                        Text("\(e)")
                     }
                     if !h.skipped.isEmpty {
-                        Text("\(names(h.skipped)) 这次没有载入，稍后会自动补上。"
-                             + (h.quota.map { "今日额度剩 \(Int($0.remaining)) 次，优先留给播放。" } ?? "额度优先留给播放。"))
+                        Text("\(names(h.skipped)) 暂时无法载入，稍后会自动补上。")
                     }
                     if !h.failed.isEmpty {
-                        Text("无法载入\(names(h.failed.map(\.platform)))：\(h.failed[0].message)")
+                        Text("无法载入 \(names(h.failed.map(\.platform)))。请稍后再试。")
                     }
                 }
                 .font(ShortStyle.text(12, relativeTo: .caption1))
@@ -1431,8 +1430,7 @@ struct ShortsHomeView: View {
         let names = { (ids: [String]) in ids.map { id in store.platforms.first { $0.id == id }?.name ?? id }.joined(separator: "、") }
         if !r.skipped.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
-                Text("还有 \(r.skipped.count) 个平台未搜索（\(names(r.skipped))）。"
-                     + (r.quota.map { "今日额度剩 \(Int($0.remaining)) 次，优先留给播放。" } ?? ""))
+                Text("还有 \(r.skipped.count) 个平台未搜索（\(names(r.skipped))）。")
                     .font(ShortStyle.text(12, relativeTo: .caption1))
                     .foregroundStyle(DSInk.tertiary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1447,7 +1445,7 @@ struct ShortsHomeView: View {
         }
         if !r.failed.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
-                Text("无法搜索\(names(r.failed.map(\.platform)))：\(r.failed[0].message)")
+                Text("部分平台暂时无法搜索：\(names(r.failed.map(\.platform)))。请稍后再试。")
                     .font(ShortStyle.text(12, relativeTo: .caption1))
                     .foregroundStyle(DSInk.tertiary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1520,7 +1518,7 @@ struct ShortsHomeView: View {
                 refreshing = false
             }
         case .failure(let e):
-            homeError = e.isNetwork ? "无法连接网络。请检查网络连接。" : e.message
+            homeError = e.isNetwork ? "无法连接网络。请检查网络连接。" : "无法载入短剧。请稍后再试。"
             refreshing = false
         }
     }
@@ -1549,7 +1547,7 @@ struct ShortsHomeView: View {
         case .success(let v):
             withAnimation(.easeOut(duration: 0.2)) { found = v }
         case .failure(let e):
-            searchError = e.isNetwork ? "无法连接网络。请检查网络连接。" : e.message
+            searchError = e.isNetwork ? "无法连接网络。请检查网络连接。" : "无法搜索短剧。请稍后再试。"
             found = ShortSearchAll(q: text, results: [], empty: [], failed: [], skipped: [], quota: nil)
         }
     }
@@ -1570,7 +1568,7 @@ struct ShortsHomeView: View {
             m.quota = v.quota ?? m.quota
             withAnimation(.easeOut(duration: 0.2)) { found = m }
         case .failure(let e):
-            searchError = e.isNetwork ? "无法连接网络。请检查网络连接。" : e.message
+            searchError = e.isNetwork ? "无法连接网络。请检查网络连接。" : "无法搜索短剧。请稍后再试。"
         }
     }
 }
@@ -1701,7 +1699,7 @@ struct ShortEpisodeGrid: View {
                 .buttonStyle(.plain)
                 .disabled(!ep.ok)
                 .id(ep.n)
-                .accessibilityLabel(on ? "第 \(ep.n) 集，正在看" : ep.ok ? "第 \(ep.n) 集" : "第 \(ep.n) 集，暂时无法观看")
+                .accessibilityLabel(on ? "第 \(ep.n) 集，正在播放" : ep.ok ? "第 \(ep.n) 集" : "第 \(ep.n) 集，暂时无法观看")
                 .accessibilityAddTraits(on ? .isSelected : [])
             }
         }
@@ -1948,7 +1946,7 @@ struct ShortWatchView: View {
         .onChange(of: store.translationBlocked) { _, blocked in
             refreshTranslation()
             refreshScreenSubs()
-            if blocked, screenOn, screenOnly { say("这次翻不了，轻点「翻译」再试") }
+            if blocked, screenOn, screenOnly { say("暂时无法翻译，轻点「翻译」重试") }
         }
         .onChange(of: screenSubs.wantsSession) { _, _ in syncScreenSession() }
         .onChange(of: screenSubs.source) { _, _ in syncScreenSession() }
@@ -1956,7 +1954,7 @@ struct ShortWatchView: View {
         .onChange(of: screenSubs.alreadyTarget) { _, same in
             guard same, screenOn else { return }
             screenOn = false
-            say("画面里的字幕已经是中文了")
+            say("画面中的字幕已是中文")
         }
         // 导航栏藏起来以后边缘右滑返回会失灵：接回来（用户 2026-12-19「短剧无法返回」）
         .background { SwipeBackEnabler() }
@@ -2008,7 +2006,7 @@ struct ShortWatchView: View {
             await Task.yield()
             current = n
         case .failure(let e):
-            loadError = e.isNetwork ? "无法连接网络。请检查网络连接后重试。" : e.message
+            loadError = e.isNetwork ? "无法连接网络。请检查网络连接后重试。" : "无法载入这部短剧。请稍后再试。"
         }
     }
 
@@ -2196,7 +2194,7 @@ struct ShortWatchView: View {
                     Text("全剧终").font(ShortStyle.title(26, relativeTo: .title2)).foregroundStyle(.white)
                     Text(drama.title).font(ShortStyle.text(14, relativeTo: .subheadline)).foregroundStyle(DSInk.secondary).multilineTextAlignment(.center)
                     HStack(spacing: 12) {
-                        if let first = episodes.first?.n { Button("从第 1 集看") { go(first) }.buttonStyle(.bordered) }
+                        if let first = episodes.first?.n { Button("从第 1 集播放") { go(first) }.buttonStyle(.bordered) }
                         Button("返回") { dismiss() }.buttonStyle(.bordered)
                     }
                     .tint(.white)
@@ -2389,25 +2387,25 @@ struct ShortWatchView: View {
                         store.setTranslateSubs(store.translationBlocked ? true : !store.translateSubs)
                     }
                 }
-                .accessibilityLabel(on ? "翻译字幕：开" : store.translateSubs && store.translationBlocked ? "翻译字幕：暂时无法翻译，轻点重试" : "翻译字幕：关")
+                .accessibilityLabel(on ? "翻译字幕：开" : store.translateSubs && store.translationBlocked ? "翻译字幕：暂时无法翻译，轻点以重试" : "翻译字幕：关")
             } else {
-                railButton("translate", "翻译", tint: DSInk.tertiary) { say("字幕已经是中文了") }
-                    .accessibilityLabel("翻译字幕：字幕已经是中文")
+                railButton("translate", "翻译", tint: DSInk.tertiary) { say("字幕已是中文") }
+                    .accessibilityLabel("翻译字幕：字幕已是中文")
             }
         } else {
             let on = screenOn && !store.translationBlocked
             railButton("translate", "翻译", tint: on ? .white : DSInk.tertiary) {
                 Haptics.selection()
-                guard isCurrent, playback.info != nil else { return say("这一集还没放起来") }
+                guard isCurrent, playback.info != nil else { return say("这一集尚未开始播放") }
                 if store.translationBlocked {
                     store.setTranslateSubs(true)          // 清掉「这次翻不了」，再试一次
                     screenOn = true
                 } else {
                     screenOn.toggle()
                 }
-                if screenOn { say("正在认画面里的字幕，翻成中文") }
+                if screenOn { say("正在识别并翻译画面中的字幕…") }
             }
-            .accessibilityLabel(on ? "翻译画面里的字幕：开" : screenOn ? "翻译画面里的字幕：暂时无法翻译，轻点重试" : "翻译画面里的字幕：关")
+            .accessibilityLabel(on ? "翻译画面中的字幕：开" : screenOn ? "翻译画面中的字幕：暂时无法翻译，轻点以重试" : "翻译画面中的字幕：关")
         }
     }
 

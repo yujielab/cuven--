@@ -191,6 +191,21 @@ private extension KeyedDecodingContainer {
 enum RequestAPIError: LocalizedError {
     case server(String)
     var errorDescription: String? { if case .server(let m) = self { return m }; return nil }
+
+    /// 请求添加服务回来的错误换成给人看的一句（2026-12-19 发行前文案整理：服务端的原话带内部说法、接口说明，
+    /// 出错时还可能是异常原文，不直接给用户看）。认得的几种换成对应的话，别的一律「服务暂时不可用」
+    static func friendly(_ raw: String?) -> String {
+        let m = raw ?? ""
+        if m.hasPrefix("要登录") { return "登录后即可请求添加。" }
+        if m.hasPrefix("账户核对不上") { return "无法验证你的账户。请重新登录后再试。" }
+        if m.hasPrefix("你同时进行中的请求") { return "同时进行的请求已达上限。请等其中一部完成后再试。" }
+        if m.hasPrefix("现在排队的请求太多") { return "目前请求较多。请稍后再试。" }
+        if m.hasPrefix("一次最多") { return "一次提交的影片太多。请分几次提交。" }
+        if m.hasPrefix("同一部 / 同一季") { return "这部影片已在添加中。" }
+        if m.hasPrefix("已经发行了") { return "这部影片已添加完成。" }
+        if m.hasPrefix("已经结束了") { return "这条请求已结束。" }
+        return "服务暂时不可用。请稍后再试。"
+    }
 }
 
 /// tj.cuven.us 的 App 接口
@@ -225,7 +240,7 @@ enum RequestAPI {
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
         if !(200..<300).contains(code) {
             let msg = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
-            throw RequestAPIError.server(msg ?? "服务暂时不可用。请稍后再试。")
+            throw RequestAPIError.server(RequestAPIError.friendly(msg))
         }
         return try JSONDecoder().decode(T.self, from: data)
     }
@@ -309,7 +324,7 @@ enum RequestAPI {
             return (p, data, http?.value(forHTTPHeaderField: "ETag"), false)
         default:
             let msg = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
-            throw RequestAPIError.server(msg ?? "服务暂时不可用。请稍后再试。")
+            throw RequestAPIError.server(RequestAPIError.friendly(msg))
         }
     }
 
@@ -335,7 +350,7 @@ enum RequestAPI {
         case 200..<300: return (try JSONDecoder().decode(Mine.self, from: data).items, tag)
         default:
             let msg = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
-            throw RequestAPIError.server(msg ?? "服务暂时不可用。请稍后再试。")
+            throw RequestAPIError.server(RequestAPIError.friendly(msg))
         }
     }
 
@@ -385,7 +400,7 @@ enum RequestAPI {
         if code == 404 { return try await createOneByOne(user: user, items: items) }
         if !(200..<300).contains(code) {
             let msg = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
-            throw RequestAPIError.server(msg ?? "服务暂时不可用。请稍后再试。")
+            throw RequestAPIError.server(RequestAPIError.friendly(msg))
         }
         return try JSONDecoder().decode(BatchCreated.self, from: data)
     }
@@ -587,9 +602,9 @@ final class RequestStore {
         func post(_ names: [String], one: (String) -> String, many: (Int) -> String, tag: Int) {
             if names.count > 3 { RequestNotice.post(id: tag, body: many(names.count)) } else { names.forEach { RequestNotice.post(id: tag, body: one($0)) } }
         }
-        post(ready, one: { "\($0)已就绪，现在可以观看了。" }, many: { "\($0) 部影片已就绪，现在可以观看了。" }, tag: 1)
+        post(ready, one: { "\($0)已就绪，现在可以观看。" }, many: { "\($0) 部影片已就绪，现在可以观看。" }, tag: 1)
         post(failed, one: { "\($0)未能添加。可以稍后再次请求。" }, many: { "\($0) 部影片未能添加。可以稍后再次请求。" }, tag: 2)
-        post(release, one: { "\($0)已进入最终发行审批，就绪后会再提醒您。" }, many: { "\($0) 部影片已进入最终发行审批，就绪后会再提醒您。" }, tag: 3)
+        post(release, one: { "\($0)已进入最终发行审批，就绪后会再提醒你。" }, many: { "\($0) 部影片已进入最终发行审批，就绪后会再提醒你。" }, tag: 3)
         if !ready.isEmpty { refreshLibraryAfterRelease() }
         items = list
         mine = list.sorted { $0.id > $1.id }
@@ -679,7 +694,7 @@ final class RequestStore {
 
     func request(_ t: CatalogTitle, season: Int) async throws -> RequestStatus {
         if DemoData.enabled { return demoRequest(t, season: season) }
-        guard let user, !user.isEmpty else { throw RequestAPIError.server("登录后才能请求添加。") }
+        guard let user, !user.isEmpty else { throw RequestAPIError.server("登录后即可请求添加。") }
         let s = try await RequestAPI.create(user: user, title: t, season: season)
         seen[s.id] = seen[s.id] ?? (s.stage + "|" + s.state.rawValue)
         merge(s)
@@ -715,7 +730,7 @@ final class RequestStore {
 
     /// 演示数据：先停在第 1 步，1.6 秒后走到第 3 步 40%（截图用）
     private func demoRequest(_ t: CatalogTitle, season: Int) -> RequestStatus {
-        let s = RequestStatus(id: 9000 + t.id % 1000, title: t, season: season, step: 1, pct: 0, note: "排队，准备推送到 PikPak")
+        let s = RequestStatus(id: 9000 + t.id % 1000, title: t, season: season, step: 1, pct: 0, note: "正在排队")
         merge(s)
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(1600))

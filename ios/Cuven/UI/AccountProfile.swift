@@ -714,10 +714,10 @@ struct AvatarPickerSheet: View {
     private var subtitle: String {
         if saving { return "正在保存…" }
         if let error { return error }
-        if editing { return "选择默认形象，或上传一张照片。" }
+        if editing { return "选择一个默认头像，或上传一张照片。" }
         if changed {
             if case .some(.photo) = pending { return "轻点「完成」保存这张照片。" }
-            return "轻点「完成」保存所选形象。"
+            return "轻点「完成」保存所选头像。"
         }
         return "选择一个头像，或上传一张照片。"
     }
@@ -744,7 +744,7 @@ struct AvatarPickerSheet: View {
 
     private var header: some View {
         VStack(spacing: 8) {
-            Text("个人形象")
+            Text("头像")
                 .font(.largeTitle.weight(.semibold))
                 .foregroundStyle(.white)
                 .accessibilityAddTraits(.isHeader)
@@ -791,7 +791,7 @@ struct AvatarPickerSheet: View {
         .buttonStyle(PressableStyle(scale: 0.96))
         .disabled(saving)
         .accessibilityLabel("头像")
-        .accessibilityHint("轻点重新选择")
+        .accessibilityHint("重新选择头像")
     }
 
     @ViewBuilder
@@ -923,7 +923,7 @@ struct AvatarPickerSheet: View {
         guard editing, !saving else { return }
         guard let data = try? await item.loadTransferable(type: Data.self),
               let prepared = await PreparedAvatar.make(from: data) else {
-            error = "无法读取这张照片。请选择 PNG、JPG、WebP 或 GIF 格式。"
+            error = "无法读取这张照片。请选择其他照片。"
             failures += 1
             return
         }
@@ -1455,8 +1455,8 @@ struct IdentitySheet: View {
                 verifyStatus = .error("已取消验证")
                 failures += 1
             case .failed, .unavailable:
-                let tail = boundEmail.isEmpty ? "" : "，或改用电子邮件验证码"
-                verifyStatus = .error("\(bioName) 验证未通过。请重试。" + tail)
+                let tail = boundEmail.isEmpty ? "。" : "，或改用电子邮件验证码。"
+                verifyStatus = .error("\(bioName) 验证未通过。请重试" + tail)
                 failures += 1
             }
         }
@@ -1663,7 +1663,7 @@ struct IdentitySheet: View {
                 successes += 1
                 withAnimation(stepAnimation) { step = .done }
             case .failed(let message):
-                confirmStatus = .error(message.map { "无法更改姓名。\($0)" } ?? "无法更改。请检查网络连接后重试。")
+                confirmStatus = .error(message == nil ? "无法更改姓名。请检查网络连接后重试。" : "无法更改姓名。请稍后再试。")
                 failures += 1
             }
         }

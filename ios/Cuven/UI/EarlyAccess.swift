@@ -87,8 +87,8 @@ enum EarlyAccessAPI {
         case "bad_email_domain": text = "That address can’t receive email. Check it and try again."
         case "pwned_password": text = "This password has appeared in a data breach. Choose a different one."
         case "weak_password": text = "Use 8+ characters with letters, numbers, and an uppercase letter or a symbol."
-        case "missing_name": text = "Tell us your name."
-        case "missing_want": text = "Tell us what you’d like to use Cuven Max for."
+        case "missing_name": text = "Enter your name."
+        case "missing_want": text = "Enter what you want from Cuven Max."
         case "rate_limited": text = "Too many attempts. Try again in a minute."
         default: text = "Could not send. Please try again."
         }
