@@ -1277,13 +1277,14 @@ const flowGet = async (user, tag) => {
   await tick(); await tick();
   ok(launched() === 1, '一批在传：不开第二批（一次只跑一批）', W.batchCalls.length);
 
-  /* 单个传输还在跑：不开批（rclone 内存） */
+  /* 单个传输还在跑：3.3.7 起看共用预算（rclone 的内存由预算管着，3.1）——一个文件占 1 路、空出 15 路：照开，transfers = 15
+     （以前一律等单个传完：线上两部 60 GB 的 REMUX 走 WebDAV 0.1 MB/s，22 部等着开不了批） */
   reset(); seedReady(2);
   env.DB.db.prepare(`INSERT INTO tj_req (src, tmdb, season, title, users, stage, note, data, created, updated, since, next)
     VALUES ('movie', 5999, 0, 'solo', '["bob"]', 'copy', '', '{"item":"solo.mkv","kind":"file","tag":"","job":501}', 1, 1, 1, ?)`).run(Date.now() + 3600e3);
   W.job[501] = { finished: false, success: false, bytes: 1, total: 10 };
   await tick();
-  ok(launched() === 0, '单个传输还在跑：先不开批');
+  ok(launched() === 1 && W.batchCalls[0].transfers === 15, '3.3.7：单个传输在跑、预算空出 15 路：照开批，transfers = 15', W.batchCalls);
   W.job[501] = { finished: true, success: true, bytes: 10, total: 10 };
   env.DB.db.prepare("UPDATE tj_req SET next = 0 WHERE tmdb = 5999").run();
   await tick(); await tick();
@@ -3226,7 +3227,7 @@ env.DB.prepare = prepSt;
   };
   const [, vj] = await call('GET', '/version');
   /* 2.9 改了：VER 是 tj 2.9；3.0 又改成 tj 3.0（下面几条都按 vj.ver 比，部署前的 tj 2.8 缓存照旧不用） */
-  ok(vj && vj.ver === 'tj 3.3.6', 'VER 是 tj 3.3.6', vj);
+  ok(vj && vj.ver === 'tj 3.3.7', 'VER 是 tj 3.3.7', vj);
 
   /* 部署之前（tj 2.8）这一个小时里缓存下的：目录页一格一份（宽的、还新鲜）、默认参数拼好的回包。key 和 2.8 算出来的一模一样。
      影片库已经是认 ystrict 的（strict = true）= README 写的顺序：先影片库 v7.3、再 tj 2.8.1 */
@@ -3545,9 +3546,12 @@ env.DB.prepare = prepSt;
     },
     '单个传输在跑': () => {
       ready29(2, 0);
-      env.DB.db.prepare(`INSERT INTO tj_req (src, tmdb, season, title, users, stage, note, data, created, updated, since, next)
-        VALUES ('movie', ?, 0, 'solo', '["bob"]', 'copy', '', '{"item":"solo.mkv","kind":"file","tag":"","job":4902}', 1, 1, 1, ?)`).run(29000 + (seq++), Date.now() + 3600e3);
-      W.job[4902] = { finished: false, success: false, bytes: 1, total: 10 };
+      // 3.3.7：单个传输在传时看共用预算——三部文件夹补传占 12 路（16 里只空 4 路，不到 8 路）才挡着
+      for (const j of [4902, 4903, 4904]){
+        env.DB.db.prepare(`INSERT INTO tj_req (src, tmdb, season, title, users, stage, note, data, created, updated, since, next)
+          VALUES ('movie', ?, 0, 'solo', '["bob"]', 'copy', '', ?, 1, 1, 1, ?)`).run(29000 + (seq++), JSON.stringify({ item: 'solo' + j, kind: 'dir', tag: '', job: j }), Date.now() + 3600e3);
+        W.job[j] = { finished: false, success: false, bytes: 1, total: 10 };
+      }
     },
   };
   for (const [name, seed] of Object.entries(shapes)){
@@ -3564,7 +3568,7 @@ env.DB.prepare = prepSt;
       ok(g.need === 2 && /^前面没有还会清洗好的了；批量 #\d+ 在传，传完再开下一批$/.test(g.why) && g.launchBy >= Date.now() + 9 * M,
          '2.9：一批在传时也算一份下一批的计划：need 2，预计开批不早于这一批传完（还要 10 分钟）', g);
     }
-    if (name === '单个传输在跑') ok(/；单个传输在传，传完再开$/.test((await gate()).why), '2.9：单个传输在跑：计划里写着在等它', (await gate()).why);
+    if (name === '单个传输在跑') ok(/；单个传输在传（空出 4 路，要 8 路），空出来再开$/.test((await gate()).why), '2.9 / 3.3.7：单个传输占满预算：计划里写着在等它（空几路、要几路）', (await gate()).why);
   }
 
   /* ⑨ 面板：「智能凑批」开关（默认开）、存得住 */
@@ -4552,6 +4556,26 @@ env.DB.prepare = prepSt;
   const c2 = W.tf.slice(tf2).find(([op, b]) => op === 'copy' && b.item === 'Stuck.Native.S01');
   ok(c2 && c2[1].from === undefined && row(st).d.webTried === 1, '3.3.5：停掉以后下一轮先走一次 WebDAV', { call: c2 && c2[1], d: row(st).d });
   env.DB.db.exec("DELETE FROM tj_kv WHERE k = 'pk:verify'");
+  env.DB.db.exec('DELETE FROM tj_req'); env.DB.db.exec('DELETE FROM tj_batch');
+  W.batchJobs = []; W.copyJobs = [];
+}
+
+/* ══ 3.3.7 单个传输在传 / 排队时开批看共用预算；等人机验证的补传不算排队 ══ */
+{
+  reset26(); W.caps = ['sub', 'batch']; W.copyJobs = []; W.hook = null; W.nofilter = false; W.batchJobs = [9501];
+  await call('POST', '/admin/api/cfg', { admin: true, body: { batch: true, batchMin: 2, batchMax: 16, batchWait: 600, vpsSlots: 4, xfers: 16 } });
+  await call('POST', '/admin/api/links', { admin: true, body: {} });
+  const t0 = Date.now();
+  const ins = (stage, data, next) => Number(env.DB.db.prepare(`INSERT INTO tj_req (src, tmdb, season, title, users, stage, note, data, created, updated, since, next, bid, bat)
+      VALUES ('movie', ?, 0, 'x', '["alice"]', ?, '', ?, ?, ?, ?, ?, 0, 0)`).run(9500 + Math.floor(Math.random() * 1e6), stage, JSON.stringify(data), t0, t0, t0 - 60000, next).lastInsertRowid);
+  const ready = [ins('ready', { item: 'G0.mkv', kind: 'file', tag: '' }, t0 + 3600e3), ins('ready', { item: 'G1.mkv', kind: 'file', tag: '' }, t0 + 3600e3)];
+  // 一部走原生接口的补传在等人机验证（5 分钟后再看）：以前算「排队的单个传输」，挡着开批
+  ins('copy', { item: 'Wait.Native.S01', kind: 'dir', tag: '', fromPk: 1, webTried: 1, vtries: 1, wait: 'pkverify' }, t0 + 5 * 60000);
+  const calls0 = W.batchCalls.length;
+  await tick();
+  const row = (id) => env.DB.db.prepare('SELECT stage, bat FROM tj_req WHERE id = ?').get(id);
+  ok(W.batchCalls.length === calls0 + 1 && ready.every(id => row(id).stage === 'copy' && row(id).bat > 0),
+     '3.3.7：在等人机验证的补传不算「排队的单个传输」，不挡开批', { calls: W.batchCalls.slice(calls0), rows: ready.map(row) });
   env.DB.db.exec('DELETE FROM tj_req'); env.DB.db.exec('DELETE FROM tj_batch');
   W.batchJobs = []; W.copyJobs = [];
 }
