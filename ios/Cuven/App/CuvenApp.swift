@@ -324,12 +324,16 @@ struct RootView: View {
                 CloudSync.shared.appActive()
                 // 看片流量报给账户服务（风控）：没报的先报，之后每 5 分钟一次
                 UsageReporter.shared.appActive()
+                // 片子自带的图形字幕：上次没认完的接着认（PGSText）
+                PGSText.appActive()
             } else if phase == .background {
                 RequestStore.shared.scheduleBackgroundRefresh()
                 // 没写上云端的片单、进度、设置马上写
                 CloudSync.shared.appBackground()
                 // 没报的看片流量马上报
                 UsageReporter.shared.appBackground()
+                // 图形字幕正在认字：多要半分钟，认完手上这几段、存好进度
+                PGSText.appBackground()
                 // 小组件接着显示刚才看到哪
                 WidgetExport.shared.flush()
             }

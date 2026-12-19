@@ -347,8 +347,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         PlayerLoadingOverlay.shared.onClose = { [weak self] in self?.cancelLoading() }
         presentPlayer(req)
         begin(req)
-        // 片子自带的图形字幕：边放边在后台认成文字传上去，下次播放（任何设备）字幕菜单里就有
-        PGSText.kick(path: req.path)
+        // 片子自带的图形字幕：边放边在后台认成文字传上去，下次播放（任何设备）字幕菜单里就有。正在放的这部先做
+        PGSText.kick(path: req.path, playing: true)
     }
 
     /// 加载画面上点了关闭：收起加载画面和播放器（播放器收起时走 closedByUser）
