@@ -26,6 +26,9 @@ globalThis.fetch = async (url, init) => {
       if (b.opt && b.opt.recurse) return okj({ list: [{ Path: /\/A$/.test(b.fs) ? 'a.mkv' : 'A/a.mkv', Name: 'a.mkv', Size: 5, IsDir: false }] });
       return okj({ list: [{ Path: 'A', Name: 'A', IsDir: true, Size: -1 }] });
     case 'operations/stat': return okj({ item: { Size: 5 } });
+    case 'operations/purge': case 'operations/deletefile':
+      if (/Gone/.test((b.fs || '') + (b.remote || ''))) return new Response('{"error":"directory not found"}', { status: 404 });
+      return okj({});
   }
   return new Response('{"error":"nope"}', { status: 404 });
 };
@@ -122,6 +125,24 @@ ok(s === 400 && /dst 不对/.test(j.error), 'dst 用 dropbox2：400', j);
 calls.length = 0;
 [s, j] = await call('pikpak-auth', { user: 'u@x.com', pass: 'p' }, { LINK_KEY: 'k', VPS_PASS: 'pw', RC_PIKPAK: 'dropbox2:' });
 ok(s >= 400 && !calls.some(([p]) => p === 'config/create'), 'pikpak-auth 不会去重建 dropbox2', [s, j]);
+
+// [917] drop：删某个 Dropbox 上的一项（只删带追踪码的；已经没了算删掉了）
+const lk = { LINK_KEY: 'k', VPS_PASS: 'pw', RC_DROPBOX_MORE: 'dropbox3:' };
+calls.length = 0;
+[s, j] = await call('drop', { item: 'Show.S01.[auto-tv12s1-r7]', kind: 'dir', sub: 'ram2', dst: 'dropbox3:' }, lk);
+ok(s === 200 && j.ok === 1 && calls.some(([p, b]) => p === 'operations/purge' && b.fs === 'dropbox3:auto/ram2/Show.S01.[auto-tv12s1-r7]' && b.remote === ''), 'drop 文件夹：在 dst 那个 Dropbox 上 purge 那一项', [j, calls]);
+calls.length = 0;
+[s, j] = await call('drop', { item: 'Film.[auto-m9-r3].mkv', kind: 'file', dst: 'dropbox3:' }, lk);
+ok(s === 200 && calls.some(([p, b]) => p === 'operations/deletefile' && b.fs === 'dropbox3:auto' && b.remote === 'Film.[auto-m9-r3].mkv'), 'drop 文件：deletefile', calls);
+[s, j] = await call('drop', { item: 'Gone.[auto-m9-r4]', kind: 'dir', dst: 'dropbox3:' }, lk);
+ok(s === 200 && j.gone === 1, 'drop：已经没了算删掉了', j);
+calls.length = 0;
+[s, j] = await call('drop', { item: 'My Own Folder', kind: 'dir', dst: 'dropbox3:' }, lk);
+ok(s === 400 && /追踪码/.test(j.error) && !calls.some(([p]) => p === 'operations/purge'), 'drop：没有追踪码的一律不删', j);
+[s, j] = await call('drop', { item: 'X.[auto-m9-r5]', kind: 'dir', dst: 'evil:' }, lk);
+ok(s === 400 && /dst 不对/.test(j.error), 'drop：dst 不在名单里 400', j);
+[s, j] = await call('ping', {}, lk);
+ok(j.caps.includes('drop'), 'ping 的 caps 有 drop', j.caps);
 
 console.log(fail ? `✗ ${pass} 通过，${fail} 失败` : `✓ 多个 Dropbox 目标 ${pass} 项全部通过`);
 process.exit(fail ? 1 : 0);

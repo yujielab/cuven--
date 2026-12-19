@@ -2337,6 +2337,9 @@
 //    · 面板的 remote 列表里它那一行是 🔒（没有删除钮）；「添加 Remote」三张表单名字填它直接拦下
 //    · 添加 Dropbox 名字不填：取下一个没用过的 dropboxN（以前不填 = dropbox，已经有时等于拿新账号把传输在用的那个盖掉）；
 //      填了已经有的名字也拦下（要重新授权先删再建）
+//  917 /api/link/drop：删掉某个 Dropbox 上的一项（请求添加 3.3「整部剧换目标」：新的核对一致以后删旧的那个上传了一半的那份）
+//    · dst = 要删的那个 Dropbox；只删名字里带追踪码的（[auto-m550-r13] / [auto-tv1399s2-r14]，请求添加加的），别的一律 400
+//    · 已经没了算删掉了；ping 的 caps 多一个 'drop'
 //  注意: Worker 出站仅支持 HTTP 端口 80/8080/8880/2052/2082/2086/2095
 //        因此 VPS 面板服务默认跑在 8080
 // ============================================================
@@ -2410,7 +2413,7 @@ function isBlockedHost(host) {
 /* 版本标识单一来源。核心名与编号分开存，是因为编号每次都动、名字不动；
    拼好的 VER 同时供 /version、关于卡、window.Cuven 三处消费，不会走散。 */
 const CORE  = 'Cuven Bangkok';
-const BUILD = '916 / (S)';
+const BUILD = '917 / (S)';
 const VER   = CORE + ' ' + BUILD;
 
 export default {
@@ -14471,7 +14474,7 @@ async function linkApi(request, env, p) {
       const h = { core: VER, build: BUILD, ms: r.ms, retried: r.retried || 0, via: r.via || '',
                   errors: await tfErrors(env), pass: !!c.pass, store: !!env.CFG, login: 1 };
       /* [910] caps：请求添加据此决定走不走批量 / 剧集区（909 不认识的接口回 400「item 不对」，不是 404） */
-      return r.ok ? json(Object.assign({ ok: 1, version: (r.data || {}).version || '', caps: ['sub', 'batch', 'xf', 'dst'], tv: c.tv, dsts: [primary].concat(c.dropboxes.filter(x => x !== primary)) }, h))
+      return r.ok ? json(Object.assign({ ok: 1, version: (r.data || {}).version || '', caps: ['sub', 'batch', 'xf', 'dst', 'drop'], tv: c.tv, dsts: [primary].concat(c.dropboxes.filter(x => x !== primary)) }, h))
                   : json(Object.assign({ ok: 0, error: r.error || '出错了' }, h), r.status || 502);
     }
 
@@ -14831,6 +14834,18 @@ async function linkApi(request, env, p) {
          下一轮再来是 directory not found —— 以前回 422，请求添加一直攒错，传完、核对完、删完的一项最后判失败 */
       if (r.ok) return json({ ok: 1 });
       if (gone(r)) return json({ ok: 1, gone: 1 });
+      return fail(r);
+    }
+
+    /* [917] 删掉 dst 那个 Dropbox 上的这一项（请求添加 3.3：整部剧换了目标，新的那份核对一致以后删旧的那个上传了一半的那份）。
+       只删名字里带追踪码的（请求添加给每一项加的 [auto-…-rNN]），用户自己放的东西碰不到；已经没了算删掉了 */
+    if (p === '/api/link/drop') {
+      if (!/\[auto-(?:m|tv)\d{1,9}(?:s\d{1,3})?-r\d{1,12}\]/.test(item)) return json({ error: '只删名字里带追踪码（[auto-…-rNN]）的' }, 400);
+      const r = kind === 'dir'
+        ? await linkRc(env, 'operations/purge', { fs: at(c.dropbox, item, sub), remote: '' }, 60000)
+        : await linkRc(env, 'operations/deletefile', { fs: at(c.dropbox, '', sub), remote: item }, 30000);
+      if (r.ok) return json({ ok: 1, remote: c.dropbox });
+      if (gone(r)) return json({ ok: 1, gone: 1, remote: c.dropbox });
       return fail(r);
     }
 

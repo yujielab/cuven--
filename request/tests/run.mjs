@@ -263,6 +263,7 @@ globalThis.fetch = async (url, init = {}) => {
           : { ok: 0, src: { count: 2, bytes: 9 }, dst: { count: 1, bytes: 4 }, missing: ['E02.mkv'], missingCount: 1, differ: [], differCount: 0, extra: 0 });
       }
       case 'purge': (body.sub ? W.existsTv : W.exists).add(body.item); return J({ ok: 1 });
+      case 'drop': (W.drops = W.drops || []).push(body); return J({ ok: 1 });
       case 'exists': return Array.isArray(body.items)
         ? J({ exists: Object.fromEntries(body.items.map(n => [n, W.exists.has(n) ? 1 : 0])),
               ...(Array.isArray(body.tv) && body.tv.length ? { tv: Object.fromEntries(body.tv.map(n => [n, W.existsTv.has(n) ? 1 : 0])) } : {}) })
@@ -3225,7 +3226,7 @@ env.DB.prepare = prepSt;
   };
   const [, vj] = await call('GET', '/version');
   /* 2.9 改了：VER 是 tj 2.9；3.0 又改成 tj 3.0（下面几条都按 vj.ver 比，部署前的 tj 2.8 缓存照旧不用） */
-  ok(vj && vj.ver === 'tj 3.2.1', 'VER 是 tj 3.2.1', vj);
+  ok(vj && vj.ver === 'tj 3.3', 'VER 是 tj 3.3', vj);
 
   /* 部署之前（tj 2.8）这一个小时里缓存下的：目录页一格一份（宽的、还新鲜）、默认参数拼好的回包。key 和 2.8 算出来的一模一样。
      影片库已经是认 ystrict 的（strict = true）= README 写的顺序：先影片库 v7.3、再 tj 2.8.1 */
@@ -4123,7 +4124,7 @@ env.DB.prepare = prepSt;
   const readyN = (n, p, bytes = 10 * G) => Array.from({ length: n }, (_, i) => ins('ready', { item: p + i + '.mkv', kind: 'file', tag: '', bytes }));
   const sp = (a, b) => [{ remote: 'dropbox:', ok: true, total: 2000 * G, used: 0, free: a * G }, { remote: 'dropbox2:', ok: true, total: 2000 * G, used: 0, free: b * G }];
   const setup = async (caps = ['sub', 'batch', 'dst'], space = sp(100, 500)) => {
-    reset26(); W.caps = caps; W.dsts = ['dropbox:', 'dropbox2:']; W.space = space; W.copyJobs = []; W.abouts = 0; W.hook = null;
+    reset26(); W.caps = caps; W.dsts = ['dropbox:', 'dropbox2:']; W.space = space; W.copyJobs = []; W.abouts = 0; W.hook = null; W.drops = []; W.stopped = [];
     env.DB.db.exec("DELETE FROM tj_kv WHERE k = 'tf:space'");
     await call('POST', '/admin/api/cfg', { admin: true, body: { batch: true, batchMin: 2, batchMax: 16, batchWait: 600, vpsSlots: 2, xfers: 16, tagNames: true, autoReady: true } });
     await call('POST', '/admin/api/links', { admin: true, body: {} });
@@ -4136,23 +4137,25 @@ env.DB.prepare = prepSt;
   W.batchJobs = [5301]; W.job[5301] = { finished: false, success: false, bytes: 1, total: 20 * G };
   await tick();
   const [, st] = await call('GET', '/admin/api/state', { admin: true });
-  ok(W.batchCalls.length === 1 && W.batchCalls[0].dst === 'dropbox2:' && a.every(id => row(id).d.dst === 'dropbox2:') &&
-     st.batches[0].dst === 'dropbox2:' && st.space.length === 2 && st.space[1].remote === 'dropbox2:' && st.space[1].free === 500 * G && st.space[1].assigned === 20 * G && W.abouts === 1,
-     '3.2：两个 Dropbox，开批挑剩得多的（dropbox2:），整批和成员都记下 dst；state 给 batches[].dst、space', { calls: W.batchCalls.map(x => x.dst), space: st.space });
+  ok(W.batchCalls.length === 1 && W.batchCalls[0].dst === 'dropbox:' && a.every(id => row(id).d.dst === 'dropbox:') &&
+     st.batches[0].dst === 'dropbox:' && st.space.length === 2 && st.space[0].primary === 1 && st.space[1].remote === 'dropbox2:' && st.space[1].free === 500 * G &&
+     st.space[0].assigned === 20 * G && st.space[1].assigned === 0 && W.abouts === 1,
+     '3.3：两个 Dropbox，主的装得下就用主的（备用的剩得再多也不用），整批和成员都记下 dst；state 给 batches[].dst、space', { calls: W.batchCalls.map(x => x.dst), space: st.space });
 
-  /* 一个快满：dropbox2 只剩 30 GB（装 2 × 10 GB 要 2 × 10 × 1.1 + 20 = 42 GB）→ 跳过它，挑 dropbox */
-  await setup(undefined, sp(100, 30));
-  readyN(2, 'Near');
+  /* 主的快满：dropbox 只剩 25 GB（一部 10 GB 要 10 × 1.1 + 20 = 31 GB）→ 用备用的 dropbox2 */
+  await setup(undefined, sp(25, 500));
+  const near = readyN(2, 'Near');
   W.batchJobs = [5311]; W.job[5311] = { finished: false, success: false, bytes: 1, total: 20 * G };
   await tick();
-  ok(W.batchCalls.length === 1 && W.batchCalls[0].dst === 'dropbox:', '3.2：剩得多的那个装不下（30 GB < 42 GB）→ 跳过它，挑另一个', W.batchCalls.map(x => x.dst));
+  ok(W.batchCalls.length === 1 && W.batchCalls[0].dst === 'dropbox2:' && W.batchCalls[0].items.length === 2 && near.every(id => row(id).d.dst === 'dropbox2:'),
+     '3.3：主的装不下（25 GB < 31 GB）→ 用备用的', W.batchCalls.map(x => [x.dst, x.items.length]));
 
   /* 都满了：不开批，等着的留着；state.spaceFull 写清楚 */
-  await setup(undefined, sp(30, 35));
+  await setup(undefined, sp(15, 20));
   const f = readyN(2, 'Full');
   await tick();
   const [, sf] = await call('GET', '/admin/api/state', { admin: true });
-  ok(W.batchCalls.length === 0 && f.every(id => row(id).stage === 'ready') && /Dropbox 都满了（dropbox: 剩 30\.00 GB，dropbox2: 剩 35\.00 GB）/.test(sf.spaceFull),
+  ok(W.batchCalls.length === 0 && f.every(id => row(id).stage === 'ready') && /Dropbox 都满了（dropbox: 剩 15\.00 GB，dropbox2: 剩 20\.00 GB）/.test(sf.spaceFull),
      '3.2：一个都装不下 → 不开批，state.spaceFull 写着各剩多少', { calls: W.batchCalls.length, spaceFull: sf.spaceFull });
 
   /* 补传沿用原来的 dst（哪怕另一个剩得更多）；核对也带它；老请求（没有 dst）核对不带 */
@@ -4179,7 +4182,7 @@ env.DB.prepare = prepSt;
   const s1 = ins('copy', { item: 'Solo.mkv', kind: 'file', tag: '', vtries: 0, bytes: 10 * G }, { next: 0 });
   W.copyJobs = [5322]; W.job[5322] = { finished: false, success: false, bytes: 1, total: 9 };
   await tick();
-  ok(row(s1).d.dst === 'dropbox2:' && calls('copy').some(b => b.item === 'Solo.mkv' && b.dst === 'dropbox2:'), '3.2：单个传输第一次传之前按自己的大小挑一个目标', row(s1).d);
+  ok(row(s1).d.dst === 'dropbox:' && calls('copy').some(b => b.item === 'Solo.mkv' && b.dst === 'dropbox:'), '3.3：单个传输第一次传之前挑一个目标（主 Dropbox 优先）', row(s1).d);
 
   /* 发行检查一次问一批：按 dst 分组问 */
   await setup();
@@ -4209,18 +4212,14 @@ env.DB.prepare = prepSt;
   await tick();
   ok(W.batchCalls.length === 1 && !('dst' in W.batchCalls[0]) && W.abouts === 0, '3.2：只配了一个目标 → 和以前一样', W.batchCalls[0]);
 
-  /* 3.2.1：定了目标的（进过批、被重试退回凑批的）不进批、单个接着传到原来那个（哪怕另一个剩得多） */
+  /* 3.3：定了目标的（进过批、被重试退回凑批的）跟着自己的目标凑批：去 dropbox2 的这一批只有它，别的（去主的）下一批 */
   await setup();
-  const pin = ins('ready', { item: 'Pinned.mkv', kind: 'file', tag: '', bytes: 10 * G, dst: 'dropbox:' }, { next: 0 });
+  const pin = ins('ready', { item: 'Pinned.mkv', kind: 'file', tag: '', bytes: 10 * G, dst: 'dropbox2:' }, { next: 0, since: Date.now() - 120000 });
   readyN(2, 'Mate');
   W.batchJobs = [5351]; W.job[5351] = { finished: false, success: false, bytes: 1, total: 20 * G };
-  W.copyJobs = [5352]; W.job[5352] = { finished: false, success: false, bytes: 1, total: 9 };
-  const tfP = W.tf.length;
-  await tick(); await tick();
-  const pc = W.tf.slice(tfP).filter(([o, b]) => o === 'copy' && b.item === 'Pinned.mkv').map(([, b]) => b);
-  ok(row(pin).stage === 'copy' && row(pin).d.dst === 'dropbox:' && pc.length === 1 && pc[0].dst === 'dropbox:' &&
-     W.batchCalls.every(b => !b.items.some(x => x.item === 'Pinned.mkv')),
-     '3.2.1：定了目标的不进批，单个接着传到原来那个', { stage: row(pin).stage, d: row(pin).d, pc, batches: W.batchCalls.map(b => b.items.map(x => x.item)) });
+  await tick();
+  ok(W.batchCalls.length >= 1 && W.batchCalls[0].dst === 'dropbox2:' && W.batchCalls[0].items.map(x => x.item).join() === 'Pinned.mkv' && row(pin).d.dst === 'dropbox2:',
+     '3.3：定了目标的跟着自己的目标凑批，不换目标', { d: row(pin).d, batches: W.batchCalls.map(b => [b.dst, b.items.map(x => x.item)]) });
 
   /* 3.2.1：目标被从传输设置里拿掉了 → 改回主目标（核对不带 dst），不一直卡在 400 */
   await setup();
@@ -4229,6 +4228,97 @@ env.DB.prepare = prepSt;
   await tick();
   const vg = W.tf.slice(tfG).filter(([o, b]) => o === 'verify' && b.item === 'Gone.mkv').map(([, b]) => b);
   ok(vg.length === 1 && !('dst' in vg[0]) && !row(gone).d.dst, '3.2.1：目标从传输设置里拿掉了 → 改回主目标', { vg, d: row(gone).d });
+  /* ══ 3.3 一部剧一组：主的优先、按整组的大小挑；新来的季跟着组走；整组换；有季落在备用没合并 → 不分开放；传到一半满了 → 整组换 ══ */
+  const insTv = (stage, tmdb, season, data, extra = {}) => {
+    const t = Date.now();
+    return Number(env.DB.db.prepare(`INSERT INTO tj_req (src, tmdb, season, title, users, stage, note, data, created, updated, since, next, bid, bat)
+      VALUES ('tv', ?, ?, 'Show', '["alice"]', ?, '', ?, ?, ?, ?, ?, 0, ?)`)
+      .run(tmdb, season, stage, JSON.stringify(data), t, t, extra.since ?? t - 60000, extra.next ?? t + 3600e3, extra.bat ?? 0).lastInsertRowid);
+  };
+  const tvItem = (tmdb, n) => 'Show.' + tmdb + '.S0' + n + '.[auto-tv' + tmdb + 's' + n + '-r1]';
+  const due = (...ids) => env.DB.db.exec('UPDATE tj_req SET next = 0 WHERE id IN (' + ids.join(',') + ')');
+
+  /* 一部剧两季等着凑批、第三季还在下载（版本表 30 GB）：整组 50 GB，主的（剩 60 GB，要 55 + 20）装不下 → 整组去备用；同一批里的电影（5 GB）去主的，下一批 */
+  await setup(undefined, sp(60, 500));
+  insTv('ready', 8101, 1, { item: tvItem(8101, 1), kind: 'dir', tag: '', bytes: 10 * G }, { since: Date.now() - 300000 });
+  insTv('ready', 8101, 2, { item: tvItem(8101, 2), kind: 'dir', tag: '', bytes: 10 * G }, { since: Date.now() - 290000 });
+  insTv('download', 8101, 3, { cur: { mb: 30 * 1024 } });
+  const mv = ins('ready', { item: 'Small.mkv', kind: 'file', tag: '', bytes: 5 * G });
+  W.batchJobs = [5401]; W.job[5401] = { finished: false, success: false, bytes: 1, total: 20 * G };
+  await tick();
+  ok(W.batchCalls.length === 1 && W.batchCalls[0].dst === 'dropbox2:' && W.batchCalls[0].items.map(x => x.item).sort().join() === [tvItem(8101, 1), tvItem(8101, 2)].join() && row(mv).stage === 'ready',
+     '3.3：一部剧按整组（含还在下载的季）挑：主的装不下 → 整组去备用；电影不跟它走', W.batchCalls.map(b => [b.dst, b.items.map(x => x.item)]));
+
+  /* 同一部剧有季已经落在备用里（还没合并）：新来的季跟过去——主的装得下也不分开放 */
+  await setup(undefined, sp(60, 500));
+  insTv('release', 8102, 1, { item: tvItem(8102, 1), kind: 'dir', tag: '', dst: 'dropbox2:', bytes: 10 * G, purged: 1 });
+  const f3 = insTv('copy', 8102, 3, { item: tvItem(8102, 3), kind: 'dir', tag: '', bytes: 30 * G }, { next: 0 });
+  W.copyJobs = [5411]; W.job[5411] = { finished: false, success: false, bytes: 1, total: 9 };
+  await tick();
+  ok(row(f3).d.dst === 'dropbox2:' && calls('copy').some(b => b.item === tvItem(8102, 3) && b.dst === 'dropbox2:'),
+     '3.3：同一部剧有季落在备用里 → 新来的季跟过去（主的装得下也不分开）', row(f3).d);
+
+  /* 同一部剧有季在备用里、备用装不下新来的 → 等着，不分开放到主的 */
+  await setup(undefined, sp(500, 25));
+  insTv('release', 8103, 1, { item: tvItem(8103, 1), kind: 'dir', tag: '', dst: 'dropbox2:', bytes: 10 * G, purged: 1 });
+  const w2 = insTv('copy', 8103, 2, { item: tvItem(8103, 2), kind: 'dir', tag: '', bytes: 30 * G }, { next: 0 });
+  const tfW = W.tf.length;
+  await tick();
+  ok(!row(w2).d.dst && /还没合并/.test(row(w2).note) && !W.tf.slice(tfW).some(([o, b]) => o === 'copy' && b.item === tvItem(8103, 2)),
+     '3.3：同一部剧有季在备用里、备用装不下 → 等着（不分开放）', { d: row(w2).d, note: row(w2).note });
+
+  /* 整组换：第一季在往主的传（作业在跑），新来的第二季 50 GB 主的装不下 → 第二季去备用，第一季停掉、整个文件夹跟过去，旧的那半份记下等删 */
+  await setup(undefined, sp(40, 500));
+  const g1 = insTv('copy', 8104, 1, { item: tvItem(8104, 1), kind: 'dir', tag: '', dst: 'dropbox:', dstAt: Date.now() - 600000, bytes: 10 * G, job: 5421,
+                                       cstart: Date.now() - 600000, cb: 1, cbAt: Date.now() }, { next: 0 });
+  W.job[5421] = { finished: false, success: false, bytes: 5 * G, total: 10 * G };
+  const g2 = insTv('copy', 8104, 2, { item: tvItem(8104, 2), kind: 'dir', tag: '', bytes: 50 * G }, { next: 0 });
+  W.copyJobs = [5422, 5423]; W.job[5422] = { finished: false, success: false, bytes: 1, total: 9 }; W.job[5423] = { finished: false, success: false, bytes: 1, total: 9 };
+  await tick(); due(g1); await tick();
+  ok(row(g2).d.dst === 'dropbox2:' && row(g1).d.dst === 'dropbox2:' && (row(g1).d.drops || []).join() === 'dropbox:' && W.stopped.includes(5421),
+     '3.3：主的装不下新来的季 → 整部剧换到备用：在传的那季停掉、整个文件夹重传，旧的那半份记下', { g1: row(g1).d, g2: row(g2).d, stopped: W.stopped });
+
+  /* 传到一半主的满了（insufficient_space）：换到备用（不算出错次数）→ 整个传过去 → 核对一致 → 删旧的那半份；state.spare 列着；合并完成 */
+  await setup(undefined, sp(100, 500));
+  const FN = 'Fill.[auto-m77-r1].mkv';
+  const e1 = ins('copy', { item: FN, kind: 'file', tag: '', dst: 'dropbox:', dstAt: Date.now() - 600000, bytes: 10 * G, job: 5431,
+                           cstart: Date.now() - 600000, cb: 1, cbAt: Date.now() }, { next: 0 });
+  W.job[5431] = { finished: true, success: false, bytes: 5 * G, total: 10 * G, error: 'upload failed: path/insufficient_space/..' };
+  W.copyJobs = [5432]; W.job[5432] = { finished: true, success: true, bytes: 10 * G, total: 10 * G };
+  await tick();
+  ok(row(e1).d.dst === 'dropbox2:' && (row(e1).d.drops || []).join() === 'dropbox:' && !row(e1).d.ctries && row(e1).stage === 'copy',
+     '3.3：传到一半主的满了 → 整个换到备用（不算出错次数），旧的那半份记下', row(e1).d);
+  due(e1); await tick();
+  ok(calls('copy').some(b => b.item === FN && b.dst === 'dropbox2:'), '3.3：整个重新传到备用', calls('copy').filter(b => b.item === FN));
+  W.verifyOK = true;
+  for (let i = 0; i < 4 && !['release', 'done'].includes(row(e1).stage); i++){ due(e1); await tick(); }
+  ok(W.drops.some(b => b.item === FN && b.dst === 'dropbox:') && !row(e1).d.drops && ['release', 'done'].includes(row(e1).stage),
+     '3.3：新的核对一致以后删掉旧的那个上传过的那份', { drops: W.drops, stage: row(e1).stage, d: row(e1).d });
+  const [, sp1] = await call('GET', '/admin/api/state', { admin: true });
+  ok(sp1.spare.length === 1 && sp1.spare[0].remote === 'dropbox2:' && sp1.spare[0].landed === 1 && sp1.spare[0].items[0].item === FN,
+     '3.3：state.spare：落在备用里、还没合并的', sp1.spare);
+  W.exists.add(FN);
+  let [st5, m5] = await call('POST', '/admin/api/spare', { admin: true, body: { act: 'merged' } });
+  ok(st5 === 200 && m5.merged === 0 && m5.still.length === 1 && m5.still[0].remote === 'dropbox2:' && calls('exists').some(b => b.dst === 'dropbox2:'),
+     '3.3：合并完成：还在备用的 /auto 里 → 不记，回给控制台', m5);
+  W.exists.delete(FN);
+  [st5, m5] = await call('POST', '/admin/api/spare', { admin: true, body: { act: 'merged' } });
+  ok(st5 === 200 && m5.merged === 1 && m5.left === 0, '3.3：挪走了 → 记合并完成', m5);
+  const [, sp2] = await call('GET', '/admin/api/state', { admin: true });
+  ok(!sp2.spare.some(x => x.landed), '3.3：合并完成以后 spare 里没有了', sp2.spare);
+
+  /* 批量传到一半主的满了：没传完的那部整个换到备用（不在主的原地补传），传完的留在主的 */
+  await setup(undefined, sp(100, 500));
+  const bf = readyN(2, 'BFull');
+  W.batchJobs = [5441]; W.job[5441] = { finished: false, success: false, bytes: 1, total: 20 * G };
+  await tick();
+  W.job[5441] = { finished: true, success: false, bytes: 15 * G, total: 20 * G, error: 'upload failed: path/insufficient_space/..' };
+  W.vbad.set('BFull1.mkv', 9);
+  for (let i = 0; i < 4 && row(bf[1]).d.dst !== 'dropbox2:'; i++){ due(...bf); await tick(); }
+  ok(W.batchCalls[0].dst === 'dropbox:' && row(bf[1]).d.dst === 'dropbox2:' && (row(bf[1]).d.drops || []).join() === 'dropbox:' && row(bf[0]).d.dst === 'dropbox:',
+     '3.3：批量传到一半主的满了：没传完的那部整个换到备用，传完的留在主的', { b0: row(bf[0]), b1: row(bf[1]) });
+  W.vbad.clear(); W.verifyOK = true;
+
   reset26(); W.caps = ['sub', 'batch']; W.dsts = null; W.space = null; W.copyJobs = [];
   await call('POST', '/admin/api/links', { admin: true, body: {} });
   await call('POST', '/admin/api/cfg', { admin: true, body: { batchMin: 16, batchWait: 30 } });
