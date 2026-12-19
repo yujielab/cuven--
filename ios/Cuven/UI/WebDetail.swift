@@ -22,7 +22,8 @@ private struct MovieDetailChrome: ViewModifier {
     let title: String
     let runtime: Int?
     let tmdbID: Int?
-    let column: Bool
+    /// 用「+」：iPhone Duo「侧边一列」，或者账户页「界面」里打开了智能添加按钮（SmartAddButton）。导航栏收起，返回、下载收进「+」
+    let arc: Bool
     @Binding var alert: PrecacheAlert?
     /// 弧形菜单的「+」摆在哪（那一行操作里「…」原来那一格）、「从头播放」（有进度才有）
     let anchor: DetailArcAnchor
@@ -38,16 +39,16 @@ private struct MovieDetailChrome: ViewModifier {
             .animation(DSMotion.adapt(.smooth(duration: 0.4), reduce: reduceMotion), value: arcOpen)
             .toolbar {
                 // 「分享」用户要求移除：只剩「下载」
-                if !column {
+                if !arc {
                     ToolbarItem(placement: .topBarTrailing) {
                         DetailDownloadButton(video: video, title: title, runtime: runtime, alert: $alert)
                     }
                 }
             }
-            .navigationBarBackButtonHidden(column)
-            .toolbar(column ? .hidden : .automatic, for: .navigationBar)
+            .navigationBarBackButtonHidden(arc)
+            .toolbar(arc ? .hidden : .automatic, for: .navigationBar)
             .overlay {
-                if column {
+                if arc {
                     DetailArcMenuLayer(video: video, title: title, runtime: runtime, tmdbID: tmdbID, alert: $alert,
                                        open: $arcOpen, anchor: anchor, onRestart: onRestart)
                 }
@@ -58,6 +59,9 @@ private struct MovieDetailChrome: ViewModifier {
 struct MovieDetailView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.duoColumn) private var column
+    /// 智能添加按钮（账户页「界面」里打开）：别的机型也用「+」；iPhone Duo 折起时一直用
+    @AppStorage(SmartAddButton.key) private var smartAdd = false
+    private var arc: Bool { column || smartAdd }
     let video: Video
     @State private var full: Meta?
     /// Apple TV 上对上的那一部：有就用它的无字背景、竖版全屏图、字标和预告片（对不上就是 TMDB 的）
@@ -101,13 +105,13 @@ struct MovieDetailView: View {
             // 交一个闭包、到「播放」那一格里才算（卡顿）：这里不再读 Precache，下载进度一变不再整页重算
             precache: DetailPrecacheSource(make: { precacheState(meta) }),
             downloadPath: video.path,
-            arcAnchor: column ? arcAnchor : nil
+            arcAnchor: arc ? arcAnchor : nil
         ) { _ in
             EmptyView()
         }
         // 「下载」「分享」：别的 iPhone、iPad 在右上角。iPhone Duo「侧边一列」的形态里系统把返回、下载、分享竖着排进那一列，
         // 下载 / 分享那一组压到了底下的导航胶囊上（用户截图）：这时导航栏整个收起，换成一颗展开成弧形菜单的「+」（DetailArcMenuLayer）
-        .modifier(MovieDetailChrome(video: video, title: model.title(video), runtime: meta?.runtime, tmdbID: meta?.id, column: column,
+        .modifier(MovieDetailChrome(video: video, title: model.title(video), runtime: meta?.runtime, tmdbID: meta?.id, arc: arc,
                                     alert: $precacheAlert, anchor: arcAnchor, onRestart: restartAction(meta, resume: resume)))
         .background { DetailResumeWatch(path: video.path, hasResume: $hasResume) }
         .alert(precacheAlert?.title ?? "", isPresented: Binding(get: { precacheAlert != nil }, set: { if !$0 { precacheAlert = nil } }),
