@@ -242,34 +242,6 @@ final class APIClient: @unchecked Sendable {
         if r?.subs?.contains(where: { $0.online == true }) == true { SubsReady.mark(path) }
     }
 
-    /// 在线字幕只有英文的片子要不要在本机翻成中文（Stream v25.13 的 /api/subs/tr，见 SubsTranslate）
-    struct SubsTrNeed: Decodable, Sendable {
-        var need: Int?
-        var have: Int?
-        /// 还没有能用的在线记录（还在查）：过一会儿再问
-        var wait: Int?
-        /// 在线那条的来源（字幕换了它就变；传译文时原样带回去）
-        var from: String?
-        /// 英文原句（按顺序；译文条数要和它一样）
-        var lines: [String]?
-    }
-
-    func subsTrNeed(path: String) async throws -> SubsTrNeed {
-        try await get("/api/subs/tr", [("path", path)], timeout: 20, fresh: true)
-    }
-
-    private struct SubsTrBody: Encodable, Sendable { let from: String; let lines: [String] }
-
-    /// 把本机翻好的简体中文传回去（服务器校验条数、中文比例；已经有了就留着先到的那份）
-    func subsTrPost(path: String, from: String, lines: [String]) async throws {
-        var req = URLRequest(url: url("/api/subs/tr", [("path", path)]), timeoutInterval: 30)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try JSONEncoder().encode(SubsTrBody(from: from, lines: lines))
-        let (data, resp) = try await load(req)
-        try check(resp, data)
-    }
-
     /// 在线字幕服务的状态（账户页「播放」里「在线字幕」那一行）。fresh：点了那一行重新检测（后端 1 分钟内最多真问一次 OpenSubtitles）
     func subsStatus(fresh: Bool) async throws -> SubsServiceStatus {
         try await get("/api/subs/status", fresh ? [("fresh", "1")] : [], timeout: 20, fresh: true)
