@@ -3226,7 +3226,7 @@ env.DB.prepare = prepSt;
   };
   const [, vj] = await call('GET', '/version');
   /* 2.9 改了：VER 是 tj 2.9；3.0 又改成 tj 3.0（下面几条都按 vj.ver 比，部署前的 tj 2.8 缓存照旧不用） */
-  ok(vj && vj.ver === 'tj 3.3.3', 'VER 是 tj 3.3.3', vj);
+  ok(vj && vj.ver === 'tj 3.3.4', 'VER 是 tj 3.3.4', vj);
 
   /* 部署之前（tj 2.8）这一个小时里缓存下的：目录页一格一份（宽的、还新鲜）、默认参数拼好的回包。key 和 2.8 算出来的一模一样。
      影片库已经是认 ystrict 的（strict = true）= README 写的顺序：先影片库 v7.3、再 tj 2.8.1 */
@@ -4466,7 +4466,7 @@ env.DB.prepare = prepSt;
   /* PikPak 要人机验证：走原生接口的补传——被拦以后 30 分钟内都不开；之后一次只放一部去试；试过了（成功）其他的接着开 */
   await setup();
   env.DB.db.prepare("INSERT OR REPLACE INTO tj_kv (k, v, exp) VALUES ('pk:verify', ?, 0)").run(JSON.stringify({ at: Date.now() - 5 * 60000, err: 'captcha_invalid', rid: 1 }));
-  const nat = [ins('copy', { item: 'Nat.A', kind: 'dir', tag: '', fromPk: 1, vtries: 1 }, { next: 0 }), ins('copy', { item: 'Nat.B', kind: 'dir', tag: '', fromPk: 1, vtries: 1 }, { next: 0 })];
+  const nat = [ins('copy', { item: 'Nat.A', kind: 'dir', tag: '', fromPk: 1, vtries: 1, webTried: 1 }, { next: 0 }), ins('copy', { item: 'Nat.B', kind: 'dir', tag: '', fromPk: 1, vtries: 1, webTried: 1 }, { next: 0 })];
   const web = ins('copy', { item: 'Web.C', kind: 'dir', tag: '', vtries: 1 }, { next: 0 });
   W.copyJobs = [9451, 9452, 9453];
   W.job[9451] = W.job[9452] = W.job[9453] = { finished: false, success: false, bytes: 0, total: 9 };
@@ -4488,6 +4488,55 @@ env.DB.prepare = prepSt;
   await tick();
   ok(!env.DB.db.prepare("SELECT v FROM tj_kv WHERE k = 'pk:verify'").get()?.v?.includes('captcha') && row(other).d.job > 0,
      '3.3.3：试的那一部过了（原生接口下载成功）→ 记号清掉，另一部接着开', { other: row(other) });
+  env.DB.db.exec('DELETE FROM tj_req'); env.DB.db.exec('DELETE FROM tj_batch');
+  W.batchJobs = []; W.copyJobs = [];
+}
+
+/* ══ 3.3.4 原生接口在等人机验证：只能走原生接口的补传先改走 WebDAV 试一次；人机验证的报错不再记成 404 ══ */
+{
+  let seq = 0;
+  const ins = (stage, data, extra = {}) => {
+    const t = Date.now(), tmdb = 9460 + (seq++);
+    return Number(env.DB.db.prepare(`INSERT INTO tj_req (src, tmdb, season, title, users, stage, note, data, created, updated, since, next, bid, bat)
+      VALUES ('movie', ?, 0, 'x', '["alice"]', ?, '', ?, ?, ?, ?, ?, ?, ?)`)
+      .run(tmdb, stage, JSON.stringify(data), t, t, t - 60000, extra.next ?? t + 3600e3, 0, extra.bat ?? 0).lastInsertRowid);
+  };
+  const row = (id) => { const x = env.DB.db.prepare('SELECT stage, bat, note, data, next FROM tj_req WHERE id = ?').get(id); return { ...x, d: JSON.parse(x.data) }; };
+  reset26(); W.caps = ['sub', 'batch']; W.copyJobs = []; W.hook = null; W.nofilter = false;
+  await call('POST', '/admin/api/cfg', { admin: true, body: { batch: true, batchMin: 2, batchMax: 16, batchWait: 600, vpsSlots: 4, xfers: 16 } });
+  await call('POST', '/admin/api/links', { admin: true, body: {} });
+
+  /* 批量作业因为人机验证出错（也带 failed to open source object）：成员去核对，不记 404 */
+  const t0 = Date.now();
+  const bid = Number(env.DB.db.prepare("INSERT INTO tj_batch (stage, items, data, created, updated) VALUES ('copy', '[]', ?, ?, ?)")
+    .run(JSON.stringify({ job: 9471, started: t0, cbAt: t0, cb: 1, total: 9e9, jobAt: t0 }), t0, t0).lastInsertRowid);
+  W.batchRun[String(bid)] = 9471;
+  const m = ins('copy', { item: 'Cap.Movie.[auto-m9471-r1].mkv', kind: 'file', tag: '', batch: bid }, { bat: bid, next: t0 + 3600e3 });
+  W.job[9471] = { finished: true, success: false, bytes: 1, total: 9e9, error: 'failed to open source object: can\'t download: Error "captcha_invalid" (9): Verification code is invalid' };
+  await tick();
+  ok(row(m).stage === 'verify' && !row(m).d.b404, '3.3.4：批量作业因为人机验证出错 → 成员照常核对，不记成 WebDAV 404（补传不会被困在原生接口上）', row(m).d);
+  W.job[9472] = { finished: true, success: false, bytes: 1, total: 9e9, error: 'failed to open source object: Not Found: 404 Not Found' };
+
+  /* 只能走原生接口的补传（b404）：原生接口在等人机验证、还没试过 WebDAV → 先走 WebDAV（按大小认），记下试过了 */
+  env.DB.db.prepare("INSERT OR REPLACE INTO tj_kv (k, v, exp) VALUES ('pk:verify', ?, 0)").run(JSON.stringify({ at: Date.now() - 5 * 60000, err: 'captcha_invalid', rid: 1 }));
+  const r = ins('copy', { item: 'B404.Show.S01', kind: 'dir', tag: '', fromPk: 1, b404: 1, vtries: 1 }, { next: 0 });
+  W.copyJobs = [9481];
+  W.job[9481] = { finished: false, success: false, bytes: 0, total: 9 };
+  const tf0 = W.tf.length;
+  await tick();
+  const c1 = W.tf.slice(tf0).find(([op, b]) => op === 'copy' && b.item === 'B404.Show.S01');
+  ok(c1 && c1[1].from === undefined && c1[1].sizeOnly === 1 && row(r).d.webTried === 1 && !row(r).d.fromPk && row(r).d.job === 9481,
+     '3.3.4：原生接口在等人机验证 → 只能走原生的补传先改走 WebDAV 试一次（sizeOnly，已经传过去的不重传）', { call: c1 && c1[1], d: row(r).d });
+  /* WebDAV 也打不开来源 → 回原生接口排队（不算出错次数）；下一轮照人机验证的规矩等着 */
+  W.job[9481] = { finished: true, success: false, bytes: 0, total: 9, error: 'failed to open source object: Not Found: 404 Not Found' };
+  env.DB.db.prepare('UPDATE tj_req SET next = 0 WHERE id = ?').run(r);
+  await tick();
+  ok(row(r).d.fromPk === 1 && !row(r).d.ctries && !row(r).d.job, '3.3.4：WebDAV 也打不开 → 回原生接口排队，不算出错次数', row(r).d);
+  env.DB.db.prepare('UPDATE tj_req SET next = 0 WHERE id = ?').run(r);
+  const tf1 = W.tf.length;
+  await tick();
+  ok(!W.tf.slice(tf1).some(([op]) => op === 'copy') && /人机验证/.test(row(r).note) && !row(r).d.job, '3.3.4：试过 WebDAV 的不再来回切，等原生接口', row(r).note);
+  env.DB.db.exec("DELETE FROM tj_kv WHERE k = 'pk:verify'");
   env.DB.db.exec('DELETE FROM tj_req'); env.DB.db.exec('DELETE FROM tj_batch');
   W.batchJobs = []; W.copyJobs = [];
 }

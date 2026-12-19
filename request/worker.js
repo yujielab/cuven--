@@ -1,6 +1,10 @@
 /**
  * Cuven 请求添加 Worker（tj.cuven.us）v3.2
  *
+ * v3.3.4：原生接口在等人机验证时，被认成「WebDAV 打不开（404）」只能走原生接口的补传先改走 WebDAV 试一次（已经传过去的按大小认）；
+ *   WebDAV 也打不开（failed to open source object）再回原生接口排队。批量作业因为人机验证出错（captcha_invalid 也带
+ *   「failed to open source object」）不再记成 404（线上 #92、#93 就是这样被困在原生接口上的）
+ *
  * v3.3.3：批量收尾、PikPak 人机验证时不再把并行路数占满（线上：批量 #21 只剩 1 个 33 GB 的文件 0.1 MB/s，22 部等着开下一批）
  *   · 这一批的作业列完了（传完过一个文件，或者作业开了 5 分钟以上）就按「还剩几个文件」算它占几路；以前要传完过一个才信，
  *     重开的作业只剩一两个大文件时一直按 8 路算，下一批接不上
@@ -352,7 +356,7 @@
  * 控制面板接口（x-admin-key: ADMIN_KEY）：/admin/api/state · cfg · pk · links · req · add · tick
  */
 
-const VER = 'tj 3.3.3';
+const VER = 'tj 3.3.4';
 const MIN = 60000, HOUR = 3600000, DAY = 86400000;
 const LIMIT = {
   userActive: 50,         // 一个用户同时进行中的请求（2.6：请求中心一次能提交 50 部）
@@ -1285,7 +1289,7 @@ async function drop(c, r, why){
 /** 这个规格在 PikPak / 传输上的一切都忘掉（试过哪些不动）。2.6 起 ready 那一步能换规格，追踪码（tag）也得忘掉，下一个规格重新加 */
 const DROP_KEYS = ['cur', 'task', 'file', 'fname', 'fkind', 'item', 'kind', 'job', 'newname', 'pmax', 'pat', 'org', 'check',
                    'busySince', 'ctries', 'rtries', 'lost', 'cb', 'cbAt', 'rb', 'rbAt', 'wait', 'vbad', 'vtries', 'fromPk', 'batch', 'sub', 'tag', 'rode',
-                   'junk', 'orgN', 'cretry', 'rre', 'b404'];
+                   'junk', 'orgN', 'cretry', 'rre', 'b404', 'webTried'];
 function forget(r){ for (const k of DROP_KEYS) delete r.d[k]; r.bat = 0; }
 /** 资源位：PikPak 同时云下载几个、VPS 同时传几个（面板里可调）。满了就排队等，不算出错。
     批量传输在跑（2.6）：它一个作业就占着 VPS，单个传输一律等它传完（16 路并行已经把 rclone 的内存用到头了） */
@@ -2129,7 +2133,11 @@ async function stCopy(c, r){
     /* 3.3.3：PikPak 要人机验证时，走原生接口的补传：上一次被拦以后 30 分钟内都不开，之后一次只放一部去试（过了就都放） */
     if (r.d.fromPk){
       const hold = await pkHold(c, t);
-      if (hold){ r.d.wait = 'pkverify'; r.note = hold; r.next = t + 5 * MIN; return; }
+      /* 3.3.4：还没在原生接口被拦的这段时间里试过 WebDAV：先走一次 WebDAV（已经传过去的按大小认）；WebDAV 也打不开再回来等 */
+      if (hold && !r.d.webTried){
+        r.d.webTried = 1; r.d.fromPk = 0;
+        await clog(c, r.id, '原生接口在等人机验证：先改走 WebDAV 试一次（已经传过去的按大小认，不重传）');
+      } else if (hold){ r.d.wait = 'pkverify'; r.note = hold; r.next = t + 5 * MIN; return; }
     }
     if (!slotFree(c, 'vps', costOf(r))){
       r.d.wait = 'vps';
@@ -2149,7 +2157,8 @@ async function stCopy(c, r){
     /* 补传第二次起改从 PikPak 原生接口拿、只按大小判断（WebDAV 列表里没有 / 拿不到的文件；两个后端修改时间对不上）
        2.8：上一次 copy 暂时性失败、没拿到作业号（cretry）→ 带 retry: 1：传输 Worker 911 按统计组看上一次是不是其实开了、还在跑，
        在跑就接上（reused），不开第二个 rclone 作业。老版本不认 retry，照旧开 */
-    const body = r.d.fromPk ? { item: r.d.item, kind: r.d.kind, from: 'pikpak', sizeOnly: 1 } : { item: r.d.item, kind: r.d.kind };
+    const body = r.d.fromPk ? { item: r.d.item, kind: r.d.kind, from: 'pikpak', sizeOnly: 1 }
+                            : { item: r.d.item, kind: r.d.kind, ...(r.d.webTried ? { sizeOnly: 1 } : {}) };
     if (r.d.cretry) body.retry = 1;
     /* 3.1：传输 914 起目录收 transfers（每路和批量一样约 24 MiB 内存）：按共用预算里它占的那几路开 */
     if (r.d.kind !== 'file' && (await tfCaps(c)).xf) body.transfers = Math.min(LIMIT.dirCost, budgetOf(c.cfg));
@@ -2211,6 +2220,13 @@ async function stCopy(c, r){
       r.d.wait = 'pkverify';
       r.note = 'PikPak 要人机验证：用这个 PikPak 账号在 App 或网页上登录一次过验证；30 分钟后自己再试';
       r.next = t + 30 * MIN;
+      return;
+    }
+    /* 3.3.4：等人机验证时改走 WebDAV 的那一次，WebDAV 也打不开来源 → 回原生接口排队（不算出错次数） */
+    if (r.d.webTried && !r.d.fromPk && /failed to open source object/i.test(String(s.error || ''))){
+      r.d.fromPk = 1;
+      await clog(c, r.id, 'WebDAV 也打不开（' + String(s.error || '').slice(0, 80) + '），回原生接口排队');
+      r.note = '回原生接口排队'; r.next = t + 2 * MIN;
       return;
     }
     /* 3.3：Dropbox 满了（insufficient_space）、配了多个目标：整部剧换到下一个装得下的 / 等它腾出空间，不算出错次数 */
@@ -3146,7 +3162,7 @@ async function batchDone(c, b, s){
   for (const r of rows){
     if (r.stage === 'copy' && r.d.batch === b.id){
       delete r.d.batch; r.d.ctries = 0;
-      if (!s.success && B404.test(String(s.error || ''))) r.d.b404 = 1;
+      if (!s.success && B404.test(String(s.error || '')) && !PK_VERIFY.test(String(s.error || ''))) r.d.b404 = 1;   // 3.3.4：人机验证不是 404
       if (!s.success && SPACE_ERR.test(String(s.error || ''))) r.d.full = 1;     // 3.3：传到一半 Dropbox 满了，核对对不上时整部剧换
       go(r, 'verify', '批量 #' + b.id + ' 传完，等两边的列表刷新一下再核对');
       r.next = t + LIMIT.verifySettle;
