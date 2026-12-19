@@ -20,6 +20,9 @@ import UIKit
 // 下载在下载中 / 已下载时，选它弹出系统的选项（暂停 / 继续 / 取消 / 删除下载），和别的 iPhone 右上角那颗菜单一样。
 // 旁白：收着时这颗钮上直接有「返回」「下载」「从头播放」几个动作，不必展开。
 // 系统返回钮藏起来以后边缘右滑返回会失灵：同一页里把它接回来（SwipeBackEnabler）。
+// 用户要求 2026-12-19（截图就是这条胶囊）：「允许 iPhone Duo 以外的机型在设置中预览和启用智能添加按钮」——
+//   「智能添加按钮」就是这颗「+」。iPhone Duo 折起（侧边一列）时一直用；别的机型、别的形态在账户页「界面」里打开（默认关），
+//   打开以后详情页和 Duo 一样：导航栏收起，返回、下载收进「+」。那一组里有一块能点的预览（SmartAddPreview：同一个视图，演示模式）。
 
 /// 详情页那一行操作里「…」原来的位置（「+」摆在这里）：那一格每次排版、每次跟着页面滚动都把自己在屏幕上的框记在这里。
 /// 单独一个可观察的小对象：滚动时只有这一层跟着重画，整页的 body 不跟着每帧重算
@@ -44,6 +47,8 @@ struct DetailArcMenuLayer: View {
     let anchor: DetailArcAnchor
     /// 「从头播放」（有进度才有）
     var onRestart: (() -> Void)? = nil
+    /// 设置里的预览（SmartAddPreview）：选了「返回」「下载」不真的做，交给它说一声（给的是那一档的 id）；详情页里是 nil
+    var demo: ((String) -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -102,7 +107,7 @@ struct DetailArcMenuLayer: View {
             let center = CGPoint(x: a.midX - ff.minX, y: a.midY - ff.minY)
             // 「+」在「…」原来那一格：跟着页面滚；滚到顶上那一截（钉住的条、状态栏）或者滚出屏幕底就藏起来。
             // 还没量到那一格（第一帧）也先藏着
-            let visible = anchored && center.y > 96 && center.y < full.size.height - 24
+            let visible = anchored && (demo != nil || (center.y > 96 && center.y < full.size.height - 24))
             let n = stops.count
             // 胶囊多宽：左边长到「播放」那一行的左边（还没量到时留 16 的页边距），档位在中间平分
             let left = anchor.leading > 0 ? anchor.leading - ff.minX : 16
@@ -133,8 +138,8 @@ struct DetailArcMenuLayer: View {
             // 开着的时候滚走了：收起来
             .onChange(of: visible) { _, v in if !v && open { setOpen(false) } }
         }
-        .ignoresSafeArea()
-        .background { SwipeBackEnabler() }
+        .ignoresSafeArea(edges: demo == nil ? Edge.Set.all : Edge.Set())
+        .background { if demo == nil { SwipeBackEnabler() } }
         .confirmationDialog(downloadStop.title, isPresented: $downloadOptions, titleVisibility: .visible) {
             downloadOptionButtons
         }
@@ -191,7 +196,7 @@ struct DetailArcMenuLayer: View {
         // 展开着时旁白的「两指擦洗」收起（和点空白处一样）
         .accessibilityAction(.escape) { close() }
         // 收着时旁白直接给几个动作，不必展开
-        .accessibilityAction(named: "返回") { close(); dismiss() }
+        .accessibilityAction(named: "返回") { close(); goBack() }
         .accessibilityAction(named: "下载") { runDownload() }
         // 有进度时弧上多一档「从头播放」：旁白也多一个动作（以前只能展开、调到那一档再轻点两下）
         .accessibilityActions {
@@ -292,7 +297,7 @@ struct DetailArcMenuLayer: View {
         case "back":
             Haptics.light()
             close()
-            dismiss()
+            goBack()
         case "download":
             close()
             runDownload()
@@ -306,8 +311,17 @@ struct DetailArcMenuLayer: View {
         }
     }
 
-    /// 「下载」：还没下就开始下（开不了说一声）；下载中 / 暂停了 / 下好了弹系统的选项
+    /// 返回上一页（设置里的预览：只说一声）
+    private func goBack() {
+        if let demo { demo("back") } else { dismiss() }
+    }
+
+    /// 「下载」：还没下就开始下（开不了说一声）；下载中 / 暂停了 / 下好了弹系统的选项（设置里的预览：只说一声）
     private func runDownload() {
+        if let demo {
+            demo("download")
+            return
+        }
         if let it = Precache.shared.item(path: video.path), it.isFull {
             downloadOptions = true
         } else {
@@ -339,6 +353,113 @@ struct DetailArcMenuLayer: View {
             .onTapGesture { toggle() }
             .transition(.opacity)
             .accessibilityHidden(true)
+    }
+}
+
+// MARK: - 智能添加按钮：账户页「界面」里的开关和预览
+
+/// 智能添加按钮的开关（账户页「界面」；默认关）。iPhone Duo 折起（侧边一列）时不看它，一直用「+」
+enum SmartAddButton {
+    static let key = "cuven_smart_add_button"
+}
+
+/// 账户页「界面」里的预览：一小块详情页（背景、片名、「播放」和「+」）。「+」就是详情页那一颗（DetailArcMenuLayer 的演示模式）：
+/// 点开、拖、轻点某一档都一样，只是选了「返回」「下载」不真的做，在左上角说一声在详情页会做什么
+struct SmartAddPreview: View {
+    @State private var anchor = DetailArcAnchor()
+    @State private var open = false
+    @State private var note: String?
+    @State private var noteTask: Task<Void, Never>?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private static let sample = Video(name: "预览", path: "cuven-preview/smart-add")
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            backdrop
+            VStack(alignment: .leading, spacing: 10) {
+                Spacer(minLength: 0)
+                // 片名、一行信息（只是个样子）
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(Color.white.opacity(0.85))
+                    .frame(width: 132, height: 20)
+                RoundedRectangle(cornerRadius: 3, style: .continuous)
+                    .fill(Color.white.opacity(0.3))
+                    .frame(width: 96, height: 8)
+                HStack(spacing: 12) {
+                    Button {} label: {
+                        Label("播放", systemImage: "play.fill")
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.dsPlay)
+                    .allowsHitTesting(false)
+                    // 「+」那一格：和详情页一样只占位、记下框，「+」由上面那一层画（预览里滚动时一直跟着，不冻住）
+                    Color.clear
+                        .frame(width: 48, height: 48)
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { r in
+                            if anchor.rect != r { anchor.rect = r }
+                        }
+                }
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minX } action: { x in
+                    if anchor.leading != x { anchor.leading = x }
+                }
+                .padding(.top, 6)
+            }
+            .padding(20)
+            .accessibilityHidden(true)
+            // 展开时后面轻微模糊（和详情页一样）
+            .blur(radius: open ? 7 : 0)
+            .animation(DSMotion.adapt(.smooth(duration: 0.4), reduce: reduceMotion), value: open)
+            Text(note ?? "轻点「+」试一试")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Color.white.opacity(note == nil ? 0.6 : 0.95))
+                .contentTransition(.opacity)
+                .animation(.snappy(duration: 0.25), value: note)
+                .padding(.top, 16)
+                .padding(.leading, 20)
+                .opacity(open ? 0 : 1)
+                .accessibilityHidden(true)
+        }
+        .frame(height: 220)
+        .frame(maxWidth: .infinity)
+        .clipped()
+        .overlay {
+            DetailArcMenuLayer(video: Self.sample, title: "预览", runtime: nil, tmdbID: nil, alert: .constant(nil),
+                               open: $open, anchor: anchor, demo: { show($0) })
+        }
+        .onDisappear { noteTask?.cancel() }
+    }
+
+    /// 像一部片子的头图：暖色、右上角一团柔光
+    private var backdrop: some View {
+        ZStack(alignment: .topTrailing) {
+            LinearGradient(colors: [Color(red: 0.44, green: 0.35, blue: 0.28), Color(red: 0.13, green: 0.10, blue: 0.09)],
+                           startPoint: .topTrailing, endPoint: .bottomLeading)
+            Circle()
+                .fill(Color(red: 0.98, green: 0.80, blue: 0.60).opacity(0.35))
+                .frame(width: 180, height: 180)
+                .blur(radius: 50)
+                .offset(x: 50, y: -70)
+        }
+        .accessibilityHidden(true)
+    }
+
+    /// 选了某一档：左上角说一声在详情页会做什么（两秒后回到「轻点「+」试一试」），旁白也念
+    private func show(_ id: String) {
+        let text: String
+        switch id {
+        case "back": text = "在详情页会返回上一页"
+        case "download": text = "在详情页会开始下载这部影片"
+        default: return
+        }
+        noteTask?.cancel()
+        note = text
+        UIAccessibility.post(notification: .announcement, argument: text)
+        noteTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2.2))
+            guard !Task.isCancelled else { return }
+            note = nil
+        }
     }
 }
 

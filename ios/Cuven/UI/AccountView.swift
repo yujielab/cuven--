@@ -254,6 +254,9 @@ struct AccountView: View {
     @State private var confirmSignOut = false
     /// 「晃动 iPhone 报告问题」（Core/Feedback.swift）
     @AppStorage(FeedbackCenter.shakeKey) private var shakeFeedback = true
+    /// 智能添加按钮（详情页的「+」，DetailArcMenu.swift）：iPhone Duo 折起时一直用，那时「界面」这一组不出现
+    @AppStorage(SmartAddButton.key) private var smartAdd = false
+    @Environment(\.duoColumn) private var duoColumn
     /// 顶上那一截的颜色：头像的主色（取不到是紫色）
     @State private var tint = AccountPalette.fallback
 
@@ -288,6 +291,8 @@ struct AccountView: View {
                         // 通知并进了「观看」那一组（用户要求）
                         watchingGroup
                         playbackGroup
+                        // 智能添加按钮（用户要求 2026-12-19：iPhone Duo 以外的机型也能在设置里预览、打开）
+                        if !duoColumn { interfaceGroup }
                         compatGroup
                         // 反馈（用户要求的晃动反馈：不晃也能从这里报告问题，晃动开关也在这里）
                         feedbackGroup
@@ -596,6 +601,21 @@ struct AccountView: View {
         .sensoryFeedback(.selection, trigger: interpolationMode)
         .sensoryFeedback(.selection, trigger: interpolationDiagnostics)
         .sensoryFeedback(.selection, trigger: playerDiagnostics)
+    }
+
+    /// 「界面」：智能添加按钮。上面一块能点的预览（和详情页同一颗「+」），下面是开关
+    private var interfaceGroup: some View {
+        AccountGroup(title: "界面") {
+            SmartAddPreview()
+            AccountRow(icon: "plus.circle", title: "智能添加按钮", subtitle: "详情页的返回和下载收进一颗「+」，轻点展开、滑动选择") {
+                Toggle("智能添加按钮", isOn: $smartAdd)
+                    .labelsHidden()
+                    .accessibilityHint("详情页的返回和下载收进一颗「+」，轻点展开、滑动选择")
+                    .tint(.green)
+                    .accessibilityIdentifier("account-smart-add")
+            }
+        }
+        .sensoryFeedback(.selection, trigger: smartAdd)
     }
 
     /// 播放器诊断（用户要求「加一个播放器诊断 hud 设置」：画面停在一帧、声音照走时截图反馈；Core/PlayerDiagnostics.swift）：
