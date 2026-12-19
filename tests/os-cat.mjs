@@ -149,7 +149,7 @@ ok((await admin('/api/admin/os/status', 'GET', null, null)).status === 401 && (a
   '后台接口：不带 / 带错机密 → 401');
 let r = await admin('/api/admin/os/status');
 let j = await r.json();
-ok(r.status === 200 && j.on === true && j.account === true && j.status && j.status.state && j.version === 'v25.17', '状态', j);
+ok(r.status === 200 && j.on === true && j.account === true && j.status && j.status.state && /^v25\.\d+$/.test(j.version), '状态', j);
 await settle();
 r = await admin('/api/admin/os/log?limit=100');
 j = await r.json();

@@ -1,6 +1,17 @@
 /**
- * Dropbox Video Proxy — Cloudflare Worker (v25.17 · 2026-12-19)
+ * Dropbox Video Proxy — Cloudflare Worker (v25.18 · 2026-12-20)
  * ────────────────────────────────────────────────────────────────
+ * v25.18 —— 片库锁定：整理 Dropbox 的 /ram 时，App 里的片库不跟着乱
+ *
+ *   ▸ 用户：「加一个数据库锁定功能 因为我要调整 dropbox 的 ram 文件夹」。
+ *   ▸ 锁着的时候：片库本体（电影目录、剧集目录）照锁定那一刻的样子给 App —— webhook、cron、过期刷新、手动刷新都不再
+ *     重列这两个目录；/auto 那一层照常（新传进来的照样上架，请求添加照样就绪）；不查重、不删文件（清理接口回 423）。
+ *   ▸ 锁定那一刻记下每个视频文件的 Dropbox id：锁着时被挪走、改名的片子，按 id 照样能播。
+ *   ▸ 解锁：整库重新对一遍；按 id 认出每个文件挪去了哪儿 —— 挪过的片子「上新时间」用原来的（不因为挪一下就排到最新）；
+ *     在线字幕的记录（键里有路径）跟着挪到新路径下（后台分批，cron 接着做）；挪动表留 90 天（GET /api/lib/moves），
+ *     App 按它把「继续观看」「稍后再看」接到新路径。图形字幕认字的记录按内容指纹存，本来就不受影响。
+ *   ▸ 后台（security.cuven.us「片库」）经 /api/admin/lib/*（和 /api/admin/os/* 同一个机密 OS_ADMIN_TOKEN）锁定、解锁、看状态。
+ *
  * v25.17 —— OpenSubtitles 上所有语言的字幕、增强搜索、后台看得到每一次调用
  *
  *   ▸ 用户：「应提供 OpenSubtitles api 获取的所有语言字幕，编写增强型 OpenSubtitles 搜索，并在后台让我可以查看调用和信息以供诊断和定位」。
@@ -796,8 +807,8 @@ export default {
     // /dbx/webhook 走 Dropbox 自己的 HMAC 签名鉴权（见 handleDbxWebhook），
     // 不能套 Cookie 门 —— Dropbox 的通知请求不带 Cookie
     // /api/auto/sync 给请求添加 Worker 叫（它没有 Cookie）：自己限流，配了 AUTO_SYNC_KEY 就自己验口令
-    // v25.17：/api/admin/os/* 给后台用（自己验机密 OS_ADMIN_TOKEN，没配就 404）
-    if (env.AUTH_SECRET && path !== '/health' && path !== '/auth' && path !== '/dbx/webhook' && path !== '/api/auto/sync' && !path.startsWith('/api/admin/os/')) {
+    // v25.17：/api/admin/os/* 给后台用（自己验机密 OS_ADMIN_TOKEN，没配就 404）；v25.18：/api/admin/lib/*（片库锁定）同一个机密
+    if (env.AUTH_SECRET && path !== '/health' && path !== '/auth' && path !== '/dbx/webhook' && path !== '/api/auto/sync' && !path.startsWith('/api/admin/os/') && !path.startsWith('/api/admin/lib/')) {
       const cookie = parseCookies(request.headers.get('Cookie') || '');
       const paramKey = url.searchParams.get('key');
       const isStream = path === '/stream' || path.startsWith('/stream/');
@@ -865,6 +876,8 @@ export default {
       }
       // v25.17：后台「在线字幕」的诊断接口
       if (path.startsWith('/api/admin/os/')) return await handleOsAdmin(url, request, env, ctx);
+      // v25.18：后台「片库」的锁定 / 解锁 / 状态
+      if (path.startsWith('/api/admin/lib/')) return await handleLibAdmin(url, request, env, ctx);
       switch (path) {
         case '/health':         return handleHealth(env, request);
         // 优选入口：自检（打到哪个 PoP、RTT 多少）与浏览器侧测速探针
@@ -902,6 +915,7 @@ export default {
         case '/api/refresh':    return cors(await handleRefreshCache(env, ctx));
         // v25.1：请求添加刚传进 /auto 的片子马上收录（App 立即能播放）
         case '/api/auto/sync':  return cors(await handleAutoSync(request, url, env, ctx));
+        case '/api/lib/moves':  return cors(await handleLibMoves(env));
         // 重复影片：列表（纯读，带 gen 可长缓存）/ 清理（写，需 confirm）
         case '/api/dupes':       return cors(await handleDupes(url, request, env, ctx));
         case '/api/dupes/prune': return cors(await handleDupePrune(request, url, env, ctx));
@@ -958,6 +972,8 @@ export default {
     ctx.waitUntil(dupeCron(env, ctx).catch(() => {}));
     // 剧集表跟着一起热：用户打开首页时 /api/tv 直接给现成的，不等 Dropbox 列目录
     ctx.waitUntil(singleFlight('tv-scan', () => tvRefresh(env, ctx)).catch(e => console.error('tv cron:', e && e.message)));
+    // v25.18：解锁后在线字幕的记录跟着挪到新路径下（分批做，没有要挪的 10 分钟才看一次）
+    ctx.waitUntil(singleFlight('lib-migrate', () => libMigrateTick(env)).catch(() => {}));
   },
 };
 
@@ -1877,7 +1893,7 @@ function osVttFull(cues, dur) {
   return out.join('\n');
 }
 
-const STREAM_VER = 'v25.17';
+const STREAM_VER = 'v25.18';
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 //  v25.17：OpenSubtitles 上所有语言的字幕（目录 + 有人选了才下载）、增强搜索、调用记录（后台诊断）
@@ -2279,12 +2295,18 @@ async function osAdminFileInfo(env, ctx, filePath) {
   const key = await osKeyOf(osIdentity(filePath, meta));
   return { linkData, meta, key };
 }
-async function handleOsAdmin(url, request, env, ctx) {
-  const noStore = { 'Cache-Control': 'no-store' };
+/** 后台接口的门（/api/admin/os/*、/api/admin/lib/*）：Authorization: Bearer <OS_ADMIN_TOKEN>；没配机密 → 404，不对 → 401；过了回 null */
+function adminGate(request, env) {
   const tok = String(env.OS_ADMIN_TOKEN || '');
   if (tok.length < 24) return new Response('Not found', { status: 404 });
   const auth = request.headers.get('authorization') || '';
-  if (!auth.startsWith('Bearer ') || !timingSafeEqualStr(auth.slice(7), tok)) return jsonResponse({ error: 'unauthorized' }, 401, noStore);
+  if (!auth.startsWith('Bearer ') || !timingSafeEqualStr(auth.slice(7), tok)) return jsonResponse({ error: 'unauthorized' }, 401, { 'Cache-Control': 'no-store' });
+  return null;
+}
+async function handleOsAdmin(url, request, env, ctx) {
+  const noStore = { 'Cache-Control': 'no-store' };
+  const gate = adminGate(request, env);
+  if (gate) return gate;
   const sub = url.pathname.slice('/api/admin/os/'.length);
   try {
     if (sub === 'status') {
@@ -3767,7 +3789,8 @@ async function dbxGetTempLink(filePath, env, prof) {
   const txt = res.status === 409 ? await res.text().catch(() => '') : '';
   if (res.status !== 409) { try { res.body && await res.body.cancel(); } catch {} }
   if (res.status === 409 && /not_found|not found/i.test(txt)) {
-    const id = await linkIdOf(filePath);
+    // v25.18：边缘缓存里没记下 id 的（这个机房没人放过）→ 片库锁定那一刻记下的 id
+    const id = await linkIdOf(filePath) || await lockIdOf(env, filePath).catch(() => null);
     if (id) {
       const r2 = await dbxPost(url, { path: id }, env, prof);
       if (r2.ok) return r2.json();
@@ -4086,7 +4109,13 @@ async function warmCaches(env, { force = false, full = false } = {}) {
   const prevSnap = await r2Get(env, { allowExpired: true });
   let fresh = null;
 
-  if (!full && !force && prevSnap?._cursor && Array.isArray(prevSnap.videos)) {
+  // v25.18：片库锁着 —— 本体照锁定时的样子（不吃增量、不全量重列）；/auto 那一层、大图、精选照常往下走。
+  // 快照照常回写、_ts 往前推：锁住的这份一直算新鲜，读的路上（过期刷新 / 冷启动回源）不会去 Dropbox 重列
+  if (prevSnap?.videos && await libLock(env, true)) {
+    fresh = { root: prevSnap.root, rootLen: prevSnap.rootLen, videos: prevSnap.videos, folders: prevSnap.folders, _cursor: prevSnap._cursor };
+    out.mode = 'locked';
+    out.locked = true;
+  } else if (!full && !force && prevSnap?._cursor && Array.isArray(prevSnap.videos)) {
     try {
       const d = await dbxDelta(env, prevSnap._cursor);
       if (d) {
@@ -4552,6 +4581,267 @@ async function handleRefreshCache(env, ctx) {
   ctx?.waitUntil?.(Promise.allSettled(deletes));
 
   return jsonResponse({ ok: true, ...warmed, ts: new Date().toISOString() });
+}
+
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+//  片库锁定（v25.18）
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+//  用户：「加一个数据库锁定功能 因为我要调整 dropbox 的 ram 文件夹」。
+//  锁着的时候：
+//    · 片库本体（ROOT_FOLDER 的电影、TV_FOLDER 的剧集）照锁定那一刻的样子：warmCaches（cron / webhook / 手动刷新）、
+//      过期刷新、冷启动回源、剧集表重扫都不再重列这两个目录；/auto 那一层照常（新传进来的照样上架、请求添加照样就绪）
+//    · 不查重、不删文件：每日巡检跳过，清理接口回 423
+//    · 锁定那一刻记下每个视频文件的 Dropbox id（lib-lock/ids.json）：锁着时被挪走 / 改名的片子按 id 照样能播
+//  解锁：先按 id 认出每个文件挪去了哪儿，再整库重新对一遍（全量重列 + 剧集表重扫）——
+//    · 挪过的片子「上新时间」用原来的（Dropbox 挪文件可能刷新 server_modified，不能让挪一下就变成新片）
+//    · 在线字幕（OpenSubtitles）的记录键 = sha1(路径|content_hash)：跟着挪到新路径的键下（后台分批做，cron 接着做）；
+//      图形字幕认字（pgsocr/）按内容指纹存，本来就不受影响
+//    · 挪动表（lib-lock/moves.json，留 90 天）：GET /api/lib/moves，App 按它把「继续观看」「稍后再看」接到新路径
+//  状态都放 R2（强一致：刚锁上，别的机房下一次写快照前就看得到）。
+const LOCK_R2 = 'lib-lock/state.json';        // { on, at, by, note, gen, videos, series, ids, warn, last }
+const LOCK_IDS_R2 = 'lib-lock/ids.json';      // { at, files: [[路径, id, content_hash, size], …] }：锁定那一刻
+const LOCK_MOVES_R2 = 'lib-lock/moves.json';  // { at, list: [{ from, to, at }] }：留 90 天、最多 20000 条
+const LOCK_MIG_R2 = 'lib-lock/migrate.json';  // { at, todo: [[旧键, 新键], …], done, copied }
+const LOCK_MEM_MS = 5_000;
+const LOCK_MOVES_KEEP = 90 * 86400_000;
+const LOCK_MOVES_MAX = 20_000;
+let _lockMem = null, _lockMemAt = 0;          // null = 这个 isolate 还没读过；false = 没锁；对象 = 锁着
+let _lockIds = null, _lockIdsAt = 0;          // 路径（小写）→ id（锁定那一刻）
+let _migIdleAt = 0;                           // 没有要挪的在线字幕记录：10 分钟内不再看
+
+/** 现在锁着没有：锁着回那份状态，没锁回 false。fresh = 不用 5 秒的内存（写快照、删文件的路上都用 fresh） */
+async function libLock(env, fresh = false) {
+  if (!env.FILE_CACHE) return false;
+  if (!fresh && _lockMem !== null && Date.now() - _lockMemAt < LOCK_MEM_MS) return _lockMem;
+  try {
+    const obj = await env.FILE_CACHE.get(LOCK_R2);
+    const v = obj ? await obj.json() : null;
+    _lockMem = v && v.on ? v : false;
+  } catch {
+    if (_lockMem === null) _lockMem = false;  // 读不出来：沿用上一次知道的；从没读到过就当没锁（没有快照也无从冻起）
+  }
+  _lockMemAt = Date.now();
+  return _lockMem;
+}
+
+/** 片库本体（电影目录 + 剧集目录）里每个视频文件：[路径, id, content_hash, size] */
+async function libListIds(env) {
+  const roots = [env.ROOT_FOLDER || ''];
+  const tr = tvRoot(env);
+  if (tr && !pathUnder(tr, roots[0])) roots.push(tr);
+  const files = [];
+  for (const r of roots) {
+    const ents = await dbxListTree(r, env, { retries: 2, timeout: 25_000 });
+    for (const e of ents) if (e['.tag'] === 'file' && e.id && isVideoName(e.name)) files.push([e.path_display, e.id, e.content_hash || '', e.size || 0]);
+  }
+  return files;
+}
+
+/** 锁定那一刻 vs 现在：同一个 id 换了路径（挪走、改名，大小写也算）→ [{ from, to, h, id }] */
+function libDiffMoves(before, after) {
+  const now = new Map();
+  for (const [p, id, h] of after) now.set(id, [p, h]);
+  const out = [];
+  for (const [p, id, h] of before) {
+    const n = now.get(id);
+    if (n && n[0] !== p) out.push({ from: p, to: n[0], h: n[1] || h, id });
+  }
+  return out;
+}
+
+/** 锁定那一刻记下的文件 id（被挪走 / 改名的片子按它找回来）。解锁以后这份还留着（下次锁定才换）：拿着旧路径的 App 也播得了 */
+async function lockIdOf(env, filePath) {
+  if (!env.FILE_CACHE) return null;
+  if (!_lockIds || Date.now() - _lockIdsAt > 60_000) {
+    const d = await r2GetJson(env, LOCK_IDS_R2);
+    _lockIds = new Map((d && d.files || []).map(f => [String(f[0]).toLowerCase(), f[1]]));
+    _lockIdsAt = Date.now();
+  }
+  return _lockIds.get(String(filePath).toLowerCase()) || null;
+}
+
+/** 挪过的片子：「上新时间」用挪之前的（只往早里改） */
+async function libKeepAdded(env, frozen, moves) {
+  if (!frozen?.videos || !moves.length) return 0;
+  const was = new Map(frozen.videos.map(v => [v.path.toLowerCase(), v.added]));
+  const to = new Map();
+  for (const m of moves) { const a = was.get(m.from.toLowerCase()); if (a) to.set(m.to.toLowerCase(), a); }
+  if (!to.size) return 0;
+  const snap = await snapCurrent(env);
+  if (!snap?.videos) return 0;
+  let n = 0;
+  const videos = snap.videos.map(v => {
+    const a = to.get(v.path.toLowerCase());
+    if (a && (!v.added || a < v.added)) { n++; return { ...v, added: a }; }
+    return v;
+  });
+  if (!n) return 0;
+  const d = await snapshotPut(env, { ...snap, videos }, { keepTs: true });
+  await ptrBumpLib(env, d._gen);
+  return n;
+}
+
+/** 挪动表：合进以前的（A→B、这次 B→C：A 也记成 →C，App 手里可能还是 A），留 90 天 */
+async function libSaveMoves(env, moves) {
+  if (!moves.length) return null;
+  const t = Date.now();
+  const cur = (await r2GetJson(env, LOCK_MOVES_R2)) || { list: [] };
+  const map = new Map(moves.map(m => [m.from, m.to]));
+  let list = (cur.list || []).filter(m => t - (m.at || 0) < LOCK_MOVES_KEEP)
+    .map(m => (map.has(m.to) ? { ...m, to: map.get(m.to), at: t } : m))
+    .filter(m => m.from !== m.to);
+  const seen = new Set(list.map(m => m.from));
+  for (const m of moves) if (!seen.has(m.from)) list.push({ from: m.from, to: m.to, at: t });
+  if (list.length > LOCK_MOVES_MAX) list = list.slice(-LOCK_MOVES_MAX);
+  const out = { at: t, list };
+  await r2PutJson(env, LOCK_MOVES_R2, out);
+  return out;
+}
+
+/** 在线字幕的记录要挪的：[旧键, 新键]（键 = sha1(路径|content_hash)，和 osIdentity 一样） */
+async function libQueueMigrate(env, moves) {
+  const pairs = [];
+  for (const m of moves) {
+    if (!m.h) continue;
+    const a = await osKeyOf(`${m.from}|${m.h}`), b = await osKeyOf(`${m.to}|${m.h}`);
+    if (a !== b) pairs.push([a, b]);
+  }
+  if (!pairs.length) return 0;
+  const cur = (await r2GetJson(env, LOCK_MIG_R2)) || {};
+  await r2PutJson(env, LOCK_MIG_R2, { ...cur, at: Date.now(), todo: (cur.todo || []).concat(pairs), done: cur.done || 0, copied: cur.copied || 0 });
+  _migIdleAt = 0;
+  return pairs.length;
+}
+
+/** 挪一批（最多 budget 个子请求）：opensubs/v1/<键>.json、opensubs/cat/v1/<键>.json 和 <键>/ 下的每种语言；
+ *  新键下已经有了的不盖（解锁后有人先放了这部、重新查过）。旧的留着不删 */
+async function libMigrateTick(env, budget = 200) {
+  if (!env.FILE_CACHE) return null;
+  if (_migIdleAt && Date.now() - _migIdleAt < 10 * 60_000) return null;
+  const st = await r2GetJson(env, LOCK_MIG_R2);
+  if (!st || !Array.isArray(st.todo) || !st.todo.length) { _migIdleAt = Date.now(); return null; }
+  const R = env.FILE_CACHE;
+  let used = 1, copied = 0, done = 0;
+  const copy = async (from, to) => {
+    used++;
+    const obj = await R.get(from);
+    if (!obj) return;
+    used++;
+    if (await R.head(to)) { try { await obj.body?.cancel(); } catch {} return; }
+    used++;
+    await R.put(to, await obj.arrayBuffer(), { httpMetadata: obj.httpMetadata, customMetadata: obj.customMetadata });
+    copied++;
+  };
+  while (st.todo.length && used < budget) {
+    const [a, b] = st.todo[0];
+    await copy(OS_R2 + a + '.json', OS_R2 + b + '.json');
+    await copy(OS_CAT_R2 + a + '.json', OS_CAT_R2 + b + '.json');
+    used++;
+    const pre = OS_CAT_R2 + a + '/';
+    const L = await R.list({ prefix: pre, limit: 200 });
+    for (const o of (L && L.objects) || []) await copy(o.key, OS_CAT_R2 + b + '/' + o.key.slice(pre.length));
+    st.todo.shift();
+    done++;
+  }
+  st.done = (st.done || 0) + done; st.copied = (st.copied || 0) + copied; st.at = Date.now();
+  await r2PutJson(env, LOCK_MIG_R2, st);
+  return { done, copied, left: st.todo.length };
+}
+
+/** 后台看的状态：锁没锁、锁定那一刻的样子、上一次解锁做了什么、现在的片库、挪动表、在线字幕记录挪到哪儿了 */
+async function libState(env) {
+  const [st, snap, tv, mv, mig] = await Promise.all([
+    r2GetJson(env, LOCK_R2), r2Get(env, { allowExpired: true }), tvMem ? Promise.resolve(tvMem) : tvLoad(env).catch(() => null),
+    r2GetJson(env, LOCK_MOVES_R2), r2GetJson(env, LOCK_MIG_R2),
+  ]);
+  return {
+    version: STREAM_VER, now: Date.now(), lock: st || { on: false },
+    lib: { videos: snap?.videos?.length || 0, folders: snap?.folders?.length || 0, auto: snap?.auto ? snap.auto.videos.length : null,
+      at: snap?._ts || null, gen: snap?._gen || null, root: env.ROOT_FOLDER || '', tvRoot: tvRoot(env),
+      series: tv?.series ? tv.series.length : null, tvAt: tv?.at || null },
+    moves: { total: mv?.list?.length || 0, at: mv?.at || null, recent: (mv?.list || []).slice(-50).reverse() },
+    migrate: mig ? { left: (mig.todo || []).length, done: mig.done || 0, copied: mig.copied || 0, at: mig.at || null } : null,
+  };
+}
+
+/** 锁定：先把片库对到这一刻（全量重列 + 剧集表重扫，不等 TMDB），记下每个视频文件的 id，再锁 */
+async function libLockOn(env, ctx, { by = '', note = '' } = {}) {
+  if (!env.FILE_CACHE) throw Object.assign(new Error('没绑 R2，锁不了'), { status: 503 });
+  const cur = await r2GetJson(env, LOCK_R2);
+  if (cur && cur.on) return { ...(await libState(env)), already: true };
+  const t0 = Date.now();
+  const warm = await singleFlight('warm', () => warmCaches(env, { full: true })).catch(e => ({ error: e && e.message }));
+  await singleFlight('tv-scan', () => tvRefresh(env, ctx, { fresh: true, metaMs: 0 })).catch(() => {});
+  let files = [], idErr = null;
+  try { files = await libListIds(env); } catch (e) { idErr = (e && e.message) || String(e); }
+  if (files.length) await r2PutJson(env, LOCK_IDS_R2, { at: Date.now(), files });
+  _lockIds = null;
+  const snap = await r2Get(env, { allowExpired: true });
+  const st = { on: true, at: Date.now(), by: String(by || '').slice(0, 80), note: String(note || '').slice(0, 200),
+    gen: snap?._gen || null, videos: snap?.videos?.length || 0, series: tvMem?.series ? tvMem.series.length : null, ids: files.length,
+    warn: [warm?.error && `重列片库出错：${warm.error}`, idErr && `记文件 id 出错：${idErr}`].filter(Boolean),
+    ms: Date.now() - t0, last: cur?.last || null };
+  await r2PutJson(env, LOCK_R2, st);
+  _lockMem = st; _lockMemAt = Date.now();
+  return libState(env);
+}
+
+/** 解锁：先按 id 认挪动，再整库重新对一遍；挪过的片子上新时间用原来的、记进挪动表、在线字幕记录跟过去 */
+async function libLockOff(env, ctx, { by = '' } = {}) {
+  const cur = await r2GetJson(env, LOCK_R2);
+  if (!cur || !cur.on) return { ...(await libState(env)), already: true };
+  const t0 = Date.now();
+  const frozen = await r2Get(env, { allowExpired: true });
+  const before = await r2GetJson(env, LOCK_IDS_R2);
+  const last = { lockedAt: cur.at, unlockedAt: Date.now(), by: cur.by || '', unlockBy: String(by || '').slice(0, 80), note: cur.note || '',
+    videosBefore: cur.videos, seriesBefore: cur.series };
+  await r2PutJson(env, LOCK_R2, { on: false, at: Date.now(), last });
+  _lockMem = false; _lockMemAt = Date.now();
+  let moves = [], idErr = null;
+  try {
+    const after = await libListIds(env);
+    if (before && Array.isArray(before.files)) moves = libDiffMoves(before.files, after);
+  } catch (e) { idErr = (e && e.message) || String(e); }
+  const warm = await singleFlight('warm', () => warmCaches(env, { full: true })).catch(e => ({ error: e && e.message }));
+  const tvRun = singleFlight('tv-scan', () => tvRefresh(env, ctx, { fresh: true, metaMs: 0 })).catch(() => null);
+  const kept = await libKeepAdded(env, frozen, moves).catch(() => 0);
+  await libSaveMoves(env, moves).catch(() => null);
+  const queued = await libQueueMigrate(env, moves).catch(() => 0);
+  if (queued) ctx?.waitUntil?.(singleFlight('lib-migrate', () => libMigrateTick(env, 400)).catch(() => {}));
+  const tv = await tvRun;
+  Object.assign(last, { moved: moves.length, kept, queued, videosAfter: warm && !warm.error ? warm.videos : null,
+    seriesAfter: tv?.series ? tv.series.length : null, ms: Date.now() - t0,
+    warn: [warm?.error && `重列片库出错：${warm.error}`, idErr && `认挪动出错：${idErr}`].filter(Boolean) });
+  await r2PutJson(env, LOCK_R2, { on: false, at: Date.now(), last });
+  return libState(env);
+}
+
+async function handleLibAdmin(url, request, env, ctx) {
+  const noStore = { 'Cache-Control': 'no-store' };
+  const gate = adminGate(request, env);
+  if (gate) return gate;
+  const sub = url.pathname.slice('/api/admin/lib/'.length);
+  try {
+    if (sub === 'state' && request.method === 'GET') return jsonResponse(await libState(env), 200, noStore);
+    if ((sub === 'lock' || sub === 'unlock') && request.method === 'POST') {
+      const b = await request.json().catch(() => ({}));
+      const r = sub === 'lock' ? await libLockOn(env, ctx, b || {}) : await libLockOff(env, ctx, b || {});
+      return jsonResponse(r, 200, noStore);
+    }
+    if (sub === 'moves' && request.method === 'GET') {
+      const mv = await r2GetJson(env, LOCK_MOVES_R2);
+      return jsonResponse({ at: mv?.at || null, list: (mv?.list || []).slice().reverse() }, 200, noStore);
+    }
+    return jsonResponse({ error: 'not found' }, 404, noStore);
+  } catch (e) {
+    return jsonResponse({ error: (e && e.message) || String(e) }, (e && e.status) || 500, noStore);
+  }
+}
+
+/** App 用：最近 90 天按 id 认出来的挪动 [[旧路径, 新路径], …]（「继续观看」「稍后再看」接到新路径上） */
+async function handleLibMoves(env) {
+  const mv = await r2GetJson(env, LOCK_MOVES_R2);
+  return jsonResponse({ at: mv?.at || null, moves: (mv?.list || []).map(m => [m.from, m.to]) }, 200, { 'Cache-Control': 'private, max-age=300' });
 }
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -5206,6 +5496,8 @@ async function handleDupePrune(request, url, env, ctx) {
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'POST required', hint: 'POST /api/dupes/prune?confirm=<gen|1>' }, 405);
   }
+  // v25.18：片库锁着（正在整理 /ram）：一个文件都不删
+  if (await libLock(env, true)) return jsonResponse({ error: 'locked', message: '片库锁定中：解锁以后再清理重复影片' }, 423, { 'Cache-Control': 'no-store' });
   // CSRF：Cookie 是 SameSite=Lax（跨站 POST 本就不带），再加一道同源校验。
   // curl / 脚本没有 Origin 头 → 放行。
   const origin = request.headers.get('Origin');
@@ -5263,6 +5555,7 @@ async function dupeCron(env, ctx) {
   const now = new Date();
   if (now.getUTCHours() !== envInt(env.DUPE_HOUR, 1, 0, 23)) return;
 
+  if (await libLock(env, true)) return;               // v25.18：片库锁着（正在整理）：不查重、不删文件，解锁后照常
   const day = now.toISOString().slice(0, 10);
   const st = (await r2GetJson(env, DUPE_R2_KEY)) || {};
   if (st.lastRunDay === day) return;
@@ -5589,14 +5882,19 @@ function fetchAllVideosList(env, ctx) {
         // list_folder（目录大时这是 Dropbox 限流的主要来源）。
         // 这条路径只刷库快照、不重建成品 → 只推进指针的 g 分量
         ctx.waitUntil(
-          singleFlight('video-list-refresh', () =>
-            fetchVideosFromDropbox(env, r2.auto)
-              .then(d => snapshotPut(env, d))
-              .then(d => ptrBumpLib(env, d._gen))
-          ).catch(() => {})
+          singleFlight('video-list-refresh', async () => {
+            if (await libLock(env, true)) return;          // v25.18：锁着 —— 本体不重列（cron 会把锁住的那份续成新鲜的）
+            const d = await snapshotPut(env, await fetchVideosFromDropbox(env, r2.auto));
+            await ptrBumpLib(env, d._gen);
+          }).catch(() => {})
         );
       }
       return r2;
+    }
+    // v25.18：锁着时 R2 里那份再旧也照用，不回源重列
+    if (await libLock(env, true)) {
+      const held = await r2Get(env, { allowExpired: true });
+      if (held) return held;
     }
     // 2. R2 无新鲜数据 → 同步回源 Dropbox。
     //    stale-if-error：回源失败时允许读超过 SWR 窗口的 R2 旧数据兜底
@@ -7776,7 +8074,9 @@ function tvGroup(root, entries, groups, only) {
 /** 整棵 TV 目录（加上 /auto 里认成剧集的一级文件夹、/auto/ram2 里的每一季）→ { series, eps: { 剧 path 小写: [{ ep, path, name, size }] } } */
 async function tvScan(env, { fresh = false, prev = null, autoL = null, dbx } = {}) {
   const root = tvRoot(env);
-  const entries = await dbxListTree(root, env, dbx);
+  // v25.18：片库锁着 —— 剧集目录不重列，照锁定时那张表（/auto 里的那几季照常现列）
+  const held = !!(prev && prev.root === root && await libLock(env, true));
+  const entries = held ? [] : await dbxListTree(root, env, dbx);
   const groups = new Map();
   tvGroup(root, entries, groups, null);
   // v25.1：/auto 里像剧集的一级文件夹（传完、还没挪进 TV_FOLDER）也进剧集表
@@ -7838,6 +8138,11 @@ async function tvScan(env, { fresh = false, prev = null, autoL = null, dbx } = {
     }
     if (!info.season && fileSeasons.length === 1) info.season = fileSeasons[0];
     emit(g, info, files, g.dir);
+  }
+  if (held) {
+    // 剧集目录那部分放前面（和平常一样：先本体、后 /auto）
+    series.unshift(...(prev.series || []).filter(s => !tvIsAuto(env, s.path)));
+    for (const [k, v] of Object.entries(prev.eps || {})) if (!tvIsAuto(env, k)) eps[k] = v;
   }
   return { series, eps, autoAt, autoFp, autoFailed };
 }

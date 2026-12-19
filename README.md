@@ -82,7 +82,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 
 | 组件 | 仓库里的版本 | 跑在哪 |
 | --- | --- | --- |
-| Stream Worker `Stream_v25.js` | v25.17（文件头写「v25.17 · 2026-12-19」） | stream.cuven.online 上线的就是这一版（Cloudflare 里的 Worker 名是 `muddy-math-2343`）；edge1 / edge2.cuven.online 经 Cloudflare for SaaS 路由到同一个 Worker |
+| Stream Worker `Stream_v25.js` | v25.18（文件头写「v25.18 · 2026-12-20」） | stream.cuven.online 上线的就是这一版（Cloudflare 里的 Worker 名是 `muddy-math-2343`）；edge1 / edge2.cuven.online 经 Cloudflare for SaaS 路由到同一个 Worker |
 | 网页版 `web/` | 没有单独的版本号，以 `main` 为准 | tv.cuven.us，Worker `cuven-tv`，用 `tools/tv-deploy/deploy.py` 发布 |
 | iOS「Cuven max」`ios/` | 1.0（`MARKETING_VERSION`），构建号 = `ios.yml` 的运行号 | 未签名 IPA：`refs/ci/ios-ipa/<分支>`；`main` 上的构建另发 Release「ios-latest」 |
 | Windows `windows/` | 1.0.0 | Release「windows-latest」；每次 CI 的包在 `refs/ci/windows/<分支>` |
@@ -238,6 +238,22 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
   → 外挂的中文（前面都没有时才轮到它）。外挂的中文不再算「片子自带的简体」：起播照样等在线那条（最多 `OS_WAIT_MS`）。
 - 网页版（`web/index.html`）直连时也一样：在线的中文优先，外挂的中文只在没有在线中文时默认打开。
 - 在线那条的自动对齐照旧：内封字幕优先，再外挂，最后 OpenSubtitles 上同哈希的字幕。
+
+### v25.18：片库锁定——整理 Dropbox 的 /ram 时，App 里的片库不跟着乱
+
+用户：「加一个数据库锁定功能 因为我要调整 dropbox 的 ram 文件夹」。在 security.cuven.us「片库」页锁定、解锁。
+
+- 锁着的时候：片库本体（`ROOT_FOLDER` 的电影、`TV_FOLDER` 的剧集）照锁定那一刻的样子给 App——webhook、cron、过期刷新、冷启动回源、
+  手动刷新、剧集表重扫都不再重列这两个目录；/auto 那一层照常（新传进来的照样上架、请求添加照样就绪）；大图、精选照常维护。
+- 不删文件：每日查重巡检跳过，`/api/dupes/prune` 回 423。
+- 锁定那一刻先把片库对到这一刻，再记下每个视频文件的 Dropbox id（R2 `lib-lock/ids.json`）：锁着时被挪走、改名的片子，
+  取临时链接时路径找不到就按 id 再取一次，照样能播（解锁以后这份还留着，拿着旧路径的 App 也播得了）。
+- 解锁：先按 id 认出每个文件挪去了哪儿，再整库重新对一遍——挪过的片子「上新时间」用原来的（只往早里改）；
+  在线字幕的记录（键 = sha1(路径|content_hash)）跟着挪到新路径的键下（后台分批，cron 接着做，新键下已有的不盖）；
+  挪动表留 90 天（`GET /api/lib/moves` → `[[旧路径, 新路径], …]`，A→B 以后又 B→C 的，A 也指向 C），App 按它把「继续观看」「稍后再看」接到新路径。
+  图形字幕认字的记录按内容指纹存，本来就不受影响。
+- 后台接口 `/api/admin/lib/*`（和 `/api/admin/os/*` 同一个机密 `OS_ADMIN_TOKEN`）：`state`、`lock`（`{ by, note }`）、`unlock`、`moves`。
+- 测试：`node tests/lib-lock.mjs`（25 项：内存里的 Dropbox 替身，锁定、整理、解锁、再整理一次）。
 
 ### v25.17：OpenSubtitles 上所有语言的字幕、增强搜索、后台看得到每一次调用
 
