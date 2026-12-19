@@ -3226,7 +3226,7 @@ env.DB.prepare = prepSt;
   };
   const [, vj] = await call('GET', '/version');
   /* 2.9 改了：VER 是 tj 2.9；3.0 又改成 tj 3.0（下面几条都按 vj.ver 比，部署前的 tj 2.8 缓存照旧不用） */
-  ok(vj && vj.ver === 'tj 3.3', 'VER 是 tj 3.3', vj);
+  ok(vj && vj.ver === 'tj 3.3.1', 'VER 是 tj 3.3.1', vj);
 
   /* 部署之前（tj 2.8）这一个小时里缓存下的：目录页一格一份（宽的、还新鲜）、默认参数拼好的回包。key 和 2.8 算出来的一模一样。
      影片库已经是认 ystrict 的（strict = true）= README 写的顺序：先影片库 v7.3、再 tj 2.8.1 */
@@ -4322,6 +4322,29 @@ env.DB.prepare = prepSt;
   reset26(); W.caps = ['sub', 'batch']; W.dsts = null; W.space = null; W.copyJobs = [];
   await call('POST', '/admin/api/links', { admin: true, body: {} });
   await call('POST', '/admin/api/cfg', { admin: true, body: { batchMin: 16, batchWait: 30 } });
+}
+
+/* ══ 3.3.1 PikPak 要人机验证（captcha_invalid / unauthenticated）：等着、不算出错次数，state.pkVerify；原生接口下载成功就清掉 ══ */
+{
+  reset26(); W.copyJobs = [];
+  const t0 = Date.now();
+  const id = Number(env.DB.db.prepare(`INSERT INTO tj_req (src, tmdb, season, title, users, stage, note, data, created, updated, since, next, bid, bat)
+    VALUES ('tv', 9301, 1, 'PkV', '["alice"]', 'copy', '', ?, ?, ?, ?, 0, 0, 0)`)
+    .run(JSON.stringify({ item: 'PkV.S01.[auto-tv9301s1-r1]', kind: 'dir', tag: '', fromPk: 1, vtries: 1, job: 6101, cstart: t0 - 600000, cb: 1, cbAt: t0 }), t0, t0, t0 - 60000).lastInsertRowid);
+  W.job[6101] = { finished: true, success: false, bytes: 0, total: 9, error: 'failed to open source object: can\'t download: Error "captcha_invalid" (9): Verification code is invalid' };
+  await tick();
+  const rowP = () => { const x = env.DB.db.prepare('SELECT stage, note, next, data FROM tj_req WHERE id = ?').get(id); return { ...x, d: JSON.parse(x.data) }; };
+  const [, sv] = await call('GET', '/admin/api/state', { admin: true });
+  ok(rowP().stage === 'copy' && /人机验证/.test(rowP().note) && !rowP().d.ctries && rowP().next > Date.now() + 25 * 60000 && sv.pkVerify && /captcha_invalid/.test(sv.pkVerify.err),
+     '3.3.1：PikPak 要人机验证 → 30 分钟后再试、不算出错次数，state.pkVerify 写着', { r: rowP(), pkVerify: sv.pkVerify });
+  env.DB.db.exec('UPDATE tj_req SET next = 0 WHERE id = ' + id);
+  W.copyJobs = [6102]; W.job[6102] = { finished: true, success: true, bytes: 9, total: 9 };
+  await tick();
+  env.DB.db.exec('UPDATE tj_req SET next = 0 WHERE id = ' + id);
+  await tick();
+  const [, sv2] = await call('GET', '/admin/api/state', { admin: true });
+  ok(!sv2.pkVerify && ['verify', 'purge', 'release', 'done'].includes(rowP().stage), '3.3.1：原生接口下载成功一次 → 记号清掉', { stage: rowP().stage, pkVerify: sv2.pkVerify });
+  env.DB.db.exec('DELETE FROM tj_req WHERE id = ' + id);
 }
 
 /* ── 共用的 D1：别人的表原样不动，自己的表缺的列补上了 ── */

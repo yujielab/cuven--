@@ -1,6 +1,10 @@
 /**
  * Cuven 请求添加 Worker（tj.cuven.us）v3.2
  *
+ * v3.3.1：从 PikPak 下载被它的风控拦了（captcha_invalid、unauthenticated / please re-login）：记下 state.pkVerify（控制台告诉你
+ *   用这个账号在 PikPak 的 App / 网页登录一次过验证），这一条 30 分钟后再试、不算出错次数（以前三次就判失败，再被当成「授权失效」）；
+ *   原生接口下载成功一次就清掉
+ *
  * v3.3（用户：「剧集应该跟随文件夹，容量不足的时候应该整组切换到另外一个 dropbox，不允许分离，不然后续人工不好整理」
  *   「使用 dropbox 备用空间时通知我：已经使用备用空间未合并请确认人工合并完成」）。配传输 917（/api/link/drop）
  *   · 主 Dropbox 优先：按顺序（主的、备用的按传输设置里的顺序）挑第一个装得下的（3.2 挑剩得最多的，会先往备用里塞）
@@ -340,7 +344,7 @@
  * 控制面板接口（x-admin-key: ADMIN_KEY）：/admin/api/state · cfg · pk · links · req · add · tick
  */
 
-const VER = 'tj 3.3';
+const VER = 'tj 3.3.1';
 const MIN = 60000, HOUR = 3600000, DAY = 86400000;
 const LIMIT = {
   userActive: 50,         // 一个用户同时进行中的请求（2.6：请求中心一次能提交 50 部）
@@ -1320,6 +1324,9 @@ const estBytes = (r) => Number(r.d.bytes) || (r.d.cur && Number(r.d.cur.mb) ? Nu
 const LANDED = new Set(['purge', 'release', 'done']);          // 核对一致了：字节已经在那个 Dropbox 里
 const groupKey = (x) => x.src === 'tv' ? 'tv:' + x.tmdb : 'r:' + x.id;
 const SPACE_ERR = /insufficient_space|insufficient space|over_quota|storage quota|dropbox.{0,40}(满|full|quota|空间)/i;
+/* 3.3.1：从 PikPak 下载被它的风控拦了（rclone 原生 pikpak：captcha_invalid、unauthenticated / please re-login）——
+   机器自己过不了人机验证；重登只会更像机器人。等你用这个账号在 PikPak 的 App / 网页登录一次过验证 */
+const PK_VERIFY = /captcha_invalid|captcha_required|verification code is invalid|unauthenticated|please re-?login/i;
 async function spaceOf(c){
   if (c.memo.space !== undefined) return c.memo.space;
   let v = await kvGet(c.env, 'tf:space').catch(() => null);
@@ -2154,6 +2161,15 @@ async function stCopy(c, r){
   }
   r.d.job = 0;
   if (!s.success){
+    /* 3.3.1：PikPak 要人机验证：记下（state.pkVerify，控制台据此告诉你怎么办），30 分钟后再试，不算出错次数 */
+    if (PK_VERIFY.test(String(s.error || ''))){
+      await kvPut(c.env, 'pk:verify', { at: t, err: String(s.error || '').slice(0, 200), rid: r.id }).catch(() => {});
+      await clog(c, r.id, '传输出错：' + String(s.error || '').slice(0, 160) + '（PikPak 要人机验证，30 分钟后再试，不算出错次数）');
+      r.d.wait = 'pkverify';
+      r.note = 'PikPak 要人机验证：用这个 PikPak 账号在 App 或网页上登录一次过验证；30 分钟后自己再试';
+      r.next = t + 30 * MIN;
+      return;
+    }
     /* 3.3：Dropbox 满了（insufficient_space）、配了多个目标：整部剧换到下一个装得下的 / 等它腾出空间，不算出错次数 */
     if (SPACE_ERR.test(String(s.error || ''))){
       const sm = await spaceModel(c);
@@ -2170,6 +2186,8 @@ async function stCopy(c, r){
     r.note = '传输出错，重试'; r.next = t + 2 * MIN; return;
   }
   r.pct = 1;
+  /* 3.3.1：从 PikPak 原生接口下载成功了 = 验证过了：清掉记号（控制台的告警跟着收） */
+  if (r.d.fromPk) await kvPut(c.env, 'pk:verify', null).catch(() => {});
   go(r, 'verify');
   r.next = now() + LIMIT.verifySettle;          // 两边的目录列表刷新一下再核对
 }
@@ -4048,8 +4066,11 @@ async function adminState(env){
                assigned: sm ? (sm.pinnedOn[rm] || 0) + (sm.looseOn[rm] || 0) : 0 }; });
   }
   const spare = await spareOf(env, (caps.dsts && caps.dsts[0]) || 'dropbox:').catch(() => []);
+  /* 3.3.1：最近 3 小时里 PikPak 要过人机验证（还没有原生接口下载成功过） */
+  const pkv = await kvGet(env, 'pk:verify').catch(() => null);
+  const pkVerify = pkv && pkv.at && now() - pkv.at < 3 * HOUR ? pkv : null;
   const spaceFull = tickLast && tickLast.dstFull && now() - (Number(tickLast.at) || 0) < LIMIT.gateFresh ? tickLast.dstFull : '';
-  return { ver: VER, now: now(), health, slots, tick: tickLast, queued: queued.length, gate, batch, batches, caps, space, spaceFull, spare,
+  return { ver: VER, now: now(), health, slots, tick: tickLast, queued: queued.length, gate, batch, batches, caps, space, spaceFull, spare, pkVerify,
     cfg: { pkUser: mask(cfg.pkUser), pkSet: !!(cfg.pkUser && cfg.pkPass), tpl: cfg.tpl, lang: cfg.lang, grp: cfg.grp,
            userCap: cfg.userCap, globalCap: cfg.globalCap, paused: !!cfg.paused, pkToken: tok ? { exp: tok.exp } : null,
            pkSlots: cfg.pkSlots, vpsSlots: cfg.vpsSlots, autoReady: cfg.autoReady !== false, tagNames: cfg.tagNames !== false,
