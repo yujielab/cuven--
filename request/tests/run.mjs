@@ -3226,7 +3226,7 @@ env.DB.prepare = prepSt;
   };
   const [, vj] = await call('GET', '/version');
   /* 2.9 改了：VER 是 tj 2.9；3.0 又改成 tj 3.0（下面几条都按 vj.ver 比，部署前的 tj 2.8 缓存照旧不用） */
-  ok(vj && vj.ver === 'tj 3.3.2', 'VER 是 tj 3.3.2', vj);
+  ok(vj && vj.ver === 'tj 3.3.3', 'VER 是 tj 3.3.3', vj);
 
   /* 部署之前（tj 2.8）这一个小时里缓存下的：目录页一格一份（宽的、还新鲜）、默认参数拼好的回包。key 和 2.8 算出来的一模一样。
      影片库已经是认 ystrict 的（strict = true）= README 写的顺序：先影片库 v7.3、再 tj 2.8.1 */
@@ -4338,6 +4338,7 @@ env.DB.prepare = prepSt;
   ok(rowP().stage === 'copy' && /人机验证/.test(rowP().note) && !rowP().d.ctries && rowP().next > Date.now() + 25 * 60000 && sv.pkVerify && /captcha_invalid/.test(sv.pkVerify.err),
      '3.3.1：PikPak 要人机验证 → 30 分钟后再试、不算出错次数，state.pkVerify 写着', { r: rowP(), pkVerify: sv.pkVerify });
   env.DB.db.exec('UPDATE tj_req SET next = 0 WHERE id = ' + id);
+  advance(28 * 60000);                                             // 3.3.3：被拦以后 30 分钟内走原生接口的都不开
   W.copyJobs = [6102]; W.job[6102] = { finished: true, success: true, bytes: 9, total: 9 };
   await tick();
   env.DB.db.exec('UPDATE tj_req SET next = 0 WHERE id = ' + id);
@@ -4373,6 +4374,122 @@ env.DB.prepare = prepSt;
   const [s3] = await call('POST', '/admin/api/batch', { admin: true, body: { id: 987654, act: 'native' } });
   ok(s2 === 400 && s3 === 404, '3.3.2：不认得的操作回 400、没有这一批回 404', { s2, s3 });
   env.DB.db.exec('DELETE FROM tj_req WHERE id = ' + rid); env.DB.db.exec('DELETE FROM tj_batch WHERE id = ' + bid);
+}
+
+/* ══ 3.3.3 批量收尾、PikPak 人机验证时不再把并行路数占满（线上：批量 #21 只剩 1 个 33 GB 的文件 0.1 MB/s，22 部等着开下一批） ══ */
+{
+  let seq = 0;
+  const ins = (stage, data, extra = {}) => {
+    const t = Date.now(), tmdb = 9330 + (seq++);
+    return Number(env.DB.db.prepare(`INSERT INTO tj_req (src, tmdb, season, title, users, stage, note, data, created, updated, since, next, bid, bat)
+      VALUES ('movie', ?, 0, 'x', '["alice"]', ?, '', ?, ?, ?, ?, ?, ?, ?)`)
+      .run(tmdb, stage, JSON.stringify(data), t, t, t - 60000, extra.next ?? t + 3600e3, 0, extra.bat ?? 0).lastInsertRowid);
+  };
+  const row = (id) => { const x = env.DB.db.prepare('SELECT stage, bat, note, data, next FROM tj_req WHERE id = ?').get(id); return { ...x, d: JSON.parse(x.data) }; };
+  const brow = (id) => { const x = env.DB.db.prepare('SELECT * FROM tj_batch WHERE id = ?').get(id); return { ...x, d: JSON.parse(x.data) }; };
+  /* 一批在传：作业里只剩 1 个文件（totalTransfers 1、transfers 0），xf 16；jobAt = 作业开了多久 */
+  const runBatch = (job, d, live, n = 3) => {
+    const t = Date.now();
+    const id = Number(env.DB.db.prepare('INSERT INTO tj_batch (stage, items, data, created, updated) VALUES (?, ?, ?, ?, ?)')
+      .run('copy', '[]', JSON.stringify({ job, xf: 16, started: t - 3600e3, cbAt: t, cb: 1, total: 300e9, ...d }), t, t).lastInsertRowid);
+    W.job[job] = { finished: false, success: false, bytes: 1e8, total: 33e9, totalTransfers: 1, transfers: 0, ...live };
+    W.batchRun[String(id)] = job;
+    const mem = [];
+    for (let i = 0; i < n; i++) mem.push(ins('copy', { item: 'T' + id + '-' + i + '.mkv', kind: 'file', tag: '', batch: id }, { bat: id, next: Date.now() + 15 * 60000 }));
+    env.DB.db.prepare('UPDATE tj_batch SET items = ? WHERE id = ?').run(JSON.stringify(mem.map(rid => ({ rid }))), id);
+    return { id, mem };
+  };
+  const readyN = (n, p) => Array.from({ length: n }, (_, i) => ins('ready', { item: p + i + '.mkv', kind: 'file', tag: '' }));
+  const setup = async () => {
+    reset26(); W.caps = ['sub', 'batch']; W.copyJobs = []; W.hook = null; W.nofilter = false;
+    env.DB.db.exec("DELETE FROM tj_kv WHERE k = 'pk:verify'");
+    await call('POST', '/admin/api/cfg', { admin: true, body: { batch: true, batchMin: 2, batchMax: 16, batchWait: 600, vpsSlots: 4, xfers: 16, tagNames: true, autoReady: true } });
+    await call('POST', '/admin/api/links', { admin: true, body: {} });
+  };
+
+  /* 作业刚开（列表可能还没列完）：只剩 1 个也照旧按 xf 算，不接力 */
+  await setup();
+  runBatch(9401, { jobAt: Date.now() }, { speed: 50e6 });
+  readyN(2, 'Fresh');
+  W.batchJobs = [9402];
+  await tick();
+  ok(W.batchCalls.length === 0, '3.3.3：作业刚开、只剩 1 个文件：照旧按 16 路算，不接力（列表可能还没列完）', W.batchCalls);
+
+  /* 作业开了 5 分钟以上、只剩 1 个文件、一个都还没传完：按 1 路算 → 空出 15 路，下一批接着开 */
+  await setup();
+  const A = runBatch(9411, { jobAt: Date.now() - 4 * 60000 }, { speed: 50e6 });
+  const rA = readyN(2, 'Settled');
+  W.batchJobs = [9412];
+  await tick();
+  const bA = env.DB.db.prepare("SELECT id FROM tj_batch WHERE ended = 0 AND stage = 'copy' AND id != ?").get(A.id);
+  ok(W.batchCalls.length === 1 && W.batchCalls[0].transfers === 15 && bA && rA.every(id => row(id).bat === bA.id) && /只剩 1 个文件在传，空出 15 路/.test(brow(bA.id).d.why),
+     '3.3.3：重开的作业只剩 1 个文件、开了 5 分钟以上 → 按 1 路算，下一批接着开（15 路）', { calls: W.batchCalls, b: bA && brow(bA.id).d });
+
+  /* 3.3.3 以前开的作业（没有 jobAt）：第一次问到进度时记下，5 分钟以后一样按剩几个算 */
+  await setup();
+  const L = runBatch(9421, {}, { speed: 50e6 });
+  readyN(2, 'Legacy');
+  W.batchJobs = [9422];
+  await tick();
+  const jl = brow(L.id).d.jobAt;
+  ok(W.batchCalls.length === 0 && jl > 0, '3.3.3：老作业没有 jobAt → 第一次问到进度时记下（这一轮照旧不接力）', { calls: W.batchCalls.length, jobAt: jl });
+  advance(4 * 60000);
+  await tick();
+  ok(W.batchCalls.length === 1 && W.batchCalls[0].transfers === 15, '3.3.3：记下 5 分钟以后 → 按剩几个算，接着开下一批', W.batchCalls);
+
+  /* 拖尾：只剩 1 个文件、0.1 MB/s 还要 90 小时 → 记下开始慢的时候；连着 30 分钟 → 停掉作业，成员去核对（传完的先上线，没传完的单个补传） */
+  await setup();
+  const T = runBatch(9431, { jobAt: Date.now() - 10 * 60000 }, { speed: 1e5 });
+  W.batchJobs = [];
+  const st0 = (W.stopped || []).length;
+  await tick();
+  const s1 = brow(T.id).d.slowAt;
+  ok(s1 > 0 && !(W.stopped || []).slice(st0).includes(9431) && brow(T.id).stage === 'copy', '3.3.3 拖尾：只剩 1 个文件、按这会儿的速度要 90 小时 → 先记下，不马上拆', brow(T.id).d);
+  advance(31 * 60000);
+  W.job[9431].bytes = 3e8;
+  await tick();
+  const tb = brow(T.id);
+  ok((W.stopped || []).slice(st0).includes(9431) && tb.stage !== 'copy' && T.mem.every(id => row(id).stage === 'verify' && !row(id).d.batch),
+     '3.3.3 拖尾：连着 30 分钟都这么慢 → 停掉作业，这一批照常核对（传完的先上线，没传完的单个补传）', { stage: tb.stage, d: tb.d, mem: T.mem.map(row).map(x => x.stage) });
+  const lg = env.DB.db.prepare("SELECT msg FROM tj_log WHERE msg LIKE ? ORDER BY id DESC LIMIT 1").get('批量 #' + T.id + ' 只剩 1 个文件在传%');
+  ok(lg && /0\.1 MB\/s 还要约 \d+ 小时/.test(lg.msg), '3.3.3 拖尾：日志写清楚剩几个、多快、还要多久', lg);
+
+  /* 不拆：速度正常（50 MB/s，11 分钟传完）；这一批就这一部（拆出去也一样慢） */
+  await setup();
+  const N1 = runBatch(9441, { jobAt: Date.now() - 10 * 60000 }, { speed: 50e6 });
+  const N2 = runBatch(9442, { jobAt: Date.now() - 10 * 60000 }, { speed: 1e5 }, 1);
+  W.batchJobs = [];
+  await tick(); advance(31 * 60000); W.job[9441].bytes = 2e9; W.job[9442].bytes = 2e8; await tick();
+  ok(brow(N1.id).stage === 'copy' && brow(N2.id).stage === 'copy' && !brow(N1.id).d.slowAt && brow(N2.id).d.job === 9442,
+     '3.3.3 拖尾：速度正常的、这一批就这一部的 → 不拆', { n1: brow(N1.id).d, n2: brow(N2.id).d });
+
+  /* PikPak 要人机验证：走原生接口的补传——被拦以后 30 分钟内都不开；之后一次只放一部去试；试过了（成功）其他的接着开 */
+  await setup();
+  env.DB.db.prepare("INSERT OR REPLACE INTO tj_kv (k, v, exp) VALUES ('pk:verify', ?, 0)").run(JSON.stringify({ at: Date.now() - 5 * 60000, err: 'captcha_invalid', rid: 1 }));
+  const nat = [ins('copy', { item: 'Nat.A', kind: 'dir', tag: '', fromPk: 1, vtries: 1 }, { next: 0 }), ins('copy', { item: 'Nat.B', kind: 'dir', tag: '', fromPk: 1, vtries: 1 }, { next: 0 })];
+  const web = ins('copy', { item: 'Web.C', kind: 'dir', tag: '', vtries: 1 }, { next: 0 });
+  W.copyJobs = [9451, 9452, 9453];
+  W.job[9451] = W.job[9452] = W.job[9453] = { finished: false, success: false, bytes: 0, total: 9 };
+  const tf0 = W.tf.length;
+  await tick();
+  const cp = () => W.tf.slice(tf0).filter(([op]) => op === 'copy').map(([, b]) => b.item);
+  ok(cp().join() === 'Web.C' && nat.every(id => !row(id).d.job && /分钟后先让一部去试/.test(row(id).note)),
+     '3.3.3：PikPak 被拦 5 分钟：走原生接口的补传都不开（不占路数），走 WebDAV 的照开', { copies: cp(), notes: nat.map(id => row(id).note) });
+  advance(26 * 60000);
+  env.DB.db.prepare('UPDATE tj_req SET next = 0 WHERE id IN (?, ?)').run(...nat);
+  await tick();
+  const started = nat.filter(id => row(id).d.job);
+  const other = nat.find(id => !row(id).d.job);
+  ok(started.length === 1 && cp().length === 2 && /正在让另一部去试/.test(row(other).note), '3.3.3：被拦 31 分钟：只放一部去试，另一部等着', { copies: cp(), note: row(other).note });
+  W.job[row(started[0]).d.job] = { finished: true, success: true, bytes: 9, total: 9 };
+  env.DB.db.prepare('UPDATE tj_req SET next = 0 WHERE id IN (?, ?)').run(...nat);
+  await tick();
+  env.DB.db.prepare('UPDATE tj_req SET next = 0 WHERE id = ?').run(other);
+  await tick();
+  ok(!env.DB.db.prepare("SELECT v FROM tj_kv WHERE k = 'pk:verify'").get()?.v?.includes('captcha') && row(other).d.job > 0,
+     '3.3.3：试的那一部过了（原生接口下载成功）→ 记号清掉，另一部接着开', { other: row(other) });
+  env.DB.db.exec('DELETE FROM tj_req'); env.DB.db.exec('DELETE FROM tj_batch');
+  W.batchJobs = []; W.copyJobs = [];
 }
 
 /* ── 共用的 D1：别人的表原样不动，自己的表缺的列补上了 ── */
