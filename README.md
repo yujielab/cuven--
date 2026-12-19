@@ -82,7 +82,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 
 | 组件 | 仓库里的版本 | 跑在哪 |
 | --- | --- | --- |
-| Stream Worker `Stream_v25.js` | v25.15（文件头写「v25.15 · 2026-12-19」） | stream.cuven.online 上线的就是这一版（Cloudflare 里的 Worker 名是 `muddy-math-2343`）；edge1 / edge2.cuven.online 经 Cloudflare for SaaS 路由到同一个 Worker |
+| Stream Worker `Stream_v25.js` | v25.16（文件头写「v25.16 · 2026-12-19」） | stream.cuven.online 上线的就是这一版（Cloudflare 里的 Worker 名是 `muddy-math-2343`）；edge1 / edge2.cuven.online 经 Cloudflare for SaaS 路由到同一个 Worker |
 | 网页版 `web/` | 没有单独的版本号，以 `main` 为准 | tv.cuven.us，Worker `cuven-tv`，用 `tools/tv-deploy/deploy.py` 发布 |
 | iOS「Cuven max」`ios/` | 1.0（`MARKETING_VERSION`），构建号 = `ios.yml` 的运行号 | 未签名 IPA：`refs/ci/ios-ipa/<分支>`；`main` 上的构建另发 Release「ios-latest」 |
 | Windows `windows/` | 1.0.0 | Release「windows-latest」；每次 CI 的包在 `refs/ci/windows/<分支>` |
@@ -238,6 +238,11 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
   → 外挂的中文（前面都没有时才轮到它）。外挂的中文不再算「片子自带的简体」：起播照样等在线那条（最多 `OS_WAIT_MS`）。
 - 网页版（`web/index.html`）直连时也一样：在线的中文优先，外挂的中文只在没有在线中文时默认打开。
 - 在线那条的自动对齐照旧：内封字幕优先，再外挂，最后 OpenSubtitles 上同哈希的字幕。
+
+### v25.16：图形字幕里粤语的那几条标成 yue-Hans / yue-Hant
+
+系统的字幕菜单（iOS 26）只按 `LANGUAGE` 显示名字、不显示 `NAME`（「英文-(智能)」显示成「英语」），同一种文字的粤语、国语两条会都叫「简体中文」。
+主列表里粤语的那条标成 `yue-Hans` / `yue-Hant`（菜单里是「粤语（简体）」「粤语（繁体）」），默认打开哪条照旧；`pgs.json` 里给 App 认字用的 `lang` 不变。
 
 ### v25.15：内嵌的图形字幕（PGS）不再丢掉
 

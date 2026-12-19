@@ -1,6 +1,13 @@
 /**
- * Dropbox Video Proxy — Cloudflare Worker (v25.15 · 2026-12-19)
+ * Dropbox Video Proxy — Cloudflare Worker (v25.16 · 2026-12-19)
  * ────────────────────────────────────────────────────────────────
+ * v25.16 —— 图形字幕里粤语的那几条在主列表里标成 yue-Hans / yue-Hant
+ *
+ *   ▸ 系统的字幕菜单（iOS 26）只按 LANGUAGE 显示名字，不显示 NAME（「英文-(智能)」显示成「英语」）：《捕风追影》的
+ *     CHS 粤语、CHS 国语两条都是 zh-Hans，菜单里会是两个一样的「简体中文」，分不出来。粤语的标成 yue-Hans / yue-Hant
+ *     （菜单里是「粤语（简体）」「粤语（繁体）」）；默认打开哪条照旧（和同文字的国语那条同一档，按轨道顺序）。
+ *   ▸ 只改主列表；pgs.json 里给 App 认字用的 lang 不变（App 按它选 Vision 的语言）。
+ *
  * v25.15 —— 内嵌的图形字幕（PGS）不再丢掉：App 在本机认出字，所有设备的字幕菜单里都有
  *
  *   ▸ 用户：「影片如果本身有携带字幕或内嵌字幕不用丢了」。《捕风追影》自带 5 条字幕（CHS 粤语 / CHS 国语 / CHT 国语 /
@@ -12899,7 +12906,7 @@ function hlsMaster(idx, xs, env, os, pg) {
     ? { uri: `${idh}/s${i}.m3u8`, lang: 'zh-Hant', name: '繁体中文', forced: s.forced, hi: s.hi }
     : { uri: `${idh}/s${i}.m3u8`, lang: s.lang, name: s.name, forced: s.forced, hi: s.hi });
   // v25.15：内封的图形字幕（PGS）认好字的：和内封的文字字幕一样（简体中文默认），排在在线那条前面
-  for (const p of pg || []) subs.push({ uri: `${idh}/g${p.num}.m3u8`, lang: p.lang, name: p.label, forced: p.forced, hi: false });
+  for (const p of pg || []) subs.push({ uri: `${idh}/g${p.num}.m3u8`, lang: p.tag || p.lang, name: p.label, forced: p.forced, hi: false });
   if (os && os.rec) subs.push({ uri: `${idh}/o0.m3u8`, lang: os.rec.lang, name: osLabel(os.rec), forced: false, hi: false, online: true });
   subs.push(...xs.map((x, i) => trad.has('x' + i)
     ? { uri: `${idh}/x${i}.m3u8`, lang: 'zh-Hant', name: '繁体中文（备用）', forced: false, hi: false, backup: true }
@@ -12910,7 +12917,7 @@ function hlsMaster(idx, xs, env, os, pg) {
   // v25.12：外挂字幕只当备用——内封的中文、在线（API）的中文、内封的繁体 / 粤语都没有时才默认打开它
   const rank = s => s.online ? (/^zh/.test(s.lang) ? 3 : 8)
     : s.backup ? ({ 'zh-Hans': 6, zh: 6.5, 'zh-Hant': 7, yue: 7.5 }[s.lang] || 9)
-    : ({ 'zh-Hans': 1, zh: 2, 'zh-Hant': 4, yue: 5 }[s.lang] || 9);
+    : ({ 'zh-Hans': 1, 'yue-Hans': 1, zh: 2, 'zh-Hant': 4, 'yue-Hant': 4, yue: 5 }[s.lang] || 9);
   const best = subs.filter(s => !s.forced).sort((a, b) => rank(a) - rank(b))[0];
   const usedS = new Set();
   for (const s of subs) {
@@ -13554,6 +13561,14 @@ function pgsLang(t, rec) {
   }
   return t.lang || 'und';
 }
+/** v25.16 主列表的 LANGUAGE：系统字幕菜单只按语言显示名字（NAME 不显示），同一种文字的粤语、国语两条会都叫「简体中文」。
+ *  粤语的那条标成 yue-Hans / yue-Hant（菜单里是「粤语（简体）」）；pgs.json 里给 App 认字用的 lang 不变 */
+function pgsTag(t, lang) {
+  const yue = t.lang === 'yue' || /粤|粵|cantonese/i.test(String(t.name || ''));
+  if (yue && lang === 'zh-Hans') return 'yue-Hans';
+  if (yue && lang === 'zh-Hant') return 'yue-Hant';
+  return lang;
+}
 /** 菜单里的名字：语言 +（括号里的说明，比如「粤语」「国语」） */
 function pgsLabel(t, lang) {
   const sub = /[（(]([^）)]{1,16})[）)]/.exec(String(t.name || ''));
@@ -13575,7 +13590,7 @@ async function pgsReady(cx, idx) {
     const rec = await pgsLoad(cx.env, await pgsKey(cx, t.num)).catch(() => null);
     if (!rec) continue;
     const lang = pgsLang(t, rec);
-    out.push({ num: t.num, lang, label: pgsLabel(t, lang), forced: t.forced });
+    out.push({ num: t.num, lang, tag: pgsTag(t, lang), label: pgsLabel(t, lang), forced: t.forced });
   }
   return out;
 }
