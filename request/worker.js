@@ -344,7 +344,7 @@
  * 控制面板接口（x-admin-key: ADMIN_KEY）：/admin/api/state · cfg · pk · links · req · add · tick
  */
 
-const VER = 'tj 3.3.1';
+const VER = 'tj 3.3.2';
 const MIN = 60000, HOUR = 3600000, DAY = 86400000;
 const LIMIT = {
   userActive: 50,         // 一个用户同时进行中的请求（2.6：请求中心一次能提交 50 部）
@@ -3016,7 +3016,10 @@ async function batchLaunch(c, b){
   const xfers = xfOf(c, b), checkers = clamp(c.cfg.checkers || CFG_DEF.checkers, 1, 16);
   let j;
   try {
-    j = await tf(c, 'batch-copy', { key: String(b.id), items: rows.map(bItem), transfers: xfers, checkers, ...(b.d.dst ? { dst: b.d.dst } : {}) });
+    /* 3.3.2：面板把这一批改成从 PikPak 原生接口读（b.d.from）：带上来源；已经传完的按大小认（原生接口和 WebDAV 给的修改时间不一样，
+       不按大小认会把传完的全部重传一遍）。默认还是 WebDAV（原生接口量大容易惹 PikPak 风控） */
+    j = await tf(c, 'batch-copy', { key: String(b.id), items: rows.map(bItem), transfers: xfers, checkers, ...(b.d.dst ? { dst: b.d.dst } : {}),
+                                    ...(b.d.from === 'pikpak' ? { from: 'pikpak', sizeOnly: 1 } : {}) });
     /* 910：这一批的那一组在跑、作业号没找到（一般是上一次开作业的回答丢了）→ { jobid: 0, reused, running: 1 }。
        不是出错（2.7）：以前当「没给作业号」，每 70 秒重问一次（VPS 在传 16 路时再列一遍），面板写着出错、App 一直 0%，
        一天后还退回一个一个传，和还在跑的批量作业一起传。现在记成在传，5 分钟后同一个 key 再问（传完了它会开下一组 / 给作业号） */
@@ -3959,6 +3962,31 @@ function safeEq(a, b){
 }
 /** 3.3 备用空间「人工合并完成」（控制台的按钮）：落地了、还没合并的，先看它们还在不在备用的 /auto 里（剧集看剧集区）——
     不在了 = 合并了，记下；还在 = 回给控制台（force 就一起记上）。还在往备用里传的不算（还没到）。remote = 只看这一个备用的 */
+/** POST /admin/api/batch { id, act: 'native' | 'webdav' }（3.3.2）：这一批改从 PikPak 原生接口读（或者改回 WebDAV）。
+    2026-12-19：WebDAV 网关传大文件只有 0.1–0.2 MB/s（批量 #20 还剩 161 GB 要传 8 天），原生接口 30–45 MB/s。
+    停掉正在跑的作业，下一轮按新的来源同一个 key 重开（batchLaunch 带 from + sizeOnly：传完的按大小认，不重传）。
+    要人手动切：原生接口量大容易惹 PikPak 风控（人机验证就是这么来的），默认还是 WebDAV */
+async function adminBatch(env, body){
+  const act = String(body.act || ''), id = parseInt(body.id, 10) || 0;
+  if (act !== 'native' && act !== 'webdav') return json({ error: '未知操作（只有 native / webdav）' }, 400);
+  const c = context(env, await loadCfg(env), 30);
+  const row = await (await db(env)).prepare('SELECT * FROM tj_batch WHERE id = ?').bind(id).first();
+  if (!row) return json({ error: '没有这一批' }, 404);
+  const b = batchOf(row);
+  if (b.ended || b.stage !== 'copy') return json({ error: '这一批不在传输中' }, 409);
+  const want = act === 'native' ? 'pikpak' : '';
+  if ((b.d.from || '') === want) return json({ ok: 1, batch: b.id, from: want || 'webdav', unchanged: 1 });
+  if (want) b.d.from = want; else delete b.d.from;
+  const job = b.d.job || 0;
+  if (job) await stopJob(c, job);
+  b.d.job = 0; b.d.cb = 0; b.d.tryAt = 0;
+  delete b.d.cbAt; delete b.d.running; delete b.d.wait;
+  await saveBatch(c, b);
+  await clog(c, 0, '面板：批量 #' + b.id + ' 改从' + (want ? ' PikPak 原生接口' : ' WebDAV') + '读' +
+    (job ? '，停掉作业 ' + job + '，下一轮重开（已经传完的按大小认，不重传）' : '，下一轮按它开'));
+  return json({ ok: 1, batch: b.id, from: want || 'webdav', stopped: job });
+}
+
 async function adminSpare(env, body){
   if (String(body.act || '') !== 'merged') return json({ error: '未知操作（只有 merged）' }, 400);
   const c = context(env, await loadCfg(env), 30);
@@ -4048,7 +4076,8 @@ async function adminState(env){
     return { id: b.id, items: b.items.length, job: b.d.job || 0, xf: xfOf(cx, b), inflight: holdsVps(b) ? inflight(cx, b, t3) : 0,
              pct: Math.round(shown.pct * 100), bytes: shown.bytes, total: shown.total, speed: running ? live.speed || 0 : 0,
              eta: running ? live.eta ?? null : null, files: Number(live.files) || b.d.files || 0, done: Number(live.done) || 0,
-             fresh: liveFresh(b, t3) ? 1 : 0, started: b.d.started || 0, wait: b.d.wait || '', dst: b.d.dst || '' };
+             fresh: liveFresh(b, t3) ? 1 : 0, started: b.d.started || 0, wait: b.d.wait || '', dst: b.d.dst || '',
+             from: b.d.from === 'pikpak' ? 'pikpak' : 'webdav' };
   });
   slots.budget = { B: budgetOf(cfg), used: (slots.vpsCost || 0) + batches.reduce((a, x) => a + x.inflight, 0) };
   slots.budget.free = Math.max(0, slots.budget.B - slots.budget.used);
@@ -4284,6 +4313,7 @@ export default {
         if (op === 'tick') return json(await tick(env, { force: true }));
         if (op === 'failed') return json(await adminFailed(env, Q));
         if (op === 'spare') return await adminSpare(env, body || {});
+        if (op === 'batch') return await adminBatch(env, body || {});
         if (op === 'log'){
           const rid = parseInt(Q.get('id') || '0', 10) || 0;
           const rows = (await (await db(env)).prepare('SELECT * FROM tj_log WHERE rid = ? ORDER BY id DESC LIMIT 200').bind(rid).all()).results || [];
