@@ -2,6 +2,7 @@ import AVFoundation
 import Foundation
 import NaturalLanguage
 import Observation
+import QuartzCore
 import Translation
 
 // 短剧（用户要求 2026-12-15：「加入短剧支持 兼容 APIShort api」，用户说明有授权）。
@@ -686,6 +687,9 @@ final class ShortPlayback {
     @ObservationIgnored private var index = 0
     @ObservationIgnored private var token = 0
     @ObservationIgnored private var cues: [ShortCue] = []
+    /// 从正在放的画面取帧（认烧在画面里的字幕用，见 ShortScreenSubs）。只在点了「翻译」、认画面开着时才挂（默认不取帧）
+    @ObservationIgnored private var frames: AVPlayerItemVideoOutput?
+    @ObservationIgnored private var wantsFrames = false
     @ObservationIgnored private var resumeAt: Double = 0
     @ObservationIgnored private var statusObs: NSKeyValueObservation?
     @ObservationIgnored private var controlObs: NSKeyValueObservation?
@@ -896,6 +900,35 @@ final class ShortPlayback {
         clearObservers()
         player.pause()
         player.replaceCurrentItem(with: nil)
+        frames = nil
+    }
+
+    /// 正在放的这个地址（预读画面里的字幕用同一个，见 ShortScreenSubs）
+    var currentURL: URL? { index < urls.count ? urls[index] : nil }
+
+    /// 认画面开着才从正在放的画面取帧（用户 2026-12-19 选的「点了才认画面」：默认不取）
+    func setFrameTap(_ on: Bool) {
+        wantsFrames = on
+        if on {
+            if frames == nil, let item = player.currentItem { attachFrames(item) }
+        } else if let out = frames {
+            player.currentItem?.remove(out)
+            frames = nil
+        }
+    }
+
+    private func attachFrames(_ item: AVPlayerItem) {
+        let out = AVPlayerItemVideoOutput(pixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
+        item.add(out)
+        frames = out
+    }
+
+    /// 正在放的这一帧（没有新的一帧、认画面没开就是 nil）
+    func currentFrame() -> CVPixelBuffer? {
+        guard let out = frames else { return nil }
+        let t = out.itemTime(forHostTime: CACurrentMediaTime())
+        guard out.hasNewPixelBuffer(forItemTime: t) else { return nil }
+        return out.copyPixelBuffer(forItemTime: t, itemTimeForDisplay: nil)
     }
 
     private func clearObservers() {
@@ -966,6 +999,8 @@ final class ShortPlayback {
         clearObservers()
         let item = AVPlayerItem(url: urls[i])
         item.preferredForwardBufferDuration = 8
+        frames = nil
+        if wantsFrames { attachFrames(item) }
         if let d = drama {
             let title = AVMutableMetadataItem()
             title.identifier = .commonIdentifierTitle
