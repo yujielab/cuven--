@@ -1,6 +1,9 @@
 /**
  * Cuven 请求添加 Worker（tj.cuven.us）v3.2
  *
+ * v3.3.6：去试原生接口的那一部（被拦 30 分钟以后放出去的）15 分钟没有一个字节 = 还拦着：被拦的时间记成现在（再等 30 分钟），
+ *   它自己按 3.3.4 先走一次 WebDAV。以前不记，它停掉以后又被当成去试的那一部，一直在原生接口上来回
+ *
  * v3.3.5：原生接口在等人机验证时，走原生接口的补传 nativeStall（15 分钟）一个字节都没有 = 多半也被拦了：停掉，
  *   按 3.3.4 的规矩先走一次 WebDAV（以前要等 60 分钟的看门狗，期间文件夹一部占 4 路）
  *
@@ -359,7 +362,7 @@
  * 控制面板接口（x-admin-key: ADMIN_KEY）：/admin/api/state · cfg · pk · links · req · add · tick
  */
 
-const VER = 'tj 3.3.5';
+const VER = 'tj 3.3.6';
 const MIN = 60000, HOUR = 3600000, DAY = 86400000;
 const LIMIT = {
   userActive: 50,         // 一个用户同时进行中的请求（2.6：请求中心一次能提交 50 部）
@@ -2206,7 +2209,10 @@ async function stCopy(c, r){
       if (c.memo.pkv && c.memo.pkv.at){
         await stopJob(c, r.d.job);
         r.d.job = 0;
-        await clog(c, r.id, '原生接口在等人机验证，这一部 ' + Math.round((t - r.d.cstart) / MIN) + ' 分钟一个字节都没有：停掉' + (r.d.webTried ? '，等原生接口' : '，先改走 WebDAV 试一次'));
+        /* 3.3.6：还拦着：被拦的时间记成现在（再等 pkProbeGap），下一轮它按 3.3.4 先走一次 WebDAV（试过了就等） */
+        c.memo.pkv = { ...c.memo.pkv, at: t, rid: r.id };
+        await kvPut(c.env, 'pk:verify', c.memo.pkv).catch(() => {});
+        await clog(c, r.id, '原生接口在等人机验证，这一部 ' + Math.round((t - r.d.cstart) / MIN) + ' 分钟一个字节都没有：停掉' + (r.d.webTried ? '，等原生接口' : '，下一轮先改走 WebDAV 试一次'));
         r.next = t + MIN; return;
       }
     }
