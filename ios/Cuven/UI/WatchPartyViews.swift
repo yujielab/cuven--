@@ -1,12 +1,17 @@
 import SwiftUI
 import UIKit
+import DistortionWavesKit
 
 // MARK: - 与好友一起看：界面（同步引擎在 Core/WatchParty.swift）
 //
 // · 等候室（WatchLobby）：从最上面那一层弹出的表单。详情页长按「播放」@ 邀请、邀请链接、账户页「一起看邀请」都走这里。
 //   发起：@ 邀请 → 谁进来了、谁还在等 → 「开始播放」（自己看过一部分：「从 12:34 继续」/「从头开始」）；也可以发邀请链接。
 //   不给人看房间码（用户要求「移除房间号概念，用户不需要知道」）：房间码只在链接里、程序里用。
-//   被邀请：先看是什么房间（海报、谁邀请的、谁已经在）→「加入」→ 房间已经开始就直接进播放器跟上，没开始就在这里等。
+//   被邀请：先看是什么房间（谁邀请的、哪部片、谁已经在）→「加入」→ 房间已经开始就直接进播放器跟上，没开始就在这里等。
+//   加入页（用户要求 2026-12-20「参考UI/UX以改进 加入一起看 sheet」，参照 Libraries.dev 波纹演示里 USDC 那张 sheet）：
+//   白底、右上灰色圆叉、正中一个圆图标、小灰字、大片名、浅灰明细卡（细线分隔）、黑色大胶囊「加入」；
+//   加入成功后 Distortion waves（.center · 圆角 48 · mono，参数照用户给的不改）从图标扩开，图标原地变成绿勾，按钮换成「进入等候室」。
+//   收到的邀请（弹出来的、账户页里的）点「加入」也走这一页：直接从「正在加入」开始。
 //   在房间里时不能下滑关掉（免得一滑就悄悄离开了）：左上「离开」/「结束」。
 // · 播放器上那一层（WatchOverlay）：单独一个透明窗口，只有胶囊和面板接手势，别的地方点下去还是播放器的。
 //   顶上正中一颗胶囊（头像叠在一起、人数、聊天未读），一会儿没动静就变淡；下面是「某某暂停了」这类提示条、「等待 某某…」。
@@ -45,19 +50,20 @@ enum WatchLobby {
 
     static var isShowing: Bool { controller?.presentingViewController != nil }
 
-    /// invite：邀请链接里的房间（先看是什么房间再加入）；entry：收到的邀请（账户页「一起看邀请」）
-    static func present(invite: String? = nil, entry: Bool = false, attempt: Int = 0) {
+    /// invite：邀请链接里的房间（先看是什么房间再加入）；entry：收到的邀请（账户页「一起看邀请」）；
+    /// joining：正在加入的那个邀请（弹出来的邀请点了「加入」）：加入页从「正在加入」开始，加入成功时放波纹
+    static func present(invite: String? = nil, entry: Bool = false, joining: WatchJoinTicket? = nil, attempt: Int = 0) {
         if let c = controller, c.presentingViewController != nil, !c.isBeingDismissed { return }
         // 冷启动从邀请链接进来：窗口还没好，等一下再弹
         guard let top = UIApplication.topViewController(), top.viewIfLoaded?.window != nil, !top.isBeingDismissed else {
             guard attempt < 15 else { return }
             Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(400))
-                present(invite: invite, entry: entry, attempt: attempt + 1)
+                present(invite: invite, entry: entry, joining: joining, attempt: attempt + 1)
             }
             return
         }
-        let host = UIHostingController(rootView: WatchLobbyView(inviteCode: invite, entry: entry))
+        let host = UIHostingController(rootView: WatchLobbyView(inviteCode: invite, entry: entry, joining: joining))
         // iPhone 是从下面升起的 sheet；iPad 是居中的卡片；横放（高度紧）时铺满，和以前一样
         host.modalPresentationStyle = .formSheet
         // 参考是白色的卡片（App 别处是深色的）
@@ -68,7 +74,8 @@ enum WatchLobby {
             sheet.detents = [.custom(identifier: rest) { ctx in ctx.maximumDetentValue * 0.7 }, .large()]
             sheet.selectedDetentIdentifier = rest
             sheet.prefersGrabberVisible = false
-            sheet.preferredCornerRadius = 40
+            // 和加入页波纹的圆角（48）一样：波纹留在边上的颜色顺着 sheet 的圆角走
+            sheet.preferredCornerRadius = 48
             sheet.prefersScrollingExpandsWhenScrolledToEdge = true
         }
         controller = host
@@ -95,23 +102,49 @@ struct WatchLobbyView: View {
     let inviteCode: String?
     let entry: Bool
 
-    @State private var info: WatchParty.RoomInfo?
     @State private var infoError: String?
     @State private var loadingInfo = false
     @State private var confirmEnd = false
     /// 有上次看到的位置时：从那儿接着（true）还是从头
     @State private var fromResume = true
 
+    // 加入页
+    /// 加入页上是哪个邀请：邀请链接查到房间后就有；收到的邀请点「加入」时有。进了等候室就清掉
+    @State private var ticket: WatchJoinTicket?
+    @State private var step: JoinStep
+    /// 图标在波纹里的位置（波纹从这里扩开），叉和大按钮的位置（上面盖着接手势的透明按钮）
+    @State private var iconFrame = CGRect.zero
+    @State private var closeFrame = CGRect.zero
+    @State private var mainFrame = CGRect.zero
+    @State private var joinHeight: CGFloat = 0
+    @State private var bottomInset: CGFloat = 0
+    @State private var mainPressed = false
+    @State private var closePressed = false
+    /// 波纹放完了（边上的颜色、小点都没了）：看不见的那一面上的转圈停掉，不白白每帧重画
+    @State private var waveSettled = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.displayScale) private var displayScale
+
     private var party: WatchParty { WatchParty.shared }
+
+    init(inviteCode: String?, entry: Bool, joining: WatchJoinTicket? = nil) {
+        self.inviteCode = inviteCode
+        self.entry = entry
+        _ticket = State(initialValue: joining)
+        _step = State(initialValue: joining == nil ? .review : .joining)
+    }
 
     var body: some View {
         content
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .background(Color(uiColor: .systemBackground))
+            .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { bottomInset = $0 }
             .task {
                 if let inviteCode { await load(inviteCode) }
             }
+            .onAppear { joinAppeared() }
             .onChange(of: party.inRoom) { _, v in WatchLobby.lock(v) }
+            .onChange(of: party.phase) { _, now in joinPhaseChanged(now) }
             .confirmationDialog("结束这次一起看？", isPresented: $confirmEnd, titleVisibility: .visible) {
                 Button("结束一起看", role: .destructive) {
                     party.endForAll()
@@ -128,25 +161,37 @@ struct WatchLobbyView: View {
 
     @ViewBuilder
     private var content: some View {
-        switch party.phase {
-        case .joining:
-            status(party.code == nil ? "正在创建房间…" : "正在加入…")
-        case .lobby:
-            lobby
-        case .watching:
-            status("正在打开…")
-        case .idle:
-            if let e = party.lastError {
-                failure(e)
-            } else if let info {
-                invite(info)
-            } else if loadingInfo {
-                status("正在查找房间…")
-            } else if let infoError {
-                failure(infoError)
-            } else {
-                received
+        if let ticket, showsJoin {
+            joinSheet(ticket)
+        } else {
+            switch party.phase {
+            case .joining:
+                status(party.code == nil ? "正在创建房间…" : "正在加入…")
+            case .lobby:
+                lobby
+            case .watching:
+                status("正在打开…")
+            case .idle:
+                if let e = party.lastError {
+                    failure(e)
+                } else if loadingInfo {
+                    status("正在查找房间…")
+                } else if let infoError {
+                    failure(infoError)
+                } else {
+                    received
+                }
             }
+        }
+    }
+
+    /// 加入页还显示着吗（有 ticket 时）：出错了让给出错页；在等候室里要等点了「进入等候室」才换过去；
+    /// 房间已经开始、直接进播放器（.watching）时留着这一页，跟着 sheet 一起收下去，不闪别的
+    private var showsJoin: Bool {
+        switch party.phase {
+        case .idle: return party.lastError == nil
+        case .joining, .watching: return true
+        case .lobby: return step != .review
         }
     }
 
@@ -294,7 +339,7 @@ struct WatchLobbyView: View {
                                         .lineLimit(1)
                                 }
                                 Spacer(minLength: 0)
-                                Button { WatchInboxStore.shared.accept(inv) } label: {
+                                Button { acceptInvite(inv) } label: {
                                     Text("加入")
                                         .font(.subheadline.weight(.semibold))
                                         .foregroundStyle(.white)
@@ -323,54 +368,281 @@ struct WatchLobbyView: View {
         let r = await party.info(code: c)
         loadingInfo = false
         switch r {
-        case .success(let i): info = i
+        case .success(let i):
+            if ticket == nil {
+                ticket = WatchJoinTicket(info: i)
+                step = .review
+            }
         case .failure(let e): infoError = e.errorDescription
         }
     }
 
-    // MARK: 被邀请：先看是什么房间
+    // MARK: 加入页（被邀请：先看是什么房间，点「加入」；加入成功放波纹）
 
-    private func invite(_ info: WatchParty.RoomInfo) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                header("一起看")
-                VStack(spacing: 14) {
-                    HStack(alignment: .top, spacing: 12) {
-                        VStack(alignment: .leading, spacing: 8) {
-                            LobbyTag(text: "邀请")
-                            Text("\(info.hostName) 邀请你一起看")
-                                .font(.system(size: 22, weight: .semibold))
-                                .fixedSize(horizontal: false, vertical: true)
-                            Text(info.media.subtitle.map { "《\(info.media.title)》\($0)" } ?? "《\(info.media.title)》")
-                                .font(.system(size: 16))
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        Spacer(minLength: 0)
-                        LobbyTicketArt(poster: info.media.poster)
-                            .frame(width: 112, height: 132)
-                    }
-                    .lobbyCard()
-                    LobbyPassCard(stats: [
-                        .init(label: "已加入", value: "\(info.members.count)",
-                              sub: info.members.isEmpty ? "你会是第一个" : Self.names(info.members)),
-                        .init(label: "状态", value: info.started ? "播放中" : "未开始",
-                              sub: info.started ? "加入后跳到同一个位置" : "加入后一起开始"),
-                    ], film: info.media)
-                }
-                .padding(.horizontal, 16)
-            }
-            .padding(.bottom, 24)
-            .frame(maxWidth: 560)
-            .frame(maxWidth: .infinity)
+    /// 波纹的坐标系：图标、叉、大按钮的位置都量在这里面（量位置的闭包不在主线程的隔离里，所以 nonisolated）
+    nonisolated private static let joinSpace = "watch-join"
+
+    /// 用户要求 2026-12-20：Libraries.dev 的 Distortion waves，配置照给的原样用（在 Libraries.dev Studio 里手调的），只换两面的内容。
+    /// 两面都是不透明的白底，里面不放 UIKit 撑着的视图和材质（滚动视图、系统转圈、菜单、毛玻璃），着色器才能把它们整个带过去。
+    /// 按钮：波纹走的那几秒里两面都不接手势，所以叉和大按钮只画在两面里，真正接手势的是盖在上面同样位置的透明按钮。
+    private func joinSheet(_ t: WatchJoinTicket) -> some View {
+        var style = DistortionWaveStyle.center
+        style.cornerRadius = 48   // your sheet's corners
+        style.palette = .mono
+        return DistortionWave(isRevealed: step == .joined, source: iconFrame, style: style,
+                              onLaunch: { _ in Haptics.success() }, onFinish: { waveSettled = step == .joined }) {
+            joinPage(t, done: false)
+        } revealed: {
+            joinPage(t, done: true)
         }
-        .scrollIndicators(.hidden)
-        .safeAreaInset(edge: .bottom) {
-            bottomBar(caption: info.started ? "其他人已开始观看。加入后会跳到相同位置。" : "加入后在这里等待，然后一起开始。") {
-                LobbyCapsuleButton(title: "加入", symbol: "person.2.fill") {
-                    guard let model = party.model else { return }
-                    party.join(code: info.code, model: model)
+        .coordinateSpace(.named(Self.joinSpace))
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { joinHeight = $0 }
+        .overlay { joinHitTargets(t) }
+        // 铺到 sheet 的底边：波纹留在边上的颜色贴着 sheet 的边走；底下的安全区自己留（bottomInset）
+        .ignoresSafeArea(.container, edges: .bottom)
+    }
+
+    /// 加入页的一面：done 是加入以后那一面（绿勾、「你已加入」、「进入等候室」）。两面排版一样，波纹扩开时图标原地换掉
+    private func joinPage(_ t: WatchJoinTicket, done: Bool) -> some View {
+        let m = JoinMetrics.of(joinHeight)
+        return VStack(spacing: 0) {
+            JoinIcon(done: done, size: m.icon)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.joinSpace)) } action: { r in
+                    if !done { iconFrame = r }
                 }
+                .padding(.top, m.top)
+            Text(done ? "你已加入" : "\(t.host) 邀请你一起看")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(Color.black.opacity(0.5))
+                .lineLimit(1)
+                .padding(.top, m.gap)
+            Text(t.title)
+                .font(.system(size: m.title, weight: .bold))
+                .foregroundStyle(Color.black)
+                .multilineTextAlignment(.center)
+                .lineLimit(m.tight ? 1 : 2)
+                .minimumScaleFactor(0.6)
+                .padding(.top, 6)
+            if let sub = t.subtitle, !sub.isEmpty, !m.tight {
+                Text(sub)
+                    .font(.system(size: 15))
+                    .foregroundStyle(Color.black.opacity(0.5))
+                    .lineLimit(1)
+                    .padding(.top, 6)
+            }
+            Spacer(minLength: m.gap)
+            joinDetails(t, done: done, row: m.row)
+            joinButton(done: done, height: m.button)
+                .padding(.top, m.gap)
+                .padding(.bottom, bottomInset + m.bottom)
+        }
+        .padding(.horizontal, 20)
+        .frame(maxWidth: 560)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment: .topTrailing) { joinClose(done: done) }
+        .background(Color.white)
+        .accessibilityElement(children: .contain)
+        // 看不见的那一面不给旁白读
+        .accessibilityHidden(done != (step == .joined))
+    }
+
+    /// 浅灰的明细卡（参照里 To / Onchain transaction / fees 那几行）：左边灰字、右边黑字、中间细线
+    private func joinDetails(_ t: WatchJoinTicket, done: Bool, row: CGFloat) -> some View {
+        let rows = joinRows(t, done: done)
+        return VStack(spacing: 0) {
+            ForEach(Array(rows.enumerated()), id: \.offset) { i, r in
+                if i > 0 {
+                    Rectangle()
+                        .fill(Color.black.opacity(0.08))
+                        .frame(height: 1 / max(displayScale, 1))
+                        .padding(.horizontal, 18)
+                }
+                HStack(spacing: 12) {
+                    Text(r.label)
+                        .foregroundStyle(Color.black.opacity(0.5))
+                    Spacer(minLength: 12)
+                    if let a = r.avatar {
+                        WatchAvatar(image: a, size: 22)
+                    }
+                    Text(r.value)
+                        .foregroundStyle(Color.black)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                .font(.system(size: 16))
+                .padding(.horizontal, 18)
+                .frame(minHeight: row)
+                .accessibilityElement(children: .combine)
+            }
+        }
+        .background(Color(white: 0.96), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+    }
+
+    private struct JoinRow {
+        let label: String
+        let value: String
+        var avatar: UIImage? = nil
+    }
+
+    /// 加入前：邀请里知道的（收到的邀请没有成员和状态，就只有邀请人）；加入后：房间里现在的样子
+    private func joinRows(_ t: WatchJoinTicket, done: Bool) -> [JoinRow] {
+        var rows = [JoinRow(label: "邀请人", value: t.host, avatar: t.hostAvatar)]
+        if done {
+            let names = party.members.map { $0.id == party.meID ? "你" : party.displayName($0) }
+            rows.append(JoinRow(label: "已加入", value: names.isEmpty ? "你" : Self.names(names)))
+            rows.append(JoinRow(label: "状态", value: party.started || party.state.playing ? "正在播放" : "等待开始"))
+        } else {
+            if let members = t.members {
+                rows.append(JoinRow(label: "已加入", value: members.isEmpty ? "你会是第一个" : Self.names(members)))
+            }
+            if let started = t.started {
+                rows.append(JoinRow(label: "状态", value: started ? "正在播放" : "还没开始"))
+            }
+        }
+        return rows
+    }
+
+    /// 黑色大胶囊（参照里的「Send」/「Done」）：加入 → 正在加入（转圈）→ 进入等候室。只是画出来的，手势在上面的透明按钮
+    private func joinButton(done: Bool, height: CGFloat) -> some View {
+        let joining = !done && step != .review
+        return HStack(spacing: 10) {
+            if joining && !waveSettled { JoinSpinner() }
+            Text(done ? "进入等候室" : (joining ? "正在加入" : "加入"))
+        }
+        .font(.system(size: 18, weight: .semibold))
+        .foregroundStyle(Color.white)
+        .frame(maxWidth: .infinity)
+        .frame(height: height)
+        .background(Color.black, in: Capsule())
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.joinSpace)) } action: { r in
+            if !done { mainFrame = r }
+        }
+        .scaleEffect(mainPressed && !reduceMotion ? 0.97 : 1)
+        .brightness(mainPressed ? 0.12 : 0)
+        .animation(DSMotion.press, value: mainPressed)
+        .accessibilityHidden(true)
+    }
+
+    /// 右上角的灰色圆叉（参照里那颗）。只是画出来的，手势在上面的透明按钮
+    private func joinClose(done: Bool) -> some View {
+        Image(systemName: "xmark")
+            .font(.system(size: 14, weight: .bold))
+            .foregroundStyle(Color.black.opacity(0.55))
+            .frame(width: 34, height: 34)
+            .background(Color.black.opacity(0.06), in: Circle())
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.joinSpace)) } action: { r in
+                if !done { closeFrame = r }
+            }
+            .scaleEffect(closePressed && !reduceMotion ? 0.88 : 1)
+            .animation(DSMotion.press, value: closePressed)
+            .padding(.top, 18)
+            .padding(.trailing, 18)
+            .accessibilityHidden(true)
+    }
+
+    /// 盖在叉和大按钮上的透明按钮：波纹走的时候、走完以前也接得住
+    @ViewBuilder
+    private func joinHitTargets(_ t: WatchJoinTicket) -> some View {
+        ZStack(alignment: .topLeading) {
+            Color.clear
+            if closeFrame.width > 0 {
+                Button { joinCloseTapped() } label: {
+                    Color.clear.contentShape(Circle())
+                }
+                .buttonStyle(JoinPressReport(pressed: $closePressed))
+                .frame(width: max(closeFrame.width, 44), height: max(closeFrame.height, 44))
+                .position(x: closeFrame.midX, y: closeFrame.midY)
+                .accessibilityLabel(step == .joined ? "完成" : (step == .joining ? "取消" : "关闭"))
+            }
+            if mainFrame.width > 0 {
+                Button { joinMainTapped(t) } label: {
+                    Color.clear.contentShape(Capsule())
+                }
+                .buttonStyle(JoinPressReport(pressed: $mainPressed))
+                .frame(width: mainFrame.width, height: mainFrame.height)
+                .position(x: mainFrame.midX, y: mainFrame.midY)
+                .disabled(step == .joining)
+                .accessibilityLabel(step == .joined ? "进入等候室" : (step == .joining ? "正在加入" : "加入"))
+                .accessibilityHint(step == .review ? (t.started == true ? "加入后跳到大家正在看的位置。" : "加入后在等候室里一起开始。") : "")
+            }
+        }
+    }
+
+    private func joinMainTapped(_ t: WatchJoinTicket) {
+        switch step {
+        case .review:
+            guard let model = party.model else { return }
+            step = .joining
+            party.join(code: t.code, model: model)
+            if party.phase == .idle { step = .review }
+        case .joining:
+            break
+        case .joined:
+            enterLobby()
+        }
+    }
+
+    private func joinCloseTapped() {
+        switch step {
+        case .review:
+            WatchLobby.dismiss()
+        case .joining:
+            // 先回到加入前那一面，收下去的时候不闪别的页
+            step = .review
+            party.leave()
+            WatchLobby.dismiss()
+        case .joined:
+            enterLobby()
+        }
+    }
+
+    /// 收到的邀请（账户页列表里）点「加入」：换到加入页，从「正在加入」开始
+    private func acceptInvite(_ inv: WatchInboxStore.Invite) {
+        withAnimation(.smooth(duration: 0.3)) {
+            ticket = WatchJoinTicket(invite: inv)
+            step = .joining
+        }
+        WatchInboxStore.shared.accept(inv)
+        // 没能开始加入（比如已经在这个房间里）：不停在转圈上
+        if party.phase != .joining {
+            ticket = nil
+            step = .review
+        }
+    }
+
+    /// 收起加入页、换成等候室（step 留着不动：要是这时改回去，正在淡出的这一页上波纹会倒着收回来）
+    private func enterLobby() {
+        withAnimation(.smooth(duration: 0.35)) {
+            ticket = nil
+        }
+    }
+
+    /// 加入成功（进了等候室）就放波纹；失败、被结束就回到加入前
+    private func joinPhaseChanged(_ now: WatchParty.Phase) {
+        guard ticket != nil else { return }
+        switch now {
+        case .lobby where step == .joining:
+            waveSettled = false
+            step = .joined
+            UIAccessibility.post(notification: .announcement, argument: "已加入")
+        case .idle:
+            // 出错 / 被结束时出错页会盖上来；自己取消时 sheet 正在收下去：都停在加入前那一面，不闪别的页
+            step = .review
+        default:
+            break
+        }
+    }
+
+    /// 弹出来的邀请点了「加入」才打开这张 sheet：sheet 还没升起来房间就连上了的话，升起来以后再放波纹
+    private func joinAppeared() {
+        guard ticket != nil, step == .joining else { return }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(450))
+            guard ticket != nil, step == .joining else { return }
+            switch party.phase {
+            case .lobby: joinPhaseChanged(.lobby)
+            case .idle: joinPhaseChanged(.idle)
+            default: break
             }
         }
     }
@@ -865,6 +1137,109 @@ private extension View {
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+    }
+}
+
+// MARK: 加入页的零件
+
+/// 加入页上显示的那个邀请：邀请链接查到的房间，或者收到的邀请（弹出来的、账户页里的）
+struct WatchJoinTicket {
+    let code: String
+    let title: String
+    let subtitle: String?
+    let host: String
+    var hostAvatar: UIImage? = nil
+    /// 已经在房间里的人；收到的邀请里没有（nil：这一行不显示）
+    var members: [String]? = nil
+    /// 是不是已经开始播放；收到的邀请里没有
+    var started: Bool? = nil
+
+    init(info: WatchParty.RoomInfo) {
+        code = info.code
+        title = info.media.title
+        subtitle = info.media.subtitle
+        host = info.hostName
+        members = info.members
+        started = info.started
+    }
+
+    init(invite: WatchInboxStore.Invite) {
+        code = invite.code
+        title = invite.title
+        subtitle = invite.subtitle
+        host = invite.fromName
+        hostAvatar = invite.fromAvatar
+    }
+}
+
+/// 加入页走到哪一步：看邀请 → 正在加入（转圈）→ 已加入（波纹放完是绿勾那一面）
+fileprivate enum JoinStep {
+    case review, joining, joined
+}
+
+/// 加入页的尺寸：sheet 矮（小屏、横放）时收紧，不用滚动视图也放得下
+fileprivate struct JoinMetrics {
+    var top: CGFloat = 44
+    var icon: CGFloat = 76
+    var gap: CGFloat = 18
+    var title: CGFloat = 34
+    var row: CGFloat = 54
+    var button: CGFloat = 56
+    var bottom: CGFloat = 20
+    /// 很矮（横放）：片名一行、不要副标题
+    var tight = false
+
+    static func of(_ height: CGFloat) -> JoinMetrics {
+        if height > 0 && height < 440 {
+            return JoinMetrics(top: 16, icon: 52, gap: 10, title: 24, row: 42, button: 48, bottom: 10, tight: true)
+        }
+        if height > 0 && height < 580 {
+            return JoinMetrics(top: 28, icon: 62, gap: 14, title: 28, row: 46, button: 52, bottom: 14)
+        }
+        return JoinMetrics()
+    }
+}
+
+/// 加入页正中的圆图标（参照里 USDC 的币标）：加入前蓝底「两个人」，加入后同一个位置换成绿底的勾。波纹从它扩开，它自己不变形
+fileprivate struct JoinIcon: View {
+    let done: Bool
+    let size: CGFloat
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .fill(done ? Color(red: 0.2, green: 0.74, blue: 0.36) : Color(red: 0.16, green: 0.46, blue: 0.86))
+            Image(systemName: done ? "checkmark" : "person.2.fill")
+                .font(.system(size: size * (done ? 0.4 : 0.34), weight: .bold))
+                .foregroundStyle(Color.white)
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+}
+
+/// 白色转圈（大按钮里）。不用 ProgressView：系统的转圈是 UIKit 的，过不了波纹的着色器；按时间算角度，几份拷贝转得一样
+fileprivate struct JoinSpinner: View {
+    var body: some View {
+        TimelineView(.animation) { ctx in
+            let turn = ctx.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 0.9) / 0.9
+            Circle()
+                .trim(from: 0.1, to: 0.78)
+                .stroke(Color.white, style: StrokeStyle(lineWidth: 2.4, lineCap: .round))
+                .frame(width: 18, height: 18)
+                .rotationEffect(.degrees(turn * 360))
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/// 透明按钮用的样式：自己什么都不画，只把「按下去了」告诉画出来的那个按钮
+fileprivate struct JoinPressReport: ButtonStyle {
+    @Binding var pressed: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .onChange(of: configuration.isPressed) { _, now in pressed = now }
     }
 }
 
