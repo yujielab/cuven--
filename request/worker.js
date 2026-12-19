@@ -1,6 +1,9 @@
 /**
  * Cuven 请求添加 Worker（tj.cuven.us）v3.2
  *
+ * v3.3.10：名字开头只剩标点的（传输 919 以前，只有中文名、中文名带全角逗号的「许愿吧，精灵…」改出来是「，.2160p.DV…」），
+ *   还在等待凑批（没开传）的：用请求的中文名补上标题、剧集补上 Sxx，在 PikPak 上改一次名
+ *
  * v3.3.9：改名时带上季号（剧集）：传输 919 在名字里认不出季号（只写了「全13集」）时用它补上 S01
  *
  * v3.3.8：「排队的单个传输」只算还没开作业的（在传的每分钟问一次进度，next 总在 10 分钟以内，3.3.7 把它们也当成排队，
@@ -371,7 +374,7 @@
  * 控制面板接口（x-admin-key: ADMIN_KEY）：/admin/api/state · cfg · pk · links · req · add · tick
  */
 
-const VER = 'tj 3.3.9';
+const VER = 'tj 3.3.10';
 const MIN = 60000, HOUR = 3600000, DAY = 86400000;
 const LIMIT = {
   userActive: 50,         // 一个用户同时进行中的请求（2.6：请求中心一次能提交 50 部）
@@ -1305,7 +1308,7 @@ async function drop(c, r, why){
 /** 这个规格在 PikPak / 传输上的一切都忘掉（试过哪些不动）。2.6 起 ready 那一步能换规格，追踪码（tag）也得忘掉，下一个规格重新加 */
 const DROP_KEYS = ['cur', 'task', 'file', 'fname', 'fkind', 'item', 'kind', 'job', 'newname', 'pmax', 'pat', 'org', 'check',
                    'busySince', 'ctries', 'rtries', 'lost', 'cb', 'cbAt', 'rb', 'rbAt', 'wait', 'vbad', 'vtries', 'fromPk', 'batch', 'sub', 'tag', 'rode',
-                   'junk', 'orgN', 'cretry', 'rre', 'b404', 'webTried'];
+                   'junk', 'orgN', 'cretry', 'rre', 'b404', 'webTried', 'headFix'];
 function forget(r){ for (const k of DROP_KEYS) delete r.d[k]; r.bat = 0; }
 /** 资源位：PikPak 同时云下载几个、VPS 同时传几个（面板里可调）。满了就排队等，不算出错。
     批量传输在跑（2.6）：它一个作业就占着 VPS，单个传输一律等它传完（16 路并行已经把 rclone 的内存用到头了） */
@@ -2117,6 +2120,7 @@ async function renamed(c, r){
     不用每轮都排上。关了批量传输、传输 Worker 不会批量 → 直接去单个传输 */
 async function stReady(c, r){
   if (r.d.tag === undefined) await tagItem(c, r);
+  await fixHeadless(c, r);
   const caps = await tfCaps(c);
   if (c.cfg.batch === false || (caps.known && !caps.batch)) return go(r, 'copy');
   r.note = smartOn(c.cfg) ? '等待凑批（智能凑批：最多凑 ' + gateNeed(c.cfg) + ' 部，所有人加起来不够就按这会儿能凑到的几部开）'
@@ -2357,6 +2361,29 @@ function withTag(name, tag, kind){
   const sep = /\s/.test(stem) && !/\./.test(stem) ? ' ' : '.';
   return stem + sep + tag + ext;
 }
+/** 3.3.10：名字开头那一段没有字母、数字（传输 919 以前「许愿吧，精灵…」改出来是「，.2160p.DV.[Full-13]…」）：
+    还在等待凑批的，用请求的中文名补上标题（剧集补上 Sxx），在 PikPak 上改一次名（和加追踪码一样走 PikPak 接口）。只试一次 */
+async function fixHeadless(c, r){
+  const item = String(r.d.item || ''), head = item.split('.')[0];
+  if (r.d.headFix || !item || /[\p{L}\p{N}]/u.test(head) || !(c.cfg.pkUser && c.cfg.pkPass)) return;
+  const title = String(r.title || '').replace(/[\\/:*?"<>|]/g, ' ').trim().replace(/\s+/g, '.');
+  if (!/[\p{L}\p{N}]/u.test(title)) return;
+  r.d.headFix = 1;
+  let rest = item.slice(head.length);
+  if (r.src === 'tv' && r.season > 0 && !/\.S\d{2}(?=[.\-\[]|$)/i.test(rest)) rest = '.S' + String(r.season).padStart(2, '0') + rest;
+  const name = title + rest;
+  const hit = await kidFind(c, await homeOf(c, r), item);
+  if (!hit) return;
+  try { await pkCall(c, 'PATCH', '/drive/v1/files/' + encodeURIComponent(hit.id), { body: { name } }); }
+  catch (e){
+    if (e.budget || e.net || transientErr(e)){ delete r.d.headFix; throw e; }
+    return clog(c, r.id, '名字开头缺了标题，想改成 ' + name + ' 没改成（' + String(e.message).slice(0, 60) + '），照原名传');
+  }
+  const back = await pkFile(c, String(hit.id)).catch(e => { if (e.budget) throw e; return null; });
+  r.d.item = hit.name = String((back && back.name) || name);
+  await clog(c, r.id, '名字开头缺了标题（只剩「' + head + '」）：用中文名补上，改成 ' + r.d.item);
+}
+
 /** 开始传 Dropbox 之前，在 PikPak 上把这一部改个带追踪码的名字。
     改不成（关了、没填 PikPak、/auto 里找不到、PikPak 拒绝）就照原名传：r.d.tag = ''，不耽误 */
 async function tagItem(c, r){
@@ -3315,6 +3342,8 @@ async function batchGate(c){
     if (!plan.take.length){ c.memo.dstFull = plan.why || 'Dropbox 都满了'; return show(c.memo.dstFull, 0); }
     pick = plan.take; dst = plan.dst;
   }
+  /* 3.3.10：挑中的成员里名字开头只剩标点的，开批之前先补上标题（等待凑批那一步可能还没轮到它就被挑走了） */
+  for (const r of pick) await fixHeadless(c, r).catch(e => { if (e.budget) throw e; });
   /* 在库里也挡住：在 copy 的批次还是这一轮看到的那几批（3.1：以前是「一批都没有」，现在接力时是「还是那一批」，
      所以同时最多 maxRuns 批）。2.6 的面板「推进一轮」不拿租约，和定时任务撞上时两边都走到这儿；2.7 起面板也拿租约，这里留着兜底 */
   const seen = c.memo.copying.size;
