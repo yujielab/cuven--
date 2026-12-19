@@ -40,17 +40,17 @@ const fsOf = p => calls.filter(([q]) => q === p).map(([, b]) => b.dstFs || b.fs)
 
 // 设置：没设时是空的
 let [s, j] = await call('config');
-ok(s === 200 && Array.isArray(j.config.dropboxes) && j.config.dropboxes.length === 0 && j.config.src.dropboxes === 'default', '没设：更多 Dropbox 目标是空的', j.config);
-[s, j] = await call('config', { set: { dropboxes: ['dropbox2', 'x/y:'] } });
+ok(s === 200 && Array.isArray(j.config.more) && j.config.more.length === 0 && j.config.src.more === 'default', '没设：更多 Dropbox 目标是空的', j.config);
+[s, j] = await call('config', { set: { more: ['dropbox2', 'x/y:'] } });
 ok(s === 400 && /名字:/.test(j.error) && !(await kv.get('tf:cfg')), '格式不对：400，什么都没存', j);
-[s, j] = await call('config', { set: { dropboxes: ['dropbox2:', 'nope:'] } });
+[s, j] = await call('config', { set: { more: ['dropbox2:', 'nope:'] } });
 ok(s === 400 && j.missing && j.missing.join() === 'nope:' && /添加 Dropbox/.test(j.error) && !(await kv.get('tf:cfg')), 'rclone 里没有的远端：说清楚哪个、去哪里建，不存', j);
 listFails = 1;
-[s, j] = await call('config', { set: { dropboxes: 'dropbox2:' } });
+[s, j] = await call('config', { set: { more: 'dropbox2:' } });
 ok(s >= 400 && /没核对成/.test(j.error) && !(await kv.get('tf:cfg')), '核对不了：不存', j);
 listFails = 0;
-[s, j] = await call('config', { set: { dropboxes: 'dropbox2:, dbx3:，dropbox2:' } });
-ok(s === 200 && j.saved === 1 && j.config.dropboxes.join() === 'dropbox2:,dbx3:' && j.config.src.dropboxes === 'console' && j.config.dropbox === 'dropbox:', '存好了（去重、逗号空格都认），主目标不变', j.config);
+[s, j] = await call('config', { set: { more: 'dropbox2:, dbx3:，dropbox2:' } });
+ok(s === 200 && j.saved === 1 && j.config.more.join() === 'dropbox2:,dbx3:' && j.config.src.more === 'console' && j.config.dropbox === 'dropbox:', '存好了（去重、逗号空格都认），主目标不变', j.config);
 
 // ping
 [s, j] = await call('ping');
@@ -92,8 +92,11 @@ ok(s === 200 && j.dropbox.ok === 1 && j.dropbox.free === 5e11 && j.pikpak && Arr
 ok(j.dropboxes[0].remote === 'dropbox:' && j.dropboxes[1].remote === 'dropbox2:' && j.dropboxes[1].ok === 1 && j.dropboxes[1].free === 1.9e12
    && j.dropboxes[2].remote === 'dbx3:' && j.dropboxes[2].ok === 0 && /timeout/.test(j.dropboxes[2].error), 'about：每个目标一项，一个失败不拖别的', j.dropboxes);
 // 清掉
-[s, j] = await call('config', { set: { dropboxes: '' } });
-ok(s === 200 && j.config.dropboxes.length === 0, '更多 Dropbox 目标清空', j.config);
+[s, j] = await call('config', { set: { more: '' } });
+ok(s === 200 && j.config.more.length === 0, '更多 Dropbox 目标清空', j.config);
+await call('config', { set: { more: ['dropbox2:'] } });
+[s, j] = await call('config', { reset: true });
+ok(s === 200 && j.config.more.length === 0 && j.config.src.more === 'default', 'reset 也清掉', j.config);
 [s, j] = await call('copy', { item: 'A', kind: 'dir', dst: 'dropbox2:' });
 ok(s === 400, '清掉以后 dropbox2 不能用了');
 // 没绑 KV：用变量 RC_DROPBOX_MORE

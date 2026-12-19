@@ -2325,7 +2325,7 @@
 //    · 目录收 transfers（1–16，默认 4），Checkers = min(2 × transfers, 16)；文件只设 BufferSize；sizeOnly 合进同一个 _config
 //    · ping 的 caps 多一个 'xf'（认 transfers）；老的请求添加不带 transfers 照旧 4 路
 //  915 多个 Dropbox 目标（用户要求「允许设置多个 dropbox 以提供更多空间」，只改传输链路）
-//    · 设置多一项「更多 Dropbox 目标」dropboxes（KV tf:cfg / 变量 RC_DROPBOX_MORE，「名字:」逗号隔开，最多 8 个）；
+//    · 设置多一项「更多 Dropbox 目标」more（KV tf:cfg / 变量 RC_DROPBOX_MORE，「名字:」逗号隔开，最多 8 个）；
 //      存之前用 config/listremotes 核对 rclone 里有没有，没有的回 400 missing、不存
 //    · /api/link/* 收可选的 dst（主目标或「更多」里的一个，不然 400）：建目录、copy、batch-copy、verify、batch-verify、exists 都跟着它；
 //      统计组、retry 接上、linkTuned 照旧套在 dst 上；不给 = 主目标，和 914 一样
@@ -13706,7 +13706,7 @@ const LINK_RC = new Set([
 const TF_CFG_KEY = 'tf:cfg';
 const TF_CFG_FIELDS = { host: 'VPS_HOST', alt: 'VPS_ALT', port: 'VPS_PORT', user: 'VPS_USER', pass: 'VPS_PASS', webdav: 'RC_WEBDAV',
                         pikpak: 'RC_PIKPAK', dropbox: 'RC_DROPBOX', auto: 'AUTO_DIR', tv: 'AUTO_TV_DIR',
-                        dropboxes: 'RC_DROPBOX_MORE' };          // [915] 更多 Dropbox 目标：「名字:」用逗号隔开
+                        more: 'RC_DROPBOX_MORE' };          // [915] 更多 Dropbox 目标：「名字:」用逗号隔开
 let TF_CFG = { at: 0, v: null, k: null };      // k：读的时候用的 LINK_KEY（换了口令就重读）
 const tfB64 = u8 => { let s = ''; for (const b of u8) s += String.fromCharCode(b); return btoa(s); };
 const tfUnb64 = s => Uint8Array.from(atob(String(s)), c => c.charCodeAt(0));
@@ -13759,7 +13759,7 @@ const linkCfg = env => {
     pikpak: String(pick('pikpak', 'pikpak:')),
     dropbox: String(pick('dropbox', 'dropbox:')),
     /* [915] 更多 Dropbox 目标（主目标还是 dropbox）：/api/link/* 带 dst 时可以写进这些里面的一个 */
-    dropboxes: tfRemotes(pick('dropboxes', '')),
+    dropboxes: tfRemotes(pick('more', '')),
     auto: String(pick('auto', 'auto')).replace(/^\/+|\/+$/g, ''),
     /* [910] 剧集区：auto 下面固定的一层名字（PikPak、Dropbox 两边一样），不收路径 */
     tv: linkName(pick('tv', '')) || 'ram2'
@@ -13800,12 +13800,12 @@ function tfCfgClean(set, cur) {
     else if (k === 'webdav' || k === 'pikpak' || k === 'dropbox') { if (remote(v)) out[k] = v; else bad.push(k + ' 远端要写成「名字:」，比如 ' + k + ':'); }
     else if (k === 'auto') { if (v && v.length <= 80 && !/(^|\/)\.\.(\/|$)|[:\\]/.test(v)) out.auto = v.replace(/^\/+|\/+$/g, ''); else bad.push('落点文件夹不对（不能有 .. 和冒号）'); }
     else if (k === 'tv') { const n = linkName(v); if (n) out.tv = n; else bad.push('剧集区只能是一层名字（不能有斜杠、..）'); }
-    else if (k === 'dropboxes') {
+    else if (k === 'more') {
       const a = Array.isArray(raw) ? raw.map(x => String(x || '').trim()).filter(Boolean) : v.split(/[,，\s]+/).filter(Boolean);
       const wrong = a.filter(x => !/^[A-Za-z0-9_\-]{1,40}:$/.test(x));
       if (wrong.length) bad.push('更多 Dropbox 目标要写成「名字:」，比如 dropbox2:（不对的：' + wrong.slice(0, 5).join('、') + '）');
       else if (a.length > 8) bad.push('更多 Dropbox 目标最多 8 个');
-      else out.dropboxes = tfRemotes(a).join(',');
+      else out.more = tfRemotes(a).join(',');
     }
   }
   return [out, bad];
@@ -13826,7 +13826,7 @@ async function tfCfgSave(env, set) {
 /** 回给控制台看的设置：密码只说设没设 */
 function tfCfgView(env) {
   const c = linkCfg(env);
-  return { host: c.host, alt: c.alt, port: c.port, user: c.user, pass: !!c.pass, webdav: c.webdav, pikpak: c.pikpak, dropbox: c.dropbox, dropboxes: c.dropboxes,
+  return { host: c.host, alt: c.alt, port: c.port, user: c.user, pass: !!c.pass, webdav: c.webdav, pikpak: c.pikpak, dropbox: c.dropbox, more: c.dropboxes,
            auto: c.auto, tv: c.tv, src: tfCfgSrc(env), store: !!env.CFG, ports: [...ALLOWED_PORTS] };
 }
 
@@ -14353,7 +14353,7 @@ async function linkApi(request, env, p) {
           const [clean, bad] = tfCfgClean(b.set, linkCfg(env));
           if (bad.length) return json({ error: bad.join('；') }, 400);
           /* [915] 更多 Dropbox 目标：存之前用 config/listremotes 核对 rclone 里有没有（用存之前的连接设置问） */
-          const more = clean.dropboxes ? clean.dropboxes.split(',') : [];
+          const more = clean.more ? clean.more.split(',') : [];
           if (more.length) {
             const lr = await linkRc(env, 'config/listremotes', {}, 15000);
             if (!lr.ok) return json({ error: '没核对成 rclone 里有哪些远端（' + lr.error + '），这次没存' }, lr.status || 502);

@@ -115,11 +115,11 @@ const t = head + '.' + b64u(new Uint8Array(await crypto.subtle.sign('HMAC', key,
 
 用户要求「允许设置多个 dropbox 以提供更多空间」。只改传输链路：片库、播放不动。
 
-- **设置**：传输设置多一项「更多 Dropbox 目标」（`dropboxes`），存在 `tf:cfg`，没存就读变量 `RC_DROPBOX_MORE`。主目标还是 `dropbox`。
-  - `POST /api/link/config { set: { dropboxes: ['dropbox2:', 'dropbox3:'] } }`，也收逗号隔开的字符串。每个要写成「名字:」，最多 8 个，重复的去掉。`''` 或 `[]` 是清空。
+- **设置**：传输设置多一项「更多 Dropbox 目标」（键名 `more`），存在 `tf:cfg`，没存就读变量 `RC_DROPBOX_MORE`。主目标还是 `dropbox`。
+  - `POST /api/link/config { set: { more: ['dropbox2:', 'dropbox3:'] } }`，也收逗号隔开的字符串。每个要写成「名字:」，最多 8 个，重复的去掉。`''` 或 `[]` 是清空，`reset` 也清掉。
   - 存之前用 `config/listremotes` 核对 rclone 里有没有这些远端：没有的回 400 `{ error, missing: [...] }`，不存；核对不了也不存。
   - 新的远端在面板「添加 Remote › 添加 Dropbox」里授权建好。
-  - 看设置时回 `dropboxes` 数组，`src.dropboxes` 写着从哪来。
+  - 看设置时回 `config.more` 数组，`src.more` 写着从哪来。
 - **`dst`**：每个 `/api/link/*` 都收可选的 `dst`，这一次写 / 看哪个 Dropbox。必须是主目标或「更多」里的一个，不然回 400。不给 = 主目标，老调用方完全不变。
   - 用到 Dropbox 的地方都跟着 `dst` 走：`copy`（含先建目录）、`batch-copy`（含建目录）、`verify`、`batch-verify`、`exists`。
   - 统计组、`retry: 1` 接上、`linkTuned` 的 `chunk_size=16Mi,batch_mode=sync` 都照旧套在 `dst` 上。
@@ -362,7 +362,7 @@ Worker 每次调用最多同时开 6 个连接，多出来的要排队。`vpsFet
 node transfer/tests/run.mjs
 ```
 
-rclone rc 全部模拟，不需要网络和 VPS，也不用装依赖。共八组（现在 21 + 11 + 13 + 160 + 16 + 38 + 15 + 21 项）：
+rclone rc 全部模拟，不需要网络和 VPS，也不用装依赖。共八组（现在 21 + 11 + 13 + 160 + 16 + 38 + 15 + 22 项）：
 - `link.mjs`：接口的基本功能；914 的单项复制参数（分块、缓冲、`transfers` 的上下限和默认、`SizeOnly` 合进同一个 `_config`）。
 - `retry.mjs`：52x 重试、备用入口、批量接口。
 - `verify.mjs`：逐个文件核对、补传换来源。
