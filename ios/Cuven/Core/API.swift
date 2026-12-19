@@ -126,6 +126,15 @@ final class APIClient: @unchecked Sendable {
         try await get("/api/all", timeout: 30, fresh: true)
     }
 
+    /// 片库锁定整理过以后，服务器按 Dropbox 的文件 id 认出来的挪动：旧路径 → 新路径（留 90 天）
+    func libraryMoves() async throws -> [String: String] {
+        struct Payload: Decodable { let moves: [[String]] }
+        let p: Payload = try await get("/api/lib/moves", timeout: 15)
+        var out: [String: String] = [:]
+        for m in p.moves where m.count == 2 && m[0] != m[1] { out[m[0]] = m[1] }
+        return out
+    }
+
     /// 一个文件夹里的子文件夹与视频（网页版 enterFolder）：path 是相对片库根目录的路径
     func list(path: String) async throws -> FolderListing {
         try await get("/api/list", [("path", path)], timeout: 15)
