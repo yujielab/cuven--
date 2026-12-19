@@ -3233,7 +3233,7 @@ env.DB.prepare = prepSt;
   };
   const [, vj] = await call('GET', '/version');
   /* 2.9 改了：VER 是 tj 2.9；3.0 又改成 tj 3.0（下面几条都按 vj.ver 比，部署前的 tj 2.8 缓存照旧不用） */
-  ok(vj && vj.ver === 'tj 3.3.9', 'VER 是 tj 3.3.9', vj);
+  ok(vj && vj.ver === 'tj 3.3.10', 'VER 是 tj 3.3.10', vj);
 
   /* 部署之前（tj 2.8）这一个小时里缓存下的：目录页一格一份（宽的、还新鲜）、默认参数拼好的回包。key 和 2.8 算出来的一模一样。
      影片库已经是认 ystrict 的（strict = true）= README 写的顺序：先影片库 v7.3、再 tj 2.8.1 */
@@ -4584,6 +4584,31 @@ env.DB.prepare = prepSt;
      '3.3.7：在等人机验证的补传不算「排队的单个传输」，不挡开批', { calls: W.batchCalls.slice(calls0), rows: ready.map(row) });
   env.DB.db.exec('DELETE FROM tj_req'); env.DB.db.exec('DELETE FROM tj_batch');
   W.batchJobs = []; W.copyJobs = [];
+}
+
+/* ══ 3.3.10 名字开头只剩标点（传输 919 以前「许愿吧，精灵」改出来是「，.2160p…」）、还在等待凑批：用中文名补上标题、剧集补 Sxx ══ */
+{
+  reset26(); W.caps = ['sub', 'batch']; W.copyJobs = []; W.hook = null; W.batchJobs = [];
+  await call('POST', '/admin/api/cfg', { admin: true, body: { batch: true, batchMin: 16, batchMax: 16, batchWait: 600 } });
+  await call('POST', '/admin/api/links', { admin: true, body: {} });
+  const bad = '，.2160p.DV.[Full-13][CN-HK-EN]-Cuven®.[auto-tv9701s1-r1]';
+  W.files.set('hf1', { id: 'hf1', name: bad, kind: 'drive#folder', parent_id: 'AUTO', size: '10', phase: 'PHASE_TYPE_COMPLETE', trashed: false });
+  const t0 = Date.now();
+  const id = Number(env.DB.db.prepare(`INSERT INTO tj_req (src, tmdb, season, title, users, stage, note, data, created, updated, since, next, bid, bat)
+    VALUES ('tv', 9701, 1, '许愿吧，精灵', '["alice"]', 'ready', '', ?, ?, ?, ?, 0, 0, 0)`)
+    .run(JSON.stringify({ item: bad, kind: 'dir', tag: '[auto-tv9701s1-r1]', file: 'hf1' }), t0, t0, t0).lastInsertRowid);
+  W.renames = [];
+  await tick();
+  const d = JSON.parse(env.DB.db.prepare('SELECT data FROM tj_req WHERE id = ?').get(id).data);
+  const want = '许愿吧，精灵.S01.2160p.DV.[Full-13][CN-HK-EN]-Cuven®.[auto-tv9701s1-r1]';
+  ok(W.files.get('hf1').name === want && d.item === want && d.headFix === 1 && W.renames.length === 1,
+     '3.3.10：名字开头只剩「，」、还在等待凑批 → 用中文名补上标题、剧集补 S01，PikPak 上改一次名', { item: d.item, renames: W.renames });
+  const bc = W.batchCalls.find(x => (x.items || []).some(i => i.item === want));
+  ok(!W.batchCalls.length || bc, '3.3.10：同一轮就开批的：开批用的是改好的名字', W.batchCalls);
+  env.DB.db.exec('UPDATE tj_req SET next = 0 WHERE id = ' + id);
+  await tick();
+  ok(W.renames.length === 1, '3.3.10：只改一次', W.renames);
+  env.DB.db.exec('DELETE FROM tj_req WHERE id = ' + id); W.files.delete('hf1');
 }
 
 /* ── 共用的 D1：别人的表原样不动，自己的表缺的列补上了 ── */
