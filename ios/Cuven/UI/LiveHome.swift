@@ -130,6 +130,8 @@ struct LiveLogoStage: View {
 struct LiveFlagCircle: View {
     let code: String?
     var size: CGFloat = 30
+    /// 白色面板（选国家和地区那一页）上：退回的底色、地球用深色
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         // 玻璃圈的厚度：30 点的国旗约 2.7 点，20 点的约 2 点
@@ -142,7 +144,7 @@ struct LiveFlagCircle: View {
                     .interpolation(.high)
                     .scaledToFill()
             } else {
-                Circle().fill(Color.white.opacity(0.1))
+                Circle().fill(scheme == .light ? Color.black.opacity(0.06) : Color.white.opacity(0.1))
                 if let code, code.count == 2 {
                     Text(liveFlag(code))
                         .font(.system(size: inner * 1.45))
@@ -150,7 +152,7 @@ struct LiveFlagCircle: View {
                 } else {
                     Image(systemName: "globe")
                         .font(.system(size: inner * 0.6, weight: .medium))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(scheme == .light ? Color(white: 0.25) : Color.white)
                 }
             }
         }
@@ -447,8 +449,11 @@ private struct LiveSpotCard: View {
     }
 }
 
-// MARK: - 选国家和地区（参考图：圆形国旗、名字、右边单选圈、细线分隔、右上角 ×）
+// MARK: - 选国家和地区（参考图 2026-12-19：白色面板、大标题、胶囊搜索、大行距圆形国旗、打勾、白圆钮 ×）
 
+/// 选国家和地区（第一次进直播、点顶上那颗按钮）。照用户给的参考图改（2026-12-19「参考UI以改进cuven」）：
+/// 白色面板；左对齐的大粗标题和一行灰字；细灰边的胶囊搜索框；一行一个圆形国旗 + 名字（大字、行距宽、没有分隔线），按拼音排，
+/// 在用的那一个后面打勾。右上角白色圆钮的叉；iPhone Duo 折起时叉放进侧边那一列（对着状态栏的中线，在状态栏下面，参考图就是这样）
 struct LiveRegionPicker: View {
     private let store = LiveStore.shared
     @Environment(\.dismiss) private var dismiss
@@ -456,10 +461,23 @@ struct LiveRegionPicker: View {
     @State private var chosen: String?
     @FocusState private var searchFocused: Bool
 
+    private static let ink = Color.black
+    private static let secondary = Color(white: 0.4)
+    private static let tertiary = Color(white: 0.56)
+
     /// 这台设备所在的地区（频道表里有才算）：排最前
     private var here: String? {
         guard let code = Locale.current.region?.identifier, store.regions.contains(where: { $0.key == code }) else { return nil }
         return code
+    }
+
+    /// 按中文名的拼音排（参考图那样）；同名的按代码
+    private var sorted: [LiveCount] {
+        let zh = Locale(identifier: "zh-Hans")
+        return store.regions.sorted { a, b in
+            let r = liveRegionTitle(a.key).compare(liveRegionTitle(b.key), locale: zh)
+            return r == .orderedSame ? a.key < b.key : r == .orderedAscending
+        }
     }
 
     var body: some View {
@@ -470,128 +488,161 @@ struct LiveRegionPicker: View {
             q.isEmpty || code.lowercased() == q || liveRegionTitle(code).lowercased().contains(q)
                 || (english.localizedString(forRegionCode: code)?.lowercased().contains(q) ?? false)
         }
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                Text("选择国家和地区")
-                    .font(.largeTitle.bold())
-                    .foregroundStyle(.white)
-                    .padding(.top, 64)
-                Text("直播页会优先显示所选地区的频道。你可以随时在直播页顶部更改。")
-                    .font(.subheadline)
-                    .foregroundStyle(DSInk.secondary)
-                    .padding(.top, 10)
-                searchField
-                    .padding(.top, 20)
-                    .padding(.bottom, 8)
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    if q.isEmpty {
-                        if let here {
-                            header("你所在的地区")
-                            row(here, count: count(here), selected: selected)
+        let list = sorted.filter { ($0.key != here || !q.isEmpty) && matches($0.key) }
+        GeometryReader { geo in
+            let ins = geo.safeAreaInsets
+            let column: HorizontalEdge? = DuoLayout.hasSideColumn(leading: ins.leading, trailing: ins.trailing)
+                ? (ins.trailing > ins.leading ? .trailing : .leading) : nil
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("选择国家和地区")
+                        .font(.largeTitle.bold())
+                        .foregroundStyle(Self.ink)
+                        .padding(.top, 72)
+                        .accessibilityAddTraits(.isHeader)
+                    Text("直播页会优先显示所选地区的频道。你可以随时在直播页顶部更改。")
+                        .font(.body)
+                        .foregroundStyle(Self.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, 12)
+                    searchField
+                        .padding(.top, 36)
+                        .padding(.bottom, 6)
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        if q.isEmpty {
+                            if let here { row(here, note: "你所在的地区", selected: selected) }
+                            row(LiveStore.allRegions, selected: selected)
                         }
-                        header("全部")
-                        row(LiveStore.allRegions, count: store.channels.count, selected: selected)
-                    }
-                    ForEach(store.regions.filter { ($0.key != here || !q.isEmpty) && matches($0.key) }) { r in
-                        row(r.key, count: r.count, selected: selected)
-                    }
-                    if !q.isEmpty, !store.regions.contains(where: { matches($0.key) }) {
-                        Text("没有找到「\(query.trimmingCharacters(in: .whitespaces))」")
-                            .font(.subheadline)
-                            .foregroundStyle(DSInk.tertiary)
-                            .padding(.vertical, 24)
+                        ForEach(list) { r in
+                            row(r.key, selected: selected)
+                        }
+                        if !q.isEmpty, list.isEmpty {
+                            Text("没有找到「\(query.trimmingCharacters(in: .whitespaces))」")
+                                .font(.body)
+                                .foregroundStyle(Self.tertiary)
+                                .padding(.vertical, 24)
+                        }
                     }
                 }
+                .padding(.horizontal, 20)
+                .padding(.bottom, 40)
+                .frame(maxWidth: 640, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(.horizontal, 24)
-            .padding(.bottom, 40)
+            .scrollDismissesKeyboard(.immediately)
+            .overlay { closeButton(column: column, ins: ins, sheetTop: geo.frame(in: .global).minY - ins.top) }
         }
-        .scrollDismissesKeyboard(.immediately)
-        .background(Color.black)
-        .overlay(alignment: .topTrailing) {
-            Button {
-                dismiss()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 44, height: 44)
-                    .background(Color(white: 0.16), in: Circle())
-            }
-            .buttonStyle(PressableStyle())
-            .padding(.top, 14)
-            .padding(.trailing, 16)
-            .accessibilityLabel("关闭")
+        .background(Color.white.ignoresSafeArea())
+        .environment(\.colorScheme, .light)
+    }
+
+    /// 右上角白色圆钮的叉（和「报告问题」那一页同一个样子）。iPhone Duo 折起：放进侧边那一列，中线对着状态栏（DuoRail），
+    /// 高低照系统返回钮的位置（窗口顶上安全区往下 172 点，刷视频页也这么摆），参考图里叉就在状态栏下面
+    @ViewBuilder
+    private func closeButton(column: HorizontalEdge?, ins: EdgeInsets, sheetTop: CGFloat) -> some View {
+        let button = Button {
+            dismiss()
+        } label: {
+            Image(systemName: "xmark")
+                .font(.system(size: 19, weight: .medium))
+                .foregroundStyle(Self.ink)
+                .frame(width: 48, height: 48)
+                .background(Circle().fill(Color.white))
+                .overlay(Circle().strokeBorder(Color.black.opacity(0.08), lineWidth: 1))
+                .shadow(color: Color.black.opacity(0.12), radius: 10, y: 4)
+        }
+        .buttonStyle(PressableStyle())
+        .keyboardShortcut(.cancelAction)
+        .accessibilityLabel("关闭")
+        if let column {
+            let slot = column == .trailing ? (DuoRail.shared.fromTrailing ?? ins.trailing / 2) * 2 : ins.leading
+            button
+                .frame(width: slot)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: column == .trailing ? .topTrailing : .topLeading)
+                .padding(.top, max(12, Self.windowTop + 172 - sheetTop))
+                .ignoresSafeArea()
+        } else {
+            button
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                .padding(.top, 14)
+                .padding(.trailing, 16)
         }
     }
 
+    /// 窗口顶上的安全区（不算导航栏）
+    private static var windowTop: CGFloat {
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        return scene?.keyWindow?.safeAreaInsets.top ?? 0
+    }
+
+    /// 细灰边的胶囊；点进去边变深
     private var searchField: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 10) {
             Image(systemName: "magnifyingglass")
-                .foregroundStyle(DSInk.tertiary)
+                .font(.system(size: 19, weight: .medium))
+                .foregroundStyle(Color(white: 0.2))
+                .accessibilityHidden(true)
             TextField("搜索国家或地区", text: $query)
+                .font(.body)
                 .focused($searchFocused)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .submitLabel(.search)
-                .foregroundStyle(.white)
+                .foregroundStyle(Self.ink)
             if !query.isEmpty {
                 Button {
                     query = ""
                 } label: {
-                    Image(systemName: "xmark.circle.fill").foregroundStyle(DSInk.tertiary)
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(Self.tertiary)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("清除")
             }
         }
-        .padding(.horizontal, 14)
-        .frame(minHeight: 44)
-        .background(Color(white: 0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .padding(.horizontal, 18)
+        .frame(height: 48)
+        .background(Capsule().fill(Color.white))
+        .overlay {
+            Capsule().strokeBorder(searchFocused ? Color.black.opacity(0.85) : Color(white: 0.6), lineWidth: searchFocused ? 1.5 : 1)
+        }
+        .contentShape(Capsule())
+        .onTapGesture { searchFocused = true }
+        .animation(.snappy(duration: 0.2), value: searchFocused)
     }
 
-    private func count(_ code: String) -> Int {
-        store.regions.first { $0.key == code }?.count ?? 0
-    }
-
-    private func header(_ title: String) -> some View {
-        Text(title)
-            .font(.footnote.weight(.semibold))
-            .foregroundStyle(DSInk.tertiary)
-            .padding(.top, 22)
-            .padding(.bottom, 2)
-            .accessibilityAddTraits(.isHeader)
-    }
-
-    private func row(_ code: String, count: Int, selected: String?) -> some View {
+    /// 一行：圆形国旗 + 名字（20 点）；在用的那一个后面打勾；note 是名字下面的一行小灰字（「你所在的地区」）
+    private func row(_ code: String, note: String? = nil, selected: String?) -> some View {
         let on = selected == code
+        let title = liveRegionTitle(code)
         return Button {
             pick(code)
         } label: {
             HStack(spacing: 14) {
-                LiveFlagCircle(code: code == LiveStore.allRegions ? nil : code)
+                LiveFlagCircle(code: code == LiveStore.allRegions ? nil : code, size: 36)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(liveRegionTitle(code))
-                        .font(.body.weight(on ? .semibold : .regular))
-                        .foregroundStyle(.white)
+                    Text(title)
+                        .font(.title3)
+                        .foregroundStyle(Self.ink)
                         .lineLimit(1)
-                    Text("\(count) 个频道")
-                        .font(.footnote)
-                        .foregroundStyle(DSInk.tertiary)
+                    if let note {
+                        Text(note)
+                            .font(.footnote)
+                            .foregroundStyle(Self.tertiary)
+                    }
                 }
                 Spacer(minLength: 8)
-                ZStack {
-                    Circle().strokeBorder(on ? Color.white : Color.white.opacity(0.35), lineWidth: 1.5)
-                    if on { Circle().fill(Color.white).padding(5) }
+                if on {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(Self.ink)
+                        .transition(.scale(scale: 0.6).combined(with: .opacity))
                 }
-                .frame(width: 24, height: 24)
             }
-            .padding(.vertical, 12)
+            .padding(.vertical, 17)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .overlay(alignment: .bottom) { Rectangle().fill(DSFill.hairline).frame(height: 0.5).padding(.leading, 44) }
-        .accessibilityLabel("\(liveRegionTitle(code))，\(count) 个频道")
+        .buttonStyle(LiveRegionRowStyle())
+        .accessibilityLabel(note.map { "\(title)，\($0)" } ?? title)
         .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
     }
 
@@ -599,11 +650,24 @@ struct LiveRegionPicker: View {
         Haptics.selection()
         withAnimation(.snappy) { chosen = code }
         store.setRegion(code)
-        // 让人看到圈点上了再收起
+        // 让人看到勾打上了再收起
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(260))
             dismiss()
         }
+    }
+}
+
+/// 选国家和地区那一行按下去：垫一块很淡的灰（往两边多出一点），不缩放
+private struct LiveRegionRowStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(Color.black.opacity(configuration.isPressed ? 0.05 : 0))
+                    .padding(.horizontal, -12)
+            }
+            .animation(.easeOut(duration: 0.15), value: configuration.isPressed)
     }
 }
 

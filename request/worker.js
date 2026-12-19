@@ -1,6 +1,9 @@
 /**
  * Cuven 请求添加 Worker（tj.cuven.us）v3.2
  *
+ * v3.3.5：原生接口在等人机验证时，走原生接口的补传 nativeStall（15 分钟）一个字节都没有 = 多半也被拦了：停掉，
+ *   按 3.3.4 的规矩先走一次 WebDAV（以前要等 60 分钟的看门狗，期间文件夹一部占 4 路）
+ *
  * v3.3.4：原生接口在等人机验证时，被认成「WebDAV 打不开（404）」只能走原生接口的补传先改走 WebDAV 试一次（已经传过去的按大小认）；
  *   WebDAV 也打不开（failed to open source object）再回原生接口排队。批量作业因为人机验证出错（captcha_invalid 也带
  *   「failed to open source object」）不再记成 404（线上 #92、#93 就是这样被困在原生接口上的）
@@ -356,7 +359,7 @@
  * 控制面板接口（x-admin-key: ADMIN_KEY）：/admin/api/state · cfg · pk · links · req · add · tick
  */
 
-const VER = 'tj 3.3.4';
+const VER = 'tj 3.3.5';
 const MIN = 60000, HOUR = 3600000, DAY = 86400000;
 const LIMIT = {
   userActive: 50,         // 一个用户同时进行中的请求（2.6：请求中心一次能提交 50 部）
@@ -446,6 +449,7 @@ const LIMIT = {
   tailEta: 6 * HOUR,      // 拖尾：按这会儿的速度还要这么久以上
   tailWait: 30 * MIN,     // 拖尾：连着这么久都这样才拆
   pkProbeGap: 30 * MIN,   // PikPak 要人机验证：上一次被拦以后这么久内，走原生接口的补传都不开
+  nativeStall: 15 * MIN,  // 3.3.5：PikPak 要人机验证时，走原生接口的补传这么久一个字节都没有就停掉
   /* 3.2 多个 Dropbox */
   spaceEvery: 10 * MIN,   // 多久问一次各 Dropbox 剩多少（/api/link/about）
   spaceMargin: 20 * 1073741824,   // 挑目标时多留这么多（另外再乘 1.1）
@@ -2196,6 +2200,16 @@ async function stCopy(c, r){
   }
   if (!s.finished){
     if (s.bytes > (r.d.cb || 0)){ r.d.cb = s.bytes; r.d.cbAt = t; }
+    /* 3.3.5：原生接口在等人机验证，这一部走原生接口 15 分钟一个字节都没有 = 多半也被拦了：停掉，下一轮按 3.3.4 先走一次 WebDAV */
+    if (r.d.fromPk && !(r.d.cb > 0) && t - (r.d.cstart || t) > LIMIT.nativeStall){
+      if (c.memo.pkv === undefined) c.memo.pkv = await kvGet(c.env, 'pk:verify').catch(() => null);
+      if (c.memo.pkv && c.memo.pkv.at){
+        await stopJob(c, r.d.job);
+        r.d.job = 0;
+        await clog(c, r.id, '原生接口在等人机验证，这一部 ' + Math.round((t - r.d.cstart) / MIN) + ' 分钟一个字节都没有：停掉' + (r.d.webTried ? '，等原生接口' : '，先改走 WebDAV 试一次'));
+        r.next = t + MIN; return;
+      }
+    }
     /* 看门狗：一直没有新字节 = 卡住了，停掉重开（copy 跳过已经传完的） */
     if (t - (r.d.cbAt || r.d.cstart || t) > LIMIT.copyStall){
       await stopJob(c, r.d.job);
