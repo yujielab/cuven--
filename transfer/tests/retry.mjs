@@ -23,7 +23,7 @@ globalThis.fetch = async (url, init) => {
   }
   return new Response('{"error":"nope"}', { status: 404 });
 };
-const env = { LINK_KEY: 'k', VPS_PASS: 'pw' };
+const env = { LINK_KEY: 'k', VPS_PASS: 'pw', LINK_MIN_MB: '0' };
 const call = async (p, b, e = env) => {
   const r = await worker.fetch(new Request('https://transfer.cuven.us/api/link/' + p, { method: 'POST', headers: { 'x-cuven-link': 'k' }, body: JSON.stringify(b || {}) }), e);
   return [r.status, await r.json()];

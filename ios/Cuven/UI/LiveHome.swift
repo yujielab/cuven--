@@ -123,28 +123,48 @@ struct LiveLogoStage: View {
 
 // MARK: - 小零件
 
-/// 圆形国旗（参考图那种圆的）：国旗表情放大、裁成圆；「所有国家和地区」是地球
+/// 圆形国旗：circle-flags（HatScripts，MIT，许可见 Resources/Flags/circle-flags-LICENSE.md；用户要求 2026-12-19
+/// 「直播国家图标资源使用 circle-flags」）。265 面两字母国家和地区预先渲染成 96 × 96 的 PNG（flag-xx@3x.png），不走网络；
+/// 没有那一面的（少见的代码）退回国旗表情放大、裁成圆；「所有国家和地区」是地球。
+/// 外面包一圈圆形液态玻璃（用户要求「记得用圆形液态玻璃包裹」）：国旗往里收一点，四周露出一圈玻璃
 struct LiveFlagCircle: View {
     let code: String?
     var size: CGFloat = 30
 
     var body: some View {
+        // 玻璃圈的厚度：30 点的国旗约 2.7 点，20 点的约 2 点
+        let ring = max(2, (size * 0.09).rounded(.toNearestOrAwayFromZero))
+        let inner = size - ring * 2
         ZStack {
-            Circle().fill(Color.white.opacity(0.1))
-            if let code, code.count == 2 {
-                Text(liveFlag(code))
-                    .font(.system(size: size * 1.45))
-                    .fixedSize()
+            if let code, code.count == 2, let img = Self.image(code) {
+                Image(uiImage: img)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFill()
             } else {
-                Image(systemName: "globe")
-                    .font(.system(size: size * 0.6, weight: .medium))
-                    .foregroundStyle(.white)
+                Circle().fill(Color.white.opacity(0.1))
+                if let code, code.count == 2 {
+                    Text(liveFlag(code))
+                        .font(.system(size: inner * 1.45))
+                        .fixedSize()
+                } else {
+                    Image(systemName: "globe")
+                        .font(.system(size: inner * 0.6, weight: .medium))
+                        .foregroundStyle(.white)
+                }
             }
         }
-        .frame(width: size, height: size)
+        .frame(width: inner, height: inner)
         .clipShape(Circle())
-        .overlay(Circle().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.5))
+        .padding(ring)
+        .glassEffect(.regular, in: Circle())
+        .frame(width: size, height: size)
         .accessibilityHidden(true)
+    }
+
+    /// circle-flags 里的那一面（文件名是小写代码；英国 UK / GB 两个都有）
+    static func image(_ code: String) -> UIImage? {
+        UIImage(named: "flag-" + code.lowercased())
     }
 }
 
@@ -650,7 +670,7 @@ struct LiveHomeView: View {
                 } label: {
                     HStack(spacing: 6) {
                         if let r = store.region, r != LiveStore.allRegions {
-                            Text(liveFlag(r))
+                            LiveFlagCircle(code: r, size: 20)
                         } else {
                             Image(systemName: "globe")
                         }

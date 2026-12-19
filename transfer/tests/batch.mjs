@@ -61,7 +61,13 @@ function globRe(rule, ic) {
   catch (e) { return /(?!)/; }                                     // 规则本身不成立：什么都不匹配
 }
 const keep = (filter) => {
-  if (NOFILTER || !filter || !Array.isArray(filter.IncludeRule) || !filter.IncludeRule.length) return () => true;
+  if (NOFILTER || !filter) return () => true;
+  if (Array.isArray(filter.FilterRule) && filter.FilterRule.length) {
+    // 918：有顺序的 FilterRule，「+ 」包含、「- 」排除，第一条匹配的说了算；都不匹配就包含（和真的 rclone 一样）
+    const rs = filter.FilterRule.map(r => ({ inc: r[0] === '+', re: globRe(r.slice(2), !!filter.IgnoreCase) }));
+    return rel => { for (const r of rs) if (r.re.test(rel)) return r.inc; return true; };
+  }
+  if (!Array.isArray(filter.IncludeRule) || !filter.IncludeRule.length) return () => true;
   const rs = filter.IncludeRule.map(r => globRe(r, !!filter.IgnoreCase));
   return rel => rs.some(r => r.test(rel));
 };
@@ -173,7 +179,7 @@ async function rc(p, b, id) {
     return rcErr('unknown', 404);
 }
 
-let env = { LINK_KEY: 'k', VPS_PASS: 'pw' };
+let env = { LINK_KEY: 'k', VPS_PASS: 'pw', LINK_MIN_MB: '0' };
 const call = async (p, b, e = env) => {
   const r = await worker.fetch(new Request('https://transfer.cuven.us/api/link/' + p, { method: 'POST', headers: { 'x-cuven-link': 'k' }, body: JSON.stringify(b || {}) }), e);
   return [r.status, await r.json()];
@@ -203,7 +209,7 @@ world();
 /* ping：caps + 剧集区名字 */
 reset();
 let [s, j] = await call('ping');
-ok(s === 200 && same(j.caps, ['sub', 'batch', 'xf', 'dst', 'drop']) && j.tv === 'ram2' && /917/.test(j.core), 'ping 回 caps 和剧集区', j);
+ok(s === 200 && same(j.caps, ['sub', 'batch', 'xf', 'dst', 'drop']) && j.tv === 'ram2' && /918/.test(j.core), 'ping 回 caps 和剧集区', j);
 
 /* ══ batch-copy ══ */
 const BATCH = [
@@ -220,7 +226,10 @@ ok(sc && same(sc[1]._config, { Transfers: 16, Checkers: 16, BufferSize: '8Mi', C
 ok(sc && sc[1]._group === 'tjb/b7-1' && j.group === 'tjb/b7-1', '统计组 tjb/<key>（幂等用）', sc && sc[1]._group);
 const RULES = ['/' + MOVIE.replace(/\[/g, '\\[').replace(/\]/g, '\\]'), '/Odd \\*Name\\? \\{x\\}.mkv',
   '/ram2/Worst.Ex.Ever.S02.2160p.\\[Full-4\\]\\[CN-HK-EN\\]-Cuven®.\\[auto-tv1-r2\\]/**', '/ram2/show.s01.\\[auto-tv2-r3\\]/**'];
-ok(sc && same(sc[1]._filter, { IncludeRule: RULES, IgnoreCase: true }), '过滤规则：一项一条，* ? [ ] { } 全转义，IgnoreCase', sc && sc[1]._filter);
+const JUNK = ['- *.{txt,url,htm,html,mht,lnk,exe,bat,cmd,scr,reg,vbs,jar,apk,torrent,log}',
+  '- *{www.,http,下载,访问,訪問,更多,广告,廣告,扫码,掃碼,微信,公众号,公眾號,剧集网,电影天堂,最新地址,最新网址}*.{png,jpg,jpeg,gif,webp,bmp}'];
+ok(sc && same(sc[1]._filter, { FilterRule: JUNK.concat(RULES.map(r => '+ ' + r), ['- **']), IgnoreCase: true }),
+   '过滤规则：广告 / 杂项先排除，再一项一条（* ? [ ] { } 全转义），最后排除别的，IgnoreCase', sc && sc[1]._filter);
 const WANT = [MOVIE, ODD, 'ram2/' + TV1 + '/E01.mkv', 'ram2/' + TV1 + '/E02.mkv', 'ram2/' + TV1 + '/Subs/Café.srt', 'ram2/' + TV1 + '/desktop.ini', 'ram2/' + TV2 + '/S01E01.mkv'];
 ok(COPIED && same(COPIED.slice().sort(), WANT.slice().sort()), '按这套规则 rclone 只搬这一批（别人的片、.part、别的剧、老位置的同名文件夹都不碰）', COPIED);
 ok(!globRe('/ram2/' + TV1 + '/**', true).test('ram2/' + TV1 + '/E01.mkv'), '（对照）不转义的话 [Full-4] 成了字符类，一个文件都匹配不到');
@@ -324,7 +333,7 @@ ok(s === 400, '名字里有 ..：400', j);
 [s, j] = await call('batch-copy', { key: 'a/b', items: [{ item: MOVIE }] });
 ok(s === 400 && n('sync/copy') === 0 && n('operations/list') === 0, 'key 不对：400', j);
 [s, j] = await call('batch-copy', { key: 'dup', items: [{ item: MOVIE }, { item: MOVIE.toUpperCase() }] });
-ok(s === 200 && find('sync/copy')[1]._filter.IncludeRule.length === 1, '同一项给两次（大小写不同）：去重', find('sync/copy'));
+ok(s === 200 && find('sync/copy')[1]._filter.FilterRule.filter(r => r[0] === '+').length === 1, '同一项给两次（大小写不同）：去重', find('sync/copy'));
 
 /* ══ batch-copy 幂等（审查后 ①③④）：真 rclone 每个调用都占作业号，job/list 只有 jobids ══ */
 /* 两轮之间请求添加照常干活：ping、问几个作业（每个一次 job/status）…… n 次请求，回 rclone 一共收到几个调用 */
@@ -508,8 +517,8 @@ ok(s === 200 && find('operations/list', b => b.fs === 'pikpak:auto/ram2/' + TV2)
 reset();
 [s, j] = await call('copy', { item: TV1, kind: 'dir', sub: 'RAM2' });
 let cp = find('sync/copy');
-ok(s === 200 && cp[1].srcFs === 'webdav:auto/ram2/' + TV1 && cp[1].dstFs === 'dropbox,chunk_size=16Mi,batch_mode=sync:auto/ram2/' + TV1 && cp[1]._config.Transfers === 4 && !cp[1]._filter
-   && find('operations/mkdir', b => b.remote === 'auto/ram2'), '单项复制剧集：auto/ram2/<item>（sub 不分大小写），不带 _filter', cp);
+ok(s === 200 && cp[1].srcFs === 'webdav:auto/ram2/' + TV1 && cp[1].dstFs === 'dropbox,chunk_size=16Mi,batch_mode=sync:auto/ram2/' + TV1 && cp[1]._config.Transfers === 4 && cp[1]._filter && cp[1]._filter.FilterRule.every(r => r[0] === '-')
+   && find('operations/mkdir', b => b.remote === 'auto/ram2'), '单项复制剧集：auto/ram2/<item>（sub 不分大小写），只带排除广告 / 杂项的 _filter', cp);
 reset();
 [s, j] = await call('copy', { item: 'x.mkv', kind: 'file', sub: 'ram2' });
 cp = find('operations/copyfile');
@@ -938,8 +947,27 @@ ok(s === 503 && n('sync/copy') === 0 && n('job/status') <= 12 && !find('core/sta
 RUNNING_IDS = false; FLAP = new Set();
 globalThis.fetch = plain911;
 
+/* [918] 拦截阀门（25 MB 以下的就是广告，字幕除外）+ 广告图：都不传 */
+{
+  reset(); world();
+  const T3 = 'Ad.Test.S01.[auto-tv9-r9]', big = 40 * 1048576;
+  for (const r of ['webdav', 'pikpak']) {
+    put(r, 'auto/ram2/' + T3 + '/S01E01.mkv', big);
+    put(r, 'auto/ram2/' + T3 + '/S01E01.chs.srt', 50 * 1024);
+    put(r, 'auto/ram2/' + T3 + '/更多电视剧集下载请访问 高清剧集网官网（www.BPHDTV.com）.png', 200 * 1024);
+    put(r, 'auto/ram2/' + T3 + '/广告.mp4', 8 * 1048576);
+    put(r, 'auto/ram2/' + T3 + '/poster.jpg', 30 * 1048576);
+  }
+  const [s9] = await call('batch-copy', { key: 'gate-1', items: [{ item: T3, kind: 'dir', sub: 'ram2' }] }, { ...env, LINK_MIN_MB: '25' });
+  const sc9 = find('sync/copy'), fr = (sc9 && sc9[1]._filter && sc9[1]._filter.FilterRule) || [];
+  ok(s9 === 200 && fr[0] && fr[0].startsWith('- /') && fr.some(r => r.includes('广告.mp4')) && !fr.some(r => r.includes('.srt')),
+     '[918] 25 MB 以下的（字幕除外）逐个排除，排在最前面', fr);
+  ok(COPIED && same(COPIED.slice().sort(), ['ram2/' + T3 + '/S01E01.mkv', 'ram2/' + T3 + '/S01E01.chs.srt', 'ram2/' + T3 + '/poster.jpg'].sort()),
+     '[918] 只传正片、字幕和大于门槛的海报：广告图、25 MB 以下的小视频不传', COPIED);
+}
+
 const v = await worker.fetch(new Request('https://transfer.cuven.us/version'), env);
-ok(/917/.test(await v.text()), '版本号 917');
+ok(/918/.test(await v.text()), '版本号 918');
 
 console.log(`\n传输 Worker 910 批量 + 911 加固：${pass} 项通过，${fail} 项失败`);
 process.exit(fail ? 1 : 0);

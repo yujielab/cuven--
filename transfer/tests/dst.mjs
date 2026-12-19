@@ -34,7 +34,7 @@ globalThis.fetch = async (url, init) => {
 };
 class KV { constructor() { this.m = new Map(); } async get(k) { return this.m.has(k) ? this.m.get(k) : null; } async put(k, v) { this.m.set(k, String(v)); } async delete(k) { this.m.delete(k); } }
 const kv = new KV();
-const env = { LINK_KEY: 'k', VPS_PASS: 'pw', CFG: kv };
+const env = { LINK_KEY: 'k', VPS_PASS: 'pw', LINK_MIN_MB: '0', CFG: kv };
 const call = async (p, b, e = env) => {
   const r = await worker.fetch(new Request('https://transfer.cuven.us/api/link/' + p, { method: 'POST', headers: { 'x-cuven-link': 'k' }, body: JSON.stringify(b || {}) }), e);
   return [r.status, await r.json()];
@@ -103,7 +103,7 @@ ok(s === 200 && j.config.more.length === 0 && j.config.src.more === 'default', '
 [s, j] = await call('copy', { item: 'A', kind: 'dir', dst: 'dropbox3:' });
 ok(s === 400, '清掉以后 dropbox3 不能用了');
 // 没绑 KV：用变量 RC_DROPBOX_MORE
-const bare = { LINK_KEY: 'k', VPS_PASS: 'pw', RC_DROPBOX_MORE: 'dropbox3:' };
+const bare = { LINK_KEY: 'k', VPS_PASS: 'pw', LINK_MIN_MB: '0', RC_DROPBOX_MORE: 'dropbox3:' };
 [s, j] = await call('ping', {}, bare);
 ok(j.dsts.join() === 'dropbox:,dropbox3:', '变量 RC_DROPBOX_MORE 也认', j);
 
@@ -117,17 +117,17 @@ ok(s === 400 && /锁定/.test(j.error), '大小写、少冒号也认得出来', 
 ok(s === 400 && /锁定/.test(j.error) && !(await kv.get('tf:cfg')), '主目标填 dropbox2：400', j);
 [s, j] = await call('config', { set: { pikpak: 'DROPBOX2:' } });
 ok(s === 400 && /锁定/.test(j.error), 'pikpak 填 dropbox2：400', j);
-const lockedEnv = { LINK_KEY: 'k', VPS_PASS: 'pw', RC_DROPBOX_MORE: 'dropbox2:,dropbox3:' };
+const lockedEnv = { LINK_KEY: 'k', VPS_PASS: 'pw', LINK_MIN_MB: '0', RC_DROPBOX_MORE: 'dropbox2:,dropbox3:' };
 [s, j] = await call('ping', {}, lockedEnv);
 ok(j.dsts.join() === 'dropbox:,dropbox3:', '变量里写了 dropbox2：不认', j);
 [s, j] = await call('copy', { item: 'A', kind: 'dir', dst: 'dropbox2:' }, lockedEnv);
 ok(s === 400 && /dst 不对/.test(j.error), 'dst 用 dropbox2：400', j);
 calls.length = 0;
-[s, j] = await call('pikpak-auth', { user: 'u@x.com', pass: 'p' }, { LINK_KEY: 'k', VPS_PASS: 'pw', RC_PIKPAK: 'dropbox2:' });
+[s, j] = await call('pikpak-auth', { user: 'u@x.com', pass: 'p' }, { LINK_KEY: 'k', VPS_PASS: 'pw', LINK_MIN_MB: '0', RC_PIKPAK: 'dropbox2:' });
 ok(s >= 400 && !calls.some(([p]) => p === 'config/create'), 'pikpak-auth 不会去重建 dropbox2', [s, j]);
 
 // [917] drop：删某个 Dropbox 上的一项（只删带追踪码的；已经没了算删掉了）
-const lk = { LINK_KEY: 'k', VPS_PASS: 'pw', RC_DROPBOX_MORE: 'dropbox3:' };
+const lk = { LINK_KEY: 'k', VPS_PASS: 'pw', LINK_MIN_MB: '0', RC_DROPBOX_MORE: 'dropbox3:' };
 calls.length = 0;
 [s, j] = await call('drop', { item: 'Show.S01.[auto-tv12s1-r7]', kind: 'dir', sub: 'ram2', dst: 'dropbox3:' }, lk);
 ok(s === 200 && j.ok === 1 && calls.some(([p, b]) => p === 'operations/purge' && b.fs === 'dropbox3:auto/ram2/Show.S01.[auto-tv12s1-r7]' && b.remote === ''), 'drop 文件夹：在 dst 那个 Dropbox 上 purge 那一项', [j, calls]);

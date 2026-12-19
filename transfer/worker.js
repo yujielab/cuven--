@@ -2413,7 +2413,7 @@ function isBlockedHost(host) {
 /* 版本标识单一来源。核心名与编号分开存，是因为编号每次都动、名字不动；
    拼好的 VER 同时供 /version、关于卡、window.Cuven 三处消费，不会走散。 */
 const CORE  = 'Cuven Bangkok';
-const BUILD = '917 / (S)';
+const BUILD = '918 / (S)';
 const VER   = CORE + ' ' + BUILD;
 
 export default {
@@ -10933,9 +10933,17 @@ const HTML = `
     '更多', '关注', '關注', '免费观看', '免費觀看', '影视大全', '点击', '點擊', '访问', '訪問',
     '说明', '說明', '必看', '入口', '接头', '接頭', 'telegram', 't.me', 'readme', 'read me',
     'check me', 'downloaded from', 'visit', 'http'];
+  /* [918] 图片：名字里带网址、广告词的是广告（和 Worker 里的 rnJunk 一个口径），别的图片当刮削图留着 */
+  const RN_IMG = /\\.(jpg|jpeg|png|webp|bmp|gif)$/i;
   function rnJunk(name) {
     const n = String(name || '');
     if (!n || RN_VID.test(n) || RN_PART.test(n)) return false;   // 视频与半成品：永不触碰
+    if (RN_IMG.test(n)) {
+      if (RN_AD.test(n)) return true;
+      const lw = n.toLowerCase();
+      for (let i = 0; i < RN_ADW.length; i++) if (lw.indexOf(RN_ADW[i]) >= 0) return true;
+      return false;
+    }
     if (RN_KEEP.test(n)) return false;                           // 配套：刮削器要用
     if (RN_TRASH.test(n)) return true;
     if (RN_AD.test(n)) return true;
@@ -14163,8 +14171,8 @@ async function linkFiles(env, fs, filter, ms) {
 const LINK_SKIP = /^(desktop\.ini|thumbs\.db|\.ds_store|icon\r|\.dropbox|\.dropbox\.attr)$/i;
 const LINK_TEMP = /\.(part|!qb|aria2|td|td\.cfg|bc!|!ut|crdownload)$/i;
 const linkKey = p => String(p || '').normalize('NFC').toLowerCase();
-function linkCompare(src, dst) {
-  const skip = f => LINK_SKIP.test(f.name) || LINK_TEMP.test(f.name);
+function linkCompare(src, dst, min) {
+  const skip = f => LINK_SKIP.test(f.name) || LINK_TEMP.test(f.name) || rnJunk(f.name) || linkTiny(f, min || 0);   // [918] 广告 / 杂项、25 MB 以下的不算
   const S = new Map(), D = new Map();
   src.forEach(f => { if (!skip(f)) S.set(linkKey(f.path), f); });
   dst.forEach(f => { if (!skip(f)) D.set(linkKey(f.path), f); });
@@ -14212,7 +14220,25 @@ const LINK_ORG_MAX = 40;
 const LINK_LAUNCH_BY = 40000;
 const linkGlob = s => String(s).replace(/[*?\[\]{}\\]/g, '\\$&');
 const linkRule = it => '/' + (it.sub ? linkGlob(it.sub) + '/' : '') + linkGlob(it.item) + (it.kind === 'dir' ? '/**' : '');
-const linkFilter = items => ({ IncludeRule: items.map(linkRule), IgnoreCase: true });
+/* [918] 不传的广告 / 杂项文件（2026-12-19：PikPak 那头删不掉的时候——风控拦了原生接口——整理会留下它们，以前照样传过去、还占着传输的路数）。
+   只挑 rnJunk 一定判成垃圾的（这里不传的，核对时 linkCompare 也一定跳过，不会因为「Dropbox 上缺文件」一直补传）：
+   文本 / 链接 / 程序这类，和名字里带网址、广告词的图片。视频、字幕、nfo、正常的海报照传 */
+const LINK_JUNK = ['*.{txt,url,htm,html,mht,lnk,exe,bat,cmd,scr,reg,vbs,jar,apk,torrent,log}',
+  '*{www.,http,下载,访问,訪問,更多,广告,廣告,扫码,掃碼,微信,公众号,公眾號,剧集网,电影天堂,最新地址,最新网址}*.{png,jpg,jpeg,gif,webp,bmp}'];
+const linkFilter = items => ({ FilterRule: LINK_JUNK.map(g => '- ' + g).concat(items.map(it => '+ ' + linkRule(it)), ['- **']), IgnoreCase: true });
+/** 单项传一个文件夹：只排除广告 / 杂项，别的照传（tiny：小文件逐个排除的规则，见下） */
+const linkJunkFilter = (tiny) => ({ FilterRule: (tiny || []).concat(LINK_JUNK.map(g => '- ' + g)), IgnoreCase: true });
+/* [918] 拦截阀门：25 MB 以下的就是广告（图片、小视频、文本都在这个量级），不传；字幕照传（字幕都很小，不是广告）。
+   用户要求 2026-12-19「在传输添加简单拦截阀门 25≤mb 的内容就是广告直接过滤」。
+   rclone 的 MinSize 会连字幕一起挡掉，所以先列一次来源、把小文件逐个写成排除规则；核对时同样不算（不然会当成「Dropbox 上缺文件」一直补传）。
+   环境变量 LINK_MIN_MB 改门槛（MB；0 = 关掉） */
+const LINK_SUB = /\.(srt|ass|ssa|vtt|sub|idx|sup|smi|lrc)$/i;
+const linkMin = env => {
+  const raw = env && env.LINK_MIN_MB, v = Number(raw);
+  return (raw != null && raw !== '' && Number.isFinite(v) && v >= 0 ? v : 25) * 1048576;
+};
+const linkTiny = (f, min) => min > 0 && f.size >= 0 && f.size <= min && !LINK_SUB.test(f.name);
+const linkTinyRules = (list, min) => (list || []).filter(f => linkTiny(f, min)).map(f => '- /' + linkGlob(f.path));
 
 /** 批量接口的 items：一个不对整批 400（带 index）；同一个 key 去重 */
 function linkItems(list, max, c) {
@@ -14690,6 +14716,9 @@ async function linkApi(request, env, p) {
       if (b.sizeOnly) cfg.SizeOnly = true;
       const body = { srcFs: at(src), dstFs: at(linkTuned(c.dropbox, 'chunk_size=16Mi,batch_mode=sync')),
                      _async: true, _config: cfg, _filter: filter };
+      /* [918] 25 MB 以下的（字幕除外）逐个排除：探针刚用同一套过滤列过来源，就按它列出来的 */
+      const tiny = linkTinyRules(L.list, linkMin(env));
+      if (tiny.length) body._filter = Object.assign({}, filter, { FilterRule: tiny.concat(filter.FilterRule) });
       if (S.group) body._group = S.group;
       const r = await linkRc(env, 'sync/copy', body, 15000);
       if (!r.ok) return fail(r);
@@ -14712,7 +14741,7 @@ async function linkApi(request, env, p) {
       const S = linkSplit(A.list, v.items, c).idx, D = linkSplit(B.e ? [] : B.list, v.items, c).idx;
       const results = {};
       v.items.forEach(it => {
-        const cmp = linkCompare(S.get(linkKey(it.key)).list, D.get(linkKey(it.key)).list);
+        const cmp = linkCompare(S.get(linkKey(it.key)).list, D.get(linkKey(it.key)).list, linkMin(env));
         results[it.key] = Object.assign(cmp, { ok: cmp.ok ? 1 : 0 }, cmp.src.count ? {} : { nosrc: 1 });
       });
       return json({ via: srcRemote, results: results });
@@ -14786,9 +14815,14 @@ async function linkApi(request, env, p) {
         group = s.group;
       }
       await mk;
+      /* [918] 文件夹：先列一次来源，25 MB 以下的（字幕除外）逐个排除；列不出来（10 秒）就只按名字排除广告 / 杂项 */
+      let tiny = [];
+      if (kind === 'dir' && linkMin(env) > 0 && Date.now() - t0 < 16000) {
+        tiny = await linkFiles(env, at(srcRemote, item, sub), null, 10000).then(list => linkTinyRules(list, linkMin(env)), () => []);
+      }
       if (Date.now() - t0 > 28000) return json({ error: 'VPS 太慢，这一轮没开传输（下一轮再来）', retry: 1 }, 503);
       const r = kind === 'dir'
-        ? await linkRc(env, 'sync/copy', Object.assign({ srcFs: at(srcRemote, item, sub), dstFs: at(dst, item, sub), _async: true, _group: group }, extra), 30000)
+        ? await linkRc(env, 'sync/copy', Object.assign({ srcFs: at(srcRemote, item, sub), dstFs: at(dst, item, sub), _async: true, _group: group, _filter: linkJunkFilter(tiny) }, extra), 30000)
         : await linkRc(env, 'operations/copyfile', Object.assign({ srcFs: at(srcRemote, '', sub), srcRemote: item, dstFs: at(dst, '', sub), dstRemote: item, _async: true, _group: group }, extra), 30000);
       return r.ok ? json(Object.assign({ jobid: (r.data || {}).jobid, from: from }, kind === 'dir' ? { transfers: xf } : {})) : fail(r);
     }
@@ -14804,7 +14838,7 @@ async function linkApi(request, env, p) {
         const [A, B] = await Promise.all([side(at(srcRemote, item, sub)), side(at(c.dropbox, item, sub))]);
         if (A.e) return json({ error: '核对时列 PikPak 那边失败：' + A.e.message, side: 'src' }, A.e.notFound ? 422 : 502);
         if (B.e && !B.e.notFound) return json({ error: '核对时列 Dropbox 那边失败：' + B.e.message, side: 'dst' }, 502);
-        const cmp = linkCompare(A.list, B.e ? [] : B.list);       // Dropbox 那边还没有这个文件夹 = 全缺
+        const cmp = linkCompare(A.list, B.e ? [] : B.list, linkMin(env));       // Dropbox 那边还没有这个文件夹 = 全缺
         return json(Object.assign({ via: srcRemote }, cmp, { ok: cmp.ok ? 1 : 0 }));
       }
       const stat = async (remote) => {
@@ -15290,9 +15324,19 @@ const RN_ADW = ['最新地址', '最新网址', '最新網址', '发布页', '�
   '更多', '关注', '關注', '免费观看', '免費觀看', '影视大全', '点击', '點擊', '访问', '訪問',
   '说明', '說明', '必看', '入口', '接头', '接頭', 'telegram', 't.me', 'readme', 'read me',
   'check me', 'downloaded from', 'visit', 'http'];
+/* [918] 图片：海报、背景这类刮削图留着；名字里带网址、广告词的（「更多电视剧集下载请访问 高清剧集网官网（www.xx.com）.png」）是广告，删
+   （2026-12-19 用户截图：这类广告图以前被 RN_KEEP 当成海报留下，跟着整季传到了 Dropbox）。字幕、nfo 照旧一律留着 */
+const RN_IMG = /\.(jpg|jpeg|png|webp|bmp|gif)$/i;
+function rnAdName(n) {
+  if (RN_AD.test(n)) return true;
+  const low = n.toLowerCase();
+  for (let i = 0; i < RN_ADW.length; i++) if (low.indexOf(RN_ADW[i]) >= 0) return true;
+  return false;
+}
 function rnJunk(name) {
   const n = String(name || '');
   if (!n || RN_VID.test(n) || RN_PART.test(n)) return false;   // 视频与半成品：永不触碰
+  if (RN_IMG.test(n)) return rnAdName(n);                       // 图片：带广告词 / 网址的才删
   if (RN_KEEP.test(n)) return false;                           // 配套：刮削器要用
   if (RN_TRASH.test(n)) return true;
   if (RN_AD.test(n)) return true;
