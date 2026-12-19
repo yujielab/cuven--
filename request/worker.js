@@ -1,6 +1,15 @@
 /**
  * Cuven 请求添加 Worker（tj.cuven.us）v3.2
  *
+ * v3.3.11（用户：「又提示人机验证了检查」）。配传输 920（/api/link/pikpak-probe）
+ *   · 「要人机验证」的记号以前只有走原生接口的补传传成功一次才清；被拦过的都改走了 WebDAV，没有要走原生的就一直挂着，
+ *     控制台一直提示（线上 12-19：15:41 以后原生接口早就恢复了，16:40 还在提示）。现在被拦（或上一次探）过去 30 分钟、
+ *     没有走原生接口的在传，就自己探一次原生接口（从一部还在 PikPak 上的里挑最小的文件读最多 2 MB 到内存）：
+ *     读到了 = 恢复了，清掉（控制台跟着收）；还拦着 = 再等 30 分钟。记号多记 since（连着被拦了多久，控制台按它决定要不要叫你）
+ *   · PikPak 给文件限速（同一个文件反复下过以后：WebDAV 0.1 MB/s、原生 0.3 MB/s；别的文件照样 10 MB/s 以上。线上三部
+ *     30–78 GB 的 REMUX 照这样要传 3–9 天）：单个传输开了 30 分钟，平均和这会儿都不到 0.5 MB/s、还要 12 小时以上 →
+ *     停掉，歇 4 → 8 → 16 → 24 小时再传，换另一个来源（原生接口 ↔ WebDAV）；不算出错，歇着不占路数、不挡开批
+ *
  * v3.3.10：名字开头只剩标点的（传输 919 以前，只有中文名、中文名带全角逗号的「许愿吧，精灵…」改出来是「，.2160p.DV…」），
  *   还在等待凑批（没开传）的：用请求的中文名补上标题、剧集补上 Sxx，在 PikPak 上改一次名
  *
@@ -374,7 +383,7 @@
  * 控制面板接口（x-admin-key: ADMIN_KEY）：/admin/api/state · cfg · pk · links · req · add · tick
  */
 
-const VER = 'tj 3.3.10';
+const VER = 'tj 3.3.11';
 const MIN = 60000, HOUR = 3600000, DAY = 86400000;
 const LIMIT = {
   userActive: 50,         // 一个用户同时进行中的请求（2.6：请求中心一次能提交 50 部）
@@ -465,6 +474,13 @@ const LIMIT = {
   tailWait: 30 * MIN,     // 拖尾：连着这么久都这样才拆
   pkProbeGap: 30 * MIN,   // PikPak 要人机验证：上一次被拦以后这么久内，走原生接口的补传都不开
   nativeStall: 15 * MIN,  // 3.3.5：PikPak 要人机验证时，走原生接口的补传这么久一个字节都没有就停掉
+  /* 3.3.11 PikPak 给文件限速：单个传输开了 crawlFor，平均和这会儿都不到 crawlSpeed（字节 / 秒）、照这样还要 crawlEta 以上
+     → 停掉，歇 crawlRest（翻倍，最多 crawlRestMax）再换另一个来源传 */
+  crawlFor: 30 * MIN,
+  crawlSpeed: 512 * 1024,
+  crawlEta: 12 * HOUR,
+  crawlRest: 4 * HOUR,
+  crawlRestMax: 24 * HOUR,
   /* 3.2 多个 Dropbox */
   spaceEvery: 10 * MIN,   // 多久问一次各 Dropbox 剩多少（/api/link/about）
   spaceMargin: 20 * 1073741824,   // 挑目标时多留这么多（另外再乘 1.1）
@@ -860,7 +876,7 @@ function capsOf(cfg, v, st){
   const caps = v.caps || [];
   const mismatch = !!(want && caps.includes('sub') && v.tv && v.tv !== want);
   const tfSub = want && caps.includes('sub') && !mismatch ? want : '';
-  return { known: true, batch: caps.includes('batch') && !(v.nofilter > now()), xf: caps.includes('xf'), dst: caps.includes('dst'), dsts: caps.includes('dst') && Array.isArray(v.dsts) ? v.dsts : [], sub: tfSub && sv.stOk ? tfSub : '', tfSub,
+  return { known: true, batch: caps.includes('batch') && !(v.nofilter > now()), xf: caps.includes('xf'), dst: caps.includes('dst'), probe: caps.includes('probe'), dsts: caps.includes('dst') && Array.isArray(v.dsts) ? v.dsts : [], sub: tfSub && sv.stOk ? tfSub : '', tfSub,
            tv: v.tv || '', core: v.core || '', nofilter: v.nofilter > now() ? v.nofilter : 0, mismatch, ...sv };
 }
 async function capsSet(c, patch){
@@ -1308,7 +1324,7 @@ async function drop(c, r, why){
 /** 这个规格在 PikPak / 传输上的一切都忘掉（试过哪些不动）。2.6 起 ready 那一步能换规格，追踪码（tag）也得忘掉，下一个规格重新加 */
 const DROP_KEYS = ['cur', 'task', 'file', 'fname', 'fkind', 'item', 'kind', 'job', 'newname', 'pmax', 'pat', 'org', 'check',
                    'busySince', 'ctries', 'rtries', 'lost', 'cb', 'cbAt', 'rb', 'rbAt', 'wait', 'vbad', 'vtries', 'fromPk', 'batch', 'sub', 'tag', 'rode',
-                   'junk', 'orgN', 'cretry', 'rre', 'b404', 'webTried', 'headFix'];
+                   'junk', 'orgN', 'cretry', 'rre', 'b404', 'webTried', 'headFix', 'crawl', 'restUntil'];
 function forget(r){ for (const k of DROP_KEYS) delete r.d[k]; r.bat = 0; }
 /** 资源位：PikPak 同时云下载几个、VPS 同时传几个（面板里可调）。满了就排队等，不算出错。
     批量传输在跑（2.6）：它一个作业就占着 VPS，单个传输一律等它传完（16 路并行已经把 rclone 的内存用到头了） */
@@ -1386,6 +1402,74 @@ async function pkHold(c, t){
   if (wait > 0) return 'PikPak 要人机验证：' + Math.ceil(wait / MIN) + ' 分钟后先让一部去试，过了再传这一部';
   if (c.slots && c.slots.native > 0) return 'PikPak 要人机验证：正在让另一部去试，过了再传这一部';
   return '';
+}
+/** 3.3.11：记下「PikPak 要人机验证」（被拦的时间 at = 现在）。since = 连着被拦从什么时候开始（已经记着的接着用；
+    3.3.11 以前记的没有 since，用它的 at），控制台按它决定要不要叫人 */
+async function pkMark(c, t, err, rid, more){
+  if (c.memo.pkv === undefined) c.memo.pkv = await kvGet(c.env, 'pk:verify').catch(() => null);
+  const v = c.memo.pkv;
+  c.memo.pkv = { at: t, since: (v && Number(v.since || v.at)) || t, err: String(err || (v && v.err) || '').slice(0, 200), rid, ...(more || {}) };
+  await kvPut(c.env, 'pk:verify', c.memo.pkv).catch(() => {});
+}
+/** 3.3.11：「要人机验证」的记号还挂着、被拦（或上一次探）过去 pkProbeGap 了、没有走原生接口的在传：自己探一次原生接口
+    （传输 920 的 pikpak-probe：从一部还在 PikPak 上的里挑最小的文件，读最多 2 MB 到内存，不落盘、不写 Dropbox）。
+    以前只有走原生接口的补传传成功一次才清；被拦过的都改走了 WebDAV，没有要走原生的就一直挂着，控制台一直提示。
+    读到了 = 恢复了：清掉（控制台的提示跟着收）；还拦着 = 被拦的时间记成现在（走原生的再等 pkProbeGap）；没探成 = 下次再来 */
+async function pkProbe(c){
+  if (c.memo.pkv === undefined) c.memo.pkv = await kvGet(c.env, 'pk:verify').catch(() => null);
+  const v = c.memo.pkv, t = now();
+  if (!(v && v.at)) return '';
+  if (t - Number(v.at) < LIMIT.pkProbeGap || t - (Number(v.probeAt) || 0) < LIMIT.pkProbeGap) return '';
+  if (c.slots && c.slots.native > 0) return '';            // 走原生接口的在传：它自己就是在试（传成功了清，被拦了记）
+  if (depOpenUntil(c, 'vps') || c.n > c.max - 4) return '';
+  if (!(await tfCaps(c)).probe) return '';                  // 传输 920 以前没有这个接口：照旧等走原生接口的那一部
+  const rows = ((await (await db(c.env)).prepare("SELECT * FROM tj_req WHERE stage IN ('copy', 'verify') ORDER BY next ASC LIMIT 30").all()).results || []).map(rowOf);
+  const r = rows.find(x => x.d.item && x.d.kind);
+  if (!r) return '';
+  let j;
+  try { j = await tf(c, 'pikpak-probe', withSub(r, { item: r.d.item, kind: r.d.kind }), 60000); }
+  catch (e){
+    if (e.budget) throw e;
+    c.memo.pkv = { ...v, probeAt: t, probeErr: String(e.message || '').slice(0, 160) };
+    await kvPut(c.env, 'pk:verify', c.memo.pkv).catch(() => {});
+    return 'error';
+  }
+  const since = Number(v.since || v.at);
+  if (j.ok){
+    c.memo.pkv = null;
+    await kvPut(c.env, 'pk:verify', null).catch(() => {});
+    await clog(c, 0, 'PikPak 原生接口自检：能下载了（读到 ' + Math.round((Number(j.bytes) || 0) / 1024) + ' KB），收掉「要人机验证」（被拦了约 ' + Math.max(1, Math.round((t - since) / MIN)) + ' 分钟）');
+    return 'ok';
+  }
+  if (j.verify){
+    await pkMark(c, t, j.error, r.id, { probeAt: t });
+    await clog(c, 0, 'PikPak 原生接口自检：还要人机验证（已经 ' + Math.max(1, Math.round((t - since) / MIN)) + ' 分钟），30 分钟后再探');
+    return 'verify';
+  }
+  c.memo.pkv = { ...v, probeAt: t, probeErr: String(j.error || '没探成').slice(0, 160) };
+  await kvPut(c.env, 'pk:verify', c.memo.pkv).catch(() => {});
+  return 'error';
+}
+/** 北京时间的「时:分」（面板上的说明用） */
+const bjt = (t) => new Date(Number(t) + 8 * HOUR).toISOString().slice(11, 16);
+/** 3.3.11：PikPak 给这个文件限速了：停掉，歇一阵（4 → 8 → 16 → 24 小时）再传，换另一个来源（原生接口 ↔ WebDAV）。
+    不算出错次数；歇着的没有作业，不占传输路数，也不算「排队的单个传输」（不挡开批） */
+async function crawlRest(c, r, t, s, sp){
+  await stopJob(c, r.d.job);
+  r.d.job = 0;
+  r.d.crawl = (r.d.crawl || 0) + 1;
+  r.d.restUntil = t + Math.min(LIMIT.crawlRest * 2 ** (r.d.crawl - 1), LIMIT.crawlRestMax);
+  const was = r.d.fromPk ? '原生接口' : 'WebDAV';
+  /* 换另一个来源：原生接口 → WebDAV（按大小认）；WebDAV → 原生接口（还在等人机验证的话，到时候按 3.3.4 照旧先走 WebDAV） */
+  if (r.d.fromPk){ r.d.fromPk = 0; r.d.webTried = 1; } else { r.d.fromPk = 1; delete r.d.webTried; }
+  const left = (s.total - s.bytes) / Math.max(sp, 1) / 3600;
+  const eta = left >= 48 ? (left / 24).toFixed(1) + ' 天' : Math.round(left) + ' 小时';
+  r.d.wait = 'crawl';
+  r.note = 'PikPak 给这个文件限速了（' + was + ' ' + (sp / 1048576).toFixed(2) + ' MB/s，照这样还要 ' + eta + '）：歇到 ' + bjt(r.d.restUntil) +
+           ' 再从' + (r.d.fromPk ? '原生接口' : ' WebDAV ') + '传，歇着不占传输路数';
+  await clog(c, r.id, '传输太慢（' + was + ' ' + (sp / 1048576).toFixed(2) + ' MB/s，还剩 ' + gb(s.total - s.bytes) + '，照这样要 ' + eta + '）：PikPak 给这个文件限速了，停掉，第 ' +
+                      r.d.crawl + ' 次歇到 ' + bjt(r.d.restUntil) + '，到时候改走' + (r.d.fromPk ? '原生接口' : ' WebDAV') + '（不算出错）');
+  r.next = r.d.restUntil;
 }
 async function spaceOf(c){
   if (c.memo.space !== undefined) return c.memo.space;
@@ -2151,6 +2235,11 @@ async function stCopy(c, r){
   /* 3.3：在传的单个作业，同一部剧整组换了目标：停掉，整个文件夹传到新的（下一轮开） */
   if (r.d.job && r.d.dst){ const was = r.d.dst; await followGroup(c, r); if (r.d.dst !== was) return; }
   if (!r.d.job){
+    /* 3.3.11：PikPak 给这个文件限速、在歇着的：到点再传（面板「立即」会提前叫醒） */
+    if (r.d.restUntil){
+      if (t < r.d.restUntil){ r.d.wait = 'crawl'; r.next = r.d.restUntil; return; }
+      delete r.d.restUntil;
+    }
     /* 3.3.3：PikPak 要人机验证时，走原生接口的补传：上一次被拦以后 30 分钟内都不开，之后一次只放一部去试（过了就都放） */
     if (r.d.fromPk){
       const hold = await pkHold(c, t);
@@ -2230,6 +2319,14 @@ async function stCopy(c, r){
         r.next = t + MIN; return;
       }
     }
+    /* 3.3.11：PikPak 给这个文件限速了（线上 12-19：三部 30–78 GB 的 REMUX 反复下过以后 WebDAV 0.1 MB/s、原生 0.3 MB/s，
+       别的文件照样 10 MB/s 以上；照这样要传 3–9 天，一直占着路数）：开了 crawlFor，平均和这会儿都不到 crawlSpeed、
+       还要 crawlEta 以上 → 停掉，歇一阵再换另一个来源传 */
+    const ran = t - (r.d.cstart || t);
+    if (ran > LIMIT.crawlFor && Number(s.total) > Number(s.bytes)){
+      const sp = Math.max(Number(s.speed) || 0, (Number(s.bytes) || 0) / (ran / 1000));
+      if (sp < LIMIT.crawlSpeed && (s.total - s.bytes) / Math.max(sp, 1) * 1000 > LIMIT.crawlEta) return crawlRest(c, r, t, s, sp);
+    }
     /* 看门狗：一直没有新字节 = 卡住了，停掉重开（copy 跳过已经传完的） */
     if (t - (r.d.cbAt || r.d.cstart || t) > LIMIT.copyStall){
       await stopJob(c, r.d.job);
@@ -2248,8 +2345,7 @@ async function stCopy(c, r){
   if (!s.success){
     /* 3.3.1：PikPak 要人机验证：记下（state.pkVerify，控制台据此告诉你怎么办），30 分钟后再试，不算出错次数 */
     if (PK_VERIFY.test(String(s.error || ''))){
-      c.memo.pkv = { at: t, err: String(s.error || '').slice(0, 200), rid: r.id };
-      await kvPut(c.env, 'pk:verify', c.memo.pkv).catch(() => {});
+      await pkMark(c, t, s.error, r.id);                 // 3.3.11：连着被拦的接着记 since
       await clog(c, r.id, '传输出错：' + String(s.error || '').slice(0, 160) + '（PikPak 要人机验证，30 分钟后再试，不算出错次数）');
       r.d.wait = 'pkverify';
       r.note = 'PikPak 要人机验证：用这个 PikPak 账号在 App 或网页上登录一次过验证；30 分钟后自己再试';
@@ -3321,7 +3417,7 @@ async function batchGate(c){
   if (c.slots.vps.used < c.slots.vps.max){
     const solo = await d.prepare(`SELECT COUNT(*) AS n FROM tj_req WHERE stage = 'copy' AND +bat = 0 AND next <= ?
         AND COALESCE(json_extract(data, '$.job'), 0) = 0
-        AND COALESCE(json_extract(data, '$.wait'), '') NOT IN ('pkverify', 'space')`).bind(t + LIMIT.stuck).first();
+        AND COALESCE(json_extract(data, '$.wait'), '') NOT IN ('pkverify', 'space', 'crawl')`).bind(t + LIMIT.stuck).first();
     if (solo && solo.n) return show((relay ? relay.why + '；' : '') + '排队的单个传输先传，传完再开', 0);
   }
   const why0 = await gateWhy(c, all, ready);
@@ -3562,6 +3658,11 @@ async function tickRun(env, cfg, t){
      2.8 复查：和追踪一样只在这一轮的 22 秒之内。原因 = 它的只读超时是 30 秒（只受 95 秒的截止时刻管），一轮已经用了 50 秒、
      片库又慢（列 Dropbox 要 8–16 秒，老版本更久），这一轮就跑过 60 秒，下一分钟的定时任务拿不到租约、回 busy —— 可有可无的事耽误了正事 */
   if (now() - c.t0 < LIMIT.tickMs) await stSubCheck(c);
+  /* 3.3.11：「要人机验证」的记号还挂着：自己探一次原生接口（30 分钟最多一次；这一轮的 22 秒之内才探，最多等 60 秒） */
+  if (now() - c.t0 < LIMIT.tickMs){
+    try { const pr = await pkProbe(c); if (pr){ out.pkProbe = pr; await flush(c); } }
+    catch (e){ if (!e.budget) console.error('PikPak 自检：', e && e.message); }
+  }
   if (c.healthDirty) await kvPut(env, 'health', c.health).catch(() => {});
   if (Math.random() < 0.03) await d.prepare('DELETE FROM tj_log WHERE id < (SELECT MAX(id) - 4000 FROM tj_log)').run().catch(() => {});
   out.fetches = c.n; out.over = c.over || 0; out.ms = now() - c.t0; out.slots = c.slots; out.batch = c.memo.launch || null;
@@ -4318,6 +4419,7 @@ async function adminReqOne(env, cfg, id, act){
     r.d.errs = 0; r.d.ctries = 0; r.d.rtries = 0; r.d.job = 0;
     /* 3.0：重试 = 人 / 控制台看过了，自愈的次数、原因码从头算 */
     delete r.d.code; delete r.d.parks; delete r.d.miss; delete r.d.missDrops; delete r.d.lost; delete r.d.mm;
+    delete r.d.restUntil; delete r.d.crawl;          // 3.3.11
     r.stage = from; r.next = now(); r.since = now(); r.note = '面板：重试';
   } else if (act === 'skip'){
     if (!['download', 'clean', 'check', 'queued', 'ready'].includes(r.stage)) return [400, { error: '只有推送 / 下载 / 清洗 / 等待凑批阶段能换规格' }];
@@ -4325,6 +4427,7 @@ async function adminReqOne(env, cfg, id, act){
     await drop(c, r, '面板：换下一个规格');
   } else if (act === 'now'){
     r.next = 0;
+    delete r.d.restUntil;                              // 3.3.11：限速歇着的，提前叫醒
   } else return [400, { error: '未知操作' }];
   if (r.stage === 'failed' || r.stage === 'cancelled') r.d.lastStage = r.d.lastStage || 'queued';
   const ok = await saveReq(env, r);
