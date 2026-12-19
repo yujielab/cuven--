@@ -1,6 +1,8 @@
 /**
  * Cuven 请求添加 Worker（tj.cuven.us）v3.2
  *
+ * v3.3.9：改名时带上季号（剧集）：传输 919 在名字里认不出季号（只写了「全13集」）时用它补上 S01
+ *
  * v3.3.8：「排队的单个传输」只算还没开作业的（在传的每分钟问一次进度，next 总在 10 分钟以内，3.3.7 把它们也当成排队，
  *   线上三部在传的大文件挡着开批）
  *
@@ -369,7 +371,7 @@
  * 控制面板接口（x-admin-key: ADMIN_KEY）：/admin/api/state · cfg · pk · links · req · add · tick
  */
 
-const VER = 'tj 3.3.8';
+const VER = 'tj 3.3.9';
 const MIN = 60000, HOUR = 3600000, DAY = 86400000;
 const LIMIT = {
   userActive: 50,         // 一个用户同时进行中的请求（2.6：请求中心一次能提交 50 部）
@@ -2017,7 +2019,8 @@ async function stRename(c, r){
   const t = now();
   if (!r.d.job){
     let j;
-    try { j = await tf(c, 'rename', withSub(r, { dir: r.d.fname, tpl: c.cfg.tpl, lang: c.cfg.lang, grp: c.cfg.grp }, true)); }
+    try { j = await tf(c, 'rename', withSub(r, { dir: r.d.fname, tpl: c.cfg.tpl, lang: c.cfg.lang, grp: c.cfg.grp,
+                                                 ...(r.src === 'tv' && r.season > 0 ? { season: r.season } : {}) }, true)); }
     catch (e){
       /* 上一次改名其实做完了、只是作业记录丢了（VPS 重启）：原名不在了。
          2.8 复查：只在上一个作业可能已经挪过（renameMayMoved）时才这么认；第一个作业就报原名找不到 = 原名本来就不在，往上抛照常算出错 */

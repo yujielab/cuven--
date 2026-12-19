@@ -48,6 +48,12 @@ ok(s === 200 && j.k === 'short' && j.total === 4 && j.miss.join() === '4', '完�
 ok(s === 200 && j.name === 'Worst.Ex.Ever.S02.2160p.[Full-4][CN-HK-EN]-Cuven®' && j.jobid === 7, '改名：发行命名', j);
 const mv = calls.find(([p]) => p === 'sync/move');
 ok(mv && mv[1].srcFs === 'pikpak:auto/' + DIR && mv[1].dstFs === 'pikpak:auto/' + j.name && mv[1]._async === true, '改名走 pikpak: 后端、异步', mv);
+/* [919] 名字里没有英文标题、中文名带全角逗号：以前改成「，.2160p.DV.[Full-13]…」（全角逗号被当成英文名）。
+   现在退回中文名；请求添加带来的季号补上 S01 */
+[s, j] = await call('rename', { dir: '【高清剧集网发布 www.PTHDTV.com】许愿吧，精灵[杜比视界版本][全13集][国韩多音轨+简繁英字幕].2160p.NF.WEB-DL.DDP.5.1.Atmos.DV.H.265-BlackTV', season: 1 });
+ok(s === 200 && j.name === '许愿吧，精灵.S01.2160p.DV.[Full-13][CN-HK-EN]-Cuven®', '[919] 没有英文名、中文名带全角逗号：用中文名，季号按提示补上', j);
+[s, j] = await call('rename', { dir: '许愿吧，精灵[全13集].2160p.WEB-DL-BlackTV' });
+ok(s === 200 && /^许愿吧，精灵\.2160p/.test(j.name), '[919] 不给季号：照旧不写 Sxx，也不会只剩一个逗号', j);
 [s, j] = await call('rename', { dir: '../x' });
 ok(s === 400, '名字里有 .. / 斜杠：拒绝', j);
 [s, j] = await call('job', { jobid: 7 });
@@ -76,7 +82,7 @@ ok(s === 200 && j.exists === 0, '发行检查：不在了', j);
 [s, j] = await call('exists', { item: 'm.mkv' });
 ok(s === 200 && j.exists === 1, '发行检查：还在', j);
 const v = await worker.fetch(new Request('https://transfer.cuven.us/version'), env);
-ok(/918/.test(await v.text()), '版本号 918');
+ok(/919/.test(await v.text()), '版本号 919');
 
 console.log(`\n传输 Worker /api/link 基本功能：${pass} 项通过，${fail} 项失败`);
 process.exit(fail ? 1 : 0);

@@ -1022,11 +1022,71 @@ final class ParallaxMovieModel {
 
     func refresh() {
         guard let p = player else { return }
-        playing = p.timeControlStatus != .paused
-        let t = p.currentTime().seconds
-        position = t.isFinite ? max(0, t) : 0
+        // 拖进度条时为了预览先停下了：按钮照旧显示「暂停」（松手会接着放），位置听手指的
+        playing = scrubbing ? resumeAfterScrub : p.timeControlStatus != .paused
+        if !scrubbing {
+            let t = p.currentTime().seconds
+            position = t.isFinite ? max(0, t) : 0
+        }
         let d = p.currentItem?.duration.seconds ?? 0
         duration = d.isFinite ? max(0, d) : 0
+    }
+
+    // MARK: 拖进度条（用户要求 2026-12-19「优化在舒适光学状态下的进度条拖动」）
+    // 拖着的时候先停下（在放的话记下，松手接着放），画面跟着手指走：一次只发一个粗略的跳转（落在附近的关键帧上，快），
+    // 跳完了看手指又到哪了再跳下一个（「追着跳」，不排一长串跳转）；松手时精确跳到松手的地方
+
+    @ObservationIgnored private var scrubbing = false
+    @ObservationIgnored private var resumeAfterScrub = false
+    @ObservationIgnored private var chaseTarget: Double?
+    @ObservationIgnored private var chasing = false
+
+    func beginScrub() {
+        guard let p = player, !scrubbing else { return }
+        resumeAfterScrub = p.timeControlStatus != .paused
+        scrubbing = true
+        p.pause()
+    }
+
+    func scrub(to t: Double) {
+        guard scrubbing else { return }
+        let x = clamped(t)
+        position = x
+        chaseTarget = x
+        chase()
+    }
+
+    private func chase() {
+        guard !chasing, scrubbing, let p = player, let target = chaseTarget else { return }
+        chasing = true
+        chaseTarget = nil
+        let tolerance = CMTime(seconds: 0.4, preferredTimescale: 600)
+        Task { @MainActor [weak self] in
+            _ = await p.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: tolerance, toleranceAfter: tolerance)
+            guard let self else { return }
+            self.chasing = false
+            self.chase()
+        }
+    }
+
+    func endScrub(at t: Double) {
+        guard scrubbing else { return }
+        scrubbing = false
+        chaseTarget = nil
+        let resume = resumeAfterScrub
+        resumeAfterScrub = false
+        guard let p = player else { return }
+        let x = clamped(t)
+        position = x
+        Task { @MainActor [weak self] in
+            _ = await p.seek(to: CMTime(seconds: x, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+            if resume { p.play() }
+            self?.refresh()
+        }
+    }
+
+    private func clamped(_ t: Double) -> Double {
+        max(0, duration > 1 ? min(t, duration - 1) : t)
     }
 
     func togglePlay() {
@@ -1053,6 +1113,8 @@ struct ParallaxMovieScreen: View {
     @State private var chrome = true
     @State private var hideTask: Task<Void, Never>?
     @State private var scrub: Double?
+    /// 拖进度条时控件那一层停在按下那一刻的位置（不跟着头反着挪：手指底下的进度条不能动）；松手再慢慢接回去
+    @State private var frozenFront: CGSize?
     /// 舒适光学系统的一句说明（这一次打开里提一次，6 秒后收起）
     @State private var comfortHint = false
     @State private var comfortHintShown = false
@@ -1114,7 +1176,7 @@ struct ParallaxMovieScreen: View {
                 .padding(.horizontal, 24)
                 .padding(.vertical, 14)
                 .frame(width: proxy.size.width, height: proxy.size.height)
-                .offset(front)
+                .offset(frozenFront ?? front)
                 .animation(.linear(duration: 0.12), value: tracker.offset)
                 .animation(.easeInOut(duration: 0.2), value: chrome)
                 .animation(.easeInOut(duration: 0.2), value: tracker.status)
@@ -1291,29 +1353,44 @@ struct ParallaxMovieScreen: View {
 
     private var bottomBar: some View {
         HStack(spacing: 10) {
-            iconButton("gobackward.10", "后退 10 秒") { model.skip(-10) }
+            // 前进 / 后退：按了就重新计时，控件不会刚按完就收起
+            iconButton("gobackward.10", "后退 10 秒") {
+                model.skip(-10)
+                scheduleHide()
+            }
             iconButton(model.playing ? "pause.fill" : "play.fill", model.playing ? "暂停" : "播放") {
                 model.togglePlay()
                 scheduleHide()
             }
-            iconButton("goforward.10", "前进 10 秒") { model.skip(10) }
+            iconButton("goforward.10", "前进 10 秒") {
+                model.skip(10)
+                scheduleHide()
+            }
+            // 拖着的时候时间变亮、加粗（看得清拖到哪了）
             Text(clock(scrub ?? model.position))
-                .font(.system(size: 12, weight: .medium).monospacedDigit())
-                .foregroundStyle(.white.opacity(0.85))
-            Slider(value: Binding(get: { min(scrub ?? model.position, max(1, model.duration)) }, set: { scrub = $0 }),
-                   in: 0...max(1, model.duration),
-                   onEditingChanged: { editing in
-                       if editing {
-                           hideTask?.cancel()
-                       } else {
-                           if let s = scrub { model.seek(to: s) }
-                           scrub = nil
-                           scheduleHide()
-                       }
-                   })
-                   .tint(.white)
-                   .accessibilityLabel("播放进度")
-                   .accessibilityValue("\(clock(scrub ?? model.position))，共 \(clock(model.duration))")
+                .font(.system(size: 12, weight: scrub == nil ? .medium : .semibold).monospacedDigit())
+                .foregroundStyle(.white.opacity(scrub == nil ? 0.85 : 1))
+            ComfortScrubber(position: model.position, duration: model.duration,
+                            didBegin: {
+                                hideTask?.cancel()
+                                frozenFront = front
+                                model.beginScrub()
+                            },
+                            didMove: { v in
+                                scrub = v
+                                model.scrub(to: v)
+                            },
+                            didEnd: { v in
+                                model.endScrub(at: v)
+                                scrub = nil
+                                withAnimation(.smooth(duration: 0.45)) { frozenFront = nil }
+                                scheduleHide()
+                            },
+                            didStep: { s in
+                                model.skip(s)
+                                scheduleHide()
+                            })
+                .accessibilityValue("\(clock(scrub ?? model.position))，共 \(clock(model.duration))")
             Text(clock(model.duration))
                 .font(.system(size: 12, weight: .medium).monospacedDigit())
                 .foregroundStyle(.white.opacity(0.6))
@@ -1371,6 +1448,95 @@ struct ParallaxMovieScreen: View {
         let t = Int(max(0, s.isFinite ? s : 0))
         let h = t / 3600, m = t / 60 % 60, sec = t % 60
         return h > 0 ? String(format: "%d:%02d:%02d", h, m, sec) : String(format: "%d:%02d", m, sec)
+    }
+}
+
+/// 舒适光学的进度条（用户要求 2026-12-19「优化在舒适光学状态下的进度条拖动」）：
+/// · 整条 44 点高都能拖，不用先对准小圆点；按着时轨道变粗。跟着手指相对挪（点一下不会跳，也不会误触收起控件）
+/// · 手指往上离开进度条越远拖得越细：一倍、半速、四分之一、八分之一（以前 iOS 的「精细拖动」），换档时轻轻震一下、上面写着哪一档
+/// · 旁白：上下轻扫前进 / 后退 10 秒
+private struct ComfortScrubber: View {
+    let position: Double
+    let duration: Double
+    let didBegin: () -> Void
+    let didMove: (Double) -> Void
+    let didEnd: (Double) -> Void
+    let didStep: (Double) -> Void
+    @State private var value: Double?
+    @State private var lastX: CGFloat = 0
+    @State private var tier = 0
+
+    /// 手指往上离开多远（点）换到哪一档：速度、写在上面的字
+    private static let tiers: [(lift: CGFloat, rate: Double, name: String?)] = [
+        (0, 1, nil), (48, 0.5, "半速拖动"), (96, 0.25, "四分之一速度拖动"), (144, 0.125, "精细拖动"),
+    ]
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = max(geo.size.width, 1)
+            let total = max(duration, 1)
+            let shown = min(1, max(0, (value ?? position) / total))
+            let active = value != nil
+            let h: CGFloat = active ? 10 : 5
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.white.opacity(active ? 0.32 : 0.26))
+                Capsule().fill(Color.white).frame(width: max(h, w * CGFloat(shown)))
+            }
+            .frame(height: h)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 3)
+                    .onChanged { g in
+                        if value == nil {
+                            value = min(total, max(0, position))
+                            lastX = g.startLocation.x
+                            tier = 0
+                            didBegin()
+                        }
+                        let lift = max(0, -g.translation.height)
+                        let t = Self.tiers.lastIndex { lift >= $0.lift } ?? 0
+                        if t != tier {
+                            tier = t
+                            Haptics.selection()
+                        }
+                        // 一段一段累加（换档时不跳）：这一小段手指挪了多少 × 这一档的速度
+                        let dx = g.location.x - lastX
+                        lastX = g.location.x
+                        let v = min(total, max(0, (value ?? position) + Double(dx / w) * total * Self.tiers[t].rate))
+                        value = v
+                        didMove(v)
+                    }
+                    .onEnded { _ in
+                        let v = value ?? position
+                        value = nil
+                        tier = 0
+                        didEnd(v)
+                    }
+            )
+            .overlay(alignment: .top) {
+                if active, let name = Self.tiers[tier].name {
+                    Text(name)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.9))
+                        .fixedSize()
+                        .offset(y: -16)
+                        .transition(.opacity)
+                }
+            }
+        }
+        .frame(height: 44)
+        .animation(.snappy(duration: 0.18), value: value != nil)
+        .animation(.easeInOut(duration: 0.15), value: tier)
+        .accessibilityElement()
+        .accessibilityLabel("播放进度")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: didStep(10)
+            case .decrement: didStep(-10)
+            @unknown default: break
+            }
+        }
     }
 }
 

@@ -2413,7 +2413,7 @@ function isBlockedHost(host) {
 /* 版本标识单一来源。核心名与编号分开存，是因为编号每次都动、名字不动；
    拼好的 VER 同时供 /version、关于卡、window.Cuven 三处消费，不会走散。 */
 const CORE  = 'Cuven Bangkok';
-const BUILD = '918 / (S)';
+const BUILD = '919 / (S)';
 const VER   = CORE + ' ' + BUILD;
 
 export default {
@@ -10586,6 +10586,8 @@ const HTML = `
   const RN_CJUNK_G = new RegExp(RN_CJUNK.source, 'g');
 
   const RN_CJK = /[\\u3040-\\u30ff\\u3400-\\u4dbf\\u4e00-\\u9fff\\uf900-\\ufaff\\uac00-\\ud7af]/;
+  const RN_CJK_PUNCT = /[\\u3000-\\u303f\\uff00-\\uffef]/;
+  const rnWordy = function (t) { return /[\\p{L}\\p{N}]/u.test(String(t || '')); };
 
   /* 括号块。规则按"这一块到底是什么"分四类，而不是一律删：
        · 纯年份            → 记下年份
@@ -10760,7 +10762,7 @@ const HTML = `
     const chars = String(tok).split('');
     for (let i = 0; i < chars.length; i++) {
       const ch = chars[i];
-      const k = RN_CJK.test(ch) ? 'c' : 'l';
+      const k = RN_CJK.test(ch) || RN_CJK_PUNCT.test(ch) ? 'c' : 'l';
       if (k !== kind && cur) { out.push({ k: kind, t: cur }); cur = ''; }
       kind = k; cur += ch;
     }
@@ -10772,8 +10774,8 @@ const HTML = `
 
   function rnTidy(t) {
     return String(t || '').replace(/\\s+/g, ' ').trim()
-      .replace(/^[-–—·、。,.:：;；!！?？|/\\\\]+/, '')
-      .replace(/[-–—·、。,.:：;；|/\\\\]+$/, '').trim();
+      .replace(/^[-–—·、。,.:：;；!！?？|/\\\\，〈〉《》「」『』【】〔〕（）　]+/, '')
+      .replace(/[-–—·、。,.:：;；|/\\\\，〈〉《》「」『』【】〔〕（）　]+$/, '').trim();
   }
 
   /* 发布名模板：不是给刮削器看的，是把一条脏名字洗成干净的发布名 ——
@@ -10785,9 +10787,10 @@ const HTML = `
        Worst.Ex.Ever.S02.2160p.HDR10.[Full-4][CN-HK-EN]-Cuven® */
   function rnRelease(p, lang, grp) {
     let t;
-    if (lang === 'en') t = p.en || p.cn;
-    else if (lang === 'cnen') t = (p.cn && p.en) ? (p.cn + ' ' + p.en) : (p.cn || p.en);
-    else t = p.cn || p.en;
+    const en = rnWordy(p.en) ? p.en : '', cn = rnWordy(p.cn) ? p.cn : '';
+    if (lang === 'en') t = en || cn;
+    else if (lang === 'cnen') t = (cn && en) ? (cn + ' ' + en) : (cn || en);
+    else t = cn || en;
     t = rnSafe(t).replace(/ /g, '.');
     if (!t) return '';
     const seg = [t];
@@ -10818,9 +10821,10 @@ const HTML = `
     if (!p) return '';
     if (tpl === 'rel') return rnRelease(p, lang, grp);
     let t;
-    if (lang === 'en') t = p.en || p.cn;
-    else if (lang === 'cnen') t = (p.cn && p.en) ? (p.cn + ' ' + p.en) : (p.cn || p.en);
-    else t = p.cn || p.en;
+    const en = rnWordy(p.en) ? p.en : '', cn = rnWordy(p.cn) ? p.cn : '';
+    if (lang === 'en') t = en || cn;
+    else if (lang === 'cnen') t = (cn && en) ? (cn + ' ' + en) : (cn || en);
+    else t = cn || en;
     t = rnSafe(t);
     if (!t) return '';
     const y = p.year ? String(p.year) : '';
@@ -14517,7 +14521,11 @@ async function linkApi(request, env, p) {
            从 auto 挪进 auto/ram2 时名字不变也照样挪 */
         const to = b.to == null ? sub : linkSub(b.to, c);
         if (to == null) return json({ error: 'to 不对（只能是空，或者剧集区 ' + c.tv + '）' }, 400);
-        const name = linkName(rnFormat(rnParse(dir), tpl, lang, grp)) || dir;
+        /* [919] season：请求添加知道是第几季（剧集）。名字里认不出季号（只写了「全13集」）时用它补上 S01 */
+        const parsed = rnParse(dir);
+        const hint = parseInt(b.season, 10);
+        if (!parsed.season && !parsed.season2 && hint >= 1 && hint <= 99) { parsed.season = hint; parsed.tv = true; }
+        const name = linkName(rnFormat(parsed, tpl, lang, grp)) || dir;
         if (!to && linkKey(name) === linkKey(c.tv)) return json({ error: '改完的名字不能是剧集区 ' + c.tv + ' 本身' }, 400);
         if (name === dir && sub === to) return json({ name: dir, same: 1, sub: to });
         const opt = { noModTime: true, noMimeType: true };
@@ -14977,6 +14985,11 @@ function rnSubs(raw) {
 const RN_CJUNK_G = new RegExp(RN_CJUNK.source, 'g');
 
 const RN_CJK = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]/;
+/* [919] 中文标点、全角符号（「，」「：」「！」……）：跟着中文段走，不自成「英文标题」。
+   线上「许愿吧，精灵[杜比视界版本][全13集]…」的「，」被当成英文名，改出来的名字是「，.2160p.DV.[Full-13]…」 */
+const RN_CJK_PUNCT = /[\u3000-\u303f\uff00-\uffef]/;
+/** [919] 有没有字母或数字（只剩标点的不算标题） */
+const rnWordy = (t) => /[\p{L}\p{N}]/u.test(String(t || ''));
 
 /* 括号块。规则按"这一块到底是什么"分四类，而不是一律删：
      · 纯年份            → 记下年份
@@ -15151,7 +15164,7 @@ function rnRuns(tok) {
   const chars = String(tok).split('');
   for (let i = 0; i < chars.length; i++) {
     const ch = chars[i];
-    const k = RN_CJK.test(ch) ? 'c' : 'l';
+    const k = RN_CJK.test(ch) || RN_CJK_PUNCT.test(ch) ? 'c' : 'l';
     if (k !== kind && cur) { out.push({ k: kind, t: cur }); cur = ''; }
     kind = k; cur += ch;
   }
@@ -15163,8 +15176,8 @@ function rnRuns(tok) {
 
 function rnTidy(t) {
   return String(t || '').replace(/\s+/g, ' ').trim()
-    .replace(/^[-–—·、。,.:：;；!！?？|/\\]+/, '')
-    .replace(/[-–—·、。,.:：;；|/\\]+$/, '').trim();
+    .replace(/^[-–—·、。,.:：;；!！?？|/\\，〈〉《》「」『』【】〔〕（）　]+/, '')
+    .replace(/[-–—·、。,.:：;；|/\\，〈〉《》「」『』【】〔〕（）　]+$/, '').trim();
 }
 
 /* 发布名模板：不是给刮削器看的，是把一条脏名字洗成干净的发布名 ——
@@ -15176,9 +15189,10 @@ function rnTidy(t) {
      Worst.Ex.Ever.S02.2160p.HDR10.[Full-4][CN-HK-EN]-Cuven® */
 function rnRelease(p, lang, grp) {
   let t;
-  if (lang === 'en') t = p.en || p.cn;
-  else if (lang === 'cnen') t = (p.cn && p.en) ? (p.cn + ' ' + p.en) : (p.cn || p.en);
-  else t = p.cn || p.en;
+  const en = rnWordy(p.en) ? p.en : '', cn = rnWordy(p.cn) ? p.cn : '';   // [919] 只剩标点的不算
+  if (lang === 'en') t = en || cn;
+  else if (lang === 'cnen') t = (cn && en) ? (cn + ' ' + en) : (cn || en);
+  else t = cn || en;
   t = rnSafe(t).replace(/ /g, '.');
   if (!t) return '';
   const seg = [t];
@@ -15209,9 +15223,10 @@ function rnFormat(p, tpl, lang, grp) {
   if (!p) return '';
   if (tpl === 'rel') return rnRelease(p, lang, grp);
   let t;
-  if (lang === 'en') t = p.en || p.cn;
-  else if (lang === 'cnen') t = (p.cn && p.en) ? (p.cn + ' ' + p.en) : (p.cn || p.en);
-  else t = p.cn || p.en;
+  const en = rnWordy(p.en) ? p.en : '', cn = rnWordy(p.cn) ? p.cn : '';   // [919] 只剩标点的不算
+  if (lang === 'en') t = en || cn;
+  else if (lang === 'cnen') t = (cn && en) ? (cn + ' ' + en) : (cn || en);
+  else t = cn || en;
   t = rnSafe(t);
   if (!t) return '';
   const y = p.year ? String(p.year) : '';
