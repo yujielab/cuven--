@@ -3226,7 +3226,7 @@ env.DB.prepare = prepSt;
   };
   const [, vj] = await call('GET', '/version');
   /* 2.9 改了：VER 是 tj 2.9；3.0 又改成 tj 3.0（下面几条都按 vj.ver 比，部署前的 tj 2.8 缓存照旧不用） */
-  ok(vj && vj.ver === 'tj 3.3.1', 'VER 是 tj 3.3.1', vj);
+  ok(vj && vj.ver === 'tj 3.3.2', 'VER 是 tj 3.3.2', vj);
 
   /* 部署之前（tj 2.8）这一个小时里缓存下的：目录页一格一份（宽的、还新鲜）、默认参数拼好的回包。key 和 2.8 算出来的一模一样。
      影片库已经是认 ystrict 的（strict = true）= README 写的顺序：先影片库 v7.3、再 tj 2.8.1 */
@@ -4345,6 +4345,34 @@ env.DB.prepare = prepSt;
   const [, sv2] = await call('GET', '/admin/api/state', { admin: true });
   ok(!sv2.pkVerify && ['verify', 'purge', 'release', 'done'].includes(rowP().stage), '3.3.1：原生接口下载成功一次 → 记号清掉', { stage: rowP().stage, pkVerify: sv2.pkVerify });
   env.DB.db.exec('DELETE FROM tj_req WHERE id = ' + id);
+}
+
+/* ── 3.3.2：批量改从 PikPak 原生接口读（WebDAV 网关传大文件太慢）：停掉作业、下一轮带 from: pikpak + sizeOnly 重开 ── */
+{
+  W.caps = [...new Set([...(W.caps || []), 'batch'])]; W.nofilter = false;
+  const t0 = Date.now();
+  const bid = Number(env.DB.db.prepare("INSERT INTO tj_batch (stage, items, data, created, updated) VALUES ('copy', '[]', ?, ?, ?)")
+    .run(JSON.stringify({ job: 7777, started: t0, total: 2e9 }), t0, t0).lastInsertRowid);
+  W.job[7777] = { finished: false, success: false, bytes: 1e9, total: 2e9, speed: 1e5, transfers: 0, totalTransfers: 1 };
+  W.batchRun[String(bid)] = 7777;
+  const rid = Number(env.DB.db.prepare("INSERT INTO tj_req (src, tmdb, season, title, stage, data, created, updated, next, bat) VALUES ('movie', 990001, 0, 'Native Test', 'copy', ?, ?, ?, ?, ?)")
+    .run(JSON.stringify({ batch: bid, item: 'Native.Test.2020.REMUX [auto-m990001-r1].mkv', kind: 'file' }), t0, t0, t0 + 3600e3, bid).lastInsertRowid);
+  const stop0 = (W.stopped || []).length;
+  const [s1, j1] = await call('POST', '/admin/api/batch', { admin: true, body: { id: bid, act: 'native' } });
+  const bd = JSON.parse(env.DB.db.prepare('SELECT data FROM tj_batch WHERE id = ?').get(bid).data);
+  ok(s1 === 200 && j1.from === 'pikpak' && j1.stopped === 7777 && bd.from === 'pikpak' && !bd.job && (W.stopped || []).slice(stop0).includes(7777),
+     '3.3.2：批量改从 PikPak 原生接口读 → 停掉正在跑的作业、记下来源', { s1, j1, bd });
+  const [, sv] = await call('GET', '/admin/api/state', { admin: true });
+  ok((sv.batches || []).some(x => x.id === bid && x.from === 'pikpak'), '3.3.2：state 里这一批写着从原生接口读', (sv.batches || []).map(x => [x.id, x.from]));
+  W.job[7777].finished = true;                                     // 传输那头 job/stop 以后作业就结束了
+  const calls0 = W.batchCalls.length;
+  await tick();
+  const nc = W.batchCalls.slice(calls0).find(x => x.key === String(bid));
+  ok(nc && nc.from === 'pikpak' && nc.sizeOnly === 1, '3.3.2：下一轮重开，batch-copy 带 from: pikpak、sizeOnly（已经传完的按大小认，不重传）', nc);
+  const [s2] = await call('POST', '/admin/api/batch', { admin: true, body: { id: bid, act: 'nope' } });
+  const [s3] = await call('POST', '/admin/api/batch', { admin: true, body: { id: 987654, act: 'native' } });
+  ok(s2 === 400 && s3 === 404, '3.3.2：不认得的操作回 400、没有这一批回 404', { s2, s3 });
+  env.DB.db.exec('DELETE FROM tj_req WHERE id = ' + rid); env.DB.db.exec('DELETE FROM tj_batch WHERE id = ' + bid);
 }
 
 /* ── 共用的 D1：别人的表原样不动，自己的表缺的列补上了 ── */
