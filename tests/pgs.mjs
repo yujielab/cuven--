@@ -88,8 +88,20 @@ const os = { rec: { lang: 'en', src: { language: 'en' } } };
 let m = '';
 try { m = I.hlsMaster(fakeIdx, [], env, os, pg); } catch (e) { m = 'ERR ' + e.message; }
 const line = re => m.split('\n').find(l => l.startsWith('#EXT-X-MEDIA:TYPE=SUBTITLES') && re.test(l)) || '';
-ok(/NAME="简体中文（粤语）"/.test(line(/g6\.m3u8/)) && /LANGUAGE="zh-Hans"/.test(line(/g6\.m3u8/)) && /DEFAULT=YES/.test(line(/g6\.m3u8/))
-   && /DEFAULT=NO/.test(line(/o0\.m3u8/)), '主列表：「简体中文（粤语）」默认打开，在线英文不默认', m.split('\n').filter(l => /SUBTITLES/.test(l)));
+ok(/NAME="简体中文（粤语）"/.test(line(/g6\.m3u8/)) && /LANGUAGE="yue-Hans"/.test(line(/g6\.m3u8/)) && /DEFAULT=YES/.test(line(/g6\.m3u8/))
+   && /DEFAULT=NO/.test(line(/o0\.m3u8/)), '主列表：「简体中文（粤语）」默认打开（LANGUAGE yue-Hans），在线英文不默认', m.split('\n').filter(l => /SUBTITLES/.test(l)));
+
+// v25.16：系统菜单只按 LANGUAGE 起名字——粤语那几条标成 yue-Hans / yue-Hant，和国语的分得开；默认打开的还是轨道顺序里第一条简体
+ok(I.pgsTag({ name: 'CHS（粤语）', lang: 'yue' }, 'zh-Hans') === 'yue-Hans' && I.pgsTag({ name: 'CHT（粤语）', lang: 'zh' }, 'zh-Hant') === 'yue-Hant'
+   && I.pgsTag({ name: 'CHS（国语）', lang: 'zh' }, 'zh-Hans') === 'zh-Hans' && I.pgsTag({ name: 'ENG', lang: 'en' }, 'en') === 'en', '粤语的标 yue-Hans / yue-Hant，别的不变');
+const five = [['CHS（粤语）', 'yue', 'zh-Hans'], ['CHS（国语）', 'zh', 'zh-Hans'], ['CHT（国语）', 'zh', 'zh-Hant'], ['CHT（粤语）', 'yue', 'zh-Hant'], ['ENG', 'en', 'en']]
+  .map(([name, base, lang], i) => ({ num: 6 + i, lang, tag: I.pgsTag({ name, lang: base }, lang), label: I.pgsLabel({ name }, lang), forced: false }));
+let m5 = '';
+try { m5 = I.hlsMaster(fakeIdx, [], env, os, five); } catch (e) { m5 = 'ERR ' + e.message; }
+const l5 = n => m5.split('\n').find(l => l.startsWith('#EXT-X-MEDIA:TYPE=SUBTITLES') && l.includes(`/g${n}.m3u8`)) || '';
+ok(/LANGUAGE="yue-Hans"/.test(l5(6)) && /DEFAULT=YES/.test(l5(6)) && /LANGUAGE="zh-Hans"/.test(l5(7)) && /DEFAULT=NO/.test(l5(7))
+   && /LANGUAGE="zh-Hant"/.test(l5(8)) && /LANGUAGE="yue-Hant"/.test(l5(9)) && /LANGUAGE="en"/.test(l5(10)) && /NAME="繁体中文（粤语）"/.test(l5(9)),
+   '五条：各自的 LANGUAGE、名字照旧，CHS（粤语）默认打开', m5.split('\n').filter(l => /SUBTITLES/.test(l)));
 
 console.log(fail ? `✗ 图形字幕：${pass} 项通过，${fail} 项失败` : `✓ 图形字幕 ${pass} 项全部通过`);
 process.exit(fail ? 1 : 0);
