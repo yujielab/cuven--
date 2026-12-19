@@ -1,6 +1,15 @@
 /**
- * Dropbox Video Proxy — Cloudflare Worker (v25.16 · 2026-12-19)
+ * Dropbox Video Proxy — Cloudflare Worker (v25.17 · 2026-12-19)
  * ────────────────────────────────────────────────────────────────
+ * v25.17 —— OpenSubtitles 上所有语言的字幕、增强搜索、后台看得到每一次调用
+ *
+ *   ▸ 用户：「应提供 OpenSubtitles api 获取的所有语言字幕，编写增强型 OpenSubtitles 搜索，并在后台让我可以查看调用和信息以供诊断和定位」。
+ *   ▸ 目录：每部片在后台查一遍所有语言（哈希 + TMDB 编号，搜不到再按片名；翻页），每种语言留 3 条候选，存 R2，7 天再查。
+ *   ▸ 主列表：自带和在线那条没有的语言，每种一条「法语-(智能)」；有人选了才下载（1 次配额），存 R2 所有设备共用，对齐照旧。
+ *     下载额度快用完（剩 ≤ 5 次）不再为别的语言下载；在线那条不是中文、片子自带已有同一种语言时不再重复列。
+ *   ▸ 调用记录：每次操作的每个请求（方法、路径参数、状态、耗时、条数、剩余次数、出错原因）写进 R2（oslog/，30 天自动删），
+ *     不记 API Key、账号、密码、token、下载链接；后台经 /api/admin/os/*（机密 OS_ADMIN_TOKEN）查看、按片查、手动搜索、重新查。
+ *
  * v25.16 —— 图形字幕里粤语的那几条在主列表里标成 yue-Hans / yue-Hant
  *
  *   ▸ 系统的字幕菜单（iOS 26）只按 LANGUAGE 显示名字，不显示 NAME（「英文-(智能)」显示成「英语」）：《捕风追影》的
@@ -787,7 +796,8 @@ export default {
     // /dbx/webhook 走 Dropbox 自己的 HMAC 签名鉴权（见 handleDbxWebhook），
     // 不能套 Cookie 门 —— Dropbox 的通知请求不带 Cookie
     // /api/auto/sync 给请求添加 Worker 叫（它没有 Cookie）：自己限流，配了 AUTO_SYNC_KEY 就自己验口令
-    if (env.AUTH_SECRET && path !== '/health' && path !== '/auth' && path !== '/dbx/webhook' && path !== '/api/auto/sync') {
+    // v25.17：/api/admin/os/* 给后台用（自己验机密 OS_ADMIN_TOKEN，没配就 404）
+    if (env.AUTH_SECRET && path !== '/health' && path !== '/auth' && path !== '/dbx/webhook' && path !== '/api/auto/sync' && !path.startsWith('/api/admin/os/')) {
       const cookie = parseCookies(request.headers.get('Cookie') || '');
       const paramKey = url.searchParams.get('key');
       const isStream = path === '/stream' || path.startsWith('/stream/');
@@ -853,6 +863,8 @@ export default {
       if (path.startsWith('/hls/')) {
         return await handleHls(url, request, env, ctx);
       }
+      // v25.17：后台「在线字幕」的诊断接口
+      if (path.startsWith('/api/admin/os/')) return await handleOsAdmin(url, request, env, ctx);
       switch (path) {
         case '/health':         return handleHealth(env, request);
         // 优选入口：自检（打到哪个 PoP、RTT 多少）与浏览器侧测速探针
@@ -1153,6 +1165,16 @@ async function handleSubsList(url, env, ctx) {
       subs.unshift({ name: osLabel(os.rec), path: filePath, ext: '.vtt', srclang: os.rec.lang, label: osLabel(os.rec), online: true,
         url: `/api/subs/vtt?${qs.toString()}` });
     }
+    // v25.17：OpenSubtitles 上别的语言（浏览器只在选了那一条时才去取；第一次取时才下载）
+    if (os && os.cat) {
+      const sign = env.AUTH_SECRET ? await signStreamPath(filePath, env) : null;
+      for (const c of osCatPick(os.cat, subs.map(x => x.srclang))) {
+        const qs = new URLSearchParams({ path: filePath, os: '1', lang: c.code });
+        if (sign) { qs.set('exp', String(sign.exp)); qs.set('sig', sign.sig); }
+        subs.push({ name: `${c.name}-(智能)`, path: filePath, ext: '.vtt', srclang: c.tag, label: `${c.name}-(智能)`, online: true,
+          url: `/api/subs/vtt?${qs.toString()}` });
+      }
+    }
     pending = !!(os && !os.rec && os.pending);                 // 还在查：别让浏览器缓存这份「还没有」
   }
   return jsonResponse({ subs }, 200, { 'Cache-Control': pending ? 'no-store' : 'public, max-age=60' });
@@ -1182,7 +1204,18 @@ async function handleSubVtt(url, env, ctx) {
     const empty = () => new Response('WEBVTT\n', { headers: { 'Content-Type': 'text/vtt; charset=utf-8', 'Cache-Control': 'no-store' } });
     if (!osOn(env)) return empty();
     const linkData = await getTempLink(filePath, env, ctx);
-    const rec = await osLoad(env, await osKeyOf(osIdentity(filePath, linkData.metadata))).catch(() => null);
+    const key = await osKeyOf(osIdentity(filePath, linkData.metadata));
+    // v25.17：别的语言（lang=OpenSubtitles 的语言代码）：第一次取时才下载
+    const code = String(url.searchParams.get('lang') || '').toLowerCase();
+    if (code) {
+      if (!/^[a-z]{2,3}(-[a-z]{2,4})?$/.test(code)) return empty();
+      const lr = await osLangGet(env, ctx, key, code, { filePath, fps: 0, dur: 0, refs: null, why: 'play' }, 9000).catch(() => null);
+      if (!lr) return empty();
+      return new Response(osVttFull(osCuesOut(lr)), {
+        headers: { 'Content-Type': 'text/vtt; charset=utf-8', 'Cache-Control': 'public, max-age=3600' },
+      });
+    }
+    const rec = await osLoad(env, key).catch(() => null);
     if (!rec || rec.status !== 'ok') return empty();
     return new Response(osVttFull(osCuesOut(rec)), {
       headers: { 'Content-Type': 'text/vtt; charset=utf-8', 'Cache-Control': 'public, max-age=3600' },
@@ -1339,12 +1372,27 @@ function osError(status, what, extra) {
   e.status = status;
   return Object.assign(e, extra || {});
 }
-async function osCall(env, auth, path, init = {}) {
-  const send = a => {
+async function osCall(env, auth, path, init = {}, log = null) {
+  const send = async a => {
     const headers = { 'Api-Key': env.OPENSUBTITLES_API_KEY, 'User-Agent': env.OPENSUBTITLES_UA || OS_UA, Accept: 'application/json' };
     if (init.body) headers['Content-Type'] = 'application/json';
     if (a && a.token) headers.Authorization = `Bearer ${a.token}`;
-    return fetchRetry(`${(a && a.base) || OS_API}${path}`, { ...init, headers }, { retries: 1, timeout: 12_000 });
+    // v25.17：调用记录（方法、路径和参数、状态码、耗时；不记请求头、登录的请求体）
+    const t0 = Date.now();
+    const c = { m: init.method || 'GET', p: osPathShow(path), at: log ? t0 - log.t : 0, tok: !!(a && a.token) };
+    try {
+      const res = await fetchRetry(`${(a && a.base) || OS_API}${path}`, { ...init, headers }, { retries: 1, timeout: 12_000 });
+      c.st = res.status;
+      c.ms = Date.now() - t0;
+      if (log) { osLogCall(log, c); OS_LOG_ENTRY.set(res, c); }
+      return res;
+    } catch (e) {
+      c.st = 0;
+      c.ms = Date.now() - t0;
+      c.err = (e && e.name === 'AbortError') ? 'timeout' : String((e && e.message) || e).slice(0, 120);
+      osLogCall(log, c);
+      throw e;
+    }
   };
   const res = await send(auth);
   // 登录换来的 User Access Token 被对方作废了（改了密码、在别处登出、提前过期）：丢掉存着的那个（进程内和 R2 里的），
@@ -1353,7 +1401,7 @@ async function osCall(env, auth, path, init = {}) {
     await osDrop(res);
     osAuth = null;
     await r2PutJson(env, OS_R2 + 'token.json', { exp: 0 });
-    const fresh = await osLogin(env).catch(() => null);
+    const fresh = await osLogin(env, { log }).catch(() => null);
     if (fresh && fresh.token) {
       Object.assign(auth, fresh);
       return send(auth);
@@ -1390,7 +1438,7 @@ function osErrText(j, env) {
  *  失败了记下来（进程内 + R2，按 osFingerprint）：账号、密码、API Key 被拒的 15 分钟内、对方出问题（429、5xx）的 2 分钟内
  *  不再去登录——拿同一组错账号反复去试没有用，OpenSubtitles 还会把反复试错的登录暂时锁住。
  *  retry：不管失败记录、真去登录一次（在线字幕状态里人点了「重新检测」；那边 1 分钟内最多一次） */
-async function osLogin(env, { retry = false } = {}) {
+async function osLogin(env, { retry = false, log = null } = {}) {
   const user = osUser(env), pass = env.OPENSUBTITLES_PASSWORD;
   if (!user || !pass) return null;
   const now = Date.now();
@@ -1400,11 +1448,13 @@ async function osLogin(env, { retry = false } = {}) {
   const saved = await r2GetJson(env, OS_R2 + 'token.json');
   if (saved && saved.token && saved.user === user && saved.exp > now) return (osAuth = saved);
   if (!retry && saved && saved.fail && saved.fail.fp === fp && saved.fail.until > now) { osLoginBad = saved.fail; return null; }
-  const res = await osCall(env, null, '/login', { method: 'POST', body: JSON.stringify({ username: user, password: pass }) });
+  const res = await osCall(env, null, '/login', { method: 'POST', body: JSON.stringify({ username: user, password: pass }) }, log);
   if (!res.ok) {
     const j = await res.json().catch(() => null);
     const rejected = [400, 401, 403].includes(res.status);
     osLoginBad = { fp, status: res.status, message: osErrText(j, env), at: now, until: now + (rejected ? 15 * 60e3 : 2 * 60e3) };
+    const le = OS_LOG_ENTRY.get(res);
+    if (le) le.err = osLoginBad.message;
     console.error('opensubtitles login: HTTP', res.status, osLoginBad.message || '');
     await r2PutJson(env, OS_R2 + 'token.json', { exp: 0, fail: osLoginBad });
     return null;
@@ -1418,11 +1468,8 @@ async function osLogin(env, { retry = false } = {}) {
   return osAuth;
 }
 
-async function osSearch(env, auth, params) {
-  const res = await osCall(env, auth, `/subtitles?${osQs(params)}`);
-  if (!res.ok) { await osDrop(res); throw osError(res.status, 'search'); }
-  const j = await res.json().catch(() => null);
-  return Array.isArray(j && j.data) ? j.data : [];
+async function osSearch(env, auth, params, log = null) {
+  return (await osSearchPage(env, auth, params, log)).data;
 }
 
 /** 候选打分（越大越好），不合格的丢掉 */
@@ -1455,24 +1502,37 @@ function osRank(items, job, g) {
 }
 
 /** 下载一条：要 SRT；帧率对不上（两边都是常见帧率）时让对方换算 */
-async function osDownload(env, auth, c, fps) {
+async function osDownload(env, auth, c, fps, log = null) {
   const body = { file_id: c.file, sub_format: 'srt' };
   const std = f => OS_STD_FPS.some(x => Math.abs(x - f) < 0.01);
   if (fps && c.fps && Math.abs(c.fps - fps) > 0.05 && std(c.fps) && std(fps)) { body.in_fps = c.fps; body.out_fps = +fps.toFixed(3); }
-  const res = await osCall(env, auth, '/download', { method: 'POST', body: JSON.stringify(body) });
+  const res = await osCall(env, auth, '/download', { method: 'POST', body: JSON.stringify(body) }, log);
+  const le = OS_LOG_ENTRY.get(res);
+  if (le) le.file = c.file;
   if (res.status === 406 || res.status === 429) {
     const j = await res.json().catch(() => ({}));
     const resetAt = Date.parse(j.reset_time_utc || '') || 0;
+    if (le) { le.err = osErrText(j, env) || 'quota'; le.reset = j.reset_time_utc || null; }
     await osNoteDownload(env, 0, resetAt || Date.now() + OS_RETRY.quota);
     throw osError(res.status, 'download quota', { quota: true, resetAt });
   }
-  if (!res.ok) { await osDrop(res); throw osError(res.status, 'download'); }
+  if (!res.ok) {
+    const j = await res.json().catch(() => null);
+    if (le) le.err = osErrText(j, env);
+    throw osError(res.status, 'download');
+  }
   const j = await res.json().catch(() => ({}));
+  if (le) { le.rem = j.remaining ?? null; le.reset = j.reset_time_utc || null; }
   if (!j.link) throw osError(502, 'download link');
   await osNoteDownload(env, Number.isFinite(+j.remaining) && j.remaining !== '' ? +j.remaining : null, Date.parse(j.reset_time_utc || '') || 0);
+  // 字幕文件本身（下载链接带临时凭据：不记链接）
+  const t0 = Date.now();
   const f = await fetchRetry(j.link, {}, { retries: 1, timeout: 15_000 });
+  const fc = osLogCall(log, { m: 'GET', p: '（字幕文件）', st: f.status, ms: Date.now() - t0, at: log ? t0 - log.t : 0 });
   if (!f.ok) { await osDrop(f); throw osError(f.status, 'file'); }
-  return { text: decodeSubtitleBytes(new Uint8Array(await f.arrayBuffer())), fpsFix: body.in_fps ? [body.in_fps, body.out_fps] : null, remaining: j.remaining };
+  const buf = new Uint8Array(await f.arrayBuffer());
+  if (fc) fc.bytes = buf.length;
+  return { text: decodeSubtitleBytes(buf), fpsFix: body.in_fps ? [body.in_fps, body.out_fps] : null, remaining: j.remaining };
 }
 
 /** TMDB 编号（有 TMDB_API_KEY 时）：电影 → tmdb_id；剧集 → 剧的编号（parent_tmdb_id） */
@@ -1486,50 +1546,54 @@ async function osTmdb(g, env) {
   let m = null;
   if (hit) { try { m = await hit.json(); } catch {} }
   if (!m) m = await fetchMetadata(g.q || g.title, g.year, false, env).catch(() => null);
-  return m && m.id && m.type === 'movie' ? { id: m.id, type: 'movie' } : null;
+  // v25.17：英文名、原名也带上（按编号搜不到时按片名找的退路）
+  return m && m.id && m.type === 'movie' ? { id: m.id, type: 'movie', names: [m.en, m.original_title].filter(Boolean) } : null;
 }
 
 /** 本地没有参照时的退路：OpenSubtitles 上与这个文件哈希一致（为这个文件做的）、条数够的那一条，任何语种 */
-async function osHashRef(env, auth, items, chosen, job) {
+async function osHashRef(env, auth, items, chosen, job, log = null) {
   if (!items || !items.length) return null;
   const pick = items.map(it => it && it.attributes).filter(a => a && a.moviehash_match === true && Array.isArray(a.files) && a.files.length === 1
     && a.files[0].file_id && String(a.files[0].file_id) !== String(chosen.file) && !a.foreign_parts_only)
     .sort((x, y) => (+y.download_count || 0) - (+x.download_count || 0))[0];
   if (!pick) return null;
   // 哈希一致 = 本来就是这个文件的时间，不做帧率换算
-  const got = await osDownload(env, auth, { file: pick.files[0].file_id, fps: 0 }, 0).catch(() => null);
+  const got = await osDownload(env, auth, { file: pick.files[0].file_id, fps: 0 }, 0, log).catch(() => null);
   if (!got) return null;
   const cues = hlsParseSubFile(got.text, /\[Events\]/i.test(got.text) ? '.ass' : '.srt');
   return cues.length >= 40 ? { label: `OpenSubtitles 同哈希（${pick.language || '?'}）`, pointsOnly: false, cues, rank: SYNC_RANK.os } : null;
 }
 
-/** 真正去查一遍：job = { filePath, name, size, read, fps, dur, allowEn, refs } → 存储记录 */
+/** 真正去查一遍：job = { filePath, name, size, read, fps, dur, allowEn, refs, key, why } → 存储记录
+ *  v25.17：增强搜索（osPlan / osSearchMany：按编号搜不到再按片名）；每个请求记进调用记录（后台「在线字幕」看得到） */
 async function osRun(env, job) {
   const g = osGuess(job.name, job.filePath);
   const langs = ['ze', 'zh-cn', 'zh-tw', ...(job.allowEn ? ['en'] : [])].sort().join(',');
   const base = { v: OS_FMT, at: Date.now(), langs };
+  const L = osLogNew('primary', { file: job.filePath, key: job.key || null, why: job.why || null });
+  let out = null, sum = '';
   try {
     const [auth, hash, tm] = await Promise.all([
-      osLogin(env).catch(() => null),
+      osLogin(env, { log: L }).catch(() => null),
       osMovieHash(job.read, job.size).catch(() => null),
       osTmdb(g, env).catch(() => null),
     ]);
-    const ep = g.season != null ? { season_number: g.season, episode_number: g.episode } : {};
-    const searches = [];
-    if (hash) searches.push({ moviehash: hash, languages: langs });
-    if (tm) searches.push(tm.type === 'tv' ? { parent_tmdb_id: tm.id, ...ep, languages: langs } : { tmdb_id: tm.id, languages: langs });
-    else if (g.title) searches.push({ query: g.title, year: g.year || null, type: g.season != null ? 'episode' : 'movie', ...ep, languages: langs });
-    const lists = await Promise.all(searches.map(p => osSearch(env, auth, p).catch(e => { if (e.status === 429) throw e; return []; })));
-    const cands = osRank(lists.flat(), job, g);
+    osLogNote(L, `要的语言 ${langs}；文件哈希 ${hash || '（读不出）'}；TMDB ${tm ? `${tm.type} ${tm.id}` : '（认不出）'}；片名「${g.title || ''}」${g.year ? ' ' + g.year : ''}${g.season != null ? ` S${g.season}E${g.episode}` : ''}`);
+    const { items, searches } = await osSearchMany(env, auth, osPlan(g, hash, tm, langs), { pages: 1, log: L });
+    const cands = osRank(items, job, g);
+    osLogNote(L, `候选 ${cands.length} 条${cands.length ? '：' + cands.slice(0, 4).map(c => `${c.language}${c.hash ? '（哈希）' : ''} ${c.score} 分 ${c.release}`).join('；') : ''}`);
     for (const c of cands.slice(0, 2)) {                               // 最多花两次下载配额
-      const got = await osDownload(env, auth, c, job.fps);
+      const got = await osDownload(env, auth, c, job.fps, L);
       const cues = hlsParseSubFile(got.text, /\[Events\]/i.test(got.text) ? '.ass' : '.srt');
       const last = cues.reduce((m, x) => Math.max(m, x.e), 0);
-      if (cues.length < 10) continue;
-      if (job.dur && (last > job.dur + 600 || last < job.dur * 0.4)) continue;   // 片长对不上：多半不是这一版
-      const L = OS_LANGS[c.language];
+      if (cues.length < 10) { osLogNote(L, `${c.release || c.id}：只有 ${cues.length} 条，换下一条`); continue; }
+      if (job.dur && (last > job.dur + 600 || last < job.dur * 0.4)) {   // 片长对不上：多半不是这一版
+        osLogNote(L, `${c.release || c.id}：最后一条在 ${Math.round(last)} 秒，片长 ${Math.round(job.dur)} 秒，对不上，换下一条`);
+        continue;
+      }
+      const LG = OS_LANGS[c.language];
       let converted = false;
-      if (L.lang === 'zh-Hans' && (L.toSimp || zhScript(cues.slice(0, 400).map(x => x.text).join('')) === 'hant')) {
+      if (LG.lang === 'zh-Hans' && (LG.toSimp || zhScript(cues.slice(0, 400).map(x => x.text).join('')) === 'hant')) {
         for (const x of cues) x.text = zhToSimp(x.text);
         converted = true;
       }
@@ -1539,21 +1603,33 @@ async function osRun(env, job) {
         const ref = job.refs ? await job.refs() : null;
         if (ref) sync = osSyncWith(cues, ref);
         else if (!c.hash) {
-          const hr = await osHashRef(env, auth, lists[0] || [], c, job);
+          const hr = await osHashRef(env, auth, items.filter(it => it && it.attributes && it.attributes.moviehash_match === true), c, job, L);
           if (hr) sync = osSyncWith(cues, hr);
         }
-      } catch (e) { console.error('subsync:', job.filePath, e && e.message); }
-      return { ...base, status: 'ok', lang: L.lang, label: L.label, cues, sync,
+      } catch (e) { console.error('subsync:', job.filePath, e && e.message); osLogNote(L, '对齐出错：' + (e && e.message)); }
+      out = { ...base, status: 'ok', lang: LG.lang, label: LG.label, cues, sync, searches,
         src: { id: c.id, file: c.file, language: c.language, release: c.release, hash: c.hash, fps: c.fps, score: c.score, converted, fpsFix: got.fpsFix } };
+      sum = `${LG.label}：${cues.length} 条（${c.release || c.id}）${c.hash ? ' · 哈希命中' : ''}${sync ? (sync.applied ? ' · 已对齐' : ' · 不用对齐') : ''}`;
+      break;
     }
-    return { ...base, status: 'none', retryAt: Date.now() + OS_RETRY.none, tried: cands.length };
+    if (!out) {
+      out = { ...base, status: 'none', retryAt: Date.now() + OS_RETRY.none, tried: cands.length, searches };
+      sum = cands.length ? `${cands.length} 条候选都用不了` : `没找到（${langs}）`;
+    }
   } catch (e) {
+    L.ok = false;
+    L.err = String((e && e.message) || e).slice(0, 160);
     if (e && (e.quota || e.status === 429)) {
-      return { ...base, status: 'quota', retryAt: e.resetAt > Date.now() ? e.resetAt + 60e3 : Date.now() + OS_RETRY.quota };
+      out = { ...base, status: 'quota', retryAt: e.resetAt > Date.now() ? e.resetAt + 60e3 : Date.now() + OS_RETRY.quota };
+      sum = e.quota ? '下载额度用完了' : '被限流（429）';
+    } else {
+      console.error('opensubtitles:', job.filePath, e && e.message);
+      out = { ...base, status: 'error', retryAt: Date.now() + OS_RETRY.error };
+      sum = `出错：${L.err}`;
     }
-    console.error('opensubtitles:', job.filePath, e && e.message);
-    return { ...base, status: 'error', retryAt: Date.now() + OS_RETRY.error };
   }
+  await osLogSave(env, null, L, sum, { status: out.status });
+  return out;
 }
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -1589,7 +1665,7 @@ async function osNoteDownload(env, remaining, resetAt) {
   }
 }
 
-async function osProbeStatus(env, fresh = false) {
+async function osProbeStatus(env, fresh = false, log = null) {
   const now = Date.now();
   const user = osUser(env);
   const st = { state: 'ok', configured: true, account: !!user,
@@ -1599,7 +1675,7 @@ async function osProbeStatus(env, fresh = false) {
   try {
     let auth = null;
     if (user && env.OPENSUBTITLES_PASSWORD) {
-      auth = await osLogin(env, { retry: fresh });   // 连不上会抛出去，落到下面的 error
+      auth = await osLogin(env, { retry: fresh, log });   // 连不上会抛出去，落到下面的 error
       if (!auth) {
         const bad = osLoginBad || {};
         const out = { ...st, message: `login HTTP ${bad.status || '?'}`, osMessage: bad.message || null };
@@ -1608,7 +1684,7 @@ async function osProbeStatus(env, fresh = false) {
         if (![400, 401, 403].includes(bad.status)) return { ...out, state: 'error' };
         // 登录被拒：单独用 API Key 问一下最轻的接口——通了是用户名、密码不对；不通是 API Key 不对
         const t0 = Date.now();
-        const k = await osCall(env, null, '/infos/formats');
+        const k = await osCall(env, null, '/infos/formats', {}, log);
         out.latency = Date.now() - t0;
         if (k.status === 401 || k.status === 403) return { ...out, state: 'auth', reason: 'key', osMessage: (await said(k)) || out.osMessage };
         await osDrop(k);
@@ -1616,7 +1692,7 @@ async function osProbeStatus(env, fresh = false) {
       }
     }
     const t0 = Date.now();
-    const res = await osCall(env, auth, auth ? '/infos/user' : '/infos/formats');
+    const res = await osCall(env, auth, auth ? '/infos/user' : '/infos/formats', {}, log);
     st.latency = Date.now() - t0;
     if (res.status === 401 || res.status === 403) {
       // 只有 API Key 时被拒：API Key 不对；登录了还被拒（token 换过一次也不行）：按账号不对算
@@ -1664,7 +1740,11 @@ async function handleSubsStatus(url, env, ctx) {
     const body = await hit.json().catch(() => null);
     if (body) return jsonResponse({ ...body, cached: true }, 200, noStore);
   }
-  const body = await osProbeStatus(env, fresh);
+  const L = osLogNew('status', { why: fresh ? 'fresh' : null });
+  const body = await osProbeStatus(env, fresh, L);
+  L.ok = body.state === 'ok' || body.state === 'quota';
+  if (!L.ok) L.err = [body.reason, body.message, body.osMessage].filter(Boolean).join(' · ') || body.state;
+  await osLogSave(env, ctx, L, `状态：${body.state}${body.remaining != null ? ` · 剩 ${body.remaining}${body.allowed != null ? ' / ' + body.allowed : ''} 次` : ''}${body.latency != null ? ` · ${body.latency} ms` : ''}`);
   const save = (key, ttl) => caches.default.put(key, new Response(JSON.stringify(body), {
     headers: { 'Content-Type': 'application/json', 'Cache-Control': `max-age=${ttl}` },
   })).catch(() => {});
@@ -1774,14 +1854,20 @@ async function osFor(env, ctx, file, tracks, waitMs) {
   // v25.14：上次只找到英文（OpenSubtitles 上当时没有中文）：每 3 天在后台再找一次中文，找到了换成中文（不翻译）；这一次照旧用英文那条
   if (rec && rec.status === 'ok' && rec.lang === 'en' && Date.now() - (rec.zhAt || rec.at || 0) > OS_ZH_RECHECK) {
     osKickZh(env, ctx, key, rec, { filePath: file.filePath, name: file.name, size: file.meta.size, read: file.read, fps: file.fps, dur: file.dur,
-      allowEn: false, refs: file.refs });
+      allowEn: false, refs: file.refs, key, why: 'zh-recheck' });
+  }
+  // v25.17：所有语言的目录（后台查，不等；7 天再查一遍）
+  const cat = await osCatLoad(env, key).catch(() => null);
+  if (!osCatFresh(cat)) {
+    osCatKick(env, ctx, key, { filePath: file.filePath, name: file.name, size: file.meta.size, read: file.read, fps: file.fps, dur: file.dur, why: 'open' });
   }
   if (!osFresh(rec, need.allowEn)) {
-    osKick(env, ctx, key, { filePath: file.filePath, name: file.name, size: file.meta.size, read: file.read, fps: file.fps, dur: file.dur, allowEn: need.allowEn, refs: file.refs });
+    osKick(env, ctx, key, { filePath: file.filePath, name: file.name, size: file.meta.size, read: file.read, fps: file.fps, dur: file.dur, allowEn: need.allowEn,
+      refs: file.refs, key, why: 'open' });
     // 自带简体中文的片子：在线那条只是备选，起播不等它（后台查完，下次打开主列表里就有）
     if (waitMs && !need.own) rec = (await osAwait(key, waitMs, need.allowEn)) || rec;
   }
-  return { rec: rec && rec.status === 'ok' ? rec : null, need, key, pending: OS_BUSY.has(key) };
+  return { rec: rec && rec.status === 'ok' ? rec : null, need, key, pending: OS_BUSY.has(key), cat: cat && cat.status === 'ok' ? cat : null };
 }
 
 /** 整份 WebVTT（直连的 <track> 用；HLS 分段用 hlsVtt）。先清洗：dur 不知道就按最后一条字幕算 */
@@ -1789,6 +1875,528 @@ function osVttFull(cues, dur) {
   const out = ['WEBVTT', ''];
   for (const c of subClean(cues, dur).slice().sort((a, b) => a.s - b.s || a.e - b.e)) out.push(`${hlsVttTime(c.s)} --> ${hlsVttTime(c.e)}${c.settings || ''}`, c.text, '');
   return out.join('\n');
+}
+
+const STREAM_VER = 'v25.17';
+
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+//  v25.17：OpenSubtitles 上所有语言的字幕（目录 + 有人选了才下载）、增强搜索、调用记录（后台诊断）
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+//  用户：「应提供 OpenSubtitles api 获取的所有语言字幕，编写增强型 OpenSubtitles 搜索，并在后台让我可以查看调用和信息以供诊断和定位」
+//  · 目录：每部片在后台查一遍 OpenSubtitles 上所有语言（不限语言、翻页，最多 OS_CAT_PAGES 页），按语言分组，每种语言留最好的
+//    OS_CAT_KEEP 条候选，存 R2（opensubs/cat/v1/<键>.json），7 天后再查。搜索不花下载配额。
+//  · 增强搜索（在线那条 o0 和目录共用）：文件哈希 + TMDB 编号（剧集：剧的编号 + 季集）一起查；按编号一条都没搜到（或者认不出编号）
+//    再按片名查（文件名里的、TMDB 的英文名、原名，去重后最多 3 个，搜到就停）；同一条字幕只留一份（哈希命中的那份优先）。
+//  · 主列表：片子自带（内封文字、图形字幕认好的、外挂）和在线那条已经有的语言不再列；别的每种语言一条「法语-(智能)」（ol-<语言>）。
+//    有人选了才下载（花 1 次下载配额），存 R2，所有设备共用；对齐和在线那条一样（内封字幕 / 图形字幕的时间做参照）。
+//    下载额度快用完（剩 ≤ OS_CAT_RESERVE 次）就不再为别的语言下载，留给中文那条；额度用完时只列已经下载好的语言。
+//  · 调用记录：每一次操作（找在线那条、查目录、下载一种语言、检测状态、后台手动搜索）的每个请求（方法、路径和参数、状态码、耗时、
+//    结果条数、剩余下载次数、出错原因）写成一个 R2 对象（oslog/v1/…，30 天后桶的生命周期规则自动删）；
+//    不记 API Key、账号、密码、token、下载链接。
+//  · 后台（security.cuven.us「在线字幕」）经 /api/admin/os/*（机密 OS_ADMIN_TOKEN）看：服务状态、调用记录、每部片的查找过程和
+//    各语言结果、手动搜索（只搜不下载）、重新查一遍。没配 OS_ADMIN_TOKEN：这些接口一律 404。
+const OS_CAT_V = 1;
+const OS_CAT_R2 = 'opensubs/cat/v1/';
+const OS_CAT_CACHE = 'https://cache.internal/opensubs-cat-v1/';
+const OS_CAT_TTL = 7 * 86400e3;                     // 目录多久再查一遍
+const OS_CAT_PAGES = 4;                             // 目录：每种查法最多翻几页（一页 50～60 条）
+const OS_CAT_KEEP = 3;                              // 每种语言留几条候选（第一条下载失败、条数不够、时长对不上换下一条）
+const OS_CAT_MAX = 40;                              // 主列表里最多列这么多种语言
+const OS_CAT_RESERVE = 5;                           // 剩下的下载次数到这么少：别的语言不再下载（留给中文那条）
+const OS_LOG_R2 = 'oslog/v1/';
+const OS_CAT_MEM = new Map();                       // 记录键 → 目录（进程内，最近 32 个）
+const OS_CAT_BUSY = new Map();
+const OS_LANG_MEM = new Map();                      // 记录键|语言 → 下载好的那条（含字幕，进程内最近 16 条）
+const OS_LANG_BUSY = new Map();
+const OS_LOG_ENTRY = new WeakMap();                 // 回包 → 调用记录里它那一条（搜索补上条数、下载补上剩余次数）
+const OS_ADMIN_HIT = new Map();                     // 后台「重新查一遍」：同一部片 1 分钟最多一次
+
+/* ── 调用记录 ── */
+function osLogNew(op, info = {}) {
+  return { op, t: Date.now(), file: info.file || null, key: info.key || null, lang: info.lang || null, why: info.why || null,
+    calls: [], notes: [], ok: true, err: null };
+}
+function osLogCall(L, c) { if (L && L.calls.length < 80) L.calls.push(c); return c; }
+function osLogNote(L, s) { if (L && L.notes.length < 80) L.notes.push(String(s).slice(0, 300)); }
+/** 写进 R2：一部操作一个对象；列表只读对象的自定义元数据（不用一个个打开） */
+async function osLogSave(env, ctx, L, sum, extra = {}) {
+  if (!L || !env || !env.FILE_CACHE) return;
+  const end = Date.now();
+  const inv = String(9999999999999 - L.t).padStart(13, '0');
+  const id = `${inv}-${Math.random().toString(36).slice(2, 8)}`;
+  const bad = L.calls.find(c => !c.st || c.st >= 400);
+  const meta = { op: L.op, ok: L.ok ? '1' : '0', n: String(L.calls.length), ms: String(end - L.t), t: new Date(L.t).toISOString(),
+    file: String(L.file || '').split('/').pop().slice(0, 120), sum: String(sum || '').slice(0, 200) };
+  if (L.why) meta.why = String(L.why).slice(0, 20);
+  if (L.lang) meta.lang = String(L.lang).slice(0, 12);
+  if (bad) meta.st = String(bad.st || 0);
+  const body = JSON.stringify({ id, ...L, ...extra, end, sum: meta.sum });
+  const p = env.FILE_CACHE.put(OS_LOG_R2 + id + '.json', body, { httpMetadata: { contentType: 'application/json' }, customMetadata: meta })
+    .catch(e => console.error('oslog save:', e && e.message));
+  if (ctx && ctx.waitUntil) ctx.waitUntil(p); else await p;
+}
+/** 查询参数原样记下（这里头没有机密：哈希、编号、片名、语言、页码） */
+const osPathShow = p => String(p).slice(0, 300);
+
+/* ── 语言 ── */
+// OpenSubtitles 自己的语言代码 → BCP-47（主列表的 LANGUAGE）；名字用系统的语言名（Intl），中文几种按习惯叫
+const OS_CODE_TAG = { 'zh-cn': 'zh-Hans', 'zh-tw': 'zh-Hant', ze: 'zh-Hans', 'zh-ca': 'yue', 'pt-br': 'pt-BR', 'pt-pt': 'pt-PT', pm: 'pt-MZ',
+  sp: 'es-ES', ea: 'es-419', me: 'sr-ME', sx: 'sat', sy: 'syr', at: 'ast', ma: 'mni', ex: 'ext', od: 'or', 'tm-td': 'tet' };
+const OS_CODE_NAME = { 'zh-cn': '简体中文', 'zh-tw': '繁体中文', ze: '简英双语', 'zh-ca': '粤语' };
+const OS_TAG_ORDER = { 'zh-Hans': 0, 'zh-Hant': 1, yue: 2, en: 3, ja: 4, ko: 5 };
+let osLangNames = null;
+function osLangInfo(code) {
+  const c = String(code || '').toLowerCase().trim();
+  const tag = OS_CODE_TAG[c] || (/^[a-z]{2,3}(-[a-z]{2})?$/.test(c) ? c.replace(/-([a-z]{2})$/, (_, r) => '-' + r.toUpperCase()) : 'und');
+  let name = OS_CODE_NAME[c] || '';
+  if (!name && tag !== 'und') {
+    try { osLangNames = osLangNames || new Intl.DisplayNames(['zh-Hans'], { type: 'language' }); name = osLangNames.of(tag) || ''; } catch {}
+    if (!name || name === tag) name = hlsLangName(tag);
+  }
+  return { code: c, tag, name: name || c || '未知语言' };
+}
+/** 主列表、后台里的顺序：中文几种 → 英日韩 → 别的按下载量 */
+function osCatOrder(a, b) {
+  const pa = OS_TAG_ORDER[a.tag] ?? (a.code === 'ze' ? 0.5 : 9), pb = OS_TAG_ORDER[b.tag] ?? (b.code === 'ze' ? 0.5 : 9);
+  return pa - pb || (b.dl || 0) - (a.dl || 0) || String(a.code).localeCompare(String(b.code));
+}
+
+/* ── 增强搜索 ── */
+/** 一页：{ data, total_count, total_pages }；调用记录里补上条数 */
+async function osSearchPage(env, auth, params, log) {
+  const res = await osCall(env, auth, `/subtitles?${osQs(params)}`, {}, log);
+  const entry = OS_LOG_ENTRY.get(res);
+  if (!res.ok) {
+    const j = await res.json().catch(() => null);
+    if (entry) entry.err = osErrText(j, env);
+    throw osError(res.status, 'search');
+  }
+  const j = await res.json().catch(() => null);
+  const data = Array.isArray(j && j.data) ? j.data : [];
+  if (entry) Object.assign(entry, { n: data.length, tc: j && j.total_count != null ? +j.total_count : null, tp: j && j.total_pages != null ? +j.total_pages : null });
+  return { data, total_count: +(j && j.total_count) || data.length, total_pages: +(j && j.total_pages) || 1 };
+}
+/** 查法：哈希、编号一起查；片名是退路（编号没搜到或者认不出编号时，按顺序试，搜到就停） */
+function osPlan(g, hash, tm, langs) {
+  const L = langs ? { languages: langs } : {};
+  const ep = g.season != null ? { season_number: g.season, episode_number: g.episode } : {};
+  const plan = [];
+  if (hash) plan.push({ by: 'hash', q: { moviehash: hash, ...L } });
+  if (tm) plan.push({ by: 'tmdb', q: tm.type === 'tv' ? { parent_tmdb_id: tm.id, ...ep, ...L } : { tmdb_id: tm.id, ...L } });
+  const names = [...new Set([g.title, ...((tm && tm.names) || [])].map(x => String(x || '').trim()).filter(x => x.length >= 2))].slice(0, 3);
+  for (const n of names) {
+    plan.push({ by: 'query', fallback: true,
+      q: { query: n, year: g.season != null ? null : (g.year || null), type: g.season != null ? 'episode' : 'movie', ...ep, ...L } });
+  }
+  return plan;
+}
+/** 按查法搜，每种翻页（最多 pages 页）；同一条字幕只留一份（哈希命中的那份优先）。限流（429）整次放弃 */
+async function osSearchMany(env, auth, plan, { pages = 1, log = null } = {}) {
+  const items = new Map(), searches = [];
+  const run = async s => {
+    const rec = { by: s.by, q: osQs(s.q), pages: 0, count: 0, total: null, ms: 0, st: 200 };
+    const t0 = Date.now();
+    try {
+      for (let p = 1; p <= pages; p++) {
+        const r = await osSearchPage(env, auth, p > 1 ? { ...s.q, page: p } : s.q, log);
+        rec.pages = p;
+        rec.total = r.total_count;
+        rec.count += r.data.length;
+        for (const it of r.data) {
+          if (!it || it.id == null) continue;
+          const id = String(it.id), had = items.get(id);
+          if (!had || (it.attributes && it.attributes.moviehash_match && !(had.attributes && had.attributes.moviehash_match))) items.set(id, it);
+        }
+        if (!r.data.length || p >= r.total_pages) break;
+      }
+    } catch (e) {
+      rec.st = (e && e.status) || 0;
+      if (e && e.status === 429) { rec.ms = Date.now() - t0; searches.push(rec); throw e; }
+    }
+    rec.ms = Date.now() - t0;
+    return rec;
+  };
+  const main = plan.filter(s => !s.fallback), back = plan.filter(s => s.fallback);
+  searches.push(...await Promise.all(main.map(run)));
+  if (!searches.some(r => r.by === 'tmdb' && r.count > 0)) {
+    for (const s of back) {
+      const r = await run(s);
+      searches.push(r);
+      if (r.count > 0) break;
+    }
+  }
+  return { items: [...items.values()], searches };
+}
+/** 所有语言的候选：按语言分组、打分（和在线那条同一套：哈希、发布名、帧率、可信、下载量；机翻 / AI 翻译扣分），只译外语部分的不要 */
+function osRankAll(items, job, g) {
+  const by = new Map();
+  for (const it of items) {
+    const a = it && it.attributes;
+    if (!a) continue;
+    const code = String(a.language || '').toLowerCase();
+    const files = Array.isArray(a.files) ? a.files : [];
+    if (!code || files.length !== 1 || !files[0].file_id || a.foreign_parts_only) continue;
+    const fd = a.feature_details || {};
+    if (g.season != null && fd.season_number != null && (+fd.season_number !== g.season || +fd.episode_number !== g.episode)) continue;
+    if (g.year && fd.year && Math.abs(+fd.year - +g.year) > 1 && !a.moviehash_match) continue;
+    let s = 0;
+    if (a.moviehash_match === true) s += 30;
+    s += Math.round(osSim(g.tokens, a.release || files[0].file_name || '') * 20);
+    if (job.fps && a.fps && Math.abs(+a.fps - job.fps) < 0.05) s += 5;
+    if (a.from_trusted) s += 3;
+    s += Math.min(10, Math.log10((+a.download_count || 0) + 1) * 2);
+    if (a.machine_translated || a.ai_translated) s -= 25;
+    if (a.hearing_impaired) s -= 2;
+    const c = { id: String(it.id), file: files[0].file_id, release: String(a.release || files[0].file_name || '').slice(0, 160),
+      fps: +a.fps || 0, hash: a.moviehash_match === true, hi: !!a.hearing_impaired, mt: !!(a.machine_translated || a.ai_translated),
+      trusted: !!a.from_trusted, dl: +a.download_count || 0, up: String(a.upload_date || '').slice(0, 10), score: Math.round(s * 10) / 10 };
+    let m = by.get(code);
+    if (!m) by.set(code, m = new Map());
+    const had = m.get(c.id);
+    if (!had || had.score < c.score) m.set(c.id, c);
+  }
+  const langs = [];
+  for (const [code, m] of by) {
+    const cands = [...m.values()].sort((x, y) => y.score - x.score);
+    const info = osLangInfo(code);
+    langs.push({ code, tag: info.tag, name: info.name, n: cands.length, dl: cands.reduce((s, c) => s + c.dl, 0), best: cands.slice(0, OS_CAT_KEEP) });
+  }
+  return langs.sort(osCatOrder);
+}
+
+/* ── 目录 ── */
+async function osCatLoad(env, key) {
+  if (OS_CAT_MEM.has(key)) return OS_CAT_MEM.get(key);
+  let rec = await r2GetJson(env, OS_CAT_R2 + key + '.json');
+  if (!rec) {
+    const h = await caches.default.match(new Request(OS_CAT_CACHE + key)).catch(() => null);
+    if (h) rec = await h.json().catch(() => null);
+  }
+  if (!rec || rec.v !== OS_CAT_V) return null;
+  osCatRemember(key, rec);
+  return rec;
+}
+function osCatRemember(key, rec) {
+  OS_CAT_MEM.delete(key);
+  OS_CAT_MEM.set(key, rec);
+  while (OS_CAT_MEM.size > 32) OS_CAT_MEM.delete(OS_CAT_MEM.keys().next().value);
+}
+async function osCatSave(env, key, rec) {
+  await r2PutJson(env, OS_CAT_R2 + key + '.json', rec);
+  await caches.default.put(new Request(OS_CAT_CACHE + key), new Response(JSON.stringify(rec), {
+    headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=2592000' },
+  })).catch(() => {});
+  osCatRemember(key, rec);
+}
+const osCatFresh = cat => !!cat && (cat.status === 'ok' ? Date.now() - (cat.at || 0) < OS_CAT_TTL : Date.now() < (cat.retryAt || 0));
+
+/** 真正去查一遍目录：job = { filePath, name, size, read, fps, dur, key, why } */
+async function osCatRun(env, ctx, job) {
+  const L = osLogNew('catalog', { file: job.filePath, key: job.key, why: job.why || null });
+  const g = osGuess(job.name, job.filePath);
+  const prev = job.key ? await osCatLoad(env, job.key).catch(() => null) : null;
+  const base = { v: OS_CAT_V, at: Date.now(), g: { title: g.title || '', year: g.year || null, season: g.season, episode: g.episode },
+    have: (prev && prev.have) || {} };
+  let rec, sum;
+  try {
+    const [auth, hash, tm] = await Promise.all([
+      osLogin(env, { log: L }).catch(() => null),
+      osMovieHash(job.read, job.size).catch(() => null),
+      osTmdb(g, env).catch(() => null),
+    ]);
+    osLogNote(L, `文件哈希 ${hash || '（读不出）'}；TMDB ${tm ? `${tm.type} ${tm.id}` : '（认不出）'}；片名「${g.title || ''}」${g.year ? ' ' + g.year : ''}${g.season != null ? ` S${g.season}E${g.episode}` : ''}`);
+    const { items, searches } = await osSearchMany(env, auth, osPlan(g, hash, tm, null), { pages: OS_CAT_PAGES, log: L });
+    const langs = osRankAll(items, job, g);
+    rec = { ...base, status: langs.length ? 'ok' : 'none', hash: hash || null, ids: tm ? { tmdb: tm.id, type: tm.type } : null,
+      searches, total: items.length, langs };
+    if (!langs.length) rec.retryAt = Date.now() + OS_RETRY.none;
+    sum = langs.length ? `${langs.length} 种语言 · ${items.length} 条` : `一条都没有（${searches.map(s => s.by).join(' / ') || '没法查'}）`;
+    osLogNote(L, langs.length ? `语言：${langs.map(x => `${x.name} ${x.n}`).join('、')}` : '没有可用的字幕');
+  } catch (e) {
+    const quota = e && (e.quota || e.status === 429);
+    rec = { ...base, status: quota ? 'rate' : 'error', retryAt: Date.now() + (quota ? 15 * 60e3 : OS_RETRY.error), err: String((e && e.message) || e).slice(0, 160) };
+    // 上一次查好的还留着用（出错只是这一次没查成）
+    if (prev && prev.status === 'ok') rec = { ...prev, retryAt: rec.retryAt, lastErr: rec.err, lastErrAt: Date.now() };
+    L.ok = false;
+    L.err = rec.err || rec.lastErr;
+    sum = quota ? '被限流（429），15 分钟后再查' : `出错：${L.err}`;
+  }
+  await osLogSave(env, ctx, L, sum, { status: rec.status });
+  return rec;
+}
+function osCatKick(env, ctx, key, job) {
+  const t = OS_CAT_BUSY.get(key);
+  if (t && Date.now() - t < 120_000) return;
+  OS_CAT_BUSY.set(key, Date.now());
+  const p = osCatRun(env, ctx, { ...job, key })
+    .then(rec => osCatSave(env, key, rec))
+    .catch(e => console.error('opensubtitles catalog:', e && e.message))
+    .finally(() => { OS_CAT_BUSY.delete(key); });
+  ctx?.waitUntil?.(p);
+}
+
+/* ── 一种语言：有人选了才下载 ── */
+const osQuotaOut = () => !!(osNote && osNote.remaining === 0 && osNote.resetAt > Date.now());
+const osLangLow = () => !!(osNote && osNote.remaining != null && Date.now() - osNote.at < 24 * 3600e3 && osNote.remaining <= OS_CAT_RESERVE);
+function osLangRemember(mk, rec) {
+  OS_LANG_MEM.delete(mk);
+  OS_LANG_MEM.set(mk, rec);
+  while (OS_LANG_MEM.size > 16) OS_LANG_MEM.delete(OS_LANG_MEM.keys().next().value);
+}
+async function osLangLoad(env, key, code) {
+  const mk = key + '|' + code;
+  if (OS_LANG_MEM.has(mk)) return OS_LANG_MEM.get(mk);
+  let rec = await r2GetJson(env, `${OS_CAT_R2}${key}/${code}.json`);
+  if (!rec) {
+    const h = await caches.default.match(new Request(`${OS_CAT_CACHE}${key}/${code}`)).catch(() => null);
+    if (h) rec = await h.json().catch(() => null);
+  }
+  if (!rec || rec.v !== OS_CAT_V) return null;
+  osLangRemember(mk, rec);
+  return rec;
+}
+async function osLangSave(env, key, code, rec) {
+  await r2PutJson(env, `${OS_CAT_R2}${key}/${code}.json`, rec);
+  await caches.default.put(new Request(`${OS_CAT_CACHE}${key}/${code}`), new Response(JSON.stringify(rec), {
+    headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=2592000' },
+  })).catch(() => {});
+  osLangRemember(key + '|' + code, rec);
+  // 目录上记一笔：后台看得到哪几种下载过、主列表在额度用完时只列下载好的
+  const cat = await osCatLoad(env, key).catch(() => null);
+  if (cat) {
+    const have = { ...(cat.have || {}) };
+    have[code] = { at: rec.at, st: rec.status, n: rec.cues ? rec.cues.length : 0, file: rec.src ? rec.src.file : null,
+      sync: rec.sync ? (rec.sync.applied ? 'applied' : (rec.sync.why || 'no')) : null, retryAt: rec.retryAt || null };
+    await osCatSave(env, key, { ...cat, have });
+  }
+}
+/** 下载、认出字幕、对齐。job = { filePath, fps, dur, refs, why } */
+async function osLangRun(env, ctx, key, code, job) {
+  const L = osLogNew('lang', { file: job.filePath, key, lang: code, why: job.why || null });
+  const base = { v: OS_CAT_V, at: Date.now(), code };
+  let rec, sum;
+  try {
+    const cat = await osCatLoad(env, key);
+    const ent = cat && (cat.langs || []).find(x => x.code === code);
+    if (!ent || !ent.best || !ent.best.length) {
+      rec = { ...base, status: 'none', retryAt: Date.now() + 6 * 3600e3 };
+      sum = '目录里没有这种语言';
+    } else {
+      const auth = await osLogin(env, { log: L }).catch(() => null);
+      for (const c of ent.best.slice(0, 2)) {
+        const got = await osDownload(env, auth, c, job.fps, L);
+        const cues = hlsParseSubFile(got.text, /\[Events\]/i.test(got.text) ? '.ass' : '.srt');
+        const last = cues.reduce((m, x) => Math.max(m, x.e), 0);
+        if (cues.length < 10) { osLogNote(L, `${c.release || c.id}：只有 ${cues.length} 条，换下一条`); continue; }
+        if (job.dur && (last > job.dur + 600 || last < job.dur * 0.4)) { osLogNote(L, `${c.release || c.id}：最后一条在 ${Math.round(last)} 秒，片长 ${Math.round(job.dur)} 秒，对不上，换下一条`); continue; }
+        let sync = null;
+        try {
+          const ref = job.refs ? await Promise.race([job.refs(), new Promise(r => setTimeout(() => r(null), 2000))]) : null;
+          if (ref) sync = osSyncWith(cues, ref);
+        } catch (e) { osLogNote(L, '对齐出错：' + (e && e.message)); }
+        rec = { ...base, status: 'ok', name: ent.name, tag: ent.tag, cues, sync,
+          src: { id: c.id, file: c.file, release: c.release, hash: c.hash, fps: c.fps, score: c.score, fpsFix: got.fpsFix } };
+        sum = `${ent.name}：${cues.length} 条（${c.release || c.id}）${sync ? (sync.applied ? ' · 已对齐' : ' · 不用对齐') : ''}`;
+        break;
+      }
+      if (!rec) { rec = { ...base, status: 'bad', retryAt: Date.now() + OS_RETRY.none }; sum = `${ent.name}：候选都用不了`; }
+    }
+  } catch (e) {
+    const quota = e && (e.quota || e.status === 429);
+    rec = { ...base, status: quota ? 'quota' : 'error',
+      retryAt: quota ? (e.resetAt > Date.now() ? e.resetAt + 60e3 : Date.now() + OS_RETRY.quota) : Date.now() + OS_RETRY.error };
+    L.ok = false;
+    L.err = String((e && e.message) || e).slice(0, 160);
+    sum = quota ? '下载额度用完了' : `出错：${L.err}`;
+  }
+  await osLogSave(env, ctx, L, sum, { status: rec.status });
+  return rec;
+}
+/**
+ * 这一种语言的字幕（下载好的记录，或者 null）。没下载过：在后台下载，最多等 waitMs（只读进程内的结果，不 await 别的请求的 Promise）
+ */
+async function osLangGet(env, ctx, key, code, job, waitMs) {
+  const mk = key + '|' + code;
+  const rec = await osLangLoad(env, key, code).catch(() => null);
+  if (rec && rec.status === 'ok') return rec;
+  if (rec && Date.now() < (rec.retryAt || 0)) return null;
+  if (osQuotaOut() || osLangLow()) return null;
+  const t = OS_LANG_BUSY.get(mk);
+  if (!t || Date.now() - t > 90_000) {
+    OS_LANG_BUSY.set(mk, Date.now());
+    const p = osLangRun(env, ctx, key, code, job)
+      .then(r => osLangSave(env, key, code, r))
+      .catch(e => console.error('opensubtitles lang:', e && e.message))
+      .finally(() => { OS_LANG_BUSY.delete(mk); });
+    ctx?.waitUntil?.(p);
+  }
+  const until = Date.now() + waitMs;
+  for (;;) {
+    const r = OS_LANG_MEM.get(mk);
+    if (r && r.at >= (t || 0) && r !== rec) return r.status === 'ok' ? r : null;
+    if (!OS_LANG_BUSY.has(mk) || Date.now() >= until) return r && r.status === 'ok' ? r : null;
+    await new Promise(res => setTimeout(res, 120));
+  }
+}
+/** 主列表 / 直连列表里要加的那几种语言：have = 已经有的语言（小写的 BCP-47） */
+function osCatPick(cat, have) {
+  if (!cat || cat.status !== 'ok') return [];
+  const got = new Set([...have].map(t => String(t || '').toLowerCase()).filter(Boolean));
+  const base = new Set([...got].filter(t => !t.includes('-')));
+  const out = [];
+  for (const L of cat.langs || []) {
+    if (out.length >= OS_CAT_MAX) break;
+    const t = String(L.tag || '').toLowerCase();
+    if (!t || t === 'und' || got.has(t) || (!t.includes('-') && base.has(t))) continue;
+    const h = cat.have && cat.have[L.code];
+    if (h && h.st !== 'ok' && h.retryAt && Date.now() < h.retryAt) continue;      // 下载过但用不了（候选都不行）
+    if ((osQuotaOut() || osLangLow()) && !(h && h.st === 'ok')) continue;          // 额度快没了：只列下载好的
+    got.add(t);
+    out.push(L);
+  }
+  return out;
+}
+
+/* ── 后台诊断：/api/admin/os/*（Authorization: Bearer <OS_ADMIN_TOKEN>） ── */
+function osCatBrief(cat) {
+  if (!cat) return null;
+  return { status: cat.status, at: cat.at, retryAt: cat.retryAt || null, g: cat.g || null, hash: cat.hash || null, ids: cat.ids || null,
+    searches: cat.searches || [], total: cat.total || 0, err: cat.err || cat.lastErr || null, lastErrAt: cat.lastErrAt || null,
+    langs: (cat.langs || []).map(L => ({ ...L, have: (cat.have || {})[L.code] || null })) };
+}
+function osRecBrief(rec) {
+  if (!rec) return null;
+  const s = rec.sync;
+  return { status: rec.status, lang: rec.lang || null, label: rec.status === 'ok' ? osLabel(rec) : null, at: rec.at, retryAt: rec.retryAt || null,
+    langs: rec.langs || null, zhAt: rec.zhAt || null, cues: rec.cues ? rec.cues.length : 0, src: rec.src || null, tried: rec.tried ?? null,
+    sync: s ? { applied: !!s.applied, why: s.why || null, ref: s.ref || null, scale: s.scale ?? null, segs: s.segs ? s.segs.length : 0,
+      before: s.before ?? null, after: s.after ?? null } : null };
+}
+async function osAdminFileInfo(env, ctx, filePath) {
+  const linkData = await getTempLink(filePath, env, ctx);
+  const meta = linkData && linkData.metadata;
+  if (!meta || !Number.isFinite(meta.size)) throw Object.assign(new Error('找不到这个文件'), { status: 404 });
+  const key = await osKeyOf(osIdentity(filePath, meta));
+  return { linkData, meta, key };
+}
+async function handleOsAdmin(url, request, env, ctx) {
+  const noStore = { 'Cache-Control': 'no-store' };
+  const tok = String(env.OS_ADMIN_TOKEN || '');
+  if (tok.length < 24) return new Response('Not found', { status: 404 });
+  const auth = request.headers.get('authorization') || '';
+  if (!auth.startsWith('Bearer ') || !timingSafeEqualStr(auth.slice(7), tok)) return jsonResponse({ error: 'unauthorized' }, 401, noStore);
+  const sub = url.pathname.slice('/api/admin/os/'.length);
+  try {
+    if (sub === 'status') {
+      const st = await (await handleSubsStatus(url, env, ctx)).json().catch(() => null);
+      const bad = osLoginBad ? { status: osLoginBad.status, message: osLoginBad.message, at: osLoginBad.at, until: osLoginBad.until } : null;
+      return jsonResponse({ version: STREAM_VER, on: osOn(env), account: !!(osUser(env) && env.OPENSUBTITLES_PASSWORD), status: st,
+        note: osNote, loginBad: bad, reserve: OS_CAT_RESERVE, catTtlDays: OS_CAT_TTL / 86400e3, now: Date.now() }, 200, noStore);
+    }
+    if (sub === 'log') {
+      if (!env.FILE_CACHE) return jsonResponse({ items: [], note: '没绑 R2，没有调用记录' }, 200, noStore);
+      const limit = Math.max(1, Math.min(200, parseInt(url.searchParams.get('limit') || '60', 10) || 60));
+      const errs = url.searchParams.get('errors') === '1';
+      const q = String(url.searchParams.get('q') || '').toLowerCase().trim();
+      const op = String(url.searchParams.get('op') || '').trim();
+      let cursor = url.searchParams.get('cursor') || undefined;
+      const items = [];
+      // 筛选时多翻几页凑够 limit（最多读 5 页 × 1000 条的元数据）
+      for (let i = 0; i < 5 && items.length < limit; i++) {
+        const r = await env.FILE_CACHE.list({ prefix: OS_LOG_R2, limit: errs || q || op ? 1000 : limit, cursor, include: ['customMetadata'] });
+        for (const o of r.objects || []) {
+          const m = o.customMetadata || {};
+          if (errs && m.ok !== '0') continue;
+          if (op && m.op !== op) continue;
+          if (q && !`${m.file || ''} ${m.sum || ''} ${m.op || ''} ${m.lang || ''}`.toLowerCase().includes(q)) continue;
+          items.push({ id: o.key.slice(OS_LOG_R2.length).replace(/\.json$/, ''), ...m, n: +m.n || 0, ms: +m.ms || 0, ok: m.ok !== '0' });
+          if (items.length >= limit) break;
+        }
+        cursor = r.truncated ? r.cursor : undefined;
+        if (!cursor) break;
+      }
+      return jsonResponse({ items, cursor: cursor || null }, 200, noStore);
+    }
+    if (sub === 'log/item') {
+      const id = String(url.searchParams.get('id') || '');
+      if (!/^\d{13}-[a-z0-9]{1,8}$/.test(id) || !env.FILE_CACHE) return jsonResponse({ error: 'no such entry' }, 404, noStore);
+      const o = await env.FILE_CACHE.get(OS_LOG_R2 + id + '.json');
+      if (!o) return jsonResponse({ error: 'no such entry' }, 404, noStore);
+      return new Response(o.body, { headers: { 'Content-Type': 'application/json; charset=utf-8', ...noStore } });
+    }
+    if (sub === 'file') {
+      const filePath = String(url.searchParams.get('path') || '');
+      if (!filePath.startsWith('/')) return jsonResponse({ error: '要带完整路径（/ 开头）' }, 400, noStore);
+      const { meta, key } = await osAdminFileInfo(env, ctx, filePath);
+      const [rec, cat] = await Promise.all([osLoad(env, key).catch(() => null), osCatLoad(env, key).catch(() => null)]);
+      return jsonResponse({ path: filePath, key, size: meta.size, rev: meta.rev || null, primary: osRecBrief(rec), catalog: osCatBrief(cat),
+        busy: { primary: OS_BUSY.has(key), catalog: OS_CAT_BUSY.has(key) } }, 200, noStore);
+    }
+    if (sub === 'file/refresh' && request.method === 'POST') {
+      const b = await request.json().catch(() => ({}));
+      const filePath = String((b && b.path) || '');
+      const what = b && b.what === 'primary' ? 'primary' : 'catalog';
+      if (!filePath.startsWith('/')) return jsonResponse({ error: '要带完整路径（/ 开头）' }, 400, noStore);
+      const hk = what + '|' + filePath;
+      if (Date.now() - (OS_ADMIN_HIT.get(hk) || 0) < 60e3) return jsonResponse({ error: '1 分钟内刚查过，等一会儿再查' }, 429, noStore);
+      OS_ADMIN_HIT.set(hk, Date.now());
+      const { linkData, meta, key } = await osAdminFileInfo(env, ctx, filePath);
+      const cx = { filePath, linkData, env, ctx };
+      const job = { filePath, name: filePath.split('/').pop(), size: meta.size, read: hlsSmallReader(cx), fps: 0, dur: 0, key, why: 'admin' };
+      if (what === 'catalog') {
+        const rec = await osCatRun(env, ctx, job);
+        await osCatSave(env, key, rec);
+        return jsonResponse({ ok: true, catalog: osCatBrief(rec) }, 200, noStore);
+      }
+      const old = await osLoad(env, key).catch(() => null);
+      const allowEn = !old || old.status !== 'ok' || old.lang === 'en' || String(old.langs || '').includes('en');
+      const rec = await osRun(env, { ...job, allowEn, refs: null });
+      // 新查的没找到 / 出错：原来那条能用就留着（不把能用的换成没有）
+      if (rec.status === 'ok' || !old || old.status !== 'ok') await osSave(env, key, rec);
+      return jsonResponse({ ok: true, primary: osRecBrief(rec), kept: rec.status !== 'ok' && !!old && old.status === 'ok' }, 200, noStore);
+    }
+    if (sub === 'search') {
+      // 手动搜索：只搜不下载（不花下载配额）。参数照 OpenSubtitles 的 /subtitles
+      const allow = ['query', 'year', 'tmdb_id', 'parent_tmdb_id', 'imdb_id', 'parent_imdb_id', 'moviehash', 'languages', 'season_number',
+        'episode_number', 'type', 'page', 'order_by', 'order_direction', 'hearing_impaired', 'machine_translated', 'ai_translated', 'trusted_sources'];
+      const params = {};
+      for (const k of allow) { const v = url.searchParams.get(k); if (v != null && v !== '') params[k] = v.slice(0, 120); }
+      if (!['query', 'tmdb_id', 'parent_tmdb_id', 'imdb_id', 'parent_imdb_id', 'moviehash'].some(k => params[k])) {
+        return jsonResponse({ error: '至少要片名、TMDB / IMDb 编号或文件哈希中的一个' }, 400, noStore);
+      }
+      if (Date.now() - (OS_ADMIN_HIT.get('search') || 0) < 1500) return jsonResponse({ error: '搜得太快了，等一秒再搜' }, 429, noStore);
+      OS_ADMIN_HIT.set('search', Date.now());
+      const L = osLogNew('manual', { why: 'admin' });
+      let out, sum;
+      try {
+        const authOs = await osLogin(env, { log: L }).catch(() => null);
+        const r = await osSearchPage(env, authOs, params, L);
+        const langs = {};
+        for (const it of r.data) { const c = String((it.attributes || {}).language || '?').toLowerCase(); langs[c] = (langs[c] || 0) + 1; }
+        out = { total_count: r.total_count, total_pages: r.total_pages, page: +(params.page || 1),
+          langs: Object.entries(langs).map(([code, n]) => ({ code, n, name: osLangInfo(code).name })).sort((a, b) => b.n - a.n),
+          items: r.data.map(it => {
+            const a = it.attributes || {}, fd = a.feature_details || {}, files = Array.isArray(a.files) ? a.files : [];
+            return { id: String(it.id), language: String(a.language || '').toLowerCase(), name: osLangInfo(a.language).name,
+              release: String(a.release || '').slice(0, 200), dl: +a.download_count || 0, hash: a.moviehash_match === true, fps: +a.fps || 0,
+              hi: !!a.hearing_impaired, mt: !!a.machine_translated, ai: !!a.ai_translated, trusted: !!a.from_trusted, fpo: !!a.foreign_parts_only,
+              up: String(a.upload_date || '').slice(0, 10), files: files.length, title: fd.title || fd.movie_name || null, year: fd.year || null,
+              season: fd.season_number ?? null, episode: fd.episode_number ?? null, tmdb: fd.tmdb_id ?? null, imdb: fd.imdb_id ?? null };
+          }) };
+        sum = `手动搜索 ${osQs(params)} → ${r.total_count} 条`;
+      } catch (e) {
+        L.ok = false;
+        L.err = String((e && e.message) || e).slice(0, 160);
+        out = { error: L.err, status: (e && e.status) || 0 };
+        sum = `手动搜索出错：${L.err}`;
+      }
+      await osLogSave(env, ctx, L, sum);
+      return jsonResponse(out, out.error ? 502 : 200, noStore);
+    }
+    return jsonResponse({ error: 'not found' }, 404, noStore);
+  } catch (e) {
+    return jsonResponse({ error: String((e && e.message) || e).slice(0, 200) }, (e && e.status) || 500, noStore);
+  }
 }
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -12907,15 +13515,26 @@ function hlsMaster(idx, xs, env, os, pg) {
     : { uri: `${idh}/s${i}.m3u8`, lang: s.lang, name: s.name, forced: s.forced, hi: s.hi });
   // v25.15：内封的图形字幕（PGS）认好字的：和内封的文字字幕一样（简体中文默认），排在在线那条前面
   for (const p of pg || []) subs.push({ uri: `${idh}/g${p.num}.m3u8`, lang: p.tag || p.lang, name: p.label, forced: p.forced, hi: false });
-  if (os && os.rec) subs.push({ uri: `${idh}/o0.m3u8`, lang: os.rec.lang, name: osLabel(os.rec), forced: false, hi: false, online: true });
+  // v25.17：在线那条不是中文、片子自带里已经有同一种语言（比如认好字的 ENG）：不再列——系统菜单只按语言起名字，列两条分不出来
+  //       在线那条本来会默认打开的（片子没有中文）：改成默认打开自带的那条，照旧有字幕
+  const sameAsOwn = os && os.rec && os.rec.lang !== 'zh-Hans'
+    ? subs.find(s => !s.forced && String(s.lang || '').toLowerCase() === String(os.rec.lang).toLowerCase()) : null;
+  if (sameAsOwn) sameAsOwn.rankAs = 8;
+  else if (os && os.rec) subs.push({ uri: `${idh}/o0.m3u8`, lang: os.rec.lang, name: osLabel(os.rec), forced: false, hi: false, online: true });
   subs.push(...xs.map((x, i) => trad.has('x' + i)
     ? { uri: `${idh}/x${i}.m3u8`, lang: 'zh-Hant', name: '繁体中文（备用）', forced: false, hi: false, backup: true }
     : { uri: `${idh}/x${i}.m3u8`, lang: x.srclang || 'und', name: `${x.label}（备用）`, forced: false, hi: false, backup: true }));
+  // v25.17：OpenSubtitles 上别的语言，每种一条（有人选了才下载）；已经有的语言不再列
+  if (os && os.cat) {
+    for (const c of osCatPick(os.cat, subs.filter(s => !s.forced).map(s => s.lang))) {
+      subs.push({ uri: `${idh}/ol-${c.code}.m3u8`, lang: c.tag, name: `${c.name}-(智能)`, forced: false, hi: false, online: true, cat: true });
+    }
+  }
   // 默认显示哪一条：片子自带的中文优先（简体 > 中文），在线那条只兜底——自带里没有能用的中文才默认打开它；
   // 自带的只有繁体时，在线找来的简体排在它前面（在线那条本来就是给它找的简体）。
   // 一条字幕都没有的片子，在线找来的那条（哪怕是英文）也默认打开 —— 本来就是为它找的
   // v25.12：外挂字幕只当备用——内封的中文、在线（API）的中文、内封的繁体 / 粤语都没有时才默认打开它
-  const rank = s => s.online ? (/^zh/.test(s.lang) ? 3 : 8)
+  const rank = s => s.rankAs != null ? s.rankAs : s.online ? (/^zh/.test(s.lang) ? 3 : 8)
     : s.backup ? ({ 'zh-Hans': 6, zh: 6.5, 'zh-Hant': 7, yue: 7.5 }[s.lang] || 9)
     : ({ 'zh-Hans': 1, 'yue-Hans': 1, zh: 2, 'zh-Hant': 4, 'yue-Hant': 4, yue: 5 }[s.lang] || 9);
   const best = subs.filter(s => !s.forced).sort((a, b) => rank(a) - rank(b))[0];
@@ -13935,10 +14554,15 @@ async function handleHls(url, request, env, ctx) {
     // 把第 0 段取进缓存，它来了等一下就从缓存出（只是预取：不跟车、不共享流）
     if (hlsCacheOn(cx)) hlsFlight(cx, idx, 0);
     // 在线字幕：详情页打开时多半已经查好了；还在查就最多等 OS_WAIT_MS
-    const [os, pg] = await Promise.all([
+    let [os, pg] = await Promise.all([
       osOn(env) ? Promise.race([hlsOnline(cx, idx, xs, OS_WAIT_MS).catch(() => null),
         new Promise(r => setTimeout(() => r(null), OS_WAIT_MS + 800))]) : null,
       pgsReady(cx, idx).catch(() => [])]);                 // v25.15：认好字的图形字幕轨
+    // v25.17：在线那条没等到也照样列出别的语言（目录早就查好了的话）
+    if (osOn(env) && !(os && os.cat)) {
+      const cat = await osCatLoad(env, await osKeyOf(osIdentity(filePath, meta))).catch(() => null);
+      if (cat && cat.status === 'ok') os = { ...(os || {}), cat };
+    }
     return hlsOut(hlsMaster(idx, xs, env, os, pg), HLS_M3U8, 'no-store');
   }
   // 文件被替换 / 引擎升级 → 旧播放列表作废，让播放页重新取主列表
@@ -14043,6 +14667,24 @@ async function handleHls(url, request, env, ctx) {
       return await hlsVttResponse(`o${SUB_CLEAN_V}/${idx.idh}/${rec.src.file}/${syncId(rec.sync)}/${k}`, ctx, async () => {
         const [T1, T2] = hlsSegWindow(idx, k);
         const all = await subMemo(`o|${rec.src.file}|${syncId(rec.sync)}|${Math.round(idx.dur)}`, () => subClean(osCuesOut(rec), idx.dur));
+        return hlsVtt(all.filter(c => c.s < T2 && c.e > T1), idx.dur, { cleaned: true });
+      });
+    }
+  }
+  // v25.17：OpenSubtitles 上别的语言（ol-<语言>）：第一次要分段时才下载（最多等 8 秒），下载好的存 R2，所有设备共用。
+  // 没下载到（额度用完、候选都不行）回空 VTT，不回 404
+  if ((m = /^ol-([a-z]{2,3}(?:-[a-z]{2,4})?)(\.m3u8)?$/.exec(name))) {
+    const code = m[1];
+    if (m[2]) return hlsOut(hlsMediaPl(idx, null, k => `ol-${code}/${k}.vtt`, target), HLS_M3U8);
+    if (seg && seg[2] === 'vtt' && +seg[1] < idx.segs.length) {
+      const k = +seg[1];
+      const key = osOn(env) ? await osKeyOf(osIdentity(filePath, meta)) : null;
+      const rec = key ? await osLangGet(env, ctx, key, code,
+        { filePath, fps: idx.video.fps || 0, dur: idx.dur || 0, refs: async () => syncRefFromIdx(idx), why: 'play' }, 8000).catch(() => null) : null;
+      if (!rec) return hlsOut(hlsVtt([]), 'text/vtt; charset=utf-8', 'no-store');
+      return await hlsVttResponse(`ol${SUB_CLEAN_V}/${idx.idh}/${code}/${rec.src.file}/${syncId(rec.sync)}/${k}`, ctx, async () => {
+        const [T1, T2] = hlsSegWindow(idx, k);
+        const all = await subMemo(`ol|${rec.src.file}|${syncId(rec.sync)}|${Math.round(idx.dur)}`, () => subClean(osCuesOut(rec), idx.dur));
         return hlsVtt(all.filter(c => c.s < T2 && c.e > T1), idx.dur, { cleaned: true });
       });
     }

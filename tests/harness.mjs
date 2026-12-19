@@ -116,20 +116,24 @@ globalThis.fetch = async (input, init = {}) => {
         : Response.json({ message: `Error, invalid username/password (${body && body.username})`, status: 401 }, { status: 401 });
     }
     if (p === '/subtitles') {
-      const q = Object.fromEntries(u.searchParams), langs = (q.languages || '').split(',');
-      const data = os.subs.filter(x => langs.includes(x.language) && (
+      // 不带 languages：所有语言（v25.17 的目录）；os.perPage：每页几条（测翻页）
+      const q = Object.fromEntries(u.searchParams), langs = q.languages ? q.languages.split(',') : null;
+      const all = os.subs.filter(x => (!langs || langs.includes(x.language)) && (
         (q.moviehash && x.moviehash === q.moviehash) || (q.tmdb_id && String(x.tmdb_id) === q.tmdb_id) ||
-        (q.query && (x.query || '').toLowerCase() === q.query)))
+        (q.parent_tmdb_id && String(x.parent_tmdb_id) === q.parent_tmdb_id) ||
+        (q.query && (x.query || '').toLowerCase() === q.query)));
+      const per = os.perPage || 60, page = Math.max(1, +(q.page || 1)), pages = Math.max(1, Math.ceil(all.length / per));
+      const data = all.slice((page - 1) * per, page * per)
         .map(x => ({ id: String(x.id), type: 'subtitle', attributes: {
           language: x.language, download_count: x.downloads || 0, fps: x.fps || 0, release: x.release || '',
           moviehash_match: !!(q.moviehash && x.moviehash === q.moviehash), machine_translated: !!x.mt, ai_translated: !!x.ai,
           from_trusted: !!x.trusted, foreign_parts_only: !!x.fpo, hearing_impaired: false, feature_details: x.feature || {},
           files: [{ file_id: x.file_id, file_name: (x.release || 'sub') + '.srt' }] } }));
-      return Response.json({ total_count: data.length, total_pages: 1, page: 1, per_page: 60, data });
+      return Response.json({ total_count: all.length, total_pages: pages, page, per_page: per, data });
     }
     if (p === '/download') {
       if (os.quota) return Response.json({ message: 'You have downloaded your allowed 20 subtitles for 24h', reset_time_utc: new Date(Date.now() + 3600e3).toISOString() }, { status: 406 });
-      return Response.json({ link: `https://dl.os.mock/${body && body.file_id}.srt`, file_name: 'sub.srt', requests: 1, remaining: 99, message: '', reset_time: '', reset_time_utc: '' });
+      return Response.json({ link: `https://dl.os.mock/${body && body.file_id}.srt`, file_name: 'sub.srt', requests: 1, remaining: os.dlRemaining ?? 99, message: '', reset_time: '', reset_time_utc: '' });
     }
     return Response.json({ message: 'not found' }, { status: 404 });
   }
