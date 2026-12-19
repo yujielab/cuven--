@@ -2324,6 +2324,13 @@
 //    · Dropbox 连接串和 batch-copy 一样 chunk_size=16Mi、batch_mode=sync；BufferSize 8Mi —— 每路约 24 MiB（以前约 64 MiB）
 //    · 目录收 transfers（1–16，默认 4），Checkers = min(2 × transfers, 16)；文件只设 BufferSize；sizeOnly 合进同一个 _config
 //    · ping 的 caps 多一个 'xf'（认 transfers）；老的请求添加不带 transfers 照旧 4 路
+//  915 多个 Dropbox 目标（用户要求「允许设置多个 dropbox 以提供更多空间」，只改传输链路）
+//    · 设置多一项「更多 Dropbox 目标」more（KV tf:cfg / 变量 RC_DROPBOX_MORE，「名字:」逗号隔开，最多 8 个）；
+//      存之前用 config/listremotes 核对 rclone 里有没有，没有的回 400 missing、不存
+//    · /api/link/* 收可选的 dst（主目标或「更多」里的一个，不然 400）：建目录、copy、batch-copy、verify、batch-verify、exists 都跟着它；
+//      统计组、retry 接上、linkTuned 照旧套在 dst 上；不给 = 主目标，和 914 一样
+//    · about 多回 dropboxes [{ remote, ok, total, used, free, trashed, error? }]（各问各的、同时发）；dropbox 还是主目标
+//    · ping 的 caps 多 'dst'，多回 dsts（主目标在第一个）
 //  注意: Worker 出站仅支持 HTTP 端口 80/8080/8880/2052/2082/2086/2095
 //        因此 VPS 面板服务默认跑在 8080
 // ============================================================
@@ -2389,7 +2396,7 @@ function isBlockedHost(host) {
 /* 版本标识单一来源。核心名与编号分开存，是因为编号每次都动、名字不动；
    拼好的 VER 同时供 /version、关于卡、window.Cuven 三处消费，不会走散。 */
 const CORE  = 'Cuven Bangkok';
-const BUILD = '914 / (S)';
+const BUILD = '915 / (S)';
 const VER   = CORE + ' ' + BUILD;
 
 export default {
@@ -13688,7 +13695,8 @@ const LINK_RC = new Set([
   'operations/deletefile', 'operations/purge', 'operations/copyfile',
   'sync/copy', 'sync/move',
   'config/create', 'fscache/clear',                                    // [913] pikpak-auth：换 PikPak 账号
-  'operations/about'                                                   // [913] about：两边网盘的容量
+  'operations/about',                                                  // [913] about：两边网盘的容量
+  'config/listremotes'                                                 // [915] 存「更多 Dropbox 目标」前核对远端在不在
 ]);
 
 /* [912] 传输设置可以从账户控制台编辑 / 填写（用户要求 2026-12-18「允许编辑和填写传输系统设置」）：
@@ -13697,7 +13705,8 @@ const LINK_RC = new Set([
    每个 isolate 30 秒读一次 KV（/api/link/* 一进门读，linkCfg 还是同步的）。改了 LINK_KEY 解不开存的密码：当没设，回到 VPS_PASS。 */
 const TF_CFG_KEY = 'tf:cfg';
 const TF_CFG_FIELDS = { host: 'VPS_HOST', alt: 'VPS_ALT', port: 'VPS_PORT', user: 'VPS_USER', pass: 'VPS_PASS', webdav: 'RC_WEBDAV',
-                        pikpak: 'RC_PIKPAK', dropbox: 'RC_DROPBOX', auto: 'AUTO_DIR', tv: 'AUTO_TV_DIR' };
+                        pikpak: 'RC_PIKPAK', dropbox: 'RC_DROPBOX', auto: 'AUTO_DIR', tv: 'AUTO_TV_DIR',
+                        more: 'RC_DROPBOX_MORE' };          // [915] 更多 Dropbox 目标：「名字:」用逗号隔开
 let TF_CFG = { at: 0, v: null, k: null };      // k：读的时候用的 LINK_KEY（换了口令就重读）
 const tfB64 = u8 => { let s = ''; for (const b of u8) s += String.fromCharCode(b); return btoa(s); };
 const tfUnb64 = s => Uint8Array.from(atob(String(s)), c => c.charCodeAt(0));
@@ -13749,11 +13758,26 @@ const linkCfg = env => {
     webdav: String(pick('webdav', 'webdav:')),
     pikpak: String(pick('pikpak', 'pikpak:')),
     dropbox: String(pick('dropbox', 'dropbox:')),
+    /* [915] 更多 Dropbox 目标（主目标还是 dropbox）：/api/link/* 带 dst 时可以写进这些里面的一个 */
+    dropboxes: tfRemotes(pick('more', '')),
     auto: String(pick('auto', 'auto')).replace(/^\/+|\/+$/g, ''),
     /* [910] 剧集区：auto 下面固定的一层名字（PikPak、Dropbox 两边一样），不收路径 */
     tv: linkName(pick('tv', '')) || 'ram2'
   };
 };
+/** [915] 远端名字的列表：数组或逗号隔开的字符串 → 去重的「名字:」数组（不合格的丢掉） */
+function tfRemotes(v) {
+  const a = Array.isArray(v) ? v : String(v == null ? '' : v).split(/[,，\s]+/);
+  const out = [];
+  for (const x of a) { const r = String(x || '').trim(); if (/^[A-Za-z0-9_\-]{1,40}:$/.test(r) && !out.includes(r)) out.push(r); }
+  return out;
+}
+/** [915] 这一次写进哪个 Dropbox：不给 = 主目标；给了必须是主目标或者「更多」里的一个 */
+function tfDst(c, dst) {
+  if (dst == null || dst === '') return c.dropbox;
+  const d = String(dst).trim();
+  return d === c.dropbox || c.dropboxes.includes(d) ? d : null;
+}
 /** 每一项是哪里来的：console = 控制台设的（KV）、env = Worker 变量、default = 默认值 */
 function tfCfgSrc(env) {
   const o = TF_CFG.v || {}, out = {};
@@ -13776,6 +13800,13 @@ function tfCfgClean(set, cur) {
     else if (k === 'webdav' || k === 'pikpak' || k === 'dropbox') { if (remote(v)) out[k] = v; else bad.push(k + ' 远端要写成「名字:」，比如 ' + k + ':'); }
     else if (k === 'auto') { if (v && v.length <= 80 && !/(^|\/)\.\.(\/|$)|[:\\]/.test(v)) out.auto = v.replace(/^\/+|\/+$/g, ''); else bad.push('落点文件夹不对（不能有 .. 和冒号）'); }
     else if (k === 'tv') { const n = linkName(v); if (n) out.tv = n; else bad.push('剧集区只能是一层名字（不能有斜杠、..）'); }
+    else if (k === 'more') {
+      const a = Array.isArray(raw) ? raw.map(x => String(x || '').trim()).filter(Boolean) : v.split(/[,，\s]+/).filter(Boolean);
+      const wrong = a.filter(x => !/^[A-Za-z0-9_\-]{1,40}:$/.test(x));
+      if (wrong.length) bad.push('更多 Dropbox 目标要写成「名字:」，比如 dropbox2:（不对的：' + wrong.slice(0, 5).join('、') + '）');
+      else if (a.length > 8) bad.push('更多 Dropbox 目标最多 8 个');
+      else out.more = tfRemotes(a).join(',');
+    }
   }
   return [out, bad];
 }
@@ -13795,7 +13826,7 @@ async function tfCfgSave(env, set) {
 /** 回给控制台看的设置：密码只说设没设 */
 function tfCfgView(env) {
   const c = linkCfg(env);
-  return { host: c.host, alt: c.alt, port: c.port, user: c.user, pass: !!c.pass, webdav: c.webdav, pikpak: c.pikpak, dropbox: c.dropbox,
+  return { host: c.host, alt: c.alt, port: c.port, user: c.user, pass: !!c.pass, webdav: c.webdav, pikpak: c.pikpak, dropbox: c.dropbox, more: c.dropboxes,
            auto: c.auto, tv: c.tv, src: tfCfgSrc(env), store: !!env.CFG, ports: [...ALLOWED_PORTS] };
 }
 
@@ -14300,6 +14331,14 @@ async function linkApi(request, env, p) {
   /* [912] 控制台编辑的设置（KV 覆盖）先读进来：这里的 c 和下面每一次 linkRc 用的 linkCfg 都按它 */
   await tfCfgLoad(env);
   const c = linkCfg(env);
+  /* [915] dst：这一次写 / 看哪个 Dropbox。下面所有用 c.dropbox 的地方（建目录、copy、batch-copy、verify、batch-verify、exists）
+     都跟着它走；统计组、retry 接上、linkTuned 的分块参数照旧。不给 = 主目标，和 914 一个字节都不差 */
+  const primary = c.dropbox;
+  if (p !== '/api/link/config' && p !== '/api/link/about') {
+    const d = tfDst(c, b.dst);
+    if (!d) return json({ error: 'dst 不对：只能是 ' + [primary].concat(c.dropboxes).join(' / ') }, 400);
+    c.dropbox = d;
+  }
   const fail = (r) => json({ error: r.error || '出错了' }, r.status || 502);
   /* [910] 路径只从这里拼：remote + auto + [/sub] + [/name]。sub 为空时和 909 一个字节都不差 */
   const at = (remote, name, sub) => remote + c.auto + (sub ? '/' + sub : '') + (name ? '/' + name : '');
@@ -14313,6 +14352,15 @@ async function linkApi(request, env, p) {
         else {
           const [clean, bad] = tfCfgClean(b.set, linkCfg(env));
           if (bad.length) return json({ error: bad.join('；') }, 400);
+          /* [915] 更多 Dropbox 目标：存之前用 config/listremotes 核对 rclone 里有没有（用存之前的连接设置问） */
+          const more = clean.more ? clean.more.split(',') : [];
+          if (more.length) {
+            const lr = await linkRc(env, 'config/listremotes', {}, 15000);
+            if (!lr.ok) return json({ error: '没核对成 rclone 里有哪些远端（' + lr.error + '），这次没存' }, lr.status || 502);
+            const have = new Set(((lr.data || {}).remotes || []).map(x => String(x) + ':'));
+            const miss = more.filter(x => !have.has(x));
+            if (miss.length) return json({ error: 'rclone 里没有这些远端：' + miss.join('、') + '。先在面板「添加 Remote › 添加 Dropbox」里授权建好，再填这里。这次没存', missing: miss }, 400);
+          }
           await tfCfgSave(env, clean);
         }
         await tfCfgLoad(env, true);
@@ -14361,8 +14409,10 @@ async function linkApi(request, env, p) {
         const d = r.data || {}, n = v => (v == null || !Number.isFinite(Number(v)) ? null : Number(v));
         return { ok: 1, total: n(d.total), used: n(d.used), free: n(d.free), trashed: n(d.trashed) };
       };
-      const [dropbox, pikpak] = await Promise.all([one(c.dropbox), one(c.pikpak)]);
-      return json({ dropbox, pikpak });
+      /* [915] 每个 Dropbox 目标各问一次、同时发、各自 30 秒；dropbox 还是主目标（向下兼容） */
+      const dsts = [primary].concat(c.dropboxes.filter(x => x !== primary));
+      const [all, pikpak] = await Promise.all([Promise.all(dsts.map(one)), one(c.pikpak)]);
+      return json({ dropbox: all[0], pikpak, dropboxes: all.map((x, i) => Object.assign({ remote: dsts[i] }, x)) });
     }
     if (p === '/api/link/stats') {
       const [st, jl] = await Promise.all([linkRc(env, 'core/stats', {}, 15000), linkRc(env, 'job/list', {}, 15000)]);
@@ -14376,7 +14426,7 @@ async function linkApi(request, env, p) {
       const h = { core: VER, build: BUILD, ms: r.ms, retried: r.retried || 0, via: r.via || '',
                   errors: await tfErrors(env), pass: !!c.pass, store: !!env.CFG, login: 1 };
       /* [910] caps：请求添加据此决定走不走批量 / 剧集区（909 不认识的接口回 400「item 不对」，不是 404） */
-      return r.ok ? json(Object.assign({ ok: 1, version: (r.data || {}).version || '', caps: ['sub', 'batch', 'xf'], tv: c.tv }, h))
+      return r.ok ? json(Object.assign({ ok: 1, version: (r.data || {}).version || '', caps: ['sub', 'batch', 'xf', 'dst'], tv: c.tv, dsts: [primary].concat(c.dropboxes.filter(x => x !== primary)) }, h))
                   : json(Object.assign({ ok: 0, error: r.error || '出错了' }, h), r.status || 502);
     }
 
