@@ -1,6 +1,10 @@
 /**
  * Cuven 请求添加 Worker（tj.cuven.us）v3.2
  *
+ * v3.3.7：单个传输在传时不再一律等它们传完才开下一批（线上：两部 60 GB 的 REMUX 走 WebDAV 0.1 MB/s，22 部等着）——
+ *   和接力一样看共用预算：空出 relayFree（8）路以上就开，transfers = 空出的。排队的单个补传里，等人机验证、等空间的不算；
+ *   单个传输的名额（vpsSlots）已经满了时，排队的也挡不住批量（它们反正得等在传的那几个传完）
+ *
  * v3.3.6：去试原生接口的那一部（被拦 30 分钟以后放出去的）15 分钟没有一个字节 = 还拦着：被拦的时间记成现在（再等 30 分钟），
  *   它自己按 3.3.4 先走一次 WebDAV。以前不记，它停掉以后又被当成去试的那一部，一直在原生接口上来回
  *
@@ -362,7 +366,7 @@
  * 控制面板接口（x-admin-key: ADMIN_KEY）：/admin/api/state · cfg · pk · links · req · add · tick
  */
 
-const VER = 'tj 3.3.6';
+const VER = 'tj 3.3.7';
 const MIN = 60000, HOUR = 3600000, DAY = 86400000;
 const LIMIT = {
   userActive: 50,         // 一个用户同时进行中的请求（2.6：请求中心一次能提交 50 部）
@@ -3271,16 +3275,26 @@ async function batchGate(c){
     c.memo.gated = 1;
     return;
   }
-  if (!caps.known || c.slots.vps.used > 0 || c.n > c.max - 3) return c.slots.vps.used > 0 ? show((relay ? relay.why + '；' : '') + '单个传输在传，传完再开', 0) : show('');
-  /* 排着队的单个传输（补传、老路的；长时间退避的不算）：等它们先传完。
-     +bat：别用 bat 的索引（bat = 0 差不多是整张表），走 stage 的 */
-  const solo = await d.prepare("SELECT COUNT(*) AS n FROM tj_req WHERE stage = 'copy' AND +bat = 0 AND next <= ?").bind(t + LIMIT.stuck).first();
-  if (solo && solo.n) return show((relay ? relay.why + '；' : '') + '排队的单个传输先传，传完再开', 0);
+  if (!caps.known || c.n > c.max - 3) return show('');
+  /* 3.3.7：单个传输在传：看共用预算（和接力一样），空出 relayFree 路以上就开，transfers = 空出的；不够才等 */
+  let soloXf = 0;
+  if (c.slots.vps.used > 0){
+    const g = budget(c), need = Math.min(LIMIT.relayFree, g.B);
+    if (g.free < need) return show((relay ? relay.why + '；' : '') + '单个传输在传（空出 ' + g.free + ' 路，要 ' + need + ' 路），空出来再开', 0);
+    soloXf = clamp(Math.min(g.B, g.free), 1, 16);
+  }
+  /* 排着队的单个传输（补传、老路的；长时间退避的不算）：等它们先传完。3.3.7：等人机验证、等空间的不算（它们不是在等路数）；
+     单个传输的名额已经满了也不等（排队的反正要等在传的传完）。+bat：别用 bat 的索引（bat = 0 差不多是整张表），走 stage 的 */
+  if (c.slots.vps.used < c.slots.vps.max){
+    const solo = await d.prepare(`SELECT COUNT(*) AS n FROM tj_req WHERE stage = 'copy' AND +bat = 0 AND next <= ?
+        AND COALESCE(json_extract(data, '$.wait'), '') NOT IN ('pkverify', 'space')`).bind(t + LIMIT.stuck).first();
+    if (solo && solo.n) return show((relay ? relay.why + '；' : '') + '排队的单个传输先传，传完再开', 0);
+  }
   const why0 = await gateWhy(c, all, ready);
   if (!why0) return;
   /* 3.1 接力开的：原因里写上前一批只剩几个在传、这一批开几路 */
   const why = relay ? why0 + '；' + relay.why : why0;
-  const xf = relay ? relay.xf : budgetOf(cfg);
+  const xf = relay ? relay.xf : (soloXf || budgetOf(cfg));
   c.memo.plan = null;                                // 2.9：开了 = 等着的已经走了，这一轮记下的凑批计划作废
   const max = clamp(cfg.batchMax || CFG_DEF.batchMax, 1, LIMIT.batchMax);
   const sorted = ready.slice().sort((a, b) => (a.since || 0) - (b.since || 0) || b.users.length - a.users.length || a.id - b.id);
