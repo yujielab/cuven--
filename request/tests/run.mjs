@@ -3224,7 +3224,7 @@ env.DB.prepare = prepSt;
   };
   const [, vj] = await call('GET', '/version');
   /* 2.9 改了：VER 是 tj 2.9；3.0 又改成 tj 3.0（下面几条都按 vj.ver 比，部署前的 tj 2.8 缓存照旧不用） */
-  ok(vj && vj.ver === 'tj 3.1.1', 'VER 是 tj 3.1.1', vj);
+  ok(vj && vj.ver === 'tj 3.1.2', 'VER 是 tj 3.1.2', vj);
 
   /* 部署之前（tj 2.8）这一个小时里缓存下的：目录页一格一份（宽的、还新鲜）、默认参数拼好的回包。key 和 2.8 算出来的一模一样。
      影片库已经是认 ystrict 的（strict = true）= README 写的顺序：先影片库 v7.3、再 tj 2.8.1 */
@@ -4052,6 +4052,18 @@ env.DB.prepare = prepSt;
   const dirC = ins('copy', { item: 'Season.C', kind: 'dir', tag: '', vtries: 1 }, { next: 0 });
   await tick();
   ok(!row(dirC).d.job && /VPS 同时传输已满（2 \/ 2）/.test(row(dirC).note), '3.1：VPS 同时传输照旧最多 vpsSlots 个', row(dirC).note);
+
+  /* 3.1.2（审查）：面板把并行传输调到 4 以下：文件夹补传要的路数封顶到 B（没有批量在传也一样），按 B 路开；以前永远凑不出 4 路 */
+  await setup({ xfers: 3 });
+  W.caps = ['sub', 'batch', 'xf'];
+  await call('POST', '/admin/api/links', { admin: true, body: {} });
+  const dirLow = ins('copy', { item: 'Season.Low', kind: 'dir', tag: '', vtries: 1 }, { next: 0 });
+  W.copyJobs = [5251];
+  W.job[5251] = { finished: false, success: false, bytes: 1, total: 9 };
+  const tfL = W.tf.length;
+  await tick();
+  const cL = W.tf.slice(tfL).find(([op, b]) => op === 'copy' && b.item === 'Season.Low');
+  ok(cL && cL[1].transfers === 3 && row(dirLow).d.job === 5251, '3.1.2：并行传输调到 3：文件夹补传照开、按 3 路开', { call: cL && cL[1], note: row(dirLow).note });
 
   /* 库里撞车：这一轮决定接力的时候，另一边刚开了一批（库里在 copy 的已经是两批）→ 这一批不开，等着的留着；撞出来的那一批照常处理 */
   await setup();

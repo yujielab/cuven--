@@ -1,5 +1,8 @@
 /**
- * Cuven 请求添加 Worker（tj.cuven.us）v3.1.1
+ * Cuven 请求添加 Worker（tj.cuven.us）v3.1.2
+ *
+ * v3.1.2（审查）：面板把并行传输调到 4 以下时，文件夹补传要的路数封顶到 B（以前永远凑不出 4 路、一直排队）；
+ *   推进前就算好单个传输占的路数（推进里 forget() 删了 kind 时不再算错）
  *
  * v3.1.1：/admin/api/state 里互不依赖的十几次读（D1 / KV）一起发，控制台「请求添加」页从 4–6 秒变快；回包一字不变
  *
@@ -312,7 +315,7 @@
  * 控制面板接口（x-admin-key: ADMIN_KEY）：/admin/api/state · cfg · pk · links · req · add · tick
  */
 
-const VER = 'tj 3.1.1';
+const VER = 'tj 3.1.2';
 const MIN = 60000, HOUR = 3600000, DAY = 86400000;
 const LIMIT = {
   userActive: 50,         // 一个用户同时进行中的请求（2.6：请求中心一次能提交 50 部）
@@ -1239,7 +1242,11 @@ function slotFree(c, kind, cost){
   const s = c.slots && c.slots[kind];
   /* 3.1：批量在传时不再一律等它传完 —— 共用并行预算里空得出这一个要的路数（文件 1 路、文件夹 4 路），VPS 同时传输也没满，就开。
      没有批量在传时也看预算（统筹复查）：不然面板把 VPS 同时传输调到 8，8 个文件夹 × 4 路 = 32 路，超过 rclone 的内存 */
-  if (kind === 'vps' && c.slots && c.memo) return (!s || s.used < s.max) && budget(c).free >= (cost || LIMIT.dirCost);
+  /* 3.1.2（审查）：要的路数封顶到 B —— 面板把并行传输调到 4 以下（内存紧时会这么做）时，文件夹补传要 4 路永远凑不出来、一直排队 */
+  if (kind === 'vps' && c.slots && c.memo){
+    const g = budget(c);
+    return (!s || s.used < s.max) && g.free >= Math.min(cost || LIMIT.dirCost, g.B);
+  }
   return !s || s.used < s.max;
 }
 /* ── 3.1 共用并行预算 ──
@@ -1848,7 +1855,7 @@ async function stCopy(c, r){
     const body = r.d.fromPk ? { item: r.d.item, kind: r.d.kind, from: 'pikpak', sizeOnly: 1 } : { item: r.d.item, kind: r.d.kind };
     if (r.d.cretry) body.retry = 1;
     /* 3.1：传输 914 起目录收 transfers（每路和批量一样约 24 MiB 内存）：按共用预算里它占的那几路开 */
-    if (r.d.kind !== 'file' && (await tfCaps(c)).xf) body.transfers = LIMIT.dirCost;
+    if (r.d.kind !== 'file' && (await tfCaps(c)).xf) body.transfers = Math.min(LIMIT.dirCost, budgetOf(c.cfg));
     let j;
     try { j = await tf(c, 'copy', withSub(r, body)); }
     catch (e){ if (transientErr(e)) r.d.cretry = 1; throw e; }      // 超时、断线、5xx：那边可能开了，下一次带 retry
@@ -3009,13 +3016,14 @@ async function tickRun(env, cfg, t){
       if (out.done >= LIMIT.perTick || now() - c.t0 > LIMIT.tickMs || c.n >= c.max - 3) break;
       const from = r.stage;
       const held = { pk: from === 'download', vps: from === 'copy' && !!r.d.job };
+      const heldCost = held.vps ? costOf(r) : 0;          // 推进前就算好：推进里 forget() 会删掉 kind，之后再算会把文件当成文件夹（3.1.2 审查）
       const sig = appSig(r);
       await advance(c, r);
       r.touch = appSig(r) !== sig;                     // App 看到的变了才动 updated（2.7，见 saveStmt）
       if (r.stage === 'ready' && r.d.tag !== undefined) c.memo.fresh = 1;   // 这一轮加好了追踪码（或者醒过来）的等待凑批
       c.slots.pk.used += (r.stage === 'download' ? 1 : 0) - (held.pk ? 1 : 0);
       c.slots.vps.used += (r.stage === 'copy' && r.d.job ? 1 : 0) - (held.vps ? 1 : 0);
-      c.slots.vpsCost += (r.stage === 'copy' && r.d.job ? costOf(r) : 0) - (held.vps ? costOf(r) : 0);
+      c.slots.vpsCost += (r.stage === 'copy' && r.d.job ? costOf(r) : 0) - heldCost;
       if (r.stage !== from) clog(c, r.id, STAGE_TEXT[from] + ' → ' + STAGE_TEXT[r.stage]);
       c.pending.push(r);
       out.steps.push({ id: r.id, from, to: r.stage, note: r.note });
