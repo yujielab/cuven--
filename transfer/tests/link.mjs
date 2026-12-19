@@ -28,7 +28,7 @@ globalThis.fetch = async (url, init) => {
   }
   return new Response('{"error":"unknown"}', { status: 404 });
 };
-const env = { LINK_KEY: 'k', VPS_PASS: 'pw' };
+const env = { LINK_KEY: 'k', VPS_PASS: 'pw', LINK_MIN_MB: '0' };
 const call = async (p, b, key = 'k') => {
   const r = await worker.fetch(new Request('https://transfer.cuven.us/api/link/' + p, { method: 'POST', headers: { 'x-cuven-link': key }, body: JSON.stringify(b || {}) }), env);
   return [r.status, await r.json()];
@@ -76,7 +76,7 @@ ok(s === 200 && j.exists === 0, '发行检查：不在了', j);
 [s, j] = await call('exists', { item: 'm.mkv' });
 ok(s === 200 && j.exists === 1, '发行检查：还在', j);
 const v = await worker.fetch(new Request('https://transfer.cuven.us/version'), env);
-ok(/917/.test(await v.text()), '版本号 917');
+ok(/918/.test(await v.text()), '版本号 918');
 
 console.log(`\n传输 Worker /api/link 基本功能：${pass} 项通过，${fail} 项失败`);
 process.exit(fail ? 1 : 0);

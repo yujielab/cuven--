@@ -25,7 +25,7 @@ const call = async (env, p, b, key = 'k') => {
 };
 
 // 没绑 KV：只能看，不能改
-const bare = { LINK_KEY: 'k', VPS_PASS: 'pw' };
+const bare = { LINK_KEY: 'k', VPS_PASS: 'pw', LINK_MIN_MB: '0' };
 let [s, j] = await call(bare, 'config');
 ok(s === 200 && j.config.store === false && j.config.host === 'vps2.cuven.us' && j.config.pass === true && j.config.src.host === 'default' && j.config.src.pass === 'env', '没绑 KV：看得到（默认 / 变量），密码只说设了', j);
 [s, j] = await call(bare, 'config', { set: { host: 'vps3.example.com' } });
@@ -35,7 +35,7 @@ ok(s === 401, '口令不对：401');
 
 // 绑了 KV：改
 const kv = new KV();
-const env = { LINK_KEY: 'k', VPS_PASS: 'pw', CFG: kv };
+const env = { LINK_KEY: 'k', VPS_PASS: 'pw', LINK_MIN_MB: '0', CFG: kv };
 [s, j] = await call(env, 'config', { set: { host: '10.0.0.1' } });
 ok(s === 400 && /公网 IP/.test(j.error), '内网地址：拒绝', j);
 [s, j] = await call(env, 'config', { set: { port: '1234', webdav: 'webdav', tv: 'a/b' } });
