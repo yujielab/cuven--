@@ -1,6 +1,9 @@
 /**
  * Cuven 请求添加 Worker（tj.cuven.us）v3.2
  *
+ * v3.2.1（复查 3.2）：定了目标的请求（进过批、被重试退回凑批的）不再凑批、单个接着传到原来那个（一批只有一个目标，凑进别的批会换目标、
+ *   传了一半的那份没人管）；目标被从传输设置里拿掉了（传输回 400「dst 不对」、会一直卡着）→ 改回主目标；批量核对按批次 + 目标分组
+ *
  * v3.2：多个 Dropbox 目标（用户：「允许设置多个 dropbox 以提供更多空间」「仅传输」：片库 / 播放不动）。配传输 915：ping 的 caps 有 'dst'、
  *   dsts（主目标在第一个）；copy / batch-copy / verify / batch-verify / exists 收 dst；/api/link/about 回 dropboxes
  *   · 每 10 分钟问一次各目标剩多少（tj_kv 的 tf:space），减掉已经分到它、还在 copy 的预计字节
@@ -326,7 +329,7 @@
  * 控制面板接口（x-admin-key: ADMIN_KEY）：/admin/api/state · cfg · pk · links · req · add · tick
  */
 
-const VER = 'tj 3.2';
+const VER = 'tj 3.2.1';
 const MIN = 60000, HOUR = 3600000, DAY = 86400000;
 const LIMIT = {
   userActive: 50,         // 一个用户同时进行中的请求（2.6：请求中心一次能提交 50 部）
@@ -409,10 +412,10 @@ const LIMIT = {
   liveFresh: 3 * MIN,     // 批量的实时进度（b.d.live）多新才信它「还剩几个文件在传」
   relayFree: 8,           // 一批收尾时空出这么多路以上，下一批接着开（接力）
   maxRuns: 2,             // 同时在 copy 的批量最多几批
-  dirCost: 4,
+  dirCost: 4,             // 单个传输一个文件夹占几路（传输 914 起目录收 transfers；老版本也按 4 算，偏保守）
   /* 3.2 多个 Dropbox */
   spaceEvery: 10 * MIN,   // 多久问一次各 Dropbox 剩多少（/api/link/about）
-  spaceMargin: 20 * 1073741824,   // 挑目标时多留这么多（另外再乘 1.1）             // 单个传输一个文件夹占几路（传输 914 起目录收 transfers；老版本也按 4 算，偏保守）
+  spaceMargin: 20 * 1073741824,   // 挑目标时多留这么多（另外再乘 1.1）
 };
 const ACTIVE = ['queued', 'download', 'clean', 'check', 'rename', 'ready', 'copy', 'verify', 'purge', 'release'];
 const ENDED = ['done', 'failed', 'cancelled'];
@@ -1331,6 +1334,15 @@ async function pickDst(c, bytes){
   const fit = list.filter(x => x.left >= need).sort((a, b) => b.left - a.left);
   return fit.length ? fit[0].remote : null;
 }
+/** 3.2.1：r.d.dst 那个 Dropbox 已经从传输设置里拿掉了（传输对它回 400「dst 不对」，这一条会一直卡着）→ 改回主目标：
+    传 / 补传进主目标，核对对不上照旧补传，发行检查看主目标。只在传输明确说了它有哪些目标（caps 有 dst）时才这么判断 */
+async function dstLive(c, r){
+  if (!r.d.dst) return;
+  const caps = await tfCaps(c);
+  if (!caps.dst || !caps.dsts.length || caps.dsts.includes(r.d.dst)) return;
+  await clog(c, r.id, '目标 ' + r.d.dst + ' 已经不在传输设置里了，改回主目标');
+  delete r.d.dst;
+}
 /** 单个传输占几路：文件 1，文件夹（不知道的也算）4 */
 const costOf = (r) => r.d.kind === 'file' ? 1 : LIMIT.dirCost;
 /** 预算：B、用了几路、空几路、哪几批占着（except = 不算这一批，它要重开） */
@@ -1875,6 +1887,12 @@ async function stReady(c, r){
   if (r.d.tag === undefined) await tagItem(c, r);
   const caps = await tfCaps(c);
   if (c.cfg.batch === false || (caps.known && !caps.batch)) return go(r, 'copy');
+  /* 3.2.1：已经定了 Dropbox 目标的（进过批、被面板 / 自动处理重试退回来的）不再凑批：一批只有一个目标，
+     凑进别的批会换目标、上次传了一半的那份留在原处没人管。单个接着传到原来那个（rclone copy 跳过已经传过去的） */
+  if (r.d.dst){
+    await clog(c, r.id, '之前传过一部分到 ' + r.d.dst + '，不凑批了，单个接着传到那边');
+    return go(r, 'copy');
+  }
   r.note = smartOn(c.cfg) ? '等待凑批（智能凑批：最多凑 ' + gateNeed(c.cfg) + ' 部，所有人加起来不够就按这会儿能凑到的几部开）'
                           : '等待凑批：清洗好的凑够 ' + gateNeed(c.cfg) + ' 部一起传';
   r.next = now() + LIMIT.readyPark;
@@ -1920,6 +1938,7 @@ async function stCopy(c, r){
     /* 3.1：传输 914 起目录收 transfers（每路和批量一样约 24 MiB 内存）：按共用预算里它占的那几路开 */
     if (r.d.kind !== 'file' && (await tfCaps(c)).xf) body.transfers = Math.min(LIMIT.dirCost, budgetOf(c.cfg));
     let j;
+    await dstLive(c, r);
     /* 3.2 多个 Dropbox：第一次传之前挑一个装得下、剩得最多的目标记下（以后补传、核对、发行检查都用它，永远不换）；
        都装不下 = 等着（不算出错），面板写清楚 */
     /* 只有第一次传才挑：补传（vtries / rode）、开过传输（cstart）的没有 dst = 3.2 以前传到了主目标，照旧不带 */
@@ -1987,6 +2006,7 @@ const gb = (n) => (Math.max(0, Number(n) || 0) / 1073741824).toFixed(2) + ' GB';
     · Dropbox 那边多出来的不算不一致；补传 3 次还不一致才停下，失败原因写清楚缺了哪些 */
 async function stVerify(c, r){
   const t = now();
+  await dstLive(c, r);
   /* 批量传输的成员（2.6）：prefetch 一次核对了这一批（batch-verify），回包和单个核对一样，下面照旧逐条判断 */
   const m = r.bat > 0 ? c.memo.verify : null;
   if (m && m.later.has(r.id)){ r.next = t + MIN; return; }
@@ -2164,6 +2184,7 @@ async function stPurge(c, r){
 async function stRelease(c, r){
   /* 开着「抵达 /auto 自动通过」：等审批的（升级之前进来的、以前片库不收录时停在这儿的）也直接通过 */
   if (autoOn(c, r)) return autoPass(c, r);
+  await dstLive(c, r);
   /* 剧集区的（2.6）在 dropbox:auto/ram2 里看：一次问完时放在 tv 里 */
   const g = c.memo.existsBy && c.memo.existsBy.get(r.d.dst || '');
   const batch = g && (r.d.sub ? g.tv : g.exists);
@@ -2317,8 +2338,9 @@ async function prefetch(c, list){
 async function prefetchVerify(c, list){
   const groups = new Map();
   for (const r of list) if (r.stage === 'verify' && r.bat > 0 && r.d.item){
-    if (!groups.has(r.bat)) groups.set(r.bat, []);
-    groups.get(r.bat).push(r);
+    const k = r.bat + '|' + (r.d.dst || '');          // 3.2.1：按批次 + 目标分组（一次 batch-verify 只能看一个 Dropbox）
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(r);
   }
   if (!groups.size) return;
   const m = c.memo.verify = { res: new Map(), err: new Map(), later: new Set() };
@@ -2329,7 +2351,7 @@ async function prefetchVerify(c, list){
       if (calls >= 2){ for (const r of part) m.later.add(r.id); continue; }
       calls++;
       try {
-        const dst = part[0].d.dst || '';                 // 3.2：一批一个目标
+        const dst = part[0].d.dst || '';                 // 3.2：一组一个目标
         const j = await tf(c, 'batch-verify', { items: part.map(bItem), ...(dst ? { dst } : {}) });
         for (const r of part){ const v = j.results && j.results[bKey(r)]; if (v) m.res.set(r.id, v); }
       } catch (e){
@@ -2892,7 +2914,7 @@ async function batchGate(c){
   }
   const d = await db(c.env), t = now();
   const all = ((await d.prepare("SELECT * FROM tj_req WHERE stage = 'ready' ORDER BY since, id LIMIT 200").all()).results || []).map(rowOf);
-  const ready = all.filter(r => r.d.tag !== undefined);
+  const ready = all.filter(r => r.d.tag !== undefined && !r.d.dst);   // 3.2.1：定了目标的单个传（stReady），不进批
   c.memo.gateSaw = ready.length;                     // 一个加好追踪码的都没有：这一轮末尾不用再来一次（除非这一轮刚加好）
   /* until：挡着开批的那件事预计什么时候完（VPS 熔断到几点）；0 = 不知道（单个传输在传 / 排队）；不传 = 没有挡着的（2.9 复查，见 gateShow） */
   const show = (wait, until) => smart ? gateShow(c, all, wait, until).catch(showErr) : undefined;
@@ -2909,7 +2931,8 @@ async function batchGate(c){
   /* 排着队的单个传输（补传、老路的；长时间退避的不算）：等它们先传完。
      +bat：别用 bat 的索引（bat = 0 差不多是整张表），走 stage 的 */
   const solo = await d.prepare("SELECT COUNT(*) AS n FROM tj_req WHERE stage = 'copy' AND +bat = 0 AND next <= ?").bind(t + LIMIT.stuck).first();
-  if (solo && solo.n) return show((relay ? relay.why + '；' : '') + '排队的单个传输先传，传完再开', 0);
+  /* 3.2.1：定了目标、等着转去单个传的（stReady 下一下就转）也算排着队的单个传输 */
+  if ((solo && solo.n) || all.some(r => r.d.dst)) return show((relay ? relay.why + '；' : '') + '排队的单个传输先传，传完再开', 0);
   const why0 = await gateWhy(c, all, ready);
   if (!why0) return;
   /* 3.1 接力开的：原因里写上前一批只剩几个在传、这一批开几路 */

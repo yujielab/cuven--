@@ -3225,7 +3225,7 @@ env.DB.prepare = prepSt;
   };
   const [, vj] = await call('GET', '/version');
   /* 2.9 改了：VER 是 tj 2.9；3.0 又改成 tj 3.0（下面几条都按 vj.ver 比，部署前的 tj 2.8 缓存照旧不用） */
-  ok(vj && vj.ver === 'tj 3.2', 'VER 是 tj 3.2', vj);
+  ok(vj && vj.ver === 'tj 3.2.1', 'VER 是 tj 3.2.1', vj);
 
   /* 部署之前（tj 2.8）这一个小时里缓存下的：目录页一格一份（宽的、还新鲜）、默认参数拼好的回包。key 和 2.8 算出来的一模一样。
      影片库已经是认 ystrict 的（strict = true）= README 写的顺序：先影片库 v7.3、再 tj 2.8.1 */
@@ -4208,6 +4208,27 @@ env.DB.prepare = prepSt;
   W.batchJobs = [5341]; W.job[5341] = { finished: false, success: false, bytes: 1, total: 20 * G };
   await tick();
   ok(W.batchCalls.length === 1 && !('dst' in W.batchCalls[0]) && W.abouts === 0, '3.2：只配了一个目标 → 和以前一样', W.batchCalls[0]);
+
+  /* 3.2.1：定了目标的（进过批、被重试退回凑批的）不进批、单个接着传到原来那个（哪怕另一个剩得多） */
+  await setup();
+  const pin = ins('ready', { item: 'Pinned.mkv', kind: 'file', tag: '', bytes: 10 * G, dst: 'dropbox:' }, { next: 0 });
+  readyN(2, 'Mate');
+  W.batchJobs = [5351]; W.job[5351] = { finished: false, success: false, bytes: 1, total: 20 * G };
+  W.copyJobs = [5352]; W.job[5352] = { finished: false, success: false, bytes: 1, total: 9 };
+  const tfP = W.tf.length;
+  await tick(); await tick();
+  const pc = W.tf.slice(tfP).filter(([o, b]) => o === 'copy' && b.item === 'Pinned.mkv').map(([, b]) => b);
+  ok(row(pin).stage === 'copy' && row(pin).d.dst === 'dropbox:' && pc.length === 1 && pc[0].dst === 'dropbox:' &&
+     W.batchCalls.every(b => !b.items.some(x => x.item === 'Pinned.mkv')),
+     '3.2.1：定了目标的不进批，单个接着传到原来那个', { stage: row(pin).stage, d: row(pin).d, pc, batches: W.batchCalls.map(b => b.items.map(x => x.item)) });
+
+  /* 3.2.1：目标被从传输设置里拿掉了 → 改回主目标（核对不带 dst），不一直卡在 400 */
+  await setup();
+  const gone = ins('verify', { item: 'Gone.mkv', kind: 'file', tag: '', dst: 'dropbox9:' }, { next: 0 });
+  const tfG = W.tf.length;
+  await tick();
+  const vg = W.tf.slice(tfG).filter(([o, b]) => o === 'verify' && b.item === 'Gone.mkv').map(([, b]) => b);
+  ok(vg.length === 1 && !('dst' in vg[0]) && !row(gone).d.dst, '3.2.1：目标从传输设置里拿掉了 → 改回主目标', { vg, d: row(gone).d });
   reset26(); W.caps = ['sub', 'batch']; W.dsts = null; W.space = null; W.copyJobs = [];
   await call('POST', '/admin/api/links', { admin: true, body: {} });
   await call('POST', '/admin/api/cfg', { admin: true, body: { batchMin: 16, batchWait: 30 } });
