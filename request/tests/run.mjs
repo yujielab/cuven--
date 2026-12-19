@@ -3226,7 +3226,7 @@ env.DB.prepare = prepSt;
   };
   const [, vj] = await call('GET', '/version');
   /* 2.9 改了：VER 是 tj 2.9；3.0 又改成 tj 3.0（下面几条都按 vj.ver 比，部署前的 tj 2.8 缓存照旧不用） */
-  ok(vj && vj.ver === 'tj 3.3.5', 'VER 是 tj 3.3.5', vj);
+  ok(vj && vj.ver === 'tj 3.3.6', 'VER 是 tj 3.3.6', vj);
 
   /* 部署之前（tj 2.8）这一个小时里缓存下的：目录页一格一份（宽的、还新鲜）、默认参数拼好的回包。key 和 2.8 算出来的一模一样。
      影片库已经是认 ystrict 的（strict = true）= README 写的顺序：先影片库 v7.3、再 tj 2.8.1 */
@@ -4537,12 +4537,14 @@ env.DB.prepare = prepSt;
   await tick();
   ok(!W.tf.slice(tf1).some(([op]) => op === 'copy') && /人机验证/.test(row(r).note) && !row(r).d.job, '3.3.4：试过 WebDAV 的不再来回切，等原生接口', row(r).note);
   /* 3.3.5：原生接口在等人机验证，走原生接口的补传 15 分钟一个字节都没有 → 停掉；下一轮先走一次 WebDAV */
-  env.DB.db.prepare("INSERT OR REPLACE INTO tj_kv (k, v, exp) VALUES ('pk:verify', ?, 0)").run(JSON.stringify({ at: Date.now() - 5 * 60000, err: 'captcha_invalid', rid: 1 }));
+  env.DB.db.prepare("INSERT OR REPLACE INTO tj_kv (k, v, exp) VALUES ('pk:verify', ?, 0)").run(JSON.stringify({ at: Date.now() - 40 * 60000, err: 'captcha_invalid', rid: 1 }));
   const st = ins('copy', { item: 'Stuck.Native.S01', kind: 'dir', tag: '', fromPk: 1, b404: 1, vtries: 1, job: 9491, cstart: Date.now() - 20 * 60000, cb: 0, cbAt: Date.now() - 20 * 60000 }, { next: 0 });
   W.job[9491] = { finished: false, success: false, bytes: 0, total: 9 };
   const sp0 = (W.stopped || []).length;
   await tick();
-  ok((W.stopped || []).slice(sp0).includes(9491) && !row(st).d.job, '3.3.5：原生接口在等人机验证、走原生的 15 分钟没有一个字节 → 停掉', row(st).d);
+  const pkv = JSON.parse(env.DB.db.prepare("SELECT v FROM tj_kv WHERE k = 'pk:verify'").get().v);
+  ok((W.stopped || []).slice(sp0).includes(9491) && !row(st).d.job && Date.now() - pkv.at < 5 * 60000,
+     '3.3.5 / 3.3.6：去试原生接口的那一部 15 分钟没有一个字节 → 停掉，被拦的时间记成现在', { d: row(st).d, pkv });
   W.copyJobs = [9492]; W.job[9492] = { finished: false, success: false, bytes: 0, total: 9 };
   const tf2 = W.tf.length;
   env.DB.db.prepare('UPDATE tj_req SET next = 0 WHERE id = ?').run(st);
