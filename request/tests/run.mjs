@@ -1281,10 +1281,11 @@ const flowGet = async (user, tag) => {
      （以前一律等单个传完：线上两部 60 GB 的 REMUX 走 WebDAV 0.1 MB/s，22 部等着开不了批） */
   reset(); seedReady(2);
   env.DB.db.prepare(`INSERT INTO tj_req (src, tmdb, season, title, users, stage, note, data, created, updated, since, next)
-    VALUES ('movie', 5999, 0, 'solo', '["bob"]', 'copy', '', '{"item":"solo.mkv","kind":"file","tag":"","job":501}', 1, 1, 1, ?)`).run(Date.now() + 3600e3);
+    VALUES ('movie', 5999, 0, 'solo', '["bob"]', 'copy', '', '{"item":"solo.mkv","kind":"file","tag":"","job":501}', 1, 1, 1, ?)`).run(Date.now() + 60e3);
   W.job[501] = { finished: false, success: false, bytes: 1, total: 10 };
   await tick();
-  ok(launched() === 1 && W.batchCalls[0].transfers === 15, '3.3.7：单个传输在跑、预算空出 15 路：照开批，transfers = 15', W.batchCalls);
+  // 3.3.8：在传的单个每分钟问一次进度（next 总在 10 分钟以内）：不算「排队的单个传输」
+  ok(launched() === 1 && W.batchCalls[0].transfers === 15, '3.3.7 / 3.3.8：单个传输在跑（每分钟问一次进度）、预算空出 15 路：照开批，transfers = 15', { calls: W.batchCalls, why: lastTick().gate && lastTick().gate.why });
   W.job[501] = { finished: true, success: true, bytes: 10, total: 10 };
   env.DB.db.prepare("UPDATE tj_req SET next = 0 WHERE tmdb = 5999").run();
   await tick(); await tick();
@@ -1493,15 +1494,17 @@ const flowGet = async (user, tag) => {
   };
   const launched = () => W.batchCalls.length;
 
-  /* 批量里对不上、排着队的单个补传：先让它传完，再开下一批（不然一批接一批开，它一直排不上） */
+  /* 批量里对不上、排着队的单个补传：先开它（每一轮单个先挑路数，不会一批接一批开、它一直排不上）。
+     3.3.8 起它开了以后共用预算里还空得出 8 路以上，下一批同一轮也开（以前严格轮流：等它传完才开） */
   for (let i = 0; i < 2; i++) ins('ready', { item: 'Rd' + i + '.mkv', kind: 'file', tag: '' });
   const solo = ins('copy', { item: 'Solo.mkv', kind: 'file', tag: '', vtries: 1, rode: 3 }, { next: 0 });
   W.copyJobs = [91]; W.job[91] = { finished: true, success: true, bytes: 5, total: 5 };
   const c0 = W.tf.filter(([op]) => op === 'copy').length;
   await tick();
-  ok(launched() === 0 && W.tf.filter(([op]) => op === 'copy').length === c0 + 1, '排着队的补传先开传，这一轮不开批', { launched: launched(), solo: await one(solo) });
+  ok(W.tf.filter(([op]) => op === 'copy').length === c0 + 1 && launched() === 1 && W.batchCalls[0].transfers === 15 && W.batchCalls[0].items.length === 2,
+     '3.3.8：排着队的补传先开传；它开了以后共用预算还空 15 路，下一批这一轮也开（transfers = 15）', { launched: launched(), calls: W.batchCalls, solo: await one(solo) });
   await tick();
-  ok(launched() === 1 && (await one(solo)).stage !== 'copy' && W.batchCalls[0].items.length === 2, '补传传完了：再开批', { launched: launched(), solo: (await one(solo)).stage });
+  ok((await one(solo)).stage !== 'copy', '补传传完了：去核对（那一批照传）', { solo: (await one(solo)).stage });
   /* 退避很久的单个传输（一直出错的）不挡着开批 */
   reset26(); W.caps = ['sub', 'batch'];
   await call('POST', '/admin/api/links', { admin: true, body: {} });
@@ -3227,7 +3230,7 @@ env.DB.prepare = prepSt;
   };
   const [, vj] = await call('GET', '/version');
   /* 2.9 改了：VER 是 tj 2.9；3.0 又改成 tj 3.0（下面几条都按 vj.ver 比，部署前的 tj 2.8 缓存照旧不用） */
-  ok(vj && vj.ver === 'tj 3.3.7', 'VER 是 tj 3.3.7', vj);
+  ok(vj && vj.ver === 'tj 3.3.8', 'VER 是 tj 3.3.8', vj);
 
   /* 部署之前（tj 2.8）这一个小时里缓存下的：目录页一格一份（宽的、还新鲜）、默认参数拼好的回包。key 和 2.8 算出来的一模一样。
      影片库已经是认 ystrict 的（strict = true）= README 写的顺序：先影片库 v7.3、再 tj 2.8.1 */
