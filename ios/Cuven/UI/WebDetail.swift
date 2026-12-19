@@ -126,6 +126,8 @@ struct MovieDetailView: View {
         .task(id: video.path) {
             guard !DemoData.enabled else { return }
             await APIClient.shared.warmSubs(path: video.path)
+            // 在线字幕只有英文的片子：本机翻成简体中文传上去（所有设备都有「简体中文-(翻译)」；SubsTranslate）
+            SubsTranslate.kick(path: video.path)
         }
         .task(id: video.path) {
             // 画面和字标只定一次（用户要求：不先出一张、过一会儿又跳成另一张）：

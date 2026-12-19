@@ -1,5 +1,14 @@
 /**
- * Dropbox Video Proxy — Cloudflare Worker (v25.12 · 2026-12-18)
+ * Dropbox Video Proxy — Cloudflare Worker (v25.13 · 2026-12-19)
+ * ────────────────────────────────────────────────────────────────
+ * v25.13 —— 在线字幕只有英文的片子：App 在设备上翻成简体中文，传回来，所有设备都有「简体中文-(翻译)」
+ *
+ *   ▸ 用户：「在其他没有Apple ai的设备上没有自动从api拉取字幕？」——《捕风追影》在 OpenSubtitles 上只有英文，
+ *     有 Apple 智能的设备系统自己翻了一条中文，别的设备只有英文。
+ *   ▸ 服务器不翻译、不花钱：GET /api/subs/tr 给在线那条的英文原句，App 用 Apple 的翻译框架在本机翻
+ *     （不需要 Apple 智能），POST 回来；校验条数、中文比例、长度，先到先得，存 R2。
+ *   ▸ 主列表多一条 o1「简体中文-(翻译)」（时间轴、对齐照搬在线那条），没有自带中文时默认打开；直连的 /api/subs 也有。
+ *
  * ────────────────────────────────────────────────────────────────
  * v25.12 —— 外挂字幕只当备用（用户要求「外挂字幕为备用选择」）
  *
@@ -851,6 +860,7 @@ export default {
         // v24：外挂字幕自动发现与 SRT/ASS -> WebVTT 实时转换
         case '/api/subs':        return cors(await handleSubsList(url, env, ctx));
         case '/api/subs/vtt':    return cors(await handleSubVtt(url, env, ctx));
+        case '/api/subs/tr':     return cors(await handleSubsTr(request, url, env, ctx));   // v25.13
         // 在线字幕服务的状态（App 账户页「播放」里「在线字幕」那一行）
         case '/api/subs/status': return cors(await handleSubsStatus(url, env, ctx));
         case '/api/now-playing':        return cors(await handleNowPlaying(url, env, ctx));
@@ -1125,6 +1135,13 @@ async function handleSubsList(url, env, ctx) {
       qs.set('v', `${(os.rec.src && os.rec.src.file) || ''}.${syncId(os.rec.sync)}`);   // 换了字幕或对齐：链接跟着变，浏览器不会拿旧时间
       subs.unshift({ name: osLabel(os.rec), path: filePath, ext: '.vtt', srclang: os.rec.lang, label: osLabel(os.rec), online: true,
         url: `/api/subs/vtt?${qs.toString()}` });
+      // v25.13：英文那条有 App 翻好的中文：中文排最前（直连默认开第一条中文）
+      const t = await trAttach(env, os).catch(() => os);
+      if (t && t.tr) {
+        const q2 = new URLSearchParams(qs); q2.set('tr', '1'); q2.set('v', `${qs.get('v')}.${t.tr.at}`);
+        subs.unshift({ name: TR_LABEL, path: filePath, ext: '.vtt', srclang: 'zh-Hans', label: TR_LABEL, online: true, translated: true,
+          url: `/api/subs/vtt?${q2.toString()}` });
+      }
     }
     pending = !!(os && !os.rec && os.pending);                 // 还在查：别让浏览器缓存这份「还没有」
   }
@@ -1155,8 +1172,16 @@ async function handleSubVtt(url, env, ctx) {
     const empty = () => new Response('WEBVTT\n', { headers: { 'Content-Type': 'text/vtt; charset=utf-8', 'Cache-Control': 'no-store' } });
     if (!osOn(env)) return empty();
     const linkData = await getTempLink(filePath, env, ctx);
-    const rec = await osLoad(env, await osKeyOf(osIdentity(filePath, linkData.metadata))).catch(() => null);
+    const key = await osKeyOf(osIdentity(filePath, linkData.metadata));
+    const rec = await osLoad(env, key).catch(() => null);
     if (!rec || rec.status !== 'ok') return empty();
+    if (url.searchParams.get('tr') === '1') {                          // v25.13：App 翻好的中文
+      const tr = await trLoad(env, key).catch(() => null);
+      if (!trFits(rec, tr)) return empty();
+      return new Response(osVttFull(trCues(rec, tr)), {
+        headers: { 'Content-Type': 'text/vtt; charset=utf-8', 'Cache-Control': 'public, max-age=3600' },
+      });
+    }
     return new Response(osVttFull(osCuesOut(rec)), {
       headers: { 'Content-Type': 'text/vtt; charset=utf-8', 'Cache-Control': 'public, max-age=3600' },
     });
@@ -2097,6 +2122,105 @@ function osCuesOut(rec) {
   let o = _osOut.get(rec);
   if (!o || o.id !== syncId(rec.sync)) { o = { id: syncId(rec.sync), cues: syncApply(rec.cues, rec.sync) }; _osOut.set(rec, o); }
   return o.cues;
+}
+
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+//  v25.13：在线那条只有英文的片子，App 在设备上翻成简体中文（Apple 的翻译框架，本机，不需要 Apple 智能），传回来存着；
+//  之后所有设备的字幕菜单里都有「简体中文-(翻译)」。服务器不翻译、不花钱。
+//  · GET  /api/subs/tr?path=  → { need: 1, from, lines: [英文原句…] }（在线那条是英文、还没有译文）/ { need: 0, have }
+//  · POST /api/subs/tr?path=  { from, lines: [译文…] }：from 要等于在线那条的来源（字幕换了就不认旧译文）；条数要和原文一样；
+//    每句最多 TR_LINE 字、整份最多 TR_BYTES；有字的句子要占六成以上、其中至少一半有汉字；去掉标签和 VTT 的时间箭头；
+//    同一来源已经有译文就不覆盖（先到先得）。存 R2（opensubs/tr1/<在线记录的键>.json，没绑 R2 放边缘缓存）
+//  · 用法：时间轴、对齐照搬在线那条（osCuesOut），只换文字；主列表里是 o1（简体中文、在线），没有自带中文时默认打开
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+const TR_R2 = 'opensubs/tr1/';
+const TR_CACHE = 'https://cache.internal/opensubs-tr1/';
+const TR_LINE = 300;
+const TR_BYTES = 400_000;
+const TR_LABEL = '简体中文-(翻译)';
+const TR_MEM = new Map();                            // 记录键 → { at, tr }（tr 为 null 的只信 60 秒：别的机房刚存的要看得到）
+function trRemember(key, tr) {
+  TR_MEM.delete(key);
+  TR_MEM.set(key, { at: Date.now(), tr });
+  while (TR_MEM.size > 48) TR_MEM.delete(TR_MEM.keys().next().value);
+}
+async function trLoad(env, key) {
+  const m = TR_MEM.get(key);
+  if (m && (m.tr || Date.now() - m.at < 60_000)) return m.tr;
+  let tr = await r2GetJson(env, TR_R2 + key + '.json');
+  if (!tr) {
+    const h = await caches.default.match(new Request(TR_CACHE + key)).catch(() => null);
+    if (h) tr = await h.json().catch(() => null);
+  }
+  if (!tr || tr.v !== 1 || !Array.isArray(tr.lines)) tr = null;
+  trRemember(key, tr);
+  return tr;
+}
+async function trSave(env, key, tr) {
+  await r2PutJson(env, TR_R2 + key + '.json', tr);
+  await caches.default.put(new Request(TR_CACHE + key), new Response(JSON.stringify(tr), {
+    headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=2592000' },
+  })).catch(() => {});
+  trRemember(key, tr);
+}
+/** 在线那条是英文、能拿来翻译：来源编号（字幕换了它就变） */
+const trFrom = rec => (rec && rec.status === 'ok' && rec.lang === 'en' && Array.isArray(rec.cues) && rec.cues.length && rec.src)
+  ? String(rec.src.file || rec.src.id || '') : '';
+/** 这条译文对得上这条在线记录（同一来源、条数一样） */
+const trFits = (rec, tr) => !!(tr && trFrom(rec) && tr.from === trFrom(rec) && tr.lines.length === rec.cues.length);
+/** 一句译文：去掉控制字符、标签、VTT 的时间箭头，最多两行、TR_LINE 字 */
+function trClean(x) {
+  return String(x == null ? '' : x)
+    .replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, ' ')
+    .replace(/-->/g, '→')                                                // 先换箭头（不然下面去尖括号会把它拆成「--」）
+    .replace(/<[^>]*>/g, '').replace(/\{\\[^}]*\}/g, '').replace(/[<>]/g, '')
+    .split('\n').map(t => t.replace(/\s+/g, ' ').trim()).filter(Boolean).slice(0, 2).join('\n')
+    .slice(0, TR_LINE);
+}
+/** 换成译文的在线字幕：时间、对齐照搬，只换文字（空的那几句不要） */
+function trCues(rec, tr) {
+  if (!trFits(rec, tr)) return [];
+  return osCuesOut({ ...rec, cues: rec.cues.map((c, i) => ({ ...c, text: tr.lines[i] || '' })) }).filter(c => c.text);
+}
+/** hlsOnline / 直连列表用：在线那条是英文时，把对得上的译文挂到结果上（r.tr） */
+async function trAttach(env, r) {
+  if (!r || !r.rec || !r.key || !trFrom(r.rec)) return r;
+  const tr = await trLoad(env, r.key).catch(() => null);
+  return trFits(r.rec, tr) ? { ...r, tr } : r;
+}
+async function handleSubsTr(request, url, env, ctx) {
+  const filePath = url.searchParams.get('path') || '';
+  if (!filePath) return jsonResponse({ error: 'Missing path' }, 400, { 'Cache-Control': 'no-store' });
+  if (!osOn(env)) return jsonResponse({ need: 0, have: 0 }, 200, { 'Cache-Control': 'no-store' });
+  const linkData = await getTempLink(filePath, env, ctx).catch(() => null);
+  const meta = linkData && linkData.metadata;
+  if (!meta || !Number.isFinite(meta.size)) return jsonResponse({ error: 'not found' }, 404, { 'Cache-Control': 'no-store' });
+  const key = await osKeyOf(osIdentity(filePath, meta));
+  const rec = await osLoad(env, key).catch(() => null);
+  const from = trFrom(rec);
+  const have = from ? await trLoad(env, key).catch(() => null) : null;
+  const ok = trFits(rec, have);
+  if (request.method === 'GET') {
+    // wait：还没有能用的在线记录（还在查、没找到、出错）——过一会儿再问；没有 wait = 这部片不用翻（在线那条是中文，或者已经翻好了）
+    if (!from || ok) return jsonResponse({ need: 0, have: ok ? 1 : 0, ...(rec && rec.status === 'ok' ? {} : { wait: 1 }) }, 200, { 'Cache-Control': 'no-store' });
+    return jsonResponse({ need: 1, from, lang: 'en', to: 'zh-Hans', lines: rec.cues.map(c => String(c.text || '')) }, 200, { 'Cache-Control': 'no-store' });
+  }
+  if (request.method !== 'POST') return jsonResponse({ error: 'Method not allowed' }, 405);
+  if (!from) return jsonResponse({ error: '这部片的在线字幕不是英文，不用翻译' }, 409);
+  if (ok) return jsonResponse({ ok: 1, kept: 1 });                        // 先到先得
+  const raw = await request.text().catch(() => '');
+  if (raw.length > TR_BYTES * 3) return jsonResponse({ error: '太大了' }, 413);
+  let b = null;
+  try { b = JSON.parse(raw); } catch {}
+  if (!b || typeof b !== 'object') return jsonResponse({ error: '请求体不是 JSON' }, 400);
+  if (String(b.from || '') !== from) return jsonResponse({ error: '在线字幕换过了，重新取一次原文', stale: 1 }, 409);
+  const lines = Array.isArray(b.lines) ? b.lines.map(trClean) : [];
+  if (lines.length !== rec.cues.length) return jsonResponse({ error: `条数不对（要 ${rec.cues.length} 条，给了 ${lines.length} 条）` }, 400);
+  if (lines.reduce((n, x) => n + x.length, 0) > TR_BYTES) return jsonResponse({ error: '太大了' }, 413);
+  const filled = lines.filter(Boolean), zh = filled.filter(x => /[\u3400-\u9fff]/.test(x)).length;
+  if (filled.length < lines.length * 0.6 || zh < filled.length * 0.5) return jsonResponse({ error: '译文看起来不对（空的太多或大多不是中文）' }, 422);
+  await trSave(env, key, { v: 1, at: Date.now(), from, lang: 'zh-Hans', n: lines.length, lines, by: 'device' });
+  return jsonResponse({ ok: 1, n: lines.length });
 }
 /** 对齐一条在线字幕：ref = { cues, pointsOnly, label, rank } */
 function osSyncWith(cues, ref) {
@@ -12445,7 +12569,8 @@ function hlsOnline(cx, idx, xs, waitMs) {
   const refs = async () => syncRefFromIdx(idx) || await syncRefFromSidecars(xs, cx.env, cx.ctx);
   const file = { filePath: cx.filePath, name: cx.filePath.split('/').pop(), meta: cx.linkData.metadata,
     read: hlsSmallReader(bg), fps: idx.video.fps || 0, dur: idx.dur || 0, refs };
-  return osFor(cx.env, cx.ctx, file, tracks, waitMs).then(r => osUpgradeSync(cx.env, cx.ctx, r, refs));
+  return osFor(cx.env, cx.ctx, file, tracks, waitMs).then(r => osUpgradeSync(cx.env, cx.ctx, r, refs))
+    .then(r => trAttach(cx.env, r));                                     // v25.13：英文那条有对得上的译文就挂上
 }
 /** 记录是直连那边先建的（只有外挂参照，或者没对齐过）：这边有内封参照就重算一次，存回去 */
 async function osUpgradeSync(env, ctx, r, refs) {
@@ -12852,6 +12977,8 @@ function hlsMaster(idx, xs, env, os) {
     ? { uri: `${idh}/s${i}.m3u8`, lang: 'zh-Hant', name: '繁体中文', forced: s.forced, hi: s.hi }
     : { uri: `${idh}/s${i}.m3u8`, lang: s.lang, name: s.name, forced: s.forced, hi: s.hi });
   if (os && os.rec) subs.push({ uri: `${idh}/o0.m3u8`, lang: os.rec.lang, name: osLabel(os.rec), forced: false, hi: false, online: true });
+  // v25.13：在线那条是英文、App 在设备上翻好了中文：多一条「简体中文-(翻译)」（在线的中文，没有自带中文时默认）
+  if (os && os.rec && os.tr) subs.push({ uri: `${idh}/o1.m3u8`, lang: 'zh-Hans', name: TR_LABEL, forced: false, hi: false, online: true });
   subs.push(...xs.map((x, i) => trad.has('x' + i)
     ? { uri: `${idh}/x${i}.m3u8`, lang: 'zh-Hant', name: '繁体中文（备用）', forced: false, hi: false, backup: true }
     : { uri: `${idh}/x${i}.m3u8`, lang: x.srclang || 'und', name: `${x.label}（备用）`, forced: false, hi: false, backup: true }));
@@ -13621,6 +13748,22 @@ async function handleHls(url, request, env, ctx) {
   }
   // OpenSubtitles 找来的那一条。记录不在（极少见：别的机房、缓存被挤掉）回空 VTT 而不是 404 ——
   // 字幕分段 404 可能让播放器停下来
+  // v25.13：o1 = 在线那条（英文）换成 App 翻好的简体中文；译文不在回空 VTT
+  if ((m = /^o1(\.m3u8)?$/.exec(name))) {
+    if (m[1]) return hlsOut(hlsMediaPl(idx, null, k => `o1/${k}.vtt`, target), HLS_M3U8);
+    if (seg && seg[2] === 'vtt' && +seg[1] < idx.segs.length) {
+      const k = +seg[1];
+      const key = osOn(env) ? await osKeyOf(osIdentity(filePath, meta)) : '';
+      const rec = key ? await osLoad(env, key).catch(() => null) : null;
+      const tr = rec ? await trLoad(env, key).catch(() => null) : null;
+      if (!trFits(rec, tr)) return hlsOut(hlsVtt([]), 'text/vtt; charset=utf-8', 'no-store');
+      return await hlsVttResponse(`t${SUB_CLEAN_V}/${idx.idh}/${rec.src.file}/${syncId(rec.sync)}/${tr.at}/${k}`, ctx, async () => {
+        const [T1, T2] = hlsSegWindow(idx, k);
+        const all = await subMemo(`t|${rec.src.file}|${syncId(rec.sync)}|${tr.at}|${Math.round(idx.dur)}`, () => subClean(trCues(rec, tr), idx.dur));
+        return hlsVtt(all.filter(c => c.s < T2 && c.e > T1), idx.dur, { cleaned: true });
+      });
+    }
+  }
   if ((m = /^o0(\.m3u8)?$/.exec(name))) {
     if (m[1]) return hlsOut(hlsMediaPl(idx, null, k => `o0/${k}.vtt`, target), HLS_M3U8);
     if (seg && seg[2] === 'vtt' && +seg[1] < idx.segs.length) {
