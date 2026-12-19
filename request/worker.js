@@ -1,5 +1,13 @@
 /**
- * Cuven 请求添加 Worker（tj.cuven.us）v3.1.3
+ * Cuven 请求添加 Worker（tj.cuven.us）v3.2
+ *
+ * v3.2：多个 Dropbox 目标（用户：「允许设置多个 dropbox 以提供更多空间」「仅传输」：片库 / 播放不动）。配传输 915：ping 的 caps 有 'dst'、
+ *   dsts（主目标在第一个）；copy / batch-copy / verify / batch-verify / exists 收 dst；/api/link/about 回 dropboxes
+ *   · 每 10 分钟问一次各目标剩多少（tj_kv 的 tf:space），减掉已经分到它、还在 copy 的预计字节
+ *   · 开批（含收尾接力）给整批挑一个：剩的 ≥ 预计字节 × 1.1 + 20 GB 的里面挑剩得最多的；都装不下就不开（state.spaceFull）
+ *   · 单个传输第一次传之前给自己挑一个；已经有 dst 的永远不换（补传、核对、发行检查都用它）
+ *   · 3.2 以前的请求 / 批次、补传（没有 dst）= 主目标、不带 dst；传输不认 dst、只配了一个目标、不知道各剩多少：什么都不带，和 3.1 一样
+ *   · state：batches[].dst、space: [{ remote, ok, free, total, assigned }]、spaceFull；App 的接口不变
  *
  * v3.1.3（用户要求「自动化系统传输任务不要广播给所有用户」）：/app/flow 只给和这个人有关的——批量只给里面有他自己请求的那一批
  *   （两批同时在传时给有他的那一批），凑批进度只在他自己有等着凑批的时候给；App 不用改（gate / batch 为 null 就不显示）
@@ -318,7 +326,7 @@
  * 控制面板接口（x-admin-key: ADMIN_KEY）：/admin/api/state · cfg · pk · links · req · add · tick
  */
 
-const VER = 'tj 3.1.3';
+const VER = 'tj 3.2';
 const MIN = 60000, HOUR = 3600000, DAY = 86400000;
 const LIMIT = {
   userActive: 50,         // 一个用户同时进行中的请求（2.6：请求中心一次能提交 50 部）
@@ -401,7 +409,10 @@ const LIMIT = {
   liveFresh: 3 * MIN,     // 批量的实时进度（b.d.live）多新才信它「还剩几个文件在传」
   relayFree: 8,           // 一批收尾时空出这么多路以上，下一批接着开（接力）
   maxRuns: 2,             // 同时在 copy 的批量最多几批
-  dirCost: 4,             // 单个传输一个文件夹占几路（传输 914 起目录收 transfers；老版本也按 4 算，偏保守）
+  dirCost: 4,
+  /* 3.2 多个 Dropbox */
+  spaceEvery: 10 * MIN,   // 多久问一次各 Dropbox 剩多少（/api/link/about）
+  spaceMargin: 20 * 1073741824,   // 挑目标时多留这么多（另外再乘 1.1）             // 单个传输一个文件夹占几路（传输 914 起目录收 transfers；老版本也按 4 算，偏保守）
 };
 const ACTIVE = ['queued', 'download', 'clean', 'check', 'rename', 'ready', 'copy', 'verify', 'purge', 'release'];
 const ENDED = ['done', 'failed', 'cancelled'];
@@ -767,6 +778,7 @@ async function tfCaps(c){
       try {
         const p = await tf(c, 'ping', {});
         v = { caps: Array.isArray(p.caps) ? p.caps.map(String) : [], tv: String(p.tv || ''), core: String(p.core || ''), at: now(),
+              dsts: Array.isArray(p.dsts) ? p.dsts.map(String).slice(0, 20) : [],
               nofilter: (v && v.nofilter) || 0 };
         await kvPut(c.env, 'tf:caps', v).catch(() => {});
       } catch {}
@@ -789,7 +801,7 @@ function capsOf(cfg, v, st){
   const caps = v.caps || [];
   const mismatch = !!(want && caps.includes('sub') && v.tv && v.tv !== want);
   const tfSub = want && caps.includes('sub') && !mismatch ? want : '';
-  return { known: true, batch: caps.includes('batch') && !(v.nofilter > now()), xf: caps.includes('xf'), sub: tfSub && sv.stOk ? tfSub : '', tfSub,
+  return { known: true, batch: caps.includes('batch') && !(v.nofilter > now()), xf: caps.includes('xf'), dst: caps.includes('dst'), dsts: caps.includes('dst') && Array.isArray(v.dsts) ? v.dsts : [], sub: tfSub && sv.stOk ? tfSub : '', tfSub,
            tv: v.tv || '', core: v.core || '', nofilter: v.nofilter > now() ? v.nofilter : 0, mismatch, ...sv };
 }
 async function capsSet(c, patch){
@@ -1272,6 +1284,53 @@ function inflight(c, b, t){
   if (liveFresh(b, t) && Number(l.files) > 0 && Number(l.done) >= 1) return clamp(l.files - l.done, 0, xf);
   return xf;
 }
+/* ── 3.2 多个 Dropbox 目标（传输 915：ping 的 caps 有 'dst'、dsts 主目标在第一个；copy / batch-copy / verify / batch-verify / exists 收 dst）──
+   · 每 10 分钟问一次各目标剩多少（/api/link/about 的 dropboxes，存 tj_kv 的 tf:space）
+   · 开批（含收尾接力）给整批挑一个、单个传输第一次传之前给自己挑一个：剩的（减掉已经分到它、还在传 / 还没传的预计字节）
+     ≥ 预计字节 × 1.1 + 20 GB 的里面挑剩得最多的；一个都装不下就不开 / 不传（面板写「Dropbox 都满了」）
+   · 挑中的记在 r.d.dst / b.d.dst，永远不换；3.2 以前的没有 dst = 主目标、不带 dst
+   · 传输不认 dst（老版本）、只配了一个目标、还不知道各剩多少：什么都不带，和以前一样 */
+const withDst = (r, o) => r.d.dst ? { ...o, dst: r.d.dst } : o;
+/** 预计多大：下载时记下的字节数（剧集是核对整季时传输数出来的），没有就按版本表的 MB */
+const estBytes = (r) => Number(r.d.bytes) || (r.d.cur && Number(r.d.cur.mb) ? Number(r.d.cur.mb) * 1048576 : 0);
+async function spaceOf(c){
+  if (c.memo.space !== undefined) return c.memo.space;
+  let v = await kvGet(c.env, 'tf:space').catch(() => null);
+  if ((!v || now() - (v.at || 0) > LIMIT.spaceEvery) && !depOpenUntil(c, 'vps') && c.n < c.max - 4){
+    try {
+      const j = await tf(c, 'about', {});
+      if (Array.isArray(j.dropboxes)){
+        v = { at: now(), list: j.dropboxes.slice(0, 20).map(x => ({ remote: String(x.remote || ''), ok: x.ok === false ? 0 : 1,
+              total: Number(x.total) || 0, used: Number(x.used) || 0, free: Number(x.free) || 0 })) };
+        await kvPut(c.env, 'tf:space', v).catch(() => {});
+      }
+    } catch (e){ if (e.budget) throw e; }
+  }
+  return (c.memo.space = v && Array.isArray(v.list) ? v.list : null);
+}
+/** 已经分到各目标、还在 copy 的预计字节（没有 dst 的算主目标）；这一轮里新分的跟着加（c.memo.assigned） */
+async function assignedOf(env, primary){
+  const rows = (await (await db(env)).prepare(`SELECT CASE WHEN json_valid(data) THEN json_extract(data, '$.dst') END AS dst,
+      SUM(CASE WHEN json_valid(data) THEN COALESCE(json_extract(data, '$.bytes'), json_extract(data, '$.cur.mb') * 1048576, 0) ELSE 0 END) AS b
+      FROM tj_req INDEXED BY tj_req_stage WHERE stage = 'copy' GROUP BY 1`).all()).results || [];
+  const out = {};
+  for (const x of rows){ const k = x.dst || primary; if (k) out[k] = (out[k] || 0) + (Number(x.b) || 0); }
+  return out;
+}
+/** 挑目标：'' = 不带 dst（只有一个目标 / 传输不认 / 不知道各剩多少）；null = 都装不下；不然是挑中的 remote */
+async function pickDst(c, bytes){
+  const caps = await tfCaps(c);
+  if (!caps.dst || caps.dsts.length < 2) return '';
+  const sp = await spaceOf(c);
+  if (!sp) return '';
+  if (!c.memo.assigned) c.memo.assigned = await assignedOf(c.env, caps.dsts[0]);
+  const need = bytes * 1.1 + LIMIT.spaceMargin;
+  const list = caps.dsts.map(rm => { const x = sp.find(y => y.remote === rm); return x && x.ok ? { remote: rm, left: x.free - (c.memo.assigned[rm] || 0) } : null; }).filter(Boolean);
+  if (!list.length) return '';
+  c.memo.spaceText = list.map(x => x.remote + ' 剩 ' + gb(Math.max(0, x.left))).join('，');
+  const fit = list.filter(x => x.left >= need).sort((a, b) => b.left - a.left);
+  return fit.length ? fit[0].remote : null;
+}
 /** 单个传输占几路：文件 1，文件夹（不知道的也算）4 */
 const costOf = (r) => r.d.kind === 'file' ? 1 : LIMIT.dirCost;
 /** 预算：B、用了几路、空几路、哪几批占着（except = 不算这一批，它要重开） */
@@ -1691,6 +1750,7 @@ async function stCheckRun(c, r){
   }
   const v = await tf(c, 'check', withSub(r, { dir, total }));
   r.d.check = { k: v.k, total: v.total || 0, vids: v.vids || 0, miss: (v.miss || []).slice(0, 30) };
+  if (Number(v.bytes) > 0) r.d.bytes = Number(v.bytes);          // 3.2：剧集多大（挑 Dropbox 目标用；PikPak 上文件夹的大小常是 0）
   r.pct = 0.5;
   if (v.k === 'ok' || v.k === 'unsure'){
     await clog(c, r.id, '整季核对：' + (v.k === 'ok' ? '完整' : '文件数够（集号没全认出）') + '，' + v.vids + ' 个视频 / 共 ' + (v.total || total) + ' 集');
@@ -1860,7 +1920,15 @@ async function stCopy(c, r){
     /* 3.1：传输 914 起目录收 transfers（每路和批量一样约 24 MiB 内存）：按共用预算里它占的那几路开 */
     if (r.d.kind !== 'file' && (await tfCaps(c)).xf) body.transfers = Math.min(LIMIT.dirCost, budgetOf(c.cfg));
     let j;
-    try { j = await tf(c, 'copy', withSub(r, body)); }
+    /* 3.2 多个 Dropbox：第一次传之前挑一个装得下、剩得最多的目标记下（以后补传、核对、发行检查都用它，永远不换）；
+       都装不下 = 等着（不算出错），面板写清楚 */
+    /* 只有第一次传才挑：补传（vtries / rode）、开过传输（cstart）的没有 dst = 3.2 以前传到了主目标，照旧不带 */
+    if (!r.d.dst && !r.d.vtries && !r.d.rode && !r.d.cstart){
+      const p = await pickDst(c, estBytes(r));
+      if (p === null){ r.d.wait = 'space'; r.note = 'Dropbox 都满了（' + c.memo.spaceText + '），空出来再传'; r.next = t + 10 * MIN; return; }
+      if (p){ r.d.dst = p; c.memo.assigned[p] = (c.memo.assigned[p] || 0) + estBytes(r); await clog(c, r.id, '传到 ' + p + '（这个 Dropbox 剩得最多）'); }
+    }
+    try { j = await tf(c, 'copy', withDst(r, withSub(r, body))); }
     catch (e){ if (transientErr(e)) r.d.cretry = 1; throw e; }      // 超时、断线、5xx：那边可能开了，下一次带 retry
     if (!j.jobid) throw err('传输没给作业号');
     delete r.d.cretry;
@@ -1923,7 +1991,7 @@ async function stVerify(c, r){
   const m = r.bat > 0 ? c.memo.verify : null;
   if (m && m.later.has(r.id)){ r.next = t + MIN; return; }
   if (m && m.err.has(r.id)) throw m.err.get(r.id);
-  const v = (m && m.res.get(r.id)) || await tf(c, 'verify', withSub(r, { item: r.d.item, kind: r.d.kind }));
+  const v = (m && m.res.get(r.id)) || await tf(c, 'verify', withDst(r, withSub(r, { item: r.d.item, kind: r.d.kind })));
   const sideErr = (v.src && v.src.err) || (v.dst && v.dst.err);
   if (sideErr) throw err('核对时列目录失败：' + String(sideErr).slice(0, 100), { net: 1 });
   if (v.ok){
@@ -2097,8 +2165,9 @@ async function stRelease(c, r){
   /* 开着「抵达 /auto 自动通过」：等审批的（升级之前进来的、以前片库不收录时停在这儿的）也直接通过 */
   if (autoOn(c, r)) return autoPass(c, r);
   /* 剧集区的（2.6）在 dropbox:auto/ram2 里看：一次问完时放在 tv 里 */
-  const batch = r.d.sub ? c.memo.existsTv : c.memo.exists;
-  const exists = batch && r.d.item in batch ? batch[r.d.item] : (await tf(c, 'exists', withSub(r, { item: r.d.item }))).exists;
+  const g = c.memo.existsBy && c.memo.existsBy.get(r.d.dst || '');
+  const batch = g && (r.d.sub ? g.tv : g.exists);
+  const exists = batch && r.d.item in batch ? batch[r.d.item] : (await tf(c, 'exists', withDst(r, withSub(r, { item: r.d.item })))).exists;
   if (!exists){
     await clog(c, r.id, '已发行（不在 Dropbox 的 /auto 里了）');
     return finish(r);
@@ -2211,13 +2280,19 @@ async function prefetch(c, list){
     /* 发行检查：电影在 dropbox:auto，剧集区的（2.6）放在 tv 里，传输 Worker 910 一起列 dropbox:auto/ram2 */
     const rel = list.filter(r => r.stage === 'release' && r.d.item);
     if (rel.length > 1){
-      const items = [...new Set(rel.filter(r => !r.d.sub).map(r => r.d.item))].slice(0, 200);
-      const tv = [...new Set(rel.filter(r => r.d.sub).map(r => r.d.item))].slice(0, 200);
-      try {
-        const j = await tf(c, 'exists', tv.length ? { items, tv } : { items });
-        c.memo.exists = j.exists || null;
-        c.memo.existsTv = tv.length ? (j.tv || null) : null;
-      } catch (e){ if (e.budget) throw e; }
+      /* 3.2：按 Dropbox 目标（dst）分组问，一组一次；3.2 以前的（没有 dst）= 主目标，不带 dst（老版本传输照旧） */
+      const groups = new Map();
+      for (const r of rel){ const k = r.d.dst || ''; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(r); }
+      c.memo.existsBy = new Map();
+      for (const [dst, rs] of [...groups].slice(0, 3)){
+        if (rs.length < 2 && groups.size > 1) continue;            // 一条的照旧单个问
+        const items = [...new Set(rs.filter(r => !r.d.sub).map(r => r.d.item))].slice(0, 200);
+        const tv = [...new Set(rs.filter(r => r.d.sub).map(r => r.d.item))].slice(0, 200);
+        try {
+          const j = await tf(c, 'exists', { items, ...(tv.length ? { tv } : {}), ...(dst ? { dst } : {}) });
+          c.memo.existsBy.set(dst, { exists: j.exists || null, tv: tv.length ? (j.tv || null) : null });
+        } catch (e){ if (e.budget) throw e; }
+      }
     }
   }
   /* 等片库收录的：一次问完（老版本片库回 off，这几条以后都不再问） */
@@ -2254,7 +2329,8 @@ async function prefetchVerify(c, list){
       if (calls >= 2){ for (const r of part) m.later.add(r.id); continue; }
       calls++;
       try {
-        const j = await tf(c, 'batch-verify', { items: part.map(bItem) });
+        const dst = part[0].d.dst || '';                 // 3.2：一批一个目标
+        const j = await tf(c, 'batch-verify', { items: part.map(bItem), ...(dst ? { dst } : {}) });
         for (const r of part){ const v = j.results && j.results[bKey(r)]; if (v) m.res.set(r.id, v); }
       } catch (e){
         if (e.budget) throw e;
@@ -2690,7 +2766,7 @@ async function batchLaunch(c, b){
   const xfers = xfOf(c, b), checkers = clamp(c.cfg.checkers || CFG_DEF.checkers, 1, 16);
   let j;
   try {
-    j = await tf(c, 'batch-copy', { key: String(b.id), items: rows.map(bItem), transfers: xfers, checkers });
+    j = await tf(c, 'batch-copy', { key: String(b.id), items: rows.map(bItem), transfers: xfers, checkers, ...(b.d.dst ? { dst: b.d.dst } : {}) });
     /* 910：这一批的那一组在跑、作业号没找到（一般是上一次开作业的回答丢了）→ { jobid: 0, reused, running: 1 }。
        不是出错（2.7）：以前当「没给作业号」，每 70 秒重问一次（VPS 在传 16 路时再列一遍），面板写着出错、App 一直 0%，
        一天后还退回一个一个传，和还在跑的批量作业一起传。现在记成在传，5 分钟后同一个 key 再问（传完了它会开下一组 / 给作业号） */
@@ -2844,10 +2920,14 @@ async function batchGate(c){
   const pick = ready.slice().sort((a, b) => (a.since || 0) - (b.since || 0) || b.users.length - a.users.length || a.id - b.id).slice(0, max);
   /* 在库里也挡住：在 copy 的批次还是这一轮看到的那几批（3.1：以前是「一批都没有」，现在接力时是「还是那一批」，
      所以同时最多 maxRuns 批）。2.6 的面板「推进一轮」不拿租约，和定时任务撞上时两边都走到这儿；2.7 起面板也拿租约，这里留着兜底 */
+  /* 3.2 多个 Dropbox：整批挑一个装得下（剩的 ≥ 这批预计字节 × 1.1 + 20 GB）、剩得最多的目标；一个都装不下就不开 */
+  const dst = await pickDst(c, pick.reduce((a, r) => a + estBytes(r), 0));
+  if (dst === null){ c.memo.dstFull = 'Dropbox 都满了（' + c.memo.spaceText + '）'; return show(c.memo.dstFull + '，空出来再开', 0); }
+  if (dst){ c.memo.assigned[dst] = (c.memo.assigned[dst] || 0) + pick.reduce((a, r) => a + estBytes(r), 0); }
   const seen = c.memo.copying.size;
   const res = await d.prepare(`INSERT INTO tj_batch (stage, items, data, created, updated) SELECT ?, ?, ?, ?, ?
       WHERE (SELECT COUNT(*) FROM tj_batch WHERE ended = 0 AND stage = 'copy') = ? AND ? < ?`)
-    .bind('copy', JSON.stringify(pick.map(r => ({ rid: r.id, ...bItem(r) }))), JSON.stringify({ why, xf }), t, t, seen, seen, LIMIT.maxRuns).run();
+    .bind('copy', JSON.stringify(pick.map(r => ({ rid: r.id, ...bItem(r) }))), JSON.stringify({ why, xf, ...(dst ? { dst } : {}) }), t, t, seen, seen, LIMIT.maxRuns).run();
   if (!(res.meta && res.meta.changes)){
     /* 另一边刚开了一批：这一轮不开，也当它在传（单个传输接着排队，那一批的成员停着） */
     const xs = ((await d.prepare("SELECT * FROM tj_batch WHERE ended = 0 AND stage = 'copy' ORDER BY id").all()).results || []).map(batchOf);
@@ -2860,11 +2940,12 @@ async function batchGate(c){
   for (const r of pick){
     go(r, 'copy', '批量 #' + id + '：开始传输');
     r.bat = id; r.d.batch = id; r.next = t + LIMIT.memberPark;
+    if (dst) r.d.dst = dst;                          // 3.2：成员都记下这一批的目标（补传、核对、发行检查都用它）
     await clog(c, r.id, '凑批：进批量 #' + id + '（' + pick.length + ' 部一起传，' + why + '）');
     c.pending.push(r);
   }
   await flush(c);                                    // 先记下成员，再开作业（开了作业没记下来，下一轮同一个 key 再开也不会开出两个）
-  const b = batchOf({ id, stage: 'copy', items: '[]', data: JSON.stringify({ why, xf }), created: t, updated: t, ended: 0 });
+  const b = batchOf({ id, stage: 'copy', items: '[]', data: JSON.stringify({ why, xf, ...(dst ? { dst } : {}) }), created: t, updated: t, ended: 0 });
   c.memo.runs.push(b); c.memo.copying.add(id);
   if (!c.memo.batch){ c.memo.batch = b; c.slots.batch = id; }
   c.memo.gated = 1;
@@ -3060,7 +3141,7 @@ async function tickRun(env, cfg, t){
   const p = c.memo.plan;
   if (p) out.gate = { need: p.need, full: p.full, ...(p.by ? { by: p.by } : {}), why: p.why };
   await kvPut(env, 'tick:last', { at: t, done: out.done, due: out.due, fetches: c.n, over: out.over, ms: out.ms, batch: out.batch,
-                                  ...(out.gate ? { gate: out.gate } : {}) }).catch(() => {});
+                                  ...(out.gate ? { gate: out.gate } : {}), ...(c.memo.dstFull ? { dstFull: c.memo.dstFull } : {}) }).catch(() => {});
   return out;
 }
 
@@ -3653,13 +3734,21 @@ async function adminState(env){
     return { id: b.id, items: b.items.length, job: b.d.job || 0, xf: xfOf(cx, b), inflight: holdsVps(b) ? inflight(cx, b, t3) : 0,
              pct: Math.round(shown.pct * 100), bytes: shown.bytes, total: shown.total, speed: running ? live.speed || 0 : 0,
              eta: running ? live.eta ?? null : null, files: Number(live.files) || b.d.files || 0, done: Number(live.done) || 0,
-             fresh: liveFresh(b, t3) ? 1 : 0, started: b.d.started || 0, wait: b.d.wait || '' };
+             fresh: liveFresh(b, t3) ? 1 : 0, started: b.d.started || 0, wait: b.d.wait || '', dst: b.d.dst || '' };
   });
   slots.budget = { B: budgetOf(cfg), used: (slots.vpsCost || 0) + batches.reduce((a, x) => a + x.inflight, 0) };
   slots.budget.free = Math.max(0, slots.budget.B - slots.budget.used);
   /* 2.8：片库认不认剧集区（st:sub）一起算进去：面板上写清楚剧集放哪儿、为什么 */
   const caps = capsOf(cfg, tfCapsV, stSubV);
-  return { ver: VER, now: now(), health, slots, tick: tickLast, queued: queued.length, gate, batch, batches, caps,
+  /* 3.2：各 Dropbox 目标剩多少（tf:space）、已经分到它还在传的；spaceFull = 上一轮因为都装不下没开批（控制台看这个） */
+  let space = [];
+  if (caps.dst && caps.dsts.length > 1){
+    const sp = await kvGet(env, 'tf:space').catch(() => null), asg = await assignedOf(env, caps.dsts[0]).catch(() => ({}));
+    space = caps.dsts.map(rm => { const x = ((sp && sp.list) || []).find(y => y.remote === rm) || {};
+      return { remote: rm, ok: x.ok === undefined ? null : x.ok, free: x.free ?? null, total: x.total ?? null, assigned: asg[rm] || 0 }; });
+  }
+  const spaceFull = tickLast && tickLast.dstFull && now() - (Number(tickLast.at) || 0) < LIMIT.gateFresh ? tickLast.dstFull : '';
+  return { ver: VER, now: now(), health, slots, tick: tickLast, queued: queued.length, gate, batch, batches, caps, space, spaceFull,
     cfg: { pkUser: mask(cfg.pkUser), pkSet: !!(cfg.pkUser && cfg.pkPass), tpl: cfg.tpl, lang: cfg.lang, grp: cfg.grp,
            userCap: cfg.userCap, globalCap: cfg.globalCap, paused: !!cfg.paused, pkToken: tok ? { exp: tok.exp } : null,
            pkSlots: cfg.pkSlots, vpsSlots: cfg.vpsSlots, autoReady: cfg.autoReady !== false, tagNames: cfg.tagNames !== false,
@@ -3794,7 +3883,8 @@ async function adminLinks(env){
     out.transfer = { ok: 1, rclone: p.version || '', core: p.core || '', caps, tv: p.tv || '' };
     /* 顺手记下它会什么（2.6：sub / batch），定时任务就不用再问 */
     const old = await kvGet(env, 'tf:caps').catch(() => null);
-    await kvPut(env, 'tf:caps', { caps, tv: String(p.tv || ''), core: String(p.core || ''), at: now(), nofilter: (old && old.nofilter) || 0 }).catch(() => {});
+    await kvPut(env, 'tf:caps', { caps, tv: String(p.tv || ''), core: String(p.core || ''), at: now(), nofilter: (old && old.nofilter) || 0,
+                                  dsts: Array.isArray(p.dsts) ? p.dsts.map(String).slice(0, 20) : [] }).catch(() => {});
   } catch (e){ out.transfer = { ok: 0, err: e.message }; }
   /* tvSub = 片库说它读的剧集区（2.8；没有 = 口令不对、没问成），want = 这边配的：两个一样剧集才放 /auto/<want> */
   try {

@@ -195,7 +195,8 @@ globalThis.fetch = async (url, init = {}) => {
     const keyOf = (x) => (x.sub ? x.sub + '/' : '') + x.item;
     const batchBusy = () => Object.values(W.batchRun).some(id => W.job[id] && W.job[id].finished === false);
     switch (op){
-      case 'ping': return J({ ok: 1, version: 'v1.68', core: 'test', ...(W.caps ? { caps: W.caps, tv: W.tvName } : {}) });
+      case 'ping': return J({ ok: 1, version: 'v1.68', core: 'test', ...(W.caps ? { caps: W.caps, tv: W.tvName } : {}), ...(W.dsts ? { dsts: W.dsts } : {}) });
+      case 'about': W.abouts = (W.abouts || 0) + 1; return J({ dropboxes: W.space || [] });
       case 'organize': {
         /* 911：一次最多删 40 个，没删完的回 left */
         const left = W.orgLeft.length ? W.orgLeft.shift() : null;
@@ -3224,7 +3225,7 @@ env.DB.prepare = prepSt;
   };
   const [, vj] = await call('GET', '/version');
   /* 2.9 改了：VER 是 tj 2.9；3.0 又改成 tj 3.0（下面几条都按 vj.ver 比，部署前的 tj 2.8 缓存照旧不用） */
-  ok(vj && vj.ver === 'tj 3.1.3', 'VER 是 tj 3.1.3', vj);
+  ok(vj && vj.ver === 'tj 3.2', 'VER 是 tj 3.2', vj);
 
   /* 部署之前（tj 2.8）这一个小时里缓存下的：目录页一格一份（宽的、还新鲜）、默认参数拼好的回包。key 和 2.8 算出来的一模一样。
      影片库已经是认 ystrict 的（strict = true）= README 写的顺序：先影片库 v7.3、再 tj 2.8.1 */
@@ -4105,6 +4106,110 @@ env.DB.prepare = prepSt;
   ok(cp && cp[1].from === 'pikpak' && cp[1].sizeOnly === 1 && row(P.mem[0]).d.vtries === 1,
      '3.1：批量作业报 404（failed to open source object）→ 第一次补传就从 PikPak 原生接口拿（不再先走一遍 WebDAV）', { cp: cp && cp[1], d: row(P.mem[0]).d });
   reset26(); W.caps = ['sub', 'batch']; W.copyJobs = []; W.vbad = new Map();
+  await call('POST', '/admin/api/cfg', { admin: true, body: { batchMin: 16, batchWait: 30 } });
+}
+
+/* ══ 3.2 多个 Dropbox 目标：开批挑剩得最多、装得下的；都满了不开；已经有 dst 的永远不换；老的、传输不认 dst 时什么都不带 ══ */
+{
+  let seq = 0;
+  const G = 1073741824;
+  const ins = (stage, data, extra = {}) => {
+    const t = Date.now(), tmdb = 7400 + (seq++);
+    return Number(env.DB.db.prepare(`INSERT INTO tj_req (src, tmdb, season, title, users, stage, note, data, created, updated, since, next, bid, bat)
+      VALUES ('movie', ?, 0, 'x', '["alice"]', ?, '', ?, ?, ?, ?, ?, ?, ?)`)
+      .run(tmdb, stage, JSON.stringify(data), t, t, extra.since ?? t - 60000, extra.next ?? t + 3600e3, extra.bid ?? 0, extra.bat ?? 0).lastInsertRowid);
+  };
+  const row = (id) => { const x = env.DB.db.prepare('SELECT stage, bat, note, data FROM tj_req WHERE id = ?').get(id); return { ...x, d: JSON.parse(x.data) }; };
+  const readyN = (n, p, bytes = 10 * G) => Array.from({ length: n }, (_, i) => ins('ready', { item: p + i + '.mkv', kind: 'file', tag: '', bytes }));
+  const sp = (a, b) => [{ remote: 'dropbox:', ok: true, total: 2000 * G, used: 0, free: a * G }, { remote: 'dropbox2:', ok: true, total: 2000 * G, used: 0, free: b * G }];
+  const setup = async (caps = ['sub', 'batch', 'dst'], space = sp(100, 500)) => {
+    reset26(); W.caps = caps; W.dsts = ['dropbox:', 'dropbox2:']; W.space = space; W.copyJobs = []; W.abouts = 0; W.hook = null;
+    env.DB.db.exec("DELETE FROM tj_kv WHERE k = 'tf:space'");
+    await call('POST', '/admin/api/cfg', { admin: true, body: { batch: true, batchMin: 2, batchMax: 16, batchWait: 600, vpsSlots: 2, xfers: 16, tagNames: true, autoReady: true } });
+    await call('POST', '/admin/api/links', { admin: true, body: {} });
+  };
+  const calls = (op) => W.tf.filter(([o]) => o === op).map(([, b]) => b);
+
+  /* 两个目标：挑剩得多的那个（dropbox2 剩 500 GB），整批和成员都记下 */
+  await setup();
+  const a = readyN(2, 'Two');
+  W.batchJobs = [5301]; W.job[5301] = { finished: false, success: false, bytes: 1, total: 20 * G };
+  await tick();
+  const [, st] = await call('GET', '/admin/api/state', { admin: true });
+  ok(W.batchCalls.length === 1 && W.batchCalls[0].dst === 'dropbox2:' && a.every(id => row(id).d.dst === 'dropbox2:') &&
+     st.batches[0].dst === 'dropbox2:' && st.space.length === 2 && st.space[1].remote === 'dropbox2:' && st.space[1].free === 500 * G && st.space[1].assigned === 20 * G && W.abouts === 1,
+     '3.2：两个 Dropbox，开批挑剩得多的（dropbox2:），整批和成员都记下 dst；state 给 batches[].dst、space', { calls: W.batchCalls.map(x => x.dst), space: st.space });
+
+  /* 一个快满：dropbox2 只剩 30 GB（装 2 × 10 GB 要 2 × 10 × 1.1 + 20 = 42 GB）→ 跳过它，挑 dropbox */
+  await setup(undefined, sp(100, 30));
+  readyN(2, 'Near');
+  W.batchJobs = [5311]; W.job[5311] = { finished: false, success: false, bytes: 1, total: 20 * G };
+  await tick();
+  ok(W.batchCalls.length === 1 && W.batchCalls[0].dst === 'dropbox:', '3.2：剩得多的那个装不下（30 GB < 42 GB）→ 跳过它，挑另一个', W.batchCalls.map(x => x.dst));
+
+  /* 都满了：不开批，等着的留着；state.spaceFull 写清楚 */
+  await setup(undefined, sp(30, 35));
+  const f = readyN(2, 'Full');
+  await tick();
+  const [, sf] = await call('GET', '/admin/api/state', { admin: true });
+  ok(W.batchCalls.length === 0 && f.every(id => row(id).stage === 'ready') && /Dropbox 都满了（dropbox: 剩 30\.00 GB，dropbox2: 剩 35\.00 GB）/.test(sf.spaceFull),
+     '3.2：一个都装不下 → 不开批，state.spaceFull 写着各剩多少', { calls: W.batchCalls.length, spaceFull: sf.spaceFull });
+
+  /* 补传沿用原来的 dst（哪怕另一个剩得更多）；核对也带它；老请求（没有 dst）核对不带 */
+  await setup();
+  const re = ins('copy', { item: 'Again.mkv', kind: 'file', tag: '', vtries: 1, dst: 'dropbox:', bytes: 10 * G }, { next: 0 });
+  const old = ins('verify', { item: 'Old.mkv', kind: 'file', tag: '' }, { next: 0 });
+  const vr = ins('verify', { item: 'Mine.mkv', kind: 'file', tag: '', dst: 'dropbox2:' }, { next: 0 });
+  W.copyJobs = [5321]; W.job[5321] = { finished: false, success: false, bytes: 1, total: 9 };
+  const tf0 = W.tf.length;
+  await tick();
+  const cp = W.tf.slice(tf0).filter(([o]) => o === 'copy').map(([, b]) => b);
+  const vf = W.tf.slice(tf0).filter(([o]) => o === 'verify').map(([, b]) => b);
+  ok(cp.length === 1 && cp[0].dst === 'dropbox:' && row(re).d.dst === 'dropbox:', '3.2：补传沿用原来的 dst（不换成剩得多的）', cp);
+  ok(vf.find(b => b.item === 'Old.mkv') && !('dst' in vf.find(b => b.item === 'Old.mkv')) && vf.find(b => b.item === 'Mine.mkv').dst === 'dropbox2:',
+     '3.2：核对带各自的 dst；3.2 以前的（没有 dst）不带', vf);
+
+  /* 3.2 以前的补传（没有 dst，已经传到主目标一部分）：照旧不带 dst，不挑新的 */
+  const oldRe = ins('copy', { item: 'OldRe.mkv', kind: 'file', tag: '', vtries: 1, bytes: 10 * G }, { next: 0 });
+  W.copyJobs = [5323]; W.job[5323] = { finished: false, success: false, bytes: 1, total: 9 };
+  await tick();
+  ok(!row(oldRe).d.dst && calls('copy').some(b => b.item === 'OldRe.mkv' && !('dst' in b)), '3.2：3.2 以前的补传没有 dst → 照旧不带（不挑新的）', row(oldRe).d);
+  /* 单个传输第一次传：按自己的大小挑一个、记下（先把占着 VPS 位子的两条结束掉） */
+  env.DB.db.exec("UPDATE tj_req SET stage = 'done', next = 0 WHERE stage = 'copy'");
+  const s1 = ins('copy', { item: 'Solo.mkv', kind: 'file', tag: '', vtries: 0, bytes: 10 * G }, { next: 0 });
+  W.copyJobs = [5322]; W.job[5322] = { finished: false, success: false, bytes: 1, total: 9 };
+  await tick();
+  ok(row(s1).d.dst === 'dropbox2:' && calls('copy').some(b => b.item === 'Solo.mkv' && b.dst === 'dropbox2:'), '3.2：单个传输第一次传之前按自己的大小挑一个目标', row(s1).d);
+
+  /* 发行检查一次问一批：按 dst 分组问 */
+  await setup();
+  await call('POST', '/admin/api/cfg', { admin: true, body: { autoReady: false } });
+  const rel = [ins('release', { item: 'R1.mkv', kind: 'file', tag: '', dst: 'dropbox2:' }, { next: 0 }), ins('release', { item: 'R2.mkv', kind: 'file', tag: '', dst: 'dropbox2:' }, { next: 0 }),
+               ins('release', { item: 'R3.mkv', kind: 'file', tag: '' }, { next: 0 }), ins('release', { item: 'R4.mkv', kind: 'file', tag: '' }, { next: 0 })];
+  W.exists.add('R1.mkv'); W.exists.add('R2.mkv'); W.exists.add('R3.mkv'); W.exists.add('R4.mkv');
+  const tfE = W.tf.length;
+  await tick();
+  const ex = W.tf.slice(tfE).filter(([o]) => o === 'exists').map(([, b]) => b);
+  ok(ex.length === 2 && ex.some(b => b.dst === 'dropbox2:' && b.items.join() === 'R1.mkv,R2.mkv') && ex.some(b => !('dst' in b) && b.items.join() === 'R3.mkv,R4.mkv') &&
+     rel.every(id => row(id).stage === 'release'), '3.2：发行检查按 dst 分组问（老的不带 dst）', ex);
+  await call('POST', '/admin/api/cfg', { admin: true, body: { autoReady: true } });
+
+  /* 传输不认 dst（老版本）：什么都不带，不问剩多少 */
+  await setup(['sub', 'batch']);
+  readyN(2, 'Old');
+  W.batchJobs = [5331]; W.job[5331] = { finished: false, success: false, bytes: 1, total: 20 * G };
+  await tick();
+  const [, so] = await call('GET', '/admin/api/state', { admin: true });
+  ok(W.batchCalls.length === 1 && !('dst' in W.batchCalls[0]) && W.abouts === 0 && so.space.length === 0 && so.batches[0].dst === '',
+     '3.2：传输不认 dst → 什么都不带、不问剩多少（和 3.1 一样）', { call: W.batchCalls[0], abouts: W.abouts });
+  /* 只配了一个目标：也一样 */
+  await setup(['sub', 'batch', 'dst']); W.dsts = ['dropbox:']; await call('POST', '/admin/api/links', { admin: true, body: {} });
+  readyN(2, 'One');
+  W.batchJobs = [5341]; W.job[5341] = { finished: false, success: false, bytes: 1, total: 20 * G };
+  await tick();
+  ok(W.batchCalls.length === 1 && !('dst' in W.batchCalls[0]) && W.abouts === 0, '3.2：只配了一个目标 → 和以前一样', W.batchCalls[0]);
+  reset26(); W.caps = ['sub', 'batch']; W.dsts = null; W.space = null; W.copyJobs = [];
+  await call('POST', '/admin/api/links', { admin: true, body: {} });
   await call('POST', '/admin/api/cfg', { admin: true, body: { batchMin: 16, batchWait: 30 } });
 }
 
