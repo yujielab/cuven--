@@ -2331,6 +2331,12 @@
 //      统计组、retry 接上、linkTuned 照旧套在 dst 上；不给 = 主目标，和 914 一样
 //    · about 多回 dropboxes [{ remote, ok, total, used, free, trashed, error? }]（各问各的、同时发）；dropbox 还是主目标
 //    · ping 的 caps 多 'dst'，多回 dsts（主目标在第一个）
+//  916 锁住 dropbox2（用户：「不允许输入 dropbox2，锁一下」）：它是分类账号（ac 共享文件夹、ram / ram2 只长在它那边）
+//    · 面板（/api/rc）不能新建同名的、覆盖、删除它；/api/link 也一样（pikpak-auth 的重建）
+//    · 传输设置里 webdav / pikpak / dropbox / 更多 Dropbox 都不能填它（400）；变量 RC_DROPBOX_MORE 里写了也不认
+//    · 面板的 remote 列表里它那一行是 🔒（没有删除钮）；「添加 Remote」三张表单名字填它直接拦下
+//    · 添加 Dropbox 名字不填：取下一个没用过的 dropboxN（以前不填 = dropbox，已经有时等于拿新账号把传输在用的那个盖掉）；
+//      填了已经有的名字也拦下（要重新授权先删再建）
 //  注意: Worker 出站仅支持 HTTP 端口 80/8080/8880/2052/2082/2086/2095
 //        因此 VPS 面板服务默认跑在 8080
 // ============================================================
@@ -2368,11 +2374,19 @@ const RC_WHITELIST = new Set([
 ]);
 
 // 放进白名单还不够的那几个：接口名对了，参数也得对
+/* [916] 锁住的 remote：dropbox2 是分类账号（ac 共享文件夹、ram / ram2 只长在它那边）。
+   面板和 /api/link 都不能新建同名的、覆盖、删除它；传输设置也不能拿它当传输用的远端（会写进分类账号）。
+   大小写不分、带不带冒号都认 */
+const TF_LOCKED = ['dropbox2'];
+const tfLocked = (n) => TF_LOCKED.includes(String(n == null ? '' : n).trim().replace(/:$/, '').toLowerCase());
+const TF_LOCK_MSG = 'dropbox2 是分类账号，锁定了 🔒：不能新建、覆盖或删除，也不能当传输用的远端（新的 Dropbox 换个名字，比如 dropbox3）';
 const RC_ARG_GUARD = {
   // 比对前先认类型：['addurl'] 这种数组 String() 出来也是 'addurl'，
   // 用宽松比较等于给自己留了一道缝
   'backend/command': pl => (pl && typeof pl.command === 'string' && pl.command === 'addurl'
-    ? '' : 'backend/command 只允许 addurl')
+    ? '' : 'backend/command 只允许 addurl'),
+  'config/create': pl => (pl && tfLocked(pl.name) ? TF_LOCK_MSG : ''),
+  'config/delete': pl => (pl && tfLocked(pl.name) ? TF_LOCK_MSG : '')
 };
 
 // 挡掉把 Worker 当跳板打内网 / 云元数据的情况（SSRF 防护）
@@ -2396,7 +2410,7 @@ function isBlockedHost(host) {
 /* 版本标识单一来源。核心名与编号分开存，是因为编号每次都动、名字不动；
    拼好的 VER 同时供 /version、关于卡、window.Cuven 三处消费，不会走散。 */
 const CORE  = 'Cuven Bangkok';
-const BUILD = '915 / (S)';
+const BUILD = '916 / (S)';
 const VER   = CORE + ' ' + BUILD;
 
 export default {
@@ -3294,6 +3308,10 @@ const HTML = `
   .trash:active{transform:scale(.94);transition-duration:.16s,.16s,.16s,.08s}
   .trash.armed{background:var(--red-f);border-color:var(--red-l);color:var(--red)}
   .trash svg{width:14px;height:14px}
+  /* [916] 锁住的 remote（dropbox2，分类账号）：删除钮的位置换成一把锁，同尺寸、不可点 */
+  .rlock{width:36px;height:36px;border-radius:var(--r-in);display:grid;place-items:center;justify-self:end;flex:none;
+    color:oklch(0.62 0.012 286.1);background:oklch(0.965 0.003 286.1)}
+  .rlock svg{width:14px;height:14px}
 
   /* ── 锚定弹层（fixed 定位，不能收在 .ws 里） ── */
   /* 弹层是 materialize 到场的（blur 和 scale 一起收束），不是干巴巴的透明度淡入；
@@ -5103,7 +5121,7 @@ const HTML = `
 
           <div class="dgrp collapsed" id="addDropbox" inert data-f data-fh>
             <div class="fld"><span class="lb">名称 <button type="button" class="io" data-pop data-tip="dname" aria-label="说明" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="9"/><path d="M12 11v5.4" stroke-linecap="round"/><circle cx="12" cy="7.9" r=".95" fill="currentColor" stroke="none"/></svg></button></span>
-              <input class="inp mono" type="text" id="dName" placeholder="dropbox" spellcheck="false"></div>
+              <input class="inp mono" type="text" id="dName" placeholder="不填自动取名" spellcheck="false"></div>
             <div class="fld"><span class="lb">App Key / Secret</span>
               <div class="pair"><input class="inp mono" type="text" id="dCid" placeholder="App Key" spellcheck="false"><input class="inp mono" type="text" id="dCsec" placeholder="App Secret" spellcheck="false"></div></div>
             <div class="fld"><span class="lb">授权码</span>
@@ -5814,7 +5832,7 @@ const HTML = `
     addremote: '<b>WebDAV</b> 适用于任何支持 WebDAV 的服务：Nextcloud、坚果云、Alist、群晖等，用户名密码可以留空（匿名访问）。<br><br><b>Dropbox</b> 官方 API 要求自建 App —— 用你自己的 App Key / Secret 换 token，配额和限速就算在你自己的 App 上，比共用的公共 client_id 稳得多。',
     wname: 'remote 的名字，之后在源 / 目标里用 <code>名字:</code> 引用。只用字母、数字和下划线。',
     wurl: 'WebDAV 的根地址，要带 <code>http(s)://</code> 和端口。层级填错会出现「能连上但看不到文件」——多数服务的根路径长得像 <code>/dav</code> 或 <code>/remote.php/dav/files/用户名</code>。',
-    dname: 'remote 的名字，之后在源 / 目标里用 <code>名字:</code> 引用。',
+    dname: 'remote 的名字，之后在源 / 目标里用 <code>名字:</code> 引用。<br><br>不填就自动取一个没用过的（<code>dropbox</code>，有了就 <code>dropbox3</code>、<code>dropbox4</code>…）；已经有的名字不能再建（要重新授权先删掉）。<br><br>🔒 <code>dropbox2</code> 是分类账号，锁定了：不能用这个名字。',
     organize: '扫描父目录下<b>一层</b>子文件夹，对名称中带 <code>[全8集]</code> 之类总集数信息的目录逐一核对文件是否齐全，再把「范围」中点亮的类别移到回收目录或直接删除。<br><br>流程分三步：位置 → 完整性 → 处理。同一时刻只有一个主按钮可用，它即是当前步骤的操作。<br><br>与「文件夹重命名」是彼此独立的两节：各自选择 remote、各自扫描、各自记录进度，先做哪一个都可以，也可以只做其中一个。',
     rename: '发布组的目录名里混着站点广告、字幕语种和编码规格，刮削器无法从中识别片名，整个目录只能显示为原始字符串。<br><br>这里把它整理成刮削器能识别的形式：<b>移除括号内的广告与规格 → 提取年份、季、集 → 在第一个技术标签处截断 → 分离中英文标题</b>，再按所选模板重新组合。<br><br>全部在本地完成，<b>不联网、不查询 TMDB</b>，同一个名称始终得到相同结果，因此每一条都可以在执行前逐一核对。<br><br>流程分两步：位置 → 命名。扫描完成后即可预览与执行，<b>不需要先做完整性检查</b>。<br><br>重命名在同一个 remote 内由服务端完成，<b>不重新传输任何数据</b>；若目标名称已存在，内容将被合并。',
     rntpl: '<b>标题 (年份)</b> 是 Emby 与 Jellyfin 的标准剧集目录格式，整季文件直接放在其中也能正确归季，日常推荐使用。<br><br><b>标题 (年份) S01</b> 适合同一剧集的多季目录平铺存放，依靠名称区分。<br><br><b>标题 (年份)/Season 01</b> 会创建剧名与季两级目录，中间目录由 rclone 自动创建。<br><br><b>标题.年份</b> 适用于仅支持点号分隔的旧版刮削器。<br><br><b>发布名</b>不面向刮削器，用于整理发布格式的名称：移除广告、中文别名、平台、片源、音轨与编码，仅保留标题、季、分辨率与动态范围，并将中文标签规范化为 <code>[Full-4]</code> 与 <code>[CN-HK-EN]</code>，末尾替换为你的署名。这两个标签可被再次识别，因此重命名后仍可用于完整性核对。',
@@ -8920,6 +8938,20 @@ const HTML = `
 
   /* ---------- Remote ---------- */
   let remotes = [];
+  /* [916] 锁住的 remote：dropbox2 是分类账号（ac 共享文件夹、ram / ram2 只在它那边）。
+     这里不能新建同名的、覆盖、删除；服务器（/api/rc）也挡着，这里只是提前说清楚 */
+  const LOCKED = ['dropbox2'];
+  const isLocked = n => LOCKED.indexOf(String(n || '').trim().replace(/:$/, '').toLowerCase()) >= 0;
+  const LOCK_MSG = '🔒 dropbox2 是分类账号，锁定了：不能新建、覆盖或删除。新的 Dropbox 换个名字，比如 dropbox3';
+  const LOCK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" ' +
+    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="10.5" width="14" height="10" rx="2.4"/>' +
+    '<path d="M8.5 10.5V7.8a3.5 3.5 0 0 1 7 0v2.7"/></svg>';
+  /* [916] 添加 Dropbox 名字不填：取下一个没用过的（dropbox 没有就用 dropbox；跳过锁住的 dropbox2） */
+  const nextDbx = () => {
+    if (remotes.indexOf('dropbox') < 0) return 'dropbox';
+    for (let i = 3; i < 100; i++) if (remotes.indexOf('dropbox' + i) < 0) return 'dropbox' + i;
+    return '';
+  };
   const TRASH = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" ' +
     'stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 6.6h15M9.5 6.6V4.8h5v1.8"/>' +
     '<path d="M6.6 6.6 7.5 20a1.4 1.4 0 0 0 1.4 1.3h6.2A1.4 1.4 0 0 0 16.5 20l.9-13.4"/></svg>';
@@ -8937,13 +8969,16 @@ const HTML = `
         '<div class="vrow" data-f data-fh>' +
           '<span class="vname">' + esc(r) + ':</span>' +
           '<span class="vc vtype" data-t="' + esc(r) + '"></span>' +
-          '<button class="trash" type="button" aria-label="删除 ' + esc(r) + '">' + TRASH + '</button>' +
+          (isLocked(r)
+            ? '<span class="rlock" role="img" aria-label="' + esc(r) + ' 已锁定：分类账号，不能删除" title="分类账号，锁定了">' + LOCK + '</span>'
+            : '<button class="trash" type="button" aria-label="删除 ' + esc(r) + '">' + TRASH + '</button>') +
         '</div>' +
+        (isLocked(r) ? '' :
         '<div class="confirm collapsed" inert data-f data-fh><div class="confirm-in">' +
           '<span>删除 remote，云端文件不受影响。</span><span class="sp"></span>' +
           '<button class="ghostbtn" type="button" data-a="no">取消</button>' +
           '<button class="delsm" type="button" data-a="yes" data-r="' + esc(r) + '">确认删除</button>' +
-        '</div></div>' +
+        '</div></div>') +
       '</div>').join('');
 
     /* Type 列不再写字，改挂标签。只有认识的两种有标签 —— rclone 的类型是
@@ -9011,6 +9046,7 @@ const HTML = `
     const name = $('wName').value.trim(), url = $('wUrl').value.trim();
     if (!connected) { showMsg($('wMsg'), 'bad', '先在「诊断」页检测连接'); return; }
     if (!name || !url) { showMsg($('wMsg'), 'bad', '名称和地址必填'); return; }
+    if (isLocked(name)) { showMsg($('wMsg'), 'bad', LOCK_MSG); return; }
     $('wAdd').disabled = true;
     try {
       await api('config/create', { name: name, type: 'webdav',
@@ -9027,6 +9063,7 @@ const HTML = `
     const user = $('pUser').value.trim(), pass = $('pPass').value;
     if (!connected) { showMsg($('pMsg'), 'bad', '先在「诊断」页检测连接'); return; }
     if (!user || !pass) { showMsg($('pMsg'), 'bad', '账号和密码都必填'); return; }
+    if (isLocked(name)) { showMsg($('pMsg'), 'bad', LOCK_MSG); return; }
     $('pAdd').disabled = true; blab($('pAdd'), '登录中…');
     try {
       await api('config/create', { name: name, type: 'pikpak',
@@ -9044,9 +9081,12 @@ const HTML = `
       + encodeURIComponent(cid) + '&response_type=code&token_access_type=offline';
   };
   $('dAdd').onclick = async () => {
-    const name = $('dName').value.trim() || 'dropbox';
+    const typed = $('dName').value.trim(), name = typed || nextDbx();
     const cid = $('dCid').value.trim(), csec = $('dCsec').value.trim(), code = $('dCode').value.trim();
     if (!connected) { showMsg($('dMsg'), 'bad', '先在「诊断」页检测连接'); return; }
+    if (isLocked(name)) { showMsg($('dMsg'), 'bad', LOCK_MSG); return; }
+    /* [916] 已经有的名字不覆盖：以前同名直接盖掉（不填名字 = dropbox，就是传输在用的那个） */
+    if (!name || remotes.indexOf(name) >= 0) { showMsg($('dMsg'), 'bad', '「' + name + '」已经有了：新账号换个名字（比如 ' + nextDbx() + '）。要给它重新授权，先在上面的列表里删掉再建'); return; }
     if (!cid || !csec || !code) { showMsg($('dMsg'), 'bad', 'App Key / Secret / 授权码都必填'); return; }
     $('dAdd').disabled = true; blab($('dAdd'), '换取中…');
     try {
@@ -9058,7 +9098,7 @@ const HTML = `
       await api('config/create', { name: name, type: 'dropbox',
         parameters: { client_id: cid, client_secret: csec, token: d.token },
         opt: { nonInteractive: true } });
-      showMsg($('dMsg'), 'good', '创建成功，可以去传输页使用了');
+      showMsg($('dMsg'), 'good', '创建成功（' + name + ':），可以去传输页使用了');
       $('dCode').value = ''; loadRemotes();
     } catch (e) { showMsg($('dMsg'), 'bad', '失败：' + e.message + '（授权码只能用一次，失败请重新拿码）'); }
     $('dAdd').disabled = false; blab($('dAdd'), '现在创建');   // 复位文案要跟 HTML 里的初值一致
@@ -13759,7 +13799,7 @@ const linkCfg = env => {
     pikpak: String(pick('pikpak', 'pikpak:')),
     dropbox: String(pick('dropbox', 'dropbox:')),
     /* [915] 更多 Dropbox 目标（主目标还是 dropbox）：/api/link/* 带 dst 时可以写进这些里面的一个 */
-    dropboxes: tfRemotes(pick('more', '')),
+    dropboxes: tfRemotes(pick('more', '')).filter(x => !tfLocked(x)),   // [916] dropbox2 锁着：变量里写了也不认
     auto: String(pick('auto', 'auto')).replace(/^\/+|\/+$/g, ''),
     /* [910] 剧集区：auto 下面固定的一层名字（PikPak、Dropbox 两边一样），不收路径 */
     tv: linkName(pick('tv', '')) || 'ram2'
@@ -13797,13 +13837,17 @@ function tfCfgClean(set, cur) {
     else if (k === 'alt') { if (!v || host(v)) out.alt = v; else bad.push('备用入口只能是域名或公网 IP（不要就留空）'); }
     else if (k === 'port') { const n = parseInt(v, 10); if (ALLOWED_PORTS.has(n)) out.port = String(n); else bad.push('端口必须是 80 / 8080 / 8880 / 2052 / 2082 / 2086 / 2095 之一（Cloudflare Worker 出站限制）'); }
     else if (k === 'user') { if (v && v.length <= 64 && !v.includes(':')) out.user = v; else bad.push('用户名 1–64 个字符，不能有冒号'); }
-    else if (k === 'webdav' || k === 'pikpak' || k === 'dropbox') { if (remote(v)) out[k] = v; else bad.push(k + ' 远端要写成「名字:」，比如 ' + k + ':'); }
+    else if (k === 'webdav' || k === 'pikpak' || k === 'dropbox') {
+      if (tfLocked(v)) bad.push(TF_LOCK_MSG);                       // [916]
+      else if (remote(v)) out[k] = v; else bad.push(k + ' 远端要写成「名字:」，比如 ' + k + ':');
+    }
     else if (k === 'auto') { if (v && v.length <= 80 && !/(^|\/)\.\.(\/|$)|[:\\]/.test(v)) out.auto = v.replace(/^\/+|\/+$/g, ''); else bad.push('落点文件夹不对（不能有 .. 和冒号）'); }
     else if (k === 'tv') { const n = linkName(v); if (n) out.tv = n; else bad.push('剧集区只能是一层名字（不能有斜杠、..）'); }
     else if (k === 'more') {
       const a = Array.isArray(raw) ? raw.map(x => String(x || '').trim()).filter(Boolean) : v.split(/[,，\s]+/).filter(Boolean);
       const wrong = a.filter(x => !/^[A-Za-z0-9_\-]{1,40}:$/.test(x));
-      if (wrong.length) bad.push('更多 Dropbox 目标要写成「名字:」，比如 dropbox2:（不对的：' + wrong.slice(0, 5).join('、') + '）');
+      if (a.some(tfLocked)) bad.push(TF_LOCK_MSG);                   // [916]
+      else if (wrong.length) bad.push('更多 Dropbox 目标要写成「名字:」，比如 dropbox3:（不对的：' + wrong.slice(0, 5).join('、') + '）');
       else if (a.length > 8) bad.push('更多 Dropbox 目标最多 8 个');
       else out.more = tfRemotes(a).join(',');
     }
@@ -13969,6 +14013,7 @@ const LINK_TRANSIENT = /\b(timeout|timed out|deadline exceeded|connection (reset
 async function linkRc(env, path, payload, ms, again) {
   const c = linkCfg(env);
   if (!LINK_RC.has(path)) return { ok: false, status: 400, error: '不允许的接口: ' + path };
+  if (/^config\/(create|delete|update|password)$/.test(path) && tfLocked((payload || {}).name)) return { ok: false, status: 400, error: TF_LOCK_MSG };
   if (!/^[a-zA-Z0-9.\-]{1,253}$/.test(c.host) || isBlockedHost(c.host)) return { ok: false, status: 500, error: 'VPS_HOST 不对' };
   if (!ALLOWED_PORTS.has(c.port)) return { ok: false, status: 500, error: 'VPS_PORT 必须是 80/8080/8880/2052/2082/2086/2095 之一' };
   if (!c.pass) return { ok: false, status: 500, error: '还没配 VPS_PASS（rclone rcd 的密码）' };
