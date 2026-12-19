@@ -1446,7 +1446,9 @@ async function spaceFull(c, r, at){
   const wait = (why) => { r.d.spaceWait = at; r.d.wait = 'space'; r.note = why; r.next = now() + 10 * MIN; c.memo.dstFull = c.memo.dstFull || why; };
   if (g && g.landed === at){ wait(at + ' 满了：同一部剧的其他季在它上面（还没合并），等它腾出空间接着传（不分开放）'); return true; }
   const need = g ? g.pinned + g.loose : estBytes(r);
-  for (const rm of sm.dsts){
+  /* 同一部剧有季落在别的备用里（还没合并）：只能换到那一个（不分到第三个去）；不然按顺序（主的优先） */
+  const cand = g && g.landed ? [g.landed] : sm.dsts;
+  for (const rm of cand){
     if (rm === at || roomOn(sm, rm, key) < need * 1.1) continue;
     commitPlace(sm, key, { dst: rm, from: at });
     await switchTo(c, r, rm, at + ' 满了，整部剧换到 ' + rm);
