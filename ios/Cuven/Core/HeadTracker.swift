@@ -136,6 +136,12 @@ final class HeadTracker {
     @ObservationIgnored private var worldT: Double = 0
     @ObservationIgnored private var jumps = 0
     @ObservationIgnored private var lastSampleT: Double = 0
+    /// 找回脸（或者认定头真的到了别处）以后的过渡：从哪儿起、什么时候起、走多久（最小加加速度曲线，见 regainStart）
+    @ObservationIgnored private var regain: (from: CGPoint, fromZ: CGFloat, start: Double, dur: Double)?
+    /// 看不到脸时远近往正中（1）回的速度（弹簧的状态）
+    @ObservationIgnored private var distanceV: CGFloat = 0
+    /// 看不到脸的那一段里，上一帧的时刻（回正中的弹簧按真实的帧间隔走）
+    @ObservationIgnored private var lostStepT: Double = 0
     /// 眼睛离摄像头（毫米，滤过的）
     @ObservationIgnored private var distanceMM: Double?
     @ObservationIgnored private var users = 0
@@ -200,6 +206,19 @@ final class HeadTracker {
     private static let jumpLimit = 0.3
     /// ARKit 开了这么久一直认不到脸就换 Vision
     private static let arkitGiveUp = 5.0
+
+    // 失去追踪 / 恢复（用户要求 2026-12-19「失去追踪又恢复时自动处理，带自然阻尼和平滑自然眼动运动曲线不要突然跳变」）。
+    // 依据：最小加加速度曲线（Flash & Hogan 1985：人自己动的时候走的就是这条五次曲线，起止的速度、加速度都是 0）；
+    // 时长随距离变长（眼跳的「主序列」：幅度越大用时越长）；临界阻尼弹簧（Lowe 2004：最快到位、不过冲、不来回晃，和帧率无关）；
+    // 画面自己动的时候不能来回晃——0.2～0.4 Hz 的晃动最容易晕（Diels & Howarth 2013），临界阻尼只走一趟、没有振荡；
+    // 头动视差的深度感在约 265 毫秒的延迟以内基本不受影响（Yuan et al. 2000），半秒左右的过渡不丢 3D 感
+
+    /// 看不到脸以后先停在原地这么久：眨眼、手挡一下、低头看一眼都不该让画面动
+    private static let holdTime = 0.6
+    /// 停够了慢慢回正中：临界阻尼弹簧的 ω（每秒）；3.2 约 1.5 秒基本到位
+    private static let homeOmega = 3.2
+    /// 隔了这么久才又认到脸 = 找回来了：不跳，从画面现在的位置过渡到真的位置
+    private static let regainGap = 0.25
 
     private static var tooHot: Bool {
         ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
@@ -442,6 +461,9 @@ final class HeadTracker {
         worldT = 0
         jumps = 0
         lastSampleT = 0
+        regain = nil
+        lostStepT = 0
+        distanceV = 0
         fx.reset()
         fy.reset()
         fz.reset()
@@ -809,11 +831,29 @@ final class HeadTracker {
         lastFrameT = t
         guard let face, face.metric != nil || face.box.width > 0.03 else {
             if t - lastFace > 0.5, status == .tracking || status == .calibrating { status = .noFace }
-            // 看不到脸：慢慢回正中，不再往前推
-            if status == .noFace {
-                world = CGPoint(x: world.x * 0.9, y: world.y * 0.9)
-                worldV = .zero
-                offset = CGPoint(x: offset.x * 0.9, y: offset.y * 0.9)
+            // 看不到脸：先停在原地（holdTime 内不动、不往前推），再按临界阻尼弹簧慢慢回正中（不过冲、不来回晃、按真实帧间隔走）。
+            // 手机转动（陀螺仪）照常算进去，画面不会「死」住
+            if neutral != nil, worldT > 0, lastFace > 0 {
+                let dt = lostStepT > 0 ? min(0.1, max(0, t - lostStepT)) : 0
+                lostStepT = t
+                regain = nil
+                if t - lastFace <= Self.holdTime {
+                    worldV = .zero
+                    distanceV = 0
+                } else if dt > 0 {
+                    let sx = Self.spring(world.x, worldV.x, omega: Self.homeOmega, dt: dt)
+                    let sy = Self.spring(world.y, worldV.y, omega: Self.homeOmega, dt: dt)
+                    world = CGPoint(x: sx.x, y: sy.x)
+                    worldV = CGPoint(x: sx.v, y: sy.v)
+                    // 远近也一样慢慢回正中（1），画面的缩放不会一下子变
+                    let sz = Self.spring(distance - 1, distanceV, omega: Self.homeOmega, dt: dt)
+                    distance = 1 + sz.x
+                    distanceV = sz.v
+                }
+                worldT = t
+                let gain = CGFloat(tiltGain), tc = tilt(at: t)
+                offset = CGPoint(x: min(1, max(-1, world.x + tiltSign.x * gain * tc.x)),
+                                 y: min(1, max(-1, world.y + tiltSign.y * gain * tc.y)))
                 fixating = false
             }
             if source == .trueDepth || source == .faceTracking {
@@ -829,7 +869,10 @@ final class HeadTracker {
             }
             return
         }
+        // 隔了 regainGap 以上又认到脸：找回来了（已经校准过、有过位置才算）
+        let regained = lastFace > 0 && t - lastFace > Self.regainGap && neutral != nil && worldT > 0
         lastFace = t
+        lostStepT = 0
         if let roll = face.roll {
             if abs(roll) > 1.1 {
                 // 人脸是横着 / 倒着的：画面方向不对。连着 6 帧这样就再转 90°
@@ -883,30 +926,47 @@ final class HeadTracker {
         // 去掉拍这一帧时手机自己转的那部分：剩下的是头在「世界」里的位置
         let tc = tilt(at: t)
         let raw = CGPoint(x: cam.x - tiltSign.x * gain * tc.x, y: cam.y - tiltSign.y * gain * tc.y)
-        // 一帧里跳得太远：先不信，连着 3 帧都这样才当真（从新位置重新滤）
-        if worldT > 0 {
+        if regained {
+            // 找回来了：从画面现在的位置（停着的、正在回正中的那一处）按最小加加速度曲线过渡到真的位置，不跳
+            regainStart(to: raw, at: t)
+        } else if worldT > 0, regain == nil {
+            // 一帧里跳得太远：先不信，连着 3 帧都这样才当真——也不跳，和找回来一样过渡过去（换了一张脸、头一下挪远了）
             let h = CGFloat(min(max(t - worldT, 0), 0.1))
             let jump = hypot(raw.x - (world.x + worldV.x * h), raw.y - (world.y + worldV.y * h))
             if jump > CGFloat(Self.jumpLimit) {
                 jumps += 1
                 if jumps < 3 { return }
-                fx.reset()
-                fy.reset()
+                regainStart(to: raw, at: t)
             }
         }
         jumps = 0
-        let wx = fx.filter(Double(raw.x), at: t)
-        let wy = fy.filter(Double(raw.y), at: t)
-        world = CGPoint(x: wx, y: wy)
-        worldV = CGPoint(x: fx.velocity, y: fy.velocity)
+        let wx = CGFloat(fx.filter(Double(raw.x), at: t))
+        let wy = CGFloat(fy.filter(Double(raw.y), at: t))
+        let vx = CGFloat(fx.velocity), vy = CGFloat(fy.velocity)
+        if let g = regain, t - g.start < g.dur {
+            // 过渡中：起点 →（一直在跟的）真实位置，按最小加加速度曲线的进度混；速度也按曲线算（上屏预测用）
+            let u = (t - g.start) / g.dur
+            let prog = CGFloat(Self.minJerk(u)), rate = CGFloat(Self.minJerkRate(u) / g.dur)
+            world = CGPoint(x: g.from.x + (wx - g.from.x) * prog, y: g.from.y + (wy - g.from.y) * prog)
+            worldV = CGPoint(x: vx * prog + (wx - g.from.x) * rate, y: vy * prog + (wy - g.from.y) * rate)
+        } else {
+            regain = nil
+            world = CGPoint(x: wx, y: wy)
+            worldV = CGPoint(x: vx, y: vy)
+        }
         worldT = t
-        let dz = fz.filter(s.d / max(n.d, 1e-6), at: t)
+        var dz = CGFloat(fz.filter(s.d / max(n.d, 1e-6), at: t))
+        if let g = regain, t - g.start < g.dur {
+            // 过渡中远近也按同一条曲线混过去
+            dz = g.fromZ + (dz - g.fromZ) * CGFloat(Self.minJerk((t - g.start) / g.dur))
+        }
         // 画面坐标里的（拍下那一刻）：控件那一层用
         let next = CGPoint(x: min(1, max(-1, world.x + tiltSign.x * gain * tc.x)),
                            y: min(1, max(-1, world.y + tiltSign.y * gain * tc.y)))
-        checkTilt(CGPoint(x: next.x - offset.x, y: next.y - offset.y), tilt: tc, at: t)
+        // 过渡中画面的挪动不是摄像头量到的：不拿来核对陀螺仪的方向
+        if regain == nil { checkTilt(CGPoint(x: next.x - offset.x, y: next.y - offset.y), tilt: tc, at: t) }
         offset = next
-        distance = CGFloat(min(1.6, max(0.6, dz)))
+        distance = min(1.6, max(0.6, dz))
         // 换了坐姿：头稳着的时候，正中慢慢跟过去（左右上下 20 秒、远近 30 秒）
         if frameDt > 0, hypot(worldV.x, worldV.y) < 0.25 {
             let k = min(1, frameDt / 20)
@@ -914,6 +974,41 @@ final class HeadTracker {
             neutral = Sample(x: n.x + (s.x - n.x) * k, y: n.y + (s.y - n.y) * k, w: n.w + (s.w - n.w) * kz, d: n.d + (s.d - n.d) * kz)
         }
         updateGaze(face, head: cam, at: t)
+    }
+
+    /// 开始一段过渡：从画面现在的位置到 target（时长随距离：0.35～0.9 秒，像眼跳——幅度越大用时越长）。
+    /// 滤波从 target 重新开始（不把丢之前的速度带过来）
+    private func regainStart(to target: CGPoint, at t: Double) {
+        // 上一段还没走完也一样：world 就是画面这会儿走到的地方，从这儿接着来
+        let from = world
+        fx.reset()
+        fy.reset()
+        let d = Double(hypot(target.x - from.x, target.y - from.y))
+        regain = (from: from, fromZ: distance, start: t, dur: min(0.9, max(0.35, 0.35 + 0.5 * d)))
+        // 远近的滤波也从新的地方重新开始（隔了很久，旧的状态只会让它一下子跳过去）
+        fz.reset()
+        distanceV = 0
+        jumps = 0
+    }
+
+    /// 最小加加速度曲线（Flash & Hogan 1985）：进度 0…1 → 0…1，两头的速度、加速度都是 0
+    private static func minJerk(_ u: Double) -> Double {
+        let u = min(1, max(0, u))
+        return u * u * u * (10 + u * (-15 + 6 * u))
+    }
+
+    /// 上面那条曲线对进度的导数（30u²(1−u)²）
+    private static func minJerkRate(_ u: Double) -> Double {
+        let u = min(1, max(0, u))
+        return 30 * u * u * (1 - u) * (1 - u)
+    }
+
+    /// 临界阻尼弹簧往 0 走一步（精确解，和帧率无关）：x'' = −2ωx' − ω²x
+    private static func spring(_ x: CGFloat, _ v: CGFloat, omega: Double, dt: Double) -> (x: CGFloat, v: CGFloat) {
+        let x0 = Double(x), v0 = Double(v)
+        let e = exp(-omega * dt)
+        let b = v0 + omega * x0
+        return (CGFloat((x0 + b * dt) * e), CGFloat((v0 - omega * b * dt) * e))
     }
 }
 
