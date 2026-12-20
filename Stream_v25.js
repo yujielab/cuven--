@@ -1,5 +1,10 @@
 /**
- * Dropbox Video Proxy — Cloudflare Worker (v25.22 · 2026-12-20)
+ * Dropbox Video Proxy — Cloudflare Worker (v25.23 · 2026-12-20)
+ *
+ * v25.23 —— 强制更新的门槛：控制台「片库 › 强制更新」开着时，低于门槛的 iOS App 问 /api/stream-sign 回 426 upgrade_required、不给签名。
+ *           新版 App 每个请求带 X-Cuven-Build；旧版没带，从 CFNetwork 默认的 User-Agent（Cuven/919 CFNetwork/…）认 build。
+ *           浏览器、Windows 版（CuvenWindows/1.0）、Worker 自己的播放页都不拦；/stream、/hls 是 AVPlayer 取的（不带版本号），也不拦。
+ *           门槛读账户服务 /v1/app/status 的 update.minBuild，每个 isolate 记 60 秒；问不到、出任何意外都放行（宁可不拦，不误伤播放）
  *
  * v25.22 —— 分段直出过闸门（内存预算 + 公平调度）：App 的预先缓存退到后台时一下子要一百多段，isolate 的内存撑爆、
  *           所有在飞的请求一起断（12 月 16–19 日每天一阵 exceededMemory，别人正在看的也跟着卡）。现在按每段估的内存开销准入，
@@ -933,7 +938,7 @@ export default {
         case '/api/tmdb-batch': return cors(await handleTmdbBatch(request, env, ctx));
         case '/api/imdb/video': return cors(await handleImdbVideo(url, env, ctx));
         // 播放页在签名过期或受控恢复前换取新直链；仍受 Cookie 鉴权保护。
-        case '/api/stream-sign': return cors(await handleStreamSign(url, env));
+        case '/api/stream-sign': return cors(await handleStreamSign(url, env, request));
         // v24：外挂字幕自动发现与 SRT/ASS -> WebVTT 实时转换
         case '/api/subs':        return cors(await handleSubsList(url, env, ctx));
         case '/api/subs/vtt':    return cors(await handleSubVtt(url, env, ctx));
@@ -1928,7 +1933,7 @@ function osVttFull(cues, dur) {
   return out.join('\n');
 }
 
-const STREAM_VER = 'v25.22';
+const STREAM_VER = 'v25.23';
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 //  v25.17：OpenSubtitles 上所有语言的字幕（目录 + 有人选了才下载）、增强搜索、调用记录（后台诊断）
@@ -16030,9 +16035,62 @@ async function hlsStill(cx, idx, t, request) {
 //  /watch
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-async function handleStreamSign(url, env) {
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+//  v25.23 强制更新的门槛（只在 /api/stream-sign）
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+// 认出是哪个 build 的 iOS App：新版每个请求都带 X-Cuven-Build；旧版没带，从 CFNetwork 默认的 User-Agent（「Cuven/919 CFNetwork/… Darwin/…」）读。
+// 认不出（浏览器、Windows 版「CuvenWindows/1.0」、Worker 自己的播放页）→ 不是 App，不拦
+function appBuildOf(request) {
+  const h = parseInt(request.headers.get('x-cuven-build') || '', 10);
+  if (h > 0) return { app: true, build: h };
+  const m = /^Cuven\/(\d+) CFNetwork\//.exec(request.headers.get('user-agent') || '');
+  if (m) return { app: true, build: parseInt(m[1], 10) };
+  return { app: false, build: 0 };
+}
+
+const APP_STATUS_URL = 'https://security.cuven.us/v1/app/status';
+let appMinBuildMemo = { v: 0, t: 0 };
+// 门槛：账户服务 /v1/app/status 的 update.minBuild（控制台「片库 › 强制更新」那张卡）。每个 isolate 记 60 秒；
+// 问不到就沿用上一次的（一开始是 0 = 没开），15 秒后再问
+async function appMinBuild() {
+  const now = Date.now();
+  if (now - appMinBuildMemo.t < 60_000) return appMinBuildMemo.v;
+  try {
+    const r = await fetch(APP_STATUS_URL, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(2500) });
+    if (r.ok) {
+      const j = await r.json();
+      const mb = j && j.update ? (j.update.minBuild | 0) : 0;
+      appMinBuildMemo = { v: mb > 0 ? mb : 0, t: now };
+      return appMinBuildMemo.v;
+    }
+  } catch {}
+  appMinBuildMemo = { v: appMinBuildMemo.v, t: now - 45_000 };
+  return appMinBuildMemo.v;
+}
+
+// 强制更新开着、这个 App 低于门槛：回 426 upgrade_required（新版收到会马上去问状态，「前往更新」那一屏出来）。
+// 出任何意外都放行：宁可不拦，也不能把正常的播放挡住
+async function appUpgradeGate(request) {
+  try {
+    const who = appBuildOf(request);
+    if (!who.app) return null;
+    const minBuild = await appMinBuild();
+    if (minBuild > 0 && who.build < minBuild) {
+      return jsonResponse({ error: 'upgrade_required', message: '这个版本已经停止支持，请更新到最新版 Cuven Max 后继续观看。', minBuild }, 426, { 'Cache-Control': 'no-store' });
+    }
+  } catch {}
+  return null;
+}
+
+async function handleStreamSign(url, env, request) {
   const filePath = url.searchParams.get('path') || '';
   if (!filePath) return jsonResponse({ error: 'Missing path' }, 400, { 'Cache-Control': 'no-store' });
+  // v25.23：强制更新——低于门槛的 iOS App 不给签名
+  if (request) {
+    const gated = await appUpgradeGate(request);
+    if (gated) return gated;
+  }
   // v25：MKV 同时给出 HLS 主列表路径（与 /stream 共用同一枚签名）
   const sign = env.AUTH_SECRET ? await signStreamPath(filePath, env) : { exp: null, sig: null };
   const hls = hlsEligible(filePath) && env.HLS_DISABLE !== '1'

@@ -6,6 +6,8 @@ enum APIError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
+        // 版本太旧（强制更新开着、低于门槛）：服务端回 426。播放器的「无法播放」提示用的就是这一句
+        case .http(426, _): return "这个版本已经停止支持。请更新到最新版 Cuven Max 后继续观看。"
         case .http: return "服务暂时不可用。请稍后再试。"
         case .badResponse: return "出现问题。请稍后再试。"
         }
@@ -33,6 +35,10 @@ enum FriendlyError {
                 break
             }
         }
+        // 版本太旧（强制更新开着、低于门槛）
+        if let api = error as? APIError, case .http(426, _) = api {
+            return api.errorDescription ?? "请更新到最新版 Cuven Max。"
+        }
         // 服务器出错（5xx 等）：「服务暂时不可用。请稍后再试。」
         if let api = error as? APIError, case .http(let code, _) = api, code >= 500 {
             return api.errorDescription ?? "请稍后再试。"
@@ -54,7 +60,8 @@ final class APIClient: @unchecked Sendable {
         cfg.timeoutIntervalForRequest = 25
         cfg.timeoutIntervalForResource = 120
         cfg.waitsForConnectivity = false
-        cfg.httpAdditionalHeaders = ["Accept": "application/json"]
+        // 每个请求带上 build 号（X-Cuven-Build）：片库服务按它做强制更新的门槛（开始播放的签名要过）
+        cfg.httpAdditionalHeaders = ["Accept": "application/json", SecurityAPI.buildHeader: SecurityAPI.buildNumber]
         // 自己一个目录：不写目录时几份 URLCache（这里、图片管线、URLCache.shared）都落在同一个默认的库里，
         // 容量最小的这一份（64 MB）清理时会把海报、剧照（图片管线那 600 MB）一起清掉，滑回来又要重新下载
         cfg.urlCache = URLCache(memoryCapacity: 8 << 20, diskCapacity: 64 << 20, directory: APIClient.cacheDirectory("cuven-api"))
@@ -91,6 +98,8 @@ final class APIClient: @unchecked Sendable {
             if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
                 msg = obj["error"] as? String
             }
+            // 版本太旧（强制更新开着、低于门槛）：马上问一次 App 状态，「前往更新」那一屏立刻出来
+            if http.statusCode == 426 { Task { @MainActor in MaintenanceLock.shared.refreshNow() } }
             throw APIError.http(http.statusCode, msg)
         }
     }

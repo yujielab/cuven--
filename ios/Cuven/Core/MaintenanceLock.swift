@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-// MARK: - 后台「锁定所有人的 App」
+// MARK: - 后台「锁定所有人的 App」+ 强制更新闸门
 //
 // 用户要求（2026-12-20）：「允许后台锁定所有人的App 显示 Cuven Max正在进行内部数据迁移 请等待片刻」，
 // 底图是用户给的那张（黑底上糊开的 Cuven max，Assets 里的 MigrationBackdrop）。
@@ -10,6 +10,11 @@ import UIKit
 //   · 锁着就在最上层另开一个整屏窗口盖住（播放器、弹出来的页面都盖住），正在放的停下；解了自己淡出，App 接着用；
 //   · 上一次的结果记在本机（6 小时内有效）：锁着时重开 App，一出来就盖上，不先露出片库；
 //   · 放行的账户（控制台里填的）后端回 null：照常能用。
+//
+// 强制更新闸门（用户要求 2026-12-20：「后台可以强制所有用户升级最新版本」）：
+//   · /v1/app/status 另带 update { minBuild, title, message, url }；本机 CFBundleVersion < minBuild 就整屏拦住、
+//     给一个「前往更新」按钮开 url（默认 share.cuven.us）；比较在本机做，后端只下发门槛。
+//   · 更新闸门优先于数据迁移锁（版本太旧，等迁移也没用）。两样共用同一套盖屏窗口，一次只盖一个。
 
 @MainActor
 final class MaintenanceLock {
@@ -19,24 +24,52 @@ final class MaintenanceLock {
         var title: String
         var message: String
         var at: Double?
+        /// "update"：服务端借这一屏给旧版下发的「请更新」。新版不当迁移锁用（新版看 update，自己出带按钮的那一屏）
+        var kind: String?
     }
 
-    private struct Payload: Decodable { let lock: Info? }
-    private struct Stored: Codable { let info: Info?; let savedAt: Double }
+    struct Update: Codable, Equatable {
+        var minBuild: Int
+        var title: String
+        var message: String
+        var url: String
+    }
 
-    private let storeKey = "cuven.maintenance.v1"
+    /// 当前该盖哪一屏（更新优先于迁移锁）
+    enum Overlay: Equatable { case maintenance(Info); case update(Update) }
+
+    private struct Payload: Decodable { let lock: Info?; let update: Update? }
+    private struct Stored: Codable { let info: Info?; let update: Update?; let savedAt: Double }
+
+    /// v2：旧版（≤920）在 v1 里可能存着服务端下发的「请更新」锁（旧版存的时候会把 kind 丢掉，认不出来）。
+    /// 升级上来要是照用，刚更新完还会先看到「请更新」、断网时还下不去，所以换个键，v1 那份不读
+    private let storeKey = "cuven.maintenance.v2"
     private(set) var info: Info?
+    private(set) var update: Update?
     private var loop: Task<Void, Never>?
     private var windows: [UIWindow] = []
     private var started = false
+    private var shownOverlay: Overlay?
+
+    /// 本机版本号（CFBundleVersion）
+    private var appBuild: Int { Int(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "") ?? 0 }
+
+    /// 现在该盖什么：有更新门槛且本机低于它 → 更新；否则锁着 → 迁移；都没有 → nil
+    private var overlay: Overlay? {
+        if let u = update, u.minBuild > 0, appBuild < u.minBuild { return .update(u) }
+        if let i = info { return .maintenance(i) }
+        return nil
+    }
 
     /// App 启动时调一次（CuvenApp.init）
     func start() {
         guard !started, !DemoData.enabled else { return }
         started = true
+        UserDefaults.standard.removeObject(forKey: "cuven.maintenance.v1")   // 旧版存的那份（见 storeKey）
         if let d = UserDefaults.standard.data(forKey: storeKey), let s = try? JSONDecoder().decode(Stored.self, from: d),
            Date().timeIntervalSince1970 - s.savedAt < 6 * 3600 {
-            info = s.info
+            info = s.info?.kind == "update" ? nil : s.info
+            update = s.update
         }
         let nc = NotificationCenter.default
         nc.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
@@ -45,9 +78,9 @@ final class MaintenanceLock {
         nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.loop?.cancel(); self?.loop = nil }
         }
-        // 窗口场景连上 / 回到前台（启动时、iPad 多开一个窗口）：锁着就盖上
+        // 窗口场景连上 / 回到前台（启动时、iPad 多开一个窗口）：该盖就盖
         nc.addObserver(forName: UIScene.didActivateNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in if let self, let i = self.info { self.cover(i) } }
+            Task { @MainActor in self?.render() }
         }
         resume()
     }
@@ -57,8 +90,8 @@ final class MaintenanceLock {
         loop = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.check()
-                let locked = self?.info != nil
-                try? await Task.sleep(for: .seconds(locked ? 15 : 60))
+                let active = self?.overlay != nil
+                try? await Task.sleep(for: .seconds(active ? 15 : 60))
             }
         }
     }
@@ -66,43 +99,61 @@ final class MaintenanceLock {
     private func check() async {
         guard let url = URL(string: SecurityAPI.base + "/v1/app/status") else { return }
         var r = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+        // 带上 build 号：服务端认出是新版，不会借这一屏给它下发旧版的「请更新」
+        r.setValue(SecurityAPI.buildNumber, forHTTPHeaderField: SecurityAPI.buildHeader)
         // 登录着就带上令牌：控制台里放行的账户后端回 null
         if case .success(let t) = await TokenBroker.shared.token() { r.setValue("Bearer \(t)", forHTTPHeaderField: "Authorization") }
         guard let (data, resp) = try? await URLSession.shared.data(for: r),
               (resp as? HTTPURLResponse)?.statusCode == 200,
               let p = try? JSONDecoder().decode(Payload.self, from: data) else { return }   // 问不到：照旧
-        apply(p.lock)
+        // 给旧版的「请更新」锁（kind: update）不当迁移锁：新版看 update，够新就不拦，太旧自己出带按钮的那一屏
+        apply(lock: p.lock?.kind == "update" ? nil : p.lock, upd: p.update)
     }
 
-    private func apply(_ new: Info?) {
-        if let d = try? JSONEncoder().encode(Stored(info: new, savedAt: Date().timeIntervalSince1970)) {
+    /// 服务端说这个版本太旧（426）：马上问一次（5 秒内只问一次），「前往更新」那一屏立刻出来
+    private var lastKick = Date.distantPast
+    func refreshNow() {
+        guard started, Date().timeIntervalSince(lastKick) > 5 else { return }
+        lastKick = Date()
+        resume()
+    }
+
+    private func apply(lock newLock: Info?, upd newUpdate: Update?) {
+        if let d = try? JSONEncoder().encode(Stored(info: newLock, update: newUpdate, savedAt: Date().timeIntervalSince1970)) {
             UserDefaults.standard.set(d, forKey: storeKey)
         }
-        guard new != info || (new != nil && windows.isEmpty) else { return }
-        let wasLocked = info != nil
-        info = new
-        if let new {
-            cover(new)
-            if !wasLocked { PlayerCoordinator.shared.pauseForMaintenance() }
-        } else {
-            uncover()
-        }
+        let wasActive = overlay != nil
+        info = newLock
+        update = newUpdate
+        render()
+        if overlay != nil, !wasActive { PlayerCoordinator.shared.pauseForMaintenance() }
     }
 
-    /// 每个连着的窗口场景都盖一个整屏窗口（已经盖着的换上新文字）
-    private func cover(_ i: Info) {
+    /// 按现在该盖什么盖；没有就撤
+    private func render() {
+        guard let ov = overlay else { uncover(); return }
+        cover(ov)
+    }
+
+    /// 每个连着的窗口场景都盖一个整屏窗口（已经盖着同样的就换文字；都盖齐了就不折腾）
+    private func cover(_ ov: Overlay) {
         windows.removeAll { $0.windowScene == nil }
-        // 键盘收起来（搜索框之类）：盖着的时候不能还往下面的输入框里打字
-        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-        for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        if shownOverlay == ov, scenes.allSatisfy({ sc in windows.contains { $0.windowScene === sc } }) { return }
+        // 换盖的东西 / 第一次盖：键盘收起来（搜索框之类），盖着的时候不能还往下面的输入框里打字
+        if shownOverlay != ov {
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        }
+        shownOverlay = ov
+        for scene in scenes {
             if let w = windows.first(where: { $0.windowScene === scene }) {
-                (w.rootViewController as? UIHostingController<MaintenanceScreen>)?.rootView = MaintenanceScreen(info: i)
+                (w.rootViewController as? UIHostingController<OverlayRoot>)?.rootView = OverlayRoot(overlay: ov)
                 continue
             }
             let w = UIWindow(windowScene: scene)
             w.windowLevel = .alert + 20                       // 比播放器的加载画面（.alert + 1）还高
             w.backgroundColor = .clear
-            let host = UIHostingController(rootView: MaintenanceScreen(info: i))
+            let host = UIHostingController(rootView: OverlayRoot(overlay: ov))
             host.view.backgroundColor = .clear
             w.rootViewController = host
             w.isHidden = false
@@ -112,6 +163,7 @@ final class MaintenanceLock {
     }
 
     private func uncover() {
+        shownOverlay = nil
         let ws = windows
         windows = []
         guard !ws.isEmpty else { return }
@@ -121,6 +173,17 @@ final class MaintenanceLock {
         } completion: { _ in
             ws.forEach { $0.isHidden = true }
             UIAccessibility.post(notification: .screenChanged, argument: nil)
+        }
+    }
+}
+
+/// 盖屏里放哪一屏（迁移锁 / 强制更新）
+struct OverlayRoot: View {
+    let overlay: MaintenanceLock.Overlay
+    var body: some View {
+        switch overlay {
+        case .maintenance(let i): MaintenanceScreen(info: i)
+        case .update(let u): UpdateScreen(update: u)
         }
     }
 }
@@ -165,6 +228,57 @@ struct MaintenanceScreen: View {
             withAnimation(.easeOut(duration: reduceMotion ? 0.01 : 0.45)) { shown = true }
             if reduceMotion { breathe = true; return }
             withAnimation(.easeInOut(duration: 3.2).repeatForever(autoreverses: true)) { breathe = true }
+        }
+        .preferredColorScheme(.dark)
+    }
+}
+
+/// 整屏：版本太旧，拦住去更新。黑底 + 糊开的 Cuven max 做底，标题 + 说明，下面一个白色「前往更新」按钮开 share.cuven.us
+struct UpdateScreen: View {
+    let update: MaintenanceLock.Update
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var shown = false
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            Image("MigrationBackdrop")
+                .resizable()
+                .scaledToFit()
+                .frame(maxWidth: 820)
+                .opacity(0.5)
+                .padding(.horizontal, 6)
+                .accessibilityHidden(true)
+            VStack(spacing: 12) {
+                Spacer()
+                Text(update.title)
+                    .font(.title2.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .accessibilityAddTraits(.isHeader)
+                Text(update.message)
+                    .font(.body)
+                    .foregroundStyle(.white.opacity(0.62))
+                Spacer()
+                Button {
+                    if let u = URL(string: update.url) { UIApplication.shared.open(u) }
+                } label: {
+                    Text("前往更新")
+                        .font(.headline)
+                        .foregroundStyle(.black)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 16)
+                        .background(.white, in: Capsule())
+                }
+                .padding(.bottom, 10)
+            }
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 32)
+            .frame(maxWidth: 420)
+        }
+        .contentShape(Rectangle())
+        .opacity(shown ? 1 : 0)
+        .onAppear {
+            withAnimation(.easeOut(duration: reduceMotion ? 0.01 : 0.45)) { shown = true }
         }
         .preferredColorScheme(.dark)
     }
