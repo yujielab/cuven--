@@ -85,24 +85,54 @@ enum WatchLobby {
             sheet.preferredCornerRadius = 48
             sheet.prefersScrollingExpandsWhenScrolledToEdge = true
         }
+        // 在房间里往下滑：问要不要离开（以前只是弹一下，不说为什么）
+        host.presentationController?.delegate = LobbySheetDelegate.shared
         controller = host
         top.present(host, animated: true)
     }
 
     static func dismiss(then: (() -> Void)? = nil) {
-        guard let c = controller, c.presentingViewController != nil else {
+        guard let c = controller, let presenter = c.presentingViewController else {
             controller = nil
             then?()
             return
         }
-        controller = nil
-        c.dismiss(animated: true) { then?() }
+        // 还在往上升 / 已经在收：等这一下做完再说（升的过程中收，UIKit 会直接不理——房间开播了播放器却不开）
+        if (c.isBeingPresented || c.isBeingDismissed), let tc = c.transitionCoordinator {
+            tc.animate(alongsideTransition: nil) { _ in dismiss(then: then) }
+            return
+        }
+        // 从下面那一层收：连同这张 sheet 上面弹着的（分享面板、确认框）一起收。
+        // 以前对着 sheet 自己调 dismiss：上面弹着东西时只收掉那个，sheet 留着，而且再也关不掉
+        presenter.dismiss(animated: true) {
+            if controller === c { controller = nil }
+            then?()
+        }
+    }
+
+    /// 输入框点开了：拉到最高，键盘不挡输入框
+    static func expand() {
+        guard let sheet = controller?.sheetPresentationController, sheet.selectedDetentIdentifier != .large else { return }
+        sheet.animateChanges { sheet.selectedDetentIdentifier = .large }
     }
 
     /// 在房间里：不能下滑关掉
     static func lock(_ on: Bool) {
         controller?.isModalInPresentation = on
     }
+}
+
+/// 在房间里（不能下滑关掉）往下滑了：让等候室问一句「离开这次一起看？」
+@MainActor
+private final class LobbySheetDelegate: NSObject, UIAdaptivePresentationControllerDelegate {
+    static let shared = LobbySheetDelegate()
+    func presentationControllerDidAttemptToDismiss(_ presentationController: UIPresentationController) {
+        NotificationCenter.default.post(name: WatchLobby.askLeave, object: nil)
+    }
+}
+
+extension WatchLobby {
+    static let askLeave = Notification.Name("cuven.watch.lobby.askLeave")
 }
 
 struct WatchLobbyView: View {
@@ -112,6 +142,8 @@ struct WatchLobbyView: View {
     @State private var infoError: String?
     @State private var loadingInfo = false
     @State private var confirmEnd = false
+    /// 往下滑了（在房间里）：问要不要离开
+    @State private var askLeave = false
     /// 有上次看到的位置时：从那儿接着（true）还是从头
     @State private var fromResume = true
 
@@ -141,6 +173,8 @@ struct WatchLobbyView: View {
         self.entry = entry
         _ticket = State(initialValue: joining)
         _step = State(initialValue: joining == nil ? .review : .joining)
+        // 邀请链接打开的：一开始就是「正在查找房间…」（以前先闪一下「邀请 / 没有邀请」）
+        _loadingInfo = State(initialValue: inviteCode != nil)
     }
 
     var body: some View {
@@ -167,6 +201,18 @@ struct WatchLobbyView: View {
             } message: {
                 Text("如果只有你离开，已加入的人会留下；如果结束一起看，所有人都会退出。")
             }
+            .confirmationDialog("离开这次一起看？", isPresented: $askLeave, titleVisibility: .visible) {
+                Button("离开", role: .destructive) {
+                    party.leave()
+                    WatchLobby.dismiss()
+                }
+            } message: {
+                Text("其他人会继续一起看。")
+            }
+            .onReceive(NotificationCenter.default.publisher(for: WatchLobby.askLeave)) { _ in
+                guard party.inRoom else { return }
+                if party.isHost && party.members.count > 1 { confirmEnd = true } else { askLeave = true }
+            }
     }
 
     @ViewBuilder
@@ -180,7 +226,7 @@ struct WatchLobbyView: View {
             case .lobby:
                 lobby
             case .watching:
-                status("正在打开…")
+                lobby
             case .idle:
                 if let e = party.lastError {
                     failure(e)
@@ -309,9 +355,14 @@ struct WatchLobbyView: View {
             .lobbyCard()
             .padding(.horizontal, 16)
             Spacer(minLength: 0)
-            LobbyCapsuleButton(title: "好", symbol: nil) { WatchLobby.dismiss() }
-                .padding(.horizontal, 20)
-                .padding(.bottom, 16)
+            VStack(spacing: 10) {
+                if text == WatchParty.WatchError.network.errorDescription, let c = ticket?.code ?? inviteCode, party.model != nil {
+                    LobbyCapsuleButton(title: "重试", symbol: nil) { retry(c) }
+                }
+                LobbyCapsuleButton(title: "好", symbol: nil) { WatchLobby.dismiss() }
+            }
+            .padding(.horizontal, 20)
+            .padding(.bottom, 16)
         }
         .frame(maxWidth: 560)
         .frame(maxWidth: .infinity)
@@ -370,6 +421,14 @@ struct WatchLobbyView: View {
             .frame(maxWidth: .infinity)
         }
         .scrollIndicators(.hidden)
+    }
+
+    /// 出错页上点了「重试」（连不上）：再加入一次；有加入页的话回到「正在加入」
+    private func retry(_ c: String) {
+        guard let model = party.model else { return }
+        if ticket != nil { step = .joining }
+        party.join(code: c, model: model)
+        if party.phase == .joining { party.holdJoin = true }
     }
 
     private func load(_ c: String) async {
@@ -719,8 +778,12 @@ struct WatchLobbyView: View {
             }
             .scrollIndicators(.hidden)
             .safeAreaInset(edge: .bottom) {
-                bottomBar(caption: party.isHost ? "开始后，所有人准备好时会同时播放。" : "任何人都可以开始。开始后，所有人准备好时会同时播放。") {
+                bottomBar(caption: party.connected ? (party.isHost ? "开始后，所有人准备好时会同时播放。" : "任何人都可以开始。开始后，所有人准备好时会同时播放。")
+                                                   : "正在重新连接…连上以后才能开始。") {
                     LobbyCapsuleButton(title: startTitle, symbol: "play.fill") { startTapped() }
+                        .disabled(!party.connected)
+                        .opacity(party.connected ? 1 : 0.4)
+                        .animation(.easeInOut(duration: 0.2), value: party.connected)
                 }
             }
         }
@@ -782,6 +845,7 @@ struct WatchLobbyView: View {
                     .frame(width: 112, height: 132)
             }
             WatchInviteField(look: .onWhite, send: { await party.invite($0) }, autoFocus: false)
+                .onFocusChange { if $0 { WatchLobby.expand() } }
                 .padding(.horizontal, 4)
                 .background(Color(uiColor: .systemBackground), in: Capsule())
                 .overlay(Capsule().stroke(Color.primary.opacity(0.08), lineWidth: 1))
@@ -795,7 +859,7 @@ struct WatchLobbyView: View {
         return [
             .init(label: "成员", value: "\(party.members.count)",
                   sub: invited > 0 ? "\(invited) 人在路上" : "最多 8 人"),
-            .init(label: "邀请还有", value: nil, sub: "过期后需要重新邀请", until: party.joinUntil),
+            .init(label: "邀请有效期", value: nil, sub: "过期后，房间里有人时仍可加入", until: party.joinUntil),
         ]
     }
 
@@ -868,10 +932,16 @@ struct WatchLobbyView: View {
                         }
                     }
                     Spacer(minLength: 0)
-                    HStack(spacing: 6) {
-                        ProgressView()
-                            .controlSize(.mini)
-                        Text("等待加入")
+                    TimelineView(.periodic(from: .now, by: 60)) { ctx in
+                        HStack(spacing: 6) {
+                            if ctx.date.timeIntervalSince(inv.at ?? ctx.date) < 600 {
+                                ProgressView()
+                                    .controlSize(.mini)
+                                Text("等待加入")
+                            } else {
+                                Text("已邀请")
+                            }
+                        }
                     }
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -1168,12 +1238,13 @@ private struct LobbyPassCard: View {
             .minimumScaleFactor(0.5)
     }
 
-    /// 「1:43」（小时:分）；不到一小时「43 分」；过了「已过期」
+    /// 「1小时43分」「2小时」；不到一小时「43分钟」；过了「已过期」（以前「2:00」读起来像两分钟）
     static func remaining(_ until: Date, now: Date) -> String {
         let s = Int(until.timeIntervalSince(now))
         guard s > 0 else { return "已过期" }
         let m = (s + 59) / 60
-        return m >= 60 ? String(format: "%d:%02d", m / 60, m % 60) : "\(m) 分"
+        guard m >= 60 else { return "\(m)分钟" }
+        return m % 60 == 0 ? "\(m / 60)小时" : "\(m / 60)小时\(m % 60)分"
     }
 }
 
@@ -1464,11 +1535,13 @@ struct WatchOverlayView: View {
                                 Text(t.text)
                                     .lineLimit(2)
                             }
-                            .transition(.move(edge: .top).combined(with: .opacity))
+                            .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
                         }
                     }
                     .padding(.top, 6)
                     .frame(maxWidth: .infinity)
+                    // 面板在右边（横放）时，提示条放在左边剩下的地方，不压着面板
+                    .padding(.trailing, party.panelOpen && !narrow ? 374 : 0)
                 }
                 if let n = party.notice {
                     pill {
@@ -1482,7 +1555,7 @@ struct WatchOverlayView: View {
                 if party.panelOpen && party.overlayVisible {
                     WatchPanel(narrow: narrow, maxHeight: geo.size.height)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: narrow ? .bottom : .trailing)
-                        .transition(.move(edge: narrow ? .bottom : .trailing))
+                        .transition(reduceMotion ? .opacity : .move(edge: narrow ? .bottom : .trailing))
                 }
             }
             .animation(reduceMotion ? Animation.easeInOut(duration: 0.2) : Animation.snappy(duration: 0.32), value: party.toasts)
@@ -1498,8 +1571,9 @@ struct WatchOverlayView: View {
             .foregroundStyle(.white)
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
-            .frame(maxWidth: 380)
+            // 玻璃按内容宽（以前先定了 380 宽再上玻璃：「某某暂停了」也是一条 380 宽的玻璃条）
             .glassEffect(.regular, in: Capsule())
+            .frame(maxWidth: 380)
             .allowsHitTesting(false)
     }
 }
@@ -1517,11 +1591,14 @@ struct WatchPanel: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            WatchInviteField(look: .onGlass, send: { await party.invite($0) }, autoFocus: false)
-                .glassEffect(.regular.interactive(), in: Capsule())
-                .padding(.horizontal, 12)
-                .padding(.bottom, 12)
-            members
+            // 打字时（键盘起来了）只留标题、消息和输入框：横放时键盘上面只剩一百多点高，以前输入框被压到键盘底下
+            if !typing {
+                WatchInviteField(look: .onGlass, send: { await party.invite($0) }, autoFocus: false)
+                    .glassEffect(.regular.interactive(), in: Capsule())
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 12)
+                members
+            }
             Divider().opacity(0.4)
             chat
             input
@@ -1540,8 +1617,9 @@ struct WatchPanel: View {
             }
             Button("只有我离开") { leave() }
         } message: {
-            Text("结束后，其他人会继续各自观看。")
+            Text("如果只有你离开，已加入的人会留下；如果结束一起看，所有人都会退出，并继续各自观看。")
         }
+        .animation(.snappy(duration: 0.25), value: typing)
     }
 
     private var header: some View {
@@ -1561,6 +1639,8 @@ struct WatchPanel: View {
                         .font(.body.weight(.semibold))
                         .frame(width: 36, height: 36)
                         .glassEffect(.regular.interactive(), in: Circle())
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("邀请好友")
@@ -1576,6 +1656,8 @@ struct WatchPanel: View {
                     .font(.body.weight(.semibold))
                     .frame(width: 36, height: 36)
                     .glassEffect(.regular.interactive(), in: Circle())
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
             .accessibilityLabel("更多")
             Button {
@@ -1586,11 +1668,14 @@ struct WatchPanel: View {
                     .font(.body.weight(.semibold))
                     .frame(width: 36, height: 36)
                     .glassEffect(.regular.interactive(), in: Circle())
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("关闭")
         }
-        .padding(.horizontal, 16)
+        .padding(.leading, 16)
+        .padding(.trailing, 10)
         .padding(.top, 14)
         .padding(.bottom, 10)
     }
@@ -1692,7 +1777,7 @@ struct WatchPanel: View {
 
     private var input: some View {
         HStack(spacing: 8) {
-            TextField("发消息", text: $text)
+            TextField(party.connected ? "发消息" : "正在重新连接…", text: $text)
                 .focused($typing)
                 .submitLabel(.send)
                 .onSubmit(send)
@@ -1704,19 +1789,27 @@ struct WatchPanel: View {
                     .font(.system(size: 30))
                     .symbolRenderingMode(.palette)
                     .foregroundStyle(.black, .white)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(text.trimmingCharacters(in: .whitespaces).isEmpty || !party.connected)
             .opacity(text.trimmingCharacters(in: .whitespaces).isEmpty || !party.connected ? 0.4 : 1)
             .accessibilityLabel("发送")
         }
-        .padding(.horizontal, 12)
-        .padding(.top, 8)
-        .padding(.bottom, 12)
+        .padding(.leading, 12)
+        .padding(.trailing, 6)
+        .padding(.top, 4)
+        .padding(.bottom, 8)
     }
 
     private func send() {
-        party.send(chat: text)
+        guard !text.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+        // 断着的时候（回车也会走到这里）：字留着，连上再发（以前直接清掉了）
+        guard party.send(chat: text) else {
+            Haptics.error()
+            return
+        }
         text = ""
         typing = true
     }

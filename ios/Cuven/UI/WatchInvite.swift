@@ -17,19 +17,27 @@ struct WatchInviteField: View {
     var look: Look = .onWhite
     /// 发出邀请（带 @）：成了返回 nil，不成返回原因
     let send: (String) async -> String?
-    /// 收起来（× 或者空着收起键盘）
-    var onClose: () -> Void = {}
+    /// 收起来（× 或者空着收起键盘）。没有（等候室、面板里一直摆着的那条）就不画 ×：空着时是一颗淡的发送键
+    var onClose: (() -> Void)?
     /// 发出去了
     var onSent: () -> Void = {}
     var autoFocus = true
+    /// 点进去 / 离开输入框（等候室用来把 sheet 拉到最高，键盘不挡）
+    private var focusChanged: ((Bool) -> Void)?
 
-    init(look: Look = .onWhite, send: @escaping (String) async -> String?, onClose: @escaping () -> Void = {},
+    init(look: Look = .onWhite, send: @escaping (String) async -> String?, onClose: (() -> Void)? = nil,
          onSent: @escaping () -> Void = {}, autoFocus: Bool = true) {
         self.look = look
         self.send = send
         self.onClose = onClose
         self.onSent = onSent
         self.autoFocus = autoFocus
+    }
+
+    func onFocusChange(_ action: @escaping (Bool) -> Void) -> Self {
+        var copy = self
+        copy.focusChanged = action
+        return copy
     }
 
     private enum Note: Equatable { case none, found(String), notFound, me, error(String) }
@@ -60,20 +68,20 @@ struct WatchInviteField: View {
                 .autocorrectionDisabled()
                 .submitLabel(.send)
                 .focused($focused)
-                .disabled(busy)
                 .onSubmit { Task { await submit() } }
                 .accessibilityLabel("邀请好友，输入对方的用户名或电子邮件")
             noteView
             actionButton
         }
         .padding(.leading, 20)
-        .padding(.trailing, 6)
+        .padding(.trailing, 2)
         .frame(maxWidth: .infinity, minHeight: 48)
         .contentShape(Capsule())
         .onTapGesture { focused = true }
         .modifier(WatchShake(shakes: CGFloat(shakes)))
         .onChange(of: text) { _, v in textChanged(v) }
         .onChange(of: focused) { _, f in
+            focusChanged?(f)
             if !f && text.isEmpty && !busy && !done { close() }
         }
         .task {
@@ -102,7 +110,8 @@ struct WatchInviteField: View {
             case .me:
                 Text("这是你").foregroundStyle(faint)
             case .error(let m):
-                Text(m).foregroundStyle(.red).lineLimit(1)
+                Text(m).foregroundStyle(.red).lineLimit(2).minimumScaleFactor(0.8)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .font(.footnote.weight(.semibold))
@@ -112,6 +121,8 @@ struct WatchInviteField: View {
 
     private var actionButton: some View {
         let empty = text.isEmpty
+        // 空着、又没有「收起来」可做（等候室、面板里）：淡的发送键，按不了
+        let idle = empty && onClose == nil
         return Button {
             if empty { close() } else { Task { await submit() } }
         } label: {
@@ -120,17 +131,19 @@ struct WatchInviteField: View {
                 if busy {
                     ProgressView().tint(look == .onWhite ? .white : .black)
                 } else {
-                    Image(systemName: empty ? "xmark" : "arrow.up")
+                    Image(systemName: empty && !idle ? "xmark" : "arrow.up")
                         .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(empty ? ink : (look == .onWhite ? Color.white : Color.black))
+                        .foregroundStyle(empty ? ink.opacity(idle ? 0.35 : 1) : (look == .onWhite ? Color.white : Color.black))
                 }
             }
             .frame(width: 36, height: 36)
-            .contentShape(Circle())
+            // 画出来 36 点，按得到的有 44 点
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(busy)
-        .accessibilityLabel(empty ? "取消邀请" : "发送邀请")
+        .disabled(busy || idle)
+        .accessibilityLabel(empty ? (idle ? "发送邀请" : "取消邀请") : "发送邀请")
         .animation(.snappy(duration: 0.2), value: empty)
     }
 
@@ -178,6 +191,8 @@ struct WatchInviteField: View {
         busy = false
         if let err {
             fail(err)
+            // 键盘留着，改一下马上能再发
+            focused = true
             return
         }
         Haptics.success()
@@ -201,7 +216,7 @@ struct WatchInviteField: View {
         focused = false
         text = ""
         note = .none
-        onClose()
+        onClose?()
     }
 }
 
@@ -249,6 +264,14 @@ final class WatchInboxStore {
     @ObservationIgnored private var started = false
     /// 这次打开 App 里往上推掉的：先不再弹（下次打开还会出来）
     @ObservationIgnored private var snoozed: Set<String> = []
+    /// 这次打开 App 里已经加入 / 回绝的：重连时服务器补发的列表里再有也不弹（收起的消息可能还没送到）
+    @ObservationIgnored private var handled: Set<String> = []
+    /// 断着时要收起的（房间码 → 是不是回绝）：连上就补发（以前断着时直接丢了，重连后那张卡又弹出来）
+    @ObservationIgnored private var pendingDismiss: [String: Bool] = [:]
+    /// 这条连接什么时候连上的：连稳了（≥60 秒）才把重试的间隔清零
+    @ObservationIgnored private var connectedAt: Date?
+    /// 顶上那张卡过一会儿自己收起（还在「一起看邀请」里）
+    @ObservationIgnored private var autoHide: Task<Void, Never>?
 
     private init() {}
 
@@ -284,9 +307,13 @@ final class WatchInboxStore {
             guard g == self.gen, self.socket == nil, UIApplication.shared.applicationState != .background else { return }
             var r = URLRequest(url: WatchParty.base.appendingPathComponent("v1/inbox/ws"))
             r.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-            r.timeoutInterval = 20
+            // WebSocket 的这个时限是「多久没收到东西就断」：以前 20 秒、心跳却 25 秒一次，
+            // 连上收到列表以后没人邀请就 20 秒超时、5 秒后重连——线上每 27 秒左右断一次，邀请在空档里会晚到、没有提示。
+            // 现在心跳 15 秒（服务器直接回 pong），时限 60 秒
+            r.timeoutInterval = 60
             let task = self.session.webSocketTask(with: r)
             self.socket = task
+            self.connectedAt = nil
             task.resume()
             self.receive(task, g)
             self.startPing(g)
@@ -302,6 +329,8 @@ final class WatchInboxStore {
     private func clear() {
         invites = []
         snoozed = []
+        handled = []
+        pendingDismiss = [:]
         failures = 0
         setShown(nil)
     }
@@ -320,11 +349,18 @@ final class WatchInboxStore {
                 guard let self, g == self.gen else { return }
                 switch result {
                 case .success(let message):
-                    self.failures = 0
+                    if self.connectedAt == nil {
+                        self.connectedAt = Date()
+                        self.flushDismiss()
+                    } else if let at = self.connectedAt, Date().timeIntervalSince(at) > 60 {
+                        // 连稳了才清零（以前收到任何一条就清零，连上就断的话间隔永远是 5 秒）
+                        self.failures = 0
+                    }
                     if case .string(let s) = message { self.handle(s) }
                     self.receive(task, g)
                 case .failure:
                     self.socket = nil
+                    self.connectedAt = nil
                     self.pingTask?.cancel()
                     // 没登录 / 令牌失效（4xx）：不重试；网络断了：过一会儿再连（5、10、20、40、60 秒）
                     if let http = task.response as? HTTPURLResponse, (400..<500).contains(http.statusCode) { return }
@@ -345,7 +381,7 @@ final class WatchInboxStore {
         pingTask?.cancel()
         pingTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(25))
+                try? await Task.sleep(for: .seconds(15))
                 guard let self, g == self.gen, let s = self.socket else { return }
                 s.send(.string(#"{"t":"ping"}"#)) { _ in }
             }
@@ -358,10 +394,13 @@ final class WatchInboxStore {
               let t = o["t"] as? String else { return }
         switch t {
         case "invites":
-            invites = (o["list"] as? [[String: Any]] ?? []).compactMap { Self.invite(from: $0) }.filter { $0.expires > Date() }
+            invites = (o["list"] as? [[String: Any]] ?? []).compactMap { Self.invite(from: $0) }
+                .filter { $0.expires > Date() && !handled.contains($0.code) && pendingDismiss[$0.code] == nil }
             pickBanner(announce: false)
         case "invite":
             guard let inv = Self.invite(from: o["invite"] as? [String: Any]) else { return }
+            // 同一个房间又邀请了一次：当新的看
+            handled.remove(inv.code)
             invites.removeAll { $0.code == inv.code }
             invites.insert(inv, at: 0)
             snoozed.remove(inv.code)
@@ -394,24 +433,46 @@ final class WatchInboxStore {
     private func setShown(_ inv: Invite?) {
         shown = inv
         WatchBanner.shared.update()
+        // 像系统的通知横幅：过一会儿自己收起（还在「我的 › 一起看邀请」里，邮件也发了）。旁白开着时不收，留够时间
+        autoHide?.cancel()
+        guard let inv, !UIAccessibility.isVoiceOverRunning else { return }
+        autoHide = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(12))
+            guard let self, !Task.isCancelled, self.shown?.code == inv.code else { return }
+            self.snooze(inv)
+        }
     }
 
-    /// 「加入」：这个账户所有设备上的这条都收起来，进房间
+    /// 「加入」：先进房间；进去了（房间说欢迎）才把这个账户所有设备上的这条收起（WatchParty 调 joined）——
+    /// 以前一点就收，加入没成就再也找不回来
     func accept(_ inv: Invite) {
-        dismissRemote(inv.code)
-        invites.removeAll { $0.code == inv.code }
+        snoozed.insert(inv.code)
         setShown(nil)
         guard let model else { return }
+        // 自己正在看的片子先停下（不然加入页、等候室底下还在出声）
+        PlayerCoordinator.shared.pauseForMaintenance()
         WatchParty.shared.joinFromInvite(code: inv.code, model: model, ticket: WatchJoinTicket(invite: inv))
     }
 
-    /// ×：不去了（所有设备上都收起来）
+    /// 进了房间：所有设备上的这条都收起来
+    func joined(code: String) {
+        handled.insert(code)
+        dismissRemote(code, declined: false)
+        invites.removeAll { $0.code == code }
+        if shown?.code == code { setShown(nil) }
+    }
+
+    /// ×：不去了（所有设备上都收起来；房间里会看到「某某 这次来不了」）
     func decline(_ inv: Invite) {
-        dismissRemote(inv.code)
+        handled.insert(inv.code)
+        dismissRemote(inv.code, declined: true)
         invites.removeAll { $0.code == inv.code }
         setShown(nil)
         pickBanner(announce: false)
     }
+
+    /// 正在问「离开现在的一起看？」：先别自己收起
+    func holdBanner() { autoHide?.cancel() }
 
     /// 往上推：先收起来（这次打开 App 里不再弹；「我的 › 加入一起看」里还能看到）
     func snooze(_ inv: Invite) {
@@ -420,11 +481,23 @@ final class WatchInboxStore {
         pickBanner(announce: false)
     }
 
-    private func dismissRemote(_ code: String) {
-        guard let s = socket,
-              let d = try? JSONSerialization.data(withJSONObject: ["t": "dismiss", "code": code]),
-              let str = String(data: d, encoding: .utf8) else { return }
+    /// 告诉收件箱收起这一条（declined：回绝，房间会告诉邀请的人）。断着时先记下，连上再发
+    private func dismissRemote(_ code: String, declined: Bool) {
+        var o: [String: Any] = ["t": "dismiss", "code": code]
+        if declined { o["declined"] = true }
+        guard let s = socket, connectedAt != nil,
+              let d = try? JSONSerialization.data(withJSONObject: o),
+              let str = String(data: d, encoding: .utf8) else {
+            pendingDismiss[code] = declined || (pendingDismiss[code] ?? false)
+            return
+        }
         s.send(.string(str)) { _ in }
+    }
+
+    private func flushDismiss() {
+        let todo = pendingDismiss
+        pendingDismiss = [:]
+        for (code, declined) in todo { dismissRemote(code, declined: declined) }
     }
 
     private static func invite(from d: [String: Any]?) -> Invite? {
@@ -500,6 +573,8 @@ final class FollowingHostingController<Content: View>: UIHostingController<Conte
 struct WatchInviteBannerView: View {
     private var inbox: WatchInboxStore { WatchInboxStore.shared }
     @State private var drag: CGFloat = 0
+    /// 已经在另一个一起看里时点了「加入」：先问一句
+    @State private var confirmSwitch: WatchInboxStore.Invite?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -513,6 +588,23 @@ struct WatchInviteBannerView: View {
                 .allowsHitTesting(false)
         }
         .animation(reduceMotion ? Animation.easeInOut(duration: 0.2) : Animation.snappy(duration: 0.42), value: inbox.shown?.code)
+        .alert("离开现在的一起看？", isPresented: Binding(get: { confirmSwitch != nil }, set: { if !$0 { confirmSwitch = nil } }), presenting: confirmSwitch) { inv in
+            Button("加入") { inbox.accept(inv) }
+            Button("取消", role: .cancel) {}
+        } message: { _ in
+            Text("加入这个邀请会离开你现在的一起看，其他人会继续观看。")
+        }
+    }
+
+    /// 已经在别的一起看里（正在看或者在等候室）：先问；以前直接悄悄离开了原来那个
+    private func tapJoin(_ inv: WatchInboxStore.Invite) {
+        let party = WatchParty.shared
+        if party.inRoom, party.code != inv.code {
+            inbox.holdBanner()
+            confirmSwitch = inv
+        } else {
+            inbox.accept(inv)
+        }
     }
 
     private func card(_ inv: WatchInboxStore.Invite) -> some View {
@@ -528,14 +620,16 @@ struct WatchInviteBannerView: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 4)
-            Button { inbox.accept(inv) } label: {
+            Button { tapJoin(inv) } label: {
                 Text("加入")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.black)
                     .padding(.horizontal, 16)
                     .frame(minHeight: 34)
                     .background(Color.white, in: Capsule())
-                    .contentShape(Capsule())
+                    // 画出来 34 点高，按得到的有 44 点
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("加入\(inv.fromName)的一起看")
@@ -545,15 +639,17 @@ struct WatchInviteBannerView: View {
                     .foregroundStyle(.white.opacity(0.8))
                     .frame(width: 30, height: 30)
                     .background(.white.opacity(0.12), in: Circle())
-                    .contentShape(Circle())
+                    // 画出来 30 点，按得到的有 44 点（离「加入」也远一点，免得按错）
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("拒绝")
         }
         .foregroundStyle(.white)
         .padding(.leading, 12)
-        .padding(.trailing, 10)
-        .padding(.vertical, 10)
+        .padding(.trailing, 4)
+        .padding(.vertical, 5)
         .frame(maxWidth: 520)
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
         .padding(.horizontal, 12)

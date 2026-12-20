@@ -27,8 +27,10 @@
 //     end                                           发起人结束（所有人）
 //   服务器 → 客户端
 //     welcome { you, room, members, invited, state, chat, s }    invited：邀请了、还没进来的人
-//     invited { member: { uid, name, username }, by }          有人被邀请了（等候室里显示「等待加入」）
+//     invited { member: { uid, name, username, at }, by }      有人被邀请了（等候室里显示「等待加入」）
+//     declined { member: { uid, name } }                    被邀请的人点了「×」（这次来不了）
 //     state   { state: { playing, pos, at, by, cause } }   at 是服务器毫秒时间：playing 时现在的位置 = pos + (现在 - at) / 1000
+//                                                           等够 10 秒还没好（cause timeout）：late 名字、lateIds 设备那一条的 id
 //     media   { media, state, by }
 //     member  { ev: join | leave | away | back | buffer | ready, member }
 //     chat    { msg: { id, from: { id, name }, text, at } }
@@ -41,6 +43,8 @@ const JOIN_WINDOW = 2 * 3600_000;     // 邀请 2 小时内有效
 const MAX_AGE = 12 * 3600_000;        // 一个房间最长 12 小时
 const EMPTY_GRACE = 10 * 60_000;      // 人都走了 10 分钟后清掉
 const AWAY_GRACE = 60_000;            // 掉线 60 秒内回来不算离开
+const LIVE_MAX = 40_000;              // 40 秒没有心跳（App 每 10 秒一次）的连接：开播、换集时不等它（挂在后台、早就断了只是还没关）
+const SEEN_KEEP = 32;                 // 进来过的设备最多记 32 台
 const WAIT_MAX = 10_000;              // 有人缓冲：大家最多等 10 秒
 const WAIT_BUDGET = 3;                // 同一个人 2 分钟内最多让大家等 3 次，再卡就不等了（自己追）
 const WAIT_BUDGET_WINDOW = 120_000;
@@ -192,6 +196,7 @@ async function invite(env, request, code) {
     id: crypto.randomUUID(), code,
     from: { id: user.id, name: user.name, ...(avatar ? { avatar } : {}) },
     media: { title: media.title, subtitle: media.subtitle, poster: media.poster, kind: media.kind },
+    to: { id: invitee.id, name: invitee.name },
     at: now, expires: now + JOIN_WINDOW,
   };
   const push = await inbox(env, invitee.id).fetch('https://inbox/push', { method: 'POST', body: JSON.stringify(card) });
@@ -271,13 +276,15 @@ export class WatchRoom {
     this.waits = {};      // id → [让大家等的时刻…]（WAIT_BUDGET）
     this.chatTimes = {};  // id → [发言时刻…]（CHAT_RATE）
     this.invited = {};    // 账户 → { uid, name, username, at, by }：邀请了、还没进来的人
+    this.seen = {};       // 设备那一条的 id → 最后一次打招呼的时刻：进来过的（重连、服务重启后都能回来，回来算「回来」不算新加入）
     ctx.blockConcurrencyWhile(async () => {
-      const v = await ctx.storage.get(['room', 'state', 'wait', 'away', 'invited']);
+      const v = await ctx.storage.get(['room', 'state', 'wait', 'away', 'invited', 'seen']);
       this.room = v.get('room') || null;
       this.state = v.get('state') || null;
       this.wait = v.get('wait') || null;
       this.away = v.get('away') || {};
       this.invited = v.get('invited') || {};
+      this.seen = v.get('seen') || {};
     });
   }
 
@@ -295,6 +302,7 @@ export class WatchRoom {
       this.wait = null;
       this.away = {};
       this.invited = {};
+      this.seen = {};
       await this.persist();
       await this.schedule();
       return json(this.publicRoom());
@@ -325,6 +333,17 @@ export class WatchRoom {
       }
       return json({ ok: true });
     }
+    if (path === '/declined') {
+      // 被邀请的人在收件箱里点了「×」：从「已邀请」里拿掉，告诉房间里的人
+      const b = await request.json().catch(() => ({}));
+      const uid = String(b.uid || '');
+      const inv = this.invited[uid];
+      if (!this.room || this.room.ended || !inv) return json({ ok: false });
+      delete this.invited[uid];
+      await this.persist();
+      this.broadcast({ t: 'declined', member: { uid, name: inv.name } });
+      return json({ ok: true });
+    }
     if (path === '/info') {
       if (!this.room) return json({ error: 'not_found', message: '没有这个房间' }, 404);
       if (this.room.ended) return json({ error: 'ended', message: '这次一起看已经结束了' }, 410);
@@ -344,13 +363,14 @@ export class WatchRoom {
     return { code: r.code, host: r.host, media: r.media, created: r.created, joinUntil: r.created + JOIN_WINDOW, started: !!r.started };
   }
 
-  /** 还能不能加入：没结束、没超过最长时间；邀请 2 小时内有效，房间里有人时一直能进；已经在里面（重连）的随时能回来 */
+  /** 还能不能加入：没结束、没超过最长时间；邀请 2 小时内有效，房间里有人时一直能进；
+   *  进来过的（重连；服务更新后大家同时断开、房间里一时没人）随时能回来 */
   joinable(userId) {
     const r = this.room;
     if (!r || r.ended) return false;
     const now = Date.now();
     if (now > r.created + MAX_AGE) return false;
-    if (userId && (this.members().some(m => m.id === userId) || this.away[userId])) return true;
+    if (userId && (this.members().some(m => m.id === userId) || this.away[userId] || this.seen[userId])) return true;
     return now < r.created + JOIN_WINDOW || this.members().length > 0;
   }
 
@@ -399,6 +419,8 @@ export class WatchRoom {
         let changed = false;
         const rtt = Number(msg.r);
         if (msg.r != null && Number.isFinite(rtt) && rtt >= 0 && rtt < 10_000 && Math.abs((me.rtt ?? -1e9) - rtt) >= 10) { next.rtt = Math.round(rtt); changed = true; }
+        // 最后一次心跳（开播、换集时不等早就没动静的连接）：隔 15 秒以上才记一次
+        if (!me.seenAt || now - me.seenAt >= 15_000) { next.seenAt = now; changed = true; }
         const d = Number(msg.d);
         if (msg.d === null && me.drift != null) { delete next.drift; changed = true; }
         else if (msg.d != null && Number.isFinite(d) && Math.abs(d) < 3_600_000 && Math.round(d) !== me.drift) { next.drift = Math.round(d); changed = true; }
@@ -411,16 +433,24 @@ export class WatchRoom {
         if (avatar) await this.ctx.storage.put('avatar:' + (me.uid || me.id), avatar);
         const label = typeof msg.device === 'string' ? msg.device.replace(/[^\p{L}\p{N} ]/gu, '').slice(0, 20) : '';
         if (label) me.label = label;
-        const back = !!this.away[me.id] || me.hello;
+        // 回来（不是新加入）：掉线 60 秒内、这条连接打过招呼、或者以前进来过（快速重连时旧连接已被顶掉，服务更新后大家同时断开）
+        const back = !!this.away[me.id] || me.hello || !!this.seen[me.id];
         delete this.away[me.id];
-        if (this.invited[me.uid || me.id]) delete this.invited[me.uid || me.id];
-        ws.serializeAttachment({ ...me, hello: true });
+        const uid = me.uid || me.id;
+        const wasInvited = !!this.invited[uid];
+        if (wasInvited) delete this.invited[uid];
+        this.seen[me.id] = now;
+        const ids = Object.keys(this.seen);
+        if (ids.length > SEEN_KEEP) for (const k of ids.sort((x, y) => this.seen[x] - this.seen[y]).slice(0, ids.length - SEEN_KEEP)) delete this.seen[k];
+        ws.serializeAttachment({ ...me, hello: true, seenAt: now });
         me.hello = true;
         await this.persist();
         const chat = (await this.ctx.storage.get('chat')) || [];
         this.send(ws, { t: 'welcome', you: { id: me.id, uid: me.uid || me.id, name: me.name }, room: this.publicRoom(), members: await this.memberList(true), invited: Object.values(this.invited), state: this.state, chat, s: now });
         this.broadcast({ t: 'member', ev: back ? 'back' : 'join', member: await this.memberCard(me, true) }, ws);
         await this.schedule();
+        // 被 @ 邀请的人进来了：他所有设备上的那条邀请都收起来（App 自己也会收；这里兜底，比如从邀请链接进来的）
+        if (wasInvited) await this.clearInbox(uid);
         return;
       }
       case 'start': {
@@ -521,6 +551,7 @@ export class WatchRoom {
         return;
       }
       case 'bye':
+        delete this.seen[me.id];
         ws.serializeAttachment({ ...me, left: true });
         try { ws.close(1000, 'bye'); } catch {}
         await this.left(me, ws);
@@ -535,6 +566,7 @@ export class WatchRoom {
         this.broadcast({ t: 'ended', by: { id: me.id, name: me.name } });
         for (const s of this.ctx.getWebSockets()) { try { s.close(1000, 'ended'); } catch {} }
         await this.ctx.storage.setAlarm(Date.now() + 60_000);
+        await this.clearInvites();
         return;
       }
       default:
@@ -577,10 +609,13 @@ export class WatchRoom {
   async resume(cause) {
     const now = Date.now();
     const pos = this.wait ? this.wait.from : this.state.pos;
-    const late = cause === 'timeout' && this.wait ? this.wait.ids.map(id => this.nameOf(id)).filter(Boolean) : [];
+    const lateIds = cause === 'timeout' && this.wait ? this.wait.ids.slice(0, MAX_MEMBERS) : [];
+    const late = lateIds.map(id => this.nameOf(id)).filter(Boolean);
     this.wait = null;
     this.setState({ playing: true, pos, at: now + this.lead(), by: null, cause });
     if (late.length) this.state.late = late.slice(0, 3);
+    // 没好的人认得出是自己（「你的网络较慢，大家先继续播放了」）
+    if (lateIds.length) this.state.lateIds = lateIds;
     this.broadcast({ t: 'state', state: this.state });
     await this.persist();
   }
@@ -614,7 +649,8 @@ export class WatchRoom {
 
   /** 开播、换集：连着的人都把片子准备好（停在 pos）再一起放，最多等 10 秒 */
   loadWait(pos, me, cause, now) {
-    const ids = this.members().map(a => a.id);
+    // 40 秒没有心跳的连接（挂在后台、网络早断了只是还没关）不等：不然大家每次都白等 10 秒
+    const ids = this.members().filter(a => a.id === me.id || now - (a.seenAt || a.joined || 0) < LIVE_MAX).map(a => a.id);
     this.wait = { ids, until: now + WAIT_MAX, from: pos, load: true };
     this.setState({ playing: false, pos, at: now, by: { id: me.id, name: me.name }, cause });
   }
@@ -638,6 +674,7 @@ export class WatchRoom {
         this.broadcast({ t: 'ended', by: null });
         for (const s of this.ctx.getWebSockets()) { try { s.close(1000, 'ended'); } catch {} }
       }
+      await this.clearInvites();
       await this.ctx.storage.deleteAlarm();
       await this.ctx.storage.deleteAll();
       this.room = null;
@@ -656,6 +693,7 @@ export class WatchRoom {
     if (!this.members().length && !Object.keys(this.away).length) {
       const emptySince = (await this.ctx.storage.get('emptySince')) || now;
       if (now - emptySince >= EMPTY_GRACE && now > this.room.created + JOIN_WINDOW) {
+        await this.clearInvites();
         await this.ctx.storage.deleteAlarm();
         await this.ctx.storage.deleteAll();
         this.room = null;
@@ -681,7 +719,22 @@ export class WatchRoom {
   }
 
   async persist() {
-    await this.ctx.storage.put({ room: this.room, state: this.state, wait: this.wait, away: this.away, invited: this.invited });
+    await this.ctx.storage.put({ room: this.room, state: this.state, wait: this.wait, away: this.away, invited: this.invited, seen: this.seen });
+  }
+
+  /** 这个账户所有设备上、这个房间的那条邀请收起来 */
+  async clearInbox(uid) {
+    if (!this.room) return;
+    try { await inbox(this.env, uid).fetch('https://inbox/remove', { method: 'POST', body: JSON.stringify({ code: this.room.code }) }); } catch {}
+  }
+
+  /** 一起看结束了（或到期、清掉了）：还没进来的人收件箱里的邀请都收起来（以前留着，点了才说已结束） */
+  async clearInvites() {
+    const uids = Object.keys(this.invited);
+    if (!uids.length) return;
+    this.invited = {};
+    if (this.room) await this.ctx.storage.put('invited', {});
+    await Promise.allSettled(uids.map(uid => this.clearInbox(uid)));
   }
 
   // MARK: 人
@@ -753,7 +806,8 @@ function cleanID(v) {
 // MARK: 收件箱（Durable Object，每个账户一个）
 //
 // App 在前台时连着（GET /v1/inbox/ws）：有人 @ 邀请就马上收到 invite；连上时先收到还有效的那些（invites）。
-// 点「加入」或「忽略」：dismiss → 这个账户所有设备上的那一条都收起来（removed）。
+// 进了房间或点「×」：dismiss → 这个账户所有设备上的那一条都收起来（removed）；「×」带 declined，房间里会看到「这次来不了」。
+// 一起看结束了 / 到期了：房间叫 /remove，也收起来。
 // 心跳 {"t":"ping"} 由运行时直接回 {"t":"pong"}，不叫醒这个对象：一直连着也几乎不花钱。
 
 const INBOX_KEEP = 20;
@@ -784,6 +838,17 @@ export class WatchInbox {
       this.broadcast({ t: 'invite', invite: card });
       return json({ ok: true, online: this.ctx.getWebSockets().length });
     }
+    if (path === '/remove') {
+      // 房间说的：一起看结束了 / 他已经进去了——这条收起来
+      const b = await request.json().catch(() => ({}));
+      const code = String(b.code || '');
+      if (this.invites.some(i => i.code === code)) {
+        this.invites = this.live().filter(i => i.code !== code);
+        await this.ctx.storage.put('invites', this.invites);
+        this.broadcast({ t: 'removed', code });
+      }
+      return json({ ok: true });
+    }
     if (path === '/ws') {
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair);
@@ -798,10 +863,15 @@ export class WatchInbox {
     let msg;
     try { msg = JSON.parse(typeof raw === 'string' ? raw : new TextDecoder().decode(raw)); } catch { return; }
     if (msg.t === 'dismiss' && typeof msg.code === 'string') {
+      const card = this.invites.find(i => i.code === msg.code);
       const before = this.invites.length;
       this.invites = this.live().filter(i => i.code !== msg.code);
       if (this.invites.length !== before) await this.ctx.storage.put('invites', this.invites);
       this.broadcast({ t: 'removed', code: msg.code });
+      // 「×」（这次来不了）：告诉房间，邀请的人那边不再一直显示「等待加入」
+      if (msg.declined === true && card && card.to && card.to.id && CODE_RE.test(msg.code)) {
+        try { await stub(this.env, msg.code).fetch('https://room/declined', { method: 'POST', body: JSON.stringify({ uid: card.to.id }) }); } catch {}
+      }
     }
   }
 

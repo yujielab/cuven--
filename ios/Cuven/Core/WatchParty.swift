@@ -62,6 +62,8 @@ final class WatchParty {
         let id: String
         var name: String
         var username: String?
+        /// 什么时候邀请的：十分钟内显示「等待加入」（转圈），久了就是「已邀请」
+        var at: Date? = nil
     }
 
     struct Message: Identifiable, Equatable {
@@ -82,6 +84,8 @@ final class WatchParty {
         var cause = "created"
         /// 等够 10 秒还没好的人（timeout 时才有）
         var late: [String] = []
+        /// 同上，这些人的编号（认得出是不是自己；老的房间服务不带）
+        var lateIDs: [String] = []
         /// 服务器给的编号（一次加一）：比手上的旧就不用
         var seq = 0
         /// 引起这个状态的那一下操作的编号（自己发的认得出回声）
@@ -115,10 +119,11 @@ final class WatchParty {
     }
 
     enum WatchError: LocalizedError, Equatable {
-        case signedOut, network, ended, expired, full, notFound, server(String)
+        case signedOut, sessionExpired, network, ended, expired, full, notFound, server(String)
         var errorDescription: String? {
             switch self {
             case .signedOut: return "请先登录。"
+            case .sessionExpired: return "登录已过期。请重新登录。"
             case .network: return "无法连接一起看。请检查网络连接后重试。"
             case .ended: return "这次一起看已结束。"
             case .expired: return "这个邀请已失效。请让对方重新邀请你。"
@@ -238,6 +243,10 @@ final class WatchParty {
     /// 到点开播的时刻（毫秒）：之后第一次量到的差用来修正 startLat
     @ObservationIgnored private var firedAt: Double?
     @ObservationIgnored private var lastResync: Double = 0
+    /// 第一次加入：15 秒还没进去就说一声（加入页上可以重试），不让人一直看着转圈
+    @ObservationIgnored private var joinWatchdog: Task<Void, Never>?
+    /// 聊天的触感：面板关着时才震，3 秒内最多一次
+    @ObservationIgnored private var lastChatHaptic: Double = 0
     /// 正在微调速度追平
     @ObservationIgnored private var nudging = false
     /// 停着时跳到过的那一格（同一个位置不反复跳）
@@ -306,7 +315,10 @@ final class WatchParty {
         let o = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
         switch status {
         case 200..<300:
-            if let u = o?["user"] as? [String: Any], let inv = Self.invitee(from: u) { addInvited(inv) }
+            if let u = o?["user"] as? [String: Any], let inv = Self.invitee(from: u) {
+                addInvited(inv)
+                if phase == .watching { toast("已邀请 \(inv.name)") }
+            }
             return nil
         case 0: return WatchError.network.errorDescription
         case 401: return WatchError.signedOut.errorDescription
@@ -444,6 +456,8 @@ final class WatchParty {
             p.play()
         }
         socketGen += 1
+        joinWatchdog?.cancel()
+        joinWatchdog = nil
         socket?.cancel(with: .goingAway, reason: nil)
         socket = nil
         pingTask?.cancel()
@@ -566,6 +580,14 @@ final class WatchParty {
         socketGen += 1
         let gen = socketGen
         pingTask?.cancel()
+        if meID == nil, joinWatchdog == nil {
+            joinWatchdog = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(15))
+                guard let self, !Task.isCancelled, self.inRoom, self.meID == nil, self.code == code else { return }
+                self.joinWatchdog = nil
+                self.fail(.network)
+            }
+        }
         Task {
             let token: String
             switch await TokenBroker.shared.token() {
@@ -612,9 +634,13 @@ final class WatchParty {
         guard gen == socketGen, inRoom else { return }
         connected = false
         pingTask?.cancel()
-        // 握手就被拒（房间不在了、满了、过期了）：不重试
+        // 握手就被拒（房间不在了、满了、过期了）：不重试。已经在房间里的（重连时被拒）：是这次一起看结束了 / 登录过期了，不是邀请失效
         if let http = task.response as? HTTPURLResponse, (400..<500).contains(http.statusCode) {
-            fail(Self.error(status: http.statusCode, data: nil))
+            var e = Self.error(status: http.statusCode, data: nil)
+            if meID != nil {
+                if http.statusCode == 404 || http.statusCode == 410 { e = .ended } else if http.statusCode == 401 { e = .sessionExpired }
+            }
+            fail(e)
             return
         }
         scheduleReconnect()
@@ -633,8 +659,9 @@ final class WatchParty {
         reconnecting = true
         WatchOverlay.shared.update()
         reconnectTask?.cancel()
-        // 1、2、4、8、15 秒…再试
-        let delay = min(15, pow(2, Double(min(4, Int(gone / 4)))))
+        // 房间那边 60 秒内回来不算离开：这段时间 1 秒、然后每 3 秒试一次（以前 1、2、4、8、15 秒，断 20 秒可能还要再等 15 秒）；之后 8 秒。
+        // 网络一回来（NetworkAuto）马上连，不等
+        let delay: Double = gone < 1 ? 1 : (gone < 60 ? 3 : 8)
         reconnectTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(delay))
             guard let self, !Task.isCancelled, self.inRoom else { return }
@@ -642,11 +669,18 @@ final class WatchParty {
         }
     }
 
+    /// 网络回来了（NetworkAuto）：断着的话马上重连，不等下一次重试
+    func networkBack() {
+        guard inRoom, !connected, code != nil else { return }
+        reconnectTask?.cancel()
+        connect()
+    }
+
     private func fail(_ e: WatchError) {
         let wasWatching = phase == .watching
         teardown()
         if wasWatching {
-            showNotice(e == .network ? "已断开与一起看的连接。你可以继续观看。" : (e.errorDescription ?? "已离开一起看。"))
+            showNotice(e == .network ? "已断开与一起看的连接。你可以继续观看。" : e == .ended ? "这次一起看已结束。你可以继续观看。" : (e.errorDescription ?? "已离开一起看。"))
         } else {
             lastError = e.errorDescription
         }
@@ -706,11 +740,17 @@ final class WatchParty {
             pendingID = nil
             state = Self.state(from: o["state"] as? [String: Any])
             startPing(socketGen)
+            joinWatchdog?.cancel()
+            joinWatchdog = nil
             if phase == .joining { phase = .lobby }
+            // 第一次进来：收件箱里的这一条这时才收起（以前点「加入」就收，加入没成的话就再也找不回来）
+            if !again, let c = code { WatchInboxStore.shared.joined(code: c) }
             // 房间已经在放 / 在准备开播：直接进播放器跟上大家（已经在放、加入页按住时先留在加入页放波纹，见 holdJoin）
             if phase == .lobby, preparing || ((started || state.playing) && !holdJoin) { enterPlayer() }
             if phase == .watching {
                 if again { toast("已重新连接") }
+                // 断线期间房间换了集：跟上房间这一集（以前停在旧的那集上，操作还会把大家拉到旧那集的位置）
+                if let m = media, attachedPath != m.path, let model { PlayerCoordinator.shared.follow(Self.request(for: m), model: model) }
                 align()
                 reportLoadedIfReady()
             }
@@ -743,10 +783,12 @@ final class WatchParty {
             started = true
             pendingID = nil
             state = Self.state(from: o["state"] as? [String: Any])
-            if (by?["id"] as? String) != meID, attachedPath != m.path {
-                let who = (by?["name"] as? String) ?? "有人"
-                let what = m.subtitle.map { "「" + $0 + "」" } ?? "《" + m.title + "》"
-                toast(who + " 换到了" + what, member: by?["id"] as? String)
+            if attachedPath != m.path {
+                if (by?["id"] as? String) != meID {
+                    let who = (by?["name"] as? String) ?? "有人"
+                    let what = m.subtitle.map { "「" + $0 + "」" } ?? "《" + m.title + "》"
+                    toast(who + " 换到了" + what, member: by?["id"] as? String)
+                }
                 if phase == .watching, let model { PlayerCoordinator.shared.follow(Self.request(for: m), model: model) }
             }
             if phase == .lobby { enterPlayer() }
@@ -791,6 +833,11 @@ final class WatchParty {
             if let byID = by?["id"] as? String, byID != meUID, let byName = by?["name"] as? String {
                 toast("\(byName) 邀请了 \(inv.name)")
             }
+        case "declined":
+            guard let d = o["member"] as? [String: Any], let uid = d["uid"] as? String else { return }
+            let name = (d["name"] as? String) ?? invited.first { $0.id == uid }?.name ?? "对方"
+            invited.removeAll { $0.id == uid }
+            toast("\(name) 这次来不了")
         case "chat":
             guard let m = Self.message(from: o["msg"] as? [String: Any]) else { return }
             if !messages.contains(where: { $0.id == m.id }) { messages.append(m) }
@@ -799,8 +846,11 @@ final class WatchParty {
                 if !panelOpen {
                     unread += 1
                     toast("\(m.fromName)：\(m.text)", member: m.fromID, chat: true)
+                    if Self.nowMS() - lastChatHaptic > 3000 {
+                        lastChatHaptic = Self.nowMS()
+                        Haptics.selection()
+                    }
                 }
-                Haptics.selection()
                 UIAccessibility.post(notification: .announcement, argument: "\(m.fromName)说：\(m.text)")
             }
         case "pong":
@@ -838,6 +888,8 @@ final class WatchParty {
         case "pause": text = mine ? nil : "\(who) 暂停了"
         case "seek": text = mine ? nil : "\(who) 跳到了 \(Self.clock(s.pos))"
         case "resume": text = old.cause == "wait" ? "继续播放" : nil
+        case "timeout" where meID.map { s.lateIDs.contains($0) } ?? false:
+            text = old.cause == "wait" ? "你的网络较慢，大家先继续播放了，正在追上…" : "你还没准备好，大家先开始了，正在追上…"
         case "timeout":
             let names = s.late.isEmpty ? (old.byName.map { [$0] } ?? []) : s.late
             let list = names.isEmpty ? "有人" : names.joined(separator: "、")
@@ -849,10 +901,13 @@ final class WatchParty {
 
     // MARK: 聊天
 
-    func send(chat text: String) {
+    /// 发出去了回 true；断着的时候回 false（输入框留着字，界面说一声）
+    @discardableResult
+    func send(chat text: String) -> Bool {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !t.isEmpty, connected else { return }
+        guard !t.isEmpty, connected, socket != nil else { return false }
         sendJSON(["t": "chat", "text": String(t.prefix(300))])
+        return true
     }
 
     // MARK: 提示条
@@ -1058,7 +1113,7 @@ final class WatchParty {
     /// 人的操作能不能当真、发出去：在房间里连着、片源好了、对上过房间（之前播放器自己的跳转、缓冲不算），App 在前台（或画中画）
     private var canSendLocal: Bool {
         guard phase == .watching, connected, let p = player, p.currentItem?.status == .readyToPlay,
-              let a = armedAt, Self.nowMS() - a > 600 else { return false }
+              attachedPath == media?.path, let a = armedAt, Self.nowMS() - a > 600 else { return false }
         return UIApplication.shared.applicationState == .active || pipActive
     }
 
@@ -1074,7 +1129,11 @@ final class WatchParty {
         }
         // 切到后台、来电：系统停的（回到前台再跟上）
         if system {
-            if !playing { systemHeld = true }
+            if !playing {
+                systemHeld = true
+                // 这边也当它停着：回到前台时 align() 看到「该停、确实停着」就不会当成人按的暂停发出去，而是对齐、到点跟上大家
+                wantPlaying = false
+            }
             return
         }
         guard armedAt != nil else { return }
@@ -1427,7 +1486,8 @@ final class WatchParty {
 
     private static func invitee(from d: [String: Any]) -> Invitee? {
         guard let id = (d["uid"] as? String) ?? (d["id"] as? String) else { return nil }
-        return Invitee(id: id, name: d["name"] as? String ?? "朋友", username: d["username"] as? String)
+        let at = (d["at"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue / 1000) }
+        return Invitee(id: id, name: d["name"] as? String ?? "朋友", username: d["username"] as? String, at: at)
     }
 
     private static func message(from d: [String: Any]?) -> Message? {
@@ -1446,6 +1506,7 @@ final class WatchParty {
                          byID: by?["id"] as? String, byName: by?["name"] as? String,
                          cause: d["cause"] as? String ?? "",
                          late: d["late"] as? [String] ?? [],
+                         lateIDs: d["lateIds"] as? [String] ?? [],
                          seq: (d["seq"] as? NSNumber)?.intValue ?? 0,
                          id: d["id"] as? String)
     }
