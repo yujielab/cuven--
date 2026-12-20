@@ -5,7 +5,8 @@
 
 · 绑定：WATCH（Durable Object，类 WatchRoom，SQLite 存储，每个房间一个）；INBOX（类 WatchInbox，每个账户一个收件箱，@ 邀请实时送到）；
   SECURITY（服务绑定到 cuven-security：/v1/me 认人、/v1/watch/invite 认被邀请的人并发邮件）。
-· 没有密钥：房间服务不碰口令和令牌签名，只把客户端的令牌、User-Agent、IP 原样转给账户服务问「这是谁」。
+· 房间服务不碰口令和令牌签名，只把客户端的令牌、User-Agent、IP 原样转给账户服务问「这是谁」。
+  机密只有后台测试用的 WATCH_ADMIN_KEY（在 Cloudflare 上设，和账户服务那边同一个值）：发布时原样留着（keep_bindings），不写在这里。
 · 迁移：v1 新建 WatchRoom，v2 新建 WatchInbox。线上是 v1 就带上 v1 → v2；什么都没有就一次建两个；已经是 v2 只换代码。
   线上是别的标签说明有人动过，停下来不发。
 · 发布后把 watch.cuven.us 指到这个 Worker（Workers 自定义域名；已经指好了就跳过）。
@@ -70,6 +71,8 @@ meta = {
         {'type': 'service', 'name': 'SECURITY', 'service': 'cuven-security'},
     ],
     'observability': {'enabled': True},
+    # 机密（后台测试用的 WATCH_ADMIN_KEY）不写在这里：照旧留着线上那一份，不会因为重新发布被冲掉
+    'keep_bindings': ['secret_text'],
 }
 if tag is None:
     meta['migrations'] = {'new_tag': TAG, 'new_sqlite_classes': ['WatchRoom', 'WatchInbox']}

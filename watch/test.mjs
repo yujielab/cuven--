@@ -12,6 +12,7 @@ const mf = new Miniflare({
   script,
   compatibilityDate: '2026-08-01',
   durableObjects: { WATCH: 'WatchRoom', INBOX: 'WatchInbox' },
+  bindings: { WATCH_ADMIN_KEY: 'test-admin-key-0123456789abcdef' },
   serviceBindings: {
     SECURITY: async req => {
       seenUA.push(req.headers.get('User-Agent') || '');
@@ -474,6 +475,143 @@ ok(tenth.status === 409, '有人掉线（60 秒内等着回来）：他的位置
 const p3back = await connect(code2, 't3');
 p3back.send && p3back.send({ t: 'hello' });
 ok(p3back.status === 101 && !!(await p3back.next('welcome')), '掉线的人回来：进得来（以前位置被占了，说房间已满）');
+
+console.log('■ 后台发起的一起看测试');
+{
+  const ADMIN = 'test-admin-key-0123456789abcdef';
+  const admin = (path, body, key = ADMIN) => mf.dispatchFetch('https://watch.cuven.us' + path, {
+    method: body === undefined ? 'GET' : 'POST', headers: key ? { 'X-Watch-Admin': key } : {}, body: body === undefined ? undefined : JSON.stringify(body) });
+  const ep = { path: '/TV/Show/S01E02.mkv', title: '第 2 集', kind: 'episode', seriesPath: '/TV/Show', episode: 2 };
+  let rr = await admin('/v1/admin/test/123456', undefined, null);
+  ok(rr.status === 404 && (await rr.json()).error === 'not_found', '没带密钥看房间：这组接口当不存在（404）');
+  rr = await admin('/v1/admin/test', { media }, null);
+  ok(rr.status === 404, '没带 X-Watch-Admin：404');
+  rr = await admin('/v1/admin/test', { media }, 'wrong-key-wrong-key-wrong-key');
+  ok(rr.status === 404, '密钥不对：404');
+
+  const IB = await connectInbox('tok-b');
+  await IB.next('invites');
+  rr = await admin('/v1/admin/test', { media, to: { id: 'u2', name: '小明', username: 'xiaoming' } }, ADMIN);
+  const made = await rr.json();
+  ok(rr.status === 200 && /^\d{6}$/.test(made.code) && made.room.host.name === 'Cuven 测试' && made.invited.user.id === 'u2' && made.invited.online === true,
+    `建测试房间 ${made.code}：发起人「Cuven 测试」，邀请了小明（他的收件箱连着）`);
+  const T = made.code;
+  const card = await IB.next('invite');
+  ok(card && card.invite.code === T && card.invite.from.id === 'cuven-test' && card.invite.test === true && card.invite.media.title === media.title,
+    '小明的收件箱马上收到邀请（发起人 Cuven 测试，标着 test）');
+  let view = await (await admin(`/v1/admin/test/${T}`, undefined, ADMIN)).json();
+  ok(view.room.test === true && view.invited.some(x => x.uid === 'u2') && view.members.length === 0 && view.state.playing === false, '后台看房间：测试房间、已邀请小明、还没人进来');
+
+  const TB = await connect(T, 'tok-b', 'dev-b-0001');
+  TB.send({ t: 'hello', device: 'iPhone' });
+  const tw = await TB.next('welcome');
+  ok(tw && tw.room.host.id === 'cuven-test' && tw.state.playing === false && tw.invited.length === 0, '小明进来：发起人是 Cuven 测试，「已邀请」里没有他自己了');
+  TB.send({ t: 'end' });
+  const notHost = await TB.next('error');
+  ok(notHost && notHost.code === 'not_host', '房间里的人结束不了测试房间（只有后台能结束）');
+
+  rr = await admin(`/v1/admin/test/${T}/start`, { pos: 0 }, ADMIN);
+  let s1 = await TB.next('state');
+  ok(rr.status === 200 && s1 && s1.state.cause === 'start' && s1.state.playing === false, '后台点开始：小明那边先准备（停在起点）');
+  TB.send({ t: 'loaded', path: media.path });
+  s1 = await TB.next('state');
+  ok(s1 && s1.state.playing === true && s1.state.cause === 'resume', '小明准备好了：一起放');
+  rr = await admin(`/v1/admin/test/${T}/start`, {}, ADMIN);
+  ok(rr.status === 409, '已经开始了：不能再开始一次');
+
+  await sleep(300);
+  rr = await admin(`/v1/admin/test/${T}/pause`, {}, ADMIN);
+  s1 = await TB.next('state');
+  ok(rr.status === 200 && s1 && s1.state.playing === false && s1.state.cause === 'pause' && s1.state.by.name === 'Cuven 测试' && s1.state.pos > 0,
+    `后台暂停：停在现在放到的地方（${s1 && s1.state.pos.toFixed(2)} 秒），是「Cuven 测试」按的`);
+  rr = await admin(`/v1/admin/test/${T}/seek`, { pos: 120 }, ADMIN);
+  s1 = await TB.next('state');
+  ok(s1 && s1.state.pos === 120 && s1.state.playing === false, '后台拖到 120 秒：停着的还停着');
+  rr = await admin(`/v1/admin/test/${T}/seek`, {}, ADMIN);
+  ok(rr.status === 400, '拖动不带秒数：400');
+  const t0 = Date.now();
+  rr = await admin(`/v1/admin/test/${T}/play`, {}, ADMIN);
+  s1 = await TB.next('state');
+  ok(s1 && s1.state.playing === true && s1.state.pos === 120 && s1.state.at > t0, '后台播放：从 120 秒、定在稍后的同一时刻一起放');
+
+  rr = await admin(`/v1/admin/test/${T}/buffer`, {}, ADMIN);
+  const bm = await TB.next('member');
+  s1 = await TB.next('state');
+  ok(bm && bm.ev === 'buffer' && bm.member.id === 'cuven-test' && s1 && s1.state.cause === 'wait' && s1.state.playing === false, '后台试缓冲：大家停下等「Cuven 测试」');
+  rr = await admin(`/v1/admin/test/${T}/ready`, {}, ADMIN);
+  s1 = await TB.next('state');
+  ok(rr.status === 200 && s1 && s1.state.playing === true && s1.state.cause === 'resume', '「Cuven 测试」好了：接着一起放');
+  rr = await admin(`/v1/admin/test/${T}/ready`, {}, ADMIN);
+  ok(rr.status === 409, '没在等它时说好了：409');
+
+  rr = await admin(`/v1/admin/test/${T}/chat`, { text: '  测试  消息 ' }, ADMIN);
+  const cm = await TB.next('chat');
+  ok(cm && cm.msg.text === '测试 消息' && cm.msg.from.name === 'Cuven 测试', '后台发消息：房间里看到「Cuven 测试」说的话');
+
+  rr = await admin(`/v1/admin/test/${T}/media`, { media: ep }, ADMIN);
+  const mm = await TB.next('media');
+  ok(mm && mm.media.path === ep.path && mm.state.cause === 'media', '后台换集：大家准备下一集');
+  TB.send({ t: 'loaded', path: ep.path });
+  s1 = await TB.next('state');
+  ok(s1 && s1.state.playing === true && s1.state.pos === 0, '准备好了：下一集从头一起放');
+
+  TB.send({ t: 'ping', c: 1, r: 80, d: 35 });
+  await TB.next('pong');
+  view = await (await admin(`/v1/admin/test/${T}`, undefined, ADMIN)).json();
+  const vb = view.members.find(x => x.uid === 'u2');
+  ok(vb && vb.device === 'iPhone' && vb.rtt === 80 && vb.drift === 35 && view.state.playing === true && view.position >= 0 && view.chat.length === 1,
+    `后台看房间：小明（iPhone）来回 ${vb && vb.rtt} 毫秒、差 ${vb && vb.drift} 毫秒，正在放，有一条消息`);
+
+  rr = await admin(`/v1/admin/test/${T}/fly`, {}, ADMIN);
+  ok(rr.status === 404, '没有的操作：404');
+
+  const IC = await connectInbox('tok-c');
+  await IC.next('invites');
+  rr = await admin(`/v1/admin/test/${T}/invite`, { to: { id: 'u3', name: '小红' } }, ADMIN);
+  const inv3 = await IC.next('invite');
+  ok(rr.status === 200 && inv3 && inv3.invite.code === T && inv3.invite.from.name === 'Cuven 测试', '后台再邀请小红：她的收件箱收到');
+  const ti = await TB.next('invited');
+  ok(ti && ti.member.uid === 'u3', '房间里看到「已邀请」小红');
+
+  rr = await admin(`/v1/admin/test/${T}/end`, {}, ADMIN);
+  const en = await TB.next('ended');
+  ok(rr.status === 200 && en && en.by.id === 'cuven-test', '后台结束：房间里的人收到「结束了」');
+  const gone3 = await IC.next('removed');
+  ok(gone3 && gone3.code === T, '还没进来的小红：收件箱里的邀请收起来');
+  rr = await admin(`/v1/admin/test/${T}/play`, {}, ADMIN);
+  ok(rr.status === 410, '结束了以后：不能再操作（410）');
+  for (const x of [IB, IC]) x.ws.close();
+
+  // 已经在放的测试房间：中途加入，进来就跟上
+  rr = await admin('/v1/admin/test', { media, playing: true, pos: 300 }, ADMIN);
+  const live = await rr.json();
+  ok(live.room.started === true && live.invited === null, '建「已经在放」的测试房间（不邀请人）');
+  await sleep(400);
+  const TC = await connect(live.code, 'tok-c');
+  TC.send({ t: 'hello' });
+  const lw = await TC.next('welcome');
+  ok(lw && lw.state.playing === true && lw.state.pos === 300 && lw.s - lw.state.at >= 300, '中途加入：房间正在从 300 秒往后放，进来就跟上');
+  TC.send({ t: 'bye' });
+
+  // 没人在时点开始：不用等谁，直接放
+  rr = await admin('/v1/admin/test', { media }, ADMIN);
+  const empty = (await rr.json()).code;
+  rr = await admin(`/v1/admin/test/${empty}/start`, {}, ADMIN);
+  view = await rr.json();
+  ok(view.state.playing === true && view.state.cause === 'resume' && view.wait === null, '没人在时点开始：直接放，不空等 10 秒');
+
+  // 别人的（真的）一起看：后台看不到也动不了
+  rr = await admin(`/v1/admin/test/${code}`, undefined, ADMIN);
+  ok(rr.status === 403, '真人的房间：后台看不了（403）');
+  rr = await admin(`/v1/admin/test/${code}/pause`, {}, ADMIN);
+  ok(rr.status === 403, '真人的房间：后台动不了（403）');
+  rr = await admin('/v1/admin/test/123456', undefined, ADMIN);
+  ok(rr.status === 404, '没有的房间：404');
+  rr = await mf.dispatchFetch('https://watch.cuven.us/v1/rooms', { method: 'POST', headers: { Authorization: 'Bearer tok-a' }, body: JSON.stringify({ media, test: true, playing: true }) });
+  const plain = await rr.json();
+  rr = await admin(`/v1/admin/test/${plain.code}`, undefined, ADMIN);
+  ok(rr.status === 403 && plain.room.started === false, 'App 建房时带 test：不算测试房间，也不会建成在放');
+}
 
 console.log(`\n${pass} 通过，${fail} 失败`);
 await mf.dispose();
