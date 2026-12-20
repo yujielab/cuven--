@@ -196,6 +196,8 @@ struct SearchView: View {
         .onChange(of: searchFocused) { _, now in
             if now { SearchFieldBeam.play() }
         }
+        // 遥测：搜索（内部防抖，停下 1.2 秒才算一次，逐字不计）
+        .onChange(of: query) { _, q in Telemetry.shared.searchTyped(q) }
         // 详情页演员弹层「在资料库中搜索」：把名字填进搜索框
         .onChange(of: model.searchRequest, initial: true) { _, q in
             guard let q else { return }

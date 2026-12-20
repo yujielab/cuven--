@@ -33,6 +33,8 @@ struct CuvenApp: App {
         // 晃动反馈（报告问题）：开始听晃动，报告里写登录状态
         FeedbackCenter.shared.account = acc
         FeedbackCenter.shared.start()
+        // 用户分析遥测：定 deviceId、冷启动算新会话（只采 App 本来看得到的信息；演示模式、没登录不报）
+        Telemetry.shared.start()
         // 主线程卡顿记录（Release 包里也开；记进晃动报告）
         StallWatch.shared.start()
         // 后台「锁定所有人的 App」（数据迁移时）：开着时定时问一下，锁着就整屏盖住
@@ -332,6 +334,8 @@ struct RootView: View {
                 CloudSync.shared.appActive()
                 // 看片流量报给账户服务（风控）：没报的先报，之后每 5 分钟一次
                 UsageReporter.shared.appActive()
+                // 用户分析遥测：回前台量一轮 RTT、没报的先报，之后每隔一阵一次
+                Telemetry.shared.appActive()
                 // 片子自带的图形字幕：上次没认完的接着认（PGSText）
                 PGSText.appActive()
             } else if phase == .background {
@@ -340,6 +344,8 @@ struct RootView: View {
                 CloudSync.shared.appBackground()
                 // 没报的看片流量马上报
                 UsageReporter.shared.appBackground()
+                // 没报的遥测马上报
+                Telemetry.shared.appBackground()
                 // 图形字幕正在认字：多要半分钟，认完手上这几段、存好进度
                 PGSText.appBackground()
                 // 小组件接着显示刚才看到哪

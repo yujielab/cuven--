@@ -371,6 +371,9 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         PlayerDiagnostics.events.clear()
         plog("tap")
         PlayerLoadingOverlay.shared.onClose = { [weak self] in self?.cancelLoading() }
+        // 遥测：开始播放
+        Telemetry.shared.count(.play)
+        Telemetry.shared.event("play", req.path)
         presentPlayer(req)
         begin(req)
         // 片子自带的图形字幕：边放边在后台认成文字传上去，下次播放（任何设备）字幕菜单里就有。正在放的这部先做
@@ -872,6 +875,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         let dropped = droppedFrames(item)
         guard p.timeControlStatus == .playing else { return }
         lastPlayingAt = Date()
+        // 遥测：又好好放了一段（时间回调 5 秒一次）
+        Telemetry.shared.count(.playSeconds, by: 5)
         // 连续剧放到最后一分钟：下一集的签名、入口、资料先问好（自动接下一集时少等几个来回；本来接下一集时也要问这几次）
         let dur = item.duration.seconds
         if autoplayNext, let next = current?.queue.first, prefetchTried != next.path, prefetchTask == nil,
@@ -2114,6 +2119,9 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     }
 
     private func alert(_ title: String, _ message: String) {
+        // 遥测：给人看的播放错误（最终提示，重试那几次不算）
+        Telemetry.shared.count(.error)
+        Telemetry.shared.event("error", title)
         Haptics.error()
         let a = UIAlertController(title: title, message: message, preferredStyle: .alert)
         a.addAction(UIAlertAction(title: "好", style: .default))

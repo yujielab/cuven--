@@ -718,6 +718,8 @@ final class ShortPlayback {
     /// 开一集（resume：从第几秒接着放）
     func open(platform: String, drama: ShortDrama, episode n: Int, resume: Double = 0) {
         if self.platform == platform, self.drama?.id == drama.id, episode == n, state != .idle, !isFailed { return }
+        // 遥测：打开短剧
+        Telemetry.shared.event("open_shorts", "\(platform)/\(drama.id)")
         saveProgress(push: true)
         token += 1
         let mine = token

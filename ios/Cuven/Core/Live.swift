@@ -477,6 +477,8 @@ final class LivePlayback {
     @ObservationIgnored private var token = 0
 
     func play(_ ch: LiveChannel) {
+        // 遥测：打开直播频道
+        Telemetry.shared.event("open_live", ch.id)
         token += 1
         let mine = token
         current = ch

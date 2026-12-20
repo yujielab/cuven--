@@ -297,6 +297,8 @@ final class WatchParty {
     /// 再按用户名或电子邮件邀请；邀请成了打开等候室（看着谁进来、一起开始）。不成返回说给人听的一句（输入框里抖一下、显示它）
     func hostAndInvite(_ req: PlayRequest, poster: URL?, model: AppModel, to: String) async -> String? {
         if DemoData.enabled { return "演示模式下无法使用一起看。" }
+        // 遥测：发起一起看
+        Telemetry.shared.event("watchparty", "host")
         if !(inRoom && phase != .watching && media?.path == req.path && code != nil) {
             installObservers()
             leaveQuietly()
@@ -453,6 +455,8 @@ final class WatchParty {
 
     /// 等候室里点了「加入」
     func join(code c: String, model: AppModel) {
+        // 遥测：加入一起看
+        Telemetry.shared.event("watchparty", "join")
         installObservers()
         if code == c, inRoom { return }
         leaveQuietly()
