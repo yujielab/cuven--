@@ -39,12 +39,13 @@ Object.assign(H.env, { ROOT_FOLDER: '/ram', TV_FOLDER: '/ram2', FILE_CACHE: R2, 
 const SAMPLE = '/Movies/still_hevc.mkv';
 const SIZE = fs.statSync(path.join(H.SAMPLES, 'still_hevc.mkv')).size;
 const D = { files: new Map(), log: [], deletes: 0, clock: Date.parse('2026-06-01T00:00:00Z') };
+globalThis.__D1 = D;
 const iso = t => new Date(t).toISOString().replace(/\.\d{3}Z$/, 'Z');
-function put(p, id) {
-  D.clock += 60_000;
+function put(p, id, db = D, hash) {
+  db.clock += 60_000;
   const e = { '.tag': 'file', name: p.split('/').pop(), path_display: p, path_lower: p.toLowerCase(), id, size: SIZE,
-    content_hash: crypto.createHash('sha256').update(id).digest('hex'), server_modified: iso(D.clock), client_modified: '2009-01-01T00:00:00Z' };
-  D.files.set(e.path_lower, e); D.log.push(e);
+    content_hash: hash || crypto.createHash('sha256').update(id).digest('hex'), server_modified: iso(db.clock), client_modified: '2009-01-01T00:00:00Z' };
+  db.files.set(e.path_lower, e); db.log.push(e);
   return e;
 }
 function move(from, to) {
@@ -58,12 +59,12 @@ function move(from, to) {
   return n;
 }
 const under = (p, dir) => { const d = dir.toLowerCase(); return !d || p === d || p.startsWith(d + '/'); };
-function listing(dir, recursive) {
+function listing(dir, recursive, db = D) {
   const d = String(dir || '').toLowerCase();
-  const files = [...D.files.values()].filter(e => under(e.path_lower, d) && e.path_lower !== d
-    && (recursive || !e.path_lower.slice(d.length + 1).includes('/')));
+  const all = [...db.files.values()].filter(e => under(e.path_lower, d) && e.path_lower !== d);
+  const files = all.filter(e => recursive || !e.path_lower.slice(d.length + 1).includes('/'));
   const folders = new Map();
-  for (const e of files) {
+  for (const e of all) {
     const parts = e.path_display.slice(dir.length).split('/').filter(Boolean).slice(0, -1);
     let acc = dir;
     for (const seg of parts) {
@@ -74,17 +75,35 @@ function listing(dir, recursive) {
   }
   return [...folders.values(), ...files];
 }
-const known = d => [...D.files.keys()].some(k => under(k, d.toLowerCase()) && k !== d.toLowerCase());
+const known = (d, db = D) => [...db.files.keys()].some(k => under(k, d.toLowerCase()) && k !== d.toLowerCase());
+// v25.20：第二个 Dropbox 号（令牌 tok-new）；按请求带的令牌分开
+const D2 = { files: new Map(), log: [], deletes: 0, clock: Date.parse('2026-07-01T00:00:00Z') };
+const WHO = { tok: { account_id: 'dbid:env', email: 'old@example.com', name: { display_name: 'Old' }, account_type: { '.tag': 'pro' } },
+  'tok-new': { account_id: 'dbid:new', email: 'new@example.com', name: { display_name: 'New' }, account_type: { '.tag': 'business' } } };
 const base = globalThis.fetch;
 globalThis.fetch = async (input, init = {}) => {
   const req = input instanceof Request ? input : new Request(input, init);
   const u = new URL(req.url);
-  if (u.host !== 'api.dropboxapi.com' || u.pathname === '/oauth2/token') return base(input, init);
+  if (u.host === 'api.dropboxapi.com' && u.pathname === '/oauth2/token') {
+    const f = new URLSearchParams(await req.clone().text());
+    if (f.get('grant_type') === 'authorization_code') {
+      const okAuth = req.headers.get('authorization') === 'Basic ' + btoa('appX:secX');
+      return okAuth && f.get('code') === 'good-code' ? Response.json({ access_token: 'tok-new', refresh_token: 'rt-new', expires_in: 14400 })
+        : Response.json({ error: 'invalid_grant' }, { status: 400 });
+    }
+    if (f.get('refresh_token') === 'rt-new') return f.get('client_id') === 'appX' && f.get('client_secret') === 'secX' ? Response.json({ access_token: 'tok-new', expires_in: 14400 }) : Response.json({ error: 'invalid_client' }, { status: 400 });
+    return base(input, init);
+  }
+  if (u.host !== 'api.dropboxapi.com') return base(input, init);
+  const tok = String(req.headers.get('authorization') || '').replace(/^Bearer /, '');
+  const D = tok === 'tok-new' ? D2 : globalThis.__D1;
+  if (u.pathname === '/2/users/get_current_account') return Response.json(WHO[tok] || WHO.tok);
+  const listing2 = (dir, rec) => listing(dir, rec, D), known2 = d => known(d, D);
   const body = await req.clone().json().catch(() => ({}));
   const nf = () => new Response(JSON.stringify({ error_summary: 'path/not_found/..', error: { '.tag': 'path', path: { '.tag': 'not_found' } } }), { status: 409 });
   if (u.pathname === '/2/files/list_folder') {
-    if (!known(body.path || '')) return nf();
-    return Response.json({ entries: listing(body.path || '', !!body.recursive), has_more: false, cursor: `vd:${D.log.length}:${body.path || ''}:${body.recursive ? 1 : 0}` });
+    if (!known2(body.path || '')) return nf();
+    return Response.json({ entries: listing2(body.path || '', !!body.recursive), has_more: false, cursor: `vd:${D.log.length}:${body.path || ''}:${body.recursive ? 1 : 0}` });
   }
   if (u.pathname === '/2/files/list_folder/continue') {
     const [, at, dir, rec] = String(body.cursor).split(':');
@@ -98,6 +117,15 @@ globalThis.fetch = async (input, init = {}) => {
     return Response.json({ link: 'https://dl.mock/f?p=' + encodeURIComponent(SAMPLE), metadata: { ...e } });
   }
   if (u.pathname === '/2/files/delete_v2') { D.deletes++; return Response.json({ metadata: {} }); }
+  if (u.pathname === '/2/files/get_metadata') {
+    const p = String(body.path || '').toLowerCase();
+    const f = D.files.get(p);
+    if (f) return Response.json(f);
+    const any = [...D.files.values()].find(e => under(e.path_lower, p) && e.path_lower !== p);
+    if (!p || !any) return nf();
+    const disp = any.path_display.slice(0, p.length);
+    return Response.json({ '.tag': 'folder', name: disp.split('/').pop(), path_display: disp, path_lower: p, id: 'id:dir' + p });
+  }
   return new Response('not mocked: ' + u.pathname, { status: 404 });
 };
 
@@ -131,7 +159,7 @@ ok(tvs.length === 1 && tvs[0].episodes === 2 && /show\.s01$/i.test(tvs[0].path),
 // ── 门：没带机密 401；状态
 ok((await H.worker.fetch(new Request('https://w.test/api/admin/lib/state'), H.env, H.ctx)).status === 401, '后台接口不带机密 → 401');
 let st = await admin('state');
-ok(st.status === 200 && st.body.lock.on === false && st.body.version === 'v25.18', '状态：没锁', st.body && st.body.lock);
+ok(st.status === 200 && st.body.lock.on === false && /^v25\.\d+$/.test(st.body.version), '状态：没锁', st.body && st.body.lock);
 
 // ── 锁定
 st = await admin('lock', 'POST', { by: 'admin', note: '整理 /ram' });
@@ -210,6 +238,139 @@ await settle();
 const mv2 = new Map((await get('/api/lib/moves')).body.moves);
 ok(mv2.get('/ram/Alpha.2020.1080p.mkv') === '/ram/Movies/Alpha.2020.1080p.mkv' && mv2.get('/ram/Sci-Fi/Alpha.2020.1080p.mkv') === '/ram/Movies/Alpha.2020.1080p.mkv',
   '两次挪动连起来：最早的路径也指向最新的', [...mv2]);
+
+// ── v25.19：电影可以放在好几个文件夹里（/ram 以外加 /ram-pack1；以后还能再加）
+const roots = (body) => admin('roots', body ? 'PUT' : 'GET', body);
+let rs = await roots();
+ok(rs.status === 200 && rs.body.main === '/ram' && rs.body.extra.length === 0 && rs.body.tv === '/ram2', '文件夹：开始只有 /ram', rs.body);
+ok((await roots({ extra: ['/ram-pack1'] })).status === 400, '文件夹：Dropbox 里还没有的加不进去');
+ok((await roots({ extra: ['/ram2'] })).status === 400, '文件夹：和剧集文件夹重叠的不行');
+ok((await roots({ extra: ['/ram/Movies'] })).status === 400, '文件夹：在 /ram 里面的不行');
+ok((await roots({ extra: ['/'] })).status === 400 && (await roots({ extra: ['/auto'] })).status === 400, '文件夹：整个 Dropbox、/auto 不行');
+
+// 锁着整理：一部按原来的 id 挪进 /ram-pack1，一部「复制一份再删掉」（Dropbox 给了新 id）；锁着的时候加上 /ram-pack1
+await admin('lock', 'POST', { by: 'admin', note: '挪一部分进 ram-pack1' });
+const deltaAdded = (await get('/api/all')).body.videos.find(v => v.path === '/ram/Delta.2022.mkv').added;
+move('/ram/Beta (2021).mkv', '/ram-pack1/Beta (2021).mkv');
+put('/ram-pack1/Packs/Delta.2022.mkv', 'id:d2');
+D.files.delete('/ram/delta.2022.mkv');
+D.log.push({ '.tag': 'deleted', name: 'Delta.2022.mkv', path_display: '/ram/Delta.2022.mkv', path_lower: '/ram/delta.2022.mkv' });
+rs = await roots({ extra: ['  /RAM-PACK1/ '], by: 'admin' });
+await settle();
+ok(rs.status === 200 && rs.body.extra.length === 1 && rs.body.extra[0] === '/ram-pack1', '文件夹：加上 /ram-pack1（规整，照 Dropbox 里的大小写）', rs.body);
+await cron();
+paths = await allPaths();
+ok(paths.includes('/ram/Beta (2021).mkv') && !paths.some(p => p.startsWith('/ram-pack1/')), '锁着：加了文件夹，片库也还是锁定时的样子', paths);
+m = await (await H.call(`/hls/${H.token('/ram/Beta (2021).mkv')}/master.m3u8`)).text();
+ok(m.startsWith('#EXTM3U'), '锁着：挪进 /ram-pack1 的片子按旧路径照样能播', m.slice(0, 120));
+
+st = await admin('unlock', 'POST', { by: 'admin' });
+await settle();
+paths = await allPaths();
+ok(paths.includes('/ram-pack1/Beta (2021).mkv') && paths.includes('/ram-pack1/Packs/Delta.2022.mkv') && !paths.includes('/ram/Beta (2021).mkv')
+  && !paths.includes('/ram/Delta.2022.mkv') && paths.includes('/ram/Movies/Alpha.2020.1080p.mkv'), '解锁：/ram 和 /ram-pack1 的片子都在', paths);
+ok(st.body.lock.last.moved === 2, '解锁：认出 2 个挪动（一个按 id，一个换了 id 按同名同大小）', st.body.lock.last);
+const mv3 = new Map((await get('/api/lib/moves')).body.moves);
+ok(mv3.get('/ram/Beta (2021).mkv') === '/ram-pack1/Beta (2021).mkv' && mv3.get('/ram/Delta.2022.mkv') === '/ram-pack1/Packs/Delta.2022.mkv', '挪动表：挪进 /ram-pack1 的接得上', [...mv3]);
+const dPack = (await get('/api/all')).body.videos.find(v => v.path === '/ram-pack1/Packs/Delta.2022.mkv');
+ok(dPack && dPack.added === deltaAdded, '解锁：换了 id 的那部也保留上新时间', [dPack && dPack.added, deltaAdded]);
+const all3 = (await get('/api/all')).body;
+ok(Array.isArray(all3.roots) && all3.roots.includes('/ram-pack1') && all3.folders.some(f => f.path === '/ram-pack1/Packs'), '/api/all：带上 roots，/ram-pack1 下面一级的文件夹也在', { roots: all3.roots, folders: all3.folders });
+let ls = await get('/api/list?path=' + encodeURIComponent('/ram-pack1/Packs'));
+ok(ls.status === 200 && ls.body.folder === '/ram-pack1/Packs' && ls.body.items.some(i => i.path === '/ram-pack1/Packs/Delta.2022.mkv'), '/api/list：额外文件夹里的绝对路径直接列', ls.body);
+ls = await get('/api/list?path=' + encodeURIComponent('/Movies'));
+ok(ls.status === 200 && ls.body.folder === '/ram/Movies', '/api/list：相对路径照旧接在 /ram 后面', ls.body && ls.body.folder);
+ls = await get('/api/list');
+ok(ls.body.items.some(i => i.type === 'folder' && i.path === '/ram-pack1'), '/api/list 根目录：额外的文件夹也列出来', ls.body.items.map(i => i.path));
+
+// 解锁以后增量照常：两个文件夹各一个游标
+put('/ram-pack1/Epsilon.2023.mkv', 'id:e');
+put('/ram/Zeta.2024.mkv', 'id:z');
+await cron();
+paths = await allPaths();
+ok(paths.includes('/ram-pack1/Epsilon.2023.mkv') && paths.includes('/ram/Zeta.2024.mkv'), '增量：两个文件夹的新片都跟上', paths);
+st = await admin('state');
+ok(st.body.lib.roots.length === 2 && st.body.lib.missing.length === 0, '快照记下照哪两个文件夹列的', st.body.lib);
+rs = await roots();
+ok(rs.body.counts['/ram-pack1'] === 3 && rs.body.counts['/ram'] >= 3, '文件夹：每个文件夹多少部', rs.body.counts);
+
+// 以后再加；加的文件夹后来在 Dropbox 里没了：当它是空的，片库照常；去掉一个：它里面的片子不在片库里了
+put('/ram-pack2/Eta.2024.mkv', 'id:h');
+rs = await roots({ extra: ['/ram-pack1', '/ram-pack2'] });
+await settle();
+ok(rs.status === 200 && rs.body.extra.length === 2, '文件夹：以后还能再加', rs.body);
+ok((await allPaths()).includes('/ram-pack2/Eta.2024.mkv'), '没锁着：加上以后马上整库重列');
+D.files.delete('/ram-pack2/eta.2024.mkv');
+D.log.push({ '.tag': 'deleted', name: 'Eta.2024.mkv', path_display: '/ram-pack2/Eta.2024.mkv', path_lower: '/ram-pack2/eta.2024.mkv' });
+await H.call('/api/refresh', 'GET', { Cookie: cookie }); await settle();
+st = await admin('state');
+paths = await allPaths();
+ok(st.body.lib.missing.includes('/ram-pack2') && paths.includes('/ram-pack1/Epsilon.2023.mkv') && paths.includes('/ram/Zeta.2024.mkv'),
+  '文件夹在 Dropbox 里没了：当它是空的，片库照常', { missing: st.body.lib.missing, n: paths.length });
+put('/ram/Theta.2024.mkv', 'id:th');
+await cron();
+ok((await allPaths()).includes('/ram/Theta.2024.mkv'), '有文件夹列不到时增量照常', await allPaths());
+rs = await roots({ extra: ['/ram-pack2'] });
+await settle();
+paths = await allPaths();
+ok(rs.status === 200 && !paths.some(p => p.startsWith('/ram-pack1/')) && paths.includes('/ram/Zeta.2024.mkv'), '去掉 /ram-pack1：它里面的片子不在片库里了', paths);
+
+// ── v25.19：解锁前看一眼：剧集文件夹整个不见了（挪进别的账号）→ 先不解锁（409），「仍然解锁」才解
+for (let i = 1; i <= 24; i++) put(`/ram2/Big/S01/Big.S01E${String(i).padStart(2, '0')}.mkv`, 'id:big' + i);
+await cron(); await tvList(true);
+await admin('lock', 'POST', { by: 'admin', note: '挪剧集' });
+for (const k of [...D.files.keys()].filter(k => k.startsWith('/ram2/'))) {
+  const e = D.files.get(k); D.files.delete(k); D.log.push({ '.tag': 'deleted', name: e.name, path_display: e.path_display, path_lower: e.path_lower });
+}
+let un = await admin('unlock', 'POST', { by: 'admin' });
+ok(un.status === 409 && un.body.code === 'shrink' && /剧集文件从 \d+ 个变成 0 个/.test(un.body.error), '解锁前：剧集文件夹不见了 → 先不解锁、说清楚', un.body);
+ok((await admin('state')).body.lock.on === true, '没解锁：还锁着');
+un = await admin('unlock', 'POST', { by: 'admin', force: true });
+ok(un.status === 200 && un.body.lock.on === false, '「仍然解锁」：照解', un.body && un.body.lock);
+
+// ── v25.20：片库换 Dropbox 号（和传输「添加 Dropbox」一样：App Key / Secret + 授权码）
+const acc = (sub, body) => admin(sub, body ? 'POST' : 'GET', body);
+await admin('lock', 'POST', { by: 'admin', note: '搬到新号' });
+const lockedNow = await allPaths();
+// 新号里：同样的电影（内容一样 → 内容指纹一样，id 不一样）放在 /movies-new，剧集在 /tv-new
+const envMovies = [...D.files.values()].filter(e => e.path_lower.startsWith('/ram/'));
+for (const e of envMovies) put('/movies-new/' + e.name, 'id:n-' + e.id.slice(3), D2, e.content_hash);
+for (let i = 1; i <= 3; i++) put(`/tv-new/Show2/S01/Show2.S01E0${i}.mkv`, 'id:tv2-' + i, D2);
+let ac = await acc('accounts', { appKey: 'appX', appSecret: 'secX', code: 'bad-code' });
+ok(ac.status === 400, '加号：授权码不对 → 400', ac.body);
+ac = await acc('accounts', { appKey: 'appX', appSecret: 'secX', code: 'good-code', label: '新号' });
+const newId = ac.body && ac.body.added;
+ok(ac.status === 200 && newId && ac.body.list.length === 1 && ac.body.list[0].email === 'new@example.com' && ac.body.active === 'env', '加号：认出是哪个 Dropbox 号，先不换', ac.body);
+ok(!JSON.stringify(ac.body).includes('secX') && !JSON.stringify(ac.body).includes('rt-new'), '加号：回包里没有 Secret、refresh token');
+const raw = JSON.stringify(JSON.parse((await R2.get('lib-accounts.json').then(o => o.text()))));
+ok(!raw.includes('secX') && !raw.includes('rt-new'), 'R2 里存的 Secret、refresh token 是加密的');
+const dirs2 = await admin('dirs?acct=' + newId);
+ok(dirs2.status === 200 && dirs2.body.dirs.map(d => d.path).join() === '/movies-new,/tv-new', '换号之前：看得到新号里的文件夹', dirs2.body);
+ok((await acc('accounts/use', { id: newId, main: '/nope', tv: '/tv-new' })).status === 400, '换号：新号里没有的文件夹 → 400');
+ac = await acc('accounts/use', { id: newId, main: '/movies-new', tv: '/tv-new' });
+ok(ac.status === 200 && ac.body.active === newId && ac.body.folders.main === '/movies-new', '换号：片库改用新号', ac.body);
+await cron();
+const noAuto = l => l.filter(p => !p.startsWith('/auto/')).join();
+ok(noAuto(await allPaths()) === noAuto(lockedNow), '锁着换号：片库本体还是锁定时的样子', await allPaths());
+un = await admin('unlock', 'POST', { by: 'admin' });
+await settle();
+paths = await allPaths();
+ok(un.status === 200 && paths.filter(p => p.startsWith('/movies-new/')).length === envMovies.length && !paths.some(p => p.startsWith('/ram/')), '解锁：片库照新号列（新号的电影都在，旧号的不在）', paths);
+ok(un.body.lock.last.moved === envMovies.length, '解锁：按内容指纹认出每部片挪到了新号的哪儿', un.body.lock.last);
+const mv4 = new Map((await get('/api/lib/moves')).body.moves);
+ok(mv4.get(envMovies[0].path_display) === '/movies-new/' + envMovies[0].name, '挪动表：旧号的路径接到新号的路径', [...mv4].slice(-3));
+tvs = await tvList(true);
+ok(tvs.length === 1 && /show2\/s01$/i.test(tvs[0].path), '剧集照新号的 /tv-new 列', tvs.map(s => s.path));
+m = await (await H.call(`/hls/${H.token('/movies-new/' + envMovies[0].name)}/master.m3u8`)).text();
+ok(m.startsWith('#EXTM3U'), '新号里的片子能播（用新号的令牌）', m.slice(0, 80));
+ok((await acc('accounts/remove', { id: newId })).status === 400, '正在用的号删不了');
+ac = await acc('accounts/use', { id: 'env' });
+await settle();
+paths = await allPaths();
+ok(ac.status === 200 && ac.body.active === 'env' && paths.some(p => p.startsWith('/ram/')) && !paths.some(p => p.startsWith('/movies-new/')), '换回 Worker 变量那个号：片库照旧号列', [ac.status, ac.body && (ac.body.error || ac.body.active), paths]);
+ok(ac.body.warn && /剧集文件夹/.test(ac.body.warn), '旧号里剧集文件夹没了：照换，但说一声', ac.body.warn);
+ac = await acc('accounts/remove', { id: newId });
+ok(ac.status === 200 && ac.body.list.length === 0, '删号', ac.body);
 
 console.log(`lib-lock: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

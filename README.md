@@ -82,7 +82,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 
 | 组件 | 仓库里的版本 | 跑在哪 |
 | --- | --- | --- |
-| Stream Worker `Stream_v25.js` | v25.18（文件头写「v25.18 · 2026-12-20」） | stream.cuven.online 上线的就是这一版（Cloudflare 里的 Worker 名是 `muddy-math-2343`）；edge1 / edge2.cuven.online 经 Cloudflare for SaaS 路由到同一个 Worker |
+| Stream Worker `Stream_v25.js` | v25.20（文件头写「v25.20 · 2026-12-20」） | stream.cuven.online 上线的就是这一版（Cloudflare 里的 Worker 名是 `muddy-math-2343`）；edge1 / edge2.cuven.online 经 Cloudflare for SaaS 路由到同一个 Worker |
 | 网页版 `web/` | 没有单独的版本号，以 `main` 为准 | tv.cuven.us，Worker `cuven-tv`，用 `tools/tv-deploy/deploy.py` 发布 |
 | iOS「Cuven max」`ios/` | 1.0（`MARKETING_VERSION`），构建号 = `ios.yml` 的运行号 | 未签名 IPA：`refs/ci/ios-ipa/<分支>`；`main` 上的构建另发 Release「ios-latest」 |
 | Windows `windows/` | 1.0.0 | Release「windows-latest」；每次 CI 的包在 `refs/ci/windows/<分支>` |
@@ -247,6 +247,28 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
   → 外挂的中文（前面都没有时才轮到它）。外挂的中文不再算「片子自带的简体」：起播照样等在线那条（最多 `OS_WAIT_MS`）。
 - 网页版（`web/index.html`）直连时也一样：在线的中文优先，外挂的中文只在没有在线中文时默认打开。
 - 在线那条的自动对齐照旧：内封字幕优先，再外挂，最后 OpenSubtitles 上同哈希的字幕。
+
+### v25.20：片库可以换 Dropbox 号（和传输面板「添加 Dropbox」一样）
+
+用户：「允许切换 dropbox 账号，以获取电影和电视剧文件夹，参考（传输）」。在 security.cuven.us「片库」页的「Dropbox 账号」里加号、换号。
+
+- 加号：自己的 Dropbox App 的 App Key / Secret，打开授权链接（`token_access_type=offline`）登录要加的号，把授权码贴回来；片库 Worker 换成 refresh token、认出是哪个号。
+  App Secret 和 refresh token 用 AES-GCM 加密存 R2（`lib-accounts.json`；钥匙从机密 `LIB_ACCOUNT_KEY` 派生，没有就用 `OS_ADMIN_TOKEN`，换了机密要重新加号），回包和控制台都不带。
+- 换号：挑那个号的电影主文件夹、额外的电影文件夹、剧集文件夹（先在那个号里看在不在；剧集文件夹不在照换、提醒一句）。片库改用这个号的令牌列目录、取临时链接。
+  每个号各存一份文件夹（`lib-roots.json` 的 `byAccount`）；Worker 变量（`DROPBOX_*`、`ROOT_FOLDER`、`TV_FOLDER`）那个号叫 `env`，随时换回。快照记着是哪个号列的，换了就整库重列。
+- 锁着时换号：片库照锁定时的样子；解锁时照新号整理，按内容指纹（`content_hash`）认出搬到新号的片子——「继续观看」、上新时间、在线字幕跟过去。
+- 解锁前先看一眼：电影或剧集的文件比锁定时少一大半（文件夹挪走了、改名了、搬到别的号了）先不解锁（409，说清楚少了什么），确认了再「仍然解锁」。
+- 后台接口（都要 `OS_ADMIN_TOKEN`）：`GET/POST /api/admin/lib/accounts`、`POST accounts/use`、`POST accounts/remove`、`GET dirs?acct=`、`GET account`。
+
+### v25.19：电影可以放在好几个文件夹里
+
+用户：「有部分电影文件被我移动至新文件夹 ram-pack1，你添加一下后端路径并且允许我后续扩展其他路径」。在「片库」页的「电影文件夹」里加减。
+
+- 电影 = 主文件夹（`ROOT_FOLDER`，或者这个号设的）+ 后台加的额外文件夹；每个文件夹各自递归列、各自一个增量游标（快照 `_cursors`），文件夹换了下一次预热整库重列。
+  加之前先看 Dropbox 里有没有（没有就搜同名的告诉你在哪）；不能是整个 Dropbox，不能和主文件夹、剧集文件夹、/auto、彼此里外重叠。列不到的额外文件夹当它是空的（快照 `missing`），片库照常。
+- App 不用改：`/api/all` 每部片按它自己那个文件夹算深度，回包多一个 `roots`；`/api/list` 收到额外文件夹里的绝对路径就直接列，根目录那一页把额外的文件夹也列出来。
+- 片库锁定：记文件 id、解锁认挪动都算上额外的文件夹；按 id 找不到的（换了 id 的）再按内容指纹、同名同大小认一遍（两边都只有一个才算）。
+- 测试：`node tests/lib-lock.mjs`（69 项：锁定 / 解锁、多个文件夹、解锁前的检查、加号 / 换号 / 换回 / 删号）。
 
 ### v25.18：片库锁定——整理 Dropbox 的 /ram 时，App 里的片库不跟着乱
 
