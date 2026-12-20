@@ -7805,6 +7805,7 @@ const PAGE = String.raw`<!DOCTYPE html>
 })();
 </script>
 <style>
+@font-face{font-family:"Cuven Serif";font-style:normal;font-weight:300 800;font-display:swap;src:url("https://cuven-fonts.cuven-team.workers.dev/cuven-serif.woff2") format("woff2")}
 /* ══════════════════════════════════════════════════════════════════
    令牌 —— 所有动效、字号、字重、字距、层级、命中区都只从这里取值
    ──────────────────────────────────────────────────────────────────
@@ -7879,6 +7880,8 @@ const PAGE = String.raw`<!DOCTYPE html>
   --padr:max(20px,env(safe-area-inset-right));
   --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,monospace;
   --sans:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Microsoft YaHei",sans-serif;
+  /* 后台正文走 Cuven 授权衬线字体（私有托管，桶不公开）；中文由系统衬线/黑体兜底 */
+  --serif:"Cuven Serif",Georgia,"Songti SC","Noto Serif SC",var(--sans);
 
   /* ── 色彩 ──
      全局约定：白底；第一重点色白云蓝 —— 主行动 / 选中 / 聚焦环 / 进度 /
@@ -7999,7 +8002,7 @@ html::after{
   -webkit-mask-image:radial-gradient(78% 62% at 50% 38%,#000 0%,rgba(0,0,0,.55) 55%,transparent 100%);
   mask-image:radial-gradient(78% 62% at 50% 38%,#000 0%,rgba(0,0,0,.55) 55%,transparent 100%)}
 @media (prefers-contrast:more){ html::after{display:none} }
-body{background:transparent;color:var(--t1);font-family:var(--sans);font-size:1rem;
+body{background:transparent;color:var(--t1);font-family:var(--serif);font-size:1rem;
   line-height:var(--lh-b);letter-spacing:var(--tr-b);
   -webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;
   overflow-x:hidden;padding-bottom:calc(104px + env(safe-area-inset-bottom))}

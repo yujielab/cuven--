@@ -4585,8 +4585,9 @@ const PANEL = `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Cuven 请求添加</title>
 <style>
+@font-face{font-family:"Cuven Serif";font-style:normal;font-weight:300 800;font-display:swap;src:url("https://cuven-fonts.cuven-team.workers.dev/cuven-serif.woff2") format("woff2")}
 :root{--bg:#0b0c0f;--card:#15171c;--line:#262a33;--text:#e9ebf0;--dim:#8b91a0;--accent:#30d158;--warn:#ff9f0a;--bad:#ff453a;--blue:#0a84ff}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Segoe UI",sans-serif}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 "Cuven Serif",Georgia,"Songti SC","Noto Serif SC",-apple-system,BlinkMacSystemFont,"PingFang SC","Segoe UI",sans-serif}
 header{display:flex;align-items:center;gap:12px;padding:16px 20px;border-bottom:1px solid var(--line);position:sticky;top:0;background:rgba(11,12,15,.9);backdrop-filter:blur(12px);z-index:2}
 h1{font-size:17px;margin:0}h2{font-size:15px;margin:0 0 12px}.ver{color:var(--dim);font-size:12px}
 main{max-width:1180px;margin:0 auto;padding:20px;display:grid;gap:16px}

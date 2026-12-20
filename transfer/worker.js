@@ -2790,6 +2790,7 @@ const HTML = `
 <link rel="manifest" href="/app.webmanifest">
 <title>Cuven Transfer</title>
 <style>
+  @font-face{font-family:"Cuven Serif";font-style:normal;font-weight:300 800;font-display:swap;src:url("https://cuven-fonts.cuven-team.workers.dev/cuven-serif.woff2") format("woff2")}
   /* ═══════════════════════════════════════════════════════════
      白底重构 2026-08 · 令牌与动效词汇对齐组件库
      （metrics-card / deploy-settings-sheet / action-capsule / deployment-dashboard）
@@ -2891,7 +2892,7 @@ const HTML = `
       #000 0%,rgba(0,0,0,.55) 55%,transparent 100%)}
   @media (prefers-contrast:more){ html::after{display:none} }
   body{background:transparent;color:var(--text);
-    font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Helvetica Neue",Arial,sans-serif;
+    font-family:"Cuven Serif",Georgia,"Songti SC","Noto Serif SC",-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Helvetica Neue",Arial,sans-serif;
     min-height:100vh;max-width:560px;margin:0 auto;
     padding:calc(var(--r-top-h, var(--top-h)) + 16px) 18px
       calc(env(safe-area-inset-bottom) + 104px + var(--acap-h, 0px) + var(--etoast-h, 0px));
@@ -13971,10 +13972,11 @@ function tfLock(env, kind, why) {
     + '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">'
     + '<meta name="color-scheme" content="light dark"><meta name="robots" content="noindex">'
     + '<title>Cuven Transfer</title><link rel="icon" href="/icon-192.png"><style>'
+    + '@font-face{font-family:"Cuven Serif";font-style:normal;font-weight:300 800;font-display:swap;src:url("https://cuven-fonts.cuven-team.workers.dev/cuven-serif.woff2") format("woff2")}'
     + ':root{--bg:#f5f5f7;--card:#fff;--fg:#1d1d1f;--sub:#6e6e73;--ac:#0071e3}'
     + '@media (prefers-color-scheme:dark){:root{--bg:#000;--card:#1c1c1e;--fg:#f5f5f7;--sub:#98989d;--ac:#2997ff}}'
     + '*{box-sizing:border-box}html,body{margin:0;height:100%}'
-    + 'body{background:var(--bg);color:var(--fg);font:17px/1.47 -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Helvetica Neue",sans-serif;'
+    + 'body{background:var(--bg);color:var(--fg);font:17px/1.47 "Cuven Serif",Georgia,"Songti SC","Noto Serif SC",-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Helvetica Neue",sans-serif;'
     + '-webkit-font-smoothing:antialiased;display:flex;align-items:center;justify-content:center;padding:24px 16px}'
     + 'main{background:var(--card);border-radius:22px;padding:40px 32px 32px;max-width:400px;width:100%;text-align:center;'
     + 'box-shadow:0 1px 2px rgba(0,0,0,.04),0 8px 30px rgba(0,0,0,.06)}'
