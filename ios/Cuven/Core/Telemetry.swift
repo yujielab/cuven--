@@ -1,11 +1,15 @@
 import Foundation
 import UIKit
+import CFNetwork
 
 // MARK: - 用户分析遥测（报给账户服务 security.cuven.us）
 //
 // 统筹会话的后端写好了 POST /v1/me/telemetry（带登录令牌）：收这台设备的画像、这一段用了多少、开着哪些功能、
 // 最近做了什么、以及量到各边缘 / 各区域的往返时延。只收 App 本来就看得到的信息（和「报告问题」Feedback 同一类），
 // 不碰通讯录、相册、精确位置这些要授权的东西。演示模式（DemoData.enabled）一概不采、不写、不报；只有登录着才报。
+//
+// 原生网络信号（nativeSignals，2026-12-20）：判断有没有在翻墙、辅助估真实地区——只读设备自己的网络配置
+// （隧道接口在不在场、系统代理开没开、系统级 VPN 活动没有），都不要权限、不发网络；拿不到就不带那个键。
 //
 // 怎么攒、怎么报（照 UsageReporter 的样子）：
 //   · 别处几个关键点记一笔（Telemetry.shared.count(.play)、.event("search", "…")）；计数是「自上次上报以来的增量」，
@@ -234,6 +238,7 @@ final class Telemetry {
         ]
         if let edgeRtt { body["edgeRtt"] = edgeRtt }
         if !probes.isEmpty { body["probes"] = probes.map { ["region": $0.region, "rtt": $0.rtt] as [String: Any] } }
+        for (k, v) in nativeSignals() { body[k] = v }
         return body
     }
 
@@ -286,6 +291,69 @@ final class Telemetry {
         // 直播字幕
         f["live_cc"] = d.bool(forKey: "cuven_live_captions") ? 1 : 0
         return f
+    }
+
+    // MARK: 原生网络信号（判断有没有在翻墙：本机即时读，不要权限、不发网络、读不到就省）
+    //
+    // 都是设备自己的网络配置（和「设置 › 通用 › VPN 与设备管理」看得到的同一类）：
+    //   · 网络接口里有没有在用的隧道口（utun / ipsec / ppp / tap / tun 在场且 up）——第三方 VPN 常建这些；
+    //   · 系统代理开没开、系统级 VPN 在不在活动（CFNetworkCopySystemProxySettings 的 __SCOPED__）。
+    // 不碰 STUN 真实 IP、装机 App、字体这些。
+    private func nativeSignals() -> [String: Any] {
+        var out: [String: Any] = [:]
+
+        // 1) 网络接口：有没有在用的隧道口
+        var vpnIfaces: [String] = []
+        var ifap: UnsafeMutablePointer<ifaddrs>?
+        if getifaddrs(&ifap) == 0 {
+            var p = ifap
+            while let cur = p {
+                let name = String(cString: cur.pointee.ifa_name)
+                let low = name.lowercased()
+                if low.hasPrefix("utun") || low.hasPrefix("ipsec") || low.hasPrefix("ppp")
+                    || low.hasPrefix("tap") || low.hasPrefix("tun") {
+                    if (cur.pointee.ifa_flags & UInt32(IFF_UP)) != 0, !vpnIfaces.contains(name) {
+                        vpnIfaces.append(name)
+                    }
+                }
+                p = cur.pointee.ifa_next
+            }
+            freeifaddrs(ifap)
+        }
+        if !vpnIfaces.isEmpty {
+            out["vpnIface"] = true
+            out["ifaces"] = Array(vpnIfaces.prefix(6))
+            if let proto = Self.vpnProtoGuess(vpnIfaces) { out["vpnProto"] = proto }
+        }
+
+        // 2) 系统代理 / 系统级 VPN 活动
+        if let raw = CFNetworkCopySystemProxySettings()?.takeRetainedValue(),
+           let cf = raw as? [String: Any] {
+            let httpOn = (cf["HTTPEnable"] as? Int ?? 0) != 0
+            let httpsOn = (cf["HTTPSEnable"] as? Int ?? 0) != 0
+            let pac = (cf["ProxyAutoConfigEnable"] as? Int ?? 0) != 0 || cf["ProxyAutoConfigURLString"] != nil
+            if httpOn || httpsOn || pac { out["proxyCfg"] = true }
+            if let scoped = cf["__SCOPED__"] as? [String: Any] {
+                let active = scoped.keys.contains { k in
+                    let l = k.lowercased()
+                    return l.hasPrefix("utun") || l.hasPrefix("ipsec") || l.hasPrefix("ppp") || l.hasPrefix("tap") || l.hasPrefix("tun")
+                }
+                if active { out["vpnActive"] = true }
+            }
+        }
+
+        return out
+    }
+
+    /// 从隧道接口名粗分 VPN 协议（后端 geoVpnProto 再细分）
+    private static func vpnProtoGuess(_ ifaces: [String]) -> String? {
+        for n in ifaces.map({ $0.lowercased() }) {
+            if n.hasPrefix("ipsec") { return "IPsec" }
+            if n.hasPrefix("ppp") { return "PPP" }
+            if n.hasPrefix("tap") || n.hasPrefix("tun") { return "OpenVPN" }
+            if n.hasPrefix("utun") { return "utun" }
+        }
+        return nil
     }
 
     // MARK: RTT（一次会话量一轮）
