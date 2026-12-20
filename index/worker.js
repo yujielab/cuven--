@@ -1,4 +1,13 @@
 /**
+ * [v7.6] 内存（2026-12-20，线上日志：一周里十来次「Worker exceeded memory limit」—— 推送 /api/pikpush、
+ *   剧集目录搜索 /api/catalog；出事前那一下 CPU 飙到 26 秒，是贴着 128 MB 反复垃圾回收）：
+ *   · KEYC（片名比对键）不再常驻：索引里每部片都存了比对键（F.K），现算只是几个小数组 —— 一次全量判定多花约 20 ms，
+ *     省下 11.7 MB（两个源 1.7 万条，和电影影片表一样大，是 isolate 里最大的一块）。只有要现跑 canon() 的才缓存。
+ *   · 附件 / 帖子页读进内存之前先看大小：种子超过 16 MB、帖子页超过 6 MB 就不读（边读边数，没有 content-length 也拦得住），
+ *     当作「这个版本用不了」（hard）换下一个。以前一个几十 MB 的附件整个 arrayBuffer 进来就能把 isolate 撑爆，
+ *     同一个 isolate 里正在跑的推送、目录请求一起失败。
+ */
+/**
  * [v7.5] 拿不到种子的帖子：解析修好、记下来、版本表不再给出去
  *   起因：请求添加里 10 条失败，日志都是「该帖没有种子附件，也没有磁力链接」—— 每个版本都推一遍、都失败。
  *   · 解析（parseThread，纯函数）：附件链接 href 在哪个属性位置都行、&amp; 或裸 &、相对 / 绝对地址、attachment.php；
@@ -5457,8 +5466,8 @@ function rowKeys(r){
     const keys = [];
     for (const k of [cn, co]) if (k && !LIB_GENERIC.has(k) && keyWeight(k) >= 2 && !keys.includes(k)) keys.push(k);
     e = { n, o, cn, co, ...keySplit(keys) };
-    KEYC.set(r.id, e);
-    if (KEYC.size > 200000) KEYC.clear();
+    /* [v7.6] 索引里存了比对键的（现在是全部）不进 KEYC：现算只是几个数组；常驻的话两个源 11.7 MB */
+    if (!stored){ KEYC.set(r.id, e); if (KEYC.size > 200000) KEYC.clear(); }
   }
   return e;
 }
@@ -6431,7 +6440,8 @@ async function threadDetail(env, tid, ctx){
   let html;
   for (let again = true; ; again = false){
     const r = await authed(env,'forum.php?mod=viewthread&tid='+encodeURIComponent(tid));
-    const buf = await r.arrayBuffer();
+    const buf = await readCapped(r, THREAD_MAX);
+    if (!buf) throw Object.assign(new Error('帖子页太大（超过 6 MB），换一个版本'), { hard: 1 });
     if (buf.byteLength < 600){ govPenalize('帖子页空响应'); throw new Error('帖子页返回空响应（可能被限速）'); }
     html = decodeHTML(buf, r);
     const wall = loginWall(html), guest = !wall && guestView(html);
@@ -6582,9 +6592,31 @@ async function torrentOfZip(buf){
   const out = new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());
   return out;
 }
+/* [v7.6] 读进内存之前先看大小：超过 max 就不读（content-length 先看一眼；没有的话边读边数，超了就断开），回 null */
+const ATTACH_MAX = 16 << 20, THREAD_MAX = 6 << 20;
+async function readCapped(r, max){
+  const len = Number(r.headers.get('content-length') || 0);
+  if (len > max){ try { if (r.body) await r.body.cancel(); } catch {} return null; }
+  if (!r.body || !r.body.getReader) return new Uint8Array(await r.arrayBuffer());
+  const rd = r.body.getReader(), parts = [];
+  let n = 0;
+  for (;;){
+    const { done, value } = await rd.read();
+    if (done) break;
+    n += value.byteLength;
+    if (n > max){ try { await rd.cancel(); } catch {} return null; }
+    parts.push(value);
+  }
+  if (parts.length === 1) return parts[0];
+  const out = new Uint8Array(n);
+  let o = 0;
+  for (const p of parts){ out.set(p, o); o += p.byteLength; }
+  return out;
+}
 async function torrentBytes(env, aid, a){
   const r = await attachResp(env, aid, a);
-  let buf = new Uint8Array(await r.arrayBuffer());
+  let buf = await readCapped(r, ATTACH_MAX);
+  if (!buf) throw Object.assign(new Error('附件太大（超过 16 MB），不像种子'), { hard: 1 });
   /* [v7.5] zip：解出里面的种子 */
   if (buf.length > 30 && buf[0] === 0x50 && buf[1] === 0x4b && buf[2] === 0x03 && buf[3] === 0x04){
     try { buf = await torrentOfZip(buf); }

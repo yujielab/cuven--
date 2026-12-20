@@ -2273,6 +2273,41 @@ console.log('\n■ v7.5 体检：每一项都说清楚怎么办、do=fix 自己�
   ok(tr.ok && W.pk.trashEmptied === 1 && Math.round(tr.freed / 2 ** 30) === 2, '控制台明确调 do=pkTrash：清空回收站，回腾出了多少（' + tr.msg + '）');
 }
 
+console.log('\n■ v7.6 内存：附件 / 帖子页太大不读进来；比对键不常驻');
+{
+  const HDR = '<div id="um"><a id="extcreditmenu">积分: 2367</a> | <a href="member.php?mod=logging&amp;action=logout&amp;formhash=fh">退出</a></div>';
+  const POST = (body) => HDR + '<div id="postlist"><div id="post_1"><table><tr><td class="t_f" id="postmessage_1">◎文件大小 10 GB<br>' + body + '</td></tr></table></div></div>';
+  const ok76 = H.torrent({ name: 'Film.OK.2160p', length: 9, 'piece length': 16384, pieces: Buffer.alloc(20, 7) });
+  const { env, W } = H.makeEnv({ RECV_BASE: 'https://recv.test' });
+  const TH = W.forum.threads;
+  /* 第一个附件 17 MB（看着像种子：开头是 d），第二个是正常的种子：第一个不读进来、换第二个 */
+  TH[76001] = { attach: [{ aid: 'BIG', name: 'big.torrent', bytes: new Uint8Array(Buffer.alloc(17 << 20, 0x64)) }, { aid: 'OK', name: 'ok.torrent', bytes: ok76.bytes }],
+    html: POST('<a href="forum.php?mod=attachment&amp;aid=BIG" target="_blank">Film.BIG.torrent</a><br><a href="forum.php?mod=attachment&amp;aid=OK" target="_blank">Film.OK.2160p.torrent</a>') };
+  /* 帖子页 7 MB */
+  TH[76002] = { html: POST('x'.repeat(7 << 20)) };
+  const I = H.isolate(env, W, { expose: ['rowKeys', 'KEYC', 'F', 'CANON_V', 'readCapped'] });
+  const g = await (await I.call('/api/fetch', { method: 'POST', body: JSON.stringify({ items: [{ tid: 76001 }, { tid: 76002 }] }) })).json();
+  const a = g.items.find(x => x.tid === 76001), b = g.items.find(x => x.tid === 76002);
+  ok(a && a.ok && a.kind === 'torrent' && a.src === 'Film.OK.2160p.torrent' && a.bytes === ok76.bytes.length,
+    '第一个附件 17 MB：不读进内存，换下一个附件取到种子（' + (a && (a.src || a.err)) + '）');
+  ok(b && !b.ok && /帖子页太大/.test(b.err || ''), '帖子页超过 6 MB：不读进来，说清楚（' + (b && b.err) + '）');
+  /* 没有 content-length 也拦得住：边读边数，超了就断开 */
+  let pulled = 0;
+  const stream = new ReadableStream({ pull(c) { pulled++; c.enqueue(new Uint8Array(1 << 20)); } });
+  const capped = await I.k.readCapped(new Response(stream), 4 << 20);
+  ok(capped === null && pulled <= 6, '没有 content-length 的响应：读到 4 MB 就停（读了 ' + pulled + ' 块），不往下读');
+  const small = await I.k.readCapped(new Response(new Uint8Array([1, 2, 3])), 4 << 20);
+  ok(small && small.length === 3 && small[2] === 3, '小的照常整份读进来');
+  /* 比对键：索引里存了的不进 KEYC；要现算的才缓存 */
+  const k = I.k, F = k.F;
+  const row = (id, n, o, stored) => { const m = []; m[F.N] = n; m[F.O] = o; if (stored) m[F.K] = [k.CANON_V, n.toLowerCase(), o.toLowerCase()]; return { id, m }; };
+  k.KEYC.clear();
+  const e1 = k.rowKeys(row(1, '沙丘', 'Dune', true));
+  const e2 = k.rowKeys(row(2, '星际穿越', 'Interstellar', false));
+  ok(e1.keys.length && e2.keys.length && k.KEYC.size === 1 && !k.KEYC.has(1) && k.KEYC.has(2),
+    '比对键：索引里存了的（现在是全部）现算、不常驻；要跑 canon() 的才缓存（KEYC ' + k.KEYC.size + ' 条）');
+}
+
 console.log('\n■ 页面里的脚本都能解析');
 {
   const { env, W } = H.makeEnv();
