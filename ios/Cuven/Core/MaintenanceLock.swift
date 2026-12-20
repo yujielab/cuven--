@@ -15,6 +15,9 @@ import UIKit
 //   · /v1/app/status 另带 update { minBuild, title, message, url }；本机 CFBundleVersion < minBuild 就整屏拦住、
 //     给一个「前往更新」按钮开 url（默认 share.cuven.us）；比较在本机做，后端只下发门槛。
 //   · 更新闸门优先于数据迁移锁（版本太旧，等迁移也没用）。两样共用同一套盖屏窗口，一次只盖一个。
+//
+// 冻结账号（用户要求 2026-12-20：控制台用户详情「冻结账号」）：带着这个账户的令牌问，/v1/app/status 多回 frozen
+// { title, message, detail }，盖 FrozenScreen（整屏模糊 + 钥匙动图）。冻结优先于更新和迁移锁；直播、短剧播放回 403 account_frozen 时马上再问一次。
 
 @MainActor
 final class MaintenanceLock {
@@ -35,17 +38,28 @@ final class MaintenanceLock {
         var url: String
     }
 
-    /// 当前该盖哪一屏（更新优先于迁移锁）
-    enum Overlay: Equatable { case maintenance(Info); case update(Update) }
+    /// 这个账户被后台冻结了（用户要求 2026-12-20，控制台用户详情「冻结账号」）：整屏模糊 + 钥匙动图 + 三段字（FrozenScreen）。
+    /// 只有带着这个账户的令牌问才回；解除以后下一次问就是 nil，冻结页淡出
+    struct Frozen: Codable, Equatable {
+        var title: String
+        var message: String
+        var detail: String
+        var at: Double?
+    }
 
-    private struct Payload: Decodable { let lock: Info?; let update: Update? }
-    private struct Stored: Codable { let info: Info?; let update: Update?; let savedAt: Double }
+    /// 当前该盖哪一屏（冻结 > 更新 > 迁移锁：冻结着更新了也没用）
+    enum Overlay: Equatable { case maintenance(Info); case update(Update); case frozen(Frozen) }
+
+    private struct Payload: Decodable { let lock: Info?; let update: Update?; let frozen: Frozen? }
+    /// frozen 是后加的：以前存的那份没有这个键，解出来就是 nil
+    private struct Stored: Codable { let info: Info?; let update: Update?; let frozen: Frozen?; let savedAt: Double }
 
     /// v2：旧版（≤920）在 v1 里可能存着服务端下发的「请更新」锁（旧版存的时候会把 kind 丢掉，认不出来）。
     /// 升级上来要是照用，刚更新完还会先看到「请更新」、断网时还下不去，所以换个键，v1 那份不读
     private let storeKey = "cuven.maintenance.v2"
     private(set) var info: Info?
     private(set) var update: Update?
+    private(set) var frozen: Frozen?
     private var loop: Task<Void, Never>?
     private var windows: [UIWindow] = []
     private var started = false
@@ -54,8 +68,9 @@ final class MaintenanceLock {
     /// 本机版本号（CFBundleVersion）
     private var appBuild: Int { Int(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "") ?? 0 }
 
-    /// 现在该盖什么：有更新门槛且本机低于它 → 更新；否则锁着 → 迁移；都没有 → nil
+    /// 现在该盖什么：账户冻结着 → 冻结页；有更新门槛且本机低于它 → 更新；否则锁着 → 迁移；都没有 → nil
     private var overlay: Overlay? {
+        if let f = frozen { return .frozen(f) }
         if let u = update, u.minBuild > 0, appBuild < u.minBuild { return .update(u) }
         if let i = info { return .maintenance(i) }
         return nil
@@ -68,8 +83,9 @@ final class MaintenanceLock {
         UserDefaults.standard.removeObject(forKey: "cuven.maintenance.v1")   // 旧版存的那份（见 storeKey）
         if let d = UserDefaults.standard.data(forKey: storeKey), let s = try? JSONDecoder().decode(Stored.self, from: d),
            Date().timeIntervalSince1970 - s.savedAt < 6 * 3600 {
-            info = s.info?.kind == "update" ? nil : s.info
+            info = Self.ownLock(s.info)
             update = s.update
+            frozen = s.frozen
         }
         let nc = NotificationCenter.default
         nc.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
@@ -106,8 +122,14 @@ final class MaintenanceLock {
         guard let (data, resp) = try? await URLSession.shared.data(for: r),
               (resp as? HTTPURLResponse)?.statusCode == 200,
               let p = try? JSONDecoder().decode(Payload.self, from: data) else { return }   // 问不到：照旧
-        // 给旧版的「请更新」锁（kind: update）不当迁移锁：新版看 update，够新就不拦，太旧自己出带按钮的那一屏
-        apply(lock: p.lock?.kind == "update" ? nil : p.lock, upd: p.update)
+        apply(lock: Self.ownLock(p.lock), upd: p.update, frozen: p.frozen)
+    }
+
+    /// 服务端借迁移锁那一屏给旧版下发的东西，新版不当迁移锁：
+    /// 「请更新」（kind: update；新版看 update，够新就不拦，太旧自己出带按钮的那一屏）、冻结（kind: frozen；新版看 frozen，出 FrozenScreen）
+    private static func ownLock(_ i: Info?) -> Info? {
+        guard let i else { return nil }
+        return i.kind == "update" || i.kind == "frozen" ? nil : i
     }
 
     /// 服务端说这个版本太旧（426）：马上问一次（5 秒内只问一次），「前往更新」那一屏立刻出来
@@ -118,13 +140,14 @@ final class MaintenanceLock {
         resume()
     }
 
-    private func apply(lock newLock: Info?, upd newUpdate: Update?) {
-        if let d = try? JSONEncoder().encode(Stored(info: newLock, update: newUpdate, savedAt: Date().timeIntervalSince1970)) {
+    private func apply(lock newLock: Info?, upd newUpdate: Update?, frozen newFrozen: Frozen?) {
+        if let d = try? JSONEncoder().encode(Stored(info: newLock, update: newUpdate, frozen: newFrozen, savedAt: Date().timeIntervalSince1970)) {
             UserDefaults.standard.set(d, forKey: storeKey)
         }
         let wasActive = overlay != nil
         info = newLock
         update = newUpdate
+        frozen = newFrozen
         render()
         if overlay != nil, !wasActive { PlayerCoordinator.shared.pauseForMaintenance() }
     }
@@ -184,6 +207,7 @@ struct OverlayRoot: View {
         switch overlay {
         case .maintenance(let i): MaintenanceScreen(info: i)
         case .update(let u): UpdateScreen(update: u)
+        case .frozen(let f): FrozenScreen(info: f)
         }
     }
 }
