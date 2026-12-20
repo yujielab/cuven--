@@ -879,24 +879,34 @@ struct ShortGridSkeleton: View {
 
 // MARK: - 吸顶页签栏（用户要求 2026-12-15 起照 Adobe Creative Cloud「creativity-and-design」那页改过一轮，
 //   2026-12-16 真机反馈最后只留下这一条「保留这个设计」）：平时是文件夹页签；滑过去吸在顶上时变成悬浮的圆角毛玻璃卡
-//   （左右缩进 10、圆角 22、半透明）。到点切换、用弹簧过渡（只在吸上 / 放开那一下重算页面）
+//   （左右缩进 10、圆角 22、半透明）。到点切换、用弹簧过渡。
+//   两种样子叠在同一个 44 高的框里，只换透明度和缩放，不改排版（用户 2026-12-20 录屏「fix导航栏变成毛玻璃时的页面跳变」）：
+//   以前用 if / else 换视图、高度 44 ↔ 50，而且整个切换包在动画事务里——吸上那一下，底下的懒加载列表按估算的行高
+//   重新定位，页面一下跳几百点。现在毛玻璃卡往下多出来的 6 点不占位置，吸上 / 放开时页面一点不动
 
 struct ShortStickyBar: View {
     let current: ShortHomeCat
     let select: (ShortHomeCat) -> Void
     let pinned: Bool
     let extra: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        Group {
-            if pinned {
-                glass.transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
-            } else {
-                ShortFolderTabs(current: current, select: select)
-                    .padding(.trailing, extra)
-                    .transition(.opacity)
-            }
+        ZStack(alignment: .top) {
+            ShortFolderTabs(current: current, select: select)
+                .padding(.trailing, extra)
+                .opacity(pinned ? 0 : 1)
+                .allowsHitTesting(!pinned)
+                .accessibilityHidden(pinned)
+            glass
+                .opacity(pinned ? 1 : 0)
+                .scaleEffect(pinned || reduceMotion ? 1 : 0.96, anchor: .top)
+                .allowsHitTesting(pinned)
+                .accessibilityHidden(!pinned)
         }
+        // 排版上一直是文件夹页签的高度（44）：毛玻璃卡（上面留 6、本身 44）往下多出来的不占位置
+        .frame(height: 44, alignment: .top)
+        .animation(reduceMotion ? .easeInOut(duration: 0.2) : .spring(response: 0.38, dampingFraction: 0.86), value: pinned)
     }
 
     /// 吸在顶上：悬浮的圆角毛玻璃卡（用户要求「保留这个设计」）
@@ -1004,11 +1014,12 @@ struct ShortsHomeView: View {
             }
             .scrollDismissesKeyboard(.immediately)
             .ignoresSafeArea(.container, edges: extra > 0 ? .trailing : [])
-            // 滑过页签栏原本的位置：它吸上去、变成悬浮卡（只在这一下切换，不是每一帧）
+            // 滑过页签栏原本的位置：它吸上去、变成悬浮卡（只在这一下切换，不是每一帧）。
+            // 不包动画事务：过渡在吸顶条自己身上（只动透明度和缩放），页面的排版不跟着重算
             .onScrollGeometryChange(for: Bool.self) { g in
                 g.contentOffset.y + g.contentInsets.top > barAnchor + 15
             } action: { _, now in
-                withAnimation(reduceMotion ? Animation.easeInOut(duration: 0.2) : Animation.spring(response: 0.38, dampingFraction: 0.86)) { barPinned = now }
+                barPinned = now
             }
             .overlay { columnButtons(ins) }
             .onChange(of: Self.sideColumn(ins), initial: true) { _, v in column = v }

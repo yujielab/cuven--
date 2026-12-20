@@ -192,6 +192,10 @@ struct SearchView: View {
         .onChange(of: AppNav.shared.serial) { _, _ in
             if AppNav.shared.wanted == .search { searchFocused = true }
         }
+        // 点进搜索框：框边走一遍 Border beam（和短剧的搜索框同一款，只走一遍，见 SearchFieldBeam）
+        .onChange(of: searchFocused) { _, now in
+            if now { SearchFieldBeam.play() }
+        }
         // 详情页演员弹层「在资料库中搜索」：把名字填进搜索框
         .onChange(of: model.searchRequest, initial: true) { _, q in
             guard let q else { return }
