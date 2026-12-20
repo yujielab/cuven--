@@ -192,11 +192,12 @@ final class WatchParty {
     /// 离开以后那一句（「某某结束了一起看」）：播放器还开着、不在画中画时才显示（以前播放器关了还留在竖屏的 App 上面）
     var noticeVisible: Bool { notice != nil && playerVisible && !pipActive }
 
-    /// 加入页正显示着（被邀请的人点了「加入」）：房间已经在放、或者正在准备开播（大家在载入）时先不进播放器，
+    /// 加入页正显示着（被邀请的人点了「加入」）：连上时房间已经在放、或者正在准备开播（大家在载入）时先不进播放器，
     /// 留在加入页把波纹放完，点「跟上大家」再进。离开房间时清掉。
     /// 用户反馈 2026-12-20「build 892 没有看到效果」：以前加入已经开始的房间是马上进播放器，加入页一闪就收下去，波纹没机会放；
     /// 又一次反馈（「点了加入 直接进播放器加载页面 没有看到 sheet」）：正赶上发起人点了「开始」、大家在载入，那时也是马上进。
-    /// 服务器只等点「开始」那一刻在房间里的人（loadWait 的名单），后来加入的人在加入页多停一会儿不会让别人等
+    /// 服务器只等点「开始」那一刻在房间里的人（loadWait 的名单），连上时已经在准备的，自己不在名单里，多停一会儿不会让别人等；
+    /// 自己进来以后才点的「开始」（名单里有自己）照旧马上进（见 "state"）
     @ObservationIgnored var holdJoin = false
     /// 等候室已经开着时在邀请弹窗上点了「加入」（比如开着账户页「一起看邀请」等邀请）：开着的那张 sheet 换成加入页。
     /// WatchLobbyView 接过去就清掉
@@ -859,7 +860,9 @@ final class WatchParty {
             state = s
             if state.cause == "start" { started = true }
             announce(state, old: old)
-            if phase == .lobby, !holdJoin, preparing || state.playing { enterPlayer() }
+            // 自己进来以后才点的「开始」/ 换集（服务器在等自己载入）：照旧马上进，加入页按住也不等，不让别人白等；
+            // 只是已经在放（别人点了播放）时，加入页按住就先留着
+            if phase == .lobby, preparing || (state.playing && !holdJoin) { enterPlayer() }
             syncLoadingNotice()
             align()
             reportLoadedIfReady()
