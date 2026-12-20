@@ -24,6 +24,8 @@ final class MaintenanceLock {
         var title: String
         var message: String
         var at: Double?
+        /// "update"：服务端借这一屏给旧版下发的「请更新」。新版不当迁移锁用（新版看 update，自己出带按钮的那一屏）
+        var kind: String?
     }
 
     struct Update: Codable, Equatable {
@@ -39,7 +41,9 @@ final class MaintenanceLock {
     private struct Payload: Decodable { let lock: Info?; let update: Update? }
     private struct Stored: Codable { let info: Info?; let update: Update?; let savedAt: Double }
 
-    private let storeKey = "cuven.maintenance.v1"
+    /// v2：旧版（≤920）在 v1 里可能存着服务端下发的「请更新」锁（旧版存的时候会把 kind 丢掉，认不出来）。
+    /// 升级上来要是照用，刚更新完还会先看到「请更新」、断网时还下不去，所以换个键，v1 那份不读
+    private let storeKey = "cuven.maintenance.v2"
     private(set) var info: Info?
     private(set) var update: Update?
     private var loop: Task<Void, Never>?
@@ -61,9 +65,10 @@ final class MaintenanceLock {
     func start() {
         guard !started, !DemoData.enabled else { return }
         started = true
+        UserDefaults.standard.removeObject(forKey: "cuven.maintenance.v1")   // 旧版存的那份（见 storeKey）
         if let d = UserDefaults.standard.data(forKey: storeKey), let s = try? JSONDecoder().decode(Stored.self, from: d),
            Date().timeIntervalSince1970 - s.savedAt < 6 * 3600 {
-            info = s.info
+            info = s.info?.kind == "update" ? nil : s.info
             update = s.update
         }
         let nc = NotificationCenter.default
@@ -94,12 +99,23 @@ final class MaintenanceLock {
     private func check() async {
         guard let url = URL(string: SecurityAPI.base + "/v1/app/status") else { return }
         var r = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+        // 带上 build 号：服务端认出是新版，不会借这一屏给它下发旧版的「请更新」
+        r.setValue(SecurityAPI.buildNumber, forHTTPHeaderField: SecurityAPI.buildHeader)
         // 登录着就带上令牌：控制台里放行的账户后端回 null
         if case .success(let t) = await TokenBroker.shared.token() { r.setValue("Bearer \(t)", forHTTPHeaderField: "Authorization") }
         guard let (data, resp) = try? await URLSession.shared.data(for: r),
               (resp as? HTTPURLResponse)?.statusCode == 200,
               let p = try? JSONDecoder().decode(Payload.self, from: data) else { return }   // 问不到：照旧
-        apply(lock: p.lock, upd: p.update)
+        // 给旧版的「请更新」锁（kind: update）不当迁移锁：新版看 update，够新就不拦，太旧自己出带按钮的那一屏
+        apply(lock: p.lock?.kind == "update" ? nil : p.lock, upd: p.update)
+    }
+
+    /// 服务端说这个版本太旧（426）：马上问一次（5 秒内只问一次），「前往更新」那一屏立刻出来
+    private var lastKick = Date.distantPast
+    func refreshNow() {
+        guard started, Date().timeIntervalSince(lastKick) > 5 else { return }
+        lastKick = Date()
+        resume()
     }
 
     private func apply(lock newLock: Info?, upd newUpdate: Update?) {

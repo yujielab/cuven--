@@ -96,12 +96,15 @@ enum SecurityAPI {
         var r = URLRequest(url: url, timeoutInterval: timeout)
         r.httpMethod = method
         r.setValue("application/json", forHTTPHeaderField: "Accept")
+        r.setValue(buildNumber, forHTTPHeaderField: buildHeader)
         if let body {
             r.httpBody = body
             r.setValue(type, forHTTPHeaderField: "Content-Type")
         }
         if let token { r.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
         guard let (data, resp) = try? await session.data(for: r), let http = resp as? HTTPURLResponse else { return (0, Data()) }
+        // 服务端说这个版本太旧（强制更新开着、低于门槛）：马上问一次 App 状态，「前往更新」那一屏立刻出来
+        if http.statusCode == 426 { Task { @MainActor in MaintenanceLock.shared.refreshNow() } }
         return (http.statusCode, data)
     }
 
@@ -179,6 +182,11 @@ enum SecurityAPI {
         let b = info?["CFBundleVersion"] as? String ?? "1"
         return "Cuven \(v) (\(b))"
     }
+
+    /// 这台 App 的 build 号（CFBundleVersion）。App 发出去的请求都带在 X-Cuven-Build 里：
+    /// 服务端按它做强制更新的门槛（开始播放要过；旧版没带，服务端从系统默认的 User-Agent 认）
+    static let buildNumber: String = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "0"
+    static let buildHeader = "X-Cuven-Build"
 
     // MARK: 早期访问
 
