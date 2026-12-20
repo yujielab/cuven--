@@ -190,6 +190,13 @@ struct WatchLobbyView: View {
     @State private var waveSettled = false
     /// sheet 升好了（出现 0.5 秒以后）：房间在 sheet 往上升的时候就连上了的话，波纹等它升好再放，不在半路放掉一截
     @State private var sheetUp = false
+    /// iPhone Duo 折起（或展开横拿）：侧边那一列在哪边、多宽（没有是 nil / 0）。sheet 连同那一列铺满整个宽，
+    /// 内容按整个宽排、居中，波纹沿着 sheet 真正的边走（用户 2026-12-20 截图「没有适配iPhone Duo」：
+    /// 以前按安全区排，那一列让出来的地方空着，图标、片名、明细卡、按钮都偏到一边）
+    @State private var columnEdge: HorizontalEdge?
+    @State private var columnWidth: CGFloat = 0
+    /// sheet 的顶边在屏幕上的位置：拉到最高时顶边到了侧边那一列的时间、信号旁边，右上角的叉 / 菜单要让开那一列
+    @State private var sheetTop: CGFloat = .greatestFiniteMagnitude
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.displayScale) private var displayScale
 
@@ -204,13 +211,52 @@ struct WatchLobbyView: View {
         // 收到的邀请（review）一开始就照邀请里的显示，不转圈
         _loadingInfo = State(initialValue: inviteCode != nil && review == nil)
         _linkCode = State(initialValue: inviteCode)
+        let c = Self.windowColumn
+        _columnEdge = State(initialValue: c?.edge)
+        _columnWidth = State(initialValue: c?.width ?? 0)
+    }
+
+    /// 窗口的侧边那一列（iPhone Duo 折起 / 展开横拿）：在哪边、多宽；别的机型是 nil
+    private static var windowColumn: (edge: HorizontalEdge, width: CGFloat)? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+        guard let i = scene?.keyWindow?.safeAreaInsets, DuoLayout.hasSideColumn(leading: i.left, trailing: i.right) else { return nil }
+        return i.right > i.left ? (.trailing, i.right) : (.leading, i.left)
+    }
+
+    /// 窗口顶上的安全区（侧边那一列的状态栏在它下面这一段：系统返回钮在往下 172 点处）
+    private static var windowTop: CGFloat {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+        return scene?.keyWindow?.safeAreaInsets.top ?? 0
+    }
+
+    /// 右上角的叉 / 菜单往里让多少：侧边那一列在右边、sheet 拉到最高（顶边到了那一列的时间、信号旁边）时让开一列宽；
+    /// 平时（升到 70%，顶边在状态栏下面）贴着 sheet 的右上角
+    private var cornerInset: CGFloat {
+        guard columnEdge == .trailing, sheetTop < Self.windowTop + 160 else { return 0 }
+        return columnWidth
+    }
+
+    /// 侧边那一列在左边时同理：拉到最高时大标题让开那一列
+    private var leadInset: CGFloat {
+        guard columnEdge == .leading, sheetTop < Self.windowTop + 160 else { return 0 }
+        return columnWidth
     }
 
     var body: some View {
         content
+            .ignoresSafeArea(.container, edges: columnEdge == .trailing ? .trailing : (columnEdge == .leading ? .leading : []))
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .background(Color(uiColor: .systemBackground))
             .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { bottomInset = $0 }
+            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY.rounded() } action: { sheetTop = $0 }
+            // 转向、折起 / 展开：重新看有没有侧边那一列
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { _ in
+                let c = Self.windowColumn
+                columnEdge = c?.edge
+                columnWidth = c?.width ?? 0
+            }
             .task {
                 if let inviteCode { await load(inviteCode) }
             }
@@ -312,6 +358,9 @@ struct WatchLobbyView: View {
             corner
         }
         .padding(.horizontal, 24)
+        .padding(.trailing, cornerInset)
+        .padding(.leading, leadInset)
+        .animation(.smooth(duration: 0.25), value: cornerInset + leadInset)
         .padding(.top, 30)
         .padding(.bottom, 4)
     }
@@ -710,7 +759,8 @@ struct WatchLobbyView: View {
             .scaleEffect(closePressed && !reduceMotion ? 0.88 : 1)
             .animation(DSMotion.press, value: closePressed)
             .padding(.top, 18)
-            .padding(.trailing, 18)
+            .padding(.trailing, 18 + cornerInset)
+            .animation(.smooth(duration: 0.25), value: cornerInset)
             .accessibilityHidden(true)
     }
 
