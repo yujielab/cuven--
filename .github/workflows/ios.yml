@@ -72,11 +72,12 @@ jobs:
             echo "::error::缺少 Secret CUVEN_FONT_KEY。到仓库 Settings → Secrets and variables → Actions 新建后重跑。"
             exit 1
           fi
+          K=$(printf '%s' "$CUVEN_FONT_KEY" | tr -d '\r\n')   # 容错：去掉粘贴时可能带入的换行
           for w in Regular Medium Semibold Bold Black; do
             openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 \
               -in "ios/Shared/Fonts/Cuven-$w.ttf.enc" \
               -out "ios/Shared/Fonts/Cuven-$w.ttf" \
-              -pass pass:"$CUVEN_FONT_KEY"
+              -pass pass:"$K"
           done
           ls -l ios/Shared/Fonts/Cuven-*.ttf
 
@@ -129,8 +130,9 @@ jobs:
         env:
           CUVEN_FONT_KEY: ${{ secrets.CUVEN_FONT_KEY }}
         run: |
+          K=$(printf '%s' "$CUVEN_FONT_KEY" | tr -d '\r\n')
           openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt \
-            -in Cuven-unsigned.ipa -out Cuven-unsigned.ipa.enc -pass pass:"$CUVEN_FONT_KEY"
+            -in Cuven-unsigned.ipa -out Cuven-unsigned.ipa.enc -pass pass:"$K"
           rm -f Cuven-unsigned.ipa
           ls -lh Cuven-unsigned.ipa.enc
 
