@@ -278,7 +278,7 @@ final class Telemetry {
         f["fi_hdr"] = FrameInterpolation.hdr ? 1 : 0
         f["fi_neural"] = FrameInterpolation.neural ? 1 : 0
         // 自动预缓存（随 Wi‑Fi 下载）
-        f["download"] = d.bool(forKey: Precache.key) ? 1 : 0
+        f["download"] = AutoDownload.enabled ? 1 : 0
         // 自动接下一集
         f["autoplay"] = (d.object(forKey: PlayerCoordinator.autoplayKey) as? Bool ?? true) ? 1 : 0
         // 晃动报告问题
