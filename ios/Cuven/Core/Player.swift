@@ -188,7 +188,11 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     static let shared = PlayerCoordinator()
 
     /// 后台锁定了所有人的 App（MaintenanceLock，数据迁移时）：正在放的先停下——等待屏盖在播放器上面，声音不能还在放
-    func pauseForMaintenance() { player?.pause() }
+    func pauseForMaintenance() {
+        // 一起看：这是 App 停的，不是人按的暂停，不发给大家
+        WatchParty.shared.holdForSystem()
+        player?.pause()
+    }
     /// 账户与设置里的「自动播放下一集」
     nonisolated static let autoplayKey = "autoplay_next"
     private var autoplayNext: Bool { UserDefaults.standard.object(forKey: Self.autoplayKey) as? Bool ?? true }
@@ -1185,6 +1189,9 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
             return
         }
         if recoverWindowStart == nil { recoverWindowStart = now }
+        // 一起看：恢复时播放器会停一下、换片源，这不是人按的暂停——不发给大家（以前一个人网络出错，所有人都跟着停）。
+        // 换上新片源以后照房间的时间线跟上
+        WatchParty.shared.holdForSystem()
         recoverAttempts += 1
         lastAttemptAt = now
         let attempt = recoverAttempts
@@ -1900,6 +1907,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         guard !gaveUp else { return }
         gaveUp = true
         stopRecovery()
+        // 一起看：出错要关掉时播放器停下，不是人按的暂停，不发给大家
+        WatchParty.shared.holdForSystem()
         deliverClose(title, message, gen: closeGen, waits: 0)
     }
 
