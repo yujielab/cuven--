@@ -416,6 +416,23 @@ async function playingRoom() {
   for (const x of [PA, PB]) x.send({ t: 'bye' });
 }
 
+{
+  const { PA, PB } = await playingRoom();
+  for (let k = 0; k < 2; k++) {
+    await sleep(300);
+    PB.send({ t: 'buffer', on: true, pos: 0.2 + k });
+    await PA.next('state');
+    PB.send({ t: 'buffer', on: false });
+    await PA.next('state');
+    PA.inbox.length = 0; PB.inbox.length = 0;
+  }
+  await sleep(300);
+  PB.send({ t: 'buffer', on: true, pos: 3 });
+  const third = await PA.next('state', 800);
+  ok(!third, '同一个人 5 分钟里第 3 次卡住：不再让大家停下等（他自己追上），别人不跟着卡');
+  for (const x of [PA, PB]) x.send({ t: 'bye' });
+}
+
 console.log('■ 人都走了：时间线停住');
 {
   const { c, PA, PB } = await playingRoom();

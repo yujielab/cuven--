@@ -264,6 +264,12 @@ final class WatchParty {
     @ObservationIgnored private var lastChatHaptic: Double = 0
     /// 正在微调速度追平
     @ObservationIgnored private var nudging = false
+    /// 动态对齐：平滑后的差（秒）。重新对齐、跳过、停下、卡住以后重新量
+    @ObservationIgnored private var smoothDrift: Double?
+    /// 上一次改速度的时刻（一秒最多改一次）
+    @ObservationIgnored private var lastRateChange: Double = 0
+    /// 最近一次量到的差（平滑后的，秒）和量的时刻：调速度追的这点差不当成人拖了进度条
+    @ObservationIgnored private var lastDrift: (value: Double, at: Double)?
     /// 停着时跳到过的那一格（同一个位置不反复跳）
     @ObservationIgnored private var parked: (pos: Double, at: Double)?
     /// 最近量到的和房间的差（毫秒）
@@ -1064,8 +1070,10 @@ final class WatchParty {
             // 系统停的（切到后台、来电）不是人按的
             let info = note.userInfo?[AVPlayer.rateDidChangeReasonKey]
             let reason = (info as? AVPlayer.RateDidChangeReason)?.rawValue ?? (info as? String)
+            // 放不下去了（网络断、出错，系统自己停的）也不是人按的：以前当成「某某 暂停了」发给大家，所有人跟着停
             let system = reason == AVPlayer.RateDidChangeReason.appBackgrounded.rawValue
                 || reason == AVPlayer.RateDidChangeReason.audioSessionInterrupted.rawValue
+                || reason == AVPlayer.RateDidChangeReason.setRateFailed.rawValue
             Task { @MainActor in self?.rateChanged(system: system) }
         }
         controlObs = p.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
@@ -1226,6 +1234,8 @@ final class WatchParty {
     /// 片子的时间跳了：自己让它跳的（落在目标附近）不算；别的是人拖了进度条、按了快进快退
     private func timeJumped() {
         guard phase == .watching, let p = player, armedAt != nil, !preparing else { return }
+        // 动态对齐刚改过速度：这一下跳变是改速度带出来的，不是人拖了进度条
+        if Self.nowMS() - lastRateChange < 500 { return }
         if seeksInFlight > 0 || Self.nowMS() < seekGraceUntil {
             let cur = p.currentTime().seconds
             guard let t = seekTarget, cur.isFinite, abs(cur - t) > 1.5 else { return }
@@ -1239,8 +1249,11 @@ final class WatchParty {
         holdUntil = max(holdUntil, Self.nowMS() + (seek ? 700 : 400))
         cancelPlan()
         localTask?.cancel()
+        // 停下：等 120 毫秒再看（播放器出错、恢复时自己停的那一下，系统那边会先说是系统停的）；
+        // 画中画里等 0.5 秒（关掉画中画时系统会先停一下，那不是暂停给大家看的）
+        let wait = seek ? 280 : (pipActive ? 500 : 120)
         localTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(seek ? 280 : 50))
+            try? await Task.sleep(for: .milliseconds(wait))
             guard let self, !Task.isCancelled else { return }
             self.flushLocal()
         }
@@ -1259,6 +1272,8 @@ final class WatchParty {
             return
         }
         let wasHeld = systemHeld
+        // 被系统停着（出错恢复、来电、放弃恢复）、现在还停着：不是人按的暂停，不发给大家
+        if wasHeld, !playing { return }
         wantPlaying = playing
         systemHeld = false
         if nudging {
@@ -1272,6 +1287,8 @@ final class WatchParty {
             // 被系统停过（来电、画中画里被打断）再按「播放」：这里的位置是被打断时的旧位置，不是人拖的——
             // 不把大家拉回去，自己跟上（align）。以前大家都被拉回被打断的地方
             if wasHeld { return }
+            // 和刚量到的差差不多：是动态对齐正在调速度追的那点差，不是人拖的（以前可能把自己落后的位置当「跳到」发给大家，所有人一起跳）
+            if playing, let ld = lastDrift, Self.nowMS() - ld.at < 1500, abs((pos - expected()) - ld.value) < 0.3 { return }
             cause = "seek"
         } else {
             return
@@ -1304,6 +1321,11 @@ final class WatchParty {
         guard phase == .watching, let p = player else { return }
         switch p.timeControlStatus {
         case .playing:
+            // 被系统停过、现在又在放了（打断结束、出错恢复好了）：不再按着，下一拍跟上大家（以前要回到前台才跟）
+            if systemHeld, UIApplication.shared.applicationState == .active || pipActive {
+                systemHeld = false
+                wantPlaying = true
+            }
             bufferTask?.cancel()
             if localBuffering {
                 localBuffering = false
@@ -1316,9 +1338,13 @@ final class WatchParty {
             }
         case .waitingToPlayAtSpecifiedRate:
             guard armedAt != nil, p.reasonForWaitingToPlay == .toMinimizeStalls else { return }
+            // 卡住了：之前量的差不算了（好了以后重新量：落后得多就跳一次跟上，少的调速度追）
+            smoothDrift = nil
             bufferTask?.cancel()
+            // 卡住 2.5 秒以上才让大家一起等（以前 0.6 秒：一个人网络一抖，所有人都跟着停一下、再一起跳回来，互相卡顿）；
+            // 短的这台自己跟上，别人不受影响
             bufferTask = Task { [weak self] in
-                try? await Task.sleep(for: .milliseconds(600))
+                try? await Task.sleep(for: .milliseconds(2500))
                 guard let self, !Task.isCancelled, let p = self.player, p.timeControlStatus == .waitingToPlayAtSpecifiedRate,
                       self.state.playing, !self.localBuffering, self.connected else { return }
                 let pos = p.currentTime().seconds
@@ -1401,18 +1427,23 @@ final class WatchParty {
         wantPlaying = true
         // 在缓冲、在跳：等它好了再量
         guard p.timeControlStatus == .playing, seeksInFlight == 0 else { return }
-        let d = cur - expected()
-        setSync(d)
+        let raw = cur - expected()
         // 到点开播后第一次量到的差：开早了还是晚了，下次的提前量照这个改
         if let f = firedAt, now - f > 400 {
             firedAt = nil
-            if abs(d) < 0.3 { startLat = min(0.3, max(0, startLat - d * 0.6)) }
+            if abs(raw) < 0.3 { startLat = min(0.3, max(0, startLat - raw * 0.6)) }
         }
-        // 差得多：重新对齐（刚对齐过 2.5 秒内只在差 0.6 秒以上时再来，免得来回折腾；其余的交给微调速度）
-        if abs(d) > 0.6 || (abs(d) > 0.25 && now - lastResync > 2500) {
+        // 动态对齐（用户要求 2026-12-20「改成动态对齐，不要频繁对齐互相卡顿」）：量到的差先平滑一下（一次量的抖动不当真），
+        // 差一点就慢慢调速度追平，画面不停、不跳；差得很远（1.5 秒以上）才停下跳一次，而且 8 秒内不再跳（差到 4 秒以上除外）。
+        // 以前差 0.25 秒就停下来精确跳一下、2.5 秒后又来，网络一抖就一顿一顿的
+        let d = smoothDrift.map { $0 * 0.7 + raw * 0.3 } ?? raw
+        smoothDrift = d
+        lastDrift = (d, now)
+        setSync(d)
+        if abs(d) > 4 || (abs(d) > 1.5 && now - lastResync > 8000) {
             startOnTime(p)
         } else {
-            nudge(p, d)
+            nudge(p, d, now: now)
         }
     }
 
@@ -1470,6 +1501,7 @@ final class WatchParty {
     private func cancelPlan() {
         planGen += 1
         planning = false
+        smoothDrift = nil
         startTimer?.cancel()
         startTimer = nil
     }
@@ -1510,20 +1542,28 @@ final class WatchParty {
         }
     }
 
-    /// 差一点点：把速度调快 / 调慢一点点（最多 5%，音高不变），一两秒内追平，画面不跳
-    private func nudge(_ p: AVPlayer, _ d: Double) {
+    /// 动态对齐：差多少就把速度调多少（差 0.1 秒快 / 慢 2%，最多 8%，音高不变），几秒内慢慢追平，画面不停、不跳。
+    /// 速度 0.5% 一档、一秒最多改一次（以前一秒改四次，声音会抖）；差 40 毫秒以内不调，追到 15 毫秒以内回到正常速度
+    private func nudge(_ p: AVPlayer, _ d: Double, now: Double) {
         let a = abs(d)
-        if a < (nudging ? 0.008 : 0.025) {
+        if a < (nudging ? 0.015 : 0.04) {
             if nudging {
                 nudging = false
+                lastRateChange = now
                 if p.rate != 1 { p.rate = 1 }
             }
             return
         }
+        // 刚改过速度：先让它起作用，一秒内不再改
+        if nudging, now - lastRateChange < 1000 { return }
         nudging = true
-        // 快了（d > 0）放慢，慢了加快：差 0.1 秒用 5%，差得越少调得越少
-        let r = Float(1 - max(-0.05, min(0.05, d * 0.6)))
-        if abs(p.rate - r) > 0.002 { p.rate = r }
+        // 快了（d > 0）放慢，慢了加快
+        let adj = max(-0.08, min(0.08, d * 0.2))
+        let r = Float(((1 - adj) * 200).rounded() / 200)
+        if abs(p.rate - r) >= 0.004 {
+            p.rate = r
+            lastRateChange = now
+        }
     }
 
     /// 自己和房间差多少（毫秒）：ping 时带给房间；面板上显示的变化超过 5 毫秒才更新（免得一直重画）

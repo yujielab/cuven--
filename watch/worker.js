@@ -46,8 +46,10 @@ const AWAY_GRACE = 60_000;            // 掉线 60 秒内回来不算离开
 const LIVE_MAX = 40_000;              // 40 秒没有心跳（App 每 10 秒一次）的连接：开播、换集时不等它（挂在后台、早就断了只是还没关）
 const SEEN_KEEP = 32;                 // 进来过的设备最多记 32 台
 const WAIT_MAX = 10_000;              // 有人缓冲：大家最多等 10 秒
-const WAIT_BUDGET = 3;                // 同一个人 2 分钟内最多让大家等 3 次，再卡就不等了（自己追）
-const WAIT_BUDGET_WINDOW = 120_000;
+// 同一个人 5 分钟内最多让大家等 2 次，再卡就不等了（自己追）。用户要求 2026-12-20「不要频繁对齐互相卡顿」：以前 2 分钟 3 次，
+// 一个人网络不好，所有人一会儿停一下。App 那边卡住 2.5 秒以上才说「在缓冲」（以前 0.6 秒），短的自己跟上
+const WAIT_BUDGET = 2;
+const WAIT_BUDGET_WINDOW = 300_000;
 const CHAT_KEEP = 100;
 const CHAT_MAX = 300;
 const CHAT_RATE = 5;                  // 每人 10 秒最多 5 条
