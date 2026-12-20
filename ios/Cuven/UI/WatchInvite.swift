@@ -272,6 +272,10 @@ final class WatchInboxStore {
     @ObservationIgnored private var connectedAt: Date?
     /// 顶上那张卡过一会儿自己收起（还在「一起看邀请」里）
     @ObservationIgnored private var autoHide: Task<Void, Never>?
+    /// 进过房间的那几条（离开时放回「一起看邀请」用）
+    @ObservationIgnored private var joinedCards: [String: Invite] = [:]
+    /// 离开以后放回来的：服务器那边已经收起了（重连时补发的列表里没有），这里接着留着
+    @ObservationIgnored private var restored: [String: Invite] = [:]
 
     private init() {}
 
@@ -331,6 +335,8 @@ final class WatchInboxStore {
         snoozed = []
         handled = []
         pendingDismiss = [:]
+        joinedCards = [:]
+        restored = [:]
         failures = 0
         setShown(nil)
     }
@@ -394,8 +400,10 @@ final class WatchInboxStore {
               let t = o["t"] as? String else { return }
         switch t {
         case "invites":
-            invites = (o["list"] as? [[String: Any]] ?? []).compactMap { Self.invite(from: $0) }
+            var list = (o["list"] as? [[String: Any]] ?? []).compactMap { Self.invite(from: $0) }
                 .filter { $0.expires > Date() && !handled.contains($0.code) && pendingDismiss[$0.code] == nil }
+            for inv in restored.values where inv.expires > Date() && !list.contains(where: { $0.code == inv.code }) { list.append(inv) }
+            invites = list
             pickBanner(announce: false)
         case "invite":
             guard let inv = Self.invite(from: o["invite"] as? [String: Any]) else { return }
@@ -407,6 +415,7 @@ final class WatchInboxStore {
             pickBanner(announce: true)
         case "removed":
             guard let code = o["code"] as? String else { return }
+            restored.removeValue(forKey: code)
             invites.removeAll { $0.code == code }
             if shown?.code == code { setShown(nil) }
         default:
@@ -454,8 +463,10 @@ final class WatchInboxStore {
         WatchParty.shared.joinFromInvite(code: inv.code, model: model, ticket: WatchJoinTicket(invite: inv))
     }
 
-    /// 进了房间：所有设备上的这条都收起来
+    /// 进了房间：所有设备上的这条都收起来（这台记着，离开时放回来）
     func joined(code: String) {
+        if let inv = invites.first(where: { $0.code == code }) ?? restored[code] { joinedCards[code] = inv }
+        restored.removeValue(forKey: code)
         handled.insert(code)
         dismissRemote(code, declined: false)
         invites.removeAll { $0.code == code }
@@ -469,6 +480,28 @@ final class WatchInboxStore {
         invites.removeAll { $0.code == inv.code }
         setShown(nil)
         pickBanner(announce: false)
+    }
+
+    /// 离开了还在进行的一起看（关掉播放器、点了「离开」）：这条邀请放回「一起看邀请」，想回去还能回去（这台设备上；过期了就不放）。
+    /// 以前进去时就收起了，离开以后再也找不到
+    func restore(code: String) {
+        guard let inv = joinedCards.removeValue(forKey: code), inv.expires > Date() else { return }
+        handled.remove(code)
+        restored[code] = inv
+        invites.removeAll { $0.code == code }
+        invites.insert(inv, at: 0)
+        // 自己刚离开的：不从顶上弹出来
+        snoozed.insert(code)
+    }
+
+    /// 这个房间进不去了（没有了、结束了、过期了）：这条邀请拿掉（以前一直留在列表里，点一次失败一次）
+    func drop(code: String) {
+        handled.insert(code)
+        restored.removeValue(forKey: code)
+        joinedCards.removeValue(forKey: code)
+        dismissRemote(code, declined: false)
+        invites.removeAll { $0.code == code }
+        if shown?.code == code { setShown(nil) }
     }
 
     /// 正在问「离开现在的一起看？」：先别自己收起
@@ -590,7 +623,8 @@ struct WatchInviteBannerView: View {
         .animation(reduceMotion ? Animation.easeInOut(duration: 0.2) : Animation.snappy(duration: 0.42), value: inbox.shown?.code)
         .alert("离开现在的一起看？", isPresented: Binding(get: { confirmSwitch != nil }, set: { if !$0 { confirmSwitch = nil } }), presenting: confirmSwitch) { inv in
             Button("加入") { inbox.accept(inv) }
-            Button("取消", role: .cancel) {}
+            // 不加入：这张卡收起来（还在「一起看邀请」里）。以前取消以后卡片一直挂在顶上（自动收起已经停了）
+            Button("取消", role: .cancel) { inbox.snooze(inv) }
         } message: { _ in
             Text("加入这个邀请会离开你现在的一起看，其他人会继续观看。")
         }

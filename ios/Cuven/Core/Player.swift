@@ -1341,6 +1341,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         stopRecovery()
         PlayerLoadingOverlay.shared.hide()
         gaveUp = true
+        // 一起看：这是播放器自己停的（恢复不了），不是人按的暂停——不发给大家（以前大家都跟着停在这里）
+        WatchParty.shared.holdForSystem()
         player?.pause()
         saveProgress()
         let message = PlayerErrorText.message(error) ?? (error as? APIError)?.errorDescription ?? "网络连接不稳定。请检查网络连接后重试。"
@@ -1669,6 +1671,13 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         }
     }
 
+    /// 一起看：房间这一集已经放完了，这边却停在片尾前面一点（在后台、被系统停过时没放到头）——照放完处理
+    /// （接下一集 / 停在片尾等房间换集 / 电影关掉播放器），和自己放到头一样
+    func partyEpisodeOver() {
+        guard let r = current, beganPath == r.path, endedPath != r.path else { return }
+        finished()
+    }
+
     /// 一起看：房间换到了另一集（别人点了「下一集」）。这边的队列里有就照「下一集」接着放（播放器不关），
     /// 播放器没开着就按给的请求开
     func follow(_ req: PlayRequest, model: AppModel) {
@@ -1820,6 +1829,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     /// 开始：收起播放器回到 App，画面在画中画里接着放（收起时不当作「关掉」）
     func panelPictureInPictureWillStart() {
         inPiP = true
+        // 一起看：画中画里照样同步（以前半折面板自己的画中画没告诉一起看：一起看那一层留在 App 上面，画中画也不跟着房间放 / 停）
+        WatchParty.shared.pictureInPicture(true)
         plog("panel pip start")
         PlayerReconnectHUD.shared.hide(animated: false)
         if let vc = controller, vc.presentingViewController != nil { vc.dismiss(animated: true) }
@@ -1828,6 +1839,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     /// 结束：点了「还原」的话播放器已经弹回来了；直接关掉画中画的，收拾干净
     func panelPictureInPictureDidStop() {
         inPiP = false
+        WatchParty.shared.pictureInPicture(false)
         plog("panel pip stop")
         if controller?.presentingViewController == nil { closedByUser() }
     }
