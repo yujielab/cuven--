@@ -985,6 +985,8 @@ struct ShortsHomeView: View {
     @State private var hotWords: [ShortHotWord] = []
     /// 页签栏吸在顶上了（悬浮的毛玻璃卡，用户要求「保留这个设计」）、它在内容里原本在哪
     @State private var barPinned = false
+    /// 页签栏原本位置那个零高的锚（吸着时换一类，滚回这里）
+    private static let barAnchorID = "shorts-bar-anchor"
     @State private var barAnchor: CGFloat = .greatestFiniteMagnitude
     /// 一排筛选（学「Must Eat」）：都在本机筛已经取到的，不花接口额度
     @State private var sortMode: ShortFeedSort = .feed
@@ -1004,6 +1006,7 @@ struct ShortsHomeView: View {
             let ins = geo.safeAreaInsets
             let m = DSMetrics(width: geo.size.width, leadingInset: ins.leading, trailingInset: ins.trailing, height: geo.size.height)
             let extra = Self.freedColumn(ins)
+            ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 16, pinnedViews: [.sectionHeaders]) {
                     content(m, width: max(0, geo.size.width - m.margin * 2), extra: extra)
@@ -1021,8 +1024,14 @@ struct ShortsHomeView: View {
             } action: { _, now in
                 barPinned = now
             }
+            // 吸在顶上时换了一类：回到这一类的开头（页签栏原本的位置），不停在上一类滑到的半路上——
+            // 新的一类先摆骨架屏、变短，以前滚动位置被硬拉回去，页面跳一下
+            .onChange(of: cat) { _, _ in
+                if barPinned { proxy.scrollTo(Self.barAnchorID, anchor: .top) }
+            }
             .overlay { columnButtons(ins) }
             .onChange(of: Self.sideColumn(ins), initial: true) { _, v in column = v }
+            }
         }
         .background(Color.black)
         // 场景感知（用户要求）：进短剧，自己画的导航胶囊滑出去、淡掉；离开再回来
@@ -1214,9 +1223,10 @@ struct ShortsHomeView: View {
                     searchBlock(m, width: width, extra: extra)
                 }
             } else {
-                // 页签栏在内容里原本的位置（滑过它就吸上去）
+                // 页签栏在内容里原本的位置（滑过它就吸上去；吸着时换一类，滚回这里）
                 Color.clear
                     .frame(height: 0)
+                    .id(Self.barAnchorID)
                     .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("shortsHome")).minY } action: { barAnchor = $0 }
                 Section {
                     VStack(alignment: .leading, spacing: 20) {
@@ -1582,12 +1592,15 @@ struct ShortsHomeView: View {
         guard g == gen else { return }
         switch r {
         case .success(let h):
-            withAnimation(.easeInOut(duration: 0.28)) {
+            // 从骨架屏换成内容：淡进来；已经摆着的（回到这一页、下拉刷新）直接换，不在动画里重排——
+            // 懒加载的列表在动画里换内容，滑到下面时页面会跟着跳
+            let apply = {
                 home = h
                 groups = Self.blocks(h, store.platforms)
                 homeError = nil
                 refreshing = false
             }
+            if groups.isEmpty { withAnimation(.easeInOut(duration: 0.28), apply) } else { apply() }
         case .failure(let e):
             homeError = e.isNetwork ? "无法连接网络。请检查网络连接。" : "无法载入短剧。请稍后再试。"
             refreshing = false
