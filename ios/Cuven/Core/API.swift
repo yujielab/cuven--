@@ -347,6 +347,9 @@ final class APIClient: @unchecked Sendable {
         throw lastError
     }
 
+    /// 这个文件上一次问到、还在有效期里的签名（同一次播放里再取片源时直接用，不再问一次）
+    func cachedSign(path: String) -> StreamSign? { lastGoodSign(for: path) }
+
     /// 签名接口上一次问到的（按路径，只在内存里）：几次都没问到时，还在有效期里的照用
     private let signLock = NSLock()
     private var lastSigns: [String: StreamSign] = [:]
