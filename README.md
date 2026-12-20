@@ -29,6 +29,7 @@ PikPak 云下载、清洗、批量传进 Dropbox。传到以后，App 里就能�
 | `pairing/` | 光学配对（Cuven 粒子码 CPC）：规范、Python 参考实现、训练与模型；后端在 security.cuven.us | [pairing/README.md](pairing/README.md) |
 | `vps/pass-pro/` | Cuven Pass Pro 加速节点：在 VPS 上一条命令装好 nginx 反向代理和分段缓存 | [vps/pass-pro/README.md](vps/pass-pro/README.md) |
 | `watch/` | 「一起看」房间服务（watch.cuven.us，Worker `cuven-watch`）：每个房间一个 Durable Object，同步播放、等缓冲、聊天、邀请落地页 | [watch/README.md](watch/README.md) |
+| `probe/` | 延迟探针服务（probe.cuven.us，Worker `cuven-probe`）：用 Durable Object 的 locationHint 给 9 个代表区域各钉一个回声对象，App 量到各区域的往返延迟 RTT，做多节点三角测算推真实位置 | [probe/README.md](probe/README.md) |
 | `tools/tv-deploy/` | 把 `web/` 的三个文件打进一个小 Worker，发布到 tv.cuven.us | 本文「部署」 |
 | `tests/` | Stream Worker 回归测试（`run.mjs`）、网页版测试（`web.mjs`）、性能基准（`bench.mjs`）、样片脚本 | 本文「测试」 |
 | `docs/` | iOS 设计规则（每条带 HIG 出处编号）、光影框架设计、HIG 摘录（`docs/hig/`） | [docs/ios-design.md](docs/ios-design.md) |
@@ -94,6 +95,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 | Pass Pro 节点 `vps/pass-pro/` | `install.sh` 1.0 | VPS，pass.cuven.us（灰云 A 记录） |
 | 账户与同步 | v1 | security.cuven.us（不在本仓库）；旧的 check.cuven.us 已下线（只摘了域名） |
 | 一起看 `watch/` | v2（迁移标签 v2：房间 + 收件箱） | watch.cuven.us，Worker `cuven-watch`（2026-12-18 上线，同日加 @ 邀请），用 `watch/deploy.py` 发布；@ 邀请要账户服务的用户名和 `/v1/watch/invite`（同日上线） |
+| 延迟探针 `probe/` | v1（迁移标签 v1：类 Probe） | probe.cuven.us，Worker `cuven-probe`，用 `probe/deploy.py` 发布；每区域一个 Durable Object（locationHint 钉在对应机房），`/p?r=<区域>` 回 `{ r, colo, t }` 量 RTT |
 
 ## iOS App「Cuven max」（`ios/`）
 
