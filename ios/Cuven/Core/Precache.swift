@@ -476,6 +476,23 @@ final class Precache {
         return URL(string: "http://127.0.0.1:\(port)/c/\(id)/master.m3u8")
     }
 
+    /// 断网时放下载好的（或缓存过的）：不问服务器（签名、上游都不要），本机代理直接出存好的主列表和分段。
+    /// 没有存过主列表、一点都没下：nil
+    func offlinePlaybackURL(path: String) async -> URL? {
+        guard !DemoData.enabled else { return nil }
+        let id = PrecacheFiles.id(for: path)
+        guard var it = items[id], it.bytes > 0, readCached(id, "master.m3u8") != nil else { return nil }
+        boot()
+        guard let port = await PrecacheServer.shared.start() else {
+            Perf.log("precache: proxy unavailable (offline)")
+            return nil
+        }
+        playingID = id
+        it.used = Date().timeIntervalSince1970
+        items[id] = it
+        return URL(string: "http://127.0.0.1:\(port)/c/\(id)/master.m3u8")
+    }
+
     /// 代理看到播放器要了某一段（视频）：下载跟到这儿往后接着下
     fileprivate func requested(id: String, rel: String) {
         guard var it = items[id], let plan = plans[id], let k = plan.byRel[rel] else { return }

@@ -23,9 +23,30 @@ final class WidgetExport {
 
     @ObservationIgnored private weak var model: AppModel?
     @ObservationIgnored private var pending: Task<Void, Never>?
+    /// 播放器开着：播放时每 5 秒存一次进度，不用每次都写给小组件（主屏幕上看不到它；以前一部片子要叫醒小组件一百多次，费电）。
+    /// 关了播放器再写一次；退到后台照样马上写
+    @ObservationIgnored private var playerUp = false
+    @ObservationIgnored private var deferred = false
+    @ObservationIgnored private var observers: [NSObjectProtocol] = []
 
     private init() {
         shelf = WidgetStore.load()
+        let nc = NotificationCenter.default
+        observers = [
+            nc.addObserver(forName: .cuvenPlayerPresented, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.playerUp = true }
+            },
+            nc.addObserver(forName: .cuvenPlayerClosed, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.playerUp = false
+                    if self.deferred {
+                        self.deferred = false
+                        self.schedule()
+                    }
+                }
+            },
+        ]
     }
 
     /// App 起来了：记下片库，先写一次
@@ -36,6 +57,11 @@ final class WidgetExport {
 
     /// 播放进度、片库变了：等一会儿再写（连着变只写最后一次）
     func schedule(after seconds: Double = 2) {
+        // 播放器开着：先记着，关了再写（退到后台的 flush 不等）
+        if playerUp, seconds > 0 {
+            deferred = true
+            return
+        }
         pending?.cancel()
         pending = Task { [weak self] in
             if seconds > 0 { try? await Task.sleep(for: .seconds(seconds)) }

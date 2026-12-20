@@ -714,10 +714,8 @@ final class PrecacheServer: NSObject, URLSessionDataDelegate, @unchecked Sendabl
     private func fire(_ r: Relay) {
         guard !r.gone else { return end(r) }
         guard let base = upstream[r.id] else {
-            guard !r.renewed else {
-                status(r.conn, 503)
-                return end(r)
-            }
+            // 没有上游、重新签名也拿不到（断网放下载好的片子）：字幕给空的 / 本机生成的列表（以前回 503，播放器可能卡在那儿），别的照旧报错
+            guard !r.renewed else { return giveUp(r, network: true) }
             return renew(r)
         }
         var req = URLRequest(url: base.appendingPathComponent(r.rel))

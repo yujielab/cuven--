@@ -318,6 +318,10 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     /// 这个 item 的时间最近一次跳过的时刻（人拖了进度条、跳到接着放的位置）：紧跟着的等待是在等新位置的数据，不算卡顿
     private var lastTimeJump: Date?
     private var lastReroute: Date?
+    /// 换线路已经准备好、当时正放得好好的（缓冲够）：先不换，下次再卡时换（换的那一下也是一次卡顿）
+    private var pendingReroute: (source: Source, at: Date)?
+    /// 继续观看先开播、分集列表晚一点回来：片源还没挂上时先记着后面几集，挂上时补上
+    private var lateQueue: (path: String, queue: [PlayRequest])?
     /// 掉帧（解码跟不上：画面停在一帧、声音照走）：上次看到的访问日志最后一条（第几条、累计掉了几帧），换了 item 从头算
     private var dropSeen = (event: -1, frames: 0)
     /// 2 分钟内一次掉 24 帧以上的时刻
@@ -381,6 +385,13 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         // 上一集（或者出错的那个版本）的恢复、看门狗、观察都撤掉：它再报什么都不管
         stopRecovery()
         detachItem()
+        // 换集、换片（「下一集」、继续观看、推荐、一起看换集）：旧的那一集先停——以前加载新的这几秒里旧的还在出声，进度也一直往后记。
+        // 一起看：这不是人按的暂停，不发给大家
+        if let p = player, p.currentItem != nil, p.rate != 0 {
+            WatchParty.shared.holdForSystem()
+            p.pause()
+        }
+        pendingReroute = nil
         gaveUp = false
         recoverAttempts = 0
         recoverWindowStart = nil
@@ -467,22 +478,39 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     /// 接着放「继续观看」里的一部（主页那一排、半折面板下面那块都用）：剧集接着放这一集，后面的几集排进队列
     func resume(_ e: WatchEntry, model: AppModel) {
         if let sp = e.seriesPath, model.series.contains(where: { $0.path == sp }) {
-            Task {
+            let title = e.title
+            // 先开播（点了马上有反应），后面几集在后台排上——以前要等分集列表回来才开播，慢网时点了几秒没反应，人会再点一次
+            play(PlayRequest(path: e.path, name: e.name, title: title, subtitle: e.subtitle, artwork: e.artwork,
+                             seriesPath: sp, episode: e.episode), model: model)
+            Task { [weak self] in
                 let files = (try? await APIClient.shared.episodes(seriesPath: sp)) ?? []
                 let sorted = files.sorted { ($0.ep ?? 0) < ($1.ep ?? 0) }
-                let idx = sorted.firstIndex { $0.path == e.path }
-                let queue = idx.map { Array(sorted[($0 + 1)...]) } ?? []
-                let title = e.title
-                play(PlayRequest(path: e.path, name: e.name, title: title, subtitle: e.subtitle, artwork: e.artwork,
-                                 seriesPath: sp, episode: e.episode,
-                                 queue: queue.map { f in
-                                     PlayRequest(path: f.path, name: f.name, title: title,
-                                                 subtitle: f.ep.map { "第 \($0) 集" }, artwork: e.artwork,
-                                                 seriesPath: sp, episode: f.ep)
-                                 }), model: model)
+                guard let idx = sorted.firstIndex(where: { $0.path == e.path }) else { return }
+                let queue = sorted[(idx + 1)...].map { f in
+                    PlayRequest(path: f.path, name: f.name, title: title,
+                                subtitle: f.ep.map { "第 \($0) 集" }, artwork: e.artwork,
+                                seriesPath: sp, episode: f.ep)
+                }
+                self?.attachQueue(Array(queue), to: e.path)
             }
         } else {
             play(PlayRequest(path: e.path, name: e.name, title: e.title, subtitle: e.subtitle, artwork: e.artwork), model: model)
+        }
+    }
+
+    /// 后来才拿到的后面几集（继续观看先开播、分集列表晚一点回来）：还在放这一集就排上（半折面板的「下一集」跟着出来）；
+    /// 片源还没挂上就先记着，挂上时补
+    private func attachQueue(_ queue: [PlayRequest], to path: String) {
+        guard !queue.isEmpty, beganPath == path else { return }
+        if var cur = current, cur.path == path {
+            guard cur.queue.isEmpty else { return }
+            cur.queue = queue
+            current = cur
+            // 只改「下一集」那两项（tabletop.show 会把片源的 HDR 判断改回按文件名猜的）
+            controller?.tabletop.model.hasNext = true
+            controller?.tabletop.model.nextLabel = queue.first.map { $0.subtitle ?? $0.title }
+        } else {
+            lateQueue = (path, queue)
         }
     }
 
@@ -526,17 +554,32 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     private func resolve(_ req: PlayRequest, route forced: MediaRoute? = nil, usePrecache: Bool = true) async throws -> Source {
         let t0 = Date()
         let isMKV = req.name.lowercased().hasSuffix(".mkv")
+        // 断网、这部片下载过（或缓存过）：直接从本机放存好的，不问服务器（以前要先签名、问资料，断网时等 90 秒再报「无法播放」）
+        if usePrecache, NetworkAuto.shared.currentPath?.online == false, let s = await offlineSource(req) { return s }
+        // 入口和签名同时问（以前先等签名再问入口：冷启动多一个来回，入口要先测一下时最多多等 2.5 秒）
+        let routeTask: Task<MediaRoute, Never>? = forced == nil ? Task { await PassPro.shared.mediaBase() } : nil
         var sign: StreamSign?
         do {
             sign = try await APIClient.shared.streamSign(path: req.path)
         } catch {
             plog("sign failed in \(Perf.ms(since: t0)) ms: \(PlayerErrorText.code(error))", error: true)
-            // MKV 没有签名就拿不到 HLS：这是网络的问题（断网、超时、Worker 一时出错），交给恢复——不说「格式不受支持」
-            if isMKV { throw error }
+            // MKV 没有签名就拿不到 HLS：这是网络的问题（断网、超时、Worker 一时出错），交给恢复——不说「格式不受支持」。
+            // 下载过（或缓存过）的：先从本机放存好的
+            if isMKV {
+                routeTask?.cancel()
+                if usePrecache, let s = await offlineSource(req) { return s }
+                throw error
+            }
         }
         // Cuven Pass Pro：影片走优选出来的入口（是普通线路就是普通线路）；签名、资料照旧直连 Worker
         var route: MediaRoute
-        if let forced { route = forced } else { route = await PassPro.shared.mediaBase() }
+        if let forced {
+            route = forced
+        } else if let routeTask {
+            route = await routeTask.value
+        } else {
+            route = await PassPro.shared.mediaBase()
+        }
         if sign != nil { plog("sign ok in \(Perf.ms(since: t0)) ms\(route.viaPass ? ", via pass pro" : "")") }
         PlayerLoadingOverlay.shared.stage(.source)
         if let hls = sign?.hls, !hls.isEmpty, var master = URL(string: route.base + hls) {
@@ -545,7 +588,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
             if route.viaPass, !(200..<300).contains(r.status), r.info?.error == nil,
                NetworkAuto.shared.currentPath?.online != false, let direct = URL(string: APIClient.base + hls) {
                 plog("info.json via pass pro \(r.status), asking the direct route")
-                PassPro.shared.markDown(base: route.base)
+                // 刚换过网络（Wi‑Fi ↔ 蜂窝）30 秒内：多半是换网那一下的错，不把入口记坏（不然最快的入口 10 分钟不能用）
+                if !NetworkAuto.shared.justChanged { PassPro.shared.markDown(base: route.base) }
                 route = (base: APIClient.base, viaPass: false)
                 master = direct
                 r = await fetchInfo(master)
@@ -558,8 +602,11 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
             if r.status == 415 || r.status == 422, r.info?.error != nil {
                 throw PlayError.unsupported(r.info?.error ?? "这个文件转不了 HLS（HTTP \(r.status)）")
             }
-            // 断网：交给恢复等网回来
-            if r.status == 0, NetworkAuto.shared.currentPath?.online == false { throw URLError(.notConnectedToInternet) }
+            // 断网：下载过（或缓存过）的从本机放；没有就交给恢复等网回来
+            if r.status == 0, NetworkAuto.shared.currentPath?.online == false {
+                if usePrecache, let s = await offlineSource(req) { return s }
+                throw URLError(.notConnectedToInternet)
+            }
             // 没问到（网络抖动）、限流、签名过期、5xx……：MKV 让播放器自己试，出错了走恢复
             if isMKV { return await hlsSource(req, master: master, route: route, video: r.info?.video, usePrecache: usePrecache) }
         }
@@ -568,6 +615,18 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         plog("source direct")
         let url = APIClient.shared.streamURL(path: req.path, name: req.name, sign: sign, base: route.base)
         return Source(url: url, base: route.base, viaPass: route.viaPass)
+    }
+
+    /// 断网时：下载过（或预先缓存过）的从本机代理放存好的（主列表、分段都在本机；本机没有的字幕给空的）
+    private func offlineSource(_ req: PlayRequest) async -> Source? {
+        guard let local = await Precache.shared.offlinePlaybackURL(path: req.path) else { return nil }
+        plog("source precache (offline)")
+        var s = Source(url: local, base: APIClient.base, viaPass: false, isHLS: true)
+        s.precached = true
+        let c = await compatible(local)
+        s.url = c.url
+        s.compatApplied = c.applied
+        return s
     }
 
     /// HLS 的 info.json（和主列表同一个目录）：能不能放、视频轨的格式
@@ -646,6 +705,15 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     }
 
     private func show(_ s: Source, _ req: PlayRequest) {
+        // 同一集换片源（自动恢复、换线路、换兼容档…）：记下人现在选着的字幕 / 音轨，新的片源照旧（以前每次都回到首选项）
+        let keepItem = startedPlaying && current?.path == req.path ? player?.currentItem : nil
+        let keepSelection = keepItem?.currentMediaSelection
+        let keepAsset = keepItem?.asset
+        // 继续观看先开播、后面几集晚到的：补上
+        var req = req
+        if req.queue.isEmpty, let lq = lateQueue, lq.path == req.path { req.queue = lq.queue }
+        lateQueue = nil
+        pendingReroute = nil
         saveProgress()
         detachItem()
         videoWatch?.cancel()
@@ -685,8 +753,9 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         let picks = TrackPrefs.Picks()
         trackPicks = picks
         Task { @MainActor in
-            await TrackPrefs.apply(to: item, picks: picks, origin: origin, refresh: refresh)
-            plog("tracks: \(picks.summary)")
+            let keep = await TrackPrefs.keep(selection: keepSelection, asset: keepAsset)
+            await TrackPrefs.apply(to: item, picks: picks, origin: origin, refresh: refresh, keep: keep)
+            plog("tracks: \(picks.summary)\(keep != nil ? " (kept)" : "")")
         }
 
         if player == nil || (controller?.presentingViewController == nil && !inPiP) {
@@ -1235,7 +1304,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
             var route: MediaRoute? = nil
             if let f = failed {
                 // 线路的问题（网络是通的）：经加速入口的，这个入口 10 分钟内不用，PassPro 马上换次优的
-                if blame, online, !proxyRefused, f.viaPass { PassPro.shared.markDown(base: f.base) }
+                // 刚换过网络（Wi‑Fi ↔ 蜂窝）30 秒内的错多半是换网那一下：不把入口记坏（不然最快的入口 10 分钟不能用）
+                if blame, online, !proxyRefused, f.viaPass, !NetworkAuto.shared.justChanged { PassPro.shared.markDown(base: f.base) }
                 if attempt >= 2 { route = await PassPro.shared.alternateBase(excluding: f.base) }
             }
             if route == nil, self.passFallbackTried { route = (base: APIClient.base, viaPass: false) }
@@ -1478,6 +1548,15 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     /// 卡了一次（缓冲见底）。2 分钟里卡 3 次：这条线路撑不住这部片的码率，有别的线路就换过去
     private func noteStall() {
         let now = Date()
+        // 换线路早就准备好了（当时放得好好的先没换）：这次卡了就换过去（3 分钟内准备的才用）
+        if let pr = pendingReroute, now.timeIntervalSince(pr.at) < 180, reloadTask == nil, !recovering, !gaveUp, let req = current {
+            pendingReroute = nil
+            plog("stalled again, switching to the prepared route")
+            if let pos = capturePosition() { resumeOverride = pos }
+            resumePaused = pausedAt != nil
+            show(pr.source, req)
+            return
+        }
         if let j = lastTimeJump, now.timeIntervalSince(j) < 3 { return }
         stallTimes = stallTimes.filter { now.timeIntervalSince($0) < 120 } + [now]
         plog("stall (\(stallTimes.count) in 2 min)")
@@ -1500,13 +1579,26 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
                 self.reloadEnded()
                 return
             }
-            if s.viaPass { PassPro.shared.markDown(base: s.base) }
+            if s.viaPass, !NetworkAuto.shared.justChanged { PassPro.shared.markDown(base: s.base) }
             plog("stalling, switching to \(alt.viaPass ? "another entry" : "the direct route")")
             do {
                 let ns = try await self.resolve(req, route: alt, usePrecache: !self.bypassPrecache)
                 guard gen == self.reloadGen else { return }
                 self.reloadTask = nil
                 guard self.controller != nil || self.inPiP else { return }
+                // 本机代理放的（预先缓存）：代理已经改走新线路，地址没变——不用重新挂（以前黑一下、重新缓冲、精确跳一次）
+                if ns.precached, ns.url == self.source?.url {
+                    self.source = ns
+                    plog("reroute: proxy switched upstream, no reload")
+                    return
+                }
+                // 已经自己接着放了、往后缓冲够 5 秒：先不换（换的那一下也是一次卡顿），下次再卡时换
+                if let p = self.player, p.timeControlStatus == .playing, let item = p.currentItem,
+                   Self.bufferedAhead(item, at: p.currentTime().seconds) >= 5 {
+                    self.pendingReroute = (ns, Date())
+                    plog("reroute ready, waiting for the next stall")
+                    return
+                }
                 if let pos = self.capturePosition() { self.resumeOverride = pos }
                 // 取片源这会儿人按了暂停：换上以后还停着
                 self.resumePaused = self.pausedAt != nil
