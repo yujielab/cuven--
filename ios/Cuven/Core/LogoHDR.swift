@@ -40,11 +40,6 @@ enum LogoHDR {
         return c <= 0.04045 ? c / 12.92 : powf((c + 0.055) / 1.055, 2.4)
     }
 
-    /// 旧的入口（小组件导出用）：invert = 整枚反白
-    static func process(_ image: UIImage, invert: Bool, hdr: Bool) -> UIImage? {
-        process(image, ink: invert ? .dark : .light, hdr: hdr)
-    }
-
     /// 深色整枚反白 / 混合的只把黑灰墨变白 + 亮部扩展。hdr 为 false：只处理墨色，出 8 位 Display P3；都不用做：原图
     static func process(_ image: UIImage, ink: LogoTone.Ink, hdr: Bool) -> UIImage? {
         let invert = ink == .dark, mixed = ink == .mixed
