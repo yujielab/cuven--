@@ -27,6 +27,9 @@ targets:
           - Info.plist
       # 小组件的数据和画面：App 写数据、「我的」里预览，小组件扩展读（两边都编）
       - path: Shared
+        excludes:
+          # 加密的授权字体不进 bundle；CI 构建前会把同名 .ttf 解出来，XcodeGen 再收进资源
+          - Fonts/*.enc
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: us.cuven.tv
@@ -77,6 +80,8 @@ targets:
         excludes:
           - Info.plist
       - path: Shared
+        excludes:
+          - Fonts/*.enc
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: us.cuven.tv.widgets

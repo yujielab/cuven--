@@ -87,6 +87,16 @@
 	<key>UIAppFonts</key>
 	<array>
 		<string>PlayfairDisplay-BlackItalic.ttf</string>
+		<string>Cuven-Regular.ttf</string>
+		<string>Cuven-Medium.ttf</string>
+		<string>Cuven-Semibold.ttf</string>
+		<string>Cuven-Bold.ttf</string>
+		<string>Cuven-Black.ttf</string>
+	</array>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>zh-Hans</string>
+		<string>en</string>
 	</array>
 </dict>
 </plist>
