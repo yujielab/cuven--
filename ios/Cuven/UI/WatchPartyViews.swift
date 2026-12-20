@@ -12,6 +12,8 @@ import DistortionWavesKit
 //   白底、右上灰色圆叉、正中一个圆图标、小灰字、大片名、浅灰明细卡（细线分隔）、黑色大胶囊「加入」；
 //   加入成功后 Distortion waves（.center · 圆角 48 · mono，参数照用户给的不改）从图标扩开，图标原地变成绿勾，按钮换成「进入等候室」。
 //   收到的邀请（弹出来的、账户页里的）点「加入」也走这一页：直接从「正在加入」开始。
+//   用户反馈 2026-12-20「build 892 没有看到效果」后：房间已经在放时也先留在这一页把波纹放完（按钮是「跟上大家」，点了才进播放器）；
+//   sheet 还在往上升的时候不放，等它升好（出现 0.5 秒后）再放。
 //   在房间里时不能下滑关掉（免得一滑就悄悄离开了）：左上「离开」/「结束」。
 // · 播放器上那一层（WatchOverlay）：单独一个透明窗口，只有胶囊和面板接手势，别的地方点下去还是播放器的。
 //   顶上正中一颗胶囊（头像叠在一起、人数、聊天未读），一会儿没动静就变淡；下面是「某某暂停了」这类提示条、「等待 某某…」。
@@ -49,6 +51,11 @@ enum WatchLobby {
     private static weak var controller: UIViewController?
 
     static var isShowing: Bool { controller?.presentingViewController != nil }
+    /// 开着、而且不是正在收下去
+    static var isUp: Bool {
+        guard let c = controller, c.presentingViewController != nil else { return false }
+        return !c.isBeingDismissed
+    }
 
     /// invite：邀请链接里的房间（先看是什么房间再加入）；entry：收到的邀请（账户页「一起看邀请」）；
     /// joining：正在加入的那个邀请（弹出来的邀请点了「加入」）：加入页从「正在加入」开始，加入成功时放波纹
@@ -122,6 +129,8 @@ struct WatchLobbyView: View {
     @State private var closePressed = false
     /// 波纹放完了（边上的颜色、小点都没了）：看不见的那一面上的转圈停掉，不白白每帧重画
     @State private var waveSettled = false
+    /// sheet 升好了（出现 0.5 秒以后）：房间在 sheet 往上升的时候就连上了的话，波纹等它升好再放，不在半路放掉一截
+    @State private var sheetUp = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.displayScale) private var displayScale
 
@@ -145,6 +154,7 @@ struct WatchLobbyView: View {
             .onAppear { joinAppeared() }
             .onChange(of: party.inRoom) { _, v in WatchLobby.lock(v) }
             .onChange(of: party.phase) { _, now in joinPhaseChanged(now) }
+            .onChange(of: party.lobbyJoin?.code) { _, _ in adoptJoin() }
             .confirmationDialog("结束这次一起看？", isPresented: $confirmEnd, titleVisibility: .visible) {
                 Button("结束一起看", role: .destructive) {
                     party.endForAll()
@@ -507,7 +517,7 @@ struct WatchLobbyView: View {
         let joining = !done && step != .review
         return HStack(spacing: 10) {
             if joining && !waveSettled { JoinSpinner() }
-            Text(done ? "进入等候室" : (joining ? "正在加入" : "加入"))
+            Text(done ? doneTitle : (joining ? "正在加入" : "加入"))
         }
         .font(.system(size: 18, weight: .semibold))
         .foregroundStyle(Color.white)
@@ -562,7 +572,7 @@ struct WatchLobbyView: View {
                 .frame(width: mainFrame.width, height: mainFrame.height)
                 .position(x: mainFrame.midX, y: mainFrame.midY)
                 .disabled(step == .joining)
-                .accessibilityLabel(step == .joined ? "进入等候室" : (step == .joining ? "正在加入" : "加入"))
+                .accessibilityLabel(step == .joined ? doneTitle : (step == .joining ? "正在加入" : "加入"))
                 .accessibilityHint(step == .review ? (t.started == true ? "加入后跳到大家正在看的位置。" : "加入后在等候室里一起开始。") : "")
             }
         }
@@ -575,9 +585,26 @@ struct WatchLobbyView: View {
             step = .joining
             party.join(code: t.code, model: model)
             if party.phase == .idle { step = .review }
+            // 房间已经在放也先留在这一页放波纹（join 里先离开旧房间会清掉，所以在它后面设）
+            if party.phase == .joining { party.holdJoin = true }
         case .joining:
             break
         case .joined:
+            finishJoin()
+        }
+    }
+
+    /// 加入以后那一面的大按钮：房间已经在放是「跟上大家」，没开始是「进入等候室」
+    private var doneTitle: String {
+        party.started || party.state.playing ? "跟上大家" : "进入等候室"
+    }
+
+    /// 加入以后点大按钮（或者右上角的叉）：房间已经在放就进播放器跟上大家，没开始就换成等候室
+    private func finishJoin() {
+        party.holdJoin = false
+        if party.phase == .lobby, party.started || party.state.playing {
+            party.start(from: 0)
+        } else {
             enterLobby()
         }
     }
@@ -592,7 +619,7 @@ struct WatchLobbyView: View {
             party.leave()
             WatchLobby.dismiss()
         case .joined:
-            enterLobby()
+            finishJoin()
         }
     }
 
@@ -607,11 +634,27 @@ struct WatchLobbyView: View {
         if party.phase != .joining {
             ticket = nil
             step = .review
+        } else {
+            // 房间已经在放也先留在这一页放波纹
+            party.holdJoin = true
         }
+    }
+
+    /// 开着这张 sheet 时在邀请弹窗上点了「加入」：换成加入页，从「正在加入」开始（房间已经在放也先留在这一页放波纹）
+    private func adoptJoin() {
+        guard let t = party.lobbyJoin else { return }
+        party.lobbyJoin = nil
+        guard party.phase == .joining else { return }
+        withAnimation(.smooth(duration: 0.3)) {
+            ticket = t
+            step = .joining
+        }
+        party.holdJoin = true
     }
 
     /// 收起加入页、换成等候室（step 留着不动：要是这时改回去，正在淡出的这一页上波纹会倒着收回来）
     private func enterLobby() {
+        party.holdJoin = false
         withAnimation(.smooth(duration: 0.35)) {
             ticket = nil
         }
@@ -622,6 +665,8 @@ struct WatchLobbyView: View {
         guard ticket != nil else { return }
         switch now {
         case .lobby where step == .joining:
+            // sheet 还在往上升：等它升好再放（joinAppeared 到时候补上）
+            guard sheetUp else { return }
             waveSettled = false
             step = .joined
             UIAccessibility.post(notification: .announcement, argument: "已加入")
@@ -633,11 +678,13 @@ struct WatchLobbyView: View {
         }
     }
 
-    /// 弹出来的邀请点了「加入」才打开这张 sheet：sheet 还没升起来房间就连上了的话，升起来以后再放波纹
+    /// sheet 出现 0.5 秒（升好了）以后才放波纹：弹出来的邀请点了「加入」才打开这张 sheet，房间常常在它往上升的时候就连上了，
+    /// 那时先不放（joinPhaseChanged 等着），升好了在这里补上；出错了也在这里补上
     private func joinAppeared() {
-        guard ticket != nil, step == .joining else { return }
+        guard !sheetUp else { return }
         Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(450))
+            try? await Task.sleep(for: .milliseconds(500))
+            sheetUp = true
             guard ticket != nil, step == .joining else { return }
             switch party.phase {
             case .lobby: joinPhaseChanged(.lobby)
