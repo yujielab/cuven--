@@ -152,12 +152,16 @@ struct LiveChannelTile: View {
 
     var body: some View {
         let w: CGFloat = metrics.wide ? 132 : 112
-        VStack(alignment: .leading, spacing: 8) {
+        // 台名离块 10（以前 8），和块下面那一截留白一起读得出是这一块的名字
+        VStack(alignment: .leading, spacing: 10) {
             ZStack {
                 RoundedRectangle(cornerRadius: DSRadius.card(w), style: .continuous).fill(Color.white.opacity(0.07))
                 if let url = channel.logo {
                     RemoteImage(url: url, maxPixel: w * 3, contentMode: .fit, placeholder: .clear, effect: .monoLogo)
-                        .padding(w * 0.18)
+                        // 台标约占块的一半（用户要求「调整间距 充份留白」；和直播页的台标块 LiveLogoStage 的 0.5 一样）：
+                        // 以前四边各 18%，宽的台标占了块宽的六成多、顶着两边
+                        .padding(.horizontal, w * 0.24)
+                        .padding(.vertical, w * 0.2)
                 } else {
                     Text(String(channel.name.prefix(2)))
                         .font(.title.bold())
@@ -167,8 +171,9 @@ struct LiveChannelTile: View {
             .frame(width: w, height: w * 0.75)
             .clipShape(RoundedRectangle(cornerRadius: DSRadius.card(w), style: .continuous))
             .accessibilityHidden(true)
+            // 小一号（以前 subheadline）：块下面的名字是第二层，不和分区标题抢；长名字也多露几个字
             Text(channel.name)
-                .font(.subheadline.weight(.semibold))
+                .font(.footnote.weight(.semibold))
                 .foregroundStyle(.white)
                 .lineLimit(1)
                 .frame(width: w, alignment: .leading)

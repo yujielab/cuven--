@@ -33,10 +33,12 @@ struct ShortCard: View {
                         .padding(.horizontal, 6)
                         .padding(.vertical, 3)
                         .background(.black.opacity(0.55), in: Capsule())
-                        .padding(6)
+                        // 离角 8（以前 6，贴着圆角）
+                        .padding(8)
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            // 圆角和上面「直播」那排的台标块一样（DSRadius.card：112 宽是 12；以前写死 10，两排的角不一样圆）
+            .clipShape(RoundedRectangle(cornerRadius: width.map(DSRadius.card) ?? 10, style: .continuous))
             .frame(width: width)
             .contentShape(Rectangle())
             .accessibilityElement(children: .ignore)
