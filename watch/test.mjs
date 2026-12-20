@@ -368,6 +368,79 @@ const inboxC5 = await connectInbox('tok-c');
 const listC = await inboxC5.next('invites');
 ok(listC && !listC.list.some(i => i.code === code4), '小红再连上：没有这条了');
 
+console.log('■ 缓冲、重连、换集的边界');
+const show1 = { path: '/TV/Show/S01E01.mkv', title: '某剧', kind: 'episode', seriesPath: '/TV/Show', episode: 1, subtitle: '第 1 集' };
+const show2 = { path: '/TV/Show/S01E02.mkv', title: '某剧', kind: 'episode', seriesPath: '/TV/Show', episode: 2, subtitle: '第 2 集' };
+async function playingRoom() {
+  const rr = await mf.dispatchFetch('https://watch.cuven.us/v1/rooms', { method: 'POST', headers: { Authorization: 'Bearer tok-a' }, body: JSON.stringify({ media: show1 }) });
+  const c = (await rr.json()).code;
+  const PA = await connect(c, 'tok-a', 'devA-00000001'); PA.send({ t: 'hello' }); await PA.next('welcome');
+  const PB = await connect(c, 'tok-b', 'devB-00000001'); PB.send({ t: 'hello' }); await PB.next('welcome');
+  await PA.next('member');
+  PA.send({ t: 'start', pos: 0 }); await PA.next('state'); await PB.next('state');
+  PA.send({ t: 'loaded', path: show1.path }); PB.send({ t: 'loaded', path: show1.path });
+  await PA.next('state'); await PB.next('state');
+  PA.inbox.length = 0; PB.inbox.length = 0;
+  return { c, PA, PB };
+}
+{
+  const { c, PA, PB } = await playingRoom();
+  await sleep(300);
+  PB.send({ t: 'buffer', on: true, pos: 0.2 });
+  const w1 = await PA.next('state');
+  ok(w1 && w1.state.cause === 'wait', '小明卡住：大家等他');
+  const PB2 = await connect(c, 'tok-b', 'devB-00000001'); PB2.send({ t: 'hello' }); await PB2.next('welcome');
+  await PA.next('member');
+  const t1 = Date.now();
+  PB2.send({ t: 'buffer', on: false });
+  const r1 = await PA.next('state', 3000);
+  ok(r1 && r1.state.cause === 'resume' && Date.now() - t1 < 1500, `小明重连以后说「好了」：马上接着放（以前被当成重复的，大家等满 10 秒还怪他网络慢；用了 ${Date.now() - t1} 毫秒）`);
+  for (const x of [PA, PB2]) x.send({ t: 'bye' });
+}
+{
+  const { PA, PB } = await playingRoom();
+  await sleep(300);
+  PB.send({ t: 'buffer', on: true, pos: 0.2 });
+  await PA.next('state'); await PB.next('state');
+  PA.send({ t: 'media', media: show2 });
+  const m2 = await PB.next('media');
+  ok(m2 && m2.state.cause === 'media', '小明卡着时换到第 2 集：大家先准备');
+  await PA.next('media');
+  PA.send({ t: 'loaded', path: show2.path });
+  await sleep(200);
+  PB.send({ t: 'buffer', on: false });
+  ok(!(await PA.next('state', 1200)), '小明旧的那一集缓冲好了说「好了」：不算准备好了第 2 集，接着等他');
+  PB.send({ t: 'loaded', path: show2.path });
+  const s2 = await PA.next('state');
+  ok(s2 && s2.state.playing && s2.state.pos === 0, '小明准备好第 2 集：一起放');
+  for (const x of [PA, PB]) x.send({ t: 'bye' });
+}
+
+console.log('■ 人都走了：时间线停住');
+{
+  const { c, PA, PB } = await playingRoom();
+  await sleep(1200);
+  PA.send({ t: 'bye' });
+  await PB.next('member');
+  PB.send({ t: 'bye' });
+  await sleep(300);
+  const late4 = await connect(c, 'tok-c');
+  late4.send({ t: 'hello' });
+  const wl = await late4.next('welcome');
+  ok(wl && wl.state.playing === false && wl.state.pos > 0.5 && wl.state.pos < 5, `后来的人进来：停在大家走时的地方（${wl && wl.state.pos.toFixed(2)} 秒），不是一进来就跳到很后面`);
+  late4.send({ t: 'bye' });
+}
+
+console.log('■ 落地页：微信里打开');
+{
+  const rr = await mf.dispatchFetch('https://watch.cuven.us/v1/rooms', { method: 'POST', headers: { Authorization: 'Bearer tok-a' }, body: JSON.stringify({ media }) });
+  const c = (await rr.json()).code;
+  let pg = await (await mf.dispatchFetch(`https://watch.cuven.us/w/${c}`, { headers: { 'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 MicroMessenger/8.0.50' } })).text();
+  ok(pg.includes('在 Safari 中打开') && !pg.includes('<script>'), '微信里：说怎么在 Safari 里打开，不自动跳（跳了也没反应）');
+  pg = await (await mf.dispatchFetch(`https://watch.cuven.us/w/${c}`, { headers: { 'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 Version/26.0 Mobile/15E148 Safari/604.1' } })).text();
+  ok(!pg.includes('在 Safari 中打开') && pg.includes('<script>') && pg.includes('<title>Solomon 邀请你一起看'), 'Safari 里：照旧自动打开 App；标题里名字后面有空格');
+}
+
 console.log('■ 满员');
 r = await mf.dispatchFetch('https://watch.cuven.us/v1/rooms', { method: 'POST', headers: { Authorization: 'Bearer tok-a' }, body: JSON.stringify({ media }) });
 const code2 = (await r.json()).code;
@@ -377,6 +450,13 @@ for (let i = 0; i < 8; i++) { const c = await connect(code2, 't' + i); c.send({ 
 users['t9'] = { id: 'x9', name: 'P9' };
 const ninth = await connect(code2, 't9');
 ok(ninth.status === 409 && /最多 8 人/.test(ninth.body), '第 9 个人：房间已满');
+crowd[3].ws.close(4002, 'drop');
+await crowd[0].next('member');
+const tenth = await connect(code2, 't9');
+ok(tenth.status === 409, '有人掉线（60 秒内等着回来）：他的位置不给新来的人');
+const p3back = await connect(code2, 't3');
+p3back.send && p3back.send({ t: 'hello' });
+ok(p3back.status === 101 && !!(await p3back.next('welcome')), '掉线的人回来：进得来（以前位置被占了，说房间已满）');
 
 console.log(`\n${pass} 通过，${fail} 失败`);
 await mf.dispose();

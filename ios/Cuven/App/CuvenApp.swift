@@ -299,7 +299,13 @@ struct RootView: View {
             #endif
         }
         .onChange(of: account.isLoggedIn) { _, now in
-            if now { model.start() } else { switchQuietly(.home) }
+            if now {
+                model.start()
+                // 没登录时点开的一起看邀请链接：现在打开
+                WatchParty.shared.loggedIn(model: model)
+            } else {
+                switchQuietly(.home)
+            }
         }
         // 头像预先存在本机（用户要求）：一启动、一登录就在后台拉好存上，回到前台再看一眼有没有换（同一张 10 分钟内不重拉）
         .task(id: account.session?.key) { await account.refreshAvatar() }

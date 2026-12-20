@@ -127,7 +127,7 @@ function cleanMedia(m) {
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 /** 分享出去的链接点开的那一页：谁邀请你看什么、「在 Cuven 里打开」（不给人看房间码：用户要求「移除房间号概念」） */
-async function landing(env, code) {
+async function landing(env, code, request) {
   let info = null;
   try {
     const r = await stub(env, code).fetch('https://room/public');
@@ -135,12 +135,15 @@ async function landing(env, code) {
   } catch {}
   const open = `cuven://watch/${code}`;
   const alive = info && !info.ended;
-  const title = alive ? `${info.host}邀请你一起看《${info.title}》` : '这个邀请已失效';
+  // 微信、QQ、微博这些 App 里的浏览器打不开别的 App：不自动跳（跳了也没反应），告诉人怎么办（以前只说「先安装 Cuven」，装了的人也卡住）
+  const inApp = /MicroMessenger|QQ\/|Weibo|DingTalk|AlipayClient/i.test(request.headers.get('User-Agent') || '');
+  const title = alive ? `${info.host} 邀请你一起看《${info.title}》` : '这个邀请已失效';
   const poster = alive && info.poster ? `<img class="poster" src="${esc(info.poster)}" alt="">` : '';
   const body = alive
     ? `${poster}<h1>${esc(info.host)} 邀请你一起看</h1><p class="film">《${esc(info.title)}》</p>
+       ${inApp ? '<p class="tip">点右上角的「···」，选择「在 Safari 中打开」，再点「在 Cuven 里打开」。</p>' : ''}
        <a class="open" href="${esc(open)}">在 Cuven 里打开</a>
-       <p class="hint">没有反应？先安装 Cuven，再回来点一次「在 Cuven 里打开」。<br><a href="https://share.cuven.us">下载 Cuven</a></p>`
+       <p class="hint">${inApp ? '' : '没有反应？先安装 Cuven，再回来点一次「在 Cuven 里打开」。<br>'}<a href="https://share.cuven.us">下载 Cuven</a></p>`
     : `<h1>这个邀请已失效</h1><p class="hint">一起看已经结束，或者邀请已超过 2 小时。请对方重新邀请你。</p>`;
   const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
@@ -156,8 +159,9 @@ h1{font-size:22px;margin:0 0 6px;font-weight:700}
 .film{font-size:19px;margin:0 0 28px;color:#d1d1d6}
 .open{display:inline-block;background:#fff;color:#000;text-decoration:none;font-weight:600;padding:14px 34px;border-radius:999px}
 .hint{color:#8e8e93;font-size:14px;margin-top:22px}.hint a{color:#64a8ff}
+.tip{background:#1c1c1e;border-radius:14px;padding:12px 16px;margin:0 0 22px;font-size:15px;color:#f5f5f7}
 </style></head><body><main>${body}</main>
-${alive ? `<script>setTimeout(function(){location.href=${JSON.stringify(open)}},300)</script>` : ''}
+${alive && !inApp ? `<script>setTimeout(function(){location.href=${JSON.stringify(open)}},300)</script>` : ''}
 </body></html>`;
   return new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } });
 }
@@ -211,7 +215,7 @@ export default {
     try {
       if (url.pathname === '/v1/health') return json({ ok: true, service: 'cuven-watch', time: Date.now() });
       let m = /^\/w\/(\d{6})\/?$/.exec(url.pathname);
-      if (m && method === 'GET') return await landing(env, m[1]);
+      if (m && method === 'GET') return await landing(env, m[1], request);
 
       if (url.pathname === '/v1/rooms' && method === 'POST') {
         const user = await whoami(env, request);
@@ -316,7 +320,7 @@ export class WatchRoom {
       const uid = String(b.uid || '');
       const inRoom = String(this.room.host.id) === uid || this.members().some(m => (m.uid || m.id) === uid) || Object.values(this.away).some(a => a.uid === uid);
       if (!inRoom) return json({ error: 'not_member', message: '先加入这次一起看，才能邀请别人' }, 403);
-      if (this.members().length >= MAX_MEMBERS) return json({ error: 'full', message: `房间已满（最多 ${MAX_MEMBERS} 人）` }, 409);
+      if (this.occupied() >= MAX_MEMBERS) return json({ error: 'full', message: `房间已满（最多 ${MAX_MEMBERS} 人）` }, 409);
       const avatar = await this.ctx.storage.get('avatar:' + uid);
       return json({ media: this.room.media, avatar: avatar || null });
     }
@@ -383,8 +387,9 @@ export class WatchRoom {
     // 房间里的「一个人」是一台设备：账户 + 设备编号（同一个账户的几台设备可以一起进来）
     const key = user.device ? `${user.id}:${user.device}` : String(user.id);
     if (!this.joinable(key)) return json({ error: 'expired', message: '邀请已过期' }, 410);
-    const present = this.members();
-    if (!present.some(m => m.id === key) && present.length >= MAX_MEMBERS) {
+    // 掉线 60 秒内等着回来的人也占着位置（以前他的位置被新来的人占了，回来时说房间已满）
+    const back = this.members().some(m => m.id === key) || !!this.away[key];
+    if (!back && this.occupied() >= MAX_MEMBERS) {
       return json({ error: 'full', message: `房间已满（最多 ${MAX_MEMBERS} 人）` }, 409);
     }
     const pair = new WebSocketPair();
@@ -491,11 +496,15 @@ export class WatchRoom {
       }
       case 'buffer': {
         const on = !!msg.on;
-        if (on === !!me.buffering) return;
+        // 开播 / 换集时大家在准备（load）：只等 loaded，不看缓冲（以前旧片源缓冲好了那一句「好了」会把还没准备好的人也算进去，提前开播）
+        const bw = this.wait && !this.wait.load ? this.wait : null;
+        const inWait = !!(bw && bw.ids.includes(me.id));
+        // 重连上的新连接一开始算「没在缓冲」：它说「好了」时房间还在等它，照样算数（以前被当成重复的，大家白等 10 秒还怪他网络慢）
+        if (on === !!me.buffering && !(!on && inWait)) return;
         ws.serializeAttachment({ ...me, buffering: on });
         this.broadcast({ t: 'member', ev: on ? 'buffer' : 'ready', member: { id: me.id, name: me.name } }, ws);
         if (on) {
-          const playing = this.state.playing || !!this.wait;
+          const playing = this.state.playing || !!bw;
           const times = (this.waits[me.id] || []).filter(x => now - x < WAIT_BUDGET_WINDOW);
           if (playing && times.length < WAIT_BUDGET) {
             times.push(now);
@@ -508,15 +517,15 @@ export class WatchRoom {
               this.wait = { ids: [me.id], until: now + WAIT_MAX, from: pos };
               this.setState({ playing: false, pos, at: now, by: { id: me.id, name: me.name }, cause: 'wait' });
               this.broadcast({ t: 'state', state: this.state });
-            } else if (!this.wait.ids.includes(me.id)) {
-              this.wait.ids.push(me.id);
+            } else if (bw && !bw.ids.includes(me.id)) {
+              bw.ids.push(me.id);
             }
             await this.persist();
             await this.schedule();
           }
-        } else if (this.wait) {
-          this.wait.ids = this.wait.ids.filter(x => x !== me.id);
-          if (!this.wait.ids.length) await this.resume('resume');
+        } else if (bw) {
+          bw.ids = bw.ids.filter(x => x !== me.id);
+          if (!bw.ids.length) await this.resume('resume');
           else await this.persist();
         }
         return;
@@ -599,6 +608,7 @@ export class WatchRoom {
       this.wait.ids = this.wait.ids.filter(x => x !== me.id);
       if (!this.wait.ids.length) await this.resume('resume');
     }
+    this.freezeIfEmpty();
     await this.persist();
     this.broadcast({ t: 'member', ev: 'leave', member: { id: me.id, name: me.name } });
     await this.schedule();
@@ -618,6 +628,15 @@ export class WatchRoom {
     if (lateIds.length) this.state.lateIds = lateIds;
     this.broadcast({ t: 'state', state: this.state });
     await this.persist();
+  }
+
+  /** 人都走了（没有连着的、也没有掉线等着回来的）：时间线停在现在的位置。
+   *  以前接着「放」，后来进来的人（还在邀请有效期里）一进来就跳到几十分钟以后 */
+  freezeIfEmpty() {
+    if (this.members().length || Object.keys(this.away).length || !this.state || !this.state.playing) return;
+    const now = Date.now();
+    this.wait = null;
+    this.setState({ playing: false, pos: clampPos(expected(this.state, now)), at: now, by: null, cause: 'pause' });
   }
 
   /** 一起开始要留多久（毫秒）：最慢那台的单程（来回的一半）再加 120 毫秒余量，150～800 */
@@ -689,7 +708,10 @@ export class WatchRoom {
         this.broadcast({ t: 'member', ev: 'leave', member: { id, name: a.name } });
       }
     }
-    if (changed) await this.persist();
+    if (changed) {
+      this.freezeIfEmpty();
+      await this.persist();
+    }
     if (!this.members().length && !Object.keys(this.away).length) {
       const emptySince = (await this.ctx.storage.get('emptySince')) || now;
       if (now - emptySince >= EMPTY_GRACE && now > this.room.created + JOIN_WINDOW) {
@@ -738,6 +760,12 @@ export class WatchRoom {
   }
 
   // MARK: 人
+
+  /** 占着位置的人：连着的，加上掉线 60 秒内等着回来的 */
+  occupied() {
+    const present = this.members();
+    return present.length + Object.keys(this.away).filter(id => !present.some(m => m.id === id)).length;
+  }
 
   /** 连着的人（打过招呼的；同一个人只算一次） */
   members() {

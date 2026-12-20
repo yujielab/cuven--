@@ -976,6 +976,9 @@ struct DetailScaffold<Episodes: View>: View {
             DetailStillsViewer(stills: stillShown.map { TMDBImage.url($0, "w1280") }, index: p.index)
                 .navigationTransition(.zoom(sourceID: p.index, in: stillsNS))
         }
+        // 离开这一页时 @ 输入框还开着（比如邀请没发成就返回了）：收起来，刚建的房间没人用就不要了
+        // （以前房间悄悄留着：「一起看邀请」打开的是一个不知道哪来的等候室，收到邀请还问要不要离开它）
+        .onDisappear { if inviteOverlay { endInvite(abandon: true) } }
     }
 
     /// 剧照浏览台里放出来的剧照（最多 12 张，和网页版一样）

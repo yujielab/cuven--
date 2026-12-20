@@ -144,6 +144,10 @@ struct WatchLobbyView: View {
     @State private var confirmEnd = false
     /// 往下滑了（在房间里）：问要不要离开
     @State private var askLeave = false
+    /// 正在另一个一起看里、在加入页点了「加入」：先问
+    @State private var askSwitch: WatchJoinTicket?
+    /// 邀请链接里的房间（开着时又点开了别的邀请链接会换成那一个）
+    @State private var linkCode: String?
     /// 有上次看到的位置时：从那儿接着（true）还是从头
     @State private var fromResume = true
 
@@ -175,6 +179,7 @@ struct WatchLobbyView: View {
         _step = State(initialValue: joining == nil ? .review : .joining)
         // 邀请链接打开的：一开始就是「正在查找房间…」（以前先闪一下「邀请 / 没有邀请」）
         _loadingInfo = State(initialValue: inviteCode != nil)
+        _linkCode = State(initialValue: inviteCode)
     }
 
     var body: some View {
@@ -189,6 +194,7 @@ struct WatchLobbyView: View {
             .onChange(of: party.inRoom) { _, v in WatchLobby.lock(v) }
             .onChange(of: party.phase) { _, now in joinPhaseChanged(now) }
             .onChange(of: party.lobbyJoin?.code) { _, _ in adoptJoin() }
+            .onChange(of: party.lobbyInvite) { _, _ in adoptInvite() }
             .confirmationDialog("结束这次一起看？", isPresented: $confirmEnd, titleVisibility: .visible) {
                 Button("结束一起看", role: .destructive) {
                     party.endForAll()
@@ -201,17 +207,28 @@ struct WatchLobbyView: View {
             } message: {
                 Text("如果只有你离开，已加入的人会留下；如果结束一起看，所有人都会退出。")
             }
-            .confirmationDialog("离开这次一起看？", isPresented: $askLeave, titleVisibility: .visible) {
-                Button("离开", role: .destructive) {
+            .confirmationDialog(party.aloneHost ? "结束这次一起看？" : "离开这次一起看？", isPresented: $askLeave, titleVisibility: .visible) {
+                Button(party.aloneHost ? "结束一起看" : "离开", role: .destructive) {
                     party.leave()
                     WatchLobby.dismiss()
                 }
             } message: {
-                Text("其他人会继续一起看。")
+                // 发起人一个人：离开就是结束（还没来的人进不来了）；有别人在：他们接着看
+                if party.aloneHost {
+                    Text("还没加入的人将无法加入。")
+                } else if party.members.count > 1 {
+                    Text("其他人会继续一起看。")
+                }
             }
             .onReceive(NotificationCenter.default.publisher(for: WatchLobby.askLeave)) { _ in
                 guard party.inRoom else { return }
                 if party.isHost && party.members.count > 1 { confirmEnd = true } else { askLeave = true }
+            }
+            .alert("离开现在的一起看？", isPresented: Binding(get: { askSwitch != nil }, set: { if !$0 { askSwitch = nil } }), presenting: askSwitch) { t in
+                Button("加入") { startJoin(t) }
+                Button("取消", role: .cancel) {}
+            } message: { _ in
+                Text("加入这个邀请会离开你现在的一起看。")
             }
     }
 
@@ -356,7 +373,7 @@ struct WatchLobbyView: View {
             .padding(.horizontal, 16)
             Spacer(minLength: 0)
             VStack(spacing: 10) {
-                if text == WatchParty.WatchError.network.errorDescription, let c = ticket?.code ?? inviteCode, party.model != nil {
+                if text == WatchParty.WatchError.network.errorDescription, let c = ticket?.code ?? linkCode {
                     LobbyCapsuleButton(title: "重试", symbol: nil) { retry(c) }
                 }
                 LobbyCapsuleButton(title: "好", symbol: nil) { WatchLobby.dismiss() }
@@ -407,8 +424,12 @@ struct WatchLobbyView: View {
                                         .padding(.horizontal, 18)
                                         .frame(minHeight: 38)
                                         .background(Color.black, in: Capsule())
+                                        // 画出来 38 点高，按得到的有 44 点
+                                        .frame(minHeight: 44)
+                                        .contentShape(Rectangle())
                                 }
                                 .buttonStyle(PressableStyle(scale: 0.95))
+                                .accessibilityLabel("加入\(inv.fromName)的一起看")
                             }
                             .lobbyCard(padding: 16)
                         }
@@ -425,10 +446,28 @@ struct WatchLobbyView: View {
 
     /// 出错页上点了「重试」（连不上）：再加入一次；有加入页的话回到「正在加入」
     private func retry(_ c: String) {
+        // 邀请链接查房间时连不上：再查一次（回到确认页，不直接加入）
+        guard ticket != nil else {
+            Task { await load(c) }
+            return
+        }
         guard let model = party.model else { return }
-        if ticket != nil { step = .joining }
+        step = .joining
         party.join(code: c, model: model)
         if party.phase == .joining { party.holdJoin = true }
+    }
+
+    /// 开着这张 sheet（收到的邀请、出错页）时点开了另一个邀请链接：换成那个邀请的确认页（以前链接被忽略）
+    private func adoptInvite() {
+        guard let c = party.lobbyInvite else { return }
+        party.lobbyInvite = nil
+        guard !party.inRoom else { return }
+        withAnimation(.smooth(duration: 0.3)) {
+            ticket = nil
+            step = .review
+            linkCode = c
+        }
+        Task { await load(c) }
     }
 
     private func load(_ c: String) async {
@@ -559,7 +598,7 @@ struct WatchLobbyView: View {
         if done {
             let names = party.members.map { $0.id == party.meID ? "你" : party.displayName($0) }
             rows.append(JoinRow(label: "已加入", value: names.isEmpty ? "你" : Self.names(names)))
-            rows.append(JoinRow(label: "状态", value: party.started || party.state.playing ? "正在播放" : "等待开始"))
+            rows.append(JoinRow(label: "状态", value: joinStatus))
         } else {
             if let members = t.members {
                 rows.append(JoinRow(label: "已加入", value: members.isEmpty ? "你会是第一个" : Self.names(members)))
@@ -569,6 +608,14 @@ struct WatchLobbyView: View {
             }
         }
         return rows
+    }
+
+    /// 加入以后房间的状态（以前开始过就一直写「正在播放」，停着也是）
+    private var joinStatus: String {
+        let s = party.state
+        if s.playing { return "正在播放" }
+        guard party.started else { return "等待开始" }
+        return s.cause == "start" || s.cause == "media" ? "正在准备" : "已暂停"
     }
 
     /// 黑色大胶囊（参照里的「Send」/「Done」）：加入 → 正在加入（转圈）→ 进入等候室。只是画出来的，手势在上面的透明按钮
@@ -640,17 +687,26 @@ struct WatchLobbyView: View {
     private func joinMainTapped(_ t: WatchJoinTicket) {
         switch step {
         case .review:
-            guard let model = party.model else { return }
-            step = .joining
-            party.join(code: t.code, model: model)
-            if party.phase == .idle { step = .review }
-            // 房间已经在放也先留在这一页放波纹（join 里先离开旧房间会清掉，所以在它后面设）
-            if party.phase == .joining { party.holdJoin = true }
+            // 正在另一个一起看里：先问一句（和收到邀请时点「加入」一样；以前直接悄悄离开了原来那个）
+            if party.inRoom, party.code != t.code {
+                askSwitch = t
+                return
+            }
+            startJoin(t)
         case .joining:
             break
         case .joined:
             finishJoin()
         }
+    }
+
+    private func startJoin(_ t: WatchJoinTicket) {
+        guard let model = party.model else { return }
+        step = .joining
+        party.join(code: t.code, model: model)
+        if party.phase == .idle { step = .review }
+        // 房间已经在放也先留在这一页放波纹（join 里先离开旧房间会清掉，所以在它后面设）
+        if party.phase == .joining { party.holdJoin = true }
     }
 
     /// 加入以后那一面的大按钮：房间已经在放是「跟上大家」，没开始是「进入等候室」
@@ -778,14 +834,45 @@ struct WatchLobbyView: View {
             }
             .scrollIndicators(.hidden)
             .safeAreaInset(edge: .bottom) {
-                bottomBar(caption: party.connected ? (party.isHost ? "开始后，所有人准备好时会同时播放。" : "任何人都可以开始。开始后，所有人准备好时会同时播放。")
-                                                   : "正在重新连接…连上以后才能开始。") {
+                bottomBar(caption: lobbyCaption) {
                     LobbyCapsuleButton(title: startTitle, symbol: "play.fill") { startTapped() }
                         .disabled(!party.connected)
                         .opacity(party.connected ? 1 : 0.4)
                         .animation(.easeInOut(duration: 0.2), value: party.connected)
                 }
             }
+            .overlay(alignment: .top) { lobbyToast }
+            .animation(reduceMotion ? Animation.easeInOut(duration: 0.2) : Animation.snappy(duration: 0.32), value: party.toasts)
+        }
+    }
+
+    /// 等候室底下那一行（以前大家已经开始了也写「任何人都可以开始」）
+    private var lobbyCaption: String {
+        let started = party.started || party.state.playing
+        if !party.connected { return started ? "正在重新连接…连上以后就能跟上大家。" : "正在重新连接…连上以后才能开始。" }
+        if started { return "大家已经开始了。" }
+        return party.isHost ? "开始后，所有人准备好时会同时播放。" : "任何人都可以开始。开始后，所有人准备好时会同时播放。"
+    }
+
+    /// 房间里的动静（谁加入了、谁离开了、谁这次来不了）：等候室顶上也显示一下（以前只在播放器里显示，等候室里看不到）
+    @ViewBuilder
+    private var lobbyToast: some View {
+        if let t = party.toasts.last {
+            HStack(spacing: 8) {
+                if let m = party.member(t.memberID) { WatchAvatar(image: m.avatar, size: 22) }
+                Text(t.text)
+                    .lineLimit(2)
+            }
+            .font(.footnote.weight(.semibold))
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(.regularMaterial, in: Capsule())
+            .shadow(color: .black.opacity(0.12), radius: 12, y: 4)
+            .padding(.horizontal, 24)
+            .padding(.top, 8)
+            .allowsHitTesting(false)
+            .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+            .id(t.id)
         }
     }
 
@@ -856,9 +943,11 @@ struct WatchLobbyView: View {
     /// 深蓝的「一起看通行证」上的几格
     private var passStats: [LobbyPassCard.Stat] {
         let invited = party.invited.count
+        // 「在路上」只算最近 10 分钟邀请的（和下面那一行一样：久了是「已邀请」）
+        let coming = party.invited.filter { Date().timeIntervalSince($0.at ?? Date()) < 600 }.count
         return [
             .init(label: "成员", value: "\(party.members.count)",
-                  sub: invited > 0 ? "\(invited) 人在路上" : "最多 8 人"),
+                  sub: coming > 0 ? "\(coming) 人在路上" : (invited > 0 ? "已邀请 \(invited) 人" : "最多 8 人")),
             .init(label: "邀请有效期", value: nil, sub: "过期后，房间里有人时仍可加入", until: party.joinUntil),
         ]
     }
@@ -1454,7 +1543,7 @@ final class WatchOverlay {
 
     func update() {
         let party = WatchParty.shared
-        if party.overlayVisible || party.notice != nil { show() } else { hide() }
+        if party.overlayVisible || party.noticeVisible { show() } else { hide() }
         guard let window else { return }
         // 打开面板（要打字）：这一层当键盘窗口；关上还给底下的播放器
         if party.panelOpen && party.overlayVisible {
@@ -1507,6 +1596,11 @@ struct WatchOverlayView: View {
     var body: some View {
         GeometryReader { geo in
             let narrow = geo.size.width < 560
+            // iPhone Duo 半折：桌面形态（横着的折痕）面板只放在折痕下面那一块；书本形态（竖着的折痕）提示条放在右页（画面那页）、
+            // 面板放在左页（控制那页）。都不跨折痕（以前面板、提示条压在折痕上）
+            let fold = TabletopFold.detect(in: geo)
+            let table = fold.map { $0.width > $0.height } ?? false
+            let bookLead: CGFloat = fold.map { $0.height > $0.width ? $0.maxX : 0 } ?? 0
             ZStack(alignment: .top) {
                 Color.clear
                     .allowsHitTesting(false)
@@ -1541,21 +1635,34 @@ struct WatchOverlayView: View {
                     .padding(.top, 6)
                     .frame(maxWidth: .infinity)
                     // 面板在右边（横放）时，提示条放在左边剩下的地方，不压着面板
-                    .padding(.trailing, party.panelOpen && !narrow ? 374 : 0)
+                    .padding(.trailing, party.panelOpen && !narrow && fold == nil ? 374 : 0)
+                    .padding(.leading, bookLead)
                 }
-                if let n = party.notice {
+                if party.noticeVisible, let n = party.notice {
                     pill {
                         Image(systemName: "person.2.slash")
                         Text(n)
                             .lineLimit(2)
                     }
                     .padding(.top, 6)
+                    .frame(maxWidth: .infinity)
+                    .padding(.leading, bookLead)
                     .transition(.opacity)
                 }
                 if party.panelOpen && party.overlayVisible {
-                    WatchPanel(narrow: narrow, maxHeight: geo.size.height)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: narrow ? .bottom : .trailing)
-                        .transition(reduceMotion ? .opacity : .move(edge: narrow ? .bottom : .trailing))
+                    if let f = fold, table {
+                        WatchPanel(narrow: narrow, maxHeight: geo.size.height, heightCap: geo.size.height - f.maxY)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: narrow ? .bottom : .bottomTrailing)
+                            .transition(reduceMotion ? .opacity : .move(edge: .bottom))
+                    } else if let f = fold, bookLead > 0 {
+                        WatchPanel(narrow: false, maxHeight: geo.size.height, width: max(240, min(350, f.minX - 24)))
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                            .transition(reduceMotion ? .opacity : .move(edge: .leading))
+                    } else {
+                        WatchPanel(narrow: narrow, maxHeight: geo.size.height)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: narrow ? .bottom : .trailing)
+                            .transition(reduceMotion ? .opacity : .move(edge: narrow ? .bottom : .trailing))
+                    }
                 }
             }
             .animation(reduceMotion ? Animation.easeInOut(duration: 0.2) : Animation.snappy(duration: 0.32), value: party.toasts)
@@ -1582,8 +1689,14 @@ struct WatchOverlayView: View {
 struct WatchPanel: View {
     let narrow: Bool
     let maxHeight: CGFloat
+    /// iPhone Duo 半折：最多多高（桌面形态只放在折痕下面那一块）
+    var heightCap: CGFloat? = nil
+    /// iPhone Duo 半折：多宽（书本形态只放在左页）
+    var width: CGFloat? = nil
     @State private var text = ""
     @State private var confirmEnd = false
+    /// 正在 @ 邀请（输入框点开了）
+    @State private var inviting = false
     @FocusState private var typing: Bool
 
     private var party: WatchParty { WatchParty.shared }
@@ -1594,17 +1707,21 @@ struct WatchPanel: View {
             // 打字时（键盘起来了）只留标题、消息和输入框：横放时键盘上面只剩一百多点高，以前输入框被压到键盘底下
             if !typing {
                 WatchInviteField(look: .onGlass, send: { await party.invite($0) }, autoFocus: false)
+                    .onFocusChange { inviting = $0 }
                     .glassEffect(.regular.interactive(), in: Capsule())
                     .padding(.horizontal, 12)
                     .padding(.bottom, 12)
-                members
+                // 正在 @ 邀请（键盘起来了）：只留标题和输入框——横放时放得下（以前整块撑出了面板、标题被挤出屏幕）
+                if !inviting { members }
             }
-            Divider().opacity(0.4)
-            chat
-            input
+            if !inviting {
+                Divider().opacity(0.4)
+                chat
+                input
+            }
         }
-        .frame(width: narrow ? nil : 350)
-        .frame(maxHeight: narrow ? maxHeight * 0.62 : .infinity)
+        .frame(width: width ?? (narrow ? nil : 350))
+        .frame(maxHeight: heightCap.map { max(120, $0 - (narrow ? 16 : 24)) } ?? (narrow ? maxHeight * 0.62 : .infinity))
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous).stroke(.white.opacity(0.12), lineWidth: 0.5))
         .padding(narrow ? 8 : 12)
@@ -1620,6 +1737,7 @@ struct WatchPanel: View {
             Text("如果只有你离开，已加入的人会留下；如果结束一起看，所有人都会退出，并继续各自观看。")
         }
         .animation(.snappy(duration: 0.25), value: typing)
+        .animation(.snappy(duration: 0.25), value: inviting)
     }
 
     private var header: some View {
