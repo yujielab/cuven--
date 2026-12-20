@@ -1,6 +1,32 @@
 /**
- * Dropbox Video Proxy — Cloudflare Worker (v25.18 · 2026-12-20)
+ * Dropbox Video Proxy — Cloudflare Worker (v25.20 · 2026-12-20)
  * ────────────────────────────────────────────────────────────────
+ * v25.20 —— 片库可以换 Dropbox 号（和传输面板「添加 Dropbox」一样）
+ *
+ *   ▸ 用户：「允许切换 dropbox 账号，以获取电影和电视剧文件夹，参考（传输）」。ram-pack1 不在片库原来连的那个号里。
+ *   ▸ 后台「片库」页加号：自己的 App Key / Secret + 授权码（token_access_type=offline）换 refresh token，认出是哪个 Dropbox 号；
+ *     App Secret、refresh token 用 AES-GCM 加密存 R2（lib-accounts.json；钥匙从 LIB_ACCOUNT_KEY，没有就用 OS_ADMIN_TOKEN 派生）。
+ *   ▸ 换号：挑那个号的电影主文件夹、额外的、剧集文件夹（先在那个号里看在不在），片库改用它（令牌、列目录、临时链接全用这个号）；
+ *     每个号各存一份文件夹（lib-roots.json 的 byAccount）。Worker 变量那个号叫 env，随时换回。快照记着是哪个号列的，换了就整库重列。
+ *   ▸ 锁着时换号：片库照锁定时的样子；解锁时照新号整理，按内容指纹（content_hash）认出搬到新号的片子 ——
+ *     「继续观看」、上新时间、在线字幕跟过去。解锁前先看一眼：电影或剧集比锁定时少一大半就先不解（409），确认了再解。
+ *   ▸ 接口：GET / POST /api/admin/lib/accounts（看、加），POST accounts/use（换），POST accounts/remove（删），
+ *     GET dirs?acct=（看某个号的文件夹），GET account（现在这个号是谁）。都要 OS_ADMIN_TOKEN。
+ *
+ * v25.19 —— 电影可以放在好几个文件夹里：/ram 以外，后台加的文件夹（先是 /ram-pack1）一起进片库
+ * v25.19 —— 电影可以放在好几个文件夹里：/ram 以外，后台加的文件夹（先是 /ram-pack1）一起进片库
+ *
+ *   ▸ 用户：「有部分电影文件被我移动至新文件夹 ram-pack1，你添加一下后端路径并且允许我后续扩展其他路径」。
+ *   ▸ 电影 = ROOT_FOLDER（机密，/ram）+ R2 lib-roots.json 里的额外文件夹（后台「片库」页加减：GET / PUT /api/admin/lib/roots，
+ *     同一个 OS_ADMIN_TOKEN）。加之前先看 Dropbox 里有没有；不能是整个 Dropbox，不能和 /ram、剧集文件夹、/auto、彼此里外重叠。
+ *   ▸ 每个文件夹各自递归列、各自一个增量游标（快照 _cursors）；文件夹换了，下一次预热整库重列。额外的文件夹列不到
+ *     （后来删了、改了名）当它是空的、记进快照的 missing，片库照常；主文件夹列不到才算出错（和以前一样）。
+ *   ▸ App 不用改：路径一直是 Dropbox 的完整路径；/api/list 收到额外文件夹里的绝对路径就直接列它（根目录那一页把额外的文件夹也列出来）；
+ *     /api/all 每部片按它自己那个文件夹算深度。
+ *   ▸ 片库锁定：锁定、解锁记文件 id 时把额外的文件夹也算进来；解锁认挪动时，按 id 找不到的（挪进别的空间、复制后删掉，
+ *     Dropbox 会换 id）再按内容指纹、同名同大小认一遍（两边都只有一个才算）——挪进 /ram-pack1 的片子保留上新时间、
+ *     「继续观看」和在线字幕跟过去。
+ *
  * v25.18 —— 片库锁定：整理 Dropbox 的 /ram 时，App 里的片库不跟着乱
  *
  *   ▸ 用户：「加一个数据库锁定功能 因为我要调整 dropbox 的 ram 文件夹」。
@@ -797,6 +823,8 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const path = url.pathname;
+    // v25.20：片库用哪个 Dropbox 账号、哪几个文件夹（R2 里，30 秒的内存）先就位：后面的代码同步读
+    await libCfgLoad(env).catch(() => null);
 
     // ── Preflight（不解析 cookie，零开销）──
     if (request.method === 'OPTIONS') {
@@ -964,6 +992,7 @@ export default {
   //    crons = ["* * * * *"]
   //  singleFlight('warm') 与 /api/refresh、webhook、stale 自愈共用同一把锁
   async scheduled(event, env, ctx) {
+    await libCfgLoad(env).catch(() => null);
     // 每 30 次（≈30min）做一次全量对账，纠正游标漂移 / 应用外的静默改动
     const full = Math.floor(Date.now() / 60_000) % 30 === 0;
     ctx.waitUntil(singleFlight('warm', () => warmCaches(env, { full })).catch(() => {}));
@@ -1130,7 +1159,7 @@ async function handleSubsList(url, env, ctx) {
   const filePath = url.searchParams.get('path') || '';
   if (!filePath) return jsonResponse({ subs: [] });
   const slash = filePath.lastIndexOf('/');
-  const folder = slash > 0 ? filePath.slice(0, slash) : (env.ROOT_FOLDER || '');
+  const folder = slash > 0 ? filePath.slice(0, slash) : (libMainRoot(env));
   const fileName = filePath.slice(slash + 1);
   const dot = fileName.lastIndexOf('.');
   const stem = (dot > 0 ? fileName.slice(0, dot) : fileName).toLowerCase();
@@ -1893,7 +1922,7 @@ function osVttFull(cues, dur) {
   return out.join('\n');
 }
 
-const STREAM_VER = 'v25.18';
+const STREAM_VER = 'v25.20';
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 //  v25.17：OpenSubtitles 上所有语言的字幕（目录 + 有人选了才下载）、增强搜索、调用记录（后台诊断）
@@ -3712,14 +3741,18 @@ function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 
 let _token = null;
 let _tokenExp = 0;
+let _tokenAcct = 'env';   // v25.20：这个令牌是哪个号的（换了号就不能再用）
 
 function getAccessToken(env) {
-  if (_token && Date.now() < _tokenExp - 300_000) {
+  const acct = libAcct();
+  if (_token && _tokenAcct === acct && Date.now() < _tokenExp - 300_000) {
     return Promise.resolve(_token);
   }
-  return singleFlight('token', async () => {
+  return singleFlight('token:' + acct, async () => {
     // Double-check after acquiring the flight
-    if (_token && Date.now() < _tokenExp - 300_000) return _token;
+    if (_token && _tokenAcct === acct && Date.now() < _tokenExp - 300_000) return _token;
+    // v25.20：后台换过的号用它自己的 App Key / Secret / refresh token；没换就是 Worker 变量里那个
+    const c = acct !== 'env' && _libCfg && _libCfg.cred;
     // 全链路最关键的单点：一次挂起会让 coalesce 在 singleFlight 上的所有
     // 请求集体等待 —— 8s 拿不到响应头就重试（共 3 次尝试）
     const res = await fetchRetry('https://api.dropboxapi.com/oauth2/token', {
@@ -3727,15 +3760,17 @@ function getAccessToken(env) {
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({
         grant_type: 'refresh_token',
-        refresh_token: env.DROPBOX_REFRESH_TOKEN,
-        client_id: env.DROPBOX_APP_KEY,
-        client_secret: env.DROPBOX_APP_SECRET,
+        refresh_token: c ? c.refreshToken : env.DROPBOX_REFRESH_TOKEN,
+        client_id: c ? c.appKey : env.DROPBOX_APP_KEY,
+        client_secret: c ? c.appSecret : env.DROPBOX_APP_SECRET,
       }),
     }, { retries: 2, timeout: 8_000 });
     if (!res.ok) throw new Error(`Token refresh failed (${res.status})`);
     const data = await res.json();
     if (!data.access_token) throw new Error('Token refresh: no access_token in response');
+    if (libAcct() !== acct) return data.access_token;   // 换号的那一刻拿回来的：给这一次用，不留
     _token = data.access_token;
+    _tokenAcct = acct;
     // expires_in 缺失兜底 4h：否则 _tokenExp = NaN，所有比较恒为 false，
     // 退化成每个请求都刷新 token
     _tokenExp = Date.now() + (data.expires_in ?? 14_400) * 1000;
@@ -4000,8 +4035,9 @@ async function dbxDelta(env, cursor) {
 /** 把 delta 条目合并进上一份快照（纯函数，不碰网络）
  *  路径以小写为主键（Dropbox 路径大小写不敏感）。极端 Unicode 归一化差异
  *  下 path_lower 可能与 toLowerCase() 不完全一致 —— 由每 30min 的全量对账兜底。 */
-function applyDelta(prev, entries) {
-  const rootLen = prev.rootLen;
+function applyDelta(prev, entries, root = prev.root) {
+  // v25.19：这一批变化来自哪个电影文件夹，folders 的「下面一级」就按它算
+  const rootLen = String(root ?? '').length;
   const vids = new Map(prev.videos.map(v => [v.path.toLowerCase(), v]));
   const dirs = new Map(prev.folders.map(f => [f.path.toLowerCase(), f]));
 
@@ -4039,7 +4075,7 @@ function applyDelta(prev, entries) {
   }
 
   return {
-    root: prev.root, rootLen,
+    root: prev.root, rootLen: prev.rootLen,
     videos: [...vids.values()],
     folders: [...dirs.values()],
   };
@@ -4111,22 +4147,37 @@ async function warmCaches(env, { force = false, full = false } = {}) {
 
   // v25.18：片库锁着 —— 本体照锁定时的样子（不吃增量、不全量重列）；/auto 那一层、大图、精选照常往下走。
   // 快照照常回写、_ts 往前推：锁住的这份一直算新鲜，读的路上（过期刷新 / 冷启动回源）不会去 Dropbox 重列
+  const roots = await libRoots(env);
   if (prevSnap?.videos && await libLock(env, true)) {
-    fresh = { root: prevSnap.root, rootLen: prevSnap.rootLen, videos: prevSnap.videos, folders: prevSnap.folders, _cursor: prevSnap._cursor };
+    fresh = { root: prevSnap.root, rootLen: prevSnap.rootLen, roots: prevSnap.roots, acct: prevSnap.acct, videos: prevSnap.videos, folders: prevSnap.folders,
+              _cursor: prevSnap._cursor, _cursors: prevSnap._cursors, missing: prevSnap.missing };
     out.mode = 'locked';
     out.locked = true;
-  } else if (!full && !force && prevSnap?._cursor && Array.isArray(prevSnap.videos)) {
-    try {
-      const d = await dbxDelta(env, prevSnap._cursor);
-      if (d) {
-        out.mode = d.entries.length ? 'delta' : 'noop';
-        out.delta = d.entries.length;
-        fresh = d.entries.length ? applyDelta(prevSnap, d.entries)
-                                 : { root: prevSnap.root, rootLen: prevSnap.rootLen,
-                                     videos: prevSnap.videos, folders: prevSnap.folders };
-        fresh._cursor = d.cursor;
-      }
-    } catch { /* delta 失败（游标损坏 / 网络）→ 落回全量，不影响正确性 */ }
+  } else if (!full && !force && Array.isArray(prevSnap?.videos) && (prevSnap.acct || 'env') === libAcct() && sameRoots(snapRoots(prevSnap), roots)) {
+    // v25.20：换过 Dropbox 号（快照不是这个号列的）也走下面的全量
+    // v25.19：每个电影文件夹各取各的变化（文件夹换过 → 上面 sameRoots 不成立 → 下面全量重列）
+    const curs = snapCursors(prevSnap, roots);
+    if (curs) {
+      try {
+        let acc = { root: prevSnap.root, rootLen: prevSnap.rootLen, videos: prevSnap.videos, folders: prevSnap.folders };
+        const next = {};
+        let n = 0, reset = false;
+        for (const r of roots) {
+          const k = r.toLowerCase();
+          if (!curs[k]) continue;                 // 上次列不到的额外文件夹（missing）：等下一次全量
+          const d = await dbxDelta(env, curs[k]);
+          if (!d) { reset = true; break; }        // 游标失效 → 全量
+          n += d.entries.length;
+          if (d.entries.length) acc = applyDelta(acc, d.entries, r);
+          next[k] = d.cursor;
+        }
+        if (!reset) {
+          fresh = { ...acc, roots, acct: libAcct(), _cursor: next[roots[0].toLowerCase()] || null, _cursors: next, missing: prevSnap.missing || [] };
+          out.mode = n ? 'delta' : 'noop';
+          out.delta = n;
+        }
+      } catch { /* delta 失败（游标损坏 / 网络）→ 落回全量，不影响正确性 */ }
+    }
   }
 
   if (!fresh) {
@@ -4250,9 +4301,361 @@ const pathUnder = (p, dir) => {
   return !d || a === d || a.startsWith(d + '/');
 };
 /** 电影要叠的那一层：/auto 已经在 ROOT_FOLDER 里面（本体就扫得到）就不叠 */
-const autoMovieRoot = env => { const a = autoRoot(env); return a && !pathUnder(a, env.ROOT_FOLDER || '') ? a : ''; };
+const autoMovieRoot = env => { const a = autoRoot(env); return a && !pathUnder(a, libMainRoot(env)) ? a : ''; };
 /** 剧集要叠的那一层：/auto 已经在 TV_FOLDER 里面就不叠 */
 const autoTvRoot = env => { const a = autoRoot(env); return a && !pathUnder(a, tvRoot(env)) ? a : ''; };
+
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+//  电影的多个文件夹（v25.19）
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+//  用户：「有部分电影文件被我移动至新文件夹 ram-pack1，你添加一下后端路径并且允许我后续扩展其他路径」。
+//  电影 = ROOT_FOLDER（/ram）+ 后台加的额外文件夹（R2 lib-roots.json：{ extra: ['/ram-pack1'], at, by }）。
+//  R2 是强一致的：后台改了，别的机房 30 秒内（内存那份过期）就照新的列。
+const LIB_ROOTS_R2 = 'lib-roots.json';         // { byAccount: { env | 账号 id: { main, extra: [], tv } } }（v25.19 的 { extra } 算 Worker 变量那个号的）
+const LIB_ROOTS_MAX = 20;
+
+/** 规整成 /a/b（去掉多余的斜杠、空白；反斜杠当斜杠）；空、「/」回 '' */
+const normRoot = s => {
+  const t = String(s || '').trim().replace(/\\/g, '/').replace(/\/{2,}/g, '/').replace(/^\/+|\/+$/g, '');
+  return t ? '/' + t : '';
+};
+
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+//  片库用哪个 Dropbox 账号（v25.20）
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+//  用户：「允许切换 dropbox 账号，以获取电影和电视剧文件夹，参考（传输）」。
+//  和传输面板「添加 Dropbox」一样：自己的 App Key / Secret + 授权码换 refresh token，后台可以加好几个号、挑一个给片库用；
+//  每个号各有自己的电影文件夹（主文件夹 + 额外的）和剧集文件夹。Worker 变量（DROPBOX_* / ROOT_FOLDER / TV_FOLDER）那个号叫 env，一直在。
+//  App Secret、refresh token 用 AES-GCM 加密放 R2（钥匙从机密 LIB_ACCOUNT_KEY 派生，没有就用 OS_ADMIN_TOKEN；机密换了要重新授权）。
+//  换号以后片库整个照新号重列；锁着的时候先不列，解锁时一起对（按内容指纹认出挪过去的片子）。
+const LIB_ACCOUNTS_R2 = 'lib-accounts.json';   // { active: 'env' | id, env: { name, email }, list: [{ id, label, appKey, enc, name, email, type, at, by }] }
+let _libCfg = null, _libCfgAt = 0;
+
+async function libCryptoKey(env) {
+  const ikm = String(env.LIB_ACCOUNT_KEY || env.OS_ADMIN_TOKEN || '');
+  if (ikm.length < 16) throw Object.assign(new Error('Worker 没有能拿来加密的机密（LIB_ACCOUNT_KEY 或 OS_ADMIN_TOKEN）'), { status: 503 });
+  const raw = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('cuven-lib-account|' + ikm));
+  return crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt']);
+}
+const libB64e = u8 => { let s = ''; for (const b of u8) s += String.fromCharCode(b); return btoa(s); };
+const libB64d = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+async function libEncrypt(env, obj) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await libCryptoKey(env), new TextEncoder().encode(JSON.stringify(obj))));
+  return libB64e(iv) + '.' + libB64e(ct);
+}
+async function libDecrypt(env, s) {
+  const [iv, ct] = String(s || '').split('.');
+  const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: libB64d(iv) }, await libCryptoKey(env), libB64d(ct));
+  return JSON.parse(new TextDecoder().decode(pt));
+}
+
+/** 这个号的文件夹：{ main, extra, tv }（没设的回 null，用 Worker 变量 / 默认的） */
+function libFoldersOf(roots, acct) {
+  const f = (roots && roots.byAccount && roots.byAccount[acct]) || (acct === 'env' ? { extra: (roots && roots.extra) || [] } : {});
+  return { main: f.main ? normRoot(f.main) : null, extra: Array.isArray(f.extra) ? f.extra.map(normRoot).filter(Boolean) : [], tv: f.tv ? normRoot(f.tv) : null };
+}
+
+/** 片库现在用的号和文件夹（30 秒的内存；fresh = 直接读 R2）。fetch / scheduled 一进来先调一次，后面同步读 _libCfg */
+async function libCfgLoad(env, fresh = false) {
+  if (!fresh && _libCfg && Date.now() - _libCfgAt < 30_000) return _libCfg;
+  let accs = null, roots = null;
+  if (env.FILE_CACHE) {
+    try { [accs, roots] = await Promise.all([r2GetJson(env, LIB_ACCOUNTS_R2), r2GetJson(env, LIB_ROOTS_R2)]); } catch {}
+  }
+  let acct = 'env', cred = null, label = '', broken = '';
+  const a = accs && accs.active && accs.active !== 'env' ? (accs.list || []).find(x => x.id === accs.active) : null;
+  if (a) {
+    try {
+      const c = await libDecrypt(env, a.enc);
+      cred = { appKey: a.appKey, appSecret: c.appSecret, refreshToken: c.refreshToken };
+      acct = a.id; label = a.label || a.email || a.id;
+    } catch { broken = a.id; }   // 解不开（机密换过）：先用 Worker 变量那个号，后台提醒重新授权
+  }
+  const next = { acct, cred, label, broken, ...libFoldersOf(roots, acct) };
+  if (_libCfg && _libCfg.acct !== acct) { _token = null; _tokenExp = 0; }   // 换了号：手里的令牌作废
+  _libCfg = next; _libCfgAt = Date.now();
+  return next;
+}
+const libAcct = () => (_libCfg && _libCfg.acct) || 'env';
+/** 电影的主文件夹：这个号设过就用设的，不然 ROOT_FOLDER */
+const libMainRoot = env => (_libCfg && _libCfg.main) || env.ROOT_FOLDER || '';
+
+/** 电影的全部文件夹：主文件夹在最前面，后面是额外的（和已有的里外重叠的不要；主文件夹是整个 Dropbox 时只有它） */
+async function libRoots(env) {
+  const cfg = await libCfgLoad(env);
+  const main = libMainRoot(env);
+  const out = [main];
+  if (!main) return out;
+  for (const r of cfg.extra || []) if (!out.some(x => pathUnder(r, x) || pathUnder(x, r))) out.push(r);
+  return out;
+}
+
+/** 用某个号的凭据现拿一个令牌（加号、换号之前看它的文件夹；不动片库正在用的那个） */
+async function libTokenFor(env, cred) {
+  const res = await fetchRetry('https://api.dropboxapi.com/oauth2/token', {
+    method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: cred.refreshToken, client_id: cred.appKey, client_secret: cred.appSecret }),
+  }, { retries: 1, timeout: 10_000 });
+  const d = await res.json().catch(() => ({}));
+  if (!res.ok || !d.access_token) throw Object.assign(new Error('这个 Dropbox 号的授权不能用了（App Key / Secret 不对，或者授权被收回了）：重新授权一次'), { status: 400 });
+  return d.access_token;
+}
+/** 拿着某个令牌调 Dropbox（body 为 null 的接口照 Dropbox 的要求不带 Content-Type） */
+async function dbxWith(token, ep, body) {
+  const res = await fetchRetry(`https://api.dropboxapi.com/2/${ep}`, {
+    method: 'POST', headers: body == null ? { Authorization: `Bearer ${token}` } : { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: body == null ? undefined : JSON.stringify(body),
+  }, { retries: 1, timeout: 15_000 });
+  if (res.status === 409) { const t = await res.text().catch(() => ''); if (/not_found/.test(t)) return null; throw new Error(`${ep}: 409 ${t.slice(0, 100)}`); }
+  if (!res.ok) { const t = await res.text().catch(() => ''); throw new Error(`${ep} ${res.status} ${t.slice(0, 100)}`); }
+  return res.json();
+}
+const libWhoOf = a => ({ name: a?.name?.display_name || '', email: a?.email || '', type: a?.account_type?.['.tag'] || '', id: a?.account_id || '' });
+
+/** 后台看的：现在用哪个号、有哪些号（不回任何凭据） */
+async function libAccountsState(env) {
+  const accs = (await r2GetJson(env, LIB_ACCOUNTS_R2)) || {};
+  const cfg = await libCfgLoad(env, true);
+  const mask = k => (k ? String(k).slice(0, 4) + '…' : '');
+  return {
+    active: cfg.acct, broken: cfg.broken || null,
+    env: { id: 'env', label: 'Worker 变量里的号', name: accs.env?.name || '', email: accs.env?.email || '', main: libFoldersOf(await r2GetJson(env, LIB_ROOTS_R2), 'env').main || env.ROOT_FOLDER || '', tv: env.TV_FOLDER || '/ram2' },
+    list: (accs.list || []).map(a => ({ id: a.id, label: a.label || '', name: a.name || '', email: a.email || '', type: a.type || '', appKey: mask(a.appKey), at: a.at || null, by: a.by || '' })),
+  };
+}
+
+/** 加一个号（传输面板「添加 Dropbox」同一套：App Key / Secret + 授权码）。同一个 Dropbox 账号再加一次 = 换新的授权。加了不马上用 */
+async function libAddAccount(env, { appKey, appSecret, code, label = '', by = '' } = {}) {
+  const bad = msg => Object.assign(new Error(msg), { status: 400 });
+  const cid = String(appKey || '').trim(), csec = String(appSecret || '').trim(), c = String(code || '').trim();
+  if (!cid || !csec || !c) throw bad('App Key、App Secret、授权码都要填');
+  const res = await fetchRetry('https://api.dropboxapi.com/oauth2/token', {
+    method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', Authorization: 'Basic ' + btoa(cid + ':' + csec) },
+    body: new URLSearchParams({ code: c, grant_type: 'authorization_code' }),
+  }, { retries: 0, timeout: 20_000 });
+  const d = await res.json().catch(() => ({}));
+  if (!res.ok || !d.access_token) throw bad('换不到授权：授权码过期了、用过了，或者 App Key / Secret 不对。重新点授权链接拿一个新的码');
+  if (!d.refresh_token) throw bad('Dropbox 没给 refresh token：授权链接要带 token_access_type=offline（用这里给的链接）');
+  const who = libWhoOf(await dbxWith(d.access_token, 'users/get_current_account', null));
+  const accs = (await r2GetJson(env, LIB_ACCOUNTS_R2)) || { active: 'env', list: [] };
+  const list = accs.list || [];
+  const hit = list.find(x => who.id && x.accountId === who.id);
+  const id = hit ? hit.id : 'dbx-' + (who.id ? (await osKeyOf('acct|' + who.id)).slice(0, 10) : crypto.randomUUID().slice(0, 8));
+  const entry = { id, label: String(label || '').trim().slice(0, 40) || hit?.label || '', appKey: cid, enc: await libEncrypt(env, { appSecret: csec, refreshToken: d.refresh_token }),
+    accountId: who.id, name: who.name, email: who.email, type: who.type, at: Date.now(), by: String(by || '').slice(0, 80) };
+  const next = { ...accs, list: hit ? list.map(x => (x.id === id ? entry : x)) : list.concat([entry]) };
+  await r2PutJson(env, LIB_ACCOUNTS_R2, next);
+  await libCfgLoad(env, true);
+  return { added: id, account: { id, name: who.name, email: who.email, type: who.type }, ...(await libAccountsState(env)) };
+}
+
+/** 某个号（还没在用的也行）下面一层的文件夹：换号之前挑电影 / 剧集文件夹 */
+async function libDirsOf(env, id, path) {
+  if (!id || id === libAcct()) return libDirs(env, path);
+  const accs = (await r2GetJson(env, LIB_ACCOUNTS_R2)) || {};
+  const a = id === 'env' ? null : (accs.list || []).find(x => x.id === id);
+  if (id !== 'env' && !a) throw Object.assign(new Error('没有这个号'), { status: 404 });
+  const token = a ? await libTokenFor(env, { appKey: a.appKey, ...(await libDecrypt(env, a.enc)) })
+    : await libTokenFor(env, { appKey: env.DROPBOX_APP_KEY, appSecret: env.DROPBOX_APP_SECRET, refreshToken: env.DROPBOX_REFRESH_TOKEN });
+  const p = normRoot(path);
+  let r = await dbxWith(token, 'files/list_folder', { path: p, recursive: false, limit: 2000 });
+  if (!r) throw Object.assign(new Error(`这个号里没有「${p || '/'}」`), { status: 404 });
+  const out = [...r.entries];
+  for (let i = 0; r.has_more && i < 5; i++) { r = await dbxWith(token, 'files/list_folder/continue', { cursor: r.cursor }); out.push(...r.entries); }
+  return { id, path: p || '/', dirs: out.filter(e => e['.tag'] === 'folder').map(e => ({ name: e.name, path: e.path_display })).sort((x, y) => x.name.localeCompare(y.name)).slice(0, 300) };
+}
+
+/** 换号：片库改用这个号，电影主文件夹、额外的、剧集文件夹一起给（先在那个号里看都在不在）。id = env：回到 Worker 变量那个号 */
+async function libUseAccount(env, ctx, { id, main, extra = [], tv, by = '' } = {}) {
+  const bad = msg => Object.assign(new Error(msg), { status: 400 });
+  const accs = (await r2GetJson(env, LIB_ACCOUNTS_R2)) || { active: 'env', list: [] };
+  const a = id && id !== 'env' ? (accs.list || []).find(x => x.id === id) : null;
+  if (id !== 'env' && !a) throw Object.assign(new Error('没有这个号'), { status: 404 });
+  const roots = (await r2GetJson(env, LIB_ROOTS_R2)) || {};
+  const cur = libFoldersOf(roots, id);
+  const m = normRoot(main ?? cur.main ?? (id === 'env' ? env.ROOT_FOLDER : ''));
+  const t = normRoot(tv ?? cur.tv ?? (id === 'env' ? (env.TV_FOLDER || '/ram2') : ''));
+  const ex = (Array.isArray(extra) ? extra : cur.extra).map(normRoot).filter(Boolean);
+  if (!m) throw bad('要填电影的主文件夹（比如 /ram-pack1）');
+  const all = [[m, '电影主文件夹'], ...(t ? [[t, '剧集文件夹']] : []), ...ex.map(x => [x, '额外的电影文件夹'])];
+  for (let i = 0; i < all.length; i++) for (let j = i + 1; j < all.length; j++) {
+    if (pathUnder(all[i][0], all[j][0]) || pathUnder(all[j][0], all[i][0])) throw bad(`「${all[i][0]}」和「${all[j][0]}」有重叠：一个在另一个里面`);
+  }
+  const token = a ? await libTokenFor(env, { appKey: a.appKey, ...(await libDecrypt(env, a.enc)) })
+    : await libTokenFor(env, { appKey: env.DROPBOX_APP_KEY, appSecret: env.DROPBOX_APP_SECRET, refreshToken: env.DROPBOX_REFRESH_TOKEN });
+  const fixed = {};
+  let warn = '';
+  for (const [p, what] of all) {
+    const meta = await dbxWith(token, 'files/get_metadata', { path: p });
+    // 剧集文件夹不在：照换（剧集表先是空的），回一句提醒；电影的文件夹不在就不换
+    if (!meta && p === t && what === '剧集文件夹') { warn = `这个号里没有剧集文件夹「${p}」：先照换，剧集表会是空的，建好或者改对以后再换一次`; fixed[p] = p; continue; }
+    if (!meta) throw bad(`这个号里没有${what}「${p}」`);
+    if (meta['.tag'] !== 'folder') throw bad(`「${p}」不是文件夹`);
+    fixed[p] = meta.path_display || p;
+  }
+  const folders = { main: fixed[m], extra: ex.map(x => fixed[x]), tv: t ? fixed[t] : null };
+  await r2PutJson(env, LIB_ROOTS_R2, { ...roots, byAccount: { ...(roots.byAccount || {}), ...(roots.extra && !(roots.byAccount || {}).env ? { env: { extra: roots.extra } } : {}), [id]: folders }, at: Date.now(), by: String(by || '').slice(0, 80) });
+  await r2PutJson(env, LIB_ACCOUNTS_R2, { ...accs, active: id });
+  await libCfgLoad(env, true);
+  // 记下 Worker 变量那个号是谁（列表里好认）
+  if (id === 'env') { try { const who = libWhoOf(await dbxWith(token, 'users/get_current_account', null)); await r2PutJson(env, LIB_ACCOUNTS_R2, { ...accs, active: id, env: { name: who.name, email: who.email } }); } catch {} }
+  if (!(await libLock(env, true))) ctx?.waitUntil?.(Promise.all([
+    singleFlight('warm', () => warmCaches(env, { full: true })).catch(() => {}),
+    singleFlight('tv-scan', () => tvRefresh(env, ctx, { fresh: true, metaMs: 0 })).catch(() => {}),
+  ]));
+  return { ...(await libAccountsState(env)), folders, ...(warn ? { warn } : {}) };
+}
+
+/** 删一个号（正在用的删不了：先换回别的号） */
+async function libRemoveAccount(env, { id } = {}) {
+  const accs = (await r2GetJson(env, LIB_ACCOUNTS_R2)) || { active: 'env', list: [] };
+  if (!id || id === 'env') throw Object.assign(new Error('Worker 变量里那个号删不了'), { status: 400 });
+  if (accs.active === id) throw Object.assign(new Error('片库正在用这个号：先换到别的号再删'), { status: 400 });
+  await r2PutJson(env, LIB_ACCOUNTS_R2, { ...accs, list: (accs.list || []).filter(x => x.id !== id) });
+  const roots = (await r2GetJson(env, LIB_ROOTS_R2)) || {};
+  if (roots.byAccount && roots.byAccount[id]) { const b = { ...roots.byAccount }; delete b[id]; await r2PutJson(env, LIB_ROOTS_R2, { ...roots, byAccount: b }); }
+  return libAccountsState(env);
+}
+
+/** 快照是照哪几个文件夹列的（v25.18 以前的快照只有 root） */
+const snapRoots = snap => (Array.isArray(snap?.roots) && snap.roots.length ? snap.roots : [snap?.root ?? '']);
+const sameRoots = (a, b) => a.length === b.length && a.every((x, i) => String(x).toLowerCase() === String(b[i]).toLowerCase());
+
+/** 快照里每个文件夹的增量游标；有哪个（列得到的）文件夹没有游标就回 null（全量重列） */
+function snapCursors(snap, roots) {
+  const c = snap?._cursors || (snap?._cursor && roots.length === 1 ? { [roots[0].toLowerCase()]: snap._cursor } : null);
+  if (!c) return null;
+  const missing = new Set((snap.missing || []).map(x => String(x).toLowerCase()));
+  return roots.every(r => c[r.toLowerCase()] || missing.has(r.toLowerCase())) ? c : null;
+}
+
+/** p 属于哪个电影文件夹（最长的那个；都不是就算主文件夹） */
+function rootOfPath(p, roots) {
+  let best = roots[0] || '';
+  for (const r of roots) if (r && pathUnder(p, r) && r.length > best.length) best = r;
+  return best;
+}
+
+/** Dropbox 里这个路径是什么（get_metadata）；没有回 null */
+async function dbxMetaOf(env, path) {
+  const res = await dbxPost('https://api.dropboxapi.com/2/files/get_metadata', { path }, env, { retries: 1, timeout: 12_000 });
+  if (res.status === 409) { const t = await res.text().catch(() => ''); if (/not_found/.test(t)) return null; throw new Error(`get_metadata: 409 ${t.slice(0, 80)}`); }
+  if (!res.ok) { try { res.body && await res.body.cancel(); } catch {} throw new Error(`get_metadata failed: ${res.status}`); }
+  return res.json();
+}
+
+/** Dropbox 里叫这个名字的文件夹（search_v2，只看名字）：加文件夹时路径写错了，告诉后台同名的在哪儿 */
+async function dbxFindFolders(env, name) {
+  const want = String(name || '').trim().toLowerCase();
+  if (!want) return [];
+  const res = await dbxPost('https://api.dropboxapi.com/2/files/search_v2',
+    { query: want, options: { max_results: 50, file_status: 'active', filename_only: true } }, env, { retries: 1, timeout: 12_000 });
+  if (!res.ok) { try { res.body && await res.body.cancel(); } catch {} return []; }
+  const d = await res.json().catch(() => ({}));
+  return (d.matches || []).map(m => m && m.metadata && m.metadata.metadata)
+    .filter(x => x && x['.tag'] === 'folder' && String(x.name || '').toLowerCase() === want).map(x => x.path_display).slice(0, 10);
+}
+
+/** Dropbox 账号是什么样的（users/get_current_account）：团队空间的账号，团队根目录和自己的成员文件夹不是同一个命名空间 */
+async function dbxAccount(env) {
+  const token = await getAccessToken(env);
+  const res = await fetchRetry('https://api.dropboxapi.com/2/users/get_current_account', {
+    method: 'POST', headers: { Authorization: `Bearer ${token}` },
+  }, { retries: 1, timeout: 12_000 });
+  if (!res.ok) { const t = await res.text().catch(() => ''); throw new Error(`get_current_account ${res.status} ${t.slice(0, 120)}`); }
+  const a = await res.json();
+  const ri = a.root_info || {};
+  return { type: a.account_type?.['.tag'] || '', team: a.team ? a.team.name || true : null, rootTag: ri['.tag'] || '',
+    rootNs: ri.root_namespace_id || '', homeNs: ri.home_namespace_id || '', homePath: ri.home_path || '', teamSpace: !!(ri.root_namespace_id && ri.home_namespace_id && ri.root_namespace_id !== ri.home_namespace_id) };
+}
+
+/** 某个文件夹下面一层的文件夹（后台加文件夹时挑；默认看 Dropbox 最上面一层）。root = 从团队空间的根目录看（只看，诊断用） */
+async function libDirs(env, path, { root = false } = {}) {
+  const p = normRoot(path);
+  const out = [];
+  if (root) {
+    const acc = await dbxAccount(env);
+    if (!acc.rootNs) return { path: p || '/', root: true, account: acc, dirs: [] };
+    const token = await getAccessToken(env);
+    const call = async (ep, body) => {
+      const res = await fetchRetry(`https://api.dropboxapi.com/2/files/${ep}`, {
+        method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'Dropbox-API-Path-Root': JSON.stringify({ '.tag': 'root', root: acc.rootNs }) },
+        body: JSON.stringify(body),
+      }, { retries: 1, timeout: 15_000 });
+      if (!res.ok) { const t = await res.text().catch(() => ''); throw new Error(`${ep} ${res.status} ${t.slice(0, 120)}`); }
+      return res.json();
+    };
+    let r = await call('list_folder', { path: p, recursive: false, limit: 2000 });
+    out.push(...r.entries);
+    for (let i = 0; r.has_more && i < 5; i++) { r = await call('list_folder/continue', { cursor: r.cursor }); out.push(...r.entries); }
+    return { path: p || '/', root: true, account: acc, dirs: out.filter(e => e['.tag'] === 'folder').map(e => ({ name: e.name, path: e.path_display })).sort((a, b) => a.name.localeCompare(b.name)).slice(0, 300) };
+  }
+  let r = await dbxListFolder(p, env);
+  out.push(...r.entries);
+  for (let i = 0; r.has_more && i < 5; i++) { r = await dbxListFolder(null, env, r.cursor); out.push(...r.entries); }
+  return { path: p || '/', dirs: out.filter(e => e['.tag'] === 'folder').map(e => ({ name: e.name, path: e.path_display })).sort((a, b) => a.name.localeCompare(b.name)).slice(0, 300) };
+}
+
+/** 后台看的：现在这个号的主文件夹、额外的、剧集和 /auto（不能和它们重叠）、每个文件夹现在多少部、哪些列不到 */
+async function libRootsState(env) {
+  const [cfgR, snap] = await Promise.all([r2GetJson(env, LIB_ROOTS_R2), r2Get(env, { allowExpired: true })]);
+  const cfg = await libCfgLoad(env, true);
+  const roots = await libRoots(env);
+  const listed = snapRoots(snap);
+  const counts = Object.fromEntries(roots.map(r => [r, 0]));
+  for (const v of snap?.videos || []) { const r = rootOfPath(v.path, roots); if (r in counts) counts[r]++; }
+  return {
+    acct: cfg.acct, label: cfg.label || '', main: libMainRoot(env), extra: roots.slice(1), tv: tvRoot(env), auto: autoRoot(env),
+    at: cfgR?.at || null, by: cfgR?.by || '', counts,
+    // listed：现在这份片库是照哪几个文件夹列的（刚加的要等下一次整库重列；锁着的时候等解锁）；snapAcct：照哪个号列的
+    listed, snapAcct: snap?.acct || 'env', missing: snap?.missing || [], max: LIB_ROOTS_MAX,
+  };
+}
+
+/** 后台改现在这个号的额外电影文件夹（整份换）：规整、去重、查重叠；新加的先看 Dropbox 里有没有、是不是文件夹（存 Dropbox 里的大小写）。
+ *  没锁着就马上整库重列（几十秒后 App 里就有）；锁着的话片库照锁定那一刻的样子，解锁时一起对 */
+async function libSetRoots(env, ctx, { extra, by = '' } = {}) {
+  const bad = msg => Object.assign(new Error(msg), { status: 400 });
+  const cfg = await libCfgLoad(env, true);
+  const main = libMainRoot(env);
+  if (!main) throw bad('电影的主文件夹是整个 Dropbox，不用再加别的');
+  if (!Array.isArray(extra)) throw bad('extra 要是文件夹路径的列表');
+  const fixed = [[main, '电影主文件夹'], [tvRoot(env), '剧集文件夹'], [autoRoot(env), '新片暂存文件夹']].filter(([x]) => x);
+  const list = [];
+  for (const raw of extra) {
+    const r = normRoot(raw);
+    if (!r) throw bad(`「${String(raw).slice(0, 80)}」不是文件夹路径（要像 /ram-pack1 这样）`);
+    if (r.length > 200) throw bad('文件夹路径太长');
+    if (list.some(x => x.toLowerCase() === r.toLowerCase())) continue;
+    const hit = fixed.find(([x]) => pathUnder(r, x) || pathUnder(x, r));
+    if (hit) throw bad(`「${r}」和${hit[1]}（${hit[0]}）有重叠：一个在另一个里面`);
+    const o = list.find(x => pathUnder(r, x) || pathUnder(x, r));
+    if (o) throw bad(`「${r}」和「${o}」有重叠：一个在另一个里面`);
+    list.push(r);
+  }
+  if (list.length > LIB_ROOTS_MAX) throw bad(`最多 ${LIB_ROOTS_MAX} 个额外的文件夹`);
+  const cur = cfg.extra || [];
+  for (let i = 0; i < list.length; i++) {
+    if (cur.some(x => x.toLowerCase() === list[i].toLowerCase())) continue;
+    const m = await dbxMetaOf(env, list[i]);
+    if (!m) {
+      const same = await dbxFindFolders(env, list[i].split('/').pop()).catch(() => []);
+      throw bad(`现在这个 Dropbox 号里没有「${list[i]}」这个文件夹${same.length ? `。同名的文件夹在：${same.join('、')}` : '，也搜不到同名的。在别的号里的话，先在「Dropbox 账号」里加上那个号、换过去'}`);
+    }
+    if (m['.tag'] !== 'folder') throw bad(`「${list[i]}」不是文件夹`);
+    list[i] = m.path_display || list[i];
+  }
+  const roots = (await r2GetJson(env, LIB_ROOTS_R2)) || {};
+  const acct = cfg.acct;
+  const prev = libFoldersOf(roots, acct);
+  const byAccount = { ...(roots.byAccount || {}), [acct]: { main: prev.main, tv: prev.tv, extra: list } };
+  await r2PutJson(env, LIB_ROOTS_R2, { byAccount, at: Date.now(), by: String(by || '').slice(0, 80) });
+  await libCfgLoad(env, true);
+  if (!(await libLock(env, true))) ctx?.waitUntil?.(singleFlight('warm', () => warmCaches(env, { full: true })).catch(() => {}));
+  return libRootsState(env);
+}
+
 /** v25.4：/auto 下面剧集那一层的名字（AUTO_TV_SUB，默认 ram2；没设、设成空串也是 ram2，和传输 Worker 的 AUTO_TV_DIR 一样）。
     off / 0 / false / none → ''：不分层，/auto 照 v25.3 的样子认。只认一级名字：带斜杠的、. / .. 不认，用默认的 ram2 */
 function autoTvSub(env) {
@@ -4626,9 +5029,9 @@ async function libLock(env, fresh = false) {
 
 /** 片库本体（电影目录 + 剧集目录）里每个视频文件：[路径, id, content_hash, size] */
 async function libListIds(env) {
-  const roots = [env.ROOT_FOLDER || ''];
+  const roots = await libRoots(env);               // v25.19：额外的电影文件夹也算
   const tr = tvRoot(env);
-  if (tr && !pathUnder(tr, roots[0])) roots.push(tr);
+  if (tr && !roots.some(r => pathUnder(tr, r))) roots.push(tr);
   const files = [];
   for (const r of roots) {
     const ents = await dbxListTree(r, env, { retries: 2, timeout: 25_000 });
@@ -4637,14 +5040,39 @@ async function libListIds(env) {
   return files;
 }
 
-/** 锁定那一刻 vs 现在：同一个 id 换了路径（挪走、改名，大小写也算）→ [{ from, to, h, id }] */
+/** 锁定那一刻 vs 现在：同一个 id 换了路径（挪走、改名，大小写也算）→ [{ from, to, h, id }]。
+ *  v25.19：按 id 找不到的（挪进别的空间、复制以后删掉的，Dropbox 会给新 id）再认一遍：
+ *  先按内容指纹（content_hash），再按同名同大小；两边都只有一个才算，认不准的宁可不认 */
 function libDiffMoves(before, after) {
   const now = new Map();
   for (const [p, id, h] of after) now.set(id, [p, h]);
   const out = [];
-  for (const [p, id, h] of before) {
+  const lost = [];
+  for (const f of before) {
+    const [p, id, h] = f;
     const n = now.get(id);
-    if (n && n[0] !== p) out.push({ from: p, to: n[0], h: n[1] || h, id });
+    if (n) { if (n[0] !== p) out.push({ from: p, to: n[0], h: n[1] || h, id }); }
+    else lost.push(f);
+  }
+  if (!lost.length) return out;
+  const had = new Set(before.map(f => f[1]));
+  const fresh = after.filter(f => !had.has(f[1]));          // 现在才有的 id
+  const used = new Set();
+  const byKey = (list, key) => {
+    const m = new Map();
+    for (const f of list) { const k = key(f); if (k) m.set(k, (m.get(k) || []).concat([f])); }
+    return m;
+  };
+  for (const key of [f => (f[2] ? 'h|' + f[2] : ''), f => (Number(f[3]) > 0 ? 'n|' + String(f[0]).split('/').pop().toLowerCase() + '|' + f[3] : '')]) {
+    const was = byKey(lost.filter(f => !used.has('b' + f[1])), key);
+    const got = byKey(fresh.filter(f => !used.has('a' + f[1])), key);
+    for (const [k, fs] of was) {
+      const g = got.get(k);
+      if (fs.length !== 1 || !g || g.length !== 1) continue;
+      const [b, a] = [fs[0], g[0]];
+      used.add('b' + b[1]); used.add('a' + a[1]);
+      if (a[0] !== b[0]) out.push({ from: b[0], to: a[0], h: a[2] || b[2], id: a[1] });
+    }
   }
   return out;
 }
@@ -4757,7 +5185,7 @@ async function libState(env) {
   return {
     version: STREAM_VER, now: Date.now(), lock: st || { on: false },
     lib: { videos: snap?.videos?.length || 0, folders: snap?.folders?.length || 0, auto: snap?.auto ? snap.auto.videos.length : null,
-      at: snap?._ts || null, gen: snap?._gen || null, root: env.ROOT_FOLDER || '', tvRoot: tvRoot(env),
+      at: snap?._ts || null, gen: snap?._gen || null, root: libMainRoot(env), roots: snapRoots(snap), missing: snap?.missing || [], tvRoot: tvRoot(env),
       series: tv?.series ? tv.series.length : null, tvAt: tv?.at || null },
     moves: { total: mv?.list?.length || 0, at: mv?.at || null, recent: (mv?.list || []).slice(-50).reverse() },
     migrate: mig ? { left: (mig.todo || []).length, done: mig.done || 0, copied: mig.copied || 0, at: mig.at || null } : null,
@@ -4786,22 +5214,37 @@ async function libLockOn(env, ctx, { by = '', note = '' } = {}) {
   return libState(env);
 }
 
-/** 解锁：先按 id 认挪动，再整库重新对一遍；挪过的片子上新时间用原来的、记进挪动表、在线字幕记录跟过去 */
-async function libLockOff(env, ctx, { by = '' } = {}) {
+/** v25.19：解锁前看一眼 —— 电影或剧集的文件比锁定时少了一大半（文件夹被挪走、改了名、挪进别的 Dropbox 账号），
+ *  这时解锁，App 里这些片子会一下子没了。回要提醒的几句（空 = 没事） */
+async function libShrink(env, before, after) {
+  const roots = await libRoots(env), tv = tvRoot(env);
+  const kind = p => (tv && pathUnder(p, tv) ? 'tv' : roots.some(r => pathUnder(p, r)) ? 'movie' : '');
+  const count = list => { const c = { movie: 0, tv: 0 }; for (const f of list) { const k = kind(f[0]); if (k) c[k]++; } return c; };
+  const b = count(before), a = count(after), out = [];
+  if (b.movie >= 20 && a.movie < b.movie * 0.5) out.push(`电影文件从 ${b.movie} 个变成 ${a.movie} 个`);
+  if (b.tv >= 20 && a.tv < b.tv * 0.5) out.push(`剧集文件从 ${b.tv} 个变成 ${a.tv} 个${a.tv === 0 ? `（Dropbox 里找不到 ${tv} 了）` : ''}`);
+  return out;
+}
+
+/** 解锁：先按 id 认挪动，再整库重新对一遍；挪过的片子上新时间用原来的、记进挪动表、在线字幕记录跟过去。
+ *  v25.19：先列现在的文件，少了一大半就先不解锁（回 409，force 才照解） */
+async function libLockOff(env, ctx, { by = '', force = false } = {}) {
   const cur = await r2GetJson(env, LOCK_R2);
   if (!cur || !cur.on) return { ...(await libState(env)), already: true };
   const t0 = Date.now();
   const frozen = await r2Get(env, { allowExpired: true });
   const before = await r2GetJson(env, LOCK_IDS_R2);
+  let after = null, moves = [], idErr = null;
+  try { after = await libListIds(env); } catch (e) { idErr = (e && e.message) || String(e); }
+  if (!force && after && before && Array.isArray(before.files)) {
+    const drop = await libShrink(env, before.files, after);
+    if (drop.length) throw Object.assign(new Error(`现在解锁，App 里会一下子少掉很多片子：${drop.join('；')}。片库先保持锁定。如果是故意的，再点一次「仍然解锁」`), { status: 409, code: 'shrink' });
+  }
   const last = { lockedAt: cur.at, unlockedAt: Date.now(), by: cur.by || '', unlockBy: String(by || '').slice(0, 80), note: cur.note || '',
     videosBefore: cur.videos, seriesBefore: cur.series };
   await r2PutJson(env, LOCK_R2, { on: false, at: Date.now(), last });
   _lockMem = false; _lockMemAt = Date.now();
-  let moves = [], idErr = null;
-  try {
-    const after = await libListIds(env);
-    if (before && Array.isArray(before.files)) moves = libDiffMoves(before.files, after);
-  } catch (e) { idErr = (e && e.message) || String(e); }
+  if (after && before && Array.isArray(before.files)) moves = libDiffMoves(before.files, after);
   const warm = await singleFlight('warm', () => warmCaches(env, { full: true })).catch(e => ({ error: e && e.message }));
   const tvRun = singleFlight('tv-scan', () => tvRefresh(env, ctx, { fresh: true, metaMs: 0 })).catch(() => null);
   const kept = await libKeepAdded(env, frozen, moves).catch(() => 0);
@@ -4832,9 +5275,29 @@ async function handleLibAdmin(url, request, env, ctx) {
       const mv = await r2GetJson(env, LOCK_MOVES_R2);
       return jsonResponse({ at: mv?.at || null, list: (mv?.list || []).slice().reverse() }, 200, noStore);
     }
+    // v25.19：电影的额外文件夹（GET 看，PUT 整份换：{ extra: ['/ram-pack1', …], by }）
+    if (sub === 'roots' && request.method === 'GET') return jsonResponse(await libRootsState(env), 200, noStore);
+    if (sub === 'dirs' && request.method === 'GET') {
+      const id = url.searchParams.get('acct');
+      return jsonResponse(id ? await libDirsOf(env, id, url.searchParams.get('path') || '') : await libDirs(env, url.searchParams.get('path') || '', { root: url.searchParams.get('root') === '1' }), 200, noStore);
+    }
+    // v25.20：片库用哪个 Dropbox 号（GET 看；POST 加号；POST accounts/use 换号；POST accounts/remove 删号）
+    if (sub === 'accounts' && request.method === 'GET') return jsonResponse(await libAccountsState(env), 200, noStore);
+    if (sub.startsWith('accounts') && request.method === 'POST') {
+      const b = (await request.json().catch(() => ({}))) || {};
+      if (sub === 'accounts') return jsonResponse(await libAddAccount(env, b), 200, noStore);
+      if (sub === 'accounts/use') return jsonResponse(await libUseAccount(env, ctx, b), 200, noStore);
+      if (sub === 'accounts/remove') return jsonResponse(await libRemoveAccount(env, b), 200, noStore);
+    }
+    if (sub === 'account' && request.method === 'GET') return jsonResponse(await dbxAccount(env), 200, noStore);
+    if (sub === 'find' && request.method === 'GET') return jsonResponse({ name: url.searchParams.get('name') || '', found: await dbxFindFolders(env, url.searchParams.get('name') || '') }, 200, noStore);
+    if (sub === 'roots' && (request.method === 'PUT' || request.method === 'POST')) {
+      const b = await request.json().catch(() => ({}));
+      return jsonResponse(await libSetRoots(env, ctx, b || {}), 200, noStore);
+    }
     return jsonResponse({ error: 'not found' }, 404, noStore);
   } catch (e) {
-    return jsonResponse({ error: (e && e.message) || String(e) }, (e && e.status) || 500, noStore);
+    return jsonResponse({ error: (e && e.message) || String(e), ...(e && e.code ? { code: e.code } : {}) }, (e && e.status) || 500, noStore);
   }
 }
 
@@ -5662,7 +6125,7 @@ async function handleHealth(env, request) {
     fetch('https://api.dropboxapi.com/2/files/list_folder', {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ path: env.ROOT_FOLDER || '', recursive: false, limit: 100 }),
+      body: JSON.stringify({ path: libMainRoot(env), recursive: false, limit: 100 }),
     }).then(r => r.ok ? r.json() : null),
 
     env.FILE_CACHE ? env.FILE_CACHE.head(R2_KEY) : null,
@@ -5685,7 +6148,7 @@ async function handleHealth(env, request) {
     const [snap, ptr] = await Promise.all([r2Get(env, { allowExpired: true }), ptrGet(env)]);
     if (snap) {
       const age = Math.max(0, Math.round((Date.now() - (snap._ts || 0)) / 1000));
-      c.snap = `${snap.videos?.length || 0} 部 · ${age}s 前 · ${snap._cursor ? '游标就绪' : '⚠️ 无游标(将全量)'}`;
+      c.snap = `${snap.videos?.length || 0} 部 · ${age}s 前 · ${snap._cursors || snap._cursor ? '游标就绪' : '⚠️ 无游标(将全量)'}${snapRoots(snap).length > 1 ? ` · ${snapRoots(snap).length} 个电影文件夹` : ''}${snap.missing?.length ? ` · ⚠️ 列不到 ${snap.missing.join('、')}` : ''}`;
       // 指针落后于快照 = 上一轮 warm 中途失败；下一次 cron 会自动纠正
       const sync = !snap._gen || ptr.g === snap._gen ? '' : ' ⚠️落后';
       c.gen = `g:${ptr.g} f:${ptr.f} h:${ptr.h}${sync}`;
@@ -5737,9 +6200,15 @@ ${(c.extras || []).map(([k, v]) => `<div class=r><span class=l>${escHtml(k)}</sp
 
 async function handleList(url, request, env, ctx) {
   const t = timer();
-  const root = env.ROOT_FOLDER || '';
+  const root = libMainRoot(env);
   const sub = url.searchParams.get('path') || '';
-  const folder = sub ? `${root}${sub}` : root;
+  // v25.19：额外的电影文件夹里的绝对路径（App 进 /ram-pack1 下面的文件夹时原样传过来）直接列；别的照旧接在 ROOT_FOLDER 后面
+  const roots = await libRoots(env);
+  const inExtra = sub.startsWith('/') && roots.slice(1).some(r => pathUnder(sub, r));
+  const folder = inExtra ? sub : sub ? `${root}${sub}` : root;
+  // 根目录那一页把额外的文件夹也列出来（网页版从这里进）
+  const extraDirs = !sub && roots.length > 1
+    ? roots.slice(1).map(r => ({ name: r.split('/').pop(), path: r, type: 'folder', size: 0, modified: null, added: null })) : [];
 
   // Worker 生成的响应不会因 Cache-Control 自动进 CF Edge Cache
   //（s-maxage 对 Worker 响应是空转的）—— 必须显式走 caches.default。
@@ -5749,7 +6218,7 @@ async function handleList(url, request, env, ctx) {
   const { g } = await ptrGet(env);
   const cache = caches.default;
   const cacheKey = new Request(
-    `https://cache.internal/list-v2?f=${encodeURIComponent(folder)}&g=${g}`
+    `https://cache.internal/list-v2?f=${encodeURIComponent(folder)}&g=${g}${extraDirs.length ? '&x=' + fnv1a(roots.join('|')) : ''}`
   );
   const inm = request.headers.get('If-None-Match');
 
@@ -5785,6 +6254,7 @@ async function handleList(url, request, env, ctx) {
         modified: e.client_modified || null,
         added: e.server_modified || e.client_modified || null,
       }))
+      .concat(extraDirs)
       .sort((a, b) =>
         a.type !== b.type
           ? (a.type === 'folder' ? -1 : 1)
@@ -5817,17 +6287,20 @@ async function handleList(url, request, env, ctx) {
 //  /api/all — 四层缓存：Edge → R2 → Coalesced Dropbox
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-async function fetchVideosFromDropbox(env, prevAuto) {
-  const root = env.ROOT_FOLDER || '';
-  const rootLen = root.length;
-  const token = await getAccessToken(env);
-
+/** 递归列一个电影文件夹，带上最后的游标（下次从这里接着取变化，见 dbxDelta）。
+ *  optional（v25.19 的额外文件夹）：Dropbox 里没有这个文件夹 → 回 null（当它是空的）；主文件夹列不到照旧报错 */
+async function dbxListRoot(env, token, root, { optional = false } = {}) {
   const all = [];
   let res = await fetchRetry('https://api.dropboxapi.com/2/files/list_folder', {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ path: root || '', recursive: true, limit: 2000 }),
   });
+  if (optional && res.status === 409) {
+    const t = await res.text().catch(() => '');
+    if (/not_found|not_folder/.test(t)) return null;
+    throw new Error(`list_folder ${root}: 409 ${t.slice(0, 80)}`);
+  }
   if (!res.ok) throw new Error(`list_folder failed: ${res.status}`);
   let page = await res.json();
   all.push(...page.entries);
@@ -5844,29 +6317,44 @@ async function fetchVideosFromDropbox(env, prevAuto) {
     page = await res.json();
     all.push(...page.entries);
   }
+  return { entries: all, cursor: page.cursor || null };
+}
 
-  const videos = all
-    .filter(e => e['.tag'] === 'file' && isVideoName(e.name))
-    .map(e => ({
-      name: e.name, path: e.path_display, type: 'file',
-      size: e.size || 0,
-      modified: e.client_modified || null,
-      // added = server_modified：文件「落进 Dropbox」的时刻。
-      // client_modified 是文件自称的时间，转存/下载来的片子常年停在很久以前
-      // —— 拿它排「最新」，新片可能永远上不了首屏。
-      added: e.server_modified || e.client_modified || null,
-    }));
-
-  const folders = all
-    .filter(e => e['.tag'] === 'folder')
-    .filter(e => e.path_display.slice(rootLen).split('/').filter(Boolean).length === 1)
-    .map(e => ({ name: e.name, path: e.path_display, type: 'folder' }));
+async function fetchVideosFromDropbox(env, prevAuto) {
+  const root = libMainRoot(env);
+  const rootLen = root.length;
+  const token = await getAccessToken(env);
+  // v25.19：ROOT_FOLDER 和后台加的额外文件夹，一个一个列，一个文件夹一个游标
+  const roots = await libRoots(env);
+  const vids = new Map(), folders = [], cursors = {}, missing = [];
+  for (const r of roots) {
+    const got = await dbxListRoot(env, token, r, { optional: r !== root });
+    if (!got) { missing.push(r); continue; }
+    cursors[r.toLowerCase()] = got.cursor;
+    for (const e of got.entries) {
+      if (e['.tag'] === 'file' && isVideoName(e.name)) {
+        const k = e.path_display.toLowerCase();
+        if (!vids.has(k)) vids.set(k, {
+          name: e.name, path: e.path_display, type: 'file',
+          size: e.size || 0,
+          modified: e.client_modified || null,
+          // added = server_modified：文件「落进 Dropbox」的时刻。
+          // client_modified 是文件自称的时间，转存/下载来的片子常年停在很久以前
+          // —— 拿它排「最新」，新片可能永远上不了首屏。
+          added: e.server_modified || e.client_modified || null,
+        });
+      } else if (e['.tag'] === 'folder' && e.path_display.slice(r.length).split('/').filter(Boolean).length === 1) {
+        // folders：每个电影文件夹下面一级
+        folders.push({ name: e.name, path: e.path_display, type: 'folder' });
+      }
+    }
+  }
 
   // v25.1：/auto 那一层（列不出来先用上一份）
   const auto = await autoSnapshot(env, prevAuto, { fresh: true });
 
-  // page.cursor：下次从这里接着取「变化的部分」（见 dbxDelta）
-  return { root, rootLen, videos, folders, auto, _cursor: page.cursor || null };
+  // _cursor：主文件夹的游标（v25.18 以前的快照只有这一个）；_cursors：每个文件夹的（键是小写路径）
+  return { root, rootLen, roots, acct: libAcct(), videos: [...vids.values()], folders, auto, _cursor: cursors[root.toLowerCase()] || null, _cursors: cursors, missing };
 }
 
 /** 单航班 + 内存 + R2 + Dropbox，真 SWR */
@@ -5937,7 +6425,7 @@ async function r2PutJson(env, key, data) {
 
 async function handleListAll(url, request, env, ctx) {
   const t = timer();
-  const root = env.ROOT_FOLDER || '';
+  const root = libMainRoot(env);
   // depth 参与 edge cache key，无界会被刷出海量缓存条目 → clamp 到 1..5；
   // NaN（depth=abc）归一到默认 3
   const rawDepth = parseInt(url.searchParams.get('depth') || '3', 10);
@@ -5976,13 +6464,15 @@ async function handleListAll(url, request, env, ctx) {
     `https://cache.internal/all-v2?r=${encodeURIComponent(root)}&d=${maxDepth}&g=${gKey}`
   );
 
+  // v25.19：每部片按它自己那个电影文件夹算深度（/ram-pack1 下面的从 /ram-pack1 数起）
+  const sroots = snapRoots(data);
   const videos = data.videos.filter(v =>
-    v.path.slice(data.rootLen).split('/').filter(Boolean).length <= maxDepth
+    v.path.slice(sroots.length > 1 ? rootOfPath(v.path, sroots).length : data.rootLen).split('/').filter(Boolean).length <= maxDepth
   );
   // v25.1：/auto 里已经认成电影的（传完、还没挪进片库）一起给
   const extra = data.auto?.videos || [];
 
-  const body = JSON.stringify({ root: data.root, videos: extra.length ? videos.concat(extra) : videos, folders: data.folders });
+  const body = JSON.stringify({ root: data.root, ...(sroots.length > 1 ? { roots: sroots } : {}), videos: extra.length ? videos.concat(extra) : videos, folders: data.folders });
   const etag = `W/"${fnv1a(body)}"`;
 
   const headers = {
@@ -7903,7 +8393,7 @@ const TV_FRESH_MS = 10 * 60e3;            // 目录表多久重扫一次
 const TV_META_RETRY_MS = 3 * 86400e3;     // TMDB 查不到的剧，三天后再试
 const TV_META_BUDGET = 16;                // 一次请求最多给几部剧查 TMDB（每部 2–8 个子请求）
 const TV_META_V = 2;                      // 2：匹配管线重写 —— 旧算法认的编号（可能认错）整批重认
-const tvRoot = env => ('/' + String(env.TV_FOLDER || '/ram2').replace(/^\/+|\/+$/g, '')).replace(/^\/$/, '');
+const tvRoot = env => ('/' + String((_libCfg && _libCfg.tv) || env.TV_FOLDER || '/ram2').replace(/^\/+|\/+$/g, '')).replace(/^\/$/, '');
 let tvMem = null;                         // { v, at, root, series, eps, meta }
 
 const ZH_NUM = { 零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
@@ -13383,7 +13873,7 @@ async function subDirList(folder, env, ctx) {
 /** 同目录字幕文件（与 /api/subs 同一套匹配规则） */
 async function hlsSidecarSubs(filePath, env, ctx) {
   const slash = filePath.lastIndexOf('/');
-  const folder = slash > 0 ? filePath.slice(0, slash) : (env.ROOT_FOLDER || '');
+  const folder = slash > 0 ? filePath.slice(0, slash) : (libMainRoot(env));
   const fileName = filePath.slice(slash + 1);
   const dot = fileName.lastIndexOf('.');
   const stem = (dot > 0 ? fileName.slice(0, dot) : fileName).toLowerCase();
@@ -15486,7 +15976,7 @@ function hlsAudioNote(d){
 }
 
 function browserPage(env) {
-  const rootJs = JSON.stringify(String(env.ROOT_FOLDER || '')).replace(/</g, '\u003c');
+  const rootJs = JSON.stringify(String(libMainRoot(env))).replace(/</g, '\u003c');
   const selfHosts = edgeHosts(env, '');
   const J = v => JSON.stringify(v).replace(/</g, '\u003c');
   return `<!DOCTYPE html><html lang=zh-CN><head><meta charset=utf-8>
