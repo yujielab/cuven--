@@ -58,19 +58,21 @@ enum WatchLobby {
     }
 
     /// invite：邀请链接里的房间（先看是什么房间再加入）；entry：收到的邀请（账户页「一起看邀请」）；
-    /// joining：正在加入的那个邀请（弹出来的邀请点了「加入」）：加入页从「正在加入」开始，加入成功时放波纹
-    static func present(invite: String? = nil, entry: Bool = false, joining: WatchJoinTicket? = nil, attempt: Int = 0) {
+    /// joining：正在加入的那个邀请：加入页从「正在加入」开始，加入成功时放波纹；
+    /// review：收到的邀请（offer）：加入页先照邀请里的显示（谁、哪部片），同时查房间补上「已加入」「状态」
+    static func present(invite: String? = nil, entry: Bool = false, joining: WatchJoinTicket? = nil,
+                        review: WatchJoinTicket? = nil, attempt: Int = 0) {
         if let c = controller, c.presentingViewController != nil, !c.isBeingDismissed { return }
         // 冷启动从邀请链接进来：窗口还没好，等一下再弹
         guard let top = UIApplication.topViewController(), top.viewIfLoaded?.window != nil, !top.isBeingDismissed else {
             guard attempt < 15 else { return }
             Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(400))
-                present(invite: invite, entry: entry, joining: joining, attempt: attempt + 1)
+                present(invite: invite, entry: entry, joining: joining, review: review, attempt: attempt + 1)
             }
             return
         }
-        let host = UIHostingController(rootView: WatchLobbyView(inviteCode: invite, entry: entry, joining: joining))
+        let host = UIHostingController(rootView: WatchLobbyView(inviteCode: invite, entry: entry, joining: joining, review: review))
         // iPhone 是从下面升起的 sheet；iPad 是居中的卡片；横放（高度紧）时铺满，和以前一样
         host.modalPresentationStyle = .formSheet
         // 参考是白色的卡片（App 别处是深色的）
@@ -91,6 +93,17 @@ enum WatchLobby {
         top.present(host, animated: true)
     }
 
+    /// 收到的邀请：从下面升起加入页（用户 2026-12-20「移除顶部弹窗 仅sheet」，以前从顶上弹一张卡）。
+    /// 一起看的 sheet 已经开着、或者就在这个房间里：不升起，返回 false（这条留在「一起看邀请」里）
+    @discardableResult
+    static func offer(_ t: WatchJoinTicket, model: AppModel) -> Bool {
+        let party = WatchParty.shared
+        guard !isUp, !(party.inRoom && party.code == t.code) else { return false }
+        party.prepareOffer(model: model)
+        present(invite: t.code, review: t)
+        return true
+    }
+
     static func dismiss(then: (() -> Void)? = nil) {
         guard let c = controller, let presenter = c.presentingViewController else {
             controller = nil
@@ -107,6 +120,8 @@ enum WatchLobby {
         presenter.dismiss(animated: true) {
             if controller === c { controller = nil }
             then?()
+            // sheet 开着时到的邀请：收好以后再升起
+            WatchInboxStore.shared.sheetClosed()
         }
     }
 
@@ -128,6 +143,11 @@ private final class LobbySheetDelegate: NSObject, UIAdaptivePresentationControll
     static let shared = LobbySheetDelegate()
     func presentationControllerDidAttemptToDismiss(_ presentationController: UIPresentationController) {
         NotificationCenter.default.post(name: WatchLobby.askLeave, object: nil)
+    }
+
+    /// 往下滑收掉了（不在房间里时）：sheet 开着时到的邀请这时再升起
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        WatchInboxStore.shared.sheetClosed()
     }
 }
 
@@ -163,6 +183,9 @@ struct WatchLobbyView: View {
     @State private var bottomInset: CGFloat = 0
     @State private var mainPressed = false
     @State private var closePressed = false
+    /// 「这次来不了」（只在收到的邀请上）的位置和按下
+    @State private var declineFrame = CGRect.zero
+    @State private var declinePressed = false
     /// 波纹放完了（边上的颜色、小点都没了）：看不见的那一面上的转圈停掉，不白白每帧重画
     @State private var waveSettled = false
     /// sheet 升好了（出现 0.5 秒以后）：房间在 sheet 往上升的时候就连上了的话，波纹等它升好再放，不在半路放掉一截
@@ -172,13 +195,14 @@ struct WatchLobbyView: View {
 
     private var party: WatchParty { WatchParty.shared }
 
-    init(inviteCode: String?, entry: Bool, joining: WatchJoinTicket? = nil) {
+    init(inviteCode: String?, entry: Bool, joining: WatchJoinTicket? = nil, review: WatchJoinTicket? = nil) {
         self.inviteCode = inviteCode
         self.entry = entry
-        _ticket = State(initialValue: joining)
+        _ticket = State(initialValue: joining ?? review)
         _step = State(initialValue: joining == nil ? .review : .joining)
-        // 邀请链接打开的：一开始就是「正在查找房间…」（以前先闪一下「邀请 / 没有邀请」）
-        _loadingInfo = State(initialValue: inviteCode != nil)
+        // 邀请链接打开的：一开始就是「正在查找房间…」（以前先闪一下「邀请 / 没有邀请」）；
+        // 收到的邀请（review）一开始就照邀请里的显示，不转圈
+        _loadingInfo = State(initialValue: inviteCode != nil && review == nil)
         _linkCode = State(initialValue: inviteCode)
     }
 
@@ -471,7 +495,8 @@ struct WatchLobbyView: View {
     }
 
     private func load(_ c: String) async {
-        loadingInfo = true
+        let had = ticket != nil
+        loadingInfo = !had
         infoError = nil
         let r = await party.info(code: c)
         loadingInfo = false
@@ -480,8 +505,19 @@ struct WatchLobbyView: View {
             if ticket == nil {
                 ticket = WatchJoinTicket(info: i)
                 step = .review
+            } else if var t = ticket, t.code == i.code, step == .review {
+                // 收到的邀请先照邀请里的显示：查到房间以后补上「已加入」「状态」两行
+                t.members = i.members
+                t.started = i.started
+                withAnimation(.smooth(duration: 0.3)) { ticket = t }
             }
-        case .failure(let e): infoError = e.errorDescription
+        case .failure(let e):
+            infoError = e.errorDescription
+            // 收到的邀请先显示着、房间却已经没有了（结束、过期）：换成出错页，这条邀请拿掉。连不上就先照邀请里的显示
+            if had, step == .review, [.ended, .expired, .notFound].contains(e) {
+                WatchInboxStore.shared.drop(code: c)
+                withAnimation(.smooth(duration: 0.3)) { ticket = nil }
+            }
         }
     }
 
@@ -542,7 +578,12 @@ struct WatchLobbyView: View {
             joinDetails(t, done: done, row: m.row)
             joinButton(done: done, height: m.button)
                 .padding(.top, m.gap)
-                .padding(.bottom, bottomInset + m.bottom)
+                .padding(.bottom, t.fromInbox ? 0 : bottomInset + m.bottom)
+            if t.fromInbox {
+                joinDecline(done: done, height: m.secondary)
+                    .padding(.top, 4)
+                    .padding(.bottom, bottomInset + max(0, m.bottom - 6))
+            }
         }
         .padding(.horizontal, 20)
         .frame(maxWidth: 560)
@@ -639,6 +680,23 @@ struct WatchLobbyView: View {
         .accessibilityHidden(true)
     }
 
+    /// 大按钮下面的「这次来不了」（只在收到的邀请上）：回绝，房间里会看到「某某 这次来不了」（以前在顶上那张卡的「×」上）。
+    /// 两面都留着这一行的位置（加入以后那一面上是空的），排版一样，波纹扩开时不跳；点了「加入」就淡掉。只是画出来的，手势在上面的透明按钮
+    private func joinDecline(done: Bool, height: CGFloat) -> some View {
+        Text("这次来不了")
+            .font(.system(size: 16, weight: .medium))
+            .foregroundStyle(Color.black.opacity(0.5))
+            .frame(maxWidth: .infinity)
+            .frame(height: height)
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.joinSpace)) } action: { r in
+                if !done { declineFrame = r }
+            }
+            .opacity(!done && step == .review ? (declinePressed ? 0.45 : 1) : 0)
+            .animation(.smooth(duration: 0.25), value: step == .review)
+            .animation(DSMotion.press, value: declinePressed)
+            .accessibilityHidden(true)
+    }
+
     /// 右上角的灰色圆叉（参照里那颗）。只是画出来的，手势在上面的透明按钮
     private func joinClose(done: Bool) -> some View {
         Image(systemName: "xmark")
@@ -681,7 +739,26 @@ struct WatchLobbyView: View {
                 .accessibilityLabel(step == .joined ? doneTitle : (step == .joining ? "正在加入" : "加入"))
                 .accessibilityHint(step == .review ? (t.started == true ? "加入后跳到大家正在看的位置。" : "加入后在等候室里一起开始。") : "")
             }
+            if t.fromInbox, step == .review, declineFrame.width > 0 {
+                Button { declineTapped(t) } label: {
+                    Color.clear.contentShape(Rectangle())
+                }
+                .buttonStyle(JoinPressReport(pressed: $declinePressed))
+                .frame(width: declineFrame.width, height: max(declineFrame.height, 44))
+                .position(x: declineFrame.midX, y: declineFrame.midY)
+                .accessibilityLabel("这次来不了")
+                .accessibilityHint("告诉\(t.host)你这次不加入。")
+            }
         }
+    }
+
+    /// 「这次来不了」：回绝这个邀请（所有设备上都收起；房间里会看到「某某 这次来不了」），收下 sheet
+    private func declineTapped(_ t: WatchJoinTicket) {
+        if let inv = WatchInboxStore.shared.invites.first(where: { $0.code == t.code }) {
+            WatchInboxStore.shared.decline(inv)
+        }
+        Haptics.light()
+        WatchLobby.dismiss()
     }
 
     private func joinMainTapped(_ t: WatchJoinTicket) {
@@ -702,6 +779,8 @@ struct WatchLobbyView: View {
 
     private func startJoin(_ t: WatchJoinTicket) {
         guard let model = party.model else { return }
+        // 自己正在看的片子先停下（不然加入页、等候室底下还在出声）：以前只有顶上那张卡点「加入」时停
+        PlayerCoordinator.shared.pauseForMaintenance()
         step = .joining
         party.join(code: t.code, model: model)
         if party.phase == .idle { step = .review }
@@ -1360,6 +1439,8 @@ struct WatchJoinTicket {
     var members: [String]? = nil
     /// 是不是已经开始播放；收到的邀请里没有
     var started: Bool? = nil
+    /// 收到的邀请（收件箱里的）：加入页上多一行「这次来不了」
+    var fromInbox = false
 
     init(info: WatchParty.RoomInfo) {
         code = info.code
@@ -1376,6 +1457,7 @@ struct WatchJoinTicket {
         subtitle = invite.subtitle
         host = invite.fromName
         hostAvatar = invite.fromAvatar
+        fromInbox = true
     }
 }
 
@@ -1393,15 +1475,17 @@ fileprivate struct JoinMetrics {
     var row: CGFloat = 54
     var button: CGFloat = 56
     var bottom: CGFloat = 20
+    /// 大按钮下面「这次来不了」那一行（收到的邀请才有）；手势区域至少 44 点
+    var secondary: CGFloat = 44
     /// 很矮（横放）：片名一行、不要副标题
     var tight = false
 
     static func of(_ height: CGFloat) -> JoinMetrics {
         if height > 0 && height < 440 {
-            return JoinMetrics(top: 16, icon: 52, gap: 10, title: 24, row: 42, button: 48, bottom: 10, tight: true)
+            return JoinMetrics(top: 16, icon: 52, gap: 10, title: 24, row: 42, button: 48, bottom: 10, secondary: 34, tight: true)
         }
         if height > 0 && height < 580 {
-            return JoinMetrics(top: 28, icon: 62, gap: 14, title: 28, row: 46, button: 52, bottom: 14)
+            return JoinMetrics(top: 28, icon: 62, gap: 14, title: 28, row: 46, button: 52, bottom: 14, secondary: 40)
         }
         return JoinMetrics()
     }

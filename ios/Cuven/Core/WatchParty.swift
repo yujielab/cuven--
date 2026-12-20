@@ -192,9 +192,11 @@ final class WatchParty {
     /// 离开以后那一句（「某某结束了一起看」）：播放器还开着、不在画中画时才显示（以前播放器关了还留在竖屏的 App 上面）
     var noticeVisible: Bool { notice != nil && playerVisible && !pipActive }
 
-    /// 加入页正显示着（被邀请的人点了「加入」）：房间已经在放时先不进播放器，留在加入页把波纹放完，点「跟上大家」再进。
-    /// 用户反馈 2026-12-20「build 892 没有看到效果」：以前加入已经开始的房间是马上进播放器，加入页一闪就收下去，波纹没机会放。
-    /// 只按住「已经在放」这一种：开播 / 换集（大家在准备、要等每个人载入）照旧马上进，不让别人等。离开房间时清掉
+    /// 加入页正显示着（被邀请的人点了「加入」）：房间已经在放、或者正在准备开播（大家在载入）时先不进播放器，
+    /// 留在加入页把波纹放完，点「跟上大家」再进。离开房间时清掉。
+    /// 用户反馈 2026-12-20「build 892 没有看到效果」：以前加入已经开始的房间是马上进播放器，加入页一闪就收下去，波纹没机会放；
+    /// 又一次反馈（「点了加入 直接进播放器加载页面 没有看到 sheet」）：正赶上发起人点了「开始」、大家在载入，那时也是马上进。
+    /// 服务器只等点「开始」那一刻在房间里的人（loadWait 的名单），后来加入的人在加入页多停一会儿不会让别人等
     @ObservationIgnored var holdJoin = false
     /// 等候室已经开着时在邀请弹窗上点了「加入」（比如开着账户页「一起看邀请」等邀请）：开着的那张 sheet 换成加入页。
     /// WatchLobbyView 接过去就清掉
@@ -383,6 +385,12 @@ final class WatchParty {
             // 等候室已经开着（账户页「一起看邀请」、自己别的房间）：交给开着的那张换成加入页，它自己按住
             lobbyJoin = ticket
         }
+    }
+
+    /// 收到的邀请要升起加入页（WatchLobby.offer）：记下 model（点「加入」时要用），不在房间里时清掉上次的错误
+    func prepareOffer(model: AppModel) {
+        self.model = model
+        if !inRoom { lastError = nil }
     }
 
     /// 邀请链接：先打开等候室，看看是什么房间，再点「加入」
@@ -820,8 +828,8 @@ final class WatchParty {
             if phase == .joining { phase = .lobby }
             // 第一次进来：收件箱里的这一条这时才收起（以前点「加入」就收，加入没成的话就再也找不回来）
             if !again, let c = code { WatchInboxStore.shared.joined(code: c) }
-            // 房间已经在放 / 在准备开播：直接进播放器跟上大家（已经在放、加入页按住时先留在加入页放波纹，见 holdJoin）
-            if phase == .lobby, preparing || ((started || state.playing) && !holdJoin) { enterPlayer() }
+            // 房间已经在放 / 在准备开播：直接进播放器跟上大家（加入页按住时先留在加入页放波纹，见 holdJoin）
+            if phase == .lobby, !holdJoin, preparing || started || state.playing { enterPlayer() }
             if phase == .watching {
                 if again {
                     toast("已重新连接")
@@ -851,7 +859,7 @@ final class WatchParty {
             state = s
             if state.cause == "start" { started = true }
             announce(state, old: old)
-            if phase == .lobby, preparing || (state.playing && !holdJoin) { enterPlayer() }
+            if phase == .lobby, !holdJoin, preparing || state.playing { enterPlayer() }
             syncLoadingNotice()
             align()
             reportLoadedIfReady()
