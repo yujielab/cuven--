@@ -41,7 +41,7 @@ struct HomeView: View {
                             // 货架留在安全区里（卡往右滑出去时从侧边那一列底下过去）
                             .padding(.leading, insets.leading)
                             .padding(.trailing, insets.trailing)
-                            // 用户要求：往下滑时，横排越靠近屏幕中间，卡和卡的间距越大（最多默认的 1.2 倍，ShelfBreath）
+                            // 用户要求：往下滑时，横排越靠近屏幕顶部，卡和卡的间距越大（最多默认的 1.2 倍，ShelfBreath）
                             .environment(\.shelfBreath, true)
                     }
                     .padding(.bottom, m.shelfGap)
