@@ -11,6 +11,7 @@
 //   POST /v1/rooms/:code/invite   @ 邀请：{ to: 用户名或电子邮件 }。账户服务认人、发邀请邮件；记进房间的「已邀请」，推到对方的收件箱
 //   GET  /v1/inbox/ws             收件箱 WebSocket（App 在前台时连着）：别人发来的邀请马上弹出；没连着的下次连上时补发（2 小时内有效）
 //   GET  /w/:code                 分享出去的链接：落地页，点一下用 cuven://watch/:code 打开 App
+//   /v1/admin/test…               后台发起的一起看测试（控制台用，带 X-Watch-Admin；见下面「后台测试」）
 //
 // 用户定的规则：所有人都能控制播放；有人缓冲时大家一起停，最多等 10 秒；带文字聊天。
 // 邀请 2 小时内有效（房间里还有人在看时一直能加入）；最多 8 人。
@@ -196,18 +197,103 @@ async function invite(env, request, code) {
   const who = body && body.user;
   if (!who || !who.id) throw new HttpError(502, 'account_unavailable', '账户服务暂时不可用，请稍后再试');
   const invitee = { id: String(who.id), name: String(who.name || '').slice(0, 40) || '朋友', username: who.username || null };
-  await room.fetch('https://room/invited', { method: 'POST', body: JSON.stringify({ user: invitee, by: { id: user.id, name: user.name } }) });
+  const online = await deliverInvite(env, code, { id: user.id, name: user.name, ...(avatar ? { avatar } : {}) }, media, invitee);
+  return json({ ok: true, user: invitee, mailed: !!body.mailed, online: online > 0 });
+}
+
+/** 邀请送到对方：房间记进「已邀请」（等候室里显示等待加入），对方的收件箱推一张邀请卡（App 在前台马上弹出来）。
+ *  回对方有几台设备连着收件箱 */
+async function deliverInvite(env, code, from, media, invitee, extra = {}) {
+  await stub(env, code).fetch('https://room/invited', { method: 'POST', body: JSON.stringify({ user: invitee, by: { id: from.id, name: from.name } }) });
   const now = Date.now();
   const card = {
     id: crypto.randomUUID(), code,
-    from: { id: user.id, name: user.name, ...(avatar ? { avatar } : {}) },
+    from,
     media: { title: media.title, subtitle: media.subtitle, poster: media.poster, kind: media.kind },
     to: { id: invitee.id, name: invitee.name },
     at: now, expires: now + JOIN_WINDOW,
+    ...extra,
   };
   const push = await inbox(env, invitee.id).fetch('https://inbox/push', { method: 'POST', body: JSON.stringify(card) });
-  const online = push.ok ? (await push.json()).online : 0;
-  return json({ ok: true, user: invitee, mailed: !!body.mailed, online: online > 0 });
+  return push.ok ? (await push.json()).online : 0;
+}
+
+/** 建房：随机一个没在用的六位码（撞上正在用的就换一个，最多试 8 次） */
+async function createRoom(env, host, media, extra = {}) {
+  for (let i = 0; i < 8; i++) {
+    const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1_000_000).padStart(6, '0');
+    const res = await stub(env, code).fetch('https://room/create', { method: 'POST', body: JSON.stringify({ code, host, media, ...extra }) });
+    if (res.status === 409) continue;
+    if (!res.ok) throw new HttpError(502, 'create_failed', '一起看服务忙，请稍后再试');
+    return { code, room: await res.json() };
+  }
+  throw new HttpError(503, 'busy', '一起看服务忙，请稍后再试');
+}
+
+// MARK: 后台测试（用户要求 2026-12-20「允许后台发起一起看测试」）
+//
+// 控制台（账户服务后台的「一起看测试」）带着 X-Watch-Admin 调，值是两边各存一份的机密 WATCH_ADMIN_KEY。
+// 没设这个机密、或带的不对：这组接口当不存在（404）。
+// 测试房间的发起人是「Cuven 测试」（TEST_HOST：不是真账户，也不连 WebSocket）。后台的每一下操作，房间里的人收到的
+// 和真人按的一样：开始播放、播放 / 暂停 / 拖动、换集、缓冲（试「有人卡住大家一起等」）、发消息、结束。
+// 只认后台建的测试房间（room.test）：别人的一起看，这组接口看不到也动不了。
+//   POST /v1/admin/test                  建测试房间：{ media, to?: { id, name, username? }, playing?, pos? } → { code, url, room, invited }
+//                                        playing：建成「已经在放」（从 pos 秒开始），试中途加入；to：顺手邀请（推到收件箱，不发邮件）
+//   GET  /v1/admin/test/:code            现在的样子：人（缓冲、和时间线差多少毫秒、来回时间、最后一次心跳）、播放状态和位置、在等谁、已邀请、最近的聊天
+//   POST /v1/admin/test/:code/:action    start { pos? } · play { pos? } · pause { pos? } · seek { pos } · media { media } ·
+//                                        buffer · ready · chat { text } · invite { to } · end
+const TEST_HOST = { id: 'cuven-test', name: 'Cuven 测试' };
+const ADMIN_ACTIONS = new Set(['start', 'play', 'pause', 'seek', 'media', 'buffer', 'ready', 'chat', 'end']);
+
+/** 带的 X-Watch-Admin 对不对（比哈希、按位比，不因为前面几位对了就快一点） */
+async function adminOK(env, request) {
+  const key = String(env.WATCH_ADMIN_KEY || '');
+  const got = request.headers.get('X-Watch-Admin') || '';
+  if (key.length < 24 || !got) return false;
+  const enc = new TextEncoder();
+  const [a, b] = await Promise.all([crypto.subtle.digest('SHA-256', enc.encode(got)), crypto.subtle.digest('SHA-256', enc.encode(key))]);
+  if (typeof crypto.subtle.timingSafeEqual === 'function') return crypto.subtle.timingSafeEqual(a, b);
+  const x = new Uint8Array(a), y = new Uint8Array(b);
+  let d = 0;
+  for (let i = 0; i < x.length; i++) d |= x[i] ^ y[i];
+  return d === 0;
+}
+
+/** 后台给的被邀请人（账户服务认好的）：{ id, name, username? } */
+function cleanPerson(p) {
+  if (!p || typeof p !== 'object' || !p.id) return null;
+  return { id: String(p.id).slice(0, 64), name: String(p.name || '').trim().slice(0, 40) || '朋友', username: p.username ? String(p.username).slice(0, 40) : null };
+}
+
+async function adminTest(env, request, code, action) {
+  const missing = () => json({ error: 'not_found', message: '没有这个接口' }, 404);
+  if (!(await adminOK(env, request))) return missing();
+  const method = request.method;
+  if (!code) {
+    if (method !== 'POST') return missing();
+    const b = await request.json().catch(() => ({}));
+    const media = cleanMedia(b.media);
+    const to = cleanPerson(b.to);
+    const { code: c, room } = await createRoom(env, { ...TEST_HOST }, media, { test: true, playing: b.playing === true, pos: clampPos(b.pos) });
+    const online = to ? await deliverInvite(env, c, { ...TEST_HOST }, media, to, { test: true }) : 0;
+    return json({ code: c, url: `https://watch.cuven.us/w/${c}`, room, invited: to ? { user: to, online: online > 0 } : null });
+  }
+  const room = stub(env, code);
+  if (!action) return method === 'GET' ? await room.fetch('https://room/admin-info') : missing();
+  if (method !== 'POST') return missing();
+  const b = await request.json().catch(() => ({}));
+  if (action === 'invite') {
+    const to = cleanPerson(b.to);
+    if (!to) throw new HttpError(400, 'bad_to', '缺少要邀请的人');
+    const info = await room.fetch('https://room/admin-info');
+    if (!info.ok) return info;
+    const v = await info.json();
+    if (v.room.ended) throw new HttpError(410, 'ended', '这次一起看已经结束了');
+    const online = await deliverInvite(env, code, { ...TEST_HOST }, v.room.media, to, { test: true });
+    return json({ ok: true, user: to, online: online > 0 });
+  }
+  if (!ADMIN_ACTIONS.has(action)) return json({ error: 'not_found', message: '没有这个操作' }, 404);
+  return await room.fetch('https://room/admin', { method: 'POST', body: JSON.stringify({ ...b, action }) });
 }
 
 export default {
@@ -223,16 +309,12 @@ export default {
         const user = await whoami(env, request);
         const b = await request.json().catch(() => ({}));
         const media = cleanMedia(b.media);
-        for (let i = 0; i < 8; i++) {
-          const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1_000_000).padStart(6, '0');
-          const res = await stub(env, code).fetch('https://room/create', { method: 'POST', body: JSON.stringify({ code, host: user, media }) });
-          if (res.status === 409) continue;
-          if (!res.ok) return res;
-          const room = await res.json();
-          return json({ code, url: `https://watch.cuven.us/w/${code}`, room });
-        }
-        throw new HttpError(503, 'busy', '一起看服务忙，请稍后再试');
+        const { code, room } = await createRoom(env, user, media);
+        return json({ code, url: `https://watch.cuven.us/w/${code}`, room });
       }
+
+      m = /^\/v1\/admin\/test(?:\/(\d{6})(?:\/([a-z]+))?)?\/?$/.exec(url.pathname);
+      if (m) return await adminTest(env, request, m[1], m[2]);
 
       m = /^\/v1\/rooms\/(\d{6})$/.exec(url.pathname);
       if (m && method === 'GET') {
@@ -305,6 +387,14 @@ export class WatchRoom {
       await this.ctx.storage.deleteAll();
       this.room = { code: b.code, host: b.host, media: b.media, created: now, ended: false };
       this.state = { playing: false, pos: 0, at: now, by: null, cause: 'created', seq: 1 };
+      if (b.test === true) {
+        // 后台测试的房间：只有后台那组接口认得它。可以建成「已经在放」（从 pos 秒开始）：试中途加入，进来就跟上正在放的地方
+        this.room.test = true;
+        if (b.playing === true) {
+          this.room.started = true;
+          this.state = { playing: true, pos: clampPos(b.pos), at: now, by: { id: String(b.host.id), name: b.host.name }, cause: 'play', seq: 1 };
+        }
+      }
       this.wait = null;
       this.away = {};
       this.invited = {};
@@ -360,8 +450,131 @@ export class WatchRoom {
       if (!this.room) return json({ ended: true });
       return json({ ended: this.room.ended || !this.joinable(null), host: this.room.host.name, title: this.room.media.title, poster: this.room.media.poster || null, count: this.members().length });
     }
+    if (path === '/admin-info' || path === '/admin') {
+      // 后台测试（见上面「后台测试」）：只认后台建的测试房间
+      if (!this.room) return json({ error: 'not_found', message: '没有这个房间' }, 404);
+      if (!this.room.test) return json({ error: 'not_test', message: '只能看、只能动后台建的测试房间' }, 403);
+      if (path === '/admin') {
+        const b = await request.json().catch(() => ({}));
+        try {
+          await this.adminAct(String(b.action || ''), b);
+        } catch (e) {
+          if (e instanceof HttpError) return json({ error: e.code, message: e.message }, e.status);
+          throw e;
+        }
+      }
+      return json(await this.adminView());
+    }
     if (path === '/ws') return this.accept(request);
     return json({ error: 'not_found' }, 404);
+  }
+
+  /** 后台看测试房间：人（缓冲、和时间线差多少、来回时间、最后一次心跳）、播放状态和现在的位置、在等谁、已邀请、最近的聊天 */
+  async adminView() {
+    const now = Date.now();
+    const members = [];
+    for (const a of this.members()) {
+      members.push({ id: a.id, uid: a.uid || a.id, name: a.name, device: a.label || null, buffering: !!a.buffering,
+        rtt: Number.isFinite(a.rtt) ? a.rtt : null, drift: Number.isFinite(a.drift) ? a.drift : null,
+        seenAt: a.seenAt || a.joined || null, joined: a.joined || null });
+    }
+    for (const [id, a] of Object.entries(this.away)) members.push({ id, uid: a.uid || id, name: a.name, device: a.label || null, away: true, until: a.until });
+    const chat = ((await this.ctx.storage.get('chat')) || []).slice(-20);
+    return {
+      room: { ...this.publicRoom(), ended: !!this.room.ended, test: true },
+      state: this.state,
+      position: this.state ? Math.round(expected(this.state, now) * 1000) / 1000 : 0,
+      wait: this.wait ? { ids: this.wait.ids, until: this.wait.until, load: !!this.wait.load } : null,
+      members, invited: Object.values(this.invited), chat, s: now,
+    };
+  }
+
+  /** 后台的一下操作：房间里的人收到的和真人按的一样（是谁按的：TEST_HOST）。不对的操作抛 HttpError */
+  async adminAct(action, b) {
+    if (this.room.ended) throw new HttpError(410, 'ended', '这次一起看已经结束了');
+    const now = Date.now();
+    const me = { id: String(this.room.host.id), name: this.room.host.name };
+    switch (action) {
+      case 'start': {
+        if (this.room.started) throw new HttpError(409, 'started', '已经开始了');
+        this.room.started = true;
+        this.loadWait(clampPos(b.pos), me, 'start', now);
+        // 没人在（或者连着的都早就没了心跳）：不用等谁准备好，直接放
+        if (!this.wait.ids.length) {
+          await this.resume('resume');
+        } else {
+          this.broadcast({ t: 'state', state: this.state });
+          await this.persist();
+        }
+        break;
+      }
+      case 'play':
+      case 'pause':
+      case 'seek': {
+        const given = b.pos != null && b.pos !== '' && Number.isFinite(Number(b.pos));
+        if (action === 'seek' && !given) throw new HttpError(400, 'bad_pos', '要跳到第几秒');
+        const pos = given ? clampPos(b.pos) : clampPos(expected(this.state, now));
+        const playing = action === 'play' ? true : action === 'pause' ? false : (this.wait ? true : this.state.playing);
+        this.wait = null;
+        this.room.started = true;
+        // 后台这边没有播放器：开始放定在稍后的同一时刻（和等大家准备好一样留出最慢那台收到的时间），大家到点一起放
+        this.setState({ playing, pos, at: playing ? now + this.lead() : now, by: me, cause: action });
+        this.broadcast({ t: 'state', state: this.state });
+        await this.persist();
+        break;
+      }
+      case 'media': {
+        const media = cleanMedia(b.media);
+        if (this.room.media && media.path === this.room.media.path) throw new HttpError(409, 'same_media', '已经是这一集了');
+        this.room.media = media;
+        this.room.started = true;
+        this.loadWait(0, me, 'media', now);
+        this.broadcast({ t: 'media', media, state: this.state, by: me });
+        if (!this.wait.ids.length) await this.resume('resume');
+        else await this.persist();
+        break;
+      }
+      case 'buffer': {
+        // 「Cuven 测试」卡住了：大家停在现在的地方等它，最多 10 秒（试「有人缓冲时大家一起停」）
+        if (!this.state.playing || this.wait) throw new HttpError(409, 'not_playing', '正在播放时才能试缓冲');
+        const pos = clampPos(expected(this.state, now));
+        this.wait = { ids: [me.id], until: now + WAIT_MAX, from: pos };
+        this.setState({ playing: false, pos, at: now, by: me, cause: 'wait' });
+        this.broadcast({ t: 'member', ev: 'buffer', member: me });
+        this.broadcast({ t: 'state', state: this.state });
+        await this.persist();
+        break;
+      }
+      case 'ready': {
+        if (!this.wait || !this.wait.ids.includes(me.id)) throw new HttpError(409, 'not_waiting', '大家没有在等「Cuven 测试」');
+        this.broadcast({ t: 'member', ev: 'ready', member: me });
+        this.wait.ids = this.wait.ids.filter(x => x !== me.id);
+        if (!this.wait.ids.length) await this.resume('resume');
+        else await this.persist();
+        break;
+      }
+      case 'chat': {
+        const text = String(b.text || '').replace(/\s+/g, ' ').trim().slice(0, CHAT_MAX);
+        if (!text) throw new HttpError(400, 'empty', '写点什么再发');
+        const item = { id: crypto.randomUUID(), from: me, text, at: now };
+        const chat = ((await this.ctx.storage.get('chat')) || []).concat(item).slice(-CHAT_KEEP);
+        await this.ctx.storage.put('chat', chat);
+        this.broadcast({ t: 'chat', msg: item });
+        return;
+      }
+      case 'end': {
+        this.room.ended = true;
+        await this.persist();
+        this.broadcast({ t: 'ended', by: me });
+        for (const s of this.ctx.getWebSockets()) { try { s.close(1000, 'ended'); } catch {} }
+        await this.ctx.storage.setAlarm(Date.now() + 60_000);
+        await this.clearInvites();
+        return;
+      }
+      default:
+        throw new HttpError(404, 'not_found', '没有这个操作');
+    }
+    await this.schedule();
   }
 
   publicRoom() {
@@ -681,7 +894,9 @@ export class WatchRoom {
       const a = ws.deserializeAttachment();
       if (a && a.id === id) return a.name;
     }
-    return this.away[id] ? this.away[id].name : null;
+    if (this.away[id]) return this.away[id].name;
+    // 后台测试的「Cuven 测试」不连 WebSocket：等够 10 秒还没好时，名字照样写得出来
+    return this.room && this.room.test && id === String(this.room.host.id) ? this.room.host.name : null;
   }
 
   // MARK: 闹钟：缓冲等够了、掉线的人没回来、空房间、到期
