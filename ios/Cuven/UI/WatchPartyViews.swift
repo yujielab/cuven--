@@ -175,16 +175,13 @@ struct WatchLobbyView: View {
     /// 加入页上是哪个邀请：邀请链接查到房间后就有；收到的邀请点「加入」时有。进了等候室就清掉
     @State private var ticket: WatchJoinTicket?
     @State private var step: JoinStep
-    /// 图标在波纹里的位置（波纹从这里扩开），叉和大按钮的位置（上面盖着接手势的透明按钮）
+    /// 图标在波纹里的位置（波纹从这里扩开）
     @State private var iconFrame = CGRect.zero
-    @State private var closeFrame = CGRect.zero
-    @State private var mainFrame = CGRect.zero
     @State private var joinHeight: CGFloat = 0
     @State private var bottomInset: CGFloat = 0
     @State private var mainPressed = false
     @State private var closePressed = false
-    /// 「这次来不了」（只在收到的邀请上）的位置和按下
-    @State private var declineFrame = CGRect.zero
+    /// 「这次来不了」（只在收到的邀请上）按下
     @State private var declinePressed = false
     /// 波纹放完了（边上的颜色、小点都没了）：看不见的那一面上的转圈停掉，不白白每帧重画
     @State private var waveSettled = false
@@ -577,7 +574,7 @@ struct WatchLobbyView: View {
 
     /// 用户要求 2026-12-20：Libraries.dev 的 Distortion waves，配置照给的原样用（在 Libraries.dev Studio 里手调的），只换两面的内容。
     /// 两面都是不透明的白底，里面不放 UIKit 撑着的视图和材质（滚动视图、系统转圈、菜单、毛玻璃），着色器才能把它们整个带过去。
-    /// 按钮：波纹走的那几秒里两面都不接手势，所以叉和大按钮只画在两面里，真正接手势的是盖在上面同样位置的透明按钮。
+    /// 按钮：波纹走的那几秒里两面都不接手势，所以叉和大按钮只画在两面里，真正接手势的是盖在上面的那一层（joinPage(hit: true)）。
     private func joinSheet(_ t: WatchJoinTicket) -> some View {
         var style = DistortionWaveStyle.center
         style.cornerRadius = 48   // your sheet's corners
@@ -590,24 +587,29 @@ struct WatchLobbyView: View {
         }
         .coordinateSpace(.named(Self.joinSpace))
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { joinHeight = $0 }
-        .overlay { joinHitTargets(t) }
+        // 接手势的一层：和看得见的那一面用同一份排版（字和图透明、三个按钮换成透明的真按钮），按钮画在哪儿就在哪儿点得到。
+        // 以前是按量出来的坐标摆透明按钮：量的和摆的一对不上（用户 2026-12-20 iPhone Duo 折起时「加入无反应」），按钮就点不动
+        .overlay { joinPage(t, done: false, hit: true) }
         // 铺到 sheet 的底边：波纹留在边上的颜色贴着 sheet 的边走；底下的安全区自己留（bottomInset）
         .ignoresSafeArea(.container, edges: .bottom)
     }
 
-    /// 加入页的一面：done 是加入以后那一面（绿勾、「你已加入」、「进入等候室」）。两面排版一样，波纹扩开时图标原地换掉
-    private func joinPage(_ t: WatchJoinTicket, done: Bool) -> some View {
+    /// 加入页的一面：done 是加入以后那一面（绿勾、「你已加入」、「进入等候室」）。两面排版一样，波纹扩开时图标原地换掉。
+    /// hit：盖在上面接手势的那一层——排版一模一样，字和图透明、不接手势、不给旁白读，叉 / 大按钮 /「这次来不了」换成透明的真按钮
+    private func joinPage(_ t: WatchJoinTicket, done: Bool, hit: Bool = false) -> some View {
         let m = JoinMetrics.of(joinHeight)
         return VStack(spacing: 0) {
             JoinIcon(done: done, size: m.icon)
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.joinSpace)) } action: { r in
-                    if !done { iconFrame = r }
+                    if !done, !hit { iconFrame = r }
                 }
+                .modifier(JoinGhost(on: hit))
                 .padding(.top, m.top)
             Text(done ? "你已加入" : "\(t.host) 邀请你一起看")
                 .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(Color.black.opacity(0.5))
                 .lineLimit(1)
+                .modifier(JoinGhost(on: hit))
                 .padding(.top, m.gap)
             Text(t.title)
                 .font(.system(size: m.title, weight: .bold))
@@ -615,21 +617,24 @@ struct WatchLobbyView: View {
                 .multilineTextAlignment(.center)
                 .lineLimit(m.tight ? 1 : 2)
                 .minimumScaleFactor(0.6)
+                .modifier(JoinGhost(on: hit))
                 .padding(.top, 6)
             if let sub = t.subtitle, !sub.isEmpty, !m.tight {
                 Text(sub)
                     .font(.system(size: 15))
                     .foregroundStyle(Color.black.opacity(0.5))
                     .lineLimit(1)
+                    .modifier(JoinGhost(on: hit))
                     .padding(.top, 6)
             }
             Spacer(minLength: m.gap)
             joinDetails(t, done: done, row: m.row)
-            joinButton(done: done, height: m.button)
+                .modifier(JoinGhost(on: hit))
+            joinButton(t, done: done, height: m.button, hit: hit)
                 .padding(.top, m.gap)
                 .padding(.bottom, t.fromInbox ? 0 : bottomInset + m.bottom)
             if t.fromInbox {
-                joinDecline(done: done, height: m.secondary)
+                joinDecline(t, done: done, height: m.secondary, hit: hit)
                     .padding(.top, 4)
                     .padding(.bottom, bottomInset + max(0, m.bottom - 6))
             }
@@ -637,11 +642,11 @@ struct WatchLobbyView: View {
         .padding(.horizontal, 20)
         .frame(maxWidth: 560)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .overlay(alignment: .topTrailing) { joinClose(done: done) }
-        .background(Color.white)
+        .overlay(alignment: .topTrailing) { joinClose(done: done, hit: hit) }
+        .background(hit ? Color.clear : Color.white)
         .accessibilityElement(children: .contain)
-        // 看不见的那一面不给旁白读
-        .accessibilityHidden(done != (step == .joined))
+        // 看不见的那一面不给旁白读；接手势那一层只读三个按钮（字在看得见的那一面上读）
+        .accessibilityHidden(hit ? false : done != (step == .joined))
     }
 
     /// 浅灰的明细卡（参照里 To / Onchain transaction / fees 那几行）：左边灰字、右边黑字、中间细线
@@ -708,98 +713,93 @@ struct WatchLobbyView: View {
         return s.cause == "start" || s.cause == "media" ? "正在准备" : "已暂停"
     }
 
-    /// 黑色大胶囊（参照里的「Send」/「Done」）：加入 → 正在加入（转圈）→ 进入等候室。只是画出来的，手势在上面的透明按钮
-    private func joinButton(done: Bool, height: CGFloat) -> some View {
-        let joining = !done && step != .review
-        return HStack(spacing: 10) {
-            if joining && !waveSettled { JoinSpinner() }
-            Text(done ? doneTitle : (joining ? "正在加入" : "加入"))
-        }
-        .font(.system(size: 18, weight: .semibold))
-        .foregroundStyle(Color.white)
-        .frame(maxWidth: .infinity)
-        .frame(height: height)
-        .background(Color.black, in: Capsule())
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.joinSpace)) } action: { r in
-            if !done { mainFrame = r }
-        }
-        .scaleEffect(mainPressed && !reduceMotion ? 0.97 : 1)
-        .brightness(mainPressed ? 0.12 : 0)
-        .animation(DSMotion.press, value: mainPressed)
-        .accessibilityHidden(true)
-    }
-
-    /// 大按钮下面的「这次来不了」（只在收到的邀请上）：回绝，房间里会看到「某某 这次来不了」（以前在顶上那张卡的「×」上）。
-    /// 两面都留着这一行的位置（加入以后那一面上是空的），排版一样，波纹扩开时不跳；点了「加入」就淡掉。只是画出来的，手势在上面的透明按钮
-    private func joinDecline(done: Bool, height: CGFloat) -> some View {
-        Text("这次来不了")
-            .font(.system(size: 16, weight: .medium))
-            .foregroundStyle(Color.black.opacity(0.5))
-            .frame(maxWidth: .infinity)
-            .frame(height: height)
-            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.joinSpace)) } action: { r in
-                if !done { declineFrame = r }
-            }
-            .opacity(!done && step == .review ? (declinePressed ? 0.45 : 1) : 0)
-            .animation(.smooth(duration: 0.25), value: step == .review)
-            .animation(DSMotion.press, value: declinePressed)
-            .accessibilityHidden(true)
-    }
-
-    /// 右上角的灰色圆叉（参照里那颗）。只是画出来的，手势在上面的透明按钮
-    private func joinClose(done: Bool) -> some View {
-        Image(systemName: "xmark")
-            .font(.system(size: 14, weight: .bold))
-            .foregroundStyle(Color.black.opacity(0.55))
-            .frame(width: 34, height: 34)
-            .background(Color.black.opacity(0.06), in: Circle())
-            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.joinSpace)) } action: { r in
-                if !done { closeFrame = r }
-            }
-            .scaleEffect(closePressed && !reduceMotion ? 0.88 : 1)
-            .animation(DSMotion.press, value: closePressed)
-            .padding(.top, 18)
-            .padding(.trailing, 18 + cornerInset)
-            .animation(.smooth(duration: 0.25), value: cornerInset)
-            .accessibilityHidden(true)
-    }
-
-    /// 盖在叉和大按钮上的透明按钮：波纹走的时候、走完以前也接得住
-    @ViewBuilder
-    private func joinHitTargets(_ t: WatchJoinTicket) -> some View {
-        ZStack(alignment: .topLeading) {
-            Color.clear
-            if closeFrame.width > 0 {
-                Button { joinCloseTapped() } label: {
-                    Color.clear.contentShape(Circle())
-                }
-                .buttonStyle(JoinPressReport(pressed: $closePressed))
-                .frame(width: max(closeFrame.width, 44), height: max(closeFrame.height, 44))
-                .position(x: closeFrame.midX, y: closeFrame.midY)
-                .accessibilityLabel(step == .joined ? "完成" : (step == .joining ? "取消" : "关闭"))
-            }
-            if mainFrame.width > 0 {
+    /// 黑色大胶囊（参照里的「Send」/「Done」）：加入 → 正在加入（转圈）→ 进入等候室。
+    /// 两面里只是画出来的；hit 那一层是同样大小的透明真按钮（波纹走的时候、走完以前也接得住）
+    private func joinButton(_ t: WatchJoinTicket, done: Bool, height: CGFloat, hit: Bool) -> some View {
+        Group {
+            if hit {
                 Button { joinMainTapped(t) } label: {
                     Color.clear.contentShape(Capsule())
                 }
                 .buttonStyle(JoinPressReport(pressed: $mainPressed))
-                .frame(width: mainFrame.width, height: mainFrame.height)
-                .position(x: mainFrame.midX, y: mainFrame.midY)
                 .disabled(step == .joining)
                 .accessibilityLabel(step == .joined ? doneTitle : (step == .joining ? "正在加入" : "加入"))
                 .accessibilityHint(step == .review ? (t.started == true ? "加入后跳到大家正在看的位置。" : "加入后在等候室里一起开始。") : "")
+            } else {
+                let joining = !done && step != .review
+                HStack(spacing: 10) {
+                    if joining && !waveSettled { JoinSpinner() }
+                    Text(done ? doneTitle : (joining ? "正在加入" : "加入"))
+                }
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(Color.white)
+                .frame(maxWidth: .infinity)
+                .frame(height: height)
+                .background(Color.black, in: Capsule())
+                .scaleEffect(mainPressed && !reduceMotion ? 0.97 : 1)
+                .brightness(mainPressed ? 0.12 : 0)
+                .animation(DSMotion.press, value: mainPressed)
+                .accessibilityHidden(true)
             }
-            if t.fromInbox, step == .review, declineFrame.width > 0 {
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: height)
+    }
+
+    /// 大按钮下面的「这次来不了」（只在收到的邀请上）：回绝，房间里会看到「某某 这次来不了」（以前在顶上那张卡的「×」上）。
+    /// 两面都留着这一行的位置（加入以后那一面上是空的），排版一样，波纹扩开时不跳；点了「加入」就淡掉。
+    /// 两面里只是画出来的；hit 那一层是同样大小的透明真按钮，只在看邀请那一步接手势
+    private func joinDecline(_ t: WatchJoinTicket, done: Bool, height: CGFloat, hit: Bool) -> some View {
+        Group {
+            if hit {
                 Button { declineTapped(t) } label: {
                     Color.clear.contentShape(Rectangle())
                 }
                 .buttonStyle(JoinPressReport(pressed: $declinePressed))
-                .frame(width: declineFrame.width, height: max(declineFrame.height, 44))
-                .position(x: declineFrame.midX, y: declineFrame.midY)
+                .allowsHitTesting(step == .review)
+                .accessibilityHidden(step != .review)
                 .accessibilityLabel("这次来不了")
                 .accessibilityHint("告诉\(t.host)你这次不加入。")
+            } else {
+                Text("这次来不了")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(Color.black.opacity(0.5))
+                    .opacity(!done && step == .review ? (declinePressed ? 0.45 : 1) : 0)
+                    .animation(.smooth(duration: 0.25), value: step == .review)
+                    .animation(DSMotion.press, value: declinePressed)
+                    .accessibilityHidden(true)
             }
         }
+        .frame(maxWidth: .infinity)
+        .frame(height: height)
+    }
+
+    /// 右上角的灰色圆叉（参照里那颗）。两面里只是画出来的（34 点）；hit 那一层是 44 点的透明真按钮，中心和画出来的对齐
+    private func joinClose(done: Bool, hit: Bool) -> some View {
+        Group {
+            if hit {
+                Button { joinCloseTapped() } label: {
+                    Color.clear.contentShape(Circle())
+                }
+                .buttonStyle(JoinPressReport(pressed: $closePressed))
+                .frame(width: 44, height: 44)
+                .accessibilityLabel(step == .joined ? "完成" : (step == .joining ? "取消" : "关闭"))
+                .padding(.top, 13)
+                .padding(.trailing, 13 + cornerInset)
+            } else {
+                Image(systemName: "xmark")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(Color.black.opacity(0.55))
+                    .frame(width: 34, height: 34)
+                    .background(Color.black.opacity(0.06), in: Circle())
+                    .scaleEffect(closePressed && !reduceMotion ? 0.88 : 1)
+                    .animation(DSMotion.press, value: closePressed)
+                    .padding(.top, 18)
+                    .padding(.trailing, 18 + cornerInset)
+                    .accessibilityHidden(true)
+            }
+        }
+        .animation(.smooth(duration: 0.25), value: cornerInset)
     }
 
     /// 「这次来不了」：回绝这个邀请（所有设备上都收起；房间里会看到「某某 这次来不了」），收下 sheet
@@ -1575,6 +1575,17 @@ fileprivate struct JoinSpinner: View {
 }
 
 /// 透明按钮用的样式：自己什么都不画，只把「按下去了」告诉画出来的那个按钮
+/// 加入页接手势那一层里的字和图：占着位置（排版和看得见的那一面一样），但不画、不接手势、不给旁白读
+fileprivate struct JoinGhost: ViewModifier {
+    let on: Bool
+    func body(content: Content) -> some View {
+        content
+            .opacity(on ? 0 : 1)
+            .allowsHitTesting(!on)
+            .accessibilityHidden(on)
+    }
+}
+
 fileprivate struct JoinPressReport: ButtonStyle {
     @Binding var pressed: Bool
 
