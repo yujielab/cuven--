@@ -518,17 +518,20 @@ struct DSWideLogo: View {
     let logo: URL
     let size: CGSize
     var title: String? = nil
+    /// 字标底下让出多高（继续观看：百分比气泡 + 进度条那一条，见 DSPercentProgress.band）；0 = 照常离底 10%
+    var reserve: CGFloat = 0
 
     var body: some View {
         ZStack(alignment: .bottomLeading) {
+            // 字标让上去时渐暗也从高一点的地方开始，抬高的字标底下照样托得住
             LinearGradient(stops: [
-                .init(color: .clear, location: 0.35),
+                .init(color: .clear, location: reserve > 0 ? 0.2 : 0.35),
                 .init(color: .black.opacity(0.6), location: 1),
             ], startPoint: .top, endPoint: .bottom)
             LogoImage(url: logo, height: (size.height * 0.22).rounded(), alignment: .leading,
                       fallback: title, maxWidth: (size.width * 0.5).rounded())
                 .padding(.leading, (size.width * 0.06).rounded())
-                .padding(.bottom, (size.height * 0.1).rounded())
+                .padding(.bottom, max((size.height * 0.1).rounded(), reserve))
         }
         .frame(width: size.width, height: size.height)
         .allowsHitTesting(false)
@@ -578,24 +581,33 @@ struct DSWideLockup: View {
     var width: CGFloat? = nil
     var logo: URL? = nil
 
+    /// 进度条离卡底（以前 10：条和气泡挤在圆角边上）
+    static let barBottom: CGFloat = 12
+
     var body: some View {
         let w = width ?? metrics.wideCardWidth
         let h = (w * 9 / 16).rounded()
+        // 进度条两头和字标的左边距一样（以前条离边 12、字标离边 6%，左边不齐）
+        let inset = (w * 0.06).rounded()
+        let showsProgress = (progress ?? 0) > 0.01
         VStack(alignment: .leading, spacing: 10) {
             DSParallaxArt(url: art, metrics: metrics, size: CGSize(width: w, height: h))
                 .overlay {
                     if let logo {
-                        DSWideLogo(logo: logo, size: CGSize(width: w, height: h), title: title)
+                        // 有进度时字标让出底下那一条（用户要求「调整间距 充份留白」）：字标、百分比气泡、进度条各占一层，
+                        // 不再叠在左下角；一排继续观看的字标一样高
+                        DSWideLogo(logo: logo, size: CGSize(width: w, height: h), title: title,
+                                   reserve: showsProgress ? DSPercentProgress.band(bottom: Self.barBottom) : 0)
                     }
                 }
                 .overlay(alignment: .bottom) {
                     if let p = progress, p > 0.01 {
                         // 进度：底部一条细的胶囊（F36），上面一颗液态玻璃的百分比气泡（用户要求），尖角指着看到的地方。
-                        // 气泡一直贴着进度条（用户要求「百分比遮挡字标没关系，因为是透明的」）：以前有字标时浮到字标上沿上面，
-                        // 两行的字标一高，气泡离进度条一大截，尖角指的不知道是哪儿
+                        // 气泡一直贴着进度条（用户要求：以前有字标时气泡浮到字标上沿上面，两行的字标一高，
+                        // 气泡离进度条一大截，尖角指的不知道是哪儿）；现在是字标让开，气泡不动
                         DSPercentProgress(value: p)
-                            .padding(.horizontal, 12)
-                            .padding(.bottom, 10)
+                            .padding(.horizontal, inset)
+                            .padding(.bottom, Self.barBottom)
                     }
                 }
                 // 设计轮 2：12 → DSRadius.card（折起 283 点宽 16），和同样宽的年份卡、分集卡一样圆
@@ -628,6 +640,11 @@ struct DSPercentProgress: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     static func percent(_ v: Double) -> Int { Int((min(1, max(0, v)) * 100).rounded()) }
+
+    /// 进度条 + 气泡这一条从卡底量起有多高（bottom：条离卡底多远），再空 8 点才是上面的字标
+    static func band(bottom: CGFloat, lift: CGFloat = 3) -> CGFloat {
+        bottom + 4 + lift + DSProgressBubble.height + DSProgressBubble.tail + 8
+    }
 
     var body: some View {
         let p = min(1, max(0, value))
