@@ -83,7 +83,7 @@ final class TabletopPlayerHost {
             // 系统播放器那一层先放开；收起时还回去，再原地精确跳一下让它重新接上
             if let vc, let p = model?.player {
                 vc.player = on ? nil : p
-                if !on { PlayerVideoSurface.resync(p) }
+                if !on { PlayerVideoSurface.resync(p, sdr: model?.sourceRange == .sdr) }
             }
             onActiveChange(on)
         }

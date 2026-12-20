@@ -322,6 +322,21 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     private var pendingReroute: (source: Source, at: Date)?
     /// 继续观看先开播、分集列表晚一点回来：片源还没挂上时先记着后面几集，挂上时补上
     private var lateQueue: (path: String, queue: [PlayRequest])?
+    /// 这一次播放已经问到签名的那个文件：自动恢复、换线路、换兼容档再取片源时直接用（同一个文件的 HLS 路径是固定的）
+    private var signedPath: String?
+    /// 下一集在上一集最后一分钟里提前问好的（签名、入口、资料）：自动接下一集时不用再等这几个来回
+    private struct NextPrefetch {
+        let path: String
+        let at: Date
+        let route: MediaRoute
+        let master: URL
+        let status: Int
+        let info: HLSInfo?
+    }
+    private var nextPrefetch: NextPrefetch?
+    private var prefetchTask: Task<Void, Never>?
+    /// 这一集已经试着为哪一集预取过（失败了也不在每一拍重试）
+    private var prefetchTried: String?
     /// 掉帧（解码跟不上：画面停在一帧、声音照走）：上次看到的访问日志最后一条（第几条、累计掉了几帧），换了 item 从头算
     private var dropSeen = (event: -1, frames: 0)
     /// 2 分钟内一次掉 24 帧以上的时刻
@@ -392,6 +407,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
             p.pause()
         }
         pendingReroute = nil
+        signedPath = nil
+        prefetchTried = nil
         gaveUp = false
         recoverAttempts = 0
         recoverWindowStart = nil
@@ -556,19 +573,36 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         let isMKV = req.name.lowercased().hasSuffix(".mkv")
         // 断网、这部片下载过（或缓存过）：直接从本机放存好的，不问服务器（以前要先签名、问资料，断网时等 90 秒再报「无法播放」）
         if usePrecache, NetworkAuto.shared.currentPath?.online == false, let s = await offlineSource(req) { return s }
+        // 下一集在上一集片尾提前问好了：直接用（自动接下一集时少等签名、入口、资料这几个来回）
+        if forced == nil, let pf = nextPrefetch, pf.path == req.path, Date().timeIntervalSince(pf.at) < 300 {
+            nextPrefetch = nil
+            if (200..<300).contains(pf.status), pf.info?.ok != false {
+                plog("source from prefetch")
+                signedPath = req.path
+                PlayerLoadingOverlay.shared.stage(.source)
+                PlayerLoadingOverlay.shared.stage(.meta)
+                return await hlsSource(req, master: pf.master, route: pf.route, video: pf.info?.video, usePrecache: usePrecache)
+            }
+        }
         // 入口和签名同时问（以前先等签名再问入口：冷启动多一个来回，入口要先测一下时最多多等 2.5 秒）
         let routeTask: Task<MediaRoute, Never>? = forced == nil ? Task { await PassPro.shared.mediaBase() } : nil
         var sign: StreamSign?
-        do {
-            sign = try await APIClient.shared.streamSign(path: req.path)
-        } catch {
-            plog("sign failed in \(Perf.ms(since: t0)) ms: \(PlayerErrorText.code(error))", error: true)
-            // MKV 没有签名就拿不到 HLS：这是网络的问题（断网、超时、Worker 一时出错），交给恢复——不说「格式不受支持」。
-            // 下载过（或缓存过）的：先从本机放存好的
-            if isMKV {
-                routeTask?.cancel()
-                if usePrecache, let s = await offlineSource(req) { return s }
-                throw error
+        // 同一次播放里再取片源（自动恢复、换线路、换兼容档）：用刚才问到的签名，少等一个来回、少一次请求
+        if signedPath == req.path, let cached = APIClient.shared.cachedSign(path: req.path) {
+            sign = cached
+        } else {
+            do {
+                sign = try await APIClient.shared.streamSign(path: req.path)
+                signedPath = req.path
+            } catch {
+                plog("sign failed in \(Perf.ms(since: t0)) ms: \(PlayerErrorText.code(error))", error: true)
+                // MKV 没有签名就拿不到 HLS：这是网络的问题（断网、超时、Worker 一时出错），交给恢复——不说「格式不受支持」。
+                // 下载过（或缓存过）的：先从本机放存好的
+                if isMKV {
+                    routeTask?.cancel()
+                    if usePrecache, let s = await offlineSource(req) { return s }
+                    throw error
+                }
             }
         }
         // Cuven Pass Pro：影片走优选出来的入口（是普通线路就是普通线路）；签名、资料照旧直连 Worker
@@ -838,12 +872,38 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         let dropped = droppedFrames(item)
         guard p.timeControlStatus == .playing else { return }
         lastPlayingAt = Date()
+        // 连续剧放到最后一分钟：下一集的签名、入口、资料先问好（自动接下一集时少等几个来回；本来接下一集时也要问这几次）
+        let dur = item.duration.seconds
+        if autoplayNext, let next = current?.queue.first, prefetchTried != next.path, prefetchTask == nil,
+           dur.isFinite, dur > 0, t.isFinite, dur - t < 60 {
+            prefetchNext(next)
+        }
         if let h = healthySince, Date().timeIntervalSince(h) >= 60, recoverAttempts > 0 {
             recoverAttempts = 0
             recoverWindowStart = nil
             plog("playing fine for a minute, recovery budget reset")
         }
         if dropped >= 12 { noteDrops(dropped, player: p) }
+    }
+
+    /// 下一集先问好签名、入口、资料（失败了就算了：接下一集时照常问）
+    private func prefetchNext(_ next: PlayRequest) {
+        prefetchTried = next.path
+        prefetchTask = Task { [weak self] in
+            let sign = try? await APIClient.shared.streamSign(path: next.path)
+            let route = await PassPro.shared.mediaBase()
+            var ready: NextPrefetch?
+            if let hls = sign?.hls, !hls.isEmpty, let master = URL(string: route.base + hls) {
+                let r = await APIClient.shared.hlsInfo(master.deletingLastPathComponent().appendingPathComponent("info.json"))
+                ready = NextPrefetch(path: next.path, at: Date(), route: route, master: master, status: r.status, info: r.info)
+            }
+            guard let self else { return }
+            self.prefetchTask = nil
+            if let ready {
+                self.nextPrefetch = ready
+                plog("next episode prepared (info.json \(ready.status))")
+            }
+        }
     }
 
     /// 上次看过以后掉了几帧：访问日志最后一条的累计数减上次看到的。新开了一条（换了一段播放）从它的 0 算起；
@@ -1833,6 +1893,9 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         player?.replaceCurrentItem(with: nil)
         player = nil
         controller = nil
+        prefetchTask?.cancel()
+        prefetchTask = nil
+        nextPrefetch = nil
         current = nil
         beganPath = nil
         source = nil

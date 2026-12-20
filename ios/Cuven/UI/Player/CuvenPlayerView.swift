@@ -170,21 +170,23 @@ struct PlayerVideoSurface: UIViewRepresentable {
         let v = PlayerLayerUIView()
         v.playerLayer.player = player
         context.coordinator.attach(to: v.playerLayer)
-        if let player { Self.resync(player) }
+        if let player { Self.resync(player, sdr: model.sourceRange == .sdr) }
         return v
     }
 
     func updateUIView(_ v: PlayerLayerUIView, context: Context) {
         if v.playerLayer.player !== player {
             v.playerLayer.player = player
-            if let player { Self.resync(player) }
+            if let player { Self.resync(player, sdr: model.sourceRange == .sdr) }
         }
     }
 
     /// 这一层画面在播放中途接上（半折、从后台回来）：原地精确跳一下，让解码和显示从关键帧重新走一遍。
     /// HDR / 杜比视界的片子中途换到一个新的画面层上，不重走一遍可能显示得发白、过曝（用户真机反馈：
-    /// 重新播放就正常，退到后台再回来又过曝）。刚开始放（2 秒以内）的不跳
-    static func resync(_ player: AVPlayer) {
+    /// 重新播放就正常，退到后台再回来又过曝）。刚开始放（2 秒以内）的不跳。
+    /// sdr：普通画质的片子正在放——新的一层接上就有画面，不跳（跳一下画面停一顿、声音断一下）；停着的照样跳，好让新的一层画出这一格
+    static func resync(_ player: AVPlayer, sdr: Bool = false) {
+        if sdr, player.rate != 0 { return }
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(150))
             guard let item = player.currentItem, item.status == .readyToPlay else { return }

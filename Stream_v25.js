@@ -1,6 +1,8 @@
 /**
- * Dropbox Video Proxy — Cloudflare Worker (v25.20 · 2026-12-20)
+ * Dropbox Video Proxy — Cloudflare Worker (v25.21 · 2026-12-20)
  * ────────────────────────────────────────────────────────────────
+ * v25.21 —— 起播快一点：主列表读「认好字的图形字幕轨」各条同时读（以前一条一条读，十几条轨的片子要多等好几秒）
+ *
  * v25.20 —— 片库可以换 Dropbox 号（和传输面板「添加 Dropbox」一样）
  *
  *   ▸ 用户：「允许切换 dropbox 账号，以获取电影和电视剧文件夹，参考（传输）」。ram-pack1 不在片库原来连的那个号里。
@@ -1922,7 +1924,7 @@ function osVttFull(cues, dur) {
   return out.join('\n');
 }
 
-const STREAM_VER = 'v25.20';
+const STREAM_VER = 'v25.21';
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 //  v25.17：OpenSubtitles 上所有语言的字幕（目录 + 有人选了才下载）、增强搜索、调用记录（后台诊断）
@@ -14999,12 +15001,15 @@ function pgsClean(x) {
 }
 /** 主列表用：认好字的那几条轨 */
 async function pgsReady(cx, idx) {
+  // v25.21：各条轨同时读（以前一条一条读：图形字幕轨多的片子——十几条很常见——主列表要多等好几秒，起播跟着慢）。
+  // 顺序不变；哪一条读不到只少那一条（以前算钥匙出错时整个列表都没了）
+  const recs = await Promise.all((idx.pgs || []).map(t =>
+    pgsKey(cx, t.num).then(k => pgsLoad(cx.env, k)).then(rec => (rec ? { t, rec } : null), () => null)));
   const out = [];
-  for (const t of idx.pgs || []) {
-    const rec = await pgsLoad(cx.env, await pgsKey(cx, t.num)).catch(() => null);
-    if (!rec) continue;
-    const lang = pgsLang(t, rec);
-    out.push({ num: t.num, lang, tag: pgsTag(t, lang), label: pgsLabel(t, lang), forced: t.forced });
+  for (const x of recs) {
+    if (!x) continue;
+    const lang = pgsLang(x.t, x.rec);
+    out.push({ num: x.t.num, lang, tag: pgsTag(x.t, lang), label: pgsLabel(x.t, lang), forced: x.t.forced });
   }
   return out;
 }
