@@ -415,16 +415,80 @@ struct DSShelfTitle: View {
 struct DSShelf<Content: View>: View {
     let metrics: DSMetrics
     @ViewBuilder var content: () -> Content
+    /// 主页的横排：滑到屏幕中间时卡和卡的间距略微放大（ShelfBreath）
+    @Environment(\.shelfBreath) private var breath
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            LazyHStack(alignment: .top, spacing: metrics.gutter) { content() }
-                .scrollTargetLayout()
-                .padding(.vertical, 4)
+            LazyHStack(alignment: .top, spacing: metrics.gutter) {
+                if breath {
+                    ForEach(subviews: content()) { card in
+                        card.modifier(ShelfBreath(spacing: metrics.gutter, anchor: metrics.margin + metrics.leadingInset))
+                    }
+                } else {
+                    content()
+                }
+            }
+            .scrollTargetLayout()
+            .padding(.vertical, 4)
         }
         .dsBleedRow(metrics)
         .scrollTargetBehavior(.viewAligned)
         .scrollClipDisabled()
+    }
+}
+
+private struct ShelfBreathKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    /// 这一页的横排（DSShelf）跟着竖向滚动「呼吸」：主页才开（HomeView）
+    var shelfBreath: Bool {
+        get { self[ShelfBreathKey.self] }
+        set { self[ShelfBreathKey.self] = newValue }
+    }
+}
+
+/// 主页横排的间距跟着滚动变（用户要求 2026-12-20）：往下滑时，一排越靠近屏幕中间，卡和卡的间距越大，
+/// 正中是默认的 1.2 倍（不超过），往上下两头平滑地收回默认。
+/// 只挪画出来的位置（visualEffect），不重新排版：滑动时每帧都算也不卡；横排的吸附、滑到头的位置照旧按原来的间距。
+/// 以第一张卡静止时的左边线为原点，越往右的卡多挪一点，相邻两张之间正好多出那一截；第一张始终对着分区标题的左边线
+struct ShelfBreath: ViewModifier {
+    /// 默认间距
+    let spacing: CGFloat
+    /// 第一张卡静止时离横排左边多远（横排的左内边距）
+    let anchor: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// 正中时间距放大到几倍
+    nonisolated static let peak: CGFloat = 1.2
+
+    func body(content: Content) -> some View {
+        if reduceMotion {
+            content
+        } else {
+            content.visualEffect { [spacing, anchor] effect, proxy in
+                effect.offset(x: Self.shift(proxy, spacing: spacing, anchor: anchor))
+            }
+        }
+    }
+
+    /// 这张卡往右挪多少。frame(in: .scrollView) 是相对那一层滚动区可见范围的位置（探索页的画幅也这样量）：
+    /// 竖向那一层量这一排离屏幕中线多远，横排那一层量这张卡离第一张的静止位置多远
+    nonisolated static func shift(_ proxy: GeometryProxy, spacing: CGFloat, anchor: CGFloat) -> CGFloat {
+        guard let page = proxy.bounds(of: .scrollView(axis: .vertical)), page.height > 1 else { return 0 }
+        let v = proxy.frame(in: .scrollView(axis: .vertical))
+        // 这一排的中线离屏幕中线多远：正中 0，到上下边 1
+        let d = min(1, abs(v.midY - page.height / 2) / (page.height / 2))
+        // 余弦缓入缓出：正中最大，往两头平滑地收到 0，没有折角，滑过去是连续的
+        let f = (1 + cos(CGFloat.pi * d)) / 2
+        let extra = spacing * (peak - 1) * f
+        guard extra > 0.01 else { return 0 }
+        // 离第一张卡的静止位置隔了几个「卡宽 + 间距」
+        let h = proxy.frame(in: .scrollView(axis: .horizontal))
+        let steps = (h.minX - anchor) / max(1, proxy.size.width + spacing)
+        return steps * extra
     }
 }
 
