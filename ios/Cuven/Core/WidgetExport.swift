@@ -165,11 +165,14 @@ final class WidgetExport {
         return name
     }
 
-    /// 片名字标：下载、缩到最宽 600 像素、深色的反白（压暗的大画面上看得清，和 App 深色底上的字标一样），
-    /// 存成 PNG（留着透明底）；同一个字标存过就不再下
+    /// 片名字标：下载、缩到最宽 600 像素，和 App 里的字标同一套明暗判断（LogoTone）——深色的整枚反白、
+    /// 黑白混合的只把黑 / 灰墨变白、浅色的不动（压暗的大画面上都看得清，和 App 深色底上的字标一样），
+    /// 存成 PNG（留着透明底）；同一个字标存过就不再下。
+    /// v2（用户 2026-12-20 截图：《The Last First: Winter K2》的字标在小组件上是黑的）：以前不分明暗整枚反转，
+    /// 白色的字标被反成了黑色；文件名换了，旧的那张会被清掉、重新生成
     private static func storeLogo(_ url: URL?, in dir: URL) async -> String? {
         guard let url else { return nil }
-        let name = "art-" + digest(url.absoluteString + "@logo600") + ".png"
+        let name = "art-" + digest(url.absoluteString + "@logo600v2") + ".png"
         let file = dir.appendingPathComponent(name)
         if FileManager.default.fileExists(atPath: file.path) { return name }
         guard let result = try? await URLSession.shared.data(from: url) else { return nil }
@@ -178,7 +181,7 @@ final class WidgetExport {
         let png = await Task.detached(priority: .utility) { () -> Data? in
             guard let image = UIImage(data: data) else { return nil }
             let small = WidgetExport.downscale(image, width: 600, opaque: false)
-            return (LogoHDR.process(small, invert: true, hdr: false) ?? small).pngData()
+            return (LogoHDR.process(small, ink: LogoTone.measure(data), hdr: false) ?? small).pngData()
         }.value
         guard let png, (try? png.write(to: file, options: .atomic)) != nil else { return nil }
         return name
