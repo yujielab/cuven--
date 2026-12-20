@@ -16,10 +16,17 @@ struct FrozenScreen: View {
 
     var body: some View {
         GeometryReader { geo in
-            // 钥匙是主视觉：屏宽的四成左右，iPhone Duo 折起时约 145 点，iPad 上封顶 200
-            let key = min(200, max(132, geo.size.width * 0.38))
+            let ins = geo.safeAreaInsets
+            let fullWidth = geo.size.width + ins.leading + ins.trailing
+            // 在整块屏幕上居中（用户要求：iPhone Duo 折起时右边是状态栏那一列，以前在剩下那一块里居中、整体偏左）：
+            // 往那一列那边挪半个列宽；两边都空出那一列的宽度再加 24，字不会压到状态栏上
+            let shift = (ins.trailing - ins.leading) / 2
+            let room = fullWidth - 2 * (max(ins.leading, ins.trailing) + 24)
+            // 钥匙是主视觉：屏宽的三成多，iPhone Duo 折起时约 160 点，iPad 上封顶 200
+            let key = min(200, max(132, fullWidth * 0.34))
             ScrollView {
                 VStack(spacing: 0) {
+                    Spacer(minLength: 24)
                     FrozenKeyView(animated: !reduceMotion)
                         .frame(width: key, height: key)
                         .scaleEffect(shown || reduceMotion ? 1 : 0.86)
@@ -33,18 +40,18 @@ struct FrozenScreen: View {
                         .font(.body)
                         .foregroundStyle(.white.opacity(0.82))
                         .padding(.top, 12)
-                    // 技术说明：字小一号、淡一些，放在最下面
+                    Spacer(minLength: 32)
+                    // 技术说明 / 落款：字小一号、淡一些，贴在屏幕最下面（用户要求）
                     Text(info.detail)
                         .font(.footnote)
                         .foregroundStyle(.white.opacity(0.52))
-                        .padding(.top, 22)
+                        .padding(.bottom, 16)
                 }
                 .multilineTextAlignment(.center)
-                .frame(maxWidth: 440)
-                .padding(.horizontal, 28)
-                .padding(.vertical, 32)
-                // 放得下就在屏幕正中；字大（动态字体）放不下就能往下滑
+                .frame(maxWidth: min(440, max(220, room)))
+                // 放得下：钥匙和字在正中、落款在最下面；字大（动态字体）放不下就能往下滑
                 .frame(maxWidth: .infinity, minHeight: geo.size.height)
+                .offset(x: shift)
             }
             .scrollBounceBehavior(.basedOnSize)
             .scrollIndicators(.hidden)
