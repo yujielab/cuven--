@@ -12,7 +12,9 @@
 - 有人缓冲：大家停下等他，最多 10 秒；等够了先放，他好了自己跳过去追上（每人 2 分钟内最多让大家等 3 次）。
 - 开播、换下一集：大家先把片子准备好、停在起点，都好了（或者等够 10 秒）再同时开始，谁也不会错过开头。
 - 文字聊天：最近 100 条留在房间里，后加入的人也能看到；10 秒内最多 5 条。
-- 掉线 60 秒内回来不算离开；发起人可以结束（其他人接着自己看）。音轨、字幕各选各的；进度各存各的账户。
+- 掉线 60 秒内回来不算离开；进来过的设备（没点离开）在房间结束前随时能回来，算「回来」不算新加入（服务更新后大家同时断开、过了 2 小时也能回来）。
+  发起人可以结束（其他人接着自己看）。音轨、字幕各选各的；进度各存各的账户。
+- 被邀请的人点「×」：房间里看到「某某 这次来不了」，不再一直「等待加入」。一起看结束、到期或清掉时，还没来的人收件箱里的邀请自己收起。
 - 房间里的「一个人」是一台设备：同一个账户的 iPhone、iPad 可以一起进来（WebSocket 地址带 `?d=<设备编号>`），名字后面带上设备分开；
   发起人按账户认，发起人的哪台设备都能结束。
 
@@ -25,7 +27,7 @@
 | `GET /v1/rooms/<房间码>` | 房间信息（加入前的确认页用） |
 | `GET /v1/rooms/<房间码>/ws` | WebSocket：同步和聊天 |
 | `POST /v1/rooms/<房间码>/invite` | @ 邀请（`{to}`：用户名或电子邮件）：账户服务认人、发邮件；记进房间的「已邀请」，推到对方收件箱 |
-| `GET /v1/inbox/ws` | 收件箱 WebSocket（App 在前台时连着）：`invites`（连上时还有效的）、`invite`（新的）、`removed`（在哪台设备上处理了）；发 `dismiss{code}` 收起 |
+| `GET /v1/inbox/ws` | 收件箱 WebSocket（App 在前台时连着，每 15 秒心跳）：`invites`（连上时还有效的）、`invite`（新的）、`removed`（在哪台设备上处理了、进了房间、一起看结束了）；发 `dismiss{code,declined?}` 收起（`declined`：点了「×」，房间会收到 `declined`） |
 | `GET /v1/health` | 体检 |
 
 都要 `Authorization: Bearer <账户令牌>`（落地页和体检除外）。认人是通过服务绑定问账户服务的 `/v1/me`，
@@ -36,10 +38,11 @@ WebSocket 消息（`t` 是类型）：
 - 客户端发：`hello{avatar?}`、`ping{c,r?,d?}`（r：自己量到的来回毫秒；d：和房间时间线差多少毫秒，没在放时 null）、
   `play|pause|seek{pos,at?,id?}`（at：按下那一刻的服务器时间，5 秒前到 0.5 秒后之间才信；id：这一下的编号，原样带回）、`start{pos}`（等候室里开始）、`loaded{path}`（这一集准备好了）、
   `buffer{on,pos}`、`media{media}`（换集）、`chat{text}`、`bye`、`end`（发起人结束）。
-- 服务器发：`welcome{you,room,members,invited,state,chat,s}`、`invited{member,by}`（有人被邀请了）、`state{state}`、`media{media,state,by}`、`member{ev,member}`（join / back / away / leave / buffer / ready）、
+- 服务器发：`welcome{you,room,members,invited,state,chat,s}`、`invited{member,by}`（有人被邀请了，`member.at` 是邀请的时刻）、`declined{member}`（被邀请的人这次来不了）、`state{state}`、`media{media,state,by}`、`member{ev,member}`（join / back / away / leave / buffer / ready）、
   `chat{msg}`、`pong{c,s,sync}`（sync：别人和房间差多少毫秒）、`ended{by}`、`error{code,message}`。
 - `state` 是一条时间线「从服务器时间 `at`（毫秒）起，停着 / 放着，从 `pos` 秒开始」；`cause` 说为什么（play、pause、seek、wait、start、media、resume、timeout），
-  `timeout` 时 `late` 是还没好的人；`seq` 每次加一（客户端丢掉过时的），`id` 是引起它的那一下操作。
+  `timeout` 时 `late` 是还没好的人的名字、`lateIds` 是他们设备那一条的 id（自己那台认得出：「你的网络较慢，大家先继续播放了」）；`seq` 每次加一（客户端丢掉过时的），`id` 是引起它的那一下操作。
+- 开播、换集时只等 40 秒内有心跳的连接（App 每 10 秒一次）：挂在后台、早就断了只是还没关的那条不让大家白等 10 秒。
 - 同步（用户要求「一按就生效、双方毫秒级同步」）：放着的时间线用按下那一刻（客户端带来的 `at`），不是服务器收到的时刻；
   开播、换集、缓冲好了（resume / timeout）不是收到就放，`at` 定在将来（最慢那台单程 + 120 毫秒，150～800 毫秒），大家停在同一格、到点同时放。
   客户端校时取来回最快的那一次；跟上别人时先精确跳到「稍后某个时刻该在的那一格」再到点开播，放着时差一点点就微调速度（最多 5%）追平。
@@ -55,7 +58,7 @@ WebSocket 消息（`t` 是类型）：
 
 - 本地测试：`node watch/test.mjs watch/worker.js`（Miniflare 跑真的 Worker 和 Durable Object，账户服务用替身）：建房、加入、同步（编号、回声、按下的时刻、
   定在将来的一起开始、大家差多少）、缓冲等待、
-  开播 / 换集一起准备、聊天、掉线重连、同账户多设备、@ 邀请与收件箱、结束、满员。
+  开播 / 换集一起准备、聊天、掉线重连、同账户多设备、@ 邀请与收件箱、回绝、快速重连算回来、结束时收起邀请、结束、满员。
 - 发布：`CLOUDFLARE_API_TOKEN=… python3 watch/deploy.py`（迁移 v1 → v2 加收件箱；`--check` 只看线上状态）。
   @ 邀请要账户服务先有 `/v1/people/find`、`/v1/watch/invite` 和用户名（账户服务不在这个仓库）。
 
