@@ -1,5 +1,9 @@
 /**
- * Dropbox Video Proxy — Cloudflare Worker (v25.21 · 2026-12-20)
+ * Dropbox Video Proxy — Cloudflare Worker (v25.22 · 2026-12-20)
+ *
+ * v25.22 —— 分段直出过闸门（内存预算 + 公平调度）：App 的预先缓存退到后台时一下子要一百多段，isolate 的内存撑爆、
+ *           所有在飞的请求一起断（12 月 16–19 日每天一阵 exceededMemory，别人正在看的也跟着卡）。现在按每段估的内存开销准入，
+ *           正在看的人先、在途字节少的客户端先、靠前的分段先，成批下载最多用七成五的预算（见 hlsGateEnter 上面的说明）
  * ────────────────────────────────────────────────────────────────
  * v25.21 —— 起播快一点：主列表读「认好字的图形字幕轨」各条同时读（以前一条一条读，十几条轨的片子要多等好几秒）
  *
@@ -1924,7 +1928,7 @@ function osVttFull(cues, dur) {
   return out.join('\n');
 }
 
-const STREAM_VER = 'v25.21';
+const STREAM_VER = 'v25.22';
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 //  v25.17：OpenSubtitles 上所有语言的字幕（目录 + 有人选了才下载）、增强搜索、调用记录（后台诊断）
@@ -6163,6 +6167,8 @@ async function handleHealth(env, request) {
       : snap?.auto ? `${ar} · ${snap.auto.videos.length} 部电影 · ${Math.max(0, Math.round((Date.now() - (snap.auto.at || 0)) / 1000))}s 前列过${tvSubNote}`
       : `${ar} · 还没列过${tvSubNote}`]);
   } catch {}
+  // v25.22：分段直出的闸门现在什么样（每个 isolate 各有一份，这里是回这一页的那个）
+  try { c.extras.push(['分段直出的闸门', hlsGateText()]); } catch {}
 
   c.status = c.account && c.folder ? '✅ OK' : '⚠️ Partial';
   await featP;
@@ -14392,6 +14398,251 @@ function hlsFail(status, message) {
  * 主画面（视频 + 复用音轨）先查边缘缓存；同一 isolate 里正有一路预取在取这一段，
  * 就等它写完再从缓存出。现取的这一遍取完以后，后台接着把下一段取进缓存。
  */
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+//  v25.22：分段直出的准入 —— 内存预算 + 公平调度
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// 出了什么事（线上日志，12 月 16–19 日每天一阵）：App 的预先缓存 / 下载退到后台时把 160 个分段一次交给系统，系统在一条
+// HTTP/2 连接上同时发出一百多个分段请求。每一段直出要在内存里放一个回源窗口（首段 1MB + 几片 4MB）和正在拼的分片，
+// 一百多段同时出，isolate 的 128MB 一下就满（exceededMemory）：同一个 isolate 里所有在飞的请求一起断，别人正在看的也跟着卡。
+// 办法：直出一段之前先过这道闸门。
+// · 预算按内存算，不按个数（HLS_GATE_MB，默认 64MB）：每段的开销从索引里这一段的字节数估（hlsGateCost）。1080p 的小段能同时出
+//   十来段，4K remux 的大段同时两三段；没有人在出时来的那一段总是放行（比预算还大的段也出得来）。
+// · 先后（hlsGatePick）：正在看的人排在成批下载的前面（成批 = 带 X-Cuven-Batch: 1 的，或者同一个客户端同时挂着 4 段以上的）；
+//   同一类里按「已经得到的服务」轮（起始时间公平排队：每个客户端记一个虚拟时间标签，放行一段就往后推这一段的开销，
+//   标签小的先；新来的从现在的虚拟时间起算，不翻旧账）：两个人同时下各得一半，只有一个人时整个预算都给他，不空着；
+//   同一个客户端同一部片里，靠前的分段先（先看到的先出）。
+// · 成批下载最多用到预算的 75%，剩下的留给正在看的人：他的请求来了不用等成批的那几段出完。
+// · 排第一的放不进去（它要的比剩下的多）：1.5 秒内后面放得进的小段可以先走（回填），过了就都让着它 —— 大段不会饿死。
+// · 等的人各等各的（自己的定时器每 ~150 毫秒看一眼；有人出完会叫一声排第一的，叫不到也不要紧）：在出的那条请求被运行时半路
+//   收走，等的人照样轮得到。在出的 2 分钟没动静、等的 2 秒没看过，都当已经走了（防漏）。
+// · 等够 90 秒回 503 + Retry-After（系统的后台下载 60 秒收不到字节会自己重来，一般到不了这里）；等的超过 512 个直接 503。
+// · 后台预取是顺手的：有人在等、或者放进去就超过成批那一档，这一次就不取。
+// · 闸门自己出任何意外都放行：只可能更稳，不可能把本来能放的弄成不能放。
+const HLS_GATE_MB = 64;                     // 一个 isolate 里直出分段同时占的内存预算（估算值）
+const HLS_GATE_RESERVE = 0.25;              // 留给正在看的人的那一截
+const HLS_GATE_BULK_N = 4;                  // 同一个客户端同时挂着（在出 + 在等）超过这么多段：算成批下载
+const HLS_GATE_POLL_MS = 150;               // 等的人多久自己看一眼
+const HLS_GATE_DEAD_MS = 2000;              // 等的人这么久没看过：当它走了
+const HLS_GATE_IDLE_MS = 120000;            // 在出的一段这么久没动静：当它没了
+const HLS_GATE_PASS_MS = 1500;              // 排第一的放不进去时，后面的小段这么久以内可以先走
+const HLS_GATE_WAIT_MS = 90000;             // 最多等这么久
+const HLS_GATE_QUEUE = 512;                 // 等的人上限
+function hlsGateNew() {
+  // vt：虚拟时间（最近放行的那一段的起始标签）；tags：客户端 → 它下一段的起始标签（= 已经得到的服务）
+  return { seq: 0, budget: HLS_GATE_MB * 1048576, active: new Set(), waiting: [], vt: 0, tags: new Map(), logAt: 0,
+    n: { served: 0, queued: 0, shed: 0, reaped: 0, maxWait: 0 } };
+}
+const HLS_GATE = hlsGateNew();
+const hlsGateBudget = env => envInt(env && env.HLS_GATE_MB, HLS_GATE_MB, 4, 96) * 1048576;
+
+/** 直出这一段大概同时占多少内存：回源窗口（首段 1MB + 在飞的几片 + 正在交付的一片，不超过这一段的字节数）+ 正在拼的分片 + 零头 */
+function hlsGateCost(env, bytes) {
+  const b = Math.max(0, Number(bytes) || 0);
+  const rest = Math.max(0, b - HLS_FIRST);
+  const slice = Math.max(HLS_SLICE, Math.ceil(rest / 24 / 1048576) * 1048576);
+  return Math.min(b, HLS_FIRST + (hlsWindow(env) + 1) * slice) + Math.min(b, HLS_FRAG_BYTES) + 1048576;
+}
+
+/** 走了的清掉：在出的太久没动静（所在请求被半路收走，没来得及交还）、等的太久没看过 */
+function hlsGateSweep(G, now) {
+  for (const a of G.active) {
+    if (now - a.at > (a.ttl || HLS_GATE_IDLE_MS)) { G.active.delete(a); G.n.reaped++; }
+  }
+  if (G.waiting.some(w => now - w.beat > HLS_GATE_DEAD_MS)) {
+    G.waiting = G.waiting.filter(w => {
+      const live = now - w.beat <= HLS_GATE_DEAD_MS;
+      if (!live) w.gone = true;
+      return live;
+    });
+  }
+}
+
+/** 现在该放谁进去；谁都放不进去 → null。只看状态、不改状态（等的人拿它问「是不是轮到我了」） */
+function hlsGatePick(G, now) {
+  if (!G.waiting.length) return null;
+  let used = 0;
+  const load = new Map(), pend = new Map();
+  for (const a of G.active) {
+    used += a.cost;
+    load.set(a.who, (load.get(a.who) || 0) + a.cost);
+    if (!a.flag) pend.set(a.who, (pend.get(a.who) || 0) + 1);
+  }
+  for (const w of G.waiting) if (!w.flag) pend.set(w.who, (pend.get(w.who) || 0) + 1);
+  const bulk = w => w.flag || (pend.get(w.who) || 0) > HLS_GATE_BULK_N;
+  const fits = w => !G.active.size || used + w.cost <= (bulk(w) ? G.budget * (1 - HLS_GATE_RESERVE) : G.budget);
+  // 先挑哪一组（客户端 × 是不是成批）：正在看的先；起始标签小的先（已经得到的服务少）；一样就在途字节少的先，
+  // 再按组里等得最久的那个的先后。组里先出等得最久的那个在下的那部片、靠前的分段
+  const best = list => {
+    const groups = new Map();
+    for (const w of list) {
+      const b = bulk(w) ? 1 : 0, key = b + '|' + w.who;
+      let g = groups.get(key);
+      if (!g) groups.set(key, g = { b, s: Math.max(G.vt, G.tags.get(w.who) || 0), load: load.get(w.who) || 0, oldest: w, list: [] });
+      if (w.seq < g.oldest.seq) g.oldest = w;
+      g.list.push(w);
+    }
+    const lt = (x, y) => x.b !== y.b ? x.b < y.b : x.s !== y.s ? x.s < y.s : x.load !== y.load ? x.load < y.load : x.oldest.seq < y.oldest.seq;
+    let top = null;
+    for (const g of groups.values()) if (!top || lt(g, top)) top = g;
+    if (!top) return null;
+    let pick = top.oldest;
+    for (const w of top.list) {
+      if (w.idh === pick.idh && (w.k < pick.k || (w.k === pick.k && w.seq < pick.seq))) pick = w;
+    }
+    return pick;
+  };
+  const first = best(G.waiting);
+  if (!first || fits(first)) return first;
+  if (now - first.at > HLS_GATE_PASS_MS) return null;
+  return best(G.waiting.filter(w => w !== first && fits(w)));
+}
+
+/** 放行：从队里拿掉、发令牌，把这个客户端的标签往后推这一段的开销（虚拟时间跟到这一段的起始标签） */
+function hlsGateAdmit(G, w, now) {
+  const i = G.waiting.indexOf(w);
+  if (i >= 0) G.waiting.splice(i, 1);
+  const start = Math.max(G.vt, G.tags.get(w.who) || 0);
+  G.vt = start;
+  G.tags.delete(w.who);                       // 重新放到最后：表满了先丢最久没用的
+  G.tags.set(w.who, start + w.cost);
+  if (G.tags.size > 256) G.tags.delete(G.tags.keys().next().value);
+  const tok = { who: w.who, flag: w.flag, cost: w.cost, at: now, waited: Math.max(0, now - w.at) };
+  G.active.add(tok);
+  G.n.served++;
+  if (tok.waited > 0) {
+    G.n.queued++;
+    if (tok.waited > G.n.maxWait) G.n.maxWait = tok.waited;
+  }
+  return tok;
+}
+
+/** 叫一声现在排第一的（它也会自己看，叫不到不要紧） */
+function hlsGateKick(G, now) {
+  try {
+    const w = hlsGatePick(G, now);
+    if (w && w.wake) w.wake();
+  } catch {}
+}
+
+function hlsGateLog(G, now, why) {
+  if (now - G.logAt < 10000) return;
+  G.logAt = now;
+  let used = 0;
+  for (const a of G.active) used += a.cost;
+  console.log(`hls gate: ${why} active=${G.active.size} used=${Math.round(used / 1048576)}MB/${Math.round(G.budget / 1048576)}MB`
+    + ` waiting=${G.waiting.length} clients=${new Set(G.waiting.map(w => w.who)).size} served=${G.n.served} queued=${G.n.queued}`
+    + ` shed=${G.n.shed} reaped=${G.n.reaped} maxWait=${(G.n.maxWait / 1000).toFixed(1)}s`);
+}
+
+/**
+ * 过闸门。回：令牌（直出完了交还：hlsGateLeave）；{ shed } = 太挤了，回 503；{ aborted } = 等的时候客户端走了；
+ * null = 闸门出了意外，直接放行。bytes：这一遍要从上游读多少字节（不给就按这一段的）
+ */
+async function hlsGateEnter(cx, idx, k, request, bytes = 0) {
+  const G = HLS_GATE;
+  let w = null;
+  const drop = () => {
+    if (!w) return;
+    const i = G.waiting.indexOf(w);
+    if (i >= 0) G.waiting.splice(i, 1);
+  };
+  try {
+    const t0 = Date.now();
+    G.budget = hlsGateBudget(cx.env);
+    hlsGateSweep(G, t0);
+    if (G.waiting.length >= HLS_GATE_QUEUE) {
+      G.n.shed++;
+      hlsGateLog(G, t0, 'shed(queue full)');
+      return { shed: true };
+    }
+    if (!(bytes > 0)) {
+      const plan = hlsSegPlan(idx, k);
+      bytes = plan.fetchEnd - plan.start + 1;
+    }
+    const who = request.headers.get('CF-Connecting-IP') || '-';
+    const flag = request.headers.get('X-Cuven-Batch') === '1';
+    w = { who, flag, cost: hlsGateCost(cx.env, bytes), k, idh: idx.idh, seq: ++G.seq, at: t0, beat: t0, gone: false, wake: null };
+    G.waiting.push(w);
+    for (;;) {
+      const now = Date.now();
+      w.beat = now;
+      if (w.gone) { w.gone = false; if (!G.waiting.includes(w)) G.waiting.push(w); }   // 事件循环卡了一下、被当成走了：排回去
+      hlsGateSweep(G, now);
+      if (hlsGatePick(G, now) === w) {
+        const tok = hlsGateAdmit(G, w, now);
+        if (tok.waited > 0) hlsGateLog(G, now, 'queued');
+        // 预算还有富余：让下一个也进来（不用等它自己那 150 毫秒）
+        hlsGateKick(G, now);
+        return tok;
+      }
+      if (request.signal?.aborted) { drop(); hlsGateKick(G, now); return { aborted: true }; }
+      if (now - t0 > HLS_GATE_WAIT_MS) {
+        drop();
+        G.n.shed++;
+        hlsGateLog(G, now, 'shed(waited too long)');
+        hlsGateKick(G, now);
+        return { shed: true };
+      }
+      await Promise.race([hlsSleep(HLS_GATE_POLL_MS + (w.seq % 7) * 6), new Promise(r => { w.wake = r; })]);
+    }
+  } catch (e) {
+    drop();
+    console.error('hls gate:', e && e.message);
+    return null;
+  }
+}
+
+/** 直出还在动（交出一块字节时打一下点） */
+function hlsGateTouch(tok) {
+  if (tok && tok.cost) tok.at = Date.now();
+}
+
+/** 交还令牌（可以重复叫；不是令牌也没事） */
+function hlsGateLeave(tok) {
+  if (!tok || !tok.cost) return;
+  const G = HLS_GATE;
+  if (G.active.delete(tok)) hlsGateKick(G, Date.now());
+}
+
+/** 后台预取问一下：没人在等、放进去不超过成批那一档才给令牌，不然这一次不取 */
+function hlsGateTry(cx, idx, k) {
+  const G = HLS_GATE;
+  try {
+    const now = Date.now();
+    G.budget = hlsGateBudget(cx.env);
+    hlsGateSweep(G, now);
+    if (G.waiting.length) return null;
+    const plan = hlsSegPlan(idx, k);
+    const cost = hlsGateCost(cx.env, plan.fetchEnd - plan.start + 1);
+    let used = 0;
+    for (const a of G.active) used += a.cost;
+    if (G.active.size && used + cost > G.budget * (1 - HLS_GATE_RESERVE)) return null;
+    // 预取在发起它的请求里最多跑 HLS_FLIGHT_MS：到点没交还的当它没了
+    const tok = { who: 'prefetch', flag: true, cost, at: now, waited: 0, ttl: HLS_FLIGHT_MS + 5000 };
+    G.active.add(tok);
+    return tok;
+  } catch (e) {
+    console.error('hls gate(prefetch):', e && e.message);
+    return { cost: 0 };
+  }
+}
+
+/** 给体检页看的一行 */
+function hlsGateText() {
+  const G = HLS_GATE;
+  let used = 0;
+  for (const a of G.active) used += a.cost;
+  return `在出 ${G.active.size} 段（约 ${Math.round(used / 1048576)} / ${Math.round(G.budget / 1048576)} MB），在等 ${G.waiting.length}；`
+    + `这个 isolate 至今放行 ${G.n.served}、排过队 ${G.n.queued}（最久 ${(G.n.maxWait / 1000).toFixed(1)} 秒）、回 503 ${G.n.shed}、回收 ${G.n.reaped}`;
+}
+
+/** 太挤了：稍后再来 */
+function hlsBusy() {
+  return new Response(JSON.stringify({ error: 'busy, retry shortly' }), {
+    status: 503, headers: { ...hlsHeaders('application/json; charset=utf-8', 'no-store'), 'Retry-After': '2' },
+  });
+}
+
 async function hlsSegResponse(cx, idx, k, sel, type, request) {
   if (!(k >= 0 && k < idx.segs.length)) return hlsFail(404, 'no such segment');
   if (request.method === 'HEAD') return new Response(null, { headers: hlsHeaders(type, HLS_LONG) });
@@ -14403,6 +14654,15 @@ async function hlsSegResponse(cx, idx, k, sel, type, request) {
     if (f) res = await hlsAfterFlight(f, key, type, request.signal);
     if (res) { hlsAhead(cx, idx, k); return res; }
   }
+  // v25.22：直出之前过闸门（内存预算 + 公平调度，见上）
+  const gate = await hlsGateEnter(cx, idx, k, request);
+  if (gate && gate.shed) return hlsBusy();
+  if (gate && gate.aborted) return hlsFail(499, 'client closed');
+  if (main && gate && gate.waited > 250) {
+    // 等的这一阵里别人（预取、另一条直出）可能已经把这一段写进缓存了：再看一眼，省一遍回源
+    const res = await hlsSegCached(hlsSegKey(idx, k), type).catch(() => null);
+    if (res) { hlsGateLeave(gate); return res; }
+  }
   const ac = new AbortController();
   const fwd = () => ac.abort(request.signal.reason);
   if (request.signal?.aborted) fwd(); else request.signal?.addEventListener('abort', fwd, { once: true });
@@ -14411,12 +14671,13 @@ async function hlsSegResponse(cx, idx, k, sel, type, request) {
   const it = hlsSegmentParts({ ...cx, signal: ac.signal }, idx, k, sel, { subs: main, pass, alt: main ? hlsAltFor(idx) : -1 });
   let queue = [], finished = false;
   // 整段取完、连接都放掉了，再在后台取下一段 —— 不跟眼前这一段抢那 6 条连接
-  const finish = () => { finished = true; if (main) hlsAhead(cx, idx, k); };
+  const finish = () => { finished = true; hlsGateLeave(gate); if (main) hlsAhead(cx, idx, k); };
   try {
     const r = await it.next();
     if (r.done) finish(); else queue = hlsChunks(r.value);
   } catch (e) {
     ac.abort(e);
+    hlsGateLeave(gate);
     console.error('hls segment:', cx.filePath, k, e && e.message);
     return hlsFail(e?.name === 'AbortError' ? 499 : 502, 'segment unavailable');
   }
@@ -14428,18 +14689,23 @@ async function hlsSegResponse(cx, idx, k, sel, type, request) {
           const r = await it.next();
           if (r.done) finish(); else queue = hlsChunks(r.value);
         }
+        hlsGateTouch(gate);
         c.enqueue(queue.shift());
       } catch (e) {
         ac.abort(e);
+        hlsGateLeave(gate);
         c.error(e);
       }
     },
     cancel(reason) {
       ac.abort(reason);
+      hlsGateLeave(gate);
       it.return().catch(() => {});
     },
   });
-  return new Response(body, { headers: hlsHeaders(type, HLS_LONG) });
+  const headers = hlsHeaders(type, HLS_LONG);
+  if (gate && gate.waited > 0) headers['X-Cuven-Queued'] = String(gate.waited);
+  return new Response(body, { headers });
 }
 
 // ── 分段边缘缓存与预取 ──
@@ -14539,6 +14805,9 @@ function hlsFlight(cx, idx, k) {
     if (f.superseded || (!hlsPassAlive(f.pass) && Date.now() - Math.max(f.pass.tick, f.pass.ended) > 30000)) HLS_FLIGHTS.delete(fk);
   }
   if (HLS_FLIGHTS.has(key) || HLS_FLIGHTS.size >= HLS_FLIGHT_MAX) return null;
+  // v25.22：预取也算进直出的内存预算；直出挤的时候这一次不取
+  const gate = hlsGateTry(cx, idx, k);
+  if (!gate) return null;
   const pass = hlsPassBegin(idx, k);
   // segMs：这一段的片长（等它的请求据此判断它是不是比实时还慢）；claimed：有播放器的请求在等它
   const segMs = (idx.durs && idx.durs[k] > 0 ? idx.durs[k] : hlsSegTarget(cx.env)) * 1000;
@@ -14582,6 +14851,7 @@ function hlsFlight(cx, idx, k) {
   }).then(ok => {
     clearTimeout(timer);
     if (watch) clearTimeout(watch);
+    hlsGateLeave(gate);
     if (!pass.ended) { pass.ended = Date.now(); pass.ok = ok; hlsPassDone(pass); }
     f.ok = ok;
     f.done = true;
@@ -14832,6 +15102,14 @@ async function hlsAltSegResponse(cx, idx, k, i, request) {
   if (HLS_ALT.size > 32) HLS_ALT.delete(HLS_ALT.keys().next().value);
   const r = await hlsAltAwait(idx, k, i, request.signal, HLS_ALT_WAIT_MS);
   if (r) return r;
+  // v25.22：自己读之前过闸门（这一遍读的是和视频同一段字节）；等的这一阵里视频那一遍可能已经顺手写好了：再看一眼
+  const gate = await hlsGateEnter(cx, idx, k, request);
+  if (gate && gate.shed) return hlsBusy();
+  if (gate && gate.aborted) return hlsFail(499, 'client closed');
+  if (gate && gate.waited > 250) {
+    const hit = await caches.default.match(new Request(hlsAltKey(idx, i, k))).catch(() => null);
+    if (hit) { hlsGateLeave(gate); return new Response(hit.body, { headers: hlsHeaders('audio/mp4', HLS_LONG) }); }
+  }
   // 自己读：照旧边切边交（首字节不等整段），同时留一份，整段正常切完再写进缓存
   const ac = new AbortController();
   const fwd = () => ac.abort(request.signal.reason);
@@ -14841,6 +15119,7 @@ async function hlsAltSegResponse(cx, idx, k, i, request) {
   let queue = [], finished = false;
   const done = () => {
     finished = true;
+    hlsGateLeave(gate);
     cx.ctx?.waitUntil?.(caches.default.put(new Request(hlsAltKey(idx, i, k)), hlsOut(hlsConcat(kept), 'audio/mp4')).catch(() => {}));
   };
   const take = parts => { const ch = hlsChunks(parts); for (const x of ch) kept.push(x); return ch; };
@@ -14849,6 +15128,7 @@ async function hlsAltSegResponse(cx, idx, k, i, request) {
     if (r.done) done(); else queue = take(r.value);
   } catch (e) {
     ac.abort(e);
+    hlsGateLeave(gate);
     console.error('hls alt audio:', cx.filePath, k, e && e.message);
     return hlsFail(e?.name === 'AbortError' ? 499 : 502, 'segment unavailable');
   }
@@ -14860,14 +15140,17 @@ async function hlsAltSegResponse(cx, idx, k, i, request) {
           const r = await it.next();
           if (r.done) done(); else queue = take(r.value);
         }
+        hlsGateTouch(gate);
         c.enqueue(queue.shift());
       } catch (e) {
         ac.abort(e);
+        hlsGateLeave(gate);
         c.error(e);
       }
     },
     cancel(reason) {
       ac.abort(reason);
+      hlsGateLeave(gate);
       it.return().catch(() => {});
     },
   });
@@ -14910,9 +15193,18 @@ async function hlsTxSegResponse(cx, idx, k, ai, request) {
   const ck = new Request(`${HLS_SUB_CACHE}t/${idx.idh}/${ai}/${k}`);
   const hit = await caches.default.match(ck).catch(() => null);
   if (hit) return new Response(hit.body, { headers: hlsHeaders('audio/mp4', HLS_LONG) });
+  // v25.22：过闸门。这一遍越过段尾读到下一段末尾（hlsTxSegmentParts），开销按这两段的字节算
+  let span = 0;
+  try {
+    const a = hlsSegPlan(idx, k);
+    span = (k + 1 < idx.segs.length ? hlsSegPlan(idx, k + 1).fetchEnd : a.fetchEnd) - a.start + 1;
+  } catch {}
+  const gate = await hlsGateEnter(cx, idx, k, request, span);
+  if (gate && gate.shed) return hlsBusy();
+  if (gate && gate.aborted) return hlsFail(499, 'client closed');
   try {
     const parts = [], info = {};
-    for await (const p of hlsTxSegmentParts(cx, idx, k, ai, info)) parts.push(...p);
+    for await (const p of hlsTxSegmentParts(cx, idx, k, ai, info)) { hlsGateTouch(gate); parts.push(...p); }
     // 转码有错 / 帧数对不上：照出这一次，不进缓存、也不让下游缓存（下次重转）
     if (info.noStore) return hlsOut(hlsConcat(parts), 'audio/mp4', 'no-store');
     const res = hlsOut(hlsConcat(parts), 'audio/mp4');
@@ -14921,6 +15213,8 @@ async function hlsTxSegResponse(cx, idx, k, ai, request) {
   } catch (e) {
     console.error('hls tx:', cx.filePath, k, e && e.message);
     return hlsFail(e?.name === 'AbortError' ? 499 : 502, 'audio transcode unavailable');
+  } finally {
+    hlsGateLeave(gate);
   }
 }
 
