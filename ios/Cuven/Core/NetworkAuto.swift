@@ -94,6 +94,10 @@ final class NetworkAuto {
 
     private let monitor = NWPathMonitor()
     @ObservationIgnored private var path: NetworkPath?
+    /// 网络最近一次变了（连上 / 断开、Wi‑Fi ↔ 蜂窝）的时刻
+    @ObservationIgnored private var changedAt: Date?
+    /// 刚换过网络（30 秒内）：这时播放出的错多半是换网那一下，不把加速入口记坏
+    var justChanged: Bool { changedAt.map { Date().timeIntervalSince($0) < 30 } ?? false }
     @ObservationIgnored private var started = false
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var pending: Task<Void, Never>?
@@ -168,6 +172,7 @@ final class NetworkAuto {
     // MARK: 内部
 
     private func pathChanged(_ info: NetworkPath) {
+        if let old = path, old.online != info.online || old.kind != info.kind { changedAt = Date() }
         if path?.online == false, info.online {
             reconnectCount += 1
             // 一起看断着的话马上重连（不等它下一次重试）
