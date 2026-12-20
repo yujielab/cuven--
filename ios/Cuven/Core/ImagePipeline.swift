@@ -656,6 +656,7 @@ struct RemoteImageChain: View {
 /// · 深色：暗墨七成以上、亮墨不到一成 —— 贴在压暗的画面上看不见，整枚反白（亮度倒过来，彩色点缀保留色相）；
 /// · 混合（用户 2026-12-18 截图：《坏蛋联盟 2》黑字配红色的「2」，黑字压在深色画面上看不见，要「用滤镜算法自动把黑色改成白色」）：
 ///   黑 / 灰墨占两成以上、亮墨不到一半 —— 只把黑 / 灰的部分变白，彩色和亮的部分不动（LogoHDR）；
+///   黑墨压在字标自己的亮底 / 亮描边上的除外（《鬼灭之刃 无限列车》白圆底上的黑字：变白就成一团白），保留原图（onLightPlate）；
 /// · 浅色：别的都不动 —— 纯红、白字黑描边（亮墨过半，描边不变白，字不会糊成一片）、白字。
 /// 结果按 URL 记在内存和本地。
 @MainActor
@@ -669,11 +670,20 @@ final class LogoTone {
     static let shared = LogoTone()
     private var known: [String: Int] = [:]
     private var pending: [String: Task<Ink?, Never>] = [:]
-    /// v2：多了「混合」，以前记下的「浅色」要重判
-    private let key = "logo_tone_v2"
+    /// v2：多了「混合」，以前记下的「浅色」要重判。
+    /// v3：混合的再看一眼墨边贴着什么（自带亮底的保留原图，LogoTone.onLightPlate）：v2 判成「混合」的重判，别的照搬
+    private let key = "logo_tone_v3"
+    private let oldKey = "logo_tone_v2"
 
     init() {
-        if let d = UserDefaults.standard.dictionary(forKey: key) as? [String: Int] { known = d }
+        let defaults = UserDefaults.standard
+        if let d = defaults.dictionary(forKey: key) as? [String: Int] {
+            known = d
+        } else if let d = defaults.dictionary(forKey: oldKey) as? [String: Int] {
+            known = d.filter { $0.value != Ink.mixed.rawValue }
+            defaults.set(known, forKey: key)
+            defaults.removeObject(forKey: oldKey)
+        }
     }
 
     private func id(_ url: URL) -> String {
@@ -731,6 +741,8 @@ final class LogoTone {
         guard ok else { return .light }
         func lin(_ v: Double) -> Double { v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }
         var ink = 0, dim = 0, lit = 0, black = 0
+        // 每个像素归哪一类（看黑墨的边贴着什么要用）：0 透明，1 黑 / 灰墨，2 彩色的暗墨，3 中间，4 亮墨
+        var cls = [UInt8](repeating: 0, count: w * h)
         var i = 0
         while i < px.count {
             let a = Double(px[i + 3])
@@ -739,21 +751,65 @@ final class LogoTone {
                 let r = min(1, Double(px[i]) / a), g = min(1, Double(px[i + 1]) / a), b = min(1, Double(px[i + 2]) / a)
                 let L = 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
                 ink += 1
+                var c: UInt8 = 3
                 if L < 0.13 {
                     dim += 1
                     // 无彩的暗墨（黑 / 深灰）：三个通道差不多
-                    if max(r, g, b) - min(r, g, b) < 0.12 { black += 1 }
+                    if max(r, g, b) - min(r, g, b) < 0.12 {
+                        black += 1
+                        c = 1
+                    } else {
+                        c = 2
+                    }
                 } else if L > 0.3 {
                     lit += 1
+                    c = 4
                 }
+                cls[i / 4] = c
             }
             i += 4
         }
         guard ink >= 24 else { return .light }
         let n = Double(ink)
         if Double(dim) >= n * 0.7 && Double(lit) <= n * 0.1 { return .dark }
-        if Double(black) >= n * 0.2 && Double(lit) < n * 0.5 { return .mixed }
+        if Double(black) >= n * 0.2 && Double(lit) < n * 0.5 {
+            return onLightPlate(cls, width: w, height: h) ? .light : .mixed
+        }
         return .light
+    }
+
+    /// 黑 / 灰墨压在字标自己的亮底上（用户截图：《鬼灭之刃 无限列车》黑字在白圆底上、还带白描边，
+    /// 黑墨一变白就和白底连成一团白；用户要原来的黑字）：这种字标自带亮底，压在暗画面上本来就看得清，保留原图。
+    /// 认法：从每个黑墨的边往外走（跳过两层抗锯齿的中间色），先碰到的是亮墨还是透明处；贴着亮墨的占六成以上就算。
+    /// 片库抽样：无限列车 0.84、无限城 0.83；黑字黑描边变白更好看的（《坏蛋联盟 2》0、《霸主》0、《歪小子斯科特》0.37、
+    /// 《曼达洛人与古古》0.49）都在五成以下，照旧变白
+    nonisolated static func onLightPlate(_ cls: [UInt8], width w: Int, height h: Int) -> Bool {
+        var clear = 0, light = 0, other = 0
+        let steps: [(Int, Int)] = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+        for y in 0..<h {
+            for x in 0..<w where cls[y * w + x] == 1 {
+                for (dx, dy) in steps {
+                    // 旁边还是暗墨：不是边
+                    let nx = x + dx, ny = y + dy
+                    if nx >= 0, nx < w, ny >= 0, ny < h, cls[ny * w + nx] == 1 || cls[ny * w + nx] == 2 { continue }
+                    var hit = 2
+                    for k in 1...3 {
+                        let qx = x + dx * k, qy = y + dy * k
+                        guard qx >= 0, qx < w, qy >= 0, qy < h else { hit = 0; break }
+                        let c = cls[qy * w + qx]
+                        if c == 0 { hit = 0; break }
+                        if c == 4 { hit = 1; break }
+                        if c == 1 || c == 2 { break }
+                    }
+                    switch hit {
+                    case 0: clear += 1
+                    case 1: light += 1
+                    default: other += 1
+                    }
+                }
+            }
+        }
+        return light >= 24 && Double(light) >= Double(clear + light + other) * 0.6
     }
 }
 

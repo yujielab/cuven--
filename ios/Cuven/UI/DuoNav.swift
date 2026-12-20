@@ -1387,7 +1387,11 @@ struct DuoNavLayer: View {
                 let ff = full.frame(in: .global)
                 let lead = max(0, sf.minX - ff.minX)
                 let trail = max(0, ff.maxX - sf.maxX)
-                let onLeading = edge.map { $0 == .leading } ?? (lead > trail && lead >= 44)
+                // 折起竖拿：那一列（状态栏那一列）一定在右边。退出横屏播放、转回竖屏的那一阵，主页已经按竖屏排好，
+                // 系统却还把那一列的安全区报在左边（用户截图：胶囊跑到左边，几秒后才回右边）——这时不听安全区、也不听系统报的那一边。
+                // 量到的右边那一列这时是 0：按 64 点宽摆，中线照样对着 48.5（和转完以后同一个位置，不跳）
+                let portraitFolded = DuoLayout.isFolded(window: full.size) && full.size.height > full.size.width
+                let onLeading = portraitFolded ? false : (edge.map { $0 == .leading } ?? (lead > trail && lead >= 44))
                 let column = onLeading ? lead : trail
                 let strip = column >= 44 ? column : 64
                 let rail = max(strip / 2, Self.statusAxis)
