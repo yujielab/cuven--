@@ -178,6 +178,14 @@ final class WatchParty {
     var preparing: Bool { !state.playing && (state.cause == "start" || state.cause == "media") }
     var overlayVisible: Bool { phase == .watching && playerVisible && !pipActive }
 
+    /// 加入页正显示着（被邀请的人点了「加入」）：房间已经在放时先不进播放器，留在加入页把波纹放完，点「跟上大家」再进。
+    /// 用户反馈 2026-12-20「build 892 没有看到效果」：以前加入已经开始的房间是马上进播放器，加入页一闪就收下去，波纹没机会放。
+    /// 只按住「已经在放」这一种：开播 / 换集（大家在准备、要等每个人载入）照旧马上进，不让别人等。离开房间时清掉
+    @ObservationIgnored var holdJoin = false
+    /// 等候室已经开着时在邀请弹窗上点了「加入」（比如开着账户页「一起看邀请」等邀请）：开着的那张 sheet 换成加入页。
+    /// WatchLobbyView 接过去就清掉
+    var lobbyJoin: WatchJoinTicket?
+
     @ObservationIgnored weak var model: AppModel?
 
     // MARK: 连接
@@ -323,9 +331,17 @@ final class WatchParty {
     /// 邀请弹窗上点了「加入」：直接进房间（等候室里等大家，或者跟上已经在放的）
     func joinFromInvite(code c: String, model: AppModel, ticket: WatchJoinTicket? = nil) {
         if DemoData.enabled { return }
+        let fresh = !WatchLobby.isUp
         join(code: c, model: model)
-        // 带上这个邀请：等候室先显示加入页（正在加入 → 加入成功放波纹）
-        WatchLobby.present(joining: phase == .joining ? ticket : nil)
+        // 带上这个邀请：等候室先显示加入页（正在加入 → 加入成功放波纹）。join 里先离开旧房间会清掉 holdJoin，所以在它后面设
+        let showsJoin = phase == .joining && ticket != nil
+        if fresh {
+            holdJoin = showsJoin
+            WatchLobby.present(joining: showsJoin ? ticket : nil)
+        } else if showsJoin {
+            // 等候室已经开着（账户页「一起看邀请」、自己别的房间）：交给开着的那张换成加入页，它自己按住
+            lobbyJoin = ticket
+        }
     }
 
     /// 邀请链接：先打开等候室，看看是什么房间，再点「加入」
@@ -460,6 +476,7 @@ final class WatchParty {
         disconnectedSince = nil
         ownRequest = nil
         attachedPath = nil
+        holdJoin = false
         if loadingNotice {
             loadingNotice = false
             PlayerLoadingOverlay.shared.setNotice(nil)
@@ -690,8 +707,8 @@ final class WatchParty {
             state = Self.state(from: o["state"] as? [String: Any])
             startPing(socketGen)
             if phase == .joining { phase = .lobby }
-            // 房间已经在放 / 在准备开播：直接进播放器跟上大家
-            if phase == .lobby, started || state.playing || preparing { enterPlayer() }
+            // 房间已经在放 / 在准备开播：直接进播放器跟上大家（已经在放、加入页按住时先留在加入页放波纹，见 holdJoin）
+            if phase == .lobby, preparing || ((started || state.playing) && !holdJoin) { enterPlayer() }
             if phase == .watching {
                 if again { toast("已重新连接") }
                 align()
@@ -715,7 +732,7 @@ final class WatchParty {
             state = s
             if state.cause == "start" { started = true }
             announce(state, old: old)
-            if phase == .lobby, state.playing || preparing { enterPlayer() }
+            if phase == .lobby, preparing || (state.playing && !holdJoin) { enterPlayer() }
             syncLoadingNotice()
             align()
             reportLoadedIfReady()
