@@ -5,13 +5,14 @@ import UIKit
 //
 // 参考图（Newsroom，App 是深色的，照它的深色样式）：
 // · 顶上：大标题「直播」，右边一颗国家和地区（国旗、名字、⌄，点开改）和一颗「搜索」——Newsroom 的「Newsroom ⌄ 🔍 Search」；
-// · 头条：一整块大图（频道只有台标：台标放大，底下铺一片按台标颜色调的渐变），压在上面一枚彩色分类胶囊、粗体大字台名、
-//   一行灰字，下面一颗深色胶囊「立即观看」——Newsroom 那张「ENVIRONMENT」头条；
-// · 「精选频道」：居中的标题、横着翻的大圆角卡（后一张露一点边）、左边页码点、右边一对圆形的上一张 / 下一张，
-//   下面居中台名和一行灰字——Newsroom 的「Photo Spotlight」；
+// · 精选：横着翻的大圆角卡（后一张露一点边），左边一对圆形的上一张 / 下一张、右边页码点，
+//   下面居中台名和一行灰字——Newsroom 的「Photo Spotlight」。用户要求 2026-12-21：顶上的头条大图（台标大图、分类胶囊、
+//   大字台名、「立即观看」）整块去掉，「精选频道」几个字去掉，上一张 / 下一张和页码点左右对调；
 // · 收藏的、看过的：两排小卡；
 // · 分类：一排胶囊；下面一张张大圆角卡（上面台标块，下面小字分类、粗体台名、一行灰字）——Newsroom 的新闻卡。
-// 选国家和地区（参考图：圆形国旗、名字、右边单选圈、细线分隔、右上角 ×）：LiveRegionPicker。
+// 直播不给用户看个数和清晰度（用户要求 2026-12-21「直播不允许有计数和清晰度信息显示给用户」）：卡片、列表只写国家或地区、分类，
+// 没有「1080p」「N 个频道」，旁白也不念。
+// 选国家和地区（参考图：圆形国旗、名字、打勾；搜索框右端一颗「取消设置」）：LiveRegionPicker。
 
 // MARK: - 台标的颜色
 
@@ -27,7 +28,7 @@ enum LiveLogoTone {
 
     static func cached(_ url: URL?) -> LiveLogoLook? { url.flatMap { cache[$0] } }
 
-    /// 取一次就记住（同一个台标在头条、精选、卡片里各出现一次）
+    /// 取一次就记住（同一个台标在精选、卡片里各出现一次）
     static func look(_ url: URL) async -> LiveLogoLook? {
         if let c = cache[url] { return c }
         guard let img = await ImagePipeline.shared.image(url, maxPixel: 64) else { return nil }
@@ -87,13 +88,11 @@ struct LiveLogoStage: View {
     let look: LiveLogoLook?
     /// 台标占这块的多大（宽、高各占的比例）
     var logoFraction: CGFloat = 0.5
-    /// false：底色由外面画（头条把底色铺进侧边那一列，台标还在安全区里居中）
-    var drawsBackground = true
 
     var body: some View {
         GeometryReader { geo in
             ZStack {
-                if drawsBackground { Self.backdrop(look) }
+                Self.backdrop(look)
                 if let url = channel.logo {
                     RemoteImage(url: url, maxPixel: max(geo.size.width, geo.size.height) * 2, contentMode: .fit, placeholder: .clear)
                         .frame(width: geo.size.width * logoFraction, height: geo.size.height * logoFraction)
@@ -184,25 +183,9 @@ extension LiveChannel {
         return L10n.t(name)
     }
 
-    /// 头条那枚分类胶囊的颜色（Newsroom 每一类一种颜色）
-    static func categoryColor(_ g: String?) -> Color {
-        switch (g ?? "").lowercased() {
-        case "news": Color(red: 0.84, green: 0.22, blue: 0.2)
-        case "sports", "outdoor": Color(red: 0.36, green: 0.55, blue: 0.22)
-        case "music": Color(red: 0.62, green: 0.3, blue: 0.86)
-        case "kids", "animation", "family": Color(red: 0.93, green: 0.52, blue: 0.13)
-        case "movies", "series", "classic": Color(red: 0.36, green: 0.36, blue: 0.86)
-        case "documentary", "science", "education", "culture": Color(red: 0.13, green: 0.58, blue: 0.62)
-        case "business", "legislative", "weather": Color(red: 0.15, green: 0.45, blue: 0.85)
-        case "entertainment", "comedy", "lifestyle": Color(red: 0.88, green: 0.27, blue: 0.52)
-        default: Color(white: 0.34)
-        }
-    }
-
-    /// 卡片最下面那行：国家或地区 · 画质（都没有就是「直播」）
+    /// 卡片最下面那行：国家或地区（没有就是「直播」）。不写清晰度：直播不给用户看清晰度和个数（用户要求 2026-12-21）
     var cardMeta: String {
-        let s = [Self.regionName(c), qualityLabel].compactMap { $0 }.joined(separator: " · ")
-        return s.isEmpty ? L("直播") : s
+        Self.regionName(c) ?? L("直播")
     }
 }
 
@@ -266,81 +249,8 @@ struct LiveChannelCard: View {
     }
 }
 
-/// 头条（照 Newsroom 的「ENVIRONMENT」那张）：一整块台标图，往下渐隐到黑；压在上面分类胶囊、大字台名、一行灰字；
-/// 下面一颗深色胶囊「立即观看」
-struct LiveHero: View {
-    let channel: LiveChannel
-    let context: [String]
-    let metrics: DSMetrics
-    @State private var look: LiveLogoLook?
-    /// 大字台名跟着系统的「更大字体」放大（放不下时 minimumScaleFactor 再缩回去）
-    @ScaledMetric(relativeTo: .largeTitle) private var titleScale: CGFloat = 1
-
-    var body: some View {
-        let height = min(max(metrics.width * (metrics.wide ? 0.42 : 0.78), 300), 520)
-        let tone = look ?? LiveLogoTone.cached(channel.logo)
-        VStack(alignment: .leading, spacing: 0) {
-            ZStack(alignment: .bottomLeading) {
-                LiveLogoStage(channel: channel, look: tone, logoFraction: metrics.wide ? 0.34 : 0.46, drawsBackground: false)
-                    .frame(height: height)
-                // 往下渐黑也铺进侧边那一列（和底色一起，那一列跟着页面一起渐黑）
-                LinearGradient(stops: [.init(color: .clear, location: 0.35), .init(color: .black.opacity(0.75), location: 0.78), .init(color: .black, location: 1)],
-                               startPoint: .top, endPoint: .bottom)
-                    .padding(.leading, -metrics.leadingInset)
-                    .padding(.trailing, -metrics.trailingInset)
-                VStack(alignment: .leading, spacing: 12) {
-                    if let g = channel.categories.first {
-                        Text(LiveChannel.categoryName(g))
-                            .font(.footnote.weight(.bold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(LiveChannel.categoryColor(g), in: Capsule())
-                    }
-                    Text(channel.name)
-                        .font(.system(size: (metrics.wide ? 46 : 34) * titleScale, weight: .bold))
-                        .foregroundStyle(.white)
-                        .lineLimit(2)
-                        .minimumScaleFactor(0.5)
-                    Text(channel.cardMeta)
-                        .font(.headline)
-                        .foregroundStyle(.white.opacity(0.8))
-                }
-                .padding(.horizontal, metrics.margin)
-                .padding(.bottom, 8)
-                .accessibilityElement(children: .combine)
-                .accessibilityAddTraits(.isHeader)
-            }
-            // 底色铺满整宽：连同 iPhone Duo 折起时侧边那一列、iPhone 横着时两边的安全区
-            // （用户要求 2026-12-18「允许颜色扩展出边界」；和 DSShelf 一样按安全区往外伸）。台标、字、按钮还在安全区里
-            .background {
-                LiveLogoStage.backdrop(tone)
-                    .padding(.leading, -metrics.leadingInset)
-                    .padding(.trailing, -metrics.trailingInset)
-            }
-            NavigationLink(value: Route.liveWatch(LiveWatchTarget(id: channel.id, context: context))) {
-                Label(L("立即观看"), systemImage: "play.fill")
-                    .font(.headline)
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 26)
-                    .frame(minHeight: 50)
-                    .background(Color(white: 0.15), in: Capsule())
-            }
-            .buttonStyle(PressableStyle())
-            .liveFavoriteMenu(channel)
-            .accessibilityLabel(L("立即观看 \(channel.name)"))
-            .padding(.horizontal, metrics.margin)
-            .padding(.top, 20)
-        }
-        .task(id: channel.logo) {
-            guard let url = channel.logo, look == nil else { return }
-            look = await LiveLogoTone.look(url)
-        }
-    }
-}
-
-/// 「精选频道」（照 Newsroom 的「Photo Spotlight」）：居中标题；横着翻的大圆角卡，后一张露一点边；
-/// 左边页码点、右边上一张 / 下一张；下面居中台名和一行灰字
+/// 精选（照 Newsroom 的「Photo Spotlight」）：横着翻的大圆角卡，后一张露一点边；左边上一张 / 下一张、右边页码点；
+/// 下面居中台名和一行灰字。在直播页最上面，不带标题（用户要求 2026-12-21：「精选频道」几个字去掉，箭头和页码点左右对调）
 struct LiveSpotlight: View {
     let channels: [LiveChannel]
     let metrics: DSMetrics
@@ -352,11 +262,6 @@ struct LiveSpotlight: View {
         let index = current.flatMap { ids.firstIndex(of: $0) } ?? 0
         let cardW = min(metrics.width - metrics.margin * 2 - 28, metrics.wide ? 520 : 400)
         VStack(spacing: 22) {
-            Text(L("精选频道"))
-                .font(.title.bold())
-                .foregroundStyle(.white)
-                .frame(maxWidth: .infinity)
-                .accessibilityAddTraits(.isHeader)
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(spacing: 14) {
                     ForEach(channels) { ch in
@@ -374,7 +279,11 @@ struct LiveSpotlight: View {
             .contentMargins(.horizontal, metrics.margin, for: .scrollContent)
             .scrollTargetBehavior(.viewAligned)
             .scrollPosition(id: $current)
+            // 左边上一张 / 下一张，右边页码点（用户要求 2026-12-21 对调：以前点在左、箭头在右）
             HStack(spacing: 10) {
+                arrow("chevron.left", L("上一个"), enabled: index > 0) { go(index - 1, ids) }
+                arrow("chevron.right", L("下一个"), enabled: index < ids.count - 1) { go(index + 1, ids) }
+                Spacer(minLength: 12)
                 HStack(spacing: 10) {
                     ForEach(Array(ids.enumerated()), id: \.offset) { i, _ in
                         Circle()
@@ -384,9 +293,6 @@ struct LiveSpotlight: View {
                 }
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(L("第 \(index + 1) 个，共 \(ids.count) 个"))
-                Spacer(minLength: 0)
-                arrow("chevron.left", L("上一个"), enabled: index > 0) { go(index - 1, ids) }
-                arrow("chevron.right", L("下一个"), enabled: index < ids.count - 1) { go(index + 1, ids) }
             }
             .padding(.horizontal, metrics.margin)
             if channels.indices.contains(index) {
@@ -450,11 +356,12 @@ private struct LiveSpotCard: View {
     }
 }
 
-// MARK: - 选国家和地区（参考图 2026-12-19：白色面板、大标题、胶囊搜索、大行距圆形国旗、打勾、白圆钮 ×）
+// MARK: - 选国家和地区（参考图 2026-12-19：白色面板、大标题、胶囊搜索、大行距圆形国旗、打勾；搜索框右端「取消设置」）
 
 /// 选国家和地区（第一次进直播、点顶上那颗按钮）。照用户给的参考图改（2026-12-19「参考UI以改进cuven」）：
 /// 白色面板；左对齐的大粗标题和一行灰字；细灰边的胶囊搜索框；一行一个圆形国旗 + 名字（大字、行距宽、没有分隔线），按拼音排，
-/// 在用的那一个后面打勾。右上角白色圆钮的叉；iPhone Duo 折起时叉放进侧边那一列（对着状态栏的中线，在状态栏下面，参考图就是这样）
+/// 在用的那一个后面打勾。不改就收起：搜索框右端的「取消设置」（用户要求 2026-12-21：原先右上角——iPhone Duo 折起时在侧边那一列——
+/// 的白圆钮叉挪进搜索框，改成这一颗）、往下拽（第一次进直播还没选过时拽不下来）
 struct LiveRegionPicker: View {
     private let store = LiveStore.shared
     @Environment(\.dismiss) private var dismiss
@@ -490,93 +397,48 @@ struct LiveRegionPicker: View {
                 || (english.localizedString(forRegionCode: code)?.lowercased().contains(q) ?? false)
         }
         let list = sorted.filter { ($0.key != here || !q.isEmpty) && matches($0.key) }
-        GeometryReader { geo in
-            let ins = geo.safeAreaInsets
-            let column: HorizontalEdge? = DuoLayout.hasSideColumn(leading: ins.leading, trailing: ins.trailing)
-                ? (ins.trailing > ins.leading ? .trailing : .leading) : nil
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(L("选择国家和地区"))
-                        .font(.largeTitle.bold())
-                        .foregroundStyle(Self.ink)
-                        .padding(.top, 72)
-                        .accessibilityAddTraits(.isHeader)
-                    Text(L("直播页会优先显示所选地区的频道。你可以随时在直播页顶部更改。"))
-                        .font(.body)
-                        .foregroundStyle(Self.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.top, 12)
-                    searchField
-                        .padding(.top, 36)
-                        .padding(.bottom, 6)
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        if q.isEmpty {
-                            if let here { row(here, note: L("你所在的地区"), selected: selected) }
-                            row(LiveStore.allRegions, selected: selected)
-                        }
-                        ForEach(list) { r in
-                            row(r.key, selected: selected)
-                        }
-                        if !q.isEmpty, list.isEmpty {
-                            Text(L("没有找到「\(query.trimmingCharacters(in: .whitespaces))」"))
-                                .font(.body)
-                                .foregroundStyle(Self.tertiary)
-                                .padding(.vertical, 24)
-                        }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                Text(L("选择国家和地区"))
+                    .font(.largeTitle.bold())
+                    .foregroundStyle(Self.ink)
+                    .padding(.top, 72)
+                    .accessibilityAddTraits(.isHeader)
+                Text(L("直播页会优先显示所选地区的频道。你可以随时在直播页顶部更改。"))
+                    .font(.body)
+                    .foregroundStyle(Self.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 12)
+                searchField
+                    .padding(.top, 36)
+                    .padding(.bottom, 6)
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    if q.isEmpty {
+                        if let here { row(here, note: L("你所在的地区"), selected: selected) }
+                        row(LiveStore.allRegions, selected: selected)
+                    }
+                    ForEach(list) { r in
+                        row(r.key, selected: selected)
+                    }
+                    if !q.isEmpty, list.isEmpty {
+                        Text(L("没有找到「\(query.trimmingCharacters(in: .whitespaces))」"))
+                            .font(.body)
+                            .foregroundStyle(Self.tertiary)
+                            .padding(.vertical, 24)
                     }
                 }
-                .padding(.horizontal, 20)
-                .padding(.bottom, 40)
-                .frame(maxWidth: 640, alignment: .leading)
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .scrollDismissesKeyboard(.immediately)
-            .overlay { closeButton(column: column, ins: ins, sheetTop: geo.frame(in: .global).minY - ins.top) }
+            .padding(.horizontal, 20)
+            .padding(.bottom, 40)
+            .frame(maxWidth: 640, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .scrollDismissesKeyboard(.immediately)
         .background(Color.white.ignoresSafeArea())
         .environment(\.colorScheme, .light)
     }
 
-    /// 右上角白色圆钮的叉（和「报告问题」那一页同一个样子）。iPhone Duo 折起：放进侧边那一列，中线对着状态栏（DuoRail），
-    /// 高低照系统返回钮的位置（窗口顶上安全区往下 172 点，刷视频页也这么摆），参考图里叉就在状态栏下面
-    @ViewBuilder
-    private func closeButton(column: HorizontalEdge?, ins: EdgeInsets, sheetTop: CGFloat) -> some View {
-        let button = Button {
-            dismiss()
-        } label: {
-            Image(systemName: "xmark")
-                .font(.system(size: 19, weight: .medium))
-                .foregroundStyle(Self.ink)
-                .frame(width: 48, height: 48)
-                .background(Circle().fill(Color.white))
-                .overlay(Circle().strokeBorder(Color.black.opacity(0.08), lineWidth: 1))
-                .shadow(color: Color.black.opacity(0.12), radius: 10, y: 4)
-        }
-        .buttonStyle(PressableStyle())
-        .keyboardShortcut(.cancelAction)
-        .accessibilityLabel(L("关闭"))
-        if let column {
-            let slot = column == .trailing ? (DuoRail.shared.fromTrailing ?? ins.trailing / 2) * 2 : ins.leading
-            button
-                .frame(width: slot)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: column == .trailing ? .topTrailing : .topLeading)
-                .padding(.top, max(12, Self.windowTop + 172 - sheetTop))
-                .ignoresSafeArea()
-        } else {
-            button
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                .padding(.top, 14)
-                .padding(.trailing, 16)
-        }
-    }
-
-    /// 窗口顶上的安全区（不算导航栏）
-    private static var windowTop: CGFloat {
-        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
-        return scene?.keyWindow?.safeAreaInsets.top ?? 0
-    }
-
-    /// 细灰边的胶囊；点进去边变深
+    /// 细灰边的胶囊；点进去边变深。右端隔一道细线是「取消设置」：不改国家和地区，收起这一页
     private var searchField: some View {
         HStack(spacing: 10) {
             Image(systemName: "magnifyingglass")
@@ -599,6 +461,23 @@ struct LiveRegionPicker: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(L("清除"))
             }
+            Rectangle()
+                .fill(Color(white: 0.82))
+                .frame(width: 1, height: 22)
+                .accessibilityHidden(true)
+            Button {
+                dismiss()
+            } label: {
+                Text(L("取消设置"))
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(Self.ink)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .keyboardShortcut(.cancelAction)
         }
         .padding(.horizontal, 18)
         .frame(height: 48)
@@ -781,29 +660,23 @@ struct LiveHomeView: View {
 
     // MARK: 页面
 
-    @ViewBuilder
+    /// 精选（在最上面，不带标题）、收藏的、看过的、全部频道。用户要求 2026-12-21：顶上的头条大图整块去掉（精选里的台一个不少，
+    /// 以前第一个放在头条、其余的进精选），最底下那行「马来西亚 · N 个频道」去掉（直播不给用户看个数）
     private func page(_ m: DSMetrics) -> some View {
         let list = store.regionChannels
         let featured = store.featuredChannels()
-        let listIDs = list.map(\.id)
-        if let hero = featured.first {
-            LiveHero(channel: hero, context: featured.map(\.id), metrics: m)
-        }
-        if featured.count > 2 {
-            LiveSpotlight(channels: Array(featured.dropFirst()), metrics: m)
-                .padding(.top, m.shelfGap)
-        }
         let fav = store.favorites.compactMap { store.channel($0) }
         let recent = store.recents.compactMap { store.channel($0) }
-        if !fav.isEmpty { shelf(L("收藏的频道"), fav, filter: .favorites, m).padding(.top, m.shelfGap) }
-        if !recent.isEmpty { shelf(L("最近看过"), recent, filter: .recents, m).padding(.top, m.shelfGap) }
-        allChannels(list, ids: listIDs, m)
-            .padding(.top, m.shelfGap)
-        Text(L("\(liveRegionTitle(store.region)) · \(list.count.formatted()) 个频道"))
-            .font(.footnote)
-            .foregroundStyle(DSInk.tertiary)
-            .padding(.horizontal, m.margin)
-            .padding(.top, 28)
+        return VStack(alignment: .leading, spacing: m.shelfGap) {
+            // 只有一个台可挑时不摆一张翻不动的大卡：它在下面「全部频道」里
+            if featured.count > 1 {
+                LiveSpotlight(channels: featured, metrics: m)
+            }
+            if !fav.isEmpty { shelf(L("收藏的频道"), fav, filter: .favorites, m) }
+            if !recent.isEmpty { shelf(L("最近看过"), recent, filter: .recents, m) }
+            allChannels(list, ids: list.map(\.id), m)
+        }
+        .padding(.top, m.pageTop)
     }
 
     private func shelf(_ title: String, _ list: [LiveChannel], filter: LiveFilter, _ m: DSMetrics) -> some View {

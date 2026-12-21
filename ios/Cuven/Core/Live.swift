@@ -18,7 +18,7 @@ struct LiveChannel: Codable, Identifiable, Hashable, Sendable {
     let c: String?
     /// 分类
     let g: [String]?
-    /// 画质（竖向像素，比如 1080）
+    /// 画质（竖向像素，比如 1080）：只拿来挑精选，不给用户看（直播不显示清晰度，用户要求 2026-12-21）
     let q: Int?
     /// 能放的流有几条
     let s: Int
@@ -28,21 +28,16 @@ struct LiveChannel: Codable, Identifiable, Hashable, Sendable {
     var country: String? { c }
     var categories: [String] { g ?? [] }
 
-    /// 「1080p」「720p」
-    var qualityLabel: String? {
-        guard let q, q > 0 else { return nil }
-        return q >= 2160 ? "4K" : "\(q)p"
-    }
-
     /// 国家或地区的名字（系统按界面语言给）
     static func regionName(_ code: String?) -> String? {
         guard let code, !code.isEmpty else { return nil }
         return L10n.locale.localizedString(forRegionCode: code) ?? code
     }
 
-    /// 列表里第二行：国家 · 分类 · 画质
+    /// 列表里第二行：国家 · 分类（分类照界面语言写名字，和卡片上一样；以前是表里的英文代码）。
+    /// 不写清晰度：直播不给用户看清晰度和个数（用户要求 2026-12-21）
     var detail: String {
-        [Self.regionName(c), g?.first, qualityLabel].compactMap { $0 }.joined(separator: " · ")
+        [Self.regionName(c), categories.first.map(Self.categoryName)].compactMap { $0 }.joined(separator: " · ")
     }
 }
 
@@ -178,7 +173,7 @@ final class LiveStore {
         return ids.compactMap { byID[$0] }
     }
 
-    /// 直播页顶上的大图和「精选频道」：这个地区里画质高、源多的前 30 个随机挑 n 个（这次打开 App 定一次，换地区再挑）
+    /// 直播页顶上的精选：这个地区里画质高、源多的前 30 个随机挑 n 个（这次打开 App 定一次，换地区再挑）
     @ObservationIgnored private var featuredPicks: (key: String, ids: [String])?
 
     func featuredChannels(_ n: Int = 7) -> [LiveChannel] {
