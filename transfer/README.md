@@ -117,7 +117,7 @@ const t = head + '.' + b64u(new Uint8Array(await crypto.subtle.sign('HMAC', key,
 3. **停**：停掉所有在跑的作业，等它们真的停下（同一个账号重新登录的不用停）。停不下来回 409 `waiting`，再问一次接着等；10 分钟还停不下来就作废。
 4. **换**：旧的先抄一份备份（留在 VPS 的 rclone 里，不进 KV），再重建 `pikpak:`。`config/create` 会先删掉同名的整段，旧令牌、`root_folder_id`、设备号跟着清掉；回收站、分块这些不属于账号的选项留着。换完读不了就用备份退回去（`restored: 1`）。
 
-从第 3 步到换完，`copy`、改名、删除、核对回 503 `{ code: 'switching', retry: 1 }`。一次调用最多约 55 秒，做不完回 202；`POST /api/link/pikpak-auth-status { id? }` 每问一次接着往下做，一律回 200，看 `state`。做到一半没人问就停在那儿，927 起别的接口会顺手接着做。
+从第 3 步到换完以后 3 分钟（928：请求添加一分钟才看一次，换得快的话一次都碰不上），`copy`、改名、删除、核对回 503 `{ code: 'switching', retry: 1 }`。一次调用最多约 55 秒，做不完回 202；`POST /api/link/pikpak-auth-status { id? }` 每问一次接着往下做，一律回 200，看 `state`。做到一半没人问就停在那儿，927 起别的接口会顺手接着做。
 
 | `state` | HTTP（`pikpak-auth`） | 意思 |
 | --- | --- | --- |
@@ -486,7 +486,7 @@ Worker 每次调用最多同时开 6 个连接，多出来的要排队。`vpsFet
 
 ## 部署现状 / 运维要点
 
-**现状**：仓库里是 927，线上是不是这一版用 `/version` 核对。[请求添加](../request/README.md) 2.9 用到的都在这一版里：批量传输和剧集区（910），整理的 `left`、单项 copy 的 `retry: 1`（911）。
+**现状**：仓库里是 928，线上是不是这一版用 `/version` 核对。[请求添加](../request/README.md) 2.9 用到的都在这一版里：批量传输和剧集区（910），整理的 `left`、单项 copy 的 `retry: 1`（911）。
 请求添加按 `ping` 回的 `caps` 决定走不走批量、剧集区，30 分钟问一次。
 
 **部署 / 换版本**
@@ -525,7 +525,7 @@ Worker 每次调用最多同时开 6 个连接，多出来的要排队。`vpsFet
 node transfer/tests/run.mjs
 ```
 
-rclone rc 全部模拟，不需要网络和 VPS，也不用装依赖。共十三组（现在 23 + 11 + 13 + 162 + 16 + 42 + 18 + 35 + 28 + 27 + 59 + 35 + 108 项）：
+rclone rc 全部模拟，不需要网络和 VPS，也不用装依赖。共十四组（现在 23 + 11 + 13 + 162 + 16 + 42 + 18 + 35 + 28 + 27 + 59 + 35 + 110 + 92 项）：
 - `link.mjs`：接口的基本功能；914 的单项复制参数（分块、缓冲、`transfers` 的上下限和默认、`SizeOnly` 合进同一个 `_config`）。
 - `retry.mjs`：52x 重试、备用入口、批量接口。
 - `verify.mjs`：逐个文件核对、补传换来源。
@@ -549,3 +549,5 @@ rclone rc 全部模拟，不需要网络和 VPS，也不用装依赖。共十三
 - `limits.mjs`（923）：流量用完 / Dropbox 满了的 `code`、看见了就停作业（收尾、没停成、换 isolate 还认得）、开之前看装不装得下、`tfRoom` 的各种怪数、远端名字宽松收、`remotes` 不带令牌。
 - `load.mjs`（924）：按内存收并发、内存紧的减半和放开、写死的并发和提醒、`about` 的错误分类、每一项传了多少字节。
 - `swap.mjs`（925）：换账号整条路（顺利、登不上、流量也用完、停不下来、慢、换到一半坏了退回去、同一个账号、没有 `auto`、WebDAV 对不上）、`health`、`restart`、`/api/panel`。
+- `with-tj.mjs`（928）：和请求添加的联合测试。真的 `transfer/worker.js` + 真的 `request/worker.js`（要 3.5.1 起，`TJ_WORKER=路径` 换一份，仓库里的不到就跳过），两边走真的 `/api/link/*`；假的只有 rclone rc、PikPak、Dropbox、影片库、片库、D1 / KV，时间是假的。
+  走一部电影、一季剧、一批；每一步上换 PikPak 账号（换成、换不成、停不下来、退回去、再换回来）；rclone 重启、作业号从头数；KV 读到旧的；VPS 连不上 1 小时；流量用完、人机验证、Dropbox 满了 / 问不到。`ONLY=名字` 只跑几条，`LOUD=1` 打印每一次调用。

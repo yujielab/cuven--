@@ -72,7 +72,7 @@ globalThis.fetch = async (url, init) => {
 };
 class KV { constructor() { this.m = new Map(); } async get(k) { return this.m.has(k) ? this.m.get(k) : null; } async put(k, v) { this.m.set(k, String(v)); } async delete(k) { this.m.delete(k); } }
 const real = Date.now; let skew = 0; Date.now = () => real() + skew;
-let env; const next = (o) => { reset(); env = { LINK_KEY: 'k', VPS_PASS: 'pw', LINK_MIN_MB: '0', LINK_PROBE_WAIT_MS: '10', CFG: new KV(), ...o }; skew += 40000; };
+let env; const next = (o) => { reset(); env = { LINK_KEY: 'k', VPS_PASS: 'pw', LINK_MIN_MB: '0', LINK_PROBE_WAIT_MS: '10', PK_SWAP_HOLD_MS: '0', CFG: new KV(), ...o }; skew += 40000; };
 const call = async (p, b, w = worker) => { const r = await w.fetch(new Request('https://transfer.cuven.us/api/link/' + p, { method: 'POST', headers: { 'x-cuven-link': 'k' }, body: JSON.stringify(b || {}) }), env); return [r.status, await r.json()]; };
 const NEW = { user: 'new@example.com', pass: 'S3cret!pw' };
 const did = p => calls.filter(x => x[0] === p).length;
@@ -105,6 +105,10 @@ const uid1 = j.account.uid;
 ok(s === 200 && j.state === 'done' && j.account.uid === uid1, '换完再查：还说得出结果（换一个 isolate 也行）', j);
 [s, j] = await call('copy', { item: 'X', kind: 'dir' });
 ok(s === 200, '换完：传输照开', [s, j]);
+
+/* [928] 换完再挡一会儿：请求添加一分钟才看一次，换得快的话一次 switching 都碰不上 */
+next({ PK_SWAP_HOLD_MS: undefined }); await call('pikpak-auth', NEW); [s, j] = await call('copy', { item: 'X', kind: 'dir' });
+ok(s === 503 && j.code === 'switching', '刚换完：接着挡', [s, j]); skew += 181000; [s, j] = await call('copy', { item: 'X', kind: 'dir' }); ok(s === 200, '3 分钟以后放开', [s, j]);
 
 /* ── 登不上：旧账号原样 ── */
 for (const [why, o, code, st] of [['密码错', { user: 'new@example.com', pass: 'wrong' }, 'auth', 422], ['要验证码', NEW, 'pk_verify', 422], ['太频繁', NEW, 'pk_busy', 422], ['网络', NEW, 'other', 502]]) {

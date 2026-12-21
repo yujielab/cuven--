@@ -209,7 +209,7 @@ world();
 /* ping：caps + 剧集区名字 */
 reset();
 let [s, j] = await call('ping');
-ok(s === 200 && same(j.caps, ['sub', 'batch', 'xf', 'dst', 'drop', 'probe', 'code', 'load', 'swap', 'health', 'tend']) && j.tv === 'ram2' && /927/.test(j.core), 'ping 回 caps 和剧集区', j);
+ok(s === 200 && same(j.caps, ['sub', 'batch', 'xf', 'dst', 'drop', 'probe', 'code', 'load', 'swap', 'health', 'tend']) && j.tv === 'ram2' && /928/.test(j.core), 'ping 回 caps 和剧集区', j);
 
 /* ══ batch-copy ══ */
 const BATCH = [
@@ -660,7 +660,7 @@ reset(); DOWN = { 'dropbox:auto/ram2': 523 };
 ok(s === 502, '剧集区列不出：502（不当成「不在了」）', { s, j });
 
 /* ══ job detail、统计组 ══ */
-JOBS = { 41: { finished: false, success: false, group: 'tjb/k9' }, 42: { finished: true, success: true, group: '' } };
+JOBS = { 41: { finished: false, success: false, group: 'tjb/k9' }, 42: { finished: true, success: true, group: 'tjc/m/42' } };
 STATS = {
   'tjb/k9': { bytes: 600, totalBytes: 1355, speed: 2e6, eta: 120, elapsedTime: 30.5, transfers: 3, totalTransfers: 7, checks: 7, totalChecks: 7, errors: 1, lastError: 'boom',
     transferring: [
@@ -668,7 +668,7 @@ STATS = {
       { name: MOVIE, srcFs: 'webdav:auto', bytes: 500, size: 1000, percentage: 50, speed: 1e6 },
       { name: 'E02.mkv', srcFs: 'webdav:auto/ram2/' + TV1, bytes: 1, size: 200, percentage: 0, speed: 0 },
       { name: 'ram2/' + TV2 + '/S01E01.mkv', bytes: 0, size: 50 }] },
-  'job/42': { bytes: 9, totalBytes: 9, speed: 0 },
+  'tjc/m/42': { bytes: 9, totalBytes: 9, speed: 0 },
 };
 reset();
 [s, j] = await call('job', { jobid: 41 });
@@ -688,15 +688,15 @@ reset();
 [s, j] = await call('jobs', { ids: [41, 42, 43] });
 /* [911] 跑完的作业（42）不再问统计：调用方跑完了只看 success / error；没跑完的还是 2 次调用，统计组按作业自己的 */
 ok(s === 200 && j.jobs['41'].bytes === 600 && j.jobs['43'].bytes === 3 && n('job/status') === 3 && n('core/stats') === 2 && find('core/stats', b => b.group === 'job/43')
-   && !find('core/stats', b => b.group === 'job/42') && same(j.jobs['42'], { finished: true, success: true, error: '' }),
+   && !find('core/stats', b => b.group === 'tjc/m/42') && same(j.jobs['42'], { finished: true, success: true, error: '' }),
    'jobs：没跑完的每个 2 次调用（统计组按作业自己的），跑完的只问 job/status', j);
 for (let i = 0; i < 12; i++) JOBS[200 + i] = { finished: false, group: '' };
 reset();
 [s, j] = await call('jobs', { ids: Array.from({ length: 12 }, (_, i) => 200 + i) });
 ok(s === 200 && Object.keys(j.jobs).length === 12 && peak <= 4 && n('job/status') === 12, 'jobs 12 个：同时最多 4 个连接', peak);
-STATS['job/42'] = { bytes: 9, totalBytes: 9, speed: 0, eta: null };
+STATS['tjc/m/42'] = { bytes: 9, totalBytes: 9, speed: 0, eta: null };
 [s, j] = await call('job', { jobid: 42, detail: 1 });
-ok(s === 200 && j.eta === null && same(j.transferring, []) && j.group === 'job/42', 'detail：rclone 没给 eta 回 null，没在传回 []', j);
+ok(s === 200 && j.eta === null && same(j.transferring, []) && j.group === 'tjc/m/42', 'detail：rclone 没给 eta 回 null，没在传回 []', j);
 
 /* ══════════════ 911 加固（每条对应一个审查结论） ══════════════ */
 const vat = [];                                                           // [接口, 虚拟时刻]：每个调用什么时候发出去的
@@ -800,7 +800,7 @@ vreset();
 ok(s === 422, '[911-3] 真没找到（404）：照旧 422', { s, j });
 
 /* transfer-4：jobs 一个都没问到、全是连不上 → 502 */
-JOBS[41] = { finished: false, success: false, group: 'tjb/k9' }; JOBS[42] = { finished: true, success: true, group: '' }; JOBS[43] = { finished: false, success: false, group: '' };
+JOBS[41] = { finished: false, success: false, group: 'tjb/k9' }; JOBS[42] = { finished: true, success: true, group: 'tjc/m/42' }; JOBS[43] = { finished: false, success: false, group: '' };
 vreset(); PLAN = { 'job/status': [524, 524, 524] };
 [s, j] = await call('jobs', { ids: [41, 43, 42] });
 ok(s === 502 && j.jobs && j.jobs['41'].status === 502 && Object.keys(j.jobs).length === 3, '[911-4] jobs：VPS 连不上（全部 5xx）→ 502（以前 200，请求添加的熔断当成 VPS 好好的）', { s, j });
@@ -967,7 +967,7 @@ globalThis.fetch = plain911;
 }
 
 const v = await worker.fetch(new Request('https://transfer.cuven.us/version'), env);
-ok(/927/.test(await v.text()), '版本号 927');
+ok(/928/.test(await v.text()), '版本号 928');
 
 console.log(`\n传输 Worker 910 批量 + 911 加固：${pass} 项通过，${fail} 项失败`);
 process.exit(fail ? 1 : 0);
