@@ -3239,7 +3239,7 @@ env.DB.prepare = prepSt;
   };
   const [, vj] = await call('GET', '/version');
   /* 2.9 改了：VER 是 tj 2.9；3.0 又改成 tj 3.0（下面几条都按 vj.ver 比，部署前的 tj 2.8 缓存照旧不用） */
-  ok(vj && vj.ver === 'tj 3.4.1', 'VER 是 tj 3.4.1', vj);
+  ok(vj && vj.ver === 'tj 3.4.2', 'VER 是 tj 3.4.2', vj);
 
   /* 部署之前（tj 2.8）这一个小时里缓存下的：目录页一格一份（宽的、还新鲜）、默认参数拼好的回包。key 和 2.8 算出来的一模一样。
      影片库已经是认 ystrict 的（strict = true）= README 写的顺序：先影片库 v7.3、再 tj 2.8.1 */
@@ -5069,6 +5069,18 @@ env.DB.prepare = prepSt;
   W.versions['movie:9992'] = [{ tid: 83, title: 'A', mb: 1000 }];
   const [, fo] = await call('POST', '/admin/api/add', { admin: true, body: { src: 'movie', id: 9992, force: 1 } });
   ok(fo.created === 1 && row(fo.request.id).d.dup === 0, '3.4.1：管理员添加 force: 1 → 不核对片库里有没有', fo);
+  /* 3.4.2 want：标题写着总集数、不到 want 的不要；重取版本表也筛；不是管理员的不认 */
+  W.versions['tv:9993:1'] = [{ tid: 84, title: '全4集', mb: 1, total: 4 }, { tid: 85, title: '全8集', mb: 1, total: 8 }, { tid: 86, title: '没写', mb: 1, total: 0 }];
+  const [, wa] = await call('POST', '/admin/api/add', { admin: true, body: { src: 'tv', id: 9993, season: 1, force: 1, want: 8 } });
+  const wr = () => row(wa.request.id).d;
+  const v0 = wr().vers.map(x => x.tid).join();
+  env.DB.db.prepare("UPDATE tj_req SET next = 0, data = json_set(data, '$.versAt', 0) WHERE id = ?").run(wa.request.id);
+  await tick();
+  ok(v0 === '85,86' && wr().vers.map(x => x.tid).join() === '85,86' && wr().versAt > 0 && wr().want === 8 && W.push[W.push.length - 1].tid === 85 && (await state()).forceAdd === 1, '3.4.2：want: 8 → 写着全 4 集的不要，重取版本表也筛；state.forceAdd = 1', { v0, d: wr() });
+  W.versions['tv:9994:1'] = [{ tid: 87, title: '全4集', mb: 1, total: 4 }];
+  const [w4] = await call('POST', '/admin/api/add', { admin: true, body: { src: 'tv', id: 9994, season: 1, force: 1, want: 8 } });
+  const [w2, wj] = await call('POST', '/app/requests', { user: 'alice', body: { src: 'tv', id: 9994, season: 1, force: 1, want: 8 } });
+  ok(w4 === 404 && w2 === 200 && row(wj.request.id).d.want === undefined && row(wj.request.id).d.dup === undefined, '3.4.2：都不够 → 404 none；App 用户带 force / want 不认', { w4, w2 });
   const rf = video('Rs.mkv');
   const rs = ins('failed', { item: 'Rs.mkv', file: rf, kind: 'file', tag: '', lastStage: 'copy', code: 'verify', tried: [1, 2], vtries: 3, cur: { tid: 3 } }, { since: Date.now() });
   const [rc] = await call('POST', '/admin/api/req', { admin: true, body: { id: rs, act: 'reset' } });

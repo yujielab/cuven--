@@ -1,6 +1,9 @@
 /**
  * Cuven 请求添加 Worker（tj.cuven.us）v3.4
  *
+ * v3.4.2：管理员添加剧集带 want: N（至少要几集）：标题写着总集数、又不到 N 的规格不要（建的时候、之后重取版本表都筛），标题没写的核对整季时按 N；
+ *   state 带 forceAdd: 1（片库自己补齐看到它才用 force / want）
+ *
  * v3.4.1
  *   · 单条下载量封顶：每次作业实际读的字节（成功、失败、停掉的都算）累加到 r.d.burn，超过这一部大小 3 倍就停下，写「重下太多次」，
  *     等 24 小时或者人点「现在」/「重试」。防烧流量的最后一道，和别的规则无关；批量按成员大小摊
@@ -410,7 +413,7 @@
  * 控制面板接口（x-admin-key: ADMIN_KEY）：/admin/api/state · cfg · pk · links · req · add · tick
  */
 
-const VER = 'tj 3.4.1';
+const VER = 'tj 3.4.2';
 const MIN = 60000, HOUR = 3600000, DAY = 86400000;
 const LIMIT = {
   userActive: 50,         // 一个用户同时进行中的请求（2.6：请求中心一次能提交 50 部）
@@ -2177,6 +2180,8 @@ async function libHasAlready(c, r){
   return true;
 }
 
+/** 3.4.2：标题写着总集数、又不到 want 的不要（没写的留着，核对整季时按 want 数） */
+const wantOf = (items, want) => (items || []).filter(x => !(want > 0 && Number(x.total) > 0 && Number(x.total) < want));
 async function stQueued(c, r){
   const t = now();
   /* 2.9 复查：wait: 'hold' = 上一次推进时推送卡在影片库 / PikPak / 论坛账号的问题上（pushHold）。这一次重新看，还卡着再记上 */
@@ -2189,7 +2194,7 @@ async function stQueued(c, r){
     let v;
     try { v = await lbVersions(c, r.src, r.tmdb, r.src === 'tv' ? r.season : 0); }
     catch (e){ if (e.status === 404) return fail(r, '影片库的索引里没有这部片了', 'nores'); throw e; }
-    r.d.vers = (v.items || []).map(x => ({ tid: x.tid, t: String(x.title || '').slice(0, 200), mb: x.mb || 0, size: x.size || '',
+    r.d.vers = wantOf(v.items, r.d.want).map(x => ({ tid: x.tid, t: String(x.title || '').slice(0, 200), mb: x.mb || 0, size: x.size || '',
       res: x.res || '', labels: (x.labels || []).slice(0, 6), total: x.total || 0 }));
     r.d.versAt = t;
     if (v.title) r.title = v.title;
@@ -2557,7 +2562,7 @@ async function stCheckRun(c, r){
     if (left > 0) await clog(c, r.id, '整理了 ' + r.d.orgN + ' 次还剩 ' + left + ' 个垃圾文件没删掉，照常核对');
     r.d.org = 1;
   }
-  let total = (r.d.cur && r.d.cur.total) || 0;
+  let total = (r.d.cur && r.d.cur.total) || r.d.want || 0;
   if (!total){
     if (r.d.tmdbTotal == null){ const a = await airedCount(c, r.tmdb, r.season || 1); r.d.tmdbTotal = a ? a.aired : 0; r.d.tmdbAll = a ? a.total : 0; }
     total = r.d.tmdbTotal || 0;
@@ -4490,10 +4495,12 @@ async function createReq(env, user, body, admin){
     if (e.status === 404) return json({ error: '影片库里没有这部片', none: 1 }, 404);
     return json({ error: '暂时连不上影片库，稍后再试' }, 503);
   }
-  if (!(v.items || []).length) return json({ error: src === 'tv' ? '这一季还没有可用的整季资源' : '这部片还没有可用的资源', none: 1 }, 404);
+  const want = admin && src === 'tv' ? clamp(parseInt(body.want, 10) || 0, 0, 999) : 0;
+  v.items = wantOf(v.items, want);
+  if (!v.items.length) return json({ error: want ? '没有写着 ' + want + ' 集以上的整季资源' : src === 'tv' ? '这一季还没有可用的整季资源' : '这部片还没有可用的资源', none: 1 }, 404);
   const data = { vers: v.items.map(x => ({ tid: x.tid, t: String(x.title || '').slice(0, 200), mb: x.mb || 0, size: x.size || '',
                    res: x.res || '', labels: (x.labels || []).slice(0, 6), total: x.total || 0 })), versAt: t, tried: [],
-                 ...(admin && Number(body.force) === 1 ? { dup: 0 } : {}) };      // 3.4.1 force：不核对片库里有没有（补缺的集）
+                 ...(admin && Number(body.force) === 1 ? { dup: 0 } : {}), ...(want ? { want } : {}) };      // 3.4.1 force：不核对片库里有没有（补缺的集）
   try {
     const res = await d.prepare(`INSERT INTO tj_req (src, tmdb, season, title, year, poster, users, stage, pct, note, data, created, updated, since, next)
       VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?, ?, ?, ?, ?, ?)`)
@@ -5051,7 +5058,7 @@ async function adminState(env){
   const pkSpaceOut = pkSp && pkSp.limit ? { limit: pkSp.limit, usage: pkSp.usage, free: Math.max(0, pkSp.limit - pkSp.usage), at: pkSp.at } : null;
   const spaceFull = tickLast && tickLast.dstFull && now() - (Number(tickLast.at) || 0) < LIMIT.gateFresh ? tickLast.dstFull
     : (act.map(rowOf).find(r => r.d.wait === 'space') || {}).note || '';      // 3.4：在等空间的那几条睡着时也一直看得到
-  return { ver: VER, now: now(), health, slots, tick: tickLast, queued: queued.length, gate, batch, batches, caps, space, spaceFull, spare, pkVerify,
+  return { ver: VER, forceAdd: 1, now: now(), health, slots, tick: tickLast, queued: queued.length, gate, batch, batches, caps, space, spaceFull, spare, pkVerify,
     pkTraffic: pkTrf, pkQuota: pkQuotaOut, pkSpace: pkSpaceOut, pausedUntil: cfg.paused && cfg.pausedUntil || 0,
     cfg: { pkUser: mask(cfg.pkUser), pkSet: !!(cfg.pkUser && cfg.pkPass), tpl: cfg.tpl, lang: cfg.lang, grp: cfg.grp,
            userCap: cfg.userCap, globalCap: cfg.globalCap, paused: !!cfg.paused, pausedUntil: cfg.paused && cfg.pausedUntil || 0, overTraffic: cfg.overTraffic, copyHold: cfg.copyHold || null, pkToken: tok ? { exp: tok.exp } : null,
@@ -5146,7 +5153,7 @@ async function adminReqOne(env, cfg, id, act){
     rewind(r, cfg);
     forget(r);
     const keep = {};
-    for (const k of ['dup', 'dst', 'dstAt', 'drops']) if (r.d[k] !== undefined) keep[k] = r.d[k];
+    for (const k of ['dup', 'want', 'dst', 'dstAt', 'drops']) if (r.d[k] !== undefined) keep[k] = r.d[k];
     r.d = { ...keep, tried: [] };
     r.stage = 'queued'; r.pct = 0; r.note = '从头来：重新排队';
   } else if (act === 'skip'){
