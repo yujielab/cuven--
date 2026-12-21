@@ -195,7 +195,7 @@ struct MovieMenuItems: View {
     let video: Video
 
     var body: some View {
-        Button(model.playback.resumePosition(video.path) != nil ? "继续播放" : "播放", systemImage: "play.fill") {
+        Button(model.playback.resumePosition(video.path) != nil ? L("继续播放") : L("播放"), systemImage: "play.fill") {
             PlayerCoordinator.shared.play(PlayRequest(path: video.path, name: video.name, title: model.title(video),
                                                       subtitle: model.year(video).map { String($0) },
                                                       artwork: model.backgroundArtString(video)), model: model)
@@ -221,7 +221,7 @@ struct WatchlistMenuButton: View {
 
     var body: some View {
         let on = model.watchlist.contains(key)
-        Button(on ? "从想看移除" : "加入想看", systemImage: on ? "minus.circle" : "plus.circle") {
+        Button(on ? L("从想看移除") : L("加入想看"), systemImage: on ? "minus.circle" : "plus.circle") {
             withAnimation(DSMotion.adapted(.snappy)) { model.watchlist.toggle(key, kind: kind) }
             Haptics.light()
         }

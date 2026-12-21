@@ -139,7 +139,7 @@ enum ProfileAPI {
     /// 上传头像照片（JPEG）：成功回新的 etag
     static func uploadAvatar(jpeg: Data) async -> Result<String, SecurityAPI.Failure> {
         guard jpeg.count <= maxUpload else {
-            return .failure(SecurityAPI.Failure(status: 413, code: "too_large", message: "照片太大。请选择小于 5 MB 的照片。", attemptsLeft: nil))
+            return .failure(SecurityAPI.Failure(status: 413, code: "too_large", message: L("照片太大。请选择小于 5 MB 的照片。"), attemptsLeft: nil))
         }
         return await SecurityAPI.uploadAvatar(jpeg, type: "image/jpeg")
     }
@@ -443,13 +443,13 @@ final class ProfileStore {
             case .success(let etag):
                 tag = etag
             case .failure(let f):
-                return f.isNetwork ? "未接入互联网。请检查网络连接后重试。" : (f.code == "too_large" ? "照片太大。请选择小于 5 MB 的照片。" : "无法上传照片。请重试。")
+                return f.isNetwork ? L("未接入互联网。请检查网络连接后重试。") : (f.code == "too_large" ? L("照片太大。请选择小于 5 MB 的照片。") : L("无法上传照片。请重试。"))
             }
             avatar = .custom
         }
         let body = outgoing(avatar: avatar)
         let (code, saved) = await ProfileAPI.saveSettings(body)
-        guard let saved else { return code == 0 ? "未接入互联网。请检查网络连接后重试。" : "无法保存设置。请重试。" }
+        guard let saved else { return code == 0 ? L("未接入互联网。请检查网络连接后重试。") : L("无法保存设置。请重试。") }
         guard owner == key else { return nil }
         settings = saved
         avatarTag = tag

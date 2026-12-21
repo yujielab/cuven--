@@ -286,7 +286,7 @@ struct UpdateScreen: View {
                 Button {
                     if let u = URL(string: update.url) { UIApplication.shared.open(u) }
                 } label: {
-                    Text("前往更新")
+                    Text(L("前往更新"))
                         .font(.headline)
                         .foregroundStyle(.black)
                         .frame(maxWidth: .infinity)

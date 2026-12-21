@@ -15,7 +15,7 @@ struct RuntimeUpdateRow: View {
             Haptics.light()
             Task { await updates.check() }
         } label: {
-            AccountRow(icon: "arrow.triangle.2.circlepath", title: "获取软件更新", subtitle: subtitle) {
+            AccountRow(icon: "arrow.triangle.2.circlepath", title: L("获取软件更新"), subtitle: subtitle) {
                 RuntimeUpdatePill(busy: updates.phase == .checking)
             }
         }
@@ -28,24 +28,24 @@ struct RuntimeUpdateRow: View {
             default: return false
             }
         }
-        .accessibilityHint(scope == .network ? "更新网络组件" : "更新兼容性组件")
+        .accessibilityHint(scope == .network ? L("更新网络组件") : L("更新兼容性组件"))
         .accessibilityIdentifier(scope == .network ? "account-update-network" : "account-update-compat")
     }
 
     private var subtitle: String {
         switch updates.phase {
         case .idle:
-            return scope == .network ? "更新网络组件，让播放更流畅" : "更新用于改进兼容性的组件"
+            return scope == .network ? L("更新网络组件，让播放更流畅") : L("更新用于改进兼容性的组件")
         case .checking:
-            return "正在获取…"
+            return L("正在获取…")
         case .updated(let v):
             return scope == .network
-                ? "已更新到第 \(v) 版"
-                : "已更新到第 \(v) 版，下次播放生效"
+                ? L("已更新到第 \(v) 版")
+                : L("已更新到第 \(v) 版，下次播放生效")
         case .current(let v):
-            return "已是最新（第 \(v) 版）"
+            return L("已是最新（第 \(v) 版）")
         case .failed:
-            return "暂时无法获取。请稍后再试。"
+            return L("暂时无法获取。请稍后再试。")
         }
     }
 }
@@ -57,7 +57,7 @@ private struct RuntimeUpdatePill: View {
 
     var body: some View {
         ZStack {
-            Text("获取")
+            Text(L("获取", "update"))
                 .opacity(busy ? 0 : 1)
             if busy {
                 ProgressView()

@@ -1,0 +1,4 @@
+/* 系统弹出的权限说明（和 Info.plist 里的那两句一样）。和 en.lproj 一起放着，系统才把这个 App 认成中英两种语言：
+   系统「设置 › Cuven › 语言」里能选，系统自己的界面（播放器的菜单、弹窗的按钮）也跟着那一种走。见 Shared/L10n.swift */
+"NSCameraUsageDescription" = "用于扫描另一台设备上的登录图案，让它登录你的账户；也用于在「视差观影」中追踪头部位置。画面不会保存或上传。";
+"NSFaceIDUsageDescription" = "使用面容 ID 快速、安全地登录你的账户。";

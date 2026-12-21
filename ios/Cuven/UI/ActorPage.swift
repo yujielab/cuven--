@@ -22,7 +22,7 @@ struct ActorPage: View {
 
     private var name: String {
         let n = info?.name ?? member.name
-        return n.isEmpty ? "未知演员" : n
+        return n.isEmpty ? L("未知演员") : n
     }
 
     var body: some View {
@@ -49,7 +49,7 @@ struct ActorPage: View {
                             // 还在载入：系统的转圈加一句「正在载入…」（HIG：载入时给看得见的进度）
                             HStack(spacing: 8) {
                                 if info == nil { ProgressView().tint(palette.ink2) }
-                                Text(info == nil ? "正在载入…" : "片库中还没有这位演员的作品。")
+                                Text(info == nil ? L("正在载入…") : L("片库中还没有这位演员的作品。"))
                             }
                                 .font(.callout)
                                 .foregroundStyle(palette.ink2)
@@ -128,9 +128,9 @@ struct ActorPage: View {
             // 播放钮拿掉：最新的那一部就在下面那张卡里，点进去播放）。三样同一种玻璃、同样 56 点高，排成一排
             GlassEffectContainer(spacing: 14) {
                 HStack(spacing: m.wide ? 22 : 14) {
-                    ActorCircleButton(symbol: "info", size: 56, label: "简介", id: "actor-info") { showBio = true }
+                    ActorCircleButton(symbol: "info", size: 56, label: L("简介", "person"), id: "actor-info") { showBio = true }
                     ActorNameCapsule(name: name, wide: m.wide)
-                    ActorCircleButton(symbol: "magnifyingglass", size: 56, label: "在片库中搜索", id: "actor-search") {
+                    ActorCircleButton(symbol: "magnifyingglass", size: 56, label: L("在片库中搜索"), id: "actor-search") {
                         let n = name
                         guard !n.isEmpty else { return }
                         model.searchRequest = n
@@ -202,7 +202,7 @@ struct ActorPage: View {
             .buttonStyle(PressableStyle(scale: 0.9))
             .sensoryFeedback(.selection, trigger: saved)
             .padding(.trailing, 18)
-            .accessibilityLabel(saved ? "从想看中移除" : "加入想看")
+            .accessibilityLabel(saved ? L("从想看中移除") : L("加入想看"))
             .accessibilityIdentifier("actor-watchlist")
         }
         .frame(maxWidth: 720)
@@ -212,8 +212,9 @@ struct ActorPage: View {
 
     // MARK: 库中作品
 
+    /// title 给中文原文：转场的 slot 也拿它当名字（换语言不跟着变），标题显示时再查表
     private func worksShelf(_ title: String, _ list: [ActorWork], _ m: DSMetrics) -> some View {
-        DSSection(title: title, metrics: m) {
+        DSSection(title: L10n.t(title), metrics: m) {
             DSShelf(metrics: m) {
                 ForEach(list) { w in
                     let item = ActorText.item(w, model: model, width: m.posterWidth)
@@ -234,7 +235,7 @@ struct ActorPage: View {
         if let bio = info?.biography, !bio.isEmpty {
             // 标题到卡和详情页的组一样（titleGap + 4：折起 16、展开 20；以前 14）
             VStack(alignment: .leading, spacing: m.titleGap + 4) {
-                Text("关于")
+                Text(L("关于"))
                     .font(.dsSectionTitle)
                     .foregroundStyle(.white)
                     .accessibilityAddTraits(.isHeader)
@@ -251,7 +252,7 @@ struct ActorPage: View {
                             .foregroundStyle(palette.ink2)
                             .lineLimit(4)
                             .multilineTextAlignment(.leading)
-                        Text("更多")
+                        Text(L("更多"))
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.white)
                     }
@@ -264,7 +265,7 @@ struct ActorPage: View {
                     .contentShape(RoundedRectangle(cornerRadius: DetailSurface.radius, style: .continuous))
                 }
                 .buttonStyle(PressableStyle(scale: 0.98))
-                .accessibilityHint("打开简介")
+                .accessibilityHint(L("打开简介", "person"))
                 .accessibilityIdentifier("actor-about")
             }
             .frame(maxWidth: 720, alignment: .leading)
@@ -365,7 +366,7 @@ struct ActorWorkCard: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.white)
                 if let role, !role.isEmpty {
-                    Text("饰 " + role)
+                    Text(L("饰 \(role)"))
                         .font(.footnote)
                         .foregroundStyle(DSInk.secondary)
                 }
@@ -390,7 +391,7 @@ struct ActorBioSheet: View {
     @ScaledMetric(relativeTo: .largeTitle) private var nameSize: CGFloat = 40
 
     var body: some View {
-        let name = (info?.name).flatMap { $0.isEmpty ? nil : $0 } ?? (member.name.isEmpty ? "未知演员" : member.name)
+        let name = (info?.name).flatMap { $0.isEmpty ? nil : $0 } ?? (member.name.isEmpty ? L("未知演员") : member.name)
         let photo = ActorText.photo(member, info: info)
         SoftNavigationStack {
             GeometryReader { geo in
@@ -433,7 +434,7 @@ struct ActorBioSheet: View {
                             .padding(.trailing, trail)
                             .padding(.top, 6)
                         if let bio = info?.biography, !bio.isEmpty {
-                            Text("关于")
+                            Text(L("关于"))
                                 .font(.dsSectionTitle)
                                 .foregroundStyle(.white)
                                 .padding(.leading, lead)
@@ -450,7 +451,7 @@ struct ActorBioSheet: View {
                                 .padding(.top, 12)
                         } else if info != nil {
                             // TMDB 上中文、英文简介都是空的：说一声，不留一块空白
-                            Text("没有可显示的简介。")
+                            Text(L("没有可显示的简介。"))
                                 .font(.callout)
                                 .foregroundStyle(palette.ink2.opacity(0.75))
                                 .padding(.leading, lead)
@@ -489,10 +490,10 @@ struct ActorBioSheet: View {
     /// 来自 / 出生（两列）、职业（参考图）；没有的那一格不画
     private var facts: some View {
         var rows: [(String, String)] = []
-        if let p = info?.placeOfBirth, !p.isEmpty { rows.append(("来自", p)) }
-        if let d = ActorText.longDate(info?.birthday) { rows.append(("出生", d)) }
-        if let d = ActorText.longDate(info?.deathday) { rows.append(("逝世", d)) }
-        if let k = ActorText.department(info?.knownFor) { rows.append(("职业", k)) }
+        if let p = info?.placeOfBirth, !p.isEmpty { rows.append((L("来自"), p)) }
+        if let d = ActorText.longDate(info?.birthday) { rows.append((L("出生"), d)) }
+        if let d = ActorText.longDate(info?.deathday) { rows.append((L("逝世"), d)) }
+        if let k = ActorText.department(info?.knownFor) { rows.append((L("职业", "person"), k)) }
         let columns = Array(repeating: GridItem(.flexible(), alignment: .topLeading), count: typeSize.isAccessibilitySize ? 1 : 2)
         return LazyVGrid(columns: columns,
                          alignment: .leading, spacing: 18) {
@@ -536,18 +537,19 @@ enum ActorText {
         return ImageEffects.averageColor(cg, bottom: 0.3)
     }
 
-    /// 「1981-03-27」→「1981年3月27日」；只有年份就是「1981 年」
+    /// 「1981-03-27」→「1981年3月27日」（英文「Mar 27, 1981」）；只有年份就是「1981 年」
     static func longDate(_ s: String?) -> String? {
         guard let s, !s.isEmpty else { return nil }
         let p = s.split(separator: "-").compactMap { Int($0) }
-        if p.count >= 3 { return "\(p[0])年\(p[1])月\(p[2])日" }
-        if let y = p.first { return "\(y) 年" }
+        if p.count >= 3 { return L10n.isEnglish ? L10n.yearMonthDay(p[0], p[1], p[2]) : "\(p[0])年\(p[1])月\(p[2])日" }
+        if let y = p.first { return L("\(y) 年") }
         return nil
     }
 
-    /// TMDB 的部门名换成中文
+    /// TMDB 的部门名换成中文（英文界面原样用：TMDB 给的本来就是英文名）
     static func department(_ s: String?) -> String? {
         guard let s, !s.isEmpty else { return nil }
+        if L10n.isEnglish { return s }
         let map = ["Acting": "表演", "Directing": "导演", "Writing": "编剧", "Production": "制作", "Sound": "声音",
                    "Camera": "摄影", "Editing": "剪辑", "Art": "美术", "Costume & Make-Up": "服装与化妆",
                    "Visual Effects": "视觉效果", "Crew": "幕后", "Lighting": "灯光", "Creator": "创作"]
@@ -562,17 +564,17 @@ enum ActorText {
         switch w.entry {
         case .movie(let v):
             let mm = model.meta(v)
-            let kind = DetailText.line(["电影", mm?.genres?.first])
-            let line = w.character.flatMap { $0.isEmpty ? nil : "饰 " + $0 } ?? kind
+            let kind = DetailText.line([L("电影", "kind"), mm?.genres?.first])
+            let line = w.character.flatMap { $0.isEmpty ? nil : L("饰 \($0)") } ?? kind
             let art = model.posterArt(v, width: width)
             return (.movie(v), art.url, art.logo, model.thumbArt(v), model.title(v), line, v.path, .movie)
         case .series(let s):
             let sm = model.seriesMetas[s.path]
-            let kind = DetailText.line(["剧集", sm?.genres?.first])
-            let line = w.character.flatMap { $0.isEmpty ? nil : "饰 " + $0 } ?? kind
+            let kind = DetailText.line([L("剧集", "kind"), sm?.genres?.first])
+            let line = w.character.flatMap { $0.isEmpty ? nil : L("饰 \($0)") } ?? kind
             let art = model.seriesPosterArt(s, width: width)
             return (.series(s), art.url, art.logo, TMDBImage.url(sm?.poster ?? sm?.posterClean, "w342"),
-                    sm?.title ?? s.name, line, s.path, .series)
+                    s.displayTitle(sm), line, s.path, .series)
         }
     }
 }

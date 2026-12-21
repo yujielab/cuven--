@@ -17,6 +17,7 @@ enum PlaybackClock {
     static func spoken(_ s: Double) -> String {
         let t = Int(max(0, s.isFinite ? s : 0).rounded(.down))
         let h = t / 3600, m = t / 60 % 60, sec = t % 60
-        return (h > 0 ? "\(h) 小时 " : "") + "\(m) 分 \(sec) 秒"
+        // 整句一个键：英文要分单复数（"1 hour 2 minutes 3 seconds"），拼不出来
+        return h > 0 ? L("\(h) 小时 \(m) 分 \(sec) 秒") : L("\(m) 分 \(sec) 秒")
     }
 }

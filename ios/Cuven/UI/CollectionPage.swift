@@ -24,15 +24,15 @@ struct CollectionPage: View {
                     ForEach(0..<2, id: \.self) { _ in CollectionSkeletonCard(width: w) }
                 }
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("正在载入")
+                .accessibilityLabel(L("正在载入"))
             } else if entries.isEmpty {
                 // 空的时候给下一步：去「全部影片」挑（HIG：空状态给下一步）
                 ContentUnavailableView {
-                    Label("暂无影片", systemImage: "film")
+                    Label(L("暂无影片"), systemImage: "film")
                 } description: {
-                    Text("这一类的电影和剧集会显示在这里。")
+                    Text(L("这一类的电影和剧集会显示在这里。"))
                 } actions: {
-                    NavigationLink(value: Route.shelf(.all)) { Text("浏览全部影片") }
+                    NavigationLink(value: Route.shelf(.all)) { Text(L("浏览全部影片")) }
                         .buttonStyle(.bordered)
                 }
                     .frame(maxWidth: .infinity)
@@ -183,10 +183,10 @@ struct CollectionEntryCard: View {
             .movieMenu(v)
         case .series(let s):
             let sm = model.seriesMetas[s.path]
-            let line: String = DetailText.line([s.seasonLabel, sm?.genres?.first])
+            let line: String = DetailText.line([s.seasonText, sm?.genres?.first])
             ZoomLink(route: .series(s), slot: slot) {
                 CollectionCard(art: model.seriesWideArt(s).url, cover: TMDBImage.url(sm?.poster ?? sm?.posterClean, "w185"),
-                               title: sm?.title ?? s.name, line: line, width: width)
+                               title: s.displayTitle(sm), line: line, width: width)
             }
             .accessibilityIdentifier("collection-series")
             .seriesMenu(s)
@@ -215,7 +215,7 @@ struct CollectionCard: View {
     @State private var tone: Color?
 
     /// 写明的 init：tone 是 private，系统生成的那个只在这个文件里能用；主页展开时也要用这张卡
-    init(art: URL?, cover: URL?, title: String, line: String, width: CGFloat, kicker: String = "Cuven 独占",
+    init(art: URL?, cover: URL?, title: String, line: String, width: CGFloat, kicker: String = L("Cuven 独占"),
          badge: YearCardBadge? = nil, progress: Double? = nil) {
         self.art = art
         self.cover = cover
@@ -263,7 +263,7 @@ struct CollectionCard: View {
         .contentShape(shape)
         .task(id: art) { await loadTone() }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel([title, line, badge?.text ?? ""].filter { !$0.isEmpty }.joined(separator: "，"))
+        .accessibilityLabel([title, line, badge?.text ?? ""].filter { !$0.isEmpty }.joined(separator: L("，")))
     }
 
     private var bar: some View {

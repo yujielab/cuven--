@@ -17,9 +17,9 @@ struct DevicesSheet: View {
     @State private var confirmName = ""
 
     var body: some View {
-        ProfileSheetFrame(title: "登录的设备", busy: removing != nil) {
+        ProfileSheetFrame(title: L("登录的设备"), busy: removing != nil) {
             VStack(alignment: .leading, spacing: 0) {
-                Text("你的 Cuven 账户已在这些设备上登录。如果有不认识的设备，请让它退出登录并更改密码。")
+                Text(L("你的 Cuven 账户已在这些设备上登录。如果有不认识的设备，请让它退出登录并更改密码。"))
                     .font(.subheadline)
                     .foregroundStyle(DSInk.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -39,7 +39,7 @@ struct DevicesSheet: View {
                     .padding(.top, 10)
                 // 没载入成功（断网等）：给一颗「重试」，不用关掉弹层再打开
                 if loaded && devices.isEmpty && status.isError {
-                    Button("重试") {
+                    Button(L("重试")) {
                         loaded = false
                         status = .empty
                         Task { await load() }
@@ -51,12 +51,12 @@ struct DevicesSheet: View {
             }
         }
         .task { await load() }
-        .confirmationDialog("要让「\(confirmName)」退出登录吗？", isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }),
+        .confirmationDialog(L("要让「\(confirmName)」退出登录吗？"), isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }),
                             titleVisibility: .visible, presenting: confirm) { d in
-            Button("退出登录", role: .destructive) { Task { await remove(d) } }
-            Button("取消", role: .cancel) {}
+            Button(L("退出登录"), role: .destructive) { Task { await remove(d) } }
+            Button(L("取消"), role: .cancel) {}
         } message: { d in
-            Text("它下次联网时会退出登录，回到登录页。")
+            Text(L("它下次联网时会退出登录，回到登录页。"))
         }
     }
 
@@ -68,9 +68,9 @@ struct DevicesSheet: View {
                         .font(.title3)
                         .frame(width: 30)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("iPhone 设备名称")
+                        Text(L("iPhone 设备名称"))
                             .font(.body.weight(.semibold))
-                        Text("电子邮件验证码 · 城市 · 最近使用")
+                        Text(L("电子邮件验证码 · 城市 · 最近使用"))
                             .font(.footnote)
                     }
                     Spacer(minLength: 8)
@@ -84,7 +84,7 @@ struct DevicesSheet: View {
         .foregroundStyle(.white.opacity(0.85))
         .redacted(reason: .placeholder)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("正在载入登录的设备")
+        .accessibilityLabel(L("正在载入登录的设备"))
     }
 
     private func row(_ d: SecurityAPI.Device) -> some View {
@@ -96,12 +96,12 @@ struct DevicesSheet: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
-                    Text(d.name ?? "未知设备")
+                    Text(d.name ?? L("未知设备"))
                         .font(.body.weight(.semibold))
                         .foregroundStyle(.white)
                         .lineLimit(1)
                     if d.current {
-                        Text("这台设备")
+                        Text(L("这台设备"))
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(ProfileInk.good)
                     }
@@ -114,13 +114,13 @@ struct DevicesSheet: View {
             Spacer(minLength: 8)
             if !d.current {
                 Button {
-                    confirmName = d.name ?? "未知设备"
+                    confirmName = d.name ?? L("未知设备")
                     confirm = d
                 } label: {
                     if removing == d.id {
                         ProgressView().controlSize(.small)
                     } else {
-                        Text("退出登录")
+                        Text(L("退出登录"))
                             .font(.callout.weight(.semibold))
                             .foregroundStyle(ProfileInk.bad)
                     }
@@ -130,7 +130,7 @@ struct DevicesSheet: View {
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
                 .disabled(removing != nil)
-                .accessibilityLabel("让 \(d.name ?? "未知设备") 退出登录")
+                .accessibilityLabel(L("让 \(d.name ?? L("未知设备")) 退出登录"))
             }
         }
         .padding(.vertical, 12)
@@ -139,10 +139,10 @@ struct DevicesSheet: View {
         .contextMenu {
             if !d.current {
                 Button(role: .destructive) {
-                    confirmName = d.name ?? "未知设备"
+                    confirmName = d.name ?? L("未知设备")
                     confirm = d
                 } label: {
-                    Label("退出登录", systemImage: "rectangle.portrait.and.arrow.right")
+                    Label(L("退出登录"), systemImage: "rectangle.portrait.and.arrow.right")
                 }
                 .disabled(removing != nil)
             }
@@ -161,17 +161,18 @@ struct DevicesSheet: View {
 
     private func detail(_ d: SecurityAPI.Device) -> String {
         var parts: [String] = [AccountView.methodName(d.method ?? "", bio: account.biometryName)].filter { !$0.isEmpty }
-        let place = [d.city, d.country.map(Self.region)].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "，")
+        let place = [d.city, d.country.map(Self.region)].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: L("，"))
         if !place.isEmpty { parts.append(place) }
         if let t = d.lastSeenAt, t > 0 {
             let date = Date(timeIntervalSince1970: t / 1000)
-            parts.append(d.current ? "正在使用" : "最近使用 " + date.formatted(.relative(presentation: .named)))
+            let ago = date.formatted(.relative(presentation: .named).locale(L10n.locale))
+            parts.append(d.current ? L("正在使用") : L("最近使用 \(ago)"))
         }
         return parts.joined(separator: " · ")
     }
 
     private static func region(_ cc: String) -> String {
-        Locale(identifier: "zh_Hans").localizedString(forRegionCode: cc.uppercased()) ?? cc
+        L10n.locale.localizedString(forRegionCode: cc.uppercased()) ?? cc
     }
 
     private func load() async {
@@ -180,7 +181,7 @@ struct DevicesSheet: View {
             devices = list.sorted { a, b in a.current != b.current ? a.current : (a.lastSeenAt ?? 0) > (b.lastSeenAt ?? 0) }
             status = .empty
         case .failure(let f):
-            status = .error(f.isNetwork ? "未接入互联网。请检查网络连接后重试。" : f.message)
+            status = .error(f.isNetwork ? L("未接入互联网。请检查网络连接后重试。") : L10n.t(f.message))
         }
         withAnimation(.easeInOut(duration: 0.25)) { loaded = true }
     }
@@ -192,10 +193,10 @@ struct DevicesSheet: View {
         switch r {
         case .success:
             withAnimation(.easeOut(duration: 0.25)) { devices.removeAll { $0.id == d.id } }
-            status = .success("「\(d.name ?? "未知设备")」已退出登录")
+            status = .success(L("「\(d.name ?? L("未知设备"))」已退出登录"))
             Haptics.success()
         case .failure(let f):
-            status = .error(f.isNetwork ? "未接入互联网。请检查网络连接后重试。" : f.message)
+            status = .error(f.isNetwork ? L("未接入互联网。请检查网络连接后重试。") : L10n.t(f.message))
             Haptics.error()
         }
     }

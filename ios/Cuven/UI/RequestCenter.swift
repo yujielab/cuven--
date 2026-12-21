@@ -35,14 +35,14 @@ struct RequestCenterView: View {
             }
             // 和「我的」同一种渐变底（AccountBackdrop：顶上一片颜色往下沉到深灰），颜色固定是淡紫（用户要求）
             .background { AccountBackdrop(tint: Self.tint).ignoresSafeArea() }
-            .navigationTitle("请求")
+            .navigationTitle(L("请求"))
             .navigationBarTitleDisplayMode(.large)
         }
         .task { await store.refreshNow() }
         // 开着的时候一直问传输流（凑批的进度、正在跑的那一批），关了就停
         .task { await store.watchFlow() }
         .alert(problem?.title ?? "", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } }), presenting: problem) { _ in
-            Button("好", role: .cancel) {}
+            Button(L("好"), role: .cancel) {}
         } message: { p in
             Text(p.message)
         }
@@ -174,14 +174,14 @@ struct RequestCenterView: View {
         // 标题下面是一张卡（不是横排的 DSShelf，没有那 4 点回弹的余量）：用 blockTitleGap，看上去和别的页标题到一排卡一样远
         VStack(alignment: .leading, spacing: m.blockTitleGap) {
             HStack(alignment: .firstTextBaseline) {
-                DSShelfTitle(title: "待确认", metrics: m)
+                DSShelfTitle(title: L("待确认"), metrics: m)
                 Spacer(minLength: 8)
                 Text("\(basket.items.count) / \(RequestBasket.limit)")
                     .font(.subheadline)
                     .monospacedDigit()
                     .foregroundStyle(DSInk.tertiary)
                     .contentTransition(.numericText())
-                    .accessibilityLabel("\(basket.items.count) 部，最多 \(RequestBasket.limit) 部")
+                    .accessibilityLabel(L("\(basket.items.count) 部，最多 \(RequestBasket.limit) 部"))
                     .padding(.trailing, m.margin)
             }
             // 和下面那张卡同宽（卡最宽 720）：iPad 上右边的数停在卡的右边线上，不跑到屏幕最右边去
@@ -202,15 +202,15 @@ struct RequestCenterView: View {
             .frame(maxWidth: 720, alignment: .leading)
             .padding(.horizontal, m.margin)
         }
-        .confirmationDialog("要清空 \(basket.items.count) 部未确认的影片吗？", isPresented: $basketCleared, titleVisibility: .visible) {
-            Button("清空", role: .destructive) {
+        .confirmationDialog(L("要清空 \(basket.items.count) 部未确认的影片吗？"), isPresented: $basketCleared, titleVisibility: .visible) {
+            Button(L("清空"), role: .destructive) {
                 basket.clear()
                 // 和一部一部移除时同一下轻震
                 Haptics.light()
             }
-            Button("取消", role: .cancel) {}
+            Button(L("取消"), role: .cancel) {}
         } message: {
-            Text("这些影片不会提交，需要时可以重新添加。")
+            Text(L("这些影片不会提交，需要时可以重新添加。"))
         }
     }
 
@@ -219,7 +219,7 @@ struct RequestCenterView: View {
     private var basketFooter: some View {
         HStack(spacing: 12) {
             Button(role: .destructive) { basketCleared = true } label: {
-                Text("清空")
+                Text(L("清空"))
                     .font(.subheadline)
                     .foregroundStyle(DSInk.secondary)
                     // 提交中按不了：字淡下去（自己的按压样式不会像系统的那样自动变淡）
@@ -239,7 +239,7 @@ struct RequestCenterView: View {
                     if basket.submitting {
                         ProgressView().controlSize(.small).tint(.black)
                     }
-                    Text("确认请求 · \(basket.items.count) 部")
+                    Text(L("确认请求 · \(basket.items.count) 部"))
                         .font(.subheadline.weight(.semibold))
                         .monospacedDigit()
                         .contentTransition(.numericText())
@@ -256,7 +256,7 @@ struct RequestCenterView: View {
             .hoverEffect(.highlight)
             .disabled(basket.submitting)
             // 旁白不念中间那个「·」
-            .accessibilityLabel(basket.submitting ? "正在提交" : "确认请求 \(basket.items.count) 部")
+            .accessibilityLabel(basket.submitting ? L("正在提交") : L("确认请求 \(basket.items.count) 部"))
             .accessibilityIdentifier("basket-confirm")
         }
         // 卡里的字离卡边 20（以前 16）：圆角 22 的卡里字贴着边，看着挤
@@ -272,12 +272,12 @@ struct RequestCenterView: View {
                 HStack(spacing: 14) {
                     DSThumb(url: TMDBImage.url(item.poster, "w185"), width: 44)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(item.title.isEmpty ? "未知影片" : item.title)
+                        Text(item.title.isEmpty ? L("未知影片") : item.title)
                             .font(.headline)
                             .foregroundStyle(.white)
                             .lineLimit(1)
-                        Text([item.kind == .tv ? "剧集" : "电影",
-                              item.kind == .tv && item.season > 0 ? "第 \(item.season) 季" : nil,
+                        Text([item.kind == .tv ? L("剧集", "kind") : L("电影", "kind"),
+                              item.kind == .tv && item.season > 0 ? L("第 \(item.season) 季") : nil,
                               item.year.isEmpty ? nil : item.year].compactMap { $0 }.joined(separator: " · "))
                             .font(.subheadline)
                             .foregroundStyle(DSInk.secondary)
@@ -289,11 +289,11 @@ struct RequestCenterView: View {
                 .contentShape(Rectangle())
             }
             // 旁白：在这一行上下滑就能「移除」，不用再找右边那颗圆
-            .accessibilityAction(named: "移除") { removeFromBasket(item) }
+            .accessibilityAction(named: L("移除")) { removeFromBasket(item) }
             // 长按（iPad 上右键）：和右边那颗圆一样能移除
             .contextMenu {
                 Button(role: .destructive) { removeFromBasket(item) } label: {
-                    Label("移除", systemImage: "minus.circle")
+                    Label(L("移除"), systemImage: "minus.circle")
                 }
                 .disabled(basket.submitting)
             }
@@ -311,7 +311,7 @@ struct RequestCenterView: View {
             .contentShape(.hoverEffect, Circle())
             .hoverEffect(.highlight)
             .disabled(basket.submitting)
-            .accessibilityLabel("从请求中心移除 \(item.title)")
+            .accessibilityLabel(L("从请求中心移除 \(item.title)"))
             .accessibilityIdentifier("basket-remove")
         }
         .padding(.leading, 20)
@@ -333,24 +333,24 @@ struct RequestCenterView: View {
             do {
                 let r = try await basket.submit()
                 var notes: [String] = []
-                if r.joined > 0 { notes.append("\(r.joined) 部已有人请求，已一并跟进。") }
-                if r.failedRecently > 0 { notes.append("\(r.failedRecently) 部刚才未能添加。请稍后再试。") }
-                if r.refused > 0 { notes.append("\(r.refused) 部超出同时进行的上限，已留在「待确认」中。") }
-                if r.errored > 0 { notes.append("\(r.errored) 部无法提交，已留在「待确认」中。请稍后再试。") }
+                if r.joined > 0 { notes.append(L("\(r.joined) 部已有人请求，已一并跟进。")) }
+                if r.failedRecently > 0 { notes.append(L("\(r.failedRecently) 部刚才未能添加。请稍后再试。")) }
+                if r.refused > 0 { notes.append(L("\(r.refused) 部超出同时进行的上限，已留在「待确认」中。")) }
+                if r.errored > 0 { notes.append(L("\(r.errored) 部无法提交，已留在「待确认」中。请稍后再试。")) }
                 let sent = r.accepted + r.joined
                 // 结果只震一次：有提交上的算成功，一部都没提交上算出错
                 if sent > 0 { Haptics.success() } else { Haptics.error() }
                 if notes.isEmpty {
                     // 旁白：待确认那张卡收起来了，念一句结果
-                    UIAccessibility.post(notification: .announcement, argument: "已提交 \(sent) 部")
+                    UIAccessibility.post(notification: .announcement, argument: L("已提交 \(sent) 部"))
                 } else {
-                    problem = RequestPlayback.Problem(title: sent > 0 ? "已提交 \(sent) 部" : "无法提交", message: notes.joined(separator: "\n"))
+                    problem = RequestPlayback.Problem(title: sent > 0 ? L("已提交 \(sent) 部") : L("无法提交"), message: notes.joined(separator: "\n"))
                 }
             } catch {
                 Haptics.error()
                 // 服务器给的说明照用；网络出错换成说清楚怎么了、怎么办的那一句（不露系统的原话）
                 let why = (error as? RequestAPIError)?.errorDescription ?? FriendlyError.message(error)
-                problem = RequestPlayback.Problem(title: "无法提交", message: why)
+                problem = RequestPlayback.Problem(title: L("无法提交"), message: why)
             }
         }
     }
@@ -360,7 +360,7 @@ struct RequestCenterView: View {
     private func activeSection(_ list: [RequestStatus], _ m: DSMetrics, columns n: Int? = nil) -> some View {
         let columns = Array(repeating: GridItem(.flexible(), spacing: m.gutter, alignment: .top), count: n ?? (m.wide ? 2 : 1))
         return VStack(alignment: .leading, spacing: m.blockTitleGap) {
-            DSShelfTitle(title: "进行中", metrics: m)
+            DSShelfTitle(title: L("进行中"), metrics: m)
             LazyVGrid(columns: columns, alignment: .leading, spacing: m.gutter) {
                 ForEach(list) { s in
                     ZoomLink(route: .catalog(s.catalogTitle), slot: "request-center", press: true) {
@@ -381,8 +381,8 @@ struct RequestCenterView: View {
         let done = ended.filter { $0.state == .done }
         let other = ended.filter { $0.state != .done }
         VStack(alignment: .leading, spacing: m.shelfGap) {
-            if !done.isEmpty { recentSection("已就绪", done, m) }
-            if !other.isEmpty { recentSection("未能添加", other, m) }
+            if !done.isEmpty { recentSection(L("已就绪"), done, m) }
+            if !other.isEmpty { recentSection(L("未能添加"), other, m) }
         }
     }
 
@@ -412,7 +412,7 @@ struct RequestCenterView: View {
                 HStack(spacing: 14) {
                     DSThumb(url: TMDBImage.url(s.poster, "w185"), width: 44)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(s.title.isEmpty ? "未知影片" : s.title)
+                        Text(s.title.isEmpty ? L("未知影片") : s.title)
                             .font(.headline)
                             .foregroundStyle(.white)
                             .lineLimit(1)
@@ -457,7 +457,7 @@ struct RequestCenterView: View {
                         if opening == s.id { ProgressView().controlSize(.small).tint(.white) }
                     }
                     .animation(DSMotion.adapt(DSMotion.snap, reduce: reduceMotion), value: opening)
-                Text("播放").font(.subheadline.weight(.semibold))
+                Text(L("播放")).font(.subheadline.weight(.semibold))
             }
             .foregroundStyle(.white)
             .padding(.horizontal, 14)
@@ -469,7 +469,7 @@ struct RequestCenterView: View {
         .buttonStyle(PressableStyle(scale: 0.94))
         .contentShape(.hoverEffect, Capsule())
         .hoverEffect(.highlight)
-        .accessibilityLabel("播放 \(s.title)")
+        .accessibilityLabel(L("播放 \(s.title)"))
         .accessibilityIdentifier("request-center-play")
     }
 
@@ -486,12 +486,12 @@ struct RequestCenterView: View {
     private func statusLine(_ s: RequestStatus) -> String {
         let what: String
         switch s.state {
-        case .done: what = "已就绪"
-        case .failed: what = "未能添加"
-        case .cancelled: what = "已取消"
+        case .done: what = L("已就绪")
+        case .failed: what = L("未能添加")
+        case .cancelled: what = L("已取消")
         case .active: what = RequestStatus.labels[max(0, min(4, s.step - 1))]
         }
-        let season = s.season > 0 ? "第 \(s.season) 季 · " : ""
+        let season = s.season > 0 ? L("第 \(s.season) 季") + " · " : ""
         let ago = s.updated > 0 ? " · " + Relative.string(Date(timeIntervalSince1970: s.updated / 1000)) : ""
         return season + what + ago
     }
@@ -508,11 +508,11 @@ struct RequestCenterView: View {
 
     private var emptyState: some View {
         ContentUnavailableView {
-            Label("没有请求", systemImage: "tray")
+            Label(L("没有请求"), systemImage: "tray")
         } description: {
-            Text("搜索片库里没有的影片，打开后上滑请求添加，再回到这里确认。")
+            Text(L("搜索片库里没有的影片，打开后上滑请求添加，再回到这里确认。"))
         } actions: {
-            Button("搜索影片") { model.searchRequest = "" }
+            Button(L("搜索影片")) { model.searchRequest = "" }
                 .buttonStyle(.bordered)
                 .accessibilityIdentifier("request-center-search")
         }
@@ -531,7 +531,7 @@ struct RequestCenterCard: View {
             HStack(spacing: 14) {
                 DSThumb(url: TMDBImage.url(status.poster, "w185"), width: 48)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(status.title.isEmpty ? "未知影片" : status.title)
+                    Text(status.title.isEmpty ? L("未知影片") : status.title)
                         .font(.headline)
                         .foregroundStyle(.white)
                         .lineLimit(2)
@@ -561,8 +561,8 @@ struct RequestCenterCard: View {
     }
 
     private var line: String {
-        [status.src == "tv" ? "剧集" : "电影",
-         status.season > 0 ? "第 \(status.season) 季" : nil,
+        [status.src == "tv" ? L("剧集", "kind") : L("电影", "kind"),
+         status.season > 0 ? L("第 \(status.season) 季") : nil,
          status.year.isEmpty ? nil : status.year].compactMap { $0 }.joined(separator: " · ")
     }
 }
@@ -575,7 +575,7 @@ private struct RequestCenterPlayMenu: ViewModifier {
     func body(content: Content) -> some View {
         if enabled {
             content.contextMenu {
-                Button(action: action) { Label("播放", systemImage: "play.fill") }
+                Button(action: action) { Label(L("播放"), systemImage: "play.fill") }
             }
         } else {
             content

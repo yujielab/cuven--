@@ -28,12 +28,12 @@ struct NetworkPath: Equatable, Codable, Sendable {
 
     /// 账户页那一行写的网络名
     var label: String {
-        guard online else { return "未接入互联网" }
+        guard online else { return L("未接入互联网") }
         switch kind {
-        case .wifi: return expensive ? "个人热点" : "无线局域网"
-        case .wired: return "有线网络"
-        case .cellular: return "蜂窝网络"
-        case .other: return expensive ? "按流量计费的网络" : "网络"
+        case .wifi: return expensive ? L("个人热点") : L("无线局域网")
+        case .wired: return L("有线网络")
+        case .cellular: return L("蜂窝网络")
+        case .other: return expensive ? L("按流量计费的网络") : L("网络")
         }
     }
 }
@@ -65,13 +65,13 @@ struct NetworkCheck: Codable, Equatable, Sendable {
     /// 账户页那一行：「Wi‑Fi · 86 Mbps」（延迟只用来挑百分比，不写给人看）
     var summary: String {
         var parts = [path.label]
-        if path.constrained { parts.append("低数据模式") }
+        if path.constrained { parts.append(L("低数据模式")) }
         if let mbps {
             parts.append(mbps < 10 ? String(format: "%.1f Mbps", mbps) : "\(Int(mbps.rounded())) Mbps")
         } else if demo {
-            parts.append("演示数据不测速")
+            parts.append(L("演示数据不测速"))
         } else if !path.constrained {
-            parts.append("无法测速")
+            parts.append(L("无法测速"))
         }
         return parts.joined(separator: " · ")
     }

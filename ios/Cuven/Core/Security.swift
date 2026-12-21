@@ -49,9 +49,10 @@ enum SecurityAPI {
         /// 回来的原样（409 冲突时带着云端现在那一份）
         var body: Data? = nil
 
-        static let network = Failure(status: 0, code: "network", message: "无法连接到 Cuven。请检查网络连接后重试。")
-        static let signedOut = Failure(status: 401, code: "signed_out", message: "登录已过期。请重新登录。")
-        static let badReply = Failure(status: 200, code: "bad_reply", message: "出现问题。请稍后再试。")
+        // 用的时候才算（不是 static let）：message 是给人看的，换了界面语言要跟着变
+        static var network: Failure { Failure(status: 0, code: "network", message: L("无法连接到 Cuven。请检查网络连接后重试。")) }
+        static var signedOut: Failure { Failure(status: 401, code: "signed_out", message: L("登录已过期。请重新登录。")) }
+        static var badReply: Failure { Failure(status: 200, code: "bad_reply", message: L("出现问题。请稍后再试。")) }
 
         var isNetwork: Bool { status == 0 }
         /// 这台设备在后端已经没有登录了（被登出、账户停用、令牌作废）
@@ -122,7 +123,7 @@ enum SecurityAPI {
         struct E: Decodable { var error: String?; var message: String?; var attemptsLeft: Int? }
         let e = try? JSONDecoder().decode(E.self, from: data)
         return Failure(status: status, code: e?.error ?? "http_\(status)",
-                       message: e?.message ?? "服务暂时不可用。请稍后再试。", attemptsLeft: e?.attemptsLeft, body: data)
+                       message: e?.message ?? L("服务暂时不可用。请稍后再试。"), attemptsLeft: e?.attemptsLeft, body: data)
     }
 
     static func decode<T: Decodable>(_ status: Int, _ data: Data, as: T.Type) -> Result<T, Failure> {

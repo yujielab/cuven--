@@ -34,7 +34,7 @@ actor TrailerLength {
     /// 卡上第二行：「2 分钟」（不到一分钟算一分钟）
     nonisolated static func label(_ s: Double?) -> String? {
         guard let s, s.isFinite, s > 0 else { return nil }
-        return "\(max(1, Int((s / 60).rounded()))) 分钟"
+        return L("\(max(1, Int((s / 60).rounded()))) 分钟")
     }
 }
 
@@ -209,9 +209,9 @@ struct TrailerPlayerView: View {
                 // 旁白（设计轮 2）：轻点、左右滑这些手势旁白用不了——画面是一个元素：念这一段的名字和「正在播放 / 已暂停」，
                 // 轻点两下暂停 / 继续，上下轻扫换下一段 / 上一段（F75、F76）
                 .accessibilityElement()
-                .accessibilityLabel(deck.current?.title ?? "预告片")
-                .accessibilityValue(deck.failed ? "无法播放" : (deck.paused ? "已暂停" : "正在播放"))
-                .accessibilityHint(deck.trailers.count > 1 ? "轻点两下以暂停或继续，上下轻扫以切换" : "轻点两下以暂停或继续")
+                .accessibilityLabel(deck.current?.title ?? L("预告片", "one"))
+                .accessibilityValue(deck.failed ? L("无法播放") : (deck.paused ? L("已暂停") : L("正在播放")))
+                .accessibilityHint(deck.trailers.count > 1 ? L("轻点两下以暂停或继续，上下轻扫以切换") : L("轻点两下以暂停或继续"))
                 .accessibilityAction { deck.togglePause() }
                 .accessibilityAdjustableAction { direction in
                     switch direction {
@@ -225,12 +225,12 @@ struct TrailerPlayerView: View {
             if deck.failed {
                 VStack(spacing: 10) {
                     Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 30))
-                    Text("无法播放这段预告片").font(.subheadline.weight(.semibold))
-                    Text("请检查网络连接后重试。").font(.footnote)
+                    Text(L("无法播放这段预告片")).font(.subheadline.weight(.semibold))
+                    Text(L("请检查网络连接后重试。")).font(.footnote)
                     HStack(spacing: 12) {
-                        Button("重试") { deck.retry() }.buttonStyle(.glass)
+                        Button(L("重试")) { deck.retry() }.buttonStyle(.glass)
                         if deck.index + 1 < deck.trailers.count {
-                            Button("播放下一段") { deck.go(deck.index + 1) }.buttonStyle(.glass)
+                            Button(L("播放下一段")) { deck.go(deck.index + 1) }.buttonStyle(.glass)
                         }
                     }
                     .padding(.top, 4)
@@ -268,10 +268,10 @@ struct TrailerPlayerView: View {
                     .buttonBorderShape(.circle)
                     // 外接键盘：Esc 关闭
                     .keyboardShortcut(.cancelAction)
-                    .accessibilityLabel("关闭")
+                    .accessibilityLabel(L("关闭"))
                     .accessibilityIdentifier("trailer-close")
                     Spacer()
-                    Text("预告片").font(.headline)
+                    Text(L("预告片")).font(.headline)
                     Spacer()
                     Button {
                         Haptics.light()
@@ -284,7 +284,7 @@ struct TrailerPlayerView: View {
                     }
                     .buttonStyle(.glass)
                     .buttonBorderShape(.circle)
-                    .accessibilityLabel(deck.muted ? "打开声音" : "静音")
+                    .accessibilityLabel(deck.muted ? L("打开声音") : L("静音"))
                 }
                 // 外接键盘（iPad）：空格 暂停 / 继续，← → 上一段 / 下一段。看不见的钮只为挂快捷键，旁白不念
                 .background { keyboardShortcuts }
@@ -299,7 +299,7 @@ struct TrailerPlayerView: View {
                         .foregroundStyle(DSInk.secondary)
                         .lineLimit(1)
                     // 换到下一段：名字交叉淡过去，不是直接换字
-                    Text(deck.current?.title ?? "预告片")
+                    Text(deck.current?.title ?? L("预告片", "one"))
                         .font(.headline)
                         .lineLimit(1)
                         .contentTransition(.opacity)
@@ -328,11 +328,11 @@ struct TrailerPlayerView: View {
 private extension TrailerPlayerView {
     var keyboardShortcuts: some View {
         ZStack {
-            Button("暂停或继续") { deck.togglePause() }
+            Button(L("暂停或继续")) { deck.togglePause() }
                 .keyboardShortcut(.space, modifiers: [])
-            Button("上一段") { deck.go(deck.index - 1) }
+            Button(L("上一段", "trailer")) { deck.go(deck.index - 1) }
                 .keyboardShortcut(.leftArrow, modifiers: [])
-            Button("下一段") { deck.go(deck.index + 1) }
+            Button(L("下一段", "trailer")) { deck.go(deck.index + 1) }
                 .keyboardShortcut(.rightArrow, modifiers: [])
         }
         .opacity(0)

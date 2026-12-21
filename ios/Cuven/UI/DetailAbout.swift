@@ -73,7 +73,7 @@ struct DetailAboutRow: View {
             } label: { face }
             .buttonStyle(PressableStyle(scale: 0.97))
             .matchedTransitionSource(id: c.id, in: ns)
-            .accessibilityHint("打开\(c.sheetTitle ?? "")")
+            .accessibilityHint(L("打开\(c.sheetTitle ?? "")"))
             .accessibilityIdentifier("about-\(c.id)")
         } else {
             face
@@ -136,7 +136,7 @@ struct DetailAboutCardFace: View {
                                 LinearGradient(colors: [DetailAboutStyle.card.opacity(0), DetailAboutStyle.card],
                                                startPoint: .leading, endPoint: .trailing)
                                     .frame(width: 32)
-                                Text("更多")
+                                Text(L("更多"))
                                     .font(.body.weight(.semibold))
                                     .foregroundStyle(.primary)
                                     .padding(.leading, 2)
@@ -340,6 +340,6 @@ extension DetailAboutCard {
     /// 简介卡：片名、类型、整段简介（点开看全文）
     static func synopsis(title: String, genres: [String], overview: String) -> DetailAboutCard {
         DetailAboutCard(id: "synopsis", title: title, caption: genres.joined(separator: " · "),
-                        text: overview, sheetTitle: "简介")
+                        text: overview, sheetTitle: L("简介"))
     }
 }

@@ -94,11 +94,11 @@ struct HomeView: View {
             case .failed(let msg):
                 // 连不上：说清楚哪里不对、该怎么办（F87）；按钮是动词（F85）
                 ContentUnavailableView {
-                    Label("无法载入片库", systemImage: "wifi.exclamationmark")   // 原因在下面那句（断网、超时、连不上），标题不重复它
+                    Label(L("无法载入片库"), systemImage: "wifi.exclamationmark")   // 原因在下面那句（断网、超时、连不上），标题不重复它
                 } description: {
                     Text(msg)
                 } actions: {
-                    Button("重试") { Task { await model.refreshAll() } }
+                    Button(L("重试")) { Task { await model.refreshAll() } }
                         .buttonStyle(.bordered)
                 }
                 .frame(maxWidth: .infinity, minHeight: 300)
@@ -191,7 +191,7 @@ struct HomeView: View {
         let w = m.bigCardWidth
         let art = model.featuredArt(v, width: w)
         let genres = model.meta(v)?.genres ?? []
-        let line = DetailText.line(["电影", model.year(v).map { String($0) }, genres.first, genres.dropFirst().first])
+        let line = DetailText.line([L("电影", "kind"), model.year(v).map { String($0) }, genres.first, genres.dropFirst().first])
         return ZoomLink(route: .movie(v), slot: "featured") {
             FeaturedBigCard(art: art?.url, logo: art?.logo, title: model.title(v), line: line, width: w)
                 .downloadBadge(v.path, inset: 14, size: 26)
@@ -207,7 +207,7 @@ struct HomeView: View {
         let items = model.featuredSeries(limit: 10)
         if items.count >= 3 {
             FeaturedCollection(title: Shelf.featuredSeries.title, blurb: Shelf.featuredSeries.blurb ?? "",
-                               rowTitle: "一集接一集停不下来", rowRoute: .shelf(.featuredSeries),
+                               rowTitle: L("一集接一集停不下来"), rowRoute: .shelf(.featuredSeries),
                                covers: items.prefix(3).map { s in
                                    let sm = model.seriesMetas[s.path]
                                    return TMDBImage.url(sm?.poster ?? sm?.posterClean, "w500")
@@ -222,8 +222,8 @@ struct HomeView: View {
         let sm = model.seriesMetas[s.path]
         return ZoomLink(route: .series(s), slot: "featured-tv") {
             FeaturedCollectionCard(art: model.seriesWideArt(s).url, cover: TMDBImage.url(sm?.poster ?? sm?.posterClean, "w342"),
-                                   title: sm?.title ?? s.name,
-                                   subtitle: DetailText.line(["Cuven 独占", sm?.genres?.first]), width: w)
+                                   title: s.displayTitle(sm),
+                                   subtitle: DetailText.line([L("Cuven 独占", "short"), sm?.genres?.first]), width: w)
         }
         .accessibilityIdentifier("featured-series-card")
         .seriesMenu(s)
@@ -261,7 +261,7 @@ struct HomeView: View {
         case .series(let s):
             let art = model.seriesPosterArt(s, width: w)
             ZoomLink(route: .series(s), slot: slot) {
-                DSPosterLockup(art: art.url, title: model.seriesMetas[s.path]?.title ?? s.name, subtitle: s.seasonLabel,
+                DSPosterLockup(art: art.url, title: s.displayTitle(model.seriesMetas[s.path]), subtitle: s.seasonText,
                                metrics: m, width: w, logo: art.logo)
             }
             .accessibilityIdentifier("series-card")
@@ -318,7 +318,7 @@ private struct HomeHero: View {
             // 发行前从英文「Home」改成中文，和标签栏的「主页」一致），右边光学扫描。
             // 账户与设置不在这里了：用户要求照 Netflix，头像是导航的最后一格（标签栏「我的」）
             HStack(alignment: .center, spacing: 12) {
-                Text("主页")
+                Text(L("主页"))
                     .font(.largeTitle.bold())
                     .foregroundStyle(.white)
                     .shadow(color: .black.opacity(0.35), radius: 10, y: 2)
@@ -362,8 +362,8 @@ private struct HomeHero: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("光学扫描")
-        .accessibilityHint("扫描另一台设备上的登录图案，让它登录你的账户")
+        .accessibilityLabel(L("光学扫描"))
+        .accessibilityHint(L("扫描另一台设备上的登录图案，让它登录你的账户"))
         .accessibilityIdentifier("home-pair-scan")
     }
 
@@ -378,7 +378,7 @@ private struct HomeHero: View {
                               logo: p.logo,
                               title: model.title(v),
                               meta: heroMeta(p),
-                              playTitle: model.playback.resumePosition(v.path) != nil ? "继续播放" : "播放",
+                              playTitle: model.playback.resumePosition(v.path) != nil ? L("继续播放") : L("播放"),
                               play: { playHero(p) },
                               detail: .movie(v),
                               trailerHLS: model.heroTrailers[p.id])
@@ -387,7 +387,7 @@ private struct HomeHero: View {
 
     /// 「电影 · 2026 · 科幻」：一行、短、平实（F84、S15）
     private func heroMeta(_ p: HeroPick) -> String {
-        let kind = (p.hero?.type ?? "Movie").lowercased().hasPrefix("show") ? "剧集" : "电影"
+        let kind = (p.hero?.type ?? "Movie").lowercased().hasPrefix("show") ? L("剧集", "kind") : L("电影", "kind")
         let year = (p.hero?.year ?? model.year(p.video)).map { String($0) }
         let genre = model.meta(p.video)?.genres?.first
         return [kind, year, genre].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
@@ -424,12 +424,12 @@ private struct HomeContinueRow: View {
         let entries = model.playback.continueWatching
         if !entries.isEmpty {
             // 用户要求标题改成「继续观看丨查看您的收藏 >」：后半截点进「想看」（App 里收藏的那张清单）
-            DSSection(title: "继续观看", metrics: m, link: DSSectionLink(title: "查看您的收藏", route: .shelf(.watchlist))) {
+            DSSection(title: L("继续观看"), metrics: m, link: DSSectionLink(title: L("查看您的收藏"), route: .shelf(.watchlist))) {
                 DSShelf(metrics: m) {
                     ForEach(entries) { e in
                         let art = continueArt(e)
                         Button { resume(e) } label: {
-                            DSWideLockup(art: art.url, title: e.title, subtitle: remainingLabel(e),
+                            DSWideLockup(art: art.url, title: model.displayTitle(e), subtitle: remainingLabel(e),
                                          progress: e.fraction, metrics: m, logo: art.logo)
                                 .downloadBadge(e.seriesPath == nil ? e.path : nil, inset: 10)
                         }
@@ -487,7 +487,7 @@ private struct HomeSkeleton: View {
             row(cardWidth: m.posterWidth, cardHeight: (m.posterWidth * 1.5).rounded(), radius: DSRadius.card(m.posterWidth))
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("正在载入")
+        .accessibilityLabel(L("正在载入"))
     }
 
     private func row(cardWidth w: CGFloat, cardHeight h: CGFloat, radius: CGFloat) -> some View {

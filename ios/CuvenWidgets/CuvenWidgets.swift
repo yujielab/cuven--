@@ -15,12 +15,17 @@ struct CuvenWidgetBundle: WidgetBundle {
 }
 
 struct CuvenContinueWidget: Widget {
+    init() {
+        // 小组件库里的名字和说明也跟 App 里选的语言走（App 写在共享数据里）
+        L10n.adopt(code: WidgetStore.load()?.lang)
+    }
+
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: WidgetStore.kind, provider: CuvenShelfProvider()) { entry in
             CuvenWidgetEntryView(entry: entry)
         }
-        .configurationDisplayName("继续观看")
-        .description("从上次停下的地方继续观看，或查看最新加入的影片。")
+        .configurationDisplayName(L("继续观看"))
+        .description(L("从上次停下的地方继续观看，或查看最新加入的影片。"))
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge, .systemExtraLarge])
         // 大号的大画面要铺到边上：边距自己留
         .contentMarginsDisabled()
@@ -39,7 +44,9 @@ struct CuvenShelfProvider: TimelineProvider {
 
     func getSnapshot(in context: Context, completion: @escaping (CuvenShelfEntry) -> Void) {
         // 小组件库里预览：有真的就用真的，还没有就用示例
-        if let shelf = WidgetStore.load(), !shelf.items.isEmpty {
+        let loaded = WidgetStore.load()
+        L10n.adopt(code: loaded?.lang)
+        if let shelf = loaded, !shelf.items.isEmpty {
             completion(CuvenShelfEntry(date: Date(), shelf: shelf))
         } else {
             completion(CuvenShelfEntry(date: Date(), shelf: context.isPreview ? .sample : .empty))
@@ -47,7 +54,10 @@ struct CuvenShelfProvider: TimelineProvider {
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<CuvenShelfEntry>) -> Void) {
-        let entry = CuvenShelfEntry(date: Date(), shelf: WidgetStore.load() ?? .empty)
+        let loaded = WidgetStore.load()
+        // 空状态那两句、旁白念的话是小组件自己的字：照 App 里选的语言
+        L10n.adopt(code: loaded?.lang)
+        let entry = CuvenShelfEntry(date: Date(), shelf: loaded ?? .empty)
         completion(Timeline(entries: [entry], policy: .after(Date().addingTimeInterval(3600))))
     }
 }

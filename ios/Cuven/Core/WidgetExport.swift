@@ -101,8 +101,9 @@ final class WidgetExport {
         }
         guard !Task.isCancelled else { return }
         let written = dirs.allSatisfy { FileManager.default.fileExists(atPath: $0.appendingPathComponent(WidgetStore.shelfFile).path) }
-        if written, let shelf, shelf.kind == kind, shelf.items == items { return }
-        let next = WidgetShelf(kind: kind, items: items, updated: Date())
+        // 语言换了也要重写：名字下面那一行是按界面语言写的，小组件自己的字也照 lang 来
+        if written, let shelf, shelf.kind == kind, shelf.items == items, shelf.lang == L10n.code { return }
+        let next = WidgetShelf(kind: kind, items: items, updated: Date(), lang: L10n.code)
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         guard let data = try? encoder.encode(next) else { return }
@@ -126,12 +127,13 @@ final class WidgetExport {
             if let sp = e.seriesPath {
                 guard let s = model.series.first(where: { $0.path == sp }), seen.insert("s:" + sp).inserted else { continue }
                 let wide = model.seriesWideArt(s)
-                out.append(Pick(item: WidgetItem(id: "s:" + sp, title: e.title, line: line,
+                // 进度里存的是中文片名：按现在的界面语言现算（AppModel.displayTitle）
+                out.append(Pick(item: WidgetItem(id: "s:" + sp, title: model.displayTitle(e), line: line,
                                                  link: DeepLink.series(path: s.path).absoluteString),
                                 art: wide.url, hero: wide.url, logo: wide.logo))
             } else if let v = model.video(path: e.path) {
                 guard seen.insert("m:" + v.path).inserted else { continue }
-                out.append(Pick(item: WidgetItem(id: "m:" + v.path, title: e.title, line: line,
+                out.append(Pick(item: WidgetItem(id: "m:" + v.path, title: model.displayTitle(e), line: line,
                                                  link: DeepLink.movie(path: v.path, tmdbID: model.meta(v)?.id).absoluteString),
                                 art: model.wideArt(v), hero: TMDBImage.url(model.backgroundArtString(v), "w1280"),
                                 logo: model.wideLockupArt(v).logo))
@@ -139,7 +141,7 @@ final class WidgetExport {
         }
         if !out.isEmpty { return (.continueWatching, out) }
         for v in model.movies.prefix(6) {
-            let line = model.year(v).map { "最新加入 · \($0)" } ?? "最新加入"
+            let line = model.year(v).map { L("最新加入 · \($0)") } ?? L("最新加入")
             out.append(Pick(item: WidgetItem(id: "m:" + v.path, title: model.title(v), line: line,
                                              link: DeepLink.movie(path: v.path, tmdbID: model.meta(v)?.id).absoluteString),
                             art: model.wideArt(v), hero: TMDBImage.url(model.backgroundArtString(v), "w1280"),

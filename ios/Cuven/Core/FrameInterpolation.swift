@@ -63,16 +63,16 @@ enum FrameInterpolation {
         var id: String { rawValue }
         var label: String {
             switch self {
-            case .off: return "关闭"
-            case .motion: return "Cuven 插帧"
-            case .system: return "系统插帧"
+            case .off: return L("关闭", "off")
+            case .motion: return L("Cuven 插帧")
+            case .system: return L("系统插帧")
             }
         }
         var hint: String {
             switch self {
-            case .off: return "按影片原有的帧率播放"
-            case .motion: return "按屏幕刷新率补出中间帧，让画面更流畅，也适用于 4K"
-            case .system: return "使用 iOS 自带的插帧，适用于 1080p 及以下的非 HDR 画面"
+            case .off: return L("按影片原有的帧率播放")
+            case .motion: return L("按屏幕刷新率补出中间帧，让画面更流畅，也适用于 4K")
+            case .system: return L("使用 iOS 自带的插帧，适用于 1080p 及以下的非 HDR 画面")
             }
         }
     }
@@ -83,9 +83,9 @@ enum FrameInterpolation {
         var id: String { rawValue }
         var label: String {
             switch self {
-            case .off: return "关闭"
-            case .stats: return "数据"
-            case .routes: return "数据 + 分区图"
+            case .off: return L("关闭", "off")
+            case .stats: return L("数据", "stats")
+            case .routes: return L("数据 + 分区图")
             }
         }
     }
@@ -241,12 +241,12 @@ final class InterpolationEngine: @unchecked Sendable {
                 if self.pool == nil {
                     self.processor.endSession()
                     self.sessionOpen = false
-                    done("建不了插帧输出的缓冲区")
+                    done(L("建不了插帧输出的缓冲区"))
                 } else {
                     done(nil)
                 }
             } catch {
-                done("插帧启动失败（\((error as NSError).code)）")
+                done(L("插帧启动失败（\((error as NSError).code)）"))
             }
         }
     }
@@ -315,7 +315,7 @@ final class InterpolationEngine: @unchecked Sendable {
             inflight = nil
             errors += 1
             consecutiveErrors += 1
-            if consecutiveErrors >= 5 { fail("插帧没有响应"); return }
+            if consecutiveErrors >= 5 { fail(L("插帧没有响应")); return }
             startNext()
         }
 
@@ -328,7 +328,7 @@ final class InterpolationEngine: @unchecked Sendable {
         if let last = lastEnqueued, now - (last - delay) > 0.75 {
             stalls += 1
             restart(clear: true)
-            if stalls > 8 { fail("一直跟不上，已改回原样播放"); return }
+            if stalls > 8 { fail(L("一直跟不上，已改回原样播放")); return }
         }
 
         var taken = 0
@@ -509,7 +509,7 @@ final class InterpolationEngine: @unchecked Sendable {
         if let errorCode {
             errors += 1
             consecutiveErrors += 1
-            if consecutiveErrors >= 5 { fail("插帧出错（\(errorCode)），已改回原样播放"); return }
+            if consecutiveErrors >= 5 { fail(L("插帧出错（\(errorCode)），已改回原样播放")); return }
         } else {
             consecutiveErrors = 0
             windowInterpolated += job.buffers.count
@@ -854,7 +854,7 @@ final class FrameInterpolationOverlay {
 
     /// 这一集已经定了不插（原因在 status）
     private var decided = false
-    private var status = "等待片源"
+    private var status = L("等待片源", "hud")
     private var header = ""
     private var formatsLine = ""
     private var lastLogged = ""
@@ -954,7 +954,7 @@ final class FrameInterpolationOverlay {
         if mode == .off {
             if engine != nil || motion != nil { tearDown() }
             decided = false
-            status = "已关闭"
+            status = L("已关闭")
             updateHUD()
             return
         }
@@ -983,7 +983,7 @@ final class FrameInterpolationOverlay {
                 // 停下时显示层清空了（下面就是系统画面）：藏着的标记一并收回
                 if blocked, staleHidden { showAgain(root.video) }
             }
-            if running, !staleHidden { status = block.map { "暂停（\($0)）" } ?? "插帧中" }
+            if running, !staleHidden { status = block.map { L("暂停（\($0)）") } ?? L("插帧中") }
             // 放弃了（拆掉了）就不再要快照
             let gaveUp = running && !blocked && (guardStaleSystem(engine) || checkDrops())
             if !gaveUp {
@@ -996,10 +996,10 @@ final class FrameInterpolationOverlay {
                 // 自研那一路停下就整个拆掉（显示层一起），能接着放时重新来
                 tearDown()
                 decided = false
-                status = "暂停（\(block)）"
+                status = L("暂停（\(block)）")
             } else if !motionShown, let since = playingSince, CACurrentMediaTime() - max(since, motionStarted) > 6 {
                 // 一直在播，却一直没有一帧上屏（显示层没转起来）：这一部不插了，画面一直是系统播放器的
-                giveUp("显示层没有启动，原样播放")
+                giveUp(L("显示层没有启动，原样播放"))
             } else {
                 layoutMotion()
                 let routes = FrameInterpolation.diagnostics == .routes
@@ -1018,7 +1018,7 @@ final class FrameInterpolationOverlay {
                 // 这一部已经放弃过（自动恢复换了 item、过热或暂停后又能插了）：不重新开
                 verdict(why)
             } else if let block {
-                status = "暂停（\(block)）"
+                status = L("暂停（\(block)）")
             } else if mode == .motion {
                 decideMotion()
             } else {
@@ -1031,25 +1031,25 @@ final class FrameInterpolationOverlay {
 
     /// 现在不该插帧的原因（没有：nil）
     private func blockReason() -> String? {
-        if suspended { return "半折" }
-        if pictureInPicture { return "画中画" }
-        if inBackground { return "后台" }
+        if suspended { return L("半折") }
+        if pictureInPicture { return L("画中画") }
+        if inBackground { return L("后台") }
         let p = player()
-        if p?.isExternalPlaybackActive == true { return "投屏" }
+        if p?.isExternalPlaybackActive == true { return L("投屏") }
         let rate = p?.rate ?? 0
-        if rate != 0, abs(rate - 1) > 0.01 { return "倍速" }
+        if rate != 0, abs(rate - 1) > 0.01 { return L("倍速") }
         let thermal = ProcessInfo.processInfo.thermalState
         let now = CACurrentMediaTime()
         if thermal == .serious || thermal == .critical {
             InterpolationMemory.lastHot = now
-            return "设备过热"
+            return L("设备过热")
         }
         // 过热停下以后，要凉够一分钟（.fair 及以下）才重新开：不在过热线上来回开关、来回给 item 挂输出
         if let hot = InterpolationMemory.lastHot {
-            if now - hot < 60 { return "设备降温中" }
+            if now - hot < 60 { return L("设备降温中") }
             InterpolationMemory.lastHot = nil
         }
-        if ProcessInfo.processInfo.isLowPowerModeEnabled { return "低电量模式" }
+        if ProcessInfo.processInfo.isLowPowerModeEnabled { return L("低电量模式") }
         return nil
     }
 
@@ -1077,7 +1077,7 @@ final class FrameInterpolationOverlay {
             motionStallsSeen = snap.stalls
             if noteStall("自研取不到画面", merge: true) { return }
         }
-        if snap.presented > 0, !staleHidden { status = "插帧中" }
+        if snap.presented > 0, !staleHidden { status = L("插帧中") }
     }
 
     // MARK: 不停在一帧上、放弃要算数
@@ -1110,7 +1110,7 @@ final class FrameInterpolationOverlay {
         stallEpisodes.removeAll { now - $0 > 30 }
         ilog("stall: \(what) (\(stallEpisodes.count) in 30 s)")
         guard stallEpisodes.count >= 3 else { return false }
-        giveUp("30 秒里卡了 \(stallEpisodes.count) 回，这一部改回原样播放")
+        giveUp(L("30 秒里卡了 \(stallEpisodes.count) 回，这一部改回原样播放"))
         return true
     }
 
@@ -1120,7 +1120,7 @@ final class FrameInterpolationOverlay {
         hiddenAt = CACurrentMediaTime()
         freshStreak = 0
         staleHides += 1
-        status = "画面停住了，先露出系统画面"
+        status = L("画面停住了，先露出系统画面")
         return noteStall(what, merge: false)
     }
 
@@ -1156,7 +1156,7 @@ final class FrameInterpolationOverlay {
         }
         if freshStreak >= 2 {
             showAgain(view)
-            status = "插帧中"
+            status = L("插帧中")
         } else if playingSince != nil, now - hiddenAt > 1, now - beat.step > 0.5 {
             // 藏起来以后刷新回调也不来了（藏着的层可能就不要画面了）：露出来试一下；还是接不上会再藏、再记一回
             showAgain(view)
@@ -1181,7 +1181,7 @@ final class FrameInterpolationOverlay {
         }
         if let edge, edge > now {
             showAgain(root.video)
-            status = "插帧中"
+            status = L("插帧中")
         }
         return false
     }
@@ -1206,7 +1206,7 @@ final class FrameInterpolationOverlay {
         dropRecent = n - (dropSamples.first?.n ?? n)
         guard dropRecent >= 24 else { return false }
         ilog("dropped \(dropRecent) video frames in ~5 s while interpolating, thermal \(ProcessInfo.processInfo.thermalState.rawValue)")
-        giveUp("播放器在丢帧（约 5 秒 \(dropRecent) 帧），这一部改回原样播放")
+        giveUp(L("播放器在丢帧（约 5 秒 \(dropRecent) 帧），这一部改回原样播放"))
         return true
     }
 
@@ -1236,7 +1236,7 @@ final class FrameInterpolationOverlay {
             staleHides = 0
         }
         decided = false
-        status = "等待片源"
+        status = L("等待片源", "hud")
         header = ""
         formatsLine = ""
         if let current {
@@ -1254,44 +1254,44 @@ final class FrameInterpolationOverlay {
     // MARK: 这一集插不插（自研）
 
     private func decideMotion() {
-        guard let item, item.status == .readyToPlay else { status = "等待片源"; return }
-        guard let gpu = MotionGPU.shared else { verdict("这台设备不支持自研插帧"); return }
+        guard let item, item.status == .readyToPlay else { status = L("等待片源", "hud"); return }
+        guard let gpu = MotionGPU.shared else { verdict(L("这台设备不支持自研插帧")); return }
         let formats = Self.videoFormats(item)
-        guard !formats.isEmpty else { status = "等待视频格式"; return }
+        guard !formats.isEmpty else { status = L("等待视频格式"); return }
         if nameSaysDolby || sourceInfo?.dvProfile != nil || formats.contains(where: Self.isDolbyVision) {
-            verdict("杜比视界：原样播放")
+            verdict(L("杜比视界：原样播放"))
             return
         }
         let hdr = nameSaysHDR || Self.infoSaysHDR(sourceInfo) || formats.contains(where: Self.isHDRFormat)
-        if hdr, !FrameInterpolation.hdr { verdict("HDR：原样播放（设置里有实验项）"); return }
+        if hdr, !FrameInterpolation.hdr { verdict(L("HDR：原样播放（设置里有实验项）")); return }
         let hlg = formats.contains { Self.transfer(of: $0) == (kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG as String) }
             || (sourceInfo?.range ?? "").uppercased() == "HLG"
 
         let size = item.presentationSize
         var w = Int(size.width.rounded()), h = Int(size.height.rounded())
-        guard w > 0, h > 0 else { status = "等待画面尺寸"; return }
+        guard w > 0, h > 0 else { status = L("等待画面尺寸"); return }
         w -= w % 2
         h -= h % 2
         guard w >= 320, h >= 180, max(w, h) <= 4096, min(w, h) <= 2304 else {
-            verdict("\(w)×\(h)：不在自研插帧支持的尺寸里")
+            verdict(L("\(w)×\(h)：不在自研插帧支持的尺寸里"))
             return
         }
         let rate = displayRate()
         let fps = Double(Self.videoTrack(item)?.nominalFrameRate ?? 0)
         if fps > 0, fps * 1.5 > Double(rate) {
-            verdict("片源 \(FrameInterpolation.rate(fps)) fps、屏幕 \(rate) Hz：无需插帧")
+            verdict(L("片源 \(FrameInterpolation.rate(fps)) fps、屏幕 \(rate) Hz：无需插帧"))
             return
         }
 
         // 神经关键帧：系统低延迟插帧，只算正中间那一帧；片源超过它的尺寸上限、格式对不上就不用
         var format: OSType = hdr ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
         var neural: VTLowLatencyFrameInterpolationConfiguration?
-        var neuralNote = "这台设备不支持"
+        var neuralNote = L("这台设备不支持")
         if !FrameInterpolation.neural {
-            neuralNote = "设置里关了"
+            neuralNote = L("设置里关了")
         } else if VTLowLatencyFrameInterpolationConfiguration.isSupported {
             if max(w, h) > FrameInterpolation.maxLongSide || w * h > FrameInterpolation.maxPixels {
-                neuralNote = "片源超过 1080p"
+                neuralNote = L("片源超过 1080p")
             } else if let config = VTLowLatencyFrameInterpolationConfiguration(frameWidth: w, frameHeight: h,
                                                                                numberOfInterpolatedFrames: 1) {
                 let supported = config.supportedPixelFormats
@@ -1301,12 +1301,12 @@ final class FrameInterpolationOverlay {
                 if let f = wanted.first(where: { supported.contains($0) }) {
                     format = f
                     neural = config
-                    neuralNote = "可用"
+                    neuralNote = L("可用")
                 } else {
-                    neuralNote = "格式对不上（" + supported.map(FrameInterpolation.fourCC).joined(separator: " ") + "）"
+                    neuralNote = L("格式对不上（\(supported.map(FrameInterpolation.fourCC).joined(separator: " "))）")
                 }
             } else {
-                neuralNote = "系统不接受 \(w)×\(h)"
+                neuralNote = L("系统不接受 \(w)×\(h)")
             }
         }
 
@@ -1363,9 +1363,9 @@ final class FrameInterpolationOverlay {
         motionCrop = SIMD4(1, 1, 0, 0)
         layoutMotion(force: true)
         e.setShowRoutes(motionRoutes)
-        header = "\(w)×\(h) · \(FrameInterpolation.fourCC(format))\(hdr ? (hlg ? " HLG" : " PQ") : "") · 屏幕 \(rate) Hz"
-        formatsLine = "神经关键帧：\(neuralNote)"
-        status = "正在启动"
+        header = L("\(w)×\(h) · \(FrameInterpolation.fourCC(format))\(hdr ? (hlg ? " HLG" : " PQ") : "") · 屏幕 \(rate) Hz")
+        formatsLine = L("神经关键帧：\(neuralNote)")
+        status = L("正在启动")
         ilog("motion start \(w)x\(h) \(FrameInterpolation.fourCC(format)) source \(FrameInterpolation.rate(fps)) fps, display \(rate) Hz, neural \(neural != nil)")
         e.start()
     }
@@ -1377,7 +1377,7 @@ final class FrameInterpolationOverlay {
         shownSince = CACurrentMediaTime()
         root.metal?.metalLayer.isOpaque = true
         setLegible(true)
-        status = "插帧中"
+        status = L("插帧中")
     }
 
     /// 显示层的位置、像素尺寸和裁切跟着系统播放器的画面走（按比例放进去 / 双击放大铺满）
@@ -1428,20 +1428,20 @@ final class FrameInterpolationOverlay {
     // MARK: 这一集插不插（仅系统插帧）
 
     private func decideSystem() {
-        guard let item, item.status == .readyToPlay else { status = "等待片源"; return }
-        guard VTLowLatencyFrameInterpolationConfiguration.isSupported else { verdict("这台设备不支持系统插帧"); return }
-        if nameSaysHDR || nameSaysDolby || Self.infoSaysHDR(sourceInfo) { verdict("HDR / 杜比视界：原样播放"); return }
+        guard let item, item.status == .readyToPlay else { status = L("等待片源", "hud"); return }
+        guard VTLowLatencyFrameInterpolationConfiguration.isSupported else { verdict(L("这台设备不支持系统插帧")); return }
+        if nameSaysHDR || nameSaysDolby || Self.infoSaysHDR(sourceInfo) { verdict(L("HDR / 杜比视界：原样播放")); return }
         let formats = Self.videoFormats(item)
-        guard !formats.isEmpty else { status = "等待视频格式"; return }
-        if formats.contains(where: Self.isHDRFormat) { verdict("HDR / 杜比视界：原样播放"); return }
+        guard !formats.isEmpty else { status = L("等待视频格式"); return }
+        if formats.contains(where: Self.isHDRFormat) { verdict(L("HDR / 杜比视界：原样播放")); return }
 
         let size = item.presentationSize
         var w = Int(size.width.rounded()), h = Int(size.height.rounded())
-        guard w > 0, h > 0 else { status = "等待画面尺寸"; return }
+        guard w > 0, h > 0 else { status = L("等待画面尺寸"); return }
         w -= w % 2
         h -= h % 2
         guard max(w, h) <= FrameInterpolation.maxLongSide, w * h <= FrameInterpolation.maxPixels else {
-            verdict("\(w)×\(h) 超过 1080p：原样播放")
+            verdict(L("\(w)×\(h) 超过 1080p：原样播放"))
             return
         }
         // 上限查询 iOS 27 起才有；iOS 26 上超出范围时下面建配置会失败
@@ -1449,28 +1449,28 @@ final class FrameInterpolationOverlay {
            let md = VTLowLatencyFrameInterpolationConfiguration.maximumDimension(forSpatialScaleFactor: 1),
            let mp = VTLowLatencyFrameInterpolationConfiguration.maximumPixelCount(forSpatialScaleFactor: 1),
            max(w, h) > md || w * h > mp {
-            verdict("超出系统插帧上限：\(w)×\(h)")
+            verdict(L("超出系统插帧上限：\(w)×\(h)"))
             return
         }
         let rate = displayRate()
         let fps = Double(Self.videoTrack(item)?.nominalFrameRate ?? 0)
         if fps > 0, fps * 1.5 > Double(rate) {
-            verdict("片源 \(FrameInterpolation.rate(fps)) fps、屏幕 \(rate) Hz：无需插帧")
+            verdict(L("片源 \(FrameInterpolation.rate(fps)) fps、屏幕 \(rate) Hz：无需插帧"))
             return
         }
-        guard let timebase = item.timebase else { status = "等待时基"; return }
+        guard let timebase = item.timebase else { status = L("等待时基"); return }
         guard let config = VTLowLatencyFrameInterpolationConfiguration(frameWidth: w, frameHeight: h,
                                                                        numberOfInterpolatedFrames: FrameInterpolation.depth) else {
-            verdict("系统插帧不接受 \(w)×\(h)")
+            verdict(L("系统插帧不接受 \(w)×\(h)"))
             return
         }
         let supported = config.supportedPixelFormats
         let preferred: [OSType] = [kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange]
         guard let format = preferred.first(where: { supported.contains($0) }) ?? supported.first else {
-            verdict("系统插帧没有可用的像素格式")
+            verdict(L("系统插帧没有可用的像素格式"))
             return
         }
-        formatsLine = "可用格式 " + supported.map(FrameInterpolation.fourCC).joined(separator: " ")
+        formatsLine = L("可用格式 \(supported.map(FrameInterpolation.fourCC).joined(separator: " "))")
 
         var attrs: [String: any Sendable] = [:]
         for (k, v) in config.sourcePixelBufferAttributes { attrs[k] = v }
@@ -1495,8 +1495,8 @@ final class FrameInterpolationOverlay {
         engineBlocked = false
         snapshot = nil
         systemStallsSeen = 0
-        header = "\(w)×\(h) · \(FrameInterpolation.fourCC(format)) · 屏幕 \(rate) Hz"
-        status = "正在载入插帧模型"
+        header = L("\(w)×\(h) · \(FrameInterpolation.fourCC(format)) · 屏幕 \(rate) Hz")
+        status = L("正在载入插帧模型")
         ilog("start \(w)x\(h) \(FrameInterpolation.fourCC(format)) source \(FrameInterpolation.rate(fps)) fps, display \(rate) Hz; \(formatsLine)")
         e.start { error in
             Task { @MainActor [weak self] in self?.started(e, error: error) }
@@ -1510,7 +1510,7 @@ final class FrameInterpolationOverlay {
             return
         }
         running = true
-        status = "插帧中"
+        status = L("插帧中")
         setLegible(true)
         startLink(rate: displayRate())
         refresh()
@@ -1597,19 +1597,19 @@ final class FrameInterpolationOverlay {
             return
         }
         let motionMode = FrameInterpolation.mode == .motion
-        var lines = ["\(motionMode ? "Cuven 插帧" : "系统插帧") · \(status)"]
+        var lines = ["\(motionMode ? L("Cuven 插帧") : L("系统插帧")) · \(status)"]
         if !header.isEmpty { lines.append(header) }
         if motionMode {
             if !formatsLine.isEmpty { lines.append(formatsLine) }
             if let s = motionSnapshot, motion != nil {
-                lines.append("片源 \(FrameInterpolation.rate((s.sourceFPS * 100).rounded() / 100)) → 上屏 \(Int(s.drawFPS.rounded())) fps · 插帧占 \(Int((s.interpolatedShare * 100).rounded()))%")
-                lines.append(String(format: "前瞻 %.0f ms · 延后 %.0f ms", s.lookaheadMs, s.delayMs))
-                lines.append(String(format: "估运动 %.1f ms · 出画面 %.1f ms", s.analysisMs, s.drawMs))
-                lines.append("可信 \(Int((s.trusted * 100).rounded()))% · 切镜 \(s.cuts) · 没赶上 \(s.misses) · 重接 \(s.stalls)")
-                lines.append("节拍 \(s.cadence.isEmpty ? "—" : s.cadence) · 并掉重复帧 \(s.merged) · 太乱不插 \(s.chaos)")
+                lines.append(L("片源 \(FrameInterpolation.rate((s.sourceFPS * 100).rounded() / 100)) → 上屏 \(Int(s.drawFPS.rounded())) fps · 插帧占 \(Int((s.interpolatedShare * 100).rounded()))%"))
+                lines.append(String(format: L("前瞻 %.0f ms · 延后 %.0f ms"), s.lookaheadMs, s.delayMs))
+                lines.append(String(format: L("估运动 %.1f ms · 出画面 %.1f ms"), s.analysisMs, s.drawMs))
+                lines.append(L("可信 \(Int((s.trusted * 100).rounded()))% · 切镜 \(s.cuts) · 没赶上 \(s.misses) · 重接 \(s.stalls)"))
+                lines.append(L("节拍 \(s.cadence.isEmpty ? "—" : s.cadence) · 并掉重复帧 \(s.merged) · 太乱不插 \(s.chaos)"))
                 let sincePresent = s.lastPresentHost > 0 ? (CACurrentMediaTime() - s.lastPresentHost) * 1000 : 0
-                lines.append(String(format: "晚上屏 %.0f 次/秒 · 上次上屏 %.0f ms 前", s.latePresents, sincePresent))
-                lines.append(String(format: "神经关键帧 %@ · 用上 %.0f%% · %.1f ms", s.neuralState, s.neuralShare * 100, s.neuralMs))
+                lines.append(String(format: L("晚上屏 %.0f 次/秒 · 上次上屏 %.0f ms 前"), s.latePresents, sincePresent))
+                lines.append(String(format: L("神经关键帧 %@ · 用上 %.0f%% · %.1f ms"), s.neuralState, s.neuralShare * 100, s.neuralMs))
             }
         } else {
             let llfi = VTLowLatencyFrameInterpolationConfiguration.self
@@ -1617,25 +1617,25 @@ final class FrameInterpolationOverlay {
                 if #available(iOS 27.0, *) {
                     let md = llfi.maximumDimension(forSpatialScaleFactor: 1).map { String($0) } ?? "?"
                     let mp = llfi.maximumPixelCount(forSpatialScaleFactor: 1).map { String($0) } ?? "?"
-                    lines.append("系统上限 最长边 \(md) · 最多 \(mp) 像素")
+                    lines.append(L("系统上限 最长边 \(md) · 最多 \(mp) 像素"))
                 } else {
-                    lines.append("系统上限：iOS 27 起才能查询")
+                    lines.append(L("系统上限：iOS 27 起才能查询"))
                 }
             } else {
-                lines.append("低延迟插帧：不支持")
+                lines.append(L("低延迟插帧：不支持"))
             }
-            lines.append("全质量帧率转换：\(VTFrameRateConversionConfiguration.isSupported ? "支持" : "不支持")")
+            lines.append(L("全质量帧率转换：\(VTFrameRateConversionConfiguration.isSupported ? L("支持") : L("不支持"))"))
             if !formatsLine.isEmpty { lines.append(formatsLine) }
             if let s = snapshot, running {
-                lines.append("片源 \(FrameInterpolation.rate(s.sourceFPS)) → 输出 \(Int(s.outputFPS.rounded())) fps · 每秒插 \(Int(s.interpolatedPerSecond.rounded())) 帧")
-                lines.append(String(format: "每次 %.1f ms · 延后 %ld ms", s.callMs, Int(s.delayMs.rounded())))
-                lines.append("迟到 \(s.late) · 切镜 \(s.cuts) · 出错 \(s.errors) · 重接 \(s.stalls)")
+                lines.append(L("片源 \(FrameInterpolation.rate(s.sourceFPS)) → 输出 \(Int(s.outputFPS.rounded())) fps · 每秒插 \(Int(s.interpolatedPerSecond.rounded())) 帧"))
+                lines.append(String(format: L("每次 %.1f ms · 延后 %ld ms"), s.callMs, Int(s.delayMs.rounded())))
+                lines.append(L("迟到 \(s.late) · 切镜 \(s.cuts) · 出错 \(s.errors) · 重接 \(s.stalls)"))
             }
         }
         if staleHides > 0 || !stallEpisodes.isEmpty || dropRecent > 0 {
             let now = CACurrentMediaTime()
             let recent = stallEpisodes.filter { now - $0 <= 30 }.count
-            lines.append("停住让开 \(staleHides) 次 · 30 秒内卡 \(recent) 回 · 播放器丢帧 \(dropRecent)/5 秒")
+            lines.append(L("停住让开 \(staleHides) 次 · 30 秒内卡 \(recent) 回 · 播放器丢帧 \(dropRecent)/5 秒"))
         }
         let text = lines.joined(separator: "\n")
         if root.hud.text != text {

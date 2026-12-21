@@ -15,9 +15,9 @@ enum PlayerPanelData {
         if let sp = req.seriesPath {
             let s = model.series.first { $0.path == sp }
             let meta = model.seriesMetas[sp]
-            info.heading = req.subtitle.flatMap { $0.isEmpty ? nil : $0 } ?? req.episode.map { "第 \($0) 集" } ?? req.title
+            info.heading = req.subtitle.flatMap { $0.isEmpty ? nil : L10n.t($0) } ?? req.episode.map { L("第 \($0) 集") } ?? req.title
             info.overview = meta?.overview
-            info.facts = [meta?.genres?.first, s?.seasonLabel, req.episode.map { "第 \($0) 集" }].compactMap { $0 }
+            info.facts = [meta?.genres?.first, s?.seasonText, req.episode.map { L("第 \($0) 集") }].compactMap { $0 }
             info.cast = cast(meta)
             info.canGoToShow = s != nil
         } else {
@@ -84,8 +84,9 @@ enum PlayerPanelData {
     /// 「第 3 集 · 剩余 22 分钟」/「剩余 1 小时 20 分钟」（和分集卡上同一个说法）
     static func remainingLabel(_ e: WatchEntry) -> String {
         let seconds = e.remaining.isFinite ? e.remaining : 0
-        let left = "剩余 " + Format.runtime(max(1, Int((seconds / 60).rounded(.up))))
-        if e.seriesPath != nil, let s = e.subtitle, !s.isEmpty { return s + " · " + left }
+        let left = L("剩余 \(Format.runtime(max(1, Int((seconds / 60).rounded(.up)))))")
+        // 存下来的副标题是中文的「第 3 集」：英文界面换成 Episode 3
+        if e.seriesPath != nil, let s = e.subtitle, !s.isEmpty { return L10n.t(s) + " · " + left }
         return left
     }
 

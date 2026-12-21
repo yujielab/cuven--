@@ -79,14 +79,15 @@ struct RequestMorphControl: View {
         }()
         let hint: String = {
             switch mode {
-            case .send: return "轻点两下发往请求中心"
-            case .request("已加入请求中心", _, true): return "轻点两下前往请求中心确认"
-            case .request("重新载入", _, true): return "轻点两下再查询一次"
+            case .send: return L("轻点两下发往请求中心")
+            // 标题是 L() 出来的（英文时是英文）：拿同一句 L() 来认，不拿中文原文比
+            case .request(let t, _, true) where t == L("已加入请求中心"): return L("轻点两下前往请求中心确认")
+            case .request(let t, _, true) where t == L("重新载入"): return L("轻点两下再查询一次")
             default: return ""
             }
         }()
         // 旁白念「请求添加」（用户要求），语音控制说屏上的「上滑申请添加」也能按
-        let voiceLabels: [Text] = isSend ? [Text("请求添加"), Text("上滑请求添加")] : []
+        let voiceLabels: [Text] = isSend ? [Text(L("请求添加")), Text(L("上滑请求添加"))] : []
         let soften: Bool = launched && !reduceMotion
         let rise: CGFloat = -shownLift * Self.travel
         // 外面单独一层容器给测试认胶囊（用户要求的上滑发送）：同一串修饰器里再来一次 accessibilityElement 可能把里面那颗
@@ -104,7 +105,7 @@ struct RequestMorphControl: View {
                     sendLabel
                         .transition(.opacity)
                 case .play(let busy):
-                    buttonLabel(busy ? "正在准备…" : "立即播放", symbol: "play.fill", dark: true)
+                    buttonLabel(busy ? L("正在准备…") : L("立即播放"), symbol: "play.fill", dark: true)
                         .transition(.opacity)
                 }
             }
@@ -186,7 +187,7 @@ struct RequestMorphControl: View {
         HStack(spacing: 6) {
             Image(systemName: "arrow.up")
                 .font(.subheadline.weight(.bold))
-            Text("上滑请求添加")
+            Text(L("上滑请求添加"))
                 .font(.headline)
         }
         .foregroundStyle(Color.black)
@@ -194,7 +195,7 @@ struct RequestMorphControl: View {
         .padding(.horizontal, 22)
         .frame(maxWidth: .infinity, minHeight: 48)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("请求添加")
+        .accessibilityLabel(L("请求添加"))
     }
 
     /// 一个归一化的拖动值同时管位置和光（规格：Drive vertical position and bloom with one normalized drag value）。
@@ -222,7 +223,7 @@ struct RequestMorphControl: View {
 
     @ViewBuilder private var releaseHint: some View {
         if isSend && armed && !launched {
-            Text("松手即可请求")
+            Text(L("松手即可请求"))
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(Color.white.opacity(0.8))
                 .offset(y: -8)
@@ -459,37 +460,39 @@ struct RequestProgressCard: View {
         }
         .padding(18)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("请求添加，第 \(status.step) 步，共 \(status.steps) 步：\(RequestStatus.labels[max(0, min(4, status.step - 1))])。\(spokenTrailing)。\(footnote)")
+        .accessibilityLabel(L("请求添加，第 \(status.step) 步，共 \(status.steps) 步：\(RequestStatus.labels[max(0, min(4, status.step - 1))])。\(spokenTrailing)。\(footnote)"))
     }
 
     /// 五步的名字都是两个字的动词加对象（等待… / 最终…），在动词后面断行，五个都是整齐的两行；
-    /// 以前让系统自己断，窄的时候有的一行、有的两行，还会断成「等待品质 / 管理」（设计复查）
+    /// 以前让系统自己断，窄的时候有的一行、有的两行，还会断成「等待品质 / 管理」（设计复查）。
+    /// 英文的名字是两个词（Awaiting Studio）：在空格那里断，一样是整齐的两行
     private static func stacked(_ s: String) -> String {
-        s.count > 3 ? String(s.prefix(2)) + "\n" + String(s.dropFirst(2)) : s
+        if let space = s.firstIndex(of: " ") { return String(s[..<space]) + "\n" + String(s[s.index(after: space)...]) }
+        return s.count > 3 ? String(s.prefix(2)) + "\n" + String(s.dropFirst(2)) : s
     }
 
     /// 卡底下那一行小字（进行中的是用户定的说法）
     private var footnote: String {
         switch status.state {
-        case .active: return "您可以返回，我们将在影片就绪时提醒您。添加流程一般不会超过一个小时。"
-        case .done: return "影片已就绪，现在可以观看。"
-        case .failed: return "无法添加这部影片。请稍后再试。"
-        case .cancelled: return "已取消添加。"
+        case .active: return L("您可以返回，我们将在影片就绪时提醒您。添加流程一般不会超过一个小时。")
+        case .done: return L("影片已就绪，现在可以观看。")
+        case .failed: return L("无法添加这部影片。请稍后再试。")
+        case .cancelled: return L("已取消添加。")
         }
     }
 
     private var trailing: String {
         switch status.state {
         case .active, .done: return "\(status.pct)% Complete"
-        case .failed: return "未能添加"
-        case .cancelled: return "已取消"
+        case .failed: return L("未能添加")
+        case .cancelled: return L("已取消")
         }
     }
 
     /// 旁白念中文（卡上那行「40% Complete」是用户定的英文样子，中文旁白念出来是夹生的）
     private var spokenTrailing: String {
         switch status.state {
-        case .active, .done: return "已完成 \(status.pct)%"
+        case .active, .done: return L("已完成 \(status.pct)%")
         case .failed, .cancelled: return trailing
         }
     }
@@ -580,7 +583,7 @@ struct CatalogDetailView: View {
             title: displayTitle,
             art: art,
             metaLine: metaLine,
-            playTitle: playing ? "播放" : (status != nil ? "已请求" : (queued ? "已加入" : "请求添加")),
+            playTitle: playing ? L("播放") : (status != nil ? L("已请求") : (queued ? L("已加入") : L("请求添加"))),
             playID: "request-pinned",
             playDisabled: playing ? opening : (status != nil || (!available && !queued) || busy),
             onPlay: { if playing { playNow() } else { _ = request() } },
@@ -614,7 +617,7 @@ struct CatalogDetailView: View {
             }
         }
         .alert(alert?.title ?? "", isPresented: Binding(get: { alert != nil }, set: { if !$0 { alert = nil } }), presenting: alert) { _ in
-            Button("好", role: .cancel) {}
+            Button(L("好"), role: .cancel) {}
         } message: { a in
             Text(a.message)
         }
@@ -625,8 +628,8 @@ struct CatalogDetailView: View {
         if done && (showPlay || status == nil) { return .play(busy: opening) }
         if let status { return .progress(status) }
         // 已经在请求中心里：和以前一样，按一下切到请求中心去确认（没有上滑那颗胶囊）
-        if queued { return .request(title: "已加入请求中心", symbol: "checkmark", enabled: true) }
-        if loadFailed && !loading { return .request(title: "重新载入", symbol: "arrow.clockwise", enabled: true) }
+        if queued { return .request(title: L("已加入请求中心"), symbol: "checkmark", enabled: true) }
+        if loadFailed && !loading { return .request(title: L("重新载入"), symbol: "arrow.clockwise", enabled: true) }
         // 可以申请：上滑（或按下）发往请求中心（用户要求）
         if available && !busy { return .send }
         return .request(title: buttonTitle(available: available), symbol: available ? "plus" : "clock", enabled: false)
@@ -648,18 +651,18 @@ struct CatalogDetailView: View {
     }
 
     private var displayTitle: String {
-        if let t = meta?.title, !t.isEmpty { return t }
+        if let t = meta?.displayTitle, !t.isEmpty { return t }
         return title.title
     }
 
     private func buttonTitle(available: Bool) -> String {
-        if available { return busy ? "正在提交…" : "请求添加" }
-        return loading ? "正在查询…" : "暂时无法请求"
+        if available { return busy ? L("正在提交…") : L("请求添加") }
+        return loading ? L("正在查询…") : L("暂时无法请求")
     }
 
     private var metaLine: String {
         DetailText.line([
-            title.kind == .tv ? "剧集" : "电影",
+            title.kind == .tv ? L("剧集", "kind") : L("电影", "kind"),
             meta?.genres?.first,
             (meta?.year ?? title.year).isEmpty ? nil : (meta?.year ?? title.year),
             title.kind == .movie ? Format.runtime(meta?.runtime) : nil,
@@ -684,7 +687,7 @@ struct CatalogDetailView: View {
     @ViewBuilder
     private func sections(_ m: DSMetrics) -> some View {
         if title.kind == .tv, let d = detail, !d.seasons.isEmpty {
-            group(m, "季") {
+            group(m, L("季", "title")) {
                 ScrollView(.horizontal) {
                     HStack(spacing: 8) {
                         ForEach(d.seasons, id: \.self) { n in seasonChip(n) }
@@ -708,13 +711,13 @@ struct CatalogDetailView: View {
             Task { await reload(season: n) }
         } label: {
             HStack(spacing: 6) {
-                Text("第 \(n) 季").font(.subheadline.weight(.semibold))
+                Text(L("第 \(n) 季")).font(.subheadline.weight(.semibold))
                 if ownedSeasons.contains(n) {
                     Image(systemName: "checkmark.circle.fill").font(.caption)
                         // 旁白念「已在片库」，不念符号名
-                        .accessibilityLabel("已在片库")
+                        .accessibilityLabel(L("已在片库"))
                 } else if let st {
-                    Text(st.state == .done ? "已就绪" : st.state == .failed ? "未能添加" : "\(st.pct)%")
+                    Text(st.state == .done ? L("已就绪") : st.state == .failed ? L("未能添加") : "\(st.pct)%")
                         .font(.caption.weight(.semibold)).monospacedDigit()
                         .foregroundStyle(on ? Color.black.opacity(0.6) : (st.state == .failed ? requestRed : requestGreen))
                 }
@@ -795,7 +798,7 @@ struct CatalogDetailView: View {
     @discardableResult
     private func request() -> Bool {
         guard !busy, pending == nil else { return false }
-        if !DemoData.enabled && !account.isLoggedIn { alert = DetailAlert(title: "请先登录", message: "登录后即可请求添加影片。"); return false }
+        if !DemoData.enabled && !account.isLoggedIn { alert = DetailAlert(title: L("请先登录"), message: L("登录后即可请求添加影片。")); return false }
         let s = seasonKey
         if basket.contains(title, season: s) {
             Haptics.selection()
@@ -809,7 +812,7 @@ struct CatalogDetailView: View {
         case .already:
             result = .already(basketDate(season: s) ?? Date())
         case .full:
-            result = .failed("请求中心最多可放 \(RequestBasket.limit) 部影片。请先确认请求中心里的影片，然后再添加。")
+            result = .failed(L("请求中心最多可放 \(RequestBasket.limit) 部影片。请先确认请求中心里的影片，然后再添加。"))
         }
         launchSend(result)
         return true
@@ -828,11 +831,11 @@ struct CatalogDetailView: View {
         switch result {
         case .failed(let why):
             Haptics.error()
-            alert = DetailAlert(title: "请求中心已满", message: why)
+            alert = DetailAlert(title: L("请求中心已满"), message: why)
         case .added, .already:
             Haptics.success()
             // 旁白：胶囊换了字，按的人不一定听得到，念一句结果
-            UIAccessibility.post(notification: .announcement, argument: "已加入请求中心")
+            UIAccessibility.post(notification: .announcement, argument: L("已加入请求中心"))
         }
     }
 
@@ -894,7 +897,7 @@ enum RequestPlayback {
         if t.kind == .tv { await model.refreshSeries() }
         if let v = movie(t, model: model) { playMovie(v, model: model, artwork: artwork); return nil }
         if let s = series(t, season: season, model: model) { return await playSeries(s, title: t.title, model: model, artwork: artwork) }
-        return Problem(title: "影片正在上架", message: "影片已就绪，片库正在更新。请稍后再试。")
+        return Problem(title: L("影片正在上架"), message: L("影片已就绪，片库正在更新。请稍后再试。"))
     }
 
     private static func playMovie(_ v: Video, model: AppModel, artwork: String?) {
@@ -906,12 +909,12 @@ enum RequestPlayback {
     /// 剧集：从这一季第 1 集放起，后面几集接着排上（看过一半的，播放器自己接着上次的地方）
     private static func playSeries(_ s: Series, title: String, model: AppModel, artwork: String?) async -> Problem? {
         guard let list = try? await APIClient.shared.episodes(seriesPath: s.path), !list.isEmpty else {
-            return Problem(title: "无法播放", message: "无法载入剧集。请稍后再试。")
+            return Problem(title: L("无法播放"), message: L("无法载入剧集。请稍后再试。"))
         }
         let files = list.sorted { ($0.ep ?? Int.max, $0.name) < ($1.ep ?? Int.max, $1.name) }
         let sm = model.seriesMetas[s.path]
         func req(_ f: EpisodeFile) -> PlayRequest {
-            PlayRequest(path: f.path, name: f.name, title: sm?.title ?? title, subtitle: f.ep.map { "第 \($0) 集" },
+            PlayRequest(path: f.path, name: f.name, title: sm.map { s.displayTitle($0) } ?? title, subtitle: f.ep.map { "第 \($0) 集" },
                         artwork: sm?.backdrop ?? artwork, seriesPath: s.path, episode: f.ep)
         }
         var first = req(files[0])
@@ -936,17 +939,17 @@ struct CatalogPosterLink: View {
         let showStatus = st.map { $0.state == .done || $0.state == .active || !queued } ?? false
         ZoomLink(route: .catalog(item.catalogTitle), slot: slot) {
             DSPosterLockup(art: TMDBImage.url(item.poster, "w342"), title: item.title,
-                           subtitle: [item.src == "tv" ? "剧集" : "电影", item.year].filter { !$0.isEmpty }.joined(separator: "，"),
+                           subtitle: [item.src == "tv" ? L("剧集", "kind") : L("电影", "kind"), item.year].filter { !$0.isEmpty }.joined(separator: L("，")),
                            metrics: metrics)
                 .overlay(alignment: .bottomLeading) {
-                    if let st, showStatus { badge(st).padding(8) } else if queued { pill("已加入", color: .white).padding(8) }
+                    if let st, showStatus { badge(st).padding(8) } else if queued { pill(L("已加入"), color: .white).padding(8) }
                 }
         }
         .accessibilityIdentifier("catalog-card")
     }
 
     private func badge(_ s: RequestStatus) -> some View {
-        let text = s.state == .done ? "已就绪" : s.state == .failed ? "未能添加" : s.stage == "release" ? "发行审批" : "已请求 \(s.pct)%"
+        let text = s.state == .done ? L("已就绪") : s.state == .failed ? L("未能添加") : s.stage == "release" ? L("发行审批") : L("已请求 \(s.pct)%")
         return pill(text, color: s.state == .failed ? requestRed : .white)
     }
 
@@ -1001,7 +1004,7 @@ struct RequestableSearchSection: View {
         let movies = model.ownedMovieIDs, shows = model.ownedSeasons
         let list = (items ?? []).filter { !model.owns($0, movies: movies, shows: shows) }
         if !list.isEmpty {
-            DSSection(title: "可请求添加", metrics: metrics) {
+            DSSection(title: L("可请求添加"), metrics: metrics) {
                 DSShelf(metrics: metrics) {
                     ForEach(list.prefix(24), id: \.uid) { it in CatalogPosterLink(item: it, metrics: metrics, slot: "search-request") }
                 }
@@ -1009,23 +1012,23 @@ struct RequestableSearchSection: View {
             .transition(fadeIn)
         } else if showEmpty && items != nil && failed {
             ContentUnavailableView {
-                Label("无法搜索", systemImage: "wifi.exclamationmark")
+                Label(L("无法搜索"), systemImage: "wifi.exclamationmark")
             } description: {
-                Text("请检查网络连接后重试。")
+                Text(L("请检查网络连接后重试。"))
             } actions: {
-                Button("重试") { attempt += 1 }
+                Button(L("重试")) { attempt += 1 }
                     .buttonStyle(.bordered)
             }
             .padding(.top, 60)
             .transition(fadeIn)
         } else if showEmpty && items != nil {
             ContentUnavailableView {
-                Label("没有“\(query)”的结果", systemImage: "magnifyingglass")
+                Label(L("没有“\(query)”的结果"), systemImage: "magnifyingglass")
             } description: {
-                Text("请检查拼写，或换个片名、年份再试。")
+                Text(L("请检查拼写，或换个片名、年份再试。"))
             } actions: {
                 NavigationLink(value: Route.shelf(.all)) {
-                    Text("浏览所有影片")
+                    Text(L("浏览所有影片"))
                 }
                 .accessibilityIdentifier("search-browse-all")
             }

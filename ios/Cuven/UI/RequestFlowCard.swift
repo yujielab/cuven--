@@ -215,16 +215,16 @@ struct RequestFlowCard: View {
         let p = progress(at: now)
         let moved = b.stage == "copy" ? p * b.total : b.total
         let left = b.speed > 0 ? max(0, (b.total - moved) / b.speed) : (b.eta ?? 0)
-        let stateText: String = b.stage == "copy" ? String(format: "%.0f%%", p * 100) : (b.stage == "verify" ? "正在核对" : "即将完成")
+        let stateText: String = b.stage == "copy" ? String(format: "%.0f%%", p * 100) : (b.stage == "verify" ? L("正在核对") : L("即将完成"))
         return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
-                Text("正在传输")
+                Text(L("正在传输"))
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(.white)
                     .layoutPriority(1)
                 // 窄的屏（折起的 Duo）放不下时只收这一句（和「凑批」那一行一样缩一点、不折行），两头的「批量传输」和百分比不动
                 // 只说你的几部（一批里还有谁的、总共几部是内部的事：2026-12-19 发行前文案整理）
-                Text(b.mine.isEmpty ? "" : "你的 \(b.mine.count) 部")
+                Text(b.mine.isEmpty ? "" : L("你的 \(b.mine.count) 部"))
                     .font(.footnote)
                     .foregroundStyle(DSInk.tertiary)
                     .lineLimit(1)
@@ -244,7 +244,7 @@ struct RequestFlowCard: View {
             FlowProgressBar(progress: b.stage == "copy" ? p : 1, palette: category.palette, live: b.stage == "copy" && !reduceMotion && visible)
                 .frame(height: 4)
             // 只说还要多久（传了多少 GB、每秒多少、几个文件不给用户看：2026-12-19 发行前文案整理）
-            Text(b.stage != "copy" ? "正在完成最后的步骤" : (b.speed > 0 || (b.eta ?? 0) > 0) ? "剩余\(Self.remaining(left))" : "正在估算剩余时间…")
+            Text(b.stage != "copy" ? L("正在完成最后的步骤") : (b.speed > 0 || (b.eta ?? 0) > 0) ? L("剩余\(Self.remaining(left))") : L("正在估算剩余时间…"))
                 .font(.caption)
             .monospacedDigit()
             .foregroundStyle(DSInk.tertiary)
@@ -258,11 +258,11 @@ struct RequestFlowCard: View {
     private func gateProgress(_ g: RequestFlowInfo.Gate) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
-                Text("等待传输")
+                Text(L("等待传输"))
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(.white)
                 // 凑够几部才开始是内部的门槛：不说（2026-12-19 发行前文案整理）
-                Text("即将开始")
+                Text(L("即将开始"))
                     .font(.footnote)
                     .foregroundStyle(DSInk.tertiary)
                     .lineLimit(1)
@@ -277,18 +277,18 @@ struct RequestFlowCard: View {
     }
 
     static func remaining(_ s: Double) -> String {
-        if s < 60 { return "不到 1 分钟" }
-        if s >= 2 * 86_400 { return "约 \(Int((s / 86_400).rounded())) 天" }
-        if s < 3600 { return "约 \(Int((s / 60).rounded())) 分钟" }
+        if s < 60 { return L("不到 1 分钟") }
+        if s >= 2 * 86_400 { return L("约 \(Int((s / 86_400).rounded())) 天") }
+        if s < 3600 { return L("约 \(Int((s / 60).rounded())) 分钟") }
         let h = Int(s / 3600), m = Int((s - Double(h) * 3600) / 60)
-        return m > 0 ? "约 \(h) 小时 \(m) 分钟" : "约 \(h) 小时"
+        return m > 0 ? L("约 \(h) 小时 \(m) 分钟") : L("约 \(h) 小时")
     }
 
     private var accessibilitySummary: String {
         let c = counts
-        var parts = ["\(category.title)：已确认 \(c[0]) 部，已受理 \(c[1]) 部，已质检 \(c[2]) 部，已就绪 \(c[3]) 部"]
-        if let b = batch, b.stage == "copy" { parts.append(String(format: "正在传输 %.0f%%", progress(at: Date()) * 100)) }
-        return parts.joined(separator: "。")
+        var parts = [L("\(category.title)：已确认 \(c[0]) 部，已受理 \(c[1]) 部，已质检 \(c[2]) 部，已就绪 \(c[3]) 部")]
+        if let b = batch, b.stage == "copy" { parts.append(String(format: L("正在传输 %.0f%%"), progress(at: Date()) * 100)) }
+        return parts.joined(separator: L("。", "sep"))
     }
 
     // 「入库率 · 共 N 部」「传输流 · 24 小时」用户要求从卡上去掉；读屏以前还念，2026-12-19 发行前文案整理时也去掉了（全站的量不给用户看）

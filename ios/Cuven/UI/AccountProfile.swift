@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import PhotosUI
+import LocalAuthentication
 
 // MARK: - 账户页移植（网页版）：个人资料卡与三个弹层
 //
@@ -18,11 +19,11 @@ enum ProfileSheet: String, Identifiable {
 }
 
 extension AccountStore {
-    /// 生物识别的符号：面容 ID / 触控 ID / 光学 ID
+    /// 生物识别的符号：面容 ID / 触控 ID / 光学 ID（看类型，不看名字：名字跟着界面语言变）
     var biometrySymbol: String {
-        switch biometryName {
-        case "触控 ID": return "touchid"
-        case "光学 ID": return "opticid"
+        switch biometryType {
+        case .touchID: return "touchid"
+        case .opticID: return "opticid"
         default: return "faceid"
         }
     }
@@ -52,19 +53,36 @@ enum ProfileText {
         return out
     }
 
+    /// 整句里要加粗的那一截先放一个记号（第 i 个值），翻译完再换成值。
+    /// 中英文语序不一样，不能把一句话拆成前后几截来拼：整句包在 L("…") 里，粗体的位置跟着译文走
+    static func mark(_ i: Int) -> String { "\u{E000}\(i)\u{E001}" }
+
+    /// 同上，整句的写法：sentence 里的 mark(i) 换成 values[i]（白色粗体），其余是灰字
+    static func rich(_ sentence: String, bold values: [String], font: Font = .subheadline, ink: Color = DSInk.secondary,
+                     strong: Color = .white) -> AttributedString {
+        var parts: [(String, Bool)] = []
+        var rest = sentence[...]
+        while let open = rest.firstIndex(of: "\u{E000}"), let close = rest[open...].firstIndex(of: "\u{E001}") {
+            parts.append((String(rest[..<open]), false))
+            if let i = Int(rest[rest.index(after: open)..<close]), values.indices.contains(i) { parts.append((values[i], true)) }
+            rest = rest[rest.index(after: close)...]
+        }
+        parts.append((String(rest), false))
+        return rich(parts, font: font, ink: ink, strong: strong)
+    }
+
     /// 验证码出错（网页版同一套说法）
     static func codeError(_ r: SecurityAPI.CodeReply, fallback: String) -> String {
         switch r.error {
         case "wrong_code"?:
-            var m = "验证码不正确"
-            if let left = r.attemptsLeft, left <= 2 { m += "（还可尝试 \(left) 次）" }
-            return m
+            if let left = r.attemptsLeft, left <= 2 { return L("验证码不正确（还可尝试 \(left) 次）") }
+            return L("验证码不正确")
         case "expired"?:
-            return "验证码已过期。请重新发送。"
+            return L("验证码已过期。请重新发送。")
         case "too_many_attempts"?:
-            return "尝试次数过多。请重新发送验证码。"
+            return L("尝试次数过多。请重新发送验证码。")
         default:
-            return r.message ?? fallback
+            return L10n.t(r.message) ?? fallback
         }
     }
 
@@ -153,10 +171,10 @@ struct ProfileCard: View {
         VStack(spacing: 0) {
             Button { present(.avatar) } label: {
                 // 说明写「更新头像」（用户要求 2026-12-18；以前是「个人形象」）：点头部的头像现在是看大头像，换头像在这一行
-                AccountRow(icon: "person.crop.circle", title: "头像", subtitle: "更新头像") {
+                AccountRow(icon: "person.crop.circle", title: L("头像"), subtitle: L("更新头像")) {
                     // 和下面几行的「更改」「重设」在同一根竖线上居中（用户要求「视觉上应该居中对齐」：以前头像靠右，
                     // 比胶囊的中线偏右 8 点多）：拿一颗看不见、和「更改」一样大的胶囊撑出位置（字号跟着系统字号变），头像压在它正中
-                    Text("更改")
+                    Text(L("更改"))
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
                         .padding(.horizontal, 13)
@@ -186,29 +204,29 @@ struct ProfileCard: View {
             .buttonStyle(AccountRowPress())
             .accessibilityIdentifier("account-avatar")
             AccountDivider()
-            AccountRow(icon: "person.text.rectangle", title: "姓名", subtitle: nameText, subtitleLines: 1) {
-                ProfilePill(title: "更改", label: "更改姓名") { present(.rename) }
+            AccountRow(icon: "person.text.rectangle", title: L("姓名"), subtitle: nameText, subtitleLines: 1) {
+                ProfilePill(title: L("更改"), label: L("更改姓名")) { present(.rename) }
                     .accessibilityIdentifier("account-name-edit")
             }
             AccountDivider()
             // 唯一的用户名（用户要求 2026-12-18）：好友在「与好友一起看」里输 @用户名 邀请你
-            AccountRow(icon: "at", title: "用户名", subtitle: usernameText, subtitleLines: 1) {
+            AccountRow(icon: "at", title: L("用户名"), subtitle: usernameText, subtitleLines: 1) {
                 // 还不知道有没有设（第一次、还没拿到）：按钮先是普通的「更改」，不先闪一个蓝色的「设置」
-                ProfilePill(title: hasUsername || !usernameKnown ? "更改" : "设置",
-                            label: hasUsername || !usernameKnown ? "更改用户名" : "设置用户名",
+                ProfilePill(title: hasUsername || !usernameKnown ? L("更改") : L("设置", "verb"),
+                            label: hasUsername || !usernameKnown ? L("更改用户名") : L("设置用户名"),
                             prominent: !hasUsername && usernameKnown && !placeholderOnly) { present(.username) }
                     .accessibilityIdentifier("account-username-edit")
             }
             AccountDivider()
             // 地址一行放下，放不下从中间省略（以前在「gmail.」后面折成两行：用户截图）
-            AccountRow(icon: "envelope", title: "电子邮件", subtitle: emailText, subtitleLines: 1, subtitleTruncation: .middle) {
-                ProfilePill(title: hasEmail ? "更改" : "设置", label: hasEmail ? "更改电子邮件" : "设置电子邮件",
+            AccountRow(icon: "envelope", title: L("电子邮件"), subtitle: emailText, subtitleLines: 1, subtitleTruncation: .middle) {
+                ProfilePill(title: hasEmail ? L("更改") : L("设置", "verb"), label: hasEmail ? L("更改电子邮件") : L("设置电子邮件"),
                             prominent: !hasEmail) { present(.email) }
                     .accessibilityIdentifier("account-email-edit")
             }
             AccountDivider()
-            AccountRow(icon: account.biometrySymbol, title: "登录\(loginBioNoun(account.biometryName))", subtitle: "用于快速登录的\(account.biometryName)") {
-                ProfilePill(title: "重设", label: "重设登录\(loginBioNoun(account.biometryName))") { present(.faceReset) }
+            AccountRow(icon: account.biometrySymbol, title: L("登录\(loginBioNoun(account.biometryName))"), subtitle: L("用于快速登录的\(account.biometryName)")) {
+                ProfilePill(title: L("重设"), label: L("重设登录\(loginBioNoun(account.biometryName))")) { present(.faceReset) }
                     .accessibilityIdentifier("account-face-reset")
             }
             // 「订阅」那一行（Max Core+ 尊享 · 管理）用户要求移除
@@ -225,7 +243,7 @@ struct ProfileCard: View {
     private var usernameText: String {
         if placeholderOnly { return "—" }
         if hasUsername { return "@" + (profile.username ?? "") }
-        return usernameKnown ? "未设置，好友可以 @ 你一起看" : "—"
+        return usernameKnown ? L("未设置，好友可以 @ 你一起看") : "—"
     }
 
     /// 演示数据 / 没登录：「—」；有账户没设：「未设置」
@@ -240,7 +258,7 @@ struct ProfileCard: View {
 
     private var emailText: String {
         if placeholderOnly { return "—" }
-        return hasEmail ? emailValue : "未设置"
+        return hasEmail ? emailValue : L("未设置")
     }
 
 }
@@ -249,20 +267,20 @@ struct ProfileCard: View {
 private struct ProfileSkeleton: View {
     var body: some View {
         VStack(spacing: 0) {
-            row("person.crop.circle", "头像", "更新头像", round: true)
+            row("person.crop.circle", L("头像"), L("更新头像"), round: true)
             AccountDivider()
-            row("person.text.rectangle", "姓名", "用户名占位")
+            row("person.text.rectangle", L("姓名"), L("用户名占位"))
             AccountDivider()
-            row("at", "用户名", "@username")
+            row("at", L("用户名"), "@username")
             AccountDivider()
-            row("envelope", "电子邮件", "user@example.com")
+            row("envelope", L("电子邮件"), "user@example.com")
             AccountDivider()
-            row("faceid", "登录面容", "已录入")
+            row("faceid", L("登录面容"), L("已录入"))
         }
         .redacted(reason: .placeholder)
         .modifier(ProfileShimmer())
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("正在载入账户资料")
+        .accessibilityLabel(L("正在载入账户资料"))
     }
 
     private func row(_ icon: String, _ title: String, _ subtitle: String, round: Bool = false) -> some View {
@@ -446,7 +464,8 @@ struct ProfileResendRow: View {
     var body: some View {
         HStack(spacing: 8) {
             if countdown > 0 {
-                Text(ProfileText.rich([(String(countdown), true), (" 秒后可重新发送", false)],
+                // 语境 mark：这里填进去的是记号、不是数，英文那一句不能按单复数选词（别处同一句中文填的是数）
+                Text(ProfileText.rich(L("\(ProfileText.mark(0)) 秒后可重新发送", "mark"), bold: [String(countdown)],
                                       font: .footnote, ink: DSInk.tertiary, strong: DSInk.secondary))
                     .monospacedDigit()
                     .contentTransition(.numericText(countsDown: true))
@@ -454,7 +473,7 @@ struct ProfileResendRow: View {
             }
             Spacer(minLength: 0)
             Button(action: action) {
-                Text("重新发送")
+                Text(L("重新发送"))
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(countdown > 0 || disabled ? DSInk.tertiary : Theme.accent)
                     .frame(minHeight: 44)
@@ -712,17 +731,17 @@ struct AvatarPickerSheet: View {
     }
 
     private var subtitle: String {
-        if saving { return "正在保存…" }
+        if saving { return L("正在保存…") }
         if let error { return error }
-        if editing { return "选择一个默认头像，或上传一张照片。" }
+        if editing { return L("选择一个默认头像，或上传一张照片。") }
         if changed {
-            if case .some(.photo) = pending { return "轻点「完成」保存这张照片。" }
-            return "轻点「完成」保存所选头像。"
+            if case .some(.photo) = pending { return L("轻点「完成」保存这张照片。") }
+            return L("轻点「完成」保存所选头像。")
         }
-        return "选择一个头像，或上传一张照片。"
+        return L("选择一个头像，或上传一张照片。")
     }
 
-    private var buttonTitle: String { editing || changed ? "完成" : "更改头像" }
+    private var buttonTitle: String { editing || changed ? L("完成") : L("更改头像", "button") }
 
     private var stageAnimation: Animation {
         DSMotion.adapt(.timingCurve(0.32, 0.72, 0, 1, duration: 0.7), reduce: reduceMotion)
@@ -744,7 +763,7 @@ struct AvatarPickerSheet: View {
 
     private var header: some View {
         VStack(spacing: 8) {
-            Text("头像")
+            Text(L("头像"))
                 .font(.largeTitle.weight(.semibold))
                 .foregroundStyle(.white)
                 .accessibilityAddTraits(.isHeader)
@@ -790,8 +809,8 @@ struct AvatarPickerSheet: View {
         }
         .buttonStyle(PressableStyle(scale: 0.96))
         .disabled(saving)
-        .accessibilityLabel("头像")
-        .accessibilityHint("重新选择头像")
+        .accessibilityLabel(L("头像"))
+        .accessibilityHint(L("重新选择头像"))
     }
 
     @ViewBuilder
@@ -857,7 +876,7 @@ struct AvatarPickerSheet: View {
         .offset(y: editing || reduceMotion ? 0 : 20)
         .opacity(editing ? 1 : 0)
         .animation(entrance, value: editing)
-        .accessibilityLabel("默认头像 \(id)")
+        .accessibilityLabel(L("默认头像 \(id)"))
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
@@ -865,7 +884,7 @@ struct AvatarPickerSheet: View {
         HStack(spacing: editing ? 12 : 0) {
             if editing {
                 PhotosPicker(selection: $photoItem, matching: .images) {
-                    Label("上传照片", systemImage: "photo.on.rectangle")
+                    Label(L("上传照片"), systemImage: "photo.on.rectangle")
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(.white)
                         .lineLimit(1)
@@ -896,7 +915,7 @@ struct AvatarPickerSheet: View {
             }
             .buttonStyle(PressableStyle(scale: 0.95))
             .disabled(saving)
-            .accessibilityLabel(saving ? "正在保存" : buttonTitle)
+            .accessibilityLabel(saving ? L("正在保存") : buttonTitle)
         }
         .frame(height: 52)
         .animation(stageAnimation, value: editing)
@@ -923,12 +942,12 @@ struct AvatarPickerSheet: View {
         guard editing, !saving else { return }
         guard let data = try? await item.loadTransferable(type: Data.self),
               let prepared = await PreparedAvatar.make(from: data) else {
-            error = "无法读取这张照片。请选择其他照片。"
+            error = L("无法读取这张照片。请选择其他照片。")
             failures += 1
             return
         }
         guard prepared.jpeg.count <= ProfileAPI.maxUpload else {
-            error = "照片太大。请选择小于 5 MB 的照片。"
+            error = L("照片太大。请选择小于 5 MB 的照片。")
             failures += 1
             return
         }
@@ -1031,7 +1050,7 @@ struct EmailChangeSheet: View {
     }
 
     var body: some View {
-        ProfileSheetFrame(title: hadEmail ? "更改电子邮件" : "设置电子邮件", busy: busy) {
+        ProfileSheetFrame(title: hadEmail ? L("更改电子邮件") : L("设置电子邮件"), busy: busy) {
             ZStack(alignment: .topLeading) {
                 switch step {
                 case .email:
@@ -1057,10 +1076,10 @@ struct EmailChangeSheet: View {
     private var step1Subtitle: AttributedString {
         let cur = original ?? current
         guard !cur.isEmpty else {
-            return ProfileText.rich([("为保护账户安全，请先验证你能收到此地址的邮件。验证码为 6 位数字。", false)])
+            return ProfileText.rich([(L("为保护账户安全，请先验证你能收到此地址的邮件。验证码为 6 位数字。"), false)])
         }
-        return ProfileText.rich([("当前电子邮件：", false), (cur, true),
-                                 ("\n输入新的电子邮件地址，用收到的 6 位验证码确认。", false)])
+        return ProfileText.rich(L("当前电子邮件：\(ProfileText.mark(0))") + "\n" + L("输入新的电子邮件地址，用收到的 6 位验证码确认。"),
+                                bold: [cur])
     }
 
     private var emailStep: some View {
@@ -1081,11 +1100,11 @@ struct EmailChangeSheet: View {
                     if status.isError { status = .empty }
                 }
                 .modifier(ProfileFieldStyle(focused: focus == .email, error: inputError))
-                .accessibilityLabel("电子邮件")
+                .accessibilityLabel(L("电子邮件"))
             ProfileStatusLine(status: status)
                 .padding(.top, 8)
                 .padding(.horizontal, 4)
-            ProfilePrimaryButton(title: "发送验证码", enabled: ProfileStore.isEmail(trimmedInput), busy: busy) { send() }
+            ProfilePrimaryButton(title: L("发送验证码"), enabled: ProfileStore.isEmail(trimmedInput), busy: busy) { send() }
                 .padding(.top, 12)
         }
     }
@@ -1094,7 +1113,7 @@ struct EmailChangeSheet: View {
 
     private var codeStep: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(ProfileText.rich([("验证码已发送至 ", false), (pendingEmail, true), ("。请输入收到的 6 位数字。", false)]))
+            Text(ProfileText.rich(L("验证码已发送至 \(ProfileText.mark(0))。请输入收到的 6 位数字。"), bold: [pendingEmail]))
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.bottom, 18)
             codeRow
@@ -1102,11 +1121,11 @@ struct EmailChangeSheet: View {
                 .padding(.top, 10)
                 .padding(.horizontal, 4)
             ProfileResendRow(countdown: countdown, disabled: busy || done) { resend() }
-            ProfilePrimaryButton(title: done ? "完成" : "验证并保存", enabled: code.count == 6 || done, busy: busy) {
+            ProfilePrimaryButton(title: done ? L("完成") : L("验证并保存"), enabled: code.count == 6 || done, busy: busy) {
                 if done { dismiss() } else { verify() }
             }
             .padding(.top, 4)
-            ProfileLinkButton(title: "更改电子邮件地址", back: true) { back() }
+            ProfileLinkButton(title: L("更改电子邮件地址"), back: true) { back() }
                 .padding(.top, 6)
                 .disabled(busy || done)
         }
@@ -1123,7 +1142,7 @@ struct EmailChangeSheet: View {
                 .tint(.clear)
                 .frame(maxWidth: .infinity, minHeight: 56)
                 .focused($focus, equals: .code)
-                .accessibilityLabel("验证码")
+                .accessibilityLabel(L("验证码"))
             HStack(spacing: 8) {
                 ForEach(0..<6, id: \.self) { i in
                     ProfileCodeBox(char: i < chars.count ? String(chars[i]) : "", focused: i == active, error: codeError)
@@ -1155,23 +1174,23 @@ struct EmailChangeSheet: View {
         let email = trimmedInput
         guard ProfileStore.isEmail(email) else {
             inputError = true
-            status = .error("请输入有效的电子邮件地址")
+            status = .error(L("请输入有效的电子邮件地址"))
             failures += 1
             return
         }
         if !current.isEmpty, current.lowercased() == email.lowercased() {
             inputError = true
-            status = .error("新电子邮件与当前地址相同")
+            status = .error(L("新电子邮件与当前地址相同"))
             return
         }
         busy = true
-        status = .info("正在发送验证码…")
+        status = .info(L("正在发送验证码…"))
         Task { @MainActor in
             let reply = await ProfileAPI.sendEmailCode(email)
             busy = false
             guard reply.ok == true else {
                 if reply.error == "email_taken" || reply.error == "same_email" { inputError = true }
-                status = .error(reply.message ?? "无法发送。请稍后再试。")
+                status = .error(L10n.t(reply.message) ?? L("无法发送。请稍后再试。"))
                 failures += 1
                 return
             }
@@ -1189,11 +1208,11 @@ struct EmailChangeSheet: View {
     private func verify() {
         guard !busy, !done else { return }
         guard code.count == 6 else {
-            status = .error("请输入完整的 6 位验证码")
+            status = .error(L("请输入完整的 6 位验证码"))
             return
         }
         busy = true
-        status = .info("正在验证…")
+        status = .info(L("正在验证…"))
         let typedCode = code
         Task { @MainActor in
             // 验证码对了后端就换好（服务器为准；没换成不改本机）
@@ -1202,9 +1221,9 @@ struct EmailChangeSheet: View {
                 busy = false
                 codeError = true
                 if reply.error == "email_taken" {
-                    status = .error(reply.message ?? "此电子邮件地址已用于其他账户。请换一个地址。")
+                    status = .error(L10n.t(reply.message) ?? L("此电子邮件地址已用于其他账户。请换一个地址。"))
                 } else {
-                    status = .error(ProfileText.codeError(reply, fallback: "无法验证。请重试。"))
+                    status = .error(ProfileText.codeError(reply, fallback: L("无法验证。请重试。")))
                 }
                 failures += 1
                 return
@@ -1215,7 +1234,7 @@ struct EmailChangeSheet: View {
             account.updateEmail(email)
             done = true
             successes += 1
-            status = .success("电子邮件已更新")
+            status = .success(L("电子邮件已更新"))
             countdownTask?.cancel()
             try? await Task.sleep(nanoseconds: 900_000_000)
             dismiss()
@@ -1225,16 +1244,16 @@ struct EmailChangeSheet: View {
     private func resend() {
         guard countdown == 0, !busy, !done, !pendingEmail.isEmpty else { return }
         busy = true
-        status = .info("正在重新发送…")
+        status = .info(L("正在重新发送…"))
         let email = pendingEmail
         Task { @MainActor in
             let reply = await ProfileAPI.sendEmailCode(email)
             busy = false
             guard reply.ok == true else {
-                status = .error(reply.message ?? "无法重新发送。请稍后再试。")
+                status = .error(L10n.t(reply.message) ?? L("无法重新发送。请稍后再试。"))
                 return
             }
-            status = .info("验证码已重新发送")
+            status = .info(L("验证码已重新发送"))
             code = ""
             codeError = false
             focus = .code
@@ -1323,7 +1342,7 @@ struct IdentitySheet: View {
     }
 
     var body: some View {
-        ProfileSheetFrame(title: mode == .rename ? "更改姓名" : "重设登录\(loginBioNoun(bioName))", busy: busy) {
+        ProfileSheetFrame(title: mode == .rename ? L("更改姓名") : L("重设登录\(loginBioNoun(bioName))"), busy: busy) {
             ZStack(alignment: .topLeading) {
                 switch step {
                 case .verify:
@@ -1353,13 +1372,13 @@ struct IdentitySheet: View {
     }
 
     private var verifySubtitle: String {
-        if DemoData.enabled { return "演示模式下不能更改账户。" }
-        if accountName.isEmpty { return "尚未登录。请先登录。" }
-        if mode == .faceReset && !bioAvailable { return "这台设备无法使用\(bioName)，因此无法重设登录\(loginBioNoun(bioName))。" }
+        if DemoData.enabled { return L("演示模式下不能更改账户。") }
+        if accountName.isEmpty { return L("尚未登录。请先登录。") }
+        if mode == .faceReset && !bioAvailable { return L("这台设备无法使用\(bioName)，因此无法重设登录\(loginBioNoun(bioName))。") }
         if !bioAvailable && boundEmail.isEmpty {
-            return "无法验证身份。请先为账户设置电子邮件。"
+            return L("无法验证身份。请先为账户设置电子邮件。")
         }
-        return mode == .rename ? "为保护账户安全，更改姓名前请先验证身份。" : "重设登录\(loginBioNoun(bioName))前，请先验证身份。"
+        return mode == .rename ? L("为保护账户安全，更改姓名前请先验证身份。") : L("重设登录\(loginBioNoun(bioName))前，请先验证身份。")
     }
 
     private var verifyStep: some View {
@@ -1385,10 +1404,10 @@ struct IdentitySheet: View {
         VStack(spacing: 0) {
             ProfileStatusLine(status: verifyStatus)
                 .padding(.horizontal, 4)
-            ProfilePrimaryButton(title: "使用\(bioName) 验证", symbol: account.biometrySymbol, busy: busy) { faceID() }
+            ProfilePrimaryButton(title: L("使用\(bioName) 验证"), symbol: account.biometrySymbol, busy: busy) { faceID() }
                 .padding(.top, 8)
             if !boundEmail.isEmpty {
-                ProfileLinkButton(title: "改用电子邮件验证码") {
+                ProfileLinkButton(title: L("改用电子邮件验证码")) {
                     verifyStatus = .empty
                     enterOtp()
                 }
@@ -1405,23 +1424,23 @@ struct IdentitySheet: View {
                     .padding(.horizontal, 4)
                     .padding(.bottom, 10)
             }
-            Text(ProfileText.rich([("验证码将发送至账户绑定的电子邮件 ", false), (ProfileText.mask(otpEmail), true), ("。", false)]))
+            Text(ProfileText.rich(L("验证码将发送至账户绑定的电子邮件 \(ProfileText.mark(0))。"), bold: [ProfileText.mask(otpEmail)]))
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.bottom, 14)
             TextField("", text: Binding(get: { otp }, set: { otpTyped($0) }),
-                      prompt: Text("输入 6 位验证码").foregroundStyle(DSInk.tertiary))
+                      prompt: Text(L("输入 6 位验证码")).foregroundStyle(DSInk.tertiary))
                 .keyboardType(.numberPad)
                 .textContentType(.oneTimeCode)
                 .multilineTextAlignment(.center)
                 .font(.title3.weight(.semibold).monospacedDigit())
                 .focused($focus, equals: .otp)
                 .modifier(ProfileFieldStyle(focused: focus == .otp, error: otpStatus.isError))
-                .accessibilityLabel("验证码")
+                .accessibilityLabel(L("验证码"))
             ProfileStatusLine(status: otpStatus)
                 .padding(.top, 8)
                 .padding(.horizontal, 4)
             ProfileResendRow(countdown: countdown, disabled: busy) { sendOtp() }
-            ProfilePrimaryButton(title: "验证身份", enabled: otp.count == 6, busy: busy) { otpVerify() }
+            ProfilePrimaryButton(title: L("验证身份"), enabled: otp.count == 6, busy: busy) { otpVerify() }
                 .padding(.top, 4)
         }
     }
@@ -1433,30 +1452,30 @@ struct IdentitySheet: View {
         ready = true
         // 设备不支持面容 ID、有绑定邮箱 → 直接改用邮箱验证码
         guard canVerify, !bioAvailable, !boundEmail.isEmpty else { return }
-        verifyStatus = .info("已改用电子邮件验证码验证身份。")
+        verifyStatus = .info(L("已改用电子邮件验证码验证身份。"))
         enterOtp()
     }
 
     private func faceID() {
         guard !busy else { return }
         busy = true
-        verifyStatus = .info("请按提示完成验证…")
-        let reason = mode == .rename ? "验证身份以更改姓名" : "验证身份以重设登录\(loginBioNoun(bioName))"
+        verifyStatus = .info(L("请按提示完成验证…"))
+        let reason = mode == .rename ? L("验证身份以更改姓名") : L("验证身份以重设登录\(loginBioNoun(bioName))")
         Task { @MainActor in
             let outcome = await IdentityCheck.biometric(reason: reason)
             busy = false
             switch outcome {
             case .ok:
-                verifyStatus = .success("身份验证通过")
+                verifyStatus = .success(L("身份验证通过"))
                 successes += 1
                 try? await Task.sleep(nanoseconds: 350_000_000)
                 onVerified()
             case .cancelled:
-                verifyStatus = .error("已取消验证")
+                verifyStatus = .error(L("已取消验证"))
                 failures += 1
             case .failed, .unavailable:
-                let tail = boundEmail.isEmpty ? "。" : "，或改用电子邮件验证码。"
-                verifyStatus = .error("\(bioName) 验证未通过。请重试" + tail)
+                verifyStatus = .error(boundEmail.isEmpty ? L("\(bioName) 验证未通过。请重试。")
+                                                         : L("\(bioName) 验证未通过。请重试，或改用电子邮件验证码。"))
                 failures += 1
             }
         }
@@ -1483,16 +1502,16 @@ struct IdentitySheet: View {
 
     private func sendOtp() {
         guard countdown == 0 else { return }
-        otpStatus = .info("正在发送验证码…")
+        otpStatus = .info(L("正在发送验证码…"))
         Task { @MainActor in
             let reply = await ProfileAPI.sendIdentityCode()
             if reply.ok == true {
-                otpStatus = .info("验证码已发送")
+                otpStatus = .info(L("验证码已发送"))
                 startCountdown()
             } else if reply.error == "network" {
-                otpStatus = .error("未接入互联网。请检查网络连接后重试。")
+                otpStatus = .error(L("未接入互联网。请检查网络连接后重试。"))
             } else {
-                otpStatus = .error(reply.message ?? "无法发送。请稍后再试。")
+                otpStatus = .error(L10n.t(reply.message) ?? L("无法发送。请稍后再试。"))
             }
         }
     }
@@ -1500,17 +1519,17 @@ struct IdentitySheet: View {
     private func otpVerify() {
         guard !busy, otp.count == 6 else { return }
         busy = true
-        otpStatus = .info("正在验证…")
+        otpStatus = .info(L("正在验证…"))
         let typedCode = otp
         Task { @MainActor in
             let reply = await ProfileAPI.verifyIdentityCode(typedCode)
             busy = false
             guard reply.ok == true else {
-                otpStatus = .error(ProfileText.codeError(reply, fallback: "验证未通过。请重试。"))
+                otpStatus = .error(ProfileText.codeError(reply, fallback: L("验证未通过。请重试。")))
                 failures += 1
                 return
             }
-            otpStatus = .success("身份验证通过")
+            otpStatus = .success(L("身份验证通过"))
             successes += 1
             try? await Task.sleep(nanoseconds: 350_000_000)
             onVerified()
@@ -1541,12 +1560,12 @@ struct IdentitySheet: View {
 
     private var nameStep: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("身份已验证。姓名只用于显示，登录仍使用电子邮件。")
+            Text(L("身份已验证。姓名只用于显示，登录仍使用电子邮件。"))
                 .font(.subheadline)
                 .foregroundStyle(DSInk.secondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.bottom, 18)
-            TextField("", text: $nameInput, prompt: Text("新的姓名").foregroundStyle(DSInk.tertiary))
+            TextField("", text: $nameInput, prompt: Text(L("新的姓名")).foregroundStyle(DSInk.tertiary))
                 .textContentType(.name)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
@@ -1554,11 +1573,11 @@ struct IdentitySheet: View {
                 .focused($focus, equals: .name)
                 .onSubmit { next() }
                 .modifier(ProfileFieldStyle(focused: focus == .name, error: nameStatus.isError))
-                .accessibilityLabel("新的姓名")
+                .accessibilityLabel(L("新的姓名"))
             ProfileStatusLine(status: nameStatus)
                 .padding(.top, 8)
                 .padding(.horizontal, 4)
-            ProfilePrimaryButton(title: "继续", enabled: nameOK) { next() }
+            ProfilePrimaryButton(title: L("继续"), enabled: nameOK) { next() }
                 .padding(.top, 12)
         }
         // 停 0.4 秒再去查有没有人用（换了字，上一次的查询作废）
@@ -1573,14 +1592,14 @@ struct IdentitySheet: View {
             return
         }
         if v == accountName {
-            nameStatus = .error("新姓名与当前姓名相同")
+            nameStatus = .error(L("新姓名与当前姓名相同"))
             return
         }
         guard ProfileStore.isValidName(v) else {
-            nameStatus = .error("姓名只能包含中日文、字母、数字、空格和 . - _，最多 64 个字符。")
+            nameStatus = .error(L("姓名只能包含中日文、字母、数字、空格和 . - _，最多 64 个字符。"))
             return
         }
-        nameStatus = .success("此姓名可以使用")
+        nameStatus = .success(L("此姓名可以使用"))
         nameOK = true
     }
 
@@ -1596,17 +1615,17 @@ struct IdentitySheet: View {
 
     private var confirmText: AttributedString {
         if mode == .rename {
-            return ProfileText.rich([("将把姓名从 ", false), (accountName, true), (" 更改为 ", false), (newName, true),
-                                     ("。头像、电子邮件、设置和登录方式都不变。", false)])
+            return ProfileText.rich(L("将把姓名从 \(ProfileText.mark(0)) 更改为 \(ProfileText.mark(1))。头像、电子邮件、设置和登录方式都不变。"),
+                                    bold: [accountName, newName])
         }
-        return ProfileText.rich([("即将重设 ", false), (accountName, true), (" 的登录\(loginBioNoun(bioName))。", false)])
+        return ProfileText.rich(L("即将重设 \(ProfileText.mark(0)) 的登录\(loginBioNoun(bioName))。"), bold: [accountName])
     }
 
     private var confirmWarning: String {
         if mode == .rename {
-            return "新的姓名会同步到你登录的所有设备。"
+            return L("新的姓名会同步到你登录的所有设备。")
         }
-        return "按提示完成\(bioName) 验证后即可生效。"
+        return L("按提示完成\(bioName) 验证后即可生效。")
     }
 
     private var confirmStep: some View {
@@ -1618,9 +1637,9 @@ struct IdentitySheet: View {
                 .padding(.bottom, 10)
             ProfileStatusLine(status: confirmStatus)
                 .padding(.horizontal, 4)
-            ProfilePrimaryButton(title: mode == .rename ? "确认更改" : "前往重新录入", busy: busy) { confirm() }
+            ProfilePrimaryButton(title: mode == .rename ? L("确认更改") : L("前往重新录入"), busy: busy) { confirm() }
                 .padding(.top, 8)
-            ProfileLinkButton(title: "返回", back: true) { backFromConfirm() }
+            ProfileLinkButton(title: L("返回"), back: true) { backFromConfirm() }
                 .padding(.top, 6)
                 .disabled(busy)
         }
@@ -1637,7 +1656,7 @@ struct IdentitySheet: View {
         if mode == .faceReset {
             // 重设 = 验证过身份以后，为这个账户重新开一次本机的面容 ID 登录
             busy = true
-            confirmStatus = .info("请按提示完成验证…")
+            confirmStatus = .info(L("请按提示完成验证…"))
             Task { @MainActor in
                 let outcome = await account.enableFaceID()
                 busy = false
@@ -1652,7 +1671,7 @@ struct IdentitySheet: View {
             return
         }
         busy = true
-        confirmStatus = .info("正在更改姓名…")
+        confirmStatus = .info(L("正在更改姓名…"))
         let to = newName
         Task { @MainActor in
             let result = await ProfileAPI.rename(to: to)
@@ -1663,7 +1682,7 @@ struct IdentitySheet: View {
                 successes += 1
                 withAnimation(stepAnimation) { step = .done }
             case .failed(let message):
-                confirmStatus = .error(message == nil ? "无法更改姓名。请检查网络连接后重试。" : "无法更改姓名。请稍后再试。")
+                confirmStatus = .error(message == nil ? L("无法更改姓名。请检查网络连接后重试。") : L("无法更改姓名。请稍后再试。"))
                 failures += 1
             }
         }
@@ -1671,9 +1690,9 @@ struct IdentitySheet: View {
 
     private func faceIDError(_ outcome: BiometricOutcome) -> String {
         switch outcome {
-        case .cancelled: return "已取消验证"
-        case .failed: return "\(bioName) 验证未通过。请重试。"
-        default: return "这台设备暂时无法使用\(bioName)"
+        case .cancelled: return L("已取消验证")
+        case .failed: return L("\(bioName) 验证未通过。请重试。")
+        default: return L("这台设备暂时无法使用\(bioName)")
         }
     }
 
@@ -1681,9 +1700,9 @@ struct IdentitySheet: View {
 
     private var doneText: AttributedString {
         if mode == .rename {
-            return ProfileText.rich([("姓名已更改为 ", false), (newName, true), ("。", false)])
+            return ProfileText.rich(L("姓名已更改为 \(ProfileText.mark(0))。"), bold: [newName])
         }
-        return ProfileText.rich([("已重设 ", false), (accountName, true), (" 的登录\(loginBioNoun(bioName))，下次轻点一下即可登录。", false)])
+        return ProfileText.rich(L("已重设 \(ProfileText.mark(0)) 的登录\(loginBioNoun(bioName))，下次轻点一下即可登录。"), bold: [accountName])
     }
 
     /// 以前改了姓名要重新录入面容（登录名跟着变）；现在登录名是电子邮件，面容 ID 快速登录照常，不用再录
@@ -1699,7 +1718,7 @@ struct IdentitySheet: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.bottom, 12)
             ProfileStatusLine(status: doneStatus, centered: true)
-            ProfilePrimaryButton(title: goEnroll ? "前往录入面容" : "完成", symbol: goEnroll ? account.biometrySymbol : nil,
+            ProfilePrimaryButton(title: goEnroll ? L("前往录入面容") : L("完成"), symbol: goEnroll ? account.biometrySymbol : nil,
                                  busy: busy) { doneTapped() }
                 .padding(.top, 8)
         }
@@ -1714,7 +1733,7 @@ struct IdentitySheet: View {
             return
         }
         busy = true
-        doneStatus = .info("请按提示完成验证…")
+        doneStatus = .info(L("请按提示完成验证…"))
         Task { @MainActor in
             let outcome = await account.enableFaceID()
             busy = false
@@ -1741,8 +1760,10 @@ struct IdentitySheet: View {
     }
 }
 
-/// 「登录面容」里的那个词跟着这台设备的生物识别走：触控 ID 的设备（带触控 ID 的 iPad）说「指纹」，光学 ID 说「虹膜」
+/// 「登录面容」里的那个词跟着这台设备的生物识别走：触控 ID 的设备（带触控 ID 的 iPad）说「指纹」，光学 ID 说「虹膜」。
+/// 英文里没有这种说法，直接用生物识别的名字（Face ID Sign-In）；下面比的是中文名，只在中文界面走得到
 fileprivate func loginBioNoun(_ bioName: String) -> String {
+    guard !L10n.isEnglish else { return bioName }
     switch bioName {
     case "触控 ID": return "指纹"
     case "光学 ID": return "虹膜"
@@ -1775,7 +1796,7 @@ struct UsernameSheet: View {
                         .font(.title3.weight(.semibold))
                         .foregroundStyle(.secondary)
                         .accessibilityHidden(true)
-                    TextField("用户名", text: $text)
+                    TextField(L("用户名"), text: $text)
                         .font(.title3.weight(.semibold))
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -1783,7 +1804,7 @@ struct UsernameSheet: View {
                         .submitLabel(.done)
                         .focused($focused)
                         .onSubmit { Task { await save() } }
-                        .accessibilityLabel("用户名")
+                        .accessibilityLabel(L("用户名"))
                     statusIcon
                 }
                 .padding(.horizontal, 16)
@@ -1794,24 +1815,24 @@ struct UsernameSheet: View {
                     .foregroundStyle(statusColor)
                     .frame(minHeight: 18, alignment: .leading)
                     .animation(.easeOut(duration: 0.15), value: statusLine)
-                Text("好友在「与好友一起看」里输入 @用户名，就能邀请你一起看。3–20 位，以字母开头，可以用字母、数字、下划线和点。")
+                Text(L("好友在「与好友一起看」里输入 @用户名，就能邀请你一起看。3–20 位，以字母开头，可以用字母、数字、下划线和点。"))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
             }
             .padding(20)
-            .navigationTitle("用户名")
+            .navigationTitle(L("用户名"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
+                    Button(L("取消")) { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     if saving {
                         ProgressView()
                     } else {
-                        Button("完成") { Task { await save() } }
+                        Button(L("完成")) { Task { await save() } }
                             .disabled(!canSave)
                     }
                 }
@@ -1841,8 +1862,8 @@ struct UsernameSheet: View {
     private var statusLine: String {
         if let error { return error }
         guard let check, check.username == text, !text.isEmpty else { return "" }
-        if check.mine == true { return "这是你现在的用户名" }
-        return check.available ? "可以使用" : (check.reason ?? "不能使用")
+        if check.mine == true { return L("这是你现在的用户名") }
+        return check.available ? L("可以使用") : (L10n.t(check.reason) ?? L("不能使用"))
     }
 
     private var statusColor: Color {
@@ -1874,7 +1895,7 @@ struct UsernameSheet: View {
             checking = false
             switch r {
             case .success(let c): check = c
-            case .failure(let f): error = f.message
+            case .failure(let f): error = L10n.t(f.message)
             }
         }
     }
@@ -1890,7 +1911,7 @@ struct UsernameSheet: View {
             Haptics.success()
             dismiss()
         case .failure(let f):
-            error = f.message
+            error = L10n.t(f.message)
             Haptics.error()
         }
     }

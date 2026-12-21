@@ -297,7 +297,7 @@ final class MotionEngine: NSObject, CAMetalDisplayLinkDelegate, @unchecked Senda
         var cadence = ""
         var latePresents = 0.0
         var stalls = 0
-        var neuralState = "关"
+        var neuralState = L("关")
         var neuralMs = 0.0
         var neuralShare = 0.0
         var presented = 0
@@ -369,7 +369,7 @@ final class MotionEngine: NSObject, CAMetalDisplayLinkDelegate, @unchecked Senda
     private var processor: VTFrameProcessor?
     private var neuralPool: CVPixelBufferPool?
     private var neuralBusy = false
-    private var neuralState = "关"
+    private var neuralState = L("关")
 
     // 统计
     private var statLookahead = 0.0
@@ -572,7 +572,7 @@ final class MotionEngine: NSObject, CAMetalDisplayLinkDelegate, @unchecked Senda
             stalls += 1
             lastFetchHost = host
             resetTimeline()
-            if stalls > 8 { failure = "一直取不到画面，已改回原样播放"; return }
+            if stalls > 8 { failure = L("一直取不到画面，已改回原样播放"); return }
         }
 
         adjustDelay()
@@ -619,7 +619,7 @@ final class MotionEngine: NSObject, CAMetalDisplayLinkDelegate, @unchecked Senda
         }
         guard CVPixelBufferGetWidth(buffer) == source.width, CVPixelBufferGetHeight(buffer) == source.height,
               let planes = gpu.planes(of: buffer, tenBit: source.tenBit) else {
-            failure = "片源的帧格式变了，已改回原样播放"
+            failure = L("片源的帧格式变了，已改回原样播放")
             return
         }
         if colorRows == nil { colorRows = Self.matrix(for: buffer, source: source) }
@@ -634,7 +634,7 @@ final class MotionEngine: NSObject, CAMetalDisplayLinkDelegate, @unchecked Senda
         }
         lastFetched = time
         guard let prev = frames.last else {
-            guard buildPyramid(frame) else { failure = "建不了分析用的纹理，已改回原样播放"; return }
+            guard buildPyramid(frame) else { failure = L("建不了分析用的纹理，已改回原样播放"); return }
             frames.append(frame)
             return
         }
@@ -654,7 +654,7 @@ final class MotionEngine: NSObject, CAMetalDisplayLinkDelegate, @unchecked Senda
                 merged += run
             } else {
                 // 把最后一张重复帧放回时间线：前一张到它是不动的一对
-                guard buildPyramid(held) else { failure = "建不了分析用的纹理，已改回原样播放"; return }
+                guard buildPyramid(held) else { failure = L("建不了分析用的纹理，已改回原样播放"); return }
                 let still = MotionPair(a: prev, b: held)
                 still.hold = true
                 still.state = .ready
@@ -668,7 +668,7 @@ final class MotionEngine: NSObject, CAMetalDisplayLinkDelegate, @unchecked Senda
         pendingDuplicate = nil
         duplicateRun = 0
 
-        guard buildPyramid(frame) else { failure = "建不了分析用的纹理，已改回原样播放"; return }
+        guard buildPyramid(frame) else { failure = L("建不了分析用的纹理，已改回原样播放"); return }
         let gap = time - from.time
         let pair = MotionPair(a: from, b: frame)
         pair.merged = from === prev ? run : 0
@@ -712,15 +712,15 @@ final class MotionEngine: NSObject, CAMetalDisplayLinkDelegate, @unchecked Senda
         let a = runHistory[n - 1], b = runHistory[n - 2], c = runHistory[n - 3]
         if a == b, b == c {
             switch a {
-            case 0: return "一拍一"
-            case 1: return "一拍二"
-            case 2: return "一拍三"
-            case 3: return "一拍四"
+            case 0: return L("一拍一")
+            case 1: return L("一拍二")
+            case 2: return L("一拍三")
+            case 3: return L("一拍四")
             default: return ""
             }
         }
-        if a == c, a != b { return "交替 \(min(a, b) + 1):\(max(a, b) + 1)" }
-        return "不规律"
+        if a == c, a != b { return L("交替 \(min(a, b) + 1):\(max(a, b) + 1)") }
+        return L("不规律")
     }
 
     private func resetTimeline() {
@@ -935,7 +935,7 @@ final class MotionEngine: NSObject, CAMetalDisplayLinkDelegate, @unchecked Senda
 
     private func startNeural() {
         guard let config = neuralConfig else { return }
-        neuralState = "载入中"
+        neuralState = L("载入中")
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let p = VTFrameProcessor()
             var pool: CVPixelBufferPool?
@@ -958,10 +958,10 @@ final class MotionEngine: NSObject, CAMetalDisplayLinkDelegate, @unchecked Senda
                 }
                 if pool == nil {
                     p.endSession()
-                    problem = "建不了缓冲区"
+                    problem = L("建不了缓冲区")
                 }
             } catch {
-                problem = "启动失败（\((error as NSError).code)）"
+                problem = L("启动失败（\((error as NSError).code)）")
             }
             let processor = UncheckedBox(p)
             let boxedPool = UncheckedBox(pool)
@@ -972,7 +972,7 @@ final class MotionEngine: NSObject, CAMetalDisplayLinkDelegate, @unchecked Senda
                 } else {
                     self.processor = processor.value
                     self.neuralPool = boxedPool.value
-                    self.neuralState = "开"
+                    self.neuralState = L("开")
                 }
             }
         }
@@ -1201,14 +1201,14 @@ final class MotionEngine: NSObject, CAMetalDisplayLinkDelegate, @unchecked Senda
         latePerSecond = Double(windowLate) / dt
         windowLate = 0
         if fetched > 24, interval > 0, 1.5 / interval > Double(source.displayRate) {
-            failure = "片源约 \(Int((1 / interval).rounded())) fps、屏幕 \(source.displayRate) Hz：无需插帧"
+            failure = L("片源约 \(Int((1 / interval).rounded())) fps、屏幕 \(source.displayRate) Hz：无需插帧")
         }
         interpolatedShare = windowDraws > 0 ? Double(windowInterpolated) / Double(windowDraws) : 0
         neuralShare = windowPairs > 0 ? Double(windowNeural) / Double(windowPairs) : 0
         // 大半时间都在等分析：这台设备跟不上，再这样下去就放弃
         if windowPairs > 10, windowMisses * 10 > windowPairs * 6 {
             badWindows += 1
-            if badWindows >= 4 { failure = "这台设备跟不上自研插帧，已改回原样播放" }
+            if badWindows >= 4 { failure = L("这台设备跟不上自研插帧，已改回原样播放") }
         } else {
             badWindows = 0
         }

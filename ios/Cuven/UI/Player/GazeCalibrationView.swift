@@ -60,7 +60,7 @@ struct GazeCalibrationView: View {
                                     .position(x: g.x * size.width, y: g.y * size.height)
                             } else if timeline.date.timeIntervalSince(gazeSeen.last) > 0.8 {
                                 // 好一会儿没认到眼睛（眨眼那几帧不算）：光点不见了，说一声为什么（不然像是坏了）
-                                Text("未检测到眼睛。请正对屏幕。")
+                                Text(L("未检测到眼睛。请正对屏幕。"))
                                     .font(.footnote.weight(.medium))
                                     .foregroundStyle(.white.opacity(0.6))
                                     .position(x: size.width / 2, y: size.height * 0.2)
@@ -78,7 +78,7 @@ struct GazeCalibrationView: View {
                     HStack {
                         // 整颗胶囊都能点（以前边距在按钮外面，只有字能点）
                         Button { close() } label: {
-                            Text("取消")
+                            Text(L("取消"))
                                 .font(.subheadline.weight(.semibold))
                                 .padding(.horizontal, 16)
                                 .frame(minHeight: 44)
@@ -135,16 +135,16 @@ struct GazeCalibrationView: View {
     private var panel: some View {
         switch step {
         case .intro:
-            card(symbol: "eye", title: "校准视线",
-                 text: "保持头部不动，依次注视屏幕上出现的 7 个白点，大约需要 15 秒。\n校准后，「跟着视线对焦」会让你注视的那一层保持清晰。") {
+            card(symbol: "eye", title: L("校准视线"),
+                 text: L("保持头部不动，依次注视屏幕上出现的 7 个白点，大约需要 15 秒。\n校准后，「跟着视线对焦」会让你注视的那一层保持清晰。")) {
                 if tracker.status == .tracking {
-                    primary("开始") { begin() }
+                    primary(L("开始")) { begin() }
                 } else {
                     HStack(spacing: 8) {
                         ProgressView()
                             .controlSize(.small)
                             .tint(.white)
-                        Text("请正对前置摄像头…")
+                        Text(L("请正对前置摄像头…"))
                             .font(.footnote)
                             .foregroundStyle(.white.opacity(0.7))
                     }
@@ -152,24 +152,24 @@ struct GazeCalibrationView: View {
                 }
             }
         case .point(let i):
-            Text("注视白点 \(i + 1)/\(Self.targets.count)")
+            Text(L("注视白点 \(i + 1)/\(Self.targets.count)"))
                 .font(.footnote.weight(.medium).monospacedDigit())
                 .foregroundStyle(.white.opacity(0.6))
                 .contentTransition(.numericText())
                 .allowsHitTesting(false)
         case .test(let error):
-            card(symbol: "checkmark.circle", title: "校准完成",
-                 text: "平均偏差约为屏幕的 \(max(1, Int((error * 100).rounded())))%。光点会跟着你的视线移动；如果对不上，可以重新校准。") {
+            card(symbol: "checkmark.circle", title: L("校准完成"),
+                 text: L("平均偏差约为屏幕的 \(max(1, Int((error * 100).rounded())))%。光点会跟着你的视线移动；如果对不上，可以重新校准。")) {
                 HStack(spacing: 10) {
-                    secondary("重新校准") { begin() }
-                    primary("完成") { close() }
+                    secondary(L("重新校准")) { begin() }
+                    primary(L("完成")) { close() }
                 }
             }
         case .failed(let why):
-            card(symbol: "exclamationmark.circle", title: "无法完成校准", text: why) {
+            card(symbol: "exclamationmark.circle", title: L("无法完成校准"), text: why) {
                 HStack(spacing: 10) {
-                    secondary("取消") { close() }
-                    primary("再试一次") { begin() }
+                    secondary(L("取消")) { close() }
+                    primary(L("再试一次")) { begin() }
                 }
             }
         }
@@ -243,7 +243,7 @@ struct GazeCalibrationView: View {
                     sampling = false
                     withAnimation(.easeOut(duration: 0.25)) { step = .point(i) }
                     if UIAccessibility.isVoiceOverRunning {
-                        UIAccessibility.post(notification: .announcement, argument: "注视白点 \(i + 1)/\(Self.targets.count)")
+                        UIAccessibility.post(notification: .announcement, argument: L("注视白点 \(i + 1)/\(Self.targets.count)"))
                     }
                     try? await Task.sleep(for: .milliseconds(700))
                     if Task.isCancelled { return }
@@ -261,7 +261,7 @@ struct GazeCalibrationView: View {
                 }
                 guard let got else {
                     Haptics.error()
-                    withAnimation { step = .failed("无法识别你注视第 \(i + 1) 个白点时的眼睛。请正对屏幕，在光线更亮的地方再试一次。") }
+                    withAnimation { step = .failed(L("无法识别你注视第 \(i + 1) 个白点时的眼睛。请正对屏幕，在光线更亮的地方再试一次。")) }
                     return
                 }
                 rows.append((feature: got, target: point))
@@ -269,7 +269,7 @@ struct GazeCalibrationView: View {
             // 偏差是「留一个点」量的（GazeModel.fit）：平均超过屏幕的 20% 就算没校准好
             guard let model = GazeModel.fit(rows), model.error < 0.2 else {
                 Haptics.error()
-                withAnimation { step = .failed("视线和白点的位置对不上。请保持头部不动，注视每个白点，然后再试一次。") }
+                withAnimation { step = .failed(L("视线和白点的位置对不上。请保持头部不动，注视每个白点，然后再试一次。")) }
                 return
             }
             tracker.saveGaze(model)

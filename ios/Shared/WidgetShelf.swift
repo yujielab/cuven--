@@ -45,18 +45,23 @@ struct WidgetShelf: Codable, Hashable {
     var kind: WidgetShelfKind
     var items: [WidgetItem]
     var updated: Date
+    /// App 里现在的界面语言（"en" / "zh-Hans"）：小组件是另一个进程，读不到 App 的设置，照这个来（L10n.adopt）。
+    /// 老版本写的数据没有这一项：按系统的语言
+    var lang: String?
 
     static let empty = WidgetShelf(kind: .continueWatching, items: [], updated: .distantPast)
 
-    /// 系统的小组件库里预览、占位用（还没有数据时）：没有图，灰色的块
-    static let sample = WidgetShelf(kind: .continueWatching, items: [
-        WidgetItem(id: "sample-1", title: "继续观看", line: "剩余 48 分钟", link: "cuven://"),
-        WidgetItem(id: "sample-2", title: "没看完的电影", line: "剩余 1 小时 12 分钟", link: "cuven://"),
-        WidgetItem(id: "sample-3", title: "和剧集", line: "第 3 集 · 剩余 22 分钟", link: "cuven://"),
-        WidgetItem(id: "sample-4", title: "会显示在这里", line: "剩余 35 分钟", link: "cuven://"),
-        WidgetItem(id: "sample-5", title: "Cuven", line: "最新加入", link: "cuven://"),
-        WidgetItem(id: "sample-6", title: "Cuven", line: "最新加入", link: "cuven://")
-    ], updated: Date())
+    /// 系统的小组件库里预览、占位用（还没有数据时）：没有图，灰色的块。每次现算：文字跟着界面语言
+    static var sample: WidgetShelf {
+        WidgetShelf(kind: .continueWatching, items: [
+            WidgetItem(id: "sample-1", title: L("继续观看"), line: L("剩余 48 分钟"), link: "cuven://"),
+            WidgetItem(id: "sample-2", title: L("没看完的电影"), line: L("剩余 1 小时 12 分钟"), link: "cuven://"),
+            WidgetItem(id: "sample-3", title: L("和剧集"), line: L("第 3 集 · 剩余 22 分钟"), link: "cuven://"),
+            WidgetItem(id: "sample-4", title: L("会显示在这里"), line: L("剩余 35 分钟"), link: "cuven://"),
+            WidgetItem(id: "sample-5", title: "Cuven", line: L("最新加入"), link: "cuven://"),
+            WidgetItem(id: "sample-6", title: "Cuven", line: L("最新加入"), link: "cuven://")
+        ], updated: Date())
+    }
 }
 
 enum WidgetStore {

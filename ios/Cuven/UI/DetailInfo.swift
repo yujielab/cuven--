@@ -187,8 +187,8 @@ struct DetailDescriptionCard: View {
             }
             .buttonStyle(DetailRowPress())
             .matchedTransitionSource(id: "synopsis", in: ns)
-            .accessibilityLabel("简介：" + overview)
-            .accessibilityHint("打开简介")
+            .accessibilityLabel(L("简介：\(overview)"))
+            .accessibilityHint(L("打开简介"))
             .accessibilityIdentifier("about-synopsis")
             if let director, !director.isEmpty {
                 DetailCardDivider()
@@ -202,7 +202,7 @@ struct DetailDescriptionCard: View {
                         .overlay(Circle().strokeBorder(palette.badge.opacity(0.5), lineWidth: 1))
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("导演")
+                        Text(L("导演"))
                             .font(.footnote)
                             .foregroundStyle(palette.ink2)
                         Text(director)
@@ -242,7 +242,7 @@ struct DetailStats {
         /// 有完整的年月日
         var date: Date?
         var year: Int?
-        /// 「上映」「首播」
+        /// 「上映」「首播」：当键用（给中文原文就行）。标题和底下那句话在 DetailFacts 里按它分两种写（releaseTitle、releaseNote）
         var verb: String
         /// 剧集：「第 1 季」
         var season: String?
@@ -312,17 +312,17 @@ struct DetailStatsGrid: View {
             if let r = stats.runtime { DetailRuntimeTile(runtime: r, palette: palette) }
         case .efficiency:
             if let e = stats.efficiency {
-                DetailGaugeTile(symbol: "arrow.down.circle.fill", title: "流量能效", level: e.level,
+                DetailGaugeTile(symbol: "arrow.down.circle.fill", title: L("流量能效"), level: e.level,
                                 caption: DetailFacts.perHourCaption(e.gbPerHour),
                                 position: DetailFacts.efficiencyPosition(e.gbPerHour), palette: palette,
-                                spoken: "流量能效\(e.level.rawValue)，\(DetailFacts.perHourText(e.gbPerHour).replacingOccurrences(of: "/", with: "每"))")
+                                spoken: L("流量能效\(e.level.title)，\(DetailFacts.perHourText(e.gbPerHour))"))
             }
         case .rating:
             if let r = stats.rating, let lv = DetailFacts.recommendation(r) {
                 let score = String(format: "%.1f", r)
-                DetailGaugeTile(symbol: "star.fill", title: "推荐等级", level: lv, caption: "\(score) 分",
+                DetailGaugeTile(symbol: "star.fill", title: L("推荐等级"), level: lv, caption: L("\(score) 分", "score"),
                                 position: DetailFacts.ratingPosition(r), palette: palette,
-                                spoken: "推荐等级\(lv.rawValue)，评分 \(score) 分")
+                                spoken: L("推荐等级\(lv.title)，评分 \(score) 分"))
             }
         }
     }
@@ -415,16 +415,22 @@ struct DetailReleaseTile: View {
         let parts: (value: String, sub: String?) = {
             if let d = release.date {
                 let c = cal.dateComponents([.year, .month, .day], from: d)
-                let year = c.year.map { "\($0) 年" }
-                // 大号的数里用细空格（U+2009）：照样隔开数字和汉字，不像普通空格那样把「7 月 29 日」拉散
-                return ("\(c.month ?? 0)\u{2009}月\u{2009}\(c.day ?? 0)\u{2009}日", [year, release.season].compactMap { $0 }.joined(separator: " · "))
+                let year = c.year.map { L("\($0) 年") }
+                // 大号的数里用细空格（U+2009）：照样隔开数字和汉字，不像普通空格那样把「7 月 29 日」拉散。英文是「Jul 29」
+                let day: String = L10n.isEnglish ? L10n.monthDay(c.month ?? 0, c.day ?? 0)
+                    : "\(c.month ?? 0)\u{2009}月\u{2009}\(c.day ?? 0)\u{2009}日"
+                return (day, [year, release.season].compactMap { $0 }.joined(separator: " · "))
             }
-            return (release.year.map { "\($0)\u{2009}年" } ?? "", release.season)
+            return (release.year.map { L10n.isEnglish ? String($0) : "\($0)\u{2009}年" } ?? "", release.season)
         }()
         let note = DetailFacts.releaseNote(release)
-        let when: String = [parts.sub ?? "", parts.value].filter { !$0.isEmpty }.joined(separator: " ")
-        let spoken: String = [release.verb, when, note ?? ""].filter { !$0.isEmpty }.joined(separator: "，")
-        DetailStatTileChrome(symbol: "calendar", title: release.verb, palette: palette) {
+        // 旁白。中文：年（和季）在前、日期在后；英文：日期在前，年和季跟在后面（「Jul 29, 2026, Season 1」）
+        let when: String = L10n.isEnglish
+            ? [parts.value, (parts.sub ?? "").replacingOccurrences(of: " · ", with: ", ")].filter { !$0.isEmpty }.joined(separator: ", ")
+            : [parts.sub ?? "", parts.value].filter { !$0.isEmpty }.joined(separator: " ")
+        let title = DetailFacts.releaseTitle(release.verb)
+        let spoken: String = [title, when, note ?? ""].filter { !$0.isEmpty }.joined(separator: L("，"))
+        DetailStatTileChrome(symbol: "calendar", title: title, palette: palette) {
             DetailStatText(value: parts.value, sub: parts.sub, note: note)
         }
         .accessibilityElement(children: .ignore)
@@ -438,18 +444,22 @@ struct DetailRuntimeTile: View {
     let palette: DetailPalette
 
     var body: some View {
-        let sub: String? = runtime.perEpisode ? "每集" : (runtime.minutes >= 60 ? Format.runtime(runtime.minutes) : nil)
+        let sub: String? = runtime.perEpisode ? L("每集") : (runtime.minutes >= 60 ? Format.runtime(runtime.minutes) : nil)
         TimelineView(.everyMinute) { context in
             let end = context.date.addingTimeInterval(TimeInterval(runtime.minutes * 60))
-            let time = end.formatted(date: .omitted, time: .shortened)
-            // 在逗号后面断行（以前自己折，「约」和时间被拆在两行：截图「约 / 凌晨 2:05 看完」）
-            let note = (runtime.perEpisode ? "现在开始看这一集，" : "现在开始看，") + "\n约 \(time) 看完。"
-            let length: String = runtime.perEpisode ? "每集 " + Format.runtime(runtime.minutes) : Format.runtime(runtime.minutes)
-            DetailStatTileChrome(symbol: "clock.fill", title: runtime.perEpisode ? "每集时长" : "时长", palette: palette) {
-                DetailStatText(value: "\(runtime.minutes)\u{2009}分钟", sub: sub, note: note)
+            // 时间按界面语言排（「凌晨 2:05」/「2:05 AM」）；12 / 24 小时制照系统的
+            let time = end.formatted(Date.FormatStyle(date: .omitted, time: .shortened).locale(L10n.locale))
+            // 在逗号后面断行（以前自己折，「约」和时间被拆在两行：截图「约 / 凌晨 2:05 看完」）。整句一个键：英文在哪儿断行写在英文那一句里
+            let note: String = runtime.perEpisode ? L("现在开始看这一集，\n约 \(time) 看完。") : L("现在开始看，\n约 \(time) 看完。")
+            let length: String = runtime.perEpisode ? L("每集 \(Format.runtime(runtime.minutes))") : Format.runtime(runtime.minutes)
+            // 大号的数里是细空格（同上映那一块）；英文是「145 min」
+            let value: String = L10n.isEnglish ? L("\(runtime.minutes) 分钟") : "\(runtime.minutes)\u{2009}分钟"
+            DetailStatTileChrome(symbol: "clock.fill", title: runtime.perEpisode ? L("每集时长") : L("时长"), palette: palette) {
+                DetailStatText(value: value, sub: sub, note: note)
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("时长，" + length + "，" + note.replacingOccurrences(of: "\n", with: ""))
+            // 旁白不念断行：中文直接接上，英文换成空格
+            .accessibilityLabel([L("时长"), length, note.replacingOccurrences(of: "\n", with: L10n.isEnglish ? " " : "")].joined(separator: L("，")))
         }
     }
 }
@@ -472,7 +482,7 @@ struct DetailGaugeTile: View {
                 // 圆心：「高 / 中 / 低」24 点半粗（以前 Title 28 点）、下面一行 Caption 2 的小字（以前 Caption、还带「约」「分」，
                 // 比刻度圈里面还宽，压到了刻度上：用户截图）
                 VStack(spacing: 2) {
-                    Text(level.rawValue)
+                    Text(level.title)
                         .font(.system(size: levelSize, weight: .semibold))
                         .foregroundStyle(.white)
                     Text(caption)
@@ -531,9 +541,9 @@ struct DetailGauge<Center: View>: View {
                 center()
                     .padding(.horizontal, r * 0.32)
                 HStack {
-                    Text("低")
+                    Text(L("低"))
                     Spacer(minLength: 0)
-                    Text("高")
+                    Text(L("高"))
                 }
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(palette.ink2.opacity(0.72))
@@ -590,7 +600,7 @@ struct DetailRelatedCard: View {
         }
     }
 
-    private func link<L: View>(_ item: DetailRelatedItem, @ViewBuilder label: () -> L) -> some View {
+    private func link<LinkLabel: View>(_ item: DetailRelatedItem, @ViewBuilder label: () -> LinkLabel) -> some View {
         NavigationLink(value: item.route) { label() }
             .buttonStyle(DetailRowPress())
             // iPad 指针：悬停时整行淡淡一层（和按下的效果同一种面）
@@ -637,7 +647,7 @@ struct DetailRelatedCard: View {
     /// 白色底 + 蓝字（用户要求全局同类型的按钮都是这样，2026-12-18 从白色磨砂玻璃改成白色底，见 DSViewPill）。
     /// 白底上的蓝取系统浅色模式的蓝（主题蓝是给黑底配的，在白底上偏浅）
     private var pill: some View {
-        Text("查看")
+        Text(L("查看"))
             .font(.subheadline.weight(.semibold))
             .foregroundStyle(Color.blue)
             .environment(\.colorScheme, .light)
@@ -763,10 +773,12 @@ struct DetailPinnedBar: View {
 
     /// 胶囊上的短字：「继续播放第 3 集」写「继续播放」、「重看第 8 集」写「重看」，别的长句写「播放」（整句旁白照念）
     private static func shortPlay(_ t: String) -> String {
-        if t.count <= 4 { return t }
-        if t.hasPrefix("继续播放") { return "继续播放" }
-        if t.hasPrefix("重看") { return "重看" }
-        return "播放"
+        // 英文的短标题长一些（Resume、Requested）：10 个字母以内的原样写
+        if t.count <= (L10n.isEnglish ? 10 : 4) { return t }
+        // 英文也是看开头：「Resume Episode 3」「Replay Episode 8」的头一个词就是这里的「继续播放」「重看」（WebDetail 的 nextUp）
+        if t.hasPrefix(L("继续播放")) { return L("继续播放") }
+        if t.hasPrefix(L("重看", "short")) { return L("重看", "short") }
+        return L("播放")
     }
 
     /// p 在 a…b 之间从 0 平滑升到 1（smoothstep），外面是 0 / 1
@@ -836,6 +848,15 @@ enum DetailFacts {
 
     enum Level: String {
         case high = "高", mid = "中", low = "低"
+
+        /// 界面上写的（刻度盘圆心、旁白）；原始值不动。英文的「中」写 Mid：Medium 在刻度圈里面放不下
+        var title: String {
+            switch self {
+            case .high: return L("高")
+            case .mid: return L("中", "level")
+            case .low: return L("低")
+            }
+        }
     }
 
     /// 「2026-07-29」→ 那一天（公历，当地正午：不会因为时区换到前一天）
@@ -846,31 +867,46 @@ enum DetailFacts {
         return Calendar(identifier: .gregorian).date(from: DateComponents(year: p[0], month: p[1], day: p[2], hour: 12))
     }
 
-    /// 上映那一块最底下的一句：「今天上映。」「还有 12 天上映。」「3 个月前上映。」「2 年前上映。」（剧集是「首播」）
+    /// Release.verb 是不是「首播」。给的可能是中文原文，也可能在调用的地方已经换成了界面语言（英文 Premiered）：都认；别的都当「上映」
+    static func isPremiere(_ verb: String) -> Bool {
+        verb == "首播" || verb == L("首播")
+    }
+
+    /// 上映那一块的标题：「上映」「首播」（英文是 Release Date / Premiere Date：还没上映的也说得通）
+    static func releaseTitle(_ verb: String) -> String {
+        isPremiere(verb) ? L("首播", "title") : L("上映", "title")
+    }
+
+    /// 上映那一块最底下的一句：「今天上映。」「还有 12 天上映。」「3 个月前上映。」「2 年前上映。」（剧集是「首播」）。
+    /// 一种说法一整句、上映和首播各一句：英文的语序和时态不一样（Releases in 12 days. / Premiered 3 months ago.），拿动词拼不出来
     static func releaseNote(_ r: DetailStats.Release, now: Date = Date()) -> String? {
         let cal = Calendar(identifier: .gregorian)
-        let verb = r.verb
+        let tv = isPremiere(r.verb)
         if let date = r.date {
             let days = cal.dateComponents([.day], from: cal.startOfDay(for: now), to: cal.startOfDay(for: date)).day ?? 0
             switch days {
-            case 0: return "今天\(verb)。"
-            case 1: return "明天\(verb)。"
-            case -1: return "昨天\(verb)。"
-            case 2..<45: return "还有 \(days) 天\(verb)。"
-            case 45...: return "大约 \(Int((Double(days) / 30.4).rounded())) 个月后\(verb)。"
-            case -44 ... -2: return "\(-days) 天前\(verb)。"
-            case -364 ... -45: return "\(Int((Double(-days) / 30.4).rounded())) 个月前\(verb)。"
-            default: return "\(-days / 365) 年前\(verb)。"
+            case 0: return tv ? L("今天首播。") : L("今天上映。")
+            case 1: return tv ? L("明天首播。") : L("明天上映。")
+            case -1: return tv ? L("昨天首播。") : L("昨天上映。")
+            case 2..<45: return tv ? L("还有 \(days) 天首播。") : L("还有 \(days) 天上映。")
+            case 45...:
+                let months = Int((Double(days) / 30.4).rounded())
+                return tv ? L("大约 \(months) 个月后首播。") : L("大约 \(months) 个月后上映。")
+            case -44 ... -2: return tv ? L("\(-days) 天前首播。") : L("\(-days) 天前上映。")
+            case -364 ... -45:
+                let months = Int((Double(-days) / 30.4).rounded())
+                return tv ? L("\(months) 个月前首播。") : L("\(months) 个月前上映。")
+            default: return tv ? L("\(-days / 365) 年前首播。") : L("\(-days / 365) 年前上映。")
             }
         }
         guard let y = r.year else { return nil }
         let thisYear = cal.component(.year, from: now)
         switch y - thisYear {
-        case 0: return "今年\(verb)。"
-        case 1: return "明年\(verb)。"
-        case -1: return "去年\(verb)。"
-        case let d where d > 1: return "\(d) 年后\(verb)。"
-        default: return "\(thisYear - y) 年前\(verb)。"
+        case 0: return tv ? L("今年首播。") : L("今年上映。")
+        case 1: return tv ? L("明年首播。") : L("明年上映。")
+        case -1: return tv ? L("去年首播。") : L("去年上映。")
+        case let d where d > 1: return tv ? L("\(d) 年后首播。") : L("\(d) 年后上映。")
+        default: return tv ? L("\(thisYear - y) 年前首播。") : L("\(thisYear - y) 年前上映。")
         }
     }
 
@@ -883,14 +919,14 @@ enum DetailFacts {
         return DetailStats.Efficiency(level: level, gbPerHour: perHour)
     }
 
-    /// 「约 11.3 GB/小时」（1 GB 以下写 MB）：旁白念的
+    /// 「约 11.3 GB每小时」（1 GB 以下写 MB）：旁白念的整句（「/」念成「每」；英文 about 11.3 GB per hour）
     static func perHourText(_ gb: Double) -> String {
-        "约 " + perHourCaption(gb)
+        gb < 1 ? L("约 \(Int((gb * 1000).rounded())) MB每小时") : L("约 \(String(format: "%.1f", gb)) GB每小时")
     }
 
     /// 刻度盘圆心下的那行小字：「11.3 GB/小时」（不带「约」，放得进刻度圈里面）
     static func perHourCaption(_ gb: Double) -> String {
-        gb < 1 ? "\(Int((gb * 1000).rounded())) MB/小时" : String(format: "%.1f GB/小时", gb)
+        gb < 1 ? L("\(Int((gb * 1000).rounded())) MB/小时") : L("\(String(format: "%.1f", gb)) GB/小时")
     }
 
     /// 能效刻度盘上的位置（0 低 … 1 高）：按每小时下载量的对数排，12 GB、4 GB 两条线正好在三分之一、三分之二处（36 GB 以上到头）
@@ -925,7 +961,7 @@ struct DetailStillCard: View {
     var body: some View {
         DSMediaCard(art: art, title: title, detail: detail, glyph: "photo.on.rectangle",
                     metrics: metrics, identifier: "still-card", action: action) {
-            Button("查看大图", systemImage: "arrow.up.left.and.arrow.down.right", action: action)
+            Button(L("查看大图"), systemImage: "arrow.up.left.and.arrow.down.right", action: action)
         }
     }
 }
@@ -946,14 +982,14 @@ struct DetailStillsViewer: View {
                     RemoteImage(url: url, maxPixel: 2400, contentMode: .fit, placeholder: .clear)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .tag(i)
-                        .accessibilityLabel("剧照，第 \(i + 1) 幕")
+                        .accessibilityLabel(L("剧照，第 \(i + 1) 幕"))
                         .accessibilityAddTraits(.isImage)
                 }
             }
             .tabViewStyle(.page(indexDisplayMode: stills.count > 1 ? .always : .never))
             .background(Color.black)
             .ignoresSafeArea()
-            .navigationTitle("第 \(index + 1) 幕")
+            .navigationTitle(L("第 \(index + 1) 幕"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.hidden, for: .navigationBar)
             .toolbar {

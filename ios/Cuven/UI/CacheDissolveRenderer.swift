@@ -500,7 +500,7 @@ final class CacheDissolveRenderer: NSObject, MTKViewDelegate {
             NSAttributedString(string: "Cuven", attributes: [
                 .font: UIFont.systemFont(ofSize: 76, weight: .bold), .foregroundColor: UIColor.white,
             ]).draw(at: CGPoint(x: left, y: label.midY - 30))
-            NSAttributedString(string: "影片资料 · 海报 · 剧照", attributes: [
+            NSAttributedString(string: L("影片资料 · 海报 · 剧照"), attributes: [
                 .font: UIFont.systemFont(ofSize: 24, weight: .semibold), .foregroundColor: UIColor(white: 0.72, alpha: 1),
             ]).draw(at: CGPoint(x: left + 2, y: label.midY + 60))
             // 下沿：一行小字

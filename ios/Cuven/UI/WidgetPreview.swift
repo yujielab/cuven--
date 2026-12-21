@@ -54,7 +54,7 @@ struct WidgetStudioView: View {
             .frame(width: geo.size.width, height: geo.size.height)
         }
         .background { WidgetStudioBackdrop().ignoresSafeArea() }
-        .navigationTitle("小组件")
+        .navigationTitle(L("小组件"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -63,13 +63,13 @@ struct WidgetStudioView: View {
                 } label: {
                     Image(systemName: "plus")
                 }
-                .accessibilityLabel("添加小组件")
+                .accessibilityLabel(L("添加小组件"))
             }
         }
-        .alert("添加到主屏幕", isPresented: $showHowTo) {
-            Button("好", role: .cancel) {}
+        .alert(L("添加到主屏幕"), isPresented: $showHowTo) {
+            Button(L("好"), role: .cancel) {}
         } message: {
-            Text("长按主屏幕的空白处，轻点左上角的「编辑」›「添加小组件」，搜索「Cuven」，选好尺寸后轻点「添加小组件」。")
+            Text(L("长按主屏幕的空白处，轻点左上角的「编辑」›「添加小组件」，搜索「Cuven」，选好尺寸后轻点「添加小组件」。"))
         }
         .hidesNavChrome()
         .onAppear { if !reduceMotion { tilt.start() } }
@@ -94,7 +94,7 @@ struct WidgetStudioView: View {
             .allowsHitTesting(false)
             .frame(width: s.size.width, height: s.size.height)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(s.name)号小组件预览")
+            .accessibilityLabel(L("\(s.name)号小组件预览"))
     }
 }
 
@@ -386,7 +386,7 @@ struct WidgetSizeSlider: View {
         }
         .frame(height: Self.height)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("小组件尺寸")
+        .accessibilityLabel(L("小组件尺寸"))
         .accessibilityValue(names.indices.contains(index) ? names[index] : "")
         // iPad 接了键盘：Tab 到这条滑块上，←、→ 换尺寸（和旁白上下轻扫一样一格一格走）
         .focusable()
@@ -435,10 +435,10 @@ struct WidgetPreviewSize: Identifiable {
     @MainActor static var all: [WidgetPreviewSize] {
         if UIDevice.current.userInterfaceIdiom == .pad {
             return [
-                WidgetPreviewSize(family: .systemSmall, name: "小", size: CGSize(width: 160, height: 160), radius: 22),
-                WidgetPreviewSize(family: .systemMedium, name: "中", size: CGSize(width: 344, height: 160), radius: 22),
-                WidgetPreviewSize(family: .systemLarge, name: "大", size: CGSize(width: 344, height: 344), radius: 22),
-                WidgetPreviewSize(family: .systemExtraLarge, name: "特大", size: CGSize(width: 712, height: 344), radius: 22)
+                WidgetPreviewSize(family: .systemSmall, name: L("小"), size: CGSize(width: 160, height: 160), radius: 22),
+                WidgetPreviewSize(family: .systemMedium, name: L("中"), size: CGSize(width: 344, height: 160), radius: 22),
+                WidgetPreviewSize(family: .systemLarge, name: L("大"), size: CGSize(width: 344, height: 344), radius: 22),
+                WidgetPreviewSize(family: .systemExtraLarge, name: L("特大"), size: CGSize(width: 712, height: 344), radius: 22)
             ]
         }
         let bounds = UIScreen.main.bounds.size
@@ -448,9 +448,9 @@ struct WidgetPreviewSize: Identifiable {
         let small = (w * 0.402).rounded()
         let wide = small * 2 + (w * 0.056).rounded()
         return [
-            WidgetPreviewSize(family: .systemSmall, name: "小", size: CGSize(width: small, height: small), radius: 22),
-            WidgetPreviewSize(family: .systemMedium, name: "中", size: CGSize(width: wide, height: small), radius: 22),
-            WidgetPreviewSize(family: .systemLarge, name: "大", size: CGSize(width: wide, height: (wide * 1.047).rounded()), radius: 22)
+            WidgetPreviewSize(family: .systemSmall, name: L("小"), size: CGSize(width: small, height: small), radius: 22),
+            WidgetPreviewSize(family: .systemMedium, name: L("中"), size: CGSize(width: wide, height: small), radius: 22),
+            WidgetPreviewSize(family: .systemLarge, name: L("大"), size: CGSize(width: wide, height: (wide * 1.047).rounded()), radius: 22)
         ]
     }
 }

@@ -39,9 +39,9 @@ enum Compat {
         var id: String { rawValue }
         var title: String {
             switch self {
-            case .off: "关闭"
-            case .standard: "标准"
-            case .enhanced: "增强"
+            case .off: L("关闭", "off")
+            case .standard: L("标准")
+            case .enhanced: L("增强")
             }
         }
         private var order: Int { self == .off ? 0 : (self == .standard ? 1 : 2) }

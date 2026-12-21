@@ -372,7 +372,7 @@ struct PlayerControlPanel: View {
                     Color.clear
                         .contentShape(Rectangle())
                         .onTapGesture { model.poke() }
-                        .accessibilityLabel("显示播放控制")
+                        .accessibilityLabel(L("显示播放控制"))
                         .accessibilityAddTraits(.isButton)
                         .accessibilityIdentifier("player-wake")
                 }

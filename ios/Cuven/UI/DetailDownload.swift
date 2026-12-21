@@ -18,11 +18,11 @@ struct DetailDownloadButton: View {
     var body: some View {
         // 下完的触感在「播放」那一行（PrecachePlayRow）给：这一部有缓存时那一行一直在，这里不再给一次
         content
-            .confirmationDialog("删除下载？", isPresented: $confirmDelete, titleVisibility: .visible) {
-                Button("删除下载", role: .destructive) { Precache.shared.delete(path: video.path) }
-                Button("取消", role: .cancel) {}
+            .confirmationDialog(L("删除下载？"), isPresented: $confirmDelete, titleVisibility: .visible) {
+                Button(L("删除下载"), role: .destructive) { Precache.shared.delete(path: video.path) }
+                Button(L("取消"), role: .cancel) {}
             } message: {
-                Text("这部影片会从这台 \(DetailDownloadStarter.deviceName) 上移除。之后可以再次下载。")
+                Text(L("这部影片会从这台 \(DetailDownloadStarter.deviceName) 上移除。之后可以再次下载。"))
             }
     }
 
@@ -33,30 +33,30 @@ struct DetailDownloadButton: View {
             switch it.phase {
             case .done:
                 Menu {
-                    Button("删除下载", systemImage: "trash", role: .destructive) { confirmDelete = true }
+                    Button(L("删除下载"), systemImage: "trash", role: .destructive) { confirmDelete = true }
                 } label: {
                     Image(systemName: "checkmark")
                 }
-                .accessibilityLabel("已下载")
+                .accessibilityLabel(L("已下载"))
                 .accessibilityIdentifier("detail-download")
             case .downloading, .queued, .preparing:
                 Menu {
-                    Button("暂停下载", systemImage: "pause") { Precache.shared.pause(path: video.path) }
-                    Button("取消下载", systemImage: "xmark", role: .destructive) { Precache.shared.delete(path: video.path) }
+                    Button(L("暂停下载"), systemImage: "pause") { Precache.shared.pause(path: video.path) }
+                    Button(L("取消下载"), systemImage: "xmark", role: .destructive) { Precache.shared.delete(path: video.path) }
                 } label: {
                     DownloadRing(progress: it.progress, running: true)
                 }
-                .accessibilityLabel("正在下载")
+                .accessibilityLabel(L("正在下载"))
                 .accessibilityValue("\(Int((it.progress * 100).rounded()))%")
                 .accessibilityIdentifier("detail-download")
             case .paused, .failed, .noSpace:
                 Menu {
-                    Button("继续下载", systemImage: "arrow.down") { Precache.shared.resume(path: video.path) }
-                    Button("取消下载", systemImage: "xmark", role: .destructive) { Precache.shared.delete(path: video.path) }
+                    Button(L("继续下载"), systemImage: "arrow.down") { Precache.shared.resume(path: video.path) }
+                    Button(L("取消下载"), systemImage: "xmark", role: .destructive) { Precache.shared.delete(path: video.path) }
                 } label: {
                     DownloadRing(progress: it.progress, running: false)
                 }
-                .accessibilityLabel(it.phase == .noSpace ? "储存空间不足，下载已暂停" : (it.phase == .failed ? "下载未完成" : "下载已暂停"))
+                .accessibilityLabel(it.phase == .noSpace ? L("储存空间不足，下载已暂停") : (it.phase == .failed ? L("下载未完成") : L("下载已暂停")))
                 .accessibilityValue("\(Int((it.progress * 100).rounded()))%")
                 .accessibilityIdentifier("detail-download")
             }
@@ -66,8 +66,8 @@ struct DetailDownloadButton: View {
             } label: {
                 Image(systemName: "arrow.down")
             }
-            .accessibilityLabel("下载")
-            .accessibilityHint("下载整部影片，没有网络时也能看")
+            .accessibilityLabel(L("下载"))
+            .accessibilityHint(L("下载整部影片，没有网络时也能看"))
             .accessibilityIdentifier("detail-download")
         }
     }
@@ -88,10 +88,10 @@ enum DetailDownloadStarter {
         case .noSpace(let needed):
             Haptics.error()
             let gb = max(1, Int((Double(needed) / 1_000_000_000).rounded(.up)))
-            return PrecacheAlert(title: "储存空间不足",
-                                 message: "下载这部影片至少需要 \(gb) GB 可用空间。可前往「设置」>「通用」>「\(deviceName) 储存空间」清理后再试。")
+            return PrecacheAlert(title: L("储存空间不足"),
+                                 message: L("下载这部影片至少需要 \(gb) GB 可用空间。可前往「设置」>「通用」>「\(deviceName) 储存空间」清理后再试。"))
         case .unavailable:
-            return PrecacheAlert(title: "无法下载", message: "演示模式下无法下载影片。")
+            return PrecacheAlert(title: L("无法下载"), message: L("演示模式下无法下载影片。"))
         }
     }
 }

@@ -71,7 +71,7 @@ struct LiveChannelRow: View {
                 Image(systemName: "waveform")
                     .symbolEffect(.variableColor.iterative, options: .repeating, isActive: !reduceMotion)
                     .foregroundStyle(Theme.accent)
-                    .accessibilityLabel("正在播放")
+                    .accessibilityLabel(L("正在播放"))
             }
         }
         .padding(.vertical, 6)
@@ -97,7 +97,7 @@ struct LiveFavoriteStar: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(fav ? "取消收藏 \(channel.name)" : "收藏 \(channel.name)")
+        .accessibilityLabel(fav ? L("取消收藏 \(channel.name)") : L("收藏 \(channel.name)"))
     }
 }
 
@@ -114,7 +114,7 @@ func liveToggleFavorite(_ channel: LiveChannel) {
     let was = store.isFavorite(channel.id)
     Haptics.selection()
     withAnimation(.snappy) { store.toggleFavorite(channel.id) }
-    liveAnnounce(was ? "已取消收藏 \(channel.name)" : "已收藏 \(channel.name)")
+    liveAnnounce(was ? L("已取消收藏 \(channel.name)") : L("已收藏 \(channel.name)"))
 }
 
 extension View {
@@ -134,11 +134,11 @@ private struct LiveFavoriteMenu: ViewModifier {
                 Button {
                     liveToggleFavorite(channel)
                 } label: {
-                    Label(store.isFavorite(channel.id) ? "取消收藏" : "收藏",
+                    Label(store.isFavorite(channel.id) ? L("取消收藏") : L("收藏"),
                           systemImage: store.isFavorite(channel.id) ? "star.slash" : "star")
                 }
             }
-            .accessibilityAction(named: store.isFavorite(channel.id) ? "取消收藏" : "收藏") {
+            .accessibilityAction(named: store.isFavorite(channel.id) ? L("取消收藏") : L("收藏")) {
                 liveToggleFavorite(channel)
             }
     }
@@ -195,7 +195,7 @@ struct HomeLiveRow: View {
             // 随机挑的 10 个（用户要求 2026-12-18；以前是收藏的、没收藏就是最近看的，常常只有两三个）：这次打开 App 挑一次，见 LiveStore.homeChannels
             let list = store.homeChannels()
             let listIDs = list.map(\.id)
-            DSSection(title: "直播", metrics: metrics, route: .live) {
+            DSSection(title: L("直播"), metrics: metrics, route: .live) {
                 DSShelf(metrics: metrics) {
                     if list.isEmpty {
                         NavigationLink(value: Route.live) {
@@ -229,10 +229,10 @@ struct LiveGuideCard: View {
                 .font(.system(size: 30, weight: .semibold))
                 .foregroundStyle(Theme.accent)
             VStack(alignment: .leading, spacing: 4) {
-                Text("浏览频道")
+                Text(L("浏览频道"))
                     .font(.headline)
                     .foregroundStyle(.white)
-                Text(count > 0 ? "\(count) 个频道，按国家或分类浏览" : "按国家或分类浏览")
+                Text(count > 0 ? L("\(count.formatted()) 个频道，按国家或分类浏览") : L("按国家或分类浏览"))
                     .font(.footnote)
                     .foregroundStyle(DSInk.tertiary)
             }
@@ -282,7 +282,7 @@ struct LiveListView: View {
                     if !cats.isEmpty {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 8) {
-                                pill("全部", selected: category == nil) { pick(nil) }
+                                pill(L("全部"), selected: category == nil) { pick(nil) }
                                 ForEach(cats, id: \.self) { g in pill(g, selected: category == g) { pick(g) } }
                             }
                             .padding(.horizontal, m.margin)
@@ -410,7 +410,7 @@ struct LiveWatchView: View {
             }
         }
         .background(Color.black)
-        .navigationTitle(store.channel(currentID)?.name ?? "直播")
+        .navigationTitle(store.channel(currentID)?.name ?? L("直播"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         .duoHidesTabBar()
@@ -418,9 +418,9 @@ struct LiveWatchView: View {
         // iPad 外接键盘：↑ ↓ 换台，C 开关字幕（空格播放 / 暂停由系统播放器自己处理）
         .background {
             ZStack {
-                ShortcutKey("上一个频道", .upArrow) { step(-1) }
-                ShortcutKey("下一个频道", .downArrow) { step(1) }
-                ShortcutKey("开关字幕", "c") { toggleCaptions() }
+                ShortcutKey(L("上一个频道"), .upArrow) { step(-1) }
+                ShortcutKey(L("下一个频道"), .downArrow) { step(1) }
+                ShortcutKey(L("开关字幕"), "c") { toggleCaptions() }
             }
         }
         // 旁白：放起来了报台名，放不了报原因（画面上的字旁白不会自己念）
@@ -428,10 +428,10 @@ struct LiveWatchView: View {
             switch s {
             case .failed(let msg):
                 Haptics.error()
-                liveAnnounce(msg)
+                liveAnnounce(L10n.t(msg))
             case .playing where old != .playing:
                 if let ch = playback.current {
-                    liveAnnounce("正在播放 \(ch.name)")
+                    liveAnnounce(L("正在播放 \(ch.name)"))
                 }
             default:
                 break
@@ -458,7 +458,7 @@ struct LiveWatchView: View {
             case .loading:
                 VStack(spacing: 10) {
                     ProgressView().tint(.white)
-                    Text(playback.streamNumber > 1 ? "正在重新连接…" : "正在连接…")
+                    Text(playback.streamNumber > 1 ? L("正在重新连接…") : L("正在连接…"))
                         .font(.footnote)
                         .foregroundStyle(DSInk.secondary)
                 }
@@ -468,16 +468,16 @@ struct LiveWatchView: View {
                     Image(systemName: "antenna.radiowaves.left.and.right.slash")
                         .font(.system(size: 34))
                         .foregroundStyle(DSInk.secondary)
-                    Text(msg)
+                    Text(L10n.t(msg))
                         .font(.subheadline)
                         .foregroundStyle(.white)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 24)
                     HStack(spacing: 12) {
-                        Button("重试") { playback.retry() }
+                        Button(L("重试")) { playback.retry() }
                             .buttonStyle(.bordered)
                         if context.count > 1 {
-                            Button("下一个频道") { step(1) }
+                            Button(L("下一个频道")) { step(1) }
                                 .buttonStyle(.bordered)
                         }
                     }
@@ -509,7 +509,7 @@ struct LiveWatchView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(store.isFavorite(ch.id) ? "取消收藏" : "收藏")
+                    .accessibilityLabel(store.isFavorite(ch.id) ? L("取消收藏") : L("收藏"))
                 }
                 HStack(spacing: 0) {
                     captionsMenu
@@ -520,14 +520,14 @@ struct LiveWatchView: View {
                     .buttonStyle(.plain)
                     .foregroundStyle(.white)
                     .disabled(context.count < 2)
-                    .accessibilityLabel("上一个频道")
+                    .accessibilityLabel(L("上一个频道"))
                     Button { step(1) } label: {
                         Image(systemName: "chevron.down").frame(width: 44, height: 44).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(.white)
                     .disabled(context.count < 2)
-                    .accessibilityLabel("下一个频道")
+                    .accessibilityLabel(L("下一个频道"))
                 }
             }
         }
@@ -545,9 +545,9 @@ struct LiveWatchView: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("频道")
-        .accessibilityValue([ch.name, statusText, ch.detail].filter { !$0.isEmpty }.joined(separator: "，"))
-        .accessibilityHint(context.count > 1 ? "向上轻扫换到下一个频道，向下轻扫换到上一个" : "")
+        .accessibilityLabel(L("频道"))
+        .accessibilityValue([ch.name, statusText, ch.detail].filter { !$0.isEmpty }.joined(separator: L("，")))
+        .accessibilityHint(context.count > 1 ? L("向上轻扫换到下一个频道，向下轻扫换到上一个") : "")
         .accessibilityAdjustableAction { direction in
             switch direction {
             case .increment: step(1)
@@ -560,9 +560,9 @@ struct LiveWatchView: View {
     private var statusText: String {
         switch playback.state {
         case .idle: ""
-        case .loading: playback.streamNumber > 1 ? "正在重新连接" : "正在连接"
-        case .playing: "正在播放"
-        case .failed: "无法播放"
+        case .loading: playback.streamNumber > 1 ? L("正在重新连接") : L("正在连接")
+        case .playing: L("正在播放")
+        case .failed: L("无法播放")
         }
     }
 
@@ -574,15 +574,15 @@ struct LiveWatchView: View {
         let none = playback.captionsLoaded && playback.captions.isEmpty
         return Menu {
             if playback.captions.isEmpty {
-                Button(playback.captionsLoaded ? "这个频道没有字幕" : "正在读取字幕…") {}
+                Button(playback.captionsLoaded ? L("这个频道没有字幕") : L("正在读取字幕…")) {}
                     .disabled(true)
             } else {
-                Picker("字幕", selection: Binding(get: { playback.captionID }, set: { id in
+                Picker(L("字幕"), selection: Binding(get: { playback.captionID }, set: { id in
                     Haptics.selection()
                     playback.selectCaption(id)
                 })) {
-                    Text("关闭").tag(String?.none)
-                    ForEach(playback.captions) { c in Text(c.name).tag(String?.some(c.id)) }
+                    Text(L("关闭", "off")).tag(String?.none)
+                    ForEach(playback.captions) { c in Text(playback.displayName(c)).tag(String?.some(c.id)) }
                 }
             }
         } label: {
@@ -601,7 +601,7 @@ struct LiveWatchView: View {
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
-        .accessibilityLabel("字幕")
+        .accessibilityLabel(L("字幕"))
         .accessibilityValue(captionValue)
     }
 
@@ -610,25 +610,25 @@ struct LiveWatchView: View {
     }
 
     private var captionTitle: String {
-        if let c = currentCaption { return c.name }
-        if !playback.captionsLoaded { return "字幕" }
-        return playback.captions.isEmpty ? "无字幕" : "字幕：关"
+        if let c = currentCaption { return playback.displayName(c) }
+        if !playback.captionsLoaded { return L("字幕") }
+        return playback.captions.isEmpty ? L("无字幕") : L("字幕：关")
     }
 
     private var captionValue: String {
-        if let c = currentCaption { return c.name }
-        if !playback.captionsLoaded { return "正在读取" }
-        return playback.captions.isEmpty ? "这个频道没有字幕" : "关闭"
+        if let c = currentCaption { return playback.displayName(c) }
+        if !playback.captionsLoaded { return L("正在读取") }
+        return playback.captions.isEmpty ? L("这个频道没有字幕") : L("关闭", "off")
     }
 
     private func toggleCaptions() {
         guard !playback.captions.isEmpty else {
-            liveAnnounce(playback.captionsLoaded ? "这个频道没有字幕" : "正在读取字幕")
+            liveAnnounce(playback.captionsLoaded ? L("这个频道没有字幕") : L("正在读取字幕"))
             return
         }
         Haptics.selection()
         playback.toggleCaptions()
-        liveAnnounce(playback.captionID != nil ? "字幕已打开" : "字幕已关闭")
+        liveAnnounce(playback.captionID != nil ? L("字幕已打开") : L("字幕已关闭"))
     }
 
     private func step(_ d: Int) {
@@ -669,9 +669,9 @@ struct LiveWatchView: View {
 private extension LiveFilter {
     var emptyTitle: String {
         switch self {
-        case .favorites: "没有收藏的频道"
-        case .recents: "没有最近看过的频道"
-        default: "没有频道"
+        case .favorites: L("没有收藏的频道")
+        case .recents: L("没有最近看过的频道")
+        default: L("没有频道")
         }
     }
 
@@ -685,9 +685,9 @@ private extension LiveFilter {
 
     var emptyHint: String {
         switch self {
-        case .favorites: "轻点频道旁边的星形即可收藏。"
-        case .recents: "看过的频道会显示在这里。"
-        default: "这里暂时没有可看的频道。"
+        case .favorites: L("轻点频道旁边的星形即可收藏。")
+        case .recents: L("看过的频道会显示在这里。")
+        default: L("这里暂时没有可看的频道。")
         }
     }
 }

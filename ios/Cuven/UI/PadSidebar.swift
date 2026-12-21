@@ -169,7 +169,7 @@ struct PadSidebarHeader: View {
         } label: {
             HStack(spacing: 12) {
                 AvatarView(size: 32)
-                Text(name.isEmpty ? "我的" : name)
+                Text(name.isEmpty ? L("我的") : name)
                     .font(.headline)
                     .foregroundStyle(.white)
                     .lineLimit(1)
@@ -180,6 +180,6 @@ struct PadSidebarHeader: View {
         }
         .buttonStyle(.plain)
         .environment(account)
-        .accessibilityLabel(name.isEmpty ? "我的" : "我的，\(name)")
+        .accessibilityLabel(name.isEmpty ? L("我的") : L("我的，\(name)"))
     }
 }

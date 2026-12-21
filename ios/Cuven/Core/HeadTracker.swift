@@ -73,9 +73,9 @@ final class HeadTracker {
 
         var title: String {
             switch self {
-            case .trueDepth: "原深感面部追踪"
-            case .faceTracking: "面部追踪"
-            case .vision: "摄像头关键点"
+            case .trueDepth: L("原深感面部追踪")
+            case .faceTracking: L("面部追踪")
+            case .vision: L("摄像头关键点")
             }
         }
     }

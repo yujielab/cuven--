@@ -122,14 +122,22 @@ final class WatchParty {
         case signedOut, sessionExpired, network, ended, expired, full, notFound, server(String)
         var errorDescription: String? {
             switch self {
-            case .signedOut: return "请先登录。"
-            case .sessionExpired: return "登录已过期。请重新登录。"
-            case .network: return "无法连接一起看。请检查网络连接后重试。"
-            case .ended: return "这次一起看已结束。"
-            case .expired: return "这个邀请已失效。请让对方重新邀请你。"
-            case .full: return "房间已满（最多 8 人）。"
-            case .notFound: return "这个邀请已失效。请让对方重新邀请你。"
-            case .server: return "暂时无法使用一起看。请稍后再试。"
+            case .signedOut: return L("请先登录。")
+            case .sessionExpired: return L("登录已过期。请重新登录。")
+            case .network: return L("无法连接一起看。请检查网络连接后重试。")
+            case .ended: return L("这次一起看已结束。")
+            case .expired: return L("这个邀请已失效。请让对方重新邀请你。")
+            case .full: return L("房间已满（最多 8 人）。")
+            case .notFound: return L("这个邀请已失效。请让对方重新邀请你。")
+            case .server: return L("暂时无法使用一起看。请稍后再试。")
+            }
+        }
+        /// @ 输入框里那一小行（130 点宽、最多两行）用的：英文的整句放不下，连不上、服务出错这两句换成短的（中文不变）
+        var inlineDescription: String? {
+            switch self {
+            case .network: return L("无法连接一起看。请检查网络连接后重试。", "inline")
+            case .server: return L("暂时无法使用一起看。请稍后再试。", "inline")
+            default: return errorDescription
             }
         }
     }
@@ -184,7 +192,7 @@ final class WatchParty {
     /// 画面上那一条：「等待 某某…」；等的是自己就说「正在缓冲，大家在等你…」
     var waitingText: String? {
         guard let name = waitingName else { return nil }
-        return state.byID != nil && state.byID == meID ? "正在缓冲，大家在等你…" : "等待 \(name)…"
+        return state.byID != nil && state.byID == meID ? L("正在缓冲，大家在等你…") : L("等待 \(name)…")
     }
     /// 开播 / 换集：大家在准备
     var preparing: Bool { !state.playing && (state.cause == "start" || state.cause == "media") }
@@ -296,7 +304,7 @@ final class WatchParty {
     /// 详情页按住「播放」、在 @ 输入框里发出邀请（用户要求 2026-12-18）：还没有这部片的房间就先悄悄建一个（不弹等候室），
     /// 再按用户名或电子邮件邀请；邀请成了打开等候室（看着谁进来、一起开始）。不成返回说给人听的一句（输入框里抖一下、显示它）
     func hostAndInvite(_ req: PlayRequest, poster: URL?, model: AppModel, to: String) async -> String? {
-        if DemoData.enabled { return "演示模式下无法使用一起看。" }
+        if DemoData.enabled { return L("演示模式下无法使用一起看。") }
         // 遥测：发起一起看
         Telemetry.shared.event("watchparty", "host")
         if !(inRoom && phase != .watching && media?.path == req.path && code != nil) {
@@ -306,7 +314,7 @@ final class WatchParty {
             ownRequest = req
             phase = .joining
             lastError = nil
-            media = Media(path: req.path, title: req.title, poster: poster?.absoluteString ?? req.artwork, subtitle: req.subtitle,
+            media = Media(path: req.path, title: wireTitle(req), poster: poster?.absoluteString ?? req.artwork, subtitle: req.subtitle,
                           kind: req.seriesPath == nil ? "movie" : "episode", seriesPath: req.seriesPath, episode: req.episode)
             if let e = await createRoom() { return e }
         }
@@ -317,40 +325,41 @@ final class WatchParty {
 
     /// 建房（不弹等候室）：成了返回 nil
     private func createRoom() async -> String? {
-        guard let m = media else { return WatchError.network.errorDescription }
+        guard let m = media else { return WatchError.network.inlineDescription }
         do {
             let data = try await call("POST", "v1/rooms", body: ["media": Self.json(m)])
-            guard phase == .joining, code == nil, media?.path == m.path else { return "已取消。" }
+            guard phase == .joining, code == nil, media?.path == m.path else { return L("已取消。") }
             guard let o = try JSONSerialization.jsonObject(with: data) as? [String: Any], let c = o["code"] as? String else { throw WatchError.network }
             code = c
             connect()
             return nil
         } catch {
             if phase == .joining, code == nil { teardown() }
-            return (error as? WatchError)?.errorDescription ?? WatchError.network.errorDescription
+            return ((error as? WatchError) ?? .network).inlineDescription
         }
     }
 
     /// @ 邀请一个人（用户名或电子邮件，前面的 @ 可带可不带）：账户服务认人、发邀请邮件，对方 App 开着就马上弹出。
     /// 成了返回 nil（这个人进「等待加入」），不成返回说给人听的一句（找不到这个人、不能邀请自己……）
     func invite(_ to: String) async -> String? {
-        guard let code else { return "还没有房间。" }
+        guard let code else { return L("还没有房间。") }
         let q = to.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.replacingOccurrences(of: "@", with: "").isEmpty else { return "请输入对方的用户名或电子邮件。" }
+        guard !q.replacingOccurrences(of: "@", with: "").isEmpty else { return L("请输入对方的用户名或电子邮件。") }
         let (status, data) = await callRaw("POST", "v1/rooms/\(code)/invite", body: ["to": q.hasPrefix("@") ? q : "@" + q])
         let o = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
         switch status {
         case 200..<300:
             if let u = o?["user"] as? [String: Any], let inv = Self.invitee(from: u) {
                 addInvited(inv)
-                if phase == .watching { toast("已邀请 \(inv.name)") }
+                if phase == .watching { toast(L("已邀请 \(inv.name)")) }
             }
             return nil
-        case 0: return WatchError.network.errorDescription
+        case 0: return WatchError.network.inlineDescription
         case 401: return WatchError.signedOut.errorDescription
-        // 服务端出错（5xx）时的原话可能带内部说法：不给用户看（2026-12-19 发行前文案整理）；4xx 的原话照说（找不到这个人、不能邀请自己、房间已满…）
-        case 500...: return "无法发送邀请。请稍后再试。"
-        default: return (o?["message"] as? String) ?? "无法发送邀请。请稍后再试。"
+        // 服务端出错（5xx）时的原话可能带内部说法：不给用户看（2026-12-19 发行前文案整理）；4xx 的原话照说（找不到这个人、不能邀请自己、房间已满…）。
+        // 原话是中文的：界面是英文时，英文表里有的那几句换成英文（L10n.t），没有的照原话
+        case 500...: return L("无法发送邀请。请稍后再试。")
+        default: return L10n.t(o?["message"] as? String) ?? L("无法发送邀请。请稍后再试。")
         }
     }
 
@@ -443,7 +452,7 @@ final class WatchParty {
             let data = try await call("GET", "v1/rooms/\(code)")
             guard let o = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let room = o["room"] as? [String: Any], let m = Self.media(from: room["media"] as? [String: Any]) else { return .failure(.network) }
-            let host = (room["host"] as? [String: Any])?["name"] as? String ?? "朋友"
+            let host = Self.personName((room["host"] as? [String: Any])?["name"]) ?? L("朋友")
             let names = (o["members"] as? [[String: Any]] ?? []).compactMap { $0["name"] as? String }
             return .success(RoomInfo(code: code, media: m, hostName: host, members: names, started: room["started"] as? Bool ?? false))
         } catch let e as WatchError {
@@ -501,7 +510,7 @@ final class WatchParty {
     private func enterPlayer() {
         guard let m = media, phase == .lobby else { return }
         phase = .watching
-        var req = Self.request(for: m)
+        var req = request(for: m)
         if let own = ownRequest, own.path == m.path { req = own }
         // 连续剧、这边没有后面几集（被邀请来的）：排上后面几集——谁的播放器放完都能接下一集
         // （以前只有发起人那台有，他不在就都停在片尾）。和收 sheet 同时做，不多等
@@ -768,7 +777,7 @@ final class WatchParty {
         let wasWatching = phase == .watching
         teardown()
         if wasWatching {
-            showNotice(e == .network ? "已断开与一起看的连接。你可以继续观看。" : e == .ended ? "这次一起看已结束。你可以继续观看。" : (e.errorDescription ?? "已离开一起看。"))
+            showNotice(e == .network ? L("已断开与一起看的连接。你可以继续观看。") : e == .ended ? L("这次一起看已结束。你可以继续观看。") : (e.errorDescription ?? L("已离开一起看。")))
         } else {
             lastError = e.errorDescription
         }
@@ -837,12 +846,12 @@ final class WatchParty {
             if phase == .lobby, !holdJoin, preparing || started || state.playing { enterPlayer() }
             if phase == .watching {
                 if again {
-                    toast("已重新连接")
+                    toast(L("已重新连接"))
                     // 断线前说过「在缓冲」、后来那句「好了」丢在旧连接里：再说一次，房间不用白等
                     if !localBuffering { sendJSON(["t": "buffer", "on": false]) }
                 }
                 // 断线期间房间换了集：跟上房间这一集（以前停在旧的那集上，操作还会把大家拉到旧那集的位置）
-                if let m = media, attachedPath != m.path, let model { PlayerCoordinator.shared.follow(Self.request(for: m), model: model) }
+                if let m = media, attachedPath != m.path, let model { PlayerCoordinator.shared.follow(request(for: m), model: model) }
                 align()
                 reportLoadedIfReady()
             }
@@ -879,11 +888,11 @@ final class WatchParty {
             state = Self.state(from: o["state"] as? [String: Any])
             if attachedPath != m.path {
                 if (by?["id"] as? String) != meID {
-                    let who = (by?["name"] as? String) ?? "有人"
-                    let what = m.subtitle.map { "「" + $0 + "」" } ?? "《" + m.title + "》"
-                    toast(who + " 换到了" + what, member: by?["id"] as? String)
+                    let who = (by?["name"] as? String) ?? L("有人")
+                    let text = m.subtitle.map { L("\(who) 换到了「\(L10n.t($0))」") } ?? L("\(who) 换到了《\(displayTitle(m))》")
+                    toast(text, member: by?["id"] as? String)
                 }
-                if phase == .watching, let model { PlayerCoordinator.shared.follow(Self.request(for: m), model: model) }
+                if phase == .watching, let model { PlayerCoordinator.shared.follow(request(for: m), model: model) }
             }
             if phase == .lobby { enterPlayer() }
             syncLoadingNotice()
@@ -891,7 +900,7 @@ final class WatchParty {
             reportLoadedIfReady()
         case "member":
             guard let ev = o["ev"] as? String, let d = o["member"] as? [String: Any], let id = d["id"] as? String else { return }
-            let name = d["name"] as? String ?? "朋友"
+            let name = Self.personName(d["name"]) ?? L("朋友")
             switch ev {
             case "join", "back":
                 var m = Self.member(from: d)
@@ -903,17 +912,17 @@ final class WatchParty {
                 }
                 invited.removeAll { $0.id == m.uid }
                 if ev == "join" {
-                    toast("\(name) 加入了", member: id)
+                    toast(L("\(name) 加入了"), member: id)
                     Haptics.light()
                 } else {
-                    toast("\(name) 回来了", member: id)
+                    toast(L("\(name) 回来了"), member: id)
                 }
             case "leave":
                 members.removeAll { $0.id == id }
-                toast("\(name) 离开了", member: id)
+                toast(L("\(name) 离开了"), member: id)
             case "away":
                 if let i = members.firstIndex(where: { $0.id == id }) { members[i].away = true }
-                toast("\(name) 已断开连接，正在等待重新连接", member: id)
+                toast(L("\(name) 已断开连接，正在等待重新连接"), member: id)
             case "buffer", "ready":
                 if let i = members.firstIndex(where: { $0.id == id }) { members[i].buffering = ev == "buffer" }
             default:
@@ -925,13 +934,13 @@ final class WatchParty {
             addInvited(inv)
             let by = o["by"] as? [String: Any]
             if let byID = by?["id"] as? String, byID != meUID, let byName = by?["name"] as? String {
-                toast("\(byName) 邀请了 \(inv.name)")
+                toast(L("\(byName) 邀请了 \(inv.name)"))
             }
         case "declined":
             guard let d = o["member"] as? [String: Any], let uid = d["uid"] as? String else { return }
-            let name = (d["name"] as? String) ?? invited.first { $0.id == uid }?.name ?? "对方"
+            let name = (d["name"] as? String) ?? invited.first { $0.id == uid }?.name ?? L("对方", "party")
             invited.removeAll { $0.id == uid }
-            toast("\(name) 这次来不了")
+            toast(L("\(name) 这次来不了"))
         case "chat":
             guard let m = Self.message(from: o["msg"] as? [String: Any]) else { return }
             if !messages.contains(where: { $0.id == m.id }) { messages.append(m) }
@@ -939,13 +948,13 @@ final class WatchParty {
             if m.fromID != meID {
                 if !panelOpen {
                     unread += 1
-                    toast("\(m.fromName)：\(m.text)", member: m.fromID, chat: true)
+                    toast(L("\(m.fromName)：\(m.text)"), member: m.fromID, chat: true)
                     if Self.nowMS() - lastChatHaptic > 3000 {
                         lastChatHaptic = Self.nowMS()
                         Haptics.selection()
                     }
                 }
-                UIAccessibility.post(notification: .announcement, argument: "\(m.fromName)说：\(m.text)")
+                UIAccessibility.post(notification: .announcement, argument: L("\(m.fromName)说：\(m.text)"))
             }
         case "pong":
             guard let c = (o["c"] as? NSNumber)?.doubleValue, let s = (o["s"] as? NSNumber)?.doubleValue else { return }
@@ -963,10 +972,14 @@ final class WatchParty {
             let by = (o["by"] as? [String: Any])?["name"] as? String
             let wasWatching = phase == .watching
             teardown()
-            let text = by.map { "\($0) 结束了一起看。" } ?? "这次一起看已结束。"
-            if wasWatching { showNotice(text + "你可以继续观看。") } else { lastError = text }
+            if wasWatching {
+                showNotice(by.map { L("\($0) 结束了一起看。你可以继续观看。") } ?? L("这次一起看已结束。你可以继续观看。"))
+            } else {
+                lastError = by.map { L("\($0) 结束了一起看。") } ?? L("这次一起看已结束。")
+            }
         case "error":
-            if let m = o["message"] as? String { toast(m) }
+            // 服务器的原话是中文的（发得太快、只有发起人能结束）：界面是英文时换成英文表里的那句
+            if let m = o["message"] as? String { toast(L10n.t(m)) }
         default:
             break
         }
@@ -975,19 +988,19 @@ final class WatchParty {
     /// 别人的操作说一声（画面上方的小条；旁白也念）
     private func announce(_ s: PlayState, old: PlayState) {
         let mine = s.byID != nil && s.byID == meID
-        let who = s.byName ?? "有人"
+        let who = s.byName ?? L("有人")
         var text: String?
         switch s.cause {
-        case "play": text = mine ? nil : "\(who) 继续播放"
-        case "pause": text = mine ? nil : "\(who) 暂停了"
-        case "seek": text = mine ? nil : "\(who) 跳到了 \(Self.clock(s.pos))"
-        case "resume": text = old.cause == "wait" ? "继续播放" : nil
+        case "play": text = mine ? nil : L("\(who) 继续播放")
+        case "pause": text = mine ? nil : L("\(who) 暂停了")
+        case "seek": text = mine ? nil : L("\(who) 跳到了 \(Self.clock(s.pos))")
+        case "resume": text = old.cause == "wait" ? L("继续播放", "status") : nil
         case "timeout" where meID.map { s.lateIDs.contains($0) } ?? false:
-            text = old.cause == "wait" ? "你的网络较慢，大家先继续播放了，正在追上…" : "你还没准备好，大家先开始了，正在追上…"
+            text = old.cause == "wait" ? L("你的网络较慢，大家先继续播放了，正在追上…") : L("你还没准备好，大家先开始了，正在追上…")
         case "timeout":
             let names = s.late.isEmpty ? (old.byName.map { [$0] } ?? []) : s.late
-            let list = names.isEmpty ? "有人" : names.joined(separator: "、")
-            text = old.cause == "wait" ? "\(list) 的网络较慢，已先继续播放" : "\(list) 尚未准备好，已先开始播放"
+            let list = names.isEmpty ? L("有人") : names.joined(separator: L("、"))
+            text = old.cause == "wait" ? L("\(list) 的网络较慢，已先继续播放") : L("\(list) 尚未准备好，已先开始播放")
         default: text = nil      // wait：画面上有「等待 某某…」；start / media：加载画面上写着「等大家准备好…」
         }
         if let text { toast(text, member: s.byID) }
@@ -1058,16 +1071,16 @@ final class WatchParty {
         if let m = media, request.path != m.path {
             if let s = request.seriesPath, s == m.seriesPath {
                 // 自己换了一集：告诉大家一起换（大家准备好再一起放）
-                let nm = Media(path: request.path, title: request.title, poster: m.poster, subtitle: request.subtitle,
+                let nm = Media(path: request.path, title: wireTitle(request), poster: m.poster, subtitle: request.subtitle,
                                kind: "episode", seriesPath: s, episode: request.episode)
                 media = nm
                 pendingID = nil
                 state = PlayState(playing: false, pos: 0, at: serverNow(), byID: meID, cause: "media", seq: state.seq)
                 sendJSON(["t": "media", "media": Self.json(nm)])
-            } else if request.title != m.title {
+            } else if wireTitle(request) != m.title {
                 // 在一起看的播放器里开始看别的片子（半折面板的「继续观看」）：离开这次一起看（别人接着看原来那部）
                 leave()
-                showNotice("你开始观看其他影片，已离开一起看。")
+                showNotice(L("你开始观看其他影片，已离开一起看。"))
                 return
             }
             // 同一部片换了版本（片名一样、路径不同）：照旧跟着房间
@@ -1075,7 +1088,7 @@ final class WatchParty {
         detachPlayer()
         player = p
         // 换了版本也算在放房间里的这一部
-        attachedPath = media.map { m in request.path == m.path || request.title == m.title ? m.path : request.path } ?? request.path
+        attachedPath = media.map { m in request.path == m.path || wireTitle(request) == m.title ? m.path : request.path } ?? request.path
         // 新的片源：对上房间以后才把人的操作当真（之前播放器自己在跳到起点、缓冲）
         armedAt = nil
         holdUntil = 0
@@ -1189,7 +1202,7 @@ final class WatchParty {
         let want = phase == .watching && preparing
         guard want != loadingNotice else { return }
         loadingNotice = want
-        PlayerLoadingOverlay.shared.setNotice(want ? "正在等待所有人准备好…" : nil)
+        PlayerLoadingOverlay.shared.setNotice(want ? L("正在等待所有人准备好…") : nil)
     }
 
     /// 片源准备好了：大家在准备就报 loaded；房间只是停着（中途加入时有人暂停了）就收起加载画面，停在大家的位置
@@ -1638,7 +1651,7 @@ final class WatchParty {
 
     private static func member(from d: [String: Any]) -> Member {
         let id = d["id"] as? String ?? UUID().uuidString
-        var m = Member(id: id, uid: d["uid"] as? String ?? id, name: d["name"] as? String ?? "朋友", device: d["device"] as? String)
+        var m = Member(id: id, uid: d["uid"] as? String ?? id, name: Self.personName(d["name"]) ?? L("朋友"), device: d["device"] as? String)
         if let a = d["avatar"] as? String, let data = Data(base64Encoded: a) { m.avatar = UIImage(data: data) }
         m.buffering = d["buffering"] as? Bool ?? false
         m.away = d["away"] as? Bool ?? false
@@ -1648,14 +1661,14 @@ final class WatchParty {
     private static func invitee(from d: [String: Any]) -> Invitee? {
         guard let id = (d["uid"] as? String) ?? (d["id"] as? String) else { return nil }
         let at = (d["at"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue / 1000) }
-        return Invitee(id: id, name: d["name"] as? String ?? "朋友", username: d["username"] as? String, at: at)
+        return Invitee(id: id, name: Self.personName(d["name"]) ?? L("朋友"), username: d["username"] as? String, at: at)
     }
 
     private static func message(from d: [String: Any]?) -> Message? {
         guard let d, let id = d["id"] as? String, let text = d["text"] as? String,
               let from = d["from"] as? [String: Any], let fid = from["id"] as? String else { return nil }
         let at = (d["at"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue / 1000) } ?? Date()
-        return Message(id: id, fromID: fid, fromName: from["name"] as? String ?? "朋友", text: text, at: at)
+        return Message(id: id, fromID: fid, fromName: Self.personName(from["name"]) ?? L("朋友"), text: text, at: at)
     }
 
     private static func state(from d: [String: Any]?) -> PlayState {
@@ -1672,9 +1685,32 @@ final class WatchParty {
                          id: d["id"] as? String)
     }
 
-    static func request(for m: Media) -> PlayRequest {
-        PlayRequest(path: m.path, name: (m.path as NSString).lastPathComponent, title: m.title, subtitle: m.subtitle,
+    /// 照房间里这一部开播：片名换成自己这边界面语言的（房间里传的是中文名），副标题照旧是数据
+    func request(for m: Media) -> PlayRequest {
+        PlayRequest(path: m.path, name: (m.path as NSString).lastPathComponent, title: displayTitle(m), subtitle: m.subtitle,
                     artwork: m.poster, seriesPath: m.seriesPath, episode: m.episode)
+    }
+
+    /// 服务器给没有名字的账户填的是「朋友」（watch/worker.js）：当成没有名字，外面按界面语言写「朋友」/ Friend
+    nonisolated static func personName(_ raw: Any?) -> String? {
+        guard let s = raw as? String, !s.isEmpty, s != "朋友" else { return nil }
+        return s
+    }
+
+    /// 发给房间的片名：中文名，和界面语言无关（老版本、别人那边认的都是它）。认「是不是同一部」也拿它比
+    private func wireTitle(_ req: PlayRequest) -> String {
+        model?.storedTitle(path: req.path, seriesPath: req.seriesPath, fallback: req.title) ?? req.title
+    }
+
+    /// 房间里这一部给人看的片名：按自己这边的界面语言；自己片库里找不到就用房间里传的那个
+    func displayTitle(_ m: Media) -> String {
+        displayTitle(m.title, path: m.path, seriesPath: m.seriesPath)
+    }
+
+    /// 同上，给加入页用（收件箱里的邀请不带路径：照传来的显示）
+    func displayTitle(_ title: String, path: String?, seriesPath: String?) -> String {
+        guard let path, let model else { return title }
+        return model.displayTitle(path: path, seriesPath: seriesPath, fallback: title)
     }
 
     /// 自己的小头像（96 点见方的 JPEG，给房间里的人看）

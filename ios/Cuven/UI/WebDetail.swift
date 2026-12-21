@@ -87,7 +87,7 @@ struct MovieDetailView: View {
             title: model.title(video),
             art: art,
             metaLine: metaLine(meta),
-            playTitle: resume ? "继续播放" : "播放",
+            playTitle: resume ? L("继续播放") : L("播放"),
             playID: "detail-play",
             onPlay: { play(meta) },
             onRestart: restartAction(meta, resume: resume),
@@ -116,7 +116,7 @@ struct MovieDetailView: View {
         .background { DetailResumeWatch(path: video.path, hasResume: $hasResume) }
         .alert(precacheAlert?.title ?? "", isPresented: Binding(get: { precacheAlert != nil }, set: { if !$0 { precacheAlert = nil } }),
                presenting: precacheAlert) { _ in
-            Button("好", role: .cancel) {}
+            Button(L("好"), role: .cancel) {}
         } message: { a in
             Text(a.message)
         }
@@ -180,10 +180,10 @@ struct MovieDetailView: View {
         case .noSpace(let needed):
             Haptics.error()
             let gb = max(1, Int((Double(needed) / 1_000_000_000).rounded(.up)))
-            precacheAlert = PrecacheAlert(title: "储存空间不足",
-                                          message: "预先缓存这部影片至少需要 \(gb) GB 可用空间。可前往「设置」>「通用」>「\(DetailDownloadStarter.deviceName) 储存空间」清理后再试。")
+            precacheAlert = PrecacheAlert(title: L("储存空间不足"),
+                                          message: L("预先缓存这部影片至少需要 \(gb) GB 可用空间。可前往「设置」>「通用」>「\(DetailDownloadStarter.deviceName) 储存空间」清理后再试。"))
         case .unavailable:
-            precacheAlert = PrecacheAlert(title: "无法预先缓存", message: "演示模式下无法缓存影片。")
+            precacheAlert = PrecacheAlert(title: L("无法预先缓存"), message: L("演示模式下无法缓存影片。"))
         }
     }
 
@@ -238,7 +238,8 @@ struct MovieDetailView: View {
 
     /// 「更多××电影 ›」：同类型的几部（同的类型越多越靠前，再按评分）；标题点进这一类的全部
     private func related(_ m: Meta?) -> DetailRelated? {
-        guard let g = m?.genres?.first else { return nil }
+        // raw：服务器给的类型名（点进这一类的全部按它找）；g：给人看的（跟界面语言走）
+        guard let raw = m?.genreNames?.first, let g = m?.genres?.first else { return nil }
         let items = model.related(to: video, limit: 3).map { v -> DetailRelatedItem in
             let mm = model.meta(v)
             return DetailRelatedItem(id: v.path, title: model.title(v),
@@ -246,7 +247,7 @@ struct MovieDetailView: View {
                                      art: TMDBImage.url(mm?.poster ?? mm?.posterClean, "w342"), route: .movie(v))
         }
         guard !items.isEmpty else { return nil }
-        return DetailRelated(title: "更多\(g)电影", route: .shelf(.genre(g)), items: items)
+        return DetailRelated(title: L("更多\(g)电影"), route: .shelf(.genre(raw)), items: items)
     }
 
     /// 预告片卡的画面（Apple 给了这段预告片自己的画面就不用这个），见 DetailMediaArt.trailerArt
@@ -341,7 +342,7 @@ struct SeriesDetailView: View {
         let fallbackArt = atv?.background ?? meta?.backdrop
 
         DetailScaffold(
-            title: meta?.title ?? current.name,
+            title: current.displayTitle(meta),
             art: art,
             metaLine: metaLine(meta),
             playTitle: playLabel(next),
@@ -350,7 +351,7 @@ struct SeriesDetailView: View {
             onPlay: { if let next, let i = files.firstIndex(of: next.file) { play(index: i) } },
             onRestart: restartAction(next),
             watchInvite: next == nil ? nil : { (to: String) async -> String? in
-                guard let next, let i = files.firstIndex(of: next.file) else { return "无法播放这一集。" }
+                guard let next, let i = files.firstIndex(of: next.file) else { return L("无法播放这一集。") }
                 return await watchInvite(index: i, to: to)
             },
             genres: meta?.genres ?? [],
@@ -405,7 +406,7 @@ struct SeriesDetailView: View {
     private func episodes(_ m: DSMetrics, fallbackArt: String?) -> some View {
         VStack(alignment: .leading, spacing: m.titleGap) {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Text("剧集")
+                Text(L("剧集", "episodes"))
                     .font(.dsSectionTitle)
                     .foregroundStyle(.white)
                     .accessibilityAddTraits(.isHeader)
@@ -419,7 +420,7 @@ struct SeriesDetailView: View {
                     // C66：先放占位卡，不留白屏；卡和真卡一样大，换上来时排不跳（C23）
                     DSShelf(metrics: m) {
                         ForEach(0..<3, id: \.self) { i in
-                            DSMediaCard(art: nil, title: "第 \(i + 1) 集", detail: "45 分钟", metrics: m, action: {}) { EmptyView() }
+                            DSMediaCard(art: nil, title: L("第 \(i + 1) 集"), detail: L("45 分钟"), metrics: m, action: {}) { EmptyView() }
                         }
                     }
                     .redacted(reason: .placeholder)
@@ -428,13 +429,13 @@ struct SeriesDetailView: View {
                 } else {
                     // F87：说清楚怎么了，不怪人。字和页上别的第二行同一级灰（DSInk.secondary；系统的 .secondary 在染色的底上偏暗）
                     VStack(alignment: .leading, spacing: 10) {
-                        Text(failed ?? "这一季还没有可播放的剧集。")
+                        Text(failed ?? L("这一季还没有可播放的剧集。"))
                             .font(.subheadline)
                             .foregroundStyle(DSInk.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                         // 载入出错时给下一步：再试一次（没有剧集就不放）
                         if failed != nil {
-                            Button("重试") { Task { await load() } }
+                            Button(L("重试")) { Task { await load() } }
                                 .font(.subheadline.weight(.semibold))
                                 .buttonStyle(.glass)
                                 .accessibilityIdentifier("episodes-retry")
@@ -461,7 +462,7 @@ struct SeriesDetailView: View {
     /// 季：分区标题右边一个系统菜单（C45：用来挑一个值的控件是菜单；C31：当前那一季打勾）
     private var seasonMenu: some View {
         Menu {
-            Picker("季", selection: Binding(get: { current.path }, set: { p in
+            Picker(L("季"), selection: Binding(get: { current.path }, set: { p in
                 guard let s = seasons.first(where: { $0.path == p }), s.path != current.path else { return }
                 Haptics.selection()
                 withAnimation(.snappy) { picked = s }
@@ -483,14 +484,14 @@ struct SeriesDetailView: View {
         .hoverEffect(.highlight)
         .padding(.vertical, -12)
         // 旁白：「选择季，第 1 季」（以前念「第 1 季」再加上下箭头符号的名字）
-        .accessibilityLabel("选择季")
+        .accessibilityLabel(L("选择季"))
         .accessibilityValue(Self.seasonName(current))
         .accessibilityIdentifier("season-menu")
     }
 
     /// 「第 1 集」（没有集号就用从文件名里读出来的名字：不给用户看原始文件名里的发布组、编码这些标记，2026-12-19 发行前文案整理）
     static func badge(_ f: EpisodeFile) -> String {
-        f.ep.map { "第 \($0) 集" } ?? FileName.title(f.name)
+        f.ep.map { L("第 \($0) 集") } ?? FileName.title(f.name)
     }
 
     /// 集名（空的算没有）
@@ -506,14 +507,14 @@ struct SeriesDetailView: View {
     }
 
     private static func seasonName(_ s: Series) -> String {
-        s.seasonLabel ?? s.season.map { "第 \($0) 季" } ?? s.name
+        s.seasonText ?? s.season.map { L("第 \($0) 季") } ?? s.name
     }
 
     // MARK: 文字
 
     /// 头部那一行：「剧情 · 2026 · 第 1 季 · ★ 8.0」
     private func metaLine(_ m: Meta?) -> String {
-        DetailText.line([m?.genres?.first, year(m), current.seasonLabel, DetailText.rating(m?.rating)])
+        DetailText.line([m?.genres?.first, year(m), current.seasonText, DetailText.rating(m?.rating)])
     }
 
     private func year(_ m: Meta?) -> String? {
@@ -527,11 +528,11 @@ struct SeriesDetailView: View {
         let pick: (EpisodeFile, String)
         if let last = playback.lastEpisode(of: seriesPath), let i = files.firstIndex(where: { $0.path == last.path }) {
             let f = files[i]
-            if last.fraction < 0.9 { pick = (f, "继续播放第 \(f.ep ?? i + 1) 集") }
-            else if i + 1 < files.count { let n = files[i + 1]; pick = (n, "播放第 \(n.ep ?? i + 2) 集") }
-            else { pick = (f, "重看第 \(f.ep ?? i + 1) 集") }
+            if last.fraction < 0.9 { pick = (f, L("继续播放第 \(f.ep ?? i + 1) 集")) }
+            else if i + 1 < files.count { let n = files[i + 1]; pick = (n, L("播放第 \(n.ep ?? i + 2) 集")) }
+            else { pick = (f, L("重看第 \(f.ep ?? i + 1) 集")) }
         } else {
-            pick = (first, "播放第 \(first.ep ?? 1) 集")
+            pick = (first, L("播放第 \(first.ep ?? 1) 集"))
         }
         return SeriesNextUp(path: pick.0.path, label: pick.1, resumable: playback.resumePosition(pick.0.path) != nil)
     }
@@ -551,7 +552,7 @@ struct SeriesDetailView: View {
 
     private func playLabel(_ next: (file: EpisodeFile, label: String, resumable: Bool)?) -> String {
         if let next { return next.label }
-        return loading ? "播放第 1 集" : "没有可播放的剧集"
+        return loading ? L("播放第 1 集") : L("没有可播放的剧集")
     }
 
     /// 「从头播放」：要放的那一集有进度时才有，清掉它的进度再放
@@ -571,7 +572,7 @@ struct SeriesDetailView: View {
         var s = DetailStats()
         let day = DetailFacts.day(m?.releaseDate)
         let y = year(m).flatMap { Int($0) }
-        if day != nil || y != nil { s.release = DetailStats.Release(date: day, year: y, verb: "首播", season: current.seasonLabel) }
+        if day != nil || y != nil { s.release = DetailStats.Release(date: day, year: y, verb: "首播", season: current.seasonText) }
         if let r = m?.runtime, r > 0 { s.runtime = DetailStats.Runtime(minutes: r, perEpisode: true) }
         let sizes = files.compactMap(\.size).filter { $0 > 0 }
         let avg: Int64? = sizes.isEmpty ? nil : sizes.reduce(0, +) / Int64(sizes.count)
@@ -582,22 +583,23 @@ struct SeriesDetailView: View {
 
     /// 「更多××剧集 ›」：同类型的几部剧（同一部剧的别的季不算，一部只出一次）
     private func related(_ m: Meta?) -> DetailRelated? {
-        guard let g = m?.genres?.first else { return nil }
+        // raw：服务器给的类型名（找同类、点进这一类的全部都按它）；g：给人看的（跟界面语言走）
+        guard let raw = m?.genreNames?.first, let g = m?.genres?.first else { return nil }
         let mine = current.tmdbId ?? m?.id
         var seen = Set<String>()
         var items: [DetailRelatedItem] = []
-        for s in model.series(inGenre: g) {
+        for s in model.series(inGenre: raw) {
             let sm = model.seriesMetas[s.path]
             let key = (s.tmdbId ?? sm?.id).map { "t\($0)" } ?? "n" + s.name
             if let mine, (s.tmdbId ?? sm?.id) == mine { continue }
             if s.name == current.name || !seen.insert(key).inserted { continue }
-            items.append(DetailRelatedItem(id: s.path, title: sm?.title ?? s.name,
+            items.append(DetailRelatedItem(id: s.path, title: s.displayTitle(sm),
                                            subtitle: DetailText.line([s.year, sm?.genres?.first, DetailText.rating(sm?.rating)]),
                                            art: TMDBImage.url(sm?.poster ?? sm?.posterClean, "w342"), route: .series(s)))
             if items.count == 3 { break }
         }
         guard !items.isEmpty else { return nil }
-        return DetailRelated(title: "更多\(g)剧集", route: .shelf(.genre(g)), items: items)
+        return DetailRelated(title: L("更多\(g)剧集"), route: .shelf(.genre(raw)), items: items)
     }
 
     /// 预告片卡的画面（Apple 给了这段预告片自己的画面就不用这个），见 DetailMediaArt.trailerArt
@@ -625,7 +627,7 @@ struct SeriesDetailView: View {
             let list = try await APIClient.shared.episodes(seriesPath: current.path)
             files = list.sorted { ($0.ep ?? Int.max, $0.name) < ($1.ep ?? Int.max, $1.name) }
         } catch {
-            failed = "无法载入剧集。" + FriendlyError.message(error)
+            failed = L("无法载入剧集。\(FriendlyError.message(error))")
         }
         loading = false
         if let id = current.tmdbId ?? model.seriesMetas[current.path]?.id, let s = current.season {
@@ -640,8 +642,9 @@ struct SeriesDetailView: View {
     private func request(_ f: EpisodeFile) -> PlayRequest {
         let meta = model.seriesMetas[current.path]
         let name = f.ep.flatMap { info[$0]?.name }
+        // 副标题是数据（存进观看记录、发给一起看的人）：照旧写中文，显示的地方过 L10n.t
         let sub = [f.ep.map { "第 \($0) 集" }, name].compactMap { $0 }.joined(separator: " · ")
-        return PlayRequest(path: f.path, name: f.name, title: meta?.title ?? current.name, subtitle: sub,
+        return PlayRequest(path: f.path, name: f.name, title: current.displayTitle(meta), subtitle: sub,
                            artwork: f.ep.flatMap { info[$0]?.still } ?? meta?.backdrop,
                            seriesPath: current.path, episode: f.ep)
     }
@@ -655,7 +658,7 @@ struct SeriesDetailView: View {
 
     /// 长按「播放」变成的 @ 输入框发出邀请：一起看这一集（后面几集带着，「下一集」大家一起换）
     private func watchInvite(index: Int, to: String) async -> String? {
-        guard files.indices.contains(index) else { return "无法播放这一集。" }
+        guard files.indices.contains(index) else { return L("无法播放这一集。") }
         var req = request(files[index])
         req.queue = files[(index + 1)...].map { request($0) }
         let meta = model.seriesMetas[current.path]
@@ -710,9 +713,9 @@ private struct SeriesEpisodeCard: View {
         let runtime = Format.runtime(ep?.runtime)
         let detail: String
         if done {
-            detail = DetailText.line([runtime, "已看"])
+            detail = DetailText.line([runtime, L("已看")])
         } else if partial, let e = entry {
-            detail = "剩余 " + Format.runtime(max(1, Int((e.remaining / 60).rounded())))
+            detail = L("剩余 \(Format.runtime(max(1, Int((e.remaining / 60).rounded()))))")
         } else {
             detail = runtime
         }
@@ -739,9 +742,9 @@ private struct SeriesEpisodeCard: View {
 
     /// 一集的菜单（「•••」和长按共用）：播放 / 继续播放 / 重看，有进度时「从头播放」（C45）
     @ViewBuilder private func menu(done: Bool, partial: Bool) -> some View {
-        Button(done ? "重看这一集" : (partial ? "继续播放" : "播放这一集"), systemImage: "play.fill", action: play)
+        Button(done ? L("重看这一集") : (partial ? L("继续播放") : L("播放这一集")), systemImage: "play.fill", action: play)
         if partial {
-            Button("从头播放", systemImage: "arrow.counterclockwise") {
+            Button(L("从头播放"), systemImage: "arrow.counterclockwise") {
                 model.playback.finish(file.path)
                 play()
             }
@@ -878,11 +881,11 @@ struct DetailScaffold<Episodes: View>: View {
                                              DetailFacts.recommendation(stats.rating) != nil].filter { $0 }.count
                             let statsRow = tileCount > 2 && m.width - 2 * m.margin - gap - 720 >= 420
                             HStack(alignment: .top, spacing: gap) {
-                                column(m, "简介") {
+                                column(m, L("简介")) {
                                     DetailDescriptionCard(title: title, genres: genres, overview: overview ?? "",
                                                           director: director, palette: palette)
                                 }
-                                column(m, "影片详细信息") {
+                                column(m, L("影片详细信息")) {
                                     DetailStatsGrid(stats: stats, palette: palette, wide: statsRow, spacing: m.gutter)
                                 }
                                 // 两块一行：两块加一道卡距（和格子里的间距同一个数，总宽和一行四块时的方块对得上）
@@ -890,7 +893,7 @@ struct DetailScaffold<Episodes: View>: View {
                             }
                             .padding(.horizontal, m.margin)
                         } else if hasOverview {
-                            group(m, "简介") {
+                            group(m, L("简介")) {
                                 DetailDescriptionCard(title: title, genres: genres, overview: overview ?? "",
                                                       director: director, palette: palette)
                             }
@@ -899,7 +902,7 @@ struct DetailScaffold<Episodes: View>: View {
                         if !trailers.isEmpty || stills.count >= 2 { mediaSection(m) }
                         if !cast.isEmpty { castSection(m) }
                         if !stats.isEmpty && !(Self.twoColumns(m) && hasOverview) {
-                            group(m, "影片详细信息") {
+                            group(m, L("影片详细信息")) {
                                 DetailStatsGrid(stats: stats, palette: palette, wide: m.wide, spacing: m.gutter)
                             }
                         }
@@ -1225,7 +1228,7 @@ struct DetailScaffold<Episodes: View>: View {
             .padding(.top, 4)
             // 第一次见到「一起看」的入口：一行小字说怎么用（出现 3 次、或者用过一次就不再出现）
             if watchInvite != nil, customAction == nil, !playDisabled, watchTipCount < 3 {
-                Label("按住「播放」可邀请好友一起看", systemImage: "person.2.fill")
+                Label(L("按住「播放」可邀请好友一起看"), systemImage: "person.2.fill")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .onAppear { watchTipCount += 1 }
@@ -1325,7 +1328,7 @@ struct DetailScaffold<Episodes: View>: View {
     private var moreMenu: some View {
         Menu {
             if let onRestart {
-                Button("从头播放", systemImage: "arrow.counterclockwise", action: onRestart)
+                Button(L("从头播放"), systemImage: "arrow.counterclockwise", action: onRestart)
                     .accessibilityIdentifier("detail-restart")
             }
         } label: {
@@ -1339,7 +1342,7 @@ struct DetailScaffold<Episodes: View>: View {
         }
         .contentShape(.hoverEffect, Circle())
         .hoverEffect(.highlight)
-        .accessibilityLabel("更多")
+        .accessibilityLabel(L("更多"))
         .accessibilityIdentifier("detail-more")
     }
 
@@ -1376,7 +1379,7 @@ struct DetailScaffold<Episodes: View>: View {
     private func mediaSection(_ m: DSMetrics) -> some View {
         let shown = stills.count >= 2 ? stillShown : []
         // 不叫 title：会把这一页的片名（self.title，全屏预告片的标题要用它）挡住
-        let sectionTitle = !trailers.isEmpty && !shown.isEmpty ? "预告片与剧照" : (trailers.isEmpty ? "剧照" : "预告片")
+        let sectionTitle = !trailers.isEmpty && !shown.isEmpty ? L("预告片与剧照") : (trailers.isEmpty ? L("剧照") : L("预告片"))
         let groupGap = (m.gutter * 1.5).rounded()
         let items = trailers.indices.map { DetailMediaItem.trailer($0) } + shown.indices.map { DetailMediaItem.still($0) }
         return DSSection(title: sectionTitle, metrics: m) {
@@ -1389,7 +1392,7 @@ struct DetailScaffold<Episodes: View>: View {
                                           metrics: m, onPlay: { TrailerPlayerView.present(movieTitle: title, trailers: trailers, start: i) })
                             .padding(.trailing, i == trailers.count - 1 && !shown.isEmpty ? groupGap : 0)
                     case .still(let i):
-                        DetailStillCard(art: TMDBImage.url(shown[i], "w1280"), title: "第 \(i + 1) 幕", detail: "剧照",
+                        DetailStillCard(art: TMDBImage.url(shown[i], "w1280"), title: L("第 \(i + 1) 幕"), detail: L("剧照", "one"),
                                         metrics: m) { stillPick = DetailStillPick(index: i) }
                             .matchedTransitionSource(id: i, in: stillsNS)
                     }
@@ -1403,7 +1406,7 @@ struct DetailScaffold<Episodes: View>: View {
     private func castSection(_ m: DSMetrics) -> some View {
         let d = (m.posterWidth * 0.86).rounded()
         return VStack(alignment: .leading, spacing: m.titleGap) {
-            DetailLinkHeader(title: "演员", metrics: m, id: "cast-link") {
+            DetailLinkHeader(title: L("演员"), metrics: m, id: "cast-link") {
                 // 和点开简介一样，弹层出来时一下轻触感
                 Haptics.light()
                 castSheet = CastSheetRequest(start: nil)
@@ -1419,7 +1422,7 @@ struct DetailScaffold<Episodes: View>: View {
                     // 长按 / 右键（HIG：常用的下一步放进菜单）：在片库中搜这一位，和演员页的放大镜同一件事
                     .contextMenu {
                         if !c.name.isEmpty {
-                            Button("在片库中搜索", systemImage: "magnifyingglass") { model.searchRequest = c.name }
+                            Button(L("在片库中搜索"), systemImage: "magnifyingglass") { model.searchRequest = c.name }
                         }
                     }
                     .accessibilityIdentifier("cast-card")
@@ -1743,10 +1746,10 @@ struct DetailTrailerCard: View {
 
     var body: some View {
         let title = trailer.title.flatMap { $0.isEmpty ? nil : $0 }
-        DSMediaCard(art: TMDBImage.url(art, "w780"), title: title ?? "预告片",
-                    detail: TrailerLength.label(trailer.duration ?? seconds) ?? (title == nil ? nil : "预告片"),
+        DSMediaCard(art: TMDBImage.url(art, "w780"), title: title ?? L("预告片", "one"),
+                    detail: TrailerLength.label(trailer.duration ?? seconds) ?? (title == nil ? nil : L("预告片", "one")),
                     metrics: metrics, identifier: "trailer-card", action: onPlay) {
-            Button("播放", systemImage: "play.fill", action: onPlay)
+            Button(L("播放"), systemImage: "play.fill", action: onPlay)
         }
         .task(id: trailer.hls) {
             guard trailer.duration == nil, seconds == nil else { return }
@@ -1774,7 +1777,7 @@ struct DetailLinkHeader: View {
         .padding(.vertical, -10)
         .padding(.horizontal, metrics.margin)
         .accessibilityAddTraits(.isHeader)
-        .accessibilityHint("查看全部")
+        .accessibilityHint(L("查看全部", "hint"))
         .accessibilityIdentifier(id)
     }
 }
@@ -1792,7 +1795,7 @@ struct DetailMonogram: View {
             // 圆有近百点宽：取大一号的照片，按 点 × 屏幕倍率 要像素（F62）
             CastPhoto(member: member, size: diameter, large: true)
             VStack(spacing: 2) {
-                Text(member.name.isEmpty ? "未知演员" : member.name)
+                Text(member.name.isEmpty ? L("未知演员") : member.name)
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(.white)
                 // 角色和页上别的第二行同一级灰（DSInk.secondary 72%；以前是系统 .secondary，约 60%，染色的底上偏暗）
@@ -1806,7 +1809,7 @@ struct DetailMonogram: View {
         }
         .frame(width: diameter)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel([member.name.isEmpty ? "未知演员" : member.name, role.isEmpty ? nil : "饰 " + role].compactMap { $0 }.joined(separator: "，"))
+        .accessibilityLabel([member.name.isEmpty ? L("未知演员") : member.name, role.isEmpty ? nil : L("饰 \(role)")].compactMap { $0 }.joined(separator: L("，")))
     }
 }
 
@@ -1861,7 +1864,7 @@ enum DetailText {
 
     /// 给旁白念的（设计轮 2）：「 · 」换成停顿，「★ 7.5」念成「评分 7.5」（不念「黑星」「间隔号」）
     static func spoken(_ s: String) -> String {
-        s.replacingOccurrences(of: "★ ", with: "评分 ").replacingOccurrences(of: " · ", with: "，")
+        s.replacingOccurrences(of: "★ ", with: L("评分 ")).replacingOccurrences(of: " · ", with: L("，"))
     }
 
     /// 「★ 7.5」：没有评分就是 nil
@@ -1886,7 +1889,7 @@ private struct WatchTogetherAction: ViewModifier {
     @ViewBuilder
     func body(content: Content) -> some View {
         if let action {
-            content.accessibilityAction(named: "与好友一起看", action)
+            content.accessibilityAction(named: L("与好友一起看"), action)
         } else {
             content
         }

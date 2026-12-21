@@ -37,7 +37,7 @@ struct FolderCard: View {
         .frame(width: width)
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("文件夹 " + folder.name)
+        .accessibilityLabel(L("文件夹 \(folder.name)"))
     }
 }
 
@@ -64,11 +64,11 @@ struct FolderView: View {
                     } else if let failed, subfolders.isEmpty, videos.isEmpty {
                         // F87：不怪人，说怎么办（再试一次）
                         ContentUnavailableView {
-                            Label("无法打开此文件夹", systemImage: "exclamationmark.triangle")
+                            Label(L("无法打开此文件夹"), systemImage: "exclamationmark.triangle")
                         } description: {
                             Text(failed)
                         } actions: {
-                            Button("重试") { Task { await load() } }
+                            Button(L("重试")) { Task { await load() } }
                                 .buttonStyle(.bordered)
                         }
                         .padding(.top, 40)
@@ -113,7 +113,7 @@ struct FolderView: View {
             if shown.isEmpty {
                 row
             } else {
-                DSSection(title: "文件夹", metrics: metrics) { row }
+                DSSection(title: L("文件夹"), metrics: metrics) { row }
             }
         }
         if !shown.isEmpty {
@@ -123,7 +123,7 @@ struct FolderView: View {
             } else {
                 // 网格不是横排（没有横排上下那 4 点）：用 blockTitleGap，看上去和「文件夹」标题到那一排一样远（同搜索页）
                 VStack(alignment: .leading, spacing: metrics.blockTitleGap) {
-                    DSShelfTitle(title: "影片", metrics: metrics)
+                    DSShelfTitle(title: L("影片", "list"), metrics: metrics)
                     LibraryGrid(videos: shown, metrics: metrics, slot: "folder-grid", identifier: "folder-movie")
                 }
             }
@@ -131,11 +131,11 @@ struct FolderView: View {
         if subfolders.isEmpty && shown.isEmpty && !loading {
             // F88：空的时候说下一步，再给一颗钮直接去做（设计轮 2（并行·library）：刚放进去的片子，重新载入就能看到）
             ContentUnavailableView {
-                Label("没有影片", systemImage: "folder")
+                Label(L("没有影片"), systemImage: "folder")
             } description: {
-                Text("此文件夹中还没有可播放的影片。")
+                Text(L("此文件夹中还没有可播放的影片。"))
             } actions: {
-                Button("重新载入") { Task { await load() } }
+                Button(L("重新载入")) { Task { await load() } }
                     .buttonStyle(.bordered)
             }
             .padding(.top, 40)
@@ -189,6 +189,6 @@ private struct FolderSkeletonGrid: View {
         }
         .padding(.horizontal, metrics.margin)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("正在载入")
+        .accessibilityLabel(L("正在载入"))
     }
 }

@@ -17,8 +17,8 @@ struct YearView: View {
             let metrics = DSMetrics(width: geo.size.width, leadingInset: insets.leading, trailingInset: insets.trailing, height: geo.size.height)
             ScrollView {
                 if entries.isEmpty {
-                    ContentUnavailableView("没有影片", systemImage: "film",
-                                           description: Text(verbatim: "片库中 \(year) 年上映的电影和剧集会显示在这里。"))
+                    ContentUnavailableView(L("没有影片"), systemImage: "film",
+                                           description: Text(verbatim: L("片库中 \(year) 年上映的电影和剧集会显示在这里。")))
                         .padding(.top, 60)
                 } else {
                     EntryGrid(entries: entries, metrics: metrics, slot: "year-\(year)", movieID: "year-movie", seriesID: "year-series")
@@ -34,7 +34,7 @@ struct YearView: View {
             .ignoresSafeArea(edges: .horizontal)
         }
         .background(Theme.bg)
-        .navigationTitle(Text(verbatim: "\(year) 年"))
+        .navigationTitle(Text(verbatim: L("\(year) 年")))
         .navigationBarTitleDisplayMode(.large)
     }
 }

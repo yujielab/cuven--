@@ -16,7 +16,7 @@ import Accessibility
 struct NetworkSpeedCard: View {
     var body: some View {
         // 网络速度 + 自动调整，下面是获取软件更新（Cuven Pass Pro 全自动，不在这里出现了）
-        AccountGroup(title: "网络") {
+        AccountGroup(title: L("网络")) {
             NetworkSpeedRow()
             AccountDivider()
             // 预先缓存（用户要求 2026-12-16「在设置中加一个 预先缓存开关 允许用户关闭自动下载」）
@@ -34,15 +34,15 @@ struct AutoDownloadRow: View {
     @AppStorage(AutoDownload.key) private var on = true
 
     var body: some View {
-        AccountRow(icon: "arrow.down.circle", title: "预先缓存",
-                   subtitle: on ? "提前把影片和预告片缓存到本机，网络不好时也能流畅播放" : "不会提前缓存影片和预告片") {
-            Toggle("预先缓存", isOn: Binding(get: { on }, set: { v in
+        AccountRow(icon: "arrow.down.circle", title: L("预先缓存"),
+                   subtitle: on ? L("提前把影片和预告片缓存到本机，网络不好时也能流畅播放") : L("不会提前缓存影片和预告片")) {
+            Toggle(L("预先缓存"), isOn: Binding(get: { on }, set: { v in
                 on = v
                 Precache.shared.setAuto(v)
             }))
             .labelsHidden()
             .tint(.green)
-            .accessibilityHint("提前把影片和预告片缓存到本机，网络不好时也能流畅播放")
+            .accessibilityHint(L("提前把影片和预告片缓存到本机，网络不好时也能流畅播放"))
             .accessibilityIdentifier("account-precache")
         }
     }
@@ -60,12 +60,12 @@ struct NetworkSpeedRow: View {
     @ScaledMetric(relativeTo: .title3) private var iconColumn: CGFloat = AccountMetrics.iconColumn
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    static let hint = "调高更流畅，调低更省流量。"
+    static var hint: String { L("调高更流畅，调低更省流量。") }
 
     /// 现在生效的：开着自动调整而且测过 → 自动选的；不然是手动设的
     private var stored: Int { auto && autoValue >= 0 ? min(100, autoValue) : min(100, max(0, speed)) }
     private var shown: Int { dragValue ?? stored }
-    private var valueText: String { auto ? "\(stored)%，自动调整" : "\(stored)%" }
+    private var valueText: String { auto ? L("\(stored)%，自动调整") : "\(stored)%" }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -78,7 +78,7 @@ struct NetworkSpeedRow: View {
                 dragValue != nil && old / 5 != new / 5
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("网络速度")
+            .accessibilityLabel(L("网络速度"))
             .accessibilityValue(valueText)
             .accessibilityHint(Self.hint)
             .accessibilityAdjustableAction { direction in
@@ -114,7 +114,7 @@ struct NetworkSpeedRow: View {
                 .frame(width: iconColumn)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
-                    Text("网络速度")
+                    Text(L("网络速度"))
                         .font(.body.weight(.semibold))
                         .foregroundStyle(.white)
                     Spacer(minLength: 0)
@@ -173,7 +173,7 @@ private struct NetworkAutoRow: View {
             : AnyLayout(HStackLayout(alignment: .center, spacing: 12))
         layout {
             VStack(alignment: .leading, spacing: 2) {
-                Text("自动调整")
+                Text(L("自动调整"))
                     .font(.body.weight(.semibold))
                     .foregroundStyle(.white)
                 Text(status(engine, measuring: measuring))
@@ -194,10 +194,10 @@ private struct NetworkAutoRow: View {
     }
 
     private func status(_ engine: NetworkAuto, measuring: Bool) -> String {
-        if measuring { return "正在检测网络…" }
-        guard auto else { return "根据网络状况自动调整" }
-        if engine.phase == .offline { return "未接入互联网" }
-        return engine.last?.summary ?? "即将检测"
+        if measuring { return L("正在检测网络…") }
+        guard auto else { return L("根据网络状况自动调整") }
+        if engine.phase == .offline { return L("未接入互联网") }
+        return engine.last?.summary ?? L("即将检测")
     }
 
     private func pill(measuring: Bool) -> some View {
@@ -208,7 +208,7 @@ private struct NetworkAutoRow: View {
             ZStack {
                 HStack(spacing: 5) {
                     if auto { Image(systemName: "checkmark").font(.footnote.weight(.bold)) }
-                    Text(auto ? "已开启" : "开启")
+                    Text(auto ? L("已开启") : L("开启"))
                 }
                 .opacity(measuring ? 0 : 1)
                 if measuring { ProgressView().controlSize(.small).tint(auto ? .black : .white) }
@@ -224,10 +224,10 @@ private struct NetworkAutoRow: View {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("自动调整网络速度")
-        .accessibilityValue(auto ? "已开启" : "已关闭")
+        .accessibilityLabel(L("自动调整网络速度"))
+        .accessibilityValue(auto ? L("已开启") : L("已关闭"))
         .accessibilityAddTraits(auto ? .isSelected : [])
-        .accessibilityHint(auto ? "关闭后保持当前设置" : "根据网络状况自动调整")
+        .accessibilityHint(auto ? L("关闭后保持当前设置") : L("根据网络状况自动调整"))
         .accessibilityIdentifier("account-network-auto")
     }
 }
@@ -379,7 +379,7 @@ struct UsageInsightsCard: View {
     @State private var dissolving = false
 
     var body: some View {
-        AccountGroup(title: "使用洞察") {
+        AccountGroup(title: L("使用洞察")) {
             VStack(alignment: .leading, spacing: 0) {
                 header
                 if expanded, let summary {
@@ -427,7 +427,7 @@ struct UsageInsightsCard: View {
                 togglePill
             }
             // 卡里的标题和账户页的行同一号（17 半粗）：以前 Title 3，和上面的组名「使用洞察」差不多大（设计复查）
-            Text("流量概览")
+            Text(L("流量概览"))
                 .font(.headline)
                 .foregroundStyle(.white)
                 .accessibilityAddTraits(.isHeader)
@@ -440,7 +440,7 @@ struct UsageInsightsCard: View {
             taps += 1
             withAnimation(DSMotion.adapt(DSMotion.hero, reduce: reduceMotion)) { expanded.toggle() }
         } label: {
-            Text(expanded ? "收起" : "展开")
+            Text(expanded ? L("收起") : L("展开"))
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.white)
                 .padding(.horizontal, 13)
@@ -451,7 +451,7 @@ struct UsageInsightsCard: View {
         }
         .buttonStyle(.plain)
         .sensoryFeedback(.selection, trigger: taps)
-        .accessibilityLabel(expanded ? "收起流量概览" : "展开流量概览")
+        .accessibilityLabel(expanded ? L("收起流量概览") : L("展开流量概览"))
     }
 
     /// 卡下一行：统计的是什么、从哪天起（演示模式直说是示例数）；清除缓存会怎样（以前写在「存储」那一组下面）
@@ -465,10 +465,10 @@ struct UsageInsightsCard: View {
             : AnyLayout(HStackLayout(alignment: .center, spacing: 12))
         return layout {
             VStack(alignment: .leading, spacing: 2) {
-                Text("缓存")
+                Text(L("缓存"))
                     .font(.body.weight(.semibold))
                     .foregroundStyle(.white)
-                Text(clearing ? "正在清除…" : "已用 \(cacheText)")
+                Text(clearing ? L("正在清除…") : L("已用 \(cacheText)"))
                     .font(.subheadline)
                     .monospacedDigit()
                     .foregroundStyle(DSInk.tertiary)
@@ -485,7 +485,7 @@ struct UsageInsightsCard: View {
         Button { dissolving = true } label: {
             ZStack {
                 // 转圈时胶囊不变窄
-                Text("清除缓存").opacity(clearing ? 0 : 1)
+                Text(L("清除缓存")).opacity(clearing ? 0 : 1)
                 if clearing { ProgressView().controlSize(.small).tint(.white) }
             }
             .font(.subheadline.weight(.semibold))
@@ -498,8 +498,8 @@ struct UsageInsightsCard: View {
         }
         .buttonStyle(.plain)
         .disabled(clearing)
-        .accessibilityLabel("清除缓存")
-        .accessibilityHint("清除后，片库、海报和影片信息将重新下载。")
+        .accessibilityLabel(L("清除缓存"))
+        .accessibilityHint(L("清除后，片库、海报和影片信息将重新下载。"))
         .accessibilityIdentifier("account-clear-cache")
         .fullScreenCover(isPresented: $dissolving) {
             CacheDissolveSheet(bytes: cacheBytes ?? AppModel.cacheUsage) { await clearCache() }
@@ -606,11 +606,11 @@ private struct UsageStats: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            tile("本月", UsageFormat.bytes(summary.monthTotal), spoken: UsageFormat.spoken(summary.monthTotal))
+            tile(L("本月"), UsageFormat.bytes(summary.monthTotal), spoken: UsageFormat.spoken(summary.monthTotal))
             separator
-            tile("日均", UsageFormat.bytes(summary.dailyAverage), spoken: UsageFormat.spoken(summary.dailyAverage))
+            tile(L("日均"), UsageFormat.bytes(summary.dailyAverage), spoken: UsageFormat.spoken(summary.dailyAverage))
             separator
-            tile("较上月", UsageFormat.trend(summary.trend), spoken: UsageFormat.spokenTrend(summary.trend))
+            tile(L("较上月"), UsageFormat.trend(summary.trend), spoken: UsageFormat.spokenTrend(summary.trend))
         }
         .fixedSize(horizontal: false, vertical: true)
     }
@@ -678,7 +678,7 @@ private struct UsageHourlyChart: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("近 24 小时流量")
+        .accessibilityLabel(L("近 24 小时流量"))
         .accessibilityValue(spokenSummary)
         // 旁白的「音频图表」：可以一小时一小时地听（柱子是按位置点的，旁白选不了）
         .accessibilityChartDescriptor(UsageHourlyChartDescriptor(hours: hours))
@@ -686,7 +686,7 @@ private struct UsageHourlyChart: View {
 
     private var caption: some View {
         HStack(alignment: .firstTextBaseline) {
-            Text("近 24 小时")
+            Text(L("近 24 小时"))
                 .foregroundStyle(DSInk.secondary)
             Spacer(minLength: 8)
             Text(detail)
@@ -699,17 +699,17 @@ private struct UsageHourlyChart: View {
     }
 
     private var detail: String {
-        guard let i = picked, hours.indices.contains(i) else { return "共 " + UsageFormat.text(sum) }
+        guard let i = picked, hours.indices.contains(i) else { return L("共 \(UsageFormat.text(sum))") }
         let h = Self.hour(hours[i].start)
-        let span = i == hours.count - 1 ? "\(h):00 至今" : "\(h):00–\((h + 1) % 24):00"
+        let span = i == hours.count - 1 ? L("\(h):00 至今") : "\(h):00–\((h + 1) % 24):00"
         return span + " · " + UsageFormat.text(hours[i].total)
     }
 
     /// 「高」「中」：字的正中压在那条线上
     private var yLabels: some View {
         ZStack(alignment: .topLeading) {
-            Text("高").alignmentGuide(.top) { d in d[VerticalAlignment.center] }
-            Text("中").alignmentGuide(.top) { d in d[VerticalAlignment.center] - Self.plotHeight / 2 }
+            Text(L("高", "axis")).alignmentGuide(.top) { d in d[VerticalAlignment.center] }
+            Text(L("中", "axis")).alignmentGuide(.top) { d in d[VerticalAlignment.center] - Self.plotHeight / 2 }
         }
         .font(.caption2.weight(.semibold))
         .foregroundStyle(DSInk.tertiary)
@@ -804,7 +804,7 @@ private struct UsageHourlyChart: View {
                             .offset(x: CGFloat(i) * slot)
                     }
                 }
-                Text("现在")
+                Text(L("现在"))
                     .fixedSize()
                     .frame(width: geo.size.width, alignment: .trailing)
             }
@@ -818,9 +818,9 @@ private struct UsageHourlyChart: View {
 
     private var spokenSummary: String {
         guard sum > 0, let top = hours.indices.max(by: { hours[$0].total < hours[$1].total }) else {
-            return "过去 24 小时未使用流量"
+            return L("过去 24 小时未使用流量")
         }
-        return "共 \(UsageFormat.spoken(sum))，\(Self.hour(hours[top].start)) 点最多，为 \(UsageFormat.spoken(hours[top].total))"
+        return L("共 \(UsageFormat.spoken(sum))，\(Self.hour(hours[top].start)) 点最多，为 \(UsageFormat.spoken(hours[top].total))")
     }
 
     private static func hour(_ d: Date) -> Int {
@@ -840,7 +840,7 @@ private struct UsageShare: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("本月构成")
+            Text(L("本月构成"))
                 .font(.footnote.weight(.medium))
                 .foregroundStyle(DSInk.secondary)
             bar
@@ -921,7 +921,7 @@ private struct UsageShare: View {
 
     /// 给旁白念的：不念「·」
     private func spokenTitle(_ c: UsageMeter.Category) -> String {
-        UsagePalette.name(c) + "，\(percents[c.rawValue])%"
+        L("\(UsagePalette.name(c))，\(percents[c.rawValue])%")
     }
 
     private func swatch(_ c: UsageMeter.Category) -> some View {
@@ -953,10 +953,10 @@ private struct UsageEmptyState: View {
                 .font(.system(size: 28, weight: .regular))
                 .foregroundStyle(DSInk.tertiary)
                 .accessibilityHidden(true)
-            Text("暂无流量记录")
+            Text(L("暂无流量记录"))
                 .font(.headline)
                 .foregroundStyle(.white)
-            Text("播放或浏览后，这里会按小时显示流量使用情况。")
+            Text(L("播放或浏览后，这里会按小时显示流量使用情况。"))
                 .font(.subheadline)
                 .foregroundStyle(DSInk.tertiary)
                 .multilineTextAlignment(.center)
@@ -986,9 +986,9 @@ enum UsagePalette {
 
     static func name(_ c: UsageMeter.Category) -> String {
         switch c {
-        case .video: return "视频播放"
-        case .trailer: return "预告片"
-        case .data: return "图片与资料"
+        case .video: return L("视频播放")
+        case .trailer: return L("预告片")
+        case .data: return L("图片与资料")
         }
     }
 }
@@ -1014,8 +1014,8 @@ enum UsageFormat {
     /// 给旁白念的：「<0.1 MB」念成「不到 0.1 MB」（旁白会把「<」念成符号名）
     static func spoken(_ b: Int64) -> String {
         let v = bytes(b)
-        let n = v.number.hasPrefix("<") ? "不到 " + String(v.number.dropFirst()) : v.number
-        return n + " " + v.unit
+        if v.number.hasPrefix("<") { return L("不到 \(String(v.number.dropFirst())) \(v.unit)") }
+        return v.number + " " + v.unit
     }
 
     /// 较上月：「↑12 %」「↓8 %」，没有上个月的数据是「—」
@@ -1027,10 +1027,10 @@ enum UsageFormat {
     }
 
     static func spokenTrend(_ t: Double?) -> String {
-        guard let t, t.isFinite else { return "暂无上月数据" }
+        guard let t, t.isFinite else { return L("暂无上月数据") }
         let n = Int(min(999, abs(t)).rounded())
-        if n == 0 { return "与上月持平" }
-        return (t > 0 ? "日均多 " : "日均少 ") + "\(n)%"
+        if n == 0 { return L("与上月持平") }
+        return t > 0 ? L("日均多 \(n)%") : L("日均少 \(n)%")
     }
 
     /// 百分比凑满 100（最大余数法）
@@ -1075,14 +1075,14 @@ private struct UsageHourlyChartDescriptor: AXChartDescriptorRepresentable {
     let hours: [UsageSummary.Hour]
 
     func makeChartDescriptor() -> AXChartDescriptor {
-        let labels = hours.map { "\(Calendar.current.component(.hour, from: $0.start)) 时" }
+        let labels = hours.map { L("\(Calendar.current.component(.hour, from: $0.start)) 时") }
         let mb = hours.map { Double($0.total) / 1_000_000 }
-        let x = AXCategoricalDataAxisDescriptor(title: "时间", categoryOrder: labels)
-        let y = AXNumericDataAxisDescriptor(title: "流量", range: 0...max(0.1, mb.max() ?? 0.1), gridlinePositions: []) { v in
-            v < 0.1 ? (v <= 0 ? "0 MB" : "不到 0.1 MB") : (v < 10 ? String(format: "%.1f MB", v) : String(format: "%.0f MB", v))
+        let x = AXCategoricalDataAxisDescriptor(title: L("时间"), categoryOrder: labels)
+        let y = AXNumericDataAxisDescriptor(title: L("流量"), range: 0...max(0.1, mb.max() ?? 0.1), gridlinePositions: []) { v in
+            v < 0.1 ? (v <= 0 ? "0 MB" : L("不到 0.1 MB")) : (v < 10 ? String(format: "%.1f MB", v) : String(format: "%.0f MB", v))
         }
         let points = zip(labels, mb).map { AXDataPoint(x: $0.0, y: $0.1) }
-        let series = AXDataSeriesDescriptor(name: "流量", isContinuous: false, dataPoints: points)
-        return AXChartDescriptor(title: "近 24 小时流量", summary: nil, xAxis: x, yAxis: y, additionalAxes: [], series: [series])
+        let series = AXDataSeriesDescriptor(name: L("流量"), isContinuous: false, dataPoints: points)
+        return AXChartDescriptor(title: L("近 24 小时流量"), summary: nil, xAxis: x, yAxis: y, additionalAxes: [], series: [series])
     }
 }

@@ -37,15 +37,15 @@ enum PlayerDiagnostics {
         var id: String { rawValue }
         var label: String {
             switch self {
-            case .off: return "关闭"
-            case .basic: return "基本"
-            case .frames: return "基本 + 画面帧检测"
+            case .off: return L("关闭", "off")
+            case .basic: return L("基本")
+            case .frames: return L("基本 + 画面帧检测")
             }
         }
         var hint: String {
             switch self {
-            case .off, .basic: return "在左上角显示播放数据，方便截图反馈"
-            case .frames: return "另外检查画面是否停住，更耗电"
+            case .off, .basic: return L("在左上角显示播放数据，方便截图反馈")
+            case .frames: return L("另外检查画面是否停住，更耗电")
             }
         }
     }
@@ -352,7 +352,7 @@ final class PlayerDiagnosticsHUD: UIView {
             out.append(deviceLine(p))
         } else {
             PlayerDiagnostics.events.clearClock()
-            out.append(Line(text: "播放器：等待片源", tone: .dim))
+            out.append(Line(text: L("播放器：等待片源"), tone: .dim))
             out.append(sourceLine(s))
             out.append(recoveryLine(s, nil))
             out.append(deviceLine(nil))
@@ -373,30 +373,30 @@ final class PlayerDiagnosticsHUD: UIView {
         let status: String
         switch p.timeControlStatus {
         case .playing:
-            status = "播放中"
+            status = L("播放中")
         case .paused:
-            status = "暂停"
+            status = L("暂停", "state")
         case .waitingToPlayAtSpecifiedRate:
-            status = "等待：" + Self.waitReason(p.reasonForWaitingToPlay)
+            status = L("等待：\(Self.waitReason(p.reasonForWaitingToPlay))")
             tone = .warn
         @unknown default:
-            status = "状态 \(p.timeControlStatus.rawValue)"
+            status = L("状态 \(p.timeControlStatus.rawValue)")
         }
         let itemStatus: String
         switch item.status {
         case .readyToPlay:
-            itemStatus = "就绪"
+            itemStatus = L("就绪")
         case .failed:
-            itemStatus = "失败"
+            itemStatus = L("失败")
             tone = .warn
         case .unknown:
-            itemStatus = "未就绪"
+            itemStatus = L("未就绪")
         @unknown default:
             itemStatus = "\(item.status.rawValue)"
         }
         let d = item.duration.seconds
         let total = d.isFinite ? PlayerDiagnostics.clock(d, decimals: 0) : "—"
-        return Line(text: "时间 \(PlayerDiagnostics.clock(t)) / \(total) · 速率 \(String(format: "%.2f", Double(p.rate))) · \(status) · item \(itemStatus)",
+        return Line(text: L("时间 \(PlayerDiagnostics.clock(t)) / \(total) · 速率 \(String(format: "%.2f", Double(p.rate))) · \(status) · item \(itemStatus)"),
                     tone: tone)
     }
 
@@ -405,53 +405,53 @@ final class PlayerDiagnosticsHUD: UIView {
         let formats = Self.videoFormats(item)
         if s.dolbyVision || formats.contains(where: { Self.isDolbyVision($0) }) {
             detachProbe()
-            return Line(text: "画面帧：杜比视界不取帧（取帧会改变画面颜色）", tone: .dim)
+            return Line(text: L("画面帧：杜比视界不取帧（取帧会改变画面颜色）"), tone: .dim)
         }
         if !probe.attached {
-            guard item.status == .readyToPlay else { return Line(text: "画面帧：等片源就绪", tone: .dim) }
+            guard item.status == .readyToPlay else { return Line(text: L("画面帧：等片源就绪"), tone: .dim) }
             // 不知道是不是杜比视界 / HDR 之前不挂（挂错格式会改变屏上的画面）
-            guard !formats.isEmpty || s.video != nil else { return Line(text: "画面帧：等画面格式", tone: .dim) }
+            guard !formats.isEmpty || s.video != nil else { return Line(text: L("画面帧：等画面格式"), tone: .dim) }
             attachProbe(to: item, tenBit: s.hdr || formats.contains(where: { Self.isHDRFormat($0) }))
         }
         let host = CACurrentMediaTime()
-        guard let now = probe.sample(host) else { return Line(text: "画面帧：等播放器的时间", tone: .dim) }
+        guard let now = probe.sample(host) else { return Line(text: L("画面帧：等播放器的时间"), tone: .dim) }
         let playing = p.timeControlStatus == .playing
         guard let pts = probe.lastPTS, let at = probe.lastNewAt else {
             let waited = host - probe.attachedAt
-            return Line(text: String(format: "画面帧：等第一帧（已挂上 %.1fs）", waited), tone: playing && waited > 2 ? .warn : .dim)
+            return Line(text: String(format: L("画面帧：等第一帧（已挂上 %.1fs）"), waited), tone: playing && waited > 2 ? .warn : .dim)
         }
         let lag = now - pts
         let since = host - at
         // 往回拖了：新位置的帧还没出来
-        if lag < -0.25 { return Line(text: "画面帧：跳转后等新帧 · 上一帧 \(PlayerDiagnostics.clock(pts))", tone: .dim) }
+        if lag < -0.25 { return Line(text: L("画面帧：跳转后等新帧 · 上一帧 \(PlayerDiagnostics.clock(pts))"), tone: .dim) }
         let bad = playing && (lag > 0.5 || since > 1.0)
-        return Line(text: "画面帧：最新解码帧 \(PlayerDiagnostics.clock(pts)) · 落后 \(String(format: "%.2f", max(0, lag)))s · "
-                        + String(format: "%.1fs 前更新", since),
+        return Line(text: L("画面帧：最新解码帧 \(PlayerDiagnostics.clock(pts)) · 落后 \(String(format: "%.2f", max(0, lag)))s · ")
+                        + String(format: L("%.1fs 前更新"), since),
                     tone: bad ? .warn : .normal)
     }
 
     private func sourceLine(_ s: PlayerDiagState) -> Line {
         var parts = [s.route]
-        if s.precached { parts.append("本机缓存") }
-        if let c = s.compat { parts.append("兼容代理 \(c)") }
-        return Line(text: "片源：" + parts.joined(separator: " · "), tone: .normal)
+        if s.precached { parts.append(L("本机缓存")) }
+        if let c = s.compat { parts.append(L("兼容代理 \(c)")) }
+        return Line(text: L("片源：\(parts.joined(separator: " · "))"), tone: .normal)
     }
 
     private func videoLine(_ item: AVPlayerItem, _ s: PlayerDiagState) -> Line {
-        var text = "视频：\(s.video ?? "—")"
+        var text = L("视频：\(s.video ?? "—")")
         let size = item.presentationSize
-        if size.width > 0, size.height > 0 { text += " · 画面 \(Int(size.width))×\(Int(size.height))" }
+        if size.width > 0, size.height > 0 { text += L(" · 画面 \(Int(size.width))×\(Int(size.height))") }
         if let track = item.tracks.first(where: { $0.assetTrack?.mediaType == .video }), track.currentVideoFrameRate > 0 {
-            text += String(format: " · 实时 %.2f fps", Double(track.currentVideoFrameRate))
+            text += String(format: L(" · 实时 %.2f fps"), Double(track.currentVideoFrameRate))
         }
         return Line(text: text, tone: .normal)
     }
 
     private func tracksLine(_ item: AVPlayerItem) -> Line {
         let selection = item.currentMediaSelection
-        let audio = groups.audible.map { g in selection.selectedMediaOption(in: g).map { Self.trackName($0) } ?? "无" } ?? "—"
-        let subs = groups.legible.map { g in selection.selectedMediaOption(in: g).map { Self.trackName($0) } ?? "关" } ?? "—"
-        return Line(text: "音轨：\(audio) · 字幕：\(subs)", tone: .normal)
+        let audio = groups.audible.map { g in selection.selectedMediaOption(in: g).map { Self.trackName($0) } ?? L("无") } ?? "—"
+        let subs = groups.legible.map { g in selection.selectedMediaOption(in: g).map { Self.trackName($0) } ?? L("关") } ?? "—"
+        return Line(text: L("音轨：\(audio) · 字幕：\(subs)"), tone: .normal)
     }
 
     private func bufferLine(_ p: AVPlayer, _ item: AVPlayerItem, _ t: Double) -> Line {
@@ -462,9 +462,9 @@ final class PlayerDiagnosticsHUD: UIView {
         let full = item.isPlaybackBufferFull
         // 一个字符串里插值（一长串 + 拼接会让类型检查很慢）
         let aheadText = String(format: "%.1f", ahead)
-        let settingText = setting > 0 ? "\(Int(setting))s" : "系统"
-        let yes = "是", no = "否"
-        let text = "缓冲：前方 \(aheadText)s · 设定 \(settingText) · 跟得上 \(keepUp ? yes : no) · 见底 \(empty ? yes : no) · 已满 \(full ? yes : no)"
+        let settingText = setting > 0 ? "\(Int(setting))s" : L("系统")
+        let yes = L("是"), no = L("否")
+        let text = L("缓冲：前方 \(aheadText)s · 设定 \(settingText) · 跟得上 \(keepUp ? yes : no) · 见底 \(empty ? yes : no) · 已满 \(full ? yes : no)")
         let warn = empty || (!keepUp && p.timeControlStatus != .paused)
         return Line(text: text, tone: warn ? .warn : .normal)
     }
@@ -480,23 +480,23 @@ final class PlayerDiagnosticsHUD: UIView {
         let now = CACurrentMediaTime()
         dropSamples = dropSamples.filter { now - $0.t <= 5.25 } + [(t: now, n: dropped)]
         let recent = max(0, dropped - (dropSamples.first?.n ?? dropped))
-        let text = "码率：标称 \(Self.mbps(indicated)) · 实测 \(Self.mbps(observed)) Mbps · 已下 \(Self.megabytes(bytes))"
-            + " · 卡顿 \(stalls) · 丢帧 \(dropped)（5 秒 +\(recent)）"
+        let text = L("码率：标称 \(Self.mbps(indicated)) · 实测 \(Self.mbps(observed)) Mbps · 已下 \(Self.megabytes(bytes))")
+            + L(" · 卡顿 \(stalls) · 丢帧 \(dropped)（5 秒 +\(recent)）")
         return Line(text: text, tone: recent >= 12 ? .warn : .normal)
     }
 
     /// 错误日志最后两条：状态码、域、简短说明（地址、文件名去掉）、多久以前
     private func errorLines(_ item: AVPlayerItem) -> [Line] {
         guard let errors = item.errorLog()?.events.suffix(2), !errors.isEmpty else {
-            return [Line(text: "错误日志：无", tone: .dim)]
+            return [Line(text: L("错误日志：无"), tone: .dim)]
         }
         return errors.map { (e: AVPlayerItemErrorLogEvent) -> Line in
             let age = e.date.map { Date().timeIntervalSince($0) }
             let domain = e.errorDomain.replacingOccurrences(of: "ErrorDomain", with: "")
             let comment = Self.cleanComment(e.errorComment)
-            var text = "错误：\(e.errorStatusCode) \(domain)"
+            var text = L("错误：\(e.errorStatusCode) \(domain)")
             if !comment.isEmpty { text += " " + comment }
-            if let age { text += String(format: " · %.0fs 前", max(0, age)) }
+            if let age { text += String(format: L(" · %.0fs 前"), max(0, age)) }
             return Line(text: text, tone: (age ?? 999) < 30 ? .warn : .dim)
         }
     }
@@ -504,22 +504,22 @@ final class PlayerDiagnosticsHUD: UIView {
     private func recoveryLine(_ s: PlayerDiagState, _ p: AVPlayer?) -> Line {
         var parts: [String] = []
         var warn = false
-        if s.recovering { parts.append("正在重连"); warn = true }
-        if s.attempt > 0 { parts.append("第 \(s.attempt)/4 次") }
-        if s.reloading { parts.append("在换片源"); warn = true }
-        if s.gaveUp { parts.append("已停下"); warn = true }
+        if s.recovering { parts.append(L("正在重连")); warn = true }
+        if s.attempt > 0 { parts.append(L("第 \(s.attempt)/4 次")) }
+        if s.reloading { parts.append(L("在换片源")); warn = true }
+        if s.gaveUp { parts.append(L("已停下")); warn = true }
         if let stuck = s.stuckSeconds, stuck >= 1, p?.timeControlStatus != .playing {
-            parts.append(String(format: "看门狗 %.0fs 没进展", stuck))
+            parts.append(String(format: L("看门狗 %.0fs 没进展"), stuck))
             warn = true
         }
-        return Line(text: "恢复：" + (parts.isEmpty ? "无" : parts.joined(separator: " · ")), tone: warn ? .warn : .dim)
+        return Line(text: L("恢复：\(parts.isEmpty ? L("无") : parts.joined(separator: " · "))"), tone: warn ? .warn : .dim)
     }
 
     private func deviceLine(_ p: AVPlayer?) -> Line {
         let info = ProcessInfo.processInfo
         let thermal = info.thermalState
-        var text = "设备：温度 \(Self.thermalName(thermal)) · 低电量模式 \(info.isLowPowerModeEnabled ? "开" : "关")"
-        if p?.isExternalPlaybackActive == true { text += " · 隔空播放中" }
+        var text = L("设备：温度 \(Self.thermalName(thermal)) · 低电量模式 \(info.isLowPowerModeEnabled ? L("开") : L("关"))")
+        if p?.isExternalPlaybackActive == true { text += L(" · 隔空播放中") }
         return Line(text: text, tone: thermal == .serious || thermal == .critical ? .warn : .dim)
     }
 
@@ -646,7 +646,7 @@ final class PlayerDiagnosticsHUD: UIView {
         }
         for l in lines { add(l.text, l.tone, wrap) }
         if !events.isEmpty {
-            add("最近事件", .dim, single)
+            add(L("最近事件"), .dim, single)
             for e in events { add(e, .dim, single) }
         }
         return out
@@ -656,18 +656,18 @@ final class PlayerDiagnosticsHUD: UIView {
 
     nonisolated private static func waitReason(_ r: AVPlayer.WaitingReason?) -> String {
         guard let r else { return "—" }
-        if r == .toMinimizeStalls { return "防卡顿缓冲" }
-        if r == .evaluatingBufferingRate { return "评估缓冲速度" }
-        if r == .noItemToPlay { return "没有片源" }
+        if r == .toMinimizeStalls { return L("防卡顿缓冲") }
+        if r == .evaluatingBufferingRate { return L("评估缓冲速度") }
+        if r == .noItemToPlay { return L("没有片源") }
         return r.rawValue.replacingOccurrences(of: "AVPlayerWaiting", with: "").replacingOccurrences(of: "Reason", with: "")
     }
 
     nonisolated private static func thermalName(_ t: ProcessInfo.ThermalState) -> String {
         switch t {
-        case .nominal: return "正常"
-        case .fair: return "偏热"
-        case .serious: return "很热"
-        case .critical: return "过热"
+        case .nominal: return L("正常")
+        case .fair: return L("偏热")
+        case .serious: return L("很热")
+        case .critical: return L("过热")
         @unknown default: return "\(t.rawValue)"
         }
     }
@@ -676,7 +676,7 @@ final class PlayerDiagnosticsHUD: UIView {
     private static func trackName(_ o: AVMediaSelectionOption) -> String {
         let name = clip(o.displayName, 22)
         let tag = TrackPrefs.tag(o)
-        return tag.isEmpty || name.localizedCaseInsensitiveContains(tag) ? name : "\(name)（\(tag)）"
+        return tag.isEmpty || name.localizedCaseInsensitiveContains(tag) ? name : L("\(name)（\(tag)）")
     }
 
     /// 错误日志的说明：带地址、路径、查询串、文件名的词去掉（说明文字里可能带着地址），再截短

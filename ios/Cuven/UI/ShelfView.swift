@@ -115,30 +115,30 @@ struct ShelfView: View {
         switch shelf {
         case .watchlist:
             ContentUnavailableView {
-                Label("还没有想看的影片", systemImage: "plus.circle")
+                Label(L("还没有想看的影片"), systemImage: "plus.circle")
             } description: {
-                Text("长按海报并选择「加入想看」，影片会显示在这里。")
+                Text(L("长按海报并选择「加入想看」，影片会显示在这里。"))
             } actions: {
                 browseAll
             }
         case .continueWatching:
             ContentUnavailableView {
-                Label("没有正在观看的内容", systemImage: "play.circle")
+                Label(L("没有正在观看的内容"), systemImage: "play.circle")
             } description: {
-                Text("开始观看但还没看完的电影和剧集会显示在这里。")
+                Text(L("开始观看但还没看完的电影和剧集会显示在这里。"))
             } actions: {
                 browseAll
             }
         default:
-            ContentUnavailableView("暂无影片", systemImage: "film",
-                                   description: Text("这一类的电影和剧集会显示在这里。"))
+            ContentUnavailableView(L("暂无影片"), systemImage: "film",
+                                   description: Text(L("这一类的电影和剧集会显示在这里。")))
         }
     }
 
     /// 「浏览全部影片」：推进全部影片那一页
     private var browseAll: some View {
         NavigationLink(value: Route.shelf(.all)) {
-            Text("浏览全部影片")
+            Text(L("浏览全部影片"))
         }
         .buttonStyle(.bordered)
         .accessibilityIdentifier("shelf-empty-browse")
@@ -163,6 +163,6 @@ private struct ShelfSkeletonGrid: View {
         }
         .padding(.horizontal, metrics.margin)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("正在载入")
+        .accessibilityLabel(L("正在载入"))
     }
 }

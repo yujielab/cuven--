@@ -49,8 +49,8 @@ enum PlayerDeckTab: String, CaseIterable, Hashable {
     var title: String {
         switch self {
         case .insight: "InSight"
-        case .continueWatching: "继续观看"
-        case .recommend: "推荐"
+        case .continueWatching: L("继续观看")
+        case .recommend: L("推荐")
         }
     }
 }
@@ -97,9 +97,9 @@ struct PlayerInfoDeck: View {
                     .scrollClipDisabled()
                     // 一起看时：半折时系统控件不在，「一起看」按钮在这一排（不在一起看时不出现）
                     WatchPartyControl(height: PlayerDeckLayout.tabHeight)
-                    DeckCircleButton(symbol: "pip.enter", label: "画中画", hint: "在小窗口中继续播放",
+                    DeckCircleButton(symbol: "pip.enter", label: L("画中画"), hint: L("在小窗口中继续播放"),
                                      id: "player-pip", enabled: model.pipPossible) { model.startPiP() }
-                    DeckCircleButton(symbol: "xmark", label: "关闭", hint: nil, id: "player-close", enabled: true) {
+                    DeckCircleButton(symbol: "xmark", label: L("关闭"), hint: nil, id: "player-close", enabled: true) {
                         Haptics.light()
                         model.onClose?()
                     }
@@ -264,10 +264,10 @@ private struct DeckContinue: View {
                     } label: {
                         ShelfCard(item: PlayerShelfItem(id: "next", title: model.title, subtitle: model.nextLabel,
                                                         art: TMDBImage.url(model.artwork, "w780")),
-                                  width: w, badge: "下一集")
+                                  width: w, badge: L("下一集"))
                     }
                     .buttonStyle(PressableStyle(scale: 0.97))
-                    .accessibilityLabel(["下一集", model.nextLabel].compactMap { $0 }.joined(separator: "，"))
+                    .accessibilityLabel([L("下一集"), model.nextLabel].compactMap { $0 }.joined(separator: L("，")))
                     .accessibilityIdentifier("deck-next")
                 }
                 ForEach(model.continueItems) { item in
@@ -278,8 +278,8 @@ private struct DeckContinue: View {
                         ShelfCard(item: item, width: w)
                     }
                     .buttonStyle(PressableStyle(scale: 0.97))
-                    .accessibilityLabel([item.title, item.subtitle].compactMap { $0 }.joined(separator: "，"))
-                    .accessibilityHint("继续播放")
+                    .accessibilityLabel([item.title, item.subtitle].compactMap { $0 }.joined(separator: L("，")))
+                    .accessibilityHint(L("继续播放", "hint"))
                 }
             }
         }
@@ -307,9 +307,9 @@ private struct DeckRecommend: View {
                     }
                     .buttonStyle(PressableStyle(scale: 0.97))
                     // 读屏念「片名，类型 · 年份，评分 7.6」，不念「★」
-                    .accessibilityLabel([item.title, item.subtitle, item.rating.map { "评分 \($0)" }].compactMap { $0 }
-                        .joined(separator: "，"))
-                    .accessibilityHint("播放")
+                    .accessibilityLabel([item.title, item.subtitle, item.rating.map { L("评分 \($0)") }].compactMap { $0 }
+                        .joined(separator: L("，")))
+                    .accessibilityHint(L("播放", "hint"))
                     .overlay(alignment: .topTrailing) {
                         Button {
                             Haptics.success()
@@ -327,7 +327,7 @@ private struct DeckRecommend: View {
                         }
                         .buttonStyle(PressableStyle(scale: 0.9))
                         .padding(2)
-                        .accessibilityLabel(saved ? "从想看移除" : "加入想看")
+                        .accessibilityLabel(saved ? L("从想看移除") : L("加入想看"))
                     }
                     .accessibilityElement(children: .contain)
                     .accessibilityLabel(item.title)

@@ -52,7 +52,7 @@ struct ShortPlatformView: View {
         .background(Color.black)
         .hidesNavChrome()
         .duoHidesTabBar()
-        .navigationTitle(platform?.name ?? "短剧")
+        .navigationTitle(platform?.name ?? L("短剧"))
         .navigationBarTitleDisplayMode(.inline)
         .task { await start() }
     }
@@ -63,7 +63,7 @@ struct ShortPlatformView: View {
         guard pick == nil else { return }
         if store.platforms.isEmpty { await store.refreshIfNeeded() }
         guard let p = platform else {
-            failure = "找不到这个平台。"
+            failure = L("找不到这个平台。")
             return
         }
         pick = p.feeds.first.map { Pick.feed($0.key) }
@@ -123,7 +123,7 @@ struct ShortPlatformView: View {
             more = (v.more ?? false) && !v.items.isEmpty
             page += 1
         case .failure(let f):
-            if items.isEmpty { failure = f.isNetwork ? "无法连接网络。请检查网络连接后重试。" : "请稍后再试。" }
+            if items.isEmpty { failure = f.isNetwork ? L("无法连接网络。请检查网络连接后重试。") : L("请稍后再试。") }
             more = false
         }
     }
@@ -158,7 +158,7 @@ struct ShortPlatformView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 ForEach(platform?.feeds ?? [], id: \.key) { f in
-                    Button { select(.feed(f.key)) } label: { chip(f.name, on: pick == .feed(f.key)) }
+                    Button { select(.feed(f.key)) } label: { chip(L10n.t(f.name), on: pick == .feed(f.key)) }
                         .buttonStyle(.plain)
                 }
             }
@@ -171,7 +171,7 @@ struct ShortPlatformView: View {
     /// 分类：按名字搜的那种带个放大镜
     private func catRow(_ m: DSMetrics, extra: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("分类")
+            Text(L("分类"))
                 .font(ShortStyle.text(12, .medium, relativeTo: .caption1))
                 .foregroundStyle(DSInk.tertiary)
                 .padding(.horizontal, m.margin)
@@ -195,11 +195,11 @@ struct ShortPlatformView: View {
         if items.isEmpty {
             if let failure {
                 ContentUnavailableView {
-                    Label("无法载入", systemImage: "wifi.exclamationmark")
+                    Label(L("无法载入"), systemImage: "wifi.exclamationmark")
                 } description: {
                     Text(failure)
                 } actions: {
-                    Button("重试") { Task { await load(reset: true) } }.buttonStyle(.bordered).tint(.white)
+                    Button(L("重试")) { Task { await load(reset: true) } }.buttonStyle(.bordered).tint(.white)
                 }
                 .frame(minHeight: 320)
                 .padding(.trailing, extra)
@@ -208,8 +208,8 @@ struct ShortPlatformView: View {
                     .padding(.leading, m.margin)
                     .padding(.trailing, trailing)
             } else {
-                ContentUnavailableView("暂时没有短剧", systemImage: "play.rectangle.on.rectangle",
-                                       description: (platform?.feeds.count ?? 0) > 1 || !cats.isEmpty ? Text("请尝试其他标签或分类。") : nil)
+                ContentUnavailableView(L("暂时没有短剧"), systemImage: "play.rectangle.on.rectangle",
+                                       description: (platform?.feeds.count ?? 0) > 1 || !cats.isEmpty ? Text(L("请尝试其他标签或分类。")) : nil)
                     .frame(minHeight: 320)
                     .padding(.trailing, extra)
             }

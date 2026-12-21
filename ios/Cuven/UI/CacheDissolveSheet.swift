@@ -96,24 +96,24 @@ struct CacheDissolveSheet: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("关闭")
+        .accessibilityLabel(L("关闭"))
         .accessibilityIdentifier("cache-dissolve-close")
     }
 
     private var prompt: some View {
         VStack(spacing: 14) {
-            Label("Cuven 缓存", systemImage: "internaldrive")
+            Label(L("Cuven 缓存"), systemImage: "internaldrive")
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(.white.opacity(0.85))
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
                 .glassEffect(.regular, in: Capsule())
-            Text("清除 \(sizeText) 缓存？")
+            Text(L("清除 \(sizeText) 缓存？"))
                 .font(.title2.bold())
                 .foregroundStyle(.white)
                 .multilineTextAlignment(.center)
             // 说清清除以后会怎样（和账户页那一行的提示同一句）
-            Text("清除后，片库、海报和影片信息将重新下载。")
+            Text(L("清除后，片库、海报和影片信息将重新下载。"))
                 .font(.subheadline)
                 .foregroundStyle(.white.opacity(0.7))
                 .multilineTextAlignment(.center)
@@ -126,12 +126,12 @@ struct CacheDissolveSheet: View {
     private var actions: some View {
         if phase == .idle {
             HStack(spacing: 14) {
-                Button("取消") { dismiss() }
+                Button(L("取消")) { dismiss() }
                     .buttonStyle(CacheDissolvePill(prominent: false))
                     // 外接键盘：Esc 等于「取消」（「清除」会删东西，不给回车）
                     .keyboardShortcut(.cancelAction)
                     .accessibilityIdentifier("cache-dissolve-cancel")
-                Button("清除") { start() }
+                Button(L("清除")) { start() }
                     .buttonStyle(CacheDissolvePill(prominent: true))
                     .matchedGeometryEffect(id: "action", in: ns)
                     .accessibilityIdentifier("cache-dissolve-clear")
@@ -161,7 +161,7 @@ struct CacheDissolveSheet: View {
                         .frame(width: 16, height: 16)
                         .rotationEffect(.radians(t * 5.2))
                 }
-                Text(phase == .done ? "已清除 \(sizeText)" : "正在清除 \(clearedText(p)) / \(sizeText)")
+                Text(phase == .done ? L("已清除 \(sizeText)") : L("正在清除 \(clearedText(p)) / \(sizeText)"))
                     .lineLimit(1)
                     .fixedSize()
                     .font(.subheadline.weight(.semibold))
@@ -194,7 +194,7 @@ struct CacheDissolveSheet: View {
             await work.value
             withAnimation(reduceMotion ? .easeInOut(duration: 0.25) : .spring(response: 0.45, dampingFraction: 0.9)) { phase = .done }
             // 旁白：清完念一句（进度胶囊自己不会念）
-            AccessibilityNotification.Announcement("已清除 \(sizeText)").post()
+            AccessibilityNotification.Announcement(L("已清除 \(sizeText)")).post()
             try? await Task.sleep(for: .seconds(1.3))
             dismiss()
         }

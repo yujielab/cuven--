@@ -81,7 +81,7 @@ enum ShortHomeCat: String, CaseIterable, Identifiable, Sendable {
     case hot, discover
 
     var id: String { rawValue }
-    var title: String { self == .hot ? "热门" : "发现" }
+    var title: String { self == .hot ? L("热门") : L("发现") }
 }
 
 /// 首页一类：一家一组（后端排好了先后：有中文的在前）；这次没取到的（出错、为了省额度没取的）分开列
@@ -170,7 +170,7 @@ struct ShortWatchTarget: Hashable, Sendable {
 enum ShortSaved: String, Hashable, Sendable {
     case favorites, history
 
-    var title: String { self == .favorites ? "收藏的短剧" : "看过的短剧" }
+    var title: String { self == .favorites ? L("收藏的短剧") : L("看过的短剧") }
 }
 
 @MainActor
@@ -341,7 +341,7 @@ final class ShortsStore {
         switch await SecurityAPI.authed("GET", "/v1/shorts", timeout: 20) {
         case .success(let data):
             guard let r = try? JSONDecoder().decode(PlatformsReply.self, from: data) else {
-                failure = "请稍后再试。"
+                failure = L("请稍后再试。")
                 return
             }
             platforms = r.platforms
@@ -364,10 +364,10 @@ final class ShortsStore {
                 loadedAt = Date()
                 if let url = Self.cacheURL { try? FileManager.default.removeItem(at: url) }
             } else if !f.isNetwork {
-                failure = "请稍后再试。"
+                failure = L("请稍后再试。")
             } else if platforms.isEmpty {
                 // 没联网、手里也没有存着的：别一直转圈，说清楚怎么办（有存着的就照旧显示存着的）
-                failure = "无法连接网络。请检查网络连接后重试。"
+                failure = L("无法连接网络。请检查网络连接后重试。")
             }
         }
     }
@@ -768,7 +768,7 @@ final class ShortPlayback {
                     subtitleVersion += 1
                 }
             case .failure(let f):
-                state = .failed(f.isNetwork ? "无法连接网络。请检查网络连接后重试。" : "这一集暂时无法播放。请稍后再试。")
+                state = .failed(f.isNetwork ? L("无法连接网络。请检查网络连接后重试。") : L("这一集暂时无法播放。请稍后再试。"))
             }
         }
     }
@@ -990,9 +990,9 @@ final class ShortPlayback {
         guard mine == token else { return }
         guard i < urls.count else {
             if sawNoPicture {
-                state = .failed("此设备无法显示这一集的画面。请换一集，或换个平台观看。")
+                state = .failed(L("此设备无法显示这一集的画面。请换一集，或换个平台观看。"))
             } else {
-                state = .failed("这一集暂时无法播放。请稍后再试。")
+                state = .failed(L("这一集暂时无法播放。请稍后再试。"))
             }
             return
         }
@@ -1006,7 +1006,7 @@ final class ShortPlayback {
         if let d = drama {
             let title = AVMutableMetadataItem()
             title.identifier = .commonIdentifierTitle
-            title.value = "\(d.title) · 第 \(episode) 集" as NSString
+            title.value = L("\(d.title) · 第 \(episode) 集") as NSString
             title.extendedLanguageTag = "und"
             item.externalMetadata = [title]
         }
@@ -1046,7 +1046,8 @@ final class ShortPlayback {
 @MainActor
 enum ShortGenre {
     /// 分类和认它的词（先具体后笼统：「Revenge drama」归复仇、「Contract marriage」归先婚后爱，不落到别的里）。
-    /// 英文的按整词认（小写），中文的按包含认（简繁都写上）
+    /// 英文的按整词认（小写），中文的按包含认（简繁都写上）。
+    /// 分类名是数据（筛选时拿来比），不包 L()：英文记在英文表里，显示的地方用 L10n.t(名字)
     private static let table: [(name: String, keys: [String])] = [
         ("先婚后爱", ["contract marriage", "flash marriage", "marriage first", "arranged marriage", "marriage", "先婚后爱", "先婚後愛", "闪婚", "閃婚", "契约", "契約"]),
         ("隐藏身份", ["hidden identity", "secret identity", "identity", "disguise", "disguised", "隐藏身份", "隱藏身份", "马甲", "馬甲", "掉马", "掉馬", "身份"]),

@@ -22,12 +22,12 @@ enum ClipCollection: String, CaseIterable, Identifiable, Hashable, Sendable {
 
     var title: String {
         switch self {
-        case .series: return "剧集"   // 全 App 同一个说法（不写「电视剧」）
-        case .anime: return "动漫"
-        case .movies: return "电影"
-        case .documentary: return "纪录片"
-        case .disney: return "迪士尼"
-        case .marvel: return "漫威"
+        case .series: return L("剧集")   // 全 App 同一个说法（不写「电视剧」）
+        case .anime: return L("动漫")
+        case .movies: return L("电影")
+        case .documentary: return L("纪录片")
+        case .disney: return L("迪士尼")
+        case .marvel: return L("漫威")
         case .dc: return "DC"
         }
     }
@@ -59,14 +59,14 @@ enum ClipCollection: String, CaseIterable, Identifiable, Hashable, Sendable {
         if c != .series {
             for v in movies {
                 let m = model.meta(v)
-                guard c.matches(genres: m?.genres, names: movieNames(v, m)) else { continue }
+                guard c.matches(genres: m?.genreNames, names: movieNames(v, m)) else { continue }
                 rows.append((.movie(v), model.year(v) ?? 0, v.addedKey))
             }
         }
         if c != .movies {
             for s in model.series where model.seriesCardReady(s) {
                 let m = model.seriesMetas[s.path]
-                guard c.matches(genres: m?.genres, names: seriesNames(s, m)) else { continue }
+                guard c.matches(genres: m?.genreNames, names: seriesNames(s, m)) else { continue }
                 rows.append((.series(s), Int(s.year ?? "") ?? 0, s.added ?? ""))
             }
         }
@@ -356,7 +356,7 @@ extension AppModel {
     func clipTitle(_ e: HomeEntry) -> String {
         switch e {
         case .movie(let v): return title(v)
-        case .series(let s): return seriesMetas[s.path]?.title ?? s.name
+        case .series(let s): return s.displayTitle(seriesMetas[s.path])
         }
     }
 }
@@ -395,7 +395,7 @@ struct ClipCollectionsShelf: View {
         let list = covers
         let w = metrics.clipCardWidth
         if !list.isEmpty {
-            DSSection(title: "探索片段合集", metrics: metrics) {
+            DSSection(title: L("探索片段合集"), metrics: metrics) {
                 DSShelf(metrics: metrics) {
                     ForEach(list) { cover in
                         Button {
@@ -407,7 +407,7 @@ struct ClipCollectionsShelf: View {
                         .buttonStyle(PressableStyle())
                         .matchedTransitionSource(id: cover.collection, in: ns)
                         .accessibilityLabel(cover.collection.title)
-                        .accessibilityHint("全屏浏览这一类的影片和预告片。")
+                        .accessibilityHint(L("全屏浏览这一类的影片和预告片。"))
                         .accessibilityIdentifier("clip-collection-\(cover.collection.rawValue)")
                     }
                 }
@@ -485,7 +485,7 @@ struct ClipFeedView: View {
                     feed(column: column, insets: ins)
                     controls(column: column, insets: ins)
                     // iPad 接着键盘：空格暂停 / 接着放正对着的那段预告片（和轻点画面一样）。看不见的一颗钮，只挂快捷键
-                    Button("暂停或播放") {
+                    Button(L("暂停或播放")) {
                         guard trailer.loaded else { return }
                         withAnimation(.snappy(duration: 0.25)) { trailer.togglePause() }
                     }
@@ -580,7 +580,7 @@ struct ClipFeedView: View {
         .glassEffect(.regular.interactive(), in: Circle())
         // iPad 接着键盘：Esc 关掉这一层（和系统的全屏弹层一样）
         .keyboardShortcut(.cancelAction)
-        .accessibilityLabel("关闭")
+        .accessibilityLabel(L("关闭"))
         .accessibilityIdentifier("clip-feed-close")
     }
 
@@ -723,7 +723,7 @@ struct ClipFeedPage: View {
                       maxWidth: min(320, width * 0.7))
                 .accessibilityLabel(title)
                 // 轻点画面暂停 / 接着放只有手势，旁白用户触发不了：挂在片名上一个「暂停」「播放」操作（向上 / 向下轻扫选）
-                .accessibilityAction(named: trailer.paused ? "播放" : "暂停") {
+                .accessibilityAction(named: trailer.paused ? L("播放") : L("暂停")) {
                     guard playing, trailer.loaded else { return }
                     trailer.togglePause()
                 }
@@ -749,7 +749,7 @@ struct ClipFeedPage: View {
                 }
                 .buttonStyle(.plain)
                 .glassEffect(.regular.interactive(), in: Circle())
-                .accessibilityLabel("详细信息")
+                .accessibilityLabel(L("详细信息"))
                 .accessibilityIdentifier("clip-feed-info")
             }
             .padding(.top, 2)
@@ -772,9 +772,9 @@ struct ClipFeedPage: View {
     private var typeLine: String {
         switch entry {
         case .movie(let v):
-            return DetailText.line(["电影", model.year(v).map { String($0) }, model.meta(v)?.genres?.first])
+            return DetailText.line([L("电影", "kind"), model.year(v).map { String($0) }, model.meta(v)?.genres?.first])
         case .series(let s):
-            return DetailText.line(["剧集", s.year, model.seriesMetas[s.path]?.genres?.first])
+            return DetailText.line([L("剧集", "kind"), s.year, model.seriesMetas[s.path]?.genres?.first])
         }
     }
 
@@ -787,7 +787,7 @@ struct ClipFeedPage: View {
         }
         // 9.6 分以上多半是没几个人打的分（截图里一部恐怖片 10.0 分）：不当高分佳作
         guard let r, r >= 8, r < 9.6 else { return nil }
-        return String(format: "%.1f 分 · 高分佳作", r)
+        return String(format: L("%.1f 分 · 高分佳作"), r)
     }
 
     private var watchKey: (key: String, kind: WatchItem.Kind) {
@@ -804,7 +804,7 @@ struct ClipFeedPage: View {
             Haptics.light()
             withAnimation(.snappy) { model.watchlist.toggle(w.key, kind: w.kind) }
         } label: {
-            Label(added ? "已在想看" : "加入想看", systemImage: added ? "checkmark" : "plus")
+            Label(added ? L("已在想看") : L("加入想看"), systemImage: added ? "checkmark" : "plus")
                 // 加号换成对勾：符号原地替换（系统的 replace），不是一下子跳过去
                 .contentTransition(.symbolEffect(.replace))
                 .font(.headline)

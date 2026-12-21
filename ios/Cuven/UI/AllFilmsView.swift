@@ -30,7 +30,7 @@ struct AllFilmsView: View {
     enum Mode: String, CaseIterable, Identifiable {
         case playable, requestable
         var id: String { rawValue }
-        var title: String { self == .playable ? "可立即播放" : "可请求" }
+        var title: String { self == .playable ? L("可立即播放") : L("可请求") }
     }
 
     @State private var mode: Mode = .playable
@@ -96,7 +96,7 @@ struct AllFilmsView: View {
             }
             await catalog.ensure(hidden: hidden)
         }
-        .navigationTitle("全部影片")
+        .navigationTitle(L("全部影片"))
         .navigationBarTitleDisplayMode(.large)
         .sensoryFeedback(.selection, trigger: mode)
     }
@@ -104,7 +104,7 @@ struct AllFilmsView: View {
     /// 两边分开：可立即播放 / 可申请（系统的分段控件，iOS 26 上是一枚玻璃）。
     /// 打开分类的按钮不在这里了：每一年的「电影 ›」「剧集 ›」小标题就是（用户要求，见 KindLabel）
     private func picker(_ m: DSMetrics) -> some View {
-        Picker("显示", selection: $mode) {
+        Picker(L("显示", "filter"), selection: $mode) {
             ForEach(Mode.allCases) { Text($0.title).tag($0) }
         }
         .pickerStyle(.segmented)
@@ -200,8 +200,8 @@ private struct PlayableYear: View {
                 VStack(alignment: .leading, spacing: metrics.subsectionGap) {
                     if !movies.isEmpty {
                         VStack(alignment: .leading, spacing: metrics.titleGap) {
-                            KindLabel(title: "电影", route: .filmYear(.playableMovie, year), id: "all-films-kind-movie-\(year)",
-                                  hint: "打开 \(year) 年可立即播放的电影", metrics: metrics)
+                            KindLabel(title: L("电影"), route: .filmYear(.playableMovie, year), id: "all-films-kind-movie-\(year)",
+                                  hint: L("打开 \(year) 年可立即播放的电影"), metrics: metrics)
                             DSShelf(metrics: metrics) {
                                 ForEach(movies, id: \.path) { v in movieCard(v) }
                             }
@@ -209,8 +209,8 @@ private struct PlayableYear: View {
                     }
                     if !shows.isEmpty {
                         VStack(alignment: .leading, spacing: metrics.titleGap) {
-                            KindLabel(title: "剧集", route: .filmYear(.playableSeries, year), id: "all-films-kind-series-\(year)",
-                                  hint: "打开 \(year) 年可立即播放的剧集", metrics: metrics)
+                            KindLabel(title: L("剧集"), route: .filmYear(.playableSeries, year), id: "all-films-kind-series-\(year)",
+                                  hint: L("打开 \(year) 年可立即播放的剧集"), metrics: metrics)
                             DSShelf(metrics: metrics) {
                                 ForEach(shows, id: \.path) { s in seriesCard(s) }
                             }
@@ -238,10 +238,10 @@ private struct PlayableYear: View {
     private func seriesCard(_ s: Series) -> some View {
         let sm = model.seriesMetas[s.path]
         let art = model.seriesWideArt(s)
-        let sub = DetailText.line([s.seasonLabel, sm?.genres?.first])
+        let sub = DetailText.line([s.seasonText, sm?.genres?.first])
         return ZoomLink(route: .series(s), slot: "all-\(year)") {
             YearTrailerCard(still: art.url, cover: TMDBImage.url(sm?.poster ?? sm?.posterClean, "w185"), logo: art.logo,
-                            title: sm?.title ?? s.name, subtitle: sub, width: metrics.trailerCardWidth)
+                            title: s.displayTitle(sm), subtitle: sub, width: metrics.trailerCardWidth)
         }
         .accessibilityIdentifier("all-films-series")
         .seriesMenu(s)
@@ -568,8 +568,8 @@ private struct RequestableYear: View {
                 YearHeader(year: year, metrics: metrics, link: false)
                 // 和可立即播放一样：电影、剧集两排之间隔开一段（不出的那一排不占这一段）
                 VStack(alignment: .leading, spacing: metrics.subsectionGap) {
-                    row("电影", key: mk, page: mp, items: movies)
-                    row("剧集", key: tk, page: tp, items: series)
+                    row(L("电影"), key: mk, page: mp, items: movies)
+                    row(L("剧集"), key: tk, page: tp, items: series)
                 }
             }
             // 第一轮（/app/years）没给到、没问成的（网络不好、老版本）：滑到这一节、或者第一轮问完了再问一次（从第一页）；
@@ -603,7 +603,7 @@ private struct RequestableYear: View {
         let series = key.src == "tv"
         return KindLabel(title: title, route: .filmYear(FilmCategory(playable: false, series: series), year),
                          id: "all-films-kind-\(series ? "series" : "movie")-\(year)",
-                         hint: "打开 \(year) 年可请求的\(title)", metrics: metrics)
+                         hint: series ? L("打开 \(year) 年可请求的剧集") : L("打开 \(year) 年可请求的电影"), metrics: metrics)
     }
 
     @ViewBuilder
@@ -737,11 +737,11 @@ struct CatalogRequestState {
 
     /// 进行中、已就绪的照写；其余（没请求过、取消了、没能添加）放进了请求中心就是「已加入」
     var badge: YearCardBadge {
-        if let s = status, s.state == .done { return YearCardBadge(text: "已就绪", tone: .plain) }
-        if let s = status, s.state == .active { return YearCardBadge(text: s.stage == "release" ? "发行审批" : "已请求 \(s.pct)%", tone: .plain) }
-        if queued { return YearCardBadge(text: "已加入", tone: .plain) }
-        if status?.state == .failed { return YearCardBadge(text: "未能添加", tone: .alert) }
-        return YearCardBadge(text: "请求", tone: .accent)
+        if let s = status, s.state == .done { return YearCardBadge(text: L("已就绪"), tone: .plain) }
+        if let s = status, s.state == .active { return YearCardBadge(text: s.stage == "release" ? L("发行审批") : L("已请求 \(s.pct)%"), tone: .plain) }
+        if queued { return YearCardBadge(text: L("已加入"), tone: .plain) }
+        if status?.state == .failed { return YearCardBadge(text: L("未能添加"), tone: .alert) }
+        return YearCardBadge(text: L("请求", "action"), tone: .accent)
     }
 
     /// 请求进行中：剧照底边那道细进度
@@ -749,9 +749,10 @@ struct CatalogRequestState {
         status.flatMap { $0.state == .active ? Double($0.pct) / 100 : nil }
     }
 
-    /// 卡上那一行灰字：年份 · 类型（类型还没取到时有评分写评分）
+    /// 卡上那一行灰字：年份 · 类型（类型还没取到时有评分写评分）。类型存的是服务器给的中文名（CatalogArt），显示时才换成界面语言
     static func line(_ item: CatalogItem, art: CatalogArt.Art?) -> String {
-        DetailText.line([String(item.year.prefix(4)), art?.genre ?? (item.vote ?? 0 >= 1 ? String(format: "★ %.1f", item.vote ?? 0) : nil)])
+        let genre: String? = L10n.t(art?.genre)
+        return DetailText.line([String(item.year.prefix(4)), genre ?? (item.vote ?? 0 >= 1 ? String(format: "★ %.1f", item.vote ?? 0) : nil)])
     }
 }
 
@@ -766,12 +767,12 @@ struct CatalogRequestMenu: View {
         let st = state.status
         if item.src != "tv" && (st == nil || st?.state == .failed) {
             if basket.contains(item.catalogTitle, season: 0) {
-                Button("从请求中心移除", systemImage: "minus.circle") {
+                Button(L("从请求中心移除"), systemImage: "minus.circle") {
                     if let i = basket.items.first(where: { $0.kind == .movie && $0.id == item.id }) { basket.remove(i) }
                     Haptics.selection()
                 }
             } else {
-                Button("加入请求中心", systemImage: "plus.circle") {
+                Button(L("加入请求中心"), systemImage: "plus.circle") {
                     switch basket.add(item.catalogTitle, season: 0) {
                     case .added, .already: Haptics.success()
                     case .full: Haptics.error()
@@ -781,7 +782,7 @@ struct CatalogRequestMenu: View {
             }
         }
         if state.queued || st != nil {
-            Button("前往请求中心", systemImage: "arrow.down.circle") { basket.openCenter = true }
+            Button(L("前往请求中心"), systemImage: "arrow.down.circle") { basket.openCenter = true }
         }
     }
 }
