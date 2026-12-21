@@ -2349,6 +2349,14 @@
 //    · 面板「添加 Dropbox」：团队令牌自动带上 impersonate；缺权限说缺哪个，不建一个用不了的远端
 //    · 已经用团队令牌建好、没设 impersonate 的远端：about 碰上这个错，自己补上（config/update + fscache/clear）再问一次；
 //      同一个远端 10 分钟最多试一次。rclone 里的令牌只在服务器上用，不进回包、不进错误记录
+//  922 团队令牌只写进个人文件夹、后台能测（用户要求 2026-12-21「若使用 dropbox团队令牌 应该向个人文件夹传输内容 而非团队文件夹，
+//      允许后台测试」）；后台一键停掉所有作业（同日「允许后台一键停止所有作业」）
+//    · /api/link/dbxtest：每个 Dropbox 目标写进哪儿 —— 令牌是个人的还是整个团队的、以哪位成员的身份、
+//      rclone 从哪个命名空间看路径（没设 root_namespace = 成员自己的文件夹：团队空间里是他的成员文件夹）、
+//      落点文件夹是不是团队 / 共享文件夹；write = 真的建一个测试文件夹、从团队空间的根目录看它的完整路径、再删掉；
+//      fix = root_namespace 指着别处（团队空间的根目录）就清掉，之后写进个人文件夹
+//    · /api/link/stopall：job/list 的 runningIds 挨个 job/stop（一次最多 36 个，多了回 more），
+//      没有 runningIds 的老 rclone 按正在传的文件所属的组 job/stopgroup
 //  注意: Worker 出站仅支持 HTTP 端口 80/8080/8880/2052/2082/2086/2095
 //        因此 VPS 面板服务默认跑在 8080
 // ============================================================
@@ -2422,7 +2430,7 @@ function isBlockedHost(host) {
 /* 版本标识单一来源。核心名与编号分开存，是因为编号每次都动、名字不动；
    拼好的 VER 同时供 /version、关于卡、window.Cuven 三处消费，不会走散。 */
 const CORE  = 'Cuven Bangkok';
-const BUILD = '921 / (S)';
+const BUILD = '922 / (S)';
 const VER   = CORE + ' ' + BUILD;
 
 export default {
@@ -2698,11 +2706,13 @@ async function dbxToken(request) {
 const DBX_TEAM_ERR = /entire Dropbox Business team|operates on a single Dropbox account/i;
 const DBX_TEAM_FIX = '到 Dropbox App Console › 这个 App › Permissions 勾上（团队令牌要 members.read、team_data.member，再加 team_info.read 更省事），点 Submit，再在传输面板「添加 Dropbox」重新授权（原来的远端先删掉，名字照旧）';
 
-/* 调一个 Dropbox RPC 接口。body 是 null = 不带参数；member = 以这个团队成员的身份（Dropbox-API-Select-User） */
-async function dbxApi(tok, path, body, member) {
+/* 调一个 Dropbox RPC 接口。body 是 null = 不带参数；member = 以这个团队成员的身份（Dropbox-API-Select-User）；
+   [922] root = 从这个根命名空间看路径（团队空间的根目录，Dropbox-API-Path-Root）；不给 = 从成员自己的文件夹看 */
+async function dbxApi(tok, path, body, member, root) {
   const h = { Authorization: 'Bearer ' + tok };
   if (body != null) h['Content-Type'] = 'application/json';
   if (member) h['Dropbox-API-Select-User'] = member;
+  if (root) h['Dropbox-API-Path-Root'] = JSON.stringify({ '.tag': 'root', root: String(root) });
   let r;
   try {
     r = await fetch('https://api.dropboxapi.com/2/' + path, { method: 'POST', headers: h,
@@ -2763,6 +2773,17 @@ async function dbxRefresh(cid, csec, rt) {
     : { error: '令牌续不上（' + String(d.error_description || d.error || 'HTTP ' + r.status).slice(0, 120) + '）：到传输面板删掉这个远端重新授权' };
 }
 
+/* [922] 远端设置（config/get 读出来的）里能用的 access token：过期、或一分钟内过期，就用 refresh_token 续一个
+   （不写回 rclone，它自己会续）。回 { tok } 或 { error } */
+async function dbxCfgTok(cf) {
+  let tk = {}; try { tk = JSON.parse(cf.token || '{}') || {}; } catch (e) {}
+  const tok = String(tk.access_token || '');
+  if (tok && Date.parse(tk.expiry || '') > Date.now() + 60000) return { tok: tok };
+  if (!tk.refresh_token || !cf.client_id || !cf.client_secret)
+    return { error: '令牌过期了，又没法自己续（缺 refresh_token 或 App Key / Secret）：到传输面板删掉这个远端重新授权' };
+  return dbxRefresh(String(cf.client_id), String(cf.client_secret), String(tk.refresh_token));
+}
+
 /* 已经用团队令牌建好、没设 impersonate 的远端（921 以前在面板建的）：读出它的令牌（config/get，只在这里用），
    找出成员邮箱，config/update 补上 impersonate，清一次 rclone 的远端缓存。
    同一个远端 10 分钟最多试一次（结果记着，期间直接回上一次的） */
@@ -2779,22 +2800,105 @@ async function dbxTeamHeal(env, remote) {
   const cf = g.data || {};
   if (cf.type !== 'dropbox') return done({ error: '不是 Dropbox 远端' });
   if (cf.impersonate) return done({ error: '已经设了以成员身份读写，Dropbox 还是不认：到传输面板删掉这个远端重新授权' });
-  let tk = {}; try { tk = JSON.parse(cf.token || '{}') || {}; } catch (e) {}
-  let tok = String(tk.access_token || '');
-  if (!tok || !(Date.parse(tk.expiry || '') > Date.now() + 60000)) {
-    if (!tk.refresh_token || !cf.client_id || !cf.client_secret)
-      return done({ error: '令牌过期了，又没法自己续（缺 refresh_token 或 App Key / Secret）：到传输面板删掉这个远端重新授权' });
-    const rf = await dbxRefresh(String(cf.client_id), String(cf.client_secret), String(tk.refresh_token));
-    if (rf.error) return done({ error: rf.error });
-    tok = rf.tok;
-  }
-  const who = await dbxTeamMember(tok);
+  const t = await dbxCfgTok(cf);
+  if (t.error) return done({ error: t.error });
+  const who = await dbxTeamMember(t.tok);
   if (who.error) return done({ error: who.error });
   const u = await linkRc(env, 'config/update', { name: name, parameters: { impersonate: who.email }, opt: { nonInteractive: true } }, 30000);
   if (!u.ok) return done({ error: 'rclone 没改成：' + u.error });
   /* rclone 缓存着没设 impersonate 的远端：清掉（老的 rclone 没有 fscache/clear，不管结果） */
   await linkRc(env, 'fscache/clear', {}, 5000);
   return done({ ok: 1 });
+}
+
+/* [922] 这个 Dropbox 远端把东西写进哪儿（后台「测试 Dropbox」；用户要求 2026-12-21「若使用 dropbox团队令牌 应该向个人文件夹传输内容
+   而非团队文件夹，允许后台测试」）。
+   rclone 的路径都不带开头的 /（落点去掉了两头的 /）：远端没设 root_namespace 时从（被冒用的）成员自己的文件夹看 ——
+   团队空间里是他的成员文件夹，老式团队、个人号是他自己的 Dropbox，都是个人的。
+   · root_namespace 指着别处（比如团队空间的根目录）：o.fix 时清掉、清一次 rclone 的远端缓存，之后写进个人文件夹；不 fix 只报告
+   · 落点文件夹本身是团队 / 共享文件夹，或者在这种文件夹里面：内容会进团队文件夹 —— 只报告（换落点去传输设置）
+   · o.write：真的在落点里建一个测试文件夹，用 Dropbox API 找它（先在成员自己的文件夹里找，找不到再去团队空间的根目录找），
+     从团队空间的根目录看它的完整路径，再删掉
+   回 { remote, ok, team, member（打码的邮箱）, teamSpace, home, path, where, was, fixed, auto, test, error }：
+   where = personal / team（团队空间的根目录）/ other；auto = personal / shared / none（还没有，第一次传输时在个人文件夹里建）/ unknown。
+   令牌、完整的邮箱不进回包 */
+const dbxMask = e => String(e || '').replace(/^(.{0,2})[^@]*(@.*)$/, '$1***$2');
+async function dbxWhere(env, remote, c, o) {
+  const name = String(remote || '').replace(/:.*$/, '');
+  const out = { remote: remote, ok: 0 };
+  if (!name || tfLocked(name)) return Object.assign(out, { error: TF_LOCK_MSG });
+  let g = await linkRc(env, 'config/get', { name: name }, 15000);
+  if (!g.ok) return Object.assign(out, { error: '读不到这个远端的设置：' + g.error });
+  let cf = g.data || {};
+  if (cf.type !== 'dropbox') return Object.assign(out, { error: '不是 Dropbox 远端' });
+  const t = await dbxCfgTok(cf);
+  if (t.error) return Object.assign(out, { error: t.error });
+  /* 个人号的令牌：直接问得到账号；整个团队的令牌：Dropbox 回「operates on a single Dropbox account」 */
+  let acc = await dbxApi(t.tok, 'users/get_current_account', null);
+  let member = '';
+  if (!acc.ok && DBX_TEAM_ERR.test(acc.error)) {
+    out.team = 1;
+    if (!cf.impersonate) {
+      /* 921 以前建的、还没补 impersonate：先补上，再读一次设置 */
+      const h = await dbxTeamHeal(env, remote);
+      if (!h.ok) return Object.assign(out, { error: '团队令牌：' + h.error });
+      g = await linkRc(env, 'config/get', { name: name }, 15000);
+      if (g.ok) cf = g.data || {};
+      if (!cf.impersonate) return Object.assign(out, { error: '团队令牌：补上以成员身份读写没成功，过几分钟再测' });
+    }
+    const gi = await dbxApi(t.tok, 'team/members/get_info_v2', { members: [{ '.tag': 'email', email: String(cf.impersonate) }] });
+    if (!gi.ok) return Object.assign(out, { error: dbxWhy(gi) });
+    const mi = (gi.data.members_info || [])[0] || {};
+    if (mi['.tag'] !== 'member_info' || !mi.profile || !mi.profile.team_member_id)
+      return Object.assign(out, { error: 'Dropbox 团队里查不到设好的这位成员：到传输面板删掉这个远端重新授权' });
+    member = String(mi.profile.team_member_id);
+    acc = await dbxApi(t.tok, 'users/get_current_account', null, member);
+  }
+  if (!acc.ok) return Object.assign(out, { error: '问不到账号：' + (out.team ? dbxWhy(acc) : acc.error) });
+  const a = acc.data || {}, ri = a.root_info || {};
+  const rootNs = String(ri.root_namespace_id || ''), homeNs = String(ri.home_namespace_id || '');
+  const tsp = !!(rootNs && homeNs && rootNs !== homeNs);
+  Object.assign(out, { member: dbxMask(a.email), teamSpace: tsp ? 1 : 0, home: tsp ? String(ri.home_path || '') : '' });
+  const autoPath = c.auto ? '/' + c.auto : '';
+  out.path = out.home + (autoPath || '/');
+  const ns = String(cf.root_namespace || '');
+  out.where = !ns || ns === homeNs ? 'personal' : ns === rootNs ? 'team' : 'other';
+  if (out.where !== 'personal') {
+    out.path = '';
+    if (!o.fix) return Object.assign(out, { ok: 1 });
+    const u = await linkRc(env, 'config/update', { name: name, parameters: { root_namespace: '' }, opt: { nonInteractive: true } }, 30000);
+    if (!u.ok) return Object.assign(out, { error: '没改成（rclone：' + u.error + '）' });
+    await linkRc(env, 'fscache/clear', {}, 5000);
+    Object.assign(out, { fixed: 1, was: out.where, where: 'personal', path: out.home + (autoPath || '/') });
+  }
+  /* 落点文件夹：从成员自己的文件夹看（rclone 现在也这么看）。在共享 / 团队文件夹里的东西带着那个文件夹的 ID；
+     团队空间里，成员文件夹自己的 ID 就是 home_namespace_id，不算 */
+  if (autoPath) {
+    const m = await dbxApi(t.tok, 'files/get_metadata', { path: autoPath }, member);
+    if (m.ok) {
+      const si = (m.data || {}).sharing_info || {};
+      const sid = String(si.shared_folder_id || si.parent_shared_folder_id || '');
+      out.auto = sid && sid !== homeNs ? 'shared' : 'personal';
+    } else out.auto = /not_found/.test(m.error) ? 'none' : 'unknown';
+  } else out.auto = 'personal';
+  if (o.write) {
+    const rel = (c.auto ? c.auto + '/' : '') + '.cuven-check-' + Date.now().toString(36);
+    const mk = await linkRc(env, 'operations/mkdir', { fs: remote, remote: rel }, 20000);
+    if (!mk.ok) out.test = { ok: 0, error: '测试文件夹建不出来：' + mk.error };
+    else {
+      let f = await dbxApi(t.tok, 'files/get_metadata', { path: '/' + rel }, member);
+      let mine = f.ok ? 1 : 0, full = '';
+      if (!f.ok && tsp) f = await dbxApi(t.tok, 'files/get_metadata', { path: '/' + rel }, member, rootNs);
+      if (f.ok && tsp && (f.data || {}).id) {
+        const fr = mine ? await dbxApi(t.tok, 'files/get_metadata', { path: String(f.data.id) }, member, rootNs) : f;
+        if (fr.ok) full = String((fr.data || {}).path_display || '');
+      } else if (f.ok) full = String((f.data || {}).path_display || '');
+      const rm = await linkRc(env, 'operations/rmdir', { fs: remote, remote: rel }, 20000);
+      out.test = f.ok ? { ok: 1, personal: mine && out.auto !== 'shared' ? 1 : 0, path: full, cleaned: rm.ok ? 1 : 0 }
+                      : { ok: 0, error: '建了，但用 Dropbox API 找不到它（' + String(f.error || '').slice(0, 120) + '）', cleaned: rm.ok ? 1 : 0 };
+    }
+  }
+  return Object.assign(out, { ok: 1 });
 }
 
 /* ══════════════════ 采集线程（Web Worker 源）══════════════════
@@ -13876,6 +13980,7 @@ const LINK_RC = new Set([
   'sync/copy', 'sync/move',
   'config/create', 'fscache/clear',                                    // [913] pikpak-auth：换 PikPak 账号
   'config/get', 'config/update',                                       // [921] 团队令牌：读出远端的令牌、补上 impersonate（dbxTeamHeal，只在服务器上用）
+  'operations/rmdir',                                                  // [922] 测试 Dropbox：删掉刚建的空测试文件夹
   'operations/about',                                                  // [913] about：两边网盘的容量
   'config/listremotes',                                                // [915] 存「更多 Dropbox 目标」前核对远端在不在
   'core/stats-delete'                                                  // [920] pikpak-probe 探完删掉自己的统计组
@@ -14349,6 +14454,8 @@ async function linkPool(list, n, fn) {
 const LINK_BATCH = 16, LINK_PURGE = 8;
 /* [911] organize 一次最多删几个：免费版每次调用 50 个子请求，减去列目录（连重试 3 次），再留点余量 */
 const LINK_ORG_MAX = 40;
+/* [922] stopall 一次最多停几个作业：一个 job/list 加上这么多次 job/stop，连上偶尔换备用入口，留在 50 个子请求以内 */
+const LINK_STOP_MAX = 30;
 /* [910] batch-copy 最晚什么时候发 sync/copy：调用方 60 秒超时，sync/copy 再给 15 秒，55 秒以内回到调用方 */
 const LINK_LAUNCH_BY = 40000;
 const linkGlob = s => String(s).replace(/[*?\[\]{}\\]/g, '\\$&');
@@ -14635,7 +14742,13 @@ async function linkApi(request, env, p) {
     if (p === '/api/link/stats') {
       const [st, jl] = await Promise.all([linkRc(env, 'core/stats', {}, 15000), linkRc(env, 'job/list', {}, 15000)]);
       if (!st.ok && !jl.ok) return fail(st);
-      return json({ stats: st.ok ? st.data : { error: st.error }, jobs: jl.ok ? jl.data : { error: jl.error } });
+      /* [922] runningIds 里去掉这两次调用自己：真 rclone 同步调用也占作业号，问的那一刻它们也算「在跑」 */
+      let jobs = jl.ok ? jl.data : { error: jl.error };
+      if (jl.ok && Array.isArray((jl.data || {}).runningIds)) {
+        const self = new Set([st.rcid, jl.rcid].filter(Boolean));
+        jobs = Object.assign({}, jl.data, { runningIds: jl.data.runningIds.filter(x => !self.has(parseInt(x, 10))) });
+      }
+      return json({ stats: st.ok ? st.data : { error: st.error }, jobs: jobs });
     }
     if (p === '/api/link/ping') {
       const r = await linkRc(env, 'core/version', {}, 15000);
@@ -14759,6 +14872,47 @@ async function linkApi(request, env, p) {
       const r = await linkRc(env, 'job/stop', { jobid: id }, 15000);
       if (!r.ok && !(r.rc && /not found/i.test(r.error || ''))) return fail(r);
       return json({ ok: 1 });
+    }
+
+    /* [922] 停掉 VPS 上所有在跑的作业（后台「全部停止」）：job/list 的 runningIds（rclone 1.70 起有）新的先停，挨个 job/stop，
+       一次最多 LINK_STOP_MAX 个（免费版一次调用最多 50 个子请求），没停完回 more: 1，后台再叫一次。真 rclone 每个 rc 调用都占一个
+       作业号，这一次自己的 job/list 也在 runningIds 里：按它的作业号（X-Rclone-Jobid）跳过。
+       老 rclone 没有 runningIds：看统计里正在传的文件属于哪个组，一组一个 job/stopgroup（还在列目录、核对的作业停不到，回 partial: 1）。
+       停下的作业 rclone 记成失败（context canceled），请求添加的看门狗之后会从断点重开 —— 要停住，后台一起暂停请求添加的定时任务 */
+    if (p === '/api/link/stopall') {
+      const jl = await linkRc(env, 'job/list', {}, 15000);
+      if (!jl.ok) return fail(jl);
+      const d = jl.data || {};
+      const res = { ok: 1, stopped: [], failed: [], more: 0 };
+      if (Array.isArray(d.runningIds)) {
+        const ids = Array.from(new Set(d.runningIds.map(x => parseInt(x, 10)).filter(x => x > 0 && x !== jl.rcid))).sort((x, y) => y - x);
+        const part = ids.slice(0, LINK_STOP_MAX);
+        const rs = await linkPool(part, 4, id => linkRc(env, 'job/stop', { jobid: id }, 15000));
+        part.forEach((id, i) => {
+          if (rs[i].ok || (rs[i].rc && /not found/i.test(rs[i].error || ''))) res.stopped.push(id);
+          else res.failed.push({ id: id, error: String(rs[i].error || '出错了').slice(0, 160) });
+        });
+        res.more = ids.length > part.length ? 1 : 0;
+        return json(res);
+      }
+      const st = await linkRc(env, 'core/stats', {}, 15000);
+      if (!st.ok) return fail(st);
+      const groups = Array.from(new Set(((st.data || {}).transferring || []).map(x => x && x.group).filter(Boolean).map(String))).slice(0, LINK_STOP_MAX);
+      const rs = await linkPool(groups, 4, gn => linkRc(env, 'job/stopgroup', { group: gn }, 15000));
+      res.groups = [];
+      groups.forEach((gn, i) => { if (rs[i].ok) res.groups.push(gn); else res.failed.push({ group: gn, error: String(rs[i].error || '出错了').slice(0, 160) }); });
+      res.partial = 1;
+      return json(res);
+    }
+
+    /* [922] 后台「测试 Dropbox」：每个 Dropbox 目标写进哪儿（见 dbxWhere）。{ dst, write, fix }：dst = 只测这一个；
+       write = 真的建、删一个测试文件夹；fix = root_namespace 指着别处就清掉。一个接一个测（免费版一次调用最多 50 个子请求，
+       一个目标最多十几个），最多测 3 个，多的回 skipped */
+    if (p === '/api/link/dbxtest') {
+      const all = b.dst != null && b.dst !== '' ? [c.dropbox] : [primary].concat(c.dropboxes.filter(x => x !== primary));
+      const out = [];
+      for (const x of all.slice(0, 3)) out.push(await dbxWhere(env, x, c, { write: !!b.write, fix: !!b.fix }));
+      return json({ dropboxes: out, skipped: all.slice(3), auto: c.auto });
     }
 
     /* [908] 一次问好几个作业（请求添加每一轮只发一次）：{ ids: [..] } → { jobs: { id: 同 /api/link/job } }，最多 12 个
