@@ -174,11 +174,12 @@ enum SecurityAPI {
 
     // MARK: 这台设备
 
-    /// 登录时报给后端的设备（账户页「登录的设备」、新设备登录提醒、光学配对的确认卡上显示）
+    /// 登录时报给后端的设备（账户页「登录的设备」、新设备登录提醒、光学配对的确认卡上显示）。
+    /// 名字是机型（iPhone 17 Pro、iPad（第 9 代）……，DeviceModel.swift）：以前一律「iPhone · Cuven」「iPad · Cuven」，几台认不出来
     @MainActor
     static var device: [String: String] {
         let pad = UIDevice.current.userInterfaceIdiom == .pad
-        return ["name": pad ? "iPad · Cuven" : "iPhone · Cuven", "platform": pad ? "ipados" : "ios", "app": appVersion]
+        return ["name": DeviceModel.name, "platform": pad ? "ipados" : "ios", "app": appVersion]
     }
 
     static var appVersion: String {
@@ -345,10 +346,16 @@ enum SecurityAPI {
         return await authedJSON("GET", "/v1/devices", as: R.self).map(\.devices)
     }
 
+    /// 让一条登录退出。id 是「s_」开头的 base64url（字母、数字、- 和 _）：这几个字原样放进路径——
+    /// 以前只留字母数字，「_」被转成 %5F，后端按原样的路径比对找不到，回「没有这台设备」（用户截图），
+    /// 「登录的设备」里点「退出登录」从来没成过，换登录时顺手登出这台旧的那一条也没成过，同一台留下好几条
     static func removeDevice(_ id: String) async -> Result<OK, Failure> {
-        let safe = id.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? id
+        let safe = id.addingPercentEncoding(withAllowedCharacters: pathSegmentAllowed) ?? id
         return await authedJSON("DELETE", "/v1/devices/" + safe, as: OK.self)
     }
+
+    /// 路径里一段原样放的字（RFC 3986 的 unreserved）：字母、数字、- . _ ~
+    private static let pathSegmentAllowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
 
     // MARK: 头像图
 

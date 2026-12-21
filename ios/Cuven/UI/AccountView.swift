@@ -208,7 +208,7 @@ struct AvatarViewer: View {
 ///   顶替以前那颗「个人档案」胶囊钮和它推进去的那一页（那一页的「登录方式」「登录时间」挪到「登录与安全」）；
 /// · 下面每一组是一行粗体的组名 + 一张圆角 26 的半透明卡，卡里一行一项：左边一枚灰色符号，标题 + 一行灰色说明，右边「›」、开关或数值；
 /// · 往上滚过头部，名字接到导航栏里；当弹层用时右上是系统的关闭钮（iOS 26 的玻璃圆钮），当标签页时没有。
-/// 内容：个人资料卡、网络、使用洞察（含「清除缓存」）、观看（含「小组件」页、「清除继续观看」）、通知、播放、反馈（报告问题、晃动开关）、登录与安全（「片库」「关于」「存储」三组用户要求移除 / 并走），最底下单独一张「退出登录」（先用系统的确认：C44、C47；文案照网页版）。
+/// 内容：个人资料卡、网络、使用洞察（含「清除缓存」）、观看（含「小组件」页、新片上架通知；「清除继续观看」在「继续观看」那一页里）、播放、语言（界面语言、首选音轨、首选字幕）、兼容性（只有旧机型有）、反馈（报告问题、晃动开关）、登录与安全（「片库」「关于」「存储」三组用户要求移除 / 并走），最底下单独一张「退出登录」（先用系统的确认：C44、C47；文案照网页版）。
 /// 「新片上架通知」打开的那一刻才向系统要权限（C78、C79）；系统里关着就多一行「打开设置」（C97）。
 struct AccountView: View {
     /// 是标签栏「我的」那一页（不是弹层）：没有关闭钮
@@ -228,8 +228,7 @@ struct AccountView: View {
     @AppStorage(PlayerDiagnostics.key) private var playerDiagnostics = PlayerDiagnostics.Level.off.rawValue
     /// 诊断（插帧诊断、播放器诊断）只给控制台里指定的账户（用户要求 2026-12-18「给所有人移除诊断入口只给指定人开放」）
     @AppStorage(PlayerDiagnostics.allowedKey) private var diagnosticsAllowed = false
-    /// 改进兼容性（Compat.swift）：没选过的时候按机型（旧机型开）
-    /// 改进兼容性的档位：关闭 / 标准 / 增强（Compat.swift）
+    /// 改进兼容性的档位：关闭 / 标准 / 增强（Compat.swift）。没选过的时候按机型（旧机型开）；这一组只有旧机型有
     @State private var compatLevel = Compat.level
     /// 影院光影（半折播放器：画面里的光映在控制卡片上）的模式，这一行显示当前是哪一种
     /// 首选音轨 / 首选字幕（用户要求，TrackPrefs.swift）
@@ -244,7 +243,7 @@ struct AccountView: View {
     @State private var profileSheet: ProfileSheet?
     /// 查看头像（点头部的头像）：整屏看大头像
     @State private var viewingAvatar = false
-    /// 在线字幕服务的状态（「播放」里「首选字幕」下面那一行）：每次打开账户页问一次（后端缓存 10 分钟）
+    /// 在线字幕服务的状态（「语言」里「首选字幕」下面那一行）：每次打开账户页问一次（后端缓存 10 分钟）
     @State private var subsProbe = SubsStatusProbe()
     /// 顶上导航栏那一截有多高（滚动区顶部的安全区）：滚过头部以后「头像 + 名字」那一行放在这一截里
     @State private var navTop: CGFloat = 56
@@ -295,11 +294,16 @@ struct AccountView: View {
                         if !duoColumn { interfaceGroup }
                         // 界面语言（用户要求 2026-12-21「允许APP内切换语言」）：iPhone Duo 折起时也有
                         languageGroup
-                        compatGroup
+                        // 兼容性（用户要求 2026-12-21「自动识别机型 仅旧机型显示」）：只有旧机型（Compat.legacyDevice）有这一组
+                        if Compat.legacyDevice { compatGroup }
                         // 反馈（用户要求的晃动反馈：不晃也能从这里报告问题，晃动开关也在这里）
                         feedbackGroup
                         securityGroup
-                        signOutGroup
+                        // 退出登录那张卡，底下一行版本（用户要求 2026-12-21「Cuven Max Private Assets (版本号)」）
+                        VStack(spacing: 18) {
+                            signOutGroup
+                            versionFooter
+                        }
                     }
                     // 名字下面直接是个人资料卡（没有组名），比以前到第一个组名（40）近一点
                     .padding(.top, 28)
@@ -335,17 +339,6 @@ struct AccountView: View {
             .overlay(alignment: .top) {
                 AccountTopBarSlot(scroll: headerScroll, name: displayName, height: navTop,
                                   leading: hsc == .compact ? 16 : 24, tint: tint)
-            }
-            // 文案照网页版的退出确认（logout-sheet）；仍是系统的确认（C44、C47）
-            .confirmationDialog(L("要退出登录吗？"), isPresented: $confirmSignOut, titleVisibility: .visible) {
-                Button(L("退出登录"), role: .destructive) {
-                    dismiss()
-                    // 登录层淡入（网页版鉴权层打开：0.28 秒 --silk-in）
-                    withAnimation(.timingCurve(0.22, 0.68, 0.28, 1, duration: 0.28)) { account.signOut() }
-                }
-                Button(L("取消"), role: .cancel) {}
-            } message: {
-                Text(L("退出后，下次使用需要重新登录。"))
             }
             .sheet(item: $profileSheet) { ProfileSheetView(sheet: $0) }
             // 不用 zoom 转场：它给头像套了一层方的容器，头像的软影落在方块上，头像四周出现一圈方形的暗影（用户截图）
@@ -440,16 +433,7 @@ struct AccountView: View {
             }
             .buttonStyle(AccountRowPress())
             AccountDivider()
-            // 与好友一起看：收到的邀请（往上推掉的、App 关着时收到的都在这里；发起是在详情页按住「播放」@ 好友）。
-            // 不给人看房间码（用户要求）
-            Button {
-                WatchParty.shared.openInvites(model: model)
-            } label: {
-                AccountRow(icon: "person.2", title: L("一起看邀请"), subtitle: watchInviteText) { AccountChevron() }
-            }
-            .buttonStyle(AccountRowPress())
-            .accessibilityIdentifier("account-watch-join")
-            AccountDivider()
+            // 「一起看邀请」那一行按用户要求移除（2026-12-21：一起看的邀请是即时弹窗，不用到这里翻）
             // 小组件页（用户要求专门一页：上方无缝形变的预览、底部小 / 中 / 大滑块；WidgetPreview.swift）
             NavigationLink {
                 WidgetStudioView()
@@ -463,18 +447,9 @@ struct AccountView: View {
             AccountDivider()
             // 新片上架通知（以前单独一组「通知」，用户要求并进「观看」）
             notifyRows
-            AccountDivider()
-            // 以前在「存储」那一组；「清除缓存」挪进「使用洞察」那张卡以后，这一组只剩它，挪到这里和继续观看放在一起；
-            // 会清掉东西的放在这一组最后（C44）
-            // 单独一个小视图读观看进度：放片时进度每 5 秒写一次，整个「我的」页不跟着重算（流畅度巡查）
-            AccountClearContinueRow()
+            // 「清除继续观看」以前是这一组的最后一行，用户要求放到「继续观看」那一项下（2026-12-21）：
+            // 现在在「继续观看」那一页的右上角（ShelfView.swift 的 ClearContinueButton）
         }
-    }
-
-    /// 「一起看邀请」那一行的说明：有几个邀请；没有就说怎么会有
-    private var watchInviteText: String {
-        let n = WatchInboxStore.shared.invites.count
-        return n > 0 ? L("\(n) 个好友邀请你一起看") : L("好友 @ 你一起看时会出现在这里")
     }
 
     /// 新片上架通知：打开开关的那一刻才向系统要通知权限，不在启动时、也不在隐私闸门里问（C78、C79）。
@@ -500,9 +475,9 @@ struct AccountView: View {
         }
     }
 
+    /// 播放：自动播放下一集、流畅插帧（和它的几项）、播放器诊断。首选音轨 / 首选字幕挪到「语言」（用户要求 2026-12-21）。
+    /// 分隔线放在每一行的前面：后面几行按开关出现，放在后面会在这一组的最后多出一条
     private var playbackGroup: some View {
-        let audio = TrackPrefs.Audio(rawValue: audioPref) ?? .auto
-        let subtitle = TrackPrefs.Subtitle(rawValue: subtitlePref) ?? .auto
         let interpolation = FrameInterpolation.Mode(rawValue: interpolationMode) ?? .off
         return AccountGroup(title: L("播放", "settings")) {
             AccountRow(icon: "forward.end", title: L("自动播放下一集"), subtitle: L("一集播完后自动播放下一集")) {
@@ -527,8 +502,8 @@ struct AccountView: View {
             .accessibilityLabel(L("流畅插帧"))
             .accessibilityValue(interpolation.label)
             .accessibilityHint(interpolation.hint)
-            AccountDivider()
             if interpolation != .off, diagnosticsAllowed {
+                AccountDivider()
                 Menu {
                     Picker(L("插帧诊断"), selection: $interpolationDiagnostics) {
                         ForEach(FrameInterpolation.Diagnostics.allCases) { Text($0.label).tag($0.rawValue) }
@@ -542,9 +517,9 @@ struct AccountView: View {
                 .buttonStyle(AccountRowPress())
                 .accessibilityLabel(L("插帧诊断"))
                 .accessibilityValue(interpolationDiagnosticsValue.label)
-                AccountDivider()
             }
             if interpolation == .motion {
+                AccountDivider()
                 AccountRow(icon: "brain", title: L("神经关键帧"), subtitle: L("画面复杂时改用系统插帧，过渡更自然；关闭后更省电")) {
                     Toggle(L("神经关键帧"), isOn: $interpolationNeural)
                         .labelsHidden()
@@ -558,55 +533,59 @@ struct AccountView: View {
                         .accessibilityHint(L("适用于 HDR10 和 HLG，杜比视界始终原样播放"))
                         .tint(.green)
                 }
-                AccountDivider()
             }
             if diagnosticsAllowed {
-                playerDiagnosticsRow
                 AccountDivider()
+                playerDiagnosticsRow
             }
             // 「影院光影」「光影实验室」两行按用户要求移除（参数固定，模式在播放器 Touch Bar 的「光效」上换）
-            // 首选音轨 / 首选字幕（用户要求「允许设置字幕和音轨首选项」）：整行是一颗系统弹出菜单，勾着当前那一项（C11）
-            Menu {
-                Picker(L("首选音轨"), selection: $audioPref) {
-                    ForEach(TrackPrefs.Audio.allCases) { Text($0.label).tag($0.rawValue) }
-                }
-            } label: {
-                AccountRow(icon: "waveform", title: L("首选音轨"), subtitle: audio.hint) {
-                    AccountMenuValue(audio.label)
-                }
-            }
-            .menuStyle(.button)
-            .buttonStyle(AccountRowPress())
-            .accessibilityLabel(L("首选音轨"))
-            .accessibilityValue(audio.label)
-            .accessibilityHint(audio.hint)
-            AccountDivider()
-            Menu {
-                Picker(L("首选字幕"), selection: $subtitlePref) {
-                    ForEach(TrackPrefs.Subtitle.allCases) { Text($0.label).tag($0.rawValue) }
-                }
-            } label: {
-                AccountRow(icon: "captions.bubble", title: L("首选字幕"), subtitle: subtitle.hint) {
-                    AccountMenuValue(subtitle.label)
-                }
-            }
-            .menuStyle(.button)
-            .buttonStyle(AccountRowPress())
-            .accessibilityLabel(L("首选字幕"))
-            .accessibilityValue(subtitle.label)
-            .accessibilityHint(subtitle.hint)
-            // 在线字幕服务的状态（用户要求）：正常 / 额度用完 / 账号不对 / 连不上 / 没开启；点一下重新检测（AccountSubsStatus.swift）
-            // 只给诊断账户（和「播放器诊断」同一道闸）：这一行不出现，它 .task 里的检测也就不会发出去
-            if diagnosticsAllowed {
-                AccountDivider()
-                SubsStatusRow(probe: subsProbe)
-            }
         }
-        .sensoryFeedback(.selection, trigger: audioPref)
-        .sensoryFeedback(.selection, trigger: subtitlePref)
         .sensoryFeedback(.selection, trigger: interpolationMode)
         .sensoryFeedback(.selection, trigger: interpolationDiagnostics)
         .sensoryFeedback(.selection, trigger: playerDiagnostics)
+    }
+
+    /// 首选音轨 / 首选字幕（用户要求「允许设置字幕和音轨首选项」）：整行是一颗系统弹出菜单，勾着当前那一项（C11）。
+    /// 以前在「播放」里，用户要求归到「语言」下（2026-12-21），排在「界面语言」后面
+    @ViewBuilder
+    private var trackPrefRows: some View {
+        let audio = TrackPrefs.Audio(rawValue: audioPref) ?? .auto
+        let subtitle = TrackPrefs.Subtitle(rawValue: subtitlePref) ?? .auto
+        Menu {
+            Picker(L("首选音轨"), selection: $audioPref) {
+                ForEach(TrackPrefs.Audio.allCases) { Text($0.label).tag($0.rawValue) }
+            }
+        } label: {
+            AccountRow(icon: "waveform", title: L("首选音轨"), subtitle: audio.hint) {
+                AccountMenuValue(audio.label)
+            }
+        }
+        .menuStyle(.button)
+        .buttonStyle(AccountRowPress())
+        .accessibilityLabel(L("首选音轨"))
+        .accessibilityValue(audio.label)
+        .accessibilityHint(audio.hint)
+        AccountDivider()
+        Menu {
+            Picker(L("首选字幕"), selection: $subtitlePref) {
+                ForEach(TrackPrefs.Subtitle.allCases) { Text($0.label).tag($0.rawValue) }
+            }
+        } label: {
+            AccountRow(icon: "captions.bubble", title: L("首选字幕"), subtitle: subtitle.hint) {
+                AccountMenuValue(subtitle.label)
+            }
+        }
+        .menuStyle(.button)
+        .buttonStyle(AccountRowPress())
+        .accessibilityLabel(L("首选字幕"))
+        .accessibilityValue(subtitle.label)
+        .accessibilityHint(subtitle.hint)
+        // 在线字幕服务的状态（用户要求）：正常 / 额度用完 / 账号不对 / 连不上 / 没开启；点一下重新检测（AccountSubsStatus.swift）
+        // 只给诊断账户（和「播放器诊断」同一道闸）：这一行不出现，它 .task 里的检测也就不会发出去
+        if diagnosticsAllowed {
+            AccountDivider()
+            SubsStatusRow(probe: subsProbe)
+        }
     }
 
     /// 「界面」：智能添加按钮。上面一块能点的预览（和详情页同一颗「+」），下面是开关
@@ -624,7 +603,7 @@ struct AccountView: View {
         .sensoryFeedback(.selection, trigger: smartAdd)
     }
 
-    /// 「语言」：界面语言（跟随系统 / 简体中文 / English）。整行是一颗系统弹出菜单，和「流畅插帧」那一行一样。
+    /// 「语言」：界面语言（跟随系统 / 简体中文 / English），下面是首选音轨、首选字幕。整行是一颗系统弹出菜单，和「流畅插帧」那一行一样。
     /// 选了马上换，停在这一页不动（L10n.setChoice：用过 L() 的视图自己重画）；系统自己的界面（播放器的音轨 / 字幕菜单、
     /// 系统弹窗的按钮）下次打开 App 时跟上
     private var languageGroup: some View {
@@ -644,8 +623,13 @@ struct AccountView: View {
             .accessibilityLabel(L("界面语言"))
             .accessibilityValue(choice.title)
             .accessibilityIdentifier("account-language")
+            AccountDivider()
+            // 首选音轨 / 首选字幕（用户要求 2026-12-21 从「播放」归到这里）
+            trackPrefRows
         }
         .sensoryFeedback(.selection, trigger: choice)
+        .sensoryFeedback(.selection, trigger: audioPref)
+        .sensoryFeedback(.selection, trigger: subtitlePref)
     }
 
     /// 播放器诊断（用户要求「加一个播放器诊断 hud 设置」：画面停在一帧、声音照走时截图反馈；Core/PlayerDiagnostics.swift）：
@@ -672,7 +656,8 @@ struct AccountView: View {
         FrameInterpolation.Diagnostics(rawValue: interpolationDiagnostics) ?? .off
     }
 
-    /// 改进兼容性（用户要求：iPad（第 9 代）和更早的机型放不了）。说明照实写：改的是片源的规格标记，画面数据不变
+    /// 改进兼容性（用户要求：iPad（第 9 代）和更早的机型放不了）。说明照实写：改的是片源的规格标记，画面数据不变。
+    /// 只在旧机型上出现（上面 body 里按 Compat.legacyDevice 认机型）；别的机型不用选，放不了时播放器自己升档（Player.swift）
     private var compatGroup: some View {
         AccountGroup(title: L("兼容性")) {
             AccountRow(icon: "ipad.landscape", title: L("改进兼容性"),
@@ -696,20 +681,12 @@ struct AccountView: View {
     // 「片库」（片子数量、刷新片库）和「关于」（版本、片源、账户服务）两组用户要求移除；片库照常在主页下拉刷新
 
 
-    /// 面容 ID 快速登录的开关；下面两行（这次怎么登录的、什么时候）以前在「个人档案」那一页，那一页由个人资料卡顶替后挪到这里
+    /// 登录方式、登录的设备，下面是面容 ID / 触控 ID 快速登录的开关（用户要求放在「登录的设备」下面）；
+    /// 「登录方式」以前在「个人档案」那一页，那一页由个人资料卡顶替后挪到这里
     @ViewBuilder
     private var securityGroup: some View {
         if let s = account.session {
             AccountGroup(title: L("登录与安全")) {
-                if account.loginRequired && account.biometryAvailable {
-                    AccountRow(icon: account.biometrySymbol, title: L("使用\(account.biometryName) 登录"), subtitle: L("下次轻点一下即可登录")) {
-                        Toggle(L("使用\(account.biometryName) 登录"), isOn: faceIDBinding)
-                            .labelsHidden()
-                            .accessibilityHint(L("下次轻点一下即可登录"))
-                            .tint(.green)
-                    }
-                    AccountDivider()
-                }
                 // 「登录时间」「扫描登录其他设备」两行按用户要求移除（扫描在主页头像旁边的「光学扫描」圆钮）
                 AccountRow(icon: "key", title: L("登录方式")) { AccountValue(Self.methodName(s.method, bio: account.biometryName)) }
                 // 新后端一台设备一条登录：看有哪些、登出不认识的（新设备登录的提醒邮件让用户来这里）
@@ -720,6 +697,16 @@ struct AccountView: View {
                     }
                     .buttonStyle(AccountRowPress())
                     .accessibilityIdentifier("account-devices")
+                }
+                // 用面容 ID / 触控 ID 登录：以前是这一组的第一行，用户要求挪到「登录的设备」下面（2026-12-21）
+                if account.loginRequired && account.biometryAvailable {
+                    AccountDivider()
+                    AccountRow(icon: account.biometrySymbol, title: L("使用\(account.biometryName) 登录"), subtitle: L("下次轻点一下即可登录")) {
+                        Toggle(L("使用\(account.biometryName) 登录"), isOn: faceIDBinding)
+                            .labelsHidden()
+                            .accessibilityHint(L("下次轻点一下即可登录"))
+                            .tint(.green)
+                    }
                 }
             }
         }
@@ -760,8 +747,34 @@ struct AccountView: View {
                 }
                 .buttonStyle(AccountRowPress())
                 .accessibilityIdentifier("account-signout")
+                // 文案照网页版的退出确认（logout-sheet）；仍是系统的确认（C44、C47）。
+                // 挂在这颗钮上：iOS 26 起确认框是从来源弹出来的气泡，以前挂在整页上，箭头指到「登录的设备」那一行（用户截图）
+                .confirmationDialog(L("要退出登录吗？"), isPresented: $confirmSignOut, titleVisibility: .visible) {
+                    Button(L("退出登录"), role: .destructive) {
+                        dismiss()
+                        // 登录层淡入（网页版鉴权层打开：0.28 秒 --silk-in）
+                        withAnimation(.timingCurve(0.22, 0.68, 0.28, 1, duration: 0.28)) { account.signOut() }
+                    }
+                    Button(L("取消"), role: .cancel) {}
+                } message: {
+                    Text(L("退出后，下次使用需要重新登录。"))
+                }
             }
         }
+    }
+
+    /// 页底一行：Cuven Max Private Assets（版本号）（用户要求 2026-12-21）。能长按选中拷贝（报告问题时对得上是哪一版）
+    private var versionFooter: some View {
+        let info = Bundle.main.infoDictionary
+        let v = info?["CFBundleShortVersionString"] as? String ?? "1.0"
+        let b = info?["CFBundleVersion"] as? String ?? "1"
+        return Text(verbatim: "Cuven Max Private Assets (\(v).\(b))")
+            .font(.footnote)
+            .foregroundStyle(DSInk.tertiary)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
+            .textSelection(.enabled)
+            .accessibilityIdentifier("account-version")
     }
 
     static func methodName(_ m: String, bio: String) -> String {
@@ -858,38 +871,6 @@ struct AccountView: View {
             })
     }
 
-}
-
-/// 清除继续观看：先确认（清掉的进度找不回来：HIG），清完给一下成功触感，这一行淡下去、不能再点；本来就没有观看记录时也是淡的。
-/// 单独一个视图：只有它读 model.playback.entries，放片时进度一写，重算的只是这一行
-private struct AccountClearContinueRow: View {
-    @Environment(AppModel.self) private var model
-    @State private var confirm = false
-
-    var body: some View {
-        let empty = model.playback.entries.isEmpty
-        Button {
-            confirm = true
-        } label: {
-            // 和别的页「未能添加」、系统深色下的红同一种（以前是偏粉的 #FF6B61：设计复查）
-            AccountRow(icon: "clock.arrow.circlepath", title: L("清除继续观看"), titleColor: Color(red: 1.0, green: 0.27, blue: 0.23)) { EmptyView() }
-        }
-        .buttonStyle(AccountRowPress())
-        .disabled(empty)
-        .opacity(empty ? 0.4 : 1)
-        .animation(.easeInOut(duration: 0.25), value: empty)
-        .confirmationDialog(L("要清除继续观看吗？"), isPresented: $confirm, titleVisibility: .visible) {
-            Button(L("清除"), role: .destructive) {
-                model.playback.clearAll()
-                Haptics.success()
-                // 旁白用户看不到这一行变淡：念一句结果
-                UIAccessibility.post(notification: .announcement, argument: L("已清除继续观看"))
-            }
-            Button(L("取消"), role: .cancel) {}
-        } message: {
-            Text(L("所有影片的观看进度都会被清除，此操作无法撤销。"))
-        }
-    }
 }
 
 // 以前这里是「个人档案」那一页（头部胶囊钮推进去：用户名、电子邮件、登录方式、登录时间）。

@@ -2283,7 +2283,8 @@ enum PlayerErrorText {
                     if externalScreen {
                         return L("外接显示器不支持这部影片的画面格式。请断开外接显示器或停止隔空播放后再试。")
                     }
-                    if triedEnhanced {
+                    // 「改进兼容性」只有旧机型有（别的机型「我的」里没有这一组，不指过去）
+                    if triedEnhanced || !Compat.legacyDevice {
                         return L("此设备不支持这部影片的画面格式。请在详情页选择规格较低的版本。")
                     }
                     return L("此设备不支持这部影片的画面格式。可在「我的 › 改进兼容性」中选择「增强」，或在详情页选择规格较低的版本。")
