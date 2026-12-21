@@ -1,4 +1,4 @@
-// v25.26 / v25.27：片库自动清理（POST /api/admin/lib/clean）——重复的电影删规格低的那份、缺集的季整个删；
+// v25.26 / v25.27 / v25.28：片库自动清理（POST /api/admin/lib/clean）——重复的电影删规格低的那份、缺集的季整个删；
 // 每一条都按片库现在的样子再对一遍，对不上的不删、说为什么。用一个内存里的 Dropbox 替身：node tests/clean.mjs
 import crypto from 'node:crypto';
 import * as H from './harness.mjs';
@@ -134,6 +134,16 @@ const M = {
   r1080: put('/ram/Up.2009.1080p.BluRay.REMUX.AVC.DTS-HD.MA.5.1.mkv', 25 * GB),
   u2160: put('/ram/Up.2009.2160p.WEB-DL.DV.HDR.DDP5.1.mkv', 15 * GB)
 };
+// v25.28：同一部片、不是同一部片的几对
+const T = {
+  nom: put('/ram/Nomadland.2020.2160p.WEB-DL.DV.HDR.DDP5.1.mkv', 18 * GB), min: put('/ram/Minari.2020.1080p.WEB-DL.DDP5.1.mkv', 7 * GB),
+  bigK: put('/ram/The.Round.Up.2024.2160p.WEB-DL.DV.HDR.DDP5.1.mkv', 18 * GB), bigD: put('/ram/Beomjoe.Dosi.2024.1080p.WEB-DL.DDP5.1.mkv', 7 * GB),
+  t1: put('/ram/Same.Name.2024.2160p.WEB-DL.DV.HDR.DDP5.1.[auto-m111-r1].mkv', 18 * GB), t2: put('/ram/Same.Name.2024.1080p.WEB-DL.[auto-m222-r2].mkv', 7 * GB),
+  t3: put('/ram/Same.Name.2024.720p.WEB-DL.mkv', 3 * GB),
+  zh: put('/ram/一部片.One.Film.2023.2160p.WEB-DL.DV.HDR.mkv', 18 * GB), en: put('/ram/一部片.2023.1080p.WEB-DL.mkv', 7 * GB),
+  tagK: put('/ram/Another.Way.2022.2160p.WEB-DL.DV.HDR.mkv', 18 * GB), tagD: put('/ram/Ling.Yi.Tiao.Lu.2022.1080p.WEB-DL.[auto-m333-r9].mkv', 7 * GB),
+  y1: put('/ram/Twin.Title.2019.2160p.WEB-DL.DV.HDR.mkv', 18 * GB), y2: put('/ram/Twin.Title.1979.1080p.BluRay.mkv', 7 * GB)
+};
 // 剧集：/ram2 底下
 const S = {
   gap: '/ram2/Gap.Show.S01.[全10集].1080p', full: '/ram2/Full.Show.S01.Full-6', loose: '/ram2/Loose.Show.S01.[全8集]',
@@ -154,7 +164,7 @@ put(`${S.multi}/Multi.Show.S01E03.mkv`, 2 * GB);
 for (let i = 1; i <= 3; i++) put(`${S.lic}/Lic.Show.S01E0${i}.mkv`, 2 * GB);
 
 let paths = await allPaths();
-ok(paths.length === 19 && paths.includes(M.hd.path_display), '开始：片库 19 个电影文件', paths.length);
+ok(paths.length === 32 && paths.includes(M.hd.path_display), '开始：片库 32 个电影文件', paths.length);
 const tvs = await tvList();
 const sp = p => tvs.find(s => String(s.path || '').toLowerCase() === p.toLowerCase());
 ok(sp(S.gap) && sp(S.gap).declared === 10 && sp(S.gap).episodes === 5, '开始：缺集的季在剧集表里（10 集只有 5 集）', tvs.map(s => [s.path, s.episodes, s.declared]));
@@ -199,6 +209,32 @@ ok(!paths.includes(M.hd.path_display) && !paths.includes(M.hd2.path_display) && 
 // 再叫一次同样的：已经删了 → gone，不报错
 r = await clean({ movies: [{ keep: M.uhd.path_display, drop: [M.hd.path_display] }] });
 ok(r.status === 200 && r.body.deleted.length === 0 && r.body.gone.some(x => x.path === M.hd.path_display), '再叫一次：已经删了的算 gone', r.body);
+
+// ── v25.28：留的和删的得是同一部片，片库自己认（后台给的那一对可能是错的，或者有人乱报）
+H.env.TMDB_API_KEY = H.env.TMDB_API_KEY || 'k';
+H.tmdb.movies.push({ id: 91, title: '无依之地', query: 'Nomadland', date: '2020-09-11' }, { id: 92, title: '米纳里', query: 'Minari', date: '2020-02-14' },
+  { id: 93, title: '犯罪都市4', query: 'The Round Up', en: 'The Round Up', original: 'Beomjoe Dosi', q: ['Beomjoe Dosi'], date: '2024-04-24' },
+  { id: 333, title: '另一条路', query: 'Another Way', date: '2022-05-01' },
+  { id: 94, title: '同名片', query: 'Twin Title', date: '2019-05-01' }, { id: 95, title: '同名老片', query: 'Twin Title', date: '1979-05-01' });
+r = await clean({ movies: [
+  { keep: T.nom.path_display, drop: [T.min.path_display, M.aLo.path_display, M.th.path_display] },   // 三部别的片
+  { keep: T.bigK.path_display, drop: [T.bigD.path_display] },                                         // 同一部：一份英文名、一份原名
+  { keep: T.t1.path_display, drop: [T.t2.path_display, T.t3.path_display] },                          // 编号不一样的不删；没编号、名字一样的删
+  { keep: T.zh.path_display, drop: [T.en.path_display] },                                             // 中文名一样
+  { keep: T.tagK.path_display, drop: [T.tagD.path_display] },                                         // 一份只有编号认得出
+  { keep: T.y1.path_display, drop: [T.y2.path_display] }                                              // 同名、差四十年
+] });
+const sf = (r.body?.deleted || []).map(x => x.path).sort();
+ok(r.status === 200 && has(T.min.path_display) && has(M.aLo.path_display) && has(M.th.path_display) && /不像同一部片/.test(why(r, T.min.path_display))
+   && /不像同一部片/.test(why(r, M.aLo.path_display)), 'v25.28：不是同一部片：一份都不删', r.body);
+ok(sf.length === 4 && !has(T.bigD.path_display) && !has(T.t3.path_display) && !has(T.en.path_display) && !has(T.tagD.path_display),
+   'v25.28：名字写法不同、TMDB 认出来是同一部：照删；中文名一样、编号对得上的也删', sf);
+ok(/编号不一样/.test(why(r, T.t2.path_display)) && has(T.t2.path_display), 'v25.28：请求添加的编号不一样：不删', why(r, T.t2.path_display));
+ok(/不像同一部片/.test(why(r, T.y2.path_display)) && has(T.y2.path_display), 'v25.28：同名、差几十年的两部：不删', why(r, T.y2.path_display));
+H.tmdb.fail = () => true;
+r = await clean({ movies: [{ keep: T.nom.path_display, drop: [T.min.path_display] }, { keep: T.y1.path_display, drop: [M.aLo.path_display] }] });
+ok(r.status === 200 && r.body.deleted.length === 0 && /问不到 TMDB/.test(why(r, T.min.path_display)) && has(T.min.path_display), 'v25.28：TMDB 问不成：不删', r.body);
+H.tmdb.fail = null;
 
 // ── 季：缺集的整个删；齐的、认不出集号的、刚传进来的、没写一共几集的不删
 r = await clean({ seasons: [S.gap, S.full, S.loose, S.fresh, S.nodecl, S.multi, S.lic, '/ram2/Nope.Show.S01'] });

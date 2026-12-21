@@ -82,7 +82,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 
 | 组件 | 仓库里的版本 | 跑在哪 |
 | --- | --- | --- |
-| Stream Worker `Stream_v25.js` | v25.27（文件头写「v25.27 · 2026-12-21」） | stream.cuven.online 上线的就是这一版（Cloudflare 里的 Worker 名是 `muddy-math-2343`）；edge1 / edge2.cuven.online 经 Cloudflare for SaaS 路由到同一个 Worker |
+| Stream Worker `Stream_v25.js` | v25.28（文件头写「v25.28 · 2026-12-22」） | stream.cuven.online 上线的就是这一版（Cloudflare 里的 Worker 名是 `muddy-math-2343`）；edge1 / edge2.cuven.online 经 Cloudflare for SaaS 路由到同一个 Worker |
 | 网页版 `web/` | 没有单独的版本号，以 `main` 为准 | tv.cuven.us，Worker `cuven-tv`，用 `tools/tv-deploy/deploy.py` 发布 |
 | iOS「Cuven max」`ios/` | 1.0（`MARKETING_VERSION`），构建号 = `ios.yml` 的运行号 | 未签名 IPA：`refs/ci/ios-ipa/<分支>`；`main` 上的构建另发 Release「ios-latest」 |
 | Windows `windows/` | 1.0.0 | Release「windows-latest」；每次 CI 的包在 `refs/ci/windows/<分支>` |
@@ -285,7 +285,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 - 网页版（`web/index.html`）直连时也一样：在线的中文优先，外挂的中文只在没有在线中文时默认打开。
 - 在线那条的自动对齐照旧：内封字幕优先，再外挂，最后 OpenSubtitles 上同哈希的字幕。
 
-### v25.26 / v25.27：片库自动清理（重复的电影、缺集的季）
+### v25.26 – v25.28：片库自动清理（重复的电影、缺集的季）
 
 用户：「允许自动化系统自动处理重复的电影保留规格较高的那一份电影删除多余的那份，自动处理删除季里缺集的剧集。」
 
@@ -297,6 +297,9 @@ security.cuven.us 的「托管：片库自动清理」每小时按片库体检�
   - 规格按 App 同一套算（`appSpecRank` = App 的 `MediaSpec.rank`：分辨率 → 动态范围 → 音轨，REMUX 加 1；一样高比体积），`keep` 不比 `drop` 低。
   - 分卷（CD1 / CD2）、版本（导演剪辑 / 加长 / IMAX…）、集数不一样的不删；预告、样片这类名字不删。
   - 两份都要不小于 `DUPE_MIN_MB`（默认 200 MB）；留下的那份不到要删的十分之一（多半是样片）不删。
+  - 还得是同一部片（v25.28，`cleanSameFilm`）。后台给的那一对出自 App 的上报，App 认错一部、或者有人乱报，两部不同的片就成了「重复」，所以片库自己再认一次：
+    两边都带请求添加的记号（`[auto-m编号-r…]`）的比编号；不然比片名 + 年份的指纹（中文名、英文名有一个一样就算）；
+    名字写法不同的（一份英文名、一份原名）各自问 TMDB，片名几乎一字不差、年份差不到一年才认，编号一样才算。认不上、TMDB 问不成，都不删。
 - **季**：
   - 在剧集表里，不是「一个目录装几季」拆出来的（路径里有 `#`）；不在剧集目录、/auto 里面的不删；剧集根目录本身不删；下面还有别的季的不删。
   - 目录名写着一共几集（`[全10集]`、`Full-10`、`E01-E10`）。没写的不删：按 TMDB 集数算缺的，可能还没播完，也可能分集和这一版不一样。
@@ -309,7 +312,7 @@ security.cuven.us 的「托管：片库自动清理」每小时按片库体检�
 - 删 = Dropbox `files/delete_v2`：进回收站，30 天内能还原。删完从快照里摘掉、重建剧集表。`dry: true` 只核对、不删（`would` 是会删的）。
 - 回 `{ deleted, held, gone, failed }`：`gone` = 片库里已经没了（删过了、挪走了）。
 - 每天一次的重复影片巡检（`DUPE_*`）留哪份也改成规格优先（以前是体积优先，可能留下 App 不显示的那份）；它照旧默认只报告。
-- 测试：`node tests/clean.mjs`（38 项：内存里的 Dropbox 替身，dry、电影的各种不删、删完摘快照、缺集的季、多集文件、删失败、锁着、规格排序）。
+- 测试：`node tests/clean.mjs`（43 项：内存里的 Dropbox 替身，dry、电影的各种不删、是不是同一部片、删完摘快照、缺集的季、多集文件、删失败、锁着、规格排序）。
 
 ### v25.25：内容语言（`lang=en`）
 
@@ -1018,7 +1021,7 @@ service = "cuven-audio-tx"
 tests/make-samples.sh         # 用 ffmpeg / mkvmerge 生成样片（约 30 秒）
 node tests/run.mjs            # Stream Worker：305 项回归（2026-12-01 跑过，全部通过）
 node tests/lang.mjs           # Stream Worker：内容语言（lang=en，v25.25），40 项，不用样片
-node tests/clean.mjs          # Stream Worker：片库自动清理（v25.26、v25.27），38 项，不用样片
+node tests/clean.mjs          # Stream Worker：片库自动清理（v25.26 – v25.28），43 项，不用样片
 node tests/web.mjs            # 网页版：需要 Playwright + Chromium（PLAYWRIGHT_PATH 可指定其 index.js）
 node tests/bench.mjs [样片…]   # 性能基准：每一段都切一遍，量 Worker 的 CPU（BENCH_REPEAT=3 取最好的一遍）
 

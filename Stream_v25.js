@@ -1,6 +1,10 @@
 /**
- * Dropbox Video Proxy — Cloudflare Worker (v25.27 · 2026-12-21)
+ * Dropbox Video Proxy — Cloudflare Worker (v25.28 · 2026-12-22)
  *
+ * v25.28 —— 片库自动清理：留的和删的必须是同一部片，由片库自己认（以前只信后台给的那一对）：
+ *           · 后台给的清单出自 App 的上报；App 把两部片认成同一个编号，或者有人乱报，就会拿着《沙丘》去删《降临》
+ *           · 片名 + 年份的指纹一样（中文名、英文名有一个一样就算），或者两边各自认出来的 TMDB 编号一样，才删；
+ *             都不是 → 不删，写「和留下的那份不像同一部片」。TMDB 这会儿问不成也不删
  * v25.27 —— 片库自动清理不删特意放的那一份（线上头一轮核对挑出来的两种）：
  *           · 名字写着正版 / 授权 / licensed、或者主人自己的标记（YUJIELAB）的（电影、季都是）：「Pegasus.2.2024.YUJIELAB.正版授权.mkv」
  *             名字里没写规格，按规格排在 2160p WEB-DL 后面
@@ -1958,7 +1962,7 @@ function osVttFull(cues, dur) {
   return out.join('\n');
 }
 
-const STREAM_VER = 'v25.27';
+const STREAM_VER = 'v25.28';
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 //  v25.17：OpenSubtitles 上所有语言的字幕（目录 + 有人选了才下载）、增强搜索、调用记录（后台诊断）
@@ -5712,6 +5716,7 @@ async function afterPrune(env, ctx, prune) {
 //    电影：keep 和 drop 都还在片库里；规格按 App 同一套算（appSpecRank：分辨率 → 动态范围 → 音轨 → REMUX，一样高比体积），
 //          keep 不比 drop 低；分卷（CD1 / CD2）、版本（导演剪辑 / 加长 / IMAX…）、集数不一样的不删；预告 / 样片这类名字不删；
 //          两份都 ≥ DUPE_MIN_MB（默认 200MB）；留下的那份不到要删的十分之一（多半是样片）不删
+//          v25.28：还得是同一部片（cleanSameFilm：片名 + 年份的指纹，或两边各自认出来的 TMDB 编号）
 //    季：  在剧集表里、不是「一个目录装几季」拆出来的；目录名写着一共几集（[全10集] / Full-10 / E01-E10），
 //          现列一次这个目录数集数（一个文件 E01-E02 算两集）确实不够；有认不出集号的文件不删（数不准）；
 //          3 天内有新文件的不删（可能还在传）；下面还有别的季的不删；剧集目录、/auto 这些根目录本身不删
@@ -5752,6 +5757,39 @@ function cleanEpSpan(name) {
   return one && one.ep > 0 ? [one.ep] : null;
 }
 
+/* v25.28：留的和删的是不是同一部片，片库自己认一次。后台给的那一对出自 App 的上报：App 认错一部、或者有人乱报，两部不同的片就成了「重复」。
+   先看请求添加打的记号（[auto-m1356039-r124] 里的数字就是 TMDB 编号）：两边都有、不一样 → 不是；
+   再看片名 + 年份的指纹（dupeIdent：中文名、英文名有一个一样就算）→ 是；
+   名字写法不同的（一份英文名、一份原名），各自按名字问 TMDB，片名要几乎一字不差、年份差不到一年才认（放宽了，两部像的片会认成一部），编号一样 → 是。
+   别的一律当不是：认不上、TMDB 这会儿问不成，都不删。回空串 = 同一部；不然是为什么 */
+const CLEAN_TAG = /\[auto-m(\d{1,9})-r\d+\]/i;
+const CLEAN_TMDB_BUDGET = 240;            // 一次清理最多问这么多下 TMDB（一个名字 2–8 下）
+function cleanAsker(env) {
+  const ids = new Map(), budget = { left: CLEAN_TMDB_BUDGET };
+  return async name => {
+    const tag = CLEAN_TAG.exec(name);
+    if (tag) return +tag[1];
+    if (ids.has(name)) return ids.get(name);
+    if (!env.TMDB_API_KEY) return 0;
+    const m = await tmdbMatch(parseFilename(name), env, 'movie', budget);
+    const id = m && m.sim >= 0.95 && m.ys >= 12 ? m.c.id : 0;
+    ids.set(name, id);
+    return id;
+  };
+}
+async function cleanSameFilm(keepName, dropName, ask) {
+  const kt = CLEAN_TAG.exec(keepName), dt = CLEAN_TAG.exec(dropName);
+  if (kt && dt && kt[1] !== dt[1]) return '和留下的那份不是同一部片（请求添加的编号不一样）';
+  if (kt && dt) return '';
+  const strip = n => n.replace(CLEAN_TAG, '');
+  const ks = dupeIdent(strip(keepName)).sigs, ds = dupeIdent(strip(dropName)).sigs;
+  if (ks.some(x => ds.includes(x))) return '';
+  let a, b;
+  try { a = await ask(keepName); b = a ? await ask(dropName) : 0; }
+  catch { return '名字对不上，这会儿又问不到 TMDB：认不出是不是同一部片，先不删'; }
+  return a && a === b ? '' : '和留下的那份不像同一部片（片名、年份对不上，各自认出来的也不是同一部）';
+}
+
 async function libClean(env, ctx, b) {
   if (await libLock(env, true)) throw Object.assign(new Error('片库锁着：不删文件'), { status: 423, code: 'locked' });
   const dry = !!b.dry;
@@ -5764,6 +5802,7 @@ async function libClean(env, ctx, b) {
   if (movies.length) {
     const snap = await fetchAllVideosList(env, ctx);
     const byPath = new Map((snap?.videos || []).map(v => [String(v.path || '').toLowerCase(), v]));
+    const ask = cleanAsker(env);
     for (const g of movies) {
       const keepP = String((g && g.keep) || '');
       const keep = byPath.get(keepP.toLowerCase());
@@ -5789,6 +5828,8 @@ async function libClean(env, ctx, b) {
           held('要删的是 REMUX（原盘无损），留下的是同分辨率的压制版：不自动删'); continue;
         }
         if (jobs.length >= CLEAN_MAX_FILES) { held(`一次最多删 ${CLEAN_MAX_FILES} 个，下一轮接着`); continue; }
+        const other = await cleanSameFilm(keep.name || '', d.name || '', ask);   // 要问 TMDB 的放最后
+        if (other) { held(other); continue; }
         jobs.push({ kind: 'movie', path: d.path, name: d.name, size: ds, keep: keep.path });
       }
     }
