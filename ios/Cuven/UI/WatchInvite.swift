@@ -317,8 +317,15 @@ final class WatchInboxStore {
         let g = gen
         retryTask?.cancel()
         Task {
-            // 没登录（或者登录过期）：不连，下次回到前台再看
-            guard case .success(let token) = await TokenBroker.shared.token() else { return }
+            let token: String
+            switch await TokenBroker.shared.token() {
+            case .success(let t): token = t
+            case .failure(let f):
+                // 没登录（或者登录过期）：不连，下次回到前台再看。只是这会儿换不到令牌（刚打开 App 网络还没通、账户服务一时没回）：
+                // 过一会儿再试——以前也不试了，这一整次打开都连不上收件箱，别人的邀请不会升起来
+                if f.status != 401, g == self.gen, self.socket == nil { self.retryLater() }
+                return
+            }
             guard g == self.gen, self.socket == nil, UIApplication.shared.applicationState != .background else { return }
             var r = URLRequest(url: WatchParty.base.appendingPathComponent("v1/inbox/ws"))
             r.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
@@ -378,17 +385,23 @@ final class WatchInboxStore {
                     self.socket = nil
                     self.connectedAt = nil
                     self.pingTask?.cancel()
-                    // 没登录 / 令牌失效（4xx）：不重试；网络断了：过一会儿再连（5、10、20、40、60 秒）
+                    // 没登录 / 令牌失效（4xx）：不重试；网络断了：过一会儿再连
                     if let http = task.response as? HTTPURLResponse, (400..<500).contains(http.statusCode) { return }
-                    self.failures += 1
-                    let delay = min(60, 5 * pow(2, Double(min(self.failures, 5) - 1)))
-                    self.retryTask = Task { [weak self] in
-                        try? await Task.sleep(for: .seconds(delay))
-                        guard let self, !Task.isCancelled, UIApplication.shared.applicationState == .active else { return }
-                        self.connect()
-                    }
+                    self.retryLater()
                 }
             }
+        }
+    }
+
+    /// 过一会儿再连（5、10、20、40、60 秒；连稳了才从头算，见 receive）。到时候不在前台就不连了，回到前台时会连
+    private func retryLater() {
+        failures += 1
+        let delay = min(60, 5 * pow(2, Double(min(failures, 5) - 1)))
+        retryTask?.cancel()
+        retryTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard let self, !Task.isCancelled, UIApplication.shared.applicationState == .active else { return }
+            self.connect()
         }
     }
 
