@@ -124,6 +124,7 @@ calls = [];
 let e5 = (j.dropboxes || []).find(x => x.remote === 'dropbox5:') || {};
 ok(e5.ok === 0 && e5.team === 1 && /members\.read/.test(e5.error) && /App Console/.test(e5.error) && /重新授权/.test(e5.error) && !IMP.dropbox5 && rcCalls('config/update').length === 0,
    '缺 members.read：说缺哪个，rclone 不改', e5);
+ok(e5.code === 'team', '924：团队令牌缺权限 = team', e5);
 // 10 分钟内不再试
 calls = [];
 DBX.membersRead = true;
@@ -169,6 +170,7 @@ env.RC_DROPBOX_MORE = 'dropbox9:';
 DBX.refreshOk = false;
 [s, j] = await call('about');
 let e9 = (j.dropboxes || []).find(x => x.remote === 'dropbox9:') || {};
+ok(e9.code === 'auth', '924：令牌续不上 = auth，要重新授权', e9);
 ok(e9.ok === 0 && /续不上/.test(e9.error) && !IMP.dropbox9 && leak(e9.error).length === 0, '令牌续不上：说清楚、不漏密钥', e9);
 DBX.refreshOk = true;
 

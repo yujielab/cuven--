@@ -179,7 +179,7 @@ async function rc(p, b, id) {
     return rcErr('unknown', 404);
 }
 
-let env = { LINK_KEY: 'k', VPS_PASS: 'pw', LINK_MIN_MB: '0' };
+let env = { LINK_KEY: 'k', VPS_PASS: 'pw', LINK_MIN_MB: '0', VPS_MEM_MB: '4096' };      // 924：4 GB 内存 = 照旧最多 16 路（小内存见 load.mjs）
 const call = async (p, b, e = env) => {
   const r = await worker.fetch(new Request('https://transfer.cuven.us/api/link/' + p, { method: 'POST', headers: { 'x-cuven-link': 'k' }, body: JSON.stringify(b || {}) }), e);
   return [r.status, await r.json()];
@@ -209,7 +209,7 @@ world();
 /* ping：caps + 剧集区名字 */
 reset();
 let [s, j] = await call('ping');
-ok(s === 200 && same(j.caps, ['sub', 'batch', 'xf', 'dst', 'drop', 'probe', 'code']) && j.tv === 'ram2' && /923/.test(j.core), 'ping 回 caps 和剧集区', j);
+ok(s === 200 && same(j.caps, ['sub', 'batch', 'xf', 'dst', 'drop', 'probe', 'code', 'load']) && j.tv === 'ram2' && /924/.test(j.core), 'ping 回 caps 和剧集区', j);
 
 /* ══ batch-copy ══ */
 const BATCH = [
@@ -265,8 +265,8 @@ ok(s === 200 && !j.reused && j.jobid !== first && n('sync/copy') === 1 && j.grou
 for (let i = 0; i < 20; i++) JOBS[nextJob++] = { finished: true, success: true, group: 'job/x' };
 reset();
 [s, j] = await call('batch-copy', { key: 'zz', items: BATCH.slice(0, 1) });
-ok(s === 200 && n('job/status') === 0 && !find('core/stats') && n('core/group-list') === 1 && n('sync/copy') === 1 && find('sync/copy')[1]._group === 'tjb/zz',
-   '没开过的 key：不问 job/status、不问统计，直接开 tjb/zz', { st: n('job/status') });
+ok(s === 200 && n('job/status') === 0 && !calls.some(x => x[0] === 'core/stats' && x[1].group) && n('core/group-list') === 1 && n('sync/copy') === 1 && find('sync/copy')[1]._group === 'tjb/zz',
+   '没开过的 key：不问 job/status、不问哪一组的统计（924 起只问一次总的，看在传几个），直接开 tjb/zz', { st: n('job/status') });
 
 /* job/list 问不出来：宁可这一轮不开，也不冒开第二个的险 */
 reset(); PLAN = { 'job/list': ['throw', 'throw', 'throw'] };
@@ -967,7 +967,7 @@ globalThis.fetch = plain911;
 }
 
 const v = await worker.fetch(new Request('https://transfer.cuven.us/version'), env);
-ok(/923/.test(await v.text()), '版本号 923');
+ok(/924/.test(await v.text()), '版本号 924');
 
 console.log(`\n传输 Worker 910 批量 + 911 加固：${pass} 项通过，${fail} 项失败`);
 process.exit(fail ? 1 : 0);

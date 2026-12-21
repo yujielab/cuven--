@@ -2369,6 +2369,14 @@
 //      原生接口半小时内刚报过流量用完，也不开（422 pk_traffic）
 //    · about 的数过一遍 tfRoom：用的比总的多 = 剩 0，溢出的按「总 − 用」，全是 0 = 没问到（unknown），不当成满、也不当成有空间
 //    · 远端名字收得宽松（补冒号、去空格、认大小写），改了什么在 fixed 里说；config 多回 remotes（只有名字和类型）
+//  924 小内存机器自己收并发；错误说得出该不该找人（用户 2026-12-22「99%的时间人工应该不需要介入」）
+//    根因（线上）：VPS 只有 1 GB 内存，请求添加照默认要 16 路传输、16 路检查，内存占到 97%，rclone 随时会被系统杀掉
+//    · 开传输时按机器内存算这次最多几路（tfLoad）：1 GB 是 5 路、检查 8 路；减掉已经在传的；调用方要得少就照少的开。
+//      内存估到 92% 以上，之后开的作业减半，回到 80% 以下再放开；后台量得到真的占用，用 /api/link/mem { pct } 告诉这边
+//    · 传输设置多三项：mem（机器内存 MB，不填当 1024）、xfers、checkers（写死的并发，不填 = 自动）。写死的照写死的开，超了给提醒
+//    · about / dbxtest 的错误带 code：auth（授权失效）/ team（团队令牌缺成员身份、缺权限）/ other（网络、VPS，过会儿自己好）
+//    · job { per: 1 } 回每一项传了多少字节（itemBytes）；jobs { bytes: 1 } 跑完的作业也回 bytes
+//    · 面板手动开的转移碰上 Dropbox 满了 / PikPak 流量用完：自己停下，不再当成「低速」停了又开
 //  注意: Worker 出站仅支持 HTTP 端口 80/8080/8880/2052/2082/2086/2095
 //        因此 VPS 面板服务默认跑在 8080
 // ============================================================
@@ -2442,7 +2450,7 @@ function isBlockedHost(host) {
 /* 版本标识单一来源。核心名与编号分开存，是因为编号每次都动、名字不动；
    拼好的 VER 同时供 /version、关于卡、window.Cuven 三处消费，不会走散。 */
 const CORE  = 'Cuven Bangkok';
-const BUILD = '923 / (S)';
+const BUILD = '924 / (S)';
 const VER   = CORE + ' ' + BUILD;
 
 export default {
@@ -2536,7 +2544,7 @@ const VPS_IDEM_RETRY = new Set([502, 503, 520]);
 const RC_IDEMPOTENT = new Set([
   'core/version', 'core/stats', 'core/memstats', 'core/pid', 'core/bwlimit', 'job/status', 'job/list', 'job/stop',
   // [910] 批量传输认作业用：列统计组、停一整组（停两次和停一次一样）
-  'core/group-list', 'job/stopgroup',
+  'core/group-list', 'job/stopgroup', 'core/transferred',
   'operations/list', 'operations/size', 'operations/stat', 'operations/fsinfo', 'operations/about', 'operations/mkdir',
   'config/get', 'config/listremotes', 'config/providers', 'options/get', 'rc/noop', 'vfs/stats'
 ]);
@@ -2806,7 +2814,8 @@ async function dbxTeamHeal(env, remote) {
   if (!name || tfLocked(name)) return { error: TF_LOCK_MSG };
   const last = DBX_HEAL.get(name);
   if (last && Date.now() - last.at < DBX_HEAL_GAP) return last.r;
-  const done = r => { DBX_HEAL.set(name, { at: Date.now(), r: r }); return r; };
+  /* [924] 只是网络 / VPS 抖了的，一分钟以后就能再试 */
+  const done = r => { DBX_HEAL.set(name, { at: Date.now() - (r.error && netCode(r.error) === 'other' ? DBX_HEAL_GAP - 60000 : 0), r: r }); return r; };
   const g = await linkRc(env, 'config/get', { name: name }, 15000);
   if (!g.ok) return done({ error: '读不到这个远端的设置：' + g.error });
   const cf = g.data || {};
@@ -9915,6 +9924,18 @@ const HTML = `
       if (s.lastError && s.lastError !== lastErrSeen) {
         lastErrSeen = s.lastError;
         raise(s.lastError, 'rclone/file');
+        /* [924] Dropbox 满了 / PikPak 流量用完：接着传也存不进去、下不来，停下等人处理。
+           不停的话速度掉到 0，会被「低速自动暂停」当成偶发，停了又开，从头再下一遍。
+           接管来的任务没有原始参数，停了回不来，不动它 */
+        const lim = String(s.lastError).toLowerCase();
+        const full = lim.indexOf('insufficient_space') >= 0;
+        if ((full || lim.indexOf('download_size_exceeded') >= 0) && !adopted && !xPause && jobs.length) {
+          throttled = true; lastErrSeen = '';           // 继续以后还是满的，再停一次
+          setTimeout(() => {
+            pauseXfer('manual');
+            lowNote(full ? 'Dropbox 满了，已停下 · 腾出空间后点「继续」' : 'PikPak 下载流量用完了，已停下 · 重置以后点「继续」');
+          }, 0);
+        }
       }
     } else { $('err').style.display = 'none'; if (!doneState) $('tailCard').style.display = ''; }
     document.title = (total > 0 ? tgtPct.toFixed(0) + '% · ' : '') + 'Cuven Transfer';
@@ -13999,6 +14020,7 @@ const LINK_RC = new Set([
   'operations/rmdir',                                                  // [922] 测试 Dropbox：删掉刚建的空测试文件夹
   'operations/about',                                                  // [913] about：两边网盘的容量
   'config/listremotes',                                                // [915] 存「更多 Dropbox 目标」前核对远端在不在
+  'core/memstats', 'core/transferred',                                 // [924] 估内存占用；一个作业里每个文件传了多少
   'core/stats-delete'                                                  // [920] pikpak-probe 探完删掉自己的统计组
 ]);
 
@@ -14009,7 +14031,8 @@ const LINK_RC = new Set([
 const TF_CFG_KEY = 'tf:cfg';
 const TF_CFG_FIELDS = { host: 'VPS_HOST', alt: 'VPS_ALT', port: 'VPS_PORT', user: 'VPS_USER', pass: 'VPS_PASS', webdav: 'RC_WEBDAV',
                         pikpak: 'RC_PIKPAK', dropbox: 'RC_DROPBOX', auto: 'AUTO_DIR', tv: 'AUTO_TV_DIR',
-                        more: 'RC_DROPBOX_MORE' };          // [915] 更多 Dropbox 目标：「名字:」用逗号隔开
+                        more: 'RC_DROPBOX_MORE',            // [915] 更多 Dropbox 目标：「名字:」用逗号隔开
+                        mem: 'VPS_MEM_MB', xfers: 'LINK_XFERS', checkers: 'LINK_CHECKERS' };   // [924] 机器内存（MB）、写死的并发；空 = 自动
 let TF_CFG = { at: 0, v: null, k: null };      // k：读的时候用的 LINK_KEY（换了口令就重读）
 const tfB64 = u8 => { let s = ''; for (const b of u8) s += String.fromCharCode(b); return btoa(s); };
 const tfUnb64 = s => Uint8Array.from(atob(String(s)), c => c.charCodeAt(0));
@@ -14065,7 +14088,11 @@ const linkCfg = env => {
     dropboxes: tfRemotes(pick('more', '')).filter(x => !tfLocked(x)),   // [916] dropbox2 锁着：变量里写了也不认
     auto: String(pick('auto', 'auto')).replace(/^\/+|\/+$/g, ''),
     /* [910] 剧集区：auto 下面固定的一层名字（PikPak、Dropbox 两边一样），不收路径 */
-    tv: linkName(pick('tv', '')) || 'ram2'
+    tv: linkName(pick('tv', '')) || 'ram2',
+    /* [924] 0 = 没填（mem 当 1024，并发自动算） */
+    mem: Math.max(0, parseInt(pick('mem', ''), 10) || 0),
+    xfers: Math.min(16, Math.max(0, parseInt(pick('xfers', ''), 10) || 0)),
+    checkers: Math.min(16, Math.max(0, parseInt(pick('checkers', ''), 10) || 0))
   };
 };
 /** [915] 远端名字的列表：数组或逗号隔开的字符串 → 去重的「名字:」数组（不合格的丢掉） */
@@ -14133,6 +14160,11 @@ function tfCfgClean(set, known) {
     }
     else if (k === 'auto') { if (v && v.length <= 80 && !/(^|\/)\.\.(\/|$)|[:\\]/.test(v)) out.auto = v.replace(/^\/+|\/+$/g, ''); else bad.push('落点文件夹不对（不能有 .. 和冒号）'); }
     else if (k === 'tv') { const n = linkName(v); if (n) out.tv = n; else bad.push('剧集区只能是一层名字（不能有斜杠、..）'); }
+    else if (k === 'mem') { if (!v || (/^\d{3,6}$/.test(v) && Number(v) >= 256)) out.mem = v; else bad.push('机器内存写 MB 数（256 以上，比如 1024），不填就按 1024 算'); }
+    else if (k === 'xfers' || k === 'checkers') {
+      if (!v || (/^\d{1,2}$/.test(v) && Number(v) >= 1 && Number(v) <= 16)) out[k] = v;
+      else bad.push((k === 'xfers' ? '并发传输' : '并发检查') + '写 1–16，不填就按机器内存自动算');
+    }
     else if (k === 'more') {
       /* [923] 逗号（全角半角）、空格都算分隔；光剩一个冒号的（「dropbox3 :」拆出来的）不算 */
       const a = (Array.isArray(raw) ? raw : [raw]).flatMap(x => String(x == null ? '' : x).split(/[,，\s]+/)).filter(x => x.replace(/[:：]/g, ''));
@@ -14168,7 +14200,7 @@ async function tfCfgSave(env, set) {
 function tfCfgView(env) {
   const c = linkCfg(env);
   return { host: c.host, alt: c.alt, port: c.port, user: c.user, pass: !!c.pass, webdav: c.webdav, pikpak: c.pikpak, dropbox: c.dropbox, more: c.dropboxes,
-           auto: c.auto, tv: c.tv, src: tfCfgSrc(env), store: !!env.CFG, ports: [...ALLOWED_PORTS] };
+           auto: c.auto, tv: c.tv, mem: c.mem || null, xfers: c.xfers || null, checkers: c.checkers || null, src: tfCfgSrc(env), store: !!env.CFG, ports: [...ALLOWED_PORTS] };
 }
 
 /* ══════════════════ [913] 面板登录 ══════════════════
@@ -14344,6 +14376,73 @@ async function tfWaitSet(env, src, why) {
   TF_WAIT = { at: Date.now(), v };
   if (env.CFG) { try { await env.CFG.put(TF_WAIT_KEY, JSON.stringify(v), { expirationTtl: 86400 }); } catch (e) {} }
 }
+/* [924] 小内存机器的并发。线上那台只有 1 GB，请求添加照默认要 16 路，内存占到 97%。
+   每路实际要多少：Dropbox 分块 16 MiB（Go 堆里，垃圾回收之前会有两份）+ 缓冲 8 MiB + 连接约 4 MiB ≈ 44 MiB；
+   系统和 rclone 自己约 250 MiB。传输最多用到机器内存的一半：路数 = (内存 / 2 − 250) / 44，2–16 路（1 GB = 5 路，2 GB 以上 = 16 路）；
+   检查只占一点点内存，但 16 路列目录会把小机器的 CPU 占满：1.5 GB 以下 8 路。
+   内存紧（hot）：高过 92% 之后开的作业减半，低于 80% 才放开（中间不变，免得来回跳）。占用从两处来：
+     · 后台量到的真数（/api/link/mem）：15 分钟内以它为准
+     · 没有的话按 core/memstats 估：rclone 向系统要的 − 还回去的 + 正在传的缓冲（mmap，不在 Go 的统计里）+ 系统 200 MiB
+   写死的并发（xfers / checkers）照写死的来，不减；超过自动算的就给一句提醒 */
+const TF_MEM_DEF = 1024;
+function tfAuto(c, hot) {
+  const mem = c.mem || TF_MEM_DEF;
+  let x = Math.min(16, Math.max(2, Math.floor((mem / 2 - 250) / 44))), k = mem < 1536 ? 8 : 16;
+  if (hot) { x = Math.max(1, Math.floor(x / 2)); k = Math.max(2, Math.floor(k / 2)); }
+  return { transfers: x, checkers: k };
+}
+/** 记着的内存占用；两小时没更新的不算（后台不报了、也估不出来，不能一直减半） */
+const tfMemOf = v => (v.mem && Date.now() - v.mem.at < 7200000 ? v.mem : null);
+/** 记一次内存占用（百分比），回现在紧不紧。只在状态变了、或者真数旧过 10 分钟时写 KV */
+async function tfMemSet(env, pct, real) {
+  const old = tfMemOf(await tfWaits(env, true)), t = Date.now();
+  if (!real && old && old.real && t - old.at < 900000) return old;
+  const hot = pct > 92 ? 1 : pct < 80 ? 0 : old ? old.hot : 0;
+  const m = { at: t, pct: Math.round(pct), hot: hot, real: real ? 1 : 0 };
+  if (old ? old.hot === hot && old.real === m.real && !(real && t - old.at > 600000) : !hot && !real) return m;
+  const v = Object.assign({}, TF_WAIT.v, { mem: m });
+  TF_WAIT = { at: t, v };
+  if (env.CFG) { try { await env.CFG.put(TF_WAIT_KEY, JSON.stringify(v), { expirationTtl: 86400 }); } catch (e) {} }
+  return m;
+}
+/** 给人看的那几项：现在按多少内存算、最多几路、紧不紧、写死的超了没有 */
+async function tfLoadView(env) {
+  const c = linkCfg(env), m = tfMemOf(await tfWaits(env)), a = tfAuto(c, 0);
+  const now = tfAuto(c, m && m.hot), warn = [];
+  if (c.xfers > a.transfers) warn.push('并发传输写死成 ' + c.xfers + ' 路，这台机器（' + (c.mem || TF_MEM_DEF) + ' MB 内存）照算最多 ' + a.transfers + ' 路：内存可能不够，rclone 会被系统杀掉。清空这一项就按内存自动算');
+  if (c.checkers > a.checkers) warn.push('并发检查写死成 ' + c.checkers + ' 路，这台机器照算最多 ' + a.checkers + ' 路');
+  return { mem: c.mem || TF_MEM_DEF, assumed: c.mem ? 0 : 1, transfers: c.xfers || now.transfers, checkers: c.checkers || now.checkers,
+           manual: c.xfers || c.checkers ? 1 : 0, hot: m ? m.hot : 0, pct: m ? m.pct : null, warn: warn };
+}
+/** 开作业之前：调用方要 want 路传输、ck 路检查，实际给几路。已经在传的先减掉（几个作业加起来不超过上限，至少给 1 路） */
+async function tfLoad(env, want, ck) {
+  const c = linkCfg(env);
+  const [S, M] = await Promise.all([linkRc(env, 'core/stats', {}, 5000), linkRc(env, 'core/memstats', {}, 5000)]);
+  const busy = S.ok && Array.isArray((S.data || {}).transferring) ? S.data.transferring.length : 0;
+  let m = tfMemOf(await tfWaits(env));
+  const d = (M.ok && M.data) || {};
+  if (Number(d.Sys) > 0)
+    m = await tfMemSet(env, (Number(d.Sys) - (Number(d.HeapReleased) || 0) + (busy * 8 + 200) * 1048576) / ((c.mem || TF_MEM_DEF) * 1048576) * 100, false);
+  const a = tfAuto(c, m && m.hot);
+  const cap = Math.max(1, (c.xfers || a.transfers) - busy);
+  const out = { transfers: Math.min(want, cap), checkers: Math.min(ck, c.checkers || a.checkers) };
+  if (out.transfers < want) out.limited = '要 ' + want + ' 路，开 ' + out.transfers + ' 路（' + (c.xfers ? '传输设置里写死最多 ' + c.xfers + ' 路' : (c.mem || TF_MEM_DEF) + ' MB 内存最多 ' + a.transfers + ' 路')
+    + (busy ? '，已经在传 ' + busy + ' 个' : '') + (m && m.hot && !c.xfers ? '，内存紧，先减半' : '') + '）';
+  return out;
+}
+
+/* [924] 问网盘出的错该不该找人：auth = 授权失效，要重新授权；team = 团队令牌缺成员身份 / 缺权限，要去改 App；
+   other = 网络、限流、VPS，过会儿自己会好。o：linkRc 的回答（不是 rclone 自己回的错一律 other），或者我们自己写的说明文字 */
+const NET_AUTH_ERR = /invalid_grant|(invalid|expired)_access_token|invalid_token|invalid_client|token (has |was |is )?(been )?(expired|revoked|malformed)|token expired|empty token found|couldn't fetch token|unauthenticated|please re-?login|没法自己续|重新授权/i;
+function netCode(o) {
+  const rc = o && typeof o === 'object', t = String(rc ? o.error || '' : o || '');
+  if (rc && !o.rc) return 'other';
+  if (/连不上|响应超时|认证失败|HTTP 5\d\d/.test(t)) return 'other';
+  if (rc && LINK_TRANSIENT.test(t) && !/invalid_grant/i.test(t)) return 'other';
+  if (DBX_TEAM_ERR.test(t) || /团队/.test(t) && !/invalid_grant|refresh token|没法自己续/i.test(t)) return 'team';
+  return NET_AUTH_ERR.test(t) ? 'auth' : 'other';
+}
+
 /** 这个来源现在开得了吗：开不了回 422 要带的那几项，开得了回 null */
 async function tfWaitGate(env, src) {
   const w = (await tfWaits(env))[src];
@@ -14461,7 +14560,7 @@ async function linkRc(env, path, payload, ms, again) {
       · dst_full 马上停：接着下的都存不进去，白烧 PikPak 的流量
       · pk_traffic 先等已经在写的文件传完（draining: 还剩几个），剩下的都开不了头了再停
     until：过了这个时刻就不停了（jobs 一次问 12 个，不能拖过调用方的 60 秒），下一轮再停 */
-async function linkJob(env, id, detail, lite, until) {
+async function linkJob(env, id, detail, lite, until, per) {
   /* [911] 两次调用各 8 秒（以前 15 秒）：jobs 12 个、4 个一轮，最多 3 轮 × 16 秒 = 48 秒，不会拖过调用方的 60 秒。
      这两个 rclone 都从内存里答，8 秒还没回 = VPS 真的忙不过来了 */
   const r = await linkRc(env, 'job/status', { jobid: id }, 8000);
@@ -14513,6 +14612,21 @@ async function linkJob(env, id, detail, lite, until) {
   } else if (!s.success && !why && (why = linkWhy(x.lastError)) && why.code === 'pk_traffic' && !old) await tfWaitSet(env, 'pikpak', why);
   const o = Object.assign({ finished: fin, success: !!s.success, error: error }, tag(why), drain ? { draining: drain } : {}, {
               bytes: Number(x.bytes) || 0, total: Number(x.totalBytes) || 0, speed: Number(x.speed) || 0 });
+  /* [924] per：这个作业里每一项各传了多少字节（传完的、失败的、正在传的都算）——「单条最多下 3 倍」要按项封顶，批量作业只有总数不够。
+     rclone 只留最近 100 个传完的文件，满了带 itemsCut */
+  if (per) {
+    const q = await linkRc(env, 'core/transferred', { group: group }, 8000);
+    if (q.ok) {
+      const cc = linkCfg(env), by = {}, list = Array.isArray((q.data || {}).transferred) ? q.data.transferred : [];
+      list.concat(Array.isArray(x.transferring) ? x.transferring : []).forEach(t => {
+        if (!t || t.checked || (!t.srcFs && !group.startsWith('tjb/'))) return;
+        const w = linkWhich(t, cc), k = (w.sub ? w.sub + '/' : '') + w.item;
+        if (w.item) by[k] = (by[k] || 0) + (Number(t.bytes) || 0);
+      });
+      o.itemBytes = by;
+      if (list.length >= 100) o.itemsCut = 1;
+    }
+  }
   if (!detail) return o;
   const c = linkCfg(env), n = v => Number(v) || 0;
   return Object.assign(o, {
@@ -14877,11 +14991,11 @@ async function linkApi(request, env, p) {
         const r = await linkRc(env, 'core/version', {}, 15000);
         const rm = r.ok ? await tfRemoteList(env, true) : { error: r.error };
         return json({ saved: 1, ping: r.ok ? { ok: 1, version: (r.data || {}).version || '' } : { ok: 0, error: r.error }, config: tfCfgView(env),
-                      fixed: fixed, remotes: rm.list || null, remotesError: rm.error });
+                      fixed: fixed, remotes: rm.list || null, remotesError: rm.error, load: await tfLoadView(env) });
       }
       /* [923] remotes：rclone 里有哪些远端 [{ name, type }]，控制台拿去给人选（不用自己打字）；问不到是 null + remotesError */
       const rm = await tfRemoteList(env);
-      return json({ config: tfCfgView(env), remotes: rm.list || null, remotesError: rm.error });
+      return json({ config: tfCfgView(env), remotes: rm.list || null, remotesError: rm.error, load: await tfLoadView(env) });
     }
     /* [913] 控制台换了 PikPak 账号：rclone 的 webdav: 跟着换了，原生 pikpak: 远端还登在旧账号上，
        整理 / 核对一直报「directory not found」。pikpak-auth 用新账号重建原生远端；pikpak-check 看两边 auto 在不在、
@@ -14924,21 +15038,30 @@ async function linkApi(request, env, p) {
           /* [921] Dropbox 说这是整个团队的令牌：补上以成员身份读写（dbxTeamHeal），再问一次。team: 1 = 这一轮碰上了团队令牌 */
           if (dbx && DBX_TEAM_ERR.test(err)) {
             const h = await dbxTeamHeal(env, remote);
-            if (!h.ok) return { ok: 0, team: 1, error: ('团队令牌：' + h.error).slice(0, 300) };
+            if (!h.ok) return { ok: 0, team: 1, code: netCode('团队令牌：' + h.error), error: ('团队令牌：' + h.error).slice(0, 300) };
             const again = await one(remote, false);
-            if (!again.ok && DBX_TEAM_ERR.test(again.error)) again.error = '团队令牌：补上了以成员身份读写，rclone 还没换过来，过几分钟再看';
+            if (!again.ok && DBX_TEAM_ERR.test(again.error)) Object.assign(again, { code: 'other', error: '团队令牌：补上了以成员身份读写，rclone 还没换过来，过几分钟再看' });
             return Object.assign(again, { team: 1 });
           }
-          return { ok: 0, error: err.slice(0, 300) };
+          return { ok: 0, code: netCode(r), error: err.slice(0, 300) };
         }
         /* [923] 归一化（tfRoom）。没问到剩多少 = ok: 0 + unknown：老的调用方把 null 当 0，回 ok: 1 就成了「满了」 */
         const m = tfRoom(r.data);
-        return m.unknown ? Object.assign({ ok: 0, error: '网盘没说剩多少（回来的总量、用量、剩余都是空的或者对不上），过会儿再问' }, m) : Object.assign({ ok: 1 }, m);
+        return m.unknown ? Object.assign({ ok: 0, code: 'other', error: '网盘没说剩多少（回来的总量、用量、剩余都是空的或者对不上），过会儿再问' }, m) : Object.assign({ ok: 1 }, m);
       };
       /* [915] 每个 Dropbox 目标各问一次、同时发、各自 30 秒；dropbox 还是主目标（向下兼容） */
       const dsts = [primary].concat(c.dropboxes.filter(x => x !== primary));
       const [all, pikpak] = await Promise.all([Promise.all(dsts.map(x => one(x, true))), one(c.pikpak, false)]);
       return json({ dropbox: all[0], pikpak, dropboxes: all.map((x, i) => Object.assign({ remote: dsts[i] }, x)) });
+    }
+    /* [924] 后台量到的机器内存占用（百分比）：紧了，之后开的作业减半（见 tfAuto）。不给 pct = 只看现在怎么算的 */
+    if (p === '/api/link/mem') {
+      if (b.pct != null) {
+        const v = Number(b.pct);
+        if (!(v > 0 && v <= 100)) return json({ error: 'pct 不对（1–100）' }, 400);
+        await tfMemSet(env, v, true);
+      }
+      return json({ load: await tfLoadView(env) });
     }
     if (p === '/api/link/stats') {
       const [st, jl] = await Promise.all([linkRc(env, 'core/stats', {}, 15000), linkRc(env, 'job/list', {}, 15000)]);
@@ -14957,9 +15080,9 @@ async function linkApi(request, env, p) {
          errors = 最近的错误（这个 isolate 记的 + KV 里存的，新的在前，最多 5 条），pass = 设没设密码，login = 面板登录开没开 */
       const h = { core: VER, build: BUILD, ms: r.ms, retried: r.retried || 0, via: r.via || '',
                   errors: await tfErrors(env), pass: !!c.pass, store: !!env.CFG, login: 1,
-                  waits: await tfWaits(env) };                    // [923] 哪个来源的下载流量用完了：{ pikpak: { at, used, limit } }
+                  waits: (({ mem, ...w }) => w)(await tfWaits(env)), load: await tfLoadView(env) };                    // [923] 哪个来源的下载流量用完了：{ pikpak: { at, used, limit } }
       /* [910] caps：请求添加据此决定走不走批量 / 剧集区（909 不认识的接口回 400「item 不对」，不是 404） */
-      return r.ok ? json(Object.assign({ ok: 1, version: (r.data || {}).version || '', caps: ['sub', 'batch', 'xf', 'dst', 'drop', 'probe', 'code'], tv: c.tv, dsts: [primary].concat(c.dropboxes.filter(x => x !== primary)) }, h))
+      return r.ok ? json(Object.assign({ ok: 1, version: (r.data || {}).version || '', caps: ['sub', 'batch', 'xf', 'dst', 'drop', 'probe', 'code', 'load'], tv: c.tv, dsts: [primary].concat(c.dropboxes.filter(x => x !== primary)) }, h))
                   : json(Object.assign({ ok: 0, error: r.error || '出错了' }, h), r.status || 502);
     }
 
@@ -15063,7 +15186,7 @@ async function linkApi(request, env, p) {
     if (p === '/api/link/job') {
       const id = parseInt(b.jobid, 10);
       if (!id) return json({ error: '缺 jobid' }, 400);
-      const j = await linkJob(env, id, !!b.detail);
+      const j = await linkJob(env, id, !!b.detail, false, 0, !!b.per);
       return j.status ? fail(j) : json(j);
     }
 
@@ -15113,7 +15236,11 @@ async function linkApi(request, env, p) {
     if (p === '/api/link/dbxtest') {
       const all = b.dst != null && b.dst !== '' ? [c.dropbox] : [primary].concat(c.dropboxes.filter(x => x !== primary));
       const out = [];
-      for (const x of all.slice(0, 3)) out.push(await dbxWhere(env, x, c, { write: !!b.write, fix: !!b.fix }));
+      for (const x of all.slice(0, 3)) {
+        const w = await dbxWhere(env, x, c, { write: !!b.write, fix: !!b.fix });
+        if (w.error) w.code = netCode((w.team && !/团队/.test(w.error) ? '团队令牌：' : '') + w.error);          // [924]
+        out.push(w);
+      }
       return json({ dropboxes: out, skipped: all.slice(3), auto: c.auto });
     }
 
@@ -15122,7 +15249,7 @@ async function linkApi(request, env, p) {
     if (p === '/api/link/jobs') {
       const ids = Array.from(new Set((Array.isArray(b.ids) ? b.ids : []).map(x => parseInt(x, 10)).filter(x => x > 0))).slice(0, 12);
       const till = Date.now() + 36000;
-      const rs = await linkPool(ids, 4, id => linkJob(env, id, false, true, till));
+      const rs = await linkPool(ids, 4, id => linkJob(env, id, false, !b.bytes, till));     // [924] bytes: 1 = 跑完的也问统计
       const jobs = {};
       ids.forEach((id, i) => { jobs[id] = rs[i]; });
       /* [911] 一个都没问到、而且全是连不上 VPS（5xx）：回 502（和 batch-purge 一样）。以前回 200 —— 请求添加的熔断
@@ -15215,6 +15342,7 @@ async function linkApi(request, env, p) {
       if (full) return json(full[0], full[1]);
       /* 太晚了：调用方（60 秒超时）等不到 sync/copy 的回包，多半已经放弃、下一轮会再来 —— 不开。就在发出去之前看（停组之后再看一次） */
       const tooLate = () => json({ error: 'VPS 太慢，这一轮没开批量传输（下一轮再来）', retry: 1 }, 503);
+      const ld = await tfLoad(env, num(b.transfers), num(b.checkers));          // [924] 按机器内存收并发
       if (late()) return tooLate();
       /* 最新那一组没在传、也没找到它的作业：先停掉这一组（跑完了的停一下什么都不发生；还在列目录的停掉，下面开的接着传） */
       if (S.stop) {
@@ -15226,7 +15354,7 @@ async function linkApi(request, env, p) {
          16 路同时上传会撞 too_many_write_operations / 429），BufferSize 8Mi —— 16 × (16 + 8) + 100 ≈ 480 MB；
          CheckFirst：先核完再传，totalBytes 不再边传边涨，进度条不往回跳。
          统计组用这一次的（tjb/<key>、tjb/<key>/2…）：重开不和上一次的字节数、文件数、错误搅在一起 */
-      const cfg = { Transfers: num(b.transfers), Checkers: num(b.checkers), BufferSize: '8Mi', CheckFirst: true };
+      const cfg = { Transfers: ld.transfers, Checkers: ld.checkers, BufferSize: '8Mi', CheckFirst: true };
       if (b.sizeOnly) cfg.SizeOnly = true;
       const body = { srcFs: at(src), dstFs: at(linkTuned(c.dropbox, 'chunk_size=16Mi,batch_mode=sync')),
                      _async: true, _config: cfg, _filter: filter };
@@ -15237,7 +15365,7 @@ async function linkApi(request, env, p) {
       const r = await linkRc(env, 'sync/copy', body, 15000);
       if (!r.ok) return fail(r);
       const jobid = (r.data || {}).jobid;
-      return json(Object.assign({ jobid: jobid, group: S.group || 'job/' + jobid, from: from }, sums));
+      return json(Object.assign({ jobid: jobid, group: S.group || 'job/' + jobid, from: from }, ld, sums));
     }
 
     /* [910] 批量核对：两边各列一次（同一套过滤，同时发），按条目分开，逐个走 909 的 linkCompare。
@@ -15347,8 +15475,8 @@ async function linkApi(request, env, p) {
          · 目录收 transfers（1–16，默认 4，和以前守护进程的默认一样），Checkers = min(2 × transfers, 16)
          · sizeOnly 的 SizeOnly 合进同一个 _config
          老的调用方不带 transfers：照旧 4 路，只是每路内存小了。ping 的 caps 里有 'xf' 说明认 transfers */
-      const xf = Math.min(16, Math.max(1, parseInt(b.transfers, 10) || 4));
-      const cfg = kind === 'dir' ? { Transfers: xf, Checkers: Math.min(2 * xf, 16), BufferSize: '8Mi' } : { BufferSize: '8Mi' };
+      const want = Math.min(16, Math.max(1, parseInt(b.transfers, 10) || 4));
+      const cfg = { BufferSize: '8Mi' };                     // 目录的 Transfers / Checkers 开之前才定（[924] tfLoad）
       if (b.sizeOnly) cfg.SizeOnly = true;
       const dst = linkTuned(c.dropbox, 'chunk_size=16Mi,batch_mode=sync');
       const extra = { _config: cfg };
@@ -15398,11 +15526,17 @@ async function linkApi(request, env, p) {
         return (x.data || {}).item ? [{ path: item, size: Number(x.data.item.Size) }] : [];
       }, c.dropbox);
       if (full) return json(full[0], full[1]);
+      let ld = {};
+      if (kind === 'dir') {
+        ld = await tfLoad(env, want, Math.min(2 * want, 16));
+        ld.checkers = Math.min(ld.checkers, 2 * ld.transfers);
+        cfg.Transfers = ld.transfers; cfg.Checkers = ld.checkers;
+      }
       if (Date.now() - t0 > 28000) return json({ error: 'VPS 太慢，这一轮没开传输（下一轮再来）', retry: 1 }, 503);
       const r = kind === 'dir'
         ? await linkRc(env, 'sync/copy', Object.assign({ srcFs: at(srcRemote, item, sub), dstFs: at(dst, item, sub), _async: true, _group: group, _filter: linkJunkFilter(tiny) }, extra), 30000)
         : await linkRc(env, 'operations/copyfile', Object.assign({ srcFs: at(srcRemote, '', sub), srcRemote: item, dstFs: at(dst, '', sub), dstRemote: item, _async: true, _group: group }, extra), 30000);
-      return r.ok ? json(Object.assign({ jobid: (r.data || {}).jobid, from: from }, kind === 'dir' ? { transfers: xf } : {})) : fail(r);
+      return r.ok ? json(Object.assign({ jobid: (r.data || {}).jobid, from: from }, ld)) : fail(r);
     }
 
     if (p === '/api/link/verify') {
