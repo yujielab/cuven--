@@ -208,8 +208,17 @@ enum L10n {
             }
         }
         if !digits.isEmpty { key += "%@"; args.append(digits) }
-        guard !args.isEmpty, key != "%@", let template = table[key] else { return s }
-        return format(template, args)
+        if !args.isEmpty, key != "%@", let template = table[key] { return format(template, args) }
+        // 末尾带括号的（服务器给音轨、字幕起的名字：「简体中文（粤语）」「5.1（评论音轨）」「简体中文 (2)」）：括号外、括号里各查各的。
+        // 两边都查不到就原样返回（片源自己起的名字不动）
+        if let last = s.last, last == "）" || last == ")",
+           let open = s.lastIndex(of: last == "）" ? "（" : "("), open > s.startIndex {
+            let head = s[..<open].trimmingCharacters(in: .whitespaces)
+            let inner = String(s[s.index(after: open)..<s.index(before: s.endIndex)])
+            let h = translate(head, table), i = translate(inner, table)
+            if !head.isEmpty, h != head || i != inner { return "\(h) (\(i))" }
+        }
+        return s
     }
 
     /// 中文、英文各有一份数据时挑一份（片名：中文名 / 英文名）

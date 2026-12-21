@@ -1707,7 +1707,7 @@ final class WatchParty {
         displayTitle(m.title, path: m.path, seriesPath: m.seriesPath)
     }
 
-    /// 同上，给加入页用（收件箱里的邀请不带路径：照传来的显示）
+    /// 同上，给加入页用（老服务器发来的邀请不带路径：照传来的显示）
     func displayTitle(_ title: String, path: String?, seriesPath: String?) -> String {
         guard let path, let model else { return title }
         return model.displayTitle(path: path, seriesPath: seriesPath, fallback: title)

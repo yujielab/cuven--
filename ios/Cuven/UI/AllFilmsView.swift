@@ -657,7 +657,7 @@ private struct RequestableCard: View {
         let state = CatalogRequestState(item)
         ZoomLink(route: .catalog(item.catalogTitle), slot: slot) {
             if poster {
-                DSPosterLockup(art: TMDBImage.url(item.poster, "w342"), title: item.title,
+                DSPosterLockup(art: TMDBImage.url(item.poster, "w342"), title: CatalogArt.shared.title(item),
                                subtitle: CatalogRequestState.line(item, art: art), metrics: metrics, width: width)
                     .overlay(alignment: .topLeading) {
                         // 只标例外（设计复查）：默认的「申请」每张都一样，上面的分段已经写着可申请，不再每张海报压一颗蓝胶囊
@@ -672,7 +672,7 @@ private struct RequestableCard: View {
                     }
             } else {
                 YearTrailerCard(still: TMDBImage.url(art?.backdrop, "w1280"), cover: TMDBImage.url(item.poster, "w185"),
-                                logo: TMDBImage.url(art?.logo, "w500"), title: item.title,
+                                logo: TMDBImage.url(art?.logo, "w500"), title: CatalogArt.shared.title(item),
                                 subtitle: CatalogRequestState.line(item, art: art), width: width,
                                 fallback: TMDBImage.url(item.poster, "w185"), badge: state.badge, progress: state.progress)
             }

@@ -249,6 +249,16 @@ final class WatchInboxStore {
         let subtitle: String?
         let poster: String?
         let expires: Date
+        /// 房间里那一部在片库里的路径（服务器 2026-12-21 起带上；老的邀请没有）：片名传的是中文名，
+        /// 自己片库里找得到就换成界面语言的（displayTitle(_:)）
+        var path: String? = nil
+        var seriesPath: String? = nil
+    }
+
+    /// 邀请里那一部给人看的片名：按自己这边的界面语言；邀请没带路径、自己片库里找不到，就照传来的显示
+    func displayTitle(_ inv: Invite) -> String {
+        guard let path = inv.path, let model else { return inv.title }
+        return model.displayTitle(path: path, seriesPath: inv.seriesPath, fallback: inv.title)
     }
 
     /// 还有效的邀请（新的在前）
@@ -433,7 +443,7 @@ final class WatchInboxStore {
         markOffered(next.code, until: next.expires)
         if announce {
             Haptics.success()
-            UIAccessibility.post(notification: .announcement, argument: L("\(next.fromName) 邀请你一起看《\(next.title)》"))
+            UIAccessibility.post(notification: .announcement, argument: L("\(next.fromName) 邀请你一起看《\(displayTitle(next))》"))
         }
     }
 
@@ -536,6 +546,7 @@ final class WatchInboxStore {
         if let a = from?["avatar"] as? String, let data = Data(base64Encoded: a) { avatar = UIImage(data: data) }
         let expires = (d["expires"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue / 1000) } ?? Date().addingTimeInterval(7200)
         return Invite(id: d["id"] as? String ?? code, code: code, fromName: WatchParty.personName(from?["name"]) ?? L("朋友"), fromAvatar: avatar,
-                      title: title, subtitle: media["subtitle"] as? String, poster: media["poster"] as? String, expires: expires)
+                      title: title, subtitle: media["subtitle"] as? String, poster: media["poster"] as? String, expires: expires,
+                      path: media["path"] as? String, seriesPath: media["seriesPath"] as? String)
     }
 }

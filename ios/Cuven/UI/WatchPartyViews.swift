@@ -481,7 +481,7 @@ struct WatchLobbyView: View {
                                     Text(L("\(inv.fromName) 邀请你一起看"))
                                         .font(.system(size: 17, weight: .semibold))
                                         .lineLimit(1)
-                                    Text(L("《\(inv.title)》", "title"))
+                                    Text(L("《\(WatchInboxStore.shared.displayTitle(inv))》", "title"))
                                         .font(.subheadline)
                                         .foregroundStyle(.secondary)
                                         .lineLimit(1)
@@ -1495,7 +1495,7 @@ struct WatchJoinTicket {
     var started: Bool? = nil
     /// 收到的邀请（收件箱里的）：加入页上多一行「这次来不了」
     var fromInbox = false
-    /// 房间里的那一部（邀请链接查到的房间才有）：片名传的是中文名，自己片库里找得到就换成界面语言的（WatchParty.displayTitle）
+    /// 房间里的那一部（邀请链接查到的房间、新服务器发来的邀请才有）：片名传的是中文名，自己片库里找得到就换成界面语言的（WatchParty.displayTitle）
     var path: String? = nil
     var seriesPath: String? = nil
 
@@ -1514,6 +1514,8 @@ struct WatchJoinTicket {
         code = invite.code
         title = invite.title
         subtitle = invite.subtitle
+        path = invite.path
+        seriesPath = invite.seriesPath
         host = invite.fromName
         hostAvatar = invite.fromAvatar
         fromInbox = true

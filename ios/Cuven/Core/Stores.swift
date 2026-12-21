@@ -378,13 +378,36 @@ struct FolderCache: Codable {
 private final class RestoreSlots: @unchecked Sendable {
     var videos: [Video]?
     var metas: [String: Meta]?
+    var metasEn: [String: Meta]?
     var hidden: [String]?
     var series: [Series]?
     var seriesMetas: [String: Meta]?
+    var seriesMetasEn: [String: Meta]?
     var heroes: [Hero]?
     var folders: FolderCache?
     var atvArt: AtvArtCache?
     var trailers: TrailerIndex?
+}
+
+/// 片库给的资料（文件名 / 剧集目录 → TMDB）按内容的语言各存一份：zh 是不带 lang 问来的，en 是 lang=en 问来的英文那一份。
+/// 界面读的是合好的（merged）：现在这种语言的在上，另一种垫底 —— 两份认的是同一部、片名（title）一样，垫着的只是简介、演职员的语言不对，
+/// 换语言时不会整个片库先空掉再一部部长回来
+struct MetaPair {
+    var zh: [String: Meta] = [:]
+    var en: [String: Meta] = [:]
+
+    func merged(english: Bool) -> [String: Meta] {
+        if english { return en.isEmpty ? zh : zh.merging(en) { _, e in e } }
+        return en.isEmpty ? zh : en.merging(zh) { _, z in z }
+    }
+
+    /// 这一份按它自己的语言记号放进去（老 Worker 不认 lang、回的是中文那份，也就放进 zh）
+    mutating func put(_ m: Meta, for key: String) {
+        if m.isEnglish { en[key] = m } else { zh[key] = m }
+    }
+
+    func has(_ key: String, english: Bool) -> Bool { (english ? en[key] : zh[key]) != nil }
+    func pick(_ key: String, english: Bool) -> Meta? { english ? (en[key] ?? zh[key]) : (zh[key] ?? en[key]) }
 }
 
 /// 资料库要的：每部电影有没有 Apple TV 预告片（和详情页同一次查询），查过的时间也记下来，第二次打开直接知道
@@ -407,7 +430,11 @@ final class AppModel {
 
     var phase: Phase = .idle
     var videos: [Video] = []
-    var metas: [String: Meta] = [:]          // 文件名 → TMDB
+    var metas: [String: Meta] = [:]          // 文件名 → TMDB（给界面读的：按界面语言合好的，见 MetaPair）
+    /// 两种语言各一份（metas / seriesMetas 是从它们合出来的）；英文那份只在英文界面时读进来
+    @ObservationIgnored private var metaPair = MetaPair()
+    @ObservationIgnored private var seriesPair = MetaPair()
+    @ObservationIgnored private var englishLoaded = false
     var hidden: Set<String> = []             // 确定认不出 / 没有海报：不显示
     var series: [Series] = []
     /// 片库锁定整理过以后的挪动表（旧路径 → 新路径）：只给进度、片单接新路径用，不驱动界面
@@ -488,9 +515,11 @@ final class AppModel {
 
     private func restore() {
         let t0 = Date()
-        // 九个文件同时读、同时解（启动时第一帧在等这里：以前一个接一个，花的是加起来的时间，现在是最慢那一个的）
+        // 这些文件同时读、同时解（启动时第一帧在等这里：以前一个接一个，花的是加起来的时间，现在是最慢那一个的）。
+        // 英文界面多读两份：英文那一份的资料（metas.en.json、series-metas.en.json）
         let r = RestoreSlots()
-        DispatchQueue.concurrentPerform(iterations: 9) { i in
+        let english = ContentLanguage.current != nil
+        DispatchQueue.concurrentPerform(iterations: english ? 11 : 9) { i in
             switch i {
             case 0: r.videos = DiskCache.load([Video].self, "library.json")
             case 1: r.metas = DiskCache.load([String: Meta].self, "metas.json")
@@ -500,14 +529,21 @@ final class AppModel {
             case 5: r.heroes = DiskCache.load([Hero].self, "heroes.json")
             case 6: r.folders = DiskCache.load(FolderCache.self, "folders.json")
             case 7: r.atvArt = DiskCache.load(AtvArtCache.self, "atv-art.json")
-            default: r.trailers = DiskCache.load(TrailerIndex.self, "trailer-index.json")
+            case 8: r.trailers = DiskCache.load(TrailerIndex.self, "trailer-index.json")
+            case 9: r.metasEn = DiskCache.load([String: Meta].self, "metas.en.json")
+            default: r.seriesMetasEn = DiskCache.load([String: Meta].self, "series-metas.en.json")
             }
         }
         if let v = r.videos { videos = v }
-        if let m = r.metas { metas = m }
+        if let m = r.metas { metaPair.zh = m }
+        if let m = r.metasEn { metaPair.en = m }
         if let h = r.hidden { hidden = Set(h) }
         if let s = r.series { series = s }
-        if let sm = r.seriesMetas { seriesMetas = sm }
+        if let sm = r.seriesMetas { seriesPair.zh = sm }
+        if let sm = r.seriesMetasEn { seriesPair.en = sm }
+        englishLoaded = english
+        metas = metaPair.merged(english: english)
+        seriesMetas = seriesPair.merged(english: english)
         if let he = r.heroes { heroes = he }
         if let f = r.folders { folders = f.folders; libraryRoot = f.root }
         if let a = r.atvArt {
@@ -628,7 +664,9 @@ final class AppModel {
 
     /// 片库里每个文件名问一次 TMDB（批接口一次 80 个，两路并发）。没回答的过一会儿再问，最多三轮
     func loadMetas() async {
-        let need = videos.map(\.name).filter { metas[$0] == nil && !hidden.contains($0) }
+        // 缺的按现在要的那种语言算：英文界面里只有中文那份的也算缺（先拿中文那份垫着显示，英文的问到了换上）
+        let lang = ContentLanguage.current
+        let need = videos.map(\.name).filter { !metaPair.has($0, english: lang != nil) && !hidden.contains($0) }
         if need.isEmpty { metaReady = true; return }
         let chunks = stride(from: 0, to: need.count, by: 80).map { Array(need[$0..<min($0 + 80, need.count)]) }
         var i = 0
@@ -637,7 +675,7 @@ final class AppModel {
             i += 2
             let t0 = Date()
             let results = await withTaskGroup(of: [String: Meta?].self, returning: [[String: Meta?]].self) { g in
-                for c in group { g.addTask { (try? await APIClient.shared.metaBatch(c)) ?? [:] } }
+                for c in group { g.addTask { (try? await APIClient.shared.metaBatch(c, lang: lang)) ?? [:] } }
                 var out: [[String: Meta?]] = []
                 for await r in g { out.append(r) }
                 return out
@@ -648,10 +686,11 @@ final class AppModel {
             Perf.log("metas: +\(results.reduce(0) { $0 + $1.count }) → \(metas.count) (fetch \(Perf.ms(t0, t1)) ms, apply \(Perf.ms(since: t1)) ms)")
         }
         let t2 = Date()
-        DiskCache.save(metas, "metas.json")
+        saveMetas()
         DiskCache.save(Array(hidden), "hidden.json")
         Perf.log("metas saved in \(Perf.ms(since: t2)) ms")
-        let left = videos.contains { metas[$0.name] == nil && !hidden.contains($0.name) }
+        let nowEnglish = ContentLanguage.current != nil
+        let left = videos.contains { !metaPair.has($0.name, english: nowEnglish) && !hidden.contains($0.name) }
         if left && metaRound < 3 && !metaRetryPending {
             metaRound += 1
             // 没回答的过 8 秒再问：在后台等，不让调用的地方（下拉刷新、「立即播放」刚发行的片子）跟着多等 8 秒、三轮就是半分钟
@@ -667,22 +706,69 @@ final class AppModel {
     /// 已经排好一轮「过 8 秒再问」：不再另排
     @ObservationIgnored private var metaRetryPending = false
 
-    /// 一批结果改在副本上、最后各写回一次：观察者只收到一次变更，也不会每改一条就把整张表复制一遍
+    /// 一批结果改在副本上、最后各写回一次：观察者只收到一次变更，也不会每改一条就把整张表复制一遍。
+    /// 每条按它自己的语言记号放进那一份（问的时候是英文界面、回来时换成了中文，或者片库不认 lang，都放得对）
     private func apply(_ results: [[String: Meta?]]) {
-        var m = metas, h = hidden
+        var pair = metaPair, h = hidden
         for r in results {
             for (name, value) in r {
                 if let meta = value, meta.hasArt {
-                    m[name] = meta
+                    pair.put(meta, for: name)
+                    if meta.isEnglish { metasEnDirty = true } else { metasZhDirty = true }
                     h.remove(name)
                 } else {
                     h.insert(name)       // 后端确定认不出，或认出来了却没有海报
                 }
             }
         }
-        metas = m
+        metaPair = pair
+        metas = pair.merged(english: ContentLanguage.current != nil)
         hidden = h
         dataVersion &+= 1
+    }
+
+    /// 哪一份有新东西还没存
+    @ObservationIgnored private var metasZhDirty = false
+    @ObservationIgnored private var metasEnDirty = false
+
+    /// 片库的资料存本机：两种语言各一个文件（metas.json 一直是中文那份，老版本读的也是它），只存变过的那份
+    private func saveMetas() {
+        if metasZhDirty { DiskCache.save(metaPair.zh, "metas.json"); metasZhDirty = false }
+        if metasEnDirty { DiskCache.save(metaPair.en, "metas.en.json"); metasEnDirty = false }
+    }
+
+    /// 剧集的资料存本机（两种语言各一个文件）
+    private func saveSeriesMetas() {
+        if !seriesPair.zh.isEmpty { DiskCache.save(seriesPair.zh, "series-metas.json") }
+        if !seriesPair.en.isEmpty { DiskCache.save(seriesPair.en, "series-metas.en.json") }
+    }
+
+    /// 换了界面语言（「我的 › 语言」）：片库的资料换成那种语言的那一份 —— 本机存着的先读进来、合好给界面，缺的去问服务器
+    /// （问到之前另一种语言的垫着，片库不会空）。剧集先补最新的 24 部，其余的卡片出现、进详情页时各自补
+    func contentLanguageChanged() {
+        guard !DemoData.enabled, started else { return }
+        Task {
+            let english = ContentLanguage.current != nil
+            if english, !englishLoaded {
+                englishLoaded = true
+                let loaded = await Task.detached(priority: .userInitiated) {
+                    (DiskCache.load([String: Meta].self, "metas.en.json"), DiskCache.load([String: Meta].self, "series-metas.en.json"))
+                }.value
+                // 读的这一会儿里已经问到的新结果优先
+                if let m = loaded.0 { metaPair.en = m.merging(metaPair.en) { _, new in new } }
+                if let sm = loaded.1 { seriesPair.en = sm.merging(seriesPair.en) { _, new in new } }
+            }
+            let now = ContentLanguage.current != nil
+            metas = metaPair.merged(english: now)
+            seriesMetas = seriesPair.merged(english: now)
+            dataVersion &+= 1
+            metaRound = 0
+            await loadMetas()
+            await withTaskGroup(of: Void.self) { g in
+                for s in series.prefix(24) { g.addTask { await self.ensureSeriesMeta(s) } }
+            }
+            saveSeriesMetas()
+        }
     }
 
     func refreshSeries() async {
@@ -696,7 +782,7 @@ final class AppModel {
         await withTaskGroup(of: Void.self) { g in
             for s in series.prefix(24) { g.addTask { await self.ensureSeriesMeta(s) } }
         }
-        DiskCache.save(seriesMetas, "series-metas.json")
+        saveSeriesMetas()
     }
 
     func refreshHeroes() async {
@@ -920,14 +1006,17 @@ final class AppModel {
     /// 剧集的 TMDB（按剧集表认好的编号取，带字标 / 纯净海报 / 剧照）
     func ensureSeriesMeta(_ s: Series, force: Bool = false) async {
         if DemoData.enabled { return }
-        if !force, seriesMetas[s.path] != nil { return }
+        // 有没有按现在要的那种语言算：英文界面里只有中文那份的再问一次英文的（问到之前中文那份照样显示）
+        let lang = ContentLanguage.current
+        if !force, seriesPair.has(s.path, english: lang != nil) { return }
         if seriesInflight.contains(s.path) { return }
         seriesInflight.insert(s.path)
         defer { seriesInflight.remove(s.path) }
         let q = s.en ?? s.zh ?? s.title ?? s.folder ?? ""
-        if let m = try? await APIClient.shared.tmdb(query: q, year: s.year, type: "tv", id: s.tmdbId, full: true) {
-            seriesMetas[s.path] = m
-            if seriesMetas.count % 8 == 0 { DiskCache.save(seriesMetas, "series-metas.json") }
+        if let m = try? await APIClient.shared.tmdb(query: q, year: s.year, type: "tv", id: s.tmdbId, full: true, lang: lang) {
+            seriesPair.put(m, for: s.path)
+            seriesMetas[s.path] = seriesPair.pick(s.path, english: ContentLanguage.current != nil)
+            if (seriesPair.zh.count + seriesPair.en.count) % 8 == 0 { saveSeriesMetas() }
         }
     }
 
@@ -946,26 +1035,30 @@ final class AppModel {
     /// 片库总表之外临时出现的文件（文件夹页）：没问过 TMDB 的补问一次，一批 80 个
     func ensureMetas(for list: [Video]) async {
         if DemoData.enabled { return }
-        let need = Array(Set(list.map(\.name).filter { metas[$0] == nil && !hidden.contains($0) }))
+        let lang = ContentLanguage.current
+        let need = Array(Set(list.map(\.name).filter { !metaPair.has($0, english: lang != nil) && !hidden.contains($0) }))
         guard !need.isEmpty else { return }
         for start in stride(from: 0, to: need.count, by: 80) {
             let chunk = Array(need[start..<min(start + 80, need.count)])
-            if let r = try? await APIClient.shared.metaBatch(chunk) { apply([r]) }
+            if let r = try? await APIClient.shared.metaBatch(chunk, lang: lang) { apply([r]) }
         }
     }
 
     /// 电影详情：全量结果（字标、演员、纯净海报）
     func fullMeta(for v: Video) async -> Meta? {
         if DemoData.enabled { return metas[v.name] }
-        if let hit = fullMetaCache[v.name] { return hit }
-        if let m = try? await APIClient.shared.metaBatch([v.name], full: true), let hit = m[v.name], let meta = hit {
+        let lang = ContentLanguage.current
+        if let hit = fullMetaCache[v.name], hit.lang == lang { return hit }
+        if let m = try? await APIClient.shared.metaBatch([v.name], full: true, lang: lang), let hit = m[v.name], let meta = hit {
             fullMetaCache[v.name] = meta
             return meta
         }
-        return metas[v.name]
+        // 没问成：另一种语言问到过的那份（演员、剧照都有，只是语言不对）比简要结果强
+        return fullMetaCache[v.name] ?? metas[v.name]
     }
 
-    /// 全量结果（演员、剧照、字标）记在内存里：资料库一章章滑过去、来回看详情页，不再重复问
+    /// 全量结果（演员、剧照、字标）记在内存里：资料库一章章滑过去、来回看详情页，不再重复问。
+    /// 一部记一份，是哪种语言的看它自己的记号（lang）：换了界面语言再问一次、换上
     @ObservationIgnored private var fullMetaCache: [String: Meta] = [:]
 
     // MARK: 「首选音轨 · 自然」：原声语种
@@ -984,7 +1077,7 @@ final class AppModel {
         if !DemoData.enabled, originAsked.insert(seriesPath ?? name).inserted {
             if let sp = seriesPath {
                 if let s = series.first(where: { $0.path == sp }) { await ensureSeriesMeta(s, force: true) }
-            } else if let r = try? await APIClient.shared.metaBatch([name], full: true), let hit = r[name], let meta = hit {
+            } else if let r = try? await APIClient.shared.metaBatch([name], full: true, lang: ContentLanguage.current), let hit = r[name], let meta = hit {
                 fullMetaCache[name] = meta
             }
         }
@@ -1633,20 +1726,23 @@ final class AppModel {
 
     // MARK: 演员个人页
 
-    @ObservationIgnored private var personCache: [Int: PersonInfo] = [:]
+    /// 键：演员编号 + 内容的语言（换了界面语言再问一次那种语言的）
+    @ObservationIgnored private var personCache: [String: PersonInfo] = [:]
 
     /// 演员的简介、出生、作品编号：问一次记在内存里；演示数据给一份本地编的（不连网）；
     /// 老 Worker 没有这个接口、或者出错，是 nil（页面照样出来：照片、名字、库中作品按演员表找）
     func person(_ m: CastMember) async -> PersonInfo? {
         guard let id = m.id else { return nil }
-        if let hit = personCache[id] { return hit }
+        let lang = ContentLanguage.current
+        let key = "\(id)|\(lang ?? "")"
+        if let hit = personCache[key] { return hit }
         if DemoData.enabled {
             let p = DemoData.person(m)
-            personCache[id] = p
+            personCache[key] = p
             return p
         }
-        guard let p = try? await APIClient.shared.person(id: id) else { return nil }
-        personCache[id] = p
+        guard let p = try? await APIClient.shared.person(id: id, lang: lang) else { return nil }
+        personCache[key] = p
         return p
     }
 

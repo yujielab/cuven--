@@ -130,6 +130,52 @@ function cleanMedia(m) {
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 /** 分享出去的链接点开的那一页：谁邀请你看什么、「在 Cuven 里打开」（不给人看房间码：用户要求「移除房间号概念」） */
+/** 邀请页用哪种语言：照浏览器的 Accept-Language，规则和 App 的「跟随系统」一样 —— 排在前面的先碰到中文就是中文，先碰到英文就是英文，
+ *  两样都没有（日语、法语……）用英文。没带这个头的（抓链接预览的爬虫）照旧是中文 */
+function pageLang(request) {
+  const tags = String(request.headers.get('Accept-Language') || '').split(',').map((part, i) => {
+    const [tag, ...params] = part.split(';').map(x => x.trim().toLowerCase());
+    const q = params.find(x => x.startsWith('q='));
+    const w = q ? Number(q.slice(2)) : 1;
+    return { tag, q: Number.isFinite(w) ? w : 0, i };
+  }).filter(t => t.tag && t.tag !== '*' && t.q > 0).sort((a, b) => b.q - a.q || a.i - b.i);
+  for (const { tag } of tags) {
+    if (tag === 'zh' || tag.startsWith('zh-')) return 'zh';
+    if (tag === 'en' || tag.startsWith('en-')) return 'en';
+  }
+  return tags.length ? 'en' : 'zh';
+}
+
+/** 邀请页上的字（中文 / 英文）。片名照房间里传的（App 传的是中文名）；没有名字的账户（「朋友」）英文写 A friend */
+const LANDING_TEXT = {
+  zh: {
+    html: 'zh-CN',
+    title: (host, film) => `${host} 邀请你一起看《${film}》`,
+    heading: host => `${host} 邀请你一起看`,
+    film: film => `《${film}》`,
+    host: name => name,
+    tip: '点右上角的「···」，选择「在 Safari 中打开」，再点「在 Cuven 里打开」。',
+    open: '在 Cuven 里打开',
+    hint: '没有反应？先安装 Cuven，再回来点一次「在 Cuven 里打开」。',
+    download: '下载 Cuven',
+    gone: '这个邀请已失效',
+    goneHint: '一起看已经结束，或者邀请已超过 2 小时。请对方重新邀请你。',
+  },
+  en: {
+    html: 'en',
+    title: (host, film) => `${host} invited you to watch “${film}”`,
+    heading: host => `${host} invited you to watch`,
+    film: film => film,
+    host: name => (name === '朋友' ? 'A friend' : name),
+    tip: 'Tap ··· in the top-right corner, choose Open in Safari, then tap Open in Cuven.',
+    open: 'Open in Cuven',
+    hint: 'Nothing happened? Install Cuven first, then come back and tap Open in Cuven again.',
+    download: 'Get Cuven',
+    gone: 'This invite is no longer valid',
+    goneHint: 'Watch Together has ended, or the invite is more than 2 hours old. Ask your friend to invite you again.',
+  },
+};
+
 async function landing(env, code, request) {
   let info = null;
   try {
@@ -138,17 +184,19 @@ async function landing(env, code, request) {
   } catch {}
   const open = `cuven://watch/${code}`;
   const alive = info && !info.ended;
+  const t = LANDING_TEXT[pageLang(request)];
+  const host = alive ? t.host(info.host) : '';
   // 微信、QQ、微博这些 App 里的浏览器打不开别的 App：不自动跳（跳了也没反应），告诉人怎么办（以前只说「先安装 Cuven」，装了的人也卡住）
   const inApp = /MicroMessenger|QQ\/|Weibo|DingTalk|AlipayClient/i.test(request.headers.get('User-Agent') || '');
-  const title = alive ? `${info.host} 邀请你一起看《${info.title}》` : '这个邀请已失效';
+  const title = alive ? t.title(host, info.title) : t.gone;
   const poster = alive && info.poster ? `<img class="poster" src="${esc(info.poster)}" alt="">` : '';
   const body = alive
-    ? `${poster}<h1>${esc(info.host)} 邀请你一起看</h1><p class="film">《${esc(info.title)}》</p>
-       ${inApp ? '<p class="tip">点右上角的「···」，选择「在 Safari 中打开」，再点「在 Cuven 里打开」。</p>' : ''}
-       <a class="open" href="${esc(open)}">在 Cuven 里打开</a>
-       <p class="hint">${inApp ? '' : '没有反应？先安装 Cuven，再回来点一次「在 Cuven 里打开」。<br>'}<a href="https://share.cuven.us">下载 Cuven</a></p>`
-    : `<h1>这个邀请已失效</h1><p class="hint">一起看已经结束，或者邀请已超过 2 小时。请对方重新邀请你。</p>`;
-  const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+    ? `${poster}<h1>${esc(t.heading(host))}</h1><p class="film">${esc(t.film(info.title))}</p>
+       ${inApp ? `<p class="tip">${esc(t.tip)}</p>` : ''}
+       <a class="open" href="${esc(open)}">${esc(t.open)}</a>
+       <p class="hint">${inApp ? '' : `${esc(t.hint)}<br>`}<a href="https://share.cuven.us">${esc(t.download)}</a></p>`
+    : `<h1>${esc(t.gone)}</h1><p class="hint">${esc(t.goneHint)}</p>`;
+  const html = `<!doctype html><html lang="${t.html}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>${esc(title)}</title><meta property="og:title" content="${esc(title)}">
 ${alive && info.poster ? `<meta property="og:image" content="${esc(info.poster)}">` : ''}
@@ -166,7 +214,8 @@ h1{font-size:22px;margin:0 0 6px;font-weight:700}
 </style></head><body><main>${body}</main>
 ${alive && !inApp ? `<script>setTimeout(function(){location.href=${JSON.stringify(open)}},300)</script>` : ''}
 </body></html>`;
-  return new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } });
+  // 同一个地址按浏览器语言出两种字：别让中间的缓存把一种语言的页面给了另一种语言的人（本来就是 no-store，这里写明）
+  return new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Language': t.html, 'Vary': 'Accept-Language' } });
 }
 
 /** @ 邀请：房间里的人邀请别人。账户服务认被邀请的人（用户名或电子邮件）并发邮件；这里记进房间、推到对方收件箱 */
@@ -209,7 +258,8 @@ async function deliverInvite(env, code, from, media, invitee, extra = {}) {
   const card = {
     id: crypto.randomUUID(), code,
     from,
-    media: { title: media.title, subtitle: media.subtitle, poster: media.poster, kind: media.kind },
+    // path、seriesPath：对方的 App 拿它在自己的片库里认出这一部，按自己的界面语言显示片名（传的 title 是中文名）；老版本不认，照旧显示 title
+    media: { title: media.title, subtitle: media.subtitle, poster: media.poster, kind: media.kind, path: media.path, seriesPath: media.seriesPath },
     to: { id: invitee.id, name: invitee.name },
     at: now, expires: now + JOIN_WINDOW,
     ...extra,

@@ -82,7 +82,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 
 | 组件 | 仓库里的版本 | 跑在哪 |
 | --- | --- | --- |
-| Stream Worker `Stream_v25.js` | v25.24（文件头写「v25.24 · 2026-12-20」） | stream.cuven.online 上线的就是这一版（Cloudflare 里的 Worker 名是 `muddy-math-2343`）；edge1 / edge2.cuven.online 经 Cloudflare for SaaS 路由到同一个 Worker |
+| Stream Worker `Stream_v25.js` | v25.25（文件头写「v25.25 · 2026-12-21」） | stream.cuven.online 上线的就是这一版（Cloudflare 里的 Worker 名是 `muddy-math-2343`）；edge1 / edge2.cuven.online 经 Cloudflare for SaaS 路由到同一个 Worker |
 | 网页版 `web/` | 没有单独的版本号，以 `main` 为准 | tv.cuven.us，Worker `cuven-tv`，用 `tools/tv-deploy/deploy.py` 发布 |
 | iOS「Cuven max」`ios/` | 1.0（`MARKETING_VERSION`），构建号 = `ios.yml` 的运行号 | 未签名 IPA：`refs/ci/ios-ipa/<分支>`；`main` 上的构建另发 Release「ios-latest」 |
 | Windows `windows/` | 1.0.0 | Release「windows-latest」；每次 CI 的包在 `refs/ci/windows/<分支>` |
@@ -126,7 +126,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 | 报告问题 | 在任何页面晃一下手机（「我的」›「反馈」里能关），先截下当前整个窗口，再从最上面那一层弹出「报告问题」（UI 照 ChatGPT 那张：截图能去掉、写描述、晃动开关、提交；`UI/FeedbackSheet.swift`）。提交时连同一份诊断 JSON（App 版本、设备、窗口和 Duo 形态、网络、登录和当前标签页、几项设置、App Group 和小组件、最近 800 行 `Perf.log`、播放器事件；`Core/Feedback.swift`）上传到 `https://feedback.cuven.us/report`：Cloudflare（Cuven Team）上的 Worker `cuven-feedback`，存进 R2 桶 `cuven-feedback`（`reports/<日期>/<时分秒-编号>/` 下 report.json、screenshot.jpg、summary.txt；Worker 源码不在本仓库）。「我的」›「反馈」›「报告问题」不晃也能打开。上传不了时（服务器拦着、没网）点「改用分享发送」，用系统的分享把报告 JSON 和截图发出去；报告里另有 perf 一节：主线程卡顿记录（`Core/StallWatch.swift`，Release 包里也开：主线程连着忙 34 / 100 / 250 / 1000 毫秒以上各几次、最长多久、最近 20 次 100 毫秒以上的在哪一页）和侧边胶囊取色一次的耗时 |
 | iPad | 按窗口宽度分档（`DSMetrics.Tier`），网格、卡宽、头图高度跟着档走；宽窗口里请求中心左右两栏、详情页「简介」和「影片详细信息」并排；触控板指针悬停、ProMotion 120 帧、HDR 字标。多窗口没开：全 App 只有一个播放器 |
 | iPhone Duo | 按 Apple 的 [Designing for iPhone Duo](https://developer.apple.com/design/human-interface-guidelines/designing-for-iphone-duo)：内容只按安全区和尺寸类别排版，不认机型；所有页面全屏，横排一直铺到侧边那一列底下，字和按钮留在安全区里。展开以后是 tvOS 的样子：同一套部件按可用宽度长大。用 Xcode 26 编的包在 Duo 上只能待在状态栏那一列左边，所以 IPA 在 Xcode 27 上打 |
-| 界面语言 | 「我的」›「语言」：跟随系统 / 简体中文 / English，选了马上换、不用重启，停在哪一页还在哪一页；登录首页右上角也能换。英文界面里片名优先用英文名，类型、季、日期、时长都是英文写法；小组件跟着 App 里选的语言。系统自己的界面（播放器的音轨 / 字幕菜单、系统弹窗的按钮）下次打开 App 时跟上。做法见下面「界面语言」 |
+| 界面语言 | 「我的」›「语言」：跟随系统 / 简体中文 / English，选了马上换、不用重启，停在哪一页还在哪一页；登录首页右上角也能换。英文界面里片名优先用英文名，类型、季、日期、时长都是英文写法，简介、演职员、分集名、人物页也是英文的（片库 v25.25 起）；小组件跟着 App 里选的语言。系统自己的界面（播放器的音轨 / 字幕菜单、系统弹窗的按钮）下次打开 App 时跟上。做法见下面「界面语言」 |
 
 ### 界面语言（中文 / 英文，`Shared/L10n.swift`）
 
@@ -152,7 +152,17 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
   ```
 
   它会列出缺英文的句子、占位符对不上的、新出现的没包 `L()` 的中文（逻辑用的、日志里的中文跑 `baseline` 记成基线）。CI 里也跑这一步（只标警告，不拦编译）。
-- 还是中文的地方：影片简介、演员名、分集标题、服务端返回的出错提示——这些是服务器按中文取 / 写的，要改 Stream Worker 才能有英文。
+- **服务器给的内容也跟着界面语言**（用户要求 2026-12-21「服务器给的内容也英文化」，Stream v25.25 起）：
+  - 英文界面问元数据时带 `lang=en`（`ContentLanguage.current`，`Core/API.swift`）：简介、演职员、分集名、人物页、字标、海报是英文的。
+    回包没有 `lang` 记号（片库还是旧版）就记下来，这次启动不再带，照旧显示中文的。
+  - 片库的元数据中文、英文各存一份（`MetaPair`；磁盘上是 `metas.json` / `metas.en.json`、`series-metas.json` / `series-metas.en.json`）。
+    界面上用的是「当前语言的在上、另一种垫底」：换语言时片库不会空一下，英文那份后台补齐。`Meta.title` 两种语言都是中文名（当键用）。
+  - 「请求添加」目录和请求中心里的片名：`CatalogArt.shared.title(…)`，英文界面下换成 TMDB 的英文名（按编号问来的，没问到之前先显示中文名）。
+  - 「一起看」：房间里传的片名是中文名，各人的 App 拿路径在自己的片库里认出这一部、按自己的界面语言显示（邀请卡也带着路径）；
+    服务器报错的原话、音轨和字幕的名字（「简体中文（粤语）」「英语 · 立体声」）查英文表（`L10n.t`，末尾带括号的括号里外各查各的）。
+    分享出去的邀请页按浏览器的语言出中文或英文（`watch/worker.js`）。
+- 还是中文的地方：短剧（按 2026-12-16 的要求内容固定简体中文）；账户服务（不在这个仓库）发的邮件和它的出错提示；
+  片源自己起的轨道名；TMDB 上没有英文资料的影片。
 
 ### 后台锁定所有人的 App（`Core/MaintenanceLock.swift`，build 887 起）
 
@@ -218,7 +228,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 | `/hls/<exp>.<sig>.<path>/master.m3u8` 及其下 | MKV → fMP4 HLS；同一前缀下的 `info.json` 是识别结果 |
 | `/api/stream-sign?path=` | 换签名直链，多回一个 `hls` 字段 |
 | `/api/all`、`/api/list?path=`、`/api/gen`、`/api/refresh` | 片库清单（带库指纹）、某个文件夹、库版本指针、手动刷新 |
-| `/api/tmdb`、`/api/tmdb-batch`（POST）、`/api/tmdb/season`、`/api/tmdb/person` | TMDB 元数据；批接口认文件名，也认 `{ id, type }`（v25.6） |
+| `/api/tmdb`、`/api/tmdb-batch`（POST）、`/api/tmdb/season`、`/api/tmdb/person` | TMDB 元数据；批接口认文件名，也认 `{ id, type }`（v25.6）。带 `lang=en`（批接口写在请求体里）要英文那一份（v25.25，见下面「v25.25：内容语言」） |
 | `/api/tv`、`/api/tv/episodes?path=` | 剧集表、分集表 |
 | `/api/atv/hero`、`/api/atv/art`（POST）、`/api/atv/lookup`、`/api/atv/search` | Apple TV 素材 |
 | `/api/featured`、`/api/now-playing`、`/api/imdb/video`、`/api/coming-soon/remind` | 网页版用的推荐、院线、预告片、上映提醒 |
@@ -274,6 +284,23 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
   → 外挂的中文（前面都没有时才轮到它）。外挂的中文不再算「片子自带的简体」：起播照样等在线那条（最多 `OS_WAIT_MS`）。
 - 网页版（`web/index.html`）直连时也一样：在线的中文优先，外挂的中文只在没有在线中文时默认打开。
 - 在线那条的自动对齐照旧：内封字幕优先，再外挂，最后 OpenSubtitles 上同哈希的字幕。
+
+### v25.25：内容语言（`lang=en`）
+
+用户（2026-12-21）：「服务器给的内容也英文化」。App 英文界面要英文的简介、演职员、分集名、人物页、字标和海报。
+
+- `/api/tmdb`、`/api/tmdb/season`、`/api/tmdb/person` 带 `?lang=en`，`/api/tmdb-batch` 的请求体带 `lang: 'en'`。只认 `en`（`en-US` 也算）。
+  **不带、或者别的值，都是原来那套中文**：回包、缓存键、问 TMDB 的地址一个字不变（网页版、Windows 版、旧版 App 不受影响；
+  改之前和改之后拿同一批请求对过，回包和问 TMDB 的每一下都一样）。
+- 英文那一份 = 中文的简要结果 + 按它的编号再问一遍英文：
+  - 先拿中文的简要结果（和不带 `lang` 的请求同一个缓存、同一个取法）。认的是哪一部、`title`（中文名）、年份、`genres`（中文类型名）都以它为准：
+    两种语言认的一定是同一部；App 拿 `title` 当键的地方（看过的记录、一起看、请求）换了语言也对得上。
+  - 再按编号问英文：`en`（英文片名）、`overview`（没有英文简介的留中文）、海报；全量再加英文的演职员、字标（英文的先）、剧照。
+    电影的 Apple TV 图只查美区。
+  - 回包带 `lang: 'en'`（批接口另带 `__lang: 'en'`）。老版本的 Worker 不认这个参数，照旧回中文、没有这个记号——App 靠它知道片库认不认 `lang`。
+- 分集（`/api/tmdb/season`）：集名、简介先要英文的，英文简介缺的那几集补中文。人物（`/api/tmdb/person`）：名字、作品要英文的，生平没有英文的回落中文。
+- 英文那一份另存缓存（键多一个 `l=en`），寿命和中文的一样；批接口里它另算预算（简要多 1 次、全量多 3 次 TMDB），预算用完的名字这次不回、下次再问。
+- 测试：`node tests/lang.mjs`（40 项，不用样片）。
 
 ### v25.20：片库可以换 Dropbox 号（和传输面板「添加 Dropbox」一样）
 
@@ -464,8 +491,8 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 | --- | --- |
 | `/api/tv` | 剧集表。一级目录 = 一部剧的一季；目录里再分 `Season 1 / S02 / 第三季` 的各算一季；一个目录混着几季文件时按文件里的季号拆开。目录名里读出中英文名、季、年份、分辨率、HDR / 杜比视界、编码、片源、音频、语言、平台、全 N 集 |
 | `/api/tv/episodes?path=` | 分集表：按集号排（S01E02 / 1x02 / E02 / EP02 / 第2集 / 第十集 / [02] / 纯数字），样片、预告、花絮、特别篇不算，同一集留大的那个文件 |
-| `/api/tmdb/season?id=&season=` | TMDB 一季的分集：中文集名、简介（中文缺的补英文）、剧照、时长 |
-| `/api/tmdb/person?id=` | 演员个人页：简介（中文缺的补英文）、出生、出生地、部门、照片，和全部作品的编号 / 类型 / 片名 / 角色 / 日期（App 拿编号和片库对，列出库中作品）；边缘缓存 7 天 |
+| `/api/tmdb/season?id=&season=` | TMDB 一季的分集：中文集名、简介（中文缺的补英文）、剧照、时长；`&lang=en` 反过来（英文的先，缺的补中文） |
+| `/api/tmdb/person?id=` | 演员个人页（`&lang=en` 要英文的名字、生平、作品名）：简介（中文缺的补英文）、出生、出生地、部门、照片，和全部作品的编号 / 类型 / 片名 / 角色 / 日期（App 拿编号和片库对，列出库中作品）；边缘缓存 7 天 |
 | `/api/tmdb?type=tv` | 只搜剧集（同名电影不会顶掉剧集的图）；剧集按「这一季的年份」也能搜到 |
 
 TMDB 补目录名给不了的：中文名（目录只有英文名时）、这一季的首播年份（首页年份行靠它）、TMDB 编号、这一季的集数。
@@ -788,7 +815,17 @@ tv.cuven.us 是一个单文件 SPA（Stream · Cinematic Edition），直连同�
 ### Stream Worker（stream.cuven.online）
 
 把 `Stream_v25.js` 原样部署到 stream.cuven.online 那个 Worker（控制台粘贴，或者 wrangler）。建议用 **Workers 付费计划**：
-一个 4K remux 分段大约消耗 20~40 ms CPU，免费计划每次请求只有 10 ms 上限。变量、密钥和绑定（只写名字；值放在 Cloudflare 里，不进仓库）：
+一个 4K remux 分段大约消耗 20~40 ms CPU，免费计划每次请求只有 10 ms 上限。
+
+线上一直是用 Cloudflare API 发的（v25.25 也是），分两步，中间核对一次：
+
+1. 传成一个新版本、先不给流量：`POST …/workers/scripts/<Worker 名>/versions`（multipart：`metadata` + `worker.js`，类型 `application/javascript+module`）。
+   元数据里 `keep_bindings` 写上现有的绑定类型（`plain_text`、`secret_text`、`r2_bucket`、`kv_namespace`），变量、密钥、R2、KV 原样留着；
+   `compatibility_date`、`placement`（现在是指定区域）照线上现在的填。传完读一下这个版本，核对绑定一个不少、放置区域没变。
+2. 建部署切流量：`POST …/workers/scripts/<Worker 名>/deployments`（`strategy: percentage`）。想先在线上域名上试：把新版本以 0% 挂进部署，
+   请求带 `Cloudflare-Workers-Version-Overrides: <Worker 名>="<版本号>"` 的走新版本，别人不受影响；没问题再切到 100%。要退回就再建一个指回旧版本的部署。
+
+每分钟一次的定时任务是 Worker 级的设置，不随版本变。变量、密钥和绑定（只写名字；值放在 Cloudflare 里，不进仓库）：
 
 | 名字 | 类型 | 默认 | 说明 |
 | --- | --- | --- | --- |
@@ -954,6 +991,7 @@ service = "cuven-audio-tx"
 ```bash
 tests/make-samples.sh         # 用 ffmpeg / mkvmerge 生成样片（约 30 秒）
 node tests/run.mjs            # Stream Worker：305 项回归（2026-12-01 跑过，全部通过）
+node tests/lang.mjs           # Stream Worker：内容语言（lang=en，v25.25），40 项，不用样片
 node tests/web.mjs            # 网页版：需要 Playwright + Chromium（PLAYWRIGHT_PATH 可指定其 index.js）
 node tests/bench.mjs [样片…]   # 性能基准：每一段都切一遍，量 Worker 的 CPU（BENCH_REPEAT=3 取最好的一遍）
 

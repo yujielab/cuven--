@@ -150,30 +150,42 @@ final class APIClient: @unchecked Sendable {
     }
 
     /// 一批文件名 → TMDB 结果。回包里：值为 null = 后端确定认不出（不显示）；没有这个键 = 这次没问成（过会儿再问）。
-    /// full = true 时带字标、演员、剧照（详情页用）
-    func metaBatch(_ names: [String], full: Bool = false) async throws -> [String: Meta?] {
+    /// full = true 时带字标、演员、剧照（详情页用）。lang：要哪种语言的内容（ContentLanguage.current；nil = 中文）
+    func metaBatch(_ names: [String], full: Bool = false, lang: String? = nil) async throws -> [String: Meta?] {
         let queries: [[String: Any]] = names.map { full ? ["name": $0, "logo": true] : ["name": $0] }
-        let batch: MetaBatch = try await post("/api/tmdb-batch", json: ["queries": queries])
+        let batch: MetaBatch = try await post("/api/tmdb-batch", json: Self.batchBody(queries, lang))
+        await ContentLanguage.check(asked: lang, got: batch.lang)
         return batch.items
+    }
+
+    private static func batchBody(_ queries: [[String: Any]], _ lang: String?) -> [String: Any] {
+        var body: [String: Any] = ["queries": queries]
+        if let lang { body["lang"] = lang }
+        return body
     }
 
     /// 一批 TMDB 编号 → 资料（v25.6：{id, type, logo}，回包的键是 "movie:123" / "tv:456"）。
     /// 「全部影片 › 可申请」一排二十几部的剧照、字标一次取完。byId：回包带 __byId 记号（后端认得这种问法，没回的键 = 这次没问成）；
     /// 老版本不认：没有记号、回包里一个这样的键都没有。v25.6 全批编号都没答出来回 503 → 抛错（这次没问成，不是老版本）
-    func metaByID(_ keys: [(type: String, id: Int)], logo: Bool = true) async throws -> (items: [String: Meta?], byId: Bool) {
+    func metaByID(_ keys: [(type: String, id: Int)], logo: Bool = true, lang: String? = nil) async throws -> (items: [String: Meta?], byId: Bool) {
         let queries: [[String: Any]] = keys.map { logo ? ["id": $0.id, "type": $0.type, "logo": true] : ["id": $0.id, "type": $0.type] }
-        let batch: MetaBatch = try await post("/api/tmdb-batch", json: ["queries": queries])
+        let batch: MetaBatch = try await post("/api/tmdb-batch", json: Self.batchBody(queries, lang))
+        // 老版本不认按编号问时回包是空的，也没有语言记号：那不算「不认 lang」，等认得编号的回包再看
+        if batch.byId { await ContentLanguage.check(asked: lang, got: batch.lang) }
         return (batch.items, batch.byId)
     }
 
-    /// 单条 TMDB（剧集按剧集表认好的编号取，详情页要字标 / 纯净海报 / 剧照）
-    func tmdb(query: String, year: String?, type: String?, id: Int?, full: Bool) async throws -> Meta? {
+    /// 单条 TMDB（剧集按剧集表认好的编号取，详情页要字标 / 纯净海报 / 剧照）。lang：要哪种语言的内容（nil = 中文）
+    func tmdb(query: String, year: String?, type: String?, id: Int?, full: Bool, lang: String? = nil) async throws -> Meta? {
         var q: [(String, String)] = [("query", query), ("language", "zh-CN")]
         if full { q += [("logo", "1"), ("include_image_language", "zh,en,null")] }
         if let year, !year.isEmpty { q.append(("year", year)) }
         if let type { q.append(("type", type)) }
         if let id { q.append(("id", String(id))) }
-        return try await get("/api/tmdb", q, timeout: 20)
+        if let lang { q.append(("lang", lang)) }
+        let m: Meta? = try await get("/api/tmdb", q, timeout: 20)
+        if let m { await ContentLanguage.check(asked: lang, got: m.lang) }
+        return m
     }
 
     // MARK: 剧集
@@ -197,16 +209,21 @@ final class APIClient: @unchecked Sendable {
         return p.episodes
     }
 
-    func season(tmdbId: Int, season: Int) async throws -> [SeasonEpisode] {
-        let p: SeasonPayload = try await get("/api/tmdb/season", [("id", String(tmdbId)), ("season", String(season))], timeout: 20)
+    /// lang：要哪种语言的集名、简介（nil = 中文；老 Worker 不认，照旧回中文）
+    func season(tmdbId: Int, season: Int, lang: String? = nil) async throws -> [SeasonEpisode] {
+        var q = [("id", String(tmdbId)), ("season", String(season))]
+        if let lang { q.append(("lang", lang)) }
+        let p: SeasonPayload = try await get("/api/tmdb/season", q, timeout: 20)
         return p.episodes
     }
 
     // MARK: 演员
 
     /// 演员个人页：简介、出生、出生地、全部作品的编号（老 Worker 没有这个接口：抛错，调用的地方当没有）
-    func person(id: Int) async throws -> PersonInfo {
-        try await get("/api/tmdb/person", [("id", String(id))], timeout: 15)
+    func person(id: Int, lang: String? = nil) async throws -> PersonInfo {
+        var q = [("id", String(id))]
+        if let lang { q.append(("lang", lang)) }
+        return try await get("/api/tmdb/person", q, timeout: 15)
     }
 
     // MARK: 首页大图
@@ -411,14 +428,36 @@ final class APIClient: @unchecked Sendable {
 }
 
 /// /api/tmdb-batch 的回包：{ 文件名: Meta | null, …, "__match": 2, "__byId": 1 }
+// MARK: - 服务器内容的语言
+//
+// 界面是英文时，片库给的内容（简介、演职员、分集名、字标、海报）也要英文的：请求带 lang=en（Stream v25.25 起认）。
+// 回包带语言记号（单条里的 lang、批量里的 __lang）。带了 lang 却没有记号 = 片库还是不认 lang 的老版本，回的是中文：
+// 这一回打开 App 不再带（不然英文那一份永远凑不齐，每次刷新都把整个片库再问一遍）。
+@MainActor
+enum ContentLanguage {
+    /// 片库不认 lang（这一回打开 App 记着）
+    private(set) static var serverTooOld = false
+
+    /// 现在向服务器要哪种语言的内容：nil = 中文（不带 lang），"en" = 英文
+    static var current: String? { L10n.isEnglish && !serverTooOld ? "en" : nil }
+
+    /// 问的时候带了 lang、回包却没有那个记号：老版本
+    static func check(asked: String?, got: String?) {
+        if asked != nil, got != asked { serverTooOld = true }
+    }
+}
+
 struct MetaBatch: Decodable {
     var items: [String: Meta?] = [:]
     /// 带 __byId（v25.6 起）：后端认得按编号问。记号不进 items（按文件名问的那几处照旧只看文件名的键）
     var byId = false
+    /// 带 __lang（v25.25 起）：这一批回的是哪种语言的内容（"en"）。没有 = 中文的（也可能是不认 lang 的老版本）
+    var lang: String?
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: AnyKey.self)
         byId = c.allKeys.contains { $0.stringValue == "__byId" }
+        if let k = c.allKeys.first(where: { $0.stringValue == "__lang" }) { lang = try? c.decode(String.self, forKey: k) }
         for k in c.allKeys where !k.stringValue.hasPrefix("__") {
             if (try? c.decodeNil(forKey: k)) == true {
                 items[k.stringValue] = .some(nil)

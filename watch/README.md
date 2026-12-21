@@ -28,12 +28,12 @@
 
 | 路径 | 是什么 |
 | --- | --- |
-| `GET /w/<房间码>` | 分享出去的落地页：海报、谁邀请你、「在 Cuven 里打开」（`cuven://watch/<房间码>`）；不显示房间码。微信、QQ 这些 App 里的浏览器打不开别的 App：不自动跳，告诉人到 Safari 里打开 |
+| `GET /w/<房间码>` | 分享出去的落地页：海报、谁邀请你、「在 Cuven 里打开」（`cuven://watch/<房间码>`）；不显示房间码。微信、QQ 这些 App 里的浏览器打不开别的 App：不自动跳，告诉人到 Safari 里打开。页面的语言照浏览器的 `Accept-Language`：先碰到中文就是中文，先碰到英文就是英文，两样都没有用英文；没带这个头的（抓链接预览的）照旧中文。片名照房间里传的 |
 | `POST /v1/rooms` | 建房（`{media}`），回 `{code, url, room}` |
 | `GET /v1/rooms/<房间码>` | 房间信息（加入前的确认页用） |
 | `GET /v1/rooms/<房间码>/ws` | WebSocket：同步和聊天 |
 | `POST /v1/rooms/<房间码>/invite` | @ 邀请（`{to}`：用户名或电子邮件）：账户服务认人、发邮件；记进房间的「已邀请」，推到对方收件箱 |
-| `GET /v1/inbox/ws` | 收件箱 WebSocket（App 在前台时连着，每 15 秒心跳）：`invites`（连上时还有效的）、`invite`（新的）、`removed`（在哪台设备上处理了、进了房间、一起看结束了）；发 `dismiss{code,declined?}` 收起（`declined`：点了「×」，房间会收到 `declined`） |
+| `GET /v1/inbox/ws` | 收件箱 WebSocket（App 在前台时连着，每 15 秒心跳）：`invites`（连上时还有效的）、`invite`（新的；卡片上的 `media` 带 `title`、`subtitle`、`poster`、`kind`，以及 `path`、`seriesPath`——对方的 App 拿路径在自己的片库里认出这一部，按自己的界面语言显示片名）、`removed`（在哪台设备上处理了、进了房间、一起看结束了）；发 `dismiss{code,declined?}` 收起（`declined`：点了「×」，房间会收到 `declined`） |
 | `GET /v1/health` | 体检 |
 | `POST /v1/admin/test`、`GET /v1/admin/test/<房间码>`、`POST /v1/admin/test/<房间码>/<操作>` | 后台发起的一起看测试（见下面「后台测试」）：带 `X-Watch-Admin`，不用账户令牌 |
 
@@ -82,7 +82,7 @@ WebSocket 消息（`t` 是类型）：
 - 本地测试：`node watch/test.mjs watch/worker.js`（Miniflare 跑真的 Worker 和 Durable Object，账户服务用替身）：建房、加入、同步（编号、回声、按下的时刻、
   定在将来的一起开始、大家差多少）、缓冲等待、
   开播 / 换集一起准备、聊天、掉线重连、同账户多设备、@ 邀请与收件箱、回绝、快速重连算回来、结束时收起邀请、
-  缓冲和重连 / 换集的边界、人都走了时间线停住、落地页（微信里）、结束、满员（掉线的人回来时位置还在）、
+  缓冲和重连 / 换集的边界、人都走了时间线停住、落地页（微信里、中文 / 英文浏览器）、结束、满员（掉线的人回来时位置还在）、
   后台测试（密钥、建房和邀请、每个操作、中途加入、只认测试房间）。
 - 发布：`CLOUDFLARE_API_TOKEN=… python3 watch/deploy.py`（迁移 v1 → v2 加收件箱；`--check` 只看线上状态）。
   @ 邀请要账户服务先有 `/v1/people/find`、`/v1/watch/invite` 和用户名（账户服务不在这个仓库）。

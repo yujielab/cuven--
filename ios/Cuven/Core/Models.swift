@@ -211,9 +211,12 @@ struct Meta: Codable, Hashable, Sendable {
     var originalLanguage: String?
     /// 出品国家 / 地区（ISO 3166-1；电影的只在全量结果里有）
     var originCountry: [String]?
+    /// 这一份内容的语言：服务器照 lang=en 回的英文那一份带 "en"（简介、演职员、字标、海报是英文的；title、类型名仍是中文那份的）。
+    /// 没有 = 中文那一份（老 Worker 不认 lang，回的也是这种）
+    var lang: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, title, en, year, poster, posterClean, backdrop, backdropClean, logo, logoChecked, overview, rating, type, runtime, cast, director, stills
+        case id, title, en, year, poster, posterClean, backdrop, backdropClean, logo, logoChecked, overview, rating, type, runtime, cast, director, stills, lang
         case genreNames = "genres"
         case originalTitle = "original_title"
         case releaseDate = "release_date"
@@ -253,7 +256,11 @@ struct Meta: Codable, Hashable, Sendable {
         stills = try? c.decodeIfPresent([Still].self, forKey: .stills)
         originalLanguage = c.str(.originalLanguage)
         originCountry = try? c.decodeIfPresent([String].self, forKey: .originCountry)
+        lang = c.str(.lang)
     }
+
+    /// 是不是服务器给的英文那一份
+    var isEnglish: Bool { lang == "en" }
 
     /// 有没有封面：海报或纯净海报，至少一张
     var hasArt: Bool { !(poster ?? "").isEmpty || !(posterClean ?? "").isEmpty }

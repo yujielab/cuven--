@@ -631,7 +631,7 @@ struct SeriesDetailView: View {
         }
         loading = false
         if let id = current.tmdbId ?? model.seriesMetas[current.path]?.id, let s = current.season {
-            if let eps = try? await APIClient.shared.season(tmdbId: id, season: s) {
+            if let eps = try? await APIClient.shared.season(tmdbId: id, season: s, lang: ContentLanguage.current) {
                 var d: [Int: SeasonEpisode] = [:]
                 for e in eps { if let n = e.ep { d[n] = e } }
                 info = d

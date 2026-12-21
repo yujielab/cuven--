@@ -25,8 +25,11 @@ export const os = { calls: [], subs: [], files: {}, quota: false, loginOk: true,
  * 递归列 /ram2 时按 pageSize 分页（0 = 一页给完）；lists 记下 list_folder 被调了几次
  */
 export const tv = { entries: [], pageSize: 0, lists: 0 };
-/** TMDB 替身：shows = [{ id, name, original, first, logo, seasons: [{ n, air, count, eps: [{ zh, en, overview, still }] }] }]（logo 见 /tv/:id/images） */
-export const tmdb = { calls: [], shows: [], movies: [], videos: {}, find: {}, fail: null };   // fail(path, q) → true：这次回 500
+/** TMDB 替身：shows = [{ id, name, original, first, logo, seasons: [{ n, air, count, eps: [{ zh, en, overview, still }] }] }]（logo 见 /tv/:id/images）。
+ *  测内容语言（Stream v25.25，tests/lang.mjs）用的几样，都可以不写：电影 / 剧集的 overview（中文简介）、overviewEn（英文简介）、
+ *  posterEn（英文那一问的海报）、detailGenres: [{ id, zh, en }]（详情里的类型）、credits: { cast: [{ id, zh, en, character, profile }], crew: [{ job, zh, en }] }；
+ *  people = [{ id, zh: { name, biography }, en: { name, biography }, birthday, place, profile, credits: [{ id, media_type, zh, en, character, date }] }] */
+export const tmdb = { calls: [], shows: [], movies: [], people: [], videos: {}, find: {}, fail: null };   // fail(path, q) → true：这次回 500
 /** IMDb GraphQL 替身：status ≠ 200 时照实回那个状态（现实里 Worker 打过去多半是 403）；title = 回给 data.title 的对象 */
 export const imdb = { status: 403, calls: 0, title: null };
 /* iTunes Search：results 原样回给 /search（不设就 404，等于 iTunes 不可用） */
@@ -143,9 +146,15 @@ globalThis.fetch = async (input, init = {}) => {
     if (!q.api_key) return Response.json({ status_message: 'Invalid API key' }, { status: 401 });
     if (tmdb.fail && tmdb.fail(p, q)) return Response.json({ status_message: 'Internal error' }, { status: 500 });
     const show = id => tmdb.shows.find(x => String(x.id) === String(id));
+    const zhQ = q.language === 'zh-CN';
+    const credits = x => ({
+      cast: ((x.credits && x.credits.cast) || []).map((c, i) => ({ id: c.id, name: zhQ ? c.zh : c.en, character: c.character || '', profile_path: c.profile || null, order: i })),
+      crew: ((x.credits && x.credits.crew) || []).map(c => ({ job: c.job, name: zhQ ? c.zh : c.en })),
+    });
     const brief = x => ({ id: x.id, name: q.language === 'zh-CN' ? x.name : x.original, original_name: x.original, first_air_date: x.first,
       original_language: x.lang || 'en', origin_country: x.countries || ['US'],
-      poster_path: `/p${x.id}.jpg`, backdrop_path: `/b${x.id}.jpg`, overview: '', vote_average: 8 });
+      poster_path: !zhQ && x.posterEn ? x.posterEn : `/p${x.id}.jpg`, backdrop_path: `/b${x.id}.jpg`,
+      overview: (zhQ ? x.overview : x.overviewEn) || '', vote_average: 8 });
     if (p === '/search/tv') {
       const ql = (q.query || '').toLowerCase();
       const res = tmdb.shows.filter(x => [x.name, x.original].some(n => n && n.toLowerCase() === ql) &&
@@ -158,9 +167,10 @@ globalThis.fetch = async (input, init = {}) => {
        x.aka：别名表 / 各语言译名（罗马音、繁体等，拿不准时才去取） */
     const movieEn = x => x.en || x.original || x.query || x.title;
     const movieBrief = x => ({ id: x.id, title: q.language === 'zh-CN' ? x.title : movieEn(x), original_title: x.original || movieEn(x),
-      original_language: x.lang || 'en', release_date: x.date, poster_path: x.poster === null ? null : (x.poster || '/m.jpg'),
-      backdrop_path: x.backdrop, overview: '', vote_average: x.rating || 7, vote_count: x.votes != null ? x.votes : 100, popularity: x.pop || 0,
+      original_language: x.lang || 'en', release_date: x.date, poster_path: x.poster === null ? null : (!zhQ && x.posterEn ? x.posterEn : (x.poster || '/m.jpg')),
+      backdrop_path: x.backdrop, overview: (zhQ ? x.overview : x.overviewEn) || '', vote_average: x.rating || 7, vote_count: x.votes != null ? x.votes : 100, popularity: x.pop || 0,
       genre_ids: x.genres || [18] });
+    const detailGenres = x => (x.detailGenres ? x.detailGenres.map(g => ({ id: g.id, name: zhQ ? g.zh : g.en })) : [{ name: '剧情' }]);
     if (p === '/search/movie') {
       const ql = (q.query || '').toLowerCase();
       const res = tmdb.movies.filter(x => [x.query || x.title, ...(x.q || [])].some(n => String(n).toLowerCase() === ql)
@@ -172,7 +182,7 @@ globalThis.fetch = async (input, init = {}) => {
     if (mm) {
       const x = tmdb.movies.find(z => String(z.id) === mm[1]);
       if (!x) return Response.json({ status_message: 'not found' }, { status: 404 });
-      return Response.json({ ...movieBrief(x), runtime: 120, genres: [{ name: '剧情' }], imdb_id: 'tt' + x.id,
+      return Response.json({ ...movieBrief(x), runtime: 120, genres: detailGenres(x), imdb_id: 'tt' + x.id,
         origin_country: x.countries || ['US'], production_countries: (x.countries || ['US']).map(c => ({ iso_3166_1: c, name: c })),
         alternative_titles: { titles: (x.aka || []).map(t => ({ iso_3166_1: 'JP', title: t })) },
         translations: { translations: [{ iso_639_1: 'zh', data: { title: x.title } }, { iso_639_1: 'en', data: { title: movieEn(x) } }] } });
@@ -183,6 +193,22 @@ globalThis.fetch = async (input, init = {}) => {
       const x = tmdb.movies.find(z => String(z.id) === mm[1]);
       if (x && x.images) return Response.json(x.images);
     }
+    mm = /^\/movie\/(\d+)\/credits$/.exec(p);
+    if (mm) {
+      const x = tmdb.movies.find(z => String(z.id) === mm[1]);
+      if (x && x.credits) return Response.json(credits(x));
+    }
+    /* 演员（Stream v25.25 的测试用）：/person/:id、/person/:id/combined_credits，按 language 回中文 / 英文那一份 */
+    mm = /^\/person\/(\d+)(\/combined_credits)?$/.exec(p);
+    if (mm) {
+      const x = tmdb.people.find(z => String(z.id) === mm[1]);
+      if (!x) return Response.json({ status_message: 'not found' }, { status: 404 });
+      if (mm[2]) return Response.json({ cast: (x.credits || []).map(c => ({ id: c.id, media_type: c.media_type, character: c.character || '',
+        ...(c.media_type === 'tv' ? { name: zhQ ? c.zh : c.en, first_air_date: c.date } : { title: zhQ ? c.zh : c.en, release_date: c.date }) })) });
+      const t = (zhQ ? x.zh : x.en) || {};
+      return Response.json({ id: x.id, name: t.name || '', biography: t.biography || '', birthday: x.birthday || null, deathday: null,
+        place_of_birth: x.place || null, known_for_department: 'Acting', profile_path: x.profile || null });
+    }
     let m = /^\/(movie|tv)\/(\d+)\/videos$/.exec(p);
     if (m) return Response.json({ id: +m[2], results: (tmdb.videos[m[1] + '/' + m[2]] || [])
       .filter(v => (q.include_video_language || 'en').split(',').includes(v.iso_639_1 === null ? 'null' : v.iso_639_1)) });
@@ -192,7 +218,7 @@ globalThis.fetch = async (input, init = {}) => {
     if (m && show(m[1])) {
       const x = show(m[1]);
       return Response.json({ ...brief(x), seasons: x.seasons.map(se => ({ season_number: se.n, air_date: se.air, episode_count: se.count })),
-        genres: [{ name: '剧情' }], episode_run_time: [50], external_ids: { imdb_id: 'tt' + x.id } });
+        genres: detailGenres(x), episode_run_time: [50], external_ids: { imdb_id: 'tt' + x.id } });
     }
     m = /^\/tv\/(\d+)\/season\/(\d+)$/.exec(p);
     if (m && show(m[1])) {
@@ -207,7 +233,7 @@ globalThis.fetch = async (input, init = {}) => {
     if (m && show(m[1])) return Response.json({ logos: show(m[1]).logo === null ? [] : [{ file_path: show(m[1]).logo || '/logo.png', iso_639_1: 'zh', aspect_ratio: 3 }],
       posters: [{ file_path: '/titled.jpg', iso_639_1: 'en', vote_average: 9 }, { file_path: '/clean.jpg', iso_639_1: null, vote_average: 5 }], backdrops: [] });
     m = /^\/tv\/(\d+)\/credits$/.exec(p);
-    if (m && show(m[1])) return Response.json({ cast: [], crew: [] });
+    if (m && show(m[1])) return Response.json(credits(show(m[1])));
     return Response.json({ status_message: 'not found' }, { status: 404 });
   }
   if (u.host === 'uts-api.itunes.apple.com') {
