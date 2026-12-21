@@ -2394,6 +2394,17 @@
 //    · 以前比两边 auto 的文件名，两个账号放着大半同名的就判错。现在在 pikpak: 的根目录建一个随机名字的空文件夹，WebDAV 看得见才算同一个账号；
 //      列表有缓存，没看见先不下结论（这期间走原生），半小时还看不见才算不是
 //    · rclone 同步调用出错时回包里带着原样的参数（input，可能有密码）：读的时候就丢掉
+//  928 和请求添加连起来测（tests/with-tj.mjs：两边都用真的 Worker）找出来的，各自都对、合起来不对：
+//    · 换账号几十秒就换完，请求添加一分钟才看一次，一次 503 switching 都没碰上，跑去新账号上找旧账号的文件、记成出错：
+//      换完以后再挡 3 分钟，保证它看得到
+//    · 流量用完拒开的那句话里没有网盘的原话，请求添加按原话认，当成普通出错攒次数：带上原话和数字
+//    · rclone 重启以后作业号从头数，它手里的旧号正好是别的调用（列目录、问状态），「已完成、成功」被当成自己传完 / 改完了名：
+//      改名也带统计组（tjr/…），问到跑成功了、不带 tj 组、什么都没传过的回 missing
+//    · 换账号之前先把上一次认 WebDAV 的空文件夹删掉（换走以后就删不到了）
+//  929 换账号的两处（控制台拿真的三方连起来跑出来的）
+//    · 两边同时在认 WebDAV：先到的认出来、删了记号文件夹切回去，后到的看不见文件夹就当「没看见」写回去，半小时后判成别的账号：
+//      没看见时先看原生那边文件夹还在不在，不在 = 别人认完了，不写
+//    · 作业早就停了、登录早就成了，超过 10 分钟才有人问，一问就作废：先接着做，做不下去才作废（半小时没人问过的直接作废）
 //  注意: Worker 出站仅支持 HTTP 端口 80/8080/8880/2052/2082/2086/2095
 //        因此 VPS 面板服务默认跑在 8080
 // ============================================================
@@ -2467,7 +2478,7 @@ function isBlockedHost(host) {
 /* 版本标识单一来源。核心名与编号分开存，是因为编号每次都动、名字不动；
    拼好的 VER 同时供 /version、关于卡、window.Cuven 三处消费，不会走散。 */
 const CORE  = 'Cuven Bangkok';
-const BUILD = '927 / (S)';
+const BUILD = '929 / (S)';
 const VER   = CORE + ' ' + BUILD;
 
 export default {
@@ -14711,7 +14722,10 @@ async function tfWaitGate(env, src) {
   const w = (await tfWaits(env))[src];
   if (!w || Date.now() - w.at >= TF_WAIT_MS) return null;
   if (w.code === 'pk_verify') return { error: 'PikPak 要人机验证（captcha_invalid）：刚被拦过，这一轮不开传输，免得越撞越久。用这个账号在 App 或网页上登录一次', code: 'pk_verify', from: src, since: w.at, retryAt: w.at + TF_WAIT_MS };
-  return { error: '在等 PikPak 流量重置：' + (src === 'pikpak' ? '原生接口' : 'WebDAV') + '刚报过这个账号的下载流量用完了，这一轮不开传输',
+  /* [928] 带上网盘的原话（请求添加按它认、从里面读数字）：以前只有中文说明，被当成普通出错攒次数 */
+  const tb = n => (Number(n) / 1024 ** 4).toFixed(2) + ' T';
+  return { error: 'PikPak 本月下载流量用完了，在等重置：' + (src === 'pikpak' ? '原生接口' : 'WebDAV') + '刚报过（monthly_download_size_exceeded' +
+                  (w.used && w.limit ? ': Downstream Traffic ' + tb(w.used) + ' has exceeded the limit ' + tb(w.limit) : '') + '），这一轮不开传输',
            code: 'pk_traffic', used: w.used, limit: w.limit, from: src, since: w.at, retryAt: w.at + TF_WAIT_MS };
 }
 
@@ -14836,6 +14850,13 @@ async function linkJob(env, id, detail, lite, until, per) {
   }
   const s = r.data || {};
   const group = String(s.group || '') || 'job/' + id;
+  /* [928] 这边开的作业都带 tj 开头的组。跑成功了、组名是默认的 job/<号> = 一次普通调用：rclone 重启过，这个号从头数轮到了别人
+     （没成功的照旧把原话交出去：可能是面板那边开的） */
+  if (s.finished && s.success && s.group === 'job/' + id) {
+    /* 不带 key 的批量也是默认的组：传过、核对过东西的才是真作业 */
+    const q = await linkRc(env, 'core/stats', { group: group }, 8000), y = q.data || {};
+    if (q.ok && !(Number(y.bytes) || Number(y.transfers) || Number(y.checks) || Number(y.totalTransfers))) return { finished: true, success: false, missing: 1, error: 'job not found' };
+  }
   /* [911] lite（jobs 用）：跑完的作业不问统计 —— 调用方（改名 / 传输 / 批量收尾）跑完了只看 success / error，
      jobs 里每个跑完的作业省一次调用。单个 job 照旧回 bytes / total */
   let error = String(s.error || ''), halted = 0;
@@ -15225,6 +15246,8 @@ async function pkSwapPut(env, st) {
   PK_SWAP = st;
   if (env.CFG) { try { await env.CFG.put(PK_SWAP_KEY, JSON.stringify(st), { expirationTtl: pkSwapOpen(st) ? 7 * 86400 : 3600 }); } catch (e) {} }
 }
+/** [928] 换了别的账号、刚换完 3 分钟以内：接着挡。请求添加一分钟看一次，换得快的话一次都碰不上，不知道换过 */
+const pkSwapJust = (env, st) => !!st && st.step === 'done' && !st.same && Date.now() - (st.ended || 0) < (env.PK_SWAP_HOLD_MS != null ? Number(env.PK_SWAP_HOLD_MS) : 180000);
 /** 还没走到头（不管过了多久）：要有人接着做。pkSwapLive 只管「现在能不能开始换另一个」 */
 const pkSwapOpen = st => !!st && st.step !== 'done' && st.step !== 'failed';
 const pkSwapLive = st => !!st && st.step !== 'done' && st.step !== 'failed'
@@ -15305,7 +15328,7 @@ async function linkQuiet(env, until, skip) {
     const [G, S] = await Promise.all([linkRc(env, 'core/group-list', {}, 10000), linkRc(env, 'core/stats', {}, 10000)]);
     if (!G.ok || !S.ok) return { error: (G.ok ? S : G).error, status: (G.ok ? S : G).status };
     const busy = x => Array.from(new Set(((x.data || {}).transferring || []).map(t => String((t && t.group) || '')).filter(Boolean)));
-    const mine = ((G.data || {}).groups || []).map(String).filter(g => /^tj[bcp]\//.test(g)).slice(-20);
+    const mine = ((G.data || {}).groups || []).map(String).filter(g => /^tj[bcpr]\//.test(g)).slice(-20);
     await linkPool(Array.from(new Set(busy(S).concat(mine))), 4, g => linkRc(env, 'job/stopgroup', { group: g }, 8000));
     for (let k = 0; k < 6; k++) {
       const q = await linkRc(env, 'core/stats', {}, 8000);
@@ -15334,8 +15357,8 @@ async function pkSwapRun(env, st, until) {
   for (let first = st.step; ;) {
     if (st.step === 'done' || st.step === 'failed') return st;
     if (Date.now() + (st.step === first ? 0 : need[st.step] || 0) >= until) { st.lease = 0; await pkSwapPut(env, st); return st; }
-    if (['login', 'probe', 'stop'].includes(st.step) && Date.now() - st.at > PK_SWAP_TTL) {
-      await giveUp({ code: st.waiting ? 'busy' : 'other', error: '10 分钟没换成（' + (st.waiting ? '作业停不下来：' + st.waiting.join('、') : '停在 ' + st.step) + '），还是原来的账号' });
+    if (['login', 'probe', 'stop'].includes(st.step) && Date.now() - st.at > 3 * PK_SWAP_TTL) {      // [929] 隔得太久：不再突然把作业停掉去换
+      await giveUp({ code: st.waiting ? 'busy' : 'other', error: '半小时没换成（' + (st.waiting ? '作业停不下来：' + st.waiting.join('、') : '停在 ' + st.step) + '），还是原来的账号' });
       return st;
     }
     /* [927] 手里的状态可能是旧的（KV 别处写的最多晚一分钟看到），也可能别人刚做完：临时远端已经没了、pikpak: 已经是新账号 = 换好了，只剩收尾。
@@ -15391,6 +15414,8 @@ async function pkSwapRun(env, st, until) {
       const left = await linkQuiet(env, Math.min(until, Date.now() + 20000), st.job);
       if (Array.isArray(left) && !left.length) { delete st.waiting; await save('backup'); continue; }
       st.waiting = Array.isArray(left) ? left.slice(0, 10) : ['VPS 没回（' + String(left.error || '').slice(0, 80) + '）'];
+      /* [929] 先看停没停，再看过没过期：以前倒过来，作业第 7 分钟就停了、第 11 分钟才有人问，照样作废 */
+      if (Date.now() - st.at > PK_SWAP_TTL) { await giveUp({ code: 'busy', error: '10 分钟没换成（作业停不下来：' + st.waiting.join('、') + '），还是原来的账号' }); return st; }
       st.lease = 0; await pkSwapPut(env, st); return st;
     }
     if (st.step === 'backup') {
@@ -15398,6 +15423,10 @@ async function pkSwapRun(env, st, until) {
       const [m, n, b] = await Promise.all([pkCfg(env, main), pkCfg(env, PK_NEXT), pkCfg(env, PK_PREV)]);
       const wrote = m.ok && n.ok && b.ok && b.c.token && m.c.token && m.c.token === n.c.token;
       if (!m.ok) { st.lease = 0; await pkSwapPut(env, st); return st; }
+      if (!wrote) {
+        const v = await tfSrc(env, true);              // [928] 上一次认 WebDAV 的空文件夹还在旧账号上：趁还没换先删
+        if (v && v.mark) { await linkRc(env, 'operations/rmdir', { fs: c.pikpak, remote: v.mark }, 8000); await tfSrcPut(env, { use: 'pikpak', next: Date.now() + 60000 }); }
+      }
       if (!wrote && m.c.user) {
         const w = await pkWrite(env, PK_PREV, m.c);
         if (!w.ok) { await giveUp({ code: 'other', error: '备份旧账号没成，没有换' }); return st; }
@@ -15469,6 +15498,7 @@ const wdName = c => (/^[A-Za-z0-9_\-]{1,40}:$/.test(c.webdav) && c.webdav !== c.
 async function wdStep(env, c) {
   const v = Object.assign({}, await tfSrc(env, true));
   if (v.use !== 'pikpak' || !wdName(c)) return null;
+  if (v.next > Date.now()) return { same: v.other ? 0 : null };                       // 等着调用的这一会儿，别人刚看过
   const rm = n => linkRc(env, 'operations/rmdir', { fs: c.pikpak, remote: n }, 10000);
   const w = await pkCfg(env, wdName(c));
   const tag = w.ok ? await pkTag(env, 'wd.' + String(w.c.user || '').toLowerCase()) : v.wd;
@@ -15487,6 +15517,17 @@ async function wdStep(env, c) {
   const r = await linkRc(env, 'operations/stat', { fs: c.webdav, remote: v.mark, opt: { noModTime: true, noMimeType: true } }, 12000);
   if (r.ok && (r.data || {}).item) { await tfSrcPut(env, null); await rm(v.mark); return { same: 1 }; }
   const miss = r.ok || (r.rc && /not found|doesn't exist/i.test(r.error || ''));
+  if (miss) {
+    /* [929] 没看见：先看原生那边文件夹还在不在。不在 = 别处（控制台连着问 ping、stats，两边都在后台认）已经认完、删掉了，
+       这时候把手里的旧状态写回去，就把人家切回的 webdav: 盖掉了 */
+    const own = await linkRc(env, 'operations/stat', { fs: c.pikpak, remote: v.mark, opt: { noModTime: true, noMimeType: true } }, 12000);
+    if (!own.ok) return { same: null, ok: 0 };
+    if (!(own.data || {}).item) {
+      const n = await tfSrc(env, true);
+      if (n && n.mark === v.mark) { delete v.mark; await tfSrcPut(env, Object.assign(v, { next: 0 })); }      // 状态没人动过、文件夹却没了（被人删了）：重新建一个
+      return { same: n ? n.other ? 0 : null : 1 };
+    }
+  }
   if (miss && Date.now() - v.markAt > WD_LAG) {
     await rm(v.mark); delete v.mark;
     await tfSrcPut(env, Object.assign(v, { other: Date.now(), next: Date.now() + 600000 }));
@@ -15651,7 +15692,7 @@ async function linkApi(request, env, p, ctx) {
   if (ctx && ctx.waitUntil && LINK_TEND.has(p.slice(10))) ctx.waitUntil(linkTend(env));
   if (PK_GATED.has(p.slice(10))) {
     const sw = await pkSwapGet(env);
-    if (pkSwapOpen(sw) && PK_SWAP_BUSY.has(sw.step) && (sw.step !== 'stop' || pkSwapLive(sw))) return json({ error: '在换 PikPak 账号，换完再来', code: 'switching', retry: 1 }, 503);
+    if (pkSwapOpen(sw) && PK_SWAP_BUSY.has(sw.step) && (sw.step !== 'stop' || pkSwapLive(sw)) || pkSwapJust(env, sw)) return json({ error: '在换 PikPak 账号，换完再来', code: 'switching', retry: 1 }, 503);
   }
   const fail = (r) => json(Object.assign({ error: r.error || '出错了' }, linkWhy(r.error)), r.status || 502);   // [923] 带上 code
   /* [910] 路径只从这里拼：remote + auto + [/sub] + [/name]。sub 为空时和 909 一个字节都不差 */
@@ -15865,7 +15906,7 @@ async function linkApi(request, env, p, ctx) {
         /* 上一次其实挪完了：回 200 done，带一个确认用的异步 stat（看新名字那个文件夹，马上跑完、成功）的作业号 ——
            老的请求添加照常等作业跑完、换成新名字。拿不到作业号回 null（调用方自己决定怎么办） */
         const doneAns = async () => {
-          const cf = await linkRc(env, 'operations/stat', { fs: at(c.pikpak, '', to), remote: name, opt: opt, _async: true }, 10000);
+          const cf = await linkRc(env, 'operations/stat', { fs: at(c.pikpak, '', to), remote: name, opt: opt, _async: true, _group: 'tjr/' + name + '/' + Date.now() }, 10000);
           return cf.ok && (cf.data || {}).jobid ? json({ name: name, jobid: cf.data.jobid, sub: to, done: 1 }) : cf.ok ? null : cf;
         };
         /* [910] 用到剧集区（sub / to 不为空）才走这两步，sub、to 都空 = 909 原样：
@@ -15908,7 +15949,7 @@ async function linkApi(request, env, p, ctx) {
         /* [911] 太晚了就不挪：sync/move 再给 30 秒，前面花了 28 秒以上，调用方（60 秒超时）多半等不到回包 ——
            回 503 retry，下一轮再来（重来安全：上一次真挪完了的话，上面会认出来回 done） */
         if (Date.now() - t0 > 28000) return json({ error: 'VPS 太慢，这一轮没改名（下一轮再来）', retry: 1 }, 503);
-        const r = await linkRc(env, 'sync/move', { srcFs: at(c.pikpak, dir, sub), dstFs: at(c.pikpak, name, to), deleteEmptySrcDirs: true, _async: true }, 30000);
+        const r = await linkRc(env, 'sync/move', { srcFs: at(c.pikpak, dir, sub), dstFs: at(c.pikpak, name, to), deleteEmptySrcDirs: true, _async: true, _group: 'tjr/' + name + '/' + Date.now() }, 30000);
         return r.ok ? json({ name: name, jobid: (r.data || {}).jobid, sub: to }) : fail(r);
       }
       const files = await linkFiles(env, at(c.pikpak, dir, sub));
