@@ -127,6 +127,32 @@ const t = head + '.' + b64u(new Uint8Array(await crypto.subtle.sign('HMAC', key,
 - **`about`**：多回 `dropboxes: [{ remote, ok, total, used, free, trashed, error? }]`，每个目标一项、主目标在第一个，各问各的、同时发、各 30 秒。`dropbox` 字段还是主目标。
 - **`ping`**：`caps` 多一个 `'dst'`，多回 `dsts`（主目标在第一个）。
 
+## Dropbox 团队令牌（921）
+
+用户要求「兼容新 Dropbox 授权用的是整个 Business 团队的令牌」。
+
+App Console 里勾了 team 开头的权限（`team_data.member`、`members.read` 这类），授权出来的令牌是**整个团队的**。拿它直接读写文件、问用量，Dropbox 一律拒：
+`This API function operates on a single Dropbox account, but the OAuth 2 access token you provided is for an entire Dropbox Business team`。
+
+rclone 的 dropbox 远端有一项 `impersonate`（团队成员的邮箱）：rclone 用 `members.read` 把邮箱换成成员 ID，之后每个请求带 `Dropbox-API-Select-User`，以这个成员的身份读写（要 `team_data.member`）。传输替它把邮箱找出来：
+
+1. 先问 `team/token/get_authenticated_admin`（要 `team_info.read`）：授权的那位管理员。
+2. 没勾 `team_info.read` 就列成员（`team/members/list`，要 `members.read`）：只有一个在用的成员、或者只有一位管理员，就用它；不止一位管理员就报错，要求勾上 `team_info.read`。
+3. 照 rclone 的路验一遍：`team/members/get_info_v2` 拿邮箱换成员（`members.read`），再以成员身份问一次 `users/get_space_usage`（`team_data.member`、`account_info.read`）。哪一步缺权限，就说缺哪个、去 App Console 哪里勾。
+
+用在两个地方：
+
+- **面板「添加 Dropbox」**：`/api/dropbox/token` 换到的令牌带 `team_id`、没有 `account_id`，就是团队令牌。认出管理员后回 `impersonate`，面板建远端时带上它，提示「团队账号，以授权的管理员身份读写」。认不出、缺权限就回 400 `{ error, team: 1 }`，不给令牌、不建远端（建出来也用不了）。
+- **已经建好的远端**（921 以前用团队令牌建的，没设 `impersonate`）：`/api/link/about` 问某个 Dropbox 目标碰上这条错，就自己补上：
+  - `config/get` 读出远端的令牌，过期了用 `refresh_token` 续一个（不写回，rclone 自己会续）；
+  - 按上面三步找出邮箱、验权限；
+  - `config/update { name, parameters: { impersonate }, opt: { nonInteractive: true } }`，再 `fscache/clear`；
+  - 然后再问一次。那一项多一个 `team: 1`。补不上时是 `{ ok: 0, team: 1, error: '团队令牌：…' }`，控制台照常把原因列在空间卡上。
+  - 同一个远端 10 分钟最多试一次（每个 isolate 记着上一次的结果）。锁住的 `dropbox2` 不碰。
+  - rclone 里的令牌、App Secret 只在服务器上用，不进回包；`config/update` 的错误不进最近的错误（参数里是成员邮箱）。
+
+团队令牌的 App 至少要勾：`members.read`、`team_data.member`、`account_info.read`、`files.content.write`、`files.content.read`（再加 `team_info.read` 更省事）。勾完点 Submit，再重新授权：以前拿到的令牌不会多出新勾的权限。
+
 ## 单项复制的内存（914）
 
 请求添加改成「共用并行预算」：批量收尾时接着开下一批，补传在空出来的路数里跑。这要求单项复制每路的内存和批量一样能算清楚。以前 `copy` 用 rclone 的默认值：
@@ -323,7 +349,7 @@ Worker 每次调用最多同时开 6 个连接，多出来的要排队。`vpsFet
 
 ## 部署现状 / 运维要点
 
-**现状**：仓库里是 915，线上是不是这一版用 `/version` 核对。[请求添加](../request/README.md) 2.9 用到的都在这一版里：批量传输和剧集区（910），整理的 `left`、单项 copy 的 `retry: 1`（911）。
+**现状**：仓库里是 921，线上是不是这一版用 `/version` 核对。[请求添加](../request/README.md) 2.9 用到的都在这一版里：批量传输和剧集区（910），整理的 `left`、单项 copy 的 `retry: 1`（911）。
 请求添加按 `ping` 回的 `caps` 决定走不走批量、剧集区，30 分钟问一次。
 
 **部署 / 换版本**
@@ -362,7 +388,7 @@ Worker 每次调用最多同时开 6 个连接，多出来的要排队。`vpsFet
 node transfer/tests/run.mjs
 ```
 
-rclone rc 全部模拟，不需要网络和 VPS，也不用装依赖。共八组（现在 21 + 11 + 13 + 160 + 16 + 38 + 15 + 22 项）：
+rclone rc 全部模拟，不需要网络和 VPS，也不用装依赖。共九组（现在 23 + 11 + 13 + 162 + 16 + 42 + 28 + 35 + 26 项）：
 - `link.mjs`：接口的基本功能；914 的单项复制参数（分块、缓冲、`transfers` 的上下限和默认、`SizeOnly` 合进同一个 `_config`）。
 - `retry.mjs`：52x 重试、备用入口、批量接口。
 - `verify.mjs`：逐个文件核对、补传换来源。
@@ -371,3 +397,4 @@ rclone rc 全部模拟，不需要网络和 VPS，也不用装依赖。共八组
 - `auth.mjs`（913）：通行证（对、过期、签名不对、换了前半段、有效期太长、重放、没绑 KV）、会话 cookie（改过、过期、换了 `LINK_KEY`、通行证冒充）、没登录 `/api/rc` 被拒且一次 VPS 都不连、密码只从服务器拿、别的地址被拒、Origin 检查、`/api/link/*` 照旧、`ping` 的健康信息、改密码后 401 自己接上、KV 读一次失败接上。
 - `pikpak.mjs`（913）：`pikpak-auth` 重建原生远端（参数、清缓存、回 auto 的 ID、老 rclone 没有 `fscache/clear`、失败时抹掉密码、错误记录里没有密码）、`pikpak-check` 换账号前后、`about` 两边容量。
 - `dst.mjs`（915）：「更多 Dropbox 目标」的存（格式不对、rclone 里没有、核对不了都不存；去重；清空；变量），每个碰 Dropbox 的接口带 `dst`、不给 `dst`、不在名单里的 `dst`，`about` 的 `dropboxes`（一个失败不拖别的），`ping` 的 `dsts`。
+- `team.mjs`（921）：团队令牌。`about` 自己补上 `impersonate`（过期的令牌先续、以成员身份验一次、`config/update` 只改这一项、清缓存、再问一次），补好以后不再碰设置；缺 `members.read` / `team_data.member` 说缺哪个、不改 rclone；10 分钟内不重试；没有 `team_info.read` 时列成员（唯一的管理员；不止一位就不选）；令牌续不上；补上了 rclone 还不认；面板换码（团队令牌回 `impersonate`、个人令牌不带、缺权限 400）；回包和最近的错误里没有令牌、密钥、邮箱；面板脚本都能解析。
