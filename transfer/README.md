@@ -153,6 +153,47 @@ rclone 的 dropbox 远端有一项 `impersonate`（团队成员的邮箱）：rc
 
 团队令牌的 App 至少要勾：`members.read`、`team_data.member`、`account_info.read`、`files.content.write`、`files.content.read`（再加 `team_info.read` 更省事）。勾完点 Submit，再重新授权：以前拿到的令牌不会多出新勾的权限。
 
+## 写进个人文件夹、后台测试，一键停掉所有作业（922）
+
+用户要求：「若使用 dropbox团队令牌 应该向个人文件夹传输内容 而非团队文件夹，允许后台测试」「允许后台一键停止所有作业」。
+
+**写进哪儿。** rclone 的 dropbox 远端决定从哪个命名空间看路径（rclone 源码 `backend/dropbox/dropbox.go`）：
+- 设了 `root_namespace`：从这个命名空间看。
+- 没设，路径以 `/` 开头：从账号的**根命名空间**看。团队空间里，根命名空间就是团队空间的根目录。
+- 没设，路径不以 `/` 开头：不带 `Dropbox-API-Path-Root`，从**成员自己的文件夹**看。团队空间里是他的成员文件夹，别的成员看不到；老式团队和个人号是他自己的 Dropbox。
+
+传输拼的路径都不带开头的 `/`（`dropbox:auto/…`，落点去掉了两头的 `/`）。所以只要 `root_namespace` 没设，团队令牌加 `impersonate` 写进的就是授权管理员的个人文件夹。
+
+**`dbxtest { dst?, write?, fix? }`。** 每个 Dropbox 目标测一遍：不给 `dst` 就测全部，最多 3 个，一个接一个。每个目标做这些事：
+1. `config/get` 读出远端的令牌。过期了就续一个，不写回 rclone。
+2. 不带成员问 `users/get_current_account`。Dropbox 回「operates on a single Dropbox account」就是团队令牌：还没设 `impersonate` 的先补上（同 921），再用 `team/members/get_info_v2` 把邮箱换成成员 ID，以成员身份再问一次。
+3. 用 `root_info` 比对 `root_namespace`：
+   - `where`：`personal` / `team`（团队空间的根目录）/ `other`；
+   - `teamSpace`：根命名空间和成员自己的不是同一个；
+   - `home`：成员文件夹从根目录看的路径；
+   - `path`：落点从根目录看的完整路径。
+4. 带 `fix` 时，`root_namespace` 指着别处就 `config/update { root_namespace: '' }` 清掉，再 `fscache/clear`。回 `fixed: 1, was`。
+5. 从成员自己的文件夹看一眼落点。它本身是共享 / 团队文件夹，或者在这种文件夹里面（`sharing_info` 带的 ID 不是成员文件夹自己的），就回 `auto: 'shared'`：内容会进团队文件夹，只报告。还没建的回 `auto: 'none'`。
+6. 带 `write` 时做一次写入测试：
+   - rclone `operations/mkdir` 在落点里建 `.cuven-check-<时间>`；
+   - 先在成员自己的文件夹里找，找不到再去团队空间的根目录找；
+   - 从根目录看它的完整路径（`Dropbox-API-Path-Root`）；
+   - 最后 `operations/rmdir` 删掉。
+
+   回 `test: { ok, personal, path, cleaned }`。
+
+回包里的成员邮箱打了码，没有令牌。`fix` 会改 rclone 的设置，控制台全自动时才带。
+
+**`stopall {}`。** 停掉 VPS 上所有在跑的作业。
+- `job/list` 的 `runningIds`（rclone 1.70 起有）新的先停，挨个 `job/stop`。一次最多 30 个（免费版一次调用最多 50 个子请求），没停完回 `more: 1`，再叫一次。
+- 真 rclone 每个 rc 调用都占一个作业号，这一次自己的 `job/list` 也在 `runningIds` 里，按 `X-Rclone-Jobid` 跳过。
+- 回 `{ ok, stopped, failed: [{ id, error }], more }`。列出来以后自己跑完了的（rclone 回 job not found）也算停了。
+- 没有 `runningIds` 的老 rclone：看 `core/stats` 里正在传的文件属于哪个组，一组一个 `job/stopgroup`，回 `groups` 和 `partial: 1`。还在列目录、核对的作业停不到。
+
+停下的作业 rclone 记成失败（context canceled），请求添加的看门狗过一会儿会从断点重开。要停住，控制台的「全部停止」默认先暂停请求添加的定时任务。
+
+**`stats`。** `runningIds` 里去掉问的这两次调用自己（`core/stats`、`job/list` 的作业号）。`jobids` 照旧。
+
 ## 单项复制的内存（914）
 
 请求添加改成「共用并行预算」：批量收尾时接着开下一批，补传在空出来的路数里跑。这要求单项复制每路的内存和批量一样能算清楚。以前 `copy` 用 rclone 的默认值：
@@ -221,12 +262,14 @@ Dropbox 分块 48Mi、BufferSize 16Mi，每路约 64 MiB，路数由守护进程
 | --- | --- |
 | `ping` | 能不能连上 VPS（回 rclone 版本 `version`、这个 Worker 的版本 `core`）。910 起多回 `caps: ['sub', 'batch']` 和 `tv`（剧集区的名字） |
 | `config {}` / `config { set }` / `config { reset }` | 912：看 / 改 / 清掉传输设置，见上面「传输设置（912）」 |
-| `stats` | 912：rclone 的 `core/stats` + `job/list` |
+| `stats` | 912：rclone 的 `core/stats` + `job/list`（922 起 `runningIds` 里不算问的这两次自己） |
 | `organize { dir }` | 删剧集文件夹里的广告文件（进 PikPak 回收站）。911 起一次最多删 40 个，多回 `left`（还剩几个没删），见「911 加固」 |
 | `check { dir, total? }` | 整季完整性：ok / short / unsure / busy / skip / nonvid / bare |
 | `rename { dir, sub?, to?, tpl?, lang?, grp? }` | 按发行命名改文件夹名（`sync/move`，异步），回 `{ name, jobid, sub }`。`to` 是改完放在哪个区（不给 = 和 `sub` 一样）。上一次其实已经挪完的，回 `{ name, jobid, sub, done: 1 }`，见下面 |
 | `job { jobid, detail? }` / `jobs { ids }` | 作业进度。作业不见了（rclone 重启过）回 `missing`。`detail: 1` 多回 ETA、文件数、正在传的文件（见下面） |
 | `stop { jobid }` | 停一个作业 |
+| `stopall {}` | 922：停掉所有在跑的作业，回 `{ stopped, failed, more }`，见「写进个人文件夹、后台测试，一键停掉所有作业（922）」 |
+| `dbxtest { dst?, write?, fix? }` | 922：每个 Dropbox 目标写进哪儿（个人文件夹 / 团队空间），可以真的建、删一个测试文件夹，见同一节 |
 | `copy { item, kind, from?, sizeOnly?, retry?, transfers? }` | `webdav:auto/<item>` → `dropbox:auto/<item>`。补传时可以用 `from: 'pikpak'` 改从原生后端拿，`sizeOnly` 只按大小判断。`retry: 1`（911）：上一次没拿到回答，先看那个作业是不是还在跑，在跑就接上（`reused: true`）。914：目录收 `transfers`（1–16，默认 4，回包里有），每路约 24 MiB（见「单项复制的内存（914）」） |
 | `verify { item, kind }` | 两端逐个文件核对（见下面），回 `ok`，以及缺了哪些（`missing`）、哪些大小不对（`differ`）、Dropbox 那边多了几个（`extra`） |
 | `purge { item, kind }` | 删 PikPak 那份。本来就没了回 `{ ok: 1, gone: 1 }`（911） |
@@ -349,7 +392,7 @@ Worker 每次调用最多同时开 6 个连接，多出来的要排队。`vpsFet
 
 ## 部署现状 / 运维要点
 
-**现状**：仓库里是 921，线上是不是这一版用 `/version` 核对。[请求添加](../request/README.md) 2.9 用到的都在这一版里：批量传输和剧集区（910），整理的 `left`、单项 copy 的 `retry: 1`（911）。
+**现状**：仓库里是 922，线上是不是这一版用 `/version` 核对。[请求添加](../request/README.md) 2.9 用到的都在这一版里：批量传输和剧集区（910），整理的 `left`、单项 copy 的 `retry: 1`（911）。
 请求添加按 `ping` 回的 `caps` 决定走不走批量、剧集区，30 分钟问一次。
 
 **部署 / 换版本**
@@ -388,7 +431,7 @@ Worker 每次调用最多同时开 6 个连接，多出来的要排队。`vpsFet
 node transfer/tests/run.mjs
 ```
 
-rclone rc 全部模拟，不需要网络和 VPS，也不用装依赖。共九组（现在 23 + 11 + 13 + 162 + 16 + 42 + 28 + 35 + 26 项）：
+rclone rc 全部模拟，不需要网络和 VPS，也不用装依赖。共十组（现在 23 + 11 + 13 + 162 + 16 + 42 + 28 + 35 + 26 + 27 项）：
 - `link.mjs`：接口的基本功能；914 的单项复制参数（分块、缓冲、`transfers` 的上下限和默认、`SizeOnly` 合进同一个 `_config`）。
 - `retry.mjs`：52x 重试、备用入口、批量接口。
 - `verify.mjs`：逐个文件核对、补传换来源。
@@ -398,3 +441,14 @@ rclone rc 全部模拟，不需要网络和 VPS，也不用装依赖。共九组
 - `pikpak.mjs`（913）：`pikpak-auth` 重建原生远端（参数、清缓存、回 auto 的 ID、老 rclone 没有 `fscache/clear`、失败时抹掉密码、错误记录里没有密码）、`pikpak-check` 换账号前后、`about` 两边容量。
 - `dst.mjs`（915）：「更多 Dropbox 目标」的存（格式不对、rclone 里没有、核对不了都不存；去重；清空；变量），每个碰 Dropbox 的接口带 `dst`、不给 `dst`、不在名单里的 `dst`，`about` 的 `dropboxes`（一个失败不拖别的），`ping` 的 `dsts`。
 - `team.mjs`（921）：团队令牌。`about` 自己补上 `impersonate`（过期的令牌先续、以成员身份验一次、`config/update` 只改这一项、清缓存、再问一次），补好以后不再碰设置；缺 `members.read` / `team_data.member` 说缺哪个、不改 rclone；10 分钟内不重试；没有 `team_info.read` 时列成员（唯一的管理员；不止一位就不选）；令牌续不上；补上了 rclone 还不认；面板换码（团队令牌回 `impersonate`、个人令牌不带、缺权限 400）；回包和最近的错误里没有令牌、密钥、邮箱；面板脚本都能解析。
+- `where.mjs`（922）：写进哪儿和全部停止。模拟的 Dropbox 里成员文件夹和团队空间的根目录各是一个命名空间，rclone 按 `root_namespace` 建在其中一个。
+  - `dbxtest`：
+    - 团队令牌写进 `/Boss/auto`；还没补 `impersonate` 的先补；个人号照旧；只看时不建文件夹；
+    - 写入测试从根目录看到完整路径、删掉测试文件夹；
+    - `root_namespace` 指着团队空间时，只看就报告，`fix` 就清掉；rclone 其实还写进根目录时，测试能认出来；
+    - 落点是共享文件夹；`dst` 不对、口令不对。
+  - `stopall`：
+    - 只停 `runningIds`，新的先停；停不了的列出来；停之前自己跑完的算停了；
+    - 一次 30 个，回 `more`；自己这次的 `job/list` 不停；
+    - 老 rclone 按组停；VPS 连不上回错误。
+  - `stats` 去掉问的这一次自己。
