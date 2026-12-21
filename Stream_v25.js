@@ -1,5 +1,10 @@
 /**
- * Dropbox Video Proxy — Cloudflare Worker (v25.26 · 2026-12-21)
+ * Dropbox Video Proxy — Cloudflare Worker (v25.27 · 2026-12-21)
+ *
+ * v25.27 —— 片库自动清理不删特意放的那一份（线上头一轮核对挑出来的两种）：
+ *           · 名字写着正版 / 授权 / licensed、或者主人自己的标记（YUJIELAB）的（电影、季都是）：「Pegasus.2.2024.YUJIELAB.正版授权.mkv」
+ *             名字里没写规格，按规格排在 2160p WEB-DL 后面
+ *           · REMUX（原盘无损）换同分辨率的压制版：「Bac.Nord…UHD.BluRay.REMUX.2160p」名字里没写 HDR，排在一份 2160p HDR 的 x265 后面
  *
  * v25.26 —— 片库自动清理（用户：「允许自动化系统自动处理重复的电影保留规格较高的那一份电影删除多余的那份，自动处理删除季里缺集的剧集」）。
  *           POST /api/admin/lib/clean（OS_ADMIN_TOKEN）：后台「托管：片库自动清理」按 App 上报的片库挑出重复电影里 App 不显示的那几份、
@@ -1953,7 +1958,7 @@ function osVttFull(cues, dur) {
   return out.join('\n');
 }
 
-const STREAM_VER = 'v25.26';
+const STREAM_VER = 'v25.27';
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 //  v25.17：OpenSubtitles 上所有语言的字幕（目录 + 有人选了才下载）、增强搜索、调用记录（后台诊断）
@@ -5715,6 +5720,9 @@ async function afterPrune(env, ctx, prune) {
 //  回 { deleted, held, gone, failed }：gone = 片库里已经没了（删过了、挪走了）
 const CLEAN_MAX_FILES = 60, CLEAN_MAX_SEASONS = 10;
 const CLEAN_QUIET_MS = 3 * 86400_000;
+/* v25.27：名字里写着正版 / 授权 / licensed、或者主人自己的标记（YUJIELAB）的，是特意放进来的那一份，不自动删。
+   线上头一轮核对挑中了「Pegasus.2.2024.YUJIELAB.正版授权.mkv」：名字里没写规格，按规格排在 2160p WEB-DL 后面 */
+const CLEAN_KEEP_NAME = /正版|授权|授權|licen[cs]ed|YUJIELAB/i;
 
 /** 规格高低，和 App 一模一样（MediaSpec.rank + 名字里有 REMUX 加 1）：App 同一部片只显示分高的那份，删掉的永远是 App 不显示的 */
 function appSpecRank(name) {
@@ -5770,11 +5778,16 @@ async function libClean(env, ctx, b) {
         if (ki.ver !== di.ver) { held('版本不一样（导演剪辑 / 加长 / IMAX…）'); continue; }
         if (ki.ep !== di.ep) { held('集数不一样'); continue; }
         if (ki.generic || di.generic) { held('名字是预告、样片这类，不自动删'); continue; }
+        if (CLEAN_KEEP_NAME.test(d.name || '')) { held('名字写着正版 / 授权、或者你自己的标记：特意放的那一份，不自动删'); continue; }
         const ks = keep.size || 0, ds = d.size || 0;
         if (ks < minBytes || ds < minBytes) { held(`有一份小于 ${minMb}MB`); continue; }
         if (ks * 10 < ds) { held('留下的那份不到要删的十分之一，多半是样片'); continue; }
         const kr = appSpecRank(keep.name), dr = appSpecRank(d.name);
         if (kr < dr || (kr === dr && ks < ds)) { held('要删的这份规格更高（App 的上报可能旧了）'); continue; }
+        // v25.27：REMUX（原盘无损）换同分辨率的压制版不删：UHD 原盘多半也是 HDR，只是名字里没写，按名字排规格会排在后面
+        if (/remux/i.test(d.name || '') && !/remux/i.test(keep.name || '') && Math.floor(dr / 1000) >= Math.floor(kr / 1000)) {
+          held('要删的是 REMUX（原盘无损），留下的是同分辨率的压制版：不自动删'); continue;
+        }
         if (jobs.length >= CLEAN_MAX_FILES) { held(`一次最多删 ${CLEAN_MAX_FILES} 个，下一轮接着`); continue; }
         jobs.push({ kind: 'movie', path: d.path, name: d.name, size: ds, keep: keep.path });
       }
@@ -5796,6 +5809,7 @@ async function libClean(env, ctx, b) {
       const s = byPath.get(p.toLowerCase());
       if (!s) { out.gone.push({ kind: 'season', path: p }); continue; }
       if (p.includes('#')) { held('一个目录装了好几季，不整个删'); continue; }
+      if (CLEAN_KEEP_NAME.test(p.split('/').pop() || '')) { held('名字写着正版 / 授权、或者你自己的标记：特意放的那一份，不自动删'); continue; }
       const want = +s.declared || 0;
       if (!want) { held('目录名没写一共几集'); continue; }
       if (!roots.some(r => pathUnder(p, r)) || keepOut.includes(p.toLowerCase())) { held('不在剧集目录或 /auto 里面'); continue; }

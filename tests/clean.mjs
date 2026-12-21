@@ -1,4 +1,4 @@
-// v25.26：片库自动清理（POST /api/admin/lib/clean）——重复的电影删规格低的那份、缺集的季整个删；
+// v25.26 / v25.27：片库自动清理（POST /api/admin/lib/clean）——重复的电影删规格低的那份、缺集的季整个删；
 // 每一条都按片库现在的样子再对一遍，对不上的不删、说为什么。用一个内存里的 Dropbox 替身：node tests/clean.mjs
 import crypto from 'node:crypto';
 import * as H from './harness.mjs';
@@ -126,12 +126,19 @@ const M = {
   big: put('/ram/Tiny.2020.2160p.mkv', 30 * GB),
   small: put('/ram/Tiny.2020.1080p.mkv', 150 * MB),
   fat: put('/ram/Fat.2020.1080p.mkv', 40 * GB),
-  thin: put('/ram/Fat.2020.2160p.mkv', 3 * GB)
+  thin: put('/ram/Fat.2020.2160p.mkv', 3 * GB),
+  web: put('/ram/飞驰人生2.Pegasus.2.2024.2160p.WEB-DL.H.265.DV.HDR.HFR.DDP7.1.Atmos-PandaQT.mp4', 19 * GB),
+  own: put('/ram/Pegasus.2.2024.YUJIELAB.正版授权.mkv', 19 * GB),
+  rmx: put('/ram/Bac.Nord.2020.UHD.BluRay.REMUX.2160p.HEVC.DTS-HD.MA5.1-DreamHD.mkv', 46 * GB),
+  enc: put('/ram/The.Stronghold.2020.UHD.BluRay.2160p.x265.10bit.HDR-MiniHD.mkv', 20 * GB),
+  r1080: put('/ram/Up.2009.1080p.BluRay.REMUX.AVC.DTS-HD.MA.5.1.mkv', 25 * GB),
+  u2160: put('/ram/Up.2009.2160p.WEB-DL.DV.HDR.DDP5.1.mkv', 15 * GB)
 };
 // 剧集：/ram2 底下
 const S = {
   gap: '/ram2/Gap.Show.S01.[全10集].1080p', full: '/ram2/Full.Show.S01.Full-6', loose: '/ram2/Loose.Show.S01.[全8集]',
-  fresh: '/ram2/Fresh.Show.S01.[全10集]', nodecl: '/ram2/Plain.Show.S01', multi: '/ram2/Multi.Show.S01.[全6集]'
+  fresh: '/ram2/Fresh.Show.S01.[全10集]', nodecl: '/ram2/Plain.Show.S01', multi: '/ram2/Multi.Show.S01.[全6集]',
+  lic: '/ram2/Lic.Show.S01.[全10集].正版授权'
 };
 for (let i = 1; i <= 5; i++) put(`${S.gap}/Gap.Show.S01E0${i}.1080p.mkv`, 2 * GB);
 put(`${S.gap}/Extras/Gap.Show.Behind.The.Scenes.mkv`, 1 * GB);                   // 花絮目录：不算
@@ -144,9 +151,10 @@ put(`${S.fresh}/Fresh.Show.S01E03.mkv`, 2 * GB, 1);                             
 for (let i = 1; i <= 2; i++) put(`${S.nodecl}/Plain.Show.S01E0${i}.mkv`, 2 * GB);
 put(`${S.multi}/Multi.Show.S01E01E02.mkv`, 2 * GB);
 put(`${S.multi}/Multi.Show.S01E03.mkv`, 2 * GB);
+for (let i = 1; i <= 3; i++) put(`${S.lic}/Lic.Show.S01E0${i}.mkv`, 2 * GB);
 
 let paths = await allPaths();
-ok(paths.length === 13 && paths.includes(M.hd.path_display), '开始：片库 13 个电影文件', paths.length);
+ok(paths.length === 19 && paths.includes(M.hd.path_display), '开始：片库 19 个电影文件', paths.length);
 const tvs = await tvList();
 const sp = p => tvs.find(s => String(s.path || '').toLowerCase() === p.toLowerCase());
 ok(sp(S.gap) && sp(S.gap).declared === 10 && sp(S.gap).episodes === 5, '开始：缺集的季在剧集表里（10 集只有 5 集）', tvs.map(s => [s.path, s.episodes, s.declared]));
@@ -169,10 +177,14 @@ r = await clean({ movies: [
   { keep: M.big.path_display, drop: [M.small.path_display] },                       // 太小（样片）
   { keep: M.thin.path_display, drop: [M.fat.path_display] },                        // 留下的不到十分之一
   { keep: '/ram/Gone.2020.2160p.mkv', drop: [M.th.path_display] },                  // 留下的那份不在了
-  { keep: M.uhd.path_display, drop: ['/ram/Never.Was.2020.1080p.mkv'] }             // 要删的本来就没有
+  { keep: M.uhd.path_display, drop: ['/ram/Never.Was.2020.1080p.mkv'] },            // 要删的本来就没有
+  { keep: M.web.path_display, drop: [M.own.path_display] },                         // v25.27：正版授权 / 自己的标记
+  { keep: M.enc.path_display, drop: [M.rmx.path_display] },                         // v25.27：REMUX 换同分辨率的压制版
+  { keep: M.u2160.path_display, drop: [M.r1080.path_display] }                      // 1080p REMUX 换 2160p：删
 ] });
 const del = (r.body?.deleted || []).map(x => x.path).sort();
-ok(r.status === 200 && del.length === 2 && del.includes(M.hd.path_display) && del.includes(M.hd2.path_display), '删了规格低的两份', r.body);
+ok(r.status === 200 && del.length === 3 && del.includes(M.hd.path_display) && del.includes(M.hd2.path_display) && del.includes(M.r1080.path_display), '删了规格低的三份（1080p 的 REMUX 换 2160p 也删）', r.body);
+ok(/REMUX/.test(why(r, M.rmx.path_display)) && has(M.rmx.path_display), 'v25.27：REMUX 换同分辨率的压制版：不删', why(r, M.rmx.path_display));
 ok(!has(M.hd.path_display) && !has(M.hd2.path_display) && has(M.uhd.path_display) && D.trash.includes(M.hd.path_display), 'Dropbox 里删掉了（进回收站），高的留着');
 ok(/规格更高/.test(why(r, M.aHi.path_display)) && has(M.aHi.path_display), '要删的那份规格更高：不删', why(r, M.aHi.path_display));
 ok(/分卷/.test(why(r, M.cd2.path_display)) && has(M.cd2.path_display), 'CD1 / CD2：不删', why(r, M.cd2.path_display));
@@ -181,6 +193,7 @@ ok(/小于 200MB/.test(why(r, M.small.path_display)) && has(M.small.path_display
 ok(/十分之一/.test(why(r, M.fat.path_display)) && has(M.fat.path_display), '留下的不到要删的十分之一：不删', why(r, M.fat.path_display));
 ok(/留下的那份不在/.test(why(r, M.th.path_display)) && has(M.th.path_display), '留下的那份不在片库里：不删', why(r, M.th.path_display));
 ok((r.body.gone || []).some(x => x.path === '/ram/Never.Was.2020.1080p.mkv'), '要删的本来就没有：gone');
+ok(/正版 \/ 授权/.test(why(r, M.own.path_display)) && has(M.own.path_display), 'v25.27：名字写着正版授权 / YUJIELAB：不删', why(r, M.own.path_display));
 paths = await allPaths();
 ok(!paths.includes(M.hd.path_display) && !paths.includes(M.hd2.path_display) && paths.includes(M.uhd.path_display), '片库快照里摘掉了删的两份', paths);
 // 再叫一次同样的：已经删了 → gone，不报错
@@ -188,7 +201,7 @@ r = await clean({ movies: [{ keep: M.uhd.path_display, drop: [M.hd.path_display]
 ok(r.status === 200 && r.body.deleted.length === 0 && r.body.gone.some(x => x.path === M.hd.path_display), '再叫一次：已经删了的算 gone', r.body);
 
 // ── 季：缺集的整个删；齐的、认不出集号的、刚传进来的、没写一共几集的不删
-r = await clean({ seasons: [S.gap, S.full, S.loose, S.fresh, S.nodecl, S.multi, '/ram2/Nope.Show.S01'] });
+r = await clean({ seasons: [S.gap, S.full, S.loose, S.fresh, S.nodecl, S.multi, S.lic, '/ram2/Nope.Show.S01'] });
 const sd = (r.body?.deleted || []).map(x => x.path.toLowerCase()).sort();
 ok(r.status === 200 && sd.length === 2 && sd.includes(S.gap.toLowerCase()) && sd.includes(S.multi.toLowerCase()) && !known(S.gap) && !known(S.multi)
    && D.trash.some(x => x.toLowerCase() === S.gap.toLowerCase()), '缺集的季整个删（进回收站）', r.body);
@@ -201,6 +214,7 @@ ok(/认不出/.test(why(r, S.loose)) && known(S.loose), '有认不出集号的�
 ok(/3 天内/.test(why(r, S.fresh)) && known(S.fresh), '3 天内有新文件：不删', why(r, S.fresh));
 ok(/没写一共几集/.test(why(r, S.nodecl)) && known(S.nodecl), '目录名没写一共几集：不删', why(r, S.nodecl));
 ok((r.body.gone || []).some(x => x.path === '/ram2/Nope.Show.S01'), '剧集表里没有的季：gone');
+ok(/正版 \/ 授权/.test(why(r, S.lic)) && known(S.lic), 'v25.27：季的目录名写着正版授权：不删', why(r, S.lic));
 const tv2 = await tvList();
 ok(!tv2.some(s => String(s.path || '').toLowerCase() === S.gap.toLowerCase()) && tv2.some(s => String(s.path || '').toLowerCase() === S.full.toLowerCase()),
    '删完重建了剧集表：缺集的那季没了，别的还在', tv2.map(s => s.path));
