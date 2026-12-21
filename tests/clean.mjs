@@ -163,8 +163,11 @@ put(`${S.multi}/Multi.Show.S01E01E02.mkv`, 2 * GB);
 put(`${S.multi}/Multi.Show.S01E03.mkv`, 2 * GB);
 for (let i = 1; i <= 3; i++) put(`${S.lic}/Lic.Show.S01E0${i}.mkv`, 2 * GB);
 
+// 4K 原盘和同分辨率的几份压制版（v25.30）
+const RX = put('/ram/Nord.Film.2020.UHD.BluRay.REMUX.2160p.HEVC.DTS-HD.MA5.1.mkv', 46 * GB), RE = put('/ram/Nord.Film.2020.UHD.BluRay.2160p.x265.10bit.HDR.mkv', 20 * GB);
+const RD = put('/ram/Nord.Film.2020.2160p.WEB-DL.DV.H.265.mkv', 20 * GB), RA = put('/ram/Nord.Film.2020.2160p.HDR.TrueHD.Atmos.mkv', 30 * GB);
 let paths = await allPaths();
-ok(paths.length === 32 && paths.includes(M.hd.path_display), '开始：片库 32 个电影文件', paths.length);
+ok(paths.length === 36 && paths.includes(M.hd.path_display), '开始：片库 36 个电影文件', paths.length);
 const tvs = await tvList();
 const sp = p => tvs.find(s => String(s.path || '').toLowerCase() === p.toLowerCase());
 ok(sp(S.gap) && sp(S.gap).declared === 10 && sp(S.gap).episodes === 5, '开始：缺集的季在剧集表里（10 集只有 5 集）', tvs.map(s => [s.path, s.episodes, s.declared]));
@@ -254,6 +257,13 @@ ok(/正版 \/ 授权/.test(why(r, S.lic)) && known(S.lic), 'v25.27：季的目�
 const tv2 = await tvList();
 ok(!tv2.some(s => String(s.path || '').toLowerCase() === S.gap.toLowerCase()) && tv2.some(s => String(s.path || '').toLowerCase() === S.full.toLowerCase()),
    '删完重建了剧集表：缺集的那季没了，别的还在', tv2.map(s => s.path));
+// ── 4K 原盘胜过压制版（v25.30）
+r = await clean({ movies: [{ keep: RX.path_display, drop: [RE.path_display, RD.path_display, RA.path_display] }] });
+ok(r.body.deleted.length === 1 && r.body.deleted[0].path === RE.path_display && has(RX.path_display), '留 4K 原盘、删同分辨率的 HDR 压制版', r.body);
+ok(/规格更高/.test(why(r, RD.path_display)) && /规格更高/.test(why(r, RA.path_display)) && has(RD.path_display) && has(RA.path_display), '杜比视界的、音轨更好的压制版：不删', r.body.held);
+const W30 = await H.internals(), rk = W30.appSpecRank;
+ok(!W30.cleanRemuxWins(rk('X.1080p.REMUX.mkv'), rk('X.1080p.HDR.mkv'), 9, 1) && !W30.cleanRemuxWins(rk('X.2160p.REMUX.mkv'), rk('X.2160p.HDR.mkv'), 1, 9), '1080p 的、压制版更大的：不算原盘赢');
+
 // ── 同一季有好几份（v25.29，dups）：两份都现列一遍；对不上的不删
 const tag = n => `[auto-tv${n}s1-r${n}]`;
 const season = (dir, eps, gb = 2, age = 30, spec = '') => { for (const i of eps) put(`${dir}/Show.S01E${String(i).padStart(2, '0')}${spec}.mkv`, gb * GB, age); return dir; };

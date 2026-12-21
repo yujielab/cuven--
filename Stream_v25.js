@@ -1,5 +1,9 @@
 /**
- * Dropbox Video Proxy — Cloudflare Worker (v25.29 · 2026-12-22)
+ * Dropbox Video Proxy — Cloudflare Worker (v25.30 · 2026-12-22)
+ *
+ * v25.30 —— 片库自动清理：4K 原盘（REMUX）胜过同分辨率的压制版，可以留原盘、删压制版。UHD 原盘名字里常常不写 HDR，按分就排到了
+ *           写着 HDR 的压制版后面（Bac.Nord…REMUX.2160p 输给 20 GB 的 x265）。压制版写着杜比视界 / HDR10+、音轨更好、体积更大的不算；
+ *           1080p 的也不算（原盘是 SDR，HDR 压制版真有它没有的）。打分（appSpecRank）没动，App 显示哪份照旧
  *
  * v25.29 —— 片库自动清理认得「同一季有好几份」：POST /api/admin/lib/clean 多收 dups: [{ keep, drop: [季的路径…] }]，回包带 dups: true
  *           （后台看到它才用）。两份都现列一遍再核对：是同一部剧的同一季（片库自己认）、留下的那份齐、要删的每一集它都有、规格不比它低……
@@ -1965,7 +1969,7 @@ function osVttFull(cues, dur) {
   return out.join('\n');
 }
 
-const STREAM_VER = 'v25.29';
+const STREAM_VER = 'v25.30';
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 //  v25.17：OpenSubtitles 上所有语言的字幕（目录 + 有人选了才下载）、增强搜索、调用记录（后台诊断）
@@ -5749,6 +5753,12 @@ function appSpecRank(name) {
   return res * 1000 + hdr * 100 + sound * 10 + (has(/remux/i) ? 1 : 0);
 }
 
+/** 留的是 4K 原盘、删的是 4K 压制版，原盘该赢（v25.30）：k / d 是 appSpecRank 的分，ks / ds 是体积 */
+function cleanRemuxWins(k, d, ks, ds) {
+  const at = (r, n) => Math.floor(r / n) % 10;
+  return at(k, 1) === 1 && at(d, 1) === 0 && at(k, 1000) === 4 && at(d, 1000) === 4 && at(d, 100) <= 2 && at(k, 10) >= at(d, 10) && ks >= ds;
+}
+
 /** 一个剧集文件装的是哪几集：S01E01-E02 / S01E01E02 / E01-02 / 第1-2集 算一段，别的照 tvEpOf；认不出集号 → null */
 function cleanEpSpan(name) {
   const s = String(name || '').replace(/\.[^.]+$/, '');
@@ -5862,7 +5872,7 @@ async function libClean(env, ctx, b) {
         if (ks < minBytes || ds < minBytes) { held(`有一份小于 ${minMb}MB`); continue; }
         if (ks * 10 < ds) { held('留下的那份不到要删的十分之一，多半是样片'); continue; }
         const kr = appSpecRank(keep.name), dr = appSpecRank(d.name);
-        if (kr < dr || (kr === dr && ks < ds)) { held('要删的这份规格更高（App 的上报可能旧了）'); continue; }
+        if (!cleanRemuxWins(kr, dr, ks, ds) && (kr < dr || (kr === dr && ks < ds))) { held('要删的这份规格更高（App 的上报可能旧了）'); continue; }
         // v25.27：REMUX（原盘无损）换同分辨率的压制版不删：UHD 原盘多半也是 HDR，只是名字里没写，按名字排规格会排在后面
         if (/remux/i.test(d.name || '') && !/remux/i.test(keep.name || '') && Math.floor(dr / 1000) >= Math.floor(kr / 1000)) {
           held('要删的是 REMUX（原盘无损），留下的是同分辨率的压制版：不自动删'); continue;
