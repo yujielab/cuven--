@@ -1,6 +1,9 @@
 /**
  * Cuven 请求添加 Worker（tj.cuven.us）v3.4
  *
+ * v3.4.5 换 PikPak 账号补漏：探流量跳过旧账号上的（在新账号上是 404，探不通、间隔白白往上加）；批量没在传的话拆开，旧账号上的成员去重推；
+ *   核对时来源不在了的认得（单个、批量两种回法）；「要人机验证」的记号也作废；以前传过一半的重推以后按大小认，不整份重传
+ *
  * v3.4.4 控制面板在手机上：请求列表在窄屏改成一条一张卡（以前表格把整页撑到 700 宽、缩小显示，「规格 / 名字」那一列看不到）；
  *   手指点的地方至少 44 高、输入框 16 号字（iOS 不再放大页面）；留出安全区（iPhone Duo 折起时侧边那一列、横屏的刘海）；横着拿时顶栏不固定。
  *   正在改设置时，15 秒一次的自动刷新不再把没保存的冲掉
@@ -424,7 +427,7 @@
  * 控制面板接口（x-admin-key: ADMIN_KEY）：/admin/api/state · cfg · pk · links · req · add · tick
  */
 
-const VER = 'tj 3.4.4';
+const VER = 'tj 3.4.5';
 const MIN = 60000, HOUR = 3600000, DAY = 86400000;
 const LIMIT = {
   userActive: 50,         // 一个用户同时进行中的请求（2.6：请求中心一次能提交 50 部）
@@ -788,7 +791,7 @@ async function saveCfg(env, patch){
           AND json_valid(data) AND json_extract(data, '$.acct') IS NULL`).bind(acctOf(raw)).run();
     if (next.pkUser !== raw.pkUser){
       /* 3.4.3：新账号：旧账号的流量记号、/auto 的文件夹编号都不作数；等着的分批放行，旧账号上的叫醒去重推 */
-      await kvDel(env, 'auto:id'); await kvDel(env, 'tv:id');
+      await kvDel(env, 'auto:id'); await kvDel(env, 'tv:id'); await kvDel(env, 'pk:verify');
       const had = await kvGet(env, 'pk:traffic');
       await kvDel(env, 'pk:traffic');
       if (raw.pkUser && next.pkUser) await relStart(env, 'acct', !!(had && had.at && !had.off));
@@ -1821,9 +1824,12 @@ async function trafficStep(c){
   const seen = v.probeAt || v.at;
   if (t < (v.nextAt || 0) && !newMonth(seen, t) && !(v.resetAt > 0 && v.resetAt <= t && seen < v.resetAt)) return '';
   if (c.n > c.max - 8) return '';
-  const rows = ((await (await db(c.env)).prepare("SELECT * FROM tj_req WHERE stage IN ('clean', 'ready', 'copy', 'verify') ORDER BY next ASC LIMIT 40").all()).results || []).map(rowOf);
-  let k = await trafficAsk(c, rows);
-  if (k === 'ok' && v.src === 'rclone' || !k || k === 'error'){
+  const rows = ((await (await db(c.env)).prepare("SELECT * FROM tj_req WHERE stage IN ('clean', 'ready', 'copy', 'verify') ORDER BY next ASC LIMIT 200").all()).results || []).map(rowOf);
+  /* 3.4.5：旧账号上的在新账号上是 404，拿来探只会一直探不通：跳过；剩下的一条都没有 = 换过账号，直接当恢复，先放一部去试 */
+  const all = rows.length;
+  for (let i = rows.length - 1; i >= 0; i--) if (acctMoved(c, rows[i])) rows.splice(i, 1);
+  let k = all && !rows.length ? 'ok' : await trafficAsk(c, rows);
+  if (rows.length && (k === 'ok' && v.src === 'rclone' || !k || k === 'error')){
     const r = rows.find(x => x.d.item && x.d.kind);
     if (r && !depOpenUntil(c, 'vps') && (await tfCaps(c)).probe){
       try {
@@ -2897,7 +2903,7 @@ async function stCopy(c, r){
        2.8：上一次 copy 暂时性失败、没拿到作业号（cretry）→ 带 retry: 1：传输 Worker 911 按统计组看上一次是不是其实开了、还在跑，
        在跑就接上（reused），不开第二个 rclone 作业。老版本不认 retry，照旧开 */
     const body = r.d.fromPk ? { item: r.d.item, kind: r.d.kind, from: 'pikpak', sizeOnly: 1 }
-                            : { item: r.d.item, kind: r.d.kind, ...(r.d.webTried ? { sizeOnly: 1 } : {}) };
+                            : { item: r.d.item, kind: r.d.kind, ...(r.d.webTried || r.d.redo ? { sizeOnly: 1 } : {}) };
     if (r.d.cretry) body.retry = 1;
     /* 3.1：传输 914 起目录收 transfers（每路和批量一样约 24 MiB 内存）：按共用预算里它占的那几路开 */
     if (r.d.kind !== 'file' && (await tfCaps(c)).xf) body.transfers = Math.min(LIMIT.dirCost, budgetOf(c.cfg));
@@ -3059,6 +3065,7 @@ async function stVerify(c, r){
   if (m && m.err.has(r.id)) throw m.err.get(r.id);
   const v = (m && m.res.get(r.id)) || await tf(c, 'verify', withDst(r, withSub(r, { item: r.d.item, kind: r.d.kind })));
   const sideErr = (v.src && v.src.err) || (v.dst && v.dst.err);
+  if (v.src && v.src.err && acctMoved(c, r) && SRC_NONE.test(v.src.err)) return acctRequeue(c, r);      // 3.4.5
   if (sideErr) throw err('核对时列目录失败：' + String(sideErr).slice(0, 100), { net: 1 });
   if (v.ok){
     await clog(c, r.id, '两端核对一致：' + v.src.count + ' 个文件 / ' + gb(v.src.bytes) +
@@ -3313,6 +3320,7 @@ const NEEDS_PK = new Set(['download', 'clean']);
 
 /** 3.4.1：这一部是用别的 PikPak 账号推的（换过账号了）：文件在旧账号上，这边和 VPS 都看不到。
     忘掉文件，同一个规格重新推，不算试过。批量作业里的等那一批完了再说；核对的先核对（可能早传完了），来源没了才重推 */
+const SRC_NONE = /not found|没有这个文件|没有这一项|不在了/i;
 const ACCT_STAGES = new Set(['download', 'clean', 'check', 'rename', 'ready', 'copy', 'verify']);
 const acctMoved = (c, r) => !!(r.d.acct && c.cfg.pkUser && ACCT_STAGES.has(r.stage) && r.d.acct !== acctOf(c.cfg));
 /** 重推也分批（3.4.3）：在重推的 + 新账号上在下载的不超过 PikPak 同时云下载的位子。回前面还有几部，-1 = 轮到了 */
@@ -3328,6 +3336,7 @@ async function acctAhead(c, r){
 async function acctRequeue(c, r){
   if (r.d.job) await stopJob(c, r.d.job);
   const tid = r.d.cur && r.d.cur.tid;
+  if (r.d.cstart || r.d.rode || r.d.vtries || r.bat || r.stage === 'verify') r.d.redo = 1;      // Dropbox 上可能已经有一部分：再传的时候按大小认
   await clog(c, r.id, '换了 PikPak 账号，这一部的文件在旧账号上：同一个规格重新推（不算试过）');
   forget(r);
   for (const k of ['cstart', 'cbAt', 'spaceWait', 'left', 'full', 'pushTry', 'miss', 'mm']) delete r.d[k];
@@ -3365,7 +3374,7 @@ async function advance(c, r){
     /* 3.4：PikPak 本月下载流量用完：等它恢复，不算出错（以前攒的次数也清掉：都是它） */
     if (e.traffic){ r.d.errs = 0; delete r.d.errSince; return trafficWait(c, r); }
     /* 3.4.1：换过 PikPak 账号、核对时来源不在了（旧账号上的） */
-    if (r.stage === 'verify' && acctMoved(c, r) && srcGone(e.message)) return acctRequeue(c, r);
+    if (r.stage === 'verify' && acctMoved(c, r) && SRC_NONE.test(e.message || '') && !(e.body && e.body.side === 'dst')) return acctRequeue(c, r);
     if (e.circuit){ r.note = String(e.message); r.next = (e.until || now() + 2 * MIN) + Math.floor(Math.random() * 20000); return; }
     /* 影片库 409（源闸门忙，2.8）：不是出错，照 Retry-After 再来（最多 2 分钟），不算出错次数、不算熔断 */
     if (e.busy){
@@ -3889,6 +3898,9 @@ async function batchStepOne(c, b){
       const w = await trafficHold(c, { id: 0, d: { fromPk: b.d.from === 'pikpak', webTried: 1 } }) ? 'pktraffic' : f && f.until > now() ? 'space' : '';
       if (w){ if (b.d.wait !== w){ b.d.wait = w; await saveBatch(c, b); } return; }
     }
+    /* 3.4.5：换过 PikPak 账号、这一批没在传：里面有旧账号上的就拆开（传过的先核对，来源没了的重推；没传过的直接重推） */
+    if (!b.d.running && (await d.prepare(`SELECT COUNT(*) AS n FROM tj_req WHERE bat = ? AND stage = 'copy' AND json_valid(data) AND json_extract(data, '$.acct') != ?`).bind(b.id, acctOf(c.cfg) || '-').first()).n > 0 && c.cfg.pkUser)
+      return relSplit(c, b);
     /* 3.4.3：在分批放行，这一批还没（重）开、比能放的多：拆开，成员各自排队（传过的先核对，没传过的回去凑批） */
     if (!b.d.running && c.memo.rel && c.memo.rel.phase !== 'open' && (b.items || []).length > 1) return relSplit(c, b);
     /* 这一轮刚有一批传完（batchDone）：下一轮再开（成员刚去核对，这一轮的预算还没重算） */
@@ -4013,7 +4025,7 @@ async function batchLaunch(c, b){
     /* 3.3.2：面板把这一批改成从 PikPak 原生接口读（b.d.from）：带上来源；已经传完的按大小认（原生接口和 WebDAV 给的修改时间不一样，
        不按大小认会把传完的全部重传一遍）。默认还是 WebDAV（原生接口量大容易惹 PikPak 风控） */
     j = await tf(c, 'batch-copy', { key: String(b.id), items: rows.map(bItem), transfers: xfers, checkers, ...(b.d.dst ? { dst: b.d.dst } : {}),
-                                    ...(b.d.from === 'pikpak' ? { from: 'pikpak', sizeOnly: 1 } : b.d.flip ? { sizeOnly: 1 } : {}) });
+                                    ...(b.d.from === 'pikpak' ? { from: 'pikpak', sizeOnly: 1 } : b.d.flip || rows.some(r => r.d.redo) ? { sizeOnly: 1 } : {}) });
     /* 910：这一批的那一组在跑、作业号没找到（一般是上一次开作业的回答丢了）→ { jobid: 0, reused, running: 1 }。
        不是出错（2.7）：以前当「没给作业号」，每 70 秒重问一次（VPS 在传 16 路时再列一遍），面板写着出错、App 一直 0%，
        一天后还退回一个一个传，和还在跑的批量作业一起传。现在记成在传，5 分钟后同一个 key 再问（传完了它会开下一组 / 给作业号） */
@@ -4076,10 +4088,10 @@ async function batchSingles(c, b, rows, why){
 
 /** 3.4.3：分批放行时，停着没开的一批拆开 */
 async function relSplit(c, b){
-  if (b.d.started) return batchDone(c, b, { finished: true, success: false, split: 1, error: '流量刚恢复，拆开分批传' });
+  if (b.d.started) return batchDone(c, b, { finished: true, success: false, split: 1, error: '拆开分批传' });
   const rows = ((await (await db(c.env)).prepare("SELECT * FROM tj_req WHERE bat = ? AND stage = 'copy'").bind(b.id).all()).results || []).map(rowOf).filter(r => r.d.batch === b.id);
-  for (const r of rows){ delete r.d.batch; r.bat = 0; go(r, 'ready'); relWait(c, r, null); c.pending.push(r); }
-  b.stage = 'done'; b.ended = now(); b.d.off = '流量刚恢复，拆开分批传';
+  for (const r of rows){ delete r.d.batch; r.bat = 0; go(r, 'ready'); if (c.memo.rel && !acctMoved(c, r)) relWait(c, r, null); c.pending.push(r); }
+  b.stage = 'done'; b.ended = now(); b.d.off = '拆开分批传';
   await clog(c, 0, '批量 #' + b.id + '：' + b.d.off + '，成员回去凑批');
   batchNext(c, b);
   await saveBatch(c, b);
