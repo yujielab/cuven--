@@ -82,13 +82,13 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 
 | 组件 | 仓库里的版本 | 跑在哪 |
 | --- | --- | --- |
-| Stream Worker `Stream_v25.js` | v25.25（文件头写「v25.25 · 2026-12-21」） | stream.cuven.online 上线的就是这一版（Cloudflare 里的 Worker 名是 `muddy-math-2343`）；edge1 / edge2.cuven.online 经 Cloudflare for SaaS 路由到同一个 Worker |
+| Stream Worker `Stream_v25.js` | v25.26（文件头写「v25.26 · 2026-12-21」） | stream.cuven.online 上线的就是这一版（Cloudflare 里的 Worker 名是 `muddy-math-2343`）；edge1 / edge2.cuven.online 经 Cloudflare for SaaS 路由到同一个 Worker |
 | 网页版 `web/` | 没有单独的版本号，以 `main` 为准 | tv.cuven.us，Worker `cuven-tv`，用 `tools/tv-deploy/deploy.py` 发布 |
 | iOS「Cuven max」`ios/` | 1.0（`MARKETING_VERSION`），构建号 = `ios.yml` 的运行号 | 未签名 IPA：`refs/ci/ios-ipa/<分支>`；`main` 上的构建另发 Release「ios-latest」 |
 | Windows `windows/` | 1.0.0 | Release「windows-latest」；每次 CI 的包在 `refs/ci/windows/<分支>` |
 | 索引库 `index/` | v7.4 | lb.cuven.us |
 | 请求添加 `request/` | 2.9 | tj.cuven.us（Worker `cuven-request`，D1 `cuven-request`，每分钟 Cron） |
-| 传输 `transfer/` | 912 | transfer.cuven.us（单文件；912 起可绑 KV `CFG` 让控制台改设置），加上 VPS 上的 rclone rcd |
+| 传输 `transfer/` | 922 | transfer.cuven.us（单文件；912 起可绑 KV `CFG` 让控制台改设置），加上 VPS 上的 rclone rcd |
 | 转码 `audio-tx/` | FFmpeg 6.1.1 精简 WASM | Worker `cuven-audio-tx`（audio.cuven.us 或 Service Binding），可选 |
 | 光学配对 `pairing/` | CPC 规范第 2 版 | 显示端 `web/pair.js`、iOS、Windows；后端 security.cuven.us `/v1/pair/*` |
 | Pass Pro 节点 `vps/pass-pro/` | `install.sh` 1.0 | VPS，pass.cuven.us（灰云 A 记录） |
@@ -284,6 +284,29 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
   → 外挂的中文（前面都没有时才轮到它）。外挂的中文不再算「片子自带的简体」：起播照样等在线那条（最多 `OS_WAIT_MS`）。
 - 网页版（`web/index.html`）直连时也一样：在线的中文优先，外挂的中文只在没有在线中文时默认打开。
 - 在线那条的自动对齐照旧：内封字幕优先，再外挂，最后 OpenSubtitles 上同哈希的字幕。
+
+### v25.26：片库自动清理（重复的电影、缺集的季）
+
+用户：「允许自动化系统自动处理重复的电影保留规格较高的那一份电影删除多余的那份，自动处理删除季里缺集的剧集。」
+
+security.cuven.us 的「托管：片库自动清理」每小时按片库体检（App 上报的片库）挑一次，交给 `POST /api/admin/lib/clean`（机密同 `/api/admin/lib/*`）：
+`{ movies: [{ keep, drop: [路径…] }], seasons: [季的路径…], dry? }`。后台给的是 App 上报的那一份，可能是几个小时前的，这里一条条按片库现在的样子再对一遍。对不上的不删，写进 `held` 说为什么：
+
+- **电影**：
+  - `keep` 和 `drop` 都还在片库里。
+  - 规格按 App 同一套算（`appSpecRank` = App 的 `MediaSpec.rank`：分辨率 → 动态范围 → 音轨，REMUX 加 1；一样高比体积），`keep` 不比 `drop` 低。
+  - 分卷（CD1 / CD2）、版本（导演剪辑 / 加长 / IMAX…）、集数不一样的不删；预告、样片这类名字不删。
+  - 两份都要不小于 `DUPE_MIN_MB`（默认 200 MB）；留下的那份不到要删的十分之一（多半是样片）不删。
+- **季**：
+  - 在剧集表里，不是「一个目录装几季」拆出来的（路径里有 `#`）；不在剧集目录、/auto 里面的不删；剧集根目录本身不删；下面还有别的季的不删。
+  - 目录名写着一共几集（`[全10集]`、`Full-10`、`E01-E10`）。没写的不删：按 TMDB 集数算缺的，可能还没播完，也可能分集和这一版不一样。
+  - 现列一次这个目录数集数（花絮目录、预告样片、S00 不算；一个文件 `S01E01-E02` / `S01E01E02` / `E01-02` / `第1-2集` 算几集），确实不够才删。
+  - 有认不出集号的文件不删（数不准）；3 天内有新文件的不删（可能还在传）。
+- 片库锁着一律不删（423）。一次最多 60 个电影文件、10 季。
+- 删 = Dropbox `files/delete_v2`：进回收站，30 天内能还原。删完从快照里摘掉、重建剧集表。`dry: true` 只核对、不删（`would` 是会删的）。
+- 回 `{ deleted, held, gone, failed }`：`gone` = 片库里已经没了（删过了、挪走了）。
+- 每天一次的重复影片巡检（`DUPE_*`）留哪份也改成规格优先（以前是体积优先，可能留下 App 不显示的那份）；它照旧默认只报告。
+- 测试：`node tests/clean.mjs`（35 项：内存里的 Dropbox 替身，dry、电影的各种不删、删完摘快照、缺集的季、多集文件、删失败、锁着、规格排序）。
 
 ### v25.25：内容语言（`lang=en`）
 
@@ -857,7 +880,7 @@ tv.cuven.us 是一个单文件 SPA（Stream · Cinematic Edition），直连同�
 | `OPENSUBTITLES_API_KEY`、`OPENSUBTITLES_USERNAME`、`OPENSUBTITLES_PASSWORD` | 密钥 | — | 在线字幕，见上面「可选：OpenSubtitles 自动补字幕」；`OPENSUBTITLES_DISABLE=1` 关闭 |
 | `AUDIO_TX` | 服务绑定 | — | 转码 Worker；或者用 `AUDIO_TX_URL`（文本）+ `AUDIO_TX_KEY`（密钥）走公网地址 |
 | `RESEND_API_KEY`、`MAIL_FROM`、`MAIL_TO`、`MAIL_TZ` | 密钥 / 文本 | `MAIL_TZ` 默认 `Europe/Paris` | 重复影片巡检的报告邮件；`MAIL_TO` 不设就不发 |
-| `DUPE_CRON`、`DUPE_HOUR`、`DUPE_MIN_MB`、`DUPE_MAX_DELETE`、`DUPE_AUTO_PRUNE` | 文本 | 开、`1`（UTC）、`200`、`50`、关 | 每天一次的重复影片巡检；默认只报告，`DUPE_AUTO_PRUNE=1` 才会自动删文件 |
+| `DUPE_CRON`、`DUPE_HOUR`、`DUPE_MIN_MB`、`DUPE_MAX_DELETE`、`DUPE_AUTO_PRUNE` | 文本 | 开、`1`（UTC）、`200`、`50`、关 | 每天一次的重复影片巡检；默认只报告，`DUPE_AUTO_PRUNE=1` 才会自动删文件。`DUPE_MIN_MB` 也是自动清理（v25.26）删电影的下限 |
 
 另外两样不在变量里：**Cron 触发器**（每分钟或每 10 分钟，片库增量预热的兜底）和 **Dropbox webhook**
 （Dropbox App Console → Webhooks → `https://stream.cuven.online/dbx/webhook`，上传后约 2 秒就能看到）。
@@ -992,6 +1015,7 @@ service = "cuven-audio-tx"
 tests/make-samples.sh         # 用 ffmpeg / mkvmerge 生成样片（约 30 秒）
 node tests/run.mjs            # Stream Worker：305 项回归（2026-12-01 跑过，全部通过）
 node tests/lang.mjs           # Stream Worker：内容语言（lang=en，v25.25），40 项，不用样片
+node tests/clean.mjs          # Stream Worker：片库自动清理（v25.26），35 项，不用样片
 node tests/web.mjs            # 网页版：需要 Playwright + Chromium（PLAYWRIGHT_PATH 可指定其 index.js）
 node tests/bench.mjs [样片…]   # 性能基准：每一段都切一遍，量 Worker 的 CPU（BENCH_REPEAT=3 取最好的一遍）
 
