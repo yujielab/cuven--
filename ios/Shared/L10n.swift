@@ -101,6 +101,21 @@ func L(_ key: L10nKey, _ context: String) -> String {
     L10n.resolve(key, context: context)
 }
 
+/// L10n.t 收的两种：String 和 String?（nil 还是 nil）。
+/// 不写成两个同名的函数：把 String 的结果赋给 String? 的属性（@State 这种）时两个都对得上，编译器分不出来（ambiguous use of 't'）
+protocol L10nText {
+    /// 里面那句话过一下 change；没有（nil）就原样
+    func l10nMap(_ change: (String) -> String) -> Self
+}
+
+extension String: L10nText {
+    func l10nMap(_ change: (String) -> String) -> String { change(self) }
+}
+
+extension Optional: L10nText where Wrapped == String {
+    func l10nMap(_ change: (String) -> String) -> String? { map(change) }
+}
+
 /// 换语言时变一下：body 里用过 L() 的视图跟着重画。只在主线程上改
 @Observable
 final class L10nSignal: @unchecked Sendable {
@@ -166,12 +181,13 @@ enum L10n {
     /// 运行时才知道的那句（服务器给的类型名、存成数据的中文值）：英文表里有就换成英文，没有原样返回。
     /// 整句查不到时再试两样：用「 · 」连起来的几段一段一段查（「第 5 集 · 别回头」→ "Episode 5 · 别回头"）；
     /// 带数字的把数字换成 %@ 再查（「第 5 集」→ 键「第 %@ 集」→ "Episode 5"）。
-    /// 所以存下来的、发给别人的那些（观看记录的副标题、一起看的片名下面那一行）照旧写中文，显示的地方过一下这里
-    static func t(_ s: String) -> String {
+    /// 所以存下来的、发给别人的那些（观看记录的副标题、一起看的片名下面那一行）照旧写中文，显示的地方过一下这里。
+    /// String 和 String? 都收（nil 还是 nil），给什么类型还什么类型
+    static func t<T: L10nText>(_ s: T) -> T {
         touch()
         let st = state
         guard st.english else { return s }
-        return translate(s, st.table)
+        return s.l10nMap { translate($0, st.table) }
     }
 
     private static func translate(_ s: String, _ table: [String: String]) -> String {
@@ -194,12 +210,6 @@ enum L10n {
         if !digits.isEmpty { key += "%@"; args.append(digits) }
         guard !args.isEmpty, key != "%@", let template = table[key] else { return s }
         return format(template, args)
-    }
-
-    /// 可选的那种：nil 还是 nil
-    static func t(_ s: String?) -> String? {
-        guard let s else { return nil }
-        return t(s)
     }
 
     /// 中文、英文各有一份数据时挑一份（片名：中文名 / 英文名）
