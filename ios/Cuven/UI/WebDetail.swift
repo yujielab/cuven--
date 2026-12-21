@@ -831,8 +831,6 @@ struct DetailScaffold<Episodes: View>: View {
     @State private var inviteOverlay = false
     /// 「播放」那颗胶囊多大：输入框和它一样大
     @State private var playSize: CGSize = .zero
-    /// 「按住『播放』可以和好友一起看」这句提示出现过几次（出现 3 次、或者用过一次就不再出现）
-    @AppStorage("cuven_watch_tip_v1") private var watchTipCount = 0
     @State private var castSheet: CastSheetRequest?
     /// 点开的是第几张剧照（全屏大图，从那张卡上放大出来）
     @State private var stillPick: DetailStillPick?
@@ -1226,12 +1224,14 @@ struct DetailScaffold<Episodes: View>: View {
                 if let arcAnchor, !arcAnchor.frozen, arcAnchor.leading != x { arcAnchor.leading = x }
             }
             .padding(.top, 4)
-            // 第一次见到「一起看」的入口：一行小字说怎么用（出现 3 次、或者用过一次就不再出现）
-            if watchInvite != nil, customAction == nil, !playDisabled, watchTipCount < 3 {
-                Label(L("按住「播放」可邀请好友一起看"), systemImage: "person.2.fill")
+            // 「一起看」怎么用：「播放」下面一行小字。用户要求（2026-12-21）一直在、照这句写；
+            // 以前只出现 3 次、用过一次就不再出现，后来就看不到入口在哪了
+            if watchInvite != nil, customAction == nil, !playDisabled {
+                Text(L("您可以按住上方播放按钮邀请好友同您一起观看"))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
-                    .onAppear { watchTipCount += 1 }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("detail-watch-tip")
             }
         }
         .frame(maxWidth: maxW, alignment: .leading)
@@ -1304,7 +1304,6 @@ struct DetailScaffold<Episodes: View>: View {
     /// 「播放」→ @ 输入框
     private func beginInvite() {
         guard watchInvite != nil, !inviteOverlay else { return }
-        watchTipCount = 99
         Haptics.light()
         inviteOverlay = true
         withAnimation(.smooth(duration: 0.34)) { inviting = true }

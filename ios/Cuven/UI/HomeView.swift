@@ -457,7 +457,8 @@ private struct HomeContinueRow: View {
     }
 }
 
-/// 继续观看那张卡的长按菜单：剧集挂剧集的菜单，电影挂电影的；片库里找不到的（刚被移走）不挂
+/// 继续观看那张卡的长按菜单：剧集挂剧集的菜单，电影挂电影的；片库里找不到的（刚被移走）不挂。
+/// 点这张卡是接着放，所以菜单里多一项「查看详情」（用户要求 2026-12-21），推进主页这一栈
 private struct HomeContinueMenu: ViewModifier {
     @Environment(AppModel.self) private var model
     let entry: WatchEntry
@@ -465,9 +466,9 @@ private struct HomeContinueMenu: ViewModifier {
     @ViewBuilder
     func body(content: Content) -> some View {
         if let sp = entry.seriesPath, let s = model.series.first(where: { $0.path == sp }) {
-            content.seriesMenu(s)
+            content.contextMenu { SeriesMenuItems(series: s, detail: .series(s)) }
         } else if entry.seriesPath == nil, let v = model.video(path: entry.path) {
-            content.movieMenu(v)
+            content.contextMenu { MovieMenuItems(video: v, detail: .movie(v)) }
         } else {
             content
         }

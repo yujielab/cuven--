@@ -191,10 +191,12 @@ struct SeriesMenu: ViewModifier {
     }
 }
 
-/// 一部电影的菜单项（长按菜单和列表里的「•••」共用）：播放 / 继续播放、加入想看
+/// 一部电影的菜单项（长按菜单和列表里的「•••」共用）：播放 / 继续播放、（查看详情）、加入想看
 struct MovieMenuItems: View {
     @Environment(AppModel.self) private var model
     let video: Video
+    /// 「查看详情」：只给点了不进详情的卡（DetailMenuButton）
+    var detail: Route? = nil
 
     var body: some View {
         Button(model.playback.resumePosition(video.path) != nil ? L("继续播放") : L("播放"), systemImage: "play.fill") {
@@ -202,16 +204,31 @@ struct MovieMenuItems: View {
                                                       subtitle: model.year(video).map { String($0) },
                                                       artwork: model.backgroundArtString(video)), model: model)
         }
+        if let detail { DetailMenuButton(route: detail) }
         WatchlistMenuButton(key: video.path, kind: .movie)
     }
 }
 
-/// 一部剧的菜单项：加入想看
+/// 一部剧的菜单项：（查看详情）、加入想看
 struct SeriesMenuItems: View {
     let series: Series
+    /// 「查看详情」：只给点了不进详情的卡（DetailMenuButton）
+    var detail: Route? = nil
 
     var body: some View {
+        if let detail { DetailMenuButton(route: detail) }
         WatchlistMenuButton(key: series.path, kind: .series)
+    }
+}
+
+/// 菜单里的「查看详情」（用户要求 2026-12-21）：主页「继续观看」那张卡点了是接着放，进详情页走这一项。
+/// 推进的是主页那一栈（AppModel.openRequest 只有 HomeView 接），别的页的菜单不要给 detail
+struct DetailMenuButton: View {
+    @Environment(AppModel.self) private var model
+    let route: Route
+
+    var body: some View {
+        Button(L("查看详情"), systemImage: "info.circle") { model.openRequest = route }
     }
 }
 
