@@ -5,9 +5,9 @@ import UIKit
 //
 // 参考图（Newsroom，App 是深色的，照它的深色样式）：
 // · 顶上：大标题「直播」，右边一颗国家和地区（国旗、名字、⌄，点开改）和一颗「搜索」——Newsroom 的「Newsroom ⌄ 🔍 Search」；
-// · 精选：横着翻的大圆角卡（后一张露一点边），左边一对圆形的上一张 / 下一张、右边页码点，
+// · 精选：横着翻的大圆角卡（后一张露一点边），左下角页码点（当前这一张是拉长的胶囊，跟着手指走），
 //   下面居中台名和一行灰字——Newsroom 的「Photo Spotlight」。用户要求 2026-12-21：顶上的头条大图（台标大图、分类胶囊、
-//   大字台名、「立即观看」）整块去掉，「精选频道」几个字去掉，上一张 / 下一张和页码点左右对调；
+//   大字台名、「立即观看」）整块去掉，「精选频道」几个字去掉，上一张 / 下一张两颗圆钮去掉、只留页码点；
 // · 收藏的、看过的：两排小卡；
 // · 分类：一排胶囊；下面一张张大圆角卡（上面台标块，下面小字分类、粗体台名、一行灰字）——Newsroom 的新闻卡。
 // 直播不给用户看个数和清晰度（用户要求 2026-12-21「直播不允许有计数和清晰度信息显示给用户」）：卡片、列表只写国家或地区、分类，
@@ -249,19 +249,26 @@ struct LiveChannelCard: View {
     }
 }
 
-/// 精选（照 Newsroom 的「Photo Spotlight」）：横着翻的大圆角卡，后一张露一点边；左边上一张 / 下一张、右边页码点；
-/// 下面居中台名和一行灰字。在直播页最上面，不带标题（用户要求 2026-12-21：「精选频道」几个字去掉，箭头和页码点左右对调）
+/// 精选（照 Newsroom 的「Photo Spotlight」）：横着翻的大圆角卡，后一张露一点边；左下角页码点；下面居中台名和一行灰字。
+/// 在直播页最上面，不带标题。用户要求 2026-12-21：「精选频道」几个字去掉；上一张 / 下一张两颗圆钮去掉，只留页码点、放在左边，
+/// 页码点做好看一点（LivePageDots）。翻页就是滑卡片
 struct LiveSpotlight: View {
     let channels: [LiveChannel]
     let metrics: DSMetrics
-    @State private var current: String?
+    /// 翻到第几张，带小数（拖到一半是 0.5）：照横排实际滚到哪儿算。页码点跟着手指走，台名过了一半才换
+    @State private var progress: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let ids = channels.map(\.id)
-        let index = current.flatMap { ids.firstIndex(of: $0) } ?? 0
         let cardW = min(metrics.width - metrics.margin * 2 - 28, metrics.wide ? 520 : 400)
-        VStack(spacing: 22) {
+        let step = max(1, cardW + 14)
+        let p = min(max(progress, 0), CGFloat(max(ids.count - 1, 0)))
+        let index = Int(p.rounded())
+        // 右边留够：最后一张也能和前面每一张一样停在左边（手机上多出 28 点）。以前最后一张停不到左边、靠按钮才翻得到，
+        // 按钮去掉以后页码点和台名就到不了最后一张
+        let trailing = max(metrics.margin, metrics.width - metrics.margin - cardW)
+        VStack(spacing: 0) {
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(spacing: 14) {
                     ForEach(channels) { ch in
@@ -271,30 +278,24 @@ struct LiveSpotlight: View {
                         }
                         .buttonStyle(PressableStyle())
                         .liveFavoriteMenu(ch)
-                        .id(ch.id)
                     }
                 }
                 .scrollTargetLayout()
             }
-            .contentMargins(.horizontal, metrics.margin, for: .scrollContent)
+            .contentMargins(.horizontal, EdgeInsets(top: 0, leading: metrics.margin, bottom: 0, trailing: trailing), for: .scrollContent)
             .scrollTargetBehavior(.viewAligned)
-            .scrollPosition(id: $current)
-            // 左边上一张 / 下一张，右边页码点（用户要求 2026-12-21 对调：以前点在左、箭头在右）
-            HStack(spacing: 10) {
-                arrow("chevron.left", L("上一个"), enabled: index > 0) { go(index - 1, ids) }
-                arrow("chevron.right", L("下一个"), enabled: index < ids.count - 1) { go(index + 1, ids) }
-                Spacer(minLength: 12)
-                HStack(spacing: 10) {
-                    ForEach(Array(ids.enumerated()), id: \.offset) { i, _ in
-                        Circle()
-                            .fill(i == index ? Color.white : Color.white.opacity(0.28))
-                            .frame(width: 8, height: 8)
-                    }
-                }
+            // 滚到哪儿（以张为单位，取到两百分之一张：没变就不重画）
+            .onScrollGeometryChange(for: CGFloat.self) { g in
+                ((g.contentOffset.x + g.contentInsets.leading) / step * 200).rounded() / 200
+            } action: { _, now in
+                progress = now
+            }
+            LivePageDots(count: ids.count, progress: p)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, metrics.margin)
+                .padding(.top, 18)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(L("第 \(index + 1) 个，共 \(ids.count) 个"))
-            }
-            .padding(.horizontal, metrics.margin)
             if channels.indices.contains(index) {
                 let ch = channels[index]
                 VStack(spacing: 6) {
@@ -310,29 +311,35 @@ struct LiveSpotlight: View {
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, metrics.margin)
+                .padding(.top, 20)
                 .contentTransition(.opacity)
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: index)
             }
         }
     }
+}
 
-    private func go(_ i: Int, _ ids: [String]) {
-        guard ids.indices.contains(i) else { return }
-        Haptics.selection()
-        withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : .snappy) { current = ids[i] }
-    }
+/// 精选的页码点：当前这一张是一段拉长的白色胶囊，别的是半透明小圆点。拖的时候跟着手指走——胶囊一点点从这个点长到下一个点、
+/// 这个点一点点缩回去，不是松手才跳；一排的总宽不变，不会左右晃。只是显示，不能点
+private struct LivePageDots: View {
+    let count: Int
+    /// 翻到第几张，带小数
+    let progress: CGFloat
 
-    private func arrow(_ symbol: String, _ label: String, enabled: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.title3.weight(.semibold))
-                .foregroundStyle(enabled ? Color.white : Color.white.opacity(0.3))
-                .frame(width: 52, height: 52)
-                .background(Color(white: 0.15), in: Circle())
+    private static let dot: CGFloat = 8
+    private static let active: CGFloat = 24
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ForEach(0..<count, id: \.self) { i in
+                // 离现在的位置越近越长、越亮：正对着是胶囊，差一张以上是小圆点
+                let near = max(0, 1 - abs(CGFloat(i) - progress))
+                Capsule()
+                    .fill(Color.white.opacity(0.28 + 0.72 * near))
+                    .frame(width: Self.dot + (Self.active - Self.dot) * near, height: Self.dot)
+            }
         }
-        .buttonStyle(PressableStyle())
-        .disabled(!enabled)
-        .accessibilityLabel(label)
+        .frame(height: Self.dot)
     }
 }
 
@@ -671,6 +678,8 @@ struct LiveHomeView: View {
             // 只有一个台可挑时不摆一张翻不动的大卡：它在下面「全部频道」里
             if featured.count > 1 {
                 LiveSpotlight(channels: featured, metrics: m)
+                    // 换了国家和地区（精选换了一批）：从第一张来，不停在上一批翻到的位置
+                    .id(featured.map(\.id))
             }
             if !fav.isEmpty { shelf(L("收藏的频道"), fav, filter: .favorites, m) }
             if !recent.isEmpty { shelf(L("最近看过"), recent, filter: .recents, m) }
