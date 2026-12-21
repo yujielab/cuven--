@@ -3242,7 +3242,7 @@ env.DB.prepare = prepSt;
   };
   const [, vj] = await call('GET', '/version');
   /* 2.9 改了：VER 是 tj 2.9；3.0 又改成 tj 3.0（下面几条都按 vj.ver 比，部署前的 tj 2.8 缓存照旧不用） */
-  ok(vj && vj.ver === 'tj 3.5.3', 'VER 是 tj 3.5.3', vj);
+  ok(vj && vj.ver === 'tj 3.5.4', 'VER 是 tj 3.5.4', vj);
 
   /* 部署之前（tj 2.8）这一个小时里缓存下的：目录页一格一份（宽的、还新鲜）、默认参数拼好的回包。key 和 2.8 算出来的一模一样。
      影片库已经是认 ystrict 的（strict = true）= README 写的顺序：先影片库 v7.3、再 tj 2.8.1 */
@@ -5089,6 +5089,11 @@ env.DB.prepare = prepSt;
   await setup();
   W.quota = { transfer: { download: { info: '', total_assets: 0, assets: 0 } }, base: { expire_time: new Date(Date.now() + 20 * 24 * H).toISOString(), download: { total_assets: 4 * T, assets: T } } };
   await tick();
+  W.quota.apps_summary = { total: '1099511627776', used: 123, user_id: 'u-998877', list: [{ name: 'rclone', app_id: 'YNxT9w7GMdWvEOKaXXXXXXXXXX', used: '555', email: 'a@b.com', note: 'secret words', expire_time: '2027-01-01T00:00:00Z' }] };
+  W.quota.clients = { YNxT9w7GMdWvEOKa: { type: 'webdav', assets: 7, access_token: 'tok', nick: 'someone@x.com' }, title: 'me@x.com' };
+  advance(H); await tick();
+  const ar = (await state()).pkQuota.appsRaw;
+  ok(JSON.stringify(JSON.parse(ar)) === JSON.stringify({ apps_summary: { total: '1099511627776', used: 123, list: [{ name: 'rclone', used: '555', expire_time: '2027-01-01T00:00:00Z' }] }, clients: { '#1': { type: 'webdav', assets: 7 } } }), '3.5.3：关联应用的用量存一份原样的，编号、口令、邮箱、别的文字都不留', ar);
   const q3 = (await state()).pkQuota;
   ok(q3.src === 'pikpak' && q3.used === T && q3.resetAt === 0 && q3.expireAt > 0 && /transfer/.test(q3.raw), '3.4.3：额度：挨个找有数的那一层；会员到期不当成重置', q3);
   await setup();

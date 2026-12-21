@@ -40,9 +40,11 @@ async function world(){
   w.killAuto = () => { w.files.get(w.auto).trashed = true; newAuto(); };
   w.restart = () => { for (const j of w.jobs.values()) j.lost = 1; };
   /* 开一个传输作业：50 MB/s（w.f.slow = 'webdav' | 'all'：那个来源每个文件 100 KB/s）；开的那一刻来源不在就报找不到 */
-  const rate = (j) => w.f.stall ? 0 : w.f.slow === 'all' || w.f.slow === 'webdav' && j.from !== 'pikpak' || w.f.slow === 'native' && j.from === 'pikpak' ? 100 * 1024 * j.left : 50 * 1048576;
+  /* w.f.slowAll = 1：整个账号一共 100 KB/s，在传的几路分 */
+  const lanes = () => Math.max(1, [...w.jobs.values()].filter(j => j.parts && !j.res && !j.lost && !j.stop).reduce((a, j) => a + j.left, 0));
+  const rate = (j) => w.f.stall ? 0 : w.f.slow === 'all' && w.f.slowAll ? 100 * 1024 * j.left / w.lanes : w.f.slow === 'all' || w.f.slow === 'webdav' && j.from !== 'pikpak' || w.f.slow === 'native' && j.from === 'pikpak' ? 100 * 1024 * j.left : 50 * 1048576;
   const move = (j) => { if (!j.res && !j.lost && !j.stop){ j.pos = Math.min(j.total, (j.pos || 0) + rate(j) * (CLOCK - (j.seen || j.at)) / 1000); w.busy = (w.busy || 0) + (CLOCK - (j.seen || j.at)) * j.left / H; if (rate(j) < 1e7) w.crawl = (w.crawl || 0) + (CLOCK - (j.seen || j.at)) * j.left / H; } j.seen = CLOCK; return j.pos || 0; };
-  w.advance = () => { for (const j of w.jobs.values()) if (!j.res) move(j); };
+  w.advance = () => { w.lanes = lanes(); for (const j of w.jobs.values()) if (!j.res) move(j); };
   const open = (items, from) => {
     w.opened++;
     const id = w.seq++, parts = items.map(x => { const f = inAuto(x.item, x.sub); return { k: key(x), size: f ? bytesOf(f) : -1 }; });
@@ -316,7 +318,7 @@ async function soak(){
       await w.add(n, V(n, 2 + Math.floor(rnd() * 30), k).map((x, i) => ({ ...x, total: tv ? 2 : 0, dead: i < k - 1 && rnd() < 0.25 ? 1 : 0 })), tv ? 'tv' : 'movie');
     }
     if (rnd() < 2.5 / (1440 / STEP)){ const f = kinds[Math.floor(rnd() * kinds.length)]; w.f[f] = 1; hit[f] = (hit[f] || 0) + 1; on.set(f, CLOCK + (f === 'd1' ? rnd() * 2 * H : 0.5 * H + rnd() * rnd() * 30 * H)); }
-    if (!w.f.slow && rnd() < 0.15 / (1440 / STEP)){ w.f.slow = ['webdav', 'native', 'all'][Math.floor(rnd() * 3)]; hit['slow:' + w.f.slow] = 1; on.set('slow', CLOCK + rnd() * 4 * D); }
+    if (!w.f.slow && rnd() < 0.15 / (1440 / STEP)){ w.f.slow = ['webdav', 'native', 'all'][Math.floor(rnd() * 3)]; w.f.slowAll = rnd() < 0.5 ? 1 : 0; hit['slow:' + w.f.slow] = 1; on.set('slow', CLOCK + rnd() * 4 * D); }
     if (rnd() < 0.4 / (1440 / STEP)) w.restart();
     if (rnd() < 0.05 / (1440 / STEP)){ w.killAuto(); wipes++; }
     for (const [f, t] of [...on]) if (CLOCK > t){ w.f[f] = 0; on.delete(f); }
@@ -346,23 +348,23 @@ async function soak(){
   ok(maxKv < 60 && maxLog < 6500 && w.count('tj_batch') <= 510, '长跑：tj_kv、tj_log、tj_batch 行数有上限', { maxKv, maxLog, b: w.count('tj_batch') });
 }
 /* ══ 3.5.2 「关联应用」只能用 25% 的下载流量：1 月 5 日起某个来源（或者两个）每个文件只有 100 KB/s，2 月 1 日恢复 ══ */
-async function slowMonth(src){
+async function slowMonth(src, acct){
   CLOCK = Date.UTC(2027, 0, 1); SEED = 11;
   const w = await world(), feb = Date.UTC(2027, 1, 1), from = Date.UTC(2027, 0, 5);
   let n = 500, asked = 0, days = 0, s0 = null;
-  const done = () => w.rows().filter(r => r.stage === 'done').length, snap = () => ({ done: done(), read: w.read, opened: w.opened, busy: w.busy || 0, crawl: w.crawl || 0, from: { ...w.from }, probes: w.probes || 0 });
+  const done = () => w.rows().filter(r => r.stage === 'done').length, snap = () => ({ landed: [...w.dbx.values()].reduce((a, x) => a + x, 0), done: done(), read: w.read, opened: w.opened, busy: w.busy || 0, crawl: w.crawl || 0, from: { ...w.from }, probes: w.probes || 0 });
   let firstDone = 0, reported = null;
   while (CLOCK < feb - 15 * M){
     if (rnd() < 4 / 96){ n++; asked++; await w.add(n, V(n, 2 + Math.floor(rnd() * 30), 2)); }
-    if (!w.f.slow && CLOCK >= from){ w.f.slow = src; s0 = snap(); }
+    if (!w.f.slow && CLOCK >= from){ w.f.slow = src; w.f.slowAll = acct ? 1 : 0; s0 = snap(); }
     await w.tick(15);
     if (s0 && !firstDone && done() > s0.done) firstDone = CLOCK - from;
     if (s0 && !reported){ const st = await w.api('admin/api/state'); if (st.pkSlow && st.pkSlow.src === src) reported = { after: (CLOCK - from) / H, ...st.pkSlow }; }
   }
   const s1 = snap(), state = await w.api('admin/api/state'), rows1 = w.rows();
   w.f.slow = 0;
-  const used = await w.until(12, 15), G1 = (x) => Math.round(x / G);
-  const out = { src, asked, before: s0.done, inSlow: s1.done - s0.done, waiting: rows1.filter(r => r.stage !== 'done').length, readGB: G1(s1.read - s0.read), jobs: s1.opened - s0.opened,
+  const landed = [...w.dbx.values()].reduce((a, x) => a + x, 0) - (s0.landed || 0), used = await w.until(12, 15), G1 = (x) => Math.round(x / G);
+  const out = { src, limit: acct ? '整个账号' : '每个文件', mode: state.pkSlow && state.pkSlow.mode, total: state.pkSlow && state.pkSlow.total, landedGB: G1(landed), wastedGB: G1(s1.read - s0.read - landed), asked, before: s0.done, inSlow: s1.done - s0.done, waiting: rows1.filter(r => r.stage !== 'done').length, readGB: G1(s1.read - s0.read), jobs: s1.opened - s0.opened,
     slotHours: Math.round(s1.busy - s0.busy), crawlHours: Math.round(s1.crawl - s0.crawl), from: { webdav: (s1.from.webdav || 0) - (s0.from.webdav || 0), pikpak: (s1.from.pikpak || 0) - (s0.from.pikpak || 0) }, probes: s1.probes - s0.probes, reported, drainHours: Math.round(used), pull: maxPull(w), left: w.rows().filter(r => r.stage !== 'done').length };
   if (process.env.LOUD) console.log(JSON.stringify(out));
   return { w, out, state, rows1 };
@@ -373,9 +375,14 @@ async function slows(){
   ok(x.inSlow + x.before >= x.asked - 6 && x.jobs <= x.asked * 1.2 && x.crawlHours <= 6 && x.pull === 1 && !x.left && x.reported && a.state.pkSlow && a.state.pkSlow.src === 'webdav' && a.state.pkSlow.until === Date.UTC(2027, 1, 1),
      '没人看：WebDAV 从 5 日起慢到下月 1 日 → 都改走原生接口，一个月照样传完，不一条一条地试', x);
   ok(a.w.env.DB.db.prepare("SELECT v FROM tj_kv WHERE k = 'pk:slow'").get().v.includes('"webdav":0'), '没人看：到了下月 1 日，变慢的记号自己作废');
-  const b = await slowMonth('all'), y = b.out;
-  ok(y.jobs <= 45 && y.readGB <= 10 && y.crawlHours <= 20 && y.probes <= 32 && y.pull === 1 && b.state.pkSlow && b.state.pkSlow.src === 'all' && b.state.pkSlow.waiting > 60 && b.state.pkSlow.nextAt > 0
-     && b.rows1.filter(r => ['ready', 'copy'].includes(r.stage)).every(r => !r.d.ctries && !r.d.errs), '没人看：两个来源都慢 → 停着等、每天试一次，不占路数、不来回重读、不算出错', { ...y, s: b.state.pkSlow });
+  /* 3.5.4 每个文件限 100 KB/s：几路合起来够快 → 慢慢传 */
+  const f = await slowMonth('all'), z = f.out;
+  ok(z.inSlow >= 90 && z.wastedGB <= 10 && z.jobs <= z.inSlow * 1.3 && z.pull === 1 && !z.left && z.mode === 'trickle' && z.total > 800 * 1024 && f.state.pkSlow.lanes >= 8
+     && f.rows1.every(r => !r.d.ctries && !r.d.errs && !r.d.code), '没人看：两个来源都慢、每个文件限的 → 量出来合起来够快，慢慢传，不停、不重开、不白读', { ...z, s: f.state.pkSlow });
+  /* 整个账号限 100 KB/s：几路合起来还是那么多 → 停着 */
+  const b = await slowMonth('all', 1), y = b.out;
+  ok(y.mode === 'hold' && y.total < 200 * 1024 && y.jobs <= 45 && y.readGB <= 40 && y.crawlHours <= 140 && y.probes <= 32 && y.pull === 1 && b.state.pkSlow && b.state.pkSlow.src === 'all' && b.state.pkSlow.waiting > 60 && b.state.pkSlow.nextAt > 0
+     && b.rows1.filter(r => ['ready', 'copy'].includes(r.stage)).every(r => !r.d.ctries && !r.d.errs), '没人看：两个来源都慢、整个账号限的 → 停着等、每天试一次，不占路数、不来回重读、不算出错', { ...y, s: b.state.pkSlow });
   ok(y.left === 0 && y.drainHours <= 48, '没人看：2 月 1 日恢复 → 分批放行，两天内把积压的传完', y);
   const c = await slowMonth('native');
   ok(c.out.inSlow + c.out.before >= c.out.asked - 6 && c.out.crawlHours <= 2, '没人看：只有原生接口慢 → 照常走 WebDAV', c.out);
@@ -387,7 +394,7 @@ async function slows(){
   w.f.slow = 0; await w.until(4);
   ok(!(s.pkSlow && s.pkSlow.src === 'all') && !stuck && w.rows().every(r => r.stage === 'done'), '没人看：传得慢但原生接口读得快（慢在 Dropbox 那头）→ 不当成来源变慢、不停下来', { p: s.pkSlow, stuck, r: brief(w) });
 }
-if (what === 'slow') process.argv[3] ? await slowMonth(process.argv[3]) : await slows();
+if (what === 'slow') process.argv[3] ? await slowMonth(process.argv[3], process.argv[4]) : await slows();
 if (['all', 'cases'].includes(what)) await cases();
 if (['all', 'soak'].includes(what)) await soak();
 console.log(`没人看的时候（${what}）：${pass} 项通过，${failN} 项失败`);
