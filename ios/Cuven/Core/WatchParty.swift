@@ -298,6 +298,8 @@ final class WatchParty {
     @ObservationIgnored private var aim: Double = 0
     /// 上一次干净的起步差得很多（0.4 秒以上）时量到的差：下一次还差这么多才当成这个输出起步慢（见 learnStartLatency）
     @ObservationIgnored private var oddStart: Double?
+    /// 认出这个输出起步很慢以后「马上照新的再对一次」用过了没有：对上之前只给一次（见 align）
+    @ObservationIgnored private var relearnUsed = false
     /// 上一次开始对齐的时刻（毫秒）
     @ObservationIgnored private var lastResync: Double = 0
     /// 第一次加入：15 秒还没进去就说一声（加入页上可以重试），不让人一直看着转圈
@@ -1194,6 +1196,7 @@ final class WatchParty {
         disturbedAt = nil
         misses = 0
         aim = 0
+        relearnUsed = false
         localSeek = false
         planCut = false
         seen = []
@@ -1318,6 +1321,7 @@ final class WatchParty {
         // 之前那个输出上没对上的不算到这一个头上
         misses = 0
         aim = 0
+        relearnUsed = false
         disturbedAt = Self.nowMS()
         cleanStart = false
         resetDrift()
@@ -1684,6 +1688,7 @@ final class WatchParty {
         // 在缓冲、在跳：等它好了再量
         guard p.timeControlStatus == .playing, seeksInFlight == 0 else { return }
         var started = false
+        var retryNow = false
         if let f = firedAt {
             // 刚到点开播：等它真的走起来（走出 0.2 秒）再量。有的输出起步很慢（蓝牙音箱、隔空播放要一两秒）：最多等 4 秒
             let moved = cur - firedPos >= 0.2
@@ -1697,9 +1702,12 @@ final class WatchParty {
                 misses = 0
                 aim = 0
                 oddStart = nil
-            } else if relearned {
-                // 刚认出这种输出起步很慢、提前量改了一大截：之前没对上的不算了，下面马上照新的再对一次
-                misses = 0
+                relearnUsed = false
+            } else if relearned, !relearnUsed {
+                // 刚认出这种输出起步很慢、提前量改了一大截：这一次不算没对上，下面马上照新的再对一次。
+                // 对上之前只给这一次：起步时快时慢的输出也会碰巧连着两次差不多，回回都马上重对的话声音断个不停
+                relearnUsed = true
+                retryNow = true
             } else {
                 noteMiss(lateBy: !cleanStart && raw < 0 ? -raw : nil)
             }
@@ -1719,7 +1727,7 @@ final class WatchParty {
             overSince = nil
         }
         let since = now - lastResync
-        let cool = resyncCooldown
+        let cool = retryNow ? 0 : resyncCooldown
         if off > 4 {
             // 差得很远（卡了很久、大家先放了）：跳过去要等数据也跟
             if since >= cool { startOnTime(p) }
@@ -1727,7 +1735,7 @@ final class WatchParty {
         }
         // 试了好几次都没对上（这种输出起步时快时慢，本来就对不准）：不再为 1 秒以内的差停下重对——每对一次声音都要断一下，
         // 对不上还白断。房间有新的动作（有人按了播放 / 拖了进度条）、换了输出时再对；差得更多（卡过）的照下面的来，一分钟最多一次
-        if misses >= Self.giveUpAfter, off < 1 { return }
+        if misses >= Self.giveUpAfter, off < 1, !retryNow { return }
         // 声音刚断过（刚起步、刚卡完、刚换了耳机）：这时候再对一次最不显眼，差 0.12 秒以上就对。
         // 平时差到 0.25 秒以上、连着 1.5 秒都这样才对，8 秒内最多一次
         let justBroke = started || (disturbedAt.map { now - $0 < 600 } ?? false)
