@@ -308,11 +308,13 @@ struct Series: Codable, Hashable, Identifiable, Sendable {
     var tmdbMiss: Bool?
     var episodes: Int?
     var total: Int?
+    /// 目录名里写的集数（「[Full-8]」的 8）：片库上报拿它看这一季缺没缺集（LibraryReport）
+    var declared: Int?
     var size: Int64?
     var added: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, path, folder, title, zh, en, season, seasonLabel, year, res, hdr, tags, langs, audio, full, complete, tmdbId, tmdbMiss, episodes, total, size, added
+        case id, path, folder, title, zh, en, season, seasonLabel, year, res, hdr, tags, langs, audio, full, complete, tmdbId, tmdbMiss, episodes, total, declared, size, added
     }
 
     init(id: String, path: String, title: String, en: String?, season: Int, year: String, episodes: Int, full: Bool, tags: [String] = [], added: String) {
@@ -343,6 +345,7 @@ struct Series: Codable, Hashable, Identifiable, Sendable {
         tmdbMiss = c.bool(.tmdbMiss)
         episodes = c.int(.episodes)
         total = c.int(.total)
+        declared = c.int(.declared)
         size = c.int64(.size)
         added = c.str(.added)
     }
