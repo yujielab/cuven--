@@ -214,7 +214,7 @@ await T('一批', async t => {
   const w = await world(); for (let i = 1; i <= 6; i++) await w.add(i, 10); const min = await w.run(8 * H, w.all('done')); const bc = w.tfLog.filter(x => x.op === 'batch-copy');
   ok(w.all('done')(w) && landed(w, 6) && bc.some(x => x.body.items.length >= 5), t('一起传完'), { min, bc: bc.map(x => [x.status, x.body.items.length]), ...tell(w) });
   ok(w.bad().length === 0 && Math.abs(w.read / G - 60) < 0.1, t('没有出错、没有重读'), { bad: w.bad(), read: w.read / G });
-  ok(bc[0].j.total === 60 * G && bc[0].j.transfers === 5, t('总字节对得上；1 GB 机器实际只开 5 路'), bc[0].j);
+  ok(bc[0].j.total === 60 * G && bc[0].j.transfers === 10, t('总字节对得上；1 GB 机器实际只开 10 路'), bc[0].j);
 });
 
 /* ══ 传到一半换 PikPak 账号 ══ */
