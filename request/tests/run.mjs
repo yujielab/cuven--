@@ -14,7 +14,7 @@ const SMART = process.env.TJ_SMART !== '0';
 let pass = 0, failN = 0;
 /* 3.5：子进程一开头就开，和这一遍同时跑（关了智能凑批的一遍、没人看的时候的两样），最后一起收 */
 const child = (args, env) => new Promise(res => { const p = spawn(process.execPath, args, { env: { ...process.env, ...env } }); let o = '', e = ''; p.stdout.on('data', x => { o += x; }); p.stderr.on('data', x => { e += x; }); p.on('close', () => res({ stdout: o, stderr: e })); });
-const KIDS = process.env.TJ_SMART ? null : [child([fileURLToPath(import.meta.url)], { TJ_SMART: '0' }), ...['cases', 'soak'].map(x => child([path.join(HERE, 'unattended.mjs'), x], {}))];
+const KIDS = process.env.TJ_SMART ? null : [child([fileURLToPath(import.meta.url)], { TJ_SMART: '0' }), ...['cases', 'soak', 'slow'].map(x => child([path.join(HERE, 'unattended.mjs'), x], {}))];
 const ok = (cond, name, extra) => { if (cond) pass++; else { failN++; console.log('✗', name, extra !== undefined ? JSON.stringify(extra) : ''); } };
 
 /* ── 假时钟 ── */
@@ -971,7 +971,7 @@ W.catalog.tv = [{ id: 1399, title: '权力的游戏', year: '2011', poster: '/g.
 const lastTick = () => JSON.parse(env.DB.db.prepare("SELECT v FROM tj_kv WHERE k = 'tick:last'").get().v);
 const reset26 = () => {
   env.DB.db.exec('DELETE FROM tj_req'); env.DB.db.exec('DELETE FROM tj_batch');
-  env.DB.db.exec("DELETE FROM tj_kv WHERE k IN ('health', 'tick:last', 'track', 'track:cur', 'tf:caps', 'tv:id', 'flow:live', 'st:sub', 'st:try', 'pk:traffic', 'pk:rel', 'pk:quota', 'pk:space', 'sp:full', 'tf:space', 'revive')");
+  env.DB.db.exec("DELETE FROM tj_kv WHERE k IN ('health', 'tick:last', 'track', 'track:cur', 'tf:caps', 'tv:id', 'flow:live', 'st:sub', 'st:try', 'pk:traffic', 'pk:slow', 'pk:rel', 'pk:quota', 'pk:space', 'sp:full', 'tf:space', 'revive')");
   W.batchCalls = []; W.batchRun = {}; W.batchJobs = []; W.bverify = []; W.bpurge = []; W.vbad = new Map(); W.copyWhileBatch = 0; W.nofilter = false;
 };
 const batchPost = (user, items) => call('POST', '/app/requests/batch', { user, body: { items } });
@@ -3242,7 +3242,7 @@ env.DB.prepare = prepSt;
   };
   const [, vj] = await call('GET', '/version');
   /* 2.9 改了：VER 是 tj 2.9；3.0 又改成 tj 3.0（下面几条都按 vj.ver 比，部署前的 tj 2.8 缓存照旧不用） */
-  ok(vj && vj.ver === 'tj 3.5.1', 'VER 是 tj 3.5.1', vj);
+  ok(vj && vj.ver === 'tj 3.5.2', 'VER 是 tj 3.5.2', vj);
 
   /* 部署之前（tj 2.8）这一个小时里缓存下的：目录页一格一份（宽的、还新鲜）、默认参数拼好的回包。key 和 2.8 算出来的一模一样。
      影片库已经是认 ystrict 的（strict = true）= README 写的顺序：先影片库 v7.3、再 tj 2.8.1 */
@@ -4480,6 +4480,7 @@ env.DB.prepare = prepSt;
   const N1 = runBatch(9441, { jobAt: Date.now() - 10 * 60000 }, { speed: 50e6 });
   const N2 = runBatch(9442, { jobAt: Date.now() - 10 * 60000 }, { speed: 1e5 }, 1);
   W.batchJobs = [];
+  env.DB.db.prepare("INSERT OR REPLACE INTO tj_kv (k, v, exp) VALUES ('pk:slow', ?, 0)").run(JSON.stringify({ other: Date.now() }));      // 只看这两条：3.5.2 的先不判
   await tick(); advance(31 * 60000); W.job[9441].bytes = 2e9; W.job[9442].bytes = 2e8; await tick();
   ok(brow(N1.id).stage === 'copy' && brow(N2.id).stage === 'copy' && !brow(N1.id).d.slowAt && brow(N1.id).d.job === 9441 && brow(N2.id).d.flip > 0,      // 3.4.1：就这一部的不拆，但太慢会换一次来源
      '3.3.3 拖尾：速度正常的、这一批就这一部的 → 不拆', { n1: brow(N1.id).d, n2: brow(N2.id).d });
@@ -5170,6 +5171,7 @@ env.DB.prepare = prepSt;
     const ids = [0, 1, 2, 3].map(i => ins('ready', { item: 'SL' + i + '.mkv', kind: 'file', tag: '', bytes: 20 * G }));
     if (over) setKv('pk:traffic', { at: Date.now(), since: Date.now(), used: 8 * T, limit: 4 * T, n: 0, nextAt: Date.now() + 99 * H, probeAt: Date.now(), src: 'rclone' });
     W.batchJobs = [9990, 9991]; for (const j of [9990, 9991]) W.job[j] = { finished: false, success: false, bytes: 1e9, total: 80 * G, speed: 3e5, transfers: 0, totalTransfers: 4 };
+    setKv('pk:slow', { other: Date.now() });            // 只看 3.4.1 这一条：3.5.2 的「整个来源变慢」先不判
     for (let i = 0; i < 12; i++){ for (const j of [9990, 9991]) W.job[j].bytes += 6e7; await tick(); }
     return ids;
   };
