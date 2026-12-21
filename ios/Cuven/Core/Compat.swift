@@ -48,9 +48,12 @@ enum Compat {
         static func < (a: Level, b: Level) -> Bool { a.order < b.order }
     }
 
-    /// 现在的档位（没选过 = 按机型：旧机型标准，别的关闭；以前只开关过的：开 = 标准）
+    /// 现在的档位（没选过 = 按机型：旧机型标准；以前只开关过的：开 = 标准）。
+    /// 只有旧机型能选（「我的」里「兼容性」这一组只在旧机型上出现，用户要求 2026-12-21「自动识别机型 仅旧机型显示」）：
+    /// 别的机型一律从关闭开始，以前选过的不再认（选不了、看不到的设置不该一直压着画质）；放不了时播放器自己一档一档往上试（Player.swift）
     static var level: Level {
         get {
+            guard legacyDevice else { return .off }
             let d = UserDefaults.standard
             if let s = d.string(forKey: levelKey), let l = Level(rawValue: s) { return l }
             if d.object(forKey: key) != nil { return d.bool(forKey: key) ? .standard : .off }

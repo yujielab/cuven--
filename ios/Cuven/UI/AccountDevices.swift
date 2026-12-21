@@ -5,6 +5,10 @@ import SwiftUI
 // 新后端（security.cuven.us）一台设备登录一次就是一条：这里列出来（哪台、怎么登录的、在哪儿、最近什么时候用过），
 // 不认识的可以登出（那台设备下次联网就回到登录页）。新设备登录的提醒邮件里让用户来这里登出。
 // 这台自己不能在这里登出（用页面底下的「退出登录」）。
+// 修（用户截图 2026-12-21「登录的设备列表和处理管线有问题」）：点「退出登录」回「没有这台设备」——路径里的 id 转义错了
+// （SecurityAPI.removeDevice）；名字一律「iPhone · Cuven」认不出来——登录时改报机型（DeviceModel），这台用本机认出来的机型，
+// 以前登录的那几条去掉「 · Cuven」尾巴；退出成功（或者后端说早就没有这一条）以后重新拉一次清单，和后端对齐。
+// 确认框挂在每一行的「退出登录」上：iOS 26 起它是从按钮里弹出来的气泡，挂在整页上会指到别处
 
 struct DevicesSheet: View {
     @Environment(AccountStore.self) private var account
@@ -51,13 +55,6 @@ struct DevicesSheet: View {
             }
         }
         .task { await load() }
-        .confirmationDialog(L("要让「\(confirmName)」退出登录吗？"), isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }),
-                            titleVisibility: .visible, presenting: confirm) { d in
-            Button(L("退出登录"), role: .destructive) { Task { await remove(d) } }
-            Button(L("取消"), role: .cancel) {}
-        } message: { d in
-            Text(L("它下次联网时会退出登录，回到登录页。"))
-        }
     }
 
     private var placeholder: some View {
@@ -96,7 +93,7 @@ struct DevicesSheet: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
-                    Text(d.name ?? L("未知设备"))
+                    Text(name(d))
                         .font(.body.weight(.semibold))
                         .foregroundStyle(.white)
                         .lineLimit(1)
@@ -114,7 +111,7 @@ struct DevicesSheet: View {
             Spacer(minLength: 8)
             if !d.current {
                 Button {
-                    confirmName = d.name ?? L("未知设备")
+                    confirmName = name(d)
                     confirm = d
                 } label: {
                     if removing == d.id {
@@ -130,7 +127,16 @@ struct DevicesSheet: View {
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
                 .disabled(removing != nil)
-                .accessibilityLabel(L("让 \(d.name ?? L("未知设备")) 退出登录"))
+                .accessibilityLabel(L("让 \(name(d)) 退出登录"))
+                // 从这一颗弹出来（iOS 26 的确认框是指着来源的气泡）；长按菜单里选的也从这里出来
+                .confirmationDialog(L("要让「\(confirmName)」退出登录吗？"),
+                                    isPresented: Binding(get: { confirm?.id == d.id }, set: { if !$0 { confirm = nil } }),
+                                    titleVisibility: .visible) {
+                    Button(L("退出登录"), role: .destructive) { Task { await remove(d) } }
+                    Button(L("取消"), role: .cancel) {}
+                } message: {
+                    Text(L("它下次联网时会退出登录，回到登录页。"))
+                }
             }
         }
         .padding(.vertical, 12)
@@ -139,7 +145,7 @@ struct DevicesSheet: View {
         .contextMenu {
             if !d.current {
                 Button(role: .destructive) {
-                    confirmName = d.name ?? L("未知设备")
+                    confirmName = name(d)
                     confirm = d
                 } label: {
                     Label(L("退出登录"), systemImage: "rectangle.portrait.and.arrow.right")
@@ -147,6 +153,15 @@ struct DevicesSheet: View {
                 .disabled(removing != nil)
             }
         }
+    }
+
+    /// 这一条叫什么：这台用本机认出来的机型（它登录时可能还是旧版，报的是「iPhone · Cuven」）；
+    /// 别的照后端存的，以前那个「 · Cuven」尾巴去掉（每一条都有，读着像机型的一部分）
+    private func name(_ d: SecurityAPI.Device) -> String {
+        if d.current { return DeviceModel.name }
+        guard var n = d.name?.trimmingCharacters(in: .whitespaces), !n.isEmpty else { return L("未知设备") }
+        if n.hasSuffix(" · Cuven") { n.removeLast(" · Cuven".count) }
+        return L10n.t(n)
     }
 
     private func icon(_ d: SecurityAPI.Device) -> String {
@@ -175,29 +190,43 @@ struct DevicesSheet: View {
         L10n.locale.localizedString(forRegionCode: cc.uppercased()) ?? cc
     }
 
-    private func load() async {
+    /// 拉清单。keepStatus：刚退出了一台，「已退出登录」那一行留着（只有拉失败才换成出错）
+    private func load(keepStatus: Bool = false) async {
         switch await SecurityAPI.devices() {
         case .success(let list):
-            devices = list.sorted { a, b in a.current != b.current ? a.current : (a.lastSeenAt ?? 0) > (b.lastSeenAt ?? 0) }
-            status = .empty
+            let sorted = list.sorted { a, b in a.current != b.current ? a.current : (a.lastSeenAt ?? 0) > (b.lastSeenAt ?? 0) }
+            withAnimation(.easeInOut(duration: 0.25)) { devices = sorted }
+            if !keepStatus { status = .empty }
         case .failure(let f):
-            status = .error(f.isNetwork ? L("未接入互联网。请检查网络连接后重试。") : L10n.t(f.message))
+            if !keepStatus {
+                status = .error(f.isNetwork ? L("未接入互联网。请检查网络连接后重试。") : L10n.t(f.message))
+            }
         }
         withAnimation(.easeInOut(duration: 0.25)) { loaded = true }
     }
 
     private func remove(_ d: SecurityAPI.Device) async {
+        let label = name(d)
         removing = d.id
         let r = await SecurityAPI.removeDevice(d.id)
         removing = nil
         switch r {
         case .success:
-            withAnimation(.easeOut(duration: 0.25)) { devices.removeAll { $0.id == d.id } }
-            status = .success(L("「\(d.name ?? L("未知设备"))」已退出登录"))
-            Haptics.success()
+            gone(d, label: label)
+        case .failure(let f) where f.status == 404:
+            // 后端说没有这一条：早就退出了（过期、在别处登出过）。对用户来说一样是「已经退出」，清单里拿掉
+            gone(d, label: label)
         case .failure(let f):
             status = .error(f.isNetwork ? L("未接入互联网。请检查网络连接后重试。") : L10n.t(f.message))
             Haptics.error()
         }
+    }
+
+    /// 这一条没了：先从清单里拿掉，再拉一次和后端对齐
+    private func gone(_ d: SecurityAPI.Device, label: String) {
+        withAnimation(.easeOut(duration: 0.25)) { devices.removeAll { $0.id == d.id } }
+        status = .success(L("「\(label)」已退出登录"))
+        Haptics.success()
+        Task { await load(keepStatus: true) }
     }
 }

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // MARK: - 整页清单（主页分区标题「›」进来的，账户里的「继续观看」「想看」，搜索里的某一类）
 //
@@ -58,6 +59,17 @@ struct ShelfView: View {
         .background(Theme.bg)
         .navigationTitle(shelf.title)
         .navigationBarTitleDisplayMode(.large)
+        .toolbar {
+            // 清除继续观看：以前是「我的 › 观看」的最后一行，用户要求放到「继续观看」这一项下（2026-12-21）
+            if isContinueWatching {
+                ToolbarItem(placement: .topBarTrailing) { ClearContinueButton() }
+            }
+        }
+    }
+
+    private var isContinueWatching: Bool {
+        if case .continueWatching = shelf { return true }
+        return false
     }
 
     /// 片库还没到（载入中，或还没开始）：没问成的照常出空状态
@@ -164,5 +176,30 @@ private struct ShelfSkeletonGrid: View {
         .padding(.horizontal, metrics.margin)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(L("正在载入"))
+    }
+}
+
+/// 「继续观看」那一页右上角的「清除」：先确认（清掉的进度找不回来：HIG），清完给一下成功触感；没有观看记录时是灰的、点不了。
+/// 单独一个小视图：只有它读 model.playback.entries（放片时进度每 5 秒写一次，重算的只是这一颗钮）
+private struct ClearContinueButton: View {
+    @Environment(AppModel.self) private var model
+    @State private var confirm = false
+
+    var body: some View {
+        Button(L("清除")) { confirm = true }
+            .disabled(model.playback.entries.isEmpty)
+            .accessibilityLabel(L("清除继续观看"))
+            .accessibilityIdentifier("shelf-clear-continue")
+            .confirmationDialog(L("要清除继续观看吗？"), isPresented: $confirm, titleVisibility: .visible) {
+                Button(L("清除"), role: .destructive) {
+                    model.playback.clearAll()
+                    Haptics.success()
+                    // 旁白用户看不到网格清空：念一句结果
+                    UIAccessibility.post(notification: .announcement, argument: L("已清除继续观看"))
+                }
+                Button(L("取消"), role: .cancel) {}
+            } message: {
+                Text(L("所有影片的观看进度都会被清除，此操作无法撤销。"))
+            }
     }
 }

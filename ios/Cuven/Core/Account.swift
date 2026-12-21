@@ -178,6 +178,7 @@ final class AccountStore {
         let s = AccountSession(username: t.user.name, email: t.user.email.lowercased(), method: method, at: Date(),
                                userId: t.user.id, avatar: t.user.avatar)
         TokenBroker.install(t)
+        Self.dropPreviousSession(t)
         // 停着的那一项：就是这一条（面容 ID 登录）→ 已经挪回来了；是这个账户以前停着的另一条 → 后端登出它，不留一条没人用的
         if let parked = Self.parked, parked.userId == s.userId {
             Keychain.delete(account: TokenBroker.parkedItem)
@@ -192,6 +193,23 @@ final class AccountStore {
         signOutNotice = nil
         CloudSync.shared.signedIn(s.userId)
         Task { await refreshAvatar() }
+    }
+
+    /// 这台设备上一次登录的那一条（钥匙串，只留在这台设备上、不同步）
+    private static let lastSessionItem = "last-session"
+
+    /// 换了一条登录：这台设备上一次登录留下的那一条（同一个账户）后端登出它——重装、令牌丢了、退出时没连上，
+    /// 那一条都没人用了，留着「登录的设备」里同一台就列好几条（用户截图）。面容 ID 停着的那一条下面单独处理（同一条就不动）
+    private static func dropPreviousSession(_ t: SecurityAPI.Tokens) {
+        struct Last: Codable { var userId: String; var sessionId: String }
+        if let d = Keychain.get(account: lastSessionItem), let last = try? JSONDecoder().decode(Last.self, from: d),
+           last.userId == t.user.id, last.sessionId != t.sessionId, last.sessionId != parked?.sessionId {
+            let old = last.sessionId
+            Task { _ = await SecurityAPI.removeDevice(old) }
+        }
+        if let d = try? JSONEncoder().encode(Last(userId: t.user.id, sessionId: t.sessionId)) {
+            _ = Keychain.set(d, account: lastSessionItem)
+        }
     }
 
     func signOut() {

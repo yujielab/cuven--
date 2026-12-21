@@ -259,8 +259,9 @@ final class CloudSync {
         case watchlist, progress, playback, preferences
     }
 
-    /// 播放设置：音轨字幕偏好、自动播放下一集、兼容性、插帧、网络速度自动调整（网络速度本身在 profile 里）
-    static let playbackKeys = ["cuven_pref_audio", "cuven_pref_subtitle", "autoplay_next", "cuven_compat_level",
+    /// 播放设置：音轨字幕偏好、自动播放下一集、插帧、网络速度自动调整（网络速度本身在 profile 里）。
+    /// 「改进兼容性」的档位不同步（2026-12-21）：它跟着这台机器走（只有旧机型能选），iPad（第 9 代）选的「标准」不该跟到新手机上
+    static let playbackKeys = ["cuven_pref_audio", "cuven_pref_subtitle", "autoplay_next",
                                "frame_interpolation_v2", "frame_interpolation_hdr_v2", "frame_interpolation_neural_v2",
                                "cuven_network_speed_auto"]
     /// 其余偏好：晃动报告问题
