@@ -13,12 +13,12 @@ const tok = u => JSON.stringify({ access_token: jwt('ID-' + u), refresh_token: '
 const PW = { 'old@example.com': 'oldpw', 'new@example.com': 'S3cret!pw', 'other@example.com': 'p3' };
 const userOf = c => { try { return JSON.parse(Buffer.from(JSON.parse(c.token).access_token.split('.')[1], 'base64url')).sub.slice(3); } catch { return ''; } };
 
-let CONF, JOBS, calls, FILES, ERR, LOGIN, PROBE, IDS, STUCK, WEBDAV, BREAK, ELAPSED, DISK, LOG, MEMS, SLOW, loginAt, nextId;
+let WD, CONF, JOBS, calls, FILES, ERR, LOGIN, PROBE, IDS, STUCK, BREAK, ELAPSED, DISK, LOG, MEMS, SLOW, loginAt, nextId;
 const reset = () => {
-  CONF = { pikpak: { type: 'pikpak', user: 'old@example.com', pass: 'OBS(oldpw)', token: tok('old@example.com'), root_folder_id: 'OLDROOT', device_id: 'DEVOLD', use_trash: 'false' }, webdav: { type: 'webdav' }, dropbox: { type: 'dropbox' } };
+  CONF = { pikpak: { type: 'pikpak', user: 'old@example.com', pass: 'OBS(oldpw)', token: tok('old@example.com'), root_folder_id: 'OLDROOT', device_id: 'DEVOLD', use_trash: 'false' }, webdav: { type: 'webdav', url: 'https://dav.example.com', user: 'wd-old', pass: 'OBS(wo)' }, dropbox: { type: 'dropbox' } };
   JOBS = {}; calls = []; ERR = {}; LOGIN = ''; PROBE = { bytes: 5000 }; IDS = true; STUCK = new Set(); BREAK = ''; ELAPSED = 3000; SLOW = 0; loginAt = 0; nextId = 100;
   FILES = { 'old@example.com': ['Old.Show'], 'new@example.com': ['New.Show', 'b.srt'], 'other@example.com': null };
-  WEBDAV = null; DISK = { total: 25e9, used: 5e9, free: 20e9 }; LOG = 1e6; MEMS = { Sys: 2e8, HeapReleased: 5e7 };
+  WD = { 'wd-old': ['Old.Show'], 'wd-new': ['New.Show', 'b.srt'] }; DISK = { total: 25e9, used: 5e9, free: 20e9 }; LOG = 1e6; MEMS = { Sys: 2e8, HeapReleased: 5e7 };
 };
 const okj = (o, h) => new Response(JSON.stringify(o), { status: 200, headers: h });
 const rcErr = (m, st = 500) => new Response(JSON.stringify({ error: m }), { status: st });
@@ -27,7 +27,7 @@ globalThis.fetch = async (url, init) => {
   const p = new URL(url).pathname.slice(1), b = JSON.parse(init.body || '{}'); calls.push([p, b]);
   if (ERR[p]) return ERR[p] === 'down' ? new Response('<html>524</html>', { status: 524 }) : rcErr(ERR[p]);
   const fs = String(b.fs || ''), name = fs.split(':')[0], c = CONF[name], id = nextId++, H = { 'x-rclone-jobid': String(id) };
-  const list = () => name === 'webdav' ? WEBDAV || FILES[CONF.pikpak.user] || [] : FILES[userOf(c || {})];
+  const list = () => /webdav/.test(name) ? WD[(c || {}).user] : FILES[userOf(c || {})];
   switch (p) {
     case 'core/version': return okj({ version: 'v1.72.0' });
     case 'config/listremotes': return okj({ remotes: Object.keys(CONF) });
@@ -37,6 +37,7 @@ globalThis.fetch = async (url, init) => {
       const o = CONF[b.name] = { type: b.type };
       for (const [k, v] of Object.entries(b.parameters)) o[k] = k === 'pass' && !b.opt.noObscure ? 'OBS(' + v + ')' : v;
       if (b.name === 'pikpak' && BREAK === 'write') { BREAK = ''; delete o.token; return rcErr('disk full'); }
+      if (b.type !== 'pikpak') return okj({});
       if (o.token) return okj({ State: 'authorize_ok' });
       if (!b._async) { const e = login(b.name); return e ? rcErr(e) : okj({}); }
       JOBS[id] = { group: 'job/' + id, login: b.name, at: Date.now() }; return okj({ jobid: id });
@@ -176,9 +177,51 @@ next(); [s, j] = await call('pikpak-auth', { user: 'other@example.com', pass: 'p
 ok(s === 200 && j.ok === 0 && j.state === 'done' && /auto 文件夹不在/.test(j.error) && j.probe.ok === null, '换好了但没有 auto：ok 0、说原因（和以前一样）', [s, j]);
 next(); [s, j] = await call('pikpak-auth', { user: 'other@example.com', pass: 'p3', mkauto: 1 });
 ok(s === 200 && j.ok === 1 && j.autoId, 'mkauto：替它建好', [s, j]);
-next(); [s, j] = await call('pikpak-auth', NEW); ok(j.webdav.same === 1, 'WebDAV 看到的是同一批', j.webdav);
-next(); WEBDAV = ['Old.Show']; [s, j] = await call('pikpak-auth', NEW);
-ok(j.ok === 1 && j.webdav.ok === 1 && j.webdav.same === 0, 'WebDAV 还连着旧账号：说得出来', j.webdav);
+
+/* ── [926] webdav: 还连着旧账号 ── */
+const last = p => calls.filter(x => x[0] === p).pop()[1];
+next(); [s, j] = await call('copy', { item: 'X', kind: 'dir' });
+ok(j.from === 'webdav' && last('sync/copy').srcFs === 'webdav:auto/X', '没换过：照旧走 WebDAV', j);
+[s, j] = await call('pikpak-auth', NEW);
+ok(j.ok === 1 && j.webdav.same === 0 && j.webdav.user === '***' && j.webdav.uid && j.source === 'pikpak' && j.sourceWhy, '换完：说清楚 WebDAV 还连着谁、默认来源改成原生', j);
+[s, j] = await call('copy', { item: 'X', kind: 'dir' });
+ok(j.from === 'pikpak' && last('sync/copy').srcFs === 'pikpak:auto/X' && last('sync/copy')._config.SizeOnly === true, '单项：自己改走原生，按大小认', [j, last('sync/copy')]);
+[s, j] = await call('batch-copy', { key: '9', items: [{ item: 'New.Show', kind: 'file' }, { item: 'b.srt', kind: 'file' }] });
+ok(s === 200 && j.from === 'pikpak' && last('sync/copy').srcFs === 'pikpak:auto' && last('sync/copy')._config.SizeOnly === true, '批量一样', [s, j]);
+[s, j] = await call('verify', { item: 'X', kind: 'dir', src: 'webdav' }); ok(j.via === 'pikpak:', '核对也不看旧账号的 WebDAV', j);
+[s, j] = await call('ping'); ok(j.source === 'pikpak', 'ping 说得出现在的来源', j.source);
+[s, j] = await call('copy', { item: 'X', kind: 'dir' }, worker2); ok(j.from === 'pikpak', '别的 isolate 也知道', j);
+CONF.webdav.user = 'wd-new'; skew += 11 * 60000;
+[s, j] = await call('copy', { item: 'X', kind: 'dir' });
+ok(j.from === 'webdav', '后来 WebDAV 也换对了：自己切回去', j);
+next(); await call('pikpak-auth', NEW); skew += 1000; [s, j] = await call('pikpak-auth', { user: 'old@example.com', pass: 'oldpw' });
+ok(j.ok === 1 && j.webdav.same === 1 && j.source === 'webdav', '换回原来的账号：当场切回 WebDAV', j);
+next(); [s, j] = await call('pikpak-auth', { ...NEW, webdavUser: 'wd-new', webdavPass: 'wp' });
+ok(j.ok === 1 && j.webdav.rebuilt === 1 && j.webdav.same === 1 && j.source === 'webdav' && CONF.webdav.user === 'wd-new' && CONF.webdav.pass === 'OBS(wp)' && CONF.webdav.url === 'https://dav.example.com', '给了 WebDAV 的账号密码：一起换，网址留着', [j, CONF.webdav]);
+ok(!CONF['cuven-webdav-next'] && !JSON.stringify(j).includes('wd-new'), '临时远端删了，回包里没有完整用户名', Object.keys(CONF));
+for (const [u, why] of [['wd-bad', /连不上|不是同一批/], ['wd-old', /不是同一批/]]) {
+  next(); [s, j] = await call('pikpak-auth', { ...NEW, webdavUser: u, webdavPass: 'x' });
+  ok(j.ok === 1 && why.test(j.webdav.error) && CONF.webdav.pass === 'OBS(wo)' && j.source === 'pikpak' && !CONF['cuven-webdav-next'], 'WebDAV 给错了（' + u + '）：不换，走原生', j);
+}
+next(); LOGIN = 'captcha_invalid'; await call('pikpak-auth', { ...NEW, webdavUser: 'wd-new', webdavPass: 'x' });
+ok(CONF.webdav.user === 'wd-old' && !CONF['cuven-webdav-next'], '登不上：WebDAV 也没动');
+next({ RC_WEBDAV: 'pikpak:' }); [s, j] = await call('pikpak-auth', NEW);
+ok(j.source === 'pikpak' && j.webdav.same === 1, '来源本来就设成 pikpak:：照常', j);
+
+/* ── [926] 人机验证：停下来等 ── */
+next(); ERR['operations/list'] = 'captcha_invalid: Verification code is invalid';
+[s, j] = await call('batch-copy', { key: '1', from: 'pikpak', items: [{ item: 'a', kind: 'file' }] });
+ok(s === 502 && j.code === 'pk_verify', '列来源时要验证：带 code', [s, j]);
+delete ERR['operations/list']; calls = [];
+[s, j] = await call('batch-copy', { key: '1', from: 'pikpak', items: [{ item: 'a', kind: 'file' }] });
+ok(s === 422 && j.code === 'pk_verify' && j.retryAt && !did('operations/list') && !did('sync/copy'), '半小时内不再去撞（连目录都不列）', [s, j]);
+[s, j] = await call('copy', { item: 'X', kind: 'dir' }); ok(s === 200, 'WebDAV 没被拦：照样开', [s, j]);
+[s, j] = await call('pikpak-probe', { item: 'x', kind: 'file' });
+ok(j.ok === 1, '探通了', j); [s, j] = await call('copy', { item: 'X', kind: 'dir', from: 'pikpak' }); ok(s === 200, '当场放开', [s, j]);
+const f0 = globalThis.fetch; JOBS[8] = { group: 'tjb/3' };
+globalThis.fetch = async (u, i) => /core\/stats$/.test(String(u)) ? okj({ lastError: 'can\'t download: Error "captcha_invalid" (9)', transferring: [] }) : f0(u, i);
+[s, j] = await call('job', { jobid: 8 }); globalThis.fetch = f0;
+ok(j.finished && j.stopped === 1 && j.code === 'pk_verify' && /captcha_invalid/.test(j.error), '传到一半要验证：停作业，原话还在', j);
 
 /* ── 自查、重启 ── */
 next(); [s, j] = await call('health');

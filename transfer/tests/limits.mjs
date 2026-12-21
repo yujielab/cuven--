@@ -119,6 +119,8 @@ next();
 ERR['sync/copy'] = TRAFFIC; LIST['webdav:auto/show'] = [['e1.mkv', 5]];
 [s, j] = await call('copy', { item: 'show', kind: 'dir' });
 ok(s === 422 && j.code === 'pk_traffic' && j.used > 8 * T, '开的时候当场报：422（带「try again」也不算 VPS 抖了）', [s, j]);
+ok(!!JSON.parse(await env.CFG.get('tf:wait')).webdav, '926：开的时候报的也记下');
+next(); LIST['webdav:auto/show'] = [['e1.mkv', 5]];
 ERR['sync/copy'] = 'too many requests, try again';
 [s, j] = await call('copy', { item: 'show', kind: 'dir' });
 ok(s === 502 && !j.code, '真的限流：照旧 502', [s, j]);

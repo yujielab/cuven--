@@ -110,7 +110,7 @@ const t = head + '.' + b64u(new Uint8Array(await crypto.subtle.sign('HMAC', key,
 
 ## 换 PikPak 账号（925）
 
-控制台要能自己换备用账号，所以随时可能换、没人看着。`POST /api/link/pikpak-auth { user, pass, force?, mkauto? }`：
+控制台要能自己换备用账号，所以随时可能换、没人看着。`POST /api/link/pikpak-auth { user, pass, force?, mkauto?, webdavUser?, webdavPass? }`：
 
 1. **登录**：新账号先登在临时远端 `cuven-pikpak-next` 上。登不上：旧账号、正在传的作业都没动过（`kept: 1`）。
 2. **试**：登上的是不是这个账号；从 `auto` 里挑最小的文件读最多 2 MB。流量也用完了、要人机验证的不换（`force: 1` 照换）。`mkauto: 1`：没有 `auto` 就建一个。
@@ -127,7 +127,16 @@ const t = head + '.' + b64u(new Uint8Array(await crypto.subtle.sign('HMAC', key,
 | `failed` | 422 / 502 | `code`：`auth`（账号密码不对）、`pk_verify`（要人机验证）、`pk_busy`（登录太频繁）、`pk_traffic`（新账号流量也用完了，带 `used` / `limit`）、`busy`（停不下来）、`other`；只有 `other` 是 502 |
 
 都带：`id`、`step`、`ms`、`remote`、`account: { user（打码）, uid（账号编号的散列，同一个账号每次一样）, match（换完再核对一次对不对得上）, same（和原来是同一个） }`、`probe: { ok, bytes, code? }`（`ok: null` = 没有文件可试）。
-`done` 另有 `autoId`、`clean`（旧的 `root_folder_id` 清掉了）、`webdav: { ok, same }`（`same: 0` = WebDAV 那条路看到的还是别的账号，要一起换）。正在换别的账号时回 409 `code: 'switching'`。密码、令牌、完整账号不进回包、不进 KV、不进错误记录。
+`done` 另有 `autoId`、`clean`（旧的 `root_folder_id` 清掉了）、`webdav`、`source`，见下面。正在换别的账号时回 409 `code: 'switching'`。密码、令牌、完整账号不进回包、不进 KV、不进错误记录。
+
+**`webdav:` 是另一个远端（926）**：它有自己的用户名和密码，`pikpak-auth` 换的是原生的 `pikpak:`，传输默认却从 `webdav:` 拿。所以换完比一次两边 `auto` 第一层的名字：
+
+- 不是同一批（或者换了账号、又看不出来）：默认来源自己切到 `pikpak:`。`copy` / `batch-copy` 不带 `from` 也走原生、按大小认，回包 `from: 'pikpak'`；`verify` 带 `src: 'webdav'` 也改看原生。**调用方不用改 `config`。**
+- 又对上了（换回原来的账号、WebDAV 也改对了）：自己切回去。换号时当场看，平时开作业时 10 分钟看一次。
+- 给了 `webdavUser` / `webdavPass`（PikPak 给 WebDAV 单独生成的一对）：先放在临时远端上试，看得到同一批才换进 `webdav:`（网址这些照旧）；试不通就不动，原因在 `webdav.error`。
+- 回包 `webdav: { ok, same: 1 / 0 / null, user（打码）, uid, rebuilt?, error? }`，`source: 'webdav' / 'pikpak'` 是现在默认从哪边拿，`sourceWhy` 说为什么；`ping`、`pikpak-check` 也带 `source`。
+
+**人机验证（926）**：原生接口回 `captcha_invalid` 这类，`code: 'pk_verify'`，和流量用完一样：在跑的作业收尾后停掉，半小时内不再用原生接口开作业（连目录都不列），`pikpak-probe` 探通了当场放开；`ping` 的 `waits.pikpak.code` 是 `pk_verify`。
 
 ## 没人盯着的时候（925）
 
@@ -473,7 +482,7 @@ Worker 每次调用最多同时开 6 个连接，多出来的要排队。`vpsFet
 
 ## 部署现状 / 运维要点
 
-**现状**：仓库里是 925，线上是不是这一版用 `/version` 核对。[请求添加](../request/README.md) 2.9 用到的都在这一版里：批量传输和剧集区（910），整理的 `left`、单项 copy 的 `retry: 1`（911）。
+**现状**：仓库里是 926，线上是不是这一版用 `/version` 核对。[请求添加](../request/README.md) 2.9 用到的都在这一版里：批量传输和剧集区（910），整理的 `left`、单项 copy 的 `retry: 1`（911）。
 请求添加按 `ping` 回的 `caps` 决定走不走批量、剧集区，30 分钟问一次。
 
 **部署 / 换版本**
@@ -512,7 +521,7 @@ Worker 每次调用最多同时开 6 个连接，多出来的要排队。`vpsFet
 node transfer/tests/run.mjs
 ```
 
-rclone rc 全部模拟，不需要网络和 VPS，也不用装依赖。共十三组（现在 23 + 11 + 13 + 162 + 16 + 42 + 18 + 35 + 28 + 27 + 58 + 35 + 65 项）：
+rclone rc 全部模拟，不需要网络和 VPS，也不用装依赖。共十三组（现在 23 + 11 + 13 + 162 + 16 + 42 + 18 + 35 + 28 + 27 + 59 + 35 + 84 项）：
 - `link.mjs`：接口的基本功能；914 的单项复制参数（分块、缓冲、`transfers` 的上下限和默认、`SizeOnly` 合进同一个 `_config`）。
 - `retry.mjs`：52x 重试、备用入口、批量接口。
 - `verify.mjs`：逐个文件核对、补传换来源。
