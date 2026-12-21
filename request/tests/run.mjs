@@ -3239,7 +3239,7 @@ env.DB.prepare = prepSt;
   };
   const [, vj] = await call('GET', '/version');
   /* 2.9 改了：VER 是 tj 2.9；3.0 又改成 tj 3.0（下面几条都按 vj.ver 比，部署前的 tj 2.8 缓存照旧不用） */
-  ok(vj && vj.ver === 'tj 3.4.4', 'VER 是 tj 3.4.4', vj);
+  ok(vj && vj.ver === 'tj 3.4.5', 'VER 是 tj 3.4.5', vj);
 
   /* 部署之前（tj 2.8）这一个小时里缓存下的：目录页一格一份（宽的、还新鲜）、默认参数拼好的回包。key 和 2.8 算出来的一模一样。
      影片库已经是认 ystrict 的（strict = true）= README 写的顺序：先影片库 v7.3、再 tj 2.8.1 */
@@ -4967,6 +4967,35 @@ env.DB.prepare = prepSt;
   const pushed = W.push.slice(push0);
   ok(ids.every(x => row(x).stage === 'done') && pushed.length === 8 && pushed.every(p => p.tid >= 800 && p.parent === 'AUTO') && pushed.slice(0, 3).some(p => p.tid === 805), '3.4.3：换号 → 重推（同一个规格、推进新账号的 /auto、每部只推一次）→ 传完，没人插手', { st: ids.map(x => row(x).stage), pushed, vis });
   ok(pkPeak <= 3 && copyPeak1 === 1 && !kv('pk:rel'), '3.4.3：重推不超过 PikPak 位子；传输先放一部；完了记号收掉', { pkPeak, copyPeak1, rel: kv('pk:rel'), vis });
+  W.hook = null; W.job = {}; W.batchRun = {};
+
+  /* 3.4.5：换号时有批量停在等流量、有的在核对：都自己重推；人机验证的记号作废 */
+  await relRun(0); await cfg({ overTraffic: 'hold' });
+  const mk = (n) => { W.versions['movie:' + n] = [{ tid: n, title: 'M' + n, mb: 5000 }]; return n; };
+  const nb = (data) => Number(env.DB.db.prepare("INSERT INTO tj_batch (stage, items, data, created, updated) VALUES ('copy', '[{},{}]', ?, ?, ?)").run(JSON.stringify(data), Date.now(), Date.now()).lastInsertRowid);
+  setKv('pk:traffic', { at: Date.now(), since: Date.now(), used: 8 * T, limit: 4 * T, n: 4, nextAt: Date.now() + 6 * H, probeAt: Date.now(), src: 'rclone' });
+  setKv('pk:verify', { at: Date.now(), since: Date.now(), err: 'x' });
+  const b1 = nb({ wait: 'pktraffic', total: 9 }), b2 = nb({ wait: 'pktraffic', started: Date.now() - H, jobAt: Date.now() - H, total: 9 });
+  const mem = [mk(9710), mk(9711), mk(9712), mk(9713)].map((n, i) => ins('copy', { item: 'Mb' + n + '.mkv', file: 'gone' + n, kind: 'file', tag: '', dup: 0, bytes: 5 * G, batch: i < 2 ? b1 : b2, cur: { tid: n, t: 'M', mb: 5000 } }, { tmdb: n, bat: i < 2 ? b1 : b2 }));
+  const ve = ins('verify', { item: 'Ve.mkv', file: 'gone', kind: 'file', tag: '', dup: 0, bytes: 5 * G, cstart: 1, cur: { tid: mk(9714), t: 'M', mb: 5000 } }, { tmdb: 9714, next: 0 });
+  const hk = W.hook;
+  W.hook = (u, m, body) => { const none = (x) => /^(Mb|Ve)/.test(x);
+    if (u.pathname === '/api/link/verify' && none(body.item)) return J({ error: 'PikPak 那边没有这个文件了：' + body.item, side: 'src' }, 422);
+    if (u.pathname === '/api/link/batch-verify' && body.items.some(x => none(x.item))) return J({ results: Object.fromEntries(body.items.map(x => [x.item, { ok: 0, src: { count: 0, bytes: 0, err: 'object not found' }, dst: { count: 0, bytes: 0 } }])) });
+    return hk(u, m, body); };
+  const pu = W.push.length;
+  await cfg({ pkUser: 'third@x.com', pkPass: 'pkpass' });
+  ok(!kv('pk:verify') && !kv('pk:traffic') && kv('pk:rel').phase === 'probe', '3.4.5：保存新账号那一刻：流量、人机验证的记号作废，马上进「先放一部试」', kv('pk:rel'));
+  for (let i = 0; i < 8; i++) await tick();
+  const five = [...mem, ve];
+  ok(five.every(i => ['queued', 'download', 'clean', 'ready', 'copy'].includes(row(i).stage) && !(row(i).d.tried || []).length && !/^(Mb|Ve)/.test(row(i).d.item || '')) && new Set(W.push.slice(pu).map(p => p.tid)).size === 5 && W.push.length === pu + 5 && row(ve).d.redo === 1 && !row(mem[0]).d.errs,
+     '3.4.5：停着的批量拆开、核对中的来源没了 → 都重推一次，不算试过、不算出错', five.map(row));
+  /* 新账号也用完了：探的时候跳过旧账号上的；一条能问的都没有 → 当恢复，先放一部 */
+  await relRun(0);
+  const od = ins('ready', { item: 'Od.mkv', file: 'gone', kind: 'file', tag: '', acct: 'deadbeef', wait: 'pktraffic' });
+  setKv('pk:traffic', { at: Date.now(), since: Date.now(), used: 1, limit: 1, n: 0, nextAt: 0, probeAt: Date.now(), src: 'rclone' });
+  t0 = W.tf.length; await tick();
+  ok(kv('pk:traffic').off && kv('pk:rel').phase === 'probe' && !W.tf.slice(t0).some(([op]) => op === 'pikpak-probe'), '3.4.5：只剩旧账号上的 → 不拿它们探，直接先放一部试', { t: kv('pk:traffic'), od: row(od) });
   W.hook = null; W.job = {}; W.batchRun = {};
 
   /* 放回去有节奏、有上限 */
