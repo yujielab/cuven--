@@ -1,6 +1,12 @@
 /**
  * Cuven 请求添加 Worker（tj.cuven.us）v3.4
  *
+ * v3.5.3 和传输 923–928 对齐（9/9 的联合测试查出来的）：传输拒开时带的 code 都认
+ *   · pk_verify（要人机验证）：等到它说的时间（5–30 分钟），不算出错、不判失败，批量不拆；一天还没过才拆成单个
+ *   · dst_full（装不下）：等空间，不算出错；批量退回等待凑批，按新的剩余挑装得下的
+ *   · about 回 ok: 0 的 Dropbox 当没问成（以前当成有空间、不限量，往授权坏了的那个里传）
+ *   · 「WebDAV」实际被传输换成了原生接口的（回包的 from）：按实际的来源记流量用完、记快慢
+ *
  * v3.5.2 一整个来源变慢（PikPak 的「关联应用」一个月只能用 25% 的下载流量，超了每个文件约 100 KB/s，到下月 1 日）
  *   · 量出来的才算：一天里同一个来源有 3 部（6 小时内没见过它快的话 2 部）每个文件都不到 0.5 MB/s → 用 pikpak-probe 掐表核一下 → 记 pk:slow（state.pkSlow）
  *   · 只有一个来源慢：新的、在传的马上改走另一个，不再一条一条等 30 分钟、歇 4 小时；两个都慢：像流量用完那样停着等，每天试一次，快了走分批放行；
@@ -447,7 +453,7 @@
  * 控制面板接口（x-admin-key: ADMIN_KEY）：/admin/api/state · cfg · pk · links · req · add · tick
  */
 
-const VER = 'tj 3.5.2';
+const VER = 'tj 3.5.3';
 const MIN = 60000, HOUR = 3600000, DAY = 86400000;
 const LIMIT = {
   userActive: 50,         // 一个用户同时进行中的请求（2.6：请求中心一次能提交 50 部）
@@ -876,7 +882,7 @@ const DEPS = { lb: '影片库', vps: '传输（VPS）', pikpak: 'PikPak', stream
 const STAGE_DEPS = { queued: ['lb'], download: ['pikpak'], clean: ['pikpak'], check: ['vps'], rename: ['vps'], ready: [],
                      copy: ['vps'], verify: ['vps'], purge: ['vps'], release: [] };
 /** logic = 对方明确回的「不行」（传输 Worker 910 的 409 nofilter / exists），不是对方坏了 */
-const transientErr = (e) => !!(e && !e.traffic && !e.switching && !e.budget && !e.circuit && !e.logic && (e.net || e.status >= 500 || e.status === 429 || e.status === 409));
+const transientErr = (e) => !!(e && !e.traffic && !e.switching && !e.verify && !e.full && !e.budget && !e.circuit && !e.logic && (e.net || e.status >= 500 || e.status === 429 || e.status === 409));
 async function loadHealth(env){
   const h = (await kvGet(env, 'health')) || {};
   for (const k of Object.keys(DEPS)) h[k] = { fails: 0, trips: 0, open: 0, err: '', ok: 0, bad: 0, ...(h[k] || {}) };
@@ -981,9 +987,12 @@ async function tf(c, op, body, ms){
       await kvPut(c.env, 'tf:switch', { at: now() }, HOUR).catch(() => {});
       throw err(SW_TEXT, { tf: 1, status: r.status, body: j, switching: 1 });
     }
+    /* 3.5.3：要人机验证 / Dropbox 装不下：传输自己先拦下来的（一个字节都没下），advance / batchLaunch 原地等 */
+    if (!r.ok && j.code === 'pk_verify') throw err('传输：' + String(j.error || 'PikPak 要人机验证'), { tf: 1, status: r.status, body: j, verify: 1 });
+    if (!r.ok && j.code === 'dst_full') throw err('传输：' + String(j.error || 'Dropbox 装不下'), { tf: 1, status: r.status, body: j, full: 1 });
     /* 3.4：PikPak 本月下载流量用完了（rclone 的原生 pikpak 后端报的）：记下，advance 原地等，不算 VPS 坏了 */
-    if (!r.ok && PK_TRAFFIC.test(String(j.error || ''))){
-      await pkTrafficMark(c, j.error, 'rclone');
+    if (!r.ok && (PK_TRAFFIC.test(String(j.error || '')) || j.code === 'pk_traffic')){
+      await pkTrafficMark(c, j.error, 'rclone', j.from === 'webdav', j);
       throw err('传输：' + trafficText(c.memo.pkt), { status: r.status, tf: 1, body: j, traffic: 1 });
     }
     if (!r.ok) throw err('传输：' + (j.error || 'HTTP ' + r.status), { status: r.status, net: r.status >= 500 ? 1 : 0, tf: 1, body: j,
@@ -1505,7 +1514,7 @@ function clog(c, rid, msg){
 }
 /** 删不成（2.7）：预算用完、熔断、PikPak 那头抖了、登录在冷却 → 往上抛，这一条原地不动，下一轮再走到这儿再删（drop 可以重做）；
     别的错（任务 / 文件早就没了、没填 PikPak）当删完了 */
-const mustWait = (e) => !!(e.budget || e.switching || e.circuit || e.cool || e.traffic || transientErr(e));
+const mustWait = (e) => !!(e.budget || e.switching || e.verify || e.full || e.circuit || e.cool || e.traffic || transientErr(e));
 const keepTrying = (e) => { if (mustWait(e)) throw e; };
 /** 当前规格不行了：删掉 PikPak 上的任务和文件（清洗挑剩的原文件夹也删），记下试过，回到 ① 推下一个。
     2.7：以前删失败一律吞掉（预算用完也吞），任务接着在云下载、文件留在 PikPak 没人管；「放弃」的日志放在删完以后，重做时不重复记 */
@@ -1522,7 +1531,7 @@ async function drop(c, r, why){
 const DROP_KEYS = ['cur', 'task', 'file', 'fname', 'fkind', 'item', 'kind', 'job', 'newname', 'pmax', 'pat', 'org', 'check',
                    'busySince', 'ctries', 'rtries', 'lost', 'cb', 'cbAt', 'rb', 'rbAt', 'wait', 'vbad', 'vtries', 'fromPk', 'batch', 'sub', 'tag', 'rode',
                    'junk', 'orgN', 'cretry', 'rre', 'b404', 'webTried', 'headFix', 'crawl', 'restUntil',
-                   'pkt', 'burn', 'burnN', 'ext', 'acct', 'jtot', 'swapped', 'cutN', 'webBad', 'pt'];
+                   'pkt', 'burn', 'burnN', 'ext', 'acct', 'jtot', 'swapped', 'cutN', 'webBad', 'pt', 'real'];
 function forget(r){ for (const k of DROP_KEYS) delete r.d[k]; r.bat = 0; }
 /** 资源位：PikPak 同时云下载几个、VPS 同时传几个（面板里可调）。满了就排队等，不算出错。
     批量传输在跑（2.6）：它一个作业就占着 VPS，单个传输一律等它传完（16 路并行已经把 rclone 的内存用到头了） */
@@ -1699,8 +1708,9 @@ async function pkTraffic(c){
 }
 async function trafficSave(c, v){ c.memo.pkt = v; await kvPut(c.env, 'pk:traffic', v).catch(() => {}); }
 /** 看到「流量用完」：记下来（已经记着的只更新数字）。web = 走 WebDAV 的也报了这个 */
-async function pkTrafficMark(c, text, src, web){
+async function pkTrafficMark(c, text, src, web, j){
   const t = now(), cur = await pkTraffic(c), was = c.memo.pkt, num = trafficNums(text);
+  if (!num.used && j && Number(j.used) > 0 && Number(j.limit) > 0){ num.used = Number(j.used); num.limit = Number(j.limit); }      // 传输 923 起直接给字节数
   const patch = { at: t, src, ...(num.used ? num : {}), ...(web ? { web: t } : {}),
                   err: String(text || '').replace(/\s+/g, ' ').slice(0, 600) };
   if (cur){
@@ -1747,7 +1757,17 @@ async function trafficStamp(c, from0){
 /* ── 3.5.2 一整个来源变慢 ──
    pk:slow = { webdav: 0 | { since }, native: 0 | { since }, obs: [[时刻, 来源, 哪个文件, 字节 / 秒]], fast: { 来源: 上一次见到快的时刻 }, ask: 要核一下的来源, until, why, nextAt, probeAt, tryId }
    限额的比例、原生接口算不算在内官方没说清，所以只看量出来的速度，不按用了多少算 */
-const srcOf = (fromPk) => fromPk ? 'native' : 'webdav';
+const srcOf = (fromPk, real) => real === 'pikpak' || !real && fromPk ? 'native' : 'webdav';
+/** 3.5.3 这一次实际从哪读的（传输 925 起，WebDAV 登的不是这个账号时会自己换成原生接口，回包的 from 是实际的）。
+    要的是 WebDAV、给的是原生 = 这阵子没有 WebDAV 可走（alias）：流量用完、变慢时别指望它。老版本不回 from = 按要的算 */
+async function realSrc(c, fromPk, real){
+  real = real === 'pikpak' || real === 'webdav' ? real : '';
+  if (!fromPk && real){
+    const v = await slowLoad(c), alias = real === 'pikpak' ? 1 : 0;
+    if ((v.alias || 0) !== alias){ v.alias = alias; await slowSave(c); }
+  }
+  return real;
+}
 const SRC_NAME = { webdav: 'WebDAV', native: '原生接口' };
 const nextMonth = (t) => { const d = new Date(t); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1); };
 const slowSave = (c) => kvPut(c.env, 'pk:slow', c.memo.slow).catch(() => {});
@@ -1756,7 +1776,8 @@ async function slowLoad(c){
   return c.memo.slow;
 }
 const isSlow = (c, src) => !!(c.memo.slow && c.memo.slow[src]);
-const allSlow = (c) => isSlow(c, 'webdav') && isSlow(c, 'native');
+const noWeb = (c) => !!(c.memo.slow && c.memo.slow.alias);
+const allSlow = (c) => isSlow(c, 'native') && (isSlow(c, 'webdav') || noWeb(c));
 const slowText = () => 'PikPak 下载太慢（像是这个月的限额到了），先停着，每天试一次，快了自己接着传';
 /** 看一眼在传的有多快。files = 还有几个文件在传；p = [上一次看的时刻, 字节]（至少 8 分钟前的）。回这会儿每个文件多快（-1 = 还说不准） */
 async function slowSee(c, src, key, files, p, bytes, left, at){
@@ -1855,7 +1876,7 @@ async function slowStep(c){
 async function slowPick(c, r){
   const v = await slowLoad(c);
   if (allSlow(c)) return v.tryId === r.id;
-  if (isSlow(c, 'webdav') && !r.d.fromPk){ r.d.fromPk = 1; r.d.redo = 1; await clog(c, r.id, 'WebDAV 这阵子慢，改走原生接口（已经传过去的按大小认）'); }
+  if (isSlow(c, 'webdav') && !noWeb(c) && !r.d.fromPk){ r.d.fromPk = 1; r.d.redo = 1; await clog(c, r.id, 'WebDAV 这阵子慢，改走原生接口（已经传过去的按大小认）'); }
   else if (isSlow(c, 'native') && r.d.fromPk && !r.d.webBad){ r.d.fromPk = 0; r.d.webTried = 1; await clog(c, r.id, '原生接口这阵子慢，改走 WebDAV（已经传过去的按大小认）'); }
   return true;
 }
@@ -1869,7 +1890,8 @@ function slowAct(c, src, per, left){
 async function trafficHold(c, r){
   const v = await pkTraffic(c);
   if (!v){ await slowLoad(c); return allSlow(c) && !(r && r.id && c.memo.slow.tryId === r.id) ? slowText() : ''; }      // 3.5.2
-  if (c.cfg.overTraffic === 'webdav' && !v.web){
+  await slowLoad(c);
+  if (c.cfg.overTraffic === 'webdav' && !v.web && !noWeb(c)){
     if (!r || !r.d.fromPk) return '';
     if (!r.d.webTried){
       r.d.webTried = 1; r.d.fromPk = 0;
@@ -2234,16 +2256,21 @@ function freeOf(x){
   const real = Math.max(0, total - used);
   return x.free == null ? real : Math.min(real, Math.max(0, Number(x.free) || 0));
 }
-async function fullMark(c, rm){
+async function fullMark(c, rm, info){
   const m = await fullMap(c), old = m[rm], t = now();
-  const n = old ? old.n || 0 : 0, f = freeOf(((await spaceOf(c)) || []).find(x => x.remote === rm));
+  const n = old ? old.n || 0 : 0, f = info && Number.isFinite(Number(info.free)) && info.free != null ? Number(info.free) : freeOf(((await spaceOf(c)) || []).find(x => x.remote === rm));
   /* 还在歇着（同一批好几部一起报、去试的那一部已经往后推过了）：不再推一次 */
   const held = old && old.until > t;
   m[rm] = { at: t, since: (old && old.since) || t, n: held ? n : n + 1, until: held ? old.until : t + extGap(n), free: f != null && Number.isFinite(f) ? f : null };
   await fullSave(c);
   c.memo.sm = undefined;
   const sp = await kvGet(c.env, 'tf:space').catch(() => null);         // 下一轮重新问剩多少
-  if (sp) await kvPut(c.env, 'tf:space', { ...sp, at: 0 }).catch(() => {});
+  if (sp){
+    /* 3.5.3：传输刚问到的剩余比这边记的新：先用它的，下一轮再重新问 */
+    if (info && info.free != null && Number.isFinite(Number(info.free))) for (const x of sp.list || []) if (x.remote === rm && x.total > 0){ x.free = Number(info.free); x.used = Math.max(0, x.total - x.free); }
+    if (c.memo.space) c.memo.space = sp.list;
+    await kvPut(c.env, 'tf:space', { ...sp, at: 0 }).catch(() => {});
+  }
 }
 /** 开了一个传到 rm 的作业：rm 报过满的话这就是去试的那一个，别的等到下一次 */
 async function fullTry(c, rm){
@@ -2271,7 +2298,8 @@ async function spaceOf(c){
     try {
       const j = await tf(c, 'about', {});
       if (Array.isArray(j.dropboxes)){
-        v = { at: now(), list: j.dropboxes.slice(0, 20).map(x => ({ remote: String(x.remote || ''), ok: x.ok === false ? 0 : 1,
+        v = { at: now(), list: j.dropboxes.slice(0, 20).map(x => ({ remote: String(x.remote || ''), ok: x.ok ? 1 : 0,          // 3.5.3：传输回的是数字 0（以前只认 false）
+              
               total: Number(x.total) || 0, used: Number(x.used) || 0, free: x.free == null ? null : Number(x.free) || 0 })) };
         await kvPut(c.env, 'tf:space', v).catch(() => {});
       }
@@ -3180,6 +3208,7 @@ async function stCopy(c, r){
     catch (e){ if (transientErr(e)) r.d.cretry = 1; throw e; }      // 超时、断线、5xx：那边可能开了，下一次带 retry
     if (!j.jobid) throw err('传输没给作业号');
     delete r.d.cretry;
+    r.d.real = await realSrc(c, !!r.d.fromPk, j.from);
     r.d.job = j.jobid; r.d.cstart = t; r.d.cb = 0; r.d.cbAt = t; r.d.pt = [t, 0];
     relTook(c, [r.id]);
     await fullTry(c, r.d.dst || await primaryOf(c));
@@ -3216,7 +3245,7 @@ async function stCopy(c, r){
     }
     /* 3.5.2：整个来源都慢：马上换另一个 / 停着等，不用等 30 分钟、歇 4 小时 */
     {
-      const src = srcOf(r.d.fromPk), left = Math.max(0, (Number(s.total) || estBytes(r)) - (Number(s.bytes) || 0));
+      const src = srcOf(r.d.fromPk, r.d.real), left = Math.max(0, (Number(s.total) || estBytes(r)) - (Number(s.bytes) || 0));
       const per = await slowSee(c, src, 'r' + r.id, costOf(r), r.d.pt, Number(s.bytes) || 0, left, r.d.cstart || t);
       if (per >= 0) r.d.pt = [t, Number(s.bytes) || 0];
       const act = slowAct(c, src, per, left);
@@ -3260,7 +3289,7 @@ async function stCopy(c, r){
     }
     /* 3.4：PikPak 本月下载流量用完：记下，等恢复；不算出错次数、不换来源 */
     if (PK_TRAFFIC.test(String(s.error || ''))){
-      await pkTrafficMark(c, s.error, 'rclone', !r.d.fromPk);
+      await pkTrafficMark(c, s.error, 'rclone', srcOf(r.d.fromPk, r.d.real) === 'webdav');
       await clog(c, r.id, '传输停了：' + trafficText(c.memo.pkt) + '（不算出错次数）');
       if (await trafficHold(c, r)) return trafficWait(c, r);
       r.note = '改走 WebDAV 接着传'; r.next = t + MIN; return;
@@ -3686,6 +3715,9 @@ async function tooLong(c, r){
   fail(r, why, code || (r.d.wait === 'hold' ? failCode(r.note, r.stage) : 'stall'));
   return true;
 }
+const VERIFY_TEXT = 'PikPak 要人机验证：用这个 PikPak 账号在 App 或网页上登录一次过验证；过了自己接着传';
+/** 传输说什么时候再来（retryAt），夹在 5–30 分钟 */
+const verifyAt = (e) => clamp(Number(e.body && e.body.retryAt) || 0, now() + 5 * MIN, now() + 30 * MIN);
 async function advance(c, r){
   const fn = STAGES[r.stage];
   if (!fn) return;
@@ -3722,6 +3754,21 @@ async function advance(c, r){
     if (e.traffic){ r.d.errs = 0; delete r.d.errSince; return trafficWait(c, r); }
     /* 3.4.1：换过 PikPak 账号、核对时来源不在了（旧账号上的） */
     if (r.stage === 'verify' && acctMoved(c, r) && SRC_NONE.test(e.message || '') && !(e.body && e.body.side === 'dst')) return acctRequeue(c, r);
+    /* 3.5.3：要人机验证：等到传输说的时间；记号已经有了就不再记（一记时间就往后推，自检轮不到） */
+    if (e.verify){
+      r.d.errs = 0; delete r.d.errSince;
+      if (c.memo.pkv === undefined) c.memo.pkv = await kvGet(c.env, 'pk:verify').catch(() => null);
+      if (!(c.memo.pkv && c.memo.pkv.at)) await pkMark(c, now(), e.message, r.id);
+      r.d.wait = 'pkverify'; r.note = VERIFY_TEXT; r.next = verifyAt(e);
+      return;
+    }
+    if (e.full){
+      r.d.errs = 0; delete r.d.errSince;
+      const at = String((e.body && e.body.remote) || r.d.dst || await primaryOf(c));
+      await clog(c, r.id, '传输没开：' + String(e.message).replace(/^传输：/, '').slice(0, 120) + '，不算出错次数');
+      await fullMark(c, at, e.body);
+      return void await spaceFull(c, r, at);
+    }
     if (e.circuit){ r.note = String(e.message); r.next = (e.until || now() + 2 * MIN) + Math.floor(Math.random() * 20000); return; }
     /* 影片库 409（源闸门忙，2.8）：不是出错，照 Retry-After 再来（最多 2 分钟），不算出错次数、不算熔断 */
     if (e.busy){
@@ -4321,7 +4368,7 @@ async function batchStepOne(c, b){
     } else delete b.d.slowAt;
     /* 3.5.2：整个来源都慢 */
     if (!slow){
-      const src = srcOf(b.d.from === 'pikpak'), files = Math.max(1, live.files - live.done), left = Math.max(0, (live.total || b.d.total || 0) - live.bytes);
+      const src = srcOf(b.d.from === 'pikpak', b.d.real), files = Math.max(1, live.files - live.done), left = Math.max(0, (live.total || b.d.total || 0) - live.bytes);
       if (!b.d.pt) b.d.pt = [b.d.jobAt || t, 0];
       const per = await slowSee(c, src, 'b' + b.id, files, b.d.pt, live.bytes, left, b.d.jobAt || t);
       if (per >= 0) b.d.pt = [t, live.bytes];
@@ -4419,6 +4466,24 @@ async function batchLaunch(c, b){
       b.d.wait = 'switch'; b.d.tryAt = 0;
       return saveBatch(c, b);
     }      // 3.5.1
+    /* 3.5.3：要人机验证：同一个 key 等着再开，不拆；一天还没过就拆成单个（单个的会改走 WebDAV、有总时限） */
+    if (e.verify){
+      if (b.d.wait !== 'pkverify'){ b.d.wait = 'pkverify'; b.d.waitAt = t; await d.prepare("UPDATE tj_req SET note = ? WHERE bat = ? AND stage = 'copy'").bind(VERIFY_TEXT, b.id).run(); }
+      if (c.memo.pkv === undefined) c.memo.pkv = await kvGet(c.env, 'pk:verify').catch(() => null);
+      if (!(c.memo.pkv && c.memo.pkv.at)) await pkMark(c, t, e.message, 0);
+      if (t - (b.d.waitAt || t) > DAY) return batchSingles(c, b, rows, 'PikPak 一天都在要人机验证');
+      b.d.tryAt = verifyAt(e) - 70000;                       // 开之前要隔 70 秒：到点正好能开
+      return saveBatch(c, b);
+    }
+    /* 3.5.3：整批装不下：退回等待凑批，按新的剩余挑装得下的（以前拆成单个，一个一个去撞） */
+    if (e.full){
+      await fullMark(c, String((e.body && e.body.remote) || b.d.dst || await primaryOf(c)), e.body);
+      const why = String(e.message).replace(/^传输：/, '').slice(0, 120);
+      for (const r of rows){ delete r.d.batch; r.bat = 0; go(r, 'ready'); r.note = why + '，等空间'; await clog(c, r.id, '批量 #' + b.id + ' 没开：' + why + '，回去等凑批（不算出错次数）'); c.pending.push(r); }
+      b.stage = 'done'; b.ended = t; b.d.off = why; b.d.job = 0;
+      batchNext(c, b);
+      return saveBatch(c, b);
+    }
     if (e.traffic){ b.d.wait = 'pktraffic'; b.d.tryAt = 0; return saveBatch(c, b); }      // 3.4：等流量恢复再开，不退回单个
     if (e.circuit || transientErr(e) || needFix(e)){
       /* VPS 抖了：下一轮同一个 key 再开（正在跑的会被认出来，不会开出两个）。一天都开不了才退回一个一个传 */
@@ -4441,7 +4506,8 @@ async function batchLaunch(c, b){
   b.d.job = j.jobid; b.d.started = b.d.started || t; b.d.xfers = xfers; b.d.xf = xfers; b.d.checkers = checkers;
   if (!j.reused) await fullTry(c, b.d.dst || await primaryOf(c));
   if (!j.reused || !b.d.jobAt) b.d.jobAt = t;        // 3.3.3：这个作业什么时候开的（列完没有按它算）
-  delete b.d.err; delete b.d.errSince; delete b.d.running; if (b.d.wait === 'switch') delete b.d.wait;
+  delete b.d.err; delete b.d.errSince; delete b.d.running; if (['switch', 'pkverify', 'pktraffic'].includes(b.d.wait)) delete b.d.wait; delete b.d.waitAt;
+  b.d.real = await realSrc(c, b.d.from === 'pikpak', j.from);
   if (j.total != null && !(b.d.total > 0)) b.d.total = Number(j.total) || 0;
   if (j.files != null && !(b.d.files > 0)) b.d.files = Number(j.files) || 0;
   await saveBatch(c, b);
@@ -4481,7 +4547,7 @@ async function batchDone(c, b, s){
   const rows = ((await d.prepare('SELECT * FROM tj_req WHERE bat = ?').bind(b.id).all()).results || []).map(rowOf);
   const t = now(), se = s.success ? '' : String(s.error || '');
   const over = PK_TRAFFIC.test(se), dst = b.d.dst || await primaryOf(c);
-  if (over) await pkTrafficMark(c, se, 'rclone', b.d.from !== 'pikpak');
+  if (over) await pkTrafficMark(c, se, 'rclone', srcOf(b.d.from === 'pikpak', b.d.real) === 'webdav');
   if (SPACE_ERR.test(se)) await fullMark(c, dst);
   if (s.success) await fullClear(c, dst, '批量 #' + b.id + ' 传完了');
   let n = 0;
@@ -5645,17 +5711,17 @@ async function adminState(env){
   const pkVerify = pkv && pkv.at && now() - pkv.at < 3 * HOUR ? pkv : null;
   /* 3.4 */
   const [trf, quota, pkSp] = await Promise.all(['pk:traffic', 'pk:quota', 'pk:space'].map(k => kvGet(env, k).catch(() => null)));
+  const sl = await kvGet(env, 'pk:slow').catch(() => null);
   let pkTrf = null;
   if (trf && trf.at && !trf.off){
     const w = await d.prepare(`SELECT COUNT(*) AS n FROM tj_req WHERE ${ACTIVE_SQL} AND json_valid(data) AND json_extract(data, '$.wait') = 'pktraffic'`).first();
     pkTrf = { used: trf.used || 0, limit: trf.limit || 0, since: trf.since, at: trf.at, probeAt: trf.probeAt || 0, nextAt: trf.nextAt || 0, resetAt: trf.resetAt || 0,
-              src: trf.src || '', webdav: trf.web ? 0 : 1, mode: cfg.overTraffic, waiting: (w && w.n) || 0, text: trafficText(trf), err: String(trf.err || '').slice(0, 600) };
+              src: trf.src || '', webdav: trf.web || sl && sl.alias ? 0 : 1, mode: cfg.overTraffic, waiting: (w && w.n) || 0, text: trafficText(trf), err: String(trf.err || '').slice(0, 600) };
   }
   /* 3.5.2 */
-  const sl = await kvGet(env, 'pk:slow').catch(() => null);
   let pkSlow = null;
   if (sl && (sl.webdav || sl.native)){
-    const both = sl.webdav && sl.native, w = both ? await d.prepare(`SELECT COUNT(*) AS n FROM tj_req WHERE ${ACTIVE_SQL} AND json_valid(data) AND json_extract(data, '$.wait') = 'pkslow'`).first() : null;
+    const both = sl.native && (sl.webdav || sl.alias), w = both ? await d.prepare(`SELECT COUNT(*) AS n FROM tj_req WHERE ${ACTIVE_SQL} AND json_valid(data) AND json_extract(data, '$.wait') = 'pkslow'`).first() : null;
     pkSlow = { src: both ? 'all' : sl.webdav ? 'webdav' : 'native', since: Math.min(...[sl.webdav, sl.native].filter(Boolean).map(x => x.since)), until: sl.until, why: sl.why || '',
                probeAt: sl.probeAt || 0, nextAt: sl.native ? sl.nextAt || 0 : 0, waiting: (w && w.n) || 0 };
   }

@@ -220,25 +220,26 @@ async function cases(){
     if (['lb401', 'tf401', 'remote', 'pkLogin'].includes(f)) ok(st.reqs.some(r => r.need && r.wait === 'auth'), '没人看：' + name + '：等的时候说清楚要人做什么', st.reqs.map(r => [r.stage, r.wait, r.need, r.note]));
   }
   /* 3.5.1 换号（传输 925）：传到一半停掉作业 → 503 switching 几分钟 → 换完（旧文件都看不到了）→ 过 3 分钟这边才存新账号 → 重推 → 传完 */
-  for (const [how, single] of [['作业报 context canceled', 0], ['作业没了', 0], ['单个传输', 1]]){
+  for (const [how, single] of [['作业报 context canceled', 0], ['作业没了', 0], ['单个传输', 1], ['老传输，没有 switching，一步换完', 0]]){
     const w = await world();
     if (single) await w.api('admin/api/cfg', { batch: false });
     for (const n of [1, 2, 3, 4]) await w.add(n, V(n, 30, 2));
     await w.add(5, V(5, 12, 2).map(x => ({ ...x, total: 2 })), 'tv');
     while (!w.rows().some(r => r.stage === 'copy' && (r.d.job || r.d.batch))) await w.tick(1);
     await w.tick(1); await w.tick(1);
-    w.f.sw = 1; for (const j of w.jobs.values()) if (!j.res) how === '作业没了' ? j.lost = 1 : j.cut = 1;
+    const old = /老传输/.test(how);
+    if (!old) w.f.sw = 1; for (const j of w.jobs.values()) if (!j.res) old ? 0 : how === '作业没了' ? j.lost = 1 : j.cut = 1;
     let bad = 0, notes = 0; const why = [];
     const look = () => { for (const r of w.rows()){ if (r.d.ctries || r.d.vtries || r.d.errs || r.d.lost > 1 || r.stage === 'failed' || (r.d.tried || []).length){ bad++; why.push([r.id, r.stage, r.note, r.d]); } if (/正在换 PikPak 账号/.test(r.note)) notes++; }
       const h = JSON.parse(w.env.DB.db.prepare("SELECT v FROM tj_kv WHERE k = 'health'").get().v).vps; if (h.fails || h.trips || h.open) bad++; };
-    for (let i = 0; i < 8; i++){ await w.tick(1); look(); }
+    if (!old) for (let i = 0; i < 8; i++){ await w.tick(1); look(); }
     const hit = w.sw, a = (await w.api('app/requests', null, { 'x-cuven-user': 'admin' })).items;
     w.killAuto(); w.tasks.clear(); w.f.sw = 0;
-    for (let i = 0; i < 3; i++){ await w.tick(1); look(); }
+    if (!old) for (let i = 0; i < 3; i++){ await w.tick(1); look(); }
     await w.api('admin/api/cfg', { pkUser: 'spare@x.com', pkPass: 'pw' });
     for (let i = 0; i < 5; i++){ await w.tick(1); look(); }
     const used = await w.until(2);
-    ok(w.rows().every(r => r.stage === 'done') && w.dbx.size === 5 && maxPull(w) <= 2 && hit >= 2 && hit <= 16 && notes > 0 && !bad && !/PikPak/.test(JSON.stringify(a)),
+    ok(w.rows().every(r => r.stage === 'done') && w.dbx.size === 5 && maxPull(w) <= 2 && (old || hit >= 2 && hit <= 16 && notes > 0) && !bad && !/PikPak/.test(JSON.stringify(a)),
        '没人看：传到一半换 PikPak 账号（' + how + '）→ 等着、换完重推、传完；出错次数、熔断都没动', { used, bad, why, hit, notes, r: brief(w), log: w.logs(1).slice(-14) });
   }
   /* 一下子的事：VPS 重启、/auto 被删、租约没还、Dropbox 上同名但大小不对、规格全是死种后来有了新的 */
