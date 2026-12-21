@@ -254,6 +254,42 @@ ok(/正版 \/ 授权/.test(why(r, S.lic)) && known(S.lic), 'v25.27：季的目�
 const tv2 = await tvList();
 ok(!tv2.some(s => String(s.path || '').toLowerCase() === S.gap.toLowerCase()) && tv2.some(s => String(s.path || '').toLowerCase() === S.full.toLowerCase()),
    '删完重建了剧集表：缺集的那季没了，别的还在', tv2.map(s => s.path));
+// ── 同一季有好几份（v25.29，dups）：两份都现列一遍；对不上的不删
+const tag = n => `[auto-tv${n}s1-r${n}]`;
+const season = (dir, eps, gb = 2, age = 30, spec = '') => { for (const i of eps) put(`${dir}/Show.S01E${String(i).padStart(2, '0')}${spec}.mkv`, gb * GB, age); return dir; };
+const E = [1, 2, 3, 4];
+const P = (n, x) => `/ram2/Dup${n}.S01.${x}.${tag(n)}`;
+const Q = {
+  a: [season(P(1, '2160p.DV.[Full-4]'), E, 5), season(P(1, '1080p.[Full-4]'), E)],            // 规格高的留
+  b: [season(P(2, '1080p.[Full-4]'), E), season(P(2, '2160p.[Full-4]'), E, 5)],               // 上报旧了：要删的更高
+  c: [season(P(3, '2160p.[Full-4]'), [1, 2, 3], 5), season(P(3, '1080p.[Full-4]'), E)],       // 留下的不齐
+  d: [season(P(4, '2160p.[Full-4]'), E, 5), season(P(4, '1080p.[Full-5]'), [1, 2, 3, 4, 5])], // 要删的多一集
+  e: [season(P(5, '2160p.[Full-4]'), E, 5), season(P(5, '1080p.[Full-4].正版授权'), E)],
+  f: [season(P(6, '2160p.[Full-4].[CN]'), E, 5), season(P(6, '1080p.[Full-4].[CN-HK]'), E)],  // 语言少了
+  g: [season(P(7, '2160p.[Full-4]'), E, 5, 1), season(P(7, '1080p.[Full-4]'), E)],            // 留下的昨天才传完
+  h: [season(P(8, '2160p.[Full-4]'), E, 5), season(P(9, '1080p.[Full-4]'), E)],               // 不是同一部剧
+  i: [season(P(10, '1080p.[Full-4]'), E), season(P(10, '1080p.(1).[Full-4]'), E)],            // 一模一样的两份
+  j: [season(P(11, '1080p.[Full-4]'), E, 1), season(P(11, '1080p.x.[Full-4]'), E, 3)],        // 小了一半以上
+  k: [season(P(12, '2160p.HDR.[Full-4]'), E, 5), season(P(12, '2160p.REMUX.[Full-4]'), E, 9)],
+  l: [season(P(13, '2160p.[Full-4]'), E, 5), season(P(13, "1080p.Director's.Cut.[Full-4]"), E)]
+};
+await tvList();
+const dups = Object.values(Q).map(([keep, drop]) => ({ keep, drop: [drop] }));
+r = await clean({ dups: dups.slice(0, 1), dry: true });
+ok(r.body.dups === true && r.body.would.length === 1 && r.body.would[0].kind === 'seasondup' && known(Q.a[1]), 'dups dry：只核对', r.body);
+r = await clean({ dups });
+const dd = r.body.deleted.map(x => x.path).sort();
+ok(dd.length === 2 && dd.includes(Q.a[1]) && dd.includes(Q.i[1]) && !known(Q.a[1]) && known(Q.a[0]) && known(Q.i[0]), 'dups：规格低的、一模一样的那份删了，留下的还在', r.body);
+for (const [k, re] of Object.entries({ b: /规格更高/, c: /也不齐/, d: /没有第 5 集/, e: /正版/, f: /语言/, g: /3 天内/, h: /同一部剧/, j: /小了一半/, k: /REMUX/, l: /版本不一样/ }))
+  ok(re.test(why(r, Q[k][1])) && known(Q[k][1]) && known(Q[k][0]), 'dups 不删：' + re, why(r, Q[k][1]));
+r = await clean({ dups: [{ keep: Q.b[0], drop: [Q.b[1]] }, { keep: Q.b[1], drop: [Q.b[0]] }] });
+ok(r.body.deleted.length === 0 && known(Q.b[0]) && known(Q.b[1]), '两条互相矛盾（又留又删）：一个都不删', r.body);
+const C2 = await H.internals();
+ok(C2.cleanSameShow('The.Brothers.Sun.S01.2160p.DV.[Full-8]', '兄弟之道.The.Brothers.Sun.S01.2160p.DV.[Full-8]') && C2.cleanSameShow('Neagley.S01.2160p.DV (1).[Full-8]', 'Neagley.S01.2160p.DV.[Full-8]')
+   && !C2.cleanSameShow('The.Heart.S02.2160p', 'The.Heat.S02.2160p') && !C2.cleanSameShow('命中婚劫.2160p', '命中注定.2160p'), '是不是同一部剧：中文名、英文名有一个一样才算');
+r = await clean({ dups: [{ keep: '/ram2/Nope', drop: [Q.c[1]] }, { keep: Q.a[0], drop: [Q.a[1], Q.a[0]] }] });
+ok(r.body.deleted.length === 0 && /留下的那份不在/.test(why(r, Q.c[1])) && r.body.gone.some(x => x.path === Q.a[1]) && known(Q.a[0]), '留下的不在：不删；删过的算 gone；自己删自己：不删', r.body);
+
 // 剧集根目录本身不删
 r = await clean({ seasons: ['/ram2'] });
 ok(r.status === 200 && r.body.deleted.length === 0 && known('/ram2'), '剧集根目录本身：不删', r.body);
