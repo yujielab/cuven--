@@ -44,7 +44,7 @@ struct LiveLogo: View {
     }
 }
 
-/// 列表里的一行：台标、台名、国家 · 分类 · 画质。收藏的星形不在这里面：用的地方在行尾另放一颗 LiveFavoriteStar，
+/// 列表里的一行：台标、台名、国家 · 分类（不写清晰度）。收藏的星形不在这里面：用的地方在行尾另放一颗 LiveFavoriteStar，
 /// 和这一行（链接 / 按钮）并排——以前星形套在链接里面，旁白、语音控制点不到它，或者整行念两遍
 struct LiveChannelRow: View {
     let channel: LiveChannel
@@ -199,7 +199,7 @@ struct HomeLiveRow: View {
                 DSShelf(metrics: metrics) {
                     if list.isEmpty {
                         NavigationLink(value: Route.live) {
-                            LiveGuideCard(count: store.channels.count, metrics: metrics)
+                            LiveGuideCard(metrics: metrics)
                         }
                         .buttonStyle(PressableStyle())
                     } else {
@@ -218,8 +218,8 @@ struct HomeLiveRow: View {
     }
 }
 
+/// 频道表还没到时的「浏览频道」卡。不写有多少个频道：直播不给用户看个数（用户要求 2026-12-21）
 struct LiveGuideCard: View {
-    let count: Int
     let metrics: DSMetrics
 
     var body: some View {
@@ -232,7 +232,7 @@ struct LiveGuideCard: View {
                 Text(L("浏览频道"))
                     .font(.headline)
                     .foregroundStyle(.white)
-                Text(count > 0 ? L("\(count.formatted()) 个频道，按国家或分类浏览") : L("按国家或分类浏览"))
+                Text(L("按国家或分类浏览"))
                     .font(.footnote)
                     .foregroundStyle(DSInk.tertiary)
             }
@@ -533,7 +533,7 @@ struct LiveWatchView: View {
         }
     }
 
-    /// 台标 + 台名：旁白里是一个元素，念「频道，台名，正在播放，国家 · 分类 · 画质」；上下轻扫换台
+    /// 台标 + 台名：旁白里是一个元素，念「频道，台名，正在播放，国家 · 分类」；上下轻扫换台
     private func channelSummary(_ ch: LiveChannel) -> some View {
         HStack(spacing: 12) {
             LiveLogo(channel: ch, size: 44)
