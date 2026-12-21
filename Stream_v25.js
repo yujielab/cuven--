@@ -1,5 +1,11 @@
 /**
- * Dropbox Video Proxy — Cloudflare Worker (v25.25 · 2026-12-21)
+ * Dropbox Video Proxy — Cloudflare Worker (v25.26 · 2026-12-21)
+ *
+ * v25.26 —— 片库自动清理（用户：「允许自动化系统自动处理重复的电影保留规格较高的那一份电影删除多余的那份，自动处理删除季里缺集的剧集」）。
+ *           POST /api/admin/lib/clean（OS_ADMIN_TOKEN）：后台「托管：片库自动清理」按 App 上报的片库挑出重复电影里 App 不显示的那几份、
+ *           目录名写着集数但文件不够的季，这里按片库现在的样子再核对一遍才删（进 Dropbox 回收站，30 天内能还原）；锁着不删。
+ *           规格高低和 App 同一套（appSpecRank）；每日查重报告、/dupes 一键清理的保留规则也改成「留规格最高的」（以前留体积最大的）。
+ *           见「片库自动清理（v25.26）」那一节；测试 tests/clean.mjs
  *
  * v25.25 —— 内容语言：App 英文界面要英文的简介、演职员、分集名、人物页、字标和海报（用户：「服务器给的内容也英文化」）。
  *           /api/tmdb、/api/tmdb/season、/api/tmdb/person 带 ?lang=en，/api/tmdb-batch 的请求体带 lang: 'en'；只认 en。
@@ -1947,7 +1953,7 @@ function osVttFull(cues, dur) {
   return out.join('\n');
 }
 
-const STREAM_VER = 'v25.25';
+const STREAM_VER = 'v25.26';
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 //  v25.17：OpenSubtitles 上所有语言的字幕（目录 + 有人选了才下载）、增强搜索、调用记录（后台诊断）
@@ -5315,6 +5321,11 @@ async function handleLibAdmin(url, request, env, ctx) {
       if (sub === 'accounts/remove') return jsonResponse(await libRemoveAccount(env, b), 200, noStore);
     }
     if (sub === 'account' && request.method === 'GET') return jsonResponse(await dbxAccount(env), 200, noStore);
+    // v25.26：片库自动清理（后台「托管：片库自动清理」挑，这里核对了再删）
+    if (sub === 'clean' && request.method === 'POST') {
+      const b = await request.json().catch(() => ({}));
+      return jsonResponse(await libClean(env, ctx, b || {}), 200, noStore);
+    }
     if (sub === 'find' && request.method === 'GET') return jsonResponse({ name: url.searchParams.get('name') || '', found: await dbxFindFolders(env, url.searchParams.get('name') || '') }, 200, noStore);
     if (sub === 'roots' && (request.method === 'PUT' || request.method === 'POST')) {
       const b = await request.json().catch(() => ({}));
@@ -5336,10 +5347,10 @@ async function handleLibMoves(env) {
 //  重复影片 —— 识别 / 清理 / 邮件报告（v17）
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 //  规则（按需求固定，不做花活）：
-//    · 同一部片的多个文件 → 只保留 size 最大的那个，其余删除
+//    · 同一部片的多个文件 → 只保留规格最高的那个，其余删除（v25.26 改：以前留体积最大的）
+//      规格和 App 同一套（appSpecRank：分辨率 → 动态范围 → 音轨 → REMUX），一样高留体积大的 —— 留下的就是 App 显示的那份
 //    · 同规格（同分辨率/HDR/来源/编码）如此，跨规格同样如此
-//      —— 跨规格时若被删的那份分辨率更高（4K WEB-DL 小于 1080p REMUX），
-//         报告里打 ⚠︎ 降规格 标记；行为不变，但你能一眼看见
+//      —— downgrade（⚠︎ 降规格：被删的那份分辨率更高）按这条规则不会再出现，字段留着向下兼容
 //    · 删除走 Dropbox files/delete_v2 → 进回收站（30 天内可还原），不是抹掉
 //
 //  「哪些算同一部片」是这套东西唯一真正的难点。文件名千奇百怪，
@@ -5566,8 +5577,10 @@ function findDupeGroups(videos, { minMb = 200 } = {}) {
 
   for (const mem of buckets.values()) {
     if (mem.length < 2) continue;
-    // 保留规则：size 降序 → 入库时间新者优先 → path 字典序（保证幂等）
+    // 保留规则（v25.26 改，用户：「保留规格较高的那一份」）：规格（和 App 同一套 appSpecRank）降序 → size 降序
+    // → 入库时间新者优先 → path 字典序（保证幂等）。留下的就是 App 显示的那份
     mem.sort((a, b) =>
+      appSpecRank(b.name) - appSpecRank(a.name) ||
       b.size - a.size ||
       (Date.parse(b.added || 0) || 0) - (Date.parse(a.added || 0) || 0) ||
       a.path.localeCompare(b.path));
@@ -5683,6 +5696,154 @@ async function afterPrune(env, ctx, prune) {
   const job = singleFlight(`warm-post-prune:${Date.now()}`, () => warmCaches(env, { full: true })).catch(() => {});
   if (ctx?.waitUntil) ctx.waitUntil(job); else await job;
   return gen;
+}
+
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+//  片库自动清理（v25.26）—— 后台的「托管：片库自动清理」挑出来，这里按片库现在的样子核对一遍再删
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+//  用户（2026-12-21）：「允许自动化系统自动处理重复的电影保留规格较高的那一份电影删除多余的那份，自动处理删除季里缺集的剧集」。
+//  POST /api/admin/lib/clean { movies: [{ keep, drop: [路径…] }], seasons: [季的路径…], dry? }（OS_ADMIN_TOKEN）
+//  后台给的是 App 上报的那一份（可能是几个小时前的），这里一条条再对一遍，对不上的不删、说为什么（held）：
+//    电影：keep 和 drop 都还在片库里；规格按 App 同一套算（appSpecRank：分辨率 → 动态范围 → 音轨 → REMUX，一样高比体积），
+//          keep 不比 drop 低；分卷（CD1 / CD2）、版本（导演剪辑 / 加长 / IMAX…）、集数不一样的不删；预告 / 样片这类名字不删；
+//          两份都 ≥ DUPE_MIN_MB（默认 200MB）；留下的那份不到要删的十分之一（多半是样片）不删
+//    季：  在剧集表里、不是「一个目录装几季」拆出来的；目录名写着一共几集（[全10集] / Full-10 / E01-E10），
+//          现列一次这个目录数集数（一个文件 E01-E02 算两集）确实不够；有认不出集号的文件不删（数不准）；
+//          3 天内有新文件的不删（可能还在传）；下面还有别的季的不删；剧集目录、/auto 这些根目录本身不删
+//  片库锁着：一律不删（423）。一次最多 60 个电影文件、10 个季。
+//  删 = Dropbox files/delete_v2：进回收站，30 天内能还原。删完摘快照、重建剧集表。dry: true 只核对、不删（would 是会删的）。
+//  回 { deleted, held, gone, failed }：gone = 片库里已经没了（删过了、挪走了）
+const CLEAN_MAX_FILES = 60, CLEAN_MAX_SEASONS = 10;
+const CLEAN_QUIET_MS = 3 * 86400_000;
+
+/** 规格高低，和 App 一模一样（MediaSpec.rank + 名字里有 REMUX 加 1）：App 同一部片只显示分高的那份，删掉的永远是 App 不显示的 */
+function appSpecRank(name) {
+  const s = String(name || ''), has = re => re.test(s);
+  const res = has(/4320p|[. _-]8K[. _-]/i) ? 5 : has(/2160p|[. _-]4K[. _-]|UHD/i) ? 4 : has(/1080[pi]/i) ? 3 : has(/720p/i) ? 2 : 1;
+  const hdr = has(/DOLBY[. _-]?VISION|[. _-]DV[. _-]|DoVi/i) ? 4 : has(/HDR10\+|HDR10PLUS/i) ? 3
+    : has(/HDR10|[. _-]HDR[. _-]/i) ? 2 : has(/[. _-]HLG[. _-]/i) ? 1 : 0;
+  const codec = has(/TrueHD/i) ? 'truehd' : has(/DTS[. _-]?X/i) ? 'dts:x' : has(/DTS[. _-]?HD/i) ? 'dts-hd' : has(/DTS/i) ? 'dts'
+    : has(/DDP|DD\+|E-?AC-?3/i) ? 'ddp' : has(/[. _-]DD[. _-]?[257][. ][01]|AC-?3/i) ? 'dd'
+    : has(/FLAC/i) ? 'flac' : has(/AAC/i) ? 'aac' : has(/OPUS/i) ? 'opus' : '';
+  const sound = has(/ATMOS/i) || codec === 'dts:x' ? 3 : codec === 'truehd' || codec === 'dts-hd' ? 2
+    : codec || /(?<![0-9])[2-9][. ][01](?![0-9])/.test(s) ? 1 : 0;
+  return res * 1000 + hdr * 100 + sound * 10 + (has(/remux/i) ? 1 : 0);
+}
+
+/** 一个剧集文件装的是哪几集：S01E01-E02 / S01E01E02 / E01-02 / 第1-2集 算一段，别的照 tvEpOf；认不出集号 → null */
+function cleanEpSpan(name) {
+  const s = String(name || '').replace(/\.[^.]+$/, '');
+  const span = (a, b) => (b > a && b - a <= 30 ? Array.from({ length: b - a + 1 }, (_, i) => a + i) : [a]);
+  let m = /(?:^|[^a-z0-9])S\d{1,2}[ ._-]?E(\d{1,4})(?:[ ._]?-[ ._]?E?(\d{1,4})|[ ._]?E(\d{1,4}))?(?!\d)/i.exec(s);
+  if (m) return span(+m[1], +(m[2] || m[3] || 0));
+  m = /(?:^|[^a-z])EP?(\d{1,4})[ ._]?[-~][ ._]?(?:EP?)?(\d{1,4})(?!\d)/i.exec(s);
+  if (m) return span(+m[1], +m[2]);
+  m = /第\s*(\d{1,4})\s*[-~至到]\s*(\d{1,4})\s*[集话話]/.exec(s);
+  if (m) return span(+m[1], +m[2]);
+  const one = tvEpOf(name);
+  return one && one.ep > 0 ? [one.ep] : null;
+}
+
+async function libClean(env, ctx, b) {
+  if (await libLock(env, true)) throw Object.assign(new Error('片库锁着：不删文件'), { status: 423, code: 'locked' });
+  const dry = !!b.dry;
+  const out = { ok: true, dry, deleted: [], held: [], gone: [], failed: [], ...(dry ? { would: [] } : {}) };
+  const jobs = [];
+  const minMb = dupeMinMb(env), minBytes = minMb * 1024 * 1024;
+
+  // ── 电影 ──
+  const movies = (Array.isArray(b.movies) ? b.movies : []).slice(0, 200);
+  if (movies.length) {
+    const snap = await fetchAllVideosList(env, ctx);
+    const byPath = new Map((snap?.videos || []).map(v => [String(v.path || '').toLowerCase(), v]));
+    for (const g of movies) {
+      const keepP = String((g && g.keep) || '');
+      const keep = byPath.get(keepP.toLowerCase());
+      const drops = [...new Set((Array.isArray(g && g.drop) ? g.drop : []).map(String))].filter(x => x && x.toLowerCase() !== keepP.toLowerCase());
+      for (const dp of drops) {
+        const held = why => out.held.push({ kind: 'movie', path: dp, keep: keepP, why });
+        const d = byPath.get(dp.toLowerCase());
+        if (!d) { out.gone.push({ kind: 'movie', path: dp }); continue; }
+        if (!keep) { held('留下的那份不在片库里了'); continue; }
+        const ki = dupeIdent(keep.name), di = dupeIdent(d.name);
+        if (ki.part !== di.part) { held('分卷不一样（CD1 / CD2 这种是一部片的两半）'); continue; }
+        if (ki.ver !== di.ver) { held('版本不一样（导演剪辑 / 加长 / IMAX…）'); continue; }
+        if (ki.ep !== di.ep) { held('集数不一样'); continue; }
+        if (ki.generic || di.generic) { held('名字是预告、样片这类，不自动删'); continue; }
+        const ks = keep.size || 0, ds = d.size || 0;
+        if (ks < minBytes || ds < minBytes) { held(`有一份小于 ${minMb}MB`); continue; }
+        if (ks * 10 < ds) { held('留下的那份不到要删的十分之一，多半是样片'); continue; }
+        const kr = appSpecRank(keep.name), dr = appSpecRank(d.name);
+        if (kr < dr || (kr === dr && ks < ds)) { held('要删的这份规格更高（App 的上报可能旧了）'); continue; }
+        if (jobs.length >= CLEAN_MAX_FILES) { held(`一次最多删 ${CLEAN_MAX_FILES} 个，下一轮接着`); continue; }
+        jobs.push({ kind: 'movie', path: d.path, name: d.name, size: ds, keep: keep.path });
+      }
+    }
+  }
+
+  // ── 季 ──
+  const seasons = (Array.isArray(b.seasons) ? b.seasons : []).slice(0, 100).map(String);
+  if (seasons.length) {
+    const t = await tvData(env, ctx);
+    const series = (t && t.series) || [];
+    const byPath = new Map(series.map(x => [String(x.path || '').toLowerCase(), x]));
+    const roots = [tvRoot(env), autoTvRoot(env)].filter(Boolean);
+    const aroot = autoRoot(env), sub = autoTvSub(env);
+    const keepOut = [...roots, aroot, aroot && sub ? `${aroot}/${sub}` : '', ...(await libRoots(env))].filter(Boolean).map(x => x.toLowerCase());
+    let n = 0;
+    for (const p of seasons) {
+      const held = why => out.held.push({ kind: 'season', path: p, why });
+      const s = byPath.get(p.toLowerCase());
+      if (!s) { out.gone.push({ kind: 'season', path: p }); continue; }
+      if (p.includes('#')) { held('一个目录装了好几季，不整个删'); continue; }
+      const want = +s.declared || 0;
+      if (!want) { held('目录名没写一共几集'); continue; }
+      if (!roots.some(r => pathUnder(p, r)) || keepOut.includes(p.toLowerCase())) { held('不在剧集目录或 /auto 里面'); continue; }
+      if (series.some(o => o !== s && pathUnder(String(o.path || '').split('#')[0], p))) { held('下面还有别的季'); continue; }
+      if (n >= CLEAN_MAX_SEASONS) { held(`一次最多删 ${CLEAN_MAX_SEASONS} 季，下一轮接着`); continue; }
+      // 现列一次：剧集表可能是几分钟前的，这几分钟里正好传进来的不能当成没有
+      let entries;
+      try { entries = await dbxListTree(s.path, env); } catch (e) { held('列不出这个目录：' + String((e && e.message) || e).slice(0, 120)); continue; }
+      const have = new Set();
+      let loose = 0, newest = 0, files = 0, size = 0;
+      for (const e of entries) {
+        if (e['.tag'] !== 'file' || !isVideoName(e.name || '')) continue;
+        const rel = String(e.path_display || '').slice(s.path.length + 1).split('/');
+        if (rel.slice(0, -1).some(x => TV_SKIP_DIR.test(x.trim())) || TV_SKIP.test(e.name)) continue;
+        const one = tvEpOf(e.name);
+        if (one && one.season === 0) continue;                 // S00 特别篇不算
+        const at = Date.parse(e.server_modified || e.client_modified || '') || 0;
+        if (at > newest) newest = at;
+        files++; size += e.size || 0;
+        const sp = cleanEpSpan(e.name);
+        if (!sp) { loose++; continue; }
+        for (const x of sp) have.add(x);
+      }
+      if (!files) { out.gone.push({ kind: 'season', path: p }); continue; }
+      if (loose) { held(`有 ${loose} 个文件认不出是第几集，数不准`); continue; }
+      if (have.size >= want) { held(`其实是齐的（${have.size} 集，有的文件一个装了几集）`); continue; }
+      if (!newest || Date.now() - newest < CLEAN_QUIET_MS) { held('3 天内还有新文件，可能还在传'); continue; }
+      n++;
+      jobs.push({ kind: 'season', path: s.path, title: s.title || '', season: s.season || 0, want, have: have.size, files, size });
+    }
+  }
+
+  if (dry) { out.would = jobs; return out; }
+  const res = await parallel(jobs.map(j => () => dbxDeleteFile(j.path, env)), 4);
+  jobs.forEach((j, i) => {
+    const r = res[i];
+    if (r && r.ok) out.deleted.push(j);
+    else if (/not_found/.test((r && r.error) || '')) out.gone.push({ kind: j.kind, path: j.path });
+    else out.failed.push({ ...j, error: String((r && (r.error || r.message)) || 'unknown').slice(0, 200) });
+  });
+  const mv = out.deleted.filter(j => j.kind === 'movie');
+  if (mv.length) await afterPrune(env, ctx, { deleted: mv });
+  if (out.deleted.some(j => j.kind === 'season')) {
+    // 和 afterPrune 一样用一次性的键：cron 那趟可能是删之前起飞的，拿回来的是删之前的表
+    const job = singleFlight(`tv-scan-post-clean:${Date.now()}`, () => tvRefresh(env, ctx, { fresh: true, metaMs: 0 })).catch(() => {});
+    if (ctx?.waitUntil) ctx.waitUntil(job); else await job;
+  }
+  return out;
 }
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━

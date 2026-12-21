@@ -1,0 +1,240 @@
+// v25.26：片库自动清理（POST /api/admin/lib/clean）——重复的电影删规格低的那份、缺集的季整个删；
+// 每一条都按片库现在的样子再对一遍，对不上的不删、说为什么。用一个内存里的 Dropbox 替身：node tests/clean.mjs
+import crypto from 'node:crypto';
+import * as H from './harness.mjs';
+
+let pass = 0, fail = 0;
+const ok = (c, n, x) => { if (c) pass++; else { fail++; console.log('✗', n, x !== undefined ? JSON.stringify(x).slice(0, 900) : ''); } };
+const settle = async () => { while (H.pending.length) await Promise.all(H.pending.splice(0)); };
+
+class MemR2 {
+  constructor() { this.m = new Map(); }
+  async put(key, value, opts = {}) {
+    const body = typeof value === 'string' ? value : Buffer.from(value instanceof ArrayBuffer ? new Uint8Array(value) : value).toString('utf8');
+    this.m.set(key, { body, meta: (opts && opts.customMetadata) || {}, etag: crypto.randomUUID() });
+    return { etag: this.m.get(key).etag };
+  }
+  async get(key) {
+    const e = this.m.get(key);
+    if (!e) return null;
+    return { body: { cancel: async () => {} }, etag: e.etag, json: async () => JSON.parse(e.body), text: async () => e.body,
+      arrayBuffer: async () => new TextEncoder().encode(e.body).buffer, customMetadata: e.meta, httpMetadata: {} };
+  }
+  async head(key) { const e = this.m.get(key); return e ? { etag: e.etag, customMetadata: e.meta } : null; }
+  async delete(key) { this.m.delete(key); }
+  async list({ prefix = '', limit = 1000, cursor } = {}) {
+    const keys = [...this.m.keys()].filter(k => k.startsWith(prefix)).sort();
+    const start = cursor ? +cursor : 0, page = keys.slice(start, start + limit), more = start + limit < keys.length;
+    return { objects: page.map(k => ({ key: k, size: this.m.get(k).body.length })), truncated: more, cursor: more ? String(start + limit) : undefined };
+  }
+}
+Object.assign(H.env, { ROOT_FOLDER: '/ram', TV_FOLDER: '/ram2', FILE_CACHE: new MemR2(), OS_ADMIN_TOKEN: 'a'.repeat(32) });
+
+/* 内存里的 Dropbox：files（小写路径 → 条目）；delete_v2 真的删（文件或整个文件夹），删过的记在 trash */
+const GB = 1024 ** 3, MB = 1024 ** 2, DAY = 86400_000;
+const D = { files: new Map(), log: [], trash: [], deleteFail: new Set() };
+const iso = t => new Date(t).toISOString().replace(/\.\d{3}Z$/, 'Z');
+let seq = 0;
+function put(p, size, ageDays = 30) {
+  const t = Date.now() - ageDays * DAY;
+  const e = { '.tag': 'file', name: p.split('/').pop(), path_display: p, path_lower: p.toLowerCase(), id: 'id:' + (++seq), size,
+    content_hash: crypto.createHash('sha256').update(p).digest('hex'), server_modified: iso(t), client_modified: iso(t) };
+  D.files.set(e.path_lower, e); D.log.push(e);
+  return e;
+}
+const under = (p, dir) => { const d = dir.toLowerCase(); return !d || p === d || p.startsWith(d + '/'); };
+function listing(dir, recursive) {
+  const d = String(dir || '').toLowerCase();
+  const all = [...D.files.values()].filter(e => under(e.path_lower, d) && e.path_lower !== d);
+  const files = all.filter(e => recursive || !e.path_lower.slice(d.length + 1).includes('/'));
+  const folders = new Map();
+  for (const e of all) {
+    const parts = e.path_display.slice(dir.length).split('/').filter(Boolean).slice(0, -1);
+    let acc = dir;
+    for (const seg of parts) {
+      acc += '/' + seg;
+      if (!folders.has(acc.toLowerCase())) folders.set(acc.toLowerCase(), { '.tag': 'folder', name: seg, path_display: acc, path_lower: acc.toLowerCase(), id: 'id:dir' + acc });
+      if (!recursive) break;
+    }
+  }
+  return [...folders.values(), ...files];
+}
+const known = d => !d || [...D.files.keys()].some(k => under(k, d.toLowerCase()) && k !== d.toLowerCase());
+const base = globalThis.fetch;
+globalThis.fetch = async (input, init = {}) => {
+  const req = input instanceof Request ? input : new Request(input, init);
+  const u = new URL(req.url);
+  if (u.host !== 'api.dropboxapi.com' || u.pathname === '/oauth2/token') return base(input, init);
+  if (u.pathname === '/2/users/get_current_account') return Response.json({ account_id: 'dbid:x', email: 'x@example.com', account_type: { '.tag': 'pro' }, root_info: { '.tag': 'user', root_namespace_id: '1', home_namespace_id: '1' } });
+  const body = await req.clone().json().catch(() => ({}));
+  const nf = () => new Response(JSON.stringify({ error_summary: 'path_lookup/not_found/..', error: { '.tag': 'path_lookup', path_lookup: { '.tag': 'not_found' } } }), { status: 409 });
+  if (u.pathname === '/2/files/list_folder') {
+    if (!known(body.path || '')) return nf();
+    return Response.json({ entries: listing(body.path || '', !!body.recursive), has_more: false, cursor: `vd:${D.log.length}:${body.path || ''}:${body.recursive ? 1 : 0}` });
+  }
+  if (u.pathname === '/2/files/list_folder/continue') {
+    const [, at, dir, rec] = String(body.cursor).split(':');
+    const entries = D.log.slice(+at).filter(e => under(e.path_lower, dir.toLowerCase()) && (rec === '1' || !e.path_lower.slice(dir.length + 1).includes('/')));
+    return Response.json({ entries, has_more: false, cursor: `vd:${D.log.length}:${dir}:${rec}` });
+  }
+  if (u.pathname === '/2/files/delete_v2') {
+    const p = String(body.path || '').toLowerCase();
+    if (D.deleteFail.has(p)) return new Response(JSON.stringify({ error_summary: 'too_many_write_operations/..' }), { status: 429 });
+    const hit = [...D.files.keys()].filter(k => under(k, p));
+    if (!hit.length) return nf();
+    for (const k of hit) { const e = D.files.get(k); D.files.delete(k); D.log.push({ '.tag': 'deleted', name: e.name, path_display: e.path_display, path_lower: e.path_lower }); }
+    D.trash.push(body.path);
+    return Response.json({ metadata: { '.tag': hit.length === 1 && hit[0] === p ? 'file' : 'folder', path_display: body.path } });
+  }
+  if (u.pathname === '/2/files/get_metadata') {
+    const p = String(body.path || '').toLowerCase();
+    const f = D.files.get(p);
+    if (f) return Response.json(f);
+    if (!p || !known(p)) return nf();
+    return Response.json({ '.tag': 'folder', name: p.split('/').pop(), path_display: body.path, path_lower: p, id: 'id:dir' + p });
+  }
+  return new Response('not mocked: ' + u.pathname, { status: 404 });
+};
+
+const exp = Math.floor(Date.now() / 1000) + 3600;
+const cookie = `auth=${exp}.${crypto.createHmac('sha256', H.SECRET).update(`sess|${exp}`).digest('hex')}`;
+const get = async (u) => { const r = await H.call(u, 'GET', { Cookie: cookie }); return { status: r.status, body: await r.json().catch(() => null) }; };
+const admin = async (sub, method = 'GET', body, token = H.env.OS_ADMIN_TOKEN) => {
+  const r = await H.worker.fetch(new Request(`https://w.test/api/admin/lib/${sub}`, { method, headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+    body: body ? JSON.stringify(body) : undefined }), H.env, H.ctx);
+  const out = { status: r.status, body: await r.json().catch(() => null) };
+  await settle();
+  return out;
+};
+const clean = b => admin('clean', 'POST', b);
+const allPaths = async () => ((await get('/api/all')).body?.videos || []).map(v => v.path).sort();
+const tvList = async () => ((await get('/api/tv?refresh=1')).body?.series || []);
+const has = p => D.files.has(p.toLowerCase());
+const why = (r, p) => ((r.body?.held || []).find(x => x.path === p) || {}).why || '';
+
+// ── 片库：电影（重复的几组）、剧集（几季）
+const M = {
+  uhd: put('/ram/Dune.2021.2160p.UHD.BluRay.REMUX.DV.HDR.TrueHD.Atmos.7.1.mkv', 60 * GB),
+  hd: put('/ram/Dune.2021.1080p.BluRay.x264.DTS.5.1.mkv', 12 * GB),
+  hd2: put('/ram/Sub/Dune (2021) 1080p WEB-DL.mkv', 8 * GB),
+  aLo: put('/ram/Arrival.2016.1080p.WEB-DL.DDP5.1.mkv', 6 * GB),
+  aHi: put('/ram/Arrival.2016.2160p.WEB-DL.DV.DDP5.1.Atmos.mkv', 20 * GB),
+  cd1: put('/ram/Heat.1995.CD1.1080p.mkv', 4 * GB),
+  cd2: put('/ram/Heat.1995.CD2.1080p.mkv', 4 * GB),
+  dc: put("/ram/Blade.Runner.1982.Director's.Cut.1080p.mkv", 9 * GB),
+  th: put('/ram/Blade.Runner.1982.1080p.BluRay.mkv', 8 * GB),
+  big: put('/ram/Tiny.2020.2160p.mkv', 30 * GB),
+  small: put('/ram/Tiny.2020.1080p.mkv', 150 * MB),
+  fat: put('/ram/Fat.2020.1080p.mkv', 40 * GB),
+  thin: put('/ram/Fat.2020.2160p.mkv', 3 * GB)
+};
+// 剧集：/ram2 底下
+const S = {
+  gap: '/ram2/Gap.Show.S01.[全10集].1080p', full: '/ram2/Full.Show.S01.Full-6', loose: '/ram2/Loose.Show.S01.[全8集]',
+  fresh: '/ram2/Fresh.Show.S01.[全10集]', nodecl: '/ram2/Plain.Show.S01', multi: '/ram2/Multi.Show.S01.[全6集]'
+};
+for (let i = 1; i <= 5; i++) put(`${S.gap}/Gap.Show.S01E0${i}.1080p.mkv`, 2 * GB);
+put(`${S.gap}/Extras/Gap.Show.Behind.The.Scenes.mkv`, 1 * GB);                   // 花絮目录：不算
+put(`${S.full}/Full.Show.S01E01-E02.mkv`, 2 * GB);                                // 一个文件两集
+for (let i = 3; i <= 6; i++) put(`${S.full}/Full.Show.S01E0${i}.mkv`, 2 * GB);
+for (let i = 1; i <= 3; i++) put(`${S.loose}/Loose.Show.S01E0${i}.mkv`, 2 * GB);
+put(`${S.loose}/Loose.Show.Finale.Uncut.mkv`, 2 * GB);                              // 认不出集号
+for (let i = 1; i <= 2; i++) put(`${S.fresh}/Fresh.Show.S01E0${i}.mkv`, 2 * GB);
+put(`${S.fresh}/Fresh.Show.S01E03.mkv`, 2 * GB, 1);                                 // 昨天才传进来
+for (let i = 1; i <= 2; i++) put(`${S.nodecl}/Plain.Show.S01E0${i}.mkv`, 2 * GB);
+put(`${S.multi}/Multi.Show.S01E01E02.mkv`, 2 * GB);
+put(`${S.multi}/Multi.Show.S01E03.mkv`, 2 * GB);
+
+let paths = await allPaths();
+ok(paths.length === 13 && paths.includes(M.hd.path_display), '开始：片库 13 个电影文件', paths.length);
+const tvs = await tvList();
+const sp = p => tvs.find(s => String(s.path || '').toLowerCase() === p.toLowerCase());
+ok(sp(S.gap) && sp(S.gap).declared === 10 && sp(S.gap).episodes === 5, '开始：缺集的季在剧集表里（10 集只有 5 集）', tvs.map(s => [s.path, s.episodes, s.declared]));
+
+// ── 门
+ok((await H.worker.fetch(new Request('https://w.test/api/admin/lib/clean', { method: 'POST', body: '{}' }), H.env, H.ctx)).status === 401, '不带机密：401');
+ok((await admin('clean', 'POST', {}, 'b'.repeat(32))).status === 401, '机密不对：401');
+
+// ── 只核对（dry）：不删，回会删哪些
+let r = await clean({ dry: true, movies: [{ keep: M.uhd.path_display, drop: [M.hd.path_display] }], seasons: [S.gap] });
+ok(r.status === 200 && r.body.dry === true && r.body.would.length === 2 && r.body.deleted.length === 0 && has(M.hd.path_display) && has(`${S.gap}/Gap.Show.S01E01.1080p.mkv`),
+   'dry：只回会删的，一个都不删', r.body);
+
+// ── 电影：留规格高的、删规格低的；各种不该删的说为什么
+r = await clean({ movies: [
+  { keep: M.uhd.path_display, drop: [M.hd.path_display, M.hd2.path_display] },     // 两份低的都删
+  { keep: M.aLo.path_display, drop: [M.aHi.path_display] },                         // 上报旧了：要删的更高
+  { keep: M.cd1.path_display, drop: [M.cd2.path_display] },                         // 分卷
+  { keep: M.th.path_display, drop: [M.dc.path_display] },                           // 版本
+  { keep: M.big.path_display, drop: [M.small.path_display] },                       // 太小（样片）
+  { keep: M.thin.path_display, drop: [M.fat.path_display] },                        // 留下的不到十分之一
+  { keep: '/ram/Gone.2020.2160p.mkv', drop: [M.th.path_display] },                  // 留下的那份不在了
+  { keep: M.uhd.path_display, drop: ['/ram/Never.Was.2020.1080p.mkv'] }             // 要删的本来就没有
+] });
+const del = (r.body?.deleted || []).map(x => x.path).sort();
+ok(r.status === 200 && del.length === 2 && del.includes(M.hd.path_display) && del.includes(M.hd2.path_display), '删了规格低的两份', r.body);
+ok(!has(M.hd.path_display) && !has(M.hd2.path_display) && has(M.uhd.path_display) && D.trash.includes(M.hd.path_display), 'Dropbox 里删掉了（进回收站），高的留着');
+ok(/规格更高/.test(why(r, M.aHi.path_display)) && has(M.aHi.path_display), '要删的那份规格更高：不删', why(r, M.aHi.path_display));
+ok(/分卷/.test(why(r, M.cd2.path_display)) && has(M.cd2.path_display), 'CD1 / CD2：不删', why(r, M.cd2.path_display));
+ok(/版本/.test(why(r, M.dc.path_display)) && has(M.dc.path_display), '导演剪辑和普通版：不删', why(r, M.dc.path_display));
+ok(/小于 200MB/.test(why(r, M.small.path_display)) && has(M.small.path_display), '有一份小于 200MB：不删', why(r, M.small.path_display));
+ok(/十分之一/.test(why(r, M.fat.path_display)) && has(M.fat.path_display), '留下的不到要删的十分之一：不删', why(r, M.fat.path_display));
+ok(/留下的那份不在/.test(why(r, M.th.path_display)) && has(M.th.path_display), '留下的那份不在片库里：不删', why(r, M.th.path_display));
+ok((r.body.gone || []).some(x => x.path === '/ram/Never.Was.2020.1080p.mkv'), '要删的本来就没有：gone');
+paths = await allPaths();
+ok(!paths.includes(M.hd.path_display) && !paths.includes(M.hd2.path_display) && paths.includes(M.uhd.path_display), '片库快照里摘掉了删的两份', paths);
+// 再叫一次同样的：已经删了 → gone，不报错
+r = await clean({ movies: [{ keep: M.uhd.path_display, drop: [M.hd.path_display] }] });
+ok(r.status === 200 && r.body.deleted.length === 0 && r.body.gone.some(x => x.path === M.hd.path_display), '再叫一次：已经删了的算 gone', r.body);
+
+// ── 季：缺集的整个删；齐的、认不出集号的、刚传进来的、没写一共几集的不删
+r = await clean({ seasons: [S.gap, S.full, S.loose, S.fresh, S.nodecl, S.multi, '/ram2/Nope.Show.S01'] });
+const sd = (r.body?.deleted || []).map(x => x.path.toLowerCase()).sort();
+ok(r.status === 200 && sd.length === 2 && sd.includes(S.gap.toLowerCase()) && sd.includes(S.multi.toLowerCase()) && !known(S.gap) && !known(S.multi)
+   && D.trash.some(x => x.toLowerCase() === S.gap.toLowerCase()), '缺集的季整个删（进回收站）', r.body);
+const gd = r.body.deleted.find(x => x.path.toLowerCase() === S.gap.toLowerCase()) || {};
+ok(gd.want === 10 && gd.have === 5 && gd.files === 5, '记下一共几集、有几集（花絮目录不算）', gd);
+const md = r.body.deleted.find(x => x.path.toLowerCase() === S.multi.toLowerCase()) || {};
+ok(md.want === 6 && md.have === 3 && md.files === 2, 'S01E01E02 算两集：6 集只有 3 集，照样是缺集', md);
+ok(/齐/.test(why(r, S.full)) && known(S.full), '一个文件两集算两集：齐的不删', why(r, S.full));
+ok(/认不出/.test(why(r, S.loose)) && known(S.loose), '有认不出集号的文件：不删', why(r, S.loose));
+ok(/3 天内/.test(why(r, S.fresh)) && known(S.fresh), '3 天内有新文件：不删', why(r, S.fresh));
+ok(/没写一共几集/.test(why(r, S.nodecl)) && known(S.nodecl), '目录名没写一共几集：不删', why(r, S.nodecl));
+ok((r.body.gone || []).some(x => x.path === '/ram2/Nope.Show.S01'), '剧集表里没有的季：gone');
+const tv2 = await tvList();
+ok(!tv2.some(s => String(s.path || '').toLowerCase() === S.gap.toLowerCase()) && tv2.some(s => String(s.path || '').toLowerCase() === S.full.toLowerCase()),
+   '删完重建了剧集表：缺集的那季没了，别的还在', tv2.map(s => s.path));
+// 剧集根目录本身不删
+r = await clean({ seasons: ['/ram2'] });
+ok(r.status === 200 && r.body.deleted.length === 0 && known('/ram2'), '剧集根目录本身：不删', r.body);
+
+// ── 删失败：说出来，文件还在
+D.deleteFail.add(M.aLo.path_lower);
+r = await clean({ movies: [{ keep: M.aHi.path_display, drop: [M.aLo.path_display] }] });
+ok(r.status === 200 && r.body.deleted.length === 0 && r.body.failed.length === 1 && /too_many_write/.test(r.body.failed[0].error) && has(M.aLo.path_display), '删失败：列在 failed，文件还在', r.body);
+D.deleteFail.clear();
+
+// ── 片库锁着：一律不删（423）
+let st = await admin('lock', 'POST', { by: 'test', note: '整理' });
+ok(st.status === 200 && st.body.lock && st.body.lock.on === true, '锁上片库', st.body);
+r = await clean({ movies: [{ keep: M.aHi.path_display, drop: [M.aLo.path_display] }] });
+ok(r.status === 423 && has(M.aLo.path_display), '片库锁着：423，不删', r);
+st = await admin('unlock', 'POST', {});
+r = await clean({ movies: [{ keep: M.aHi.path_display, drop: [M.aLo.path_display] }] });
+ok(r.status === 200 && r.body.deleted.length === 1 && !has(M.aLo.path_display), '解锁以后照常删', r.body);
+
+// ── 规格排序和 App 一致（appSpecRank）、多集文件认几集（cleanEpSpan）
+const C = await H.internals();
+const rank = n => C.appSpecRank(n);
+ok(rank('X.2160p.DV.mkv') > rank('X.2160p.HDR10.mkv') && rank('X.2160p.HDR10.mkv') > rank('X.2160p.mkv') && rank('X.2160p.mkv') > rank('X.1080p.DV.Atmos.mkv'),
+   '分辨率 → 动态范围', [rank('X.2160p.DV.mkv'), rank('X.2160p.HDR10.mkv'), rank('X.2160p.mkv'), rank('X.1080p.DV.Atmos.mkv')]);
+ok(rank('X.1080p.TrueHD.Atmos.mkv') > rank('X.1080p.DTS-HD.MA.mkv') && rank('X.1080p.DTS-HD.MA.mkv') > rank('X.1080p.AAC.mkv') && rank('X.1080p.AAC.mkv') > rank('X.1080p.mkv'),
+   '音轨：全景声 > 无损 > 有损 > 没写');
+ok(rank('X.1080p.BluRay.REMUX.mkv') === rank('X.1080p.BluRay.mkv') + 1, 'REMUX 加 1');
+const span = n => JSON.stringify(C.cleanEpSpan(n));
+ok(span('S.S01E01-E03.mkv') === '[1,2,3]' && span('S.S01E04E05.mkv') === '[4,5]' && span('S.E06-07.mkv') === '[6,7]' && span('第8-9集.mkv') === '[8,9]',
+   '一个文件几集：S01E01-E03 / S01E04E05 / E06-07 / 第8-9集', [span('S.S01E01-E03.mkv'), span('S.S01E04E05.mkv'), span('S.E06-07.mkv'), span('第8-9集.mkv')]);
+ok(span('S.S01E10.mkv') === '[10]' && span('Finale.Uncut.mkv') === 'null' && span('S.S01E01-E99.mkv') === '[1]', '一集；认不出 → null；跨度离谱只算第一集');
+
+console.log(fail ? `✗ 片库自动清理 ${pass} 项通过，${fail} 项失败` : `✓ 片库自动清理 ${pass} 项全部通过`);
+process.exit(fail ? 1 : 0);
