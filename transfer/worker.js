@@ -2357,6 +2357,18 @@
 //      fix = root_namespace 指着别处（团队空间的根目录）就清掉，之后写进个人文件夹
 //    · /api/link/stopall：job/list 的 runningIds 挨个 job/stop（一次最多 36 个，多了回 more），
 //      没有 runningIds 的老 rclone 按正在传的文件所属的组 job/stopgroup
+//  923 外部的限制是「等」，不是「重试」（用户 2026-12-22「后台应该是高度自动化的」「配额不是硬上限是错误的
+//      Dropbox在空间满的时候所有上传内容都不会保存」）
+//    根因（线上 2026-12-20）：Dropbox 满了以后 rclone 报的剩余空间溢出成 8 EB 级的数，被当成「有空间」，同一批从 PikPak
+//      整份重下 178 次、烧掉约 4.5 TB，把 PikPak 的「本月下载流量」用完了；之后原生接口一律 monthly_download_size_exceeded。
+//      另外 6 次保存传输设置有 4 次被拒，3 次只是 'dropbox3' 少写了冒号
+//    · 错误多一个稳定的 code（linkWhy）：pk_traffic（PikPak 本月流量用完，带 used / limit）、dst_full（Dropbox 满了）。
+//      两样都不算「VPS 抖了」：回 422，不回 502
+//    · job / jobs 问进度时看见这两种错，当场停掉作业（stopped: 1）：dst_full 马上停；pk_traffic 等已经在写的文件收完尾再停
+//    · copy / batch-copy 开之前先问目标剩多少：装不下就不开（422 dst_full，带 need / free）；
+//      原生接口半小时内刚报过流量用完，也不开（422 pk_traffic）
+//    · about 的数过一遍 tfRoom：用的比总的多 = 剩 0，溢出的按「总 − 用」，全是 0 = 没问到（unknown），不当成满、也不当成有空间
+//    · 远端名字收得宽松（补冒号、去空格、认大小写），改了什么在 fixed 里说；config 多回 remotes（只有名字和类型）
 //  注意: Worker 出站仅支持 HTTP 端口 80/8080/8880/2052/2082/2086/2095
 //        因此 VPS 面板服务默认跑在 8080
 // ============================================================
@@ -2430,7 +2442,7 @@ function isBlockedHost(host) {
 /* 版本标识单一来源。核心名与编号分开存，是因为编号每次都动、名字不动；
    拼好的 VER 同时供 /version、关于卡、window.Cuven 三处消费，不会走散。 */
 const CORE  = 'Cuven Bangkok';
-const BUILD = '922 / (S)';
+const BUILD = '923 / (S)';
 const VER   = CORE + ' ' + BUILD;
 
 export default {
@@ -13662,6 +13674,10 @@ const HTML = `
     [['permission denied', 'forbidden', 'access denied', 'operation not permitted', 'http 403'],
      '没有权限',
      '当前账号对该位置没有读写权限。请更换账号，或向管理员申请权限。'],
+    /* [923] PikPak 本月的下载流量用完了：不是出错，等它重置 */
+    [['monthly_download_size_exceeded', 'daily_download_size_exceeded', 'downstream traffic'],
+     '在等 PikPak 流量重置',
+     'PikPak 这个账号的下载流量用完了，重置以前重试也下不了。等它重置，或者换一个还有流量的账号。'],
     [['no space left', 'insufficient_space', 'insufficient space', 'over quota',
       'quota exceeded', 'storage quota', 'not enough space'],
      '目标位置空间不足',
@@ -14059,6 +14075,30 @@ function tfRemotes(v) {
   for (const x of a) { const r = String(x || '').trim(); if (/^[A-Za-z0-9_\-]{1,40}:$/.test(r) && !out.includes(r)) out.push(r); }
   return out;
 }
+/** [923] 人填的远端名字宽松一点收：去空格、全角冒号当半角、少了冒号补上、大小写按 rclone 里已有的对（known = 「名字:」的数组）。
+    线上 6 次保存有 3 次是 'dropbox3' 少写冒号被拒。回「名字:」；认不出来的回 '' */
+function tfRemoteFix(v, known) {
+  const n = String(v == null ? '' : v).replace(/\s+/g, '').replace(/[:：]+$/, '');
+  if (!/^[A-Za-z0-9_\-]{1,40}$/.test(n)) return '';
+  const r = n + ':', have = known || [];
+  if (have.includes(r)) return r;
+  const same = have.filter(x => x.toLowerCase() === r.toLowerCase());
+  return same.length === 1 ? same[0] : r;
+}
+/** [923] rclone 里有哪些远端：[{ name: '名字:', type }]。类型要一个一个 config/get —— 那里面有令牌和密钥，只取 type，别的当场丢掉。
+    每个 isolate 记一分钟；问不到回 { error }（看设置照样看得到） */
+let TF_REMOTES = { at: 0, k: '', v: null };
+async function tfRemoteList(env, fresh) {
+  const c = linkCfg(env), k = c.host + ':' + c.port;
+  if (!fresh && TF_REMOTES.v && TF_REMOTES.k === k && Date.now() - TF_REMOTES.at < 60000) return { list: TF_REMOTES.v };
+  const lr = await linkRc(env, 'config/listremotes', {}, 8000);
+  if (!lr.ok) return { error: String(lr.error || '出错了').slice(0, 200) };
+  const names = ((lr.data || {}).remotes || []).map(x => String(x).replace(/:$/, '')).slice(0, 24);
+  const ts = await linkPool(names, 4, n => linkRc(env, 'config/get', { name: n }, 6000));
+  const list = names.map((n, i) => Object.assign({ name: n + ':', type: ts[i].ok ? String((ts[i].data || {}).type || '') : '' }, tfLocked(n) ? { locked: 1 } : {}));
+  if (ts.every(x => x.ok)) TF_REMOTES = { at: Date.now(), k, v: list };
+  return { list };
+}
 /** [915] 这一次写进哪个 Dropbox：不给 = 主目标；给了必须是主目标或者「更多」里的一个 */
 function tfDst(c, dst) {
   if (dst == null || dst === '') return c.dropbox;
@@ -14071,11 +14111,12 @@ function tfCfgSrc(env) {
   for (const [k, e] of Object.entries(TF_CFG_FIELDS)) out[k] = o[k] != null ? 'console' : (env[e] != null && env[e] !== '' ? 'env' : 'default');
   return out;
 }
-/** 控制台填的一组设置：逐项校验，回 [清洗过的, 出错的说明] */
-function tfCfgClean(set, cur) {
-  const out = {}, bad = [];
+/** 控制台填的一组设置：逐项校验，回 [清洗过的, 出错的说明, 替人改了什么]
+    [923] known：rclone 里已有的远端（「名字:」），大小写按它对 */
+const TF_REMOTE_LABEL = { webdav: 'WebDAV 远端', pikpak: 'PikPak 远端', dropbox: 'Dropbox 远端' };
+function tfCfgClean(set, known) {
+  const out = {}, bad = [], fixed = [];
   const host = v => /^[a-zA-Z0-9.\-]{1,253}$/.test(v) && !isBlockedHost(v);
-  const remote = v => /^[A-Za-z0-9_\-]{1,40}:$/.test(v);
   for (const [k, raw] of Object.entries(set || {})) {
     if (!Object.hasOwn(TF_CFG_FIELDS, k) || raw == null) continue;
     const v = String(raw).trim();
@@ -14085,21 +14126,30 @@ function tfCfgClean(set, cur) {
     else if (k === 'port') { const n = parseInt(v, 10); if (ALLOWED_PORTS.has(n)) out.port = String(n); else bad.push('端口必须是 80 / 8080 / 8880 / 2052 / 2082 / 2086 / 2095 之一（Cloudflare Worker 出站限制）'); }
     else if (k === 'user') { if (v && v.length <= 64 && !v.includes(':')) out.user = v; else bad.push('用户名 1–64 个字符，不能有冒号'); }
     else if (k === 'webdav' || k === 'pikpak' || k === 'dropbox') {
-      if (tfLocked(v)) bad.push(TF_LOCK_MSG);                       // [916]
-      else if (remote(v)) out[k] = v; else bad.push(k + ' 远端要写成「名字:」，比如 ' + k + ':');
+      const r = tfRemoteFix(v, known);
+      if (tfLocked(r)) bad.push(TF_LOCK_MSG);                       // [916]
+      else if (r) { out[k] = r; if (r !== String(raw)) fixed.push(TF_REMOTE_LABEL[k] + '：' + String(raw).slice(0, 60) + ' → ' + r); }
+      else bad.push(k + ' 远端要写成「名字:」，比如 ' + k + ':');
     }
     else if (k === 'auto') { if (v && v.length <= 80 && !/(^|\/)\.\.(\/|$)|[:\\]/.test(v)) out.auto = v.replace(/^\/+|\/+$/g, ''); else bad.push('落点文件夹不对（不能有 .. 和冒号）'); }
     else if (k === 'tv') { const n = linkName(v); if (n) out.tv = n; else bad.push('剧集区只能是一层名字（不能有斜杠、..）'); }
     else if (k === 'more') {
-      const a = Array.isArray(raw) ? raw.map(x => String(x || '').trim()).filter(Boolean) : v.split(/[,，\s]+/).filter(Boolean);
-      const wrong = a.filter(x => !/^[A-Za-z0-9_\-]{1,40}:$/.test(x));
-      if (a.some(tfLocked)) bad.push(TF_LOCK_MSG);                   // [916]
+      /* [923] 逗号（全角半角）、空格都算分隔；光剩一个冒号的（「dropbox3 :」拆出来的）不算 */
+      const a = (Array.isArray(raw) ? raw : [raw]).flatMap(x => String(x == null ? '' : x).split(/[,，\s]+/)).filter(x => x.replace(/[:：]/g, ''));
+      const fx = a.map(x => tfRemoteFix(x, known));
+      const wrong = a.filter((x, i) => !fx[i]);
+      if (fx.some(tfLocked)) bad.push(TF_LOCK_MSG);                  // [916]
       else if (wrong.length) bad.push('更多 Dropbox 目标要写成「名字:」，比如 dropbox3:（不对的：' + wrong.slice(0, 5).join('、') + '）');
-      else if (a.length > 8) bad.push('更多 Dropbox 目标最多 8 个');
-      else out.more = tfRemotes(a).join(',');
+      else {
+        const uniq = tfRemotes(fx);
+        if (uniq.length > 8) { bad.push('更多 Dropbox 目标最多 8 个'); continue; }
+        out.more = uniq.join(',');
+        a.forEach((x, i) => { if (x !== fx[i]) fixed.push('更多 Dropbox 目标：' + x + ' → ' + fx[i]); });
+        if (uniq.length < fx.length) fixed.push('更多 Dropbox 目标：重复的只留一个');
+      }
     }
   }
-  return [out, bad];
+  return [out, bad, fixed];
 }
 async function tfCfgSave(env, set) {
   const raw = await env.CFG.get(TF_CFG_KEY);
@@ -14256,6 +14306,105 @@ async function tfErrors(env) {
    光秃秃的 429 / 503 / EOF / tls 会撞上文件名、路径里的数字和字母 */
 const LINK_TRANSIENT = /\b(timeout|timed out|deadline exceeded|connection (reset|refused)|unexpected EOF|broken pipe|no such host|TLS handshake|too_many_requests|too_many_write_operations|too many requests|rate.?limit(ed|_exceeded|exceeded)?|service unavailable|bad gateway|gateway timeout|internal server error|temporar(y|ily)|try again)\b|\b(HTTP|status|error)[ :]*(429|50[0234])\b/i;
 
+/* [923] 外部的限制：再试也没用、要等的。单独一类，不算「后端暂时不行」（LINK_TRANSIENT 先问这里），带一个稳定的 code：
+     pk_traffic = PikPak 这个账号的下载流量用完了（原生接口取下载链接时回 monthly_download_size_exceeded /
+                  「Downstream Traffic 8.67 T has exceeded the limit 4 T」），等它重置；used / limit 是字节，原话里没有就是 null
+     dst_full   = Dropbox 满了（insufficient_space）：之后传的都不会保存，不能接着下
+   VPS 自己的磁盘满（no space left on device）、PikPak 的空间满（file_space_not_enough）不是这两样，不算 */
+const LINK_PK_TRAFFIC = /(monthly|daily)_download_size_exceeded|downstream traffic\b.{0,80}\bhas exceeded the limit/i;
+const LINK_DST_FULL = /insufficient_space|insufficient space|\bover_quota\b/i;
+const linkBytes = (n, u) => { const v = Number(n) * 1024 ** ' KMGTPE'.indexOf(String(u || ' ').toUpperCase()); return Number.isFinite(v) ? Math.round(v) : null; };
+function linkWhy(text) {
+  const t = String(text || '');
+  if (LINK_PK_TRAFFIC.test(t)) {
+    const m = /downstream traffic\s+([\d.]+)\s*([KMGTPE]?)(?:i?B)?\s+has exceeded the limit\s+(?:of\s+)?([\d.]+)\s*([KMGTPE]?)/i.exec(t);
+    return { code: 'pk_traffic', used: m ? linkBytes(m[1], m[2]) : null, limit: m ? linkBytes(m[3], m[4]) : null,
+             say: '在等 PikPak 流量重置' + (m ? '（用了 ' + m[1] + ' ' + m[2] + '，上限 ' + m[3] + ' ' + m[4] + '）' : '') };
+  }
+  if (LINK_DST_FULL.test(t)) return { code: 'dst_full', say: 'Dropbox 满了，等腾出空间' };
+  return null;
+}
+
+/* [923] 原生接口 / WebDAV 刚报过「流量用完」：记在 KV 的 tf:wait（{ pikpak: { at, used, limit }, webdav: … }），半小时内不再用它开新作业。
+   半小时以后放一次过去看看重置了没有；pikpak-probe 探通了当场清掉。10 分钟内重复的不写（KV 免费版一天 1000 次写） */
+const TF_WAIT_KEY = 'tf:wait', TF_WAIT_MS = 30 * 60 * 1000;
+let TF_WAIT = { at: 0, v: {} };
+async function tfWaits(env, fresh) {
+  if (!env.CFG) return TF_WAIT.v;
+  if (!fresh && Date.now() - TF_WAIT.at < 30000) return TF_WAIT.v;
+  try { const o = JSON.parse(await env.CFG.get(TF_WAIT_KEY) || '{}'); TF_WAIT = { at: Date.now(), v: o && typeof o === 'object' ? o : {} }; }
+  catch (e) { TF_WAIT.at = Date.now(); }                    // 读不到：接着用上一次的
+  return TF_WAIT.v;
+}
+async function tfWaitSet(env, src, why) {
+  const old = (await tfWaits(env, true))[src];
+  if (why ? old && Date.now() - old.at < 600000 : !old) return;
+  const v = Object.assign({}, TF_WAIT.v);
+  if (why) v[src] = { at: Date.now(), used: why.used, limit: why.limit }; else delete v[src];
+  TF_WAIT = { at: Date.now(), v };
+  if (env.CFG) { try { await env.CFG.put(TF_WAIT_KEY, JSON.stringify(v), { expirationTtl: 86400 }); } catch (e) {} }
+}
+/** 这个来源现在开得了吗：开不了回 422 要带的那几项，开得了回 null */
+async function tfWaitGate(env, src) {
+  const w = (await tfWaits(env))[src];
+  if (!w || Date.now() - w.at >= TF_WAIT_MS) return null;
+  return { error: '在等 PikPak 流量重置：' + (src === 'pikpak' ? '原生接口' : 'WebDAV') + '刚报过这个账号的下载流量用完了，这一轮不开传输',
+           code: 'pk_traffic', used: w.used, limit: w.limit, from: src, since: w.at, retryAt: w.at + TF_WAIT_MS };
+}
+
+/* [923] 这里停掉的作业为什么停：rclone 之后只说 context canceled，回答又可能没送到调用方。
+   这个 isolate 记一份、KV 记一份（tf:halt:<作业号>，一天）；统计组对得上才算（rclone 重启以后作业号从头数） */
+const TF_HALT = new Map();
+async function tfHaltSet(env, id, group, error) {
+  const o = { g: group, e: String(error || '').slice(0, 300) };
+  TF_HALT.set(id, o);
+  if (TF_HALT.size > 200) TF_HALT.delete(TF_HALT.keys().next().value);
+  if (env.CFG) { try { await env.CFG.put('tf:halt:' + id, JSON.stringify(o), { expirationTtl: 86400 }); } catch (e) {} }
+}
+async function tfHaltGet(env, id, group) {
+  let o = TF_HALT.get(id);
+  if (!o && env.CFG) { try { o = JSON.parse(await env.CFG.get('tf:halt:' + id) || 'null'); } catch (e) {} }
+  return o && o.g === group ? o.e : '';
+}
+
+/* [923] 网盘的容量归一化：所有「剩多少」都从这里过（about、开传输之前的检查）。
+   Dropbox 满了（用的比总的多）时 rclone 拿「总 − 用」当无符号数减，剩余溢出成 8 EB 级的数 —— 以前原样交出去，被当成有空间。
+     · 总、用都有：剩 = min(网盘说的, 总 − 用)，用 ≥ 总就是 0；网盘说的没有、是负数、是溢出值，都按「总 − 用」
+     · 总、用、剩全是 0（或者没给）= 没问到：回 unknown，数字都是 null。不能当成满，也不能当成有空间
+     · 只有剩余、没有总数：看着正常（1 EB 以下、大于 0）才信 */
+function tfRoom(d) {
+  const n = v => (v == null || v === '' || !Number.isFinite(Number(v)) || Number(v) < 0 ? null : Number(v));
+  const total = n((d || {}).total), used = n((d || {}).used), trashed = n((d || {}).trashed);
+  let free = n((d || {}).free);
+  if (free != null && free >= 2 ** 60) free = null;
+  if (total > 0 && used != null) { const left = Math.max(0, total - used); free = free == null ? left : Math.min(free, left); }
+  else if (total > 0) { if (free > total) free = null; }
+  else if (!(free > 0)) free = null;
+  return free == null ? { total: total || null, used: used || null, free: null, trashed: trashed, unknown: true }
+                      : { total: total, used: used, free: free, trashed: trashed };
+}
+const linkGb = n => (Math.max(0, Number(n) || 0) / 1073741824).toFixed(1) + ' GB';
+/* [923] 开传输之前：目标装不装得下。rclone 的 batch_mode=sync 是整个文件传上去以后才知道没空间，一批 16 个会全部下完再全部作废。
+     room：目标的 about（tfRoom 过了的；没问到 = null，照以前那样开，不拦）；files：来源的列表（要传的）；dst：一个函数，列目标上已经有的
+     装得下（按全部算）→ 直接过；不够 → 列一次目标，减掉已经传好的再比
+   回 null = 可以开，或者要回给调用方的 [正文, 状态]：
+     422 dst_full（带 need = 还要多少、free）；目标列不出来 → 503 retry（没查清楚，不冒整份重下的险） */
+async function linkFits(room, files, dst, remote) {
+  if (!room || room.free == null || !files) return null;
+  const size = f => Math.max(0, f.size || 0);
+  if (files.reduce((s, f) => s + size(f), 0) <= room.free) return null;
+  let have;
+  try { have = new Map((await dst()).map(f => [linkKey(f.path), f.size])); }
+  catch (e) {
+    if (!e.notFound) return [{ error: 'Dropbox 快满了，又没查清楚已经传了多少（' + e.message + '），这一轮不开传输', retry: 1 }, 503];
+    have = new Map();
+  }
+  const need = files.reduce((s, f) => s + (have.get(linkKey(f.path)) === f.size ? 0 : size(f)), 0);
+  if (need <= room.free) return null;
+  return [{ error: remote + ' 装不下：还要传 ' + linkGb(need) + '，只剩 ' + linkGb(room.free) + '（insufficient_space），没有开传输',
+            code: 'dst_full', need: need, free: room.free, remote: remote }, 422];
+}
+
 /** 服务端自己调 rclone rc：同样的 host / 端口护栏，自己的接口白名单，异步作业不占边缘的超时 */
 async function linkRc(env, path, payload, ms, again) {
   const c = linkCfg(env);
@@ -14293,7 +14442,8 @@ async function linkRc(env, path, payload, ms, again) {
      gone() / job not found / stop 的判断不受影响）；别的照旧 422 */
   if (!r.ok) {
     const msg = (data && data.error) || '';
-    const transient = !!msg && r.status >= 500 && LINK_TRANSIENT.test(msg);
+    /* [923] 流量用完、Dropbox 满了是要等的，不是抖了 */
+    const transient = !!msg && r.status >= 500 && !linkWhy(msg) && LINK_TRANSIENT.test(msg);
     const o = { ok: false, status: msg ? (transient ? 502 : 422) : 502, rc: !!msg, rcStatus: r.status,
                 error: msg || edgeErr(r.status, text, x.attempts - 1), data: data };
     return o.status === 422 ? o : bad(o);
@@ -14305,8 +14455,13 @@ async function linkRc(env, path, payload, ms, again) {
 
 /** 一个异步作业的进度。rclone 重启过、作业没了：missing（调用方从头再来，不算 VPS 出错）
     [910] 统计组从 job/status 的 group 读：批量传输开的时候带了 _group（tjb/<key>，重开过是 tjb/<key>/<n>），不是 job/<id>；
-    还是 2 次调用。detail：多回 eta、文件数、检查数、错误、正在传的文件（按路径归到条目） */
-async function linkJob(env, id, detail, lite) {
+    还是 2 次调用。detail：多回 eta、文件数、检查数、错误、正在传的文件（按路径归到条目）
+    [923] 看见 PikPak 流量用完 / Dropbox 满了：多回 code（pk_traffic 另有 used / limit）、say（一句人话），还在跑的当场停掉
+    （回 finished: 1、success: 0、stopped: 1，error 是网盘的原话 —— 老的请求添加照旧认得 insufficient_space）：
+      · dst_full 马上停：接着下的都存不进去，白烧 PikPak 的流量
+      · pk_traffic 先等已经在写的文件传完（draining: 还剩几个），剩下的都开不了头了再停
+    until：过了这个时刻就不停了（jobs 一次问 12 个，不能拖过调用方的 60 秒），下一轮再停 */
+async function linkJob(env, id, detail, lite, until) {
   /* [911] 两次调用各 8 秒（以前 15 秒）：jobs 12 个、4 个一轮，最多 3 轮 × 16 秒 = 48 秒，不会拖过调用方的 60 秒。
      这两个 rclone 都从内存里答，8 秒还没回 = VPS 真的忙不过来了 */
   const r = await linkRc(env, 'job/status', { jobid: id }, 8000);
@@ -14318,18 +14473,46 @@ async function linkJob(env, id, detail, lite) {
   const group = String(s.group || '') || 'job/' + id;
   /* [911] lite（jobs 用）：跑完的作业不问统计 —— 调用方（改名 / 传输 / 批量收尾）跑完了只看 success / error，
      jobs 里每个跑完的作业省一次调用。单个 job 照旧回 bytes / total */
-  if (lite && s.finished && !detail) return { finished: true, success: !!s.success, error: s.error || '' };
+  let error = String(s.error || ''), halted = 0;
+  if (s.finished && !s.success && !linkWhy(error) && /cancell?ed/i.test(error)) {
+    const e = await tfHaltGet(env, id, group);
+    if (e) { error = e; halted = 1; }
+  }
+  const tag = w => (w ? Object.assign({}, w, halted ? { stopped: 1 } : {}) : {});
+  const done = s.finished && !s.success ? linkWhy(error) : null;
+  /* 半小时以前就结束的作业再问一遍，说明不了现在的流量（可能已经重置了），不记 */
+  const old = Date.now() - Date.parse(s.endTime || '') > TF_WAIT_MS;
+  if (done && done.code === 'pk_traffic' && !halted && !old) await tfWaitSet(env, 'pikpak', done);
+  if (lite && s.finished && !detail) return Object.assign({ finished: true, success: !!s.success, error: error }, tag(done));
   const st = await linkRc(env, 'core/stats', { group: group }, 8000);
   /* [911] 统计没问到（job/status 问到了）：以前当成 0 字节回去，批量的进度一下掉回 0%（成员一起写成「传输到 Dropbox 0%」）。
      detail（批量那条）回 503，请求添加的「VPS 抖了：下一轮再问」；不带 detail 的不回 bytes / total / speed，
      老调用方的进度保持上一次的（看门狗只认字节数往上走） */
   if (!st.ok) {
     if (detail && !s.finished) return { error: '作业统计没问到：' + st.error, status: 503 };
-    return { finished: !!s.finished, success: !!s.success, error: s.error || '', group: group, stats: 0 };
+    return Object.assign({ finished: !!s.finished, success: !!s.success, error: error, group: group, stats: 0 }, tag(done));
   }
   const x = st.data || {};
-  const o = { finished: !!s.finished, success: !!s.success, error: s.error || '',
-              bytes: Number(x.bytes) || 0, total: Number(x.totalBytes) || 0, speed: Number(x.speed) || 0 };
+  let fin = !!s.finished, why = done, drain = 0;
+  if (!fin) {
+    why = linkWhy(x.lastError);
+    if (why) {
+      const tr = Array.isArray(x.transferring) ? x.transferring : [];
+      if (why.code === 'pk_traffic') {
+        drain = tr.filter(t => Number(t.bytes) > 0).length;
+        await tfWaitSet(env, tr.some(t => String(t.srcFs || '').startsWith(linkCfg(env).webdav.replace(/:$/, ''))) ? 'webdav' : 'pikpak', why);
+      }
+      if (!drain && !(until && Date.now() > until)) {
+        const h = await linkRc(env, 'job/stop', { jobid: id }, 8000);
+        if (h.ok || (h.rc && /not found/i.test(h.error || ''))) {
+          fin = true; halted = 1; error = String(x.lastError);
+          await tfHaltSet(env, id, group, error);
+        }
+      }
+    }
+  } else if (!s.success && !why && (why = linkWhy(x.lastError)) && why.code === 'pk_traffic' && !old) await tfWaitSet(env, 'pikpak', why);
+  const o = Object.assign({ finished: fin, success: !!s.success, error: error }, tag(why), drain ? { draining: drain } : {}, {
+              bytes: Number(x.bytes) || 0, total: Number(x.totalBytes) || 0, speed: Number(x.speed) || 0 });
   if (!detail) return o;
   const c = linkCfg(env), n = v => Number(v) || 0;
   return Object.assign(o, {
@@ -14653,25 +14836,38 @@ async function linkApi(request, env, p) {
     if (!d) return json({ error: 'dst 不对：只能是 ' + [primary].concat(c.dropboxes).join(' / ') }, 400);
     c.dropbox = d;
   }
-  const fail = (r) => json({ error: r.error || '出错了' }, r.status || 502);
+  const fail = (r) => json(Object.assign({ error: r.error || '出错了' }, linkWhy(r.error)), r.status || 502);   // [923] 带上 code
   /* [910] 路径只从这里拼：remote + auto + [/sub] + [/name]。sub 为空时和 909 一个字节都不差 */
   const at = (remote, name, sub) => remote + c.auto + (sub ? '/' + sub : '') + (name ? '/' + name : '');
   const dirOf = sub => [c.auto, sub].filter(Boolean).join('/');
   const gone = r => !!(r.rc && /not found|doesn't exist/i.test(r.error || ''));
+  /* [923] 开传输之前问一次目标剩多少（10 秒）；没问到回 null */
+  const linkRoom = async (remote) => {
+    const r = await linkRc(env, 'operations/about', { fs: remote }, 10000);
+    const m = r.ok ? tfRoom(r.data) : null;
+    return m && !m.unknown ? m : null;
+  };
   try {
     if (p === '/api/link/config') {
+      let fixed = [];
       if (b.set || b.reset) {
         if (!env.CFG) return json({ error: '这个传输 Worker 还没绑 KV（CFG）：设置只能看不能改' }, 409);
         if (b.reset) { await env.CFG.delete(TF_CFG_KEY); TF_CFG = { at: 0, v: null, k: null }; }
         else {
-          const [clean, bad] = tfCfgClean(b.set, linkCfg(env));
+          /* [923] 先不看 rclone 校验一遍：格式不对的当场回，不用连 VPS */
+          const [first, bad0] = tfCfgClean(b.set);
+          if (bad0.length) return json({ error: bad0.join('；') }, 400);
+          /* [915] 更多 Dropbox 目标：存之前用 config/listremotes 核对 rclone 里有没有（用存之前的连接设置问）。
+             [923] 三个主要的远端也问一次，只为对大小写；问不到照样存（和以前一样不核对） */
+          const lr = first.more || first.webdav || first.pikpak || first.dropbox ? await linkRc(env, 'config/listremotes', {}, 15000) : null;
+          const known = lr && lr.ok ? ((lr.data || {}).remotes || []).map(x => String(x).replace(/:$/, '') + ':') : [];
+          const [clean, bad, fx] = tfCfgClean(b.set, known);
           if (bad.length) return json({ error: bad.join('；') }, 400);
-          /* [915] 更多 Dropbox 目标：存之前用 config/listremotes 核对 rclone 里有没有（用存之前的连接设置问） */
+          fixed = fx;
           const more = clean.more ? clean.more.split(',') : [];
           if (more.length) {
-            const lr = await linkRc(env, 'config/listremotes', {}, 15000);
             if (!lr.ok) return json({ error: '没核对成 rclone 里有哪些远端（' + lr.error + '），这次没存' }, lr.status || 502);
-            const have = new Set(((lr.data || {}).remotes || []).map(x => String(x) + ':'));
+            const have = new Set(known);
             const miss = more.filter(x => !have.has(x));
             if (miss.length) return json({ error: 'rclone 里没有这些远端：' + miss.join('、') + '。先在面板「添加 Remote › 添加 Dropbox」里授权建好，再填这里。这次没存', missing: miss }, 400);
           }
@@ -14679,9 +14875,13 @@ async function linkApi(request, env, p) {
         }
         await tfCfgLoad(env, true);
         const r = await linkRc(env, 'core/version', {}, 15000);
-        return json({ saved: 1, ping: r.ok ? { ok: 1, version: (r.data || {}).version || '' } : { ok: 0, error: r.error }, config: tfCfgView(env) });
+        const rm = r.ok ? await tfRemoteList(env, true) : { error: r.error };
+        return json({ saved: 1, ping: r.ok ? { ok: 1, version: (r.data || {}).version || '' } : { ok: 0, error: r.error }, config: tfCfgView(env),
+                      fixed: fixed, remotes: rm.list || null, remotesError: rm.error });
       }
-      return json({ config: tfCfgView(env) });
+      /* [923] remotes：rclone 里有哪些远端 [{ name, type }]，控制台拿去给人选（不用自己打字）；问不到是 null + remotesError */
+      const rm = await tfRemoteList(env);
+      return json({ config: tfCfgView(env), remotes: rm.list || null, remotesError: rm.error });
     }
     /* [913] 控制台换了 PikPak 账号：rclone 的 webdav: 跟着换了，原生 pikpak: 远端还登在旧账号上，
        整理 / 核对一直报「directory not found」。pikpak-auth 用新账号重建原生远端；pikpak-check 看两边 auto 在不在、
@@ -14731,8 +14931,9 @@ async function linkApi(request, env, p) {
           }
           return { ok: 0, error: err.slice(0, 300) };
         }
-        const d = r.data || {}, n = v => (v == null || !Number.isFinite(Number(v)) ? null : Number(v));
-        return { ok: 1, total: n(d.total), used: n(d.used), free: n(d.free), trashed: n(d.trashed) };
+        /* [923] 归一化（tfRoom）。没问到剩多少 = ok: 0 + unknown：老的调用方把 null 当 0，回 ok: 1 就成了「满了」 */
+        const m = tfRoom(r.data);
+        return m.unknown ? Object.assign({ ok: 0, error: '网盘没说剩多少（回来的总量、用量、剩余都是空的或者对不上），过会儿再问' }, m) : Object.assign({ ok: 1 }, m);
       };
       /* [915] 每个 Dropbox 目标各问一次、同时发、各自 30 秒；dropbox 还是主目标（向下兼容） */
       const dsts = [primary].concat(c.dropboxes.filter(x => x !== primary));
@@ -14755,9 +14956,10 @@ async function linkApi(request, env, p) {
       /* [913] 健康信息：ms = 这一次连 rclone 用了多久（含重试），retried = 重试了几次，via = 哪个入口答的，
          errors = 最近的错误（这个 isolate 记的 + KV 里存的，新的在前，最多 5 条），pass = 设没设密码，login = 面板登录开没开 */
       const h = { core: VER, build: BUILD, ms: r.ms, retried: r.retried || 0, via: r.via || '',
-                  errors: await tfErrors(env), pass: !!c.pass, store: !!env.CFG, login: 1 };
+                  errors: await tfErrors(env), pass: !!c.pass, store: !!env.CFG, login: 1,
+                  waits: await tfWaits(env) };                    // [923] 哪个来源的下载流量用完了：{ pikpak: { at, used, limit } }
       /* [910] caps：请求添加据此决定走不走批量 / 剧集区（909 不认识的接口回 400「item 不对」，不是 404） */
-      return r.ok ? json(Object.assign({ ok: 1, version: (r.data || {}).version || '', caps: ['sub', 'batch', 'xf', 'dst', 'drop', 'probe'], tv: c.tv, dsts: [primary].concat(c.dropboxes.filter(x => x !== primary)) }, h))
+      return r.ok ? json(Object.assign({ ok: 1, version: (r.data || {}).version || '', caps: ['sub', 'batch', 'xf', 'dst', 'drop', 'probe', 'code'], tv: c.tv, dsts: [primary].concat(c.dropboxes.filter(x => x !== primary)) }, h))
                   : json(Object.assign({ ok: 0, error: r.error || '出错了' }, h), r.status || 502);
     }
 
@@ -14919,7 +15121,8 @@ async function linkApi(request, env, p) {
        [910] 最多 4 个作业同时问（每个还是 2 次调用），不再一下子全发出去 */
     if (p === '/api/link/jobs') {
       const ids = Array.from(new Set((Array.isArray(b.ids) ? b.ids : []).map(x => parseInt(x, 10)).filter(x => x > 0))).slice(0, 12);
-      const rs = await linkPool(ids, 4, id => linkJob(env, id, false, true));
+      const till = Date.now() + 36000;
+      const rs = await linkPool(ids, 4, id => linkJob(env, id, false, true, till));
       const jobs = {};
       ids.forEach((id, i) => { jobs[id] = rs[i]; });
       /* [911] 一个都没问到、而且全是连不上 VPS（5xx）：回 502（和 batch-purge 一样）。以前回 200 —— 请求添加的熔断
@@ -14971,8 +15174,10 @@ async function linkApi(request, env, p) {
          这批有剧集才建剧集区；5 秒超时、不看结果，sync/copy 自己也会建）。
          三样同时走（以前一个接一个：探针 35 秒 + 查作业 + 建目录 15 秒，sync/copy 可能到 59 秒才发出去）；
          同时最多 4 个连接：探针 1 个 + 查作业最多 3 个，建目录在查完以后 */
-      const [L, S] = await Promise.all([
+      /* [923] 同时问一次目标剩多少（最多 5 个连接）；没问到就照以前那样开 */
+      const [L, R, S] = await Promise.all([
         linkFiles(env, at(src), filter, 35000).then(list => ({ list: list }), e => ({ e: e })),
+        linkRoom(c.dropbox),
         (async () => {
           const s = key ? await linkBatchSlot(env, key, t0 + LINK_LAUNCH_BY - 8000) : { group: '' };
           if (!s.error && !s.jobid && !s.running) {
@@ -15001,6 +15206,13 @@ async function linkApi(request, env, p) {
          在跑、作业号没找到：jobid 0 + running（老的请求添加当成「没给作业号」，下一轮再来；作业传完、停下来以后就开得出来了） */
       if (S.jobid || S.running) return json(Object.assign({ jobid: S.jobid || 0, reused: true, group: S.group, from: from }, S.running ? { running: 1 } : {}, sums || {}));
       if (L.e) return json({ error: '开批量传输前列来源失败：' + L.e.message, side: 'src' }, L.e.notFound ? 422 : 502);
+      /* [923] 来源的下载流量刚用完、目标装不下：不开（接上在跑的那一步在前面，不受影响） */
+      const wt = await tfWaitGate(env, from);
+      if (wt) return json(wt, 422);
+      const min = linkMin(env);
+      const full = await linkFits(R, L.list.filter(f => !linkTiny(f, min) && !LINK_SKIP.test(f.name)),
+                                  () => linkFiles(env, at(c.dropbox), filter, Math.max(3000, t0 + LINK_LAUNCH_BY - 2000 - Date.now())), c.dropbox);
+      if (full) return json(full[0], full[1]);
       /* 太晚了：调用方（60 秒超时）等不到 sync/copy 的回包，多半已经放弃、下一轮会再来 —— 不开。就在发出去之前看（停组之后再看一次） */
       const tooLate = () => json({ error: 'VPS 太慢，这一轮没开批量传输（下一轮再来）', retry: 1 }, 503);
       if (late()) return tooLate();
@@ -15116,7 +15328,10 @@ async function linkApi(request, env, p) {
       if (!(s && s.finished)) tidy.push(linkRc(env, 'job/stop', { jobid: id }, 5000));
       await Promise.all(tidy);
       const e = String((s && s.error) || '');
-      if ((s && s.success) || /max transfer limit reached/i.test(e) || bytes > 0) return json({ ok: 1, bytes: bytes });
+      if ((s && s.success) || /max transfer limit reached/i.test(e) || bytes > 0) { await tfWaitSet(env, 'pikpak', null); return json({ ok: 1, bytes: bytes }); }
+      /* [923] 下载流量用完了：不是要人机验证，也不是没探成 —— 等重置 */
+      const why = linkWhy(e);
+      if (why) { if (why.code === 'pk_traffic') await tfWaitSet(env, 'pikpak', why); return json(Object.assign({ ok: 0, error: e.slice(0, 300) }, why)); }
       if (PK_PROBE_VERIFY.test(e)) return json({ ok: 0, verify: 1, error: e.slice(0, 300) });
       return json({ ok: 0, error: (e || (s ? '20 秒一个字节都没读到' : '作业状态没问到')).slice(0, 300) });
     }
@@ -15159,12 +15374,30 @@ async function linkApi(request, env, p) {
         }
         group = s.group;
       }
-      await mk;
+      /* [923] 来源的下载流量刚用完：不开（上面「接上在跑的」不受影响）。目标剩多少和建目录同时问 */
+      const wt = await tfWaitGate(env, from);
+      if (wt) { await mk; return json(wt, 422); }
+      const [room] = await Promise.all([linkRoom(c.dropbox), mk]);
       /* [918] 文件夹：先列一次来源，25 MB 以下的（字幕除外）逐个排除；列不出来（10 秒）就只按名字排除广告 / 杂项 */
-      let tiny = [];
-      if (kind === 'dir' && linkMin(env) > 0 && Date.now() - t0 < 16000) {
-        tiny = await linkFiles(env, at(srcRemote, item, sub), null, 10000).then(list => linkTinyRules(list, linkMin(env)), () => []);
+      let tiny = [], files = null;
+      const min = linkMin(env);
+      if (kind === 'dir' && (min > 0 || room) && Date.now() - t0 < 16000) {
+        const list = await linkFiles(env, at(srcRemote, item, sub), null, 10000).catch(() => null);
+        if (list) { tiny = linkTinyRules(list, min); files = list.filter(f => !linkTiny(f, min) && !LINK_SKIP.test(f.name) && !rnJunk(f.name)); }
+      } else if (kind === 'file' && room && Date.now() - t0 < 16000) {
+        /* 单个文件不列目录，看一眼它多大；看不到就不拦 */
+        const x = await linkRc(env, 'operations/stat', { fs: at(srcRemote, '', sub), remote: item, opt: { noModTime: true, noMimeType: true } }, 8000);
+        const it = x.ok && (x.data || {}).item;
+        if (it && Number(it.Size) > 0) files = [{ path: item, name: item, size: Number(it.Size) }];
       }
+      /* [923] 装不下就不开：以前整份从 PikPak 下完才发现存不进去，过一会儿又从头来 */
+      const full = await linkFits(room, files, async () => {
+        if (kind === 'dir') return linkFiles(env, at(c.dropbox, item, sub), null, 10000);
+        const x = await linkRc(env, 'operations/stat', { fs: at(c.dropbox, '', sub), remote: item, opt: { noModTime: true, noMimeType: true } }, 8000);
+        if (!x.ok) throw Object.assign(new Error(x.error), { notFound: gone(x) });
+        return (x.data || {}).item ? [{ path: item, size: Number(x.data.item.Size) }] : [];
+      }, c.dropbox);
+      if (full) return json(full[0], full[1]);
       if (Date.now() - t0 > 28000) return json({ error: 'VPS 太慢，这一轮没开传输（下一轮再来）', retry: 1 }, 503);
       const r = kind === 'dir'
         ? await linkRc(env, 'sync/copy', Object.assign({ srcFs: at(srcRemote, item, sub), dstFs: at(dst, item, sub), _async: true, _group: group, _filter: linkJunkFilter(tiny) }, extra), 30000)

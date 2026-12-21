@@ -194,6 +194,32 @@ rclone 的 dropbox 远端有一项 `impersonate`（团队成员的邮箱）：rc
 
 **`stats`。** `runningIds` 里去掉问的这两次调用自己（`core/stats`、`job/list` 的作业号）。`jobids` 照旧。
 
+## 外部的限制是「等」，不是「重试」（923）
+
+线上 2026-12-20：Dropbox 满了以后 rclone 报的剩余空间溢出成 8 EB 级的数，被当成「有空间」，同一批从 PikPak 整份重下 178 次、烧掉约 4.5 TB，把 PikPak 的本月下载流量用完了。
+
+**稳定的代码**：错误回包、`job` / `jobs` 里多一个 `code`（没有这个字段 = 普通的错，照旧处理），另有 `say`（一句人话）。`ping` 的 `caps` 多一个 `'code'`。
+
+| `code` | 什么时候 | 另外带的 |
+| --- | --- | --- |
+| `pk_traffic` | PikPak 这个账号的下载流量用完了（`monthly_download_size_exceeded`、`Downstream Traffic … has exceeded the limit …`），等重置 | `used`、`limit`（字节，原话里没有就是 `null`） |
+| `dst_full` | Dropbox 满了（`insufficient_space`），或者开之前就算出装不下 | 开之前算出来的带 `need`（还要多少）、`free`、`remote` |
+
+- 这两样回 422，不回 502：不是 VPS 抖了，再试也没用。VPS 自己的磁盘满（`no space left on device`）不算 `dst_full`。
+- **问进度时当场停**：`job` / `jobs` 看见还在跑的作业报了这两种错，就 `job/stop`，回 `finished: true, success: false, stopped: 1`，`error` 是网盘的原话。
+  - `dst_full` 马上停。`pk_traffic` 有文件已经在写时先不停，回 `draining`（还剩几个在写），都写完了再停。没停成的照实回还在跑，下一轮再停。
+  - 停过的作业 rclone 之后只说 `context canceled`：原因记在 KV `tf:halt:<作业号>`（一天），再问还是同样的 `code`。
+- **开之前先看**（`copy` / `batch-copy`）：
+  - 问一次目标剩多少。装不下时列一次目标、减掉已经传好的再比，还是装不下就回 422 `dst_full`，不开。目标列不出来回 503 `retry`。没问到剩多少就不拦，和以前一样开。
+  - 这个来源半小时内刚报过流量用完：回 422 `pk_traffic`，带 `from`、`since`、`retryAt`，不开。原生接口和 WebDAV 分开记（KV `tf:wait`），半小时后放一次过去试；`pikpak-probe` 探通了当场放开。已经在跑的照样接上。
+  - `ping` 多回 `waits`：`{ pikpak: { at, used, limit } }`，现在在等什么。
+- **容量归一化**（`tfRoom`，`about` 和上面的检查都用它）：用的 ≥ 总的 = 剩 0；剩余是溢出、负数、比「总 − 用」大的，取「总 − 用」；
+  总、用、剩全是 0 或者没给 = 没问到，回 `ok: 0, unknown: true, free: null`，不能当成满，也不能当成有空间。
+- **远端名字宽松收**（`config { set }`）：`dropbox3` 补成 `dropbox3:`，去空格，全角冒号、全角逗号都认，去重，大小写按 rclone 里已有的对。改了什么在 `fixed`（一句一条的数组）里。`dropbox2` 照旧拒绝。
+- **`config` 多回 `remotes`**：`[{ name: 'dropbox3:', type: 'dropbox' }]`，锁定的带 `locked: 1`；只有名字和类型。问不到是 `null`，另有 `remotesError`。
+
+**累计传了多少**：`job` 的 `bytes`（不带 `detail` 也有）是这个作业从开到现在实际传的字节，重试的也算在里面。同一项重开过几次，把每个作业最后的 `bytes` 加起来。
+
 ## 单项复制的内存（914）
 
 请求添加改成「共用并行预算」：批量收尾时接着开下一批，补传在空出来的路数里跑。这要求单项复制每路的内存和批量一样能算清楚。以前 `copy` 用 rclone 的默认值：
@@ -392,7 +418,7 @@ Worker 每次调用最多同时开 6 个连接，多出来的要排队。`vpsFet
 
 ## 部署现状 / 运维要点
 
-**现状**：仓库里是 922，线上是不是这一版用 `/version` 核对。[请求添加](../request/README.md) 2.9 用到的都在这一版里：批量传输和剧集区（910），整理的 `left`、单项 copy 的 `retry: 1`（911）。
+**现状**：仓库里是 923，线上是不是这一版用 `/version` 核对。[请求添加](../request/README.md) 2.9 用到的都在这一版里：批量传输和剧集区（910），整理的 `left`、单项 copy 的 `retry: 1`（911）。
 请求添加按 `ping` 回的 `caps` 决定走不走批量、剧集区，30 分钟问一次。
 
 **部署 / 换版本**
@@ -431,7 +457,7 @@ Worker 每次调用最多同时开 6 个连接，多出来的要排队。`vpsFet
 node transfer/tests/run.mjs
 ```
 
-rclone rc 全部模拟，不需要网络和 VPS，也不用装依赖。共十组（现在 23 + 11 + 13 + 162 + 16 + 42 + 28 + 35 + 26 + 27 项）：
+rclone rc 全部模拟，不需要网络和 VPS，也不用装依赖。共十一组（现在 23 + 11 + 13 + 162 + 16 + 42 + 28 + 35 + 26 + 27 + 58 项）：
 - `link.mjs`：接口的基本功能；914 的单项复制参数（分块、缓冲、`transfers` 的上下限和默认、`SizeOnly` 合进同一个 `_config`）。
 - `retry.mjs`：52x 重试、备用入口、批量接口。
 - `verify.mjs`：逐个文件核对、补传换来源。
@@ -452,3 +478,4 @@ rclone rc 全部模拟，不需要网络和 VPS，也不用装依赖。共十组
     - 一次 30 个，回 `more`；自己这次的 `job/list` 不停；
     - 老 rclone 按组停；VPS 连不上回错误。
   - `stats` 去掉问的这一次自己。
+- `limits.mjs`（923）：流量用完 / Dropbox 满了的 `code`、看见了就停作业（收尾、没停成、换 isolate 还认得）、开之前看装不装得下、`tfRoom` 的各种怪数、远端名字宽松收、`remotes` 不带令牌。
