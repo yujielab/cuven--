@@ -4,7 +4,7 @@
 // 2.9：整套跑两遍 —— 先照默认开着「智能凑批」跑，最后再开一个子进程（TJ_SMART=0）把智能凑批关掉、从头再跑一遍：
 // 关了就该和 2.8 一模一样，2.8 以前的每一条检查都照原样过（只有几条结果因为智能凑批本来就该变的，开着时换成 2.9 的检查，旁边写着为什么）。
 import { DatabaseSync } from 'node:sqlite';
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import path from 'node:path';
 
@@ -12,6 +12,9 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 /** 2.9：这一遍智能凑批开没开（子进程那一遍 TJ_SMART=0 = 关了，2.8 的样子） */
 const SMART = process.env.TJ_SMART !== '0';
 let pass = 0, failN = 0;
+/* 3.5：子进程一开头就开，和这一遍同时跑（关了智能凑批的一遍、没人看的时候的两样），最后一起收 */
+const child = (args, env) => new Promise(res => { const p = spawn(process.execPath, args, { env: { ...process.env, ...env } }); let o = '', e = ''; p.stdout.on('data', x => { o += x; }); p.stderr.on('data', x => { e += x; }); p.on('close', () => res({ stdout: o, stderr: e })); });
+const KIDS = process.env.TJ_SMART ? null : [child([fileURLToPath(import.meta.url)], { TJ_SMART: '0' }), ...['cases', 'soak'].map(x => child([path.join(HERE, 'unattended.mjs'), x], {}))];
 const ok = (cond, name, extra) => { if (cond) pass++; else { failN++; console.log('✗', name, extra !== undefined ? JSON.stringify(extra) : ''); } };
 
 /* ── 假时钟 ── */
@@ -3239,7 +3242,7 @@ env.DB.prepare = prepSt;
   };
   const [, vj] = await call('GET', '/version');
   /* 2.9 改了：VER 是 tj 2.9；3.0 又改成 tj 3.0（下面几条都按 vj.ver 比，部署前的 tj 2.8 缓存照旧不用） */
-  ok(vj && vj.ver === 'tj 3.4.5', 'VER 是 tj 3.4.5', vj);
+  ok(vj && vj.ver === 'tj 3.5.1', 'VER 是 tj 3.5.1', vj);
 
   /* 部署之前（tj 2.8）这一个小时里缓存下的：目录页一格一份（宽的、还新鲜）、默认参数拼好的回包。key 和 2.8 算出来的一模一样。
      影片库已经是认 ystrict 的（strict = true）= README 写的顺序：先影片库 v7.3、再 tj 2.8.1 */
@@ -4855,7 +4858,7 @@ env.DB.prepare = prepSt;
   W.job[9911] = { finished: true, success: false, bytes: 0, total: 9, error: RC };
   const f0 = ins('failed', { item: 'Bad.mkv', kind: 'file', tag: '', lastStage: 'copy', code: 'vps', parks: 2, bytes: 5 * G, fromPk: 1, vtries: 1, cur: { tid: 1 } },
                  { since: Date.now() - H, note: '传输失败：failed to open source object: can\'t download: Error "monthly_download_size_excee' });
-  const f1 = ins('failed', { item: 'Other.mkv', kind: 'file', tag: '', lastStage: 'copy', code: 'vps' }, { since: Date.now() - H, note: '传输失败：connection reset' });
+  const f1 = ins('failed', { item: 'Other.mkv', kind: 'file', tag: '', lastStage: 'copy', code: 'vps' }, { since: Date.now() - 5 * M, note: '传输失败：connection reset' });
   const f2 = ins('failed', { item: 'Logged.mkv', kind: 'file', tag: '', lastStage: 'copy', code: 'verify' }, { since: Date.now() - H, note: '补传 3 次后两端还是对不上' });
   env.DB.db.prepare('INSERT INTO tj_log (rid, at, msg) VALUES (?, ?, ?)').run(f2, Date.now() - H - 5 * M, '传输出错（第 1 次）：' + RC);
   await tick();
@@ -5000,9 +5003,9 @@ env.DB.prepare = prepSt;
 
   /* 放回去有节奏、有上限 */
   await setup();
-  const many = Array.from({ length: 5 }, (_, i) => ins('failed', { item: 'Many' + i + '.mkv', kind: 'file', tag: '', lastStage: 'verify', code: 'pk_traffic', rev: i === 0 ? 3 : 0 }, { since: Date.now() - 2 * H + i }));
+  const many = Array.from({ length: 5 }, (_, i) => ins('failed', { item: 'Many' + i + '.mkv', kind: 'file', tag: '', lastStage: 'verify', code: 'pk_traffic', revc: i === 0 ? { pk_traffic: 5 } : {} }, { since: Date.now() - 2 * H + i }));
   await tick();
-  ok(many.filter(i => row(i).stage !== 'failed').length === 2 && row(many[0]).stage === 'failed', '3.4：一次最多放两条；放过 3 次的不再放', many.map(i => row(i).stage));
+  ok(many.filter(i => row(i).stage !== 'failed').length === 2 && row(many[0]).stage === 'failed', '3.4：一次最多放两条；次数用完的不再放', many.map(i => row(i).stage));
 
   /* overTraffic = webdav：走 WebDAV 的照传，走原生接口的先改走 WebDAV */
   await setup(); await cfg({ overTraffic: 'webdav' });
@@ -5233,12 +5236,17 @@ env.DB.prepare = prepSt;
 /* 2.9：开着智能凑批跑完了，再开一个子进程把它关掉（TJ_SMART=0）从头跑一遍：关了就该和 2.8 一模一样，2.8 以前的检查照原样过。
    子进程那一遍的 ✗ 前面加「（关了智能凑批）」，两遍的数加在一起 */
 if (!process.env.TJ_SMART){
-  const sub = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], { env: { ...process.env, TJ_SMART: '0' }, encoding: 'utf8', maxBuffer: 64 << 20 });
+  const [sub, ...more] = await Promise.all(KIDS);
   const out = String(sub.stdout || '');
   for (const line of out.split('\n')) if (line.startsWith('✗')) console.log('（关了智能凑批）' + line);
   const m = /(\d+) 项通过，(\d+) 项失败/.exec(out);
   if (m){ pass += +m[1]; failN += +m[2]; }
   else { failN++; console.log('✗ 关了智能凑批的那一遍没跑完', String(sub.stderr || '').split('\n').filter(l => !/ExperimentalWarning|trace-warnings/.test(l)).slice(-12).join('\n')); }
+  for (const x of more){
+    for (const line of x.stdout.split('\n')) if (line.startsWith('✗')) console.log(line);
+    const k = /没人看的时候（(\w+)）：(\d+) 项通过，(\d+) 项失败/.exec(x.stdout);
+    if (k){ pass += +k[2]; failN += +k[3]; } else { failN++; console.log('✗ 没人看的时候没跑完', x.stderr.slice(-1500)); }
+  }
   console.log(`\n智能凑批开着的一遍 + 关了（2.8 的样子）的一遍${m ? '（关了的那一遍：' + m[1] + ' 项通过，' + m[2] + ' 项失败）' : ''}`);
 }
 console.log(`\n请求添加 Worker：${pass} 项通过，${failN} 项失败`);
