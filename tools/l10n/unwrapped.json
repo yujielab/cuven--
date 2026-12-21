@@ -326,6 +326,8 @@
   ["L10n.swift", "\"\\(month) 月 \\(day) 日\""],
   ["L10n.swift", "\"\\(year) 年 \\(month) 月 \\(day) 日\""],
   ["L10n.swift", "\"简体中文\""],
+  ["L10n.swift", "\"（\""],
+  ["L10n.swift", "\"）\""],
   ["LibraryViews.swift", "\"全部\""],
   ["LibraryViews.swift", "\"剧集\""],
   ["LibraryViews.swift", "\"电影\""],

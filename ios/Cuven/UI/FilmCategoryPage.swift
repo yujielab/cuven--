@@ -334,7 +334,7 @@ private struct CatalogCollectionCard: View {
         let state = CatalogRequestState(item)
         ZoomLink(route: .catalog(item.catalogTitle), slot: slot) {
             CollectionCard(art: TMDBImage.url(art?.backdrop, "w1280") ?? TMDBImage.url(item.poster, "w780"),
-                           cover: TMDBImage.url(item.poster, "w185"), title: item.title,
+                           cover: TMDBImage.url(item.poster, "w185"), title: CatalogArt.shared.title(item),
                            line: CatalogRequestState.line(item, art: art), width: width, kicker: "",
                            badge: state.badge, progress: state.progress)
         }
@@ -361,7 +361,7 @@ private struct RequestableCategoryHeader: View {
     /// 索引里本来就有的海报（马上出来，剧照到了也不换一张、不跳）；没有海报才用剧照（3 : 4 竖着裁只剩中间一截，要原图才不糊）
     static func art(_ it: CatalogItem) -> CategoryCardArt {
         let url = TMDBImage.url(it.poster, "w780") ?? TMDBImage.url(CatalogArt.shared.art(it)?.backdrop, "original")
-        return CategoryCardArt(url: url, route: .catalog(it.catalogTitle), label: it.title)
+        return CategoryCardArt(url: url, route: .catalog(it.catalogTitle), label: CatalogArt.shared.title(it))
     }
 }
 

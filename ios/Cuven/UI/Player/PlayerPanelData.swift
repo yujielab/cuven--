@@ -39,7 +39,7 @@ enum PlayerPanelData {
         if let sp = req.seriesPath {
             guard let id = model.seriesMetas[sp]?.id, let ep = req.episode else { return nil }
             let season = model.series.first { $0.path == sp }?.season ?? 1
-            guard let eps = try? await APIClient.shared.season(tmdbId: id, season: season),
+            guard let eps = try? await APIClient.shared.season(tmdbId: id, season: season, lang: ContentLanguage.current),
                   let e = eps.first(where: { $0.ep == ep }) else { return nil }
             if let n = e.name, !n.isEmpty { out.heading = n }
             if let o = e.overview, !o.isEmpty { out.overview = o }

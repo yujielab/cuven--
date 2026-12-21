@@ -652,7 +652,8 @@ struct CatalogDetailView: View {
 
     private var displayTitle: String {
         if let t = meta?.displayTitle, !t.isEmpty { return t }
-        return title.title
+        // 资料还没到：英文界面先用卡片上已经问到的英文片名（没有才是索引给的中文名），不先闪一下中文
+        return CatalogArt.shared.title(title)
     }
 
     private func buttonTitle(available: Bool) -> String {
@@ -752,8 +753,10 @@ struct CatalogDetailView: View {
             try? await Task.sleep(for: .milliseconds(900))
             if !Task.isCancelled && art == nil { art = DetailArt(wide: title.poster, tall: title.poster, logo: nil) }
         }
+        // 内容的语言在这里先取好：async let 右边是另一个任务，不在主线程上
+        let lang = ContentLanguage.current
         async let m = APIClient.shared.tmdb(query: title.title, year: title.year.isEmpty ? nil : title.year,
-                                            type: title.kind == .tv ? "tv" : "movie", id: title.id, full: true)
+                                            type: title.kind == .tv ? "tv" : "movie", id: title.id, full: true, lang: lang)
         async let d = RequestAPI.detail(title, season: nil)
         let mm = (try? await m) ?? nil
         meta = mm
@@ -938,9 +941,10 @@ struct CatalogPosterLink: View {
         let queued = RequestBasket.shared.containsAny(src: item.src, id: item.id)
         let showStatus = st.map { $0.state == .done || $0.state == .active || !queued } ?? false
         ZoomLink(route: .catalog(item.catalogTitle), slot: slot) {
-            DSPosterLockup(art: TMDBImage.url(item.poster, "w342"), title: item.title,
+            DSPosterLockup(art: TMDBImage.url(item.poster, "w342"), title: CatalogArt.shared.title(item),
                            subtitle: [item.src == "tv" ? L("剧集", "kind") : L("电影", "kind"), item.year].filter { !$0.isEmpty }.joined(separator: L("，")),
                            metrics: metrics)
+                .onAppear { CatalogArt.shared.wantTitle(item.catalogTitle) }
                 .overlay(alignment: .bottomLeading) {
                     if let st, showStatus { badge(st).padding(8) } else if queued { pill(L("已加入"), color: .white).padding(8) }
                 }

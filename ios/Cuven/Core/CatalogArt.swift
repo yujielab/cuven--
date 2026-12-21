@@ -9,6 +9,8 @@ import Foundation
 // · 问到的记在本机（Caches，30 天，最多 3000 部）：第二次打开「全部影片」卡片直接是全的
 // · TMDB 说没有这部的也记下（空的一条），不反复问；这次没问成的 1 分钟内不再问
 // · 字标那一问没问成的半份（logoChecked: false）不算答案：剧照先在内存里画着，不存本机，10 分钟后再问
+// · 英文界面按 lang=en 问（Stream v25.25）：多一个英文片名（影片库索引只有中文名），字标也是英文的先。
+//   每条记着是哪种语言问来的；和现在要的语言不一样的先照它画着，再按现在的语言问一次、换上
 
 @MainActor
 @Observable
@@ -20,6 +22,10 @@ final class CatalogArt {
         var backdrop: String?
         var logo: String?
         var genre: String?
+        /// 英文片名（只有按 lang=en 问来的有）：英文界面的卡片写它，没有就还是索引给的中文名
+        var en: String? = nil
+        /// 这一条是按哪种语言问来的（"en"；没有 = 中文）
+        var lang: String? = nil
         /// 记下的时间（秒）
         var at: Double
         /// 字标那一问有答案（TMDB 说没有这部也算）。false = 半份：只在内存里、不存本机，10 分钟后再问。
@@ -54,6 +60,23 @@ final class CatalogArt {
 
     static func key(_ item: CatalogItem) -> String { (item.src == "tv" ? "tv" : "movie") + ":" + String(item.id) }
 
+    // MARK: 给人看的片名（请求那一侧：影片库索引、请求的进度、请求中心都只有中文名）
+
+    /// 英文界面用问来的英文片名；还没问到、TMDB 上没有英文名时还是中文名
+    func title(src: String, id: Int, _ fallback: String) -> String {
+        guard L10n.isEnglish, !DemoData.enabled, let en = arts[(src == "tv" ? "tv" : "movie") + ":" + String(id)]?.en, !en.isEmpty else { return fallback }
+        return en
+    }
+
+    func title(_ item: CatalogItem) -> String { title(src: item.src, id: item.id, item.title) }
+    func title(_ t: CatalogTitle) -> String { title(src: t.kind == .tv ? "tv" : "movie", id: t.id, t.title) }
+
+    /// 只为片名问的（请求中心的条目、搜索结果的海报卡：它们不画剧照）：英文界面才问，中文界面索引给的中文名就够了
+    func wantTitle(_ t: CatalogTitle) {
+        guard L10n.isEnglish, t.id > 0 else { return }
+        want(CatalogItem(demo: t.id, src: t.kind == .tv ? "tv" : "movie", title: t.title, year: t.year, poster: t.poster))
+    }
+
     func art(_ item: CatalogItem) -> Art? {
         // 演示数据（截图用）：本地画的剧照
         if DemoData.enabled { return Art(backdrop: "demo://backdrop/\(item.id % 97)", logo: nil, genre: item.src == "tv" ? "剧情" : "悬疑", at: 0) }
@@ -66,7 +89,7 @@ final class CatalogArt {
         let k = Self.key(item)
         // 有了的不再问；半份（字标没问成）先拿剧照画着，隔 10 分钟再问一次（再问没问成也隔 10 分钟：剧照已经有了，不急）
         var wait: Double = 60
-        if let a = arts[k] {
+        if let a = arts[k], a.lang == ContentLanguage.current {
             guard a.checked == false, Date().timeIntervalSince1970 - a.at >= Self.halfRetry else { return }
             wait = Self.halfRetry
         }
@@ -102,7 +125,7 @@ final class CatalogArt {
                     return (it.src == "tv" ? "tv" : "movie", it.id)
                 }
                 // 没问成（网络错、回包解不出、非 2xx —— v25.6 全批编号都没答出来回 503）：这几部过会儿再问（1 分钟，已有半份的 10 分钟），批量不关
-                guard let r = try? await APIClient.shared.metaByID(ask, logo: true) else {
+                guard let r = try? await APIClient.shared.metaByID(ask, logo: true, lang: ContentLanguage.current) else {
                     for k in chunk { failedAt[k] = Date() }
                     for k in chunk { left.removeValue(forKey: k) }
                     continue
@@ -122,6 +145,7 @@ final class CatalogArt {
         guard !left.isEmpty else { scheduleSave(); return }
         // 一张一张问（同时最多 4 个）
         let items = Array(left)
+        let lang = ContentLanguage.current
         await withTaskGroup(of: (String, Meta??).self) { g in
             var i = 0
             func add() {
@@ -131,7 +155,7 @@ final class CatalogArt {
                 g.addTask {
                     do {
                         let m = try await APIClient.shared.tmdb(query: it.title, year: it.year.isEmpty ? nil : String(it.year.prefix(4)),
-                                                                type: it.src == "tv" ? "tv" : "movie", id: it.id, full: true)
+                                                                type: it.src == "tv" ? "tv" : "movie", id: it.id, full: true, lang: lang)
                         return (k, .some(m))
                     } catch {
                         return (k, nil)
@@ -152,7 +176,9 @@ final class CatalogArt {
     /// 但不当答案 —— checked = false，不存本机，want() 10 分钟后再问；不然一个月都是没字标、带字的那张剧照
     private func store(_ k: String, _ m: Meta?) {
         // 类型存服务器给的原名（genreNames）：这一份在本机放一个月，存成当时界面语言的话换了语言还是旧的；显示的地方再 L10n.t
+        // 语言：有回包的看它自己的记号；TMDB 说没有这部（m 是 nil）的算现在问的这种，不然每换一种语言都要再问一遍
         arts[k] = Art(backdrop: m?.backdropClean ?? m?.backdrop, logo: m?.logo, genre: m?.genreNames?.first,
+                      en: m?.isEnglish == true ? m?.englishTitle : nil, lang: m == nil ? ContentLanguage.current : m?.lang,
                       at: Date().timeIntervalSince1970, checked: m?.logoChecked != false)
     }
 
@@ -182,7 +208,7 @@ final class CatalogArt {
             arts = merged
         }
         diskReady = true
-        for (k, _) in pending where arts[k] != nil && arts[k]?.checked != false { pending.removeValue(forKey: k) }
+        for (k, _) in pending where arts[k] != nil && arts[k]?.checked != false && arts[k]?.lang == ContentLanguage.current { pending.removeValue(forKey: k) }
         guard !pending.isEmpty, flushTask == nil else { return }
         flushTask = Task { [weak self] in await self?.flush() }
     }

@@ -254,6 +254,8 @@ struct RootView: View {
         .onReceive(NotificationCenter.default.publisher(for: L10n.didChange)) { _ in
             for t in [AppTab.home, .library, .requests, .search, .account] where t != tab { roots[t, default: 0] += 1 }
             WidgetExport.shared.schedule(after: 0)
+            // 片库给的内容（简介、演职员、分集名）也换成那种语言的那一份
+            model.contentLanguageChanged()
         }
         .alert(L("没有找到这部影片"), isPresented: Binding(get: { model.linkMissing }, set: { model.linkMissing = $0 })) {
             Button(L("好"), role: .cancel) {}

@@ -96,6 +96,27 @@ const page = await r.text();
 ok(r.status === 200 && page.includes('Solomon 邀请你一起看') && page.includes(`cuven://watch/${code}`), '落地页：谁邀请、打开 App 的链接');
 r = await mf.dispatchFetch(`https://watch.cuven.us/w/000001`);
 ok((await r.text()).includes('邀请已失效'), '不存在的房间：落地页说已失效');
+{
+  // 落地页的语言照浏览器的 Accept-Language（和 App「跟随系统」一个规则）；没带这个头的照旧是中文
+  const get = async (lang, c = code) => {
+    const res = await mf.dispatchFetch(`https://watch.cuven.us/w/${c}`, { headers: lang == null ? {} : { 'Accept-Language': lang } });
+    return { res, html: await res.text() };
+  };
+  let p = await get('en-US,en;q=0.9');
+  ok(p.html.includes('<html lang="en">') && p.html.includes('<title>Solomon invited you to watch “铁血战士：杀戮之地”</title>') && p.html.includes('>Open in Cuven</a>')
+    && p.html.includes('>Get Cuven</a>') && p.html.includes(`cuven://watch/${code}`) && !/邀请你|里打开|下载/.test(p.html),
+    '落地页（英文浏览器）：整页英文，片名照房间里传的');
+  ok(p.res.headers.get('Content-Language') === 'en' && /Accept-Language/i.test(p.res.headers.get('Vary') || '') && p.res.headers.get('Cache-Control') === 'no-store',
+    '落地页：写明语言，按 Accept-Language 分，不缓存');
+  p = await get('zh-CN,zh;q=0.9,en;q=0.8');
+  ok(p.html === page && p.res.headers.get('Content-Language') === 'zh-CN', '落地页（中文浏览器）：和没带 Accept-Language 的一字不差');
+  ok((await get('en;q=0.5, zh-TW;q=0.9')).html === page, '落地页：按 q 排，中文在前就是中文');
+  ok((await get('fr-FR,fr;q=0.9,zh;q=0.2,en;q=0.3')).html.includes('invited you to watch'), '落地页：法语在前，后面先碰到英文 → 英文');
+  ok((await get('ja-JP')).html.includes('invited you to watch'), '落地页：中英文都没有（日语）→ 英文');
+  ok((await get('*')).html === page && (await get('')).html === page && (await get('en;q=0')).html === page, '落地页：只有 *、空的、q=0 的 → 照旧中文');
+  p = await get('en-GB', '000001');
+  ok(p.html.includes('<h1>This invite is no longer valid</h1>') && !p.html.includes('已失效'), '不存在的房间（英文浏览器）：英文的「已失效」');
+}
 
 console.log('■ 加入、成员、播放同步');
 const A = await connect(code, 'tok-a');
@@ -285,6 +306,7 @@ ok(iv.status === 200 && iv.j.user.id === 'u3' && iv.j.user.name === '小红' && 
 ok(invitesSent.length && invitesSent[invitesSent.length - 1].code === code3 && invitesSent[invitesSent.length - 1].title === media.title, '账户服务收到的是这个房间的房间码和片名（不是客户端随便填的）');
 let card = await inboxC.next('invite');
 ok(card && card.invite.code === code3 && card.invite.from.name === 'Solomon' && card.invite.from.avatar === 'QUJD' && card.invite.media.title === media.title && card.invite.expires > Date.now(), '小红马上收到邀请：谁、哪部片、头像、有效期', JSON.stringify(card));
+ok(card && card.invite.media.path === media.path && !('seriesPath' in card.invite.media), '邀请卡带着片子的路径（对方的 App 拿它按自己的界面语言显示片名）；电影没有 seriesPath');
 let ev2 = await H.next('invited');
 ok(ev2 && ev2.member.uid === 'u3' && ev2.member.name === '小红' && ev2.by.name === 'Solomon', '房间里看到「已邀请 小红」');
 let unauth = await mf.dispatchFetch(`https://watch.cuven.us/v1/rooms/${code3}/invite`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ to: '@xiaohong' }) });

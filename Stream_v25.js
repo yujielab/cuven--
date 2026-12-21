@@ -1,5 +1,11 @@
 /**
- * Dropbox Video Proxy — Cloudflare Worker (v25.24 · 2026-12-20)
+ * Dropbox Video Proxy — Cloudflare Worker (v25.25 · 2026-12-21)
+ *
+ * v25.25 —— 内容语言：App 英文界面要英文的简介、演职员、分集名、人物页、字标和海报（用户：「服务器给的内容也英文化」）。
+ *           /api/tmdb、/api/tmdb/season、/api/tmdb/person 带 ?lang=en，/api/tmdb-batch 的请求体带 lang: 'en'；只认 en。
+ *           不带（网页版、Windows 版、旧版 App）回包、缓存键、问 TMDB 的地址一个字不变。英文那一份 = 中文的简要结果 + 按编号再问一遍英文：
+ *           认的是哪一部、片名（title）、年份、类型名都以中文那份为准，没有英文简介的留中文；回包带 lang: 'en'，另存一份缓存
+ *           （见 tmdbLang 上面的说明；测试 tests/lang.mjs）
  *
  * v25.24 —— 旧版也看得到「请更新」：build 886 及以前没有整屏锁，播放出错的提示又是写死的（「服务暂时不可用」），
  *           服务器说什么都显示不出来。低于门槛、又没带 X-Cuven-Build 的 App 问 /api/stream-sign 时不再回 426，
@@ -1941,7 +1947,7 @@ function osVttFull(cues, dur) {
   return out.join('\n');
 }
 
-const STREAM_VER = 'v25.24';
+const STREAM_VER = 'v25.25';
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 //  v25.17：OpenSubtitles 上所有语言的字幕（目录 + 有人选了才下载）、增强搜索、调用记录（后台诊断）
@@ -7265,6 +7271,8 @@ const TMDB_GENRES_ZH = {
 const tmdbGenres = r => (!r ? [] : (Array.isArray(r.genres) && r.genres.length
   ? r.genres.map(g => g && g.name).filter(Boolean)
   : (r.genre_ids || []).map(id => TMDB_GENRES_ZH[id]).filter(Boolean))).slice(0, 3);
+/** v25.25：一条用别的语言问来的详情（英文那一份）的类型名 —— 按编号查中文对照表，表里没有的编号才留它自己的名字 */
+const tmdbGenresById = r => (!r || !Array.isArray(r.genres) ? [] : r.genres.map(g => g && (TMDB_GENRES_ZH[g.id] || g.name)).filter(Boolean)).slice(0, 3);
 
 function pickLogo(logos) {
   if (!Array.isArray(logos) || !logos.length) return null;
@@ -7454,17 +7462,15 @@ async function handleRemind(request, env, ctx) {
 //  iTunes / Apple TV（并行双区，取先到的有效结果）
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-async function fetchITunesArtwork(title, year, mediaType, names) {
+async function fetchITunesArtwork(title, year, mediaType, names, countries = ITUNES_REGIONS) {
   if (!title) return null;
   try {
-    // 并发 cn + us，Promise.any 取首个成功
-    const result = await Promise.any([
-      _itunesSearch(title, year, mediaType, 'cn', names),
-      _itunesSearch(title, year, mediaType, 'us', names),
-    ]);
+    // 并发 cn + us，Promise.any 取首个成功（v25.25：英文那一份只查美区，见 fetchMetadata）
+    const result = await Promise.any(countries.map(c => _itunesSearch(title, year, mediaType, c, names)));
     return result;
   } catch { return null; }
 }
+const ITUNES_REGIONS = ['cn', 'us'];
 
 /* 只认片名对得上（中文区对中文名、美区对英文名 / 原名，相似度 ≥ 0.8）、年份差不过一年的那条。
    原来拿第一条：同名的另一部、续集、纪录片都可能顶上来，详情页的海报就换成了别的片子 */
@@ -7513,7 +7519,7 @@ async function _itunesSearch(title, year, mediaType, country, names) {
 const TMDB_CACHE = 'https://cache.internal/tmdb-v9/';   // v9：简要结果也带类型（genres）
 
 /** q：一句片名，或 mtParse 的结果（中英文名都进键 —— 只拿其中一个当键，两部片会互相顶掉），或 { id, type } */
-function tmdbCacheKey(q, year, full, kind) {
+function tmdbCacheKey(q, year, full, kind, lang) {
   const obj = q && typeof q === 'object';
   const t = obj ? (q.id ? `#${q.type}:${q.id}` : [q.en, q.zh, q.alt].filter(Boolean).join('|')) : String(q || '');
   const y = obj ? (q.year || '') : (year || '');
@@ -7523,7 +7529,38 @@ function tmdbCacheKey(q, year, full, kind) {
   // 只换全量这一档（详情页按需取，一部一次）；简要结果的缓存不动：一换就是整个片库重问 TMDB，新认的片自带，旧的过期后自然换上
   if (full) p.set('f', '4');
   if (kind) p.set('t', kind);       // type=tv / movie 各存一份：同名的电影与剧集不能互相顶掉
+  if (lang) p.set('l', lang);       // v25.25：英文那一份另存；不带 lang 的键一个字不变
   return new Request(`${TMDB_CACHE}?${p}`);
+}
+
+/* ── v25.25：内容语言（App 英文界面：简介、演职员、分集名、字标、海报要英文的）──────────────────────
+   /api/tmdb、/api/tmdb/season、/api/tmdb/person 带 ?lang=en，/api/tmdb-batch 的请求体带 lang: 'en'。
+   只认 en；不带、或者别的值，都是原来那套中文 —— 回包、缓存键、问 TMDB 的地址一个字不变（网页版、Windows 版、旧版 App 不受影响）。
+
+   英文那一份 = 中文的简要结果 + 按它的编号再问一遍英文：
+   · 先拿中文的简要结果（tmdbBase：和不带 lang 的请求同一个缓存键、同一个取法）。认的是哪一部、片名（title）、年份、类型名（genres）
+     都以它为准 —— 两种语言认的一定是同一部，App 拿 title 当键的地方（看过的记录、一起看、请求）换了语言也对得上。
+   · 再按编号问英文（/movie|tv/{id}?language=en-US）：en（英文片名，按编号取的那条路以前是空的）、overview（没有英文简介时留中文的）、
+     海报；全量再加英文的演职员、字标（英文的先）、剧照。类型名仍是中文（App 自己查表换成英文；归类用的是中文名）。
+   · 回包带 lang: 'en'（批量的回包另带 __lang: 'en'）：App 靠它认出「这个片库认得 lang」。老版本不认这个参数，照旧回中文、没有记号。
+   缓存：英文那一份另存（键多一个 l=en），寿命和中文的一样。 */
+const tmdbLang = v => (v === 'en' || v === 'en-US' ? 'en' : '');
+
+/** 中文的简要结果（英文那一份的底子）：缓存里有就用；没有就照不带 lang 的请求那样认一次、照样存（以后中文那边来问也是这一份）。
+ *  认不上 → null；TMDB 出错照抛（调用的地方当「这次没问成」，不缓存） */
+async function tmdbBase(q, year, kind, env, ctx, budget = null) {
+  const cache = caches.default;
+  const ck = tmdbCacheKey(q, year, false, kind);
+  const hit = await cache.match(ck);
+  if (hit) { try { return JSON.parse(await hit.text()); } catch { return null; } }
+  const data = await fetchMetadata(q, year, false, env, kind, budget);
+  ctx?.waitUntil?.(cache.put(ck, new Response(data ? JSON.stringify(data) : 'null', {
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'public, max-age=86400, s-maxage=604800, stale-while-revalidate=2592000',
+    },
+  })));
+  return data;
 }
 
 async function handleTmdb(url, env, ctx) {
@@ -7538,13 +7575,19 @@ async function handleTmdb(url, env, ctx) {
   if (!query && !(id && kind)) return jsonResponse({ error: 'Missing query' }, 400);
 
   const q = id && kind ? { id, type: kind } : mtQuery(query, year);
-  const ck = tmdbCacheKey(q, year, full, kind);
+  const lang = tmdbLang(url.searchParams.get('lang'));       // v25.25：?lang=en 要英文那一份（见 tmdbLang 上面的说明）
+  const ck = tmdbCacheKey(q, year, full, kind, lang);
   const cache = caches.default;
   const hit = await cache.match(ck);
   if (hit) return new Response(hit.body, { headers: hit.headers });
 
   let payload;
-  try { payload = await fetchMetadata(q, year, full, env, kind); }
+  try {
+    if (lang) {
+      const base = await tmdbBase(q, year, kind, env, ctx);
+      payload = base ? await fetchMetadata(q, year, full, env, kind, null, base) : null;
+    } else payload = await fetchMetadata(q, year, full, env, kind);
+  }
   catch (e) { return jsonResponse({ error: 'tmdb unavailable' }, 502, { 'Cache-Control': 'no-store' }); }   // 出错不缓存、不回 null
   const body = payload ? JSON.stringify(payload) : 'null';
   const keep = tmdbCacheable(payload, full);
@@ -7574,6 +7617,8 @@ async function handleTmdbBatch(request, env, ctx) {
 
   const queries = Array.isArray(body?.queries) ? body.queries.slice(0, 80) : [];
   if (!queries.length) return jsonResponse({});
+  // v25.25：请求体带 lang: 'en' → 整批要英文那一份（见 tmdbLang 上面的说明）；不带就是原来的
+  const lang = tmdbLang(body?.lang);
 
   const cache = caches.default;
   const result = {};
@@ -7598,7 +7643,7 @@ async function handleTmdbBatch(request, env, ctx) {
     if (tag) { p.id = tag.id; p.type = tag.type; }
     else if (!p.title || p.extra) { result[q.name] = null; return; }   // 认不出片名 / 样片、预告、花絮：明确没有
     const full = !!q.logo;
-    const ck = tmdbCacheKey(p, '', full);
+    const ck = tmdbCacheKey(p, '', full, undefined, lang);
 
     const hit = await cache.match(ck);
     if (hit) {
@@ -7610,28 +7655,46 @@ async function handleTmdbBatch(request, env, ctx) {
     // 前端靠这一点分清「TMDB 说没有这部」与「这次没问成」：前者不显示，后者过会儿再问
     let data = null;
     let failed = false;
-    try { data = await fetchMetadata(p, '', full, env, '', budget); }
+    try {
+      if (lang) data = await english(p, '', full, budget);
+      else data = await fetchMetadata(p, '', full, env, '', budget);
+    }
     catch { failed = true; }
     if (failed) return;
     result[q.name] = data;
     keep(ck, data, full);
   };
 
+  /* v25.25 英文那一份：先拿中文的简要结果（缓存里多半有；没有就认一次，花的预算和中文那边一样），认不上 → null；
+     再按编号问英文：简要 1 个请求，全量 3 个（详情、images、演职员）。预算不够 → 抛错（这个键这次不答，同 TMDB 出错） */
+  const english = async (p, kind, full, budget) => {
+    const base = await tmdbBase(p, '', kind, env, ctx, budget);
+    if (!base) return null;
+    const cost = full ? 3 : 1;
+    if (budget.left < cost) throw new Error('tmdb budget');
+    budget.left -= cost;
+    return fetchMetadata(p, '', full, env, kind, null, base);
+  };
+
   /* v25.6：按 TMDB 编号取 —— { id, type: 'movie' | 'tv', logo?: true }，键 "movie:550" / "tv:1399"。
      和 /api/tmdb?id=&type=[&logo=1] 同一个取法、同一个缓存键（tmdbCacheKey 带 kind），回的东西一模一样 */
   const idTask = (key, id, type, full) => async () => {
-    const ck = tmdbCacheKey({ id, type }, '', full, type);
+    const ck = tmdbCacheKey({ id, type }, '', full, type, lang);
     const hit = await cache.match(ck);
     if (hit) {
       try { result[key] = JSON.parse(await hit.text()); } catch { result[key] = null; }
       return;
     }
     // 预算：按编号取一次（/movie|tv/{id}）算 1 个，带字标再加 images / 详情 / 演职员 3 个；不够就这次不答
-    const cost = full ? 4 : 1;
+    // （英文那一份：中文的简要结果缓存里没有时多 1 个，english 里另算它自己的 1 / 3 个）
+    const cost = lang ? 1 : (full ? 4 : 1);
     if (budget.left < cost) return;
     budget.left -= cost;
     let data = null;
-    try { data = await fetchMetadata({ id, type }, '', full, env, type); }
+    try {
+      if (lang) data = await english({ id, type }, type, full, budget);
+      else data = await fetchMetadata({ id, type }, '', full, env, type);
+    }
     catch { return; }                       // TMDB 出错：这个键不回、不写缓存（同文件名那条路）
     // 复查：字标那一问没问成的半份（logoChecked: false）这里不回这个键 —— 编号这条路的用户是 App「可申请」那一行（CatalogArt），
     // 它把回了的键一律记在本机 30 天、不再问，半份记下就是一个月没有字标 / 无字背景；不回 = 「这次没问成」，App 1 分钟后再问。
@@ -7686,6 +7749,8 @@ async function handleTmdbBatch(request, env, ctx) {
   // v25.6：认得编号查询。现在发出去的 App 看不到它（解码时丢掉 __ 开头的键，靠「问的编号一个都没回」认旧版后端，见上面的 503），
   // 留给以后的 App：有这个记号就把没回的键当「这次没问成」，不关批量
   result.__byId = 1;
+  // v25.25：这一批回的是英文那一份（老版本不认 lang，没有这个记号：App 就知道拿到的还是中文的）
+  if (lang) result.__lang = lang;
   return jsonResponse(result);
 }
 
@@ -7939,9 +8004,11 @@ function tmdbCountries(d) {
   return list.filter(x => typeof x === 'string' && /^[A-Z]{2}$/.test(x)).slice(0, 4);
 }
 
-/** 按编号取（剧集表里已经认好的那部、前端带回来的编号）：与 tmdbMatch 的返回同形 */
-async function mtById(type, id, env) {
-  const r = await fetchRetry(`https://api.themoviedb.org/3/${type}/${encodeURIComponent(id)}?api_key=${env.TMDB_API_KEY}&language=zh-CN`, {}, { retries: 1, timeout: 6000 });
+/** 按编号取（剧集表里已经认好的那部、前端带回来的编号）：与 tmdbMatch 的返回同形。
+ *  language / append：v25.25 英文那一份用（en-US，全量时顺带 external_ids）；不传就是原来那一问，地址一个字不变。
+ *  注意格子名是照中文那条路起的：问英文时 zh 那一格里是英文片名（fetchMetadata 自己挪） */
+async function mtById(type, id, env, language = 'zh-CN', append = '') {
+  const r = await fetchRetry(`https://api.themoviedb.org/3/${type}/${encodeURIComponent(id)}?api_key=${env.TMDB_API_KEY}&language=${language}${append ? '&append_to_response=' + append : ''}`, {}, { retries: 1, timeout: 6000 });
   if (r.status === 404) return null;
   if (!r.ok) throw new Error('tmdb ' + r.status);
   const d = await r.json();
@@ -7955,11 +8022,21 @@ async function mtById(type, id, env) {
  *        { id, type } 直接按编号取（剧集表认好的那部 —— 剧照与分集用的是同一个编号，不会两边各认一部）
  * 认不上返回 null；TMDB 出错抛错 —— 调用方不能把一次网络抖动当成「没有这部片」缓存下来
  */
-async function fetchMetadata(title, year, full, env, kind = '', budget = null) {
+async function fetchMetadata(title, year, full, env, kind = '', budget = null, base = null) {
   const q = title && typeof title === 'object' ? title : mtQuery(title, year);
-  const m = q.id && (q.type === 'tv' || q.type === 'movie') ? await mtById(q.type, q.id, env) : await tmdbMatch(q, env, kind, budget);
-  if (!m) return null;
+  /* v25.25 英文那一份（base = 这一部的中文简要结果，调用的地方先用 tmdbBase 拿好；见 tmdbLang 上面的说明）：
+     不再认片，按 base 的编号问一遍英文（全量时这一问顺带 external_ids，下面就不用再问一次详情）。
+     TMDB 上这个编号没了（base 是缓存里的旧结果）：回中文那份、标上 lang，全量的算半份（不进长缓存） */
+  const en = !!(base && base.id && (base.type === 'tv' || base.type === 'movie'));
+  const m = en ? await mtById(base.type, base.id, env, 'en-US', full ? 'external_ids' : '')
+    : q.id && (q.type === 'tv' || q.type === 'movie') ? await mtById(q.type, q.id, env) : await tmdbMatch(q, env, kind, budget);
+  if (!m) return en ? Object.assign({}, base, { lang: 'en' }, full ? { logoChecked: false } : null) : null;
   const c = m.c, type = c.type;
+  if (en) {
+    c.en = c.zh || base.en || '';           // 这一问回的是英文片名
+    c.zh = base.title || '';                // 片名（title）还是中文那份的
+    if (!c.overview) c.overview = base.overview || '';   // 没有英文简介：留中文的，总比空着强
+  }
 
   const out = {
     id: c.id,
@@ -7984,12 +8061,27 @@ async function fetchMetadata(title, year, full, env, kind = '', budget = null) {
     cast: [], director: null, creators: [],
     artworkSource: 'tmdb',
   };
+  if (en) {
+    /* 英文那一份：认的是哪一部、年份、原名、类型名都照中文那份（两边对得上；类型名 App 自己查表换成英文）。
+       类型名：中文那份有就用它的；没有再按编号查对照表（英文详情里的名字是英文的，不能直接用） */
+    out.lang = 'en';
+    out.year = base.year || out.year;
+    out.release_date = base.release_date || out.release_date;
+    out.original_title = base.original_title || out.original_title;
+    out.original_language = base.original_language || out.original_language;
+    if (!out.origin_country.length && Array.isArray(base.origin_country)) out.origin_country = base.origin_country;
+    out.match = base.match != null ? base.match : null;
+    out.genres = Array.isArray(base.genres) && base.genres.length ? base.genres : tmdbGenresById(c.raw);
+    // 英文那一问没有海报 / 剧照（TMDB 上哪种语言的都没有）：用中文那份的（可能是 iTunes 补的那张）
+    if (!out.poster && base.poster) { out.poster = base.poster; out.artworkSource = base.artworkSource || 'tmdb'; }
+    if (!out.backdrop && base.backdrop) out.backdrop = base.backdrop;
+  }
 
   // iTunes 按「认好的那部」的片名与年份去搜、并逐条核对 —— 不再拿文件名里的半截片名搜、取第一条
   const itTitle = c.en || c.orig || c.zh, itNames = [c.en, c.orig, c.zh].filter(Boolean);
   if (!full) {
-    // TMDB 没有海报（冷门片、刚上架的）：拿 iTunes 补一张，补不到前端就不显示这部
-    if (!out.poster) {
+    // TMDB 没有海报（冷门片、刚上架的）：拿 iTunes 补一张，补不到前端就不显示这部（英文那一份：中文那份补过了，上面已经带过来）
+    if (!out.poster && !en) {
       const it = await fetchITunesArtwork(itTitle, out.year, type, itNames);
       if (it) { out.poster = it.poster; out.artworkSource = 'itunes'; }
     }
@@ -8000,11 +8092,12 @@ async function fetchMetadata(title, year, full, env, kind = '', budget = null) {
   const key = env.TMDB_API_KEY;
   const id = c.id;
 
+  // 英文那一份：iTunes 只查美区（中国区的海报印的是中文片名）；详情上面已经问过（c.raw，带 external_ids），不再问；演职员要英文的
   const [itunes, imgRes, detailRes, creditsRes] = await Promise.allSettled([
-    fetchITunesArtwork(itTitle, out.year, type, itNames),
+    en ? fetchITunesArtwork(itTitle, out.year, type, itNames, ['us']) : fetchITunesArtwork(itTitle, out.year, type, itNames),
     fetchRetry(`https://api.themoviedb.org/3/${type}/${id}/images?api_key=${key}&include_image_language=zh,en,null`, {}, { retries: 1, timeout: 6000 }),
-    fetchRetry(`https://api.themoviedb.org/3/${type}/${id}?api_key=${key}&language=zh-CN&append_to_response=external_ids`, {}, { retries: 1, timeout: 6000 }),
-    fetchRetry(`https://api.themoviedb.org/3/${type}/${id}/credits?api_key=${key}&language=zh-CN`, {}, { retries: 1, timeout: 6000 }),
+    en ? null : fetchRetry(`https://api.themoviedb.org/3/${type}/${id}?api_key=${key}&language=zh-CN&append_to_response=external_ids`, {}, { retries: 1, timeout: 6000 }),
+    fetchRetry(`https://api.themoviedb.org/3/${type}/${id}/credits?api_key=${key}&language=${en ? 'en-US' : 'zh-CN'}`, {}, { retries: 1, timeout: 6000 }),
   ]);
 
   // iTunes 优先的只有海报（片名与年份核对过）。背景只在 TMDB 没有时才用 —— iTunes 给的是竖版海报，
@@ -8025,7 +8118,14 @@ async function fetchMetadata(title, year, full, env, kind = '', budget = null) {
       out.logoChecked = true;
       const logos = imgData.logos || [];
       const pick = f => logos.find(f);
-      const best =
+      // 英文那一份：英文字标先，再是不带语言的 / 别的语言的，中文的排最后
+      const best = en ? (
+        pick(l => l.iso_639_1 === 'en' && l.file_path?.endsWith('.png')) ||
+        pick(l => l.iso_639_1 !== 'zh' && l.file_path?.endsWith('.png')) ||
+        pick(l => l.file_path?.endsWith('.png')) ||
+        pick(l => l.iso_639_1 !== 'zh') ||
+        pick(() => true)
+      ) :
         pick(l => l.iso_639_1 === 'zh' && l.file_path?.endsWith('.png')) ||
         pick(l => l.iso_639_1 === 'en' && l.file_path?.endsWith('.png')) ||
         pick(l => l.file_path?.endsWith('.png')) ||
@@ -8057,7 +8157,7 @@ async function fetchMetadata(title, year, full, env, kind = '', budget = null) {
       const noLang = backdrops.filter(b => !b.iso_639_1).sort(sortByVote);
       const zhLang = backdrops.filter(b => b.iso_639_1 === 'zh').sort(sortByVote);
       const enLang = backdrops.filter(b => b.iso_639_1 === 'en').sort(sortByVote);
-      const ranked = [...noLang, ...zhLang, ...enLang];
+      const ranked = en ? [...noLang, ...enLang, ...zhLang] : [...noLang, ...zhLang, ...enLang];
       // 排除已用作 hero backdrop 的那张（避免重复）
       const heroBdPath = c.backdrop;
       const stillsList = ranked
@@ -8075,7 +8175,14 @@ async function fetchMetadata(title, year, full, env, kind = '', budget = null) {
   }
 
   // Detail
-  if (detailRes.status === 'fulfilled' && detailRes.value?.ok) {
+  if (en) {
+    // 英文那一份：详情就是上面按编号问的那一问。类型名按编号查对照表（中文名；表里没有的编号才留它自己的名字）
+    const d = c.raw || {};
+    out.runtime = d.runtime || d.episode_run_time?.[0] || null;
+    const g = tmdbGenresById(d);
+    if (g.length) out.genres = g;
+    out.imdb = d.imdb_id || d.external_ids?.imdb_id || null;
+  } else if (detailRes.status === 'fulfilled' && detailRes.value?.ok) {
     try {
       const d = await detailRes.value.json();
       out.runtime = d.runtime || d.episode_run_time?.[0] || null;
@@ -8962,22 +9069,25 @@ async function handleTvEpisodes(url, env, ctx) {
    → { id, name, biography, birthday, deathday, place_of_birth, known_for_department, profile_path,
        credits: [{ id, media_type: 'movie' | 'tv', title, character, date }] }
    简介先要中文，中文是空的回落英文；作品只回编号、片名、角色、日期（App 只拿它和片库里的 TMDB 编号对，
-   列出「库中作品」），按日期新的在前，最多 400 条。边缘缓存 7 天；出错不缓存。 */
+   列出「库中作品」），按日期新的在前，最多 400 条。边缘缓存 7 天；出错不缓存。
+   v25.25：?lang=en 反过来 —— 名字、简介、作品先要英文的，英文简介是空的回落中文；回包带 lang: 'en'，另存一份缓存。 */
 async function handleTmdbPerson(url, env, ctx) {
   if (!env.TMDB_API_KEY) return jsonResponse({ error: 'TMDB_API_KEY not set' }, 503);
   const id = parseInt(url.searchParams.get('id') || '', 10);
   if (!(id > 0)) return jsonResponse({ error: 'bad id' }, 400);
-  const ck = new Request(`${TMDB_CACHE}person?id=${id}&v=1`);
+  const lang = tmdbLang(url.searchParams.get('lang'));
+  const first = lang ? 'en-US' : 'zh-CN', second = lang ? 'zh-CN' : 'en-US';
+  const ck = new Request(`${TMDB_CACHE}person?id=${id}&v=1${lang ? '&l=' + lang : ''}`);
   const hit = await caches.default.match(ck).catch(() => null);
   if (hit) return new Response(hit.body, { headers: hit.headers });
   const get = path => fetchRetry(`https://api.themoviedb.org/3/person/${id}${path}`,
     {}, { retries: 1, timeout: 8000 }).then(r => (r.ok ? r.json() : null)).catch(() => null);
   const key = `api_key=${env.TMDB_API_KEY}`;
-  const [zh, credits] = await Promise.all([get(`?${key}&language=zh-CN`), get(`/combined_credits?${key}&language=zh-CN`)]);
+  const [zh, credits] = await Promise.all([get(`?${key}&language=${first}`), get(`/combined_credits?${key}&language=${first}`)]);
   if (!zh) return jsonResponse({ error: 'tmdb unavailable' }, 502, { 'Cache-Control': 'no-store' });
   let biography = (zh.biography || '').trim();
   if (!biography) {
-    const en = await get(`?${key}&language=en-US`);
+    const en = await get(`?${key}&language=${second}`);
     biography = ((en && en.biography) || '').trim();
   }
   const seen = new Set();
@@ -9002,6 +9112,7 @@ async function handleTmdbPerson(url, env, ctx) {
     profile_path: zh.profile_path || null,
     credits: list.slice(0, 400),
   };
+  if (lang) payload.lang = lang;
   const res = jsonResponse(payload, 200, { 'Cache-Control': 'public, max-age=86400, s-maxage=604800, stale-while-revalidate=2592000' });
   ctx?.waitUntil?.(caches.default.put(ck, res.clone()));
   return res;
@@ -9012,12 +9123,14 @@ async function handleTmdbSeason(url, env, ctx) {
   const id = parseInt(url.searchParams.get('id') || '', 10);
   const season = parseInt(url.searchParams.get('season') || '1', 10);
   if (!(id > 0) || !(season >= 0)) return jsonResponse({ error: 'bad id / season' }, 400);
-  const ck = new Request(`${TMDB_CACHE}season?id=${id}&s=${season}`);
+  // v25.25：?lang=en 反过来 —— 集名、简介先要英文的，英文简介缺的集补中文；回包带 lang: 'en'，另存一份缓存
+  const lang = tmdbLang(url.searchParams.get('lang'));
+  const ck = new Request(`${TMDB_CACHE}season?id=${id}&s=${season}${lang ? '&l=' + lang : ''}`);
   const hit = await caches.default.match(ck).catch(() => null);
   if (hit) return new Response(hit.body, { headers: hit.headers });
-  const get = lang => fetchRetry(`https://api.themoviedb.org/3/tv/${id}/season/${season}?api_key=${env.TMDB_API_KEY}&language=${lang}`,
+  const get = language => fetchRetry(`https://api.themoviedb.org/3/tv/${id}/season/${season}?api_key=${env.TMDB_API_KEY}&language=${language}`,
     {}, { retries: 1, timeout: 8000 }).then(r => (r.ok ? r.json() : null)).catch(() => null);
-  const zh = await get('zh-CN');
+  const zh = await get(lang ? 'en-US' : 'zh-CN');
   if (!zh) return jsonResponse({ id, season, episodes: [] }, 200, { 'Cache-Control': 'public, max-age=600' });
   const episodes = (zh.episodes || []).map(e => ({
     ep: e.episode_number,
@@ -9027,7 +9140,7 @@ async function handleTmdbSeason(url, env, ctx) {
     runtime: e.runtime || null, air_date: e.air_date || null,
   }));
   if (episodes.some(e => !e.overview)) {
-    const en = await get('en-US');
+    const en = await get(lang ? 'zh-CN' : 'en-US');
     const by = new Map(((en && en.episodes) || []).map(e => [e.episode_number, e]));
     for (const e of episodes) {
       const x = by.get(e.ep);
@@ -9036,7 +9149,7 @@ async function handleTmdbSeason(url, env, ctx) {
       if (!e.still && x.still_path) e.still = `https://image.tmdb.org/t/p/w780${x.still_path}`;
     }
   }
-  const res = jsonResponse({ id, season, name: zh.name || '', episodes }, 200,
+  const res = jsonResponse(lang ? { id, season, name: zh.name || '', episodes, lang } : { id, season, name: zh.name || '', episodes }, 200,
     { 'Cache-Control': 'public, max-age=86400, stale-while-revalidate=604800' });
   ctx?.waitUntil?.(caches.default.put(ck, res.clone()).catch(() => {}));
   return res;

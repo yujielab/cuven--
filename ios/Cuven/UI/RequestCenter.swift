@@ -272,10 +272,11 @@ struct RequestCenterView: View {
                 HStack(spacing: 14) {
                     DSThumb(url: TMDBImage.url(item.poster, "w185"), width: 44)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(item.title.isEmpty ? L("未知影片") : item.title)
+                        Text(item.title.isEmpty ? L("未知影片") : CatalogArt.shared.title(item.catalogTitle))
                             .font(.headline)
                             .foregroundStyle(.white)
                             .lineLimit(1)
+                            .onAppear { CatalogArt.shared.wantTitle(item.catalogTitle) }
                         Text([item.kind == .tv ? L("剧集", "kind") : L("电影", "kind"),
                               item.kind == .tv && item.season > 0 ? L("第 \(item.season) 季") : nil,
                               item.year.isEmpty ? nil : item.year].compactMap { $0 }.joined(separator: " · "))
@@ -311,7 +312,7 @@ struct RequestCenterView: View {
             .contentShape(.hoverEffect, Circle())
             .hoverEffect(.highlight)
             .disabled(basket.submitting)
-            .accessibilityLabel(L("从请求中心移除 \(item.title)"))
+            .accessibilityLabel(L("从请求中心移除 \(CatalogArt.shared.title(item.catalogTitle))"))
             .accessibilityIdentifier("basket-remove")
         }
         .padding(.leading, 20)
@@ -412,10 +413,11 @@ struct RequestCenterView: View {
                 HStack(spacing: 14) {
                     DSThumb(url: TMDBImage.url(s.poster, "w185"), width: 44)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(s.title.isEmpty ? L("未知影片") : s.title)
+                        Text(s.title.isEmpty ? L("未知影片") : CatalogArt.shared.title(s.catalogTitle))
                             .font(.headline)
                             .foregroundStyle(.white)
                             .lineLimit(1)
+                            .onAppear { CatalogArt.shared.wantTitle(s.catalogTitle) }
                         HStack(spacing: 6) {
                             Circle().fill(dotColor(s)).frame(width: 7, height: 7)
                             Text(statusLine(s))
@@ -469,7 +471,7 @@ struct RequestCenterView: View {
         .buttonStyle(PressableStyle(scale: 0.94))
         .contentShape(.hoverEffect, Capsule())
         .hoverEffect(.highlight)
-        .accessibilityLabel(L("播放 \(s.title)"))
+        .accessibilityLabel(L("播放 \(CatalogArt.shared.title(s.catalogTitle))"))
         .accessibilityIdentifier("request-center-play")
     }
 
@@ -531,10 +533,11 @@ struct RequestCenterCard: View {
             HStack(spacing: 14) {
                 DSThumb(url: TMDBImage.url(status.poster, "w185"), width: 48)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(status.title.isEmpty ? L("未知影片") : status.title)
+                    Text(status.title.isEmpty ? L("未知影片") : CatalogArt.shared.title(status.catalogTitle))
                         .font(.headline)
                         .foregroundStyle(.white)
                         .lineLimit(2)
+                        .onAppear { CatalogArt.shared.wantTitle(status.catalogTitle) }
                         .multilineTextAlignment(.leading)
                     Text(line)
                         .font(.subheadline)
