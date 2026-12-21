@@ -2401,6 +2401,10 @@
 //    · rclone 重启以后作业号从头数，它手里的旧号正好是别的调用（列目录、问状态），「已完成、成功」被当成自己传完 / 改完了名：
 //      改名也带统计组（tjr/…），问到跑成功了、不带 tj 组、什么都没传过的回 missing
 //    · 换账号之前先把上一次认 WebDAV 的空文件夹删掉（换走以后就删不到了）
+//  929 换账号的两处（控制台拿真的三方连起来跑出来的）
+//    · 两边同时在认 WebDAV：先到的认出来、删了记号文件夹切回去，后到的看不见文件夹就当「没看见」写回去，半小时后判成别的账号：
+//      没看见时先看原生那边文件夹还在不在，不在 = 别人认完了，不写
+//    · 作业早就停了、登录早就成了，超过 10 分钟才有人问，一问就作废：先接着做，做不下去才作废（半小时没人问过的直接作废）
 //  注意: Worker 出站仅支持 HTTP 端口 80/8080/8880/2052/2082/2086/2095
 //        因此 VPS 面板服务默认跑在 8080
 // ============================================================
@@ -2474,7 +2478,7 @@ function isBlockedHost(host) {
 /* 版本标识单一来源。核心名与编号分开存，是因为编号每次都动、名字不动；
    拼好的 VER 同时供 /version、关于卡、window.Cuven 三处消费，不会走散。 */
 const CORE  = 'Cuven Bangkok';
-const BUILD = '928 / (S)';
+const BUILD = '929 / (S)';
 const VER   = CORE + ' ' + BUILD;
 
 export default {
@@ -15351,8 +15355,8 @@ async function pkSwapRun(env, st, until) {
   for (let first = st.step; ;) {
     if (st.step === 'done' || st.step === 'failed') return st;
     if (Date.now() + (st.step === first ? 0 : need[st.step] || 0) >= until) { st.lease = 0; await pkSwapPut(env, st); return st; }
-    if (['login', 'probe', 'stop'].includes(st.step) && Date.now() - st.at > PK_SWAP_TTL) {
-      await giveUp({ code: st.waiting ? 'busy' : 'other', error: '10 分钟没换成（' + (st.waiting ? '作业停不下来：' + st.waiting.join('、') : '停在 ' + st.step) + '），还是原来的账号' });
+    if (['login', 'probe', 'stop'].includes(st.step) && Date.now() - st.at > 3 * PK_SWAP_TTL) {      // [929] 隔得太久：不再突然把作业停掉去换
+      await giveUp({ code: st.waiting ? 'busy' : 'other', error: '半小时没换成（' + (st.waiting ? '作业停不下来：' + st.waiting.join('、') : '停在 ' + st.step) + '），还是原来的账号' });
       return st;
     }
     /* [927] 手里的状态可能是旧的（KV 别处写的最多晚一分钟看到），也可能别人刚做完：临时远端已经没了、pikpak: 已经是新账号 = 换好了，只剩收尾。
@@ -15408,6 +15412,8 @@ async function pkSwapRun(env, st, until) {
       const left = await linkQuiet(env, Math.min(until, Date.now() + 20000), st.job);
       if (Array.isArray(left) && !left.length) { delete st.waiting; await save('backup'); continue; }
       st.waiting = Array.isArray(left) ? left.slice(0, 10) : ['VPS 没回（' + String(left.error || '').slice(0, 80) + '）'];
+      /* [929] 先看停没停，再看过没过期：以前倒过来，作业第 7 分钟就停了、第 11 分钟才有人问，照样作废 */
+      if (Date.now() - st.at > PK_SWAP_TTL) { await giveUp({ code: 'busy', error: '10 分钟没换成（作业停不下来：' + st.waiting.join('、') + '），还是原来的账号' }); return st; }
       st.lease = 0; await pkSwapPut(env, st); return st;
     }
     if (st.step === 'backup') {
@@ -15490,6 +15496,7 @@ const wdName = c => (/^[A-Za-z0-9_\-]{1,40}:$/.test(c.webdav) && c.webdav !== c.
 async function wdStep(env, c) {
   const v = Object.assign({}, await tfSrc(env, true));
   if (v.use !== 'pikpak' || !wdName(c)) return null;
+  if (v.next > Date.now()) return { same: v.other ? 0 : null };                       // 等着调用的这一会儿，别人刚看过
   const rm = n => linkRc(env, 'operations/rmdir', { fs: c.pikpak, remote: n }, 10000);
   const w = await pkCfg(env, wdName(c));
   const tag = w.ok ? await pkTag(env, 'wd.' + String(w.c.user || '').toLowerCase()) : v.wd;
@@ -15508,6 +15515,17 @@ async function wdStep(env, c) {
   const r = await linkRc(env, 'operations/stat', { fs: c.webdav, remote: v.mark, opt: { noModTime: true, noMimeType: true } }, 12000);
   if (r.ok && (r.data || {}).item) { await tfSrcPut(env, null); await rm(v.mark); return { same: 1 }; }
   const miss = r.ok || (r.rc && /not found|doesn't exist/i.test(r.error || ''));
+  if (miss) {
+    /* [929] 没看见：先看原生那边文件夹还在不在。不在 = 别处（控制台连着问 ping、stats，两边都在后台认）已经认完、删掉了，
+       这时候把手里的旧状态写回去，就把人家切回的 webdav: 盖掉了 */
+    const own = await linkRc(env, 'operations/stat', { fs: c.pikpak, remote: v.mark, opt: { noModTime: true, noMimeType: true } }, 12000);
+    if (!own.ok) return { same: null, ok: 0 };
+    if (!(own.data || {}).item) {
+      const n = await tfSrc(env, true);
+      if (n && n.mark === v.mark) { delete v.mark; await tfSrcPut(env, Object.assign(v, { next: 0 })); }      // 状态没人动过、文件夹却没了（被人删了）：重新建一个
+      return { same: n ? n.other ? 0 : null : 1 };
+    }
+  }
   if (miss && Date.now() - v.markAt > WD_LAG) {
     await rm(v.mark); delete v.mark;
     await tfSrcPut(env, Object.assign(v, { other: Date.now(), next: Date.now() + 600000 }));

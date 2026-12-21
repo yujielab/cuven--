@@ -284,6 +284,16 @@ await T('改名的时候 rclone 重启', async t => {
   const min = await w.run(6 * H, w.all('done')); ok(w.all('done')(w) && landed(w, 2) && w.pulls() === 1 && !w.logs().some(l => /出错/.test(l)), t('照样走完'), { min, ...tell(w) });
 });
 
+/* ══ 部署那一刻：旧版传输开的作业、存的状态，新版接不接得上（TF_FROM=旧版 worker.js 的路径，不给就跳过） ══ */
+if (process.env.TF_FROM) for (const [name, n, tv, until] of [['在传', 3, 0, x => [...x.R.jobs.values()].some(j => j.files && !j.finished && j.bytes > 5 * G)], ['在改名', 0, 1, x => x.rows()[0].stage === 'rename' && x.rows()[0].d.job], ['等流量重置', 2, 0, x => x.rows().some(r => r.d.wait === 'pktraffic')]]) await T('换版本（' + name + '）', async t => {
+  const w = await world(); const now = w.tf; w.tf = (await import(pathToFileURL(path.resolve(process.env.TF_FROM)).href + '?w=' + world.n)).default; w.R.speed = 20 * 1048576;
+  if (name === '等流量重置') { w.drives['a@x.com'].f.traffic = 1; await w.api('admin/api/cfg', { overTraffic: 'hold' }); const s = w.R.conf; s.webdav = { ...s.pikpak }; w.tfEnv.RC_WEBDAV = 'pikpak:'; }
+  for (let i = 1; i <= n; i++) await w.add(i, 20); if (tv) await w.add(9, 10, 'tv'); await w.run(4 * H, until); const o = w.opened.length, was = w.tf; for (let i = 0; i < 6; i++) { w.tf = i % 2 ? was : now; await w.tick(); } w.tf = now;       // 部署那几分钟新旧两版轮着答
+   if (name === '等流量重置') { await w.run(H, () => false); w.drives['a@x.com'].f.traffic = 0; }
+  const min = await w.run(2 * D, w.all('done')); ok(w.all('done')(w) && landed(w, n + 2 * tv) && w.pulls() === 1, t('接着走完'), { min, ...tell(w) });
+  ok(!w.logs().some(l => /出错（第|换下一个规格/.test(l)) && (name !== '在传' || w.opened.length === o), t('没有出错、没有多开作业'), { log: w.logs().filter(l => /出错|规格|没了/.test(l)), o, n: w.opened.length });
+});
+
 /* ══ 传输的 KV 读到旧的 ══ */
 await T('KV 晚一分钟', async t => {
   const w = await midway(3); w.kv.lag = 60e3; const j = await w.swap('b@x.com', 2); const min = await w.run(12 * H, w.all('done'));

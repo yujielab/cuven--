@@ -225,6 +225,30 @@ ok(j.ok === 1 && j.webdav.same === 1 && j.source === 'webdav', '换回原来的�
 next(); [s, j] = await call('pikpak-auth', { ...NEW, webdavUser: 'wd-bad', webdavPass: 'x' });
 ok(j.ok === 1 && /连不上/.test(j.webdav.error) && CONF.webdav.pass === 'OBS(wo)' && j.source === 'pikpak' && !CONF['cuven-webdav-next'], 'WebDAV 给错了：不换，走原生', j);
 
+/* ── [929] 两边同时在认：先到的认完了，后到的不能把旧状态写回去 ── */
+for (const how of ['看之前', '看之后']) {
+  next(); LAG = true; await call('pikpak-auth', { ...NEW, webdavUser: 'wd-new', webdavPass: 'wp' }); const g0 = globalThis.fetch; let hit = 0;
+  LAG = how === '看之后'; skew += 180000;
+  globalThis.fetch = async (u, i) => { const b = JSON.parse(i.body || '{}'), mine = /operations\/stat$/.test(String(u)) && /^webdav:/.test(b.fs || '') && /^cuven-check/.test(b.remote || '');
+    if (!mine || hit++) return g0(u, i);
+    if (how === '看之后') { const r = await g0(u, i); LAG = false; const s0 = JSON.parse(await env.CFG.get('tf:src')); await env.CFG.put('tf:src', JSON.stringify({ ...s0, next: 0 })); await tend('stats', worker2); return r; }
+    await tend('stats', worker2); return g0(u, i); };
+  await tend('ping'); globalThis.fetch = g0;
+  j = await tend('ping'); const k = await tend('ping', worker2);
+  ok(hit >= 1 && j.source === 'webdav' && k.source === 'webdav' && roots() === 0, '两边同时认（别人在我' + how + '认完）：还是 webdav', [hit, j.source, k.source, roots()]);
+}
+next(); LAG = true; await call('pikpak-auth', NEW); for (const x of Object.values(ROOT)) x.clear(); skew += 180000; await tend(); await tend(); ok(JSON.parse(await env.CFG.get('tf:src')).mark && roots() === 1, '记号文件夹被人删了：重新建一个，不当成认完');
+
+/* ── [929] 过了 10 分钟才有人问 ── */
+next({ PK_SWAP_WAIT_MS: '300' }); JOBS[5] = { group: 'tjb/41', file: 'a' }; STUCK.add(5); [s, j] = await call('pikpak-auth', NEW); for (let i = 0; i < 5 && j.state !== 'waiting'; i++) [s, j] = await call('pikpak-auth-status');
+STUCK.clear(); JOBS[5].finished = true; skew += 11 * 60000; for (let i = 0; i < 5 && j.state !== 'done'; i++) [s, j] = await call('pikpak-auth-status');
+ok(j.state === 'done' && CONF.pikpak.user === 'new@example.com', '作业早停了：接着换完，不作废', j);
+next({ PK_SWAP_WAIT_MS: '60' }); SLOW = 100; [s, j] = await call('pikpak-auth', NEW); ok(j.step === 'login', '（停在登录）', j); skew += 12 * 60000; for (let i = 0; i < 8 && j.state !== 'done'; i++) [s, j] = await call('pikpak-auth-status');
+ok(j.state === 'done', '登录早成了、12 分钟后才有人问：接着换完', j);
+next({ PK_SWAP_WAIT_MS: '300' }); JOBS[5] = { group: 'tjb/41', file: 'a' }; STUCK.add(5); [s, j] = await call('pikpak-auth', NEW); for (let i = 0; i < 5 && j.state !== 'waiting'; i++) [s, j] = await call('pikpak-auth-status');
+JOBS[5].finished = true; JOBS[6] = { group: 'tjb/42', file: 'b' }; STUCK.clear(); skew += 31 * 60000; [s, j] = await call('pikpak-auth-status');
+ok(j.state === 'failed' && j.code === 'busy' && !JOBS[6].finished && CONF.pikpak.user === 'old@example.com', '半小时没人问：作废，不去停后来开的作业', j);
+
 /* ── [927] 换到一半没人再问：别的接口顺手做完 ── */
 const KVS = () => JSON.parse(env.CFG.m.get('tf:swap'));
 for (const step of ['login', 'stop', 'backup', 'swap', 'clean']) {
