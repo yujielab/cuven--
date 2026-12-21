@@ -1914,7 +1914,7 @@ async function spaceOf(c){
     try {
       const j = await tf(c, 'about', {});
       if (Array.isArray(j.dropboxes)){
-        v = { at: now(), list: j.dropboxes.slice(0, 20).map(x => ({ remote: String(x.remote || ''), ok: x.ok === false ? 0 : 1,
+        v = { at: now(), list: j.dropboxes.slice(0, 20).map(x => ({ remote: String(x.remote || ''), ok: x.ok === false || x.ok === 0 || x.unknown ? 0 : 1,      // 传输 923 起「没读到」回 ok: 0、unknown，不能当成剩 0
               total: Number(x.total) || 0, used: Number(x.used) || 0, free: x.free == null ? null : Number(x.free) || 0 })) };
         await kvPut(c.env, 'tf:space', v).catch(() => {});
       }
