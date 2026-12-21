@@ -117,7 +117,7 @@ const t = head + '.' + b64u(new Uint8Array(await crypto.subtle.sign('HMAC', key,
 3. **停**：停掉所有在跑的作业，等它们真的停下（同一个账号重新登录的不用停）。停不下来回 409 `waiting`，再问一次接着等；10 分钟还停不下来就作废。
 4. **换**：旧的先抄一份备份（留在 VPS 的 rclone 里，不进 KV），再重建 `pikpak:`。`config/create` 会先删掉同名的整段，旧令牌、`root_folder_id`、设备号跟着清掉；回收站、分块这些不属于账号的选项留着。换完读不了就用备份退回去（`restored: 1`）。
 
-从第 3 步到换完，`copy`、改名、删除、核对回 503 `{ code: 'switching', retry: 1 }`。一次调用最多约 55 秒，做不完回 202；`POST /api/link/pikpak-auth-status { id? }` 每问一次接着往下做，一律回 200，看 `state`。做到一半没人问就停在那儿，所以要一直问到 `done` / `failed`。
+从第 3 步到换完，`copy`、改名、删除、核对回 503 `{ code: 'switching', retry: 1 }`。一次调用最多约 55 秒，做不完回 202；`POST /api/link/pikpak-auth-status { id? }` 每问一次接着往下做，一律回 200，看 `state`。做到一半没人问就停在那儿，927 起别的接口会顺手接着做。
 
 | `state` | HTTP（`pikpak-auth`） | 意思 |
 | --- | --- | --- |
@@ -129,12 +129,16 @@ const t = head + '.' + b64u(new Uint8Array(await crypto.subtle.sign('HMAC', key,
 都带：`id`、`step`、`ms`、`remote`、`account: { user（打码）, uid（账号编号的散列，同一个账号每次一样）, match（换完再核对一次对不对得上）, same（和原来是同一个） }`、`probe: { ok, bytes, code? }`（`ok: null` = 没有文件可试）。
 `done` 另有 `autoId`、`clean`（旧的 `root_folder_id` 清掉了）、`webdav`、`source`，见下面。正在换别的账号时回 409 `code: 'switching'`。密码、令牌、完整账号不进回包、不进 KV、不进错误记录。
 
-**`webdav:` 是另一个远端（926）**：它有自己的用户名和密码，`pikpak-auth` 换的是原生的 `pikpak:`，传输默认却从 `webdav:` 拿。所以换完比一次两边 `auto` 第一层的名字：
+**`webdav:` 是另一个远端（926、927）**：它有自己的用户名和密码，`pikpak-auth` 换的是原生的 `pikpak:`，传输默认却从 `webdav:` 拿。所以换了账号以后默认来源先切到 `pikpak:`，认出 WebDAV 是同一个账号再自己切回去：
 
-- 不是同一批（或者换了账号、又看不出来）：默认来源自己切到 `pikpak:`。`copy` / `batch-copy` 不带 `from` 也走原生、按大小认，回包 `from: 'pikpak'`；`verify` 带 `src: 'webdav'` 也改看原生。**调用方不用改 `config`。**
-- 又对上了（换回原来的账号、WebDAV 也改对了）：自己切回去。换号时当场看，平时开作业时 10 分钟看一次。
-- 给了 `webdavUser` / `webdavPass`（PikPak 给 WebDAV 单独生成的一对）：先放在临时远端上试，看得到同一批才换进 `webdav:`（网址这些照旧）；试不通就不动，原因在 `webdav.error`。
-- 回包 `webdav: { ok, same: 1 / 0 / null, user（打码）, uid, rebuilt?, error? }`，`source: 'webdav' / 'pikpak'` 是现在默认从哪边拿，`sourceWhy` 说为什么；`ping`、`pikpak-check` 也带 `source`。
+- **怎么认**：在 `pikpak:` 的根目录（不在 `auto` 里）建一个随机名字的空文件夹 `cuven-check-…`，从 `webdav:` 看得见 = 同一个账号，删掉、切回。WebDAV 列表有缓存，没看见先不下结论（`webdavIs: 'checking'`），每 2 分钟看一次；半小时还看不见 = 不是同一个（`'other'`）。之后 WebDAV 换了用户名、或者过了一天，再从头认一次。
+- 走原生的时候，`copy` / `batch-copy` 不带 `from` 也用 `pikpak:`、按大小认，回包 `from: 'pikpak'`；`verify` 带 `src: 'webdav'` 也改看原生。**调用方不用改 `config`。**
+- 给了 `webdavUser` / `webdavPass`（PikPak 给 WebDAV 单独生成的一对）：先放在临时远端上试，连得上就换进 `webdav:`（网址这些照旧），再照上面认；连不上就不动，原因在 `webdav.error`。
+- 回包 `webdav: { ok, same: 1 / 0 / null（还在认）, user（打码）, uid, rebuilt?, error? }`，`source: 'webdav' / 'pikpak'` 是现在默认从哪边拿，`sourceWhy` 说为什么；`ping`、`pikpak-check` 也带 `source`、`webdavIs`。
+
+**没人接着问也做得完（927）**：没有定时任务。`ping`、`about`、`now`、`health`、`stats`、`jobs`、`copy` 这些平常几分钟就有人调的接口，答完以后在后台接着做一步（`linkTend`，`waitUntil` 最多 25 秒，同一时间只有一个在做）。`pikpak-auth-status` 照样可以问，问得勤换得快。`ping` 的 `caps` 有 `'tend'`。
+
+**密码**：rclone 的 `job/status` 不带输入参数，日志只有 DEBUG 级别（`-vv`）才写参数，部署命令用的是 INFO（查的是 1.71 的源码；`job/status` 一直看到最新版）。同步调用出错时回包里有原样的参数，读的时候就丢掉。**别把 VPS 上的 rclone 开成 `-vv` 再换账号。**
 
 **人机验证（926）**：原生接口回 `captcha_invalid` 这类，`code: 'pk_verify'`，和流量用完一样：在跑的作业收尾后停掉，半小时内不再用原生接口开作业（连目录都不列），`pikpak-probe` 探通了当场放开；`ping` 的 `waits.pikpak.code` 是 `pk_verify`。
 
@@ -144,7 +148,7 @@ const t = head + '.' + b64u(new Uint8Array(await crypto.subtle.sign('HMAC', key,
 | --- | --- |
 | rclone 崩溃、被系统杀 | systemd `Restart=always`；925 的部署命令再加 `StartLimitIntervalSec=0`（反复崩也一直拉）、`OOMScoreAdjust=500`（内存不够先杀它，不杀 sshd） |
 | 内存 | 按内存收并发（924）；925 起开作业时、自查时远程设内存软上限（机器的六成），高过 80% 顺手回收一次；部署命令里也写 `GOMEMLIMIT` |
-| 磁盘 | 传输不落盘，会长的只有 `/root/panel.log`。925 的部署命令带 logrotate（20 MB、留 2 份）；**已经装好的机器**在面板「诊断与自修复 › 日志自动截断」里跑一次 |
+| 磁盘 | 传输不落盘，会长的只有 `/root/panel.log`。925 的部署命令带 logrotate（20 MB、留 2 份）；**已经装好的机器**在面板「诊断与自修复 › 日志自动截断」里跑一次。远程做不了：日志文件是 rclone 启动时打开的，rc 改不了路径、也没有清空的接口；日志级别能远程改，但那是少记日志，出了事没处查，不自动做 |
 | 机器重启 | 服务 `enable` 了，Swap 写进 fstab，会自己起来 |
 | 证书 | Worker 走 HTTP 连 rclone，VPS 上没有证书，不会到期 |
 
@@ -482,7 +486,7 @@ Worker 每次调用最多同时开 6 个连接，多出来的要排队。`vpsFet
 
 ## 部署现状 / 运维要点
 
-**现状**：仓库里是 926，线上是不是这一版用 `/version` 核对。[请求添加](../request/README.md) 2.9 用到的都在这一版里：批量传输和剧集区（910），整理的 `left`、单项 copy 的 `retry: 1`（911）。
+**现状**：仓库里是 927，线上是不是这一版用 `/version` 核对。[请求添加](../request/README.md) 2.9 用到的都在这一版里：批量传输和剧集区（910），整理的 `left`、单项 copy 的 `retry: 1`（911）。
 请求添加按 `ping` 回的 `caps` 决定走不走批量、剧集区，30 分钟问一次。
 
 **部署 / 换版本**
@@ -521,7 +525,7 @@ Worker 每次调用最多同时开 6 个连接，多出来的要排队。`vpsFet
 node transfer/tests/run.mjs
 ```
 
-rclone rc 全部模拟，不需要网络和 VPS，也不用装依赖。共十三组（现在 23 + 11 + 13 + 162 + 16 + 42 + 18 + 35 + 28 + 27 + 59 + 35 + 84 项）：
+rclone rc 全部模拟，不需要网络和 VPS，也不用装依赖。共十三组（现在 23 + 11 + 13 + 162 + 16 + 42 + 18 + 35 + 28 + 27 + 59 + 35 + 108 项）：
 - `link.mjs`：接口的基本功能；914 的单项复制参数（分块、缓冲、`transfers` 的上下限和默认、`SizeOnly` 合进同一个 `_config`）。
 - `retry.mjs`：52x 重试、备用入口、批量接口。
 - `verify.mjs`：逐个文件核对、补传换来源。

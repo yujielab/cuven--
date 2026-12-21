@@ -2388,6 +2388,12 @@
 //    · 换完比一次两边的 auto：不是同一个账号，默认来源自己切到 pikpak:（按大小认，回包 from / source 写着）；
 //      WebDAV 又对上了（换回原账号、改了密码）自己切回去。pikpak-auth 可以多收 webdavUser / webdavPass，一起重建
 //    · 原生接口要人机验证：code: 'pk_verify'，和流量用完一样停作业、半小时内不再开，探通了放开
+//  927 换账号没人盯也做得完；认 WebDAV 是不是同一个账号换成硬办法
+//    · 换到一半没人再问：控制台、请求添加平常调的接口（ping / about / now / health / stats / jobs / copy…）顺手在后台接着做（linkTend）。
+//      KV 读到旧状态、两边同时做也不会把 pikpak: 写坏：临时远端没了就看 pikpak: 是不是已经换好
+//    · 以前比两边 auto 的文件名，两个账号放着大半同名的就判错。现在在 pikpak: 的根目录建一个随机名字的空文件夹，WebDAV 看得见才算同一个账号；
+//      列表有缓存，没看见先不下结论（这期间走原生），半小时还看不见才算不是
+//    · rclone 同步调用出错时回包里带着原样的参数（input，可能有密码）：读的时候就丢掉
 //  注意: Worker 出站仅支持 HTTP 端口 80/8080/8880/2052/2082/2086/2095
 //        因此 VPS 面板服务默认跑在 8080
 // ============================================================
@@ -2461,15 +2467,15 @@ function isBlockedHost(host) {
 /* 版本标识单一来源。核心名与编号分开存，是因为编号每次都动、名字不动；
    拼好的 VER 同时供 /version、关于卡、window.Cuven 三处消费，不会走散。 */
 const CORE  = 'Cuven Bangkok';
-const BUILD = '926 / (S)';
+const BUILD = '927 / (S)';
 const VER   = CORE + ' ' + BUILD;
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const p = url.pathname;
     // [907] 给「请求添加」Worker 用的服务端接口（见文件末尾 linkApi）
-    if (p.startsWith('/api/link/')) return linkApi(request, env || {}, p);
+    if (p.startsWith('/api/link/')) return linkApi(request, env || {}, p, ctx);
     env = env || {};
     /* [913] 面板要登录：账户控制台签一张 5 分钟的一次性通行证 → /auth 换成 12 小时的会话 cookie（见 tfAuth） */
     if (request.method === 'GET' && p === '/auth') return tfAuth(request, env, url);
@@ -2528,7 +2534,7 @@ export default {
       const op = String((b || {}).op || '');
       if (!PANEL_OPS.has(op)) return json({ error: '不允许的操作: ' + op.slice(0, 40) }, 400);
       return linkApi(new Request(url.origin + '/api/link/' + op, { method: 'POST',
-        headers: { 'x-cuven-link': String(env.LINK_KEY), 'content-type': 'application/json' }, body: JSON.stringify((b || {}).body || {}) }), env, '/api/link/' + op);
+        headers: { 'x-cuven-link': String(env.LINK_KEY), 'content-type': 'application/json' }, body: JSON.stringify((b || {}).body || {}) }), env, '/api/link/' + op, ctx);
     }
     return json({ error: 'not found' }, 404);
   }
@@ -10811,7 +10817,7 @@ const HTML = `
         }
         if (d.state === 'done') {
           $('nwPass').value = ''; if (d.ok) $('nwPk').onclick();
-          msg(d.ok ? 'good' : 'bad', d.ok ? '登上了：' + d.account.user + (d.probe && d.probe.ok ? '，能下载' : '') + (d.source === 'pikpak' && d.webdav && d.webdav.same !== 1 ? '。WebDAV 还连着别的账号，传输先改走原生接口' : '') : d.error);
+          msg(d.ok ? 'good' : 'bad', d.ok ? '登上了：' + d.account.user + (d.probe && d.probe.ok ? '，能下载' : '') + (d.source === 'pikpak' && d.webdav && d.webdav.same !== 1 ? '。传输先改走原生接口，等认出 WebDAV 是同一个账号再切回去' : '') : d.error);
           spaceAt = 0;
         } else msg('bad', d.error || '没登上');
       } catch (x) { msg('bad', '没登上：' + x.message); }
@@ -14781,6 +14787,8 @@ async function linkRc(env, path, payload, ms, again) {
   }
   const r = x.r, text = x.text;
   let data = null; try { data = JSON.parse(text); } catch (e) {}
+  /* [927] rclone 出错的回包带着原样的参数（input：config/create 的有密码），丢掉。job/status 不带参数（1.71 到现在的源码都看过） */
+  if (data && !r.ok) delete data.input;
   if (r.status === 401) {
     /* [913] 密码刚在控制台改过、这个 isolate 还拿着 30 秒内的旧设置：重读一次，账号密码变了就再试一次 */
     if (!again) {
@@ -15213,8 +15221,10 @@ async function pkSwapGet(env) {
 }
 async function pkSwapPut(env, st) {
   PK_SWAP = st;
-  if (env.CFG) { try { await env.CFG.put(PK_SWAP_KEY, JSON.stringify(st), { expirationTtl: 3600 }); } catch (e) {} }
+  if (env.CFG) { try { await env.CFG.put(PK_SWAP_KEY, JSON.stringify(st), { expirationTtl: pkSwapOpen(st) ? 7 * 86400 : 3600 }); } catch (e) {} }
 }
+/** 还没走到头（不管过了多久）：要有人接着做。pkSwapLive 只管「现在能不能开始换另一个」 */
+const pkSwapOpen = st => !!st && st.step !== 'done' && st.step !== 'failed';
 const pkSwapLive = st => !!st && st.step !== 'done' && st.step !== 'failed'
   && (Date.now() - st.at < PK_SWAP_TTL || ((st.step === 'swap' || st.step === 'restore' || st.step === 'clean') && Date.now() - st.at < 3 * PK_SWAP_TTL));
 const pkMask = u => { const v = String(u || ''); return v.includes('@') ? dbxMask(v) : v.length > 6 ? v.slice(0, 3) + '***' + v.slice(-2) : '***'; };
@@ -15270,15 +15280,16 @@ async function pkRead(env, fs, name) {
 }
 
 /** 停掉现在在跑的作业，等它们真的停下。回还没停的（[] = 停干净了），问不出来回 { error, status }。
+    skip：换账号自己的那个登录作业，不停。
     rclone 1.72 起 job/list 有 runningIds：挨个停、挨个问；老的认统计组：正在传的 + 最近 20 个 tj 开头的（还在列目录的也停得到） */
-async function linkQuiet(env, until) {
+async function linkQuiet(env, until, skip) {
   const ints = a => Array.from(new Set((a || []).map(x => parseInt(x, 10)).filter(x => x > 0)));
   let left = [];
   for (let round = 0; round < 3; round++) {
     const jl = await linkRc(env, 'job/list', {}, 10000);
     if (!jl.ok) return { error: jl.error, status: jl.status };
     if (Array.isArray((jl.data || {}).runningIds)) {
-      left = ints(jl.data.runningIds).filter(x => x !== jl.rcid).slice(0, LINK_STOP_MAX);
+      left = ints(jl.data.runningIds).filter(x => x !== jl.rcid && x !== skip).slice(0, LINK_STOP_MAX);
       if (!left.length) return [];
       await linkPool(left, 4, id => linkRc(env, 'job/stop', { jobid: id }, 8000));
       for (let k = 0; left.length && k < 6 && Date.now() < until; k++) {
@@ -15325,6 +15336,17 @@ async function pkSwapRun(env, st, until) {
       await giveUp({ code: st.waiting ? 'busy' : 'other', error: '10 分钟没换成（' + (st.waiting ? '作业停不下来：' + st.waiting.join('、') : '停在 ' + st.step) + '），还是原来的账号' });
       return st;
     }
+    /* [927] 手里的状态可能是旧的（KV 别处写的最多晚一分钟看到），也可能别人刚做完：临时远端已经没了、pikpak: 已经是新账号 = 换好了，只剩收尾。
+       不看这一眼，拿着「该换了」去抄一个不存在的临时远端，会把好好的 pikpak: 写空 */
+    if (st.step === 'probe' || st.step === 'stop' || st.step === 'backup' || st.step === 'swap') {
+      const [n, m] = await Promise.all([pkCfg(env, PK_NEXT), pkCfg(env, main)]);
+      if (!n.ok || !m.ok) { st.lease = 0; await pkSwapPut(env, st); return st; }
+      if (!n.c.token) {
+        if (m.c.token && await pkTag(env, String(m.c.user || '').toLowerCase()) === st.tag) { await save('clean'); continue; }
+        if (st.step === 'swap' && st.backup && !m.c.token) { await save('restore'); continue; }
+        await giveUp({ code: 'other', error: '登录好的新账号不见了（rclone 重装过？），没有换，再来一次' }); return st;
+      }
+    }
     if (st.step === 'login') {
       const q = await linkRc(env, 'job/status', { jobid: st.job }, 8000);
       const x = q.data || {};
@@ -15364,7 +15386,7 @@ async function pkSwapRun(env, st, until) {
       await save(st.same ? 'backup' : 'stop'); continue;
     }
     if (st.step === 'stop') {
-      const left = await linkQuiet(env, Math.min(until, Date.now() + 20000));
+      const left = await linkQuiet(env, Math.min(until, Date.now() + 20000), st.job);
       if (Array.isArray(left) && !left.length) { delete st.waiting; await save('backup'); continue; }
       st.waiting = Array.isArray(left) ? left.slice(0, 10) : ['VPS 没回（' + String(left.error || '').slice(0, 80) + '）'];
       st.lease = 0; await pkSwapPut(env, st); return st;
@@ -15397,7 +15419,13 @@ async function pkSwapRun(env, st, until) {
     }
     if (st.step === 'restore') {
       const b = await pkCfg(env, PK_PREV);
-      const w = b.ok && b.c.user ? await pkWrite(env, main, b.c) : { ok: false };
+      if (b.ok && !b.c.user) {
+        /* 备份没了：别人已经退回去 / 换好了，或者真的没有可退的 */
+        const m = await pkCfg(env, main), v = m.ok && m.c.token ? await seen(c.pikpak) : { ok: 0 };
+        if (v.ok && await pkTag(env, String(m.c.user || '').toLowerCase()) === st.tag) { await save('clean'); continue; }
+        await giveUp(v.ok ? { code: 'other', error: '新账号没换成，已经退回原来的账号', restored: 1 } : { code: 'other', kept: 0, error: '新账号没换成，旧账号的备份也不在了：要重新登录一次 PikPak' }); return st;
+      }
+      const w = b.ok ? await pkWrite(env, main, b.c) : { ok: false };
       if (!w.ok) { st.lease = 0; st.error = '新账号没换成，旧账号还没退回去：再问一次接着退'; await pkSwapPut(env, st); return st; }
       await linkRc(env, 'fscache/clear', {}, 5000);
       await giveUp({ code: 'other', error: '新账号换上去以后读不了，已经退回原来的账号', restored: 1 }); return st;
@@ -15415,76 +15443,109 @@ async function pkSwapRun(env, st, until) {
     await giveUp({ code: 'other', error: '走到了认不得的一步，没有换' }); return st;
   }
 }
-/** WebDAV 那条路看到的是不是同一个账号：比两边 auto 第一层的名字（WebDAV 的用户名是单独生成的，和账号对不上，只能比内容）。
-    same：1 / 0 / null（两边都空、有一边没列出来，看不出来） */
-async function pkWebdavSame(env, c, fs, ms) {
-  if (c.webdav === c.pikpak) return { ok: 1, same: 1 };
-  const [A, B] = await linkPool([c.pikpak, fs || c.webdav], 2, r => linkRc(env, 'operations/list', { fs: r + c.auto, remote: '', opt: { noModTime: true, noMimeType: true } }, ms || 12000));
-  const none = r => !r.ok && r.rc && /not found|doesn't exist/i.test(r.error || '');       // 没有 auto = 空的，不是出错
-  if (!B.ok && !none(B)) return { ok: 0, same: null };
-  if (!A.ok && !none(A)) return { ok: 1, same: null };
-  const nm = x => ((x.ok && (x.data || {}).list) || []).map(f => linkKey(f.Name || f.Path));
-  const a = nm(A), b = new Set(nm(B));
-  return { ok: 1, same: !a.length ? (b.size ? 0 : null) : a.filter(x => b.has(x)).length * 2 >= a.length ? 1 : 0 };
-}
-/* [926] 默认来源。平常是 webdav:；换了 PikPak 账号、WebDAV 还连着别的账号时改成 pikpak:（KV tf:src = { use: 'pikpak', at }），
-   不然传输静悄悄地去旧账号上找文件。10 分钟再比一次：WebDAV 对上了就切回去，不用人管 */
-const TF_SRC_KEY = 'tf:src';
+/* [927] 默认来源 + WebDAV 是不是同一个账号。平常从 webdav: 拿，KV 里没有 tf:src。换了账号以后记成
+     { use: 'pikpak', mark, markAt, wd, other?, next }
+   在 pikpak: 的根目录建一个随机名字的空文件夹（mark；不建在 auto 里，请求添加和片库都看不见它），从 webdav: 找它：
+     看见了 = 同一个账号，删掉文件夹、切回 webdav:。WebDAV 的列表有缓存，没看见先不下结论：每 2 分钟看一次，这期间都走原生
+     半小时还没看见 = 不是同一个（other）。之后 WebDAV 换了用户名、或者过了一天，再从头认一次；WebDAV 出错的不算「没看见」
+   以前比两边 auto 的文件名：两个账号里放着大半同名的东西就判错（请求添加会在新账号上重推，几天后正是这样）。
+   WebDAV 的用户名是单独生成的，和账号对不上；大小、时间两个后端给的也不一样，都不能用来认 */
+const TF_SRC_KEY = 'tf:src', WD_LAG = 30 * 60000;
 let TF_SRC = { at: 0, v: null };
-async function tfSrc(env) {
-  if (env.CFG && Date.now() - TF_SRC.at > 15000) {
+async function tfSrc(env, fresh) {
+  if (env.CFG && (fresh || Date.now() - TF_SRC.at > 15000)) {
     try { TF_SRC = { at: Date.now(), v: JSON.parse(await env.CFG.get(TF_SRC_KEY) || 'null') }; } catch (e) {}
   }
   return TF_SRC.v;
 }
-async function tfSrcSet(env, use) {
-  const v = use === 'pikpak' ? { use: 'pikpak', at: Date.now() } : null;
+async function tfSrcPut(env, v) {
   TF_SRC = { at: Date.now(), v };
   if (env.CFG) { try { if (v) await env.CFG.put(TF_SRC_KEY, JSON.stringify(v)); else await env.CFG.delete(TF_SRC_KEY); } catch (e) {} }
 }
-/** 现在传输默认从哪边拿：{ source, why? } */
+const wdName = c => (/^[A-Za-z0-9_\-]{1,40}:$/.test(c.webdav) && c.webdav !== c.pikpak ? c.webdav.slice(0, -1) : '');
+/** 认一步。回 { same: 1 / 0 / null }；不在认（来源就是 webdav:）回 null */
+async function wdStep(env, c) {
+  const v = Object.assign({}, await tfSrc(env, true));
+  if (v.use !== 'pikpak' || !wdName(c)) return null;
+  const rm = n => linkRc(env, 'operations/rmdir', { fs: c.pikpak, remote: n }, 10000);
+  const w = await pkCfg(env, wdName(c));
+  const tag = w.ok ? await pkTag(env, 'wd.' + String(w.c.user || '').toLowerCase()) : v.wd;
+  if (v.mark && w.ok && v.wd && tag !== v.wd) { await rm(v.mark); delete v.mark; }                    // 认到一半 WebDAV 换了账号：从头认
+  if (v.other && (tag !== v.wd || Date.now() - v.other > 86400000)) { delete v.other; delete v.mark; }
+  v.wd = tag;
+  if (v.other) { await tfSrcPut(env, Object.assign(v, { next: Date.now() + 600000 })); return { same: 0 }; }
+  if (!v.mark && await tfWaitGate(env, 'pikpak').then(g => g && g.code === 'pk_verify')) { await tfSrcPut(env, Object.assign(v, { next: Date.now() + 600000 })); return { same: null }; }   // 正被人机验证拦着：不去撞
+  if (!v.mark) {
+    const name = 'cuven-check-' + b64u(crypto.getRandomValues(new Uint8Array(9))).replace(/[-_]/g, 'x');
+    const mk = await linkRc(env, 'operations/mkdir', { fs: c.pikpak, remote: name }, 15000);
+    if (!mk.ok) { await tfSrcPut(env, Object.assign(v, { next: Date.now() + 600000 })); return { same: null }; }
+    v.mark = name; v.markAt = Date.now();
+    await tfSrcPut(env, Object.assign(v, { next: Date.now() + 5000 }));
+  }
+  const r = await linkRc(env, 'operations/stat', { fs: c.webdav, remote: v.mark, opt: { noModTime: true, noMimeType: true } }, 12000);
+  if (r.ok && (r.data || {}).item) { await tfSrcPut(env, null); await rm(v.mark); return { same: 1 }; }
+  const miss = r.ok || (r.rc && /not found|doesn't exist/i.test(r.error || ''));
+  if (miss && Date.now() - v.markAt > WD_LAG) {
+    await rm(v.mark); delete v.mark;
+    await tfSrcPut(env, Object.assign(v, { other: Date.now(), next: Date.now() + 600000 }));
+    return { same: 0 };
+  }
+  await tfSrcPut(env, Object.assign(v, { next: Date.now() + (miss ? 120000 : 600000) }));
+  return { same: null, ok: miss ? 1 : 0 };
+}
+/** 现在传输默认从哪边拿：{ source, sourceWhy?, webdavIs? }；webdavIs = checking（在认）/ other（不是同一个账号） */
 async function tfSrcView(env, c) {
   if (c.webdav === c.pikpak) return { source: 'pikpak', sourceWhy: '传输设置里来源填的就是原生远端' };
   const v = await tfSrc(env);
-  return v && v.use === 'pikpak' ? { source: 'pikpak', sourceWhy: 'WebDAV 还连着别的 PikPak 账号，先从原生接口拿' } : { source: 'webdav' };
+  if (!v || v.use !== 'pikpak') return { source: 'webdav' };
+  return v.other ? { source: 'pikpak', webdavIs: 'other', sourceWhy: 'WebDAV 还连着别的 PikPak 账号，从原生接口拿' }
+                 : { source: 'pikpak', webdavIs: 'checking', sourceWhy: '刚换过 PikPak 账号，正在认 WebDAV 是不是同一个（最多半小时），先从原生接口拿' };
 }
-/** 调用方要的来源 → 真正用的。recheck：开作业时顺便看 WebDAV 对上了没有 */
-async function linkSrc(env, c, want, recheck) {
+/** 调用方要的来源 → 真正用的 */
+async function linkSrc(env, c, want) {
   if (want === 'pikpak' || c.webdav === c.pikpak) return 'pikpak';
   const v = await tfSrc(env);
-  if (!v || v.use !== 'pikpak') return 'webdav';
-  if (recheck && Date.now() - v.at > 600000) {
-    const d = await pkWebdavSame(env, c, '', 6000);
-    if (d.same === 1) { await tfSrcSet(env, 'webdav'); return 'webdav'; }
-    await tfSrcSet(env, 'pikpak');
-  }
-  return 'pikpak';
+  return v && v.use === 'pikpak' ? 'pikpak' : 'webdav';
 }
-/** [926] 换完账号：webdav: 怎么办。给了新的 WebDAV 账号密码（先写在 cuven-webdav-next 上）就试一下，看得到同一批才换过去；
-    最后定下默认来源。回 { ok, same, user（打码）, uid, rebuilt?, error?, use } */
+/** [926] 换完账号：webdav: 怎么办。给了新的 WebDAV 账号密码（先写在 cuven-webdav-next 上）：连得上就换过去。然后开始认是不是同一个账号。
+    回 { ok, same, user（打码）, uid, rebuilt?, error? } */
 async function pkWebdavFix(env, st, c) {
-  const wn = /^[A-Za-z0-9_\-]{1,40}:$/.test(c.webdav) && c.webdav !== c.pikpak ? c.webdav.slice(0, -1) : '';
-  const out = {};
-  let d = null;
+  const wn = wdName(c), out = {};
   if (wn && st.wd) {
     const [n, o] = await Promise.all([pkCfg(env, WD_NEXT), pkCfg(env, wn)]);
-    d = n.ok && n.c.user ? await pkWebdavSame(env, c, WD_NEXT + ':') : { ok: 0, same: null };
-    if (n.ok && o.ok && d.ok && d.same !== 0) {
+    if (n.ok && n.c.user && o.ok) {
+      const t = await linkRc(env, 'operations/list', { fs: WD_NEXT + ':', remote: '', opt: { noModTime: true, noMimeType: true } }, 12000);
       const put = p => { const q = Object.assign({}, p); delete q.type; return linkRc(env, 'config/create', { name: wn, type: 'webdav', parameters: q, opt: { noObscure: true, nonInteractive: true } }, 15000); };
-      if ((await put(n.c)).ok) out.rebuilt = 1;
-      else { await put(o.c); out.error = 'WebDAV 远端没写成，还是原来的'; d = null; }
+      if (!t.ok) out.error = '给的 WebDAV 账号连不上，没有换';
+      else if ((await put(n.c)).ok) out.rebuilt = 1;
+      else { await put(o.c); out.error = 'WebDAV 远端没写成，还是原来的'; }
       await linkRc(env, 'fscache/clear', {}, 5000);
-    } else { out.error = d.same === 0 ? '给的 WebDAV 账号看到的不是同一批文件，没有换' : '给的 WebDAV 账号连不上，没有换'; d = null; }
+    }
   }
-  if (!d) d = await pkWebdavSame(env, c);
-  if (wn) {
-    const w = await pkCfg(env, wn);
-    if (w.ok && w.c.user) Object.assign(out, { user: pkMask(w.c.user), uid: await pkTag(env, 'wd.' + String(w.c.user).toLowerCase()) });
-  }
-  /* 换了账号、又看不出 WebDAV 是同一个：宁可走原生。同一个账号重新登录、WebDAV 只是没列出来：不动 */
-  const native = c.webdav !== c.pikpak && d.same !== 1 && !(out.rebuilt && d.same === null) && (!st.same || d.same === 0);
-  if (d.same === 1 || out.rebuilt || native) await tfSrcSet(env, native ? 'pikpak' : 'webdav');
-  return Object.assign(d, out);
+  if (!wn) return Object.assign(out, { ok: 1, same: c.webdav === c.pikpak ? 1 : null });
+  const w = await pkCfg(env, wn);
+  if (w.ok && w.c.user) Object.assign(out, { user: pkMask(w.c.user), uid: await pkTag(env, 'wd.' + String(w.c.user).toLowerCase()) });
+  /* 同一个账号重新登录、WebDAV 也没换：来源不动 */
+  if (st.same && !out.rebuilt) { const v = await tfSrc(env, true); return Object.assign(out, { ok: 1, same: v && v.use === 'pikpak' ? (v.other ? 0 : null) : 1 }); }
+  const old = await tfSrc(env, true);
+  if (old && old.mark) await linkRc(env, 'operations/rmdir', { fs: c.pikpak, remote: old.mark }, 8000);      // 上一次没认完的（在别的账号里就删不到，是个空文件夹）
+  await tfSrcPut(env, { use: 'pikpak', next: 0 });
+  const r = await wdStep(env, c) || { same: null };
+  return Object.assign({ ok: r.ok === 0 ? 0 : 1, same: r.same }, out);
+}
+/* [927] 顺手照看：没有定时任务，也不能指望换账号的那一头一直在问（控制台可能正好重启）。平常每几分钟就有人调的接口，
+   答完以后在后台接着做一步（waitUntil，最多 25 秒）：没换完的账号接着换，没认完的 WebDAV 接着认。同一时间只有一个在做（lease / next） */
+const LINK_TEND = new Set(['ping', 'about', 'now', 'health', 'stats', 'config', 'mem', 'jobs', 'job', 'copy', 'batch-copy', 'exists', 'verify', 'batch-verify']);
+async function linkTend(env) {
+  try {
+    const st = await pkSwapGet(env);
+    if (pkSwapOpen(st)) {
+      if (!(st.lease > Date.now())) { st.lease = Date.now() + 40000; await pkSwapPut(env, st); await pkSwapRun(env, st, Date.now() + 25000); }
+      return;
+    }
+    const v = await tfSrc(env);
+    if (v && v.use === 'pikpak' && !(v.next > Date.now())) await wdStep(env, linkCfg(env));
+  } catch (e) {}
 }
 const PK_STEP = { login: '正在登录新账号', probe: '正在试新账号能不能下载', stop: '正在停旧账号的作业', backup: '正在换过去', swap: '正在换过去', restore: '没换成，正在退回旧账号', clean: '正在收尾' };
 /** 给调用方看的：state = done / switching / waiting / failed */
@@ -15567,7 +15628,7 @@ async function linkNow(env) {
   return { ok: true, data: { host: c.host, jobs: jobs, speed: jobs.reduce((s, o) => s + o.speed, 0), waits: (({ mem, ...w }) => w)(await tfWaits(env)), swap: pkSwapView(await pkSwapGet(env), c.pikpak).state } };
 }
 
-async function linkApi(request, env, p) {
+async function linkApi(request, env, p, ctx) {
   if (!env.LINK_KEY) return json({ error: '这台传输 Worker 没开放 /api/link（没配 LINK_KEY）' }, 404);
   if (request.headers.get('x-cuven-link') !== String(env.LINK_KEY)) return json({ error: '口令不对' }, 401);
   if (request.method !== 'POST') return json({ error: '请用 POST' }, 405);
@@ -15585,9 +15646,10 @@ async function linkApi(request, env, p) {
     if (!d) return json({ error: 'dst 不对：只能是 ' + [primary].concat(c.dropboxes).join(' / ') }, 400);
     c.dropbox = d;
   }
+  if (ctx && ctx.waitUntil && LINK_TEND.has(p.slice(10))) ctx.waitUntil(linkTend(env));
   if (PK_GATED.has(p.slice(10))) {
     const sw = await pkSwapGet(env);
-    if (pkSwapLive(sw) && PK_SWAP_BUSY.has(sw.step)) return json({ error: '在换 PikPak 账号，换完再来', code: 'switching', retry: 1 }, 503);
+    if (pkSwapOpen(sw) && PK_SWAP_BUSY.has(sw.step) && (sw.step !== 'stop' || pkSwapLive(sw))) return json({ error: '在换 PikPak 账号，换完再来', code: 'switching', retry: 1 }, 503);
   }
   const fail = (r) => json(Object.assign({ error: r.error || '出错了' }, linkWhy(r.error)), r.status || 502);   // [923] 带上 code
   /* [910] 路径只从这里拼：remote + auto + [/sub] + [/name]。sub 为空时和 909 一个字节都不差 */
@@ -15669,7 +15731,7 @@ async function linkApi(request, env, p) {
         if (!r.ok || !(r.data || {}).jobid) {
           await tfNote(env, 'config/create', r.status, 'PikPak 远端重建失败');
           return json(Object.assign({ ok: 0, state: 'failed', kept: 1 }, r.rc ? pkLoginWhy(String(r.error || '')) : { code: 'other', error: '连不上 VPS' },
-                                    { error: 'PikPak 远端没重建成，还是原来的账号：' + (r.rc ? pkLoginWhy(String(r.error || '')).error : r.error || 'rclone 没回作业号') }), r.ok ? 502 : r.status || 502);
+                                    { error: 'PikPak 远端没重建成，还是原来的账号：' + (r.rc ? pkLoginWhy(String(r.error || '')).error : r.error || 'rclone 没回作业号') }), r.rc ? (pkLoginWhy(String(r.error || '')).code === 'other' ? 502 : 422) : r.ok ? 502 : r.status || 502);
         }
         st.job = r.data.jobid;
         /* [926] WebDAV 的账号密码（PikPak 单独给的一对）：照现在的 webdav: 抄一份、换上新的，先放在临时远端上，最后那步再试 */
@@ -15690,7 +15752,7 @@ async function linkApi(request, env, p) {
     if (p === '/api/link/pikpak-auth-status') {
       const st = await pkSwapGet(env);
       if (st && b.id && b.id !== st.id) return json({ state: 'none' });
-      if (pkSwapLive(st) && !(st.lease > Date.now())) await pkSwapRun(env, st, Date.now() + Math.max(50, Number(env.PK_SWAP_WAIT_MS) || PK_SWAP_MS));
+      if (pkSwapOpen(st) && !(st.lease > Date.now())) await pkSwapRun(env, st, Date.now() + Math.max(50, Number(env.PK_SWAP_WAIT_MS) || PK_SWAP_MS));
       return json(pkSwapView(st, c.pikpak));
     }
     if (p === '/api/link/now') {
@@ -15773,7 +15835,7 @@ async function linkApi(request, env, p) {
                   errors: await tfErrors(env), pass: !!c.pass, store: !!env.CFG, login: 1,
                   waits: (({ mem, ...w }) => w)(await tfWaits(env)), load: await tfLoadView(env), ...(await tfSrcView(env, c)) };                    // [923] 哪个来源的下载流量用完了：{ pikpak: { at, used, limit } }
       /* [910] caps：请求添加据此决定走不走批量 / 剧集区（909 不认识的接口回 400「item 不对」，不是 404） */
-      return r.ok ? json(Object.assign({ ok: 1, version: (r.data || {}).version || '', caps: ['sub', 'batch', 'xf', 'dst', 'drop', 'probe', 'code', 'load', 'swap', 'health'], tv: c.tv, dsts: [primary].concat(c.dropboxes.filter(x => x !== primary)) }, h))
+      return r.ok ? json(Object.assign({ ok: 1, version: (r.data || {}).version || '', caps: ['sub', 'batch', 'xf', 'dst', 'drop', 'probe', 'code', 'load', 'swap', 'health', 'tend'], tv: c.tv, dsts: [primary].concat(c.dropboxes.filter(x => x !== primary)) }, h))
                   : json(Object.assign({ ok: 0, error: r.error || '出错了' }, h), r.status || 502);
     }
 
@@ -15986,7 +16048,7 @@ async function linkApi(request, env, p) {
       const key = b.key == null ? '' : String(b.key).trim();
       if (key && !/^[A-Za-z0-9._:\-]{1,64}$/.test(key)) return json({ error: 'key 不对（字母、数字和 . _ : -，最多 64 个）' }, 400);
       const num = x => { const n = parseInt(x, 10); return isFinite(n) ? Math.max(1, Math.min(LINK_BATCH, n)) : LINK_BATCH; };
-      const from = await linkSrc(env, c, b.from, true);                 // [926] WebDAV 不是同一个账号时改走原生
+      const from = await linkSrc(env, c, b.from);                 // [926] WebDAV 不是同一个账号时改走原生
       const src = from === 'pikpak' ? c.pikpak : c.webdav;
       const filter = linkFilter(v.items);
       const t0 = Date.now();
@@ -16149,7 +16211,7 @@ async function linkApi(request, env, p) {
     if (p === '/api/link/copy') {
       /* [909] from: 'pikpak' —— 补传时改从 rclone 原生 pikpak 后端拿（WebDAV 列表里没有 / 拿不到的文件）；
          sizeOnly —— 只按大小判断要不要传（两个后端的修改时间对不上，不加这个会把传好的也重传一遍） */
-      const from = await linkSrc(env, c, b.from, true);                 // [926]
+      const from = await linkSrc(env, c, b.from);                 // [926]
       const srcRemote = from === 'pikpak' ? c.pikpak : c.webdav;
       /* [914] 单项复制的内存和批量一样可控（请求添加改成「共用并行预算」：批量收尾时接着开下一批，补传在空出来的路数里跑）：
          · Dropbox 连接串和 batch-copy 一样：chunk_size=16Mi、batch_mode=sync（以前用远端默认的 48Mi 分块）
