@@ -1,5 +1,10 @@
 /**
- * Dropbox Video Proxy — Cloudflare Worker (v25.30 · 2026-12-22)
+ * Dropbox Video Proxy — Cloudflare Worker (v25.31 · 2026-12-22)
+ *
+ * v25.31 —— 片库自己出一份「App 会报的片库」：GET /api/admin/lib/report（OS_ADMIN_TOKEN，只读）。以前后台要等某台手机打开 App 报上来，
+ *           还得有人去认「这份是不是你报的」，没人点就一直歇着。App 报的东西全部出自这里（文件列表、剧集表、按文件名认出来的 TMDB 编号），
+ *           这里照 App 的规矩自己算，字段和 App 的上报（ios LibraryReport.swift）一样。文件名 → 编号存一份在 R2（lib-ids-v1.json），
+ *           一次认一批；没认完先回 pending（不报半份）。见「片库自己出的报告（v25.31）」那一节，测试 tests/lib-report.mjs
  *
  * v25.30 —— 片库自动清理：4K 原盘（REMUX）胜过同分辨率的压制版，可以留原盘、删压制版。UHD 原盘名字里常常不写 HDR，按分就排到了
  *           写着 HDR 的压制版后面（Bac.Nord…REMUX.2160p 输给 20 GB 的 x265）。压制版写着杜比视界 / HDR10+、音轨更好、体积更大的不算；
@@ -5342,6 +5347,11 @@ async function handleLibAdmin(url, request, env, ctx) {
       const b = await request.json().catch(() => ({}));
       return jsonResponse(await libClean(env, ctx, b || {}), 200, noStore);
     }
+    // v25.31：片库自己出一份「App 会报的片库」（后台查重、补齐、自动拉片照它来，不用等手机、不用人认）
+    if (sub === 'report' && request.method === 'GET') {
+      const { status, ...r } = await libReport(env, ctx);
+      return jsonResponse(r, status || 200, noStore);
+    }
     if (sub === 'find' && request.method === 'GET') return jsonResponse({ name: url.searchParams.get('name') || '', found: await dbxFindFolders(env, url.searchParams.get('name') || '') }, 200, noStore);
     if (sub === 'roots' && (request.method === 'PUT' || request.method === 'POST')) {
       const b = await request.json().catch(() => ({}));
@@ -5357,6 +5367,122 @@ async function handleLibAdmin(url, request, env, ctx) {
 async function handleLibMoves(env) {
   const mv = await r2GetJson(env, LOCK_MOVES_R2);
   return jsonResponse({ at: mv?.at || null, moves: (mv?.list || []).map(m => [m.from, m.to]) }, 200, { 'Cache-Control': 'private, max-age=300' });
+}
+
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+//  片库自己出的报告（v25.31）—— GET /api/admin/lib/report（OS_ADMIN_TOKEN，只读）
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+//  后台的查重、补齐、自动拉片照 App 上报的片库来（用户 2026-12-21：「应该采用APP上报的可申请影片」）。App 报的全部出自这里：
+//  /api/all 的文件、/api/tv 的剧集、/api/tmdb-batch 按文件名认出来的编号。所以这里照 App 的规矩自己算一份，字段一样
+//  （ios/Cuven/Core/LibraryReport.swift 的 libraryReportBody）：
+//    电影：同一个编号的文件归到一起；认成剧集的不算；同一部有几份的，App 显示的是规格最高的那份（appSpecRank，一样高比体积，再一样留排在前面的）
+//    剧集：TMDB 上没有的（tmdbMiss）、一集都没有的不算；还没认出编号的记在 unmatchedShows
+//  文件名 → 编号记在 R2：一次最多新认 LIB_IDS_ASK 个（先看 /api/tmdb-batch 那份边缘缓存，没有才问 TMDB）。
+//  还有没认完的：只回 pending（还剩几个），不报半份；接着问就接着认。片库锁着 → 423
+const LIB_IDS_R2 = 'lib-ids-v1.json';     // { at, names: { 文件名: [编号, 'm' | 't', 年份, 中文名, 第几天记的] } }；认不出的编号是 0
+const LIB_IDS_ASK = 240;                  // 一次最多新认几个文件名
+const LIB_IDS_TMDB = 400;                 // 一次最多问几下 TMDB（一个名字 2–8 下；一次请求总共只能发 1000 个子请求）
+const LIB_IDS_MISS = 3, LIB_IDS_KEEP = 45;   // 认不出的过 3 天再问；认出来的 45 天重新认一次（认片的规矩会改、TMDB 会合并条目）
+
+/** 名字里写的规格，写法和 App 一样（MediaSpec）：4K · 杜比视界 · HEVC · 杜比全景声（TrueHD 7.1）。只给人看，比高低用 appSpecRank */
+function appSpecText(name) {
+  const s = String(name || ''), has = re => re.test(s);
+  const res = has(/4320p|[. _-]8K[. _-]/i) ? '8K' : has(/2160p|[. _-]4K[. _-]|UHD/i) ? '4K' : has(/1080[pi]/i) ? '1080p' : has(/720p/i) ? '720p' : '';
+  const range = has(/DOLBY[. _-]?VISION|[. _-]DV[. _-]|DoVi/i) ? '杜比视界' : has(/HDR10\+|HDR10PLUS/i) ? 'HDR10+'
+    : has(/HDR10|[. _-]HDR[. _-]/i) ? 'HDR10' : has(/[. _-]HLG[. _-]/i) ? 'HLG' : '';
+  let video = has(/x265|HEVC|H[. ]?265/i) ? 'HEVC' : has(/x264|AVC|H[. ]?264/i) ? 'H.264' : has(/[. _-]AV1[. _-]/i) ? 'AV1' : '';
+  if (video && has(/10[ ._-]?bit/i)) video += ' 10 bit';
+  const codec = has(/TrueHD/i) ? 'TrueHD' : has(/DTS[. _-]?X/i) ? 'DTS:X' : has(/DTS[. _-]?HD/i) ? 'DTS-HD MA' : has(/DTS/i) ? 'DTS'
+    : has(/DDP|DD\+|E-?AC-?3/i) ? '杜比数字+' : has(/[. _-]DD[. _-]?[257][. ][01]|AC-?3/i) ? '杜比数字'
+    : has(/FLAC/i) ? 'FLAC' : has(/AAC/i) ? 'AAC' : has(/OPUS/i) ? 'Opus' : '';
+  const ch = (/(?<![0-9])[2-9][. ][01](?![0-9])/.exec(s) || [''])[0].replace(' ', '.');
+  const base = [codec, ch].filter(Boolean).join(' ');
+  return [res, range, video, has(/ATMOS/i) ? '杜比全景声' + (base ? `（${base}）` : '') : base].filter(Boolean).join(' · ');
+}
+
+/** 这些文件名各是 TMDB 上的哪一部：{ of(name) → [编号, 'm' | 't', 年份, 中文名] | null（还没认）, pending }。
+ *  认法、缓存键和 /api/tmdb-batch 按文件名问的那条路一样 —— App 认成哪一部，这里就是哪一部 */
+async function libNameIds(names, env, ctx) {
+  const day = Math.floor(Date.now() / 86400_000);
+  const saved = (await r2GetJson(env, LIB_IDS_R2)) || {};
+  const map = new Map(Object.entries((saved && saved.names) || {}).filter(([, v]) => Array.isArray(v)));
+  const fresh = v => v && day - (v[4] || 0) < (v[0] ? LIB_IDS_KEEP : LIB_IDS_MISS);
+  const uniq = [...new Set(names)];
+  // 从没认过的先认；认过、到期要重认的排后面（重认之前照旧用着上次的）
+  const want = uniq.filter(n => !map.has(n)).concat(uniq.filter(n => map.has(n) && !fresh(map.get(n)))).slice(0, LIB_IDS_ASK);
+  const budget = { left: LIB_IDS_TMDB };
+  let changed = 0;
+  await parallel(want.map(name => async () => {
+    const p = parseFilename(name), tag = autoTag(name);
+    const put = v => { map.set(name, v); changed++; };
+    if (tag) { p.id = tag.id; p.type = tag.type; }
+    else if (!p.title || p.extra) return put([0, '', '', '', day]);       // 认不出片名 / 样片、预告、花絮：明确没有
+    const ck = tmdbCacheKey(p, '', false, undefined, null);
+    let d;
+    const hit = await caches.default.match(ck).catch(() => null);
+    if (hit) d = await hit.json().catch(() => undefined);
+    if (d === undefined) {
+      if (budget.left < 1) return;
+      if (tag) budget.left--;                                             // 按编号取的那一问 fetchMetadata 自己不记账
+      try { d = await fetchMetadata(p, '', false, env, '', budget); }
+      catch { return; }                                                   // TMDB 出错 / 这次问够了：下次再认
+      ctx?.waitUntil?.(caches.default.put(ck, new Response(d ? JSON.stringify(d) : 'null', { headers: {
+        'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'public, max-age=86400, s-maxage=604800, stale-while-revalidate=2592000' } })).catch(() => {}));
+    }
+    put(d && d.id ? [d.id, d.type === 'tv' ? 't' : 'm', String(d.year || ''), String(d.title || '').slice(0, 120), day] : [0, '', '', '', day]);
+  }), 8);
+  if (changed) {
+    const now = new Set(uniq), out = {};
+    for (const [n, v] of map) if (now.has(n) || day - (v[4] || 0) < LIB_IDS_KEEP) out[n] = v;      // 早就不在片库里的不留
+    await r2PutJson(env, LIB_IDS_R2, { at: Date.now(), names: out });
+  }
+  return { of: n => map.get(n) || null, pending: uniq.filter(n => !map.has(n)).length };
+}
+
+async function libReport(env, ctx) {
+  if (!env.TMDB_API_KEY) return { status: 503, error: 'TMDB_API_KEY not set', code: 'no_tmdb' };
+  if (await libLock(env, true)) return { status: 423, error: '片库锁着：文件夹正在整理，先不出报告', code: 'locked' };
+  const [snap, tv] = await Promise.all([fetchAllVideosList(env, ctx), tvData(env, ctx)]);
+  const videos = allListVideos(snap, 3);
+  if (!videos.length || !tv || !Array.isArray(tv.series)) return { status: 503, error: '片库还没列好', code: 'not_ready' };
+  const ids = await singleFlight('lib-ids', () => libNameIds(videos.map(v => v.name || ''), env, ctx));
+  const head = { ok: true, v: 1, source: 'worker', at: snap._ts || 0, tvAt: tv.at || 0, gen: snap._gen || '', videos: videos.length };
+  if (ids.pending) return { ...head, pending: ids.pending };
+
+  const groups = new Map();
+  let hidden = 0;
+  for (const v of videos) {
+    const m = ids.of(v.name || '');
+    if (!m || !m[0]) { hidden++; continue; }
+    if (m[1] === 't') continue;
+    const g = groups.get(m[0]);
+    if (g) g.files.push(v); else groups.set(m[0], { title: m[3], year: m[2], files: [v] });
+  }
+  const dups = [];
+  for (const [id, g] of groups) {
+    if (g.files.length < 2) continue;
+    let show = g.files[0];
+    for (const v of g.files) {
+      const a = appSpecRank(v.name), b = appSpecRank(show.name);
+      if (a > b || (a === b && (v.size || 0) > (show.size || 0))) show = v;
+    }
+    dups.push({ id, title: g.title || g.files[0].name, year: g.year, files: g.files.slice().sort((x, y) => (x.path < y.path ? -1 : 1))
+      .map(v => ({ path: v.path, size: v.size || 0, shown: v === show, spec: appSpecText(v.name) })) });
+  }
+  dups.sort((x, y) => x.id - y.id);
+
+  const shows = new Map();
+  let unmatchedShows = 0;
+  for (const s of tv.series) {
+    if (s.tmdbMiss || !(s.episodes > 0)) continue;
+    if (!(s.tmdbId > 0)) { unmatchedShows++; continue; }
+    let g = shows.get(s.tmdbId);
+    if (!g) shows.set(s.tmdbId, g = { id: s.tmdbId, title: s.zh || s.title || s.name || '', year: s.year || '', folders: [] });
+    g.folders.push({ season: s.season ?? 1, path: s.path, ep: s.episodes || 0, total: s.total || 0, declared: s.declared || 0, size: s.size || 0, res: s.res || '' });
+  }
+  const list = [...shows.values()].sort((x, y) => x.id - y.id);
+  for (const g of list) g.folders.sort((x, y) => x.season - y.season || (x.path < y.path ? -1 : 1));
+  return { ...head, pending: 0, hidden, unmatchedShows, movies: [...groups.keys()].sort((x, y) => x - y), dups, shows: list };
 }
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -6776,6 +6902,18 @@ async function r2PutJson(env, key, data) {
   } catch {}
 }
 
+/** /api/all 给出去的电影文件（App 的片库）。片库自己出的报告（v25.31）用的也是它：两边看到的一定是同一份 */
+function allListVideos(data, maxDepth) {
+  // v25.19：每部片按它自己那个电影文件夹算深度（/ram-pack1 下面的从 /ram-pack1 数起）
+  const sroots = snapRoots(data);
+  const videos = data.videos.filter(v =>
+    v.path.slice(sroots.length > 1 ? rootOfPath(v.path, sroots).length : data.rootLen).split('/').filter(Boolean).length <= maxDepth
+  );
+  // v25.1：/auto 里已经认成电影的（传完、还没挪进片库）一起给
+  const extra = data.auto?.videos || [];
+  return extra.length ? videos.concat(extra) : videos;
+}
+
 async function handleListAll(url, request, env, ctx) {
   const t = timer();
   const root = libMainRoot(env);
@@ -6817,15 +6955,8 @@ async function handleListAll(url, request, env, ctx) {
     `https://cache.internal/all-v2?r=${encodeURIComponent(root)}&d=${maxDepth}&g=${gKey}`
   );
 
-  // v25.19：每部片按它自己那个电影文件夹算深度（/ram-pack1 下面的从 /ram-pack1 数起）
   const sroots = snapRoots(data);
-  const videos = data.videos.filter(v =>
-    v.path.slice(sroots.length > 1 ? rootOfPath(v.path, sroots).length : data.rootLen).split('/').filter(Boolean).length <= maxDepth
-  );
-  // v25.1：/auto 里已经认成电影的（传完、还没挪进片库）一起给
-  const extra = data.auto?.videos || [];
-
-  const body = JSON.stringify({ root: data.root, ...(sroots.length > 1 ? { roots: sroots } : {}), videos: extra.length ? videos.concat(extra) : videos, folders: data.folders });
+  const body = JSON.stringify({ root: data.root, ...(sroots.length > 1 ? { roots: sroots } : {}), videos: allListVideos(data, maxDepth), folders: data.folders });
   const etag = `W/"${fnv1a(body)}"`;
 
   const headers = {
