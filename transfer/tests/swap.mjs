@@ -1,0 +1,213 @@
+// [925] 换 PikPak 账号（pikpak-auth / pikpak-auth-status）整条路、VPS 自查（health）、重启、面板入口（/api/panel）。
+// 模拟的 rclone 照 1.71 源码来：config/create 先把同名的整段删掉再写、没有 token 才登录、noObscure 时密码原样写、
+// 登录失败时同名的那段已经只剩账号密码。登录走 _async，结果在 job/status 里
+import { pathToFileURL, fileURLToPath } from 'node:url';
+import { createHmac } from 'node:crypto';
+import path from 'node:path';
+const href = pathToFileURL(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'worker.js')).href;
+const worker = (await import(href)).default, worker2 = (await import(href + '?isolate=2')).default;
+let pass = 0, fail = 0;
+const ok = (c, n, x) => { if (c) pass++; else { fail++; console.log('✗', n, x !== undefined ? JSON.stringify(x) : ''); } };
+const jwt = sub => 'h.' + Buffer.from(JSON.stringify({ sub })).toString('base64url') + '.s';
+const tok = u => JSON.stringify({ access_token: jwt('ID-' + u), refresh_token: 'RT-' + u });
+const PW = { 'old@example.com': 'oldpw', 'new@example.com': 'S3cret!pw', 'other@example.com': 'p3' };
+const userOf = c => { try { return JSON.parse(Buffer.from(JSON.parse(c.token).access_token.split('.')[1], 'base64url')).sub.slice(3); } catch { return ''; } };
+
+let CONF, JOBS, calls, FILES, ERR, LOGIN, PROBE, IDS, STUCK, WEBDAV, BREAK, ELAPSED, DISK, LOG, MEMS, SLOW, loginAt, nextId;
+const reset = () => {
+  CONF = { pikpak: { type: 'pikpak', user: 'old@example.com', pass: 'OBS(oldpw)', token: tok('old@example.com'), root_folder_id: 'OLDROOT', device_id: 'DEVOLD', use_trash: 'false' }, webdav: { type: 'webdav' }, dropbox: { type: 'dropbox' } };
+  JOBS = {}; calls = []; ERR = {}; LOGIN = ''; PROBE = { bytes: 5000 }; IDS = true; STUCK = new Set(); BREAK = ''; ELAPSED = 3000; SLOW = 0; loginAt = 0; nextId = 100;
+  FILES = { 'old@example.com': ['Old.Show'], 'new@example.com': ['New.Show', 'b.srt'], 'other@example.com': null };
+  WEBDAV = null; DISK = { total: 25e9, used: 5e9, free: 20e9 }; LOG = 1e6; MEMS = { Sys: 2e8, HeapReleased: 5e7 };
+};
+const okj = (o, h) => new Response(JSON.stringify(o), { status: 200, headers: h });
+const rcErr = (m, st = 500) => new Response(JSON.stringify({ error: m }), { status: st });
+const login = (name) => { const c = CONF[name], u = c.user; if (LOGIN) return 'failed to retrieve token using username/password: ' + LOGIN + ' ' + u; if (c.pass !== 'OBS(' + PW[u] + ')') return 'failed to retrieve token using username/password: invalid_account_or_password (4022) ' + u; c.token = tok(u); c.device_id = 'DEV-' + u; return ''; };
+globalThis.fetch = async (url, init) => {
+  const p = new URL(url).pathname.slice(1), b = JSON.parse(init.body || '{}'); calls.push([p, b]);
+  if (ERR[p]) return ERR[p] === 'down' ? new Response('<html>524</html>', { status: 524 }) : rcErr(ERR[p]);
+  const fs = String(b.fs || ''), name = fs.split(':')[0], c = CONF[name], id = nextId++, H = { 'x-rclone-jobid': String(id) };
+  const list = () => name === 'webdav' ? WEBDAV || FILES[CONF.pikpak.user] || [] : FILES[userOf(c || {})];
+  switch (p) {
+    case 'core/version': return okj({ version: 'v1.72.0' });
+    case 'config/listremotes': return okj({ remotes: Object.keys(CONF) });
+    case 'config/get': return okj(Object.assign({}, CONF[b.name]));
+    case 'config/delete': delete CONF[b.name]; return okj({});
+    case 'config/create': {
+      const o = CONF[b.name] = { type: b.type };
+      for (const [k, v] of Object.entries(b.parameters)) o[k] = k === 'pass' && !b.opt.noObscure ? 'OBS(' + v + ')' : v;
+      if (b.name === 'pikpak' && BREAK === 'write') { BREAK = ''; delete o.token; return rcErr('disk full'); }
+      if (o.token) return okj({ State: 'authorize_ok' });
+      if (!b._async) { const e = login(b.name); return e ? rcErr(e) : okj({}); }
+      JOBS[id] = { group: 'job/' + id, login: b.name, at: Date.now() }; return okj({ jobid: id });
+    }
+    case 'fscache/clear': return okj({});
+    case 'job/list': return okj(Object.assign({ jobids: Object.keys(JOBS).map(Number) }, IDS ? { runningIds: Object.keys(JOBS).filter(k => !JOBS[k].finished).map(Number).concat(id) } : {}), H);
+    case 'job/status': {
+      const j = JOBS[b.jobid]; if (!j) return rcErr('job not found');
+      if (j.login && !j.finished && Date.now() - j.at >= SLOW) { j.finished = true; j.error = login(j.login); j.success = !j.error; }
+      return okj({ id: b.jobid, group: j.group, finished: !!j.finished, success: !!j.success, error: j.error || '' });
+    }
+    case 'job/stop': if (JOBS[b.jobid] && !STUCK.has(b.jobid)) JOBS[b.jobid].finished = true; return okj({});
+    case 'job/stopgroup': for (const k in JOBS) if (JOBS[k].group === b.group && !STUCK.has(+k)) JOBS[k].finished = true; return okj({});
+    case 'core/group-list': return okj({ groups: Object.values(JOBS).map(j => j.group) });
+    case 'core/stats': return okj({ bytes: b.group ? PROBE.bytes : 0, elapsedTime: ELAPSED, transferring: b.group ? [] : Object.values(JOBS).filter(j => !j.finished && j.file).map(j => ({ name: j.file, group: j.group, percentage: 40, speedAvg: 1e6, size: 100, bytes: 40 })) }, H);
+    case 'operations/copyfile': JOBS[id] = { group: b._group, finished: true, success: !PROBE.error, error: PROBE.error }; return okj({ jobid: id });
+    case 'operations/stat': {
+      if (fs === '/root') return okj({ item: LOG == null ? null : { Size: LOG } });
+      if (name === 'pikpak' && BREAK === 'read' && c.user === 'new@example.com') return rcErr('failed: unauthenticated');
+      return okj({ item: list() ? { ID: 'AUTO-' + (userOf(c) || name).split('@')[0] } : null });
+    }
+    case 'operations/list': { const l = list(); return l ? okj({ list: l.map((n, i) => ({ Path: n, Name: n, Size: 100 - i })) }) : rcErr('directory not found', 404); }
+    case 'operations/mkdir': FILES[userOf(c)] = []; return okj({});
+    case 'operations/about': return fs === '/' ? okj(DISK) : okj({ total: 1e13, used: 1, free: 1e13 - 1 });
+    case 'core/memstats': return okj(MEMS);
+    case 'core/quit': ELAPSED = 2; return okj({});
+    case 'sync/copy': return okj({ jobid: id });
+  }
+  return okj({});
+};
+class KV { constructor() { this.m = new Map(); } async get(k) { return this.m.has(k) ? this.m.get(k) : null; } async put(k, v) { this.m.set(k, String(v)); } async delete(k) { this.m.delete(k); } }
+const real = Date.now; let skew = 0; Date.now = () => real() + skew;
+let env; const next = (o) => { reset(); env = { LINK_KEY: 'k', VPS_PASS: 'pw', LINK_MIN_MB: '0', LINK_PROBE_WAIT_MS: '10', CFG: new KV(), ...o }; skew += 40000; };
+const call = async (p, b, w = worker) => { const r = await w.fetch(new Request('https://transfer.cuven.us/api/link/' + p, { method: 'POST', headers: { 'x-cuven-link': 'k' }, body: JSON.stringify(b || {}) }), env); return [r.status, await r.json()]; };
+const NEW = { user: 'new@example.com', pass: 'S3cret!pw' };
+const did = p => calls.filter(x => x[0] === p).length;
+const at = (p, f) => calls.findIndex(x => x[0] === p && (!f || f(x[1])));
+const noLeak = j => { const t = JSON.stringify(j); return !/S3cret|oldpw|OBS\(|RT-|new@example|old@example|"h\./.test(t); };
+let s, j;
+
+/* ── 顺利换 ── */
+next();
+[s, j] = await call('pikpak-auth', { user: 'new@example.com' });
+ok(s === 400, '没给密码：400', j);
+JOBS[5] = { group: 'tjb/41', file: 'a.mkv' }; JOBS[6] = { group: 'tjc/X/1', file: 'b.mkv' };
+[s, j] = await call('pikpak-auth', NEW);
+ok(s === 200 && j.ok === 1 && j.state === 'done' && j.remote === 'pikpak:' && j.autoId === 'AUTO-new', '换好了（旧调用方看的 ok / remote / autoId 都在）', j);
+ok(CONF.pikpak.user === 'new@example.com' && CONF.pikpak.pass === 'OBS(S3cret!pw)' && userOf(CONF.pikpak) === 'new@example.com', 'rclone 里是新账号，密码没被多混淆一遍', CONF.pikpak);
+ok(!CONF.pikpak.root_folder_id && CONF.pikpak.device_id === 'DEV-new@example.com' && CONF.pikpak.use_trash === 'false', '旧的 root_folder_id、设备号清掉，不属于账号的选项留着', CONF.pikpak);
+ok(Object.keys(CONF).join() === 'pikpak,webdav,dropbox' || !Object.keys(CONF).some(k => /^cuven-/.test(k)), '两个临时远端都删了', Object.keys(CONF));
+ok(j.account.user === 'ne***@example.com' && j.account.match === 1 && /^[\w-]{16}$/.test(j.account.uid) && j.clean === 1, '对得上是不是这个账号（打码的用户名 + 账号散列）', j.account);
+ok(j.probe.ok === 1 && j.probe.bytes === 5000, '真的下了一点', j.probe);
+ok(JOBS[5].finished && JOBS[6].finished, '旧账号的作业都停了');
+const iStop = at('job/stop'), iSwap = at('config/create', b => b.name === 'pikpak'), iLogin = at('config/create', b => b.name === 'cuven-pikpak-next');
+ok(iLogin < iStop && iStop < iSwap && did('config/create') === 3, '先登上、再停、最后才换；只登录一次', { iLogin, iStop, iSwap });
+ok(calls[iSwap][1].parameters.token && calls[iSwap][1].opt.noObscure === true, '换过去用的是登录好的令牌', Object.keys(calls[iSwap][1].parameters));
+ok(did('fscache/clear') === 1, '清掉 rclone 缓存的旧远端');
+ok(!/example\.com|S3cret|RT-/.test([...env.CFG.m.values()].join().replace(/ne\*\*\*@example\.com/g, '')), 'KV 里没有账号密码令牌', [...env.CFG.m.values()]);
+const flat = JSON.stringify(j).replace(/ne\*\*\*@example\.com/, '');
+ok(noLeak(flat), '回包里没有密码、令牌、完整账号', flat);
+const uid1 = j.account.uid;
+[s, j] = await call('pikpak-auth-status', {}, worker2);
+ok(s === 200 && j.state === 'done' && j.account.uid === uid1, '换完再查：还说得出结果（换一个 isolate 也行）', j);
+[s, j] = await call('copy', { item: 'X', kind: 'dir' });
+ok(s === 200, '换完：传输照开', [s, j]);
+
+/* ── 登不上：旧账号原样 ── */
+for (const [why, o, code, st] of [['密码错', { user: 'new@example.com', pass: 'wrong' }, 'auth', 422], ['要验证码', NEW, 'pk_verify', 422], ['太频繁', NEW, 'pk_busy', 422], ['网络', NEW, 'other', 502]]) {
+  next(); const before = JSON.stringify(CONF.pikpak);
+  LOGIN = { 要验证码: 'captcha_invalid (4002)', 太频繁: 'too_many_requests', 网络: 'dial tcp: i/o timeout' }[why] || '';
+  JOBS[5] = { group: 'tjb/41', file: 'a.mkv' };
+  [s, j] = await call('pikpak-auth', o);
+  ok(s === st && j.ok === 0 && j.state === 'failed' && j.code === code && j.kept === 1 && noLeak(j), why + '：说清楚是 ' + code, [s, j]);
+  ok(JSON.stringify(CONF.pikpak) === before && !JOBS[5].finished && !CONF['cuven-pikpak-next'], why + '：旧账号、正在传的都没动');
+}
+[s, j] = await call('ping');
+ok(j.errors.some(e => e.path === 'config/create' && e.error === 'PikPak 远端重建失败') && noLeak(j.errors), '最近的错误里只记「重建失败」', j.errors);
+
+/* ── 新账号流量也用完了 / 下载要验证 ── */
+next(); PROBE = { bytes: 0, error: 'monthly_download_size_exceeded: Downstream Traffic 4.1 T has exceeded the limit 4 T' };
+[s, j] = await call('pikpak-auth', NEW);
+ok(s === 422 && j.code === 'pk_traffic' && j.limit === 4 * 1024 ** 4 && CONF.pikpak.user === 'old@example.com', '新账号流量也用完：不换', [s, j]);
+[s, j] = await call('pikpak-auth', { ...NEW, force: 1 });
+ok(s === 200 && j.ok === 1 && j.probe.code === 'pk_traffic' && CONF.pikpak.user === 'new@example.com', 'force：照换，回包写着', [s, j]);
+next(); PROBE = { bytes: 0, error: 'captcha_invalid' };
+[s, j] = await call('pikpak-auth', NEW);
+ok(s === 422 && j.code === 'pk_verify' && CONF.pikpak.user === 'old@example.com', '下载要人机验证：不换', [s, j]);
+/* 换之前旧账号在「等流量重置」：换好了就放开 */
+next(); await env.CFG.put('tf:wait', JSON.stringify({ pikpak: { at: Date.now(), used: 1, limit: 1 } }));
+await call('pikpak-auth', NEW);
+ok(!JSON.parse(await env.CFG.get('tf:wait')).pikpak, '换好了：不再等旧账号的流量');
+
+/* ── 停不下来：409，再问接着等 ── */
+for (const ids of [true, false]) {
+  next({ PK_SWAP_WAIT_MS: '300' }); IDS = ids; JOBS[5] = { group: 'tjb/41', file: 'ram2/S/stuck.mkv' }; STUCK.add(5);
+  [s, j] = await call('pikpak-auth', NEW);
+  for (let i = 0; i < 6 && s === 202; i++) { [s, j] = await call('pikpak-auth-status', { id: j.id }); s = j.state === 'waiting' ? 409 : 202; }
+  ok(s === 409 && j.state === 'waiting' && j.code === 'busy' && j.waiting[0] === (ids ? '作业 5' : 'stuck.mkv') && CONF.pikpak.user === 'old@example.com', (ids ? '1.72 以后' : '1.71 以前') + '：停不下来回 waiting，说清楚等哪个，没换', [s, j]);
+  const [s2, j2] = await call('copy', { item: 'X', kind: 'dir' });
+  ok(s2 === 503 && j2.code === 'switching' && !did('sync/copy'), '等着的时候不许开新的传输', [s2, j2]);
+  const [s3, j3] = await call('pikpak-auth', { user: 'other@example.com', pass: 'p3' });
+  ok(s3 === 409 && j3.code === 'switching' && did('config/create') === 1, '这时候要换另一个账号：409', [s3, j3]);
+  STUCK.clear(); const n = did('config/create');
+  for (let i = 0; i < 8 && j.state !== 'done'; i++) [s, j] = i ? await call('pikpak-auth-status') : await call('pikpak-auth', NEW);
+  ok(j.state === 'done' && j.account.match === 1 && CONF.pikpak.user === 'new@example.com', '停下来以后再问：接着换完', j);
+  ok(calls.filter(x => x[0] === 'config/create' && x[1].name === 'cuven-pikpak-next').length === 1, '接着做的不重新登录（免得又要验证码）', n);
+}
+next({ PK_SWAP_WAIT_MS: '300' }); JOBS[5] = { group: 'tjb/41', file: 'a' }; STUCK.add(5);
+[s, j] = await call('pikpak-auth', NEW); for (let i = 0; i < 5 && j.state !== 'waiting'; i++) [s, j] = await call('pikpak-auth-status');
+skew += 11 * 60000; [s, j] = await call('pikpak-auth-status');
+[s, j] = await call('copy', { item: 'X', kind: 'dir' });
+ok(s === 200, '等过 10 分钟：作废，传输放开（旧账号）', [s, j]);
+
+/* ── 慢：先回 202 ── */
+next({ PK_SWAP_WAIT_MS: '60' }); SLOW = 400;
+[s, j] = await call('pikpak-auth', NEW);
+ok(s === 202 && j.state === 'switching' && j.step === 'login' && j.id && /正在登录/.test(j.error), '一次做不完：202 在换', [s, j]);
+[s] = await call('copy', { item: 'X', kind: 'dir' });
+ok(s === 200, '还在登录：旧账号照常传');
+[s, j] = await call('pikpak-auth-status', { id: 'nope' }); ok(j.state === 'none', '编号不对：none', j);
+for (let i = 0; i < 20 && j.state !== 'done'; i++) { await new Promise(r => setTimeout(r, 60)); [s, j] = await call('pikpak-auth-status', {}, i % 2 ? worker : worker2); }
+ok(j.state === 'done' && CONF.pikpak.user === 'new@example.com' && did('config/create') === 3, '接着问：换完，只登录一次', j);
+
+/* ── 换到一半坏了：退回去 ── */
+for (const how of ['read', 'write']) {
+  next(); const before = CONF.pikpak; BREAK = how;
+  [s, j] = await call('pikpak-auth', NEW);
+  ok(s === 502 && j.state === 'failed' && j.restored === 1 && /退回原来的账号/.test(j.error), how + ' 坏了：退回旧账号', [s, j]);
+  ok(['user', 'pass', 'token', 'root_folder_id', 'device_id', 'use_trash'].every(k => CONF.pikpak[k] === before[k]) && !CONF['cuven-pikpak-prev'], '旧账号每一项都和原来一样（不用重新登录）', CONF.pikpak);
+}
+
+/* ── 同一个账号重新登录、auto 不在、WebDAV 对不对得上 ── */
+next(); JOBS[5] = { group: 'tjb/41', file: 'a' };
+[s, j] = await call('pikpak-auth', { user: 'OLD@example.com'.toLowerCase(), pass: 'oldpw' });
+ok(s === 200 && j.account.same === 1 && !JOBS[5].finished, '同一个账号重新登录：不停作业', [s, j]);
+next(); [s, j] = await call('pikpak-auth', { user: 'other@example.com', pass: 'p3' });
+ok(s === 200 && j.ok === 0 && j.state === 'done' && /auto 文件夹不在/.test(j.error) && j.probe.ok === null, '换好了但没有 auto：ok 0、说原因（和以前一样）', [s, j]);
+next(); [s, j] = await call('pikpak-auth', { user: 'other@example.com', pass: 'p3', mkauto: 1 });
+ok(s === 200 && j.ok === 1 && j.autoId, 'mkauto：替它建好', [s, j]);
+next(); [s, j] = await call('pikpak-auth', NEW); ok(j.webdav.same === 1, 'WebDAV 看到的是同一批', j.webdav);
+next(); WEBDAV = ['Old.Show']; [s, j] = await call('pikpak-auth', NEW);
+ok(j.ok === 1 && j.webdav.ok === 1 && j.webdav.same === 0, 'WebDAV 还连着旧账号：说得出来', j.webdav);
+
+/* ── 自查、重启 ── */
+next(); [s, j] = await call('health');
+ok(s === 200 && j.ok === 1 && !j.todo.length && j.disk.free === 20e9 && j.log.bytes === 1e6 && j.starts === 1 && j.did.includes('memlimit'), '好好的：没有要办的', j);
+ok(calls.find(x => x[0] === 'debug/set-soft-memory-limit')[1]['mem-limit'] === Math.round(1024 * 0.6) * 1048576, '内存软上限 = 机器的六成');
+DISK = { total: 25e9, used: 24.9e9, free: 0.1e9 }; LOG = 9e9; MEMS = { Sys: 9e8, HeapReleased: 0 }; ELAPSED = 60; skew += 3600000;
+await call('health'); skew += 3600000; [s, j] = await call('health');
+ok(j.todo.map(x => x.code).sort().join() === 'disk,restarts' && /日志占/.test(j.todo[0].say) && j.did.includes('gc') && j.starts === 3, '磁盘快满、反复重启：说得出来；内存高顺手回收', j);
+ERR['core/version'] = 'down'; [s, j] = await call('health');
+ok(s >= 500 && j.code === 'vps_down' && j.todo.length === 1, '连不上：vps_down', [s, j]);
+next(); JOBS[5] = { group: 'tjb/41', file: 'x/a.mkv' }; [s, j] = await call('restart');
+ok(s === 409 && j.waiting[0] === 'a.mkv' && !did('core/quit'), '有东西在传：不重启', [s, j]);
+JOBS = {}; env.PK_SWAP_WAIT_MS = '300'; [s, j] = await call('restart');
+ok(s === 200 && j.ok === 1 && did('core/quit') === 1, '空着：重启，等它起来', [s, j]);
+
+/* ── 面板入口 ── */
+next(); JOBS[5] = { group: 'tjb/41', file: 'ram2/S/' + 'L'.repeat(200) + '.mkv' }; JOBS[7] = { group: 'tjc/Movie.X/17' };
+const panel = (b, h) => worker.fetch(new Request('https://transfer.cuven.us/api/panel', { method: 'POST', headers: h || {}, body: JSON.stringify(b) }), env);
+ok((await panel({ op: 'now' })).status === 401, '没登录：401');
+const hd = Buffer.from(JSON.stringify({ exp: Date.now() + 1e6, sub: 'x', k: 's' })).toString('base64url');
+const ck = { cookie: 'tf_s=' + hd + '.' + createHmac('sha256', 'k').update('sess.' + hd).digest('base64url') };
+ok((await panel({ op: 'now' }, { ...ck, origin: 'https://evil.cuven.us' })).status === 403, '别的来源：403');
+ok((await panel({ op: 'config' }, ck)).status === 400 && (await panel({ op: 'restart' }, ck)).status === 400, '不在名单里的：400');
+j = await (await panel({ op: 'now' }, ck)).json();
+ok(j.host && j.jobs.length === 2 && j.jobs[0].name === '批量 #41' && j.jobs[0].id === 5 && j.jobs[0].files[0].pct === 40 && j.jobs[1].name === 'Movie.X' && !j.jobs[1].files.length, 'now：在传什么、还在列目录的也有', j);
+IDS = false; j = await (await panel({ op: 'now' }, ck)).json();
+ok(j.jobs.length === 1 && j.jobs[0].group === 'tjb/41', '老 rclone 没有作业号：按组列');
+await panel({ op: 'stop', body: { group: 'tjb/41' } }, ck); ok(JOBS[5].finished && !JOBS[7].finished, '按组停一个，别的不动');
+ok((await panel({ op: 'stop', body: { group: 'x' } }, ck)).status === 400, '组名不对：400');
+
+console.log(fail ? `✗ ${pass} 通过，${fail} 失败` : `✓ 换账号、自查、面板入口 ${pass} 项全部通过`);
+process.exit(fail ? 1 : 0);
