@@ -80,7 +80,8 @@ struct CuvenApp: App {
                 }
                 .environment(model)
                 .environment(account)
-                // 英文语言：拉丁文字走 Cuven 授权字体（中文语言下无操作，保持系统苹方）
+                // 英文语言：拉丁文字走 Cuven 授权字体；中文语言下无操作，保持系统苹方。
+                // （字体在英文 locale 下生效，中文界面的版面与字重完全不变。）
                 .cuvenBrandFont()
                 .preferredColorScheme(.dark)
                 .tint(.white)
