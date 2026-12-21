@@ -439,6 +439,9 @@ final class AppModel {
     var series: [Series] = []
     /// 片库锁定整理过以后的挪动表（旧路径 → 新路径）：只给进度、片单接新路径用，不驱动界面
     @ObservationIgnored var libMoves: [String: String] = [:]
+    /// 这一次打开 App 片库、剧集都从服务器取到过（不是本机缓存）：片库上报（LibraryReport）要等这两样
+    @ObservationIgnored var libraryFetched = false
+    @ObservationIgnored var seriesFetched = false
     var seriesMetas: [String: Meta] = [:]    // 剧集目录 → TMDB（带字标）
     var heroes: [Hero] = []
     var metaReady = false
@@ -568,6 +571,7 @@ final class AppModel {
             let lib = try await APIClient.shared.library()
             let vids = lib.videos.filter { FileName.isVideo($0.name) }.sorted { $0.addedKey > $1.addedKey }
             videos = vids
+            libraryFetched = true
             if let m = try? await movesTask { libMoves = m }
             // 带追踪码的片子被工作人员挪了位置、片库锁定时整理过：进度和片单跟到新路径
             playback.relink(videos: vids, series: series, moves: libMoves)
@@ -691,6 +695,8 @@ final class AppModel {
         Perf.log("metas saved in \(Perf.ms(since: t2)) ms")
         let nowEnglish = ContentLanguage.current != nil
         let left = videos.contains { !metaPair.has($0.name, english: nowEnglish) && !hidden.contains($0.name) }
+        // 看要不要把片库报给后台（自动拉片、片库体检用；LibraryReport.swift）：还有文件名没问到资料的它自己不报
+        LibraryReport.maybeSend(self)
         if left && metaRound < 3 && !metaRetryPending {
             metaRound += 1
             // 没回答的过 8 秒再问：在后台等，不让调用的地方（下拉刷新、「立即播放」刚发行的片子）跟着多等 8 秒、三轮就是半分钟
@@ -775,6 +781,7 @@ final class AppModel {
         guard let list = try? await APIClient.shared.tvList() else { return }
         series = list.filter { $0.tmdbMiss != true && ($0.episodes ?? 0) > 0 }
             .sorted { ($0.added ?? "") > ($1.added ?? "") }
+        seriesFetched = true
         DiskCache.save(series, "series.json")
         playback.relink(videos: videos, series: series, moves: libMoves)
         watchlist.relink(videos: videos, series: series, moves: libMoves)
@@ -783,7 +790,12 @@ final class AppModel {
             for s in series.prefix(24) { g.addTask { await self.ensureSeriesMeta(s) } }
         }
         saveSeriesMetas()
+        LibraryReport.maybeSend(self)
     }
+
+    /// 片库上报里的片名一律用中文那份资料（后台控制台是中文的；英文界面里 metas 是英文的）
+    func reportTitle(video name: String) -> String? { metaPair.zh[name]?.title ?? metas[name]?.title }
+    func reportTitle(series s: Series) -> String? { seriesPair.zh[s.path]?.title ?? s.zh ?? seriesMetas[s.path]?.title ?? s.title }
 
     func refreshHeroes() async {
         guard let list = try? await APIClient.shared.heroes(), !list.isEmpty else { return }
