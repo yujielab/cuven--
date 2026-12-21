@@ -2074,6 +2074,29 @@ function quotaTime(...os){
   }
   return 0;
 }
+/** 3.5.3 「关联应用」各用了多少（apps_summary、clients）：结构还没见过，先存一份看。只留数字、布尔、时间和应用名 / 类型这几种字段里的短文字；
+    名字像 id、口令、邮箱、用户、设备的字段整个去掉，别的字段里的文字一律不留 */
+const APP_DROP = /id$|^id|_id|token|secret|pass|mail|user|account|phone|device|avatar|icon|url|link|ip$|^ip|sub$|sign|key/i;
+const APP_TEXT = /^(name|app_?name|client_?name|title|label|type|kind|category|status|platform|unit|period|.*(time|date|_at))$/i;
+function appsClean(x, k, depth){
+  if (x == null || depth > 6) return undefined;
+  if (typeof x === 'boolean') return x;
+  if (typeof x === 'number') return Math.abs(x) < 1e16 ? x : undefined;
+  if (typeof x === 'string'){
+    if (/^-?\d{1,15}(\.\d+)?$/.test(x)) return x;
+    return APP_TEXT.test(k) && x.length <= 60 && !/@|[A-Za-z0-9_-]{24,}|\d{7,}/.test(x.replace(/^\d{4}-\d\d-\d\dT?.*$/, '')) ? x : undefined;
+  }
+  if (Array.isArray(x)) return x.slice(0, 30).map(y => appsClean(y, k, depth + 1)).filter(y => y !== undefined);
+  const o = {};
+  /* 键本身也可能是编号 / 邮箱（按用户、应用编号分的）：换成 #1、#2 */
+  let i = 0;
+  for (const [q, y] of Object.entries(x)){
+    if (APP_DROP.test(q)) continue;
+    const v = appsClean(y, q, depth + 1);
+    if (v !== undefined) o[/^[a-z][a-z_]{0,30}$/.test(q) ? q : '#' + (++i)] = v;
+  }
+  return o;
+}
 async function pkQuota(c, force){
   if (!c.cfg.pkUser || !c.cfg.pkPass) return null;
   const old = (await kvGet(c.env, 'pk:quota').catch(() => null)) || {}, t = now();
@@ -2092,6 +2115,8 @@ async function pkQuota(c, force){
     v.resetAt = reset && reset < t + 35 * DAY ? reset : 0;
     v.expireAt = end;
     v.raw = JSON.stringify({ keys: Object.keys(j), ...Object.fromEntries(['transfer', 'base', 'data'].filter(k => j[k] && j[k].download).map(k => [k, j[k].download])) }).slice(0, 500);
+    const apps = appsClean({ apps_summary: j.apps_summary, clients: j.clients }, '', 0);
+    v.appsRaw = Object.keys(apps).length ? JSON.stringify(apps).slice(0, 1500) : '';
     delete v.err;
   } catch (e){ if (e.budget) throw e; v.err = String((e && e.message) || e).slice(0, 160); }
   const mark = await pkTraffic(c);
@@ -5726,7 +5751,7 @@ async function adminState(env){
                probeAt: sl.probeAt || 0, nextAt: sl.native ? sl.nextAt || 0 : 0, waiting: (w && w.n) || 0 };
   }
   const pkQuotaOut = quota && quota.at ? { src: quota.src, used: quota.used || 0, limit: quota.limit || 0, at: quota.at, resetAt: quota.resetAt || 0, expireAt: quota.expireAt || 0,
-    perDay: quota.perDay || 0, fullAt: quota.fullAt || 0, offline: quota.offline || null, upload: quota.upload || null, err: quota.err || '', raw: quota.raw || '' } : null;
+    perDay: quota.perDay || 0, fullAt: quota.fullAt || 0, offline: quota.offline || null, upload: quota.upload || null, err: quota.err || '', raw: quota.raw || '', appsRaw: quota.appsRaw || '' } : null;
   const pkSpaceOut = pkSp && pkSp.limit ? { limit: pkSp.limit, usage: pkSp.usage, free: Math.max(0, pkSp.limit - pkSp.usage), at: pkSp.at } : null;
   const spaceFull = tickLast && tickLast.dstFull && now() - (Number(tickLast.at) || 0) < LIMIT.gateFresh ? tickLast.dstFull
     : (act.map(rowOf).find(r => r.d.wait === 'space') || {}).note || '';      // 3.4：在等空间的那几条睡着时也一直看得到

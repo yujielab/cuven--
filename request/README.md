@@ -438,7 +438,7 @@ rclone 往 Dropbox 一个文件不能多线程上传，单个文件最快约 5 M
 pkTraffic: null | { used, limit, since, at, probeAt, nextAt, resetAt, src: "pikpak" | "rclone", webdav: 1 | 0（WebDAV 还没被拦）, mode: "hold" | "webdav", waiting（几部在等）, text, err }
 pkRelease: null | { phase: "probe" | "few" | "open", why: "traffic" | "acct", at, since, cap（这一档最多在传几部）, running, waiting（在排的）, repush（等着重新推的）}（3.4.3）
 reqs[].release: 没有 | { ahead（前面还有几部）, of, why: "traffic" | "acct" | "repush" }（3.4.3；这时 wait = "traffic"、hold 为空，note 写着排第几，不是卡住）
-pkQuota:   null | { src: "pikpak" | "error" | "own", used, limit（0 = 不知道）, at, resetAt, expireAt, perDay, fullAt（照现在的速度哪天用完，0 = 算不出）, offline, upload, err, raw }
+pkQuota:   null | { src: "pikpak" | "error" | "own", used, limit（0 = 不知道）, at, resetAt, expireAt, perDay, fullAt（照现在的速度哪天用完，0 = 算不出）, offline, upload, err, raw, appsRaw（3.5.3：关联应用的用量，去掉编号和个人信息以后的原样 JSON，最多 1500 字，先只存不用） }
 pkSpace:   null | { limit, usage, free, at }
 pausedUntil: 0 | 毫秒时间戳（cfg.pausedUntil 一样）
 cfg.overTraffic: "hold" | "webdav"
