@@ -1,6 +1,9 @@
 /**
  * Cuven 请求添加 Worker（tj.cuven.us）v3.4
  *
+ * v3.5.1 认得传输 925 的「在换 PikPak 账号」（503 { code: 'switching' }）：等一分钟再来，不算出错、不计熔断、不换规格；换号时被停掉的作业不算次数，
+ *   批量里的先核对，换完照 3.4.5 重推。传输换完、这边的账号还没存的那几分钟里「找不到」也不算。老版本传输没有这个 code，照旧
+ *
  * v3.5 一个月没人看也不停下来等人（README「没人看的时候」有整张表）
  *   · 失败的按原因码自己重来（REV）：隔多久、同一步重来 / 清掉 Dropbox 那份重传 / 换下一个规格，都有次数上限，读掉的字节接着算（burnMax 照旧）；
  *     「没资源」的隔 1 天到 14 天看一次索引，有没试过的新规格才重来。同一部后来又有了新的请求的，旧的不再动
@@ -439,7 +442,7 @@
  * 控制面板接口（x-admin-key: ADMIN_KEY）：/admin/api/state · cfg · pk · links · req · add · tick
  */
 
-const VER = 'tj 3.5';
+const VER = 'tj 3.5.1';
 const MIN = 60000, HOUR = 3600000, DAY = 86400000;
 const LIMIT = {
   userActive: 50,         // 一个用户同时进行中的请求（2.6：请求中心一次能提交 50 部）
@@ -867,7 +870,7 @@ const DEPS = { lb: '影片库', vps: '传输（VPS）', pikpak: 'PikPak', stream
 const STAGE_DEPS = { queued: ['lb'], download: ['pikpak'], clean: ['pikpak'], check: ['vps'], rename: ['vps'], ready: [],
                      copy: ['vps'], verify: ['vps'], purge: ['vps'], release: [] };
 /** logic = 对方明确回的「不行」（传输 Worker 910 的 409 nofilter / exists），不是对方坏了 */
-const transientErr = (e) => !!(e && !e.traffic && !e.budget && !e.circuit && !e.logic && (e.net || e.status >= 500 || e.status === 429 || e.status === 409));
+const transientErr = (e) => !!(e && !e.traffic && !e.switching && !e.budget && !e.circuit && !e.logic && (e.net || e.status >= 500 || e.status === 429 || e.status === 409));
 async function loadHealth(env){
   const h = (await kvGet(env, 'health')) || {};
   for (const k of Object.keys(DEPS)) h[k] = { fails: 0, trips: 0, open: 0, err: '', ok: 0, bad: 0, ...(h[k] || {}) };
@@ -943,14 +946,35 @@ const lbVersions = (c, src, id, season) =>
    传输 Worker 908 起自己会对 52x 重试；到这里还是 5xx，说明 VPS 那头真的有问题，算进熔断。
    422 是 rclone 自己回的逻辑错（作业没了、文件夹不在），不算 VPS 坏了 */
 /** 只读的传输调用（2.7：一轮快到截止时刻时可以缩短超时）；别的（copy / rename / organize / purge / stop / batch-copy / batch-purge）都有副作用 */
+/* 3.5.1 换 PikPak 账号（传输 925 分步换）：这几个接口回 503 { code: 'switching' }，在传的作业会被停掉 */
+const SW_OPS = new Set(['copy', 'batch-copy', 'rename', 'organize', 'check', 'verify', 'batch-verify', 'purge', 'batch-purge', 'pikpak-probe']);
+const SW_TEXT = '正在换 PikPak 账号，换完接着传';
+/** 作业是被停掉的（换号、有人在面板里停），不是自己出错 */
+const CUT = /context cancell?ed|job (was )?(stopped|cancell?ed)|operation was cancell?ed/i;
+/** 刚换过（最后一次看到 switching 在 10 分钟内）：这边的账号可能还没存，「找不到」不能当真 */
+const swRecent = (c) => now() - (c.memo.swAt || 0) < 10 * MIN;
+function swWait(c, r){ r.d.wait = 'switch'; r.note = SW_TEXT; r.next = now() + MIN; }
+/** 被停掉的作业：换号的不限次数；不是换号的一条最多 5 次，再多就照出错算 */
+function cutFree(c, r){
+  if (swRecent(c)) return true;
+  r.d.cutN = (r.d.cutN || 0) + 1;
+  return r.d.cutN <= 5;
+}
 const TF_READ = new Set(['ping', 'job', 'jobs', 'exists', 'check', 'verify', 'batch-verify']);
 async function tf(c, op, body, ms){
   if (!c.env.LINK_KEY) throw err('还没配 LINK_KEY（传输 Worker 的 LINK_KEY）', { conf: 1 });
+  /* 3.5.1：这一轮已经知道在换号：会被挡的那几个接口不用再问 */
+  if (c.memo.sw && SW_OPS.has(op)) throw err(SW_TEXT, { tf: 1, status: 503, switching: 1 });
   return depCall(c, 'vps', async () => {
     const r = await xfetch(c, base(c.env, 'TRANSFER_BASE', 'https://transfer.cuven.us') + '/api/link/' + op, {
       method: 'POST', headers: { 'x-cuven-link': c.env.LINK_KEY, 'content-type': 'application/json' }, body: JSON.stringify(body || {}) },
       ms || 60000, TF_READ.has(op));
     const j = await readJSON(r);
+    if (!r.ok && j.code === 'switching'){
+      c.memo.sw = 1; c.memo.swAt = now();
+      await kvPut(c.env, 'tf:switch', { at: now() }, HOUR).catch(() => {});
+      throw err(SW_TEXT, { tf: 1, status: r.status, body: j, switching: 1 });
+    }
     /* 3.4：PikPak 本月下载流量用完了（rclone 的原生 pikpak 后端报的）：记下，advance 原地等，不算 VPS 坏了 */
     if (!r.ok && PK_TRAFFIC.test(String(j.error || ''))){
       await pkTrafficMark(c, j.error, 'rclone');
@@ -1475,7 +1499,7 @@ function clog(c, rid, msg){
 }
 /** 删不成（2.7）：预算用完、熔断、PikPak 那头抖了、登录在冷却 → 往上抛，这一条原地不动，下一轮再走到这儿再删（drop 可以重做）；
     别的错（任务 / 文件早就没了、没填 PikPak）当删完了 */
-const mustWait = (e) => !!(e.budget || e.circuit || e.cool || e.traffic || transientErr(e));
+const mustWait = (e) => !!(e.budget || e.switching || e.circuit || e.cool || e.traffic || transientErr(e));
 const keepTrying = (e) => { if (mustWait(e)) throw e; };
 /** 当前规格不行了：删掉 PikPak 上的任务和文件（清洗挑剩的原文件夹也删），记下试过，回到 ① 推下一个。
     2.7：以前删失败一律吞掉（预算用完也吞），任务接着在云下载、文件留在 PikPak 没人管；「放弃」的日志放在删完以后，重做时不重复记 */
@@ -1492,7 +1516,7 @@ async function drop(c, r, why){
 const DROP_KEYS = ['cur', 'task', 'file', 'fname', 'fkind', 'item', 'kind', 'job', 'newname', 'pmax', 'pat', 'org', 'check',
                    'busySince', 'ctries', 'rtries', 'lost', 'cb', 'cbAt', 'rb', 'rbAt', 'wait', 'vbad', 'vtries', 'fromPk', 'batch', 'sub', 'tag', 'rode',
                    'junk', 'orgN', 'cretry', 'rre', 'b404', 'webTried', 'headFix', 'crawl', 'restUntil',
-                   'pkt', 'burn', 'burnN', 'ext', 'acct', 'jtot', 'swapped'];
+                   'pkt', 'burn', 'burnN', 'ext', 'acct', 'jtot', 'swapped', 'cutN'];
 function forget(r){ for (const k of DROP_KEYS) delete r.d[k]; r.bat = 0; }
 /** 资源位：PikPak 同时云下载几个、VPS 同时传几个（面板里可调）。满了就排队等，不算出错。
     批量传输在跑（2.6）：它一个作业就占着 VPS，单个传输一律等它传完（16 路并行已经把 rclone 的内存用到头了） */
@@ -1600,6 +1624,7 @@ async function pkProbe(c){
   try { j = await tf(c, 'pikpak-probe', withSub(r, { item: r.d.item, kind: r.d.kind }), 60000); }
   catch (e){
     if (e.budget) throw e;
+    if (e.switching) return '';
     c.memo.pkv = { ...v, probeAt: t, probeErr: String(e.message || '').slice(0, 160) };
     await kvPut(c.env, 'pk:verify', c.memo.pkv).catch(() => {});
     return 'error';
@@ -1858,7 +1883,7 @@ async function trafficStep(c){
         else if (PK_TRAFFIC.test(String(j.error || ''))){ await pkTrafficMark(c, j.error, 'rclone'); k = 'over'; }
         else if (j.verify) k = 'ok';                      // 拦在人机验证 = 不是流量的事了（人机验证另有一套）
         else k = k || 'error';
-      } catch (e){ if (e.budget) throw e; k = e.traffic ? 'over' : k || 'error'; }
+      } catch (e){ if (e.budget) throw e; if (e.switching) return ''; k = e.traffic ? 'over' : k || 'error'; }
     }
   }
   const q = await pkQuota(c, true);
@@ -2846,6 +2871,7 @@ async function stRename(c, r){
   }
   r.d.job = 0;
   if (!s.success){
+    if (CUT.test(String(s.error || '')) && cutFree(c, r)){ r.d.rre = 1; r.note = '改名作业被停了，马上再来'; r.next = t + MIN; return; }      // 3.5.1
     if (PK_TRAFFIC.test(String(s.error || ''))){ await pkTrafficMark(c, s.error, 'rclone'); r.d.rre = 1; return trafficWait(c, r); }   // 3.4
     /* 2.8：作业失败、报原名找不到，而新名字已经记下了 = 上一次其实挪完了（909 / 910 那条路：作业丢了以后重发改名，
        真 rclone 的 _async sync/move 当场回作业号，原来的已经不在 → 作业跑完是 directory not found）。用新名字往下走，
@@ -3083,6 +3109,11 @@ async function stCopy(c, r){
   }
   r.d.job = 0;
   if (!s.success){
+    /* 3.5.1：作业是被停掉的（换号）、刚换完来源找不到：不算出错次数，一分钟后再来（还在换就等着，换完了照 3.4.5 重推） */
+    if (CUT.test(String(s.error || '')) && cutFree(c, r) || swRecent(c) && srcGone(s.error)){
+      await clog(c, r.id, '传输作业停了（' + String(s.error || '').slice(0, 80) + '），不算出错次数，马上再来');
+      r.note = '传输作业被停了，马上再来'; r.next = t + MIN; return;
+    }
     /* 3.4：PikPak 本月下载流量用完：记下，等恢复；不算出错次数、不换来源 */
     if (PK_TRAFFIC.test(String(s.error || ''))){
       await pkTrafficMark(c, s.error, 'rclone', !r.d.fromPk);
@@ -3175,6 +3206,7 @@ async function stVerify(c, r){
   const v = (m && m.res.get(r.id)) || await tf(c, 'verify', withDst(r, withSub(r, { item: r.d.item, kind: r.d.kind })));
   const sideErr = (v.src && v.src.err) || (v.dst && v.dst.err);
   if (v.src && v.src.err && acctMoved(c, r) && SRC_NONE.test(v.src.err)) return acctRequeue(c, r);      // 3.4.5
+  if (v.src && v.src.err && SRC_NONE.test(v.src.err) && swRecent(c)) return swWait(c, r);      // 3.5.1：传输刚换完、这边的账号还没存
   if (v.src && v.src.err && SRC_NONE.test(v.src.err) && await srcLost(c, r)) return;
   if (sideErr) throw err('核对时列目录失败：' + String(sideErr).slice(0, 100), { net: 1 });
   if (v.ok){
@@ -3205,8 +3237,9 @@ async function stVerify(c, r){
   }
   /* 3.4：这一批是因为 PikPak 流量用完停的：缺的等恢复再补，不算补传次数 */
   if (r.d.pkt){
-    delete r.d.pkt; delete r.d.vbad;
-    await clog(c, r.id, '两端核对不一致（' + what + '），这一批传的时候 PikPak 流量用完了：等恢复再补');
+    delete r.d.vbad;
+    await clog(c, r.id, '两端核对不一致（' + what + '），这一批' + (r.d.pkt === 1 ? '传的时候 PikPak 流量用完了：等恢复再补' : '的作业是被停掉的：接着补，不算补传次数'));
+    delete r.d.pkt;
     if (r.bat){ r.d.rode = r.bat; r.bat = 0; delete r.d.batch; }
     go(r, 'copy', '补传');
     if (await trafficHold(c, r)) trafficWait(c, r);
@@ -3524,7 +3557,7 @@ async function advance(c, r){
   }
   /* 3.0：整理 / 改名时原地等 pikpak: 远端（healMissing 记的 hold）：这一次重新看，还找不到它再记上 */
   if (r.d.wait === 'hold' && r.stage !== 'queued') delete r.d.wait;
-  if (r.d.wait === 'pktraffic' || r.d.wait === 'pkspace') delete r.d.wait;      // 3.4：重新看，还等着的再记上
+  if (['pktraffic', 'pkspace', 'switch'].includes(r.d.wait)) delete r.d.wait;      // 3.4：重新看，还等着的再记上
   if (acctMoved(c, r) && !r.d.batch && r.stage !== 'verify'){
     const n = await acctAhead(c, r);
     if (n < 0) return acctRequeue(c, r);
@@ -3538,6 +3571,9 @@ async function advance(c, r){
     if (r.d.wait !== 'key'){ delete r.d.keyN; delete r.d.fix; }
   } catch (e){
     if (e.budget){ r.next = now(); return; }
+    /* 3.5.1：在换号：等一分钟；刚才作业没了算的那一次也还回去 */
+    if (e.switching){ if (r.d.wait !== 'switch' && r.d.lost > 0) r.d.lost--; r.d.cutN = 0; return swWait(c, r); }
+    if (swRecent(c) && !acctMoved(c, r) && e.tf && (srcGone(e.message) || SRC_NONE.test(e.message || '')) && !(e.body && e.body.side === 'dst')) return swWait(c, r);
     /* 3.4：PikPak 本月下载流量用完：等它恢复，不算出错（以前攒的次数也清掉：都是它） */
     if (e.traffic){ r.d.errs = 0; delete r.d.errSince; return trafficWait(c, r); }
     /* 3.4.1：换过 PikPak 账号、核对时来源不在了（旧账号上的） */
@@ -4217,6 +4253,12 @@ async function batchLaunch(c, b){
   } catch (e){
     if (e.budget) throw e;
     const t = now();
+    if (e.switching){
+      if (b.d.wait !== 'switch') await d.prepare("UPDATE tj_req SET note = ? WHERE bat = ? AND stage = 'copy'").bind(SW_TEXT, b.id).run();
+      if (b.d.wait !== 'switch' && b.d.lost > 0) b.d.lost--;
+      b.d.wait = 'switch'; b.d.tryAt = 0;
+      return saveBatch(c, b);
+    }      // 3.5.1
     if (e.traffic){ b.d.wait = 'pktraffic'; b.d.tryAt = 0; return saveBatch(c, b); }      // 3.4：等流量恢复再开，不退回单个
     if (e.circuit || transientErr(e) || needFix(e)){
       /* VPS 抖了：下一轮同一个 key 再开（正在跑的会被认出来，不会开出两个）。一天都开不了才退回一个一个传 */
@@ -4239,7 +4281,7 @@ async function batchLaunch(c, b){
   b.d.job = j.jobid; b.d.started = b.d.started || t; b.d.xfers = xfers; b.d.xf = xfers; b.d.checkers = checkers;
   if (!j.reused) await fullTry(c, b.d.dst || await primaryOf(c));
   if (!j.reused || !b.d.jobAt) b.d.jobAt = t;        // 3.3.3：这个作业什么时候开的（列完没有按它算）
-  delete b.d.err; delete b.d.errSince; delete b.d.running;
+  delete b.d.err; delete b.d.errSince; delete b.d.running; if (b.d.wait === 'switch') delete b.d.wait;
   if (j.total != null && !(b.d.total > 0)) b.d.total = Number(j.total) || 0;
   if (j.files != null && !(b.d.files > 0)) b.d.files = Number(j.files) || 0;
   await saveBatch(c, b);
@@ -4287,7 +4329,8 @@ async function batchDone(c, b, s){
     if (r.stage === 'copy' && r.d.batch === b.id){
       delete r.d.batch; r.d.ctries = 0;
       if (b.d.total > 0 && b.d.burn > 0) r.d.burn = (r.d.burn || 0) + Math.round(estBytes(r) * b.d.burn / b.d.total);     // 3.4.1
-      if (over || s.split) r.d.pkt = 1;                                   // 3.4：流量用完停的，核对对不上时等恢复，不算补传次数
+      if (over || s.split || CUT.test(se) || swRecent(c)) r.d.pkt = over ? 1 : 2;      // 2 = 作业是被停掉的（3.5.1）
+                                        // 3.4：流量用完停的，核对对不上时等恢复，不算补传次数
       if (!s.success && !over && B404.test(String(s.error || '')) && !PK_VERIFY.test(String(s.error || ''))) r.d.b404 = 1;   // 3.3.4：人机验证不是 404
       if (!s.success && SPACE_ERR.test(String(s.error || ''))) r.d.full = 1;     // 3.3：传到一半 Dropbox 满了，核对对不上时整部剧换
       go(r, 'verify', '批量 #' + b.id + ' 传完，等两边的列表刷新一下再核对');
@@ -4626,6 +4669,7 @@ async function tickRun(env, cfg, t){
   c.logs = []; c.pending = [];
   await loadSlots(c);
   await relLoad(c);
+  c.memo.swAt = ((await kvGet(env, 'tf:switch').catch(() => null)) || {}).at || 0;      // 3.5.1
   const d = await db(env);
   const out = { done: 0, steps: [], due: 0 };
   try {
@@ -5334,7 +5378,7 @@ async function adminSpare(env, body){
 }
 /** 3.4：原地等外部限制的（r.d.wait）→ 原因码（state 的 reqs[].hold） */
 /** 3.4.1：在歇着 / 等外面的事（不是卡住，别去推它）：state 的 reqs[].wait */
-const WAIT_AS = { key: 'auth', crawl: 'throttle', pkverify: 'captcha', space: 'space', pkspace: 'space', pktraffic: 'traffic', copyhold: 'hold', hold: 'hold', release: 'traffic', burn: 'burn', auth: 'auth' };
+const WAIT_AS = { switch: 'hold', key: 'auth', crawl: 'throttle', pkverify: 'captcha', space: 'space', pkspace: 'space', pktraffic: 'traffic', copyhold: 'hold', hold: 'hold', release: 'traffic', burn: 'burn', auth: 'auth' };
 const HOLD_CODE = { pktraffic: 'pk_traffic', space: 'dropbox_full', pkspace: 'pk_full', auth: 'auth', key: 'auth' };
 /** 3.5 自己还会不会再来：{ at, n, max }（at = 0：不会了）；不是失败的 = null */
 const autoOf = (r) => { if (r.stage !== 'failed') return null; const x = nextRev(r); return { at: x.at, n: x.n, max: x.max }; };
