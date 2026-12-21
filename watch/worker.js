@@ -153,9 +153,10 @@ async function landing(env, code, request) {
 <title>${esc(title)}</title><meta property="og:title" content="${esc(title)}">
 ${alive && info.poster ? `<meta property="og:image" content="${esc(info.poster)}">` : ''}
 <style>
+@font-face{font-family:"Cuven Serif";font-style:normal;font-weight:300 800;font-display:swap;src:url("https://cuven-fonts.cuven-team.workers.dev/cuven-serif.woff2") format("woff2")}
 :root{color-scheme:dark}
 body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0b0b0c;color:#f5f5f7;
-font:16px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Helvetica Neue",sans-serif;text-align:center}
+font:16px/1.5 "Cuven Serif",Georgia,"Songti SC","Noto Serif SC",-apple-system,BlinkMacSystemFont,"PingFang SC","Helvetica Neue",sans-serif;text-align:center}
 main{padding:40px 28px;max-width:420px}
 .poster{width:180px;aspect-ratio:2/3;object-fit:cover;border-radius:16px;box-shadow:0 20px 60px rgba(0,0,0,.6);margin-bottom:24px}
 h1{font-size:22px;margin:0 0 6px;font-weight:700}

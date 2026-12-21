@@ -179,22 +179,82 @@ struct DSMetrics {
     }
 }
 
+// MARK: - 授权字体 Cuven（系统语言为英文时启用拉丁字体；中文语言整套界面保持系统苹方不变）
+
+/// Cuven Interface 授权字体。只在英文语言下替换拉丁文字——英文界面里几乎全是拉丁字符，
+/// 偶有残留的汉字由系统字形回退兜住（CoreText 对缺字自动回退到苹方）。中文语言下这里一律返回系统字体，
+/// 用户日常用的中文界面版面、字重、行高都不受影响。授权字体不进公开仓库（加密存放，CI 构建前解密）。
+enum BrandType {
+    /// 当前首选语言是否为英文（en / en-US / en-GB …）。
+    static let isEnglish: Bool = {
+        (Bundle.main.preferredLocalizations.first ?? "zh").lowercased().hasPrefix("en")
+    }()
+
+    /// 字重 → 已登记的 Cuven PostScript 名（每个字重是一个静态字体文件，不靠合成加粗）。
+    static func psName(_ weight: Font.Weight) -> String {
+        switch weight {
+        case .black, .heavy: return "Cuven-Black"
+        case .bold:          return "Cuven-Bold"
+        case .semibold:      return "Cuven-Semibold"
+        case .medium:        return "Cuven-Medium"
+        default:             return "Cuven-Regular"
+        }
+    }
+
+    /// 文本样式在最大动态字号（Large）下的基准字号，供 .custom(relativeTo:) 缩放用。
+    static func baseSize(_ style: Font.TextStyle) -> CGFloat {
+        switch style {
+        case .largeTitle: return 34
+        case .title:      return 28
+        case .title2:     return 22
+        case .title3:     return 20
+        case .headline, .body: return 17
+        case .callout:    return 16
+        case .subheadline: return 15
+        case .footnote:   return 13
+        case .caption:    return 12
+        case .caption2:   return 11
+        @unknown default: return 17
+        }
+    }
+
+    /// 按文本样式取字体：英文走 Cuven（保留 Dynamic Type 缩放），中文走系统苹方。
+    static func font(_ style: Font.TextStyle, weight: Font.Weight? = nil) -> Font {
+        let w = weight ?? (style == .headline ? .semibold : .regular)
+        guard isEnglish else { return .system(style, weight: w) }
+        return .custom(psName(w), size: baseSize(style), relativeTo: style)
+    }
+
+    /// 固定字号的 Cuven（不跟随 Dynamic Type 的展示大标题等）；中文走系统。
+    static func fixed(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
+        guard isEnglish else { return .system(size: size, weight: weight) }
+        return .custom(psName(weight), fixedSize: size)
+    }
+}
+
+extension View {
+    /// 英文语言下把根环境字体设为 Cuven 正文，没有显式 .font 的 Text 随之走授权字体；中文下原样返回。
+    @ViewBuilder func cuvenBrandFont() -> some View {
+        if BrandType.isEnglish { self.environment(\.font, BrandType.font(.body)) } else { self }
+    }
+}
+
 // MARK: - 文字（F15–F19：系统文字样式；设计轮 1：同一种角色只用一种字、一种颜色）
 
 extension Font {
     /// 分区标题（设计轮 1）：Title 2 粗体，折起、展开一样（App Store、游戏 App 的分区标题）。
     /// 以前折起是 Title 3 半粗，详情页的组名却是 Title 2 粗体：同一页上「简介」「预告片」「剧照」「影片详细信息」两种标题交替出现
-    static let dsSectionTitle: Font = .title2.bold()
+    static let dsSectionTitle: Font = BrandType.font(.title2, weight: .bold)
     /// 大一级的分区标题：只给主页年份那两排「2026 ›」（Title 1 粗体）。
     /// 设计复查：展开时以前是 Large Title，和页标题「全部影片」一样大，折起、展开都改成 Title 1（参数留着，调用处不动）
-    static func dsShowcaseTitle(wide: Bool) -> Font { .title.bold() }
+    static func dsShowcaseTitle(wide: Bool) -> Font { BrandType.font(.title, weight: .bold) }
     /// 分区标题下面那一行灰字（「今年上映的新片与新剧」「向左滑动查看更多」）：Body 常规，不再一个 Title 3、一个 Headline 半粗
-    static let dsSectionSubtitle: Font = .body
+    static let dsSectionSubtitle: Font = BrandType.font(.body)
     /// 压在画面上的大号展示标题（「编辑推荐」「精选电影」）：字的大小跟着那一块画面走，所以是定值。
     /// 设计复查：.heavy → .bold：苹方没有比半粗更粗的字重，heavy 只让「2026」这些数字比旁边的汉字胖一圈
-    static func dsDisplay(wide: Bool) -> Font { .system(size: wide ? 44 : 36, weight: .bold) }
+    static func dsDisplay(wide: Bool) -> Font { BrandType.fixed(wide ? 44 : 36, weight: .bold) }
     /// 三行以上的正文（简介、关于）：松一点的行距，中文长段落读起来不串行（F21）
-    static let dsReading: Font = .body.leading(.loose)
+    static let dsReading: Font = BrandType.font(.body).leading(.loose)
 }
 
 /// 字的颜色（设计轮 1）：深色页面和画面上都是白字，层级靠透明度分三级，同一种角色用同一级（F18）。

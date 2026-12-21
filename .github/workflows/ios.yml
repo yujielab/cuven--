@@ -62,6 +62,25 @@ jobs:
           sudo xcodebuild -downloadComponent MetalToolchain
           wait_ready
 
+      # 授权字体（Cuven Interface）不进公开仓库：仓库里只有加密的 *.enc，
+      # 这里用仓库 Secret CUVEN_FONT_KEY 在生成工程前解成 .ttf，XcodeGen 才会把它们收进资源。
+      - name: 解密授权字体
+        env:
+          CUVEN_FONT_KEY: ${{ secrets.CUVEN_FONT_KEY }}
+        run: |
+          if [ -z "$CUVEN_FONT_KEY" ]; then
+            echo "::error::缺少 Secret CUVEN_FONT_KEY。到仓库 Settings → Secrets and variables → Actions 新建后重跑。"
+            exit 1
+          fi
+          K=$(printf '%s' "$CUVEN_FONT_KEY" | tr -d '\r\n')   # 容错：去掉粘贴时可能带入的换行
+          for w in Regular Medium Semibold Bold Black; do
+            openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 \
+              -in "ios/Shared/Fonts/Cuven-$w.ttf.enc" \
+              -out "ios/Shared/Fonts/Cuven-$w.ttf" \
+              -pass pass:"$K"
+          done
+          ls -l ios/Shared/Fonts/Cuven-*.ttf
+
       - name: 生成工程（XcodeGen）
         run: |
           HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install xcodegen
@@ -104,32 +123,47 @@ jobs:
           ls -lh Cuven-unsigned.ipa
           /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' -c 'Print :CFBundleVersion' -c 'Print :MinimumOSVersion' "$APP/Info.plist"
 
+      # IPA 里含明文授权字体，而下面送 IPA 的 ref / Release / Artifact 都在公开仓库可及的范围内：
+      # 先用同一把 CUVEN_FONT_KEY 把整个 IPA 加密成 .enc，删掉明文，之后各步只经手 .enc。
+      # 云端会话 fetch 到 .enc 后用本地保存的同一把钥匙解开，私下发给用户安装。
+      - name: 加密 IPA
+        env:
+          CUVEN_FONT_KEY: ${{ secrets.CUVEN_FONT_KEY }}
+        run: |
+          K=$(printf '%s' "$CUVEN_FONT_KEY" | tr -d '\r\n')
+          openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt \
+            -in Cuven-unsigned.ipa -out Cuven-unsigned.ipa.enc -pass pass:"$K"
+          rm -f Cuven-unsigned.ipa
+          ls -lh Cuven-unsigned.ipa.enc
+
       # 账户的产物存储满了（每 6–12 小时重算）也别挡住下面两条送 IPA 的路
-      - name: 上传构建产物
+      - name: 上传构建产物（加密）
         uses: actions/upload-artifact@v4
         continue-on-error: true
         with:
           name: Cuven-ipa-${{ github.run_number }}
-          path: Cuven-unsigned.ipa
+          path: Cuven-unsigned.ipa.enc
           if-no-files-found: error
 
       # 用户要求「完成 IPA 时推送 IPA 包给我」：云端会话拿不到 Actions 产物的下载地址（每次落在不同的存储主机上），
       # 所以同一个 IPA 再提交到 refs/ci/ios-ipa/<分支>（不是分支；只留最新一次），会话里 git fetch 就能取：
-      #   git fetch origin refs/ci/ios-ipa/<分支> && git show FETCH_HEAD:Cuven-unsigned.ipa > Cuven-unsigned.ipa
-      - name: IPA 提交到 refs/ci/ios-ipa/<分支>
+      #   git fetch origin refs/ci/ios-ipa/<分支>
+      #   git show FETCH_HEAD:Cuven-unsigned.ipa.enc > Cuven-unsigned.ipa.enc
+      #   openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in Cuven-unsigned.ipa.enc -out Cuven-unsigned.ipa -pass pass:"$CUVEN_FONT_KEY"
+      - name: IPA 提交到 refs/ci/ios-ipa/<分支>（加密）
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           OUT="$RUNNER_TEMP/ipa-ref"
           mkdir -p "$OUT"
-          cp Cuven-unsigned.ipa "$OUT/"
+          cp Cuven-unsigned.ipa.enc "$OUT/"
           cd "$OUT"
           echo "${GITHUB_SHA} build ${{ github.run_number }}" > SOURCE
           git init -q . && git checkout -q -b ipa
           git add -A
-          git -c user.name=ios-ipa -c user.email=ios-ipa@users.noreply.github.com commit -qm "Cuven IPA ${GITHUB_SHA::7} build ${{ github.run_number }}"
+          git -c user.name=ios-ipa -c user.email=ios-ipa@users.noreply.github.com commit -qm "Cuven IPA (enc) ${GITHUB_SHA::7} build ${{ github.run_number }}"
           git push -qf "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:"refs/ci/ios-ipa/${GITHUB_REF_NAME}"
-          echo "已提交到 refs/ci/ios-ipa/${GITHUB_REF_NAME}"
+          echo "已提交到 refs/ci/ios-ipa/${GITHUB_REF_NAME}（加密）"
 
       - name: 编译日志（失败时）
         if: failure()
@@ -139,12 +173,15 @@ jobs:
           path: ${{ runner.temp }}/build.log
           if-no-files-found: ignore
 
-      - name: 发布到 Release「ios-latest」（只在 main 上）
+      # 授权字体私密化之后，公开 Release 不能再放明文 IPA（任何人都能下、从里面拿到字体）。
+      # 这里改发加密的 .enc：要装得先用 CUVEN_FONT_KEY 解密。想保留「点一下就能装」的公开分发，
+      # 得改用不含授权字体的构建，或走私有渠道。
+      - name: 发布到 Release「ios-latest」（只在 main 上，加密）
         if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete ios-latest --yes --cleanup-tag || true
-          gh release create ios-latest Cuven-unsigned.ipa --prerelease --target "$GITHUB_SHA" \
+          gh release create ios-latest Cuven-unsigned.ipa.enc --prerelease --target "$GITHUB_SHA" \
             --title "Cuven iOS · build ${{ github.run_number }}" \
-            --notes "未签名 IPA（${GITHUB_SHA::7}）。用 AltStore / SideStore / Sideloadly（自己的 Apple ID 重签）或 TrollStore 安装。"
+            --notes "加密的未签名 IPA（${GITHUB_SHA::7}）。先用 CUVEN_FONT_KEY 解密：openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in Cuven-unsigned.ipa.enc -out Cuven-unsigned.ipa -pass pass:\"\$KEY\"，再用 AltStore / SideStore / Sideloadly 或 TrollStore 安装。"

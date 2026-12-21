@@ -3,3 +3,9 @@ Cuven.xcodeproj/
 build/
 DerivedData/
 *.ipa
+
+# 授权字体明文：不进公开仓库。仓库里只放加密过的 *.enc，
+# CI 用 Secret（CUVEN_FONT_KEY）在构建前解密成 .ttf；本地解密出来的也一并忽略。
+Shared/Fonts/Cuven-*.ttf
+# 源 woff2（如果放进 ios/ 目录）也不提交
+Shared/Fonts/*.woff2
