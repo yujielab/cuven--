@@ -454,6 +454,7 @@ struct AccountView: View {
             NavigationLink {
                 WidgetStudioView()
                     .dsSoftTopEdge()
+                    .blurPopPage()
             } label: {
                 AccountRow(icon: "square.grid.2x2", title: L("小组件")) { AccountChevron() }
             }

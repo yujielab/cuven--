@@ -7,6 +7,7 @@ import UIKit
 // · 按压回弹：卡片按下去略缩、松手弹回。
 // · 指针悬停：iPad 接了触控板 / 鼠标，指针停在卡上略放大（PointerLift；全宽的大图、一整行的不放大）。
 // · 下拉拉伸：顶在最上面的大图，下拉时往上撑大。
+// · 侧滑返回：普通推进去的页退回时，这一页原地跟着手指糊开，上一页从左边滑进来、淡出来（BlurPop.swift）。
 
 /// 推进到详情页的目标。同一部片可能同时出现在好几排（今日推荐、最新加入、某一年……），
 /// 按「哪一排」区分来源，缩放才会从点的那一张卡上出来
@@ -50,7 +51,8 @@ struct ZoomStack<Content: View>: View {
             .duoHidesTabBar()
             // 每一页顶上导航栏底下的滚动边缘都是柔和的（渐进式模糊，用户要求不许有硬边界线）
             .dsSoftTopEdge()
-            .navigationDestination(for: Route.self) { RouteView(route: $0).duoHidesTabBar().dsSoftTopEdge() }
+            // 普通推进去的页：退回时这一页原地糊开、上一页从左边滑进来（侧滑返回的渐进模糊，BlurPop.swift）；缩放推进的那种照旧缩回卡上
+            .navigationDestination(for: Route.self) { RouteView(route: $0).duoHidesTabBar().dsSoftTopEdge().blurPopPage() }
             .navigationDestination(for: ZoomTarget.self) { t in
                 RouteView(route: t.route).navigationTransition(.zoom(sourceID: t, in: ns)).duoHidesTabBar().dsSoftTopEdge()
             }

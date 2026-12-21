@@ -496,7 +496,7 @@ struct ClipFeedView: View {
                 }
             }
             .toolbar(.hidden, for: .navigationBar)
-            .navigationDestination(for: Route.self) { RouteView(route: $0).dsSoftTopEdge() }
+            .navigationDestination(for: Route.self) { RouteView(route: $0).dsSoftTopEdge().blurPopPage() }
         }
         .onAppear {
             if current == nil { current = entries.first?.id }
