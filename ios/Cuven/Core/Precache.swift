@@ -1406,8 +1406,8 @@ enum PrecacheNotice {
     static func ready(id: String, title: String) {
         let c = UNMutableNotificationContent()
         // 标题说结果、正文说做完了什么（以前一句里混着两件事，「预先品质处理」也和按钮上的「预先画面质量处理」不是一个说法）
-        c.title = "《\(title)》现已可供观看"
-        c.body = "「预先画面质量处理」已完成。"
+        c.title = L("《\(title)》现已可供观看")
+        c.body = L("「预先画面质量处理」已完成。")
         // 响铃、弹横幅（用户要求 2026-12-16「…那条『现已可供观看』的通知会响铃、弹横幅 维持」：先改成静默的那一版退回来了）
         c.sound = .default
         c.threadIdentifier = "precache"

@@ -28,7 +28,7 @@ struct PlayRequest {
 enum PlayError: LocalizedError {
     /// 这个文件放不了。带着的是服务器给的技术原因：只记进诊断日志，不给人看
     case unsupported(String)
-    var errorDescription: String? { "此设备不支持这部影片的格式。" }
+    var errorDescription: String? { L("此设备不支持这部影片的格式。") }
     var detail: String {
         switch self { case .unsupported(let m): return m }
     }
@@ -159,14 +159,14 @@ final class CuvenPlayerViewController: AVPlayerViewController {
     // 按住 ⌘ 时的快捷键面板里也列出来。系统播放器自己挂在 keyCommands 上的快捷键要原样带上（只返回这两个，空格、← → 就没了）；
     // 这两个放前面：同一个键 UIKit 取先匹配到的，Esc 才是关播放器，不是系统的退出全屏
     override var keyCommands: [UIKeyCommand]? {
-        let esc = UIKeyCommand(title: "关闭播放器", action: #selector(closeFromKeyboard), input: UIKeyCommand.inputEscape)
-        let w = UIKeyCommand(title: "关闭播放器", action: #selector(closeFromKeyboard), input: "w", modifierFlags: .command)
+        let esc = UIKeyCommand(title: L("关闭播放器"), action: #selector(closeFromKeyboard), input: UIKeyCommand.inputEscape)
+        let w = UIKeyCommand(title: L("关闭播放器"), action: #selector(closeFromKeyboard), input: "w", modifierFlags: .command)
         esc.wantsPriorityOverSystemBehavior = true
         // 半折时系统播放器放开了播放器（画面交给面板那一层）：它自带的空格、← → 这时什么都不做，交给面板
         guard tabletop.model.active else { return [w, esc] + (super.keyCommands ?? []) }
-        let space = UIKeyCommand(title: "播放 / 暂停", action: #selector(tabletopTogglePlay), input: " ")
-        let back = UIKeyCommand(title: "后退 10 秒", action: #selector(tabletopBack), input: UIKeyCommand.inputLeftArrow)
-        let forward = UIKeyCommand(title: "前进 10 秒", action: #selector(tabletopForward), input: UIKeyCommand.inputRightArrow)
+        let space = UIKeyCommand(title: L("播放 / 暂停"), action: #selector(tabletopTogglePlay), input: " ")
+        let back = UIKeyCommand(title: L("后退 10 秒"), action: #selector(tabletopBack), input: UIKeyCommand.inputLeftArrow)
+        let forward = UIKeyCommand(title: L("前进 10 秒"), action: #selector(tabletopForward), input: UIKeyCommand.inputRightArrow)
         for c in [space, back, forward] { c.wantsPriorityOverSystemBehavior = true }
         return [w, esc, space, back, forward] + (super.keyCommands ?? [])
     }
@@ -348,13 +348,14 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     /// 每次点播放加一：上一部留下、还没弹的提示对不上就不弹了
     private var closeGen = 0
 
-    private static let unstable = "网络不稳定，正在重新连接…"
-    private static let offline = "未接入互联网，连接后会自动继续"
-    private static let lighter = "正在切换到更流畅的版本…"
+    // 用的时候再算：换了界面语言跟着变
+    private static var unstable: String { L("网络不稳定，正在重新连接…") }
+    private static var offline: String { L("未接入互联网，连接后会自动继续") }
+    private static var lighter: String { L("正在切换到更流畅的版本…") }
 
     func play(_ req: PlayRequest, model: AppModel) {
         self.model = model
-        if DemoData.enabled { alert("无法播放", "演示模式下无法播放影片。"); return }
+        if DemoData.enabled { alert(L("无法播放"), L("演示模式下无法播放影片。")); return }
         installAppObservers()
         versionsTried = []
         dropSwitchUsed = false
@@ -497,8 +498,9 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
 
     /// 接着放「继续观看」里的一部（主页那一排、半折面板下面那块都用）：剧集接着放这一集，后面的几集排进队列
     func resume(_ e: WatchEntry, model: AppModel) {
+        // 存下来的片名是中文（见 saveProgress）：播放器里给人看的按现在的界面语言现算
+        let title = model.displayTitle(e)
         if let sp = e.seriesPath, model.series.contains(where: { $0.path == sp }) {
-            let title = e.title
             // 先开播（点了马上有反应），后面几集在后台排上——以前要等分集列表回来才开播，慢网时点了几秒没反应，人会再点一次
             play(PlayRequest(path: e.path, name: e.name, title: title, subtitle: e.subtitle, artwork: e.artwork,
                              seriesPath: sp, episode: e.episode), model: model)
@@ -514,7 +516,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
                 self?.attachQueue(Array(queue), to: e.path)
             }
         } else {
-            play(PlayRequest(path: e.path, name: e.name, title: e.title, subtitle: e.subtitle, artwork: e.artwork), model: model)
+            play(PlayRequest(path: e.path, name: e.name, title: title, subtitle: e.subtitle, artwork: e.artwork), model: model)
         }
     }
 
@@ -528,7 +530,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
             current = cur
             // 只改「下一集」那两项（tabletop.show 会把片源的 HDR 判断改回按文件名猜的）
             controller?.tabletop.model.hasNext = true
-            controller?.tabletop.model.nextLabel = queue.first.map { $0.subtitle ?? $0.title }
+            controller?.tabletop.model.nextLabel = queue.first.map { L10n.t($0.subtitle) ?? $0.title }
         } else {
             lateQueue = (path, queue)
         }
@@ -556,12 +558,12 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     private func alertIfPermanent(_ error: Error) -> Bool {
         if let e = error as? PlayError {
             plog("resolve failed: \(e.detail)", error: true)
-            closeThenAlert("无法播放", e.errorDescription ?? "此设备不支持这部影片的格式。")
+            closeThenAlert(L("无法播放"), e.errorDescription ?? L("此设备不支持这部影片的格式。"))
             return true
         }
         if let e = error as? APIError, case .http(let code, _) = e, (400..<500).contains(code), code != 408, code != 429 {
             plog("resolve failed: sign \(code)", error: true)
-            closeThenAlert("无法播放", e.errorDescription ?? "服务暂时不可用。请稍后再试。")
+            closeThenAlert(L("无法播放"), e.errorDescription ?? L("服务暂时不可用。请稍后再试。"))
             return true
         }
         return false
@@ -833,7 +835,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
 
     private func coverTitle(_ req: PlayRequest) -> String {
         guard let s = req.subtitle, !s.isEmpty else { return req.title }
-        return "\(req.title) · \(s)"
+        return "\(req.title) · \(L10n.t(s))"
     }
 
     private func metadata(_ req: PlayRequest) -> [AVMetadataItem] {
@@ -845,7 +847,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
             return m
         }
         var out = [item(.commonIdentifierTitle, req.title)]
-        if let s = req.subtitle, !s.isEmpty { out.append(item(.iTunesMetadataTrackSubTitle, s)) }
+        if let s = req.subtitle, !s.isEmpty { out.append(item(.iTunesMetadataTrackSubTitle, L10n.t(s))) }
         return out
     }
 
@@ -1139,7 +1141,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
                     if source?.precached == true { bypassPrecache = true }
                     recover("decode error", error: err, failed: source, position: capturePosition())
                 } else {
-                    closeThenAlert("播放中断", PlayerErrorText.message(err) ?? "暂时无法播放这部影片。请稍后再试。")
+                    closeThenAlert(L("播放中断"), PlayerErrorText.message(err) ?? L("暂时无法播放这部影片。请稍后再试。"))
                 }
                 return
             }
@@ -1157,7 +1159,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
                 recover("\(why) from precache", error: err, failed: s, position: capturePosition())
                 return
             }
-            closeThenAlert("无法播放", PlayerErrorText.message(err, triedEnhanced: source?.compatApplied == .enhanced) ?? "暂时无法播放这部影片。请稍后再试。")
+            closeThenAlert(L("无法播放"), PlayerErrorText.message(err, triedEnhanced: source?.compatApplied == .enhanced) ?? L("暂时无法播放这部影片。请稍后再试。"))
         }
     }
 
@@ -1487,7 +1489,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         WatchParty.shared.holdForSystem()
         player?.pause()
         saveProgress()
-        let message = PlayerErrorText.message(error) ?? (error as? APIError)?.errorDescription ?? "网络连接不稳定。请检查网络连接后重试。"
+        let message = PlayerErrorText.message(error) ?? (error as? APIError)?.errorDescription ?? L("网络连接不稳定。请检查网络连接后重试。")
         plog("recovery gave up", error: true)
         if UIApplication.shared.applicationState != .active {
             whenActive = (pending: Pending.retry(req: req, message: message, position: pos), gen: closeGen)
@@ -1498,11 +1500,11 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
 
     private func presentRetry(_ req: PlayRequest, message: String, position: Double?) {
         Haptics.error()
-        let a = UIAlertController(title: startedPlaying ? "播放中断" : "无法播放", message: message, preferredStyle: .alert)
-        a.addAction(UIAlertAction(title: "关闭", style: .cancel) { _ in
+        let a = UIAlertController(title: startedPlaying ? L("播放中断") : L("无法播放"), message: message, preferredStyle: .alert)
+        a.addAction(UIAlertAction(title: L("关闭"), style: .cancel) { _ in
             Task { @MainActor in PlayerCoordinator.shared.retryDeclined() }
         })
-        let again = UIAlertAction(title: "重试", style: .default) { _ in
+        let again = UIAlertAction(title: L("重试"), style: .default) { _ in
             Task { @MainActor in PlayerCoordinator.shared.retry(req, position: position) }
         }
         a.addAction(again)
@@ -1684,7 +1686,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         if let l = lastMediaReset, Date().timeIntervalSince(l) < 3 { return }
         lastMediaReset = Date()
         guard mediaResets < 3 else {
-            closeThenAlert("播放中断", "播放器遇到问题。请重新打开这部影片。")
+            closeThenAlert(L("播放中断"), L("播放器遇到问题。请重新打开这部影片。"))
             return
         }
         mediaResets += 1
@@ -1811,7 +1813,10 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         plog(String(format: "time %.0f / %.0f, rate %.2f, buffer %@", pos.isFinite ? pos : -1, dur.isFinite ? dur : -1, p.rate,
                     item.isPlaybackLikelyToKeepUp ? "ok" : "low"))
         guard pos.isFinite, dur.isFinite, dur > 0, pos > 1 else { return }
-        model?.playback.update(WatchEntry(path: req.path, name: req.name, title: req.title, subtitle: req.subtitle, artwork: req.artwork,
+        // 存的片名一律是中文名（和界面语言无关；副标题本来就是中文的「第 N 集」）：这一份会同步到别的设备，老版本也照着显示。
+        // 给人看的时候再按界面语言换（AppModel.displayTitle、L10n.t）
+        let stored = model?.storedTitle(path: req.path, seriesPath: req.seriesPath, fallback: req.title) ?? req.title
+        model?.playback.update(WatchEntry(path: req.path, name: req.name, title: stored, subtitle: req.subtitle, artwork: req.artwork,
                                           position: pos, duration: dur, updated: Date(), seriesPath: req.seriesPath, episode: req.episode))
     }
 
@@ -1931,11 +1936,11 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
             guard let self, self.controller == nil, !self.inPiP,
                   Precache.shared.item(path: path) != nil,
                   let top = UIApplication.topViewController(), !(top is UIAlertController) else { return }
-            let a = UIAlertController(title: "删除下载？",
-                                      message: "《\(title)》已看完。删除后可释放 \(size) 空间，再看时会在线播放。",
+            let a = UIAlertController(title: L("删除下载？"),
+                                      message: L("《\(title)》已看完。删除后可释放 \(size) 空间，再看时会在线播放。"),
                                       preferredStyle: .alert)
-            a.addAction(UIAlertAction(title: "保留", style: .cancel))
-            a.addAction(UIAlertAction(title: "删除", style: .destructive) { _ in
+            a.addAction(UIAlertAction(title: L("保留"), style: .cancel))
+            a.addAction(UIAlertAction(title: L("删除"), style: .destructive) { _ in
                 Task { @MainActor in
                     Precache.shared.delete(path: path)
                     Haptics.success()
@@ -1965,7 +1970,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
             let host = URL(string: s.base)?.host?.lowercased() ?? "?"
             // 加速入口有两种：Cloudflare 边缘入口、加速节点（VPS，「获取软件更新」下发的 pass.nodes，没下发用自带的）
             let nodes = Set(RuntimeUpdate.shared.passNodes + (RuntimeConfig.builtIn.pass?.nodes ?? []).map { $0.lowercased() })
-            d.route = !s.viaPass ? "直连" : (nodes.contains(host) ? "加速节点 \(host)" : "入口 \(host)")
+            d.route = !s.viaPass ? L("直连") : (nodes.contains(host) ? L("加速节点 \(host)") : L("入口 \(host)"))
             d.precached = s.precached
             d.compat = s.compatApplied == .off ? nil : s.compatApplied.title
             if let v = s.video {
@@ -1975,7 +1980,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
                 d.hdr = v.dvProfile != nil || range == "PQ" || range == "HLG" || range.contains("HDR")
             }
         } else {
-            d.route = current == nil ? "—" : "取片源中"
+            d.route = current == nil ? "—" : L("取片源中")
         }
         // 文件名里写着杜比视界 / HDR（直链没有 info.json）：取帧时按它来
         if let name = current?.name {
@@ -2124,7 +2129,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         Telemetry.shared.event("error", title)
         Haptics.error()
         let a = UIAlertController(title: title, message: message, preferredStyle: .alert)
-        a.addAction(UIAlertAction(title: "好", style: .default))
+        a.addAction(UIAlertAction(title: L("好"), style: .default))
         UIApplication.topViewController()?.present(a, animated: true)
     }
 }
@@ -2261,11 +2266,11 @@ enum PlayerErrorText {
         for x in all where x.domain == NSURLErrorDomain {
             switch x.code {
             case NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost, NSURLErrorDataNotAllowed:
-                return "未接入互联网。请检查网络连接后重试。"
+                return L("未接入互联网。请检查网络连接后重试。")
             case NSURLErrorTimedOut:
-                return "连接超时。请稍后再试。"
+                return L("连接超时。请稍后再试。")
             case NSURLErrorCannotFindHost, NSURLErrorCannotConnectToHost, NSURLErrorDNSLookupFailed:
-                return "无法连接服务器。请稍后再试。"
+                return L("无法连接服务器。请稍后再试。")
             default:
                 break
             }
@@ -2276,14 +2281,14 @@ enum PlayerErrorText {
                 case .noCompatibleAlternatesForExternalDisplay:
                     // 真的接着外接屏 / 在隔空播放才这么说；别的时候是这台设备的屏（播放器已经按增强兼容、换版本都试过了）
                     if externalScreen {
-                        return "外接显示器不支持这部影片的画面格式。请断开外接显示器或停止隔空播放后再试。"
+                        return L("外接显示器不支持这部影片的画面格式。请断开外接显示器或停止隔空播放后再试。")
                     }
                     if triedEnhanced {
-                        return "此设备不支持这部影片的画面格式。请在详情页选择规格较低的版本。"
+                        return L("此设备不支持这部影片的画面格式。请在详情页选择规格较低的版本。")
                     }
-                    return "此设备不支持这部影片的画面格式。可在「我的 › 改进兼容性」中选择「增强」，或在详情页选择规格较低的版本。"
+                    return L("此设备不支持这部影片的画面格式。可在「我的 › 改进兼容性」中选择「增强」，或在详情页选择规格较低的版本。")
                 case .decoderNotFound, .decodeFailed, .undecodableMediaData, .fileFormatNotRecognized:
-                    return "此设备不支持这部影片的视频格式。"
+                    return L("此设备不支持这部影片的视频格式。")
                 default:
                     break
                 }

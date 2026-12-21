@@ -304,7 +304,7 @@ struct DuoNav: View {
         .glassEffect(.clear.interactive(), in: Capsule())
         // 旁白：五格是一组（「标签栏」），一格一格念
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("标签栏")
+        .accessibilityLabel(L("标签栏"))
         // 选中的那块在格子之间滑过去；「减弱动态效果」打开时不滑、不弹，原地短短地淡过去（F59，DSMotion.adapt 的规矩；
         // 以前是一下子跳过去）
         .animation(DSMotion.adapt(Animation.snappy(duration: 0.32), reduce: reduceMotion), value: tab)
@@ -351,10 +351,10 @@ struct DuoNav: View {
         // 大字号辅助（按住图标看放大的图标和名字）：自己画的导航只有图标，字号调到辅助功能那几档时系统标签栏会这样，这里也要（HIG 无障碍）
         .accessibilityShowsLargeContentViewer {
             glyph(item.glyph, on: true)
-            Text(item.label)
+            Text(L10n.t(item.label))
         }
-        .accessibilityLabel(item.label)
-        .accessibilityValue(item.tab == .requests && badgeCount > 0 ? "\(badgeCount) 项进行中" : "")
+        .accessibilityLabel(L10n.t(item.label))
+        .accessibilityValue(item.tab == .requests && badgeCount > 0 ? L("\(badgeCount) 项进行中") : "")
         .accessibilityAddTraits(on ? .isSelected : [])
         .accessibilityIdentifier(item.id)
     }

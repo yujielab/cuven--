@@ -46,7 +46,7 @@ struct PrecachePlayRow: View {
         HStack(spacing: active ? 12 : 0) {
             if active {
                 Button(action: onPlay) {
-                    Label("立即播放", systemImage: "play.fill")
+                    Label(L("立即播放"), systemImage: "play.fill")
                         .lineLimit(1)
                         .frame(minWidth: minW, maxWidth: wide ? nil : .infinity)
                 }
@@ -67,14 +67,14 @@ struct PrecachePlayRow: View {
             guard was != now else { return }
             if now == .done { Haptics.success() } else if now == .noSpace || now == .failed { Haptics.error() }
         }
-        .confirmationDialog("预先画面质量处理", isPresented: $showOptions, titleVisibility: .visible) {
+        .confirmationDialog(L("预先画面质量处理"), isPresented: $showOptions, titleVisibility: .visible) {
             if precache.phase == .paused || precache.phase == .noSpace || precache.phase == .failed {
-                Button("继续缓存", action: precache.onResume)
+                Button(L("继续缓存"), action: precache.onResume)
             } else if precache.phase != .done {
-                Button("暂停缓存", action: precache.onPause)
+                Button(L("暂停缓存"), action: precache.onPause)
             }
-            Button("删除已缓存的内容", role: .destructive, action: precache.onDelete)
-            Button("取消", role: .cancel) {}
+            Button(L("删除已缓存的内容"), role: .destructive, action: precache.onDelete)
+            Button(L("取消"), role: .cancel) {}
         } message: {
             Text(optionsMessage)
         }
@@ -86,7 +86,7 @@ struct PrecachePlayRow: View {
             if active { showOptions = true } else { precache.onStart() }
         } label: {
             ZStack {
-                Label("预先画面质量处理", systemImage: "arrow.down.to.line")
+                Label(L("预先画面质量处理"), systemImage: "arrow.down.to.line")
                     .font(.headline)
                     .foregroundStyle(.black)
                     .lineLimit(1)
@@ -105,21 +105,21 @@ struct PrecachePlayRow: View {
             .contentShape(Capsule())
         }
         .buttonStyle(PressableStyle())
-        .accessibilityLabel(active ? "预先缓存" : "预先画面质量处理")
+        .accessibilityLabel(active ? L("预先缓存") : L("预先画面质量处理"))
         .accessibilityValue(active ? spokenState : "")
-        .accessibilityHint(active ? "轻点查看选项" : "先下载接下来的一段，网络不好时也能流畅播放")
+        .accessibilityHint(active ? L("轻点查看选项") : L("先下载接下来的一段，网络不好时也能流畅播放"))
         .accessibilityIdentifier(active ? "detail-precache-status" : "detail-precache")
     }
 
     private var spokenState: String {
         switch precache.phase {
-        case .preparing?: return "正在准备"
-        case .queued?: return "排队中"
+        case .preparing?: return L("正在准备")
+        case .queued?: return L("排队中")
         case .downloading?: return "\(Int((precache.progress * 100).rounded()))%"
-        case .paused?: return "已暂停，\(Int((precache.progress * 100).rounded()))%"
-        case .done?: return "已完成"
-        case .noSpace?: return "储存空间不足"
-        case .failed?: return "无法缓存"
+        case .paused?: return L("已暂停，\(Int((precache.progress * 100).rounded()))%")
+        case .done?: return L("已完成")
+        case .noSpace?: return L("储存空间不足")
+        case .failed?: return L("无法缓存")
         case nil: return ""
         }
     }
@@ -127,12 +127,12 @@ struct PrecachePlayRow: View {
     private var optionsMessage: String {
         let size = ByteCountFormatter.string(fromByteCount: precache.bytes, countStyle: .file)
         switch precache.phase {
-        case .done?: return "已缓存 \(size)。播放时会接着缓存后面的内容。"
-        case .noSpace?: return "储存空间不足，已暂停。已缓存 \(size)。"
-        case .paused?: return "已暂停。已缓存 \(size)。"
-        case .failed?: return "缓存中断。已缓存 \(size)，可以轻点「继续缓存」再试一次。"
-        case .preparing?, .queued?: return "正在准备，网络好时会同时缓存多部影片。"
-        default: return "已缓存 \(Int((precache.progress * 100).rounded()))%（\(size)）。可以先开始播放。"
+        case .done?: return L("已缓存 \(size)。播放时会接着缓存后面的内容。")
+        case .noSpace?: return L("储存空间不足，已暂停。已缓存 \(size)。")
+        case .paused?: return L("已暂停。已缓存 \(size)。")
+        case .failed?: return L("缓存中断。已缓存 \(size)，可以轻点「继续缓存」再试一次。")
+        case .preparing?, .queued?: return L("正在准备，网络好时会同时缓存多部影片。")
+        default: return L("已缓存 \(Int((precache.progress * 100).rounded()))%（\(size)）。可以先开始播放。")
         }
     }
 }

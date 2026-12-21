@@ -32,22 +32,22 @@ enum TrackPrefs {
 
         var label: String {
             switch self {
-            case .auto: return "自动"
-            case .natural: return "原声"
-            case .mandarin: return "国语"
-            case .cantonese: return "粤语"
-            case .english: return "英语"
-            case .japanese: return "日语"
-            case .korean: return "韩语"
+            case .auto: return L("自动")
+            case .natural: return L("原声")
+            case .mandarin: return L("国语")
+            case .cantonese: return L("粤语")
+            case .english: return L("英语")
+            case .japanese: return L("日语")
+            case .korean: return L("韩语")
             }
         }
 
         /// 账户页那一行下面的灰字
         var hint: String {
             switch self {
-            case .auto: return "使用影片的默认音轨"
-            case .natural: return "优先影片原产地的语言，其次英语"
-            default: return "优先\(label)，没有时使用默认音轨"
+            case .auto: return L("使用影片的默认音轨")
+            case .natural: return L("优先影片原产地的语言，其次英语")
+            default: return L("优先\(label)，没有时使用默认音轨")
             }
         }
 
@@ -72,19 +72,19 @@ enum TrackPrefs {
 
         var label: String {
             switch self {
-            case .auto: return "自动"
-            case .simplified: return "简体中文"
-            case .traditional: return "繁体中文"
-            case .english: return "英文"
-            case .off: return "关闭"
+            case .auto: return L("自动")
+            case .simplified: return L("简体中文")
+            case .traditional: return L("繁体中文")
+            case .english: return L("英文")
+            case .off: return L("关闭", "off")
             }
         }
 
         var hint: String {
             switch self {
-            case .auto: return "优先影片自带的中文字幕，其次智能字幕"
-            case .off: return "不自动打开字幕"
-            default: return "优先\(label)字幕，没有时自动选择"
+            case .auto: return L("优先影片自带的中文字幕，其次智能字幕")
+            case .off: return L("不自动打开字幕")
+            default: return L("优先\(label)字幕，没有时自动选择")
             }
         }
 

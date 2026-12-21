@@ -61,7 +61,7 @@ struct WatchInviteField: View {
                 .font(.headline)
                 .foregroundStyle(ink)
                 .accessibilityHidden(true)
-            TextField("", text: $text, prompt: Text("用户名或电子邮件").foregroundStyle(faint))
+            TextField("", text: $text, prompt: Text(L("用户名或电子邮件")).foregroundStyle(faint))
                 .font(.headline)
                 .foregroundStyle(ink)
                 .tint(ink)
@@ -71,7 +71,7 @@ struct WatchInviteField: View {
                 .submitLabel(.send)
                 .focused($focused)
                 .onSubmit { Task { await submit() } }
-                .accessibilityLabel("邀请好友，输入对方的用户名或电子邮件")
+                .accessibilityLabel(L("邀请好友，输入对方的用户名或电子邮件"))
             noteView
             actionButton
         }
@@ -106,11 +106,11 @@ struct WatchInviteField: View {
                 }
                 .foregroundStyle(ink.opacity(0.6))
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("找到了：\(name)")
+                .accessibilityLabel(L("找到了：\(name)"))
             case .notFound:
-                Text("找不到").foregroundStyle(faint)
+                Text(L("找不到")).foregroundStyle(faint)
             case .me:
-                Text("这是你").foregroundStyle(faint)
+                Text(L("这是你")).foregroundStyle(faint)
             case .error(let m):
                 Text(m).foregroundStyle(.red).lineLimit(2).minimumScaleFactor(0.8)
                     .fixedSize(horizontal: false, vertical: true)
@@ -145,7 +145,7 @@ struct WatchInviteField: View {
         }
         .buttonStyle(.plain)
         .disabled(busy || idle)
-        .accessibilityLabel(empty ? (idle ? "发送邀请" : "取消邀请") : "发送邀请")
+        .accessibilityLabel(empty ? (idle ? L("发送邀请") : L("取消邀请")) : L("发送邀请"))
         .animation(.snappy(duration: 0.2), value: empty)
     }
 
@@ -184,7 +184,7 @@ struct WatchInviteField: View {
         let q = text.trimmingCharacters(in: .whitespaces)
         guard !q.isEmpty, !busy else { return }
         if note == .me {
-            fail("不能邀请自己")
+            fail(L("不能邀请自己"))
             return
         }
         lookup?.cancel()
@@ -433,7 +433,7 @@ final class WatchInboxStore {
         markOffered(next.code, until: next.expires)
         if announce {
             Haptics.success()
-            UIAccessibility.post(notification: .announcement, argument: "\(next.fromName) 邀请你一起看《\(next.title)》")
+            UIAccessibility.post(notification: .announcement, argument: L("\(next.fromName) 邀请你一起看《\(next.title)》"))
         }
     }
 
@@ -535,7 +535,7 @@ final class WatchInboxStore {
         var avatar: UIImage?
         if let a = from?["avatar"] as? String, let data = Data(base64Encoded: a) { avatar = UIImage(data: data) }
         let expires = (d["expires"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue / 1000) } ?? Date().addingTimeInterval(7200)
-        return Invite(id: d["id"] as? String ?? code, code: code, fromName: from?["name"] as? String ?? "朋友", fromAvatar: avatar,
+        return Invite(id: d["id"] as? String ?? code, code: code, fromName: WatchParty.personName(from?["name"]) ?? L("朋友"), fromAvatar: avatar,
                       title: title, subtitle: media["subtitle"] as? String, poster: media["poster"] as? String, expires: expires)
     }
 }

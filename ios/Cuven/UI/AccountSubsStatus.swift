@@ -91,7 +91,7 @@ struct SubsStatusRow: View {
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 8) {
-                        Text("智能字幕")
+                        Text(L("智能字幕"))
                             .font(.body.weight(.semibold))
                             .foregroundStyle(.white)
                             // 大字号时胶囊不缩，标题可以折成两行，不截成「智能…」
@@ -110,7 +110,7 @@ struct SubsStatusRow: View {
                         .frame(minWidth: 44, minHeight: 26, alignment: .trailing)
                         .animation(DSMotion.adapt(DSMotion.snap, reduce: reduceMotion), value: probe.checking)
                     }
-                    Text(probe.outcome == nil ? "正在检测…" : look.detail)
+                    Text(probe.outcome == nil ? L("正在检测…") : look.detail)
                         .font(.subheadline)
                         .foregroundStyle(DSInk.tertiary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -125,9 +125,9 @@ struct SubsStatusRow: View {
         .buttonStyle(AccountRowPress())
         .disabled(probe.checking)
         .sensoryFeedback(look.isGood ? .success : .warning, trigger: probe.rechecks)
-        .accessibilityLabel("智能字幕")
-        .accessibilityValue(probe.outcome == nil ? "正在检测" : "\(look.badge)，\(look.detail)")
-        .accessibilityHint("重新检测智能字幕的状态")
+        .accessibilityLabel(L("智能字幕"))
+        .accessibilityValue(probe.outcome == nil ? L("正在检测") : L("\(look.badge)，\(look.detail)"))
+        .accessibilityHint(L("重新检测智能字幕的状态"))
         .accessibilityIdentifier("account-subs-status")
         .task { if probe.outcome == nil { await probe.load(fresh: false) } }
     }
@@ -158,7 +158,7 @@ private struct SubsStatusBadge: View {
 
 /// 状态 → 胶囊上的字、颜色、第二行的说明（Apple 式：短、直说，不写技术细节）
 private struct SubsStatusLook {
-    var badge = "未知"
+    var badge = L("未知")
     var color = Color.gray
     var detail = ""
     var isGood = false
@@ -168,27 +168,30 @@ private struct SubsStatusLook {
         case nil:
             break
         case .serverTooOld:
-            badge = "未知"; color = .gray
-            detail = "暂时无法获取状态。轻点可重新检测。"
+            badge = L("未知"); color = .gray
+            detail = L("暂时无法获取状态。轻点可重新检测。")
         case .unreachable:
-            badge = "无法连接"; color = .red
-            detail = "请检查网络连接，然后轻点重试"
+            badge = L("无法连接"); color = .red
+            detail = L("请检查网络连接，然后轻点重试")
         case .status(let s):
             switch s.state {
             case "ok":
-                badge = "正常"; color = .green; isGood = true
-                detail = "可以正常使用"          // 不写今天还能下载多少条（用户要求）
+                badge = L("正常", "status"); color = .green; isGood = true
+                detail = L("可以正常使用")          // 不写今天还能下载多少条（用户要求）
             case "quota":
-                badge = "已达上限"; color = .orange
-                let at = Self.resetTime(s.resetAt).map { "\($0)恢复" } ?? "明天恢复"
-                detail = "今天的下载次数已用完，\(at)。已下载的字幕仍可使用。"
+                badge = L("已达上限"); color = .orange
+                if let at = Self.resetTime(s.resetAt) {
+                    detail = L("今天的下载次数已用完，\(at)恢复。已下载的字幕仍可使用。")
+                } else {
+                    detail = L("今天的下载次数已用完，明天恢复。已下载的字幕仍可使用。")
+                }
             case "off":
-                badge = "未开启"; color = .gray
-                detail = "只使用影片自带的字幕"
+                badge = L("未开启"); color = .gray
+                detail = L("只使用影片自带的字幕")
             default:
                 // auth（账号设置有误）、error（连不上 OpenSubtitles）、限流：对看的人来说都一样——现在用不了、已有的照常能用
-                badge = "暂不可用"; color = .orange
-                detail = "已下载的字幕仍可使用"
+                badge = L("暂不可用"); color = .orange
+                detail = L("已下载的字幕仍可使用")
             }
         }
     }
@@ -199,7 +202,7 @@ private struct SubsStatusLook {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         guard let d = f.date(from: iso) ?? ISO8601DateFormatter().date(from: iso), d > Date() else { return nil }
-        if d.timeIntervalSinceNow < 24 * 3600 { return d.formatted(date: .omitted, time: .shortened) }
-        return d.formatted(.dateTime.month().day().hour().minute())
+        if d.timeIntervalSinceNow < 24 * 3600 { return d.formatted(Date.FormatStyle(date: .omitted, time: .shortened).locale(L10n.locale)) }
+        return d.formatted(.dateTime.month().day().hour().minute().locale(L10n.locale))
     }
 }

@@ -133,11 +133,11 @@ struct LibraryView: View {
     @ViewBuilder private var emptyState: some View {
         if case .failed(let message) = model.phase {
             ContentUnavailableView {
-                Label("无法载入影片", systemImage: "wifi.exclamationmark")
+                Label(L("无法载入影片"), systemImage: "wifi.exclamationmark")
             } description: {
                 Text(message)
             } actions: {
-                Button("重试") { Task { await model.refreshAll() } }
+                Button(L("重试")) { Task { await model.refreshAll() } }
             }
         } else if model.trailerScanning || !model.trailerScanDone || model.phase != .ready {
             // 查着的时候：先出和第一章画幅一样的 16:9 占位（和画面没到时同一个骨架屏，「减弱动态效果」时不扫光），
@@ -147,19 +147,19 @@ struct LibraryView: View {
                 .frame(maxWidth: .infinity)
         } else if model.trailerScanFailed {
             ContentUnavailableView {
-                Label("无法载入预告片", systemImage: "wifi.exclamationmark")
+                Label(L("无法载入预告片"), systemImage: "wifi.exclamationmark")
             } description: {
-                Text("请检查网络连接后重试。")
+                Text(L("请检查网络连接后重试。"))
             } actions: {
-                Button("重试") { Task { await model.scanTrailers() } }
+                Button(L("重试")) { Task { await model.scanTrailers() } }
             }
         } else {
             ContentUnavailableView {
-                Label("暂无影片", systemImage: "film.stack")
+                Label(L("暂无影片"), systemImage: "film.stack")
             } description: {
-                Text("带预告片的电影会显示在这里。")
+                Text(L("带预告片的电影会显示在这里。"))
             } actions: {
-                Button("重新载入") { Task { await model.refreshAll() } }
+                Button(L("重新载入")) { Task { await model.refreshAll() } }
             }
         }
     }
@@ -173,11 +173,11 @@ struct ShowcaseHeader: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("探索")
+            Text(L("探索"))
                 .font(.largeTitle.bold())
                 .foregroundStyle(.white)
                 .accessibilityAddTraits(.isHeader)
-            Text("Cuven 精选的高品质影片")
+            Text(L("Cuven 精选的高品质影片"))
                 .font(.subheadline)
                 .foregroundStyle(DSInk.secondary)
         }
@@ -353,7 +353,7 @@ struct ShowcaseChapter: View {
         .frame(width: w)
         // 旁白：一章一个标题（片名 + 一行信息），转子里按「标题」一章一章跳（字标是图，以前念不出片名：F76）
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel([model.title(video), line].filter { !$0.isEmpty }.joined(separator: "，"))
+        .accessibilityLabel([model.title(video), line].filter { !$0.isEmpty }.joined(separator: L("，")))
         .accessibilityAddTraits(.isHeader)
         .shadow(color: .black.opacity(0.3), radius: 10, y: 2)
         // 居中在安全区的正中（不是整个窗口的正中：不压到侧边那一列）
@@ -486,7 +486,7 @@ struct ShowcaseControl: View {
             .contentShape(Circle())
         }
         .buttonStyle(PressableStyle(scale: 0.94))
-        .accessibilityLabel(trailer.paused ? "播放预告片" : "暂停预告片")
+        .accessibilityLabel(trailer.paused ? L("播放预告片") : L("暂停预告片"))
         .accessibilityIdentifier("showcase-trailer")
     }
 }
@@ -510,7 +510,7 @@ struct ShowcaseIntro: View {
             VStack(alignment: .leading, spacing: 14) {
                 if let r = meta?.rating, r > 0 {
                     // 介绍下面那枚小胶囊：只留评分（网页版 sc-facts）
-                    Text("评分 " + String(format: "%.1f", r))
+                    Text(L("评分 \(String(format: "%.1f", r))"))
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(.white.opacity(0.9))
                         .padding(.horizontal, 10)
@@ -530,14 +530,14 @@ struct ShowcaseIntro: View {
             HStack(spacing: 12) {
                 // F85：按钮是动词；看了一半的直接接着放（S17）
                 Button { play() } label: {
-                    Label(resume ? "继续播放" : "播放", systemImage: "play.fill")
+                    Label(resume ? L("继续播放") : L("播放"), systemImage: "play.fill")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.dsPlay)
                 .accessibilityIdentifier("showcase-play")
 
                 NavigationLink(value: Route.movie(video)) {
-                    Text("影片详情")
+                    Text(L("影片详情"))
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.dsSecondary)
@@ -550,13 +550,13 @@ struct ShowcaseIntro: View {
                 // 剧照：一排 16:9（网页版 sc-gallery），停在左边线上、右边露出下一张一截（S8）。
                 // 这一排不是 DSShelf（上下没有那 4 点回弹的空）：标题到剧照用 blockTitleGap，看上去和别处标题到一排卡一样远
                 VStack(alignment: .leading, spacing: metrics.blockTitleGap) {
-                    Text("剧照")
+                    Text(L("剧照"))
                         .font(.dsSectionTitle)
                         .foregroundStyle(.white)
                         .padding(.leading, metrics.margin + lead).padding(.trailing, metrics.margin + trail)
                         // 剧照本身不念（只是画面、点不开）：标题后面补一句说明，不念一个后面什么都没有的「剧照」（F76）；
                         // 不再念「N 张」（用户要求全局去掉计数）
-                        .accessibilityHint("剧照")
+                        .accessibilityHint(L("剧照", "hint"))
                         .accessibilityAddTraits(.isHeader)
                     ScrollView(.horizontal, showsIndicators: false) {
                         LazyHStack(spacing: metrics.gutter) {
@@ -591,10 +591,10 @@ struct ShowcaseIntro: View {
     /// 「导演 张三　　主演 甲、乙、丙」（网页版 sc-credits）
     private var credits: String {
         var parts: [String] = []
-        if let d = meta?.director, !d.isEmpty { parts.append("导演 " + d) }
+        if let d = meta?.director, !d.isEmpty { parts.append(L("导演 \(d)")) }
         let cast = (meta?.cast ?? []).prefix(3).map(\.name).filter { !$0.isEmpty }
-        if !cast.isEmpty { parts.append("主演 " + cast.joined(separator: "、")) }
-        return parts.joined(separator: "　　")
+        if !cast.isEmpty { parts.append(L("主演 \(cast.joined(separator: L("、")))")) }
+        return parts.joined(separator: L("　　"))
     }
 
     private func play() {

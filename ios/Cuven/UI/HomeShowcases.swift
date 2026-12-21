@@ -48,7 +48,7 @@ struct EditorsPick: View {
         ZStack(alignment: .topTrailing) {
             ZoomLink(route: .movie(video), slot: "editors-pick", press: false) {
                 VStack(alignment: .leading, spacing: 0) {
-                    Text("编辑推荐")
+                    Text(L("编辑推荐"))
                         .font(.dsDisplay(wide: metrics.wide))
                         .foregroundStyle(.white)
                         .shadow(color: .black.opacity(0.35), radius: 12, y: 2)
@@ -242,8 +242,8 @@ struct EditorsPick: View {
     private var spokenLabel: String {
         let meta = model.meta(video)
         let kicker = DetailText.line([meta?.genres?.first, model.year(video).map { String($0) }])
-        let parts: [String?] = ["编辑推荐", model.title(video), kicker]
-        return parts.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "，")
+        let parts: [String?] = [L("编辑推荐"), model.title(video), kicker]
+        return parts.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: L("，"))
     }
 
     /// 面板的颜色：画面最下面那一截的平均色，压暗、收一点饱和度（白字看得清；设计轮 2：和合集卡的底条同一个 DSTint.panel）
@@ -286,7 +286,7 @@ struct EditorsPickTrailerButton: View {
                     if loading { ProgressView().controlSize(.mini).tint(.white) }
                 }
                 .frame(width: 14)
-                Text("播放预告")
+                Text(L("播放预告"))
             }
             .font(.subheadline.weight(.semibold))
             .foregroundStyle(.white)
@@ -298,7 +298,7 @@ struct EditorsPickTrailerButton: View {
         }
         .buttonStyle(.plain)
         .disabled(loading)
-        .accessibilityLabel(loading ? "正在载入预告片" : "播放预告片")
+        .accessibilityLabel(loading ? L("正在载入预告片") : L("播放预告片"))
         .accessibilityIdentifier("editors-pick-trailer")
     }
 }
@@ -357,7 +357,7 @@ struct YearTrailerRow: View {
     /// 「2026 ›」+ 灰字（参考图「Arcade 名人堂 › / 知名角色等你來相遇」）
     private var header: some View {
         let current = Calendar.current.component(.year, from: Date())
-        let sub = year == current ? "今年上映的电影和剧集" : "\(year) 年上映的电影和剧集"
+        let sub = year == current ? L("今年上映的电影和剧集") : L("\(year) 年上映的电影和剧集")
         // 设计轮 1：和别的分区标题同一个部件（DSSectionLabel），只是大一级；副标题从 Title 3 收成 Body，「2026」更突出
         return NavigationLink(value: Route.year(year)) {
             DSSectionLabel(title: String(year), subtitle: sub, chevron: true, showcase: true, wide: metrics.wide)
@@ -387,10 +387,10 @@ struct YearTrailerRow: View {
         case .series(let s):
             let sm = model.seriesMetas[s.path]
             let art = model.seriesWideArt(s)
-            let sub = DetailText.line([s.seasonLabel, sm?.genres?.first])
+            let sub = DetailText.line([s.seasonText, sm?.genres?.first])
             ZoomLink(route: .series(s), slot: "year-\(year)") {
                 YearTrailerCard(still: art.url, cover: TMDBImage.url(sm?.poster ?? sm?.posterClean, "w185"), logo: art.logo,
-                                title: sm?.title ?? s.name, subtitle: sub, width: w)
+                                title: s.displayTitle(sm), subtitle: sub, width: w)
             }
             .accessibilityIdentifier("series-card")
             .seriesMenu(s)
@@ -407,18 +407,18 @@ struct YearTrailerRow: View {
             ZoomLink(route: .movie(v), slot: "year-\(year)") {
                 WideLeadCard(art: TMDBImage.url(model.backgroundArtString(v), "w1280"), cover: model.thumbArt(v),
                              logo: model.wideLockupArt(v).logo,
-                             kicker: "电影", title: model.title(v), subtitle: sub, width: w, height: h)
+                             kicker: L("电影", "kind"), title: model.title(v), subtitle: sub, width: w, height: h)
                     .downloadBadge(v.path, inset: 14, size: 26)
             }
             .accessibilityIdentifier("movie-card")
             .movieMenu(v)
         case .series(let s):
             let sm = model.seriesMetas[s.path]
-            let sub = DetailText.line([s.seasonLabel, sm?.genres?.first])
+            let sub = DetailText.line([s.seasonText, sm?.genres?.first])
             ZoomLink(route: .series(s), slot: "year-\(year)") {
                 WideLeadCard(art: model.seriesWideArt(s).url, cover: TMDBImage.url(sm?.poster ?? sm?.posterClean, "w185"),
                              logo: model.seriesWideArt(s).logo,
-                             kicker: "剧集", title: sm?.title ?? s.name, subtitle: sub, width: w, height: h)
+                             kicker: L("剧集", "kind"), title: s.displayTitle(sm), subtitle: sub, width: w, height: h)
             }
             .accessibilityIdentifier("series-card")
             .seriesMenu(s)
@@ -432,17 +432,17 @@ struct YearTrailerRow: View {
             let sub = DetailText.line([model.year(v).map { String($0) }, model.meta(v)?.genres?.first])
             ZoomLink(route: .movie(v), slot: "year-\(year)") {
                 CollectionCard(art: TMDBImage.url(model.backgroundArtString(v), "w1280"), cover: model.thumbArt(v),
-                               title: model.title(v), line: sub, width: w, kicker: "电影")
+                               title: model.title(v), line: sub, width: w, kicker: L("电影", "kind"))
                     .downloadBadge(v.path, inset: 12)
             }
             .accessibilityIdentifier("movie-card")
             .movieMenu(v)
         case .series(let s):
             let sm = model.seriesMetas[s.path]
-            let sub = DetailText.line([s.seasonLabel, sm?.genres?.first])
+            let sub = DetailText.line([s.seasonText, sm?.genres?.first])
             ZoomLink(route: .series(s), slot: "year-\(year)") {
                 CollectionCard(art: model.seriesWideArt(s).url, cover: TMDBImage.url(sm?.poster ?? sm?.posterClean, "w185"),
-                               title: sm?.title ?? s.name, line: sub, width: w, kicker: "剧集")
+                               title: s.displayTitle(sm), line: sub, width: w, kicker: L("剧集", "kind"))
             }
             .accessibilityIdentifier("series-card")
             .seriesMenu(s)
@@ -540,7 +540,7 @@ struct WideLeadCard: View {
         .contentShape(shape)
         .task(id: art) { await loadTone() }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel([kicker, title, subtitle].filter { !$0.isEmpty }.joined(separator: "，"))
+        .accessibilityLabel([kicker, title, subtitle].filter { !$0.isEmpty }.joined(separator: L("，")))
     }
 
     private func loadTone() async {
@@ -678,7 +678,7 @@ struct YearTrailerCard: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         // 灰字可能是「2024 · ★ 7.2」：走 DetailText.spoken，念「评分 7.2」，不念「黑星」「间隔号」
-        .accessibilityLabel(DetailText.spoken([title, subtitle, badge?.text ?? ""].filter { !$0.isEmpty }.joined(separator: "，")))
+        .accessibilityLabel(DetailText.spoken([title, subtitle, badge?.text ?? ""].filter { !$0.isEmpty }.joined(separator: L("，"))))
     }
 }
 
@@ -799,7 +799,7 @@ struct HomeFinale: View {
     /// 「查看全部影片 ›」：描边的胶囊（参考图「See full lineup ›」），看上去 44 高
     private var lineupPill: some View {
         HStack(spacing: 5) {
-            Text("查看全部影片")
+            Text(L("查看全部影片"))
             Image(systemName: "chevron.right")
                 .font(.subheadline.weight(.semibold))
         }
@@ -836,7 +836,7 @@ struct HomeFinale: View {
         }
         // 和编辑推荐右上那颗播放 / 暂停同一个按压手感（以前 .plain：按下去没有任何反应）
         .buttonStyle(PressableStyle(scale: 0.94))
-        .accessibilityLabel(userPaused ? "播放动画" : "暂停动画")
+        .accessibilityLabel(userPaused ? L("播放动画") : L("暂停动画"))
         .accessibilityIdentifier("home-finale-pause")
     }
 }

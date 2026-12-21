@@ -80,6 +80,8 @@ struct CuvenApp: App {
                 }
                 .environment(model)
                 .environment(account)
+                // 界面语言（L10n.swift）：系统自己排的日期、数字跟着 App 里选的语言走
+                .modifier(L10nEnvironment())
                 .preferredColorScheme(.dark)
                 .tint(.white)
         }
@@ -94,14 +96,14 @@ struct CuvenApp: App {
         // iPad（用户要求，按 Apple 的做法）：接了键盘时 ⌘1–5 切换主页 / 探索 / 请求 / 搜索 / 我的，⌘F 搜索；
         // 按住 ⌘ 出来的快捷键表、iPadOS 26 的菜单栏「前往」里都有这几项
         .commands {
-            CommandMenu("前往") {
-                Button("主页") { AppNav.shared.go(.home) }.keyboardShortcut("1", modifiers: .command)
-                Button("探索") { AppNav.shared.go(.library) }.keyboardShortcut("2", modifiers: .command)
-                Button("请求") { AppNav.shared.go(.requests) }.keyboardShortcut("3", modifiers: .command)
-                Button("搜索") { AppNav.shared.go(.search) }.keyboardShortcut("4", modifiers: .command)
-                Button("我的") { AppNav.shared.go(.account) }.keyboardShortcut("5", modifiers: .command)
+            CommandMenu(L("前往")) {
+                Button(L("主页")) { AppNav.shared.go(.home) }.keyboardShortcut("1", modifiers: .command)
+                Button(L("探索")) { AppNav.shared.go(.library) }.keyboardShortcut("2", modifiers: .command)
+                Button(L("请求")) { AppNav.shared.go(.requests) }.keyboardShortcut("3", modifiers: .command)
+                Button(L("搜索")) { AppNav.shared.go(.search) }.keyboardShortcut("4", modifiers: .command)
+                Button(L("我的")) { AppNav.shared.go(.account) }.keyboardShortcut("5", modifiers: .command)
                 Divider()
-                Button("查找影片") { AppNav.shared.go(.search) }.keyboardShortcut("f", modifiers: .command)
+                Button(L("查找影片")) { AppNav.shared.go(.search) }.keyboardShortcut("f", modifiers: .command)
             }
         }
 
@@ -184,7 +186,7 @@ struct RootView: View {
             Tab(value: AppTab.home) {
                 HomeView().duoHidesTabBar().tint(.white).id(roots[.home, default: 0])
             } label: {
-                Label { Text("主页") } icon: { Image(uiImage: NavGlyphImage.home) }
+                Label { Text(L("主页")) } icon: { Image(uiImage: NavGlyphImage.home) }
             }
             // 探索（以前叫资料库，用户要求改名）：随机、高分优先的预告片流
             // 图标和侧边那一列里的一样（设计复查：片段图标，NavGlyphImage）
@@ -192,18 +194,18 @@ struct RootView: View {
                 // 换一轮（种子变了）就整页重建：从第一部开始放新的顺序
                 LibraryView().duoHidesTabBar().tint(.white).id("\(roots[.library, default: 0])-\(model.exploreSeed)")
             } label: {
-                Label { Text("探索") } icon: { Image(uiImage: NavGlyphImage.clips) }
+                Label { Text(L("探索")) } icon: { Image(uiImage: NavGlyphImage.clips) }
             }
             // 请求中心（用户要求）：角标是进行中的请求个数
             // 图标和侧边那一列里的一样（用户要求更新：海报卡 + 右上角的「+」，NavGlyphImage）
             Tab(value: AppTab.requests) {
                 RequestCenterView().duoHidesTabBar().tint(.white).id(roots[.requests, default: 0])
             } label: {
-                Label { Text("请求") } icon: { Image(uiImage: NavGlyphImage.request) }
+                Label { Text(L("请求")) } icon: { Image(uiImage: NavGlyphImage.request) }
             }
             .badge(RequestStore.shared.activeCount + RequestBasket.shared.items.count)
             // 我的（账户与设置）：用户要求照 Netflix，头像是导航的最后一格；侧边那一列里画的是头像，系统标签栏上是人像符号
-            Tab("我的", systemImage: "person.crop.circle", value: AppTab.account) {
+            Tab(L("我的"), systemImage: "person.crop.circle", value: AppTab.account) {
                 AccountView(inTab: true).duoHidesTabBar().tint(.white).id(roots[.account, default: 0])
             }
             Tab(value: AppTab.search, role: .search) {
@@ -247,10 +249,16 @@ struct RootView: View {
             model.retryPendingLink()
             WidgetExport.shared.schedule()
         }
-        .alert("没有找到这部影片", isPresented: Binding(get: { model.linkMissing }, set: { model.linkMissing = $0 })) {
-            Button("好", role: .cancel) {}
+        // 换了界面语言（「我的 › 语言」）：用过 L() 的视图自己会重画；别的标签页整页重建一次（存在 @State 里的字、
+        // 停在里面的页面不留旧语言的），现在这一页不动（人还停在设置里）。小组件那几行字也按新语言重写
+        .onReceive(NotificationCenter.default.publisher(for: L10n.didChange)) { _ in
+            for t in [AppTab.home, .library, .requests, .search, .account] where t != tab { roots[t, default: 0] += 1 }
+            WidgetExport.shared.schedule(after: 0)
+        }
+        .alert(L("没有找到这部影片"), isPresented: Binding(get: { model.linkMissing }, set: { model.linkMissing = $0 })) {
+            Button(L("好"), role: .cancel) {}
         } message: {
-            Text("可以在「请求」中请求添加。")
+            Text(L("可以在「请求」中请求添加。"))
         }
         // 没登录：登录层整屏盖在最上面（和网页版的鉴权层一样：冷启动第一帧就盖着，不闪主页；
         // 登录成功淡出 0.2 秒，退出登录时 0.28 秒淡入）。盖着的时候底下的标签页不给读屏念

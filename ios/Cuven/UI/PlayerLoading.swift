@@ -190,8 +190,10 @@ struct PlayerLoadingView: View {
     private enum TipPhase { case shown, leaving, entering }
 
     /// 和网页版同一组提示（用户要求保留原样，发行前的文案整理不动这一组）
-    private static let tips = ["请保持屏幕亮起", "正在渲染绚烂颜色", "正在预热画面质量", "正在添加全景声系统", "正在为您的设备优化",
-                               "正在量身定制体验", "正为您添加动态字幕", "一切几乎就绪", "还需要一小会", "即将完成"]
+    private static var tips: [String] {
+        [L("请保持屏幕亮起"), L("正在渲染绚烂颜色"), L("正在预热画面质量"), L("正在添加全景声系统"), L("正在为您的设备优化"),
+         L("正在量身定制体验"), L("正为您添加动态字幕"), L("一切几乎就绪"), L("还需要一小会"), L("即将完成")]
+    }
     static let ink = Color(red: 10 / 255, green: 9 / 255, blue: 15 / 255)
     private static let tipCurve = Animation.timingCurve(0.4, 0, 0.2, 1, duration: 0.52)
 
@@ -237,7 +239,7 @@ struct PlayerLoadingView: View {
         .onAppear { withAnimation(.timingCurve(0.25, 0.1, 0.25, 1, duration: 0.2)) { appeared = true } }
         .task(id: model.generation) { await rotateTips() }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(model.title.isEmpty ? "正在载入" : "正在载入：" + model.title)
+        .accessibilityLabel(model.title.isEmpty ? L("正在载入") : L("正在载入：\(model.title)"))
         .accessibilityIdentifier("player-loading")
     }
 
@@ -272,7 +274,7 @@ struct PlayerLoadingView: View {
         .background(Capsule().fill(Self.ink.opacity(0.14)).padding(-0.5))
         .shadow(color: Self.ink.opacity(0.22), radius: 7, y: 2)
         .accessibilityElement()
-        .accessibilityLabel("载入进度")
+        .accessibilityLabel(L("载入进度"))
         .accessibilityValue("\(Int((p * 100).rounded()))%")
     }
 
@@ -307,7 +309,7 @@ struct PlayerLoadingView: View {
                 if tipText == next { continue }
             } else if tip >= Self.tips.count - 1 {
                 // 十句都轮完了还没开播（约 24 秒）：不再停在「即将完成」，如实说网络的情况
-                next = LoaderNet.shared.offline ? "未接入互联网，连接后会自动继续" : "网络较慢，正在缓冲…"
+                next = LoaderNet.shared.offline ? L("未接入互联网，连接后会自动继续") : L("网络较慢，正在缓冲…")
                 if tipText == next { continue }
             } else {
                 tip += 1
@@ -334,7 +336,7 @@ struct PlayerLoadingView: View {
             HStack(spacing: 8) {
                 Image(systemName: "xmark")
                     .font(.system(size: 15, weight: .bold))
-                Text("取消播放")
+                Text(L("取消播放"))
                     .font(.system(size: 16, weight: .semibold))
             }
             .foregroundStyle(.white)
@@ -345,7 +347,7 @@ struct PlayerLoadingView: View {
         }
         .buttonStyle(.plain)
         .environment(\.colorScheme, .dark)
-        .accessibilityLabel("取消播放")
+        .accessibilityLabel(L("取消播放"))
         .accessibilityIdentifier("player-loading-close")
     }
 }

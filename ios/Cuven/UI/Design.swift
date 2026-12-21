@@ -279,7 +279,7 @@ struct DSViewPill: View {
         // 用户要求「全局同类型的按钮为白底蓝字」，后来改成白色磨砂玻璃，2026-12-18 又要求「改成白色底」：
         // 磨砂玻璃压在黑的页面上发灰，玻璃还把蓝字染成青色，看不清（IMG_4054）。现在是纯白的胶囊 + 系统的蓝字。
         // onArt 留着（调用处不动），两种现在一个样子
-        Text("查看")
+        Text(L("查看"))
             .font(.subheadline.weight(.semibold))
             // 白底上的蓝字取系统浅色模式的蓝（App Store「获取」那种）：比深色模式的亮蓝在白底上更清楚，
             // 打开「增强对比度」时系统还会再换成更深的蓝（以前固定用 Theme.accent，白底上约 3 : 1）
@@ -379,6 +379,8 @@ struct DSShelfTitle: View {
                     .font(Font.title3.weight(.semibold))
                     .foregroundStyle(DSInk.tertiary)
                     .lineLimit(1)
+                    // 英文的标题长（Continue Watching丨Watchlist ›）：iPhone Duo 折起时那一列窄，先缩一点再截（中文放得下，不受影响）
+                    .minimumScaleFactor(0.8)
                     .dsTallHitArea()
             }
             .buttonStyle(PressableStyle(scale: 0.98))
@@ -631,7 +633,7 @@ struct DSPosterLockup: View {
             .frame(width: w, height: h)
             .contentShape(shape)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel([title, subtitle].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "，"))
+            .accessibilityLabel([title, subtitle].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: L("，")))
     }
 }
 
@@ -690,8 +692,8 @@ struct DSWideLockup: View {
     private var spokenLabel: String {
         var parts: [String] = [title]
         if let s = subtitle, !s.isEmpty { parts.append(s) }
-        if let p = progress, p > 0.01 { parts.append("已看 \(DSPercentProgress.percent(p))%") }
-        return parts.joined(separator: "，")
+        if let p = progress, p > 0.01 { parts.append(L("已看 \(DSPercentProgress.percent(p))%")) }
+        return parts.joined(separator: L("，"))
     }
 }
 
@@ -862,7 +864,7 @@ struct DSMediaCard<MenuItems: View>: View {
                     .contentShape(.hoverEffect, Circle())
                     .hoverEffect(.highlight)
             }
-            .accessibilityLabel("更多")
+            .accessibilityLabel(L("更多"))
             .padding(.trailing, pad - 14)
             .padding(.bottom, pad - 14)
         }
@@ -876,8 +878,8 @@ struct DSMediaCard<MenuItems: View>: View {
     /// 旁白：标题，第二行的字，看到一半时再加「已看百分之几」（进度条只是形状，以前旁白念不出来）
     private var spokenLabel: String {
         var parts = [title, detail ?? ""].filter { !$0.isEmpty }
-        if let p = progress, p > 0.01 { parts.append("已看 \(DSPercentProgress.percent(p))%") }
-        return parts.joined(separator: "，")
+        if let p = progress, p > 0.01 { parts.append(L("已看 \(DSPercentProgress.percent(p))%")) }
+        return parts.joined(separator: L("，"))
     }
 
     /// 短文案：标题一行 +「▶ 45 分钟」
@@ -1008,7 +1010,7 @@ struct DSFeatureCard: View {
         .overlay { shape.strokeBorder(Color.white.opacity(0.12), lineWidth: 1) }
         .contentShape(shape)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel([title, kicker, line].filter { !$0.isEmpty }.joined(separator: "，"))
+        .accessibilityLabel([title, kicker, line].filter { !$0.isEmpty }.joined(separator: L("，")))
     }
 }
 
@@ -1168,7 +1170,7 @@ struct DSHeroPage: Identifiable {
     var title: String
     /// 「电影 · 2025 · 科幻」这样的一行（F84：短、平实）
     var meta: String
-    var playTitle: String = "播放"
+    var playTitle: String = L("播放")
     var play: () -> Void
     var detail: Route
     /// 这一页的预告片（hls）：TrailerCache 下好了本机那份，这一页的背景就换成它（静音、循环）；没下好就只放画面
@@ -1378,7 +1380,7 @@ struct DSHeroCarousel: View {
             }
             .allowsHitTesting(false)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel([p.title, p.meta].filter { !$0.isEmpty }.joined(separator: "，"))
+            .accessibilityLabel([p.title, p.meta].filter { !$0.isEmpty }.joined(separator: L("，")))
             // 页码点不念给旁白：在标题上说是第几页（像系统的页码控件）
             .accessibilityValue(pageSpoken(p))
             .accessibilityAddTraits(.isHeader)
@@ -1406,16 +1408,16 @@ struct DSHeroCarousel: View {
     /// 「第 2 页，共 5 页」；只有一页时不念
     private func pageSpoken(_ p: DSHeroPage) -> String {
         guard pages.count > 1, let i = pages.firstIndex(where: { $0.id == p.id }) else { return "" }
-        return "第 \(i + 1) 页，共 \(pages.count) 页"
+        return L("第 \(i + 1) 页，共 \(pages.count) 页")
     }
 
     /// 「详情」推进和点画面同一个目标：详情页同样从这张画面上放大出来（F57）
     @ViewBuilder
     private func detailLink(_ p: DSHeroPage) -> some View {
         if zoomNamespace != nil {
-            NavigationLink(value: ZoomTarget(route: p.detail, slot: "hero")) { Text("详情") }
+            NavigationLink(value: ZoomTarget(route: p.detail, slot: "hero")) { Text(L("详情")) }
         } else {
-            NavigationLink(value: p.detail) { Text("详情") }
+            NavigationLink(value: p.detail) { Text(L("详情")) }
         }
     }
 }

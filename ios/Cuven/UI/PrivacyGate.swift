@@ -173,13 +173,13 @@ struct PrivacyGateView: View {
                 .scaleEffect(shown ? 1 : 0.78)
                 .animation(reduceMotion ? nil : Self.pop.delay(0.32), value: appeared)
                 .accessibilityHidden(true)
-            Text("数据与隐私")
+            Text(L("数据与隐私"))
                 .font(.system(size: 28 * ts, weight: .bold))
                 .tracking(-0.62)
                 .foregroundStyle(.white)
                 .modifier(Rise(on: shown, delay: 0.42, reduce: reduceMotion))
                 .accessibilityAddTraits(.isHeader)
-            Text("Cuven max 在为你呈现高画质影片的同时，也用心保护你的个人信息。")
+            Text(L("Cuven max 在为你呈现高画质影片的同时，也用心保护你的个人信息。"))
                 .font(.system(size: 16 * ts))
                 .lineSpacing(16 * 0.55 - 4)
                 .foregroundStyle(Self.text2)
@@ -198,7 +198,7 @@ struct PrivacyGateView: View {
 
     /// 四条要点：16 号 500，行间一条白 8% 的线，依次升上来（0.56 / 0.62 / 0.68 / 0.74 秒）
     private var points: some View {
-        let items = ["只收集必需的信息", "仅在有正当依据时使用", "你始终掌控自己的信息", "传输全程加密"]
+        let items = [L("只收集必需的信息"), L("仅在有正当依据时使用"), L("你始终掌控自己的信息"), L("传输全程加密")]
         return VStack(spacing: 0) {
             ForEach(items.indices, id: \.self) { i in
                 Text(items[i])
@@ -224,7 +224,7 @@ struct PrivacyGateView: View {
                 withAnimation(reduceMotion ? nil : Self.present) { expanded.toggle() }
             } label: {
                 HStack(spacing: 12) {
-                    Text("阅读完整隐私说明")
+                    Text(L("阅读完整隐私说明"))
                         .font(.system(size: 15 * ts, weight: .medium))
                         .tracking(-0.15)
                         .foregroundStyle(.white)
@@ -244,7 +244,7 @@ struct PrivacyGateView: View {
             .contentShape(.hoverEffect, RoundedRectangle(cornerRadius: 14, style: .continuous))
             .hoverEffect(.highlight)
             .accessibilityIdentifier("pg-disclose")
-            .accessibilityValue(expanded ? "已展开" : "已收起")
+            .accessibilityValue(expanded ? L("已展开") : L("已收起"))
 
             if expanded {
                 prose
@@ -260,29 +260,32 @@ struct PrivacyGateView: View {
     /// 全文（网页版 .pg-prose：14.5 号、行高 1.64、65% 白；小标题 16 半粗白字）
     private var prose: some View {
         VStack(alignment: .leading, spacing: 0) {
-            proseHeading("个人信息跨境传输", first: true)
-            proseText("您的个人信息可能会被传输到世界各地的实体或被其访问；此类实体包括 Cuven 附属公司，例如：")
+            proseHeading(L("个人信息跨境传输"), first: true)
+            proseText(L("您的个人信息可能会被传输到世界各地的实体或被其访问；此类实体包括 Cuven 附属公司，例如："))
             VStack(spacing: 8) {
-                recipient("Cuven Inc.", "美国")
-                recipient("Cuven International Limited", "香港")
+                recipient("Cuven Inc.", L("美国"))
+                recipient("Cuven International Limited", L("香港"))
             }
             .padding(.top, 10)
-            proseText("您的个人信息将仅出于向您提供产品或服务、履行我们与您达成的协议，在中国大陆以外的国家/地区进行传输或被访问。Cuven 和 Cuven 附属公司还可能聘请第三方担任我们的服务提供商并代表我们执行某些任务，例如出于上述目的处理或存储个人信息。Cuven 服务提供商有义务仅按照本隐私政策的规定和我们的指示处理个人信息。")
-            proseHeading("您的权利")
-            proseText("在 Cuven，我们尊重中国大陆消费者根据《中华人民共和国个人信息保护法》享有的获知、访问、更正、传输、限制处理和删除其个人信息的权利。中国大陆消费者还有权要求 Cuven 提供其个人信息的副本、解释 Cuven 隐私政策和本披露，以及其他相关的个人信息处理规则。")
-            proseHeading("数据和隐私图标")
-            (Text("Cuven 会在其隐私政策中提供有关我们隐私惯例的声明；此外，针对某些会要求使用您个人信息的产品和功能，Cuven 会嵌入包含此类声明的数据和隐私信息。这些特定于产品的信息会随我们的数据和隐私图标")
+            proseText(L("您的个人信息将仅出于向您提供产品或服务、履行我们与您达成的协议，在中国大陆以外的国家/地区进行传输或被访问。Cuven 和 Cuven 附属公司还可能聘请第三方担任我们的服务提供商并代表我们执行某些任务，例如出于上述目的处理或存储个人信息。Cuven 服务提供商有义务仅按照本隐私政策的规定和我们的指示处理个人信息。"))
+            proseHeading(L("您的权利"))
+            proseText(L("在 Cuven，我们尊重中国大陆消费者根据《中华人民共和国个人信息保护法》享有的获知、访问、更正、传输、限制处理和删除其个人信息的权利。中国大陆消费者还有权要求 Cuven 提供其个人信息的副本、解释 Cuven 隐私政策和本披露，以及其他相关的个人信息处理规则。"))
+            proseHeading(L("数据和隐私图标"))
+            // 整句一起译（英文里图标落在句子的另一处）：图标的位置先用一个字符占着，再从那里切开
+            let iconLine = L("Cuven 会在其隐私政策中提供有关我们隐私惯例的声明；此外，针对某些会要求使用您个人信息的产品和功能，Cuven 会嵌入包含此类声明的数据和隐私信息。这些特定于产品的信息会随我们的数据和隐私图标\(Self.iconMark)一并显示。")
+                .components(separatedBy: Self.iconMark)
+            (Text(iconLine[0])
              + Text(Image(uiImage: Self.inlineIcon)).baselineOffset(-3.5)
-             + Text("一并显示。"))
+             + Text(iconLine.count > 1 ? iconLine[1] : ""))
                 .font(.system(size: 14.5 * ts))
                 .lineSpacing(14.5 * 0.64 - 5)
                 .foregroundStyle(Self.text2)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 12)
-            proseHeading("儿童个人信息")
-            proseText("Cuven 深知保护儿童个人信息的重要性；在中国大陆，我们对儿童的定义是未满 14 周岁的个人。Cuven 将根据其隐私权政策处理儿童个人信息。Cuven 还将儿童个人信息视为敏感个人信息，依法遵守敏感个人信息的特定规则。")
-            proseHeading("数据传输安全")
-            proseText("您的个人信息在传输过程中全程加密。")
+            proseHeading(L("儿童个人信息"))
+            proseText(L("Cuven 深知保护儿童个人信息的重要性；在中国大陆，我们对儿童的定义是未满 14 周岁的个人。Cuven 将根据其隐私权政策处理儿童个人信息。Cuven 还将儿童个人信息视为敏感个人信息，依法遵守敏感个人信息的特定规则。"))
+            proseHeading(L("数据传输安全"))
+            proseText(L("您的个人信息在传输过程中全程加密。"))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -318,6 +321,9 @@ struct PrivacyGateView: View {
         .overlay(GlassEdge(radius: 12))
     }
 
+    /// 那一句里图标的位置（Unicode 的「对象替换符」，正文里不会有）
+    private static let iconMark = "\u{FFFC}"
+
     /// 正文里那枚小图标（1.2 倍字高）
     private static let inlineIcon: UIImage = {
         let side: CGFloat = 17
@@ -335,25 +341,25 @@ struct PrivacyGateView: View {
 
     private var choices: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("你的选择")
+            Text(L("你的选择"))
                 .font(.system(size: 21 * ts, weight: .bold))
                 .tracking(-0.38)
                 .foregroundStyle(.white)
                 .padding(.bottom, 4)
-            Text("以下各项均为使用 Cuven max 所必需，请逐项勾选。")
+            Text(L("以下各项均为使用 Cuven max 所必需，请逐项勾选。"))
                 .font(.system(size: 13 * ts))
                 .lineSpacing(2)
                 .foregroundStyle(Self.text2)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.bottom, 16 - 24)   // 下面分组标签自带 24 的上间距；网页版说明下沿 16
 
-            groupLabel("隐私")
+            groupLabel(L("隐私"))
             VStack(spacing: 0) {
-                checkRow(isOn: $privacy, title: "我已阅读并同意上述个人信息处理规则", note: nil, id: "pg-privacy", first: true)
-                checkRow(isOn: $crossBorder, title: "我单独同意个人信息跨境传输",
-                         note: "同意 Cuven 将我的个人信息传输至中国大陆境外，由上述接收方处理。依《个人信息保护法》第三十九条需单独同意。",
+                checkRow(isOn: $privacy, title: L("我已阅读并同意上述个人信息处理规则"), note: nil, id: "pg-privacy", first: true)
+                checkRow(isOn: $crossBorder, title: L("我单独同意个人信息跨境传输"),
+                         note: L("同意 Cuven 将我的个人信息传输至中国大陆境外，由上述接收方处理。依《个人信息保护法》第三十九条需单独同意。"),
                          id: "pg-cross", first: false)
-                checkRow(isOn: $age, title: "我已年满 14 周岁", note: "未满 14 周岁的，须由监护人阅读本页并代为同意。", id: "pg-age", first: false)
+                checkRow(isOn: $age, title: L("我已年满 14 周岁"), note: L("未满 14 周岁的，须由监护人阅读本页并代为同意。"), id: "pg-age", first: false)
             }
             .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -432,7 +438,7 @@ struct PrivacyGateView: View {
 
     private func footer(bottomInset: CGFloat, sideL: CGFloat, sideR: CGFloat) -> some View {
         let ready = missing == 0
-        let hint = agreed ? "欢迎使用 Cuven max" : (ready ? "已全部勾选" : "还有 \(missing) 项未勾选")
+        let hint = agreed ? L("欢迎使用 Cuven max") : (ready ? L("已全部勾选") : L("还有 \(missing) 项未勾选"))
         return VStack(spacing: 0) {
             Text(hint)
                 .font(.system(size: 12 * ts))
@@ -443,7 +449,7 @@ struct PrivacyGateView: View {
                 .animation(.easeOut(duration: 0.2), value: hint)
                 .accessibilityIdentifier("pg-hint")
             Button(action: agree) {
-                Text(agreed ? "已同意" : "同意并继续")
+                Text(agreed ? L("已同意") : L("同意并继续"))
                     .font(.system(size: 17 * ts, weight: .semibold))
                     .tracking(-0.2)
                     .foregroundStyle(agreed ? Color(red: 5 / 255, green: 36 / 255, blue: 14 / 255) : (ready ? .white : Self.text3))
@@ -463,7 +469,7 @@ struct PrivacyGateView: View {
             .keyboardShortcut(.defaultAction)
             .animation(.easeOut(duration: 0.2), value: ready)
             .accessibilityIdentifier("pg-agree")
-            .accessibilityHint(ready || agreed ? "" : "勾选上面各项后即可继续。")
+            .accessibilityHint(ready || agreed ? "" : L("勾选上面各项后即可继续。"))
         }
         .padding(.leading, 24 + sideL)
         .padding(.trailing, 24 + sideR)

@@ -34,10 +34,10 @@ struct LiveChannel: Codable, Identifiable, Hashable, Sendable {
         return q >= 2160 ? "4K" : "\(q)p"
     }
 
-    /// 国家或地区的名字（系统按当前语言给）
+    /// 国家或地区的名字（系统按界面语言给）
     static func regionName(_ code: String?) -> String? {
         guard let code, !code.isEmpty else { return nil }
-        return Locale.current.localizedString(forRegionCode: code) ?? code
+        return L10n.locale.localizedString(forRegionCode: code) ?? code
     }
 
     /// 列表里第二行：国家 · 分类 · 画质
@@ -69,8 +69,8 @@ enum LiveFilter: Hashable, Sendable {
         switch self {
         case .country(let c): LiveChannel.regionName(c) ?? c
         case .category(let g): g
-        case .favorites: "收藏的频道"
-        case .recents: "最近看过"
+        case .favorites: L("收藏的频道")
+        case .recents: L("最近看过")
         }
     }
 }
@@ -263,7 +263,7 @@ final class LiveStore {
         switch await SecurityAPI.authedJSON("POST", "/v1/live/play", ["id": id], as: PlayReply.self) {
         case .success(let r):
             let urls = r.urls.compactMap { URL(string: $0) }
-            return urls.isEmpty ? .failure(SecurityAPI.Failure(status: 404, code: "no_stream", message: "这个频道暂时无法播放。请尝试其他频道。")) : .success(urls)
+            return urls.isEmpty ? .failure(SecurityAPI.Failure(status: 404, code: "no_stream", message: L("这个频道暂时无法播放。请尝试其他频道。"))) : .success(urls)
         case .failure(let f):
             return .failure(f)
         }
@@ -459,13 +459,18 @@ final class LivePlayback {
         selectionObs = nil
     }
 
-    /// 菜单里的名字：语言 +（隐藏式字幕 / 听障）
+    /// 菜单里的名字：语言 +（隐藏式字幕 / 听障），按界面语言
     private static func captionName(_ opt: AVMediaSelectionOption) -> String {
-        let lang = (opt.extendedLanguageTag ?? opt.locale?.identifier).flatMap { Locale.current.localizedString(forIdentifier: $0) }
-        if opt.mediaType == .closedCaption { return lang.map { "\($0)（隐藏式字幕）" } ?? "隐藏式字幕" }
-        let name = opt.displayName(with: Locale.current)
-        if opt.hasMediaCharacteristic(.describesMusicAndSoundForAccessibility) { return "\(name)（听障）" }
+        let lang = (opt.extendedLanguageTag ?? opt.locale?.identifier).flatMap { L10n.locale.localizedString(forIdentifier: $0) }
+        if opt.mediaType == .closedCaption { return lang.map { L("\($0)（隐藏式字幕）") } ?? L("隐藏式字幕") }
+        let name = opt.displayName(with: L10n.locale)
+        if opt.hasMediaCharacteristic(.describesMusicAndSoundForAccessibility) { return L("\(name)（听障）") }
         return name
+    }
+
+    /// 界面上显示的名字：用的时候再算，换了界面语言跟着变（Caption.name 是读到字幕那一刻的语言）
+    func displayName(_ c: Caption) -> String {
+        captionOptions[c.id].map { Self.captionName($0) } ?? c.name
     }
 
     @ObservationIgnored private var urls: [URL] = []

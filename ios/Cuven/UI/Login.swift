@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import LocalAuthentication
 
 // MARK: - 登录 Cuven max：和网页版一模一样（web/index.html 的 #cvlHost；用户要求「登录和播放加载应该和web端一模一样」）
 //
@@ -88,8 +89,8 @@ final class LoginFlow {
     private(set) var focusRequest = FocusRequest()
 
     // ⑥ 完成
-    private(set) var doneTitle = "已登录 Cuven max"
-    private(set) var doneSub = "欢迎回来"
+    private(set) var doneTitle = L("已登录 Cuven max")
+    private(set) var doneSub = L("欢迎回来")
     private(set) var successAt: Date?
     private(set) var successFrom: Pane = .signin
     var reduceMotion = false
@@ -119,14 +120,27 @@ final class LoginFlow {
     private var pendingMethod = "password"
 
     let account: AccountStore
-    /// 这台设备的生物识别叫什么（面容 ID / 触控 ID / 光学 ID）
-    let bio: String
-    /// 「请完成面容验证…」那一句里的说法
-    private var bioVerb: String { bio == "面容 ID" ? "面容" : bio + " " }
+    /// 这台设备的生物识别是哪一种：建的时候问一次系统（界面每帧都在读，现问太慢）
+    private let bioType: LABiometryType
+    /// 它叫什么（面容 ID / 触控 ID / 光学 ID）：用的时候才取名字，换了界面语言跟着变
+    var bio: String {
+        switch bioType {
+        case .touchID: return L("触控 ID")
+        case .opticID: return L("光学 ID")
+        default: return L("面容 ID")
+        }
+    }
+    /// 「请完成面容验证…」那一句（面容 ID 说「面容」，别的照名字说）
+    private var bioPrompt: String {
+        switch bioType {
+        case .touchID, .opticID: return L("请完成\(bio) 验证…")
+        default: return L("请完成面容验证…")
+        }
+    }
 
     init(account: AccountStore) {
         self.account = account
-        bio = account.biometryName
+        bioType = account.biometryType
         // 本机开过面容 ID 的账户、或上次登录的电子邮件：直接预填并查找
         let preset = account.faceIDUser ?? UserDefaults.standard.string(forKey: "cuven_last_email") ?? ""
         input = preset.trimmingCharacters(in: .whitespaces)
@@ -211,9 +225,9 @@ final class LoginFlow {
         lastResolved = raw
         if raw.isEmpty { set(.signin, ""); return }
         // 登录名只用电子邮件（用户要求）；邮箱还没打完就别去查，否则一路「未找到账户」闪个不停
-        if !raw.contains("@") { set(.signin, "输入账户的电子邮件地址。"); return }
-        if !Self.isEmail(raw) { set(.signin, "继续输入电子邮件…"); return }
-        set(.signin, "正在查找账户…")
+        if !raw.contains("@") { set(.signin, L("输入账户的电子邮件地址。")); return }
+        if !Self.isEmail(raw) { set(.signin, L("继续输入电子邮件…")); return }
+        set(.signin, L("正在查找账户…"))
         Task { await resolve(raw.lowercased(), seq: my, focusNext: focusNext) }
     }
 
@@ -222,15 +236,15 @@ final class LoginFlow {
         guard my == seq else { return }
         switch r {
         case .failure(let f):
-            set(.signin, f.isNetwork ? "无法连接到 Cuven。请检查网络连接后重试。" : f.message, .bad)
+            set(.signin, f.isNetwork ? L("无法连接到 Cuven。请检查网络连接后重试。") : f.message, .bad)
         case .success(let found):
             guard found.exists else {
                 // 用户要求「不允许主动创建账户」：查不到只说找不到，没有资格的去落地页申请早期预览访问
-                set(.signin, "未找到此账户。如果还没有账户，请返回并申请早期访问。", .bad)
+                set(.signin, L("未找到此账户。如果还没有账户，请返回并申请早期访问。"), .bad)
                 return
             }
             if found.disabled == true {
-                set(.signin, "此账户已停用。", .bad)
+                set(.signin, L("此账户已停用。"), .bad)
                 return
             }
             user = found.name ?? ""
@@ -241,13 +255,13 @@ final class LoginFlow {
                 notice = nil
                 set(.signin, n, .bad)
             } else {
-                set(.signin, user.isEmpty ? "输入密码以登录。" : "以 \(user) 的身份登录", .found)
+                set(.signin, user.isEmpty ? L("输入密码以登录。") : L("以 \(user) 的身份登录"), .found)
             }
             if focusNext { request(.password) }
         }
     }
 
-    var primaryTitle: String { mode == .login ? "登录" : "继续" }
+    var primaryTitle: String { mode == .login ? L("登录") : L("继续") }
 
     var primaryEnabled: Bool { !busy && mode == .login && !password.isEmpty }
 
@@ -257,7 +271,7 @@ final class LoginFlow {
     }
 
     /// 密码框下面那一行：忘记密码（电子邮件那一页还能改成「不改密码，用验证码登录」）
-    var otpAltTitle: String? { mode == .login ? "忘记密码？" : nil }
+    var otpAltTitle: String? { mode == .login ? L("忘记密码？") : nil }
 
     func signinSubmit() async {
         guard !busy, mode == .login else { return }
@@ -268,7 +282,7 @@ final class LoginFlow {
         guard mode == .login, !password.isEmpty else { return }
         busy = true
         spinning = .signin
-        set(.signin, "正在验证…")
+        set(.signin, L("正在验证…"))
         let r = await SecurityAPI.login(email: userEmail, password: password, device: SecurityAPI.device)
         busy = false
         spinning = nil
@@ -279,11 +293,11 @@ final class LoginFlow {
         case .failure(let f):
             switch f.code {
             case "wrong_credentials":
-                set(.signin, "密码不正确。请再试一次。", .bad)
+                set(.signin, L("密码不正确。请再试一次。"), .bad)
                 request(.password)
-            case "account_disabled": set(.signin, "此账户已停用。", .bad)
-            case "rate_limited": set(.signin, "尝试次数过多。请稍后再试。", .bad)
-            default: set(.signin, f.isNetwork ? "无法连接到 Cuven。请检查网络连接后重试。" : f.message, .bad)
+            case "account_disabled": set(.signin, L("此账户已停用。"), .bad)
+            case "rate_limited": set(.signin, L("尝试次数过多。请稍后再试。"), .bad)
+            default: set(.signin, f.isNetwork ? L("无法连接到 Cuven。请检查网络连接后重试。") : f.message, .bad)
             }
             Haptics.error()
         }
@@ -293,7 +307,7 @@ final class LoginFlow {
         guard !busy else { return }
         busy = true
         spinning = .signin
-        set(.signin, "请完成\(bioVerb)验证…")
+        set(.signin, bioPrompt)
         let r = await account.faceIDLogin()
         busy = false
         spinning = nil
@@ -302,20 +316,20 @@ final class LoginFlow {
             set(.signin, "")
             succeed(t, method: "faceid")
         case .biometric(.cancelled):
-            set(.signin, "已取消\(bio) 验证")
+            set(.signin, L("已取消\(bio) 验证"))
         case .biometric(.failed):
-            set(.signin, "\(bio) 验证未通过。请再试一次。", .bad)
+            set(.signin, L("\(bio) 验证未通过。请再试一次。"), .bad)
         case .biometric:
-            set(.signin, "\(bio) 不可用。请使用密码登录。", .bad)
+            set(.signin, L("\(bio) 不可用。请使用密码登录。"), .bad)
             faceIDUnavailable = true
         case .expired:
             // 停着的登录在后端已经没了（别处登出了它、改过密码、太久没用）：这次用密码，登录后可以重新开
             account.disableFaceID()
             faceIDUnavailable = true
-            set(.signin, "\(bio) 登录已过期。请使用密码登录。", .bad)
+            set(.signin, L("\(bio) 登录已过期。请使用密码登录。"), .bad)
             request(.password)
         case .failed(let f):
-            set(.signin, f.isNetwork ? "无法连接到 Cuven。请检查网络连接后重试。" : f.message, .bad)
+            set(.signin, f.isNetwork ? L("无法连接到 Cuven。请检查网络连接后重试。") : f.message, .bad)
         }
     }
 
@@ -326,16 +340,16 @@ final class LoginFlow {
 
     // MARK: ② 电子邮件
 
-    var emailTitle: String { intent == .forgot ? "重设密码" : "电子邮件登录" }
+    var emailTitle: String { intent == .forgot ? L("重设密码", "title") : L("电子邮件登录") }
 
     var emailSubtitle: String {
-        intent == .forgot ? "验证账户的电子邮件后，即可设定新密码。" : "6 位验证码将发送到账户的电子邮件，验证后即可登录。"
+        intent == .forgot ? L("验证账户的电子邮件后，即可设定新密码。") : L("6 位验证码将发送到账户的电子邮件，验证后即可登录。")
     }
 
-    var verifyTitle: String { intent == .forgot ? "验证" : "验证并登录" }
+    var verifyTitle: String { intent == .forgot ? L("验证") : L("验证并登录") }
 
     /// 电子邮件那一页下面那一行：忘记密码 ↔ 不改密码、直接用验证码登录
-    var emailAltTitle: String { intent == .forgot ? "不改密码，用验证码登录" : "改为重设密码" }
+    var emailAltTitle: String { intent == .forgot ? L("不改密码，用验证码登录") : L("改为重设密码") }
 
     func emailAltTapped() {
         guard !busy else { return }
@@ -368,7 +382,7 @@ final class LoginFlow {
         guard Self.isEmail(email) else { return }
         busy = true
         spinning = .email
-        set(.email, "正在查找账户…")
+        set(.email, L("正在查找账户…"))
         func fail(_ msg: String) {
             busy = false
             spinning = nil
@@ -377,18 +391,18 @@ final class LoginFlow {
         }
         switch await SecurityAPI.lookup(email) {
         case .failure(let f):
-            fail(f.isNetwork ? "无法连接到 Cuven。请检查网络连接后重试。" : f.message)
+            fail(f.isNetwork ? L("无法连接到 Cuven。请检查网络连接后重试。") : f.message)
             return
         case .success(let found):
-            if !found.exists { fail("未找到使用此电子邮件的账户。"); return }
-            if found.disabled == true { fail("此账户已停用。"); return }
+            if !found.exists { fail(L("未找到使用此电子邮件的账户。")); return }
+            if found.disabled == true { fail(L("此账户已停用。")); return }
         }
-        set(.email, "正在发送验证码…")
+        set(.email, L("正在发送验证码…"))
         let r = await SecurityAPI.sendCode(email: email, purpose: intent == .forgot ? "reset" : "login")
         busy = false
         spinning = nil
         if case .failure(let f) = r {
-            set(.email, f.code == "rate_limited" ? "发送次数过多。请稍后再试。" : (f.isNetwork ? "无法连接到 Cuven。请检查网络连接后重试。" : f.message), .bad)
+            set(.email, f.code == "rate_limited" ? L("发送次数过多。请稍后再试。") : (f.isNetwork ? L("无法连接到 Cuven。请检查网络连接后重试。") : f.message), .bad)
             Haptics.error()
             return
         }
@@ -427,21 +441,21 @@ final class LoginFlow {
         lastTried = code
         busy = true
         spinning = .code
-        set(.code, "正在验证…")
+        set(.code, L("正在验证…"))
         let purpose = intent == .forgot ? "reset" : "login"
         let r = await SecurityAPI.verifyCode(email: otpEmail, code: code, purpose: purpose, device: SecurityAPI.device)
         busy = false
         spinning = nil
         switch r {
         case .failure(let f):
-            var msg = f.isNetwork ? "无法连接到 Cuven。请检查网络连接后重试。" : f.message
+            var msg = f.isNetwork ? L("无法连接到 Cuven。请检查网络连接后重试。") : f.message
             switch f.code {
             case "wrong_code":
-                msg = "验证码不正确。请再试一次。"
-                if let left = f.attemptsLeft, left <= 2 { msg += "还可以尝试 \(left) 次。" }
-            case "expired": msg = "验证码已过期。请轻点「重新发送」。"
-            case "too_many_attempts": msg = "尝试次数过多。请轻点「重新发送」获取新的验证码。"
-            case "account_disabled": msg = "此账户已停用。"
+                msg = L("验证码不正确。请再试一次。")
+                if let left = f.attemptsLeft, left <= 2 { msg = L("验证码不正确。请再试一次。还可以尝试 \(left) 次。") }
+            case "expired": msg = L("验证码已过期。请轻点「重新发送」。")
+            case "too_many_attempts": msg = L("尝试次数过多。请轻点「重新发送」获取新的验证码。")
+            case "account_disabled": msg = L("此账户已停用。")
             default: break
             }
             set(.code, msg, .bad)
@@ -461,21 +475,21 @@ final class LoginFlow {
         }
     }
 
-    var resendTitle: String { resendLeft > 0 ? "\(resendLeft) 秒后可重新发送" : "重新发送" }
+    var resendTitle: String { resendLeft > 0 ? L("\(resendLeft) 秒后可重新发送") : L("重新发送") }
     var resendEnabled: Bool { resendLeft == 0 && !resending }
 
     func resend() async {
         guard resendEnabled, !otpEmail.isEmpty else { return }
         resending = true
-        set(.code, "正在重新发送…")
+        set(.code, L("正在重新发送…"))
         let r = await SecurityAPI.sendCode(email: otpEmail, purpose: intent == .forgot ? "reset" : "login")
         if case .failure(let f) = r {
-            set(.code, f.code == "rate_limited" ? "发送次数过多。请稍后再试。" : "无法发送验证码。请稍后再试。", .bad)
+            set(.code, f.code == "rate_limited" ? L("发送次数过多。请稍后再试。") : L("无法发送验证码。请稍后再试。"), .bad)
             Haptics.error()
             resending = false
             return
         }
-        set(.code, "新的验证码已发送。")
+        set(.code, L("新的验证码已发送。"))
         code = ""
         codeError = false
         lastTried = ""
@@ -503,9 +517,9 @@ final class LoginFlow {
 
     // MARK: ④ 设定新密码（忘记密码）
 
-    var passTitle: String { "设定新密码" }
-    var passSubtitle: String { "验证成功。" + PasswordRule.hint }
-    var passButton: String { "更新并登录" }
+    var passTitle: String { L("设定新密码") }
+    var passSubtitle: String { L("验证成功。\(PasswordRule.hint)") }
+    var passButton: String { L("更新并登录") }
 
     var passEnabled: Bool { PasswordRule.isStrong(pw1) && pw1 == pw2 && !busy }
 
@@ -523,7 +537,7 @@ final class LoginFlow {
     /// 边打边核对（网页版 pwValidate：提示是灰字，不是红字）
     private func pwValidate() {
         if !pw1.isEmpty, let issue = PasswordRule.issue(pw1) { set(.password, issue) }
-        else if !pw2.isEmpty && pw1 != pw2 { set(.password, "两次输入的密码不一致。") }
+        else if !pw2.isEmpty && pw1 != pw2 { set(.password, L("两次输入的密码不一致。")) }
         else { set(.password, "") }
     }
 
@@ -532,7 +546,7 @@ final class LoginFlow {
         guard passEnabled, !resetTicket.isEmpty else { return }
         busy = true
         spinning = .password
-        set(.password, "正在保存…")
+        set(.password, L("正在保存…"))
         let r = await SecurityAPI.resetPassword(ticket: resetTicket, password: pw1, device: SecurityAPI.device)
         busy = false
         spinning = nil
@@ -542,9 +556,9 @@ final class LoginFlow {
             succeed(t, method: "reset")
         case .failure(let f):
             switch f.code {
-            case "bad_ticket": set(.password, "验证已过期。请返回并重新获取验证码。", .bad)
+            case "bad_ticket": set(.password, L("验证已过期。请返回并重新获取验证码。"), .bad)
             case "weak_password": set(.password, f.message, .bad)
-            default: set(.password, f.isNetwork ? "无法连接到 Cuven。请检查网络连接后重试。" : "无法保存新密码。请再试一次。", .bad)
+            default: set(.password, f.isNetwork ? L("无法连接到 Cuven。请检查网络连接后重试。") : L("无法保存新密码。请再试一次。"), .bad)
             }
             Haptics.error()
         }
@@ -553,16 +567,19 @@ final class LoginFlow {
     // MARK: ⑤ 面容 ID
     // 以前只在建立账户时出现（和网页版一样）；账户现在都由早期访问开好，这台设备第一次登录这个账户就是那一刻：问一次
 
-    var faceTitle: String { "启用\(bio)" }
+    var faceTitle: String { L("启用\(bio)") }
     var faceSubtitle: String {
-        let data = bio == "触控 ID" ? "指纹数据" : (bio == "光学 ID" ? "虹膜数据" : "面容数据")
-        return "下次轻点即可登录。\(data)仅存储在此设备上，Cuven 无法访问。"
+        switch bioType {
+        case .touchID: return L("下次轻点即可登录。指纹数据仅存储在此设备上，Cuven 无法访问。")
+        case .opticID: return L("下次轻点即可登录。虹膜数据仅存储在此设备上，Cuven 无法访问。")
+        default: return L("下次轻点即可登录。面容数据仅存储在此设备上，Cuven 无法访问。")
+        }
     }
 
     private func openFace() {
         faceBusy = false
         faceSaving = false
-        set(.faceID, "正在准备\(bio)…")
+        set(.faceID, L("正在准备\(bio)…"))
         go(.faceID)
         faceTask?.cancel()
         // 网页版：进来 0.62 秒后自动弹系统的验证
@@ -577,7 +594,7 @@ final class LoginFlow {
         guard !faceBusy, !faceSaving, let t = pending else { return }
         faceBusy = true
         spinning = .faceID
-        set(.faceID, "请完成\(bioVerb)验证…")
+        set(.faceID, bioPrompt)
         let s = AccountSession(username: t.user.name, email: t.user.email.lowercased(), method: pendingMethod, at: Date(),
                                userId: t.user.id, avatar: t.user.avatar)
         let outcome = await account.enableFaceID(for: s)
@@ -585,15 +602,15 @@ final class LoginFlow {
         spinning = nil
         switch outcome {
         case .ok:
-            set(.faceID, "\(bio) 已启用。", .good)
+            set(.faceID, L("\(bio) 已启用。"), .good)
             Haptics.success()
             faceSaving = true
             try? await Task.sleep(for: .milliseconds(520))
             showDone()
         case .cancelled:
-            set(.faceID, "已取消。可以再试一次，或轻点「暂不启用」。")
+            set(.faceID, L("已取消。可以再试一次，或轻点「暂不启用」。"))
         case .failed, .unavailable:
-            set(.faceID, "此设备暂时无法启用\(bio)。可以轻点「暂不启用」继续。", .bad)
+            set(.faceID, L("此设备暂时无法启用\(bio)。可以轻点「暂不启用」继续。"), .bad)
         }
     }
 
@@ -624,14 +641,14 @@ final class LoginFlow {
 
     private func showDone() {
         guard let t = pending, successAt == nil else { return }
-        doneTitle = "已登录 Cuven max"
-        doneSub = t.user.name.isEmpty ? "欢迎回来" : "欢迎回来，\(t.user.name)"
+        doneTitle = L("已登录 Cuven max")
+        doneSub = t.user.name.isEmpty ? L("欢迎回来") : L("欢迎回来，\(t.user.name)")
         successFrom = pane
         successAt = Date()
         pane = .done
         Haptics.success()
         if UIAccessibility.isVoiceOverRunning {
-            UIAccessibility.post(notification: .announcement, argument: doneTitle + "。" + doneSub)
+            UIAccessibility.post(notification: .announcement, argument: L("\(doneTitle)。\(doneSub)"))
         }
         // 网页版：整段成功动效（2.27 秒）放完再停 1.4 秒自动进入；「减弱动态效果」时 0.9 秒
         let wait = reduceMotion ? 0.9 : 3.67
@@ -954,7 +971,7 @@ private struct LoginScreen: View {
                         .buttonStyle(LoginNavStyle())
                         .hoverEffect(.highlight)
                         .keyboardShortcut(.cancelAction)
-                        .accessibilityLabel("返回")
+                        .accessibilityLabel(L("返回"))
                         .accessibilityIdentifier("login-back")
                         // 横拿时让开灵动岛那一侧的安全区；入场时跟着暗幕一起淡入
                         .opacity(fx.scrim)
@@ -1086,7 +1103,7 @@ private struct LoginScreen: View {
                             .buttonStyle(LoginNavStyle(onLight: true))
                             .hoverEffect(.highlight)
                             .keyboardShortcut(.cancelAction)
-                            .accessibilityLabel("返回")
+                            .accessibilityLabel(L("返回"))
                             .accessibilityIdentifier("login-back")
                             .transition(.opacity)
                     }
@@ -1117,7 +1134,7 @@ private struct LoginScreen: View {
         .onTapGesture { focus = nil }
         .environment(\.colorScheme, .light)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("登录到 Cuven max")
+        .accessibilityLabel(L("登录到 Cuven max"))
     }
 
     // MARK: 各页
@@ -1174,9 +1191,9 @@ private struct LoginScreen: View {
     private func signinPane(_ m: LoginMetrics, _ fx: LoginFx) -> some View {
         let p = LoginFlow.Pane.signin
         return VStack(alignment: .leading, spacing: 0) {
-            title("输入电子邮件以继续", m)
+            title(L("输入电子邮件以继续"), m)
                 .modifier(LoginChildMod(fx: child(p, 0, 0, fx)))
-            sub(Text("使用你的 Cuven 账户登录 Cuven max。"))
+            sub(Text(L("使用你的 Cuven 账户登录 Cuven max。")))
                 .modifier(LoginChildMod(fx: child(p, 1, 1, fx)))
                 .padding(.top, 14)
             userField
@@ -1217,10 +1234,10 @@ private struct LoginScreen: View {
     private var altItems: [LoginAltRow.Item] {
         var items: [LoginAltRow.Item] = []
         if flow.faceIDOffered {
-            items.append(.init(id: "login-biometric", title: "使用\(flow.bio) 登录") { Task { await flow.faceIDLogin() } })
+            items.append(.init(id: "login-biometric", title: L("使用\(flow.bio) 登录")) { Task { await flow.faceIDLogin() } })
         }
         if PairSpec.shared != nil {
-            items.append(.init(id: "login-pair", title: "光学 ID 登录") { pairShowing = true })
+            items.append(.init(id: "login-pair", title: L("光学 ID 登录")) { pairShowing = true })
         }
         return items
     }
@@ -1244,14 +1261,14 @@ private struct LoginScreen: View {
                     .submitLabel(.send)
                     .focused($focus, equals: .email)
                     .onSubmit { if flow.emailSendEnabled { Task { await flow.sendEmailCode() } } }
-                    .accessibilityLabel("电子邮件")
+                    .accessibilityLabel(L("电子邮件"))
                     .accessibilityIdentifier("login-email")
             } tap: { focus = .email }
             .modifier(LoginChildMod(fx: child(p, 2, 2, fx)))
             .padding(.top, 30)
             statusLine(p)
                 .modifier(LoginChildMod(fx: child(p, 3, 3, fx)))
-            LoginCTA(title: "发送验证码", enabled: flow.emailSendEnabled, busy: flow.spinning == p) {
+            LoginCTA(title: L("发送验证码"), enabled: flow.emailSendEnabled, busy: flow.spinning == p) {
                 Task { await flow.sendEmailCode() }
             }
             .accessibilityIdentifier("login-send-code")
@@ -1267,13 +1284,14 @@ private struct LoginScreen: View {
     // ③ 验证码
     private func codePane(_ m: LoginMetrics, _ fx: LoginFx) -> some View {
         let p = LoginFlow.Pane.code
-        var lead = AttributedString("验证码已发送至 ")
-        var mail = AttributedString(flow.otpEmail)
-        mail.foregroundColor = LoginInk.ink
-        mail.font = .system(size: 17, weight: .semibold)
-        lead.append(mail)
+        // 整句一起译（英文的语序、句号不一样），再把邮箱那一段加重
+        var lead = AttributedString(L("验证码已发送至 \(flow.otpEmail)"))
+        if !flow.otpEmail.isEmpty, let r = lead.range(of: flow.otpEmail) {
+            lead[r].foregroundColor = LoginInk.ink
+            lead[r].font = .system(size: 17, weight: .semibold)
+        }
         return VStack(alignment: .leading, spacing: 0) {
-            title("输入验证码", m)
+            title(L("输入验证码"), m)
                 .modifier(LoginChildMod(fx: child(p, 0, 0, fx)))
             sub(Text(lead))
                 .modifier(LoginChildMod(fx: child(p, 1, 1, fx)))
@@ -1306,7 +1324,7 @@ private struct LoginScreen: View {
                 .modifier(LoginChildMod(fx: child(p, 1, 1, fx)))
                 .padding(.top, 14)
             LoginInputBox(focused: focus == .pw1) {
-                secureOrPlain(pwRevealed, text: Binding(get: { flow.pw1 }, set: { flow.pw1Typed($0) }), prompt: "密码")
+                secureOrPlain(pwRevealed, text: Binding(get: { flow.pw1 }, set: { flow.pw1Typed($0) }), prompt: L("密码"))
                     .textContentType(.newPassword)
                     .submitLabel(.next)
                     .focused($focus, equals: .pw1)
@@ -1314,7 +1332,7 @@ private struct LoginScreen: View {
                         if flow.pw2.isEmpty { focus = .pw2 }
                         else if flow.passEnabled { Task { await flow.savePassword() } }
                     }
-                    .accessibilityLabel("密码")
+                    .accessibilityLabel(L("密码"))
                     .accessibilityIdentifier("login-new-password")
             } tap: { focus = .pw1 }
             .overlay(alignment: .topTrailing) {
@@ -1330,12 +1348,12 @@ private struct LoginScreen: View {
             .modifier(LoginChildMod(fx: child(p, 2, 2, fx)))
             .padding(.top, 30)
             LoginInputBox(focused: focus == .pw2) {
-                secureOrPlain(pwRevealed, text: Binding(get: { flow.pw2 }, set: { flow.pw2Typed($0) }), prompt: "再次输入密码")
+                secureOrPlain(pwRevealed, text: Binding(get: { flow.pw2 }, set: { flow.pw2Typed($0) }), prompt: L("再次输入密码"))
                     .textContentType(.newPassword)
                     .submitLabel(.go)
                     .focused($focus, equals: .pw2)
                     .onSubmit { if flow.passEnabled { Task { await flow.savePassword() } } }
-                    .accessibilityLabel("再次输入密码")
+                    .accessibilityLabel(L("再次输入密码"))
                     .accessibilityIdentifier("login-confirm-password")
             } tap: { focus = .pw2 }
             .modifier(LoginChildMod(fx: child(p, 3, 3, fx)))
@@ -1369,7 +1387,7 @@ private struct LoginScreen: View {
             .accessibilityIdentifier("login-enable-biometric")
             .modifier(LoginChildMod(fx: child(p, 3, nil, fx)))
             .padding(.top, 24)
-            LoginAlt(title: "暂不启用", enabled: !flow.faceSaving) { Task { await flow.skipFace() } }
+            LoginAlt(title: L("暂不启用"), enabled: !flow.faceSaving) { Task { await flow.skipFace() } }
                 .modifier(LoginChildMod(fx: child(p, 4, 3, fx)))
                 .padding(.top, 6)
         }
@@ -1383,7 +1401,7 @@ private struct LoginScreen: View {
             sub(Text(flow.doneSub))
                 .modifier(LoginChildMod(fx: fx.doneItem(1)))
                 .padding(.top, 10)
-            LoginCTA(title: "开始观看", enabled: true, busy: false, dark: true) { flow.finish() }
+            LoginCTA(title: L("开始观看"), enabled: true, busy: false, dark: true) { flow.finish() }
                 .accessibilityIdentifier("login-done")
                 .modifier(LoginChildMod(fx: fx.doneItem(2)))
                 .padding(.top, 34)
@@ -1395,7 +1413,7 @@ private struct LoginScreen: View {
     private var userField: some View {
         LoginInputBox(focused: focus == .input) {
             TextField("", text: Binding(get: { flow.input }, set: { flow.userTyped($0) }),
-                      prompt: LoginInk.prompt("电子邮件"))
+                      prompt: LoginInk.prompt(L("电子邮件")))
                 .textContentType(.username)
                 .keyboardType(.emailAddress)
                 .textInputAutocapitalization(.never)
@@ -1403,7 +1421,7 @@ private struct LoginScreen: View {
                 .submitLabel(.next)
                 .focused($focus, equals: .input)
                 .onSubmit { flow.userSubmitted() }
-                .accessibilityLabel("电子邮件")
+                .accessibilityLabel(L("电子邮件"))
                 .accessibilityIdentifier("login-user")
         } tap: { focus = .input }
         .overlay(alignment: .topTrailing) {
@@ -1423,12 +1441,12 @@ private struct LoginScreen: View {
 
     private var passwordField: some View {
         LoginInputBox(focused: focus == .password) {
-            secureOrPlain(passRevealed, text: $flow.password, prompt: "密码")
+            secureOrPlain(passRevealed, text: $flow.password, prompt: L("密码"))
                 .textContentType(.password)
                 .submitLabel(.go)
                 .focused($focus, equals: .password)
                 .onSubmit { Task { await flow.signinSubmit() } }
-                .accessibilityLabel("密码")
+                .accessibilityLabel(L("密码"))
                 .accessibilityIdentifier("login-password")
         } tap: { focus = .password }
         .overlay(alignment: .topTrailing) {
@@ -1475,7 +1493,7 @@ private struct LoginScreen: View {
                 .tint(.clear)
                 .frame(maxWidth: .infinity, minHeight: 62)
                 .focused($focus, equals: .code)
-                .accessibilityLabel("验证码")
+                .accessibilityLabel(L("验证码"))
                 .accessibilityIdentifier("login-code")
             HStack(spacing: 8) {
                 ForEach(0..<6, id: \.self) { i in
@@ -1887,7 +1905,7 @@ private struct LoginMark: View {
                 .font(.system(size: 27, weight: .heavy, design: .rounded))
                 .tracking(-0.035 * 27)
                 .frame(height: 27)
-            Text("账户")
+            Text(L("账户"))
                 .font(.system(size: 18, weight: .semibold))
                 .tracking(0.04 * 18)
                 .frame(height: 18)
@@ -1905,14 +1923,14 @@ private struct LoginFooter: View {
             Rectangle()
                 .fill(LoginInk.line)
                 .frame(height: 1)
-            Text("Cuven max 使用 Cuven 账户")
+            Text(L("Cuven max 使用 Cuven 账户"))
                 .font(.system(size: 20, weight: .bold))
                 .tracking(-0.2)
                 .foregroundStyle(LoginInk.footHead)
                 .cssLineHeight(28, size: 20, weight: .bold)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.top, 30)
-            Text("一个 Cuven 账户即可使用 Cuven max、Cuven TV 及其他 Cuven 服务。")
+            Text(L("一个 Cuven 账户即可使用 Cuven max、Cuven TV 及其他 Cuven 服务。"))
                 .font(.system(size: 16))
                 .foregroundStyle(LoginInk.footText)
                 .cssLineHeight(26.4, size: 16, weight: .regular)
@@ -2125,7 +2143,7 @@ private struct LoginSpinner: View {
             }
             .frame(width: 20, height: 20)
         }
-        .accessibilityLabel("正在处理")
+        .accessibilityLabel(L("正在处理"))
     }
 }
 
@@ -2174,7 +2192,7 @@ private struct LoginEyeButton: View {
         }
         .buttonStyle(LoginEyeStyle())
         .hoverEffect(.highlight)
-        .accessibilityLabel(revealed ? "隐藏密码" : "显示密码")
+        .accessibilityLabel(revealed ? L("隐藏密码") : L("显示密码"))
     }
 }
 

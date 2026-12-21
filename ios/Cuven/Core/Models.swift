@@ -202,7 +202,8 @@ struct Meta: Codable, Hashable, Sendable {
     var rating: Double?
     var type: String?
     var runtime: Int?
-    var genres: [String]?
+    /// 类型名，服务器给的原样（中文：「科幻」）。归类、查找、当键用的读这个；给人看的读 genres
+    var genreNames: [String]?
     var cast: [CastMember]?
     var director: String?
     var stills: [Still]?
@@ -212,7 +213,8 @@ struct Meta: Codable, Hashable, Sendable {
     var originCountry: [String]?
 
     enum CodingKeys: String, CodingKey {
-        case id, title, en, year, poster, posterClean, backdrop, backdropClean, logo, logoChecked, overview, rating, type, runtime, genres, cast, director, stills
+        case id, title, en, year, poster, posterClean, backdrop, backdropClean, logo, logoChecked, overview, rating, type, runtime, cast, director, stills
+        case genreNames = "genres"
         case originalTitle = "original_title"
         case releaseDate = "release_date"
         case originalLanguage = "original_language"
@@ -224,7 +226,7 @@ struct Meta: Codable, Hashable, Sendable {
          runtime: Int? = nil, genres: [String]? = nil, stills: [Still]? = nil) {
         self.id = id; self.title = title; self.en = en; self.year = year; self.poster = poster; self.posterClean = posterClean
         self.backdrop = backdrop; self.logo = logo; self.logoChecked = true; self.overview = overview; self.rating = rating
-        self.type = type; self.runtime = runtime; self.genres = genres; self.stills = stills
+        self.type = type; self.runtime = runtime; self.genreNames = genres; self.stills = stills
     }
 
     init(from decoder: Decoder) throws {
@@ -245,7 +247,7 @@ struct Meta: Codable, Hashable, Sendable {
         rating = c.double(.rating)
         type = c.str(.type)
         runtime = c.int(.runtime)
-        genres = try? c.decodeIfPresent([String].self, forKey: .genres)
+        genreNames = try? c.decodeIfPresent([String].self, forKey: .genreNames)
         cast = try? c.decodeIfPresent([CastMember].self, forKey: .cast)
         director = c.str(.director)
         stills = try? c.decodeIfPresent([Still].self, forKey: .stills)
@@ -255,6 +257,24 @@ struct Meta: Codable, Hashable, Sendable {
 
     /// 有没有封面：海报或纯净海报，至少一张
     var hasArt: Bool { !(poster ?? "").isEmpty || !(posterClean ?? "").isEmpty }
+
+    // MARK: 给人看的（跟界面语言走，见 L10n.swift）。title 存的是服务器给的中文名：查找、当键用的地方照旧读它
+
+    /// 给人看的类型名：英文界面把服务器给的中文类型名查表换成英文（表里没有的原样）
+    var genres: [String]? {
+        get { L10n.isEnglish ? genreNames?.map { L10n.t($0) } : genreNames }
+        set { genreNames = newValue }
+    }
+
+    /// 英文片名：TMDB 的英文名；没有、而原片就是英语片时用原名；都没有是 nil
+    var englishTitle: String? {
+        if let e = en, !e.isEmpty { return e }
+        if originalLanguage == "en", let o = originalTitle, !o.isEmpty { return o }
+        return nil
+    }
+
+    /// 给人看的片名：中文界面是中文名；英文界面优先英文片名，没有还是中文名
+    var displayTitle: String? { L10n.isEnglish ? (englishTitle ?? title) : title }
 }
 
 // MARK: - 剧集（/api/tv、/api/tv/episodes、/api/tmdb/season）
@@ -321,6 +341,24 @@ struct Series: Codable, Hashable, Identifiable, Sendable {
     }
 
     var name: String { title ?? zh ?? en ?? folder ?? "剧集" }
+
+    // MARK: 给人看的（跟界面语言走）。name / seasonLabel 当键、比较用的地方照旧
+
+    /// 给人看的剧名（sm：这一季的元数据）。英文界面：元数据的英文名 → 目录名里的英文名 → 中文名
+    func displayTitle(_ sm: Meta?) -> String {
+        guard L10n.isEnglish else { return sm?.title ?? name }
+        if let t = sm?.englishTitle { return t }
+        if let e = en, !e.isEmpty { return e }
+        return sm?.title ?? name
+    }
+
+    /// 给人看的季标签：服务器给的是「第 2 季」，英文界面是 "Season 2"
+    var seasonText: String? {
+        guard let label = seasonLabel else { return nil }
+        guard L10n.isEnglish else { return label }
+        if let n = season, n > 0 { return L("第 \(n) 季") }
+        return L10n.t(label)
+    }
 }
 
 struct TVPayload: Codable, Sendable {
@@ -549,19 +587,29 @@ enum FilmCategory: String, CaseIterable, Hashable, Sendable {
     /// 片库里的（按下去就放）；否则是影片库索引里有、片库里还没有的（点开是「请求添加」）
     var playable: Bool { self == .playableMovie || self == .playableSeries }
     /// 电影 / 剧集
-    var kind: String { series ? "剧集" : "电影" }
+    var kind: String { series ? L("剧集") : L("电影") }
 
     /// 只看某一年的那一页（全部影片里那一年的「电影 ›」「剧集 ›」）：大标题；nil 就是全部年份的那一页
     func title(year: Int?) -> String {
         guard let year else { return title }
-        return playable ? "\(year) · \(kind)" : "\(year) · 可请求\(kind)"
+        // 一种一句整话（不拿「电影 / 剧集」去拼）：英文的词序、大小写和中文不一样
+        switch self {
+        case .playableMovie: return L("\(year) · 电影")
+        case .playableSeries: return L("\(year) · 剧集")
+        case .requestableMovie: return L("\(year) · 可请求电影")
+        case .requestableSeries: return L("\(year) · 可请求剧集")
+        }
     }
 
     /// 大标题下那一句灰字（只看某一年的那一页）
     func blurb(year: Int?) -> String {
         guard let year else { return blurb }
-        return playable ? "片库中 \(year) 年上映的全部\(kind)，新加入的在前。"
-            : "\(year) 年上映、片库中还没有的\(kind)。轻点即可请求添加。"
+        switch self {
+        case .playableMovie: return L("片库中 \(year) 年上映的全部电影，新加入的在前。")
+        case .playableSeries: return L("片库中 \(year) 年上映的全部剧集，新加入的在前。")
+        case .requestableMovie: return L("\(year) 年上映、片库中还没有的电影。轻点即可请求添加。")
+        case .requestableSeries: return L("\(year) 年上映、片库中还没有的剧集。轻点即可请求添加。")
+        }
     }
     var series: Bool { self == .playableSeries || self == .requestableSeries }
     /// 影片库索引的类别（/app/catalog 的 src）
@@ -569,20 +617,20 @@ enum FilmCategory: String, CaseIterable, Hashable, Sendable {
 
     var title: String {
         switch self {
-        case .playableMovie: return "可立即播放 · 电影"
-        case .playableSeries: return "可立即播放 · 剧集"
-        case .requestableMovie: return "可请求 · 电影"
-        case .requestableSeries: return "可请求 · 剧集"
+        case .playableMovie: return L("可立即播放 · 电影")
+        case .playableSeries: return L("可立即播放 · 剧集")
+        case .requestableMovie: return L("可请求 · 电影")
+        case .requestableSeries: return L("可请求 · 剧集")
         }
     }
 
     /// 大标题下那一句灰字（专区的说明那一句）
     var blurb: String {
         switch self {
-        case .playableMovie: return "片库中的全部电影，新上映的在前。"
-        case .playableSeries: return "片库中的全部剧集，新上映的在前。"
-        case .requestableMovie: return "片库中还没有、可请求添加的电影。"
-        case .requestableSeries: return "片库中还没有、可请求添加的剧集。"
+        case .playableMovie: return L("片库中的全部电影，新上映的在前。")
+        case .playableSeries: return L("片库中的全部剧集，新上映的在前。")
+        case .requestableMovie: return L("片库中还没有、可请求添加的电影。")
+        case .requestableSeries: return L("片库中还没有、可请求添加的剧集。")
         }
     }
 }
@@ -737,16 +785,16 @@ enum Shelf: Hashable {
 
     var title: String {
         switch self {
-        case .newest: return "最新加入"
-        case .picks: return "今日推荐"
-        case .series: return "Cuven TV · 剧集"
-        case .watchlist: return "想看"
-        case .continueWatching: return "继续观看"
-        case .genre(let g): return g
+        case .newest: return L("最新加入")
+        case .picks: return L("今日推荐")
+        case .series: return L("Cuven TV · 剧集")
+        case .watchlist: return L("想看")
+        case .continueWatching: return L("继续观看")
+        case .genre(let g): return L10n.t(g)
         case .category(let c): return c.title
-        case .featured: return "精选电影"
-        case .featuredSeries: return "精选剧集"
-        case .all: return "全部影片"
+        case .featured: return L("精选电影")
+        case .featuredSeries: return L("精选剧集")
+        case .all: return L("全部影片")
         }
     }
 
@@ -755,9 +803,9 @@ enum Shelf: Hashable {
     var blurb: String? {
         switch self {
         case .category(let c): return c.blurb
-        case .genre(let g): return "\(g)电影和剧集，最新加入的在前。"
-        case .featured: return "片库中评分最高的电影。"
-        case .featuredSeries: return "片库中评分最高的剧集。"
+        case .genre(let g): return L("\(L10n.t(g))电影和剧集，最新加入的在前。")
+        case .featured: return L("片库中评分最高的电影。")
+        case .featuredSeries: return L("片库中评分最高的剧集。")
         default: return nil
         }
     }
@@ -802,20 +850,20 @@ enum HomeCategory: String, CaseIterable, Identifiable, Hashable, Sendable {
 
     var title: String {
         switch self {
-        case .animation: return "动画片区"
-        case .action: return "动作片区"
-        case .comedy: return "喜剧片区"
-        case .premium: return "严苛品质区"
+        case .animation: return L("动画片区")
+        case .action: return L("动作片区")
+        case .comedy: return L("喜剧片区")
+        case .premium: return L("严苛品质区")
         }
     }
 
     /// 合集页标题下那一句灰字（参考图「試試這些輕鬆的小品遊戲」那一行）
     var blurb: String {
         switch self {
-        case .animation: return "一笔一画造出来的世界，大人小孩都能看。"
-        case .action: return "追车、格斗、爆破，一场接一场。"
-        case .comedy: return "轻松一下，笑着看完。"
-        case .premium: return "4K 画质，评分 \(PremiumBar.ratingLabel) 分以上。"
+        case .animation: return L("一笔一画造出来的世界，大人小孩都能看。")
+        case .action: return L("追车、格斗、爆破，一场接一场。")
+        case .comedy: return L("轻松一下，笑着看完。")
+        case .premium: return L("4K 画质，评分 \(PremiumBar.ratingLabel) 分以上。")
         }
     }
 

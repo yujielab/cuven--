@@ -74,7 +74,7 @@ struct LoginLanding: View {
                 // 停着的时候时间截在停下那一刻（恢复的那一帧 start 还没挪，也不会跳一下）；
                 // 放完以后前景和图标不再变，给一个放完以后的固定时间（不靠停住的时间线给的日期）
                 let t = introDone ? 3 : clock.time(at: tl.date)
-                scene(t: t, clock: clock, edgeStart: edgeStart, size: size, layout: layout, covers: covers)
+                scene(t: t, clock: clock, edgeStart: edgeStart, size: size, safe: ins, layout: layout, covers: covers)
             }
             .frame(width: size.width, height: size.height)
             .position(x: geo.size.width / 2 + (ins.trailing - ins.leading) / 2,
@@ -136,7 +136,7 @@ struct LoginLanding: View {
         Compat.legacyDevice ? 1.0 / 60 : nil
     }
 
-    private func scene(t: Double, clock: LandingClock, edgeStart: Bool, size: CGSize, layout: LoginLandingLayout,
+    private func scene(t: Double, clock: LandingClock, edgeStart: Bool, size: CGSize, safe: EdgeInsets, layout: LoginLandingLayout,
                        covers: [URL]) -> some View {
         // 用户要的封面从图标那条中轴涌出：iPhone Duo 折起时前景在安全区里居中，平面跟着挪，两边加宽不露边；
         // 通道的宽窄照中轴到近处屏边那一段排（reach），和同样宽的手机一个样子
@@ -158,6 +158,16 @@ struct LoginLanding: View {
                 .equatable()
                 // 动态字体放到 xxLarge 为止（标题一行、按钮一行，再大就挤了）
                 .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+            // 右上角的语言入口（用户要求 2026-12-21「允许 APP 内切换语言」：还没登录，进不了「我的」里的那一项）。
+            // 和前景同一段淡入；垫在品牌底板下面，开场那半秒看不见也点不到。靠安全区的右上角放：
+            // iPhone Duo 折起时顶上没有安全区（状态栏在侧边那一列），离屏幕上沿留 10 点
+            LandingLanguageMenu()
+                .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+                .opacity(LandingRise.fx(min(t, LandingRise.frozen), reduceMotion: reduceMotion).opacity)
+                .allowsHitTesting(t > 0.7)
+                .padding(.top, max(safe.top, 10) + 2)
+                .padding(.trailing, safe.trailing + 12)
+                .frame(width: size.width, height: size.height, alignment: .topTrailing)
             // 品牌底板压在前景上面；落稳以后就停在落点上当图标（不换成图片，不会跳一下），时间同样截住
             BrandCollapseLayer(t: min(t, 2), size: size, target: layout.iconRect, reduceMotion: reduceMotion)
                 .allowsHitTesting(false)
@@ -263,37 +273,37 @@ struct LoginLandingLayout: Equatable, Sendable {
 
     /// 按量到的字高再排一遍：标题（动态字体放大、矮窗口）压到按钮时字往上让，图标跟着让
     func fitted(titleHeight: CGFloat) -> LoginLandingLayout {
-        var L = self
+        var lay = self
         let th = titleHeight > 1 ? titleHeight : estimatedTitleHeight
         let block = th
         let iconGap: CGFloat = compact ? 12 : 14
         // 标题和主按钮之间要放得下那一行字（点按区域 44 点，上下再各让 2 点）
         let linkRoom = linkHeight + 4
-        L.iconRect = nominalIcon
+        lay.iconRect = nominalIcon
         if compact {
             // 矮横屏：字块底边和主按钮之间留出那一行字，图标贴在字块上面
-            L.textTop = primaryTop - linkRoom - block
-            L.iconRect.origin.y = L.textTop - iconGap - L.iconRect.height
+            lay.textTop = primaryTop - linkRoom - block
+            lay.iconRect.origin.y = lay.textTop - iconGap - lay.iconRect.height
         } else {
-            L.textTop = nominalTitleY - th / 2
-            let over = L.textTop + block - (primaryTop - max(18, linkRoom))
+            lay.textTop = nominalTitleY - th / 2
+            let over = lay.textTop + block - (primaryTop - max(18, linkRoom))
             if over > 0 {
-                L.textTop -= over
-                L.iconRect.origin.y -= over
+                lay.textTop -= over
+                lay.iconRect.origin.y -= over
             }
-            let clash = L.iconRect.maxY - (L.textTop - iconGap)
-            if clash > 0 { L.iconRect.origin.y -= clash }
+            let clash = lay.iconRect.maxY - (lay.textTop - iconGap)
+            if clash > 0 { lay.iconRect.origin.y -= clash }
         }
         // 图标顶到状态栏了：贴着字块上面放，缩小一点（最小 36）
         let topLimit = safeTop + 8
-        if L.iconRect.minY < topLimit {
-            let room = L.textTop - iconGap - topLimit
-            let s = max(36, min(L.iconRect.width, room))
-            L.iconRect = CGRect(x: centerX - s / 2, y: L.textTop - iconGap - s, width: s, height: s)
+        if lay.iconRect.minY < topLimit {
+            let room = lay.textTop - iconGap - topLimit
+            let s = max(36, min(lay.iconRect.width, room))
+            lay.iconRect = CGRect(x: centerX - s / 2, y: lay.textTop - iconGap - s, width: s, height: s)
         }
-        L.titleCenterY = L.textTop + th / 2
-        L.linkCenterY = (L.textTop + block + primaryTop) / 2
-        return L
+        lay.titleCenterY = lay.textTop + th / 2
+        lay.linkCenterY = (lay.textTop + block + primaryTop) / 2
+        return lay
     }
 }
 
@@ -332,43 +342,43 @@ private struct LoginLandingForeground: View, Equatable {
     }
 
     var body: some View {
-        let L = layout
+        let lay = layout
         let kt = titleScale / 100
         let kb = bodyScale / 100
         let fx = LandingRise.fx(t, reduceMotion: reduceMotion)
         ZStack(alignment: .topLeading) {
             Text("ideas in motion.")
-                .font(.system(size: L.titleSize * kt, weight: .bold))
+                .font(.system(size: lay.titleSize * kt, weight: .bold))
                 .foregroundStyle(.white)
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
                 .accessibilityAddTraits(.isHeader)
                 .accessibilitySortPriority(3)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { v in measured(v) }
-                .frame(width: L.textWidth)
-                .offset(x: L.centerX - L.textWidth / 2, y: L.textTop)
+                .frame(width: lay.textWidth)
+                .offset(x: lay.centerX - lay.textWidth / 2, y: lay.textTop)
 
             // 用户要求（示意图选了 C）：标题和主按钮之间一行字，点进「注册早期预览访问」（EarlyAccess.swift）
-            LandingLink(fontSize: L.linkSize * kb, height: L.linkHeight, action: onEarlyAccess)
+            LandingLink(fontSize: lay.linkSize * kb, height: lay.linkHeight, action: onEarlyAccess)
                 .accessibilityIdentifier("login-early-access-link")
                 .accessibilitySortPriority(2.5)
-                .frame(width: L.textWidth, height: L.linkHeight)
-                .offset(x: L.centerX - L.textWidth / 2, y: L.linkCenterY - L.linkHeight / 2)
+                .frame(width: lay.textWidth, height: lay.linkHeight)
+                .offset(x: lay.centerX - lay.textWidth / 2, y: lay.linkCenterY - lay.linkHeight / 2)
 
-            LandingButton(title: "使用光学 ID 登录", primary: true, fontSize: L.labelSize * kb,
-                          width: L.buttonWidth, height: L.buttonHeight, action: onPair)
+            LandingButton(title: L("使用光学 ID 登录"), primary: true, fontSize: lay.labelSize * kb,
+                          width: lay.buttonWidth, height: lay.buttonHeight, action: onPair)
                 .accessibilityIdentifier("login-pair-button")
                 .accessibilitySortPriority(2)
-                .offset(x: L.centerX - L.buttonWidth / 2, y: L.primaryTop)
-            LandingButton(title: "使用账户密码登录", primary: false, fontSize: L.labelSize * kb,
-                          width: L.buttonWidth, height: L.buttonHeight, action: onAccount)
+                .offset(x: lay.centerX - lay.buttonWidth / 2, y: lay.primaryTop)
+            LandingButton(title: L("使用账户密码登录"), primary: false, fontSize: lay.labelSize * kb,
+                          width: lay.buttonWidth, height: lay.buttonHeight, action: onAccount)
                 .accessibilityIdentifier("login-account-button")
                 .accessibilitySortPriority(1)
-                .offset(x: L.centerX - L.buttonWidth / 2, y: L.secondaryTop)
+                .offset(x: lay.centerX - lay.buttonWidth / 2, y: lay.secondaryTop)
         }
-        .frame(width: L.size.width, height: L.size.height, alignment: .topLeading)
+        .frame(width: lay.size.width, height: lay.size.height, alignment: .topLeading)
         // 整组一起上浮、去模糊、淡入（PDF：标题和按钮带模糊从底部上浮，主按钮越过落点约 2% 屏高再回落）
-        .offset(y: CGFloat(fx.dy) * L.size.height)
+        .offset(y: CGFloat(fx.dy) * lay.size.height)
         .blur(radius: CGFloat(fx.blur))
         .opacity(fx.opacity)
         // 还看不清的时候不接触摸
@@ -385,9 +395,9 @@ private struct LandingLink: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 0) {
-                Text("还没有账户？")
+                Text(L("还没有账户？", "lead"))
                     .foregroundStyle(Color.white.opacity(0.55))
-                Text("申请早期访问")
+                Text(L("申请早期访问"))
                     .fontWeight(.semibold)
                     .foregroundStyle(Color.white)
                 Image(systemName: "arrow.right")
@@ -405,7 +415,40 @@ private struct LandingLink: View {
         }
         .buttonStyle(LandingLinkStyle())
         .hoverEffect(.highlight)
-        .accessibilityLabel("还没有账户？申请早期访问")
+        .accessibilityLabel(L("还没有账户？申请早期访问"))
+    }
+}
+
+/// 右上角的语言入口：小胶囊上写的是现在这种语言自己的名字（简体中文 / English），换到哪种都认得出；
+/// 点开是和「我的」›「语言」一样的三项（跟随系统 / 简体中文 / English），选了马上换
+private struct LandingLanguageMenu: View {
+    var body: some View {
+        let choice = L10n.choice
+        Menu {
+            Picker(L("界面语言"), selection: Binding(get: { L10n.choice }, set: { L10n.setChoice($0) })) {
+                ForEach(AppLanguage.allCases) { Text($0.title).tag($0) }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "globe")
+                Text(L10n.isEnglish ? AppLanguage.english.title : AppLanguage.chinese.title)
+            }
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(Color.white.opacity(0.9))
+            .lineLimit(1)
+            .padding(.horizontal, 12)
+            .frame(height: 32)
+            .background { Capsule().fill(LandingInk.secondary.opacity(0.82)) }
+            .overlay { Capsule().strokeBorder(Color.white.opacity(0.1), lineWidth: 1) }
+            // 点按区够 44 高，看上去还是 32 高的小胶囊
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+            .contentShape(.hoverEffect, Capsule())
+        }
+        .hoverEffect(.highlight)
+        .accessibilityLabel(L("界面语言"))
+        .accessibilityValue(choice.title)
+        .accessibilityIdentifier("login-language")
     }
 }
 

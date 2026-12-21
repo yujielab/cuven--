@@ -998,9 +998,41 @@ final class AppModel {
 
     func meta(_ v: Video) -> Meta? { metas[v.name] }
 
+    /// 给人看的片名（跟界面语言走：英文界面优先英文片名）
     func title(_ v: Video) -> String {
+        if let t = metas[v.name]?.displayTitle, !t.isEmpty { return t }
+        return FileName.title(v.name)
+    }
+
+    /// 服务器给的中文片名，和界面语言无关。存进观看记录、发给一起看的人的用这个：老版本、别的设备、别人那边认的都是它
+    func rawTitle(_ v: Video) -> String {
         if let t = metas[v.name]?.title, !t.isEmpty { return t }
         return FileName.title(v.name)
+    }
+
+    /// 要存下来、发出去的片名：按路径在片库里找到那一部，用它的中文名；找不到用给的那个
+    func storedTitle(path: String, seriesPath: String?, fallback: String) -> String {
+        if let sp = seriesPath {
+            if let s = series.first(where: { $0.path == sp }) { return seriesMetas[sp]?.title ?? s.name }
+        } else if let v = video(path: path) {
+            return rawTitle(v)
+        }
+        return fallback
+    }
+
+    /// 反过来：存下来的、别人发来的片名换成现在界面语言的。片库里找不到（被移走了、对方的片库不一样）用给的那个
+    func displayTitle(path: String, seriesPath: String?, fallback: String) -> String {
+        if let sp = seriesPath {
+            if let s = series.first(where: { $0.path == sp }) { return s.displayTitle(seriesMetas[sp]) }
+        } else if let v = video(path: path) {
+            return title(v)
+        }
+        return fallback
+    }
+
+    /// 「继续观看」里那一条给人看的片名
+    func displayTitle(_ e: WatchEntry) -> String {
+        displayTitle(path: e.path, seriesPath: e.seriesPath, fallback: e.title)
     }
 
     func year(_ v: Video) -> Int? {
@@ -1267,7 +1299,7 @@ final class AppModel {
         let key = "\(exploreSeed)-\(dataVersion)-\(base.count)-\(watchlist.items.count)-\(metas.count)"
         if let c = exploreCache, c.key == key { return c.list }
         let list = ExploreOrder.order(base, seed: exploreSeed, score: { exploreScore($0) },
-                                      genre: { meta($0)?.genres?.first }, year: { year($0) })
+                                      genre: { meta($0)?.genreNames?.first }, year: { year($0) })
         exploreCache = (key, list)
         return list
     }
@@ -1586,7 +1618,7 @@ final class AppModel {
     private func featuredOrder(_ pool: [Video], slot: Int) -> [Video] {
         let seed = (UInt64(bitPattern: Int64(slot)) &* 0x9E37_79B9_7F4A_7C15) | 1
         return ExploreOrder.order(pool, seed: seed, score: { meta($0)?.rating ?? 6 },
-                                  genre: { meta($0)?.genres?.first }, year: { year($0) })
+                                  genre: { meta($0)?.genreNames?.first }, year: { year($0) })
     }
 
     /// 精选区顶上的立体海报封面：印着片名的海报（一眼认得出是哪一部）——Apple 海报 → TMDB 海报 → Apple 竖版主视觉
@@ -1825,8 +1857,8 @@ final class AppModel {
 
     private func computeGenres() -> [(name: String, count: Int)] {
         var n: [String: Int] = [:]
-        for v in movies { for g in meta(v)?.genres ?? [] { n[g, default: 0] += 1 } }
-        for s in series { for g in seriesMetas[s.path]?.genres ?? [] { n[g, default: 0] += 1 } }
+        for v in movies { for g in meta(v)?.genreNames ?? [] { n[g, default: 0] += 1 } }
+        for s in series { for g in seriesMetas[s.path]?.genreNames ?? [] { n[g, default: 0] += 1 } }
         return n.map { (name: $0.key, count: $0.value) }
             .sorted { $0.count != $1.count ? $0.count > $1.count : $0.name < $1.name }
     }
@@ -1932,9 +1964,9 @@ final class AppModel {
 
     private func computeCategoryEntries(_ c: HomeCategory, limit: Int) -> [HomeEntry] {
         var out: [(year: Int, key: String, entry: HomeEntry)] = []
-        for v in movies where HomeCategory.primary(meta(v)?.genres) == c { out.append((year(v) ?? 0, v.addedKey, .movie(v))) }
+        for v in movies where HomeCategory.primary(meta(v)?.genreNames) == c { out.append((year(v) ?? 0, v.addedKey, .movie(v))) }
         // 同一部剧只出一张卡（用户反馈重复影片）；也只进它的主分类那一个区
-        let shows = uniqueShows(series.filter { seriesCardReady($0) && HomeCategory.primary(seriesMetas[$0.path]?.genres) == c })
+        let shows = uniqueShows(series.filter { seriesCardReady($0) && HomeCategory.primary(seriesMetas[$0.path]?.genreNames) == c })
         for s in shows { out.append((Int(s.year ?? "") ?? 0, s.added ?? "", .series(s))) }
         out.sort { $0.year != $1.year ? $0.year > $1.year : $0.key > $1.key }
         return out.prefix(limit).map(\.entry)
@@ -2037,20 +2069,20 @@ final class AppModel {
     }
 
     func movies(inGenre g: String) -> [Video] {
-        memoized("genre-m-\(g)") { movies.filter { meta($0)?.genres?.contains(g) == true } }
+        memoized("genre-m-\(g)") { movies.filter { meta($0)?.genreNames?.contains(g) == true } }
     }
     /// 同一部剧的几季 / 两份只出一张卡（用户反馈重复影片）
     func series(inGenre g: String) -> [Series] {
-        memoized("genre-s-\(g)") { uniqueShows(series.filter { seriesMetas[$0.path]?.genres?.contains(g) == true }) }
+        memoized("genre-s-\(g)") { uniqueShows(series.filter { seriesMetas[$0.path]?.genreNames?.contains(g) == true }) }
     }
 
     /// 详情页「你可能还喜欢」：和这部片同类型的几部，同的类型越多越靠前，再按评分；不含它自己（同一个 TMDB 编号的别的版本也不算）
     func related(to video: Video, limit: Int = 12) -> [Video] {
-        guard let mine = meta(video), let g = mine.genres, !g.isEmpty else { return [] }
+        guard let mine = meta(video), let g = mine.genreNames, !g.isEmpty else { return [] }
         let wanted = Set(g)
         var scored: [(video: Video, shared: Int, rating: Double)] = []
         for v in movies where v.path != video.path {
-            guard let m = meta(v), let gs = m.genres else { continue }
+            guard let m = meta(v), let gs = m.genreNames else { continue }
             if let id = mine.id, m.id == id { continue }
             let shared = gs.reduce(0) { $0 + (wanted.contains($1) ? 1 : 0) }
             if shared > 0 { scored.append((v, shared, m.rating ?? 0)) }
@@ -2202,7 +2234,7 @@ final class AppModel {
             guard s > 0 else { continue }
             let sub = [year(v).map { String($0) }, m?.genres?.prefix(2).joined(separator: " · ")].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
             // 海报地址排完序、只剩前 80 条以后再算（要跑正则换尺寸；输入一个字母能命中上千部，每打一个字都算一遍会卡）
-            hits.append(SearchHit(kind: .movie(v), title: title(v), subtitle: sub.isEmpty ? "电影" : sub,
+            hits.append(SearchHit(kind: .movie(v), title: title(v), subtitle: sub.isEmpty ? L("电影", "kind") : sub,
                                   image: nil, score: s))
         }
         var showHits: [SearchHit] = []
@@ -2212,8 +2244,8 @@ final class AppModel {
             if s == 0, se.year == q { s = 40 }
             guard s > 0 else { continue }
             // 不写集数（用户要求全局去掉计数）
-            let sub = [se.year, se.seasonLabel].compactMap { $0 }.joined(separator: " · ")
-            showHits.append(SearchHit(kind: .series(se), title: se.name, subtitle: sub,
+            let sub = [se.year, se.seasonText].compactMap { $0 }.joined(separator: " · ")
+            showHits.append(SearchHit(kind: .series(se), title: se.displayTitle(m), subtitle: sub,
                                       image: TMDBImage.url(m?.poster ?? m?.posterClean, "w185"), score: s + 1))
         }
         // 同一部剧只出一行（用户反馈重复影片）：别的季在详情页的季菜单里切

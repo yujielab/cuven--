@@ -151,7 +151,8 @@ final class CatalogArt {
     /// 半份（logoChecked: false，后端那一下 TMDB images 没问成，字标、无字剧照都是空的）：剧照照样先画，
     /// 但不当答案 —— checked = false，不存本机，want() 10 分钟后再问；不然一个月都是没字标、带字的那张剧照
     private func store(_ k: String, _ m: Meta?) {
-        arts[k] = Art(backdrop: m?.backdropClean ?? m?.backdrop, logo: m?.logo, genre: m?.genres?.first,
+        // 类型存服务器给的原名（genreNames）：这一份在本机放一个月，存成当时界面语言的话换了语言还是旧的；显示的地方再 L10n.t
+        arts[k] = Art(backdrop: m?.backdropClean ?? m?.backdrop, logo: m?.logo, genre: m?.genreNames?.first,
                       at: Date().timeIntervalSince1970, checked: m?.logoChecked != false)
     }
 

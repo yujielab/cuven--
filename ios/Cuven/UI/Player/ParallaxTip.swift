@@ -103,7 +103,7 @@ struct ParallaxTipBubble: View {
         // 读屏：两句合成一个，点一下收起这一次
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
-        .accessibilityHint("轻点收起提示")
+        .accessibilityHint(L("轻点收起提示"))
         .accessibilityAction { model.onTap?() }
     }
 
@@ -111,7 +111,7 @@ struct ParallaxTipBubble: View {
         Button {
             model.onNever?()
         } label: {
-            Text("不再提醒")
+            Text(L("不再提醒"))
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(.white)
                 .padding(.horizontal, 10)
@@ -120,15 +120,16 @@ struct ParallaxTipBubble: View {
         }
         .buttonStyle(.plain)
         .fixedSize()
-        .accessibilityHint("以后播放时不再显示此提示")
+        .accessibilityHint(L("以后播放时不再显示此提示"))
     }
 }
 
 /// ParallaxPlayerHost 每一帧喂按钮的位置、系统控件的透明度和正在播的那一集；什么时候出、放哪、什么时候收都在这里
 @MainActor
 final class ParallaxFeatureTip {
-    nonisolated static let title = "Cuven Max 的全新舒适光学观影已推出！"
-    nonisolated static let message = "我们为您喜爱的影片添加了纵深感。"
+    // 用的时候再算：换了界面语言跟着变
+    nonisolated static var title: String { L("Cuven Max 的全新舒适光学观影已推出！") }
+    nonisolated static var message: String { L("我们为您喜爱的影片添加了纵深感。") }
     /// 点过「不再提醒」。第一版（build 592）露出 8 秒就记成看过、存在 cuven_parallax_tip_seen_v1，那个不再读：
     /// 那时没有「不再提醒」可点，记下的不算用户说不要
     private nonisolated static let neverKey = "cuven_parallax_tip_never_v1"
@@ -252,7 +253,9 @@ final class ParallaxFeatureTip {
             let reduce = UIAccessibility.isReduceMotionEnabled
             withAnimation(reduce ? .easeOut(duration: 0.25) : .spring(duration: 0.45, bounce: 0.22)) { self.model.shown = true }
             if UIAccessibility.isVoiceOverRunning {
-                UIAccessibility.post(notification: .announcement, argument: ParallaxFeatureTip.title + ParallaxFeatureTip.message)
+                // 两句连着念。英文的标题不带句末标点，中间的停顿写在英文表里（键「%@%@##tip」）
+                UIAccessibility.post(notification: .announcement,
+                                     argument: L("\(ParallaxFeatureTip.title)\(ParallaxFeatureTip.message)", "tip"))
             }
         }
     }

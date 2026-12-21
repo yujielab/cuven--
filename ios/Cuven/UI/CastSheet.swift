@@ -41,7 +41,7 @@ struct CastSheet: View {
             }
             .listStyle(.plain)
             // C12：短标题
-            .navigationTitle("演员")
+            .navigationTitle(L("演员"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { closeButton }
         }
@@ -67,12 +67,12 @@ struct CastRow: View {
         HStack(spacing: 14) {
             CastPhoto(member: member, size: 44)
             VStack(alignment: .leading, spacing: 2) {
-                Text(member.name.isEmpty ? "未知演员" : member.name)
+                Text(member.name.isEmpty ? L("未知演员") : member.name)
                     .font(.body)
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                 if let ch = member.character, !ch.isEmpty {
-                    Text("饰 " + ch)
+                    Text(L("饰 \(ch)"))
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)

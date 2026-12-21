@@ -79,7 +79,7 @@ struct FeedbackSheet: View {
                             .multilineTextAlignment(.center)
                         // 上传不了（服务器拦着、没网）：改用系统的分享，把报告和截图直接发出去
                         Button(action: share) {
-                            Text("改用分享发送")
+                            Text(L("改用分享发送"))
                                 .frame(minHeight: 44)
                                 .contentShape(Rectangle())
                         }
@@ -91,7 +91,7 @@ struct FeedbackSheet: View {
                     submitButton
                 }
                 .padding(.top, 12)
-                Text("提交的截图、描述和诊断信息（设备与 App 状态、最近的日志）会发给 Cuven，只用来诊断问题和改进 App。")
+                Text(L("提交的截图、描述和诊断信息（设备与 App 状态、最近的日志）会发给 Cuven，只用来诊断问题和改进 App。"))
                     .font(.footnote)
                     .foregroundStyle(Color(white: 0.45))
                     .multilineTextAlignment(.center)
@@ -113,7 +113,7 @@ struct FeedbackSheet: View {
     /// 顶上：居中「报告问题」，右上角白色圆钮的叉
     private var header: some View {
         ZStack {
-            Text("报告问题")
+            Text(L("报告问题"))
                 .font(.title3.weight(.semibold))
                 .foregroundStyle(Color.black)
                 .accessibilityAddTraits(.isHeader)
@@ -134,7 +134,7 @@ struct FeedbackSheet: View {
                 // 外接键盘：Esc 关闭
                 .keyboardShortcut(.cancelAction)
                 .disabled(phase == .sending)
-                .accessibilityLabel("关闭")
+                .accessibilityLabel(L("关闭"))
             }
         }
     }
@@ -145,7 +145,7 @@ struct FeedbackSheet: View {
             if let screenshot, keepShot {
                 thumbnail(screenshot)
             }
-            TextField("描述遇到的问题，以及怎样操作会出现", text: $text, axis: .vertical)
+            TextField(L("描述遇到的问题，以及怎样操作会出现"), text: $text, axis: .vertical)
                 .font(.body)
                 .foregroundStyle(Color.black)
                 .lineLimit(3...10)
@@ -183,24 +183,24 @@ struct FeedbackSheet: View {
                 .buttonStyle(.plain)
                 .padding(-1)
                 .disabled(phase != .editing)
-                .accessibilityLabel("去掉截图")
+                .accessibilityLabel(L("去掉截图"))
             }
-            .accessibilityLabel("当前页面的截图")
+            .accessibilityLabel(L("当前页面的截图"))
     }
 
     /// 白卡片：晃动开关
     private var shakeCard: some View {
         HStack(spacing: 16) {
             VStack(alignment: .leading, spacing: 6) {
-                Text("晃动 \(Self.device) 报告问题")
+                Text(L("晃动 \(Self.device) 报告问题"))
                     .font(.body)
                     .foregroundStyle(Color.black)
-                Text("在任意页面晃动 \(Self.device) 即可报告问题。")
+                Text(L("在任意页面晃动 \(Self.device) 即可报告问题。"))
                     .font(.subheadline)
                     .foregroundStyle(Color(white: 0.45))
             }
             Spacer(minLength: 0)
-            Toggle("晃动 \(Self.device) 报告问题", isOn: $shake)
+            Toggle(L("晃动 \(Self.device) 报告问题"), isOn: $shake)
                 .labelsHidden()
                 .tint(Color(red: 0.2, green: 0.52, blue: 1))
         }
@@ -216,12 +216,12 @@ struct FeedbackSheet: View {
             ZStack {
                 switch phase {
                 case .editing:
-                    Text("提交")
+                    Text(L("提交"))
                 case .sending:
                     ProgressView()
                         .tint(Color.white)
                 case .sent:
-                    Label("已提交，谢谢", systemImage: "checkmark")
+                    Label(L("已提交，谢谢"), systemImage: "checkmark")
                 }
             }
             .font(.title3.weight(.semibold))
@@ -259,7 +259,7 @@ struct FeedbackSheet: View {
                 _ = try await FeedbackCenter.shared.submit(description: description, screenshot: shot)
                 Haptics.success()
                 withAnimation(.easeOut(duration: 0.25)) { phase = .sent }
-                UIAccessibility.post(notification: .announcement, argument: "已提交，谢谢")
+                UIAccessibility.post(notification: .announcement, argument: L("已提交，谢谢"))
                 try? await Task.sleep(for: .milliseconds(1100))
                 onClose()
             } catch {
@@ -271,7 +271,7 @@ struct FeedbackSheet: View {
                 } else if (error as NSError).domain == NSURLErrorDomain {
                     why = FriendlyError.message(error)
                 } else {
-                    why = "无法提交。请稍后再试。"
+                    why = L("无法提交。请稍后再试。")
                 }
                 withAnimation(.easeOut(duration: 0.2)) {
                     failure = why

@@ -166,11 +166,11 @@ struct AvatarViewer: View {
                             .scaledToFit()
                             .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
                             .frame(maxWidth: max(0, side), maxHeight: max(0, side))
-                            .accessibilityLabel("头像")
+                            .accessibilityLabel(L("头像"))
                             .accessibilityAddTraits(.isImage)
                     }
                     Button { dismiss() } label: {
-                        Text("返回个人设置")
+                        Text(L("返回个人设置"))
                             .font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 24)
@@ -271,7 +271,7 @@ struct AccountView: View {
         self.inTab = inTab
     }
 
-    private var displayName: String { account.displayName.isEmpty ? "访客" : account.displayName }
+    private var displayName: String { account.displayName.isEmpty ? L("访客") : account.displayName }
 
     var body: some View {
         ZoomStack {
@@ -293,6 +293,8 @@ struct AccountView: View {
                         playbackGroup
                         // 智能添加按钮（用户要求 2026-12-19：iPhone Duo 以外的机型也能在设置里预览、打开）
                         if !duoColumn { interfaceGroup }
+                        // 界面语言（用户要求 2026-12-21「允许APP内切换语言」）：iPhone Duo 折起时也有
+                        languageGroup
                         compatGroup
                         // 反馈（用户要求的晃动反馈：不晃也能从这里报告问题，晃动开关也在这里）
                         feedbackGroup
@@ -335,15 +337,15 @@ struct AccountView: View {
                                   leading: hsc == .compact ? 16 : 24, tint: tint)
             }
             // 文案照网页版的退出确认（logout-sheet）；仍是系统的确认（C44、C47）
-            .confirmationDialog("要退出登录吗？", isPresented: $confirmSignOut, titleVisibility: .visible) {
-                Button("退出登录", role: .destructive) {
+            .confirmationDialog(L("要退出登录吗？"), isPresented: $confirmSignOut, titleVisibility: .visible) {
+                Button(L("退出登录"), role: .destructive) {
                     dismiss()
                     // 登录层淡入（网页版鉴权层打开：0.28 秒 --silk-in）
                     withAnimation(.timingCurve(0.22, 0.68, 0.28, 1, duration: 0.28)) { account.signOut() }
                 }
-                Button("取消", role: .cancel) {}
+                Button(L("取消"), role: .cancel) {}
             } message: {
-                Text("退出后，下次使用需要重新登录。")
+                Text(L("退出后，下次使用需要重新登录。"))
             }
             .sheet(item: $profileSheet) { ProfileSheetView(sheet: $0) }
             // 不用 zoom 转场：它给头像套了一层方的容器，头像的软影落在方块上，头像四周出现一圈方形的暗影（用户截图）
@@ -408,8 +410,8 @@ struct AccountView: View {
                 .shadow(color: .black.opacity(0.25), radius: 14, y: 8)
         }
         .buttonStyle(PressableStyle(scale: 0.96))
-        .accessibilityLabel("头像")
-        .accessibilityHint(hasPhoto ? "查看大头像" : "更改头像")
+        .accessibilityLabel(L("头像"))
+        .accessibilityHint(hasPhoto ? L("查看大头像") : L("更改头像"))
         .accessibilityIdentifier("account-header-avatar")
     }
 
@@ -427,14 +429,14 @@ struct AccountView: View {
 
     /// 观看：点进去是整页清单（在这一页里推进去）。行里不写「共 N 部」（用户要求全局去掉影片计数）
     private var watchingGroup: some View {
-        AccountGroup(title: "观看") {
+        AccountGroup(title: L("观看")) {
             NavigationLink(value: Route.shelf(.continueWatching)) {
-                AccountRow(icon: "play.circle", title: "继续观看") { AccountChevron() }
+                AccountRow(icon: "play.circle", title: L("继续观看")) { AccountChevron() }
             }
             .buttonStyle(AccountRowPress())
             AccountDivider()
             NavigationLink(value: Route.shelf(.watchlist)) {
-                AccountRow(icon: "bookmark", title: "想看") { AccountChevron() }
+                AccountRow(icon: "bookmark", title: L("想看")) { AccountChevron() }
             }
             .buttonStyle(AccountRowPress())
             AccountDivider()
@@ -443,7 +445,7 @@ struct AccountView: View {
             Button {
                 WatchParty.shared.openInvites(model: model)
             } label: {
-                AccountRow(icon: "person.2", title: "一起看邀请", subtitle: watchInviteText) { AccountChevron() }
+                AccountRow(icon: "person.2", title: L("一起看邀请"), subtitle: watchInviteText) { AccountChevron() }
             }
             .buttonStyle(AccountRowPress())
             .accessibilityIdentifier("account-watch-join")
@@ -453,7 +455,7 @@ struct AccountView: View {
                 WidgetStudioView()
                     .dsSoftTopEdge()
             } label: {
-                AccountRow(icon: "square.grid.2x2", title: "小组件") { AccountChevron() }
+                AccountRow(icon: "square.grid.2x2", title: L("小组件")) { AccountChevron() }
             }
             .buttonStyle(AccountRowPress())
             .accessibilityIdentifier("account-widgets")
@@ -471,7 +473,7 @@ struct AccountView: View {
     /// 「一起看邀请」那一行的说明：有几个邀请；没有就说怎么会有
     private var watchInviteText: String {
         let n = WatchInboxStore.shared.invites.count
-        return n > 0 ? "\(n) 个好友邀请你一起看" : "好友 @ 你一起看时会出现在这里"
+        return n > 0 ? L("\(n) 个好友邀请你一起看") : L("好友 @ 你一起看时会出现在这里")
     }
 
     /// 新片上架通知：打开开关的那一刻才向系统要通知权限，不在启动时、也不在隐私闸门里问（C78、C79）。
@@ -479,18 +481,18 @@ struct AccountView: View {
     /// 并在「观看」那一组里（用户要求）
     @ViewBuilder
     private var notifyRows: some View {
-        AccountRow(icon: "bell", title: "新片上架通知",
-                   subtitle: notifyWanted && notifyBlocked ? "通知已在「设置」中关闭" : "有新影片上架时通知你") {
-            Toggle("新片上架通知", isOn: notifyBinding)
+        AccountRow(icon: "bell", title: L("新片上架通知"),
+                   subtitle: notifyWanted && notifyBlocked ? L("通知已在「设置」中关闭") : L("有新影片上架时通知你")) {
+            Toggle(L("新片上架通知"), isOn: notifyBinding)
                 .labelsHidden()
-                .accessibilityHint("有新影片上架时通知你")
+                .accessibilityHint(L("有新影片上架时通知你"))
                 .tint(.green)
                 .accessibilityIdentifier("account-notify")
         }
         if notifyWanted && notifyBlocked {
             AccountDivider()
             Button { openNotificationSettings() } label: {
-                AccountRow(icon: "gearshape", title: "打开设置", subtitle: "在「设置」中允许 Cuven 发送通知") { AccountChevron() }
+                AccountRow(icon: "gearshape", title: L("打开设置"), subtitle: L("在「设置」中允许 Cuven 发送通知")) { AccountChevron() }
             }
             .buttonStyle(AccountRowPress())
             .accessibilityIdentifier("account-notify-settings")
@@ -501,58 +503,58 @@ struct AccountView: View {
         let audio = TrackPrefs.Audio(rawValue: audioPref) ?? .auto
         let subtitle = TrackPrefs.Subtitle(rawValue: subtitlePref) ?? .auto
         let interpolation = FrameInterpolation.Mode(rawValue: interpolationMode) ?? .off
-        return AccountGroup(title: "播放") {
-            AccountRow(icon: "forward.end", title: "自动播放下一集", subtitle: "一集播完后自动播放下一集") {
-                Toggle("自动播放下一集", isOn: $autoplayNext)
+        return AccountGroup(title: L("播放", "settings")) {
+            AccountRow(icon: "forward.end", title: L("自动播放下一集"), subtitle: L("一集播完后自动播放下一集")) {
+                Toggle(L("自动播放下一集"), isOn: $autoplayNext)
                     .labelsHidden()
-                    .accessibilityHint("一集播完后自动播放下一集")
+                    .accessibilityHint(L("一集播完后自动播放下一集"))
                     .tint(.green)
             }
             AccountDivider()
             // 流畅插帧（用户要求「自研管线和思路，最大化利用插帧」；「仅系统插帧」是先做的那一版，留着对比）：整行是一颗系统弹出菜单
             Menu {
-                Picker("流畅插帧", selection: $interpolationMode) {
+                Picker(L("流畅插帧"), selection: $interpolationMode) {
                     ForEach(FrameInterpolation.Mode.allCases) { Text($0.label).tag($0.rawValue) }
                 }
             } label: {
-                AccountRow(icon: "film.stack", title: "流畅插帧", subtitle: interpolation.hint) {
+                AccountRow(icon: "film.stack", title: L("流畅插帧"), subtitle: interpolation.hint) {
                     AccountMenuValue(interpolation.label)
                 }
             }
             .menuStyle(.button)
             .buttonStyle(AccountRowPress())
-            .accessibilityLabel("流畅插帧")
+            .accessibilityLabel(L("流畅插帧"))
             .accessibilityValue(interpolation.label)
             .accessibilityHint(interpolation.hint)
             AccountDivider()
             if interpolation != .off, diagnosticsAllowed {
                 Menu {
-                    Picker("插帧诊断", selection: $interpolationDiagnostics) {
+                    Picker(L("插帧诊断"), selection: $interpolationDiagnostics) {
                         ForEach(FrameInterpolation.Diagnostics.allCases) { Text($0.label).tag($0.rawValue) }
                     }
                 } label: {
-                    AccountRow(icon: "waveform.path.ecg", title: "插帧诊断", subtitle: "在左上角显示插帧数据") {
+                    AccountRow(icon: "waveform.path.ecg", title: L("插帧诊断"), subtitle: L("在左上角显示插帧数据")) {
                         AccountMenuValue(interpolationDiagnosticsValue.label)
                     }
                 }
                 .menuStyle(.button)
                 .buttonStyle(AccountRowPress())
-                .accessibilityLabel("插帧诊断")
+                .accessibilityLabel(L("插帧诊断"))
                 .accessibilityValue(interpolationDiagnosticsValue.label)
                 AccountDivider()
             }
             if interpolation == .motion {
-                AccountRow(icon: "brain", title: "神经关键帧", subtitle: "画面复杂时改用系统插帧，过渡更自然；关闭后更省电") {
-                    Toggle("神经关键帧", isOn: $interpolationNeural)
+                AccountRow(icon: "brain", title: L("神经关键帧"), subtitle: L("画面复杂时改用系统插帧，过渡更自然；关闭后更省电")) {
+                    Toggle(L("神经关键帧"), isOn: $interpolationNeural)
                         .labelsHidden()
-                        .accessibilityHint("画面复杂时改用系统插帧，过渡更自然；关闭后更省电")
+                        .accessibilityHint(L("画面复杂时改用系统插帧，过渡更自然；关闭后更省电"))
                         .tint(.green)
                 }
                 AccountDivider()
-                AccountRow(icon: "sun.max", title: "HDR 也插帧（实验）", subtitle: "适用于 HDR10 和 HLG，杜比视界始终原样播放") {
-                    Toggle("HDR 也插帧（实验）", isOn: $interpolationHDR)
+                AccountRow(icon: "sun.max", title: L("HDR 也插帧（实验）"), subtitle: L("适用于 HDR10 和 HLG，杜比视界始终原样播放")) {
+                    Toggle(L("HDR 也插帧（实验）"), isOn: $interpolationHDR)
                         .labelsHidden()
-                        .accessibilityHint("适用于 HDR10 和 HLG，杜比视界始终原样播放")
+                        .accessibilityHint(L("适用于 HDR10 和 HLG，杜比视界始终原样播放"))
                         .tint(.green)
                 }
                 AccountDivider()
@@ -564,32 +566,32 @@ struct AccountView: View {
             // 「影院光影」「光影实验室」两行按用户要求移除（参数固定，模式在播放器 Touch Bar 的「光效」上换）
             // 首选音轨 / 首选字幕（用户要求「允许设置字幕和音轨首选项」）：整行是一颗系统弹出菜单，勾着当前那一项（C11）
             Menu {
-                Picker("首选音轨", selection: $audioPref) {
+                Picker(L("首选音轨"), selection: $audioPref) {
                     ForEach(TrackPrefs.Audio.allCases) { Text($0.label).tag($0.rawValue) }
                 }
             } label: {
-                AccountRow(icon: "waveform", title: "首选音轨", subtitle: audio.hint) {
+                AccountRow(icon: "waveform", title: L("首选音轨"), subtitle: audio.hint) {
                     AccountMenuValue(audio.label)
                 }
             }
             .menuStyle(.button)
             .buttonStyle(AccountRowPress())
-            .accessibilityLabel("首选音轨")
+            .accessibilityLabel(L("首选音轨"))
             .accessibilityValue(audio.label)
             .accessibilityHint(audio.hint)
             AccountDivider()
             Menu {
-                Picker("首选字幕", selection: $subtitlePref) {
+                Picker(L("首选字幕"), selection: $subtitlePref) {
                     ForEach(TrackPrefs.Subtitle.allCases) { Text($0.label).tag($0.rawValue) }
                 }
             } label: {
-                AccountRow(icon: "captions.bubble", title: "首选字幕", subtitle: subtitle.hint) {
+                AccountRow(icon: "captions.bubble", title: L("首选字幕"), subtitle: subtitle.hint) {
                     AccountMenuValue(subtitle.label)
                 }
             }
             .menuStyle(.button)
             .buttonStyle(AccountRowPress())
-            .accessibilityLabel("首选字幕")
+            .accessibilityLabel(L("首选字幕"))
             .accessibilityValue(subtitle.label)
             .accessibilityHint(subtitle.hint)
             // 在线字幕服务的状态（用户要求）：正常 / 额度用完 / 账号不对 / 连不上 / 没开启；点一下重新检测（AccountSubsStatus.swift）
@@ -608,12 +610,12 @@ struct AccountView: View {
 
     /// 「界面」：智能添加按钮。上面一块能点的预览（和详情页同一颗「+」），下面是开关
     private var interfaceGroup: some View {
-        AccountGroup(title: "界面") {
+        AccountGroup(title: L("界面")) {
             SmartAddPreview()
-            AccountRow(icon: "plus.circle", title: "智能添加按钮", subtitle: "详情页的返回和下载收进一颗「+」，轻点展开、滑动选择") {
-                Toggle("智能添加按钮", isOn: $smartAdd)
+            AccountRow(icon: "plus.circle", title: L("智能添加按钮"), subtitle: L("详情页的返回和下载收进一颗「+」，轻点展开、滑动选择")) {
+                Toggle(L("智能添加按钮"), isOn: $smartAdd)
                     .labelsHidden()
-                    .accessibilityHint("详情页的返回和下载收进一颗「+」，轻点展开、滑动选择")
+                    .accessibilityHint(L("详情页的返回和下载收进一颗「+」，轻点展开、滑动选择"))
                     .tint(.green)
                     .accessibilityIdentifier("account-smart-add")
             }
@@ -621,22 +623,46 @@ struct AccountView: View {
         .sensoryFeedback(.selection, trigger: smartAdd)
     }
 
+    /// 「语言」：界面语言（跟随系统 / 简体中文 / English）。整行是一颗系统弹出菜单，和「流畅插帧」那一行一样。
+    /// 选了马上换，停在这一页不动（L10n.setChoice：用过 L() 的视图自己重画）；系统自己的界面（播放器的音轨 / 字幕菜单、
+    /// 系统弹窗的按钮）下次打开 App 时跟上
+    private var languageGroup: some View {
+        let choice = L10n.choice
+        return AccountGroup(title: L("语言")) {
+            Menu {
+                Picker(L("界面语言"), selection: Binding(get: { L10n.choice }, set: { L10n.setChoice($0) })) {
+                    ForEach(AppLanguage.allCases) { Text($0.title).tag($0) }
+                }
+            } label: {
+                AccountRow(icon: "globe", title: L("界面语言"), subtitle: L("更改后立即生效")) {
+                    AccountMenuValue(choice.title)
+                }
+            }
+            .menuStyle(.button)
+            .buttonStyle(AccountRowPress())
+            .accessibilityLabel(L("界面语言"))
+            .accessibilityValue(choice.title)
+            .accessibilityIdentifier("account-language")
+        }
+        .sensoryFeedback(.selection, trigger: choice)
+    }
+
     /// 播放器诊断（用户要求「加一个播放器诊断 hud 设置」：画面停在一帧、声音照走时截图反馈；Core/PlayerDiagnostics.swift）：
     /// 整行是一颗系统弹出菜单，和「插帧诊断」一样；选了「画面帧检测」说明换成耗电的提醒
     private var playerDiagnosticsRow: some View {
         let level = PlayerDiagnostics.Level(rawValue: playerDiagnostics) ?? .off
         return Menu {
-            Picker("播放器诊断", selection: $playerDiagnostics) {
+            Picker(L("播放器诊断"), selection: $playerDiagnostics) {
                 ForEach(PlayerDiagnostics.Level.allCases) { Text($0.label).tag($0.rawValue) }
             }
         } label: {
-            AccountRow(icon: "stethoscope", title: "播放器诊断", subtitle: level.hint) {
+            AccountRow(icon: "stethoscope", title: L("播放器诊断"), subtitle: level.hint) {
                 AccountMenuValue(level.label)
             }
         }
         .menuStyle(.button)
         .buttonStyle(AccountRowPress())
-        .accessibilityLabel("播放器诊断")
+        .accessibilityLabel(L("播放器诊断"))
         .accessibilityValue(level.label)
         .accessibilityHint(level.hint)
     }
@@ -647,10 +673,10 @@ struct AccountView: View {
 
     /// 改进兼容性（用户要求：iPad（第 9 代）和更早的机型放不了）。说明照实写：改的是片源的规格标记，画面数据不变
     private var compatGroup: some View {
-        AccountGroup(title: "兼容性") {
-            AccountRow(icon: "ipad.landscape", title: "改进兼容性",
-                       subtitle: compatLevel == .enhanced ? "适用于无法播放 4K、HDR 或杜比视界的设备和显示器" : "适用于 iPad（第 9 代）及更早机型") {
-                Picker("改进兼容性", selection: $compatLevel) {
+        AccountGroup(title: L("兼容性")) {
+            AccountRow(icon: "ipad.landscape", title: L("改进兼容性"),
+                       subtitle: compatLevel == .enhanced ? L("适用于无法播放 4K、HDR 或杜比视界的设备和显示器") : L("适用于 iPad（第 9 代）及更早机型")) {
+                Picker(L("改进兼容性"), selection: $compatLevel) {
                     ForEach(Compat.Level.allCases) { Text($0.title).tag($0) }
                 }
                 .pickerStyle(.menu)
@@ -673,23 +699,23 @@ struct AccountView: View {
     @ViewBuilder
     private var securityGroup: some View {
         if let s = account.session {
-            AccountGroup(title: "登录与安全") {
+            AccountGroup(title: L("登录与安全")) {
                 if account.loginRequired && account.biometryAvailable {
-                    AccountRow(icon: account.biometrySymbol, title: "使用\(account.biometryName) 登录", subtitle: "下次轻点一下即可登录") {
-                        Toggle("使用\(account.biometryName) 登录", isOn: faceIDBinding)
+                    AccountRow(icon: account.biometrySymbol, title: L("使用\(account.biometryName) 登录"), subtitle: L("下次轻点一下即可登录")) {
+                        Toggle(L("使用\(account.biometryName) 登录"), isOn: faceIDBinding)
                             .labelsHidden()
-                            .accessibilityHint("下次轻点一下即可登录")
+                            .accessibilityHint(L("下次轻点一下即可登录"))
                             .tint(.green)
                     }
                     AccountDivider()
                 }
                 // 「登录时间」「扫描登录其他设备」两行按用户要求移除（扫描在主页头像旁边的「光学扫描」圆钮）
-                AccountRow(icon: "key", title: "登录方式") { AccountValue(Self.methodName(s.method, bio: account.biometryName)) }
+                AccountRow(icon: "key", title: L("登录方式")) { AccountValue(Self.methodName(s.method, bio: account.biometryName)) }
                 // 新后端一台设备一条登录：看有哪些、登出不认识的（新设备登录的提醒邮件让用户来这里）
                 if s.method != "demo" {
                     AccountDivider()
                     Button { profileSheet = .devices } label: {
-                        AccountRow(icon: "laptopcomputer.and.iphone", title: "登录的设备", subtitle: "查看并管理已登录的设备") { AccountChevron() }
+                        AccountRow(icon: "laptopcomputer.and.iphone", title: L("登录的设备"), subtitle: L("查看并管理已登录的设备")) { AccountChevron() }
                     }
                     .buttonStyle(AccountRowPress())
                     .accessibilityIdentifier("account-devices")
@@ -700,19 +726,19 @@ struct AccountView: View {
 
     /// 反馈：「报告问题」打开和晃动一样的那一页（截下当前页面），下面晃动的开关
     private var feedbackGroup: some View {
-        AccountGroup(title: "反馈") {
+        AccountGroup(title: L("反馈")) {
             Button {
                 FeedbackCenter.shared.open()
             } label: {
-                AccountRow(icon: "exclamationmark.bubble", title: "报告问题", subtitle: "附上当前页面的截图和诊断信息") { AccountChevron() }
+                AccountRow(icon: "exclamationmark.bubble", title: L("报告问题"), subtitle: L("附上当前页面的截图和诊断信息")) { AccountChevron() }
             }
             .buttonStyle(AccountRowPress())
             .accessibilityIdentifier("account-report-problem")
             AccountDivider()
-            AccountRow(icon: "iphone.radiowaves.left.and.right", title: "晃动报告问题", subtitle: "在任意页面晃动设备即可报告问题") {
-                Toggle("晃动报告问题", isOn: $shakeFeedback)
+            AccountRow(icon: "iphone.radiowaves.left.and.right", title: L("晃动报告问题"), subtitle: L("在任意页面晃动设备即可报告问题")) {
+                Toggle(L("晃动报告问题"), isOn: $shakeFeedback)
                     .labelsHidden()
-                    .accessibilityHint("在任意页面晃动设备即可报告问题")
+                    .accessibilityHint(L("在任意页面晃动设备即可报告问题"))
                     .tint(.green)
             }
         }
@@ -724,7 +750,7 @@ struct AccountView: View {
         if account.loginRequired {
             AccountCard {
                 Button { confirmSignOut = true } label: {
-                    Text("退出登录")
+                    Text(L("退出登录"))
                         .font(.body.weight(.semibold))
                         // 系统深色下的红（以前偏粉的 #FF6B61：设计复查）
                         .foregroundStyle(Color(red: 1.0, green: 0.27, blue: 0.23))
@@ -739,16 +765,16 @@ struct AccountView: View {
 
     static func methodName(_ m: String, bio: String) -> String {
         switch m {
-        case "password": return "密码"
-        case "otp", "email_otp": return "电子邮件验证码"
-        case "reset": return "重设密码"
+        case "password": return L("密码")
+        case "otp", "email_otp": return L("电子邮件验证码")
+        case "reset": return L("重设密码")
         case "faceid": return bio
-        case "register": return "新建账户"
-        case "pair": return "光学配对"
-        case "demo": return "演示"
+        case "register": return L("新建账户")
+        case "pair": return L("光学配对")
+        case "demo": return L("演示")
         // 不认得的方式不把服务端的代码原样给人看（2026-12-19 发行前文案整理）；空的就不写
         case "": return ""
-        default: return "其他方式"
+        default: return L("其他方式")
         }
     }
 
@@ -845,22 +871,22 @@ private struct AccountClearContinueRow: View {
             confirm = true
         } label: {
             // 和别的页「未能添加」、系统深色下的红同一种（以前是偏粉的 #FF6B61：设计复查）
-            AccountRow(icon: "clock.arrow.circlepath", title: "清除继续观看", titleColor: Color(red: 1.0, green: 0.27, blue: 0.23)) { EmptyView() }
+            AccountRow(icon: "clock.arrow.circlepath", title: L("清除继续观看"), titleColor: Color(red: 1.0, green: 0.27, blue: 0.23)) { EmptyView() }
         }
         .buttonStyle(AccountRowPress())
         .disabled(empty)
         .opacity(empty ? 0.4 : 1)
         .animation(.easeInOut(duration: 0.25), value: empty)
-        .confirmationDialog("要清除继续观看吗？", isPresented: $confirm, titleVisibility: .visible) {
-            Button("清除", role: .destructive) {
+        .confirmationDialog(L("要清除继续观看吗？"), isPresented: $confirm, titleVisibility: .visible) {
+            Button(L("清除"), role: .destructive) {
                 model.playback.clearAll()
                 Haptics.success()
                 // 旁白用户看不到这一行变淡：念一句结果
-                UIAccessibility.post(notification: .announcement, argument: "已清除继续观看")
+                UIAccessibility.post(notification: .announcement, argument: L("已清除继续观看"))
             }
-            Button("取消", role: .cancel) {}
+            Button(L("取消"), role: .cancel) {}
         } message: {
-            Text("所有影片的观看进度都会被清除，此操作无法撤销。")
+            Text(L("所有影片的观看进度都会被清除，此操作无法撤销。"))
         }
     }
 }

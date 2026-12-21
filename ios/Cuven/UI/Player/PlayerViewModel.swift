@@ -175,8 +175,8 @@ final class CuvenPlayerViewModel {
             playing = true
             duration = 2_700
             position = 277
-            audioNames = ["国语", "English"]
-            subtitleNames = ["简体中文", "English"]
+            audioNames = [L("国语"), "English"]
+            subtitleNames = [L("简体中文"), "English"]
             audioPick = 0
             subtitlePick = 0
             return
@@ -270,24 +270,37 @@ final class CuvenPlayerViewModel {
     }
 
     private static func trackLabel(_ o: AVMediaSelectionOption) -> String {
-        var name = o.displayName.trimmingCharacters(in: .whitespaces)
+        var name = trackName(o).trimmingCharacters(in: .whitespaces)
         // Worker 在线找来的字幕叫「简体中文-(智能)」（旧的写「（在线）」）：统一成「简体中文（智能）」
         if TrackPrefs.isOnline(o) {
             for tail in ["-(智能)", "(智能)"] where name.hasSuffix(tail) {
                 name = String(name.dropLast(tail.count)).trimmingCharacters(in: .whitespaces)
             }
             if let r = name.range(of: "（在线") { name = String(name[..<r.lowerBound]).trimmingCharacters(in: .whitespaces) }
-            return (name.isEmpty ? "字幕" : name) + "（智能）"
+            let base: String = name.isEmpty ? L("字幕") : L10n.t(name)
+            return L("\(base)（智能）")
         }
-        if name.isEmpty { name = o.locale.flatMap { Locale.current.localizedString(forIdentifier: $0.identifier) } ?? "未知" }
+        if name.isEmpty { name = o.locale.flatMap { L10n.locale.localizedString(forIdentifier: $0.identifier) } ?? L("未知") }
         let lower = name.lowercased()
+        // 片源、Worker 起的中文名（「国语」「简体中文」）：英文表里有的，英文界面下换成英文；没有的照原样
+        let shown: String = L10n.t(name)
         if o.hasMediaCharacteristic(.describesMusicAndSoundForAccessibility),
            !lower.contains("sdh"), !lower.contains("cc"), !name.contains("听障") {
-            name += "（听障）"
+            return L("\(shown)（听障）")
         } else if o.hasMediaCharacteristic(.describesVideoForAccessibility), !lower.contains(" ad"), !name.contains("口述") {
-            name += "（口述影像）"
+            return L("\(shown)（口述影像）")
         }
-        return name
+        return shown
+    }
+
+    /// 轨道的名字。中文界面和以前一样用 o.displayName。
+    /// 英文界面：片源、Worker 起了名字的照用；没起名字的（直连的 MP4 常这样）是系统按语种拼出来的、跟的是手机的语言，
+    /// 改成按界面语言拼
+    private static func trackName(_ o: AVMediaSelectionOption) -> String {
+        if L10n.isEnglish, !o.commonMetadata.contains(where: { $0.commonKey == .commonKeyTitle }) {
+            return o.displayName(with: L10n.locale)
+        }
+        return o.displayName
     }
 
     private func syncPicks() {

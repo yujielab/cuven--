@@ -129,7 +129,7 @@ struct CuvenWidgetView: View {
                         Link(destination: item.url ?? Self.fallbackURL) {
                             Color.white.opacity(0.001)
                         }
-                        .accessibilityLabel(Text(verbatim: item.line.isEmpty ? item.title : "\(item.title)，\(item.line)"))
+                        .accessibilityLabel(Text(verbatim: item.line.isEmpty ? item.title : L("\(item.title)，\(item.line)")))
                         .frame(width: tap.width, height: tap.height)
                         .offset(x: tap.minX, y: tap.minY)
                     }
@@ -151,10 +151,10 @@ struct CuvenWidgetView: View {
                 .frame(maxWidth: .infinity, alignment: .trailing)
                 .accessibilityHidden(true)
             Spacer(minLength: 0)
-            Text("还没有在看的影片")
+            Text(L("还没有在看的影片"))
                 .font(.system(size: 15 * k, weight: .semibold))
                 .foregroundStyle(p.title)
-            Text("在 Cuven 里开始播放，就会显示在这里。")
+            Text(L("在 Cuven 里开始播放，就会显示在这里。"))
                 .font(.system(size: 11 * k, weight: .semibold))
                 .foregroundStyle(p.secondary)
         }

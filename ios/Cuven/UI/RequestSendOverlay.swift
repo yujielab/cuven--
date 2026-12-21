@@ -168,7 +168,8 @@ struct RequestSendOverlay: View {
 
     /// 「正在发往请求中心」：松手后 0.15 秒起、0.45 秒淡入并略升（说明：armed release 450–650 毫秒里状态行淡入）
     private var statusLine: some View {
-        Text("正在发往\(Text("请求中心").foregroundStyle(RequestSendPalette.periwinkle))")
+        let centre = L("请求中心")
+        return requestSendLine(L("正在发往\(centre)"), part: centre, styled: Text(centre).foregroundStyle(RequestSendPalette.periwinkle))
             .font(.title3.weight(.semibold))
             .foregroundStyle(Color.white)
             .multilineTextAlignment(.center)
@@ -190,7 +191,7 @@ struct RequestSendOverlay: View {
         VStack {
             Spacer(minLength: 0)
             Button { finish(onDone) } label: {
-                Text("关闭")
+                Text(L("关闭"))
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(DSInk.secondary)
                     .padding(.horizontal, 18)
@@ -222,7 +223,7 @@ struct RequestSendOverlay: View {
         withAnimation(.easeOut(duration: RequestSendTiming.enter)) { visible = true }
         // 第一次盖上来时旁白自己会落到「正在发往请求中心」那一行上念出来，不再另外念一遍；
         // 换了一部重来时原先那一组没了，焦点无处可落，才念一声
-        if run > 1 { announce("正在发往请求中心", after: 0.3) }
+        if run > 1 { announce(L("正在发往请求中心"), after: 0.3) }
     }
 
     /// 状态行淡入；至少飞 1.1 秒再看结果（交给 onChange(of: held)）；8 秒多还没有结果就露出「关闭」
@@ -251,11 +252,11 @@ struct RequestSendOverlay: View {
             withAnimation(.easeOut(duration: reduceMotion ? 0.3 : 0.06)) { stage = .success }
             Haptics.success()
             // 两种都照用户给的那句说（早就在里面的，时间那一行写「添加于 …」）
-            announce("已添加至请求中心：\(item.spoken)", after: 0.1)
+            announce(L("已添加至请求中心：\(item.spoken)"), after: 0.1)
         case .failed(let why):
             withAnimation(.easeInOut(duration: 0.35)) { stage = .failure }
             Haptics.error()
-            announce("未能添加：\(why)", after: 0.1)
+            announce(L("未能添加：\(why)"), after: 0.1)
         }
     }
 
@@ -307,9 +308,8 @@ private struct RequestSendConfirmation: View {
         self.done = done
         self.openCenter = openCenter
         self.onFocus = onFocus
-        let t = RequestSendTime.text(added)
         // 早就在请求中心里的：只在时间前面写「添加于」点明是先前加的
-        self.timeLine = already ? "添加于 \(t)" : t
+        self.timeLine = RequestSendTime.text(added, already: already)
     }
 
     @State var onset = false
@@ -376,13 +376,14 @@ private struct RequestSendConfirmation: View {
 
     private var titleText: Text {
         guard let s = item.season else { return Text(item.title) }
-        return Text("\(Text(item.title)) \(Text("第 \(s) 季").foregroundStyle(RequestSendPalette.dim))")
+        return Text("\(Text(item.title)) \(Text(L("第 \(s) 季")).foregroundStyle(RequestSendPalette.dim))")
     }
 
     /// 用户给的原话：「已添加至请求中心，等待您进一步操作」（早就在里面的也一样，时间那一行写「添加于」）
     private var lineText: Text {
-        let centre = Text("请求中心").foregroundStyle(Color.white).fontWeight(.semibold)
-        return Text("已添加至\(centre)，等待您进一步操作")
+        let centre = L("请求中心")
+        return requestSendLine(L("已添加至\(centre)，等待您进一步操作"), part: centre,
+                               styled: Text(centre).foregroundStyle(Color.white).fontWeight(.semibold))
     }
 
     private var texts: some View {
@@ -428,12 +429,12 @@ private struct RequestSendConfirmation: View {
 
     private var buttons: some View {
         VStack(spacing: tight ? 0 : 6) {
-            Button("好") { done() }
+            Button(L("好")) { done() }
                 .buttonStyle(RequestSendPillStyle())
                 .keyboardShortcut(.defaultAction)
                 .accessibilityIdentifier("request-send-done")
             Button { openCenter() } label: {
-                Text("前往请求中心")
+                Text(L("前往请求中心"))
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(DSInk.secondary)
                     .padding(.horizontal, 16)
@@ -476,7 +477,7 @@ private struct RequestSendFailure: View {
                 .padding(.bottom, 16)
                 .accessibilityHidden(true)
             VStack(spacing: 8) {
-                Text("未能添加至请求中心")
+                Text(L("未能添加至请求中心"))
                     .font(.title3.weight(.semibold))
                     .foregroundStyle(Color.white)
                 Text(item.spoken)
@@ -490,7 +491,7 @@ private struct RequestSendFailure: View {
             .multilineTextAlignment(.center)
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("request-send-message")
-            Button("好") { done() }
+            Button(L("好")) { done() }
                 .buttonStyle(RequestSendPillStyle())
                 .keyboardShortcut(.defaultAction)
                 .accessibilityIdentifier("request-send-done")
@@ -621,21 +622,39 @@ private enum RequestSendPalette {
     static let dim = Color.white.opacity(0.5)
 }
 
-/// 添加的时间：「今天 18:22」「昨天 09:05」「11月20日 18:22」「2025年11月20日 18:22」——本地时间、24 小时制（用户要求显示时间）
+/// 一句话里有一段单独上色（「请求中心」）：整句先查表（英文里那一段不一定还在原来的位置），
+/// 再按那一段切成前后两截，把上了色的放回去
+private func requestSendLine(_ sentence: String, part: String, styled: Text) -> Text {
+    guard let r = sentence.range(of: part) else { return Text(sentence) }
+    return Text("\(Text(sentence[..<r.lowerBound]))\(styled)\(Text(sentence[r.upperBound...]))")
+}
+
+/// 添加的时间：「今天 18:22」「昨天 09:05」「11月20日 18:22」「2025年11月20日 18:22」——本地时间、24 小时制（用户要求显示时间）。
+/// 英文按系统的习惯排（Today at 6:22 PM、Nov 20, 6:22 PM；12 / 24 小时制照系统的）。
+/// already：早就在请求中心里的，前面带「添加于」。和时间一起是一整句（英文是 Added today at …，today 不大写），不在外面拼
 enum RequestSendTime {
-    static func text(_ date: Date, now: Date = Date()) -> String {
+    static func text(_ date: Date, now: Date = Date(), already: Bool = false) -> String {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = TimeZone.current
+        let english = L10n.isEnglish
         let f = DateFormatter()
         f.calendar = cal
-        f.locale = Locale(identifier: "zh_CN")
+        f.locale = L10n.locale
         f.timeZone = TimeZone.current
-        f.dateFormat = "HH:mm"
+        if english { f.setLocalizedDateFormatFromTemplate("jmm") } else { f.dateFormat = "HH:mm" }
         let hm = f.string(from: date)
-        if cal.isDate(date, inSameDayAs: now) { return "今天 \(hm)" }
-        if let y = cal.date(byAdding: .day, value: -1, to: now), cal.isDate(date, inSameDayAs: y) { return "昨天 \(hm)" }
-        f.dateFormat = cal.isDate(date, equalTo: now, toGranularity: .year) ? "M月d日 HH:mm" : "y年M月d日 HH:mm"
-        return f.string(from: date)
+        if cal.isDate(date, inSameDayAs: now) { return already ? L("添加于 今天 \(hm)") : L("今天 \(hm)") }
+        if let y = cal.date(byAdding: .day, value: -1, to: now), cal.isDate(date, inSameDayAs: y) {
+            return already ? L("添加于 昨天 \(hm)") : L("昨天 \(hm)")
+        }
+        let sameYear = cal.isDate(date, equalTo: now, toGranularity: .year)
+        if english {
+            f.setLocalizedDateFormatFromTemplate(sameYear ? "MMMdjmm" : "yMMMdjmm")
+        } else {
+            f.dateFormat = sameYear ? "M月d日 HH:mm" : "y年M月d日 HH:mm"
+        }
+        let full = f.string(from: date)
+        return already ? L("添加于 \(full)") : full
     }
 }
 
@@ -643,6 +662,6 @@ private extension RequestSendItem {
     /// 念给旁白、写在失败页上的名字：剧集带「第 N 季」
     var spoken: String {
         guard let s = season else { return title }
-        return "\(title) 第 \(s) 季"
+        return L("\(title) 第 \(s) 季")
     }
 }

@@ -216,8 +216,8 @@ struct PlayerTouchBar: View {
 
     private func labels(_ k: TouchBarKey) -> [String] {
         switch k {
-        case .subtitles: ["关闭"] + model.subtitleNames
-        case .audio: model.audioNames.isEmpty ? ["默认"] : model.audioNames
+        case .subtitles: [L("关闭", "off")] + model.subtitleNames
+        case .audio: model.audioNames.isEmpty ? [L("默认")] : model.audioNames
         case .effects: LightingPreset.allCases.map(\.title)
         default: []
         }
@@ -367,7 +367,7 @@ struct PlayerTouchBar: View {
                     .contentTransition(.symbolEffect(.replace.magic(fallback: .replace)))
             }
             .buttonStyle(PressableStyle(scale: 0.9))
-            .accessibilityLabel(model.orientationLocked ? "解锁屏幕方向" : "锁定屏幕方向")
+            .accessibilityLabel(model.orientationLocked ? L("解锁屏幕方向") : L("锁定屏幕方向"))
             .accessibilityIdentifier("player-lock")
         case .fullscreen:
             Button {
@@ -379,8 +379,8 @@ struct PlayerTouchBar: View {
             }
             .buttonStyle(PressableStyle(scale: 0.9))
             .disabled(model.fold == nil)
-            .accessibilityLabel("全屏")
-            .accessibilityHint("改用全屏播放")
+            .accessibilityLabel(L("全屏"))
+            .accessibilityHint(L("改用全屏播放"))
             .accessibilityIdentifier("player-fullscreen")
         case .transport:
             transport
@@ -400,7 +400,7 @@ struct PlayerTouchBar: View {
         HStack(spacing: 0) {
             Button { model.skip(-10) } label: { PlayerIcon("gobackward.10", size: 21, weight: .medium) }
                 .buttonStyle(PressableStyle(scale: 0.88))
-                .accessibilityLabel("后退 10 秒")
+                .accessibilityLabel(L("后退 10 秒"))
                 .accessibilityIdentifier("player-back")
             Button { model.togglePlay() } label: {
                 ZStack {
@@ -416,11 +416,11 @@ struct PlayerTouchBar: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(PressableStyle(scale: 0.9))
-            .accessibilityLabel(model.playing ? "暂停" : "播放")
+            .accessibilityLabel(model.playing ? L("暂停") : L("播放"))
             .accessibilityIdentifier("player-play")
             Button { model.skip(10) } label: { PlayerIcon("goforward.10", size: 21, weight: .medium) }
                 .buttonStyle(PressableStyle(scale: 0.88))
-                .accessibilityLabel("前进 10 秒")
+                .accessibilityLabel(L("前进 10 秒"))
                 .accessibilityIdentifier("player-forward")
         }
         .padding(.horizontal, 6)
@@ -479,8 +479,8 @@ struct PlayerTouchBar: View {
                 }
         )
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("播放进度")
-        .accessibilityValue(duration > 0 ? "已播放 \(PlaybackClock.spoken(at))，共 \(PlaybackClock.spoken(duration))" : "")
+        .accessibilityLabel(L("播放进度"))
+        .accessibilityValue(duration > 0 ? L("已播放 \(PlaybackClock.spoken(at))，共 \(PlaybackClock.spoken(duration))") : "")
         .accessibilityAdjustableAction { direction in
             switch direction {
             case .increment: model.skip(10)
@@ -528,7 +528,7 @@ struct PlayerTouchBar: View {
         .foregroundStyle(.white)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(isBrightness ? "亮度" : (model.muted ? "声音，已静音" : "声音"))
+        .accessibilityLabel(isBrightness ? L("亮度") : (model.muted ? L("声音，已静音") : L("声音")))
         .accessibilityValue("\(Int((value * 100).rounded()))%")
         .accessibilityAdjustableAction { direction in
             let d = direction == .increment ? 0.1 : -0.1
@@ -537,7 +537,7 @@ struct PlayerTouchBar: View {
         .accessibilityAction { openSticky(k) }
         .accessibilityActions {
             if !isBrightness {
-                Button(model.muted ? "取消静音" : "静音") { model.toggleMute() }
+                Button(model.muted ? L("取消静音") : L("静音")) { model.toggleMute() }
             }
         }
         .accessibilityIdentifier(isBrightness ? "player-brightness" : "player-volume")
@@ -601,7 +601,7 @@ struct PlayerTouchBar: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(k == .subtitles ? "字幕" : k == .audio ? "音轨" : "光效")
+        .accessibilityLabel(k == .subtitles ? L("字幕") : k == .audio ? L("音轨") : L("光效"))
         .accessibilityValue(names.indices.contains(current) ? names[current] : "")
         .accessibilityAdjustableAction { direction in
             let n = names.count

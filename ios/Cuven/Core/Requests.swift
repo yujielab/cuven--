@@ -87,8 +87,8 @@ struct RequestStatus: Decodable, Hashable, Identifiable, Sendable {
         batch = nil
     }
 
-    /// 五步的名字（和服务器的 STEP_LABELS 一致）
-    static let labels = ["等待制片商", "等待回应", "等待品质管理", "等待传输", "最终发行审批"]
+    /// 五步的名字（和服务器的 STEP_LABELS 一致）。用的时候再算：换了界面语言跟着变
+    static var labels: [String] { [L("等待制片商"), L("等待回应"), L("等待品质管理"), L("等待传输"), L("最终发行审批")] }
 
     var key: String { RequestStatus.key(src: src, id: tmdb, season: season) }
     /// 这条请求对应的那部（详情页、播放用）
@@ -196,15 +196,15 @@ enum RequestAPIError: LocalizedError {
     /// 出错时还可能是异常原文，不直接给用户看）。认得的几种换成对应的话，别的一律「服务暂时不可用」
     static func friendly(_ raw: String?) -> String {
         let m = raw ?? ""
-        if m.hasPrefix("要登录") { return "登录后即可请求添加。" }
-        if m.hasPrefix("账户核对不上") { return "无法验证你的账户。请重新登录后再试。" }
-        if m.hasPrefix("你同时进行中的请求") { return "同时进行的请求已达上限。请等其中一部完成后再试。" }
-        if m.hasPrefix("现在排队的请求太多") { return "目前请求较多。请稍后再试。" }
-        if m.hasPrefix("一次最多") { return "一次提交的影片太多。请分几次提交。" }
-        if m.hasPrefix("同一部 / 同一季") { return "这部影片已在添加中。" }
-        if m.hasPrefix("已经发行了") { return "这部影片已添加完成。" }
-        if m.hasPrefix("已经结束了") { return "这条请求已结束。" }
-        return "服务暂时不可用。请稍后再试。"
+        if m.hasPrefix("要登录") { return L("登录后即可请求添加。") }
+        if m.hasPrefix("账户核对不上") { return L("无法验证你的账户。请重新登录后再试。") }
+        if m.hasPrefix("你同时进行中的请求") { return L("同时进行的请求已达上限。请等其中一部完成后再试。") }
+        if m.hasPrefix("现在排队的请求太多") { return L("目前请求较多。请稍后再试。") }
+        if m.hasPrefix("一次最多") { return L("一次提交的影片太多。请分几次提交。") }
+        if m.hasPrefix("同一部 / 同一季") { return L("这部影片已在添加中。") }
+        if m.hasPrefix("已经发行了") { return L("这部影片已添加完成。") }
+        if m.hasPrefix("已经结束了") { return L("这条请求已结束。") }
+        return L("服务暂时不可用。请稍后再试。")
     }
 }
 
@@ -320,7 +320,7 @@ enum RequestAPI {
         case 200..<300:
             let p = try JSONDecoder().decode(YearsPage.self, from: data)
             // 200 却一年都没有（不是 /app/years 的回包）：当没问成，调用方一年一年问；也不存、不记 ETag
-            guard !p.years.isEmpty else { throw RequestAPIError.server("服务暂时不可用。请稍后再试。") }
+            guard !p.years.isEmpty else { throw RequestAPIError.server(L("服务暂时不可用。请稍后再试。")) }
             return (p, data, http?.value(forHTTPHeaderField: "ETag"), false)
         default:
             let msg = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
@@ -444,7 +444,7 @@ enum RequestAPI {
         case 304: return (nil, etag, true)
         case 404: return (nil, nil, false)
         case 200..<300: return (try JSONDecoder().decode(RequestFlowInfo.self, from: data), http?.value(forHTTPHeaderField: "ETag"), false)
-        default: throw RequestAPIError.server("服务暂时不可用。请稍后再试。")
+        default: throw RequestAPIError.server(L("服务暂时不可用。请稍后再试。"))
         }
     }
 
@@ -602,9 +602,9 @@ final class RequestStore {
         func post(_ names: [String], one: (String) -> String, many: (Int) -> String, tag: Int) {
             if names.count > 3 { RequestNotice.post(id: tag, body: many(names.count)) } else { names.forEach { RequestNotice.post(id: tag, body: one($0)) } }
         }
-        post(ready, one: { "\($0)已就绪，现在可以观看。" }, many: { "\($0) 部影片已就绪，现在可以观看。" }, tag: 1)
-        post(failed, one: { "\($0)未能添加。可以稍后再次请求。" }, many: { "\($0) 部影片未能添加。可以稍后再次请求。" }, tag: 2)
-        post(release, one: { "\($0)已进入最终发行审批，就绪后会再提醒你。" }, many: { "\($0) 部影片已进入最终发行审批，就绪后会再提醒你。" }, tag: 3)
+        post(ready, one: { L("\($0)已就绪，现在可以观看。") }, many: { L("\($0) 部影片已就绪，现在可以观看。") }, tag: 1)
+        post(failed, one: { L("\($0)未能添加。可以稍后再次请求。") }, many: { L("\($0) 部影片未能添加。可以稍后再次请求。") }, tag: 2)
+        post(release, one: { L("\($0)已进入最终发行审批，就绪后会再提醒你。") }, many: { L("\($0) 部影片已进入最终发行审批，就绪后会再提醒你。") }, tag: 3)
         if !ready.isEmpty { refreshLibraryAfterRelease() }
         items = list
         mine = list.sorted { $0.id > $1.id }
@@ -616,7 +616,8 @@ final class RequestStore {
         let tag = s.stage + "|" + s.state.rawValue
         defer { seen[s.id] = tag }
         guard let before = seen[s.id], before != tag else { return }
-        let name = s.title.isEmpty ? "这部影片" : "《\(s.title)》" + (s.season > 0 ? "第 \(s.season) 季" : "")
+        // 带不带季各是一整句：英文里片名的引号、「第 N 季」的写法都不一样，不能一段一段拼
+        let name = s.title.isEmpty ? L("这部影片") : (s.season > 0 ? L("《\(s.title)》第 \(s.season) 季") : L("《\(s.title)》"))
         if s.state == .done {
             ready.append(name)
         } else if s.state == .failed {
@@ -694,7 +695,7 @@ final class RequestStore {
 
     func request(_ t: CatalogTitle, season: Int) async throws -> RequestStatus {
         if DemoData.enabled { return demoRequest(t, season: season) }
-        guard let user, !user.isEmpty else { throw RequestAPIError.server("登录后即可请求添加。") }
+        guard let user, !user.isEmpty else { throw RequestAPIError.server(L("登录后即可请求添加。")) }
         let s = try await RequestAPI.create(user: user, title: t, season: season)
         seen[s.id] = seen[s.id] ?? (s.stage + "|" + s.state.rawValue)
         merge(s)
@@ -777,7 +778,7 @@ enum RequestNotice {
 
     static func post(id: Int, body: String) {
         let c = UNMutableNotificationContent()
-        c.title = "请求添加"
+        c.title = L("请求添加", "title")
         c.body = body
         c.sound = .default
         c.threadIdentifier = "requests"

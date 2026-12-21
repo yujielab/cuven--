@@ -80,22 +80,22 @@ struct DetailArcMenuLayer: View {
     }
 
     private var stops: [Stop] {
-        var s = [Stop(id: "back", title: "返回", symbol: "chevron.backward"), downloadStop]
-        if onRestart != nil { s.append(Stop(id: "restart", title: "从头播放", symbol: "arrow.counterclockwise")) }
-        s.append(Stop(id: "close", title: "收起", symbol: "xmark"))
+        var s = [Stop(id: "back", title: L("返回"), symbol: "chevron.backward"), downloadStop]
+        if onRestart != nil { s.append(Stop(id: "restart", title: L("从头播放", "stop"), symbol: "arrow.counterclockwise")) }
+        s.append(Stop(id: "close", title: L("收起", "stop"), symbol: "xmark"))
         return s
     }
 
     /// 「下载」那一档：字和符号跟着下载状态变
     private var downloadStop: Stop {
         guard let it = Precache.shared.item(path: video.path), it.isFull else {
-            return Stop(id: "download", title: "下载", symbol: "arrow.down")
+            return Stop(id: "download", title: L("下载"), symbol: "arrow.down")
         }
         switch it.phase {
-        case .done: return Stop(id: "download", title: "已下载", symbol: "checkmark")
+        case .done: return Stop(id: "download", title: L("已下载"), symbol: "checkmark")
         case .downloading, .queued, .preparing:
-            return Stop(id: "download", title: "下载中 \(Int((it.progress * 100).rounded()))%", symbol: "pause")
-        case .paused, .failed, .noSpace: return Stop(id: "download", title: "已暂停", symbol: "arrow.clockwise")
+            return Stop(id: "download", title: L("下载中 \(Int((it.progress * 100).rounded()))%", "stop"), symbol: "pause")
+        case .paused, .failed, .noSpace: return Stop(id: "download", title: L("已暂停"), symbol: "arrow.clockwise")
         }
     }
 
@@ -178,7 +178,7 @@ struct DetailArcMenuLayer: View {
         .glassEffect(open ? DSGlass.whiteFrost.interactive() : Self.darkGlass, in: Capsule())
         .onTapGesture { if !open { toggle() } }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(open ? "选择操作" : "更多操作")
+        .accessibilityLabel(open ? L("选择操作") : L("更多操作"))
         .accessibilityValue(open && stops.indices.contains(selected) ? stops[selected].title : "")
         .accessibilityAddTraits(.isButton)
         .accessibilityAction {
@@ -196,12 +196,12 @@ struct DetailArcMenuLayer: View {
         // 展开着时旁白的「两指擦洗」收起（和点空白处一样）
         .accessibilityAction(.escape) { close() }
         // 收着时旁白直接给几个动作，不必展开
-        .accessibilityAction(named: "返回") { close(); goBack() }
-        .accessibilityAction(named: "下载") { runDownload() }
+        .accessibilityAction(named: L("返回")) { close(); goBack() }
+        .accessibilityAction(named: L("下载")) { runDownload() }
         // 有进度时弧上多一档「从头播放」：旁白也多一个动作（以前只能展开、调到那一档再轻点两下）
         .accessibilityActions {
             if let onRestart {
-                Button("从头播放") { close(); onRestart() }
+                Button(L("从头播放")) { close(); onRestart() }
             }
         }
         .accessibilityIdentifier("detail-arc-menu")
@@ -334,16 +334,16 @@ struct DetailArcMenuLayer: View {
         if let it = Precache.shared.item(path: video.path), it.isFull {
             switch it.phase {
             case .done:
-                Button("删除下载", role: .destructive) { Precache.shared.delete(path: video.path) }
+                Button(L("删除下载"), role: .destructive) { Precache.shared.delete(path: video.path) }
             case .downloading, .queued, .preparing:
-                Button("暂停下载") { Precache.shared.pause(path: video.path) }
-                Button("取消下载", role: .destructive) { Precache.shared.delete(path: video.path) }
+                Button(L("暂停下载")) { Precache.shared.pause(path: video.path) }
+                Button(L("取消下载"), role: .destructive) { Precache.shared.delete(path: video.path) }
             case .paused, .failed, .noSpace:
-                Button("继续下载") { Precache.shared.resume(path: video.path) }
-                Button("取消下载", role: .destructive) { Precache.shared.delete(path: video.path) }
+                Button(L("继续下载")) { Precache.shared.resume(path: video.path) }
+                Button(L("取消下载"), role: .destructive) { Precache.shared.delete(path: video.path) }
             }
         }
-        Button("取消", role: .cancel) {}
+        Button(L("取消"), role: .cancel) {}
     }
 
     /// 点空白处收起：透明的一层（用户要求不压暗，后面的页面只轻微模糊）
@@ -387,7 +387,7 @@ struct SmartAddPreview: View {
                     .frame(width: 96, height: 8)
                 HStack(spacing: 12) {
                     Button {} label: {
-                        Label("播放", systemImage: "play.fill")
+                        Label(L("播放"), systemImage: "play.fill")
                             .lineLimit(1)
                             .frame(maxWidth: .infinity)
                     }
@@ -410,7 +410,7 @@ struct SmartAddPreview: View {
             // 展开时后面轻微模糊（和详情页一样）
             .blur(radius: open ? 7 : 0)
             .animation(DSMotion.adapt(.smooth(duration: 0.4), reduce: reduceMotion), value: open)
-            Text(note ?? "轻点「+」试一试")
+            Text(note ?? L("轻点「+」试一试"))
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(Color.white.opacity(note == nil ? 0.6 : 0.95))
                 .contentTransition(.opacity)
@@ -448,8 +448,8 @@ struct SmartAddPreview: View {
     private func show(_ id: String) {
         let text: String
         switch id {
-        case "back": text = "在详情页会返回上一页"
-        case "download": text = "在详情页会开始下载这部影片"
+        case "back": text = L("在详情页会返回上一页")
+        case "download": text = L("在详情页会开始下载这部影片")
         default: return
         }
         noteTask?.cancel()

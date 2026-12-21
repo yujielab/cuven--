@@ -102,10 +102,11 @@ final class TabletopPlayerHost {
     /// 开始放一集（剧集接下一集也是）：信息卡、「下一集」跟着换
     func show(_ req: PlayRequest) {
         model.title = req.title
-        model.subtitle = req.subtitle
+        // 副标题是数据（中文的「第 N 集」，存进观看记录、发给一起看的人也是它）：给人看的时候换成界面语言
+        model.subtitle = L10n.t(req.subtitle)
         model.artwork = req.artwork
         model.hasNext = !req.queue.isEmpty
-        model.nextLabel = req.queue.first.map { $0.subtitle ?? $0.title }
+        model.nextLabel = req.queue.first.map { L10n.t($0.subtitle) ?? $0.title }
         // 文件名先给一个判断（「杜比视界」「HDR」）；拿到服务器的 info.json 以后 PlayerCoordinator 再更新
         model.sourceRange = Self.range(fromName: req.name)
         model.hdrFormat = nil
@@ -184,15 +185,16 @@ enum TabletopPreview {
             let m = CuvenPlayerViewModel()
             m.preview = true
             m.title = "灯火人间"
-            m.subtitle = "第 2 集 · 别回头"
+            // 「第 2 集」按界面语言，分集名是内容、不翻
+            m.subtitle = L("第 \(2) 集") + " · 别回头"
             m.artwork = "demo://backdrop/41"
             m.hasNext = true
-            m.nextLabel = "第 3 集 · 灯下"
+            m.nextLabel = L("第 \(3) 集") + " · 灯下"
             // 下面那块的演示内容（截图里每个标签都有东西）
             m.info = PlayerInfo(heading: "别回头",
                                 overview: "雨夜的老街上，一盏没灭的灯把三个陌生人留在了同一家面馆。谁也不肯先开口，"
                                     + "直到墙上的钟停在了十一点十一分。",
-                                facts: ["剧情", "第 1 季", "第 2 集", "48 分钟"],
+                                facts: [L("剧情"), L("第 1 季"), L("第 2 集"), L("48 分钟")],
                                 badges: ["4K", "杜比视界", "杜比全景声"],
                                 cast: (1...6).map { n in
                                     PlayerCastItem(id: "demo-\(n)", name: ["林夏", "周屿", "陈默", "许知", "宋青", "顾远"][n - 1],
@@ -202,13 +204,13 @@ enum TabletopPreview {
                                 canGoToShow: true)
             m.continueItems = (0..<5).map { n in
                 PlayerShelfItem(id: "demo-continue-\(n)", title: ["远山", "盐湖", "北站", "潮汐", "白夜"][n],
-                                subtitle: ["剩余 1 小时 4 分钟", "剩余 1 小时 58 分钟", "第 5 集 · 剩余 43 分钟",
-                                           "剩余 7 分钟", "第 2 集 · 剩余 20 分钟"][n],
+                                subtitle: [L("剩余 1 小时 4 分钟"), L("剩余 1 小时 58 分钟"), L("第 5 集 · 剩余 43 分钟"),
+                                           L("剩余 7 分钟"), L("第 2 集 · 剩余 20 分钟")][n],
                                 art: URL(string: "demo://backdrop/\(60 + n)"), progress: [0.3, 0.1, 0.05, 0.9, 0.5][n])
             }
             m.recommendations = (0..<4).map { n in
                 PlayerShelfItem(id: "demo-recommend-\(n)", title: ["Stick", "灯塔", "晚潮", "回声"][n],
-                                subtitle: ["喜剧 · 2025", "悬疑 · 2024", "剧情 · 2023", "科幻 · 2025"][n],
+                                subtitle: [L("喜剧 · 2025"), L("悬疑 · 2024"), L("剧情 · 2023"), L("科幻 · 2025")][n],
                                 art: URL(string: "demo://backdrop/\(80 + n)"), rating: ["7.6", "8.1", "7.2", "6.9"][n],
                                 watchKey: "demo-recommend-\(n)")
             }

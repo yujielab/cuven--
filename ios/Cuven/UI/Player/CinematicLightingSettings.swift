@@ -48,9 +48,9 @@ final class CinematicLightingSettings {
 extension LightingPreset {
     var title: String {
         switch self {
-        case .standard: return "标准"
-        case .cinematic: return "影院"
-        case .immersive: return "沉浸"
+        case .standard: return L("标准")
+        case .cinematic: return L("影院")
+        case .immersive: return L("沉浸")
         }
     }
 
@@ -64,9 +64,9 @@ extension LightingPreset {
 
     var summary: String {
         switch self {
-        case .standard: return "深色控制面板，不随画面变化。最省电。"
-        case .cinematic: return "画面里的光会柔和地映在控制面板上，带轻微的反光和高光。推荐。"
-        case .immersive: return "反光和高光更明显，边缘也会亮起，并随设备的角度变化。"
+        case .standard: return L("深色控制面板，不随画面变化。最省电。")
+        case .cinematic: return L("画面里的光会柔和地映在控制面板上，带轻微的反光和高光。推荐。")
+        case .immersive: return L("反光和高光更明显，边缘也会亮起，并随设备的角度变化。")
         }
     }
 }

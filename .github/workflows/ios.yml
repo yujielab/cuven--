@@ -32,6 +32,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # 界面文案有中英两种（ios/Shared/L10n.swift）：缺英文的句子、占位符对不上的、新出现的没包 L() 的中文在这里列出来。
+      # 只标警告，不拦编译：缺一句英文只是那一句还显示中文
+      - name: 界面文案检查（中文 / 英文）
+        run: |
+          python3 tools/l10n/l10n.py check --limit 60 || echo "::warning title=界面文案::有文案缺英文或没包 L()，见这一步的输出（python3 tools/l10n/l10n.py check）"
+
       - name: 选 Xcode（装着的最新正式版）
         run: |
           XC=$(ls -d /Applications/Xcode_*.app | grep -E 'Xcode_[0-9]+\.[0-9]+(\.[0-9]+)?\.app$' | grep -viE 'beta|release_candidate|_rc' | sort -V | tail -1)

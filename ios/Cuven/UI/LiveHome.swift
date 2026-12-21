@@ -171,7 +171,7 @@ struct LiveFlagCircle: View {
 }
 
 extension LiveChannel {
-    /// 分类的中文名：iptv-org 的分类是英文；没收录的原样
+    /// 分类的名字（表里写中文，英文界面再换成英文）：iptv-org 的分类是英文代码；没收录的原样
     static func categoryName(_ g: String) -> String {
         let names: [String: String] = [
             "news": "新闻", "general": "综合", "sports": "体育", "entertainment": "娱乐", "music": "音乐", "kids": "少儿",
@@ -180,7 +180,8 @@ extension LiveChannel {
             "family": "家庭", "legislative": "议会", "outdoor": "户外", "relax": "休闲", "science": "科学", "series": "剧集",
             "shop": "购物", "travel": "旅行", "weather": "天气", "auto": "汽车", "vod": "点播", "public": "公共", "local": "地方",
         ]
-        return names[g.lowercased()] ?? g
+        guard let name = names[g.lowercased()] else { return g }
+        return L10n.t(name)
     }
 
     /// 头条那枚分类胶囊的颜色（Newsroom 每一类一种颜色）
@@ -201,13 +202,13 @@ extension LiveChannel {
     /// 卡片最下面那行：国家或地区 · 画质（都没有就是「直播」）
     var cardMeta: String {
         let s = [Self.regionName(c), qualityLabel].compactMap { $0 }.joined(separator: " · ")
-        return s.isEmpty ? "直播" : s
+        return s.isEmpty ? L("直播") : s
     }
 }
 
 /// 一个地区（或「所有国家和地区」）在按钮、标题里的名字
 func liveRegionTitle(_ code: String?) -> String {
-    guard let code, code != LiveStore.allRegions else { return "所有国家和地区" }
+    guard let code, code != LiveStore.allRegions else { return L("所有国家和地区") }
     return LiveChannel.regionName(code) ?? code
 }
 
@@ -255,7 +256,7 @@ struct LiveChannelCard: View {
         .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
         .contentShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel([channel.name, channel.categories.first.map(LiveChannel.categoryName), channel.cardMeta].compactMap { $0 }.joined(separator: "，"))
+        .accessibilityLabel([channel.name, channel.categories.first.map(LiveChannel.categoryName), channel.cardMeta].compactMap { $0 }.joined(separator: L("，")))
         .accessibilityAddTraits(.isButton)
         .hoverEffect(.lift)
         .task(id: channel.logo) {
@@ -318,7 +319,7 @@ struct LiveHero: View {
                     .padding(.trailing, -metrics.trailingInset)
             }
             NavigationLink(value: Route.liveWatch(LiveWatchTarget(id: channel.id, context: context))) {
-                Label("立即观看", systemImage: "play.fill")
+                Label(L("立即观看"), systemImage: "play.fill")
                     .font(.headline)
                     .foregroundStyle(.white)
                     .padding(.horizontal, 26)
@@ -327,7 +328,7 @@ struct LiveHero: View {
             }
             .buttonStyle(PressableStyle())
             .liveFavoriteMenu(channel)
-            .accessibilityLabel("立即观看 \(channel.name)")
+            .accessibilityLabel(L("立即观看 \(channel.name)"))
             .padding(.horizontal, metrics.margin)
             .padding(.top, 20)
         }
@@ -351,7 +352,7 @@ struct LiveSpotlight: View {
         let index = current.flatMap { ids.firstIndex(of: $0) } ?? 0
         let cardW = min(metrics.width - metrics.margin * 2 - 28, metrics.wide ? 520 : 400)
         VStack(spacing: 22) {
-            Text("精选频道")
+            Text(L("精选频道"))
                 .font(.title.bold())
                 .foregroundStyle(.white)
                 .frame(maxWidth: .infinity)
@@ -382,10 +383,10 @@ struct LiveSpotlight: View {
                     }
                 }
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("第 \(index + 1) 个，共 \(ids.count) 个")
+                .accessibilityLabel(L("第 \(index + 1) 个，共 \(ids.count) 个"))
                 Spacer(minLength: 0)
-                arrow("chevron.left", "上一个", enabled: index > 0) { go(index - 1, ids) }
-                arrow("chevron.right", "下一个", enabled: index < ids.count - 1) { go(index + 1, ids) }
+                arrow("chevron.left", L("上一个"), enabled: index > 0) { go(index - 1, ids) }
+                arrow("chevron.right", L("下一个"), enabled: index < ids.count - 1) { go(index + 1, ids) }
             }
             .padding(.horizontal, metrics.margin)
             if channels.indices.contains(index) {
@@ -439,7 +440,7 @@ private struct LiveSpotCard: View {
             .clipShape(RoundedRectangle(cornerRadius: 32, style: .continuous))
             .contentShape(RoundedRectangle(cornerRadius: 32, style: .continuous))
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel([channel.name, channel.cardMeta].joined(separator: "，"))
+            .accessibilityLabel([channel.name, channel.cardMeta].joined(separator: L("，")))
             .accessibilityAddTraits(.isButton)
             .hoverEffect(.lift)
             .task(id: channel.logo) {
@@ -471,11 +472,11 @@ struct LiveRegionPicker: View {
         return code
     }
 
-    /// 按中文名的拼音排（参考图那样）；同名的按代码
+    /// 按名字排，照界面语言：中文按拼音（参考图那样），英文按字母；同名的按代码
     private var sorted: [LiveCount] {
-        let zh = Locale(identifier: "zh-Hans")
+        let locale = L10n.locale
         return store.regions.sorted { a, b in
-            let r = liveRegionTitle(a.key).compare(liveRegionTitle(b.key), locale: zh)
+            let r = liveRegionTitle(a.key).compare(liveRegionTitle(b.key), locale: locale)
             return r == .orderedSame ? a.key < b.key : r == .orderedAscending
         }
     }
@@ -495,12 +496,12 @@ struct LiveRegionPicker: View {
                 ? (ins.trailing > ins.leading ? .trailing : .leading) : nil
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    Text("选择国家和地区")
+                    Text(L("选择国家和地区"))
                         .font(.largeTitle.bold())
                         .foregroundStyle(Self.ink)
                         .padding(.top, 72)
                         .accessibilityAddTraits(.isHeader)
-                    Text("直播页会优先显示所选地区的频道。你可以随时在直播页顶部更改。")
+                    Text(L("直播页会优先显示所选地区的频道。你可以随时在直播页顶部更改。"))
                         .font(.body)
                         .foregroundStyle(Self.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -510,14 +511,14 @@ struct LiveRegionPicker: View {
                         .padding(.bottom, 6)
                     LazyVStack(alignment: .leading, spacing: 0) {
                         if q.isEmpty {
-                            if let here { row(here, note: "你所在的地区", selected: selected) }
+                            if let here { row(here, note: L("你所在的地区"), selected: selected) }
                             row(LiveStore.allRegions, selected: selected)
                         }
                         ForEach(list) { r in
                             row(r.key, selected: selected)
                         }
                         if !q.isEmpty, list.isEmpty {
-                            Text("没有找到「\(query.trimmingCharacters(in: .whitespaces))」")
+                            Text(L("没有找到「\(query.trimmingCharacters(in: .whitespaces))」"))
                                 .font(.body)
                                 .foregroundStyle(Self.tertiary)
                                 .padding(.vertical, 24)
@@ -553,7 +554,7 @@ struct LiveRegionPicker: View {
         }
         .buttonStyle(PressableStyle())
         .keyboardShortcut(.cancelAction)
-        .accessibilityLabel("关闭")
+        .accessibilityLabel(L("关闭"))
         if let column {
             let slot = column == .trailing ? (DuoRail.shared.fromTrailing ?? ins.trailing / 2) * 2 : ins.leading
             button
@@ -582,7 +583,7 @@ struct LiveRegionPicker: View {
                 .font(.system(size: 19, weight: .medium))
                 .foregroundStyle(Color(white: 0.2))
                 .accessibilityHidden(true)
-            TextField("搜索国家或地区", text: $query)
+            TextField(L("搜索国家或地区"), text: $query)
                 .font(.body)
                 .focused($searchFocused)
                 .textInputAutocapitalization(.never)
@@ -596,7 +597,7 @@ struct LiveRegionPicker: View {
                     Image(systemName: "xmark.circle.fill").foregroundStyle(Self.tertiary)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("清除")
+                .accessibilityLabel(L("清除"))
             }
         }
         .padding(.horizontal, 18)
@@ -642,7 +643,7 @@ struct LiveRegionPicker: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(LiveRegionRowStyle())
-        .accessibilityLabel(note.map { "\(title)，\($0)" } ?? title)
+        .accessibilityLabel(note.map { L("\(title)，\($0)") } ?? title)
         .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
     }
 
@@ -687,31 +688,31 @@ struct LiveHomeView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     if store.access == .denied {
-                        ContentUnavailableView("直播不可用", systemImage: "dot.radiowaves.left.and.right",
-                                               description: Text("此账户无法观看直播。"))
+                        ContentUnavailableView(L("直播不可用"), systemImage: "dot.radiowaves.left.and.right",
+                                               description: Text(L("此账户无法观看直播。")))
                             .frame(minHeight: 320)
                     } else if store.channels.isEmpty {
                         if let f = store.failure, !store.loading {
                             ContentUnavailableView {
-                                Label("无法载入频道", systemImage: "wifi.exclamationmark")
+                                Label(L("无法载入频道"), systemImage: "wifi.exclamationmark")
                             } description: {
-                                Text(f)
+                                Text(L10n.t(f))
                             } actions: {
-                                Button("重试") { Task { await store.refresh() } }.buttonStyle(.bordered)
+                                Button(L("重试")) { Task { await store.refresh() } }.buttonStyle(.bordered)
                             }
                             .frame(minHeight: 320)
                         } else {
-                            ProgressView("正在载入频道…").frame(maxWidth: .infinity, minHeight: 320)
+                            ProgressView(L("正在载入频道…")).frame(maxWidth: .infinity, minHeight: 320)
                         }
                     } else if !query.trimmingCharacters(in: .whitespaces).isEmpty {
                         searchResults(m)
                     } else if store.region == nil {
                         ContentUnavailableView {
-                            Label("先选择国家和地区", systemImage: "globe")
+                            Label(L("先选择国家和地区"), systemImage: "globe")
                         } description: {
-                            Text("直播页会优先显示所选地区的频道。")
+                            Text(L("直播页会优先显示所选地区的频道。"))
                         } actions: {
-                            Button("选择国家和地区") { picking = true }
+                            Button(L("选择国家和地区")) { picking = true }
                                 .buttonStyle(.borderedProminent)
                                 .tint(.white)
                                 .foregroundStyle(.black)
@@ -726,7 +727,7 @@ struct LiveHomeView: View {
             .scrollDismissesKeyboard(.immediately)
         }
         .background(Color.black)
-        .navigationTitle("直播")
+        .navigationTitle(L("直播"))
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
@@ -738,25 +739,25 @@ struct LiveHomeView: View {
                         } else {
                             Image(systemName: "globe")
                         }
-                        Text(store.region.map { $0 == LiveStore.allRegions ? "全部" : liveRegionTitle($0) } ?? "选择地区")
+                        Text(store.region.map { $0 == LiveStore.allRegions ? L("全部") : liveRegionTitle($0) } ?? L("选择地区"))
                             .lineLimit(1)
                         Image(systemName: "chevron.down")
                             .font(.caption.weight(.bold))
                     }
                 }
-                .accessibilityLabel("国家和地区：\(store.region.map { liveRegionTitle($0) } ?? "未选择")")
-                .accessibilityHint("更改直播页的国家和地区")
+                .accessibilityLabel(L("国家和地区：\(store.region.map { liveRegionTitle($0) } ?? L("未选择"))"))
+                .accessibilityHint(L("更改直播页的国家和地区"))
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
                     searching = true
                 } label: {
-                    Label("搜索", systemImage: "magnifyingglass")
+                    Label(L("搜索"), systemImage: "magnifyingglass")
                         .labelStyle(.titleAndIcon)
                 }
             }
         }
-        .searchable(text: $query, isPresented: $searching, prompt: "搜索频道")
+        .searchable(text: $query, isPresented: $searching, prompt: L("搜索频道"))
         .sheet(isPresented: $picking) {
             LiveRegionPicker()
                 .interactiveDismissDisabled(store.region == nil)
@@ -769,7 +770,7 @@ struct LiveHomeView: View {
         .onChange(of: store.regions.count) { _, _ in askRegionIfNeeded() }
         .onChange(of: store.region) { _, _ in category = nil }
         .background {
-            LiveShortcut("刷新", "r", modifiers: .command) { Task { await store.refresh() } }
+            LiveShortcut(L("刷新"), "r", modifiers: .command) { Task { await store.refresh() } }
         }
     }
 
@@ -794,11 +795,11 @@ struct LiveHomeView: View {
         }
         let fav = store.favorites.compactMap { store.channel($0) }
         let recent = store.recents.compactMap { store.channel($0) }
-        if !fav.isEmpty { shelf("收藏的频道", fav, filter: .favorites, m).padding(.top, m.shelfGap) }
-        if !recent.isEmpty { shelf("最近看过", recent, filter: .recents, m).padding(.top, m.shelfGap) }
+        if !fav.isEmpty { shelf(L("收藏的频道"), fav, filter: .favorites, m).padding(.top, m.shelfGap) }
+        if !recent.isEmpty { shelf(L("最近看过"), recent, filter: .recents, m).padding(.top, m.shelfGap) }
         allChannels(list, ids: listIDs, m)
             .padding(.top, m.shelfGap)
-        Text("\(liveRegionTitle(store.region)) · \(list.count) 个频道")
+        Text(L("\(liveRegionTitle(store.region)) · \(list.count.formatted()) 个频道"))
             .font(.footnote)
             .foregroundStyle(DSInk.tertiary)
             .padding(.horizontal, m.margin)
@@ -833,7 +834,7 @@ struct LiveHomeView: View {
         let shownIDs = category == nil ? ids : shown.map(\.id)
         let cols = m.width >= DSMetrics.largeWidth ? 3 : (m.wide ? 2 : 1)
         VStack(alignment: .leading, spacing: 16) {
-            Text("全部频道")
+            Text(L("全部频道"))
                 .font(.title.bold())
                 .foregroundStyle(.white)
                 .padding(.horizontal, m.margin)
@@ -841,7 +842,7 @@ struct LiveHomeView: View {
             if !cats.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
-                        pill("全部", selected: category == nil) { pick(nil) }
+                        pill(L("全部"), selected: category == nil) { pick(nil) }
                         ForEach(cats, id: \.self) { g in
                             pill(LiveChannel.categoryName(g), selected: category == g) { pick(g) }
                         }
@@ -894,8 +895,13 @@ struct LiveHomeView: View {
         let hitIDs = hits.map(\.id)
         return LazyVStack(alignment: .leading, spacing: 0) {
             if hits.isEmpty {
-                ContentUnavailableView.search(text: query.trimmingCharacters(in: .whitespaces))
-                    .frame(minHeight: 280)
+                // 不用系统的 .search(text:)：那一句按 App 启动时的语言来，换了界面语言要重启才跟上
+                ContentUnavailableView {
+                    Label(L("没有“\(query.trimmingCharacters(in: .whitespaces))”的结果"), systemImage: "magnifyingglass")
+                } description: {
+                    Text(L("请检查拼写或尝试新的搜索。"))
+                }
+                .frame(minHeight: 280)
             }
             ForEach(hits) { ch in
                 HStack(spacing: 0) {

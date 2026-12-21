@@ -262,40 +262,40 @@ struct WatchLobbyView: View {
             .onChange(of: party.phase) { _, now in joinPhaseChanged(now) }
             .onChange(of: party.lobbyJoin?.code) { _, _ in adoptJoin() }
             .onChange(of: party.lobbyInvite) { _, _ in adoptInvite() }
-            .confirmationDialog("结束这次一起看？", isPresented: $confirmEnd, titleVisibility: .visible) {
-                Button("结束一起看", role: .destructive) {
+            .confirmationDialog(L("结束这次一起看？"), isPresented: $confirmEnd, titleVisibility: .visible) {
+                Button(L("结束一起看"), role: .destructive) {
                     party.endForAll()
                     WatchLobby.dismiss()
                 }
-                Button("只有我离开") {
+                Button(L("只有我离开")) {
                     party.leave()
                     WatchLobby.dismiss()
                 }
             } message: {
-                Text("如果只有你离开，已加入的人会留下；如果结束一起看，所有人都会退出。")
+                Text(L("如果只有你离开，已加入的人会留下；如果结束一起看，所有人都会退出。"))
             }
-            .confirmationDialog(party.aloneHost ? "结束这次一起看？" : "离开这次一起看？", isPresented: $askLeave, titleVisibility: .visible) {
-                Button(party.aloneHost ? "结束一起看" : "离开", role: .destructive) {
+            .confirmationDialog(party.aloneHost ? L("结束这次一起看？") : L("离开这次一起看？"), isPresented: $askLeave, titleVisibility: .visible) {
+                Button(party.aloneHost ? L("结束一起看") : L("离开"), role: .destructive) {
                     party.leave()
                     WatchLobby.dismiss()
                 }
             } message: {
                 // 发起人一个人：离开就是结束（还没来的人进不来了）；有别人在：他们接着看
                 if party.aloneHost {
-                    Text("还没加入的人将无法加入。")
+                    Text(L("还没加入的人将无法加入。"))
                 } else if party.members.count > 1 {
-                    Text("其他人会继续一起看。")
+                    Text(L("其他人会继续一起看。"))
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: WatchLobby.askLeave)) { _ in
                 guard party.inRoom else { return }
                 if party.isHost && party.members.count > 1 { confirmEnd = true } else { askLeave = true }
             }
-            .alert("离开现在的一起看？", isPresented: Binding(get: { askSwitch != nil }, set: { if !$0 { askSwitch = nil } }), presenting: askSwitch) { t in
-                Button("加入") { startJoin(t) }
-                Button("取消", role: .cancel) {}
+            .alert(L("离开现在的一起看？"), isPresented: Binding(get: { askSwitch != nil }, set: { if !$0 { askSwitch = nil } }), presenting: askSwitch) { t in
+                Button(L("加入")) { startJoin(t) }
+                Button(L("取消"), role: .cancel) {}
             } message: { _ in
-                Text("加入这个邀请会离开你现在的一起看。")
+                Text(L("加入这个邀请会离开你现在的一起看。"))
             }
     }
 
@@ -306,7 +306,7 @@ struct WatchLobbyView: View {
         } else {
             switch party.phase {
             case .joining:
-                status(party.code == nil ? "正在创建房间…" : "正在加入…")
+                status(party.code == nil ? L("正在创建房间…") : L("正在加入…"))
             case .lobby:
                 lobby
             case .watching:
@@ -315,7 +315,7 @@ struct WatchLobbyView: View {
                 if let e = party.lastError {
                     failure(e)
                 } else if loadingInfo {
-                    status("正在查找房间…")
+                    status(L("正在查找房间…"))
                 } else if let infoError {
                     failure(infoError)
                 } else {
@@ -346,11 +346,11 @@ struct WatchLobbyView: View {
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 8)
             if share, let url = party.inviteURL {
-                ShareLink(item: url, subject: Text("一起看《\(party.media?.title ?? "")》"), message: Text(inviteMessage)) {
+                ShareLink(item: url, subject: Text(L("一起看《\(party.media.map { party.displayTitle($0) } ?? "")》")), message: Text(inviteMessage)) {
                     LobbyCircle(symbol: "square.and.arrow.up")
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("发送邀请链接")
+                .accessibilityLabel(L("发送邀请链接"))
             }
             corner
         }
@@ -370,20 +370,20 @@ struct WatchLobbyView: View {
             Menu {
                 if party.isHost {
                     Button(role: .destructive) { endTapped() } label: {
-                        Label("结束一起看", systemImage: "xmark.circle")
+                        Label(L("结束一起看"), systemImage: "xmark.circle")
                     }
                 } else {
                     Button(role: .destructive) {
                         party.leave()
                         WatchLobby.dismiss()
                     } label: {
-                        Label("离开", systemImage: "rectangle.portrait.and.arrow.right")
+                        Label(L("离开"), systemImage: "rectangle.portrait.and.arrow.right")
                     }
                 }
             } label: {
                 LobbyCircle(symbol: "ellipsis")
             }
-            .accessibilityLabel("更多")
+            .accessibilityLabel(L("更多"))
         case .joining:
             Button {
                 party.leave()
@@ -392,13 +392,13 @@ struct WatchLobbyView: View {
                 LobbyCircle(symbol: "xmark")
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("取消")
+            .accessibilityLabel(L("取消"))
         default:
             Button { WatchLobby.dismiss() } label: {
                 LobbyCircle(symbol: "xmark")
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("关闭")
+            .accessibilityLabel(L("关闭"))
         }
     }
 
@@ -415,7 +415,7 @@ struct WatchLobbyView: View {
 
     private func status(_ text: String) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            header("一起看")
+            header(L("一起看"))
             VStack(spacing: 14) {
                 ProgressView()
                     .controlSize(.large)
@@ -429,7 +429,7 @@ struct WatchLobbyView: View {
 
     private func failure(_ text: String) -> some View {
         VStack(alignment: .leading, spacing: 16) {
-            header("一起看")
+            header(L("一起看"))
             VStack(alignment: .leading, spacing: 14) {
                 Image(systemName: "person.2.slash")
                     .font(.system(size: 34, weight: .regular))
@@ -444,9 +444,9 @@ struct WatchLobbyView: View {
             Spacer(minLength: 0)
             VStack(spacing: 10) {
                 if text == WatchParty.WatchError.network.errorDescription, let c = ticket?.code ?? linkCode {
-                    LobbyCapsuleButton(title: "重试", symbol: nil) { retry(c) }
+                    LobbyCapsuleButton(title: L("重试"), symbol: nil) { retry(c) }
                 }
-                LobbyCapsuleButton(title: "好", symbol: nil) { WatchLobby.dismiss() }
+                LobbyCapsuleButton(title: L("好"), symbol: nil) { WatchLobby.dismiss() }
             }
             .padding(.horizontal, 20)
             .padding(.bottom, 16)
@@ -460,14 +460,14 @@ struct WatchLobbyView: View {
     private var received: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                header("邀请")
+                header(L("邀请", "list"))
                 VStack(spacing: 14) {
                     if WatchInboxStore.shared.invites.isEmpty {
                         VStack(alignment: .leading, spacing: 10) {
-                            LobbyTag(text: "一起看")
-                            Text("没有邀请")
+                            LobbyTag(text: L("一起看"))
+                            Text(L("没有邀请"))
                                 .font(.system(size: 22, weight: .semibold))
-                            Text("好友在影片详情页按住「播放」并输入你的用户名或电子邮件后，邀请会显示在这里。")
+                            Text(L("好友在影片详情页按住「播放」并输入你的用户名或电子邮件后，邀请会显示在这里。"))
                                 .font(.system(size: 16))
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -478,17 +478,17 @@ struct WatchLobbyView: View {
                             HStack(spacing: 14) {
                                 WatchAvatar(image: inv.fromAvatar, size: 46)
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text("\(inv.fromName) 邀请你一起看")
+                                    Text(L("\(inv.fromName) 邀请你一起看"))
                                         .font(.system(size: 17, weight: .semibold))
                                         .lineLimit(1)
-                                    Text("《\(inv.title)》")
+                                    Text(L("《\(inv.title)》", "title"))
                                         .font(.subheadline)
                                         .foregroundStyle(.secondary)
                                         .lineLimit(1)
                                 }
                                 Spacer(minLength: 0)
                                 Button { acceptInvite(inv) } label: {
-                                    Text("加入")
+                                    Text(L("加入"))
                                         .font(.subheadline.weight(.semibold))
                                         .foregroundStyle(.white)
                                         .padding(.horizontal, 18)
@@ -499,7 +499,7 @@ struct WatchLobbyView: View {
                                         .contentShape(Rectangle())
                                 }
                                 .buttonStyle(PressableStyle(scale: 0.95))
-                                .accessibilityLabel("加入\(inv.fromName)的一起看")
+                                .accessibilityLabel(L("加入\(inv.fromName)的一起看"))
                             }
                             .lobbyCard(padding: 16)
                         }
@@ -605,13 +605,13 @@ struct WatchLobbyView: View {
                 }
                 .modifier(JoinGhost(on: hit))
                 .padding(.top, m.top)
-            Text(done ? "你已加入" : "\(t.host) 邀请你一起看")
+            Text(done ? L("你已加入") : L("\(t.host) 邀请你一起看"))
                 .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(Color.black.opacity(0.5))
                 .lineLimit(1)
                 .modifier(JoinGhost(on: hit))
                 .padding(.top, m.gap)
-            Text(t.title)
+            Text(party.displayTitle(t.title, path: t.path, seriesPath: t.seriesPath))
                 .font(.system(size: m.title, weight: .bold))
                 .foregroundStyle(Color.black)
                 .multilineTextAlignment(.center)
@@ -620,7 +620,7 @@ struct WatchLobbyView: View {
                 .modifier(JoinGhost(on: hit))
                 .padding(.top, 6)
             if let sub = t.subtitle, !sub.isEmpty, !m.tight {
-                Text(sub)
+                Text(L10n.t(sub))
                     .font(.system(size: 15))
                     .foregroundStyle(Color.black.opacity(0.5))
                     .lineLimit(1)
@@ -689,17 +689,17 @@ struct WatchLobbyView: View {
 
     /// 加入前：邀请里知道的（收到的邀请没有成员和状态，就只有邀请人）；加入后：房间里现在的样子
     private func joinRows(_ t: WatchJoinTicket, done: Bool) -> [JoinRow] {
-        var rows = [JoinRow(label: "邀请人", value: t.host, avatar: t.hostAvatar)]
+        var rows = [JoinRow(label: L("邀请人"), value: t.host, avatar: t.hostAvatar)]
         if done {
-            let names = party.members.map { $0.id == party.meID ? "你" : party.displayName($0) }
-            rows.append(JoinRow(label: "已加入", value: names.isEmpty ? "你" : Self.names(names)))
-            rows.append(JoinRow(label: "状态", value: joinStatus))
+            let names = party.members.map { $0.id == party.meID ? L("你") : party.displayName($0) }
+            rows.append(JoinRow(label: L("已加入", "party"), value: names.isEmpty ? L("你") : Self.names(names)))
+            rows.append(JoinRow(label: L("状态"), value: joinStatus))
         } else {
             if let members = t.members {
-                rows.append(JoinRow(label: "已加入", value: members.isEmpty ? "你会是第一个" : Self.names(members)))
+                rows.append(JoinRow(label: L("已加入", "party"), value: members.isEmpty ? L("你会是第一个") : Self.names(members)))
             }
             if let started = t.started {
-                rows.append(JoinRow(label: "状态", value: started ? "正在播放" : "还没开始"))
+                rows.append(JoinRow(label: L("状态"), value: started ? L("正在播放", "status") : L("还没开始")))
             }
         }
         return rows
@@ -708,9 +708,9 @@ struct WatchLobbyView: View {
     /// 加入以后房间的状态（以前开始过就一直写「正在播放」，停着也是）
     private var joinStatus: String {
         let s = party.state
-        if s.playing { return "正在播放" }
-        guard party.started else { return "等待开始" }
-        return s.cause == "start" || s.cause == "media" ? "正在准备" : "已暂停"
+        if s.playing { return L("正在播放", "status") }
+        guard party.started else { return L("等待开始") }
+        return s.cause == "start" || s.cause == "media" ? L("正在准备", "status") : L("已暂停")
     }
 
     /// 黑色大胶囊（参照里的「Send」/「Done」）：加入 → 正在加入（转圈）→ 进入等候室。
@@ -723,13 +723,13 @@ struct WatchLobbyView: View {
                 }
                 .buttonStyle(JoinPressReport(pressed: $mainPressed))
                 .disabled(step == .joining)
-                .accessibilityLabel(step == .joined ? doneTitle : (step == .joining ? "正在加入" : "加入"))
-                .accessibilityHint(step == .review ? (t.started == true ? "加入后跳到大家正在看的位置。" : "加入后在等候室里一起开始。") : "")
+                .accessibilityLabel(step == .joined ? doneTitle : (step == .joining ? L("正在加入") : L("加入")))
+                .accessibilityHint(step == .review ? (t.started == true ? L("加入后跳到大家正在看的位置。") : L("加入后在等候室里一起开始。")) : "")
             } else {
                 let joining = !done && step != .review
                 HStack(spacing: 10) {
                     if joining && !waveSettled { JoinSpinner() }
-                    Text(done ? doneTitle : (joining ? "正在加入" : "加入"))
+                    Text(done ? doneTitle : (joining ? L("正在加入") : L("加入")))
                 }
                 .font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(Color.white)
@@ -758,10 +758,10 @@ struct WatchLobbyView: View {
                 .buttonStyle(JoinPressReport(pressed: $declinePressed))
                 .allowsHitTesting(step == .review)
                 .accessibilityHidden(step != .review)
-                .accessibilityLabel("这次来不了")
-                .accessibilityHint("告诉\(t.host)你这次不加入。")
+                .accessibilityLabel(L("这次来不了"))
+                .accessibilityHint(L("告诉\(t.host)你这次不加入。"))
             } else {
-                Text("这次来不了")
+                Text(L("这次来不了"))
                     .font(.system(size: 16, weight: .medium))
                     .foregroundStyle(Color.black.opacity(0.5))
                     .opacity(!done && step == .review ? (declinePressed ? 0.45 : 1) : 0)
@@ -783,7 +783,7 @@ struct WatchLobbyView: View {
                 }
                 .buttonStyle(JoinPressReport(pressed: $closePressed))
                 .frame(width: 44, height: 44)
-                .accessibilityLabel(step == .joined ? "完成" : (step == .joining ? "取消" : "关闭"))
+                .accessibilityLabel(step == .joined ? L("完成") : (step == .joining ? L("取消") : L("关闭")))
                 .padding(.top, 13)
                 .padding(.trailing, 13 + cornerInset)
             } else {
@@ -840,7 +840,7 @@ struct WatchLobbyView: View {
 
     /// 加入以后那一面的大按钮：房间已经在放是「跟上大家」，没开始是「进入等候室」
     private var doneTitle: String {
-        party.started || party.state.playing ? "跟上大家" : "进入等候室"
+        party.started || party.state.playing ? L("跟上大家") : L("进入等候室")
     }
 
     /// 加入以后点大按钮（或者右上角的叉）：房间已经在放就进播放器跟上大家，没开始就换成等候室
@@ -913,7 +913,7 @@ struct WatchLobbyView: View {
             guard sheetUp else { return }
             waveSettled = false
             step = .joined
-            UIAccessibility.post(notification: .announcement, argument: "已加入")
+            UIAccessibility.post(notification: .announcement, argument: L("已加入", "party"))
         case .idle:
             // 出错 / 被结束时出错页会盖上来；自己取消时 sheet 正在收下去：都停在加入前那一面，不闪别的页
             step = .review
@@ -944,13 +944,13 @@ struct WatchLobbyView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    header("一起看", share: true)
+                    header(L("一起看"), share: true)
                     startPills
                         .padding(.horizontal, 20)
                     VStack(spacing: 14) {
                         inviteCard
                         LobbyPassCard(stats: passStats, film: party.media, share: party.inviteURL.map { ($0, inviteMessage) },
-                                      action: ("全部成员", { withAnimation(.snappy) { proxy.scrollTo("members", anchor: .top) } }))
+                                      action: (L("全部成员"), { withAnimation(.snappy) { proxy.scrollTo("members", anchor: .top) } }))
                         if !party.invited.isEmpty { onTheWay }
                         members
                             .id("members")
@@ -978,9 +978,9 @@ struct WatchLobbyView: View {
     /// 等候室底下那一行（以前大家已经开始了也写「任何人都可以开始」）
     private var lobbyCaption: String {
         let started = party.started || party.state.playing
-        if !party.connected { return started ? "正在重新连接…连上以后就能跟上大家。" : "正在重新连接…连上以后才能开始。" }
-        if started { return "大家已经开始了。" }
-        return party.isHost ? "开始后，所有人准备好时会同时播放。" : "任何人都可以开始。开始后，所有人准备好时会同时播放。"
+        if !party.connected { return started ? L("正在重新连接…连上以后就能跟上大家。") : L("正在重新连接…连上以后才能开始。") }
+        if started { return L("大家已经开始了。") }
+        return party.isHost ? L("开始后，所有人准备好时会同时播放。") : L("任何人都可以开始。开始后，所有人准备好时会同时播放。")
     }
 
     /// 房间里的动静（谁加入了、谁离开了、谁这次来不了）：等候室顶上也显示一下（以前只在播放器里显示，等候室里看不到）
@@ -1017,20 +1017,20 @@ struct WatchLobbyView: View {
     private var startPills: some View {
         HStack(spacing: 8) {
             if party.started || party.state.playing {
-                LobbyPill(title: "已开始播放", selected: true) {}
+                LobbyPill(title: L("已开始播放"), selected: true) {}
             } else if let r = resumeAt {
-                LobbyPill(title: "从 \(WatchParty.clock(r)) 继续", selected: fromResume) { fromResume = true }
-                LobbyPill(title: "从头开始", selected: !fromResume) { fromResume = false }
+                LobbyPill(title: L("从 \(WatchParty.clock(r)) 继续", "pill"), selected: fromResume) { fromResume = true }
+                LobbyPill(title: L("从头开始"), selected: !fromResume) { fromResume = false }
             } else {
-                LobbyPill(title: "从头开始", selected: true) {}
+                LobbyPill(title: L("从头开始"), selected: true) {}
             }
         }
     }
 
     private var startTitle: String {
-        if party.started || party.state.playing { return "跟上大家" }
-        if let r = resumeAt, fromResume { return "从 \(WatchParty.clock(r)) 继续" }
-        return "开始播放"
+        if party.started || party.state.playing { return L("跟上大家") }
+        if let r = resumeAt, fromResume { return L("从 \(WatchParty.clock(r)) 继续") }
+        return L("开始播放")
     }
 
     private func startTapped() {
@@ -1048,10 +1048,10 @@ struct WatchLobbyView: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 8) {
-                    LobbyTag(text: "邀请")
-                    Text("邀请好友一起看")
+                    LobbyTag(text: L("邀请"))
+                    Text(L("邀请好友一起看"))
                         .font(.system(size: 22, weight: .semibold))
-                    Text("输入对方的用户名或电子邮件。对方正在使用 Cuven 时会立即收到邀请，同时也会收到一封电子邮件。")
+                    Text(L("输入对方的用户名或电子邮件。对方正在使用 Cuven 时会立即收到邀请，同时也会收到一封电子邮件。"))
                         .font(.system(size: 16))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -1075,9 +1075,9 @@ struct WatchLobbyView: View {
         // 「在路上」只算最近 10 分钟邀请的（和下面那一行一样：久了是「已邀请」）
         let coming = party.invited.filter { Date().timeIntervalSince($0.at ?? Date()) < 600 }.count
         return [
-            .init(label: "成员", value: "\(party.members.count)",
-                  sub: coming > 0 ? "\(coming) 人在路上" : (invited > 0 ? "已邀请 \(invited) 人" : "最多 8 人")),
-            .init(label: "邀请有效期", value: nil, sub: "过期后，房间里有人时仍可加入", until: party.joinUntil),
+            .init(label: L("成员"), value: "\(party.members.count)",
+                  sub: coming > 0 ? L("\(coming) 人在路上") : (invited > 0 ? L("已邀请 \(invited) 人") : L("最多 8 人"))),
+            .init(label: L("邀请有效期"), value: nil, sub: L("过期后，房间里有人时仍可加入"), until: party.joinUntil),
         ]
     }
 
@@ -1087,7 +1087,8 @@ struct WatchLobbyView: View {
             Text("\(party.invited.count)")
                 .font(.system(size: 72, weight: .heavy, design: .rounded))
                 .contentTransition(.numericText())
-            Text("位好友在路上")
+            // 英文要分单复数（1 friend / 2 friends）：数字在上面那一行，这里按它挑一句
+            Text(party.invited.count == 1 ? L("位好友在路上", "one") : L("位好友在路上"))
                 .font(.system(size: 24, weight: .semibold))
             Text(Self.names(party.invited.map(\.name)))
                 .font(.system(size: 16))
@@ -1104,13 +1105,13 @@ struct WatchLobbyView: View {
     }
 
     private var inviteMessage: String {
-        "来 Cuven 和我一起看《\(party.media?.title ?? "")》，点链接就能加入。"
+        L("来 Cuven 和我一起看《\(party.media.map { party.displayTitle($0) } ?? "")》，点链接就能加入。")
     }
 
     /// 房间里的人（浅灰卡）
     private var members: some View {
         VStack(alignment: .leading, spacing: 14) {
-            LobbyTag(text: "房间里 · \(party.members.count)")
+            LobbyTag(text: L("房间里 · \(party.members.count)"))
             ForEach(party.members) { m in
                 HStack(spacing: 12) {
                     WatchAvatar(image: m.avatar, size: 42)
@@ -1118,7 +1119,7 @@ struct WatchLobbyView: View {
                         Text(party.displayName(m))
                             .font(.system(size: 17, weight: .semibold))
                             .lineLimit(1)
-                        let tags = [m.uid == party.hostID ? "发起人" : nil, m.id == party.meID ? "你" : nil].compactMap { $0 }
+                        let tags = [m.uid == party.hostID ? L("发起人") : nil, m.id == party.meID ? L("你") : nil].compactMap { $0 }
                         if !tags.isEmpty {
                             Text(tags.joined(separator: " · "))
                                 .font(.caption)
@@ -1127,7 +1128,7 @@ struct WatchLobbyView: View {
                     }
                     Spacer(minLength: 0)
                     if m.away {
-                        Text("已断开连接")
+                        Text(L("已断开连接"))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -1155,9 +1156,9 @@ struct WatchLobbyView: View {
                             if ctx.date.timeIntervalSince(inv.at ?? ctx.date) < 600 {
                                 ProgressView()
                                     .controlSize(.mini)
-                                Text("等待加入")
+                                Text(L("等待加入"))
                             } else {
-                                Text("已邀请")
+                                Text(L("已邀请"))
                             }
                         }
                     }
@@ -1170,7 +1171,7 @@ struct WatchLobbyView: View {
             if party.members.count < 2 && party.invited.isEmpty {
                 HStack(spacing: 10) {
                     ProgressView()
-                    Text("正在等待好友加入…")
+                    Text(L("正在等待好友加入…"))
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
@@ -1199,7 +1200,10 @@ struct WatchLobbyView: View {
     }
 
     static func names(_ list: [String]) -> String {
-        list.count <= 3 ? list.joined(separator: "、") : list.prefix(3).joined(separator: "、") + " 等 \(list.count) 人"
+        guard list.count > 3 else { return list.joined(separator: L("、")) }
+        let head = list.prefix(3).joined(separator: L("、"))
+        // 中文说总数（「等 5 人」），英文说另外还有几位（and 2 others）：数不一样，各写一句
+        return L10n.isEnglish ? L("\(head) 和另外 \(list.count - 3) 人") : "\(head) 等 \(list.count) 人"
     }
 }
 
@@ -1353,7 +1357,7 @@ private struct LobbyPassCard: View {
         VStack(alignment: .leading, spacing: 20) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("一起看通行证")
+                    Text(L("一起看通行证"))
                         .font(.system(size: 26, weight: .medium).width(.condensed))
                     HStack(spacing: 6) {
                         Image(systemName: "ticket.fill")
@@ -1371,7 +1375,7 @@ private struct LobbyPassCard: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("发送邀请链接")
+                    .accessibilityLabel(L("发送邀请链接"))
                 }
             }
             HStack(alignment: .top, spacing: 12) {
@@ -1382,15 +1386,15 @@ private struct LobbyPassCard: View {
             }
             if let film {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("影片")
+                    Text(L("影片", "one"))
                         .font(.system(size: 15, weight: .medium).width(.condensed))
                         .foregroundStyle(Self.lavender)
-                    Text(film.title)
+                    Text(WatchParty.shared.displayTitle(film))
                         .font(.system(size: 26, weight: .bold, design: .rounded))
                         .lineLimit(2)
                         .minimumScaleFactor(0.7)
                     if let s = film.subtitle, !s.isEmpty {
-                        Text(s)
+                        Text(L10n.t(s))
                             .font(.system(size: 15, weight: .medium).width(.condensed))
                             .foregroundStyle(Self.lavender)
                             .lineLimit(1)
@@ -1459,10 +1463,10 @@ private struct LobbyPassCard: View {
     /// 「1小时43分」「2小时」；不到一小时「43分钟」；过了「已过期」（以前「2:00」读起来像两分钟）
     static func remaining(_ until: Date, now: Date) -> String {
         let s = Int(until.timeIntervalSince(now))
-        guard s > 0 else { return "已过期" }
+        guard s > 0 else { return L("已过期") }
         let m = (s + 59) / 60
-        guard m >= 60 else { return "\(m)分钟" }
-        return m % 60 == 0 ? "\(m / 60)小时" : "\(m / 60)小时\(m % 60)分"
+        guard m >= 60 else { return L("\(m)分钟") }
+        return m % 60 == 0 ? L("\(m / 60)小时") : L("\(m / 60)小时\(m % 60)分")
     }
 }
 
@@ -1491,11 +1495,16 @@ struct WatchJoinTicket {
     var started: Bool? = nil
     /// 收到的邀请（收件箱里的）：加入页上多一行「这次来不了」
     var fromInbox = false
+    /// 房间里的那一部（邀请链接查到的房间才有）：片名传的是中文名，自己片库里找得到就换成界面语言的（WatchParty.displayTitle）
+    var path: String? = nil
+    var seriesPath: String? = nil
 
     init(info: WatchParty.RoomInfo) {
         code = info.code
         title = info.media.title
         subtitle = info.media.subtitle
+        path = info.media.path
+        seriesPath = info.media.seriesPath
         host = info.hostName
         members = info.members
         started = info.started
@@ -1757,7 +1766,7 @@ struct WatchOverlayView: View {
                                 ProgressView()
                                     .controlSize(.small)
                                     .tint(.white)
-                                Text("一起看正在重新连接…")
+                                Text(L("一起看正在重新连接…"))
                             }
                         }
                         if let wait = party.waitingText {
@@ -1872,14 +1881,14 @@ struct WatchPanel: View {
         .padding(narrow ? 8 : 12)
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { WatchOverlay.shared.setHit("panel", $0) }
         .onDisappear { WatchOverlay.shared.setHit("panel", nil) }
-        .confirmationDialog("结束这次一起看？", isPresented: $confirmEnd, titleVisibility: .visible) {
-            Button("结束一起看", role: .destructive) {
+        .confirmationDialog(L("结束这次一起看？"), isPresented: $confirmEnd, titleVisibility: .visible) {
+            Button(L("结束一起看"), role: .destructive) {
                 party.endForAll()
-                party.showNotice("一起看已结束。你可以继续观看。")
+                party.showNotice(L("一起看已结束。你可以继续观看。"))
             }
-            Button("只有我离开") { leave() }
+            Button(L("只有我离开")) { leave() }
         } message: {
-            Text("如果只有你离开，已加入的人会留下；如果结束一起看，所有人都会退出，并继续各自观看。")
+            Text(L("如果只有你离开，已加入的人会留下；如果结束一起看，所有人都会退出，并继续各自观看。"))
         }
         .animation(.snappy(duration: 0.25), value: typing)
         .animation(.snappy(duration: 0.25), value: inviting)
@@ -1888,16 +1897,16 @@ struct WatchPanel: View {
     private var header: some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("一起看")
+                Text(L("一起看"))
                     .font(.headline)
-                Text("\(party.members.count) 人在看")
+                Text(L("\(party.members.count) 人在看"))
                     .font(.caption)
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
             if let url = party.inviteURL {
-                ShareLink(item: url, message: Text("来 Cuven 和我一起看《\(party.media?.title ?? "")》，点链接就能加入。")) {
+                ShareLink(item: url, message: Text(L("来 Cuven 和我一起看《\(party.media.map { party.displayTitle($0) } ?? "")》，点链接就能加入。"))) {
                     Image(systemName: "person.badge.plus")
                         .font(.body.weight(.semibold))
                         .frame(width: 36, height: 36)
@@ -1906,13 +1915,13 @@ struct WatchPanel: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("邀请好友")
+                .accessibilityLabel(L("邀请好友"))
             }
             Menu {
                 Button(role: .destructive) {
                     if party.isHost { confirmEnd = true } else { leave() }
                 } label: {
-                    Label(party.isHost ? "结束一起看…" : "离开一起看", systemImage: "rectangle.portrait.and.arrow.right")
+                    Label(party.isHost ? L("结束一起看…") : L("离开一起看"), systemImage: "rectangle.portrait.and.arrow.right")
                 }
             } label: {
                 Image(systemName: "ellipsis")
@@ -1922,7 +1931,7 @@ struct WatchPanel: View {
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
-            .accessibilityLabel("更多")
+            .accessibilityLabel(L("更多"))
             Button {
                 typing = false
                 party.panelOpen = false
@@ -1935,7 +1944,7 @@ struct WatchPanel: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("关闭")
+            .accessibilityLabel(L("关闭"))
         }
         .padding(.leading, 16)
         .padding(.trailing, 10)
@@ -1958,7 +1967,7 @@ struct WatchPanel: View {
                                         .background(.black.opacity(0.6), in: Circle())
                                 }
                             }
-                        Text(m.id == party.meID ? "你" : party.displayName(m))
+                        Text(m.id == party.meID ? L("你") : party.displayName(m))
                             .font(.caption2)
                             .lineLimit(1)
                             .frame(maxWidth: 56)
@@ -1984,11 +1993,11 @@ struct WatchPanel: View {
     }
 
     private func memberLabel(_ m: WatchParty.Member) -> String {
-        var s = m.id == party.meID ? "你" : party.displayName(m)
-        if m.uid == party.hostID { s += "，发起人" }
-        if m.away { s += "，已断开连接" } else if m.buffering { s += "，正在缓冲" }
-        if let ms = syncValue(m) { s += "，和大家相差 \(Self.syncText(ms))" }
-        return s
+        var parts = [m.id == party.meID ? L("你") : party.displayName(m)]
+        if m.uid == party.hostID { parts.append(L("发起人")) }
+        if m.away { parts.append(L("已断开连接")) } else if m.buffering { parts.append(L("正在缓冲")) }
+        if let ms = syncValue(m) { parts.append(L("和大家相差 \(Self.syncText(ms))")) }
+        return parts.joined(separator: L("，"))
     }
 
     /// 和房间的时间线差多少（毫秒）：缓冲、掉线、没在放时不显示；自己的用这边量的，别人的是他那边量了带过来的
@@ -2000,7 +2009,7 @@ struct WatchPanel: View {
     /// 「8 毫秒」「1.2 秒」
     private static func syncText(_ ms: Int) -> String {
         let a = abs(ms)
-        return a < 1000 ? "\(a) 毫秒" : String(format: "%.1f 秒", Double(a) / 1000)
+        return a < 1000 ? L("\(a) 毫秒") : L("\(String(format: "%.1f", Double(a) / 1000)) 秒")
     }
 
     /// 一帧以内（40 毫秒）绿，0.25 秒以内黄，再多橙
@@ -2014,7 +2023,7 @@ struct WatchPanel: View {
             ScrollView {
                 LazyVStack(spacing: 10) {
                     if party.messages.isEmpty {
-                        Text("还没有消息。")
+                        Text(L("还没有消息。"))
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                             .padding(.top, 24)
@@ -2040,7 +2049,7 @@ struct WatchPanel: View {
 
     private var input: some View {
         HStack(spacing: 8) {
-            TextField(party.connected ? "发消息" : "正在重新连接…", text: $text)
+            TextField(party.connected ? L("发消息") : L("正在重新连接…"), text: $text)
                 .focused($typing)
                 .submitLabel(.send)
                 .onSubmit(send)
@@ -2058,7 +2067,7 @@ struct WatchPanel: View {
             .buttonStyle(.plain)
             .disabled(text.trimmingCharacters(in: .whitespaces).isEmpty || !party.connected)
             .opacity(text.trimmingCharacters(in: .whitespaces).isEmpty || !party.connected ? 0.4 : 1)
-            .accessibilityLabel("发送")
+            .accessibilityLabel(L("发送"))
         }
         .padding(.leading, 12)
         .padding(.trailing, 6)
@@ -2080,7 +2089,7 @@ struct WatchPanel: View {
     private func leave() {
         typing = false
         party.leave()
-        party.showNotice("你已离开一起看。你可以继续观看。")
+        party.showNotice(L("你已离开一起看。你可以继续观看。"))
     }
 }
 
@@ -2155,8 +2164,8 @@ struct WatchPartyControl: View {
             }
             .buttonStyle(.plain)
             .glassEffect(.regular.interactive(), in: Capsule())
-            .accessibilityLabel("一起看，\(count) 人" + (unread ? "，有新消息" : ""))
-            .accessibilityHint("打开一起看：邀请、成员、聊天")
+            .accessibilityLabel(unread ? L("一起看，\(count) 人，有新消息") : L("一起看，\(count) 人"))
+            .accessibilityHint(L("打开一起看：邀请、成员、聊天"))
         }
     }
 }
@@ -2199,7 +2208,7 @@ final class WatchChromeButton {
         })
         b.alpha = 0
         b.isHidden = true
-        b.accessibilityHint = "打开一起看：邀请、成员、聊天"
+        b.accessibilityHint = L("打开一起看：邀请、成员、聊天")
         dot.backgroundColor = .systemRed
         dot.layer.cornerRadius = 5
         dot.isUserInteractionEnabled = false
@@ -2235,7 +2244,7 @@ final class WatchChromeButton {
         cfg?.title = "\(l.count)"
         b.configuration = cfg
         dot.isHidden = !l.unread
-        b.accessibilityLabel = "一起看，\(l.count) 人" + (l.unread ? "，有新消息" : "")
+        b.accessibilityLabel = l.unread ? L("一起看，\(l.count) 人，有新消息") : L("一起看，\(l.count) 人")
     }
 
     /// 系统播放器自己也往 view 里加东西：每次排版放回上面

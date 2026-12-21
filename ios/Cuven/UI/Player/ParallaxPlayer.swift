@@ -38,10 +38,10 @@ enum ParallaxStrength: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .low: "弱"
-        case .mid: "中"
-        case .high: "强"
-        case .immersive: "沉浸"
+        case .low: L("弱", "strength")
+        case .mid: L("中")
+        case .high: L("强", "strength")
+        case .immersive: L("沉浸")
         }
     }
     /// 窗户效果：画面放大多少（多出来的那一圈留给挪动）
@@ -843,7 +843,7 @@ struct ParallaxStatusBadge: View {
         case .starting, .calibrating, .noFace:
             return nil
         case .denied:
-            return "视差需要使用相机。请前往「设置」>「Cuven」打开「相机」。"
+            return L("视差需要使用相机。请前往「设置」>「Cuven」打开「相机」。")
         case .unavailable(let m):
             return Self.plain(m)
         }
@@ -852,11 +852,11 @@ struct ParallaxStatusBadge: View {
     /// HeadTracker 给的原因（那个文件只读）在这里换成 Apple 式的说法；认不出来的照原样
     private static func plain(_ m: String) -> String {
         switch m {
-        case "设备太热，视差先停了": return "设备温度过高，视差已暂停。"
-        case "前置摄像头打不开": return "无法打开前置摄像头。"
+        case "设备太热，视差先停了": return L("设备温度过高，视差已暂停。")
+        case "前置摄像头打不开": return L("无法打开前置摄像头。")
         default:
             if m.hasPrefix("前置摄像头暂时被系统收回") {
-                return "使用分屏浏览、台前调度或通话时，前置摄像头暂时不可用。恢复后会自动继续。"
+                return L("使用分屏浏览、台前调度或通话时，前置摄像头暂时不可用。恢复后会自动继续。")
             }
             return m
         }
@@ -873,12 +873,12 @@ struct ParallaxOptions: View {
     private let settings = ParallaxSettings.shared
 
     var body: some View {
-        Picker("强度", selection: Binding(get: { settings.strength }, set: { settings.strength = $0 })) {
+        Picker(L("强度"), selection: Binding(get: { settings.strength }, set: { settings.strength = $0 })) {
             ForEach(ParallaxStrength.allCases) { Text($0.title).tag($0) }
         }
         Toggle(isOn: Binding(get: { settings.comfortFill }, set: { settings.comfortFill = $0 })) {
-            Text("全屏")
-            Text("舒适光学会将画面铺满屏幕以提供沉浸效果")
+            Text(L("全屏"))
+            Text(L("舒适光学会将画面铺满屏幕以提供沉浸效果"))
         }
         Section {
             // 视线校准（用户要求「直接完整的增强追踪」；GazeCalibrationView.swift）：下面一行写着用的哪一路追踪、眼睛离屏幕多远、校准过没有
@@ -886,15 +886,15 @@ struct ParallaxOptions: View {
                 calibrateGaze()
             } label: {
                 Label {
-                    Text("校准视线")
+                    Text(L("校准视线"))
                     Text(trackingSummary)
                 } icon: {
                     Image(systemName: "eye")
                 }
             }
             Toggle(isOn: Binding(get: { settings.gazeFocus }, set: { settings.gazeFocus = $0 })) {
-                Text("跟着视线对焦")
-                Text("校准视线后，看人物时背景微微虚化，看背景时人物微微虚化")
+                Text(L("跟着视线对焦"))
+                Text(L("校准视线后，看人物时背景微微虚化，看背景时人物微微虚化"))
             }
         }
     }
@@ -903,9 +903,9 @@ struct ParallaxOptions: View {
     private var trackingSummary: String {
         var parts: [String] = []
         // 「摄像头关键点」是术语：设置里说成「前置摄像头追踪」（HeadTracker 只读，这里换）
-        if let s = tracker.source { parts.append(s == .vision ? "前置摄像头追踪" : s.title) }
-        if let cm = tracker.eyeDistanceCM { parts.append("眼睛离屏幕约 \(cm) 厘米") }
-        parts.append(tracker.gazeCalibrated ? "视线已校准" : "视线未校准")
+        if let s = tracker.source { parts.append(s == .vision ? L("前置摄像头追踪") : s.title) }
+        if let cm = tracker.eyeDistanceCM { parts.append(L("眼睛离屏幕约 \(cm) 厘米")) }
+        parts.append(tracker.gazeCalibrated ? L("视线已校准") : L("视线未校准"))
         return parts.joined(separator: " · ")
     }
 }
@@ -1210,13 +1210,13 @@ struct ParallaxMovieScreen: View {
         return CGSize(width: h.x * k, height: 6 + h.y * k)
     }
 
-    private var title: String { "Cuven Optical Immersion · 舒适光学系统" }
+    private var title: String { L("Cuven Optical Immersion · 舒适光学系统") }
 
     private var topBar: some View {
         HStack(spacing: 12) {
             Button(action: onExit) {
                 // 用户要求 2026-12-18：「退出视差」改成「退出 3D 光学重建」
-                Label("退出 3D 光学重建", systemImage: "xmark")
+                Label(L("退出 3D 光学重建"), systemImage: "xmark")
                     .font(.system(size: 14, weight: .semibold))
                     .lineLimit(1)
                     .padding(.horizontal, 14)
@@ -1250,8 +1250,8 @@ struct ParallaxMovieScreen: View {
                     .glassEffect(.regular.interactive(), in: Circle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(settings.comfortFill ? "退出全屏" : "全屏")
-            .accessibilityHint(settings.comfortFill ? "显示完整画面" : "舒适光学会将画面铺满屏幕以提供沉浸效果")
+            .accessibilityLabel(settings.comfortFill ? L("退出全屏") : L("全屏"))
+            .accessibilityHint(settings.comfortFill ? L("显示完整画面") : L("舒适光学会将画面铺满屏幕以提供沉浸效果", "hint"))
             Menu {
                 ParallaxOptions(calibrateGaze: { beginGazeCalibration() })
             } label: {
@@ -1262,7 +1262,7 @@ struct ParallaxMovieScreen: View {
                     .contentShape(Circle())
                     .glassEffect(.regular.interactive(), in: Circle())
             }
-            .accessibilityLabel("视差设置")
+            .accessibilityLabel(L("视差设置"))
         }
         .transition(.opacity)
     }
@@ -1316,9 +1316,9 @@ struct ParallaxMovieScreen: View {
                 .padding(.top, 1)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text("舒适光学系统")
+                Text(L("舒适光学系统"))
                     .font(.footnote.weight(.semibold))
-                Text("舒适光学系统根据你的瞳孔和眼睛与屏幕的距离量身定制体验，提供空间纵深感")
+                Text(L("舒适光学系统根据你的瞳孔和眼睛与屏幕的距离量身定制体验，提供空间纵深感"))
                     .font(.caption)
                     .foregroundStyle(.white.opacity(0.85))
                     .fixedSize(horizontal: false, vertical: true)
@@ -1354,15 +1354,15 @@ struct ParallaxMovieScreen: View {
     private var bottomBar: some View {
         HStack(spacing: 10) {
             // 前进 / 后退：按了就重新计时，控件不会刚按完就收起
-            iconButton("gobackward.10", "后退 10 秒") {
+            iconButton("gobackward.10", L("后退 10 秒")) {
                 model.skip(-10)
                 scheduleHide()
             }
-            iconButton(model.playing ? "pause.fill" : "play.fill", model.playing ? "暂停" : "播放") {
+            iconButton(model.playing ? "pause.fill" : "play.fill", model.playing ? L("暂停") : L("播放")) {
                 model.togglePlay()
                 scheduleHide()
             }
-            iconButton("goforward.10", "前进 10 秒") {
+            iconButton("goforward.10", L("前进 10 秒")) {
                 model.skip(10)
                 scheduleHide()
             }
@@ -1390,7 +1390,7 @@ struct ParallaxMovieScreen: View {
                                 model.skip(s)
                                 scheduleHide()
                             })
-                .accessibilityValue("\(clock(scrub ?? model.position))，共 \(clock(model.duration))")
+                .accessibilityValue(L("\(clock(scrub ?? model.position))，共 \(clock(model.duration))"))
             Text(clock(model.duration))
                 .font(.system(size: 12, weight: .medium).monospacedDigit())
                 .foregroundStyle(.white.opacity(0.6))
@@ -1404,14 +1404,14 @@ struct ParallaxMovieScreen: View {
     /// 看不见的三个键：空格 播放 / 暂停，← → 后退 / 前进 10 秒（按住 ⌘ 的快捷键面板里也列出来）
     private var keyboardKeys: some View {
         ZStack {
-            Button("播放 / 暂停") {
+            Button(L("播放 / 暂停")) {
                 model.togglePlay()
                 scheduleHide()
             }
             .keyboardShortcut(.space, modifiers: [])
-            Button("后退 10 秒") { model.skip(-10) }
+            Button(L("后退 10 秒")) { model.skip(-10) }
                 .keyboardShortcut(.leftArrow, modifiers: [])
-            Button("前进 10 秒") { model.skip(10) }
+            Button(L("前进 10 秒")) { model.skip(10) }
                 .keyboardShortcut(.rightArrow, modifiers: [])
         }
         .frame(width: 0, height: 0)
@@ -1466,7 +1466,7 @@ private struct ComfortScrubber: View {
     @State private var lastX: CGFloat = 0
     @State private var tier = 0
 
-    /// 手指往上离开多远（点）换到哪一档：速度、写在上面的字
+    /// 手指往上离开多远（点）换到哪一档：速度、写在上面的字（这里放中文原文，显示时 L10n.t 换成界面语言）
     private static let tiers: [(lift: CGFloat, rate: Double, name: String?)] = [
         (0, 1, nil), (48, 0.5, "半速拖动"), (96, 0.25, "四分之一速度拖动"), (144, 0.125, "精细拖动"),
     ]
@@ -1516,7 +1516,7 @@ private struct ComfortScrubber: View {
             )
             .overlay(alignment: .top) {
                 if active, let name = Self.tiers[tier].name {
-                    Text(name)
+                    Text(L10n.t(name))
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.white.opacity(0.9))
                         .fixedSize()
@@ -1529,7 +1529,7 @@ private struct ComfortScrubber: View {
         .animation(.snappy(duration: 0.18), value: value != nil)
         .animation(.easeInOut(duration: 0.15), value: tier)
         .accessibilityElement()
-        .accessibilityLabel("播放进度")
+        .accessibilityLabel(L("播放进度"))
         .accessibilityAdjustableAction { direction in
             switch direction {
             case .increment: didStep(10)
@@ -1657,8 +1657,8 @@ final class ParallaxPlayerHost {
         cfg.baseForegroundColor = .white
         cfg.cornerStyle = .capsule
         let b = UIButton(configuration: cfg, primaryAction: UIAction { [weak self] _ in self?.start() })
-        b.accessibilityLabel = "视差观影"
-        b.accessibilityHint = "画面会随头部移动，带来空间纵深感"
+        b.accessibilityLabel = L("视差观影")
+        b.accessibilityHint = L("画面会随头部移动，带来空间纵深感")
         b.frame = CGRect(x: 0, y: 0, width: 48, height: 48)
         b.alpha = 0
         vc.view.addSubview(b)

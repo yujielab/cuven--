@@ -45,7 +45,7 @@ struct EntryGrid: View {
         case .series(let s):
             let art = model.seriesPosterArt(s, width: w)
             ZoomLink(route: .series(s), slot: slot) {
-                LibraryGridCard(art: art.url, title: model.seriesMetas[s.path]?.title ?? s.name, subtitle: s.seasonLabel,
+                LibraryGridCard(art: art.url, title: s.displayTitle(model.seriesMetas[s.path]), subtitle: s.seasonText,
                                 width: w, logo: art.logo)
             }
             .accessibilityIdentifier(seriesID)
@@ -99,14 +99,14 @@ struct LibraryGridCard: View {
             .overlay(shape.strokeBorder(DSFill.hairline, lineWidth: 1))
             .contentShape(shape)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel([title, subtitle].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "，"))
+            .accessibilityLabel([title, subtitle].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: L("，")))
             // 看了一半的：底下那条进度旁白也念出来（「已看 40%」：F36 不只靠画面表达，F76；设计轮 2（并行·library））
             .accessibilityValue(watched)
     }
 
     private var watched: String {
         guard let p = progress, p > 0.01 else { return "" }
-        return "已看 \(Int((min(1, p) * 100).rounded()))%"
+        return L("已看 \(Int((min(1, p) * 100).rounded()))%")
     }
 }
 
@@ -140,7 +140,8 @@ enum Relative {
     }
 
     static func string(_ d: Date) -> String {
-        d.formatted(.relative(presentation: .named))
+        // 跟界面语言走（不带 locale 的话用的是系统的语言）
+        d.formatted(Date.RelativeFormatStyle(presentation: .named, locale: L10n.locale))
     }
 }
 
@@ -180,11 +181,11 @@ struct SearchView: View {
                               metrics: DSMetrics(width: geo.size.width, leadingInset: insets.leading, trailingInset: insets.trailing),
                               scope: $scope, scopeNS: scopeNS)
                     .searchable(text: $query, placement: sideBars ? .navigationBarDrawer(displayMode: .always) : .automatic,
-                                prompt: "电影、剧集、年份")
+                                prompt: L("电影、剧集、年份"))
                     .searchFocused($searchFocused)
             }
             .background(Theme.bg)
-            .navigationTitle("搜索")
+            .navigationTitle(L("搜索"))
             // C13：顶层页用大标题，往上滚收成小标题
             .navigationBarTitleDisplayMode(.large)
         }
@@ -249,13 +250,13 @@ private struct SearchContent: View {
                 .padding(.top, metrics.pageTop)
         } else if recent.isEmpty && model.folders.isEmpty {
             // F88：空的时候告诉人下一步
-            ContentUnavailableView("搜索电影、剧集", systemImage: "magnifyingglass",
-                                   description: Text("输入片名或年份。"))
+            ContentUnavailableView(L("搜索电影、剧集"), systemImage: "magnifyingglass",
+                                   description: Text(L("输入片名或年份。")))
                 .padding(.top, 60)
         } else {
             VStack(alignment: .leading, spacing: metrics.shelfGap) {
                 if !model.folders.isEmpty {
-                    DSSection(title: "文件夹", metrics: metrics) {
+                    DSSection(title: L("文件夹"), metrics: metrics) {
                         DSShelf(metrics: metrics) {
                             ForEach(model.folders) { f in
                                 ZoomLink(route: .folder(f), slot: "search-folder") {
@@ -269,7 +270,7 @@ private struct SearchContent: View {
                 if !recent.isEmpty {
                     // 下面是网格不是横排（没有横排上下那 4 点）：用 blockTitleGap，看上去和「文件夹」标题到那一排一样远
                     VStack(alignment: .leading, spacing: metrics.blockTitleGap) {
-                        DSShelfTitle(title: "最新加入", metrics: metrics)   // 和主页、整页清单同一个说法（Shelf.newest）
+                        DSShelfTitle(title: L("最新加入"), metrics: metrics)   // 和主页、整页清单同一个说法（Shelf.newest）
                         LibraryGrid(videos: recent, metrics: metrics, slot: "search-recent", identifier: "search-movie")
                     }
                 }
@@ -338,7 +339,7 @@ private struct SearchContent: View {
                 } label: {
                     // 选中的那颗是白底（App 的 tint 是白色，accentColor 跟着它）：字换黑，不然白字压白底整颗看不见（设计轮 1）
                     // 字和 App 里别的小胶囊一样是 Subheadline 半粗（设计复查）：Headline 是 48 点大按钮的字，三颗像在抢结果的风头
-                    Text(s.rawValue)
+                    Text(L10n.t(s.rawValue))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(on ? Color.black : Color.white)
                         .padding(.horizontal, 16)
@@ -382,7 +383,7 @@ private struct SearchContent: View {
     @ViewBuilder private func allResults(_ q: String, movies: [Video], shows: [Series], seriesFirst: Bool, _ metrics: DSMetrics) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             // 不写「N 个结果」（用户要求全局去掉影片计数）
-            Text("「\(q)」的搜索结果")
+            Text(L("「\(q)」的搜索结果"))
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, metrics.margin)
@@ -407,7 +408,7 @@ private struct SearchContent: View {
     /// 电影：竖海报一排（纯净画面 + 字标，卡下不写字：T20）
     @ViewBuilder private func moviesSection(_ list: [Video], _ metrics: DSMetrics) -> some View {
         if !list.isEmpty {
-            DSSection(title: "电影", metrics: metrics) {
+            DSSection(title: L("电影"), metrics: metrics) {
                 DSShelf(metrics: metrics) {
                     ForEach(list) { v in
                         let art = model.posterArt(v, width: metrics.posterWidth)
@@ -426,12 +427,12 @@ private struct SearchContent: View {
     /// 剧集：16:9 横卡一排（画面 + 字标），和电影的竖海报分开（网页版 search-tv-rail）
     @ViewBuilder private func showsSection(_ list: [Series], _ metrics: DSMetrics) -> some View {
         if !list.isEmpty {
-            DSSection(title: "剧集", metrics: metrics) {
+            DSSection(title: L("剧集"), metrics: metrics) {
                 DSShelf(metrics: metrics) {
                     ForEach(list) { s in
                         let art = model.seriesWideArt(s)
                         ZoomLink(route: .series(s), slot: "search-series") {
-                            DSWideLockup(art: art.url, title: model.seriesMetas[s.path]?.title ?? s.name, subtitle: s.seasonLabel,
+                            DSWideLockup(art: art.url, title: s.displayTitle(model.seriesMetas[s.path]), subtitle: s.seasonText,
                                          metrics: metrics, logo: art.logo)
                         }
                         .accessibilityIdentifier("search-series")
@@ -471,7 +472,7 @@ private struct SearchSkeletonGrid: View {
         }
         .padding(.horizontal, metrics.margin)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("正在载入")
+        .accessibilityLabel(L("正在载入"))
     }
 }
 
@@ -534,7 +535,7 @@ struct SearchResultRow: View {
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
-                .accessibilityLabel("更多")
+                .accessibilityLabel(L("更多"))
             }
             // 行高松一点（上下 10 → 12）：一行一部的列表读着不挤
             .padding(.vertical, 12)
@@ -568,7 +569,7 @@ struct SearchResultRow: View {
     private var title: String {
         switch entry {
         case .movie(let v): return model.title(v)
-        case .series(let s): return model.seriesMetas[s.path]?.title ?? s.name
+        case .series(let s): return s.displayTitle(model.seriesMetas[s.path])
         }
     }
 
@@ -576,10 +577,10 @@ struct SearchResultRow: View {
     private var subtitle: String {
         switch entry {
         case .movie(let v):
-            return DetailText.line(["电影", model.meta(v)?.genres?.first, model.year(v).map { "\($0) 年" }])
+            return DetailText.line([L("电影", "kind"), model.meta(v)?.genres?.first, model.year(v).map { L("\($0) 年") }])
         case .series(let s):
             let m = model.seriesMetas[s.path]
-            return DetailText.line(["剧集", m?.genres?.first, (s.year ?? m?.year).map { String($0.prefix(4)) + " 年" }, s.seasonLabel])
+            return DetailText.line([L("剧集", "kind"), m?.genres?.first, (s.year ?? m?.year).map { L("\(String($0.prefix(4))) 年") }, s.seasonText])
         }
     }
 
@@ -613,6 +614,6 @@ extension Bundle {
     var appVersion: String {
         let v = infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
         let b = infoDictionary?["CFBundleVersion"] as? String ?? "1"
-        return "\(v)（\(b)）"
+        return L("\(v)（\(b)）")
     }
 }

@@ -401,22 +401,24 @@ private struct PeelBody: View {
     private var featLines: [AttributedString] {
         switch copy {
         case .long:
-            return [AttributedString("提供杜比视界和 HDR10+ 技术打造的生动的 4K 画面，让每一个细节都栩栩如生。"),
-                    AttributedString("动态空间音频让你沉浸在杜比全景声环绕声中，感觉像是从四面八方传来。"),
-                    beta("你喜爱的电影或剧集仅需搜索并请求添加", "就可以开始观看")]
+            return [AttributedString(L("提供杜比视界和 HDR10+ 技术打造的生动的 4K 画面，让每一个细节都栩栩如生。")),
+                    AttributedString(L("动态空间音频让你沉浸在杜比全景声环绕声中，感觉像是从四面八方传来。")),
+                    beta(L("你喜爱的电影或剧集仅需搜索并请求添加*beta就可以开始观看"))]
         case .short:
-            return [AttributedString("杜比视界与 HDR10+ 的 4K 画面，栩栩如生"),
-                    AttributedString("杜比全景声空间音频，声音从四面八方传来"),
-                    beta("搜索并请求添加", "，即可开始观看")]
+            return [AttributedString(L("杜比视界与 HDR10+ 的 4K 画面，栩栩如生")),
+                    AttributedString(L("杜比全景声空间音频，声音从四面八方传来")),
+                    beta(L("搜索并请求添加*beta，即可开始观看"))]
         }
     }
 
-    /// 「*beta」上标（HTML 的 <sup>：0.72 倍字号）
-    private func beta(_ before: String, _ after: String) -> AttributedString {
+    /// 「*beta」上标（HTML 的 <sup>：0.72 倍字号）。整句一起译（英文里上标落的位置不一样），从句子里的「*beta」那里切开
+    private func beta(_ line: String) -> AttributedString {
+        let parts = line.components(separatedBy: "*beta")
+        guard parts.count == 2 else { return AttributedString(line) }
         var sup = AttributedString("*beta")
         sup[AttributeScopes.SwiftUIAttributes.FontAttribute.self] = PeelInk.regular(m.text * 0.72)
         sup[AttributeScopes.SwiftUIAttributes.BaselineOffsetAttribute.self] = m.text * 0.36
-        return AttributedString(before) + sup + AttributedString(after)
+        return AttributedString(parts[0]) + sup + AttributedString(parts[1])
     }
 
     @ViewBuilder
@@ -439,7 +441,7 @@ private struct PeelBody: View {
 
     private var from: some View {
         VStack(alignment: .leading, spacing: m.meta * 0.26) {
-            Text(verbatim: "来自 HU YUJIE")
+            Text(verbatim: L("来自 HU YUJIE"))
                 .font(PeelInk.medium(m.meta))
             Text(verbatim: copy == .long ? "Former Apple User Experience and UI Interaction Designer"
                                          : "Former Apple UX & UI Interaction Designer")
@@ -453,7 +455,7 @@ private struct PeelBody: View {
 
     private var hope: some View {
         VStack(alignment: .leading, spacing: m.meta * 0.26) {
-            Text(verbatim: "希望你喜欢")
+            Text(verbatim: L("希望你喜欢"))
                 .font(PeelInk.medium(m.meta))
             if copy == .long {
                 Text(verbatim: "Please enjoy our carefully designed interface and services.")
@@ -468,8 +470,8 @@ private struct PeelBody: View {
 
     private var note: some View {
         Text(verbatim: copy == .long
-             ? "*Cuven Max 目前是 beta 版本，可能会遇到播放失败等问题。建议连接无线局域网，以获得最佳体验。"
-             : "*Beta 版可能播放失败，建议连接无线局域网。")
+             ? L("*Cuven Max 目前是 beta 版本，可能会遇到播放失败等问题。建议连接无线局域网，以获得最佳体验。")
+             : L("*Beta 版可能播放失败，建议连接无线局域网。"))
             .font(PeelInk.regular(m.note))
             .lineSpacing(m.note * 0.41)
             .foregroundStyle(PeelInk.hush)
@@ -600,7 +602,7 @@ private struct PeelSheet: View {
             .hoverEffect(.highlight)
             // 接着键盘的 iPad：按 Esc 和点叉一样
             .keyboardShortcut(.cancelAction)
-            .accessibilityLabel("关闭")
+            .accessibilityLabel(L("关闭"))
             .accessibilityIdentifier("peel-close")
             .offset(x: x, y: y)
         } else {

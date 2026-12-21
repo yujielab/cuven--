@@ -191,7 +191,7 @@ final class RequestBasket {
             items = []
             return Outcome(accepted: list.count)
         }
-        guard let user, !user.isEmpty else { throw RequestAPIError.server("登录后即可请求添加。") }
+        guard let user, !user.isEmpty else { throw RequestAPIError.server(L("登录后即可请求添加。")) }
         let r = try await RequestAPI.createBatch(user: user, items: list)
         var out = Outcome()
         var answered = Set<String>()
@@ -238,9 +238,9 @@ enum RequestFlowStats {
         var id: String { rawValue }
         var title: String {
             switch self {
-            case .all: "全部"
-            case .movie: "电影"
-            case .tv: "剧集"
+            case .all: L("全部")
+            case .movie: L("电影")
+            case .tv: L("剧集")
             }
         }
         var palette: FlowPalette {
@@ -252,9 +252,10 @@ enum RequestFlowStats {
         }
     }
 
-    static let stageNames = ["已确认", "已受理", "已质检", "已就绪"]
+    // 用的时候再算：换了界面语言跟着变
+    static var stageNames: [String] { [L("已确认"), L("已受理"), L("已质检"), L("已就绪")] }
     /// 「最大落差」那颗小标签说的是卡在哪一步
-    static let gapNames = ["受理", "质检", "传输"]
+    static var gapNames: [String] { [L("受理"), L("质检"), L("传输")] }
 
     private static let afterDownload: Set<String> = ["clean", "check", "rename", "ready", "copy", "verify", "purge", "release", "done"]
     private static let afterClean: Set<String> = ["ready", "copy", "verify", "purge", "release", "done"]

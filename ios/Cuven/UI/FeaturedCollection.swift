@@ -43,7 +43,7 @@ struct FeaturedCollection<Cards: View>: View {
     /// 这一行不再在展开时放大到 Title 1 去和它抢；灰字从 Headline 半粗换成 Body 常规
     @ViewBuilder
     private var rowHeading: some View {
-        let label = DSSectionLabel(title: rowTitle, subtitle: "向左滑动查看更多", chevron: rowRoute != nil)
+        let label = DSSectionLabel(title: rowTitle, subtitle: L("向左滑动查看更多"), chevron: rowRoute != nil)
             .padding(.horizontal, metrics.margin)
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isHeader)
@@ -402,7 +402,7 @@ struct FeaturedBigCard: View {
             .overlay(shape.strokeBorder(DSFill.hairline, lineWidth: 1))
             .contentShape(shape)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel([title, line].filter { !$0.isEmpty }.joined(separator: "，"))
+            .accessibilityLabel([title, line].filter { !$0.isEmpty }.joined(separator: L("，")))
     }
 }
 
@@ -451,7 +451,7 @@ struct FeaturedCollectionCard: View {
         .overlay(shape.strokeBorder(DSFill.hairline, lineWidth: 1))
         .contentShape(shape)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel([title, subtitle].filter { !$0.isEmpty }.joined(separator: "，"))
+        .accessibilityLabel([title, subtitle].filter { !$0.isEmpty }.joined(separator: L("，")))
     }
 }
 

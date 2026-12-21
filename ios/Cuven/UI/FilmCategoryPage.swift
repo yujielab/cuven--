@@ -52,18 +52,17 @@ private struct PlayableCategoryPage: View {
             if case .series(let s) = e { return s }
             return nil
         }
-        let kind = category.kind
         CollectionScaffold(title: category.title(year: year), titleBottom: { CategoryHeader.titleBottom($0) }) { m in
             CategoryHeader(category: category, arts: headerArts(head),
                            lead: head.first.flatMap { CollectionPage.cover($0, model: model) }, metrics: m, year: year)
             if entries.isEmpty && model.movies.isEmpty && model.series.isEmpty && (model.phase == .loading || model.phase == .idle) {
                 // 片库还在载入（冷启动直接到这一页）：先出骨架卡，不先说「暂无电影」
                 CollectionGrid(metrics: m) { w in
-                    ForEach(0..<2, id: \.self) { i in SkeletonCollectionCard(width: w, label: i == 0 ? "正在载入" : nil) }
+                    ForEach(0..<2, id: \.self) { i in SkeletonCollectionCard(width: w, label: i == 0 ? L("正在载入") : nil) }
                 }
             } else if entries.isEmpty {
-                ContentUnavailableView(year.map { "\($0) 年暂无\(kind)" } ?? "暂无\(kind)", systemImage: category.series ? "tv" : "film",
-                                       description: Text("片库中的\(kind)会显示在这里。"))
+                ContentUnavailableView(emptyTitle, systemImage: category.series ? "tv" : "film",
+                                       description: Text(category.series ? L("片库中的剧集会显示在这里。") : L("片库中的电影会显示在这里。")))
                     .frame(maxWidth: .infinity)
                     .padding(.top, 12)
             } else {
@@ -77,6 +76,12 @@ private struct PlayableCategoryPage: View {
         .task(id: headShows.map(\.path).joined(separator: ",")) {
             for s in headShows { await model.ensureSeriesMeta(s) }
         }
+    }
+
+    /// 空的时候的标题：电影 / 剧集、有没有年份各写一句（英文的词序不一样，不拿「电影」「剧集」去拼）
+    private var emptyTitle: String {
+        if let year { return category.series ? L("\(year) 年暂无剧集") : L("\(year) 年暂无电影") }
+        return category.series ? L("暂无剧集") : L("暂无电影")
     }
 
     /// 某一年的：片库里这一年的电影（或剧集，一部剧一张），新加入的在前
@@ -105,7 +110,7 @@ private struct PlayableCategoryPage: View {
                 let url = TMDBImage.url(sm?.posterClean, "w780")
                     ?? TMDBImage.url(sm?.poster, "w780")
                     ?? TMDBImage.url(sm?.backdrop, "w1280")
-                return CategoryCardArt(url: url, route: .series(s), label: sm?.title ?? s.name)
+                return CategoryCardArt(url: url, route: .series(s), label: s.displayTitle(sm))
             }
         }
     }
@@ -145,22 +150,23 @@ private struct RequestableCategoryPage: View {
 
     @ViewBuilder
     private func list(_ m: DSMetrics, feed: CatalogFeed, items: [CatalogItem], tail: Set<String>) -> some View {
-        let kind = category.series ? "剧集" : "电影"
+        // 电影、剧集各写一句整话（英文的词序不一样，不拿「电影」「剧集」去拼）
+        let series = category.series
         if items.isEmpty && feed.failed {
             ContentUnavailableView {
-                Label("无法载入", systemImage: "wifi.exclamationmark")
+                Label(L("无法载入"), systemImage: "wifi.exclamationmark")
             } description: {
-                Text("无法载入可请求的\(kind)。请稍后再试。")
+                Text(series ? L("无法载入可请求的剧集。请稍后再试。") : L("无法载入可请求的电影。请稍后再试。"))
             } actions: {
-                Button("重试") { Task { await feed.retry() } }
+                Button(L("重试")) { Task { await feed.retry() } }
                     .buttonStyle(.bordered)
                     .accessibilityIdentifier("category-retry")
             }
             .frame(maxWidth: .infinity)
             .padding(.top, 12)
         } else if items.isEmpty && feed.done {
-            ContentUnavailableView("暂无可请求的\(kind)", systemImage: category.series ? "tv" : "film",
-                                   description: Text("可请求的\(kind)都已加入片库。"))
+            ContentUnavailableView(series ? L("暂无可请求的剧集") : L("暂无可请求的电影"), systemImage: series ? "tv" : "film",
+                                   description: Text(series ? L("可请求的剧集都已加入片库。") : L("可请求的电影都已加入片库。")))
                 .frame(maxWidth: .infinity)
                 .padding(.top, 12)
         } else {
@@ -177,7 +183,9 @@ private struct RequestableCategoryPage: View {
                     // 换了编号的骨架卡再「出现」一次，接着取；滑走了的不会出现，不会一直往后取
                     let n = m.collectionGrid.columns * (items.isEmpty ? 2 : 1)
                     // 骨架卡旁白听不到：第一张给旁白念一句在载入（首屏一张都没有时，旁白不至于念完标题就没声了）
-                    let loadingLabel = items.isEmpty ? "正在载入可请求的\(kind)" : "正在载入更多\(kind)"
+                    let loadingLabel = items.isEmpty
+                        ? (series ? L("正在载入可请求的剧集") : L("正在载入可请求的电影"))
+                        : (series ? L("正在载入更多剧集") : L("正在载入更多电影"))
                     ForEach((0..<n).map { feed.next * 100 + $0 }, id: \.self) { k in
                         SkeletonCollectionCard(width: w, label: k % 100 == 0 ? loadingLabel : nil)
                             .onAppear {
@@ -191,7 +199,7 @@ private struct RequestableCategoryPage: View {
                 Button {
                     Task { await feed.retry() }
                 } label: {
-                    Label("无法载入。轻点以重试。", systemImage: "arrow.clockwise")
+                    Label(L("无法载入。轻点以重试。"), systemImage: "arrow.clockwise")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 18)
@@ -247,22 +255,23 @@ private struct RequestableYearPage: View {
     @ViewBuilder
     private func list(_ m: DSMetrics, key: CatalogYears.Key, page p: CatalogYears.Page, items: [CatalogItem],
                       tail: Set<String>) -> some View {
-        let kind = category.kind
+        // 电影、剧集各写一句整话（同上）
+        let series = category.series
         if items.isEmpty && p.failed {
             ContentUnavailableView {
-                Label("无法载入", systemImage: "wifi.exclamationmark")
+                Label(L("无法载入"), systemImage: "wifi.exclamationmark")
             } description: {
-                Text("无法载入 \(year) 年可请求的\(kind)。请稍后再试。")
+                Text(series ? L("无法载入 \(year) 年可请求的剧集。请稍后再试。") : L("无法载入 \(year) 年可请求的电影。请稍后再试。"))
             } actions: {
-                Button("重试") { Task { await catalog.ensure(key, visible: 0) } }
+                Button(L("重试")) { Task { await catalog.ensure(key, visible: 0) } }
                     .buttonStyle(.bordered)
                     .accessibilityIdentifier("category-retry")
             }
             .frame(maxWidth: .infinity)
             .padding(.top, 12)
         } else if items.isEmpty && p.done {
-            ContentUnavailableView("\(year) 年暂无可请求的\(kind)", systemImage: category.series ? "tv" : "film",
-                                   description: Text("这一年可请求的\(kind)都已加入片库。"))
+            ContentUnavailableView(series ? L("\(year) 年暂无可请求的剧集") : L("\(year) 年暂无可请求的电影"), systemImage: series ? "tv" : "film",
+                                   description: Text(series ? L("这一年可请求的剧集都已加入片库。") : L("这一年可请求的电影都已加入片库。")))
                 .frame(maxWidth: .infinity)
                 .padding(.top, 12)
         } else {
@@ -277,7 +286,9 @@ private struct RequestableYearPage: View {
                 if !p.done && !p.failed {
                     // 骨架卡：一行（一张都还没有时两行）；编号跟着下一页走，出现了就接着取（还没问过第一页的先问第一页）
                     let n = m.collectionGrid.columns * (items.isEmpty ? 2 : 1)
-                    let loadingLabel = items.isEmpty ? "正在载入 \(year) 年可请求的\(kind)" : "正在载入更多\(kind)"
+                    let loadingLabel = items.isEmpty
+                        ? (series ? L("正在载入 \(year) 年可请求的剧集") : L("正在载入 \(year) 年可请求的电影"))
+                        : (series ? L("正在载入更多剧集") : L("正在载入更多电影"))
                     ForEach((0..<n).map { p.next * 100 + $0 }, id: \.self) { k in
                         SkeletonCollectionCard(width: w, label: k % 100 == 0 ? loadingLabel : nil)
                             .onAppear {
@@ -293,7 +304,7 @@ private struct RequestableYearPage: View {
                 Button {
                     Task { await catalog.loadMore(key, user: true) }
                 } label: {
-                    Label("无法载入。轻点以重试。", systemImage: "arrow.clockwise")
+                    Label(L("无法载入。轻点以重试。"), systemImage: "arrow.clockwise")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 18)
@@ -515,7 +526,7 @@ private struct CategoryCardRow: View {
             // 三张都是用户的图：旁白念第几张（不然三张念得一模一样）
             CategoryCardFace(image: image, url: nil, size: size)
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("\(category.title)，第 \(i + 1) 张，共 3 张")
+                .accessibilityLabel(L("\(category.title)，第 \(i + 1) 张，共 3 张"))
                 .accessibilityAddTraits(.isImage)
                 .accessibilityIdentifier("category-header-card")
         } else if !itemsOnly, let remote, let url = remote.url, !failed.contains(i) {

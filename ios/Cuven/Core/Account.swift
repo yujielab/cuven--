@@ -73,15 +73,15 @@ enum PasswordRule {
 
     static func isStrong(_ p: String) -> Bool { lettersAndDigits(p) && upperOrSymbol(p) && p.count <= 200 }
 
-    /// 设定新密码那一页的提示（灰字）
-    static let hint = "密码至少 8 个字符，需包含字母和数字，以及一个大写字母或符号。"
+    /// 设定新密码那一页的提示（灰字）。用的时候再算：换了界面语言跟着变
+    static var hint: String { L("密码至少 8 个字符，需包含字母和数字，以及一个大写字母或符号。") }
 
     /// 不合规矩时说缺哪一样
     static func issue(_ p: String) -> String? {
-        if p.count < 8 { return "密码至少需要 8 个字符" }
-        if !lettersAndDigits(p) { return "密码需包含字母和数字" }
-        if !upperOrSymbol(p) { return "还需要一个大写字母或符号" }
-        if p.count > 200 { return "密码过长" }
+        if p.count < 8 { return L("密码至少需要 8 个字符") }
+        if !lettersAndDigits(p) { return L("密码需包含字母和数字") }
+        if !upperOrSymbol(p) { return L("还需要一个大写字母或符号") }
+        if p.count > 200 { return L("密码过长") }
         return nil
     }
 }
@@ -165,7 +165,11 @@ final class AccountStore {
     }
 
     var isLoggedIn: Bool { session != nil }
-    var displayName: String { session?.username ?? "" }
+    /// 演示账户的名字是本机写下的那一句中文（存成数据），显示时跟着界面语言走；真账户的姓名是用户自己起的，原样显示
+    var displayName: String {
+        guard let s = session else { return "" }
+        return s.method == "demo" ? L10n.t(s.username) : s.username
+    }
 
     // MARK: 登录、退出
 
@@ -220,7 +224,7 @@ final class AccountStore {
     /// 后端说这台设备已经登出 / 账户停用（TokenBroker 调）：本机也退出，登录页说为什么
     static func remoteSignedOut(_ f: SecurityAPI.Failure) {
         guard let store = current, store.session != nil, store.session?.method != "demo" else { return }
-        store.signOutNotice = f.code == "account_disabled" ? "此账户已停用。" : "这台设备已退出登录。请重新登录。"
+        store.signOutNotice = f.code == "account_disabled" ? L("此账户已停用。") : L("这台设备已退出登录。请重新登录。")
         store.clearLocal()
     }
 
@@ -326,13 +330,18 @@ final class AccountStore {
         return LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &err)
     }
 
-    var biometryName: String {
+    /// 这台设备的生物识别是哪一种。biometryName 跟着界面语言变，不能拿来比：要分情况的地方（符号、说「面容」还是「指纹」）看这个
+    var biometryType: LABiometryType {
         let c = LAContext()
         _ = c.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
-        switch c.biometryType {
-        case .touchID: return "触控 ID"
-        case .opticID: return "光学 ID"
-        default: return "面容 ID"
+        return c.biometryType
+    }
+
+    var biometryName: String {
+        switch biometryType {
+        case .touchID: return L("触控 ID")
+        case .opticID: return L("光学 ID")
+        default: return L("面容 ID")
         }
     }
 
@@ -354,7 +363,7 @@ final class AccountStore {
         let ctx = LAContext()
         do {
             guard try await ctx.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics,
-                                               localizedReason: "开启后，下次轻点一下即可登录 Cuven max") else { return .failed }
+                                               localizedReason: L("开启后，下次轻点一下即可登录 Cuven max")) else { return .failed }
         } catch {
             return Self.outcome(error)
         }
@@ -386,10 +395,10 @@ final class AccountStore {
     /// 面容 ID 快速登录：验过以后取出停着的登录、换一对新令牌。这里不写登录状态——登录页先放完成功的那一段，最后一步才 signIn
     func faceIDLogin() async -> QuickLogin {
         let ctx = LAContext()
-        ctx.localizedReason = "登录 Cuven max"
+        ctx.localizedReason = L("登录 Cuven max")
         do {
             guard try await ctx.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics,
-                                               localizedReason: "登录 Cuven max") else { return .biometric(.failed) }
+                                               localizedReason: L("登录 Cuven max")) else { return .biometric(.failed) }
         } catch {
             return .biometric(Self.outcome(error))
         }

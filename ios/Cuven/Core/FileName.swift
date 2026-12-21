@@ -107,9 +107,9 @@ enum Format {
     static func runtime(_ minutes: Int?) -> String {
         guard let m = minutes, m > 0 else { return "" }
         let h = m / 60, r = m % 60
-        if h > 0 && r > 0 { return "\(h) 小时 \(r) 分钟" }
-        if h > 0 { return "\(h) 小时" }
-        return "\(r) 分钟"
+        if h > 0 && r > 0 { return L("\(h) 小时 \(r) 分钟") }
+        if h > 0 { return L("\(h) 小时") }
+        return L("\(r) 分钟")
     }
 
     static func clock(_ seconds: Double) -> String {
@@ -121,12 +121,14 @@ enum Format {
 
     static func relative(_ date: Date) -> String {
         let cal = Calendar.current
-        if cal.isDateInToday(date) { return "今天" }
-        if cal.isDateInYesterday(date) { return "昨天" }
+        if cal.isDateInToday(date) { return L("今天") }
+        if cal.isDateInYesterday(date) { return L("昨天") }
         let days = cal.dateComponents([.day], from: cal.startOfDay(for: date), to: cal.startOfDay(for: Date())).day ?? 0
         // 比现在还晚（别的设备时钟快了一点同步过来）：不写「-1 天前」
-        if days < 1 { return "今天" }
-        if days < 7 { return "\(days) 天前" }
+        if days < 1 { return L("今天") }
+        if days < 7 { return L("\(days) 天前") }
+        // 英文是 "Mar 5"：月份是名字，让系统按界面语言排
+        if L10n.isEnglish { return L10n.monthDay(date) }
         return dayFormatter.string(from: date)
     }
 

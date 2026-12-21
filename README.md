@@ -126,6 +126,33 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 | 报告问题 | 在任何页面晃一下手机（「我的」›「反馈」里能关），先截下当前整个窗口，再从最上面那一层弹出「报告问题」（UI 照 ChatGPT 那张：截图能去掉、写描述、晃动开关、提交；`UI/FeedbackSheet.swift`）。提交时连同一份诊断 JSON（App 版本、设备、窗口和 Duo 形态、网络、登录和当前标签页、几项设置、App Group 和小组件、最近 800 行 `Perf.log`、播放器事件；`Core/Feedback.swift`）上传到 `https://feedback.cuven.us/report`：Cloudflare（Cuven Team）上的 Worker `cuven-feedback`，存进 R2 桶 `cuven-feedback`（`reports/<日期>/<时分秒-编号>/` 下 report.json、screenshot.jpg、summary.txt；Worker 源码不在本仓库）。「我的」›「反馈」›「报告问题」不晃也能打开。上传不了时（服务器拦着、没网）点「改用分享发送」，用系统的分享把报告 JSON 和截图发出去；报告里另有 perf 一节：主线程卡顿记录（`Core/StallWatch.swift`，Release 包里也开：主线程连着忙 34 / 100 / 250 / 1000 毫秒以上各几次、最长多久、最近 20 次 100 毫秒以上的在哪一页）和侧边胶囊取色一次的耗时 |
 | iPad | 按窗口宽度分档（`DSMetrics.Tier`），网格、卡宽、头图高度跟着档走；宽窗口里请求中心左右两栏、详情页「简介」和「影片详细信息」并排；触控板指针悬停、ProMotion 120 帧、HDR 字标。多窗口没开：全 App 只有一个播放器 |
 | iPhone Duo | 按 Apple 的 [Designing for iPhone Duo](https://developer.apple.com/design/human-interface-guidelines/designing-for-iphone-duo)：内容只按安全区和尺寸类别排版，不认机型；所有页面全屏，横排一直铺到侧边那一列底下，字和按钮留在安全区里。展开以后是 tvOS 的样子：同一套部件按可用宽度长大。用 Xcode 26 编的包在 Duo 上只能待在状态栏那一列左边，所以 IPA 在 Xcode 27 上打 |
+| 界面语言 | 「我的」›「语言」：跟随系统 / 简体中文 / English，选了马上换、不用重启，停在哪一页还在哪一页；登录首页右上角也能换。英文界面里片名优先用英文名，类型、季、日期、时长都是英文写法；小组件跟着 App 里选的语言。系统自己的界面（播放器的音轨 / 字幕菜单、系统弹窗的按钮）下次打开 App 时跟上。做法见下面「界面语言」 |
+
+### 界面语言（中文 / 英文，`Shared/L10n.swift`）
+
+用户要求（2026-12-21）：「允许 APP 内切换语言，完善英文体验」。
+
+- **源码里的界面文案照旧写中文，外面包一层 `L("…")`**；英文在 `ios/Shared/L10n/L10n.en.json`，用中文原文当键。
+  中文界面原样返回，英文界面查表（表里没有就还是中文）。不走系统的 `Localizable.strings`：那样换语言要重启才全。
+  - 带插值的照常写：`L("共 \(n) 集")`，表里的键是 `共 %@ 集`（插值的位置一律 `%@`）。英文那一句里 `%@` 按顺序填，
+    要换顺序写 `%1$@`、`%2$@`；单复数写 `%@ {episode|episodes}`（看前面刚填的那个数是不是 1）。
+  - 同一句中文在不同地方要译成不同的英文：`L("关闭", "off")`，表里的键是 `关闭##off`。
+  - 存成数据的中文（枚举的原始值、服务器给的类型名）不包，显示的地方用 `L10n.t(x)` 查表。
+  - 片名、类型、季：`Meta.displayTitle`、`Series.displayTitle(_:)`、`Meta.genres`（给人看的；归类、查找用 `genreNames`）、`Series.seasonText`。
+  - 日期、数字的格式器一律用 `L10n.locale`，不写死 `zh_CN`。
+- **换语言马上生效**：`L()` 每次都读一下一个 `@Observable` 的版本号，`body` 里用过 `L()` 的视图换语言时自己重画。
+  所以界面文案要在用的时候现算：写在 `static let`、全局常量里的不会跟着变（`tools/l10n/l10n.py stale` 会列出来）。
+- **系统那一层**：`Info.plist` 的 `CFBundleLocalizations` 和 `Resources/*.lproj/InfoPlist.strings` 让系统把 App 认成中英两种语言
+  （权限说明有两份；系统「设置 › Cuven › 语言」里也能选）。App 里选了语言会写进这个 App 的 `AppleLanguages`，系统自己的界面下次启动跟上。
+- **小组件**是另一个进程：App 把当前语言写进共享的 `shelf.json`（`WidgetShelf.lang`），小组件照着来。
+- **加新文案时**：写 `L("中文")`，在 `L10n.en.json` 里加一条英文，然后跑一下
+
+  ```
+  python3 tools/l10n/l10n.py check
+  ```
+
+  它会列出缺英文的句子、占位符对不上的、新出现的没包 `L()` 的中文（逻辑用的、日志里的中文跑 `baseline` 记成基线）。CI 里也跑这一步（只标警告，不拦编译）。
+- 还是中文的地方：影片简介、演员名、分集标题、服务端返回的出错提示——这些是服务器按中文取 / 写的，要改 Stream Worker 才能有英文。
 
 ### 后台锁定所有人的 App（`Core/MaintenanceLock.swift`，build 887 起）
 

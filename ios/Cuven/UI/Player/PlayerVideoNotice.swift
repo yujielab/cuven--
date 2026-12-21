@@ -32,12 +32,12 @@ final class PlayerVideoNotice {
         icon.tintColor = .secondaryLabel
         icon.setContentHuggingPriority(.required, for: .horizontal)
 
-        title.text = "无法显示画面"
+        title.text = L("无法显示画面")
         title.font = .preferredFont(forTextStyle: .headline)
         title.adjustsFontForContentSizeCategory = true
         title.textColor = .label
 
-        detail.text = "此设备不支持这部影片的视频格式。声音会照常播放。"
+        detail.text = L("此设备不支持这部影片的视频格式。声音会照常播放。")
         detail.font = .preferredFont(forTextStyle: .subheadline)
         detail.adjustsFontForContentSizeCategory = true
         detail.textColor = .secondaryLabel
@@ -78,7 +78,7 @@ final class PlayerVideoNotice {
 
     func show() {
         guard installed, !isShown else { return }
-        card.accessibilityLabel = "\(title.text ?? "")。\(detail.text ?? "")"
+        card.accessibilityLabel = L("\(title.text ?? "")。\(detail.text ?? "")")
         card.isHidden = false
         if UIAccessibility.isReduceMotionEnabled {
             UIView.animate(withDuration: 0.2) { self.card.alpha = 1 }
