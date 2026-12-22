@@ -409,13 +409,24 @@ final class LoginFlow {
         busy = false
         spinning = nil
         if case .failure(let f) = r {
-            set(.email, f.code == "rate_limited" ? L("发送次数过多。请稍后再试。") : (f.isNetwork ? L("无法连接到 Cuven。请检查网络连接后重试。") : f.message), .bad)
+            set(.email, sendFailed(f), .bad)
             Haptics.error()
             return
         }
         otpEmail = email
         set(.email, "")
         openCode(from: .email)
+    }
+
+    /// 验证码没发出去：为什么。别的原因照后端说的写（例如这个邮箱两个小时里要的验证码太多了，要等多久）
+    private func sendFailed(_ f: SecurityAPI.Failure) -> String {
+        if f.isNetwork { return L("无法连接到 Cuven。请检查网络连接后重试。") }
+        switch f.code {
+        case "rate_limited": return L("发送次数过多。请稍后再试。")
+        // 以前发过去的信被这个邮箱退了回来：再等也等不到，直说
+        case "mail_blocked": return L("此电子邮件地址无法接收邮件，收不到验证码。请联系 Cuven 重设密码。")
+        default: return f.message
+        }
     }
 
     // MARK: ③ 验证码
@@ -491,8 +502,7 @@ final class LoginFlow {
         set(.code, L("正在重新发送…"))
         let r = await SecurityAPI.sendCode(email: otpEmail, purpose: intent == .forgot ? "reset" : "login")
         if case .failure(let f) = r {
-            // 别的原因照后端说的写（例如这个邮箱两个小时里要的验证码太多了，要等多久），不再一律「无法发送验证码」
-            set(.code, f.code == "rate_limited" ? L("发送次数过多。请稍后再试。") : (f.isNetwork ? L("无法连接到 Cuven。请检查网络连接后重试。") : f.message), .bad)
+            set(.code, sendFailed(f), .bad)
             Haptics.error()
             resending = false
             return

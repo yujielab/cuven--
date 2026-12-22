@@ -154,6 +154,8 @@ final class PairScanner: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
     /// 在 queue 上：第一次用时接好相机和输出。没有相机 → false
     private func configure() -> Bool {
         if !session.inputs.isEmpty { return true }
+        // 只取画面，不碰 App 的声音（放片子的那一类见 PlaybackAudio）
+        session.automaticallyConfiguresApplicationAudioSession = false
         session.beginConfiguration()
         // iPhone Duo 展开、iPad：几个 App 同时在前台（分屏 / 多窗口）时，不开这一项相机会被系统暂停 —— 扫描框里就是空的
         if session.isMultitaskingCameraAccessSupported { session.isMultitaskingCameraAccessEnabled = true }

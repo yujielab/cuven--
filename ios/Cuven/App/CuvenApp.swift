@@ -19,7 +19,7 @@ struct CuvenApp: App {
 
     init() {
         // 播放走系统的「影视」音频会话：静音键不影响声音，画中画 / 锁屏后继续放
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+        PlaybackAudio.start()
         URLCache.shared = URLCache(memoryCapacity: 16 << 20, diskCapacity: 256 << 20)
         Perf.startWatchdog()
         // 设置里不再有「触感」开关（系统「声音与触感」里已经有：C95）。以前在 App 里关掉过的，
