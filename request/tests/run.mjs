@@ -3245,7 +3245,7 @@ env.DB.prepare = prepSt;
   };
   const [, vj] = await call('GET', '/version');
   /* 2.9 改了：VER 是 tj 2.9；3.0 又改成 tj 3.0（下面几条都按 vj.ver 比，部署前的 tj 2.8 缓存照旧不用） */
-  ok(vj && vj.ver === 'tj 3.5.8', 'VER 是 tj 3.5.8', vj);
+  ok(vj && vj.ver === 'tj 3.5.9', 'VER 是 tj 3.5.9', vj);
 
   /* 部署之前（tj 2.8）这一个小时里缓存下的：目录页一格一份（宽的、还新鲜）、默认参数拼好的回包。key 和 2.8 算出来的一模一样。
      影片库已经是认 ystrict 的（strict = true）= README 写的顺序：先影片库 v7.3、再 tj 2.8.1 */
@@ -5430,6 +5430,41 @@ env.DB.prepare = prepSt;
     const q = [...Array(70)].map((_, i) => { W.versions['movie:' + (12000 + i)] = [{ tid: 12000 + i, title: 'Q', mb: 1000 }]; return ins('queued', { dup: 0 }, { tmdb: 12000 + i, next: 1, since: Date.now() - H }); });
     sys(...q.slice(0, 68)); await tick();
     ok(W.push.slice(0, 2).map(x => x.tid ?? x).join() === '12068,12069', '3.5.8 有人请求的先推（前面排着 68 部自动拉片）', W.push.slice(0, 4));
+    await setup();
+  }
+
+  /* 3.5.9 失败的那些：补原因码、片库里已有的标就绪、账户没了的收起来；流量用完时「没资源」照样查索引 */
+  {
+    const users = (id, ...u) => env.DB.db.prepare('UPDATE tj_req SET users = ? WHERE id = ?').run(JSON.stringify(u), id);
+    const F = (o = {}, x = {}) => ins('failed', { lastStage: 'queued', tried: [1], vers: [{ tid: 1 }], ...o }, { note: '所有规格都试过了，没有一个能完整下完', since: Date.now() - 20 * 24 * H, ...x });
+    const hour = async () => { env.DB.db.exec("DELETE FROM tj_kv WHERE k IN ('tidy', 'revive', 'health')"); await tick(); };
+    await setup(); env.DB.db.exec("DELETE FROM tj_kv WHERE k LIKE 'gone:%' OR k LIKE 'u:%'"); const old = W.lib;
+    W.lib = { ...W.lib, mode: '', found: {} };
+    const f1 = F(), f2 = F({ code: 'nores' }, { tmdb: 9801 }), f3 = F({ code: 'verify', lastStage: 'verify', cstart: 1, revEnd: 1 }, { tmdb: 9802 }), f4 = F({ revEnd: 1 }), f5 = F({ revEnd: 1 }), f6 = F({ revEnd: 1 });
+    env.DB.db.exec('UPDATE tj_req SET data = json_set(data, \'$.revEnd\', 1) WHERE id IN (' + [f1, f2].join(',') + ')');
+    users(f4, 'mallory', 'u_Mallory000001'); users(f5, 'mallory', 'bob'); users(f6, 'admin');
+    W.lib.found = { m9801: { path: '/ram/有了.[auto-m9801-r3].mkv', code: 3, kind: 'movie' }, m9802: { path: '/auto/一半.[auto-m9802-r' + f3 + '].mkv', auto: 1, code: f3, kind: 'movie' } };
+    const up = env.DB.db.prepare('SELECT updated FROM tj_req WHERE id = ?').get(f1).updated;
+    await hour();
+    ok(row(f1).d.code === 'nores' && row(f1).stage === 'failed' && env.DB.db.prepare('SELECT updated FROM tj_req WHERE id = ?').get(f1).updated === up, '3.5.9：没记原因码的老失败 → 补上，App 的时间不动', row(f1));
+    ok(row(f2).stage === 'done' && /片库里已有/.test(row(f2).note), '3.5.9：片库里已经有了 → 标成已就绪', row(f2));
+    ok(row(f3).stage === 'failed', '3.5.9：自己传到一半、核对不上的 → 不拿它那半份当已有', row(f3));
+    ok([f4, f5, f6].every(id => row(id).stage === 'failed'), '3.5.9：账户没了只问到一次 → 先不动');
+    advance(H); await hour(); ok(row(f4).stage === 'failed', '3.5.9：一小时后再问也不算第二次');
+    advance(21 * H); await hour();
+    ok(row(f4).stage === 'cancelled' && row(f4).d.nouser === 1 && /账户已经不在了/.test(row(f4).note) && row(f5).stage === 'failed' && row(f6).stage === 'failed', '3.5.9：隔天还是没有 → 收起来；还有一个人在的、站长加的不动', [row(f4), row(f5).stage, row(f6).stage]);
+    const [rs] = await call('POST', '/admin/api/req', { admin: true, body: { id: f4, act: 'retry' } });
+    ok(rs === 200 && row(f4).stage === 'queued' && !row(f4).d.nouser && !row(f4).d.revEnd, '3.5.9：收起来的面板还能重试', row(f4));
+    const [h1] = await call('POST', '/admin/api/req', { admin: true, body: { id: f5, act: 'have' } }), [h2] = await call('POST', '/admin/api/req', { admin: true, body: { id: f4, act: 'have' } });
+    ok(h1 === 200 && row(f5).stage === 'done' && h2 === 400 && row(f4).stage === 'queued', '3.5.9：控制台说片库里有 → 已就绪；在进行的不收', { h1, h2 });
+
+    /* 流量用完：没资源的照样看索引，有新规格就接着来；流量失败的不放 */
+    await setup(); W.over = OVER; setKv('pk:traffic', { at: Date.now(), since: Date.now(), used: 8 * T, limit: 4 * T, n: 0, nextAt: Date.now() + 99 * H, probeAt: Date.now(), src: 'pikpak' });
+    const g1 = F({ code: 'nores' }, { tmdb: 9803 }), g2 = F({ code: 'pk_traffic', lastStage: 'copy' }, { note: 'monthly_download_size_exceeded' });
+    W.versions['movie:9803'] = [{ tid: 1, title: 'A', mb: 1000 }, { tid: 98031, title: 'B', mb: 1000 }];
+    await hour(); await tick();
+    ok(row(g1).stage !== 'failed' && row(g2).stage === 'failed', '3.5.9：流量用完时，没资源的照样查索引、有新规格就接着来；流量失败的等恢复', [row(g1), row(g2).stage]);
+    W.over = ''; W.lib = old; env.DB.db.exec("DELETE FROM tj_kv WHERE k = 'pk:traffic' OR k LIKE 'gone:%'");
     await setup();
   }
 
