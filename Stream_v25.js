@@ -1,6 +1,8 @@
 /**
- * Dropbox Video Proxy — Cloudflare Worker (v25.44 · 2026-12-22)
+ * Dropbox Video Proxy — Cloudflare Worker (v25.45 · 2026-12-22)
  *
+ * v25.45 —— 自动清理删掉多出来的那份以后，在那份上看到一半的人「继续观看」就断了（App 和网页版记的是文件的位置）：删的时候记进挪动表
+ *   （旧的 → 留下的那一份的同一集），App 每次取片库都照这张表接过去，各个版本都算
  * v25.44 —— 《痴迷》有两份一模一样的文件：带记号的那份认对了，不带记号的认成了同名的另一部，App 里就多出一部放错片子的。两份都认成《痴迷》，
  *   多出来的那份后台自己会删（见 NAME_FIX）
  * v25.43 —— 《电锯人》在 TMDB 上没有中文名，改对以后 App 上成了「Chainsaw Man」，搜「电锯人」找不到：写明中文名
@@ -2058,7 +2060,7 @@ function osVttFull(cues, dur) {
   return out.join('\n');
 }
 
-const STREAM_VER = 'v25.44';
+const STREAM_VER = 'v25.45';
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 //  v25.17：OpenSubtitles 上所有语言的字幕（目录 + 有人选了才下载）、增强搜索、调用记录（后台诊断）
@@ -5602,7 +5604,7 @@ async function libKeepAdded(env, frozen, moves) {
   return n;
 }
 
-/** 挪动表：合进以前的（A→B、这次 B→C：A 也记成 →C，App 手里可能还是 A），留 90 天 */
+/** 挪动表：合进以前的（A→B、这次 B→C：A 也记成 →C，App 手里可能还是 A），留 90 天。gone：旧的那份是多出来的、删掉了（v25.45），不是挪过去的 */
 async function libSaveMoves(env, moves) {
   if (!moves.length) return null;
   const t = Date.now();
@@ -5612,7 +5614,7 @@ async function libSaveMoves(env, moves) {
     .map(m => (map.has(m.to) ? { ...m, to: map.get(m.to), at: t } : m))
     .filter(m => m.from !== m.to);
   const seen = new Set(list.map(m => m.from));
-  for (const m of moves) if (!seen.has(m.from)) list.push({ from: m.from, to: m.to, at: t });
+  for (const m of moves) if (!seen.has(m.from)) list.push({ from: m.from, to: m.to, at: t, ...(m.gone ? { gone: 1 } : {}) });
   if (list.length > LOCK_MOVES_MAX) list = list.slice(-LOCK_MOVES_MAX);
   const out = { at: t, list };
   await r2PutJson(env, LOCK_MOVES_R2, out);
@@ -6646,7 +6648,7 @@ async function cleanSameFilm(keep, drop, ask, runs, env) {
 /** 现列一个季的目录：{ have: Set(集号), loose, newest, files, size, lo / hi: 规格最低 / 最高的那个文件（目录名里写的也算）}。列不出来就抛 */
 async function cleanSeasonScan(s, env) {
   // side：正片以外的东西（特别篇、花絮、不认的大文件、外挂字幕 / 音轨），整个目录一起删的时候它们也跟着没了，得看留下的那份有没有
-  const r = { have: new Set(), eps: new Map(), tongue: new Set(), loose: 0, newest: 0, files: 0, all: 0, size: 0, lo: Infinity, hi: 0, remux: false, special: 0, again: 0, extra: 0, odd: 0, sns: new Set(), side: new Map(), undo: [], norev: 0 };
+  const r = { have: new Set(), eps: new Map(), tongue: new Set(), loose: 0, newest: 0, files: 0, all: 0, size: 0, lo: Infinity, hi: 0, remux: false, special: 0, again: 0, extra: 0, odd: 0, sns: new Set(), side: new Map(), undo: [], norev: 0, vids: [] };
   const dir = s.folder || s.path.split('/').pop(), flat = x => String(x).toLowerCase().replace(/\.[^.]+$/, '').replace(/[^\p{L}\p{N}]+/gu, '');
   // Dropbox 挂着不回话的时候，一个目录最多等 20 秒：后台一共只等 100 秒，等过头了这一轮什么都收不到
   // v25.35：/auto 里的先看它在哪个号里，列的和删的是同一个号里的那份
@@ -6680,6 +6682,7 @@ async function cleanSeasonScan(s, env) {
     if (one && one.season) r.sns.add(one.season);
     const sp = cleanEpSpan(nm);
     if (!sp) { r.loose++; continue; }
+    r.vids.push([e.path_display, sp[0]]);
     for (const x of sp) { if (r.have.has(x)) r.again++; r.have.add(x); if (!((r.eps.get(x) || {}).n >= (e.size || 0) / sp.length)) r.eps.set(x, { n: (e.size || 0) / sp.length, path: e.path_display, size: e.size || 0 }); }
   }
   return r;
@@ -7053,6 +7056,15 @@ async function libClean(env, ctx, b) {
     else out.failed.push({ ...j, error: String((r && (r.error || r.message)) || 'unknown').slice(0, 200), ...(r && r.unknown || r instanceof Error ? { unknown: 1 } : {}) });
   });
   if (relist) again();
+  // v25.45：删掉的那份有人看到一半：记进挪动表（旧的 → 留下的那一份的同一集），App 和网页版照它把「继续观看」接过去。
+  // 缺集的季整个删、没有另一份的，没有地方可接
+  const to = [];
+  for (const j of out.deleted) {
+    if (j.kind === 'movie') { to.push({ from: j.path, to: j.keep, gone: 1 }); continue; }
+    const [[, was], kept] = looks.get(j);
+    if (kept) for (const [p, ep] of was.vids) { const f = kept[1].eps.get(ep); if (f) to.push({ from: p, to: f.path, gone: 1 }); }
+  }
+  await libSaveMoves(env, to).catch(() => null);
   const mv = out.deleted.filter(j => j.kind === 'movie');
   if (mv.length) await afterPrune(env, ctx, { deleted: mv });
   if (out.deleted.some(j => j.kind !== 'movie')) {

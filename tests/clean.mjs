@@ -145,6 +145,7 @@ const clean = b => admin('clean', 'POST', b);
 const allPaths = async () => ((await get('/api/all')).body?.videos || []).map(v => v.path).sort();
 const tvList = async () => ((await get('/api/tv?refresh=1', { authorization: 'Bearer ' + H.env.OS_ADMIN_TOKEN })).body?.series || []);   // v25.34：带后台口令的强制重列不限次数
 const has = p => D.files.has(p.toLowerCase());
+const movesNow = async () => new Map((await get('/api/lib/moves')).body?.moves || []);
 const why = (r, p) => ((r.body?.held || []).find(x => x.path === p) || {}).why || '';
 
 // ── 片库：电影（重复的几组）、剧集（几季）
@@ -267,6 +268,10 @@ ok((r.body.gone || []).some(x => x.path === '/ram/Never.Was.2020.1080p.mkv'), '�
 ok(/正版 \/ 授权/.test(why(r, M.own.path_display)) && has(M.own.path_display), 'v25.27：名字写着正版授权 / YUJIELAB：不删', why(r, M.own.path_display));
 paths = await allPaths();
 ok(!paths.includes(M.hd.path_display) && !paths.includes(M.hd2.path_display) && paths.includes(M.uhd.path_display), '片库快照里摘掉了删的两份', paths);
+// v25.45：有人在删掉的那份上看到一半：挪动表里记着它换成了留下的那份（App、网页版照它接「继续观看」）；没删的不记
+let went = await movesNow();
+ok(went.size === 3 && went.get(M.hd.path_display) === M.uhd.path_display && went.get(M.hd2.path_display) === M.uhd.path_display && went.get(M.r1080.path_display) === M.u2160.path_display,
+   'v25.45：删掉的三份各自接到留下的那份上，没删的不记', [...went]);
 // 再叫一次同样的：已经删了 → gone，不报错
 r = await clean({ movies: [{ keep: M.uhd.path_display, drop: [M.hd.path_display] }] });
 ok(r.status === 200 && r.body.deleted.length === 0 && r.body.gone.some(x => x.path === M.hd.path_display), '再叫一次：已经删了的算 gone', r.body);
@@ -312,6 +317,8 @@ ok(r.status === 200 && sd.length === 2 && sd.includes(S.gap.toLowerCase()) && sd
    && D.trash.some(x => x.toLowerCase() === S.gap.toLowerCase()), '缺集的季整个删（进回收站）', r.body);
 const gd = r.body.deleted.find(x => x.path.toLowerCase() === S.gap.toLowerCase()) || {};
 ok(gd.want === 10 && gd.have === 5 && gd.files === 5, '记下一共几集、有几集', gd);
+went = await movesNow();
+ok(![...went.keys()].some(p => p.startsWith(S.gap + '/') || p.startsWith(S.multi + '/')) && went.get(M.hd.path_display) === M.uhd.path_display, 'v25.45：缺集的季整个删、没有另一份：没有地方可接，以前记的还在', [...went].slice(-8));
 const md = r.body.deleted.find(x => x.path.toLowerCase() === S.multi.toLowerCase()) || {};
 ok(md.want === 6 && md.have === 3 && md.files === 2, 'S01E01E02 算两集：6 集只有 3 集，照样是缺集', md);
 ok(/齐/.test(why(r, S.full)) && known(S.full), '一个文件两集算两集：齐的不删', why(r, S.full));
@@ -356,6 +363,9 @@ ok(r.body.dups === true && r.body.would.length === 1 && r.body.would[0].kind ===
 r = await clean({ dups });
 const dd = r.body.deleted.map(x => x.path).sort();
 ok(dd.length === 2 && dd.includes(Q.a[1]) && dd.includes(Q.i[1]) && !known(Q.a[1]) && known(Q.a[0]) && known(Q.i[0]), 'dups：规格低的、一模一样的那份删了，留下的还在', r.body);
+went = await movesNow();
+ok(E.every(i => went.get(`${Q.a[1]}/Show.S01E0${i}.mkv`) === `${Q.a[0]}/Show.S01E0${i}.mkv` && went.get(`${Q.i[1]}/Show.S01E0${i}.mkv`) === `${Q.i[0]}/Show.S01E0${i}.mkv`) && ![...went.keys()].some(p => p.startsWith(Q.b[1] + '/')),
+   'v25.45：删掉的那一季，每一集接到留下的同一集上', [...went].slice(-9));
 for (const [k, re] of Object.entries({ b: /规格更高/, c: /也不齐/, d: /没有第 5 集/, e: /正版/, f: /语言/, g: /3 天内/, h: /同一部剧/, j: /小了一半/, k: /REMUX/, l: /版本不一样/ }))
   ok(re.test(why(r, Q[k][1])) && known(Q[k][1]) && known(Q[k][0]), 'dups 不删：' + re, why(r, Q[k][1]));
 r = await clean({ dups: [{ keep: Q.b[0], drop: [Q.b[1]] }, { keep: Q.b[1], drop: [Q.b[0]] }] });
@@ -516,6 +526,8 @@ for (const [k, re, n] of [['up', /还在更新/, '12：目录名写着更新至'
   ['vol', /上半季/, '18：Vol.1'], ['shang', /上半季/, '18：上'], ['p1', /上半季/, '18：Part1'], ['half', /上半季/, '18：上半季']]) ok(re.test(why(r, Z[k])) && known(Z[k]), n + '：不删', why(r, Z[k]) || r.body);
 r = await clean({ seasons: [Z.rep, Z.fd] });
 ok(/重复的集号/.test(why(r, Z.fd)) === false && r.body.deleted.some(x => x.path === Z.fd && x.full === Z.fk) && known(Z.fk), '6：另有一份齐的：缺集又有重复集号的那份能删', r.body);
+went = await movesNow();
+ok([1, 2, 3].every(i => went.get(`${Z.fd}/Show.S01E0${i}.mkv`) === `${Z.fk}/Show.S01E0${i}.mkv`) && went.get(`${Z.fd}/Show.S01E03.REPACK.mkv`) === `${Z.fk}/Show.S01E03.mkv`, 'v25.45：缺集的那份删了、另有一份齐的：有的那几集接过去', [...went].slice(-5));
 { const h = r.body.deleted.find(x => x.path === Z.rep) || r.body.held.find(x => x.path === Z.rep) || {}; ok(h.have === 4 && h.want === 6, '6：全 6 集里有 1、2、3、5，重复一个：缺两集，重复的那个补不满，照缺集算', h); }
 // 10：同时还原太多个 → 一个一个来
 r = await clean({ dups: [{ keep: Z.fk, drop: [] }], movies: many.slice(0, 5).map(([k, d]) => ({ keep: k.path_display, drop: [d.path_display] })) });
@@ -657,6 +669,14 @@ ok(r.status === 423 && has(M.aLo.path_display), '片库锁着：423，不删', r
 st = await admin('unlock', 'POST', {});
 r = await clean({ movies: [{ keep: M.aHi.path_display, drop: [M.aLo.path_display] }] });
 ok(r.status === 200 && r.body.deleted.length === 1 && !has(M.aLo.path_display), '解锁以后照常删', r.body);
+// 留下的那份后来又换成更好的一份：最早的路径也指到最新的那份
+const top = put('/ram/Arrival.2016.2160p.UHD.BluRay.REMUX.DV.TrueHD.Atmos.mkv', 60 * GB);
+await admin('lock', 'POST', { by: 'test' }); await admin('unlock', 'POST', {});
+r = await clean({ movies: [{ keep: top.path_display, drop: [M.aHi.path_display] }] });
+went = await movesNow();
+ok(r.body.deleted.length === 1 && went.get(M.aHi.path_display) === top.path_display && went.get(M.aLo.path_display) === top.path_display, 'v25.45：接连换了两次：最早的那份也接到最新的那份上', [r.body, [...went].slice(-3)]);
+const recent = (await admin('state')).body.moves.recent[0] || {};
+ok(recent.gone === 1 && recent.from === M.aHi.path_display, 'v25.45：后台的挪动记录里看得出这是删掉的，不是挪的', recent);
 
 // ── 规格排序和 App 一致（appSpecRank）、多集文件认几集（cleanEpSpan）
 const C = await H.internals();
