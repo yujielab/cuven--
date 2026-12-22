@@ -5521,6 +5521,34 @@ env.DB.prepare = prepSt;
     await start(5, { used: 760 * G }); const c3 = ins('copy', { item: 'Solo3.mkv', kind: 'file', tag: '', bytes: 60 * G }, { next: 0 }); sys(c3); await again();
     a1 = auto(1, 60); await again(); const p1 = ins('ready', { item: 'P1.mkv', kind: 'file', tag: '', bytes: 60 * G }); await again();
     ok(sent().join() === 'P1.mkv' && row(c3).d.wait === 'appshold', '3.5.10：停着的自动拉片不挡有人请求的', { s: sent(), c3: row(c3), p1: row(p1) });
+
+    /* 站长手动加的算有人请求的；老数据、不带 hand 的当自动的 */
+    const add = async (tmdb, o = {}) => { W.versions['movie:' + tmdb] = [{ tid: tmdb, title: 'H', mb: 60 * 1024 }]; return (await call('POST', '/admin/api/add', { admin: true, body: { src: 'movie', id: tmdb, ...o } }))[1]; };
+    await start(5, { used: 760 * G });
+    const h1 = (await add(12101, { hand: 1 })).request.id, h2 = (await add(12102, { hand: true })).request.id, n1 = (await add(12103)).request.id, n2 = (await add(12104, { hand: 0 })).request.id;
+    const [, uj] = await call('POST', '/app/requests', { user: 'alice', body: { src: 'movie', id: 12101, hand: 1 } });
+    ok(row(h1).d.hand === 1 && row(h2).d.hand === 1 && !row(n1).d.hand && !row(n2).d.hand && uj.joined === 1 && !('hand' in uj.request), '3.5.10：add 带 hand → 记上；不带的不记；App 上看不到', [row(h1).d, row(n1).d]);
+    env.DB.db.exec(`UPDATE tj_req SET stage = 'cancelled' WHERE id IN (${[h1, h2, n1, n2].join(',')})`);
+    a1 = auto(1, 60); a2 = auto(2, 60, { hand: 1 }); await again();
+    ok(sent().join() === 'AP2.mkv' && row(a1).d.wait === 'appshold' && (await state()).reqs.find(r => r.id === a2).hand === 1, '3.5.10：额度不够 → 手动加的照样传，自动的、没有记号的停', { s: sent(), r: row(a1) });
+    /* 先自动后手动：记上，下一轮就放；这一轮正拿着旧数据的存回来也盖不掉 */
+    await start(5, { used: 760 * G }); a1 = auto(1, 60, {}, { tmdb: 12105 }); await again(); const w0 = row(a1).d.wait;
+    const jn = await add(12105, { hand: 1 }); const h3 = row(a1).d.hand;
+    await again();
+    ok(w0 === 'appshold' && jn.joined === 1 && h3 === 1 && row(a1).d.hand === 1 && sent().join() === 'AP1.mkv', '3.5.10：先自动后手动 → 记上，下一轮就放', { w0, jn, r: row(a1), s: sent() });
+    await start(5, { used: 760 * G }); await cfg({ batch: false }); a1 = ins('copy', { item: 'HandS.mkv', kind: 'file', tag: '', bytes: 60 * G }, { next: 0, tmdb: 12106 }); sys(a1); await again();
+    const w1 = row(a1); W.copyJobs = [9764]; W.job[9764] = { finished: false, success: false, bytes: 1, total: 9e12, speed: 9e6 }; await add(12106, { hand: 1 }); await again();
+    ok(w1.d.wait === 'appshold' && row(a1).d.job === 9764, '3.5.10：停着的单个传输手动加一次 → 下一轮就传', { w1, r: row(a1) });
+    await setup(); clean(); const q1 = ins('queued', { dup: 0 }, { tmdb: 12107, next: 1 }); sys(q1); W.versions['movie:12107'] = [{ tid: 12107, title: 'H', mb: 1000 }];
+    let mid = 0; W.hook = async () => { if (!mid && W.push.some(x => x.tid === 12107)){ mid = 1; await add(12107, { hand: 1 }); } };
+    const prep = env.DB.batch; env.DB.batch = async function (...x){ if (!mid && row(q1).stage === 'queued' && W.push.some(y => y.tid === 12107)){ mid = 1; await add(12107, { hand: 1 }); } return prep.apply(this, x); };
+    await tick(); env.DB.batch = prep; W.hook = null;
+    ok(mid === 1 && row(q1).stage === 'download' && row(q1).d.hand === 1 && row(q1).d.task, '3.5.10：推进到一半站长手动加 → 这一轮存回来记号还在、进度也在', { mid, r: row(q1) });
+    /* 重来、换号重推、从头来：记号都在 */
+    const keepH = async (act, id) => { await call('POST', '/admin/api/req', { admin: true, body: { id, act } }); return row(id).d.hand; };
+    const k1 = ins('failed', { hand: 1, lastStage: 'copy', item: 'K1.mkv', kind: 'file' }), k2 = ins('ready', { hand: 1, item: 'K2.mkv', kind: 'file' }), k3 = ins('copy', { hand: 1, item: 'K3.mkv', kind: 'file', tag: '', acct: 'old', cur: { tid: 9, t: 'x', mb: 1000 } }, { next: 0 }); sys(k1, k2, k3);
+    const kr = [await keepH('retry', k1), await keepH('reset', k2)]; await tick();
+    ok(kr.join() === '1,1' && row(k3).d.hand === 1 && row(k3).d.again === 9, '3.5.10：重试、从头来、换号重推以后记号还在', { kr, r: row(k3) });
     clean(); await setup();
   }
 
