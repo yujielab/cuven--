@@ -48,6 +48,15 @@ extension NetworkPath {
         expensive = p.isExpensive
         constrained = p.isConstrained
     }
+
+    /// 上网默认走的是不是一条 VPN 隧道：是就给隧道口的名字（utun4、ipsec0……）。
+    /// 看系统给「默认的路」排的顺序（availableInterfaces 头一个就是正在用的）：开着 VPN 时隧道口排在最前面，Wi‑Fi、蜂窝在后面。
+    /// 不看「有没有开着的隧道口」：iPhone 自己一直开着几条（iCloud、Wi‑Fi 通话、接力……），没有 VPN 也在，它们不会是默认的路
+    static func tunnel(_ p: NWPath) -> String? {
+        guard p.status == .satisfied, let first = p.availableInterfaces.first, first.type == .other else { return nil }
+        let name = first.name.lowercased()
+        return ["utun", "ipsec", "ppp", "tap", "tun"].contains { name.hasPrefix($0) } ? first.name : nil
+    }
 }
 
 /// 一次检测的结果
@@ -122,6 +131,8 @@ final class NetworkAuto {
     var metered: Bool { path?.metered ?? false }
     /// 现在的网络（Cuven Pass Pro 的优选结果按网络分开记）；还没收到系统的第一条通知时是 nil
     var currentPath: NetworkPath? { path }
+    /// 现在上网走的 VPN 隧道口（没开 VPN = nil）：使用数据里报（Telemetry）
+    @ObservationIgnored private(set) var tunnel: String?
 
     /// 启动时调一次：开始看网络变化
     func start() {
@@ -129,8 +140,11 @@ final class NetworkAuto {
         started = true
         // 在监视器自己的队列上调：先抄成 NetworkPath，再回主线程
         monitor.pathUpdateHandler = { @Sendable p in
-            let info = NetworkPath(p)
-            Task { @MainActor in NetworkAuto.shared.pathChanged(info) }
+            let info = NetworkPath(p), via = NetworkPath.tunnel(p)
+            Task { @MainActor in
+                NetworkAuto.shared.tunnel = via
+                NetworkAuto.shared.pathChanged(info)
+            }
         }
         monitor.start(queue: DispatchQueue(label: "us.cuven.network-path", qos: .utility))
         let nc = NotificationCenter.default

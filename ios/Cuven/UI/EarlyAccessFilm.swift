@@ -12,7 +12,8 @@ import WebKit
 //   （原版的 standby：先搭场景、编着色器、测一下这台设备的速度），点确认时立刻开播。
 // · 点确认：截下白色面板和下面那行字，连同它们在窗口里的位置交给网页；网页摆好和原生一模一样的替身
 //   （整屏强调色、面板截图、那行字的截图）再开播，开播以后原生这边收起自己的面板。
-// · 播完停在灰色台面上，底下一个和原版「Reset demo」同样式的「Back」，点了回落地页。
+// · 播完停在灰色台面上，底下一个和原版「Reset demo」同样式的「Back」，点了回落地页。上面一句「去邮箱确认」（note）：
+//   不确认的话，申请时填的密码不启用，很多人到登录时才发现。
 // · 网页这边做不了（没有 WebGL2、场景出错、两秒还没开播）：退回原版的文字切换（「You’re on the list.」）。
 
 /// 交给网页的「舞台」：几块东西在窗口里的位置（点）、截图、强调色
@@ -43,12 +44,14 @@ struct EAFilmStage: Encodable {
     /// 整屏的底色（CSS 颜色）：原版从它渐变到台面灰
     let accent: String
     let reduceMotion: Bool
+    /// 停在台面上以后「Back」上面那句话：去邮箱确认（网页那边当纯文字放进去）
+    var note: String?
 
     /// 换到网页自己的坐标：网页铺满窗口时就是窗口坐标；不铺满时减去它在窗口里的起点
     func shifted(by d: CGPoint) -> EAFilmStage {
         guard d != .zero, d.x.isFinite, d.y.isFinite else { return self }
         return EAFilmStage(card: card.shifted(d), radius: radius, sentence: sentence.shifted(d), caption: caption.shifted(d),
-                           cardImage: cardImage, captionImage: captionImage, accent: accent, reduceMotion: reduceMotion)
+                           cardImage: cardImage, captionImage: captionImage, accent: accent, reduceMotion: reduceMotion, note: note)
     }
 }
 

@@ -315,7 +315,16 @@ struct EarlyAccessView: View {
                     .allowsHitTesting(phase == .form)
                     .accessibilityHidden(!phase.editing)
 
-                    EAJoinedLine(size: m.title, shown: phase == .joined, reduceMotion: reduceMotion)
+                    VStack(alignment: .leading, spacing: m.title * 0.6) {
+                        EAJoinedLine(size: m.title, shown: phase == .joined, reduceMotion: reduceMotion)
+                        // 没有动画的样子也要说：去邮箱确认
+                        Text(verbatim: phase == .joined ? note ?? "" : "")
+                            .font(EAInk.regular(m.small))
+                            .foregroundStyle(EAInk.ink.opacity(0.7))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .transition(.opacity)
+                    }
+                    .allowsHitTesting(false)
                 }
                 .padding(m.pad)
                 .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -498,7 +507,14 @@ struct EarlyAccessView: View {
         let caption = CGRect(x: card.minX, y: card.maxY, width: card.width, height: m.captionHeight)
         let sentence = sentenceFrame.width > 1 ? sentenceFrame : card.insetBy(dx: m.pad, dy: m.pad)
         return EAFilmStage(card: .init(card), radius: Double(m.radius), sentence: .init(sentence), caption: .init(caption),
-                           cardImage: cardImage, captionImage: captionImage, accent: EAInk.accentCSS, reduceMotion: reduceMotion)
+                           cardImage: cardImage, captionImage: captionImage, accent: EAInk.accentCSS, reduceMotion: reduceMotion, note: note)
+    }
+
+    /// 交上去以后那句：信里要点一下「确认是我」，申请时填的密码才启用。写上他填的地址，填错了当场看得出来
+    private var note: String? {
+        let email = value(.email).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard EarlyAccessAPI.connected, !email.isEmpty else { return nil }
+        return "Look for our email at \(email). Confirm it to turn on your password."
     }
 
     /// 预热（原版：填好并停一下手就预热）：四个空都填好 0.45 秒后先把场景搭好、着色器编好，点确认时立刻开播

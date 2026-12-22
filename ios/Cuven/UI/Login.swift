@@ -239,8 +239,9 @@ final class LoginFlow {
             set(.signin, f.isNetwork ? L("无法连接到 Cuven。请检查网络连接后重试。") : f.message, .bad)
         case .success(let found):
             guard found.exists else {
-                // 用户要求「不允许主动创建账户」：查不到只说找不到，没有资格的去落地页申请早期预览访问
-                set(.signin, L("未找到此账户。如果还没有账户，请返回并申请早期访问。"), .bad)
+                // 用户要求「不允许主动创建账户」：查不到只说找不到，没有资格的去落地页申请早期预览访问。
+                // 申请过、还没通过的也查不到：说清楚等邮件，别叫他再申请一次
+                set(.signin, L("未找到此账户。已经申请的，请等待开通邮件；还没有申请的，请返回并申请早期访问。"), .bad)
                 return
             }
             if found.disabled == true {
@@ -484,7 +485,8 @@ final class LoginFlow {
         set(.code, L("正在重新发送…"))
         let r = await SecurityAPI.sendCode(email: otpEmail, purpose: intent == .forgot ? "reset" : "login")
         if case .failure(let f) = r {
-            set(.code, f.code == "rate_limited" ? L("发送次数过多。请稍后再试。") : L("无法发送验证码。请稍后再试。"), .bad)
+            // 别的原因照后端说的写（例如这个邮箱两个小时里要的验证码太多了，要等多久），不再一律「无法发送验证码」
+            set(.code, f.code == "rate_limited" ? L("发送次数过多。请稍后再试。") : (f.isNetwork ? L("无法连接到 Cuven。请检查网络连接后重试。") : f.message), .bad)
             Haptics.error()
             resending = false
             return

@@ -50,9 +50,17 @@ struct RequestStatus: Decodable, Hashable, Identifiable, Sendable {
     var updated: Double
     /// 在哪一批批量传输里（tj 2.6 起；没有 = 不在批量里）
     var batch: Int?
+    /// 服务器收下的时刻（毫秒；没给 = 0）
+    var created: Double
+    /// 为什么在等（tj 3.5 起，只说大概；没有 = 照常往前走）：queue 排队 · busy 先停着 · source 等片源 · slow 比平时久 ·
+    /// nores 没有片源、有了自己会加 · nores_end 没有片源。话由 App 说（RequestProgressCard），服务器给的那句是中文，不直接显示
+    var hintCode: String?
+    /// 知道大概哪天接着来（毫秒，tj 3.5.13 起）
+    var hintAt: Double?
 
     enum CodingKeys: String, CodingKey {
         case id, src, tmdb, season, title, year, poster, stage, state, step, steps, pct, label, note, spec, tries, updated, batch
+        case created, hintCode, hintAt
     }
 
     init(from d: Decoder) throws {
@@ -75,6 +83,9 @@ struct RequestStatus: Decodable, Hashable, Identifiable, Sendable {
         tries = (try? c.decode(Int.self, forKey: .tries)) ?? 0
         updated = (try? c.decode(Double.self, forKey: .updated)) ?? 0
         batch = try? c.decode(Int.self, forKey: .batch)
+        created = (try? c.decode(Double.self, forKey: .created)) ?? 0
+        hintCode = try? c.decode(String.self, forKey: .hintCode)
+        hintAt = try? c.decode(Double.self, forKey: .hintAt)
     }
 
     /// 演示 / 刚按下去还没等到服务器回话时用的那一条
@@ -85,10 +96,23 @@ struct RequestStatus: Decodable, Hashable, Identifiable, Sendable {
         label = RequestStatus.labels[max(0, min(4, step - 1))]; self.note = note; spec = nil; tries = 0
         updated = Date().timeIntervalSince1970 * 1000
         batch = nil
+        created = 0; hintCode = nil; hintAt = nil
     }
 
     /// 五步的名字（和服务器的 STEP_LABELS 一致）。用的时候再算：换了界面语言跟着变
     static var labels: [String] { [L("等待制片商"), L("等待回应"), L("等待品质管理"), L("等待传输"), L("最终发行审批")] }
+
+    /// 大概哪天接着来（已经过了的不算）
+    var resumes: Date? {
+        guard let hintAt, hintAt > Date().timeIntervalSince1970 * 1000 else { return nil }
+        return Date(timeIntervalSince1970: hintAt / 1000)
+    }
+
+    /// 没有片源（以后有了服务器自己会加；nores_end = 不会自己加了）：不是出错，不用红的
+    var noSource: Bool { state == .failed && (hintCode == "nores" || hintCode == "nores_end") }
+
+    /// 没能添加的那几处小字：没有片源的说清楚，别的照旧
+    var failedText: String { noSource ? L("暂无片源") : L("未能添加") }
 
     var key: String { RequestStatus.key(src: src, id: tmdb, season: season) }
     /// 这条请求对应的那部（详情页、播放用）
@@ -520,8 +544,13 @@ final class RequestStore {
     /// 服务器回来的（详情页、目录里带的）也记下，详情页切季时马上有；是我的那条就连请求中心一起更新。
     /// 只拿新的换旧的：目录、/app/years 的回包可能是几分钟前的（边缘缓存），比 /app/requests 刚给的旧，
     /// 盖上去之后 /app/requests 回 304、再也改不回来
-    func merge(_ s: RequestStatus?) {
-        guard let s else { return }
+    func merge(_ incoming: RequestStatus?) {
+        guard var s = incoming else { return }
+        // 目录里带回来的没有「为什么在等」：还是同一刻的那条，手上有的留着（/app/requests 没变回 304，丢了就再也补不回来）
+        if s.hintCode == nil, let old = items.first(where: { $0.id == s.id }), old.updated == s.updated {
+            s.hintCode = old.hintCode
+            s.hintAt = old.hintAt
+        }
         if let i = items.firstIndex(where: { $0.id == s.id }) {
             if items[i] != s && Self.newer(s, than: items[i]) { items[i] = s }
         } else {
@@ -539,7 +568,13 @@ final class RequestStore {
 
     // MARK: 轮询
 
-    /// 登录后开始：有进行中的每 30 秒看一次，没有就 5 分钟一次；回到前台马上看一次。
+    /// 进行中的全都要等到以后某一天才接着来（离现在一小时以上）：不用 30 秒问一次
+    private var parked: Bool {
+        let live = items.filter { $0.state == .active && $0.stage != "release" }
+        return !live.isEmpty && live.allSatisfy { ($0.resumes?.timeIntervalSinceNow ?? 0) > 3600 }
+    }
+
+    /// 登录后开始：有进行中的每 30 秒看一次，没有（或者全都要等到以后哪一天）就 5 分钟一次；回到前台马上看一次。
     /// 问失败了（没网、服务器出错）按 2 的倍数放慢（最慢 10 分钟），通了马上回到原来的节奏；间隔带一点随机，
     /// 很多台手机不会在同一秒一起问
     func start(user: String?) {
@@ -560,7 +595,7 @@ final class RequestStore {
             while !Task.isCancelled {
                 await self?.refresh(user: user)
                 guard let self else { return }
-                let base: Double = self.hasActive ? 30 : 300
+                let base: Double = self.hasActive && !self.parked ? 30 : 300
                 let backoff = self.failures > 0 ? min(600, base * pow(2, Double(min(self.failures, 4)))) : base
                 try? await Task.sleep(for: .seconds(backoff * Double.random(in: 0.9...1.1)))
             }
@@ -597,13 +632,15 @@ final class RequestStore {
 
     private func apply(_ list: [RequestStatus]) {
         // 一批一起就绪时（一批最多 16 部）：同一种结果超过 3 条就合成一条通知，不刷一屏横幅
-        var ready: [String] = [], failed: [String] = [], release: [String] = []
-        for s in list { notifyIfChanged(s, ready: &ready, failed: &failed, release: &release) }
+        var ready: [String] = [], failed: [String] = [], release: [String] = [], waiting: [String] = []
+        for s in list { notifyIfChanged(s, ready: &ready, failed: &failed, release: &release, waiting: &waiting) }
         func post(_ names: [String], one: (String) -> String, many: (Int) -> String, tag: Int) {
             if names.count > 3 { RequestNotice.post(id: tag, body: many(names.count)) } else { names.forEach { RequestNotice.post(id: tag, body: one($0)) } }
         }
         post(ready, one: { L("\($0)已就绪，现在可以观看。") }, many: { L("\($0) 部影片已就绪，现在可以观看。") }, tag: 1)
         post(failed, one: { L("\($0)未能添加。可以稍后再次请求。") }, many: { L("\($0) 部影片未能添加。可以稍后再次请求。") }, tag: 2)
+        post(waiting, one: { L("\($0)暂时没有片源。找到后会自动添加，并再次提醒你。") },
+             many: { L("\($0) 部影片暂时没有片源。找到后会自动添加，并再次提醒你。") }, tag: 4)
         post(release, one: { L("\($0)已进入最终发行审批，就绪后会再提醒你。") }, many: { L("\($0) 部影片已进入最终发行审批，就绪后会再提醒你。") }, tag: 3)
         if !ready.isEmpty { refreshLibraryAfterRelease() }
         items = list
@@ -612,7 +649,7 @@ final class RequestStore {
         UserDefaults.standard.set(seen.reduce(into: [String: String]()) { $0[String($1.key)] = $1.value }, forKey: Self.seenKey)
     }
 
-    private func notifyIfChanged(_ s: RequestStatus, ready: inout [String], failed: inout [String], release: inout [String]) {
+    private func notifyIfChanged(_ s: RequestStatus, ready: inout [String], failed: inout [String], release: inout [String], waiting: inout [String]) {
         let tag = s.stage + "|" + s.state.rawValue
         defer { seen[s.id] = tag }
         guard let before = seen[s.id], before != tag else { return }
@@ -621,7 +658,8 @@ final class RequestStore {
         if s.state == .done {
             ready.append(name)
         } else if s.state == .failed {
-            failed.append(name)
+            // 没有片源、有了服务器自己会加的：不说「未能添加」，也不叫人再请求一次
+            if s.hintCode == "nores" { waiting.append(name) } else { failed.append(name) }
         } else if s.stage == "release" && !before.hasPrefix("release|") {
             release.append(name)
         }

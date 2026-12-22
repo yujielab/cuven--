@@ -26,6 +26,13 @@ html.folder-stage{transition:none}
 .film-reset{position:fixed;inset-block-end:max(20px,env(safe-area-inset-bottom,0px));inset-inline-start:50%;translate:-50% 0;z-index:6;padding:8px 14px;font-size:15px;color:#77777a;text-decoration:underline;text-underline-offset:3px;animation:canvas-arrive .6s ease backwards}
 @keyframes canvas-arrive{from{opacity:0}to{opacity:1}}
 
+/* Cuven 加的：停在台面上以后，「Back」上面那句「去邮箱确认」（原生交过来的 note）。比「Back」深一档，要看得清；
+   两边都让出侧边那一列（iPhone Duo 折起时状态栏在侧边），整块还是在正中。
+   字号跟着屏高走：折起的 Duo 矮，字大了会顶到信封上 */
+.film-note{position:fixed;inset-block-end:calc(max(20px,env(safe-area-inset-bottom,0px)) + 38px);inset-inline-start:50%;translate:-50% 0;z-index:6;margin:0;width:max-content;max-width:min(calc(100vw - 2*max(24px,env(safe-area-inset-left,0px) + 8px,env(safe-area-inset-right,0px) + 8px)),44em);
+  font-size:clamp(13px,min(3.8vmin,2.1vh),16px);line-height:1.35;text-align:center;text-wrap:balance;overflow-wrap:anywhere;color:#515154;animation:canvas-arrive .6s ease backwards;pointer-events:none}
+.film-note:empty{display:none}
+
 /* 替身：平时看不见（只是让预热时量得到大小），开播时才露出来 */
 .view-eap{position:fixed;inset:0;margin:0;visibility:hidden}
 .view-eap.live{visibility:visible}
@@ -41,6 +48,7 @@ html.folder-stage{transition:none}
   <div id="card"><div id="sentence"><i></i></div></div>
   <img id="caption" alt="">
 </main>
+<p class="film-note" id="note" role="status"></p>
 <button type="button" class="film-reset" id="back" hidden>Back</button>
 <script src="folder-film.js"></script>
 <script>
@@ -49,7 +57,7 @@ html.folder-stage{transition:none}
   const post = msg => { try { window.webkit.messageHandlers.film.postMessage(msg); } catch (_) {} };
   const FILM = window.FolderFilm || null;
   const $ = id => document.getElementById(id);
-  const eap = $('eap'), card = $('card'), sentence = $('sentence'), caption = $('caption'), back = $('back');
+  const eap = $('eap'), card = $('card'), sentence = $('sentence'), caption = $('caption'), back = $('back'), note = $('note');
   const box = sentence.firstElementChild;
   const webgl = (() => { try { return !!document.createElement('canvas').getContext('webgl2'); } catch (_) { return false; } })();
   let shot = null, radius = 0, warm = null, film = null, playing = false;
@@ -138,6 +146,7 @@ html.folder-stage{transition:none}
         film.done.then(rested => {
           if (!rested) { post({event: 'failed', reason: 'lost'}); return; }
           back.hidden = false;
+          note.textContent = s.note || '';
           post({event: 'rested'});
         }, err => post({event: 'failed', reason: String(err && err.message || err)}));
         if (s.reduceMotion) film.skip();

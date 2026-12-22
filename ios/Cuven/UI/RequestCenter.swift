@@ -489,7 +489,7 @@ struct RequestCenterView: View {
         let what: String
         switch s.state {
         case .done: what = L("已就绪")
-        case .failed: what = L("未能添加")
+        case .failed: what = s.failedText
         case .cancelled: what = L("已取消")
         case .active: what = RequestStatus.labels[max(0, min(4, s.step - 1))]
         }
@@ -501,8 +501,8 @@ struct RequestCenterView: View {
     private func dotColor(_ s: RequestStatus) -> Color {
         switch s.state {
         case .done: return Color(red: 0.19, green: 0.82, blue: 0.35)
-        case .failed: return Color(red: 1.0, green: 0.27, blue: 0.23)
-        case .cancelled, .active: return Color.white.opacity(0.35)
+        case .failed where !s.noSource: return Color(red: 1.0, green: 0.27, blue: 0.23)
+        case .failed, .cancelled, .active: return Color.white.opacity(0.35)
         }
     }
 

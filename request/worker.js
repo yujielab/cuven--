@@ -490,7 +490,7 @@
  * 控制面板接口（x-admin-key: ADMIN_KEY）：/admin/api/state · cfg · pk · links · req · add · tick
  */
 
-const VER = 'tj 3.5.12';
+const VER = 'tj 3.5.13';
 const MIN = 60000, HOUR = 3600000, DAY = 86400000;
 const LIMIT = {
   userActive: 50,         // 一个用户同时进行中的请求（2.6：请求中心一次能提交 50 部）
@@ -1498,12 +1498,14 @@ const FLOW = {
 };
 function go(r, stage, note){
   if (FLOW[r.stage] && !FLOW[r.stage].includes(stage)) throw err('状态不能从 ' + r.stage + ' 跳到 ' + stage, { bug: 1 });
+  reach(r);
   r.stage = stage; r.since = now(); r.pct = 0; r.next = now();
   r.note = note || STAGE_TEXT[stage] || '';
   r.d.errs = 0; delete r.d.errSince;
 }
 /** 失败（3.0：多记一个机器能读的原因码 r.d.code，控制台按它决定怎么处理；没给就按原因文字归类） */
 function fail(r, why, code){
+  reach(r);
   r.d.lastStage = r.stage;
   r.d.code = FAIL_CODES.includes(code) ? code : failCode(why, r.stage);
   r.stage = 'failed'; r.since = now(); r.next = 0; r.note = why;
@@ -3991,6 +3993,7 @@ async function acctRequeue(c, r){
 }
 /** 忘掉 PikPak 上的文件，同一个规格回到排队，不算试过（换了账号、来源没了） */
 function repush(r, note){
+  reach(r);
   const tid = r.d.cur && r.d.cur.tid;
   if (r.d.cstart || r.d.rode || r.d.vtries || r.bat || r.stage === 'verify') r.d.redo = 1;      // Dropbox 上可能已经有一部分：再传的时候按大小认
   const { burn, burnN } = r.d;
@@ -4295,6 +4298,7 @@ const DATA_SET = `data = json_patch(?, CASE WHEN json_valid(data) AND json_extra
     代价是这一轮推进完的那条（已经挪了文件、开了传输）存不进去，下一轮重做一遍。
     updated：r.touch === false（这一轮推进了、App 看到的没变）就留着库里的（CASE 用的是库里那一行，中途跟上改的也不会被盖回去） */
 function saveStmt(d, r){
+  reach(r);
   return d.prepare(
     `UPDATE tj_req SET title = ?, year = ?, poster = ?, stage = ?, pct = ?, note = ?, ${DATA_SET}, updated = CASE WHEN ? THEN ? ELSE updated END,
        since = ?, next = ?, bat = ?, rev = rev + 1 WHERE id = ? AND rev = ?`)
@@ -5370,6 +5374,18 @@ function stepProgress(r){
     default: return 0;
   }
 }
+/** 进行中的这一步，App 上是百分之几：（第几步 − 1 + 这一步的进度）÷ 5 */
+const pctOf = (r) => Math.round(((STEP_OF[r.stage] || 1) - 1 + stepProgress(r)) / 5 * 100);
+/** 3.5.13 App 上走到过的最远（data 里的 top = [阶段, 百分比]，只升不降）。换规格、来源没了重推时内部要回到第 1 步，
+    App 上以前跟着从 60% 掉回 0%，像是白等了；现在停在走到过的那一步，等它追上来再往前。每次换阶段以前、每次存这一行都记。
+    控制台看的还是真的（view 的 internal） */
+function reach(r){
+  if (!ACTIVE.includes(r.stage) || !r.d) return;
+  const p = pctOf(r);
+  if (!(r.d.top && r.d.top[1] >= p)) r.d.top = [r.stage, p];
+}
+/** 退回去重来、还没追上走到过的地方：回 [阶段, 百分比]，没有就是 null */
+const behind = (r) => { const t = r.d.top; return t && STEP_OF[t[0]] && t[1] > pctOf(r) ? t : null; };
 /** 3.5 给 App 的「为什么在等」（可选字段，老版本 App 不认）：只说大概，不带网盘、版本、内部步骤。App 按 hintCode 用自己的话（中英） */
 const HINT = { queue: '正在排队，轮到后会自动继续', busy: '暂时繁忙，恢复后会自动继续', source: '正在等待来源，时间可能较长', nores: '暂时没有可用的资源，有了会自动添加', nores_end: '暂时没有可用的资源', slow: '传输比平时慢，仍在继续' };
 /** 3.5.8 整个系统这会儿在等什么（给 App 的话用）：本月额度用完（reset = 已经知道的重置时刻，不知道 = 0）、来源全慢（hold / trickle）、刹车、停着没在传的批量。
@@ -5383,10 +5399,10 @@ async function appCtx(env, cfg){
 }
 const B_HELD = new Set(['pktraffic', 'copyhold', 'space', 'pkverify']);
 const quotaHint = (x) => { const d = x && x.reset ? new Date(x.reset + 8 * HOUR) : null; return '本月的额度用完了，' + (d ? '大约 ' + (d.getUTCMonth() + 1) + ' 月 ' + d.getUTCDate() + ' 日之后' : '恢复后') + '会自动继续'; };
-/** 回 [hintCode, 那句话]；没有要说的 = null */
+/** 回 [hintCode, 那句话, 大概什么时候接着来（毫秒，不知道就没有）]；没有要说的 = null */
 function hintFor(r, state, x){
   const w = r.d.wait || r.d.batch && x && x.held.get(r.d.batch) || '';
-  if (state === 'active' && w === 'pktraffic') return ['busy', quotaHint(x)];
+  if (state === 'active' && w === 'pktraffic') return ['busy', quotaHint(x), x && x.reset || 0];
   if (state === 'active' && w === 'pkslow') return ['busy', '最近传输很慢，先排着，恢复后会自动继续'];
   const h = hintOf(w === (r.d.wait || '') ? r : { ...r, d: { ...r.d, wait: w } }, state);
   if (h) return [h, HINT[h]];
@@ -5399,6 +5415,7 @@ function hintOf(r, state){
   if (['release', 'vps', 'pk'].includes(w) || r.stage === 'ready' && !w) return 'queue';
   if (w || r.d.errs > 2) return 'busy';
   if (r.stage === 'download' && now() - (r.d.pat || r.since || 0) > 30 * MIN) return 'source';
+  if (behind(r)) return 'slow';                       // 3.5.13：换了规格从头来，App 上百分比停着，说一声比平时久
   return '';
 }
 const OUTSIDE = new Set(['pk_traffic', 'dropbox_full', 'dep', 'vps', 'auth', 'pk_full', 'pk_mismatch']);
@@ -5417,17 +5434,22 @@ function view(r, internal, gate, raw, x){
   }
   const state = r.stage === 'done' ? 'done' : r.stage === 'failed' ? 'failed' : r.stage === 'cancelled' ? 'cancelled' : 'active';
   /* 失败 / 取消停在出事的那一步 */
-  const at = state === 'active' || state === 'done' ? r.stage : (r.d.lastStage || 'queued');
+  const far = !internal && state === 'active' ? behind(r) : null;                 // 3.5.13：退回去重来的，App 上停在走到过的地方
+  const at = far ? far[0] : state === 'active' || state === 'done' ? r.stage : (r.d.lastStage || 'queued');
   const step = STEP_OF[at] || 1;
-  const pct = state === 'done' ? 100 : Math.round(((step - 1) + (state === 'active' ? stepProgress(r) : 0)) / 5 * 100);
+  const pct = far ? far[1] : state === 'done' ? 100 : Math.round(((step - 1) + (state === 'active' ? stepProgress(r) : 0)) / 5 * 100);
   const out = { id: r.id, src: r.src, tmdb: r.tmdb, season: r.season || 0, title: r.title || '', year: r.year || '', poster: r.poster || '',
-           stage: r.stage, state, step, steps: 5, pct, label: STEP_LABELS[step - 1], created: r.created || 0, updated: r.updated || 0 };
+           stage: far ? far[0] : r.stage, state, step, steps: 5, pct, label: STEP_LABELS[step - 1], created: r.created || 0, updated: r.updated || 0 };
   /* 2.6（可选字段，老版本 App 不认也没关系）：bid = 请求中心哪一次提交的；batch = 正在哪一批批量传输里；
      wait = 等待凑批的：等着几部、要几部 */
   if (r.bid > 0) out.bid = r.bid;
   if (r.bat > 0 && ['copy', 'verify', 'purge'].includes(r.stage)) out.batch = r.bat;
   if (r.stage === 'ready' && gate) out.wait = { ready: gate.ready, need: gate.need };
-  if (!internal){ const h = hintFor(r, state, x); if (h) [out.hintCode, out.hint] = h; }
+  if (!internal){
+    const h = hintFor(r, state, x);
+    if (h) [out.hintCode, out.hint] = h;
+    if (h && h[2]) out.hintAt = h[2];                 // 3.5.13：知道大概哪天接着来的，给时刻，App 用自己的语言写日期
+  }
   if (internal){
     out.note = r.note || '';
     out.spec = r.d.cur ? { res: r.d.cur.res || '', labels: r.d.cur.labels || [], size: r.d.cur.size || '' } : null;
@@ -5438,17 +5460,22 @@ function view(r, internal, gate, raw, x){
 
 /** 这几部 / 这几季最新的那条请求（key = tmdb:season）。cap（2.8）：/app/years 一个源一次最多 8 年 × 40 部，
     多于 90 个改用 json_each 一个参数（D1 一条语句最多绑 100 个参数），照样走 tj_req_tmdb，还是一条语句 */
-async function latestFor(env, src, ids, cap = 90){
+async function latestFor(env, src, ids, cap = 90, why = false){
   ids = [...new Set(ids.map(Number).filter(n => n > 0))].slice(0, cap);
   if (!ids.length) return new Map();
   const d = await db(env);
   const res = ids.length > 90
     ? await d.prepare('SELECT * FROM tj_req WHERE src = ? AND tmdb IN (SELECT value FROM json_each(?)) ORDER BY id DESC').bind(src, JSON.stringify(ids)).all()
     : await d.prepare(`SELECT * FROM tj_req WHERE src = ? AND tmdb IN (${ids.map(() => '?').join(',')}) ORDER BY id DESC`).bind(src, ...ids).all();
-  const m = new Map();
-  for (const x of res.results || []){
-    const k = x.tmdb + ':' + (x.season || 0);
-    if (!m.has(k)){ const v = view(rowOf(x)); delete v.hint; delete v.hintCode; m.set(k, v); }      // 目录里不带「为什么在等」（会随时间变，白白换 ETag）
+  const m = new Map(), rows = (res.results || []).map(rowOf);
+  /* 目录里不带「为什么在等」（会随时间变，白白换 ETag）；3.5.13 详情页带（why）：别人请求的那部，「我的请求」里没有，只有这里问得到 */
+  const x = why && rows.some(r => !['done', 'cancelled'].includes(r.stage)) ? await loadCfg(env).then(cfg => appCtx(env, cfg)).catch(() => null) : null;
+  for (const r of rows){
+    const k = r.tmdb + ':' + (r.season || 0);
+    if (m.has(k)) continue;
+    const v = view(r, false, null, 0, x);
+    if (!why){ delete v.hint; delete v.hintCode; delete v.hintAt; }
+    m.set(k, v);
   }
   return m;
 }
@@ -5713,7 +5740,7 @@ async function appDetail(env, Q){
     return json({ error: '暂时连不上影片库' }, 503);
   }
   const items = v.items || [];
-  const m = await latestFor(env, src, [id]);
+  const m = await latestFor(env, src, [id], 90, true);
   const reqs = {};
   for (const [k, r] of m) reqs[k.split(':')[1]] = r;
   return json({ id, src, known: 1, title: v.title || '', original: v.original || '', year: String(v.year || ''), poster: v.poster || '',
@@ -6177,6 +6204,7 @@ async function adminReq(env, body){
 }
 /** 从出事的那一步重来（面板 / 控制台的重试、3.4 自己放回去的共用）：推送之前的从头来，试过的规格清零 */
 function rewind(r, cfg){
+  if (view(r).state !== 'active') delete r.d.top;      // 3.5.13：App 上已经说过「未能添加」/「已取消」的，重来就从头走；没说过的停在走到过的地方
   let from = ENDED.includes(r.stage) ? (r.d.lastStage || 'queued') : r.stage;
   /* 等待凑批时取消的（2.6）：取消时 PikPak 那份已经删了，从推送那一步重来（同一个规格可以再推） */
   if (r.stage === 'cancelled' && from === 'ready' && cfg.pkUser){ forget(r); from = 'queued'; }
@@ -6251,7 +6279,7 @@ async function adminReqOne(env, cfg, id, act, opt = {}){
     rewind(r, cfg);
     forget(r);
     const keep = {};
-    for (const k of ['dup', 'want', 'hand', 'dst', 'dstAt', 'drops']) if (r.d[k] !== undefined) keep[k] = r.d[k];
+    for (const k of ['dup', 'want', 'hand', 'dst', 'dstAt', 'drops', 'top']) if (r.d[k] !== undefined) keep[k] = r.d[k];
     r.d = { ...keep, tried: [] };
     r.stage = 'queued'; r.pct = 0; r.note = '从头来：重新排队';
   } else if (act === 'skip'){

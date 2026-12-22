@@ -123,7 +123,15 @@ enum SecurityAPI {
         struct E: Decodable { var error: String?; var message: String?; var attemptsLeft: Int? }
         let e = try? JSONDecoder().decode(E.self, from: data)
         return Failure(status: status, code: e?.error ?? "http_\(status)",
-                       message: e?.message ?? L("服务暂时不可用。请稍后再试。"), attemptsLeft: e?.attemptsLeft, body: data)
+                       message: words(e?.message), attemptsLeft: e?.attemptsLeft, body: data)
+    }
+
+    /// 后端的说明是中文写的。英文界面查表换成英文（L10n.en.json 里用后端的原话当键）；表里没有的换成通用的一句，英文界面里不冒出中文
+    private static func words(_ server: String?) -> String {
+        guard let server, !server.isEmpty else { return L("服务暂时不可用。请稍后再试。") }
+        let s = L10n.t(server)
+        let chinese = s.unicodeScalars.contains { (0x4E00...0x9FFF).contains($0.value) }
+        return L10n.isEnglish && chinese ? L("出现问题。请稍后再试。") : s
     }
 
     static func decode<T: Decodable>(_ status: Int, _ data: Data, as: T.Type) -> Result<T, Failure> {
