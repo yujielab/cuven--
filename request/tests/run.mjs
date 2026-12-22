@@ -3249,7 +3249,7 @@ env.DB.prepare = prepSt;
   };
   const [, vj] = await call('GET', '/version');
   /* 2.9 改了：VER 是 tj 2.9；3.0 又改成 tj 3.0（下面几条都按 vj.ver 比，部署前的 tj 2.8 缓存照旧不用） */
-  ok(vj && vj.ver === 'tj 3.5.14', 'VER 是 tj 3.5.14', vj);
+  ok(vj && vj.ver === 'tj 3.5.15', 'VER 是 tj 3.5.15', vj);
 
   /* 部署之前（tj 2.8）这一个小时里缓存下的：目录页一格一份（宽的、还新鲜）、默认参数拼好的回包。key 和 2.8 算出来的一模一样。
      影片库已经是认 ystrict 的（strict = true）= README 写的顺序：先影片库 v7.3、再 tj 2.8.1 */
@@ -5924,10 +5924,23 @@ env.DB.prepare = prepSt;
 
     /* 以前的没记在 zero 里：每小时收拾那一次从日志里补，只做一次 */
     await setup(); env.DB.db.exec("DELETE FROM tj_kv WHERE k IN ('bad:tid', 'zero:log', 'tidy')");
+    setKv('ext:log', 1);
     const old1 = ins('failed', { code: 'nores', lastStage: 'queued', tried: [63001, 63002], vers: [{ tid: 63001, t: '老的甲' }, { tid: 63002, t: '老的乙' }] }, { since: Date.now() - H });
     for (const m of ['放弃 老的甲：云下载 1 小时还是 0%（多半是死种）', '放弃 老的乙：下下来的不是视频文件']) env.DB.db.prepare('INSERT INTO tj_log (rid, at, msg) VALUES (?, ?, ?)').run(old1, Date.now() - H, m);
     await tick();
     ok(row(old1).stage === 'failed' && (row(old1).d.zero || []).join() === '63001' && kv('zero:log') === 1, '3.5.14：以前 0% 换掉的从日志里补上', row(old1));
+
+    /* 3.5.15：以前因为名字没有扩展名、当成「不是视频」扔掉的（《当世界静止时》）：放回去再来一次，只做一次。压缩包（日志带类型）、后来又请求过的不放 */
+    await setup(); env.DB.db.exec("DELETE FROM tj_kv WHERE k IN ('bad:tid', 'tidy', 'ext:log')"); W.push.length = 0;
+    const T64 = n => ({ tid: 64000 + n, title: '老片' + n, mb: 900 });
+    const mk64 = (n, msg, x = {}) => { W.versions['movie:' + (64000 + n)] = [T64(n)]; const id = ins('failed', { code: 'nores', lastStage: 'queued', tried: [64000 + n], vers: [{ tid: 64000 + n, t: '老片' + n, mb: 900 }] }, { tmdb: 64000 + n, since: Date.now() - H, ...x }); env.DB.db.prepare('INSERT INTO tj_log (rid, at, msg) VALUES (?, ?, ?)').run(id, Date.now() - H, '放弃 老片' + n + '：' + msg); return id; };
+    const e1 = mk64(1, '下下来的不是视频文件'), e2 = mk64(2, '下下来的不是视频文件（.zip，application/zip，0.90 GB）'), e3 = mk64(3, '云下载 1 小时还是 0%（多半是死种）');
+    const e4 = mk64(4, '下下来的不是视频文件'), e5 = ins('done', { lib: 1 }, { tmdb: 64004 });
+    await tick(); due(e1); await tick();
+    ok(row(e1).stage === 'download' && row(e1).d.cur.tid === 64001 && logs27(e1).some(m => /自己重来：上次下下来的那个文件名字没有扩展名/.test(m)) && kv('ext:log') === 1, '3.5.15：以前没有扩展名被扔掉的自己再来一次', { r: row(e1), log: logs27(e1) });
+    ok([e2, e3, e4].every(id => row(id).stage === 'failed') && W.push.every(x => ![64002, 64003, 64004].includes(x.tid)), '3.5.15：压缩包、死种、后来又请求过的不动', [e2, e3, e4].map(row));
+    env.DB.db.exec("DELETE FROM tj_kv WHERE k = 'tidy'"); const e6 = mk64(6, '下下来的不是视频文件'); await tick();
+    ok(row(e6).stage === 'failed', '3.5.15：只做一次', row(e6));
     env.DB.db.exec("DELETE FROM tj_kv WHERE k = 'bad:tid'"); W.tasks.clear();
   }
 

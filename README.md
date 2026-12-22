@@ -87,7 +87,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 | iOS「Cuven max」`ios/` | 1.0（`MARKETING_VERSION`），构建号 = `ios.yml` 的运行号 | 未签名 IPA：`refs/ci/ios-ipa/<分支>`；`main` 上的构建另发 Release「ios-latest」 |
 | Windows `windows/` | 1.0.0 | Release「windows-latest」；每次 CI 的包在 `refs/ci/windows/<分支>` |
 | 索引库 `index/` | v7.7 | lb.cuven.us（Worker `morning-mode-3846`） |
-| 请求添加 `request/` | 3.5.14 | tj.cuven.us（Worker `tj`，自带一个 D1） |
+| 请求添加 `request/` | 3.5.15 | tj.cuven.us（Worker `tj`，自带一个 D1） |
 | 传输 `transfer/` | 935 | transfer.cuven.us（单文件；912 起可绑 KV `CFG` 让控制台改设置），加上 VPS 上的 rclone rcd |
 | 转码 `audio-tx/` | FFmpeg 6.1.1 精简 WASM；2026-12-22 起大得离谱的请求不做 | Worker `cuven-audio-tx`（audio.cuven.us 或 Service Binding），可选 |
 | 光学配对 `pairing/` | CPC 规范第 2 版 | 显示端 `web/pair.js`、iOS、Windows；后端 security.cuven.us `/v1/pair/*` |

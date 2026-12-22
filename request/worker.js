@@ -1,5 +1,8 @@
 /**
- * Cuven 请求添加 Worker（tj.cuven.us）v3.5.14
+ * Cuven 请求添加 Worker（tj.cuven.us）v3.5.15
+ *
+ * v3.5.15 当「找不到了」的片子又有了：接着追踪它在哪儿，日志不再写「在 undefined」
+ *   · 3.5.14 以前因为文件名没有扩展名、当成「不是视频」而失败的，自己放回去再来一次（tidyFailed，只做一次），不等人点重试
  *
  * v3.5.14 PikPak 一报名字就和推的那个帖子比（filmOf）：明显是别的片子 → 不等下完就删掉、这个帖子记 7 天（bad:tid 的 other）、换下一个规格。
  *   中英文名、繁体、译名、乱码这些说不准的放过；剧集核对整季时再看一眼集数和大小（seasonOdd）
@@ -500,7 +503,7 @@
  * 控制面板接口（x-admin-key: ADMIN_KEY）：/admin/api/state · cfg · pk · links · req · add · tick
  */
 
-const VER = 'tj 3.5.14';
+const VER = 'tj 3.5.15';
 const MIN = 60000, HOUR = 3600000, DAY = 86400000;
 const LIMIT = {
   userActive: 50,         // 一个用户同时进行中的请求（2.6：请求中心一次能提交 50 部）
@@ -2435,7 +2438,19 @@ async function tidyFailed(c){
     }
     await kvPut(c.env, 'zero:log', 1);
   }
-  const clean = rows.filter(r => !r.d.cstart && !r.d.rode && !r.d.vtries && !['copy', 'verify', 'purge', 'release'].includes(r.d.lastStage)).slice(0, 40);
+  /* 3.5.15：3.5.14 以前名字没有扩展名的当「不是视频」扔掉了（那时的日志后面没有括号），现在认得（filmExt）。因为这个失败的放回去再来一次，不等人点重试；只做一次 */
+  if (!(await kvGet(c.env, 'ext:log'))){
+    const OLD = '：下下来的不是视频文件', said = (await d.prepare("SELECT rid, msg FROM tj_log WHERE msg LIKE '放弃 %" + OLD + "'").all()).results || [];
+    for (const r of rows.filter(r => r.d.code === 'nores' && said.some(x => x.rid === r.id))){
+      const back = (r.d.vers || []).filter(v => (r.d.tried || []).includes(v.tid) && said.some(x => x.rid === r.id && x.msg === '放弃 ' + v.t + OLD)).map(v => v.tid);
+      if (!back.length || await d.prepare('SELECT id FROM tj_req WHERE src = ? AND tmdb = ? AND season = ? AND id > ? LIMIT 1').bind(r.src, r.tmdb, r.season, r.id).first() || await liveOther(c.env, r)) continue;
+      const tried = r.d.tried.filter(x => !back.includes(x));
+      rewind(r, c.cfg); r.d.tried = tried; r.note = '名字没有扩展名的文件现在认得了，再来一次';
+      if (await saveReq(c.env, r)) await clog(c, r.id, '自己重来：上次下下来的那个文件名字没有扩展名，当成「不是视频」扔掉了，现在认得');
+    }
+    await kvPut(c.env, 'ext:log', 1);
+  }
+  const clean = rows.filter(r => r.stage === 'failed' && !r.d.cstart && !r.d.rode && !r.d.vtries && !['copy', 'verify', 'purge', 'release'].includes(r.d.lastStage)).slice(0, 40);
   if (clean.length && c.cfg.tagNames !== false && !depOpenUntil(c, 'stream')){
     try { const s = await streamSync(c, [], false, [], [...new Set(clean.map(tmdbKey))]); c.memo.found = { keys: new Set(clean.map(tmdbKey)), s }; }
     catch (e){ if (e.budget) throw e; }
@@ -4074,6 +4089,7 @@ async function libNudge(env, c){
     if (k === 'wait' && s.has && !s.stale) r.d.libNo = now(); else delete r.d.libNo;
     if (k === 'has'){
       r.d.lib = now(); r.next = 0;
+      if (r.d.home && r.d.home.gone){ delete r.d.home; delete r.d.tmiss; }   // 以前当「找不到了」的又有了：接着追踪（以前记成「在 undefined」）
       await clog(c, r.id, '片库已收录 → 可以播放了' + (r.d.home ? '（在 ' + r.d.home.path + '）' : ''));
     } else if (k === 'off'){
       r.d.lib = 'off'; r.next = 0;
