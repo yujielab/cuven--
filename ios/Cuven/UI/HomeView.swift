@@ -63,7 +63,8 @@ struct HomeView: View {
             guard let r else { return }
             model.openRequest = nil
             if !WatchParty.shared.inRoom { pairScanning = false }
-            path = NavigationPath([r])
+            // 直播小窗点「还原」：看台页照旧叠在正看着的这一页上面，返回还在原处
+            if case .liveWatch = r { path.append(r) } else { path = NavigationPath([r]) }
         }
         // 头图每 6 小时换一轮（AppModel.resolveHeroes）：从后台回来时跨过了整点，就换上这一轮的
         .onChange(of: scenePhase) { _, p in

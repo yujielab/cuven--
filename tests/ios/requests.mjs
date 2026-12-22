@@ -76,7 +76,8 @@ struct Page { struct D { var season: Int }
 ${cut(rq, 'struct CatalogTitle: Hashable, Sendable {')}
 ${status}
 struct RequestFlowInfo {}
-@MainActor enum RequestNotice { static func post(id: Int, body: String) {} }
+enum DeepLink { enum Destination { case title(CatalogTitle), requests, home } }
+@MainActor enum RequestNotice { static func post(id: Int, body: String, open: DeepLink.Destination = .requests) {} }
 @MainActor enum NewTitles { static func requested(_ l: [RequestStatus]) {} }
 @MainActor final class RequestBasket { static let shared = RequestBasket(); func dropSubmitted(_ l: [RequestStatus]) {} }
 @MainActor ${plain(`final class RequestStore {

@@ -171,7 +171,7 @@ ${open(cut(req, 'private func notifyIfChanged('))}
     ok(/var onScreen: PlayRequest\? \{ inPiP \? nil : current \}/.test(code('Cuven/Core/Player.swift')), '全屏放着的是哪一部：画中画里的不算');
     ok(/\} else \{\s*signedOut\(\)\s*\}/.test(root), '退出登录、被踢下线都走 signedOut');
     ok(/onChange\(of: AppNav\.shared\.notice, initial: true\)/.test(cut(app, 'private struct BasketOpensRequests')), '冷启动时点的那一条比界面先到，也接得住');
-    ok(/onChange\(of: model\.openRequest, initial: true\)/.test(home) && /path = NavigationPath\(\[r\]\)/.test(home) && !/path\.append\(r\)/.test(home),
+    ok(/onChange\(of: model\.openRequest, initial: true\)/.test(home) && /if case \.liveWatch = r \{ path\.append\(r\) \} else \{ path = NavigationPath\(\[r\]\) \}/.test(home),
       '主页：整条路径换成那一部，连点同一部不往上叠');
     ok(/navigationDestination\(for: Route\.self\) \{ RouteView\(route: \$0\)\.id\(\$0\)/.test(motion), '同一层换了一部：那一页整个重建，不留上一部的画面');
     ok(/\.task\(id: account\.session\?\.key\) \{\s*await LiveStore\.shared\.refreshIfNeeded\(\)\s*await ShortsStore\.shared\.refreshIfNeeded\(\)/.test(home), '换了登录的人：直播、短剧那两排重取');
