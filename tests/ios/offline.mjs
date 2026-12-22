@@ -84,9 +84,8 @@ struct Date: Comparable {
         if newValue { for j in jobs where !j.over { j.go() } }
     } }
     static func reset() {
-        // 上一段的那一份还可能晚一步存盘：写的是空的，不会漏进这一段
-        Precache.shared.items = [:]
-        try? FileManager.default.removeItem(at: root)
+        // 上一段删掉的片子还在后台清（PrecacheFiles.trash）：两边同时删，这边可能半路失败，索引就漏进了这一段。删到没有为止
+        while FileManager.default.fileExists(atPath: root.path) { try? FileManager.default.removeItem(at: root) }
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         Clock.timers = []; films = [:]; reply = { _, _ in 200 }; hls = { "/hls/" + $0 + "/" }
         asked = []; signs = 0; jobs = []; lies = 0; ticked = []; gone = []; space = (900 << 30, 1000 << 30)

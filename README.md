@@ -32,7 +32,7 @@ PikPak 云下载、清洗、批量传进 Dropbox。传到以后，App 里就能�
 | `vps/pass-pro/` | Cuven Pass Pro 加速节点：在 VPS 上一条命令装好 nginx 反向代理和分段缓存 | [vps/pass-pro/README.md](vps/pass-pro/README.md) |
 | `watch/` | 「一起看」房间服务（watch.cuven.us，Worker `cuven-watch`）：每个房间一个 Durable Object，同步播放、等缓冲、聊天、邀请落地页 | [watch/README.md](watch/README.md) |
 | `tools/tv-deploy/` | 把 `web/` 的三个文件打进一个小 Worker，发布到 tv.cuven.us | 本文「部署」 |
-| `tests/` | Stream Worker 回归测试（`run.mjs`）、网页版测试（`web.mjs`、`web-play.mjs`、`web-pages.mjs`）、App 逻辑测试（`ios.mjs`、`watch-sim.mjs`）、性能基准（`bench.mjs`）、样片脚本 | 本文「测试」 |
+| `tests/` | Stream Worker 回归测试（`run.mjs`）、网页版测试（`web.mjs`、`web-play.mjs`、`web-pages.mjs`）、App 逻辑测试（`ios.mjs`、`watch-sim.mjs`）、App 外接影片库的测试（`external.mjs`、`emby.mjs`、`webdav.mjs`、`remux*.mjs`）、性能基准（`bench.mjs`）、样片脚本 | 本文「测试」 |
 | `docs/` | iOS 设计规则（每条带 HIG 出处编号）、光影框架设计、HIG 摘录（`docs/hig/`） | [docs/ios-design.md](docs/ios-design.md) |
 | `.github/workflows/` | CI：`ios.yml`（IPA）、`windows.yml`（安装包），三个只在手动运行时截图的 iOS 工作流 | 本文「打包与 CI」 |
 
@@ -122,13 +122,37 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 | 改进兼容性 | 账户与设置 › 兼容性：关闭 / 标准 / 增强，给 A13 及更早的芯片、iPad（第 9 代）这类机型。**标准**：经本机代理改 HLS 主列表和初始化分段里的规格标记（HEVC 标到 Main · Level ≤ 5.1、杜比视界 5 档 Level ≤ 7、去掉 SUPPLEMENTAL-CODECS），字节数不变、画面数据一个不动。**增强**：再去掉 VIDEO-RANGE / HDCP-LEVEL，分辨率、码率、帧率封顶，杜比视界 8 档按 HDR10 基础层放（修 AVFoundation -11868）。默认按机型（GPU 不到 Apple 7 代或内存不到 3.5 GB 就是标准）。起播失败时一档档往上试，再试同一部规格更低的版本。上限可以由「获取软件更新」热更新 |
 | Cuven Pass Pro | 全自动，没有开关。候选入口：直连、`/api/edge` 列出的 Cloudflare 入口（`EDGE_HOSTS`，现在是 edge1 / edge2.cuven.online）、运行时配置下发的 `pass.edges` 和加速节点 `pass.nodes`（默认 pass.cuven.us）。先同时 ping（`/api/edge/ping?b=0`，3 秒不回的不要），再在延迟最低的三个里各下一段比速度（差不到 8% 时延迟低的胜）；结果按网络类型记 6 小时，换网络或过期在后台重选。播放前确认入口能用，播放中入口出错就 10 分钟内不用它，马上换次优的。只有影片走选中的入口，接口照旧直连；只认 cuven.us / cuven.online 下的主机名（`PassPro.swift`） |
 | 获取软件更新 | 账户与设置的「网络」「兼容性」两组各一行：取 `/api/app/runtime`（Stream v25.7），拿到就生效、存在本机。内容是加速节点表、额外的边缘入口和改进兼容性的上限；下发 `pass.nodes: []` 就是远程撤下加速节点。账户页打开时，离上次取超过一天会悄悄取一次（`RuntimeUpdate.swift`） |
+| 我的服务器 | 「我的」› 观看 › 我的服务器：加上自己的 WebDAV、Emby、Jellyfin，上面的影片和剧集并进片库，和自己的片子一样找、一样看。见下面「我的服务器（外接影片库）」 |
 | 请求添加 | 片库里没有的影片（影片库索引里的全部电影、剧集），详情页「播放」换成「上滑申请添加」胶囊，放进请求篮（最多 50 部电影或剧集的一季，按「确认」一次提交）。标签栏「请求」是请求中心：五步进度卡（等待制片商 → 等待回应 → 等待品质管理 → 等待传输 → 最终发行审批）、凑批进度、最近 10 个请求。有进行中的请求时每 30 秒问一次 tj，没有时 5 分钟一次（带 ETag，失败按倍数放慢，最慢 10 分钟）；问自己的请求、提交时除了账户编号（`x-cuven-user`）再带登录的访问令牌（`Authorization`，只给 tj.cuven.us），服务器凭它核对是本人；就绪、没能添加、暂时没有片源时发本机通知，App 不在前台时靠系统偶尔叫醒看一眼（有在跑的最早 15 分钟后，等片源的最早 4 小时后，准不准时由系统定；重签工具改了包名、没把后台任务的名字跟着改的，系统可能一直不叫醒，那就等打开 App 时再说） |
-| 账户与设置（「我的」） | 照 Apple「游戏」App 的个人页：头像主色的渐变底、头像和名字、个人资料卡，然后是：**网络**（网络速度滑块 + 自动调整、获取软件更新）· **使用洞察**（本机真实流量，正片和预告片的流量每 5 分钟报给账户服务，供风控按 24 小时算；「清除缓存」打开整屏的 Prismatic Data Dissolution 动画，Metal）· **观看**（继续观看、想看、清除继续观看；新片上架通知：片库多了没见过的电影、新的一季剧集，就合成一条本机通知，App 打开时和系统在后台叫醒时看，不重复，`NewTitles.swift`）· **播放**（自动播放下一集、流畅插帧、**播放器诊断**、首选音轨、首选字幕、智能字幕状态）· **兼容性**（改进兼容性、获取软件更新）· **登录与安全**（面容 ID、登录方式与时间）· 退出登录 |
+| 账户与设置（「我的」） | 照 Apple「游戏」App 的个人页：头像主色的渐变底、头像和名字、个人资料卡，然后是：**网络**（网络速度滑块 + 自动调整、获取软件更新）· **使用洞察**（本机真实流量，正片和预告片的流量每 5 分钟报给账户服务，供风控按 24 小时算——从「我的服务器」放的只记在本机，不报；「清除缓存」打开整屏的 Prismatic Data Dissolution 动画，Metal）· **观看**（继续观看、想看、清除继续观看、我的服务器；新片上架通知：片库多了没见过的电影、新的一季剧集，就合成一条本机通知，App 打开时和系统在后台叫醒时看，不重复，`NewTitles.swift`）· **播放**（自动播放下一集、流畅插帧、**播放器诊断**、首选音轨、首选字幕、智能字幕状态）· **兼容性**（改进兼容性、获取软件更新）· **登录与安全**（面容 ID、登录方式与时间）· 退出登录 |
 | 小组件 | 主屏幕小组件「继续观看」（扩展 `CuvenWidgets/`，画面和数据在 `Shared/`），照 Apple TV 的继续观看小组件：小号 1 部、中号 2 部、大号顶上一张大画面加几行（越高行数越多；大画面左下是这部片的海报 logo，没有 logo 的用片名），iPad 还有特大；右上角字标「Cuven Today」（Playfair Display Black 900 Italic，`ios/Shared/Fonts/`，OFL），配色跟随系统浅色 / 深色。没看完的电影和剧集按最近看的排，一部都没有就换成片库最新加入的；点一部打开它的详情页（`cuven://movie/…`、`cuven://series/…`）。App 把名字、灰字、链接和缩好的图写进 App Group（`group.us.cuven.tv`；重签改过名的自动认：可执行文件里签进去的权限 → `embedded.mobileprovision` → `ALTAppGroups` → 按新包名推的，拿得到的每个都写一份），小组件只读、不联网（`Core/WidgetExport.swift`）。「我的」›「观看」›「小组件」推进小组件页（这一页收起自己画的导航）：上方亮色预览，底部「小 / 中 / 大」滑块，换尺寸时预览无缝形变（几种尺寸是同一套图、片名、字标、细线，位置、大小、字号、颜色连续地变过去：`Shared/WidgetViews.swift` 的 `WidgetArrangement`；`UI/WidgetPreview.swift`，右上角「+」说明怎么加到主屏幕） |
 | 报告问题 | 在任何页面晃一下手机（「我的」›「反馈」里能关），先截下当前整个窗口，再从最上面那一层弹出「报告问题」（UI 照 ChatGPT 那张：截图能去掉、写描述、晃动开关、提交；`UI/FeedbackSheet.swift`）。提交时连同一份诊断 JSON（App 版本、设备、窗口和 Duo 形态、网络、登录和当前标签页、几项设置、App Group 和小组件、最近 800 行 `Perf.log`、播放器事件；`Core/Feedback.swift`）上传到 `https://feedback.cuven.us/report`，一整包 JSON，截图是里面的 base64（不用表单：防火墙会把表单里的图片和日志当成攻击，回 403）：Cloudflare（Cuven Team）上的 Worker `cuven-feedback`，存进 R2 桶 `cuven-feedback`（`reports/<日期>/<时分秒-编号>/` 下 report.json、screenshot.jpg、summary.txt；Worker 源码不在本仓库）。「我的」›「反馈」›「报告问题」不晃也能打开。上传不了时（服务器拦着、没网）点「改用分享发送」，用系统的分享把报告 JSON 和截图发出去；报告里另有 perf 一节：主线程卡顿记录（`Core/StallWatch.swift`，Release 包里也开：主线程连着忙 34 / 100 / 250 / 1000 毫秒以上各几次、最长多久、最近 20 次 100 毫秒以上的在哪一页）和侧边胶囊取色一次的耗时 |
 | iPad | 按窗口宽度分档（`DSMetrics.Tier`），网格、卡宽、头图高度跟着档走；宽窗口里请求中心左右两栏、详情页「简介」和「影片详细信息」并排；触控板指针悬停、ProMotion 120 帧、HDR 字标。多窗口没开：全 App 只有一个播放器 |
 | iPhone Duo | 按 Apple 的 [Designing for iPhone Duo](https://developer.apple.com/design/human-interface-guidelines/designing-for-iphone-duo)：内容只按安全区和尺寸类别排版，不认机型；所有页面全屏，横排一直铺到侧边那一列底下，字和按钮留在安全区里。展开以后是 tvOS 的样子：同一套部件按可用宽度长大。用 Xcode 26 编的包在 Duo 上只能待在状态栏那一列左边，所以 IPA 在 Xcode 27 上打 |
 | 界面语言 | 「我的」›「语言」：跟随系统 / 简体中文 / English，选了马上换、不用重启，停在哪一页还在哪一页；登录首页右上角也能换。英文界面里片名优先用英文名，类型、季、日期、时长都是英文写法，简介、演职员、分集名、人物页也是英文的（片库 v25.25 起）；小组件跟着 App 里选的语言。系统自己的界面（播放器的音轨 / 字幕菜单、系统弹窗的按钮）下次打开 App 时跟上。做法见下面「界面语言」 |
+
+### 我的服务器（外接影片库，`ios/Cuven/External/`）
+
+用户要求（2026-12-22）：「允许用户在设置中添加 webdav/emby/jellyfin/ 以扩展影片库」。App 直接连用户自己的服务器，不经过片库服务，也不经过加速线路。
+
+- **加一台**（`UI/ExternalServersView.swift`、`ExternalConnect.swift`）：填地址（没写协议、端口的自己试）→ 登录（WebDAV 是 Basic / Digest）→
+  挑媒体库或文件夹（不挑 = 全部）。服务器证书是自签的，把指纹给人看过、点了信任才连；换了证书会再问。
+- **存在哪**：密码、令牌在钥匙串里（只在这台设备上）；服务器的地址、名字按 Cuven 账户记在本机，退出登录就不显示了。都不上云、不写进诊断日志；这几页开着时「报告问题」不带截图。
+- **并进片库**（`ExternalShelf.swift`、`ExternalStore.swift`）：路径写成 `ext:<服务器>/<编号>`。片库里有的（同一个 TMDB 编号）卡片不变，外接的那份进详情页的版本列表；没有的多一张卡。
+  剧集一季一季并，同一季外接的那份集数更多才用它。第 0 季是特别篇，排最后。打开 App 时更新（Emby / Jellyfin 至少隔 15 分钟，WebDAV 6 小时），下拉刷新时再勤一点；登录失效了就停下，等人重新登录。
+- **认片**：Emby / Jellyfin 用服务器自己写的 TMDB 编号；WebDAV 从文件夹和文件名里认（`ExternalNaming.swift`，规则和片库的一样往下走）。没编号的只把整理过的片名和年份拿去问片库服务，
+  不带服务器地址、文件夹和原文件名；认不出的两周后再问，先用服务器自己的海报。
+- **怎么放**（`ExternalPlayback.swift`）：本机代理多一条 `/e/<令牌>/…`，边从用户的服务器读边换成系统播放器认得的样子：
+  | 文件 | 做法 |
+  | --- | --- |
+  | MKV | 在本机换封装成 fMP4 的 HLS（`Remux/`，和 Worker 的重封装同一套算法移植过来）：杜比视界、HDR10+、章节、字幕（SRT / ASS / PGS / 旁边的字幕文件）照旧 |
+  | MP4 / MOV | 原样转，只改文件头里播放器会拒播的几个标记；旁边的字幕文件做成文字轨接在后面（`RemuxMP4*.swift`） |
+  | DTS / TrueHD / Opus / Vorbis / MP2 / MP3 / PCM 音轨 | 在本机转成 AC-3 5.1（`RemuxAudio.swift` + `Vendor/CuvenTx`，和 `audio-tx/` 同一份 C 代码） |
+  | 本机放不了的（AVI、TS、VC-1、没有 AV1 解码器的机型……） | Emby / Jellyfin 请那台服务器转码，经本机代理转给播放器（`ExternalRelay.swift`）；WebDAV 说一声放不了 |
+- **看过的**：进度、看完了报给用户自己的 Emby / Jellyfin；「继续观看」和片单里的外接影片只存在本机，不上云。不计流量、不进服务运行情况的统计。不能下载、不能一起看。
+- **转码库**（`ios/Vendor/CuvenTx/build.sh`）：把 FFmpeg 6.1.1 精简到只剩这几种解码器和 AC-3 编码器，编成 xcframework。CI 里编一次、按脚本和 `audio-tx/tx.c` 的内容缓存；
+  没编出来时 App 照样能编（`CUVENTX=YES` 才链接进去，见 `link.yml`），只是这几种音轨改请服务器转码。
+- 测试：`tests/external.mjs`、`tests/emby.mjs`、`tests/webdav.mjs`、`tests/remux.mjs`、`tests/remux-mp4.mjs`、`tests/remux-audio.mjs`；合并、同步、上报的规矩在 `tests/ios/external.mjs`。
 
 ### 界面语言（中文 / 英文，`Shared/L10n.swift`）
 
@@ -1153,7 +1177,13 @@ node tests/bench.mjs [样片…]   # 性能基准：每一段都切一遍，量 
 
 node index/tests/run.mjs      # 索引库
 node request/tests/run.mjs    # 请求添加（智能凑批开 / 关各跑一遍）
-node tests/ios.mjs            # App：对着源码查几处规矩；装了 swiftc（或 SWIFTC 指着它）时把只用 Foundation 的那几个文件编出来跑
+node tests/ios.mjs            # App：对着源码查几处规矩；装了 swiftc（或 SWIFTC 指着它）时把只用 Foundation 的那几个文件编出来跑（ONLY=external 只跑那一份）
+node tests/external.mjs       # App 外接影片库：从连上服务器到放完整条路，对着一台模拟的 WebDAV。这六份都要 swiftc，前面加 SWIFTC=路径
+node tests/webdav.mjs         # App 外接影片库：WebDAV 客户端、从文件名认片；电脑上有 rclone、Apache、nginx 这些就拿真的服务器再跑一遍
+node tests/emby.mjs           # App 外接影片库：Emby / Jellyfin 客户端，用录下来的回应；tests/emby/start-*.sh 能起真的服务器
+node tests/remux.mjs          # App 外接影片库：MKV 换封装，和 Stream_v25.js 逐字节对照（要 ffmpeg、mkvmerge）
+node tests/remux-mp4.mjs      # App 外接影片库：MP4 原样放、旁边的字幕接进去，同样逐字节对照
+node tests/remux-audio.mjs    # App 外接影片库：本机转 AC-3 的库，和 audio-tx 对照，五到八分钟
 node transfer/tests/run.mjs   # 传输（rclone 全部模拟）
 dotnet run --project windows/tests/Cuven.Core.Tests   # Windows 的跨平台核心
 ```

@@ -83,7 +83,7 @@ jobs:
         env:
           CUVENTX_SLICES: iphoneos
         run: |
-          if bash ios/Vendor/CuvenTx/build.sh; then
+          if bash ios/Vendor/CuvenTx/build.sh && [ -d ios/Vendor/CuvenTx/build/CuvenTx.xcframework ]; then
             echo "CUVENTX=YES" >> "$GITHUB_ENV"
           else
             echo "::warning title=本机音频转码::库没编成，这一版不能在手机上转 DTS、TrueHD 这些声音，原因见这一步的输出"

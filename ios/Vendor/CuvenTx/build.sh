@@ -6,7 +6,8 @@
 #   Linux            → build/linux/libCuvenTx.a，只给 tests/remux-audio.mjs 用
 #
 # 编过一次就不再编（build/stamp 记着用什么编的）。出错时打出原因、退出码不是 0，不会留下半成品。
-# macOS 自带的 bash 是 3.2：别用关联数组、${x,,}，空数组在 set -u 下展开也会报错。
+# macOS 自带的 bash 是 3.2：别用关联数组、${x,,}，空数组在 set -u 下展开也会报错；变量后面紧跟着中文时要写 ${x}，
+# 不然中文的头一个字节会被当成变量名的一部分。
 #
 # 可以不设的环境变量：
 #   CUVENTX_OUT     产物放哪儿（默认这个目录下的 build/）
@@ -56,7 +57,9 @@ fi
 
 # FFmpeg 的 configure 不认带空格的路径：在临时目录里编，编完再搬
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/cuventx.XXXXXX")"
-trap 'rm -rf "$WORK"' EXIT
+# 变量没设、命令没找到这些错，老 bash 走到 EXIT 时退出码会变成 0：没走到最后一行的一律算失败
+OK=
+trap 'rm -rf "$WORK"; [ -n "$OK" ] || exit 1' EXIT
 LOG="$WORK/log"
 
 # step 名字 命令…：输出先收着，出错了才打
@@ -130,21 +133,21 @@ apple() {
     --ar="$(xcrun --sdk "$sdk" --find ar)" --ranlib="$(xcrun --sdk "$sdk" --find ranlib)" --nm="$(xcrun --sdk "$sdk" --find nm)" \
     --extra-cflags="$flags ${CUVENTX_CFLAGS:-}" --extra-ldflags="$flags"
   # shellcheck disable=SC2086
-  step "$sdk：tx.c" "$cc" $flags $TX_FLAGS -I"$WORK/$FF" -I"$dir" -include "$INC/CuvenTx/CuvenTx.h" -c "$TX" -o tx.o
+  step "${sdk}：tx.c" "$cc" $flags $TX_FLAGS -I"$WORK/$FF" -I"$dir" -include "$INC/CuvenTx/CuvenTx.h" -c "$TX" -o tx.o
   # shellcheck disable=SC2086
   printf '_%s\n' $NAMES > names
   # shellcheck disable=SC2086
-  step "$sdk：合并" merge "$cc" $flags
+  step "${sdk}：合并" merge "$cc" $flags
   if [ -n "$(xcrun --sdk "$sdk" nm -gU CuvenTx.o | leaked)" ]; then
-    echo "· $sdk：nmedit"
+    echo "· ${sdk}：nmedit"
     xcrun --sdk "$sdk" nmedit -s names CuvenTx.o || true
     # 藏不住也照用：App 里眼下只有这一份 FFmpeg，不会撞名；为这个整个不要就亏了
-    [ -z "$(xcrun --sdk "$sdk" nm -gU CuvenTx.o | leaked)" ] || echo "! $sdk：FFmpeg 的名字还露在外面，以后别再往 App 里加带 FFmpeg 的库"
+    [ -z "$(xcrun --sdk "$sdk" nm -gU CuvenTx.o | leaked)" ] || echo "! ${sdk}：FFmpeg 的名字还露在外面，以后别再往 App 里加带 FFmpeg 的库"
   fi
-  step "$sdk：静态库" xcrun --sdk "$sdk" libtool -static -o libCuvenTx.a CuvenTx.o
+  step "${sdk}：静态库" xcrun --sdk "$sdk" libtool -static -o libCuvenTx.a CuvenTx.o
   # shellcheck disable=SC2086
-  step "$sdk：试着链接" "$cc" $flags -I"$INC" -o try "$WORK/try.c" libCuvenTx.a
-  step "$sdk：Swift 认得出来" xcrun --sdk "$sdk" swiftc -target "$target" -sdk "$root" -I "$INC" -typecheck "$WORK/try.swift"
+  step "${sdk}：试着链接" "$cc" $flags -I"$INC" -o try "$WORK/try.c" libCuvenTx.a
+  step "${sdk}：Swift 认得出来" xcrun --sdk "$sdk" swiftc -target "$target" -sdk "$root" -I "$INC" -typecheck "$WORK/try.swift"
 }
 
 linux() {
@@ -191,3 +194,4 @@ mv "$WORK/out/$PRODUCT" "$OUT/$PRODUCT"
 cp "$WORK/$FF/COPYING.LGPLv2.1" "$OUT/"
 echo "$KEY" > "$OUT/stamp"
 echo "✓ $OUT/$PRODUCT"
+OK=1
