@@ -364,6 +364,39 @@ part('账户：没网时退出、面容 ID 快速登录', async () => {
   await done();
 });
 
+part('消息：别的网站冒充不了登录、登出', async () => {
+  const { ctx, pg, S, done } = await start();
+  /* 另一个网站（换个主机名 = 不同源）里点一下，把网页版开成弹出窗口，再往里发消息 */
+  EVIL['/evil'] = '<!doctype html><button onclick="w=window.open(\'' + ORIGIN + '\')">开</button>';
+  const evil = await ctx.newPage();
+  await evil.goto('http://localhost:' + PORT + '/evil');
+  const [pop] = await Promise.all([ctx.waitForEvent('page'), evil.click('button')]);
+  await pop.waitForFunction(() => typeof Player === 'object' && typeof isTVLoggedIn === 'function');
+  await sleep(600);
+  const look = () => pop.evaluate(() => ({ logged: isTVLoggedIn(), label: document.getElementById('headerAvatar').getAttribute('aria-label'), sec: !!localStorage.getItem('cuven_sec_v1'), name: localStorage.getItem('cuven_username') }));
+  const before = await look();
+  await evil.evaluate(() => { for (const d of [{ type: 'account:logout' }, { type: 'account:close' }, { type: 'facescan:complete', username: '骗子写的话' }]) w.postMessage(d, '*'); });
+  await sleep(500);
+  let now = await look();
+  ok(before.logged && now.logged && now.sec && !S.dead.size && now.name === 'Alice', '外面发来「登出」：还登录着，后端没有登出', now);
+  ok(/Alice/.test(now.label) && !/骗子/.test(now.label), '外面发来「登录成功」：名字没被改掉', now.label);
+  await pop.evaluate(() => { for (const d of [{ type: 'account:logout' }, { type: 'facescan:complete', username: '骗子写的话' }]) window.postMessage(d, '*'); });
+  await sleep(300);
+  now = await look();
+  ok(now.logged && /Alice/.test(now.label), '页面里也不再听这几种消息', now);
+  await done();
+
+  /* 没有真的登录：光有事件进不来 */
+  const x = await start({ login: null });
+  await until(x.pg, () => document.getElementById('tvAuthLayer').classList.contains('is-open'));
+  await x.pg.evaluate(() => window.dispatchEvent(new CustomEvent('facescan:complete', { detail: { result: 'verify-success', username: '骗子写的话' } })));
+  await sleep(300);
+  ok(await x.pg.evaluate(() => !isTVLoggedIn() && document.getElementById('tvAuthLayer').classList.contains('is-open')), '本机没有登录令牌：登录页还在');
+  await signIn(x.pg, 'b@example.com');
+  ok(await until(x.pg, () => isTVLoggedIn() && /Bob/.test(document.getElementById('headerAvatar').getAttribute('aria-label')) && document.querySelectorAll('#homeRails .section').length > 2), '真的登录：进得来，主页出来了');
+  await x.done();
+});
+
 const only = process.argv.slice(2);
 const T0 = Date.now();
 for (const p of parts) {

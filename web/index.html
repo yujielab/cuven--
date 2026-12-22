@@ -7448,7 +7448,7 @@ body.voice-on .dock > *{ pointer-events:none !important; }
        · 功能：face.html 的完整鉴权链路（账户查找 / 密码 / 面容 ID /
                邮箱验证码 / 注册 / 旧版升级 / 忘记密码 / 重设）
        · 整层只有登录；登录着点头像开的是账户面板（openAccountSheet，页面自己的弹层）
-       · 成功出口沿用原契约：postMessage {type:'facescan:complete'}
+       · 成功出口：本窗口的事件 facescan:complete（不再用 postMessage，见 finish）
      ════════════════════════════════════════════════════════════════════ -->
 <style id="cvl-style">
 /* 登录态背景 = Sky Pro 流体画布（见 #cvlViz），不再是主页的景深。
@@ -8465,8 +8465,7 @@ function stop(){if(raf){cancelAnimationFrame(raf);raf=0}}
      后端：security.cuven.us（2026-12-14 起，和 App 同一个；接口都在上面的 CuvenID 里）
        电子邮件 + 密码登录；忘记密码 = 邮箱验证码 → 设定新密码；光学配对（/v1/pair/*）
        账户只从早期访问申请审批通过后开：查不到只说找不到（用户要求「不允许主动创建账户」）
-     出口契约（与原 face.html 一致，index 的桥接不用改）：
-       postMessage {type:'facescan:complete', result, mode, username}
+     出口契约：在 window 上派一个 facescan:complete 事件，detail 里是 { type, result, mode, username }
    ═════════════════════════════════════════════════════════════════ */
 (function () {
   'use strict';
@@ -9176,14 +9175,14 @@ function stop(){if(raf){cancelAnimationFrame(raf);raf=0}}
     autoT = setTimeout(finish, ms);
   }
 
-  /* 出口：沿用原 face.html 的广播契约，index 的桥接原样接住 */
+  /* 出口：只在本窗口派事件，index 的桥接接住。以前还往外 postMessage，桥接那头又不看是谁发的 ——
+     别的网站把这个页面开成弹出窗口，发一条消息就能把人踢下线，或者让页面显示它写的「已登录：…」 */
   function finish() {
     if (st.finished) return;
     st.finished = true;
     clearTimeout(autoT);
     var detail = { type: 'facescan:complete', result: st.result, mode: st.mode, username: st.user };
     try { window.dispatchEvent(new CustomEvent('facescan:complete', { detail: detail })); } catch (_) {}
-    try { window.postMessage(detail, '*'); } catch (_) {}
   }
 
   /* ══ 光学配对（web/pair.js，按需加载）══════════════════════════════
@@ -23301,31 +23300,18 @@ function initTVAccountBridge() {
     }
   }, true);
 
-  window.addEventListener('message', e => {
-    const data = e && e.data;
-    if (!data || typeof data !== 'object') return;
-
-    if (data.type === 'facescan:complete') {
-      if (data.result === 'verify-fail') return;
-      const p = setTVLogin(data.username || data.user || '');
-      document.body.classList.remove('tv-auth-required');
-      applyTVAuthAvatar();
-      refreshTVAccountAvatar();
-      toast(p.name ? '已登录：' + p.name : '已登录');
-      closeTVAccount();
-      bootTVAfterAuth();
-    } else if (data.type === 'account:close') {
-      applyTVAuthAvatar();
-      refreshTVAccountAvatar();
-      closeTVAccount();
-    } else if (data.type === 'account:logout') {
-      clearTVLogin();
-      applyTVAuthAvatar();
-      toast('已退出登录');
-      enforceTVLoginGate();
-    } else if (data.type === 'account:manage') {
-      toast('账户管理已在当前面板中打开');
-    }
+  /* 登录成功（CuvenLogin.finish）。只认本窗口自己派的事件，还要本机真的存着一条登录 ——
+     以前听的是 message，不看来源：任何网站都能冒充 */
+  window.addEventListener('facescan:complete', e => {
+    const data = (e && e.detail) || {};
+    if (data.result === 'verify-fail' || !(window.CuvenID && CuvenID.user())) return;
+    const p = setTVLogin(data.username || '');
+    document.body.classList.remove('tv-auth-required');
+    applyTVAuthAvatar();
+    refreshTVAccountAvatar();
+    toast(p.name ? '已登录：' + p.name : '已登录');
+    closeTVAccount();
+    bootTVAfterAuth();
   });
 
   window.addEventListener('storage', e => {
