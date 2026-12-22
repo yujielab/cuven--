@@ -5490,6 +5490,11 @@ env.DB.prepare = prepSt;
     await start(5, { used: 700 * G }); const dn = ins('done', { item: 'Done.mkv', kind: 'file', bytes: 50 * G }, { since: Date.now() + 1 }); a1 = auto(1, 30); await again();
     ok(!sent().length && row(a1).d.wait === 'appshold', '3.5.10：读额度以后传完的也算进去', row(a1)); env.DB.db.exec('DELETE FROM tj_req WHERE id = ' + dn);
 
+    /* 在传的整部算，不按进度扣 */
+    await start(5, { used: 700 * G }); const cp = ins('copy', { item: 'Cp.mkv', kind: 'file', tag: '', bytes: 60 * G, job: 9768, cstart: Date.now() - H }, { next: Date.now() + 99 * H }); env.DB.db.exec('UPDATE tj_req SET pct = 0.9 WHERE id = ' + cp);
+    a1 = auto(1, 30); await again(); ok(!sent().length && row(a1).d.wait === 'appshold', '3.5.11：在传的整部算，不按进度凭空多出额度', { s: sent(), r: row(a1) }); env.DB.db.exec('DELETE FROM tj_req WHERE id = ' + cp);
+    await start(5, { used: 700 * G }); a1 = auto(1, 70); await again();
+
     /* 等三个星期不判死；到月底最后 6 天放开、不因为等久了马上放弃 */
     for (let i = 0; i < 16; i++){ advance(D1); quota({ used: 760 * G }); due(a1); await tick(); }
     ok(row(a1).stage === 'ready' && row(a1).d.wait === 'appshold' && !row(a1).d.errs, '3.5.10：等了 16 天不算待太久', row(a1));
@@ -5503,8 +5508,8 @@ env.DB.prepare = prepSt;
     ok(!sent().length && row(a1).d.wait === 'appshold', '3.5.10：北京 1 日 8 点（UTC 月初）用量不当成 0', { s: sent(), t: bj(Date.now()).toISOString() });
 
     /* 算不准 = 没有这道闸 */
-    for (const [name, apps] of [['没有 apps', null], ['上限 0', { used: 5, limit: 0 }], ['用量不是数', { used: 'x' }], ['用量是负的', { used: -1 }], ['时间在将来', { used: 900 * G, at: Date.now() + 99 * D1 }], ['没有时间', { used: 900 * G, at: 0 }], ['超了 1.3 倍没变慢', { used: 1.5 * T }]]){
-      await start(5, apps); a1 = auto(1, 60); await again();
+    for (const [name, apps] of [['没有 apps', null], ['上限 0', { used: 5, limit: 0 }], ['上限小得离谱', { used: 5, limit: 1024 }], ['一天多没读到新的', { used: 900 * G, at: Date.now() - 1 }], ['用量不是数', { used: 'x' }], ['用量是负的', { used: -1 }], ['时间在将来', { used: 900 * G, at: Date.now() + 99 * D1 }], ['没有时间', { used: 900 * G, at: 0 }], ['超了 1.3 倍没变慢', { used: 1.5 * T }]]){
+      await start(5, apps); if (/一天多/.test(name)) quota({ used: 900 * G, at: Date.now() - 25 * H }); a1 = auto(1, 60); await again();
       ok(sent().join() === 'AP1.mkv', '3.5.10：' + name + ' → 当没有这道闸', { s: sent(), r: row(a1) });
     }
     await start(5, { used: 900 * G }); setKv('pk:quota', 'x'); a1 = auto(1, 60); await again(); ok(sent().join() === 'AP1.mkv', '3.5.10：额度记的是坏的 → 当没有这道闸', sent());

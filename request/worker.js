@@ -2049,7 +2049,7 @@ const bjMonth = (t) => monthOf(t + 8 * HOUR);           // 只按北京月：UTC
 async function autoRoom(c){
   try {
     const q = await kvGet(c.env, 'pk:quota'), a = q && q.apps, t = now(), num = (x) => typeof x === 'number' && Number.isFinite(x);
-    if (!a || !num(a.limit) || !num(a.used) || !num(a.at) || !(a.limit > 0) || a.used < 0 || !(a.at > 0) || a.at > t + HOUR) return Infinity;
+    if (!a || !num(a.limit) || !num(a.used) || !num(a.at) || !(a.limit >= 10 * 1073741824) || a.used < 0 || !(a.at > 0) || a.at > t + HOUR || t - a.at > DAY) return Infinity;      // 上限小得离谱、一天没读到新的：都算不准
     const d = new Date(t + 8 * HOUR), month0 = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1) - 8 * HOUR;
     /* 3.5.11：还没读到这个月的数（跨月了没再读；读到的还是上个月的、又超过 1.3 倍）：用量当 0，这个月开的、传完的从月初数起。
        上个月没超那么多、还没清的照读到的算：额度真的还没回来，自动的等它清 */
@@ -2058,14 +2058,13 @@ async function autoRoom(c){
     if (Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1) - 8 * HOUR - t < APPS_TAIL) return Infinity;
     const rows = ((await (await db(c.env)).prepare(`SELECT * FROM tj_req WHERE stage = 'copy' UNION ALL SELECT * FROM tj_req INDEXED BY tj_req_stage
         WHERE stage IN ('verify', 'purge', 'release', 'done') AND since >= ?`).bind(month0).all()).results || []).map(rowOf);
-    /* 读额度以后开的、传完的还没算进 used：整部算；那之前就在传的只算没传完的那截（还没读到这个月的数：不知道月初以后读了多少，整部算）。片库里本来就有的没传过，不算 */
+    /* 读额度以后传完的、还在传的没算进 used，都整部算。片库里本来就有的没传过，不算 */
     let out = 0, own = 0;                                  // own = 这个月从头数的一共：清零比北京月初晚的，清零以后不会再放一份
     for (const r of rows){
       if (r.stage === 'copy' ? !(r.d.job || r.d.batch) : r.d.dup === 1) continue;
       const b = estBytes(r) || EST0;
       own += b;
-      if (r.stage === 'copy') out += relAt(r) < a.at ? b * (1 - clamp(r.pct || 0, 0, 1)) : b;
-      else if (r.since >= a.at) out += b;
+      if (r.stage === 'copy' || r.since >= a.at) out += b;      // 在传的整部算：用量一小时才读一次，按进度扣的话这中间会凭空多出额度
     }
     const left = a.limit * APPS_KEEP - Math.max(own, same ? a.used + out : 0);
     return Number.isFinite(left) ? left : Infinity;
