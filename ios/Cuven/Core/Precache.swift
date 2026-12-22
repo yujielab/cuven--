@@ -346,6 +346,10 @@ final class Precache {
 
     func item(path: String) -> Item? { items[PrecacheFiles.id(for: path)] }
 
+    /// 能不能下载：只有走 HLS 的片源（MKV，Worker 重封装成一段段的那种）能下；MP4 / MOV 是直接放整个文件，没有分段可下。
+    /// 和服务器一样看路径的扩展名
+    static func canDownload(_ path: String) -> Bool { path.lowercased().hasSuffix(".mkv") }
+
     /// 详情页要不要把「播放」换成「预先画面质量处理」：网络速度低于 50%，或者测到的网速不够这部片的码率（留 25% 余量）。
     /// 只给 HLS 的片源（MKV：Worker 重封装成 HLS 的那种），离线、演示数据时不给
     func suggested(name: String, size: Int64?, runtime: Int?) -> Bool {
@@ -402,7 +406,7 @@ final class Precache {
 
     /// 详情页的「下载」：整部都下（预先缓存 100%）。已经在预先缓存的那一部，升级成整部（前面没下的也补上）
     func download(path: String, name: String, title: String, size: Int64?, runtime: Int?) -> StartResult {
-        guard !DemoData.enabled else { return .unavailable }
+        guard !DemoData.enabled, Self.canDownload(path) else { return .unavailable }
         boot()
         PrecacheNotice.requestPermission()
         let id = PrecacheFiles.id(for: path)
@@ -700,6 +704,8 @@ final class Precache {
         cfg.timeoutIntervalForResource = 24 * 3600
         let s = URLSession(configuration: cfg, delegate: delegate, delegateQueue: nil)
         session = s
+        // 早先不能下载的片源（MP4、MOV）也给下载钮，点过的一直停在 0%：永远下不了，删掉（那颗钮现在也不给了）
+        for it in items.values where !Self.canDownload(it.path) && it.bytes <= 0 { remove(it.id) }
         let nc = NotificationCenter.default
         observers = [
             nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
@@ -904,8 +910,14 @@ final class Precache {
     /// 片源的签名地址（12 小时有效，6 小时换一次）
     private func freshBase(_ id: String) async -> URL? {
         if let b = bases[id], Date().timeIntervalSince(b.at) < 6 * 3600 { return b.url }
-        guard let it = items[id], let sign = try? await APIClient.shared.streamSign(path: it.path),
-              let hls = sign.hls, !hls.isEmpty, let master = URL(string: APIClient.base + hls) else { return nil }
+        guard let it = items[id], let sign = try? await APIClient.shared.streamSign(path: it.path) else { return nil }
+        guard let hls = sign.hls, !hls.isEmpty else {
+            // 服务器答了、就是没有分段可下：再问多少遍都一样，标没下完。以前每 20 秒问一次、没有尽头，圆环一直停在 0%，
+            // 整个文件的大小还一直算在「还要下的」里，别的片下载时报空间不足
+            fail(id)
+            return nil
+        }
+        guard let master = URL(string: APIClient.base + hls) else { return nil }
         let base = master.deletingLastPathComponent()
         bases[id] = (base, Date())
         PrecacheServer.shared.setUpstream(id: id, base: base)

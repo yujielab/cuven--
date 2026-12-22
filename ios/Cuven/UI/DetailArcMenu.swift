@@ -80,11 +80,15 @@ struct DetailArcMenuLayer: View {
     }
 
     private var stops: [Stop] {
-        var s = [Stop(id: "back", title: L("返回"), symbol: "chevron.backward"), downloadStop]
+        var s = [Stop(id: "back", title: L("返回"), symbol: "chevron.backward")]
+        if hasDownload { s.append(downloadStop) }
         if onRestart != nil { s.append(Stop(id: "restart", title: L("从头播放", "stop"), symbol: "arrow.counterclockwise")) }
         s.append(Stop(id: "close", title: L("收起", "stop"), symbol: "xmark"))
         return s
     }
+
+    /// 有没有「下载」那一档：不能下载的片源没有；设置里的预览一直有
+    private var hasDownload: Bool { demo != nil || Precache.canDownload(video.path) }
 
     /// 「下载」那一档：字和符号跟着下载状态变
     private var downloadStop: Stop {
@@ -95,7 +99,8 @@ struct DetailArcMenuLayer: View {
         case .done: return Stop(id: "download", title: L("已下载"), symbol: "checkmark")
         case .downloading, .queued, .preparing:
             return Stop(id: "download", title: L("下载中 \(Int((it.progress * 100).rounded()))%", "stop"), symbol: "pause")
-        case .paused, .failed, .noSpace: return Stop(id: "download", title: L("已暂停"), symbol: "arrow.clockwise")
+        case .paused, .noSpace: return Stop(id: "download", title: L("已暂停"), symbol: "arrow.clockwise")
+        case .failed: return Stop(id: "download", title: L("未完成", "stop"), symbol: "arrow.clockwise")
         }
     }
 
@@ -197,9 +202,11 @@ struct DetailArcMenuLayer: View {
         .accessibilityAction(.escape) { close() }
         // 收着时旁白直接给几个动作，不必展开
         .accessibilityAction(named: L("返回")) { close(); goBack() }
-        .accessibilityAction(named: L("下载")) { runDownload() }
         // 有进度时弧上多一档「从头播放」：旁白也多一个动作（以前只能展开、调到那一档再轻点两下）
         .accessibilityActions {
+            if hasDownload {
+                Button(L("下载")) { runDownload() }
+            }
             if let onRestart {
                 Button(L("从头播放")) { close(); onRestart() }
             }

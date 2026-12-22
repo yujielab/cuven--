@@ -5,6 +5,7 @@ import SwiftUI
 // 别的 iPhone、iPad 上在导航栏右上角；iPhone Duo 侧边一列的形态里是「+」展开的滑块上的一档（DetailArcMenu.swift）。
 // · 下载（用户要求「下载指的是预先缓存 100%」：Precache.download）：整部缓存到本机，在 App 里放（离线也行）。
 //   ↓ → 一圈进度 + 停止方块（下载中，点开是「暂停 / 取消」）→ 一圈进度 + ↓（暂停了、断了，点开是「继续 / 取消」）→ ✓（点开是「删除下载」）；
+//   不能下载的片源（不是 MKV：Precache.canDownload）没有这颗钮；
 // · 以前还有一颗「分享」（发一条 cuven://movie/<TMDB 编号> 的链接）：用户要求移除。别人发来的这种链接照样打得开（DeepLink）。
 
 struct DetailDownloadButton: View {
@@ -91,7 +92,8 @@ enum DetailDownloadStarter {
             return PrecacheAlert(title: L("储存空间不足"),
                                  message: L("下载这部影片至少需要 \(gb) GB 可用空间。可前往「设置」>「通用」>「\(deviceName) 储存空间」清理后再试。"))
         case .unavailable:
-            return PrecacheAlert(title: L("无法下载"), message: L("演示模式下无法下载影片。"))
+            return PrecacheAlert(title: L("无法下载"),
+                                 message: DemoData.enabled ? L("演示模式下无法下载影片。") : L("这部影片不支持下载，可以在线播放。"))
         }
     }
 }

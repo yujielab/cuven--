@@ -38,8 +38,8 @@ private struct MovieDetailChrome: ViewModifier {
             .blur(radius: arcOpen ? 7 : 0)
             .animation(DSMotion.adapt(.smooth(duration: 0.4), reduce: reduceMotion), value: arcOpen)
             .toolbar {
-                // 「分享」用户要求移除：只剩「下载」
-                if !arc {
+                // 「分享」用户要求移除：只剩「下载」（不能下载的片源没有）
+                if !arc, Precache.canDownload(video.path) {
                     ToolbarItem(placement: .topBarTrailing) {
                         DetailDownloadButton(video: video, title: title, runtime: runtime, alert: $alert)
                     }

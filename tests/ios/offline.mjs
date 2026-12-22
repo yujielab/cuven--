@@ -1,6 +1,6 @@
 // 下载和没网时播放：缺着几段不打对勾、服务器出错过去以后自己补上、没网 / 低数据模式 / 手机满了不空转
 // Precache.swift 里整个 Precache 类原样剪出来跑（只把系统的几样换成假的：钟、后台下载、网络、可用空间）。钟是假的：下几个小时的片子一下子跑完
-export default ({ code, cut, ok, swift }) => {
+export default ({ read, code, cut, ok, swift }) => {
   const pc = code('Cuven/Core/Precache.swift');
 
   // 剪下来的类：访问级别去掉（测试要看里面的）、单例换成能重来的、睡觉用假的钟
@@ -453,7 +453,41 @@ ${cut(pc, 'struct PrecacheScan')}
     ok(phase(a) == .failed && took > 15 && took < 60, "后台里文件没了：叫得再勤（\\(wakes) 次），也试了 \\(Int(took)) 分钟才标没下完")
   `, world]);
 
-  // ── 三、没网时放：代理不列本机没有的音轨，缺的马上回 ──
+  // ── 三、不是 MKV 的（MP4、MOV）没有分段可下：不给下载钮，以前点过的打开 App 就删掉 ──
+  swift.push([null, `
+    World.reset()
+    let p = Precache.shared
+    for (path, can) in [("/a/片.mkv", true), ("/a/片.MKV", true), ("/a/片.mp4", false), ("/a/片.mov", false), ("/a/片.mkv/说明.txt", false), ("", false)] { same(Precache.canDownload(path), can, "能不能下载：" + path) }
+    ok(p.download(path: "/老片.mp4", name: "老片.mp4", title: "老片", size: 9 << 30, runtime: 90) == .unavailable && p.items.isEmpty, "MP4 点了下载：说不支持，不留下一条")
+    // 以前点过、一直停在 0% 的：打开 App 就删掉，不去问，也不再占着「还要下的」
+    let old = PrecacheFiles.id(for: "/老片.mp4"), kept = PrecacheFiles.id(for: "/在下.mkv")
+    for (id, path) in [(old, "/老片.mp4"), (kept, "/在下.mkv")] {
+        try! FileManager.default.createDirectory(at: PrecacheFiles.dir(id), withIntermediateDirectories: true)
+        p.items[id] = .init(id: id, path: path, name: path, size: 9 << 30, target: 9 << 30, start: 0, cursor: 0, phase: .paused, created: 0, used: 0, full: true)
+    }
+    World.relaunch()
+    await Clock.run(600)
+    ok(Precache.shared.items[old] == nil && World.signs == 0 && !FileManager.default.fileExists(atPath: PrecacheFiles.dir(old).path), "以前点过的 MP4：打开 App 就没有了，一次都不问（\\(World.signs)）")
+    ok(phase(kept) == .paused, "还没下到东西的 MKV 不跟着删")
+    // 服务器答了、就是没有分段（服务器那边关掉了）：问一次就标没下完；按「继续下载」再问
+    World.hls = { _ in nil }
+    let a = download("没有分段", segs: 60)
+    await Clock.run(2 * 3600)
+    ok(phase(a) == .failed && World.signs == 1, "没有分段可下：问一次就标没下完，不再每 20 秒问一次（\\(phase(a)!)，问了 \\(World.signs) 次）")
+    World.hls = { "/hls/" + $0 + "/" }
+    Precache.shared.resume(path: "/没有分段.mkv")
+    await Clock.run(600, until: { phase(a) == .done })
+    ok(phase(a) == .done, "服务器好了，按「继续下载」：接着下完")
+  `, world]);
+  {
+    const dl = code('Cuven/UI/DetailDownload.swift'), arc = code('Cuven/UI/DetailArcMenu.swift'), en = JSON.parse(read('Shared/L10n/L10n.en.json'));
+    ok(/if !arc, Precache\.canDownload\(video\.path\) \{\s*ToolbarItem/.test(code('Cuven/UI/WebDetail.swift')), '右上角：不能下载的片源没有下载钮');
+    ok(/if hasDownload \{ s\.append\(downloadStop\) \}/.test(cut(arc, 'private var stops: [Stop]')) && /var hasDownload: Bool \{ demo != nil \|\| Precache\.canDownload\(video\.path\) \}/.test(arc), '「+」里：也没有「下载」那一档，设置里的预览还有');
+    ok(/if hasDownload \{\s*Button\(L\("下载"\)\) \{ runDownload\(\) \}/.test(arc) && !/accessibilityAction\(named: L\("下载"\)\)/.test(arc), '旁白的动作里也没有');
+    ok(/DemoData\.enabled \? L\("演示模式下无法下载影片。"\) : L\("这部影片不支持下载，可以在线播放。"\)/.test(dl) && !!en['这部影片不支持下载，可以在线播放。'] && !!en['未完成##stop'], '不支持下载的另说一句，有英文');
+  }
+
+  // ── 四、没网时放：代理不列本机没有的音轨，缺的马上回 ──
   // PrecacheServer.swift 里整个 PrecacheServer 类原样剪出来跑，换掉的是系统那几样：监听、连接（请求写进去、回的字节收着）、去服务器取
   const ps = code('Cuven/Core/PrecacheServer.swift');
   swift.push([null, `
