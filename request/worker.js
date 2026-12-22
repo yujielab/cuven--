@@ -1,5 +1,7 @@
 /**
- * Cuven 请求添加 Worker（tj.cuven.us）v3.5.15
+ * Cuven 请求添加 Worker（tj.cuven.us）v3.5.16
+ *
+ * v3.5.16 刚传完就换了 Dropbox 的：片库在原来那个号里列得出来就算到了，不从 PikPak 再传一遍（以前一批能白传几百 GB）
  *
  * v3.5.15 当「找不到了」的片子又有了：接着追踪它在哪儿，日志不再写「在 undefined」
  *   · 3.5.14 以前因为文件名没有扩展名、当成「不是视频」而失败的，自己放回去再来一次（tidyFailed，只做一次），不等人点重试；
@@ -507,7 +509,7 @@
  * 控制面板接口（x-admin-key: ADMIN_KEY）：/admin/api/state · cfg · pk · links · req · add · tick
  */
 
-const VER = 'tj 3.5.15';
+const VER = 'tj 3.5.16';
 const MIN = 60000, HOUR = 3600000, DAY = 86400000;
 const LIMIT = {
   userActive: 50,         // 一个用户同时进行中的请求（2.6：请求中心一次能提交 50 部）
@@ -3927,6 +3929,18 @@ async function stVerify(c, r){
     if (r.d.dst && dsts.length && r.d.dst !== dsts[0])
       await (await db(c.env)).prepare('INSERT OR REPLACE INTO tj_spare (rid, dst, at, merged) VALUES (?, ?, ?, 0)').bind(r.id, r.d.dst, now()).run();
     return go(r, 'purge');
+  }
+  /* 3.5.16 目标那边一个都没有（不是缺一部分）：多半是传完正好换了 Dropbox，这一部整个落在原来那个号里了。片库以前送达过的号也读：
+     它按追踪码在 /auto 里列得出这一部、文件名也一样，就算到了，不从 PikPak 再传一遍（没传完的文件 Dropbox 里不会出现，列得出就是完整的）。
+     剧集是一个文件夹，说不准齐没齐，照旧补 */
+  if (r.d.kind === 'file' && r.d.tag && v.dst && !Number(v.dst.count)){
+    const s = await streamSync(c, [r.d.item], false, [String(r.id)]).catch(e => { if (e.budget) throw e; return null; });
+    const w = s && !s.off && !s.stale && s.where && s.where[String(r.id)];
+    if (w && w.auto && String(w.path || '').split('/').pop() === r.d.item){
+      await clog(c, r.id, '传输现在的 Dropbox 里没有、片库在原来那个号的 /auto 里列得出来：算到了，不重传');
+      for (const k of ['vbad', 'full', 'left', 'pkt', 'burn', 'burnN']) delete r.d[k];
+      return go(r, 'purge');
+    }
   }
   const miss = v.missingCount != null ? v.missingCount : (v.missing || []).length;
   const diff = v.differCount != null ? v.differCount : (v.differ || []).length;

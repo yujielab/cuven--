@@ -271,6 +271,7 @@ globalThis.fetch = async (url, init = {}) => {
       case 'verify': {
         if (W.verifyDown){ W.verifyDown--; return J({ error: '核对时列 Dropbox 那边失败：HTTP 524', side: 'dst' }, 502); }
         const good = W.verifySeq && W.verifySeq.length ? W.verifySeq.shift() : W.verifyOK;
+        if (W.verifyNone && W.verifyNone.has(body.item)) return J({ ok: 0, src: { count: 1, bytes: 9 }, dst: { count: 0, bytes: 0 }, missing: [body.item], missingCount: 1, differ: [], differCount: 0, extra: 0 });
         return J(good
           ? { ok: 1, src: { count: 2, bytes: 9 }, dst: { count: 3, bytes: 10 }, missing: [], missingCount: 0, differ: [], differCount: 0, extra: 1 }
           : { ok: 0, src: { count: 2, bytes: 9 }, dst: { count: 1, bytes: 4 }, missing: ['E02.mkv'], missingCount: 1, differ: [], differCount: 0, extra: 0 });
@@ -3249,7 +3250,7 @@ env.DB.prepare = prepSt;
   };
   const [, vj] = await call('GET', '/version');
   /* 2.9 改了：VER 是 tj 2.9；3.0 又改成 tj 3.0（下面几条都按 vj.ver 比，部署前的 tj 2.8 缓存照旧不用） */
-  ok(vj && vj.ver === 'tj 3.5.15', 'VER 是 tj 3.5.15', vj);
+  ok(vj && vj.ver === 'tj 3.5.16', 'VER 是 tj 3.5.16', vj);
 
   /* 部署之前（tj 2.8）这一个小时里缓存下的：目录页一格一份（宽的、还新鲜）、默认参数拼好的回包。key 和 2.8 算出来的一模一样。
      影片库已经是认 ystrict 的（strict = true）= README 写的顺序：先影片库 v7.3、再 tj 2.8.1 */
@@ -6001,6 +6002,16 @@ env.DB.prepare = prepSt;
     await go(30); s = await state();
     ok(s.unseen === null && [u1, u2].every(id => row(id).d.lib > 0 && row(id).next === 0 && !row(id).d.libNo && logs27(id).some(m => /^片库已收录 → 可以播放了：\/auto\/ram2\//.test(m))),
        '3.5.14：片库读得到以后半小时里自己变成已收录，unseen 清掉', { u: s.unseen, r: row(u1), log: logs27(u1) });
+
+    /* 3.5.16：刚传完就换了 Dropbox：传输那边（新号）一个都没有、片库在原来那个号的 /auto 里列得出这一部 → 算到了，不从 PikPak 再传一遍。片库没列出来的、文件名不一样的、挪到别处的、剧集照旧补 */
+    await setup(); W.verifyNone = new Set();
+    const vf = (n, where, o = {}) => { const id = ins('verify', { kind: 'file', bytes: 5 * G, cstart: 1, file: 'F' + n, ...o }, { tmdb: 66000 + n, next: 0 }), tag = '[auto-m' + (66000 + n) + '-r' + id + ']', item = 'Swap' + n + '.' + tag + (o.kind === 'dir' ? '' : '.mkv');
+      env.DB.db.prepare('UPDATE tj_req SET data = ? WHERE id = ?').run(JSON.stringify({ ...row(id).d, item, tag }), id); W.verifyNone.add(item); if (where) W.lib.where[String(id)] = { auto: true, kind: 'movie', path: '/auto/' + item, ...where(item) }; return id; };
+    const v1 = vf(1, () => ({})), v2 = vf(2, null), v3 = vf(3, i => ({ path: '/auto/别的 ' + i })), v4 = vf(4, i => ({ path: '/ram/' + i, auto: false })), v5 = vf(5, () => ({}), { kind: 'dir', sub: 'ram2' });
+    await tick();
+    ok(['purge', 'done', 'release'].includes(row(v1).stage) && logs27(v1).some(m => /片库在原来那个号的 \/auto 里列得出来：算到了，不重传/.test(m)), '3.5.16：换号之前就传完的，片库列得出来就算到了，不重传', { r: row(v1), log: logs27(v1) });
+    ok([v2, v3, v4, v5].every(id => !logs27(id).some(m => /算到了，不重传/.test(m)) && !['purge', 'done', 'release'].includes(row(id).stage)), '3.5.16：片库没列出来的、名字不一样的、不在 /auto 的、剧集照旧补传', [v2, v3, v4, v5].map(id => [row(id).stage, logs27(id)]));
+    delete W.verifyNone; W.lib.where = {};
 
     /* 以前已经当「找不到了」的：3 小时一次一起问；片库从来没收录过的（线上那几部）和收录过又没了的都认，最多看 30 天 */
     await setup(); W.lib.where = {};
