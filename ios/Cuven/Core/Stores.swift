@@ -406,6 +406,12 @@ struct MetaPair {
         if m.isEnglish { en[key] = m } else { zh[key] = m }
     }
 
+    /// 片库那边改认过的（见 AppModel.auditMetas）：两份的编号对不上，英文那份就是改之前存下的，不要了（下次再问英文的）
+    mutating func dropStale() {
+        let old = en.filter { key, m in zh[key].map { $0.id != nil && m.id != nil && $0.id != m.id } ?? false }
+        for key in old.keys { en[key] = nil }
+    }
+
     func has(_ key: String, english: Bool) -> Bool { (english ? en[key] : zh[key]) != nil }
     func pick(_ key: String, english: Bool) -> Meta? { english ? (en[key] ?? zh[key]) : (zh[key] ?? en[key]) }
 }
@@ -477,6 +483,8 @@ final class AppModel {
     @ObservationIgnored private var atvArtUnavailable = false
     @ObservationIgnored private var atvArtLoading = false
     @ObservationIgnored private var seriesInflight: Set<String> = []
+    /// 编号对不上、已经补问过一回的（见 ensureSeriesMeta）
+    @ObservationIgnored private var seriesRecheck: Set<String> = []
     @ObservationIgnored private var metaRound = 0
     /// 片库 / 元数据每变一次加一：首页那几排（电影清单、按年份、今日推荐）按它缓存，不在每次重绘时重算
     @ObservationIgnored private var dataVersion = 0
@@ -539,7 +547,7 @@ final class AppModel {
         }
         if let v = r.videos { videos = v }
         if let m = r.metas { metaPair.zh = m }
-        if let m = r.metasEn { metaPair.en = m }
+        if let m = r.metasEn { metaPair.en = m; metaPair.dropStale() }
         if let h = r.hidden { hidden = Set(h) }
         if let s = r.series { series = s }
         if let sm = r.seriesMetas { seriesPair.zh = sm }
@@ -671,7 +679,9 @@ final class AppModel {
         // 缺的按现在要的那种语言算：英文界面里只有中文那份的也算缺（先拿中文那份垫着显示，英文的问到了换上）
         let lang = ContentLanguage.current
         let need = videos.map(\.name).filter { !metaPair.has($0, english: lang != nil) && !hidden.contains($0) }
-        if need.isEmpty { metaReady = true; NewTitles.check(self); return }
+        if need.isEmpty { metaReady = true; NewTitles.check(self); auditMetas(); return }
+        // 本机一份都没有（刚装好）：这一轮问到的就是最新的，不用再核对一遍
+        if metas.isEmpty { stampAudit() }
         let chunks = stride(from: 0, to: need.count, by: 80).map { Array(need[$0..<min($0 + 80, need.count)]) }
         var i = 0
         while i < chunks.count {
@@ -699,6 +709,7 @@ final class AppModel {
         LibraryReport.maybeSend(self)
         // 「新片上架通知」：多了哪几部（NewTitles.swift；没取齐时它自己等下一次）
         NewTitles.check(self)
+        if !left { auditMetas() }
         if left && metaRound < 3 && !metaRetryPending {
             metaRound += 1
             // 没回答的过 8 秒再问：在后台等，不让调用的地方（下拉刷新、「立即播放」刚发行的片子）跟着多等 8 秒、三轮就是半分钟
@@ -713,6 +724,71 @@ final class AppModel {
 
     /// 已经排好一轮「过 8 秒再问」：不再另排
     @ObservationIgnored private var metaRetryPending = false
+
+    // MARK: 资料定期核对
+
+    /// 上次把资料从头核对一遍是什么时候："build|时间"。换了新版本的 App 也核对一遍
+    private static let auditKey = "cuven.metas.audited"
+    @ObservationIgnored private var auditing = false
+
+    private func stampAudit() {
+        UserDefaults.standard.set("\(SecurityAPI.buildNumber)|\(Date().timeIntervalSince1970)", forKey: Self.auditKey)
+    }
+
+    /// 资料是按文件名存在本机的，问到过一次就一直用着；认不出的也一直不再问。可片库那边认错的会改回来，
+    /// 当时认不出的后来会认得 —— 不再问，这台设备就永远看不到（2026-12-22：标着《末世行者》的其实是《白雪公主》）。
+    /// 所以每 7 天在后台从头问一遍（一批 80 个，一批接一批，不和前面的抢）：编号变了的换掉，以前认不出的补上，
+    /// 没变的不动。服务器说「没有」的不当真，本机那份照旧留着；中途没连上就下次再来
+    private func auditMetas() {
+        guard !auditing, libraryFetched, !videos.isEmpty else { return }
+        let last = (UserDefaults.standard.string(forKey: Self.auditKey) ?? "").split(separator: "|")
+        if last.count == 2, last[0] == SecurityAPI.buildNumber, let at = Double(last[1]) {
+            let age = Date().timeIntervalSince1970 - at
+            if age >= 0, age < 7 * 86_400 { return }
+        }
+        auditing = true
+        Task(priority: .utility) {
+            defer { auditing = false }
+            let lang = ContentLanguage.current
+            let names = videos.map(\.name)
+            var changed = 0
+            for start in stride(from: 0, to: names.count, by: 80) {
+                let chunk = Array(names[start..<min(start + 80, names.count)])
+                guard let r = try? await APIClient.shared.metaBatch(chunk, lang: lang) else { return }
+                changed += applyAudit(r, english: lang != nil)
+            }
+            stampAudit()
+            guard changed > 0 else { return }
+            saveMetas()
+            DiskCache.save(Array(hidden), "hidden.json")
+            Perf.log("metas audited: \(changed) changed")
+        }
+    }
+
+    /// 核对的一批：只收真变了的，回有几个。换掉的那部，另一种语言存着的也是旧的，一起不要
+    private func applyAudit(_ r: [String: Meta?], english: Bool) -> Int {
+        var pair = metaPair, h = hidden, gone = Set<String>()
+        for (name, value) in r {
+            guard let meta = value, meta.hasArt, let id = meta.id else { continue }
+            if let old = pair.pick(name, english: english), old.id == nil || old.id == id { continue }
+            pair.zh[name] = nil
+            if englishLoaded { pair.en[name] = nil; metasEnDirty = true }
+            pair.put(meta, for: name)
+            metasZhDirty = true
+            fullMetaCache[name] = nil
+            h.remove(name)
+            gone.insert(name)
+        }
+        let n = gone.count
+        guard n > 0 else { return 0 }
+        // 「有没有预告片」是按文件记的，记的是改认之前那一部的：重查
+        for v in videos where gone.contains(v.name) { trailerKnown[v.path] = nil; trailerStamps[v.path] = nil }
+        metaPair = pair
+        metas = pair.merged(english: ContentLanguage.current != nil)
+        hidden = h
+        dataVersion &+= 1
+        return n
+    }
 
     /// 一批结果改在副本上、最后各写回一次：观察者只收到一次变更，也不会每改一条就把整张表复制一遍。
     /// 每条按它自己的语言记号放进那一份（问的时候是英文界面、回来时换成了中文，或者片库不认 lang，都放得对）
@@ -763,7 +839,7 @@ final class AppModel {
                     (DiskCache.load([String: Meta].self, "metas.en.json"), DiskCache.load([String: Meta].self, "series-metas.en.json"))
                 }.value
                 // 读的这一会儿里已经问到的新结果优先
-                if let m = loaded.0 { metaPair.en = m.merging(metaPair.en) { _, new in new } }
+                if let m = loaded.0 { metaPair.en = m.merging(metaPair.en) { _, new in new }; metaPair.dropStale() }
                 if let sm = loaded.1 { seriesPair.en = sm.merging(seriesPair.en) { _, new in new } }
             }
             let now = ContentLanguage.current != nil
@@ -1023,7 +1099,10 @@ final class AppModel {
         if DemoData.enabled { return }
         // 有没有按现在要的那种语言算：英文界面里只有中文那份的再问一次英文的（问到之前中文那份照样显示）
         let lang = ContentLanguage.current
-        if !force, seriesPair.has(s.path, english: lang != nil) { return }
+        // 本机那份的编号和剧集表给的对不上（片库那边改认过）：也再问一次，这一次打开 App 只补问一回
+        let known = seriesPair.has(s.path, english: lang != nil)
+        let stale = known && s.tmdbId != nil && seriesPair.pick(s.path, english: lang != nil).map { $0.id != nil && $0.id != s.tmdbId } ?? false
+        if !force, known, !(stale && seriesRecheck.insert(s.path).inserted) { return }
         if seriesInflight.contains(s.path) { return }
         seriesInflight.insert(s.path)
         defer { seriesInflight.remove(s.path) }

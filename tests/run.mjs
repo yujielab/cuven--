@@ -1551,6 +1551,26 @@ console.log('\n■ 片名匹配：文件名 → TMDB（候选打分、校验、�
   r = await batch(['Kimi.no.Na.wa.2016.BluRay.1080p.mkv']);
   ok(r['Kimi.no.Na.wa.2016.BluRay.1080p.mkv']?.id === 372058 && H.tmdb.calls.some(c => c.path === '/movie/372058' && /alternative_titles/.test(c.q.append_to_response || '')),
     `罗马音文件名：取别名表认出《${r['Kimi.no.Na.wa.2016.BluRay.1080p.mkv']?.title}》`);
+  // v25.41：「原名 AKA 英文名」、年份写了两遍、片名和规格词同名、The Director's Cut、「某某 1」—— 以前都认不出，App 里看不到
+  H.tmdb.movies.push(
+    { id: 1220564, query: 'The Secret Agent', title: '密探', original: 'O Agente Secreto', lang: 'pt', date: '2025-09-10', q: ['O Agente Secreto'] },
+    { id: 1317437, query: 'The Bridge', title: 'The Bridge', date: '2024-03-01', votes: 3 },
+    { id: 1081012, query: 'Aftermath', title: '爆裂崩塌', date: '2024-11-14', votes: 90, aka: ['The Bridge'] },
+    { id: 1280738, query: 'The Furious', en: 'The Furious', title: '火遮眼', original: '火遮眼', lang: 'zh', date: '2026-06-12' },
+    { id: 814889, query: 'Never Let Go', title: '千万别松手', date: '2024-09-18' },
+    { id: 1202479, query: 'Opus', title: '致命著作', date: '2025-03-13' },
+    { id: 753342, query: 'Napoleon', title: '拿破仑', date: '2023-11-22', votes: 3000 },
+    { id: 472521, query: 'Napoleon The', title: 'Napoleon: The Ticket', date: '2016-01-01' },
+    { id: 20353, query: 'Some Franchise', title: '某系列', date: '2010-07-08' });
+  const v41 = { 'O Agente Secreto AKA The Secret Agent 2025 FRA V2 BluRay 2160p DTS-HDMA5.1-GRP.mkv': 1220564,
+    'The.Bridge.AKA.Aftermath.2024.Bluray.2160p.DTS-HDMA5.1-GRP.mkv': 1081012, 'The Furious AKA Huo zhe yan 2025 USA BluRay REMUX UHD-GRP.mkv': 1280738,
+    'Never.Let.Go.2024.2024.1080p.BluRay.x264-GRP.mkv': 814889, 'Opus.2025.2160p.iTunes.WEB-DL.DDP.5.1-GRP.mkv': 1202479,
+    'Napoleon.The.Directors.Cut.1080p.ATVP.WEB-DL.H265-GRP.mkv': 753342, 'Some.Franchise.1.2010.UHD.BluRay.2160p-GRP.mkv': 20353 };
+  r = await batch(Object.keys(v41));
+  if (!Object.entries(v41).every(([n, id]) => r[n]?.id === id)) console.log('   ', JSON.stringify(Object.fromEntries(Object.keys(v41).map(n => [n.slice(0, 30), r[n] && r[n].id]))));
+  ok(Object.entries(v41).every(([n, id]) => r[n]?.id === id), 'v25.41：两个名字的、年份写两遍的、和规格词同名的、导演剪辑版、「某某 1」都认得对', Object.fromEntries(Object.keys(v41).map(n => [n.slice(0, 30), r[n] && r[n].id])));
+  r = await batch(['Nobody Knows AKA Neither Does Anyone 2025 BluRay 1080p-GRP.mkv', 'Some.Franchise.1.2015.1080p-GRP.mkv']);
+  ok(Object.values(r).filter(x => x && typeof x === 'object').length === 0, 'v25.41：两个名字都搜不到的、去掉 1 以后年份对不上的，照旧算没有', r);
   H.tmdb.calls.length = 0;
   r = await batch(['Some.Obscure.Film.2015.1080p.mkv', 'Movie.Name.2019.1080p-sample.mkv', 'Totally.Unknown.Thing.2020.mkv']);
   ok(r['Some.Obscure.Film.2015.1080p.mkv'] === null && r['Totally.Unknown.Thing.2020.mkv'] === null,

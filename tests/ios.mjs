@@ -107,7 +107,12 @@ ${cut(req, 'static func signed(').replace('private ', '')}
 {
   const nt = code('Cuven/Core/NewTitles.swift'), st = code('Cuven/Core/Stores.swift'), req = code('Cuven/Core/Requests.swift');
   ok(/static let notifyKey = NewTitles\.key/.test(code('Cuven/UI/AccountView.swift')) && /forKey: key\)/.test(nt), '「我的」里那个开关就是 NewTitles 看的那一个');
-  ok(/need\.isEmpty \{ metaReady = true; NewTitles\.check\(self\); return \}/.test(st) && (st.match(/NewTitles\.check\(self\)/g) || []).length === 3, '片库、剧集载入完都看一眼（没有新文件名时也看）');
+  ok(/need\.isEmpty \{ metaReady = true; NewTitles\.check\(self\); auditMetas\(\); return \}/.test(st) && (st.match(/NewTitles\.check\(self\)/g) || []).length === 3, '片库、剧集载入完都看一眼（没有新文件名时也看）');
+  // 资料定期核对：片库那边改认过的、以前认不出的，这台设备也看得到
+  const audit = cut(st, 'private func auditMetas()'), take = cut(st, 'private func applyAudit(');
+  ok(/guard !auditing, libraryFetched, !videos\.isEmpty/.test(audit) && /else \{ return \}\s*changed \+= applyAudit/.test(audit) && /last\[0\] == SecurityAPI\.buildNumber/.test(audit) && audit.indexOf('stampAudit()') > audit.indexOf('applyAudit'), '资料核对：片库取到了才核对，中途没连上不算核对过，换了版本也核对一遍');
+  ok(/guard let meta = value, meta\.hasArt, let id = meta\.id else \{ continue \}/.test(take) && /old\.id == nil \|\| old\.id == id \{ continue \}/.test(take) && /if englishLoaded \{ pair\.en\[name\] = nil/.test(take), '资料核对：服务器说没有的不当真，编号没变的不动，没读进来的英文那份不写空');
+  ok((st.match(/metaPair\.dropStale\(\)/g) || []).length === 2, '资料核对：两种语言的编号对不上，不用旧的英文那份');
   ok(/guard save\(Seen\([^\n]*wanted, !new\.isEmpty else/.test(cut(nt, 'private static func settle(')), '先记下再发：记不下来就不发，关着只记不发');
   ok(/NewTitles\.requested\(/.test(cut(req, 'private func apply(_ list: [RequestStatus])')), '问到我的请求就告诉 NewTitles：这几部由「已就绪」说');
   swift.push([null, `

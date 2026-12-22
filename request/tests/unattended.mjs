@@ -13,9 +13,12 @@ const mathRandom = Math.random; Math.random = rnd;
 const M = 60e3, H = 3600e3, D = 24 * H, G = 1073741824;
 const quiet = console.error; console.error = (...a) => { if (process.env.LOUD) quiet(...a); };
 
+/** 线上的 D1：LIKE / GLOB 一个模式最多 50 个字节，超了就报错（本地的 SQLite 是 5 万）。照线上的来：3.5.15 有一句写长了，本地全过、线上每次都停在那儿 */
+const d1Like = (sql) => { for (const m of String(sql).matchAll(/\b(?:LIKE|GLOB)\s+'((?:[^']|'')*)'/gi)) if (Buffer.byteLength(m[1]) > 50) throw new Error('D1_ERROR: LIKE or GLOB pattern too complex: SQLITE_ERROR'); };
 class D1 {
   constructor(w){ this.db = new DatabaseSync(':memory:'); this.w = w; }
   prepare(sql){
+    d1Like(sql);
     const db = this.db, st = { args: [], bind(...a){ st.args = a; return st; },
       async first(){ return db.prepare(sql).get(...st.args) ?? null; }, async all(){ return { results: db.prepare(sql).all(...st.args) }; },
       async run(){ const r = db.prepare(sql).run(...st.args); return { meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } }; } };

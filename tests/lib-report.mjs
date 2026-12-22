@@ -198,12 +198,42 @@ ok(tv169 && tv169.folders[0].season === 1 && tv169.folders[0].ep === 3 && !r.bod
 ok(same(r.body, await appReport()), 'v25.40：和 App 照三个接口算出来的一样');
 { const st = (await app('/api/tv')).series.find(s => s.path.endsWith('-r108]')); ok(st.title === '师兄啊师兄' && st.season === 1 && st.code === 'x108', 'v25.40：剧集表里的片名、季也是对的', st); }
 
+// ── v25.41 名字认不出、认错的几部写明是哪一部（NAME_FIX）；以前记着「认不出」的，规矩改了全部重认
+H.tmdb.movies.push({ id: 1366558, title: '独一无二', query: 'Du Yi Wu Er', date: '2025-05-17' }, { id: 1508054, title: 'The 1%', query: 'The One', date: '2025-01-01' },
+  { id: 814889, title: '千万别松手', query: 'Never Let Go', date: '2024-09-18' }, { id: 1137844, title: '求救信号', query: 'Mayday', date: '2026-09-04' }, { id: 672521, title: '求救信号', query: 'Mayday Old', date: '2021-10-01' });
+H.tmdb.shows.push({ id: 113962, name: '母狮', original: 'Lioness', first: '2023-07-23', seasons: [{ n: 3, air: '2026-08-02', count: 8 }] });
+const one25 = 'The.One.2025.2160p.HQ.WEB-DL.H265.DV.60fps.DTS5.1-DreamHD.mkv', twice = 'Never.Let.Go.2024.2024.1080p.BluRay.x264-GRP.mkv', mayday = '求救信号.Mayday.2026.2160p.WEB-DL.[auto-m672521-r46].mkv';
+{ const saved = JSON.parse(await (await R2.get('lib-ids-v1.json')).text()), day = Math.floor(Date.now() / 86400_000);
+  ok(saved.v === 2, 'v25.41：记着的编号带着规矩的版本', saved.v);
+  delete saved.v; saved.names[one25] = [1508054, 'm', '2025', 'The 1%', day]; saved.names[twice] = [0, '', '', '', day]; saved.names[mayday] = [672521, 'm', '2021', '求救信号', day];
+  await R2.put('lib-ids-v1.json', JSON.stringify(saved)); }
+for (const f of [one25, twice, mayday]) put('/ram/' + f, 12 * GB);
+for (let i = 1; i <= 8; i++) put(`/ram2/Special.Ops.Lioness.S03.1080p.[Full-8][CN-HK-EN]-Cuven®/Special.Ops.Lioness.S03E0${i}.1080p.mkv`, GB);
+await app('/api/refresh'); await app('/api/all'); await app('/api/tv?refresh=1');
+for (let i = 0; i < 3; i++) { r = await admin('report'); if (!r.body.pending) break; }
+ok([1366558, 814889, 1137844].every(x => r.body.movies.includes(x)) && ![1508054, 672521].some(x => r.body.movies.includes(x)), 'v25.41：写明的那几部照写明的算；记着「认不出」的重新认', r.body.movies?.filter(x => x > 100000 || x < 7000));
+ok(same(r.body, await appReport()), 'v25.41：和 App 照三个接口算出来的一样');
+{ const st = (await app('/api/tv')).series.find(s => /Lioness/.test(s.path));
+  ok(st.title === '母狮' && st.en === 'Lioness' && st.season === 3 && st.tmdbId === 113962 && !st.tmdbMiss && !st.code && !st.tagId, 'v25.41：目录名认不出的季：片名、季、编号都对，不当成带追踪码的', st); }
+
 // ── 片库锁着：不出报告（文件夹正在挪）
 await admin('lock', 'POST', { by: 'test', note: '整理' });
 r = await admin('report');
 ok(r.status === 423 && r.body.code === 'locked', '片库锁着：423', r);
 await admin('unlock', 'POST', {});
 ok((await admin('report')).body.pending === 0, '解锁以后照常');
+
+// ── v25.42 照片长、集数对出来的几部：记号写着哪一部，下来的是另一部
+H.tmdb.movies.push({ id: 964819, title: '99个月亮', query: '99 Moons', date: '2023-02-09' }, { id: 1023755, title: 'The Moons', query: 'The Moons', date: '2021-01-01' });
+H.tmdb.shows.push({ id: 114410, name: '电锯人', original: 'Chainsaw Man', first: '2022-10-12', seasons: [{ n: 1, air: '2022-10-12', count: 12 }] }, { id: 299555, name: '电锯人 总集篇', original: 'Chainsaw Man Compilation', first: '2025-09-05', seasons: [{ n: 1, air: '2025-09-05', count: 2 }] });
+put('/ram/99.Moons.2022.1080p.CATCHPLAY.WEB-DL.H264.AAC-QuickIO.[auto-m1023755-r49].mkv', 3 * GB);
+const saw = '/ram2/Chainsaw.Man.S01.1080p.[Full-12][CN-HK]-Cuven®.[auto-tv299555s1-r99]';
+for (let i = 1; i <= 12; i++) put(`${saw}/Chainsaw.Man.S01E${String(i).padStart(2, '0')}.1080p.mkv`, GB);
+await app('/api/refresh'); await app('/api/all'); await app('/api/tv?refresh=1');
+for (let i = 0; i < 3; i++) { r = await admin('report'); if (!r.body.pending) break; }
+ok(r.body.movies.includes(964819) && !r.body.movies.includes(1023755), 'v25.42：《The Moons》的记号，片子是《99个月亮》');
+{ const st = (await app('/api/tv')).series.find(x => x.path === saw), sh = r.body.shows.find(x => x.id === 114410);
+  ok(st.tmdbId === 114410 && st.season === 1 && st.total === 12 && sh && sh.folders.some(f => f.path === saw && f.season === 1) && !r.body.shows.some(x => x.id === 299555), 'v25.42：「总集篇」的记号，下来的是《电锯人》第 1 季', { st, sh }); }
 
 console.log(fail ? `✗ 片库自己出的报告 ${pass} 项通过，${fail} 项失败` : `✓ 片库自己出的报告 ${pass} 项全部通过`);
 process.exit(fail ? 1 : 0);
