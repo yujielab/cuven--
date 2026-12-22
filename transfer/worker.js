@@ -2812,11 +2812,12 @@ async function dbxApi(tok, path, body, member, root) {
   if (r.ok) return { ok: true, data: d || {} };
   const e = d && typeof d.error === 'object' && d.error || {};
   return { ok: false, status: r.status, tag: String(e['.tag'] || ''), scope: String(e.required_scope || ''),
-           error: String(d && d.error_summary || text || 'HTTP ' + r.status).slice(0, 200) };
+           error: String(d && d.error_summary || !/^\s*</.test(text) && text || 'HTTP ' + r.status).slice(0, 200) };
 }
-const dbxWhy = x => x.tag === 'missing_scope'
-  ? '这是整个团队的令牌，还缺权限 ' + (x.scope || '（Dropbox 没说是哪个）') + '：' + DBX_TEAM_FIX
-  : x.error;
+/* one = 个人号的令牌（不是整个团队的） */
+const dbxWhy = (x, one) => x.tag !== 'missing_scope' ? x.error
+  : one ? '这个 App 少了权限 ' + (x.scope || '（Dropbox 没说是哪个）') + '：到 Dropbox App Console › 这个 App › Permissions 勾上，点 Submit，再到传输面板「配置」里给它重新授权'
+  : '这是整个团队的令牌，还缺权限 ' + (x.scope || '（Dropbox 没说是哪个）') + '：' + DBX_TEAM_FIX;
 
 /* 团队令牌 → 以谁的身份读写。回 { email } 或 { error }（说清楚缺什么、去哪儿改） */
 async function dbxTeamMember(tok) {
@@ -2858,16 +2859,18 @@ async function dbxRefresh(cid, csec, rt) {
       body: 'grant_type=refresh_token&refresh_token=' + encodeURIComponent(rt), signal: AbortSignal.timeout(15000) });
   } catch (e) { return { error: '连不上 Dropbox 续令牌（网络波动或超时）' }; }
   const d = await r.json().catch(() => ({}));
+  /* [934] Dropbox 自己出错、限流：授权没坏，别叫人去重新授权 */
+  if (r.status === 429 || r.status >= 500) return { error: 'Dropbox 这会儿续不了令牌（HTTP ' + r.status + '），过几分钟再试' };
   return d.access_token ? { tok: String(d.access_token) }
     : { error: '令牌续不上（' + String(d.error_description || d.error || 'HTTP ' + r.status).slice(0, 120) + '）：到传输面板「配置」里给它重新授权' };
 }
 
 /* [922] 远端设置（config/get 读出来的）里能用的 access token：过期、或一分钟内过期，就用 refresh_token 续一个
-   （不写回 rclone，它自己会续）。回 { tok } 或 { error } */
-async function dbxCfgTok(cf) {
+   （不写回 rclone，它自己会续）。[934] again = 看着没过期，Dropbox 却不认：直接续。回 { tok } 或 { error } */
+async function dbxCfgTok(cf, again) {
   let tk = {}; try { tk = JSON.parse(cf.token || '{}') || {}; } catch (e) {}
   const tok = String(tk.access_token || '');
-  if (tok && Date.parse(tk.expiry || '') > Date.now() + 60000) return { tok: tok };
+  if (tok && !again && Date.parse(tk.expiry || '') > Date.now() + 60000) return { tok: tok };
   if (!tk.refresh_token || !cf.client_id || !cf.client_secret)
     return { error: '令牌过期了，又没法自己续（缺 refresh_token 或 App Key / Secret）：到传输面板「配置」里给它重新授权' };
   return dbxRefresh(String(cf.client_id), String(cf.client_secret), String(tk.refresh_token));
@@ -3126,11 +3129,16 @@ async function dbxWho(env, remote) {
   if (!g.ok) return no('读不到这个远端的设置：' + (g.rc ? 'rclone 回了 HTTP ' + g.rcStatus : g.error));
   if (!w.cf.type) return no('VPS 上没有 ' + name + ': 这个远端：到传输面板「配置 › Remote 设置 › 新建 › Dropbox」用这个名字建');
   if (w.cf.type !== 'dropbox') return no('不是 Dropbox 远端');
-  const t = await dbxCfgTok(w.cf);
-  if (t.error) return no(t.error);
-  w.tok = t.tok;
-  /* 个人号的令牌：直接问得到账号；整个团队的令牌：Dropbox 回「operates on a single Dropbox account」 */
-  let acc = await dbxApi(w.tok, 'users/get_current_account', null);
+  /* 个人号的令牌：直接问得到账号；整个团队的令牌：Dropbox 回「operates on a single Dropbox account」。
+     看着没过期、Dropbox 却不认（授权被收回了，或者 VPS 的钟不准）：当场续一个再问，续不上的那句里写着去哪儿重新授权 */
+  let acc = null;
+  for (const again of [0, 1]) {
+    const t = await dbxCfgTok(w.cf, again);
+    if (t.error) return no(t.error);
+    w.tok = t.tok;
+    acc = await dbxApi(w.tok, 'users/get_current_account', null);
+    if (acc.status !== 401 || acc.tag === 'missing_scope') break;
+  }
   if (!acc.ok && DBX_TEAM_ERR.test(acc.error)) {
     w.team = 1;
     if (!w.cf.impersonate) {
@@ -3148,7 +3156,7 @@ async function dbxWho(env, remote) {
     w.member = String(mi.profile.team_member_id);
     acc = await dbxApi(w.tok, 'users/get_current_account', null, w.member);
   }
-  if (!acc.ok) return no('问不到账号：' + (w.team ? dbxWhy(acc) : acc.error));
+  if (!acc.ok) return no('问不到账号：' + dbxWhy(acc, !w.team));
   w.a = acc.data || {};
   return w;
 }
