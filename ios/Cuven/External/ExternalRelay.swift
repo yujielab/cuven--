@@ -29,6 +29,8 @@ final class ExternalRelay: ReelService, @unchecked Sendable {
     private var starts: [String: Double] = [:]
     /// 影片的 0 秒对着画面时间戳的哪儿（90 kHz）：fMP4 是 0；TS 要看分段里写的（Emby 从 10 秒起）。exact：从第一段看来的
     private var clock: (at: Int, exact: Bool)?
+    /// fMP4 的分段：跳着看以后服务器写的时间不对，改回影片里的
+    private let fragments = EmbyFragments()
 
     /// single：主列表里只留第一档（原样转出来的那一档）。后面几档是给放不了 HDR 的设备的，带宽写得和第一档一样；
     /// 播放器要是挑中了它们，服务器得把整部重新编码一遍
@@ -61,12 +63,12 @@ final class ExternalRelay: ReelService, @unchecked Sendable {
         guard let url else { return await refuse(404, reply) }
         var began = false
         do {
+            if let kept = fragments.header(url) { return try await ExternalReel.send(kept, "video/mp4", reply) }
             let list = url.path.lowercased().hasSuffix(".m3u8")
-            var req = URLRequest(url: url)
-            for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
             // 刚开始转码，第一段常常要等上好一会儿（NAS 上十几二十秒）
-            req.timeoutInterval = 75
+            var req = request(url, timeout: 75)
             if !list, let r = reply.range { req.setValue(r, forHTTPHeaderField: "Range") }
+            await fragments.turn(url)
             let body = try await http.open(req)
             defer { body.cancel() }
             let code = body.response.statusCode
@@ -78,7 +80,7 @@ final class ExternalRelay: ReelService, @unchecked Sendable {
                     guard data.count <= 8 << 20 else { throw ExternalError.badResponse }
                 }
                 var text = String(decoding: data, as: UTF8.self)
-                if single, rel == "master.m3u8" { text = Self.first(text) }
+                if rel != "master.m3u8" { text = fragments.list(text, at: body.url ?? url) } else if single { text = Self.first(text) }
                 text = rewrite(text, at: body.url ?? url)
                 if rel == "master.m3u8" { text = add(text) } else { note(text) }
                 let out = Data(text.utf8)
@@ -96,18 +98,32 @@ final class ExternalRelay: ReelService, @unchecked Sendable {
             try await reply.begin(code == 206 ? 206 : 200, type: type, length: length, extra: part)
             if !reply.headOnly {
                 var probe = subtitles.isEmpty ? nil : Data()
-                while let d = try await body.next() {
+                let filter = code == 200 ? fragments.filter(url) { [http] u in
+                    let (d, r) = try await http.send(self.request(u, timeout: 10), limit: 1 << 20)
+                    guard r.statusCode == 200 else { throw ExternalError.badResponse }
+                    return d
+                } : nil
+                while var d = try await body.next() {
                     if probe != nil {
                         probe?.append(d)
                         if learn(probe ?? d, url) || probe?.count ?? 0 > 512 << 10 { probe = nil }
                     }
-                    try await reply.write(d)
+                    if let filter { d = await filter.feed(d) }
+                    if !d.isEmpty { try await reply.write(d) }
                 }
+                if let rest = filter?.finish(), !rest.isEmpty { try await reply.write(rest) }
             }
             await reply.finish()
         } catch {
             if began { reply.abort() } else { await refuse((error as? ExternalError) == .notFound ? 404 : 503, reply) }
         }
+    }
+
+    private func request(_ url: URL, timeout: Double) -> URLRequest {
+        var r = URLRequest(url: url)
+        for (k, v) in headers { r.setValue(v, forHTTPHeaderField: k) }
+        r.timeoutInterval = timeout
+        return r
     }
 
     private func refuse(_ code: Int, _ reply: ReelReply) async {

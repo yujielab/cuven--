@@ -385,8 +385,9 @@ extension EmbyClient {
             let first = kind == .jellyfin ? s.id == nil || s.id == i.id : s.item == nil || s.item == i.id
             let label = show.title + String(format: " S%02dE%02d", season.number, n)
             guard let f = file(s, item: i.id, key: i.id, first: first, label: label, year: nil) else { return nil }
-            // 没有资料的，名字就是文件名
-            let name = i.name.flatMap { $0 == s.name || $0 == EmbyNaming.stem(s.path) ? nil : $0 }
+            // 没有资料的，名字就是文件名（有几份的，是其中哪一份的说不准）
+            let files = Self.files(i).flatMap { [$0.name ?? "", EmbyNaming.stem($0.path)] }
+            let name = i.name.flatMap { files.contains($0) ? nil : $0 }
             return ExternalEpisode(number: n, name: name, overview: i.overview, still: image(i.id, "Primary", i.primary, 780), runtime: Self.minutes(i.ticks ?? s.ticks), file: f)
         }
     }

@@ -56,7 +56,7 @@ async function media() {
     sh('ffmpeg', [...base, '-map', '0:v', '-map', '1:a', '-c:v', 'libx265', '-preset', 'ultrafast', '-x265-params', 'log-level=error:pools=2', '-b:v', '2M', '-tag:v', 'hev1', '-c:a', 'aac', at('film.mp4')]),
     // 服务器转码出来的样子：Emby 的 TS 从第 10 秒起，Jellyfin 的 fMP4 从 0 起
     sh('ffmpeg', [...base, '-map', '0:v', '-map', '1:a', ...x264, '-bf', '0', '-c:a', 'ac3', '-output_ts_offset', '10', '-muxdelay', '0', '-muxpreload', '0', '-f', 'hls', '-hls_time', '4', '-hls_playlist_type', 'vod', '-hls_segment_filename', at('ts%d.ts'), at('ts.m3u8')]),
-    sh('ffmpeg', [...base, '-map', '0:v', '-map', '1:a', ...x264, '-c:a', 'ac3', '-f', 'hls', '-hls_time', '4', '-hls_playlist_type', 'vod', '-hls_segment_type', 'fmp4', '-hls_fmp4_init_filename', 'fm-init.mp4', '-hls_segment_filename', at('fm%d.m4s'), at('fm.m3u8')]),
+    sh('ffmpeg', [...base, '-map', '0:v', '-map', '1:a', ...x264, '-c:a', 'ac3', '-f', 'hls', '-hls_time', '4', '-hls_playlist_type', 'vod', '-hls_segment_type', 'fmp4', '-hls_fmp4_init_filename', 'fm-init.mp4', '-hls_segment_filename', at('fm%d.mp4'), at('fm.m3u8')]),
     // 要转成 AC-3 的几种音轨；声音用噪声：错开几个采样都比得出来
     ...!LIB ? [] : [sh('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=960x540:rate=24000/1001', '-f', 'lavfi', '-i', 'anoisesrc=color=pink:seed=3:sample_rate=48000:amplitude=0.4,pan=5.1|FL=c0|FR=0.8*c0|FC=0.5*c0|LFE=0.2*c0|BL=0.3*c0|BR=0.3*c0', '-t', '36',
       '-map', '0:v', '-map', '1:a', '-map', '1:a', '-map', '1:a', '-map', '1:a', ...x264, '-strict', '-2', '-c:a:0', 'dca', '-b:a:0', '1509k', '-c:a:1', 'truehd', '-c:a:2', 'libopus', '-b:a:2', '384k', '-c:a:3', 'pcm_s24le',

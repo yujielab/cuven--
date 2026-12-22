@@ -49,7 +49,7 @@ enum EmbyNaming {
         // .strm 指的网址最后一截常常没有意义（/d/12345），用 .strm 自己的名字
         var stem = s.isRemote ? "" : last(s.path)
         let e = ext(stem)
-        if videos.contains(e) || !e.isEmpty && e == s.container { stem = String(stem.dropLast(e.count + 1)) }
+        if videos.contains(e) || ["bdmv", "ifo"].contains(e) || !e.isEmpty && e == s.container { stem = String(stem.dropLast(e.count + 1)) }
         if ["", "bdmv", "video_ts", "index", "stream"].contains(stem.lowercased()) || !stem.isEmpty && stem.allSatisfy(\.isNumber) {
             stem = compose(s.name ?? "", label, year)
         }

@@ -411,9 +411,11 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         PlayerDiagnostics.events.clear()
         plog("tap")
         PlayerLoadingOverlay.shared.onClose = { [weak self] in self?.cancelLoading() }
-        // 遥测：开始播放
-        Telemetry.shared.count(.play)
-        if !ExternalPath.isExternal(req.path) { Telemetry.shared.event("play", req.path) }
+        // 遥测：开始播放。外接影片不是片库服务放的，不算
+        if !ExternalPath.isExternal(req.path) {
+            Telemetry.shared.count(.play)
+            Telemetry.shared.event("play", req.path)
+        }
         presentPlayer(req)
         begin(req, tapped: true)
         // 片子自带的图形字幕：边放边在后台认成文字传上去，下次播放（任何设备）字幕菜单里就有。正在放的这部先做

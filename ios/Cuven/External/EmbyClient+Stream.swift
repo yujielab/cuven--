@@ -99,9 +99,9 @@ extension EmbyClient {
             return ["http", "https"].contains(s[..<r.lowerBound].lowercased()) ? URL(string: s) : nil
         }
         let path = s.hasPrefix("/") ? s : "/" + s
-        guard let u = URL(string: base) else { return nil }
-        if !u.path.isEmpty, u.path != "/", path.lowercased().hasPrefix(u.path.lowercased() + "/") { return URL(string: Self.origin(u) + path) }
-        return URL(string: base + path)
+        // 「https://m.example.com」和后面的「/jf」
+        let host = base.range(of: "://").map { base[$0.upperBound...].firstIndex(of: "/") ?? base.endIndex } ?? base.endIndex, prefix = base[host...].lowercased()
+        return URL(string: (!prefix.isEmpty && path.lowercased().hasPrefix(prefix + "/") ? String(base[..<host]) : base) + path)
     }
 
     private static func origin(_ u: URL) -> String {
@@ -134,6 +134,19 @@ extension EmbyClient {
                                                                                     only("VideoLevel", "LessThanEqual", "52")]] as [String: Any],
                                   ["Type": "Video", "Codec": "hevc", "Conditions": hevc]],
                 "SubtitleProfiles": ["vtt", "srt", "ass", "ssa"].map { ["Format": $0, "Method": "External"] }]
+    }
+
+    /// 转发分段列表时先过这一道。Emby 转出来的 fMP4（原样留着 HEVC 的那种）最后一段永远拿不到：它不知道那一段写完了，
+    /// 4.10 一直不回，4.8 回 500，4.7 回空的，播放器就停在片尾转圈，等不到「放完了」。去掉它，片子早几秒（不到 6 秒）结束；别的列表原样回来
+    static func trimmed(_ list: String) -> String {
+        var lines = list.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        guard lines.contains(where: { $0.hasPrefix("#EXT-X-MAP:") }), lines.contains(where: { $0.hasPrefix("#EXT-X-ENDLIST") }) else { return list }
+        let parts = lines.indices.filter { !lines[$0].isEmpty && !lines[$0].hasPrefix("#") }
+        // 「.m4s」只有 Emby 这么叫，Jellyfin 的是 .mp4
+        guard parts.count > 1, let last = parts.last, lines[last].prefix(while: { $0 != "?" }).hasSuffix(".m4s"),
+              let from = lines[..<last].lastIndex(where: { $0.hasPrefix("#EXTINF:") }), from > parts[parts.count - 2] else { return list }
+        lines.removeSubrange(from...last)
+        return lines.joined(separator: "\n")
     }
 
     // MARK: 字幕
