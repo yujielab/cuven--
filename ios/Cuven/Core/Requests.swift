@@ -500,7 +500,10 @@ enum RequestAPI {
 @Observable
 final class RequestStore {
     static let shared = RequestStore()
-    static let refreshTask = "us.cuven.tv.requests"
+    /// 后台刷新任务的名字：以包里 Info.plist 写着的为准。重签时包名变了，SideStore 会把这个名字跟着改，
+    /// 还照写死的那个去排，系统就再也不会叫醒 App
+    static let refreshTask: String = (Bundle.main.object(forInfoDictionaryKey: "BGTaskSchedulerPermittedIdentifiers") as? [String])?
+        .first { $0.hasSuffix(".requests") } ?? "us.cuven.tv.requests"
 
     /// 知道的所有请求进度（我的 + 详情页 / 目录里带回来的别人的）：查某一部、某一季的进度用
     private(set) var items: [RequestStatus] = []

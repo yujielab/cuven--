@@ -139,6 +139,8 @@ ${cut(nt, 'static func fresh(')}
 ${cut(nt, 'static func text(')}
 }`]);
 
+  ok(/<key>BGTaskSchedulerPermittedIdentifiers<\/key>\s*<array>\s*<string>[^<]*\.requests<\/string>/.test(read('Cuven/Info.plist'))
+    && /refreshTask: String = \(Bundle\.main\.object\(forInfoDictionaryKey: "BGTaskSchedulerPermittedIdentifiers"\)/.test(req), '后台刷新的名字读包里写的（重签改了包名也对得上）');
   // 后台刷新：系统把 App 冷启动起来的那一次也要收得下结果；等片源的、开着新片通知的也接着排
   swift.push([null, `
     typealias S = RequestStatus
