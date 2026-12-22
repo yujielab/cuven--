@@ -171,6 +171,8 @@ final class CuvenPlayerViewController: AVPlayerViewController {
             // 视差开着就收起：摄像头随它的画面层一起停
             parallax.stop(restore: false)
             interpolation.shutdown()
+            // 在半折面板、3D 光学重建里关掉的：耳机和控制中心的播放键还回去
+            remote.follow(nil, handedOff: false, title: "", subtitle: nil)
             onClose?()
         }
     }
@@ -1169,13 +1171,22 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         }
     }
 
+    /// 一起看散了（对方结束了、房间没了）、这边片源还没好：不再停着等大家。
+    /// 有要跳到的位置的，好了先跳过去再放（不先从头冒一下，加载画面也不提前收）；正在跳的、不用跳的直接放
+    func releaseHold() {
+        guard let p = player else { return }
+        holdPaused = false
+        guard pendingSeek == nil else { return }
+        p.play()
+    }
+
     /// 跳到接着放的位置了：照原来的状态放，或者停着（人原来停着）
     private func seeked(_ id: ObjectIdentifier, hold: Bool) {
         if seekingItem == id { seekingItem = nil }
         guard let p = player, let item = p.currentItem, ObjectIdentifier(item) == id else { return }
         // 落到的地方差一点点也算没动过（见 saveProgress）
         if let r = current, p.currentTime().seconds.isFinite { savedAt = (r.path, p.currentTime().seconds) }
-        if hold { recovered(held: true) } else { p.play() }
+        if hold, p.rate == 0 { recovered(held: true) } else { p.play() }
     }
 
     /// 播到一半断了（网络断、片源出错）：和状态 failed 一样处理（同一个 item 只处理一次）

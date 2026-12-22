@@ -77,7 +77,8 @@ enum WatchLobby {
         host.modalPresentationStyle = .formSheet
         // 参考是白色的卡片（App 别处是深色的）
         host.overrideUserInterfaceStyle = .light
-        host.isModalInPresentation = WatchParty.shared.inRoom
+        // 等候室、正在加入时不能下滑关掉；播放器上升起的邀请可以
+        host.isModalInPresentation = WatchParty.shared.inRoom && WatchParty.shared.phase != .watching
         if let sheet = host.sheetPresentationController {
             let rest = UISheetPresentationController.Detent.Identifier("lobby")
             sheet.detents = [.custom(identifier: rest) { ctx in ctx.maximumDetentValue * 0.7 }, .large()]
@@ -258,10 +259,13 @@ struct WatchLobbyView: View {
                 if let inviteCode { await load(inviteCode) }
             }
             .onAppear { joinAppeared() }
-            .onChange(of: party.inRoom) { _, v in WatchLobby.lock(v) }
-            .onChange(of: party.phase) { _, now in joinPhaseChanged(now) }
+            .onChange(of: party.phase) { _, now in
+                WatchLobby.lock(now == .joining || now == .lobby)
+                joinPhaseChanged(now)
+            }
             .onChange(of: party.lobbyJoin?.code) { _, _ in adoptJoin() }
             .onChange(of: party.lobbyInvite) { _, _ in adoptInvite() }
+            .onChange(of: party.crossInvite?.code) { _, _ in crossChanged() }
             .confirmationDialog(L("结束这次一起看？"), isPresented: $confirmEnd, titleVisibility: .visible) {
                 Button(L("结束一起看"), role: .destructive) {
                     party.endForAll()
@@ -291,12 +295,29 @@ struct WatchLobbyView: View {
                 guard party.inRoom else { return }
                 if party.isHost && party.members.count > 1 { confirmEnd = true } else { askLeave = true }
             }
-            .alert(L("离开现在的一起看？"), isPresented: Binding(get: { askSwitch != nil }, set: { if !$0 { askSwitch = nil } }), presenting: askSwitch) { t in
+            .alert(switchTitle, isPresented: Binding(get: { askSwitch != nil }, set: { if !$0 { askSwitch = nil } }), presenting: askSwitch) { t in
                 Button(L("加入")) { startJoin(t) }
-                Button(L("取消"), role: .cancel) {}
-            } message: { _ in
-                Text(L("加入这个邀请会离开你现在的一起看。"))
+                Button(t.cross ? L("留在这里") : L("取消"), role: .cancel) {}
+            } message: { t in
+                Text(t.cross ? L("TA 在自己的等候室里等你。加入会离开你现在的等候室。") : L("加入这个邀请会离开你现在的一起看。"))
             }
+    }
+
+    /// 问要不要离开现在这个房间：等的那个人也邀请了自己时，写是谁、哪一部
+    private var switchTitle: String {
+        guard let t = askSwitch, t.cross else { return L("离开现在的一起看？") }
+        return L("\(t.host) 也邀请了你一起看《\(party.displayTitle(t.title, path: t.path, seriesPath: t.seriesPath))》")
+    }
+
+    /// 等的那个人也邀请了自己（两个人同时互相邀请）：问一句；TA 过来了、不等了就收起来
+    private func crossChanged() {
+        if let inv = party.crossInvite {
+            var t = WatchJoinTicket(invite: inv)
+            t.cross = true
+            askSwitch = t
+        } else if askSwitch?.cross == true {
+            askSwitch = nil
+        }
     }
 
     @ViewBuilder
@@ -531,7 +552,17 @@ struct WatchLobbyView: View {
     private func adoptInvite() {
         guard let c = party.lobbyInvite else { return }
         party.lobbyInvite = nil
-        guard !party.inRoom else { return }
+        guard c != party.code else { return }
+        // 开着的是自己的等候室：查到是什么房间以后，问一句要不要离开现在这个（以前点了链接没有反应）
+        if party.phase == .joining || party.phase == .lobby {
+            Task {
+                switch await party.info(code: c) {
+                case .success(let i): askSwitch = WatchJoinTicket(info: i)
+                case .failure(let e): party.toast(e.errorDescription ?? L("无法连接一起看。请检查网络连接后重试。"))
+                }
+            }
+            return
+        }
         withAnimation(.smooth(duration: 0.3)) {
             ticket = nil
             step = .review
@@ -549,7 +580,9 @@ struct WatchLobbyView: View {
         switch r {
         case .success(let i):
             if ticket == nil {
-                ticket = WatchJoinTicket(info: i)
+                var t = WatchJoinTicket(info: i)
+                t.back = party.isReturning(c)
+                ticket = t
                 step = .review
             } else if var t = ticket, t.code == i.code, step == .review {
                 // 收到的邀请先照邀请里的显示：查到房间以后补上「已加入」「状态」两行
@@ -559,6 +592,8 @@ struct WatchLobbyView: View {
             }
         case .failure(let e):
             infoError = e.errorDescription
+            // 刚离开的那个房间没了：详情页上的「回到一起看」也收掉
+            if [.ended, .expired, .notFound].contains(e) { party.forgetRoom(c) }
             // 收到的邀请先显示着、房间却已经没有了（结束、过期）：换成出错页，这条邀请拿掉。连不上就先照邀请里的显示
             if had, step == .review, [.ended, .expired, .notFound].contains(e) {
                 WatchInboxStore.shared.drop(code: c)
@@ -605,7 +640,7 @@ struct WatchLobbyView: View {
                 }
                 .modifier(JoinGhost(on: hit))
                 .padding(.top, m.top)
-            Text(done ? L("你已加入") : L("\(t.host) 邀请你一起看"))
+            Text(done ? L("你已加入") : (t.back ? L("回到一起看") : L("\(t.host) 邀请你一起看")))
                 .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(Color.black.opacity(0.5))
                 .lineLimit(1)
@@ -689,7 +724,8 @@ struct WatchLobbyView: View {
 
     /// 加入前：邀请里知道的（收到的邀请没有成员和状态，就只有邀请人）；加入后：房间里现在的样子
     private func joinRows(_ t: WatchJoinTicket, done: Bool) -> [JoinRow] {
-        var rows = [JoinRow(label: L("邀请人"), value: t.host, avatar: t.hostAvatar)]
+        // 回到刚离开的那个房间：不写邀请人（可能就是自己）
+        var rows = t.back ? [] : [JoinRow(label: L("邀请人"), value: t.host, avatar: t.hostAvatar)]
         if done {
             let names = party.members.map { $0.id == party.meID ? L("你") : party.displayName($0) }
             rows.append(JoinRow(label: L("已加入", "party"), value: names.isEmpty ? L("你") : Self.names(names)))
@@ -814,8 +850,8 @@ struct WatchLobbyView: View {
     private func joinMainTapped(_ t: WatchJoinTicket) {
         switch step {
         case .review:
-            // 正在另一个一起看里：先问一句（和收到邀请时点「加入」一样；以前直接悄悄离开了原来那个）
-            if party.inRoom, party.code != t.code {
+            // 正在另一个一起看里：先问一句（和收到邀请时点「加入」一样；以前直接悄悄离开了原来那个）。里面只剩自己、也没有在等谁的不用问
+            if party.inRoom, party.code != t.code, !(party.alone && party.invited.isEmpty) {
                 askSwitch = t
                 return
             }
@@ -831,6 +867,8 @@ struct WatchLobbyView: View {
         guard let model = party.model else { return }
         // 自己正在看的片子先停下（不然加入页、等候室底下还在出声）：以前只有顶上那张卡点「加入」时停
         PlayerCoordinator.shared.pauseForMaintenance()
+        // 从自己的等候室里过去的（点了别的邀请链接、等的人也邀请了自己）：换成加入页
+        ticket = t
         step = .joining
         party.join(code: t.code, model: model)
         if party.phase == .idle { step = .review }
@@ -1495,6 +1533,10 @@ struct WatchJoinTicket {
     var started: Bool? = nil
     /// 收到的邀请（收件箱里的）：加入页上多一行「这次来不了」
     var fromInbox = false
+    /// 回到自己刚离开的那个房间（不是新的邀请）
+    var back = false
+    /// 自己在等的那个人发来的（两个人同时互相邀请）
+    var cross = false
     /// 房间里的那一部（邀请链接查到的房间、新服务器发来的邀请才有）：片名传的是中文名，自己片库里找得到就换成界面语言的（WatchParty.displayTitle）
     var path: String? = nil
     var seriesPath: String? = nil
@@ -2252,5 +2294,45 @@ final class WatchChromeButton {
     /// 系统播放器自己也往 view 里加东西：每次排版放回上面
     func keepOnTop() {
         if let b = button, let r = root { r.bringSubviewToFront(b) }
+    }
+}
+
+// MARK: 详情页「播放」下面那一行
+
+/// 怎么邀请好友一起看（用户要求 2026-12-21：一直在、照这句写）。刚离开的一起看还在进行（里面还有人）、
+/// 放的就是这一部时，上面多一行「回到一起看」：关掉播放器、断网、App 被杀掉以后，从这里回去
+struct WatchTip: View {
+    /// 这一页是哪一部：电影是文件路径，剧集是剧集目录
+    let key: String?
+    @Environment(AppModel.self) private var model
+
+    private var room: WatchParty.LastRoom? {
+        guard let key, let r = WatchParty.shared.returnable, r.isAbout(key) else { return nil }
+        return r
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let room {
+                Button { WatchParty.shared.openInvite(code: room.code, model: model) } label: {
+                    Label(L("一起看还在进行，点这里回去"), systemImage: "person.2.fill")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        // 画出来一行小字高，按得到的有 44 点
+                        .padding(.vertical, 14)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PressableStyle(scale: 0.97))
+                .padding(.vertical, -14)
+                .accessibilityIdentifier("detail-watch-return")
+            }
+            Text(L("您可以按住上方播放按钮邀请好友同您一起观看"))
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("detail-watch-tip")
+        }
+        .task(id: key) { await WatchParty.shared.refreshReturn(for: key) }
     }
 }

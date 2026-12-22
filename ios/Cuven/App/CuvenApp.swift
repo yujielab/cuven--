@@ -327,6 +327,8 @@ struct RootView: View {
         // 与好友一起看的收件箱：前台时连着，别人 @ 你就从顶上弹出邀请（WatchInvite.swift）
         .task(id: account.session?.key) {
             if account.session != nil { WatchInboxStore.shared.start(model: model) } else { WatchInboxStore.shared.stop() }
+            // 上次是在一起看里被系统杀掉的：问一句要不要回去
+            if let key = account.session?.key { WatchParty.shared.offerReturn(user: key, model: model) }
         }
         // 请求添加的进度：登录了就开始轮询（换账户、退出登录时换掉）。按账户编号认人（姓名可以重名、可以改）
         .task(id: account.session?.key) {

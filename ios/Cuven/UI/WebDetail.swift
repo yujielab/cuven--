@@ -92,6 +92,7 @@ struct MovieDetailView: View {
             onPlay: { play(meta) },
             onRestart: restartAction(meta, resume: resume),
             watchInvite: { to in await watchInvite(meta, to: to) },
+            watchKey: video.path,
             genres: meta?.genres ?? [],
             overview: meta?.overview,
             director: meta?.director,
@@ -358,6 +359,7 @@ struct SeriesDetailView: View {
                 guard let next, let i = files.firstIndex(of: next.file) else { return L("无法播放这一集。") }
                 return await watchInvite(index: i, to: to)
             },
+            watchKey: current.path,
             genres: meta?.genres ?? [],
             overview: meta?.overview,
             director: meta?.director,
@@ -826,6 +828,8 @@ struct DetailScaffold<Episodes: View>: View {
     /// 长按「播放」：这颗胶囊原地变成「@」输入框，输对方的用户名或电子邮件邀请一起看（WatchInvite.swift）。
     /// 发出去：成了返回 nil，不成返回原因。能直接播的电影、剧集才有；「可请求」的那种没有
     var watchInvite: ((String) async -> String?)? = nil
+    /// 这一页是哪一部（电影是文件路径，剧集是剧集目录）：刚离开的一起看放的就是它时，「播放」下面多一行「回到一起看」（WatchTip）
+    var watchKey: String? = nil
     /// 「简介」卡：类型（弹层里用）、整段简介、导演
     let genres: [String]
     let overview: String?
@@ -1266,11 +1270,7 @@ struct DetailScaffold<Episodes: View>: View {
             // 「一起看」怎么用：「播放」下面一行小字。用户要求（2026-12-21）一直在、照这句写；
             // 以前只出现 3 次、用过一次就不再出现，后来就看不到入口在哪了
             if watchInvite != nil, customAction == nil, !playDisabled, !precacheRowShown {
-                Text(L("您可以按住上方播放按钮邀请好友同您一起观看"))
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("detail-watch-tip")
+                WatchTip(key: watchKey)
             }
         }
         .frame(maxWidth: maxW, alignment: .leading)

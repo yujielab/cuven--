@@ -243,6 +243,8 @@ final class WatchInboxStore {
     struct Invite: Identifiable {
         let id: String
         let code: String
+        /// 谁邀请的（账户）
+        var fromID: String? = nil
         let fromName: String
         let fromAvatar: UIImage?
         let title: String
@@ -277,6 +279,8 @@ final class WatchInboxStore {
     @ObservationIgnored private var offered: [String: Date] = WatchInboxStore.loadOffered()
     /// 一起看的 sheet 收下去以后再看看有没有还没升起的邀请
     @ObservationIgnored private var offerTask: Task<Void, Never>?
+    /// 两个人同时互相邀请：过一会儿在等候室上问（见 offerCross）
+    @ObservationIgnored private var crossTask: Task<Void, Never>?
     /// 这次打开 App 里已经加入 / 回绝的：重连时服务器补发的列表里再有也不弹（收起的消息可能还没送到）
     @ObservationIgnored private var handled: Set<String> = []
     /// 断着时要收起的（房间码 → 是不是回绝）：连上就补发（以前断着时直接丢了，重连后那张卡又弹出来）
@@ -440,23 +444,51 @@ final class WatchInboxStore {
             guard let code = o["code"] as? String else { return }
             restored.removeValue(forKey: code)
             invites.removeAll { $0.code == code }
+            // 等候室上正问着要不要去 TA 那边：TA 过来了、不等了，不用问了
+            if WatchParty.shared.crossInvite?.code == code { WatchParty.shared.crossInvite = nil }
         default:
             break
         }
     }
 
     /// 收到邀请：从下面升起加入页（最新的、没升起过的、不是自己正在的那个房间的）。
-    /// 不打断的时候：正在一起看（在房间里）、一起看的 sheet 已经开着——这条留在「一起看邀请」里，sheet 收下去以后再看
+    /// 正和别人一起看、在等候室里等别人时不打断：说一声谁邀请了，离开以后再升起（以前什么都不出现）。
+    /// 房间里只剩自己（朋友走了又重新邀请）时照常升起；等的就是 TA（两个人同时互相邀请）时在等候室上问一句
     private func offerNext(announce: Bool) {
-        let mine = WatchParty.shared.code
+        let party = WatchParty.shared
         let now = Date()
-        guard !WatchParty.shared.inRoom,
-              let next = invites.first(where: { offered[$0.code] == nil && $0.code != mine && $0.expires > now }),
-              let model, WatchLobby.offer(WatchJoinTicket(invite: next), model: model) else { return }
+        guard let next = invites.first(where: { offered[$0.code] == nil && $0.code != party.code && $0.expires > now }), let model else { return }
+        if party.inRoom {
+            if party.isWaiting(for: next.fromID) {
+                offerCross(next)
+                return
+            }
+            guard party.phase == .watching, party.alone, party.invited.isEmpty else {
+                if announce { party.toast(L("\(next.fromName) 邀请你一起看《\(displayTitle(next))》")) }
+                return
+            }
+        }
+        guard WatchLobby.offer(WatchJoinTicket(invite: next), model: model) else { return }
         markOffered(next.code, until: next.expires)
         if announce {
             Haptics.success()
             UIAccessibility.post(notification: .announcement, argument: L("\(next.fromName) 邀请你一起看《\(displayTitle(next))》"))
+        }
+    }
+
+    /// 等的那个人也邀请了自己（两个人差不多同时发的）：各自在自己的等候室里等，谁也等不到谁。在等候室上问一句要不要去 TA 那边。
+    /// 两边一起问、一起点「加入」会互换房间：房间码大的那一边马上问；小的那一边过 20 秒 TA 还没来再问（对方是老版本就不会问）
+    private func offerCross(_ inv: Invite) {
+        guard let mine = WatchParty.shared.code else { return }
+        crossTask?.cancel()
+        let wait: Double = mine > inv.code ? 0.6 : 20
+        crossTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(wait))
+            let party = WatchParty.shared
+            guard let self, !Task.isCancelled, party.code == mine, party.isWaiting(for: inv.fromID),
+                  self.invites.contains(where: { $0.code == inv.code }), self.offered[inv.code] == nil else { return }
+            self.markOffered(inv.code, until: inv.expires)
+            party.crossInvite = inv
         }
     }
 
@@ -558,7 +590,8 @@ final class WatchInboxStore {
         var avatar: UIImage?
         if let a = from?["avatar"] as? String, let data = Data(base64Encoded: a) { avatar = UIImage(data: data) }
         let expires = (d["expires"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue / 1000) } ?? Date().addingTimeInterval(7200)
-        return Invite(id: d["id"] as? String ?? code, code: code, fromName: WatchParty.personName(from?["name"]) ?? L("朋友"), fromAvatar: avatar,
+        return Invite(id: d["id"] as? String ?? code, code: code, fromID: from?["id"] as? String,
+                      fromName: WatchParty.personName(from?["name"]) ?? L("朋友"), fromAvatar: avatar,
                       title: title, subtitle: media["subtitle"] as? String, poster: media["poster"] as? String, expires: expires,
                       path: media["path"] as? String, seriesPath: media["seriesPath"] as? String)
     }
