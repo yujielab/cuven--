@@ -1344,6 +1344,43 @@ console.log('\n■ v7.4 PikPak 账号从控制台设置 / 更新');
   ok(/没设 GATE/.test(r4.error || ''), '没设 GATE：不让存（密码没有钥匙加密）');
 }
 
+console.log('\n■ v7.10 换号以前先试登录：什么都不换，令牌接着用');
+{
+  const G = { 'x-gate': 'g8', 'content-type': 'application/json' };
+  const { env, kv, W } = H.makeEnv({ PIKPAK_USER: 'old@pk.test', PIKPAK_PASS: 'old-pass', GATE: 'g8' });
+  W.pk.user = 'old@pk.test'; W.pk.pass = 'old-pass';
+  const I = H.isolate(env, W);
+  const call = async (u, body, i = I) => (await i.call(u, body ? { method: 'POST', headers: G, body: JSON.stringify(body) } : { headers: G })).json();
+  const s0 = await call('/api/pikpak'), tok0 = await kv.get('pk:tok');
+  ok(s0.ok === 1 && W.pk.logins === 1, '在用的是旧账号，登录正常');
+  const nogate = await I.call('/api/pikpak?do=try', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ user: 'x@y.z', pass: 'p' }) });
+  ok(nogate.status === 401 && W.pk.logins === 1, '不带 GATE：试不了（401，没去登录）');
+  ok((await I.call('/api/pikpak?do=try', { headers: G })).status === 405 && /都要填/.test((await call('/api/pikpak?do=try', { user: 'new@pk.test' })).error || ''), '没有正文、没填密码：说清楚，不去登录');
+  /* 密码不对：什么都没动，十分钟内同一对不再去登 */
+  const bad = await call('/api/pikpak?do=try', { user: 'new@pk.test', pass: 'typo' }), n1 = W.pk.logins, bad2 = await call('/api/pikpak?do=try', { user: 'new@pk.test', pass: 'typo' });
+  ok(bad.try === 1 && bad.ok === 0 && /账号或密码不对/.test(bad.err) && !bad.captcha && !bad.net && bad2.ok === 0 && W.pk.logins === n1, '密码不对：当场说；同一对再试直接回同一句，不再去登');
+  ok(!(await kv.get('pk:acct')) && await kv.get('pk:tok') === tok0 && (await call('/api/pikpak')).user === 'ol***@pk.test' && W.pk.logins === n1, '在用的还是旧账号，令牌没动、也没有进冷却');
+  /* 登得上：只回空间和打码的账号；还是什么都没换 */
+  W.pk.user = 'new@pk.test'; W.pk.pass = 'new-pass'; W.pk.about = { limit: 10 * 2 ** 40, usage: 2 ** 40 };
+  const good = await call('/api/pikpak?do=try', { user: ' new@pk.test ', pass: 'new-pass' }), n2 = W.pk.logins;
+  ok(good.ok === 1 && good.limit === 10 * 2 ** 40 && good.usage === 2 ** 40 && good.user === 'ne***@pk.test' && !JSON.stringify(good).includes('new-pass') && n2 === n1 + 1, '登得上：回空间，账号打码，没有密码');
+  ok(!(await kv.get('pk:acct')) && await kv.get('pk:tok') === tok0 && await kv.get('pk:try'), '试登录不换账号：令牌单独放着');
+  /* 接着换成它：令牌接过来，不再登一次；放着的那份收掉（换一个 isolate 也一样，控制台那边不一定落在同一个） */
+  const sv = await call('/api/pikpak?do=account', { user: 'new@pk.test', pass: 'new-pass' }, H.isolate(env, W));
+  ok(sv.saved === 1 && sv.ok === 1 && sv.src === 'console' && W.pk.logins === n2 && !(await kv.get('pk:try')), '换成刚试过的账号：不多登一次');
+  ok((await (await H.isolate(env, W).call('/api/pikpak', { headers: G })).json()).ok === 1 && W.pk.logins === n2, '别的 isolate 接着用这份令牌');
+  /* 在用的那一对再试：手里有令牌就不登；令牌其实失效了（在 App 里改过密码）就真的登一次，不拿旧令牌说能用 */
+  ok((await call('/api/pikpak?do=try', { user: 'new@pk.test', pass: 'new-pass' }, H.isolate(env, W))).ok === 1 && W.pk.logins === n2, '在用的那个再试一次：不用登');
+  W.pk.access.clear(); W.pk.refresh.clear(); W.pk.pass = 'changed';
+  const stale = await call('/api/pikpak?do=try', { user: 'new@pk.test', pass: 'new-pass' }, H.isolate(env, W));
+  ok(stale.ok === 0 && /账号或密码不对/.test(stale.err) && W.pk.logins === n2 + 1, '在 App 里改过密码的：真的去登一次，说密码不对');
+  /* 要人机验证：带 captcha，没登上 */
+  W.pk.captchaUrl = true;
+  const cap = await call('/api/pikpak?do=try', { user: 'third@pk.test', pass: 'x' });
+  W.pk.captchaUrl = false;
+  ok(cap.ok === 0 && cap.captcha === 1 && /App 或网页上登录一次/.test(cap.err), '要滑块验证：带上 captcha，说怎么过');
+}
+
 console.log('\n■ v7.2 请求添加的突发推送：不重复建任务、时限、论坛账号层面的错、PikPak 5xx 与状态码');
 {
   const pad = (h) => h + '<!--' + 'x'.repeat(1200) + '-->';
@@ -1698,11 +1735,13 @@ console.log('\n■ v7.2 影片库接口扛突发：版本表、换源不清缓�
     const lead = vm.runInContext('idxJob', J.c);
     clearInterval(lead.tick);
     for (const h of J.k.GH) clearInterval(h.tick);
+    /* 报到走的是真的钟（半秒一次），这里几毫秒就把时钟拨过去好几秒：活着的那个替它按时报到，不然它也会被当成没了 */
+    const ghost = new Set(J.k.GH), beat = () => { const t = vm.runInContext('Date.now()', J.c); for (const h of J.k.GH) if (!ghost.has(h)) h.seen = t; };
     const next = J.call('/api/catalog?src=movie&own=all&min=0');
     const other = J.call('/api/catalog?src=tv&own=all&min=0');
     await tick(10);
-    for (let i = 0; i < 24; i++) { J.clock.off += 400; await tick(8); }
-    const got = await within(next, 500), got2 = await within(other, 500);
+    for (let i = 0; i < 24; i++) { J.clock.off += 400; beat(); await tick(8); }
+    const got = await within(next, 5000), got2 = await within(other, 5000);
     ok(got && got.status === 200 && (await got.json()).items[0].id === 900001 && got2 && got2.status === 200 && (await got2.json()).items[0].id === 510001,
       '影片表读到一半、带头的请求没了：后来的自己读一遍，两个源都搜得出来（以前这个 isolate 里一直搜不出）');
 

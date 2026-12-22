@@ -1,6 +1,6 @@
 # Cuven ᴿ 索引库 Worker（lb.cuven.us）
 
-当前版本 **v7.9**。代码：[`worker.js`](worker.js)，单文件，页面也在里面；每一版改了什么写在开头的注释里。
+当前版本 **v7.10**。代码：[`worker.js`](worker.js)，单文件，页面也在里面；每一版改了什么写在开头的注释里。
 
 论坛（电影 fid=44 / 剧集 fid=2）→ TMDB 认定 → R2 索引；对照片库标出「库中已有」，目录默认只显示缺片。
 片单里的种子由浏览器攒齐、本地打成一个 zip，也可以直接推进 PikPak 云下载。
@@ -30,7 +30,7 @@
 | 片库对照 | `/api/lib`（带 `scan` / `resolve` / `refresh` 算重活） |
 | 取件 | `POST /api/fetch`（一次最多 8 部）、`/api/thread`、`/api/magnet`、`/api/torrent`。`/api/pack` 已下线，回 410 |
 | 导入 | `POST /api/import`、`POST /api/fsearch` |
-| PikPak | `/api/pikpak?do=status\|ls\|mkdir`（不排源闸门）、`POST /api/pikpak?do=account`（v7.4：控制台设置 / 更新账号）、`POST /api/pikpush` |
+| PikPak | `/api/pikpak?do=status\|ls\|mkdir`（不排源闸门）、`POST /api/pikpak?do=account`（v7.4：控制台设置 / 更新账号）、`POST /api/pikpak?do=try`（v7.10：只试一次登录，什么都不换）、`POST /api/pikpush` |
 | 请求添加 | `GET /api/link/versions?src=movie\|tv&id=<TMDB>[&season=N][&own=1]`（`skipped` = 没给出去的：拿不到种子的、写的是别的片的） |
 | 体检 / 修复 | `/api/diagnose`、`/api/repair?do=`、`/api/unlock`、`/api/migrate`、`/api/optimize`、`/api/split`、`/api/reset` |
 
@@ -82,6 +82,17 @@
 - 从 v5.4：直接覆盖部署，v6 能读 v5.4 的索引接着建。**不能直接退回 v5.4**：v6 写过之后老键名会被替换并清掉，要退回得先把 R2 的 `idx/` 前缀整个备份出来。
 
 ## 版本记录
+
+### v7.10：换 PikPak 账号以前先试一下
+
+控制台要「填了就换」。以前密码填错也要等到真换的时候才知道：在传的已经停了，三边各登一次、再各退一次，来回好几分钟。
+
+- `POST /api/pikpak?do=try`，正文 `{ user, pass }`，走 `GATE`：只登录一次看看，**什么都不换、不存、不动在用的那个号**。
+  登上了回 `{ try: 1, ok: 1, user, limit, usage }`（空间，字节；没读到是 0）；没登上回 `{ try: 1, ok: 0, user, err, captcha, net }`：
+  `captcha` = 要人机验证，`net` = 一时连不上 PikPak，不怪账号。`user` 是打码的，密码哪里都不回。
+- 试出来的令牌在 KV 的 `pk:try` 放一小时，接着 `do=account` 换成同一对时直接接过来，不再登第二次（登得太勤 PikPak 会要人机验证）。
+- 同一对密码不对的，十分钟里再来问直接回同一句，不拿去再登，免得把账号试锁了。
+- 老版本遇到 `do=try` 回 400「未知操作」，控制台就照以前的走（换的时候才知道对不对）。
 
 ### v7.9：搜片时连着打字，不再把后面的搜索卡死
 
@@ -698,6 +709,8 @@ node index/tests/match-synth.mjs [旧版 worker.js]    # 大样本压测；给�
 每个「isolate」是一个全新的 vm 上下文，用来模拟多个 isolate 并发、以及被掐掉之后换一个 isolate 接着跑。
 
 `run.mjs` 覆盖：
+- **v7.10 试登录**：登得上、密码不对、要人机验证、连不上各回什么；在用的号（内存、KV、冷却）一点不动；接着换成它只登一次；错的那一对十分钟里不再登；
+  手里的令牌失效了就真的登一次；没口令进不来、回的话里没有密码和完整账号。
 - **v7.7 年份**：2027 年的编号当天学到、当天收；没有编号的年份一次也不去要；对不上的一排不学；更早的年份一天轮一个、一次看不完第二天接着看；
   换 isolate、重算汇总、重建都不丢；体检 1 月 15 日前不吵、之后报出来。
 - **v7.9 取消的搜索**：占着闸门的请求没了六秒后放行、还在干活的不误伤；影片表读到一半带头的没了，后来的自己读；真读不出来时同时来的都报错、下一次照常；
