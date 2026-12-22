@@ -2409,6 +2409,7 @@
 //    · 「更新至 08 集 / 共 36 集」以前改名成 [Full-36]，片库会当成缺集的季、过几天删掉；现在写 [Up-8of36]
 //      （文件夹名里不能有斜杠）。更至、连载、更新中、未完结、ongoing 都认；写在括号里的以前整块丢掉，认不出来
 //    · 真的齐了才写 [Full-36]：名字写着更新至 36 集 / 共 36 集，或者改名时数过文件一集不缺
+//    · 面板按手机过了一遍：说明气泡的字漫出去、删除确认的按钮错位、字太小；新建 Dropbox 完当场测一次能不能用
 //  注意: Worker 出站仅支持 HTTP 端口 80/8080/8880/2052/2082/2086/2095
 //        因此 VPS 面板服务默认跑在 8080
 // ============================================================
@@ -3381,7 +3382,7 @@ const HTML = `
   /* 说明气泡：与 .sel 弹层同一套锚定与出入场，只是内容换成正文 */
   .pop.tip{min-width:0;max-width:min(310px,calc(100vw - 28px));padding:13px 15px;
     font-size:var(--fs-sub);line-height:1.72;letter-spacing:-.006em;color:oklch(0.373 0.012 286.1);
-    text-align:left;white-space:normal;overflow:visible}
+    text-align:left;white-space:normal;max-height:min(440px,64vh)}
   .pop.tip b{color:oklch(0.159 0 0);font-weight:600}
   .pop.tip code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:var(--fs-foot);
     background:oklch(0.968 0.003 286.3);border-radius:5px;padding:1px 5px}
@@ -5006,6 +5007,25 @@ const HTML = `
     font-size:var(--fs-cap);line-height:1.7;color:var(--ink-2);word-break:break-all}
   .rnfiles li b{flex:none;width:52px;font-weight:650;color:var(--ink-3);
     font-variant-numeric:tabular-nums}
+  /* ── [930] 手机上再过一遍（2026-12-22，用户「后台应该为移动端专门设计和优化」）──
+     402×874 和折起的 iPhone Duo（466×678）逐张卡量的：
+       · 最小的两档字（12.5、11.5）提到 13：坞上的字、徽标、文件名、命令块
+       · 删除确认：说明占一行，两个按钮平分一行、44 高（以前在 466 宽上取消挂在右上、确认掉到左下）
+       · App Key / Secret、账号 / 密码上下排：并排时一格只看得见十来个字符，粘进去核对不了
+       · 说明气泡以前正文比气泡长，字漫到页面上；现在超出的在气泡里滚（.pop.tip 那条，不分宽度） */
+  @media (max-width:680px){
+    :root{--fs-foot:13px;--fs-cap:13px}
+    .rbadge,.job-route .rbadge{font-size:13px}
+    .confirm-in>.sp{display:none}
+    .confirm-in>span:not(.sp){flex:1 0 100%}
+    .confirm-in>button{flex:1 1 0;height:44px}
+    .ws .pair{display:grid;grid-template-columns:minmax(0,1fr)}
+    .io::after{inset:-20px -15px -15px}   /* 下面紧挨着输入框（输入框压在热区上面），往上多要一点，凑够 44 */
+    .rnx::after{inset:-9px}
+    .acap{--h:46px}                      /* 释压 / 暂停 / 终止：以前只有 36 高 */
+    #nowBox:not([hidden]) ~ * #route{margin-top:22px}   /* 路线那行别贴着「正在进行」的卡 */
+  }
+  @media (max-width:400px){.ws .row.wrap{row-gap:18px}}   /* 控件掉到第二行时，和上面的信息点拉开 */
   @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
 </head>
@@ -6072,8 +6092,8 @@ const HTML = `
   }, true);
   /* 滚动时：下拉列表直接收起（跟随会和惯性打架），说明气泡改成跟着锚点走——
      手机上点靠下的 ⓘ 常会带出一点滚动，一收就等于点不开。锚点滚出视口才关。 */
-  addEventListener('scroll', () => {
-    if (!pop) return;
+  addEventListener('scroll', e => {
+    if (!pop || pop.contains(e.target)) return;          // [930] 在弹层自己里面滚：选项多的下拉、长说明，不收不挪
     if (!pop.classList.contains('tip')) { closePop(false); return; }
     const r = popAnchor.getBoundingClientRect();
     if (r.bottom < -4 || r.top > innerHeight + 4) { closePop(false); return; }
@@ -9437,6 +9457,10 @@ const HTML = `
     } catch (e) { showMsg($('pMsg'), 'bad', '失败：' + e.message + '（账号密码不对，或这台 rclone 太老没有 pikpak 后端 —— 需要 v1.62 以上）'); }
     $('pAdd').disabled = false; blab($('pAdd'), '现在创建');
   };
+  /* [930] iPhone 键盘会把首字母变大写、把账号和路径「纠正」成别的词：这一页的输入框没有一个是写句子的，全关掉 */
+  document.querySelectorAll('input:not([type=checkbox]),textarea').forEach(e => {
+    e.setAttribute('autocapitalize', 'off'); e.setAttribute('autocorrect', 'off');
+  });
   $('dCid').oninput = () => {
     const cid = $('dCid').value.trim();
     $('dLinkWrap').style.display = cid ? 'block' : 'none';
@@ -9463,8 +9487,17 @@ const HTML = `
       if (d.impersonate) prm.impersonate = d.impersonate;
       await api('config/create', { name: name, type: 'dropbox', parameters: prm,
         opt: { nonInteractive: true } });
-      showMsg($('dMsg'), 'good', '创建成功（' + name + ':）' + (d.impersonate ? '：团队账号，以授权的管理员身份读写' : '') + '，可以去传输页使用了');
+      const made = '创建成功（' + name + ':）' + (d.impersonate ? '：团队账号，以授权的管理员身份读写' : '');
       $('dCode').value = ''; loadRemotes();
+      /* [930] 建完马上读一次根目录：授权能不能用当场就知道，不用再去别处试。
+         读不了也照实说（建是建好了）；用的是本来就放行的 operations/list。
+         结果滚进视野：按钮常常正贴着坞，下面那行字会被坞盖住 */
+      blab($('dAdd'), '测试中…');
+      try {
+        await api('operations/list', { fs: name + ':', remote: '', opt: { dirsOnly: true, noModTime: true, noMimeType: true } });
+        showMsg($('dMsg'), 'good', made + '，测试通过，可以去传输页使用了');
+      } catch (e2) { showMsg($('dMsg'), 'bad', made + '，但读不了：' + e2.message); }
+      after(300, () => $('dMsg').scrollIntoView({ block: 'center', behavior: 'smooth' }));
     } catch (e) { showMsg($('dMsg'), 'bad', '失败：' + e.message + '（授权码只能用一次，失败请重新拿码）'); }
     $('dAdd').disabled = false; blab($('dAdd'), '现在创建');   // 复位文案要跟 HTML 里的初值一致
   };
@@ -9636,7 +9669,7 @@ const HTML = `
              el('stop',{offset:'1','stop-color':COOL[k],'stop-opacity':'.3'})];
       s.lgs.forEach(x=>s.lg.appendChild(x));
       s.lead=L.mLeads.appendChild(el('line',{class:'m-lead',stroke:'url(#mlg'+i+')','stroke-width':2.4}));
-      s.tag=L.mTags.appendChild(el('text',{class:'m-tag','font-size':19,opacity:0}));
+      s.tag=L.mTags.appendChild(el('text',{class:'m-tag','font-size':innerWidth<=680?25:19,opacity:0}));
       s.tag.textContent=NAME[k];
       const lab=el('g',{class:'m-lab'}), inner=el('g',{class:'in'});
       s.dot=inner.appendChild(el('rect',{width:11,height:11,rx:3,y:-11,fill:COOL[k]}));
