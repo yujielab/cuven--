@@ -107,14 +107,34 @@ enum NewTitles {
     @MainActor
     private static func settle(_ items: [Item]) {
         let last = load()
-        var keys = last?.keys ?? []
-        let new = last == nil ? [] : fresh(items, seen: keys)
-        keys.formUnion(items.map(\.key))
-        guard save(Seen(keys: keys, at: Date().timeIntervalSince1970)), wanted else { return }
-        let mine = Set(RequestStore.shared.mine.map(\.key))
-        let names = new.filter { !mine.contains($0.key) }.map(\.name)
-        if !names.isEmpty { post(text(names)) }
+        // App 一打开，片库常常比「我的请求」先取到：那时用上次记下的
+        let asked = RequestStore.shared.mine
+        let mine = asked.isEmpty ? (last?.mine ?? []) : toldElsewhere(asked)
+        let keys = last?.keys ?? []
+        let new = last == nil ? [] : fresh(items, seen: keys.union(mine))
+        let all = keys.union(items.map(\.key))
+        guard save(Seen(keys: all, at: Date().timeIntervalSince1970, mine: mine)), wanted, !new.isEmpty else { return }
+        post(text(new.map(\.name)))
     }
+
+    /// 自己的请求里，到了会由「已就绪」的通知说的那几部：在跑的、已经好了的、等片源的。
+    /// 没能添加、取消了的不会再有那条通知，哪天片库里自己有了，照样算新片
+    private static func toldElsewhere(_ list: [RequestStatus]) -> Set<String> {
+        Set(list.filter { $0.state == .active || $0.state == .done || $0.hintCode == "nores" }.map(\.key))
+    }
+
+    /// 问到了我的请求（RequestStore）：记下来，下次打开 App 用。还没记过片库里有什么时不记：不然下一次会把整个片库当成新的
+    @MainActor
+    static func requested(_ list: [RequestStatus]) {
+        let mine = toldElsewhere(list)
+        guard mine != noted, var s = load() else { return }
+        noted = mine
+        guard s.mine != mine else { return }
+        s.mine = mine
+        _ = save(s)
+    }
+    /// 这一次打开 App 记到哪儿了：进度一直在变、请求没多没少的，不用每次都翻文件
+    @MainActor private static var noted: Set<String>?
 
     /// 和请求添加、预先缓存的通知一个样子
     private static func post(_ body: String) {
@@ -133,6 +153,8 @@ enum NewTitles {
         var keys: Set<String>
         /// 上次看的时候
         var at: Double
+        /// 上次问到的、会由「已就绪」说的那几部请求
+        var mine: Set<String>
     }
 
     /// 和片库清单放在一起；「清除缓存」清掉了就从头记（那一次不发）

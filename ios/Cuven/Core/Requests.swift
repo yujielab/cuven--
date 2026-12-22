@@ -655,6 +655,8 @@ final class RequestStore {
              many: { L("\($0) 部影片暂时没有片源。找到后会自动添加，并再次提醒你。") }, tag: 4)
         post(release, one: { L("\($0)已进入最终发行审批，就绪后会再提醒你。") }, many: { L("\($0) 部影片已进入最终发行审批，就绪后会再提醒你。") }, tag: 3)
         if !ready.isEmpty { refreshLibraryAfterRelease() }
+        // 告诉「新片上架通知」：这几部到了由上面的「已就绪」说，它不再说一遍
+        NewTitles.requested(list)
         items = list
         mine = list.sorted { $0.id > $1.id }
         RequestBasket.shared.dropSubmitted(list)

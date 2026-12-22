@@ -108,7 +108,8 @@ ${cut(req, 'static func signed(').replace('private ', '')}
   const nt = code('Cuven/Core/NewTitles.swift'), st = code('Cuven/Core/Stores.swift'), req = code('Cuven/Core/Requests.swift');
   ok(/static let notifyKey = NewTitles\.key/.test(code('Cuven/UI/AccountView.swift')) && /forKey: key\)/.test(nt), '「我的」里那个开关就是 NewTitles 看的那一个');
   ok(/need\.isEmpty \{ metaReady = true; NewTitles\.check\(self\); return \}/.test(st) && (st.match(/NewTitles\.check\(self\)/g) || []).length === 3, '片库、剧集载入完都看一眼（没有新文件名时也看）');
-  ok(/guard save\(Seen\([^\n]*wanted else/.test(cut(nt, 'private static func settle(')), '先记下再发：记不下来就不发，关着只记不发');
+  ok(/guard save\(Seen\([^\n]*wanted, !new\.isEmpty else/.test(cut(nt, 'private static func settle(')), '先记下再发：记不下来就不发，关着只记不发');
+  ok(/NewTitles\.requested\(/.test(cut(req, 'private func apply(_ list: [RequestStatus])')), '问到我的请求就告诉 NewTitles：这几部由「已就绪」说');
   swift.push([null, `
     typealias I = NewTitles.Item
     let now = Relative.date("2026-12-22T08:00:00Z")!
@@ -124,7 +125,37 @@ ${cut(req, 'static func signed(').replace('private ', '')}
     same(NewTitles.text([a.name]), "《片1》已上架，现在可以观看。", "一部")
     same(NewTitles.text(["《甲》", "《乙》", "《丙》"]), "《甲》、《乙》、《丙》已上架，现在可以观看。", "三部全写")
     same(NewTitles.text(["《甲》", "《乙》", "《丙》", "《丁》"]), "《甲》、《乙》、《丙》等影片已上架，现在可以观看。", "再多写「等影片」，不写数")
-  `, `enum RequestStatus { ${cut(req, 'static func key(src: String')} }
+
+    // 真的走一遍：第一次只记、多了才说、说过不再说；自己请求的由「已就绪」说
+    let recent = ISO8601DateFormatter().string(from: Date(timeIntervalSinceNow: -3_600))
+    func asked(_ id: Int, _ state: RequestStatus.State, _ hint: String? = nil) -> RequestStatus { RequestStatus(key: "movie-\\(id)-0", state: state, hintCode: hint) }
+    func open(_ ids: [Int], mine: [RequestStatus] = []) -> [String] {
+        NewTitles.posted = []
+        RequestStore.shared.mine = mine
+        NewTitles.settle(ids.map { movie($0, recent) })
+        return NewTitles.posted
+    }
+    try? FileManager.default.createDirectory(at: DiskCache.dir, withIntermediateDirectories: true)
+    NewTitles.requested([asked(7, .active)])
+    same(open([1, 2]), [], "第一次只记下片库里有什么，不发（先问到了请求也一样）")
+    same(open([1, 2, 3]), ["《片3》已上架，现在可以观看。"], "多了一部：说一声")
+    same(open([1, 2, 3]), [], "说过了不再说")
+    NewTitles.requested([asked(4, .active)])
+    same(open([1, 2, 3, 4, 5]), ["《片5》已上架，现在可以观看。"], "以前请求的那部到了，「我的请求」这次还没取到：也不说两遍")
+    same(open([1, 2, 3, 4, 5, 6, 7], mine: [asked(6, .done), asked(7, .failed, "nores")]), [], "「我的请求」里会说「已就绪」的，这里不说")
+    NewTitles.requested([asked(8, .active)])
+    NewTitles.requested([asked(8, .failed, "nores_end"), asked(9, .cancelled)])
+    same(open([1, 2, 3, 4, 5, 6, 7, 8, 9]).count, 1, "请求没成、取消了的，后来片库自己有了：照说")
+    NewTitles.wanted = false
+    same(open([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]), [], "开关关着：只记不发")
+    NewTitles.wanted = true
+    same(open([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]), [], "再打开：只说打开以后来的")
+    try? FileManager.default.removeItem(at: DiskCache.dir)
+  `, `struct RequestStatus {
+    enum State { case active, done, failed, cancelled }
+    var key: String, state: State, hintCode: String?
+${cut(req, 'static func key(src: String')}
+}
 enum Relative {
     static func date(_ s: String?) -> Date? {
         let f = ISO8601DateFormatter(), m = ISO8601DateFormatter()
@@ -132,11 +163,16 @@ enum Relative {
         return s.flatMap { m.date(from: $0) ?? f.date(from: $0) }
     }
 }
+enum DiskCache { static let dir = FileManager.default.temporaryDirectory.appendingPathComponent("cuven-new-titles-\\(UUID().uuidString)") }
+@MainActor final class RequestStore { static let shared = RequestStore(); var mine: [RequestStatus] = [] }
 enum NewTitles {
+    nonisolated(unsafe) static var wanted = true
+    nonisolated(unsafe) static var posted: [String] = []
+    static func post(_ body: String) { posted.append(body) }
 ${(/static let window.*/.exec(nt) || [''])[0]}
-${cut(nt, 'struct Item:')}
-${cut(nt, 'static func fresh(')}
-${cut(nt, 'static func text(')}
+    @MainActor static var noted: Set<String>?
+${['struct Item:', 'static func fresh(', 'static func text(', 'static func requested(', 'private static func toldElsewhere(', 'private static func settle(', 'private struct Seen:', 'private static var file:',
+    'private static func load()', 'private static func save('].map(m => (/settle|requested/.test(m) ? '@MainActor\n' : '') + cut(nt, m).replace(/private (static|struct)/, '$1')).join('\n')}
 }`]);
 
   ok(/<key>BGTaskSchedulerPermittedIdentifiers<\/key>\s*<array>\s*<string>[^<]*\.requests<\/string>/.test(read('Cuven/Info.plist'))
