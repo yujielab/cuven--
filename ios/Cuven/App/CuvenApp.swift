@@ -499,6 +499,8 @@ private struct NavShell: ViewModifier {
                         .transition(reduceMotion ? AnyTransition.opacity : AnyTransition.offset(y: 120).combined(with: .opacity))
                 }
             }
+            // 顶上的下载弹窗（用户要求 2026-12-22）：在标签页上面、登录层下面
+            .overlay { DownloadPillLayer(column: column, chrome: chrome) }
     }
 }
 
