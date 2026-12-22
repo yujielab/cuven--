@@ -1,5 +1,7 @@
 /**
- * Dropbox Video Proxy — Cloudflare Worker (v25.38 · 2026-12-22)
+ * Dropbox Video Proxy — Cloudflare Worker (v25.39 · 2026-12-22)
+ *
+ * v25.39 —— 在线字幕登录被拒过一次、后来登上了：自检页不再过了几个小时还写「被拒」（后台会照着发信，叫人去改密码）
  *
  * v25.38 —— 网页「即将加入 › 加入时邮件提醒我」又存得下了：v25.34 收紧编号的时候漏了网页发的 np-<TMDB 编号>，全被拒收，网页还照样说已设置
  *   · 点进额外电影文件夹（/ram-pack1）下面的文件夹又列得出来了：App 和网页发的是切掉 /ram 剩下的 -pack1/…，v25.34 起一律回 404
@@ -1608,7 +1610,7 @@ async function osLogin(env, { retry = false, log = null } = {}) {
   const fp = await osFingerprint(env);
   if (!retry && osLoginBad && osLoginBad.fp === fp && osLoginBad.until > now) return null;
   const saved = await r2GetJson(env, OS_R2 + 'token.json');
-  if (saved && saved.token && saved.user === user && saved.exp > now) return (osAuth = saved);
+  if (saved && saved.token && saved.user === user && saved.exp > now) { osLoginBad = null; return (osAuth = saved); }      // v25.39：别的实例登上了：以前被拒的那一次不算了
   if (!retry && saved && saved.fail && saved.fail.fp === fp && saved.fail.until > now) { osLoginBad = saved.fail; return null; }
   const res = await osCall(env, null, '/login', { method: 'POST', body: JSON.stringify({ username: user, password: pass }) }, log);
   if (!res.ok) {
@@ -1887,7 +1889,8 @@ async function osFeatLine(env) {
   if (!osOn(env)) return '— 未配置';
   if (!osUser(env) || !env.OPENSUBTITLES_PASSWORD) return '⚠️ 只有 API Key（下载配额按共享出口 IP 算）';
   const fp = await osFingerprint(env).catch(() => null);
-  const bad = osLoginBad && osLoginBad.fp === fp && [400, 401, 403].includes(osLoginBad.status) ? osLoginBad : null;
+  /* v25.39：只说一小时以内、之后又没登上的。以前被拒过一次、后来登上了，这个实例几个小时以后还写「被拒」，控制台就发信叫人去改密码 */
+  const bad = osLoginBad && osLoginBad.fp === fp && [400, 401, 403].includes(osLoginBad.status) && Date.now() - osLoginBad.at < 3600e3 && !(osAuth && osAuth.user === osUser(env) && osAuth.exp > Date.now()) ? osLoginBad : null;
   return bad ? `⚠️ 账号登录被拒（HTTP ${bad.status}），现在只用 API Key：原因看 App 账户页「在线字幕」那一行` : '✅ 账号登录';
 }
 
@@ -2039,7 +2042,7 @@ function osVttFull(cues, dur) {
   return out.join('\n');
 }
 
-const STREAM_VER = 'v25.38';
+const STREAM_VER = 'v25.39';
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 //  v25.17：OpenSubtitles 上所有语言的字幕（目录 + 有人选了才下载）、增强搜索、调用记录（后台诊断）
