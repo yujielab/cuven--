@@ -2,7 +2,7 @@
 //   SWIFTC=/路径/swiftc node tests/external.mjs
 // 把 App 里那几个文件和一个小程序（external/main.swift）一起编，本机代理换成它自己的；WebDAV 服务器由 external/dav.mjs 装。
 // 查的是：登录（Basic、Digest）、口令不外泄、跳到网盘直链、传一半断掉、原文件和放出来的一帧不差、外挂字幕、拖动进度、服务器转码那条路的字幕。
-// 在 Mac 上跑时，每一样再用系统的播放器（AVPlayer）放一遍，另外多查自签证书和 HEVC HDR10：这些 Linux 上没有。
+// 在 Mac 上跑时，每一样再用系统的播放器（AVPlayer）放一遍，另外多查自签证书和几种音轨：这些 Linux 上没有。
 // 各家服务器的目录、认名字、Emby / Jellyfin 的接口、MKV 和 MP4 的细节各有自己的测试。没有 swiftc 或 ffmpeg 就跳过。
 //   EXTERNAL_DIR：样片放哪儿（默认临时目录，跑完删掉），下次接着用；EXTERNAL_BIN：用编好的小程序，不重编
 import crypto from 'node:crypto';
@@ -56,10 +56,9 @@ async function media() {
     sh('ffmpeg', [...base, '-map', '0:v', '-map', '1:a', ...x264, '-bf', '0', '-c:a', 'ac3', '-output_ts_offset', '10', '-muxdelay', '0', '-muxpreload', '0', '-f', 'hls', '-hls_time', '4', '-hls_playlist_type', 'vod', '-hls_segment_filename', at('ts%d.ts'), at('ts.m3u8')]),
     sh('ffmpeg', [...base, '-map', '0:v', '-map', '1:a', ...x264, '-c:a', 'ac3', '-f', 'hls', '-hls_time', '4', '-hls_playlist_type', 'vod', '-hls_segment_type', 'fmp4', '-hls_fmp4_init_filename', 'fm-init.mp4', '-hls_segment_filename', at('fm%d.m4s'), at('fm.m3u8')]),
     ...!MAC ? [] : [
-      // 没有字幕、三种音轨、10 位的 HDR10；和手机拍的那种 MOV
-      sh('ffmpeg', [...base, '-map', '0:v', '-map', '1:a', '-map', '2:a', '-map', '1:a', '-c:v', 'libx265', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p10le', '-b:v', '3M', '-g', '48',
-        '-color_primaries', 'bt2020', '-color_trc', 'smpte2084', '-colorspace', 'bt2020nc', '-x265-params', 'log-level=error:pools=2:hdr10=1:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1):max-cll=1000,400',
-        '-c:a:0', 'eac3', '-ac:a:0', '6', '-c:a:1', 'flac', '-c:a:2', 'aac', '-metadata:s:a:0', 'language=eng', '-metadata:s:a:1', 'language=jpn', '-metadata:s:a:2', 'language=fre', at('hdr.mkv')]),
+      // 没有字幕、三种音轨、10 位的 HEVC（不做 HDR 的：没有 HDR 屏幕的 Mac 不肯放，-11868）；和手机拍的那种 MOV
+      sh('ffmpeg', [...base, '-map', '0:v', '-map', '1:a', '-map', '2:a', '-map', '1:a', '-c:v', 'libx265', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p10le', '-b:v', '3M', '-g', '48', '-x265-params', 'log-level=error:pools=2',
+        '-c:a:0', 'eac3', '-ac:a:0', '6', '-c:a:1', 'flac', '-c:a:2', 'aac', '-metadata:s:a:0', 'language=eng', '-metadata:s:a:1', 'language=jpn', '-metadata:s:a:2', 'language=fre', at('ten.mkv')]),
       sh('ffmpeg', [...base, '-map', '0:v', '-map', '1:a', '-c:v', 'libx265', '-preset', 'ultrafast', '-x265-params', 'log-level=error:pools=2', '-b:v', '2M', '-tag:v', 'hvc1', '-c:a', 'aac', at('phone.mov')]),
     ],
   ]);
@@ -75,8 +74,7 @@ function finish() {
 // ── 小程序：一行一条命令 ─────────────────────────────────────────
 class App {
   constructor() {
-    // Mac 上按中文系统来：轨道的名字是系统按系统语言起的
-    this.p = spawn(bin, MAC ? ['-AppleLanguages', '(zh-Hans)'] : [], { stdio: ['pipe', 'pipe', 'ignore'], env: clean });
+    this.p = spawn(bin, [], { stdio: ['pipe', 'pipe', 'ignore'], env: clean });
     this.n = 0; this.wait = new Map();
     readline.createInterface({ input: this.p.stdout }).on('line', l => { let j; try { j = JSON.parse(l); } catch { return; } this.wait.get(j.id)?.(j); this.wait.delete(j.id); });
     this.p.on('exit', (c, s) => { this.dead = `exit ${c} ${s}`; for (const f of this.wait.values()) f({ error: this.dead }); });
@@ -158,7 +156,7 @@ async function watch(app, url, title, { audio = [''], subs = {}, size = '960,540
   const mine = turn.then(() => app.ask('screen', { url, steps }, 150_000));
   turn = mine.catch(() => {});
   const r = await mine, t = `AVPlayer ${title}`;
-  if (process.env.EXTERNAL_LOUD) console.log(t, JSON.stringify(r));
+  if (process.env.EXTERNAL_LOUD) console.log(t, JSON.stringify(r), /m3u8/.test(url) ? (await get(url)).text.match(/^#EXT-X-MEDIA.*$/gm)?.join('\n') : '');
   ok(r.ready && !r.error, `${t}：肯放`, r);
   if (!r.ready) return;
   ok(Math.abs(r.duration - 36) < 0.3 && r.size?.join() === size, `${t}：时长、画面大小对`, [r.duration, r.size]);
@@ -331,23 +329,16 @@ async function certificate() {
   app.end(); dav.close();
 }
 async function rich() {
-  const app = new App(), dav = await new Dav({ '电影/Tenet (2020)/Tenet.2020.2160p.HDR.HEVC.mkv': at('hdr.mkv'), '电影/Home (2019)/Home.2019.mov': at('phone.mov') }).listen();
+  const app = new App(), dav = await new Dav({ '电影/Tenet (2020)/Tenet.2020.2160p.HEVC.mkv': at('ten.mkv'), '电影/Home (2019)/Home.2019.mov': at('phone.mov') }).listen();
   await app.ask('find', { kind: 'webdav', address: dav.address });
   await app.ask('signin', { user: dav.user, password: dav.pass });
   const c = (await app.ask('catalog')).catalog, of = t => c?.movies.find(m => m.title === t)?.files[0];
   const o = await app.ask('open', { file: of('Tenet') }), m = await app.ask('open', { file: of('Home') });
-  ok(o.index?.range === 'PQ' && o.index.audio.map(a => a.mode).join() === 'copy,copy,copy', 'HDR10：认得出来，三条音轨都原样放', o);
+  ok(o.index?.audio.map(a => `${a.codec} ${a.mode}`).join() === 'ec-3 copy,flac copy,aac copy', 'HEVC 10 位：三条音轨都原样放', o);
   ok(m.how === 'file' && /file\.mov$/.test(m.url), 'MOV：原样放', m);
-  // 没有 HDR 屏幕的 Mac 不肯放只有 HDR 一档的（-11868；手机都放得了）：主列表里不写 VIDEO-RANGE 再放，查的是分段和三种音轨
-  const sdr = http.createServer(async (q, r) => {
-    const x = await get(new URL('.' + q.url, o.url));
-    r.writeHead(x.code, { 'Content-Type': x.type });
-    r.end(q.url.endsWith('master.m3u8') ? x.text.replace(/,VIDEO-RANGE=\w+/g, '') : x.b);
-  });
-  await new Promise(r => sdr.listen(0, '127.0.0.1', r));
-  await watch(app, `http://127.0.0.1:${sdr.address().port}/master.m3u8`, 'HDR10', { audio: ['en', 'ja', 'fr'] });
+  await watch(app, o.url, 'HEVC 10 位', { audio: ['en', 'ja', 'fr'] });
   await watch(app, m.url, 'MOV');
-  app.end(); dav.close(); sdr.closeAllConnections(); sdr.close();
+  app.end(); dav.close();
 }
 
 await Promise.all([basic(), digest(), redirect()]);

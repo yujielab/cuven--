@@ -40,7 +40,7 @@ final class Screening: NSObject, AVPlayerItemLegibleOutputPushDelegate {
         out["duration"] = tidy(s.item.duration.seconds)
         let audible = try? await s.item.asset.loadMediaSelectionGroup(for: .audible), legible = try? await s.item.asset.loadMediaSelectionGroup(for: .legible)
         func list(_ g: AVMediaSelectionGroup?) -> [[String: Any]] {
-            (g?.options ?? []).map { ["name": $0.displayName, "lang": $0.extendedLanguageTag ?? "", "playable": $0.isPlayable, "default": $0 == g?.defaultOption,
+            (g?.options ?? []).map { ["name": $0.displayName(with: Locale(identifier: "zh-Hans")), "plain": $0.displayName, "lang": $0.extendedLanguageTag ?? "", "playable": $0.isPlayable, "default": $0 == g?.defaultOption,
                                           "forced": $0.hasMediaCharacteristic(.containsOnlyForcedSubtitles)] }
         }
         out["audible"] = list(audible)

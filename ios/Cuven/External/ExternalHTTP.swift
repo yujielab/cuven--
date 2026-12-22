@@ -216,16 +216,31 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
     }
 
     #if canImport(Security)
-    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
+    /// 证书、口令都来这里问（没写 session 那一级的，系统就全问这一个）
+    func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
                     completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
         let space = challenge.protectionSpace
-        guard space.authenticationMethod == NSURLAuthenticationMethodServerTrust, space.host.lowercased() == host,
-              let trust = space.serverTrust else { return completionHandler(.performDefaultHandling, nil) }
-        if SecTrustEvaluateWithError(trust, nil) { return completionHandler(.performDefaultHandling, nil) }
-        guard let leaf = (SecTrustCopyCertificateChain(trust) as? [SecCertificate])?.first else { return completionHandler(.performDefaultHandling, nil) }
-        let mark = SHA256.hash(data: SecCertificateCopyData(leaf) as Data).map { String(format: "%02x", $0) }.joined()
-        if mark == trusted { return completionHandler(.useCredential, URLCredential(trust: trust)) }
-        stranger = mark
+        switch space.authenticationMethod {
+        case NSURLAuthenticationMethodServerTrust:
+            guard space.host.lowercased() == host, let trust = space.serverTrust, !SecTrustEvaluateWithError(trust, nil),
+                  let leaf = (SecTrustCopyCertificateChain(trust) as? [SecCertificate])?.first else { break }
+            let mark = SHA256.hash(data: SecCertificateCopyData(leaf) as Data).map { String(format: "%02x", $0) }.joined()
+            if mark == trusted { return completionHandler(.useCredential, URLCredential(trust: trust)) }
+            stranger = mark
+        case NSURLAuthenticationMethodClientCertificate:
+            break
+        default:
+            // 401：口令我们自己带，对不对由 again 看。别的答法系统都先把同一个请求原样再发一遍，才把回应交过来：
+            // 密码错一次就算了两次，有的服务器错几次就锁。回应的头这里就有，拿它交差，这个请求到此为止
+            guard !space.isProxy(), let job = jobs[task.taskIdentifier], let t = job.task, let w = job.waiting,
+                  let http = challenge.failureResponse as? HTTPURLResponse else { break }
+            let body = ExternalBody(response: http, url: task.currentRequest?.url ?? http.url, task: t, bare: job.bare)
+            body.end(nil)
+            job.body = body
+            job.waiting = nil
+            completionHandler(.cancelAuthenticationChallenge, nil)
+            return w.resume(returning: body)
+        }
         completionHandler(.performDefaultHandling, nil)
     }
     #endif
@@ -353,7 +368,13 @@ final class ExternalBody: @unchecked Sendable {
         let stop = !paused && held > Self.high
         if stop { paused = true }
         lock.unlock()
-        if stop { task.suspend() }
+        guard stop else { return }
+        task.suspend()
+        // 就在这一瞬间那头用掉了、先放了手：放在按住前面的不算数，再放一次，不然就一直按着了
+        lock.lock()
+        let go = !paused
+        lock.unlock()
+        if go { task.resume() }
     }
 
     fileprivate func end(_ e: ExternalError?) {

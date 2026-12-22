@@ -58,11 +58,12 @@ struct WebDAVClient: Sendable {
     private static let body = Data(("<?xml version=\"1.0\" encoding=\"utf-8\"?>"
         + "<D:propfind xmlns:D=\"DAV:\"><D:prop><D:resourcetype/><D:getcontentlength/><D:getlastmodified/></D:prop></D:propfind>").utf8)
 
-    /// 回来的条目，和下一页的查询串（没有下一页是 nil）
-    private func propfind(_ href: String, depth: String) async throws -> ([WebDAVXML.Item], String?) {
+    /// 回来的条目，和下一页的查询串（没有下一页是 nil）。
+    /// knock：登录、开始读清单的头一下。这时的 429 是「密码输错太多次，锁几分钟」（Alist、OpenList），锁着的时候每敲一次又重新算起：不再试
+    private func propfind(_ href: String, depth: String, knock: Bool = false) async throws -> ([WebDAVXML.Item], String?) {
         guard let url = URL(string: origin + href) else { throw ExternalError.badAddress }
-        // Alist 列网盘的文件夹要去问网盘，慢的时候几十秒
-        var r = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
+        // Alist 列网盘的文件夹要去问网盘，慢的时候几十秒（正好 60 是系统的默认值，ExternalHTTP 会当成没写）
+        var r = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 75)
         r.httpMethod = "PROPFIND"
         r.setValue(depth, forHTTPHeaderField: "Depth")
         r.setValue("application/xml; charset=utf-8", forHTTPHeaderField: "Content-Type")
@@ -77,7 +78,7 @@ struct WebDAVClient: Sendable {
             if (200..<300).contains(code) { return (try WebDAVXML.parse(data), Self.nextPage(res.value(forHTTPHeaderField: "Link"))) }
             let asked = res.value(forHTTPHeaderField: "Retry-After").flatMap { Double($0.trimmingCharacters(in: .whitespaces)) }
             // 让等太久的（坚果云一封就是半小时）不等：先交差，下次再来
-            guard code == 429 || code == 503, turn < 3, (asked ?? 0) <= 30 else { throw Self.problem(code) }
+            guard code == 503 || code == 429 && !knock, turn < 3, (asked ?? 0) <= 30 else { throw Self.problem(code) }
             try await pause(max(asked ?? 0, patience * Double(1 << turn)))
         }
         throw ExternalError.unreachable
@@ -119,14 +120,16 @@ struct WebDAVClient: Sendable {
     /// 登录得上、真是 WebDAV：不抛错
     func check() async throws {
         do {
-            guard try await !propfind(Self.slashed(home.href), depth: "0").0.isEmpty else { throw ExternalError.notServer }
+            guard try await !propfind(Self.slashed(home.href), depth: "0", knock: true).0.isEmpty else { throw ExternalError.notServer }
         } catch ExternalError.badResponse { throw ExternalError.notServer }        // 回了 200，但是个网页
     }
 
     /// 一个文件夹里直接有什么（不含它自己）。folder：解码过的路径，从主机根开始
-    func list(_ folder: String) async throws -> [Entry] {
+    func list(_ folder: String) async throws -> [Entry] { try await list(folder, knock: false) }
+
+    private func list(_ folder: String, knock: Bool) async throws -> [Entry] {
         let p = place(folder)
-        do { return try await children(of: p) } catch ExternalError.notFound {
+        do { return try await children(of: p, knock: knock) } catch ExternalError.notFound {
             // Mac 拷过去的名字存成 NFD（「é」「が」是两个码点），照 NFC 编出来的地址是另一个名字
             guard !p.path.utf8.elementsEqual(p.path.decomposedStringWithCanonicalMapping.utf8), let real = try await walk(to: p.path) else {
                 throw ExternalError.notFound
@@ -144,13 +147,13 @@ struct WebDAVClient: Sendable {
             .map { ExternalRoot(id: $0.path, name: $0.name, type: nil) }
     }
 
-    private func children(of folder: Place) async throws -> [Entry] {
+    private func children(of folder: Place, knock: Bool = false) async throws -> [Entry] {
         let own = Self.slashed(folder.href)
         var out: [Entry] = []
         var seen: Set<String> = []
         var href = own
         for _ in 0..<400 {
-            let (items, more) = try await propfind(href, depth: "1")
+            let (items, more) = try await propfind(href, depth: "1", knock: knock && href == own)
             let before = out.count
             for e in Self.entries(items, in: folder) where seen.insert(e.path).inserted { out.append(e) }
             guard let more, out.count > before, own + "?" + more != href else { break }
@@ -427,7 +430,7 @@ struct WebDAVClient: Sendable {
     private func open(_ stop: Stop) async -> Result<Found, ExternalError> {
         for turn in 0... {
             do {
-                let l = stop.depth == 0 ? try await list(stop.place.path) : try await children(of: stop.place)
+                let l = stop.depth == 0 ? try await list(stop.place.path, knock: true) : try await children(of: stop.place)
                 return .success(Self.sift(l, stop))
             } catch let e as ExternalError {
                 guard e == .unreachable, turn == 0, (try? await pause(patience)) != nil else { return .failure(Task.isCancelled ? .cancelled : e) }
