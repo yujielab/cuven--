@@ -1,6 +1,11 @@
 /**
  * Cuven 请求添加 Worker（tj.cuven.us）v3.4
  *
+ * v3.5.8 用户看到的「我的请求」（App 到现在都不显示 hint，只显示第几步、百分比、成没成和最上面那张卡）
+ *   · 额度用完、来源全慢停着、刹车的时候不给凑批 / 停着的批量：App 不再写几天的「即将开始」「正在估算剩余时间」
+ *   · 因为外面的原因失败、自己还会再来的一直当在进行，不来回报「未能添加」；hint 说得清楚（知道重置日才写日子）
+ *   · 有人请求的比自动拉片的先：推送、开批、单个传、自己放回去
+ *
  * v3.5.7 停干净、手机面板
  *   · 取消 / 删掉在传的单个：先停它的作业，没停成的记在 tj_kv 的 stop:*，定时任务接着停；批量在跑、作业号没找到的，刹车时按统计组停（传输 925 起）
  *   · 面板（手机）：底部四个页签（概况 / 请求 / 设置 / 日志），第一页就能暂停、恢复、看 PikPak 流量和限速；请求能只看「要留意」的；
@@ -472,7 +477,7 @@
  * 控制面板接口（x-admin-key: ADMIN_KEY）：/admin/api/state · cfg · pk · links · req · add · tick
  */
 
-const VER = 'tj 3.5.7';
+const VER = 'tj 3.5.8';
 const MIN = 60000, HOUR = 3600000, DAY = 86400000;
 const LIMIT = {
   userActive: 50,         // 一个用户同时进行中的请求（2.6：请求中心一次能提交 50 部）
@@ -2290,7 +2295,7 @@ async function revive(c){
   if (await trafficHold(c) || c.memo.rel && c.memo.rel.phase !== 'open') return 0;      // 3.4.3：还在试着放行，先不添
   if (!(await lease(c.env, 'revive', LIMIT.revEvery - 5000))) return 0;
   const rows = ((await d.prepare("SELECT * FROM tj_req INDEXED BY tj_req_stage WHERE stage = 'failed' AND since >= ? ORDER BY since LIMIT 500")
-    .bind(t - LIMIT.revDays * DAY).all()).results || []).map(rowOf).filter(r => { r.nr = nextRev(r); return r.nr.at && r.nr.at <= t; });
+    .bind(t - LIMIT.revDays * DAY).all()).results || []).map(rowOf).filter(r => { r.nr = nextRev(r); return r.nr.at && r.nr.at <= t; }).sort((a, b) => byUser(b) - byUser(a));      // 3.5.8：有人请求的先放回去
   if (!rows.length) return 0;
   const dsts = (await tfCaps(c)).dsts, full = Object.entries(await fullMap(c)).some(([k, f]) => f.until > t && (!dsts.length || dsts.includes(k))),      // 到点了没人去试的不挡：放回去的就是去试的那一部
          down = Object.keys(DEPS).some(k => depOpenUntil(c, k));
@@ -4006,6 +4011,7 @@ function schedule(rows){
   /* 最后按编号（2.6）：请求中心一次提交的 created 都一样，以前靠 D1 按 next 索引回来的顺序（同一时刻的按编号），
      加了 stage 索引以后 D1 可能换一个索引、回来的顺序跟着变；写明白，不看 D1 挑哪个索引 */
   return list.sort((a, b) => (STAGE_PRI[b.stage] || 0) - (STAGE_PRI[a.stage] || 0)
+    || byUser(b) - byUser(a)                             // 3.5.8：有人请求的先，自动拉片的让一让
     || (a._fair || 0) - (b._fair || 0)
     || b.users.length - a.users.length
     || (a.next || 0) - (b.next || 0)
@@ -4881,7 +4887,7 @@ async function batchGate(c){
   const xf = relay ? relay.xf : (soloXf || budgetOf(cfg));
   c.memo.plan = null;                                // 2.9：开了 = 等着的已经走了，这一轮记下的凑批计划作废
   const max = Math.min(clamp(cfg.batchMax || CFG_DEF.batchMax, 1, LIMIT.batchMax), room);
-  const sorted = rel ? relSort(ready.slice()) : ready.slice().sort((a, b) => (a.since || 0) - (b.since || 0) || b.users.length - a.users.length || a.id - b.id);
+  const sorted = rel ? relSort(ready.slice()) : ready.slice().sort((a, b) => byUser(b) - byUser(a) || (a.since || 0) - (b.since || 0) || b.users.length - a.users.length || a.id - b.id);
   let pick = sorted.slice(0, max), dst = '';
   /* 3.3 多个 Dropbox：一部剧一组（同一部剧的几季算一组），第一个不用等的组定这一批去哪（主 Dropbox 优先），
      后面去同一个目标、装得下的组跟进来；去别的目标的下一批再开；都装不下就不开 */
@@ -4905,7 +4911,7 @@ async function batchGate(c){
     };
     pick = fit(sorted);
     /* 3.4.1：先来先进，装不下全部时看看小的先进能不能多进几部 */
-    if (why1 && !f){ const p2 = fit(sorted.slice().sort((x, y) => estBytes(x) - estBytes(y))); if (p2.length > pick.length) pick = p2; }
+    if (why1 && !f){ const p2 = fit(sorted.slice().sort((x, y) => byUser(y) - byUser(x) || estBytes(x) - estBytes(y))); if (p2.length > pick.length) pick = p2; }
     if (why1) c.memo.dstFull = why1;
     if (!pick.length) return show(why1, 0);
   } else if (sm){
@@ -5106,7 +5112,7 @@ async function tickRun(env, cfg, t){
     try { await batchStep(c); await batchGate(c); }
     catch (e){ if (!e.budget) console.error('批量传输：', e && e.message); }
     await flush(c);
-    const rows = (await d.prepare(`SELECT * FROM tj_req INDEXED BY tj_req_stnext WHERE stage IN (${ACTIVE.map(() => '?').join(',')}) AND next <= ? ORDER BY next ASC LIMIT 60`)
+    const rows = (await d.prepare(`SELECT * FROM tj_req INDEXED BY tj_req_stnext WHERE stage IN (${ACTIVE.map(() => '?').join(',')}) AND next <= ? ORDER BY users = '["admin"]', next ASC LIMIT 60`)
       .bind(...ACTIVE, now()).all()).results || [];
     const list = schedule(rows);
     out.due = list.length;
@@ -5202,7 +5208,27 @@ function stepProgress(r){
   }
 }
 /** 3.5 给 App 的「为什么在等」（可选字段，老版本 App 不认）：只说大概，不带网盘、版本、内部步骤。App 按 hintCode 用自己的话（中英） */
-const HINT = { queue: '正在排队，轮到后会自动继续', busy: '暂时繁忙，恢复后会自动继续', source: '正在等待来源，时间可能较长', nores: '暂时没有可用的资源，有了会自动添加', nores_end: '暂时没有可用的资源' };
+const HINT = { queue: '正在排队，轮到后会自动继续', busy: '暂时繁忙，恢复后会自动继续', source: '正在等待来源，时间可能较长', nores: '暂时没有可用的资源，有了会自动添加', nores_end: '暂时没有可用的资源', slow: '传输比平时慢，仍在继续' };
+/** 3.5.8 整个系统这会儿在等什么（给 App 的话用）：本月额度用完（reset = 已经知道的重置时刻，不知道 = 0）、来源全慢（hold / trickle）、刹车、停着没在传的批量。
+    只在有进行中的请求时读一次 */
+async function appCtx(env, cfg){
+  const [tr, sl, bs] = await Promise.all([kvGet(env, 'pk:traffic').catch(() => null), kvGet(env, 'pk:slow').catch(() => null),
+    (await db(env)).prepare("SELECT id, data FROM tj_batch WHERE ended = 0 AND stage = 'copy'").all().catch(() => ({ results: [] }))]);
+  const over = !!(tr && tr.at && !tr.off), all = !!(sl && sl.webdav && sl.native && !(sl.until && sl.until <= now()));
+  const held = new Map((bs.results || []).map(batchOf).filter(b => !b.d.job && !b.d.running && B_HELD.has(b.d.wait)).map(b => [b.id, b.d.wait]));
+  return { over, reset: over && tr.resetAt > now() ? tr.resetAt : 0, slow: !over && all ? sl.mode || 'hold' : '', hold: !!(cfg && cfg.copyHold), held };
+}
+const B_HELD = new Set(['pktraffic', 'copyhold', 'space', 'pkverify']);
+const quotaHint = (x) => { const d = x && x.reset ? new Date(x.reset + 8 * HOUR) : null; return '本月的额度用完了，' + (d ? '大约 ' + (d.getUTCMonth() + 1) + ' 月 ' + d.getUTCDate() + ' 日之后' : '恢复后') + '会自动继续'; };
+/** 回 [hintCode, 那句话]；没有要说的 = null */
+function hintFor(r, state, x){
+  const w = r.d.wait || r.d.batch && x && x.held.get(r.d.batch) || '';
+  if (state === 'active' && w === 'pktraffic') return ['busy', quotaHint(x)];
+  if (state === 'active' && w === 'pkslow') return ['busy', '最近传输很慢，先排着，恢复后会自动继续'];
+  const h = hintOf(w === (r.d.wait || '') ? r : { ...r, d: { ...r.d, wait: w } }, state);
+  if (h) return [h, HINT[h]];
+  return state === 'active' && r.stage === 'copy' && x && x.slow === 'trickle' ? ['slow', HINT.slow] : null;
+}
 function hintOf(r, state){
   if (state === 'failed') return revCode(r) === 'nores' ? (nextRev(r).at ? 'nores' : 'nores_end') : '';
   if (state !== 'active') return '';
@@ -5212,14 +5238,17 @@ function hintOf(r, state){
   if (r.stage === 'download' && now() - (r.d.pat || r.since || 0) > 30 * MIN) return 'source';
   return '';
 }
+const OUTSIDE = new Set(['pk_traffic', 'dropbox_full', 'dep', 'vps', 'auth', 'pk_full', 'pk_mismatch']);
 /** 一条请求的进度。internal = 控制面板用：多带内部说明（note）、当前规格、试过几个。
     给 App 的不带这些——用户不该看到推到哪个网盘、哪个版本、下载出了什么错 */
-function view(r, internal, gate, raw){
-  /* 3.5：失败了可是自己马上（一天内）还会再来的，App 上先当还在进行：不来回报「未能添加」；「没资源」照实说 */
+function view(r, internal, gate, raw, x){
+  /* 3.5：失败了可是自己马上（一天内）还会再来的，App 上先当还在进行：不来回报「未能添加」；「没资源」照实说。
+     3.5.8：外面的原因（流量、空间、授权、连不上）只要还会自己再来，不管隔几天都当在进行：以前隔到 3 天的那一次先报「未能添加」，
+     放回去又变成进行中，再失败又通知一次；而且这些事请求的人什么都做不了 */
   if (!internal && !raw && r.stage === 'failed' && revCode(r) !== 'nores'){
     const a = nextRev(r);
-    if (a.at && a.at < Math.max(now(), r.since || 0) + DAY + HOUR){
-      const v = view({ ...r, stage: r.d.lastStage && STEP_OF[r.d.lastStage] ? r.d.lastStage : 'queued', bat: 0, d: { ...r.d, wait: 'again' } }, false, gate);
+    if (a.at && (OUTSIDE.has(a.code) || a.at < Math.max(now(), r.since || 0) + DAY + HOUR)){
+      const v = view({ ...r, stage: r.d.lastStage && STEP_OF[r.d.lastStage] ? r.d.lastStage : 'queued', bat: 0, d: { ...r.d, wait: x && x.over && a.code === 'pk_traffic' ? 'pktraffic' : 'again' } }, false, gate, 0, x);
       return v;
     }
   }
@@ -5235,7 +5264,7 @@ function view(r, internal, gate, raw){
   if (r.bid > 0) out.bid = r.bid;
   if (r.bat > 0 && ['copy', 'verify', 'purge'].includes(r.stage)) out.batch = r.bat;
   if (r.stage === 'ready' && gate) out.wait = { ready: gate.ready, need: gate.need };
-  if (!internal){ const h = hintOf(r, state); if (h){ out.hintCode = h; out.hint = HINT[h]; } }
+  if (!internal){ const h = hintFor(r, state, x); if (h) [out.hintCode, out.hint] = h; }
   if (internal){
     out.note = r.note || '';
     out.spec = r.d.cur ? { res: r.d.cur.res || '', labels: r.d.cur.labels || [], size: r.d.cur.size || '' } : null;
@@ -5663,8 +5692,9 @@ async function appRequests(env, user, request){
       UNION ALL SELECT * FROM tj_req INDEXED BY tj_req_stage WHERE ${ENDED_SQL} AND since > ? AND ${mineQ}
       ORDER BY id DESC LIMIT 60`).bind(user, t - 30 * DAY, user).all();
   const rows = (res.results || []).map(rowOf);
-  const gate = rows.some(r => r.stage === 'ready') ? await gateInfo(env, await loadCfg(env)) : null;
-  const body = JSON.stringify({ items: rows.map(r => view(r, false, gate)) });
+  const live = rows.some(r => !['done', 'cancelled'].includes(r.stage)), cfg = live ? await loadCfg(env) : null;
+  const gate = rows.some(r => r.stage === 'ready') ? await gateInfo(env, cfg) : null, x = live ? await appCtx(env, cfg) : null;
+  const body = JSON.stringify({ items: rows.map(r => view(r, false, gate, 0, x)) });
   const tag = 'W/"' + md5(body).slice(0, 20) + '"';
   const h = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', etag: tag };
   if (request && request.headers.get('if-none-match') === tag) return new Response(null, { status: 304, headers: h });
@@ -5709,8 +5739,11 @@ async function appFlow(env, user, request){
       ORDER BY (b.stage = 'copy') DESC, CASE WHEN b.stage = 'copy' THEN -b.id ELSE b.id END DESC LIMIT 1`).bind(user).first()
   ]);
   gate.mine = (mineReady && mineReady.n) || 0;
+  /* 3.5.8 App 的卡片：gate 在 =「等待传输 · 即将开始」，batch 在 =「正在传输 · 剩余…」。额度用完、来源全慢停着、刹车的时候几天都不会开始：不给 */
+  const x = gate.mine || bx ? await appCtx(env, cfg) : null;
+  if (x && (x.over && cfg.overTraffic !== 'webdav' || x.slow === 'hold' || x.hold)) gate.mine = 0;
   let batch = null;
-  if (bx){
+  if (bx && !x.held.has(bx.id)){
     const b = batchOf(bx);
     const mine = ((await d.prepare(`SELECT id FROM tj_req WHERE bat = ? AND stage NOT IN ('cancelled', 'failed')
         AND EXISTS (SELECT 1 FROM json_each(tj_req.users) WHERE value = ?) ORDER BY id`).bind(b.id, user).all()).results || []).map(x => x.id);

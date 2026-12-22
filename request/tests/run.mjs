@@ -2103,7 +2103,7 @@ const PK500 = () => J({ error: 'internal_error', error_code: 500 }, 500);
     !/^SELECT \* FROM tj_req ORDER BY id DESC LIMIT 200$/.test(s.trim()));
   const hot = all.filter(s => /INDEXED BY/.test(s));
   ok(!scans(all).length, '/app/requests、面板、限额、一轮定时任务的查询没有一条把 tj_req 整张表读一遍（400 行历史）', scans(all));
-  ok(['ORDER BY next ASC', "stage = 'done' AND next > 0", 'UNION ALL', 'COUNT(*)', 'ORDER BY since, id', 'ORDER BY id DESC LIMIT 200'].every(k => hot.some(s => s.includes(k))),
+  ok(['next ASC LIMIT 60', "stage = 'done' AND next > 0", 'UNION ALL', 'COUNT(*)', 'ORDER BY since, id', 'ORDER BY id DESC LIMIT 200'].every(k => hot.some(s => s.includes(k))),
      '每轮挑到期的、libNudge、/app/requests、限额、追踪、面板进行中的那几条都写了 INDEXED BY', hot.map(s => s.replace(/\s+/g, ' ').slice(0, 80)));
   env.DB.db.exec('ANALYZE');
   try {
@@ -3245,7 +3245,7 @@ env.DB.prepare = prepSt;
   };
   const [, vj] = await call('GET', '/version');
   /* 2.9 改了：VER 是 tj 2.9；3.0 又改成 tj 3.0（下面几条都按 vj.ver 比，部署前的 tj 2.8 缓存照旧不用） */
-  ok(vj && vj.ver === 'tj 3.5.7', 'VER 是 tj 3.5.7', vj);
+  ok(vj && vj.ver === 'tj 3.5.8', 'VER 是 tj 3.5.8', vj);
 
   /* 部署之前（tj 2.8）这一个小时里缓存下的：目录页一格一份（宽的、还新鲜）、默认参数拼好的回包。key 和 2.8 算出来的一模一样。
      影片库已经是认 ystrict 的（strict = true）= README 写的顺序：先影片库 v7.3、再 tj 2.8.1 */
@@ -5354,6 +5354,83 @@ env.DB.prepare = prepSt;
       W.batchJobless = 0; W.stopOld = 0; W.stopDown = null;
     }
     noOpen();
+  }
+
+  /* 3.5.8 用户在「我的请求」里读到什么。每种状态各造一条，按 App 的写法拼出来（App 不显示 hint）；TABLE=1 打印成表 */
+  {
+    const STEP = ['等待制片商', '等待回应', '等待品质管理', '等待传输', '最终发行审批'], INNER = /PikPak|dropbox|rclone|VPS|WebDAV|Worker|copyHold|作业|远端|网盘|规格|批量|\d+ ?路|流量|人机|授权|\/auto/i;
+    const card = (x) => x.state === 'done' ? '已就绪' : x.state === 'failed' ? '未能添加 · 无法添加这部影片。请稍后再试。' : x.state === 'cancelled' ? '已取消' : 'STEP ' + x.step + ' OF 5 · ' + STEP[x.step - 1] + ' · ' + x.pct + '% Complete';
+    const top = (f) => f.batch ? '正在传输' + (f.batch.stage === 'verify' ? ' · 正在核对' : f.batch.stage === 'purge' ? ' · 即将完成' : f.batch.speed > 0 || f.batch.eta > 0 ? ' · 剩余…' : ' · 正在估算剩余时间…') : f.gate && f.gate.ready > 0 ? '等待传输 · 即将开始' : '—';
+    const reset = Date.now() + 9 * 864e5, d8 = new Date(reset + 8 * H), day = (d8.getUTCMonth() + 1) + ' 月 ' + d8.getUTCDate() + ' 日';
+    const over = (r) => setKv('pk:traffic', { at: Date.now(), since: Date.now(), used: 8 * T, limit: 4 * T, n: 0, nextAt: Date.now() + H, probeAt: Date.now(), src: 'pikpak', resetAt: r });
+    const slow = (mode) => setKv('pk:slow', { webdav: { since: 1 }, native: { since: 1 }, until: Date.now() + 9e8, mode, obs: [] });
+    const base = { item: '可怜的东西.2160p.REMUX.mkv', kind: 'file', tag: '', bytes: 30 * G, cur: { tid: 1, t: 'Poor.Things.2160p.REMUX', mb: 30720 } };
+    const batch = (d, n = 1) => Number(env.DB.db.prepare('INSERT INTO tj_batch (stage, items, data, created, updated) VALUES (?, ?, ?, ?, ?)').run('copy', JSON.stringify([{ rid: 1, item: 'x', kind: 'file', sub: '' }]), JSON.stringify({ why: '凑够 1 部', total: 9e9, ...d }), Date.now(), Date.now()).lastInsertRowid);
+    const fail = (code, note, days, o = {}) => ['failed', { ...base, code, lastStage: 'copy', revc: { [code]: days }, ...o }, { note, since: Date.now() - H }];
+    /* 名字, 阶段, data, 额外的列, 先做什么；want = 卡上、hint、最上面那张卡 */
+    const CASES = [
+      ['排队', ['queued', {}], null, /STEP 1 OF 5 · 等待制片商/, '', '—'],
+      ['下载中', ['download', { ...base, task: 't', pat: Date.now() }], null, /STEP 2 OF 5/, '', '—'],
+      ['下载 30 分钟没动', ['download', { ...base, task: 't', pat: Date.now() - H }], null, /STEP 2 OF 5/, 'source', '—'],
+      ['清洗、核对整季、改名', ['check', { ...base }], null, /STEP 3 OF 5/, '', '—'],
+      ['等凑批', ['ready', { ...base }], null, /STEP 4 OF 5 · 等待传输 · 60%/, 'queue', '等待传输 · 即将开始'],
+      ['单个在传', ['copy', { ...base, job: 9730 }], null, /STEP 4 OF 5/, '', '—'],
+      ['核对两端', ['verify', { ...base }], null, /STEP 4 OF 5/, '', '—'],
+      ['等流量（不知道哪天重置）', ['ready', { ...base, wait: 'pktraffic' }], () => over(0), /STEP 4 OF 5/, '本月的额度用完了，恢复后会自动继续', '—'],
+      ['等流量（知道哪天重置）', ['copy', { ...base, wait: 'pktraffic' }], () => over(reset), /STEP 4 OF 5/, '本月的额度用完了，大约 ' + day + '之后会自动继续', '—'],
+      ['等流量的批量', ['copy', { ...base, B: { wait: 'pktraffic' } }], () => over(0), /STEP 4 OF 5/, '本月的额度用完了，恢复后会自动继续', '—'],
+      ['恢复了排队放行', ['copy', { ...base, wait: 'release' }], null, /STEP 4 OF 5/, 'queue', '—'],
+      ['刹车 copyHold', ['copy', { ...base, wait: 'copyhold' }], () => cfg({ copyHold: { why: '换 PikPak 账号' } }), /STEP 4 OF 5/, 'busy', '—'],
+      ['刹车时的批量', ['copy', { ...base, B: { wait: 'copyhold' } }], () => cfg({ copyHold: { why: '换 PikPak 账号' } }), /STEP 4 OF 5/, 'busy', '—'],
+      ['来源慢，慢慢传', ['copy', { ...base, job: 9731 }], () => slow('trickle'), /STEP 4 OF 5/, 'slow', '—'],
+      ['来源慢，停着', ['ready', { ...base, wait: 'pkslow' }], () => slow('hold'), /STEP 4 OF 5/, '最近传输很慢，先排着，恢复后会自动继续', '—'],
+      ['Dropbox 满', ['copy', { ...base, wait: 'space' }], null, /STEP 4 OF 5/, 'busy', '—'],
+      ['PikPak 满', ['queued', { ...base, wait: 'pkspace' }], null, /STEP 1 OF 5/, 'busy', '—'],
+      ['要人机验证', ['copy', { ...base, wait: 'pkverify' }], null, /STEP 4 OF 5/, 'busy', '—'],
+      ['口令 / 授权不对', ['copy', { ...base, wait: 'key', fix: '改 LINK_KEY' }], null, /STEP 4 OF 5/, 'busy', '—'],
+      ['换号重推', ['queued', { again: 1 }], null, /STEP 1 OF 5/, '', '—'],
+      ['限速歇着', ['copy', { ...base, wait: 'crawl', restUntil: Date.now() + 8 * H }], null, /STEP 4 OF 5/, 'busy', '—'],
+      ['批量在传', ['copy', { ...base, B: { job: 9732, jobAt: Date.now(), live: { bytes: 1e9, total: 9e9, speed: 9e6, eta: 900, at: Date.now() } } }], null, /STEP 4 OF 5/, '', '正在传输 · 剩余…'],
+      ['等片库收录', ['release', { ...base }], null, /STEP 5 OF 5/, '', '—'],
+      ['没有资源', fail('nores', '规格都试过了', 0, { lastStage: 'queued' }), null, /未能添加/, 'nores', '—'],
+      ['流量失败，3 天后自己再来', fail('pk_traffic', 'PikPak 流量用完', 3), () => over(0), /STEP 4 OF 5/, '本月的额度用完了，恢复后会自动继续', '—'],
+      ['Dropbox 满失败，7 天后自己再来', fail('dropbox_full', '传输失败：path/insufficient_space', 4), null, /STEP 4 OF 5/, 'busy', '—'],
+      ['真的放弃了', fail('dropbox_full', '传输失败：path/insufficient_space', 9), null, /未能添加/, '', '—'],
+      ['已取消', ['cancelled', { lastStage: 'copy' }], null, /已取消/, '', '—'], ['已就绪', ['done', { ...base }], null, /已就绪/, '', '—'],
+    ], rowsOut = [];
+    for (const [name, [stage, data, extra = {}], before, want, hint, flow] of CASES){
+      await setup(); env.DB.db.exec("DELETE FROM tj_kv WHERE k IN ('pk:traffic', 'pk:slow', 'tick:last', 'flow:live')");
+      if (before) await before();
+      const { B, ...dd } = data, bat = B ? batch(B) : 0;
+      W.job[9732] = { finished: false, success: false, bytes: 1e9, total: 9e9, speed: 9e6, eta: 900 };
+      ins(stage, { ...dd, ...(bat ? { batch: bat } : {}) }, { since: Date.now() - 6e5, ...extra, bat });
+      const x = (await call('GET', '/app/requests', { user: 'alice' }))[1].items[0], f = (await call('GET', '/app/flow', { user: 'alice' }))[1];
+      rowsOut.push([name, card(x), top(f), x.hint || '—']);
+      ok(want.test(card(x)) && top(f) === flow && (/^[a-z]*$/.test(hint) ? (x.hintCode || '') === hint : x.hint === hint), '3.5.8 用户看到的：' + name, { card: card(x), flow: top(f), hint: x.hint, code: x.hintCode });
+      ok(!INNER.test((x.hint || '') + (f.gate && f.gate.why || '')) && !('note' in x) && !('spec' in x), '3.5.8 没有内部的话：' + name, { x, f });
+      await cfg({ copyHold: null });
+    }
+    if (process.env.TABLE && process.env.TJ_SMART === undefined) for (const r of rowsOut) console.log('| ' + r.join(' | ') + ' |');
+    env.DB.db.exec("DELETE FROM tj_kv WHERE k IN ('pk:traffic', 'pk:slow')");
+
+    /* 有人请求的比自动拉片的先：平常开批、流量恢复放行、装不下全部、推送、自己放回去 */
+    const sys = (...ids) => env.DB.db.exec("UPDATE tj_req SET users = '[\"admin\"]' WHERE id IN (" + ids.join(',') + ')');
+    for (const [how, prep, bytes] of [['平常', async () => {}, 5], ['1 月 1 日流量恢复', async () => setKv('pk:rel', { at: Date.now(), why: 'traffic', phase: 'probe', since: Date.now() }), 60],
+      ['Dropbox 装不下全部', async () => {}, 40]]){
+      await setup(/装不下/.test(how) ? { space: [{ remote: 'dropbox:', ok: 1, total: 1000 * G, used: 930 * G, free: 70 * G }] } : {});
+      const autos = Array.from({ length: 20 }, (_, i) => ins('ready', { item: 'Auto' + i + '.mkv', kind: 'file', tag: '', bytes: 4 * G }, { since: Date.now() - 5 * H }));
+      sys(...autos);
+      const u = ins('ready', { item: 'User.mkv', kind: 'file', tag: '', bytes: bytes * G }, { since: Date.now() - M });
+      await prep(); await cfg({ batchMin: 16 }); W.batchJobs = [9740]; W.job[9740] = { finished: false, success: false, bytes: 1, total: 9e9 };
+      await tick(); await tick();
+      const first = W.batchCalls[0] ? W.batchCalls[0].items.map(x => x.item) : copies(0).map(x => x.item);
+      ok(first.includes('User.mkv') && first.length <= 16, '3.5.8 有人请求的先传：' + how, first);
+    }
+    await setup(); W.push.length = 0;
+    const q = [...Array(70)].map((_, i) => { W.versions['movie:' + (12000 + i)] = [{ tid: 12000 + i, title: 'Q', mb: 1000 }]; return ins('queued', { dup: 0 }, { tmdb: 12000 + i, next: 1, since: Date.now() - H }); });
+    sys(...q.slice(0, 68)); await tick();
+    ok(W.push.slice(0, 2).map(x => x.tid ?? x).join() === '12068,12069', '3.5.8 有人请求的先推（前面排着 68 部自动拉片）', W.push.slice(0, 4));
+    await setup();
   }
 
   /* 装不下全部：小的先进能多进几部就用小的 */
