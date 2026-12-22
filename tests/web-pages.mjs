@@ -250,6 +250,120 @@ part('隐私闸门：通知是可选的', async () => {
   await done();
 });
 
+/* 点头像：账户面板 */
+async function account(pg) {
+  await pg.click('#headerAvatar');
+  await until(pg, () => document.getElementById('sheetMenu').classList.contains('on') && !!document.getElementById('acSignOut'), null, 4000);
+}
+const store = (pg, keys) => pg.evaluate(ks => Object.fromEntries(ks.map(k => [k, localStorage.getItem(k)])), keys);
+const MINE = ['continue_watching_v2', 'play_progress_v1', 'tv_progress_v1', 'search_history_v2', 'cn_query_map_v1', 'cuven_cs_remind_v1'];
+/* 一个人用过之后留在本机的东西 */
+const used = lib => ({
+  continue_watching_v2: { [lib.ms[3].path]: { name: lib.ms[3].name, ts: Date.now() - 60000 }, [lib.ms[4].path]: { name: lib.ms[4].name, ts: Date.now() } },
+  play_progress_v1: { [lib.ms[3].path]: { pos: 1800, dur: 7200, ts: Date.now() } },
+  tv_progress_v1: { tv0: { ep: 3, name: 'x', ts: Date.now(), seen: [1, 2, 3] } },
+  search_history_v2: ['我搜过的词'], cn_query_map_v1: { 我搜过的词: 'Something' }, cuven_cs_remind_v1: ['cs1'],
+});
+
+part('账户面板：名字、设备、退出登录', async () => {
+  const lib = makeLib();
+  const { pg, S, done } = await start({ lib, ls: used(lib) });
+  /* 另外两台设备：一台 App（名字带「 · Cuven」尾巴）、一台很久没用 */
+  S.sessions.sx = { ...session(PEOPLE.a), sessionId: 'sx', device: 'iPhone 17 Pro · Cuven', seen: Date.now() - 2 * DAY };
+  S.sessions.sy = { ...session(PEOPLE.a), sessionId: 'sy', device: 'Windows · Edge', seen: Date.now() - 5 * DAY };
+  served.length = 0;
+  await account(pg);
+  const sheet = () => pg.evaluate(() => ({ on: document.getElementById('sheetMenu').classList.contains('on'), text: document.getElementById('sheetMenu').innerText.replace(/\s+/g, ' ').trim(), frames: document.querySelectorAll('iframe').length, auth: document.getElementById('tvAuthLayer').classList.contains('is-open') }));
+  let s = await sheet();
+  ok(s.on && /Alice/.test(s.text) && /a@example\.com/.test(s.text), '点头像：账户面板上是自己的名字和电子邮件', s);
+  ok(/登录的设备/.test(s.text) && /退出登录/.test(s.text) && /关闭/.test(s.text), '有登录的设备、退出登录、关闭', s.text);
+  ok(!s.frames && !s.auth && !served.some(u => /ac\.html|email=|name=/.test(u)), '没有再套一层网站，名字和邮箱没进请求网址', served);
+  await pg.click('#sheetMenu .sheet-cancel');
+  ok(await until(pg, () => !document.getElementById('sheetMenu').classList.contains('on')), '点「关闭」收起来');
+  await account(pg); await pg.keyboard.press('Escape');
+  ok(!(await sheet()).on, '按 Esc 也能收起来');
+
+  await account(pg); await pg.click('#acDevices');
+  await until(pg, () => document.querySelectorAll('.ac-dev').length === 3);
+  const rows = () => pg.evaluate(() => [...document.querySelectorAll('.ac-dev')].map(r => r.innerText.replace(/\s+/g, ' ').trim()));
+  let r = await rows();
+  ok(r.length === 3 && /这台设备/.test(r[0]) && /正在使用/.test(r[0]) && !/退出登录/.test(r[0]), '登录的设备：这台排最前，自己没有「退出登录」', r);
+  ok(/^iPhone 17 Pro /.test(r[1]) && !/· Cuven/.test(r[1]) && /Cupertino，美国/.test(r[1]) && /2 天前/.test(r[1]), '别的设备：名字去掉尾巴，写着在哪、最近什么时候用过', r[1]);
+  await pg.click('.ac-dev:nth-child(2) .ac-out');
+  ok(!S.dead.has('sx') && /确认退出/.test((await rows())[1]), '第一下只是问，没有真退出', await rows());
+  await pg.click('.ac-dev:nth-child(2) .ac-out');
+  await until(pg, () => document.querySelectorAll('.ac-dev').length === 2);
+  ok(S.dead.has('sx') && !S.dead.has(S.me.sessionId), '再点一下：那台在后端登出了，这台还在');
+  await pg.click('#sheetMenu .sheet-cancel');
+
+  await account(pg); await pg.click('#acSignOut');
+  s = await sheet();
+  ok(/要退出登录吗/.test(s.text) && /观看进度和搜索记录/.test(s.text) && !/面容 ID/.test(s.text), '退出前先问，并说清进度会一起清除', s.text);
+  await pg.click('#sheetMenu .sheet-cancel');
+  ok(!!(await store(pg, ['cuven_sec_v1'])).cuven_sec_v1 && !S.dead.has(S.me.sessionId), '点「取消」什么都没变');
+  await account(pg); await pg.click('#acSignOut'); await pg.click('#acOut');
+  ok(await until(pg, () => document.getElementById('tvAuthLayer').classList.contains('is-open')), '退出登录：回到登录页');
+  await sleep(300);
+  ok(S.dead.has(S.me.sessionId), '后端作废了这一次登录');
+  let k = await store(pg, [...MINE, 'cuven_sec_v1', 'cuven_sec_drop', 'cuven_login', 'cuven_username', 'cuven_email', 'cuven_avatar_cache_v1']);
+  ok(Object.values(k).every(v => v === null), '本机这个人的东西都清掉了', Object.keys(k).filter(x => k[x] !== null));
+  ok(await until(pg, () => document.querySelectorAll('#homeRails .section').length > 2 && ![...document.querySelectorAll('.section-header')].some(h => /继续观看/.test(h.textContent))), '底下主页的「继续观看」那排也没了');
+  ok(!S.errors.length, '没有脚本错误', S.errors);
+  await signIn(pg, 'a@example.com');
+  ok(!(await on(pg, '#tvAuthLayer')) && !(await sheet()).on, '再登录能进来');
+  await done();
+});
+
+part('账户：没网时退出、面容 ID 快速登录', async () => {
+  const lib = makeLib();
+  /* 隐私同意页没开通知的，这里还能开；开不了的浏览器不出这一行（上一段看过：没有） */
+  {
+    const { pg, done } = await start({ init: () => {
+      window.pushManager = { getSubscription: async () => null };
+      window.Notification = class { static get permission() { return 'default'; } static async requestPermission() { window.__asked = 1; return 'denied'; } };
+    } });
+    await until(pg, () => Notify.state === 'off');
+    await account(pg);
+    ok(await pg.isVisible('#acNotify'), '通知没开的人：面板里有「开启新片上架通知」');
+    await pg.click('#acNotify');
+    ok(await until(pg, () => window.__asked && !document.getElementById('acNotify').disabled && /没有授予通知权限/.test(document.getElementById('toast').textContent)), '点了就问权限；没给，说一声、开关还在');
+    await done();
+  }
+  /* 访问令牌过期 + 没网：退出照样成功，后端那边等连上网补 */
+  let { pg, S, done } = await start({ lib, ls: used(lib) });
+  await pg.evaluate(() => { const s = JSON.parse(localStorage.getItem('cuven_sec_v1')); s.accessUntil = 0; localStorage.setItem('cuven_sec_v1', JSON.stringify(s)); });
+  S.down = true;
+  await account(pg); await pg.click('#acSignOut'); await pg.click('#acOut');
+  await until(pg, () => document.getElementById('tvAuthLayer').classList.contains('is-open'));
+  await sleep(200);
+  let k = await store(pg, ['cuven_sec_v1', 'cuven_sec_drop', 'play_progress_v1']);
+  ok(!k.cuven_sec_v1 && !k.play_progress_v1 && k.cuven_sec_drop && !S.dead.has(S.me.sessionId), '没网也能退出：本机清干净，还欠后端的那一下记着', k);
+  S.down = false;
+  await pg.reload();
+  for (let i = 0; i < 30 && !S.dead.has(S.me.sessionId); i++) await sleep(100);
+  ok(S.dead.has(S.me.sessionId), '下次打开：把这条登录在后端作废');
+  await sleep(200);
+  ok((await store(pg, ['cuven_sec_drop'])).cuven_sec_drop === null, '作废了就不再记着');
+  await done();
+
+  /* 开着面容 ID 快速登录：多一个「保留」 */
+  const quick = { ...used(lib), cuven_faceid_quick: 'a@example.com', 'cuven_webauthn_cred_a@example.com': 'AAAA', cuven_faceid_asked_u_a: '1' };
+  ({ pg, S, done } = await start({ lib, ls: quick }));
+  await account(pg); await pg.click('#acSignOut'); await pg.click('#acPark');
+  await until(pg, () => document.getElementById('tvAuthLayer').classList.contains('is-open'));
+  await sleep(300);
+  k = await store(pg, ['cuven_sec_v1', 'cuven_sec_parked', 'play_progress_v1', 'cuven_faceid_quick']);
+  ok(!k.cuven_sec_v1 && k.cuven_sec_parked && k.play_progress_v1 && k.cuven_faceid_quick && !S.dead.has(S.me.sessionId), '选「保留面容 ID 登录」：只在本机停着，后端不登出，进度留着', k);
+  await done();
+  ({ pg, S, done } = await start({ lib, ls: quick }));
+  await account(pg); await pg.click('#acSignOut'); await pg.click('#acOut');
+  await until(pg, () => document.getElementById('tvAuthLayer').classList.contains('is-open'));
+  await sleep(300);
+  k = await store(pg, ['cuven_sec_v1', 'cuven_sec_parked', 'play_progress_v1', 'cuven_faceid_quick', 'cuven_webauthn_cred_a@example.com', 'cuven_faceid_asked_u_a']);
+  ok(Object.values(k).every(v => v === null) && S.dead.has(S.me.sessionId), '选「退出登录」：后端作废，快速登录也一起关掉', k);
+  await done();
+});
+
 const only = process.argv.slice(2);
 const T0 = Date.now();
 for (const p of parts) {
