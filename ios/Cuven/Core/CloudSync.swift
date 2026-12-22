@@ -81,6 +81,8 @@ struct CloudProgress: Codable, Equatable, Sendable {
         episode = e.episode
     }
 
+    var finished: Bool { duration > 0 && position / duration >= 0.95 }
+
     var entry: WatchEntry {
         WatchEntry(path: path, name: name, title: title, subtitle: subtitle, artwork: artwork, position: position,
                    duration: duration, updated: CloudClock.date(updated), seriesPath: seriesPath, episode: episode)
@@ -133,7 +135,7 @@ enum CloudMerge {
         return WatchlistDoc(items: items, removed: tombs)
     }
 
-    /// 进度：同一条取更新的那一边；看完 / 删掉的时间不早于这一条的更新时间就不算；最多留最近 500 条
+    /// 进度：同一条取更新的那一边；看完 / 删掉的时间不早于这一条的更新时间就不算；最多留最近 500 条（没看完的先留，看完的剧集再按新旧）
     static func progress(_ a: ProgressDoc, _ b: ProgressDoc) -> ProgressDoc {
         var tombs = a.removed
         for (k, t) in b.removed { tombs[k] = max(tombs[k] ?? 0, t) }
@@ -145,7 +147,7 @@ enum CloudMerge {
         var live = byPath.values.filter { $0.updated > (tombs[$0.path] ?? Int64.min) }
         for e in live { tombs[e.path] = nil }
         if live.count > 500 {
-            live = Array(live.sorted { $0.updated > $1.updated }.prefix(500))
+            live = Array(live.sorted { $0.finished != $1.finished ? $1.finished : $0.updated > $1.updated }.prefix(500))
         }
         CloudClock.prune(&tombs)
         return ProgressDoc(entries: live.sorted { $0.path < $1.path }, removed: tombs)
@@ -353,6 +355,7 @@ final class CloudSync {
         Task {
             for n in names {
                 timers[n]?.cancel()
+                timers[n] = nil
                 await runNow(n)
             }
             bg.end()
@@ -361,17 +364,30 @@ final class CloudSync {
 
     // MARK: 本机改了
 
-    /// 片单、进度改了（Stores 调）：等一会儿再写，连着改只写一次
+    /// 片单、进度改了（Stores 调）：等一会儿再写，连着改只写一次。
+    /// 进度放着时每 5 秒来一次：已经有一个在等的就不重新计时 —— 以前每次都从头等，一直放着就一次也写不上去，
+    /// 换设备接着看会退回几十分钟以前。放着时一分钟写一次，停下、关掉播放器马上写（progressSettled）
     func touch(_ n: Name) {
         guard user != nil, !DemoData.enabled else { return }
         dirty.insert(n)
         edits[n, default: 0] += 1
+        if n == .progress, timers[n] != nil { return }
+        write(n, after: n == .progress ? 60 : 2)
+    }
+
+    /// 影片停下来、关掉了：换设备接着看多半就在这时候，进度马上写上去
+    func progressSettled() {
+        guard user != nil, !DemoData.enabled else { return }
+        write(.progress, after: 1.5)
+    }
+
+    private func write(_ n: Name, after seconds: Double) {
         timers[n]?.cancel()
-        let wait: Double = n == .progress ? 15 : 2
         timers[n] = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(wait))
-            guard !Task.isCancelled else { return }
-            self?.schedule(n)
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled, let self else { return }
+            self.timers[n] = nil
+            if self.dirty.contains(n) { self.schedule(n) }
         }
     }
 

@@ -316,6 +316,10 @@ struct SeriesDetailView: View {
     /// 下一集放哪一集、按钮怎么写、有没有进度（卡顿）：由 SeriesNextWatch 那一小块读播放进度，只在结果变了时写进来。
     /// 以前在整页的 body 里读：放片时进度每 5 秒写一次，整页（连同每张分集卡）跟着重算
     @State private var nextUp: SeriesNextUp?
+    /// 片库里还没有、能请求的季（影片库里有的）：季菜单最后多一项「请求其他季」。以前这部剧只要有一季在片库里，
+    /// 搜索、全部影片里就不再列它，别的季没有地方可以请求
+    @State private var wanted: [Int] = []
+    @State private var ask: CatalogTitle?
 
     private var current: Series { picked ?? series }
 
@@ -370,6 +374,8 @@ struct SeriesDetailView: View {
         .background {
             SeriesNextWatch(files: files, seriesPath: current.path, value: $nextUp)
         }
+        .navigationDestination(item: $ask) { t in CatalogDetailView(title: t).duoHidesTabBar().dsSoftTopEdge().blurPopPage() }
+        .task { await findWanted() }
         .task(id: current.path) { await load() }
         .task(id: current.path) {
             atv = nil
@@ -411,7 +417,7 @@ struct SeriesDetailView: View {
                     .foregroundStyle(.white)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 8)
-                if seasons.count > 1 { seasonMenu }
+                if seasons.count > 1 || !wanted.isEmpty { seasonMenu }
             }
             .padding(.horizontal, m.margin)
 
@@ -469,6 +475,9 @@ struct SeriesDetailView: View {
             })) {
                 ForEach(seasons, id: \.path) { s in Text(Self.seasonName(s)).tag(s.path) }
             }
+            if !wanted.isEmpty {
+                Button(L("请求其他季"), systemImage: "plus") { askSeason() }
+            }
         } label: {
             HStack(spacing: 4) {
                 Text(Self.seasonName(current))
@@ -507,7 +516,8 @@ struct SeriesDetailView: View {
     }
 
     private static func seasonName(_ s: Series) -> String {
-        s.seasonText ?? s.season.map { L("第 \($0) 季") } ?? s.name
+        if let t = s.seasonText, !t.isEmpty { return t }
+        return s.season.map { L("第 \(max(1, $0)) 季") } ?? s.name
     }
 
     // MARK: 文字
@@ -528,7 +538,10 @@ struct SeriesDetailView: View {
         let pick: (EpisodeFile, String)
         if let last = playback.lastEpisode(of: seriesPath), let i = files.firstIndex(where: { $0.path == last.path }) {
             let f = files[i]
-            if last.fraction < 0.9 { pick = (f, L("继续播放第 \(f.ep ?? i + 1) 集")) }
+            // 排上了还没放过的、只看了几秒的：写「播放」
+            if last.fraction < 0.9 {
+                pick = (f, playback.resumePosition(f.path) != nil ? L("继续播放第 \(f.ep ?? i + 1) 集") : L("播放第 \(f.ep ?? i + 1) 集"))
+            }
             else if i + 1 < files.count { let n = files[i + 1]; pick = (n, L("播放第 \(n.ep ?? i + 2) 集")) }
             else { pick = (f, L("重看第 \(f.ep ?? i + 1) 集")) }
         } else {
@@ -609,6 +622,26 @@ struct SeriesDetailView: View {
         return DetailMediaArt.trailerArt(wide: wide, stills: stills)
     }
 
+    // MARK: 别的季
+
+    /// 影片库里有、片库里没有的季。问不到就当没有：只是多一条路，不出错误
+    private func findWanted() async {
+        guard !DemoData.enabled, wanted.isEmpty else { return }
+        await model.ensureSeriesMeta(series)
+        guard let id = model.tmdbID(series),
+              let d = try? await RequestAPI.detail(CatalogTitle(kind: .tv, id: id, title: series.name, year: "", poster: nil), season: nil) else { return }
+        let have = model.ownedSeasons[id] ?? []
+        wanted = d.seasons.filter { $0 > 0 && !have.contains($0) }.sorted()
+    }
+
+    /// 去请求页，停在正看着的这一季后面的那一季（没有更后面的就是缺的第一季）
+    private func askSeason() {
+        guard let id = model.tmdbID(series) else { return }
+        let m = model.seriesMetas[current.path], now = max(1, current.season ?? 1)
+        ask = CatalogTitle(kind: .tv, id: id, title: current.displayTitle(m), year: year(m) ?? "", poster: m?.poster ?? m?.posterClean,
+                           season: wanted.first { $0 > now } ?? wanted.first ?? 0)
+    }
+
     // MARK: 数据与播放
 
     private func load() async {
@@ -630,8 +663,9 @@ struct SeriesDetailView: View {
             failed = L("无法载入剧集。\(FriendlyError.message(error))")
         }
         loading = false
-        if let id = current.tmdbId ?? model.seriesMetas[current.path]?.id, let s = current.season {
-            if let eps = try? await APIClient.shared.season(tmdbId: id, season: s, lang: ContentLanguage.current) {
+        if let id = current.tmdbId ?? model.seriesMetas[current.path]?.id {
+            // 文件夹没写第几季的，服务器给的是 0：当第 1 季问（TMDB 的第 0 季是特别篇，集名、剧照会配成特别篇的）
+            if let eps = try? await APIClient.shared.season(tmdbId: id, season: max(1, current.season ?? 1), lang: ContentLanguage.current) {
                 var d: [Int: SeasonEpisode] = [:]
                 for e in eps { if let n = e.ep { d[n] = e } }
                 info = d

@@ -94,7 +94,7 @@ struct ShelfView: View {
             }
         case .continueWatching:
             var seen = Set<String>()
-            return model.playback.continueWatching.compactMap { e -> HomeEntry? in
+            return model.continueWatching.compactMap { e -> HomeEntry? in
                 if let sp = e.seriesPath, let s = model.series.first(where: { $0.path == sp }) {
                     return seen.insert("s:" + s.path).inserted ? .series(s) : nil
                 }

@@ -895,7 +895,7 @@ extension AppModel {
         var out: [Int: Set<Int>] = [:]
         for s in series {
             guard let id = s.tmdbId ?? seriesMetas[s.path]?.id else { continue }
-            out[id, default: []].insert(s.season ?? 1)
+            out[id, default: []].insert(max(1, s.season ?? 1))     // 没写第几季的（0）当第 1 季
         }
         return out
     }

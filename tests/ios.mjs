@@ -348,6 +348,11 @@ ${cut(sg, 'enum SignatureExpiry {')}`]);
     same(close(after: 12, online: nil), ["count", "error"], "网络情况还不知道：照报")
     same(close(after: 12, online: false), [], "手机自己没网：不报")
     same(close(after: 60, playing: true), [], "已经放起来了：不报")
+    let pip = Player(tapAt: Date(), startedPlaying: false)
+    pip.inPiP = true; pip.loadToken = 7; pip.beganPath = "新点的"; pip.current = .init(path: "小窗里的"); pip.player = .init(currentItem: 1)
+    pip.cancelLoading()
+    ok(pip.loadToken == 8 && !pip.closed, "画中画里点了取消：正在准备的那一部作废，过几秒不会自己放起来")
+    ok(pip.beganPath == "小窗里的" && pip.observed == 1 && pip.startedPlaying, "小窗里还是原来那一部，按得动")
   `, `@MainActor final class Telemetry {
     enum C { case error }
     static let shared = Telemetry()
@@ -360,9 +365,14 @@ ${cut(sg, 'enum SignatureExpiry {')}`]);
 @MainActor final class VC { var presentingViewController: VC?; func dismiss(animated: Bool) {} }
 static func plog(_ s: String) {}
 @MainActor final class Player {
-    var tapAt: Date, startedPlaying: Bool, closed = false, inPiP = false, controller: VC?
+    struct AV { var currentItem: Int? }
+    struct Req { var path: String }
+    var tapAt: Date, startedPlaying: Bool, closed = false, inPiP = false, controller: VC?, loadToken = 0
+    var player: AV?, current: Req?, beganPath: String?, trackPicks: Int? = 1, observed: Int?
+    func observe(_ i: Int) { observed = i }
     init(tapAt: Date, startedPlaying: Bool) { self.tapAt = tapAt; self.startedPlaying = startedPlaying }
     func closedByUser() { closed = true }
+    func stopRecovery() {}
 ${cut(code('Cuven/Core/Player.swift'), 'private func cancelLoading()').replace('private func', 'func')}
 }`]);
 }

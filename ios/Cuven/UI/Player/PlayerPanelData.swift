@@ -38,7 +38,7 @@ enum PlayerPanelData {
         var out = info
         if let sp = req.seriesPath {
             guard let id = model.seriesMetas[sp]?.id, let ep = req.episode else { return nil }
-            let season = model.series.first { $0.path == sp }?.season ?? 1
+            let season = max(1, model.series.first { $0.path == sp }?.season ?? 1)
             guard let eps = try? await APIClient.shared.season(tmdbId: id, season: season, lang: ContentLanguage.current),
                   let e = eps.first(where: { $0.ep == ep }) else { return nil }
             if let n = e.name, !n.isEmpty { out.heading = n }
@@ -68,8 +68,8 @@ enum PlayerPanelData {
             .prefix(12)
             .map { e in
                 let art = continueArt(e, model: model)
-                return PlayerShelfItem(id: e.path, title: e.title, subtitle: remainingLabel(e), art: art.url, logo: art.logo,
-                                       progress: e.fraction)
+                return PlayerShelfItem(id: e.path, title: model.displayTitle(e), subtitle: remainingLabel(e), art: art.url, logo: art.logo,
+                                       progress: e.position > 0 ? e.fraction : nil)
             }
     }
 
@@ -81,13 +81,14 @@ enum PlayerPanelData {
         return (TMDBImage.url(e.artwork, "w780"), nil)
     }
 
-    /// 「第 3 集 · 剩余 22 分钟」/「剩余 1 小时 20 分钟」（和分集卡上同一个说法）
+    /// 「第 3 集 · 剩余 22 分钟」/「剩余 1 小时 20 分钟」（和分集卡上同一个说法）；下一集刚排上、还没放过的只写「第 4 集」
     static func remainingLabel(_ e: WatchEntry) -> String {
+        // 存下来的副标题是中文的「第 3 集」：英文界面换成 Episode 3
+        let ep = e.seriesPath == nil ? nil : e.subtitle.flatMap { $0.isEmpty ? nil : L10n.t($0) }
+        guard e.duration > 0 else { return ep ?? e.episode.map { L("第 \($0) 集") } ?? "" }
         let seconds = e.remaining.isFinite ? e.remaining : 0
         let left = L("剩余 \(Format.runtime(max(1, Int((seconds / 60).rounded(.up)))))")
-        // 存下来的副标题是中文的「第 3 集」：英文界面换成 Episode 3
-        if e.seriesPath != nil, let s = e.subtitle, !s.isEmpty { return L10n.t(s) + " · " + left }
-        return left
+        return ep.map { $0 + " · " + left } ?? left
     }
 
     // MARK: 推荐
