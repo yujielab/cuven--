@@ -1,6 +1,7 @@
 /**
- * Dropbox Video Proxy — Cloudflare Worker (v25.46 · 2026-12-22)
+ * Dropbox Video Proxy — Cloudflare Worker (v25.47 · 2026-12-22)
  *
+ * v25.47 —— 《猛禽小队和哈莉·奎茵》认成了 TMDB 上一条没有海报的同名条目，App 里一直看不到：写明是哪一部
  * v25.46 —— 62 季剧集的末尾各多出两「集」：其实是种子里带着的广告小片（几百 KB，整个名字就是【更多…请访问 www.…】），看完大结局自动接着放广告。不再算影片。
  *   五季剧集 App 里一直看不到（目录名清洗成了「Ⅱ.1080p…」「Re.1080p…」，TMDB 认不出）：目录名认不出的改看里面的文件名；还认不出的写进报告（lost），后台列出来。
  *   《骸骨骑士大人异世界冒险中》第 1 季其实下来的是第 2 季，照文件归位
@@ -2066,7 +2067,7 @@ function osVttFull(cues, dur) {
   return out.join('\n');
 }
 
-const STREAM_VER = 'v25.46';
+const STREAM_VER = 'v25.47';
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 //  v25.17：OpenSubtitles 上所有语言的字幕（目录 + 有人选了才下载）、增强搜索、调用记录（后台诊断）
@@ -5131,6 +5132,7 @@ const NAME_FIX = [
   ['despicable.me.1.2010.', 'movie', 20352],                                           // 《神偷奶爸》
   ['米莱迪.2023.', 'movie', 845111],                                                    // 《三个火枪手：米莱迪》
   ['obsession 2025 usa bluray remux uhd dovi ', 'movie', 1339713],                     // 《痴迷》：片名后面写的是电影节那年，TMDB 上算 2026 年的，以前认成 2025 年的同名另一部
+  ['birds of prey 2020 usa bluray remux uhd dovi ', 'movie', 495764],                    // 《猛禽小队和哈莉·奎茵》：TMDB 上另有一条就叫「Birds of Prey」、没有日期也没有海报的，片名一模一样就认成了它，App 不显示没有海报的
   ['2026.twenty.twenty.six.s01.', 'tv', 317556, 1, 'Twenty Twenty Six'],
   ['天.56.56.days.s01.', 'tv', 241372, 1, '56 Days'],
   ['56.56.days.s01.', 'tv', 241372, 1, '56 Days'],

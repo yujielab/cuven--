@@ -292,5 +292,11 @@ for (let i = 0; i < 3; i++) { r = await admin('report'); if (!r.body.pending) br
   const all = (await app('/api/tv')).series, of = p => all.find(x => x.path === p) || {};
   ok(of(re1).tmdbId === 65942 && of(re2).tmdbId === 7003, 'v25.46：目录名都只剩「Re」的两部，各认各的', [of(re1), of(re2)]); }
 
+// ── v25.47 片名和另一条没日期、没海报的条目一模一样：App 不显示没有海报的，等于看不到，写明是哪一部
+H.tmdb.movies.push({ id: 495764, title: '猛禽小队和哈莉·奎茵', query: 'Birds of Prey (and the Fantabulous Emancipation of One Harley Quinn)', q: ['Birds of Prey'], date: '2020-02-05' }, { id: 1125037, title: 'Birds of Prey', query: 'Birds of Prey', date: '', poster: null });
+put('/ram/Birds of Prey 2020 USA BluRay Remux UHD DoVi HDR10 2160p Atmos TrueHD7.1-DreamHD.mkv', 53 * GB);
+await app('/api/refresh'); r = await admin('report');
+ok(r.body.movies.includes(495764) && !r.body.movies.includes(1125037), 'v25.47：《猛禽小队和哈莉·奎茵》认对', r.body.movies);
+
 console.log(fail ? `✗ 片库自己出的报告 ${pass} 项通过，${fail} 项失败` : `✓ 片库自己出的报告 ${pass} 项全部通过`);
 process.exit(fail ? 1 : 0);
