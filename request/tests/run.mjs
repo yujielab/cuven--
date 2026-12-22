@@ -5819,6 +5819,62 @@ env.DB.prepare = prepSt;
     env.DB.db.exec("DELETE FROM tj_kv WHERE k = 'bad:tid'"); W.tasks.clear(); W.check = [];
   }
 
+  /* ══ 3.5.14 名字没有扩展名、其实就是那部片：补上接着走；1 小时一直 0% 的规格过几天再试一次 ══ */
+  {
+    await setup(); env.DB.db.exec("DELETE FROM tj_kv WHERE k = 'bad:tid'"); W.renames = [];
+    const T5 = '当世界静止时[简繁英字幕].When.the.World.Stands.Still.2026.1080p.DSNP.WEB-DL.DDP.5.1.H.264-GROUP';
+    const film = (o = {}) => { const id = video(o.name || T5, o.parent || 'AUTO', o.size ?? 5325043317); Object.assign(W.files.get(id), o.raw || {}); return id; };
+    const cur = (tid, mb) => ({ tid, t: T5 + ' 4.91GB', mb: mb ?? 5028 });
+    const cl = (file, tid, more) => ins('clean', { file, fkind: 'file', fname: T5, cur: cur(tid), vers: [cur(tid), { tid: tid + 1, t: '第二个', mb: 900 }], versAt: Date.now(), ...more }, { next: 0 });
+    const a1 = cl(film(), 61001);                                                                                   // 大小对得上，没写类型
+    const a2 = cl(film({ size: 2 * G, raw: { mime_type: 'video/mp4', file_category: 'VIDEO' } }), 61003);            // PikPak 说是 mp4
+    const a3 = cl(film({ size: 2 * G, raw: { mime_type: 'application/octet-stream' } }), 61005);                    // 只有四成大，又没说是视频
+    const a4 = cl(film({ name: T5 + '.zip' }), 61007);                                                              // 压缩包
+    const a5 = cl(film({ size: 3e6, raw: { mime_type: 'video/mp4' } }), 61009);                                     // 广告片
+    const fd = pkFolderWith(T5, [[T5, 5325043317], ['最新地址.txt', 100]]), a6 = cl(fd, 61011, { fkind: 'dir' });     // 文件夹里最大的那个没有扩展名
+    W.files.get(fd).phase = 'PHASE_TYPE_COMPLETE';
+    await tick(); await tick();
+    const it = (id) => row(id).d.item || '';
+    ok(/H\.264-GROUP\.\[auto-m\d+-r\d+\]\.mkv$/.test(it(a1)) && ['ready', 'copy'].includes(row(a1).stage) && logs27(a1).some(m => /^名字没有扩展名，可就是那部片（没有扩展名，没写类型，4\.96 GB）：改名 .*\.mkv$/.test(m)),
+       '3.5.14：下来的单个文件没有扩展名、大小和帖子写的一样 → 补上 .mkv 接着走', { r: row(a1), log: logs27(a1) });
+    ok(/\.mp4$/.test(it(a2)) && /\.mkv$/.test(it(a6)) && W.files.get(fd).trashed, '3.5.14：PikPak 说是 mp4 的补 .mp4；文件夹里最大的那个没有扩展名的也认', [row(a2), row(a6)]);
+    ok([a3, a4, a5].every(id => !it(id) && row(id).d.tried.length >= 1) && logs27(a3).some(m => /下下来的不是视频文件（没有扩展名，application\/octet-stream，2\.00 GB）/.test(m)) && logs27(a4).some(m => /不是视频文件（\.zip，/.test(m)) && logs27(a5).some(m => /不是视频文件（没有扩展名，video\/mp4，0\.00 GB）/.test(m)),
+       '3.5.14：小得多的、压缩包、广告片照样不要，日志写明类型和大小', [a3, a4, a5].map(id => logs27(id)));
+    W.renameDeny = true;
+    const a7 = cl(film(), 61013); await tick();
+    W.renameDeny = false;
+    ok(!it(a7) && row(a7).d.tried.includes(61013) && logs27(a7).some(m => /PikPak 又不让改名/.test(m)), '3.5.14：PikPak 不让改名 → 换规格，不一直卡着', { r: row(a7), log: logs27(a7) });
+
+    /* 0%：1 天那次不试，3 天、7 天那两次再试；种子不对的、再试时因为别的不行的不再试 */
+    await setup(); env.DB.db.exec("DELETE FROM tj_kv WHERE k IN ('bad:tid', 'zero:log')"); W.tasks.clear(); W.push.length = 0;
+    const D = 24 * H, Z = [{ tid: 62001, title: '花岗岩港甲', mb: 900 }, { tid: 62002, title: '花岗岩港乙', mb: 900 }, { tid: 62003, title: '花岗岩港丙', mb: 900 }];
+    W.versions['movie:62000'] = Z;
+    setKv('bad:tid', { 'movie:62002': { at: Date.now() + 9 * D, why: '种子是别的片子', other: 1 } });
+    const z1 = ins('download', { cur: { tid: 62001, t: '花岗岩港甲', mb: 900 }, vers: Z.map(x => ({ tid: x.tid, t: x.title, mb: x.mb })), versAt: Date.now(), tried: [62002, 62003], zero: [62002], pmax: 0, task: 'TZ' }, { tmdb: 62000, next: 0, since: Date.now() - 61 * M });
+    W.tasks.set('TZ', { id: 'TZ', phase: 'PHASE_TYPE_RUNNING', progress: 0, file_id: film({ name: '花岗岩港甲' }), file_name: '花岗岩港甲' });
+    await tick(); due(z1); await tick();
+    const zr = row(z1);
+    ok(zr.stage === 'failed' && zr.d.code === 'nores' && zr.d.zero.join() === '62002,62001', '3.5.14：1 小时一直 0% 换掉的记在 zero 里', zr);
+    const look = async (days) => { env.DB.db.exec("DELETE FROM tj_kv WHERE k = 'revive'"); const p0 = W.push.length; advance(days * D); await tick(); await tick(); return W.push.slice(p0).map(x => x.tid).filter(x => x > 62000 && x < 62100); };
+    const l1 = await look(1.1), n1 = row(z1).d.revc.nores;
+    const l2 = await look(3.1), r2 = row(z1);
+    ok(l1.length === 0 && n1 === 1 && l2.join() === '62001' && r2.stage === 'download' && r2.d.cur.tid === 62001 && !r2.d.tried.includes(62001) && logs27(z1).some(m => /自己重来（nores 第 2 \/ 5 次/.test(m)),
+       '3.5.14：第二次（3 天）看索引时 0% 的那个再试一次；种子不对的、下过不行的不试', { l1, l2, r2 });
+    /* 这一次是别的原因不行（不是视频）→ 从 zero 里划掉，7 天那次不再试 */
+    const zf = W.files.get(W.tasks.get(r2.d.task).file_id); zf.name = 'x.zip'; zf.kind = 'drive#file'; W.tasks.get(r2.d.task).file_name = 'x.zip'; finishTask(r2.d.task);
+    due(z1); await tick(); due(z1); await tick(); due(z1); await tick();
+    const r3 = row(z1), l3 = await look(7.1);
+    ok(r3.stage === 'failed' && !(r3.d.zero || []).includes(62001) && r3.d.tried.includes(62001) && l3.length === 0, '3.5.14：再试时因为别的不行的，之后不再试', { r3, l3 });
+
+    /* 以前的没记在 zero 里：每小时收拾那一次从日志里补，只做一次 */
+    await setup(); env.DB.db.exec("DELETE FROM tj_kv WHERE k IN ('bad:tid', 'zero:log', 'tidy')");
+    const old1 = ins('failed', { code: 'nores', lastStage: 'queued', tried: [63001, 63002], vers: [{ tid: 63001, t: '老的甲' }, { tid: 63002, t: '老的乙' }] }, { since: Date.now() - H });
+    for (const m of ['放弃 老的甲：云下载 1 小时还是 0%（多半是死种）', '放弃 老的乙：下下来的不是视频文件']) env.DB.db.prepare('INSERT INTO tj_log (rid, at, msg) VALUES (?, ?, ?)').run(old1, Date.now() - H, m);
+    await tick();
+    ok(row(old1).stage === 'failed' && (row(old1).d.zero || []).join() === '63001' && kv('zero:log') === 1, '3.5.14：以前 0% 换掉的从日志里补上', row(old1));
+    env.DB.db.exec("DELETE FROM tj_kv WHERE k = 'bad:tid'"); W.tasks.clear();
+  }
+
   await setup();
   env.DB.db.exec('DELETE FROM tj_req'); env.DB.db.exec('DELETE FROM tj_batch'); env.DB.db.exec("DELETE FROM tj_kv WHERE k IN ('sp:full', 'pk:traffic')");
   W.caps = ['sub', 'batch']; W.dsts = null; W.space = null; W.about = null; W.quota = null; W.copyJobs = []; W.batchJobs = [];

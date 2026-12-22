@@ -3,6 +3,8 @@
  *
  * v3.5.14 PikPak 一报名字就和推的那个帖子比（filmOf）：明显是别的片子 → 不等下完就删掉、这个帖子记 7 天（bad:tid 的 other）、换下一个规格。
  *   中英文名、繁体、译名、乱码这些说不准的放过；剧集核对整季时再看一眼集数和大小（seasonOdd）
+ *   · 下来的单个文件名字没有扩展名，PikPak 说是视频、或者够推的那个规格八成大：补上 .mkv 接着走（filmExt），以前当「不是视频」扔掉
+ *   · 1 小时一直 0% 换掉的规格记在 d.zero：「没资源」的 3 天、7 天看索引那两次再试一次（种子不对的、下过不行的不试）
  *
  * v3.5.12 额度接口坏了：手上是这个月的用量就一直按它拦，还是上个月的过一天才放开；清零比北京月初晚的，从用量掉下来那一刻数起（appsFellAt），
  *   不把清零以前传的压到这个月头上
@@ -633,6 +635,8 @@ const STAGE_TEXT = {
   done: '已发行', failed: '失败', cancelled: '已取消',
 };
 const VIDEO_RE = /\.(mkv|mp4|m4v|ts|m2ts|mts|avi|mov|wmv|flv|webm|rmvb|iso)$/i;
+/** 认得出、可不是能直接放的影片（3.5.14）：压缩包、文字、图片、字幕、音频、片库不收的老格式 */
+const NOT_FILM = /\.(zip|rar|7z|tar|gz|bz2|xz|00\d|r\d\d|exe|msi|apk|dmg|pkg|txt|nfo|srt|ass|ssa|sub|sup|idx|vtt|jpe?g|png|gif|webp|bmp|pdf|docx?|epub|html?|url|torrent|mp3|m4a|wav|ape|mka|cue|log|xml|json|mpe?g|vob|rm|3gp|f4v|ogv|divx|asf)$/i;
 const SAMPLE_RE = /(^|[.\s_\-\[(])(sample|trailer|预告|花絮)([.\s_\-\])]|$)/i;
 
 const base = (env, k, d) => String(env[k] || d).replace(/\/+$/, '');
@@ -756,6 +760,13 @@ async function saveReq(env, r){
           JSON.stringify(r.d || {}), t, r.since || t, r.next || 0, r.bat || 0, r.id, r.rev).run();
   const ok = !!(res.meta && res.meta.changes);
   if (ok){ r.rev++; r.updated = t; }
+  return ok;
+}
+/** 只存 data（3.5.14）：不动 updated，App 上「最近」的时间不跳 */
+async function saveData(env, r){
+  const res = await (await db(env)).prepare(`UPDATE tj_req SET ${DATA_SET}, rev = rev + 1 WHERE id = ? AND rev = ?`).bind(JSON.stringify(r.d), r.id, r.rev).run();
+  const ok = !!(res.meta && res.meta.changes);
+  if (ok) r.rev++;
   return ok;
 }
 
@@ -1422,7 +1433,7 @@ async function pkWalk(c, root, depth = 3){
     for (const id of level.slice(0, 12)){
       for (const f of await pkChildren(c, id)){
         if (f.kind === 'drive#folder') next.push(f.id);
-        else files.push({ id: String(f.id), name: String(f.name || ''), size: Number(f.size) || 0, parent: String(f.parent_id || id) });
+        else files.push({ id: String(f.id), name: String(f.name || ''), size: Number(f.size) || 0, parent: String(f.parent_id || id), mime_type: f.mime_type, file_category: f.file_category, file_extension: f.file_extension });
       }
     }
     level = next;
@@ -1562,12 +1573,18 @@ const mustWait = (e) => !!(e.budget || e.switching || e.verify || e.full || e.ci
 const keepTrying = (e) => { if (mustWait(e)) throw e; };
 /** 当前规格不行了：删掉 PikPak 上的任务和文件（清洗挑剩的原文件夹也删），记下试过，回到 ① 推下一个。
     2.7：以前删失败一律吞掉（预算用完也吞），任务接着在云下载、文件留在 PikPak 没人管；「放弃」的日志放在删完以后，重做时不重复记 */
-async function drop(c, r, why){
+async function drop(c, r, why, still){
   if (r.d.task) await pkDelTasks(c, [r.d.task], true).catch(keepTrying);
   if (r.d.file) await pkTrash(c, [r.d.file]).catch(keepTrying);
   if (r.d.junk) await pkTrash(c, [r.d.junk]).catch(keepTrying);
   await clog(c, r.id, '放弃 ' + ((r.d.cur && r.d.cur.t) || '这个规格') + '：' + why);
-  if (r.d.cur && r.d.cur.tid != null) r.d.tried = [...new Set([...(r.d.tried || []), r.d.cur.tid])];
+  if (r.d.cur && r.d.cur.tid != null){
+    r.d.tried = [...new Set([...(r.d.tried || []), r.d.cur.tid])];
+    /* 3.5.14：still = 只是一直没动静（0%）的，记在 zero 里，过几天再试一次（revive）；再试是因为别的不行就划掉 */
+    const zero = (r.d.zero || []).filter(x => x !== r.d.cur.tid);
+    if (still) zero.push(r.d.cur.tid);
+    if (zero.length) r.d.zero = zero; else delete r.d.zero;
+  }
   forget(r);
   go(r, 'queued', why + '，换下一个规格');
 }
@@ -2399,6 +2416,15 @@ async function tidyFailed(c){
   const bare = rows.filter(r => !FAIL_CODES.includes(r.d.code)), put = [];
   for (const r of bare){ r.d.code = codeOf(r); put.push(d.prepare(`UPDATE tj_req SET ${DATA_SET}, rev = rev + 1 WHERE id = ? AND rev = ?`).bind(JSON.stringify(r.d), r.id, r.rev)); }
   if (put.length){ const res = await d.batch(put); bare.forEach((r, i) => { if (res[i].meta && res[i].meta.changes) r.rev++; }); }
+  /* 3.5.14 以前一直 0% 换掉的没记在 zero 里（revive 过几天再试一次用）：从日志里补，只做一次 */
+  if (!(await kvGet(c.env, 'zero:log'))){
+    const said = (await d.prepare("SELECT rid, msg FROM tj_log WHERE msg LIKE '放弃 %：云下载 1 小时还是 0%'").all()).results || [];
+    for (const r of rows){
+      const zero = (r.d.vers || []).filter(v => (r.d.tried || []).includes(v.tid) && said.some(x => x.rid === r.id && x.msg.startsWith('放弃 ' + v.t + '：'))).map(v => v.tid);
+      if (zero.length && !r.d.zero){ r.d.zero = zero; await saveData(c.env, r); }
+    }
+    await kvPut(c.env, 'zero:log', 1);
+  }
   const clean = rows.filter(r => !r.d.cstart && !r.d.rode && !r.d.vtries && !['copy', 'verify', 'purge', 'release'].includes(r.d.lastStage)).slice(0, 40);
   if (clean.length && c.cfg.tagNames !== false && !depOpenUntil(c, 'stream')){
     try { const s = await streamSync(c, [], false, [], [...new Set(clean.map(tmdbKey))]); c.memo.found = { keys: new Set(clean.map(tmdbKey)), s }; }
@@ -2468,14 +2494,16 @@ async function revive(c){
       let v;
       try { v = await lbVersions(c, r.src, r.tmdb, r.src === 'tv' ? r.season : 0); }
       catch (e){ if (e.budget) throw e; if (e.status !== 404) continue; v = { items: [] }; }
-      const tried = new Set(r.d.tried || []), bad = await badTids(c);
+      /* 3.5.14：3 天、7 天那两次，上次 1 小时一直 0% 的也再试一次（那会儿没人做种，过几天常常又有了）；种子不对的、下过不行的不试 */
+      const zero = r.nr.n === 1 || r.nr.n === 2 ? r.d.zero || [] : [], keep = (r.d.tried || []).filter(x => !zero.includes(x));
+      const tried = new Set(keep), bad = await badTids(c);
       const fresh = wantOf(v.items, r.d.want).filter(x => !tried.has(x.tid) && !bad[badKey(r.src, x.tid)]);
       count(); r.d.revAt = t;
       if (!fresh.length){ await mark(r); continue; }
-      const keep = r.d.tried || [];
+      const again = fresh.every(x => zero.includes(x.tid));
       rewind(r, c.cfg);
       r.d.tried = keep;                                      // 试过的不再试
-      r.note = '索引里有新的规格了，接着来';
+      r.note = again ? '上次一直 0% 的规格再试一次' : '索引里有新的规格了，接着来';
     } else {
       const { burn, burnN } = r.d, landed = r.d.item && r.d.kind;
       if (landed && (how === 'clean' || how === 'next') && ['copy', 'verify'].includes(r.d.lastStage)){
@@ -3149,7 +3177,7 @@ async function stDownload(c, r){
     const p = clamp((Number(task.progress) || 0) / 100, 0, 1);
     if (r.d.pmax == null || p > r.d.pmax + 0.001){ r.d.pmax = p; r.d.pat = t; }
     r.pct = p;
-    if (!(r.d.pmax > 0) && t - r.since > LIMIT.dlZero) return drop(c, r, '云下载 1 小时还是 0%（多半是死种）');
+    if (!(r.d.pmax > 0) && t - r.since > LIMIT.dlZero) return drop(c, r, '云下载 1 小时还是 0%（多半是死种）', true);
     if (t - (r.d.pat || r.since) > LIMIT.dlStall) return drop(c, r, '云下载 2 小时没有进度');
     if (t - r.since > LIMIT.dlMax) return drop(c, r, '云下载 12 小时还没完成');
     r.note = 'PikPak 云下载 ' + Math.round(p * 100) + '%';
@@ -3203,6 +3231,14 @@ async function pkInTree(c, id, home, junk){
   const g = (await pkWalk(c, String(junk))).find(x => x.id === String(id));
   return g ? { id: g.id, name: g.name, kind: 'drive#file', parent_id: g.parent, size: g.size } : null;
 }
+/** 名字没有认得的视频扩展名的这个文件是不是那部片（3.5.14：《当世界静止时》下了 10 小时，PikPak 上的名字就是帖子标题、少了 .mkv，当成「不是视频」扔掉了）：
+    PikPak 说它是视频，或者够推的那个规格八成大；认得出是别的东西的、只有那个规格三成大的（广告片）不算。回该补的扩展名，不是就回 '' */
+function filmExt(r, f){
+  const says = String(f.mime_type || '') + ' ' + (f.file_category || '') + ' ' + (f.file_extension || '');
+  const part = r.d.cur && r.d.cur.mb > 0 ? (Number(f.size) || 0) / 1048576 / r.d.cur.mb : 0;
+  if (NOT_FILM.test(f.name || '') || (part > 0 && part < 0.3) || !(/video/i.test(says) || VIDEO_RE.test(f.file_extension || '') || part >= 0.8)) return '';
+  return /mp4/i.test(says) ? '.mp4' : '.mkv';
+}
 async function stClean(c, r){
   const to = await afterPrep(c);                  // 先定下去哪儿（可能问一次传输 Worker；放在挪文件之前，中途被掐下一轮也能重入）
   const parent = await autoFolder(c);
@@ -3213,14 +3249,24 @@ async function stClean(c, r){
   let walked = 0;
   if (f.kind === 'drive#folder'){
     const files = await pkWalk(c, String(f.id));
-    const vids = files.filter(x => VIDEO_RE.test(x.name) && !SAMPLE_RE.test(x.name)).sort((a, b) => b.size - a.size);
-    if (!vids.length) return drop(c, r, '文件夹里没有视频');
-    const big = vids[0];
+    const all = files.filter(x => !SAMPLE_RE.test(x.name)).sort((a, b) => b.size - a.size);
+    const big = all.find(x => VIDEO_RE.test(x.name)) || all.slice(0, 1).find(x => filmExt(r, x));
+    if (!big) return drop(c, r, '文件夹里没有视频');
     r.d.junk = String(f.id); r.d.file = String(big.id);
     walked = files.length;
-    f = { id: big.id, name: big.name, kind: 'drive#file', parent_id: big.parent, size: big.size };   // 列目录时拿到的，省一次读
+    f = { ...big, kind: 'drive#file', parent_id: big.parent };   // 列目录时拿到的，省一次读
   }
-  if (!VIDEO_RE.test(f.name || '')) return drop(c, r, '下下来的不是视频文件');
+  if (!VIDEO_RE.test(f.name || '')){
+    /* 3.5.14：名字没有扩展名，其实就是那部片 → 补上再往下走 */
+    const ext = filmExt(r, f), what = (/\.[a-z0-9]{1,5}$/i.exec(f.name || '') || ['没有扩展名'])[0] + '，' + (f.mime_type || '没写类型') + '，' + gb(Number(f.size) || 0);
+    if (!ext) return drop(c, r, '下下来的不是视频文件（' + what + '）');
+    const name = safeName(f.name) + ext;
+    try { await pkRename(c, String(f.id), name, String(f.parent_id || parent)); }
+    catch (e){ keepTrying(e); return drop(c, r, '名字没有扩展名，PikPak 又不让改名（' + String(e.message).slice(0, 60) + '）'); }
+    if (c.memo.kids) c.memo.kids.clear();
+    f = { ...f, name };
+    await clog(c, r.id, '名字没有扩展名，可就是那部片（' + what + '）：改名 ' + name);
+  }
   if (String(f.parent_id || '') !== parent){ await pkMove(c, [String(f.id)], parent); if (c.memo.kids) c.memo.kids.delete(parent); }
   const moved = (await pkFile(c, String(f.id), [parent])) || f;
   r.d.item = String(moved.name || f.name); r.d.kind = 'file'; r.d.bytes = Number(moved.size) || Number(f.size) || 0;
