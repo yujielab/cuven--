@@ -168,7 +168,23 @@ ${open(cut(req, 'private func notifyIfChanged('))}
   {
     const root = cut(app, 'struct RootView: View');
     ok(/WatchParty\.shared\.openInvite\(code: code, model: model\)\s*return\s*\}\s*openLink\(url\)\s*\}/.test(root), '小组件、分享来的链接都走 openLink');
-    ok(/var onScreen: PlayRequest\? \{ inPiP \? nil : current \}/.test(code('Cuven/Core/Player.swift')), '全屏放着的是哪一部：画中画里的不算');
+    // 全屏放着的是哪一部：用源码里那一行真的算
+    swift.push([null, `
+    let p = Player()
+    ok(p.onScreen == nil, "没开播放器")
+    p.current = "片"; p.controller = Screen()
+    ok(p.onScreen == "片", "全屏放着（刚弹出来的也算）")
+    p.controller!.isBeingDismissed = true
+    ok(p.onScreen == nil, "人刚点了关闭、正在收起：不算，照常打开详情页")
+    p.controller!.isBeingDismissed = false
+    p.inPiP = true
+    ok(p.onScreen == nil, "画中画里的不算")
+  `, `typealias PlayRequest = String
+@MainActor final class Screen { var isBeingDismissed = false }
+@MainActor final class Player {
+    var inPiP = false, current: PlayRequest?, controller: Screen?
+${(/^\s*var onScreen: PlayRequest\? .*$/m.exec(code('Cuven/Core/Player.swift')) || ['var onScreen: PlayRequest?'])[0]}
+}`]);
     ok(/\} else \{\s*signedOut\(\)\s*\}/.test(root), '退出登录、被踢下线都走 signedOut');
     ok(/onChange\(of: AppNav\.shared\.notice, initial: true\)/.test(cut(app, 'private struct BasketOpensRequests')), '冷启动时点的那一条比界面先到，也接得住');
     ok(/onChange\(of: model\.openRequest, initial: true\)/.test(home) && /if case \.liveWatch = r \{ path\.append\(r\) \} else \{ path = NavigationPath\(\[r\]\) \}/.test(home),
@@ -184,11 +200,11 @@ ${open(cut(req, 'private func notifyIfChanged('))}
     RequestPlayback.films = [550]
     r.openNotice(DeepLink.url(.title(t)))
     same(log, ["收起", "主页"], "就绪的：先收起盖着的，再到主页")
-    same(r.model.openRequest, Optional(.movie(550)), "片库里有：它的详情页")
+    same(r.model.openRequest, Optional(.movie(Video(path: "550"))), "片库里有：它的详情页")
     r = root()
     RequestPlayback.shows = ["1399s2"]
     r.openNotice(DeepLink.url(.title(tv)))
-    same(r.model.openRequest, Optional(.series("1399s2")), "剧集：那一季的详情页")
+    same(r.model.openRequest, Optional(.series(Series(path: "1399s2"))), "剧集：那一季的详情页")
     r = root()
     r.openNotice(DeepLink.url(.title(t)))
     same(r.model.openRequest, Optional(.catalog(t)), "刚就绪、片库还没刷新到：先开它的申请页")
@@ -220,6 +236,21 @@ ${open(cut(req, 'private func notifyIfChanged('))}
     ok(tap(DeepLink.series(path: "/tv/s"), while: one) == 1 && log == ["收起", "主页"], "看着电影点一部剧：也收起来")
     ok(tap(DeepLink.movie(path: "/a.mkv", tmdbID: 550), while: nil) == 1, "没在全屏放（画中画、没开播放器）：照常打开详情页")
 
+    func notice(_ d: DeepLink.Destination, while on: PlayRequest) -> Route? {
+        r = root()
+        RequestPlayback.films = [550]
+        RequestPlayback.shows = ["1399s2"]
+        PlayerCoordinator.shared.onScreen = on
+        r.openNotice(DeepLink.url(d))
+        PlayerCoordinator.shared.onScreen = nil
+        return r.model.openRequest
+    }
+    ok(notice(.title(t), while: PlayRequest(path: "550", seriesPath: nil)) == nil && log.isEmpty, "通知说的就是正看着的那一部：播放器留着")
+    ok(notice(.title(tv), while: PlayRequest(path: "/e3.mkv", seriesPath: "1399s2")) == nil && log.isEmpty, "通知说的是正看着的那部剧：也留着")
+    ok(notice(.title(tv), while: PlayRequest(path: "/e3.mkv", seriesPath: "1399s1")) == .series(Series(path: "1399s2")) && log == ["收起", "主页"], "别的一季：收起播放器再去")
+    ok(notice(.title(t), while: one) == .movie(Video(path: "550")) && log == ["收起", "主页"], "另一部：收起播放器再去")
+    ok(notice(.home, while: one) == nil && log == ["收起", "主页"], "几部新片的那条：照旧收起来去主页")
+
     r = root()
     WatchParty.shared.inRoom = true
     r.openNotice(DeepLink.url(.requests))
@@ -231,7 +262,7 @@ ${open(cut(req, 'private func notifyIfChanged('))}
 
     r = root()
     r.signedOut()
-    same(log, ["直播停", "短剧停", "离开一起看", "影片停", "收起", "主页", "小组件 0.0"], "退出登录：声音都停下，先离开房间再停影片，再收起播放器")
+    same(log, ["直播停", "短剧停", "离开一起看", "影片停", "都收起", "主页", "小组件 0.0"], "退出登录：声音都停下，先离开房间再停影片，再收起播放器和提示框")
     same(r.roots.count, 5, "五个标签页都回到最外面")
     r = root()
     r.model.openRequest = nil
@@ -241,7 +272,9 @@ ${open(cut(req, 'private func notifyIfChanged('))}
   `, `${titles}
 nonisolated(unsafe) static var log: [String] = []
 enum AppTab: Hashable { case home, library, requests, account, search }
-enum Route: Equatable { case movie(Int), series(String), catalog(CatalogTitle) }
+struct Video: Equatable { var path: String }
+struct Series: Equatable { var path: String }
+enum Route: Equatable { case movie(Video), series(Series), catalog(CatalogTitle) }
 @MainActor final class Model {
     var openRequest: Route?, links: [URL] = []
     func openLink(_ u: URL) { links.append(u) }
@@ -249,15 +282,15 @@ enum Route: Equatable { case movie(Int), series(String), catalog(CatalogTitle) }
 }
 @MainActor enum RequestPlayback {
     static var films: Set<Int> = [], shows: Set<String> = []
-    static func movie(_ t: CatalogTitle, model: Model) -> Int? { t.kind == .movie && films.contains(t.id) ? t.id : nil }
-    static func series(_ t: CatalogTitle, season: Int, model: Model) -> String? { t.kind == .tv && shows.contains("\\(t.id)s\\(season)") ? "\\(t.id)s\\(season)" : nil }
+    static func movie(_ t: CatalogTitle, model: Model) -> Video? { t.kind == .movie && films.contains(t.id) ? Video(path: "\\(t.id)") : nil }
+    static func series(_ t: CatalogTitle, season: Int, model: Model) -> Series? { t.kind == .tv && shows.contains("\\(t.id)s\\(season)") ? Series(path: "\\(t.id)s\\(season)") : nil }
 }
 @MainActor final class LivePlayback { static let shared = LivePlayback(); func hush() { log.append("直播停") } }
 @MainActor final class ShortPlayback { static let shared = ShortPlayback(); func hush() { log.append("短剧停") } }
 @MainActor final class WatchParty { static let shared = WatchParty(); var inRoom = false; func leave() { log.append("离开一起看") } }
 struct PlayRequest { var path: String, seriesPath: String? }
 @MainActor final class PlayerCoordinator { static let shared = PlayerCoordinator(); var onScreen: PlayRequest?; func pauseForMaintenance() { log.append("影片停") } }
-@MainActor enum CoverCloser { static func clear(then go: @escaping @MainActor () -> Void) { log.append("收起"); go() } }
+@MainActor enum CoverCloser { static func clear(questions: Bool = false, then go: @escaping @MainActor () -> Void) { log.append(questions ? "都收起" : "收起"); go() } }
 @MainActor final class WidgetExport { static let shared = WidgetExport(); func schedule(after s: Double) { log.append("小组件 \\(s)") } }
 /// 和 @State 一样：结构体自己不变，写的是它指着的那一份
 @MainActor final class Box { var showsLogin = false, roots: [AppTab: Int] = [:] }
@@ -266,7 +299,7 @@ struct PlayRequest { var path: String, seriesPath: String? }
     var showsLogin: Bool { get { box.showsLogin } nonmutating set { box.showsLogin = newValue } }
     var roots: [AppTab: Int] { get { box.roots } nonmutating set { box.roots = newValue } }
     func switchQuietly(_ t: AppTab) { log.append(t == .home ? "主页" : t == .requests ? "请求" : "别的") }
-${['private func openFromOutside(', 'private func openLink(', 'private func openNotice(', 'private func page(of t: CatalogTitle)', 'private func signedOut()'].map(m => open(cut(root, m))).join('\n')}
+${['private func openFromOutside(', 'private func openLink(', 'private func openNotice(', 'private func isOnScreen(', 'private func page(of t: CatalogTitle)', 'private func signedOut()'].map(m => open(cut(root, m))).join('\n')}
 }`]);
 
     // 真的收：一层一层从上往下，正在升起的先等它升完
@@ -279,14 +312,18 @@ ${['private func openFromOutside(', 'private func openLink(', 'private func open
         let base = UIViewController("主页")
         UIApplication.shared.window.rootViewController = base
         var all = [base]
-        for n in names { let v = UIViewController(n); all.last!.present(v); all.append(v) }
+        for n in names {
+            let v = n.hasPrefix("?") ? UIAlertController(String(n.dropFirst())) : n == "播放器" ? CuvenPlayerViewController(n) : UIViewController(n)
+            all.last!.present(v)
+            all.append(v)
+        }
         return all
     }
     _ = stack([])
     CoverCloser.clear { went += 1 }
     same(went, 1, "什么都没盖着：马上去")
 
-    _ = stack(["片段合集", "播放器", "提示框"])
+    _ = stack(["片段合集", "播放器", "?提示框"])
     CoverCloser.clear { went += 1; log.append("去") }
     same(went, 0, "盖着东西：收完再去")
     await settle { went > 0 }
@@ -309,6 +346,39 @@ ${['private func openFromOutside(', 'private func openLink(', 'private func open
     try? await Task.sleep(for: .milliseconds(20))
     ok(first == 0 && went == 1, "连着点了两部：只去后点的那一部，只去一次")
 
+    all = stack(["播放器"])
+    all[1].isBeingDismissed = true
+    CoverCloser.clear { went += 1 }
+    try? await Task.sleep(for: .milliseconds(30))
+    ok(log.isEmpty && went == 0, "正在收起（人刚点了关闭）：等它收完，不再叫它收一遍")
+    all[0].presentedViewController = nil
+    await settle { went > 0 }
+    ok(log.isEmpty && went == 1, "收完了就去")
+
+    all = stack(["播放器"])
+    PlayerCoordinator.shared.onScreen = nil
+    CoverCloser.clear { went += 1 }
+    await settle { went > 0 }
+    ok(log.isEmpty && all[0].presentedViewController != nil, "画中画开着、播放器那一层还没走：不碰它，小窗口接着放")
+    _ = stack(["播放器", "弹层"])
+    CoverCloser.clear { went += 1 }
+    await settle { went > 0 }
+    same(log, ["收 弹层", "知道 弹层"], "画中画开着：别的弹层照收，播放器那一层照样不碰")
+    PlayerCoordinator.shared.isOpen = false
+    _ = stack(["播放器"])
+    CoverCloser.clear { went += 1 }
+    await settle { went > 0 }
+    same(log.first, "收 播放器", "什么都没在放、播放器那一层却还在：照收")
+    PlayerCoordinator.shared.isOpen = true
+    PlayerCoordinator.shared.onScreen = "片"
+
+    _ = stack(["?退出登录？"])
+    CoverCloser.clear { went += 1 }
+    ok(went == 1 && log.isEmpty, "只有一个提示框：不替人收掉，马上去（它不挡着底下那一页）")
+    CoverCloser.clear(questions: true) { went += 1 }
+    await settle { went > 1 }
+    same(log.first, "收 退出登录？", "退出登录：底下的页面都要重建，提示框也收")
+
     all = stack(["收不掉的"])
     all[1].stuck = true
     CoverCloser.clear { went += 1 }
@@ -317,7 +387,10 @@ ${['private func openFromOutside(', 'private func openLink(', 'private func open
   `, `nonisolated(unsafe) static var log: [String] = []
 @MainActor final class Teller { var presentationControllerDidDismiss: ((UIPresentationController) -> Void)? }
 @MainActor final class UIPresentationController { var delegate: Teller? = Teller() }
-@MainActor final class UIViewController {
+@MainActor final class PlayerCoordinator { static let shared = PlayerCoordinator(); var isOpen = true, onScreen: String? = "片" }
+@MainActor final class UIAlertController: UIViewController {}
+@MainActor final class CuvenPlayerViewController: UIViewController {}
+@MainActor class UIViewController {
     let name: String, presentationController: UIPresentationController? = UIPresentationController()
     var presentedViewController: UIViewController?, isBeingPresented = false, isBeingDismissed = false, transitionCoordinator: Int?, stuck = false
     weak var presentingViewController: UIViewController?
@@ -456,6 +529,9 @@ ${(/^\s*let column = .*$/m.exec(feed) || ['let column = false'])[0]}
     ok(f.shown == "5" && f.mounts == 1 && f.taps == 1, "系统补报第五部：不算换")
     report("6", 951)
     ok(f.shown == "6" && f.mounts == 2, "对齐以后照常认")
+    report(nil, 951)
+    ok(f.shown == "6" && f.mounts == 2 && f.taps == 2, "窗口没变、系统也报了一下 nil：不震、不换预告片，页码点不跳回第一颗")
+    f.current = "6"
 
     f.held = true
     let quick = Task { @MainActor in await f.realign(669, proxy) }
@@ -725,6 +801,6 @@ ${['private var ready: Bool', 'private var status: ProfileStatus', 'private func
   `, cut(actor, 'enum ActorNoWorks: Equatable')]);
 
   // ── 年份：系统日历选了佛历、日本历的手机 ───────────────────────────
-  for (const f of ['Cuven/UI/HomeView.swift', 'Cuven/UI/HomeShowcases.swift', 'Cuven/Core/Stores.swift'])
+  for (const f of ['Cuven/UI/HomeView.swift', 'Cuven/UI/HomeShowcases.swift', 'Cuven/UI/LoginCoverPlane.swift', 'Cuven/Core/Stores.swift'])
     ok(!/Calendar\.current\.component\(\.year/.test(code(f)) && /FilmYears\.current\(\)/.test(code(f)), f + '：今年是公历的今年');
 };
