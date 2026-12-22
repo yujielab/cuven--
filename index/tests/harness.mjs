@@ -296,9 +296,11 @@ function forumPage(W, u) {
   }
   if (q.get('mod') === 'viewthread') {
     const t = F.threads[q.get('tid')] || { attach: [], magnets: [] };
+    (F.viewed = F.viewed || []).push(Number(q.get('tid')));                 // 帖子页被看过几次
     /* html：整页原样给（测各种帖子写法用） */
     if (t.html != null) return new Response(gbk(pad(t.html)));
-    let html = '<div class="t_f">◎文件大小 10 GB<br>';
+    /* title：帖子标题，按 Discuz 帖子页的形状 */
+    let html = (t.title ? `<h1 class="ts"><a href="forum.php?mod=forumdisplay&amp;fid=44">[电影]</a> <span id="thread_subject">${t.title}</span></h1>` : '') + '<div class="t_f">◎文件大小 10 GB<br>';
     for (const a of t.attach || []) html += `<a href="forum.php?mod=attachment&amp;aid=${a.aid}" target="_blank">${a.name} (12 KB)</a>`;
     for (const m of t.magnets || []) html += ` ${m} `;
     return new Response(gbk(pad(html + '</div>')));

@@ -5,6 +5,8 @@
  *   · 片名：贴着汉字的字母是中文名的一部分（哆啦A梦、我的SHINee世界），以前从字母切断，剩下「哆啦」「我的」认到别的片上；
  *     英文名前面的数字留着（99 Moons）。特辑、总集篇、幕后不再和正片互相认。
  *   · /api/link/versions 不再把认错的帖子给出去：片名、原名、英文名、各地译名没有一处对得上的挪进 skipped（why: other），说不准的排最后（doubt: 1）。
+ *   · 推送前核对种子里的名字：帖子写「愚者之夜」、种子里是「方糖之声」的不推，记进 nt（wrong），回「种子附件挂错了」，
+ *     请求添加接着试下一个版本；一周重看一次。items 里可以带 t（版本标题）。
  */
 /**
  * [v7.6] 内存（2026-12-20，线上日志：一周里十来次「Worker exceeded memory limit」—— 推送 /api/pikpush、
@@ -1971,6 +1973,8 @@ function nameOther(a, b){
   const c = nameCmp(a, b);
   return (c.zh != null || c.en != null) && Math.max(c.zh || 0, c.en || 0) < NAME_SAME;
 }
+/** 种子（或磁力）里的名字是不是另一部：名字里要有年份 / 季号 / 分辨率，像个正经的发布名才判；「disc1」「新建文件夹」这种看不出来，不算 */
+const torrentOther = (name, title) => !!(name && title) && /(?<!\d)(?:19|20)\d\d(?!\d)|\bS\d\d|(?:2160|1080|720|480)[pi]/i.test(name) && nameOther(name, title);
 
 /* [v7.7] 特辑、总集篇、幕后这类：片名里只有一边带这种字，就不是同一部（「电锯人」的帖子认到「电锯人 总集篇」上，下来的是整部剧） */
 const EXTRA_RE = /特[辑輯]|特[别別][篇編编]|[总總総]集[篇編编]|幕[后後]|花絮|\b(?:recap|compilation|making[ .]of|behind[ .]the[ .]scenes|featurette)\b/i;
@@ -4137,7 +4141,7 @@ async function diagnose(env){
     const by = {};
     for (const x of live) by[x[0]] = (by[x[0]] || 0) + 1;
     add('pk.nt', '拿不到种子的帖子', 'ok', live.length
-      ? live.length + ' 个（' + Object.entries(by).map(([k, n]) => (NT_WHY[k] || k).replace(/（.*$/, '') + ' ' + n).join(' · ') + '），版本表里已经不给出去，' + NT.days + ' 天后再试'
+      ? live.length + ' 个（' + Object.entries(by).map(([k, n]) => (NT_WHY[k] || k).replace(/（.*$/, '') + ' ' + n).join(' · ') + '），版本表里已经不给出去，' + NT.days + ' 天后再试' + (by.wrong ? '（挂错的一周重看一次）' : '')
       : '没有');
   }
 
@@ -6563,7 +6567,8 @@ async function fsearchItem(env, item, kwOver, ctx){
      · 压缩包（zip）：里面的种子在下载那一步解出来（torrentOfZip）；rar / 7z 解不了。
    都没有时，说清楚是哪一种，好让推送说人话、/api/link/versions 不再把它当能用的版本给出去：
      gone 帖子已被删除 / 不存在 · reply 种子在回复可见的隐藏内容里 · buy 要付费购买（帖子或附件）
-     · rar 只有 rar / 7z 压缩包 · none 真的没有 */
+     · rar 只有 rar / 7z 压缩包 · none 真的没有
+     · wrong [v7.7] 种子有，可里面的名字是另一部（推送时比出来的，见 magnetOfThread） */
 const NT_WHY = {
   gone: '帖子已被删除或不存在',
   reply: '种子在「回复可见」的隐藏内容里（要回复帖子才看得到）',
@@ -6572,6 +6577,7 @@ const NT_WHY = {
   zip: '压缩包里没有种子',
   dead: '种子附件已经下不了（附件不存在或已被删除）',
   none: '该帖没有种子附件，也没有磁力链接',
+  wrong: '种子附件挂错了（里面是另一部）',
 };
 const safeDec = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
 function parseThread(html){
@@ -6678,7 +6684,8 @@ async function threadDetail(env, tid, ctx){
   const attachments = P.attachments;
   const text = ents(html.replace(/<br\s*\/?>/gi,'\n').replace(/<[^>]+>/g,' '));
   const pick = (rx)=>text.match(rx)?.[1]?.trim()||null;
-  const out = { tid: Number(tid), sid: sidOf(tid),
+  const title = strip((/\bid="thread_subject"[^>]*>([\s\S]{1,900}?)<\/(?:span|a|h1)>/i.exec(html) || [])[1] || '');      // [v7.7] 推送时拿它核对种子的名字
+  const out = { tid: Number(tid), sid: sidOf(tid), ...(title ? { title } : {}),
     imdb: pick(/imdb\.com\/title\/(tt\d{6,})/i),
     doubanScore: pick(/豆瓣评分\s*([\d.]+\/10)/),
     fileSize: pick(/◎文件大小\s*([^\n]{2,40})/),
@@ -7241,8 +7248,9 @@ async function pkMkdir(env, parent, name){
    现在推送 / 取件发现一个帖子确实拿不到（已删除、回复可见、要购买、附件没了、真的没有），就记进 KV 的 nt
    （每个站点一份，{ tid: [原因, 时刻] }，最多 NT.cap 条，NT.days 天后过期 —— 过期了会再试一次，帖子可能补了种子）。
    /api/link/versions 把这些挪出 items、放进 skipped（带原因）。再推成功一次就从表里拿掉。
-   限速、断网、预算这些「这会儿拿不到」的不记。 */
-const NT = { cap: 3000, days: 14 };
+   限速、断网、预算这些「这会儿拿不到」的不记。
+   [v7.7] wrong（种子里是另一部）还带着当时比的帖子名：[原因, 时刻, 帖子名]，每天的定时任务一周重看一次（ntRetest）。 */
+const NT = { cap: 3000, days: 14, again: 7 * 86400e3 };
 const NT_MEM = new Map();          // kkey → { at, v }：每个 isolate 一分钟读一次 KV
 async function ntLoad(env){
   const k = kkey(env, 'nt'), c = NT_MEM.get(k);
@@ -7260,19 +7268,19 @@ async function ntSave(env, v){
   await jput(env, k, o, NT.days * 86400 + 86400);
   return o;
 }
-async function ntMark(env, tid, why){
+async function ntMark(env, tid, why, note){
   try {
     const v = await ntLoad(env);
     const cur = v[tid];
     if (cur && cur[0] === why && Date.now() - cur[1] < 86400e3) return;
-    await ntSave(env, { ...v, [tid]: [why, Date.now()] });
+    await ntSave(env, { ...v, [tid]: [why, Date.now(), ...(note ? [String(note).slice(0, 120)] : [])] });
     trace('net', '帖子 ' + tid + ' 拿不到种子（' + (NT_WHY[why] || why) + '），版本表里先不给它', { lvl: 'info' });
   } catch (e){ trace('sys', '记「拿不到种子」失败：' + (e.message || e), { lvl: 'warn' }); }
 }
-async function ntClear(env, tid){
+async function ntClear(env, tid, named){
   try {
     const v = await ntLoad(env);
-    if (!v[tid]) return;
+    if (!v[tid] || (v[tid][0] === 'wrong' && !named)) return;      // 取得到附件不等于附件对：没核对过名字的不去掉 wrong
     const o = { ...v }; delete o[tid];
     await ntSave(env, o);
   } catch {}
@@ -7294,12 +7302,12 @@ function threadWhy(d){
  * 一个附件坏了（不存在 / 要购买 / 不是种子 / 种子不完整）换下一个；论坛账号层面的（acct）、限速断网、预算直接往外抛。
  * 都不行：有磁力回 null（调用方用磁力）；没有磁力就记进 nt、抛「这一部推不了」。
  */
-async function threadPick(env, tid, d, fn, ctx){
+async function threadPick(env, tid, d, fn, ctx, title){
   const mg = (d.magnets || [])[0] || '';
   const cands = threadCands(d);
   let last = null;
   for (const a of cands){
-    try { const v = await fn(a); if (ctx && ctx.waitUntil) ctx.waitUntil(ntClear(env, tid)); else await ntClear(env, tid); return { a, v }; }
+    try { const v = await fn(a); if (ctx && ctx.waitUntil) ctx.waitUntil(ntClear(env, tid, title)); else await ntClear(env, tid, title); return { a, v }; }
     catch (e){
       if (e.budget || (RETRYABLE.has(classify(e)) && !e.hard && !e.parse && !e.acct)) throw e;
       /* [v7.2] 种子拿不到（积分 / 权限 / 种子坏了），帖子里又贴着磁力：用磁力 */
@@ -7309,22 +7317,48 @@ async function threadPick(env, tid, d, fn, ctx){
       trace('net', '帖子 ' + tid + ' 的附件「' + String(a.filename || a.aid).slice(0, 40) + '」拿不到（' + String(e.message || e).slice(0, 60) + '）' + (mg ? '，改用帖子里的磁力' : ''));
     }
   }
-  if (mg){ if (ctx && ctx.waitUntil) ctx.waitUntil(ntClear(env, tid)); else await ntClear(env, tid); return null; }
+  if (mg){ if (ctx && ctx.waitUntil) ctx.waitUntil(ntClear(env, tid, title)); else await ntClear(env, tid, title); return null; }
   if (last){
-    if (!last.parse) await ntMark(env, tid, last.nt || 'dead');
+    if (!last.parse) await ntMark(env, tid, last.nt || 'dead', last.nt === 'wrong' ? title : '');
     throw last;
   }
   const why = threadWhy(d);
-  await ntMark(env, tid, why);
+  await ntMark(env, tid, why, why === 'wrong' ? title : '');
   throw ntErr(why);
 }
-/** 一个帖子 → 磁力链接：有种子附件就从种子算（带 tracker），没有就用帖子里贴的磁力 */
-async function magnetOfThread(env, tid, ctx){
-  const d = await threadDetail(env, tid, ctx);
-  const r = await threadPick(env, tid, d, (a) => magnetOf(env, a.aid, ctx, a), ctx);
+/**
+ * 一个帖子 → 磁力链接：有种子附件就从种子算（带 tracker），没有就用帖子里贴的磁力。
+ * [v7.7] 论坛有两段帖子的附件串了：帖子写的是「愚者之夜」，种子里是「方糖之声」。推之前拿种子（磁力的 dn）里的名字和帖子名比，
+ * 明明白白是另一部就不推：换下一个附件 / 磁力，都不对就记 wrong、抛「推不了」，请求添加接着试下一个版本。
+ * 帖子名用调用方带来的（请求添加的版本标题），没带就用帖子页自己的标题；只比帖子名，不拿请求的片名比（同一部常有好几个中文名）。
+ */
+async function magnetOfThread(env, tid, ctx, want){
+  let d = await threadDetail(env, tid, ctx);
+  const title = want || d.title || '';
+  const dn = (mg) => safeDec(((/[?&]dn=([^&]*)/.exec(mg) || [])[1] || '').replace(/\+/g, ' '));
+  const mags = d.magnets.filter(mg => !torrentOther(dn(mg), title));
+  if (mags.length < d.magnets.length) d = { ...d, magnets: mags, ...(mags.length ? {} : { why: 'wrong' }) };
+  const r = await threadPick(env, tid, d, async (a) => {
+    const m = await magnetOf(env, a.aid, ctx, a);
+    if (!torrentOther(m.name, title)) return m;
+    trace('net', '帖子 ' + tid + ' 写的是「' + title.slice(0, 40) + '」，种子里是「' + m.name.replace(/【[^】]*】/g, '').slice(0, 40) + '」：不推', { lvl: 'warn' });
+    throw ntErr('wrong');
+  }, ctx, title);
   if (r) return { magnet: r.v.magnet, name: r.v.name || r.a.filename || '', btih: r.v.btih };
   const mg = d.magnets[0];
   return { magnet: mg, name: '', btih: (mg.match(/btih:([0-9a-zA-Z]+)/) || [])[1] || '' };
+}
+/** [v7.7] 种子挂错的帖子一周重看一次，论坛可能修好了：对了就从 nt 里拿掉，还是错的重新记一周。
+    一次最多两个（一个帖子两三个子请求）；两个源在同一个论坛时共用一份 nt，电影那一轮就都看了 */
+async function ntRetest(env){
+  const v = await ntLoad(env);
+  const due = Object.entries(v).filter(([, x]) => Array.isArray(x) && x[0] === 'wrong' && Date.now() - x[1] > NT.again)
+    .sort((a, b) => a[1][1] - b[1][1]).slice(0, 2);
+  for (const [tid, x] of due){
+    if (subLeft() < 20) break;                       // 剩下的留给增量
+    try { await magnetOfThread(env, Number(tid), null, x[2]); trace('net', '帖子 ' + tid + ' 的种子对了，版本表里又给它', { lvl: 'info' }); }
+    catch (e){ if (e.budget || !e.nt) { trace('net', '重看帖子 ' + tid + ' 的种子没成（明天再看）：' + (e.message || e)); break; } }
+  }
 }
 /* ══════════════════════════════════════════════════════════════════
    [v7.2] 推送记录：同一部别建两个云下载任务
@@ -7396,7 +7430,7 @@ const pkUnsure = (e) => !!(e && !e.budget && (e.net || e.status >= 500));
    不再每推一部就重登一次（像机器人，也容易把账号试锁） */
 let FORUM_BAD = null;
 /**
- * 推一批：[{ tid, name, check? }] → 每部在 parent 文件夹里建一个云下载任务。
+ * 推一批：[{ tid, name, t?, check? }] → 每部在 parent 文件夹里建一个云下载任务（t：帖子标题，核对种子名用）。
  * 出参每部一条：{ tid, ok, task, name, file, fileName }（dedup / adopted：以前建过、这次认领）
  *   / { retry }（预算到了或这会儿不通，过会儿再来；unsure：建任务那一下结果不明，下次会先核对）/ { err }（这部推不了）
  * 整批停下：stop = 原因，剩下的标 held。PikPak 那头不行了（没登录上、空间满、次数用完）；论坛账号不行了（forum:1）；
@@ -7417,7 +7451,7 @@ async function pkPush(env, parent, items, ctx){
     if (stop){ out.push({ tid: it.tid, ok: 0, retry: 1, held: 1 }); continue; }
     if (left() < 5 || Date.now() - t0 > 22000 || room() < 9000){ out.push({ tid: it.tid, ok: 0, retry: 1 }); continue; }
     let m;
-    try { m = await magnetOfThread(env, it.tid, ctx); }
+    try { m = await magnetOfThread(env, it.tid, ctx, it.t); }
     catch (e){
       if (e.budget){ out.push({ tid: it.tid, ok: 0, retry: 1 }); continue; }
       /* [v7.2] 论坛账号层面的：这一部和后面的都留着待推（不记成「这个规格推不了」，否则请求添加会把所有规格烧光） */
@@ -7509,6 +7543,8 @@ async function cronOne(env){
   govLoad(st); yearsApply(st);
   if (govCoolLeft()){ trace('rate','cron 跳过：仍在限速冷却'); await maintain(env).catch(() => {}); return; }
   const allDone = BUILD_ORDER.every(y => st.years?.[y]?.done);
+  /* [v7.7] 放在增量前面：增量会把这次的子请求用完。没有到期的就什么都不做 */
+  await ntRetest(env).catch(() => {});
   /* 一步失败不连累后面：增量 / 补建出错（锁忙、限速）照样做片库对照与日常维护 */
   try {
     if (allDone){
@@ -7738,6 +7774,7 @@ export default {
         const items = (Array.isArray(body.items) ? body.items : []).map(x => ({
           tid: /^\d+$/.test(String(x && x.tid)) ? Number(x.tid) : tidOf((x && x.sid)||''),
           name: String((x && x.name)||'').slice(0,120),
+          t: String((x && x.t)||'').slice(0,300),
           check: (x && x.check) || body.check ? 1 : 0,
         })).filter(x => x.tid > 0 && !seen.has(x.tid) && seen.add(x.tid)).slice(0, PK.batch);
         if (!items.length) return json({ error:'没有要推送的片源' }, 400);

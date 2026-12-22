@@ -2496,6 +2496,65 @@ console.log('\n■ v7.7 片名：贴着汉字的字母、英文名前面的数�
   X.movieRows = real;
 }
 
+console.log('\n■ v7.7 帖子写着这部、种子是另一部：不推，换下一个');
+{
+  const { env, W } = H.makeEnv({ PIKPAK_USER: 'me@pk.test', PIKPAK_PASS: 'pk-secret' });
+  W.pk.folders.push({ id: 'f-auto', name: 'auto', parent: '' });
+  const tor = (n) => H.torrent({ name: n, length: 9, 'piece length': 16384, pieces: Buffer.alloc(20, n.length) });
+  const at = (aid, n) => ({ aid, name: aid + '.torrent', bytes: tor(n).bytes });
+  const FOOL = '愚者之夜[全12集][简繁英字幕].Fool.Night.S01.1080p.NF.WEB-DL.H264 20GB', SUGAR = '【本站首发】方糖之声[全10集][中文字幕].The.Sound.of.Sugar.Cubes.S01.1080p.WEB-DL.H264';
+  const TH = W.forum.threads;
+  TH[81001] = { title: FOOL, attach: [at('W1', SUGAR)] };
+  TH[81002] = { title: FOOL, attach: [at('W2', '【本站首发】愚者之夜[全12集][简繁英字幕].Fool.Night.S01.1080p.NF.WEB-DL.H264')] };
+  TH[81003] = { title: FOOL, attach: [at('W3', 'Fool.Night.S01.1080p.NF.WEB-DL')] };
+  TH[81004] = { title: FOOL, attach: [at('W4', 'disc1')] };
+  TH[81005] = { title: FOOL, attach: [at('W5', SUGAR), at('W5b', '愚者之夜.Fool.Night.S01E01-E12.1080p')] };
+  TH[81006] = { title: FOOL, attach: [at('W6', SUGAR)], magnets: ['magnet:?xt=urn:btih:' + '6'.repeat(40)] };
+  TH[81007] = { title: FOOL, magnets: ['magnet:?xt=urn:btih:' + '7'.repeat(40) + '&dn=The.English.Patient.1996.1080p.BluRay'] };
+  TH[81008] = { title: FOOL, magnets: ['magnet:?xt=urn:btih:' + '8'.repeat(40) + '&dn=Fool+Night+S01+1080p'] };
+  TH[81009] = { attach: [at('W9', SUGAR)] };                            // 页面上认不出标题：用请求添加带来的
+  TH[81010] = { attach: [at('W10', SUGAR)] };                           // 两边都没有：没法比，照推
+  const I = H.isolate(env, W, { expose: ['ntLoad'] });
+  const push = async (iso, items) => (await iso.call('/api/pikpush?src=tv', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ parent: 'f-auto', items }) })).json();
+  const nt = async () => JSON.parse(await env.KV.get('nt') || '{}');
+  const a = (await push(I, [{ tid: 81001, name: '愚者之夜 第1季' }, { tid: 81002 }, { tid: 81003 }, { tid: 81004 }])).items;
+  ok(!a[0].ok && !a[0].retry && /种子附件/.test(a[0].err) && /另一部/.test(a[0].err) && W.pk.tasks.length === 3, '帖子写「愚者之夜」、种子里是「方糖之声」：不建云下载任务，回「' + a[0].err + '」，不叫请求添加重试（它接着试下一个版本）');
+  ok(a[1].ok && a[2].ok && a[3].ok, '名字对的照推：带站名前缀的、只有英文名的；「disc1」这种看不出是什么的也照推');
+  const b = (await push(I, [{ tid: 81005 }, { tid: 81006 }, { tid: 81007 }, { tid: 81008 }])).items;
+  ok(b[0].ok && b[1].ok && b[1].btih === '6'.repeat(40) && !b[2].ok && /另一部/.test(b[2].err) && b[3].ok, '第一个附件错了用第二个；附件错了用帖子里的磁力；磁力自己写着另一部的也不推');
+  const c = (await push(I, [{ tid: 81009, t: FOOL }, { tid: 81010 }])).items;
+  ok(!c[0].ok && /另一部/.test(c[0].err) && c[1].ok, '帖子页上认不出标题：用请求添加带来的版本标题比；两边都没有就照推');
+  await I.settle();
+  let n = await nt();
+  ok(['81001', '81007', '81009'].join() === Object.keys(n).join() && Object.values(n).every(x => x[0] === 'wrong' && x[2] === FOOL), '记进 nt（wrong，带着帖子名），推成的不记');
+  const f = (await (await I.call('/api/fetch?src=tv', { method: 'POST', body: JSON.stringify({ items: [{ tid: 81001, name: 'x' }] }) })).json()).items[0];
+  await I.settle();
+  ok(f.ok && (await nt())[81001], '页面上取这个种子还取得到，但不把「挂错了」的记号去掉');
+
+  /* 版本表不再给它；体检里数得到 */
+  TH[81011] = { title: '歪心狼对阵ACME[简繁英字幕].Coyote.vs.Acme.2025.2160p.WEB-DL.H265 24GB', attach: [at('W11', '英国病人[简繁英字幕].The.English.Patient.1996.2160p.BluRay.x265')] };
+  W.tmdb.movie.push({ id: 900081, title: '歪心狼对阵ACME', original_title: 'Coyote vs. Acme', release_date: '2025-08-01', poster_path: '/f.jpg', popularity: 50, vote_average: 7, vote_count: 900 });
+  W.forum.boards['44'] = { 'movie_nianfen=32': [{ tid: 81011, title: TH[81011].title }, { tid: 81012, title: TH[81011].title.replace('2160p.WEB-DL.H265 24GB', '1080p.WEB-DL.H264 6GB') }] };
+  const J = H.isolate(env, W);
+  for (let i = 0; i < 12; i++) await J.cron();
+  const vs = async () => (await J.call('/api/link/versions?src=movie&id=900081')).json();
+  const v1 = await vs(), p1 = (await push(J, [{ tid: 81011 }])).items[0]; await J.settle();
+  const v2 = await vs(), dg = await (await J.call('/api/diagnose?src=movie')).json();
+  ok(v1.items.map(x => x.tid).join() === '81011,81012' && !p1.ok && v2.items.map(x => x.tid).join() === '81012' && v2.skipped[0].why === 'wrong' && /另一部/.test(v2.skipped[0].whyText)
+    && /种子附件挂错了 4/.test(dg.checks.find(x => x.id === 'pk.nt').detail), '版本表不再给挂错的帖子（放进 skipped，带原因），体检里数得到');
+  n = await nt();
+
+  /* 一周后重看：论坛修好了的又给出去，还是错的再记一周 */
+  const bad = [81001, 81007, 81009, 81011], seen = () => (W.forum.viewed || []).filter(t => bad.includes(t)).length;
+  const K = H.isolate(env, W);
+  const day = async (d) => { K.clock.off += d * 86400e3; for (const t of bad) await env.KV.delete('t:' + t); W.forum.viewed = []; await K.cron(); return seen(); };      // 帖子页的缓存只有一小时
+  const s6 = await day(6);
+  TH[81001].attach = [at('W1b', '【本站首发】愚者之夜[全12集][简繁英字幕].Fool.Night.S01.1080p.NF.WEB-DL.H264')];
+  const s7 = await day(1.2), s8 = await day(0.5), n8 = await nt(), s9 = await day(0.5);
+  ok(s6 === 0 && s7 > 0 && s7 <= 4 && s7 + s8 === 4 && s9 === 0, '不到一周不去看；到了一周分几次看完（一轮最多两个），看过的又等一周：' + [s6, s7, s8, s9].join(' / '));
+  ok(!n8[81001] && [81007, 81009, 81011].every(t => n8[t] && n8[t][0] === 'wrong' && n8[t][1] > n[t][1] && n8[t][2]), '论坛修好的从 nt 里拿掉；还是错的再记一周（帖子页认不出标题的，用当时记下的帖子名比）');
+}
+
 console.log('\n■ 页面里的脚本都能解析');
 {
   const { env, W } = H.makeEnv();
