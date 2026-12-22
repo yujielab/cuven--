@@ -5,9 +5,9 @@ import crypto from 'node:crypto';
 let pass = 0, fail = 0;
 const ok = (c, n, x) => { if (c) pass++; else { fail++; console.log('✗', n, x !== undefined ? JSON.stringify(x).slice(0, 400) : ''); } };
 const read = f => fs.readFileSync(new URL('../' + f, import.meta.url));
-let made = 0;                                       // 起了几次 WASM：被拒的请求一次都不该起
+let made = 0, last = null;                          // 起了几次 WASM：被拒的请求一次都不该起；最近一份
 const Inst = WebAssembly.Instance;
-WebAssembly.Instance = function (...a) { made++; return new Inst(...a); };
+WebAssembly.Instance = function (...a) { made++; return last = new Inst(...a); };
 globalThis.__TX_WASM = new WebAssembly.Module(read('audio-tx/tx.wasm'));
 const src = read('audio-tx/worker.js').toString().replace("import wasm from './tx.wasm';", 'const wasm = globalThis.__TX_WASM;');
 const { default: tx, transcode } = await import('data:text/javascript;base64,' + Buffer.from(src).toString('base64'));
@@ -33,6 +33,21 @@ const post = async (body, env, headers) => {
 };
 const whole = r => { let t = 4 + r.n * 4; for (let i = 0; i < r.n; i++) t += r.buf.readUInt32BE(4 + i * 4); return t === r.buf.length; };
 const sha = b => crypto.createHash('sha1').update(b).digest('hex').slice(0, 12);
+/** 一块声音，全是 0 */
+const block = (over, n) => pack({ ...HEAD, ...over, aus: [[HEAD.s0, 1, n]] }, Buffer.alloc(n));
+/** 一块里 n 帧没有声音的 MP2 / MP3，一帧 size 字节 */
+const frames = (over, hd, size, n) => { const d = Buffer.alloc(size * n); for (let i = 0; i < n; i++) d.set(hd, i * size); return pack({ ...HEAD, bits: 0, ...over, aus: [[HEAD.s0, 1, d.length]] }, d); };
+/** Vorbis 的头（MKV 里那样三段连着）：采样率写 rate，books 本码本，每本写下来 19 个字节、展开 1 MB */
+const vorbis = (rate, books = 1) => {
+  const bits = [], w = (v, k) => { for (let i = 0; i < k; i++) bits.push(v / 2 ** i & 1); };
+  for (const c of '\x05vorbis') w(c.charCodeAt(0), 8);
+  w(books - 1, 8);
+  for (let i = 0; i < books; i++) for (const [v, k] of [[0x564342, 24], [16, 16], [16384, 24], [1, 1], [13, 5], [16384, 15], [1, 4], [0, 32], [0, 32], [0, 4], [0, 1], [0, 1]]) w(v, k);
+  const id = Buffer.alloc(30), set = Buffer.alloc(Math.ceil(bits.length / 8) + 8);
+  id.write('\x01vorbis', 'latin1'); id[11] = 2; id.writeUInt32LE(rate, 12); id[28] = 0xb8; id[29] = 1;
+  bits.forEach((x, i) => { set[i >> 3] |= x << (i & 7); });
+  return pack({ ...HEAD, kind: 5, bits: 0, extra: Buffer.concat([Buffer.from([2, 30, 16]), id, Buffer.from('\x03vorbis'.padEnd(16, '\0'), 'latin1'), set]).toString('base64'), aus: [[0, 1, 4]] }, Buffer.alloc(4));
+};
 
 // ── 健康检查、密钥：和以前一样 ──
 const get = async (env, headers) => { const r = await tx.fetch(new Request('https://audio-tx/health', { headers }), env); return [r.status, await r.text()]; };
@@ -49,6 +64,9 @@ for (const [n, b, st] of [
   ['一块大得离谱', pack({ ...HEAD, kind: 13, aus: [[0, 1, 300000]] }, Buffer.alloc(300000)), 413], ['编码不认识', seg({ kind: 99 }), 400], ['采样率不像样', seg({ rate: 1 }), 400], ['起点不是数', seg({ s0: null }), 400],
   ['头不是 JSON', pack('{oops'), 400], ['头是 null', pack('null'), 400], ['头长度比正文还长', Buffer.from([0, 0, 9, 9, 1]), 400], ['正文只有 3 个字节', Buffer.from([1, 2, 3]), 400], ['空的', Buffer.alloc(0), 400],
   ['头长度大得离谱', Buffer.from([0x7f, 0xff, 0xff, 0xff, 1]), 413],
+  ['4 kHz 单声道一块 2 MB（八分多钟）', block({ kind: 14, rate: 4000, ch: 1, outCh: 6, bitrate: 640000 }, 2097152), 413], ['4 kHz 单声道一块 300 KB（75 秒）', block({ kind: 14, rate: 4000, ch: 1, outCh: 6, bitrate: 640000 }, 300000), 413],
+  ['PCM 一块 3 MB', block({ kind: 11, rate: 96000, ch: 6 }, 3145716), 413], ['MP3 一块里 450 个小帧（32 秒）', frames({ kind: 13, rate: 8000, ch: 1 }, [0xff, 0xe3, 0x18, 0xc4], 72, 450), 413], ['MP2 一块里 220 个小帧（32 秒）', frames({ kind: 12, rate: 8000, ch: 1 }, [0xff, 0xe5, 0x18, 0xc4], 144, 220), 413],
+  ['Vorbis 的头里写 1 Hz', vorbis(1), 400], ['编码的号不是整数', block({ kind: 13.5, ch: 1 }, 20000), 400],
 ]) { const r = await post(b); ok(r.st === st && r.text && r.ms < 200, `${n}：${st}`, [r.st, r.text, r.ms]); }
 const lazy = await tx.fetch({ method: 'POST', headers: new Headers({ 'Content-Length': '90000000' }), arrayBuffer: () => { throw new Error('读了正文'); } });
 ok(lazy.status === 413, '正文写明 90 MB：没读就 413', lazy.status);
@@ -65,6 +83,25 @@ for (const [n, b, want] of [
 ]) { const r = await post(b); ok(r.st === 200 && r.n === 188 && r.err === '0' && whole(r) && sha(r.buf) === want, n + '：字节没变', [r.st, r.n, r.err, sha(r.buf)]); }
 let r = await post(seg({ frames: 938 }, S - 16800, S + 938 * 1536 + 3328));
 ok(r.st === 200 && r.n === 938 && whole(r), '关键帧隔 30 秒的一段（938 帧）照转', [r.st, r.n]);
+
+// ── 一块声音最多 4 秒，动手之前按字节数算：每个采样几个字节要和 tx.c 里挑的解码器一样 ──
+const pcms = [...read('audio-tx/tx.c').toString().matchAll(/case (\d+): return avcodec_find_decoder\(AV_CODEC_ID_PCM_[SUF](\d+)/g)].map(m => [+m[1], m[2] / 8]);
+ok(pcms.length === 7, 'tx.c 里有 7 种 PCM', pcms);
+for (const [kind, by] of pcms) {
+  const four = 4 * 48000 * by, a = await post(block({ kind, ch: 1 }, four)), b = await post(block({ kind, ch: 1 }, four + by));
+  ok(a.st === 200 && a.n === 188 && whole(a) && b.st === 413, `PCM ${kind}：4 秒的一块照转，多一个采样就不做`, [a.st, a.text, b.st]);
+}
+for (const [n, b] of [
+  ['24 位 96 kHz 5.1，一块一秒', block({ kind: 11, rate: 96000, ch: 6, outCh: 6, bitrate: 640000 }, 1728000)], ['24 位 48 kHz 7.1，一块一秒', block({ kind: 7, ch: 8, outCh: 6, bitrate: 640000 }, 1152000)],
+  ['16 位 192 kHz 立体声，一块一秒半', block({ rate: 192000 }, 1152000)], ['没写声道数：当两声道', block({ ch: 0 }, 768000)],
+  ['MP3 320 kbps，一块 16 帧', frames({ kind: 13 }, [0xff, 0xfb, 0xe4, 0x04], 960, 16)], ['MP2 384 kbps，一块 14 帧', frames({ kind: 12 }, [0xff, 0xfd, 0xe4, 0x04], 1152, 14)],
+]) { const r = await post(b); ok(r.st === 200 && r.n === 188 && r.err === '0' && whole(r), n + '：照转', [r.st, r.n, r.err, r.text]); }
+
+// ── 动手之前算不出来的：WASM 的内存过了 96 MB 就停手，这一份扔掉，下一个请求照常 ──
+const used = () => last.exports.memory.buffer.byteLength / 1048576;
+ok(used() < 60, '正常的不用多少内存', used());
+{ const n = made, a = await post(vorbis(48000, 256)); ok(a.st === 500 && a.text === 'out of memory' && used() < 100, 'Vorbis 头里 256 本大码本（5 KB 展开成 270 MB）：停手', [a.st, a.text, used()]);
+  const b = await post(seg({}, S - 16800, E + 3328)); ok(b.st === 200 && sha(b.buf) === '5616f4c83c0c' && made > n && used() === 32, '下一个请求换一份新的，字节没变', [b.st, sha(b.buf), made - n, used()]); }
 
 // ── 到顶的也不费 CPU：以前补几百帧静音，帧数翻一倍、时间翻四倍，2000 帧要二十几秒 ──
 r = await post(seg({ frames: 2000, outCh: 6, bitrate: 640000 }));

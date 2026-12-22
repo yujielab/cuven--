@@ -1038,7 +1038,8 @@ Opus、Vorbis、MP2/MP3、PCM 解码器 + AC-3 编码器 + libswresample，编�
      配了之后，不带或带错密钥的请求一律 401。
 
    设没设密钥都有上限：一次最多转 2000 帧（64 秒；正常一段 6 秒约 188 帧，关键帧隔半分钟的约 940 帧），多了回 413，
-   头解不开、对不上正文的回 400，都不动手转。声音比画面短的片子，片尾几段一个音频块都没有，照样回整段静音。
+   头解不开、对不上正文的回 400，都不动手转。一块声音解出来最多 4 秒（按采样率、声道数算；MP2 / MP3 是一块 16 KB），
+   多了也回 413；转的时候内存过了 96 MB 就停手，回 500。声音比画面短的片子，片尾几段一个音频块都没有，照样回整段静音。
    `GET` 的回答里带着 `max=2000`，看得出线上是不是有上限的这一版。
 
 打开 `https://stream.cuven.online/health`，「DTS / TrueHD」一行显示「✅ 已绑定，转码 Worker 在线」
@@ -1131,7 +1132,7 @@ node tests/run.mjs            # Stream Worker：305 项回归（2026-12-01 跑�
 node tests/lang.mjs           # Stream Worker：内容语言（lang=en，v25.25），40 项，不用样片
 node tests/clean.mjs          # Stream Worker：片库自动清理（v25.26 – v25.33），260 项，不用样片
 node tests/lib-report.mjs     # Stream Worker：片库自己出的清单（v25.31），19 项，不用样片
-node tests/audio-tx.mjs       # 转码 Worker：大得离谱的请求不做，真分段照转，39 项，不用样片
+node tests/audio-tx.mjs       # 转码 Worker：大得离谱的请求不做，真分段照转，63 项，不用样片
 node tests/web.mjs            # 网页版：需要 Playwright + Chromium（PLAYWRIGHT_PATH 可指定其 index.js）
 node tests/bench.mjs [样片…]   # 性能基准：每一段都切一遍，量 Worker 的 CPU（BENCH_REPEAT=3 取最好的一遍）
 
