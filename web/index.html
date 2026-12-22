@@ -9309,7 +9309,7 @@ function stop(){if(raf){cancelAnimationFrame(raf);raf=0}}
     resendBtn.disabled = true;
     setStatus(coStatus, '正在重新发送…');
     ID.sendCode(st.otpEmail, st.otpIntent === 'forgot' ? 'reset' : 'login').then(function (j) {
-      if (!j.ok) { setStatus(coStatus, j.j && j.j.error === 'rate_limited' ? '发送太频繁了，请稍后再试' : '重新发送失败', 'bad'); resendBtn.disabled = false; return; }
+      if (!j.ok) { setStatus(coStatus, j.j && j.j.error === 'rate_limited' ? '发送太频繁了，请稍后再试' : errText(j, '重新发送失败'), 'bad'); resendBtn.disabled = false; return; }
       setStatus(coStatus, '验证码已重新发送');
       boxes.forEach(function (b) { b.value = ''; });
       coBtn.disabled = true; codeRow.classList.remove('err'); st.lastTried = '';

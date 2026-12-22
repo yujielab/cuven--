@@ -740,7 +740,7 @@ struct CatalogRequestState {
         if let s = status, s.state == .done { return YearCardBadge(text: L("已就绪"), tone: .plain) }
         if let s = status, s.state == .active { return YearCardBadge(text: s.stage == "release" ? L("发行审批") : L("已请求 \(s.pct)%"), tone: .plain) }
         if queued { return YearCardBadge(text: L("已加入"), tone: .plain) }
-        if status?.state == .failed { return YearCardBadge(text: L("未能添加"), tone: .alert) }
+        if let s = status, s.state == .failed { return YearCardBadge(text: s.failedText, tone: s.noSource ? .plain : .alert) }
         return YearCardBadge(text: L("请求", "action"), tone: .accent)
     }
 

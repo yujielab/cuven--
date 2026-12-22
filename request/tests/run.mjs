@@ -3245,7 +3245,7 @@ env.DB.prepare = prepSt;
   };
   const [, vj] = await call('GET', '/version');
   /* 2.9 改了：VER 是 tj 2.9；3.0 又改成 tj 3.0（下面几条都按 vj.ver 比，部署前的 tj 2.8 缓存照旧不用） */
-  ok(vj && vj.ver === 'tj 3.5.12', 'VER 是 tj 3.5.12', vj);
+  ok(vj && vj.ver === 'tj 3.5.13', 'VER 是 tj 3.5.13', vj);
 
   /* 部署之前（tj 2.8）这一个小时里缓存下的：目录页一格一份（宽的、还新鲜）、默认参数拼好的回包。key 和 2.8 算出来的一模一样。
      影片库已经是认 ystrict 的（strict = true）= README 写的顺序：先影片库 v7.3、再 tj 2.8.1 */
@@ -5465,6 +5465,42 @@ env.DB.prepare = prepSt;
     await hour(); await tick();
     ok(row(g1).stage !== 'failed' && row(g2).stage === 'failed', '3.5.9：流量用完时，没资源的照样查索引、有新规格就接着来；流量失败的等恢复', [row(g1), row(g2).stage]);
     W.over = ''; W.lib = old; env.DB.db.exec("DELETE FROM tj_kv WHERE k = 'pk:traffic' OR k LIKE 'gone:%'");
+    await setup();
+  }
+
+  /* 3.5.13 App 上的百分比不倒退；知道哪天接着来的给时刻；详情页也问得到「为什么在等」 */
+  {
+    const app = async (id) => (await call('GET', '/app/requests', { user: 'alice' }))[1].items.find(x => x.id === id);
+    const seen = (x) => [x.stage, x.step, x.pct, x.hintCode || ''].join();
+    await setup(); W.versions['movie:9811'] = [{ tid: 1, title: 'A', mb: 1000 }, { tid: 2, title: 'B', mb: 1000 }];
+    const a = ins('ready', { item: 'Bad.mkv', file: video('Bad.mkv'), kind: 'file', tag: '', dup: 0, tried: [], cur: { tid: 1, t: 'A', mb: 1000 }, vers: [{ tid: 1, t: 'A', mb: 1000 }, { tid: 2, t: 'B', mb: 1000 }], versAt: Date.now() }, { tmdb: 9811 });
+    const a0 = await app(a), [sk, sj] = await call('POST', '/admin/api/req', { admin: true, body: { id: a, act: 'skip' } }), a1 = await app(a);
+    ok(sk === 200 && row(a).stage === 'queued' && a0.pct === 60 && seen(a1) === 'ready,4,60,slow' && a1.label === '等待传输' && sj.request.step === 1 && sj.request.pct === 0,
+       '3.5.13：换规格回到第 1 步 → App 停在 60%、说一声比平时久，控制台看的还是真的', { a0, a1, r: sj });
+    due(a); await tick(); const a2 = await app(a);
+    ok(row(a).stage === 'download' && seen(a2) === 'ready,4,60,slow', '3.5.13：重新下载时 App 还停在 60%', [row(a), a2]);
+    env.DB.db.prepare("UPDATE tj_req SET stage = 'copy', pct = 0.5 WHERE id = ?").run(a); const a3 = await app(a);
+    ok(seen(a3) === 'copy,4,69,', '3.5.13：追上了接着往前走，那句话收掉', a3);
+
+    /* App 上已经说过「未能添加」的，重来从头走 */
+    await setup(); W.versions['movie:9812'] = [{ tid: 1, title: 'A', mb: 1000 }];
+    const b = ins('failed', { lastStage: 'download', code: 'nores', tried: [1], vers: [{ tid: 1 }], top: ['download', 38] }, { tmdb: 9812, note: '所有规格都试过了', since: Date.now() - 9 * 24 * H });
+    const b0 = await app(b); await call('POST', '/admin/api/req', { admin: true, body: { id: b, act: 'reset' } }); const b1 = await app(b);
+    ok(b0.state === 'failed' && b1.state === 'active' && b1.pct === 0 && b1.step === 1, '3.5.13：说过「未能添加」的重来 → 从 0% 走', [b0, b1]);
+    /* 没说过的（外面的原因，自己会再来）：停在走到过的地方 */
+    const c0 = ins('failed', { item: 'C.mkv', kind: 'file', tag: '', lastStage: 'copy', code: 'dropbox_full', revc: { dropbox_full: 0 }, cur: { tid: 1 }, top: ['copy', 72] }, { tmdb: 9813, note: '传输失败：path/insufficient_space', since: Date.now() - M });
+    const cv = await app(c0); await call('POST', '/admin/api/req', { admin: true, body: { id: c0, act: 'retry' } }); const cv2 = await app(c0);
+    ok(cv.state === 'active' && cv.pct === 72 && cv2.state === 'active' && cv2.pct === 72, '3.5.13：App 上一直当在进行的，重来不倒退', [cv, cv2, row(c0)]);
+
+    /* 等流量：给时刻；详情页（别人请求的那部）带着，目录不带 */
+    await setup(); const back = Date.now() + 9 * 24 * H;
+    setKv('pk:traffic', { at: Date.now(), since: Date.now(), used: 8 * T, limit: 4 * T, n: 0, nextAt: Date.now() + H, probeAt: Date.now(), src: 'pikpak', resetAt: back });
+    W.versions['movie:9814'] = [{ tid: 1, title: 'A', mb: 1000 }]; W.catalog.movie = [{ id: 9814, title: 'D', year: '2026' }];
+    const d = ins('ready', { item: 'D.mkv', kind: 'file', tag: '', wait: 'pktraffic' }, { tmdb: 9814 }), dv = await app(d);
+    const [, det] = await call('GET', '/app/detail?src=movie&id=9814', { user: 'bob' }), [, cat] = await call('GET', '/app/catalog?src=movie&q=D', { user: 'bob' });
+    ok(dv.hintCode === 'busy' && dv.hintAt === back && det.req.hintCode === 'busy' && det.req.hintAt === back && cat.items.length > 0 && cat.items.every(x => !x.req || !('hintCode' in x.req) && !('hintAt' in x.req)),
+       '3.5.13：等流量的给出哪天接着来；详情页也带，目录不带', { dv, det: det.req, cat: cat.items && cat.items[0] });
+    env.DB.db.exec("DELETE FROM tj_kv WHERE k = 'pk:traffic'"); W.catalog.movie = [];
     await setup();
   }
 

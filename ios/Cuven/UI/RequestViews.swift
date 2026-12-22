@@ -471,20 +471,54 @@ struct RequestProgressCard: View {
         return s.count > 3 ? String(s.prefix(2)) + "\n" + String(s.dropFirst(2)) : s
     }
 
-    /// 卡底下那一行小字（进行中的是用户定的说法）
+    /// 卡底下那一行小字
     private var footnote: String {
         switch status.state {
-        case .active: return L("您可以返回，我们将在影片就绪时提醒您。添加流程一般不会超过一个小时。")
+        case .active: return waiting
         case .done: return L("影片已就绪，现在可以观看。")
-        case .failed: return L("无法添加这部影片。请稍后再试。")
+        case .failed:
+            switch status.hintCode {
+            case "nores": return L("暂时没有这部影片的片源。找到后会自动添加，并提醒您。")
+            case "nores_end": return L("暂时没有这部影片的片源。您可以过些时候再次请求。")
+            default: return L("无法添加这部影片。请稍后再试。")
+            }
         case .cancelled: return L("已取消添加。")
         }
+    }
+
+    /// 进行中的那一行。照常往前走的是用户定的说法（「一般不会超过一个小时」）；要等很久的时候（先停着、排队、等片源、换了一个从头来）
+    /// 不再这么说，换成大概在等什么、等到哪天（为什么停着不说：用户要求不展示内部的事）；已经过了一个小时的也去掉后半句
+    private var waiting: String {
+        let why: String
+        switch status.hintCode {
+        case "busy":
+            if let day = status.resumes {
+                let date = day.formatted(.dateTime.month(.wide).day().locale(L10n.locale))
+                why = L("目前等待的影片较多，预计 \(date)后继续添加。")
+            } else {
+                why = L("目前请求较多，恢复后会自动继续。")
+            }
+        case "queue": why = L("正在排队，轮到后会自动继续。")
+        case "source": why = L("正在等待片源，可能需要较长时间。")
+        case "slow": why = L("这部影片需要的时间比平时长，仍在继续。")
+        default:
+            let late = status.created > 0 && Date().timeIntervalSince1970 * 1000 - status.created > 3_600_000
+            if mine && !late { return L("您可以返回，我们将在影片就绪时提醒您。添加流程一般不会超过一个小时。") }
+            why = L("正在添加。")
+        }
+        // 提醒只发给请求的人：详情页上看到的可能是别人请求的那部
+        return [why, mine ? L("您可以返回，我们将在影片就绪时提醒您。") : L("就绪后即可在片库中观看。")].joined(separator: L10n.isEnglish ? " " : "")
+    }
+
+    /// 是不是我请求的（刚按下去、服务器还没回话的，演示数据都算）
+    private var mine: Bool {
+        DemoData.enabled || status.id <= 0 || RequestStore.shared.mine.contains { $0.id == status.id }
     }
 
     private var trailing: String {
         switch status.state {
         case .active, .done: return "\(status.pct)% Complete"
-        case .failed: return L("未能添加")
+        case .failed: return status.failedText
         case .cancelled: return L("已取消")
         }
     }
@@ -500,7 +534,7 @@ struct RequestProgressCard: View {
     private var trailingColor: Color {
         switch status.state {
         case .active, .done: return requestGreen
-        case .failed: return requestRed
+        case .failed: return status.noSource ? DSInk.secondary : requestRed
         case .cancelled: return DSInk.tertiary
         }
     }
@@ -520,7 +554,7 @@ struct RequestSegments: View {
     private func segment(_ i: Int) -> some View {
         let done = status.state == .done || i < status.step
         let current = !done && i == status.step
-        let tint = status.state == .failed ? requestRed : requestGreen
+        let tint = status.state != .failed ? requestGreen : status.noSource ? Color.white.opacity(0.35) : requestRed
         return GeometryReader { g in
             ZStack(alignment: .leading) {
                 Capsule().fill(Color.white.opacity(done ? 0 : 0.14))
@@ -718,9 +752,9 @@ struct CatalogDetailView: View {
                         // 旁白念「已在片库」，不念符号名
                         .accessibilityLabel(L("已在片库"))
                 } else if let st {
-                    Text(st.state == .done ? L("已就绪") : st.state == .failed ? L("未能添加") : "\(st.pct)%")
+                    Text(st.state == .done ? L("已就绪") : st.state == .failed ? st.failedText : "\(st.pct)%")
                         .font(.caption.weight(.semibold)).monospacedDigit()
-                        .foregroundStyle(on ? Color.black.opacity(0.6) : (st.state == .failed ? requestRed : requestGreen))
+                        .foregroundStyle(on ? Color.black.opacity(0.6) : (st.state != .failed ? requestGreen : st.noSource ? DSInk.secondary : requestRed))
                 }
             }
             .foregroundStyle(on ? Color.black : Color.white)
@@ -953,8 +987,8 @@ struct CatalogPosterLink: View {
     }
 
     private func badge(_ s: RequestStatus) -> some View {
-        let text = s.state == .done ? L("已就绪") : s.state == .failed ? L("未能添加") : s.stage == "release" ? L("发行审批") : L("已请求 \(s.pct)%")
-        return pill(text, color: s.state == .failed ? requestRed : .white)
+        let text = s.state == .done ? L("已就绪") : s.state == .failed ? s.failedText : s.stage == "release" ? L("发行审批") : L("已请求 \(s.pct)%")
+        return pill(text, color: s.state == .failed && !s.noSource ? requestRed : .white)
     }
 
     private func pill(_ text: String, color: Color) -> some View {
