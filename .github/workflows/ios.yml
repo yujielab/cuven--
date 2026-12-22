@@ -16,6 +16,7 @@ on:
 
 permissions:
   contents: write
+  actions: read      # 发布那一步要查：分支上先编的哪几个编号和这一次是同一份代码
 
 concurrency:
   group: ios-${{ github.ref }}
@@ -150,7 +151,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # 分支上先编一次（发到手机上试的是它），合并以后 main 再编一次：代码一个字没变，编号大一。
+          # 写清楚哪几个编号是同一份（ios/ 的内容一样），后台「下载页换成新版」才知道手机上那个试过就等于这个试过。查不到就留空
+          TREE=$(git rev-parse HEAD:ios)
+          SAME=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ios.yml/runs?status=success&per_page=20" --jq '.workflow_runs[] | "\(.run_number) \(.head_sha)"' | while read -r n sha; do
+            t=$(gh api "repos/$GITHUB_REPOSITORY/git/trees/$sha" --jq '.tree[] | select(.path == "ios") | .sha') || true
+            if [ "$t" = "$TREE" ]; then echo "$n"; fi
+          done | paste -sd, -) || SAME=
+          echo "{\"build\":${{ github.run_number }},\"same\":[$SAME]}" | tee build.json
           gh release delete ios-latest --yes --cleanup-tag || true
-          gh release create ios-latest Cuven-unsigned.ipa --prerelease --target "$GITHUB_SHA" \
+          gh release create ios-latest Cuven-unsigned.ipa build.json --prerelease --target "$GITHUB_SHA" \
             --title "Cuven iOS · build ${{ github.run_number }}" \
             --notes "未签名 IPA（${GITHUB_SHA::7}）。用 AltStore / SideStore / Sideloadly（自己的 Apple ID 重签）或 TrollStore 安装。"
