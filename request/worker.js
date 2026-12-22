@@ -1,6 +1,9 @@
 /**
  * Cuven 请求添加 Worker（tj.cuven.us）v3.4
  *
+ * v3.5.10 关联应用每月 1 T 的额度先留给有人请求的：自动拉片一个北京月最多用到 75%，月底最后 6 天再放开（autoRoom / autoFit）。
+ *   没排上的 wait = appshold（state 里是 apps），不算出错、不算待太久；有人请求的不受管；额度没读到、数字不对就当没有这道闸
+ *
  * v3.5.9 失败的那些有人管：每小时补原因码、片库里已经有的标成已就绪、申请的账户没了的收起来（tidyFailed）；
  *   流量用完时「没资源」的照样查索引（以前整个停着）；控制台查到片库里有的可以标（/admin/api/req act: 'have'）
  *
@@ -480,7 +483,7 @@
  * 控制面板接口（x-admin-key: ADMIN_KEY）：/admin/api/state · cfg · pk · links · req · add · tick
  */
 
-const VER = 'tj 3.5.9';
+const VER = 'tj 3.5.10';
 const MIN = 60000, HOUR = 3600000, DAY = 86400000;
 const LIMIT = {
   userActive: 50,         // 一个用户同时进行中的请求（2.6：请求中心一次能提交 50 部）
@@ -2025,18 +2028,67 @@ async function relStart(env, why, wake){
 }
 const relText = (why, ahead) => (why === 'acct' ? '换了 PikPak 账号' : why === 'slow' ? 'PikPak 下载又快了' : 'PikPak 流量恢复了') + '，排队放行' + (ahead == null ? '' : ahead > 0 ? '：前面还有 ' + ahead + ' 部' : '：下一个就是它');
 /** 每轮开头读一次：在放行的话把排队的、在传的数出来；轮到的单个传输叫醒（ready 的由凑批那一步挑） */
+/* ── 3.5.10 关联应用（rclone、WebDAV）每个月 1 T 的额度要是当真：攒着的自动拉片 1 日当天就能用光，之后有人请求的要等到下个月。
+   所以自动拉片一个月最多用到 75%，剩下的留给有人请求的；月底最后 6 天没用完的再给它们。有人请求的不受这道闸管，只占数。
+   算不准的（没读到额度、数字不对）一律当没有这道闸 ── */
+const APPS_KEEP = 0.75, APPS_TAIL = 6 * DAY, EST0 = 20 * 1073741824;
+const APPS_TEXT = '关联应用的额度先留给有人请求的，月底最后 6 天再传';
+const bjMonth = (t) => monthOf(t + 8 * HOUR);           // 只按北京月：UTC 月初再算一次的话，北京 0 点清零的那种会在 8 点把用量当 0、全放出去
+/** 自动拉片这个月还能用多少字节（Infinity = 不管） */
+async function autoRoom(c){
+  try {
+    const q = await kvGet(c.env, 'pk:quota'), a = q && q.apps, t = now(), num = (x) => typeof x === 'number' && Number.isFinite(x);
+    if (!a || !num(a.limit) || !num(a.used) || !num(a.at) || !(a.limit > 0) || a.used < 0 || !(a.at > 0) || a.at > t + HOUR) return Infinity;
+    const same = bjMonth(a.at) === bjMonth(t), d = new Date(t + 8 * HOUR);
+    if (same && a.used > a.limit * APPS_FREE && !c.memo.slow.webdav && !c.memo.slow.native && !(c.memo.slow.obs || []).some(o => t - o[0] < DAY)) return Infinity;      // 超了没变慢：这个月没真的限
+    if (Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1) - 8 * HOUR - t < APPS_TAIL) return Infinity;
+    const rows = ((await (await db(c.env)).prepare(`SELECT * FROM tj_req WHERE stage = 'copy' UNION ALL SELECT * FROM tj_req INDEXED BY tj_req_stage
+        WHERE stage IN ('verify', 'purge', 'release', 'done') AND since >= ?`).bind(a.at).all()).results || []).map(rowOf);
+    /* 读额度以后开的、传完的还没算进 used：整部算；那之前就在传的只算没传完的那截。片库里本来就有的没传过，不算 */
+    let out = 0;
+    for (const r of rows){
+      if (r.stage === 'copy' ? !(r.d.job || r.d.batch) : r.d.dup === 1) continue;
+      out += (estBytes(r) || EST0) * (r.stage === 'copy' && relAt(r) < a.at ? 1 - clamp(r.pct || 0, 0, 1) : 1);
+    }
+    const left = a.limit * APPS_KEEP - (same ? a.used : 0) - out;
+    return Number.isFinite(left) ? left : Infinity;
+  } catch (e){ console.error('自动拉片的额度没算成，当没有这道闸：', e && e.message); return Infinity; }
+}
+/** 排好序的逐条过：有人请求的都要、只减额度；自动的放得下才要。剩下的额度记在 c.memo.autoRest */
+function autoFit(c, rows){
+  if (!(c.memo.autoLeft < Infinity)) return rows;
+  let left = c.memo.autoLeft;
+  const ok = rows.filter(r => { const b = estBytes(r) || EST0; if (!byUser(r) && b > left) return false; left -= b; return true; });
+  c.memo.autoRest = left;
+  return ok;
+}
+/** 这一部现在能不能开：这一轮开头一起排过的看排没排上；后来的（刚清洗好、刚歇完）看还剩不剩 */
+function autoOk(c, r){
+  if (byUser(r) || !(c.memo.autoLeft < Infinity)) return true;
+  const m = c.memo.autoSeen;
+  return m && m.has(r.id) ? m.get(r.id) : (estBytes(r) || EST0) <= (c.memo.autoRest ?? c.memo.autoLeft);
+}
+function autoHold(r){ r.d.wait = 'appshold'; r.note = APPS_TEXT; r.next = now() + 10 * MIN; }
+/** 又轮到了：在这儿等的几个星期不算「这一步待太久」 */
+function autoFree(r){ if (r.d.wait === 'appshold'){ delete r.d.wait; r.since = now(); } }
 async function relLoad(c){
   const rel = await kvGet(c.env, 'pk:rel').catch(() => null);
   c.memo.rel = null;
   await slowLoad(c);
   /* 3.5.4：慢慢传的时候单个传输可以开满并行数（平时最多 vpsSlots 个） */
   if (trickling(c)) c.slots.vps.max = budgetOf(c.cfg);
+  c.memo.autoLeft = await autoRoom(c);
+  if (c.memo.autoLeft < Infinity){
+    const all = relSort((((await (await db(c.env)).prepare(`SELECT * FROM tj_req WHERE stage IN ('ready', 'copy')`).all()).results || []).map(rowOf)).filter(r => relWaits(r) && !acctMoved(c, r)));
+    const ok = new Set(autoFit(c, all).map(r => r.id));
+    c.memo.autoSeen = new Map(all.map(r => [r.id, ok.has(r.id)]));
+  }
   if (!rel || !rel.at || await pkTraffic(c) || allSlow(c)) return;
   const d = await db(c.env);
   const rows = ((await d.prepare(`SELECT * FROM tj_req WHERE stage IN ('ready', 'copy') ORDER BY id LIMIT 400`).all()).results || []).map(rowOf);
   const moved = (await d.prepare(`SELECT COUNT(*) AS n FROM tj_req WHERE stage IN ('queued', 'download', 'clean', 'check', 'rename') AND json_valid(data)
       AND (json_extract(data, '$.again') IS NOT NULL OR json_extract(data, '$.acct') != ?)`).bind(acctOf(c.cfg)).first() || {}).n || 0;
-  const wait = relSort(rows.filter(r => relWaits(r) && !acctMoved(c, r)));
+  const wait = relSort(rows.filter(r => relWaits(r) && !acctMoved(c, r) && autoOk(c, r)));
   /* 试的时候只数放行以后开的（以前就在传的不算）；放开以后数全部在传的 */
   const run = rows.filter(r => r.stage === 'copy' && (r.d.job || r.d.batch)), fresh = run.filter(r => relAt(r) >= rel.at);
   const m = c.memo.rel = { ...rel, wait, run: run.length, fresh: fresh.length, cap0: relCap(rel, c.cfg, fresh) };
@@ -3322,8 +3374,12 @@ async function stReady(c, r){
   r.next = now() + LIMIT.readyPark;
   if (c.cfg.copyHold){ r.d.wait = 'copyhold'; r.note = holdText(c); }
   else if (r.d.wait === 'copyhold') delete r.d.wait;
-  if (c.memo.rel) relWait(c, r, null);
-  else if (r.d.wait === 'release') delete r.d.wait;
+  if (!c.cfg.copyHold && !autoOk(c, r)) autoHold(r);      // 3.5.10
+  else {
+    if (!c.cfg.copyHold) autoFree(r);
+    if (c.memo.rel) relWait(c, r, null);
+    else if (r.d.wait === 'release') delete r.d.wait;
+  }
   if (await trafficHold(c)) trafficWait(c, r);       // 3.4：等流量恢复（恢复的那一刻一起叫醒）
 }
 
@@ -3367,6 +3423,8 @@ async function stCopy(c, r){
     }
     /* 3.4：PikPak 本月下载流量用完：不开新的，等恢复（不算出错） */
     if (await trafficHold(c, r)) return trafficWait(c, r);
+    if (!autoOk(c, r)) return autoHold(r);             // 3.5.10：关联应用的额度先留给有人请求的
+    autoFree(r);
     /* 3.4.3：流量刚恢复：分批放行，没轮到的排着 */
     const ahead = relAhead(c, r);
     if (ahead >= 0) return relWait(c, r, ahead);
@@ -3945,7 +4003,7 @@ function keyWait(c, r, fix){
 const GIVE_AS = { space: 'dropbox_full', pkspace: 'pk_full', key: 'auth', auth: 'auth', pkverify: 'auth', pktraffic: 'pk_traffic', pkslow: 'pk_traffic', release: 'pk_traffic' };
 async function tooLong(c, r){
   if (r.d.job && trickling(c)) return false;                // 3.5.4：大的慢慢传，十几天也正常
-  if (r.stage === 'release' || r.d.batch || !(r.since > 1e12)) return false;
+  if (r.stage === 'release' || r.d.batch || r.d.wait === 'appshold' || !(r.since > 1e12)) return false;      // 3.5.10：留额度等着的不算待太久
   const code = GIVE_AS[r.d.wait] || '', max = code === 'pk_traffic' ? LIMIT.trafficMax : LIMIT.stageMax;
   if (now() - r.since < max) return false;
   if (r.d.job && !(await stopJob(c, r)) && r.d.stopFail.n < 30) return true;      // 停了 30 次还不行就不等了，照样放弃
@@ -4877,8 +4935,8 @@ async function batchGate(c){
     }
   }
   const d = await db(c.env), t = now();
-  const all = ((await d.prepare("SELECT * FROM tj_req WHERE stage = 'ready' ORDER BY since, id LIMIT 200").all()).results || []).map(rowOf);
-  const ready = all.filter(r => r.d.tag !== undefined && !acctMoved(c, r));      // 3.4.1：换过 PikPak 账号的先去重推（advance）
+  let all = ((await d.prepare("SELECT * FROM tj_req WHERE stage = 'ready' ORDER BY since, id LIMIT 200").all()).results || []).map(rowOf);
+  let ready = all.filter(r => r.d.tag !== undefined && !acctMoved(c, r));      // 3.4.1：换过 PikPak 账号的先去重推（advance）
   c.memo.gateSaw = ready.length;                     // 一个加好追踪码的都没有：这一轮末尾不用再来一次（除非这一轮刚加好）
   /* 3.4：PikPak 流量用完：不开批，等着（不算出错） */
   const over = await trafficHold(c) || (cfg.copyHold ? holdText(c) : '');
@@ -4886,6 +4944,14 @@ async function batchGate(c){
   const show = (wait, until) => smart ? gateShow(c, all, wait, until).catch(showErr) : undefined;
   if (!ready.length) return;
   if (over){ c.memo.gated = 1; return show(over, 0); }
+  /* 3.5.10：没排上额度的自动拉片不进批（不算出错、不算卡住）；又排上了的接着凑 */
+  for (const r of ready){
+    if (autoOk(c, r)){ if (r.d.wait === 'appshold'){ autoFree(r); r.note = '等待凑批'; c.pending.push(r); } }
+    else if (r.d.wait !== 'appshold'){ autoHold(r); c.pending.push(r); }
+  }
+  if (c.pending && c.pending.length) await flush(c);
+  ready = ready.filter(r => r.d.wait !== 'appshold'); all = all.filter(r => r.d.wait !== 'appshold');
+  if (!ready.length){ c.memo.plan = null; return; }
   if (depOpenUntil(c, 'vps')) return show('传输（VPS）暂时不可用，恢复了再开', depOpenUntil(c, 'vps'));
   const caps = await tfCaps(c);
   if (cfg.batch === false || (caps.known && !caps.batch)){
@@ -4907,7 +4973,7 @@ async function batchGate(c){
   if (c.slots.vps.used < c.slots.vps.max){
     const solo = await d.prepare(`SELECT COUNT(*) AS n FROM tj_req WHERE stage = 'copy' AND +bat = 0 AND next <= ?
         AND COALESCE(json_extract(data, '$.job'), 0) = 0
-        AND COALESCE(json_extract(data, '$.wait'), '') NOT IN ('pkverify', 'space', 'crawl', 'pktraffic', 'auth', 'burn', 'copyhold', 'release', 'pkslow')`).bind(t + LIMIT.stuck).first();
+        AND COALESCE(json_extract(data, '$.wait'), '') NOT IN ('pkverify', 'space', 'crawl', 'pktraffic', 'auth', 'burn', 'copyhold', 'release', 'pkslow', 'appshold')`).bind(t + LIMIT.stuck).first();
     if (solo && solo.n) return show((relay ? relay.why + '；' : '') + '排队的单个传输先传，传完再开', 0);
   }
   /* 3.4.3：在分批放行：按放行的顺序，最多开还能放的那几部（轮到的单个传输的名额先留出来）；试的时候不等凑满 */
@@ -4922,7 +4988,7 @@ async function batchGate(c){
      按 100 KB/s 要两天以上的大文件最多占一半的路 */
   if (trickling(c)){
     const g = budget(c), big = (r) => estBytes(r) > 2 * DAY / 1000 * 100 * 1024 && !byUser(r);
-    const run = ((await d.prepare("SELECT * FROM tj_req WHERE stage = 'copy' AND bat = 0 LIMIT 200").all()).results || []).map(rowOf).filter(r => r.d.job || !REL_OUT.has(r.d.wait));
+    const run = ((await d.prepare("SELECT * FROM tj_req WHERE stage = 'copy' AND bat = 0 LIMIT 200").all()).results || []).map(rowOf).filter(r => r.d.job || !REL_OUT.has(r.d.wait) && r.d.wait !== 'appshold');
     let free = g.B - run.reduce((a, r) => a + costOf(r), 0) - g.runs.reduce((a, b) => a + inflight(c, b, t), 0), bigs = run.filter(big).reduce((a, r) => a + costOf(r), 0);
     for (const r of relSort(ready.slice())){
       const cost = costOf(r);
@@ -5062,7 +5128,7 @@ async function gateWhy(c, all, ready){
 async function gateInfo(env, cfg){
   const w = (cfg.batchWait || CFG_DEF.batchWait) * MIN;
   const g = await (await db(env)).prepare(`SELECT COUNT(*) AS n, MIN(since) AS oldest, MIN(since + CASE WHEN bid > 0 THEN ? ELSE ? END) AS lb
-      FROM tj_req WHERE stage = 'ready'`).bind(w, Math.min(w, LIMIT.oldWait)).first();
+      FROM tj_req WHERE stage = 'ready' AND (NOT json_valid(data) OR COALESCE(json_extract(data, '$.wait'), '') != 'appshold')`).bind(w, Math.min(w, LIMIT.oldWait)).first();
   const out = { ready: (g && g.n) || 0, need: gateNeed(cfg) };
   if (!smartOn(cfg)){
     if (out.ready){ out.oldest = g.oldest || 0; if (out.ready < out.need) out.launchBy = g.lb || 0; }
@@ -5182,7 +5248,7 @@ async function tickRun(env, cfg, t){
       const sig = appSig(r);
       await advance(c, r);
       /* 3.5：别睡过总时限（歇着的可能一睡 7 天） */
-      if (r.since > 1e12 && r.stage !== 'release' && !ENDED.includes(r.stage) && !r.d.batch) r.next = Math.min(r.next || 0, Math.max(now(), r.since + (GIVE_AS[r.d.wait] === 'pk_traffic' ? LIMIT.trafficMax : LIMIT.stageMax)));
+      if (r.since > 1e12 && r.stage !== 'release' && r.d.wait !== 'appshold' && !ENDED.includes(r.stage) && !r.d.batch) r.next = Math.min(r.next || 0, Math.max(now(), r.since + (GIVE_AS[r.d.wait] === 'pk_traffic' ? LIMIT.trafficMax : LIMIT.stageMax)));
       r.touch = appSig(r) !== sig;                     // App 看到的变了才动 updated（2.7，见 saveStmt）
       if (r.stage === 'ready' && r.d.tag !== undefined) c.memo.fresh = 1;   // 这一轮加好了追踪码（或者醒过来）的等待凑批
       c.slots.pk.used += (r.stage === 'download' ? 1 : 0) - (held.pk ? 1 : 0);
@@ -5899,7 +5965,7 @@ async function adminSpare(env, body){
 }
 /** 3.4：原地等外部限制的（r.d.wait）→ 原因码（state 的 reqs[].hold） */
 /** 3.4.1：在歇着 / 等外面的事（不是卡住，别去推它）：state 的 reqs[].wait */
-const WAIT_AS = { pkslow: 'traffic', switch: 'hold', key: 'auth', crawl: 'throttle', pkverify: 'captcha', space: 'space', pkspace: 'space', pktraffic: 'traffic', copyhold: 'hold', hold: 'hold', release: 'traffic', burn: 'burn', auth: 'auth' };
+const WAIT_AS = { appshold: 'apps', pkslow: 'traffic', switch: 'hold', key: 'auth', crawl: 'throttle', pkverify: 'captcha', space: 'space', pkspace: 'space', pktraffic: 'traffic', copyhold: 'hold', hold: 'hold', release: 'traffic', burn: 'burn', auth: 'auth' };
 const HOLD_CODE = { pkslow: 'pk_traffic', pktraffic: 'pk_traffic', space: 'dropbox_full', pkspace: 'pk_full', auth: 'auth', key: 'auth' };
 /** 3.5 自己还会不会再来：{ at, n, max }（at = 0：不会了）；不是失败的 = null */
 const autoOf = (r) => { if (r.stage !== 'failed') return null; const x = nextRev(r); return { at: x.at, n: x.n, max: x.max }; };
@@ -5946,7 +6012,7 @@ async function adminState(env){
     .map(x => x.need && !x.wait && x.stage !== 'failed' ? { ...x, wait: 'auth', hold: 'auth' } : x);
   /* 3.4.3：分批放行：排到第几个现算（存的 note 是上一次醒来时的） */
   const rel = await kvGet(env, 'pk:rel').catch(() => null), all3 = act.map(rowOf), cr = { cfg };
-  const line = rel && rel.at ? relSort(all3.filter(r => relWaits(r) && !acctMoved(cr, r))) : [], mv = relSort(all3.filter(r => acctMoved(cr, r) && !r.d.batch && r.stage !== 'verify'));
+  const line = rel && rel.at ? relSort(all3.filter(r => relWaits(r) && !acctMoved(cr, r) && r.d.wait !== 'appshold')) : [], mv = relSort(all3.filter(r => acctMoved(cr, r) && !r.d.batch && r.stage !== 'verify'));
   for (const x of reqs){
     let i = line.findIndex(r => r.id === x.id);
     if (i >= 0){ x.release = { ahead: i, of: line.length, why: rel.why }; x.wait = 'traffic'; x.hold = ''; x.note = relText(rel.why, i); continue; }
