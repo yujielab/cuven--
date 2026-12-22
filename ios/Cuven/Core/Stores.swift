@@ -622,11 +622,14 @@ final class AppModel {
     }
 
     /// 继续观看里放得出来的：片库从服务器取到以后，片库里没有了的不列（以前首页一直留着一张点了放不出来的卡）。
-    /// 记录还在，片子回来了、接到换的那一份上了就又出现；没取到之前照记着的列
+    /// 记录还在，片子回来了、接到换的那一份上了就又出现；没取到之前照记着的列。整部下载好的照样列：从本机放得出来
     var continueWatching: [WatchEntry] {
         let list = playback.continueWatching
         guard libraryFetched, seriesFetched, !videos.isEmpty, !series.isEmpty else { return list }
-        return list.filter { e in e.seriesPath.map { sp in series.contains { $0.path == sp } } ?? (video(path: e.path) != nil) }
+        return list.filter { e in
+            if let sp = e.seriesPath { return series.contains { $0.path == sp } }
+            return video(path: e.path) != nil || Precache.shared.item(path: e.path).map { $0.isFull && $0.phase == .done } == true
+        }
     }
 
     private func restore() {

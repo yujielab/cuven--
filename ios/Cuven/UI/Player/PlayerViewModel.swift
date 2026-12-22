@@ -162,6 +162,8 @@ final class CuvenPlayerViewModel {
     // MARK: 播放状态（面板出来时每 0.25 秒一次）
 
     private func bind() {
+        // 先拆干净再挂（以前放在挂音量的后面，刚挂上的又被拆掉：半折时按音量键，面板上的音量不跟着动）
+        unbind()
         brightness = Double(Self.screen?.brightness ?? 0.5)
         volume = SystemVolume.current
         volumeObservation = AVAudioSession.sharedInstance().observe(\.outputVolume, options: [.new]) { [weak self] s, _ in
@@ -182,7 +184,6 @@ final class CuvenPlayerViewModel {
             return
         }
         guard let p = player else { return }
-        unbind()
         timePlayer = p
         timeToken = p.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 4), queue: .main) { [weak self] _ in
             Task { @MainActor [weak self] in self?.refresh() }
@@ -203,9 +204,7 @@ final class CuvenPlayerViewModel {
 
     /// 实验室换了播放器（换了本机视频）
     func rebind() {
-        guard active else { return }
-        unbind()
-        bind()
+        if active { bind() }
     }
 
     private func unbind() {
