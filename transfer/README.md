@@ -108,6 +108,22 @@ const t = head + '.' + b64u(new Uint8Array(await crypto.subtle.sign('HMAC', key,
   控制台拿 `pikpak.id` 和请求添加 `/admin/api/pk` 回的 `auto.id` 比，不一样就推一次 `pikpak-auth`。
 - `POST /api/link/about {}`：两边网盘的容量（`operations/about`，两边同时问、各 30 秒），回 `{ dropbox: { ok, total, used, free, trashed }, pikpak: {...} }`，单位字节，网盘没回的项是 `null`；问不到的那边是 `{ ok: 0, error }`。控制台拿它做容量预测。
 
+## 还在更新的季怎么改名（930）
+
+片库把 `[Full-36]` 读成「一共 36 集」，不够就算缺集，可能自动删掉。所以还在更新的季不写 `[Full-N]`：
+
+| 原名里写着 | 发布名里写 |
+|---|---|
+| 更新至 08 集、共 36 集 | `[Up-8of36]` |
+| 更新至 08 集，没写一共几集 | `[Up-8]` |
+| 连载中 / 更新中 / 未完结 / ongoing，共 36 集 | `[Up-of36]` |
+| 连载中，别的都没写 | `[Updating]` |
+| 更新至 36 集、共 36 集 | `[Full-36]`（更到头了就是齐的） |
+
+- 文件夹名里不能有斜杠，所以不是 `[Up-8/36]`。这几种写法片库都读成「没写一共几集」，自动清理不碰。
+- 名字写着还在更新、又写了一共几集的，改名时数一遍文件：一集不缺就写 `[Full-36]`，没齐或者列不出来就写 `[Up-…]`。`/api/link/check` 也一样：齐了回 `ok`、`ongoing: false`，没齐回 `skip`，不说它缺集。
+- 已经传到 Dropbox 的文件夹不会自己改名。
+
 ## 换 PikPak 账号（925）
 
 控制台要能自己换备用账号，所以随时可能换、没人看着。`POST /api/link/pikpak-auth { user, pass, force?, mkauto?, webdavUser?, webdavPass? }`：
@@ -486,7 +502,7 @@ Worker 每次调用最多同时开 6 个连接，多出来的要排队。`vpsFet
 
 ## 部署现状 / 运维要点
 
-**现状**：仓库里是 929，线上是不是这一版用 `/version` 核对。[请求添加](../request/README.md) 2.9 用到的都在这一版里：批量传输和剧集区（910），整理的 `left`、单项 copy 的 `retry: 1`（911）。
+**现状**：仓库里是 930，线上是不是这一版用 `/version` 核对。[请求添加](../request/README.md) 2.9 用到的都在这一版里：批量传输和剧集区（910），整理的 `left`、单项 copy 的 `retry: 1`（911）。
 请求添加按 `ping` 回的 `caps` 决定走不走批量、剧集区，30 分钟问一次。
 
 **部署 / 换版本**
@@ -525,7 +541,7 @@ Worker 每次调用最多同时开 6 个连接，多出来的要排队。`vpsFet
 node transfer/tests/run.mjs
 ```
 
-rclone rc 全部模拟，不需要网络和 VPS，也不用装依赖。共十四组（现在 23 + 11 + 13 + 162 + 16 + 42 + 18 + 35 + 28 + 27 + 59 + 35 + 117 + 92 项）：
+rclone rc 全部模拟，不需要网络和 VPS，也不用装依赖。共十五组（现在 23 + 11 + 13 + 162 + 16 + 42 + 18 + 35 + 28 + 27 + 59 + 35 + 117 + 78 + 92 项）：
 - `link.mjs`：接口的基本功能；914 的单项复制参数（分块、缓冲、`transfers` 的上下限和默认、`SizeOnly` 合进同一个 `_config`）。
 - `retry.mjs`：52x 重试、备用入口、批量接口。
 - `verify.mjs`：逐个文件核对、补传换来源。
@@ -549,5 +565,6 @@ rclone rc 全部模拟，不需要网络和 VPS，也不用装依赖。共十四
 - `limits.mjs`（923）：流量用完 / Dropbox 满了的 `code`、看见了就停作业（收尾、没停成、换 isolate 还认得）、开之前看装不装得下、`tfRoom` 的各种怪数、远端名字宽松收、`remotes` 不带令牌。
 - `load.mjs`（924）：按内存收并发、内存紧的减半和放开、写死的并发和提醒、`about` 的错误分类、每一项传了多少字节。
 - `swap.mjs`（925）：换账号整条路（顺利、登不上、流量也用完、停不下来、慢、换到一半坏了退回去、同一个账号、没有 `auto`、WebDAV 对不上）、`health`、`restart`、`/api/panel`。
+- `ongoing.mjs`（930）：还在更新的季怎么改名。服务器和页面两份解析过同一张表；片库那边用真的 `Stream_v25.js` 里的 `tvParseName` 读改好的名字；文件补齐了才写 `[Full-N]`。
 - `with-tj.mjs`（928）：和请求添加的联合测试。真的 `transfer/worker.js` + 真的 `request/worker.js`（要 3.5.1 起，`TJ_WORKER=路径` 换一份，仓库里的不到就跳过），两边走真的 `/api/link/*`；假的只有 rclone rc、PikPak、Dropbox、影片库、片库、D1 / KV，时间是假的。
   走一部电影、一季剧、一批；每一步上换 PikPak 账号（换成、换不成、停不下来、退回去、再换回来）；rclone 重启、作业号从头数；KV 读到旧的；VPS 连不上 1 小时；流量用完、人机验证、Dropbox 满了 / 问不到。`TF_FROM=旧版 worker.js` 多跑一组「旧版跑到一半换成现在这版」。`ONLY=名字` 只跑几条，`LOUD=1` 打印每一次调用。

@@ -2405,6 +2405,10 @@
 //    · 两边同时在认 WebDAV：先到的认出来、删了记号文件夹切回去，后到的看不见文件夹就当「没看见」写回去，半小时后判成别的账号：
 //      没看见时先看原生那边文件夹还在不在，不在 = 别人认完了，不写
 //    · 作业早就停了、登录早就成了，超过 10 分钟才有人问，一问就作废：先接着做，做不下去才作废（半小时没人问过的直接作废）
+//  930 还在更新的季不再写成 [Full-N]（独立审查查出来的）
+//    · 「更新至 08 集 / 共 36 集」以前改名成 [Full-36]，片库会当成缺集的季、过几天删掉；现在写 [Up-8of36]
+//      （文件夹名里不能有斜杠）。更至、连载、更新中、未完结、ongoing 都认；写在括号里的以前整块丢掉，认不出来
+//    · 真的齐了才写 [Full-36]：名字写着更新至 36 集 / 共 36 集，或者改名时数过文件一集不缺
 //  注意: Worker 出站仅支持 HTTP 端口 80/8080/8880/2052/2082/2086/2095
 //        因此 VPS 面板服务默认跑在 8080
 // ============================================================
@@ -2478,7 +2482,7 @@ function isBlockedHost(host) {
 /* 版本标识单一来源。核心名与编号分开存，是因为编号每次都动、名字不动；
    拼好的 VER 同时供 /version、关于卡、window.Cuven 三处消费，不会走散。 */
 const CORE  = 'Cuven Bangkok';
-const BUILD = '929 / (S)';
+const BUILD = '930 / (S)';
 const VER   = CORE + ' ' + BUILD;
 
 export default {
@@ -6186,7 +6190,7 @@ const HTML = `
     dname: 'remote 的名字，之后在源 / 目标里用 <code>名字:</code> 引用。<br><br>不填就自动取一个没用过的（<code>dropbox</code>，有了就 <code>dropbox3</code>、<code>dropbox4</code>…）；已经有的名字不能再建（要重新授权先删掉）。<br><br>🔒 <code>dropbox2</code> 是分类账号，锁定了：不能用这个名字。<br><br>Dropbox Business（团队）账号也能用：App 勾了 team 开头的权限，授权出来的是整个团队的令牌，这时 App 还要勾上 <code>members.read</code>、<code>team_data.member</code>（再加 <code>team_info.read</code> 更省事）。建的时候自动认出授权的管理员，以这位管理员的身份读写。',
     organize: '扫描父目录下<b>一层</b>子文件夹，对名称中带 <code>[全8集]</code> 之类总集数信息的目录逐一核对文件是否齐全，再把「范围」中点亮的类别移到回收目录或直接删除。<br><br>流程分三步：位置 → 完整性 → 处理。同一时刻只有一个主按钮可用，它即是当前步骤的操作。<br><br>与「文件夹重命名」是彼此独立的两节：各自选择 remote、各自扫描、各自记录进度，先做哪一个都可以，也可以只做其中一个。',
     rename: '发布组的目录名里混着站点广告、字幕语种和编码规格，刮削器无法从中识别片名，整个目录只能显示为原始字符串。<br><br>这里把它整理成刮削器能识别的形式：<b>移除括号内的广告与规格 → 提取年份、季、集 → 在第一个技术标签处截断 → 分离中英文标题</b>，再按所选模板重新组合。<br><br>全部在本地完成，<b>不联网、不查询 TMDB</b>，同一个名称始终得到相同结果，因此每一条都可以在执行前逐一核对。<br><br>流程分两步：位置 → 命名。扫描完成后即可预览与执行，<b>不需要先做完整性检查</b>。<br><br>重命名在同一个 remote 内由服务端完成，<b>不重新传输任何数据</b>；若目标名称已存在，内容将被合并。',
-    rntpl: '<b>标题 (年份)</b> 是 Emby 与 Jellyfin 的标准剧集目录格式，整季文件直接放在其中也能正确归季，日常推荐使用。<br><br><b>标题 (年份) S01</b> 适合同一剧集的多季目录平铺存放，依靠名称区分。<br><br><b>标题 (年份)/Season 01</b> 会创建剧名与季两级目录，中间目录由 rclone 自动创建。<br><br><b>标题.年份</b> 适用于仅支持点号分隔的旧版刮削器。<br><br><b>发布名</b>不面向刮削器，用于整理发布格式的名称：移除广告、中文别名、平台、片源、音轨与编码，仅保留标题、季、分辨率与动态范围，并将中文标签规范化为 <code>[Full-4]</code> 与 <code>[CN-HK-EN]</code>，末尾替换为你的署名。这两个标签可被再次识别，因此重命名后仍可用于完整性核对。',
+    rntpl: '<b>标题 (年份)</b> 是 Emby 与 Jellyfin 的标准剧集目录格式，整季文件直接放在其中也能正确归季，日常推荐使用。<br><br><b>标题 (年份) S01</b> 适合同一剧集的多季目录平铺存放，依靠名称区分。<br><br><b>标题 (年份)/Season 01</b> 会创建剧名与季两级目录，中间目录由 rclone 自动创建。<br><br><b>标题.年份</b> 适用于仅支持点号分隔的旧版刮削器。<br><br><b>发布名</b>不面向刮削器，用于整理发布格式的名称：移除广告、中文别名、平台、片源、音轨与编码，仅保留标题、季、分辨率与动态范围，并将中文标签规范化为 <code>[Full-4]</code> 与 <code>[CN-HK-EN]</code>（还在更新的写 <code>[Up-8of36]</code>：更到第 8 集、共 36 集，文件齐了才写 <code>[Full-36]</code>），末尾替换为你的署名。这两个标签可被再次识别，因此重命名后仍可用于完整性核对。',
     rnlang: '中英文标题都会被解析，此处仅决定写入哪一个。<br><br>刮削器按目录名称搜索，因此应与<b>媒体库的语言设置</b>保持一致。<br><br><b>中英并列</b>同时写入两者，便于人工辨认，但会降低刮削命中率：多数刮削器不会将其拆分尝试。',
     rnlist: '逐条列出本次扫描到的目录与将要写入的新名称。名称可直接编辑，<b>编辑过的条目不再随模板变化</b>；右上角的 <b>×</b> 把该条移出本次范围。<br><br>每一条也可以单独执行「改名」，不必整批运行。<br><br>整批执行时会先单独跑通第一条，确认存储端支持重命名后再<b>并行</b>处理其余条目，并按存储端的限流反馈自动调整并发。<br><br>连续 3 次出现相同错误会自动停止：那通常说明存储端不支持重命名，而非这些目录本身的问题。',
     rnwhere: '选择一个 remote 并填写父目录。扫描范围是该目录的<b>下一层</b>子文件夹，不递归。<br><br>例如填写 <code>Media/剧集</code>，只会列出其中的剧集目录，不会展开每一季内部的文件。留空表示 remote 根目录。',
@@ -11114,6 +11118,42 @@ const HTML = `
   const RN_CJK_PUNCT = /[\\u3000-\\u303f\\uff00-\\uffef]/;
   const rnWordy = function (t) { return /[\\p{L}\\p{N}]/u.test(String(t || '')); };
 
+  /* [930] 还在更新的季（2026-12-22 独立审查：「更新至 08 集 / 共 36 集」照样写成 [Full-36]，片库会当成缺集的季删掉）。
+     在剥括号之前先认：[更新至08集/共36集] 这种整块写在括号里的，剥括号那步会当规格词丢掉，旗子和总集数一起没了。
+     认得：更新至 / 更新到 / 更至 / 连载至 N 集、已更 N 集、更新中、连载中、未完结、[连载]、ongoing，
+     还有自己写出去的 [Up-8of36]（总集数不知道 [Up-8]，到第几集不知道 [Up-of36]，都不知道 [Updating]）。
+     不写 [Up-8/36]：文件夹名里不能有斜杠。片库 tvParseName 认总集数只看 Full-N、全/共 N 集、E01-E10，
+     这几种写法一个也不沾，读出来是「没写一共几集」，自动清理就不会碰它。返回去掉这些字样以后的名字 */
+  function rnOngoing(s, hit) {
+    const up = function (n, unit) {
+      hit.ongoing = true;
+      const k = rnCn2n(n) || 0;
+      if (!unit && k >= 1900) return;                    // 「更新至2026」是年份
+      if (k > hit.upto) hit.upto = k;
+    };
+    s = s.replace(/\\[up-([0-9]{1,4})?(?:(?:of|-|\\/)([0-9]{1,4}))?\\]/ig, function (m, a, b) {
+      if (!a && !b) return m;
+      hit.ongoing = true;
+      if (a) hit.upto = parseInt(a, 10);
+      if (b && !hit.total) hit.total = parseInt(b, 10);
+      return ' ';
+    });
+    s = s.replace(/\\[updating\\]/ig, function () { hit.ongoing = true; return ' '; });
+    s = s.replace(/已?(?:更新|更|连载|連載)\\s*[至到]\\s*(?:第\\s*)?(?:S[0-9]{1,2}\\s*)?(?:EP?\\s*)?([0-9]{1,4}|[一二三四五六七八九十]{1,4})(?![0-9一二三四五六七八九十])(?!\\s*[季年月日部])\\s*([集话話期])?(?:[\\s\\/／|｜丨,，、-]*(?=[全共]))?/ig,
+      function (m, n, u) { up(n, u); return ' '; });
+    s = s.replace(/(?:已更新?|更新)\\s*(?:第\\s*)?(?:[0-9]{1,4}\\s*[-~]\\s*)?([0-9]{1,4})\\s*([集话話期])(?:[\\s\\/／|｜丨,，、-]*(?=[全共]))?/g,
+      function (m, n, u) { up(n, u); return ' '; });
+    s = s.replace(/(?:更新|连载|連載)[至到中]|尚?未完(?:[结結]|待[续續])/g, function () { hit.ongoing = true; return ' '; });
+    // 单独一个「连载」：两边都是分隔符才算，《连载小说》这种片名不动
+    s = s.replace(/([\\s._[【(（-])(?:连载|連載)(?=$|[\\s._\\]】)）-])/g, function (m, a) { hit.ongoing = true; return a; });
+    // ongoing：前面已经有季号 / 年份 / 总集数，或者自己占一个括号，才算；片名里的 Ongoing 不动
+    s = s.replace(/([\\s._[【(（-])on-?going(?=$|[\\s._\\]】)）-])/ig, function (m, a, at, all) {
+      if (!/[[【(（]/.test(a) && !/\\bS[0-9]{1,2}(?![0-9])|season|第.{1,3}季|[集话話]|[\\s._(（[](?:19|20)[0-9]{2}(?![0-9])/i.test(all.slice(0, at))) return m;
+      hit.ongoing = true; return a;
+    });
+    return s;
+  }
+
   /* 括号块。规则按"这一块到底是什么"分四类，而不是一律删：
        · 纯年份            → 记下年份
        · 集数区间 01-12    → 记下集数
@@ -11136,9 +11176,13 @@ const HTML = `
       let mm = /^(?:ep?)?([0-9]{1,4})\\s*[-~至]\\s*(?:ep?)?([0-9]{1,4})$/i.exec(t) || /^(?:ep?)([0-9]{1,4})$/i.exec(t);
       if (mm) {
         hit.ep = hit.ep || parseInt(mm[1], 10);
-        if (mm[2]) hit.total = hit.total || parseInt(mm[2], 10);
+        // [930] 还在更新的：[01-08] 的 8 是更到第几集，不是一共几集
+        if (mm[2] && hit.ongoing) hit.upto = hit.upto || parseInt(mm[2], 10);
+        else if (mm[2]) hit.total = hit.total || parseInt(mm[2], 10);
         return ' ';
       }
+      // [930] 还在更新的：[共36集 国语中字] 整块要丢，先把总集数记下来
+      if (hit.ongoing && (mm = /[全共]\\s*([0-9]{1,4})\\s*[集话話]/.exec(t))) hit.total = hit.total || parseInt(mm[1], 10);
       if (RN_AD.test(t) || RN_CJUNK.test(t)) return ' ';
       const toks = t.toLowerCase().split(/[\\s._-]+/).filter(Boolean);
       if (toks.length && toks.every(rnHard)) return ' ';
@@ -11149,11 +11193,12 @@ const HTML = `
 
   function rnParse(raw) {
     const src = String(raw == null ? '' : raw).trim();
-    const hit = { year: 0, season: 0, season2: 0, ep: 0, total: 0, ongoing: false,
+    const hit = { year: 0, season: 0, season2: 0, ep: 0, total: 0, upto: 0, ongoing: false,
                   res: '', hdr: [] };
     let s = src;
 
     s = s.replace(/\\.(mkv|mp4|avi|ts|m2ts|iso|rmvb|mov|wmv)$/i, '');
+    s = rnOngoing(s, hit);
     s = rnBrackets(s, hit);
     s = s.replace(/(https?:\\/\\/)?(www\\.)?[a-z0-9-]+\\.(com|net|org|cc|top|xyz|tv|me|club|vip|info|win|site|pw|icu|co|cn|io|la)\\b/ig, ' ');
     s = s.replace(/@[A-Za-z0-9_-]+/g, ' ');
@@ -11176,10 +11221,7 @@ const HTML = `
       if (!hit.total) hit.total = parseInt(n, 10) || 0; return ' ';
     });
     /* 「更新至 8 集」不是总集数，是还在更新 —— 拿它当基准会把每一部在播的剧
-       都判成不完整。记一个旗子，完整性检查直接跳过这类 */
-    s = s.replace(/更新至\\s*([0-9一二三四五六七八九十]{1,4})\\s*集?/g, function () {
-      hit.ongoing = true; return ' ';
-    });
+       都判成不完整。[930] 挪到最前面的 rnOngoing 里认（「更新至第8集」以前会先被上面「第N集」吃掉） */
     s = s.replace(/(已?完结|全集|未删减|无删减)/g, ' ');
 
     /* 结尾的发布组：-BlackTV / -CMCT。只剥结尾那一段，
@@ -11210,7 +11252,8 @@ const HTML = `
         stop = true;
       } else if ((m = /^e(?:p)?([0-9]{1,4})(?:-e?p?([0-9]{1,4}))?$/i.exec(t)) && i > 0) {
         if (!hit.ep) hit.ep = parseInt(m[1], 10);
-        if (m[2] && !hit.total) hit.total = parseInt(m[2], 10);
+        if (m[2] && hit.ongoing) hit.upto = hit.upto || parseInt(m[2], 10);
+        else if (m[2] && !hit.total) hit.total = parseInt(m[2], 10);
         stop = true;
       } else if (/^(19|20)[0-9]{2}$/.test(t)) {
         const y = parseInt(t, 10);
@@ -11244,11 +11287,13 @@ const HTML = `
       if (cb) cnP.push(cb);
       if (eb) enP.push(eb);
     }
+    // [930] 「更新至36集 / 共36集」：更到头了，就是齐的
+    if (hit.ongoing && hit.total && hit.upto >= hit.total) { hit.ongoing = false; hit.upto = 0; }
     return { raw: src, cn: rnTidy(cnP.join(' ')), en: rnTidy(enP.join(' ')),
              year: hit.year, season: hit.season, season2: hit.season2, ep: hit.ep,
-             total: hit.total, ongoing: hit.ongoing,
+             total: hit.total, ongoing: hit.ongoing, upto: hit.upto,
              res: rnSpecs(src).res, hdr: rnSpecs(src).hdr, subs: rnSubs(src),
-             tv: !!(hit.season || hit.ep || hit.total) };
+             tv: !!(hit.season || hit.ep || hit.total || hit.ongoing) };
   }
 
   /* 杜比视界写成中文时也要认（【杜比视界版本】），并按 DV → HDR10 → HLG 排序：
@@ -11307,6 +11352,7 @@ const HTML = `
      广告块、中文别名、平台、片源、音轨、编码全部丢掉，只留下
      标题 + 季 + 分辨率 + 动态范围，再把两类中文标签折成规范括号：
        [全4集]     → [Full-4]
+       [更新至8集/共36集] → [Up-8of36]（[930] 还没完，等齐了再写 [Full-36]）
        [简繁英字幕] → [CN-HK-EN]
      末尾换成自己的署名。目标形状：
        Worst.Ex.Ever.S02.2160p.HDR10.[Full-4][CN-HK-EN]-Cuven® */
@@ -11324,13 +11370,15 @@ const HTML = `
     if (p.season) {
       let sx = 'S' + (p.season < 10 ? '0' + p.season : p.season);
       if (p.season2) sx += '-S' + (p.season2 < 10 ? '0' + p.season2 : p.season2);
-      else if (p.ep && p.ep <= 999 && !p.total) sx += 'E' + (p.ep < 10 ? '0' + p.ep : p.ep);
+      else if (p.ep && p.ep <= 999 && !p.total && !p.ongoing) sx += 'E' + (p.ep < 10 ? '0' + p.ep : p.ep);
       seg.push(sx);
     }
     if (p.res) seg.push(p.res);
     for (let i = 0; i < p.hdr.length; i++) seg.push(p.hdr[i]);
     let tag = '';
-    if (p.total) tag += '[Full-' + p.total + ']';
+    // [930] 还在更新的不写 [Full-N]（见 rnOngoing）
+    if (p.ongoing) tag += (p.upto || p.total) ? '[Up-' + (p.upto || '') + (p.total ? 'of' + p.total : '') + ']' : '[Updating]';
+    else if (p.total) tag += '[Full-' + p.total + ']';
     if (p.subs && p.subs.length) tag += '[' + p.subs.join('-') + ']';
     const g = String(grp == null ? '' : grp).trim();
     return seg.join('.') + (tag ? '.' + tag : '') + (g ? '-' + g : '');
@@ -11419,7 +11467,13 @@ const HTML = `
        empty  一个视频都没有（挂载没生效 / 目录结构不一样）
        unsure 视频数够了但集号认不出（中文名、无编号、单文件多集） */
   function rnVerdict(p, names) {
-    if (!p || !p.total || p.ongoing) return { k: 'skip' };
+    if (!p || !p.total) return { k: 'skip' };
+    /* [930] 还在更新的：只看是不是已经齐了（名字是更到一半时起的，后来补齐了），齐了照样回 ok；
+       没齐一律 skip，绝不说它缺集 */
+    if (p.ongoing) {
+      const v = rnVerdict(Object.assign({}, p, { ongoing: false }), names);
+      return v.k === 'ok' ? v : { k: 'skip' };
+    }
     const files = [], part = [], other = [];
     let vids = 0;
     for (let i = 0; i < names.length; i++) {
@@ -11912,7 +11966,8 @@ const HTML = `
     if (p.res) a.push(p.res);
     if (p.hdr && p.hdr.length) a.push(p.hdr.join('+'));
     if (p.subs && p.subs.length) a.push(p.subs.join('-'));
-    if (p.total) a.push('全 ' + p.total + ' 集');
+    if (p.ongoing) a.push('更新中' + (p.upto ? ' ' + p.upto + (p.total ? ' / ' + p.total : '') + ' 集' : p.total ? '（共 ' + p.total + ' 集）' : ''));
+    else if (p.total) a.push('全 ' + p.total + ' 集');
     if (p.season) a.push('S' + rnSs(p) + (p.season2 ? '-S' + rnPad(p.season2) : ''));
     if (p.year) a.push(String(p.year));
     return a.join(' · ');
@@ -12052,6 +12107,7 @@ const HTML = `
         const r = rows[i];
         if (r.done || r.edited) continue;
         r.p = rnParse(r.old);
+        if (r.full) r.p.ongoing = false;    // [930] 名字写着还在更新，文件其实齐了
         if (!isName) continue;              // 整理只要解析结果里的总集数，不算新名字
         r.next = rnFormat(r.p, rnTpl, rnLang, rnGrp);
         r.same = (!r.next || r.next === r.old);
@@ -12263,6 +12319,16 @@ const HTML = `
         rows = names.slice(0, 300).map(n => ({ old: n }));   // 重扫 = 旧判决全部作废
         pvI = 0;
         calc();
+        /* [930] 名字写着还在更新、又写了一共几集的：数一遍文件，齐了就写 [Full-N]，没齐（或者列不出来）写 [Up-8of36] */
+        const upd = isName ? rows.filter(r => r.p && r.p.ongoing && r.p.total) : [];
+        if (upd.length) {
+          const got = await scanFiles(upd, b);
+          upd.forEach(r => {
+            const ps = got[r.old];
+            if (Array.isArray(ps) && rnVerdict(r.p, ps.map(rnBase)).k === 'ok') r.full = true;
+          });
+          calc();
+        }
         if (isName) rows.forEach(r => { r.dup = !r.same && !!have[String(r.next).split('/')[0]]; });
         step = names.length ? 1 : 0;
         if (names.length > 300) showMsg(q('Msg'), 'warn', '此目录包含 ' + names.length + ' 个子文件夹，仅显示前 300 个');
@@ -12346,7 +12412,7 @@ const HTML = `
         const paths = got || [];
         /* 判决只对带 [全N集] 的目录说得出话，其余仍是 skip —— 但「一个文件都
            没有」跟总集数无关，那就是个空壳，照判 bare */
-        r.chk = (r.p && r.p.total && !r.p.ongoing)
+        r.chk = (r.p && r.p.total && !(r.p.ongoing && !paths.length))
           ? rnVerdict(r.p, paths.map(rnBase))
           : (paths.length ? { k: 'skip' }
              : { k: 'bare', total: 0, vids: 0, files: [], other: [], part: [] });
@@ -15899,6 +15965,22 @@ async function linkApi(request, env, p, ctx) {
         const parsed = rnParse(dir);
         const hint = parseInt(b.season, 10);
         if (!parsed.season && !parsed.season2 && hint >= 1 && hint <= 99) { parsed.season = hint; parsed.tv = true; }
+        /* [930] 名字写着还在更新：文件其实已经齐了的，照齐的写 [Full-N]；没齐、列不出来，写 [Up-8of36]。
+           列不出来是因为文件夹不在了（上一次挪完了、回包丢了）：看看齐的那个名字在不在，在就用它，下面照「上一次挪完了」回 done */
+        if (parsed.ongoing && !parsed.total) parsed.total = parseInt(b.total, 10) || 0;
+        if (parsed.ongoing && parsed.total && tpl === 'rel') {
+          const fp = Object.assign({}, parsed, { ongoing: false, upto: 0 });
+          let full = false;
+          try { full = rnVerdict(parsed, (await linkFiles(env, at(c.pikpak, dir, sub), null, 12000)).map(f => f.name)).k === 'ok'; }
+          catch (e) {
+            const fn = e.notFound ? linkName(rnFormat(fp, tpl, lang, grp)) : '';
+            if (fn) {
+              const fx = await linkRc(env, 'operations/stat', { fs: at(c.pikpak, '', to), remote: fn, opt: { noModTime: true, noMimeType: true } }, 8000);
+              full = !!(fx.ok && (fx.data || {}).item);
+            }
+          }
+          if (full) Object.assign(parsed, fp);
+        }
         const name = linkName(rnFormat(parsed, tpl, lang, grp)) || dir;
         if (!to && linkKey(name) === linkKey(c.tv)) return json({ error: '改完的名字不能是剧集区 ' + c.tv + ' 本身' }, 400);
         if (name === dir && sub === to) return json({ name: dir, same: 1, sub: to });
@@ -15975,7 +16057,7 @@ async function linkApi(request, env, p, ctx) {
       if (!pr.total && total > 0) pr.total = total;
       const v = rnVerdict(pr, files.map(f => f.name));
       return json({ k: v.k, total: v.total || pr.total || 0, vids: v.vids || 0, have: v.have || [], miss: v.miss || [],
-                    other: (v.other || []).slice(0, 20), part: (v.part || []).slice(0, 20), ongoing: !!pr.ongoing,
+                    other: (v.other || []).slice(0, 20), part: (v.part || []).slice(0, 20), ongoing: !!pr.ongoing && v.k !== 'ok',
                     bytes: files.reduce((s, f) => s + f.size, 0) });
     }
 
@@ -16483,6 +16565,42 @@ const RN_CJK_PUNCT = /[\u3000-\u303f\uff00-\uffef]/;
 /** [919] 有没有字母或数字（只剩标点的不算标题） */
 const rnWordy = (t) => /[\p{L}\p{N}]/u.test(String(t || ''));
 
+/* [930] 还在更新的季（2026-12-22 独立审查：「更新至 08 集 / 共 36 集」照样写成 [Full-36]，片库会当成缺集的季删掉）。
+   在剥括号之前先认：[更新至08集/共36集] 这种整块写在括号里的，剥括号那步会当规格词丢掉，旗子和总集数一起没了。
+   认得：更新至 / 更新到 / 更至 / 连载至 N 集、已更 N 集、更新中、连载中、未完结、[连载]、ongoing，
+   还有自己写出去的 [Up-8of36]（总集数不知道 [Up-8]，到第几集不知道 [Up-of36]，都不知道 [Updating]）。
+   不写 [Up-8/36]：文件夹名里不能有斜杠。片库 tvParseName 认总集数只看 Full-N、全/共 N 集、E01-E10，
+   这几种写法一个也不沾，读出来是「没写一共几集」，自动清理就不会碰它。返回去掉这些字样以后的名字 */
+function rnOngoing(s, hit) {
+  const up = function (n, unit) {
+    hit.ongoing = true;
+    const k = rnCn2n(n) || 0;
+    if (!unit && k >= 1900) return;                    // 「更新至2026」是年份
+    if (k > hit.upto) hit.upto = k;
+  };
+  s = s.replace(/\[up-([0-9]{1,4})?(?:(?:of|-|\/)([0-9]{1,4}))?\]/ig, function (m, a, b) {
+    if (!a && !b) return m;
+    hit.ongoing = true;
+    if (a) hit.upto = parseInt(a, 10);
+    if (b && !hit.total) hit.total = parseInt(b, 10);
+    return ' ';
+  });
+  s = s.replace(/\[updating\]/ig, function () { hit.ongoing = true; return ' '; });
+  s = s.replace(/已?(?:更新|更|连载|連載)\s*[至到]\s*(?:第\s*)?(?:S[0-9]{1,2}\s*)?(?:EP?\s*)?([0-9]{1,4}|[一二三四五六七八九十]{1,4})(?![0-9一二三四五六七八九十])(?!\s*[季年月日部])\s*([集话話期])?(?:[\s\/／|｜丨,，、-]*(?=[全共]))?/ig,
+    function (m, n, u) { up(n, u); return ' '; });
+  s = s.replace(/(?:已更新?|更新)\s*(?:第\s*)?(?:[0-9]{1,4}\s*[-~]\s*)?([0-9]{1,4})\s*([集话話期])(?:[\s\/／|｜丨,，、-]*(?=[全共]))?/g,
+    function (m, n, u) { up(n, u); return ' '; });
+  s = s.replace(/(?:更新|连载|連載)[至到中]|尚?未完(?:[结結]|待[续續])/g, function () { hit.ongoing = true; return ' '; });
+  // 单独一个「连载」：两边都是分隔符才算，《连载小说》这种片名不动
+  s = s.replace(/([\s._[【(（-])(?:连载|連載)(?=$|[\s._\]】)）-])/g, function (m, a) { hit.ongoing = true; return a; });
+  // ongoing：前面已经有季号 / 年份 / 总集数，或者自己占一个括号，才算；片名里的 Ongoing 不动
+  s = s.replace(/([\s._[【(（-])on-?going(?=$|[\s._\]】)）-])/ig, function (m, a, at, all) {
+    if (!/[[【(（]/.test(a) && !/\bS[0-9]{1,2}(?![0-9])|season|第.{1,3}季|[集话話]|[\s._(（[](?:19|20)[0-9]{2}(?![0-9])/i.test(all.slice(0, at))) return m;
+    hit.ongoing = true; return a;
+  });
+  return s;
+}
+
 /* 括号块。规则按"这一块到底是什么"分四类，而不是一律删：
      · 纯年份            → 记下年份
      · 集数区间 01-12    → 记下集数
@@ -16505,9 +16623,13 @@ function rnBrackets(s, hit) {
     let mm = /^(?:ep?)?([0-9]{1,4})\s*[-~至]\s*(?:ep?)?([0-9]{1,4})$/i.exec(t) || /^(?:ep?)([0-9]{1,4})$/i.exec(t);
     if (mm) {
       hit.ep = hit.ep || parseInt(mm[1], 10);
-      if (mm[2]) hit.total = hit.total || parseInt(mm[2], 10);
+      // [930] 还在更新的：[01-08] 的 8 是更到第几集，不是一共几集
+      if (mm[2] && hit.ongoing) hit.upto = hit.upto || parseInt(mm[2], 10);
+      else if (mm[2]) hit.total = hit.total || parseInt(mm[2], 10);
       return ' ';
     }
+    // [930] 还在更新的：[共36集 国语中字] 整块要丢，先把总集数记下来
+    if (hit.ongoing && (mm = /[全共]\s*([0-9]{1,4})\s*[集话話]/.exec(t))) hit.total = hit.total || parseInt(mm[1], 10);
     if (RN_AD.test(t) || RN_CJUNK.test(t)) return ' ';
     const toks = t.toLowerCase().split(/[\s._-]+/).filter(Boolean);
     if (toks.length && toks.every(rnHard)) return ' ';
@@ -16518,11 +16640,12 @@ function rnBrackets(s, hit) {
 
 function rnParse(raw) {
   const src = String(raw == null ? '' : raw).trim();
-  const hit = { year: 0, season: 0, season2: 0, ep: 0, total: 0, ongoing: false,
+  const hit = { year: 0, season: 0, season2: 0, ep: 0, total: 0, upto: 0, ongoing: false,
                 res: '', hdr: [] };
   let s = src;
 
   s = s.replace(/\.(mkv|mp4|avi|ts|m2ts|iso|rmvb|mov|wmv)$/i, '');
+  s = rnOngoing(s, hit);
   s = rnBrackets(s, hit);
   s = s.replace(/(https?:\/\/)?(www\.)?[a-z0-9-]+\.(com|net|org|cc|top|xyz|tv|me|club|vip|info|win|site|pw|icu|co|cn|io|la)\b/ig, ' ');
   s = s.replace(/@[A-Za-z0-9_-]+/g, ' ');
@@ -16545,10 +16668,7 @@ function rnParse(raw) {
     if (!hit.total) hit.total = parseInt(n, 10) || 0; return ' ';
   });
   /* 「更新至 8 集」不是总集数，是还在更新 —— 拿它当基准会把每一部在播的剧
-     都判成不完整。记一个旗子，完整性检查直接跳过这类 */
-  s = s.replace(/更新至\s*([0-9一二三四五六七八九十]{1,4})\s*集?/g, function () {
-    hit.ongoing = true; return ' ';
-  });
+     都判成不完整。[930] 挪到最前面的 rnOngoing 里认（「更新至第8集」以前会先被上面「第N集」吃掉） */
   s = s.replace(/(已?完结|全集|未删减|无删减)/g, ' ');
 
   /* 结尾的发布组：-BlackTV / -CMCT。只剥结尾那一段，
@@ -16579,7 +16699,8 @@ function rnParse(raw) {
       stop = true;
     } else if ((m = /^e(?:p)?([0-9]{1,4})(?:-e?p?([0-9]{1,4}))?$/i.exec(t)) && i > 0) {
       if (!hit.ep) hit.ep = parseInt(m[1], 10);
-      if (m[2] && !hit.total) hit.total = parseInt(m[2], 10);
+      if (m[2] && hit.ongoing) hit.upto = hit.upto || parseInt(m[2], 10);
+      else if (m[2] && !hit.total) hit.total = parseInt(m[2], 10);
       stop = true;
     } else if (/^(19|20)[0-9]{2}$/.test(t)) {
       const y = parseInt(t, 10);
@@ -16613,11 +16734,13 @@ function rnParse(raw) {
     if (cb) cnP.push(cb);
     if (eb) enP.push(eb);
   }
+  // [930] 「更新至36集 / 共36集」：更到头了，就是齐的
+  if (hit.ongoing && hit.total && hit.upto >= hit.total) { hit.ongoing = false; hit.upto = 0; }
   return { raw: src, cn: rnTidy(cnP.join(' ')), en: rnTidy(enP.join(' ')),
            year: hit.year, season: hit.season, season2: hit.season2, ep: hit.ep,
-           total: hit.total, ongoing: hit.ongoing,
+           total: hit.total, ongoing: hit.ongoing, upto: hit.upto,
            res: rnSpecs(src).res, hdr: rnSpecs(src).hdr, subs: rnSubs(src),
-           tv: !!(hit.season || hit.ep || hit.total) };
+           tv: !!(hit.season || hit.ep || hit.total || hit.ongoing) };
 }
 
 /* 杜比视界写成中文时也要认（【杜比视界版本】），并按 DV → HDR10 → HLG 排序：
@@ -16676,6 +16799,7 @@ function rnTidy(t) {
    广告块、中文别名、平台、片源、音轨、编码全部丢掉，只留下
    标题 + 季 + 分辨率 + 动态范围，再把两类中文标签折成规范括号：
      [全4集]     → [Full-4]
+     [更新至8集/共36集] → [Up-8of36]（[930] 还没完，等齐了再写 [Full-36]）
      [简繁英字幕] → [CN-HK-EN]
    末尾换成自己的署名。目标形状：
      Worst.Ex.Ever.S02.2160p.HDR10.[Full-4][CN-HK-EN]-Cuven® */
@@ -16693,13 +16817,15 @@ function rnRelease(p, lang, grp) {
   if (p.season) {
     let sx = 'S' + (p.season < 10 ? '0' + p.season : p.season);
     if (p.season2) sx += '-S' + (p.season2 < 10 ? '0' + p.season2 : p.season2);
-    else if (p.ep && p.ep <= 999 && !p.total) sx += 'E' + (p.ep < 10 ? '0' + p.ep : p.ep);
+    else if (p.ep && p.ep <= 999 && !p.total && !p.ongoing) sx += 'E' + (p.ep < 10 ? '0' + p.ep : p.ep);
     seg.push(sx);
   }
   if (p.res) seg.push(p.res);
   for (let i = 0; i < p.hdr.length; i++) seg.push(p.hdr[i]);
   let tag = '';
-  if (p.total) tag += '[Full-' + p.total + ']';
+  // [930] 还在更新的不写 [Full-N]（见 rnOngoing）
+  if (p.ongoing) tag += (p.upto || p.total) ? '[Up-' + (p.upto || '') + (p.total ? 'of' + p.total : '') + ']' : '[Updating]';
+  else if (p.total) tag += '[Full-' + p.total + ']';
   if (p.subs && p.subs.length) tag += '[' + p.subs.join('-') + ']';
   const g = String(grp == null ? '' : grp).trim();
   return seg.join('.') + (tag ? '.' + tag : '') + (g ? '-' + g : '');
@@ -16788,7 +16914,13 @@ function rnEps(name) {
      empty  一个视频都没有（挂载没生效 / 目录结构不一样）
      unsure 视频数够了但集号认不出（中文名、无编号、单文件多集） */
 function rnVerdict(p, names) {
-  if (!p || !p.total || p.ongoing) return { k: 'skip' };
+  if (!p || !p.total) return { k: 'skip' };
+  /* [930] 还在更新的：只看是不是已经齐了（名字是更到一半时起的，后来补齐了），齐了照样回 ok；
+     没齐一律 skip，绝不说它缺集 */
+  if (p.ongoing) {
+    const v = rnVerdict(Object.assign({}, p, { ongoing: false }), names);
+    return v.k === 'ok' ? v : { k: 'skip' };
+  }
   const files = [], part = [], other = [];
   let vids = 0;
   for (let i = 0; i < names.length; i++) {
