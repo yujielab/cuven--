@@ -5519,7 +5519,9 @@ env.DB.prepare = prepSt;
   const v0 = wr().vers.map(x => x.tid).join();
   env.DB.db.prepare("UPDATE tj_req SET next = 0, data = json_set(data, '$.versAt', 0) WHERE id = ?").run(wa.request.id);
   await tick();
-  ok(v0 === '85,86' && wr().vers.map(x => x.tid).join() === '85,86' && wr().versAt > 0 && wr().want === 8 && wr().cur.tid === 85 && (await state()).forceAdd === 1, '3.4.2：want: 8 → 写着全 4 集的不要，重取版本表也筛；state.forceAdd = 1', { v0, d: wr() });
+  /* 同一轮里别的请求（9992）也会推，先后不一定：只看这一条推的是哪几个 */
+  const pw = W.push.filter(x => x.tid >= 84 && x.tid <= 86);
+  ok(v0 === '85,86' && wr().vers.map(x => x.tid).join() === '85,86' && wr().versAt > 0 && wr().want === 8 && pw.length === 1 && pw[0].tid === 85 && (await state()).forceAdd === 1, '3.4.2：want: 8 → 写着全 4 集的不要，重取版本表也筛；state.forceAdd = 1', { v0, d: wr(), p: W.push });
   W.versions['tv:9994:1'] = [{ tid: 87, title: '全4集', mb: 1, total: 4 }];
   const [w4] = await call('POST', '/admin/api/add', { admin: true, body: { src: 'tv', id: 9994, season: 1, force: 1, want: 8 } });
   const [w2, wj] = await call('POST', '/app/requests', { user: 'alice', body: { src: 'tv', id: 9994, season: 1, force: 1, want: 8 } });

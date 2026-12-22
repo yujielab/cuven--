@@ -2472,8 +2472,7 @@ async function spaceOf(c){
     try {
       const j = await tf(c, 'about', {});
       if (Array.isArray(j.dropboxes)){
-        v = { at: now(), list: j.dropboxes.slice(0, 20).map(x => ({ remote: String(x.remote || ''), ok: x.ok ? 1 : 0,          // 3.5.3：传输回的是数字 0（以前只认 false）
-              
+        v = { at: now(), list: j.dropboxes.slice(0, 20).map(x => ({ remote: String(x.remote || ''), ok: x.ok && !x.unknown ? 1 : 0,          // 传输 923 起「没读到」回 ok: 0、unknown，不能当成剩 0
               total: Number(x.total) || 0, used: Number(x.used) || 0, free: x.free == null ? null : Number(x.free) || 0 })) };
         await kvPut(c.env, 'tf:space', v).catch(() => {});
       }
