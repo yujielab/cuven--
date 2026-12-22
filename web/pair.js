@@ -502,8 +502,10 @@
   var HIDE_GRACE = 3000;                 // 标签页切到后台这么久才暂停（切走一下马上回来的不算）
   var GEN = 0;                           // 第几次 login()：只有最新的一次能登录，旧的看到自己过时了就收摊
   var noop = function () {};
+  // 有触摸屏的「Mac」是 iPad（屏幕小的是开了「请求桌面网站」的 iPhone），和 index.html 的 CuvenID.device 同一条规则
   function deviceName() {
-    var ua = navigator.userAgent, os = /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) ? 'iPad' : /Mac/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'Windows' : /Android/.test(ua) ? 'Android' : '电脑';
+    var ua = navigator.userAgent, touch = /Macintosh/.test(ua) && navigator.maxTouchPoints > 1, phone = /iPhone/.test(ua) || (touch && Math.min(screen.width, screen.height) < 500);
+    var os = phone ? 'iPhone' : touch || /iPad/.test(ua) ? 'iPad' : /Mac/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'Windows' : /Android/.test(ua) ? 'Android' : '电脑';
     var br = /Edg\//.test(ua) ? 'Edge' : /Chrome\//.test(ua) ? 'Chrome' : /Firefox\//.test(ua) ? 'Firefox' : /Safari\//.test(ua) ? 'Safari' : '浏览器';
     return os + ' · ' + br;
   }
@@ -546,6 +548,7 @@
   }
   /**
    * CuvenPair.login({ api, canvas, atlas, opened, onStatus(text), onApproved(r) })
+   *   device：报给后端的设备（{ name, platform, app }）；不给就只报名字
    *   opened：页面先发出去的 /pair/open（Promise，回包同 open）：给了就不再自己开第一团（pair.js 下载、建 WebGL 和它同时进行）
    *   r = { status: 'approved', session: { user, sessionId, accessToken, refreshToken, expiresIn } }；返回 { cloud, stop() }
    *   api：账户后端加 /v1（默认 https://security.cuven.us/v1）
@@ -556,7 +559,7 @@
    */
   function login(o) {
     var api = (o.api || 'https://security.cuven.us/v1').replace(/\/+$/, '');
-    var gen = ++GEN, dead = false, paused = false, cur = null, seq = 0, note = '';
+    var gen = ++GEN, dead = false, paused = false, cur = null, seq = 0, note = '', device = o.device || deviceName();
     var retryT = 0, hideT = 0, expT = 0;
     var doc = typeof document !== 'undefined' ? document : null;
     var call = function (path, body, ms, keep) { return post(api, path, body, ms, keep); };
@@ -566,7 +569,7 @@
     var status = function (t) { if (alive() && o.onStatus) o.onStatus(t); };
 
     // 网络先走：页面给的 / 自己开的第一团，和下面建 WebGL、后台算稀疏表同时进行
-    var first = o.opened ? Promise.resolve(o.opened) : doc && doc.hidden ? null : call('/pair/open', { device: deviceName() }, CALL_MS);
+    var first = o.opened ? Promise.resolve(o.opened) : doc && doc.hidden ? null : call('/pair/open', { device: device }, CALL_MS);
     prepare().catch(noop);
     var cloud = o.canvas ? cloudFor(o.canvas, o.atlas, gen) : null;
     if (cloud && !cloud.ok) {
@@ -584,7 +587,7 @@
     function open() {
       clearTimeout(retryT);
       if (!alive() || paused) return;
-      var mine = ++seq, req = first || call('/pair/open', { device: deviceName() }, CALL_MS);
+      var mine = ++seq, req = first || call('/pair/open', { device: device }, CALL_MS);
       first = null;
       if (!cur) status('正在准备…');
       req.then(function (p) {
