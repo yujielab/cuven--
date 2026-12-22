@@ -225,7 +225,7 @@ ok((await admin('report')).body.pending === 0, '解锁以后照常');
 
 // ── v25.42 照片长、集数对出来的几部：记号写着哪一部，下来的是另一部
 H.tmdb.movies.push({ id: 964819, title: '99个月亮', query: '99 Moons', date: '2023-02-09' }, { id: 1023755, title: 'The Moons', query: 'The Moons', date: '2021-01-01' });
-H.tmdb.shows.push({ id: 114410, name: '电锯人', original: 'Chainsaw Man', first: '2022-10-12', seasons: [{ n: 1, air: '2022-10-12', count: 12 }] }, { id: 299555, name: '电锯人 总集篇', original: 'Chainsaw Man Compilation', first: '2025-09-05', seasons: [{ n: 1, air: '2025-09-05', count: 2 }] });
+H.tmdb.shows.push({ id: 114410, name: 'チェンソーマン', original: 'Chainsaw Man', first: '2022-10-12', seasons: [{ n: 1, air: '2022-10-12', count: 12 }] }, { id: 299555, name: '电锯人 总集篇', original: 'Chainsaw Man Compilation', first: '2025-09-05', seasons: [{ n: 1, air: '2025-09-05', count: 2 }] });
 put('/ram/99.Moons.2022.1080p.CATCHPLAY.WEB-DL.H264.AAC-QuickIO.[auto-m1023755-r49].mkv', 3 * GB);
 const saw = '/ram2/Chainsaw.Man.S01.1080p.[Full-12][CN-HK]-Cuven®.[auto-tv299555s1-r99]';
 for (let i = 1; i <= 12; i++) put(`${saw}/Chainsaw.Man.S01E${String(i).padStart(2, '0')}.1080p.mkv`, GB);
@@ -233,6 +233,7 @@ await app('/api/refresh'); await app('/api/all'); await app('/api/tv?refresh=1')
 for (let i = 0; i < 3; i++) { r = await admin('report'); if (!r.body.pending) break; }
 ok(r.body.movies.includes(964819) && !r.body.movies.includes(1023755), 'v25.42：《The Moons》的记号，片子是《99个月亮》');
 { const st = (await app('/api/tv')).series.find(x => x.path === saw), sh = r.body.shows.find(x => x.id === 114410);
+  ok(st.title === '电锯人', 'v25.43：TMDB 上没有中文名的，用写明的那个', st);
   ok(st.tmdbId === 114410 && st.season === 1 && st.total === 12 && sh && sh.folders.some(f => f.path === saw && f.season === 1) && !r.body.shows.some(x => x.id === 299555), 'v25.42：「总集篇」的记号，下来的是《电锯人》第 1 季', { st, sh }); }
 
 console.log(fail ? `✗ 片库自己出的报告 ${pass} 项通过，${fail} 项失败` : `✓ 片库自己出的报告 ${pass} 项全部通过`);
