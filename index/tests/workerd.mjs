@@ -43,8 +43,24 @@ await new Promise(r => srv.listen(MP, '127.0.0.1', r));
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idx-workerd-'));
 fs.copyFileSync(H.SRC_FILE, path.join(dir, 'worker.js'));
+/* 平台在客户端断开时把请求当场掐掉，本地的 workerd 不会：外面包一层，带 __drop=毫秒 的到点就先回话 ——
+   没挂进 waitUntil 的活随这个请求一起作废，和线上一样 */
+fs.writeFileSync(path.join(dir, 'wrap.js'), `import app from './worker.js';
+export default {
+  scheduled: (e, env, ctx) => app.scheduled(e, env, ctx),
+  async fetch(req, env, ctx){
+    const u = new URL(req.url), ms = u.searchParams.get('__drop');
+    if (ms == null) return app.fetch(req, env, ctx);
+    u.searchParams.delete('__drop');
+    const slow = f => async (...a) => { await new Promise(r => setTimeout(r, 80)); return env.R2[f](...a); };   // 读慢一点：掐的时候正读到一半
+    app.fetch(new Request(u, req), { ...env, R2: { get: slow('get'), head: slow('head'), put: (...a) => env.R2.put(...a), list: (...a) => env.R2.list(...a), delete: (...a) => env.R2.delete(...a) } }, ctx).catch(() => {});
+    await new Promise(r => setTimeout(r, +ms));
+    return new Response('gone');
+  },
+};
+`);
 fs.writeFileSync(path.join(dir, 'wrangler.toml'), `name = "idx-smoke"
-main = "worker.js"
+main = "wrap.js"
 compatibility_date = "2024-09-23"
 [[r2_buckets]]
 binding = "R2"
@@ -86,6 +102,11 @@ try {
     const cat = await (await get('/api/catalog?min=0&own=all')).json();
     const own = Object.fromEntries((cat.items || []).map(x => [x.id, x.own]));
     ok(cat.total === 12 && own[300] === 2 && own[301] === 1 && !own[302], `缺片检测：id 相同的判确定、繁体文件名的判疑似、没有的显示缺片（${JSON.stringify(cat.lib && cat.lib.match)}）`);
+    /* [v7.9] 请求页搜片：每打一个字就取消上一次（电影、剧集各一个），最后一次要马上回来 */
+    for (const q of ['c', 'ce', '测', '测试']) await Promise.all(['movie', 'tv'].map(x => get(`/api/catalog?src=${x}&own=all&min=0&q=${encodeURIComponent(q)}&__drop=3`).then(r => r.text())));
+    const t9 = Date.now();
+    const last = await Promise.all(['movie', 'tv', 'movie', 'tv'].map(x => get(`/api/catalog?src=${x}&own=all&min=0&q=${encodeURIComponent('测试影')}`, { signal: AbortSignal.timeout(15000) }).then(r => r.status, e => e.name)));
+    ok(last.join() === '200,200,200,200' && Date.now() - t9 < 9000, `搜片时连着取消四次，最后一次照样回来（${last.join(' ')}，${Date.now() - t9} 毫秒）`);
     const det = await (await get('/api/detail?id=300')).json();
     ok(det.items && det.items.length === 2, '详情：两个版本');
     const fx = await (await get('/api/fetch', { method: 'POST', body: JSON.stringify({ items: [{ tid: 7000, name: 'a' }] }) })).json();

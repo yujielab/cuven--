@@ -1,4 +1,14 @@
 /**
+ * [v7.9] 请求页搜片：连着打字以后搜不出来（2026-12-22，线上日志：搜《嗜血法医》《行尸走肉》，每次二十多秒后失败）
+ *   App 每打一个字就取消上一次，平台把取消的请求当场掐掉：它占着的源闸门没人还，读到一半的影片表也没人读完。
+ *   后来的拿它的 Promise 等 —— 新的运行时一等就立刻抛错，等的圈子于是空转，CPU 烧十几秒、把 128 MB 撑爆，
+ *   同一个 isolate 里别的请求一起失败（真 workerd 里复现：改之前 20 秒没回来、内存涨到 2.5 GB；改之后 40 毫秒）。
+ *   · 客户端断开也把手上这一次做完（挂进 waitUntil）：影片表读完留在内存里，下一个字马上有结果。
+ *   · 闸门里的每一个隔半秒报到，六秒没动静就当它没了，不再等满两分钟（beatOn / gateLive）。
+ *   · 排队的、搭车的只等自己的计时器，绝不 await 别的请求的 Promise（srcEnter、runShared / rideShared）；
+ *     影片表、分片、片库、论坛会话、PikPak 令牌五处「几个请求合成一次」都改成这样，带头的没了就自己跑一遍。
+ */
+/**
  * [v7.8] 同名的两部剧（动画版 / 真人版、翻拍）不混着给
  *   · 论坛的帖子按中文名归在一起，《凡人修仙传》动画（2020）名下也有真人版（2025）的帖子；请求添加挑规格最高的，要动画来了真人。
  *     /api/link/versions：第 1 季的帖子写的年份和开播年差一年以上，英文名也对不上的挪进 skipped（why: other），说不准的排最后（doubt: 1）。
@@ -500,11 +510,23 @@ function slotPut(sid, key, val){
    走完。等太久就回 409，让前端自己重试，而不是硬闯。
    后台任务（ctx.waitUntil）也算在这一批里，否则它会跨到下一批去写键。
    ══════════════════════════════════════════════════════════════════ */
-let GSRC = null, GN = 0, GWAIT = null, GDONE = null, GLAST = 0;
-/* [v6] 闸门卡死的兜底：一批请求里只要有一个后台任务永远不结束（平台在 30 秒后掐掉 waitUntil，
-   但那个 Promise 永远不会 settle），GN 就永远减不到 0 —— 这个 isolate 从此对另一个源一律回 409。
-   现在闸门记着最后一次进出的时刻，超过 GATE_STALE 没有任何进出就当作卡死，强制放行并记一笔 */
-const GATE_STALE = 120000;
+let GSRC = null;
+/* [v7.9] 在闸门里的每一个都报到：在自己的请求里隔半秒记一次时刻。请求没走完就没了（客户端断开、平台掐掉），finally 不会跑，
+   可它的计时器也跟着没了 —— BEAT_DEAD 毫秒没报到就当它走了，不再等它。
+   以前只有一个人数：没走 finally 的永远减不掉，另一个源要等满两分钟才放行。 */
+const GH = new Set();          // 在闸门里的：{ seen: 最近一次报到, tick: 计时器 }
+const BEAT_MS = 500, BEAT_DEAD = 6000;
+function beatOn(o){ o.seen = Date.now(); o.tick = setInterval(() => { o.seen = Date.now(); }, BEAT_MS); return o; }
+function beatOff(o){ clearInterval(o.tick); }
+/** 自己睡了几十毫秒、醒来却过去了半秒以上：是整个 isolate 卡了一下，别人也没机会报到，多等它一会儿 */
+function beatGrace(o, now){ o.seen = Math.max(o.seen, now - BEAT_DEAD + 1500); }
+function gateLive(now){
+  for (const h of GH) if (now - h.seen > BEAT_DEAD){
+    GH.delete(h);
+    trace('sys', '有个' + (SOURCES[GSRC] || {}).name + '的请求没走完就没了（客户端断开，或者被平台掐掉），闸门不再等它', { lvl:'warn' });
+  }
+  return GH.size;
+}
 /* [v7.2] 公平排队：以前同源的请求随时能进，电影的一个接一个来，剧集那边就一直等到 25 秒回 409
    （请求添加把 409 算作影片库不通，连着三次就熔断，整条队列都停）。现在另一个源已经等了 GATE_FAIR 毫秒，
    同源新来的也先排队；闸门空出来时，排得最久的那个源先进（同源排着的一起进）。
@@ -530,42 +552,64 @@ function gateOldest(){
   for (const w of gateQueue().values()) if (!o || w.at < o.at) o = w;
   return o;
 }
+/**
+ * 进闸门。回一张条子，走的时候交给 srcLeave。
+ * [v7.9] 排队的只等自己的计时器，绝不 await 别的请求的 Promise：带头的那个请求没了，它的 Promise 就永远没有结果，
+ * 新的运行时一等就立刻抛错 —— 以前那个错被吞掉、圈里没有一次真正的等待，Date.now() 也不走（Workers 里没有 I/O 时钟就不动），
+ * 25 秒的上限、两分钟的兜底都轮不到，CPU 空转十几秒、把 128 MB 撑爆，同一个 isolate 里的请求一起失败（2026-12-22 请求页搜片）。
+ */
 async function srcEnter(id, waitMs = 25000){
   const t0 = Date.now();
-  let tok = 0;
+  let tok = 0, last = t0;
   try {
     for (;;){
-      if (GN === 0){ const o = gateOldest(); if (!o || o.id === id) break; }
+      const now = Date.now();
+      if (now - last > BEAT_MS) for (const h of GH) beatGrace(h, now);
+      last = now;
+      if (!gateLive(now)){ const o = gateOldest(); if (!o || o.id === id) break; }   // 空着：让排得最久的那个源先进
       else if (GSRC === id && !gateStarved(id)) break;
       if (!tok) tok = ++GQ_SEQ;
       const me = GQ.get(tok);                        // 卡了三秒以上会被别人当成没在排、清掉：重新登记，排队时刻不变
-      if (me) me.seen = Date.now(); else GQ.set(tok, { id, at: t0, seen: Date.now() });
-      if (GN > 0 && Date.now() - GLAST > GATE_STALE){
-        trace('sys', '源闸门 ' + Math.round((Date.now() - GLAST) / 1000) + ' 秒没有进出，判为卡死，强制放行（' + (SOURCES[GSRC] || {}).name + ' → ' + (SOURCES[id] || {}).name + '）', { lvl:'warn' });
-        const d = GDONE; GN = 0; GDONE = null; GWAIT = null; if (d) d();
-        GQ.delete(tok); tok = 0;
-        break;
-      }
-      if (Date.now() - t0 > waitMs){
+      if (me) me.seen = now; else GQ.set(tok, { id, at: t0, seen: now });
+      if (now - t0 > waitMs){
         const e = new Error('另一个源（' + (SOURCES[GSRC] || SOURCES[id === 'tv' ? 'movie' : 'tv'] || {}).name + '）正在运行，稍后再试');
         e.busy = 1; e.wait = 5; throw e;
       }
-      /* 闸门空着、只是让排得更久的那个源先进：等一小下就好（GWAIT 这时是空的，不能拿它来等） */
-      if (GN === 0) await sleep(30);
-      else await Promise.race([GWAIT, sleep(900)]).catch(()=>{});
+      await sleep(40);
     }
   } finally { if (tok) GQ.delete(tok); }
-  if (GN === 0){ GSRC = id; GWAIT = new Promise(r => { GDONE = r; }); }
-  GN++; GLAST = Date.now();
+  GSRC = id;
+  const h = beatOn({});
+  GH.add(h);
   useSrc(id);
-  return SRC;
+  return h;
 }
-function srcLeave(){
-  GLAST = Date.now();
-  if (--GN > 0) return;
-  GN = 0;
-  const d = GDONE; GDONE = null; GWAIT = null;
-  if (d) d();
+function srcLeave(h){ if (h){ beatOff(h); GH.delete(h); } }
+
+/* ══════════════════════════════════════════════════════════════════
+   [v7.9] 几个请求合成一次（影片表、分片、片库、论坛会话、PikPak 令牌）
+   ──────────────────────────────────────────────────────────────────
+   带头的自己跑（runShared），搭车的隔一小会儿看一眼，好了拿现成的（rideShared）。
+   搭车的不 await 带头那个请求的 Promise（理由见 srcEnter）：以前带头的请求被取消，这一份读取就永远挂在那儿，
+   这个 isolate 里后来的搜索全等它、一个接一个超时。带头的隔半秒报到一次，没动静了就由搭车的自己跑一遍。
+   ══════════════════════════════════════════════════════════════════ */
+function runShared(fn){
+  const j = beatOn({ done: 0, v: undefined, e: null });
+  j.p = fn().then(v => { j.v = v; j.done = 1; return v; }, e => { j.e = e; j.done = 2; throw e; }).finally(() => beatOff(j));
+  return j;
+}
+/** 回 { v } = 带头的跑出来的；带头的失败照样抛；null = 带头的没了，自己跑 */
+async function rideShared(j){
+  let last = Date.now();
+  for (;;){
+    if (j.done === 1) return { v: j.v };
+    if (j.done === 2) throw j.e;
+    const now = Date.now();
+    if (now - last > BEAT_MS) beatGrace(j, now);
+    last = now;
+    if (now - j.seen > BEAT_DEAD) return null;
+    await sleep(15);
+  }
 }
 
 const BUDGET_MS = 15000;    // 单轮时间预算，到点提前落盘
@@ -1449,10 +1493,14 @@ async function reqHTML(env, path, o = {}){
 let SESS_JOB = null;
 async function session(env, force){
   if (!force){ const hit = await jget(env, kkey(env,'sess')); if (hit?.cookie) return hit; }
-  if (SESS_JOB) return SESS_JOB;
-  SESS_JOB = login(env);
-  try { return await SESS_JOB; }
-  finally { SESS_JOB = null; }
+  while (SESS_JOB){
+    const j = SESS_JOB, r = await rideShared(j);
+    if (r) return r.v;
+    if (SESS_JOB === j) SESS_JOB = null;
+  }
+  const j = SESS_JOB = runShared(() => login(env));
+  try { return await j.p; }
+  finally { if (SESS_JOB === j) SESS_JOB = null; }
 }
 /* [v7.2] 账号层面的错（acct）：不是「这个帖子」的事，换哪个帖子都一样 —— 推送遇到它整批停下，不把一部部片记成推不了 */
 const acctErr = (msg) => Object.assign(new Error(msg), { acct: 1 });
@@ -2416,9 +2464,13 @@ let idxJob = null, idxGen = 0;
 async function loadIndex(env, force){
   const c0 = idxCache;
   if (!force && c0 && c0.exp > Date.now()) return c0.v;
-  if (!force && idxJob) return idxJob;
+  while (!force && idxJob){
+    const j = idxJob, r = await rideShared(j);
+    if (r) return r.v;
+    if (idxJob === j) idxJob = null;
+  }
   const sid = SRC.id, K = IDX, gen = idxGen;
-  const job = (async () => {
+  const run = async () => {
     let v = null, metag = null;
     if (!force && c0 && c0.metag && env.R2 && env.R2.head){
       const [sr, h] = await Promise.all([ r2getE(env, K.state), env.R2.head(K.movies).catch(() => null) ]);
@@ -2438,11 +2490,11 @@ async function loadIndex(env, force){
       if (slotPut(sid, 'idx', ent)) idxCache = ent;
     }
     return v;
-  })();
-  if (force) return job;
-  idxJob = job;
-  job.catch(() => {}).finally(() => { if (slotPut(sid, 'idxJob', null)){ if (idxJob === job) idxJob = null; } });
-  return job;
+  };
+  if (force) return run();
+  const job = idxJob = runShared(run);
+  job.p.catch(() => {}).finally(() => { if (slotPut(sid, 'idxJob', null)){ if (idxJob === job) idxJob = null; } });
+  return job.p;
 }
 /**
  * 重活读索引：不存在才给空表。另外两种「空」都不对劲，直接拒绝往下跑：
@@ -2588,10 +2640,13 @@ async function loadPart(env, state, year, pi){
   const key = partKey(state, year, pi);
   const hit = partCache.get(key);
   if (hit && hit.exp > Date.now()){ partCache.delete(key); partCache.set(key, hit); return hit.v; }
-  const fly = partJobs.get(key);
-  if (fly) return fly;
+  for (let fly; (fly = partJobs.get(key));){
+    const r = await rideShared(fly);
+    if (r) return r.v;
+    if (partJobs.get(key) === fly) partJobs.delete(key);
+  }
   const gen = idxGen, ttl = pgOf(state, year, pi) ? 600000 : 45000;
-  const job = (async () => {
+  const job = runShared(async () => {
     let v;
     try { v = await r2get(env, key, null); }
     catch (e){ if (e.corrupt){ trace('sys', '分片 ' + key + ' 内容损坏，跳过', { lvl:'err' }); v = null; } else throw e; }
@@ -2600,10 +2655,10 @@ async function loadPart(env, state, year, pi){
       partCache.set(key, { v, exp: Date.now() + ttl });
     }
     return v;
-  })();
+  });
   partJobs.set(key, job);
-  job.catch(() => {}).finally(() => { if (partJobs.get(key) === job) partJobs.delete(key); });
-  return job;
+  job.p.catch(() => {}).finally(() => { if (partJobs.get(key) === job) partJobs.delete(key); });
+  return job.p;
 }
 const dropCaches = () => { idxCache = null; idxJob = null; idxGen++; partCache.clear(); partJobs.clear(); };
 
@@ -5669,10 +5724,15 @@ function libHydrate(doc){
 }
 
 async function libRefresh(env, alsoResolve){
-  if (libJob) return libJob;
   /* [v7.2] 记下这个任务是哪个源的：收尾时源已经换了（后台任务跑过了闸门的 60 秒兜底），结果不写进另一个源的缓存 */
   const sid = SRC.id, mine = () => SRC.id === sid;
-  const job = libJob = (async () => {
+  while (libJob){
+    const j = libJob, r = await rideShared(j);
+    if (r) return r.v;
+    if (!mine()) return null;
+    if (libJob === j) libJob = null;
+  }
+  const job = libJob = runShared(() => (async () => {
     let via = await libSyncAny(env, false);
     /* 实时清单里有新文件要认：当场认一批。[v6.5] 翻目录时的后台刷新（轻请求）也认 —— 用自带的一小份配额
        （不碰这次调用的 50 个子请求），新进库的片几分钟内就从「缺片」里消失，不用等每天的定时任务 */
@@ -5701,9 +5761,8 @@ async function libRefresh(env, alsoResolve){
     const at = Date.now(), why = String(e && e.message || e).slice(0, 200);
     if (slotPut(sid, 'libFail', at)){ libFail = at; libErr = why; } else if (SC[sid]) SC[sid].libErr = why;
     throw e;
-  }).finally(() => { if (slotPut(sid, 'libJob', null)){ if (libJob === job) libJob = null; } });
-  libJob = job;
-  return job;
+  }).finally(() => { if (slotPut(sid, 'libJob', null)){ if (libJob === job) libJob = null; } }));
+  return job.p;
 }
 
 /** 热路径：吃内存 / R2 成品，过期了后台刷新，永远不因为片库拿不到而挡住浏览 */
@@ -7238,8 +7297,12 @@ async function pkAuth(env, force){
   const tag = md5('u:' + env.PIKPAK_USER + ':' + env.PIKPAK_PASS).slice(0, 10);
   const fresh = (st) => st && st.u === tag && st.access && st.exp - 120000 > Date.now();
   if (!force && fresh(PK_MEM)) return PK_MEM;
-  if (PK_JOB) return PK_JOB;
-  PK_JOB = (async () => {
+  while (PK_JOB){
+    const j = PK_JOB, r = await rideShared(j);
+    if (r) return r.v;
+    if (PK_JOB === j) PK_JOB = null;
+  }
+  const job = PK_JOB = runShared(async () => {
     let st = await jget(env, PK.key).catch(() => null);
     if (st && st.u !== tag) st = null;
     /* 别的 isolate 刚续过：直接用（force 时内存里那份已经被判了过期，KV 里的更新才算数） */
@@ -7269,8 +7332,8 @@ async function pkAuth(env, force){
     PK_MEM = st;
     await jput(env, PK.key, st, 30 * 86400).catch(() => {});
     return st;
-  })();
-  try { return await PK_JOB; } finally { PK_JOB = null; }
+  });
+  try { return await job.p; } finally { if (PK_JOB === job) PK_JOB = null; }
 }
 /** 云盘接口：令牌过期（16 / 401）自动续一次；要验证令牌（9）就现签一个带上再来 */
 async function pkCall(env, method, path, opt = {}){
@@ -7674,7 +7737,7 @@ async function cronOne(env){
   await maintain(env).catch(e => trace('sys', '日常维护失败：' + (e.message || e), { lvl:'warn' }));
 }
 
-export default {
+const APP = {
   async scheduled(event, env, ctx){
     const tok = subEnter(env, true);
     ctx.waitUntil((async () => {
@@ -7683,10 +7746,10 @@ export default {
          下一次 cron 从另一头接着跑（顺序每次都一样，但增量本来就是幂等的）。 */
       for (const id of Object.keys(SOURCES)){
         if (subLeft() < 10){ trace('cron', '子请求预算见底，'+id+' 留到下一次'); break; }
-        await srcEnter(id, 60000);
+        const h = await srcEnter(id, 60000);
         try { await cronOne(env); }
         catch (e){ trace('cron', SRC.name + '：' + (e.message || e)); }
-        finally { srcLeave(); }
+        finally { srcLeave(h); }
       }
     })().catch(e => { trace('cron', e.message); console.error('cron 失败:', e.message); })
       .then(() => subLeave(tok), () => subLeave(tok)));
@@ -7787,7 +7850,8 @@ export default {
        另一个源的键。
        [v7.2] 推送少等一点（20 秒）：它整次调用只有 32 秒（请求添加 40 秒就断开），闸门等太久就来不及建任务了；
        409 带 Retry-After，调用方照着等 */
-    try { await srcEnter(sid, p === '/api/pikpush' ? 20000 : 25000); }
+    let inGate;
+    try { inGate = await srcEnter(sid, p === '/api/pikpush' ? 20000 : 25000); }
     catch (e){
       subLeave(tok);
       const r = json({ error: e.message, kind:'busy', busy:1, wait: e.wait||5 }, 409);
@@ -7800,7 +7864,7 @@ export default {
       waitUntil(pr){ bg.push(Promise.race([Promise.resolve(pr).catch(()=>{}), sleep(60000)])); return ctx.waitUntil(pr); },
       passThroughOnException(){ return ctx.passThroughOnException && ctx.passThroughOnException(); },
     };
-    const leave = () => { srcLeave(); subLeave(tok); };
+    const leave = () => { srcLeave(inGate); subLeave(tok); };
 
     try {
       /* ── 分片直取（POST）──
@@ -8147,6 +8211,16 @@ export default {
       if (bg.length) ctx.waitUntil(Promise.all(bg).then(leave, leave));
       else leave();
     }
+  },
+};
+export default {
+  scheduled(event, env, ctx){ return APP.scheduled(event, env, ctx); },
+  /* [v7.9] 客户端断开（搜片时每打一个字，App 就取消上一次）平台会把这个请求当场掐掉：影片表读到一半白读、闸门没人还。
+     挂进 waitUntil，手上这一次照样走完（平台最多再给 30 秒），下一个字来的时候影片表已经在内存里 */
+  fetch(request, env, ctx){
+    const job = APP.fetch(request, env, ctx);
+    ctx.waitUntil(job.then(() => {}, () => {}));
+    return job;
   },
 };
 

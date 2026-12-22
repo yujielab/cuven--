@@ -82,11 +82,11 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 
 | 组件 | 仓库里的版本 | 跑在哪 |
 | --- | --- | --- |
-| Stream Worker `Stream_v25.js` | v25.47 | stream.cuven.online 上线的就是这一版（Cloudflare 里的 Worker 名是 `muddy-math-2343`）；edge1 / edge2.cuven.online 经 Cloudflare for SaaS 路由到同一个 Worker |
+| Stream Worker `Stream_v25.js` | v25.48 | stream.cuven.online 上线的就是这一版（Cloudflare 里的 Worker 名是 `muddy-math-2343`）；edge1 / edge2.cuven.online 经 Cloudflare for SaaS 路由到同一个 Worker |
 | 网页版 `web/` | 没有单独的版本号，以 `main` 为准 | tv.cuven.us，Worker `cuven-tv`，用 `tools/tv-deploy/deploy.py` 发布 |
 | iOS「Cuven max」`ios/` | 1.0（`MARKETING_VERSION`），构建号 = `ios.yml` 的运行号 | 未签名 IPA：`refs/ci/ios-ipa/<分支>`；`main` 上的构建另发 Release「ios-latest」 |
 | Windows `windows/` | 1.0.0 | Release「windows-latest」；每次 CI 的包在 `refs/ci/windows/<分支>` |
-| 索引库 `index/` | v7.8 | lb.cuven.us（Worker `morning-mode-3846`） |
+| 索引库 `index/` | v7.9 | lb.cuven.us（Worker `morning-mode-3846`） |
 | 请求添加 `request/` | 3.5.18 | tj.cuven.us（Worker `tj`，自带一个 D1） |
 | 传输 `transfer/` | 936 | transfer.cuven.us（单文件；912 起可绑 KV `CFG` 让控制台改设置），加上 VPS 上的 rclone rcd |
 | 转码 `audio-tx/` | FFmpeg 6.1.1 精简 WASM；2026-12-22 起大得离谱的请求不做 | Worker `cuven-audio-tx`（audio.cuven.us 或 Service Binding），可选 |
@@ -415,6 +415,9 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 - **v25.36**（独立复核查出、同一天补上）：整个团队的令牌认得出来了（Dropbox 的原话前面带着接口名，以前只看前 100 个字，正好切掉了要认的那几个字）；
   存号的那份读不出来、写不进去就报错，不再当成「一个号都没有」写回去（改之前那一份另存 `lib-accounts.prev.json`）；
   删 `/auto` 里的，哪个号没答上来就不删；以前送达过的号被停了、授权没了，不挡着新片和还原；片子从 `/auto` 挪走以后，老路径照 id 放得出来。
+- **v25.48**：片子自带的图形字幕转文字，有几部总差几段、永远做不完（《真人快打2》《龙猫》《帕丁顿熊2》……，一天半里失败 1386 次，手机每次打开都重来）：
+  读一段要开几十上百条连接，平台一个请求同时只让开 6 条，排着队的过了 400 毫秒没回头就被当成「慢」各补一发，回源次数翻倍、超过 180 次的上限，整段报错。
+  现在一次最多同时读 5 段、不补发；按打算开几条连接切，读满 8 秒就先交，读不完的从 `upto` 接着要；中间有一处读不出来，前面读到的照给。
 - **v25.47**：《猛禽小队和哈莉·奎茵》（原盘那一份）认成了 TMDB 上一条没有日期、没有海报的同名条目，App 不显示没有海报的，一直看不到；写明是哪一部。
 - **v25.46**：62 季剧集的末尾各多出两「集」，其实是种子里带着的广告小片（几百 KB，整个名字就是「【更多…请访问 www.…】」），看完大结局会自动接着放广告：不再算影片。
   目录名认不出是哪一部的剧集，改看里面的文件名（前 6 集里至少两集写着同一个片名、和 TMDB 几乎一样才认）：清洗后只剩「Ⅱ.1080p…」「Re.1080p…」的几季以前在 App 里看不到。
