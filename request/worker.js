@@ -7,6 +7,7 @@
  *   · 1 小时一直 0% 换掉的规格记在 d.zero：「没资源」的 3 天、7 天看索引那两次再试一次（种子不对的、下过不行的不试）
  *   · 传完一小时、片库正常回答却还是没有的列在 state.unseen（传输换了 Dropbox、片库还读旧的那个时就是这样）；
  *     当「找不到了」的每 3 小时再问一次片库、最多 30 天，又有了就接着追踪（trackRound）；片库从来没收录过的不当「找不到了」
+ *   · 停用的账户不是没了（账户服务回 known: true）：他失败的请求不收起来，恢复以后接着来；以前停用几天就全取消了（tidyFailed / userOK）
  *
  * v3.5.12 额度接口坏了：手上是这个月的用量就一直按它拦，还是上个月的过一天才放开；清零比北京月初晚的，从用量掉下来那一刻数起（appsFellAt），
  *   不把清零以前传的压到这个月头上
@@ -2440,21 +2441,21 @@ async function tidyFailed(c){
       if (await libHasAlready(c, r)){ if (await saveReq(c.env, r)) n++; } else r.d.dup = was;
     }
   }
-  /* 账户：一次最多问 4 个；有人在的（userOK 记 7 天）不重复问 */
+  /* 账户：一次最多问 4 个，问过的 20 小时里不重复问（n = 连着几次没有，0 = 人在）。3.5.14：停用的算在；两次都没有的也照样再问，不再 7 天不看 */
   const seen = new Map();
   const goneUser = async (u) => {
     if (u === 'admin') return false;
     if (seen.has(u)) return seen.get(u);
     const k = 'gone:' + u, old = await kvGet(c.env, k).catch(() => null);
     let v = null;                                          // null = 这次还说不准
-    if (old && old.n >= 2 && t - old.at < 7 * DAY) v = true;
-    else if (old && t - old.at < 20 * HOUR) v = null;
+    if (old && t - old.at < 20 * HOUR) v = old.n >= 2 ? true : old.n ? null : false;
     else if (seen.asked >= 4 || c.n > c.max - 4) return null;
     else {
       seen.asked = (seen.asked || 0) + 1; c.n++;
       try {
-        if (await userOK(c.env, u)){ v = false; if (old) await kvDel(c.env, k); }
-        else { const m = (old ? old.n : 0) + 1; await kvPut(c.env, k, { n: m, at: t }, 30 * DAY); v = m >= 2 ? true : null; }
+        const m = await userOK(c.env, u, true) ? 0 : (old ? old.n : 0) + 1;
+        await kvPut(c.env, k, { n: m, at: t }, 30 * DAY);
+        v = m >= 2 ? true : m ? null : false;
       } catch {}
     }
     seen.set(u, v);
@@ -5644,9 +5645,10 @@ function pickFor(m, id){
 
 /* ── 账户：得真实存在 ──
    新账户（security.cuven.us，2026-12-14 起 App 用它）：带的是账户编号 u_…（姓名可以重名、可以改），问 /v1/users/<编号>/exists；
-   老账户（check.cuven.us，网页版切过去以前）：带的是用户名，问 /check/<用户名> */
+   老账户（check.cuven.us，网页版切过去以前）：带的是用户名，问 /check/<用户名>。
+   any（3.5.14）= 只问账户还在不在：停用的（回 { exists: false, known: true }）是暂时进不来，不是没了；老版本的账户服务不回 known，照 exists 算 */
 const ACCOUNT_ID = /^u_[A-Za-z0-9_-]{8,40}$/;
-async function userOK(env, name){
+async function userOK(env, name, any){
   if (!name || name.length > 64 || /[\/\\\x00-\x1f]/.test(name)) return false;
   const isId = ACCOUNT_ID.test(name);
   const k = 'u:' + (isId ? name : name.toLowerCase());
@@ -5661,8 +5663,8 @@ async function userOK(env, name){
   if (!r.ok) throw err('暂时核对不了账户，稍后再试', { status: 503 });
   const j = await readJSON(r);
   const ok = !!(j && j.exists === true);
-  if (ok) await kvPut(env, k, 1, 7 * DAY);
-  return ok;
+  if (ok){ await kvPut(env, k, 1, 7 * DAY); await kvDel(env, 'gone:' + name); }      // 3.5.14：人在 → 以前问到「没有」的不再算数（tidyFailed）
+  return ok || !!(any && j && j.known === true);
 }
 
 async function createReq(env, user, body, admin){

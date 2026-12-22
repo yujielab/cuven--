@@ -58,6 +58,7 @@ const W = {
   lib: { mode: 404, seen: new Set() },   // 片库（Stream Worker）：404 = 老版本没有 /api/auto/sync；'on' / 'off' / 'down'
                                          //   lib.tvSub：v25.4 起回包带它读的剧集区（字符串）；没有这一项 = 更老的版本，回包里没有 tvSub
   sync: [],                  // 片库收到的 /api/auto/sync
+  acct: {},                  // 账户服务里的人：编号 → 'active' / 'paused'（没列的 = 没有这个人；u_Carol0000001 一直在）
   renames: [],               // PikPak 上的改名（加追踪码）
   /* 2.6 批量 */
   caps: null,                // 传输 Worker ping 回的 caps（null = 909，没有 caps）
@@ -304,7 +305,8 @@ globalThis.fetch = async (url, init = {}) => {
   /* 账户（新：security.cuven.us 认账户编号；老：check.cuven.us 认用户名） */
   if (u.host === 'security.cuven.us'){
     const m2 = p.match(/^\/v1\/users\/([^/]+)\/exists$/);
-    return J({ exists: !!m2 && decodeURIComponent(m2[1]) === 'u_Carol0000001' });
+    const a = m2 && W.acct[decodeURIComponent(m2[1])];       // 3.5.14：停用的回 known（后台 v132 起）
+    return J({ exists: a === 'active' || !!m2 && decodeURIComponent(m2[1]) === 'u_Carol0000001', ...(a ? { known: true } : {}) });
   }
   if (u.host === 'check.cuven.us'){
     const name = decodeURIComponent(p.replace('/check/', ''));
@@ -5938,6 +5940,31 @@ env.DB.prepare = prepSt;
     await go(90);
     ok((row(g2).d.home || {}).path === W.lib.where[String(g2)].path, '3.5.14：接着追踪以后工作人员归档了照样认得', row(g2));
     W.lib = lib0; W.hook = null; env.DB.db.exec('DELETE FROM tj_req');
+  }
+
+  /* ══ 3.5.14 停用的账户不是没了：失败的请求照旧等着，账户恢复以后接着来 ══ */
+  {
+    await setup(); env.DB.db.exec("DELETE FROM tj_kv WHERE k LIKE 'gone:%' OR k LIKE 'u:%'");
+    const P = 'u_Paused000001', Q9 = 'u_Gone00000001', R9 = 'u_Back00000001';
+    W.acct = { [P]: 'paused', [R9]: 'active' };
+    const fail = (user, x = {}) => { const id = ins('failed', { code: 'nores', lastStage: 'queued', tried: [1], vers: [{ tid: 1, t: 'x' }], revEnd: 1 }, { since: Date.now() - 5 * 24 * H, ...x });
+      env.DB.db.prepare('UPDATE tj_req SET users = ? WHERE id = ?').run(JSON.stringify([user]), id); return id; };
+    const hour = async () => { env.DB.db.exec("DELETE FROM tj_kv WHERE k IN ('tidy', 'revive', 'health')"); await tick(); };
+    const p1 = fail(P), q1 = fail(Q9), r1 = fail(R9);
+    setKv('gone:' + R9, { n: 2, at: Date.now() - 3 * 24 * H });                    // 停用那几天问到过两次「没有」，现在恢复了
+    let asks = 0; W.hook = (u) => { if (u.host === 'security.cuven.us') asks++; };
+    await hour(); await hour();
+    ok(asks === 3 && [p1, q1, r1].every(id => row(id).stage === 'failed'), '3.5.14：三个账户各问一次，问过的一天里不重复问', { asks, s: [p1, q1, r1].map(id => row(id).stage) });
+    for (let i = 0; i < 9; i++){ advance(24 * H); await hour(); }
+    ok(row(p1).stage === 'failed' && !row(p1).d.nouser && row(r1).stage === 'failed' && row(q1).stage === 'cancelled' && row(q1).d.nouser === 1,
+       '3.5.14：停用了 9 天的不当「没了」；以前记着没了、现在在的也不收；真没了的照样收起来', [row(p1), row(r1), row(q1)]);
+    W.versions['movie:64001'] = [{ tid: 64001, title: '花岗岩港丁', mb: 900 }];
+    const [s1] = await call('POST', '/app/requests', { user: P, body: { src: 'movie', id: 64001 } });
+    W.acct[P] = 'active';
+    setKv('gone:' + P, { n: 1, at: Date.now() });
+    const [s2, j2] = await call('POST', '/app/requests', { user: P, body: { src: 'movie', id: 64001 } });
+    ok(s1 === 401 && s2 === 200 && j2.created === 1 && kv('gone:' + P) === null, '3.5.14：停用的时候不能加新的，恢复了马上能加；以前问到的「没有」作废', { s1, s2, j2 });
+    W.hook = null; W.acct = {}; env.DB.db.exec("DELETE FROM tj_kv WHERE k LIKE 'gone:%' OR k LIKE 'u:%'"); env.DB.db.exec('DELETE FROM tj_req');
   }
 
   await setup();
