@@ -1,6 +1,9 @@
 /**
  * Cuven 请求添加 Worker（tj.cuven.us）v3.4
  *
+ * v3.5.12 额度接口坏了：手上是这个月的用量就一直按它拦，还是上个月的过一天才放开；清零比北京月初晚的，从用量掉下来那一刻数起（appsFellAt），
+ *   不把清零以前传的压到这个月头上
+ *
  * v3.5.11 1 月 1 日前补两处：关联应用的数清得比总流量晚（还是上个月的）不当成「超了没变慢」，用量当 0、从北京月初数起（appsStale）；
  *   月初那 3 小时（北京、UTC）流量没恢复就 30 分钟再探，不等 6 小时（monthEdge）
  *
@@ -487,7 +490,7 @@
  * 控制面板接口（x-admin-key: ADMIN_KEY）：/admin/api/state · cfg · pk · links · req · add · tick
  */
 
-const VER = 'tj 3.5.11';
+const VER = 'tj 3.5.12';
 const MIN = 60000, HOUR = 3600000, DAY = 86400000;
 const LIMIT = {
   userActive: 50,         // 一个用户同时进行中的请求（2.6：请求中心一次能提交 50 部）
@@ -2049,7 +2052,9 @@ const bjMonth = (t) => monthOf(t + 8 * HOUR);           // 只按北京月：UTC
 async function autoRoom(c){
   try {
     const q = await kvGet(c.env, 'pk:quota'), a = q && q.apps, t = now(), num = (x) => typeof x === 'number' && Number.isFinite(x);
-    if (!a || !num(a.limit) || !num(a.used) || !num(a.at) || !(a.limit >= 10 * 1073741824) || a.used < 0 || !(a.at > 0) || a.at > t + HOUR || t - a.at > DAY) return Infinity;      // 上限小得离谱、一天没读到新的：都算不准
+    if (!a || !num(a.limit) || !num(a.used) || !num(a.at) || !(a.limit >= 10 * 1073741824) || a.used < 0 || !(a.at > 0) || a.at > t + HOUR) return Infinity;      // 上限小得离谱：算不准
+    /* 3.5.12：手上还是上个月的数、过了一天没读到新的：放开。是这个月的就一直按它拦（同一个月只增不减，接口坏了也不放） */
+    if (t - a.at > DAY && (bjMonth(a.at) !== bjMonth(t) || appsStale(q, t))) return Infinity;
     const d = new Date(t + 8 * HOUR), month0 = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1) - 8 * HOUR;
     /* 3.5.11：还没读到这个月的数（跨月了没再读；读到的还是上个月的、又超过 1.3 倍）：用量当 0，这个月开的、传完的从月初数起。
        上个月没超那么多、还没清的照读到的算：额度真的还没回来，自动的等它清 */
@@ -2059,11 +2064,16 @@ async function autoRoom(c){
     const rows = ((await (await db(c.env)).prepare(`SELECT * FROM tj_req WHERE stage = 'copy' UNION ALL SELECT * FROM tj_req INDEXED BY tj_req_stage
         WHERE stage IN ('verify', 'purge', 'release', 'done') AND since >= ?`).bind(month0).all()).results || []).map(rowOf);
     /* 读额度以后传完的、还在传的没算进 used，都整部算。片库里本来就有的没传过，不算 */
-    let out = 0, own = 0;                                  // own = 这个月从头数的一共：清零比北京月初晚的，清零以后不会再放一份
+    /* own = 这个月从头数的一共。3.5.12：看到用量掉下来了就从那一刻数起（之前传的用的是上个月的额度；掉下来到读到之间的在 used 里）。
+       没看到掉下来的照北京月初。那一刻以前就开了的不算进 own：之后读的那截在 used 里，整部算会白压几百 GB */
+    const from = same && q.appsFell === bjMonth(t) && q.appsFellAt >= month0 ? q.appsFellAt : month0;
+    const began = new Map(from > month0 ? ((await (await db(c.env)).prepare('SELECT id, data FROM tj_batch WHERE updated >= ?').bind(month0).all()).results || []).map(x => { try { return [x.id, Number(JSON.parse(x.data).started) || 0]; } catch { return [x.id, 0]; } }) : []);
+    const startOf = (r) => (r.bat && began.get(r.bat)) || Number(r.d.cstart) || r.since || 0;
+    let out = 0, own = 0;
     for (const r of rows){
       if (r.stage === 'copy' ? !(r.d.job || r.d.batch) : r.d.dup === 1) continue;
       const b = estBytes(r) || EST0;
-      own += b;
+      if (from === month0 || startOf(r) >= from) own += b;
       if (r.stage === 'copy' || r.since >= a.at) out += b;      // 在传的整部算：用量一小时才读一次，按进度扣的话这中间会凭空多出额度
     }
     const left = a.limit * APPS_KEEP - Math.max(own, same ? a.used + out : 0);
@@ -2286,7 +2296,7 @@ async function pkQuota(c, force){
     const last = old.appsLast || (old.apps && old.apps.at > 0 ? { used: old.apps.used, at: old.apps.at } : null);
     if (ap){
       if (last && bjMonth(last.at) !== bjMonth(t)) v.appsPrev = { used: last.used, m: bjMonth(last.at) };
-      if (v.appsPrev && ap.used < v.appsPrev.used * 0.9) v.appsFell = bjMonth(t);
+      if (v.appsPrev && ap.used < v.appsPrev.used * 0.9 && v.appsFell !== bjMonth(t)){ v.appsFell = bjMonth(t); v.appsFellAt = t; }      // appsFellAt（3.5.12）= 头一次读到掉下来
       v.appsLast = { used: ap.used, at: t };
     }
     const apps = appsClean({ apps_summary: j.apps_summary, clients: j.clients }, '', 0);
