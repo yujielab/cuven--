@@ -1,6 +1,9 @@
 /**
  * Cuven 请求添加 Worker（tj.cuven.us）v3.4
  *
+ * v3.5.5 量总速度收个口：量满 1 小时还凑不够 4 路（或者快慢不上不下），就按每路速度 × 并行数算：够 1 MB/s 慢慢传，不够停着；
+ *   一部在传的都没有 = 慢慢传（来了就开、接着量）。批量刚开、还没列完的按它有几部算几路（以前按满路数算，一部也当成 16 路，会误判成停着）
+ *
  * v3.5.4 两个来源都慢时先量总速度再定（官方没说限的是每个文件还是整个账号）：照常开几路，看 15 分钟以上合起来多快
  *   · 每个文件限的（路数够的话合起来够 1 MB/s）→ 细水长流：不停、不换、不因为慢重开，一部一部单个传（小的传完先上线），有人在等的、小的先，大的最多占一半路
  *   · 整个账号限的（开了 4 路以上，合起来还不到 400 KB/s）→ 停着等，每天试一次（3.5.2 的老办法）
@@ -458,7 +461,7 @@
  * 控制面板接口（x-admin-key: ADMIN_KEY）：/admin/api/state · cfg · pk · links · req · add · tick
  */
 
-const VER = 'tj 3.5.4';
+const VER = 'tj 3.5.5';
 const MIN = 60000, HOUR = 3600000, DAY = 86400000;
 const LIMIT = {
   userActive: 50,         // 一个用户同时进行中的请求（2.6：请求中心一次能提交 50 部）
@@ -574,7 +577,7 @@ const LIMIT = {
   burnRest: DAY,          // 3.4.1：等这么久再试一次（或者人点）
   relProof: 100 * 1048576, relFew: 5, relNudge: 15 * MIN,      // 3.4.3 分批放行
   srcSee: 10 * MIN, srcSlow: 512 * 1024, srcFast: 2 * 1048576, srcTry: DAY,      // 3.5.2 来源变慢：看多久、每个文件多慢算慢、多快算快、多久试一次
-  totWin: 15 * MIN, totOk: 1048576, totHold: 400 * 1024, totLanes: 4,      // 3.5.4 量总速度：看多久、多快算够、多慢算整个账号限的、几路以上才算数
+  totWin: 15 * MIN, totOk: 1048576, totHold: 400 * 1024, totLanes: 4, totMax: HOUR,      // 3.5.4 量总速度：看多久、多快算够、多慢算整个账号限的、几路以上才算数
   slowFor: 30 * MIN, slowSpeed: 2 * 1048576, slowEta: 3 * HOUR,      // 3.4.1 批量太慢
   revEvery: 2 * MIN, revPer: 2, revMax: 3,   // 误判失败的放回去：隔多久一次、一次几条、每条最多几次
 };
@@ -1794,20 +1797,29 @@ function moved(c, bytes){ if (trickling(c) && bytes > 0) c.memo.slow.moved = (c.
 async function slowTotal(c){
   const v = c.memo.slow, t = now(), rows = ((await (await db(c.env)).prepare("SELECT * FROM tj_req WHERE stage = 'copy' AND bat = 0 LIMIT 200").all()).results || []).map(rowOf);
   let lanes = rows.filter(r => r.d.job).reduce((a, r) => a + costOf(r), 0);
-  for (const b of c.memo.runs || []) if (holdsVps(b) && !b.ended) lanes += inflight(c, b, t);
+  for (const b of c.memo.runs || []) if (holdsVps(b) && !b.ended) lanes += Math.min(inflight(c, b, t), listed(b, b.d.live || {}, t) ? 16 : Math.max(1, (b.items || []).length));
   const ps = Array.isArray(v.win) ? v.win : (v.win = []);
   ps.push([t, v.moved || 0, lanes]);
   while (ps.length > 2 && t - ps[1][0] >= LIMIT.totWin) ps.shift();
   const a = ps[0], span = t - a[0];
-  if (span < LIMIT.totWin || !lanes) return slowSave(c);      // 没有在传的：没什么可量，照常开
+  const at = v.measAt || Math.max(...[v.webdav, v.native].map(x => (x && x.since) || 0)), long = t - at >= LIMIT.totMax;
+  if (!lanes){                                             // 没有在传的：没什么可量，照常开；量满 1 小时还没有就先当慢慢传，来了接着量
+    if (v.mode === 'measure' && long){ v.mode = 'trickle'; delete v.undAt; await clog(c, 0, '两个来源都慢，一小时里没有在传的，没法量：来了先慢慢传，边传边量'); }
+    return slowSave(c);
+  }
+  if (span < LIMIT.totWin) return slowSave(c);
   const avg = ps.reduce((x, p) => x + p[2], 0) / ps.length, total = ((v.moved || 0) - a[1]) / (span / 1000);
   v.total = Math.round(total); v.lanes = Math.round(avg);
-  const was = v.mode;
-  if (total >= LIMIT.totOk || avg >= LIMIT.totLanes && total / avg * budgetOf(c.cfg) >= LIMIT.totOk) v.mode = 'trickle';
-  else if (avg >= LIMIT.totLanes && total < LIMIT.totHold){ v.mode = 'hold'; v.nextAt = t + LIMIT.srcTry; delete v.win; v.moved = 0; }
+  const was = v.mode, fits = total / avg * budgetOf(c.cfg) >= LIMIT.totOk;
+  const sure = total >= LIMIT.totOk || avg >= LIMIT.totLanes && fits ? 'trickle' : avg >= LIMIT.totLanes && total < LIMIT.totHold ? 'hold' : '';
+  /* 3.5.5：说不准的从什么时候开始；满 1 小时按手上的数定 */
+  if (sure) delete v.undAt; else v.undAt = v.undAt || (was === 'measure' ? at : t);
+  const mode = sure || (t - v.undAt >= LIMIT.totMax ? fits ? 'trickle' : 'hold' : was);
+  if (mode !== 'hold') v.mode = mode;
+  else { v.mode = 'hold'; delete v.undAt; v.nextAt = t + LIMIT.srcTry; delete v.win; v.moved = 0; }
   await slowSave(c);
   if (v.mode !== was) await clog(c, 0, '两个来源都慢，量了 ' + Math.round(span / MIN) + ' 分钟：' + v.lanes + ' 路合起来 ' + Math.round(total / 1024) + ' KB/s → ' +
-    (v.mode === 'trickle' ? '每个文件限的，慢慢传（不停、不重开）' : '整个账号限的，停着等，每天试一次'));
+    (v.mode === 'trickle' ? '开满了够用，慢慢传（不停、不重开）' : '开满了也不够用，停着等，每天试一次'));
 }
 const slowText = () => 'PikPak 下载太慢（像是这个月的限额到了），先停着，每天试一次，快了自己接着传';
 /** 看一眼在传的有多快。files = 还有几个文件在传；p = [上一次看的时刻, 字节]（至少 8 分钟前的）。回这会儿每个文件多快（-1 = 还说不准） */
@@ -1852,7 +1864,7 @@ async function slowMark(c, src, why){
   await slowSave(c);
   if (allSlow(c)){
     /* 3.5.4：先不停：照常开几路，量一量合起来多快 */
-    v.mode = 'measure'; v.win = []; v.moved = 0; v.total = 0; await slowSave(c);
+    v.mode = 'measure'; v.measAt = t; delete v.undAt; v.win = []; v.moved = 0; v.total = 0; await slowSave(c);
     await kvDel(c.env, 'pk:rel'); c.memo.rel = null;
     await (await db(c.env)).prepare(`UPDATE tj_req SET next = ?, data = json_remove(data, '$.wait', '$.restUntil') WHERE stage IN ('ready', 'copy') AND json_valid(data) AND json_extract(data, '$.wait') IN ('release', 'crawl')`).bind(t).run();
   } else await (await db(c.env)).prepare(`UPDATE tj_req SET next = ?, data = json_remove(data, '$.restUntil') WHERE stage = 'copy' AND json_valid(data) AND json_extract(data, '$.wait') = 'crawl'`).bind(t).run();      // 限速歇着的不用歇了：换个来源就快
@@ -1864,7 +1876,7 @@ async function slowClear(c, src, why){
   if (!v.webdav && !v.native) return;
   if (src === 'all'){ v.webdav = 0; v.native = 0; } else v[src] = 0;
   v.obs = []; delete v.ask; delete v.tryId;
-  for (const k of ['mode', 'win', 'moved', 'total', 'lanes']) delete v[k];
+  for (const k of ['mode', 'measAt', 'undAt', 'win', 'moved', 'total', 'lanes']) delete v[k];
   await slowSave(c);
   await clog(c, 0, '来源不慢了：' + (src === 'all' ? '两个都重新算' : SRC_NAME[src]) + '（' + why + '）');
   if (was){ await flush(c); await relStart(c.env, 'slow', true); }
