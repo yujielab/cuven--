@@ -40,6 +40,7 @@ class D1 {
 }
 
 /* ── 模拟的外部世界 ── */
+const PEOPLE = ['u_Carol0000001', 'u_alice00001', 'u_bob0000001', 'u_ming000001'];
 const W = {
   files: new Map(),          // PikPak 文件：id → { id, name, kind, parent_id, size, phase, trashed }
   tasks: new Map(),          // PikPak 云下载任务：id → { id, phase, progress, file_id, file_name }
@@ -58,7 +59,7 @@ const W = {
   lib: { mode: 404, seen: new Set() },   // 片库（Stream Worker）：404 = 老版本没有 /api/auto/sync；'on' / 'off' / 'down'
                                          //   lib.tvSub：v25.4 起回包带它读的剧集区（字符串）；没有这一项 = 更老的版本，回包里没有 tvSub
   sync: [],                  // 片库收到的 /api/auto/sync
-  acct: {},                  // 账户服务里的人：编号 → 'active' / 'paused'（没列的 = 没有这个人；u_Carol0000001 一直在）
+  acct: {},                  // 账户服务里的人：编号 → 'active' / 'paused'（没列的 = 没有这个人；PEOPLE 里的一直在）
   renames: [],               // PikPak 上的改名（加追踪码）
   /* 2.6 批量 */
   caps: null,                // 传输 Worker ping 回的 caps（null = 909，没有 caps）
@@ -306,11 +307,11 @@ globalThis.fetch = async (url, init = {}) => {
   if (u.host === 'security.cuven.us'){
     const m2 = p.match(/^\/v1\/users\/([^/]+)\/exists$/);
     const a = m2 && W.acct[decodeURIComponent(m2[1])];       // 3.5.14：停用的回 known（后台 v132 起）
-    return J({ exists: a === 'active' || !!m2 && decodeURIComponent(m2[1]) === 'u_Carol0000001', ...(a ? { known: true } : {}) });
+    return J({ exists: a === 'active' || !!m2 && PEOPLE.includes(decodeURIComponent(m2[1])), ...(a ? { known: true } : {}) });
   }
   if (u.host === 'check.cuven.us'){
     const name = decodeURIComponent(p.replace('/check/', ''));
-    return J(['alice', 'bob', '小明'].includes(name) ? { exists: true, data: { username: name } } : { exists: false });
+    return J(name === 'laowang' ? { exists: true, data: { username: name } } : { exists: false });
   }
   /* PikPak */
   if (u.host === 'user.mypikpak.com'){
@@ -357,8 +358,8 @@ env.DB.db.exec("INSERT INTO kv (k, v) VALUES ('theirs', 'keep me')");
 env.DB.db.exec("CREATE TABLE log (id INTEGER PRIMARY KEY, line TEXT)");
 env.DB.db.exec("CREATE TABLE tj_kv (k TEXT PRIMARY KEY, v TEXT)");
 const worker = (await import(pathToFileURL(path.join(HERE, '..', 'worker.js')).href)).default;
-const call = async (method, p, { body, user, admin } = {}) => {
-  const h = { 'content-type': 'application/json' };
+const call = async (method, p, { body, user, admin, headers } = {}) => {
+  const h = { 'content-type': 'application/json', ...headers };
   if (user) h['x-cuven-user'] = encodeURIComponent(user);
   if (admin) h['x-admin-key'] = admin === true ? env.ADMIN_KEY : admin;
   const r = await worker.fetch(new Request('https://tj.cuven.us' + p, { method, headers: h, body: body ? JSON.stringify(body) : undefined }), env, { waitUntil(){} });
@@ -373,7 +374,7 @@ const tick = async () => {
   const v = env.DB.db.prepare("SELECT v FROM tj_kv WHERE k = 'tick:last'").get();
   OVERS.push(v ? JSON.parse(v.v).over || 0 : 0);
 };
-const mine = async (user = 'alice') => (await call('GET', '/app/requests', { user }))[1].items;
+const mine = async (user = 'u_alice00001') => (await call('GET', '/app/requests', { user }))[1].items;
 const one = async (id) => (await call('GET', '/admin/api/state', { admin: true }))[1].reqs.find(r => r.id === id);
 
 /* ── 面板口令、设置、PikPak 密码加密 ── */
@@ -405,18 +406,18 @@ let movieId;
   ok((await call('POST', '/app/requests', { body: { src: 'movie', id: 550 } }))[0] === 401, '没登录 401');
   ok((await call('POST', '/app/requests', { user: 'mallory', body: { src: 'movie', id: 550 } }))[0] === 401, '不存在的用户名 401');
   ok((await call('POST', '/app/requests', { user: 'u_Mallory000001', body: { src: 'movie', id: 550 } }))[0] === 401, '不存在的账户编号 401');
-  const [s0, none] = await call('POST', '/app/requests', { user: 'alice', body: { src: 'movie', id: 551 } });
+  const [s0, none] = await call('POST', '/app/requests', { user: 'u_alice00001', body: { src: 'movie', id: 551 } });
   ok(s0 === 404 && none.none === 1, '没有资源的不收', none);
   const [s0b, noneB] = await call('POST', '/app/requests', { user: 'u_Carol0000001', body: { src: 'movie', id: 551 } });
   ok(s0b === 404 && noneB.none === 1, '新账户（security.cuven.us 的账户编号）核对得上', noneB);
-  ok((await call('POST', '/app/requests', { user: 'alice', body: { src: 'movie', id: 999 } }))[0] === 404, '索引里没有的 404');
-  const [s1, a] = await call('POST', '/app/requests', { user: 'alice', body: { src: 'movie', id: 550 } });
+  ok((await call('POST', '/app/requests', { user: 'u_alice00001', body: { src: 'movie', id: 999 } }))[0] === 404, '索引里没有的 404');
+  const [s1, a] = await call('POST', '/app/requests', { user: 'u_alice00001', body: { src: 'movie', id: 550 } });
   ok(s1 === 200 && a.created === 1 && a.request.step === 1 && a.request.pct === 0 && a.request.label === '等待制片商', '创建：STEP 1 / 0%', a);
   ok(!('note' in a.request) && !('spec' in a.request) && !('tries' in a.request), '给 App 的进度不带内部说明（note / 规格 / 试过几个）', a.request);
   movieId = a.request.id;
-  const [, b] = await call('POST', '/app/requests', { user: '小明', body: { src: 'movie', id: 550 } });
+  const [, b] = await call('POST', '/app/requests', { user: 'u_ming000001', body: { src: 'movie', id: 550 } });
   ok(b.joined === 1 && b.request.id === movieId, '同一部第二个人请求：跟上，不重复下', b);
-  ok((await mine('小明')).some(r => r.id === movieId), '中文用户名（编码过的头）也认得');
+  ok((await mine('u_ming000001')).some(r => r.id === movieId), '第二个人的「我的请求」里也有');
 }
 
 /* ── 电影全流程：推送 → 失败换规格 → 下完 → 清洗 → 传输 → 核对 → 删 PikPak → 等发行 → 已发行 ── */
@@ -485,10 +486,10 @@ W.versions['tv:1399:2'] = [
 ];
 let tvId;
 {
-  const [s, a] = await call('POST', '/app/requests', { user: 'bob', body: { src: 'tv', id: 1399, season: 2 } });
+  const [s, a] = await call('POST', '/app/requests', { user: 'u_bob0000001', body: { src: 'tv', id: 1399, season: 2 } });
   ok(s === 200 && a.request.season === 2, '剧集按季请求', a);
   tvId = a.request.id;
-  ok((await call('POST', '/app/requests', { user: 'bob', body: { src: 'tv', id: 1399 } }))[0] === 400, '剧集不说第几季 400');
+  ok((await call('POST', '/app/requests', { user: 'u_bob0000001', body: { src: 'tv', id: 1399 } }))[0] === 400, '剧集不说第几季 400');
   await tick();
   let t = [...W.tasks.keys()][0];
   finishTask(t);
@@ -513,7 +514,7 @@ let tvId;
   ok(r.stage === 'rename', '整季完整 → 改名', r);
   W.job[77] = { finished: false, success: false, bytes: 1, total: 2 };
   await tick();
-  r = (await mine('bob')).find(x => x.id === tvId);
+  r = (await mine('u_bob0000001')).find(x => x.id === tvId);
   ok(r.step === 3 && r.stage === 'rename', '改名中 STEP 3', r);
   // 3.3.9：剧集改名带上季号（传输 919 在名字里认不出季号时用它补 S01）
   const rnTv = W.tf.filter(([op]) => op === 'rename').pop();
@@ -559,8 +560,8 @@ W.catalog.tv = [{ id: 1399, title: '权力的游戏', year: '2011', poster: '/g.
 {
   for (let i = 0; i < 5; i++) W.versions['movie:' + (700 + i)] = [{ tid: 1, title: 'x', mb: 1, labels: [], res: '1080p' }];
   W.versions['movie:705'] = [{ tid: 1, title: 'x', mb: 1, labels: [], res: '1080p' }];
-  for (let i = 0; i < 5; i++) await call('POST', '/app/requests', { user: 'alice', body: { src: 'movie', id: 700 + i } });
-  const [s, j] = await call('POST', '/app/requests', { user: 'alice', body: { src: 'movie', id: 705 } });
+  for (let i = 0; i < 5; i++) await call('POST', '/app/requests', { user: 'u_alice00001', body: { src: 'movie', id: 700 + i } });
+  const [s, j] = await call('POST', '/app/requests', { user: 'u_alice00001', body: { src: 'movie', id: 705 } });
   ok(s === 429 && j.cap === 'user', '一个用户同时最多 5 个', j);
   const id700 = (await mine()).find(r => r.tmdb === 700).id;
   const [, c1] = await call('POST', '/admin/api/req', { admin: true, body: { id: id700, act: 'cancel' } });
@@ -569,7 +570,7 @@ W.catalog.tv = [{ id: 1399, title: '权力的游戏', year: '2011', poster: '/g.
   ok(rt.request.state === 'active' && rt.request.stage === 'queued', '面板：重试', rt);
   /* 所有规格都失败 → failed；一天之内再请求拿回那条失败的 */
   W.versions['movie:800'] = [{ tid: 2, title: 'only', mb: 1, labels: [], res: '1080p' }];
-  const [, a] = await call('POST', '/app/requests', { user: 'bob', body: { src: 'movie', id: 800 } });
+  const [, a] = await call('POST', '/app/requests', { user: 'u_bob0000001', body: { src: 'movie', id: 800 } });
   const id800 = a.request.id;
   /* 只推进这一条：把别的往后推 */
   env.DB.db.prepare('UPDATE tj_req SET next = ? WHERE id != ?').run(Date.now() + 86400000 * 9, id800);
@@ -577,12 +578,12 @@ W.catalog.tv = [{ id: 1399, title: '权力的游戏', year: '2011', poster: '/g.
   const t = [...W.tasks.values()].find(x => x.file_name.includes('1080p.BluRay'));
   W.tasks.get(t.id).phase = 'PHASE_TYPE_ERROR';
   await tick(); await tick();
-  const r = (await mine('bob')).find(x => x.id === id800);
+  const r = (await mine('u_bob0000001')).find(x => x.id === id800);
   ok(r.state === 'failed' && r.note === undefined && /所有规格都试过了/.test((await one(id800)).note), '所有规格都失败 → 失败（原因只在控制面板里）', r);
-  const [, again] = await call('POST', '/app/requests', { user: 'bob', body: { src: 'movie', id: 800 } });
+  const [, again] = await call('POST', '/app/requests', { user: 'u_bob0000001', body: { src: 'movie', id: 800 } });
   ok(again.failedRecently === 1 && again.request.id === id800, '刚失败过：一天内不重开', again);
   advance(86400000 + 1000);
-  const [, later] = await call('POST', '/app/requests', { user: 'bob', body: { src: 'movie', id: 800 } });
+  const [, later] = await call('POST', '/app/requests', { user: 'u_bob0000001', body: { src: 'movie', id: 800 } });
   ok(later.created === 1 && later.request.id !== id800, '过一天可以重新请求', later);
 }
 
@@ -607,15 +608,15 @@ W.catalog.tv = [{ id: 1399, title: '权力的游戏', year: '2011', poster: '/g.
   await call('POST', '/admin/api/cfg', { admin: true, body: { pkUser: 'pk@x.com', pkPass: 'pkpass', pkSlots: 2, vpsSlots: 1 } });
   for (const id of [901, 902, 903, 904]) W.versions['movie:' + id] = [{ tid: 2, title: 'Movie ' + id + ' 1080p', mb: 1, labels: [], res: '1080p' }];
   const ids = {};
-  for (const id of [901, 902, 903]) ids[id] = (await call('POST', '/app/requests', { user: 'alice', body: { src: 'movie', id } }))[1].request.id;
-  ids[904] = (await call('POST', '/app/requests', { user: 'bob', body: { src: 'movie', id: 904 } }))[1].request.id;
+  for (const id of [901, 902, 903]) ids[id] = (await call('POST', '/app/requests', { user: 'u_alice00001', body: { src: 'movie', id } }))[1].request.id;
+  ids[904] = (await call('POST', '/app/requests', { user: 'u_bob0000001', body: { src: 'movie', id: 904 } }))[1].request.id;
   const st = async () => (await call('GET', '/admin/api/state', { admin: true }))[1];
   const of = (s, tm) => s.reqs.find(r => r.tmdb === tm);
 
   await tick();
   let s = await st();
   ok(of(s, 901).stage === 'download' && of(s, 904).stage === 'download' && of(s, 902).stage === 'queued' && of(s, 903).stage === 'queued',
-     '资源位 2 个：每个人的第一个先上（alice 的第一部 + bob 的那部），alice 的另外两部排队', s.reqs.map(r => [r.tmdb, r.stage]));
+     '资源位 2 个：每个人的第一个先上（u_alice00001 的第一部 + u_bob0000001 的那部），u_alice00001 的另外两部排队', s.reqs.map(r => [r.tmdb, r.stage]));
   ok(/PikPak 同时云下载已满/.test(of(s, 902).note) && of(s, 902).errs === 0, '排队等位子不算出错', of(s, 902));
   ok(s.slots.pk.used === 2 && s.slots.pk.max === 2 && of(s, 902).pos === 1 && of(s, 903).pos === 2, '面板：资源位 2 / 2，排队第 1、2 位', { slots: s.slots, p2: of(s, 902).pos, p3: of(s, 903).pos });
   ok((await mine()).every(r => r.note === undefined && r.pos === undefined), 'App 看不到排队细节');
@@ -683,7 +684,7 @@ W.catalog.tv = [{ id: 1399, title: '权力的游戏', year: '2011', poster: '/g.
   ok(!(s.health.vps.open > s.now) && s.health.vps.trips === 0, '到期试探一次，通了就恢复', s.health.vps);
 
   /* ETag：没变就 304 */
-  const get = (tag) => worker.fetch(new Request('https://tj.cuven.us/app/requests', { headers: { 'x-cuven-user': 'alice', ...(tag ? { 'if-none-match': tag } : {}) } }), env, {});
+  const get = (tag) => worker.fetch(new Request('https://tj.cuven.us/app/requests', { headers: { 'x-cuven-user': 'u_alice00001', ...(tag ? { 'if-none-match': tag } : {}) } }), env, {});
   const r1 = await get();
   const tag = r1.headers.get('etag');
   const r2 = await get(tag);
@@ -703,7 +704,7 @@ W.catalog.tv = [{ id: 1399, title: '权力的游戏', year: '2011', poster: '/g.
   env.DB.db.exec('DELETE FROM tj_req');
   env.DB.db.exec("DELETE FROM tj_kv WHERE k IN ('health', 'tick:last')");
   W.versions['movie:950'] = [{ tid: 2, title: 'Verify 1080p', mb: 1, labels: [], res: '1080p' }];
-  const id = (await call('POST', '/app/requests', { user: 'alice', body: { src: 'movie', id: 950 } }))[1].request.id;
+  const id = (await call('POST', '/app/requests', { user: 'u_alice00001', body: { src: 'movie', id: 950 } }))[1].request.id;
   W.job[88] = { finished: true, success: true, bytes: 1, total: 1 };
   W.copyJobs = [];
   await tick();                                   // 推送
@@ -735,7 +736,7 @@ W.catalog.tv = [{ id: 1399, title: '权力的游戏', year: '2011', poster: '/g.
   /* 一直不一致：补传缺的（第一次走 WebDAV，第二次起改从 PikPak 原生接口、只按大小），补传 3 次还不行才停下 */
   env.DB.db.exec('DELETE FROM tj_req');
   W.versions['movie:951'] = [{ tid: 2, title: 'Verify2 1080p', mb: 1, labels: [], res: '1080p' }];
-  const id = (await call('POST', '/app/requests', { user: 'alice', body: { src: 'movie', id: 951 } }))[1].request.id;
+  const id = (await call('POST', '/app/requests', { user: 'u_alice00001', body: { src: 'movie', id: 951 } }))[1].request.id;
   await tick();
   for (const t of [...W.tasks.keys()]) finishTask(t);
   await tick(); await tick(); await tick(); await tick();     // → verify
@@ -768,7 +769,7 @@ W.catalog.tv = [{ id: 1399, title: '权力的游戏', year: '2011', poster: '/g.
   W.versions['movie:960'] = [{ tid: 30, title: 'Heat 1995 1080p', mb: 1, labels: [], res: '1080p' }];
   W.versions['movie:961'] = [{ tid: 31, title: 'Ronin 1998 1080p', mb: 1, labels: [], res: '1080p' }];
   W.versions['movie:962'] = [{ tid: 32, title: 'Collateral 2004 1080p', mb: 1, labels: [], res: '1080p' }];
-  const req = async (id, user = 'alice') => (await call('POST', '/app/requests', { user, body: { src: 'movie', id } }))[1].request.id;
+  const req = async (id, user = 'u_alice00001') => (await call('POST', '/app/requests', { user, body: { src: 'movie', id } }))[1].request.id;
   /** 一路推到删完 PikPak（purge 那一轮之后） */
   const toPurged = async (id) => {
     await tick();
@@ -866,7 +867,7 @@ W.catalog.tv = [{ id: 1399, title: '权力的游戏', year: '2011', poster: '/g.
   env.DB.db.exec("DELETE FROM tj_kv WHERE k IN ('health', 'tick:last', 'track')");
   W.lib = { mode: 'on', seen: new Set(), where: {} };
   W.renames = []; W.sync = [];
-  const req = async (id) => (await call('POST', '/app/requests', { user: 'alice', body: { src: 'movie', id } }))[1].request.id;
+  const req = async (id) => (await call('POST', '/app/requests', { user: 'u_alice00001', body: { src: 'movie', id } }))[1].request.id;
   const toPurged = async (id) => {
     await tick();
     for (const t of [...W.tasks.keys()]) finishTask(t);
@@ -950,7 +951,7 @@ W.catalog.tv = [{ id: 1399, title: '权力的游戏', year: '2011', poster: '/g.
   W.lib = { mode: 'on', seen: new Set(), where: {}, found: { m970: { path: '/ram/Heat.1995.1080p.[auto-m970-r3].mkv', auto: false, kind: 'movie', ready: true, code: '3' } } };
   W.sync = [];
   const push0 = W.push.length;
-  const a = (await call('POST', '/app/requests', { user: 'alice', body: { src: 'movie', id: 970 } }))[1].request.id;
+  const a = (await call('POST', '/app/requests', { user: 'u_alice00001', body: { src: 'movie', id: 970 } }))[1].request.id;
   await tick();
   let r = await one(a);
   const app = (await mine()).find(x => x.id === a);
@@ -962,7 +963,7 @@ W.catalog.tv = [{ id: 1399, title: '权力的游戏', year: '2011', poster: '/g.
   ok(log.some(m => /片库里已经有了（追踪码 r3，在 \/ram\/Heat/.test(m)), '日志写清楚是哪一条请求加的、在哪儿');
 
   /* 片库里没有：照常下载；片库连不上：照常下载，不耽误 */
-  const b = (await call('POST', '/app/requests', { user: 'alice', body: { src: 'movie', id: 971 } }))[1].request.id;
+  const b = (await call('POST', '/app/requests', { user: 'u_alice00001', body: { src: 'movie', id: 971 } }))[1].request.id;
   W.lib.mode = 'down';
   await tick();
   r = await one(b);
@@ -994,7 +995,7 @@ const flowGet = async (user, tag) => {
   ok(st0.cfg.batch === true && st0.cfg.batchMin === 16 && st0.cfg.batchMax === 16 && st0.cfg.xfers === 16 && st0.cfg.checkers === 16 &&
      st0.cfg.basketMax === 50 && st0.cfg.tvSub === 'ram2' && st0.cfg.batchWait === 30, '2.6 默认：批量开、凑 16 部、16 路传输 / 核对、请求中心最多 50、剧集在 ram2', st0.cfg);
   const lb0 = W.lbCalls;
-  const [s, j] = await batchPost('alice', [
+  const [s, j] = await batchPost('u_alice00001', [
     { src: 'movie', id: 1100, title: '甲<b>', year: 2001, poster: '/a.jpg' },
     { src: 'movie', id: 1101, poster: 'javascript:alert(1)' },
     { src: 'tv', id: 1399, season: 3 },
@@ -1010,36 +1011,36 @@ const flowGet = async (user, tag) => {
   ok(j.items[1].request.poster === '' && j.items[2].request.season === 3, '海报只收路径 / https，剧集带季', j.items[1].request);
   ok(env.DB.db.prepare('SELECT COUNT(*) AS n FROM tj_req WHERE bid = ?').get(j.bid).n === 3, 'D1 里三条，同一个 bid');
   const logs = (await call('GET', '/admin/api/log?id=' + a.id, { admin: true }))[1].items.map(l => l.msg);
-  ok(logs.some(m => /alice 请求添加（请求中心一次提交 3 部）：甲/.test(m)), '日志一条 SQL 写完：谁、一次提交几部', logs);
+  ok(logs.some(m => /u_alice00001 请求添加（请求中心一次提交 3 部）：甲/.test(m)), '日志一条 SQL 写完：谁、一次提交几部', logs);
 
   /* 同一部别人已经在请求：跟上（users 里加上这个人），bid 是新的一次 */
-  const [, k] = await batchPost('bob', [{ src: 'movie', id: 1100 }, { src: 'movie', id: 1102 }]);
+  const [, k] = await batchPost('u_bob0000001', [{ src: 'movie', id: 1100 }, { src: 'movie', id: 1102 }]);
   ok(k.bid > j.bid && k.items[0].result === 'joined' && k.items[0].request.id === a.id && k.items[1].result === 'created', '已经在进行中的：跟上，不重复下', k);
   const users = JSON.parse(env.DB.db.prepare('SELECT users FROM tj_req WHERE id = ?').get(a.id).users);
-  ok(users.join() === 'alice,bob' && (await mine('bob')).some(r => r.id === a.id), '跟上的人加进 users，「我的请求」里看得到', users);
-  const [, k2] = await batchPost('bob', [{ src: 'movie', id: 1100 }]);
+  ok(users.join() === 'u_alice00001,u_bob0000001' && (await mine('u_bob0000001')).some(r => r.id === a.id), '跟上的人加进 users，「我的请求」里看得到', users);
+  const [, k2] = await batchPost('u_bob0000001', [{ src: 'movie', id: 1100 }]);
   ok(k2.items[0].result === 'joined' && JSON.parse(env.DB.db.prepare('SELECT users FROM tj_req WHERE id = ?').get(a.id).users).length === 2, '再提交一次：不重复加人');
 
   /* 一天之内失败过的：拿回那条 */
   env.DB.db.prepare("UPDATE tj_req SET stage = 'failed', updated = ? WHERE tmdb = 1101").run(Date.now());
-  const [, f] = await batchPost('bob', [{ src: 'movie', id: 1101 }]);
+  const [, f] = await batchPost('u_bob0000001', [{ src: 'movie', id: 1101 }]);
   ok(f.items[0].result === 'failedRecently' && f.items[0].request.state === 'failed' &&
-     JSON.parse(env.DB.db.prepare('SELECT users FROM tj_req WHERE tmdb = 1101').get().users).includes('bob'), '刚失败过：拿回那条失败的（也加上这个人）', f);
+     JSON.parse(env.DB.db.prepare('SELECT users FROM tj_req WHERE tmdb = 1101').get().users).includes('u_bob0000001'), '刚失败过：拿回那条失败的（也加上这个人）', f);
 
   /* 限额：这个人的、全部的 */
   await call('POST', '/admin/api/cfg', { admin: true, body: { userCap: 2 } });
-  const [, l] = await batchPost('小明', [{ src: 'movie', id: 1103 }, { src: 'movie', id: 1104 }, { src: 'movie', id: 1105 }]);
+  const [, l] = await batchPost('u_ming000001', [{ src: 'movie', id: 1103 }, { src: 'movie', id: 1104 }, { src: 'movie', id: 1105 }]);
   ok(l.items.map(x => x.result).join() === 'created,created,limit' && l.items[2].cap === 'user' && !l.items[2].request, '超了每个人的限额：limit（cap: user）', l);
   const active = env.DB.db.prepare("SELECT COUNT(*) AS n FROM tj_req WHERE stage NOT IN ('done','failed','cancelled','release')").get().n;
   await call('POST', '/admin/api/cfg', { admin: true, body: { userCap: 50, globalCap: active } });
-  const [, g] = await batchPost('alice', [{ src: 'movie', id: 1106 }]);
+  const [, g] = await batchPost('u_alice00001', [{ src: 'movie', id: 1106 }]);
   ok(g.items[0].result === 'limit' && g.items[0].cap === 'global', '超了全部的限额：limit（cap: global）', g);
   await call('POST', '/admin/api/cfg', { admin: true, body: { globalCap: 200 } });
 
   /* 请求篮最多 50 条；空的、没登录、用户名不存在都不收 */
   const many = Array.from({ length: 51 }, (_, i) => ({ src: 'movie', id: 1200 + i }));
-  ok((await batchPost('alice', many))[0] === 400, '一次超过 50 条：400');
-  ok((await batchPost('alice', []))[0] === 400, '空的请求篮：400');
+  ok((await batchPost('u_alice00001', many))[0] === 400, '一次超过 50 条：400');
+  ok((await batchPost('u_alice00001', []))[0] === 400, '空的请求篮：400');
   ok((await call('POST', '/app/requests/batch', { body: { items: [{ src: 'movie', id: 1 }] } }))[0] === 401, '没登录：401');
   ok((await batchPost('mallory', [{ src: 'movie', id: 1 }]))[0] === 401, '用户名不存在：401');
   const [, mx] = await call('POST', '/admin/api/cfg', { admin: true, body: { basketMax: 99, batchMin: 20, batchMax: 99, xfers: 64, tvSub: '../x' } });
@@ -1070,7 +1071,7 @@ const flowGet = async (user, tag) => {
     W.versions['tv:' + id + ':' + sn] = [{ tid, title: 'Show ' + id + ' S' + sn, mb: 1, labels: [], res: '1080p', total: 4 }];
     items.push({ src: 'tv', id, season: sn });
   });
-  const [, sub] = await batchPost('alice', items);
+  const [, sub] = await batchPost('u_alice00001', items);
   ok(sub.items.length === 18 && sub.items.every(x => x.result === 'created'), '请求中心一次提交 18 部（14 部电影 + 4 季剧集）', sub.items.map(x => x.result));
   const ids = sub.items.map(x => x.request.id);
   W.batchJobs = [4101, 4102];
@@ -1130,8 +1131,8 @@ const flowGet = async (user, tag) => {
   /* /app/flow：凑批进度和正在传的那一批；没变 304；实时进度缓存 5 秒 */
   const nLive = () => W.tf.filter(([op, b]) => op === 'job' && b.detail).length;
   const l0 = nLive();
-  const [fs1, ft1, f1] = await flowGet('alice');
-  const [fs2] = await flowGet('alice', ft1);
+  const [fs1, ft1, f1] = await flowGet('u_alice00001');
+  const [fs2] = await flowGet('u_alice00001', ft1);
   const files = bc.items.reduce((s, x) => s + (x.kind === 'dir' ? 4 : 1), 0);
   /* 2.9 同上：智能凑批开着 need = 2（full 照旧 16，why 写着前面没有了、等这一批传完）；关了是 2.8 的 16、没有 full / why */
   ok(fs1 === 200 && f1.at > 0 && f1.poll === 5 && f1.gate.ready === 2 && f1.gate.mine === 2 &&
@@ -1142,7 +1143,7 @@ const flowGet = async (user, tag) => {
      f1.batch.files.done === 5 && f1.batch.files.total === files && f1.batch.started > 0, '/app/flow：这一批 16 部、字节 / 速度 / 剩余时间 / 文件数、我的是哪几条，凑批 2 / ' + (SMART ? 2 : 16), f1);
   ok(fs2 === 304, '/app/flow 没变：304', fs2);
   ok(nLive() - l0 === 1, '实时进度缓存 5 秒：两次只问了一次传输 Worker', nLive() - l0);
-  const [, , fb] = await flowGet('bob');
+  const [, , fb] = await flowGet('u_bob0000001');
   ok(fb.batch === null && fb.gate === null && fb.poll === 20 && !/Movie|Show|搏击|权力/.test(JSON.stringify(fb)), '3.1.3 /app/flow：批量、凑批里没有他自己的请求就都不给（自动拉片 / 别人的不广播），20 秒问一次', fb);
   ok((await call('GET', '/app/flow'))[0] === 401, '/app/flow 要登录');
 
@@ -1213,7 +1214,7 @@ const flowGet = async (user, tag) => {
      '剧集的每一个传输调用都带 sub: ram2', tvCalls.filter(([, b]) => !(b.items || b.sub === 'ram2')));
   ok(['organize', 'check', 'rename', 'batch-copy', 'batch-verify', 'batch-purge', 'copy', 'verify', 'purge'].every(o => ops.has(o)),
      '（整理、核对整季、改名、批量传输 / 核对 / 删除、单个补传 / 核对 / 删除都覆盖到了）', [...ops]);
-  const [, , f3] = await flowGet('alice');
+  const [, , f3] = await flowGet('u_alice00001');
   ok(f3.batch === null && f3.poll === 20 && f3.gate === null, '都传完了：/app/flow 没有在传的批、没有他等着凑批的，20 秒问一次', f3);
 }
 
@@ -1225,7 +1226,7 @@ const flowGet = async (user, tag) => {
     for (let i = 0; i < n; i++){
       const tmdb = 5000 + (seq++), t = Date.now();
       const r = env.DB.db.prepare(`INSERT INTO tj_req (src, tmdb, season, title, users, stage, note, data, created, updated, since, next, bid)
-        VALUES ('movie', ?, 0, 'seed', '["alice"]', 'ready', '', ?, ?, ?, ?, ?, ?)`)
+        VALUES ('movie', ?, 0, 'seed', '["u_alice00001"]', 'ready', '', ?, ?, ?, ?, ?, ?)`)
         .run(tmdb, JSON.stringify({ item: 'Seed.' + tmdb + '.[auto-m' + tmdb + '-r0].mkv', kind: 'file', tag: '' }), t, t, t, t + 3600e3, bid);
       out.push(Number(r.lastInsertRowid));
     }
@@ -1236,7 +1237,7 @@ const flowGet = async (user, tag) => {
     const tmdb = 5000 + (seq++), task = 'Tup' + tmdb, t = Date.now();
     W.tasks.set(task, { id: task, phase: 'PHASE_TYPE_RUNNING', progress: 50, file_id: 'nofile', file_name: 'up' });
     env.DB.db.prepare(`INSERT INTO tj_req (src, tmdb, season, title, users, stage, note, data, created, updated, since, next, bid)
-      VALUES ('movie', ?, 0, 'up', '["bob"]', 'download', '', ?, ?, ?, ?, ?, ?)`).run(tmdb, JSON.stringify({ task, errs: next ? 3 : 0 }), t, t, t, next, bid);
+      VALUES ('movie', ?, 0, 'up', '["u_bob0000001"]', 'download', '', ?, ?, ?, ?, ?, ?)`).run(tmdb, JSON.stringify({ task, errs: next ? 3 : 0 }), t, t, t, next, bid);
   };
   const reset = () => { reset26(); for (const k of [...W.tasks.keys()]) if (k.startsWith('Tup')) W.tasks.delete(k); W.caps = ['sub', 'batch']; };
   await call('POST', '/admin/api/cfg', { admin: true, body: { batch: true, batchMin: 16, batchMax: 16, batchWait: 30, vpsSlots: 2 } });
@@ -1298,7 +1299,7 @@ const flowGet = async (user, tag) => {
      （以前一律等单个传完：线上两部 60 GB 的 REMUX 走 WebDAV 0.1 MB/s，22 部等着开不了批） */
   reset(); seedReady(2);
   env.DB.db.prepare(`INSERT INTO tj_req (src, tmdb, season, title, users, stage, note, data, created, updated, since, next)
-    VALUES ('movie', 5999, 0, 'solo', '["bob"]', 'copy', '', '{"item":"solo.mkv","kind":"file","tag":"","job":501}', 1, 1, 1, ?)`).run(Date.now() + 60e3);
+    VALUES ('movie', 5999, 0, 'solo', '["u_bob0000001"]', 'copy', '', '{"item":"solo.mkv","kind":"file","tag":"","job":501}', 1, 1, 1, ?)`).run(Date.now() + 60e3);
   W.job[501] = { finished: false, success: false, bytes: 1, total: 10 };
   await tick();
   // 3.3.8：在传的单个每分钟问一次进度（next 总在 10 分钟以内）：不算「排队的单个传输」
@@ -1327,7 +1328,7 @@ const flowGet = async (user, tag) => {
     const fid = 'tagf' + i, name = 'Tagme' + i + '.2019.1080p.mkv', tmdb = 5900 + i;
     W.files.set(fid, { id: fid, name, kind: 'drive#file', parent_id: 'AUTO', size: '100', phase: 'PHASE_TYPE_COMPLETE', trashed: false });
     ids.push(Number(env.DB.db.prepare(`INSERT INTO tj_req (src, tmdb, season, title, users, stage, note, data, created, updated, since, next, bid)
-      VALUES ('movie', ?, 0, 'tag', '["alice"]', 'ready', '', ?, 1, 1, ?, 0, 0)`).run(tmdb, JSON.stringify({ item: name, kind: 'file', file: fid }), Date.now()).lastInsertRowid));
+      VALUES ('movie', ?, 0, 'tag', '["u_alice00001"]', 'ready', '', ?, 1, 1, ?, 0, 0)`).run(tmdb, JSON.stringify({ item: name, kind: 'file', file: fid }), Date.now()).lastInsertRowid));
   }
   const ls0 = W.pkCalls.filter(x => x === 'GET /drive/v1/files').length, pa0 = W.renames.length;
   await tick();
@@ -1365,7 +1366,7 @@ const flowGet = async (user, tag) => {
   for (let i = 0; i < 2; i++){
     const t = Date.now();
     env.DB.db.prepare(`INSERT INTO tj_req (src, tmdb, season, title, users, stage, note, data, created, updated, since, next, bid)
-      VALUES ('movie', ?, 0, 'w', '["alice"]', 'ready', '', ?, ?, ?, ?, ?, 0)`).run(6200 + i, JSON.stringify({ item: 'W' + i + '.mkv', kind: 'file', tag: '' }), t, t, t, t + 3600e3);
+      VALUES ('movie', ?, 0, 'w', '["u_alice00001"]', 'ready', '', ?, ?, ?, ?, ?, 0)`).run(6200 + i, JSON.stringify({ item: 'W' + i + '.mkv', kind: 'file', tag: '' }), t, t, t, t + 3600e3);
   }
   const bcs = () => W.tf.filter(([op]) => op === 'batch-copy').map(x => x[1]);
   const n0 = bcs().length;
@@ -1420,7 +1421,7 @@ const flowGet = async (user, tag) => {
     W.tasks.set(tid, { id: tid, phase: 'PHASE_TYPE_RUNNING', progress: 100, file_id: fid, file_name: data.item });
     W.versions['movie:' + tmdb] = [{ tid: 30, title: 'A', mb: 1, labels: [], res: '1080p' }, { tid: 31, title: 'B', mb: 1, labels: [], res: '1080p' }];
     return Number(env.DB.db.prepare(`INSERT INTO tj_req (src, tmdb, season, title, users, stage, note, data, created, updated, since, next, bat)
-      VALUES ('movie', ?, 0, 'p', '["alice"]', ?, '', ?, 1, 1, 1, ?, ?)`).run(tmdb, stage, JSON.stringify({ file: fid, task: tid, cur: { tid: 30, t: 'A' }, tried: [], vers: W.versions['movie:' + tmdb].map(v => ({ ...v, t: v.title })), versAt: Date.now(), ...data }),
+      VALUES ('movie', ?, 0, 'p', '["u_alice00001"]', ?, '', ?, 1, 1, 1, ?, ?)`).run(tmdb, stage, JSON.stringify({ file: fid, task: tid, cur: { tid: 30, t: 'A' }, tried: [], vers: W.versions['movie:' + tmdb].map(v => ({ ...v, t: v.title })), versAt: Date.now(), ...data }),
       Date.now() + 3600e3, extra || 0).lastInsertRowid);
   };
   const act = async (id, a) => (await call('POST', '/admin/api/req', { admin: true, body: { id, act: a } }))[1];
@@ -1456,7 +1457,7 @@ const flowGet = async (user, tag) => {
   W.caps = ['sub', 'batch'];
   await call('POST', '/admin/api/cfg', { admin: true, body: { autoReady: false } });
   const ins = (tmdb, data) => Number(env.DB.db.prepare(`INSERT INTO tj_req (src, tmdb, season, title, users, stage, note, data, created, updated, since, next)
-    VALUES (?, ?, ?, 'r', '["alice"]', 'release', '', ?, 1, 1, 1, 0)`).run(data.sub ? 'tv' : 'movie', tmdb, data.sub ? 1 : 0, JSON.stringify(data)).lastInsertRowid);
+    VALUES (?, ?, ?, 'r', '["u_alice00001"]', 'release', '', ?, 1, 1, 1, 0)`).run(data.sub ? 'tv' : 'movie', tmdb, data.sub ? 1 : 0, JSON.stringify(data)).lastInsertRowid);
   W.exists = new Set(['Rel.Movie.mkv']); W.existsTv = new Set(['Rel.Show.A']);
   const m = ins(6001, { item: 'Rel.Movie.mkv', kind: 'file', tag: '' });
   const a = ins(6002, { item: 'Rel.Show.A', kind: 'dir', sub: 'ram2', tag: '' });
@@ -1478,8 +1479,8 @@ const flowGet = async (user, tag) => {
   W.lib = { mode: 404, seen: new Set() };
   W.copyJobs = []; W.job[88] = { finished: true, success: true, bytes: 1, total: 1 };
   const tf0 = W.tf.length, push0 = W.push.length;
-  const mv = (await call('POST', '/app/requests', { user: 'alice', body: { src: 'movie', id: 2000 } }))[1].request;
-  const tv = (await call('POST', '/app/requests', { user: 'alice', body: { src: 'tv', id: 3002, season: 1 } }))[1].request;
+  const mv = (await call('POST', '/app/requests', { user: 'u_alice00001', body: { src: 'movie', id: 2000 } }))[1].request;
+  const tv = (await call('POST', '/app/requests', { user: 'u_alice00001', body: { src: 'tv', id: 3002, season: 1 } }))[1].request;
   ok(!mv.bid && !tv.bid, '老版本 App 一部一部提交：没有 bid');
   for (let i = 0; i < 14; i++){
     for (const t of [...W.tasks.keys()]) finishTask(t);
@@ -1506,7 +1507,7 @@ const flowGet = async (user, tag) => {
   const ins = (stage, data, extra = {}) => {
     const t = Date.now(), tmdb = 7000 + (seq++);
     return Number(env.DB.db.prepare(`INSERT INTO tj_req (src, tmdb, season, title, users, stage, note, data, created, updated, since, next, bid, bat)
-      VALUES ('movie', ?, 0, 'x', '["alice"]', ?, '', ?, ?, ?, ?, ?, ?, ?)`)
+      VALUES ('movie', ?, 0, 'x', '["u_alice00001"]', ?, '', ?, ?, ?, ?, ?, ?, ?)`)
       .run(tmdb, stage, JSON.stringify(data), t, t, extra.since ?? t, extra.next ?? t + 3600e3, extra.bid ?? 0, extra.bat ?? 0).lastInsertRowid);
   };
   const launched = () => W.batchCalls.length;
@@ -1571,8 +1572,8 @@ const flowGet = async (user, tag) => {
   reset26(); W.caps = ['sub', 'batch'];
   const t2 = Date.now();
   env.DB.db.prepare(`INSERT INTO tj_req (src, tmdb, season, title, users, stage, note, data, created, updated, since, next)
-    VALUES ('movie', 7900, 0, 'w', '["alice"]', 'ready', '', '{"item":"W.mkv","kind":"file","tag":""}', ?, ?, ?, ?)`).run(t2, t2, t2, t2 + 3600e3);
-  const [, jb] = await batchPost('bob', [{ src: 'movie', id: 7900 }]);
+    VALUES ('movie', 7900, 0, 'w', '["u_alice00001"]', 'ready', '', '{"item":"W.mkv","kind":"file","tag":""}', ?, ?, ?, ?)`).run(t2, t2, t2, t2 + 3600e3);
+  const [, jb] = await batchPost('u_bob0000001', [{ src: 'movie', id: 7900 }]);
   ok(jb.items[0].result === 'joined' && jb.items[0].request.stage === 'ready' && jb.items[0].request.wait && jb.items[0].request.wait.ready === 1 &&
      jb.items[0].request.wait.need === 16 && jb.items[0].request.pct === 60, '跟上等待凑批的：回包带 wait（1 / 16），STEP 4 的 60%', jb.items[0]);
   reset26();
@@ -1585,7 +1586,7 @@ const flowGet = async (user, tag) => {
   const ins = (stage, data, extra = {}) => {
     const t = Date.now(), tmdb = 8000 + (seq++);
     return Number(env.DB.db.prepare(`INSERT INTO tj_req (src, tmdb, season, title, users, stage, note, data, created, updated, since, next, bid, bat)
-      VALUES ('movie', ?, 0, 'x', '["alice"]', ?, '', ?, ?, ?, ?, ?, ?, ?)`)
+      VALUES ('movie', ?, 0, 'x', '["u_alice00001"]', ?, '', ?, ?, ?, ?, ?, ?, ?)`)
       .run(tmdb, stage, JSON.stringify(data), t, t, extra.since ?? t, extra.next ?? t + 3600e3, extra.bid ?? 0, extra.bat ?? 0).lastInsertRowid);
   };
   const newBatch = (stage, data = {}) => {
@@ -1650,7 +1651,7 @@ const flowGet = async (user, tag) => {
   ok(row(m2).stage === 'copy' && row(m2).bat === b2 && row(m2).d.batch === b2 && bstage(b2).stage === 'copy' && !l2.some(m => /核对/.test(m)) &&
      W.batchCalls.map(x => x.key).join() === String(b1), '第二批的成员停满 15 分钟醒过来：自己那一批还没开，接着停着（不去核对）', { m2: row(m2), l2 });
   ok(new RegExp('批量 #' + b2 + ' 排队：等批量 #' + b1).test(row(m2).note), '面板上写着第二批在排队', row(m2).note);
-  const [, , fw] = await flowGet('alice');
+  const [, , fw] = await flowGet('u_alice00001');
   ok(fw.batch && fw.batch.id === b1 && fw.batch.stage === 'copy', '/app/flow 给的是正在传的那一批（不是排在后面的）', fw.batch);
   const [, sw] = await call('GET', '/admin/api/state', { admin: true });
   ok(sw.batch && sw.batch.id === b1 && sw.slots.batch === b1, '面板的系统卡也是正在传的那一批', sw.batch);
@@ -1693,16 +1694,16 @@ const flowGet = async (user, tag) => {
   await call('POST', '/admin/api/links', { admin: true, body: {} });
   const t = Date.now();
   const hist = env.DB.db.prepare(`INSERT INTO tj_req (src, tmdb, season, title, users, stage, note, data, created, updated, since, next, bid, bat)
-    VALUES ('movie', ?, 0, 'h', '["alice"]', ?, '', '{}', 1, 1, 1, 0, ?, ?)`);
+    VALUES ('movie', ?, 0, 'h', '["u_alice00001"]', ?, '', '{}', 1, 1, 1, 0, ?, ?)`);
   for (let i = 0; i < 300; i++) hist.run(9000 + i, i % 10 ? 'done' : 'failed', i % 3, i % 7);
   for (let i = 0; i < 3; i++) env.DB.db.prepare(`INSERT INTO tj_req (src, tmdb, season, title, users, stage, note, data, created, updated, since, next, bid)
-    VALUES ('movie', ?, 0, 'r', '["alice"]', 'ready', '', ?, ?, ?, ?, ?, 1)`).run(9500 + i, JSON.stringify({ item: 'Ix' + i + '.mkv', kind: 'file', tag: '' }), t, t, t, t + 3600e3);
+    VALUES ('movie', ?, 0, 'r', '["u_alice00001"]', 'ready', '', ?, ?, ?, ?, ?, 1)`).run(9500 + i, JSON.stringify({ item: 'Ix' + i + '.mkv', kind: 'file', tag: '' }), t, t, t, t + 3600e3);
   env.DB.db.prepare(`INSERT INTO tj_req (src, tmdb, season, title, users, stage, note, data, created, updated, since, next, bid)
-    VALUES ('movie', 9600, 0, 'u', '["bob"]', 'download', '', '{"task":"nope"}', ?, ?, ?, ?, 1)`).run(t, t, t, t + 6 * 60000);   // 同一次提交还在下载：先不开批
+    VALUES ('movie', 9600, 0, 'u', '["u_bob0000001"]', 'download', '', '{"task":"nope"}', ?, ?, ?, ?, 1)`).run(t, t, t, t + 6 * 60000);   // 同一次提交还在下载：先不开批
   const seen = [];
   const prep = env.DB.prepare;
   env.DB.prepare = function (sql){ seen.push(sql); return prep.call(this, sql); };
-  try { await tick(); await flowGet('alice'); } finally { env.DB.prepare = prep; }
+  try { await tick(); await flowGet('u_alice00001'); } finally { env.DB.prepare = prep; }
   const idx = env.DB.db.prepare('PRAGMA index_list(tj_req)').all().map(x => x.name);
   const plans = [...new Set(seen)].filter(s => /\btj_req\b/.test(s) && /^\s*(SELECT|UPDATE)/i.test(s))
     .map(s => [s.replace(/\s+/g, ' ').slice(0, 90), env.DB.db.prepare('EXPLAIN QUERY PLAN ' + s).all().map(x => x.detail)]);
@@ -1733,7 +1734,7 @@ const flowGet = async (user, tag) => {
     return root;
   };
   const ids = ['A', 'B'].map((tag, i) => Number(env.DB.db.prepare(`INSERT INTO tj_req (src, tmdb, season, title, users, stage, note, data, created, updated, since, next)
-    VALUES ('movie', ?, 0, 'deep', '["alice"]', 'clean', '', ?, 1, 1, 1, 0)`).run(9700 + i, JSON.stringify({ file: deep(tag), cur: { tid: 1, t: 'x' }, tried: [] })).lastInsertRowid));
+    VALUES ('movie', ?, 0, 'deep', '["u_alice00001"]', 'clean', '', ?, 1, 1, 1, 0)`).run(9700 + i, JSON.stringify({ file: deep(tag), cur: { tid: 1, t: 'x' }, tried: [] })).lastInsertRowid));
   const st = () => ids.map(id => env.DB.db.prepare('SELECT stage, data FROM tj_req WHERE id = ?').get(id)).map(x => ({ stage: x.stage, errs: JSON.parse(x.data).errs || 0 }));
   await tick();
   const l1 = lastTick(), s1 = st();
@@ -1754,7 +1755,7 @@ const ins27 = (stage, data, extra = {}) => {
   const t = Date.now(), tmdb = extra.tmdb ?? (9800 + (seq27++));
   return Number(env.DB.db.prepare(`INSERT INTO tj_req (src, tmdb, season, title, users, stage, note, data, created, updated, since, next, bid, bat)
     VALUES ('movie', ?, 0, 'x', ?, ?, '', ?, ?, ?, ?, ?, ?, ?)`)
-    .run(tmdb, extra.users || '["alice"]', stage, JSON.stringify(data), extra.created ?? t, extra.updated ?? t, extra.since ?? t, extra.next ?? 0,
+    .run(tmdb, extra.users || '["u_alice00001"]', stage, JSON.stringify(data), extra.created ?? t, extra.updated ?? t, extra.since ?? t, extra.next ?? 0,
          extra.bid ?? 0, extra.bat ?? 0).lastInsertRowid);
 };
 const row27 = (id) => { const x = env.DB.db.prepare('SELECT * FROM tj_req WHERE id = ?').get(id); return { ...x, d: JSON.parse(x.data), users: JSON.parse(x.users) }; };
@@ -1824,31 +1825,31 @@ const PK500 = () => J({ error: 'internal_error', error_code: 500 }, 500);
 {
   reset26(); W.caps = ['sub', 'batch'];
   await call('POST', '/admin/api/cfg', { admin: true, body: { batch: false, autoReady: false, vpsSlots: 4 } });
-  /* 清洗挪文件的时候 bob 从请求中心跟上 */
+  /* 清洗挪文件的时候 u_bob0000001 从请求中心跟上 */
   const root = pkFolderWith('Join.Clean.2004.1080p.BluRay', [['Join.Clean.2004.1080p.mkv', 7e9], ['x.txt', 1]]);
   const a = ins27('clean', { file: root, fkind: 'dir', cur: { tid: 2, t: 'v2' }, tried: [1] }, { tmdb: 9901 });
   let j1 = null;
-  W.hook = async (u) => { if (!j1 && u.pathname === '/drive/v1/files:batchMove') j1 = (await batchPost('bob', [{ src: 'movie', id: 9901 }]))[1]; };
+  W.hook = async (u) => { if (!j1 && u.pathname === '/drive/v1/files:batchMove') j1 = (await batchPost('u_bob0000001', [{ src: 'movie', id: 9901 }]))[1]; };
   const rev0 = row27(a).rev;
   await tick(); W.hook = null;
   let r = row27(a);
-  ok(j1 && j1.items[0].result === 'joined' && r.stage === 'copy' && r.d.item === 'Join.Clean.2004.1080p.mkv' && r.users.join() === 'alice,bob' && r.rev === rev0 + 1,
-     '清洗挪文件时 bob 跟上：这一轮的结果照样存进去（以前跟上 rev + 1，这一轮的存不进去），bob 也在', { j: j1 && j1.items[0].result, stage: r.stage, users: r.users, rev: r.rev - rev0 });
+  ok(j1 && j1.items[0].result === 'joined' && r.stage === 'copy' && r.d.item === 'Join.Clean.2004.1080p.mkv' && r.users.join() === 'u_alice00001,u_bob0000001' && r.rev === rev0 + 1,
+     '清洗挪文件时 u_bob0000001 跟上：这一轮的结果照样存进去（以前跟上 rev + 1，这一轮的存不进去），u_bob0000001 也在', { j: j1 && j1.items[0].result, stage: r.stage, users: r.users, rev: r.rev - rev0 });
   await tick();
   r = row27(a);
   ok(r.stage === 'copy' && !logs27(a).some(m => /放弃/.test(m)), '下一轮接着传，没有换规格（以前：云下载的文件不见了 → 换规格，视频留在 /auto）', { stage: r.stage, logs: logs27(a) });
   env.DB.db.exec('DELETE FROM tj_req');
-  /* 开传输的时候 bob 从老版本 App 跟上（POST /app/requests） */
+  /* 开传输的时候 u_bob0000001 从老版本 App 跟上（POST /app/requests） */
   const b = ins27('copy', { item: 'Join.Copy.mkv', kind: 'file', tag: '' }, { tmdb: 9902 });
   W.copyJobs = [501, 502]; W.job[501] = { finished: false, success: false, bytes: 1, total: 9 }; W.job[502] = { finished: false, success: false, bytes: 1, total: 9 };
   let j2 = null;
-  W.hook = async (u) => { if (!j2 && u.pathname === '/api/link/copy') j2 = (await call('POST', '/app/requests', { user: 'bob', body: { src: 'movie', id: 9902 } }))[1]; };
+  W.hook = async (u) => { if (!j2 && u.pathname === '/api/link/copy') j2 = (await call('POST', '/app/requests', { user: 'u_bob0000001', body: { src: 'movie', id: 9902 } }))[1]; };
   const c0 = tf27('copy').length;
   await tick(); W.hook = null;
   await tick();
   r = row27(b);
-  ok(j2 && j2.joined === 1 && tf27('copy').length === c0 + 1 && r.d.job === 501 && r.users.join() === 'alice,bob',
-     '开传输时 bob 跟上：作业号记下了，下一轮没再开第二个 rclone 作业', { j2: j2 && j2.joined, copies: tf27('copy').length - c0, job: r.d.job, users: r.users });
+  ok(j2 && j2.joined === 1 && tf27('copy').length === c0 + 1 && r.d.job === 501 && r.users.join() === 'u_alice00001,u_bob0000001',
+     '开传输时 u_bob0000001 跟上：作业号记下了，下一轮没再开第二个 rclone 作业', { j2: j2 && j2.joined, copies: tf27('copy').length - c0, job: r.d.job, users: r.users });
   W.copyJobs = [];
 }
 
@@ -1939,7 +1940,7 @@ const PK500 = () => J({ error: 'internal_error', error_code: 500 }, 500);
   ok(bc() === n0 + 1 && b.d.running > 0 && !b.d.job && !b.d.err && !b.d.errSince && b.d.tries === 0 && b.ended === 0,
      '910 回 running: 1：记成在传（不再当「传输没给作业号」出错）', b.d);
   const [, st] = await call('GET', '/admin/api/state', { admin: true });
-  const [, , fl] = await flowGet('alice');
+  const [, , fl] = await flowGet('u_alice00001');
   ok(st.batch.jobless === 1 && st.batch.err === '' && st.batch.stage === 'copy' && fl.batch.stage === 'copy' && fl.batch.speed === 0,
      '面板写「传输中（作业号未知）」、不写出错；/app/flow 照样是在传（没有作业号就没有速度）', { panel: st.batch, flow: fl.batch });
   for (let i = 0; i < 4; i++) await tick();
@@ -1967,12 +1968,12 @@ const PK500 = () => J({ error: 'internal_error', error_code: 500 }, 500);
   await tick(); await tick();                                     // 开批 → 问到 1.2 / 2 GB
   const pct = () => m.map(id => Math.round(row27(id).pct * 100));
   const app = async () => (await mine()).filter(r => m.includes(r.id)).map(r => r.pct);
-  const p1 = pct(), a1 = await app(), f1 = (await flowGet('alice'))[2].batch;
+  const p1 = pct(), a1 = await app(), f1 = (await flowGet('u_alice00001'))[2].batch;
   W.job[4801] = { missing: 1, finished: true, success: false, error: 'job not found' };           // VPS 重启，作业丢了
   W.batchJobs = [4802]; W.job[4802] = { finished: false, success: false, bytes: 1e8, total: 8e8 }; // 新的一组：只算还缺的 0.8 GB，从 0 算起
   env.DB.db.exec("DELETE FROM tj_kv WHERE k = 'flow:live'");
   await tick(); await tick(); await tick();                       // 发现丢了 → 重开 → 问到新的一组
-  const p2 = pct(), a2 = await app(), f2 = (await flowGet('alice'))[2].batch;
+  const p2 = pct(), a2 = await app(), f2 = (await flowGet('u_alice00001'))[2].batch;
   ok(p1.join() === '60,60' && f1.pct === 60 && W.batchCalls.length === 2 && p2.join() === '60,60' && a2.join() === a1.join() &&
      f2.pct === 60 && f2.bytes === 1.2e9 && f2.total === 2e9,
      '作业丢了重开、新的一组从 0 算：成员、App、/app/flow 的进度停在 60%（以前跳回 5%）', { p1, p2, a1, a2, f1: [f1.pct, f1.bytes], f2: [f2.pct, f2.bytes] });
@@ -1986,7 +1987,7 @@ const PK500 = () => J({ error: 'internal_error', error_code: 500 }, 500);
   W.tasks.set(task, { id: task, phase: 'PHASE_TYPE_RUNNING', progress: 40, file_id: 'nofile', file_name: 'Etag.X' });
   const id = ins27('download', { task, cur: { tid: 1, t: 'v' }, tried: [] }, { tmdb: 9950 });
   const etag = async () => {
-    const r = await worker.fetch(new Request('https://tj.cuven.us/app/requests', { headers: { 'x-cuven-user': 'alice' } }), env, {});
+    const r = await worker.fetch(new Request('https://tj.cuven.us/app/requests', { headers: { 'x-cuven-user': 'u_alice00001' } }), env, {});
     return [r.headers.get('etag'), (await r.json()).items.find(x => x.id === id)];
   };
   const rev0 = row27(id).rev, tags = [];
@@ -2000,13 +2001,13 @@ const PK500 = () => J({ error: 'internal_error', error_code: 500 }, 500);
   let jt = 0;
   W.hook = async (u, m) => {
     if (jt || u.pathname !== '/drive/v1/tasks' || m !== 'GET') return;
-    advance(1000); await batchPost('bob', [{ src: 'movie', id: 9950 }]);
+    advance(1000); await batchPost('u_bob0000001', [{ src: 'movie', id: 9950 }]);
     jt = env.DB.db.prepare('SELECT updated FROM tj_req WHERE id = ?').get(id).updated;            // 跟上那一刻写进去的 updated
   };
   await tick(); W.hook = null;
   const r = row27(id);
-  ok(jt > v5.updated && r.updated === jt && r.users.join() === 'alice,bob' && r.next > jt && r.rev === rev0 + 6,
-     '这一轮中途 bob 跟上：这一轮照样存进去（next 往后了），updated 留着跟上的那一刻（没被这一轮盖回去）', { jt, updated: r.updated, next: r.next, users: r.users });
+  ok(jt > v5.updated && r.updated === jt && r.users.join() === 'u_alice00001,u_bob0000001' && r.next > jt && r.rev === rev0 + 6,
+     '这一轮中途 u_bob0000001 跟上：这一轮照样存进去（next 往后了），updated 留着跟上的那一刻（没被这一轮盖回去）', { jt, updated: r.updated, next: r.next, users: r.users });
 }
 
 /* ── 2.7 /app/flow 的实时进度：问 VPS 的那几秒里别人来看直接用上一份（先盖戳），最多等 8 秒 ── */
@@ -2026,10 +2027,10 @@ const PK500 = () => J({ error: 'internal_error', error_code: 500 }, 500);
   W.hook = async (u, m, body) => { if (u.pathname === '/api/link/job' && body && body.detail){ calls++; await hold; } };
   let first, rest;
   try {
-    first = flowGet('alice');
+    first = flowGet('u_alice00001');
     for (let i = 0; i < 200 && !calls; i++) await new Promise(res => setImmediate(res));
     realST(release, 300);                                          // 不放的话以前那样每个都去问、一起挂着
-    rest = await Promise.all(Array.from({ length: 5 }, () => flowGet('alice')));
+    rest = await Promise.all(Array.from({ length: 5 }, () => flowGet('u_alice00001')));
     first = await first;
   } finally { globalThis.setTimeout = realST; W.hook = null; release(); }
   ok(calls === 1 && first[0] === 200 && rest.every(x => x[0] === 200 && x[2].batch.stage === 'copy' && x[2].batch.bytes === 5e8),
@@ -2062,7 +2063,7 @@ const PK500 = () => J({ error: 'internal_error', error_code: 500 }, 500);
   await call('POST', '/admin/api/cfg', { admin: true, body: { batch: true } });
   await call('POST', '/admin/api/links', { admin: true, body: {} });
   const id = Number(env.DB.db.prepare(`INSERT INTO tj_req (src, tmdb, season, title, users, stage, note, data, created, updated, since, next)
-    VALUES ('tv', 9960, 1, 'r', '["alice"]', 'rename', '', ?, 1, 1, ?, 0)`)
+    VALUES ('tv', 9960, 1, 'r', '["u_alice00001"]', 'rename', '', ?, 1, 1, ?, 0)`)
     .run(JSON.stringify({ fname: 'Show.9960.S01.1080p.WEB-DL', fkind: 'dir', sub: 'ram2', cur: { tid: 1, t: 'x' }, tried: [] }), Date.now()).lastInsertRowid);
   W.renameDone = true;
   const tf0 = W.tf.length;
@@ -2080,7 +2081,7 @@ const PK500 = () => J({ error: 'internal_error', error_code: 500 }, 500);
   const t = Date.now(), old = t - 60 * 86400e3;
   const hist = env.DB.db.prepare(`INSERT INTO tj_req (src, tmdb, season, title, users, stage, note, data, created, updated, since, next)
     VALUES ('movie', ?, 0, 'h', ?, ?, '', '{"tag":"[x]"}', ?, ?, ?, 0)`);
-  for (let i = 0; i < 400; i++) hist.run(12000 + i, i % 4 ? '["zed"]' : '["alice"]', i % 10 ? 'done' : 'failed', old, old, old);
+  for (let i = 0; i < 400; i++) hist.run(12000 + i, i % 4 ? '["zed"]' : '["u_alice00001"]', i % 10 ? 'done' : 'failed', old, old, old);
   const recentDone = ins27('done', { item: 'R.mkv', kind: 'file' }, { since: t - 86400e3, updated: t - 86400e3 });
   const act = ins27('download', { task: 'nope' }, { next: t + 3600e3 });
   ins27('queued', {}, { users: '["zed"]', next: t + 3600e3 });
@@ -2094,8 +2095,8 @@ const PK500 = () => J({ error: 'internal_error', error_code: 500 }, 500);
   try {
     await mine();
     await call('GET', '/admin/api/state', { admin: true });
-    await call('POST', '/app/requests', { user: 'bob', body: { src: 'movie', id: 12998 } });      // 限额（单条提交）
-    await batchPost('alice', [{ src: 'movie', id: 12999 }]);                                        // 限额（请求中心）
+    await call('POST', '/app/requests', { user: 'u_bob0000001', body: { src: 'movie', id: 12998 } });      // 限额（单条提交）
+    await batchPost('u_alice00001', [{ src: 'movie', id: 12999 }]);                                        // 限额（请求中心）
     advance(31 * 60000); await tick();                                                              // 挑到期的、libNudge、追踪
   } finally { env.DB.prepare = prep; }
   const planOf = (s) => env.DB.db.prepare('EXPLAIN QUERY PLAN ' + s).all().map(x => x.detail);
@@ -2122,7 +2123,7 @@ const PK500 = () => J({ error: 'internal_error', error_code: 500 }, 500);
 const health28 = () => { const x = env.DB.db.prepare("SELECT v FROM tj_kv WHERE k = 'health'").get(); return x ? JSON.parse(x.v) : {}; };
 const kv28 = (k) => { const x = env.DB.db.prepare('SELECT v FROM tj_kv WHERE k = ?').get(k); return x ? JSON.parse(x.v) : null; };
 const insTv28 = (stage, data, tmdb, season = 1) => Number(env.DB.db.prepare(`INSERT INTO tj_req (src, tmdb, season, title, users, stage, note, data, created, updated, since, next)
-  VALUES ('tv', ?, ?, 'x', '["alice"]', ?, '', ?, ?, ?, ?, 0)`).run(tmdb, season, stage, JSON.stringify(data), Date.now(), Date.now(), Date.now()).lastInsertRowid);
+  VALUES ('tv', ?, ?, 'x', '["u_alice00001"]', ?, '', ?, ?, ?, ?, 0)`).run(tmdb, season, stage, JSON.stringify(data), Date.now(), Date.now(), Date.now()).lastInsertRowid);
 const mv28 = (tmdb, tids) => { W.versions['movie:' + tmdb] = tids.map(tid => ({ tid, title: 'V' + tid + ' 1080p', mb: 1, labels: [], res: '1080p' })); };
 
 /* ── 2.8 推送幂等：结果不明（unsure）/ 这一下调用断了 → 记下 pushTry，下一次带 check + btih，影片库认领上一次建成的任务（adopted） ── */
@@ -2589,7 +2590,7 @@ const flow28 = () => { W.verifyOK = true; W.verifySeq = []; W.check = []; W.copy
   W.lib = { mode: 'on', seen: new Set(), where: {}, found: {} };          // 比 v25.4 老：回包里没有 tvSub
   show28(9850, 60); show28(9851, 61);
   const tf0 = W.tf.length, p0 = W.push.length;
-  const a = (await call('POST', '/app/requests', { user: 'alice', body: { src: 'tv', id: 9850, season: 1 } }))[1].request.id;
+  const a = (await call('POST', '/app/requests', { user: 'u_alice00001', body: { src: 'tv', id: 9850, season: 1 } }))[1].request.id;
   stW = 0;
   await tick();
   let ra = row27(a);
@@ -2603,7 +2604,7 @@ const flow28 = () => { W.verifyOK = true; W.verifySeq = []; W.check = []; W.copy
   W.lib.tvSub = 'ram2';
   const s0 = W.sync.length;
   stW = 0;
-  const b = (await call('POST', '/app/requests', { user: 'alice', body: { src: 'tv', id: 9851, season: 1 } }))[1].request.id;
+  const b = (await call('POST', '/app/requests', { user: 'u_alice00001', body: { src: 'tv', id: 9851, season: 1 } }))[1].request.id;
   for (let i = 0; i < 20; i++){
     for (const t of [...W.tasks.keys()]) finishTask(t);
     await tick();
@@ -2738,7 +2739,7 @@ const flow28 = () => { W.verifyOK = true; W.verifySeq = []; W.check = []; W.copy
     return root;
   };
   ['A', 'B'].forEach((tag, i) => env.DB.db.prepare(`INSERT INTO tj_req (src, tmdb, season, title, users, stage, note, data, created, updated, since, next)
-    VALUES ('movie', ?, 0, 'deep', '["alice"]', 'clean', '', ?, 1, 1, 1, 0)`).run(9857 + i, JSON.stringify({ file: deep(tag), cur: { tid: 1, t: 'x' }, tried: [] })));
+    VALUES ('movie', ?, 0, 'deep', '["u_alice00001"]', 'clean', '', ?, 1, 1, 1, 0)`).run(9857 + i, JSON.stringify({ file: deep(tag), cur: { tid: 1, t: 'x' }, tried: [] })));
   show28(9859, 67);
   const h = insTv28('queued', { dup: 0 }, 9859);
   const s0 = W.sync.length, p0 = W.push.length;
@@ -2900,7 +2901,7 @@ const stHook28 = (status, body) => { const h = { asks: 0 };
     return root;
   };
   [['A', 12, 12], ['B', 6, 0]].forEach(([tag, k, m2], i) => env.DB.db.prepare(`INSERT INTO tj_req (src, tmdb, season, title, users, stage, note, data, created, updated, since, next)
-    VALUES ('movie', ?, 0, 'bud', '["alice"]', 'clean', '', ?, 1, 1, 1, 0)`).run(9866 + i, JSON.stringify({ file: deep(tag, k, m2), cur: { tid: 1, t: 'x' }, tried: [] })));
+    VALUES ('movie', ?, 0, 'bud', '["u_alice00001"]', 'clean', '', ?, 1, 1, 1, 0)`).run(9866 + i, JSON.stringify({ file: deep(tag, k, m2), cur: { tid: 1, t: 'x' }, tried: [] })));
   const s0 = W.sync.length;
   stW = 0;
   await tick();
@@ -3361,7 +3362,7 @@ env.DB.prepare = prepSt;
     for (let i = 0; i < n; i++){
       const tmdb = 29000 + (seq++), t = Date.now();
       out.push(Number(env.DB.db.prepare(`INSERT INTO tj_req (src, tmdb, season, title, users, stage, note, data, created, updated, since, next, bid)
-        VALUES ('movie', ?, 0, 's', '["alice"]', 'ready', '', ?, ?, ?, ?, ?, ?)`)
+        VALUES ('movie', ?, 0, 's', '["u_alice00001"]', 'ready', '', ?, ?, ?, ?, ?, ?)`)
         .run(tmdb, JSON.stringify({ item: 'Ready' + tmdb + '.[auto-m' + tmdb + '-r0].mkv', kind: 'file', tag: '' }), t, t, since ?? t, t + 3600e3, bid).lastInsertRowid));
     }
     return out;
@@ -3376,7 +3377,7 @@ env.DB.prepare = prepSt;
       W.tasks.set(task, { id: task, phase: 'PHASE_TYPE_RUNNING', progress: Math.round(p * 100), file_id: fid, file_name: name });
       const d = { task, file: fid, fname: name, cur: { tid: 1, t: 'x' }, tried: [], ...(p > 0 || pat != null ? { pmax: p, pat: t - (pat ?? M) } : {}) };
       out.push({ task, id: Number(env.DB.db.prepare(`INSERT INTO tj_req (src, tmdb, season, title, users, stage, note, data, created, updated, since, next, bid)
-        VALUES ('movie', ?, 0, 'd', '["bob"]', 'download', '', ?, ?, ?, ?, 0, ?)`).run(tmdb, JSON.stringify(d), t, t, t - ago, bid).lastInsertRowid) });
+        VALUES ('movie', ?, 0, 'd', '["u_bob0000001"]', 'download', '', ?, ?, ?, ?, 0, ?)`).run(tmdb, JSON.stringify(d), t, t, t - ago, bid).lastInsertRowid) });
     }
     return out;
   };
@@ -3385,7 +3386,7 @@ env.DB.prepare = prepSt;
     const tmdb = 29000 + (seq++), t = Date.now(), job = 59000 + seq;
     W.job[job] = { finished: false, success: false, bytes: 1, total: 10 };
     env.DB.db.prepare(`INSERT INTO tj_req (src, tmdb, season, title, users, stage, note, data, created, updated, since, next, bid)
-      VALUES ('tv', ?, 1, 'rn', '["bob"]', 'rename', '', ?, ?, ?, ?, 0, ?)`)
+      VALUES ('tv', ?, 1, 'rn', '["u_bob0000001"]', 'rename', '', ?, ?, ?, ?, 0, ?)`)
       .run(tmdb, JSON.stringify({ fname: 'Ren' + tmdb, fkind: 'dir', org: 1, job, newname: 'Ren' + tmdb + '.S01', rb: 1, rbAt: t + 3600e3, cur: { tid: 1, t: 'x' }, tried: [] }), t, t, t, bid);
     return job;
   };
@@ -3409,7 +3410,7 @@ env.DB.prepare = prepSt;
   };
   /* 慢种：每一轮之前往前走一点（0.5%），一直有进度，不算停住（2.9 复查：10 分钟没有进度算停住了） */
   const slow = (task) => () => { const x = W.tasks.get(task); if (x) x.progress += 0.5; };
-  const gate = async () => (await flowGet('alice'))[2].gate;
+  const gate = async () => (await flowGet('u_alice00001'))[2].gate;
 
   /* ① 所有人加起来只有 5 部、前面什么都没有、最近也没人提交：马上开（2.6 的「前面没有」，两种都一样；有效的凑批数是 5） */
   for (const smart of [true, false]){
@@ -3435,7 +3436,7 @@ env.DB.prepare = prepSt;
     ready29(5, 7); const dl = down29(3, 7, 4 * M, 0.5);
     await tick();
     const g = await gate();
-    const fb = (await flowGet('bob'))[2].gate;
+    const fb = (await flowGet('u_bob0000001'))[2].gate;
     const w = (await mine()).filter(x => x.stage === 'ready');
     if (smart){
       ok(launched() === 0 && g.ready === 5 && g.need === 8 && g.full === 16 && /^所有人加起来能凑 8 部：等前面 3 部清洗好（约 \d+ 分钟）$/.test(g.why) &&
@@ -3518,7 +3519,7 @@ env.DB.prepare = prepSt;
     const tmdb = 29000 + (seq++), fid = 'hz' + tmdb, name = 'Hyst' + tmdb + '.2019.1080p.mkv', t = Date.now();
     W.files.set(fid, { id: fid, name, kind: 'drive#file', parent_id: 'AUTO', size: '100', phase: 'PHASE_TYPE_COMPLETE', trashed: false });
     env.DB.db.prepare(`INSERT INTO tj_req (src, tmdb, season, title, users, stage, note, data, created, updated, since, next, bid)
-      VALUES ('movie', ?, 0, 'h', '["bob"]', 'ready', '', ?, ?, ?, ?, 0, 22)`).run(tmdb, JSON.stringify({ item: name, kind: 'file', file: fid }), t, t, t);
+      VALUES ('movie', ?, 0, 'h', '["u_bob0000001"]', 'ready', '', ?, ?, ?, ?, 0, 22)`).run(tmdb, JSON.stringify({ item: name, kind: 'file', file: fid }), t, t, t);
     const r6 = await runTicks(1);
     if (smart) ok(r6.at === 1 && W.batchCalls.length === 1 && W.batchCalls[0].items.length === 2 && /前面没有/.test(r6.why),
                   '2.9：只有 1 部、另一次提交的一部这一轮就加好追踪码：先不开，等它一起开 2 部（不开两个一部的批）', { r6, n: W.batchCalls.map(b => b.items.length) });
@@ -3528,7 +3529,7 @@ env.DB.prepare = prepSt;
   ready29(1, 21, Date.now() - 31 * M);
   const tz = Date.now();
   env.DB.db.prepare(`INSERT INTO tj_req (src, tmdb, season, title, users, stage, note, data, created, updated, since, next, bid)
-    VALUES ('movie', ?, 0, 'h', '["bob"]', 'clean', '', '{"file":"nope","cur":{"tid":1,"t":"x"},"tried":[]}', ?, ?, ?, ?, 22)`).run(29000 + (seq++), tz, tz, tz, tz);
+    VALUES ('movie', ?, 0, 'h', '["u_bob0000001"]', 'clean', '', '{"file":"nope","cur":{"tid":1,"t":"x"},"tried":[]}', ?, ?, ?, ?, 22)`).run(29000 + (seq++), tz, tz, tz, tz);
   r = await runTicks(1);
   ok(r.at === 1 && W.batchCalls[0].items.length === 1 && /最早的一部等了 3\d 分钟/.test(r.why), '2.9：只有 1 部、到了最晚开批：不再等「马上清洗好」的那一部（硬上限）', r);
 
@@ -3569,7 +3570,7 @@ env.DB.prepare = prepSt;
       // 3.3.7：单个传输在传时看共用预算——三部文件夹补传占 12 路（16 里只空 4 路，不到 8 路）才挡着
       for (const j of [4902, 4903, 4904]){
         env.DB.db.prepare(`INSERT INTO tj_req (src, tmdb, season, title, users, stage, note, data, created, updated, since, next)
-          VALUES ('movie', ?, 0, 'solo', '["bob"]', 'copy', '', ?, 1, 1, 1, ?)`).run(29000 + (seq++), JSON.stringify({ item: 'solo' + j, kind: 'dir', tag: '', job: j }), Date.now() + 3600e3);
+          VALUES ('movie', ?, 0, 'solo', '["u_bob0000001"]', 'copy', '', ?, 1, 1, 1, ?)`).run(29000 + (seq++), JSON.stringify({ item: 'solo' + j, kind: 'dir', tag: '', job: j }), Date.now() + 3600e3);
         W.job[j] = { finished: false, success: false, bytes: 1, total: 10 };
       }
     },
@@ -3698,7 +3699,7 @@ env.DB.prepare = prepSt;
   ready29(5, 7, Date.now() - 24 * M);
   { const t = Date.now();
     env.DB.db.prepare(`INSERT INTO tj_req (src, tmdb, season, title, users, stage, note, data, created, updated, since, next, bid)
-      VALUES ('tv', ?, 1, 'ck', '["bob"]', 'check', '', '{"cur":{"tid":1,"t":"x"},"tried":[]}', ?, ?, ?, ?, 7)`).run(29000 + (seq++), t, t, t, t + 4 * M); }
+      VALUES ('tv', ?, 1, 'ck', '["u_bob0000001"]', 'check', '', '{"cur":{"tid":1,"t":"x"},"tried":[]}', ?, ?, ?, ?, 7)`).run(29000 + (seq++), t, t, t, t + 4 * M); }
   await tick();
   g = await gate();
   ok(launched() === 0 && g.need === 6 && g.why === '所有人加起来能凑 6 部：等前面 1 部清洗好' && g.launchBy === g.oldest + 30 * M,
@@ -3906,20 +3907,20 @@ env.DB.prepare = prepSt;
   env.DB.db.exec('DELETE FROM tj_req');
   mv28(9911, [70, 71]); mv28(9912, [70, 72]); mv28(9913, [70]);
   const push0 = W.push.length;
-  const n1 = (await call('POST', '/app/requests', { user: 'alice', body: { src: 'movie', id: 9911 } }))[1].request.id;
+  const n1 = (await call('POST', '/app/requests', { user: 'u_alice00001', body: { src: 'movie', id: 9911 } }))[1].request.id;
   W.pushSeq = ['bad'];
   await tick();
   ok(row27(n1).d.tried.includes(70) && JSON.parse(env.DB.db.prepare("SELECT v FROM tj_kv WHERE k = 'bad:tid'").get().v)['movie:70'],
      '3.0：影片库说「该帖没有种子附件，也没有磁力链接」→ 记进 bad:tid', row27(n1).d);
-  const n2 = (await call('POST', '/app/requests', { user: 'alice', body: { src: 'movie', id: 9912 } }))[1].request.id;
-  const n3 = (await call('POST', '/app/requests', { user: 'alice', body: { src: 'movie', id: 9913 } }))[1].request.id;
+  const n2 = (await call('POST', '/app/requests', { user: 'u_alice00001', body: { src: 'movie', id: 9912 } }))[1].request.id;
+  const n3 = (await call('POST', '/app/requests', { user: 'u_alice00001', body: { src: 'movie', id: 9913 } }))[1].request.id;
   front(); await tick();
   const pushed70 = W.push.slice(push0).filter(x => x.tid === 70).length;
   ok(pushed70 === 1 && row27(n2).stage === 'download' && W.push.slice(push0).some(x => x.tid === 72) && logs27(n2).some(m => /跳过 1 个没有种子的帖子/.test(m)),
      '3.0：别的请求不再推这个帖子，直接推下一个规格', { pushed70, n2: row27(n2).stage });
   ok(row27(n3).stage === 'failed' && row27(n3).d.code === 'nores' && /所有规格都试过了/.test(row27(n3).note),
      '3.0：只剩没有种子的帖子 → 一次都不推，直接失败 nores（note 照旧）', { stage: row27(n3).stage, note: row27(n3).note });
-  const [, appList] = await call('GET', '/app/requests', { user: 'alice' });
+  const [, appList] = await call('GET', '/app/requests', { user: 'u_alice00001' });
   const mineF = appList.items.find(x => x.id === n3);
   ok(mineF && mineF.state === 'failed' && !('code' in mineF) && !('note' in mineF), '3.0：App 的接口一个字没动（不带 code）', mineF);
 
@@ -3960,7 +3961,7 @@ env.DB.prepare = prepSt;
   env.DB.db.exec('DELETE FROM tj_req');
   LAYOUT[61] = () => ['Movie：Bad? 1080p ', [['Movie：Bad？.mkv', 5e9]]];
   mv28(9961, [61]);
-  const m = (await call('POST', '/app/requests', { user: 'alice', body: { src: 'movie', id: 9961 } }))[1].request.id;
+  const m = (await call('POST', '/app/requests', { user: 'u_alice00001', body: { src: 'movie', id: 9961 } }))[1].request.id;
   await tick();
   for (const t of [...W.tasks.keys()]) finishTask(t);
   front(); await tick();
@@ -3977,7 +3978,7 @@ env.DB.prepare = prepSt;
   const ins = (stage, data, extra = {}) => {
     const t = Date.now(), tmdb = 7600 + (seq++);
     return Number(env.DB.db.prepare(`INSERT INTO tj_req (src, tmdb, season, title, users, stage, note, data, created, updated, since, next, bid, bat)
-      VALUES ('movie', ?, 0, 'x', '["alice"]', ?, '', ?, ?, ?, ?, ?, ?, ?)`)
+      VALUES ('movie', ?, 0, 'x', '["u_alice00001"]', ?, '', ?, ?, ?, ?, ?, ?, ?)`)
       .run(tmdb, stage, JSON.stringify(data), t, t, extra.since ?? t - 60000, extra.next ?? t + 3600e3, extra.bid ?? 0, extra.bat ?? 0).lastInsertRowid);
   };
   const row = (id) => { const x = env.DB.db.prepare('SELECT stage, bat, note, data, next FROM tj_req WHERE id = ?').get(id); return { ...x, d: JSON.parse(x.data) }; };
@@ -4098,9 +4099,9 @@ env.DB.prepare = prepSt;
   const S1 = runBatch(5261, 16, 14);
   env.DB.db.prepare('UPDATE tj_req SET users = ? WHERE bat = ?').run('["auto"]', S1.id);
   const S2 = runBatch(5262, 16, 0);
-  env.DB.db.prepare('UPDATE tj_req SET users = ? WHERE bat = ?').run('["carol"]', S2.id);
-  const [, , fc] = await flowGet('carol');
-  const [, , fd] = await flowGet('dave');
+  env.DB.db.prepare('UPDATE tj_req SET users = ? WHERE bat = ?').run('["u_Carol0000001"]', S2.id);
+  const [, , fc] = await flowGet('u_Carol0000001');
+  const [, , fd] = await flowGet('u_ming000001');
   ok(fc.batch && fc.batch.id === S2.id && fc.batch.mine.length === S2.mem.length && fd.batch === null && fd.gate === null,
      '3.1.3 /app/flow：两批在传时给有他的那一批；只有自动拉片的那一批不给任何用户', { carol: fc.batch && fc.batch.id, s2: S2.id, dave: fd });
 
@@ -4143,7 +4144,7 @@ env.DB.prepare = prepSt;
   const ins = (stage, data, extra = {}) => {
     const t = Date.now(), tmdb = 7400 + (seq++);
     return Number(env.DB.db.prepare(`INSERT INTO tj_req (src, tmdb, season, title, users, stage, note, data, created, updated, since, next, bid, bat)
-      VALUES ('movie', ?, 0, 'x', '["alice"]', ?, '', ?, ?, ?, ?, ?, ?, ?)`)
+      VALUES ('movie', ?, 0, 'x', '["u_alice00001"]', ?, '', ?, ?, ?, ?, ?, ?, ?)`)
       .run(tmdb, stage, JSON.stringify(data), t, t, extra.since ?? t - 60000, extra.next ?? t + 3600e3, extra.bid ?? 0, extra.bat ?? 0).lastInsertRowid);
   };
   const row = (id) => { const x = env.DB.db.prepare('SELECT stage, bat, note, data FROM tj_req WHERE id = ?').get(id); return { ...x, d: JSON.parse(x.data) }; };
@@ -4258,7 +4259,7 @@ env.DB.prepare = prepSt;
   const insTv = (stage, tmdb, season, data, extra = {}) => {
     const t = Date.now();
     return Number(env.DB.db.prepare(`INSERT INTO tj_req (src, tmdb, season, title, users, stage, note, data, created, updated, since, next, bid, bat)
-      VALUES ('tv', ?, ?, 'Show', '["alice"]', ?, '', ?, ?, ?, ?, ?, 0, ?)`)
+      VALUES ('tv', ?, ?, 'Show', '["u_alice00001"]', ?, '', ?, ?, ?, ?, ?, 0, ?)`)
       .run(tmdb, season, stage, JSON.stringify(data), t, t, extra.since ?? t - 60000, extra.next ?? t + 3600e3, extra.bat ?? 0).lastInsertRowid);
   };
   const tvItem = (tmdb, n) => 'Show.' + tmdb + '.S0' + n + '.[auto-tv' + tmdb + 's' + n + '-r1]';
@@ -4355,7 +4356,7 @@ env.DB.prepare = prepSt;
   reset26(); W.copyJobs = [];
   const t0 = Date.now();
   const id = Number(env.DB.db.prepare(`INSERT INTO tj_req (src, tmdb, season, title, users, stage, note, data, created, updated, since, next, bid, bat)
-    VALUES ('tv', 9301, 1, 'PkV', '["alice"]', 'copy', '', ?, ?, ?, ?, 0, 0, 0)`)
+    VALUES ('tv', 9301, 1, 'PkV', '["u_alice00001"]', 'copy', '', ?, ?, ?, ?, 0, 0, 0)`)
     .run(JSON.stringify({ item: 'PkV.S01.[auto-tv9301s1-r1]', kind: 'dir', tag: '', fromPk: 1, vtries: 1, job: 6101, cstart: t0 - 600000, cb: 1, cbAt: t0 }), t0, t0, t0 - 60000).lastInsertRowid);
   W.job[6101] = { finished: true, success: false, bytes: 0, total: 9, error: 'failed to open source object: can\'t download: Error "captcha_invalid" (9): Verification code is invalid' };
   await tick();
@@ -4408,7 +4409,7 @@ env.DB.prepare = prepSt;
   const ins = (stage, data, extra = {}) => {
     const t = Date.now(), tmdb = 9330 + (seq++);
     return Number(env.DB.db.prepare(`INSERT INTO tj_req (src, tmdb, season, title, users, stage, note, data, created, updated, since, next, bid, bat)
-      VALUES ('movie', ?, 0, 'x', '["alice"]', ?, '', ?, ?, ?, ?, ?, ?, ?)`)
+      VALUES ('movie', ?, 0, 'x', '["u_alice00001"]', ?, '', ?, ?, ?, ?, ?, ?, ?)`)
       .run(tmdb, stage, JSON.stringify(data), t, t, t - 60000, extra.next ?? t + 3600e3, 0, extra.bat ?? 0).lastInsertRowid);
   };
   const row = (id) => { const x = env.DB.db.prepare('SELECT stage, bat, note, data, next FROM tj_req WHERE id = ?').get(id); return { ...x, d: JSON.parse(x.data) }; };
@@ -4525,7 +4526,7 @@ env.DB.prepare = prepSt;
   const ins = (stage, data, extra = {}) => {
     const t = Date.now(), tmdb = 9460 + (seq++);
     return Number(env.DB.db.prepare(`INSERT INTO tj_req (src, tmdb, season, title, users, stage, note, data, created, updated, since, next, bid, bat)
-      VALUES ('movie', ?, 0, 'x', '["alice"]', ?, '', ?, ?, ?, ?, ?, ?, ?)`)
+      VALUES ('movie', ?, 0, 'x', '["u_alice00001"]', ?, '', ?, ?, ?, ?, ?, ?, ?)`)
       .run(tmdb, stage, JSON.stringify(data), t, t, t - 60000, extra.next ?? t + 3600e3, 0, extra.bat ?? 0).lastInsertRowid);
   };
   const row = (id) => { const x = env.DB.db.prepare('SELECT stage, bat, note, data, next FROM tj_req WHERE id = ?').get(id); return { ...x, d: JSON.parse(x.data) }; };
@@ -4590,7 +4591,7 @@ env.DB.prepare = prepSt;
   await call('POST', '/admin/api/links', { admin: true, body: {} });
   const t0 = Date.now();
   const ins = (stage, data, next) => Number(env.DB.db.prepare(`INSERT INTO tj_req (src, tmdb, season, title, users, stage, note, data, created, updated, since, next, bid, bat)
-      VALUES ('movie', ?, 0, 'x', '["alice"]', ?, '', ?, ?, ?, ?, ?, 0, 0)`).run(9500 + Math.floor(Math.random() * 1e6), stage, JSON.stringify(data), t0, t0, t0 - 60000, next).lastInsertRowid);
+      VALUES ('movie', ?, 0, 'x', '["u_alice00001"]', ?, '', ?, ?, ?, ?, ?, 0, 0)`).run(9500 + Math.floor(Math.random() * 1e6), stage, JSON.stringify(data), t0, t0, t0 - 60000, next).lastInsertRowid);
   const ready = [ins('ready', { item: 'G0.mkv', kind: 'file', tag: '' }, t0 + 3600e3), ins('ready', { item: 'G1.mkv', kind: 'file', tag: '' }, t0 + 3600e3)];
   // 一部走原生接口的补传在等人机验证（5 分钟后再看）：以前算「排队的单个传输」，挡着开批
   ins('copy', { item: 'Wait.Native.S01', kind: 'dir', tag: '', fromPk: 1, webTried: 1, vtries: 1, wait: 'pkverify' }, t0 + 5 * 60000);
@@ -4612,7 +4613,7 @@ env.DB.prepare = prepSt;
   W.files.set('hf1', { id: 'hf1', name: bad, kind: 'drive#folder', parent_id: 'AUTO', size: '10', phase: 'PHASE_TYPE_COMPLETE', trashed: false });
   const t0 = Date.now();
   const id = Number(env.DB.db.prepare(`INSERT INTO tj_req (src, tmdb, season, title, users, stage, note, data, created, updated, since, next, bid, bat)
-    VALUES ('tv', 9701, 1, '许愿吧，精灵', '["alice"]', 'ready', '', ?, ?, ?, ?, 0, 0, 0)`)
+    VALUES ('tv', 9701, 1, '许愿吧，精灵', '["u_alice00001"]', 'ready', '', ?, ?, ?, ?, 0, 0, 0)`)
     .run(JSON.stringify({ item: bad, kind: 'dir', tag: '[auto-tv9701s1-r1]', file: 'hf1' }), t0, t0, t0).lastInsertRowid);
   W.renames = [];
   await tick();
@@ -4634,7 +4635,7 @@ env.DB.prepare = prepSt;
   const ins = (stage, data, extra = {}) => {
     const t = Date.now(), tmdb = 9800 + (seq++);
     return Number(env.DB.db.prepare(`INSERT INTO tj_req (src, tmdb, season, title, users, stage, note, data, created, updated, since, next, bid, bat)
-      VALUES ('movie', ?, 0, 'x', '["alice"]', ?, '', ?, ?, ?, ?, ?, ?, ?)`)
+      VALUES ('movie', ?, 0, 'x', '["u_alice00001"]', ?, '', ?, ?, ?, ?, ?, ?, ?)`)
       .run(tmdb, stage, JSON.stringify(data), t, t, t - 60000, extra.next ?? t + 3600e3, 0, extra.bat ?? 0).lastInsertRowid);
   };
   const row = (id) => { const x = env.DB.db.prepare('SELECT stage, bat, note, data, next FROM tj_req WHERE id = ?').get(id); return { ...x, d: JSON.parse(x.data) }; };
@@ -4802,7 +4803,7 @@ env.DB.prepare = prepSt;
   const ins = (stage, data, extra = {}) => {
     const t = Date.now(), tmdb = extra.tmdb || 9900 + (seq++);
     return Number(env.DB.db.prepare(`INSERT INTO tj_req (src, tmdb, season, title, users, stage, note, data, created, updated, since, next, bid, bat)
-      VALUES (?, ?, 0, 'x', '["alice"]', ?, ?, ?, ?, ?, ?, ?, 0, ?)`)
+      VALUES (?, ?, 0, 'x', '["u_alice00001"]', ?, ?, ?, ?, ?, ?, ?, 0, ?)`)
       .run('movie', tmdb, stage, extra.note || '', JSON.stringify(data), t, t, extra.since ?? t - 60000, extra.next ?? (stage === 'failed' ? 0 : t + H), extra.bat ?? 0).lastInsertRowid);
   };
   const row = (id) => { const x = env.DB.db.prepare('SELECT stage, bat, note, data, next FROM tj_req WHERE id = ?').get(id); return x && { ...x, d: JSON.parse(x.data) }; };
@@ -4894,7 +4895,7 @@ env.DB.prepare = prepSt;
     setKv('pk:traffic', { at: Date.now(), since: Date.now() - 9 * H, used: 8 * T, limit: 4 * T, n: 2, nextAt: Date.now(), probeAt: 0, src: 'pikpak' });
     const ids = Array.from({ length: n }, (_, i) => ins('ready', { item: 'Rel' + i + '.mkv', file: video('Rel' + i + '.mkv'), kind: 'file', tag: '', bytes: (n - i) * G, wait: 'pktraffic' }));
     env.DB.db.exec(`UPDATE tj_req SET users = '["admin"]'`);
-    if (n) env.DB.db.prepare(`UPDATE tj_req SET users = '["admin","alice"]' WHERE id = ?`).run(ids[0]);      // 最大的那部有人等
+    if (n) env.DB.db.prepare(`UPDATE tj_req SET users = '["admin","u_alice00001"]' WHERE id = ?`).run(ids[0]);      // 最大的那部有人等
     W.hook = (u, m, body) => { if (u.pathname !== '/api/link/batch-copy') return null; W.tf.push(['batch-copy', body]); W.batchCalls.push(body); const j = 9000 + W.batchCalls.length; W.job[j] = { finished: false, success: false, bytes: 1, total: 50 * G, speed: 9e6, transfers: 0, totalTransfers: body.items.length }; W.batchRun[body.key] = j; return J({ jobid: j, total: 50 * G, files: body.items.length }); };
     return ids;
   };
@@ -4954,7 +4955,7 @@ env.DB.prepare = prepSt;
   W.over = OVER;
   ids = Array.from({ length: 8 }, (_, i) => { W.versions['movie:' + (9700 + i)] = [{ tid: 700 + i, title: 'V' + i, mb: 5000 }, { tid: 800 + i, title: 'W' + i, mb: 5000 }];
     return ins('ready', { item: 'Sw' + i + '.mkv', file: video('Sw' + i + '.mkv', 'OLD'), kind: 'file', tag: '', dup: 0, bytes: 5 * G, wait: 'pktraffic', cur: { tid: 800 + i, t: 'W' + i, mb: 5000 }, tried: [700 + i] }, { tmdb: 9700 + i }); });
-  env.DB.db.exec(`UPDATE tj_req SET users = '["admin"]'`); env.DB.db.prepare(`UPDATE tj_req SET users = '["alice"]' WHERE id = ?`).run(ids[5]);
+  env.DB.db.exec(`UPDATE tj_req SET users = '["admin"]'`); env.DB.db.prepare(`UPDATE tj_req SET users = '["u_alice00001"]' WHERE id = ?`).run(ids[5]);
   const push0 = W.push.length;
   await cfg({ pkUser: 'spare@x.com', pkPass: 'pkpass' });
   W.over = '';                                                     // 新账号没用完
@@ -5406,7 +5407,7 @@ env.DB.prepare = prepSt;
       const { B, ...dd } = data, bat = B ? batch(B) : 0;
       W.job[9732] = { finished: false, success: false, bytes: 1e9, total: 9e9, speed: 9e6, eta: 900 };
       ins(stage, { ...dd, ...(bat ? { batch: bat } : {}) }, { since: Date.now() - 6e5, ...extra, bat });
-      const x = (await call('GET', '/app/requests', { user: 'alice' }))[1].items[0], f = (await call('GET', '/app/flow', { user: 'alice' }))[1];
+      const x = (await call('GET', '/app/requests', { user: 'u_alice00001' }))[1].items[0], f = (await call('GET', '/app/flow', { user: 'u_alice00001' }))[1];
       rowsOut.push([name, card(x), top(f), x.hint || '—']);
       ok(want.test(card(x)) && top(f) === flow && (/^[a-z]*$/.test(hint) ? (x.hintCode || '') === hint : x.hint === hint), '3.5.8 用户看到的：' + name, { card: card(x), flow: top(f), hint: x.hint, code: x.hintCode });
       ok(!INNER.test((x.hint || '') + (f.gate && f.gate.why || '')) && !('note' in x) && !('spec' in x), '3.5.8 没有内部的话：' + name, { x, f });
@@ -5444,7 +5445,7 @@ env.DB.prepare = prepSt;
     W.lib = { ...W.lib, mode: '', found: {} };
     const f1 = F(), f2 = F({ code: 'nores' }, { tmdb: 9801 }), f3 = F({ code: 'verify', lastStage: 'verify', cstart: 1, revEnd: 1 }, { tmdb: 9802 }), f4 = F({ revEnd: 1 }), f5 = F({ revEnd: 1 }), f6 = F({ revEnd: 1 });
     env.DB.db.exec('UPDATE tj_req SET data = json_set(data, \'$.revEnd\', 1) WHERE id IN (' + [f1, f2].join(',') + ')');
-    users(f4, 'mallory', 'u_Mallory000001'); users(f5, 'mallory', 'bob'); users(f6, 'admin');
+    users(f4, 'mallory', 'u_Mallory000001'); users(f5, 'mallory', 'u_bob0000001'); users(f6, 'admin');
     W.lib.found = { m9801: { path: '/ram/有了.[auto-m9801-r3].mkv', code: 3, kind: 'movie' }, m9802: { path: '/auto/一半.[auto-m9802-r' + f3 + '].mkv', auto: 1, code: f3, kind: 'movie' } };
     const up = env.DB.db.prepare('SELECT updated FROM tj_req WHERE id = ?').get(f1).updated;
     await hour();
@@ -5472,7 +5473,7 @@ env.DB.prepare = prepSt;
 
   /* 3.5.13 App 上的百分比不倒退；知道哪天接着来的给时刻；详情页也问得到「为什么在等」 */
   {
-    const app = async (id) => (await call('GET', '/app/requests', { user: 'alice' }))[1].items.find(x => x.id === id);
+    const app = async (id) => (await call('GET', '/app/requests', { user: 'u_alice00001' }))[1].items.find(x => x.id === id);
     const seen = (x) => [x.stage, x.step, x.pct, x.hintCode || ''].join();
     await setup(); W.versions['movie:9811'] = [{ tid: 1, title: 'A', mb: 1000 }, { tid: 2, title: 'B', mb: 1000 }];
     const a = ins('ready', { item: 'Bad.mkv', file: video('Bad.mkv'), kind: 'file', tag: '', dup: 0, tried: [], cur: { tid: 1, t: 'A', mb: 1000 }, vers: [{ tid: 1, t: 'A', mb: 1000 }, { tid: 2, t: 'B', mb: 1000 }], versAt: Date.now() }, { tmdb: 9811 });
@@ -5499,7 +5500,7 @@ env.DB.prepare = prepSt;
     setKv('pk:traffic', { at: Date.now(), since: Date.now(), used: 8 * T, limit: 4 * T, n: 0, nextAt: Date.now() + H, probeAt: Date.now(), src: 'pikpak', resetAt: back });
     W.versions['movie:9814'] = [{ tid: 1, title: 'A', mb: 1000 }]; W.catalog.movie = [{ id: 9814, title: 'D', year: '2026' }];
     const d = ins('ready', { item: 'D.mkv', kind: 'file', tag: '', wait: 'pktraffic' }, { tmdb: 9814 }), dv = await app(d);
-    const [, det] = await call('GET', '/app/detail?src=movie&id=9814', { user: 'bob' }), [, cat] = await call('GET', '/app/catalog?src=movie&q=D', { user: 'bob' });
+    const [, det] = await call('GET', '/app/detail?src=movie&id=9814', { user: 'u_bob0000001' }), [, cat] = await call('GET', '/app/catalog?src=movie&q=D', { user: 'u_bob0000001' });
     ok(dv.hintCode === 'busy' && dv.hintAt === back && det.req.hintCode === 'busy' && det.req.hintAt === back && cat.items.length > 0 && cat.items.every(x => !x.req || !('hintCode' in x.req) && !('hintAt' in x.req)),
        '3.5.13：等流量的给出哪天接着来；详情页也带，目录不带', { dv, det: det.req, cat: cat.items && cat.items[0] });
     env.DB.db.exec("DELETE FROM tj_kv WHERE k = 'pk:traffic'"); W.catalog.movie = [];
@@ -5558,7 +5559,7 @@ env.DB.prepare = prepSt;
     W.copyJobs = [9762, 9763]; W.job[9762] = W.job[9763] = { finished: false, success: false, bytes: 1, total: 9e12, speed: 9e6 };
     await again();
     ok(!copies(0, 'ApSolo.mkv').length && row(c1).d.wait === 'appshold' && !row(c1).d.ctries && copies(0, 'ApSoloP.mkv').length === 1, '3.5.10：单个传输也管，真人的照传', { a: row(c1), p: row(c2) });
-    env.DB.db.exec("UPDATE tj_req SET users = json_insert(users, '$[#]', 'alice') WHERE id = " + c1); due(c1); await again();
+    env.DB.db.exec("UPDATE tj_req SET users = json_insert(users, '$[#]', 'u_alice00001') WHERE id = " + c1); due(c1); await again();
     ok(copies(0, 'ApSolo.mkv').length === 1 && !row(c1).d.wait, '3.5.10：有人跟上了 → 马上传', row(c1));
     /* 停住的自动拉片不挡真人的批量；App 上也不把它们算进「等着的」 */
     await start(5, { used: 760 * G }); const c3 = ins('copy', { item: 'Solo3.mkv', kind: 'file', tag: '', bytes: 60 * G }, { next: 0 }); sys(c3); await again();
@@ -5627,7 +5628,7 @@ env.DB.prepare = prepSt;
     const add = async (tmdb, o = {}) => { W.versions['movie:' + tmdb] = [{ tid: tmdb, title: 'H', mb: 60 * 1024 }]; return (await call('POST', '/admin/api/add', { admin: true, body: { src: 'movie', id: tmdb, ...o } }))[1]; };
     await start(5, { used: 760 * G });
     const h1 = (await add(12101, { hand: 1 })).request.id, h2 = (await add(12102, { hand: true })).request.id, n1 = (await add(12103)).request.id, n2 = (await add(12104, { hand: 0 })).request.id;
-    const [, uj] = await call('POST', '/app/requests', { user: 'alice', body: { src: 'movie', id: 12101, hand: 1 } });
+    const [, uj] = await call('POST', '/app/requests', { user: 'u_alice00001', body: { src: 'movie', id: 12101, hand: 1 } });
     ok(row(h1).d.hand === 1 && row(h2).d.hand === 1 && !row(n1).d.hand && !row(n2).d.hand && uj.joined === 1 && !('hand' in uj.request), '3.5.10：add 带 hand → 记上；不带的不记；App 上看不到', [row(h1).d, row(n1).d]);
     env.DB.db.exec(`UPDATE tj_req SET stage = 'cancelled' WHERE id IN (${[h1, h2, n1, n2].join(',')})`);
     a1 = auto(1, 60); a2 = auto(2, 60, { hand: 1 }); await again();
@@ -5709,13 +5710,13 @@ env.DB.prepare = prepSt;
   ok(v0 === '85,86' && wr().vers.map(x => x.tid).join() === '85,86' && wr().versAt > 0 && wr().want === 8 && pw.length === 1 && pw[0].tid === 85 && (await state()).forceAdd === 1, '3.4.2：want: 8 → 写着全 4 集的不要，重取版本表也筛；state.forceAdd = 1', { v0, d: wr(), p: W.push });
   W.versions['tv:9994:1'] = [{ tid: 87, title: '全4集', mb: 1, total: 4 }];
   const [w4] = await call('POST', '/admin/api/add', { admin: true, body: { src: 'tv', id: 9994, season: 1, force: 1, want: 8 } });
-  const [w2, wj] = await call('POST', '/app/requests', { user: 'alice', body: { src: 'tv', id: 9994, season: 1, force: 1, want: 8 } });
+  const [w2, wj] = await call('POST', '/app/requests', { user: 'u_alice00001', body: { src: 'tv', id: 9994, season: 1, force: 1, want: 8 } });
   ok(w4 === 404 && w2 === 200 && row(wj.request.id).d.want === undefined && row(wj.request.id).d.dup === undefined, '3.4.2：都不够 → 404 none；App 用户带 force / want 不认', { w4, w2 });
   const rf = video('Rs.mkv');
   const rs = ins('failed', { item: 'Rs.mkv', file: rf, kind: 'file', tag: '', lastStage: 'copy', code: 'verify', tried: [1, 2], vtries: 3, cur: { tid: 3 } }, { since: Date.now() });
   const [rc] = await call('POST', '/admin/api/req', { admin: true, body: { id: rs, act: 'reset' } });
   const rr = env.DB.db.prepare('SELECT stage, users, data FROM tj_req WHERE id = ?').get(rs), rd = JSON.parse(rr.data);
-  ok(rc === 200 && rr.stage === 'queued' && rr.users === '["alice"]' && rd.tried.length === 0 && !rd.file && !rd.item && !rd.vtries && W.files.get(rf).trashed, '3.4.1：reset → 回到排队、试过的清零、旧文件丢掉、申请人留着', rr);
+  ok(rc === 200 && rr.stage === 'queued' && rr.users === '["u_alice00001"]' && rd.tried.length === 0 && !rd.file && !rd.item && !rd.vtries && W.files.get(rf).trashed, '3.4.1：reset → 回到排队、试过的清零、旧文件丢掉、申请人留着', rr);
 
   /* ══ 3.5.14 下下来的是别的片子：PikPak 一报名字就比；别的写法（英文名、繁体、日文、乱码、别的规格）不误伤 ══ */
   {
@@ -5965,6 +5966,65 @@ env.DB.prepare = prepSt;
     const [s2, j2] = await call('POST', '/app/requests', { user: P, body: { src: 'movie', id: 64001 } });
     ok(s1 === 401 && s2 === 200 && j2.created === 1 && kv('gone:' + P) === null, '3.5.14：停用的时候不能加新的，恢复了马上能加；以前问到的「没有」作废', { s1, s2, j2 });
     W.hook = null; W.acct = {}; env.DB.db.exec("DELETE FROM tj_kv WHERE k LIKE 'gone:%' OR k LIKE 'u:%'"); env.DB.db.exec('DELETE FROM tj_req');
+  }
+
+  /* ══ 3.5.14 「我的请求」、提交、凑批进度先认人：编号的样子得对、账户得在、一小时再问一次；带登录令牌的以令牌为准；一天新加的有上限 ══ */
+  {
+    await setup(); env.DB.db.exec("DELETE FROM tj_kv WHERE k LIKE 'gone:%' OR k LIKE 'u:%'"); env.DB.db.exec('DELETE FROM tj_log');
+    const A = 'u_Zhao0000001', B9 = 'u_Qian0000001', st = async (m, p, o) => (await call(m, p, o))[0];
+    W.acct = { [A]: 'active', [B9]: 'active' };
+    const seen5 = ins('ready', { item: 'Z.mkv' }, { next: Date.now() + H });
+    env.DB.db.prepare('UPDATE tj_req SET users = ? WHERE id = ?').run('["admin","laowang","u_Nobody000001"]', seen5);
+    const reads = async (user, headers) => [await st('GET', '/app/requests', { user, headers }), await st('GET', '/app/flow', { user, headers })];
+    const bad = []; for (const u of ['admin', 'laowang', 'u_Nobody000001', 'u_x', '%00']) bad.push(await reads(u), [await st('POST', '/app/requests', { user: u, body: { src: 'movie', id: 550 } }), await st('POST', '/app/requests/batch', { user: u, body: { items: [{ src: 'movie', id: 550 }] } })]);
+    ok(bad.flat().every(x => x === 401), '3.5.14：写 admin、老用户名、编的编号 → 看不了也加不了', bad);
+    ok((await reads()).join() === '401,401' && (await reads(A)).join() === '200,200' && (await call('GET', '/app/requests', { user: A }))[1].items.length === 0, '3.5.14：没登录的照旧 401，真账户照常看自己的');
+    /* 问到「在」的管一小时；账户服务问不成的时候，7 天里问到过的照旧 */
+    let asks = 0; W.hook = (u) => { if (u.host === 'security.cuven.us') asks++; };
+    await reads(A); W.acct[A] = 'paused'; const c1 = await reads(A), n1 = asks;
+    advance(H + M); const c2 = await reads(A);
+    ok(n1 === 0 && c1.join() === '200,200' && c2.join() === '401,401' && kv('u:' + A) === null, '3.5.14：问到「在」的一小时里不再问；停用以后最多一小时就进不来（以前 7 天）', { n1, c1, c2 });
+    W.acct[A] = 'active'; await reads(A); advance(3 * 24 * H);
+    const oops = []; for (const how of [() => J({ error: 'x' }, 503), () => J({ error: 'not_found' }, 404), () => J('<html>'), () => { throw new Error('down'); }]){
+      W.hook = (u) => u.host === 'security.cuven.us' ? how() : null; oops.push(await st('GET', '/app/requests', { user: A }), await st('GET', '/app/requests', { user: B9 })); }
+    ok(oops.join() === '200,503,200,503,200,503,200,503', '3.5.14：账户服务问不成：7 天里认过的照常用，没认过的回 503 稍后再试', oops);
+    W.hook = null; setKv('u:' + A, 1);
+    ok((await reads(A)).join() === '200,200' && kv('u:' + A) > 1, '3.5.14：老版本记的「在」（1）重新问一次');
+
+    /* 带登录令牌的（下一版 App）：绑了 SECURITY 才认 */
+    const got = []; let down = 0;
+    const T5 = (t, u, h) => ({ user: u, headers: { authorization: 'Bearer ' + t, 'user-agent': 'Cuven/99 iPhone', 'cf-connecting-ip': '203.0.113.7', ...h } });
+    ok((await st('GET', '/app/requests', T5('tok-b', A))) === 200, '3.5.14：没绑账户服务：令牌当没带，照编号认');
+    env.SECURITY = { fetch: async (url, init) => { const h = new Headers(init.headers); got.push([url, h.get('authorization'), h.get('user-agent'), h.get('cf-connecting-ip')]);
+      if (down) throw new Error('down');
+      const id = { 'Bearer tok-a': A, 'Bearer tok-b': B9 }[h.get('authorization')];
+      return id ? J({ user: { id, name: 'x' }, session: {} }) : J({ error: { code: 'unauthorized' } }, 401); } };
+    const t1 = [await st('GET', '/app/requests', T5('tok-a', A)), await st('GET', '/app/flow', T5('tok-a', A)), await st('GET', '/app/requests', T5('tok-a', undefined))];
+    ok(t1.join() === '200,200,200' && got.length === 1 && got[0].join() === 'https://security.cuven.us/v1/me,Bearer tok-a,Cuven/99 iPhone,203.0.113.7', '3.5.14：带令牌的问一次账户服务，设备的 User-Agent 和 IP 原样带上；5 分钟里不重复问', { t1, got });
+    const t2 = [await st('GET', '/app/requests', T5('tok-b', A)), await st('GET', '/app/requests', T5('bad', A)), await st('POST', '/app/requests/batch', { ...T5('tok-b', A), body: { items: [{ src: 'movie', id: 65001 }] } })];
+    down = 1; const t3 = [await st('GET', '/app/requests', T5('tok-c', A)), await st('GET', '/app/requests', T5('tok-c', undefined)), await st('GET', '/app/requests', T5('tok-c', 'admin'))]; down = 0;
+    W.versions['movie:65002'] = [{ tid: 65002, title: '花岗岩港戊', mb: 900 }];
+    const [t4, j4] = await call('POST', '/app/requests', { ...T5('tok-b', undefined), body: { src: 'movie', id: 65002 } });
+    ok(t2.join() === '401,401,401' && t3.join() === '200,503,401' && t4 === 200 && JSON.parse(env.DB.db.prepare('SELECT users FROM tj_req WHERE id = ?').get(j4.request.id).users).join() === B9,
+       '3.5.14：令牌和编号对不上、令牌不对的不收；账户服务问不成照编号认；加的请求记在令牌那个人名下', { t2, t3, t4, j4 });
+    const all5 = JSON.stringify([env.DB.db.prepare('SELECT k, v FROM tj_kv').all(), env.DB.db.prepare('SELECT msg FROM tj_log').all()]);
+    ok(!/tok-[abc]/.test(all5), '3.5.14：令牌不存、不进日志');
+    delete env.SECURITY;
+
+    /* 一天新加的：100 部；跟上别人的、别人的、站长的不算 */
+    env.DB.db.exec('DELETE FROM tj_req');
+    for (let i = 0; i < 99; i++){ const id = ins('done', {}, { tmdb: 66000 + i, since: Date.now() - H }); env.DB.db.prepare('UPDATE tj_req SET users = ?, created = ? WHERE id = ?').run(JSON.stringify([A, B9]), Date.now() - H, id); }
+    const live5 = ins('queued', {}, { tmdb: 66200, next: Date.now() + 99 * H });
+    const add = (user, ...ids) => call('POST', '/app/requests/batch', { user, body: { items: ids.map(id => ({ src: 'movie', id })) } });
+    const [, d1] = await add(A, 66200, 66201, 66202), [, d2] = await add(B9, 66203);
+    const [s3, j3] = await call('POST', '/app/requests', { user: A, body: { src: 'movie', id: 66204 } });
+    ok(d1.items.map(x => x.result + (x.cap || '')).join() === 'joined,created,limitday' && d2.items[0].result === 'created' && s3 === 429 && j3.cap === 'day' && j3.error.startsWith('现在排队的请求太多'),
+       '3.5.14：一个账户 24 小时里最多新加 100 部；跟上别人的不算，别人加的不受影响', { d1, d2, s3, j3 });
+    W.versions['movie:66205'] = [{ tid: 66205, title: 'x', mb: 1 }]; W.versions['movie:66206'] = [{ tid: 66206, title: 'x', mb: 1 }];
+    const [s4] = await call('POST', '/admin/api/add', { admin: true, body: { src: 'movie', id: 66205 } });
+    advance(24 * H); const [s5] = await call('POST', '/app/requests', { user: A, body: { src: 'movie', id: 66206 } });
+    ok(s4 === 200 && s5 === 200, '3.5.14：站长加的不限；过了一天又能加', { s4, s5 });
+    W.acct = {}; W.hook = null; env.DB.db.exec("DELETE FROM tj_kv WHERE k LIKE 'gone:%' OR k LIKE 'u:%'"); env.DB.db.exec('DELETE FROM tj_req'); env.DB.db.exec('DELETE FROM tj_log');
   }
 
   await setup();

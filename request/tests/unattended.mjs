@@ -172,6 +172,7 @@ async function world(){
       if (p.endsWith(':batchMove')){ for (const id of body.ids) w.files.get(id).parent_id = body.to.parent_id; return J({}); }
       if (p.endsWith(':batchTrash')){ for (const id of body.ids){ const f = w.files.get(id); if (f) f.trashed = true; } return J({}); }
     }
+    if (u.host === 'security.cuven.us') return J({ exists: true, known: true });
     throw new Error('unexpected ' + url);
   };
   globalThis.fetch = w.fetch;
@@ -180,6 +181,12 @@ async function world(){
   w.api = async (path, b, h = { 'x-admin-key': 'k' }) => (await w.worker.fetch(new Request('https://tj/' + path, { method: b ? 'POST' : 'GET', headers: { 'content-type': 'application/json', ...h }, body: b ? JSON.stringify(b) : undefined }), w.env, {})).json();
   await w.api('admin/api/cfg', { pkUser: 'p@x.com', pkPass: 'pw', batchWait: 10 });
   w.add = (n, tids, src = 'movie') => { w.tids[src + ':' + n] = tids; return w.api('admin/api/add', { src, id: n, season: 1 }); };
+  /** App 上的「我的请求」。3.5.14 起要真账户才看得到，这里的请求都是面板加的：借一个人的名字看一眼再还回去 */
+  w.mine = async () => {
+    const own = (u) => w.env.DB.db.prepare('UPDATE tj_req SET users = ?').run(JSON.stringify([u]));
+    own('u_Viewer000001');
+    try { return (await w.api('app/requests', null, { 'x-cuven-user': 'u_Viewer000001' })).items; } finally { own('admin'); }
+  };
   w.tick = async (min) => { CLOCK += min * M; w.advance(); let pr; await w.worker.scheduled({}, w.env, { waitUntil(x){ pr = x; } }); await pr; };
   w.rows = () => w.env.DB.db.prepare('SELECT * FROM tj_req').all().map(r => ({ ...r, d: JSON.parse(r.data) }));
   w.count = (t) => w.env.DB.db.prepare('SELECT COUNT(*) n FROM ' + t).get().n;
@@ -235,7 +242,7 @@ async function cases(){
     const look = () => { for (const r of w.rows()){ if (r.d.ctries || r.d.vtries || r.d.errs || r.d.lost > 1 || r.stage === 'failed' || (r.d.tried || []).length){ bad++; why.push([r.id, r.stage, r.note, r.d]); } if (/正在换 PikPak 账号/.test(r.note)) notes++; }
       const h = JSON.parse(w.env.DB.db.prepare("SELECT v FROM tj_kv WHERE k = 'health'").get().v).vps; if (h.fails || h.trips || h.open) bad++; };
     if (!old) for (let i = 0; i < 8; i++){ await w.tick(1); look(); }
-    const hit = w.sw, a = (await w.api('app/requests', null, { 'x-cuven-user': 'admin' })).items;
+    const hit = w.sw, a = await w.mine();
     w.killAuto(); w.tasks.clear(); w.f.sw = 0;
     if (!old) for (let i = 0; i < 3; i++){ await w.tick(1); look(); }
     await w.api('admin/api/cfg', { pkUser: 'spare@x.com', pkPass: 'pw' });
@@ -266,7 +273,7 @@ async function cases(){
 
   w = await world(); await w.add(1, [{ tid: 11, title: '死种', mb: 5000, dead: 1 }]);
   await w.until(0.5, 10);
-  const app = async () => (await w.api('app/requests', null, { 'x-cuven-user': 'admin' })).items[0];
+  const app = async () => (await w.mine())[0];
   const nr = w.rows()[0], a1 = await app();
   ok(nr.stage === 'failed' && nr.d.code === 'nores' && a1.state === 'failed' && a1.hintCode === 'nores', '没人看：唯一的规格是死种 → 失败（没资源），App 上照实说', { r: brief(w), a1 });
   w.tids['movie:1'].push({ tid: 12, title: '新帖', mb: 5000 });
@@ -299,7 +306,7 @@ async function cases(){
     w = await world(); await w.add(1, V(1, 20)); w.f[f] = 1;
     let old = 0;
     for (let i = 0; i < 40 * 24; i++){ await w.tick(60); const r = w.rows()[0]; if (!['done', 'failed'].includes(r.stage)) old = Math.max(old, CLOCK - r.since); }
-    const s = (await w.api('admin/api/state')).reqs[0], a = (await w.api('app/requests', null, { 'x-cuven-user': 'admin' })).items[0];
+    const s = (await w.api('admin/api/state')).reqs[0], a = (await w.mine())[0];
     const lim = f === 'traffic' ? 35 : 14;
     ok(old <= (lim + 0.2) * D && w.read <= 20 * G * 12 && maxPull(w) === 1 && (s.state === 'failed' ? s.need || s.auto.at : s.wait) && !/PikPak|Dropbox|rclone|VPS|规格/.test(JSON.stringify(a)),
        '没人看：' + name + ' 40 天 → 同一步最多 ' + lim + ' 天、读的有上限、说得清在等什么、App 看不到内部信息', { days: old / D, read: w.read / G, pulls: maxPull(w), s: [s.stage, s.note, s.wait, s.need, s.auto], a });

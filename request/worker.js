@@ -1,5 +1,5 @@
 /**
- * Cuven 请求添加 Worker（tj.cuven.us）v3.4
+ * Cuven 请求添加 Worker（tj.cuven.us）v3.5.14
  *
  * v3.5.14 PikPak 一报名字就和推的那个帖子比（filmOf）：明显是别的片子 → 不等下完就删掉、这个帖子记 7 天（bad:tid 的 other）、换下一个规格。
  *   中英文名、繁体、译名、乱码这些说不准的放过；剧集核对整季时再看一眼集数和大小（seasonOdd）
@@ -8,6 +8,8 @@
  *   · 传完一小时、片库正常回答却还是没有的列在 state.unseen（传输换了 Dropbox、片库还读旧的那个时就是这样）；
  *     当「找不到了」的每 3 小时再问一次片库、最多 30 天，又有了就接着追踪（trackRound）；片库从来没收录过的不当「找不到了」
  *   · 停用的账户不是没了（账户服务回 known: true）：他失败的请求不收起来，恢复以后接着来；以前停用几天就全取消了（tidyFailed / userOK）
+ *   · App 的「我的请求」、提交、凑批进度都先认人（appWho）：只收账户编号、账户得在，一小时再问一次；带登录令牌的以令牌为准（要绑 SECURITY）；
+ *     一个账户一天最多新加 100 部（madeToday）。以前两个 GET 不核对，写 admin 就看得到站长加的全部
  *
  * v3.5.12 额度接口坏了：手上是这个月的用量就一直按它拦，还是上个月的过一天才放开；清零比北京月初晚的，从用量掉下来那一刻数起（appsFellAt），
  *   不把清零以前传的压到这个月头上
@@ -503,6 +505,8 @@ const MIN = 60000, HOUR = 3600000, DAY = 86400000;
 const LIMIT = {
   userActive: 50,         // 一个用户同时进行中的请求（2.6：请求中心一次能提交 50 部）
   globalActive: 200,      // 全部进行中的请求
+  userDay: 100,           // 3.5.14：一个用户 24 小时里最多新加几部（不到「同时进行中」的两倍就按两倍，见 dayCap）
+  userFresh: HOUR,        // 3.5.14：App 的接口上，问到「账户在」管多久（见 userOK）
   perTick: 24,            // 一轮最多推进几条（轮询类的步骤批量问，便宜）
   tickMs: 22000,          // 一轮的时间预算（过了就不再开始推进新的一条）
   tickEnd: 95000,         // 一轮的截止时刻（2.7）：过了这个点不再发外部调用；有副作用的调用要剩得下一个完整的超时才发
@@ -5646,26 +5650,65 @@ function pickFor(m, id){
 /* ── 账户：得真实存在 ──
    新账户（security.cuven.us，2026-12-14 起 App 用它）：带的是账户编号 u_…（姓名可以重名、可以改），问 /v1/users/<编号>/exists；
    老账户（check.cuven.us，网页版切过去以前）：带的是用户名，问 /check/<用户名>。
-   any（3.5.14）= 只问账户还在不在：停用的（回 { exists: false, known: true }）是暂时进不来，不是没了；老版本的账户服务不回 known，照 exists 算 */
+   any（3.5.14）= 只问账户还在不在：停用的（回 { exists: false, known: true }）是暂时进不来，不是没了；老版本的账户服务不回 known，照 exists 算。
+   问到「在」的记下时刻（老版本记的是 1）：App 的接口一小时里算数（以前 7 天：停用了还能再加一个星期），账户服务这会儿问不成时 7 天里的照旧算 */
 const ACCOUNT_ID = /^u_[A-Za-z0-9_-]{8,40}$/;
 async function userOK(env, name, any){
   if (!name || name.length > 64 || /[\/\\\x00-\x1f]/.test(name)) return false;
   const isId = ACCOUNT_ID.test(name);
   const k = 'u:' + (isId ? name : name.toLowerCase());
-  if (await kvGet(env, k)) return true;
+  const seen = await kvGet(env, k);
+  if (seen && now() - seen < (any ? 7 * DAY : LIMIT.userFresh)) return true;
   const c = context(env, CFG_DEF, 4);
   const url = isId
     ? base(env, 'SECURITY_BASE', 'https://security.cuven.us') + '/v1/users/' + encodeURIComponent(name) + '/exists'
     /* 和 App 以前登录时同一个接口：/check/<用户名> → { exists }（老账户可能没有 username_ 账户档，不能拿它判断） */
     : base(env, 'ACCOUNT_BASE', 'https://check.cuven.us') + '/check/' + encodeURIComponent(name);
-  const r = await xfetch(c, url, {}, 10000);
-  if (r.status === 404) return false;
-  if (!r.ok) throw err('暂时核对不了账户，稍后再试', { status: 503 });
-  const j = await readJSON(r);
-  const ok = !!(j && j.exists === true);
-  if (ok){ await kvPut(env, k, 1, 7 * DAY); await kvDel(env, 'gone:' + name); }      // 3.5.14：人在 → 以前问到「没有」的不再算数（tidyFailed）
-  return ok || !!(any && j && j.known === true);
+  const r = await xfetch(c, url, {}, 10000).catch(() => null);
+  const j = r && r.status === 404 && !isId ? { exists: false } : r && r.ok ? await readJSON(r) : null;      // 新账户没有的也回 200：404 是接口出事了，不能当没有这个人
+  if (!j || typeof j.exists !== 'boolean'){ if (seen) return true; throw err('暂时核对不了账户，稍后再试', { status: 503 }); }
+  if (j.exists){ await kvPut(env, k, now(), 7 * DAY); await kvDel(env, 'gone:' + name); }      // 3.5.14：人在 → 以前问到「没有」的不再算数（tidyFailed）
+  else if (seen) await kvDel(env, k);
+  return j.exists || !!(any && j.known === true);
 }
+
+/** App 带来的登录令牌是谁的（3.5.14，做法和 watch/worker.js 的 whoami 一样）。认过的 5 分钟里不再问：只在内存里记令牌的指纹，令牌不存、不进日志 */
+const TOK = new Map();
+async function tokenUser(env, request, auth){
+  const k = String.fromCharCode(...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(auth))));
+  const had = TOK.get(k);
+  if (had && had.until > now()) return had.id;
+  /* 账户服务每次认人都过一遍风控（看 User-Agent、来源 IP）：原样带上这个人设备的。不带 User-Agent 会被当成「用脚本调接口」停用账户，千万别删 */
+  const headers = { Authorization: auth, 'User-Agent': request.headers.get('user-agent') || 'Cuven' }, ip = request.headers.get('cf-connecting-ip');
+  if (ip) headers['CF-Connecting-IP'] = ip;
+  const r = await env.SECURITY.fetch('https://security.cuven.us/v1/me', { headers, signal: AbortSignal.timeout(10000) }).catch(() => null);
+  if (r && r.status === 401) return '';
+  const j = r && r.ok ? await readJSON(r) : null, id = String((j && j.user && j.user.id) || '');
+  if (!ACCOUNT_ID.test(id)) throw err('暂时核对不了账户，稍后再试', { status: 503 });
+  if (TOK.size > 500) TOK.clear();
+  TOK.set(k, { id, until: now() + 5 * MIN });
+  return id;
+}
+/** 「我的请求」、提交、凑批进度是谁在问（3.5.14）：账户编号，认不得回 ''。
+    带了登录令牌的（App 下一版起）以令牌为准，和 x-cuven-user 对不上的不收（要绑 SECURITY，没绑当没带）；
+    只带编号的（现在的 App）：编号的样子得对、账户得在。用户名、admin 一律不收 */
+async function appWho(env, request){
+  let said = String(request.headers.get('x-cuven-user') || '').trim();
+  try { said = decodeURIComponent(said); } catch {}                  // App 按 encodeURIComponent 编码后放进头里（头里只能放 ASCII）
+  const auth = request.headers.get('authorization') || '';
+  if (env.SECURITY && /^Bearer\s+\S/.test(auth)){
+    const id = await tokenUser(env, request, auth).catch(e => { if (!said) throw e; return null; });
+    if (id !== null) return said && said !== id ? '' : id;            // null = 账户服务这会儿问不成：和没带令牌一样，照编号认
+  }
+  return ACCOUNT_ID.test(said) && await userOK(env, said) ? said : '';
+}
+/** 这个人 24 小时里新加了几部（3.5.14）：看最新的 500 条，跟上别人的不算（第一个人 = 加的人） */
+async function madeToday(d, user){
+  const x = await d.prepare(`SELECT COUNT(*) AS n FROM tj_req WHERE id > (SELECT MAX(id) FROM tj_req) - 500 AND created > ? AND json_extract(users, '$[0]') = ?`)
+    .bind(now() - DAY, user).first();
+  return (x && x.n) || 0;
+}
+const dayCap = (cfg) => Math.max(LIMIT.userDay, 2 * cfg.userCap);
 
 async function createReq(env, user, body, admin){
   const src = body.src === 'tv' ? 'tv' : body.src === 'movie' ? 'movie' : '';
@@ -5707,6 +5750,8 @@ async function createReq(env, user, body, admin){
     const mine = await d.prepare(`SELECT COUNT(*) AS n FROM tj_req INDEXED BY tj_req_stage WHERE ${CAPPED_SQL}
       AND EXISTS (SELECT 1 FROM json_each(tj_req.users) WHERE value = ?)`).bind(user).first();
     if ((mine && mine.n) >= cfg.userCap) return json({ error: '你同时进行中的请求已经有 ' + cfg.userCap + ' 个了，等它们传完再来', cap: 'user' }, 429);
+    /* 3.5.14：一天新加的也有上限（一家人用不到；开头的字照旧，App 认得出是太多了） */
+    if (await madeToday(d, user) >= dayCap(cfg)) return json({ error: '现在排队的请求太多了：这个账户一天里加了 ' + dayCap(cfg) + ' 部，明天再来', cap: 'day' }, 429);
     const all = await d.prepare(`SELECT COUNT(*) AS n FROM tj_req INDEXED BY tj_req_stage WHERE ${CAPPED_SQL}`).first();
     if ((all && all.n) >= cfg.globalCap) return json({ error: '现在排队的请求太多了，稍后再来', cap: 'global' }, 429);
   }
@@ -5790,7 +5835,7 @@ async function createBatch(env, user, body){
     /* 限额：这个人的、全部的（等发行的不算），一条语句数完 */
     const cnt = await d.prepare(`SELECT COUNT(*) AS n, SUM(CASE WHEN EXISTS (SELECT 1 FROM json_each(tj_req.users) WHERE value = ?) THEN 1 ELSE 0 END) AS mine
         FROM tj_req INDEXED BY tj_req_stage WHERE ${CAPPED_SQL}`).bind(user).first();
-    let mine = (cnt && cnt.mine) || 0, all = (cnt && cnt.n) || 0;
+    let mine = (cnt && cnt.mine) || 0, all = (cnt && cnt.n) || 0, made = await madeToday(d, user);
     const make = [], join = [], refail = [];
     for (const x of good){
       const l = live.get(x.key);
@@ -5798,8 +5843,9 @@ async function createBatch(env, user, body){
       const f = failed.get(x.key);
       if (f){ res.set(x.key, { result: 'failedRecently', row: f }); if (!f.users.includes(user)) refail.push(f.id); continue; }
       if (mine >= cfg.userCap){ res.set(x.key, { result: 'limit', cap: 'user' }); continue; }
+      if (made >= dayCap(cfg)){ res.set(x.key, { result: 'limit', cap: 'day' }); continue; }
       if (all >= cfg.globalCap){ res.set(x.key, { result: 'limit', cap: 'global' }); continue; }
-      mine++; all++; make.push(x); res.set(x.key, { result: 'created' });
+      mine++; all++; made++; make.push(x); res.set(x.key, { result: 'created' });
     }
     bid = await nextBid(d);
     const stmts = [];
@@ -6337,7 +6383,7 @@ async function adminState(env){
            pkSlots: cfg.pkSlots, vpsSlots: cfg.vpsSlots, autoReady: cfg.autoReady !== false, tagNames: cfg.tagNames !== false,
            batch: cfg.batch !== false, smart: cfg.smart !== false, batchMin: cfg.batchMin, batchMax: cfg.batchMax, batchWait: cfg.batchWait, xfers: cfg.xfers,
            checkers: cfg.checkers, basketMax: cfg.basketMax, tvSub: cfg.tvSub || '' },
-    env: { LB_GATE: !!env.LB_GATE, LINK_KEY: !!env.LINK_KEY, LB_BASE: base(env, 'LB_BASE', 'https://lb.cuven.us'),
+    env: { LB_GATE: !!env.LB_GATE, LINK_KEY: !!env.LINK_KEY, SECURITY: !!env.SECURITY, LB_BASE: base(env, 'LB_BASE', 'https://lb.cuven.us'),
            TRANSFER_BASE: base(env, 'TRANSFER_BASE', 'https://transfer.cuven.us'), AUTO_DIR: String(env.AUTO_DIR || 'auto'),
            STREAM_BASE: base(env, 'STREAM_BASE', 'https://stream.cuven.online') },
     reqs, logs };
@@ -6544,29 +6590,24 @@ export default {
         if (p === '/app/detail' && request.method === 'GET') return await appDetail(env, Q);
         /* 2.8：App「全部影片」一次拿齐每一年的电影 / 剧集第一页 */
         if (p === '/app/years' && request.method === 'GET') return await appYears(env, Q, request, ctx);
-        /* App 把用户名按 encodeURIComponent 编码后放进头里（头里只能放 ASCII） */
-        const appUser = () => { let u = String(request.headers.get('x-cuven-user') || '').trim(); try { u = decodeURIComponent(u); } catch {} return u; };
+        /* 3.5.14：下面几个都先认人。以前两个 GET 只看有没有带编号，写 admin 就看得到站长和自动拉片加的全部 */
+        let user = '';
+        if (/^\/app\/(requests|requests\/batch|flow)$/.test(p)){
+          if (!request.headers.get('x-cuven-user') && !request.headers.get('authorization')) return json({ error: '要登录' }, 401);
+          user = await appWho(env, request);
+          if (!user) return json({ error: '账户核对不上，重新登录再试' }, 401);
+        }
         /* 2.6：请求中心按「确认」一次提交整个请求篮 */
         if (p === '/app/requests/batch' && request.method === 'POST'){
-          const user = appUser();
-          if (!user) return json({ error: '要登录' }, 401);
-          if (!(await userOK(env, user))) return json({ error: '账户核对不上，重新登录再试' }, 401);
           const body = await request.json().catch(() => null);
           if (!body) return json({ error: '正文是 { items: [{ src, id, season }] }' }, 400);
           return await createBatch(env, user, body);
         }
         /* 2.6：凑批进度和正在传的那一批 */
-        if (p === '/app/flow' && request.method === 'GET'){
-          const user = appUser();
-          if (!user) return json({ error: '要登录' }, 401);
-          return await appFlow(env, user, request);
-        }
+        if (p === '/app/flow' && request.method === 'GET') return await appFlow(env, user, request);
         if (p === '/app/requests'){
-          const user = appUser();
-          if (!user) return json({ error: '要登录' }, 401);
           if (request.method === 'GET') return await appRequests(env, user, request);
           if (request.method === 'POST'){
-            if (!(await userOK(env, user))) return json({ error: '账户核对不上，重新登录再试' }, 401);
             const body = await request.json().catch(() => null);
             if (!body) return json({ error: '正文是 { src, id, season }' }, 400);
             return await createReq(env, user, body, false);
