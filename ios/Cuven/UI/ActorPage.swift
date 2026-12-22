@@ -15,6 +15,10 @@ struct ActorPage: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let member: CastMember
     @State private var info: PersonInfo?
+    /// 资料问完了没有（没问到也算）
+    @State private var asked = false
+    /// 按了几次「重试」
+    @State private var tries = 0
     /// 照片底边的平均色：整页跟着染（DetailPalette）
     @State private var edge: UIColor?
     @State private var showBio = false
@@ -24,6 +28,9 @@ struct ActorPage: View {
         let n = info?.name ?? member.name
         return n.isEmpty ? L("未知演员") : n
     }
+
+    /// 换了一位、按了「重试」、断网以后又连上了：资料再问一次（问到过的记在内存里，不再走网络）
+    private var askKey: String { "\(member.id ?? 0)@\(tries)@\(NetworkAuto.shared.reconnectCount)" }
 
     var body: some View {
         GeometryReader { geo in
@@ -45,17 +52,7 @@ struct ActorPage: View {
                         let shows = works.filter { if case .series = $0.entry { return true } else { return false } }
                         if !movies.isEmpty { worksShelf("片库中的电影", movies, m) }
                         if !shows.isEmpty { worksShelf("片库中的剧集", shows, m) }
-                        if works.isEmpty {
-                            // 还在载入：系统的转圈加一句「正在载入…」（HIG：载入时给看得见的进度）
-                            HStack(spacing: 8) {
-                                if info == nil { ProgressView().tint(palette.ink2) }
-                                Text(info == nil ? L("正在载入…") : L("片库中还没有这位演员的作品。"))
-                            }
-                                .font(.callout)
-                                .foregroundStyle(palette.ink2)
-                                .padding(.horizontal, m.margin)
-                                .transition(.dsBlurFade)
-                        }
+                        if works.isEmpty { noWorks(palette).padding(.horizontal, m.margin).transition(.dsBlurFade) }
                         aboutCard(m, palette: palette)
                     }
                     .padding(.top, 26)
@@ -88,12 +85,38 @@ struct ActorPage: View {
         .sheet(isPresented: $showBio) {
             ActorBioSheet(member: member, info: info, palette: DetailPalette.from(edge))
         }
-        .task(id: member.id) { info = await model.person(member) }
+        .task(id: askKey) {
+            if info == nil { asked = false }
+            let p = await model.person(member)
+            guard !Task.isCancelled else { return }
+            if let p { info = p }
+            asked = true
+        }
         .task(id: ActorText.photo(member, info: info)) { edge = await ActorText.edgeColor(ActorText.photo(member, info: info)) }
         .onAppear {
             let anim: Animation = reduceMotion ? Animation.easeOut(duration: 0.2)
                 : Animation.spring(response: 0.6, dampingFraction: 0.82).delay(0.08)
             withAnimation(anim) { appeared = true }
+        }
+    }
+
+    /// 片库里没有他的作品时那一行
+    private func noWorks(_ palette: DetailPalette) -> some View {
+        let state = ActorNoWorks(asked: asked, found: info != nil, hasID: member.id != nil)
+        return VStack(alignment: .leading, spacing: 12) {
+            // 还在载入：系统的转圈加一句「正在载入…」（HIG：载入时给看得见的进度）
+            HStack(spacing: 8) {
+                if state == .loading { ProgressView().tint(palette.ink2) }
+                Text(state == .loading ? L("正在载入…") : state == .failed ? L("无法载入演员资料。") : L("片库中还没有这位演员的作品。"))
+            }
+                .font(.callout)
+                .foregroundStyle(palette.ink2)
+            if state == .failed {
+                Button(L("重试")) { tries += 1 }
+                    .font(.subheadline.weight(.semibold))
+                    .buttonStyle(.glass)
+                    .accessibilityIdentifier("actor-retry")
+            }
         }
     }
 
@@ -513,6 +536,16 @@ struct ActorBioSheet: View {
 }
 
 // MARK: - 小工具
+
+/// 片库里没有这位演员的作品时说什么。以前拿「资料是不是空的」当还在载入：没网、服务器出错时一直转圈，也没有重试；
+/// 没有 TMDB 编号的（问不了资料）退出去再进来也还是转圈
+enum ActorNoWorks: Equatable {
+    case loading, failed, empty
+
+    init(asked: Bool, found: Bool, hasID: Bool) {
+        if found || !hasID { self = .empty } else { self = asked ? .failed : .loading }
+    }
+}
 
 enum ActorText {
     /// 照片区的高：人像按宽铺满，竖着的屏约宽的 1.25 倍高，最多窗口高的 72%（横着的屏也不会只剩一张脸）

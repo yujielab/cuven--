@@ -53,6 +53,39 @@ private struct MovieDetailChrome: ViewModifier {
                                        open: $arcOpen, anchor: anchor, onRestart: onRestart)
                 }
             }
+            // 菜单开着时把 Duo 转成、展开成不用「+」的形态：菜单那一层没了，以前没人把它收起来，整页一直是糊的
+            .onChange(of: arc) { _, on in if !on { folded() } }
+            // 两边都用「+」（折起 ↔ 展开横拿，别的机型转屏）：胶囊还照旧窗口摆着，也收起来
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { _ in if arcOpen { folded() } }
+    }
+
+    /// 窗口变了：菜单直接收好，「+」马上跟到新的位置（平时收起要等 0.45 秒的动画）
+    private func folded() {
+        arcOpen = false
+        anchor.frozen = false
+    }
+}
+
+/// 「+」占的那一格、这一行的左边挪了地方。菜单展开着时不跟着挪（frozen），先记着，收起来那一下补上：
+/// 以前直接丢掉，展开着时窗口变了，「+」收起后还留在旧坐标上，要滚动一下才归位
+extension DetailArcAnchor {
+    func place(_ r: CGRect) {
+        guard !frozen else { held.rect = r; return }
+        // 卡顿：这一格整个滚出屏幕顶上以后（在看演员、相关影片）不再每帧写，弧形菜单那一层不跟着整页滚动每帧重算；
+        // 滚出去的那一下照写（「+」跟着藏起来），滚回来一露头就接着写
+        if r.maxY < 0, rect.maxY < 0, r.size == rect.size { return }
+        rect = r
+    }
+
+    func place(leading x: CGFloat) {
+        guard !frozen else { held.leading = x; return }
+        if leading != x { leading = x }
+    }
+
+    func catchUp() {
+        if let r = held.rect { rect = r }
+        if let x = held.leading { leading = x }
+        held = (nil, nil)
     }
 }
 
@@ -62,6 +95,8 @@ struct MovieDetailView: View {
     /// 智能添加按钮（账户页「界面」里打开）：别的机型也用「+」；iPhone Duo 折起时一直用
     @AppStorage(SmartAddButton.key) private var smartAdd = false
     private var arc: Bool { column || smartAdd }
+    /// 换了一部、断网以后又连上了：画面和预告片重问一次（画面定下来的不换）
+    private var askKey: String { "\(video.path)@\(NetworkAuto.shared.reconnectCount)" }
     let video: Video
     @State private var full: Meta?
     /// Apple TV 上对上的那一部：有就用它的无字背景、竖版全屏图、字标和预告片（对不上就是 TMDB 的）
@@ -121,7 +156,12 @@ struct MovieDetailView: View {
             Text(a.message)
         }
 
-        .task { full = await model.fullMeta(for: video) }
+        // 没网时打开的：演员、剧照、预告片都没问到，网回来了自己再问一次（和 RemoteImage 一样看 reconnectCount）——
+        // 以前这几段整个不出现，像这部片本来就没有，要退出去再进来。问到过的记在内存里，不再走网络
+        .task(id: NetworkAuto.shared.reconnectCount) {
+            let m = await model.fullMeta(for: video)
+            if !Task.isCancelled { full = m }
+        }
         // 在线字幕：打开详情页时先让后台去找（不等），点播放时主列表里就有这一条备选
         .task(id: video.path) {
             guard !DemoData.enabled else { return }
@@ -129,7 +169,7 @@ struct MovieDetailView: View {
             // 片子自带的图形字幕（蓝光 PGS）：后台认成文字传上去，所有设备的字幕菜单里都有（PGSText）
             PGSText.kick(path: video.path)
         }
-        .task(id: video.path) {
+        .task(id: askKey) {
             // 画面和字标只定一次（用户要求：不先出一张、过一会儿又跳成另一张）：
             // 这一部的 Apple TV 这次已经问过 → 全片库的 Apple TV 素材（本地就有）→ 等这一部的 Apple TV 最多 0.8 秒 → TMDB
             if art == nil { art = quickArt() }
@@ -145,7 +185,9 @@ struct MovieDetailView: View {
                 atv = await model.atv(for: video)
             }
             // 和资料库展映同一份：Apple TV 上的公开预告（订阅才看得了的不要）；atv 已经记在内存里，不再走网络
-            trailers = await model.trailers(for: video)
+            let t = await model.trailers(for: video)
+            // 网回来重问时，被换下的那一次拿到的是空的，别拿它盖掉
+            if !Task.isCancelled { trailers = t }
         }
         // TMDB 全量结果里才有字标的：原来没有字标（写的是片名）才补上；已经有字标就不换
         .onChange(of: full?.logo) { _, l in
@@ -1211,23 +1253,14 @@ struct DetailScaffold<Episodes: View>: View {
                 if let arcAnchor {
                     Color.clear
                         .frame(width: 48, height: 48)
-                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { r in
-                            guard !arcAnchor.frozen else { return }
-                            // 卡顿：这一格整个滚出屏幕顶上以后（在看演员、相关影片）不再每帧写，弧形菜单那一层不跟着整页滚动每帧重算；
-                            // 滚出去的那一下照写（「+」跟着藏起来），滚回来一露头就接着写
-                            let a = arcAnchor.rect
-                            if r.maxY < 0, a.maxY < 0, r.size == a.size { return }
-                            arcAnchor.rect = r
-                        }
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { r in arcAnchor.place(r) }
                         .accessibilityHidden(true)
                 } else if onRestart != nil {
                     moreMenu
                 }
             }
             // 这一行的左边（「播放」的左边）：「+」展开的那条胶囊往左一直长到这里（用户要求 2026-12-18「调整长度」）
-            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minX } action: { x in
-                if let arcAnchor, !arcAnchor.frozen, arcAnchor.leading != x { arcAnchor.leading = x }
-            }
+            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minX } action: { x in arcAnchor?.place(leading: x) }
             .padding(.top, 4)
             // 「一起看」怎么用：「播放」下面一行小字。用户要求（2026-12-21）一直在、照这句写；
             // 以前只出现 3 次、用过一次就不再出现，后来就看不到入口在哪了
@@ -1669,6 +1702,7 @@ struct DetailHeroBackdrop: View {
         let tone = DetailPalette.baseColor(shown?.art.edge)
         let imgEnd = min(1, imageHeight / max(1, height))
         let key = Self.key(url, width, imageHeight)
+        let ask = "\(key)@\(NetworkAuto.shared.reconnectCount)"
         ZStack(alignment: .top) {
             tone
             ZStack {
@@ -1693,7 +1727,8 @@ struct DetailHeroBackdrop: View {
         .animation(.easeInOut(duration: 0.8), value: shown?.key)
         .onAppear { if let s = shown { onEdge(s.art.edge) } }
         .onChange(of: shown?.key) { _, _ in if let s = shown { onEdge(s.art.edge) } }
-        .task(id: key) {
+        // 断网时没取到的，网回来了再取一次（海报、字标早就这样）；已经有画面的一进来就返回
+        .task(id: ask) {
             guard let url else { return }
             if shown?.key == key { return }
             let aspect = width / max(1, imageHeight)

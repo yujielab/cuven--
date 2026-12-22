@@ -1552,6 +1552,8 @@ struct DSBlurFadeImage: View {
     private struct LoadKey: Equatable {
         let url: URL?
         let pixel: Int
+        /// 断网以后又连上了：没取到的再取一次（和 RemoteImage 一样）——以前停在取失败的那一页，头图一直空着，翻页才重取
+        let reconnect: Int
     }
 
     /// 内存里已经有：第一次画就直接是它（回到主页时头图不再淡入一遍）
@@ -1575,7 +1577,7 @@ struct DSBlurFadeImage: View {
             }
         }
         // 地址或尺寸变了才取：还没量出尺寸（0）先不取；同一张图尺寸变大了换更清楚的、原地换不再淡入（见 RemoteImage）
-        .task(id: LoadKey(url: url, pixel: maxPixel.isFinite ? Int(maxPixel) : 0)) {
+        .task(id: LoadKey(url: url, pixel: maxPixel.isFinite ? Int(maxPixel) : 0, reconnect: NetworkAuto.shared.reconnectCount)) {
             guard let url, maxPixel.isFinite, maxPixel >= RemoteImage.minPixel else { return }
             if let s = shown, s.url == url, s.pixel >= maxPixel * 0.8 { return }
             guard let img = await ImagePipeline.shared.image(url, maxPixel: maxPixel), !Task.isCancelled else { return }
