@@ -21751,7 +21751,7 @@ function streamSign(path) {
 
 /* 优选入口：Worker 配了 EDGE_HOSTS（多个绑到同一个 Worker 的主机名，各自解析到优选 IP）时，
    在这条网线上实测一次，挑最快的那个入口来放片 —— 签名只覆盖 path、不含 host，任一入口都认。
-   测一次管 6 小时；放片出错就退回默认入口。没配 EDGE_HOSTS 时这里什么也不做。 */
+   测一次管 6 小时；放片时连不上就退回默认入口、把它忘掉（drop）。没配 EDGE_HOSTS 时这里什么也不做。 */
 const Edge = (() => {
   const KEY = 'cuven_edge_v1', TTL = 6 * 3600 * 1000;
   const self = (() => { try { return new URL(API).host; } catch (_) { return ''; } })();
@@ -21801,7 +21801,14 @@ const Edge = (() => {
     const run = () => pick();
     if ('requestIdleCallback' in window) requestIdleCallback(run, { timeout: 10000 }); else setTimeout(run, 4000);
   }
-  return { base, schedule, reset() { cur = null; }, get host() { return cur || self; } };
+  /* 这个入口坏了（换了网络、优选 IP 失效）：回到默认入口。本机记着的那一份也要改 —— 以前只清内存，刷新后又用回坏的，
+     最长 6 小时什么片都放不了。过 10 分钟再打开页面时重新测 */
+  function drop(b) {
+    if (!cur || b !== base()) return;
+    cur = null;
+    try { localStorage.setItem(KEY, JSON.stringify({ host: self, ts: Date.now() - TTL + 600000 })); } catch (_) {}
+  }
+  return { base, schedule, drop, get host() { return cur || self; } };
 })();
 
 /* ══════════ 加载画面的背景：复刻 Framer「Aurora Flow」══════════
@@ -22140,6 +22147,8 @@ const Player = (() => {
   let el = null, cur = null, seq = 0, saveAt = 0, frozen = false, popSkip = 0;
   const held = new Set();     /* 播放时按住的背景视频（预告片、轮播）：关掉播放器后放回去 */
   const warm = new Map();     /* path → 预热：签名、info.json（打开详情页时就取） */
+  /* 存着的位置里，从哪儿接着放 */
+  const resumeOf = p => (p && p.pos > 30 && p.pos < p.dur - 60 ? p.pos : 0);
 
   /* ── DOM：第一次用到时建好。黑底、加载画面、关闭键和状态层；播放控件全是系统的 ── */
   function els() {
@@ -22173,6 +22182,7 @@ const Player = (() => {
 
   /* ── 状态层：出错（黑底） / 等再点一下（over：透明地叠在加载画面上） ── */
   function showState(msg, err, actions, over) {
+    if (!isOpen()) present();                                 /* 画中画里接下一集时播放层是收着的：要说话就得打开 */
     el.state.hidden = false;
     el.state.classList.toggle('err', !!err);
     el.state.classList.toggle('over', !!over);
@@ -22188,10 +22198,11 @@ const Player = (() => {
     }
   }
   const hideState = () => { if (el) el.state.hidden = true; };
-  function fail(msg) {
+  const failed = () => !el.state.hidden && el.state.classList.contains('err');
+  function fail(msg, actions) {
     loaderHide();
     leaveFs(true);
-    showState(msg, true, [['重试', () => cur && retry(), true]]);
+    showState(msg, true, actions || [['重试', () => cur && retry(true), true]]);
   }
 
   /* ── 加载画面：点下去到真正开播之间，盖在播放层上 ——
@@ -22201,14 +22212,14 @@ const Player = (() => {
   const TIPS = ['请保持屏幕亮起', '正在渲染绚烂颜色', '正在预热画面质量', '正在添加全景声系统', '正在为您的设备优化',
     '正在量身定制体验', '正为您添加动态字幕', '一切几乎就绪', '还需要一小会', '即将完成'];
   const STAGE = { open: [0.04, 0.2], source: [0.18, 0.4], meta: [0.4, 0.64], data: [0.62, 0.82], ready: [0.8, 0.94], play: [1, 1] };
-  const TIP_MS = 2400, TIP_SWAP_MS = 520;
+  const TIP_MS = 2400, TIP_SWAP_MS = 520, OFF_TIP = '网络已断开，恢复后自动继续';
   let aurora = null;
-  const ld = { on: false, p: 0, base: 0, cap: 0, at: 0, last: 0, raf: 0, tip: 0, tipT: 0, swapT: 0, doneT: 0 };
+  const ld = { on: false, p: 0, base: 0, cap: 0, at: 0, last: 0, raf: 0, tip: 0, tipT: 0, swapT: 0, doneT: 0, say: '' };
 
   function loaderShow() {
     if (!aurora) aurora = Aurora.mount(el.aurora);
     loaderHide();
-    ld.on = true; ld.p = 0; ld.base = 0; ld.cap = 0; ld.tip = 0; ld.last = 0;
+    ld.on = true; ld.p = 0; ld.base = 0; ld.cap = 0; ld.tip = 0; ld.last = 0; ld.say = '';
     el.load.hidden = false;
     el.tip.textContent = TIPS[0];
     el.tip.classList.remove('leave', 'enter');
@@ -22218,6 +22229,8 @@ const Player = (() => {
     ld.raf = requestAnimationFrame(barFrame);
     ld.tipT = setInterval(nextTip, TIP_MS);
   }
+  /* 加载画面还盖着就接着用：进度不倒回去 */
+  const loaderKeep = () => { if (isOpen() && (!ld.on || ld.base >= 1)) loaderShow(); };
   function loaderStage(name) {
     const st = STAGE[name];
     if (!ld.on || !st || st[0] <= ld.base) return;
@@ -22238,9 +22251,9 @@ const Player = (() => {
   }
   function nextTip() {
     let text;
-    if (ld.tip >= TIPS.length - 1) {
+    if (ld.say || ld.tip >= TIPS.length - 1) {
       /* 十句都轮完了还没开播（约 24 秒）：不再停在「即将完成」骗人，如实说网络的情况 */
-      const want = NetQ.offline ? '网络已断开，恢复后自动继续' : '网络较慢，正在为您缓冲';
+      const want = ld.say || (NetQ.offline ? OFF_TIP : '网络较慢，正在为您缓冲');
       if (el.tip.textContent === want) return;
       text = want;
     } else text = TIPS[++ld.tip];
@@ -22278,23 +22291,32 @@ const Player = (() => {
     if (!path) return null;
     const have = warm.get(path);
     if (have && Date.now() - have.t < WARM_MS) return have.p;
-    const base = Edge.base();
-    const ent = { t: Date.now(), base, mkv: /\.mkv$/i.test(name || path), done: false };
+    const ent = { t: Date.now(), mkv: /\.mkv$/i.test(name || path), done: false };
     ent.p = (async () => {
       ent.sign = await streamSign(path);
       /* 直连的片源：让后端现在就去 OpenSubtitles 找缺的中文字幕（HLS 的由 info.json 触发） */
       if (!(ent.mkv && APPLE_HLS)) {
-        fetchJSON(base + '/api/subs?warm=1&path=' + encodeURIComponent(path), { timeout: 8000, retries: 0 }).catch(() => {});
+        fetchJSON(Edge.base() + '/api/subs?warm=1&path=' + encodeURIComponent(path), { timeout: 8000, retries: 0 }).catch(() => {});
       }
       if (ent.mkv && APPLE_HLS) {
-        ent.master = base + (ent.sign && ent.sign.hls ? ent.sign.hls : '/hls/0.0.' + b64url(path) + '/master.m3u8');
-        try {
-          const r = await fetch(ent.master.replace(/master\.m3u8$/, 'info.json'), { cache: 'no-store' });
-          ent.status = r.status;
-          ent.info = await r.json().catch(() => null);
-        } catch (_) { ent.status = 0; }
+        ent.hls = ent.sign && ent.sign.hls ? ent.sign.hls : '/hls/0.0.' + b64url(path) + '/master.m3u8';
+        /* 优选入口坏了常常不是回错误，是一直不回（以前这里没有时限，Safari 就卡在这一步）：给它 8 秒，
+           不通就忘掉它、当场换默认入口再问。0 = 没连上 */
+        for (const base of new Set([Edge.base(), API])) {
+          const ctl = new AbortController(), t = base === API ? 0 : setTimeout(() => ctl.abort(), NetQ.timeout(8000));
+          try {
+            const r = await fetch(base + ent.hls.replace(/master\.m3u8$/, 'info.json'), { cache: 'no-store', signal: ctl.signal });
+            ent.info = await r.json().catch(() => null);
+            ent.status = r.ok && !ent.info ? 0 : r.status;
+          } catch (_) { ent.status = 0; }
+          clearTimeout(t);
+          if ((ent.status && ent.status < 500) || NetQ.offline) break;
+          if (!ent.status) Edge.drop(base);
+        }
       }
       ent.done = true;
+      /* 没问成的不留：以前留十分钟，打开详情页那一下碰上网络抖动，之后点播放都不再重新问 */
+      if ((!ent.sign || (ent.hls && !(ent.status >= 200 && ent.status < 300))) && warm.get(path) === ent) warm.delete(path);
       return ent;
     })();
     ent.p.catch(() => warm.delete(path));
@@ -22306,24 +22328,24 @@ const Player = (() => {
   /* 片源：MKV + Apple 原生 HLS → 主列表；其余 → 直链（MP4 / MOV 带 safari=1，走后端的 FourCC 热修补） */
   function sourceOf(c, ent) {
     c.sign = ent.sign;
-    c.base = ent.base;
+    c.base = c.plain ? API : Edge.base();                      /* 现取，不用预热时的：中间发现入口坏了，预热好的也跟着换 */
     c.info = null;
     if (ent.mkv && APPLE_HLS) {
-      const inf = ent.info;
-      if (ent.status >= 200 && ent.status < 300 && inf && inf.ok) {
+      const inf = ent.info, st = ent.status, why = (inf && inf.error) || '';
+      if (st >= 200 && st < 300 && inf && inf.ok) {
         c.info = inf;
         c.mode = 'hls';
-        return ent.master;
+        return c.base + ent.hls;
       }
-      /* 4xx：文件本身转不了 HLS（缺关键帧索引 / 编码不支持）—— Safari 直连 MKV 也放不了，直接说明 */
-      if (ent.status >= 400 && ent.status < 500 && ent.status !== 404) {
-        warm.delete(c.path);
-        throw new Error((inf && inf.error) || ('无法播放（HTTP ' + ent.status + '）'));
-      }
-      /* 404 / 网络错误：多半是还没升级到 v25 的后端 —— 退回直链试一次 */
+      /* 没连上、服务器忙、签名过期、片子挪走了：不是片子放不了，交给 recover 去等、去重试、去找新位置。
+         以前一律退回 MKV 直链 —— Safari 放不了它，冒出来的是一句「请在 Safari 中播放」 */
+      if (!st || st >= 500 || st === 401 || st === 410 || why === 'moved') throw Object.assign(new Error(why), { st: why === 'moved' ? 404 : st });
+      /* 其余 4xx：文件本身转不了 HLS（缺关键帧索引 / 编码不支持）—— Safari 直连 MKV 也放不了，直接说明 */
+      if (st >= 400 && st !== 404) throw new Error(why || ('无法播放（HTTP ' + st + '）'));
+      /* 404：后端没开 HLS —— 退回直链试一次 */
     }
     c.mode = 'direct';
-    let u = streamUrlFor(c.path, c.name, ent.sign, ent.base);
+    let u = streamUrlFor(c.path, c.name, ent.sign, c.base);
     if (/\.(mp4|m4v|mov)$/i.test(c.name || '')) u += '&safari=1';
     return u;
   }
@@ -22398,23 +22420,22 @@ const Player = (() => {
     saveNow();                                                 /* 换片（下一集）前先记下这一部 */
     const my = ++seq;
     const name = opts.name || path.split('/').pop();
-    const saved = playProgress.get(path);
     cur = { path, name, series: opts.series || null, ep: opts.ep || null, eps: opts.eps || null,
       title: opts.title || showTitle(name), subtitle: opts.subtitle || '',
-      resumeAt: saved && saved.pos > 30 && saved.pos < saved.dur - 60 ? saved.pos : 0,
+      resumeAt: resumeOf(playProgress.get(path)), base: API, plain: false, hop: false, fed: false,
       tries: 0, mode: '', playedOnce: false, keep: false, swapAt: cur ? cur.swapAt : 0, nextWarm: false, info: null };
     present();
     mediaMeta();
     hideState();
     loaderShow();
     let src = null;
-    try { src = sourceNow(cur); } catch (e) { fail(e.message || '无法播放'); return; }
+    try { src = sourceNow(cur); } catch (e) { noSource(e); return; }
     if (src) { start(src); return; }
     /* 预热还没回来：手势里先 load 一下 —— iOS 从此把这个元素记成「用户允许出声播放、允许全屏」，
        隔着网络请求再 play / 进全屏都不会被拦。元素全屏也只能在手势里发起，先进去等着 */
     clearMedia();
     if (FS === 'element') enterFs();
-    sourceLater(cur).then(s => { if (my === seq && s) start(s); }, e => { if (my === seq) fail(e.message || '无法播放'); });
+    sourceLater(cur).then(s => { if (my === seq && s) start(s); }, e => { if (my === seq) noSource(e); });
   }
 
   function start(src) {
@@ -22426,6 +22447,7 @@ const Player = (() => {
     loaderStage('source');
     cur.wantFs = FS === 'video';                               /* 开播（playing）时再进系统播放器 */
     v.src = src;
+    cur.fed = true;
     const p = v.play();
     if (p && p.catch) {
       p.catch(err => {
@@ -22436,6 +22458,11 @@ const Player = (() => {
     }
     if (FS === 'element') enterFs();                           /* 先 play 再全屏：Chromium 的 requestFullscreen 会用掉这次手势 */
     if (cur.mode === 'direct') mountSidecars(cur, seq);
+    /* 优选入口坏了不一定回错误，也可能一直不回 —— 浏览器要干等一两分钟才报错。4 秒还没有动静就问它一声 */
+    if (cur.base !== API) {
+      const c = cur, my = seq, dead = () => cur === c && my === seq && !v.readyState && !v.error;
+      setTimeout(async () => { if (dead() && !(await ask(src)) && dead()) recover(0); }, 4000);
+    }
   }
   /* 停下、摘掉片源与外挂字幕。fresh：马上要换新片源（设 src 自己会触发加载，不必再 load 一次） */
   function clearMedia(fresh) {
@@ -22473,7 +22500,7 @@ const Player = (() => {
   /* 关：退全屏、停播、撤黑底、放回背景视频。画中画里还在放就只撤黑底，让它接着放 */
   function close(fromPopstate) {
     if (!el) return;
-    if (cur && inPip() && !el.video.paused) { hide(fromPopstate); return; }
+    if (cur && inPip() && !el.video.paused && !failed()) { hide(fromPopstate); return; }
     leaveFs();
     stop();
     hide(fromPopstate);
@@ -22495,18 +22522,20 @@ const Player = (() => {
     refreshCardProgress(path);
     mediaHandlers(false);                                      /* 「正在播放」整块撤掉，系统里不留一张空卡 */
   }
-  async function retry() {
+  /* byHand：人点的「重试」，自动重试的次数从头算 */
+  async function retry(byHand) {
     if (!cur) return;
+    if (byHand) { cur.tries = 0; cur.hop = false; }
     warm.delete(cur.path);
-    if (cur.tries >= 1) Edge.reset();                         /* 优选入口不通：退回默认入口 */
-    cur.resumeAt = el.video.currentTime || cur.resumeAt;
+    if (cur.fed) cur.resumeAt = el.video.currentTime || cur.resumeAt;   /* 片源还没换上去时，video 里是上一集的位置 */
     cur.keep = false;
     cur.swapAt = Date.now();                                  /* 换片源时系统播放器可能先退出全屏：那一下不算「关掉」 */
     hideState();
-    loaderShow();
+    loaderKeep();
+    if (ld.on && ld.say) { ld.say = ''; nextTip(); }          /* 刚才说的是没网：现在有了，换掉那句 */
     const my = ++seq;
     let src = '';
-    try { src = await sourceLater(cur); } catch (e) { if (my === seq) fail(e.message || '无法播放'); return; }
+    try { src = await sourceLater(cur); } catch (e) { if (my === seq) noSource(e); return; }
     if (my === seq && src) start(src);
   }
   /* 按住 / 放回背景视频。只放回静音的那些（预告片、轮播都是静音自动播）；
@@ -22539,6 +22568,7 @@ const Player = (() => {
     if (!cur || inPip()) return;
     setTimeout(() => {
       if (!cur || inPip() || inFs()) return;
+      if (failed()) return;                                   /* 正在说为什么放不了：别关，让人看得到 */
       if (el.video.paused) close();
       else { present(); enterFs(); }
     }, 60);
@@ -22664,19 +22694,90 @@ const Player = (() => {
   }
   function mediaState(st) { try { if ('mediaSession' in navigator && cur) navigator.mediaSession.playbackState = st; } catch (_) {} }
 
-  /* ── 出错：签名过期 / 网络抖动 → 换新签名从原位置重连，最多两次 ── */
+  /* ── 出错：先问清楚是哪一种，再说、再做 ──
+     开播前不管是没网、服务器忙、片子挪走了还是格式放不了，浏览器一律报错误码 4。以前照着它说「这台设备无法解码」，
+     抖一下就把连看打断，还让人以为是片子坏了。现在拿同一个地址问一声：
+       没网            → 停在加载画面上，网回来自己接着放；
+       连不上          → 走的是优选入口就忘掉它、马上换默认入口；默认入口也不通，隔 1 秒、3 秒各试一次；
+       服务器忙        → 隔 1 秒、3 秒各试一次；
+       片子不在那儿了  → 按对照表换到新位置接着放；没有就说已经不在片库里了；
+       地址是好的      → 刚才可能只是碰巧撞上服务器忙，也再试两次；试过还不行，才是格式放不了。
+     开播以后断了也走这里：换新签名从原来的位置接着放 */
   function onError() {
     if (!cur) return;
     const v = el.video, code = (v.error && v.error.code) || 0;
     if (code === 1 || !v.getAttribute('src')) return;
-    if (code === 4 && !cur.playedOnce) {
-      fail(cur.mode === 'direct' && /\.mkv$/i.test(cur.name || '')
-        ? '此浏览器不支持这部影片的格式。请在 iPhone、iPad 或 Mac 的 Safari 中播放'
-        : '这台设备无法解码这个视频');
+    recover();
+  }
+  /* 片源都没拿到：带着状态码的（没连上、服务器忙、挪走了）去 recover，其余是片子自己的原因，照说 */
+  const noSource = e => { if (e && e.st != null) recover(e.st); else fail((e && e.message) || '无法播放'); };
+  /* 同一个地址取两个字节问一声：回状态码；连不上、8 秒没回是 0 */
+  async function ask(url) {
+    const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 8000);
+    try {
+      return (await fetch(url, { headers: { Range: 'bytes=0-1' }, cache: 'no-store', signal: ctl.signal })).status;
+    } catch (_) { return 0; } finally { clearTimeout(t); ctl.abort(); }
+  }
+  const cantPlay = () => (APPLE_HLS ? '这台设备无法解码这个视频' : '此浏览器不支持这部影片的格式。请在 iPhone、iPad 或 Mac 的 Safari 中播放');
+  async function recover(st) {
+    const c = cur, my = seq, v = el.video, here = () => cur === c && my === seq;
+    if (FS === 'video') c.keep = true;                        /* 系统播放器出错时会自己退出来：还在想办法，不算「看完了」 */
+    /* 内容拿到了、浏览器说读不懂：一定是格式，不用再试 */
+    const format = /DEMUXER_ERROR_(NO_SUPPORTED|COULD_NOT_OPEN)/.test((v.error && v.error.message) || '');
+    loaderKeep();
+    if (st == null && !NetQ.offline) st = await ask(v.getAttribute('src'));
+    if (!here()) return;
+    if (NetQ.offline) {
+      /* 人先按了暂停、后来才断的：别等网回来自己响起来 */
+      if (c.playedOnce && v.paused) fail('播放中断，请稍后再试'); else waitNet();
       return;
     }
-    if (cur.tries >= 2) { fail('播放中断，请稍后再试'); return; }
-    cur.tries++;
+    if (st === 404) { moved(); return; }
+    const fine = st >= 200 && st < 400, edge = c.base;
+    c.plain = true;                                            /* 再试都走默认入口 */
+    if (!st && edge !== API) { Edge.drop(edge); retry(); return; }
+    if (c.tries >= 2 || (fine && format)) {
+      fail(!st ? '没有连上，请检查网络后再试' : !fine ? '服务器正忙，请稍后再试' : c.playedOnce ? '播放中断，请稍后再试' : cantPlay());
+      return;
+    }
+    c.tries++;
+    if (!fine || c.tries > 1) {
+      await new Promise(r => setTimeout(r, c.tries > 1 ? 3000 : 1000));
+      if (!here()) return;
+    }
+    retry();
+  }
+  /* 没网：停在加载画面上等，网一回来自己接着放（加载画面最后那句本来就是这么说的） */
+  function waitNet() {
+    const c = cur, my = seq;
+    if (FS === 'video' && inFs()) leaveFs(true);              /* 系统播放器盖着，看不到这句话 */
+    if (isOpen()) {
+      loaderKeep();
+      ld.say = OFF_TIP;
+      nextTip();
+      showState('', false, [['重试', () => cur && retry(true), true]], true);
+    }
+    const off = NetQ.on(now => {
+      if (now.offline) return;
+      off();
+      if (cur === c && my === seq) retry();
+    });
+  }
+  /* 片子不在原来的位置了：对照表里有新位置就换过去接着放（只跟一次），没有就直说。手上的片库也旧了，顺便更新 */
+  async function moved() {
+    const c = cur, my = seq, was = c.path;
+    const map = await LibMoves.load().catch(() => null);
+    if (cur !== c || my !== seq) return;
+    const at = p => (map && map.get(p)) || p, to = at(was);
+    try { LibSync.probe(true); } catch (_) {}
+    if (to === was || c.hop) { fail((c.series ? '这一集' : '这部片') + '已经不在片库里了', [['返回', () => close(), true]]); return; }
+    c.hop = true;
+    c.path = to;
+    c.name = to.split('/').pop();
+    if (c.eps) c.eps = c.eps.map(e => Object.assign({}, e, { path: at(e.path) }));
+    const a = playProgress.get(was), b = playProgress.get(to);
+    if (b && (!a || (b.ts || 0) >= (a.ts || 0))) c.resumeAt = resumeOf(b);   /* 在新位置上看得更晚：从那边接 */
+    if (!c.series) continueWatching.mark(c.path, c.name);
     retry();
   }
 
