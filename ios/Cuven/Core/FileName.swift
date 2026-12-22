@@ -203,6 +203,10 @@ enum AutoTag {
         var tmdb: Int        // TMDB 编号
         var season: Int      // 剧集的季（电影 0）
         var code: String     // 请求编号
+
+        /// 这个码还作不作数：论坛的帖子挂错过种子，要的是一部、下来的是另一部，片库后来照真的那一部认（known = 片库说的编号）。
+        /// 片库说是另一部的听片库的；片库还没认出来的（刚到、资料没取到）照旧信追踪码
+        func holds(_ known: Int?) -> Bool { known == nil || known == tmdb }
     }
 
     /// 名字或路径里的追踪码：类型、TMDB 编号、季、请求编号；没有 → nil
