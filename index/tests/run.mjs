@@ -2555,6 +2555,47 @@ console.log('\n■ v7.7 帖子写着这部、种子是另一部：不推，换�
   ok(!n8[81001] && [81007, 81009, 81011].every(t => n8[t] && n8[t][0] === 'wrong' && n8[t][1] > n[t][1] && n8[t][2]), '论坛修好的从 nt 里拿掉；还是错的再记一周（帖子页认不出标题的，用当时记下的帖子名比）');
 }
 
+console.log('\n■ v7.7 论坛转去登录页不是「被限速」；片库那一行是个数');
+{
+  const { env, W } = H.makeEnv({ STREAM_BASE: 'https://stream.test' });
+  W.stream.base = 'https://stream.test/';
+  for (let i = 0; i < 6; i++) W.tmdb.movie.push({ id: 700 + i, title: '测试片' + '甲乙丙丁戊己'[i], original_title: 'Film ' + i, release_date: '2026-05-01', poster_path: '/p.jpg', popularity: 9, vote_average: 7, vote_count: 100 });
+  W.forum.boards['44'] = { 'movie_nianfen=33': W.tmdb.movie.slice(-6).map((m, i) => ({ tid: 70000 + i, title: m.title + '[中文字幕].Film.' + i + '.2026.1080p.WEB-DL.H264 6.5GB' })) };
+  /* 论坛照真的来：没带有效会话的版块页 302 去登录页，正文 0 字节 */
+  let logins = 0, moved = '';
+  const ck = (init) => String((init && init.headers && init.headers.Cookie) || '');
+  W.forum.fail = (u, init) => {
+    if (moved) return new Response(null, { status: 301, headers: { location: moved + u.pathname } });
+    if (u.searchParams.get('loginsubmit') === 'yes') logins++;
+    return u.searchParams.get('mod') === 'forumdisplay' && !/auth=ok/.test(ck(init)) ? new Response(null, { status: 302, headers: { location: 'member.php?mod=logging&action=login' } }) : null;
+  };
+  W.stream.fail = (u) => u.pathname === '/api/all' ? Response.json({ root: '/x', videos: ['测试片甲.2025.1080p', '测试片乙.2025.1080p', '测试片丙.2025.1080p'].map(n => ({ name: n + '.mkv', path: '/x/' + n + '/' + n + '.mkv' })) }) : new Response('nf', { status: 404 });
+  const dg = async (I) => { const d = await (await I.call('/api/diagnose?src=movie')).json(); return (id) => d.checks.find(c => c.id === id) || {}; };
+  /* ① 没有会话（体检六小时一次，会话早过期了） */
+  const I = H.isolate(env, W, { expose: ['GOV'] });
+  let d = await dg(I);
+  ok(d('net.forum').level === 'ok' && /302/.test(d('net.forum').detail) && d('net.login').level === 'ok' && d('net.board').level === 'ok' && logins === 1, '版块页转去登录页：论坛算连得上，接着登录一次、列表看得到（以前每次体检都报「被限速或 WAF 拦截」）');
+  ok(I.k.GOV.strikes === 0, '不给限速器记惩罚');
+  /* ② 存着的会话在论坛那头先过期了 */
+  const stale = async () => env.KV.put('sess', JSON.stringify({ cookie: 'auth=old', at: Date.now() }));
+  await stale(); logins = 0;
+  const J = H.isolate(env, W, { expose: ['GOV', 'fetchList', 'classify'] });
+  d = await dg(J);
+  ok(d('net.forum').level === 'ok' && /重新登录成功/.test(d('net.login').detail) && d('net.board').level === 'ok' && logins === 1, '存着的会话过期了：丢掉、真的重新登录一次（以前报「已有有效会话」）');
+  await stale(); logins = 0;
+  const K = H.isolate(env, W, { expose: ['GOV', 'fetchList', 'classify'] });
+  const pages = await Promise.all([1, 1, 1].map(pg => K.k.fetchList(env, 2026, pg)));
+  ok(pages.every(p => p.rows.length === 6) && logins === 1 && K.k.GOV.strikes === 0, '抓列表时会话过期：几页一起撞上也只重新登录一次，接着抓，不算限速');
+  ok(K.k.classify(Object.assign(new Error('论坛登录失败：登录失败，您还可以尝试 4 次'), { acct: 1 })) === 'auth', '登录不上归到账号问题，不当成网络问题接着重试');
+  /* ③ 论坛换了地址 */
+  moved = 'https://new-forum.test';
+  d = await dg(H.isolate(env, W));
+  ok(d('net.forum').level === 'warn' && /new-forum\.test/.test(d('net.forum').detail) && /new-forum\.test/.test(d('net.board').detail), '论坛转去了别的地址：说清楚转去了哪儿');
+  moved = '';
+  /* ④ 片库那一行 */
+  ok(/3 个文件 · 3 个候选片名/.test(d('net.lib').detail) && !/object Object/.test(JSON.stringify(d('net.lib'))), '片库可达：写的是几个候选片名（以前把整张表打出来，体检结果两万字存不下）：' + d('net.lib').detail);
+}
+
 console.log('\n■ 页面里的脚本都能解析');
 {
   const { env, W } = H.makeEnv();

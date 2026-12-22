@@ -7,6 +7,7 @@
  *   · /api/link/versions 不再把认错的帖子给出去：片名、原名、英文名、各地译名没有一处对得上的挪进 skipped（why: other），说不准的排最后（doubt: 1）。
  *   · 推送前核对种子里的名字：帖子写「愚者之夜」、种子里是「方糖之声」的不推，记进 nt（wrong），回「种子附件挂错了」，
  *     请求添加接着试下一个版本；一周重看一次。items 里可以带 t（版本标题）。
+ *   · 体检不再把「转去登录页」当成被限速；抓列表时会话过期了自己重新登录一次；「片库可达」写的是几个候选，不再把整张表打出来。
  */
 /**
  * [v7.6] 内存（2026-12-20，线上日志：一周里十来次「Worker exceeded memory limit」—— 推送 /api/pikpush、
@@ -1167,6 +1168,7 @@ function eventsFlush(state, extra){
 /** 错误分级 —— 决定"重试 / 换会话 / 放弃" */
 function classify(e){
   if (e && e.budget) return 'budget';
+  if (e && e.acct) return 'auth';                      // [v7.7] 登录不上：不重试，再撞几次账号就锁了
   const m = String(e && e.message || e);
   /* 'rate' 是关键的一类：论坛被打太急时不返回 429，而是回一个几百字节的
      空壳页 —— v3 把它当成"没有帖子"或"登录墙"，于是年份被标完成、
@@ -1419,6 +1421,9 @@ const req = (env, path, o = {}) => autoRetry('fetch '+String(path).slice(0,60), 
  */
 async function reqHTML(env, path, o = {}){
   const r = await rawReq(env, path, o);
+  /* [v7.7] 3xx 是论坛回了话，正文本来就是空的。以前也当「空响应」，给限速器记一次惩罚：会话过期转去登录页，
+     该重新登录的时候却在等「限速」过去。去哪儿（to）由调用方看 */
+  if (r.status >= 300 && r.status < 400) return { r, html: '', bytes: 0, to: r.headers.get('location') || '' };
   const buf = await r.arrayBuffer();
   const html = decodeHTML(buf, r);
   if (buf.byteLength < MIN_BODY){
@@ -1448,6 +1453,7 @@ async function login(env){
   if (!env.SITE_USER || !env.SITE_PASS) throw acctErr('缺少 SITE_USER / SITE_PASS');
   const B = base(env);
   const first = await reqHTML(env, 'member.php?mod=logging&action=login');
+  if (first.to) throw acctErr('论坛把登录页转去了 ' + first.to.slice(0, 80) + '：多半换了地址');
   const jar0 = setCookies(first.r), page = first.html;
   const fh = page.match(/name="formhash" value="(\w+)"/)?.[1];
   const lh = page.match(/loginhash=(\w+)"/)?.[1];
@@ -1497,6 +1503,8 @@ const ents = (s) => String(s).replace(/&amp;/g,'&').replace(/&lt;/g,'<').replace
   .replace(/&#(\d+);/g,(m,d)=>String.fromCodePoint(+d));
 const strip = (s) => ents(String(s||'').replace(/<[^>]+>/g,'')).replace(/\s+/g,' ').trim();
 
+/** 跳转的去处是不是登录页 */
+const toLogin = (to) => /action=login|member\.php/.test(to || '');
 /** [修复 2] 只判"登录/权限"；长度问题已经在 reqHTML 里按限速处理了 */
 function loginWall(html){
   if (!html) return true;
@@ -2882,13 +2890,25 @@ function learnYears(state, got){
 
 /** 拉一页列表：限速 / 跳转 / 登录墙 分开处理，只有 auth 才重登 */
 async function fetchList(env, year, pg){
-  return autoRetry('list '+year+'p'+pg, async (i, prevCls) => {
-    const s = await session(env, prevCls === 'auth');
-    const { r, html, bytes } = await reqHTML(env, listURL(env, year, pg), { cookie:s.cookie, referer: base(env) });
-    if (r.status >= 300 && r.status < 400) throw new Error('列表页被跳转（登录墙）');
+  const once = async (s) => {
+    const { r, html, bytes, to } = await reqHTML(env, listURL(env, year, pg), { cookie:s.cookie, referer: base(env) });
+    if (r.status >= 300 && r.status < 400) throw new Error(toLogin(to) ? '列表页被跳转（登录墙）' : '论坛把列表页转去了别处：' + (to || '没写去哪儿').slice(0, 80));
     if (loginWall(html)) throw new Error('列表页需要登录（登录墙）');
     return { html, bytes, rows: parseBoard(html), last: lastPage(html), board: looksLikeBoard(html), years: yearsIn(html) };
-  }, { tries: 3, gap: 800, onRetry: async (cls) => { if (cls === 'auth') await dropSession(env); } });
+  };
+  return autoRetry('list '+year+'p'+pg, async () => {
+    const s = await session(env);
+    try { return await once(s); }
+    catch (e){
+      /* [v7.7] 会话在论坛那头先过期了：重新登录一次再看（以前写了没走到 —— auth 不在可重试里）。
+         几页同时撞上的，别的页已经换了新会话就直接用；登录本身不成（acct）不再撞 */
+      if (e.acct || classify(e) !== 'auth') throw e;
+      const cur = await session(env);
+      if (cur.cookie !== s.cookie) return once(cur);
+      await dropSession(env);
+      return once(await session(env, true));
+    }
+  }, { tries: 3, gap: 800 });
 }
 
 /* ══════════════════════════════════════════════════════════════════
@@ -3853,8 +3873,18 @@ async function diagnose(env){
   let sess = null;
   await timed('net.forum','论坛可达', async () => {
     sess = await jget(env, kkey(env,'sess')).catch(()=>null);
-    const { r, html, bytes } = await reqHTML(env, 'forum.php?mod=forumdisplay&fid='+FID,
+    const { r, html, bytes, to } = await reqHTML(env, 'forum.php?mod=forumdisplay&fid='+FID,
       { cookie: sess?.cookie, noGate: true });
+    /* [v7.7] 没登录 / 会话过期时论坛转去登录页：连得上。丢掉过期的会话，下一项真的登录一次 */
+    if (r.status >= 300 && r.status < 400){
+      if (toLogin(to)){
+        if (sess){ sess = null; await dropSession(env); }
+        return { detail:'HTTP '+r.status+' · 要登录才能看（正常），下面登录一次' };
+      }
+      const h = /^https?:/i.test(to) ? hostOf(to) : hostOf(base(env));
+      return h === hostOf(base(env)) ? { detail:'HTTP '+r.status+' · 转到了站内别的页' }
+        : { level:'warn', detail:'论坛把页面转去了 ' + (h || to.slice(0, 60)) + '：多半换了地址' };
+    }
     if (!/[\u4e00-\u9fa5]/.test(html)) return { level:'warn', detail:'GBK 解码可能不正确' };
     return { detail:'HTTP '+r.status+' · '+(bytes/1024|0)+'KB' };
   });
@@ -3945,7 +3975,7 @@ async function diagnose(env){
     if (!env.STREAM_BASE) return { level:'warn', detail:'总账还没有（Stream 未升到 v22 或尚未建账），且未配 STREAM_BASE 回退' };
     const s = libScan(await libFetch(env, 1));
     return { level: s.files ? 'ok' : 'warn',
-      detail: '（总账不可用，回落文件名认定）' + (s.files ? s.files+' 个文件 · '+s.cands+' 个候选片名'
+      detail: '（总账不可用，回落文件名认定）' + (s.files ? s.files+' 个文件 · '+s.cands.length+' 个候选片名'
                       : '连上了，但一个视频文件都没有（ROOT_FOLDER 对吗）') };
   });
   await timed('lib.list','片库对照成品 A/list.json', async () => {

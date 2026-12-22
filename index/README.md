@@ -122,6 +122,13 @@
   只和帖子名比，不和请求的片名比：同一部片常有好几个中文名。
 - 记下的帖子一周重看一次（每天的定时任务，一轮最多两个）：论坛修好了的又给出去。
 
+**体检和论坛登录说实话**
+
+- 会话过期时论坛把版块页转去登录页（302，正文 0 字节）。以前当成「空响应，被限速或 WAF 拦截」，体检几乎每次都这样报，
+  还给限速器记惩罚。现在：转去登录页 = 连得上，丢掉过期的会话、真的登录一次；转去别的网址 = 报出来，写清楚是哪儿。
+- 抓列表时会话过期：重新登录一次接着抓（以前写了，可是走不到，那一轮就白跑了）。登录本身不成的不再重试 —— 多撞几次账号会被锁。
+- 「片库可达」以前把整张候选表打进体检结果，一次两万多字，控制台存下来的是半截、读不回来；现在只写个数。
+
 ### v7.6：内存
 
 2026-12-20，线上日志一周里十来次「Worker exceeded memory limit」（推送 `/api/pikpush`、剧集目录搜索 `/api/catalog`），
@@ -647,7 +654,7 @@ Cuven索引库-20261112/
 ## 测试
 
 ```sh
-node index/tests/run.mjs        # 主套件，现在 368 项。不用网络、不用装依赖
+node index/tests/run.mjs        # 主套件，现在 375 项。不用网络、不用装依赖
 node index/tests/ui.mjs         # 页面（Playwright）：要能 require('playwright')，例如在仓库根目录
                                 #   npm i --no-save playwright && npx playwright install chromium
 node index/tests/workerd.mjs    # 真 workerd 冒烟：用 npx 拉 wrangler@3.114.0 起 wrangler dev --local（要能连 npm）
