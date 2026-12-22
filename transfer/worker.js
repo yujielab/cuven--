@@ -2409,7 +2409,9 @@
 //    · 「更新至 08 集 / 共 36 集」以前改名成 [Full-36]，片库会当成缺集的季、过几天删掉；现在写 [Up-8of36]
 //      （文件夹名里不能有斜杠）。更至、连载、更新中、未完结、ongoing 都认；写在括号里的以前整块丢掉，认不出来
 //    · 真的齐了才写 [Full-36]：名字写着更新至 36 集 / 共 36 集，或者改名时数过文件一集不缺
-//    · 面板按手机过了一遍：说明气泡的字漫出去、删除确认的按钮错位、字太小；新建 Dropbox 完当场测一次能不能用
+//  931 面板按手机过了一遍（用户「后台应该为移动端专门设计和优化」）
+//    · 说明气泡的字漫出去、删除确认的按钮错位、释压 / 暂停 / 终止只有 36 高、字太小
+//    · 新建 Dropbox 完当场读一次根目录，授权能不能用马上知道
 //  注意: Worker 出站仅支持 HTTP 端口 80/8080/8880/2052/2082/2086/2095
 //        因此 VPS 面板服务默认跑在 8080
 // ============================================================
@@ -2483,7 +2485,7 @@ function isBlockedHost(host) {
 /* 版本标识单一来源。核心名与编号分开存，是因为编号每次都动、名字不动；
    拼好的 VER 同时供 /version、关于卡、window.Cuven 三处消费，不会走散。 */
 const CORE  = 'Cuven Bangkok';
-const BUILD = '930 / (S)';
+const BUILD = '931 / (S)';
 const VER   = CORE + ' ' + BUILD;
 
 export default {
@@ -5007,7 +5009,7 @@ const HTML = `
     font-size:var(--fs-cap);line-height:1.7;color:var(--ink-2);word-break:break-all}
   .rnfiles li b{flex:none;width:52px;font-weight:650;color:var(--ink-3);
     font-variant-numeric:tabular-nums}
-  /* ── [930] 手机上再过一遍（2026-12-22，用户「后台应该为移动端专门设计和优化」）──
+  /* ── [931] 手机上再过一遍（2026-12-22，用户「后台应该为移动端专门设计和优化」）──
      402×874 和折起的 iPhone Duo（466×678）逐张卡量的：
        · 最小的两档字（12.5、11.5）提到 13：坞上的字、徽标、文件名、命令块
        · 删除确认：说明占一行，两个按钮平分一行、44 高（以前在 466 宽上取消挂在右上、确认掉到左下）
@@ -6093,7 +6095,7 @@ const HTML = `
   /* 滚动时：下拉列表直接收起（跟随会和惯性打架），说明气泡改成跟着锚点走——
      手机上点靠下的 ⓘ 常会带出一点滚动，一收就等于点不开。锚点滚出视口才关。 */
   addEventListener('scroll', e => {
-    if (!pop || pop.contains(e.target)) return;          // [930] 在弹层自己里面滚：选项多的下拉、长说明，不收不挪
+    if (!pop || pop.contains(e.target)) return;          // [931] 在弹层自己里面滚：选项多的下拉、长说明，不收不挪
     if (!pop.classList.contains('tip')) { closePop(false); return; }
     const r = popAnchor.getBoundingClientRect();
     if (r.bottom < -4 || r.top > innerHeight + 4) { closePop(false); return; }
@@ -9457,7 +9459,7 @@ const HTML = `
     } catch (e) { showMsg($('pMsg'), 'bad', '失败：' + e.message + '（账号密码不对，或这台 rclone 太老没有 pikpak 后端 —— 需要 v1.62 以上）'); }
     $('pAdd').disabled = false; blab($('pAdd'), '现在创建');
   };
-  /* [930] iPhone 键盘会把首字母变大写、把账号和路径「纠正」成别的词：这一页的输入框没有一个是写句子的，全关掉 */
+  /* [931] iPhone 键盘会把首字母变大写、把账号和路径「纠正」成别的词：这一页的输入框没有一个是写句子的，全关掉 */
   document.querySelectorAll('input:not([type=checkbox]),textarea').forEach(e => {
     e.setAttribute('autocapitalize', 'off'); e.setAttribute('autocorrect', 'off');
   });
@@ -9489,7 +9491,7 @@ const HTML = `
         opt: { nonInteractive: true } });
       const made = '创建成功（' + name + ':）' + (d.impersonate ? '：团队账号，以授权的管理员身份读写' : '');
       $('dCode').value = ''; loadRemotes();
-      /* [930] 建完马上读一次根目录：授权能不能用当场就知道，不用再去别处试。
+      /* [931] 建完马上读一次根目录：授权能不能用当场就知道，不用再去别处试。
          读不了也照实说（建是建好了）；用的是本来就放行的 operations/list。
          结果滚进视野：按钮常常正贴着坞，下面那行字会被坞盖住 */
       blab($('dAdd'), '测试中…');

@@ -1,4 +1,4 @@
-// [930] 面板在手机上：不横向溢出、点得到（44×44）、字不小于 13、输入框不会让 iPhone 自动放大；三件常做的事走一遍。
+// [931] 面板在手机上：不横向溢出、点得到（44×44）、字不小于 13、输入框不会让 iPhone 自动放大；三件常做的事走一遍。
 // 真的浏览器打开真的页面，rclone 是假的。没装 Playwright 的机器上跳过（别的组都不需要它）
 import http from 'node:http';
 import { createRequire } from 'node:module';
