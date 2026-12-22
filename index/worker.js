@@ -1,4 +1,17 @@
 /**
+ * [v7.7] 新的一年、认错的片、挂错的种子、论坛登录不上时说清楚
+ *   · 年份：写死的年份表只到 2026，2027 年的帖子会一条也进不来、也没有提示。现在每天的增量从列表页的年份筛选里自己学新年份的编号
+ *     （state.yids，绝不猜），学到当天就收；1 月 15 日以后还没有，体检报出来。最新三年以外的年份一天轮一个：老片出了新版本也收得到。
+ *   · 片名：贴着汉字的字母是中文名的一部分（哆啦A梦、我的SHINee世界），以前从字母切断，剩下「哆啦」「我的」认到别的片上；
+ *     英文名前面的数字留着（99 Moons）。特辑、总集篇、幕后不再和正片互相认。
+ *   · /api/link/versions 不再把认错的帖子给出去：片名、原名、英文名、各地译名没有一处对得上的挪进 skipped（why: other），说不准的排最后（doubt: 1）。
+ *   · 推送前核对种子里的名字：帖子写「愚者之夜」、种子里是「方糖之声」的不推，记进 nt（wrong），回「种子附件挂错了」，
+ *     请求添加接着试下一个版本；一周重看一次。items 里可以带 t（版本标题）。
+ *   · 体检不再把「转去登录页」当成被限速；抓列表时会话过期了自己重新登录一次；「片库可达」写的是几个候选，不再把整张表打出来。
+ *   · 论坛登录不上时：版块页那一项说登录的事，不再说「写法变了，要改解析代码」；自己修了两次没好的写清楚要人做什么（tried，照旧接着试）；
+ *     至少读到一页才算更新过（lastIncremental.at），没读到的记在 lastIncremental.bad，/api/incremental 回 502。登录不上就停，不一页页去撞。
+ */
+/**
  * [v7.6] 内存（2026-12-20，线上日志：一周里十来次「Worker exceeded memory limit」—— 推送 /api/pikpush、
  *   剧集目录搜索 /api/catalog；出事前那一下 CPU 飙到 26 秒，是贴着 128 MB 反复垃圾回收）：
  *   · KEYC（片名比对键）不再常驻：索引里每部片都存了比对键（F.K），现算只是几个小数组 —— 一次全量判定多花约 20 ms，
@@ -422,6 +435,9 @@ const SRC_TV = {
 };
 const SOURCES = { movie: SRC_MOVIE, tv: SRC_TV };
 const srcOf = (v) => (SOURCES[String(v||'').toLowerCase()] ? String(v).toLowerCase() : 'movie');
+/* [v7.7] 上面写死的年份表只到 2026。新的一年由每天的增量从论坛列表页的年份筛选里学（yearsIn），
+   记在 state.yids，读到 state 就并进来（yearsApply）。base = 写死的那一份 */
+for (const s of Object.values(SOURCES)) s.base = { years: s.years, order: s.order };
 
 /* 下面这五个绑定是全局的：换源只重新绑定，从不改动对象本身 ——
    于是任何"进函数时抓了一份引用"的地方，读到的都还是同一套键。 */
@@ -429,6 +445,20 @@ let SRC = SRC_MOVIE;
 let FID = SRC.fid, YEARS = SRC.years, BUILD_ORDER = SRC.order;
 let IDX = SRC.idx, LIB = SRC.lib, PEND = SRC.pend;
 const isTV = () => SRC.kind === 'tv';
+/** 把 state.yids（论坛新开的年份 → 编号）并进这个源的年份表。只加比写死的更新的年份；换新对象，不改旧的（别处可能正拿着） */
+function yearsApply(state, s = SRC){
+  const got = (state && state.yids) || {}, top = s.base.order[0], years = { ...s.years };
+  let n = 0;
+  for (const k of Object.keys(got)){
+    const y = Number(k), id = Number(got[k]);
+    if (y > top && id > 0 && years[y] !== id){ years[y] = id; n++; }
+  }
+  if (!n) return 0;
+  s.years = years;
+  s.order = Object.keys(years).map(Number).filter(y => y > top).sort((a, b) => b - a).concat(s.base.order);
+  if (s === SRC){ YEARS = s.years; BUILD_ORDER = s.order; }
+  return n;
+}
 
 /* [v7.2] isolate 上挂着的成品缓存（影片表、目录行、缺片判定表、片库成品）不带源标识，以前换一次源就整份作废 ——
    请求添加一轮里电影、剧集交替着推，几乎每次调用都要从 R2 重读、重解析整张影片表和片库，还会顺手起一次片库后台刷新。
@@ -1140,6 +1170,7 @@ function eventsFlush(state, extra){
 /** 错误分级 —— 决定"重试 / 换会话 / 放弃" */
 function classify(e){
   if (e && e.budget) return 'budget';
+  if (e && e.acct) return 'auth';                      // [v7.7] 登录不上：不重试，再撞几次账号就锁了
   const m = String(e && e.message || e);
   /* 'rate' 是关键的一类：论坛被打太急时不返回 429，而是回一个几百字节的
      空壳页 —— v3 把它当成"没有帖子"或"登录墙"，于是年份被标完成、
@@ -1392,6 +1423,9 @@ const req = (env, path, o = {}) => autoRetry('fetch '+String(path).slice(0,60), 
  */
 async function reqHTML(env, path, o = {}){
   const r = await rawReq(env, path, o);
+  /* [v7.7] 3xx 是论坛回了话，正文本来就是空的。以前也当「空响应」，给限速器记一次惩罚：会话过期转去登录页，
+     该重新登录的时候却在等「限速」过去。去哪儿（to）由调用方看 */
+  if (r.status >= 300 && r.status < 400) return { r, html: '', bytes: 0, to: r.headers.get('location') || '' };
   const buf = await r.arrayBuffer();
   const html = decodeHTML(buf, r);
   if (buf.byteLength < MIN_BODY){
@@ -1421,6 +1455,7 @@ async function login(env){
   if (!env.SITE_USER || !env.SITE_PASS) throw acctErr('缺少 SITE_USER / SITE_PASS');
   const B = base(env);
   const first = await reqHTML(env, 'member.php?mod=logging&action=login');
+  if (first.to) throw acctErr('论坛把登录页转去了 ' + first.to.slice(0, 80) + '：多半换了地址');
   const jar0 = setCookies(first.r), page = first.html;
   const fh = page.match(/name="formhash" value="(\w+)"/)?.[1];
   const lh = page.match(/loginhash=(\w+)"/)?.[1];
@@ -1437,7 +1472,9 @@ async function login(env){
   const jar = { ...jar0, ...setCookies(r) };
   const reply = decodeHTML(await r.arrayBuffer(), r);
   if (!/欢迎您回来|succeedhandle_/.test(reply)){
-    const why = (reply.match(/<!\[CDATA\[([\s\S]{0,220})/)?.[1]||'').replace(/<[^>]+>/g,'').trim();
+    /* 论坛的原话在脚本前面；这句会写进信里，别把 ]]> 和脚本带出来 */
+    const cd = (reply.match(/<!\[CDATA\[([\s\S]{0,900}?)(?:\]\]>|$)/)||[])[1] || '';
+    const why = (strip(cd.split(/<script/i)[0]) || (/errorhandle_\w*\('([^']+)'/.exec(cd)||[])[1] || '').slice(0, 120);
     throw acctErr('论坛登录失败：'+(why||'账号或密码不正确'));
   }
   const cookie = jarStr(jar);
@@ -1470,6 +1507,8 @@ const ents = (s) => String(s).replace(/&amp;/g,'&').replace(/&lt;/g,'<').replace
   .replace(/&#(\d+);/g,(m,d)=>String.fromCodePoint(+d));
 const strip = (s) => ents(String(s||'').replace(/<[^>]+>/g,'')).replace(/\s+/g,' ').trim();
 
+/** 跳转的去处是不是登录页 */
+const toLogin = (to) => /action=login|member\.php/.test(to || '');
 /** [修复 2] 只判"登录/权限"；长度问题已经在 reqHTML 里按限速处理了 */
 function loginWall(html){
   if (!html) return true;
@@ -1506,6 +1545,29 @@ function parseBoard(html){
 }
 /** 页面是不是长得像正常列表页 —— 用来区分"真的没帖"和"页面不对" */
 const looksLikeBoard = (html) => /forumdisplay|list_\d+_\d+\.html|class="th"|threadlist/i.test(html);
+/**
+ * [v7.7] 列表页顶上那一排年份筛选（链接 …&movie_nianfen=33…>2026<，或者下拉框）→ 写死的表里没有的新年份 { 2027: 34 }。
+ * 至少两年和已知的编号对得上、没有一年对不上，才信这一排；认不出来回 null。
+ * 编号绝不猜：论坛遇到不认识的编号可能回没筛选过的整版，别的年份的帖子就全记到新的一年头上了。
+ */
+function yearsIn(html){
+  const top = SRC.base.order[0], max = new Date().getUTCFullYear() + 1;
+  const link = new RegExp('[?&;]' + SRC.ykey + '=(\\d{1,6})(?!\\d)[^<>]*>\\s*(?:<[^<>]{1,80}>\\s*)*(20\\d\\d)\\s*年?\\s*<', 'g');
+  const opt = /<option\b[^<>]*?\bvalue=["']?(\d{1,6})(?!\d)[^<>]*>\s*(20\d\d)\s*年?\s*</gi;
+  for (const re of [link, opt]){
+    const ids = new Map();
+    let same = 0, bad = 0;
+    for (const m of html.matchAll(re)){
+      const y = Number(m[2]), id = Number(m[1]);
+      if (!id || (ids.has(y) ? ids.get(y) !== id : [...ids.values()].includes(id))) bad++;
+      ids.set(y, id);
+    }
+    for (const [y, id] of ids) if (SRC.base.years[y]) SRC.base.years[y] === id ? same++ : bad++;
+    if (bad || same < 2) continue;
+    return Object.fromEntries([...ids].filter(([y]) => y > top && y <= max));
+  }
+  return null;
+}
 const lastPage = (html) => Number(html.match(new RegExp('list_' + FID + '_(\\d+)\\.html" class="last"'))?.[1]
   || html.match(/class="last"[^>]*>[^<]*?(\d+)/)?.[1]
   || html.match(/>\.{2,}\s*(\d+)</)?.[1] || 0);
@@ -1580,6 +1642,8 @@ const TECH_WORDS = [
   'CATCHPLAY', 'NowPlayer', 'MyTVSuper', 'ViuTV', 'Viu', 'KKTV', 'LineTV', 'FriDay',
   'Bahamut', 'Baha', 'B-?Global', 'Bilibili', 'iQIYI', 'Youku', 'MGTV', 'HULU', 'PCOK',
   'CRAV', 'iTunes', 'ColorWEB',
+  /* [v7.7] 帧率：以前「60FPS」会被当成英文名 */
+  '\\d{2,3}FPS',
 ];
 /* 前后都得靠着分隔符，免得吃掉真片名里的词（DVDRip 不会被当成 DVD） */
 const TECH_RE = new RegExp('(?:^|[\\s.\\[(（|/·_-])(?:' + TECH_WORDS.join('|') +
@@ -1591,20 +1655,49 @@ function techAt(s){
   return m.index + (/^[\s.\[(（|/·_-]/.test(m[0]) ? 1 : 0);
 }
 
+const HAN = /[\u3400-\u9fff]/;
+const CN_NUM = '零一二三四五六七八九';
+/** 1–99 的中文写法：12 → 十二、28 → 二十八 */
+const cnNum = (n) => n < 10 ? CN_NUM[n] : (n < 20 ? '' : CN_NUM[Math.floor(n / 10)]) + '十' + (n % 10 ? CN_NUM[n % 10] : '');
+/**
+ * 英文名从第几个字起；没有回 -1。
+ * [v7.7] 贴着汉字的字母是中文名的一部分。以前从第一个字母切断：「哆啦A梦」成了「哆啦」、「我的SHINee世界」成了「我的」，
+ * 剩下这一两个字去 TMDB 搜，「互相包含」就认到别的片上去了。
+ *   · 右边紧跟着汉字（或「：」加汉字）的：X战警、哆啦A梦、我的SHINee世界、名侦探柯南M28：星云；
+ *   · 只贴着左边汉字的：不超过两个字母（三体X），或者全大写、后面的英文名不是全大写（歪心狼对阵ACME.Coyote.vs.Acme）；
+ *     「沙丘Dune.Part.Two」「沙丘DUNE.PART.TWO」照旧从 Dune 算英文名；
+ *   · 开头那一串后面 8 个字以内就是汉字、中间没有空格的（A.I.人工智能、Re:从零开始、F1：狂飙飞车，v6.5）。
+ * 英文名前面的数字（99.Moons、28.Years.Later）也算英文名：没有中文名、中文名里也有这个数，
+ * 或者用点连着、英文名里没再出现这个数（对面恶女看过来.10.Things…）；不然那是中文名的续集号（飞驰人生 2 Pegasus 2）。
+ */
+function latinAt(s){
+  const iCJK = s.search(HAN), i0 = s.search(/[A-Za-z]/);
+  const from = i0 >= 0 && iCJK > i0 && iCJK - i0 <= 8 && !/\s/.test(s.slice(i0, iCJK)) ? iCJK : 0;
+  const runs = [...s.slice(from).matchAll(/[A-Za-z0-9]*[A-Za-z][A-Za-z0-9]*/g)].map(m => [from + m.index, m[0]]);
+  let at = -1;
+  for (let k = 0; k < runs.length; k++){
+    const [i, w] = runs[k], next = (runs[k + 1] || [])[1] || '';
+    if (/^[:：]?[\u3400-\u9fff]/.test(s.slice(i + w.length))) continue;
+    if (i > 0 && HAN.test(s[i - 1]) && techAt(w) < 0
+        && (w.length <= 2 || (w === w.toUpperCase() && /[a-z]/.test(next) && techAt(next) < 0))) continue;
+    at = i; break;
+  }
+  if (at <= 0) return at;
+  const d = /(?:^|[\s.])((?:\d{1,3}[.\s]+)+)$/.exec(s.slice(0, at));
+  if (d){
+    const p = at - d[1].length, cn = s.slice(0, p), n = parseInt(d[1], 10);
+    if (!HAN.test(cn) || cn.includes(String(n)) || (n < 100 && cn.includes(cnNum(n)))
+        || (s[p - 1] === '.' && !new RegExp('(?:^|[\\s.])' + n + '(?=[\\s.]|$)').test(s.slice(at)))) at = p;
+  }
+  return at;
+}
+
 function parseTitle(raw){
   let t = String(raw).trim().replace(/\s*\d+(?:\.\d+)?\s*(?:TB|GB|MB)\s*$/i,'');
   if (isTV()) t = trimTV(t);
   const years = [...new Set(t.match(/(?:19|20)\d{2}/g)||[])];
   const s = t.replace(/\[[^\]]*\]/g,' ').replace(/【[^】]*】/g,' ').replace(/\s+/g,' ').trim();
-  let iLat = s.search(/[A-Za-z]/);
-  /* [v6.5] 中文名以字母开头（「F1：狂飙飞车」「X战警」「K星异客」「V字仇杀队」）：字母后面紧接着就是汉字，
-     这几个字母是中文名的一部分 —— 以前拿「第一个字母」当中文名的终点，中文名切成空的，
-     又凑不出三个字母的英文名，整帖被跳过、永远进不了索引。英文名从汉字之后的第一个字母算起 */
-  const iCJK = s.search(/[\u3400-\u9fff]/);
-  if (iLat >= 0 && iCJK > iLat && iCJK - iLat <= 8 && !/\s/.test(s.slice(iLat, iCJK))){
-    const r2 = s.slice(iCJK).search(/[A-Za-z]/);
-    iLat = r2 >= 0 ? iCJK + r2 : -1;
-  }
+  const iLat = latinAt(s);
   const my = s.match(SEPY);
   const iYr = my ? my.index + my[1].length : -1;
   const iTech = techAt(s);
@@ -1851,10 +1944,58 @@ function simTok(a, b){
   return n / Math.min(A.size, B.size);
 }
 
+/* ══════════════════════════════════════════════════════════════════
+   [v7.7] 两个名字说的是不是同一部
+   中文看两个字一组的重合，英文看单词的重合，都拿少的那边做分母。年份、季号、分辨率往后的规格不算，虚词不算。
+   拿线上 147 次下完的记录比过：帖子名和种子名重合不到 NAME_SAME 的 12 次全是别的片，其余 135 次没有一次误判。
+   ══════════════════════════════════════════════════════════════════ */
+const NAME_SAME = 0.34;
+const NAME_STOP = new Set(('the a an of and in on to for with at from by is my your part vol season complete s e uhd bluray blu ray web dl webrip hdtv bdrip '
+  + 'remux x264 x265 h264 h265 hevc avc aac ddp dts hd ma truehd atmos dv hdr hdr10 hdr10plus dovi sdr nf amzn dsnp hmax max atvp apple tv itunes hulu pcok '
+  + 'www com cc net org hq 10bit 8bit cn hk en sg jp kr us uk mkv mp4 repack proper').split(' '));
+/** 只有虚词的两个字（我的、你是）不算数：哪部片都可能有 */
+const NAME_FN = /^[的了是在我你他她它们这那之与和及不一有个]+$/;
+/** 名字拆开：zh = 中文两字一组（只有一个字的就用那个字），en = 英文单词。方括号里的说明、第几季、全几集不要 */
+const NAME_MEM = new Map();
+function nameBits(raw){
+  const key = String(raw || ''), got = NAME_MEM.get(key);
+  if (got) return got;
+  let s = key.replace(/【[^】]*】/g, '').replace(/\[[^\]]*\]/g, ' ').normalize('NFKC')
+    .replace(/第\s*[\d一二三四五六七八九十百]+\s*[季集部期]|[全共]\s*\d+\s*集|\d+\s*集全|全集|完结/g, ' ');
+  const zh = new Set(), en = new Set();
+  for (const w of t2s(s).match(/[\u4e00-\u9fff]+/g) || []){
+    if (w.length === 1) zh.add(w);
+    for (let i = 0; i + 1 < w.length; i++){ const g = w.slice(i, i + 2); if (!NAME_FN.test(g)) zh.add(g); }
+  }
+  s = s.normalize('NFD').replace(/[\u0300-\u036f'’]/g, '')
+    .split(/\b(?:19|20)\d\d\b(?=.*(?:1080|2160|720|4k))|\bS\d\d|\b(?:2160|1080|720|480)[pi]\b/i)[0].toLowerCase();
+  for (const w of s.match(/[a-z0-9]+/g) || []) if (w.length > 1 && !NAME_STOP.has(w) && !/^\d+(?:gb|mb)?$/.test(w)) en.add(w);
+  if (NAME_MEM.size >= 400) NAME_MEM.clear();      // 一次版本表里同一个名字要比几十遍；只留几百个，不常驻
+  NAME_MEM.set(key, { zh, en });
+  return { zh, en };
+}
+/** 两个名字的重合：{ zh, en }，各是 0–1；有一边没有这种文字的是 null（没法比） */
+function nameCmp(a, b){
+  const A = nameBits(a), B = nameBits(b);
+  const f = (x, y) => { if (!x.size || !y.size) return null; let n = 0; for (const v of x) if (y.has(v)) n++; return n / Math.min(x.size, y.size); };
+  return { zh: f(A.zh, B.zh), en: f(A.en, B.en) };
+}
+/** 明明白白是两部：比得了，可中文、英文都对不上 */
+function nameOther(a, b){
+  const c = nameCmp(a, b);
+  return (c.zh != null || c.en != null) && Math.max(c.zh || 0, c.en || 0) < NAME_SAME;
+}
+/** 种子（或磁力）里的名字是不是另一部：名字里要有年份 / 季号 / 分辨率，像个正经的发布名才判；「disc1」「新建文件夹」这种看不出来，不算 */
+const torrentOther = (name, title) => !!(name && title) && /(?<!\d)(?:19|20)\d\d(?!\d)|\bS\d\d|(?:2160|1080|720|480)[pi]/i.test(name) && nameOther(name, title);
+
+/* [v7.7] 特辑、总集篇、幕后这类：片名里只有一边带这种字，就不是同一部（「电锯人」的帖子认到「电锯人 总集篇」上，下来的是整部剧） */
+const EXTRA_RE = /特[辑輯]|特[别別][篇編编]|[总總総]集[篇編编]|幕[后後]|花絮|\b(?:recap|compilation|making[ .]of|behind[ .]the[ .]scenes|featurette)\b/i;
+const isExtra = (...names) => names.some(x => EXTRA_RE.test(String(x || '')));
+
 function pickTMDB(results, cn, latin, years, opt = {}){
   let best = null, top = 0;
   const tv = !!opt.tv;
-  const ccn = cleanCN(cn);
+  const ccn = cleanCN(cn), extra = isExtra(cn, latin);
   /* [v6] 比对用 canon：繁体 / 全角 / 重音 / 罗马数字 / 冠词都折到同一个键上。
      「互相包含」要求短的那个至少两个字符 —— 一个字的片名包含在任何片名里都不算数 */
   const nc = canon(cn), nl = canon(latin), nc2 = canon(ccn);
@@ -1865,9 +2006,11 @@ function pickTMDB(results, cn, latin, years, opt = {}){
     if (!r || r.adult) continue;
     const ry = (r.release_date||'').slice(0,4);
     const nt = canon(r.title), no = canon(r.original_title);
-    const ts = Math.max(hit(nt,nc), hit(no,nc), hit(nt,nc2), hit(no,nc2))
-             + Math.max(hit(no,nl), hit(nt,nl));
-    const ss = Math.max(simTok(r.title, latin), simTok(r.original_title, latin),
+    const odd = isExtra(r.title, r.original_title) !== extra;      // 只有一边是特辑 / 总集篇：名字一字不差才算
+    const h = odd ? (a, b) => a && a === b ? 5 : 0 : hit;
+    const ts = Math.max(h(nt,nc), h(no,nc), h(nt,nc2), h(no,nc2))
+             + Math.max(h(no,nl), h(nt,nl));
+    const ss = odd ? 0 : Math.max(simTok(r.title, latin), simTok(r.original_title, latin),
                         simTok(r.title, ccn), simTok(r.original_title, ccn));
     if (!ts && ss < 0.7) continue;                      // 片名对不上就不是它
     let s = ts + (ss >= 0.95 ? 2.5 : ss >= 0.7 ? 1.5 : 0);
@@ -2028,6 +2171,39 @@ async function tmdbMeta(env, id, ctx){
   return out;
 }
 
+/** [v7.7] 一部片的别的叫法：第一个是英文名，后面是各地译名、别名。问一次 TMDB，记 30 天；问不到回 null */
+async function filmNames(env, id){
+  const k = SRC.metaPre + 'nm:' + id;
+  const hit = await jget(env, k).catch(() => null);
+  if (Array.isArray(hit)) return hit;
+  if (!env.TMDB_KEY || subLeft() < 4) return null;
+  const d = await tmdb(env, '/' + SRC.kind + '/' + id, { language: 'en-US', append_to_response: 'alternative_titles,translations' }).catch(() => null);
+  if (!d) return null;
+  const alt = d.alternative_titles || {}, tr = (d.translations && d.translations.translations) || [];
+  const out = [...new Set([d.title || d.name, d.original_title || d.original_name, ...(alt.titles || alt.results || []).map(x => x && x.title),
+    ...tr.map(x => x && x.data && (x.data.title || x.data.name))].filter(Boolean).map(x => String(x).slice(0, 120)))].slice(0, 80);
+  await jput(env, k, out, TTL.tmdbFind).catch(() => {});
+  return out;
+}
+/**
+ * [v7.7] 一条帖子是不是这部片的：1 = 名字沾边，0 = 说不准（只有中文名、又是另一个译名；TMDB 问不到），-1 = 不是。
+ * 不是 = 中文、英文（片名、原名、英文名、各地译名）没有一处对得上；或者这部片是特辑 / 总集篇，帖子是正片。
+ */
+function postFit(title, m, names){
+  if (isExtra(m[F.N], m[F.O]) && !isExtra(title)){
+    const a = canon(parseTitle(title).cn), b = canon(m[F.N]);
+    if (a && a !== b && b.includes(a)) return -1;
+  }
+  let near = false, en = false;
+  for (const n of [m[F.N], m[F.O], ...(names || [])]){
+    const c = nameCmp(title, n);
+    if (Math.max(c.zh || 0, c.en || 0) >= NAME_SAME) return 1;
+    if (c.zh || c.en) near = true;
+    if (names && n === names[0] && c.en != null) en = true;
+  }
+  return !near && en ? -1 : 0;
+}
+
 /* ══════════ R2 ══════════ */
 /* [v6] 读：「对象不存在」和「读失败」必须分开。
    v5 的 r2get 把两者都当成「不存在」—— R2 偶发的读中断（body 读到一半断了、JSON 解析失败）
@@ -2132,8 +2308,9 @@ const blankMovies = () => ({ v:4, m:{}, k:{}, u:{}, pv:0 });
    TMDB 补了条目就能自己捡回来。
    ══════════════════════════════════════════════════════════════════ */
 /* v3（v6.4）：认定加了英文、别名、英文主标题三轮 —— 以前「认不出」的结论全部作废、重新排队可重试
-   v4（v6.5）：中文名以字母开头的（F1：狂飙飞车 / X战警）不再切成空的 */
-const PARSER_V = 4;
+   v4（v6.5）：中文名以字母开头的（F1：狂飙飞车 / X战警）不再切成空的
+   v5（v7.7）：中文名中间带字母的（哆啦A梦）不再从字母切断；英文名前面的数字留着（99 Moons） */
+const PARSER_V = 5;
 const U_TTL = 7 * 86400_000;
 
 function parserMigrate(movies, pend){
@@ -2236,6 +2413,7 @@ async function loadIndex(env, force){
       movies.m = movies.m||{}; movies.k = movies.k||{}; movies.u = movies.u||{};
       v = { movies, state }; metag = mr.etag || null;
     }
+    yearsApply(v.state, SOURCES[sid]);
     if (gen === idxGen){
       const ent = { v, exp: Date.now()+45000, metag };
       if (slotPut(sid, 'idx', ent)) idxCache = ent;
@@ -2260,6 +2438,7 @@ async function loadForWrite(env){
   if (!movies || typeof movies !== 'object' || !state || typeof state !== 'object' || !state.years)
     throw Object.assign(new Error('索引文件形状不对（movies / state）—— 不敢接着写，去体检里「从备份恢复」'), { corrupt: 1 });
   movies.m = movies.m||{}; movies.k = movies.k||{}; movies.u = movies.u||{};
+  yearsApply(state);
   const m0 = Object.keys(movies.m).length;
   if (mr.val === undefined && (state.movies || 0) > 0)
     throw Object.assign(new Error('movies.json 不见了（state 记着 ' + state.movies + ' 部）—— 不会用空表覆盖，去体检里「从备份恢复」'), { corrupt: 1 });
@@ -2310,7 +2489,7 @@ const lockErr = (msg) => Object.assign(new Error(msg), { busy: 1, wait: 5, stale
 async function withIndexLock(env, fn){
   const got = await r2getE(env, IDX.state);
   const st = got.val === undefined ? blankState() : got.val;
-  govLoad(st);
+  govLoad(st); yearsApply(st);
   const now = Date.now();
   const at = lockAt(st.lock);
   if (at && now - at < LOCK_MS){
@@ -2701,15 +2880,39 @@ const listURL = (env, year, pg) => base(env)+'forum.php?mod=forumdisplay&fid='+F
   + '&filter=sortid&sortid=1&searchsort=1&' + SRC.ykey + '=' + YEARS[year]
   + srcFilter(env) + (pg>1?'&page='+pg:'');
 
+/** [v7.7] 列表页上看到了新的年份：记进 state.yids（跟着这一轮一起提交）、并进年份表。返回新学到几年 */
+function learnYears(state, got){
+  const add = Object.keys(got || {}).filter(y => (state.yids || {})[y] !== got[y]);
+  if (!add.length) return 0;
+  state.yids = { ...state.yids, ...got };
+  yearsApply(state);
+  const msg = '论坛新开了 ' + add.map(y => y + ' 年（编号 ' + got[y] + '）').join('、') + '，记下来开始收录';
+  trace('index', msg, { lvl: 'info' });
+  eventsFlush(state, [{ at: Date.now(), ch: 'index', lvl: 'info', msg }]);
+  return add.length;
+}
+
 /** 拉一页列表：限速 / 跳转 / 登录墙 分开处理，只有 auth 才重登 */
 async function fetchList(env, year, pg){
-  return autoRetry('list '+year+'p'+pg, async (i, prevCls) => {
-    const s = await session(env, prevCls === 'auth');
-    const { r, html, bytes } = await reqHTML(env, listURL(env, year, pg), { cookie:s.cookie, referer: base(env) });
-    if (r.status >= 300 && r.status < 400) throw new Error('列表页被跳转（登录墙）');
-    if (loginWall(html)) throw new Error('列表页需要登录（登录墙）');
-    return { html, bytes, rows: parseBoard(html), last: lastPage(html), board: looksLikeBoard(html) };
-  }, { tries: 3, gap: 800, onRetry: async (cls) => { if (cls === 'auth') await dropSession(env); } });
+  const once = async (s) => {
+    const { r, html, bytes, to } = await reqHTML(env, listURL(env, year, pg), { cookie:s.cookie, referer: base(env) });
+    if (r.status >= 300 && r.status < 400) throw new Error(toLogin(to) ? '列表页被跳转（登录墙）' : '论坛把列表页转去了别处：' + (to || '没写去哪儿').slice(0, 80));
+    if (loginWall(html)) throw new Error(/没有权限|无权访问|抱歉，本版块/.test(html) ? '论坛说这个账号没有权限看这个版块（登录墙）' : '列表页需要登录（登录墙）');
+    return { html, bytes, rows: parseBoard(html), last: lastPage(html), board: looksLikeBoard(html), years: yearsIn(html) };
+  };
+  return autoRetry('list '+year+'p'+pg, async () => {
+    const s = await session(env);
+    try { return await once(s); }
+    catch (e){
+      /* [v7.7] 会话在论坛那头先过期了：重新登录一次再看（以前写了没走到 —— auth 不在可重试里）。
+         几页同时撞上的，别的页已经换了新会话就直接用；登录本身不成（acct）不再撞 */
+      if (e.acct || classify(e) !== 'auth') throw e;
+      const cur = await session(env);
+      if (cur.cookie !== s.cookie) return once(cur);
+      await dropSession(env);
+      return once(await session(env, true));
+    }
+  }, { tries: 3, gap: 800 });
 }
 
 /* ══════════════════════════════════════════════════════════════════
@@ -2924,6 +3127,7 @@ async function buildInner(env, opt = {}, deaths = 0, lk = null){
       movies: state.movies||0, rels: state.rels||0 };
   }
 
+  if (year && !YEARS[Number(year)]) throw new Error('未知年份 ' + year + '：论坛的年份筛选里还没认出它的编号');
   const order = year ? [Number(year)] : BUILD_ORDER;
   let target = null;
   for (const y of order){
@@ -3012,6 +3216,7 @@ async function buildInner(env, opt = {}, deaths = 0, lk = null){
       }
       const res = x.res;
       stillBad.delete(pg); pipe('list', 'o');
+      learnYears(state, res.years);
       if (!st.last && res.last) st.last = res.last;
       if (!res.rows.length){
         /* [修复 2] 页面正常但没帖 —— 只有确认过总页数、或连续两页空，才敢收尾 */
@@ -3247,7 +3452,17 @@ async function buildInner(env, opt = {}, deaths = 0, lk = null){
   return out;
 }
 
-/** 每日增量：只扫近三年前几页 */
+/* [v7.7] 每天轮着多看一个更早的年份。以前只看最新三年：2023 年以前的片出了新版本，索引永远不知道，等着它的人也等不到。
+   新的一年加进来以后，被挤出前三的那一年也在这里轮到。一年一次没看完（新帖多、额度用完）就记住看到第几页，第二天接着看 */
+const OLD_EVERY = 20 * 3600e3;
+function oldTurn(state){
+  const ys = BUILD_ORDER.slice(3).filter(y => state.years[y] && state.years[y].done), o = state.oldB || {};
+  if (!ys.length || Date.now() - (o.at || 0) < OLD_EVERY) return null;
+  if (o.pg > 1 && ys.includes(o.y)) return { y: o.y, pg: o.pg };
+  return { y: ys[(ys.indexOf(o.y) + 1) % ys.length], pg: 1 };
+}
+
+/** 每日增量：最新三年的前几页，外加轮到的那一个更早的年份 */
 async function incremental(env, headPages = 0){
   return withIndexLock(env, async (deaths, lk) => {
     const t0 = Date.now();
@@ -3270,24 +3485,37 @@ async function incremental(env, headPages = 0){
     }
 
     const ps = partSet(env, state, { cap: Math.max(300, PART_ROWS >> Math.min(3, deaths)) });
-    let added = 0, calls = 0, failed = 0;
+    let added = 0, calls = 0, failed = 0, newYears = 0;
+    /* [v7.7] read：真的读到帖子的页数；err：最后一次没读到的原因；acct：登录不上，后面的页也一样，不再一页页去撞 */
+    let read = 0, err = '', acct = 0;
 
-    for (const y of BUILD_ORDER.slice(0,3)){
-      if (Date.now()-t0 > budget || govCoolLeft()) break;
+    /* 更早的那一年排在第二个：排最后的话，新帖多的日子额度总在它之前用完，永远轮不到 */
+    const old = oldTurn(state), turns = BUILD_ORDER.slice(0, 3).map(y => ({ y, pg: 1 }));
+    if (old) turns.splice(1, 0, old);
+    for (const T of turns){
+      const y = T.y;
+      if (Date.now()-t0 > budget || govCoolLeft() || acct) break;
       const seen = await ps.seen(y);
+      const mark = (pg) => { if (T === old) state.oldB = pg ? { y, pg, at: Date.now() } : { y, at: Date.now() }; };
 
-      for (let pg = 1; pg <= headPages; pg++){
+      for (let pg = T.pg; pg < T.pg + headPages; pg++){
         if (Date.now()-t0 > budget) break;
         if (subLeft() < 10){ budgetHit = 1; break; }
         let res;
         pipe('list', 'i');
-        try { res = await fetchList(env, y, pg); pipe('list', 'o'); }
+        try { res = await fetchList(env, y, pg); pipe('list', 'o'); newYears += learnYears(state, res.years); }
         catch (e){
           pipe('list', 'e');
           if (e.budget){ budgetHit = 1; break; }
-          failed++; trace(classify(e), '增量 '+y+' 第 '+pg+' 页: '+e.message); break;
+          failed++; err = e.message || String(e); if (classify(e) === 'auth') acct = 1;
+          trace(classify(e), '增量 '+y+' 第 '+pg+' 页: '+e.message); break;
         }
+        /* 一条帖子都没有：那一年本来就还没有帖子（一月初）的算读到了；以前有、现在认不出来的算没读到 */
+        if (res.rows.length || (res.board && !(state.relsByYear || {})[y])) read++;
+        else if (pg === 1){ failed++; err = y + ' 年的版块页打开了，可是' + (res.board ? '一条帖子都没认出来' : '不像版块页'); trace('parse', '增量 ' + err); }
         const rows = res.rows.filter(x => !seen.has(Number(x.tid)));
+        const end = !!(res.last && pg >= res.last);  // 已经是最后一页
+        mark(rows.length && !end ? pg + 1 : 0);
         if (!rows.length) break;                     // 这页全旧 → 后面更旧
 
         const byName = new Map();
@@ -3309,13 +3537,13 @@ async function incremental(env, headPages = 0){
           pipe('parse', 'o');
         }
         /* 已经认过的先入库，认不出来的攒到一起走 matchBatch */
-        const need = [];
+        const need = [], rest = new Set();
         for (const g of byName.values()){
           const id = movies.k[g.key];
           if (id != null && movies.m[id]){
             const n = await ps.push(y, movies, id, g.rows);
             added += n; pipe('store', 'o', n);
-          } else if (!uSkip(movies, g.key)) need.push(g);
+          } else if (!uSkip(movies, g.key)){ need.push(g); rest.add(g); }
         }
         for (let i = 0; i < need.length && calls < PLAN.tmdb; ){
           const room = Math.min(5, Math.floor((subLeft() - 8) / 2));
@@ -3329,7 +3557,7 @@ async function incremental(env, headPages = 0){
           for (const g of batch){
             const r = res.get(g.key);
             if (r == null){ pipe('match', 'e'); continue; }
-            calls++;
+            calls++; rest.delete(g);
             if (r.miss){
               movies.u[g.key] = Date.now();
               pendAdd(pend, g, y, r.why || 'nohit');
@@ -3343,7 +3571,9 @@ async function incremental(env, headPages = 0){
           }
           if (budgetHit) break;
         }
-        if (budgetHit) break;
+        /* 更早的年份几天才轮到一次：这一轮没来得及认的连同帖子行排进留底队列，由之后的定时任务接着认 */
+        if (T === old) for (const g of rest) if (pendAdd(pend, g, y, 'wait')) pendDirty = 1;
+        if (budgetHit || end) break;
       }
     }
 
@@ -3352,15 +3582,20 @@ async function incremental(env, headPages = 0){
     state.deaths = 0;
     pipeSave(state, 'incremental', Date.now() - t0);
     if (pendDirty){ await lk.check(); await pendSave(env, pend, state); }
-    const isum = '增量扫描：新增片源 ' + added + ' · TMDB ' + calls + ' · 子请求 ' +
+    const none = !read && failed > 0;
+    const isum = '增量扫描：' + (none ? '一页都没读到（' + err.slice(0, 80) + '）· ' : '') + '新增片源 ' + added + (old ? ' · 顺带看了 ' + old.y + ' 年' : '') + ' · TMDB ' + calls + ' · 子请求 ' +
       SUB.n + '/' + SUB.max + ' · ' + ((Date.now() - t0) / 1000).toFixed(1) + 's';
-    trace('index', isum, { lvl: budgetHit ? 'warn' : 'info' });
+    trace('index', isum, { lvl: budgetHit || none ? 'warn' : 'info' });
     if (added) eventsFlush(state, [{ at: Date.now(), ch:'pipe', lvl:'info', msg: isum }]);
     govSave(state);
-    state.lastIncremental = { at: Date.now(), added, calls, failed, ms: Date.now()-t0 };
+    /* [v7.7] 至少读到一页才算更新过：控制台看 at 认「多久没更新」。以前论坛登录坏了几天，这里照样每天写「刚更新过」。
+       没读到的记在 bad 里（时刻、原因），上一次读到的原样留着；这次一页都没去看的（配额用完了）什么都不改 */
+    if (read) state.lastIncremental = { at: Date.now(), added, calls, failed, ms: Date.now()-t0 };
+    else if (failed) state.lastIncremental = { ...(state.lastIncremental || {}), bad: { at: Date.now(), failed, err: err.slice(0, 160) } };
     await commitIndex(env, lk, movies, state, { m0 });
-    return { added, calls, failed, degraded: deaths, movies: state.movies, rels: state.rels,
-             sub: SUB.n, subMax: SUB.max, budgetHit, plan: PLAN.name, ms: Date.now()-t0 };
+    return { added, calls, failed, read, newYears, degraded: deaths, movies: state.movies, rels: state.rels,
+             sub: SUB.n, subMax: SUB.max, budgetHit, plan: PLAN.name, ms: Date.now()-t0,
+             ...(none ? { error: '论坛一页都没读到：' + err.slice(0, 160) } : {}) };
   });
 }
 
@@ -3410,7 +3645,7 @@ async function migrateYear(env, year){
     state.migrated = state.migrated || {};
     state.migAt = state.migAt || {};
 
-    const pending = BUILD_ORDER.filter(y => !state.migrated[y]);
+    const pending = SRC.base.order.filter(y => !state.migrated[y]);
     const y = year ? Number(year) : pending[0];
     if (!y) return { done:true, msg:'迁移已完成', movies: state.movies||0 };
 
@@ -3488,7 +3723,7 @@ async function migrateYear(env, year){
     state.deaths = 0;
     movieKeysFill(movies);
     await commitIndex(env, lk, movies, state, { m0 });
-    const left = BUILD_ORDER.filter(x => !state.migrated[x]);
+    const left = SRC.base.order.filter(x => !state.migrated[x]);
     return { year:y, rows, parts: pn.length, total, movies: state.movies,
       yearDone: done, left: left.length, done: !left.length,
       msg: done ? y+' 年迁移完成' : y+' 年还剩 '+(ids.length-i)+' 部，继续调用即可' };
@@ -3614,6 +3849,7 @@ async function diagnose(env){
       add(id, name, cls === 'rate' ? 'warn' : 'fail',
         e.message + (e.preview ? ' · 预览：'+e.preview : '') + ' · ' + (Date.now()-t) + 'ms',
         cls === 'rate' ? 'cooldown' : (cls === 'auth' ? 'relogin' : fix));
+      checks[checks.length - 1].cls = cls;               // [v7.7] 没成的种类：下面说「要人做什么」时照它说
     }
   };
 
@@ -3631,6 +3867,16 @@ async function diagnose(env){
         (u.via === 'r2' ? ' · 总账直读（公开 R2）' : ' · 经 Stream 取总账，取不到则回落文件名认定');
     })());
 
+  /* [v7.7] 索引先读进来：论坛新开的年份（state.yids）要并进年份表，下面试哪一年的版块也看它 */
+  let movies = null, state = null, readErr = null;
+  try {
+    movies = await r2get(env, IDX.movies, null);
+    state  = await r2get(env, IDX.state, null);
+  } catch (e){ readErr = e; }
+  yearsApply(state);
+  /* 试最新的、已经有帖子的那一年（一月初新开的那一年还是空的） */
+  const tryYear = BUILD_ORDER.find(y => ((state && state.relsByYear) || {})[y]) || BUILD_ORDER[0];
+
   /* 2. 限速状态 —— 放在网络检查前面，先说清楚现在能不能打 */
   const cool = govCoolLeft();
   add('net.rate','限速状态', cool ? 'warn' : (GOV.gap > 1200 ? 'warn' : 'ok'),
@@ -3643,8 +3889,18 @@ async function diagnose(env){
   let sess = null;
   await timed('net.forum','论坛可达', async () => {
     sess = await jget(env, kkey(env,'sess')).catch(()=>null);
-    const { r, html, bytes } = await reqHTML(env, 'forum.php?mod=forumdisplay&fid='+FID,
+    const { r, html, bytes, to } = await reqHTML(env, 'forum.php?mod=forumdisplay&fid='+FID,
       { cookie: sess?.cookie, noGate: true });
+    /* [v7.7] 没登录 / 会话过期时论坛转去登录页：连得上。丢掉过期的会话，下一项真的登录一次 */
+    if (r.status >= 300 && r.status < 400){
+      if (toLogin(to)){
+        if (sess){ sess = null; await dropSession(env); }
+        return { detail:'HTTP '+r.status+' · 要登录才能看（正常），下面登录一次' };
+      }
+      const h = /^https?:/i.test(to) ? hostOf(to) : hostOf(base(env));
+      return h === hostOf(base(env)) ? { detail:'HTTP '+r.status+' · 转到了站内别的页' }
+        : { level:'warn', detail:'论坛把页面转去了 ' + (h || to.slice(0, 60)) + '：多半换了地址' };
+    }
     if (!/[\u4e00-\u9fa5]/.test(html)) return { level:'warn', detail:'GBK 解码可能不正确' };
     return { detail:'HTTP '+r.status+' · '+(bytes/1024|0)+'KB' };
   });
@@ -3659,10 +3915,13 @@ async function diagnose(env){
   }, 'relogin');
   /* [v5.2] 把切出来的片名亮出来。v5.1 只报一个"解析率 100%"，可
      「魔法姐妹露露与莉莉 .1080」也算解析成功 —— 数字好看，实际搜不中。 */
-  let boardRows = [];
-  await timed('net.board','列表解析', async () => {
-    const res = await fetchList(env, BUILD_ORDER[0], 1);
-    boardRows = res.rows || [];
+  let boardRows = [], boardYears = null;
+  /* [v7.7] 登录不上就不看版块页了：看到的只会是登录页，以前据此报「版块页的写法变了，要改解析代码」；再试也只是多撞几次账号 */
+  const lg = checks[checks.length - 1];
+  if (lg.level !== 'ok'){ add('net.board', '列表解析', 'warn', '论坛没登录上，版块页这次没看。登录那一项说：' + lg.detail.replace(/ · \d+ms$/, ''), lg.fix); checks[checks.length - 1].cls = lg.cls; }
+  else await timed('net.board','列表解析', async () => {
+    const res = await fetchList(env, tryYear, 1);
+    boardRows = res.rows || []; boardYears = res.years;
     if (!res.rows.length) return { level: res.board ? 'warn':'fail',
       detail: res.board ? '页面正常但没解析出帖子（可能这一页真的空）'
                         : '页面不像版块页，选择器可能已失效' };
@@ -3691,7 +3950,7 @@ async function diagnose(env){
       if (!pt.cn) continue;
       const key = groupKey(pt);
       if (gs.some(g => g.key === key)) continue;
-      gs.push({ key, ...pt, hint: BUILD_ORDER[0], title: row.title, rows: [row] });
+      gs.push({ key, ...pt, hint: tryYear, title: row.title, rows: [row] });
       if (gs.length >= 3) break;
     }
     if (!gs.length) return { level:'warn', detail:'这一页没有可抽查的帖子' };
@@ -3735,7 +3994,7 @@ async function diagnose(env){
     if (!env.STREAM_BASE) return { level:'warn', detail:'总账还没有（Stream 未升到 v22 或尚未建账），且未配 STREAM_BASE 回退' };
     const s = libScan(await libFetch(env, 1));
     return { level: s.files ? 'ok' : 'warn',
-      detail: '（总账不可用，回落文件名认定）' + (s.files ? s.files+' 个文件 · '+s.cands+' 个候选片名'
+      detail: '（总账不可用，回落文件名认定）' + (s.files ? s.files+' 个文件 · '+s.cands.length+' 个候选片名'
                       : '连上了，但一个视频文件都没有（ROOT_FOLDER 对吗）') };
   });
   await timed('lib.list','片库对照成品 A/list.json', async () => {
@@ -3775,11 +4034,23 @@ async function diagnose(env){
     ' · 单轮 '+planOf(env).pages+' 页 / '+planOf(env).tmdb+' 次 TMDB · 单片 '+PART_ROWS+' 行');
 
   /* 3. 索引本身 */
-  let movies = null, state = null;
-  try {
-    movies = await r2get(env, IDX.movies, null);
-    state  = await r2get(env, IDX.state, null);
-  } catch (e){ add('idx.read','索引可读','fail', e.message, e.corrupt ? 'restore' : null); }
+  if (readErr) add('idx.read','索引可读','fail', readErr.message, readErr.corrupt ? 'restore' : null);
+  /* [v7.7] 今年在论坛的年份筛选里有没有编号：没有的话今年的新帖子一条也进不来。元旦后论坛要过几天才加，1 月 15 日以后还没有才算不正常。
+     控制台只体检电影这一边，剧集的一起在这里看（还没建过索引的源不看） */
+  {
+    const d = new Date(), y = d.getUTCFullYear(), late = d.getUTCMonth() > 0 || d.getUTCDate() > 15;
+    const no = [];
+    for (const s of Object.values(SOURCES)){
+      const st = s === SRC ? state : await r2get(env, s.idx.state, null).catch(() => null);
+      if (s !== SRC && !(st && st.movies)) continue;
+      yearsApply(st, s);
+      if (!s.years[y] && !(s === SRC && boardYears && boardYears[y])) no.push(s.name);
+    }
+    add('idx.year', '今年的新片', no.length && late ? 'fail' : 'ok',
+      !no.length ? y + ' 年的帖子都收得到'
+        : late ? '论坛的年份筛选里没有认出 ' + y + ' 年（' + no.join('、') + '），' + y + ' 年的新帖子收不进来'
+        : '论坛还没开 ' + y + ' 年（' + no.join('、') + '），每天自己看，开了就收');
+  }
   if (state){
     add('idx.commit','提交一致', state.heal || state.resync ? 'warn' : 'ok',
       state.heal ? '上一轮掐在两次提交之间，影片表计数待按分片重算（定时任务会自动做）'
@@ -3894,7 +4165,7 @@ async function diagnose(env){
           avg>34?'optimize':null, y0);
       }
     }
-    const notMig = BUILD_ORDER.filter(y => !(state.migrated||{})[y] && !(state.relsByYear||{})[y]);
+    const notMig = SRC.base.order.filter(y => !(state.migrated||{})[y] && !(state.relsByYear||{})[y]);
     if (notMig.length && await r2get(env, IDX.v3.movies, null).catch(()=>null))
       add('idx.migrate','v3 遗留数据','warn','还有 '+notMig.length+' 年没从 v3 迁过来','migrate');
   }
@@ -3919,7 +4190,7 @@ async function diagnose(env){
     const by = {};
     for (const x of live) by[x[0]] = (by[x[0]] || 0) + 1;
     add('pk.nt', '拿不到种子的帖子', 'ok', live.length
-      ? live.length + ' 个（' + Object.entries(by).map(([k, n]) => (NT_WHY[k] || k).replace(/（.*$/, '') + ' ' + n).join(' · ') + '），版本表里已经不给出去，' + NT.days + ' 天后再试'
+      ? live.length + ' 个（' + Object.entries(by).map(([k, n]) => (NT_WHY[k] || k).replace(/（.*$/, '') + ' ' + n).join(' · ') + '），版本表里已经不给出去，' + NT.days + ' 天后再试' + (by.wrong ? '（挂错的一周重看一次）' : '')
       : '没有');
   }
 
@@ -3929,26 +4200,37 @@ async function diagnose(env){
     'net.rate': '冷却会自己过去；提前清掉等于接着撞限速',
     'idx.pages': '下一次定时任务 / 增量会先重试这些页',
     'idx.unmatched': '极限模式排队的、可重试的会在之后几轮认完',
+    budget: '这一次的请求额度用完了，下一次体检再看',
   };
   const HUMAN = {
     'bind.r2': '在 Worker 设置里绑定 R2（变量名 R2）', 'bind.kv': '在 Worker 设置里绑定 KV（变量名 KV）',
     'sec.site': '在 Worker 变量里加 SITE_USER / SITE_PASS', 'sec.tmdb': '在 Worker 变量里加 TMDB_KEY', 'sec.gate': '在 Worker 变量里加 GATE',
-    'lib.cfg': '在 Worker 变量里配 RECV_BASE 或 STREAM_BASE', 'net.forum': '论坛连不上：等它恢复（推送 / 增量会自己重试）；一直这样要看论坛地址变没变',
+    'lib.cfg': '在 Worker 变量里配 RECV_BASE 或 STREAM_BASE',
+    'net.forum': '先等一天，论坛多半自己会好，系统一直在重试；你在电脑上也打不开它、或者它换了地址，就到 Cloudflare 后台 › Workers 和 Pages › lb › 设置 › 变量和机密，把 SITE_BASE 设成新地址（没有就加一个）',
     'net.board': '版块页的写法变了，要改解析代码', 'net.tmdb': 'TMDB 连不上或 TMDB_KEY 失效',
-    'net.login': '论坛登录不上：看看账号密码、是不是要验证码', 'idx.read': '索引文件读不了：从备份恢复（带 &sure=1）',
+    'net.login': '用索引库的那个论坛账号在论坛网页上登录一次，要验证码就过一下，之后系统自己会再登；网页上也登不上，就到 Cloudflare 后台 › Workers 和 Pages › lb › 设置 › 变量和机密，把 SITE_USER / SITE_PASS 改对', 'idx.read': '索引文件读不了：从备份恢复（带 &sure=1）',
     'idx.shard': '缺分片：先「重算汇总」（resync，带上 &year 不用），还缺就从备份恢复', 'idx.garbled': '片名乱码：重建本源索引（会清空本源，带 &sure=1）',
     'idx.unmatched.legacy': '「重扫未匹配」倒回游标重走列表页，做一次就够，要人点', 'pk.login': 'PikPak 要人机验证或账号密码不对：在控制台重设账号',
     'pk.space': 'PikPak 空间满了：会员过期的要续费；回收站可以在控制台清空（pkTrash）',
     'net.lib': '片库清单拿不到：看 RECV_BASE / STREAM_BASE 的配置和 Stream 那边', 'lib.list': '片库对照的数据太旧：看 Stream 那边的实时清单',
-    'idx.part': '分片偏大：「拆分大片」（split）会自动做', 'idx.match': '抽查的片名一组都没认下：看 TMDB 和片名解析',
+    'idx.year': '用电脑登录论坛，打开上面写的版块，看「年份」那一排有没有今年：有的话，把点它以后的网址发给维护的人（要加进索引库的年份表）；没有就不用管，论坛加上以后系统自己会认出来',
+    'idx.match': '抽查的片名一组都没认下：看 TMDB 和片名解析',
   };
+  const log = await fixLogGet(env);
   for (const c of checks){
     /* 缺分片可能是 R2 一时读不到（head 失败也算缺），自动 resync 会把它当真缺处理：要人看一眼 */
     c.auto = !!(c.fix && AUTO_FIX.has(c.fix)) && c.id !== 'idx.shard';
     if (c.level === 'ok') continue;
+    /* [v7.7] 自己修了两次还没好的，说清楚要人做什么（以前一直标「会自己修」，论坛登录坏了一个星期也没人知道）。
+       tried：do=fix 照旧退避着接着试，好了就不用人了 */
+    const f = c.auto ? fixTried(log, fixKey(c)) : null;
+    if (f && f.n >= 2){ c.auto = false; c.tried = f.n; }
     if (!c.auto){
-      if (SELF[c.id]) c.self = SELF[c.id];
-      else c.human = HUMAN[c.id] || (c.fix ? '这个动作要人来决定（' + c.fix + '）' : '要人来处理');
+      /* 论坛这三项照没成的种类说：登录的事说登录，限速的说等着，连不上的说连不上；「写法变了」只留给真打开了、却不像版块页的 */
+      const id = !/^net\.(?:forum|login|board)$/.test(c.id) || !c.cls ? c.id : ({ auth: 'net.login', rate: 'net.rate', budget: 'budget' })[c.cls] || 'net.forum';
+      if (SELF[id]) c.self = SELF[id];
+      else c.human = HUMAN[id] || (c.tried ? '系统自己修了 ' + c.tried + ' 次没修好（' + f.err + '）：在「体检」里点这一项的修复，还不行就把这句话发给维护的人'
+        : c.fix ? '这个动作要人来决定（' + c.fix + '）' : '要人来处理');
     }
   }
   const fails = checks.filter(c=>c.level==='fail').length;
@@ -3975,6 +4257,9 @@ const SURE_FIX = new Set(['rebuildSource', 'restore', 'resetYear']);
 const FIXLOG_MAX = 6 * 3600e3;
 async function fixLogGet(env){ return (await jget(env, kkey(env, 'fixlog')).catch(() => null)) || {}; }
 async function fixLogPut(env, log){ await jput(env, kkey(env, 'fixlog'), log, 7 * 86400).catch(() => {}); }
+const fixKey = (c) => c.fix + (c.arg ? ':' + c.arg : '');
+/** [v7.7] 这个动作最近连着失败的记录；上一次失败过去一天多了就是上一回的事，不算（中间自己好过） */
+const fixTried = (log, key) => { const e = log[key]; return e && e.n && Date.now() - e.at < 26 * 3600e3 ? e : null; };
 const fixWait = (e) => e && e.n ? Math.min(FIXLOG_MAX, 600e3 * Math.pow(2, e.n - 1)) - (Date.now() - e.at) : 0;
 /**
  * [v7.5] do=fix：体检一遍，把能自己修的（AUTO_FIX）挨个修了，返回做了什么。
@@ -3988,10 +4273,10 @@ async function autoFix(env){
   const done = [], skipped = [], seen = new Set();
   for (const c of d.checks){
     if (c.level === 'ok' || !c.fix) continue;
-    const key = c.fix + (c.arg ? ':' + c.arg : '');
+    const key = fixKey(c);
     if (seen.has(key)) continue;
     seen.add(key);
-    if (!c.auto){ skipped.push({ id: c.id, fix: c.fix, why: c.human || '要人来决定' }); continue; }
+    if (!c.auto && !c.tried){ skipped.push({ id: c.id, fix: c.fix, why: c.human || '要人来决定' }); continue; }
     const w = fixWait(log[key]);
     if (w > 0){ skipped.push({ id: c.id, fix: c.fix, why: '上次没修好，' + Math.ceil(w / 60000) + ' 分钟后再试' }); continue; }
     if (done.length >= 4 || Date.now() - t0 > 25000 || subLeft() < 8){ skipped.push({ id: c.id, fix: c.fix, why: '这一次的时间 / 请求额度用完了，下次接着修' }); continue; }
@@ -4002,7 +4287,7 @@ async function autoFix(env){
       done.push({ id: c.id, fix: c.fix, ok: 1, msg, ...(r && r.left ? { left: r.left } : {}) });
       trace('sys', '自动修复「' + c.name + '」（' + c.fix + '）：' + msg, { lvl: 'info' });
     } catch (e){
-      const n = ((log[key] && log[key].n) || 0) + 1;
+      const n = ((fixTried(log, key) || {}).n || 0) + 1;
       log[key] = { n, at: Date.now(), err: String(e.message || e).slice(0, 120) };
       done.push({ id: c.id, fix: c.fix, ok: 0, err: log[key].err, retryIn: Math.round(Math.min(FIXLOG_MAX, 600e3 * Math.pow(2, n - 1)) / 60000) });
       trace('sys', '自动修复「' + c.name + '」（' + c.fix + '）没成：' + log[key].err + '，' + Math.round(Math.min(FIXLOG_MAX, 600e3 * Math.pow(2, n - 1)) / 60000) + ' 分钟后再试', { lvl: 'warn' });
@@ -4068,7 +4353,12 @@ async function repair(env, action, arg, opt = {}){
     dropCaches();
     return { ok:true, msg:'已清除限速冷却，请求间隔重置为 260ms' };
   }
-  if (action === 'relogin'){ await dropSession(env); await session(env, true); return { ok:true }; }
+  if (action === 'relogin'){
+    await dropSession(env); await session(env, true);
+    /* [v7.7] 登上了、版块页还是不让看（账号被降了权限）不算修好；限速、断网不怪登录 */
+    try { await fetchList(env, BUILD_ORDER[0], 1); } catch (e){ if (classify(e) === 'auth') throw e; }
+    return { ok:true };
+  }
   /**
    * [v6.4] 重建本源索引 —— 给「片名存成了乱码」用的（v6.3 及更早把 UTF-8 的版块当 GBK 解）。
    * 乱码已经写进了分片和留底队列，tid 表又会挡住重抓，只能整源清掉重来：
@@ -4083,8 +4373,9 @@ async function repair(env, action, arg, opt = {}){
       const n0 = Object.keys(movies.m).length, r0 = state.rels || 0;
       for (const k of liveKeys(state)) graveAdd(state, k);
       const st2 = { ...blankState(), grave: (state.grave || []).slice(-2000), bakAt: state.bakAt, bakDay: state.bakDay,
-                    ver: state.ver || 0, migrated: state.migrated || {}, cool: state.cool };
+                    ver: state.ver || 0, migrated: state.migrated || {}, cool: state.cool, yids: state.yids };
       if (!st2.cool) delete st2.cool;
+      if (!st2.yids) delete st2.yids;
       const mv2 = blankMovies(); mv2.pv = PARSER_V;
       await commitIndex(env, lk, mv2, st2, { shrink: true, force: true });
       /* 留底队列在提交之后清：掐在两次写之间，旧队列还在，重建时会被新抓的覆盖掉 */
@@ -6343,7 +6634,8 @@ async function fsearchItem(env, item, kwOver, ctx){
      · 压缩包（zip）：里面的种子在下载那一步解出来（torrentOfZip）；rar / 7z 解不了。
    都没有时，说清楚是哪一种，好让推送说人话、/api/link/versions 不再把它当能用的版本给出去：
      gone 帖子已被删除 / 不存在 · reply 种子在回复可见的隐藏内容里 · buy 要付费购买（帖子或附件）
-     · rar 只有 rar / 7z 压缩包 · none 真的没有 */
+     · rar 只有 rar / 7z 压缩包 · none 真的没有
+     · wrong [v7.7] 种子有，可里面的名字是另一部（推送时比出来的，见 magnetOfThread） */
 const NT_WHY = {
   gone: '帖子已被删除或不存在',
   reply: '种子在「回复可见」的隐藏内容里（要回复帖子才看得到）',
@@ -6352,6 +6644,7 @@ const NT_WHY = {
   zip: '压缩包里没有种子',
   dead: '种子附件已经下不了（附件不存在或已被删除）',
   none: '该帖没有种子附件，也没有磁力链接',
+  wrong: '种子附件挂错了（里面是另一部）',
 };
 const safeDec = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
 function parseThread(html){
@@ -6458,7 +6751,8 @@ async function threadDetail(env, tid, ctx){
   const attachments = P.attachments;
   const text = ents(html.replace(/<br\s*\/?>/gi,'\n').replace(/<[^>]+>/g,' '));
   const pick = (rx)=>text.match(rx)?.[1]?.trim()||null;
-  const out = { tid: Number(tid), sid: sidOf(tid),
+  const title = strip((/\bid="thread_subject"[^>]*>([\s\S]{1,900}?)<\/(?:span|a|h1)>/i.exec(html) || [])[1] || '');      // [v7.7] 推送时拿它核对种子的名字
+  const out = { tid: Number(tid), sid: sidOf(tid), ...(title ? { title } : {}),
     imdb: pick(/imdb\.com\/title\/(tt\d{6,})/i),
     doubanScore: pick(/豆瓣评分\s*([\d.]+\/10)/),
     fileSize: pick(/◎文件大小\s*([^\n]{2,40})/),
@@ -7021,8 +7315,9 @@ async function pkMkdir(env, parent, name){
    现在推送 / 取件发现一个帖子确实拿不到（已删除、回复可见、要购买、附件没了、真的没有），就记进 KV 的 nt
    （每个站点一份，{ tid: [原因, 时刻] }，最多 NT.cap 条，NT.days 天后过期 —— 过期了会再试一次，帖子可能补了种子）。
    /api/link/versions 把这些挪出 items、放进 skipped（带原因）。再推成功一次就从表里拿掉。
-   限速、断网、预算这些「这会儿拿不到」的不记。 */
-const NT = { cap: 3000, days: 14 };
+   限速、断网、预算这些「这会儿拿不到」的不记。
+   [v7.7] wrong（种子里是另一部）还带着当时比的帖子名：[原因, 时刻, 帖子名]，每天的定时任务一周重看一次（ntRetest）。 */
+const NT = { cap: 3000, days: 14, again: 7 * 86400e3 };
 const NT_MEM = new Map();          // kkey → { at, v }：每个 isolate 一分钟读一次 KV
 async function ntLoad(env){
   const k = kkey(env, 'nt'), c = NT_MEM.get(k);
@@ -7040,19 +7335,19 @@ async function ntSave(env, v){
   await jput(env, k, o, NT.days * 86400 + 86400);
   return o;
 }
-async function ntMark(env, tid, why){
+async function ntMark(env, tid, why, note){
   try {
     const v = await ntLoad(env);
     const cur = v[tid];
     if (cur && cur[0] === why && Date.now() - cur[1] < 86400e3) return;
-    await ntSave(env, { ...v, [tid]: [why, Date.now()] });
+    await ntSave(env, { ...v, [tid]: [why, Date.now(), ...(note ? [String(note).slice(0, 120)] : [])] });
     trace('net', '帖子 ' + tid + ' 拿不到种子（' + (NT_WHY[why] || why) + '），版本表里先不给它', { lvl: 'info' });
   } catch (e){ trace('sys', '记「拿不到种子」失败：' + (e.message || e), { lvl: 'warn' }); }
 }
-async function ntClear(env, tid){
+async function ntClear(env, tid, named){
   try {
     const v = await ntLoad(env);
-    if (!v[tid]) return;
+    if (!v[tid] || (v[tid][0] === 'wrong' && !named)) return;      // 取得到附件不等于附件对：没核对过名字的不去掉 wrong
     const o = { ...v }; delete o[tid];
     await ntSave(env, o);
   } catch {}
@@ -7074,12 +7369,12 @@ function threadWhy(d){
  * 一个附件坏了（不存在 / 要购买 / 不是种子 / 种子不完整）换下一个；论坛账号层面的（acct）、限速断网、预算直接往外抛。
  * 都不行：有磁力回 null（调用方用磁力）；没有磁力就记进 nt、抛「这一部推不了」。
  */
-async function threadPick(env, tid, d, fn, ctx){
+async function threadPick(env, tid, d, fn, ctx, title){
   const mg = (d.magnets || [])[0] || '';
   const cands = threadCands(d);
   let last = null;
   for (const a of cands){
-    try { const v = await fn(a); if (ctx && ctx.waitUntil) ctx.waitUntil(ntClear(env, tid)); else await ntClear(env, tid); return { a, v }; }
+    try { const v = await fn(a); if (ctx && ctx.waitUntil) ctx.waitUntil(ntClear(env, tid, title)); else await ntClear(env, tid, title); return { a, v }; }
     catch (e){
       if (e.budget || (RETRYABLE.has(classify(e)) && !e.hard && !e.parse && !e.acct)) throw e;
       /* [v7.2] 种子拿不到（积分 / 权限 / 种子坏了），帖子里又贴着磁力：用磁力 */
@@ -7089,22 +7384,48 @@ async function threadPick(env, tid, d, fn, ctx){
       trace('net', '帖子 ' + tid + ' 的附件「' + String(a.filename || a.aid).slice(0, 40) + '」拿不到（' + String(e.message || e).slice(0, 60) + '）' + (mg ? '，改用帖子里的磁力' : ''));
     }
   }
-  if (mg){ if (ctx && ctx.waitUntil) ctx.waitUntil(ntClear(env, tid)); else await ntClear(env, tid); return null; }
+  if (mg){ if (ctx && ctx.waitUntil) ctx.waitUntil(ntClear(env, tid, title)); else await ntClear(env, tid, title); return null; }
   if (last){
-    if (!last.parse) await ntMark(env, tid, last.nt || 'dead');
+    if (!last.parse) await ntMark(env, tid, last.nt || 'dead', last.nt === 'wrong' ? title : '');
     throw last;
   }
   const why = threadWhy(d);
-  await ntMark(env, tid, why);
+  await ntMark(env, tid, why, why === 'wrong' ? title : '');
   throw ntErr(why);
 }
-/** 一个帖子 → 磁力链接：有种子附件就从种子算（带 tracker），没有就用帖子里贴的磁力 */
-async function magnetOfThread(env, tid, ctx){
-  const d = await threadDetail(env, tid, ctx);
-  const r = await threadPick(env, tid, d, (a) => magnetOf(env, a.aid, ctx, a), ctx);
+/**
+ * 一个帖子 → 磁力链接：有种子附件就从种子算（带 tracker），没有就用帖子里贴的磁力。
+ * [v7.7] 论坛有两段帖子的附件串了：帖子写的是「愚者之夜」，种子里是「方糖之声」。推之前拿种子（磁力的 dn）里的名字和帖子名比，
+ * 明明白白是另一部就不推：换下一个附件 / 磁力，都不对就记 wrong、抛「推不了」，请求添加接着试下一个版本。
+ * 帖子名用调用方带来的（请求添加的版本标题），没带就用帖子页自己的标题；只比帖子名，不拿请求的片名比（同一部常有好几个中文名）。
+ */
+async function magnetOfThread(env, tid, ctx, want){
+  let d = await threadDetail(env, tid, ctx);
+  const title = want || d.title || '';
+  const dn = (mg) => safeDec(((/[?&]dn=([^&]*)/.exec(mg) || [])[1] || '').replace(/\+/g, ' '));
+  const mags = d.magnets.filter(mg => !torrentOther(dn(mg), title));
+  if (mags.length < d.magnets.length) d = { ...d, magnets: mags, ...(mags.length ? {} : { why: 'wrong' }) };
+  const r = await threadPick(env, tid, d, async (a) => {
+    const m = await magnetOf(env, a.aid, ctx, a);
+    if (!torrentOther(m.name, title)) return m;
+    trace('net', '帖子 ' + tid + ' 写的是「' + title.slice(0, 40) + '」，种子里是「' + m.name.replace(/【[^】]*】/g, '').slice(0, 40) + '」：不推', { lvl: 'warn' });
+    throw ntErr('wrong');
+  }, ctx, title);
   if (r) return { magnet: r.v.magnet, name: r.v.name || r.a.filename || '', btih: r.v.btih };
   const mg = d.magnets[0];
   return { magnet: mg, name: '', btih: (mg.match(/btih:([0-9a-zA-Z]+)/) || [])[1] || '' };
+}
+/** [v7.7] 种子挂错的帖子一周重看一次，论坛可能修好了：对了就从 nt 里拿掉，还是错的重新记一周。
+    一次最多两个（一个帖子两三个子请求）；两个源在同一个论坛时共用一份 nt，电影那一轮就都看了 */
+async function ntRetest(env){
+  const v = await ntLoad(env);
+  const due = Object.entries(v).filter(([, x]) => Array.isArray(x) && x[0] === 'wrong' && Date.now() - x[1] > NT.again)
+    .sort((a, b) => a[1][1] - b[1][1]).slice(0, 2);
+  for (const [tid, x] of due){
+    if (subLeft() < 20) break;                       // 剩下的留给增量
+    try { await magnetOfThread(env, Number(tid), null, x[2]); trace('net', '帖子 ' + tid + ' 的种子对了，版本表里又给它', { lvl: 'info' }); }
+    catch (e){ if (e.budget || !e.nt) { trace('net', '重看帖子 ' + tid + ' 的种子没成（明天再看）：' + (e.message || e)); break; } }
+  }
 }
 /* ══════════════════════════════════════════════════════════════════
    [v7.2] 推送记录：同一部别建两个云下载任务
@@ -7176,7 +7497,7 @@ const pkUnsure = (e) => !!(e && !e.budget && (e.net || e.status >= 500));
    不再每推一部就重登一次（像机器人，也容易把账号试锁） */
 let FORUM_BAD = null;
 /**
- * 推一批：[{ tid, name, check? }] → 每部在 parent 文件夹里建一个云下载任务。
+ * 推一批：[{ tid, name, t?, check? }] → 每部在 parent 文件夹里建一个云下载任务（t：帖子标题，核对种子名用）。
  * 出参每部一条：{ tid, ok, task, name, file, fileName }（dedup / adopted：以前建过、这次认领）
  *   / { retry }（预算到了或这会儿不通，过会儿再来；unsure：建任务那一下结果不明，下次会先核对）/ { err }（这部推不了）
  * 整批停下：stop = 原因，剩下的标 held。PikPak 那头不行了（没登录上、空间满、次数用完）；论坛账号不行了（forum:1）；
@@ -7197,7 +7518,7 @@ async function pkPush(env, parent, items, ctx){
     if (stop){ out.push({ tid: it.tid, ok: 0, retry: 1, held: 1 }); continue; }
     if (left() < 5 || Date.now() - t0 > 22000 || room() < 9000){ out.push({ tid: it.tid, ok: 0, retry: 1 }); continue; }
     let m;
-    try { m = await magnetOfThread(env, it.tid, ctx); }
+    try { m = await magnetOfThread(env, it.tid, ctx, it.t); }
     catch (e){
       if (e.budget){ out.push({ tid: it.tid, ok: 0, retry: 1 }); continue; }
       /* [v7.2] 论坛账号层面的：这一部和后面的都留着待推（不记成「这个规格推不了」，否则请求添加会把所有规格烧光） */
@@ -7286,15 +7607,18 @@ function pkResp(e){
 /** 一个源的日常：增量 → 补建 → 顺手认一批片库 */
 async function cronOne(env){
   const st = await r2get(env, IDX.state, blankState());
-  govLoad(st);
+  govLoad(st); yearsApply(st);
   if (govCoolLeft()){ trace('rate','cron 跳过：仍在限速冷却'); await maintain(env).catch(() => {}); return; }
   const allDone = BUILD_ORDER.every(y => st.years?.[y]?.done);
+  /* [v7.7] 放在增量前面：增量会把这次的子请求用完。没有到期的就什么都不做 */
+  await ntRetest(env).catch(() => {});
   /* 一步失败不连累后面：增量 / 补建出错（锁忙、限速）照样做片库对照与日常维护 */
   try {
     if (allDone){
-      await incremental(env);
-      /* [v6.2] 极限模式没认完就关了页面：排队的条目由定时任务接着认（普通模式那一轮会先认它们） */
-      if ((st.pend && st.pend.wait) && subLeft() > 16) await buildChunk(env);
+      const r = await incremental(env);
+      /* [v6.2] 极限模式没认完就关了页面：排队的条目由定时任务接着认（普通模式那一轮会先认它们）
+         [v7.7] 刚学到新的一年：接着就把那一年的版块收进来 */
+      if (((st.pend && st.pend.wait) || (r && r.newYears)) && subLeft() > 16) await buildChunk(env);
     }
     else { await incremental(env, 2); await buildChunk(env); }
   } catch (e){ trace('cron', SRC.name + ' 增量 / 补建：' + (e.message || e), { lvl: e.busy ? 'info' : 'warn' }); }
@@ -7475,6 +7799,12 @@ export default {
         /* [v7.2] 剧集先去掉单集 / 一段、整季包排在前面，再折叠：折叠的签名不看「全 N 集 / 第 1-12 集」，
            同组同规格同体积的一份整季包和一份分段转帖会折成一条，留下的要是分段那条，下面一筛就整季都没了 */
         let dec = (await movieRows(env, movies, id, ver, state)).map(decorate);
+        /* [v7.7] 认错的帖子不给出去：以前认进来的行没有人再核对，「超级无敌掌门狗」名下挂着「敌 Teki Cometh」，请求添加照推。
+           先拿片名、原名比，有对不上的才去 TMDB 问英文名和各地译名；说不准的留着，排到最后 */
+        let names = null;
+        if (dec.some(r => postFit(r.title, m, null) < 1)) names = await filmNames(env, id);
+        const other = [], doubt = new Set();
+        dec = dec.filter(r => { const f = postFit(r.title, m, names); if (f < 0) other.push(r); else if (!f) doubt.add(r.tid); return f >= 0; });
         if (isTV()) dec = dec.filter(r => packOf(r.title) !== 'part')
           .sort((a, b) => (packOf(a.title) === 'full' ? 0 : 1) - (packOf(b.title) === 'full' ? 0 : 1) || betterRow(a, b));
         const rows = collapse(dec);
@@ -7489,12 +7819,13 @@ export default {
             .filter(x => x.pack !== 'part')
             .sort((a, b) => (a.pack === 'full' ? 0 : 1) - (b.pack === 'full' ? 0 : 1));
         }
+        if (doubt.size) items = items.map(x => doubt.has(x.tid) ? { ...x, doubt: 1 } : x).sort((a, b) => (a.doubt || 0) - (b.doubt || 0));
         /* [v7.2] own（片库里有没有）改成 &own=1 才算：请求添加不看它，以前每次都要建整张缺片判定表，
            还会顺手起一次片库后台刷新、把源闸门攥住几秒到几十秒。要的时候也只看一眼内存 / R2 里的成品，不刷新 */
         /* [v7.5] 推送 / 取件时发现拿不到种子的帖子（nt）：挪出 items，放进 skipped（带原因），请求添加不用再一个个试到失败。
            记录 14 天后过期，到时候会再给出去试一次（帖子可能补了种子） */
         const nt = await ntLoad(env).catch(() => ({}));
-        const skipped = [];
+        const skipped = other.filter(r => !season || (r.sn || 1) === season).map(r => ({ tid: r.tid, title: r.title, why: 'other', whyText: '帖子写的是别的片', at: 0 }));
         items = items.filter(x => { const n = nt[x.tid]; if (!n || !(Date.now() - n[1] < NT.days * 86400e3)) return true; skipped.push({ tid: x.tid, title: x.title, why: n[0], whyText: NT_WHY[n[0]] || '', at: n[1] }); return false; });
         const out = { id:+id, src:SRC.id, title:m[F.N], original:m[F.O], year:m[F.Y], poster:m[F.P], seasons, season, items: items.slice(0, 16),
           ...(skipped.length ? { skipped: skipped.slice(0, 16) } : {}) };
@@ -7510,6 +7841,7 @@ export default {
         const items = (Array.isArray(body.items) ? body.items : []).map(x => ({
           tid: /^\d+$/.test(String(x && x.tid)) ? Number(x.tid) : tidOf((x && x.sid)||''),
           name: String((x && x.name)||'').slice(0,120),
+          t: String((x && x.t)||'').slice(0,300),
           check: (x && x.check) || body.check ? 1 : 0,
         })).filter(x => x.tid > 0 && !seen.has(x.tid) && seen.add(x.tid)).slice(0, PK.batch);
         if (!items.length) return json({ error:'没有要推送的片源' }, 400);
@@ -7569,6 +7901,7 @@ export default {
           });
           body = { ...r, src: SRC.id, indexed: state.movies||0, at: state.at||0,
             building: !BUILD_ORDER.every(y=>state.years?.[y]?.done),
+            ...(BUILD_ORDER.length > SRC.base.order.length ? { years: BUILD_ORDER } : {}),
             lib: { on: lib?1:0, files: lib?lib.files:0, ids: lib?lib.ids.size:0,
                    todo: lib?lib.todo:0, at: lib?lib.at:0, own,
                    match: lib ? (() => { const st = libOwn(movies, ver, lib).stat;
@@ -7670,7 +8003,7 @@ export default {
             st = await stateMutate(env, (x) => { if (x.pend && x.pend.gchk != null) return false; x.pend = fresh; }).catch(() => ({ ...st, pend: fresh }));
           }
         }
-        govLoad(st);
+        govLoad(st); yearsApply(st);
         const at = lockAt(st.lock), age = at ? Date.now()-at : 0;
         const busy = age > 0 && age < LOCK_MS;
         const pl = planOf(env);
@@ -7748,7 +8081,11 @@ export default {
         if (!body || !Array.isArray(body.g)) return json({ error:'没有要认定的条目' }, 400);
         return json(await turboMatch(env, body.g));
       }
-      if (p==='/api/incremental') return json(await incremental(env, Number(Q.get('pages')||0)));
+      if (p==='/api/incremental'){
+        /* [v7.7] 一页都没读到回 502：以前回 200「新增 0」，控制台以为补上了 */
+        const r = await incremental(env, Number(Q.get('pages')||0));
+        return json(r, r.error ? 502 : 200);
+      }
       if (p==='/api/diagnose')    return json(await diagnose(env));
       if (p==='/api/repair'){
         try { return json(await repair(env, Q.get('do')||'', Q.get('year')||null, { sure: Q.get('sure') === '1' })); }
@@ -10028,6 +10365,13 @@ document.getElementById('dgo').onclick = function(){ view('dl'); setTimeout(star
    片库
    ══════════════════════════════════════════════════════════════════ */
 function yearList(){ return SRCS[S.src].years; }
+/* [v7.7] 论坛新开的年份：服务器学到了会带回来（/api/catalog、/api/state 的 years），并进这个源的年份条 */
+function moreYears(ys){
+  var L = SRCS[S.src].years, n = 0;
+  (ys || []).forEach(function(x){ var y = +(x.year || x); if (y > L[0] && L.indexOf(y) < 0){ L.push(y); L.sort(function(a,b){ return b - a; }); n++; } });
+  var el = n ? document.getElementById('years') : null;
+  if (el) el.innerHTML = yearChips();
+}
 var SORTS = [['new','最新'],['vote','评分'],['spec','规格'],['hot','热门']];
 var MINS  = [[6,'6分+'],[7,'7分+'],[8,'8分+'],[0,'不限']];
 var OWNS  = [['all','全部'],['hide','缺片'],['only','已有']];
@@ -10256,7 +10600,7 @@ function lib(reset){
                       hidden:j.hidden, counts:j.counts, total:j.total,
                       building:j.building, indexed:j.indexed };
     S.busy = false; S.items = j.items; S.pages = j.pages; S.page = 1;
-    S.indexed = j.indexed; S.building = j.building;
+    S.indexed = j.indexed; S.building = j.building; moreYears(j.years);
     S.lib = j.lib || null; S.hidden = j.hidden || 0; S.counts = j.counts || {};
     if (!j.indexed && !S.q){ body.innerHTML = setupHTML(); sum.innerHTML = ''; syncCtl(); return; }
     body.innerHTML = j.items.length ? tiles(j.items) + tailHTML(j.pages > 1) : emptyHTML(j);
@@ -11360,7 +11704,7 @@ function loadState(){
   api('/api/lib').then(function(l){ S.libst = l; if (S.view === 'idx' && S.st) renderIndex(); }, function(){});
   api('/api/state').then(function(st){
     if (S.view !== 'idx') return;
-    S.st = st; GRAB = st.grabMax || GRAB; MAX = st.cartMax || MAX;
+    S.st = st; GRAB = st.grabMax || GRAB; MAX = st.cartMax || MAX; moreYears(st.years);
     renderIndex();
   }).catch(function(e){
     var ip = document.getElementById('ip');
@@ -11450,9 +11794,13 @@ function renderIndex(){
           ? '<button class="btn on" id="inc">抓取新片</button>'
           : '<button class="btn on" id="cont">继续建立索引</button><button class="btn" id="inc">抓取新片</button>'))
     + '</div>';
-  if (st.lastIncremental)
-    h += '<p class="fine" style="margin-top:12px">上次抓新片：' + since(st.lastIncremental.at)
-      + ' · 新增 ' + st.lastIncremental.added + ' 个片源</p>';
+  var li = st.lastIncremental;
+  if (li && li.at)
+    h += '<p class="fine" style="margin-top:12px">上次抓新片：' + since(li.at)
+      + ' · 新增 ' + li.added + ' 个片源</p>';
+  if (li && li.bad)
+    h += '<p class="fine" style="margin-top:12px">最近一次没抓成（' + since(li.bad.at) + '）：' + esc(li.bad.err)
+      + '。每天的定时任务会接着试，抓到了这一行自己消失；一直这样，点「维护」里的「体检」看要做什么</p>';
   h += '</div>';
 
   /* ② 管线 */
