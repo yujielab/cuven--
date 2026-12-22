@@ -6,6 +6,7 @@
  *   · 超过 1.3 倍还没量到慢 = 这个月没真的限（pkQuota.apps.free）；跨月以后没重新读到之前当没有；加了量、又有额度了自己收掉记号
  *   · 停作业（/api/link/stop）回 5xx / 超时以前当停成了、作业号清成 0，VPS 上那个还在传却没人认领（换 PikPak 账号时一直等不到停干净）。
  *     现在停成了（或者那边说没有这个作业、早结束了）才清；没停成的号留着，每分钟再停，刹车（copyHold）时也停；停了 3 次还不行记事件、state.stopFail、面板写出来
+ *   · 取消 / 删掉在传的单个：先停它的作业，没停成的记在 tj_kv 的 stop:*，定时任务接着停；批量在跑、作业号没找到的，刹车时按统计组停（传输 925 起）
  *
  * v3.5.5 量总速度收个口：量满 1 小时还凑不够 4 路（或者快慢不上不下），就按每路速度 × 并行数算：够 1 MB/s 慢慢传，不够停着；
  *   一部在传的都没有 = 慢慢传（来了就开、接着量）。批量刚开、还没列完的按它有几部算几路（以前按满路数算，一部也当成 16 路，会误判成停着）
@@ -2647,15 +2648,16 @@ function burned(r, bytes){ r.d.burn = (r.d.burn || 0) + Math.max(Number(bytes) |
     回 false = 没停成（VPS 抖了、超时）：作业号留着（还算它占着路数，不会再开一个），一分钟后调用的地方照样再停。
     3.5.6 以前不管停没停成都清成 0：VPS 上那个作业还在读写，却没人认领，换 PikPak 账号时一直等不到「没有我们的文件在传」 */
 async function stopJob(c, x){
-  const id = x.d.job;
+  const id = x.d.job || jobGroup(x);                       // 批量在跑、作业号没找到的按统计组停（传输 925 起）
   let why;
-  try { await tf(c, 'stop', { jobid: id }, 20000); delete x.d.stopFail; return true; }
+  try { await tf(c, 'stop', x.d.job ? { jobid: id } : { group: id }, 20000); delete x.d.stopFail; return true; }
   catch (e){
     if (e.budget) throw e;
     why = e;
+    if (!x.d.job && e.status === 400) return null;         // 老版本传输不认 group：停不到，照旧（不算没停成）
   }
   /* 没停成：问一句它还在不在（回答丢了其实停了、VPS 重启过没有这个作业了） */
-  if (!why.circuit && !needFix(why)){
+  if (x.d.job && !why.circuit && !needFix(why)){
     try { const s = await tf(c, 'job', { jobid: id }, 15000); if (s.missing || s.finished){ delete x.d.stopFail; return true; } }
     catch (e){ if (e.budget) throw e; }
   }
@@ -2666,7 +2668,42 @@ async function stopJob(c, x){
   return false;
 }
 /** 没停成的记录，只认现在这个作业号的 */
-const stopFailOf = (x) => { const f = x.d.stopFail; return f && x.d.job && f.job === x.d.job ? f : null; };
+const stopFailOf = (x) => { const f = x.d.stopFail; return f && f.job === (x.d.job || jobGroup(x)) ? f : null; };
+/** 批量在跑、作业号没找到时，传输说的那个统计组（空 = 没有） */
+const jobGroup = (x) => !x.d.job && x.d.running && x.d.group || '';
+
+/* ── 取消 / 删掉的单个传输留下的作业（3.5.6）：请求没了，作业号记在 tj_kv 的 stop:<作业号>:<请求编号>，定时任务每轮接着停，
+   停成了、早跑完了、没有这个作业了、这个号已经是别人的了（VPS 重启过、重试时又接上了）就删掉这条记录 ── */
+const leftOf = (r) => r.stage === 'copy' && !r.d.batch && r.d.job
+  ? { k: 'stop:' + r.d.job + ':' + r.id, v: { job: r.d.job, rid: r.id, g: 'tjc/' + (r.d.sub ? r.d.sub + '/' : '') + (r.d.item || '') + '/', cost: costOf(r), at: now() } } : null;
+const leftList = async (env) => ((await (await db(env)).prepare("SELECT k, v FROM tj_kv WHERE k >= 'stop:' AND k < 'stop;' ORDER BY k LIMIT 50").all()).results || [])
+  .map(x => { try { return { k: x.k, v: JSON.parse(x.v) }; } catch { return null; } }).filter(x => x && x.v && x.v.job);
+async function leftStop(c, x){
+  const d = await db(c.env), v = x.v;
+  const own = await d.prepare(`SELECT id FROM tj_req WHERE stage IN ('copy', 'rename') AND json_valid(data) AND json_extract(data, '$.job') = ?
+    UNION ALL SELECT id FROM tj_batch WHERE ended = 0 AND json_valid(data) AND json_extract(data, '$.job') = ? LIMIT 1`).bind(v.job, v.job).first();
+  if (own){ await kvDel(c.env, x.k); return true; }
+  const y = { id: v.rid, d: { job: v.job, stopFail: v.fail } };
+  let done = false;
+  try {
+    const s = await tf(c, 'job', { jobid: v.job }, 10000), g = String(s.group || '');
+    done = !!(s.missing || s.finished || g && !g.startsWith(v.g));      // 跑完了 / 没有了 / 是别人的作业：不去停
+  } catch (e){ if (e.budget) throw e; }
+  if (!done && await stopJob(c, y)){ done = true; await clog(c, v.rid, '取消 / 删掉的这一条，它的传输作业 #' + v.job + ' 停掉了'); }
+  if (done) await kvDel(c.env, x.k);
+  else await d.prepare('UPDATE tj_kv SET v = ? WHERE k = ?').bind(JSON.stringify({ ...v, fail: y.d.stopFail }), x.k).run();
+  return done;
+}
+/** 每轮开头：一轮最多停 4 个；没停掉的还占着路数 */
+async function leftSweep(c){
+  const xs = await leftList(c.env);
+  xs.sort((a, b) => ((a.v.fail || {}).n || 0) - ((b.v.fail || {}).n || 0));
+  let i = 0;
+  for (const x of xs)
+    if (i++ >= 4 || depOpenUntil(c, 'vps') || !(await leftStop(c, x))){ c.slots.vps.used++; c.slots.vpsCost += x.v.cost || 0; }
+}
+/** 面板点完马上试一次，最多等 4 秒；没停成的定时任务接着停 */
+const leftNow = (c, x) => Promise.race([leftStop(c, x).catch(() => false), new Promise(ok => setTimeout(ok, 4000, false))]);
 
 /** 追踪码里的 TMDB 那一截：电影 m550，剧集 tv1399s2 */
 const tmdbKey = (r) => r.src === 'tv' ? 'tv' + r.tmdb + 's' + (r.season || 1) : 'm' + r.tmdb;
@@ -4418,10 +4455,12 @@ async function batchStepOne(c, b){
   const d = await db(c.env);
   /* 3.4.1 控制台的刹车：在传的停掉，放开以后同一个 key 接着开 */
   if (c.cfg.copyHold){
-    if (b.d.job){
+    if (b.d.job || jobGroup(b)){
+      const first = b.d.wait !== 'copyhold', ok = await stopJob(c, b);
       b.d.wait = 'copyhold';
-      if (!(await stopJob(c, b))) return saveBatch(c, b);      // 没停成：号留着，刹着车也每一轮接着停
-      bBurn(b); b.d.job = 0; b.d.tryAt = 0;
+      if (ok === null){ if (first) return saveBatch(c, b); return; }
+      if (!ok) return saveBatch(c, b);                       // 没停成：号留着，刹着车也每一轮接着停
+      bBurn(b); b.d.job = 0; b.d.tryAt = 0; delete b.d.running;
       await clog(c, 0, '批量 #' + b.id + ' 停掉传输：' + holdText(c));
     } else if (b.d.wait === 'copyhold') return;
     b.d.wait = 'copyhold';
@@ -4592,7 +4631,7 @@ async function batchLaunch(c, b){
       const t = now(), first = !b.d.started;
       if (!b.d.running) await clog(c, 0, '批量 #' + b.id + '：传输 Worker 说这一批在传，但没找到作业号；先当它在传，' + Math.round(LIMIT.jobless / MIN) + ' 分钟后再接作业号');
       if (first) for (const r of rows) await clog(c, r.id, '批量 #' + b.id + ' 开始传输到 Dropbox（' + rows.length + ' 部一起，' + xfers + ' 路并行）');
-      b.d.running = b.d.running || t; b.d.started = b.d.started || t; b.d.tryAt = t;
+      b.d.running = b.d.running || t; b.d.started = b.d.started || t; b.d.tryAt = t; b.d.group = String(j.group || '');
       delete b.d.err; delete b.d.errSince; b.d.tries = 0;
       return saveBatch(c, b);
     }
@@ -5057,6 +5096,7 @@ async function tickRun(env, cfg, t){
   const d = await db(env);
   const out = { done: 0, steps: [], due: 0 };
   try {
+    try { await leftSweep(c); } catch (e){ if (!e.budget) console.error('停留下的作业：', e && e.message); }      // 3.5.6
     /* 批量传输（2.6）：先问一次正在传的那一批（一个作业，传完的成员一起去核对），再看要不要开下一批。
        开批 / 退回单个传输的这几条先写进去，下面挑到期的时候看到的就是新的 */
     try { await batchStep(c); await batchGate(c); }
@@ -5717,7 +5757,7 @@ async function adminBatch(env, body){
   const want = act === 'native' ? 'pikpak' : '';
   if ((b.d.from || '') === want) return json({ ok: 1, batch: b.id, from: want || 'webdav', unchanged: 1 });
   const job = b.d.job || 0;
-  if (job && !(await stopJob(c, b))) return json({ error: '作业 ' + job + ' 没停成（' + b.d.stopFail.err + '），来源没改，过一会儿再点一次' }, 502);
+  if ((job || jobGroup(b)) && (await stopJob(c, b)) === false) return json({ error: '作业 ' + (job || b.d.group) + ' 没停成（' + b.d.stopFail.err + '），来源没改，过一会儿再点一次' }, 502);
   if (want) b.d.from = want; else delete b.d.from;
   if (job) bBurn(b);
   b.d.job = 0; b.d.cb = 0; b.d.tryAt = 0;
@@ -5847,7 +5887,8 @@ async function adminState(env){
              from: b.d.from === 'pikpak' ? 'pikpak' : 'webdav', stopFail: stopFailOf(b) };
   });
   /* 3.5.6 停不掉的作业（停过 LIMIT.stopSay 次以上，还在每分钟停） */
-  const stopFail = [...all3.map(r => ({ id: r.id, batch: 0, f: stopFailOf(r) })), ...batches.map(b => ({ id: 0, batch: b.id, f: b.stopFail }))]
+  const stopFail = [...all3.map(r => ({ id: r.id, batch: 0, f: stopFailOf(r) })), ...batches.map(b => ({ id: 0, batch: b.id, f: b.stopFail })),
+    ...(await leftList(env)).map(x => ({ id: x.v.rid, batch: 0, f: x.v.fail }))]
     .filter(x => x.f && x.f.n >= LIMIT.stopSay).map(x => ({ id: x.id, batch: x.batch, job: x.f.job, n: x.f.n, since: x.f.at, err: x.f.err }));
   slots.budget = { B: budgetOf(cfg), used: (slots.vpsCost || 0) + batches.reduce((a, x) => a + x.inflight, 0) };
   slots.budget.free = Math.max(0, slots.budget.B - slots.budget.used);
@@ -5916,10 +5957,10 @@ async function adminReq(env, body){
     if (!ids.length) return json({ error: 'ids 是空的' }, 400);
     if (ids.length > LIMIT.reqBatch) return json({ error: '一次最多 ' + LIMIT.reqBatch + ' 条' }, 400);
     const cfg = await loadCfg(env);
-    const results = [];
+    const results = [], slow = {};                       // slow.vps = 有一条没马上停成：后面的不等，交给定时任务
     for (const id of ids){
       let status, j;
-      try { [status, j] = await adminReqOne(env, cfg, id, String(body.act || '')); }
+      try { [status, j] = await adminReqOne(env, cfg, id, String(body.act || ''), { slow }); }
       catch (e){ status = 500; j = { error: (e && e.message) || String(e) }; }
       results.push({ id, status, ok: status === 200 && j.ok ? 1 : 0, ...(j.error ? { error: j.error } : {}), ...(j.request ? { request: j.request } : {}) });
     }
@@ -5948,12 +5989,16 @@ function rewind(r, cfg){
 /** 同一部 / 同一季别的在进行中的那一条 */
 const liveOther = async (env, r) => (await db(env)).prepare(`SELECT id FROM tj_req WHERE src = ? AND tmdb = ? AND season = ? AND id != ? AND ${ACTIVE_SQL}`)
   .bind(r.src, r.tmdb, r.season, r.id).first();
-async function adminReqOne(env, cfg, id, act){
+async function adminReqOne(env, cfg, id, act, opt = {}){
   const r = await getReq(env, id);
   if (!r) return [404, { error: '没有这条请求' }];
   const c = context(env, cfg, 20);
+  let left = null;                                     // 3.5.6 取消的单个传输留下的作业
   if (act === 'delete'){
-    await (await db(env)).prepare('DELETE FROM tj_req WHERE id = ?').bind(r.id).run();
+    const left = leftOf(r), d = await db(env);
+    await d.batch([d.prepare('DELETE FROM tj_req WHERE id = ?').bind(r.id),
+      ...(left ? [d.prepare('INSERT OR REPLACE INTO tj_kv (k, v, exp) VALUES (?, ?, 0)').bind(left.k, JSON.stringify(left.v))] : [])]);
+    if (left && !(opt.slow && opt.slow.vps)) if (!(await leftNow(c, left)) && opt.slow) opt.slow.vps = 1;
     await logMsg(env, r.id, '面板：删除');
     return [200, { ok: 1 }];
   }
@@ -5970,6 +6015,8 @@ async function adminReqOne(env, cfg, id, act){
     if (r.stage === 'copy' && r.d.batch)
       await logMsg(env, r.id, '面板：取消。批量 #' + r.d.batch + ' 正在传，这一批照常跑完；这一条传完不核对、不删，它传到 Dropbox 的那份会留在原处');
     /* since = 取消的时刻（2.7：/app/requests 按 since 取 30 天内结束的，和 done / failed 一样） */
+    left = leftOf(r);
+    if (left){ burned(r); r.d.job = 0; r.d.cretry = 1; }      // 再重试时那个还没停掉的话，接上它，不开第二个
     r.stage = 'cancelled'; r.next = 0; r.note = '已取消'; r.since = now();
   } else if (act === 'retry'){
     /* 失败 / 取消的：从出事的那一步重来（推送之前的就从头来，试过的规格清零） */
@@ -6006,6 +6053,10 @@ async function adminReqOne(env, cfg, id, act){
   } else return [400, { error: '未知操作' }];
   if (r.stage === 'failed' || r.stage === 'cancelled') r.d.lastStage = r.d.lastStage || 'queued';
   const ok = await saveReq(env, r);
+  if (ok && left){
+    await kvPut(env, left.k, left.v);
+    if (!(opt.slow && opt.slow.vps) && !(await leftNow(c, left)) && opt.slow) opt.slow.vps = 1;
+  }
   await logMsg(env, r.id, '面板：' + act);
   return [200, { ok: ok ? 1 : 0, request: view(r, true) }];
 }

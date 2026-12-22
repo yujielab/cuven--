@@ -261,8 +261,9 @@ globalThis.fetch = async (url, init = {}) => {
       case 'job': return J({ error: '', speed: 2097152, ...jobOf(body.jobid) });
       case 'jobs': return J({ jobs: Object.fromEntries(body.ids.map(id => [id, { error: '', speed: 1, ...jobOf(id) }])) });
       case 'stop':
-        if (W.stopDown && W.stopDown(body.jobid)) return J({ error: '连不上 VPS' }, 503);      // 3.5.6
-        (W.stopped = W.stopped || []).push(body.jobid); return J({ ok: 1 });
+        if (!body.jobid && (!body.group || W.stopOld)) return J({ error: '缺 jobid' }, 400);
+        if (W.stopDown && W.stopDown(body.jobid || body.group)) return J({ error: '连不上 VPS' }, 503);      // 3.5.6
+        (W.stopped = W.stopped || []).push(body.jobid || body.group); return J({ ok: 1 });
       case 'pikpak-probe': return J(W.probe ? W.probe(body) : { ok: 1, bytes: 2097152 });   // 3.3.11（传输 920）
       case 'verify': {
         if (W.verifyDown){ W.verifyDown--; return J({ error: '核对时列 Dropbox 那边失败：HTTP 524', side: 'dst' }, 502); }
@@ -5295,6 +5296,64 @@ env.DB.prepare = prepSt;
     const [a2] = await call('POST', '/admin/api/req', { admin: true, body: { id: s4, act: 'reset' } });
     ok(a1 === 502 && bjob().d.job === 9707 && !bjob().d.from && a2 === 502 && row(s4).stage === 'copy' && row(s4).d.job === 9708, '3.5.6：面板改来源 / 从头来，没停成 → 502，不动', { a1, a2, b: bjob(), r: row(s4) });
     W.stopDown = null; noOpen();
+
+    /* 取消 / 删掉在传的单个：去停 VPS 上的作业；没停成的记着接着停 */
+    const left = () => env.DB.db.prepare("SELECT k, v FROM tj_kv WHERE k LIKE 'stop:%'").all();
+    const act = (id, a) => call('POST', '/admin/api/req', { admin: true, body: { id, act: a } });
+    const stops = (j) => W.tf.filter(([op, b]) => op === 'stop' && b.jobid === j).length;
+    for (const a of ['cancel', 'delete']){
+      await setup(); await cfg({ batch: false });
+      let id = single(9710, { kind: 'file' }); W.job[9710] = run({ group: 'tjc/SF9710.mkv/1' });
+      let [st, j] = await act(id, a);
+      ok(st === 200 && j.ok && W.stopped.includes(9710) && !left().length, '3.5.6：' + a + ' 在传的单个 → 马上停掉它的作业', { st, j, s: W.stopped });
+      W.stopDown = () => true; id = single(9711); W.job[9711] = run({ group: 'tjc/SF9711.mkv/1' });
+      [st, j] = await act(id, a);
+      const x = row(id);
+      ok(st === 200 && j.ok && (a === 'cancel' ? x.stage === 'cancelled' && x.note === '已取消' : !x) && left().length === 1, '3.5.6：' + a + ' 时没停成 → 照样算办好了，作业号记下来', { st, j, x, l: left() });
+      await beat(); await beat(); await beat();
+      const s = await state();
+      ok(stops(9711) >= 4 && left().length === 1 && (s.stopFail || []).some(f => f.job === 9711 && f.n >= 3), '3.5.6：' + a + ' 留下的作业每分钟接着停，停不掉写出来', { n: stops(9711), f: s.stopFail });
+      W.stopDown = null; await beat();
+      ok(W.stopped.includes(9711) && !left().length && !((await state()).stopFail || []).length, '3.5.6：' + a + ' 留下的停掉了 → 记录清掉', left());
+      /* 自己传完了的、这个号已经是别人的：不停 */
+      W.stopDown = () => true;
+      for (const n of [9712, 9713, 9714]){ W.job[n] = run({ group: 'tjc/SF' + n + '.mkv/1' }); await act(single(n), a); noOpen(); }
+      ok(left().length === 3, '3.5.6：' + a + ' 三条都记下了', left());
+      W.stopDown = null; W.stopped = [];
+      W.job[9712] = run({ finished: true, success: true }); W.job[9713] = run({ group: 'tjc/别的.mkv/2' });
+      const other = single(9714, { item: 'Other.mkv' });
+      await beat();
+      ok(!left().length && !W.stopped.length && row(other).d.job === 9714, '3.5.6：传完了的、号已经是别人的 → 不去停，记录清掉，用同一个号的别的请求照常传', { l: left(), s: W.stopped, r: row(other) });
+    }
+    /* 正常传完的、批量里的：取消不碰批量的作业 */
+    await setup(); for (const i of [0, 1]) ins('ready', { item: 'SD' + i + '.mkv', kind: 'file', tag: '', bytes: G });
+    W.batchJobs = [9720]; W.job[9720] = run(); await tick();
+    await act(env.DB.db.prepare("SELECT id FROM tj_req WHERE bat > 0 AND stage = 'copy' LIMIT 1").get().id, 'cancel');
+    ok(!W.stopped.length && !left().length && bjob().d.job === 9720, '3.5.6：取消批量里的一部 → 批量的作业照常跑', W.stopped);
+    /* 没停掉就又点了重试：带 retry 去接上，不开第二个 */
+    await setup(); await cfg({ batch: false }); W.stopDown = () => true;
+    const re = single(9721); W.job[9721] = run({ group: 'tjc/SF9721.mkv/1' }); await act(re, 'cancel'); await act(re, 'retry');
+    W.copyJobs = [9721]; c0 = W.tf.length; due(re); await beat(); W.stopDown = null; due(re); await beat();
+    ok(copies(c0).every(b => b.retry === 1) && copies(c0).length === 1 && row(re).d.job === 9721 && !left().length && !W.stopped.length, '3.5.6：取消没停掉又重试 → 接上原来那个作业，不再停它', { c: copies(c0), r: row(re), l: left() });
+
+    /* 批量在跑、作业号没找到：刹车时按统计组停；老版本传输不认就照旧 */
+    for (const old of [0, 1]){
+      await setup(); for (const i of [0, 1]) ins('ready', { item: 'SE' + i + '.mkv', kind: 'file', tag: '', bytes: G });
+      W.batchJobs = [9722]; W.job[9722] = run(); await tick();
+      const b0 = env.DB.db.prepare('SELECT id, data FROM tj_batch ORDER BY id DESC LIMIT 1').get(), g = 'tjb/' + b0.id;
+      env.DB.db.prepare('UPDATE tj_batch SET data = ? WHERE id = ?').run(JSON.stringify({ ...JSON.parse(b0.data), job: 0, tryAt: 0 }), b0.id);
+      W.batchJobless = 1; await beat();
+      ok(bjob().d.running && !bjob().d.job, '3.5.6：批量在跑、作业号没找到', bjob());
+      W.stopOld = old; W.stopDown = () => !old; await cfg({ copyHold: { why: '换号' } }); await beat(); await beat();
+      if (old) ok(bjob().d.running && bjob().d.wait === 'copyhold' && !(await state()).stopFail?.length && !W.stopped.length, '3.5.6：老版本传输不认按组停 → 照旧，不报错', bjob());
+      else {
+        ok(bjob().d.running && W.tf.filter(([op, b]) => op === 'stop' && b.group === g).length >= 2, '3.5.6：按组停没停成 → 接着停', bjob());
+        W.stopDown = null; await beat();
+        ok(W.stopped.includes(g) && !bjob().d.running && bjob().stage === 'copy' && bjob().d.wait === 'copyhold', '3.5.6：按统计组停掉了', { s: W.stopped, b: bjob() });
+      }
+      W.batchJobless = 0; W.stopOld = 0; W.stopDown = null;
+    }
+    noOpen();
   }
 
   /* 装不下全部：小的先进能多进几部就用小的 */
