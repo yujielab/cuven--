@@ -4736,7 +4736,7 @@ body.tv-auth-open { overflow: hidden; }
 
 /* ═══════════ 隐私同意闸门 · 登录后强制出现 ═══════════
    材质与导航栏同源：glass-thick 玻璃 + glass-edge 半像素高光 + silk 缓动物理。
-   全屏盖住主页，必须"同意 + 开启通知"才放行。 */
+   全屏盖住主页，同意了隐私三项才放行（通知可选）。 */
 .pg-scrim {
   position: fixed; inset: 0; z-index: 400;
   background: rgba(0,0,0,0.55);
@@ -7399,7 +7399,7 @@ body.voice-on .dock > *{ pointer-events:none !important; }
 
     <div class="pg-choices">
       <h2>您的选择</h2>
-      <p>以下均为使用 Cuven TV+ 所必需。我们不会预先替您勾选任何一项。</p>
+      <p>隐私三项为使用 Cuven TV+ 所必需。我们不会预先替您勾选任何一项。</p>
 
       <p class="pg-glabel">隐私</p>
       <ul class="pg-group">
@@ -7426,11 +7426,13 @@ body.voice-on .dock > *{ pointer-events:none !important; }
         </li>
       </ul>
 
-      <p class="pg-glabel">通知</p>
-      <ul class="pg-group">
+      <!-- 通知可选（不带 data-req）：声明式推送只有 Safari 18.5+ 和主屏幕 App 有。当必选时，别的浏览器一勾就报错退回，
+           「同意并进入」永远是灰的 —— 从第二次打开起整个网页版都进不来 -->
+      <p class="pg-glabel" id="pgNotifyLabel">通知（可选）</p>
+      <ul class="pg-group" id="pgNotifyGroup">
         <li class="pg-row" id="pgNotifyRow">
           <label>
-            <input type="checkbox" id="pgNotify" data-req>
+            <input type="checkbox" id="pgNotify">
             <span class="pg-sw" aria-hidden="true"></span>
             <span class="pg-rtext"><span class="pg-rt">开启新片上架通知</span><span class="pg-rn" id="pgNotifyNote">有新影片入库时，在锁屏和通知中心提醒你。开启需要授予系统通知权限。</span></span>
           </label>
@@ -17667,7 +17669,8 @@ const Notify = (() => {
 
 
 /* 隐私同意闸门 · 控制器：登录后检测是否已同意，未同意则全屏弹出，
-   必须勾满"隐私三项 + 开启通知"才放行。通知开关复用 Notify.turnOn。 */
+   勾满隐私三项（带 data-req 的）就放行。通知是可选的：给不给权限、这台设备支不支持，都能进。
+   通知开关复用 Notify.turnOn；这里没开的，以后在账户面板里还能开。 */
 (function () {
   'use strict';
   var KEY = 'cuven_privacy_consent_v1';
@@ -17709,9 +17712,11 @@ const Notify = (() => {
     function reflect() {
       var st = ((typeof Notify!=='undefined') && Notify.state) || 'unknown';
       if (st === 'on') { notifyInput.checked = true; }
-      if (st === 'blocked') { notifyRow.classList.add('blocked'); notifyNote.textContent = '通知已被系统关掉，请到 iOS 设置里为 Stream 打开通知后重试。'; }
-      else if (st === 'need-install') { notifyRow.classList.add('blocked'); notifyNote.textContent = 'iOS 只给主屏幕 Web App 发推送 —— 请先把 Stream 添加到主屏幕再开启。'; }
-      else if (st === 'unsupported') { notifyRow.classList.add('blocked'); notifyNote.textContent = '这台设备暂不支持推送（需 iOS/iPadOS 18.4+，或 Safari 18.5+）。'; }
+      if (st === 'blocked') { notifyRow.classList.add('blocked'); notifyNote.textContent = '通知已被系统关掉。想开的话，到 iOS 设置里为 Stream 打开通知。'; }
+      /* 标签页里开不了：不让勾（一勾就是「开启失败」） */
+      else if (st === 'need-install') { notifyRow.classList.add('blocked'); notifyInput.disabled = true; notifyNote.textContent = '先把 Stream 添加到主屏幕，才能开启通知。'; }
+      /* 这个浏览器没有推送：整组不出，别摆一个开不了的开关 */
+      else if (st === 'unsupported') { $('pgNotifyLabel').hidden = true; $('pgNotifyGroup').hidden = true; }
       syncBtn();
     }
     if (typeof Notify!=='undefined' && Notify.refresh) { Notify.refresh().then(reflect).catch(reflect); } else { reflect(); }
@@ -17724,9 +17729,8 @@ const Notify = (() => {
         if (st === 'on') { notifyInput.checked = true; }
         else {
           notifyInput.checked = false;
-          if (st === 'blocked') { notifyRow.classList.add('blocked'); notifyNote.textContent = '通知已被系统关掉，请到 iOS 设置里为 Stream 打开通知。'; }
-          else if (st === 'need-install') { notifyRow.classList.add('blocked'); notifyNote.textContent = 'iOS 只给主屏幕 Web App 发推送 —— 请先添加到主屏幕。'; }
-          else if (typeof toast === 'function') { toast('没有授予通知权限'); }
+          if (st === 'blocked' || st === 'need-install' || st === 'unsupported') { reflect(); return; }
+          if (typeof toast === 'function') { toast('没有授予通知权限'); }
         }
         syncBtn();
       }).catch(function (e) {
@@ -17749,7 +17753,8 @@ const Notify = (() => {
   function onAgree() {
     agree.disabled = true;
     var payload = { v: POLICY_VERSION, at: new Date().toISOString(),
-      scopes: { privacy:$('pgPrivacy').checked, crossBorder:$('pgCross').checked, age:$('pgAge').checked, notifications:$('pgNotify').checked } };
+      /* 通知照实记：正在等系统弹窗的那一刻（disabled）还不算开了 */
+      scopes: { privacy:$('pgPrivacy').checked, crossBorder:$('pgCross').checked, age:$('pgAge').checked, notifications:$('pgNotify').checked && !$('pgNotify').disabled } };
     try { localStorage.setItem(KEY, JSON.stringify(payload)); } catch(_){}
     if (typeof haptic !== 'undefined' && haptic.success) haptic.success();
     agree.classList.add('done'); agree.textContent = '已同意';
