@@ -1,5 +1,13 @@
 /**
- * Dropbox Video Proxy — Cloudflare Worker (v25.31 · 2026-12-22)
+ * Dropbox Video Proxy — Cloudflare Worker (v25.32 · 2026-12-22)
+ *
+ * v25.32 —— 片库自动清理：编号一样不算数，要文件名自己对得上才删；删了的能一键还原
+ *           · 电影：两份的片名、年份都得从文件名里读得出来、而且一样；没写年份的、差一年的、有一边中英文名打架的都不删。
+ *             片名写法不同的（Bac.Nord / The.Stronghold）：各自按名字问 TMDB 是同一部、而且现量的片长几乎一样，才删（回包带 proof: 'runtime'）；
+ *             片名对得上的也量一次片长，差出一分半以上的不删。一个字节不差的就是同一个文件，不看片名
+ *           · 季：算上特别篇就齐了的、和别的目录合起来是齐的（分成上下半季、传成两半）、有重复集号的、按 TMDB 已经齐了的、
+ *             目录名里的集数不像真的（Full.1080p 读成 1080 集）、有片库不认的大文件的，都不删
+ *           · 删之前记下每个文件的 rev（回包 undo），POST /api/admin/lib/restore { files: [{ path, rev }] } 从回收站还原
  *
  * v25.31 —— 片库自己出一份「App 会报的片库」：GET /api/admin/lib/report（OS_ADMIN_TOKEN，只读）。以前后台要等某台手机打开 App 报上来，
  *           还得有人去认「这份是不是你报的」，没人点就一直歇着。App 报的东西全部出自这里（文件列表、剧集表、按文件名认出来的 TMDB 编号），
@@ -1974,7 +1982,7 @@ function osVttFull(cues, dur) {
   return out.join('\n');
 }
 
-const STREAM_VER = 'v25.30';
+const STREAM_VER = 'v25.32';
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 //  v25.17：OpenSubtitles 上所有语言的字幕（目录 + 有人选了才下载）、增强搜索、调用记录（后台诊断）
@@ -5352,6 +5360,7 @@ async function handleLibAdmin(url, request, env, ctx) {
       const { status, ...r } = await libReport(env, ctx);
       return jsonResponse(r, status || 200, noStore);
     }
+    if (sub === 'restore' && request.method === 'POST') return jsonResponse(await libRestore(env, ctx, (await request.json().catch(() => ({}))) || {}), 200, noStore);
     if (sub === 'find' && request.method === 'GET') return jsonResponse({ name: url.searchParams.get('name') || '', found: await dbxFindFolders(env, url.searchParams.get('name') || '') }, 200, noStore);
     if (sub === 'roots' && (request.method === 'PUT' || request.method === 'POST')) {
       const b = await request.json().catch(() => ({}));
@@ -5859,7 +5868,7 @@ async function afterPrune(env, ctx, prune) {
 //  片库锁着：一律不删（423）。一次最多 60 个电影文件、10 个季。
 //  删 = Dropbox files/delete_v2：进回收站，30 天内能还原。删完摘快照、重建剧集表。dry: true 只核对、不删（would 是会删的）。
 //  回 { deleted, held, gone, failed }：gone = 片库里已经没了（删过了、挪走了）
-const CLEAN_MAX_FILES = 60, CLEAN_MAX_SEASONS = 10, CLEAN_MAX_DUPS = 6;
+const CLEAN_MAX_FILES = 60, CLEAN_MAX_SEASONS = 10, CLEAN_MAX_DUPS = 6, CLEAN_MAX_RUNS = 40;
 const CLEAN_QUIET_MS = 3 * 86400_000;
 /* v25.27：名字里写着正版 / 授权 / licensed、或者主人自己的标记（YUJIELAB）的，是特意放进来的那一份，不自动删。
    线上头一轮核对挑中了「Pegasus.2.2024.YUJIELAB.正版授权.mkv」：名字里没写规格，按规格排在 2160p WEB-DL 后面 */
@@ -5889,7 +5898,13 @@ function cleanRemuxWins(k, d, ks, ds) {
 function cleanEpSpan(name) {
   const s = String(name || '').replace(/\.[^.]+$/, '');
   const span = (a, b) => (b > a && b - a <= 30 ? Array.from({ length: b - a + 1 }, (_, i) => a + i) : [a]);
-  let m = /(?:^|[^a-z0-9])S\d{1,2}[ ._-]?E(\d{1,4})(?:[ ._]?-[ ._]?E?(\d{1,4})|[ ._]?E(\d{1,4}))?(?!\d)/i.exec(s);
+  // 一个文件连着写三集以上、用 & + 连的：S01E01E02E03、S01E01&E02
+  let m = /(?:^|[^a-z0-9])S\d{1,2}((?:[ ._]*[-&+,]?[ ._]*E\d{1,4}(?!\d)){2,})/i.exec(s);
+  if (m) {
+    const l = [...m[1].matchAll(/E(\d{1,4})/gi)].map(x => +x[1]);
+    return l.length === 2 && /-/.test(m[1].replace(/^[ ._-]*/, '')) ? span(l[0], l[1]) : [...new Set(l)];
+  }
+  m = /(?:^|[^a-z0-9])S\d{1,2}[ ._-]?E(\d{1,4})(?:[ ._]?-[ ._]?E?(\d{1,4})|[ ._]?E(\d{1,4}))?(?!\d)/i.exec(s);
   if (m) return span(+m[1], +(m[2] || m[3] || 0));
   m = /(?:^|[^a-z])EP?(\d{1,4})[ ._]?[-~][ ._]?(?:EP?)?(\d{1,4})(?!\d)/i.exec(s);
   if (m) return span(+m[1], +m[2]);
@@ -5919,37 +5934,138 @@ function cleanAsker(env) {
     return id;
   };
 }
-async function cleanSameFilm(keepName, dropName, ask) {
-  const kt = CLEAN_TAG.exec(keepName), dt = CLEAN_TAG.exec(dropName);
-  if (kt && dt && kt[1] !== dt[1]) return '和留下的那份不是同一部片（请求添加的编号不一样）';
-  if (kt && dt) return '';
-  const strip = n => n.replace(CLEAN_TAG, '');
-  const ks = dupeIdent(strip(keepName)).sigs, ds = dupeIdent(strip(dropName)).sigs;
-  if (ks.some(x => ds.includes(x))) return '';
+/* v25.32：文件名自己说的是不是同一部片。编号（App、TMDB、请求添加打的记号）都可能认错，只靠编号一样不删 ——
+   两部不同的片被认成一个编号，就会当成「重复」删掉一份。控制台那边有一份一样的（libreport.js 的 lclNames），两边都要过。
+   回 { ok } 片名、年份都对得上；{ soft, why } 年份对得上、片名写法不同（要硬证据）；{ blank, why } 没写年份；{ why } 就是不一样 */
+const CLEAN_PART = /(?:^|[^a-z0-9])(?:cd|disc|disk|dvd|part|pt|vol|volume|chapter)[\s._-]?(\d{1,2}|one|two|three|four|five|iii|ii|iv|i|v)(?![a-z0-9])|第\s*([0-9一二三四五六七八九十]{1,3})\s*[部碟盘卷章]|(?:^|[\s._\-[(（【])([上中下])(?:[集部卷篇]|(?=[\s._\-\])）】]|$))|[\s._-]([ab])$|(?<!\d)[._-]([1-9])$/gi;
+const CLEAN_VER = [/director'?s?[\s._-]?cut|\bdc\b|导演剪辑|导剪/i, /extended|加长/i, /uncut|unrated|未删减|无删减/i, /theatrical|公映版|剧场版/i, /\bimax\b/i,
+  /remaster|restored|修复|重制/i, /\b3d\b|h-?sbs|h-?ou\b/i, /special[\s._-]?edition|ultimate[\s._-]?edition|anniversary|criterion|collector|典藏|收藏版|特别版|纪念版/i,
+  /final[\s._-]?cut|最终剪辑/i, /(?:snyder|ultimate|rogue|international|producer'?s|workprint|assembly|redux|despecialized)(?:[\s._-]?cut)?|国际版/i,
+  /open[\s._-]?matte/i, /black[\s._-]?(?:and|&|n)[\s._-]?white|noir[\s._-]?edition|黑白版|colou?rized|彩色版/i, /国语版|國語版|国配/i, /粤语版|粵語版|粤配/i, /commentary|评论音轨/i];
+function cleanName(name) {
+  const base = String(name || '').replace(/\.[^.]{1,5}$/, '').replace(/\[auto-[^\]]*\]/gi, '').replace(/\s*\(\d{1,2}\)\s*$/, '');
+  const maxY = new Date().getUTCFullYear() + 1;
+  let year = 0, cut = -1;
+  // 最后一个像年份的；1920x1080 不是年份
+  for (const m of base.matchAll(/(?<![\d])((?:19|20)\d{2})(?!\d|x\d|p\b)/gi)) if (+m[1] <= maxY) { year = +m[1]; cut = m.index; }
+  const head = (cut >= 0 ? base.slice(0, cut) : base.split(DUPE_SPEC_CUT)[0]).replace(/\[[^\]]*\]|\{[^}]*\}|【[^】]*】/g, ' ');
+  const toks = head.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').normalize('NFC').toLowerCase().replace(/&/g, ' and ').replace(/['’`]/g, '').split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  const cjk = toks.filter(t => DUPE_CJK_TEST.test(t)), lat = toks.filter(t => !DUPE_CJK_TEST.test(t));
+  // 中文名后面隔开的续集数字归中文名（流浪地球 2）；英文名那边只剩数字的不算有英文名
+  const num = cjk.length ? lat.filter(t => /^\d{1,2}$/.test(t)) : [];
+  const word = cjk.length ? lat.filter(t => !/^\d{1,2}$/.test(t)) : lat;
+  const N = { one: 1, two: 2, three: 3, four: 4, five: 5, i: 1, ii: 2, iii: 3, iv: 4, v: 5, 一: 1, 二: 2, 三: 3, 四: 4, 五: 5 };
+  const part = [...base.matchAll(CLEAN_PART)].map(m => { const x = (m[1] || m[2] || m[3] || m[4] || m[5] || '').toLowerCase(); return String(N[x] || x); }).join('+');
+  return { year, lat: word.join(''), cjk: cjk.join('') + num.join(''), part, ver: CLEAN_VER.map((re, i) => (re.test(base) ? i : '')).join(','),
+    ep: /S\d{1,2}[\s._-]?E\d{1,4}|第\s*[\d一二三四五六七八九十百]{1,5}\s*[集话話]|(?:^|[^a-z])EP?\d{1,4}(?!\d)/i.test(base) };
+}
+function cleanNames(a, b) {
+  const x = cleanName(a), y = cleanName(b);
+  if (x.ep || y.ep) return { why: '名字里写着第几集，像剧集，不当电影删' };
+  if (x.part !== y.part) return { why: '分卷不一样（上下部、CD1 / CD2 这种）' };
+  if (x.ver !== y.ver) return { why: '版本不一样（导演剪辑 / 加长 / IMAX / 国语版…）' };
+  if (x.year && y.year && x.year !== y.year) return { why: `年份不一样（${x.year} / ${y.year}），可能是翻拍或者同名的另一部` };
+  const eq = k => x[k] && x[k] === y[k], ne = k => x[k] && y[k] && x[k] !== y[k];
+  const same = (eq('lat') || eq('cjk')) && !ne('lat') && !ne('cjk');
+  if (!x.year || !y.year) return { blank: 1, why: '文件名里没写年份，分不清是不是同名的另一部' };
+  return same ? { ok: 1 } : { soft: 1, why: '和留下的那份片名对不上' };
+}
+/** 片长（秒），读不出来回 0：mkv 读开头的 Info，mp4 / mov 找 moov 里的 mvhd。一个文件 2–6 个子请求；同一个文件记着 */
+const _cleanRun = new Map();
+async function cleanRuntime(v, env) {
+  const k = `${String(v.path).toLowerCase()}|${v.size || 0}`;
+  if (_cleanRun.has(k)) return _cleanRun.get(k);
+  let sec = 0;
+  try {
+    const { link } = await dbxGetTempLink(v.path, env);
+    const read = async (at, n) => {
+      const r = await fetch(link, { headers: { Range: `bytes=${at}-${at + n - 1}` }, signal: AbortSignal.timeout(15_000) });
+      if (r.status !== 206) { try { await r.body?.cancel(); } catch {} throw new Error('range ' + r.status); }
+      return new Uint8Array(await r.arrayBuffer());
+    };
+    if (/\.(mkv|webm)$/i.test(v.path)) {
+      const u = await read(0, 262144);
+      for (const seg of ebmlChildren(u, 0, u.length)) {
+        if (seg.id !== 0x18538067) continue;
+        for (const e of ebmlChildren(u, seg.data, Math.min(seg.end, u.length))) {
+          if (e.id !== MKV.Info || e.cut) continue;
+          const m = ebmlMap(u, e.data, e.end), d = m.get(MKV.Duration), t = m.get(MKV.TimestampScale);
+          if (d) sec = ebmlFloat(u, d.data, d.size) * (t ? ebmlUint(u, t.data, t.size) : 1e6) / 1e9;
+        }
+        break;
+      }
+    } else if (/\.(mp4|m4v|mov)$/i.test(v.path)) {
+      for (let at = 0, i = 0; i < 6 && at < (v.size || 0); i++) {
+        const u = await read(at, 4096), dv = new DataView(u.buffer), box = p => ({ n: dv.getUint32(p), t: String.fromCharCode(...u.subarray(p + 4, p + 8)) });
+        const b = box(0), big = b.n === 1, size = big ? Number(dv.getBigUint64(8)) : b.n;
+        if (b.t === 'moov') {
+          for (let p = big ? 16 : 8; p + 40 < u.length;) {
+            const c = box(p);
+            if (c.t === 'mvhd') { const v1 = u[p + 8] === 1, ts = dv.getUint32(p + (v1 ? 28 : 20)); sec = ts ? (v1 ? Number(dv.getBigUint64(p + 32)) : dv.getUint32(p + 24)) / ts : 0; break; }
+            if (c.n < 8) break;
+            p += c.n;
+          }
+          break;
+        }
+        if (size < 8) break;
+        at += size;
+      }
+    }
+  } catch { sec = 0; }
+  sec = Number.isFinite(sec) && sec > 0 && sec < 86400 ? Math.round(sec) : 0;
+  if (sec) { if (_cleanRun.size > 500) _cleanRun.clear(); _cleanRun.set(k, sec); }
+  return sec;
+}
+/** 是不是同一部片：回 { why }（不删）或 { proof }：name 片名年份对得上、size 一个字节不差、runtime 片名写法不同但 TMDB 是同一部而且片长一样 */
+async function cleanSameFilm(keep, drop, ask, run) {
+  const kt = CLEAN_TAG.exec(keep.name), dt = CLEAN_TAG.exec(drop.name);
+  if (kt && dt && kt[1] !== dt[1]) return { why: '和留下的那份不是同一部片（请求添加的编号不一样）' };
+  const n = cleanNames(keep.name, drop.name);
+  if (!n.ok && !n.soft && !n.blank) return { why: n.why };
+  if (keep.size && keep.size === drop.size) return { proof: 'size' };
+  if (n.blank) return { why: n.why };
+  const mins = async () => { const a = await run(keep), b = await run(drop); return a && b ? [a, b] : null; };
+  if (n.ok) {
+    const t = await mins();
+    return t && Math.abs(t[0] - t[1]) > Math.max(90, t[0] * 0.015) ? { why: `片长差 ${Math.round(Math.abs(t[0] - t[1]) / 60)} 分钟：不是同一版，或者不是同一部片` } : { proof: 'name' };
+  }
   let a, b;
-  try { a = await ask(keepName); b = a ? await ask(dropName) : 0; }
-  catch { return '名字对不上，这会儿又问不到 TMDB：认不出是不是同一部片，先不删'; }
-  return a && a === b ? '' : '和留下的那份不像同一部片（片名、年份对不上，各自认出来的也不是同一部）';
+  try { a = await ask(keep.name); b = a ? await ask(drop.name) : 0; }
+  catch { return { why: '名字对不上，这会儿又问不到 TMDB：认不出是不是同一部片，先不删' }; }
+  if (!a || a !== b) return { why: '和留下的那份不像同一部片（片名对不上，各自认出来的也不是同一部）' };
+  const t = await mins();
+  if (!t) return { why: '片名对不上，这会儿又量不出片长：先不删' };
+  return Math.abs(t[0] - t[1]) <= 10 ? { proof: 'runtime' } : { why: `片名对不上，片长也差 ${Math.abs(t[0] - t[1])} 秒：不当同一部片` };
 }
 
 /** 现列一个季的目录：{ have: Set(集号), loose, newest, files, size, lo / hi: 规格最低 / 最高的那个文件（目录名里写的也算）}。列不出来就抛 */
 async function cleanSeasonScan(s, env) {
-  const r = { have: new Set(), loose: 0, newest: 0, files: 0, size: 0, lo: Infinity, hi: 0, remux: false };
+  const r = { have: new Set(), loose: 0, newest: 0, files: 0, size: 0, lo: Infinity, hi: 0, remux: false, special: 0, again: 0, extra: 0, odd: 0, sns: new Set(), undo: [] };
   const dir = s.path.split('/').pop();
   for (const e of await dbxListTree(s.path, env)) {
-    if (e['.tag'] !== 'file' || !isVideoName(e.name || '')) continue;
-    const rel = String(e.path_display || '').slice(s.path.length + 1).split('/');
-    if (rel.slice(0, -1).some(x => TV_SKIP_DIR.test(x.trim())) || TV_SKIP.test(e.name)) continue;
-    const one = tvEpOf(e.name);
-    if (one && one.season === 0) continue;                 // S00 特别篇不算
-    r.newest = Math.max(r.newest, Date.parse(e.server_modified || e.client_modified || '') || 0);
+    if (e['.tag'] !== 'file') continue;
+    // 整个目录一起删，字幕、海报也跟着走：都记下来，还原的时候一起回来
+    if (e.rev) r.undo.push({ path: e.path_display, rev: e.rev });
+    const nm = e.name || '', at = Date.parse(e.server_modified || e.client_modified || '') || 0;
+    if (!isVideoName(nm)) {
+      if ((e.size || 0) > 20 * 1024 * 1024 && !/\.(srt|ass|ssa|sup|idx|sub|jpe?g|png|nfo|txt|mka|flac|m4a|ac3|dts)$/i.test(nm)) { r.odd++; r.newest = Math.max(r.newest, at); }
+      continue;
+    }
+    const rel = String(e.path_display || '').slice(s.path.length + 1).split('/'), one = tvEpOf(nm);
+    const side = rel.slice(0, -1).some(x => TV_SKIP_DIR.test(x.trim()));
+    if (one && one.season === 0 || side && /^(specials?|番外|特[辑輯])$/i.test((rel[rel.length - 2] || '').trim())) { r.special++; continue; }     // S00 特别篇不算
+    if (side) continue;
+    // 名字像花絮、又写着第几集的（片名里就有 Trailer / Preview）：另外记着，数不准
+    if (TV_SKIP.test(nm)) { if (one) r.extra++; continue; }
+    r.newest = Math.max(r.newest, at);
     r.files++; r.size += e.size || 0;
-    const k = appSpecRank(`${dir}.${e.name}`);
+    const k = appSpecRank(`${dir}.${nm}`);
     r.lo = Math.min(r.lo, k); r.hi = Math.max(r.hi, k);
-    if (/remux/i.test(`${dir}.${e.name}`)) r.remux = true;
-    const sp = cleanEpSpan(e.name);
+    if (/remux/i.test(`${dir}.${nm}`)) r.remux = true;
+    if (one && one.season) r.sns.add(one.season);
+    const sp = cleanEpSpan(nm);
     if (!sp) { r.loose++; continue; }
-    for (const x of sp) r.have.add(x);
+    for (const x of sp) { if (r.have.has(x)) r.again++; r.have.add(x); }
   }
   return r;
 }
@@ -5978,7 +6094,7 @@ async function libClean(env, ctx, b) {
   if (movies.length) {
     const snap = await fetchAllVideosList(env, ctx);
     const byPath = new Map((snap?.videos || []).map(v => [String(v.path || '').toLowerCase(), v]));
-    const ask = cleanAsker(env);
+    const ask = cleanAsker(env), runs = { n: 0 };
     for (const g of movies) {
       const keepP = String((g && g.keep) || '');
       const keep = byPath.get(keepP.toLowerCase());
@@ -6004,9 +6120,11 @@ async function libClean(env, ctx, b) {
           held('要删的是 REMUX（原盘无损），留下的是同分辨率的压制版：不自动删'); continue;
         }
         if (jobs.length >= CLEAN_MAX_FILES) { held(`一次最多删 ${CLEAN_MAX_FILES} 个，下一轮接着`); continue; }
-        const other = await cleanSameFilm(keep.name || '', d.name || '', ask);   // 要问 TMDB 的放最后
-        if (other) { held(other); continue; }
-        jobs.push({ kind: 'movie', path: d.path, name: d.name, size: ds, keep: keep.path });
+        if (runs.n >= CLEAN_MAX_RUNS) { held(`一次最多核对 ${CLEAN_MAX_RUNS} 对，下一轮接着`); continue; }
+        runs.n++;
+        const other = await cleanSameFilm({ ...keep, name: keep.name || '' }, { ...d, name: d.name || '' }, ask, v => cleanRuntime(v, env));   // 要问 TMDB、量片长的放最后
+        if (other.why) { held(other.why); continue; }
+        jobs.push({ kind: 'movie', path: d.path, name: d.name, size: ds, keep: keep.path, proof: other.proof });
       }
     }
   }
@@ -6033,29 +6151,36 @@ async function libClean(env, ctx, b) {
       if (series.some(o => o !== s && pathUnder(String(o.path || '').split('#')[0], p))) { held('下面还有别的季'); continue; }
       if (n >= CLEAN_MAX_SEASONS) { held(`一次最多删 ${CLEAN_MAX_SEASONS} 季，下一轮接着`); continue; }
       // 现列一次：剧集表可能是几分钟前的，这几分钟里正好传进来的不能当成没有
-      let entries;
-      try { entries = await dbxListTree(s.path, env); } catch (e) { held('列不出这个目录：' + String((e && e.message) || e).slice(0, 120)); continue; }
-      const have = new Set();
-      let loose = 0, newest = 0, files = 0, size = 0;
-      for (const e of entries) {
-        if (e['.tag'] !== 'file' || !isVideoName(e.name || '')) continue;
-        const rel = String(e.path_display || '').slice(s.path.length + 1).split('/');
-        if (rel.slice(0, -1).some(x => TV_SKIP_DIR.test(x.trim())) || TV_SKIP.test(e.name)) continue;
-        const one = tvEpOf(e.name);
-        if (one && one.season === 0) continue;                 // S00 特别篇不算
-        const at = Date.parse(e.server_modified || e.client_modified || '') || 0;
-        if (at > newest) newest = at;
-        files++; size += e.size || 0;
-        const sp = cleanEpSpan(e.name);
-        if (!sp) { loose++; continue; }
-        for (const x of sp) have.add(x);
-      }
-      if (!files) { out.gone.push({ kind: 'season', path: p }); continue; }
-      if (loose) { held(`有 ${loose} 个文件认不出是第几集，数不准`); continue; }
+      let r;
+      try { r = await cleanSeasonScan(s, env); } catch (e) { held('列不出这个目录：' + String((e && e.message) || e).slice(0, 120)); continue; }
+      const { have, files, size } = r, dn = p.split('/').pop() || '';
+      if (!files && !r.odd && !r.extra) { out.gone.push({ kind: 'season', path: p }); continue; }
+      if (r.loose) { held(`有 ${r.loose} 个文件认不出是第几集，数不准`); continue; }
+      if (r.sns.size > 1) { held('文件里写着好几季，数不准是哪一季的'); continue; }
       if (have.size >= want) { held(`其实是齐的（${have.size} 集，有的文件一个装了几集）`); continue; }
-      if (!newest || Date.now() - newest < CLEAN_QUIET_MS) { held('3 天内还有新文件，可能还在传'); continue; }
+      // v25.32：下面这些都是「看上去缺、其实说不准」
+      if (want > 200 || [480, 576, 720].includes(want)) { held(`目录名里的集数不像真的（${want}）`); continue; }
+      if (+s.total > 0 && have.size >= +s.total) { held(`按 TMDB 已经齐了（${have.size} 集），目录名写的 ${want} 集可能不对`); continue; }
+      if (have.size + r.special >= want) { held(`算上特别篇就齐了（${have.size} + ${r.special} 集）`); continue; }
+      if (cleanName(dn).part) { held('目录名写着上半季 / 第几部分，一共几集说不准'); continue; }
+      if (r.again) { held('有重复的集号，数不准'); continue; }
+      if (r.extra) { held(`有 ${r.extra} 个文件名字像花絮又写着第几集，数不准`); continue; }
+      if (r.odd) { held(`里面有 ${r.odd} 个片库不认的大文件，可能就是缺的那几集`); continue; }
+      if (!r.newest || Date.now() - r.newest < CLEAN_QUIET_MS) { held('3 天内还有新文件，可能还在传'); continue; }
+      // 同一季分在几个目录里、合起来是齐的（上下半季、传成了两半）：一个都不删。另一份自己就齐的不算
+      const id = x => x.tagId || x.tmdbId || 0;
+      const mates = series.filter(o => o !== s && id(s) && id(o) === id(s) && (o.season || 1) === (s.season || 1) && !String(o.path || '').includes('#')).slice(0, 4);
+      let split = '';
+      const all = new Set(have);
+      for (const o of mates) {
+        let q;
+        try { q = await cleanSeasonScan(o, env); } catch { split = '同一季还有别的目录，这会儿列不出来，先不删'; break; }
+        if (q.have.size >= want) { all.clear(); break; }
+        for (const x of q.have) all.add(x);
+      }
+      if (split || all.size >= want) { held(split || `和同一季的另外 ${mates.length} 个目录合起来是齐的（${all.size} 集），得先合到一起`); continue; }
       n++;
-      jobs.push({ kind: 'season', path: s.path, title: s.title || '', season: s.season || 0, want, have: have.size, files, size });
+      jobs.push({ kind: 'season', path: s.path, title: s.title || '', season: s.season || 0, want, have: have.size, files, size, undo: r.undo });
     }
   }
 
@@ -6114,12 +6239,22 @@ async function libClean(env, ctx, b) {
         if (!ds.newest || !ks.newest || Date.now() - Math.max(ds.newest, ks.newest) < CLEAN_QUIET_MS) { held('3 天内还有新文件，可能还在传'); continue; }
         n++;
         going.add(p.toLowerCase());
-        jobs.push({ kind: 'seasondup', path: s.path, title: s.title || '', season: s.season || 0, keep: keep.path, want, have: ds.have.size, files: ds.files, size: ds.size });
+        jobs.push({ kind: 'seasondup', path: s.path, title: s.title || '', season: s.season || 0, keep: keep.path, want, have: ds.have.size, files: ds.files, size: ds.size, undo: ds.undo });
       }
     }
   }
 
-  if (dry) { out.would = jobs; return out; }
+  // 核对那一遍不带还原用的清单（一季几十个文件，太长）
+  if (dry) { out.would = jobs.map(({ undo, ...j }) => j); return out; }
+  // 电影：删之前记下这一版的 rev，还原要用。记不下来的不删（删了就只能人去网页上还原）
+  await parallel(jobs.filter(j => j.kind === 'movie').map(j => async () => {
+    const m = await dbxMetaOf(env, j.path).catch(() => null);
+    if (m && m.rev) j.undo = [{ path: m.path_display || j.path, rev: m.rev }];
+  }), 4);
+  for (let i = jobs.length - 1; i >= 0; i--) if (!(jobs[i].undo || []).length) {
+    out.held.push({ kind: jobs[i].kind, path: jobs[i].path, keep: jobs[i].keep, why: '记不下还原要用的版本号，先不删' });
+    jobs.splice(i, 1);
+  }
   const res = await parallel(jobs.map(j => () => dbxDeleteFile(j.path, env)), 4);
   jobs.forEach((j, i) => {
     const r = res[i];
@@ -6132,6 +6267,42 @@ async function libClean(env, ctx, b) {
   if (out.deleted.some(j => j.kind !== 'movie')) {
     // 和 afterPrune 一样用一次性的键：cron 那趟可能是删之前起飞的，拿回来的是删之前的表
     const job = singleFlight(`tv-scan-post-clean:${Date.now()}`, () => tvRefresh(env, ctx, { fresh: true, metaMs: 0 })).catch(() => {});
+    if (ctx?.waitUntil) ctx.waitUntil(job); else await job;
+  }
+  return out;
+}
+
+/** v25.32：从 Dropbox 回收站还原（后台的「撤销」）。files: [{ path, rev? }]，最多 500 个；没有 rev 的（老记录）问最近一版。
+ *  现在那儿已经有文件的不动（还原会盖掉它）。只还原片库目录里的；片库锁着不动。回 { restored, there, failed } */
+async function libRestore(env, ctx, b) {
+  if (await libLock(env, true)) throw Object.assign(new Error('片库锁着：不动文件'), { status: 423, code: 'locked' });
+  const roots = [...(await libRoots(env)), tvRoot(env), autoRoot(env), autoTvRoot(env)].filter(Boolean);
+  const out = { ok: true, restored: [], there: [], failed: [] };
+  const list = (Array.isArray(b.files) ? b.files : []).slice(0, 500).map(f => ({ path: String((f && f.path) || ''), rev: String((f && f.rev) || '') }))
+    .filter(f => { const ok = roots.some(r => f.path.toLowerCase() !== r.toLowerCase() && pathUnder(f.path, r)); if (!ok) out.failed.push({ path: f.path, error: '不在片库的目录里' }); return ok; });
+  const token = await getAccessToken(env);
+  const call = async (ep, body) => {
+    const r = await fetchRetry('https://api.dropboxapi.com/2/files/' + ep, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body) }, { retries: 2, timeout: 15_000 });
+    const j = await r.json().catch(() => null);
+    return r.ok ? { ok: true, j } : { ok: false, error: (j && j.error_summary) || `HTTP ${r.status}` };
+  };
+  await parallel(list.map(f => async () => {
+    try {
+      const cur = await call('get_metadata', { path: f.path });
+      if (cur.ok) { out.there.push(f.path); return; }
+      if (!/not_found/.test(cur.error)) { out.failed.push({ path: f.path, error: cur.error }); return; }
+      if (!f.rev) {
+        const v = await call('list_revisions', { path: f.path, mode: 'path', limit: 1 });
+        f.rev = v.ok && v.j && v.j.entries && v.j.entries[0] ? v.j.entries[0].rev : '';
+        if (!f.rev) { out.failed.push({ path: f.path, error: v.error || '回收站里没有它的旧版本（过了 30 天？）' }); return; }
+      }
+      const r = await call('restore', { path: f.path, rev: f.rev });
+      if (r.ok) out.restored.push(f.path); else out.failed.push({ path: f.path, error: String(r.error).slice(0, 200) });
+    } catch (e) { out.failed.push({ path: f.path, error: String((e && e.message) || e).slice(0, 200) }); }
+  }), 4);
+  if (out.restored.length) {
+    // 马上重列一遍，App 下次打开就看得到
+    const job = Promise.all([singleFlight(`warm-post-restore:${Date.now()}`, () => warmCaches(env, { full: true })), singleFlight(`tv-scan-post-restore:${Date.now()}`, () => tvRefresh(env, ctx, { fresh: true, metaMs: 0 }))]).catch(() => {});
     if (ctx?.waitUntil) ctx.waitUntil(job); else await job;
   }
   return out;
