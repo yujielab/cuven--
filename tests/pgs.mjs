@@ -103,5 +103,71 @@ ok(/LANGUAGE="yue-Hans"/.test(l5(6)) && /DEFAULT=YES/.test(l5(6)) && /LANGUAGE="
    && /LANGUAGE="zh-Hant"/.test(l5(8)) && /LANGUAGE="yue-Hant"/.test(l5(9)) && /LANGUAGE="en"/.test(l5(10)) && /NAME="繁体中文（粤语）"/.test(l5(9)),
    '五条：各自的 LANGUAGE、名字照旧，CHS（粤语）默认打开', m5.split('\n').filter(l => /SUBTITLES/.test(l)));
 
+/* ── v25.48 一段里字幕很密：一次读得完，读不完的从 upto 接着要，不整段报错（《真人快打 2》等，2026-12-22） ──
+   假的 Dropbox：一个请求同时只开 6 条连接（Workers 的上限，多的排队），每条 150 毫秒才回响应头 */
+{
+  const CL = 10 * 1048576, MB = 1048576, SEG = 1000;            // 一个簇 10 MB
+  const big = seg(0x15, [...u16(5), 0, 0xC0, 0, 0, 0, ...u16(300), ...u16(150)]).slice(0, 3 + 11);   // 大字块的头，后面接 300×150 个像素
+  const bigSet = (() => {                                       // 45 KB 的显示集：一小窗（32 KB）装不下，要补读整块
+    const rows = new Uint8Array(302 * 150).fill(1);
+    for (let y = 0; y < 150; y++) { rows[y * 302 + 300] = 0; rows[y * 302 + 301] = 0; }
+    const n = rows.length + 11, h = [...big]; h[1] = n >> 8; h[2] = n & 0xFF;
+    return new Uint8Array([...pcs([{ id: 5, x: 100, y: 900 }]), ...pds, ...h, ...rows, ...seg(0x80, [])]);
+  })();
+  const clear = new Uint8Array([...pcs([]), ...seg(0x80, [])]);
+  const block = (payload) => { const n = payload.length + 4; return new Uint8Array([0xA3, 0x20 | (n >> 16), (n >> 8) & 0xFF, n & 0xFF, 0x83, 0, 0, 0x80, ...payload]); };
+  /* 120 秒、24 个簇，每个簇 3 句（出现、消失各一个显示集，隔 1 MB 以上），一半的「出现」是大的 */
+  const pieces = [], cuesD = [];
+  for (let c = 0; c < 24; c++) {
+    const pos = SEG + c * CL;
+    pieces.push([pos, new Uint8Array([0x1F, 0x43, 0xB6, 0x75, 0x01, 0, 0, 0, 0, 0x9F, 0, 0])]);
+    for (let i = 0; i < 6; i++) {
+      const rel = (i + 1) * 1.4 * MB | 0;
+      pieces.push([pos + 12 + rel, block(i % 2 ? clear : i % 4 ? set1 : bigSet)]);
+      cuesD.push([c * 5000 + i * 800, c * CL, rel]);
+    }
+  }
+  const size = SEG + 25 * CL;
+  const net = { open: 0, peak: 0, n: 0, q: [], bad: null };
+  const slot = () => new Promise(r => { const go = () => { net.open++; net.peak = Math.max(net.peak, net.open); r(); }; net.open < 6 ? go() : net.q.push(go); });
+  const free = () => { net.open--; const f = net.q.shift(); if (f) f(); };
+  I.CompressionStream = globalThis.CompressionStream;
+  I.fetch = async (u, init) => {
+    net.n++;
+    await slot();
+    try {
+      await new Promise((r, no) => { const t = setTimeout(r, 150); init.signal?.addEventListener('abort', () => { clearTimeout(t); no(new DOMException('aborted', 'AbortError')); }); });
+      const [, x, y] = /bytes=(\d+)-(\d+)/.exec(new Headers(init.headers).get('Range')), a = +x, b = +y;
+      if (net.bad && a >= net.bad[0] && a < net.bad[1]) return new Response('x', { status: 500 });
+      const buf = new Uint8Array(b - a + 1);
+      for (const [p, d] of pieces) if (p <= b && p + d.length > a) buf.set(d.subarray(Math.max(0, a - p), Math.min(d.length, b - p + 1)), Math.max(0, p - a));
+      return new Response(buf, { status: 206, headers: { 'Content-Range': `bytes ${a}-${b}/${size}` } });
+    } finally { free(); }
+  };
+  const tD = { num: 3, lang: 'zh', name: 'CHS', forced: false, def: false, strip: null, zlib: false, cues: cuesD };
+  const idxD = { pgs: [tD], scaleNs: 1e6, dur: 130, idh: 'dense', segStart: SEG, subs: [], segs: [[0, 0, 0]], durs: [130] };
+  const cxD = { env: { ...env, STREAM_RESUME_MAX: '1' }, ctx: H.ctx, identity: 'dense', size, filePath: '/ram/dense.mkv',
+    linkData: { link: 'https://dl.test/f', metadata: { size, content_hash: 'dense' } } };
+  let from = 0, rounds = 0, err = '', evs = [], worst = 0;
+  while (from < 120000 && rounds < 6) {
+    rounds++; net.n = 0;
+    try { const w = await I.pgsReadWindow(cxD, idxD, [tD], from, 120000); worst = Math.max(worst, net.n); evs = evs.concat(w.tracks[3]); if (!(w.upto > from)) { err = 'upto 没往前走'; break; } from = w.upto; }
+    catch (e) { err = e.message.slice(0, 160); break; }
+  }
+  ok(!err && from === 120000 && evs.length === 144 && evs.every((e, i) => e.i === i && (i % 2 ? e.k === 0 : e.k > 0)), 'v25.48：两分钟里 72 句、一半是大图：接着要几次就全读到了，一句不少', { err, from, rounds, n: evs.length, worst });
+  ok(!err && worst <= 200 && net.peak <= 6, 'v25.48：一次回源不超过 200 次（以前排着队的都被当成慢，各补一发，翻倍以后超额度）', { worst, peak: net.peak });
+  /* 中间有一处怎么也读不出来：它前面的照给，从那儿接着要；一上来就读不出来才报错 */
+  if (!err) {
+    net.bad = [SEG + 3 * CL, SEG + 4 * CL];
+    let w = null, e2 = '';
+    try { w = await I.pgsReadWindow(cxD, idxD, [tD], 0, 120000); } catch (e) { e2 = e.message.slice(0, 160); }
+    ok(w && w.upto === 15000 && w.tracks[3].length === 18, 'v25.48：第 4 处读不出来：前 3 处的 18 个照给，upto 停在那儿', { e2, upto: w && w.upto, n: w && w.tracks[3].length });
+    let e3 = '';
+    try { await I.pgsReadWindow(cxD, idxD, [tD], 15000, 120000); } catch (e) { e3 = e.message; }
+    ok(/500|续传放弃/.test(e3), 'v25.48：一上来就读不出来：照旧报错', e3.slice(0, 120));
+  }
+  I.fetch = globalThis.fetch;
+}
+
 console.log(fail ? `✗ 图形字幕：${pass} 项通过，${fail} 项失败` : `✓ 图形字幕 ${pass} 项全部通过`);
 process.exit(fail ? 1 : 0);

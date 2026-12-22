@@ -1,6 +1,9 @@
 /**
- * Dropbox Video Proxy — Cloudflare Worker (v25.47 · 2026-12-22)
+ * Dropbox Video Proxy — Cloudflare Worker (v25.48 · 2026-12-22)
  *
+ * v25.48 —— 片子自带的图形字幕转文字，有几部总差几段、永远做不完（《真人快打2》《龙猫》《帕丁顿熊2》……，一天半里失败 1386 次）：
+ *   读一段要开几十上百条连接，平台一个请求同时只让开 6 条，排着队的过了 400 毫秒没回头，被当成「慢」各补一发，回源次数翻倍、超过上限，整段报错。
+ *   现在一次最多同时读 5 段、慢了也不补发；按打算开几条连接切，读不完的从 upto 接着要；中间有一处读不出来，前面读到的照给
  * v25.47 —— 《猛禽小队和哈莉·奎茵》认成了 TMDB 上一条没有海报的同名条目，App 里一直看不到：写明是哪一部
  * v25.46 —— 62 季剧集的末尾各多出两「集」：其实是种子里带着的广告小片（几百 KB，整个名字就是【更多…请访问 www.…】），看完大结局自动接着放广告。不再算影片。
  *   五季剧集 App 里一直看不到（目录名清洗成了「Ⅱ.1080p…」「Re.1080p…」，TMDB 认不出）：目录名认不出的改看里面的文件名；还认不出的写进报告（lost），后台列出来。
@@ -2067,7 +2070,7 @@ function osVttFull(cues, dur) {
   return out.join('\n');
 }
 
-const STREAM_VER = 'v25.47';
+const STREAM_VER = 'v25.48';
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 //  v25.17：OpenSubtitles 上所有语言的字幕（目录 + 有人选了才下载）、增强搜索、调用记录（后台诊断）
@@ -15448,12 +15451,12 @@ function hlsSegWindow(idx, k) {
 }
 
 /** 读一小段字节（字幕块 / 簇头），走与 /stream 相同的可续传上游 */
-function hlsSmallReader(cx, opens) {
+function hlsSmallReader(cx, opens, hedge = true) {
   const meta = cx.linkData.metadata;
   const linkRef = { link: cx.linkData.link, metadata: meta, size: meta.size,
     identity: meta.content_hash || meta.rev || String(meta.size || '') };
   const budget = makeStreamBudget(cx.env, opens);            // opens：v25.15 图形字幕一批要读几十个块，给它单独的上限
-  const open = upstreamOpener(cx.filePath, linkRef, cx.env, cx.ctx, { budget, signal: cx.signal, hedge: true, label: 'hls-small' });
+  const open = upstreamOpener(cx.filePath, linkRef, cx.env, cx.ctx, { budget, signal: cx.signal, hedge, label: 'hls-small' });
   const rOpt = { stallMs: hlsStallMs(cx.env), maxResume: resumeMax(cx.env), maxOpen: openMax(cx.env), signal: cx.signal };
   return (a, b) => fetchExact(open, a, Math.min(meta.size - 1, b), rOpt);
 }
@@ -16935,7 +16938,7 @@ async function hlsTxSegResponse(cx, idx, k, ai, request) {
 //  v25.15：内嵌图形字幕（PGS）转文字。服务器只读字幕块、存 App 认出来的字；认字在 App 里（Vision，本机）
 //  · GET  pgs.json                  → { dur(毫秒), tracks: [{ num, name, lang, label, forced, n, have }] }
 //  · GET  pgs.json?tracks=6,7&t0=&t1= → 这段时间（毫秒）里这几条轨的显示集：{ t0, upto, tracks: { 轨号: [{ i, t(毫秒), k, png? }] } }。
-//    几条轨同一时刻的字幕块在同一个簇里挨着，一个簇读一次就够；一次最多 PGS_CLUSTERS 个簇，没读完的从 upto 接着要。
+//    几条轨同一时刻的字幕块在同一个簇里挨着，一个簇读一次就够；一次最多 PGS_CLUSTERS 个簇、PGS_PLAN 条连接，没读完的从 upto 接着要。
 //    k 0 = 这一刻没有字（消失）/ 读不到，
 //    1 = 有字（png：认字用的黑字白底 1 位图，几块字按位置拼好、四周留白），2 = 和上一张一样（淡入淡出、只改调色板的显示集）。
 //    服务器解 PGS（RLE + 调色板）、画成 PNG：比原始数据小三四倍，App 只管认字
@@ -16944,8 +16947,10 @@ async function hlsTxSegResponse(cx, idx, k, ai, request) {
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 const PGS_R2 = 'pgsocr/v1/';
 const PGS_CACHE = 'https://cache.internal/pgsocr-v1/';
-const PGS_CLUSTERS = 70;                             // 一次最多读几个簇（每个读簇头 + 字幕块附近一小窗两次）
-const PGS_OPENS = 180;                               // 这一次最多回源几次（付费计划一次请求 1000 个子请求）
+const PGS_CLUSTERS = 70;                             // 一次最多读几个簇
+const PGS_PLAN = 100;                                // v25.48：一次打算开几条连接（簇头一条、字幕块附近每一小窗一条）：到了就停，剩下的下一次
+const PGS_OPENS = 300;                               // 真开的上限：补读整块、断了重连都算（付费计划一次请求 1000 个子请求）
+const PGS_CONC = 5;                                  // 同时读几段：平台一个请求只让同时开 6 条连接，多的排队，排队的会被当成「慢」各补一发
 const PGS_LINE = 300;
 const PGS_MEM = new Map();                           // 键 → { at, rec }（没有的只信 60 秒：别的机房刚存的要看得到）
 const pgsKey = async (cx, num) => (await osKeyOf(cx.identity)) + '-' + num;
@@ -17154,27 +17159,54 @@ function pgsRender(set, st) {
   }
   return any ? { ink: out, w: W, h: H } : { clear: true };
 }
+/** 一次最多同时读 n 段，多的在这里排队（到了 fetch 里再排，就会被当成慢、各补一发） */
+function pgsPool(read, n) {
+  let on = 0;
+  const q = [];
+  const next = () => {
+    while (on < n && q.length) {
+      const [a, b, ok, no] = q.shift();
+      on++;
+      read(a, b).then(ok, no).finally(() => { on--; next(); });
+    }
+  };
+  return (a, b) => { const p = new Promise((ok, no) => { q.push([a, b, ok, no]); }); next(); return p; };
+}
 /** 读一段时间里几条轨的显示集（只读字幕块：簇头 16 字节 + 块附近一小窗，几条轨的块挨着，一个簇读一次），解出来画成 PNG。
- *  一次最多 PGS_CLUSTERS 个簇；upto = 下次从哪一刻接着要 */
+ *  一次最多 PGS_CLUSTERS 个簇、打算开 PGS_PLAN 条连接；upto = 下次从哪一刻接着要 */
 async function pgsReadWindow(cx, idx, tracks, t0, t1) {
-  const read = hlsSmallReader(cx, PGS_OPENS);
+  const read = pgsPool(hlsSmallReader(cx, PGS_OPENS, false), PGS_CONC);      // 后台认字，不赶时间：慢了不补发，少打 Dropbox
   const toMs = u => Math.round(u * idx.scaleNs / 1e6);
   let want = [];
   for (const t of tracks) t.cues.forEach((c, i) => { const ms = toMs(c[0]); if (ms >= t0 && ms < t1) want.push({ t, i, ms, cl: c[1], rel: c[2] }); });
   want.sort((a, b) => a.ms - b.ms || a.t.num - b.t.num);
-  // 按簇分，簇按时间排；超过 PGS_CLUSTERS 个簇的留给下一次（同一个簇里的不拆开）
+  // 按簇分，簇按时间排；簇太多、要开的连接太多的留给下一次（同一个簇里的不拆开）
   const byCl = new Map();
-  let upto = t1;
+  let upto = t1, plan = 0;
   for (const e of want) {
-    if (!byCl.has(e.cl)) {
-      if (byCl.size >= PGS_CLUSTERS) { upto = e.ms; break; }
-      byCl.set(e.cl, []);
+    let es = byCl.get(e.cl);
+    if (!es) {
+      if (byCl.size >= PGS_CLUSTERS || (byCl.size && plan >= PGS_PLAN)) { upto = e.ms; break; }
+      byCl.set(e.cl, es = []);
+      plan++;
     }
-    byCl.get(e.cl).push(e);
+    if (!es.length || Math.abs(e.rel - es[es.length - 1].rel) >= 65536) plan++;
+    es.push(e);
   }
   if (upto < t1) want = want.filter(e => e.ms < upto);
   const got = new Map();
-  await Promise.all([...byCl].map(async ([cl, es]) => {
+  // v25.48：有一处读不出来，它前面的照给（从那儿接着要）；一上来就读不出来才报错
+  let badAt = Infinity, badWhy = null;
+  await Promise.all([...byCl].map(([cl, es]) => readCluster(cl, es).catch(e => {
+    const at = Math.min(...es.map(x => x.ms));
+    if (at < badAt) { badAt = at; badWhy = e; }
+  })));
+  if (badWhy) {
+    if (!want.some(e => e.ms < badAt)) throw badWhy;
+    upto = badAt;
+    want = want.filter(e => e.ms < upto);
+  }
+  async function readCluster(cl, es) {
     const abs = idx.segStart + cl;
     const wins = [];
     for (const e of es.sort((a, b) => a.rel - b.rel)) {
@@ -17184,6 +17216,7 @@ async function pgsReadWindow(cx, idx, tracks, t0, t1) {
     }
     const hdrP = read(abs, abs + 15);
     const bufs = wins.map(w => read(abs + 5 + w.lo, abs + 12 + w.hi + 32767));
+    for (const p of bufs) p.catch(() => {});                 // 前面一段先断了，后面几段的错没人接
     const hdr = await hdrP;
     const id = ebmlId(hdr, 0, hdr.length), sz = id && ebmlSize(hdr, id[1], hdr.length);
     if (!id || id[0] !== MKV.Cluster || !sz) return;
@@ -17205,7 +17238,7 @@ async function pgsReadWindow(cx, idx, tracks, t0, t1) {
         got.set(e.t.num + ':' + e.i, await hlsSubDecode(e.t, blk.frames[0]));
       }
     }
-  }));
+  }
   // 每条轨按时间顺序画：后面的显示集可以接着用前面给的字块、调色板；和上一张一样的不再给图
   const out = {};
   for (const t of tracks) {
