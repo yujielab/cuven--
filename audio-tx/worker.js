@@ -17,7 +17,7 @@
  *   t 为该帧起点（输出采样率下的采样序号，已吸附到源帧网格）
  *   aus 可以是空的：声音比画面短的片子，片尾几段一个音频块都没有，回整段静音
  * 响应：u32(帧数) | u32 × 帧数（各帧字节数） | AC-3 帧首尾相接
- * 不像话的请求（头解不开、对不上正文、帧数或正文大得离谱）：400 / 413，不碰 WASM
+ * 不像话的请求（头解不开、对不上正文、帧数或正文大得离谱、一块声音解出来太长）：400 / 413，不碰 WASM
  */
 import wasm from './tx.wasm';
 
@@ -27,6 +27,9 @@ const MAX_FRAMES = 2000;                     // 48 kHz 是 64 秒
 const MAX_BODY = 72 * 1048576, MAX_HEAD = 4 * 1048576;
 const MAX_AUS = 100000;                      // 音频块：TrueHD 一秒 1200 块，64 秒约 77000
 const MAX_LEAD = 60 * 48000;                 // 音频比这一段早开始多少（平常不到半秒）：早得离谱的不解到底
+const MAX_WASM = 96 * 1048576;               // WASM 的内存：一上来 32 MB，正常的片子用不到 40 MB。实例一共只有 128 MB
+/* PCM 一个采样几个字节。和 tx.c 的 pick_decoder 对着：那边加一种，这里也要加（漏了按 1 个字节算，只会挡多） */
+const PCM_BYTES = { 6: 2, 7: 3, 8: 4, 9: 4, 10: 2, 11: 3, 14: 1 };
 
 let inst = null;
 function instance() {
@@ -43,7 +46,10 @@ function instance() {
     proc_exit: code => { throw new Error(`wasm exit ${code}`); },
   };
   const imports = { wasi_snapshot_preview1: new Proxy(wasi, { get: (o, k) => o[k] || (() => 0) }) };
-  const env = new Proxy({}, { get: () => () => 0 });
+  /* 内存每长一次，WASM 都来说一声：过了线就停手，这一份实例扔掉。动手之前算不出来的靠它（Vorbis 头里的码本，5 KB 能展开成
+     270 MB）；以前一直长，整个实例被掐掉，同一实例上别人的转码一起断 */
+  const grown = () => { if (mem.buffer.byteLength > MAX_WASM) throw new Error('out of memory'); };
+  const env = new Proxy({}, { get: (o, k) => (k === 'emscripten_notify_memory_growth' ? grown : () => 0) });
   const i = new WebAssembly.Instance(wasm, { ...imports, env });
   mem = i.exports.memory;
   if (i.exports._initialize) i.exports._initialize();
@@ -119,14 +125,31 @@ export function transcode(X, h, data) {
   }
 }
 
+/** Vorbis 的采样率写在它自己的头里（\x01vorbis、版本 4 字节、声道数 1 字节，接着就是）。写成 1 Hz 的话，一小块也要插成一个多小时 */
+function vorbisRate(extra) {
+  let s = '';
+  try { s = atob(extra || ''); } catch {}
+  for (let i = s.indexOf('\x01vorbis'); i >= 0; i = s.indexOf('\x01vorbis', i + 1)) {
+    let r = 0;
+    for (let j = 15; j >= 12; j--) r = r * 256 + s.charCodeAt(i + j);
+    if (!(r >= 4000 && r <= 768000)) return false;
+  }
+  return true;
+}
+
 /** 动手之前先看请求像不像话。像话回 null，不像话回 [状态码, 原因] */
 function refuse(h, left) {
-  if (!h || !(h.kind >= 1 && h.kind <= 14) || !Number.isInteger(h.frames) || h.frames < 1 || !Number.isFinite(h.s0) || !Array.isArray(h.aus)) return [400, 'bad header'];
+  if (!h || !(Number.isInteger(h.kind) && h.kind >= 1 && h.kind <= 14) || !Number.isInteger(h.frames) || h.frames < 1 || !Number.isFinite(h.s0) || !Array.isArray(h.aus)) return [400, 'bad header'];
   const pcm = h.kind >= 6 && h.kind !== 12 && h.kind !== 13;       // 采样率只有 PCM 照头里写的来，别的看码流
-  if (pcm && !(h.rate >= 4000 && h.rate <= 768000)) return [400, 'bad sample rate'];
+  if (pcm ? !(h.rate >= 4000 && h.rate <= 768000) : h.kind === 5 && !vorbisRate(h.extra)) return [400, 'bad sample rate'];
   if (h.frames > MAX_FRAMES) return [413, `too many frames: ${h.frames} > ${MAX_FRAMES}`];
   if (h.aus.length > MAX_AUS) return [413, 'too many audio blocks'];
-  const most = pcm ? 2097152 : 262144;                             // 一块最大：压缩过的平常几 KB，PCM 一块可能有一秒
+  /* 一块最大几个字节，按它解出来有多长算。以前只管字节数，「不超过 4 秒」是解完了才看：4 kHz 单声道的 PCM，2 MB 是八分多钟，
+     插成 48 kHz 5.1 要 1 GB 内存。
+     · PCM 平常一块不到一秒：最多 4 秒，比 192 kHz 还密的按 192 kHz 的 4 秒算
+     · MP2 / MP3 平常一块就一帧，最大 1.7 KB。可是一块里塞几千帧会一口气全解了：16 KB 最多 16 秒
+     · 别的一块只解一帧；TrueHD 能塞很多小的，拿静音塞满了试过是 10 秒 */
+  const most = pcm ? Math.min(2097152, 4 * Math.min(h.rate, 192000) * (PCM_BYTES[h.kind] || 1) * (h.ch > 0 ? h.ch : 2)) : h.kind >= 12 ? 16384 : 262144;
   let sum = 0;
   for (const a of h.aus) {
     if (!a || !(a[2] >= 0)) return [400, 'bad audio list'];
