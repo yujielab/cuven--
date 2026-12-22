@@ -856,6 +856,51 @@ part('片名和海报：过几天核对一次，改对的当次就对', async ()
   await Promise.all([offline(), slow()]);
 });
 
+part('海报：断一下网，回来自己补上', async () => {
+  const lib = makeLib(200, 0);
+  /* 屏上电影卡几张、几张有图 */
+  const row = pg => pg.evaluate(() => {
+    const cs = [...document.querySelectorAll('#homeRails .year-section .card')].filter(c => { const r = c.getBoundingClientRect(); return r.top < innerHeight && r.bottom > 0 && r.left < innerWidth && r.right > 0; });
+    return { n: cs.length, img: cs.filter(c => { const i = c.querySelector('img.main-img'); return i && i.complete && i.naturalWidth; }).length, bad: cs.filter(c => { const i = c.querySelector('img.main-img'); return i && i.complete && !i.naturalWidth; }).length, ph: cs.filter(c => c.querySelector('.fallback')).length };
+  });
+  const roll = async (pg, y) => { await pg.evaluate(y => document.querySelector('.year-pill[data-year="' + y + '"]').scrollIntoView({ block: 'center', behavior: 'instant' }), y); await sleep(1500); };
+  const all = (pg, ms) => until(pg, () => {
+    const cs = [...document.querySelectorAll('#homeRails .year-section .card')].filter(c => { const r = c.getBoundingClientRect(); return r.top < innerHeight && r.bottom > 0 && r.left < innerWidth && r.right > 0; });
+    return cs.length > 2 && cs.every(c => { const i = c.querySelector('img.main-img'); return i && i.complete && i.naturalWidth; });
+  }, null, ms);
+
+  /* 真的断网：资料、图都要不到 */
+  const { ctx, pg, S, done } = await start({ lib });
+  await until(pg, () => document.querySelectorAll('.year-pill[data-year]').length > 20);
+  S.down = true; await ctx.setOffline(true);
+  await roll(pg, 2005);
+  let r = await row(pg);
+  ok(r.n > 2 && !r.img, '断网时滚到的那几排：没有图', r);
+  S.down = false; await ctx.setOffline(false);
+  ok(await all(pg, 15000), '网络一恢复就补上了', await row(pg));
+
+  /* 只是图片服务器一时连不上：没有「网络已恢复」那一下 */
+  S.imgDown = true;
+  await roll(pg, 1995);
+  let held = null;
+  for (let i = 0; i < 60 && !held; i++) { r = await row(pg); if (r.n > 2 && !r.img && !r.bad && r.ph === r.n) held = r; else await sleep(200); }
+  ok(!!held, '图没下来：放回占位，不是一块空白', r);
+  S.imgDown = false;
+  ok(await all(pg, 18000), '过几秒自己再要一次，补上了', await row(pg));
+
+  /* 一直要不到：三次为止 */
+  const n = await pg.evaluate(async () => {
+    const el = document.createElement('div'); el.dataset.fn = 'x'; document.body.appendChild(el);
+    const real = window.setTimeout, waits = []; window.setTimeout = (f, ms) => { waits.push(ms); return 0; };
+    for (let i = 0; i < 6; i++) posterLoader.again(el);
+    window.setTimeout = real; el.remove();
+    return waits;
+  });
+  ok(JSON.stringify(n) === '[5000,20000,100000]', '一直要不到的：隔 5、20、100 秒，三次为止', n);
+  ok(!S.errors.length, '没有脚本错误', S.errors);
+  await done();
+});
+
 const only = process.argv.slice(2);
 const T0 = Date.now();
 for (const p of parts) {

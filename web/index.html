@@ -12362,7 +12362,7 @@ const NetBanner = (() => {
     if (prev && prev.offline) {
       show('网络已恢复', 'ok', 2200);
       /* 断网期间没加载出来的海报重新排队；片库没拉下来的那一屏重新拉 */
-      try { observePosters(document); } catch (_) {}
+      try { negTmdbCache.clear(); observePosters(document); } catch (_) {}   /* 断网时记下的「没问到」不算数，不然 90 秒里还是空的 */
       try { if (!state.allVideos.length) goHome(true); } catch (_) {}
       try { LibSync.probe(true); } catch (_) {}
       return;
@@ -14615,6 +14615,8 @@ function downsizeForCard(url, landscape) {
 const posterLoader = (() => {
   const queue = [];
   const queued = new WeakSet();
+  const tries = new WeakMap();
+  const WAIT = [5000, 20000, 100000];
   let active = 0;
   let scheduled = false;
   const MAX_ACTIVE = 6;
@@ -14648,6 +14650,16 @@ const posterLoader = (() => {
         queue.push(el);
       });
       schedule();
+    },
+    /* 没拿到（断网、图片服务器一时连不上）：先从名单里划掉，隔 5、20、100 秒各再排一次，三次为止 —— 别对着一张坏图一直要。
+       以前名单只进不出，断网那几秒里滚到的卡就一直空着，滚走再回来、网络恢复了都不补。
+       观察器看过一次就放手了，要重新挂回去；网络一恢复会全部重新认领一遍（见 NetQ 那条「网络已恢复」） */
+    again(el) {
+      queued.delete(el);
+      const n = tries.get(el) || 0;
+      if (n >= WAIT.length) return;
+      tries.set(el, n + 1);
+      setTimeout(() => { if (el.isConnected && el.dataset.fn) state.posterObserver.observe(el); }, WAIT[n]);
     }
   };
 })();
@@ -14696,7 +14708,10 @@ async function loadPosterElement(el) {
   /* 字标卡与横版卡要的是 logo / backdrop —— 总账里都有，不必发请求 */
   const d = RecvIndex.tmdb(fn) || await fetchTmdb(fn, isLandscape || isLogo);
   if (!el.isConnected) return;
-  if (!d) { el.removeAttribute('data-fn'); if (ArtGate.none(fn)) ArtGate.prune(fn); return; }
+  if (!d) {                                         /* 确定没有的才摘掉 data-fn；没问成的留着，过会儿再来 */
+    if (ArtGate.none(fn)) { el.removeAttribute('data-fn'); ArtGate.prune(fn); } else posterLoader.again(el);
+    return;
+  }
   if (ArtGate.settle(fn, d)) return;                /* 认出来了但没有海报：这张卡不显示 */
 
   /* 资料库卡：只认 logo。没有 logo 就保留已经排好的片名字标 —— 白卡面上
@@ -14770,6 +14785,13 @@ async function loadPosterElement(el) {
     img.decoding = 'async';
     img.fetchPriority = 'low';
     img.onload = () => { requestAnimationFrame(() => img.classList.add('loaded')); };
+    /* 图没下来：撤掉这张，占位放回去，过会儿再排（以前占位已经拿掉了，剩一块空白） */
+    img.onerror = () => {
+      img.remove();
+      if (!el.querySelector('.fallback')) el.insertAdjacentHTML('afterbegin', '<div class="fallback"><i class="ph ph-film-strip"></i></div>');
+      el.dataset.fn = fn;
+      posterLoader.again(el);
+    };
     const src = isThumb ? tmdbThumb(imgUrl) : downsizeForCard(imgUrl, isLandscape);
     img.src = src;
     ResBudget.hold(img, src, isThumb ? 'thumb' : isLandscape ? 'backdrop' : 'poster');
