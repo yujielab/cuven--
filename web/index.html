@@ -22614,9 +22614,11 @@ const Player = (() => {
     if (t >= d - Math.max(30, d * 0.04)) {
       playProgress.remove(cur.path);
       if (cur.series) tvProgress.finish(cur.series.id, cur.ep && cur.ep.ep);
-      else continueWatching.remove(cur.path);
+      else if (continueWatching.list().some(x => x.path === cur.path)) { continueWatching.remove(cur.path); cur.offList = true; }
       return;
     }
+    /* 拖到片尾看一眼、又拖回来接着看：上面那一下已经把它从「继续观看」里拿掉了，补回去（用户自己移除的不补） */
+    if (cur.offList) { cur.offList = false; continueWatching.mark(cur.path, cur.name); }
     if (t > 15) playProgress.set(cur.path, t, d);
   }
 
@@ -23131,6 +23133,7 @@ const CACHE_KEEP = new Set([
   'cuven_privacy_consent_v1',   // 隐私同意记录，清掉会重新弹窗
   'continue_watching_v2',       // 观看进度是用户数据，不是缓存
   'play_progress_v1',           // 站内播放器的续播位置，同上
+  'tv_progress_v1',             // 剧集看到第几集，同上（以前漏了：清一次缓存，每部剧都回到第 1 集）
 ]);
 
 /* 把两个 Storage 扫一遍；返回删除条数 */
