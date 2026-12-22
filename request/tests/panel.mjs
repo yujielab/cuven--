@@ -1,4 +1,4 @@
-/* 控制面板在手机上：不横向溢出、按得到（44）、字不小于 13、弹层关得掉、三件常做的事走得通（3.5.6）。
+/* 控制面板在手机上：不横向溢出、按得到（44）、字不小于 13、弹层关得掉、三件常做的事走得通（3.5.7）。
    node request/tests/panel.mjs        SHOTS=目录 顺便存截图；没装 Playwright 就跳过 */
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -13,7 +13,7 @@ const long = '【高清影视之家发布 www.example.com】可怜的东西[简�
 const why = 'PikPak 本月下载流量用完了（8.67 / 4.00 TB），恢复以后自己接着传';
 const req = (id, o) => ({ id, src: 'movie', tmdb: 7000 + id, season: 0, title: '可怜的东西 ' + id, state: 'active', step: 4, label: '等待传输', pct: 60, created: now - 9e6, note: why, next: now + 6e5,
   cur: long, item: long, sub: '', bat: 0, bid: 12, home: '', tried: 1, vers: 9, users: ['u_AbCdEfGh1234567890', 'admin'], errs: 0, wait: 'traffic', hold: 'pk_traffic', need: '', auto: null, ...o });
-const state = () => ({ ver: 'tj 3.5.6', now, health: { lb: {}, vps: { open: now + 1e5, err: '传输：问作业时连不上 VPS', bad: now - 1e5 }, pikpak: {}, stream: {} },
+const state = () => ({ ver: 'tj 3.5.7', now, health: { lb: {}, vps: { open: now + 1e5, err: '传输：问作业时连不上 VPS', bad: now - 1e5 }, pikpak: {}, stream: {} },
   slots: { pk: { used: 3, max: 16 }, vps: { used: 1, max: 4 }, batch: 26 }, tick: { at: now - 3e4, done: 3, due: 9, fetches: 22, over: 0, ms: 9000 }, queued: 4,
   gate: { ready: 9, need: 16, full: 16, oldest: now - 1e7, why: '流量用完了，先不开批' }, batch: { id: 26, stage: 'copy', items: 5, bytes: 3e10, total: 9e10, pct: 33, speed: 9e6, eta: 6000, why: '最早的一部等了 144 分钟' },
   caps: { known: 1, batch: 1, sub: 'ram2', tfSub: 'ram2', stream: 'ram2', stAt: now - 1e6 }, spaceFull: 'dropbox: 装不下（剩 60.00 GB，这一部要 81.00 GB）：有空间自己接着传',

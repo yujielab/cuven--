@@ -1,15 +1,16 @@
 /**
  * Cuven 请求添加 Worker（tj.cuven.us）v3.4
  *
+ * v3.5.7 停干净、手机面板
+ *   · 取消 / 删掉在传的单个：先停它的作业，没停成的记在 tj_kv 的 stop:*，定时任务接着停；批量在跑、作业号没找到的，刹车时按统计组停（传输 925 起）
+ *   · 面板（手机）：底部四个页签（概况 / 请求 / 设置 / 日志），第一页就能暂停、恢复、看 PikPak 流量和限速；请求能只看「要留意」的；
+ *   系统弹窗换成关得掉的弹层；跟着系统深浅色；断网留着上一次的，不再每 15 秒弹一次。接口、存储没动。检查：request/tests/panel.mjs
+ *
  * v3.5.6 「关联应用」（rclone、WebDAV）这个月用了多少、上限多少（额度接口的 apps_summary.download，线上 12-22：8.28 / 1 TiB 却没被限速，所以只当线索）
  *   · 到了上限的 98%：有一部量到慢、pikpak-probe 掐表也慢 → 直接认成「关联应用用完了」，不用凑 3 部；没到上限的不这么说
  *   · 超过 1.3 倍还没量到慢 = 这个月没真的限（pkQuota.apps.free）；跨月以后没重新读到之前当没有；加了量、又有额度了自己收掉记号
  *   · 停作业（/api/link/stop）回 5xx / 超时以前当停成了、作业号清成 0，VPS 上那个还在传却没人认领（换 PikPak 账号时一直等不到停干净）。
  *     现在停成了（或者那边说没有这个作业、早结束了）才清；没停成的号留着，每分钟再停，刹车（copyHold）时也停；停了 3 次还不行记事件、state.stopFail、面板写出来
- *   · 取消 / 删掉在传的单个：先停它的作业，没停成的记在 tj_kv 的 stop:*，定时任务接着停；批量在跑、作业号没找到的，刹车时按统计组停（传输 925 起）
- *
- * v3.5.6 面板（手机）：底部四个页签（概况 / 请求 / 设置 / 日志），第一页就能暂停、恢复、看 PikPak 流量和限速；请求能只看「要留意」的；
- *   系统弹窗换成关得掉的弹层；跟着系统深浅色；断网留着上一次的，不再每 15 秒弹一次。接口、存储没动。检查：request/tests/panel.mjs
  *
  * v3.5.5 量总速度收个口：量满 1 小时还凑不够 4 路（或者快慢不上不下），就按每路速度 × 并行数算：够 1 MB/s 慢慢传，不够停着；
  *   一部在传的都没有 = 慢慢传（来了就开、接着量）。批量刚开、还没列完的按它有几部算几路（以前按满路数算，一部也当成 16 路，会误判成停着）
@@ -471,7 +472,7 @@
  * 控制面板接口（x-admin-key: ADMIN_KEY）：/admin/api/state · cfg · pk · links · req · add · tick
  */
 
-const VER = 'tj 3.5.6';
+const VER = 'tj 3.5.7';
 const MIN = 60000, HOUR = 3600000, DAY = 86400000;
 const LIMIT = {
   userActive: 50,         // 一个用户同时进行中的请求（2.6：请求中心一次能提交 50 部）
@@ -2675,7 +2676,7 @@ const stopFailOf = (x) => { const f = x.d.stopFail; return f && f.job === (x.d.j
 /** 批量在跑、作业号没找到时，传输说的那个统计组（空 = 没有） */
 const jobGroup = (x) => !x.d.job && x.d.running && x.d.group || '';
 
-/* ── 取消 / 删掉的单个传输留下的作业（3.5.6）：请求没了，作业号记在 tj_kv 的 stop:<作业号>:<请求编号>，定时任务每轮接着停，
+/* ── 取消 / 删掉的单个传输留下的作业（3.5.7）：请求没了，作业号记在 tj_kv 的 stop:<作业号>:<请求编号>，定时任务每轮接着停，
    停成了、早跑完了、没有这个作业了、这个号已经是别人的了（VPS 重启过、重试时又接上了）就删掉这条记录 ── */
 const leftOf = (r) => r.stage === 'copy' && !r.d.batch && r.d.job
   ? { k: 'stop:' + r.d.job + ':' + r.id, v: { job: r.d.job, rid: r.id, g: 'tjc/' + (r.d.sub ? r.d.sub + '/' : '') + (r.d.item || '') + '/', cost: costOf(r), at: now() } } : null;
@@ -5099,7 +5100,7 @@ async function tickRun(env, cfg, t){
   const d = await db(env);
   const out = { done: 0, steps: [], due: 0 };
   try {
-    try { await leftSweep(c); } catch (e){ if (!e.budget) console.error('停留下的作业：', e && e.message); }      // 3.5.6
+    try { await leftSweep(c); } catch (e){ if (!e.budget) console.error('停留下的作业：', e && e.message); }      // 3.5.7
     /* 批量传输（2.6）：先问一次正在传的那一批（一个作业，传完的成员一起去核对），再看要不要开下一批。
        开批 / 退回单个传输的这几条先写进去，下面挑到期的时候看到的就是新的 */
     try { await batchStep(c); await batchGate(c); }
@@ -5996,7 +5997,7 @@ async function adminReqOne(env, cfg, id, act, opt = {}){
   const r = await getReq(env, id);
   if (!r) return [404, { error: '没有这条请求' }];
   const c = context(env, cfg, 20);
-  let left = null;                                     // 3.5.6 取消的单个传输留下的作业
+  let left = null;                                     // 3.5.7 取消的单个传输留下的作业
   if (act === 'delete'){
     const left = leftOf(r), d = await db(env);
     await d.batch([d.prepare('DELETE FROM tj_req WHERE id = ?').bind(r.id),
@@ -6259,7 +6260,7 @@ main{grid-template-columns:minmax(0,1fr);padding:20px calc(20px + env(safe-area-
  .acts{display:flex;flex-wrap:wrap;gap:8px;padding-top:8px!important}
 }
 @media (max-height:500px){header{position:static}}
-/* 3.5.6 手机：底部四个页签，一次只看一块；没保存的设置、弹层、提示条 */
+/* 3.5.7 手机：底部四个页签，一次只看一块；没保存的设置、弹层、提示条 */
 button,.spec{-webkit-tap-highlight-color:transparent}label.row{flex-wrap:nowrap}label.row input{flex:none}.row:has(>div>label){align-items:flex-end}
 .tabs,.savebar,.phone{display:none}
 .meter{height:10px;border-radius:5px;background:var(--track);overflow:hidden;margin:8px 0}.meter i{display:block;height:100%;background:var(--accent)}.meter.over i{background:var(--bad)}
@@ -6357,7 +6358,7 @@ document.addEventListener('input',touched);document.addEventListener('change',to
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
 function ago(t){if(!t)return'';var s=Math.round((Date.now()-t)/1000);if(s<60)return s+' 秒前';if(s<3600)return Math.round(s/60)+' 分钟前';if(s<86400)return Math.round(s/3600)+' 小时前';return Math.round(s/86400)+' 天前'}
 function api(op,body){return fetch('/admin/api/'+op,{method:body?'POST':'GET',headers:{'x-admin-key':KEY,'content-type':'application/json'},body:body?JSON.stringify(body):undefined}).then(function(r){return r.json().then(function(j){if(!r.ok)throw new Error(j.error||('HTTP '+r.status));return j})})}
-/* 3.5.6 弹层（代替系统弹窗：日志长了看得全、关得掉）、提示条、页签 */
+/* 3.5.7 弹层（代替系统弹窗：日志长了看得全、关得掉）、提示条、页签 */
 var YES=null,TT=0;
 function sheet(title,html,yes,fn,bad){$('dt').textContent=title;$('db').innerHTML=html;$('dyes').classList.toggle('hide',!yes);$('dyes').textContent=yes||'';$('dyes').className=(yes?'':'hide ')+(bad?'danger':'pri');$('dno').textContent=yes?'不了':'关闭';YES=fn||null;var d=$('dlg');if(!d.open)d.showModal();$('db').scrollTop=0}
 $('dno').onclick=function(){$('dlg').close()};$('dyes').onclick=function(){var f=YES;$('dlg').close();if(f)f()};
