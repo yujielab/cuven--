@@ -542,6 +542,9 @@ final class LivePlayback {
     private func start(_ i: Int, _ mine: Int) {
         guard mine == token else { return }
         guard i < urls.count else {
+            // 遥测：这个频道的几条流都放不了（写的是频道编号，和 open_live 一样）。名字单独一个，不混进影片的报错里：
+            // 频道自己停播是常有的事，不等于 App 放不出片。手机自己没网的不算
+            if let c = current, NetworkAuto.shared.currentPath?.online != false { Telemetry.shared.event("live_fail", c.id) }
             state = .failed("这个频道暂时无法播放。请稍后再试，或尝试其他频道。")
             return
         }

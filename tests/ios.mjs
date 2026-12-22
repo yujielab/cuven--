@@ -264,6 +264,44 @@ ${cut(ws, 'static func plist(inProfile')}
 ${cut(sg, 'enum SignatureExpiry {')}`]);
 }
 
+// ── 放不出来的要有人知道：频道全放不了、等太久自己关掉 ────────────────
+{
+  const lv = cut(code('Cuven/Core/Live.swift'), 'private func start(_ i: Int, _ mine: Int)');
+  ok(/guard i < urls\.count else \{\s*if let c = current, [^\n]*online != false \{ Telemetry\.shared\.event\("live_fail", c\.id\) \}\s*state = \.failed/.test(lv)
+    && !/count\(\.error\)|event\("error"/.test(lv), '频道的几条流都放不了：报频道编号，不算进影片的报错');
+  swift.push([null, `
+    @MainActor func close(after s: Double, playing: Bool = false, online: Bool? = true) -> [String] {
+        Telemetry.shared.log = []
+        NetworkAuto.shared.currentPath = online.map { NetworkAuto.P(online: $0) }
+        let p = Player(tapAt: Date(timeIntervalSinceNow: -s), startedPlaying: playing)
+        p.cancelLoading()
+        ok(p.closed, "照样关得掉")
+        return Telemetry.shared.log
+    }
+    same(close(after: 3), [], "点错了、几秒就关：不报")
+    same(close(after: 12), ["count", "error"], "等了 8 秒以上没放出来：记一次、说一声")
+    same(close(after: 12, online: nil), ["count", "error"], "网络情况还不知道：照报")
+    same(close(after: 12, online: false), [], "手机自己没网：不报")
+    same(close(after: 60, playing: true), [], "已经放起来了：不报")
+  `, `@MainActor final class Telemetry {
+    enum C { case error }
+    static let shared = Telemetry()
+    var log: [String] = []
+    func count(_ c: C) { log.append("count") }
+    func event(_ name: String, _ detail: String) { log.append(name) }
+}
+@MainActor final class NetworkAuto { struct P { var online: Bool }; static let shared = NetworkAuto(); var currentPath: P? }
+@MainActor final class PlayerLoadingOverlay { static let shared = PlayerLoadingOverlay(); func hide() {} }
+@MainActor final class VC { var presentingViewController: VC?; func dismiss(animated: Bool) {} }
+static func plog(_ s: String) {}
+@MainActor final class Player {
+    var tapAt: Date, startedPlaying: Bool, closed = false, inPiP = false, controller: VC?
+    init(tapAt: Date, startedPlaying: Bool) { self.tapAt = tapAt; self.startedPlaying = startedPlaying }
+    func closedByUser() { closed = true }
+${cut(code('Cuven/Core/Player.swift'), 'private func cancelLoading()').replace('private func', 'func')}
+}`]);
+}
+
 // ── 把能单独编的那几个文件编出来跑一遍 ─────────────────────────────
 {
   const cc = [process.env.SWIFTC, 'swiftc'].filter(Boolean).find(c => spawnSync(c, ['--version']).status === 0);
