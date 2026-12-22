@@ -12822,6 +12822,7 @@ const nativeBackLock = {
   tracking: false,
   committed: false,
   blockUntil: 0,
+  ios: /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1),
 };
 
 function currentTVHistoryState() {
@@ -12860,6 +12861,9 @@ function restoreNativeBackLock() {
 function installNativeBackSwipeLock() {
   if (nativeBackLock.installed) return;
   nativeBackLock.installed = true;
+  /* 每一页翻到哪儿由这里自己记（scrollMemory）。交给浏览器的话，后退那一下它会照「离开那一格时」的位置再滚一次 ——
+     年份页点返回，主页刚回到 2015 年那排，又被它拉回最上面 */
+  try { history.scrollRestoration = 'manual'; } catch (_) {}
   try {
     history.replaceState(
       withNativeBackLockState(history.state, 'base'),
@@ -12880,8 +12884,11 @@ function installNativeBackSwipeLock() {
      前进/后退。加到主屏之后（standalone）根本没有这个手势 —— 也就是说，
      这个 App 最主要的使用形态，一直在为一件不会发生的事付全页的滚动代价。
 
-     history 那部分照旧执行：它管的是返回栈的语义，两种形态都需要。 */
-  if (document.documentElement.classList.contains('standalone')) return;
+     history 那部分照旧执行：它管的是返回栈的语义，两种形态都需要。
+
+     安卓也不装：系统的返回手势就是从左右边缘起手，先给页面一个 touchstart —— 以前这一下之后 1.4 秒里的
+     后退全被当成误触拦掉，详情、搜索、播放器怎么滑都退不出去。 */
+  if (!nativeBackLock.ios || document.documentElement.classList.contains('standalone')) return;
 
   document.addEventListener('touchstart', e => {
     const t = e.touches && e.touches[0];
@@ -13884,6 +13891,8 @@ const LibSync = (() => {
   let lastProbe = 0;
   let probing = false;
   let pending = false;     // 已知有新版本,但此刻不方便重绘
+  let undrawn = false;     // 新的那一版已经拿到手,只差重绘(等网络那几秒里人又点开了别的)
+  let busyNow = false;     // 正在换(关详情、离开资料库都会来问一声,别同时跑两遍)
   const GAP = 20000;       // 探测节流:连续切前后台不重复打
 
   /* 第四分量 recv = 总账的 gen。一部片刚匹配上 TMDB 时库指纹不会动，
@@ -13891,7 +13900,9 @@ const LibSync = (() => {
   const norm = d => ({ gen: d.gen || '0', feat: d.feat || '0', hero: d.hero || '0', recv: d.recv || '0' });
   const same = (a, b) => a.gen === b.gen && a.feat === b.feat && a.hero === b.hero && a.recv === b.recv;
 
-  const isBusy = () =>
+  /* 年份页、文件夹页也算:它们借的是资料库 / 主页那一格视图,重绘会把文件夹页换成主页、把年份页拉回顶上。
+     资料库翻下去了也算:人正停在第几十部,不能换掉重来;停在顶上时照旧当场换,新片就排在眼前 */
+  const isBusy = () => PageBack.on || (state.currentTab === 'library' && window.scrollY > 80) ||
     ($('detailView') && $('detailView').classList.contains('on')) ||
     ($('searchView') && $('searchView').classList.contains('on'));
 
@@ -13906,13 +13917,26 @@ const LibSync = (() => {
   }
 
   async function repaint() {
+    if (busyNow) return;
+    busyNow = true;
+    try { await swap(); } finally { busyNow = false; }
+  }
+  async function swap() {
     dropCaches();
     /* 拉不到就保持现状:不重绘、不推进 gen、不清 pending
        —— 整件事原封不动留到下次回前台重试 */
     try { await loadLibrary(true); } catch (_) { return; }
     pending = false;                                  /* loadLibrary 成功 → mark() 已把 gen 推到新版本 */
-    if (state.currentTab === 'library') renderLibrary();
-    else renderHome();
+    undrawn = true;
+    if (!isBusy()) await redraw();
+  }
+
+  /* 先记下翻到哪儿,画完回到原处(以前主页跳到上次打开详情时记的旧位置) */
+  async function redraw() {
+    undrawn = false;
+    rememberScroll();
+    if (state.currentTab === 'library') await renderLibrary();
+    else await renderHome();
     toast('片库已更新');
   }
 
@@ -13950,8 +13974,11 @@ const LibSync = (() => {
       } finally { probing = false; }
     },
 
-    /* 详情页 / 搜索面板关闭时调用:把攒下的那次重绘补上 */
-    flush() { if (pending && !isBusy()) repaint(); },
+    /* 详情页 / 搜索面板 / 年份页关闭、离开资料库时调用:把攒下的那次重绘补上 */
+    flush() {
+      if (isBusy()) return;
+      if (pending) repaint(); else if (undrawn) redraw();
+    },
   };
 })();
 
@@ -16273,7 +16300,11 @@ const PageBack = (() => {
     requestAnimationFrame(() => b.classList.add('on'));
     if (history.state?.view !== 'sub') navHistory.push({ view: 'sub' }, location.pathname + location.search + '#sub');
   }
-  function hide() { if (el) el.classList.remove('on'); onBack = null; }
+  function hide() {
+    if (el) el.classList.remove('on');
+    if (onBack) setTimeout(() => LibSync.flush(), 520);     /* 开着的时候攒下的上新，等换完页再落地 */
+    onBack = null;
+  }
   /* fromPop：浏览器后退触发的（那一格历史已经退了，不要再退一次） */
   function back(fromPop) {
     const fn = onBack;
@@ -16384,7 +16415,7 @@ async function renderHome() {
   $('homeRails').innerHTML = railsHTML;
   bindCards(view); observePosters(view); observeCards(view);
   initYearPills(view);
-  initTvSeries();                  /* 剧集区：/api/tv 到了再换装，空库直接摘掉整段 */
+  const tvRows = initTvSeries();   /* 剧集区：/api/tv 到了再换装，空库直接摘掉整段 */
   Notify.mount();                  /* 标「新」+ 清角标 + 异步核对真实订阅态 */
   initTodayRecs(todayRec.picks);   /* 评分到齐后重排 + 挂到点换片定时器 */
   /* ── hero:数据走 Apple TV 商店最新发行源(仅库内命中),界面标识展示为「Cuven TV 严选影片」──────────────
@@ -16407,7 +16438,33 @@ async function renderHome() {
     const newest = document.querySelector('.section-newest');
     if (newest) { requestAnimationFrame(() => newest.scrollIntoView({ behavior: 'smooth', block: 'start' })); return; }
   }
-  if (!state.navBusy && state.scrollMemory.home) { requestAnimationFrame(() => window.scrollTo({ top: state.scrollMemory.home, behavior: 'instant' })); }
+  /* 到这里内容才排完，回到原来的地方。切视图（navTo）那一路也在这里定：它自己的 lockScroll 跑在 await loadLibrary()
+     之前，页面只有骨架高，位置被夹住了 —— 以前从资料库、年份页回来，主页总是停在最上面 */
+  if (state.currentTab === 'home' && state.scrollMemory.home) homeSettle(tvRows);
+}
+
+/* 主页翻到哪儿，光记像素不够：屏外的段落用的是占位高度（content-visibility: auto），重画一遍以后，
+   同一个 scrollY 会落到别的年份上。所以另记「屏中间是哪一段、离屏顶多远」（rememberScroll），画完按这一段找回去 */
+const homeSections = () => [...document.querySelectorAll('#homeRails > .section')];
+const homeSectionKey = s => s.querySelector('.year-pill[data-year]')?.dataset.year || s.querySelector('.section-header span')?.textContent || s.className;
+/* 在文档里的位置。不用 getBoundingClientRect：入场动画正在缩放整屏，量出来差几十 px */
+const docTop = el => { let y = 0; for (; el; el = el.offsetParent) y += el.offsetTop; return y; };
+function homeSettle(tvRows) {
+  const mark = state.homeMark;
+  let y = 0;
+  const put = () => {
+    if (state.currentTab !== 'home' || PageBack.on) return;
+    const s = mark && homeSections().find(x => homeSectionKey(x) === mark.key);
+    if (s) window.scrollTo({ top: docTop(s) - mark.top, behavior: 'instant' });
+    y = window.scrollY;
+    if (state.navBusy) $('view-home').style.setProperty('--vo', (y + window.innerHeight / 2) + 'px');   /* 入场的缩放跟着绕新的位置转，见 navTo */
+  };
+  /* 当场就定，不等下一帧：晚一帧就是一次瞬移。近处的段落真画出来后高度还会变，接下来两帧各校正一次；
+     各年份里那排剧集要等 /api/tv，到了再校一次（人自己滚开了就不动） */
+  window.scrollTo({ top: state.scrollMemory.home, behavior: 'instant' });
+  put();
+  requestAnimationFrame(() => { put(); requestAnimationFrame(put); });
+  tvRows.then(() => { if (Math.abs(window.scrollY - y) < 2) put(); }, () => {});
 }
 
 /* 内容替换后重放一次浮现动画。切视图时不放 —— viewIn 已经在管整屏了，
@@ -16552,9 +16609,9 @@ function openYearLibrary(year) {
 
   if (!state.yearLibraryOrigin) state.yearLibraryOrigin = state.currentTab;
   state.libraryYear = y;
-  state.scrollMemory.library = 0;
 
   if (state.currentTab === 'library') {
+    rememberScroll();
     const rendered = renderLibrary();
     Promise.resolve(rendered).then(() => window.scrollTo({ top: 0, behavior: 'instant' }));
     return;
@@ -16565,16 +16622,17 @@ function openYearLibrary(year) {
 function closeYearLibrary() {
   if (PageBack.on) { PageBack.back(false); return; }   /* 走悬浮钮那条路：顺手退掉那一格历史 */
   const origin = state.yearLibraryOrigin;
+  const place = state.scrollMemory.library || 0;         /* 资料库自己翻到的地方，不是年份页的 */
   state.libraryYear = null;
   state.yearLibraryOrigin = null;
-  state.scrollMemory.library = 0;
 
   if (state.currentTab === 'library' && origin === 'home') {
     navTo('home');
+    state.scrollMemory.library = place;                  /* navTo 把年份页的位置记到了资料库名下：改回来 */
     return;
   }
   const rendered = renderLibrary();
-  Promise.resolve(rendered).then(() => window.scrollTo({ top: 0, behavior: 'instant' }));
+  Promise.resolve(rendered).then(() => window.scrollTo({ top: state.scrollMemory.library || 0, behavior: 'instant' }));
 }
 
 /* ═══════════ 今日推荐 · 上午 / 下午 / 晚上 每日三换（评分 + 年份排序，15 部）═══════════
@@ -18307,7 +18365,7 @@ async function openComingSoonDetail(c){
 
   stopHeroTimer();
   state.heroLocked = true;
-  state.scrollMemory[state.currentTab] = window.scrollY;
+  rememberScroll();
   state.detailFile = { path: csPath, name: c.title };
 
   if (history.state?.view !== 'detail') navHistory.push({ view: 'detail' }, '#detail');
@@ -18652,7 +18710,9 @@ const SC = (() => {
   let order  = [];    /* 全库，按发行时间排好序 */
   let cursor = 0;     /* 环形游标：下一章取 order[cursor % order.length] */
   let plan   = [];    /* 已经铺出来的流水：{ v, h } —— h 是量过的高度 */
-  let stamp  = '';    /* 库指纹：库变了就重开一条流 */
+  let stamp  = null;  /* 这条流照哪一份片库铺的（loadLibrary 每次换一个新数组） */
+  let behind = false; /* 片库换过、流还是接着旧的铺的：回到顶上再进来时重排 */
+  let feedTop = 0;    /* 第一章离页面顶多远 */
   let wrapped = false;/* 环已经绕过至少一圈 */
 
   let rootView = null, feed = null, sentinel = null, ruler = null;
@@ -18697,8 +18757,27 @@ const SC = (() => {
     });
   }
 
-  const fingerprint = () =>
-    state.allVideos.length + '|' + (state.allVideos[0] ? state.allVideos[0].path : '');
+  /* 片库换了一份、人又不在顶上：铺过的那一段原样留着，每一章换成新片库里的同一部（换了文件的按片名 + 年份认）。
+     以前整条清空重开 —— 翻到第几十部，切出去回条消息，回来片库加了一部片，就又从第一部开始。
+     片库里没有了的那几章摘掉，在眼睛上面的摘了多高，记住的位置就退多少。新片按发行时间排在还没铺到的地方，
+     比这一章更新的等人回到顶上再进来时重排（behind） */
+  function carryOver() {
+    const same = v => { const p = parse(v.name); return p.title ? p.title + '|' + p.year : v.path; };
+    const byPath = new Map(), byName = new Map();
+    order.forEach(v => { byPath.set(v.path, v); if (!byName.has(same(v))) byName.set(same(v), v); });
+    const at = state.scrollMemory.library;
+    let y = feedTop, gone = 0;
+    plan = plan.filter(e => {
+      const v = byPath.get(e.v.path) || byName.get(same(e.v));
+      const top = y;
+      y += e.h || 0;
+      if (v) { e.v = v; return true; }
+      gone += Math.max(0, Math.min(at, y) - top);
+      return false;
+    });
+    state.scrollMemory.library = at - gone;
+    cursor = plan.length ? order.indexOf(plan[plan.length - 1].v) + 1 : 0;
+  }
 
   /* ══ 内存档位 ══════════════════════════════════════════════════════
      长 feed 在 iOS 上崩，极少是「哪里泄漏了」，而是所有解码位图同时活着：
@@ -18840,6 +18919,7 @@ const SC = (() => {
     mounted = false;
     /* 走之前把高度记下来 —— 下次回来就是靠这些数字把文档高度一步还原的 */
     if (rootView && rootView.classList.contains('active')) {
+      if (feed) feedTop = feed.getBoundingClientRect().top + window.scrollY;
       chapters.forEach(ch => {
         const e = plan[ch._i];
         const h = ch.offsetHeight;
@@ -18871,10 +18951,15 @@ const SC = (() => {
     mounted = true;
     rootView = view;
 
-    /* 库换了（刷新、切账号、加了新片）就重开一条流：旧流水的顺序已经不作数了 */
-    const fp = fingerprint();
-    if (fp !== stamp) { stamp = fp; order = sortOrder(); cursor = 0; plan = []; wrapped = false; }
-    else if (!order.length) order = sortOrder();
+    /* 库换了（加了新片、删了片、换了文件）：停在顶上就重开一条流，翻下去了就接着铺（见 carryOver） */
+    const fresh = state.allVideos !== stamp;
+    if (fresh || behind || !order.length) {
+      stamp = state.allVideos;
+      const top = !plan.length || !(state.scrollMemory.library > 80);
+      if (fresh || top) order = sortOrder();
+      if (top) { cursor = 0; plan = []; wrapped = false; behind = false; }
+      else if (fresh) { behind = true; carryOver(); }
+    }
 
     if (!order.length) {
       view.innerHTML =
@@ -20089,7 +20174,7 @@ async function renderLibrary() {
 }
 
 async function enterFolder(fullPath, name) {
-  state.scrollMemory[state.currentTab] = window.scrollY; stopHeroTimer();
+  rememberScroll(); stopHeroTimer();
   setupPosterObserver(); setupCardRevealObserver();
   const view = $('view-' + state.currentTab); const backBtn = '<span class="page-back-slot" aria-hidden="true"></span>';
   PageBack.show('返回' + (state.currentTab === 'home' ? '主页' : '资料库'), exitFolder);
@@ -20153,7 +20238,7 @@ async function openDetail(path, name, opts) {
   stopHeroTimer();
   state.heroLocked = true;
 
-  state.scrollMemory[state.currentTab] = window.scrollY;
+  rememberScroll();
   state.detailFile = { path, name };
 
   if (history.state?.view !== 'detail') navHistory.push({ view: 'detail' }, '#detail');
@@ -20559,7 +20644,7 @@ function searchByActor() {
   }, 350);
 }
 
-let _detailSelfPop = 0;
+let _selfPop = 0;      /* 详情页 / 搜索自己关掉、或弹层补那一格时动的历史：popstate 里认出来吞掉 */
 function closeDetail(fromPopstate) {
   const view = $('detailView');
   if (!view || !view.classList.contains('on')) return;
@@ -20613,7 +20698,7 @@ function closeDetail(fromPopstate) {
 
   /* 自己退的那一格：popstate 到的时候详情页已经关了，二级页面（年份 / 文件夹）那条「后退 = 回上一页」
      会把它当成又一次后退，把底下的年份页也一起退掉 —— 记一笔，让 popstate 吞掉这一次 */
-  if (!fromPopstate && history.state?.view === 'detail') { _detailSelfPop = Date.now(); navHistory.back(); }
+  if (!fromPopstate && history.state?.view === 'detail') { _selfPop = Date.now(); navHistory.back(); }
 
   if (state.currentTab === 'home' && state.heroVideos.length) {
     setHero(state.heroVideos[state.heroIdx], true);
@@ -20825,7 +20910,9 @@ function closeSearch(fromPopstate) {
   dockMorph(false);   /* 退出搜索 → 搜索场收回圆钮，胶囊条重新铺开 */
   setTimeout(() => LibSync.flush(), 420);   /* 同 closeDetail：攒下的上新在这里落地 */
   
+  /* 和 closeDetail 一样记一笔：以前没记，在年份页上搜索再点「取消」，年份页也跟着退掉 */
   if (!fromPopstate && history.state?.view === 'search') {
+    _selfPop = Date.now();
     navHistory.back();
   }
 }
@@ -21148,7 +21235,7 @@ document.addEventListener('DOMContentLoaded', () => {
     /* 键盘 Tab 到搜索场（此时它还是枚圆钮）→ 顺手展开，焦点才有可见的落点 */
     si.addEventListener('focus', () => { if (!$('dock')?.classList.contains('searching')) openSearch(); });
     si.addEventListener('keydown', e => {
-      if (e.key === 'Escape') closeSearch();
+      if (e.key === 'Escape') { e.stopPropagation(); closeSearch(); }   /* 不往上冒：不然底下的年份页又收到同一下 Esc，跟着关掉 */
       if (e.key === 'Enter') {
         const v = e.target.value.trim();
         if (v) { searchHistory.add(v); runSearch(v); e.target.blur(); }
@@ -22702,6 +22789,17 @@ function playVideo(path, name, opts) {
   Player.open(Object.assign({ path, name }, opts || {}));
 }
 
+/* 记下这一页翻到哪儿了（主页还记着是哪一段，见 homeSettle）。年份页、文件夹页是借资料库 / 主页那一格视图铺的，
+   它们的位置不记 —— 以前记在人家头上，回去就落到那个数上 */
+function rememberScroll() {
+  if (PageBack.on) return;
+  const y = state.scrollMemory[state.currentTab] = window.scrollY;
+  if (state.currentTab !== 'home') return;
+  const half = window.innerHeight / 2;
+  const s = y > half && homeSections().find(x => x.getBoundingClientRect().bottom > half);
+  state.homeMark = s ? { key: homeSectionKey(s), top: docTop(s) - y } : null;
+}
+
 /* 切换编排：关键不在动效本身，而在「何时恢复滚动位置」。
    必须与视图变可见落在同一帧 —— 晚一帧就是 297px 的瞬移。
    退场视图用 position:fixed 抽离文档流后原地淡出，入场视图立刻拿到
@@ -22710,7 +22808,7 @@ function navTo(tab) {
   if (tab === state.currentTab) { window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
   if (state.navBusy) return;                 /* 连点两下 tab 会让两套动画打架 */
   state.navBusy = true;
-  state.scrollMemory[state.currentTab] = window.scrollY;
+  rememberScroll();
 
   const outEl = $('view-' + state.currentTab);
   const inEl = $('view-' + tab);
@@ -22733,10 +22831,12 @@ function navTo(tab) {
   try { SC.navSync(); } catch (_) {}   /* 离开 / 回到资料库：Duo 折起时胶囊里的播放钮跟着换回 / 换上 */
   /* 先渲染再定位：position:fixed 的退场视图已不占高度，此时若入场视图还
      没内容，页面高度为 0，scrollTo 会被浏览器夹回 0 —— 位置就丢了。
-     renderHome 是同步的；renderLibrary 命中缓存时首个 await 之后才填充，
-     所以统一在渲染之后、同一批微任务里定位 */
-  const target = state.scrollMemory[tab] || 0;
-  const lockScroll = () => window.scrollTo({ top: target, behavior: 'instant' });
+     两边都要等首个 await 之后才填充：主页在 renderHome 末尾自己定位，
+     资料库在渲染之后、同一批微任务里定位（片库换过时 SC.render 会改记住的位置，所以现读）。
+     年份页借的是资料库那一格视图，它从顶上开始 */
+  const place = () => (tab === 'library' && state.libraryYear) ? 0 : (state.scrollMemory[tab] || 0);
+  const target = place();
+  const lockScroll = () => { if (state.currentTab === tab) window.scrollTo({ top: place(), behavior: 'instant' }); };
 
   if (tab === 'home') { renderHome(); lockScroll(); }
   else if (tab === 'library') { const r = renderLibrary(); lockScroll(); Promise.resolve(r).then(lockScroll); }
@@ -22757,6 +22857,7 @@ function navTo(tab) {
     document.documentElement.classList.remove('app-switching');
     state.navBusy = false;
     refreshStatusField();
+    if (tab === 'home') LibSync.flush();     /* 停在资料库时攒下的上新，离开了再落地 */
   };
   setTimeout(cleanup, reduce ? 0 : Silk.ms('settle') + 40);
 }
@@ -23438,9 +23539,10 @@ function goHome(force) {
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') {
     if (Player.escape()) return;
-    if ($('searchView').classList.contains('on')) closeSearch();
+    /* 一下只关最上面那一层：弹层盖着详情，详情盖着搜索 */
+    if ($('sheetMenu').classList.contains('on')) closeSheet();
     else if ($('detailView').classList.contains('on')) closeDetail();
-    else if ($('sheetMenu').classList.contains('on')) closeSheet();
+    else if ($('searchView').classList.contains('on')) closeSearch();
   }
   if (state.currentTab === 'home' && !$('detailView').classList.contains('on') && !$('searchView').classList.contains('on')) {
     if (e.key === 'ArrowLeft') prevHero();
@@ -23555,10 +23657,18 @@ window.addEventListener('popstate', e => {
   if (Player.takePop()) return;
   /* 悬浮返回钮自己退的那一格：同理吞掉 */
   if (PageBack.takePop()) return;
-  /* 详情页自己关掉时退的那一格：同理（1 秒内没等到就作废，别吞掉之后真正的那次后退） */
-  if (_detailSelfPop) {
-    const t = _detailSelfPop; _detailSelfPop = 0;
-    if (Date.now() - t < 1000) { if (e.state && e.state.__tvBackLock === 'base') restoreNativeBackLock(); return; }   /* 退到底了：照旧把防滑走的那一格补回去 */
+  /* 详情页、搜索自己关掉时退的那一格：同理（2 秒内没等到就作废，别吞掉之后真正的那次后退） */
+  if (_selfPop) {
+    const t = _selfPop; _selfPop = 0;
+    if (Date.now() - t < 2000) { if (e.state && e.state.__tvBackLock === 'base') restoreNativeBackLock(); return; }   /* 退到底了：照旧把防滑走的那一格补回去 */
+  }
+  /* 弹层在最上面：后退只收它。弹层自己不占历史，退掉的是底下那一页的一格 —— 走回去补上，不然下一次后退就少一层
+     （以前连底下的详情页一起关了） */
+  if ($('sheetMenu').classList.contains('on') && !Player.isOpen() && !$('tvAuthLayer')?.classList.contains('is-open')) {
+    closeSheet();
+    _selfPop = Date.now();
+    history.forward();
+    return;
   }
   /* 二级页面（年份 / 文件夹）在最上层：后退手势 = 回上一页（放在锁之前 —— 这一格是它自己记的） */
   if (PageBack.on && !Player.isOpen() && !$('detailView').classList.contains('on') && !$('searchView').classList.contains('on') &&
@@ -23596,9 +23706,10 @@ window.addEventListener('popstate', e => {
   
   
   
-  if ($('sheetMenu').classList.contains('on')) closeSheet();
   if ($('detailView').classList.contains('on')) {
     closeDetail(true);
+    /* 从搜索结果点进来的：退到的就是搜索那一格，到此为止（以前搜索也一起关了，看一部就要重搜一遍） */
+    if (e.state?.view === 'search') return;
   }
   if ($('searchView').classList.contains('on')) {
     closeSearch(true);
@@ -23644,9 +23755,11 @@ document.addEventListener('visibilitychange', () => {
     
     if (bgDuration > 5 * 60 * 1000
         && state.currentTab === 'home'
+        && !PageBack.on                       /* 文件夹页开着：别换成主页 */
         && !$('detailView').classList.contains('on')
         && !$('searchView').classList.contains('on')) {
       featuredCache.set(null);
+      rememberScroll();                       /* 画完回到原处：以前跳到上次打开详情时记的那个位置 */
       renderHome();
       LibSync.probe();      /* 重绘用的是旧 allVideos —— 顺手探一次,有新片再补一轮 */
       return;

@@ -146,7 +146,8 @@ async function start({ login = 'a', ageDays = 0, consent = true, ls = {}, opts =
     const byName = n => S.lib.ms.find(m => m.name === n);
     switch (u.pathname) {
       case '/api/gen': return J({ gen: S.gen, feat: 'f1', hero: 'h1', count: S.lib.videos.length, ts: Date.now() });
-      case '/api/all': return J({ root: S.lib.root, videos: S.lib.videos, folders: [] });
+      case '/api/all': return J({ root: S.lib.root, videos: S.lib.videos, folders: S.lib.folders || [] });
+      case '/api/list': return J({ items: S.lib.videos.slice(0, 30) });
       case '/api/tv': return J({ series: S.lib.tv });
       case '/api/tmdb-batch': {
         const q = body.queries || [], r = { __match: 2 };
@@ -522,6 +523,236 @@ part('消息：别的网站冒充不了登录、登出', async () => {
   await signIn(x.pg, 'b@example.com');
   ok(await until(x.pg, () => isTVLoggedIn() && /Bob/.test(document.getElementById('headerAvatar').getAttribute('aria-label')) && document.querySelectorAll('#homeRails .section').length > 2), '真的登录：进得来，主页出来了');
   await x.done();
+});
+
+/* 哪几层开着、历史停在哪一格 */
+const layers = pg => pg.evaluate(() => {
+  const on = id => document.getElementById(id).classList.contains('on');
+  return { sheet: on('sheetMenu'), detail: on('detailView'), search: on('searchView'), sub: PageBack.on, tab: state.currentTab, view: (history.state && history.state.view) || '' };
+});
+const back = async pg => { await pg.evaluate(() => history.back()); await sleep(450); };
+/* 搜一个词，点开第一部 */
+async function searchOpen(pg, word) {
+  await pg.evaluate(() => openSearch());
+  await pg.fill('#searchInput', word);
+  await until(pg, () => document.querySelectorAll('#searchBody .card').length > 1);
+  await sleep(300);
+  const n = await pg.evaluate(() => document.querySelectorAll('#searchBody .card').length);
+  await pg.click('#searchBody .card');
+  await until(pg, () => document.getElementById('detailView').classList.contains('on') && !!document.querySelector('#detailContent .play-btn, #detailContent button'));
+  await sleep(500);
+  return n;
+}
+const year = async (pg, y) => { await pg.evaluate(y => openYearLibrary(y), y); await until(pg, () => PageBack.on && !state.navBusy); await sleep(150); };
+
+part('后退：一下只退一层', async () => {
+  const lib = makeLib(120);
+  const { pg, S, done } = await start({ lib, opts: devices['iPhone 13'] });
+  await until(pg, () => document.querySelectorAll('#homeRails .section').length > 4);
+  const n = await searchOpen(pg, 'Silent');
+  await back(pg);
+  let l = await layers(pg);
+  const s = await pg.evaluate(() => ({ q: document.getElementById('searchInput').value, n: document.querySelectorAll('#searchBody .card').length }));
+  ok(!l.detail && l.search && s.q === 'Silent' && s.n === n, '搜索里点开一部，后退：回到搜索，词和结果都在', { l, s, n });
+  await back(pg);
+  l = await layers(pg);
+  ok(!l.search && l.tab === 'home' && !l.sub, '再后退：搜索收起，回到主页', l);
+  await back(pg);
+  ok((await layers(pg)).tab === 'home' && await pg.evaluate(() => typeof Player === 'object'), '主页上再后退：还在这个网站里');
+
+  await year(pg, 2011);
+  await pg.evaluate(() => openSearch()); await pg.fill('#searchInput', 'Silent'); await sleep(400);
+  await pg.click('#nsCancel'); await sleep(500);
+  l = await layers(pg);
+  ok(!l.search && l.sub && l.tab === 'library', '年份页上搜索再点「取消」：年份页还在', l);
+  await pg.evaluate(() => openSearch()); await sleep(300); await pg.focus('#searchInput'); await pg.keyboard.press('Escape'); await sleep(500);
+  l = await layers(pg);
+  ok(!l.search && l.sub, '年份页上搜索时按 Esc：只收搜索', l);
+  await searchOpen(pg, 'Silent'); await pg.keyboard.press('Escape'); await sleep(500);
+  l = await layers(pg);
+  ok(!l.detail && l.search && l.sub, '搜索上面开着详情按 Esc：只关详情', l);
+  await pg.keyboard.press('Escape'); await sleep(500);
+  l = await layers(pg);
+  ok(!l.search && l.sub, '再按一下：只收搜索，年份页还在', l);
+  await back(pg); await until(pg, () => !state.navBusy);
+  l = await layers(pg);
+  ok(!l.sub && l.tab === 'home', '年份页上后退：回主页', l);
+
+  /* 弹层盖着详情 */
+  const f = lib.ms[5];
+  const film = async () => { await pg.evaluate(m => openDetail(m.path, m.name), { path: f.path, name: f.name }); await until(pg, () => !!document.getElementById('detailNavMore') && !!document.querySelector('#detailContent button')); await sleep(300); };
+  await film(); await pg.click('#detailNavMore'); await sleep(300);
+  await back(pg);
+  l = await layers(pg);
+  ok(!l.sheet && l.detail && l.view === 'detail', '详情上开着菜单，后退：只收菜单', l);
+  await back(pg);
+  l = await layers(pg);
+  ok(!l.detail && l.tab === 'home', '再后退：详情关了', l);
+  await film(); await pg.click('#detailNavMore'); await sleep(300); await pg.keyboard.press('Escape'); await sleep(300);
+  l = await layers(pg);
+  ok(!l.sheet && l.detail, '按 Esc 也只收菜单', l);
+  await pg.click('#detailNavBack'); await sleep(500);
+  /* 主页上开着账户面板 */
+  await account(pg); await back(pg);
+  l = await layers(pg);
+  ok(!l.sheet && l.tab === 'home', '主页上开着账户面板，后退：收起面板', l);
+  await film(); await back(pg);
+  l = await layers(pg);
+  ok(!l.detail && l.tab === 'home', '之后开详情再后退：一下就关', l);
+  ok(!S.errors.length, '没有脚本错误', S.errors);
+  await done();
+});
+
+part('安卓：从屏幕边上滑返回', async () => {
+  const lib = makeLib(40);
+  /* 系统接管手势的顺序：先给页面 touchstart、几下 touchmove，再 touchcancel，然后后退 */
+  const swipe = async (ctx, pg, x) => {
+    const c = await ctx.newCDPSession(pg), at = (type, x) => c.send('Input.dispatchTouchEvent', { type, touchPoints: x == null ? [] : [{ x, y: 380 }] });
+    const dir = x < 100 ? 1 : -1;
+    await at('touchStart', x); for (const d of [6, 14, 24]) { await at('touchMove', x + d * dir); await sleep(12); }
+    await at('touchCancel'); await back(pg); await c.detach();
+  };
+  const film = pg => pg.evaluate(m => { openDetail(m.path, m.name); }, { path: lib.ms[5].path, name: lib.ms[5].name }).then(() => sleep(600));
+  let { ctx, pg, S, done } = await start({ lib, opts: devices['Pixel 7'] });
+  const w = devices['Pixel 7'].viewport.width;
+  for (const [x, side] of [[4, '左'], [w - 4, '右']]) {
+    await film(pg); await swipe(ctx, pg, x);
+    ok(!(await layers(pg)).detail, '安卓从' + side + '边滑返回：详情一次就关');
+    await sleep(300);
+  }
+  await pg.evaluate(() => openSearch()); await sleep(400); await swipe(ctx, pg, 4);
+  ok(!(await layers(pg)).search, '搜索也是');
+  await pg.evaluate(m => playVideo(m.path, m.name), { path: lib.ms[5].path, name: lib.ms[5].name }); await until(pg, () => Player.isOpen()); await sleep(300);
+  await swipe(ctx, pg, 4);
+  ok(await pg.evaluate(() => !Player.isOpen()), '播放器也是');
+  ok(!S.errors.length, '没有脚本错误', S.errors);
+  await done();
+  ({ ctx, pg, S, done } = await start({ lib, opts: devices['iPhone 13'] }));
+  await film(pg); await swipe(ctx, pg, 4);
+  ok((await layers(pg)).detail, 'iPhone 的 Safari 标签页：边上误滑照旧不算后退');
+  await done();
+});
+
+/* 屏中间是主页的哪一段、它离屏顶多远 */
+const midSec = pg => pg.evaluate(() => {
+  const s = [...document.querySelectorAll('#homeRails > .section')].find(x => { const r = x.getBoundingClientRect(); return r.top < innerHeight / 2 && r.bottom > innerHeight / 2; });
+  return s ? { key: s.querySelector('.year-pill[data-year]') ? s.querySelector('.year-pill[data-year]').dataset.year : s.textContent.slice(0, 8), top: Math.round(s.getBoundingClientRect().top) } : { key: '大图', top: Math.round(-scrollY) };
+});
+/* 像人一样一路翻下去（段落都真画过一遍），停在某一年 */
+async function goYear(pg, y) {
+  for (let i = 0; i < 24; i++) {
+    if (await pg.evaluate(y => { const p = document.querySelector('.year-pill[data-year="' + y + '"]'); return !!p && p.getBoundingClientRect().top < innerHeight * 1.2; }, y)) break;
+    await pg.evaluate(() => scrollBy({ top: innerHeight * 0.8, behavior: 'instant' })); await sleep(60);
+  }
+  await pg.evaluate(y => document.querySelector('.year-pill[data-year="' + y + '"]').scrollIntoView({ block: 'center', behavior: 'instant' }), y);
+  await sleep(500);
+  return midSec(pg);
+}
+const tab = async (pg, id) => { await pg.evaluate(id => document.getElementById(id).click(), id); await until(pg, () => !state.navBusy); await sleep(350); };
+const near = (a, b) => a.key === b.key && Math.abs(a.top - b.top) <= 4;
+/* 片库换了一版（加一部新片、删几部），页面回到前台来问 */
+async function update(pg, S, change) {
+  change(); S.gen = 'g' + Math.random();
+  await pg.evaluate(() => LibSync.probe(true)); await sleep(700);
+}
+const added = (lib, y) => { const i = lib.ms.length + 1000, m = { ...movie(i), year: y, i: 5 }; m.name = 'New.Film.' + i + 'x.' + y + '.2160p.BluRay.REMUX.HEVC-GRP.mkv'; m.path = '/Movies/' + m.name; lib.ms.push(m); lib.videos = [{ name: m.name, path: m.path, type: 'file', size: 4e10, modified: new Date().toISOString(), added: new Date().toISOString() }, ...lib.videos]; return m; };
+const away = async pg => { await pg.evaluate(() => { state.bgEnterAt = Date.now() - 6 * 60000; document.dispatchEvent(new Event('visibilitychange')); }); await sleep(700); };
+
+part('位置：主页去了别处再回来，还在原来那一年', async () => {
+  for (const [who, opts] of [['手机', devices['iPhone 13']], ['电脑', {}]]) {
+    const lib = makeLib(300, 8);
+    lib.folders = [{ name: '某个文件夹', path: '/Movies/某个文件夹', type: 'folder' }];
+    const { pg, S, done } = await start({ lib, opts });
+    await until(pg, () => document.querySelectorAll('.year-pill[data-year]').length > 20);
+    await sleep(600);
+    const at = await goYear(pg, 2015);
+    await tab(pg, 'navLib'); await tab(pg, 'navHome');
+    let now = await midSec(pg);
+    ok(at.key === '2015' && near(at, now), who + '：去资料库再回来', { at, now });
+    await goYear(pg, 2015);
+    const at2 = await midSec(pg);
+    await pg.evaluate(() => document.querySelector('.year-pill[data-year="2015"]').click()); await until(pg, () => PageBack.on && !state.navBusy); await sleep(300);
+    await pg.evaluate(() => scrollTo(0, 300)); await sleep(100);
+    await pg.click('#pageBack'); await until(pg, () => state.currentTab === 'home' && !state.navBusy); await sleep(400);
+    now = await midSec(pg);
+    ok(near(at2, now), who + '：从年份页点返回', { at2, now });
+    /* 早先在上面开过详情，翻下来以后片库更新、或者锁屏 6 分钟 */
+    await pg.evaluate(() => scrollTo(0, 700)); await sleep(200);
+    await pg.evaluate(m => openDetail(m.path, m.name), { path: lib.ms[5].path, name: lib.ms[5].name }); await sleep(600);
+    await pg.click('#detailNavBack'); await sleep(600);
+    const at3 = await goYear(pg, 2009);
+    await update(pg, S, () => added(lib, 2018)); await sleep(500);
+    now = await midSec(pg);
+    ok(near(at3, now) && await pg.evaluate(() => state.allVideos.length === 301), who + '：片库更新了一版', { at3, now });
+    await away(pg);
+    now = await midSec(pg);
+    ok(near(at3, now), who + '：锁屏 6 分钟回来', { at3, now });
+    /* 文件夹页 */
+    await pg.evaluate(() => { const c = document.querySelector('[data-folder-path]'); c.scrollIntoView({ block: 'center' }); }); await sleep(400);
+    const at4 = await midSec(pg);
+    await pg.evaluate(() => document.querySelector('[data-folder-path]').click()); await until(pg, () => PageBack.on && document.querySelectorAll('#view-home .card').length > 10); await sleep(300);
+    await pg.evaluate(() => scrollTo(0, 400)); await away(pg);
+    ok(await pg.evaluate(() => PageBack.on && !document.getElementById('homeRails') && Math.abs(scrollY - 400) < 3), who + '：文件夹页放了 6 分钟，还是文件夹页');
+    await update(pg, S, () => added(lib, 2017));
+    ok(await pg.evaluate(() => PageBack.on && !document.getElementById('homeRails')), who + '：文件夹页开着时片库更新，先不动');
+    await pg.click('#pageBack'); await sleep(1700);
+    now = await midSec(pg);
+    ok(near(at4, now) && await pg.evaluate(() => state.allVideos.length === 302), who + '：退出文件夹页回到原处，新的一版这时换上', { at4, now });
+    ok(!S.errors.length, who + '：没有脚本错误', S.errors);
+    await done();
+  }
+});
+
+part('位置：资料库、年份页在片库更新时不跳', async () => {
+  const lib = makeLib(200, 4);
+  const { pg, S, done } = await start({ lib, opts: devices['iPhone 13'] });
+  await until(pg, () => document.querySelectorAll('#homeRails .section').length > 4);
+  await tab(pg, 'navLib');
+  /* 眼前是哪一部、离屏顶多远 */
+  const film = () => pg.evaluate(() => { const c = [...document.querySelectorAll('.sc-chapter')].find(x => { const r = x.getBoundingClientRect(); return r.top < innerHeight / 2 && r.bottom > innerHeight / 2; }); return c ? { path: c.dataset.path, top: Math.round(c.getBoundingClientRect().top), i: [...c.parentNode.querySelectorAll('.sc-chapter')].indexOf(c) } : null; });
+  for (let i = 0; i < 16; i++) { await pg.evaluate(() => scrollBy({ top: innerHeight * 0.9, behavior: 'instant' })); await sleep(130); }
+  await sleep(500);
+  const at = await film();
+  const seen = await pg.evaluate(() => [...document.querySelectorAll('.sc-chapter')].map(c => c.dataset.path));
+  ok(at && at.i >= 4, '资料库翻到第几部', at);
+  let fresh;
+  await update(pg, S, () => { fresh = added(lib, 2025); });
+  let now = await film();
+  ok(now.path === at.path && Math.abs(now.top - at.top) <= 4 && await pg.evaluate(() => state.allVideos.length === 200), '停在资料库中间时片库更新：先不动', { at, now });
+  /* 去一趟主页（这时换上新的一版，还删掉了已经翻过去的两部），再回来 */
+  const gone = [seen[1], seen[2]];
+  lib.videos = lib.videos.filter(v => !gone.includes(v.path)); S.gen = 'g-del';
+  await tab(pg, 'navHome'); await sleep(900);
+  ok(await pg.evaluate(() => state.allVideos.length) === 199, '离开资料库：新的一版换上了');
+  await tab(pg, 'navLib'); await sleep(500);
+  now = await film();
+  const after = await pg.evaluate(() => [...document.querySelectorAll('.sc-chapter')].map(c => c.dataset.path));
+  ok(now && now.path === at.path && Math.abs(now.top - at.top) <= 12, '再回资料库：还是那一部', { at, now });
+  ok(!gone.some(p => after.includes(p)) && !after.includes(fresh.path) && after.length === seen.length - 2, '删掉的两部不在了，更新的那部还没排进来', { before: seen.length, after: after.length });
+  const dup = await (async () => { for (let i = 0; i < 6; i++) { await pg.evaluate(() => scrollBy({ top: innerHeight * 1.5, behavior: 'instant' })); await sleep(220); } return pg.evaluate(() => { const a = [...document.querySelectorAll('.sc-chapter')].map(c => c.dataset.path); return { n: a.length, uniq: new Set(a).size }; }); })();
+  ok(dup.n > after.length && dup.n === dup.uniq, '接着往下翻：一部不重', dup);
+  await pg.evaluate(() => scrollTo(0, 0)); await sleep(300);
+  await tab(pg, 'navHome'); await tab(pg, 'navLib'); await sleep(400);
+  ok(await pg.evaluate(() => document.querySelector('.sc-chapter').dataset.path) === fresh.path, '回到顶上再进来：最新的那部排在第一');
+
+  /* 从主页进年份页，不丢资料库翻到的地方；年份页开着时片库更新 */
+  for (let i = 0; i < 6; i++) { await pg.evaluate(() => scrollBy({ top: innerHeight * 0.9, behavior: 'instant' })); await sleep(130); }
+  await sleep(300);
+  const at2 = await film();
+  await tab(pg, 'navHome');
+  await year(pg, 2011);
+  await pg.evaluate(() => scrollTo(0, 260)); await sleep(150);
+  const y1 = await pg.evaluate(() => ({ y: Math.round(scrollY), n: document.querySelectorAll('.yl-row, .yl-list > *').length }));
+  await update(pg, S, () => added(lib, 2011));
+  const y2 = await pg.evaluate(() => ({ y: Math.round(scrollY), n: document.querySelectorAll('.yl-row, .yl-list > *').length }));
+  ok(y1.y > 100 && y1.y === y2.y && y1.n === y2.n, '年份页开着时片库更新：不滚回顶上', { y1, y2 });
+  await pg.click('#pageBack'); await until(pg, () => state.currentTab === 'home' && !state.navBusy); await sleep(1500);
+  ok(await pg.evaluate(() => state.allVideos.length) === 200, '退出年份页：新的一版换上了');
+  await tab(pg, 'navLib'); await sleep(500);
+  now = await film();
+  ok(now && at2 && now.path === at2.path && Math.abs(now.top - at2.top) <= 12, '再去资料库：还在先前那一部，没被年份页的位置盖掉', { at2, now });
+  ok(!S.errors.length, '没有脚本错误', S.errors);
+  await done();
 });
 
 const only = process.argv.slice(2);
