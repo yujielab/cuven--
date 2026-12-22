@@ -298,6 +298,8 @@ struct RootView: View {
             TrailerCache.shared.start()
             // 弱网预先缓存（详情页「预先画面质量处理」「下载」）的后台下载：一样接上
             Precache.shared.boot()
+            // 重签的签名快到期时提前一天说：按现在这份签名重排那一条通知
+            SignatureExpiry.remind()
             #if DEBUG
             // UI 测试 / 截图：-CuvenTabletop YES 弹出半折播放面板的演示页（PlayerTabletop.swift）
             TabletopPreview.presentIfRequested()

@@ -209,6 +209,61 @@ ${cut(req, 'func handleBackgroundRefresh()')}
 }`]);
 }
 
+// ── 重签的签名快到期：提前说，日期往后挪了不乱说 ─────────────────────
+{
+  const sg = code('Cuven/Core/SignatureExpiry.swift'), ws = code('Shared/WidgetShelf.swift');
+  ok(/SignatureExpiry\.remind\(\)/.test(code('Cuven/App/CuvenApp.swift')), 'App 每次打开都重排那一条通知');
+  ok(/if let end = SignatureExpiry\.soon\(\)/.test(code('Cuven/UI/AccountView.swift')), '「我的」页只在最后 48 小时出现那一行');
+  swift.push([null, `
+    let now = Date(timeIntervalSince1970: 1_798_000_000), h = 3600.0
+    // embedded.mobileprovision：签名的二进制里包着一份 plist
+    let plist = "<?xml version=\\"1.0\\" encoding=\\"UTF-8\\"?><plist version=\\"1.0\\"><dict><key>Entitlements</key><dict><key>g</key><array><string>x</string></array></dict><key>ExpirationDate</key><date>2026-12-29T10:05:33Z</date></dict></plist>"
+    let file = Data([0x30, 0x82, 0x00, 0xff, 0x3c]) + Data(plist.utf8) + Data([0xa0, 0x82, 0x00])
+    same(SignedEntitlements.plist(inProfile: file)?["ExpirationDate"] as? Date, Date(timeIntervalSince1970: 1_798_538_733), "到期的时刻读得出来")
+    same((SignedEntitlements.plist(inProfile: file)?["Entitlements"] as? [String: Any])?["g"] as? [String], ["x"], "App Group 用的权限照样读得出来")
+    ok(SignedEntitlements.plist(inProfile: Data([1, 2, 3])) == nil && SignatureExpiry.end == nil, "没有这份文件：没有到期这回事")
+    same(SignatureExpiry.soon(now + 72 * h, now: now), nil, "还有三天：不说")
+    same(SignatureExpiry.soon(now + 47 * h, now: now), now + 47 * h, "最后 48 小时：说")
+    ok(SignatureExpiry.soon(now - h, now: now) == nil && SignatureExpiry.soon(nil, now: now) == nil, "日期过了还开得了（续过了）、没有日期：不说")
+    ok(SignatureExpiry.selfRenewing(["ALTBundleIdentifier": "us.cuven.tv"])
+      && SignatureExpiry.selfRenewing(["CFBundleURLTypes": [["CFBundleURLSchemes": ["cuven"]], ["CFBundleURLSchemes": ["sidestore-us.cuven.tv"]]]]), "AltStore / SideStore 装的认得出来")
+    ok(!SignatureExpiry.selfRenewing(["CFBundleURLTypes": [["CFBundleURLSchemes": ["cuven"]]]]), "别的工具重签的照常说")
+    let center = UNUserNotificationCenter.current()
+    SignatureExpiry.remind(now + 7 * 24 * h, now: now)
+    ok(center.pending.count == 1 && center.pending.values.first?.wait == 6 * 24 * h, "提前一天响一次")
+    SignatureExpiry.remind(now + 9 * 24 * h, now: now)
+    ok(center.pending.count == 1 && center.pending.values.first?.wait == 8 * 24 * h, "重签以后跟着新日期走，不会有两条")
+    SignatureExpiry.remind(now + 20 * h, now: now)
+    same(center.pending.count, 0, "只剩不到一天：不排（「我的」页已经在说）")
+    SignatureExpiry.remind(now + 9 * 24 * h, now: now)
+    SignatureExpiry.remind(nil, now: now)
+    same(center.pending.count, 0, "换成没有这份文件的包：以前排的撤掉")
+  `, `enum L10n {
+    static let locale = Locale(identifier: "zh_CN")
+    static func monthDay(_ d: Date) -> String { "12 月 29 日" }
+}
+final class UNUserNotificationCenter: @unchecked Sendable {
+    static let shared = UNUserNotificationCenter()
+    static func current() -> UNUserNotificationCenter { shared }
+    var pending: [String: UNNotificationRequest] = [:]
+    func add(_ r: UNNotificationRequest) { pending[r.id] = r }
+    func removePendingNotificationRequests(withIdentifiers ids: [String]) { ids.forEach { pending[$0] = nil } }
+}
+enum UNNotificationSound { case \`default\` }
+final class UNMutableNotificationContent { var title = "", body = "", threadIdentifier = "", sound: UNNotificationSound? }
+struct UNTimeIntervalNotificationTrigger { var timeInterval: TimeInterval, repeats: Bool }
+struct UNNotificationRequest {
+    var id: String, wait: TimeInterval
+    init(identifier: String, content: UNMutableNotificationContent, trigger: UNTimeIntervalNotificationTrigger) { id = identifier; wait = trigger.timeInterval }
+}
+enum SignedEntitlements {
+${(/static func expiration\(\).*/.exec(ws) || [''])[0]}
+${cut(ws, 'private static func provisioning()')}
+${cut(ws, 'static func plist(inProfile')}
+}
+${cut(sg, 'enum SignatureExpiry {')}`]);
+}
+
 // ── 把能单独编的那几个文件编出来跑一遍 ─────────────────────────────
 {
   const cc = [process.env.SWIFTC, 'swiftc'].filter(Boolean).find(c => spawnSync(c, ['--version']).status === 0);

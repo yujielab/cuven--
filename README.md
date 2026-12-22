@@ -205,6 +205,8 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
   `git fetch origin refs/ci/ios-ipa/<分支> && git show FETCH_HEAD:Cuven-unsigned.ipa > Cuven-unsigned.ipa`
 - **安装**：未签名的 IPA 要用自己的 Apple ID 重签：AltStore / SideStore / Sideloadly（免费 Apple ID 的签名 7 天过期，到期重签；
   付费开发者账号一年），或者在支持的系统版本上用 TrollStore。
+  App 自己会提前说（`SignatureExpiry.swift`，日期读包里的 `embedded.mobileprovision`）：前一天发一条本机通知，最后 48 小时「我的」页最上面有一行；
+  AltStore / SideStore 装的不说：它们自己续签、自己提醒，续签以后包里的日期也不会变。
 - **本地开发**：`brew install xcodegen && cd ios && xcodegen generate && open Cuven.xcodeproj`（工程文件不进仓库）。
 - **截图工作流只在手动运行时跑**（主人的规定：平时推送不截图，改完直接编 IPA 在真机上看）：
   - `ios-preview.yml`：在模拟器里连生产接口把主要页面走一遍（`TourTests.swift`）。仓库是公开的，真实片库的截图默认不上传，
