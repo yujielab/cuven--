@@ -1614,7 +1614,7 @@ final class AppModel {
     private func exploreScore(_ v: Video) -> Double {
         var s = meta(v)?.rating.flatMap { $0 > 0 ? $0 : nil } ?? 6.5
         if s >= 7.5 { s += 0.6 }
-        if let y = year(v), y >= Calendar.current.component(.year, from: Date()) - 1 { s += 0.4 }
+        if let y = year(v), y >= FilmYears.current() - 1 { s += 0.4 }
         if watchlist.contains(v.path) { s += 0.5 }
         if let e = playback.entry(v.path), e.fraction > 0.03 { s -= 0.8 }
         return s

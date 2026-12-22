@@ -1388,7 +1388,7 @@ struct PrecacheScan: Sendable {
 enum PrecacheNotice {
     private static let presenter = PrecacheNoticePresenter()
 
-    /// App 开着时也弹横幅（不设的话前台收不到）
+    /// App 开着时也弹横幅（不设的话前台收不到）；点了哪一条也由它收下（请求添加、新片上架的一样）
     static func install() {
         UNUserNotificationCenter.current().delegate = presenter
     }
@@ -1411,6 +1411,8 @@ enum PrecacheNotice {
         // 响铃、弹横幅（用户要求 2026-12-16「…那条『现已可供观看』的通知会响铃、弹横幅 维持」：先改成静默的那一版退回来了）
         c.sound = .default
         c.threadIdentifier = "precache"
+        // 点了打开这一部的详情页（id 就是链接里的路径编号）
+        c.userInfo = [DeepLink.noticeKey: DeepLink.movie(pathID: id).absoluteString]
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "precache-\(id)", content: c, trigger: nil))
     }
 }
@@ -1419,5 +1421,15 @@ final class PrecacheNoticePresenter: NSObject, UNUserNotificationCenterDelegate,
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
                                 withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
         completionHandler([.banner, .list, .sound])
+    }
+
+    /// 点了一条通知：去处写在 userInfo 里（DeepLink.noticeKey），交给界面去（AppNav.notice → RootView.openNotice）。以前只是把 App 打开
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                withCompletionHandler completionHandler: @escaping () -> Void) {
+        if response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+           let link = response.notification.request.content.userInfo[DeepLink.noticeKey] as? String, let url = URL(string: link) {
+            Task { @MainActor in AppNav.shared.notice = url }
+        }
+        completionHandler()
     }
 }

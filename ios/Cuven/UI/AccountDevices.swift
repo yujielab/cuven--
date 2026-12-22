@@ -5,6 +5,8 @@ import SwiftUI
 // 新后端（security.cuven.us）一台设备登录一次就是一条：这里列出来（哪台、怎么登录的、在哪儿、最近什么时候用过），
 // 不认识的可以登出（那台设备下次联网就回到登录页）。新设备登录的提醒邮件里让用户来这里登出。
 // 这台自己不能在这里登出（用页面底下的「退出登录」）。
+// 上面那句话叫人更改密码：清单下面有一颗「更改密码」（ChangePasswordSheet）。以前 App 里没有改密码的地方，
+// 只能退出登录、到登录页点「忘记密码？」，页面上又没说。
 // 修（用户截图 2026-12-21「登录的设备列表和处理管线有问题」）：点「退出登录」回「没有这台设备」——路径里的 id 转义错了
 // （SecurityAPI.removeDevice）；名字一律「iPhone · Cuven」认不出来——登录时改报机型（DeviceModel），这台用本机认出来的机型，
 // 以前登录的那几条去掉「 · Cuven」尾巴；退出成功（或者后端说早就没有这一条）以后重新拉一次清单，和后端对齐。
@@ -19,6 +21,7 @@ struct DevicesSheet: View {
     @State private var confirm: SecurityAPI.Device?
     /// 确认框标题里那台设备的名字：单独存一份，确认框收起时 confirm 清空，标题不会跟着跳成「未知设备」
     @State private var confirmName = ""
+    @State private var changingPassword = false
 
     var body: some View {
         ProfileSheetFrame(title: L("登录的设备"), busy: removing != nil) {
@@ -52,9 +55,20 @@ struct DevicesSheet: View {
                     .frame(maxWidth: .infinity, minHeight: 44)
                     .accessibilityIdentifier("devices-retry")
                 }
+                Button(L("更改密码")) { changingPassword = true }
+                    .font(.body.weight(.semibold))
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .disabled(removing != nil)
+                    .accessibilityIdentifier("devices-change-password")
             }
         }
         .task { await load() }
+        .sheet(isPresented: $changingPassword) {
+            ChangePasswordSheet {
+                status = .success(L("密码已更改。其他设备会退出登录。"))
+                Task { await load(keepStatus: true) }
+            }
+        }
     }
 
     private var placeholder: some View {
@@ -228,5 +242,91 @@ struct DevicesSheet: View {
         status = .success(L("「\(label)」已退出登录"))
         Haptics.success()
         Task { await load(keepStatus: true) }
+    }
+}
+
+/// 更改密码：先输现在的，再输两遍新的（规矩和登录页「设定新密码」同一条：PasswordRule）。
+/// 改好以后后端让别的设备都退出登录，这台留着，并且给账户的电子邮件发一封说明
+private struct ChangePasswordSheet: View {
+    let onChanged: () -> Void
+    private enum Field: Hashable { case current, new, again }
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var current = ""
+    @State private var new = ""
+    @State private var again = ""
+    @State private var saving = false
+    /// 没改成的那一句（红字）；接着打字就收掉
+    @State private var failure: String?
+    @FocusState private var focus: Field?
+
+    private var ready: Bool { !current.isEmpty && PasswordRule.isStrong(new) && new == again }
+
+    /// 按钮上面那一行：没改成的原因；边打边核对的提示是灰字
+    private var status: ProfileStatus {
+        if let failure { return .error(failure) }
+        if !new.isEmpty, let issue = PasswordRule.issue(new) { return .info(issue) }
+        if !again.isEmpty, new != again { return .info(L("两次输入的密码不一致。")) }
+        return .empty
+    }
+
+    var body: some View {
+        ProfileSheetFrame(title: L("更改密码"), busy: saving) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(PasswordRule.hint)
+                    .font(.subheadline)
+                    .foregroundStyle(DSInk.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.bottom, 6)
+                box(L("当前密码"), text: $current, .current)
+                box(L("新密码"), text: $new, .new)
+                box(L("再次输入密码"), text: $again, .again)
+                ProfileStatusLine(status: status)
+                    .padding(.horizontal, 4)
+                ProfilePrimaryButton(title: L("更改密码"), enabled: ready, busy: saving) { save() }
+                    .accessibilityIdentifier("change-password-save")
+            }
+        }
+        .onAppear { focus = .current }
+    }
+
+    private func box(_ title: String, text: Binding<String>, _ f: Field) -> some View {
+        SecureField("", text: text, prompt: Text(title).foregroundStyle(DSInk.tertiary))
+            .textContentType(f == .current ? .password : .newPassword)
+            .submitLabel(f == .again ? .done : .next)
+            .focused($focus, equals: f)
+            .onSubmit { submitted(f) }
+            .onChange(of: text.wrappedValue) { _, _ in failure = nil }
+            .modifier(ProfileFieldStyle(focused: focus == f))
+            .disabled(saving)
+            .accessibilityLabel(title)
+    }
+
+    private func submitted(_ f: Field) {
+        switch f {
+        case .current: focus = .new
+        case .new: focus = .again
+        case .again: save()
+        }
+    }
+
+    private func save() {
+        guard ready, !saving else { return }
+        saving = true
+        failure = nil
+        focus = nil
+        Task {
+            let r = await SecurityAPI.changePassword(current: current, new: new)
+            saving = false
+            switch r {
+            case .success:
+                Haptics.success()
+                onChanged()
+                dismiss()
+            case .failure(let f):
+                failure = f.isNetwork ? L("未接入互联网。请检查网络连接后重试。") : L10n.t(f.message)
+                Haptics.error()
+            }
+        }
     }
 }

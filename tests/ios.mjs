@@ -197,7 +197,7 @@ enum DiskCache { static let dir = FileManager.default.temporaryDirectory.appendi
 enum NewTitles {
     nonisolated(unsafe) static var wanted = true
     nonisolated(unsafe) static var posted: [String] = []
-    static func post(_ body: String) { posted.append(body) }
+    static func post(_ body: String, of new: [Item]) { posted.append(body) }
 ${(/static let window.*/.exec(nt) || [''])[0]}
     @MainActor static var noted: Set<String>?
 ${['struct Item:', 'static func fresh(', 'static func text(', 'static func requested(', 'private static func toldElsewhere(', 'private static func settle(', 'private struct Seen:', 'private static var file:',

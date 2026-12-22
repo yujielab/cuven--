@@ -60,6 +60,8 @@ final class LoginFlow {
     var password = ""
     /// 输入框里的绿勾：认出了这个账户
     private(set) var accountFound = false
+    /// 上一次没查成（没网、服务一时没回）：主按钮换成「重试」。以前那句话叫人重试，按钮却一直是灰的，网好了也没有能点的地方
+    private(set) var lookupFailed = false
     private var faceIDUnavailable = false
 
     // ② 电子邮件
@@ -212,6 +214,7 @@ final class LoginFlow {
         user = ""
         userEmail = ""
         accountFound = false
+        lookupFailed = false
         password = ""
         faceIDUnavailable = false
     }
@@ -236,6 +239,7 @@ final class LoginFlow {
         guard my == seq else { return }
         switch r {
         case .failure(let f):
+            lookupFailed = true
             set(.signin, f.isNetwork ? L("无法连接到 Cuven。请检查网络连接后重试。") : f.message, .bad)
         case .success(let found):
             guard found.exists else {
@@ -262,9 +266,9 @@ final class LoginFlow {
         }
     }
 
-    var primaryTitle: String { mode == .login ? L("登录") : L("继续") }
+    var primaryTitle: String { lookupFailed ? L("重试") : (mode == .login ? L("登录") : L("继续")) }
 
-    var primaryEnabled: Bool { !busy && mode == .login && !password.isEmpty }
+    var primaryEnabled: Bool { !busy && (lookupFailed || (mode == .login && !password.isEmpty)) }
 
     /// 「使用面容 ID 登录」：本机为这个账户开过面容 ID，退出登录时停着
     var faceIDOffered: Bool {
@@ -275,7 +279,9 @@ final class LoginFlow {
     var otpAltTitle: String? { mode == .login ? L("忘记密码？") : nil }
 
     func signinSubmit() async {
-        guard !busy, mode == .login else { return }
+        guard !busy else { return }
+        if lookupFailed { resolveAccount(focusNext: true); return }
+        guard mode == .login else { return }
         await passwordLogin()
     }
 
@@ -715,6 +721,8 @@ struct LoginView: View {
     /// 打开粒子云那一刻的会话：关掉时会话没换，就是点了它下面的「使用账户密码登录」。
     /// 不看 isLoggedIn：预览时会话本来就在（-CuvenLoginLanding 盖在已登录 / 演示会话上），比的是这次有没有换
     @State private var pairBase: AccountSession?
+    /// 为什么要重新登录（在别的设备上被登出、账户停用）：抄一份给落地页。进账号密码流程时 LoginFlow.start 会把原来那句收走
+    @State private var why: String?
 
     var body: some View {
         ZStack {
@@ -728,7 +736,7 @@ struct LoginView: View {
             }
             // 落地页一直留着（只是淡出、时间线停下）：从账号密码、申请页退回来时开场不重放，封面接着流动
             LoginLanding(onPair: openPair, onAccount: openAccount, onEarlyAccess: openEarly,
-                         active: !showAccount && !pairShowing && !showEarly)
+                         notice: L10n.t(why ?? account.signOutNotice), active: !showAccount && !pairShowing && !showEarly)
                 .opacity(showAccount || showEarly ? 0 : 1)
                 .allowsHitTesting(!showAccount && !showEarly)
                 .accessibilityHidden(showAccount || showEarly)
@@ -762,6 +770,7 @@ struct LoginView: View {
     private func enterAccount(animated: Bool) {
         // 流程等用户选了账号密码才建（查预填账户要联网，落地页上不先查）；退回落地页再进来，输过的还在
         if flow == nil {
+            why = account.signOutNotice
             let f = LoginFlow(account: account)
             flow = f
             f.start()

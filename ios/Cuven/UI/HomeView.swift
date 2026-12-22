@@ -56,11 +56,14 @@ struct HomeView: View {
             .toolbar(.hidden, for: .navigationBar)
         }
         .sheet(isPresented: $pairScanning) { PairScanSheet().environment(account).environment(\.colorScheme, .light) }
-        // 分享来的链接（cuven://movie/…）：推进那一部的详情页
-        .onChange(of: model.openRequest) { _, r in
+        // 分享来的链接（cuven://movie/…）、小组件、通知：打开那一部的详情页。整条路径换成它，不往上叠：
+        // 小组件里常常一直是同一部，以前每点一次多压一层一样的，返回要按好几次。
+        // initial：这一页刚重建好（换语言、退出登录后），要去的那一页可能已经在等了
+        .onChange(of: model.openRequest, initial: true) { _, r in
             guard let r else { return }
             model.openRequest = nil
-            path.append(r)
+            if !WatchParty.shared.inRoom { pairScanning = false }
+            path = NavigationPath([r])
         }
         // 头图每 6 小时换一轮（AppModel.resolveHeroes）：从后台回来时跨过了整点，就换上这一轮的
         .onChange(of: scenePhase) { _, p in
@@ -72,7 +75,8 @@ struct HomeView: View {
 
     /// 今年和去年（「2026」「2025」）
     private var homeYears: [Int] {
-        let y = Calendar.current.component(.year, from: Date())
+        // 公历的年份：系统日历选了佛历、日本历、民国历的手机上，Calendar.current 给的是 2569、8、115，这两排整个不出来
+        let y = FilmYears.current()
         return [y, y - 1]
     }
 
@@ -128,8 +132,9 @@ struct HomeView: View {
                 ForEach(HomeCategory.allCases) { c in categoryShelf(c, m) }
                 finale(m)
             }
-            // 直播、短剧：开没开通、频道表 / 平台表（取过一阵内不再取）
-            .task {
+            // 直播、短剧：开没开通、频道表 / 平台表（取过一阵内不再取）。换了登录的人重来一遍：登录页只是盖在上面，
+            // 主页不会重新出现，以前再登录后这两排不见了，换个人登录看到的还是上一个人的收藏、看过的
+            .task(id: account.session?.key) {
                 await LiveStore.shared.refreshIfNeeded()
                 await ShortsStore.shared.refreshIfNeeded()
             }

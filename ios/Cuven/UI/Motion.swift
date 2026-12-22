@@ -51,8 +51,9 @@ struct ZoomStack<Content: View>: View {
             .duoHidesTabBar()
             // 每一页顶上导航栏底下的滚动边缘都是柔和的（渐进式模糊，用户要求不许有硬边界线）
             .dsSoftTopEdge()
-            // 普通推进去的页：退回时这一页跟着系统的转场渐进糊开（侧滑返回的渐进模糊，BlurPop.swift）；缩放推进的那种照旧缩回卡上
-            .navigationDestination(for: Route.self) { RouteView(route: $0).duoHidesTabBar().dsSoftTopEdge().blurPopPage() }
+            // 普通推进去的页：退回时这一页跟着系统的转场渐进糊开（侧滑返回的渐进模糊，BlurPop.swift）；缩放推进的那种照旧缩回卡上。
+            // .id：从外面进来时主页整条路径换成另一部（HomeView），同一层上的页要整个重建——不然上一部的头图、演员、预告片会留在新的这一部上
+            .navigationDestination(for: Route.self) { RouteView(route: $0).id($0).duoHidesTabBar().dsSoftTopEdge().blurPopPage() }
             .navigationDestination(for: ZoomTarget.self) { t in
                 RouteView(route: t.route).navigationTransition(.zoom(sourceID: t, in: ns)).duoHidesTabBar().dsSoftTopEdge()
             }

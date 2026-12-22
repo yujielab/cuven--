@@ -33,6 +33,9 @@ struct LoginLanding: View {
     let onAccount: () -> Void
     /// 标题下面那一行「还没有资格？注册早期预览访问 →」
     let onEarlyAccess: () -> Void
+    /// 为什么要重新登录（在别的设备上被登出、账户停用）：标题下面说一句。以前落地页上什么都没有，人不知道为什么突然被登出；
+    /// 那句话只在点进账号密码、查完账户以后才出现，选光学 ID 登录的一直看不到。平常没有
+    let notice: String?
     /// 落地页在不在屏幕上：进了账号密码流程、粒子云盖着的时候传 false，时间线停下来（回来时封面接着流动，开场不重放）
     var active: Bool
 
@@ -49,12 +52,15 @@ struct LoginLanding: View {
     @State private var running = true
     /// 量到的标题一行高（动态字体放大时据此把字和图标往上挪，不压到按钮）
     @State private var titleHeight: CGFloat = 0
+    /// 量到的 notice 有多高（窄屏、大字号时折成两行）；没有那句就是 0
+    @State private var noticeHeight: CGFloat = 0
 
     init(onPair: @escaping () -> Void, onAccount: @escaping () -> Void, onEarlyAccess: @escaping () -> Void = {},
-         active: Bool = true) {
+         notice: String? = nil, active: Bool = true) {
         self.onPair = onPair
         self.onAccount = onAccount
         self.onEarlyAccess = onEarlyAccess
+        self.notice = notice
         self.active = active
     }
 
@@ -67,7 +73,7 @@ struct LoginLanding: View {
             let ins = geo.safeAreaInsets
             let size = CGSize(width: geo.size.width + ins.leading + ins.trailing,
                               height: geo.size.height + ins.top + ins.bottom)
-            let layout = LoginLandingLayout(size: size, safe: ins).fitted(titleHeight: titleHeight)
+            let layout = LoginLandingLayout(size: size, safe: ins).fitted(titleHeight: titleHeight, noticeHeight: notice == nil ? 0 : noticeHeight)
             // 用户要求 iPhone Duo 上海报从屏幕边上出来：折起时顶上没有灵动岛、状态栏在侧边那一列（顶上没有安全区，侧边有一大块）
             let edgeStart = ins.top < 30 && max(ins.leading, ins.trailing) > 30
             TimelineView(.animation(minimumInterval: frameInterval, paused: !running || scenePhase != .active || introDone)) { tl in
@@ -152,9 +158,10 @@ struct LoginLanding: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
             // 前景只在开场那 1.17 秒里变：时间截住以后每帧传进去的都一样，SwiftUI 不再重算它（Equatable）
-            LoginLandingForeground(t: min(t, LandingRise.frozen), layout: layout, reduceMotion: reduceMotion,
+            LoginLandingForeground(t: min(t, LandingRise.frozen), layout: layout, reduceMotion: reduceMotion, notice: notice,
                                    onPair: onPair, onAccount: onAccount, onEarlyAccess: onEarlyAccess,
-                                   measured: { v in if abs(titleHeight - v) > 0.5 { titleHeight = v } })
+                                   measured: { v in if abs(titleHeight - v) > 0.5 { titleHeight = v } },
+                                   noticeMeasured: { v in if abs(noticeHeight - v) > 0.5 { noticeHeight = v } })
                 .equatable()
                 // 动态字体放到 xxLarge 为止（标题一行、按钮一行，再大就挤了）
                 .dynamicTypeSize(...DynamicTypeSize.xxLarge)
@@ -202,6 +209,8 @@ struct LoginLandingLayout: Equatable, Sendable {
     var textWidth: CGFloat
     /// 标题这一行的上沿
     var textTop: CGFloat
+    /// 为什么要重新登录那一句的上沿（紧跟在标题下面；没有那句时用不上）
+    var noticeTop: CGFloat = 0
     /// 字号（动态字体在前景里再乘上去）
     var titleSize: CGFloat
     var labelSize: CGFloat
@@ -271,11 +280,12 @@ struct LoginLandingLayout: Equatable, Sendable {
     /// 那一行字的字号：比按钮上的字小 2 点（14–16）
     var linkSize: CGFloat { max(14, labelSize - 2) }
 
-    /// 按量到的字高再排一遍：标题（动态字体放大、矮窗口）压到按钮时字往上让，图标跟着让
-    func fitted(titleHeight: CGFloat) -> LoginLandingLayout {
+    /// 按量到的字高再排一遍：标题（动态字体放大、矮窗口）压到按钮时字往上让，图标跟着让。
+    /// 有「为什么要重新登录」那一句时它和标题算一块：放得下就标题不动，下面那行字往下让一点；放不下一起往上让
+    func fitted(titleHeight: CGFloat, noticeHeight: CGFloat = 0) -> LoginLandingLayout {
         var lay = self
         let th = titleHeight > 1 ? titleHeight : estimatedTitleHeight
-        let block = th
+        let block = th + (noticeHeight > 1 ? noticeHeight + 6 : 0)
         let iconGap: CGFloat = compact ? 12 : 14
         // 标题和主按钮之间要放得下那一行字（点按区域 44 点，上下再各让 2 点）
         let linkRoom = linkHeight + 4
@@ -302,6 +312,7 @@ struct LoginLandingLayout: Equatable, Sendable {
             lay.iconRect = CGRect(x: centerX - s / 2, y: lay.textTop - iconGap - s, width: s, height: s)
         }
         lay.titleCenterY = lay.textTop + th / 2
+        lay.noticeTop = lay.textTop + th + 6
         lay.linkCenterY = (lay.textTop + block + primaryTop) / 2
         return lay
     }
@@ -314,31 +325,37 @@ private struct LoginLandingForeground: View, Equatable {
     let t: Double
     let layout: LoginLandingLayout
     let reduceMotion: Bool
+    /// 为什么要重新登录（平常没有）
+    let notice: String?
     let onPair: () -> Void
     let onAccount: () -> Void
     let onEarlyAccess: () -> Void
-    /// 量到的标题一行高
+    /// 量到的标题一行高、notice 多高
     let measured: (CGFloat) -> Void
+    let noticeMeasured: (CGFloat) -> Void
 
     /// 动态字体：字号按系统设置放大（外面限到 xxLarge）
     @ScaledMetric(relativeTo: .title) private var titleScale: CGFloat = 100
     /// 按钮上的字跟正文一起放大
     @ScaledMetric(relativeTo: .body) private var bodyScale: CGFloat = 100
 
-    init(t: Double, layout: LoginLandingLayout, reduceMotion: Bool, onPair: @escaping () -> Void,
-         onAccount: @escaping () -> Void, onEarlyAccess: @escaping () -> Void, measured: @escaping (CGFloat) -> Void) {
+    init(t: Double, layout: LoginLandingLayout, reduceMotion: Bool, notice: String?, onPair: @escaping () -> Void,
+         onAccount: @escaping () -> Void, onEarlyAccess: @escaping () -> Void, measured: @escaping (CGFloat) -> Void,
+         noticeMeasured: @escaping (CGFloat) -> Void) {
         self.t = t
         self.layout = layout
         self.reduceMotion = reduceMotion
+        self.notice = notice
         self.onPair = onPair
         self.onAccount = onAccount
         self.onEarlyAccess = onEarlyAccess
         self.measured = measured
+        self.noticeMeasured = noticeMeasured
     }
 
     /// 只比数值（回调不比）：开场放完以后每帧都相等，不再重算
     nonisolated static func == (a: LoginLandingForeground, b: LoginLandingForeground) -> Bool {
-        a.t == b.t && a.layout == b.layout && a.reduceMotion == b.reduceMotion
+        a.t == b.t && a.layout == b.layout && a.reduceMotion == b.reduceMotion && a.notice == b.notice
     }
 
     var body: some View {
@@ -357,6 +374,20 @@ private struct LoginLandingForeground: View, Equatable {
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { v in measured(v) }
                 .frame(width: lay.textWidth)
                 .offset(x: lay.centerX - lay.textWidth / 2, y: lay.textTop)
+
+            if let notice {
+                Text(notice)
+                    .font(.system(size: lay.linkSize * kb, weight: .medium))
+                    .foregroundStyle(Color.white.opacity(0.82))
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("login-signed-out-notice")
+                    .accessibilitySortPriority(2.8)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { v in noticeMeasured(v) }
+                    .frame(width: lay.textWidth)
+                    .offset(x: lay.centerX - lay.textWidth / 2, y: lay.noticeTop)
+            }
 
             // 用户要求（示意图选了 C）：标题和主按钮之间一行字，点进「注册早期预览访问」（EarlyAccess.swift）
             LandingLink(fontSize: lay.linkSize * kb, height: lay.linkHeight, action: onEarlyAccess)

@@ -32,7 +32,9 @@ final class DetailArcAnchor {
     /// 「播放」那一行的左边（窗口坐标）：展开的胶囊往左长到这里；还没量到是 0
     var leading: CGFloat = 0
     /// 展开着（和刚收起那一会儿）：后面的页面往后退（缩一点），那一格的框跟着变，「+」不能跟着挪——这时不再更新 rect
-    @ObservationIgnored var frozen = false
+    @ObservationIgnored var frozen = false { didSet { if !frozen { catchUp() } } }
+    /// 冻着时那一格、那一行挪到了哪（WebDetail 的 place / catchUp）
+    @ObservationIgnored var held: (rect: CGRect?, leading: CGFloat?) = (nil, nil)
 }
 
 struct DetailArcMenuLayer: View {
