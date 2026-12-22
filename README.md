@@ -227,7 +227,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 | `/stream`、`/stream/<文件名>?path=` | 直链：Range、上游对冲、静默重连；MP4 / MOV 带 `safari=1` 时就地改 FourCC |
 | `/hls/<exp>.<sig>.<path>/master.m3u8` 及其下 | MKV → fMP4 HLS；同一前缀下的 `info.json` 是识别结果 |
 | `/api/stream-sign?path=` | 换签名直链，多回一个 `hls` 字段 |
-| `/api/all`、`/api/list?path=`、`/api/gen`、`/api/refresh` | 片库清单（带库指纹）、某个文件夹、库版本指针、手动刷新 |
+| `/api/all`、`/api/list?path=`、`/api/gen`、`/api/refresh` | 片库清单（带库指纹）、某个文件夹、库版本指针、手动刷新（5 分钟一次，带后台口令的不限） |
 | `/api/tmdb`、`/api/tmdb-batch`（POST）、`/api/tmdb/season`、`/api/tmdb/person` | TMDB 元数据；批接口认文件名，也认 `{ id, type }`（v25.6）。带 `lang=en`（批接口写在请求体里）要英文那一份（v25.25，见下面「v25.25：内容语言」） |
 | `/api/tv`、`/api/tv/episodes?path=` | 剧集表、分集表 |
 | `/api/atv/hero`、`/api/atv/art`（POST）、`/api/atv/lookup`、`/api/atv/search` | Apple TV 素材 |
@@ -236,9 +236,10 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 | `/api/auto/sync`（POST） | `/auto` 马上收录、按追踪码 / TMDB 编号找位置 |
 | `/api/edge`、`/api/edge/ping?b=` | 入口自检（colo、RTT、入口清单）、测速探针 |
 | `/api/app/runtime` | App「获取软件更新」的运行时配置（v25.7） |
-| `/api/dupes`、`/api/dupes/prune`（POST，要 `confirm`）、`/dupes` | 重复影片列表、清理、页面 |
+| `/api/dupes`、`/dupes` | 重复影片列表、页面（只看，清理在后台「片库体检」） |
+| `/api/dupes/prune`（POST，要 `confirm`）、`/api/dupes?mail=1` | 清理、把报告发到邮箱；要后台口令（`Authorization: Bearer <OS_ADMIN_TOKEN>`，v25.34） |
 | `/dbx/webhook` | Dropbox 变更推送（Dropbox 自己的签名） |
-| `/health` | 健康页，不用登录 |
+| `/health` | 健康页，不用登录（所以不写是谁的账号） |
 | `/`、`/watch` | 自带的首页与播放页 |
 
 定时任务（`scheduled`）：增量预热片库（约每 30 分钟做一次全量对账）、剧集表、每天一次的重复影片巡检。

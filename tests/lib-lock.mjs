@@ -139,7 +139,9 @@ const admin = async (sub, method = 'GET', body) => {
 };
 const cron = async () => { await H.worker.scheduled({ scheduledTime: Date.now() }, H.env, H.ctx); await settle(); };
 const allPaths = async () => ((await get('/api/all')).body?.videos || []).map(v => v.path).sort();
-const tvList = async (refresh) => ((await get('/api/tv' + (refresh ? '?refresh=1' : ''))).body?.series || []);
+// 强制重列：不带后台口令的 5 分钟只算一次（v25.34），这里一口气要列好几遍，都带着口令
+const BEARER = { authorization: 'Bearer ' + H.env.OS_ADMIN_TOKEN };
+const tvList = async (refresh) => ((await get('/api/tv' + (refresh ? '?refresh=1' : ''), BEARER)).body?.series || []);
 const sha1 = s => crypto.createHash('sha1').update(s).digest('hex');
 
 // ── 片库：电影 3 部、剧集 1 季 2 集、/auto 1 部
@@ -176,14 +178,14 @@ move('/ram2/Show.S01/Show.S01E02.mkv', '/ram2/Show/Season 1/Show.S01E02.mkv');
 put('/auto/Fresh.2025.mkv', 'id:f');
 
 await cron();
-await H.call('/api/refresh', 'GET', { Cookie: cookie }); await settle();
+await H.call('/api/refresh', 'GET', { Cookie: cookie, ...BEARER }); await settle();
 paths = await allPaths();
 ok(paths.includes('/ram/Alpha.2020.1080p.mkv') && paths.includes('/ram/Beta.2021.2160p.mkv') && !paths.includes('/ram/Delta.2022.mkv'),
   '锁着：片库照锁定时的样子（cron、手动刷新都不动）', paths);
 ok(paths.includes('/auto/Fresh.2025.mkv'), '锁着：/auto 新传的照样上架', paths);
 tvs = await tvList(true);
 ok(tvs.length === 1 && /show\.s01$/i.test(tvs[0].path) && tvs[0].episodes === 2, '锁着：剧集表照锁定时的样子（?refresh=1 也不重列）', tvs.map(s => [s.path, s.episodes]));
-const prune = await H.call('/api/dupes/prune?confirm=1', 'POST', { Cookie: cookie });
+const prune = await H.call('/api/dupes/prune?confirm=1', 'POST', { Cookie: cookie, ...BEARER });
 ok(prune.status === 423, '锁着：清理重复回 423', prune.status);
 ok(D.deletes === 0, '锁着：一个文件都没删');
 
@@ -220,7 +222,7 @@ ok(pairs.get('/ram/Alpha.2020.1080p.mkv') === '/ram/Sci-Fi/Alpha.2020.1080p.mkv'
   '挪动表：App 拿得到 旧路径 → 新路径', mv.body);
 tvs = await tvList(true);
 ok(tvs.length === 1 && /show\/season 1$/i.test(tvs[0].path) && tvs[0].episodes === 2, '解锁：剧集表重扫到新目录', tvs.map(s => [s.path, s.episodes]));
-ok((await H.call('/api/dupes/prune?confirm=1', 'POST', { Cookie: cookie })).status !== 423, '解锁：清理重复不再被挡');
+ok((await H.call('/api/dupes/prune?confirm=1', 'POST', { Cookie: cookie, ...BEARER })).status !== 423, '解锁：清理重复不再被挡');
 m = await (await H.call(`/hls/${H.token('/ram/Alpha.2020.1080p.mkv')}/master.m3u8`)).text();
 ok(m.startsWith('#EXTM3U'), '解锁后：拿着旧路径的 App 也播得了', m.slice(0, 120));
 
@@ -302,7 +304,7 @@ ok(rs.status === 200 && rs.body.extra.length === 2, '文件夹：以后还能再
 ok((await allPaths()).includes('/ram-pack2/Eta.2024.mkv'), '没锁着：加上以后马上整库重列');
 D.files.delete('/ram-pack2/eta.2024.mkv');
 D.log.push({ '.tag': 'deleted', name: 'Eta.2024.mkv', path_display: '/ram-pack2/Eta.2024.mkv', path_lower: '/ram-pack2/eta.2024.mkv' });
-await H.call('/api/refresh', 'GET', { Cookie: cookie }); await settle();
+await H.call('/api/refresh', 'GET', { Cookie: cookie, ...BEARER }); await settle();
 st = await admin('state');
 paths = await allPaths();
 ok(st.body.lib.missing.includes('/ram-pack2') && paths.includes('/ram-pack1/Epsilon.2023.mkv') && paths.includes('/ram/Zeta.2024.mkv'),

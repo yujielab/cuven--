@@ -1,5 +1,11 @@
 /**
- * Dropbox Video Proxy — Cloudflare Worker (v25.33 · 2026-12-22)
+ * Dropbox Video Proxy — Cloudflare Worker (v25.34 · 2026-12-22)
+ *
+ * v25.34 —— 收口：会改东西的接口要后台的口令（Authorization: Bearer <OS_ADMIN_TOKEN>），App、网页、请求添加都不用改
+ *           · /api/dupes/prune（删重复的影片）、/api/dupes?mail=1（发报告）只有后台能叫；/dupes 那一页只看，清理去后台「片库体检」
+ *           · /api/refresh、/api/tv?refresh=1（从头重列）5 分钟一次，后台带着口令来的不限；上映提醒一个人对一部片只存一份
+ *           · 播放、字幕、列文件夹只认片库文件夹里的影片和字幕（libPathOk）；别的和「挪走了」一样回 404 moved
+ *           · /health 只说账号通不通，不写是谁的
  *
  * v25.33 —— 片库自动清理：审查查出的 21 处（回包带 guard: 2，后台看到它才真删）
  *           · 删之前现场再看一眼留下的那份：不在了、大小变了就不删，清单马上重列；有一份量不出片长也不删（内容一个字节不差的除外）
@@ -656,10 +662,10 @@
  *       真删了东西一定发信
  *
  *   新增端点
- *     GET  /dupes                    重复列表页（玻璃卡片 + 一键清理）
+ *     GET  /dupes                    重复列表页（只看；清理在后台「片库」）
  *     GET  /api/dupes                报告 JSON（键含 gen，边缘可长缓存）
- *     GET  /api/dupes?mail=1         立刻邮件发我
- *     POST /api/dupes/prune?confirm=<gen|1>   执行清理并发信
+ *     GET  /api/dupes?mail=1         立刻邮件发我（后台口令，v25.34）
+ *     POST /api/dupes/prune?confirm=<gen|1>   执行清理并发信（后台口令，v25.34）
  *
  *   新增环境变量（全可选；默认只报告不删）
  *     DUPE_AUTO_PRUNE="1" 每日自动清理   DUPE_HOUR="1" 巡检 UTC 时
@@ -993,7 +999,7 @@ export default {
         case '/api/featured':   return cors(await handleFeatured(url, env, ctx));
         case '/api/tmdb':       return cors(await handleTmdb(url, env, ctx));
         // 剧集（TV_FOLDER，默认 /ram2）：剧集表 / 分集表 / TMDB 一季的分集信息
-        case '/api/tv':          return cors(await handleTv(url, env, ctx));
+        case '/api/tv':          return cors(await handleTv(request, url, env, ctx));
         case '/api/tv/episodes': return cors(await handleTvEpisodes(url, env, ctx));
         case '/api/tmdb/season': return cors(await handleTmdbSeason(url, env, ctx));
         // 演员个人页（App）：简介、出生、出生地 + 全部作品的编号（App 拿去和片库对）
@@ -1014,7 +1020,7 @@ export default {
         // 片库全部电影的 Apple TV 素材（海报 / 横版 / 背景 / 竖版 / 字标），前端按批问，TMDB 兜底
         case '/api/atv/art':            return cors(await handleAtvArt(request, url, env, ctx));
         case '/api/coming-soon/remind': return cors(await handleRemind(request, env, ctx));
-        case '/api/refresh':    return cors(await handleRefreshCache(env, ctx));
+        case '/api/refresh':    return cors(await handleRefreshCache(request, env, ctx));
         // v25.1：请求添加刚传进 /auto 的片子马上收录（App 立即能播放）
         case '/api/auto/sync':  return cors(await handleAutoSync(request, url, env, ctx));
         case '/api/lib/moves':  return cors(await handleLibMoves(env));
@@ -1229,9 +1235,25 @@ function convertToWebVtt(text, ext) {
   return out.join('\n');
 }
 
+/**
+ * 外面给的路径能不能碰（v25.34）：只认片库的文件夹里的文件（电影的几个文件夹、剧集、/auto），而且得是影片（sub = 外挂字幕）。
+ * Dropbox 里别的东西一律当没有；以前不看，知道路径就能读到。
+ * 片库锁着时挪走的、解锁以后挪了位置的，App 手里还是旧路径：旧路径在这几个文件夹里的照样认；
+ * 连文件夹都换掉了的，看锁定那一刻记下的那份名单（只有片库里的影片）。
+ */
+async function libPathOk(env, p, sub = false) {
+  const s = String(p || '');
+  if (!s.startsWith('/') || /\/\.{1,2}(\/|$)/.test(s)) return false;
+  const name = s.slice(s.lastIndexOf('/') + 1);
+  if (sub ? !SUB_EXTS.has(getExt(name)) : !isVideoName(name)) return false;
+  // 电影的主文件夹是空的 = 整个 Dropbox 都是片库（没设 ROOT_FOLDER 的）；剧集、/auto 空的是没开，不算
+  if ((await libRoots(env)).some(r => pathUnder(s, r)) || [tvRoot(env), autoRoot(env)].some(r => r && pathUnder(s, r))) return true;
+  return !sub && !!await lockIdOf(env, s).catch(() => null);
+}
+
 async function handleSubsList(url, env, ctx) {
   const filePath = url.searchParams.get('path') || '';
-  if (!filePath) return jsonResponse({ subs: [] });
+  if (!filePath || !await libPathOk(env, filePath)) return jsonResponse({ subs: [] });
   const slash = filePath.lastIndexOf('/');
   const folder = slash > 0 ? filePath.slice(0, slash) : (libMainRoot(env));
   const fileName = filePath.slice(slash + 1);
@@ -1318,8 +1340,11 @@ async function subsOnline(filePath, fileName, stem, subFiles, env, ctx, waitMs) 
 async function handleSubVtt(url, env, ctx) {
   const filePath = url.searchParams.get('path') || '';
   if (!filePath) return new Response('Missing path', { status: 400 });
+  const online = url.searchParams.get('os') === '1';
+  if (!online && !SUB_EXTS.has(getExt(filePath))) return new Response('Unsupported subtitle format', { status: 400 });
+  if (!await libPathOk(env, filePath, !online)) return new Response('Not found', { status: 404 });
   // OpenSubtitles 找来的那一条（path 是视频本身）
-  if (url.searchParams.get('os') === '1') {
+  if (online) {
     const empty = () => new Response('WEBVTT\n', { headers: { 'Content-Type': 'text/vtt; charset=utf-8', 'Cache-Control': 'no-store' } });
     if (!osOn(env)) return empty();
     const linkData = await getTempLink(filePath, env, ctx);
@@ -1341,8 +1366,6 @@ async function handleSubVtt(url, env, ctx) {
     });
   }
   const ext = getExt(filePath);
-  if (!SUB_EXTS.has(ext)) return new Response('Unsupported subtitle format', { status: 400 });
-
   const { g } = await ptrGet(env);
   const ck = new Request(`${SUB_CACHE}?p=${encodeURIComponent(filePath)}&g=${g}&c=${SUB_CLEAN_V}`);
   const cache = caches.default;
@@ -1996,7 +2019,7 @@ function osVttFull(cues, dur) {
   return out.join('\n');
 }
 
-const STREAM_VER = 'v25.33';
+const STREAM_VER = 'v25.34';
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 //  v25.17：OpenSubtitles 上所有语言的字幕（目录 + 有人选了才下载）、增强搜索、调用记录（后台诊断）
@@ -5042,7 +5065,20 @@ async function handleAutoSync(request, url, env, ctx) {
 //  /api/refresh
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-async function handleRefreshCache(env, ctx) {
+// v25.34：强制重列（/api/refresh、/api/tv?refresh=1）要把 Dropbox 的文件夹从头列一遍，又谁都能叫：
+// 后台带着口令来的不限；别人 5 分钟一次（记在 R2 里，各机房算在一起），太勤的照平常的给
+const REFRESH_GAP_MS = 5 * 60_000;
+async function refreshSlot(request, env, what) {
+  if (!adminGate(request, env)) return true;
+  const key = `refresh-last/${what}.json`;
+  const last = await r2GetJson(env, key);
+  if (last && Date.now() - last.at < REFRESH_GAP_MS) return false;
+  await r2PutJson(env, key, { at: Date.now() });
+  return true;
+}
+
+async function handleRefreshCache(request, env, ctx) {
+  if (!await refreshSlot(request, env, 'lib')) return jsonResponse({ ok: true, skipped: true, message: '几分钟前刚刷新过' }, 200, { 'Cache-Control': 'no-store' });
   // 与 cron 共用 warm 路径；手动刷新语义 = 「我改了片库，且不信任任何缓存」
   //   → full: 全量重列（不吃游标）  force: hero/featured 弃用复用与记忆表重建
   const warmed = await singleFlight('warm', () => warmCaches(env, { force: true, full: true }));
@@ -5548,10 +5584,10 @@ async function libReport(env, ctx) {
 //       损失有天花板，且下一轮巡检前你已经收到邮件
 //
 //  端点
-//    GET  /dupes                     重复列表页（可视化 + 一键清理）
+//    GET  /dupes                     重复列表页（只看；清理在后台「片库」）
 //    GET  /api/dupes                 报告 JSON（键含 gen，边缘可长缓存）
-//    GET  /api/dupes?mail=1          立刻把当前列表邮件发我
-//    POST /api/dupes/prune?confirm=<gen|1>   执行清理（并发信）
+//    GET  /api/dupes?mail=1          立刻把当前列表邮件发我（要后台口令）
+//    POST /api/dupes/prune?confirm=<gen|1>   执行清理（并发信；要后台口令）
 //      confirm 用 gen：确认的就是你刚看到的那一份列表；片库中途变了
 //      → 409 并回新报告，绝不「按旧列表删新文件」
 //
@@ -6867,15 +6903,15 @@ function dupeMailHTML(report, prune) {
   return mailShell({
     heading: prune ? '重复影片已清理 · Duplicates cleaned' : '发现重复影片 · Duplicates found',
     zh: prune
-      ? `影库巡检已完成清理：每组只保留体积最大的那一个文件，其余移入 Dropbox 回收站（<b>30 天内可还原</b>）。明细见下。`
-      : `影库巡检发现下列重复影片，本次<b>未做任何删除</b>。打开 <b>/dupes</b> 可一键清理，或设 <b>DUPE_AUTO_PRUNE=1</b> 让每日巡检自动执行。`,
+      ? `影库巡检已完成清理：每组只保留规格最高的那一个文件，其余移入 Dropbox 回收站（<b>30 天内可还原</b>）。明细见下。`
+      : `影库巡检发现下列重复影片，本次<b>未做任何删除</b>。后台的片库自动清理会按规矩处理，不用你动手；想现在就清，到 <b>security.cuven.us 的「片库体检」</b>。`,
     en: prune
-      ? `Cleanup complete — the largest file in each group was kept, the rest moved to the Dropbox trash and recoverable for 30 days.`
-      : `The library scan found the duplicates listed below. <b style="color:#000000">Nothing was deleted.</b> Open /dupes to clean them up in one tap.`,
+      ? `Cleanup complete — the best version in each group was kept, the rest moved to the Dropbox trash and recoverable for 30 days.`
+      : `The library scan found the duplicates listed below. <b style="color:#000000">Nothing was deleted.</b> The console cleans them up on its own; to do it now, open 片库体检 at security.cuven.us.`,
     rows,
     list: dupeListHTML(report.groups) + more,
-    footZh: '保留规则：同一部片一律保留体积最大的文件，同规格与跨规格一致；「降规格」表示保留者分辨率低于被删者。不同版本（导演剪辑 / 加长 / 未删减 / 公映）视为不同影片，不参与合并。',
-    footEn: 'Rule: keep the largest file per title, regardless of spec. Different cuts are treated as different films.',
+    footZh: '保留规则：同一部片保留规格最高的文件，规格一样留体积大的；「降规格」表示保留者分辨率低于被删者。不同版本（导演剪辑 / 加长 / 未删减 / 公映）视为不同影片，不参与合并。',
+    footEn: 'Rule: keep the best version per title; same spec keeps the larger file. Different cuts are treated as different films.',
   });
 }
 
@@ -6916,6 +6952,8 @@ async function dupeMail(env, report, prune) {
 async function handleDupes(url, request, env, ctx) {
   const t = timer();
   const wantMail = url.searchParams.get('mail') === '1';
+  // v25.34：发信只有后台能叫：以前谁打开这个地址都会给主人发一封，没有上限
+  if (wantMail) { const gate = adminGate(request, env); if (gate) return gate; }
   const minMb = envInt(url.searchParams.get('minMb'), dupeMinMb(env), 0, 1_000_000);
   const { g } = await ptrGet(env);
   const inm = request?.headers?.get('If-None-Match');
@@ -6969,6 +7007,9 @@ async function handleDupePrune(request, url, env, ctx) {
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'POST required', hint: 'POST /api/dupes/prune?confirm=<gen|1>' }, 405);
   }
+  // v25.34：会删文件，只有后台能叫（Authorization: Bearer <OS_ADMIN_TOKEN>）。后台「片库」自己会清，规矩也更细（分版本、语言，能撤）
+  const gate = adminGate(request, env);
+  if (gate) return gate;
   // v25.18：片库锁着（正在整理 /ram）：一个文件都不删
   if (await libLock(env, true)) return jsonResponse({ error: 'locked', message: '片库锁定中：解锁以后再清理重复影片' }, 423, { 'Cache-Control': 'no-store' });
   // CSRF：Cookie 是 SameSite=Lax（跨站 POST 本就不带），再加一道同源校验。
@@ -7141,11 +7182,8 @@ async function handleHealth(env, request) {
     env.FILE_CACHE ? env.FILE_CACHE.head(R2_KEY) : null,
   ]);
 
-  if (acctP.status === 'fulfilled' && acctP.value) {
-    // 健康页不需要登录：邮箱只露首字母与域名
-    const em = String(acctP.value.email || '').replace(/^(.)[^@]*(@.*)$/, '$1***$2');
-    c.account = `${acctP.value.name?.display_name} (${em})`;
-  }
+  // 自检页谁都能看：只说账号通不通，不写是谁的（以前写着名字和半个邮箱）。用的是哪个号，后台「片库」里看
+  if (acctP.status === 'fulfilled' && acctP.value) c.account = true;
   if (listP.status === 'fulfilled' && listP.value) {
     const entries = listP.value.entries || [];
     c.folder = `${entries.filter(e => e['.tag'] === 'folder').length} dirs, ${entries.length} items`;
@@ -7190,7 +7228,7 @@ function healthHTML(c, status) {
 .ok{background:rgba(48,209,88,.12);color:#30D158}.fail{background:rgba(255,69,58,.12);color:#FF453A}a{display:block;text-align:center;margin-top:12px;color:#0A84FF;text-decoration:none;font-size:14px}</style>
 <body><div class=c>
 <div class=r><span class=l>Token</span><span>${c.token ? '✅' : '❌'}</span></div>
-<div class=r><span class=l>Account</span><span>${c.account || '—'}</span></div>
+<div class=r><span class=l>Account</span><span>${c.account ? '✅' : '—'}</span></div>
 <div class=r><span class=l>Folder</span><span>${c.folder || '—'}</span></div>
 <div class=r><span class=l>Videos</span><span>${c.videos}</span></div>
 <div class=r><span class=l>R2 Cache</span><span>${c.r2 ? '✅' : '—'}</span></div>
@@ -7218,6 +7256,8 @@ async function handleList(url, request, env, ctx) {
   const roots = await libRoots(env);
   const inExtra = sub.startsWith('/') && roots.slice(1).some(r => pathUnder(sub, r));
   const folder = inExtra ? sub : sub ? `${root}${sub}` : root;
+  // v25.34：拼出来的不能跑到片库文件夹外面（/ram 后面接 -x 就成了 /ram-x）
+  if (sub && !inExtra && (!pathUnder(folder, root) || /\/\.{1,2}(\/|$)/.test(folder))) return jsonResponse({ error: 'Not found' }, 404, { 'Cache-Control': 'no-store' });
   // 根目录那一页把额外的文件夹也列出来（网页版从这里进）
   const extraDirs = !sub && roots.length > 1
     ? roots.slice(1).map(r => ({ name: r.split('/').pop(), path: r, type: 'folder', size: 0, modified: null, added: null })) : [];
@@ -8427,6 +8467,7 @@ async function handleRemind(request, env, ctx) {
 
   const id = String(b?.id || '').slice(0, 80);
   if (!id) return jsonResponse({ error: 'Missing id' }, 400);
+  if (!/^(\d{1,10}|cs-[\w-]{1,40})$/.test(id)) return jsonResponse({ error: 'Bad id' }, 400);
   const entry = {
     id,
     title:  String(b?.title  || '').slice(0, 200),
@@ -8436,8 +8477,8 @@ async function handleRemind(request, env, ctx) {
   };
 
   if (env.FILE_CACHE) {
-    // padStart(9)：base36 毫秒时间戳定宽到公元 5000+，保证字典序 = 时间序
-    const key = `${REMIND_PREFIX}${Date.now().toString(36).padStart(9, '0')}-${crypto.randomUUID().slice(0, 8)}.json`;
+    // v25.34：一个人对一部片只有一份（最后一次说了算）；以前每按一下就多存一份，没有尽头
+    const key = `${REMIND_PREFIX}${id}-${(await osKeyOf(`${id}|${entry.email.toLowerCase()}`)).slice(0, 16)}.json`;
     ctx?.waitUntil?.(
       env.FILE_CACHE.put(key, JSON.stringify(entry), {
         httpMetadata: { contentType: 'application/json' },
@@ -10032,9 +10073,9 @@ async function tvData(env, ctx, force) {
   return singleFlight('tv-scan', () => tvRefresh(env, ctx, { fresh: !!force }));
 }
 
-async function handleTv(url, env, ctx) {
+async function handleTv(request, url, env, ctx) {
   let d;
-  try { d = await tvData(env, ctx, url.searchParams.get('refresh') === '1'); }
+  try { d = await tvData(env, ctx, url.searchParams.get('refresh') === '1' && await refreshSlot(request, env, 'tv')); }
   catch (e) {
     console.error('tv:', e && e.message);
     return jsonResponse({ series: [], error: 'tv folder unavailable' }, 503, { 'Cache-Control': 'no-store' });
@@ -11287,6 +11328,8 @@ async function handleStream(url, request, env, ctx) {
   const t = timer();
   const filePath = url.searchParams.get('path');
   if (!filePath) return new Response('Missing path', { status: 400, headers: CORS_HEADERS });
+  // v25.34：不在片库文件夹里的、不是影片的，和「挪走了、找不回来」一样回（App 刷新片库）
+  if (!await libPathOk(env, filePath)) return streamFailure(t, 'moved', 404, 0);
 
   // 1. 临时链接（缓存 + 合并）
   let linkData;
@@ -16717,6 +16760,7 @@ async function handleHls(url, request, env, ctx) {
   if (env.HLS_DISABLE === '1') return hlsFail(404, 'HLS disabled');
   const filePath = tok.path;
   if (!hlsEligible(filePath)) return hlsFail(415, 'only MKV is remuxed to HLS');
+  if (!await libPathOk(env, filePath)) return hlsFail(404, 'moved');   // v25.34：只播片库文件夹里的
   let linkData;
   try { linkData = await getTempLink(filePath, env, ctx); }
   catch (e) {
@@ -17279,7 +17323,7 @@ async function handleWatch(url, request, env, ctx) {
 
   // 只在本页入口就是实际起播入口时预热。若 Cookie 选了另一入口，本 colo 的
   // 连接池无法帮助另一 colo，预热反而只会多打一条 Dropbox API 请求。
-  if (fp && host === selfHost) {
+  if (fp && host === selfHost && await libPathOk(env, fp)) {
     ctx?.waitUntil?.(prewarmStream(fp, env, ctx).catch(() => {}));
   }
   // 探针签名：别的入口是别的 hostname，Cookie 带不过去，只能签名过门
@@ -18118,8 +18162,7 @@ bootstrap().catch(function(){useOriginFallback();V.src=playSrc();V.load()});
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 //  /dupes — 重复影片列表页
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-//  页面本身零数据、可缓存；数据现取 /api/dupes（带 Cookie）。
-//  「执行清理」把当前列表的 gen 作为 confirm 回传 —— 你点的就是你看到的那份。
+//  页面本身零数据、可缓存；数据现取 /api/dupes（带 Cookie）。只看不动：清理在后台「片库」做（v25.34 起删文件要后台的口令）。
 //  客户端脚本里刻意不用模板字符串：整段是 worker 的模板字符串，
 //  嵌套 ${} 迟早写错，字符串拼接换来的是「一眼看得出对不对」。
 
@@ -18161,27 +18204,19 @@ border:1px solid var(--line);border-radius:18px;padding:14px 16px;margin-bottom:
 .fm{font-size:11px;color:var(--t2);margin-top:2px}
 .bar{position:fixed;left:0;right:0;bottom:0;padding:12px 16px calc(var(--sb) + 12px);display:flex;gap:10px;justify-content:center;
 background:linear-gradient(transparent,rgba(0,0,0,.86) 42%);backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px)}
-button{height:46px;padding:0 22px;border:0;border-radius:23px;font-size:15px;font-weight:600;color:#fff;background:rgba(255,255,255,.14);
-cursor:pointer;transition:transform .32s var(--spring),opacity .2s;font-family:inherit}
-button:active{transform:scale(.94)}button:disabled{opacity:.42}
-#go{background:var(--r)}#ml{background:var(--a)}
+.go{height:46px;padding:0 22px;border-radius:23px;font-size:15px;font-weight:600;color:#fff;background:var(--a);display:inline-flex;align-items:center;
+text-decoration:none;transition:transform .32s var(--spring)}
+.go:active{transform:scale(.94)}
 .msg{text-align:center;padding:64px 20px;color:var(--t2);font-size:15px}
-.toast{position:fixed;left:50%;bottom:calc(var(--sb) + 76px);transform:translate(-50%,14px) scale(.96);opacity:0;
-background:rgba(44,44,46,.92);backdrop-filter:blur(20px);border:1px solid var(--line);border-radius:18px;padding:11px 18px;font-size:14px;
-max-width:88vw;text-align:center;transition:all .42s var(--spring);pointer-events:none;z-index:20}
-.toast.on{opacity:1;transform:translate(-50%,0) scale(1)}
 </style></head><body>
 <div class=eb>Stream · 影库巡检</div><h1>重复影片</h1>
 <div id=sum></div><div id=list><div class=msg>扫描中…</div></div>
-<div class=bar><button id=ml>邮件发我</button><button id=go disabled>执行清理</button></div>
-<div class=toast id=ts></div>
+<div class=bar><a class=go href="https://security.cuven.us/admin/#libcheck">到后台清理</a></div>
 <script>
-var D=null,L=document.getElementById('list'),S=document.getElementById('sum'),
-    GO=document.getElementById('go'),ML=document.getElementById('ml'),TS=document.getElementById('ts');
+var L=document.getElementById('list'),S=document.getElementById('sum');
 function E(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
 function SZ(b){b=Number(b)||0;var G=1073741824,M=1048576;
   return b>=G?(b/G).toFixed(2)+' GB':b>=M?Math.round(b/M)+' MB':Math.round(b/1024)+' KB'}
-function toast(m){TS.textContent=m;TS.classList.add('on');clearTimeout(toast.t);toast.t=setTimeout(function(){TS.classList.remove('on')},2600)}
 
 function stats(s){
   var c=[['重复组',s.groups],['可删',s.files],['可释放',SZ(s.reclaim)],['跨规格',s.cross]];
@@ -18195,10 +18230,8 @@ function file(f,cls,mark,note){
 }
 
 function render(d){
-  D=d;stats(d.summary);
-  if(!d.groups.length){L.innerHTML='<div class=msg>没有发现重复影片 ✦</div>';GO.disabled=true;return}
-  GO.disabled=!d.summary.files;
-  GO.textContent=d.summary.files?('清理 '+d.summary.files+' 个 · 省 '+SZ(d.summary.reclaim)):'无可清理';
+  stats(d.summary);
+  if(!d.groups.length){L.innerHTML='<div class=msg>没有发现重复影片 ✦</div>';return}
   L.innerHTML=d.groups.map(function(g){
     var tags='<span class="cap '+(g.kind==='same'?'same':'cross')+'">'+(g.kind==='same'?'同规格':'跨规格')+'</span>'
       +(g.downgrade?'<span class="cap warn">⚠︎ 降规格</span>':'')
@@ -18219,32 +18252,6 @@ function load(){
     .catch(function(e){L.innerHTML='<div class=msg>加载失败：'+E(e.name==='AbortError'?'请求超时':e.message)+'</div>'})
     .finally(function(){clearTimeout(t)});
 }
-
-ML.onclick=function(){
-  ML.disabled=true;ML.textContent='发送中…';
-  fetch('/api/dupes?mail=1',{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){
-    toast(j.mail&&j.mail.ok?('已发送至 '+j.mail.to+'（'+j.mail.via+'）'):('发送失败：'+((j.mail&&j.mail.error)||'未知')));
-  }).catch(function(e){toast('发送失败：'+e.message)})
-    .finally(function(){ML.disabled=false;ML.textContent='邮件发我'});
-};
-
-GO.onclick=function(){
-  if(!D)return;
-  if(!confirm('将删除 '+D.summary.files+' 个重复文件，释放 '+SZ(D.summary.reclaim)
-    +'。\\n每组只保留体积最大的那个。\\n文件进 Dropbox 回收站，30 天内可还原。\\n\\n继续？'))return;
-  GO.disabled=true;GO.textContent='清理中…';
-  fetch('/api/dupes/prune?confirm='+encodeURIComponent(D.gen),{method:'POST',cache:'no-store'})
-    .then(function(r){return r.json().then(function(j){return{s:r.status,j:j}})})
-    .then(function(o){
-      if(o.s===409){toast('片库已变化，已刷新列表');return load()}
-      if(!o.j.ok){toast('清理失败：'+(o.j.error||o.s));GO.disabled=false;GO.textContent='执行清理';return}
-      var p=o.j.prune;
-      toast('已删除 '+p.deleted.length+' 个 · 释放 '+SZ(p.freed)
-        +(p.failed.length?(' · 失败 '+p.failed.length):'')+(p.deferred?(' · 顺延 '+p.deferred):''));
-      setTimeout(load,1400);
-    })
-    .catch(function(e){toast('清理失败：'+e.message);GO.disabled=false;GO.textContent='执行清理'});
-};
 
 load();
 </script></body></html>`;

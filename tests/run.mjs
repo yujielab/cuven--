@@ -1244,7 +1244,8 @@ console.log('\n■ v25.5：/api/auto/sync 与剧集表 —— /auto 没变不重
         `刚落地：/auto 变了 → 剧集目录重扫一次、快照和剧集表各写一次，${Object.keys(s1.body.has).length} 个都收录了`, { by: net.by, keys: E.FILE_CACHE.st.keys });
       ok(tm1 === 4, `带追踪码的新一季只查一次 TMDB（mtById 取回来的详情直接用，不原样再取一遍）：4 季 ${tm1} 次`);
       off += 30_000; reset(E);
-      await call(A, E, '/api/tv?refresh=1');                                // 像 cron 那样整棵重扫一遍：内容没变
+      E.OS_ADMIN_TOKEN = 'a'.repeat(32);                                     // 强制重列：没口令的 5 分钟一次（还要在 R2 记一笔），后台的不限
+      await call(A, E, '/api/tv?refresh=1', 'GET', { authorization: 'Bearer ' + E.OS_ADMIN_TOKEN });   // 像 cron 那样整棵重扫一遍：内容没变
       ok(net.by['list:/ram2'] === 1 && !E.FILE_CACHE.st.keys.includes(TVK), '剧集表重扫一遍、内容没变：不重写 R2 里那 1–2 MB（cron 每分钟一轮，以前每轮都写）', E.FILE_CACHE.st.keys);
       off += 61_000; reset(E);
       const s2 = await call(A, E, '/api/auto/sync?' + q, 'POST');
