@@ -3259,7 +3259,8 @@ async function stClean(c, r){
   if (f.kind === 'drive#folder'){
     const files = await pkWalk(c, String(f.id));
     const all = files.filter(x => !SAMPLE_RE.test(x.name)).sort((a, b) => b.size - a.size);
-    const big = all.find(x => VIDEO_RE.test(x.name)) || all.slice(0, 1).find(x => filmExt(r, x));
+    /* 3.5.14：最大的那个没有扩展名、其实就是那部片：文件夹里没有别的视频、或者别的只是小广告片（不到它的三成）才用它 */
+    const vid = all.find(x => VIDEO_RE.test(x.name)), top = all[0], big = top && top !== vid && !(vid && vid.size > top.size * 0.3) && filmExt(r, top) ? top : vid;
     if (!big) return drop(c, r, '文件夹里没有视频');
     r.d.junk = String(f.id); r.d.file = String(big.id);
     walked = files.length;

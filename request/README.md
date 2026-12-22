@@ -451,7 +451,7 @@ cfg.overTraffic: "hold" | "webdav"
 space[]:   只有一个目标时也给；多了 used、known（0 = 没问到 / 没报配额，这时 free = null，不等于满）、at、full: null | { since, until, n }
 cfg.copyHold: null | { why, at }（3.4.1）；batches[].wait 多了 pktraffic、space、copyhold
 reqs[].wait（3.4.1）: "" | throttle | captcha | space | traffic | hold | burn | auth —— 在歇着 / 等外面的事，不是卡住；restUntil: 0 | 歇到什么时候；burn: 读掉的字节
-unseen: null | { n（几部）, since（最早一部抵达的时刻）, ids（请求编号） }（3.5.14：抵达一小时、片库正常回答了却还是没有的；片库连不上、锁着、列不出 Dropbox 时是 null）
+unseen: null | { n（几部）, since（最早一部抵达的时刻）, ids（请求编号） }（3.5.14：抵达一小时、片库正常回答了却还是没有的；片库连不上、锁着、列不出 Dropbox 时是 null；催了 14 天的不再列）
 stopFail: [{ id（请求）, batch（批量，二选一，另一个是 0）, job, n（停了几次）, since, err }]（3.5.6：停了 3 次以上还没停掉的作业；没有 = []）；batches[].stopFail: null | { job, n, at, err }（第一次没停成就有）
 reqs[].hold: 多了 pk_traffic、dropbox_full、pk_full、auth（原地等着，不是出错）
 ```

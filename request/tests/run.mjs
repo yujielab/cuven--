@@ -5834,10 +5834,13 @@ env.DB.prepare = prepSt;
     const a3 = cl(film({ size: 2 * G, raw: { mime_type: 'application/octet-stream' } }), 61005);                    // 只有四成大，又没说是视频
     const a4 = cl(film({ name: T5 + '.zip' }), 61007);                                                              // 压缩包
     const a5 = cl(film({ size: 3e6, raw: { mime_type: 'video/mp4' } }), 61009);                                     // 广告片
-    const fd = pkFolderWith(T5, [[T5, 5325043317], ['最新地址.txt', 100]]), a6 = cl(fd, 61011, { fkind: 'dir' });     // 文件夹里最大的那个没有扩展名
+    const fd = pkFolderWith(T5, [[T5, 5325043317], ['最新地址.txt', 100], ['更多影片.mp4', 9e6]]), a6 = cl(fd, 61011, { fkind: 'dir' });     // 文件夹里最大的那个没有扩展名
     W.files.get(fd).phase = 'PHASE_TYPE_COMPLETE';
+    const fd8 = pkFolderWith(T5 + ' 2', [[T5 + '.mkv', 5325043317], ['整包', 5.6e9]]), a8 = cl(fd8, 61015, { fkind: 'dir' });                // 有正常的影片，旁边还有一个更大的不知道是什么
+    W.files.get(fd8).phase = 'PHASE_TYPE_COMPLETE';
     await tick(); await tick();
     const it = (id) => row(id).d.item || '';
+    ok(/H\.264-GROUP\.\[auto-m\d+-r\d+\]\.mkv$/.test(it(a8)) && !logs27(a8).some(m => /没有扩展名/.test(m)), '3.5.14：文件夹里有正常的影片，就不拿旁边那个更大的、不知道是什么的', { r: row(a8), log: logs27(a8) });
     ok(/H\.264-GROUP\.\[auto-m\d+-r\d+\]\.mkv$/.test(it(a1)) && ['ready', 'copy'].includes(row(a1).stage) && logs27(a1).some(m => /^名字没有扩展名，可就是那部片（没有扩展名，没写类型，4\.96 GB）：改名 .*\.mkv$/.test(m)),
        '3.5.14：下来的单个文件没有扩展名、大小和帖子写的一样 → 补上 .mkv 接着走', { r: row(a1), log: logs27(a1) });
     ok(/\.mp4$/.test(it(a2)) && /\.mkv$/.test(it(a6)) && W.files.get(fd).trashed, '3.5.14：PikPak 说是 mp4 的补 .mp4；文件夹里最大的那个没有扩展名的也认', [row(a2), row(a6)]);
