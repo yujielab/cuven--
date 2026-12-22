@@ -5649,6 +5649,10 @@ html.standalone .lib-showcase { --sc-top: var(--safe-t); }
 .np-state { position: absolute; inset: 0; z-index: 3; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 24px; text-align: center; background: #000; }
 .np-state[hidden] { display: none; }
 .np-state.over { background: transparent; justify-content: flex-end; padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 16vh); }
+/* note：片子照放、只说一句话。放在上方（字幕和浏览器的控件都在底下），除了按钮都点得穿 */
+.np-state.note { background: transparent; justify-content: flex-start; padding-top: calc(env(safe-area-inset-top, 0px) + 64px); pointer-events: none; }
+.np-state.note .np-msg { padding: 12px 18px; border-radius: 16px; background: rgba(20,20,22,.82); }
+.np-state.note .np-btn { pointer-events: auto; }
 .np-msg { max-width: 520px; font-size: 15px; line-height: 1.55; color: rgba(255,255,255,.86); }
 .np-msg:empty { display: none; }
 .np-acts { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; }
@@ -22147,6 +22151,7 @@ const Player = (() => {
   let el = null, cur = null, seq = 0, saveAt = 0, frozen = false, popSkip = 0;
   const held = new Set();     /* 播放时按住的背景视频（预告片、轮播）：关掉播放器后放回去 */
   const warm = new Map();     /* path → 预热：签名、info.json（打开详情页时就取） */
+  let hushed = false;         /* 「放不出声音」那句点过「知道了」：这一趟（连着看的几集）不再说 */
   /* 存着的位置里，从哪儿接着放 */
   const resumeOf = p => (p && p.pos > 30 && p.pos < p.dur - 60 ? p.pos : 0);
 
@@ -22180,12 +22185,13 @@ const Player = (() => {
   const notify = () => { try { window.dispatchEvent(new Event('cuven:player')); } catch (_) {} };
   const flash = msg => { try { toast(msg); } catch (_) {} };
 
-  /* ── 状态层：出错（黑底） / 等再点一下（over：透明地叠在加载画面上） ── */
+  /* ── 状态层：出错（黑底） / 等再点一下（over：透明地叠在加载画面上） / 片子照放、只说一句话（over = 'note'） ── */
   function showState(msg, err, actions, over) {
     if (!isOpen()) present();                                 /* 画中画里接下一集时播放层是收着的：要说话就得打开 */
     el.state.hidden = false;
     el.state.classList.toggle('err', !!err);
-    el.state.classList.toggle('over', !!over);
+    el.state.classList.toggle('over', over === true);
+    el.state.classList.toggle('note', over === 'note');
     el.msg.textContent = msg || '';
     el.acts.innerHTML = '';
     for (const [label, fn, primary] of actions || []) {
@@ -22519,6 +22525,7 @@ const Player = (() => {
     loaderHide();
     const path = cur.path;
     cur = null;
+    hushed = false;
     refreshCardProgress(path);
     mediaHandlers(false);                                      /* 「正在播放」整块撤掉，系统里不留一张空卡 */
   }
@@ -22780,6 +22787,20 @@ const Player = (() => {
     if (!c.series) continueWatching.mark(c.path, c.name);
     retry();
   }
+  /* 有画面、几秒了一点声音都没解出来：桌面 Chrome / Edge 解不了 DTS、TrueHD、E-AC-3，它不报错，只是没声音 ——
+     不说的话看的人以为是网站坏了。片子照放，说一句、告诉他换什么有声音（Safari 走 HLS，不在这里） */
+  function soundCheck() {
+    const c = cur, v = el.video;
+    if (APPLE_HLS || c.mode !== 'direct' || typeof v.webkitAudioDecodedByteCount !== 'number') return;
+    const look = () => {
+      if (cur !== c || hushed || v.webkitAudioDecodedByteCount > 0) return;
+      /* 画面的计数也不动：放片子的不是浏览器自己的解码器（Edge 会换用系统的），声音那个数作不得准 */
+      if (!isOpen() || v.paused || v.seeking || v.readyState < 3 || !v.webkitVideoDecodedByteCount) { setTimeout(look, 1500); return; }
+      showState('这个浏览器放不出这部影片的声音，请换 Safari 或 Cuven max App 观看', false,
+        [['知道了', () => { hushed = true; hideState(); v.focus({ preventScroll: true }); }, true]], 'note');
+    };
+    setTimeout(look, 3000);
+  }
 
   function bind() {
     const v = el.video;
@@ -22797,11 +22818,14 @@ const Player = (() => {
     v.addEventListener('canplay', () => loaderStage('ready'));
     v.addEventListener('playing', () => {
       if (!cur) return;
+      /* 只有声音、一点画面都没有：这个浏览器解不了 HEVC。别让人对着黑屏听，停下来说明 */
+      if (!APPLE_HLS && cur.mode === 'direct' && !v.videoWidth) { clearMedia(); fail(cantPlay()); return; }
+      if (!cur.playedOnce) soundCheck();
       cur.playedOnce = true;
       cur.tries = 0;
       cur.keep = false;
       cur.swapAt = 0;
-      hideState();
+      if (!el.state.classList.contains('note')) hideState();
       /* 真正开播：Apple 上这时进系统播放器（元数据早到了；手势里 play / load 过，这里不必再要手势）。
          只进一次 —— 之后的 playing（拖动、缓冲、画中画里暂停再放）不能把人拽回全屏 */
       if (cur.wantFs && !inFs() && !inPip()) { cur.wantFs = false; enterFs(); }
