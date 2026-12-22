@@ -63,6 +63,15 @@ final class CuvenPlayerViewController: AVPlayerViewController {
     let videoNotice = PlayerVideoNotice()
     /// 与好友一起看：系统控件那一排里、3D 按钮旁边的「一起看」按钮（用户要求做成系统播放控件；WatchPartyViews.swift）
     let watchButton = WatchChromeButton()
+    /// 半折面板、3D 光学重建接手画面时，耳机和控制中心的播放键由它接着（Core/PlayerRemote.swift）
+    private let remote = PlayerRemote()
+
+    override var player: AVPlayer? { didSet { followRemote() } }
+
+    private func followRemote() {
+        let m = tabletop.model
+        remote.follow(m.player, handedOff: player == nil, title: m.title, subtitle: m.subtitle)
+    }
 
     /// 半折面板上的「锁定屏幕」：锁在按下时的方向，转动设备不跟着转（用户要求）。解开、点「全屏」、合上 / 摊平时回到原来的规则
     private var lockedOrientation: UIInterfaceOrientation? {
@@ -131,6 +140,7 @@ final class CuvenPlayerViewController: AVPlayerViewController {
         } else if !tabletop.model.active {
             player = p
         }
+        followRemote()
     }
 
     override func viewDidLayoutSubviews() {

@@ -4,6 +4,8 @@ export default ({ read, code, cut, ok, swift }) => {
   const web = code('Cuven/UI/WebDetail.swift'), panel = code('Cuven/UI/Player/PlayerPanelData.swift');
   const plain = s => s.replace(/@ObservationIgnored /g, '');
 
+  ok(/override var player: AVPlayer\? \{ didSet \{ followRemote\(\) \} \}/.test(pl) && /handedOff: player == nil/.test(pl) && /func attach\(_ p: AVPlayer\) \{[\s\S]*?followRemote\(\)\s*\}/.test(pl),
+    '半折面板、3D 模式拿走播放器的那一段：耳机、控制中心的播放键有人接');
   // 界面上「继续观看」的几处都过一遍片库（片库里没有了的不列）
   for (const f of ['Cuven/UI/HomeView.swift', 'Cuven/UI/ShelfView.swift', 'Cuven/UI/Player/PlayerPanelData.swift'])
     ok(!/playback\.continueWatching/.test(code(f)) && /model\.continueWatching/.test(code(f)), f + '：继续观看只列片库里还有的');
