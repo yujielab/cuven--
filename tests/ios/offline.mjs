@@ -79,14 +79,14 @@ struct Date: Comparable {
         Clock.timers = []; films = [:]; reply = { _, _ in 200 }; hls = { "/hls/" + $0 + "/" }
         asked = []; signs = 0; jobs = []; lies = 0; ticked = []; space = (900 << 30, 1000 << 30)
         online = true
-        NotificationCenter.default.handlers = []; UserDefaults.standard.d = [:]; PrecacheServer.shared.upstream = [:]
+        NotificationCenter.default.handlers = []; UserDefaults.standard.d = [:]; PrecacheServer.shared.upstream = [:]; PrecacheServer.shared.offline = []
         Precache.shared = Precache()
     }
     /// 关掉 App 再开（记录存着，别的从头来）
     static func relaunch() {
         Precache.shared.save()
         Clock.timers = []; jobs = []; asked = []; signs = 0
-        NotificationCenter.default.handlers = []; PrecacheServer.shared.upstream = [:]
+        NotificationCenter.default.handlers = []; PrecacheServer.shared.upstream = [:]; PrecacheServer.shared.offline = []
         Precache.shared = Precache()
         Precache.shared.boot()
     }
@@ -191,8 +191,9 @@ enum FileName { static func title(_ s: String) -> String { s } }
 enum PrecacheNotice { static func requestPermission() {}; static func install() {}; static func ready(id: String, title: String) {} }
 @MainActor final class PrecacheServer {
     static let shared = PrecacheServer()
-    var upstream: [String: URL] = [:]
+    var upstream: [String: URL] = [:], offline = Set<String>()
     func setUpstream(id: String, base: URL) { upstream[id] = base }
+    func setOffline(id: String, _ on: Bool) { if on { offline.insert(id) } else { offline.remove(id) } }
     func start() async -> UInt16? { 8123 }
 }
 final class UserDefaults {
@@ -399,7 +400,7 @@ ${cut(pc, 'struct PrecacheScan')}
     await Clock.settle()
     World.online = false
     World.reply = { _, _ in 200 }
-    ok(await Precache.shared.offlinePlaybackURL(path: "/在放.mkv") != nil, "没网：下好的放得出来")
+    ok(await Precache.shared.offlinePlaybackURL(path: "/在放.mkv") != nil && PrecacheServer.shared.offline == [b], "没网：下好的放得出来，代理知道这一部是没网时放的")
     NotificationCenter.default.post(.cuvenPlayerPresented)
     try? FileManager.default.removeItem(at: PrecacheFiles.file(b, "h1/v/9.m4s"))
     Precache.shared.dropped(id: b, rel: "h1/v/9.m4s", size: World.segment)
@@ -416,7 +417,9 @@ ${cut(pc, 'struct PrecacheScan')}
     a = download("边下边放", segs: 400)
     await Clock.run(60)
     World.reply = { _, _ in 503 }
+    PrecacheServer.shared.setOffline(id: a, true)
     _ = await Precache.shared.playbackURL(path: "/边下边放.mkv", upstreamMaster: URL(string: "https://example.com/hls/\\(a)/master.m3u8")!)
+    ok(PrecacheServer.shared.offline.isEmpty, "联网放：代理照常去取")
     NotificationCenter.default.post(.cuvenPlayerPresented)
     await Clock.run(2 * 3600)
     ok(phase(a) != .failed, "放着两个小时、服务器一直出错：不标没下完（\\(phase(a)!)）")
@@ -449,4 +452,200 @@ ${cut(pc, 'struct PrecacheScan')}
     let took = (Clock.now - since) / 60
     ok(phase(a) == .failed && took > 15 && took < 60, "后台里文件没了：叫得再勤（\\(wakes) 次），也试了 \\(Int(took)) 分钟才标没下完")
   `, world]);
+
+  // ── 三、没网时放：代理不列本机没有的音轨，缺的马上回 ──
+  // PrecacheServer.swift 里整个 PrecacheServer 类原样剪出来跑，换掉的是系统那几样：监听、连接（请求写进去、回的字节收着）、去服务器取
+  const ps = code('Cuven/Core/PrecacheServer.swift');
+  swift.push([null, `
+    let id = "f1", s = PrecacheServer.shared
+    func put(_ rel: String, _ text: String) {
+        let u = PrecacheFiles.file(id, rel)
+        try! FileManager.default.createDirectory(at: u.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try! Data(text.utf8).write(to: u)
+    }
+    func list(_ k: String, _ ext: String = "m4s") -> String {
+        "#EXTM3U\\n#EXT-X-TARGETDURATION:6\\n" + (ext == "m4s" ? "#EXT-X-MAP:URI=\\"\\(k).mp4\\"\\n" : "") + (0..<3).map { "#EXTINF:6.000,\\n\\(k)/\\($0).\\(ext)\\n" }.joined() + "#EXT-X-ENDLIST\\n"
+    }
+    func audio(_ lang: String, _ def: Bool, _ uri: String?) -> String {
+        "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\\"aud\\",LANGUAGE=\\"\\(lang)\\",NAME=\\"\\(lang)\\",DEFAULT=\\(def ? "YES" : "NO"),AUTOSELECT=YES,CHANNELS=\\"6\\"" + (uri.map { ",URI=\\"h1/\\($0).m3u8\\"" } ?? "")
+    }
+    func sub(_ lang: String, _ uri: String) -> String { "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\\"sub\\",LANGUAGE=\\"\\(lang)\\",NAME=\\"\\(lang)\\",DEFAULT=NO,AUTOSELECT=YES,URI=\\"h1/\\(uri).m3u8\\"" }
+    let full = (["#EXTM3U", "#EXT-X-VERSION:7", audio("en", true, nil), audio("zh", false, "a1"), audio("ja", false, "a2"), audio("fr", false, "t3"),
+                 sub("zh-Hans", "g5"), sub("ja", "ol-ja"), "#EXT-X-STREAM-INF:BANDWIDTH=9000000,AUDIO=\\"aud\\",SUBTITLES=\\"sub\\"", "h1/v.m3u8"]).joined(separator: "\\n") + "\\n"
+    put("master.m3u8", full)
+    // 本机：视频整条、日语整条（联网看的时候存下的）、法语少一段；国语一点都没有
+    for k in ["v", "a2", "t3"] {
+        put("h1/\\(k).m3u8", list(k)); put("h1/\\(k).mp4", "x")
+        for i in 0..<3 where !(k == "t3" && i == 1) { put("h1/\\(k)/\\(i).m4s", "x") }
+    }
+    let base = URL(string: "https://example.com/hls/sign/")!
+
+    for (name, set) in [("这次打开 App 联网下载过（上游地址还在）", true), ("重开过 App", false)] {
+        Net.online = false; Net.asked = []
+        if set { s.setUpstream(id: id, base: base) }
+        s.setOffline(id: id, true)
+        let r = await get("/c/f1/master.m3u8")
+        ok(r.code == 200 && r.took < 1 && Net.asked.isEmpty, "没网、" + name + "：主列表马上给，不去问（\\(r.code)，\\(r.took) 秒，问了 \\(Net.asked)）")
+        ok(r.body.contains(audio("en", true, nil)) && r.body.contains("h1/a2.m3u8") && r.body.contains("h1/v.m3u8"), "默认音轨、本机整条都有的音轨照列")
+        ok(!r.body.contains("h1/a1.m3u8") && !r.body.contains("h1/t3.m3u8"), "本机没有的、不全的音轨不列：首选音轨落回默认那条")
+        ok(r.body.contains("h1/g5.m3u8") && r.body.contains("h1/ol-ja.m3u8"), "字幕照列")
+        ok((try? String(contentsOf: PrecacheFiles.file(id, "master.m3u8"), encoding: .utf8)) == full, "存着的那份不动")
+        s.upstream = [:]
+    }
+    s.setOffline(id: id, false)
+    let bare = await get("/c/f1/master.m3u8")
+    ok(bare.code == 200 && !bare.body.contains("h1/a1.m3u8"), "没有上游地址的也一样")
+    let via = await s.compatURL(master: URL(string: "http://127.0.0.1:8123/c/f1/master.m3u8")!)
+    ok(via != nil, "「改进兼容性」那条路照旧从这里取主列表")
+
+    // 字幕：本机没有的现做一份空的，马上给
+    s.setUpstream(id: id, base: base); s.setOffline(id: id, true)
+    for k in ["s0", "x12", "o0", "g5", "g12", "ol-ja", "ol-zh-tw"] {
+        let r = await get("/c/f1/h1/\\(k).m3u8")
+        ok(r.code == 200 && r.took < 1 && r.body == list("v").replacingOccurrences(of: "#EXT-X-MAP:URI=\\"v.mp4\\"\\n", with: "").replacingOccurrences(of: "v/", with: k + "/").replacingOccurrences(of: ".m4s", with: ".vtt"), "没网、字幕 \\(k)：现做一份列表（\\(r.code)，\\(r.took) 秒）")
+        let v = await get("/c/f1/h1/\\(k)/1.vtt")
+        ok(v.code == 200 && v.body.hasPrefix("WEBVTT") && v.took < 1, "没网、字幕 \\(k) 的一段：空的（\\(v.code)）")
+    }
+    for k in ["a1", "t2", "ol-", "ol-j1", "g", "oa"] { ok(!PrecacheServer.isSubtitlePlaylist("h1/\\(k).m3u8"), "\\(k) 不是字幕") }
+
+    // 本机没有的那一段：还没网，马上说没有，不白等二十秒；网回来了照常取、存下
+    var r = await get("/c/f1/h1/t3/1.m4s")
+    ok(r.code == 504 && r.took < 1 && Net.asked.isEmpty, "没网、缺的那一段：马上回（\\(r.code)，\\(r.took) 秒，问了 \\(Net.asked)）")
+    r = await get("/c/f1/h1/v/1.m4s")
+    ok(r.code == 200 && r.body == "x", "没网、本机有的那一段：从本机出")
+    Net.online = true
+    Net.reply["h1/t3/1.m4s"] = "y"
+    r = await get("/c/f1/h1/t3/1.m4s")
+    ok(r.code == 200 && r.body == "y" && Net.asked == ["h1/t3/1.m4s"], "网回来了：照常去取（\\(r.code)，\\(Net.asked)）")
+    Net.reply["master.m3u8"] = full
+    r = await get("/c/f1/master.m3u8")
+    ok(r.code == 200 && r.body == full, "网回来以后再要主列表：照服务器的，全都列")
+  `, `
+@MainActor enum Net {
+    nonisolated(unsafe) static var online = true, asked: [String] = [], reply: [String: String] = [:]
+}
+@MainActor static func get(_ path: String) async -> (code: Int, body: String, took: Double) {
+    let c = NWConnection("GET \\(path) HTTP/1.1\\r\\nHost: 127.0.0.1\\r\\n\\r\\n"), t = Date()
+    await withCheckedContinuation { (k: CheckedContinuation<Void, Never>) in
+        c.done = { k.resume() }
+        PrecacheServer.shared.q.async { PrecacheServer.shared.accept(c) }
+    }
+    let all = String(decoding: c.out, as: UTF8.self), cut = all.range(of: "\\r\\n\\r\\n")!
+    let head = all[..<cut.lowerBound], body = String(all[cut.upperBound...])
+    // 分块发的（长度不知道）：去掉块头
+    let plain = head.contains("chunked") ? body.components(separatedBy: "\\r\\n").enumerated().filter { $0.offset % 2 == 1 }.map(\\.element).joined() : body
+    return (Int(head.split(separator: " ")[1])!, plain, Date().timeIntervalSince(t))
+}
+enum NWEndpoint {
+    struct Port: Equatable { var rawValue: UInt16; init?(rawValue: UInt16) { self.rawValue = rawValue }; static let any = Port(rawValue: 0)! }
+    enum IP { case loopback }
+    enum Host { case ipv4(IP) }
+    case hostPort(host: Host, port: Port)
+}
+final class NWParameters { static var tcp: NWParameters { NWParameters() }; var requiredLocalEndpoint: NWEndpoint?, allowLocalEndpointReuse = false }
+final class NWListener {
+    enum State { case setup, waiting(Error), ready, failed(Error), cancelled }
+    var newConnectionHandler: ((NWConnection) -> Void)?, stateUpdateHandler: ((State) -> Void)?, state = State.setup
+    let port = NWEndpoint.Port(rawValue: 8123)
+    init(using: NWParameters) throws {}
+    func start(queue: DispatchQueue) { queue.async { self.state = .ready; self.stateUpdateHandler?(.ready) } }
+    func cancel() {}
+}
+final class NWConnection: @unchecked Sendable {
+    enum State { case setup, waiting(Error), preparing, ready, failed(Error), cancelled }
+    enum Completion { case contentProcessed((Error?) -> Void) }
+    enum Context { case finalMessage }
+    var state = State.ready, stateUpdateHandler: ((State) -> Void)?, out = Data(), head: Data?, done: (() -> Void)?, q: DispatchQueue?
+    init(_ head: String) { self.head = Data(head.utf8) }
+    /// 代理自检时连自己：回 204
+    init(host: NWEndpoint.Host, port: NWEndpoint.Port, using: NWParameters) { head = Data("HTTP/1.1 204 No Content".utf8) }
+    func start(queue: DispatchQueue) { q = queue; queue.async { self.stateUpdateHandler?(.ready) } }
+    func receive(minimumIncompleteLength: Int, maximumLength: Int, completion: @escaping (Data?, Context?, Bool, Error?) -> Void) { let d = head; head = nil; q!.async { completion(d, nil, false, nil) } }
+    func send(content: Data?, contentContext: Context = .finalMessage, isComplete: Bool = true, completion: Completion) {
+        if let content { out.append(content) }
+        if case .contentProcessed(let f) = completion { q!.async { f(nil) } }
+    }
+    func cancel() { if let d = done { done = nil; state = .cancelled; d() } }
+    func forceCancel() { cancel() }
+}
+class URLResponse { var expectedContentLength: Int64 { -1 } }
+final class HTTPURLResponse: URLResponse {
+    let statusCode: Int
+    init(_ s: Int) { statusCode = s }
+    func value(forHTTPHeaderField: String) -> String? { nil }
+}
+protocol URLSessionDataDelegate: AnyObject {}
+class URLSessionTask: @unchecked Sendable { var taskIdentifier = 0; func cancel() {}; func resume() {} }
+final class URLSessionDataTask: URLSessionTask, @unchecked Sendable { var go: () -> Void = {}; override func resume() { go() } }
+final class URLSessionConfiguration {
+    static var \`default\`: URLSessionConfiguration { URLSessionConfiguration() }
+    var requestCachePolicy = URLRequest.CachePolicy.useProtocolCachePolicy, urlCache: Int?, timeoutIntervalForRequest = 0.0, httpMaximumConnectionsPerHost = 0
+}
+/// 去服务器取：没网就是断网的错，有网照 Net.reply 给
+final class URLSession: @unchecked Sendable {
+    enum ResponseDisposition { case allow, cancel }
+    nonisolated(unsafe) static let shared = URLSession(configuration: .default, delegate: nil, delegateQueue: nil)
+    let server: PrecacheServer?, queue: OperationQueue?
+    nonisolated(unsafe) static var n = 0
+    init(configuration: URLSessionConfiguration, delegate: PrecacheServer?, delegateQueue: OperationQueue?) { server = delegate; queue = delegateQueue }
+    static func answer(_ r: URLRequest) -> (Data?, HTTPURLResponse?, Error?) {
+        let rel = r.url!.path.replacingOccurrences(of: "/hls/sign/", with: "")
+        Net.asked.append(rel)
+        guard Net.online else { return (nil, nil, URLError(.notConnectedToInternet)) }
+        return Net.reply[rel].map { (Data($0.utf8), HTTPURLResponse(200), nil) } ?? (Data(), HTTPURLResponse(404), nil)
+    }
+    func dataTask(with r: URLRequest, done: @escaping (Data?, URLResponse?, Error?) -> Void) -> URLSessionDataTask {
+        let t = URLSessionDataTask()
+        t.go = { let a = Self.answer(r); DispatchQueue.global().async { done(a.0, a.1, a.2) } }
+        return t
+    }
+    func dataTask(with r: URLRequest) -> URLSessionDataTask {
+        let t = URLSessionDataTask(), s = server!
+        Self.n += 1; t.taskIdentifier = Self.n
+        t.go = { let a = Self.answer(r); self.queue!.addOperation {
+            if let resp = a.1 { s.urlSession(self, dataTask: t, didReceive: resp, completionHandler: { _ in }); s.urlSession(self, dataTask: t, didReceive: a.0!) }
+            s.urlSession(self, task: t, didCompleteWithError: a.2)
+        } }
+        return t
+    }
+}
+struct NetworkPath { var online: Bool }
+@MainActor final class NetworkAuto { static let shared = NetworkAuto(); var currentPath: NetworkPath? { NetworkPath(online: Net.online) } }
+/// 下载那一头：没网时重新签名拿到的是记着的旧地址（APIClient 就是这样）
+@MainActor final class Precache {
+    static let shared = Precache()
+    func isDownloading(id: String, rel: String) -> Bool { false }
+    func renewBase(_ id: String, like: URL?) async -> URL? { URL(string: "https://example.com/hls/sign/") }
+}
+enum PrecacheEvents {
+    static func requested(id: String, rel: String) {}; static func relayed(id: String, rel: String, size: Int64) {}
+    static func relayStarted(id: String, rel: String) {}; static func relayEnded(id: String, rel: String) {}; static func dropped(id: String, rel: String, size: Int64) {}
+}
+/// 内容不查（fMP4 的盒子不是这里要看的），只看空不空、列表像不像样
+enum PrecacheCheck {
+    static func file(_ u: URL, rel: String) -> Bool { PrecacheFiles.size(u) > 0 }
+    static func mp4(_ d: Data, isInit: Bool) -> Bool { !d.isEmpty }
+    static func playlist(_ d: Data, master: Bool) -> Bool { playlist(String(decoding: d, as: UTF8.self), master: master) }
+${cut(pc, 'static func playlist(_ text: String')}
+${cut(pc, 'static func whole(')}
+}
+enum CompatHLS {
+    static func patchInit(_ d: Data, enhanced: Bool) -> Data { d }
+    static func master(_ t: String, base: URL, proxy: String, enhanced: Bool) -> String { t }
+    static func media(_ t: String, base: URL, dir: String, proxy: String) -> String { t }
+}
+enum Perf { static func log(_ s: String) {} }
+final class UserDefaults { nonisolated(unsafe) static let standard = UserDefaults(); func integer(forKey: String) -> Int { 0 }; func set(_ v: Int, forKey: String) {} }
+final class NotificationCenter {
+    struct Name { static let cuvenProxyPortChanged = Name() }
+    nonisolated(unsafe) static let \`default\` = NotificationCenter()
+    func addObserver(forName: Name?, object: Any?, queue: OperationQueue?, using: @escaping (Int) -> Void) -> NSObjectProtocol { NSObject() }
+    func post(name: Name, object: Any?, userInfo: [String: Any]) {}
+}
+enum UIApplication { static let willEnterForegroundNotification = NotificationCenter.Name(), didBecomeActiveNotification = NotificationCenter.Name() }
+enum World { static let root: URL = FileManager.default.temporaryDirectory.appendingPathComponent("cuven-proxy-\\(getpid())", isDirectory: true) }
+${files}
+${cut(pc, 'enum PrecacheHLS {')}
+${open(cut(ps, 'final class PrecacheServer: NSObject'))}
+`]);
 };

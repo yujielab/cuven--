@@ -174,6 +174,17 @@ enum PrecacheHLS {
         return Media(map: map, segments: segments)
     }
 
+    /// 没网时给播放器的主列表：另有列表的音轨，本机没有整条（has）的不列；默认那条一直留着。
+    /// 以前照原样给：首选音轨设了「国语」「英语」之类、或者放着时换音轨，播放器就去要本机没有的那一条，一直转圈放不出来；
+    /// 不列的话落回默认音轨（TrackPrefs），「音频」菜单里也只有真能换的
+    static func offline(_ text: String, has: (String) -> Bool) -> String {
+        text.components(separatedBy: "\n").filter { line in
+            guard line.hasPrefix("#EXT-X-MEDIA:"), line.contains("TYPE=AUDIO"), !line.contains("DEFAULT=YES"),
+                  let uri = attr(line, "URI") else { return true }
+            return has(uri)
+        }.joined(separator: "\n")
+    }
+
     /// 列表的目录：「<idh>/v.m3u8」→「<idh>/」
     static func dir(of rel: String) -> String {
         guard let slash = rel.lastIndex(of: "/") else { return "" }
@@ -477,6 +488,7 @@ final class Precache {
         let base = upstreamMaster.deletingLastPathComponent()
         bases[id] = (base, Date())
         PrecacheServer.shared.setUpstream(id: id, base: base)
+        PrecacheServer.shared.setOffline(id: id, false)
         guard let port = await PrecacheServer.shared.start() else {
             Perf.log("precache: proxy unavailable")
             return nil
@@ -499,6 +511,7 @@ final class Precache {
         let id = PrecacheFiles.id(for: path)
         guard var it = items[id], it.bytes > 0, readCached(id, "master.m3u8") != nil else { return nil }
         boot()
+        PrecacheServer.shared.setOffline(id: id, true)
         guard let port = await PrecacheServer.shared.start() else {
             Perf.log("precache: proxy unavailable (offline)")
             return nil
