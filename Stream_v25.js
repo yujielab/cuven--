@@ -1,6 +1,9 @@
 /**
- * Dropbox Video Proxy — Cloudflare Worker (v25.45 · 2026-12-22)
+ * Dropbox Video Proxy — Cloudflare Worker (v25.46 · 2026-12-22)
  *
+ * v25.46 —— 62 季剧集的末尾各多出两「集」：其实是种子里带着的广告小片（几百 KB，整个名字就是【更多…请访问 www.…】），看完大结局自动接着放广告。不再算影片。
+ *   五季剧集 App 里一直看不到（目录名清洗成了「Ⅱ.1080p…」「Re.1080p…」，TMDB 认不出）：目录名认不出的改看里面的文件名；还认不出的写进报告（lost），后台列出来。
+ *   《骸骨骑士大人异世界冒险中》第 1 季其实下来的是第 2 季，照文件归位
  * v25.45 —— 自动清理删掉多出来的那份以后，在那份上看到一半的人「继续观看」就断了（App 和网页版记的是文件的位置）：删的时候记进挪动表
  *   （旧的 → 留下的那一份的同一集），App 每次取片库都照这张表接过去，各个版本都算
  * v25.44 —— 《痴迷》有两份一模一样的文件：带记号的那份认对了，不带记号的认成了同名的另一部，App 里就多出一部放错片子的。两份都认成《痴迷》，
@@ -1131,9 +1134,12 @@ export default {
 const VIDEO_EXTS = new Set(['.mp4', '.mkv', '.webm', '.mov', '.avi', '.m4v']);
 // v25.8：同步 / 下载到一半的临时文件（Syncthing 的 .syncthing.* / ~syncthing~*、其他隐藏文件）不算影片 ——
 // 文件不完整，进了片库点开必然「index unavailable」播不了；也不让查重、整理去碰它
+// v25.46：论坛的种子里常塞两段几百 KB 的广告小片，整个名字就是【更多电视剧集下载请访问 www.…】【更多…】：不是影片。
+// 以前 62 季的末尾各多出两「集」，看完大结局自动接着放广告；缺两集的季也被它们凑成了「齐的」
+const AD_CLIP = /^(?:\s*【[^】]*(?:www\.|请访问|請訪問)[^】]*】)+\s*\.\w{2,4}$/i;
 function isVideoName(name) {
   const n = String(name || '');
-  return VIDEO_EXTS.has(getExt(n)) && !/^[.~]/.test(n);
+  return VIDEO_EXTS.has(getExt(n)) && !/^[.~]/.test(n) && !AD_CLIP.test(n);
 }
 const MIME_MAP = {
   '.mp4': 'video/mp4', '.mkv': 'video/x-matroska', '.webm': 'video/webm',
@@ -2060,7 +2066,7 @@ function osVttFull(cues, dur) {
   return out.join('\n');
 }
 
-const STREAM_VER = 'v25.45';
+const STREAM_VER = 'v25.46';
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 //  v25.17：OpenSubtitles 上所有语言的字幕（目录 + 有人选了才下载）、增强搜索、调用记录（后台诊断）
@@ -5108,6 +5114,7 @@ const AUTO_TAG_FIX = {
   'tv325709s3-r22': ['tv', 94997, 3],         // 要《龙之家族：幕后特辑》第 3 季，下来的是正片《龙之家族》第 3 季
   'tv299555s1-r99': ['tv', 114410, 1, '电锯人'],   // 要《电锯人 总集篇》（2 集），下来的是《电锯人》第 1 季（12 集）；TMDB 上它没有中文名，写明
   'tv106449s1-r62': ['tv', 243224, 1],        // 要动画《凡人修仙传》，下来的是真人版（2025，30 集）
+  'tv123528s1-r57': ['tv', 123528, 2],        // 要《骸骨骑士大人异世界冒险中》第 1 季，下来的是第 2 季（文件名写着 S02E01–E12）
 };
 /* v25.41 —— 名字认不出来、或者认成了同名另一部的：照文件核对过（片长、音轨、年份都对得上），直接写明是哪一部。
    认不出的在 App 里根本看不到，认错的点开是另一部的海报和简介。
@@ -5133,6 +5140,8 @@ const NAME_FIX = [
   ['无字片源.vaka.vaka.s01.', 'tv', 309400, 1, 'Vaka'],
   ['瑞奇热维斯之街猫一族.短剧.', 'tv', 300480, 1, 'Ricky Gervais Alley Cats'],
   ['special.ops.lioness.s03.', 'tv', 113962, 3, 'Lioness'],
+  ['幸运.无字片源.fate.s01.', 'tv', 242907, 1, 'La suerte'],                              // 《幸运》（Disney+，2025，6 集）：TMDB 上没有 Fate 这个英文名
+  ['bleach.thousand-year.blood.war.s04.', 'tv', 30984, 4, 'BLEACH: Thousand-Year Blood War'],   // 《死神》千年血战篇：TMDB 上不单算一部，也没有第 4 季（算在第 2 季里）
 ];
 /** 名字 → { type, id, season, en, fixed }；不在那张表里 → null */
 function nameFix(name) {
@@ -5824,12 +5833,14 @@ async function handleLibMoves(env) {
 //  （ios/Cuven/Core/LibraryReport.swift 的 libraryReportBody）：
 //    电影：同一个编号的文件归到一起；认成剧集的不算；同一部有几份的，App 显示的是规格最高的那份（appSpecRank，一样高比体积，再一样留排在前面的）
 //    剧集：TMDB 上没有的（tmdbMiss）、一集都没有的不算；还没认出编号的记在 unmatchedShows
+//    App 的上报里没有的一项：lost = 名字认不出、所以 App 里看不到的电影文件和剧集目录（v25.46，后台列出来）
 //  文件名 → 编号记在 R2：一次最多新认 LIB_IDS_ASK 个（先看 /api/tmdb-batch 那份边缘缓存，没有才问 TMDB）。
 //  还有没认完的：只回 pending（还剩几个），不报半份；接着问就接着认。片库锁着 → 423
 const LIB_IDS_R2 = 'lib-ids-v1.json';     // { at, names: { 文件名: [编号, 'm' | 't', 年份, 中文名, 第几天记的] } }；认不出的编号是 0
 const LIB_IDS_ASK = 240;                  // 一次最多新认几个文件名
 const LIB_IDS_TMDB = 400;                 // 一次最多问几下 TMDB（一个名字 2–8 下；一次请求总共只能发 1000 个子请求）
 const LIB_IDS_V = 2;                      // 认片名的规矩改了就加一：以前记着「认不出」的全部重认一次（认得出的照旧）
+const LIB_LOST_MAX = 60;                  // 「App 里看不到的」最多列几样
 const LIB_IDS_MISS = 3, LIB_IDS_KEEP = 45;   // 认不出的过 3 天再问；认出来的 45 天重新认一次（认片的规矩会改、TMDB 会合并条目）
 
 /** 名字里写的规格，写法和 App 一样（MediaSpec）：4K · 杜比视界 · HEVC · 杜比全景声（TrueHD 7.1）。只给人看，比高低用 appSpecRank */
@@ -5902,11 +5913,17 @@ async function libReport(env, ctx) {
   const head = { ok: true, v: 1, source: 'worker', at: snap._ts || 0, tvAt: tv.at || 0, gen: snap._gen || '', videos: videos.length };
   if (ids.pending) return { ...head, pending: ids.pending };
 
+  // lost（v25.46）：App 里看不到的 —— 名字认不出是哪一部。样片、预告本来就不该显示，不列。以前只有个数，有五季剧集就这么没人知道地少了三四个月
+  const lost = [];
   const groups = new Map();
   let hidden = 0;
   for (const v of videos) {
     const m = ids.of(v.name || '');
-    if (!m || !m[0]) { hidden++; continue; }
+    if (!m || !m[0]) {
+      hidden++;
+      if (lost.length < LIB_LOST_MAX && !parseFilename(v.name || '').extra) lost.push({ kind: 'movie', path: v.path, size: v.size || 0 });
+      continue;
+    }
     if (m[1] === 't') continue;
     const g = groups.get(m[0]);
     if (g) g.files.push(v); else groups.set(m[0], { title: m[3], year: m[2], files: [v] });
@@ -5927,6 +5944,7 @@ async function libReport(env, ctx) {
   const shows = new Map();
   let unmatchedShows = 0;
   for (const s of tv.series) {
+    if (s.tmdbMiss && s.episodes > 0 && lost.length < LIB_LOST_MAX) lost.push({ kind: 'show', path: s.path, size: s.size || 0, ep: s.episodes });
     if (s.tmdbMiss || !(s.episodes > 0)) continue;
     if (!(s.tmdbId > 0)) { unmatchedShows++; continue; }
     let g = shows.get(s.tmdbId);
@@ -5935,7 +5953,7 @@ async function libReport(env, ctx) {
   }
   const list = [...shows.values()].sort((x, y) => x.id - y.id);
   for (const g of list) g.folders.sort((x, y) => x.season - y.season || (x.path < y.path ? -1 : 1));
-  return { ...head, pending: 0, hidden, unmatchedShows, movies: [...groups.keys()].sort((x, y) => x - y), dups, shows: list };
+  return { ...head, pending: 0, hidden, unmatchedShows, lost, movies: [...groups.keys()].sort((x, y) => x - y), dups, shows: list };
 }
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -10346,6 +10364,26 @@ function tvFp(d) {
   return fnv1a(s);
 }
 
+/** 目录名认不出来时，改看里面的文件名写的是哪一部（v25.46）。清洗过的目录有的只剩半截名字（「Ⅱ.1080p…」「Re.1080p…」「Be.BE.S01…」），
+ *  App 里整季看不到，也没人知道；文件名还是全的。前 6 集里至少两集写着同一个片名才算（集号、集名混不进来），和目录名一样的不用再问。没有 → null */
+function tvFileTitle(eps, s) {
+  const seen = new Map(), low = x => String(x || '').toLowerCase();
+  for (const e of (eps || []).slice(0, 6)) {
+    const p = tvParseName(String(e.name || '').replace(/\.[^./\s]{1,6}$/, '')), t = low(p.en || p.zh);
+    if (!t || t === low(s.en || s.zh)) continue;
+    if (seen.has(t)) return { en: p.en, zh: p.zh, year: p.year };
+    seen.set(t, 1);
+  }
+  return null;
+}
+/** 这一季认不出（目录名查过、TMDB 上确定没有）时再问的那一问：{ k: 记在 meta 里的键, q: 拿去查的 }。
+ *  键里写的是文件名那个片名，不是目录名：「Re.1080p…」这种半截名字，别的剧也可能叫，记在它名下会认成同一部 */
+function tvFileAsk(d, s) {
+  const m = d.meta[tvMetaKey(s)];
+  if (s.tagId || s.fixId || !m || !m.miss || m.err) return null;
+  const t = tvFileTitle(d.eps[String(s.path || '').toLowerCase()], s);
+  return t ? { k: `#file:${(t.en || t.zh).toLowerCase()}|${s.season || 0}`, q: { ...t, season: s.season, sure: 1 } } : null;
+}
 const tvMetaKey = s => s.tagId || s.fixId ? `#tv:${s.tagId || s.fixId}|${s.season || 0}` : `${String(s.en || s.zh || s.title || '').toLowerCase()}|${s.season || 0}`;
 
 /** TMDB：编号、中文名、这一季的首播年份、这一季的集数。
@@ -10357,7 +10395,8 @@ async function tvLookup(s, env) {
   const byId = s.tagId || s.fixId || 0;
   try { m = byId ? await mtById('tv', byId, env) : await tmdbMatch(q, env, 'tv'); }
   catch { return { miss: 1, err: 1, at: Date.now() - TV_META_RETRY_MS + 3600e3 }; }
-  if (!m) return { miss: 1, at: Date.now() };
+  // 照文件名问的（v25.46）：片名要几乎一样才认，宁可不显示也不挂到别的剧名下
+  if (!m || (s.sure && m.sim < 0.85)) return { miss: 1, at: Date.now() };
   const hit = Object.assign({}, m.c.raw, { id: m.c.id });
   // v25.5：带追踪码的，mtById 取回来的就是 /tv/{id}?language=zh-CN 的详情（带 seasons）—— 不再原样取第二遍
   const d = byId && m.c.raw && Array.isArray(m.c.raw.seasons) ? m.c.raw
@@ -10373,7 +10412,10 @@ async function tvLookup(s, env) {
 /** 把 TMDB 补充信息落到剧集表上：目录名有的以目录名为准（中文名、年份），没有的才用 TMDB */
 function tvApplyMeta(d) {
   for (const s of d.series) {
-    const m = d.meta[tvMetaKey(s)];
+    const ask = s.byFile ? null : tvFileAsk(d, s), f = ask && d.meta[ask.k];
+    // v25.46：照文件名认出来的：片名用 TMDB 的（没有中文名的用文件名写的），不用目录名剩下的那半截。byFile 记着是照哪一问认的
+    if (f && !f.miss) { s.byFile = ask.k; s.zh = f.zh || ask.q.zh || ''; s.en = ask.q.en || s.en; s.title = s.zh || s.en || s.title; }
+    const m = d.meta[s.byFile || tvMetaKey(s)];
     // TMDB 确定认不出这部剧（不是出错）：标出来，前端不排它 —— 没有封面的剧不显示
     if (m && m.miss && !m.err) s.tmdbMiss = true; else delete s.tmdbMiss;
     if (!m || m.miss) continue;
@@ -10384,10 +10426,16 @@ function tvApplyMeta(d) {
   }
 }
 
-const tvMetaPending = d => !!d.series.find(s => {
-  const m = d.meta[tvMetaKey(s)];
-  return !m || (m.miss && Date.now() - m.at > TV_META_RETRY_MS);
-});
+/** 这一季现在该查哪一问：[键, 拿去查的]；不用查 → null。先查目录名，目录名确定认不出的再照文件名问（v25.46） */
+function tvMetaTodo(d, s) {
+  const due = k => { const m = d.meta[k]; return !m || (m.miss && Date.now() - m.at > TV_META_RETRY_MS); };
+  if (s.byFile) return due(s.byFile) ? [s.byFile, { ...(tvFileTitle(d.eps[String(s.path || '').toLowerCase()], {}) || s), season: s.season, sure: 1 }] : null;
+  const k = tvMetaKey(s);
+  if (due(k)) return [k, s];
+  const ask = tvFileAsk(d, s);
+  return ask && due(ask.k) ? [ask.k, ask.q] : null;
+}
+const tvMetaPending = d => !!d.series.find(s => tvMetaTodo(d, s));
 
 /* v25.5：正在查 TMDB 的那几部（meta 键，本 isolate）—— 后台补的那一轮（tvEnrichMore）不再把还没查完的原样再查一遍 */
 const _tvMetaBusy = new Set();
@@ -10401,9 +10449,9 @@ async function tvEnrich(env, d, timeMs, ctx, only) {
   const todo = [], seen = new Set();
   for (const s of d.series) {
     if (only && !only(s)) continue;
-    const k = tvMetaKey(s), m = d.meta[k];
-    if (seen.has(k) || _tvMetaBusy.has(k) || (m && !(m.miss && Date.now() - m.at > TV_META_RETRY_MS))) continue;
-    seen.add(k); todo.push([k, s]);
+    const t = tvMetaTodo(d, s);
+    if (!t || seen.has(t[0]) || _tvMetaBusy.has(t[0])) continue;
+    seen.add(t[0]); todo.push(t);
     if (todo.length >= TV_META_BUDGET) break;
   }
   if (!todo.length) return false;
