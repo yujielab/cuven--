@@ -20,6 +20,8 @@ struct CatalogTitle: Hashable, Sendable {
     var title: String
     var year: String
     var poster: String?
+    /// 剧集：从哪一季点进来的（请求中心的那一条），详情页就停在那一季。0 = 没说，停在最新的一季
+    var season = 0
 }
 
 /// 进度里的一条（服务器的 view()）
@@ -57,6 +59,8 @@ struct RequestStatus: Decodable, Hashable, Identifiable, Sendable {
     var hintCode: String?
     /// 知道大概哪天接着来（毫秒，tj 3.5.13 起）
     var hintAt: Double?
+    /// 就绪过、可片库里已经没有了（RequestStore.shown 照片库标的，服务器不给）
+    var missing = false
 
     enum CodingKeys: String, CodingKey {
         case id, src, tmdb, season, title, year, poster, stage, state, step, steps, pct, label, note, spec, tries, updated, batch
@@ -111,13 +115,21 @@ struct RequestStatus: Decodable, Hashable, Identifiable, Sendable {
     /// 没有片源（以后有了服务器自己会加；nores_end = 不会自己加了）：不是出错，不用红的
     var noSource: Bool { state == .failed && (hintCode == "nores" || hintCode == "nores_end") }
 
+    /// 没能添加、服务器也不会自己再去找的，过了一天：当没请求过，可以重新请求（一天内服务器不收第二次）。
+    /// 以前那张「无法添加这部影片。请稍后再试」的卡一直挂着，谁都没法再请求这一部
+    var reopened: Bool {
+        state == .failed && hintCode != "nores" && Date().timeIntervalSince1970 * 1000 - updated > 86_700_000
+    }
+    /// 界面上当没请求过的：取消了的、过了一天可以重新请求的
+    var closed: Bool { state == .cancelled || reopened }
+
     /// 没能添加的那几处小字：没有片源的说清楚，别的照旧
     var failedText: String { noSource ? L("暂无片源") : L("未能添加") }
 
     var key: String { RequestStatus.key(src: src, id: tmdb, season: season) }
     /// 这条请求对应的那部（详情页、播放用）
     var catalogTitle: CatalogTitle {
-        CatalogTitle(kind: src == "tv" ? .tv : .movie, id: tmdb, title: title, year: year, poster: poster)
+        CatalogTitle(kind: src == "tv" ? .tv : .movie, id: tmdb, title: title, year: year, poster: poster, season: season)
     }
     static func key(src: String, id: Int, season: Int) -> String { "\(src)-\(id)-\(season)" }
 
@@ -512,6 +524,9 @@ final class RequestStore {
     /// 下错了的（RequestStatus.key）：当初要的是这一部，下来的是另一部（论坛的帖子挂错了种子），片库已经照真的那一部认。
     /// 每次拿到片库时由 AppModel 算（misdelivered）；真的那一部后来到了，就不在这里面了
     var wrong: Set<String> = []
+    /// 片库里有哪几部、哪几季（RequestStatus.key），和取片库的那一刻（毫秒）；nil = 还没取全，说不准。也由 AppModel 算（shelfKeys）
+    struct Shelf { var keys: Set<String>; var at: Double }
+    var shelf: Shelf?
     /// 凑批的进度、正在跑的那一批（/app/flow；请求中心开着时才问）
     private(set) var flow: RequestFlowInfo?
     /// 上一次拿到 flow 的时刻：进度条按速度往前推算到「现在」
@@ -539,16 +554,25 @@ final class RequestStore {
             .reduce(into: [:]) { out, kv in if let k = Int(kv.key) { out[k] = kv.value } }
     }
 
-    var hasActive: Bool { items.contains { $0.state == .active && $0.stage != "release" } }
+    var hasActive: Bool { mine.contains { $0.state == .active && $0.stage != "release" } }
     /// 我进行中的请求有几个（标签栏「请求」上的角标）
     var activeCount: Int { mine.filter { $0.state == .active }.count }
 
-    /// 给界面看的：服务器说已就绪、可下来的是另一部的，当取消了的 —— 不写「已就绪」、不给「播放」，能重新请求
+    /// 给界面看的：服务器说已就绪、可下来的是另一部的，或者片库里后来又没有了的，当取消了的 —— 不写「已就绪」、不给「播放」，能重新请求
     func shown(_ s: RequestStatus) -> RequestStatus {
-        guard s.state == .done, wrong.contains(s.key) else { return s }
+        guard s.state == .done else { return s }
+        let bad = wrong.contains(s.key)
+        guard bad || left(s) else { return s }
         var x = s
         x.state = .cancelled
+        x.missing = !bad
         return x
+    }
+
+    /// 就绪过、现在片库里没有了：片库取全了才说得准，刚就绪两天以内的不算（片库可能还没列出来）
+    private func left(_ s: RequestStatus) -> Bool {
+        guard let shelf else { return false }
+        return !shelf.keys.contains(s.key) && shelf.at - s.updated > 2 * 86_400_000
     }
 
     /// 这一部 / 这一季最要紧的那一条：进行中的优先，其次最新的
@@ -593,7 +617,7 @@ final class RequestStore {
 
     /// 进行中的全都要等到以后某一天才接着来（离现在一小时以上）：不用 30 秒问一次
     private var parked: Bool {
-        let live = items.filter { $0.state == .active && $0.stage != "release" }
+        let live = mine.filter { $0.state == .active && $0.stage != "release" }
         return !live.isEmpty && live.allSatisfy { ($0.resumes?.timeIntervalSinceNow ?? 0) > 3600 }
     }
 
@@ -668,7 +692,9 @@ final class RequestStore {
         if !ready.isEmpty { refreshLibraryAfterRelease() }
         // 告诉「新片上架通知」：这几部到了由上面的「已就绪」说，它不再说一遍
         NewTitles.requested(list)
-        items = list
+        // 详情页、目录里带回来的别人的留着：以前整份换掉，正看着的那张进度卡一下子变回「上滑请求添加」
+        let own = Set(list.map(\.id)).union(mine.map(\.id))
+        items = list + items.filter { !own.contains($0.id) }
         mine = list.sorted { $0.id > $1.id }
         // 下错了的那几部重新放进来，不当成「已经有了」拿掉
         RequestBasket.shared.dropSubmitted(list.map { shown($0) })
@@ -818,7 +844,7 @@ final class RequestStore {
     /// · 等片源的（nores：说过「找到后会自动添加，并再次提醒你」）、开着「新片上架通知」的、这一次没问成的：不急，最早 4 小时后
     func scheduleBackgroundRefresh() {
         guard let user, !user.isEmpty else { return }
-        let running = (hasActive && !parked) || items.contains(where: { $0.stage == "release" && $0.state == .active })
+        let running = (hasActive && !parked) || mine.contains(where: { $0.stage == "release" && $0.state == .active })
         let waiting = hasActive || mine.contains(where: { $0.state == .failed && $0.hintCode == "nores" })
         guard running || waiting || failures > 0 || NewTitles.wanted else { return }
         let r = BGAppRefreshTaskRequest(identifier: Self.refreshTask)
@@ -897,10 +923,28 @@ extension AppModel {
         return out
     }
 
+    /// 片库里有哪几部、哪几季（RequestStatus.key）：认出来的编号，加上名字里的追踪码。片库、资料还没取全 → nil
+    private var shelfKeys: Set<String>? {
+        guard libraryComplete else { return nil }
+        var out = Set<String>()
+        for v in videos {
+            if let id = meta(v)?.id { out.insert(RequestStatus.key(src: "movie", id: id, season: 0)) }
+            if let i = AutoTag.info(in: v.path), !i.tv { out.insert(RequestStatus.key(src: "movie", id: i.tmdb, season: 0)) }
+        }
+        for s in series {
+            if let id = tmdbID(s) { out.insert(RequestStatus.key(src: "tv", id: id, season: max(1, s.season ?? 1))) }
+            if let i = AutoTag.info(in: s.path), i.tv { out.insert(RequestStatus.key(src: "tv", id: i.tmdb, season: max(1, i.season))) }
+        }
+        return out
+    }
+
     /// 片库、资料换过以后重算一次；没变就不写，看着它的界面不用白刷一遍
     func noteMisdelivered() {
-        let now = misdelivered
-        if RequestStore.shared.wrong != now { RequestStore.shared.wrong = now }
+        let store = RequestStore.shared, now = misdelivered
+        if store.wrong != now { store.wrong = now }
+        // 又来了新文件、资料还没问齐的这一会儿：照旧用上一次的
+        guard let keys = shelfKeys, let at = shelfAt.map({ $0.timeIntervalSince1970 * 1000 }) else { return }
+        if store.shelf.map({ $0.keys != keys || at - $0.at > 3_600_000 }) ?? true { store.shelf = .init(keys: keys, at: at) }
     }
 
     /// 目录里这一条是不是片库里已经有了（剧集：有任何一季就算有，整部剧走片库的详情页）

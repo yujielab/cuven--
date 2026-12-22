@@ -113,11 +113,11 @@ ${cut(req, 'static func signed(').replace('private ', '')}
   ok(/i\.tmdb == t\.id, i\.holds\(model\.tmdbID\(s\)\) else \{ return false \}/.test(series), '剧集：一样');
   ok(/func holds\(_ known: Int\?\) -> Bool \{ known == nil \|\| known == tmdb \}/.test(code('Cuven/Core/FileName.swift')), '片库还没认出来的照旧信追踪码');
   for (const f of ['func status(src', 'func anyStatus(src']) ok(/\.map \{ shown\(\$0\) \}/.test(cut(req, f)), f + '：下错了的不当已就绪');
-  ok(/s\.state == \.done, wrong\.contains\(s\.key\)/.test(cut(req, 'func shown(_ s')) && /x\.state = \.cancelled/.test(cut(req, 'func shown(_ s')), '只动「已就绪」的那几条，当取消了的');
+  ok(/guard s\.state == \.done else \{ return s \}\s*let bad = wrong\.contains\(s\.key\)/.test(cut(req, 'func shown(_ s')) && /x\.state = \.cancelled/.test(cut(req, 'func shown(_ s')), '只动「已就绪」的那几条，当取消了的');
   ok(/dropSubmitted\(list\.map \{ shown\(\$0\) \}\)/.test(cut(req, 'private func apply(_ list')), '重新放进待确认的不被拿掉');
   ok(/store\.mine\.filter \{ \$0\.state != \.active \}\.map \{ store\.shown\(\$0\) \}/.test(code('Cuven/UI/RequestCenter.swift')), '请求中心：不列在「已就绪」里');
   for (const f of ['Cuven/UI/RequestViews.swift', 'Cuven/UI/AllFilmsView.swift']) ok(!/\?\? item\.req\s*$/m.test(code(f)), f + '：目录带回来的那条也过一遍');
-  ok(/else if let st, st\.state != \.cancelled \{/.test(cut(views, 'private func seasonChip(')), '选季：取消了的那一季不写「100%」');
+  ok(/else if let st, !st\.closed \{/.test(cut(views, 'private func seasonChip(')) && /var closed: Bool \{ state == \.cancelled \|\| reopened \}/.test(req), '选季：取消了的那一季不写「100%」');
   ok((st.match(/^\s*noteMisdelivered\(\)$/gm) || []).length === 3, '片库、剧集表、资料核对，三处换过以后都重算');
   swift.push([null, `
     let a = AutoTag.info(in: "/ram2/The.Immortal.Ascension.S01.2160p.[Full-30][CN]-Cuven®.[auto-tv106449s1-r62]")!
@@ -365,6 +365,13 @@ static func plog(_ s: String) {}
     func closedByUser() { closed = true }
 ${cut(code('Cuven/Core/Player.swift'), 'private func cancelLoading()').replace('private func', 'func')}
 }`]);
+}
+
+// ── 按块分开放的那几份（tests/ios/*.mjs）：每份 export default ({ ROOT, read, code, cut, ok, swift }) => { … } ──
+{
+  const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), 'ios');
+  for (const f of fs.existsSync(dir) ? fs.readdirSync(dir).filter(f => f.endsWith('.mjs')).sort() : [])
+    (await import(path.join(dir, f))).default({ ROOT, read, code, cut, ok, swift });
 }
 
 // ── 把能单独编的那几个文件编出来跑一遍 ─────────────────────────────

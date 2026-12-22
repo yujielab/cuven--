@@ -63,7 +63,7 @@ enum PlayerPanelData {
     // MARK: 继续观看
 
     static func continueItems(excluding req: PlayRequest, model: AppModel) -> [PlayerShelfItem] {
-        model.playback.continueWatching
+        model.continueWatching
             .filter { $0.path != req.path && ($0.seriesPath == nil || $0.seriesPath != req.seriesPath) }
             .prefix(12)
             .map { e in

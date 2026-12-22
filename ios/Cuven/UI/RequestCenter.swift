@@ -490,7 +490,7 @@ struct RequestCenterView: View {
         switch s.state {
         case .done: what = L("已就绪")
         case .failed: what = s.failedText
-        case .cancelled: what = L("已取消")
+        case .cancelled: what = s.missing ? L("已不在片库") : L("已取消")
         case .active: what = RequestStatus.labels[max(0, min(4, s.step - 1))]
         }
         let season = s.season > 0 ? L("第 \(s.season) 季") + " · " : ""

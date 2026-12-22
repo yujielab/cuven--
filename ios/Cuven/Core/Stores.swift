@@ -174,15 +174,24 @@ final class PlaybackStore {
 
     /// 请求添加的片子名字里带追踪码（[auto-m550-r13]）：工作人员把它从 /auto 挪进片库以后路径变了、追踪码没变——
     /// 按追踪码把进度接到新路径上（「继续观看」不丢、接着放的位置也在）。只动旧路径已经不在片库里的。
-    /// moves：片库锁定整理过以后，服务器按 Dropbox 文件 id 认出的挪动（旧路径 → 新路径）；没有追踪码的片子靠它接
-    func relink(videos: [Video], series: [Series], moves: [String: String] = [:]) {
+    /// moves：服务器记着的「旧路径 → 新路径」（片库锁定整理过的、自动清掉多出来那份的）；没有追踪码的片子靠它接
+    /// twin：前两样都没有的电影，同一部现在留着的是哪一份（AppModel.twin）
+    func relink(videos: [Video], series: [Series], moves: [String: String] = [:], twin: ((String) -> String?)? = nil) {
         guard !entries.isEmpty else { return }
         var movieAt: [String: String] = [:], seriesAt: [String: String] = [:]
         for v in videos { if let c = AutoTag.code(in: v.path) { movieAt[c] = v.path } }
         for s in series { if let c = AutoTag.code(in: s.path) { seriesAt[c] = s.path } }
-        guard !movieAt.isEmpty || !seriesAt.isEmpty || !moves.isEmpty else { return }
+        guard !movieAt.isEmpty || !seriesAt.isEmpty || !moves.isEmpty || twin != nil else { return }
         let livePaths = Set(videos.map(\.path)), liveSeries = Set(series.map(\.path))
         var next = entries, changed = false
+        // 新位置上已经看得更晚了（两份都看过）、或者后来已经看完了：听那边的，旧的这一条只是不要了
+        func move(_ key: String, to ne: WatchEntry) {
+            next[key] = nil
+            changed = true
+            if let have = next[ne.path], have.updated >= ne.updated { return }
+            if let done = removed[ne.path], Double(done) >= ne.updated.timeIntervalSince1970 * 1000 { return }
+            next[ne.path] = ne
+        }
         for (key, e) in entries {
             if let sp = e.seriesPath {
                 guard !liveSeries.contains(sp) else { continue }
@@ -195,20 +204,16 @@ final class PlaybackStore {
                     ne.path = np
                     ne.seriesPath = ns
                 } else { continue }
-                next[key] = nil
-                next[ne.path] = ne
-                changed = true
+                move(key, to: ne)
             } else {
                 guard !livePaths.contains(e.path) else { continue }
                 let np: String
                 if let c = AutoTag.code(in: e.path), let p = movieAt[c], p != e.path { np = p }
-                else if let p = moves[e.path], livePaths.contains(p) { np = p }
+                else if let p = moves[e.path] ?? twin?(e.path), livePaths.contains(p) { np = p }
                 else { continue }
                 var ne = e
                 ne.path = np
-                next[key] = nil
-                next[np] = ne
-                changed = true
+                move(key, to: ne)
             }
         }
         if changed {
@@ -314,13 +319,13 @@ final class WatchlistStore {
         save(fromCloud: true)
     }
 
-    /// 和 PlaybackStore.relink 一样：带追踪码的片子被挪了位置，片单跟到新路径；moves = 片库锁定整理过以后按文件 id 认出的挪动
-    func relink(videos: [Video], series: [Series], moves: [String: String] = [:]) {
+    /// 和 PlaybackStore.relink 一样：片子换了位置、换了一份，片单跟到新路径
+    func relink(videos: [Video], series: [Series], moves: [String: String] = [:], twin: ((String) -> String?)? = nil) {
         guard !items.isEmpty else { return }
         var movieAt: [String: String] = [:], seriesAt: [String: String] = [:]
         for v in videos { if let c = AutoTag.code(in: v.path) { movieAt[c] = v.path } }
         for s in series { if let c = AutoTag.code(in: s.path) { seriesAt[c] = s.path } }
-        guard !movieAt.isEmpty || !seriesAt.isEmpty || !moves.isEmpty else { return }
+        guard !movieAt.isEmpty || !seriesAt.isEmpty || !moves.isEmpty || twin != nil else { return }
         let live = Set(videos.map(\.path)).union(series.map(\.path))
         var changed = false
         let before = items
@@ -328,7 +333,7 @@ final class WatchlistStore {
             guard !live.contains(it.key) else { return it }
             var target: String?
             if let c = AutoTag.code(in: it.key), let p = it.kind == .movie ? movieAt[c] : seriesAt[c], p != it.key { target = p }
-            else if it.kind == .movie, let p = moves[it.key], live.contains(p) { target = p }
+            else if it.kind == .movie, let p = moves[it.key] ?? twin?(it.key), live.contains(p) { target = p }
             else if it.kind == .series {
                 // 一季的路径是文件夹：这个文件夹里随便哪个文件挪去了哪儿，就看新位置在哪一季
                 let d = LibMoves.dir(it.key) + "/"
@@ -342,6 +347,9 @@ final class WatchlistStore {
         }
         if changed {
             for (old, new) in zip(before, items) where old.key != new.key { removed[old.key] = CloudClock.now }
+            // 两份都加过「想看」的，换到一起以后只留一条
+            var seen = Set<String>()
+            items = items.filter { seen.insert($0.key).inserted }
             saveRemoved()
             save()
         }
@@ -354,7 +362,8 @@ final class WatchlistStore {
     }
 }
 
-/// 片库锁定整理过以后（Stream v25.18）：服务器按 Dropbox 文件 id 认出的挪动，进度、片单靠它接到新路径
+/// 服务器记着的「旧路径 → 新路径」：片库锁定整理过、按 Dropbox 文件 id 认出的挪动（Stream v25.18），
+/// 自动清掉多出来那份的（v25.45：接到留下的那一份上）。进度、片单靠它接到新路径
 enum LibMoves {
     /// 剧集表里一季的路径可能带「#S2」（一个文件夹混着几季时拆开的）：文件夹部分
     static func dir(_ seriesPath: String) -> String {
@@ -448,6 +457,11 @@ final class AppModel {
     /// 这一次打开 App 片库、剧集都从服务器取到过（不是本机缓存）：片库上报（LibraryReport）要等这两样
     @ObservationIgnored var libraryFetched = false
     @ObservationIgnored var seriesFetched = false
+    /// 这两样上一次从服务器取到是什么时候
+    @ObservationIgnored private var libraryAt: Date?
+    @ObservationIgnored private var seriesAt: Date?
+    /// 片库是哪一刻的样子（两样里早的那个；还没都取到 → nil）
+    var shelfAt: Date? { libraryAt.flatMap { a in seriesAt.map { min(a, $0) } } }
     var seriesMetas: [String: Meta] = [:]    // 剧集目录 → TMDB（带字标）
     var heroes: [Hero] = []
     var metaReady = false
@@ -524,6 +538,38 @@ final class AppModel {
         _ = await (a, b, c)
     }
 
+    /// 上一次去取片库是什么时候、取成了没有
+    @ObservationIgnored private var triedAt = Date.distantPast
+    @ObservationIgnored private var libraryOK = false
+
+    /// 回到前台：片库是十分钟以前取的，在后台重取一遍；上次没取成（没网）的过半分钟就再试。App 常常挂着几天不退，
+    /// 以前只有一启动取一次：新片一直看不到，删掉、换了一份的点开放不出来。正在放片的时候不动
+    func appBecameActive() {
+        guard started, !DemoData.enabled, !PlayerCoordinator.shared.isOpen,
+              Date().timeIntervalSince(triedAt) > (libraryOK && seriesFetched ? 600 : 30) else { return }
+        Task { await refreshAll() }
+    }
+
+    /// 片库里的文件换了位置、换了一份：进度和片单跟过去
+    private func relink() {
+        playback.relink(videos: videos, series: series, moves: libMoves, twin: twin)
+        watchlist.relink(videos: videos, series: series, moves: libMoves, twin: twin)
+    }
+
+    /// 进度、片单里记着的那个电影文件没有了：同一部现在留着的是哪一份（按资料里的 TMDB 编号认，那个文件名的资料还在本机）
+    private func twin(_ path: String) -> String? {
+        guard let name = path.split(separator: "/").last, let id = metas[String(name)]?.id else { return nil }
+        return movies.first { meta($0)?.id == id }?.path
+    }
+
+    /// 继续观看里放得出来的：片库从服务器取到以后，片库里没有了的不列（以前首页一直留着一张点了放不出来的卡）。
+    /// 记录还在，片子回来了、接到换的那一份上了就又出现；没取到之前照记着的列
+    var continueWatching: [WatchEntry] {
+        let list = playback.continueWatching
+        guard libraryFetched, seriesFetched, !videos.isEmpty, !series.isEmpty else { return list }
+        return list.filter { e in e.seriesPath.map { sp in series.contains { $0.path == sp } } ?? (video(path: e.path) != nil) }
+    }
+
     private func restore() {
         let t0 = Date()
         // 这些文件同时读、同时解（启动时第一帧在等这里：以前一个接一个，花的是加起来的时间，现在是最慢那一个的）。
@@ -572,28 +618,34 @@ final class AppModel {
     func refreshLibrary() async {
         // 之前没连上、页上是「重试」：按下以后先回到载入中的样子（占位卡片），不然按了像没反应
         if case .failed = phase { phase = .loading }
+        triedAt = Date()
+        libraryOK = false
         do {
             let t0 = Date()
             // 片库锁定整理过的挪动表和片库一起取（取不到不要紧：按追踪码的照常接）
             async let movesTask = APIClient.shared.libraryMoves()
             let lib = try await APIClient.shared.library()
             let vids = lib.videos.filter { FileName.isVideo($0.name) }.sorted { $0.addedKey > $1.addedKey }
-            videos = vids
-            libraryFetched = true
             if let m = try? await movesTask { libMoves = m }
-            // 带追踪码的片子被工作人员挪了位置、片库锁定时整理过：进度和片单跟到新路径
-            playback.relink(videos: vids, series: series, moves: libMoves)
-            watchlist.relink(videos: vids, series: series, moves: libMoves)
+            // 和手上的一样（回到前台时多半是这样）：不写，界面不用白重算一遍
+            if !libraryFetched || vids != videos || lib.folders != folders {
+                videos = vids
+                folders = lib.folders
+                libraryRoot = lib.root ?? ""
+                dataVersion &+= 1
+            }
+            libraryFetched = true
+            libraryAt = Date()
+            libraryOK = true
+            relink()
             freezeFresh()
-            folders = lib.folders
-            libraryRoot = lib.root ?? ""
-            dataVersion &+= 1
             Perf.log("library: \(vids.count) videos, \(lib.folders.count) folders in \(Perf.ms(since: t0)) ms")
             phase = .ready
             DiskCache.save(vids, "library.json")
             DiskCache.save(FolderCache(root: libraryRoot, folders: lib.folders), "folders.json")
             metaRound = 0
             await loadMetas()
+            relink()
             noteMisdelivered()
             // 片名、年份齐了再挑头图（要按英文名去 Apple TV 查无字背景和字标）。放到后台：挑头图要一部部去问 Apple TV，
             // 「立即播放」刚发行的片子、下拉刷新都在等这个函数返回，不该等头图
@@ -859,12 +911,13 @@ final class AppModel {
 
     func refreshSeries() async {
         guard let list = try? await APIClient.shared.tvList() else { return }
-        series = list.filter { $0.tmdbMiss != true && ($0.episodes ?? 0) > 0 }
+        let now = list.filter { $0.tmdbMiss != true && ($0.episodes ?? 0) > 0 }
             .sorted { ($0.added ?? "") > ($1.added ?? "") }
+        if now != series { series = now }
         seriesFetched = true
+        seriesAt = Date()
         DiskCache.save(series, "series.json")
-        playback.relink(videos: videos, series: series, moves: libMoves)
-        watchlist.relink(videos: videos, series: series, moves: libMoves)
+        relink()
         noteMisdelivered()
         // 首页那排要先知道谁有字标：最新的 24 部先取
         await withTaskGroup(of: Void.self) { g in

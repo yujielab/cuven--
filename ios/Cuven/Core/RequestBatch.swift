@@ -103,7 +103,7 @@ final class RequestBasket {
         var added: Date
 
         var key: String { RequestStatus.key(src: kind.rawValue, id: id, season: season) }
-        var catalogTitle: CatalogTitle { CatalogTitle(kind: kind, id: id, title: title, year: year, poster: poster) }
+        var catalogTitle: CatalogTitle { CatalogTitle(kind: kind, id: id, title: title, year: year, poster: poster, season: season) }
     }
 
     enum AddResult { case added, already, full }

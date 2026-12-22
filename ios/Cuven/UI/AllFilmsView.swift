@@ -730,14 +730,14 @@ private struct PosterRequestProgress: View {
 /// 可申请那一部现在的请求状态：这里的横卡、分类页（FilmCategoryPage）的大卡同一条规矩
 @MainActor
 struct CatalogRequestState {
-    /// 请求的进度；取消了的当没请求过（和详情页一样）
+    /// 请求的进度；取消了的、失败过了一天的当没请求过（和详情页一样）
     let status: RequestStatus?
     /// 放进了请求中心就是「已加入」：上一次取消了、没能添加的也一样（长按放进去的正是这两种）
     let queued: Bool
 
     init(_ item: CatalogItem) {
         let raw = RequestStore.shared.anyStatus(src: item.src, id: item.id) ?? item.req.map { RequestStore.shared.shown($0) }
-        status = raw?.state == .cancelled ? nil : raw
+        status = raw?.closed == true ? nil : raw
         queued = RequestBasket.shared.containsAny(src: item.src, id: item.id)
     }
 

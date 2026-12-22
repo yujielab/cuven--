@@ -296,6 +296,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     private var holdPaused = false
     /// 正在跳到接着放的位置的那个 item（跳的时候播放器是停着的：看门狗照样算在等）
     private var seekingItem: ObjectIdentifier?
+    /// 正在放（全屏、半折的面板、画中画都算）
+    var isOpen: Bool { current != nil }
     /// 一起看：换上片源后自己的第一次跳转（跳到接着放的位置）还没做完——这时候一起看别去动播放器（两边的跳转会互相打断）
     var isPreparingStart: Bool { pendingSeek != nil || seekingItem != nil }
     /// 有视频轨、放了几秒还没有画面：画面下面说一声（PlayerVideoNotice）
