@@ -274,7 +274,10 @@ struct RemuxPattern: @unchecked Sendable {
     var isValid: Bool { regex != nil }
 
     func test(_ s: String) -> Bool {
-        regex?.firstMatch(in: s, range: NSRange(location: 0, length: s.utf16.count)) != nil
+        var t = s
+        // emoji 这种占两个 UTF-16 单元的，JS 的正则算两个字，ICU 算一个：换成两个私用区的字，「最多几个字」才数得一样
+        if s.utf16.contains(where: { $0 & 0xF800 == 0xD800 }) { t = RemuxText.string(s.utf16.map { $0 & 0xF800 == 0xD800 ? 0xE000 : $0 }) }
+        return regex?.firstMatch(in: t, range: NSRange(location: 0, length: t.utf16.count)) != nil
     }
 
     private static let word: [ClosedRange<UInt16>] = [0x30...0x39, 0x41...0x5A, 0x5F...0x5F, 0x61...0x7A]

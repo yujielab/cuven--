@@ -337,8 +337,6 @@ enum RemuxAV1 {
         var highDepth = 0, twelve = 0, mono = 0
         var primaries = 2, transfer = 2, matrix = 2, full = 0
         var subX = 0, subY = 0, position = 0
-
-        var depth: Int { twelve == 1 ? 12 : highDepth == 1 ? 10 : 8 }
     }
 
     /// av1C 前几个字节 → av01.0.08M.10
@@ -436,7 +434,7 @@ enum RemuxAV1 {
             o.full = try b.u(1)
             if o.profile == 0 { (o.subX, o.subY) = (1, 1) }
             else if o.profile == 1 { (o.subX, o.subY) = (0, 0) }
-            else if o.depth == 12 {
+            else if o.twelve == 1 {
                 o.subX = try b.u(1)
                 o.subY = o.subX == 1 ? try b.u(1) : 0
             } else { (o.subX, o.subY) = (1, 0) }
@@ -678,17 +676,15 @@ enum RemuxVideoTrack {
 
     private static func dolby(_ t: MkvTrack, _ probe: RemuxProbe, _ v: inout RemuxIndex.Video) {
         var config = t.dolby.flatMap { RemuxDolby.Config($0) }
-        var rpu: RemuxBytes?, enhancement = false
+        var rpu: RemuxBytes?
         for f in probe.video.prefix(8) {
             for d in RemuxNal.units(f.data, v.nalLength, annexB: v.annexB) where d.count >= 2 {
-                let type = (d[0] >> 1) & 0x3F
-                if type == 62, rpu == nil { rpu = d } else if type == 63 { enhancement = true }
+                if (d[0] >> 1) & 0x3F == 62, rpu == nil { rpu = d }
             }
         }
         if config == nil, let rpu, let r = try? RemuxRPU(nal: rpu), r.profile != 0 {
             let p = r.profile
-            config = RemuxDolby.Config(profile: p, level: 0, el: enhancement ? 1 : 0,
-                                        compatibility: p == 5 ? 0 : p == 7 ? 6 : v.range == "HLG" ? 4 : v.range == "SDR" ? 2 : 1)
+            config = RemuxDolby.Config(profile: p, compatibility: p == 5 ? 0 : p == 7 ? 6 : v.range == "HLG" ? 4 : v.range == "SDR" ? 2 : 1)
         }
         guard var c = config, [5, 7, 8].contains(c.profile) else { return }
         v.dvProfile = c.profile

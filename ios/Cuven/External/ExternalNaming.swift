@@ -1398,7 +1398,7 @@ extension ExternalNaming {
     /// 知道大小、又比 minimumSize 小的影片不收（样片、广告）
     static func build(_ entries: [WebDAVClient.Entry], roots: [String], minimumSize: Int64 = 20_000_000) -> (movies: [ExternalMovie], shows: [ExternalShow]) {
         var b = Builder(roots: roots)
-        // 先排好：编号和片名有几处看谁在前面，服务器给的次序会变（Apache 按磁盘上的次序，连不上的文件夹补在最后）
+        // 编号和片名有几处看谁在前面：自己排好，给的次序乱着也收出一样的
         b.load(entries.sorted { $0.path < $1.path }, minimumSize)
         b.place()
         for i in b.folders.indices where !b.folders[i].videos.isEmpty { b.decide(i) }

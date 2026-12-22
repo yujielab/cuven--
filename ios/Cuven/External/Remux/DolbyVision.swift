@@ -5,12 +5,10 @@ import Foundation
 /// 增强层带画面的（FEL）映射曲线置成恒等，只带元数据的（MEL）保留；色彩矩阵换成 8.1 的标准系数；L1/L2/L6… 原样留着
 enum RemuxDolby {
     struct Config: Equatable {
-        var major = 1, minor = 0, profile: Int, level: Int, rpu = 1, el = 0, bl = 1, compatibility: Int
+        var major = 1, minor = 0, profile: Int, level = 0, rpu = 1, el = 0, bl = 1, compatibility: Int
 
-        init(profile: Int, level: Int, el: Int, compatibility: Int) {
+        init(profile: Int, compatibility: Int) {
             self.profile = profile
-            self.level = level
-            self.el = el
             self.compatibility = compatibility
         }
 

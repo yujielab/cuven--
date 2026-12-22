@@ -186,8 +186,8 @@ final class ExternalRelay: ReelService, @unchecked Sendable {
         if let ready = subtitles[j].cues { return Task { ready } }
         return sync {
             if let t = cues[j] { return t }
-            let s = subtitles[j], http = http
-            let t = Task { await ExternalReel.cues(s, http: http) }
+            let s = subtitles[j], http = http, duration = duration ?? 0
+            let t = Task { await ExternalReel.cues(s, http: http, duration: duration) }
             cues[j] = t
             return t
         }

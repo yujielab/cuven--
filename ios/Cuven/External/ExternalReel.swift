@@ -492,8 +492,8 @@ actor ExternalReel: ReelService {
                         p += Int64(d.count)
                         _ = try more.feed(d)
                     }
-                    let last = frames.last?.ns ?? .min
-                    frames += more.rawFrames(i).filter { $0.ns > last }
+                    // 两段的帧不重叠，直接接上。时间一样的也要：TrueHD 一帧不到 1 毫秒，文件里的时间只精确到毫秒
+                    frames += more.rawFrames(i)
                     n += 1
                 }
                 out.raw[i] = frames
@@ -592,8 +592,9 @@ actor ExternalReel: ReelService {
     private func sidecar(_ j: Int) async -> [RemuxCue] {
         if let ready = sidecars[j].cues { return ready }
         if let t = cues[j] { return await t.value }
-        let s = sidecars[j], http = file.http
-        let t = Task { await Self.cues(s, http: http) }
+        let s = sidecars[j], http = file.http, duration: Double
+        if case .remux(let index) = film { duration = index.duration } else { duration = 0 }
+        let t = Task { await Self.cues(s, http: http, duration: duration) }
         cues[j] = t
         let list = await t.value
         // 没取到的下次再试
@@ -601,8 +602,8 @@ actor ExternalReel: ReelService {
         return list
     }
 
-    /// 取一份外挂字幕回来拆开；取不到是空的
-    static func cues(_ s: Sidecar, http: ExternalHTTP) async -> [RemuxCue] {
+    /// 取一份外挂字幕回来拆开；取不到是空的。duration：片长，认片尾的署名用（0 = 不知道）
+    static func cues(_ s: Sidecar, http: ExternalHTTP, duration: Double) async -> [RemuxCue] {
         var r = URLRequest(url: s.url)
         for (k, v) in s.headers { r.setValue(v, forHTTPHeaderField: k) }
         // 片子里带的那些，服务器第一次要把整部读一遍才抽得出来
@@ -610,7 +611,7 @@ actor ExternalReel: ReelService {
         for attempt in 0..<3 {
             if attempt > 0 { try? await Task.sleep(nanoseconds: 700_000_000) }
             guard !Task.isCancelled else { return [] }
-            if let (d, res) = try? await http.send(r, limit: 12 << 20), res.statusCode == 200 { return RemuxSubtitles.parse(d, ext: s.ext) }
+            if let (d, res) = try? await http.send(r, limit: 12 << 20), res.statusCode == 200 { return RemuxSubtitles.parse(d, ext: s.ext, duration: duration) }
         }
         return []
     }

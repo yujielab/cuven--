@@ -329,29 +329,30 @@ async function sound() {
     const u = new URL(`t${i}.m3u8`, o.url).href, long = [...(await get(u)).text.matchAll(/#EXTINF:([\d.]+)/g)].map(m => Math.round(m[1] * RATE));
     const [a, b] = await Promise.all([wave(u, '0:a'), wave(at('sound.mkv'), `0:a:${i}`)]);
     ok(!a.err && Math.abs(a.v.length - 36 * RATE) < 3200 && long.length > 4, `${t} ${n}：整条解得开，不长不短`, [a.err.slice(0, 200), a.v.length, long]);
+    const like = (at, d, N) => {
+      let xy = 0, xx = 0, yy = 0;
+      for (let k = 0; k < N; k++) { const x = a.v[at + k] || 0, y = b.v[at + d + k] || 0; xy += x * y; xx += x * x; yy += y * y; }
+      return xy / Math.sqrt(xx * yy || 1);
+    };
     // 每段正中间取一截，在原来的声音里找它在哪儿：差几个采样、有多像
-    let from = 0;
-    const off = long.map(l => {
-      const at = from + (l >> 1), N = 6000;
-      from += l;
+    const starts = long.map((_, k) => long.slice(0, k).reduce((x, y) => x + y, 0));
+    const off = long.map((l, k) => {
       let best = [0, -1];
-      for (let d = -480; d <= 480; d++) {
-        let xy = 0, xx = 0, yy = 0;
-        for (let k = 0; k < N; k++) { const x = a.v[at + k] || 0, y = b.v[at + d + k] || 0; xy += x * y; xx += x * x; yy += y * y; }
-        const like = xy / Math.sqrt(xx * yy || 1);
-        if (like > best[1]) best = [d, like];
-      }
+      for (let d = -480; d <= 480; d++) { const x = like(starts[k] + (l >> 1), d, 6000); if (x > best[1]) best = [d, x]; }
       return best;
     });
-    if (process.env.EXTERNAL_LOUD) console.log(t, n, JSON.stringify(off.map(([d, l]) => [d, +l.toFixed(3)])));
-    ok(off.every(([d, l]) => Math.abs(d) <= 48 && l > 0.9), `${t} ${n}：每一段都是原来的声音，前后不差 1 毫秒`, off);
+    // 整条早晚不到 1 毫秒没关系（文件里的时间就只写到毫秒），每段得一样。接缝前后各 5 毫秒：少一帧、多一截都不像了
+    const all = off.map(x => x[0]).sort((x, y) => x - y)[off.length >> 1], seams = starts.slice(1).map(s => like(s - 240, all, 480));
+    if (process.env.EXTERNAL_LOUD) console.log(t, n, JSON.stringify(off.map(([d, l]) => [d, +l.toFixed(3)])), JSON.stringify(seams.map(x => +x.toFixed(3))));
+    ok(Math.abs(all) <= 48 && off.every(([d, l]) => Math.abs(d - all) <= 1 && l > 0.9), `${t} ${n}：每一段都是原来的声音，对得一样齐`, off);
+    ok(seams.every(x => x > 0.9), `${t} ${n}：段和段接得严`, seams);
   }));
   await watch(app, o.url, t, { audio: ['en', 'ja', 'fr', 'zh'] });
   app.end(); dav.close();
 }
 
 // ── 只在 Mac 上 ──────────────────────────────────────────────────
-/** 几百 MB 的文件、播放器收得慢：收够了就按住，不全堆在内存里；接着要时从按住的地方接上，不重新来 */
+/** 几百 MB 的文件、播放器收得慢：收够了就按住，不全堆在内存里；接着要时从按住的地方接上，不重新来。停得比请求的超时（25 秒）久 */
 async function slow() {
   const MB = 1 << 20, n = 400, big = at('big.mp4'), head = Buffer.alloc(16), block = Buffer.alloc(MB), want = crypto.createHash('md5'), got = crypto.createHash('md5');
   // 样片末尾再接一个大的 mdat：放不到，读得到
@@ -375,15 +376,16 @@ async function slow() {
     if (held || at_ < 60 * MB) return;
     held = true;
     r.pause();
-    setTimeout(async () => { held = { read: at_, sent: Math.max(...dav.log.map(e => e.sent || 0)), rss: await weigh() }; r.resume(); }, 5000);
+    setTimeout(async () => { held = { read: at_, sent: Math.max(...dav.log.map(e => e.sent || 0)), rss: await weigh() }; r.resume(); }, 32_000);
   });
-  await new Promise(y => { r.on('end', y); r.on('error', y); r.on('close', y); setTimeout(y, 60_000); });
+  await new Promise(y => { r.on('end', y); r.on('error', y); r.on('close', y); setTimeout(y, 90_000); });
   const asked = dav.log.filter(e => e.sent > 20 * MB);
   if (process.env.EXTERNAL_LOUD) console.log(t, JSON.stringify({ held, read: at_, rss: await weigh(), asked }));
   ok(held?.sent - held?.read < 150 * MB, `${t}：停着的时候没有一直往下收`, held);
   ok(at_ === from + n * MB && got.digest('hex') === want.digest('hex'), `${t}：接着读，内容一个字节不差`, [at_, from + n * MB]);
   ok(asked.length === 1, `${t}：一条连接读到底，没有从头再来`, asked);
   app.end(); dav.close();
+  fs.rmSync(big, { force: true });
 }
 /** 自签证书：先不连，把指纹给人看；点了信任才连；换了证书再问 */
 async function certificate() {

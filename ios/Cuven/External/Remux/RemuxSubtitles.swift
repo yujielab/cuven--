@@ -178,8 +178,10 @@ enum RemuxSubtitles {
     /// 整份解析、清洗。ext：srt / ass / ssa / vtt，带不带点都行。duration：片长，认片尾的署名用（0 = 按最后一条的结束算）
     static func parse(_ file: Data, ext: String, duration: Double = 0) -> [RemuxCue] {
         let e = ext.lowercased(), kind = e.hasPrefix(".") ? String(e.dropFirst()) : e
-        // 字幕没有这么大的；ASS 里塞了字体的也够
-        var u = RemuxText.newlines(RemuxText.Units(RemuxText.decode(file.prefix(32 << 20)).utf16))
+        // 字幕没有这么大的；ASS 里塞了字体的也够。截在换行上：断在半个字中间，整份会被认成别的编码
+        var d = file.prefix(32 << 20)
+        if d.count < file.count, let n = d.lastIndex(of: 0x0A) { d = d[...n] }
+        var u = RemuxText.newlines(RemuxText.Units(RemuxText.decode(d).utf16))
         if u.first == 0xFEFF { u.removeFirst() }
         let isASS = kind == "ass" || kind == "ssa" || u.indices.contains { u[$0] == 0x5B && RemuxText.has(u[...], $0, "[events]", anyCase: true) }
         return SubtitleClean.clean(isASS ? events(u) : timed(u), duration: duration)
