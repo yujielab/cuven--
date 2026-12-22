@@ -1,4 +1,10 @@
 /**
+ * [v7.10] 换 PikPak 账号以前先试一下（2026-12-22，用户「允许后台快捷更换 pikpak 账号」）
+ *   POST /api/pikpak?do=try { user, pass }（走 GATE）：只登录一次看看，什么都不换、不存、不动在用的那个号。登上了回空间（limit / usage），
+ *   没登上回 err，要人机验证的带 captcha: 1，连不上 PikPak 的带 net: 1。控制台换号先问这里：密码不对几秒内就知道，在传的一个都不用停。
+ *   试出来的令牌单独放一小时（KV 的 pk:try），接着 do=account 换成它时直接接过来，不多登一次（登得太勤 PikPak 会要人机验证）。
+ */
+/**
  * [v7.9] 请求页搜片：连着打字以后搜不出来（2026-12-22，线上日志：搜《嗜血法医》《行尸走肉》，每次二十多秒后失败）
  *   App 每打一个字就取消上一次，平台把取消的请求当场掐掉：它占着的源闸门没人还，读到一半的影片表也没人读完。
  *   后来的拿它的 Promise 等 —— 新的运行时一等就立刻抛错，等的圈子于是空转，CPU 烧十几秒、把 128 MB 撑爆，
@@ -7291,11 +7297,20 @@ async function pkSignin(env){
     { client_id: PK.cid, client_secret: PK.secret, password: String(env.PIKPAK_PASS), username: u, captcha_token: ct }, { 'x-device-id': pkDevice(env) });
 }
 let PK_MEM = null, PK_FAIL = null, PK_JOB = null;
+/** 令牌是哪一对账号密码的 */
+const pkTag = (env) => md5('u:' + env.PIKPAK_USER + ':' + env.PIKPAK_PASS).slice(0, 10);
+const pkFresh = (st, tag) => !!(st && st.u === tag && st.access && st.exp - 120000 > Date.now());
+const pkTok = (tag, j, old) => ({ u: tag, access: j.access_token, refresh: j.refresh_token || (old && old.refresh) || '', sub: j.sub || (old && old.sub) || '',
+  exp: Date.now() + (Number(j.expires_in) || 7200) * 1000, at: Date.now() });
 /** 拿一个能用的 access token：内存 → KV → 续期 → 重新登录。同一个 isolate 里同时来的几个请求合成一次 */
 async function pkAuth(env, force){
   if (!pkOn(env)) throw Object.assign(new Error('还没配 PikPak 账号：在 Worker 的变量里加 PIKPAK_USER 和 PIKPAK_PASS'), { pk: 1, conf: 1 });
-  const tag = md5('u:' + env.PIKPAK_USER + ':' + env.PIKPAK_PASS).slice(0, 10);
-  const fresh = (st) => st && st.u === tag && st.access && st.exp - 120000 > Date.now();
+  /* [v7.10] 试登录：用刚试出来的那一份，不碰在用的那个号的内存、冷却 */
+  if (env.__pkTok){
+    if (force) throw Object.assign(new Error('PikPak 刚登上又说没登录，过一会儿再试'), { pk: 1, auth: 1, net: 1 });
+    return env.__pkTok;
+  }
+  const tag = pkTag(env), fresh = (st) => pkFresh(st, tag);
   if (!force && fresh(PK_MEM)) return PK_MEM;
   while (PK_JOB){
     const j = PK_JOB, r = await rideShared(j);
@@ -7305,6 +7320,11 @@ async function pkAuth(env, force){
   const job = PK_JOB = runShared(async () => {
     let st = await jget(env, PK.key).catch(() => null);
     if (st && st.u !== tag) st = null;
+    /* [v7.10] 控制台换成它以前刚试登过：令牌接过来，不再登一次 */
+    if (!st){
+      const t = await jget(env, PK_TRY).catch(() => null);
+      if (fresh(t)){ st = t; await jput(env, PK.key, st, 30 * 86400).catch(() => {}); await kv(env).delete(PK_TRY).catch(() => {}); }
+    }
     /* 别的 isolate 刚续过：直接用（force 时内存里那份已经被判了过期，KV 里的更新才算数） */
     if (fresh(st) && (!force || !PK_MEM || st.access !== PK_MEM.access)) return (PK_MEM = st);
     if (PK_FAIL && PK_FAIL.tag === tag && Date.now() < PK_FAIL.until) throw Object.assign(new Error(PK_FAIL.msg), { pk: 1, auth: 1, cool: 1 });
@@ -7327,8 +7347,7 @@ async function pkAuth(env, force){
     }
     if (!j.access_token) throw Object.assign(new Error('PikPak 登录没拿到令牌'), { pk: 1, auth: 1 });
     PK_FAIL = null;
-    st = { u: tag, access: j.access_token, refresh: j.refresh_token || (st && st.refresh) || '', sub: j.sub || (st && st.sub) || '',
-           exp: Date.now() + (Number(j.expires_in) || 7200) * 1000, at: Date.now() };
+    st = pkTok(tag, j, st);
     PK_MEM = st;
     await jput(env, PK.key, st, 30 * 86400).catch(() => {});
     return st;
@@ -7360,6 +7379,40 @@ async function pkStatus(env){
     out.ok = 1; out.limit = Number(q.limit) || 0; out.usage = Number(q.usage) || 0;
   } catch (e){ if (e.budget) throw e; out.ok = 0; out.err = e.message || String(e); out.captcha = e.captcha ? 1 : 0; }
   return out;
+}
+/* [v7.10] 试一个账号登不登得上：不存、不换、不动在用的那个号。刚试过密码不对的那一对，十分钟内再来问直接回同一句，免得把账号试锁了 */
+const PK_TRY = 'pk:try';
+let PK_TRY_NO = null;        // { tag, out, until }
+async function pkTry(env, user, pass){
+  const e = Object.assign(Object.create(env), { PIKPAK_USER: user, PIKPAK_PASS: pass });
+  const tag = pkTag(e), base = { try: 1, user: pkMask(user) };
+  if (PK_TRY_NO && PK_TRY_NO.tag === tag && Date.now() < PK_TRY_NO.until) return PK_TRY_NO.out;
+  try {
+    /* 就是在用的那一对、刚试过的：手里有令牌，不再登。那份令牌其实失效了（改过密码）就真的登一次 */
+    let st = (await Promise.all([PK.key, PK_TRY].map((k) => jget(env, k).catch(() => null)))).find((x) => pkFresh(x, tag));
+    for (let had = !!st; ; had = false, st = null){
+      if (!st){
+        const j = await pkSignin(e);
+        if (!j.access_token) throw Object.assign(new Error('PikPak 登录没拿到令牌'), { pk: 1 });
+        st = pkTok(tag, j);
+        await jput(env, PK_TRY, st, 3600).catch(() => {});
+      }
+      e.__pkTok = st;
+      try {
+        const q = ((await pkCall(e, 'GET', '/drive/v1/about')) || {}).quota || {};
+        return { ...base, ok: 1, limit: Number(q.limit) || 0, usage: Number(q.usage) || 0 };
+      } catch (x){
+        if (had && x.auth) continue;
+        if (!x.net) throw x;
+        return { ...base, ok: 1, limit: 0, usage: 0 };       // 登上了，只是空间这一下没读到：不算登不上
+      }
+    }
+  } catch (x){
+    if (x.budget) throw x;
+    const out = { ...base, ok: 0, err: x.message || String(x), captcha: x.captcha ? 1 : 0, net: x.net ? 1 : 0 };
+    if (/invalid_account_or_password|account_not_found|password_error/i.test(x.err || '')) PK_TRY_NO = { tag, out, until: Date.now() + 600000 };
+    return out;
+  }
 }
 /** [v7.5] 清空 PikPak 回收站（App / 网页版用的同一个接口：PATCH /drive/v1/files/trash:empty）。前后各看一次用量，回腾出了多少 */
 async function pkTrashEmpty(env){
@@ -7819,13 +7872,14 @@ const APP = {
         const envP = Object.assign(Object.create(env), { __sub: { n: 0, max: PLAN.sub }, __dl: arrived + 35000 });
         const act = Q.get('do') || 'status';
         try {
-          /* [v7.4] 控制台设置 / 更新 / 清掉 PikPak 账号：存完马上拿新账号登录一次，回状态（不回密码） */
-          if (act === 'account'){
-            if (request.method !== 'POST' || !body) return json({ error:'请用 POST，正文是 { user, pass } 或 { clear: 1 }' }, 405);
-            if (body.clear) await pkAcctClear(env);
+          /* [v7.4] 控制台设置 / 更新 / 清掉 PikPak 账号：存完马上拿新账号登录一次，回状态（不回密码）。[v7.10] try：只试登录，什么都不换 */
+          if (act === 'account' || act === 'try'){
+            if (request.method !== 'POST' || !body) return json({ error:'请用 POST，正文是 { user, pass }' + (act === 'try' ? '' : ' 或 { clear: 1 }') }, 405);
+            if (act === 'account' && body.clear) await pkAcctClear(env);
             else {
               const u = String(body.user || '').trim(), pw = String(body.pass || '');
               if (!u || !pw || u.length > 120 || pw.length > 200) return json({ error:'账号和密码都要填（账号最长 120 个字符，密码最长 200）' }, 400);
+              if (act === 'try') return json(await pkTry(envP, u, pw));
               try { await pkAcctSave(env, u, pw); } catch (e){ if (e.status) return json({ error: e.message }, e.status); throw e; }
             }
             const fresh = await pkAcctEnv(env, true);
