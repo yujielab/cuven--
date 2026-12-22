@@ -416,6 +416,10 @@ struct ClipCollectionsShelf: View {
                 ClipFeedView(collection: c, entries: model.clipEntries(c))
                     .navigationTransition(.zoom(sourceID: c, in: ns))
             }
+            // 在合集里的演员页点了搜索、从小组件或通知打开了别的片子：底下已经换过去了，收起这一层才看得到。
+            // 正在一起看的不收：播放器可能就盖在这一层上面，会跟着一起关掉
+            .onChange(of: model.searchRequest) { _, q in if q != nil { open = nil } }
+            .onChange(of: model.openRequest) { _, r in if r != nil, !WatchParty.shared.inRoom { open = nil } }
         }
     }
 }
@@ -467,7 +471,12 @@ struct ClipFeedView: View {
     let entries: [HomeEntry]
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    /// 滚动区说现在停在哪一部。窗口大小变的那一会儿它会变成 nil、或者按旧位置算出来的另一部，认哪个看 shown
     @State private var current: String?
+    /// 真的停在哪一部（页码点、预告片、正对着的那一屏都看它）
+    @State private var shown: String?
+    /// 上一次对齐时一页有多高（0 = 还没排过版）；和现在的对不上，说明窗口刚变过、还没重新对齐
+    @State private var aligned: CGFloat = 0
     /// 预告片播放器第一次用时才建（卡顿）：这一页开着时主页那一排每重算一次（查到预告片、剧集资料到了）就重建这个结构体，
     /// @State 的初值跟着再算一遍——以前每次都白建一个 AVPlayer、再挂四个通知；现在只多建一个空盒子
     @State private var trailerBox = ClipFeedTrailerBox()
@@ -478,11 +487,12 @@ struct ClipFeedView: View {
         NavigationStack(path: $path) {
             GeometryReader { geo in
                 let ins = geo.safeAreaInsets
-                // iPhone Duo 折起（竖拿）：系统的状态栏在右边那一列，关闭、分享、页码点也放进那一列（参考图）
-                let column = ins.trailing >= 40
+                // iPhone Duo 折起（竖拿）：系统的状态栏在右边那一列，关闭、分享、页码点也放进那一列（参考图）。
+                // 只看右边宽不宽不够：普通 iPhone 横拿两边都有六十点，关闭钮跑到右边正中，灵动岛在那一边时整个被盖住
+                let column = DuoLayout.hasSideColumn(leading: ins.leading, trailing: ins.trailing) && ins.trailing > ins.leading
                 ZStack {
                     Color.black.ignoresSafeArea()
-                    feed(column: column, insets: ins)
+                    feed(column: column, insets: ins, page: geo.size.height + ins.top + ins.bottom)
                     controls(column: column, insets: ins)
                     // iPad 接着键盘：空格暂停 / 接着放正对着的那段预告片（和轻点画面一样）。看不见的一颗钮，只挂快捷键
                     Button(L("暂停或播放")) {
@@ -498,42 +508,76 @@ struct ClipFeedView: View {
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: Route.self) { RouteView(route: $0).dsSoftTopEdge().blurPopPage() }
         }
+        // 主页那一栈的缩放转场不带进来：这一层自己的栈只登记了 Route，带着它 ZoomLink 推的是另一种目标，
+        // 详情页里点演员、同类型页里点片子都没反应
+        .environment(\.zoomNamespace, nil)
         .onAppear {
             if current == nil { current = entries.first?.id }
+            if shown == nil { shown = current }
             mountCurrent()
         }
         .onDisappear { trailer.unmount() }
-        .onChange(of: current) { _, _ in
-            Haptics.selection()
-            mountCurrent()
-        }
         // 推进详情页：预告片停着；回来接着放
         .onChange(of: path) { _, p in trailer.setVisible(p.isEmpty) }
         .environment(\.colorScheme, .dark)
     }
 
-    private var index: Int { entries.firstIndex { $0.id == current } ?? 0 }
+    private var index: Int { entries.firstIndex { $0.id == shown } ?? 0 }
     private var currentEntry: HomeEntry? { entries.isEmpty ? nil : entries[min(index, entries.count - 1)] }
 
     /// 一页就是整个屏的高（上下的安全区也算在页里，卡自己往里让）：以前滚动区自己伸到底下的安全区里，
     /// 页却只有安全区那么高，底下总露出下一张卡的一截（用户截图）
-    private func feed(column: Bool, insets ins: EdgeInsets) -> some View {
-        ScrollView(.vertical) {
-            LazyVStack(spacing: 0) {
-                ForEach(entries) { e in
-                    ClipFeedPage(entry: e, collection: collection, active: current == e.id, trailer: trailer,
-                                 insetTop: ins.top, insetBottom: ins.bottom) {
-                        path.append(Self.route(e))
+    private func feed(column: Bool, insets ins: EdgeInsets, page: CGFloat) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView(.vertical) {
+                LazyVStack(spacing: 0) {
+                    ForEach(entries) { e in
+                        ClipFeedPage(entry: e, collection: collection, active: shown == e.id, trailer: trailer,
+                                     insetTop: ins.top, insetBottom: ins.bottom) {
+                            path.append(Self.route(e))
+                        }
+                        .containerRelativeFrame([.horizontal, .vertical])
                     }
-                    .containerRelativeFrame([.horizontal, .vertical])
                 }
+                .scrollTargetLayout()
             }
-            .scrollTargetLayout()
+            .scrollTargetBehavior(.paging)
+            .scrollPosition(id: $current)
+            .scrollIndicators(.hidden)
+            .ignoresSafeArea(edges: .vertical)
+            .onChange(of: current) { _, id in settle(on: id, page: page) }
+            .task(id: page) { await realign(page, proxy) }
         }
-        .scrollTargetBehavior(.paging)
-        .scrollPosition(id: $current)
-        .scrollIndicators(.hidden)
-        .ignoresSafeArea(edges: .vertical)
+    }
+
+    /// 滚动区报了停在哪一部：真的换了一部才算，震一下、换上它的预告片。窗口刚变过、还没重新对齐时报的不算——
+    /// 以前页码点跳回第一颗，挂上的是第一部的预告片，屏上那部哪一段都不放
+    private func settle(on id: String?, page: CGFloat) {
+        guard let id, page == aligned, id != shown else { return }
+        shown = id
+        Haptics.selection()
+        mountCurrent()
+    }
+
+    /// 一页的高变了（转屏、Duo 折起 / 展开）：滚到的位置还是旧高度的整数倍，停在两部之间、各露一截。重新对齐刚才那一部
+    /// （和主页头图同一个改法：DSHeroCarousel）
+    private func realign(_ page: CGFloat, _ proxy: ScrollViewProxy) async {
+        guard page != aligned else { return }
+        guard aligned != 0, let id = shown else { aligned = page; return }
+        // 对齐好之前哪个高都不算数：变过去又马上变回来的（退到后台时系统横竖各截一张图）也要再对一次
+        aligned = -1
+        // 先让这一轮排版排完
+        await Task.yield()
+        let stale = current
+        var t = Transaction()
+        t.disablesAnimations = true
+        withTransaction(t) { proxy.scrollTo(id, anchor: .top) }
+        // 滚动区按旧位置算出来的那几下可能晚一点才报上来：过一会儿再开始认
+        try? await Task.sleep(for: .milliseconds(300))
+        guard !Task.isCancelled else { return }
+        aligned = page
+        // 这一会儿里人自己又滑了一部的，补认；还是对齐之前报的那个就不作数
+        if current != stale { settle(on: current, page: page) }
     }
 
     @ViewBuilder
