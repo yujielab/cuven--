@@ -1,5 +1,8 @@
 /**
- * Dropbox Video Proxy — Cloudflare Worker (v25.39 · 2026-12-22)
+ * Dropbox Video Proxy — Cloudflare Worker (v25.40 · 2026-12-22)
+ *
+ * v25.40 —— 以前下错的 5 部照真的那一部认：论坛的帖子挂错了种子，要《末世行者》下来的是《白雪公主》，App 里点开放的就是另一部。
+ *   文件是好的，不改名、不删；当初要的那 5 部算没有，能重新请求（见 AUTO_TAG_FIX）
  *
  * v25.39 —— 在线字幕登录被拒过一次、后来登上了：自检页不再过了几个小时还写「被拒」（后台会照着发信，叫人去改密码）
  *
@@ -1890,7 +1893,9 @@ async function osFeatLine(env) {
   if (!osUser(env) || !env.OPENSUBTITLES_PASSWORD) return '⚠️ 只有 API Key（下载配额按共享出口 IP 算）';
   const fp = await osFingerprint(env).catch(() => null);
   /* v25.39：只说一小时以内、之后又没登上的。以前被拒过一次、后来登上了，这个实例几个小时以后还写「被拒」，控制台就发信叫人去改密码 */
-  const bad = osLoginBad && osLoginBad.fp === fp && [400, 401, 403].includes(osLoginBad.status) && Date.now() - osLoginBad.at < 3600e3 && !(osAuth && osAuth.user === osUser(env) && osAuth.exp > Date.now()) ? osLoginBad : null;
+  const good = a => !!(a && a.token && a.user === osUser(env) && a.exp > Date.now());
+  let bad = osLoginBad && osLoginBad.fp === fp && [400, 401, 403].includes(osLoginBad.status) && Date.now() - osLoginBad.at < 3600e3 && !good(osAuth) ? osLoginBad : null;
+  if (bad && good(await r2GetJson(env, OS_R2 + 'token.json').catch(() => null))) bad = null;      // v25.40：别的实例已经登上了
   return bad ? `⚠️ 账号登录被拒（HTTP ${bad.status}），现在只用 API Key：原因看 App 账户页「在线字幕」那一行` : '✅ 账号登录';
 }
 
@@ -2042,7 +2047,7 @@ function osVttFull(cues, dur) {
   return out.join('\n');
 }
 
-const STREAM_VER = 'v25.39';
+const STREAM_VER = 'v25.40';
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 //  v25.17：OpenSubtitles 上所有语言的字幕（目录 + 有人选了才下载）、增强搜索、调用记录（后台诊断）
@@ -5074,10 +5079,23 @@ const snapVideos = d => (d?.auto?.videos?.length ? (d.videos || []).concat(d.aut
    m / tv + TMDB 编号（电影和剧集的编号会重复）、剧集再带季、r + 请求编号。方括号丢了也认 */
 const AUTO_TAG_RE = /(?:^|[^a-z0-9])auto-(m|tv)(\d{1,9})(?:s(\d{1,3}))?-r(\d{1,12})(?![a-z0-9])/i;
 const AUTO_TAG_STRIP = /[.\s]*\[?auto-(?:m|tv)\d{1,9}(?:s\d{1,3})?-r\d{1,12}\]?/ig;
+/* v25.40：以前下错的几部（论坛的帖子挂错了种子：要的是一部、下来的是另一部。请求添加 3.5.14 起传之前就认得出来，不会再有新的）。
+   文件都是好的、完整的，只是追踪码里写着当初要的那一部：App 里点《末世行者》放出来的是《白雪公主》。这几个照真的那一部认，文件不改名、不删；
+   请求编号前面加个 x：请求添加、后台按当初要的那一部来问就是「没有」，能重新请求、重新拉 */
+const AUTO_TAG_FIX = {
+  'm1204680-r84': ['movie', 409, 0],          // 要《歪心狼对阵ACME》，下来的是《英国病人》（1996）
+  'm1384216-r98': ['movie', 408, 0],          // 要《末世行者》，下来的是《白雪公主和七个小矮人》（1937）
+  'tv326247s1-r60': ['tv', 322051, 1],        // 要《愚者之夜》，下来的是《方糖之声》第 1 季
+  'tv284833s1-r73': ['tv', 171802, 1],        // 要《降世神通：七净土》，下来的是《银翼杀手 2099》第 1 季
+  'tv207484s2-r108': ['tv', 218642, 1],       // 要《古战场传奇：吾血之亲》第 2 季，下来的是《师兄啊师兄》第 1 季（169 集）
+};
 /** 名字 → { type: 'movie' | 'tv', id, season, code }；没有追踪码 → null */
 function autoTag(name) {
   const m = AUTO_TAG_RE.exec(String(name || ''));
-  return m ? { type: m[1].toLowerCase() === 'tv' ? 'tv' : 'movie', id: +m[2], season: m[3] ? +m[3] : 0, code: m[4] } : null;
+  if (!m) return null;
+  const type = m[1].toLowerCase() === 'tv' ? 'tv' : 'movie', season = m[3] ? +m[3] : 0;
+  const fix = AUTO_TAG_FIX[`${type === 'tv' ? 'tv' : 'm'}${+m[2]}${season ? 's' + season : ''}-r${+m[4]}`];
+  return fix ? { type: fix[0], id: fix[1], season: fix[2], code: 'x' + m[4], fixed: true } : { type, id: +m[2], season, code: m[4] };
 }
 
 // 文件名像一集：S01E02 / 1x02 / EP02 / Episode 2 / 第2集
@@ -5784,7 +5802,8 @@ function appSpecText(name) {
 async function libNameIds(names, env, ctx) {
   const day = Math.floor(Date.now() / 86400_000);
   const saved = (await r2GetJson(env, LIB_IDS_R2)) || {};
-  const map = new Map(Object.entries((saved && saved.names) || {}).filter(([, v]) => Array.isArray(v)));
+  // v25.40：下错的那几部，以前记着的是当初要的那一部：不作数，重新认
+  const map = new Map(Object.entries((saved && saved.names) || {}).filter(([n, v]) => { const t = Array.isArray(v) && autoTag(n); return Array.isArray(v) && !(t && t.fixed && v[0] !== t.id); }));
   const fresh = v => v && day - (v[4] || 0) < (v[0] ? LIB_IDS_KEEP : LIB_IDS_MISS);
   const uniq = [...new Set(names)];
   // 从没认过的先认；认过、到期要重认的排后面（重认之前照旧用着上次的）
@@ -6332,12 +6351,14 @@ function cleanEpSpan(name) {
    名字写法不同的（一份英文名、一份原名），各自按名字问 TMDB，片名要几乎一字不差、年份差不到一年才认（放宽了，两部像的片会认成一部），编号一样 → 是。
    别的一律当不是：认不上、TMDB 这会儿问不成，都不删。回空串 = 同一部；不然是为什么 */
 const CLEAN_TAG = /\[auto-m(\d{1,9})-r\d+\]/i;
+/** 请求添加打的记号里是哪一部（下错的几部按真的那一部，见 AUTO_TAG_FIX）；没有记号 → 0 */
+const cleanTagId = name => { const t = CLEAN_TAG.test(name) && autoTag(name); return t && t.type === 'movie' ? t.id : 0; };
 const CLEAN_TMDB_BUDGET = 240;            // 一次清理最多问这么多下 TMDB（一个名字 2–8 下）
 function cleanAsker(env) {
   const ids = new Map(), budget = { left: CLEAN_TMDB_BUDGET };
   return async name => {
-    const tag = CLEAN_TAG.exec(name);
-    if (tag) return +tag[1];
+    const tag = cleanTagId(name);
+    if (tag) return tag;
     if (ids.has(name)) return ids.get(name);
     if (!env.TMDB_API_KEY) return 0;
     budget.bad = 0;
@@ -6539,8 +6560,8 @@ async function cleanRuntime(v, look, runs) {
 /** 是不是同一部片，还在不在：回 { why, …final / month / later / gone } 不删，或 { proof, look }：name 片名年份对得上、片长也差不多；
  *  size 内容一个字节不差；runtime 片名写法不同（或者没写年份），各按自己的名字问 TMDB 是同一部、片长也一样 */
 async function cleanSameFilm(keep, drop, ask, runs, env) {
-  const kt = CLEAN_TAG.exec(keep.name), dt = CLEAN_TAG.exec(drop.name);
-  if (kt && dt && kt[1] !== dt[1]) return { why: '和留下的那份不是同一部片（请求添加的编号不一样）', final: 1 };
+  const kt = cleanTagId(keep.name), dt = cleanTagId(drop.name);
+  if (kt && dt && kt !== dt) return { why: '和留下的那份不是同一部片（请求添加的编号不一样）', final: 1 };
   const n = cleanNames(keep.name, drop.name);
   if (!n.ok && !n.soft && !n.blank) return n;
   // 清单可能是一个小时前的：两份都现场看一眼

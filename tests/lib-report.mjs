@@ -183,6 +183,21 @@ for (let i = 0; i < 6; i++) { r = await admin('report'); left.push(r.body.pendin
 ok(left.length >= 3 && left.length <= 5 && left.every((x, i) => !i || x < left[i - 1]) && left[left.length - 1] === 0, '520 个新文件：每次少一批，几次认完', left);
 ok(r.body.movies.length === 525 && r.body.videos === 531, '认完以后一部不少', [r.body.movies.length, r.body.videos]);
 
+// ── v25.40 以前下错的几部（要的是一部、下来的是另一部，追踪码里写着当初要的那部）：照真的那一部认；以前记着的认错的编号不作数；当初要的那部算没有
+H.tmdb.movies.push({ id: 409, title: '英国病人', query: 'The English Patient', date: '1996-11-15' }, { id: 1204680, title: '歪心狼对阵ACME', query: 'Coyote vs Acme', date: '2026-08-28' });
+H.tmdb.shows.push({ id: 218642, name: '师兄啊师兄', original: 'Senior Brother', first: '2023-01-01', seasons: [{ n: 1, air: '2023-01-01', count: 3 }] },
+  { id: 207484, name: '古战场传奇：吾血之亲', original: 'Blood of My Blood', first: '2025-08-08', seasons: [{ n: 1, air: '2025-08-08', count: 10 }, { n: 2, air: '2026-09-01', count: 10 }] });
+const wrongM = 'The English Patient 1996 2160p DTS-HDMA5.1 DoVi x265-DreamHD.[auto-m1204680-r84].mkv', wrongT = '01-169.2023.1080p.[CN]-Cuven®.[auto-tv207484s2-r108]';
+{ const saved = JSON.parse(await (await R2.get('lib-ids-v1.json')).text()); saved.names[wrongM] = [1204680, 'm', '2026', '歪心狼对阵ACME', Math.floor(Date.now() / 86400_000)]; await R2.put('lib-ids-v1.json', JSON.stringify(saved)); }
+put('/ram/' + wrongM, 35 * GB); for (let i = 1; i <= 3; i++) put(`/ram2/${wrongT}/师兄啊师兄.2023.S01E0${i}.1080p.mkv`, GB);
+await app('/api/refresh'); await app('/api/all'); await app('/api/tv?refresh=1');
+for (let i = 0; i < 3; i++) { r = await admin('report'); if (!r.body.pending) break; }
+const tv169 = r.body.shows?.find(s => s.id === 218642);
+ok(r.body.movies.includes(409) && !r.body.movies.includes(1204680), 'v25.40：标着《歪心狼对阵ACME》的《英国病人》算《英国病人》', r.body.movies?.filter(x => x < 7000));
+ok(tv169 && tv169.folders[0].season === 1 && tv169.folders[0].ep === 3 && !r.body.shows.some(s => s.id === 207484), 'v25.40：标着《古战场传奇》第 2 季的《师兄啊师兄》算《师兄啊师兄》第 1 季', r.body.shows);
+ok(same(r.body, await appReport()), 'v25.40：和 App 照三个接口算出来的一样');
+{ const st = (await app('/api/tv')).series.find(s => s.path.endsWith('-r108]')); ok(st.title === '师兄啊师兄' && st.season === 1 && st.code === 'x108', 'v25.40：剧集表里的片名、季也是对的', st); }
+
 // ── 片库锁着：不出报告（文件夹正在挪）
 await admin('lock', 'POST', { by: 'test', note: '整理' });
 r = await admin('report');

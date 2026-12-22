@@ -82,7 +82,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 
 | 组件 | 仓库里的版本 | 跑在哪 |
 | --- | --- | --- |
-| Stream Worker `Stream_v25.js` | v25.39 | stream.cuven.online 上线的就是这一版（Cloudflare 里的 Worker 名是 `muddy-math-2343`）；edge1 / edge2.cuven.online 经 Cloudflare for SaaS 路由到同一个 Worker |
+| Stream Worker `Stream_v25.js` | v25.40 | stream.cuven.online 上线的就是这一版（Cloudflare 里的 Worker 名是 `muddy-math-2343`）；edge1 / edge2.cuven.online 经 Cloudflare for SaaS 路由到同一个 Worker |
 | 网页版 `web/` | 没有单独的版本号，以 `main` 为准 | tv.cuven.us，Worker `cuven-tv`，用 `tools/tv-deploy/deploy.py` 发布 |
 | iOS「Cuven max」`ios/` | 1.0（`MARKETING_VERSION`），构建号 = `ios.yml` 的运行号 | 未签名 IPA：`refs/ci/ios-ipa/<分支>`；`main` 上的构建另发 Release「ios-latest」 |
 | Windows `windows/` | 1.0.0 | Release「windows-latest」；每次 CI 的包在 `refs/ci/windows/<分支>` |
@@ -415,6 +415,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 - **v25.36**（独立复核查出、同一天补上）：整个团队的令牌认得出来了（Dropbox 的原话前面带着接口名，以前只看前 100 个字，正好切掉了要认的那几个字）；
   存号的那份读不出来、写不进去就报错，不再当成「一个号都没有」写回去（改之前那一份另存 `lib-accounts.prev.json`）；
   删 `/auto` 里的，哪个号没答上来就不删；以前送达过的号被停了、授权没了，不挡着新片和还原；片子从 `/auto` 挪走以后，老路径照 id 放得出来。
+- **v25.40**：以前下错的 5 部照真的那一部认。论坛的帖子挂错了种子，要的是一部、下来的是另一部：点《末世行者》放出来的是《白雪公主》，标着《古战场传奇》第 2 季的其实是《师兄啊师兄》169 集。文件都是好的，不改名、不删；当初要的那 5 部算没有，能重新请求。对照表在 `AUTO_TAG_FIX`；请求添加 3.5.14 起传之前就认得出来，不会再有新的。
 - **v25.39**：在线字幕登录被拒过一次、后来登上了的，自检页不再过了几个小时还写「被拒」。以前后台会照着发信，叫人去改 OpenSubtitles 的密码。
 - **v25.38**：网页「即将加入 › 加入时邮件提醒我」又存得下了。v25.34 收紧编号时漏了网页发的 `np-<TMDB 编号>`，全被拒收。
   点进额外电影文件夹（`/ram-pack1`）下面的文件夹也又列得出来了：App 和网页发的是切掉 `/ram` 剩下的 `-pack1/…`，v25.34 起一律 404。
