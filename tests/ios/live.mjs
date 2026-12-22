@@ -153,7 +153,7 @@ ${cut(sync, 'enum SavedMerge {')}
     ok(await until { cloud() == "b|ec" } && mine(pad2) == "b|ec", "重启后点开一个台：取消了的不回来 → " + cloud())
     // 四、拿不到云端那一份：不写，改的都还在，下次补上
     Cloud.failGets = 1
-    let tv = await start("TV")
+    var tv = await start("TV")
     same(mine(tv), "|", "新设备，拉收藏的那一次断了")
     Cloud.failGets = 1
     var n = Cloud.puts
@@ -174,6 +174,15 @@ ${cut(sync, 'enum SavedMerge {')}
     await nap(20)
     at("TV") { tv.toggleFavorite("a") }
     ok(await until { cloud() == "ecb|daec" } && mine(tv) == "ecb|daec", "再取消：不会当成别处加的又放回来 → " + mine(tv))
+    // 六之二、写上了、没收到回话，App 就被关掉了；重启后取消刚加的那一个
+    Cloud.losesReply = true
+    n = Cloud.puts
+    at("TV") { tv.toggleFavorite("d") }
+    ok(await until { Cloud.puts == n + 1 } && cloud() == "decb|daec", "又写上了一次，回话又丢了")
+    await nap(20)
+    tv = at("TV") { LiveStore() }
+    at("TV") { tv.toggleFavorite("d") }
+    ok(await until { cloud() == "ecb|daec" } && mine(tv) == "ecb|daec", "重启过也认得出那份是自己写的：取消了的不回来 → " + mine(tv))
     // 七、写到一半又改了：正在写的不作废，新改的接着写
     n = Cloud.puts
     Cloud.onPut = { at("TV") { tv.toggleFavorite("c") }; await nap(40) }
@@ -268,13 +277,25 @@ ${cut(sync, 'enum SavedMerge {')}
     await on("短iPhone") { await ph.refresh() }
     at("短iPhone") { ph.removeHistory(ph.history[1]); ph.removeHistory(ph.history[0]) }
     ok(await until { there() == "ba|" }, "这台把看过的两部都移除 → " + there())
-    let pd2 = at("短iPad") { ShortsStore() }
+    var pd2 = at("短iPad") { ShortsStore() }
     at("短iPad") { pd2.noteProgress("p", drama("b"), episode: 2, position: 0, total: 60, push: true) }
     ok(await until { there() == "ba|b2" } && shows(pd2) == "ba|b2", "那台重启过、又看了 b：b 留着，a 不回来 → " + there())
+    // 写上了、没收到回话，App 就被关掉了；重启后移除刚看的那一部、取消刚收藏的那一部
+    var puts = Cloud.puts
+    Cloud.losesReply = true
+    at("短iPad") {
+        pd2.toggleFavorite("p", drama("c"))
+        pd2.noteProgress("p", drama("c"), episode: 3, position: 0, total: 60, push: true)
+    }
+    ok(await until { Cloud.puts == puts + 1 } && there() == "cba|c3 b2", "写上了，回话丢了 → " + there())
+    await nap(20)
+    pd2 = at("短iPad") { ShortsStore() }
+    at("短iPad") { pd2.toggleFavorite("p", drama("c")); pd2.removeHistory(pd2.history[0]) }
+    ok(await until { there() == "ba|b2" } && shows(pd2) == "ba|b2", "重启过也认得出那份是自己写的：取消、移除了的不回来 → " + there())
     // 取消收藏、换人登录
     at("短iPad") { pd2.toggleFavorite("p", drama("a")) }
     ok(await until { there() == "b|b2" }, "取消一部 → " + there())
-    let puts = Cloud.puts
+    puts = Cloud.puts
     Device.who["短iPad"] = "s2"
     at("短iPad") { pd2.noteProgress("p", drama("c"), episode: 3, position: 0, total: 60, push: true) }
     await nap(60)
@@ -766,23 +787,24 @@ ${plain(playback.replace(cut(playback, 'func translate(using session'), ''))}`])
 
   // ── 看短剧的那一页：转屏 / 折起 / 展开后对齐，被盖住再回来，搜索返回 ────────
   const watchUI = cut(shortsUI, 'struct ShortWatchView: View {'), homeUI = cut(shortsUI, 'struct ShortsHomeView: View {');
-  const turned = cut(watchUI, '.onChange(of: current) { old, n in');
-  ok(/onScreen, let n = paging\.moved/.test(turned), '剪得到翻页那一下');
+  const changed = cut(watchUI, '.onChange(of: current) { old, n in');
+  ok(/onScreen, let n = paging\.moved/.test(changed), '剪得到翻页那一下');
   swift.push([null, `
     var m = ShortPager()
     m.jump(to: 3)
-    ok(m.resized(to: 100) == nil && m.moved(to: 4, height: 100) == 4 && m.moved(to: nil, height: 100) == nil && m.episode == 4, "一页的高没变：翻到哪集就是哪集")
-    let once = m.resized(to: 200)!, twice = m.resized(to: 100)!
-    m.aligned(once, height: 100)
-    ok(!m.isLatest(once) && m.isLatest(twice) && m.moved(to: 9, height: 100) == nil, "变了又变：早一次的对齐不算数")
-    m.aligned(twice, height: 100)
-    ok(m.moved(to: 5, height: 100) == 5, "最后一次对齐好了：又翻得动")
+    ok(!m.resized(to: 100) && !m.aligning && m.moved(to: 4, height: 100) == 4 && m.moved(to: nil, height: 100) == nil && m.episode == 4, "一页的高没变：翻到哪集就是哪集，写成 nil 也还记得")
+    ok(m.moved(to: 9, height: 200) == nil, "高已经变了、还没轮到对齐：写进来的就不算（不靠谁先谁后）")
+    ok(m.resized(to: 200) && m.aligning && m.moved(to: 9, height: 200) == nil && m.moved(to: 4, height: 200) == 4, "正在对齐：只认记住的那一集")
+    ok(m.resized(to: 100) && m.moved(to: 9, height: 100) == nil, "对到一半又变回原来那么高：照样要对")
+    m.aligned(100)
+    ok(!m.aligning && m.moved(to: 5, height: 100) == 5 && !m.resized(to: 100), "对齐好了：又翻得动")
     let p = Page()
     p.size = CGSize(width: 426, height: 951)
     p.appear()
     ok(await until { p.current != nil }, "分集表来了")
     p.render()
     same(p.playback.opened, ["1+0"], "第一次进来：从第 1 集开，只开一次")
+    await nap(5)
     p.swipe(to: 12)
     same(p.playback.opened.last, "12+0", "往上翻到第 12 集")
     p.playback.watched(12, 88)
@@ -793,42 +815,45 @@ ${plain(playback.replace(cut(playback, 'func translate(using session'), ''))}`])
         p.render()
         ok(p.playback.opened.count == n, "一页的高变成 \\(Int(h))：系统写进来的位置不算换集")
         ok(await until { p.top == 12 && p.current == 12 }, "变成 \\(Int(h))：第 12 集重新对齐 → \\(p.top)")
-        p.render()
-        await nap(40)
-        p.render()
+        ok(await p.settled(), "核对完了")
         p.touch()
         p.render()
         ok(p.current == 12 && p.playback.opened.count == n && p.playback.episode == 12, "手指碰一下：还是第 12 集，不换集、不从头放")
     }
     // 拖分屏：高度变个不停，来回变
     for h in [900.0, 860, 800, 860, 900, 951] { p.resize(h, writesNothing: false); p.render(); await nap(1) }
-    ok(await until { p.top == 12 && p.current == 12 }, "变个不停：最后还是对齐在第 12 集")
-    await nap(40)
-    p.render()
+    ok(await p.settled() && p.top == 12 && p.current == 12, "变个不停：最后还是对齐在第 12 集")
     ok(p.playback.opened.count == n, "一次都没换集")
+    // 还没排出来过的那几页，第一次不一定滚得准
+    p.sloppy = 2
+    p.resize(669, writesNothing: true)
+    p.render()
+    ok(await p.settled() && p.top == 12 && p.sloppy == 0 && p.playback.opened.count == n, "没滚准：看一眼再对一次 → \\(p.top)")
+    // 还在核对，人已经上手翻了
+    p.resize(951, writesNothing: false)
+    p.render()
+    ok(await until { p.top == 12 }, "先对齐了")
     p.swipe(to: 13)
-    ok(p.playback.opened.last == "13+0" && p.playback.episode == 13, "对齐以后照样翻得动")
+    ok(p.playback.opened.last == "13+0" && p.playback.episode == 13, "人翻到哪集就是哪集")
+    await nap(60)
+    p.render()
+    ok(p.top == 13 && p.playback.episode == 13 && p.playback.opened.count == n + 1, "不拉回去")
     // 转屏那一下正好放完：翻到下一集，不被拉回来
     p.playback.watched(13, 60)
     p.resize(669, writesNothing: false)
+    p.current = 14
+    p.render()
     p.playback.onEnded?(13)
     p.render()
-    same(p.playback.opened.last, "14+0", "转屏那一下正好放完：照样翻到下一集")
-    await nap(40)
-    p.render()
-    ok(p.top == 14 && p.playback.episode == 14, "对齐到新的这一集 → \\(p.top)")
+    same(p.playback.opened.last, "14+0", "转屏那一下正好放完、滚动位置碰巧已经写成了下一集：照样放下一集")
+    ok(await p.settled() && p.top == 14 && p.playback.episode == 14, "对齐到新的这一集 → \\(p.top)")
     // 转屏那一下点了选集：去点的那一集
     p.resize(951, writesNothing: true)
     p.go(20)
-    p.render()
-    await nap(40)
-    p.render()
-    ok(p.playback.opened.last == "20+0" && p.top == 20, "转屏那一下选了第 20 集：去第 20 集 → \\(p.top)")
+    ok(await p.settled() && p.playback.opened.last == "20+0" && p.top == 20, "转屏那一下选了第 20 集：去第 20 集 → \\(p.top)")
     p.resize(669, writesNothing: true)
     p.go(14)
-    p.render()
-    await nap(40)
-    p.render()
+    ok(await p.settled() && p.top == 14, "又选回第 14 集")
     // 被别的页盖住再回来：接着放离开时的那一集，从刚才的地方
     p.playback.watched(14, 45)
     p.disappear()
@@ -848,6 +873,7 @@ ${plain(playback.replace(cut(playback, 'func translate(using session'), ''))}`])
     ok(p.playback.opened.count == c && p.playback.episode == 0, "盖着的时候转屏：不开播")
     p.appear()
     ok(await until { p.playback.opened.count == c + 1 } && p.playback.opened.last == "14+50", "回来还是第 14 集 50 秒")
+    ok(await p.settled() && p.top == 14 && p.playback.opened.count == c + 1, "也对齐在第 14 集 → \\(p.top)")
     // 影片还开着小窗时自己回到这一页：先停着，不抢它的声音；影片正在收起来就等它收完
     let film = PlayerCoordinator.shared
     p.disappear()
@@ -951,34 +977,44 @@ static func withTransaction(_ t: Transaction, _ f: () -> Void) { f() }
 enum Edge { case top }
 /// 滚动条：位置记的是点数
 @MainActor final class ScrollViewProxy { unowned let page: Page; init(_ p: Page) { page = p }
-    func scrollTo(_ n: Int, anchor: Edge) { page.offset = Double(n - 1) * page.size.height } }
+    func scrollTo(_ n: Int, anchor: Edge) {
+        page.offset = (Double(n - 1) - (page.sloppy > 0 ? 0.4 : 0)) * page.size.height
+        page.sloppy = max(0, page.sloppy - 1)
+    } }
+enum Phase { case idle, interacting }
+final class Scrolled { var y: CGFloat = 0 }
 ${cut(shortsUI, 'struct ShortPager {')}
 @MainActor final class Page {
     let target: ShortWatchTarget, store = Store(), playback: Playback, reduceMotion = false
     var drama: ShortDrama { target.drama }
     var meta: ShortEpisodes?, loadError: String?, current: Int?, paging = ShortPager(), onScreen = false, attempt = 0
     var resumeEpisode: Int?, resumePosition = 0.0, watchedUpTo = 0
-    var size = CGSize(width: 1, height: 100), offset = 0.0
-    private var seen: Int?, laid: Double?, task: Task<Void, Never>?
+    /// sloppy：接下来几次滚不准
+    var size = CGSize(width: 1, height: 100), scrolled = Scrolled(), sloppy = 0
+    var offset = 0.0 { didSet { scrolled.y = offset } }
+    private var seen: Int?, laid: Double?, task: Task<Void, Never>?, aligner: Task<Void, Never>?
     init(episode: Int? = nil) { target = ShortWatchTarget(episode: episode); playback = Playback(store) }
     func showChrome() {}
     /// 屏上最上面那一页（没对齐是小数，算 0）
     var top: Int { let t = offset / size.height; return t == t.rounded() ? Int(t) + 1 : 0 }
     // 系统和手指做的事
     func appear() { onScreen = true; task = Task { await load() } }
-    func disappear() { onScreen = false; task?.cancel(); playback.stop() }
+    func disappear() { onScreen = false; task?.cancel(); aligner?.cancel(); laid = nil; playback.stop() }
     func retry() { loadError = nil; attempt += 1; task = Task { await load() } }
     func resize(_ h: Double, writesNothing: Bool) { size.height = h; current = writesNothing ? nil : Int((offset / h).rounded()) + 1 }
-    func swipe(to n: Int) { offset = Double(n - 1) * size.height; current = n; render() }
-    func touch() { let n = Int((offset / size.height).rounded()) + 1; offset = Double(n - 1) * size.height; current = n }
+    func swipe(to n: Int) { phase(.interacting); offset = Double(n - 1) * size.height; current = n; render() }
+    func touch() { phase(.interacting); let n = Int((offset / size.height).rounded()) + 1; offset = Double(n - 1) * size.height; current = n }
+    /// 等它对齐完（.task 要下一轮才跑起来）
+    func settled() async -> Bool { render(); await nap(5); return await until { render(); return !paging.aligning } }
     /// 界面重算一遍：变了的才叫（和 onChange 一样，中间来回变的不算）
     func render() {
         let h = Double(size.height)
-        if meta != nil, laid != h { laid = h; realign(ScrollViewProxy(self), h) }
-        if current != seen { let old = seen; seen = current; turned(old, current) }
+        if current != seen { let old = seen; seen = current; changed(old, current) }
+        if onScreen, meta != nil, laid != h { laid = h; aligner?.cancel(); aligner = Task { await align(ScrollViewProxy(self), h) } }
     }
-${turned.replace('.onChange(of: current) { old, n in', 'func turned(_ old: Int?, _ n: Int?) {')}
-${['private var episodes:', 'private var isCurrent:', 'private func nextEpisode(after', 'private func realign(', 'private func load() async', 'private func open(_ n: Int', 'private func go(_ n: Int)', 'private func advance(after n: Int)'].map(f => cut(watchUI, f).replace('private ', '')).join('\n').replace('[0, 400]', '[0, 20]').replace('in advance(', 'in self.advance(')}
+${changed.replace('.onChange(of: current) { old, n in', 'func changed(_ old: Int?, _ n: Int?) {')}
+${cut(watchUI, '.onScrollPhaseChange { _, phase in').replace('.onScrollPhaseChange { _, phase in', 'func phase(_ phase: Phase) {')}
+${['private var episodes:', 'private var isCurrent:', 'private func nextEpisode(after', 'private func align(', 'private func turned(to n: Int', 'private func load() async', 'private func open(_ n: Int', 'private func go(_ n: Int)', 'private func advance(after n: Int)'].map(f => cut(watchUI, f).replace('private ', '')).join('\n').replace('[0, 100, 300, 400]', '[0, 8, 12, 12]').replace('in advance(', 'in self.advance(')}
 }`]);
 
   // 搜索：点进一部再返回，.task 会重跑一遍
@@ -1001,12 +1037,21 @@ ${['private var episodes:', 'private var isCurrent:', 'private func nextEpisode(
     h.fails = false
     await h.runSearch()
     ok(h.searchError == nil && h.asked.count == 4 && h.found?.q == "重生", "没搜成的，返回时再试一次")
+    h.fails = true
+    h.submitted = "闪婚"
+    let leaving = Task { await h.runSearch() }
+    leaving.cancel()
+    await leaving.value
+    ok(h.searchError == nil && h.asked.count == 5, "搜到一半点进了别的页：不说成搜不了")
+    h.fails = false
+    await h.runSearch()
+    ok(h.asked.count == 6 && h.found?.q == "闪婚", "回来再搜一次")
     h.submitted = ""
     await h.runSearch()
-    ok(h.found == nil && h.asked.count == 4, "清空了：结果收起来")
+    ok(h.found == nil && h.asked.count == 6, "清空了：结果收起来")
     h.submitted = "重生"
     await h.runSearch()
-    ok(h.asked.count == 5 && h.found != nil, "清空以后再搜同一个词：照样搜")
+    ok(h.asked.count == 7 && h.found != nil, "清空以后再搜同一个词：照样搜")
   `, `struct Failure: Error { var isNetwork = true }
 struct ShortSearchAll { struct One {}; var q: String, results: [One] = [], empty: [One] = [], failed: [One] = [], skipped: [One] = [], quota: One? = nil, n = 1 }
 enum Ease { case easeOut(duration: Double) }
@@ -1028,7 +1073,8 @@ ${cut(homeUI, 'private func runSearch() async').replace('private ', '')}
     && /\.onDisappear \{ playback\.pageHidden\(page\) \}/.test(watch) && !/playback\.stop\(\)/.test(watch), '看台页出来、离开都报到；离开停不停由 LivePlayback 定');
   ok(/if tapped \{ playback\.resume\(\) \}/.test(cut(watch, 'private func start(_ id')) && /start\(ids\[[^\n]*, tapped: true\)/.test(watch) && /Button \{ start\(ch\.id, tapped: true\) \}/.test(watch), '人点的才接着放，页面自己回来时不放');
   ok(/\.onDisappear \{\s*onScreen = false/.test(watchUI) && /\.onAppear \{\s*onScreen = true/.test(watchUI) && /\.task\(id: attempt\) \{ await load\(\) \}/.test(watchUI)
-    && /\.onChange\(of: size\.height, initial: true\) \{ _, h in realign\(proxy, h\) \}/.test(watchUI) && /failure\(e\) \{\s*loadError = nil\s*attempt \+= 1/.test(watchUI), '看短剧的那一页：高度一变就重新对齐；重试跟着这一页走');
+    && /\.task\(id: size\.height\) \{ await align\(proxy, size\.height\) \}/.test(watchUI) && /\} action: \{ _, y in\s*scrolled\.y = y/.test(watchUI) && /failure\(e\) \{\s*loadError = nil\s*attempt \+= 1/.test(watchUI), '看短剧的那一页：高度一变就重新对齐；重试跟着这一页走');
+  ok(/previousEpisode\(before: paging\.episode\)/.test(watchUI) && !/Episode\((before|after): current\)|current: current|if let current/.test(watchUI), '上一集 / 下一集、选集表都认记住的那一集（滚动位置可能被系统写成 nil）');
   ok(/state == \.loading else \{\s*if reader\.rate != 0 \{ reader\.pause\(\) \}\s*return/.test(code('Cuven/Core/ShortScreenSubs.swift')), '停着的时候，认字幕的预读也停下');
   for (const [name, src] of [['直播', cut(live, 'final class LivePlayback {')], ['短剧', playback]])
     ok(/forName: \.cuvenPlayerPresented[^\n]*\n\s*MainActor\.assumeIsolated \{ self\?\.hush\(\) \}/.test(src) && /@MainActor\s+@Observable\s+final class (Live|Short)Playback/.test(live + shorts), name + '：影片播放器盖上来就让出声音');
