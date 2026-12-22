@@ -3249,7 +3249,7 @@ async function dbxLib(env, c, remote, b) {
   const say = d && typeof d.error === 'string' ? d.error : '';
   if (r.status === 401) return no('片库不认这个口令：账户控制台里存的片库口令，要和片库 Worker 的 OS_ADMIN_TOKEN 一样');
   if (r.status === 404 && !say) return no('片库的后台接口没开：片库 Worker 的 OS_ADMIN_TOKEN 没配，或者不到 24 位');
-  if (/授权码都要填/.test(say) || r.ok && d && !('auto' in d)) return no('片库还是旧版，不会读别的 Dropbox 里的 /auto。片库升级到 v25.35 再接');
+  if (/授权码都要填/.test(say) || r.ok && d && !('auto' in d)) return no('片库还是旧版，不会读别的 Dropbox 里的 /auto。片库升级到 v25.36 再接');
   if (!r.ok) return no(say ? '片库没收下：' + say : '片库出错了（HTTP ' + r.status + '），过几分钟再接');
   if (!d) return no('片库回的看不懂，不知道接上没有，过几分钟再看一次');
   if (d.added !== acct) return no('片库认出来的账号和传输用的不是同一个，没接上');

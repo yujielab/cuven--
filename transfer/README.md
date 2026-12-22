@@ -131,7 +131,7 @@ const t = head + '.' + b64u(new Uint8Array(await crypto.subtle.sign('HMAC', key,
 传输换了 Dropbox 账号，新片都进了新号的 `/auto`；片库读的还是它自己那个号，App 里看不到（2026-12-22）。
 
 - `dbxtest` 每个目标多回 `acct`：这个 Dropbox 账号的编号，和片库的算法一样（`dbx-` 加上 `acct|<account_id>` 的 SHA-1 前 10 位），看不出是谁。控制台拿它和片库读 `/auto` 的那个账号比。
-- `POST /api/link/dbxlib { key, by }`：把第一个 Dropbox 目标的登录交给片库，片库从那以后在这个号里读 `/auto`。要片库 v25.35 起；`ping` 的 `caps` 里有 `dbxlib`。
+- `POST /api/link/dbxlib { key, by }`：把第一个 Dropbox 目标的登录交给片库，片库从那以后在这个号里读 `/auto`。要片库 v25.36 起（v25.35 认不出整个团队的令牌）；`ping` 的 `caps` 里有 `dbxlib`。
   1. `config/get` 读出 App Key / Secret 和令牌里的 `refresh_token`。团队令牌再带上那位成员的邮箱（`impersonate`，没补的先补上）。
   2. 直接 `POST` 给片库的 `/api/admin/lib/accounts`，带 `auto: true`。`key` 是片库的 `OS_ADMIN_TOKEN`，调用方每次带来，只放进这一次的请求头。
   3. 片库认出来的账号和自己算的是同一个才算接上，回 `{ ok: 1, id, team }`。
