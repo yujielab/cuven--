@@ -1,6 +1,9 @@
 /**
  * Cuven 请求添加 Worker（tj.cuven.us）v3.4
  *
+ * v3.5.11 1 月 1 日前补两处：关联应用的数清得比总流量晚（还是上个月的）不当成「超了没变慢」，用量当 0、从北京月初数起（appsStale）；
+ *   月初那 3 小时（北京、UTC）流量没恢复就 30 分钟再探，不等 6 小时（monthEdge）
+ *
  * v3.5.10 关联应用每月 1 T 的额度先留给有人请求的：自动拉片一个北京月最多用到 75%，月底最后 6 天再放开（autoRoom / autoFit）。
  *   没排上的 wait = appshold（state 里是 apps），不算出错、不算待太久；有人请求的不受管；额度没读到、数字不对就当没有这道闸
  *   站长手动加的（/admin/api/add 带 hand: 1，记 d.hand）也算有人请求的；自动拉片先加了的，再手动加一次就记上
@@ -484,7 +487,7 @@
  * 控制面板接口（x-admin-key: ADMIN_KEY）：/admin/api/state · cfg · pk · links · req · add · tick
  */
 
-const VER = 'tj 3.5.10';
+const VER = 'tj 3.5.11';
 const MIN = 60000, HOUR = 3600000, DAY = 86400000;
 const LIMIT = {
   userActive: 50,         // 一个用户同时进行中的请求（2.6：请求中心一次能提交 50 部）
@@ -1756,13 +1759,13 @@ async function pkTrafficMark(c, text, src, web, j){
   const again = was && was.off && (t - was.off < LIMIT.trafficAgain || rel);     // 刚探着好了又报：间隔接着往上数，不从头来
   const n = again ? was.n || 0 : 0;
   const first = again ? 0 : await trafficStamp(c, (was && was.off) || 0);
-  await trafficSave(c, { used: 0, limit: 0, since: again ? was.since : first || t, n, nextAt: t + extGap(n), probeAt: 0, web: 0, resetAt: 0, ...patch });
+  await trafficSave(c, { used: 0, limit: 0, since: again ? was.since : first || t, n, nextAt: t + probeGap(n, t), probeAt: 0, web: 0, resetAt: 0, ...patch });
   if (rel){
     await kvDel(c.env, 'pk:rel'); c.memo.rel = null;
     await (await db(c.env)).prepare(`UPDATE tj_req SET data = json_set(data, '$.wait', 'pktraffic'), note = ? WHERE stage IN ('ready', 'copy') AND json_valid(data) AND json_extract(data, '$.wait') = 'release'`)
       .bind(trafficText(c.memo.pkt)).run();
   }
-  await clog(c, 0, trafficText(c.memo.pkt) + '：不开新的传输（不算出错、不换规格），推送、云下载、清洗照常；' + durText(extGap(n)) + '后开始探');
+  await clog(c, 0, trafficText(c.memo.pkt) + '：不开新的传输（不算出错、不换规格），推送、云下载、清洗照常；' + durText(probeGap(n, t)) + '后开始探');
 }
 /** 因为流量用完被判失败的（14 天内）：原因码改成 pk_traffic，恢复以后放回去（revive）。note 里有就认；note 没有的看失败前 3 小时的日志。
     日志只整张扫一遍（没有 rid 索引），记号刚立起来、刚恢复的时候各一次。回日志里最早看到的时刻 */
@@ -1889,10 +1892,16 @@ function appsNow(q, t){
   const a = q && q.apps;
   return a && a.limit > 0 && a.used >= 0 && a.at > 0 && !newMonth(a.at, t) ? a : null;
 }
+/** 3.5.11 这个数还是上个月的（进了新的北京月，没比上个月最后一次少一成过）。上个月本来就没怎么用（不到一成）的看不出来，不算 */
+function appsStale(q, t){
+  const a = q && q.apps, p = q && q.appsPrev, m = bjMonth(t);
+  if (!(a && a.at > 0 && bjMonth(a.at) === m && a.limit > 0)) return false;
+  return !!(p && p.m < m && p.used >= a.limit * 0.1 && q.appsFell !== m && a.used >= p.used * 0.9);
+}
 async function appsOver(c){
   if (c.memo.quota === undefined) c.memo.quota = await kvGet(c.env, 'pk:quota').catch(() => null);
   const a = appsNow(c.memo.quota, now());
-  return a && a.used >= a.limit * APPS_FULL ? a : null;
+  return a && a.used >= a.limit * APPS_FULL && !appsStale(c.memo.quota, now()) ? a : null;
 }
 const appsWhy = (a, until) => { const d = new Date(until); return '关联应用（rclone、WebDAV）这个月的 ' + tb(a.limit) + ' T 用完了，PikPak 会慢到 ' + (d.getUTCMonth() + 1) + ' 月 ' + d.getUTCDate() + ' 日'; };
 async function slowMark(c, src, why, cause){
@@ -2041,18 +2050,24 @@ async function autoRoom(c){
   try {
     const q = await kvGet(c.env, 'pk:quota'), a = q && q.apps, t = now(), num = (x) => typeof x === 'number' && Number.isFinite(x);
     if (!a || !num(a.limit) || !num(a.used) || !num(a.at) || !(a.limit > 0) || a.used < 0 || !(a.at > 0) || a.at > t + HOUR) return Infinity;
-    const same = bjMonth(a.at) === bjMonth(t), d = new Date(t + 8 * HOUR);
+    const d = new Date(t + 8 * HOUR), month0 = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1) - 8 * HOUR;
+    /* 3.5.11：还没读到这个月的数（跨月了没再读；读到的还是上个月的、又超过 1.3 倍）：用量当 0，这个月开的、传完的从月初数起。
+       上个月没超那么多、还没清的照读到的算：额度真的还没回来，自动的等它清 */
+    const same = bjMonth(a.at) === bjMonth(t) && !(a.used > a.limit * APPS_FREE && appsStale(q, t));
     if (same && a.used > a.limit * APPS_FREE && !c.memo.slow.webdav && !c.memo.slow.native && !(c.memo.slow.obs || []).some(o => t - o[0] < DAY)) return Infinity;      // 超了没变慢：这个月没真的限
     if (Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1) - 8 * HOUR - t < APPS_TAIL) return Infinity;
     const rows = ((await (await db(c.env)).prepare(`SELECT * FROM tj_req WHERE stage = 'copy' UNION ALL SELECT * FROM tj_req INDEXED BY tj_req_stage
-        WHERE stage IN ('verify', 'purge', 'release', 'done') AND since >= ?`).bind(a.at).all()).results || []).map(rowOf);
-    /* 读额度以后开的、传完的还没算进 used：整部算；那之前就在传的只算没传完的那截。片库里本来就有的没传过，不算 */
-    let out = 0;
+        WHERE stage IN ('verify', 'purge', 'release', 'done') AND since >= ?`).bind(month0).all()).results || []).map(rowOf);
+    /* 读额度以后开的、传完的还没算进 used：整部算；那之前就在传的只算没传完的那截（还没读到这个月的数：不知道月初以后读了多少，整部算）。片库里本来就有的没传过，不算 */
+    let out = 0, own = 0;                                  // own = 这个月从头数的一共：清零比北京月初晚的，清零以后不会再放一份
     for (const r of rows){
       if (r.stage === 'copy' ? !(r.d.job || r.d.batch) : r.d.dup === 1) continue;
-      out += (estBytes(r) || EST0) * (r.stage === 'copy' && relAt(r) < a.at ? 1 - clamp(r.pct || 0, 0, 1) : 1);
+      const b = estBytes(r) || EST0;
+      own += b;
+      if (r.stage === 'copy') out += relAt(r) < a.at ? b * (1 - clamp(r.pct || 0, 0, 1)) : b;
+      else if (r.since >= a.at) out += b;
     }
-    const left = a.limit * APPS_KEEP - (same ? a.used : 0) - out;
+    const left = a.limit * APPS_KEEP - Math.max(own, same ? a.used + out : 0);
     return Number.isFinite(left) ? left : Infinity;
   } catch (e){ console.error('自动拉片的额度没算成，当没有这道闸：', e && e.message); return Infinity; }
 }
@@ -2155,6 +2170,10 @@ async function trafficAsk(c, rows){
 const monthOf = (t) => { const d = new Date(t); return d.getUTCFullYear() * 12 + d.getUTCMonth(); };
 /** 跨月了没有：PikPak 按哪个时区算不知道，UTC 和北京时间的月初都算 */
 const newMonth = (a, b) => monthOf(a) !== monthOf(b) || monthOf(a + 8 * HOUR) !== monthOf(b + 8 * HOUR);
+/** 3.5.11 月初那 3 小时（北京、UTC 的 1 日 0 点起）：清零常常晚几秒、几分钟，30 分钟就再探一次，不照老间隔等 6 小时。先问的是视频详情，不花流量 */
+const monthEdge = (t) => [0, 8 * HOUR].some(z => { const d = new Date(t + z); return t + z - Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1) < 3 * HOUR; });
+/** 北京 1–3 日也可能才清零：最多隔 2 小时 */
+const probeGap = (n, t) => Math.min(extGap(n), monthEdge(t) ? 30 * MIN : new Date(t + 8 * HOUR).getUTCDate() <= 3 ? 2 * HOUR : Infinity);
 /** 流量用完的时候定时探（每轮末尾）。最省流量的先来：
     1. 问一个视频的详情（0 流量）：还报用完 = 没恢复；
     2. rclone 报的、或者没有能问的：再用传输的 pikpak-probe 读 2 MB 确认（rclone 登的可能不是同一个账号）；
@@ -2189,9 +2208,9 @@ async function trafficStep(c){
     else if (!rows.length) k = 'error';                   // 流水线是空的：不急，下次再说
     else k = 'ok';
   }
-  const n = (v.n || 0) + 1, cur = c.memo.pkt;
+  const n = (v.n || 0) + (monthEdge(t) ? 0 : 1), cur = c.memo.pkt;
   if (k !== 'ok'){
-    await trafficSave(c, { ...cur, n, probeAt: t, nextAt: t + extGap(n), resetAt: q ? q.resetAt || 0 : cur.resetAt || 0 });
+    await trafficSave(c, { ...cur, n, probeAt: t, nextAt: t + probeGap(n, t), resetAt: q ? q.resetAt || 0 : cur.resetAt || 0 });
     return k;
   }
   await trafficSave(c, { off: t, since: v.since, n });
@@ -2264,6 +2283,13 @@ async function pkQuota(c, force){
     /* 3.5.6 */
     const ap = quotaPick(j.apps_summary && j.apps_summary.download);
     if (ap) v.apps = { used: ap.used, limit: ap.limit, at: t }; else delete v.apps;
+    /* 3.5.11：进了新的北京月：记住上个月最后一次读到多少（appsPrev），这个月掉下来过没有（appsFell = 哪个月）。它清得可能比总流量晚 */
+    const last = old.appsLast || (old.apps && old.apps.at > 0 ? { used: old.apps.used, at: old.apps.at } : null);
+    if (ap){
+      if (last && bjMonth(last.at) !== bjMonth(t)) v.appsPrev = { used: last.used, m: bjMonth(last.at) };
+      if (v.appsPrev && ap.used < v.appsPrev.used * 0.9) v.appsFell = bjMonth(t);
+      v.appsLast = { used: ap.used, at: t };
+    }
     const apps = appsClean({ apps_summary: j.apps_summary, clients: j.clients }, '', 0);
     v.appsRaw = Object.keys(apps).length ? JSON.stringify(apps).slice(0, 1500) : '';
     delete v.err;
@@ -6104,7 +6130,7 @@ async function adminState(env){
   const pkQuotaOut = quota && quota.at ? { src: quota.src, used: quota.used || 0, limit: quota.limit || 0, at: quota.at, resetAt: quota.resetAt || 0, expireAt: quota.expireAt || 0,
     perDay: quota.perDay || 0, fullAt: quota.fullAt || 0, offline: quota.offline || null, upload: quota.upload || null, err: quota.err || '', raw: quota.raw || '',
     /* 3.5.6：关联应用这个月用了多少；free = 超过上限 1.3 倍还没量到慢（这个月没真的限） */
-    apps: ap3 ? { used: ap3.used, limit: ap3.limit, at: ap3.at, ...(ap3.used > ap3.limit * APPS_FREE && !(sl && (sl.webdav || sl.native || (sl.obs || []).some(o => now() - o[0] < DAY))) ? { free: true } : {}) } : null } : null;
+    apps: ap3 ? { used: ap3.used, limit: ap3.limit, at: ap3.at, ...(appsStale(quota, now()) ? { stale: true } : ap3.used > ap3.limit * APPS_FREE && !(sl && (sl.webdav || sl.native || (sl.obs || []).some(o => now() - o[0] < DAY))) ? { free: true } : {}) } : null } : null;
   const pkSpaceOut = pkSp && pkSp.limit ? { limit: pkSp.limit, usage: pkSp.usage, free: Math.max(0, pkSp.limit - pkSp.usage), at: pkSp.at } : null;
   const spaceFull = tickLast && tickLast.dstFull && now() - (Number(tickLast.at) || 0) < LIMIT.gateFresh ? tickLast.dstFull
     : (act.map(rowOf).find(r => r.d.wait === 'space') || {}).note || '';      // 3.4：在等空间的那几条睡着时也一直看得到
