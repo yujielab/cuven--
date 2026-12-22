@@ -1,6 +1,9 @@
 /**
  * Cuven 请求添加 Worker（tj.cuven.us）v3.4
  *
+ * v3.5.9 失败的那些有人管：每小时补原因码、片库里已经有的标成已就绪、申请的账户没了的收起来（tidyFailed）；
+ *   流量用完时「没资源」的照样查索引（以前整个停着）；控制台查到片库里有的可以标（/admin/api/req act: 'have'）
+ *
  * v3.5.8 用户看到的「我的请求」（App 到现在都不显示 hint，只显示第几步、百分比、成没成和最上面那张卡）
  *   · 额度用完、来源全慢停着、刹车的时候不给凑批 / 停着的批量：App 不再写几天的「即将开始」「正在估算剩余时间」
  *   · 因为外面的原因失败、自己还会再来的一直当在进行，不来回报「未能添加」；hint 说得清楚（知道重置日才写日子）
@@ -477,7 +480,7 @@
  * 控制面板接口（x-admin-key: ADMIN_KEY）：/admin/api/state · cfg · pk · links · req · add · tick
  */
 
-const VER = 'tj 3.5.8';
+const VER = 'tj 3.5.9';
 const MIN = 60000, HOUR = 3600000, DAY = 86400000;
 const LIMIT = {
   userActive: 50,         // 一个用户同时进行中的请求（2.6：请求中心一次能提交 50 部）
@@ -2290,12 +2293,66 @@ function nextRev(r){
   const st = r.d.revEnd || (r.d.rev || 0) >= LIMIT.revTotal ? null : steps[n];
   return { code, n, max: steps.length, at: st ? (r.d.revAt || r.since || 0) + st[0] : 0, how: st ? st[1] : '' };
 }
+/* ── 3.5.9 失败的那些每小时收拾一次 ──
+   · 3.0 以前失败的没存原因码：照说明补上存下来（以前每次现猜，直接看库的只看得到空的）
+   · 片库里已经有了的（按追踪码，别的请求传的）：标成已就绪。自己传到一半的不算（片库里那份可能就是它没传完的）
+   · 申请的账户都没了的：隔 20 小时以上两次都说没有才收起来（标成取消，面板上还能重试）；有一个问不成、有一个还在就不动 */
+async function tidyFailed(c){
+  if (c.n > c.max - 10 || !(await lease(c.env, 'tidy', HOUR - 30000))) return 0;
+  const d = await db(c.env), t = now();
+  const rows = ((await d.prepare("SELECT * FROM tj_req INDEXED BY tj_req_stage WHERE stage = 'failed' AND since >= ? ORDER BY since DESC LIMIT 200").bind(t - 90 * DAY).all()).results || []).map(rowOf);
+  let n = 0;
+  const bare = rows.filter(r => !FAIL_CODES.includes(r.d.code)), put = [];
+  for (const r of bare){ r.d.code = codeOf(r); put.push(d.prepare('UPDATE tj_req SET data = ?, rev = rev + 1 WHERE id = ? AND rev = ?').bind(JSON.stringify(r.d), r.id, r.rev)); }
+  if (put.length){ const res = await d.batch(put); bare.forEach((r, i) => { if (res[i].meta && res[i].meta.changes) r.rev++; }); }
+  const clean = rows.filter(r => !r.d.cstart && !r.d.rode && !r.d.vtries && !['copy', 'verify', 'purge', 'release'].includes(r.d.lastStage)).slice(0, 40);
+  if (clean.length && c.cfg.tagNames !== false && !depOpenUntil(c, 'stream')){
+    try { const s = await streamSync(c, [], false, [], [...new Set(clean.map(tmdbKey))]); c.memo.found = { keys: new Set(clean.map(tmdbKey)), s }; }
+    catch (e){ if (e.budget) throw e; }
+    if (c.memo.found && c.memo.found.s.found) for (const r of clean){
+      if (!c.memo.found.s.found[tmdbKey(r)] || await liveOther(c.env, r)) continue;
+      const was = r.d.dup;
+      delete r.d.dup;
+      if (await libHasAlready(c, r)){ if (await saveReq(c.env, r)) n++; } else r.d.dup = was;
+    }
+  }
+  /* 账户：一次最多问 4 个；有人在的（userOK 记 7 天）不重复问 */
+  const seen = new Map();
+  const goneUser = async (u) => {
+    if (u === 'admin') return false;
+    if (seen.has(u)) return seen.get(u);
+    const k = 'gone:' + u, old = await kvGet(c.env, k).catch(() => null);
+    let v = null;                                          // null = 这次还说不准
+    if (old && old.n >= 2 && t - old.at < 7 * DAY) v = true;
+    else if (old && t - old.at < 20 * HOUR) v = null;
+    else if (seen.asked >= 4 || c.n > c.max - 4) return null;
+    else {
+      seen.asked = (seen.asked || 0) + 1; c.n++;
+      try {
+        if (await userOK(c.env, u)){ v = false; if (old) await kvDel(c.env, k); }
+        else { const m = (old ? old.n : 0) + 1; await kvPut(c.env, k, { n: m, at: t }, 30 * DAY); v = m >= 2 ? true : null; }
+      } catch {}
+    }
+    seen.set(u, v);
+    return v;
+  };
+  for (const r of rows){
+    if (r.stage !== 'failed' || !r.users.length) continue;
+    let all = true;
+    for (const u of r.users){ const v = await goneUser(u); if (v !== true) all = false; if (v === false) break; }
+    if (!all) continue;
+    r.d.lastStage = r.d.lastStage || 'queued'; r.d.nouser = 1; r.d.revEnd = 1;
+    r.stage = 'cancelled'; r.next = 0; r.since = t; r.note = '申请的账户已经不在了，收起来（原来：' + String(r.note || '').slice(0, 120) + '）';
+    if (await saveReq(c.env, r)){ n++; await clog(c, r.id, r.note); }
+  }
+  return n;
+}
 async function revive(c){
   const d = await db(c.env), t = now();
-  if (await trafficHold(c) || c.memo.rel && c.memo.rel.phase !== 'open') return 0;      // 3.4.3：还在试着放行，先不添
+  const wait = !!(await trafficHold(c) || c.memo.rel && c.memo.rel.phase !== 'open');      // 3.4.3：还在试着放行，先不添。3.5.9：「没资源」的照样去看索引（不花流量，以前流量一用完就十几天没人看）
   if (!(await lease(c.env, 'revive', LIMIT.revEvery - 5000))) return 0;
   const rows = ((await d.prepare("SELECT * FROM tj_req INDEXED BY tj_req_stage WHERE stage = 'failed' AND since >= ? ORDER BY since LIMIT 500")
-    .bind(t - LIMIT.revDays * DAY).all()).results || []).map(rowOf).filter(r => { r.nr = nextRev(r); return r.nr.at && r.nr.at <= t; }).sort((a, b) => byUser(b) - byUser(a));      // 3.5.8：有人请求的先放回去
+    .bind(t - LIMIT.revDays * DAY).all()).results || []).map(rowOf).filter(r => { r.nr = nextRev(r); return r.nr.at && r.nr.at <= t && (!wait || r.nr.how === 'look'); }).sort((a, b) => byUser(b) - byUser(a));      // 3.5.8：有人请求的先放回去
   if (!rows.length) return 0;
   const dsts = (await tfCaps(c)).dsts, full = Object.entries(await fullMap(c)).some(([k, f]) => f.until > t && (!dsts.length || dsts.includes(k))),      // 到点了没人去试的不挡：放回去的就是去试的那一部
          down = Object.keys(DEPS).some(k => depOpenUntil(c, k));
@@ -5167,6 +5224,8 @@ async function tickRun(env, cfg, t){
       await pkSpace(c, true); await pkQuota(c);
       const n = await revive(c);
       if (n) out.revived = n;
+      const m = await tidyFailed(c);
+      if (m) out.tidied = m;
     } catch (e){ if (!e.budget) console.error('流量 / 额度：', e && e.message); }
     await flush(c).catch(e => console.error('写入失败：', e && e.message));
   }
@@ -6018,7 +6077,7 @@ function rewind(r, cfg){
   }
   r.d.errs = 0; r.d.ctries = 0; r.d.rtries = 0; r.d.job = 0;
   /* 3.0：重试 = 人 / 控制台看过了，自愈的次数、原因码从头算 */
-  for (const k of ['errSince', 'code', 'parks', 'miss', 'missDrops', 'lost', 'mm', 'restUntil', 'crawl', 'ext', 'burn', 'burnN', 'wait', 'again']) delete r.d[k];
+  for (const k of ['errSince', 'code', 'parks', 'miss', 'missDrops', 'lost', 'nouser', 'mm', 'restUntil', 'crawl', 'ext', 'burn', 'burnN', 'wait', 'again']) delete r.d[k];
   delete r.d.fix; delete r.d.keyN;
   r.stage = from; r.next = now(); r.since = now();
 }
@@ -6062,6 +6121,12 @@ async function adminReqOne(env, cfg, id, act, opt = {}){
     rewind(r, cfg);
     for (const k of ['rev', 'revc', 'revAt', 'revEnd', 'gone']) delete r.d[k];                                  // 3.4
     r.note = '面板：重试';
+  } else if (act === 'have'){
+    /* 3.5.9 控制台查到片库里已经有这一部了（没有追踪码、这边认不出来的）：标成已就绪 */
+    if (!['failed', 'cancelled'].includes(r.stage)) return [400, { error: '只有失败 / 取消的能标成已有' }];
+    if (await liveOther(env, r)) return [409, { error: '同一部 / 同一季已经有一条在进行中' }];
+    delete r.d.nouser; r.d.lib = r.d.ready = now();
+    finish(r, '片库里已有，可以播放');
   } else if (act === 'reset'){
     /* 3.4.1：整个从头来：试过的规格清零、旧文件丢掉（进回收站）、申请人和编号留着 */
     if (r.stage === 'done') return [400, { error: '已经发行了' }];
