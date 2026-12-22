@@ -5636,6 +5636,8 @@ html.standalone .lib-showcase { --sc-top: var(--safe-t); }
 }
 .np.on { opacity: 1; visibility: visible; transition: opacity .2s ease, visibility 0s; }
 .np video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
+/* 焦点在视频上（空格、方向键要它）：全站那条焦点环带圆角，按一下键整屏画面四角就露出白弧 */
+.np video:focus-visible { box-shadow: none; border-radius: 0; }
 .np:fullscreen { width: 100%; height: 100%; }
 .np:-webkit-full-screen { width: 100%; height: 100%; }
 .np-x {
@@ -22152,6 +22154,7 @@ const Player = (() => {
   let el = null, cur = null, seq = 0, saveAt = 0, frozen = false, popSkip = 0;
   const held = new Set();     /* 播放时按住的背景视频（预告片、轮播）：关掉播放器后放回去 */
   const warm = new Map();     /* path → 预热：签名、info.json（打开详情页时就取） */
+  let focusBack = null;       /* 打开播放器之前焦点在哪，关掉以后还回去 */
   let hushed = false;         /* 「放不出声音」那句点过「知道了」：这一趟（连着看的几集）不再说 */
   /* 存着的位置里，从哪儿接着放 */
   const resumeOf = p => (p && p.pos > 30 && p.pos < p.dur - 60 ? p.pos : 0);
@@ -22487,6 +22490,7 @@ const Player = (() => {
   /* 盖上黑底：页面不再滚、背景视频按住，压一条历史记录（返回键先关它） */
   function present() {
     if (!el) return;
+    if (!isOpen() && !el.root.contains(document.activeElement)) focusBack = document.activeElement;
     el.root.classList.add('on');
     el.root.setAttribute('aria-hidden', 'false');
     document.documentElement.classList.add('player-open', 'immersive');
@@ -22504,9 +22508,18 @@ const Player = (() => {
     el.root.classList.remove('on');
     el.root.setAttribute('aria-hidden', 'true');
     document.documentElement.classList.remove('player-open', 'immersive');
+    refocus();
     if (frozen) { freezeStage(false); frozen = false; }
     if (!fromPopstate && history.state?.view === 'player') { popSkip = Date.now(); navHistory.back(); }
     notify();
+  }
+  /* 焦点还给打开播放器之前的地方：不还就留在藏起来的视频上，下一次空格按到的是它。
+     全屏还没退完时外面的东西拿不到焦点，等 fullscreenchange 再来一次 */
+  function refocus() {
+    const at = document.activeElement, back = focusBack;
+    if (FS === 'video' || isOpen() || fsEl() || (at !== document.body && !el.root.contains(at))) return;
+    focusBack = null;
+    if (back && back.isConnected && back !== document.body) back.focus({ preventScroll: true }); else at.blur();
   }
   /* 关：退全屏、停播、撤黑底、放回背景视频。画中画里还在放就只撤黑底，让它接着放 */
   function close(fromPopstate) {
@@ -22832,6 +22845,9 @@ const Player = (() => {
       if (!cur) return;
       /* 只有声音、一点画面都没有：这个浏览器解不了 HEVC。别让人对着黑屏听，停下来说明 */
       if (!APPLE_HLS && cur.mode === 'direct' && !v.videoWidth) { clearMedia(); fail(cantPlay()); return; }
+      /* 焦点交给视频：空格暂停、左右键快进快退是浏览器自带的，可焦点不在视频上它就不理。
+         开播了才给 —— 加载时按一下空格会把还没放的片子按成暂停，加载画面就一直收不起来 */
+      if (FS !== 'video' && isOpen() && !el.root.contains(document.activeElement)) v.focus({ preventScroll: true });
       if (!cur.playedOnce) soundCheck();
       cur.playedOnce = true;
       cur.tries = 0;
@@ -22872,6 +22888,7 @@ const Player = (() => {
       if (FS !== 'element') return;
       if (!isOpen() && el && fsEl() === el.root) { setTimeout(strayFs, 120); strayWatch(); return; }   /* 关了以后全屏才落定：退掉（见 strayFs） */
       if (cur && !fsEl()) onFsEnd();
+      if (!isOpen()) refocus();
     };
     document.addEventListener('fullscreenchange', onDocFs);
     document.addEventListener('webkitfullscreenchange', onDocFs);
@@ -23702,7 +23719,7 @@ document.addEventListener('keydown', e => {
     else if ($('detailView').classList.contains('on')) closeDetail();
     else if ($('sheetMenu').classList.contains('on')) closeSheet();
   }
-  if (state.currentTab === 'home' && !$('detailView').classList.contains('on') && !$('searchView').classList.contains('on')) {
+  if (state.currentTab === 'home' && !Player.isOpen() && !$('detailView').classList.contains('on') && !$('searchView').classList.contains('on')) {
     if (e.key === 'ArrowLeft') prevHero();
     if (e.key === 'ArrowRight') nextHero();
   }
