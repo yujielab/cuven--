@@ -3588,7 +3588,7 @@ async function incremental(env, headPages = 0){
     trace('index', isum, { lvl: budgetHit || none ? 'warn' : 'info' });
     if (added) eventsFlush(state, [{ at: Date.now(), ch:'pipe', lvl:'info', msg: isum }]);
     govSave(state);
-    /* [v7.7] 至少读到一页才算更新过：控制台看 at 认「多久没更新」。以前论坛登录坏了几天，这里照样每天写「刚更新过」。
+    /* [v7.7] 至少读到一页才算更新过：看「多久没更新」认的是 at。以前论坛登录坏了几天，这里照样每天写「刚更新过」。
        没读到的记在 bad 里（时刻、原因），上一次读到的原样留着；这次一页都没去看的（配额用完了）什么都不改 */
     if (read) state.lastIncremental = { at: Date.now(), added, calls, failed, ms: Date.now()-t0 };
     else if (failed) state.lastIncremental = { ...(state.lastIncremental || {}), bad: { at: Date.now(), failed, err: err.slice(0, 160) } };
@@ -4036,7 +4036,7 @@ async function diagnose(env){
   /* 3. 索引本身 */
   if (readErr) add('idx.read','索引可读','fail', readErr.message, readErr.corrupt ? 'restore' : null);
   /* [v7.7] 今年在论坛的年份筛选里有没有编号：没有的话今年的新帖子一条也进不来。元旦后论坛要过几天才加，1 月 15 日以后还没有才算不正常。
-     控制台只体检电影这一边，剧集的一起在这里看（还没建过索引的源不看） */
+     平时只体检电影这一边，剧集的一起在这里看（还没建过索引的源不看） */
   {
     const d = new Date(), y = d.getUTCFullYear(), late = d.getUTCMonth() > 0 || d.getUTCDate() > 15;
     const no = [];
@@ -6724,6 +6724,20 @@ function parseThread(html){
   }
   return { attachments, magnets: magnets.slice(0, 10), why };
 }
+/** [v7.7] 帖子页自己的标题，推送时拿它核对种子的名字。默认模板有 thread_subject；换过模板、没有它的看网页标题的开头一段：
+    年份（季号）和分辨率都有、页面里别处还写着同一句才算数 —— 拿站名去比的话，好帖子全成了「挂错」 */
+function threadTitle(html){
+  const at = strip((/\bid="thread_subject"[^>]*>([\s\S]{1,900}?)<\/(?:span|a|h1)>/i.exec(html) || [])[1] || '');
+  if (at) return at;
+  const head = /<title>([\s\S]{1,900}?)<\/title>/i.exec(html);
+  if (!head) return '';
+  const p = strip(head[1]).split(' - '), body = strip(html.slice(head.index + head[0].length));
+  for (let n = p.length; n > 0; n--){
+    const t = p.slice(0, n).join(' - ').trim();
+    if (/(?<!\d)(?:19|20)\d\d(?!\d)|\bS\d\d/i.test(t) && /(?:2160|1080|720|480)[pi]/i.test(t) && body.includes(t)) return t;
+  }
+  return '';
+}
 async function threadDetail(env, tid, ctx){
   const k = kkey(env,'t:'+tid);
   const hit = await jget(env,k);
@@ -6751,7 +6765,7 @@ async function threadDetail(env, tid, ctx){
   const attachments = P.attachments;
   const text = ents(html.replace(/<br\s*\/?>/gi,'\n').replace(/<[^>]+>/g,' '));
   const pick = (rx)=>text.match(rx)?.[1]?.trim()||null;
-  const title = strip((/\bid="thread_subject"[^>]*>([\s\S]{1,900}?)<\/(?:span|a|h1)>/i.exec(html) || [])[1] || '');      // [v7.7] 推送时拿它核对种子的名字
+  const title = threadTitle(html);
   const out = { tid: Number(tid), sid: sidOf(tid), ...(title ? { title } : {}),
     imdb: pick(/imdb\.com\/title\/(tt\d{6,})/i),
     doubanScore: pick(/豆瓣评分\s*([\d.]+\/10)/),
@@ -8082,7 +8096,7 @@ export default {
         return json(await turboMatch(env, body.g));
       }
       if (p==='/api/incremental'){
-        /* [v7.7] 一页都没读到回 502：以前回 200「新增 0」，控制台以为补上了 */
+        /* [v7.7] 一页都没读到回 502：以前回 200「新增 0」，叫它补跑的以为补上了 */
         const r = await incremental(env, Number(Q.get('pages')||0));
         return json(r, r.error ? 502 : 200);
       }
@@ -12628,7 +12642,7 @@ function runBuild(year){
 function runIncremental(){
   if (RUN.on) return;
   RUN.on = true; RUN.stop = false; RUN.mode = 'inc'; RUN.log = []; S.logch = 'run';
-  say('正在扫描近三年新帖…');
+  say('正在扫描新帖…');
   renderIndex(); renderLogs();
   api('/api/incremental').then(function(r){
     if (r.cooling){ say('论坛限速冷却中，' + r.cooling + ' 秒后再试', 1); finish(); return; }

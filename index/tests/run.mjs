@@ -2553,6 +2553,18 @@ console.log('\n■ v7.7 帖子写着这部、种子是另一部：不推，换�
   const s7 = await day(1.2), s8 = await day(0.5), n8 = await nt(), s9 = await day(0.5);
   ok(s6 === 0 && s7 > 0 && s7 <= 4 && s7 + s8 === 4 && s9 === 0, '不到一周不去看；到了一周分几次看完（一轮最多两个），看过的又等一周：' + [s6, s7, s8, s9].join(' / '));
   ok(!n8[81001] && [81007, 81009, 81011].every(t => n8[t] && n8[t][0] === 'wrong' && n8[t][1] > n[t][1] && n8[t][2]), '论坛修好的从 nt 里拿掉；还是错的再记一周（帖子页认不出标题的，用当时记下的帖子名比）');
+
+  /* 论坛换过模板、没有 thread_subject：看网页标题的开头一段，页面里别处也写着才算；只有站名的不拿来比 */
+  const X = H.makeEnv({ PIKPAK_USER: 'me@pk.test', PIKPAK_PASS: 'pk-secret' }), DASH = '愚者 - 之夜.Fool.Night.S01.1080p.NF.WEB-DL';
+  X.W.pk.folders.push({ id: 'f-auto', name: 'auto', parent: '' });
+  const pg = (tid, head, h, n) => { X.W.forum.threads[tid] = { attach: [at('X' + tid, n)], html: `<html><head><title>${head}</title></head><body><h2>${h}</h2><div class="t_f"><a href="forum.php?mod=attachment&amp;aid=X${tid}">X${tid}.torrent (12 KB)</a></div></body></html>` }; };
+  pg(82001, FOOL + ' -  剧集 -  高清站 -  Powered by Discuz!', FOOL, SUGAR);
+  pg(82002, FOOL + ' -  剧集 -  高清站 -  Powered by Discuz!', FOOL, FOOL);
+  pg(82003, '高清站 1080P 剧集 - Powered by Discuz!', '高清站 1080P 剧集 › ' + FOOL, FOOL);
+  pg(82004, DASH + ' - 剧集 - Powered by Discuz!', DASH, SUGAR);
+  const Y = H.isolate(X.env, X.W), e = (await push(Y, [82001, 82002, 82003, 82004].map(tid => ({ tid })))).items;
+  const tt = await (await Y.call('/api/thread?src=tv&tid=82004')).json();
+  ok(!e[0].ok && /另一部/.test(e[0].err) && e[1].ok && e[2].ok && !e[3].ok && tt.title === DASH, '帖子页没有 thread_subject：用网页标题的开头一段比；网页标题里只有站名的不拿来比，照推');
 }
 
 console.log('\n■ v7.7 论坛转去登录页不是「被限速」；片库那一行是个数');
@@ -2616,7 +2628,7 @@ console.log('\n■ v7.7 论坛登录坏了：说登录的事、没读到就不�
   await hours(72);
   W.forum.fail = REFUSE;
   const r = await J('/api/incremental'), l1 = await li();
-  ok(r.st === 502 && /一页都没读到/.test(r.error) && /登录失败/.test(r.error) && r.read === 0, '登录不上：增量回 502、写着原因（以前回 200「新增 0」，控制台以为补上了）');
+  ok(r.st === 502 && /一页都没读到/.test(r.error) && /登录失败/.test(r.error) && r.read === 0, '登录不上：增量回 502、写着原因（以前回 200「新增 0」，叫它补跑的以为补上了）');
   ok(good.at > 0 && l1.at === good.at && l1.added === good.added && l1.bad && l1.bad.err === '论坛登录失败：登录失败，您还可以尝试 4 次', '没读到就不算更新过：「上次更新」留在三天前，另记一笔没抓成的原因（论坛的原话，不带脚本）');
   ok(logins === 1, '登录不上就停，不再一页页去撞（以前一轮撞好几次，账号会被锁）：' + logins + ' 次');
   await I.cron(); ok((await li()).at === good.at, '每天的定时任务也一样');
