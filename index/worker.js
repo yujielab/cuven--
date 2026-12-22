@@ -1,4 +1,9 @@
 /**
+ * [v7.8] 同名的两部剧（动画版 / 真人版、翻拍）不混着给
+ *   · 论坛的帖子按中文名归在一起，《凡人修仙传》动画（2020）名下也有真人版（2025）的帖子；请求添加挑规格最高的，要动画来了真人。
+ *     /api/link/versions：第 1 季的帖子写的年份和开播年差一年以上，英文名也对不上的挪进 skipped（why: other），说不准的排最后（doubt: 1）。
+ */
+/**
  * [v7.7] 新的一年、认错的片、挂错的种子、论坛登录不上时说清楚
  *   · 年份：写死的年份表只到 2026，2027 年的帖子会一条也进不来、也没有提示。现在每天的增量从列表页的年份筛选里自己学新年份的编号
  *     （state.yids，绝不猜），学到当天就收；1 月 15 日以后还没有，体检报出来。最新三年以外的年份一天轮一个：老片出了新版本也收得到。
@@ -2202,6 +2207,20 @@ function postFit(title, m, names){
     if (names && n === names[0] && c.en != null) en = true;
   }
   return !near && en ? -1 : 0;
+}
+/**
+ * [v7.8] 第 1 季的帖子写的年份是不是这部剧的：1 = 是、没写、或者不用看，0 = 差一年以上（说不准，排到最后），-1 = 差一年以上、英文名也对不上：同名的另一部。
+ * 片名里本来就有的数字（请回答1988、1983）、以后的年份（2099）不算；第 2 季以后的写哪一年都有，不看。names 没问来就只排后面，不去掉
+ */
+function sameShow(r, m, names){
+  const first = +m[F.Y];
+  if (!isTV() || (r.sn || 1) !== 1 || !first) return 1;
+  const all = [m[F.N], m[F.O], ...(names || [])].map(n => String(n || '')), top = new Date().getUTCFullYear() + 1;
+  const ys = (String(r.title).replace(/\[[^\]]*\]/g, ' ').match(/(?<!\d)(?:19|20)\d\d(?!\d|x\d)/g) || []).filter(y => +y <= top && !all.some(n => n.includes(y)));
+  if (!ys.length || ys.some(y => Math.abs(+y - first) <= 1)) return 1;
+  let en = null;
+  for (const n of all){ const c = nameCmp(r.title, n).en; if (c != null) en = Math.max(en || 0, c); }
+  return names && en != null && en < NAME_SAME ? -1 : 0;
 }
 
 /* ══════════ R2 ══════════ */
@@ -7816,9 +7835,9 @@ export default {
         /* [v7.7] 认错的帖子不给出去：以前认进来的行没有人再核对，「超级无敌掌门狗」名下挂着「敌 Teki Cometh」，请求添加照推。
            先拿片名、原名比，有对不上的才去 TMDB 问英文名和各地译名；说不准的留着，排到最后 */
         let names = null;
-        if (dec.some(r => postFit(r.title, m, null) < 1)) names = await filmNames(env, id);
+        if (dec.some(r => postFit(r.title, m, null) < 1 || sameShow(r, m, null) < 1)) names = await filmNames(env, id);
         const other = [], doubt = new Set();
-        dec = dec.filter(r => { const f = postFit(r.title, m, names); if (f < 0) other.push(r); else if (!f) doubt.add(r.tid); return f >= 0; });
+        dec = dec.filter(r => { const f = Math.min(postFit(r.title, m, names), sameShow(r, m, names)); if (f < 0) other.push(r); else if (!f) doubt.add(r.tid); return f >= 0; });
         if (isTV()) dec = dec.filter(r => packOf(r.title) !== 'part')
           .sort((a, b) => (packOf(a.title) === 'full' ? 0 : 1) - (packOf(b.title) === 'full' ? 0 : 1) || betterRow(a, b));
         const rows = collapse(dec);
