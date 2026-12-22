@@ -813,7 +813,9 @@ part('片名和海报：过几天核对一次，改对的当次就对', async ()
     ok(!(await find(pg, '末世行者')).length, '按错的片名搜不到了', await find(pg, '末世行者'));
     ok((await find(pg, late.title)).includes(late.name) && (await find(pg, gone.title)).includes(gone.name), '另外两部也搜得到');
     ok(S.hits.some(h => /\/api\/tmdb\?.*id=9000/.test(h)), '剧集的资料也核对了');
-    await until(pg, () => !state.tmdbInFlight.size); await sleep(1500);          // 存盘有 0.8 秒的延后
+    /* 「没有」的那部也要记下核对过了（等它存进本机，存盘有 0.8 秒的延后） */
+    ok(await until(pg, n => { const c = JSON.parse(localStorage.tmdb_cache_v8 || '{}'); return [n, n + ':logo'].every(k => c[k] && Date.now() - c[k]._w < 120000) && !state.tmdbInFlight.size; }, gone.name, 15000), '说没有的那部也算核对过，不会每次都问');
+    await sleep(1500);
     const first = new Set(S.batches.flat()); S.batches.length = 0; S.hits.length = 0;
     await pg.reload(); await pg.waitForFunction(() => typeof Player === 'object'); await welcome(pg);
     await newest(pg); for (const m of [near, late, gone]) await drawn(pg, m);
