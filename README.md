@@ -82,14 +82,14 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 
 | 组件 | 仓库里的版本 | 跑在哪 |
 | --- | --- | --- |
-| Stream Worker `Stream_v25.js` | v25.33（文件头写「v25.33 · 2026-12-22」） | stream.cuven.online 上线的就是这一版（Cloudflare 里的 Worker 名是 `muddy-math-2343`）；edge1 / edge2.cuven.online 经 Cloudflare for SaaS 路由到同一个 Worker |
+| Stream Worker `Stream_v25.js` | v25.37 | stream.cuven.online 上线的就是这一版（Cloudflare 里的 Worker 名是 `muddy-math-2343`）；edge1 / edge2.cuven.online 经 Cloudflare for SaaS 路由到同一个 Worker |
 | 网页版 `web/` | 没有单独的版本号，以 `main` 为准 | tv.cuven.us，Worker `cuven-tv`，用 `tools/tv-deploy/deploy.py` 发布 |
 | iOS「Cuven max」`ios/` | 1.0（`MARKETING_VERSION`），构建号 = `ios.yml` 的运行号 | 未签名 IPA：`refs/ci/ios-ipa/<分支>`；`main` 上的构建另发 Release「ios-latest」 |
 | Windows `windows/` | 1.0.0 | Release「windows-latest」；每次 CI 的包在 `refs/ci/windows/<分支>` |
-| 索引库 `index/` | v7.4 | lb.cuven.us |
-| 请求添加 `request/` | 2.9 | tj.cuven.us（Worker `cuven-request`，D1 `cuven-request`，每分钟 Cron） |
-| 传输 `transfer/` | 922 | transfer.cuven.us（单文件；912 起可绑 KV `CFG` 让控制台改设置），加上 VPS 上的 rclone rcd |
-| 转码 `audio-tx/` | FFmpeg 6.1.1 精简 WASM | Worker `cuven-audio-tx`（audio.cuven.us 或 Service Binding），可选 |
+| 索引库 `index/` | v7.7 | lb.cuven.us（Worker `morning-mode-3846`） |
+| 请求添加 `request/` | 3.5.14 | tj.cuven.us（Worker `tj`，自带一个 D1） |
+| 传输 `transfer/` | 935 | transfer.cuven.us（单文件；912 起可绑 KV `CFG` 让控制台改设置），加上 VPS 上的 rclone rcd |
+| 转码 `audio-tx/` | FFmpeg 6.1.1 精简 WASM；2026-12-22 起大得离谱的请求不做 | Worker `cuven-audio-tx`（audio.cuven.us 或 Service Binding），可选 |
 | 光学配对 `pairing/` | CPC 规范第 2 版 | 显示端 `web/pair.js`、iOS、Windows；后端 security.cuven.us `/v1/pair/*` |
 | Pass Pro 节点 `vps/pass-pro/` | `install.sh` 1.0 | VPS，pass.cuven.us（灰云 A 记录） |
 | 账户与同步 | v1 | security.cuven.us（不在本仓库）；旧的 check.cuven.us 已下线（只摘了域名） |
@@ -416,6 +416,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
   存号的那份读不出来、写不进去就报错，不再当成「一个号都没有」写回去（改之前那一份另存 `lib-accounts.prev.json`）；
   删 `/auto` 里的，哪个号没答上来就不删；以前送达过的号被停了、授权没了，不挡着新片和还原；片子从 `/auto` 挪走以后，老路径照 id 放得出来。
 - **v25.37**：Dropbox 换令牌那边一时出错（5xx、限流）回 503「过几分钟再试」，不再说成授权坏了。
+  自检页（`/health`）真的去问一次 TMDB 的钥匙还认不认（一小时一次），不认了那一行打 ⚠️，后台据此提醒。
 
 ### v25.20：片库可以换 Dropbox 号（和传输面板「添加 Dropbox」一样）
 

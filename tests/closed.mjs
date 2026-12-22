@@ -31,6 +31,7 @@ globalThis.fetch = async (input, init = {}) => {
   const req = input instanceof Request ? input : new Request(input, init);
   const u = new URL(req.url);
   if (u.host === 'api.resend.com') { D.mails++; return Response.json({ id: 'm' }); }
+  if (u.host === 'api.themoviedb.org' && u.pathname === '/3/authentication') { D.tmAsked++; if (!D.tm) throw new TypeError('fetch failed'); return Response.json({ success: D.tm === 200 }, { status: D.tm }); }
   if (u.host !== 'api.dropboxapi.com') return base(input, init);
   if (u.pathname === '/oauth2/token') return Response.json({ access_token: 'tok', expires_in: 14400 });
   if (u.pathname === '/2/users/get_current_account') return Response.json({ account_id: 'dbid:x', email: 'someone@example.com', name: { display_name: 'Some One' }, account_type: { '.tag': 'pro' } });
@@ -139,6 +140,17 @@ ok((await call('/api/list')).status === 200, '列文件夹：根目录照旧');
 // ── 自检页：不写是谁的账号
 r = await call('/health');
 ok(/Account<\/span><span>✅/.test(r.text) && !/Some One|example\.com|someone/.test(r.text), '自检页只说账号通不通', r.text.match(/Account[^\n]{0,80}/));
+
+// ── 自检页（v25.37）：TMDB 的钥匙真的去问一次，不认了打 ⚠️（后台靠这一行提醒）；一时没答上来的不算坏
+const tm = async () => (await call('/health')).text.match(/>TMDB<\/span><span>([^<]*)/)?.[1];
+H.env.TMDB_API_KEY = 'tk-secret-1'; D.tm = 401; D.tmAsked = 0;
+r = await tm();
+ok(/^⚠️ 钥匙不认了（HTTP 401）/.test(r) && !/tk-secret/.test(r), 'TMDB 钥匙被停了：打 ⚠️，不带钥匙', r);
+await tm(); ok(D.tmAsked === 1, '十分钟里不重复问', D.tmAsked);
+H.env.TMDB_API_KEY = 'tk-secret-2'; D.tm = 200; r = await tm(); ok(r === '✅' && D.tmAsked === 2, '换了钥匙马上重新问', [r, D.tmAsked]);
+H.env.TMDB_API_KEY = 'tk-secret-3'; D.tm = 503; r = await tm(); ok(/^✅ 已配（这会儿没问到 TMDB，HTTP 503）/.test(r), 'TMDB 自己出错：不算钥匙坏', r);
+H.env.TMDB_API_KEY = 'tk-secret-4'; D.tm = 0; r = await tm(); ok(/^✅ 已配（这会儿没问到 TMDB）/.test(r), '连不上：不算钥匙坏', r);
+H.env.TMDB_API_KEY = ''; r = await tm(); ok(/^❌ 未配 TMDB_API_KEY/.test(r), '没填：照旧 ❌', r);
 
 // ── 上映提醒：一个人对一部片只有一份
 const remind = (id, action = 'subscribe', email = 'a@example.com') => call('/api/coming-soon/remind', 'POST', {}, { id, title: 'x', email, action });

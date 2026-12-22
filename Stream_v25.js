@@ -2,6 +2,7 @@
  * Dropbox Video Proxy — Cloudflare Worker (v25.37 · 2026-12-22)
  *
  * v25.37 —— 接传输的 Dropbox 时，Dropbox 换令牌那边一时出错（5xx、限流）不再说成「重新授权」：后台会当成要人去弄的，先不往 Dropbox 传新片
+ *   · 自检页真的去问一次 TMDB 的钥匙还认不认（一小时一次），不认了打 ⚠️，后台会提醒；以前只看变量填没填
  *
  * v25.36 —— /auto 换号：独立复核查出的
  *           · 整个团队的令牌认得出来了：Dropbox 的原话前面带着接口名，以前只看前 100 个字，正好切掉了要认的那几个字
@@ -7424,6 +7425,22 @@ async function dupeCron(env, ctx) {
 //  /health
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
+/**
+ * TMDB 的钥匙还认不认（v25.37）：以前只看变量填没填，钥匙被停了自检页照样是 ✅，后台也就不知道，
+ * 只会看到新片一部部没有海报和中文片名。只有明说不认（401 / 403）才算坏；没答上来的不算，下次再问。
+ */
+let tmdbSeen = null;                                   // 这个实例上次问的结果；好的管一小时，不好的管十分钟
+async function tmdbLine(env) {
+  if (!env.TMDB_API_KEY) return '❌ 未配 TMDB_API_KEY（海报、中文片名、剧集、预告片都靠它）';
+  if (tmdbSeen && tmdbSeen.key === env.TMDB_API_KEY && Date.now() < tmdbSeen.until) return tmdbSeen.line;
+  const r = await fetchRetry(`https://api.themoviedb.org/3/authentication?api_key=${env.TMDB_API_KEY}`, {}, { retries: 0, timeout: 4000 }).catch(() => null);
+  const st = r ? r.status : 0, bad = st === 401 || st === 403;
+  if (r && r.body) r.body.cancel().catch(() => {});
+  const line = bad ? `⚠️ 钥匙不认了（HTTP ${st}）：新片没有海报、中文片名和预告片，把 TMDB_API_KEY 换成能用的` : r && r.ok ? '✅' : `✅ 已配（这会儿没问到 TMDB${st ? `，HTTP ${st}` : ''}）`;
+  tmdbSeen = { key: env.TMDB_API_KEY, line, until: Date.now() + (r && r.ok ? 36e5 : 6e5) };
+  return line;
+}
+
 async function handleHealth(env, request) {
   const c = {
     ts: new Date().toISOString(),
@@ -7448,10 +7465,11 @@ async function handleHealth(env, request) {
         if (r.ok && svc.via !== 'binding' && !guard) tx += '（转码 Worker 没配 AUDIO_TX_KEY：公网地址谁都能调，建议两边都配）';
       } catch (e) { tx = `⚠️ ${how}，但转码 Worker 连不上`; }
     }
+    const [tmdb, os] = await Promise.all([tmdbLine(env), osFeatLine(env)]);
     c.extras = [
       ['DTS / TrueHD', tx],
-      ['TMDB', env.TMDB_API_KEY ? '✅' : '❌ 未配 TMDB_API_KEY（海报、中文片名、剧集、预告片都靠它）'],
-      ['OpenSubtitles', await osFeatLine(env)],
+      ['TMDB', tmdb],
+      ['OpenSubtitles', os],
       ['剧集目录', `${tvRoot(env) || '/'}${tvMem && tvMem.root === tvRoot(env) ? ` · ${tvMem.series.length} 部` : ''}`],
       ['访问保护', env.AUTH_SECRET ? '✅ 需要登录' : '⚠️ 未开启（知道地址就能浏览和播放）'],
     ];
