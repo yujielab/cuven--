@@ -2,6 +2,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import https from 'node:https';
 
 const xml = s => s.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
 const hash = (alg, s) => crypto.createHash(/^sha-?256/i.test(alg) ? 'sha256' : 'md5').update(s).digest('hex');
@@ -9,7 +10,7 @@ const hash = (alg, s) => crypto.createHash(/^sha-?256/i.test(alg) ? 'sha256' : '
 export class Dav {
   /**
    * files：{ '电影/沙丘.mkv': 本机的路径 }（样片很小，清单里报大一点，不然当成预告片跳过了）；auth：none / basic / digest；alg：MD5、SHA-256；rotate：一道题答几次就换；
-   * cdn：文件跳到别的主机，uses：一条直链能用几次；cut：每个回应传这么多字节就断；ranges = false：不认 Range
+   * cdn：文件跳到别的主机，uses：一条直链能用几次；cut：每个回应传这么多字节就断；ranges = false：不认 Range；tls：{ key, cert } 就用 https
    */
   constructor(files, o = {}) {
     Object.assign(this, { files, prefix: '/dav', auth: 'basic', user: '用户', pass: 'p:ä "密码"', alg: 'MD5', rotate: 5, uses: 4, ranges: true }, o);
@@ -21,7 +22,11 @@ export class Dav {
   }
 
   async listen() {
-    const up = (h, host) => new Promise(r => { const s = http.createServer(h); s.keepAliveTimeout = 2000; s.listen(0, '127.0.0.1', () => r([s, `http://${host}:${s.address().port}`])); });
+    const up = (h, host) => new Promise(r => {
+      const s = this.tls ? https.createServer(this.tls, h) : http.createServer(h);
+      s.keepAliveTimeout = 2000;
+      s.listen(0, '127.0.0.1', () => r([s, `http${this.tls ? 's' : ''}://${host}:${s.address().port}`]));
+    });
     [this.server, this.origin] = await up((q, r) => this.dav(q, r), '127.0.0.1');
     if (this.cdn) [this.store, this.far] = await up((q, r) => this.direct(q, r), 'localhost');
     return this;

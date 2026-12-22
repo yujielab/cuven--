@@ -2,8 +2,10 @@
 //   SWIFTC=/路径/swiftc node tests/external.mjs
 // 把 App 里那几个文件和一个小程序（external/main.swift）一起编，本机代理换成它自己的；WebDAV 服务器由 external/dav.mjs 装。
 // 查的是：登录（Basic、Digest）、口令不外泄、跳到网盘直链、传一半断掉、原文件和放出来的一帧不差、外挂字幕、拖动进度、服务器转码那条路的字幕。
+// 在 Mac 上跑时，每一样再用系统的播放器（AVPlayer）放一遍，另外多查自签证书和 HEVC HDR10：这些 Linux 上没有。
 // 各家服务器的目录、认名字、Emby / Jellyfin 的接口、MKV 和 MP4 的细节各有自己的测试。没有 swiftc 或 ffmpeg 就跳过。
 //   EXTERNAL_DIR：样片放哪儿（默认临时目录，跑完删掉），下次接着用；EXTERNAL_BIN：用编好的小程序，不重编
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -13,6 +15,7 @@ import { execFile, spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { Dav } from './external/dav.mjs';
 
+const MAC = process.platform === 'darwin';
 const HERE = path.dirname(fileURLToPath(import.meta.url)), EXT = path.join(HERE, '../ios/Cuven/External');
 const swiftc = [process.env.SWIFTC, 'swiftc'].find(c => c && spawnSync(c, ['--version']).status === 0);
 if (!swiftc && !process.env.EXTERNAL_BIN || spawnSync('ffmpeg', ['-version']).status !== 0) { console.log('external 0 0（没有 swiftc 或 ffmpeg，跳过）'); process.exit(0); }
@@ -28,8 +31,8 @@ const bin = process.env.EXTERNAL_BIN || at('external');
 async function build() {
   if (process.env.EXTERNAL_BIN) return;
   const list = d => fs.readdirSync(d).filter(f => f.endsWith('.swift')).map(f => path.join(d, f));
-  // 只有 App 里才有的那几个不编：界面、存储、系统的播放器
-  const sources = [...list(EXT).filter(f => !/External(Playback|Route|Shelf|Store)\.swift$/.test(f)), ...list(path.join(EXT, 'Remux')), ...list(path.join(HERE, 'external'))];
+  // 只有 App 里才有的那几个不编：界面、存储、系统的播放器。写回应的那个（ExternalRoute）要 Network 框架，Mac 上才有
+  const sources = [...list(EXT).filter(f => !(MAC ? /External(Playback|Shelf|Store)\.swift$/ : /External(Playback|Route|Shelf|Store)\.swift$/).test(f)), ...list(path.join(EXT, 'Remux')), ...list(path.join(HERE, 'external'))];
   const r = await sh(swiftc, ['-swift-version', '5', '-Onone', '-module-name', 'external', '-module-cache-path', at('mc'), '-o', bin, ...sources], 300_000);
   ok(r.code === 0, '编得过', r.err.split('\n').filter(l => /error:/.test(l)).slice(0, 6));
   if (r.code !== 0) finish();
@@ -42,7 +45,7 @@ async function media() {
   fs.writeFileSync(at('zh.srt'), srt(LINES));
   fs.writeFileSync(at('en.srt'), srt(LINES.map(([a, b], i) => [a, b, `This is what they said <i>there</i> & then, number ${i + 1}`])));
   // 网上下来的简体字幕常是 GBK 的
-  await sh('iconv', ['-f', 'UTF-8', '-t', 'GB18030', '-o', at('gbk.srt'), at('zh.srt')]);
+  await sh('sh', ['-c', 'iconv -f UTF-8 -t GB18030 "$1" > "$2"', 'sh', at('zh.srt'), at('gbk.srt')]);
   const pic = ['-f', 'lavfi', '-i', 'testsrc2=size=960x540:rate=24000/1001', '-f', 'lavfi', '-i', 'sine=440:sample_rate=48000', '-f', 'lavfi', '-i', 'sine=660:sample_rate=48000'];
   const base = ['-hide_banner', '-loglevel', 'error', '-y', ...pic, '-i', at('own.srt'), '-t', '36', '-threads', '2'];
   const x264 = ['-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-g', '48', '-b:v', '3M'];
@@ -52,6 +55,13 @@ async function media() {
     // 服务器转码出来的样子：Emby 的 TS 从第 10 秒起，Jellyfin 的 fMP4 从 0 起
     sh('ffmpeg', [...base, '-map', '0:v', '-map', '1:a', ...x264, '-bf', '0', '-c:a', 'ac3', '-output_ts_offset', '10', '-muxdelay', '0', '-muxpreload', '0', '-f', 'hls', '-hls_time', '4', '-hls_playlist_type', 'vod', '-hls_segment_filename', at('ts%d.ts'), at('ts.m3u8')]),
     sh('ffmpeg', [...base, '-map', '0:v', '-map', '1:a', ...x264, '-c:a', 'ac3', '-f', 'hls', '-hls_time', '4', '-hls_playlist_type', 'vod', '-hls_segment_type', 'fmp4', '-hls_fmp4_init_filename', 'fm-init.mp4', '-hls_segment_filename', at('fm%d.m4s'), at('fm.m3u8')]),
+    ...!MAC ? [] : [
+      // 没有字幕、三种音轨、10 位的 HDR10；和手机拍的那种 MOV
+      sh('ffmpeg', [...base, '-map', '0:v', '-map', '1:a', '-map', '2:a', '-map', '1:a', '-c:v', 'libx265', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p10le', '-b:v', '3M', '-g', '48',
+        '-color_primaries', 'bt2020', '-color_trc', 'smpte2084', '-colorspace', 'bt2020nc', '-x265-params', 'log-level=error:pools=2:hdr10=1:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1):max-cll=1000,400',
+        '-c:a:0', 'eac3', '-ac:a:0', '6', '-c:a:1', 'flac', '-c:a:2', 'aac', '-metadata:s:a:0', 'language=eng', '-metadata:s:a:1', 'language=jpn', '-metadata:s:a:2', 'language=fre', at('hdr.mkv')]),
+      sh('ffmpeg', [...base, '-map', '0:v', '-map', '1:a', '-c:v', 'libx265', '-preset', 'ultrafast', '-x265-params', 'log-level=error:pools=2', '-b:v', '2M', '-tag:v', 'hvc1', '-c:a', 'aac', at('phone.mov')]),
+    ],
   ]);
   ok(all.every(r => r.code === 0), '样片做得出来', all.map(r => r.err.slice(0, 200)));
   if (all.every(r => r.code === 0)) fs.writeFileSync(at('done'), '');
@@ -70,11 +80,11 @@ class App {
     readline.createInterface({ input: this.p.stdout }).on('line', l => { let j; try { j = JSON.parse(l); } catch { return; } this.wait.get(j.id)?.(j); this.wait.delete(j.id); });
     this.p.on('exit', (c, s) => { this.dead = `exit ${c} ${s}`; for (const f of this.wait.values()) f({ error: this.dead }); });
   }
-  ask(op, o = {}) {
+  ask(op, o = {}, wait = 45_000) {
     const id = ++this.n;
     return new Promise(r => {
       if (this.dead) return r({ error: this.dead });
-      const t = setTimeout(() => { this.wait.delete(id); r({ error: 'no answer' }); }, 45_000);
+      const t = setTimeout(() => { this.wait.delete(id); r({ error: 'no answer' }); }, wait);
       this.wait.set(id, j => { clearTimeout(t); r(j); });
       this.p.stdin.write(JSON.stringify({ op, id, ...o }) + '\n');
     });
@@ -137,6 +147,34 @@ async function plays(app, dav, file, kind, title) {
   ok(p.tracks.length === want.tracks.length && want.tracks.every(t => p.tracks.includes(t)) && !p.err, `${title}：放出来和原文件一包不差`, { want: want.n, got: p.n, err: p.err.slice(0, 300) });
   return o;
 }
+/** 只在 Mac 上：系统的播放器放一遍，一个一个来。subs：语言 → 该说的话；audio：有哪几种语言的音轨 */
+let turn = Promise.resolve();
+async function watch(app, url, title, { audio = [], subs = {}, size = '960,540' } = {}) {
+  if (!MAC) return;
+  const [one, two = one] = Object.keys(subs);
+  const steps = [{ play: 5, subtitle: one }, { seek: 20, play: 4.5, audio: audio[1] }, { seek: 8.3, play: 4.5, subtitle: two }];
+  const mine = turn.then(() => app.ask('screen', { url, steps }, 150_000));
+  turn = mine.catch(() => {});
+  const r = await mine, t = `AVPlayer ${title}`;
+  if (process.env.EXTERNAL_LOUD) console.log(t, JSON.stringify(r));
+  ok(r.ready && !r.error, `${t}：肯放`, r);
+  if (!r.ready) return;
+  ok(Math.abs(r.duration - 36) < 0.3 && r.size?.join() === size, `${t}：时长、画面大小对`, [r.duration, r.size]);
+  ok(!r.errors.length, `${t}：一条错误都没记`, r.errors);
+  ok(r.audible.length === audio.length && audio.every(l => r.audible.some(a => a.lang.startsWith(l) && a.playable)), `${t}：音轨都在，都放得了`, r.audible);
+  ok(Object.keys(subs).every(l => r.legible.some(a => a.lang.startsWith(l))), `${t}：字幕都在`, r.legible);
+  for (const [i, s] of r.steps.entries()) {
+    const n = `${t}：第 ${i + 1} 步`, lines = subs[i < 2 ? one : two];
+    ok(s.to - s.from >= steps[i].play - 0.1 && Math.abs(s.from - (steps[i].seek ?? 0)) < 0.3, `${n}，从该在的地方放起`, s);
+    ok(s.different > 30 && s.spread > 50, `${n}，画面在动`, { ...s, said: undefined });
+    if (lines) {
+      const all = s.said.map(([at, x]) => [at, x.trim()]);
+      ok(all.length && all.every(([at, x]) => lines.some(([a, b, y]) => x === y && at > a - 0.3 && at < b + 0.3))
+        && lines.filter(([a, b]) => a > s.from + 0.4 && b < s.to - 0.4).every(l => all.some(([, x]) => x === l[2])), `${n}，字幕到点就出`, { from: s.from, to: s.to, said: s.said });
+    }
+  }
+}
+const OWN = LINES.map(([a, b], i) => [a, b, `Line number ${i + 1}`]), THERE = LINES.map(([a, b], i) => [a, b, `This is what they said there & then, number ${i + 1}`]);
 const near = (got, want) => got.length === want.length && got.every((c, i) => Math.abs(c[0] - want[i][0]) < 0.03 && Math.abs(c[1] - want[i][1]) < 0.03 && c[2] === want[i][2]);
 
 // ── Basic：明文的 http 上先不带口令问；两种文件；字幕；拖动 ──────
@@ -150,8 +188,9 @@ async function basic() {
   ok(subs.map(s => s.LANGUAGE).join() === 'en,zh-Hans' && subs.map(s => s.DEFAULT).join() === 'NO,YES' && subs[1].NAME === '简体中文', 'MKV：自带的在前，旁边的 GBK 字幕认出是简体、默认打开', subs);
   const [own, side] = await Promise.all(subs.map(s => cues(new URL(s.URI, o.url).href)));
   ok(near(side.cues, LINES), 'MKV：外挂字幕一句不差', side.cues);
-  ok(near(own.cues, LINES.map(([a, b], i) => [a, b, `Line number ${i + 1}`])), 'MKV：自带字幕一句不差', own.cues);
+  ok(near(own.cues, OWN), 'MKV：自带字幕一句不差', own.cues);
   await seeking(o.url);
+  await watch(app, o.url, 'MKV', { audio: ['zh', 'en'], subs: { zh: LINES, en: OWN } });
   const m = await plays(app, dav, f.mp4, 'mp4', `${t} MP4`);
   const probe = JSON.parse((await sh('ffprobe', ['-v', 'error', '-show_streams', '-of', 'json', m.url])).out || '{}').streams || [];
   ok(probe[0]?.codec_tag_string === 'hvc1' && probe.slice(2).map(s => `${s.codec_tag_string} ${s.tags.language} ${s.disposition.default}`).join() === 'tx3g eng 0,tx3g zho 1', 'MP4：hev1 改成 hvc1，两条外挂字幕成了轨道，中文的默认', probe.map(s => [s.codec_tag_string, s.tags, s.disposition?.default]));
@@ -159,6 +198,7 @@ async function basic() {
   ok(LINES.every(l => said.includes(l[2])), 'MP4：字幕的内容对', said.slice(0, 300));
   const tail = await get(m.url, { headers: { Range: 'bytes=-100' } });
   ok(tail.code === 206 && tail.type === 'video/mp4' && tail.b.length === 100, 'MP4：能只要末尾一截', [tail.code, tail.type, tail.b.length]);
+  await watch(app, m.url, 'MP4', { subs: { zh: LINES, en: THERE } });
   // 关掉以后一条连接都不留
   const b1 = await app.ask('close', { token: o.token }), b2 = await app.ask('close', { token: m.token });
   await new Promise(r => setTimeout(r, 300));
@@ -206,8 +246,9 @@ async function digest() {
 async function redirect() {
   const app = new App(), dav = await new Dav(FILES, { cdn: true }).listen(), t = '网盘直链';
   const f = await enter(app, dav, t);
-  await plays(app, dav, f.mkv, 'mkv', t);
+  const o = await plays(app, dav, f.mkv, 'mkv', t);
   await plays(app, dav, f.mp4, 'mp4', t);
+  await watch(app, o.url, t, { audio: ['zh', 'en'], subs: { zh: LINES, en: OWN } });
   const far = dav.log.filter(e => e.side === 'cdn');
   ok(far.length > 4 && !far.some(e => e.auth || e.cookie), `${t}：口令、Cookie 不带给别的主机`, far.slice(0, 3));
   ok(far.some(e => e.code === 403), `${t}：直链真的作废过`);
@@ -255,11 +296,49 @@ async function relay() {
     const [p, c] = await Promise.all([packets(o.url), cues(new URL(subs[1].URI, o.url).href)]);
     ok(p.n.length === 2 && p.n[0] > 800 && !p.err, `转码 ${k}：放得完`, p.n.concat(p.err.slice(0, 200)));
     ok(near(c.cues, LINES) && Math.abs(c.clock - want) <= 9000, `转码 ${k}：字幕一句不差，时间跟着画面`, [c.clock, c.cues.slice(0, 2)]);
+    await watch(app, o.url, `转码 ${k}`, { subs: { zh: LINES, en: THERE } });
   }));
   ok(seen.filter(e => !/srt/.test(e.url)).every(e => e.token === secret), '转码：令牌放在请求头里', seen.filter(e => e.token !== secret).slice(0, 3));
   app.end(); s.closeAllConnections(); s.close();
 }
 
+// ── 只在 Mac 上 ──────────────────────────────────────────────────
+/** 自签证书：先不连，把指纹给人看；点了信任才连；换了证书再问 */
+async function certificate() {
+  const make = n => {
+    spawnSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', at(`key${n}.pem`), '-out', at(`cert${n}.pem`), '-days', '30', '-subj', `/CN=nas${n}.local`]);
+    return { key: fs.readFileSync(at(`key${n}.pem`)), cert: fs.readFileSync(at(`cert${n}.pem`)) };
+  };
+  const mark = c => new crypto.X509Certificate(c.cert).fingerprint256.replaceAll(':', '').toLowerCase();
+  const [a, b] = [make(1), make(2)], app = new App(), dav = await new Dav(FILES, { tls: a }).listen(), at_ = { kind: 'webdav', address: dav.address };
+  const first = await app.ask('find', at_);
+  ok(first.error === 'certificate' && first.mark === mark(a) && !dav.log.length, '自签证书：没点信任以前不连，指纹对得上', [first, mark(a), dav.log.length]);
+  const found = await app.ask('find', { ...at_, trusted: first.mark });
+  ok(found.base === dav.address, '自签证书：信任以后连得上', found);
+  const s = await app.ask('signin', { user: dav.user, password: dav.pass }), c = (await app.ask('catalog')).catalog;
+  ok(!s.error && c?.movies.length === 2, '自签证书：登录、清单照常', [s, c?.movies?.length]);
+  const o = await plays(app, dav, c.movies.find(m => m.title === '沙丘').files[0], 'mkv', '自签证书');
+  await watch(app, o.url, '自签证书', { audio: ['zh', 'en'], subs: { zh: LINES, en: OWN } });
+  dav.server.setSecureContext(b);
+  dav.server.closeAllConnections();
+  const again = await app.ask('find', { ...at_, trusted: first.mark });
+  ok(again.error === 'certificate' && again.mark === mark(b), '换了证书：再问一次，给的是新的指纹', [again, mark(b)]);
+  app.end(); dav.close();
+}
+async function rich() {
+  const app = new App(), dav = await new Dav({ '电影/Tenet (2020)/Tenet.2020.2160p.HDR.HEVC.mkv': at('hdr.mkv'), '电影/Home (2019)/Home.2019.mov': at('phone.mov') }).listen();
+  await app.ask('find', { kind: 'webdav', address: dav.address });
+  await app.ask('signin', { user: dav.user, password: dav.pass });
+  const c = (await app.ask('catalog')).catalog, of = t => c?.movies.find(m => m.title === t)?.files[0];
+  const o = await app.ask('open', { file: of('Tenet') }), m = await app.ask('open', { file: of('Home') });
+  ok(o.index?.range === 'PQ' && o.index.audio.map(a => a.mode).join() === 'copy,copy,copy', 'HDR10：认得出来，三条音轨都原样放', o);
+  ok(m.how === 'file' && /file\.mov$/.test(m.url), 'MOV：原样放', m);
+  await watch(app, o.url, 'HDR10', { audio: ['en', 'ja', 'fr'] });
+  await watch(app, m.url, 'MOV');
+  app.end(); dav.close();
+}
+
 await Promise.all([basic(), digest(), redirect()]);
 await Promise.all([rough(), odd(), relay()]);
+if (MAC) await Promise.all([certificate(), rich()]);
 finish();

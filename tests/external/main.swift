@@ -1,165 +1,16 @@
-// 外接影片库整条路在 Linux 上走一遍（tests/external.mjs 编、驱动）：找服务器 → 登录 → 取清单 → 打开一部 → 在本机出播放列表。
-// App 里交给 AVPlayer 的那个地址，这里交给 ffmpeg / ffprobe。一行一个 JSON 命令，一行一个 JSON 回答
+// 外接影片库整条路走一遍（tests/external.mjs 编、驱动）：找服务器 → 登录 → 取清单 → 打开一部 → 在本机出播放列表。
+// App 里交给 AVPlayer 的那个地址，这里交给 ffmpeg / ffprobe；在 Mac 上跑时再交给真的 AVPlayer（player.swift）。
+// 一行一个 JSON 命令，一行一个 JSON 回答
 import Foundation
+#if canImport(FoundationNetworking)
 import FoundationNetworking
+#endif
+#if canImport(Glibc)
 import Glibc
+#endif
 
 setvbuf(stdout, nil, _IOLBF, 0)
 signal(SIGPIPE, SIG_IGN)
-
-/// 一个最小的本机 HTTP 服务器：App 里是 PrecacheServer（NWListener），请求收下以后一样交给 ReelService
-final class LocalServer: @unchecked Sendable {
-    private let lock = NSLock()
-    private var reels: [String: ReelService] = [:]
-    private(set) var port: UInt16 = 0
-    /// 正在答的连接数：播放器走了以后应该回到 0
-    private var live = 0
-    var busy: Int { lock.lock(); defer { lock.unlock() }; return live }
-
-    func start() {
-        let fd = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
-        var a = sockaddr_in()
-        a.sin_family = sa_family_t(AF_INET)
-        a.sin_addr.s_addr = inet_addr("127.0.0.1")
-        var n = socklen_t(MemoryLayout<sockaddr_in>.size)
-        withUnsafeMutablePointer(to: &a) { p in
-            p.withMemoryRebound(to: sockaddr.self, capacity: 1) { s in
-                guard bind(fd, s, n) == 0, listen(fd, 64) == 0, getsockname(fd, s, &n) == 0 else { fatalError("listen") }
-            }
-        }
-        port = UInt16(bigEndian: a.sin_port)
-        Thread.detachNewThread { [self] in
-            while true {
-                let c = accept(fd, nil, nil)
-                guard c >= 0 else { continue }
-                Thread.detachNewThread { self.handle(c) }
-            }
-        }
-    }
-
-    func mount(_ r: ReelService, token: String) { lock.lock(); reels[token] = r; lock.unlock() }
-    func unmount(_ token: String) { lock.lock(); reels[token] = nil; lock.unlock() }
-
-    private func handle(_ c: Int32) {
-        var head = Data(), buf = [UInt8](repeating: 0, count: 4096)
-        while head.range(of: Data("\r\n\r\n".utf8)) == nil, head.count < 32 << 10 {
-            let n = recv(c, &buf, buf.count, 0)
-            guard n > 0 else { Glibc.close(c); return }
-            head.append(contentsOf: buf[0..<n])
-        }
-        let lines = String(decoding: head, as: UTF8.self).components(separatedBy: "\r\n")
-        let first = lines[0].split(separator: " ")
-        var range: String?
-        for l in lines.dropFirst() where l.lowercased().hasPrefix("range:") { range = l.dropFirst(6).trimmingCharacters(in: .whitespaces) }
-        let target = first.count > 1 ? String(first[1]) : "/", cut = target.firstIndex(of: "?")
-        let path = String(target[..<(cut ?? target.endIndex)]), query = cut.map { String(target[target.index(after: $0)...]) }
-        let parts = path.split(separator: "/", maxSplits: 2).map(String.init)
-        lock.lock()
-        let reel = parts.count == 3 && parts[0] == "e" ? reels[parts[1]] : nil
-        live += 1
-        lock.unlock()
-        let reply = SocketReply(c, headOnly: first.first == "HEAD", range: range) { [self] in lock.lock(); live -= 1; lock.unlock() }
-        guard let reel else {
-            Task { try? await reply.begin(404, type: "text/plain", length: 0, extra: ""); await reply.finish() }
-            return
-        }
-        let t = Task.detached { await reel.respond(parts[2], query: query, reply) }
-        reply.watch(t)
-    }
-}
-
-final class SocketReply: ReelReply, @unchecked Sendable {
-    let headOnly: Bool
-    let range: String?
-    private let c: Int32
-    private let q = DispatchQueue(label: "reply")
-    private let lock = NSLock()
-    private var gone = false
-    private var chunked = false
-    private let done: () -> Void
-
-    init(_ c: Int32, headOnly: Bool, range: String?, done: @escaping () -> Void) {
-        self.c = c; self.headOnly = headOnly; self.range = range; self.done = done
-    }
-
-    private func drop() {
-        lock.lock()
-        let was = gone
-        gone = true
-        lock.unlock()
-        guard !was else { return }
-        shutdown(c, Int32(SHUT_RDWR))
-        q.async { [self] in Glibc.close(c); done() }
-    }
-
-    /// 播放器那头断了：正在读的也停
-    func watch(_ t: Task<Void, Never>) {
-        Thread.detachNewThread { [self] in
-            var b = [UInt8](repeating: 0, count: 64)
-            while true {
-                let n = recv(c, &b, b.count, 0)
-                if n <= 0 { t.cancel(); drop(); return }
-            }
-        }
-    }
-
-    private func send(_ d: Data) async throws {
-        try await withCheckedThrowingContinuation { (k: CheckedContinuation<Void, Error>) in
-            q.async { [self] in
-                lock.lock(); let dead = gone; lock.unlock()
-                guard !dead else { return k.resume(throwing: ReelGone()) }
-                let ok = d.withUnsafeBytes { p -> Bool in
-                    var at = 0
-                    while at < p.count {
-                        let n = Glibc.send(c, p.baseAddress! + at, p.count - at, Int32(MSG_NOSIGNAL))
-                        if n <= 0 { return false }
-                        at += n
-                    }
-                    return true
-                }
-                if ok { k.resume() } else { k.resume(throwing: ReelGone()) }
-            }
-        }
-    }
-
-    func begin(_ code: Int, type: String, length: Int64?, extra: String) async throws {
-        var h = "HTTP/1.1 \(code) X\r\n"
-        if !type.isEmpty { h += "Content-Type: \(type)\r\n" }
-        if let length { h += "Content-Length: \(length)\r\n" } else { h += "Transfer-Encoding: chunked\r\n"; chunked = true }
-        h += "Connection: close\r\n\(extra)\r\n"
-        try await send(Data(h.utf8))
-    }
-
-    func write(_ data: Data) async throws {
-        guard !headOnly, !data.isEmpty else { return }
-        guard chunked else { return try await send(data) }
-        var d = Data((String(data.count, radix: 16) + "\r\n").utf8)
-        d.append(data)
-        d.append(Data("\r\n".utf8))
-        try await send(d)
-    }
-
-    func finish() async {
-        if chunked, !headOnly { try? await send(Data("0\r\n\r\n".utf8)) }
-        q.async { [self] in drop() }
-    }
-
-    func abort() { drop() }
-}
-
-/// Linux 上没有 CryptoKit：Digest 要的两种摘要叫系统的命令算
-func digestOnLinux(_ algorithm: String, _ s: String) -> String {
-    let p = Process(), i = Pipe(), o = Pipe()
-    p.executableURL = URL(fileURLWithPath: algorithm.hasPrefix("SHA-256") ? "/usr/bin/sha256sum" : "/usr/bin/md5sum")
-    p.standardInput = i
-    p.standardOutput = o
-    try! p.run()
-    i.fileHandleForWriting.write(Data(s.utf8))
-    try! i.fileHandleForWriting.close()
-    let d = o.fileHandleForReading.readDataToEndOfFile()
-    p.waitUntilExit()
-    return String(decoding: d, as: UTF8.self).split(separator: " ").first.map(String.init) ?? ""
-}
 
 struct Bad: Error { var what: String }
 
@@ -251,6 +102,10 @@ actor Driver {
             return ["busy": server.busy]
         case "busy":
             return ["busy": server.busy]
+        #if canImport(AVFoundation)
+        case "screen":
+            return await Screening.run(c)
+        #endif
         case "signout":
             if let d = draft { if d.server.kind.isMediaServer { await client(d).signOut() }; d.close() }
             draft = nil
@@ -297,7 +152,9 @@ actor Driver {
     }
 }
 
+#if canImport(Glibc)
 DigestAuth.hasher = digestOnLinux
+#endif
 let driver = Driver()
 driver.server.start()
 
@@ -306,4 +163,8 @@ Thread.detachNewThread {
     while let line = readLine() { Task { print(await driver.reply(line)) } }
     exit(0)
 }
+#if canImport(AVFoundation)
+RunLoop.main.run()
+#else
 dispatchMain()
+#endif
