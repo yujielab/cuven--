@@ -249,8 +249,14 @@ final class Precache {
         var notified: Bool?
         /// 详情页的「下载」：整部都下（预先缓存 100%）
         var full: Bool?
+        /// 详情页上这一部现在是哪个文件（路径），和下载的不是同一份时才有：按它也找得到这里（relink）
+        var now: String?
+        /// 片库里没有这一部了，也认不出换成了哪一份（relink）
+        var gone: Bool?
 
         var isFull: Bool { full == true }
+        /// 整部的、下齐了
+        var isWhole: Bool { isFull && phase == .done }
 
         var progress: Double {
             // 整部的齐了才是 100%：按字节算的可能先到头，还缺着几段
@@ -344,11 +350,24 @@ final class Precache {
 
     // MARK: 给界面用
 
-    func item(path: String) -> Item? { items[PrecacheFiles.id(for: path)] }
+    func item(path: String) -> Item? { items[key(path)] }
+
+    /// 片库里的这个文件记在哪一条上：下的就是它，或者下的是同一部的另一份（now）。
+    /// 都没有就按路径给一个编号；那个编号上的已经跟着文件挪去别的路径了的，换一个，不碰它
+    private func key(_ path: String) -> String {
+        var id = PrecacheFiles.id(for: path)
+        if items[id]?.path == path { return id }
+        if let it = items.values.first(where: { $0.path == path }) ?? items.values.first(where: { $0.now == path }) { return it.id }
+        while items[id] != nil { id += "x" }
+        return id
+    }
 
     /// 能不能下载：只有走 HLS 的片源（MKV，Worker 重封装成一段段的那种）能下；MP4 / MOV 是直接放整个文件，没有分段可下。
     /// 和服务器一样看路径的扩展名
     static func canDownload(_ path: String) -> Bool { path.lowercased().hasSuffix(".mkv") }
+
+    /// 详情页给不给「下载」：能下的给；现在这一份不能下、早先下过另一份的也给，好看得到、删得掉
+    func offersDownload(_ path: String) -> Bool { Self.canDownload(path) || item(path: path)?.isFull == true }
 
     /// 详情页要不要把「播放」换成「预先画面质量处理」：网络速度低于 50%，或者测到的网速不够这部片的码率（留 25% 余量）。
     /// 只给 HLS 的片源（MKV：Worker 重封装成 HLS 的那种），离线、演示数据时不给
@@ -376,7 +395,7 @@ final class Precache {
         guard !DemoData.enabled else { return .unavailable }
         boot()
         PrecacheNotice.requestPermission()
-        let id = PrecacheFiles.id(for: path)
+        let id = key(path)
         if var it = items[id] {
             if it.phase != .downloading { it.phase = .queued }
             it.used = Date().timeIntervalSince1970
@@ -409,7 +428,7 @@ final class Precache {
         guard !DemoData.enabled, Self.canDownload(path) else { return .unavailable }
         boot()
         PrecacheNotice.requestPermission()
-        let id = PrecacheFiles.id(for: path)
+        let id = key(path)
         let fileSize = max(0, size ?? items[id]?.size ?? 0)
         let space = Self.freeSpace()
         let reserve = max(Int64(5) << 30, space.total / 10)
@@ -437,7 +456,7 @@ final class Precache {
     }
 
     func pause(path: String) {
-        let id = PrecacheFiles.id(for: path)
+        let id = key(path)
         guard var it = items[id] else { return }
         it.phase = .paused
         items[id] = it
@@ -446,7 +465,7 @@ final class Precache {
     }
 
     func resume(path: String) {
-        let id = PrecacheFiles.id(for: path)
+        let id = key(path)
         guard var it = items[id] else { return }
         it.phase = .queued
         it.used = Date().timeIntervalSince1970
@@ -455,7 +474,104 @@ final class Precache {
         kick(id)
     }
 
-    func delete(path: String) { remove(PrecacheFiles.id(for: path)) }
+    func delete(path: String) { remove(key(path)) }
+
+    // MARK: 片库里换了文件
+
+    /// 片库里没有了的下载（没有详情页了）：账户页「缓存」下面一部一行，看得到、删得掉（GoneDownloads）
+    var orphans: [Item] {
+        DemoData.enabled ? [] : items.values.filter { $0.gone == true && $0.bytes > 0 }.sorted { $0.created < $1.created }
+    }
+
+    /// 片库里的文件挪了位置、换了一份（AppModel.relink 里和进度、片单一起叫）：下载好的也跟过去。以前只按路径认：路径一换，
+    /// 详情页就说没下载、没网时放不了，几十 GB 一直占着，看不到也删不掉。
+    /// 编号（目录名、后台任务）一直是下载时那个路径的，不改；分段的目录是服务器按文件内容编的（idh），和路径没有关系。所以：
+    /// · 同一份文件挪了位置（大小一样）：改记新路径，分段照样对得上，签名、没下完的、边放边存都照常；
+    /// · 换成了另一份：分段和新文件对不上。整部下好的，路径不改，只记下那一页现在是哪个文件（now）——看得到「已下载」、删得掉，
+    ///   没网时放下载的这一份，有网时放新的那一份（playbackURL）；没下完的改下新的（旧文件没有了，再也下不完）；只是预先缓存的删掉；
+    /// · 旧的还在片库里，那一页列的是规格更高的另一份：也记 now；
+    /// · 片库里没有这一部了：记下来（gone）。
+    /// 在放的时候不动，下次取片库时再说
+    func relink(videos: [Video], moves: [String: String] = [:], twin: ((String) -> String?)? = nil) {
+        guard !DemoData.enabled, !items.isEmpty, !videos.isEmpty, playingID == nil else { return }
+        var live: [String: Video] = [:]
+        for v in videos { live[v.path] = v }
+        // 这个路径上的文件现在是哪一个：还在的就是它；不在了，追踪码一样的、服务器记着挪到 / 接到哪儿的、同一部留着的那一份
+        func current(_ path: String) -> Video? {
+            if let v = live[path] { return v }
+            if let c = AutoTag.code(in: path), let v = videos.first(where: { AutoTag.code(in: $0.path) == c }) { return v }
+            return moves[path].flatMap { live[$0] } ?? twin?(path).flatMap { live[$0] }
+        }
+        let before = items
+        // 下齐了的在前：同一部有两份旧的，留齐的那份
+        let order = items.values.sorted { $0.isWhole != $1.isWhole ? $0.isWhole : $0.used > $1.used }.map(\.id)
+        var seen = Set<String>()
+        for id in order {
+            guard var it = items[id] else { continue }
+            seen.insert(id)
+            let was = it
+            it.now = nil
+            it.gone = nil
+            guard let file = current(was.path) ?? was.now.flatMap(current) else {
+                it.gone = true
+                if it != was { items[id] = it }
+                continue
+            }
+            // 同一部只列规格最高的一份：那一页上是哪个文件
+            let page = twin?(file.path).flatMap { live[$0] } ?? file
+            let own = items.values.first { $0.id != id && ($0.path == page.path || $0.path == file.path || ($0.now == page.path && seen.contains($0.id))) }
+            if file.path == it.path {
+                if it.isFull, page.path != it.path, own == nil { it.now = page.path }
+                if it != was { items[id] = it }
+                continue
+            }
+            if let own {
+                if it.isFull, !own.isFull {
+                    remove(own.id)
+                } else if own.isWhole || !it.isWhole {
+                    // 现在这一份自己也下了：旧的没有用了，不留着占地方
+                    remove(id)
+                    continue
+                } else {
+                    // 新的还没下完、旧的是齐的：先都留着，旧的在账户页看得到
+                    it.gone = true
+                    if it != was { items[id] = it }
+                    continue
+                }
+            }
+            let same = it.size > 0 && file.size == it.size
+            if !same, it.isWhole {
+                it.now = page.path
+                if it != was { items[id] = it }
+            } else if same || (it.isFull && Self.canDownload(page.path)) {
+                follow(id, same ? file : page)
+                if it.isFull, same, page.path != file.path { items[id]?.now = page.path }
+            } else {
+                remove(id)
+            }
+        }
+        if items != before { save() }
+    }
+
+    /// 改从片库里的这个文件下（编号不变）：签名重新要、列表重新读。内容不一样的，prepare 认出目录编号变了，旧的分段作废
+    private func follow(_ id: String, _ v: Video) {
+        guard var it = items[id] else { return }
+        cancelTasks(id)
+        again(id)
+        plans[id] = nil
+        bases[id] = nil
+        it.path = v.path
+        it.name = v.name
+        it.now = nil
+        it.gone = nil
+        if let size = v.size, size > 0, size != it.size {
+            it.size = size
+            it.target = size
+        }
+        items[id] = it
+        Perf.log("precache: file moved")
+        if Self.running(it.phase) { kick(id) }
+    }
 
     /// 「预先缓存」开关变了（账户页）：关掉时把正在下的（一半那种；整部的「下载」不动）停下、记下是哪几部；再打开时那几部接着下
     func setAuto(_ on: Bool) {
@@ -486,8 +602,9 @@ final class Precache {
     /// 这部片有预先缓存：返回本机代理的地址（播放器从那儿放：有的从本机出，没有的边取边存），并接着往后下；没有就是 nil
     func playbackURL(path: String, upstreamMaster: URL) async -> URL? {
         guard !DemoData.enabled else { return nil }
-        let id = PrecacheFiles.id(for: path)
-        guard var it = items[id] else { return nil }
+        let id = key(path)
+        // 下载的是同一部的另一份：分段对不上这个文件，照常从网上放（没网时才放下载的那份）
+        guard var it = items[id], it.path == path else { return nil }
         boot()
         let base = upstreamMaster.deletingLastPathComponent()
         bases[id] = (base, Date())
@@ -512,7 +629,7 @@ final class Precache {
     /// 没有存过主列表、一点都没下：nil
     func offlinePlaybackURL(path: String) async -> URL? {
         guard !DemoData.enabled else { return nil }
-        let id = PrecacheFiles.id(for: path)
+        let id = key(path)
         guard var it = items[id], it.bytes > 0, readCached(id, "master.m3u8") != nil else { return nil }
         boot()
         PrecacheServer.shared.setOffline(id: id, true)

@@ -67,6 +67,13 @@ struct Date: Comparable {
     /// 服务器这一下回什么（编号、文件）：平常 200
     static var reply: (String, String) -> Int = { _, _ in 200 }
     static var hls: (String) -> String? = { "/hls/" + $0 + "/" }
+    /// 服务器上没有了的文件（地址里的编号）
+    static var gone = Set<String>()
+    static func status(_ from: String, _ id: String, _ rel: String) -> Int {
+        if gone.contains(from) { return 404 }
+        if rel.hasSuffix("s"), let f = films[from], !rel.hasPrefix(f.idh + "/") { return 410 }
+        return reply(id, rel)
+    }
     static var asked: [(at: Double, id: String, rel: String)] = []
     static var signs = 0, jobs: [Job] = [], lies = 0
     static var online: Bool { get { NetworkAuto.shared.currentPath?.online != false } set {
@@ -77,7 +84,7 @@ struct Date: Comparable {
         try? FileManager.default.removeItem(at: root)
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         Clock.timers = []; films = [:]; reply = { _, _ in 200 }; hls = { "/hls/" + $0 + "/" }
-        asked = []; signs = 0; jobs = []; lies = 0; ticked = []; space = (900 << 30, 1000 << 30)
+        asked = []; signs = 0; jobs = []; lies = 0; ticked = []; gone = []; space = (900 << 30, 1000 << 30)
         online = true
         NotificationCenter.default.handlers = []; UserDefaults.standard.d = [:]; PrecacheServer.shared.upstream = [:]; PrecacheServer.shared.offline = []
         Precache.shared = Precache()
@@ -102,7 +109,7 @@ struct Date: Comparable {
     }
     /// 整部该有的文件里，本机还没有的
     static func missing(_ id: String) -> [String] {
-        guard let f = films[id] else { return [] }
+        guard let f = Precache.shared.items[id].flatMap({ films[PrecacheFiles.id(for: $0.path)] }) ?? films[id] else { return [] }
         return (f.audio ? ["v", "t0"] : ["v"]).flatMap { k in ["\\(f.idh)/\\(k).mp4"] + (0..<f.segs).map { "\\(f.idh)/\\(k)/\\($0).m4s" } }
             .filter { PrecacheFiles.size(PrecacheFiles.file(id, $0)) <= 0 }
     }
@@ -123,6 +130,9 @@ struct Date: Comparable {
 }
 final class Job: @unchecked Sendable {
     var taskDescription: String?, over = false, going = false
+    /// 地址里的编号：https://测试/hls/<编号>/<文件>
+    let from: String
+    init(_ url: URL) { from = url.path.split(separator: "/").dropFirst().first.map(String.init) ?? "" }
     @MainActor func go() {
         guard !going, !over, World.online, let p = PrecacheFiles.parse(taskDescription) else { return }
         going = true
@@ -130,7 +140,7 @@ final class Job: @unchecked Sendable {
             guard !self.over else { return }
             guard World.online else { self.going = false; return }
             self.over = true
-            let s = World.reply(p.id, p.rel)
+            let s = World.status(self.from, p.id, p.rel)
             let n = s == 200 && World.space.free > 4 << 30 && FileManager.default.fileExists(atPath: PrecacheFiles.dir(p.id).path) ? World.put(p.id, p.rel) : -1
             Precache.shared.finished(id: p.id, rel: p.rel, status: s, size: n, failed: n < 0, cancelled: false)
         }
@@ -157,7 +167,7 @@ final class PrecacheSessionDelegate {}
     static let shared = URLSession()
     init() {}
     init(configuration: URLSessionConfiguration, delegate: PrecacheSessionDelegate, delegateQueue: OperationQueue?) {}
-    func downloadTask(with r: URLRequest) -> Job { Job() }
+    func downloadTask(with r: URLRequest) -> Job { Job(r.url!) }
     func getAllTasks(_ f: @escaping ([Job]) -> Void) { f(World.jobs.filter { !$0.over }) }
     /// 播放列表：地址是 https://测试/hls/<编号>/<文件>
     func data(for r: URLRequest) async throws -> (Data, URLResponse) {
@@ -165,11 +175,12 @@ final class PrecacheSessionDelegate {}
         World.asked.append((Clock.now, p[1], rel))
         guard World.online else { throw Unreachable() }
         await Clock.wait(0.2)
-        let s = World.reply(p[1], rel)
+        let s = World.status(p[1], p[1], rel)
         return (Data((s == 200 ? World.text(p[1], rel) : nil)?.utf8 ?? "".utf8), HTTPURLResponse(s))
     }
 }
 struct StreamSign { var hls: String? }
+struct Video { var name: String, path: String, size: Int64? }
 @MainActor final class APIClient {
     static let shared = APIClient()
     static let base = "https://example.com"
@@ -217,6 +228,7 @@ ${files}
 ${cut(pc, 'enum PrecacheHLS {')}
 ${cut(pc, 'enum PrecacheCheck {')}
 ${cut(pc, 'struct PrecacheScan')}
+${cut(code('Cuven/Core/FileName.swift'), 'enum AutoTag {')}
 @MainActor ${engine.trim()}
 /// 片库里有这么一部，点「下载」
 @MainActor static func download(_ name: String, segs: Int = 60, audio: Bool = false) -> String {
@@ -482,8 +494,8 @@ ${cut(pc, 'struct PrecacheScan')}
   `, world]);
   {
     const dl = code('Cuven/UI/DetailDownload.swift'), arc = code('Cuven/UI/DetailArcMenu.swift'), en = JSON.parse(read('Shared/L10n/L10n.en.json'));
-    ok(/if !arc, Precache\.canDownload\(video\.path\) \{\s*ToolbarItem/.test(code('Cuven/UI/WebDetail.swift')), '右上角：不能下载的片源没有下载钮');
-    ok(/if hasDownload \{ s\.append\(downloadStop\) \}/.test(cut(arc, 'private var stops: [Stop]')) && /var hasDownload: Bool \{ demo != nil \|\| Precache\.canDownload\(video\.path\) \}/.test(arc), '「+」里：也没有「下载」那一档，设置里的预览还有');
+    ok(/if !arc, Precache\.shared\.offersDownload\(video\.path\) \{\s*ToolbarItem/.test(code('Cuven/UI/WebDetail.swift')), '右上角：不能下载的片源没有下载钮');
+    ok(/if hasDownload \{ s\.append\(downloadStop\) \}/.test(cut(arc, 'private var stops: [Stop]')) && /var hasDownload: Bool \{ demo != nil \|\| Precache\.shared\.offersDownload\(video\.path\) \}/.test(arc), '「+」里：也没有「下载」那一档，设置里的预览还有');
     ok(/if hasDownload \{\s*Button\(L\("下载"\)\) \{ runDownload\(\) \}/.test(arc) && !/accessibilityAction\(named: L\("下载"\)\)/.test(arc), '旁白的动作里也没有');
     ok(/DemoData\.enabled \? L\("演示模式下无法下载影片。"\) : L\("这部影片不支持下载，可以在线播放。"\)/.test(dl) && !!en['这部影片不支持下载，可以在线播放。'] && !!en['未完成##stop'], '不支持下载的另说一句，有英文');
   }
@@ -776,4 +788,198 @@ ${step('func healed(')}
 ${step('func waitForNetwork(')}
 ${step('func offlineSource(')}
 }`]);
+
+  // ── 六、片库里换了文件：下载好的跟过去，看得到、放得了、删得掉 ──
+  swift.push([null, `
+    /// 片库里的一个文件（服务器上也有）：size 是几部片那么大，内容（idh）跟着大小走
+    func file(_ name: String, _ size: Double = 1) -> Video {
+        let path = "/" + name
+        World.films[PrecacheFiles.id(for: path)] = World.Film(idh: "h\\(Int(size * 10))", segs: 60)
+        return Video(name: name, path: path, size: Int64(size * Double(60 * World.segment)))
+    }
+    func begin(_ v: Video) -> String {
+        ok(Precache.shared.download(path: v.path, name: v.name, title: v.name, size: v.size, runtime: 120) == .started, v.name + "：开始下")
+        return Precache.shared.item(path: v.path)!.id
+    }
+    func whole(_ v: Video, half: Bool = false) async -> String {
+        let id = begin(v)
+        await Clock.run(900, until: { phase(id) == .done })
+        ok(phase(id) == .done, v.name + "：下完")
+        if half { Precache.shared.items[id]!.full = nil }
+        return id
+    }
+    /// 服务器上删掉了这个文件
+    func drop(_ v: Video) { World.gone.insert(PrecacheFiles.id(for: v.path)) }
+    func item(_ v: Video) -> Precache.Item? { Precache.shared.item(path: v.path) }
+    func folder(_ id: String) -> Bool { FileManager.default.fileExists(atPath: PrecacheFiles.dir(id).path) }
+    func web(_ v: Video) -> URL { URL(string: "https://example.com/hls/\\(PrecacheFiles.id(for: v.path))/master.m3u8")! }
+    func close() async { NotificationCenter.default.post(.cuvenPlayerClosed); await Clock.run(1) }
+    let other = Video(name: "别的.mkv", path: "/别的.mkv", size: 1)
+
+    // 挪了位置（同一份文件）：下好的照样是下好的，联网也从本机放，不重下
+    World.reset()
+    var old = file("旧夹/片.mkv"), new = file("新夹/片.mkv")
+    var id = await whole(old)
+    drop(old)
+    Precache.shared.relink(videos: [new, other], moves: [old.path: new.path])
+    ok(item(new)?.isWhole == true && item(new)?.id == id && item(old) == nil, "挪了位置：新路径上就是下好的")
+    World.relaunch()
+    ok(item(new)?.isWhole == true, "重开 App 也是")
+    var u = await Precache.shared.playbackURL(path: new.path, upstreamMaster: web(new))
+    await Clock.run(60)
+    ok(u?.path == "/c/\\(id)/master.m3u8" && asked(id) == 0 && item(new)?.isWhole == true, "联网放：从本机放，一段都不重下（\\(asked(id))）")
+    await close()
+    // 原来的路径上又来了一部别的：各记各的
+    World.gone = []
+    let again = file("旧夹/片.mkv", 2)
+    ok(item(again) == nil, "原来的路径上来了另一部：没下载过")
+    let id2 = await whole(again)
+    ok(id2 != id && item(new)?.id == id && folder(id) && folder(id2), "两部各下各的，不混")
+    Precache.shared.delete(path: again.path)
+    ok(item(again) == nil && item(new)?.isWhole == true && folder(id), "删一部不碰另一部")
+
+    // 下到一半挪了位置：用新路径的签名接着下，已经有的不重下
+    World.reset()
+    old = file("旧夹/在下.mkv"); new = file("新夹/在下.mkv")
+    id = begin(old)
+    await Clock.run(20)
+    let have = Precache.shared.cached[id]?.count ?? 0
+    drop(old)
+    Precache.shared.relink(videos: [new], moves: [old.path: new.path])
+    World.asked = []
+    await Clock.run(900, until: { phase(id) == .done })
+    ok(have > 10 && item(new)?.isWhole == true && World.missing(id).isEmpty && asked(id) <= 61 - have + 3, "下到一半挪了位置：接着下完，有的不重下（有 \\(have)，又下 \\(asked(id))；\\(state(id))）")
+
+    // 换成了另一份（4K 来了，旧的删了）：详情页看得到，没网放得了，联网放新的，删得掉
+    for (how, listed) in [("服务器记着", true), ("按编号认", false)] {
+        World.reset()
+        old = file("片.1080p.mkv"); new = file("片.2160p.mkv", 4)
+        id = await whole(old)
+        drop(old)
+        let to = new.path
+        for _ in 0..<2 { Precache.shared.relink(videos: [other, new], moves: listed ? [old.path: to] : [:], twin: listed ? nil : { _ in to }) }
+        World.relaunch(); await Clock.run(100)
+        ok(item(new)?.isWhole == true && item(new)?.id == id && item(old)?.id == id, "换了一份（\\(how)）：新的那一页是「已下载」")
+        World.asked = []; World.signs = 0
+        u = await Precache.shared.playbackURL(path: new.path, upstreamMaster: web(new))
+        await Clock.run(100)
+        ok(u == nil && World.asked.isEmpty && World.signs == 0 && item(new)?.isWhole == true && World.missing(id).isEmpty, "联网放：放新的那一份，下载的不动（问了 \\(World.asked.count) 次）")
+        World.online = false
+        u = await Precache.shared.offlinePlaybackURL(path: new.path)
+        ok(u?.path == "/c/\\(id)/master.m3u8" && PrecacheServer.shared.offline == [id], "没网放：放下载的那一份")
+        await close()
+        World.online = true
+        Precache.shared.delete(path: new.path)
+        ok(item(new) == nil && Precache.shared.items.isEmpty && !folder(id), "在新的那一页删得掉，地方腾出来")
+    }
+
+    // 又换了一次，服务器只记着后一段；再后来旧的回来了
+    World.reset()
+    old = file("甲.mkv"); new = file("乙.mkv", 2)
+    let third = file("丙.mp4", 3)
+    id = await whole(old)
+    Precache.shared.relink(videos: [new], moves: [old.path: new.path])
+    Precache.shared.relink(videos: [third], moves: [new.path: third.path])
+    ok(item(third)?.id == id && item(new) == nil && Precache.shared.offersDownload(third.path), "换了两次还接得上；现在这一份不能下载的，下好的旧的照样看得到")
+    Precache.shared.relink(videos: [old, third], moves: [new.path: third.path])
+    ok(item(old)?.id == id && item(third) == nil && !Precache.shared.offersDownload(third.path), "旧的回来了：还是它自己")
+
+    // 没下完的：旧文件没有了，改下新的，旧的分段不留着
+    World.reset()
+    old = file("没下完.1080p.mkv"); new = file("没下完.2160p.mkv", 2)
+    id = begin(old)
+    await Clock.run(20)
+    drop(old)
+    Precache.shared.relink(videos: [new], moves: [old.path: new.path])
+    ok(item(new)?.isFull == true && item(new)?.isWhole == false && item(old) == nil && item(new)?.target == new.size, "没下完就换了一份：那一页接着是在下")
+    await Clock.run(1800, until: { phase(id) == .done })
+    ok(item(new)?.isWhole == true && World.missing(id).isEmpty && !FileManager.default.fileExists(atPath: PrecacheFiles.file(id, "h10").path), "下完的是新的那一份，旧的分段没留着（\\(state(id))）")
+
+    // 暂停着的也跟过去，不自己开始；只是预先缓存的，挪了位置接得上，换了一份就删掉
+    World.reset()
+    old = file("停.1080p.mkv"); new = file("停.2160p.mkv", 2)
+    let c1 = file("缓存.1080p.mkv"), c2 = file("缓存/缓存.1080p.mkv"), c3 = file("缓存.2160p.mkv", 2)
+    _ = begin(old)
+    await Clock.run(10)
+    Precache.shared.pause(path: old.path)
+    let half = await whole(c1, half: true)
+    World.asked = []
+    Precache.shared.relink(videos: [new, c2], moves: [old.path: new.path, c1.path: c2.path])
+    ok(item(new)?.phase == .paused && item(c2)?.id == half, "暂停着的跟过去还是暂停；预先缓存的挪了位置也接得上")
+    Precache.shared.relink(videos: [new, c3], moves: [c2.path: c3.path])
+    await Clock.run(200)
+    ok(item(c3) == nil && Precache.shared.items[half] == nil && !folder(half) && World.asked.isEmpty, "预先缓存的换了一份：删掉，也不自己去下")
+
+    // 旧的还在，那一页列的是规格更高的一份：也看得到，没下完的接着下旧的
+    World.reset()
+    old = file("两份.1080p.mkv"); new = file("两份.2160p.mkv", 4)
+    id = begin(old)
+    await Clock.run(10)
+    let hd = old.path, uhd = new.path
+    Precache.shared.relink(videos: [old, new], twin: { $0 == hd || $0 == uhd ? uhd : nil })
+    await Clock.run(900, until: { phase(id) == .done })
+    ok(item(new)?.id == id && item(old)?.id == id && item(new)?.isWhole == true && World.missing(id).isEmpty, "旧的还在、那一页换成了 4K：看得到，接着下完")
+    u = await Precache.shared.playbackURL(path: old.path, upstreamMaster: web(old))
+    ok(u != nil, "放旧的那一份（继续观看）：照样从本机")
+    Precache.shared.relink(videos: [other])
+    ok(Precache.shared.orphans.isEmpty && item(new)?.id == id, "正在放的时候片库刷新：不动")
+    await close()
+
+    // 片库里没有了、认不出换成了哪一份：账户页看得到、删得掉；回来了就又是它
+    Precache.shared.relink(videos: [])
+    ok(Precache.shared.orphans.isEmpty, "片库没取到：不动")
+    Precache.shared.relink(videos: [other], moves: [old.path: "/也没有了.mkv"], twin: { _ in "/也没有了.mkv" })
+    ok(Precache.shared.orphans.map(\\.id) == [id] && item(new) == nil && folder(id), "片库里没有了：列在账户页，文件还在")
+    World.relaunch()
+    ok(Precache.shared.orphans.map(\\.id) == [id], "重开 App 还列着")
+    Precache.shared.relink(videos: [old, other])
+    ok(Precache.shared.orphans.isEmpty && item(old)?.isWhole == true, "片子回来了：又是下好的，不再列着")
+    Precache.shared.relink(videos: [other])
+    Precache.shared.delete(path: Precache.shared.orphans.first?.path ?? "")
+    ok(Precache.shared.items.isEmpty && !folder(id), "账户页删得掉")
+
+    // 以前没认出来、新的那一份又下了一遍：只留一份；新的没下完时旧的先不删
+    World.reset()
+    old = file("重下.1080p.mkv"); new = file("重下.2160p.mkv", 2)
+    id = await whole(old)
+    _ = begin(new)
+    Precache.shared.relink(videos: [new], moves: [old.path: new.path])
+    ok(folder(id) && Precache.shared.orphans.map(\\.id) == [id] && item(new)?.id != id, "新的还没下完：旧的先留着，账户页看得到")
+    await Clock.run(900, until: { item(new)?.isWhole == true })
+    Precache.shared.relink(videos: [new], moves: [old.path: new.path])
+    ok(Precache.shared.items[id] == nil && !folder(id) && item(new)?.isWhole == true, "新的下完了：旧的那几十 GB 不再占着")
+    // 新的那一份只是预先缓存了一半：留下整部的
+    World.reset()
+    old = file("半.1080p.mkv"); new = file("半.2160p.mkv", 2)
+    id = await whole(old)
+    _ = await whole(new, half: true)
+    Precache.shared.relink(videos: [new], moves: [old.path: new.path])
+    ok(Precache.shared.items.count == 1 && item(new)?.id == id && item(new)?.isWhole == true, "新的只缓存了一半：留下整部的那份")
+
+    // 追踪码：从 /auto 挪进片库
+    World.reset()
+    old = file("auto/片 [auto-m550-r13].mkv"); new = file("电影/片 [auto-m550-r13].mkv")
+    id = await whole(old)
+    Precache.shared.relink(videos: [other, new])
+    ok(item(new)?.id == id && item(new)?.isWhole == true, "从 /auto 挪进片库：按追踪码接上")
+
+    // 早先版本存的记录（没有新加的两项）照样读得出来
+    let plain = #"[{"id":"1","path":"/a.mkv","name":"a.mkv","size":1,"target":1,"bytes":1,"start":0,"cursor":0,"phase":"done","created":0,"used":0,"full":true}]"#
+    ok((try? JSONDecoder().decode([Precache.Item].self, from: Data(plain.utf8)))?.first?.isWhole == true, "早先版本的记录读得出来")
+
+    // AppModel.relink 里这么叫，编得过
+    AppModel().relink()
+  `, world + `
+@MainActor final class AppModel {
+    var videos: [Video] = [], libMoves: [String: String] = [:], libraryFetched = true
+    private func twin(_ path: String) -> String? { nil }
+    func relink() { if libraryFetched { Precache.shared.relink(videos: videos, moves: libMoves, twin: twin) } }
+}`]);
+  {
+    const dl = code('Cuven/UI/DetailDownload.swift'), gone = cut(dl, 'struct GoneDownloads'), usage = code('Cuven/UI/AccountUsage.swift'), en = JSON.parse(read('Shared/L10n/L10n.en.json'));
+    ok(/cacheRow\s*\.padding\(\.top, 12\)\s*GoneDownloads\(\)/.test(usage), '账户页「缓存」下面列着片库里没有了的下载');
+    ok(/ForEach\(Precache\.shared\.orphans\)/.test(gone) && /Precache\.shared\.delete\(path: it\.path\)/.test(gone) && /confirmationDialog/.test(gone), '一部一行，删之前问一句');
+    for (const k of ['已不在片库 · %@', '《%@》已不在片库，删除后不能再次下载。', '下载的是另一个版本，没有网络时播放。']) ok(!!en[k], '有英文：' + k);
+    ok(/Section\(L\("下载的是另一个版本，没有网络时播放。"\)\) \{ deleteButton \}/.test(dl) && /it\.path != video\.path \{\s*Text\(L\("下载的是另一个版本/.test(code('Cuven/UI/DetailArcMenu.swift')), '下载的是另一份：点开说一声');
+  }
 };

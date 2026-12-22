@@ -88,7 +88,7 @@ struct DetailArcMenuLayer: View {
     }
 
     /// 有没有「下载」那一档：不能下载的片源没有；设置里的预览一直有
-    private var hasDownload: Bool { demo != nil || Precache.canDownload(video.path) }
+    private var hasDownload: Bool { demo != nil || Precache.shared.offersDownload(video.path) }
 
     /// 「下载」那一档：字和符号跟着下载状态变
     private var downloadStop: Stop {
@@ -147,6 +147,10 @@ struct DetailArcMenuLayer: View {
         .background { if demo == nil { SwipeBackEnabler() } }
         .confirmationDialog(downloadStop.title, isPresented: $downloadOptions, titleVisibility: .visible) {
             downloadOptionButtons
+        } message: {
+            if let it = Precache.shared.item(path: video.path), it.phase == .done, it.path != video.path {
+                Text(L("下载的是另一个版本，没有网络时播放。"))
+            }
         }
     }
 
