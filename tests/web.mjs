@@ -994,13 +994,18 @@ await pa.evaluate(() => openDetail('/Movies/dv81.mkv', 'Movie.2024.2160p.DV.mkv'
 const pre = await (async () => { for (let i = 0; i < 40; i++) { if (hits.some(h => h.endsWith('/info.json'))) return true; await new Promise(r => setTimeout(r, 150)); } return false; })();
 ok(pre, '打开详情页就预取了签名与 info.json（顺带建好索引）');
 await pa.waitForTimeout(600);
-const nInfo = hits.filter(h => h.endsWith('/info.json')).length;
+/* 这里的 Chromium 其实放不了 HLS，片源一交过去就报错，报错以后页面会再问一次 info.json（弄清为什么放不出）。只数报错之前问过没有 */
+await pa.evaluate(() => {
+  let bad = false; const real = window.fetch; window.__early = 0;
+  document.addEventListener('error', e => { if (e.target && e.target.tagName === 'VIDEO') bad = true; }, true);
+  window.fetch = function (u) { if (!bad && /\/info\.json/.test(String(u && u.url || u))) window.__early++; return real.apply(this, arguments); };
+});
 await reset(pa);
 await pa.click('#detailPlay');
 await pa.waitForTimeout(300);
 s = await st(pa);
 ok(s.plays.length && s.plays[0].gesture && /\/hls\/0\.0\.[A-Za-z0-9_-]+\/master\.m3u8$/.test(s.plays[0].src), 'MKV：点击的手势里就把 /hls/…/master.m3u8 交给播放器');
-ok(hits.filter(h => h.endsWith('/info.json')).length === nInfo, '点播放时不再等 info.json（预热结果直接用上）');
+ok(await pa.evaluate(() => window.__early === 0), '点播放时不再等 info.json（预热结果直接用上）');
 ok(!s.plays[0] || !/crossorigin/.test(await pa.evaluate(s => document.querySelector(s).outerHTML, vid)), 'HLS 不带 crossorigin（字幕在主列表里，不需要 CORS 模式）');
 await pa.keyboard.press('Escape');
 
