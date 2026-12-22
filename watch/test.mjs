@@ -635,6 +635,154 @@ console.log('■ 后台发起的一起看测试');
   ok(rr.status === 403 && plain.room.started === false, 'App 建房时带 test：不算测试房间，也不会建成在放');
 }
 
+console.log('■ 没人在看时（各个时限缩短到四十分之一）');
+{
+  // 同一份代码，只把时限改短：60 秒 → 1.5 秒，40 秒 → 1 秒，10 秒 → 0.25 秒（闹钟最快一秒一次）……
+  let fast = script;
+  const short = (name, v) => {
+    const re = new RegExp(`^const ${name} = [^;]+;`, 'm');
+    if (!re.test(fast)) throw new Error('没找到 ' + name);
+    fast = fast.replace(re, `const ${name} = ${v};`);
+  };
+  short('AWAY_GRACE', 1500); short('LIVE_MAX', 1000); short('BEAT_KEEP', 300); short('BEAT_SLACK', 250);
+  short('WAIT_MAX', 1000); short('WAIT_ALL_MAX', 6000); short('WAIT_LATE', 1200);
+  const mf2 = new Miniflare({ modules: true, script: fast, compatibilityDate: '2026-08-01', durableObjects: { WATCH: 'WatchRoom', INBOX: 'WatchInbox' },
+    serviceBindings: { SECURITY: async req => {
+      const u = users[(req.headers.get('Authorization') || '').replace(/^Bearer\s+/, '')];
+      return u ? new Response(JSON.stringify({ user: { id: u.id, name: u.name } })) : new Response('{}', { status: 401 });
+    } } });
+  const H = tok => ({ Authorization: 'Bearer ' + tok, 'User-Agent': 'Cuven%20max/965 CFNetwork' });
+  const room = async () => (await (await mf2.dispatchFetch('https://watch.cuven.us/v1/rooms', { method: 'POST', headers: H('tok-a'), body: JSON.stringify({ media }) })).json()).code;
+  const open = async (c, tok, dev) => {
+    const res = await mf2.dispatchFetch(`https://watch.cuven.us/v1/rooms/${c}/ws?d=${dev}`, { headers: { ...H(tok), Upgrade: 'websocket' } });
+    const ws = res.webSocket, inbox = [];
+    ws.addEventListener('message', e => inbox.push(JSON.parse(e.data)));
+    ws.accept();
+    const me = { ws, inbox, send: o => ws.send(JSON.stringify(o)), beat: null,
+      async next(t, f = () => true, ms = 2500) { const end = Date.now() + ms; while (Date.now() < end) { const i = inbox.findIndex(m => m.t === t && f(m)); if (i >= 0) return inbox.splice(i, 1)[0]; await sleep(15); } return null; },
+      beats() { this.beat = setInterval(() => { try { ws.send('{"t":"ping","c":1}'); } catch {} }, 250); return this; },
+      quiet() { clearInterval(this.beat); return this; } };
+    me.send({ t: 'hello' });
+    me.welcome = await me.next('welcome');
+    return me;
+  };
+  const look = async c => { const o = await (await mf2.dispatchFetch(`https://watch.cuven.us/v1/rooms/${c}`, { headers: H('tok-a') })).json(); return { ...o.state, now: o.state.playing ? o.state.pos + Math.max(0, o.s - o.state.at) / 1000 : o.state.pos, n: o.members.length }; };
+  const playing = async (c, ...who) => {
+    who[0].send({ t: 'start', pos: 600 });
+    for (const w of who) { await w.next('state', m => m.state.cause === 'start'); w.send({ t: 'loaded', path: media.path }); }
+    for (const w of who) await w.next('state', m => m.state.playing);
+  };
+
+  await Promise.all([
+    (async () => {
+      const c = await room();
+      const a = (await open(c, 'tok-a', 'dev-a-0001')).beats();
+      await playing(c, a);
+      await sleep(1000);
+      a.quiet().ws.close(1000, 'gone');
+      await sleep(200);
+      const cut = await look(c);
+      ok(cut.playing, '一个人断开：60 秒内先不停（回来就接着）');
+      await sleep(3200);
+      const st = await look(c);
+      ok(!st.playing && Math.abs(st.now - 601.1) < 0.7, `没回来：停在断开的那一刻（${st.now.toFixed(1)} 秒，断开时约 601），不多走等他的那 60 秒`);
+      const b = await open(c, 'tok-a', 'dev-a-0001');
+      ok(!b.welcome.state.playing && b.welcome.state.pos === st.pos, '他回来：还在那儿');
+      b.ws.close();
+    })(),
+    (async () => {
+      const c = await room();
+      let a = (await open(c, 'tok-a', 'dev-a-0001')).beats();
+      await playing(c, a);
+      await sleep(900);
+      a.quiet().ws.close(1000, 'net');
+      await sleep(500);
+      a = (await open(c, 'tok-a', 'dev-a-0001')).beats();
+      ok(a.welcome.state.playing && a.welcome.state.cause === 'resume', '断一下马上回来：房间接着放，不停');
+      await sleep(2600);
+      ok((await look(c)).playing, '回来以后一直有心跳：过了那 60 秒也不停');
+      a.quiet().ws.close();
+    })(),
+    (async () => {
+      const c = await room();
+      const a = (await open(c, 'tok-a', 'dev-a-0001')).beats(), b = (await open(c, 'tok-b', 'dev-b-0001')).beats();
+      await playing(c, a, b);
+      await sleep(1000);
+      // 两个人都锁了屏：心跳停了，连接却都还挂着
+      a.quiet(); b.quiet();
+      await sleep(3500);
+      ok((await look(c)).now > 603.5, '连接都没断：服务器这会儿还以为在放');
+      const a2 = (await open(c, 'tok-a', 'dev-a-0001')).beats();
+      const st = a2.welcome.state;
+      ok(!st.playing && st.cause === 'pause' && Math.abs(st.pos - 601.1) < 0.8, `先回来的那位：停在大家锁屏的时候（${st.pos.toFixed(1)} 秒），不跳到很后面`);
+      const b2 = (await open(c, 'tok-b', 'dev-b-0001')).beats();
+      ok(!b2.welcome.state.playing && b2.welcome.state.pos === st.pos, '后回来的那位：也在那儿');
+      for (const x of [a2, b2]) x.quiet().ws.close();
+    })(),
+    (async () => {
+      const c = await room();
+      const a = (await open(c, 'tok-a', 'dev-a-0001')).beats(), b = (await open(c, 'tok-b', 'dev-b-0001')).beats();
+      await playing(c, a, b);
+      b.quiet();
+      await sleep(2600);
+      const b2 = (await open(c, 'tok-b', 'dev-b-0001')).beats();
+      ok(b2.welcome.state.playing && (await look(c)).now > 602, '有一个人一直在看：另一位锁屏回来，房间照样往前走，跟上他');
+      for (const x of [a, b2]) x.quiet().ws.close();
+    })(),
+    (async () => {
+      const c = await room();
+      const a = (await open(c, 'tok-a', 'dev-a-0001')).beats(), b = (await open(c, 'tok-b', 'dev-b-0001')).beats();
+      a.send({ t: 'start', pos: 0 });
+      await a.next('state', m => m.state.cause === 'start');
+      const early = await a.next('state', m => m.state.playing, 2600);
+      ok(!early, '两个人都还没准备好：等够了也不先放（没有人能放）');
+      a.send({ t: 'loaded', path: media.path });
+      const s = await a.next('state', m => m.state.playing, 3000);
+      ok(s && s.state.cause === 'timeout' && s.state.pos === 0 && s.state.lateIds.length === 1, '有一个人好了：再等一小会儿就从开头放，另一位自己追上');
+      for (const x of [a, b]) x.quiet().ws.close();
+    })(),
+    (async () => {
+      const c = await room();
+      const a = (await open(c, 'tok-a', 'dev-a-0001')).beats(), b = (await open(c, 'tok-b', 'dev-b-0001')).beats();
+      a.send({ t: 'start', pos: 0 });
+      await a.next('state', m => m.state.cause === 'start');
+      await sleep(1800);
+      a.send({ t: 'loaded', path: media.path });
+      await sleep(700);
+      b.send({ t: 'loaded', path: media.path });
+      const s = await a.next('state', m => m.state.playing, 2000);
+      ok(s && s.state.cause === 'resume' && !s.state.lateIds, '等够了才先后好的两个人：慢一点的那位也赶上开头（一起放，没有人被落下）');
+      for (const x of [a, b]) x.quiet().ws.close();
+    })(),
+    (async () => {
+      const c = await room();
+      const a = (await open(c, 'tok-a', 'dev-a-0001')).beats(), b = (await open(c, 'tok-b', 'dev-b-0001')).beats();
+      await playing(c, a, b);
+      a.send({ t: 'buffer', on: true, pos: 600.2 }); b.send({ t: 'buffer', on: true, pos: 600.2 });
+      await a.next('state', m => m.state.cause === 'wait');
+      ok(!(await a.next('state', m => m.state.playing, 2500)), '两个人一起卡住：不往前走');
+      a.send({ t: 'buffer', on: false }); b.send({ t: 'buffer', on: false });
+      const s = await a.next('state', m => m.state.playing, 2000);
+      ok(s && s.state.pos < 601, `都好了：从卡住的地方接着放（${s && s.state.pos.toFixed(1)} 秒）`);
+      b.send({ t: 'buffer', on: true, pos: 601 });
+      await a.next('state', m => m.state.cause === 'wait');
+      const t = await a.next('state', m => m.state.playing, 2600);
+      ok(t && t.state.cause === 'timeout' && t.state.lateIds.length === 1, '只有一个人卡住：照旧等够 10 秒就先放');
+      for (const x of [a, b]) x.quiet().ws.close();
+    })(),
+    (async () => {
+      const c = await room();
+      const a = (await open(c, 'tok-a', 'dev-a-0001')).beats(), b = (await open(c, 'tok-b', 'dev-b-0001')).beats();
+      a.send({ t: 'start', pos: 0 });
+      await a.next('state', m => m.state.cause === 'start');
+      const s = await a.next('state', m => m.state.playing, 9500);
+      ok(s && s.state.cause === 'timeout', '一直都没好：最多等 3 分钟，还是放（不会永远停着）');
+      for (const x of [a, b]) x.quiet().ws.close();
+    })(),
+  ]);
+  await mf2.dispose();
+}
+
 console.log(`\n${pass} 通过，${fail} 失败`);
 await mf.dispose();
 process.exit(fail ? 1 : 0);
