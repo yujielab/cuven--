@@ -7938,7 +7938,7 @@ body.voice-on .dock > *{ pointer-events:none !important; }
       <!-- ①′ 光学配对：这台设备显示粒子云，已登录 Cuven 的 iPhone 扫一下就登录 -->
       <div class="cvl-pane" id="cvlPanePair" data-pane="pair">
         <h2 class="cvl-title">用 iPhone 扫描登录</h2>
-        <p class="cvl-sub">Cuven 光学安全保护措施是迄今为止最安全的加密保护措施，Cuven 的安全团队日夜保护您的账户。</p>
+        <p class="cvl-sub" id="cvlPairSub">Cuven 光学安全保护措施是迄今为止最安全的加密保护措施，Cuven 的安全团队日夜保护您的账户。</p>
         <canvas class="cvl-pair-canvas" id="cvlPairCanvas" aria-label="配对用的粒子云"></canvas>
         <div class="cvl-status" id="cvlPairStatus" role="status" aria-live="polite"></div>
         <button class="cvl-alt" id="cvlPairPw" type="button">使用账户密码登录</button>
@@ -8035,7 +8035,8 @@ body.voice-on .dock > *{ pointer-events:none !important; }
       <!-- 账户体系说明：只在输入账户 / 电子邮件这两页出现 -->
       <div class="cvl-foot" id="cvlFoot">
         <h3>Cuven max 属于 Cuven 账户体系</h3>
-        <p>一个 Cuven 账户即可登录 Cuven max、Cuven TV 以及 Cuven 的其他服务。观看进度、收藏与偏好随账户同步，换一台设备也能接着看。</p>
+        <!-- 网页版的进度只写 localStorage，从来没有同步过：以前写「随账户同步，换一台设备也能接着看」，人家以为进度丢了 -->
+        <p>一个 Cuven 账户即可登录 Cuven max、Cuven TV 以及 Cuven 的其他服务。网页版的观看进度只保存在这台设备上。</p>
       </div>
     </section>
   </div>
@@ -8198,9 +8199,11 @@ function stop(){if(raf){cancelAnimationFrame(raf);raf=0}}
     for (var i = 0; i < b.length; i++) s += String.fromCharCode(b[i]);
     return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   }
-  /* 登录时报给后端的设备（App「登录的设备」、新设备登录提醒、光学配对的确认卡上显示） */
+  /* 登录时报给后端的设备（App「登录的设备」、新设备登录提醒、光学配对的确认卡上显示）。
+     iPad 的 Safari 默认报桌面版 UA（写 Macintosh）：有触摸屏的「Mac」就是 iPad，不然批准卡上写着一台用户没有的 Mac */
   function device() {
-    var ua = navigator.userAgent, os = /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) ? 'iPad' : /Mac/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'Windows' : /Android/.test(ua) ? 'Android' : '电脑';
+    var ua = navigator.userAgent, pad = /iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+    var os = /iPhone/.test(ua) ? 'iPhone' : pad ? 'iPad' : /Mac/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'Windows' : /Android/.test(ua) ? 'Android' : '电脑';
     var br = /Edg\//.test(ua) ? 'Edge' : /Chrome\//.test(ua) ? 'Chrome' : /Firefox\//.test(ua) ? 'Firefox' : /Safari\//.test(ua) ? 'Safari' : '浏览器';
     return { name: os + ' · ' + br, platform: 'web', app: 'Cuven Web' };
   }
@@ -8286,9 +8289,17 @@ function stop(){if(raf){cancelAnimationFrame(raf);raf=0}}
   /* 后端说这台设备已经登出 / 账户停用：本机也退出，回到登录页 */
   function ended(j) {
     if (!load(KEY)) return;
+    var s = state();
     save(KEY, null);
     clearLegacy();
-    try { sessionStorage.setItem('cuven_signout_notice', (j && j.error) === 'account_disabled' ? '这个账户已停用' : '这台设备已经登出，请重新登录'); } catch (_) {}
+    /* 原因和当时是谁的一起存（登录页一打开就写出来，见 CuvenLogin 的 showNotice）。
+       接着来登录的可能是另一个人：话不能说成「这个账户已停用」 */
+    try {
+      sessionStorage.setItem('cuven_signout_notice', JSON.stringify({
+        text: (j && j.error) === 'account_disabled' ? '上次登录的账户已停用。' : '这台设备已退出登录，请重新登录。',
+        email: String((s && s.user.email) || '').toLowerCase()
+      }));
+    } catch (_) {}
     try { if (typeof clearTVLogin === 'function') clearTVLogin(); } catch (_) {}
     try { if (typeof applyTVAuthAvatar === 'function') applyTVAuthAvatar(); } catch (_) {}
     try { if (typeof enforceTVLoginGate === 'function') enforceTVLoginGate(); } catch (_) {}
@@ -8669,6 +8680,17 @@ function stop(){if(raf){cancelAnimationFrame(raf);raf=0}}
     } catch (_) { return true; }
   }
 
+  /* 为什么又回到登录页（别处登出了这台、账户停用）：扫码和输邮箱两页的说明那一行换成原因，一打开就看得见。
+     以前要等输了邮箱、查到账户才写在状态行里：扫码登录的人从头到尾看不到；接着登录的若是另一个人，
+     反倒在他名下写着「这个账户已停用」。换成了别人的邮箱就换回平常那句。登录成功才划掉（CuvenID.install），刷新了还在 */
+  var pairSub = $('cvlPairSub'), subs = [siSub, pairSub].map(function (el) { return { el: el, text: el.textContent }; });
+  function showNotice(email) {
+    var n = null;
+    try { n = JSON.parse(sessionStorage.getItem('cuven_signout_notice') || 'null'); } catch (_) {}
+    var on = !!(n && n.text && (!email || email === n.email));
+    subs.forEach(function (s) { s.el.textContent = on ? n.text : s.text; });
+  }
+
   /* ══ ① 登录页：账户查找 ════════════════════════════════════════ */
   /* 密码框只在「认出这是一个有密码的账号」时才出现。展开与收起都先切 display
      让布局立刻正确（sizeSheet 才量得准），淡入隔一帧再挂类。 */
@@ -8741,10 +8763,8 @@ function stop(){if(raf){cancelAnimationFrame(raf);raf=0}}
       if (r.disabled) { setStatus(siStatus, '此账户已停用', 'bad'); sizeSheet(); return; }
       st.mode = 'login'; st.user = r.name || ''; st.email = email;
       userChk.classList.add('on');
-      var notice = '';
-      try { notice = sessionStorage.getItem('cuven_signout_notice') || ''; sessionStorage.removeItem('cuven_signout_notice'); } catch (_) {}
-      if (notice) setStatus(siStatus, notice, 'bad');
-      else setStatus(siStatus, st.user ? '以 ' + st.user + ' 的身份登录' : '找到账户，请输入密码', 'found');
+      showNotice(email);
+      setStatus(siStatus, st.user ? '以 ' + st.user + ' 的身份登录' : '找到账户，请输入密码', 'found');
       revealPass(true);
       maybeFid(email);
       if (opts.focusNext) { try { passIn.focus(); } catch (_) {} }
@@ -9202,12 +9222,7 @@ function stop(){if(raf){cancelAnimationFrame(raf);raf=0}}
       document.head.appendChild(sc);
     }));
   }
-  /* 和 pair.js 的 deviceName 一样：批准的那台 iPhone 上显示是哪台设备 */
-  function pairDeviceName() {
-    var ua = navigator.userAgent, os = /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) ? 'iPad' : /Mac/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'Windows' : /Android/.test(ua) ? 'Android' : '电脑';
-    var br = /Edg\//.test(ua) ? 'Edge' : /Chrome\//.test(ua) ? 'Chrome' : /Firefox\//.test(ua) ? 'Firefox' : /Safari\//.test(ua) ? 'Safari' : '浏览器';
-    return os + ' · ' + br;
-  }
+
   /* /pair/* 的 POST：text/plain 免预检；回包带 _http、_at（收到的时刻，pair.js 拿它对钟）；15 秒超时 */
   function pairPost(path, body) {
     var ac = typeof AbortController !== 'undefined' ? new AbortController() : null, timer = 0;
@@ -9243,6 +9258,7 @@ function stop(){if(raf){cancelAnimationFrame(raf);raf=0}}
       if (!P.acceptsOpened) { pairDrop(opened); opened = null; }   // 缓存里还是旧版 pair.js：它自己开
       pairCtl = P.login({
         api: ID.API + '/v1', canvas: $('cvlPairCanvas'), opened: opened || undefined,
+        device: ID.device(),      // 之后它自己换一团时也报同一份（以前只报名字，丢了平台，「登录的设备」里认成台式机）
         onStatus: function (t) { if (g === pairGen) setStatus(stEl, t); },
         onApproved: function (r) {
           if (g !== pairGen || !r.session) return;
@@ -9452,10 +9468,10 @@ function stop(){if(raf){cancelAnimationFrame(raf);raf=0}}
     /* 旧账户页下发的重设授权（按用户名）：新账户（电子邮件登录）用不上，扔掉 */
     var grant = null;
     if (readResetGrant()) consumeResetGrant();
-    var preset = (opts.user || '').trim();
-
-    /* 面容 ID 快捷登录：本机记过的电子邮件（或上次登录的）直接预填并解析 */
-    if (!preset) preset = (ls('cuven_faceid_quick') || ls('cuven_email')).trim();
+    /* 面容 ID 快捷登录：本机记过的电子邮件（或上次登录的）直接预填并解析。
+       以前先用页面传进来的显示名：30 天没打开再回来，电子邮件那一格里填着名字，要自己删掉重输 */
+    var preset = (ls('cuven_faceid_quick') || ls('cuven_email')).trim();
+    showNotice();
 
     if (preset) {
       userIn.value = preset;
@@ -17505,7 +17521,7 @@ function csRemindToggle(item){
     fetch(API + '/api/coming-soon/remind', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id: item.id, title: item.title, email: (typeof profile !== 'undefined' && profile.email) || '', action: on ? 'subscribe' : 'unsubscribe' })
+      body: JSON.stringify({ id: item.id, title: item.title, email: readTVAccountProfile().email, action: on ? 'subscribe' : 'unsubscribe' })
     }).catch(() => {});
   } catch(_){}
   csSyncRemindButtons();
@@ -17611,6 +17627,7 @@ const Notify = (() => {
     /* userVisibleOnly 必须为 true —— WebKit 不接受静默推送，声明式格式本身也
        保证了每条推送都有可见通知 */
     const sub = await m.subscribe({ userVisibleOnly: true, applicationServerKey: b64uToBytes(d.key) });
+    const me = readTVAccountProfile();
     await fetchJSON(PUSH_API + '/api/push/subscribe', {
       timeout: 10000, retries: 1,
       init: {
@@ -17618,8 +17635,8 @@ const Notify = (() => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           subscription: sub.toJSON(),
-          email: (profile && profile.email) || '',
-          name: (profile && profile.name) || '',
+          email: me.email,
+          name: me.name,
           ua: navigator.userAgent.slice(0, 180)
         })
       }
@@ -23118,9 +23135,14 @@ function readTVAccountProfile() {
   const p = { name: '', email: '', avatar: '' };
   if (window.__tvLoggedOut) return p;
 
+  /* 名字和邮箱先看本机登录着的那一份。profile 是页面载入那一刻的快照：中途换过人它还是上一个人的 ——
+     以前头像标签写着上一个人，还把上一个人的邮箱存回本机、登记给通知 */
+  const u = window.CuvenID && CuvenID.user();
+  if (u) { p.name = (u.name || '').trim(); p.email = (u.email || '').trim(); }
+
   if (profile && typeof profile === 'object') {
-    p.name = (profile.name || '').trim();
-    p.email = (profile.email || '').trim();
+    if (!p.name) p.name = (profile.name || '').trim();
+    if (!p.email) p.email = (profile.email || '').trim();
     p.avatar = (profile.avatar || '').trim();
   }
 
@@ -23259,7 +23281,7 @@ function openTVAccount(mode, options) {
   }
   /* 登录中途被后端登出：底下开着的弹层收掉，别隔着登录页还留着 */
   if ($('sheetMenu').classList.contains('on')) closeSheet();
-  try { window.CuvenLogin && window.CuvenLogin.open({ user: readTVAccountProfile().name }); } catch (_) {}
+  try { window.CuvenLogin && window.CuvenLogin.open(); } catch (_) {}
   layer.classList.add('is-open');
   layer.setAttribute('aria-hidden', 'false');
   document.body.classList.add('tv-auth-open');
@@ -23287,6 +23309,7 @@ function closeTVAccount(fromPopstate) {
 function initTVAccountBridge() {
   const closeBtn = $('tvAuthClose');
   const layer = $('tvAuthLayer');
+  let who = (window.CuvenID && CuvenID.user()) ? CuvenID.user().id : '';   /* 这一页是给哪个账户画的 */
 
   closeBtn?.addEventListener('click', () => {
     haptic.light();
@@ -23305,6 +23328,10 @@ function initTVAccountBridge() {
   window.addEventListener('facescan:complete', e => {
     const data = (e && e.detail) || {};
     if (data.result === 'verify-fail' || !(window.CuvenID && CuvenID.user())) return;
+    /* 换了人：整页重新载入。上一个人的存档在载入最开头清掉（CuvenID.settleOwner），欢迎页上的名字、
+       主页的「继续观看」、内存里的也都不剩 —— 一处处去改总会漏 */
+    if (CuvenID.changedHands()) { location.reload(); return; }
+    who = CuvenID.user().id;
     const p = setTVLogin(data.username || '');
     document.body.classList.remove('tv-auth-required');
     applyTVAuthAvatar();
@@ -23315,7 +23342,16 @@ function initTVAccountBridge() {
   });
 
   window.addEventListener('storage', e => {
-    if (!e || /^cuven_/.test(e.key || '')) applyTVAuthAvatar();
+    if (e.key && !/^cuven_/.test(e.key)) return;
+    /* 另一个标签页退出了：这一页也回登录页；那边登录好了：这一页不用再登一次，换了人就重新载入 */
+    if (!e.key || e.key === 'cuven_sec_v1' || e.key === 'cuven_login') {
+      const now = (window.CuvenID && CuvenID.user()) ? CuvenID.user().id : '';
+      if (now) window.__tvLoggedOut = false;
+      if (now && who && now !== who) { location.reload(); return; }
+      if (!isTVLoggedIn()) enforceTVLoginGate();
+      else if (now && layer?.classList.contains('is-open')) { who = now; document.body.classList.remove('tv-auth-required'); closeTVAccount(); bootTVAfterAuth(); }
+    }
+    applyTVAuthAvatar();
   });
 
   applyTVAuthAvatar();

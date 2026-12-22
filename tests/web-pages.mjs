@@ -364,6 +364,107 @@ part('账户：没网时退出、面容 ID 快速登录', async () => {
   await done();
 });
 
+const greet = pg => pg.evaluate(() => { const e = document.getElementById('wc-greetSub'); return e ? e.textContent : null; });
+const loginUp = pg => until(pg, () => document.getElementById('tvAuthLayer').classList.contains('is-open'));
+
+part('换人登录：上一个人的东西不留给下一个人', async () => {
+  const lib = makeLib();
+  /* Alice 用过；她这条登录在别处被退出了；Bob 接着登录 */
+  let { pg, S, done } = await start({ lib, ls: { ...used(lib), cuven_avatar_cache_v1: { username: 'Alice', avatar: { type: 'default', id: 2 }, ts: Date.now() } }, enter: false });
+  await pg.evaluate(() => { const s = JSON.parse(localStorage.getItem('cuven_sec_v1')); s.accessUntil = 0; localStorage.setItem('cuven_sec_v1', JSON.stringify(s)); });
+  S.dead.add(S.me.sessionId);
+  await pg.reload(); await loginUp(pg);
+  let k = await store(pg, MINE);
+  ok(Object.values(k).every(Boolean), '被登出的那一刻先不清（多半还是同一个人回来）', k);
+  await signIn(pg, 'b@example.com').catch(() => {});
+  await until(pg, () => typeof Player === 'object' && CuvenID.user() && CuvenID.user().name === 'Bob' && !document.getElementById('tvAuthLayer').classList.contains('is-open'), null, 20000);
+  ok(/Bob/.test(await greet(pg) || '') , '欢迎页写的是 Bob', await greet(pg));
+  await welcome(pg);
+  k = await store(pg, [...MINE, 'cuven_username', 'cuven_email', 'cuven_last_user_id']);
+  ok(MINE.every(x => k[x] === null), 'Alice 的继续观看、进度、搜索记录、提醒都清掉了', MINE.filter(x => k[x]));
+  ok(k.cuven_username === 'Bob' && k.cuven_email === 'b@example.com' && k.cuven_last_user_id === 'u_b', '本机存的名字和邮箱是 Bob 的', k);
+  await until(pg, () => document.querySelectorAll('#homeRails .section').length > 2);
+  ok(await pg.evaluate(() => ![...document.querySelectorAll('.section-header')].some(h => /继续观看/.test(h.textContent)) && /Bob/.test(document.getElementById('headerAvatar').getAttribute('aria-label'))), '主页没有 Alice 的「继续观看」，头像标签是 Bob');
+  await account(pg);
+  ok(/Bob/.test(await pg.innerText('#sheetBody')) && !/Alice/.test(await pg.innerText('#sheetBody')), '账户面板也是 Bob');
+  /* 载入那一刻的快照还是别人的，也不拿来用：上线提醒登记的是现在登录的这个人的邮箱 */
+  let sent = null;
+  S.api['/api/coming-soon/remind'] = ({ body }) => { sent = body; return { ok: true }; };
+  await pg.evaluate(() => { Object.assign(profile, { name: 'Alice', email: 'a@example.com' }); csRemindToggle({ id: 'cs9', title: '某部' }); });
+  await sleep(300);
+  ok(sent && sent.email === 'b@example.com', '上线提醒登记的是现在登录的人的邮箱', sent);
+  ok(!S.errors.length, '没有脚本错误', S.errors);
+  await done();
+
+  /* 同一个人重新登录：都留着 */
+  ({ pg, S, done } = await start({ lib, ls: used(lib) }));
+  await pg.evaluate(() => { const s = JSON.parse(localStorage.getItem('cuven_sec_v1')); s.accessUntil = 0; localStorage.setItem('cuven_sec_v1', JSON.stringify(s)); });
+  S.dead.add(S.me.sessionId);
+  await pg.evaluate(() => CuvenID.authed('GET', '/v1/devices')); await loginUp(pg);
+  await signIn(pg, 'a@example.com');
+  k = await store(pg, MINE);
+  ok(Object.values(k).every(Boolean), '同一个人重新登录：进度都还在', Object.keys(k).filter(x => !k[x]));
+  await done();
+
+  /* 两个标签页：一边退出，另一边也回登录页；一边登录好，另一边不用再登 */
+  let x = await start({ lib, ls: used(lib) });
+  const p2 = await x.ctx.newPage();
+  await p2.goto(ORIGIN); await p2.waitForFunction(() => typeof Player === 'object'); await welcome(p2);
+  await account(x.pg); await x.pg.click('#acSignOut'); await x.pg.click('#acOut');
+  ok(await loginUp(p2), '一个标签页退出登录：另一个也回到登录页');
+  await signIn(x.pg, 'a@example.com');
+  ok(await until(p2, () => isTVLoggedIn() && !document.getElementById('tvAuthLayer').classList.contains('is-open')), '那边登录好了：这边的登录页自己收起来');
+  await x.done();
+});
+
+part('登录页：被登出的原因、30 天没打开、iPad 的名字', async () => {
+  const lib = makeLib();
+  const subs = pg => pg.evaluate(() => ({ si: document.getElementById('cvlSiSub').textContent, pair: document.getElementById('cvlPairSub').textContent, st: document.getElementById('cvlSiStatus').textContent, user: document.getElementById('cvlUser').value }));
+  let { pg, S, done } = await start({ lib });
+  S.dead.add(S.me.sessionId); S.disabled = true;
+  await pg.evaluate(() => { const s = JSON.parse(localStorage.getItem('cuven_sec_v1')); s.accessUntil = 0; localStorage.setItem('cuven_sec_v1', JSON.stringify(s)); });
+  await pg.evaluate(() => CuvenID.authed('GET', '/v1/devices')); await loginUp(pg);
+  let t = await subs(pg);
+  ok(/已停用/.test(t.si) && /已停用/.test(t.pair) && !/这个账户/.test(t.si), '一打开就写着原因，扫码和输邮箱两页都有', t);
+  await pg.fill('#cvlUser', 'b@example.com');
+  await until(pg, () => !document.getElementById('cvlPassWrap').hidden);
+  t = await subs(pg);
+  ok(!/停用/.test(t.si + t.pair + t.st) && /Bob/.test(t.st), '来登录的是另一个人：不把上一个人的原因算到他头上', t);
+  await pg.reload(); await loginUp(pg); await sleep(200);
+  ok(/已停用/.test((await subs(pg)).si), '还没登录就刷新：原因还在');
+  await signIn(pg, 'a@example.com').catch(() => {});
+  ok(await pg.evaluate(() => sessionStorage.getItem('cuven_signout_notice') === null), '登录成功就不再提');
+  await done();
+
+  /* 30 天没打开 */
+  ({ pg, S, done } = await start({ lib, ageDays: 31, ls: used(lib), enter: false }));
+  await loginUp(pg); await until(pg, () => !document.getElementById('cvlPassWrap').hidden);
+  t = await subs(pg);
+  ok(t.user === 'a@example.com' && /Alice/.test(t.st), '30 天没打开：电子邮件那一格填的是邮箱，不是名字', t);
+  const old = S.me.sessionId;
+  await signIn(pg, 'a@example.com');
+  for (let i = 0; i < 30 && !S.dead.has(old); i++) await sleep(100);
+  ok(S.dead.has(old), '重新登录后，旧的那条登录在后端作废（设备清单里不会多一台）');
+  ok(!!(await store(pg, ['play_progress_v1'])).play_progress_v1, '还是同一个人：进度没动');
+  await done();
+
+  /* iPad 的 Safari：UA 写 Macintosh，有触摸屏 */
+  const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Safari/605.1.15';
+  const names = [];
+  for (const [touch, want] of [[5, 'iPad · Safari'], [0, 'Mac · Safari']]) {
+    const x = await start({ login: null, opts: { userAgent: UA }, init: `Object.defineProperty(navigator, 'maxTouchPoints', { get: () => ${touch} })`, api: { '/v1/pair/open': ({ body }) => { names.push(body.device); return { ok: true, id: 'p' + names.length, secret: 'x', poll: 'y', ttl: 120 }; },
+      '/v1/pair/wait': async () => { await sleep(1500); return { status: 'open' }; }, '/v1/pair/cancel': () => ({ ok: true }) } });
+    await x.pg.evaluate(() => new Promise((ok, bad) => { const s = document.createElement('script'); s.src = '/pair.js'; s.onload = ok; s.onerror = bad; document.head.appendChild(s); }));
+    const open = dev => x.pg.evaluate(async d => { const c = CuvenPair.login({ api: 'https://security.cuven.us/v1', device: d ? CuvenID.device() : undefined }); await new Promise(r => setTimeout(r, 400)); c.stop(); }, dev);
+    await open(true); await open(false);
+    ok(names.length === 2 && names[0].name === want && names[0].platform === 'web' && names[1] === want, (touch ? 'iPad 报的是 iPad' : 'Mac 还是 Mac') + '；扫码页自己换一团时也带着平台', names);
+    names.length = 0;
+    ok(await x.pg.evaluate(() => { const p = document.querySelector('.cvl-foot p').textContent; return !/同步/.test(p) && /网页版的观看进度只保存在这台设备上/.test(p); }), '登录页那句话说的是实情');
+    await x.done();
+  }
+  ok(/device: ID\.device\(\),/.test(src.slice(src.indexOf('pairCtl = P.login({'), src.indexOf('onApproved: function'))), '页面把自己的设备交给了 pair.js');
+});
+
 part('消息：别的网站冒充不了登录、登出', async () => {
   const { ctx, pg, S, done } = await start();
   /* 另一个网站（换个主机名 = 不同源）里点一下，把网页版开成弹出窗口，再往里发消息 */
