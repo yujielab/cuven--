@@ -1,6 +1,6 @@
 # Cuven 请求添加 Worker（tj.cuven.us）
 
-当前版本 **tj 3.5.5**（`GET /version` 回 `{ "ver": "tj 3.5.5" }`）。3.5：一个月没人看也不停下来等人，见「没人看的时候（3.5）」。3.4：外部的限制（PikPak 下载流量、Dropbox 空间和授权、PikPak 空间）不当成自己出错，等着、自己探、自己接着走，见「外部的限制（3.4）」。3.3：多个 Dropbox 主的优先、一部剧整组放一个（装不下整组换，不分开放）、用了备用空间提醒合并，见「多个 Dropbox 目标（3.2 / 3.3）」。3.2：传到多个 Dropbox。3.1.3：`/app/flow` 只给和这个人有关的批量和凑批（自动拉片这类系统自己的传输不广播给所有用户）。3.1.2：面板把并行传输调到 4 以下时，文件夹补传要的路数封顶到 B，不会一直排队。3.1.1：`/admin/api/state` 里互不依赖的读一起发，控制台「请求添加」页打开快很多，回包不变。3.1：所有传输共用一个并行预算，一批收尾时接着开下一批、单个补传按预算开，见「共用并行预算（3.1）」。3.0.1：PikPak 云下载从开始就一直 0%（死种居多）满 1 小时就换规格（`LIMIT.dlZero`），不再等满 2 小时；下过一点的照旧按 2 小时没进度算。代码见 [`worker.js`](worker.js)（控制面板也在里面，每一版改了什么写在开头的注释里），测试见 [`tests/run.mjs`](tests/run.mjs)。
+当前版本 **tj 3.5.6**（`GET /version` 回 `{ "ver": "tj 3.5.6" }`）。3.5：一个月没人看也不停下来等人，见「没人看的时候（3.5）」。3.4：外部的限制（PikPak 下载流量、Dropbox 空间和授权、PikPak 空间）不当成自己出错，等着、自己探、自己接着走，见「外部的限制（3.4）」。3.3：多个 Dropbox 主的优先、一部剧整组放一个（装不下整组换，不分开放）、用了备用空间提醒合并，见「多个 Dropbox 目标（3.2 / 3.3）」。3.2：传到多个 Dropbox。3.1.3：`/app/flow` 只给和这个人有关的批量和凑批（自动拉片这类系统自己的传输不广播给所有用户）。3.1.2：面板把并行传输调到 4 以下时，文件夹补传要的路数封顶到 B，不会一直排队。3.1.1：`/admin/api/state` 里互不依赖的读一起发，控制台「请求添加」页打开快很多，回包不变。3.1：所有传输共用一个并行预算，一批收尾时接着开下一批、单个补传按预算开，见「共用并行预算（3.1）」。3.0.1：PikPak 云下载从开始就一直 0%（死种居多）满 1 小时就换规格（`LIMIT.dlZero`），不再等满 2 小时；下过一点的照旧按 2 小时没进度算。代码见 [`worker.js`](worker.js)（控制面板也在里面，每一版改了什么写在开头的注释里），测试见 [`tests/run.mjs`](tests/run.mjs)。
 
 App 里点「请求添加」，这个 Worker 就接管整条链：
 
@@ -428,7 +428,7 @@ rclone 往 Dropbox 一个文件不能多线程上传，单个文件最快约 5 M
 - **`overTraffic`**：`hold`（默认）= 用完就不传；`webdav` = 改走 WebDAV 接着传。线上 12-21 看到 WebDAV 这时候没有被拦，但会继续超额。
 - **误判失败的放回去**：14 天内失败的，note 里有流量用完的错误、或者失败前 3 小时的日志里有，原因码改成 `pk_traffic`；恢复以后每 2 分钟放两条，从出事的那一步接着来，每条最多 3 次。原因是 `dropbox_full`（没有报满的目标时）、「依赖一天都连不上」（依赖都没在熔断时）的也一样。
 - **额度**：每小时问一次 `GET /vip/v1/quantity/list?type=transfer`。这个接口官方没有文档，字段名按几种常见写法认，原样留在 `pkQuota.raw`。线上 `transfer.download` 的两个数都是 0，所以挨个找有数的那一层（有没有别的层带着数还没验证到）；外层的到期时间多半是会员的，只放进 `expireAt`；问不到就按这个月传完的字节估（`src: "own"`，偏小）。
-- **只停传输（3.4.1）**：`POST /admin/api/cfg { "copyHold": { "why": "…" } }`：停掉 tj 自己起的传输作业、不开新的，云下载、清洗、凑批的计划照常；`{ "copyHold": null }` 放开，批量用同一个 key 接着开。面板里人起的作业不动。
+- **只停传输（3.4.1）**：`POST /admin/api/cfg { "copyHold": { "why": "…" } }`：停掉 tj 自己起的传输作业、不开新的，云下载、清洗、凑批的计划照常；`{ "copyHold": null }` 放开，批量用同一个 key 接着开。没停成的（传输回 5xx、超时）作业号留着，每分钟再停一次；那边说没有这个作业、早结束了就清掉（3.5.6）。面板里人起的作业不动。
 - **管理员补集（3.4.1）**：`POST /admin/api/add` 带 `force: 1`，片库里已有也照样下；剧集再带 `want: 8`（3.4.2）= 至少 8 集，标题写着总集数又不到的规格不要，标题没写的核对整季时按 8 集数。state 有 `forceAdd: 1` 说明认这两个。`POST /admin/api/req { id, act: "reset" }`：回到排队、试过的规格清零、旧文件进回收站、编号和申请人留着；在批量里传着的回 409。
 - **带时间的暂停**：`POST /admin/api/cfg { "paused": true, "pausedHours": 6 }`，到点定时任务自己恢复、写一条日志。不给 `pausedHours` = 一直停到有人关；已经带着时间在暂停时再存一次 `paused: true`，时间留着；要改成一直停，明说 `pausedHours: 0`。
 
@@ -438,13 +438,15 @@ rclone 往 Dropbox 一个文件不能多线程上传，单个文件最快约 5 M
 pkTraffic: null | { used, limit, since, at, probeAt, nextAt, resetAt, src: "pikpak" | "rclone", webdav: 1 | 0（WebDAV 还没被拦）, mode: "hold" | "webdav", waiting（几部在等）, text, err }
 pkRelease: null | { phase: "probe" | "few" | "open", why: "traffic" | "acct", at, since, cap（这一档最多在传几部）, running, waiting（在排的）, repush（等着重新推的）}（3.4.3）
 reqs[].release: 没有 | { ahead（前面还有几部）, of, why: "traffic" | "acct" | "repush" }（3.4.3；这时 wait = "traffic"、hold 为空，note 写着排第几，不是卡住）
-pkQuota:   null | { src: "pikpak" | "error" | "own", used, limit（0 = 不知道）, at, resetAt, expireAt, perDay, fullAt（照现在的速度哪天用完，0 = 算不出）, offline, upload, err, raw, appsRaw（3.5.3：关联应用的用量，去掉编号和个人信息以后的原样 JSON，最多 1500 字，先只存不用） }
+pkQuota:   null | { src: "pikpak" | "error" | "own", used, limit（0 = 不知道）, at, resetAt, expireAt, perDay, fullAt（照现在的速度哪天用完，0 = 算不出）, offline, upload, err, raw,
+             apps: null | { used, limit, at, free?: true } }（3.5.6：关联应用这个月用了多少、上限；跨月以后没重新读到之前、上限是 0 = null；free = 超过 1.3 倍还没量到慢，这个月没真的限）
 pkSpace:   null | { limit, usage, free, at }
 pausedUntil: 0 | 毫秒时间戳（cfg.pausedUntil 一样）
 cfg.overTraffic: "hold" | "webdav"
 space[]:   只有一个目标时也给；多了 used、known（0 = 没问到 / 没报配额，这时 free = null，不等于满）、at、full: null | { since, until, n }
 cfg.copyHold: null | { why, at }（3.4.1）；batches[].wait 多了 pktraffic、space、copyhold
 reqs[].wait（3.4.1）: "" | throttle | captcha | space | traffic | hold | burn | auth —— 在歇着 / 等外面的事，不是卡住；restUntil: 0 | 歇到什么时候；burn: 读掉的字节
+stopFail: [{ id（请求）, batch（批量，二选一，另一个是 0）, job, n（停了几次）, since, err }]（3.5.6：停了 3 次以上还没停掉的作业；没有 = []）；batches[].stopFail: null | { job, n, at, err }（第一次没停成就有）
 reqs[].hold: 多了 pk_traffic、dropbox_full、pk_full、auth（原地等着，不是出错）
 ```
 
@@ -501,6 +503,7 @@ reqs[].hold: 多了 pk_traffic、dropbox_full、pk_full、auth（原地等着，
 **一整个来源变慢（3.5.2）**：PikPak 官方帮助说，WebDAV、rclone 这些「关联应用」一个自然月合计最多用下载流量的 25%，超过以后约 100 KB/s。原生接口算不算在内没说清，所以不按用量算，只看量出来的速度：
 
 - 在传的开了 10 分钟以上，看近 8 分钟以上每个文件多快。一天里同一个来源有 3 个文件不到 0.5 MB/s（6 小时内没见过它快的话 2 个）→ 用传输的 `pikpak-probe` 掐表核一下原生接口 → 记下来。
+- 关联应用的用量（额度接口的 `apps_summary.download`，每小时读一次）只当线索：12 月用到上限的 8 倍也没被限速。到了上限 98% 以后，有一部慢、掐表也慢就直接认，`why` 写「关联应用…用完了」、`cause = "apps"`；没到上限的慢不这么说。又有额度了（买了加量）自己收掉。
 - 只有一个来源慢：在传的停掉、马上换另一个，新的单个和批量都走另一个（已经传过去的按大小认）；限速歇着的叫醒。
 - 两个都慢（3.5.4）：先照常开几路，看 15 分钟以上合起来多快（`pkSlow.mode = "measure"`）。
   - 每个文件限的（合起来够 1 MB/s，或者 4 路以上、照这样开满并行数够 1 MB/s）→ `trickle` 慢慢传：不停、不换来源、不因为慢重开；不凑批，一部一部单个传，小的传完先上线；有人请求的、小的先，按 100 KB/s 要两天以上的大文件最多占一半的路。这段时间单个传输可以开满并行数。一直在量。
@@ -922,6 +925,7 @@ CI 不跑这一套，改了 `worker.js` 在本机跑一遍。
 | 3.1 | 共用并行预算：一批收尾时接着开下一批，单个补传按预算开，同时最多 2 批；`state.batches`（见「共用并行预算（3.1）」） |
 | 3.2 | 多个 Dropbox 目标：开批 / 单个传输挑装得下、剩得最多的那个，已经有的永远不换；`state.space`、`spaceFull`（见「多个 Dropbox 目标（3.2 / 3.3）」） |
 | 3.3 | 主的优先、一部剧一组（装不下整组换、旧的那半份核对一致后删；有季落在备用没合并 → 等，不分开放）；传到一半满了整组换；`state.spare`、`/admin/api/spare`（合并完成） |
+| 3.5.6 | 关联应用的真实用量当线索：到了上限，一部慢、掐表也慢就认。停作业没停成的留着作业号每分钟再停，不当成停了 |
 | 3.5.5 | 量总速度最多 1 小时多就定下来；批量刚开时的路数不再算多 |
 | 3.5.4 | 两个来源都慢时先量总速度，再定慢慢传还是停着 |
 | 3.5.3 | 认传输 923–928 拒开时的 `code`（`pk_verify`、`dst_full`、`pk_traffic`）、`about` 的 `ok: 0`、回包实际的来源 `from` |

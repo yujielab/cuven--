@@ -155,7 +155,7 @@ async function world(){
       if (w.f.pk500) return J({ error: 'internal' }, 500);
       if (w.f.pkLogin) return J({ error: 'unauthenticated', error_code: 16 }, 401);
       if (p === '/drive/v1/about') return J({ quota: { limit: String(10240 * G), usage: String(w.f.pkFull ? 10239 * G : 100 * G) } });
-      if (p === '/vip/v1/quantity/list') return J({ transfer: { download: { total_assets: 0, assets: 0 } } });
+      if (p === '/vip/v1/quantity/list') return J({ transfer: { download: { total_assets: 0, assets: 0 } }, ...(w.f.apps ? { apps_summary: { download: { total_assets: 1099511627776, assets: w.f.apps * 1099511627776 } }, clients: [] } : {}) });
       if (p === '/drive/v1/tasks' && m === 'GET'){
         for (const [id, t] of [...w.tasks]) if (!t.dead){ t.progress = Math.min(99, (CLOCK - t.at) / (20 * M) * 100); if (CLOCK - t.at >= 20 * M){ w.tasks.delete(id); const f = w.files.get(t.file_id); if (f) f.phase = 'PHASE_TYPE_COMPLETE'; } }
         return J({ tasks: [...w.tasks.values()] });
@@ -401,6 +401,23 @@ async function slows(){
     for (let i = 0; i < 12; i++) await w.tick(1);
     if (want === 'hold') ok(w.stops >= 1 && w.rows().every(r => !r.d.ctries && !r.d.errs), '没人看：' + name + '：停着等，不算出错', brief(w));
   }
+  /* 3.5.6 关联应用的额度当线索 */
+  const one = async (n, f) => {
+    CLOCK = Date.UTC(2027, 0, 5);
+    const w = await world(); Object.assign(w.f, f); await w.api('admin/api/cfg', { batch: false });
+    await w.tick(1); for (let i = 1; i <= n; i++) await w.add(i, V(i, 30));
+    while (w.rows().filter(r => r.stage === 'copy' && r.d.job).length < Math.min(n, 2)) await w.tick(1);
+    w.f.slow = f.src || 'all';
+    let min = 0, s = null; while (min < 28 && !s){ await w.tick(1); min++; s = (await w.api('admin/api/state')).pkSlow; }
+    return { w, min, s };
+  };
+  let e = await one(1, { apps: 1.01 });
+  ok(e.s && e.s.src === 'all' && e.s.cause === 'apps' && e.s.why === '关联应用（rclone、WebDAV）这个月的 1 T 用完了，PikPak 会慢到 2 月 1 日' && e.min <= 25, '没人看：关联应用到上限、一部慢、掐表也慢 → 直接认，写清楚慢到哪天', { min: e.min, s: e.s });
+  e.w.f.apps = 0.5; for (let i = 0; i < 70; i++) await e.w.tick(1);
+  ok(e.s && (await e.w.api('admin/api/state')).pkSlow === null, '没人看：后来又有额度了（买了加量）→ 自己收掉', (await e.w.api('admin/api/state')).pkSlow);
+  e = await one(1, { apps: 0.5 }); ok(!e.s, '没人看：没到上限、只有一部慢 → 照老规矩攒够了再说', e.s);
+  e = await one(1, { apps: 2, src: 'webdav' }); ok(!e.s, '没人看：到上限、WebDAV 一部慢、可原生接口掐表快 → 不认成额度用完', e.s);
+  e = await one(4, { apps: 0.5 }); ok(e.s && !e.s.cause && !/关联应用/.test(e.s.why), '没人看：没到上限也慢 → 认得慢，但不说成额度用完', e.s);
   /* 慢在 VPS 往 Dropbox 那一段（原生接口读得快）：不怪来源 */
   CLOCK = Date.UTC(2027, 0, 1);
   const w = await world(); await std(w); w.f.slow = 'all'; w.f.fastProbe = 1;
