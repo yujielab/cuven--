@@ -431,7 +431,8 @@ private struct DuoNavBadge: View {
     }
 }
 
-private enum DuoNavInk {
+/// 下载弹窗（DownloadPill.swift）用的也是这一套玻璃
+enum DuoNavInk {
     /// 胶囊身子的深色：垫在玻璃里面的一层黑（离边 2 点，边留给玻璃去反射周围画面的颜色）。
     /// 普通玻璃压在黑底上量到约 31，Netflix 那枚是 12：× 0.4
     static let body = Color.black.opacity(0.62)

@@ -822,6 +822,8 @@ struct LogoImage: View {
     var fallback: String? = nil
     /// 宽度上限（网页版详情页：最大 320×110，按比例收，框跟着字标实际大小走）
     var maxWidth: CGFloat = .infinity
+    /// 写片名时用的字体；不给就按字标的高算（高的 42%，字标矮的地方会太小：下载弹窗）
+    var fallbackFont: Font? = nil
 
     @State private var image: UIImage?
     @State private var failed = false
@@ -834,12 +836,14 @@ struct LogoImage: View {
     }
 
     /// 内存里已经有这枚处理好的字标（明暗也判过了）：第一次画就直接是它
-    init(url: URL?, height: CGFloat, alignment: Alignment = .center, fallback: String? = nil, maxWidth: CGFloat = .infinity) {
+    init(url: URL?, height: CGFloat, alignment: Alignment = .center, fallback: String? = nil, maxWidth: CGFloat = .infinity,
+         fallbackFont: Font? = nil) {
         self.url = url
         self.height = height
         self.alignment = alignment
         self.fallback = fallback
         self.maxWidth = maxWidth
+        self.fallbackFont = fallbackFont
         LogoHDR.prepare()
         if let url, let d = LogoTone.shared.cached(url), let hit = ImagePipeline.shared.cachedLogo(url, ink: d) {
             _image = State(initialValue: hit)
@@ -865,7 +869,7 @@ struct LogoImage: View {
                     .transition(reduceMotion ? .opacity : .dsBlurFadeClear(radius: 10))
             } else if failed || url == nil, let fallback {
                 Text(fallback)
-                    .font(.system(size: height * 0.42, weight: .heavy))
+                    .font(fallbackFont ?? .system(size: height * 0.42, weight: .heavy))
                     .foregroundStyle(.white)
                     .multilineTextAlignment(alignment == .leading ? .leading : .center)
                     .lineLimit(2)

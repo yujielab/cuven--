@@ -1026,7 +1026,7 @@ struct DetailScaffold<Episodes: View>: View {
             // 钉在顶上的条：从上面滑下来（参考图的「取得」那一条）；片名在这条里，导航栏里不再写。
             // 滚没滚过 pinAt 的开关放在这个小修饰器里（卡顿）：以前是这一层的状态，一翻过去整页（头部、简介、分集、演员……）
             // 都要在弹簧动画那一帧里重算一遍，条滑下来（有字标时字标落定）那一下会顿
-            .modifier(DetailPinnedSlide(threshold: pinAt, reduceMotion: reduceMotion) { shown in
+            .modifier(DetailPinnedSlide(threshold: pinAt, page: watchKey, reduceMotion: reduceMotion) { shown in
                 pinnedBar(m, insets: insets, barBottom: barBottom, palette: palette, heroLogo: heroLogo, shown: shown)
             })
             // 粒子层盖在整页和顶上那条上面（用户要求：字标化成细粒子，沿一条往右鼓的弧线飞进左上角再拼好）
@@ -1633,6 +1633,8 @@ private struct DetailLogoBarHost: View {
 /// 有字标转场时条不看它（跟着进度走），翻过去也不会连累整页
 private struct DetailPinnedSlide<Bar: View>: ViewModifier {
     let threshold: CGFloat
+    /// 这一页是哪一部（路径）：顶上的下载弹窗要知道停在谁的详情页、顶上空不空
+    let page: String?
     let reduceMotion: Bool
     let bar: (Bool) -> Bar
     @State private var shown = false
@@ -1645,6 +1647,10 @@ private struct DetailPinnedSlide<Bar: View>: ViewModifier {
                 withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : .spring(response: 0.42, dampingFraction: 0.86)) { shown = v }
             }
             .overlay(alignment: .top) { bar(shown) }
+            // 头部滚走、这一条钉住了：下载弹窗收小，不压着「播放」（DownloadPill.swift）
+            .onAppear { if let page { DownloadPill.shared.page(page, free: !shown) } }
+            .onChange(of: shown) { _, on in if let page { DownloadPill.shared.page(page, free: !on) } }
+            .onDisappear { if let page { DownloadPill.shared.left(page) } }
     }
 }
 

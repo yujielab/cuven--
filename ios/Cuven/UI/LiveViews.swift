@@ -406,6 +406,7 @@ struct LiveWatchView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         .duoHidesTabBar()
+        .hushesDownloadPill()
         .onAppear {
             // 小窗点「还原」时这一页可能已经关了：照这样推回来
             playback.pageShown(page, context: target.context) { [model] t in model.openRequest = .liveWatch(t) }
