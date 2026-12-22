@@ -17336,7 +17336,8 @@ function tvNextEp(id, eps) {
   return { ep: same || eps[eps.length - 1], resume: true };
 }
 
-function tvPlayEp(seriesId, ep, eps) {
+/* auto：上一集放完自动接上来的（不是人点的） */
+function tvPlayEp(seriesId, ep, eps, auto) {
   if (!ep) return;
   tvProgress.mark(seriesId, ep.ep, ep.name);
   /* 剧集不进「继续观看」：那条轨道按 state.allVideos 过滤，剧集不在电影库里、
@@ -17344,7 +17345,7 @@ function tvPlayEp(seriesId, ep, eps) {
      tvProgress，集内进度记在 playProgress。带上分集表，播完才能接下一集。 */
   const s = (_tvCache || []).find(x => x && x.id === seriesId);
   const title = s ? (s.title || s.folder || '') + (s.season > 1 ? ' 第 ' + s.season + ' 季' : '') : '';
-  playVideo(ep.path, ep.name, { series: { id: seriesId }, ep, eps: Array.isArray(eps) ? eps : null, title, subtitle: tvEpTitle(ep) });
+  playVideo(ep.path, ep.name, { series: { id: seriesId }, ep, eps: Array.isArray(eps) ? eps : null, title, subtitle: tvEpTitle(ep), auto: !!auto });
   try { continueWatching.remove(ep.path); } catch (_) {}
 }
 
@@ -22419,28 +22420,32 @@ const Player = (() => {
     const v = el.video;
     if (cur && cur.path === path && !opts.restart) {           /* 同一部（例如从画中画回来）：回到全屏接着放 */
       present();
+      unquiet();
       if (v.paused && !v.ended) v.play().catch(() => {});
       enterFs();
       return;
     }
+    const quiet = !!opts.auto && inPip() && !isOpen();         /* 在画中画里自动接下一集：只换片源，别把正在逛的页面盖住 */
     saveNow();                                                 /* 换片（下一集）前先记下这一部 */
     const my = ++seq;
     const name = opts.name || path.split('/').pop();
     cur = { path, name, series: opts.series || null, ep: opts.ep || null, eps: opts.eps || null,
       title: opts.title || showTitle(name), subtitle: opts.subtitle || '',
-      resumeAt: resumeOf(playProgress.get(path)), base: API, plain: false, hop: false, fed: false,
+      resumeAt: resumeOf(playProgress.get(path)), quiet, base: API, plain: false, hop: false, fed: false,
       tries: 0, mode: '', playedOnce: false, keep: false, swapAt: cur ? cur.swapAt : 0, nextWarm: false, info: null };
-    present();
+    if (quiet) notify(); else present();
     mediaMeta();
     hideState();
-    loaderShow();
+    if (!quiet) loaderShow();
     let src = null;
     try { src = sourceNow(cur); } catch (e) { noSource(e); return; }
     if (src) { start(src); return; }
     /* 预热还没回来：手势里先 load 一下 —— iOS 从此把这个元素记成「用户允许出声播放、允许全屏」，
        隔着网络请求再 play / 进全屏都不会被拦。元素全屏也只能在手势里发起，先进去等着 */
-    clearMedia();
-    if (FS === 'element') enterFs();
+    if (!quiet) {
+      clearMedia();
+      if (FS === 'element') enterFs();
+    }
     sourceLater(cur).then(s => { if (my === seq && s) start(s); }, e => { if (my === seq) noSource(e); });
   }
 
@@ -22451,7 +22456,7 @@ const Player = (() => {
     if (cur.mode === 'direct') v.crossOrigin = 'anonymous'; else v.removeAttribute('crossorigin');
     if (cur.info && cur.info.audioUnsupportedOnly) flash('这部片只有 DTS / TrueHD 音轨，Safari 无法解码，当前没有声音');
     loaderStage('source');
-    cur.wantFs = FS === 'video';                               /* 开播（playing）时再进系统播放器 */
+    cur.wantFs = FS === 'video' && !cur.quiet;                 /* 开播（playing）时再进系统播放器 */
     v.src = src;
     cur.fed = true;
     const p = v.play();
@@ -22462,7 +22467,7 @@ const Player = (() => {
         showState('', false, [['播放', () => { hideState(); v.play().catch(() => {}); enterFs(); }, true]], true);
       });
     }
-    if (FS === 'element') enterFs();                           /* 先 play 再全屏：Chromium 的 requestFullscreen 会用掉这次手势 */
+    if (FS === 'element' && !cur.quiet) enterFs();             /* 先 play 再全屏：Chromium 的 requestFullscreen 会用掉这次手势 */
     if (cur.mode === 'direct') mountSidecars(cur, seq);
     /* 优选入口坏了不一定回错误，也可能一直不回 —— 浏览器要干等一两分钟才报错。4 秒还没有动静就问它一声 */
     if (cur.base !== API) {
@@ -22577,8 +22582,15 @@ const Player = (() => {
       if (!cur || inPip() || inFs()) return;
       if (failed()) return;                                   /* 正在说为什么放不了：别关，让人看得到 */
       if (el.video.paused) close();
-      else { present(); enterFs(); }
+      else { present(); unquiet(); enterFs(); }
     }, 60);
+  }
+  /* 画中画里悄悄接上的下一集还没放出来，人就回到播放层了：照平常的样子等它（加载画面、开播后进系统播放器） */
+  function unquiet() {
+    if (!cur.quiet || cur.playedOnce || !el.state.hidden) return;
+    cur.quiet = false;
+    cur.wantFs = FS === 'video';
+    loaderKeep();
   }
 
   /* ── 进度：每 5 秒、暂停、关闭、切后台各记一次；看到片尾就清掉 ── */
@@ -22849,7 +22861,7 @@ const Player = (() => {
     v.addEventListener('ended', () => {
       saveNow();
       const ep = nextEpisode();
-      if (ep && cur && cur.series) { cur.swapAt = Date.now(); tvPlayEp(cur.series.id, ep, cur.eps); }
+      if (ep && cur && cur.series) { cur.swapAt = Date.now(); tvPlayEp(cur.series.id, ep, cur.eps, true); }
       else close();
     });
     v.addEventListener('error', onError);
@@ -22908,7 +22920,7 @@ function playVideo(path, name, opts) {
   if (!path) return;
   haptic.success();
   if (!(opts && opts.series)) continueWatching.mark(path, name);
-  if ($('sheetMenu')?.classList.contains('on')) closeSheet();
+  if ($('sheetMenu')?.classList.contains('on') && !(opts && opts.auto)) closeSheet();
   Player.open(Object.assign({ path, name }, opts || {}));
 }
 
