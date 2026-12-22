@@ -321,6 +321,15 @@ print(json.dumps({'bad':z.testzip(),'names':z.namelist()}, ensure_ascii=False))`
   await p.waitForFunction(() => PKS.st); await settle(p);
   const kept = await p.evaluate(() => document.querySelector('.pkdest b').textContent);
   ok(kept === '/电影/索引库推送', '刷新页面：推送位置还记着（' + kept + '）');
+  /* 系统页：没抓成的那一次写出来，抓到了这一行就没了 */
+  const fines = async () => { await p.click('#nav button[data-v="lib"]'); await settle(p); await p.click('#nav button[data-v="idx"]'); await p.waitForSelector('#ip .fine'); await settle(p);
+    return p.evaluate(() => [].map.call(document.querySelectorAll('#ip .fine'), e => e.textContent).filter(t => /抓/.test(t))); };
+  await I.call('/api/incremental?src=movie'); const f1 = await fines();
+  W.forum.fail = (u) => u.searchParams.get('loginsubmit') === 'yes' ? new Response(H.gbk('<root><![CDATA[登录失败，您还可以尝试 4 次]]></root>'))
+    : u.searchParams.get('mod') === 'forumdisplay' ? new Response(null, { status: 302, headers: { location: 'member.php?mod=logging&action=login' } }) : null;
+  await env.KV.delete('sess'); await I.call('/api/incremental?src=movie'); const f2 = await fines();
+  W.forum.fail = null; await I.call('/api/incremental?src=movie'); const f3 = await fines();
+  ok(f1.length === 1 && f2.length === 2 && f2[0].startsWith('上次抓新片：') && /^最近一次没抓成（刚刚）：.*登录失败.*会接着试/.test(f2[1]) && f3.length === 1, '系统页：没抓成写着原因和接下来怎么办，抓到了这一行消失：' + f2[1]);
   ok(!errs.length, '页面零报错' + (errs.length ? '：' + errs.slice(0, 3).join(' | ') : ''));
   await ctx.close();
 }

@@ -8,6 +8,8 @@
  *   · 推送前核对种子里的名字：帖子写「愚者之夜」、种子里是「方糖之声」的不推，记进 nt（wrong），回「种子附件挂错了」，
  *     请求添加接着试下一个版本；一周重看一次。items 里可以带 t（版本标题）。
  *   · 体检不再把「转去登录页」当成被限速；抓列表时会话过期了自己重新登录一次；「片库可达」写的是几个候选，不再把整张表打出来。
+ *   · 论坛登录不上时：版块页那一项说登录的事，不再说「写法变了，要改解析代码」；自己修了两次没好的写清楚要人做什么（tried，照旧接着试）；
+ *     至少读到一页才算更新过（lastIncremental.at），没读到的记在 lastIncremental.bad，/api/incremental 回 502。登录不上就停，不一页页去撞。
  */
 /**
  * [v7.6] 内存（2026-12-20，线上日志：一周里十来次「Worker exceeded memory limit」—— 推送 /api/pikpush、
@@ -1470,7 +1472,9 @@ async function login(env){
   const jar = { ...jar0, ...setCookies(r) };
   const reply = decodeHTML(await r.arrayBuffer(), r);
   if (!/欢迎您回来|succeedhandle_/.test(reply)){
-    const why = (reply.match(/<!\[CDATA\[([\s\S]{0,220})/)?.[1]||'').replace(/<[^>]+>/g,'').trim();
+    /* 论坛的原话在脚本前面；这句会写进信里，别把 ]]> 和脚本带出来 */
+    const cd = (reply.match(/<!\[CDATA\[([\s\S]{0,900}?)(?:\]\]>|$)/)||[])[1] || '';
+    const why = (strip(cd.split(/<script/i)[0]) || (/errorhandle_\w*\('([^']+)'/.exec(cd)||[])[1] || '').slice(0, 120);
     throw acctErr('论坛登录失败：'+(why||'账号或密码不正确'));
   }
   const cookie = jarStr(jar);
@@ -2893,7 +2897,7 @@ async function fetchList(env, year, pg){
   const once = async (s) => {
     const { r, html, bytes, to } = await reqHTML(env, listURL(env, year, pg), { cookie:s.cookie, referer: base(env) });
     if (r.status >= 300 && r.status < 400) throw new Error(toLogin(to) ? '列表页被跳转（登录墙）' : '论坛把列表页转去了别处：' + (to || '没写去哪儿').slice(0, 80));
-    if (loginWall(html)) throw new Error('列表页需要登录（登录墙）');
+    if (loginWall(html)) throw new Error(/没有权限|无权访问|抱歉，本版块/.test(html) ? '论坛说这个账号没有权限看这个版块（登录墙）' : '列表页需要登录（登录墙）');
     return { html, bytes, rows: parseBoard(html), last: lastPage(html), board: looksLikeBoard(html), years: yearsIn(html) };
   };
   return autoRetry('list '+year+'p'+pg, async () => {
@@ -3482,13 +3486,15 @@ async function incremental(env, headPages = 0){
 
     const ps = partSet(env, state, { cap: Math.max(300, PART_ROWS >> Math.min(3, deaths)) });
     let added = 0, calls = 0, failed = 0, newYears = 0;
+    /* [v7.7] read：真的读到帖子的页数；err：最后一次没读到的原因；acct：登录不上，后面的页也一样，不再一页页去撞 */
+    let read = 0, err = '', acct = 0;
 
     /* 更早的那一年排在第二个：排最后的话，新帖多的日子额度总在它之前用完，永远轮不到 */
     const old = oldTurn(state), turns = BUILD_ORDER.slice(0, 3).map(y => ({ y, pg: 1 }));
     if (old) turns.splice(1, 0, old);
     for (const T of turns){
       const y = T.y;
-      if (Date.now()-t0 > budget || govCoolLeft()) break;
+      if (Date.now()-t0 > budget || govCoolLeft() || acct) break;
       const seen = await ps.seen(y);
       const mark = (pg) => { if (T === old) state.oldB = pg ? { y, pg, at: Date.now() } : { y, at: Date.now() }; };
 
@@ -3501,8 +3507,12 @@ async function incremental(env, headPages = 0){
         catch (e){
           pipe('list', 'e');
           if (e.budget){ budgetHit = 1; break; }
-          failed++; trace(classify(e), '增量 '+y+' 第 '+pg+' 页: '+e.message); break;
+          failed++; err = e.message || String(e); if (classify(e) === 'auth') acct = 1;
+          trace(classify(e), '增量 '+y+' 第 '+pg+' 页: '+e.message); break;
         }
+        /* 一条帖子都没有：那一年本来就还没有帖子（一月初）的算读到了；以前有、现在认不出来的算没读到 */
+        if (res.rows.length || (res.board && !(state.relsByYear || {})[y])) read++;
+        else if (pg === 1){ failed++; err = y + ' 年的版块页打开了，可是' + (res.board ? '一条帖子都没认出来' : '不像版块页'); trace('parse', '增量 ' + err); }
         const rows = res.rows.filter(x => !seen.has(Number(x.tid)));
         const end = !!(res.last && pg >= res.last);  // 已经是最后一页
         mark(rows.length && !end ? pg + 1 : 0);
@@ -3572,15 +3582,20 @@ async function incremental(env, headPages = 0){
     state.deaths = 0;
     pipeSave(state, 'incremental', Date.now() - t0);
     if (pendDirty){ await lk.check(); await pendSave(env, pend, state); }
-    const isum = '增量扫描：新增片源 ' + added + (old ? ' · 顺带看了 ' + old.y + ' 年' : '') + ' · TMDB ' + calls + ' · 子请求 ' +
+    const none = !read && failed > 0;
+    const isum = '增量扫描：' + (none ? '一页都没读到（' + err.slice(0, 80) + '）· ' : '') + '新增片源 ' + added + (old ? ' · 顺带看了 ' + old.y + ' 年' : '') + ' · TMDB ' + calls + ' · 子请求 ' +
       SUB.n + '/' + SUB.max + ' · ' + ((Date.now() - t0) / 1000).toFixed(1) + 's';
-    trace('index', isum, { lvl: budgetHit ? 'warn' : 'info' });
+    trace('index', isum, { lvl: budgetHit || none ? 'warn' : 'info' });
     if (added) eventsFlush(state, [{ at: Date.now(), ch:'pipe', lvl:'info', msg: isum }]);
     govSave(state);
-    state.lastIncremental = { at: Date.now(), added, calls, failed, ms: Date.now()-t0 };
+    /* [v7.7] 至少读到一页才算更新过：控制台看 at 认「多久没更新」。以前论坛登录坏了几天，这里照样每天写「刚更新过」。
+       没读到的记在 bad 里（时刻、原因），上一次读到的原样留着；这次一页都没去看的（配额用完了）什么都不改 */
+    if (read) state.lastIncremental = { at: Date.now(), added, calls, failed, ms: Date.now()-t0 };
+    else if (failed) state.lastIncremental = { ...(state.lastIncremental || {}), bad: { at: Date.now(), failed, err: err.slice(0, 160) } };
     await commitIndex(env, lk, movies, state, { m0 });
-    return { added, calls, failed, newYears, degraded: deaths, movies: state.movies, rels: state.rels,
-             sub: SUB.n, subMax: SUB.max, budgetHit, plan: PLAN.name, ms: Date.now()-t0 };
+    return { added, calls, failed, read, newYears, degraded: deaths, movies: state.movies, rels: state.rels,
+             sub: SUB.n, subMax: SUB.max, budgetHit, plan: PLAN.name, ms: Date.now()-t0,
+             ...(none ? { error: '论坛一页都没读到：' + err.slice(0, 160) } : {}) };
   });
 }
 
@@ -3834,6 +3849,7 @@ async function diagnose(env){
       add(id, name, cls === 'rate' ? 'warn' : 'fail',
         e.message + (e.preview ? ' · 预览：'+e.preview : '') + ' · ' + (Date.now()-t) + 'ms',
         cls === 'rate' ? 'cooldown' : (cls === 'auth' ? 'relogin' : fix));
+      checks[checks.length - 1].cls = cls;               // [v7.7] 没成的种类：下面说「要人做什么」时照它说
     }
   };
 
@@ -3900,7 +3916,10 @@ async function diagnose(env){
   /* [v5.2] 把切出来的片名亮出来。v5.1 只报一个"解析率 100%"，可
      「魔法姐妹露露与莉莉 .1080」也算解析成功 —— 数字好看，实际搜不中。 */
   let boardRows = [], boardYears = null;
-  await timed('net.board','列表解析', async () => {
+  /* [v7.7] 登录不上就不看版块页了：看到的只会是登录页，以前据此报「版块页的写法变了，要改解析代码」；再试也只是多撞几次账号 */
+  const lg = checks[checks.length - 1];
+  if (lg.level !== 'ok'){ add('net.board', '列表解析', 'warn', '论坛没登录上，版块页这次没看。登录那一项说：' + lg.detail.replace(/ · \d+ms$/, ''), lg.fix); checks[checks.length - 1].cls = lg.cls; }
+  else await timed('net.board','列表解析', async () => {
     const res = await fetchList(env, tryYear, 1);
     boardRows = res.rows || []; boardYears = res.years;
     if (!res.rows.length) return { level: res.board ? 'warn':'fail',
@@ -4181,27 +4200,37 @@ async function diagnose(env){
     'net.rate': '冷却会自己过去；提前清掉等于接着撞限速',
     'idx.pages': '下一次定时任务 / 增量会先重试这些页',
     'idx.unmatched': '极限模式排队的、可重试的会在之后几轮认完',
+    budget: '这一次的请求额度用完了，下一次体检再看',
   };
   const HUMAN = {
     'bind.r2': '在 Worker 设置里绑定 R2（变量名 R2）', 'bind.kv': '在 Worker 设置里绑定 KV（变量名 KV）',
     'sec.site': '在 Worker 变量里加 SITE_USER / SITE_PASS', 'sec.tmdb': '在 Worker 变量里加 TMDB_KEY', 'sec.gate': '在 Worker 变量里加 GATE',
-    'lib.cfg': '在 Worker 变量里配 RECV_BASE 或 STREAM_BASE', 'net.forum': '论坛连不上：等它恢复（推送 / 增量会自己重试）；一直这样要看论坛地址变没变',
+    'lib.cfg': '在 Worker 变量里配 RECV_BASE 或 STREAM_BASE',
+    'net.forum': '先等一天，论坛多半自己会好，系统一直在重试；你在电脑上也打不开它、或者它换了地址，就到 Cloudflare 后台 › Workers 和 Pages › lb › 设置 › 变量和机密，把 SITE_BASE 设成新地址（没有就加一个）',
     'net.board': '版块页的写法变了，要改解析代码', 'net.tmdb': 'TMDB 连不上或 TMDB_KEY 失效',
-    'net.login': '论坛登录不上：看看账号密码、是不是要验证码', 'idx.read': '索引文件读不了：从备份恢复（带 &sure=1）',
+    'net.login': '用索引库的那个论坛账号在论坛网页上登录一次，要验证码就过一下，之后系统自己会再登；网页上也登不上，就到 Cloudflare 后台 › Workers 和 Pages › lb › 设置 › 变量和机密，把 SITE_USER / SITE_PASS 改对', 'idx.read': '索引文件读不了：从备份恢复（带 &sure=1）',
     'idx.shard': '缺分片：先「重算汇总」（resync，带上 &year 不用），还缺就从备份恢复', 'idx.garbled': '片名乱码：重建本源索引（会清空本源，带 &sure=1）',
     'idx.unmatched.legacy': '「重扫未匹配」倒回游标重走列表页，做一次就够，要人点', 'pk.login': 'PikPak 要人机验证或账号密码不对：在控制台重设账号',
     'pk.space': 'PikPak 空间满了：会员过期的要续费；回收站可以在控制台清空（pkTrash）',
     'net.lib': '片库清单拿不到：看 RECV_BASE / STREAM_BASE 的配置和 Stream 那边', 'lib.list': '片库对照的数据太旧：看 Stream 那边的实时清单',
     'idx.year': '用电脑登录论坛，打开上面写的版块，看「年份」那一排有没有今年：有的话，把点它以后的网址发给维护的人（要加进索引库的年份表）；没有就不用管，论坛加上以后系统自己会认出来',
-    'idx.part': '分片偏大：「拆分大片」（split）会自动做', 'idx.match': '抽查的片名一组都没认下：看 TMDB 和片名解析',
+    'idx.match': '抽查的片名一组都没认下：看 TMDB 和片名解析',
   };
+  const log = await fixLogGet(env);
   for (const c of checks){
     /* 缺分片可能是 R2 一时读不到（head 失败也算缺），自动 resync 会把它当真缺处理：要人看一眼 */
     c.auto = !!(c.fix && AUTO_FIX.has(c.fix)) && c.id !== 'idx.shard';
     if (c.level === 'ok') continue;
+    /* [v7.7] 自己修了两次还没好的，说清楚要人做什么（以前一直标「会自己修」，论坛登录坏了一个星期也没人知道）。
+       tried：do=fix 照旧退避着接着试，好了就不用人了 */
+    const f = c.auto ? fixTried(log, fixKey(c)) : null;
+    if (f && f.n >= 2){ c.auto = false; c.tried = f.n; }
     if (!c.auto){
-      if (SELF[c.id]) c.self = SELF[c.id];
-      else c.human = HUMAN[c.id] || (c.fix ? '这个动作要人来决定（' + c.fix + '）' : '要人来处理');
+      /* 论坛这三项照没成的种类说：登录的事说登录，限速的说等着，连不上的说连不上；「写法变了」只留给真打开了、却不像版块页的 */
+      const id = !/^net\.(?:forum|login|board)$/.test(c.id) || !c.cls ? c.id : ({ auth: 'net.login', rate: 'net.rate', budget: 'budget' })[c.cls] || 'net.forum';
+      if (SELF[id]) c.self = SELF[id];
+      else c.human = HUMAN[id] || (c.tried ? '系统自己修了 ' + c.tried + ' 次没修好（' + f.err + '）：在「体检」里点这一项的修复，还不行就把这句话发给维护的人'
+        : c.fix ? '这个动作要人来决定（' + c.fix + '）' : '要人来处理');
     }
   }
   const fails = checks.filter(c=>c.level==='fail').length;
@@ -4228,6 +4257,9 @@ const SURE_FIX = new Set(['rebuildSource', 'restore', 'resetYear']);
 const FIXLOG_MAX = 6 * 3600e3;
 async function fixLogGet(env){ return (await jget(env, kkey(env, 'fixlog')).catch(() => null)) || {}; }
 async function fixLogPut(env, log){ await jput(env, kkey(env, 'fixlog'), log, 7 * 86400).catch(() => {}); }
+const fixKey = (c) => c.fix + (c.arg ? ':' + c.arg : '');
+/** [v7.7] 这个动作最近连着失败的记录；上一次失败过去一天多了就是上一回的事，不算（中间自己好过） */
+const fixTried = (log, key) => { const e = log[key]; return e && e.n && Date.now() - e.at < 26 * 3600e3 ? e : null; };
 const fixWait = (e) => e && e.n ? Math.min(FIXLOG_MAX, 600e3 * Math.pow(2, e.n - 1)) - (Date.now() - e.at) : 0;
 /**
  * [v7.5] do=fix：体检一遍，把能自己修的（AUTO_FIX）挨个修了，返回做了什么。
@@ -4241,10 +4273,10 @@ async function autoFix(env){
   const done = [], skipped = [], seen = new Set();
   for (const c of d.checks){
     if (c.level === 'ok' || !c.fix) continue;
-    const key = c.fix + (c.arg ? ':' + c.arg : '');
+    const key = fixKey(c);
     if (seen.has(key)) continue;
     seen.add(key);
-    if (!c.auto){ skipped.push({ id: c.id, fix: c.fix, why: c.human || '要人来决定' }); continue; }
+    if (!c.auto && !c.tried){ skipped.push({ id: c.id, fix: c.fix, why: c.human || '要人来决定' }); continue; }
     const w = fixWait(log[key]);
     if (w > 0){ skipped.push({ id: c.id, fix: c.fix, why: '上次没修好，' + Math.ceil(w / 60000) + ' 分钟后再试' }); continue; }
     if (done.length >= 4 || Date.now() - t0 > 25000 || subLeft() < 8){ skipped.push({ id: c.id, fix: c.fix, why: '这一次的时间 / 请求额度用完了，下次接着修' }); continue; }
@@ -4255,7 +4287,7 @@ async function autoFix(env){
       done.push({ id: c.id, fix: c.fix, ok: 1, msg, ...(r && r.left ? { left: r.left } : {}) });
       trace('sys', '自动修复「' + c.name + '」（' + c.fix + '）：' + msg, { lvl: 'info' });
     } catch (e){
-      const n = ((log[key] && log[key].n) || 0) + 1;
+      const n = ((fixTried(log, key) || {}).n || 0) + 1;
       log[key] = { n, at: Date.now(), err: String(e.message || e).slice(0, 120) };
       done.push({ id: c.id, fix: c.fix, ok: 0, err: log[key].err, retryIn: Math.round(Math.min(FIXLOG_MAX, 600e3 * Math.pow(2, n - 1)) / 60000) });
       trace('sys', '自动修复「' + c.name + '」（' + c.fix + '）没成：' + log[key].err + '，' + Math.round(Math.min(FIXLOG_MAX, 600e3 * Math.pow(2, n - 1)) / 60000) + ' 分钟后再试', { lvl: 'warn' });
@@ -4321,7 +4353,12 @@ async function repair(env, action, arg, opt = {}){
     dropCaches();
     return { ok:true, msg:'已清除限速冷却，请求间隔重置为 260ms' };
   }
-  if (action === 'relogin'){ await dropSession(env); await session(env, true); return { ok:true }; }
+  if (action === 'relogin'){
+    await dropSession(env); await session(env, true);
+    /* [v7.7] 登上了、版块页还是不让看（账号被降了权限）不算修好；限速、断网不怪登录 */
+    try { await fetchList(env, BUILD_ORDER[0], 1); } catch (e){ if (classify(e) === 'auth') throw e; }
+    return { ok:true };
+  }
   /**
    * [v6.4] 重建本源索引 —— 给「片名存成了乱码」用的（v6.3 及更早把 UTF-8 的版块当 GBK 解）。
    * 乱码已经写进了分片和留底队列，tid 表又会挡住重抓，只能整源清掉重来：
@@ -8044,7 +8081,11 @@ export default {
         if (!body || !Array.isArray(body.g)) return json({ error:'没有要认定的条目' }, 400);
         return json(await turboMatch(env, body.g));
       }
-      if (p==='/api/incremental') return json(await incremental(env, Number(Q.get('pages')||0)));
+      if (p==='/api/incremental'){
+        /* [v7.7] 一页都没读到回 502：以前回 200「新增 0」，控制台以为补上了 */
+        const r = await incremental(env, Number(Q.get('pages')||0));
+        return json(r, r.error ? 502 : 200);
+      }
       if (p==='/api/diagnose')    return json(await diagnose(env));
       if (p==='/api/repair'){
         try { return json(await repair(env, Q.get('do')||'', Q.get('year')||null, { sure: Q.get('sure') === '1' })); }
@@ -11753,9 +11794,13 @@ function renderIndex(){
           ? '<button class="btn on" id="inc">抓取新片</button>'
           : '<button class="btn on" id="cont">继续建立索引</button><button class="btn" id="inc">抓取新片</button>'))
     + '</div>';
-  if (st.lastIncremental)
-    h += '<p class="fine" style="margin-top:12px">上次抓新片：' + since(st.lastIncremental.at)
-      + ' · 新增 ' + st.lastIncremental.added + ' 个片源</p>';
+  var li = st.lastIncremental;
+  if (li && li.at)
+    h += '<p class="fine" style="margin-top:12px">上次抓新片：' + since(li.at)
+      + ' · 新增 ' + li.added + ' 个片源</p>';
+  if (li && li.bad)
+    h += '<p class="fine" style="margin-top:12px">最近一次没抓成（' + since(li.bad.at) + '）：' + esc(li.bad.err)
+      + '。每天的定时任务会接着试，抓到了这一行自己消失；一直这样，点「维护」里的「体检」看要做什么</p>';
   h += '</div>';
 
   /* ② 管线 */

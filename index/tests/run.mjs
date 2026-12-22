@@ -2596,6 +2596,64 @@ console.log('\n■ v7.7 论坛转去登录页不是「被限速」；片库那�
   ok(/3 个文件 · 3 个候选片名/.test(d('net.lib').detail) && !/object Object/.test(JSON.stringify(d('net.lib'))), '片库可达：写的是几个候选片名（以前把整张表打出来，体检结果两万字存不下）：' + d('net.lib').detail);
 }
 
+console.log('\n■ v7.7 论坛登录坏了：说登录的事、没读到就不算更新过、修了两次没好就叫人');
+{
+  const { env, W } = H.makeEnv();
+  for (let i = 0; i < 6; i++) W.tmdb.movie.push({ id: 800 + i, title: '测试片' + '甲乙丙丁戊己'[i], original_title: 'Film ' + i, release_date: '2026-05-01', poster_path: '/p.jpg', popularity: 9, vote_average: 7, vote_count: 100 });
+  W.forum.boards['44'] = { 'movie_nianfen=33': W.tmdb.movie.slice(-6).map((m, i) => ({ tid: 80000 + i, title: m.title + '[中文字幕].Film.' + i + '.2026.1080p.WEB-DL.H264 6.5GB' })) };
+  let logins = 0;
+  const post = (u) => u.pathname.endsWith('member.php') && u.searchParams.get('loginsubmit') === 'yes';
+  const board = (u) => u.searchParams.get('mod') === 'forumdisplay';
+  const REFUSE = (u) => post(u) ? (logins++, new Response(H.gbk('<?xml version="1.0" encoding="gbk"?><root><![CDATA[登录失败，您还可以尝试 4 次<script type="text/javascript" reload="1">if(typeof errorhandle_==\'function\') {errorhandle_(\'登录失败，您还可以尝试 4 次\', {\'loginperm\':\'4\'});}</script>]]></root>')))
+    : board(u) ? new Response(null, { status: 302, headers: { location: 'member.php?mod=logging&action=login' } }) : null;
+  const I = H.isolate(env, W);
+  const J = async (p) => { const r = await I.call(p + (p.includes('?') ? '&' : '?') + 'src=movie'); return { st: r.status, ...(await r.json()) }; };
+  const li = async () => (await J('/api/state')).lastIncremental;
+  const dg = async () => { const d = await J('/api/diagnose'); return Object.assign((id) => d.checks.find(c => c.id === id) || {}, { all: d.checks }); };
+  const hours = (h) => { I.clock.off += h * 3600e3; return env.KV.delete('sess'); };          // 会话 25 分钟就过期
+  for (let i = 0; i < 8; i++) await I.cron();
+  const good = await li();
+  await hours(72);
+  W.forum.fail = REFUSE;
+  const r = await J('/api/incremental'), l1 = await li();
+  ok(r.st === 502 && /一页都没读到/.test(r.error) && /登录失败/.test(r.error) && r.read === 0, '登录不上：增量回 502、写着原因（以前回 200「新增 0」，控制台以为补上了）');
+  ok(good.at > 0 && l1.at === good.at && l1.added === good.added && l1.bad && l1.bad.err === '论坛登录失败：登录失败，您还可以尝试 4 次', '没读到就不算更新过：「上次更新」留在三天前，另记一笔没抓成的原因（论坛的原话，不带脚本）');
+  ok(logins === 1, '登录不上就停，不再一页页去撞（以前一轮撞好几次，账号会被锁）：' + logins + ' 次');
+  await I.cron(); ok((await li()).at === good.at, '每天的定时任务也一样');
+
+  let d = await dg();
+  ok(d('net.login').level === 'fail' && d('net.login').auto && !d('net.login').human, '第一次体检：登录那一项系统自己会修，先不叫人');
+  ok(d('net.board').level !== 'ok' && /登录失败/.test(d('net.board').detail) && !d.all.some(c => /解析代码/.test(c.human || '')), '版块页那一项说的是登录的事，不再说「版块页的写法变了，要改解析代码」');
+  logins = 0;
+  await hours(6); const f1 = await J('/api/repair?do=fix'); d = await dg();
+  ok(!f1.done.find(x => x.fix === 'relogin').ok && d('net.login').auto && logins <= 4, '修了一次没好：还不叫人；一次体检加修复最多试 ' + logins + ' 次登录');
+  await hours(6); await J('/api/repair?do=fix'); d = await dg();
+  ok(!d('net.login').auto && d('net.login').tried === 2 && /论坛网页上登录一次/.test(d('net.login').human) && /SITE_USER/.test(d('net.login').human) && d('net.board').human === d('net.login').human, '修了两次没好：说清楚要人做什么（两项说的是同一件事）');
+  await hours(6); const f3 = await J('/api/repair?do=fix');
+  ok(f3.done.some(x => x.fix === 'relogin' && !x.ok), '叫了人，系统照旧接着试');
+  await hours(30); await J('/api/repair?do=fix'); d = await dg();
+  ok(d('net.login').auto && !d('net.login').tried, '隔了一天多才又坏的，从头数');
+  /* 好了 */
+  W.forum.fail = null;
+  await hours(6); const f4 = await J('/api/repair?do=fix'); d = await dg();
+  const r2 = await J('/api/incremental'), l2 = await li();
+  ok(d('net.login').level === 'ok' && d('net.board').level === 'ok' && r2.st === 200 && r2.read > 0 && l2.at > good.at && !l2.bad, '登录好了：体检正常，增量照常，「没抓成」那一笔消失');
+  void f4;
+
+  /* 登得上、可是账号没权限看版块：重新登录不算修好 */
+  W.forum.fail = (u) => board(u) ? new Response(H.gbk('<div id="messagetext"><p>抱歉，您没有权限访问该版块</p></div>' + '<!--' + 'x'.repeat(1200) + '-->')) : null;
+  await hours(6); d = await dg(); const f5 = await J('/api/repair?do=fix');
+  ok(d('net.login').level === 'ok' && /没有权限/.test(d('net.board').detail) && !f5.done.find(x => x.fix === 'relogin').ok, '登得上、版块不让看：说的是没有权限，重新登录不报「修好了」');
+  /* 真的改版了 / 论坛断了：各说各的 */
+  W.forum.fail = (u) => board(u) ? new Response(H.gbk('<div>全新的页面</div><!--' + 'x'.repeat(1200) + '-->')) : null;
+  await hours(6); d = await dg(); const r3 = await J('/api/incremental');
+  ok(d('net.board').level === 'fail' && /写法变了/.test(d('net.board').human) && r3.st === 502 && /不像版块页/.test(r3.error), '页面打开了却不像版块页：才说写法变了；增量也算没读到');
+  W.forum.fail = () => { throw new TypeError('fetch failed'); };
+  await hours(6); d = await dg();
+  ok(d('net.forum').level === 'fail' && /SITE_BASE/.test(d('net.forum').human) && !d.all.some(c => /解析代码|SITE_USER/.test(c.human || '')), '论坛连不上：说等它好、换了地址改哪里，不扯登录和改代码');
+  W.forum.fail = null;
+}
+
 console.log('\n■ 页面里的脚本都能解析');
 {
   const { env, W } = H.makeEnv();
