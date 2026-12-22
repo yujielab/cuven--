@@ -1,0 +1,95 @@
+Cuven 专有许可证（保留所有权利）
+
+版权所有 © 2026 yujielab（Cuven）。保留所有权利。
+
+这不是开源项目。本仓库里的源代码、设计、图片、文档、模型和编译产物
+（以下称「本作品」）归版权人所有。本作品放在公开仓库里，不等于授予
+任何人使用许可。
+
+一、没有版权人事先的书面同意，任何人不得：
+
+  1. 复制、下载、镜像或以其他方式保存本作品的全部或任何一部分；
+  2. 修改、翻译、改编本作品，或据此制作衍生作品；
+  3. 发布、分发、转让、出售、出租或再许可本作品；
+  4. 编译、运行、部署本作品，或把它用在其他产品、服务里，不论是否收费；
+  5. 删除或更改本许可证和其中的版权信息。
+
+二、下列情形不受第一条限制：
+
+  1. 法律规定不得禁止的使用；
+  2. GitHub 服务条款给予 GitHub 用户的权利，即在 GitHub 上查看和复刻
+     （fork）公开仓库。除此以外，复刻的副本同样受本许可证约束；
+  3. 版权人自己向用户提供的 App 和网站，按其各自的使用条款使用；
+  4. 第三方内容。这部分不属于版权人，各按自己的许可证使用，包括但不限于：
+     - Playfair Display 字体，SIL Open Font License 1.1，
+       见 ios/Shared/Fonts/OFL.txt；
+     - circle-flags 国旗图标，MIT，
+       见 ios/Cuven/Resources/Flags/circle-flags-LICENSE.md；
+     - three.js，MIT，
+       见 ios/Cuven/Resources/FolderFilm/folder-film.js 里的声明；
+     - FFmpeg 6.1.1，LGPL 2.1 或更高版本，编在 audio-tx/tx.wasm 里，
+       编译方法见 audio-tx/build.sh，许可证全文见
+       https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html 。
+       LGPL 要求允许的事，包括为自己使用而修改、重新链接，以及为此做的
+       反向工程，不受第一条限制；
+     - 他人的商标和标志，归各自的权利人。
+
+三、本作品按「现状」提供，没有任何明示或默示的担保。因使用本作品造成的
+任何损失，版权人概不负责。
+
+四、想取得许可，请通过 GitHub 账号 yujielab 联系版权人。
+
+中文文本和英文文本不一致的，以中文文本为准。
+
+------------------------------------------------------------------------
+
+Cuven Proprietary License (All Rights Reserved)
+
+Copyright © 2026 yujielab (Cuven). All rights reserved.
+
+This is not an open source project. The source code, designs, images,
+documentation, models and build output in this repository (the "Work")
+belong to the copyright holder. Publishing the Work in a public repository
+does not grant anyone a license to use it.
+
+1. Without the prior written permission of the copyright holder, no one may:
+
+  a. copy, download, mirror or otherwise store all or any part of the Work;
+  b. modify, translate or adapt the Work, or create derivative works from it;
+  c. publish, distribute, transfer, sell, rent or sublicense the Work;
+  d. build, run or deploy the Work, or use it in any other product or
+     service, whether or not for a fee;
+  e. remove or alter this license or the copyright information in it.
+
+2. Section 1 does not restrict:
+
+  a. uses that the law does not allow to be prohibited;
+  b. the rights that GitHub's Terms of Service give to GitHub users, namely
+     to view and fork public repositories on GitHub. In all other respects,
+     forks are subject to this license;
+  c. apps and websites that the copyright holder provides to users, which
+     are used under their own terms;
+  d. third-party material. It does not belong to the copyright holder and
+     stays under its own license, including but not limited to:
+     - the Playfair Display font, SIL Open Font License 1.1,
+       see ios/Shared/Fonts/OFL.txt;
+     - circle-flags, MIT,
+       see ios/Cuven/Resources/Flags/circle-flags-LICENSE.md;
+     - three.js, MIT,
+       see the notice in ios/Cuven/Resources/FolderFilm/folder-film.js;
+     - FFmpeg 6.1.1, LGPL 2.1 or later, compiled into audio-tx/tx.wasm;
+       see audio-tx/build.sh for how it is built, and
+       https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html for the
+       license text. Section 1 does not restrict anything that the LGPL
+       requires to be permitted, including modification for one's own use,
+       relinking, and reverse engineering for debugging such modifications;
+     - trademarks and logos of others, which belong to their owners.
+
+3. The Work is provided "as is", without warranty of any kind, express or
+   implied. The copyright holder is not liable for any loss arising from the
+   use of the Work.
+
+4. To request permission, contact the copyright holder through the GitHub
+   account yujielab.
+
+If the Chinese and English texts differ, the Chinese text prevails.

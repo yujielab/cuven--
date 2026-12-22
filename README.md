@@ -5,6 +5,8 @@ MKV 在 Worker 里实时重封装成 fMP4 HLS，不转码，HDR10、HLG、杜比
 网页版或 Windows App 上看。片库里没有的影片，在 App 里点「请求添加」，系统会自动完成后面的事：从索引库挑版本、
 PikPak 云下载、清洗、批量传进 Dropbox。传到以后，App 里就能直接播放。
 
+**版权所有，保留所有权利。** 没有书面同意，任何人不得复制、修改、分发或使用本仓库的内容，见 [LICENSE](LICENSE)。
+
 | 服务 | 地址 |
 | --- | --- |
 | 片库与播放（Stream Worker） | stream.cuven.online（优选入口 edge1 / edge2.cuven.online，加速节点 pass.cuven.us） |
