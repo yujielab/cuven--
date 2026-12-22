@@ -1,4 +1,7 @@
-// 下载和没网时播放：缺着几段不打对勾、服务器出错过去以后自己补上、没网 / 低数据模式 / 手机满了不空转
+// 下载和没网时播放：
+// 一、二 缺着几段不打对勾、服务器出错过去以后自己补上、没网 / 低数据模式 / 手机满了不空转；以前打错了对勾的打开 App 时改回去
+// 三 不是 MKV 的不给下载；四 没网时音轨、字幕只列本机有的（真的开一个本机代理来问）；五 断了重新接，本机有整部的不等网
+// 六 片库里换了文件，下载好的跟过去：看得到、没网放得了、删得掉
 // Precache.swift 里整个 Precache 类原样剪出来跑（只把系统的几样换成假的：钟、后台下载、网络、可用空间）。钟是假的：下几个小时的片子一下子跑完
 export default ({ read, code, cut, ok, swift }) => {
   const pc = code('Cuven/Core/Precache.swift');
@@ -947,7 +950,17 @@ ${step('func offlineSource(')}
     ok(folder(id) && Precache.shared.orphans.map(\\.id) == [id] && item(new)?.id != id, "新的还没下完：旧的先留着，账户页看得到")
     await Clock.run(900, until: { item(new)?.isWhole == true })
     Precache.shared.relink(videos: [new], moves: [old.path: new.path])
-    ok(Precache.shared.items[id] == nil && !folder(id) && item(new)?.isWhole == true, "新的下完了：旧的那几十 GB 不再占着")
+    ok(folder(id) && Precache.shared.orphans.map(\\.id) == [id] && item(new)?.isWhole == true, "新的也下完了：旧的不替人删，还列在账户页")
+    Precache.shared.delete(path: Precache.shared.orphans.first?.path ?? "")
+    ok(Precache.shared.items[id] == nil && !folder(id) && item(new)?.isWhole == true, "删掉旧的，新的不受影响")
+    // 两份都还在片库里、都下过：那一页只看得到新的，旧的也列出来
+    World.reset()
+    old = file("都下.1080p.mkv"); new = file("都下.2160p.mkv", 2)
+    id = await whole(old)
+    _ = await whole(new)
+    let shown = new.path
+    Precache.shared.relink(videos: [old, new], twin: { _ in shown })
+    ok(Precache.shared.orphans.map(\\.id) == [id] && item(new)?.isWhole == true && item(new)?.id != id && folder(id), "两份都下过：那一页看不到的那份列在账户页")
     // 新的那一份只是预先缓存了一半：留下整部的
     World.reset()
     old = file("半.1080p.mkv"); new = file("半.2160p.mkv", 2)
@@ -979,7 +992,7 @@ ${step('func offlineSource(')}
     const dl = code('Cuven/UI/DetailDownload.swift'), gone = cut(dl, 'struct GoneDownloads'), usage = code('Cuven/UI/AccountUsage.swift'), en = JSON.parse(read('Shared/L10n/L10n.en.json'));
     ok(/cacheRow\s*\.padding\(\.top, 12\)\s*GoneDownloads\(\)/.test(usage), '账户页「缓存」下面列着片库里没有了的下载');
     ok(/ForEach\(Precache\.shared\.orphans\)/.test(gone) && /Precache\.shared\.delete\(path: it\.path\)/.test(gone) && /confirmationDialog/.test(gone), '一部一行，删之前问一句');
-    for (const k of ['已不在片库 · %@', '《%@》已不在片库，删除后不能再次下载。', '下载的是另一个版本，没有网络时播放。']) ok(!!en[k], '有英文：' + k);
+    for (const k of ['已从片库移除 · %@', '《%@》的这个版本已从片库移除，删除后不能再次下载。', '下载的是另一个版本，没有网络时播放。']) ok(!!en[k], '有英文：' + k);
     ok(/Section\(L\("下载的是另一个版本，没有网络时播放。"\)\) \{ deleteButton \}/.test(dl) && /it\.path != video\.path \{\s*Text\(L\("下载的是另一个版本/.test(code('Cuven/UI/DetailArcMenu.swift')), '下载的是另一份：点开说一声');
   }
 };

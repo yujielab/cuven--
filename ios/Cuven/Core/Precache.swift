@@ -251,7 +251,7 @@ final class Precache {
         var full: Bool?
         /// 详情页上这一部现在是哪个文件（路径），和下载的不是同一份时才有：按它也找得到这里（relink）
         var now: String?
-        /// 片库里没有这一部了，也认不出换成了哪一份（relink）
+        /// 哪一页上都找不到它了：片库里没有这一部了，或者现在的那一份自己也下了（relink）。列在账户页（orphans）
         var gone: Bool?
 
         var isFull: Bool { full == true }
@@ -478,7 +478,7 @@ final class Precache {
 
     // MARK: 片库里换了文件
 
-    /// 片库里没有了的下载（没有详情页了）：账户页「缓存」下面一部一行，看得到、删得掉（GoneDownloads）
+    /// 哪一页上都找不到了的下载：账户页「缓存」下面一部一行，看得到、删得掉（GoneDownloads）
     var orphans: [Item] {
         DemoData.enabled ? [] : items.values.filter { $0.gone == true && $0.bytes > 0 }.sorted { $0.created < $1.created }
     }
@@ -490,7 +490,7 @@ final class Precache {
     /// · 换成了另一份：分段和新文件对不上。整部下好的，路径不改，只记下那一页现在是哪个文件（now）——看得到「已下载」、删得掉，
     ///   没网时放下载的这一份，有网时放新的那一份（playbackURL）；没下完的改下新的（旧文件没有了，再也下不完）；只是预先缓存的删掉；
     /// · 旧的还在片库里，那一页列的是规格更高的另一份：也记 now；
-    /// · 片库里没有这一部了：记下来（gone）。
+    /// · 片库里没有这一部了，或者现在的那一份自己也下了：记下来（gone）。整部下好的不替人删——旧文件没有了，认错了就再也下不到。
     /// 在放的时候不动，下次取片库时再说
     func relink(videos: [Video], moves: [String: String] = [:], twin: ((String) -> String?)? = nil) {
         guard !DemoData.enabled, !items.isEmpty, !videos.isEmpty, playingID == nil else { return }
@@ -521,21 +521,21 @@ final class Precache {
             let page = twin?(file.path).flatMap { live[$0] } ?? file
             let own = items.values.first { $0.id != id && ($0.path == page.path || $0.path == file.path || ($0.now == page.path && seen.contains($0.id))) }
             if file.path == it.path {
-                if it.isFull, page.path != it.path, own == nil { it.now = page.path }
+                if it.isFull, page.path != it.path {
+                    if own == nil { it.now = page.path } else if it.isWhole { it.gone = true }
+                }
                 if it != was { items[id] = it }
                 continue
             }
             if let own {
                 if it.isFull, !own.isFull {
                     remove(own.id)
-                } else if own.isWhole || !it.isWhole {
-                    // 现在这一份自己也下了：旧的没有用了，不留着占地方
-                    remove(id)
-                    continue
-                } else {
-                    // 新的还没下完、旧的是齐的：先都留着，旧的在账户页看得到
+                } else if it.isWhole {
                     it.gone = true
                     if it != was { items[id] = it }
+                    continue
+                } else {
+                    remove(id)
                     continue
                 }
             }
