@@ -321,6 +321,31 @@ ok(pl.status === 206, '以前那个号里的照样放', pl);
 const sp = (await admin('space')).body;
 ok(sp.main.used === 40 && sp.main.total === 100 && sp.auto.id === NEXT && sp.old.length === 1 && sp.old[0].used === 700 && sp.old[0].total === 1000, '几个号各用了多少（团队的看整个团队）', sp);
 
+// 10b. 清理（v25.38）：留下的那份只在以前送达过的号里 → 不删片库自己号里的（那个号的授权哪天没了，片子就彻底没了）；留在现在送达的号里、或者两份都在以前那个号里的照删
+{
+  const own2 = put(B.own, '/ram/Far.Copy.2020.1080p.WEB-DL.mkv', { size: 6 * GB }), far = put(B.team, '/auto/Far.Copy.2020.2160p.WEB-DL.mkv', { size: 20 * GB });
+  const own3 = put(B.own, '/ram/Near.Copy.2020.1080p.WEB-DL.mkv', { size: 6 * GB }), near = put(B.next, '/auto/Near.Copy.2020.2160p.WEB-DL.mkv', { size: 20 * GB });
+  const old1 = put(B.team, '/auto/Both.Old.2020.1080p.WEB-DL.mkv', { size: 6 * GB }), old2 = put(B.team, '/auto/Both.Old.2020.2160p.WEB-DL.mkv', { size: 20 * GB });
+  later(5 * 60_000); await cron(); await get('/api/refresh', BEARER); await settle();
+  r = await admin('clean', { movies: [[far, own2], [near, own3], [old2, old1]].map(([k, d]) => ({ keep: k.path_display, drop: [d.path_display] })) });
+  const h = r.body.held.find(x => x.path === own2.path_display);
+  ok(h && /以前送达过的 Dropbox（传输）里/.test(h.why) && h.month === 1 && B.own.files.has(own2.path_lower), '留下的那份在以前送达过的号里：不删自己号里的', r.body);
+  ok(r.body.deleted.map(x => x.path).sort().join() === [old1.path_display, own3.path_display].sort().join(), '留在现在送达的号里、两份都在以前那个号里：照删', r.body);
+  const G = '/auto/ram2/Far.Season.S01.2020.2160p.WEB-DL.[Full-3].[auto-tv605s1-r148]', D = '/ram2/Far.Season.S01.2020.1080p.WEB-DL.[Full-3].[auto-tv605s1-r149]', S = '/ram2/Far.Season.S01.2020.1080p.WEB.[Full-3].[auto-tv605s1-r151]';
+  H.tmdb.shows.push({ id: 605, name: 'Far Season', original: 'Far Season', first: '2020-01-01', seasons: [{ n: 1, air: '2020-01-01', count: 3, eps: Array.from({ length: 3 }, () => ({ zh: 'x', en: 'x' })) }] });
+  for (const i of [1, 2, 3]) { put(B.team, `${G}/Far.Season.S01E0${i}.2160p.WEB-DL.mkv`, { size: 6 * GB }); put(B.own, `${D}/Far.Season.S01E0${i}.1080p.WEB-DL.mkv`, { size: 2 * GB }); if (i < 3) put(B.own, `${S}/Far.Season.S01E0${i}.1080p.WEB.mkv`, { size: 2 * GB }); }
+  later(5 * 60_000); await cron(); await get('/api/refresh', BEARER); await settle(); await series();
+  r = await admin('clean', { dups: [{ keep: G, drop: [D] }] });
+  ok(!r.body.deleted.length && /以前送达过的 Dropbox/.test(r.body.held[0]?.why || ''), '整季的也一样', r.body);
+  for (const i of [1, 2, 3]) B.own.files.delete(`${D}/Far.Season.S01E0${i}.1080p.WEB-DL.mkv`.toLowerCase());
+  later(5 * 60_000); await cron(); await get('/api/refresh', BEARER); await settle(); await series();
+  r = await admin('clean', { seasons: [S] });
+  ok(!r.body.deleted.length && /另有一份全的，可是留下的那份在以前送达过的 Dropbox/.test(r.body.held[0]?.why || ''), '缺集的那一季：全的那份在以前送达过的号里，也不删', r.body);
+  for (const b of [B.own, B.team, B.next]) for (const k of [...b.files.keys()]) if (/far\.|near\.copy|both\.old/.test(k)) b.files.delete(k);
+  B.own.deleted.length = 0; B.team.deleted.length = 0;
+  later(70_000); await cron(); await get('/api/refresh', BEARER); await settle();
+}
+
 // 11. 以前那个号的授权没了：不挡着新片
 B.team.dead = 1; later(4 * 3600_000 + 120_000);
 put(B.next, '/auto/After.That.2027.1080p.[auto-m701-r201].mkv', { age: 0 });

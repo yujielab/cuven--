@@ -271,6 +271,7 @@ globalThis.fetch = async (url, init = {}) => {
       case 'verify': {
         if (W.verifyDown){ W.verifyDown--; return J({ error: '核对时列 Dropbox 那边失败：HTTP 524', side: 'dst' }, 502); }
         const good = W.verifySeq && W.verifySeq.length ? W.verifySeq.shift() : W.verifyOK;
+        if (W.verifyNone && W.verifyNone.has(body.item)) return J({ ok: 0, src: { count: 1, bytes: 9 }, dst: { count: 0, bytes: 0 }, missing: [body.item], missingCount: 1, differ: [], differCount: 0, extra: 0 });
         return J(good
           ? { ok: 1, src: { count: 2, bytes: 9 }, dst: { count: 3, bytes: 10 }, missing: [], missingCount: 0, differ: [], differCount: 0, extra: 1 }
           : { ok: 0, src: { count: 2, bytes: 9 }, dst: { count: 1, bytes: 4 }, missing: ['E02.mkv'], missingCount: 1, differ: [], differCount: 0, extra: 0 });
@@ -3249,7 +3250,7 @@ env.DB.prepare = prepSt;
   };
   const [, vj] = await call('GET', '/version');
   /* 2.9 改了：VER 是 tj 2.9；3.0 又改成 tj 3.0（下面几条都按 vj.ver 比，部署前的 tj 2.8 缓存照旧不用） */
-  ok(vj && vj.ver === 'tj 3.5.14', 'VER 是 tj 3.5.14', vj);
+  ok(vj && vj.ver === 'tj 3.5.16', 'VER 是 tj 3.5.16', vj);
 
   /* 部署之前（tj 2.8）这一个小时里缓存下的：目录页一格一份（宽的、还新鲜）、默认参数拼好的回包。key 和 2.8 算出来的一模一样。
      影片库已经是认 ystrict 的（strict = true）= README 写的顺序：先影片库 v7.3、再 tj 2.8.1 */
@@ -5916,6 +5917,10 @@ env.DB.prepare = prepSt;
     const l2 = await look(3.1), r2 = row(z1);
     ok(l1.length === 0 && n1 === 1 && l2.join() === '62001' && r2.stage === 'download' && r2.d.cur.tid === 62001 && !r2.d.tried.includes(62001) && logs27(z1).some(m => /自己重来（nores 第 2 \/ 5 次/.test(m)),
        '3.5.14：第二次（3 天）看索引时 0% 的那个再试一次；种子不对的、下过不行的不试', { l1, l2, r2 });
+    /* 3.5.15：再试的时候 App 上还是「暂时没有片源」（说过一次就够了）；真下起来才变成进行中 */
+    const app62 = async () => { const v = (await call('GET', '/app/requests', { user: 'u_alice00001' }))[1].items.find(x => x.id === z1); return v && [v.stage, v.state, v.hintCode].join('|'); };
+    const h1 = await app62(); W.tasks.get(r2.d.task).progress = 4; due(z1); await tick(); const h2 = await app62();
+    ok(h1 === 'failed|failed|nores' && /^download\|active/.test(h2) && !row(z1).d.hush, '3.5.15：0% 的再试一次，App 上不动；真下起来了才变成进行中', { h1, h2 });
     /* 这一次是别的原因不行（不是视频）→ 从 zero 里划掉，7 天那次不再试 */
     const zf = W.files.get(W.tasks.get(r2.d.task).file_id); zf.name = 'x.zip'; zf.kind = 'drive#file'; W.tasks.get(r2.d.task).file_name = 'x.zip'; finishTask(r2.d.task);
     due(z1); await tick(); due(z1); await tick(); due(z1); await tick();
@@ -5924,10 +5929,35 @@ env.DB.prepare = prepSt;
 
     /* 以前的没记在 zero 里：每小时收拾那一次从日志里补，只做一次 */
     await setup(); env.DB.db.exec("DELETE FROM tj_kv WHERE k IN ('bad:tid', 'zero:log', 'tidy')");
+    setKv('ext:log', 1);
     const old1 = ins('failed', { code: 'nores', lastStage: 'queued', tried: [63001, 63002], vers: [{ tid: 63001, t: '老的甲' }, { tid: 63002, t: '老的乙' }] }, { since: Date.now() - H });
     for (const m of ['放弃 老的甲：云下载 1 小时还是 0%（多半是死种）', '放弃 老的乙：下下来的不是视频文件']) env.DB.db.prepare('INSERT INTO tj_log (rid, at, msg) VALUES (?, ?, ?)').run(old1, Date.now() - H, m);
     await tick();
     ok(row(old1).stage === 'failed' && (row(old1).d.zero || []).join() === '63001' && kv('zero:log') === 1, '3.5.14：以前 0% 换掉的从日志里补上', row(old1));
+
+    /* 3.5.15：以前因为名字没有扩展名、当成「不是视频」扔掉的（《当世界静止时》）：放回去再来一次，只做一次。压缩包（日志带类型）、后来又请求过的不放 */
+    await setup(); env.DB.db.exec("DELETE FROM tj_kv WHERE k IN ('bad:tid', 'tidy', 'ext:log')"); W.push.length = 0;
+    const T64 = n => ({ tid: 64000 + n, title: '老片' + n, mb: 900 });
+    const mk64 = (n, msg, x = {}) => { W.versions['movie:' + (64000 + n)] = [T64(n)]; const id = ins('failed', { code: 'nores', lastStage: 'queued', tried: [64000 + n], vers: [{ tid: 64000 + n, t: '老片' + n, mb: 900 }] }, { tmdb: 64000 + n, since: Date.now() - H, ...x }); env.DB.db.prepare('INSERT INTO tj_log (rid, at, msg) VALUES (?, ?, ?)').run(id, Date.now() - H, '放弃 老片' + n + '：' + msg); return id; };
+    const e1 = mk64(1, '下下来的不是视频文件'), e2 = mk64(2, '下下来的不是视频文件（.zip，application/zip，0.90 GB）'), e3 = mk64(3, '云下载 1 小时还是 0%（多半是死种）');
+    const e4 = mk64(4, '下下来的不是视频文件'), e5 = ins('done', { lib: 1 }, { tmdb: 64004 });
+    await tick(); due(e1); await tick();
+    ok(row(e1).stage === 'download' && row(e1).d.cur.tid === 64001 && logs27(e1).some(m => /自己重来：上次下下来的那个文件名字没有扩展名/.test(m)) && kv('ext:log') === 1, '3.5.15：以前没有扩展名被扔掉的自己再来一次', { r: row(e1), log: logs27(e1) });
+    ok([e2, e3, e4].every(id => row(id).stage === 'failed') && W.push.every(x => ![64002, 64003, 64004].includes(x.tid)), '3.5.15：压缩包、死种、后来又请求过的不动', [e2, e3, e4].map(row));
+    env.DB.db.exec("DELETE FROM tj_kv WHERE k = 'tidy'"); const e6 = mk64(6, '下下来的不是视频文件'); await tick();
+    ok(row(e6).stage === 'failed', '3.5.15：只做一次', row(e6));
+    /* 3.5.15：12-03 论坛登录坏了、把所有规格都当成「没有种子附件」烧光的也放回去；那以后真没种子的不放 */
+    await setup(); env.DB.db.exec("DELETE FROM tj_kv WHERE k IN ('bad:tid', 'tidy', 'ext:log')"); W.push.length = 0;
+    const bad3 = (n, at) => { const v = [1, 2].map(i => ({ tid: 65000 + n * 10 + i, title: '那天的' + n + i, mb: 900 })); W.versions['movie:' + (65000 + n)] = v; const id = ins('failed', { code: 'nores', lastStage: 'queued', tried: v.map(x => x.tid), vers: v.map(x => ({ tid: x.tid, t: x.title, mb: x.mb })) }, { tmdb: 65000 + n, since: Date.now() - H }); for (const x of v) env.DB.db.prepare('INSERT INTO tj_log (rid, at, msg) VALUES (?, ?, ?)').run(id, at, '推不了 ' + x.title + '：该帖没有种子附件，也没有磁力链接'); return id; };
+    const b1 = bad3(1, Date.UTC(2026, 11, 3, 4, 51)), b2 = bad3(2, Date.UTC(2026, 11, 20));
+    await tick(); due(b1); await tick();
+    ok(row(b1).stage === 'download' && row(b1).d.cur.tid === 65011 && logs27(b1).some(m => /自己重来：上次论坛登录坏了/.test(m)) && row(b2).stage === 'failed', '3.5.15：论坛登录坏了那一阵烧光规格的自己再来一次，真没种子的不动', [row(b1), row(b2), logs27(b1)]);
+    /* 3.5.15：片库列不出来的格式：电影换下一个规格；剧集看传输回的 unplay */
+    await setup(); env.DB.db.exec("DELETE FROM tj_kv WHERE k = 'bad:tid'");
+    const t1 = cl(film({ name: T5 + '.ts' }), 61021), t2 = cl(pkFolderWith(T5 + ' 3', [[T5 + '.m2ts', 5325043317], ['x.nfo', 10]]), 61023, { fkind: 'dir' }), t3 = cl(film({ name: T5 + '.MKV' }), 61025);
+    W.files.get(row(t2).d.file).phase = 'PHASE_TYPE_COMPLETE';
+    await tick(); await tick();
+    ok([t1, t2].every(id => !it(id) && row(id).d.tried.length >= 1) && logs27(t1).some(m => /片库放不了这种文件（\.ts）/.test(m)) && logs27(t2).some(m => /片库放不了这种文件（\.m2ts）/.test(m)) && /\.MKV$/.test(it(t3)), '3.5.15：片库列不出来的格式（.ts、.m2ts…）换下一个规格，大写的 .MKV 照收', [t1, t2, t3].map(id => [row(id).stage, logs27(id)]));
     env.DB.db.exec("DELETE FROM tj_kv WHERE k = 'bad:tid'"); W.tasks.clear();
   }
 
@@ -5949,6 +5979,9 @@ env.DB.prepare = prepSt;
     ok((await state()).unseen === null && row(u1).d.libNo > 0, '3.5.14：刚传完、还不到一小时的：不算看不到', { s: (await state()).unseen, r: row(u1) });
     await go(90);
     let s = await state();
+    ok(s.unseen && s.unseen.late.join() === [u1, u2].join(), '3.5.15：还没有比它们晚到又列出来的 → late 里都有', s.unseen);
+    const u3 = fin(3); W.lib.where[String(u3)] = { path: '/auto/ram2/' + row(u3).d.item, auto: true, kind: 'tv', ready: true }; await go(30); s = await state();
+    ok(row(u3).d.lib > 0 && s.unseen && s.unseen.n === 2 && s.unseen.late.length === 0, '3.5.15：比它们晚到的片库列出来了 → late 是空的（是那两部自己的问题）', { u: s.unseen, r: row(u3) });
     ok(s.unseen && s.unseen.n === 2 && s.unseen.ids.join() === [u1, u2].join() && s.unseen.since === row(u1).d.ready && s.unseen.since - t0 < 1000,
        '3.5.14：一个多小时了、片库正常回答却还是没有 → state.unseen = { n, since, ids }', s.unseen);
     /* 片库问不成、锁着、拿旧回答的：不说 */
@@ -5969,6 +6002,16 @@ env.DB.prepare = prepSt;
     await go(30); s = await state();
     ok(s.unseen === null && [u1, u2].every(id => row(id).d.lib > 0 && row(id).next === 0 && !row(id).d.libNo && logs27(id).some(m => /^片库已收录 → 可以播放了：\/auto\/ram2\//.test(m))),
        '3.5.14：片库读得到以后半小时里自己变成已收录，unseen 清掉', { u: s.unseen, r: row(u1), log: logs27(u1) });
+
+    /* 3.5.16：刚传完就换了 Dropbox：传输那边（新号）一个都没有、片库在原来那个号的 /auto 里列得出这一部 → 算到了，不从 PikPak 再传一遍。片库没列出来的、文件名不一样的、挪到别处的、剧集照旧补 */
+    await setup(); W.verifyNone = new Set();
+    const vf = (n, where, o = {}) => { const id = ins('verify', { kind: 'file', bytes: 5 * G, cstart: 1, file: 'F' + n, ...o }, { tmdb: 66000 + n, next: 0 }), tag = '[auto-m' + (66000 + n) + '-r' + id + ']', item = 'Swap' + n + '.' + tag + (o.kind === 'dir' ? '' : '.mkv');
+      env.DB.db.prepare('UPDATE tj_req SET data = ? WHERE id = ?').run(JSON.stringify({ ...row(id).d, item, tag }), id); W.verifyNone.add(item); if (where) W.lib.where[String(id)] = { auto: true, kind: 'movie', path: '/auto/' + item, ...where(item) }; return id; };
+    const v1 = vf(1, () => ({})), v2 = vf(2, null), v3 = vf(3, i => ({ path: '/auto/别的 ' + i })), v4 = vf(4, i => ({ path: '/ram/' + i, auto: false })), v5 = vf(5, () => ({}), { kind: 'dir', sub: 'ram2' });
+    await tick();
+    ok(['purge', 'done', 'release'].includes(row(v1).stage) && logs27(v1).some(m => /片库在原来那个号的 \/auto 里列得出来：算到了，不重传/.test(m)), '3.5.16：换号之前就传完的，片库列得出来就算到了，不重传', { r: row(v1), log: logs27(v1) });
+    ok([v2, v3, v4, v5].every(id => !logs27(id).some(m => /算到了，不重传/.test(m)) && !['purge', 'done', 'release'].includes(row(id).stage)), '3.5.16：片库没列出来的、名字不一样的、不在 /auto 的、剧集照旧补传', [v2, v3, v4, v5].map(id => [row(id).stage, logs27(id)]));
+    delete W.verifyNone; W.lib.where = {};
 
     /* 以前已经当「找不到了」的：3 小时一次一起问；片库从来没收录过的（线上那几部）和收录过又没了的都认，最多看 30 天 */
     await setup(); W.lib.where = {};

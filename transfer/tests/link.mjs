@@ -43,7 +43,9 @@ ok(off.status === 404, '没配 LINK_KEY：整组接口关着');
 [s, j] = await call('organize', { dir: DIR });
 ok(s === 200 && j.files === 4 && j.deleted.length === 1 && j.deleted[0] === 'sub/最新地址.txt', '整理：只删广告文件', j);
 [s, j] = await call('check', { dir: DIR });
-ok(s === 200 && j.k === 'short' && j.total === 4 && j.miss.join() === '4', '完整性：全 4 集缺第 4 集', j);
+ok(s === 200 && j.k === 'short' && j.total === 4 && j.miss.join() === '4' && !('unplay' in j), '完整性：全 4 集缺第 4 集', j);
+/* [936] 片库列不出来的格式数出来，请求添加换下一个规格 */
+{ const D2 = 'Odd.Show.S01[全3集].1080p-X'; FS['pikpak:auto/' + D2] = [1, 2, 3].map(n => ({ Path: 'E0' + n, Name: 'Odd.Show.S01E0' + n + (n === 1 ? '.MKV' : n === 2 ? '.ts' : '.m2ts'), Size: 100 })); [s, j] = await call('check', { dir: D2 }); ok(s === 200 && j.k === 'ok' && j.vids === 3 && j.unplay === 2 && j.unext === '.ts、.m2ts', '[936] 三集里两集是片库列不出来的格式', j); }
 [s, j] = await call('rename', { dir: DIR });
 ok(s === 200 && j.name === 'Worst.Ex.Ever.S02.2160p.[Full-4][CN-HK-EN]-Cuven®' && j.jobid === 7, '改名：发行命名', j);
 const mv = calls.find(([p]) => p === 'sync/move');
@@ -82,7 +84,7 @@ ok(s === 200 && j.exists === 0, '发行检查：不在了', j);
 [s, j] = await call('exists', { item: 'm.mkv' });
 ok(s === 200 && j.exists === 1, '发行检查：还在', j);
 const v = await worker.fetch(new Request('https://transfer.cuven.us/version'), env);
-ok(/935/.test(await v.text()), '版本号 935');
+ok(/936/.test(await v.text()), '版本号 936');
 
 console.log(`\n传输 Worker /api/link 基本功能：${pass} 项通过，${fail} 项失败`);
 process.exit(fail ? 1 : 0);

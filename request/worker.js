@@ -1,5 +1,14 @@
 /**
- * Cuven 请求添加 Worker（tj.cuven.us）v3.5.14
+ * Cuven 请求添加 Worker（tj.cuven.us）v3.5.16
+ *
+ * v3.5.16 刚传完就换了 Dropbox 的：片库在原来那个号里列得出来就算到了，不从 PikPak 再传一遍（以前一批能白传几百 GB）
+ *
+ * v3.5.15 当「找不到了」的片子又有了：接着追踪它在哪儿，日志不再写「在 undefined」
+ *   · 3.5.14 以前因为文件名没有扩展名、当成「不是视频」而失败的，自己放回去再来一次（tidyFailed，只做一次），不等人点重试；
+ *     12-03 论坛登录坏了那一阵把所有规格都当成「没有种子附件」烧光的几条（索引库 v7.2 以前），也一样
+ *   · 片库只列 mkv / mp4 / m4v / mov / avi / webm：下下来的是 .ts / .m2ts / .iso 这些的换下一个规格（剧集看传输 936 的 unplay）。
+ *     以前照样传过去、App 上说「可以播放」，片库永远不列，两部这样的就让后台把往 Dropbox 传整个停两周
+ *   · 说过「暂时没有片源」以后，过几天把一直 0% 的规格再试一次：还是 0% 的 App 上不动，不再每试一次就通知一遍；真下起来了才变成进行中（r.d.hush）
  *
  * v3.5.14 PikPak 一报名字就和推的那个帖子比（filmOf）：明显是别的片子 → 不等下完就删掉、这个帖子记 7 天（bad:tid 的 other）、换下一个规格。
  *   中英文名、繁体、译名、乱码这些说不准的放过；剧集核对整季时再看一眼集数和大小（seasonOdd）
@@ -500,7 +509,7 @@
  * 控制面板接口（x-admin-key: ADMIN_KEY）：/admin/api/state · cfg · pk · links · req · add · tick
  */
 
-const VER = 'tj 3.5.14';
+const VER = 'tj 3.5.16';
 const MIN = 60000, HOUR = 3600000, DAY = 86400000;
 const LIMIT = {
   userActive: 50,         // 一个用户同时进行中的请求（2.6：请求中心一次能提交 50 部）
@@ -645,6 +654,7 @@ const STAGE_TEXT = {
   done: '已发行', failed: '失败', cancelled: '已取消',
 };
 const VIDEO_RE = /\.(mkv|mp4|m4v|ts|m2ts|mts|avi|mov|wmv|flv|webm|rmvb|iso)$/i;
+const LIB_RE = /\.(mkv|mp4|m4v|mov|avi|webm)$/i;      // 3.5.15：片库列得出、放得了的（Stream_v25.js 的 VIDEO_EXTS）
 /** 认得出、可不是能直接放的影片（3.5.14）：压缩包、文字、图片、字幕、音频、片库不收的老格式 */
 const NOT_FILM = /\.(zip|rar|7z|tar|gz|bz2|xz|00\d|r\d\d|exe|msi|apk|dmg|pkg|txt|nfo|srt|ass|ssa|sub|sup|idx|vtt|jpe?g|png|gif|webp|bmp|pdf|docx?|epub|html?|url|torrent|mp3|m4a|wav|ape|mka|cue|log|xml|json|mpe?g|vob|rm|3gp|f4v|ogv|divx|asf)$/i;
 const SAMPLE_RE = /(^|[.\s_\-\[(])(sample|trailer|预告|花絮)([.\s_\-\])]|$)/i;
@@ -2435,7 +2445,23 @@ async function tidyFailed(c){
     }
     await kvPut(c.env, 'zero:log', 1);
   }
-  const clean = rows.filter(r => !r.d.cstart && !r.d.rode && !r.d.vtries && !['copy', 'verify', 'purge', 'release'].includes(r.d.lastStage)).slice(0, 40);
+  /* 3.5.15：当时冤枉的规格放回去再来一次，不等人点重试；只做一次。
+     · 3.5.14 以前名字没有扩展名的当「不是视频」扔掉了（那时的日志后面没有括号），现在认得（filmExt）
+     · 12-03 论坛登录坏了，索引库（v7.2 以前）把游客看到的帖子都当成「没有种子附件」，几分钟里把所有规格烧光 */
+  if (!(await kvGet(c.env, 'ext:log'))){
+    const OLD = '：下下来的不是视频文件', NONE = '：该帖没有种子附件，也没有磁力链接';
+    const said = (await d.prepare("SELECT rid, msg FROM tj_log WHERE msg LIKE '放弃 %" + OLD + "' OR msg LIKE '推不了 %" + NONE + "' AND at < ?").bind(Date.UTC(2026, 11, 10)).all()).results || [];
+    for (const r of rows.filter(r => r.d.code === 'nores' && said.some(x => x.rid === r.id))){
+      const has = (m) => said.some(x => x.rid === r.id && x.msg === m);
+      const back = (r.d.vers || []).filter(v => (r.d.tried || []).includes(v.tid) && (has('放弃 ' + v.t + OLD) || has('推不了 ' + v.t + NONE))).map(v => v.tid);
+      if (!back.length || await d.prepare('SELECT id FROM tj_req WHERE src = ? AND tmdb = ? AND season = ? AND id > ? LIMIT 1').bind(r.src, r.tmdb, r.season, r.id).first() || await liveOther(c.env, r)) continue;
+      const tried = r.d.tried.filter(x => !back.includes(x)), ext = said.some(x => x.rid === r.id && x.msg.startsWith('放弃 '));
+      rewind(r, c.cfg); r.d.tried = tried; r.note = ext ? '名字没有扩展名的文件现在认得了，再来一次' : '那一阵论坛登录坏了，不是真的没有种子，再来一次';
+      if (await saveReq(c.env, r)) await clog(c, r.id, '自己重来：' + (ext ? '上次下下来的那个文件名字没有扩展名，当成「不是视频」扔掉了，现在认得' : '上次论坛登录坏了，把帖子都当成没有种子附件，不是真的没有'));
+    }
+    await kvPut(c.env, 'ext:log', 1);
+  }
+  const clean = rows.filter(r => r.stage === 'failed' && !r.d.cstart && !r.d.rode && !r.d.vtries && !['copy', 'verify', 'purge', 'release'].includes(r.d.lastStage)).slice(0, 40);
   if (clean.length && c.cfg.tagNames !== false && !depOpenUntil(c, 'stream')){
     try { const s = await streamSync(c, [], false, [], [...new Set(clean.map(tmdbKey))]); c.memo.found = { keys: new Set(clean.map(tmdbKey)), s }; }
     catch (e){ if (e.budget) throw e; }
@@ -2512,6 +2538,7 @@ async function revive(c){
       if (!fresh.length){ await mark(r); continue; }
       const again = fresh.every(x => zero.includes(x.tid));
       rewind(r, c.cfg);
+      if (again) r.d.hush = 1;                               // 3.5.15：说过「暂时没有片源」了，真下起来之前 App 上不动（view）
       r.d.tried = keep;                                      // 试过的不再试
       r.note = again ? '上次一直 0% 的规格再试一次' : '索引里有新的规格了，接着来';
     } else {
@@ -3186,6 +3213,7 @@ async function stDownload(c, r){
     if (r.d.cur && task.file_name && filmOf(r, r.d.fname, Number(task.file_size) || 0) === 'other') return dropOther(c, r);      // 3.5.14：不用等下完
     const p = clamp((Number(task.progress) || 0) / 100, 0, 1);
     if (r.d.pmax == null || p > r.d.pmax + 0.001){ r.d.pmax = p; r.d.pat = t; }
+    if (r.d.pmax > 0) delete r.d.hush;               // 真下起来了：App 上变成进行中
     r.pct = p;
     if (!(r.d.pmax > 0) && t - r.since > LIMIT.dlZero) return drop(c, r, '云下载 1 小时还是 0%（多半是死种）', true);
     if (t - (r.d.pat || r.since) > LIMIT.dlStall) return drop(c, r, '云下载 2 小时没有进度');
@@ -3278,6 +3306,8 @@ async function stClean(c, r){
     f = { ...f, name };
     await clog(c, r.id, '名字没有扩展名，可就是那部片（' + what + '）：改名 ' + name);
   }
+  /* 3.5.15：片库列不出来的（.ts、.m2ts、.iso、.wmv…）传过去也看不到 */
+  if (!LIB_RE.test(f.name || '')) return drop(c, r, '片库放不了这种文件（' + (/\.[a-z0-9]{1,5}$/i.exec(f.name || '') || ['没有扩展名'])[0].toLowerCase() + '）');
   if (String(f.parent_id || '') !== parent){ await pkMove(c, [String(f.id)], parent); if (c.memo.kids) c.memo.kids.delete(parent); }
   const moved = (await pkFile(c, String(f.id), [parent])) || f;
   r.d.item = String(moved.name || f.name); r.d.kind = 'file'; r.d.bytes = Number(moved.size) || Number(f.size) || 0;
@@ -3428,6 +3458,9 @@ async function stCheckRun(c, r){
     if (a && a.aired > v.total) return drop(c, r, '不完整：文件夹写着全 ' + v.total + ' 集，帖子说全 ' + say + ' 集');
   }
   r.pct = 0.5;
+  /* 3.5.15（传输 936 回 unplay）：片库列不出来的格式，去掉它们就不够一季 */
+  const off = Number(v.unplay) || 0;
+  if (off && ['ok', 'unsure', 'skip'].includes(v.k) && ((v.vids || 0) - off < (v.total || total || 1))) return drop(c, r, '片库放不了这一季的文件（' + off + ' 个 ' + (String(v.unext || '') || '别的格式') + '）');
   if (v.k === 'ok' || v.k === 'unsure'){
     await clog(c, r.id, '整季核对：' + (v.k === 'ok' ? '完整' : '文件数够（集号没全认出）') + '，' + v.vids + ' 个视频 / 共 ' + (v.total || total) + ' 集');
     return go(r, 'rename');
@@ -3897,6 +3930,18 @@ async function stVerify(c, r){
       await (await db(c.env)).prepare('INSERT OR REPLACE INTO tj_spare (rid, dst, at, merged) VALUES (?, ?, ?, 0)').bind(r.id, r.d.dst, now()).run();
     return go(r, 'purge');
   }
+  /* 3.5.16 目标那边一个都没有（不是缺一部分）：多半是传完正好换了 Dropbox，这一部整个落在原来那个号里了。片库以前送达过的号也读：
+     它按追踪码在 /auto 里列得出这一部、文件名也一样，就算到了，不从 PikPak 再传一遍（没传完的文件 Dropbox 里不会出现，列得出就是完整的）。
+     剧集是一个文件夹，说不准齐没齐，照旧补 */
+  if (r.d.kind === 'file' && r.d.tag && v.dst && !Number(v.dst.count)){
+    const s = await streamSync(c, [r.d.item], false, [String(r.id)]).catch(e => { if (e.budget) throw e; return null; });
+    const w = s && !s.off && !s.stale && s.where && s.where[String(r.id)];
+    if (w && w.auto && String(w.path || '').split('/').pop() === r.d.item){
+      await clog(c, r.id, '传输现在的 Dropbox 里没有、片库在原来那个号的 /auto 里列得出来：算到了，不重传');
+      for (const k of ['vbad', 'full', 'left', 'pkt', 'burn', 'burnN']) delete r.d[k];
+      return go(r, 'purge');
+    }
+  }
   const miss = v.missingCount != null ? v.missingCount : (v.missing || []).length;
   const diff = v.differCount != null ? v.differCount : (v.differ || []).length;
   const what = miss || diff
@@ -4074,6 +4119,7 @@ async function libNudge(env, c){
     if (k === 'wait' && s.has && !s.stale) r.d.libNo = now(); else delete r.d.libNo;
     if (k === 'has'){
       r.d.lib = now(); r.next = 0;
+      if (r.d.home && r.d.home.gone){ delete r.d.home; delete r.d.tmiss; }   // 以前当「找不到了」的又有了：接着追踪（以前记成「在 undefined」）
       await clog(c, r.id, '片库已收录 → 可以播放了' + (r.d.home ? '（在 ' + r.d.home.path + '）' : ''));
     } else if (k === 'off'){
       r.d.lib = 'off'; r.next = 0;
@@ -5615,6 +5661,9 @@ function view(r, internal, gate, raw, x){
       return v;
     }
   }
+  /* 3.5.15：只是把以前一直 0% 的规格再试一次：真下起来之前 App 上还是「暂时没有片源」。以前试一次就从失败变进行中、又变失败，同一句话通知三遍 */
+  if (!internal && !raw && r.d.hush && ['queued', 'download'].includes(r.stage))
+    return view({ ...r, stage: 'failed', bat: 0, d: { ...r.d, code: 'nores', lastStage: 'queued', wait: '' } }, false, gate, 1, x);
   const state = r.stage === 'done' ? 'done' : r.stage === 'failed' ? 'failed' : r.stage === 'cancelled' ? 'cancelled' : 'active';
   /* 失败 / 取消停在出事的那一步 */
   const far = !internal && state === 'active' ? behind(r) : null;                 // 3.5.13：退回去重来的，App 上停在走到过的地方
@@ -6299,9 +6348,11 @@ async function adminState(env){
       AND json_extract(data, '$.libNo') >= json_extract(data, '$.ready') + ? ORDER BY id LIMIT 500`).bind(LIMIT.unseen).all()
   ]);
   const un = health.stream.fails || health.stream.trips ? [] : unseenR.results || [];      // 片库这会儿问不成：先不说
-  const unseen = un.length ? { n: un.length, since: Math.min(...un.map(x => x.at)), ids: un.map(x => x.id) } : null;
   const act = actR.results || [];
   const recent = recentR.results || [];
+  /* 3.5.15 late：比片库列出来的最近一部还晚到的那几部。比它们晚到的都列出来了 = 片库读得到那里，是那几部自己的问题（控制台不因为它们停拷贝） */
+  const saw = un.length ? Math.max(0, ...recent.filter(x => x.stage === 'done').map(rowOf).filter(r => Number(r.d.lib) > 1 && !r.d.home).map(r => Number(r.d.ready) || 0)) : 0;
+  const unseen = un.length ? { n: un.length, since: Math.min(...un.map(x => x.at)), ids: un.map(x => x.id), late: un.filter(x => x.at > saw).map(x => x.id) } : null;
   const byId = new Map();
   for (const x of act.concat(recent)) byId.set(x.id, x);
   const reqs = [...byId.values()].sort((a, b) => (ENDED.includes(a.stage) - ENDED.includes(b.stage)) || b.id - a.id).slice(0, 200)
@@ -6447,7 +6498,7 @@ function rewind(r, cfg){
   }
   r.d.errs = 0; r.d.ctries = 0; r.d.rtries = 0; r.d.job = 0;
   /* 3.0：重试 = 人 / 控制台看过了，自愈的次数、原因码从头算 */
-  for (const k of ['errSince', 'code', 'parks', 'miss', 'missDrops', 'lost', 'nouser', 'mm', 'restUntil', 'crawl', 'ext', 'burn', 'burnN', 'wait', 'again']) delete r.d[k];
+  for (const k of ['errSince', 'code', 'parks', 'miss', 'missDrops', 'lost', 'nouser', 'mm', 'restUntil', 'crawl', 'ext', 'burn', 'burnN', 'wait', 'again', 'hush']) delete r.d[k];
   delete r.d.fix; delete r.d.keyN;
   r.stage = from; r.next = now(); r.since = now();
 }

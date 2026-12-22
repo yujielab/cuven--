@@ -682,6 +682,12 @@ console.log('\n■ 在线字幕服务状态：/api/subs/status（App 账户页�
   const hp = await (await H.call('/health')).text();
   ok(/账号登录被拒（HTTP 401）/.test(hp) && !/invalid|example\.com|pw-secret/.test(hp) && n('/login') === lg0 + 1,
     '健康页（不用登录就能打开）：只说「账号登录被拒」，不写对方的原因、不提用户名，也不为这一页去登录');
+  /* v25.39：别的实例后来登上了（R2 里有好的 token）：这个实例用着它，自检页就不再写「被拒」；以前几个小时以后还写着，后台照着发信叫人改密码 */
+  { const K = 'opensubs/v1/token.json', was = H.env.FILE_CACHE, saved = JSON.stringify({ token: 'other', base: 'https://api.opensubtitles.com/api/v1', user: 'someone@example.com', exp: Date.now() + 9 * 3600e3 }), now0 = Date.now;
+    H.env.FILE_CACHE = { get: async k => k === K ? { json: async () => JSON.parse(saved), text: async () => saved } : null, put: async () => {}, delete: async () => {}, head: async () => null, list: async () => ({ objects: [] }) };
+    Date.now = () => now0() + 16 * 60e3; await clear(); await get();
+    const hp2 = await (await H.call('/health')).text(); Date.now = now0; H.env.FILE_CACHE = was;
+    ok(/OpenSubtitles[\s\S]{0,120}✅ 账号登录/.test(hp2) && !/账号登录被拒/.test(hp2) && n('/login') === lg0 + 1, 'v25.39：被拒过一次、别的实例后来登上了：自检页写「✅ 账号登录」'); if (!/✅ 账号登录/.test(hp2)) console.log((hp2.match(/OpenSubtitles[\s\S]{0,160}/) || [''])[0], n('/login') - lg0); }
   dropFresh();
   s = await get('?fresh=1');
   ok(s.body.state === 'auth' && n('/login') === lg0 + 2, '点「重新检测」（fresh=1）：不管失败记录，真去登录一次');

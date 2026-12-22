@@ -1,5 +1,14 @@
 /**
- * Dropbox Video Proxy — Cloudflare Worker (v25.37 · 2026-12-22)
+ * Dropbox Video Proxy — Cloudflare Worker (v25.40 · 2026-12-22)
+ *
+ * v25.40 —— 以前下错的 5 部照真的那一部认：论坛的帖子挂错了种子，要《末世行者》下来的是《白雪公主》，App 里点开放的就是另一部。
+ *   文件是好的，不改名、不删；当初要的那 5 部算没有，能重新请求（见 AUTO_TAG_FIX）
+ *
+ * v25.39 —— 在线字幕登录被拒过一次、后来登上了：自检页不再过了几个小时还写「被拒」（后台会照着发信，叫人去改密码）
+ *
+ * v25.38 —— 网页「即将加入 › 加入时邮件提醒我」又存得下了：v25.34 收紧编号的时候漏了网页发的 np-<TMDB 编号>，全被拒收，网页还照样说已设置
+ *   · 点进额外电影文件夹（/ram-pack1）下面的文件夹又列得出来了：App 和网页发的是切掉 /ram 剩下的 -pack1/…，v25.34 起一律回 404
+ *   · 自动清理：留下的那份只在以前送达过的 Dropbox 里、要删的在片库自己的号里 → 不删（那个号的授权哪天没了，片子就彻底没了）
  *
  * v25.37 —— 接传输的 Dropbox 时，Dropbox 换令牌那边一时出错（5xx、限流）不再说成「重新授权」：后台会当成要人去弄的，先不往 Dropbox 传新片
  *   · 自检页真的去问一次 TMDB 的钥匙还认不认（一小时一次），不认了打 ⚠️，后台会提醒；以前只看变量填没填
@@ -1604,7 +1613,7 @@ async function osLogin(env, { retry = false, log = null } = {}) {
   const fp = await osFingerprint(env);
   if (!retry && osLoginBad && osLoginBad.fp === fp && osLoginBad.until > now) return null;
   const saved = await r2GetJson(env, OS_R2 + 'token.json');
-  if (saved && saved.token && saved.user === user && saved.exp > now) return (osAuth = saved);
+  if (saved && saved.token && saved.user === user && saved.exp > now) { osLoginBad = null; return (osAuth = saved); }      // v25.39：别的实例登上了：以前被拒的那一次不算了
   if (!retry && saved && saved.fail && saved.fail.fp === fp && saved.fail.until > now) { osLoginBad = saved.fail; return null; }
   const res = await osCall(env, null, '/login', { method: 'POST', body: JSON.stringify({ username: user, password: pass }) }, log);
   if (!res.ok) {
@@ -1883,7 +1892,10 @@ async function osFeatLine(env) {
   if (!osOn(env)) return '— 未配置';
   if (!osUser(env) || !env.OPENSUBTITLES_PASSWORD) return '⚠️ 只有 API Key（下载配额按共享出口 IP 算）';
   const fp = await osFingerprint(env).catch(() => null);
-  const bad = osLoginBad && osLoginBad.fp === fp && [400, 401, 403].includes(osLoginBad.status) ? osLoginBad : null;
+  /* v25.39：只说一小时以内、之后又没登上的。以前被拒过一次、后来登上了，这个实例几个小时以后还写「被拒」，控制台就发信叫人去改密码 */
+  const good = a => !!(a && a.token && a.user === osUser(env) && a.exp > Date.now());
+  let bad = osLoginBad && osLoginBad.fp === fp && [400, 401, 403].includes(osLoginBad.status) && Date.now() - osLoginBad.at < 3600e3 && !good(osAuth) ? osLoginBad : null;
+  if (bad && good(await r2GetJson(env, OS_R2 + 'token.json').catch(() => null))) bad = null;      // v25.40：别的实例已经登上了
   return bad ? `⚠️ 账号登录被拒（HTTP ${bad.status}），现在只用 API Key：原因看 App 账户页「在线字幕」那一行` : '✅ 账号登录';
 }
 
@@ -2035,7 +2047,7 @@ function osVttFull(cues, dur) {
   return out.join('\n');
 }
 
-const STREAM_VER = 'v25.37';
+const STREAM_VER = 'v25.40';
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 //  v25.17：OpenSubtitles 上所有语言的字幕（目录 + 有人选了才下载）、增强搜索、调用记录（后台诊断）
@@ -4921,6 +4933,15 @@ async function dbxHome(env, path) {
   }
   return undefined;
 }
+/** v25.38：留下的那份只在以前送达过的号里、要删的不在同一个号里 → 回一句为什么不删。那个号的授权哪天没了，留下的那份就放不了（oldDead），
+ *  片库自己号里的这份再一删，片子就彻底没了。问不清楚就抛 */
+async function cleanOldHome(env, keep, drop) {
+  if (!dbxSides(env, keep).some(x => x && x.old)) return '';
+  const k = await dbxHome(env, keep);
+  if (!k || !k.old) return '';
+  const d = await dbxHome(env, drop);
+  return d && d.key === k.key ? '' : `留下的那份在以前送达过的 Dropbox（${k.label || '以前那个号'}）里，那个号的授权没了就放不了：不删`;
+}
 
 /** Dropbox 里叫这个名字的文件夹（search_v2，只看名字）：加文件夹时路径写错了，告诉后台同名的在哪儿 */
 async function dbxFindFolders(env, name) {
@@ -5058,10 +5079,23 @@ const snapVideos = d => (d?.auto?.videos?.length ? (d.videos || []).concat(d.aut
    m / tv + TMDB 编号（电影和剧集的编号会重复）、剧集再带季、r + 请求编号。方括号丢了也认 */
 const AUTO_TAG_RE = /(?:^|[^a-z0-9])auto-(m|tv)(\d{1,9})(?:s(\d{1,3}))?-r(\d{1,12})(?![a-z0-9])/i;
 const AUTO_TAG_STRIP = /[.\s]*\[?auto-(?:m|tv)\d{1,9}(?:s\d{1,3})?-r\d{1,12}\]?/ig;
+/* v25.40：以前下错的几部（论坛的帖子挂错了种子：要的是一部、下来的是另一部。请求添加 3.5.14 起传之前就认得出来，不会再有新的）。
+   文件都是好的、完整的，只是追踪码里写着当初要的那一部：App 里点《末世行者》放出来的是《白雪公主》。这几个照真的那一部认，文件不改名、不删；
+   请求编号前面加个 x：请求添加、后台按当初要的那一部来问就是「没有」，能重新请求、重新拉 */
+const AUTO_TAG_FIX = {
+  'm1204680-r84': ['movie', 409, 0],          // 要《歪心狼对阵ACME》，下来的是《英国病人》（1996）
+  'm1384216-r98': ['movie', 408, 0],          // 要《末世行者》，下来的是《白雪公主和七个小矮人》（1937）
+  'tv326247s1-r60': ['tv', 322051, 1],        // 要《愚者之夜》，下来的是《方糖之声》第 1 季
+  'tv284833s1-r73': ['tv', 171802, 1],        // 要《降世神通：七净土》，下来的是《银翼杀手 2099》第 1 季
+  'tv207484s2-r108': ['tv', 218642, 1],       // 要《古战场传奇：吾血之亲》第 2 季，下来的是《师兄啊师兄》第 1 季（169 集）
+};
 /** 名字 → { type: 'movie' | 'tv', id, season, code }；没有追踪码 → null */
 function autoTag(name) {
   const m = AUTO_TAG_RE.exec(String(name || ''));
-  return m ? { type: m[1].toLowerCase() === 'tv' ? 'tv' : 'movie', id: +m[2], season: m[3] ? +m[3] : 0, code: m[4] } : null;
+  if (!m) return null;
+  const type = m[1].toLowerCase() === 'tv' ? 'tv' : 'movie', season = m[3] ? +m[3] : 0;
+  const fix = AUTO_TAG_FIX[`${type === 'tv' ? 'tv' : 'm'}${+m[2]}${season ? 's' + season : ''}-r${+m[4]}`];
+  return fix ? { type: fix[0], id: fix[1], season: fix[2], code: 'x' + m[4], fixed: true } : { type, id: +m[2], season, code: m[4] };
 }
 
 // 文件名像一集：S01E02 / 1x02 / EP02 / Episode 2 / 第2集
@@ -5768,7 +5802,8 @@ function appSpecText(name) {
 async function libNameIds(names, env, ctx) {
   const day = Math.floor(Date.now() / 86400_000);
   const saved = (await r2GetJson(env, LIB_IDS_R2)) || {};
-  const map = new Map(Object.entries((saved && saved.names) || {}).filter(([, v]) => Array.isArray(v)));
+  // v25.40：下错的那几部，以前记着的是当初要的那一部：不作数，重新认
+  const map = new Map(Object.entries((saved && saved.names) || {}).filter(([n, v]) => { const t = Array.isArray(v) && autoTag(n); return Array.isArray(v) && !(t && t.fixed && v[0] !== t.id); }));
   const fresh = v => v && day - (v[4] || 0) < (v[0] ? LIB_IDS_KEEP : LIB_IDS_MISS);
   const uniq = [...new Set(names)];
   // 从没认过的先认；认过、到期要重认的排后面（重认之前照旧用着上次的）
@@ -6316,12 +6351,14 @@ function cleanEpSpan(name) {
    名字写法不同的（一份英文名、一份原名），各自按名字问 TMDB，片名要几乎一字不差、年份差不到一年才认（放宽了，两部像的片会认成一部），编号一样 → 是。
    别的一律当不是：认不上、TMDB 这会儿问不成，都不删。回空串 = 同一部；不然是为什么 */
 const CLEAN_TAG = /\[auto-m(\d{1,9})-r\d+\]/i;
+/** 请求添加打的记号里是哪一部（下错的几部按真的那一部，见 AUTO_TAG_FIX）；没有记号 → 0 */
+const cleanTagId = name => { const t = CLEAN_TAG.test(name) && autoTag(name); return t && t.type === 'movie' ? t.id : 0; };
 const CLEAN_TMDB_BUDGET = 240;            // 一次清理最多问这么多下 TMDB（一个名字 2–8 下）
 function cleanAsker(env) {
   const ids = new Map(), budget = { left: CLEAN_TMDB_BUDGET };
   return async name => {
-    const tag = CLEAN_TAG.exec(name);
-    if (tag) return +tag[1];
+    const tag = cleanTagId(name);
+    if (tag) return tag;
     if (ids.has(name)) return ids.get(name);
     if (!env.TMDB_API_KEY) return 0;
     budget.bad = 0;
@@ -6523,8 +6560,8 @@ async function cleanRuntime(v, look, runs) {
 /** 是不是同一部片，还在不在：回 { why, …final / month / later / gone } 不删，或 { proof, look }：name 片名年份对得上、片长也差不多；
  *  size 内容一个字节不差；runtime 片名写法不同（或者没写年份），各按自己的名字问 TMDB 是同一部、片长也一样 */
 async function cleanSameFilm(keep, drop, ask, runs, env) {
-  const kt = CLEAN_TAG.exec(keep.name), dt = CLEAN_TAG.exec(drop.name);
-  if (kt && dt && kt[1] !== dt[1]) return { why: '和留下的那份不是同一部片（请求添加的编号不一样）', final: 1 };
+  const kt = cleanTagId(keep.name), dt = cleanTagId(drop.name);
+  if (kt && dt && kt !== dt) return { why: '和留下的那份不是同一部片（请求添加的编号不一样）', final: 1 };
   const n = cleanNames(keep.name, drop.name);
   if (!n.ok && !n.soft && !n.blank) return n;
   // 清单可能是一个小时前的：两份都现场看一眼
@@ -6737,8 +6774,11 @@ async function libClean(env, ctx, b) {
       }
     }
     // 要现场看文件、量片长、问 TMDB 的放最后：最多 4 对一起，时间到了剩下的下一轮再来
-    const got = await parallel(pairs.map(x => async () => (late() ? { why: '这一次没来得及核对，下一轮接着', later: 1 }
-      : cleanSameFilm({ ...x.keep, name: x.keep.name || '', up: x.ups[0] }, { ...x.d, name: x.d.name || '', up: x.ups[1] }, ask, runs, env))), 4);
+    const got = await parallel(pairs.map(x => async () => {
+      if (late()) return { why: '这一次没来得及核对，下一轮接着', later: 1 };
+      const far = await cleanOldHome(env, x.keep.path, x.d.path);
+      return far ? { why: far, month: 1 } : cleanSameFilm({ ...x.keep, name: x.keep.name || '', up: x.ups[0] }, { ...x.d, name: x.d.name || '', up: x.ups[1] }, ask, runs, env);
+    }), 4);
     pairs.forEach(({ keep, d, held }, i) => {
       const r = got[i] instanceof Error || !got[i] ? { why: '核对的时候出错了，先不删', later: 1 } : got[i];
       if (r.relist) relist = true;
@@ -6795,7 +6835,7 @@ async function libClean(env, ctx, b) {
         let q;
         try { q = await cleanSeasonScan(o, env); } catch { split = '同一季还有别的目录，这会儿列不出来，先不删'; break; }
         if (!q.loose && q.sns.size < 2 && q.have.size >= want && (o.declared || q.have.size) === want && !cleanOdd(o, q) && [...have].every(x => q.have.has(x)) && !cleanTiny(q, r).length && !await cleanSameSeason(s, o, show)) {
-          other = cleanSameCut(cleanRel(o.path, roots), rel, q.tongue, r.tongue);
+          other = cleanSameCut(cleanRel(o.path, roots), rel, q.tongue, r.tongue) || await cleanOldHome(env, o.path, s.path).catch(() => '这会儿问不到它在哪个 Dropbox 里');
           if (!other) { full = { q, s: o, path: o.path }; break; }
         }
         if (q.newest && Date.now() - q.newest < CLEAN_QUIET_MS) fresh = true;
@@ -6912,6 +6952,8 @@ async function libClean(env, ctx, b) {
         if (ds.remux && !ks.remux && Math.floor(ds.hi / 1000) >= Math.floor(ks.lo / 1000)) { held('要删的是 REMUX（原盘无损），留下的是同分辨率的压制版：不自动删'); continue; }
         if (ks.lo === ds.hi && ks.size * 2 < ds.size) { held('规格写得一样，但留下的那份小了一半以上'); continue; }
         if (!ds.newest || !ks.newest || Date.now() - Math.max(ds.newest, ks.newest) < CLEAN_QUIET_MS) { held('3 天内还有新文件，可能还在传'); continue; }
+        const far = await cleanOldHome(env, keep.path, s.path).catch(() => '这会儿问不到留下的那份在哪个 Dropbox 里，先不删');
+        if (far) { held(far); continue; }
         const ep = await cleanSameEp(keep, ks, s, ds, runs, env);
         if (ep) { held(ep.why); continue; }
         n++;
@@ -7599,7 +7641,8 @@ async function handleList(url, request, env, ctx) {
   const inExtra = sub.startsWith('/') && roots.slice(1).some(r => pathUnder(sub, r));
   const folder = inExtra ? sub : sub ? `${root}${sub}` : root;
   // v25.34：拼出来的不能跑到片库文件夹外面（/ram 后面接 -x 就成了 /ram-x）
-  if (sub && !inExtra && (!pathUnder(folder, root) || /\/\.{1,2}(\/|$)/.test(folder))) return jsonResponse({ error: 'Not found' }, 404, { 'Cache-Control': 'no-store' });
+  // v25.38：落在额外的文件夹里也算：App 和网页点进 /ram-pack1 下面的文件夹时，发的是切掉 /ram 剩下的 -pack1/…（v25.34 起一律 404）
+  if (sub && !inExtra && (!roots.some(r => pathUnder(folder, r)) || /\/\.{1,2}(\/|$)/.test(folder))) return jsonResponse({ error: 'Not found' }, 404, { 'Cache-Control': 'no-store' });
   // 根目录那一页把额外的文件夹也列出来（网页版从这里进）
   const extraDirs = !sub && roots.length > 1
     ? roots.slice(1).map(r => ({ name: r.split('/').pop(), path: r, type: 'folder', size: 0, modified: null, added: null })) : [];
@@ -8810,7 +8853,7 @@ async function handleRemind(request, env, ctx) {
 
   const id = String(b?.id || '').slice(0, 80);
   if (!id) return jsonResponse({ error: 'Missing id' }, 400);
-  if (!/^(\d{1,10}|cs-[\w-]{1,40})$/.test(id)) return jsonResponse({ error: 'Bad id' }, 400);
+  if (!/^((np-)?\d{1,10}|cs-[\w-]{1,40})$/.test(id)) return jsonResponse({ error: 'Bad id' }, 400);   // np-：网页「即将加入」发的编号（v25.34 起漏了它，全被拒收）
   const entry = {
     id,
     title:  String(b?.title  || '').slice(0, 200),

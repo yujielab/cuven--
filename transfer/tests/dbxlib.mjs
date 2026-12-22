@@ -34,6 +34,7 @@ globalThis.fetch = async (url, init = {}) => {
     const p = u.pathname.slice(3), a = h.get('authorization') || '', sel = h.get('dropbox-api-select-user') || '', team = a === 'Bearer ' + AT('team');
     calls.push(['dbx', p, sel]);
     if (H.dbx) return okj({ error_summary: H.dbx }, 500);
+    if (H.hang) return new Promise((_, no) => init.signal && init.signal.addEventListener('abort', () => no(new DOMException('timed out', 'TimeoutError'))));
     if (H.dbxDown) return new Response('<!DOCTYPE html><html>oops</html>', { status: 503 });
     if (H.scope) return okj({ error_summary: 'missing_scope/.', error: { '.tag': 'missing_scope', required_scope: H.scope } }, 401);
     if (!team && a !== 'Bearer ' + AT('user')) return okj({ error_summary: 'invalid_access_token/' }, 401);
@@ -223,13 +224,16 @@ RC.dropbox = USER(); H.dbxDown = 1; [s, j] = await call('ping', { acct: 1 });
 ok(s === 200 && j.ok === 1 && !('dbxAcct' in j), 'Dropbox 没答：照常回，不乱说是哪个号', j);
 H = {}; calls = []; [s, j] = await call('ping', { acct: 1 });
 ok(!('dbxAcct' in j) && !calls.some(x => x[0] === 'dbx'), '没问成的半小时里不再问', calls);
+/* [936] Dropbox 不回话：ping 最多等 4 秒，照样说 VPS 好好的 */
+await fresh(); H.hang = 1; const t936 = Date.now(); [s, j] = await call('ping', { acct: 1 });
+ok(s === 200 && j.ok === 1 && !('dbxAcct' in j) && Date.now() - t936 < 6000, 'Dropbox 不回话：ping 4 秒就回，不带账号', [Date.now() - t936, j]);
 H = {}; H.down = 1; [s, j] = await call('ping', { acct: 1 });
 ok(s !== 200 && j.ok === 0 && !('dbxAcct' in j), 'VPS 连不上：照旧说连不上', [s, j]);
 env.kv.delete('tf:err');
 
 // ── 谁能用、怎么认 ──
 await fresh();
-[s, j] = await call('ping'); ok(j.caps.includes('dbxlib') && j.core.includes('935'), 'ping 的 caps 有 dbxlib', [j.caps, j.core]);
+[s, j] = await call('ping'); ok(j.caps.includes('dbxlib') && j.core.includes('936'), 'ping 的 caps 有 dbxlib', [j.caps, j.core]);
 await dbxlib(); [s, j] = await call('ping', {});
 ok(!(j.errors || []).some(e => /dbxlib/.test(e.path)), '接上了不留错误记录', j.errors);
 const src = (await import('node:fs')).readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'worker.js'), 'utf8');

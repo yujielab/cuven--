@@ -280,6 +280,10 @@ const all3 = (await get('/api/all')).body;
 ok(Array.isArray(all3.roots) && all3.roots.includes('/ram-pack1') && all3.folders.some(f => f.path === '/ram-pack1/Packs'), '/api/all：带上 roots，/ram-pack1 下面一级的文件夹也在', { roots: all3.roots, folders: all3.folders });
 let ls = await get('/api/list?path=' + encodeURIComponent('/ram-pack1/Packs'));
 ok(ls.status === 200 && ls.body.folder === '/ram-pack1/Packs' && ls.body.items.some(i => i.path === '/ram-pack1/Packs/Delta.2022.mkv'), '/api/list：额外文件夹里的绝对路径直接列', ls.body);
+// v25.38：App（folderContents）和网页（enterFolder）真的发的是切掉 /ram 剩下的：-pack1/Packs。v25.34 起一律 404，点进去就是空的
+ls = await get('/api/list?path=' + encodeURIComponent('/ram-pack1/Packs'.slice('/ram'.length)));
+ok(ls.status === 200 && ls.body.folder === '/ram-pack1/Packs' && ls.body.items.some(i => i.path === '/ram-pack1/Packs/Delta.2022.mkv'), '/api/list：切掉 /ram 剩下的那种写法也列得出来', ls.body);
+ok((await get('/api/list?path=' + encodeURIComponent('-pack1/../private'))).status === 404, '/api/list：带 .. 的照样不认');
 ls = await get('/api/list?path=' + encodeURIComponent('/Movies'));
 ok(ls.status === 200 && ls.body.folder === '/ram/Movies', '/api/list：相对路径照旧接在 /ram 后面', ls.body && ls.body.folder);
 ls = await get('/api/list');

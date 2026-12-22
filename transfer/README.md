@@ -1,6 +1,6 @@
 # Cuven Transfer Worker（transfer.cuven.us）
 
-当前版本 **935**（版本号 `Cuven Bangkok 935 / (S)`）。线上跑的是哪一版，浏览器打开 `https://transfer.cuven.us/version` 就能看到，不经过页面脚本。
+当前版本 **936**（版本号 `Cuven Bangkok 936 / (S)`）。线上跑的是哪一版，浏览器打开 `https://transfer.cuven.us/version` 就能看到，不经过页面脚本。
 
 PikPak → Dropbox 的传输面板，加上给[请求添加 Worker](../request/README.md) 用的服务端接口。代码见 [`worker.js`](worker.js)。
 
@@ -217,7 +217,7 @@ const t = head + '.' + b64u(new Uint8Array(await crypto.subtle.sign('HMAC', key,
 - **设置**：传输设置多一项「更多 Dropbox 目标」（键名 `more`），存在 `tf:cfg`，没存就读变量 `RC_DROPBOX_MORE`。主目标还是 `dropbox`。
   - `POST /api/link/config { set: { more: ['dropbox2:', 'dropbox3:'] } }`，也收逗号隔开的字符串。每个要写成「名字:」，最多 8 个，重复的去掉。`''` 或 `[]` 是清空，`reset` 也清掉。
   - 存之前用 `config/listremotes` 核对 rclone 里有没有这些远端：没有的回 400 `{ error, missing: [...] }`，不存；核对不了也不存。
-  - 新的远端在面板「添加 Remote › 添加 Dropbox」里授权建好。
+  - 新的远端在面板「配置 › Remote 设置 › 新建 › Dropbox」里授权建好。
   - 看设置时回 `config.more` 数组，`src.more` 写着从哪来。
 - **`dst`**：每个 `/api/link/*` 都收可选的 `dst`，这一次写 / 看哪个 Dropbox。必须是主目标或「更多」里的一个，不然回 400。不给 = 主目标，老调用方完全不变。
   - 用到 Dropbox 的地方都跟着 `dst` 走：`copy`（含先建目录）、`batch-copy`（含建目录）、`verify`、`batch-verify`、`exists`。
@@ -407,7 +407,7 @@ Dropbox 分块 48Mi、BufferSize 16Mi，每路约 64 MiB，路数由守护进程
 | `config {}` / `config { set }` / `config { reset }` | 912：看 / 改 / 清掉传输设置，见上面「传输设置（912）」 |
 | `stats` | 912：rclone 的 `core/stats` + `job/list`（922 起 `runningIds` 里不算问的这两次自己） |
 | `organize { dir }` | 删剧集文件夹里的广告文件（进 PikPak 回收站）。911 起一次最多删 40 个，多回 `left`（还剩几个没删），见「911 加固」 |
-| `check { dir, total? }` | 整季完整性：ok / short / unsure / busy / skip / nonvid / bare |
+| `check { dir, total? }` | 整季完整性：ok / short / unsure / busy / skip / nonvid / bare。936 起里面有片库列不出来的视频（.ts、.iso…）时带 `unplay`（几个）、`unext`（什么格式） |
 | `rename { dir, sub?, to?, tpl?, lang?, grp? }` | 按发行命名改文件夹名（`sync/move`，异步），回 `{ name, jobid, sub }`。`to` 是改完放在哪个区（不给 = 和 `sub` 一样）。上一次其实已经挪完的，回 `{ name, jobid, sub, done: 1 }`，见下面 |
 | `job { jobid, detail? }` / `jobs { ids }` | 作业进度。作业不见了（rclone 重启过）回 `missing`。`detail: 1` 多回 ETA、文件数、正在传的文件（见下面） |
 | `stop { jobid }` | 停一个作业 |
@@ -536,7 +536,7 @@ Worker 每次调用最多同时开 6 个连接，多出来的要排队。`vpsFet
 
 ## 部署现状 / 运维要点
 
-**现状**：仓库里是 935，线上是不是这一版用 `/version` 核对。[请求添加](../request/README.md) 2.9 用到的都在这一版里：批量传输和剧集区（910），整理的 `left`、单项 copy 的 `retry: 1`（911）。
+**现状**：仓库里是 936，线上是不是这一版用 `/version` 核对。[请求添加](../request/README.md) 2.9 用到的都在这一版里：批量传输和剧集区（910），整理的 `left`、单项 copy 的 `retry: 1`（911）。
 请求添加按 `ping` 回的 `caps` 决定走不走批量、剧集区，30 分钟问一次。
 
 **部署 / 换版本**

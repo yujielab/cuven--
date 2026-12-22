@@ -2427,6 +2427,11 @@
 //    · pikpak-check 遇到远端没了回 exists: 0：控制台存着账号的会自己推过来，pikpak: 不用人管。README 有从头建一台的清单
 //    · Dropbox 的授权被收回：当场续一次再问，续不上的说去哪儿重新授权；Dropbox 自己出错、限流的不叫人重新授权
 //    · ping 带上 acct: 1 就回 dbxAcct（现在送达哪个 Dropbox，编号）：控制台每 10 分钟看一次，换了号片库马上跟过去，以前最多要等 6 小时
+//  936 重新授权选「传完再换」：等的时候核对照做，最后一个传完再等 4 分钟（请求添加核对完）才换。
+//      以前换的那一刻刚传完的几批没核对上，换完去新号里找，全算「缺」，又从 PikPak 整批传一遍（一批可以有几百 GB）
+//    · 核对整季（check）多回 unplay、unext：里面有几个片库列不出来的视频（.ts、.iso…），请求添加换下一个规格
+//    · ping 问 Dropbox 是哪个账号最多等 4 秒：Dropbox 不回话的时候 ping 要 15 秒多，控制台会误报「传输连不上了」
+//    · 存「更多 Dropbox 目标」时，没建好的那句话改成现在的位置：「配置 › Remote 设置 › 新建 › Dropbox」
 //  注意: Worker 出站仅支持 HTTP 端口 80/8080/8880/2052/2082/2086/2095
 //        因此 VPS 面板服务默认跑在 8080
 // ============================================================
@@ -2500,7 +2505,7 @@ function isBlockedHost(host) {
 /* 版本标识单一来源。核心名与编号分开存，是因为编号每次都动、名字不动；
    拼好的 VER 同时供 /version、关于卡、window.Cuven 三处消费，不会走散。 */
 const CORE  = 'Cuven Bangkok';
-const BUILD = '935 / (S)';
+const BUILD = '936 / (S)';
 const VER   = CORE + ' ' + BUILD;
 
 export default {
@@ -2922,6 +2927,7 @@ const DBX_KEY = 'tf:dbxswap', DBX_TMP = 'cuven-dbx-', DBX_TMP_MS = 30 * 60000;
 const DBX_AUTH = ['token', 'client_id', 'client_secret', 'impersonate', 'root_namespace'];
 const DBX_HOLD = new Set(['wait', 'stop', 'hold', 'swap']);
 const DBX_GATED = new Set(['copy', 'batch-copy', 'verify', 'batch-verify']);
+const DBX_SETTLE = 4 * 60000;       // [936] 「传完再换」：最后一个作业完了再等这么久才换，请求添加一分钟来一趟、头一次没对上隔 2 分钟再对一次
 let DBX_SWAP = null;
 /** KV 在别的机房可能慢几十秒：和这个 isolate 手里的比，新的算数 */
 async function dbxSwapGet(env) {
@@ -2934,10 +2940,11 @@ async function dbxSwapPut(env, st, step, lease) {
   DBX_SWAP = Object.assign({}, st);
   if (env.CFG) { try { await env.CFG.put(DBX_KEY, JSON.stringify(st), { expirationTtl: 86400 }); } catch (e) {} }
 }
-/** 这个 Dropbox 现在是不是正在换（在换的这一会儿不开新的传输） */
-async function dbxHeld(env, fs) {
+/** 这个 Dropbox 现在是不是正在换（在换的这一会儿不开新的传输）。[936] op：等别的传完的时候，核对照做 ——
+    以前也挡着：先传完的几批没核对上，换完去新号里核对，全算「缺」，又从 PikPak 整批传一遍 */
+async function dbxHeld(env, fs, op) {
   const st = await dbxSwapGet(env);
-  return !!st && DBX_HOLD.has(st.step) && st.lease > Date.now() && fsIs(fs, st.remote);
+  return !!st && DBX_HOLD.has(st.step) && st.lease > Date.now() && fsIs(fs, st.remote) && !(st.step === 'wait' && /^(batch-)?verify$/.test(op || ''));
 }
 /** rclone 说的路径是不是这个远端：dropbox:auto、dropbox,chunk_size=48Mi:auto、dropbox{哈希}:auto */
 const fsIs = (fs, name) => { const s = String(fs || ''); return s.startsWith(name) && /^(?::|[,{].*:)/.test(s.slice(name.length)); };
@@ -3052,6 +3059,7 @@ async function dbxSwap(env, b) {
   if (n.c.type !== 'dropbox' || !n.c.token) { await dbxSwapPut(env, st, 'failed'); return no('ready', '准备好的新授权已经清掉了（隔太久了），重新拿一次授权码'); }
   /* 先占住（不再开新的），再看有没有在用的：反过来的话，看完到占住之间可能又开了一个 */
   const mode = b.stop ? 'stop' : b.wait ? 'wait' : 'swap';
+  if (mode !== 'wait' || !(st.lease > Date.now())) st.idle = 0;          // 中间断过（页面关了一阵）：这段时间可能又开过新的，从头数
   await dbxSwapPut(env, st, mode === 'swap' ? 'hold' : mode, 60000);
   const t0 = Date.now();
   let use = await dbxBusy(env, name);
@@ -3064,9 +3072,19 @@ async function dbxSwap(env, b) {
   }
   if (!Array.isArray(use)) { await dbxSwapPut(env, st, 'ready', 60000); return { status: 502, id: id, state: 'ready', retry: 1, error: '看不了有没有作业在用（' + dbxClean(use.error) + '），先没换，再点一次。原来的没动' }; }
   if (use.length) {
+    st.idle = 0; st.ran = 1;
     await dbxSwapPut(env, st, mode === 'swap' ? 'ready' : mode, 60000);
     return { ok: 0, id: id, state: mode === 'swap' ? 'inuse' : 'waiting', jobs: use.map(j => j.name || j.group).slice(0, 10), n: use.length,
       error: mode === 'swap' ? '新授权能用。有 ' + use.length + ' 个作业正在用 ' + name + '，要先停掉或者等它们传完' : '还在等 ' + use.length + ' 个作业' + (mode === 'stop' ? '停下来' : '传完') };
+  }
+  /* [936] 等到传完了：刚传完的先让请求添加核对完（还是原来的号），再换。没有等过作业的不用 */
+  if (mode === 'wait' && st.ran) {
+    st.idle = st.idle || Date.now();
+    const more = st.idle + DBX_SETTLE - Date.now();
+    if (more > 0) {
+      await dbxSwapPut(env, st, 'wait', 60000);
+      return { ok: 0, id: id, state: 'waiting', jobs: [], n: 0, settle: 1, error: '都传完了，等请求添加核对完就换，还要大约 ' + Math.ceil(more / 60000) + ' 分钟' };
+    }
   }
   await dbxSwapPut(env, st, 'swap', 90000);
   const o = await dbxCfg(env, name);
@@ -16356,7 +16374,7 @@ async function linkApi(request, env, p, ctx) {
     if (pkSwapOpen(sw) && PK_SWAP_BUSY.has(sw.step) && (sw.step !== 'stop' || pkSwapLive(sw)) || pkSwapJust(env, sw)) return json({ error: '在换 PikPak 账号，换完再来', code: 'switching', retry: 1 }, 503);
   }
   /* [932] 这个 Dropbox 正在换授权：先不开新的（和换 PikPak 账号一个码，请求添加本来就会等） */
-  if (DBX_GATED.has(p.slice(10)) && await dbxHeld(env, c.dropbox)) return json({ error: '在给 ' + c.dropbox + ' 换授权，换完再来', code: 'switching', retry: 1 }, 503);
+  if (DBX_GATED.has(p.slice(10)) && await dbxHeld(env, c.dropbox, p.slice(10))) return json({ error: '在给 ' + c.dropbox + ' 换授权，换完再来', code: 'switching', retry: 1 }, 503);
   const fail = (r) => json(Object.assign({ error: r.error || '出错了' }, linkWhy(r.error)), r.status || 502);   // [923] 带上 code
   /* [910] 路径只从这里拼：remote + auto + [/sub] + [/name]。sub 为空时和 909 一个字节都不差 */
   const at = (remote, name, sub) => remote + c.auto + (sub ? '/' + sub : '') + (name ? '/' + name : '');
@@ -16392,7 +16410,7 @@ async function linkApi(request, env, p, ctx) {
             if (!lr.ok) return json({ error: '没核对成 rclone 里有哪些远端（' + lr.error + '），这次没存' }, lr.status || 502);
             const have = new Set(known);
             const miss = more.filter(x => !have.has(x));
-            if (miss.length) return json({ error: 'rclone 里没有这些远端：' + miss.join('、') + '。先在面板「添加 Remote › 添加 Dropbox」里授权建好，再填这里。这次没存', missing: miss }, 400);
+            if (miss.length) return json({ error: 'rclone 里没有这些远端：' + miss.join('、') + '。先在面板「配置 › Remote 设置 › 新建 › Dropbox」里授权建好，再填这里。这次没存', missing: miss }, 400);
           }
           await tfCfgSave(env, clean);
         }
@@ -16537,7 +16555,11 @@ async function linkApi(request, env, p, ctx) {
       return json({ stats: st.ok ? st.data : { error: st.error }, jobs: jobs });
     }
     if (p === '/api/link/ping') {
-      const [r, acct] = await Promise.all([linkRc(env, 'core/version', {}, 15000), b.acct ? dbxNow(env, primary).catch(() => '') : '']);
+      /* [936] 问 Dropbox 是哪个账号最多等 4 秒：Dropbox 不回话的时候 ping 要 15 秒多，控制台等 20 秒，连着两轮就误报「传输连不上了」。
+         没等到的这一次不带，后台接着问完记下来，下一轮就有 */
+      const who = b.acct ? dbxNow(env, primary).catch(() => '') : '';
+      if (who && ctx && ctx.waitUntil) ctx.waitUntil(who);
+      const [r, acct] = await Promise.all([linkRc(env, 'core/version', {}, 15000), who && Promise.race([who, new Promise(res => setTimeout(() => res(''), 4000))])]);
       /* [913] 健康信息：ms = 这一次连 rclone 用了多久（含重试），retried = 重试了几次，via = 哪个入口答的，
          errors = 最近的错误（这个 isolate 记的 + KV 里存的，新的在前，最多 5 条），pass = 设没设密码，login = 面板登录开没开 */
       const h = { core: VER, build: BUILD, ms: r.ms, retried: r.retried || 0, via: r.via || '',
@@ -16656,7 +16678,10 @@ async function linkApi(request, env, p, ctx) {
       const total = parseInt(b.total, 10) || 0;
       if (!pr.total && total > 0) pr.total = total;
       const v = rnVerdict(pr, files.map(f => f.name));
+      /* [936] 片库列不出来的视频（.ts、.m2ts、.iso…；RN_LIB 照片库的 VIDEO_EXTS）有几个、什么格式：请求添加换下一个规格 */
+      const off = files.map(f => f.name).filter(n => RN_VID.test(n) && !RN_LIB.test(n));
       return json({ k: v.k, total: v.total || pr.total || 0, vids: v.vids || 0, have: v.have || [], miss: v.miss || [],
+                    ...(off.length ? { unplay: off.length, unext: [...new Set(off.map(n => (/\.[a-z0-9]+$/i.exec(n) || [''])[0].toLowerCase()))].slice(0, 4).join('、') } : {}),
                     other: (v.other || []).slice(0, 20), part: (v.part || []).slice(0, 20), ongoing: !!pr.ongoing && v.k !== 'ok',
                     bytes: files.reduce((s, f) => s + f.size, 0) });
     }
@@ -17478,6 +17503,7 @@ function rnFormat(p, tpl, lang, grp) {
    再按"集号该长什么样"逐级找；② 只认最有把握的那一级，找到就停 ——
    混着找等于把 5.1 的 1 和 E01 的 1 摆在一起投票。 */
 const RN_VID = /\.(mkv|mp4|avi|ts|m2ts|m2t|mts|mov|wmv|flv|f4v|webm|rmvb|rm|iso|mpg|mpeg|mpe|m4v|vob|3gp|asf|ogm|ogv|mk3d|divx|strm)$/i;
+const RN_LIB = /\.(mkv|mp4|m4v|mov|avi|webm)$/i;       // [936] 片库列得出、放得了的
 // 没下完的文件。见到就整个文件夹弃权 —— 删一个正在下的目录是最坏的结果
 const RN_PART = /\.(part|!qb|!ut|downloading|aria2|td|crdownload|tmp|bc!)$/i;
 
