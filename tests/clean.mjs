@@ -32,14 +32,15 @@ Object.assign(H.env, { ROOT_FOLDER: '/ram', TV_FOLDER: '/ram2', FILE_CACHE: new 
 
 /* 内存里的 Dropbox：files（小写路径 → 条目）；delete_v2 真的删（文件或整个文件夹），删过的记在 trash */
 const GB = 1024 ** 3, MB = 1024 ** 2, DAY = 86400_000;
-const D = { files: new Map(), log: [], trash: [], deleteFail: new Set(), run: new Map(), old: new Map(), linkFail: new Set(), readFail: new Set(), reads: 0, now: 0, peak: 0, lag: 0, delMode: new Map(), restoreBusy: 0, restoring: 0, au: new Map(), on: {} };
-/** 只有开头的 mkv：EBML 头 + Segment › Info › Duration（毫秒，TimestampScale 1e6）+ Tracks（au：每条音轨的语言，空的 = 没写） */
-function mkvHead(sec, au) {
+const D = { files: new Map(), log: [], trash: [], deleteFail: new Set(), run: new Map(), old: new Map(), linkFail: new Set(), readFail: new Set(), reads: 0, now: 0, peak: 0, lag: 0, delMode: new Map(), restoreBusy: 0, restoring: 0, au: new Map(), seg: new Map(), on: {} };
+/** 只有开头的 mkv：EBML 头 + Segment › Info › Duration（毫秒，TimestampScale 1e6）+ Tracks（au：每条音轨的语言，空的 = 没写）；size：Segment 写着自己多长 */
+function mkvHead(sec, au, size) {
   const el = (id, body) => { const b = Buffer.from(body); return Buffer.concat([Buffer.from(id, 'hex'), Buffer.from([0x40 | b.length >> 8, b.length & 255]), b]); };
   const f = Buffer.alloc(8); f.writeDoubleBE(sec * 1000);
   const info = el('1549a966', Buffer.concat([el('2ad7b1', [15, 66, 64]), el('4489', f)]));
   const tr = au ? [el('1654ae6b', Buffer.concat([el('ae', el('83', [1])), ...au.map(l => el('ae', Buffer.concat([el('83', [2]), ...(l ? [el('22b59c', Buffer.from(l))] : [])])))]))] : [];
-  return Buffer.concat([Buffer.from('1a45dfa380', 'hex'), el('18538067', Buffer.concat([info, ...tr]))]);
+  const seg = Buffer.concat([info, ...tr]), n = Buffer.alloc(8); n.writeBigUInt64BE(BigInt(size || seg.length) | 1n << 56n);
+  return Buffer.concat([Buffer.from('1a45dfa380', 'hex'), Buffer.from('18538067', 'hex'), n, seg]);
 }
 const iso = t => new Date(t).toISOString().replace(/\.\d{3}Z$/, 'Z');
 let seq = 0;
@@ -76,7 +77,7 @@ globalThis.fetch = async (input, init = {}) => {
     const p = decodeURIComponent(u.pathname.slice(1)); D.reads++; D.now++; D.peak = Math.max(D.peak, D.now);
     if (D.lag) await new Promise(r => setTimeout(r, D.lag)); D.now--;
     if (D.readFail.has(p)) return new Response('x', { status: 500 });
-    return new Response(mkvHead(D.run.get(p) ?? 6000, D.au.get(p)), { status: 206 });
+    return new Response(mkvHead(D.run.get(p) ?? 6000, D.au.get(p), D.seg.get(p)), { status: 206 });
   }
   if (u.host !== 'api.dropboxapi.com' || u.pathname === '/oauth2/token') return base(input, init);
   if (u.pathname === '/2/users/get_current_account') return Response.json({ account_id: 'dbid:x', email: 'x@example.com', account_type: { '.tag': 'pro' }, root_info: { '.tag': 'user', root_namespace_id: '1', home_namespace_id: '1' } });
@@ -216,13 +217,15 @@ const W = {
   dub: w2('', '冰雪奇缘.2013.2160p.mkv', '冰雪奇缘.2013.1080p.mkv', { dd: '国语配音版/' }), dc: w2('', 'Alien.1979.2160p.mkv', 'Alien.1979.1080p.mkv', { dd: "Alien.1979.Director's.Cut/" }),
   cd: w2('Tora.1970.2160p/CD1/', 'Tora.1970.2160p.mkv', 'Tora.1970.1080p.mkv', { dd: 'Tora.1970.1080p/CD2/' }), own: w2('', 'Own.Film.2024.2160p.mkv', 'Own.Film.2024.1080p.mkv', { dd: 'YUJIELAB.正版授权/' }),
   raw: w2('', '沙丘.2021.1080p.WEB-DL.mkv', '沙丘.2021.mkv', { k: 3, d: 20 }), en: w2('', 'Voice.Film.2020.2160p.mkv', 'Voice.Film.2020.1080p.mkv'), yue: w2('', 'Canton.Film.2020.2160p.mkv', 'Canton.Film.2020.1080p.mkv'),
-  one: w2('', 'Track.Film.2020.2160p.mkv', 'Track.Film.2020.1080p.mkv'), same: w2('', 'Both.Film.2020.2160p.mkv', 'Both.Film.2020.1080p.mkv')
+  one: w2('', 'Track.Film.2020.2160p.mkv', 'Track.Film.2020.1080p.mkv'), same: w2('', 'Both.Film.2020.2160p.mkv', 'Both.Film.2020.1080p.mkv'),
+  half: w2('', 'Broken.Film.2020.2160p.mkv', 'Broken.Film.2020.1080p.mkv'), year: w2('GITS (1995)/', 'GITS.2160p.mkv', 'GITS.1080p.mkv', { dd: 'GITS (2017)/' }),
+  nth: w2('指环王1/', 'LOTR.2160p.mkv', 'LOTR.1080p.mkv', { dd: '指环王2/' }), feat: w2('Alpha Story/', 'Feature.2160p.mkv', 'Feature.1080p.mkv', { dd: 'Beta Story/' }), two: w2('丙片/', 'Gamma.2160p.mkv', 'Gamma.1080p.mkv', { dd: 'Gamma/' })
 };
 const X2 = [put('/ram/Equal.Film.2020.1080p.mkv', 5 * GB), put('/ram/Equal.Film.2020.1080p (1).mkv', 5 * GB)]; X2[1].content_hash = X2[0].content_hash;
 const L3 = [put('/ram/Chain.Film.2020.2160p.mkv', 20 * GB), put('/ram/Chain.Film.2020.1080p.mkv', 8 * GB), put('/ram/Chain.Film.2020.720p.mkv', 3 * GB)];
 const R3 = ['Swap', 'Lock', 'Blind'].map(n => [put(`/ram/${n}.Film.2020.2160p.mkv`, 20 * GB), put(`/ram/${n}.Film.2020.1080p.mkv`, 5 * GB)]);
 let paths = await allPaths();
-ok(paths.length === 100 && paths.includes(M.hd.path_display), '开始：片库里的电影文件都在', paths.length);
+ok(paths.length === 110 && paths.includes(M.hd.path_display), '开始：片库里的电影文件都在', paths.length);
 const tvs = await tvList();
 const sp = p => tvs.find(s => String(s.path || '').toLowerCase() === p.toLowerCase());
 ok(sp(S.gap) && sp(S.gap).declared === 10 && sp(S.gap).episodes === 5, '开始：缺集的季在剧集表里（10 集只有 5 集）', tvs.map(s => [s.path, s.episodes, s.declared]));
@@ -542,11 +545,14 @@ for (const [n, a, b] of [['内封中英双语（字幕）', 'Coco.2017.2160p.mkv
 const pd = n => String(n).padStart(2, '0'), day = n => iso(Date.now() - n * DAY).slice(0, 10), upto = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
 const au = (e, ...l) => D.au.set(e.path_lower, l);
 au(W.en[0], 'eng'); au(W.en[1], 'eng', 'chi'); au(W.yue[0], 'chi'); au(W.yue[1], 'yue'); au(W.one[0], ''); au(W.one[1], 'eng', 'chi'); au(W.same[0], 'eng', 'zho'); au(W.same[1], 'eng', 'spa');
+D.seg.set(W.half[0].path_lower, 60 * GB);                                            // 开头写着整个文件 60 GB，实际只有 20 GB
+H.tmdb.movies.push(...['GITS', 'LOTR', 'Feature', 'Alpha Story', 'Beta Story'].map((x, i) => ({ id: 601 + i, title: x, query: x, date: '2001-01-01' })), { id: 606, title: '丙片', query: 'Gamma', q: ['丙片'], date: '2001-01-01' });
 const pair = ([k, d]) => ({ keep: k.path_display, drop: [d.path_display] });
 r = await clean({ movies: Object.values(W).map(pair) });
 for (const [k, re, n] of [['dub', /语言/, '「国语配音版」只写在文件夹上'], ['dc', /版本/, "「Director's Cut」只写在文件夹上"], ['cd', /分卷/, 'CD1 / CD2 只写在文件夹上'], ['own', /正版/, '正版授权写在文件夹上'], ['raw', /没写分辨率/, '要删的没写分辨率、又大得多'],
-  ['en', /音轨（中文）/, 'mkv 里写着：要删的有中文音轨、留下的只有英语'], ['yue', /音轨（粤语）/, 'mkv 里写着：要删的是粤语、留下的是国语'], ['one', /音轨/, '留下的只有一条没写语言的，要删的有英语和国语']]) ok(has(W[k][1].path_display) && re.test(why(r, W[k][1].path_display)), n + '：不删', why(r, W[k][1].path_display) || r.body);
-ok(r.body.deleted.length === 1 && !has(W.same[1].path_display), '留下的英语、国语都有：照删', r.body.deleted.map(x => x.path));
+  ['en', /音轨（中文）/, 'mkv 里写着：要删的有中文音轨、留下的只有英语'], ['yue', /音轨（粤语）/, 'mkv 里写着：要删的是粤语、留下的是国语'], ['one', /音轨/, '留下的只有一条没写语言的，要删的有英语和国语'], ['half', /读不出片长/, '留下的那份没传完（开头写着的比文件还长）'],
+  ['year', /1995.*2017/, '文件名都没写年份，文件夹写的是 1995 和 2017 两部'], ['nth', /第 1 部/, '第几部只写在文件夹上'], ['feat', /认不出/, '两个文件夹里都叫 Feature，文件夹的名字是两部片']]) ok(has(W[k][1].path_display) && re.test(why(r, W[k][1].path_display)), n + '：不删', why(r, W[k][1].path_display) || r.body);
+ok(r.body.deleted.length === 2 && !has(W.same[1].path_display) && !has(W.two[1].path_display), '留下的英语、国语都有：照删；文件名没写年份、文件夹一个中文名一个英文名的是同一部：照删', r.body.deleted.map(x => x.path));
 r = await clean({ movies: [pair(X2), pair([X2[1], X2[0]])] });
 ok(r.body.deleted.length === 0 && X2.every(x => has(x.path_display)), '互相矛盾的两对（你留我删、我留你删）：两份都在', r.body);
 r = await clean({ movies: [pair([L3[1], L3[2]]), pair([L3[0], L3[1]])] });
@@ -583,6 +589,12 @@ tv('六份', 'Six Parts', [[1, '2015-01-01', 12]]); for (const [i, g] of ['NTb',
 tv('错放', 'Wrong Folder', [[1, '2015-01-01', 8], [2, '2016-01-01', 10]]); N2.wrong = [files('/ram2/Wrong.Folder.S02.[全10集]', eps(1, 8)), /文件里写的是第 1 季/, '目录名写第 2 季、里面是第 1 季'];
 tv('上层更新', 'Still Going', [[1, '2015-01-01', 12]]); N2.going = [files('/ram2/Still.Going.S01.更新至09集.[全12集]/Season 1', eps(1, 9)), /还在更新/, '「更新至」写在上一层'];
 tv('上层授权', 'Placed Hand', [[1, '2015-01-01', 12]]); N2.hand = [files('/ram2/Placed.Hand.S01.[全12集].YUJIELAB.正版授权/Season 1', eps(1, 9)), /正版/, '「正版授权」写在上一层'];
+tv('某剧', 'Extra Show', [[1, '2015-01-01', 12]]); N2.extra = [files('/ram2/某剧.Extra.Show.2015.番外篇.[全5集]', eps(1, 3, i => `E${pd(i)}.mkv`)), /番外/, '番外篇单独一个目录，还在一周一集'];
+tv('两种语言', 'Two Tongues', [[1, '2015-01-01', 20]]); files('/ram2/Two.Tongues.S01.[全20集].国语.2160p', eps(1, 20), 5); N2.other = [files('/ram2/Two.Tongues.S01.[全20集].粤语.1080p', eps(1, 15)), /另有一份全的.*粤语/, '全的那份是国语、缺的这份是粤语'];
+tv('只看音轨', 'Header Tongue', [[1, '2015-01-01', 20]]); files('/ram2/Header.Tongue.S01.[全20集].2160p', eps(1, 20), 5); N2.track = [files('/ram2/Header.Tongue.S01.[全20集].1080p', eps(1, 15)), /另有一份全的.*音轨（粤语）/, '全的那份是国语、缺的这份是粤语（只写在 mkv 里）'];
+for (const e of D.files.values()) if (/header\.tongue/.test(e.path_lower)) au(e, /2160p\//.test(e.path_lower) ? 'chi' : 'yue');
+tv('主剧', 'Main Show', [[1, '2015-01-01', 10]]); const MAIN = files('/ram2/Main.Show.S01.2015.[全10集].1080p', eps(1, 8)); files('/ram2/Main.Show.S01.2015.番外.[全10集].1080p', eps(1, 10));
+tv('武林外传', 'Swordsman', [[1, '2006-01-02', 80]]); const WLWZ = files('/ram2/武林外传.2006.[全80集]', eps(1, 30, i => `E${pd(i)}.mkv`));
 tv('正在补', 'Being Filled', [[1, '2015-01-01', 6]]); const FILL = files('/ram2/Being.Filled.S01.[全6集]', eps(1, 4));
 const SHORT = [['真缺', 'Really Short', '', 20], ['真缺带年份', 'Short Year', '.2015', 18]].map(([z, e, y, n]) => (tv(z, e, [[1, '2015-01-01', n]]), files(`/ram2/${z}.${e.replace(' ', '.')}${y}.S01.[全20集]`, eps(1, 12))));
 H.tmdb.fail = p => /^\/tv\/\d+$/.test(p); await tvList(); H.tmdb.fail = null;       // 列剧集表那次 TMDB 详情没问成：total 都是 0
@@ -595,6 +607,8 @@ D.on.list = p => { if (p === SHORT[0].toLowerCase()) { D.on.list = null; files(F
 r = await clean({ seasons: [FILL, ...SHORT] }); D.on.list = null;
 ok(known(FILL) && /又变了/.test(why(r, FILL)), '季·刚核对完就补齐了：不删', r.body);
 ok(r.body.deleted.length === 2 && SHORT.every(d => !known(d)), '季·真缺集的照删（没写年份、集数对得上；写着年份、集数差两集）', r.body);
+r = await clean({ dry: true, seasons: [MAIN, WLWZ] });
+ok(r.body.would.length === 2 && r.body.would.every(x => !x.full), '季·正片缺集照删、番外那个目录不当「全的那份」；片名自己带「外传」的不算番外', r.body);
 
 // 同一季两份：其实不是同一版
 const U = {};
@@ -613,6 +627,7 @@ two('tiny', /十分之一/, '留的每集都是坏的小文件', '小文件', 'T
 two('head', /音轨（中文）/, 'mkv 里写着：要删的有中文音轨', '音轨甲', 'Audio One', null, '.S01.[全10集].2160p', eps(1, 10), '.S01.[全10集].1080p', eps(1, 10));
 two('len', /片长又对不上/, '同名、集数一样、没写年份，片长差 50 秒', '倚天测试', 'Heaven Sword', null, '.S01.[全10集].2160p', eps(1, 10), '.S01.[全10集].1080p', eps(1, 10));
 two('lost', /又变了/, '刚核对完，留下的那份没了', '留的没了', 'Lost Keep', null, '.S01.[全10集].2160p', eps(1, 10), '.S01.[全10集].1080p', eps(1, 10));
+two('extra', /番外/, '要删的那份是番外', '主剧两份', 'Extra Twice', null, '.S01.[全10集].2160p', eps(1, 10), '.S01.番外篇.[全10集].1080p', eps(1, 10));
 two('same', null, '', '同一部', 'Same One', null, '.S01.[全10集].2160p', eps(1, 10), '.S01.[全10集].1080p', eps(1, 10));
 for (const i of upto(1, 10)) { const f = d => `${d}/S01E${pd(i)}.mkv`.toLowerCase(); D.au.set(f(U.head[0]), ['eng']); D.au.set(f(U.head[1]), ['eng', 'chi']); D.run.set(f(U.len[1]), 5950); D.run.set(f(U.same[1]), 5998); }
 await tvList();
