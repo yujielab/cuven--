@@ -75,7 +75,8 @@ function finish() {
 // ── 小程序：一行一条命令 ─────────────────────────────────────────
 class App {
   constructor() {
-    this.p = spawn(bin, [], { stdio: ['pipe', 'pipe', 'ignore'], env: clean });
+    // Mac 上按中文系统来：轨道的名字是系统按系统语言起的
+    this.p = spawn(bin, MAC ? ['-AppleLanguages', '(zh-Hans)'] : [], { stdio: ['pipe', 'pipe', 'ignore'], env: clean });
     this.n = 0; this.wait = new Map();
     readline.createInterface({ input: this.p.stdout }).on('line', l => { let j; try { j = JSON.parse(l); } catch { return; } this.wait.get(j.id)?.(j); this.wait.delete(j.id); });
     this.p.on('exit', (c, s) => { this.dead = `exit ${c} ${s}`; for (const f of this.wait.values()) f({ error: this.dead }); });
@@ -147,9 +148,10 @@ async function plays(app, dav, file, kind, title) {
   ok(p.tracks.length === want.tracks.length && want.tracks.every(t => p.tracks.includes(t)) && !p.err, `${title}：放出来和原文件一包不差`, { want: want.n, got: p.n, err: p.err.slice(0, 300) });
   return o;
 }
-/** 只在 Mac 上：系统的播放器放一遍，一个一个来。subs：语言 → 该说的话；audio：有哪几种语言的音轨 */
+/** 只在 Mac 上：系统的播放器放一遍，一个一个来。subs：语言 → 该说的话；audio：有哪几种语言的音轨（空的 = 没写） */
 let turn = Promise.resolve();
-async function watch(app, url, title, { audio = [], subs = {}, size = '960,540' } = {}) {
+const NAMES = { zh: '中文', 'zh-Hans': '简体中文', en: '英语', ja: '日语', fr: '法语', und: '未知语言', '': '未知' };
+async function watch(app, url, title, { audio = [''], subs = {}, size = '960,540' } = {}) {
   if (!MAC) return;
   const [one, two = one] = Object.keys(subs);
   const steps = [{ play: 5, subtitle: one }, { seek: 20, play: 4.5, audio: audio[1] }, { seek: 8.3, play: 4.5, subtitle: two }];
@@ -162,7 +164,10 @@ async function watch(app, url, title, { audio = [], subs = {}, size = '960,540' 
   ok(Math.abs(r.duration - 36) < 0.3 && r.size?.join() === size, `${t}：时长、画面大小对`, [r.duration, r.size]);
   ok(!r.errors.length, `${t}：一条错误都没记`, r.errors);
   ok(r.audible.length === audio.length && audio.every(l => r.audible.some(a => a.lang.startsWith(l) && a.playable)), `${t}：音轨都在，都放得了`, r.audible);
-  ok(Object.keys(subs).every(l => r.legible.some(a => a.lang.startsWith(l))), `${t}：字幕都在`, r.legible);
+  // MP4 里每条字幕，系统都另列一条「只出强制字幕」的，App 不列它
+  const legible = r.legible.filter(a => !a.forced);
+  ok(legible.length === Object.keys(subs).length && Object.keys(subs).every(l => legible.some(a => a.lang.startsWith(l))), `${t}：字幕都在`, r.legible);
+  ok([...r.audible, ...legible].every(a => a.name === NAMES[a.lang]), `${t}：轨道的名字`, [...r.audible, ...legible].map(a => [a.lang, a.name]));
   for (const [i, s] of r.steps.entries()) {
     const n = `${t}：第 ${i + 1} 步`, lines = subs[i < 2 ? one : two];
     ok(s.to - s.from >= steps[i].play - 0.1 && Math.abs(s.from - (steps[i].seek ?? 0)) < 0.3, `${n}，从该在的地方放起`, s);
@@ -333,9 +338,16 @@ async function rich() {
   const o = await app.ask('open', { file: of('Tenet') }), m = await app.ask('open', { file: of('Home') });
   ok(o.index?.range === 'PQ' && o.index.audio.map(a => a.mode).join() === 'copy,copy,copy', 'HDR10：认得出来，三条音轨都原样放', o);
   ok(m.how === 'file' && /file\.mov$/.test(m.url), 'MOV：原样放', m);
-  await watch(app, o.url, 'HDR10', { audio: ['en', 'ja', 'fr'] });
+  // 没有 HDR 屏幕的 Mac 不肯放只有 HDR 一档的（-11868；手机都放得了）：主列表里不写 VIDEO-RANGE 再放，查的是分段和三种音轨
+  const sdr = http.createServer(async (q, r) => {
+    const x = await get(new URL('.' + q.url, o.url));
+    r.writeHead(x.code, { 'Content-Type': x.type });
+    r.end(q.url.endsWith('master.m3u8') ? x.text.replace(/,VIDEO-RANGE=\w+/g, '') : x.b);
+  });
+  await new Promise(r => sdr.listen(0, '127.0.0.1', r));
+  await watch(app, `http://127.0.0.1:${sdr.address().port}/master.m3u8`, 'HDR10', { audio: ['en', 'ja', 'fr'] });
   await watch(app, m.url, 'MOV');
-  app.end(); dav.close();
+  app.end(); dav.close(); sdr.closeAllConnections(); sdr.close();
 }
 
 await Promise.all([basic(), digest(), redirect()]);

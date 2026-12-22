@@ -35,19 +35,20 @@ final class Screening: NSObject, AVPlayerItemLegibleOutputPushDelegate {
         let s = Screening(u), t0 = Date()
         defer { s.player.replaceCurrentItem(with: nil) }
         while s.item.status == .unknown, Date().timeIntervalSince(t0) < 30 { await nap(0.02) }
-        var out: [String: Any] = ["ready": s.item.status == .readyToPlay, "after": tidy(Date().timeIntervalSince(t0))]
+        var out: [String: Any] = ["ready": s.item.status == .readyToPlay, "after": tidy(Date().timeIntervalSince(t0)), "hdr": AVPlayer.eligibleForHDRPlayback]
         guard s.item.status == .readyToPlay else { return out.merging(s.trouble()) { a, _ in a } }
         out["duration"] = tidy(s.item.duration.seconds)
         let audible = try? await s.item.asset.loadMediaSelectionGroup(for: .audible), legible = try? await s.item.asset.loadMediaSelectionGroup(for: .legible)
         func list(_ g: AVMediaSelectionGroup?) -> [[String: Any]] {
-            (g?.options ?? []).map { ["name": $0.displayName, "lang": $0.extendedLanguageTag ?? "", "playable": $0.isPlayable, "default": $0 == g?.defaultOption] }
+            (g?.options ?? []).map { ["name": $0.displayName, "lang": $0.extendedLanguageTag ?? "", "playable": $0.isPlayable, "default": $0 == g?.defaultOption,
+                                          "forced": $0.hasMediaCharacteristic(.containsOnlyForcedSubtitles)] }
         }
         out["audible"] = list(audible)
         out["legible"] = list(legible)
         var steps: [[String: Any]] = []
         for step in c["steps"] as? [[String: Any]] ?? [] {
             for (key, group) in [("audio", audible), ("subtitle", legible)] {
-                guard let l = step[key] as? String, let g = group, let o = g.options.first(where: { ($0.extendedLanguageTag ?? "").hasPrefix(l) }) else { continue }
+                guard let l = step[key] as? String, let g = group, let o = g.options.first(where: { ($0.extendedLanguageTag ?? "").hasPrefix(l) && !$0.hasMediaCharacteristic(.containsOnlyForcedSubtitles) }) else { continue }
                 s.item.select(o, in: g)
             }
             var one: [String: Any] = [:]
