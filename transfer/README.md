@@ -181,12 +181,12 @@ const t = head + '.' + b64u(new Uint8Array(await crypto.subtle.sign('HMAC', key,
 | --- | --- |
 | rclone 崩溃、被系统杀 | systemd `Restart=always`；925 的部署命令再加 `StartLimitIntervalSec=0`（反复崩也一直拉）、`OOMScoreAdjust=500`（内存不够先杀它，不杀 sshd） |
 | 内存 | 按内存收并发（924）；925 起开作业时、自查时远程设内存软上限（机器的六成），高过 80% 顺手回收一次；部署命令里也写 `GOMEMLIMIT` |
-| 磁盘 | 传输不落盘，会长的只有 `/root/panel.log`。925 的部署命令带 logrotate（20 MB、留 2 份）；**已经装好的机器**在面板「诊断与自修复 › 日志自动截断」里跑一次。远程做不了：日志文件是 rclone 启动时打开的，rc 改不了路径、也没有清空的接口；日志级别能远程改，但那是少记日志，出了事没处查，不自动做 |
+| 磁盘 | 传输不落盘，会长的只有 `/root/panel*.log`（部署命令写死了 `--log-file`，不走 journald）。925 的部署命令带 logrotate（20 MB、留 2 份）；**已经装好的机器**在面板「诊断与自修复 › 日志自动截断」里跑一次。远程做不了：日志文件是 rclone 启动时打开的，rc 改不了路径、也没有清空的接口；日志级别能远程改（`options/set` 的 `main.LogLevel`，当场生效，rclone 重启后回到启动参数那一级），但那是少记日志，出了事没处查，不自动做，要不要由站长定。933 起自查把 `panel` 开头的日志全算上（rclone 1.71.0 – 1.72.0 没设上限也会每 100 MB 切一份、旧的不删），算出一天长多少、多久写满；半年以上才写满的不叫人 |
 | 机器重启 | 服务 `enable` 了，Swap 写进 fstab，会自己起来 |
 | 证书 | Worker 走 HTTP 连 rclone，VPS 上没有证书，不会到期 |
 
-- `POST /api/link/health`：一次看完，回 `{ ok, version, up（秒）, starts（24 小时启动次数）, busy, disk: { total, free }, log: { bytes }, mem: { total, rclone, pct, hot }, load, did: [自己处理了什么], todo: [{ code, say }] }`。
-  `todo` 空 = 不用管；`code`：`disk`、`log`、`restarts`、`vps_down`。连不上回 5xx + `vps_down`。后台一小时问一次就够，`starts` 靠它攒。
+- `POST /api/link/health`：一次看完，回 `{ ok, version, up（秒）, starts（24 小时启动次数）, busy, disk: { total, free }, log: { bytes, files, rotate（自动截断装没装）, level, perDay, days（多久写满）}, mem: { total, rclone, pct, hot }, load, did: [自己处理了什么], todo: [{ code, say }] }`。
+  `todo` 空 = 不用管；`code`：`disk`、`log`、`debug`（日志开着 DEBUG）、`restarts`、`vps_down`。连不上回 5xx + `vps_down`。后台一小时问一次就够，`starts` 靠它攒。
 - `POST /api/link/restart { force? }`：让 rclone 退出、由 systemd 拉起，等它回来再答。有东西在传回 409；这边从不自己重启（没用 systemd 装的话，退出了没人拉）。
 - `POST /api/link/now`：在跑的作业各在传什么。`stop` 多收 `{ group }`（老 rclone 问不出作业号）。
 
@@ -519,7 +519,7 @@ Worker 每次调用最多同时开 6 个连接，多出来的要排队。`vpsFet
 
 ## 部署现状 / 运维要点
 
-**现状**：仓库里是 932，线上是不是这一版用 `/version` 核对。[请求添加](../request/README.md) 2.9 用到的都在这一版里：批量传输和剧集区（910），整理的 `left`、单项 copy 的 `retry: 1`（911）。
+**现状**：仓库里是 933，线上是不是这一版用 `/version` 核对。[请求添加](../request/README.md) 2.9 用到的都在这一版里：批量传输和剧集区（910），整理的 `left`、单项 copy 的 `retry: 1`（911）。
 请求添加按 `ping` 回的 `caps` 决定走不走批量、剧集区，30 分钟问一次。
 
 **部署 / 换版本**
@@ -558,7 +558,7 @@ Worker 每次调用最多同时开 6 个连接，多出来的要排队。`vpsFet
 node transfer/tests/run.mjs
 ```
 
-rclone rc 全部模拟，不需要网络和 VPS，也不用装依赖。共十七组（现在 23 + 11 + 13 + 162 + 16 + 42 + 18 + 35 + 28 + 27 + 59 + 35 + 117 + 78 + 47 + 167 + 92 项）：
+rclone rc 全部模拟，不需要网络和 VPS，也不用装依赖。共十八组（现在 23 + 11 + 13 + 162 + 16 + 42 + 18 + 35 + 28 + 27 + 59 + 35 + 117 + 78 + 47 + 14 + 167 + 92 项）：
 - `link.mjs`：接口的基本功能；914 的单项复制参数（分块、缓冲、`transfers` 的上下限和默认、`SizeOnly` 合进同一个 `_config`）。
 - `retry.mjs`：52x 重试、备用入口、批量接口。
 - `verify.mjs`：逐个文件核对、补传换来源。
@@ -584,6 +584,7 @@ rclone rc 全部模拟，不需要网络和 VPS，也不用装依赖。共十七
 - `swap.mjs`（925）：换账号整条路（顺利、登不上、流量也用完、停不下来、慢、换到一半坏了退回去、同一个账号、没有 `auto`、WebDAV 对不上）、`health`、`restart`、`/api/panel`。
 - `ongoing.mjs`（930）：还在更新的季怎么改名。服务器和页面两份解析过同一张表；片库那边用真的 `Stream_v25.js` 里的 `tvParseName` 读改好的名字；文件补齐了才写 `[Full-N]`。
 - `reauth.mjs`（932）：给已有的 Dropbox 重新授权。六种没成的情况原来的都一点没动；回包丢了、换到一半 VPS 没了；有作业在用时停掉再换 / 传完再换；两个页面同时换；留下的临时远端；令牌不漏。
+- `logs.mjs`（933）：自查怎么看日志。切出来的旧日志也算、多久写满、什么时候才叫人、不认识的文件不看、只看不改。
 - `mobile.mjs`（931）：用真的浏览器在 402×874、466×678（折起的 iPhone Duo）、360×740 上打开面板。每个页签、每块折叠展开以后：不横向溢出、能点的都有 44×44、字不小于 13、输入框不小于 16、说明气泡装得下自己的字；深色下字看得清、当场切换；看在传的并停一个、全部停止、新的 Dropbox 授权各走一遍，数点几下。没装 Playwright 就跳过。
 - `with-tj.mjs`（928）：和请求添加的联合测试。真的 `transfer/worker.js` + 真的 `request/worker.js`（要 3.5.1 起，`TJ_WORKER=路径` 换一份，仓库里的不到就跳过），两边走真的 `/api/link/*`；假的只有 rclone rc、PikPak、Dropbox、影片库、片库、D1 / KV，时间是假的。
   走一部电影、一季剧、一批；每一步上换 PikPak 账号（换成、换不成、停不下来、退回去、再换回来）；rclone 重启、作业号从头数；KV 读到旧的；VPS 连不上 1 小时；流量用完、人机验证、Dropbox 满了 / 问不到。`TF_FROM=旧版 worker.js` 多跑一组「旧版跑到一半换成现在这版」。`ONLY=名字` 只跑几条，`LOUD=1` 打印每一次调用。

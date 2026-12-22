@@ -56,11 +56,10 @@ globalThis.fetch = async (url, init) => {
     case 'operations/copyfile': JOBS[id] = { group: b._group, finished: true, success: !PROBE.error, error: PROBE.error }; return okj({ jobid: id });
     case 'operations/stat': {
       if (/^cuven-check-/.test(b.remote)) { const o = /webdav/.test(name) ? LAG ? '' : { 'wd-old': 'old@example.com', 'wd-new': 'new@example.com' }[c.user] : userOf(c); return okj({ item: (ROOT[o] || new Set()).has(b.remote) ? { IsDir: true } : null }); }
-      if (fs === '/root') return okj({ item: LOG == null ? null : { Size: LOG } });
       if (name === 'pikpak' && BREAK === 'read' && c.user === 'new@example.com') return rcErr('failed: unauthenticated');
       return okj({ item: list() ? { ID: 'AUTO-' + (userOf(c) || name).split('@')[0] } : null });
     }
-    case 'operations/list': { const l = list(); return l ? okj({ list: l.map((n, i) => ({ Path: n, Name: n, Size: 100 - i })) }) : rcErr('directory not found', 404); }
+    case 'operations/list': { if (fs === '/root') return okj({ list: LOG == null ? [] : [{ Name: 'panel.log', Size: LOG }] }); const l = list(); return l ? okj({ list: l.map((n, i) => ({ Path: n, Name: n, Size: 100 - i })) }) : rcErr('directory not found', 404); }
     case 'operations/rmdir': (ROOT[userOf(c)] || new Set()).delete(b.remote); return okj({});
     case 'operations/mkdir': if (/^cuven-check-/.test(b.remote)) { (ROOT[userOf(c)] = ROOT[userOf(c)] || new Set()).add(b.remote); return okj({}); } FILES[userOf(c)] = []; return okj({});
     case 'operations/about': return fs === '/' ? okj(DISK) : okj({ total: 1e13, used: 1, free: 1e13 - 1 });

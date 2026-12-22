@@ -2417,6 +2417,8 @@
 //    · 新授权先建成临时远端、读一次根目录，通了才一次换掉令牌那几项，别的设置不动；没成的换回去
 //    · 有作业在用：停掉再换，或者传完再换；换的那一会儿不开新的（503 switching）。手机断网服务器照样做完
 //    · 面板跟着系统走深色：颜色收成样式表开头的变量，深色只在末尾改变量；浅色一点没变。画图的颜色用 onScheme 定，当场切换
+//  933 VPS 自查把日志看全：panel 开头的都算（rclone 1.71.0 – 1.72.0 每 100 MB 切一份、旧的不删），一天长多少、多久写满、
+//      自动截断装没装、什么级别；半年以上才写满的不叫人。只看，不改级别、不删文件
 //  注意: Worker 出站仅支持 HTTP 端口 80/8080/8880/2052/2082/2086/2095
 //        因此 VPS 面板服务默认跑在 8080
 // ============================================================
@@ -2490,7 +2492,7 @@ function isBlockedHost(host) {
 /* 版本标识单一来源。核心名与编号分开存，是因为编号每次都动、名字不动；
    拼好的 VER 同时供 /version、关于卡、window.Cuven 三处消费，不会走散。 */
 const CORE  = 'Cuven Bangkok';
-const BUILD = '932 / (S)';
+const BUILD = '933 / (S)';
 const VER   = CORE + ' ' + BUILD;
 
 export default {
@@ -14793,6 +14795,7 @@ const LINK_RC = new Set([
   'operations/about',                                                  // [913] about：两边网盘的容量
   'config/listremotes',                                                // [915] 存「更多 Dropbox 目标」前核对远端在不在
   'core/memstats', 'core/transferred',                                 // [924] 估内存占用；一个作业里每个文件传了多少
+  'options/get',                                                       // [933] 自查：日志是什么级别（只读，只取 LogLevel）
   'core/stats-delete'                                                  // [920] pikpak-probe 探完删掉自己的统计组
 ]);
 
@@ -16120,9 +16123,43 @@ const linkCfgAutoMissing = '换好了，但这个账号里 auto 文件夹不在�
 /* ══════════════════ [925] VPS 自查 ══════════════════
    没有人盯一个月，机器上会坏的几样，一次看完：磁盘（rclone 传输不落盘，写磁盘的只有它自己的日志）、内存、是不是反复重启、连不连得上。
    能自己处理的当场处理（垃圾回收、内存软上限），要人动手的写进 todo：{ code, say }。只读，不删 VPS 上的任何文件 */
+/* [933] 日志：一共多大、多久写满、要不要人管（以前只看 panel.log 一个文件、过 1 GB 就叫人）。
+   · rclone 1.71.0 – 1.72.0 有个毛病：没设 --log-file-max-size（-1）时本该一直写一个文件，却每 100 MB 切一份 panel-<时间>.log，
+     旧的一份都不删。只看 panel.log 的话永远不到 100 MB，盘却在满。所以 panel 开头的全算
+   · 多久写满：每 6 小时记一次大小（KV，只有数字），只加变大的部分（截断过的不倒扣），看够 12 小时才算
+   · 半年以上才写满的不叫人；自动截断装了没有看 /etc/logrotate.d/cuven-panel 在不在
+   · 级别只看不改：rclone 的 options/set 能当场改 LogLevel，但 INFO 每传完一个文件才写一行，写得多的是出错那些行，降到 NOTICE 照样有 ——
+     省不下多少，出事时却少了线索。要不要远程改由站长定 */
+async function tfLogs(env, L, R, O, disk) {
+  if (!L.ok) return null;
+  const fs = ((L.data || {}).list || []).filter(f => f && !f.IsDir && /^panel.*\.log/.test(String(f.Name || '')));
+  if (!fs.length) return null;
+  const out = { bytes: fs.reduce((s, f) => s + (Number(f.Size) || 0), 0), files: fs.length };
+  if (R.ok) out.rotate = (R.data || {}).item ? 1 : 0;
+  const lv = O.ok ? ((O.data || {}).main || {}).LogLevel : null;                // 回的是名字；万一是数字，照源码里的顺序（6 = INFO，7 = DEBUG）。别的设置不看
+  if (lv != null) out.level = typeof lv === 'number' ? ({ 3: 'ERROR', 4: 'WARNING', 5: 'NOTICE', 6: 'INFO', 7: 'DEBUG' })[lv] || String(lv) : String(lv).slice(0, 12).toUpperCase();
+  let h = []; if (env.CFG) { try { const v = JSON.parse(await env.CFG.get('tf:logs') || '[]'); if (Array.isArray(v)) h = v; } catch (e) {} }
+  h = h.filter(x => Date.now() - x.at < 14 * 86400000);
+  const last = h[h.length - 1];
+  const all = h.concat({ at: Date.now(), b: out.bytes });
+  if (!last || Date.now() - last.at >= 6 * 3600000) { if (env.CFG) { try { await env.CFG.put('tf:logs', JSON.stringify(all.slice(-60)), { expirationTtl: 15 * 86400 }); } catch (e) {} } }
+  const span = all[all.length - 1].at - all[0].at;
+  if (span >= 12 * 3600000) {
+    let up = 0; for (let i = 1; i < all.length; i++) up += Math.max(0, all[i].b - all[i - 1].b);
+    out.perDay = Math.round(up / span * 86400000);
+    if (disk && out.perDay > 0) out.days = Math.min(9999, Math.floor(disk.free / out.perDay));
+  }
+  const slow = out.perDay != null && (out.days == null || out.days > 180);
+  /* 装了自动截断的每天才看一次，一天内长过头是正常的：过 1 GB 才算没管住 */
+  if (out.rotate === 1 ? out.bytes > 1024 ** 3 : !slow && (out.bytes > 1024 ** 3 || out.days != null && out.days <= 60)) out.need = 1;
+  return out;
+}
 async function tfHealth(env) {
-  const [V, S, M, D, L] = await linkPool(['core/version', 'core/stats', 'core/memstats', 'operations/about', 'operations/stat'], 4, p =>
-    linkRc(env, p, p === 'operations/about' ? { fs: '/' } : p === 'operations/stat' ? { fs: '/root', remote: 'panel.log' } : {}, 12000));
+  const [V, S, M, D, L, R, O] = await linkPool([['core/version'], ['core/stats'], ['core/memstats'], ['operations/about', { fs: '/' }],
+    /* [933] 只问 panel 开头的日志，别的文件名不看 */
+    ['operations/list', { fs: '/root', remote: '', _filter: { IncludeRule: ['/panel*.log*'] }, opt: { filesOnly: true, noMimeType: true } }],
+    ['operations/stat', { fs: '/etc/logrotate.d', remote: 'cuven-panel' }],
+    ['options/get', { blocks: 'main' }]], 4, q => linkRc(env, q[0], q[1] || {}, 12000));
   const todo = [], did = [];
   if (!V.ok) return { ok: 0, error: V.error, code: 'vps_down', status: V.status,
     todo: [{ code: 'vps_down', say: 'VPS 上的 rclone 没回应。systemd 会自己拉起它，等两分钟再看；一直不回就到云厂商那边重启机器，再不行在面板「诊断与自修复」里照着做' }] };
@@ -16138,10 +16175,12 @@ async function tfHealth(env) {
   }
   const r = D.ok ? tfRoom(D.data) : null;
   out.disk = r && !r.unknown ? { total: r.total, free: r.free } : null;
-  out.log = L.ok && (L.data || {}).item ? { bytes: Number(L.data.item.Size) || 0 } : null;
+  out.log = await tfLogs(env, L, R, O, out.disk);
   if (out.disk && (out.disk.free < 1024 ** 3 || out.disk.free < out.disk.total * 0.05))
     todo.push({ code: 'disk', say: 'VPS 磁盘只剩 ' + linkGb(out.disk.free) + (out.log && out.log.bytes > 5e8 ? '，其中 rclone 的日志占 ' + linkGb(out.log.bytes) : '') + '。写满以后 rclone 存不了续期的令牌，两边网盘会陆续登不上' });
-  else if (out.log && out.log.bytes > 1024 ** 3) todo.push({ code: 'log', say: 'rclone 的日志有 ' + linkGb(out.log.bytes) + '，没有自动截断：面板「诊断与自修复」里跑一次「日志自动截断」' });
+  else if (out.log && out.log.need) todo.push({ code: 'log', say: 'rclone 的日志有 ' + linkGb(out.log.bytes) + '（' + out.log.files + ' 个文件）'
+    + (out.log.days != null ? '，照现在的速度 ' + out.log.days + ' 天写满磁盘' : '') + (out.log.rotate === 1 ? '。自动截断装了，但没管住' : '，没有自动截断') + '：面板「诊断与自修复」里跑一次「日志自动截断」' });
+  if (out.log && out.log.level === 'DEBUG') todo.push({ code: 'debug', say: 'rclone 的日志开着 DEBUG：长得很快，还会把参数（可能有密码）写进日志。查完问题记得调回 INFO：面板「诊断与自修复」里重写一次服务' });
   /* 什么时候启动的：和上次记的差一分钟以上 = 重启过。一天里 3 次以上多半是内存不够被系统杀了 */
   const up = S.ok ? Number((S.data || {}).elapsedTime) || 0 : 0;
   if (up > 0) {
