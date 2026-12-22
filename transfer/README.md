@@ -1,6 +1,6 @@
 # Cuven Transfer Worker（transfer.cuven.us）
 
-当前版本 **934**（版本号 `Cuven Bangkok 934 / (S)`）。线上跑的是哪一版，浏览器打开 `https://transfer.cuven.us/version` 就能看到，不经过页面脚本。
+当前版本 **935**（版本号 `Cuven Bangkok 935 / (S)`）。线上跑的是哪一版，浏览器打开 `https://transfer.cuven.us/version` 就能看到，不经过页面脚本。
 
 PikPak → Dropbox 的传输面板，加上给[请求添加 Worker](../request/README.md) 用的服务端接口。代码见 [`worker.js`](worker.js)。
 
@@ -105,7 +105,7 @@ const t = head + '.' + b64u(new Uint8Array(await crypto.subtle.sign('HMAC', key,
 
 - `POST /api/link/pikpak-auth { user, pass }`：换 / 重新登录 PikPak 账号，925 起分步走，见「换 PikPak 账号（925）」。
 - `POST /api/link/pikpak-check {}`：两边各 `operations/stat` 一次 auto，回 `{ pikpak: { ok, exists, id } , webdav: { ok, exists }, auto }`（看不到时有 `error`）。
-  远端整个没了（机器重装过）也回 `exists: 0`，另带 `missing: 1`（934）：账户控制台存着账号的，看见以后自己推过来，`pikpak:` 就建回来了。
+  远端整个没了（机器重装过）也回 `exists: 0`，另带 `missing: 1`（935）：账户控制台存着账号的，看见以后自己推过来，`pikpak:` 就建回来了。
   控制台拿 `pikpak.id` 和请求添加 `/admin/api/pk` 回的 `auto.id` 比，不一样就推一次 `pikpak-auth`。
 - `POST /api/link/about {}`：两边网盘的容量（`operations/about`，两边同时问、各 30 秒），回 `{ dropbox: { ok, total, used, free, trashed }, pikpak: {...} }`，单位字节，网盘没回的项是 `null`；问不到的那边是 `{ ok: 0, error }`。控制台拿它做容量预测。
 
@@ -197,7 +197,7 @@ const t = head + '.' + b64u(new Uint8Array(await crypto.subtle.sign('HMAC', key,
 | 内存 | 按内存收并发（924）；925 起开作业时、自查时远程设内存软上限（机器的六成），高过 80% 顺手回收一次；部署命令里也写 `GOMEMLIMIT` |
 | 磁盘 | 传输不落盘，会长的只有 `/root/panel*.log`（部署命令写死了 `--log-file`，不走 journald）。925 的部署命令带 logrotate（20 MB、留 2 份）；**已经装好的机器**在面板「诊断与自修复 › 日志自动截断」里跑一次。远程做不了：日志文件是 rclone 启动时打开的，rc 改不了路径、也没有清空的接口；日志级别能远程改（`options/set` 的 `main.LogLevel`，当场生效，rclone 重启后回到启动参数那一级），但那是少记日志，出了事没处查，不自动做，要不要由站长定。933 起自查把 `panel` 开头的日志全算上（rclone 1.71.0 – 1.72.0 没设上限也会每 100 MB 切一份、旧的不删），算出一天长多少、多久写满；半年以上才写满的不叫人 |
 | 机器重启 | 服务 `enable` 了，Swap 写进 fstab，会自己起来 |
-| 机器重装、换了一台 | 装回 rclone 就连得上，网盘的登录却没了，什么都传不动。934 起自查说出来少了哪几个、去哪儿建（`remote_missing`）；怎么从头建一台见「机器重装了、换了一台」 |
+| 机器重装、换了一台 | 装回 rclone 就连得上，网盘的登录却没了，什么都传不动。935 起自查说出来少了哪几个、去哪儿建（`remote_missing`）；怎么从头建一台见「机器重装了、换了一台」 |
 | 证书 | Worker 走 HTTP 连 rclone，VPS 上没有证书，不会到期 |
 
 - `POST /api/link/health`：一次看完，回 `{ ok, version, up（秒）, starts（24 小时启动次数）, busy, disk: { total, free }, log: { bytes, files, rotate（自动截断装没装）, level, perDay, days（多久写满）}, mem: { total, rclone, pct, hot }, load, did: [自己处理了什么], todo: [{ code, say }], missing?: ['pikpak:', …] }`。
@@ -536,7 +536,7 @@ Worker 每次调用最多同时开 6 个连接，多出来的要排队。`vpsFet
 
 ## 部署现状 / 运维要点
 
-**现状**：仓库里是 934，线上是不是这一版用 `/version` 核对。[请求添加](../request/README.md) 2.9 用到的都在这一版里：批量传输和剧集区（910），整理的 `left`、单项 copy 的 `retry: 1`（911）。
+**现状**：仓库里是 935，线上是不是这一版用 `/version` 核对。[请求添加](../request/README.md) 2.9 用到的都在这一版里：批量传输和剧集区（910），整理的 `left`、单项 copy 的 `retry: 1`（911）。
 请求添加按 `ping` 回的 `caps` 决定走不走批量、剧集区，30 分钟问一次。
 
 **部署 / 换版本**
@@ -615,7 +615,7 @@ rclone rc 全部模拟，不需要网络和 VPS，也不用装依赖。共十九
   - `stats` 去掉问的这一次自己。
 - `limits.mjs`（923）：流量用完 / Dropbox 满了的 `code`、看见了就停作业（收尾、没停成、换 isolate 还认得）、开之前看装不装得下、`tfRoom` 的各种怪数、远端名字宽松收、`remotes` 不带令牌。
 - `load.mjs`（924）：按内存收并发、内存紧的减半和放开、写死的并发和提醒、`about` 的错误分类、每一项传了多少字节。
-- `swap.mjs`（925）：换账号整条路（顺利、登不上、流量也用完、停不下来、慢、换到一半坏了退回去、同一个账号、没有 `auto`、WebDAV 对不上）、`health`（934：远端没了的说得出少了哪几个、去哪儿建；正在换账号的、没问到名单的不说）、`restart`、`/api/panel`。
+- `swap.mjs`（925）：换账号整条路（顺利、登不上、流量也用完、停不下来、慢、换到一半坏了退回去、同一个账号、没有 `auto`、WebDAV 对不上）、`health`（935：远端没了的说得出少了哪几个、去哪儿建；正在换账号的、没问到名单的不说）、`restart`、`/api/panel`。
 - `ongoing.mjs`（930）：还在更新的季怎么改名。服务器和页面两份解析过同一张表；片库那边用真的 `Stream_v25.js` 里的 `tvParseName` 读改好的名字；文件补齐了才写 `[Full-N]`。
 - `reauth.mjs`（932）：给已有的 Dropbox 重新授权。六种没成的情况原来的都一点没动；回包丢了、换到一半 VPS 没了；有作业在用时停掉再换 / 传完再换；两个页面同时换；留下的临时远端；令牌不漏。
 - `dbxlib.mjs`（934）：把登录交给片库。个人号、团队令牌（成员一起交）、没有 `refresh_token` / App Key / Secret、授权被收回、App 少了权限、Dropbox 自己出错和限流；片库不收、不认口令、还是旧版、让跳走、连不上、认成了别的账号；rclone 和 Dropbox 出错。最后把所有回包、日志、KV 查一遍：没有口令、登录、令牌、邮箱。

@@ -308,7 +308,7 @@ await call('health'); skew += 3600000; [s, j] = await call('health');
 ok(j.todo.map(x => x.code).sort().join() === 'disk,restarts' && /日志占/.test(j.todo[0].say) && j.did.includes('gc') && j.starts === 3, '磁盘快满、反复重启：说得出来；内存高顺手回收', j);
 ERR['core/version'] = 'down'; [s, j] = await call('health');
 ok(s >= 500 && j.code === 'vps_down' && j.todo.length === 1, '连不上：vps_down', [s, j]);
-/* [934] 机器重装过、换过：rclone 起来了、连得上，网盘的登录没了。以前自查照样说没事 */
+/* [935] 机器重装过、换过：rclone 起来了、连得上，网盘的登录没了。以前自查照样说没事 */
 const lost = () => (j.todo.find(x => x.code === 'remote_missing') || {}).say || '';
 const KSRC = () => JSON.parse(env.CFG.m.get('tf:src') || 'null');
 next(); CONF = {}; [s, j] = await call('health');

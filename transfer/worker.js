@@ -2423,8 +2423,9 @@
 //    · /api/link/dbxlib：把第一个 Dropbox 目标的登录从 rclone 直接交给片库，片库从那以后在这个号里读 /auto。
 //      登录、令牌、邮箱、片库的口令不进回包、日志、KV；片库的地址写死。面板用不了它（ping 的 caps 有 dbxlib）
 //    · dbxtest 每个目标多回 acct（账号的编号，和片库的算法一样）：控制台拿来比是不是同一个号
-//    · 机器重装过、换过，rclone 起来了、网盘的登录却没了：自查说出来少了哪几个、去哪儿建（remote_missing），以前照样说没事。
-//      pikpak-check 遇到远端没了回 exists: 0：控制台存着账号的会自己推过来，pikpak: 不用人管。README 有从头建一台的清单
+//  935 机器重装过、换过，rclone 起来了、网盘的登录却没了：自查说出来少了哪几个、去哪儿建（remote_missing），以前照样说没事
+//    · pikpak-check 遇到远端没了回 exists: 0：控制台存着账号的会自己推过来，pikpak: 不用人管。README 有从头建一台的清单
+//    · Dropbox 的授权被收回：当场续一次再问，续不上的说去哪儿重新授权；Dropbox 自己出错、限流的不叫人重新授权
 //  注意: Worker 出站仅支持 HTTP 端口 80/8080/8880/2052/2082/2086/2095
 //        因此 VPS 面板服务默认跑在 8080
 // ============================================================
@@ -2498,7 +2499,7 @@ function isBlockedHost(host) {
 /* 版本标识单一来源。核心名与编号分开存，是因为编号每次都动、名字不动；
    拼好的 VER 同时供 /version、关于卡、window.Cuven 三处消费，不会走散。 */
 const CORE  = 'Cuven Bangkok';
-const BUILD = '934 / (S)';
+const BUILD = '935 / (S)';
 const VER   = CORE + ' ' + BUILD;
 
 export default {
@@ -2859,14 +2860,14 @@ async function dbxRefresh(cid, csec, rt) {
       body: 'grant_type=refresh_token&refresh_token=' + encodeURIComponent(rt), signal: AbortSignal.timeout(15000) });
   } catch (e) { return { error: '连不上 Dropbox 续令牌（网络波动或超时）' }; }
   const d = await r.json().catch(() => ({}));
-  /* [934] Dropbox 自己出错、限流：授权没坏，别叫人去重新授权 */
+  /* [935] Dropbox 自己出错、限流：授权没坏，别叫人去重新授权 */
   if (r.status === 429 || r.status >= 500) return { error: 'Dropbox 这会儿续不了令牌（HTTP ' + r.status + '），过几分钟再试' };
   return d.access_token ? { tok: String(d.access_token) }
     : { error: '令牌续不上（' + String(d.error_description || d.error || 'HTTP ' + r.status).slice(0, 120) + '）：到传输面板「配置」里给它重新授权' };
 }
 
 /* [922] 远端设置（config/get 读出来的）里能用的 access token：过期、或一分钟内过期，就用 refresh_token 续一个
-   （不写回 rclone，它自己会续）。[934] again = 看着没过期，Dropbox 却不认：直接续。回 { tok } 或 { error } */
+   （不写回 rclone，它自己会续）。[935] again = 看着没过期，Dropbox 却不认：直接续。回 { tok } 或 { error } */
 async function dbxCfgTok(cf, again) {
   let tk = {}; try { tk = JSON.parse(cf.token || '{}') || {}; } catch (e) {}
   const tok = String(tk.access_token || '');
@@ -16229,7 +16230,7 @@ async function tfLogs(env, L, R, O, disk) {
   if (out.rotate === 1 ? out.bytes > 1024 ** 3 : !slow && (out.bytes > 1024 ** 3 || out.days != null && out.days <= 60)) out.need = 1;
   return out;
 }
-/* [934] 传输要用的远端，机器上还有没有。机器重装过、换过：rclone 起来了、连得上，网盘的登录却没了，片子一条都传不动，
+/* [935] 传输要用的远端，机器上还有没有。机器重装过、换过：rclone 起来了、连得上，网盘的登录却没了，片子一条都传不动，
    以前自查照样说没事。没问到、回的不像名单的不下结论。都在回 null，不在回 { missing: ['pikpak:', …], say } */
 async function tfGone(env, c, L) {
   const l = L.ok ? (L.data || {}).remotes : 0;
@@ -16397,7 +16398,7 @@ async function linkApi(request, env, p, ctx) {
       if (!name) return json({ error: '原生 PikPak 远端的名字不对（RC_PIKPAK 要写成「名字:」）' }, 500);
       const look = async (remote) => {
         const r = await linkRc(env, 'operations/stat', { fs: remote, remote: c.auto, opt: { noModTime: true, noMimeType: true } }, 20000);
-        /* [934] 远端整个没了（机器重装过）：里面的 auto 当然也不在，回 exists: 0 —— 控制台看见「不在」会把存着的账号推过来，pikpak: 自己就建回来了。
+        /* [935] 远端整个没了（机器重装过）：里面的 auto 当然也不在，回 exists: 0 —— 控制台看见「不在」会把存着的账号推过来，pikpak: 自己就建回来了。
            以前当成没读到，一直等 */
         if (r.rc && /didn't find section in config/i.test(r.error || '')) return { ok: 0, exists: 0, missing: 1, error: 'VPS 上没有 ' + remote + ' 这个远端（机器重装过、换过都会这样）' };
         if (!r.ok) return { ok: 0, error: String(r.error || '出错了').slice(0, 300) };

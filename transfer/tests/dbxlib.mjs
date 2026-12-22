@@ -212,7 +212,7 @@ ok(j.ok === 0 && /internal_error/.test(j.error) && !sent.length, 'Dropbox 出错
 
 // ── 谁能用、怎么认 ──
 await fresh();
-[s, j] = await call('ping'); ok(j.caps.includes('dbxlib') && j.core.includes('934'), 'ping 的 caps 有 dbxlib', [j.caps, j.core]);
+[s, j] = await call('ping'); ok(j.caps.includes('dbxlib') && j.core.includes('935'), 'ping 的 caps 有 dbxlib', [j.caps, j.core]);
 await dbxlib(); [s, j] = await call('ping', {});
 ok(!(j.errors || []).some(e => /dbxlib/.test(e.path)), '接上了不留错误记录', j.errors);
 const src = (await import('node:fs')).readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'worker.js'), 'utf8');
