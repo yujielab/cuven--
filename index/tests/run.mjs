@@ -1956,7 +1956,7 @@ console.log('\n■ 重试匹配 / 重置年份 / 重算汇总 / 压实码本 / �
   ok(rsy && rsy.done, '重算汇总：' + (rsy && rsy.msg));
   verify(I.c, r2, W, '压实 + 重算之后的不变量');
   const dg = await (await I.call('/api/diagnose')).json();
-  const fails = dg.checks.filter(c => c.level === 'fail').map(c => c.name + '：' + c.detail);
+  const fails = dg.checks.filter(c => c.level === 'fail' && c.id !== 'idx.year').map(c => c.name + '：' + c.detail);   // idx.year 看日历，v7.7 那一节单独测
   ok(!dg.error && !fails.length, `体检跑通：${dg.checks.length} 项，${dg.verdict}${fails.length ? '；' + fails.join('；') : ''}`);
   void films;
 }
@@ -2306,6 +2306,364 @@ console.log('\n■ v7.6 内存：附件 / 帖子页太大不读进来；比对�
   const e2 = k.rowKeys(row(2, '星际穿越', 'Interstellar', false));
   ok(e1.keys.length && e2.keys.length && k.KEYC.size === 1 && !k.KEYC.has(1) && k.KEYC.has(2),
     '比对键：索引里存了的（现在是全部）现算、不常驻；要跑 canon() 的才缓存（KEYC ' + k.KEYC.size + ' 条）');
+}
+
+console.log('\n■ v7.7 新的一年自己从论坛学、更早的年份轮着看');
+{
+  const DAY = 86400e3, YK = 'movie_nianfen', TK = 'tv_shangyingshijian_3';
+  const MID = { 2026: 33, 2025: 32, 2024: 31, 2023: 30, 2022: 29, 2021: 28, 2020: 26, 2019: 25 }, TID = { 2026: 23, 2025: 22, 2024: 21, 2023: 20, 2022: 19, 2021: 18, 2020: 17 };
+  const { env, r2, W } = H.makeEnv({ PLAN: 'free' });
+  W.forum.filters = { 44: { ykey: YK, ids: { ...MID } }, 2: { ykey: TK, ids: { ...TID } } };
+  W.forum.boards['44'] = {}; W.forum.boards['2'] = {};
+  const NAME = { 2027: '元旦大片', 2026: '北方来信', 2025: '风的形状', 2024: '山中旧事', 2023: '海边一夜', 2022: '雪线之上', 2021: '长街灯火', 2020: '南城往事' };
+  const post = (y, v) => ({ tid: y * 100 + v, title: `${NAME[y]}.Film.${y}.${['2160p', '1080p', '720p'][v % 3]}.WEB-DL.H265 ${10 + v}GB` });
+  for (const y of Object.keys(NAME)) {
+    W.tmdb.movie.push({ id: +y, title: NAME[y], original_title: 'Film ' + y, release_date: y + '-05-01', poster_path: '/p.jpg', popularity: 30, vote_average: 7, vote_count: 100 });
+    if (MID[y]) W.forum.boards['44'][YK + '=' + MID[y]] = [post(+y, 1)];
+  }
+  for (const y of Object.keys(TID)) W.forum.boards['2'][TK + '=' + TID[y]] = [];
+  W.forum.boards['2'][TK + '=23'] = [{ tid: 9501, title: '长夜将明[全12集][中文字幕].Long.Night.S01.2026.2160p.WEB-DL.H265 40GB' }];
+  W.tmdb.tv.push({ id: 11, name: '长夜将明', original_name: 'Long Night', first_air_date: '2026-10-01', popularity: 9, vote_average: 7, vote_count: 9 }, { id: 12, name: '春日新剧', original_name: 'Spring Show', first_air_date: '2027-01-05', popularity: 9, vote_average: 7, vote_count: 9 });
+  let asked = [];
+  W.forum.fail = (u) => { const q = u.searchParams; if (q.get('mod') === 'forumdisplay' && (q.has(YK) || q.has(TK))) asked.push(q.get(YK) || 'tv' + q.get(TK)); return null; };
+  let I = H.isolate(env, W);
+  const to = (t) => { I.clock.off = t - Date.now(); r2.clockOff = I.clock.off; };
+  const day = async () => { asked = []; await I.cron(); await I.settle(); I.clock.off += DAY; return asked.slice(); };
+  const get = async (p) => { const r = await I.call(p); return [r.status, await r.json()]; };
+  const vers = async (y) => { const [s, j] = await get('/api/link/versions?id=' + y); return s === 200 ? j.items.length : 0; };
+  to(Date.UTC(2026, 11, 20, 20));
+  for (let i = 0; i < 12; i++) await day();
+  ok((await get('/api/state'))[1].done && await vers(2026) === 1 && await vers(2020) === 1, '先把 2020 到 2026 建完');
+
+  /* 更早的年份：2023 / 2022 / 2021 / 2020 各多一个版本，最新三年每天都看，更早的一天看一个 */
+  for (const y of [2023, 2022, 2021, 2020]) W.forum.boards['44'][YK + '=' + MID[y]].unshift(post(y, 2));
+  const olds = [];
+  for (let i = 0; i < 4; i++) { const a = await day(); olds.push(a.filter(x => ['30', '29', '28', '26'].includes(x)).join('+')); if (!['33', '32', '31'].every(x => a.includes(x))) olds.push('最新三年没看全：' + a); }
+  ok(olds.length === 4 && new Set(olds).size === 4 && olds.every(x => /^\d+$/.test(x)), '最新三年每天看，更早的一天轮一个：' + olds.join(' → '));
+  ok((await Promise.all([2023, 2022, 2021, 2020].map(vers))).every(n => n === 2), '2020 到 2023 年的片出了新版本，四天之内都收进来（以前永远不知道）');
+  I.clock.off -= DAY - 3600e3; asked = []; await I.call('/api/incremental'); I.clock.off += DAY - 3600e3;
+  ok(asked.includes('33') && !asked.some(x => ['30', '29', '28', '26'].includes(x)), '同一天再跑一次增量：更早的年份不再多看');
+
+  /* 一年里新帖太多，一次看不完：记住页码，第二天接着看（同一年） */
+  W.forum.perPage = 5;
+  for (let v = 3; v < 23; v++) W.forum.boards['44'][YK + '=30'].unshift(post(2023, v));
+  const pages = [];
+  W.forum.fail = (u) => { const q = u.searchParams; if (q.get(YK) === '30') pages.push(q.get('page') || '1'); return null; };
+  for (let i = 0; i < 6; i++) { await I.cron(); await I.settle(); I.clock.off += DAY; }
+  ok(await vers(2023) >= 16 && new Set(pages.slice(0, 5)).size === 5, `更早的一年多了 20 个新帖、一页 5 个：分两天看完（页码 ${pages.join(' ')}），一个不漏`);
+  const dt = (await get('/api/detail?id=2023&own=all'))[1]; ok(dt.movie && r2.json(NS + 'movies.json').m[2023][8] === 22, '2023 年那一部 22 个帖子都在');
+  W.forum.perPage = 20;
+
+  /* 更早的一年一下多了 26 部没见过的片，免费计划一次认不完：没轮到认的排进留底队列，之后的定时任务接着认，不等下次轮到 */
+  const HX = '甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳午未申酉戌亥天地玄黄';
+  for (let i = 0; i < 26; i++) {
+    W.tmdb.movie.push({ id: 5000 + i, title: '旧片' + HX[i], original_title: 'Old ' + i, release_date: '2021-05-01', poster_path: '/p.jpg', popularity: 9, vote_average: 7, vote_count: 100 });
+    W.forum.boards['44'][YK + '=28'].unshift({ tid: 700000 + i, title: `旧片${HX[i]}.Old.${i}.2021.1080p.WEB-DL.H265 9GB` });
+  }
+  const got = () => Object.keys(r2.json(NS + 'movies.json').m).filter(k => +k >= 5000 && +k < 5026).length;
+  let first = 0, waits = 0; for (let i = 0; i < 5; i++) { await day(); if (!first && got()) { first = got(); waits = (r2.json(NS + 'state.json').pend || {}).wait || 0; } }
+  ok(first > 0 && first < 26 && waits === 26 - first && got() === 26, `更早的一年多了 26 部没见过的片：当天认 ${first} 部、${waits} 部排队，之后几天全认完`);
+
+  /* 元旦：论坛还没开 2027 → 不猜编号，体检 1 月 15 日以前不吵、以后要人看 */
+  asked = []; W.forum.fail = (u) => { const q = u.searchParams; if (q.get('mod') === 'forumdisplay' && (q.has(YK) || q.has(TK))) asked.push(q.get(YK) || 'tv' + q.get(TK)); return null; };
+  const known = new Set([...Object.values(MID).map(String), ...Object.values(TID).map(x => 'tv' + x)]);
+  const year = async () => { const [, d] = await get('/api/diagnose'); return d.checks.find(c => c.id === 'idx.year'); };
+  to(Date.UTC(2027, 0, 5, 20)); await I.cron(); await I.settle();
+  let y1 = await year(); ok(y1.level === 'ok' && !y1.human && /还没开 2027 年（电影、剧集）/.test(y1.detail), '1 月 5 日论坛还没开 2027：体检不吵（' + y1.detail + '）');
+  const br = (await get('/api/build?year=2027'))[1];
+  to(Date.UTC(2027, 0, 20, 20)); await I.cron(); await I.settle();
+  y1 = await year(); ok(y1.level === 'fail' && !y1.auto && /年份/.test(y1.human) && /2027 年的新帖子收不进来/.test(y1.detail), '1 月 20 日还没有：体检不正常，写明要人做什么（' + y1.detail + '）');
+  ok(/未知年份 2027/.test(br.error || '') && asked.every(x => known.has(x)) && !r2.json(NS + 'state.json').years[2027], '没有编号的年份一次也不去要（论坛会回没筛选过的整版），也不留下空的一年');
+
+  /* 论坛开了 2027（编号不是顺着排的）：当天学到、当天就收，编号和年份都进 state */
+  W.forum.filters[44].ids[2027] = 41; W.forum.filters[2].ids[2027] = 27;
+  W.forum.boards['44'][YK + '=41'] = [post(2027, 2), post(2027, 1)];
+  W.forum.boards['2'][TK + '=27'] = [{ tid: 9601, title: '春日新剧[全8集][中文字幕].Spring.Show.S01.2027.2160p.WEB-DL.H265 30GB' }];
+  const y2 = await year(); ok(y2.level === 'fail' && /（剧集）/.test(y2.detail) && !/电影/.test(y2.detail), '体检那一页上已经看得到电影的 2027：只说剧集（' + y2.detail + '）');
+  await day(); await day();
+  const s27 = r2.json(NS + 'state.json');
+  ok(s27.yids && s27.yids[2027] === 41 && await vers(2027) === 2 && asked.every(x => known.has(x) || x === '41' || x === 'tv27'), '论坛一开 2027 就学到编号 41，2027 年的片收进来了');
+  ok(r2.json('idx/tv/state.json').yids[2027] === 27 && (await get('/api/link/versions?src=tv&id=12'))[0] === 200, '剧集版块的 2027（编号 27）也一样');
+  ok((await year()).level === 'ok', '学到以后体检这一项正常');
+  const cat = (await get('/api/catalog?year=2027&ystrict=1&own=all&min=0'))[1];
+  ok(cat.total === 1 && cat.years[0] === 2027, '目录筛 2027 年有片，回包带上年份给页面');
+
+  /* 被挤出前三的 2024 还会轮到；新的 isolate 从 state 里认得 2027；重算汇总、重建都不丢 */
+  W.forum.boards['44'][YK + '=31'].unshift(post(2024, 2));
+  I = H.isolate(env, W); I.clock.off = r2.clockOff = Date.UTC(2027, 0, 25, 20) - Date.now();
+  const st = (await get('/api/state'))[1]; ok(st.years[0].year === 2027 && st.years.length === 8 && st.done, '新的 isolate：/api/state 的年份从 2027 起');
+  for (let i = 0; i < 5; i++) await day();
+  ok(await vers(2024) === 2, '2024 被挤出最新三年以后还会轮到，新版本照样收');
+  for (let i = 0; i < 10; i++) if ((await get('/api/repair?do=resync'))[1].done) break;
+  verify(I.c, r2, W, '重算汇总之后 2027 年的片还在');
+  ok(r2.json(NS + 'movies.json').m[2027] && await vers(2027) === 2, '重算汇总不丢 2027 年');
+  await get('/api/repair?do=rebuildSource&sure=1');
+  ok(r2.json(NS + 'state.json').yids[2027] === 41, '重建本源索引：学到的编号留着');
+
+  /* 只信对得上的一排：有一年对不上、只有一年对得上、别的下拉框里的年份，都不学 */
+  const X = I.X || I.c, a = (y, id) => `<a href="forum.php?fid=44&amp;${YK}=${id}">${y}</a>`;
+  ok(X.yearsIn && JSON.stringify(X.yearsIn(a(2026, 33) + a(2025, 32) + a(2027, 41))) === '{"2027":41}', '认得出：两年对得上');
+  ok([a(2026, 33) + a(2027, 41), a(2026, 33) + a(2025, 32) + a(2024, 99) + a(2027, 41), a(2026, 33) + a(2025, 32) + a(2027, 33), '<option value="1">2027</option><option value="2">2026</option><option value="3">2025</option>', ''].every(h => X.yearsIn(h) === null), '对不上的不学：只有一年对得上、有一年编号变了、两年同一个编号、别的下拉框');
+  ok(JSON.stringify(X.yearsIn('<select><option value="0">不限</option></select><select name="s"><option value="41">2027年</option><option value="33" selected>2026年</option><option value="32">2025年</option></select>')) === '{"2027":41}', '下拉框写法也认');
+  /* 页面的年份条 */
+  const pg = fs.readFileSync(H.SRC_FILE, 'utf8'), cut = (n) => { const i = pg.indexOf('function ' + n + '('); return pg.slice(i, pg.indexOf('\n}\n', i) + 2); };
+  const P = vm.createContext({ S: { src: 'movie', year: '' }, SRCS: { movie: { years: [2026, 2025, 2024] } }, document: { el: { innerHTML: '' }, getElementById() { return this.el; } } });
+  vm.runInContext('function yearList(){ return SRCS[S.src].years; }' + cut('yearChips') + cut('moreYears'), P);
+  vm.runInContext('moreYears([{year:2027},{year:2026}]); moreYears([2027,2026]); moreYears(null);', P);
+  ok(P.SRCS.movie.years.join() === '2027,2026,2025,2024' && /data-y="2027"/.test(P.document.el.innerHTML), '页面：年份条多出 2027（只加一次）');
+}
+
+console.log('\n■ v7.7 片名：贴着汉字的字母、英文名前面的数字；认错的帖子不给出去');
+{
+  const { env, r2, W } = H.makeEnv();
+  const I = H.isolate(env, W, { expose: ['dropCaches'] }), X = I.c;
+  const T = [
+    ['哆啦A梦：大雄的宇宙小战争2021[国粤日多音轨/简繁字幕].Doraemon.the.Movie.Nobita\'s.Little.Star.Wars.2021.2022.1080p.BluRay.x265 10.34GB', '哆啦A梦：大雄的宇宙小战争2021', 'Doraemon the Movie Nobita\'s Little Star Wars'],
+    ['我的SHINee世界[中文字幕].My.SHINee.World.2023.1080p.WEB-DL.H264.AAC 6.21GB', '我的SHINee世界', 'My SHINee World'],
+    ['99个月亮[中文字幕].99.Moons.2022.1080p.WEB-DL 5GB', '99个月亮', '99 Moons'],
+    ['惊变28年2：白骨圣殿[简繁英字幕].28.Years.Later.The.Bone.Temple.2026.2160p.WEB-DL 20GB', '惊变28年2：白骨圣殿', '28 Years Later The Bone Temple'],
+    ['歪心狼对阵ACME[简繁英字幕].Coyote.vs.Acme.2026.2160p.BluRay 24GB', '歪心狼对阵ACME', 'Coyote vs Acme'],
+    ['多喜一家人[60帧率版本].60FPS.2026.2160p.WEB-DL 9GB', '多喜一家人', null],
+    ['三体X.Three.Body.X.2024.1080p 1GB', '三体X', 'Three Body X'],
+    ['名侦探柯南M28：星云之谜.Detective.Conan.2025.1080p 1GB', '名侦探柯南M28：星云之谜', 'Detective Conan'],
+    ['12.Years.a.Slave.2013.1080p.BluRay 9GB', '12 Years a Slave', '12 Years a Slave'],
+    ['为奴十二年.12.Years.a.Slave.2013.1080p.BluRay 9GB', '为奴十二年', '12 Years a Slave'],
+    ['对面恶女看过来.10.Things.I.Hate.About.You.1999.1080p 9GB', '对面恶女看过来', '10 Things I Hate About You'],
+    /* 这些和以前切得一样 */
+    ['沙丘Dune.Part.Two.2024.2160p.WEB-DL 10GB', '沙丘', 'Dune Part Two'],
+    ['沙丘DUNE.PART.TWO.2024.2160p.WEB-DL 10GB', '沙丘', 'DUNE PART TWO'],
+    ['飞驰人生 2 Pegasus 2 2024 1080p WEB-DL 6GB', '飞驰人生 2', 'Pegasus 2'],
+    ['飞驰人生2.Pegasus.2.2024.1080p.WEB-DL 6GB', '飞驰人生2', 'Pegasus 2'],
+    ['F1：狂飙飞车.F1.The.Movie.2025.2160p.WEB-DL 20GB', 'F1：狂飙飞车', 'F1 The Movie'],
+    ['X战警.X-Men.2000.1080p.BluRay 9GB', 'X战警', 'X-Men'],
+    ['A.I.人工智能.A.I.Artificial.Intelligence.2001.1080p.BluRay 9GB', 'A.I.人工智能', 'A I Artificial Intelligence'],
+    ['Re:从零开始的异世界生活.Re.Zero.2016.1080p 9GB', 'Re:从零开始的异世界生活', 'Re Zero'],
+  ];
+  const wrong = T.filter(([t, cn, la]) => { const p = X.parseTitle(t); return p.cn !== cn || p.latin !== la; }).map(([t]) => { const p = X.parseTitle(t); return t.slice(0, 20) + ' → ' + p.cn + ' / ' + p.latin; });
+  ok(!wrong.length, `片名切对 ${T.length} 种写法（贴着汉字的字母归中文名、英文名前面的数字留着、续集号不动）${wrong.length ? '：' + wrong.join('；') : ''}`);
+
+  const pick = (t, cand, o = { yearLocked: true }) => { const p = X.parseTitle(t); return X.pickTMDB([{ poster_path: '/x', popularity: 90, ...cand }], p.cn, p.latin, p.years, o); };
+  ok(!pick(T[0][0], { id: 1, title: '哆啦A梦生日SP：大雄的行星探查任务 & 魔术道具的用途', original_title: 'ドラえもん誕生日スペシャル', release_date: '2021-09-04' })
+    && !pick(T[1][0], { id: 2, title: '我的过错', original_title: 'Culpa mía', release_date: '2023-06-08' }), '宇宙小战争不认成生日特别节目、我的SHINee世界不认成我的过错（以前切成「哆啦」「我的」，都认错了）');
+  ok(!pick('电锯人[全12集][中文字幕].Chainsaw.Man.S01.2022.1080p.WEB-DL 20GB', { id: 3, name: '电锯人 总集篇', original_name: 'チェンソーマン 総集篇', first_air_date: '2022-09-05' }, { tv: true })
+    && !pick('绝命毒师[全13集].Breaking.Bad.2010.1080p 30GB', { id: 4, title: '绝命毒师 幕后特辑', original_title: 'The Making of Breaking Bad', release_date: '2010-05-01' })
+    && pick('电锯人 总集篇[中文字幕].Chainsaw.Man.The.Compilation.2022.1080p 8GB', { id: 3, title: '电锯人 总集篇', original_title: 'チェンソーマン 総集篇', release_date: '2022-09-05' })
+    && pick('幕后玩家.A.or.B.2018.1080p 6GB', { id: 5, title: '幕后玩家', original_title: '幕后玩家', release_date: '2018-04-27' }), '总集篇、幕后特辑不收正片的帖子；总集篇自己的帖子、片名里本来就有「幕后」的照认');
+
+  /* 版本表：认错的老行（以前认进来的，没人再核对） */
+  W.forum.boards['44'] = { 'movie_nianfen=31': [
+    { tid: 501, title: '甲片[简繁英字幕].Aaa.Movie.2024.2160p.WEB-DL.H265 12GB' },
+    { tid: 502, title: '乙片[中文字幕].Bbb.2024.1080p.WEB-DL.H264 5GB' },
+    { tid: 503, title: '丙片[中文字幕].Ccc.2024.2160p.WEB-DL.H265 20GB' },
+    { tid: 504, title: '丁片[中文字幕].2024.2160p.BluRay.REMUX 60GB' },
+  ] };
+  ['甲片', '乙片', '丙片', '丁片'].forEach((n, i) => W.tmdb.movie.push({ id: 9000 + i, title: n, original_title: n, release_date: '2024-05-01', poster_path: '/p.jpg', popularity: 9, vote_average: 7, vote_count: 100 }));
+  await buildAll(I);
+  /* 把四条都挂到同一部片名下，再把片名和帖子名换成要测的 */
+  const rows = [
+    '超级无敌掌门狗：最强复仇鹅[简繁英字幕].Wallace.&.Gromit.Vengeance.Most.Fowl.2024.2160p.WEB-DL.H265 12GB',   // 片名对得上
+    '敌[简繁字幕].Teki.Cometh.2024.1080p.BluRay.x264 11GB',                                                       // 中英文都是别的片
+    '酷狗宝贝：企鹅复仇记[中文字幕].Wallace.and.Gromit.2024.1080p.WEB-DL.H264 6GB',                               // 另一个中文名，英文对得上
+    '阿高与阿狗[中文字幕].2024.2160p.BluRay.REMUX 60GB',                                                          // 只有另一个中文名：说不准
+  ];
+  const film = { title: '超级无敌掌门狗：最强复仇鹅', original_title: 'Wallace & Gromit: Vengeance Most Fowl' };
+  W.tmdb.movie[0] = { ...W.tmdb.movie[0], ...film, en: film.original_title };
+  const list = async (id = 9000, src = 'movie') => (await (await I.call('/api/link/versions?src=' + src + '&id=' + id)).json());
+  const real = X.movieRows; let shown = rows;
+  X.movieRows = async () => shown.map((t, i) => ({ tid: 501 + i, title: t, score: 100 - i, spec: 0, mb: 1000 + i * 700 }));
+  const mv = r2.json(NS + 'movies.json'); mv.m[9000][0] = film.title; mv.m[9000][1] = film.original_title; await r2.put(NS + 'movies.json', JSON.stringify(mv)); I.k.dropCaches();
+  W.tmdb.fail = () => new Response('{}', { status: 503 });
+  let v = await list();
+  ok(v.items.map(x => x.tid).join() === '501,503,502,504' && v.items[2].doubt && v.items[3].doubt && !v.skipped, 'TMDB 问不到英文名：对不上的先留着，排到最后');
+  W.tmdb.fail = null; W.tmdb.calls = 0;
+  v = await list(); const c1 = W.tmdb.calls; await list();
+  ok(v.items.map(x => x.tid).join() === '501,503,504' && v.items[2].doubt === 1 && !v.items[0].doubt && v.skipped.length === 1 && v.skipped[0].tid === 502 && v.skipped[0].why === 'other', '「敌 Teki Cometh」不再挂在超级无敌掌门狗名下给出去；换了中文名的照给；只有另一个中文名、说不准的排最后');
+  ok(c1 === 1 && W.tmdb.calls === 1, '英文名和各地译名只问一次 TMDB，记住');
+  /* 片名全对得上：不多问 TMDB，回包和以前一样 */
+  shown = [rows[0], rows[2]]; W.tmdb.movie[0].id = 9000; W.tmdb.calls = 0; v = await list();
+  ok(W.tmdb.calls === 0 && !v.skipped && !JSON.stringify(v).includes('doubt'), '都对得上：不问 TMDB，回包不多一个字');
+  /* 片名靠别名对上：TMDB 的译名里有 */
+  const mv2 = r2.json(NS + 'movies.json'); mv2.m[9001][0] = '三位一体：核灭边缘'; mv2.m[9001][1] = '三位一體'; await r2.put(NS + 'movies.json', JSON.stringify(mv2)); I.k.dropCaches();
+  Object.assign(W.tmdb.movie[1], { title: '三位一体：核灭边缘', original_title: '三位一體', en: 'Trinity', alternative_titles: { titles: [{ title: 'The Trinity Test' }] }, translations: { translations: [{ data: { title: '核潜密令' } }] } });
+  shown = ['核潜密令[简繁英字幕].Trinity.2024.2160p.WEB-DL 12GB', '核潜密令[中文字幕].2024.1080p.WEB-DL 6GB', '师兄啊师兄[中文字幕].Shi.Xiong.2024.1080p.WEB-DL 6GB'];
+  v = await list(9001);
+  ok(v.items.map(x => x.tid).join() === '501,502' && !v.items.some(x => x.doubt) && v.skipped[0].tid === 503, '另一个中文名、英文名对得上的照给（英文名从 TMDB 问来）；译名里有的也认');
+  /* 特辑名下的正片 */
+  const mv3 = r2.json(NS + 'movies.json'); mv3.m[9002][0] = '电锯人 总集篇'; mv3.m[9002][1] = 'チェンソーマン 総集篇'; await r2.put(NS + 'movies.json', JSON.stringify(mv3)); I.k.dropCaches();
+  shown = ['电锯人[中文字幕].Chainsaw.Man.2024.1080p.WEB-DL 40GB', '电锯人 总集篇[中文字幕].Chainsaw.Man.The.Compilation.2024.1080p.WEB-DL 8GB'];
+  v = await list(9002);
+  ok(v.items.map(x => x.tid).join() === '502' && v.skipped[0].tid === 501, '总集篇名下挂着的正片不给出去');
+  X.movieRows = real;
+}
+
+console.log('\n■ v7.7 帖子写着这部、种子是另一部：不推，换下一个');
+{
+  const { env, W } = H.makeEnv({ PIKPAK_USER: 'me@pk.test', PIKPAK_PASS: 'pk-secret' });
+  W.pk.folders.push({ id: 'f-auto', name: 'auto', parent: '' });
+  const tor = (n) => H.torrent({ name: n, length: 9, 'piece length': 16384, pieces: Buffer.alloc(20, n.length) });
+  const at = (aid, n) => ({ aid, name: aid + '.torrent', bytes: tor(n).bytes });
+  const FOOL = '愚者之夜[全12集][简繁英字幕].Fool.Night.S01.1080p.NF.WEB-DL.H264 20GB', SUGAR = '【本站首发】方糖之声[全10集][中文字幕].The.Sound.of.Sugar.Cubes.S01.1080p.WEB-DL.H264';
+  const TH = W.forum.threads;
+  TH[81001] = { title: FOOL, attach: [at('W1', SUGAR)] };
+  TH[81002] = { title: FOOL, attach: [at('W2', '【本站首发】愚者之夜[全12集][简繁英字幕].Fool.Night.S01.1080p.NF.WEB-DL.H264')] };
+  TH[81003] = { title: FOOL, attach: [at('W3', 'Fool.Night.S01.1080p.NF.WEB-DL')] };
+  TH[81004] = { title: FOOL, attach: [at('W4', 'disc1')] };
+  TH[81005] = { title: FOOL, attach: [at('W5', SUGAR), at('W5b', '愚者之夜.Fool.Night.S01E01-E12.1080p')] };
+  TH[81006] = { title: FOOL, attach: [at('W6', SUGAR)], magnets: ['magnet:?xt=urn:btih:' + '6'.repeat(40)] };
+  TH[81007] = { title: FOOL, magnets: ['magnet:?xt=urn:btih:' + '7'.repeat(40) + '&dn=The.English.Patient.1996.1080p.BluRay'] };
+  TH[81008] = { title: FOOL, magnets: ['magnet:?xt=urn:btih:' + '8'.repeat(40) + '&dn=Fool+Night+S01+1080p'] };
+  TH[81009] = { attach: [at('W9', SUGAR)] };                            // 页面上认不出标题：用请求添加带来的
+  TH[81010] = { attach: [at('W10', SUGAR)] };                           // 两边都没有：没法比，照推
+  const I = H.isolate(env, W, { expose: ['ntLoad'] });
+  const push = async (iso, items) => (await iso.call('/api/pikpush?src=tv', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ parent: 'f-auto', items }) })).json();
+  const nt = async () => JSON.parse(await env.KV.get('nt') || '{}');
+  const a = (await push(I, [{ tid: 81001, name: '愚者之夜 第1季' }, { tid: 81002 }, { tid: 81003 }, { tid: 81004 }])).items;
+  ok(!a[0].ok && !a[0].retry && /种子附件/.test(a[0].err) && /另一部/.test(a[0].err) && W.pk.tasks.length === 3, '帖子写「愚者之夜」、种子里是「方糖之声」：不建云下载任务，回「' + a[0].err + '」，不叫请求添加重试（它接着试下一个版本）');
+  ok(a[1].ok && a[2].ok && a[3].ok, '名字对的照推：带站名前缀的、只有英文名的；「disc1」这种看不出是什么的也照推');
+  const b = (await push(I, [{ tid: 81005 }, { tid: 81006 }, { tid: 81007 }, { tid: 81008 }])).items;
+  ok(b[0].ok && b[1].ok && b[1].btih === '6'.repeat(40) && !b[2].ok && /另一部/.test(b[2].err) && b[3].ok, '第一个附件错了用第二个；附件错了用帖子里的磁力；磁力自己写着另一部的也不推');
+  const c = (await push(I, [{ tid: 81009, t: FOOL }, { tid: 81010 }])).items;
+  ok(!c[0].ok && /另一部/.test(c[0].err) && c[1].ok, '帖子页上认不出标题：用请求添加带来的版本标题比；两边都没有就照推');
+  await I.settle();
+  let n = await nt();
+  ok(['81001', '81007', '81009'].join() === Object.keys(n).join() && Object.values(n).every(x => x[0] === 'wrong' && x[2] === FOOL), '记进 nt（wrong，带着帖子名），推成的不记');
+  const f = (await (await I.call('/api/fetch?src=tv', { method: 'POST', body: JSON.stringify({ items: [{ tid: 81001, name: 'x' }] }) })).json()).items[0];
+  await I.settle();
+  ok(f.ok && (await nt())[81001], '页面上取这个种子还取得到，但不把「挂错了」的记号去掉');
+
+  /* 版本表不再给它；体检里数得到 */
+  TH[81011] = { title: '歪心狼对阵ACME[简繁英字幕].Coyote.vs.Acme.2025.2160p.WEB-DL.H265 24GB', attach: [at('W11', '英国病人[简繁英字幕].The.English.Patient.1996.2160p.BluRay.x265')] };
+  W.tmdb.movie.push({ id: 900081, title: '歪心狼对阵ACME', original_title: 'Coyote vs. Acme', release_date: '2025-08-01', poster_path: '/f.jpg', popularity: 50, vote_average: 7, vote_count: 900 });
+  W.forum.boards['44'] = { 'movie_nianfen=32': [{ tid: 81011, title: TH[81011].title }, { tid: 81012, title: TH[81011].title.replace('2160p.WEB-DL.H265 24GB', '1080p.WEB-DL.H264 6GB') }] };
+  const J = H.isolate(env, W);
+  for (let i = 0; i < 12; i++) await J.cron();
+  const vs = async () => (await J.call('/api/link/versions?src=movie&id=900081')).json();
+  const v1 = await vs(), p1 = (await push(J, [{ tid: 81011 }])).items[0]; await J.settle();
+  const v2 = await vs(), dg = await (await J.call('/api/diagnose?src=movie')).json();
+  ok(v1.items.map(x => x.tid).join() === '81011,81012' && !p1.ok && v2.items.map(x => x.tid).join() === '81012' && v2.skipped[0].why === 'wrong' && /另一部/.test(v2.skipped[0].whyText)
+    && /种子附件挂错了 4/.test(dg.checks.find(x => x.id === 'pk.nt').detail), '版本表不再给挂错的帖子（放进 skipped，带原因），体检里数得到');
+  n = await nt();
+
+  /* 一周后重看：论坛修好了的又给出去，还是错的再记一周 */
+  const bad = [81001, 81007, 81009, 81011], seen = () => (W.forum.viewed || []).filter(t => bad.includes(t)).length;
+  const K = H.isolate(env, W);
+  const day = async (d) => { K.clock.off += d * 86400e3; for (const t of bad) await env.KV.delete('t:' + t); W.forum.viewed = []; await K.cron(); return seen(); };      // 帖子页的缓存只有一小时
+  const s6 = await day(6);
+  TH[81001].attach = [at('W1b', '【本站首发】愚者之夜[全12集][简繁英字幕].Fool.Night.S01.1080p.NF.WEB-DL.H264')];
+  const s7 = await day(1.2), s8 = await day(0.5), n8 = await nt(), s9 = await day(0.5);
+  ok(s6 === 0 && s7 > 0 && s7 <= 4 && s7 + s8 === 4 && s9 === 0, '不到一周不去看；到了一周分几次看完（一轮最多两个），看过的又等一周：' + [s6, s7, s8, s9].join(' / '));
+  ok(!n8[81001] && [81007, 81009, 81011].every(t => n8[t] && n8[t][0] === 'wrong' && n8[t][1] > n[t][1] && n8[t][2]), '论坛修好的从 nt 里拿掉；还是错的再记一周（帖子页认不出标题的，用当时记下的帖子名比）');
+
+  /* 论坛换过模板、没有 thread_subject：看网页标题的开头一段，页面里别处也写着才算；只有站名的不拿来比 */
+  const X = H.makeEnv({ PIKPAK_USER: 'me@pk.test', PIKPAK_PASS: 'pk-secret' }), DASH = '愚者 - 之夜.Fool.Night.S01.1080p.NF.WEB-DL';
+  X.W.pk.folders.push({ id: 'f-auto', name: 'auto', parent: '' });
+  const pg = (tid, head, h, n) => { X.W.forum.threads[tid] = { attach: [at('X' + tid, n)], html: `<html><head><title>${head}</title></head><body><h2>${h}</h2><div class="t_f"><a href="forum.php?mod=attachment&amp;aid=X${tid}">X${tid}.torrent (12 KB)</a></div></body></html>` }; };
+  pg(82001, FOOL + ' -  剧集 -  高清站 -  Powered by Discuz!', FOOL, SUGAR);
+  pg(82002, FOOL + ' -  剧集 -  高清站 -  Powered by Discuz!', FOOL, FOOL);
+  pg(82003, '高清站 1080P 剧集 - Powered by Discuz!', '高清站 1080P 剧集 › ' + FOOL, FOOL);
+  pg(82004, DASH + ' - 剧集 - Powered by Discuz!', DASH, SUGAR);
+  const Y = H.isolate(X.env, X.W), e = (await push(Y, [82001, 82002, 82003, 82004].map(tid => ({ tid })))).items;
+  const tt = await (await Y.call('/api/thread?src=tv&tid=82004')).json();
+  ok(!e[0].ok && /另一部/.test(e[0].err) && e[1].ok && e[2].ok && !e[3].ok && tt.title === DASH, '帖子页没有 thread_subject：用网页标题的开头一段比；网页标题里只有站名的不拿来比，照推');
+}
+
+console.log('\n■ v7.7 论坛转去登录页不是「被限速」；片库那一行是个数');
+{
+  const { env, W } = H.makeEnv({ STREAM_BASE: 'https://stream.test' });
+  W.stream.base = 'https://stream.test/';
+  for (let i = 0; i < 6; i++) W.tmdb.movie.push({ id: 700 + i, title: '测试片' + '甲乙丙丁戊己'[i], original_title: 'Film ' + i, release_date: '2026-05-01', poster_path: '/p.jpg', popularity: 9, vote_average: 7, vote_count: 100 });
+  W.forum.boards['44'] = { 'movie_nianfen=33': W.tmdb.movie.slice(-6).map((m, i) => ({ tid: 70000 + i, title: m.title + '[中文字幕].Film.' + i + '.2026.1080p.WEB-DL.H264 6.5GB' })) };
+  /* 论坛照真的来：没带有效会话的版块页 302 去登录页，正文 0 字节 */
+  let logins = 0, moved = '';
+  const ck = (init) => String((init && init.headers && init.headers.Cookie) || '');
+  W.forum.fail = (u, init) => {
+    if (moved) return new Response(null, { status: 301, headers: { location: moved + u.pathname } });
+    if (u.searchParams.get('loginsubmit') === 'yes') logins++;
+    return u.searchParams.get('mod') === 'forumdisplay' && !/auth=ok/.test(ck(init)) ? new Response(null, { status: 302, headers: { location: 'member.php?mod=logging&action=login' } }) : null;
+  };
+  W.stream.fail = (u) => u.pathname === '/api/all' ? Response.json({ root: '/x', videos: ['测试片甲.2025.1080p', '测试片乙.2025.1080p', '测试片丙.2025.1080p'].map(n => ({ name: n + '.mkv', path: '/x/' + n + '/' + n + '.mkv' })) }) : new Response('nf', { status: 404 });
+  const dg = async (I) => { const d = await (await I.call('/api/diagnose?src=movie')).json(); return (id) => d.checks.find(c => c.id === id) || {}; };
+  /* ① 没有会话（体检六小时一次，会话早过期了） */
+  const I = H.isolate(env, W, { expose: ['GOV'] });
+  let d = await dg(I);
+  ok(d('net.forum').level === 'ok' && /302/.test(d('net.forum').detail) && d('net.login').level === 'ok' && d('net.board').level === 'ok' && logins === 1, '版块页转去登录页：论坛算连得上，接着登录一次、列表看得到（以前每次体检都报「被限速或 WAF 拦截」）');
+  ok(I.k.GOV.strikes === 0, '不给限速器记惩罚');
+  /* ② 存着的会话在论坛那头先过期了 */
+  const stale = async () => env.KV.put('sess', JSON.stringify({ cookie: 'auth=old', at: Date.now() }));
+  await stale(); logins = 0;
+  const J = H.isolate(env, W, { expose: ['GOV', 'fetchList', 'classify'] });
+  d = await dg(J);
+  ok(d('net.forum').level === 'ok' && /重新登录成功/.test(d('net.login').detail) && d('net.board').level === 'ok' && logins === 1, '存着的会话过期了：丢掉、真的重新登录一次（以前报「已有有效会话」）');
+  await stale(); logins = 0;
+  const K = H.isolate(env, W, { expose: ['GOV', 'fetchList', 'classify'] });
+  const pages = await Promise.all([1, 1, 1].map(pg => K.k.fetchList(env, 2026, pg)));
+  ok(pages.every(p => p.rows.length === 6) && logins === 1 && K.k.GOV.strikes === 0, '抓列表时会话过期：几页一起撞上也只重新登录一次，接着抓，不算限速');
+  ok(K.k.classify(Object.assign(new Error('论坛登录失败：登录失败，您还可以尝试 4 次'), { acct: 1 })) === 'auth', '登录不上归到账号问题，不当成网络问题接着重试');
+  /* ③ 论坛换了地址 */
+  moved = 'https://new-forum.test';
+  d = await dg(H.isolate(env, W));
+  ok(d('net.forum').level === 'warn' && /new-forum\.test/.test(d('net.forum').detail) && /new-forum\.test/.test(d('net.board').detail), '论坛转去了别的地址：说清楚转去了哪儿');
+  moved = '';
+  /* ④ 片库那一行 */
+  ok(/3 个文件 · 3 个候选片名/.test(d('net.lib').detail) && !/object Object/.test(JSON.stringify(d('net.lib'))), '片库可达：写的是几个候选片名（以前把整张表打出来，体检结果两万字存不下）：' + d('net.lib').detail);
+}
+
+console.log('\n■ v7.7 论坛登录坏了：说登录的事、没读到就不算更新过、修了两次没好就叫人');
+{
+  const { env, W } = H.makeEnv();
+  for (let i = 0; i < 6; i++) W.tmdb.movie.push({ id: 800 + i, title: '测试片' + '甲乙丙丁戊己'[i], original_title: 'Film ' + i, release_date: '2026-05-01', poster_path: '/p.jpg', popularity: 9, vote_average: 7, vote_count: 100 });
+  W.forum.boards['44'] = { 'movie_nianfen=33': W.tmdb.movie.slice(-6).map((m, i) => ({ tid: 80000 + i, title: m.title + '[中文字幕].Film.' + i + '.2026.1080p.WEB-DL.H264 6.5GB' })) };
+  let logins = 0;
+  const post = (u) => u.pathname.endsWith('member.php') && u.searchParams.get('loginsubmit') === 'yes';
+  const board = (u) => u.searchParams.get('mod') === 'forumdisplay';
+  const REFUSE = (u) => post(u) ? (logins++, new Response(H.gbk('<?xml version="1.0" encoding="gbk"?><root><![CDATA[登录失败，您还可以尝试 4 次<script type="text/javascript" reload="1">if(typeof errorhandle_==\'function\') {errorhandle_(\'登录失败，您还可以尝试 4 次\', {\'loginperm\':\'4\'});}</script>]]></root>')))
+    : board(u) ? new Response(null, { status: 302, headers: { location: 'member.php?mod=logging&action=login' } }) : null;
+  const I = H.isolate(env, W);
+  const J = async (p) => { const r = await I.call(p + (p.includes('?') ? '&' : '?') + 'src=movie'); return { st: r.status, ...(await r.json()) }; };
+  const li = async () => (await J('/api/state')).lastIncremental;
+  const dg = async () => { const d = await J('/api/diagnose'); return Object.assign((id) => d.checks.find(c => c.id === id) || {}, { all: d.checks }); };
+  const hours = (h) => { I.clock.off += h * 3600e3; return env.KV.delete('sess'); };          // 会话 25 分钟就过期
+  for (let i = 0; i < 8; i++) await I.cron();
+  const good = await li();
+  await hours(72);
+  W.forum.fail = REFUSE;
+  const r = await J('/api/incremental'), l1 = await li();
+  ok(r.st === 502 && /一页都没读到/.test(r.error) && /登录失败/.test(r.error) && r.read === 0, '登录不上：增量回 502、写着原因（以前回 200「新增 0」，叫它补跑的以为补上了）');
+  ok(good.at > 0 && l1.at === good.at && l1.added === good.added && l1.bad && l1.bad.err === '论坛登录失败：登录失败，您还可以尝试 4 次', '没读到就不算更新过：「上次更新」留在三天前，另记一笔没抓成的原因（论坛的原话，不带脚本）');
+  ok(logins === 1, '登录不上就停，不再一页页去撞（以前一轮撞好几次，账号会被锁）：' + logins + ' 次');
+  await I.cron(); ok((await li()).at === good.at, '每天的定时任务也一样');
+
+  let d = await dg();
+  ok(d('net.login').level === 'fail' && d('net.login').auto && !d('net.login').human, '第一次体检：登录那一项系统自己会修，先不叫人');
+  ok(d('net.board').level !== 'ok' && /登录失败/.test(d('net.board').detail) && !d.all.some(c => /解析代码/.test(c.human || '')), '版块页那一项说的是登录的事，不再说「版块页的写法变了，要改解析代码」');
+  logins = 0;
+  await hours(6); const f1 = await J('/api/repair?do=fix'); d = await dg();
+  ok(!f1.done.find(x => x.fix === 'relogin').ok && d('net.login').auto && logins <= 4, '修了一次没好：还不叫人；一次体检加修复最多试 ' + logins + ' 次登录');
+  await hours(6); await J('/api/repair?do=fix'); d = await dg();
+  ok(!d('net.login').auto && d('net.login').tried === 2 && /论坛网页上登录一次/.test(d('net.login').human) && /SITE_USER/.test(d('net.login').human) && d('net.board').human === d('net.login').human, '修了两次没好：说清楚要人做什么（两项说的是同一件事）');
+  await hours(6); const f3 = await J('/api/repair?do=fix');
+  ok(f3.done.some(x => x.fix === 'relogin' && !x.ok), '叫了人，系统照旧接着试');
+  await hours(30); await J('/api/repair?do=fix'); d = await dg();
+  ok(d('net.login').auto && !d('net.login').tried, '隔了一天多才又坏的，从头数');
+  /* 好了 */
+  W.forum.fail = null;
+  await hours(6); const f4 = await J('/api/repair?do=fix'); d = await dg();
+  const r2 = await J('/api/incremental'), l2 = await li();
+  ok(d('net.login').level === 'ok' && d('net.board').level === 'ok' && r2.st === 200 && r2.read > 0 && l2.at > good.at && !l2.bad, '登录好了：体检正常，增量照常，「没抓成」那一笔消失');
+  void f4;
+
+  /* 登得上、可是账号没权限看版块：重新登录不算修好 */
+  W.forum.fail = (u) => board(u) ? new Response(H.gbk('<div id="messagetext"><p>抱歉，您没有权限访问该版块</p></div>' + '<!--' + 'x'.repeat(1200) + '-->')) : null;
+  await hours(6); d = await dg(); const f5 = await J('/api/repair?do=fix');
+  ok(d('net.login').level === 'ok' && /没有权限/.test(d('net.board').detail) && !f5.done.find(x => x.fix === 'relogin').ok, '登得上、版块不让看：说的是没有权限，重新登录不报「修好了」');
+  /* 真的改版了 / 论坛断了：各说各的 */
+  W.forum.fail = (u) => board(u) ? new Response(H.gbk('<div>全新的页面</div><!--' + 'x'.repeat(1200) + '-->')) : null;
+  await hours(6); d = await dg(); const r3 = await J('/api/incremental');
+  ok(d('net.board').level === 'fail' && /写法变了/.test(d('net.board').human) && r3.st === 502 && /不像版块页/.test(r3.error), '页面打开了却不像版块页：才说写法变了；增量也算没读到');
+  W.forum.fail = () => { throw new TypeError('fetch failed'); };
+  await hours(6); d = await dg();
+  ok(d('net.forum').level === 'fail' && /SITE_BASE/.test(d('net.forum').human) && !d.all.some(c => /解析代码|SITE_USER/.test(c.human || '')), '论坛连不上：说等它好、换了地址改哪里，不扯登录和改代码');
+  W.forum.fail = null;
 }
 
 console.log('\n■ 页面里的脚本都能解析');

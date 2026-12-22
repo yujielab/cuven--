@@ -82,14 +82,14 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 
 | 组件 | 仓库里的版本 | 跑在哪 |
 | --- | --- | --- |
-| Stream Worker `Stream_v25.js` | v25.33（文件头写「v25.33 · 2026-12-22」） | stream.cuven.online 上线的就是这一版（Cloudflare 里的 Worker 名是 `muddy-math-2343`）；edge1 / edge2.cuven.online 经 Cloudflare for SaaS 路由到同一个 Worker |
+| Stream Worker `Stream_v25.js` | v25.37 | stream.cuven.online 上线的就是这一版（Cloudflare 里的 Worker 名是 `muddy-math-2343`）；edge1 / edge2.cuven.online 经 Cloudflare for SaaS 路由到同一个 Worker |
 | 网页版 `web/` | 没有单独的版本号，以 `main` 为准 | tv.cuven.us，Worker `cuven-tv`，用 `tools/tv-deploy/deploy.py` 发布 |
 | iOS「Cuven max」`ios/` | 1.0（`MARKETING_VERSION`），构建号 = `ios.yml` 的运行号 | 未签名 IPA：`refs/ci/ios-ipa/<分支>`；`main` 上的构建另发 Release「ios-latest」 |
 | Windows `windows/` | 1.0.0 | Release「windows-latest」；每次 CI 的包在 `refs/ci/windows/<分支>` |
-| 索引库 `index/` | v7.4 | lb.cuven.us |
-| 请求添加 `request/` | 2.9 | tj.cuven.us（Worker `cuven-request`，D1 `cuven-request`，每分钟 Cron） |
-| 传输 `transfer/` | 922 | transfer.cuven.us（单文件；912 起可绑 KV `CFG` 让控制台改设置），加上 VPS 上的 rclone rcd |
-| 转码 `audio-tx/` | FFmpeg 6.1.1 精简 WASM | Worker `cuven-audio-tx`（audio.cuven.us 或 Service Binding），可选 |
+| 索引库 `index/` | v7.7 | lb.cuven.us（Worker `morning-mode-3846`） |
+| 请求添加 `request/` | 3.5.14 | tj.cuven.us（Worker `tj`，自带一个 D1） |
+| 传输 `transfer/` | 935 | transfer.cuven.us（单文件；912 起可绑 KV `CFG` 让控制台改设置），加上 VPS 上的 rclone rcd |
+| 转码 `audio-tx/` | FFmpeg 6.1.1 精简 WASM；2026-12-22 起大得离谱的请求不做 | Worker `cuven-audio-tx`（audio.cuven.us 或 Service Binding），可选 |
 | 光学配对 `pairing/` | CPC 规范第 2 版 | 显示端 `web/pair.js`、iOS、Windows；后端 security.cuven.us `/v1/pair/*` |
 | Pass Pro 节点 `vps/pass-pro/` | `install.sh` 1.0 | VPS，pass.cuven.us（灰云 A 记录） |
 | 账户与同步 | v1 | security.cuven.us（不在本仓库）；旧的 check.cuven.us 已下线（只摘了域名） |
@@ -411,10 +411,12 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 - `GET accounts` 多了 `autoFrom`（`/auto` 现在从哪个号读）、`auto`（`{id, label, folder, broken}`；就是片库自己的号时是 `null`）、`autoOld`；
   `POST accounts/auto {id}` 手动指（空 = 片库自己的号）；`GET space` 几个号各用了多少。健康页有一行「传输送达的 Dropbox」（只写连不连得上，不写是谁的）。
 - 凭据和换号用的一样，AES-GCM 加密存在 `lib-accounts.json`。那份文件一时读不出来时接着用手里的，手里也没有就先不重列（以前会当成「没设过」，去列另一个号）。
-- 没交过授权的部署和 v25.34 一模一样。测试：`node tests/auto-acct.mjs`（58 项）。
+- 没交过授权的部署和 v25.34 一模一样。测试：`node tests/auto-acct.mjs`（59 项）。
 - **v25.36**（独立复核查出、同一天补上）：整个团队的令牌认得出来了（Dropbox 的原话前面带着接口名，以前只看前 100 个字，正好切掉了要认的那几个字）；
   存号的那份读不出来、写不进去就报错，不再当成「一个号都没有」写回去（改之前那一份另存 `lib-accounts.prev.json`）；
   删 `/auto` 里的，哪个号没答上来就不删；以前送达过的号被停了、授权没了，不挡着新片和还原；片子从 `/auto` 挪走以后，老路径照 id 放得出来。
+- **v25.37**：Dropbox 换令牌那边一时出错（5xx、限流）回 503「过几分钟再试」，不再说成授权坏了。
+  自检页（`/health`）真的去问一次 TMDB 的钥匙还认不认（一小时一次），不认了那一行打 ⚠️，后台据此提醒。
 
 ### v25.20：片库可以换 Dropbox 号（和传输面板「添加 Dropbox」一样）
 
@@ -1019,6 +1021,10 @@ Opus、Vorbis、MP2/MP3、PCM 解码器 + AC-3 编码器 + libswresample，编�
      密钥是为了挡住外人：自定义域名谁都能访问，不设的话任何人都能拿它转码、耗你的 CPU。
      配了之后，不带或带错密钥的请求一律 401。
 
+   设没设密钥都有上限：一次最多转 2000 帧（64 秒；正常一段 6 秒约 188 帧，关键帧隔半分钟的约 940 帧），多了回 413，
+   头解不开、对不上正文的回 400，都不动手转。声音比画面短的片子，片尾几段一个音频块都没有，照样回整段静音。
+   `GET` 的回答里带着 `max=2000`，看得出线上是不是有上限的这一版。
+
 打开 `https://stream.cuven.online/health`，「DTS / TrueHD」一行显示「✅ 已绑定，转码 Worker 在线」
 （公网地址时是「✅ 经 audio.cuven.us，转码 Worker 在线，密钥一致」）就生效了；两边密钥不一样时会直接写「密钥不对」。
 （健康页还会列出 TMDB、OpenSubtitles、剧集目录、访问保护是否配好。）
@@ -1109,6 +1115,7 @@ node tests/run.mjs            # Stream Worker：305 项回归（2026-12-01 跑�
 node tests/lang.mjs           # Stream Worker：内容语言（lang=en，v25.25），40 项，不用样片
 node tests/clean.mjs          # Stream Worker：片库自动清理（v25.26 – v25.33），260 项，不用样片
 node tests/lib-report.mjs     # Stream Worker：片库自己出的清单（v25.31），19 项，不用样片
+node tests/audio-tx.mjs       # 转码 Worker：大得离谱的请求不做，真分段照转，39 项，不用样片
 node tests/web.mjs            # 网页版：需要 Playwright + Chromium（PLAYWRIGHT_PATH 可指定其 index.js）
 node tests/bench.mjs [样片…]   # 性能基准：每一段都切一遍，量 Worker 的 CPU（BENCH_REPEAT=3 取最好的一遍）
 

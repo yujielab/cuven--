@@ -1,5 +1,15 @@
 /**
- * Cuven 请求添加 Worker（tj.cuven.us）v3.4
+ * Cuven 请求添加 Worker（tj.cuven.us）v3.5.14
+ *
+ * v3.5.14 PikPak 一报名字就和推的那个帖子比（filmOf）：明显是别的片子 → 不等下完就删掉、这个帖子记 7 天（bad:tid 的 other）、换下一个规格。
+ *   中英文名、繁体、译名、乱码这些说不准的放过；剧集核对整季时再看一眼集数和大小（seasonOdd）
+ *   · 下来的单个文件名字没有扩展名，PikPak 说是视频、或者够推的那个规格八成大：补上 .mkv 接着走（filmExt），以前当「不是视频」扔掉
+ *   · 1 小时一直 0% 换掉的规格记在 d.zero：「没资源」的 3 天、7 天看索引那两次再试一次（种子不对的、下过不行的不试）
+ *   · 传完一小时、片库正常回答却还是没有的列在 state.unseen（传输换了 Dropbox、片库还读旧的那个时就是这样）；
+ *     当「找不到了」的每 3 小时再问一次片库、最多 30 天，又有了就接着追踪（trackRound）；片库从来没收录过的不当「找不到了」
+ *   · 停用的账户不是没了（账户服务回 known: true）：他失败的请求不收起来，恢复以后接着来；以前停用几天就全取消了（tidyFailed / userOK）
+ *   · App 的「我的请求」、提交、凑批进度都先认人（appWho）：只收账户编号、账户得在，一小时再问一次；带登录令牌的以令牌为准（要绑 SECURITY）；
+ *     一个账户一天最多新加 100 部（madeToday）。以前两个 GET 不核对，写 admin 就看得到站长加的全部
  *
  * v3.5.12 额度接口坏了：手上是这个月的用量就一直按它拦，还是上个月的过一天才放开；清零比北京月初晚的，从用量掉下来那一刻数起（appsFellAt），
  *   不把清零以前传的压到这个月头上
@@ -490,11 +500,14 @@
  * 控制面板接口（x-admin-key: ADMIN_KEY）：/admin/api/state · cfg · pk · links · req · add · tick
  */
 
-const VER = 'tj 3.5.13';
+const VER = 'tj 3.5.14';
 const MIN = 60000, HOUR = 3600000, DAY = 86400000;
 const LIMIT = {
   userActive: 50,         // 一个用户同时进行中的请求（2.6：请求中心一次能提交 50 部）
   globalActive: 200,      // 全部进行中的请求
+  fitAsk: 3,              // 3.5.14：等着传的，一轮最多问几条「帖子是不是这一部的」（misfiled）
+  userDay: 100,           // 3.5.14：一个用户 24 小时里最多新加几部（不到「同时进行中」的两倍就按两倍，见 dayCap）
+  userFresh: HOUR,        // 3.5.14：App 的接口上，问到「账户在」管多久（见 userOK）
   perTick: 24,            // 一轮最多推进几条（轮询类的步骤批量问，便宜）
   tickMs: 22000,          // 一轮的时间预算（过了就不再开始推进新的一条）
   tickEnd: 95000,         // 一轮的截止时刻（2.7）：过了这个点不再发外部调用；有副作用的调用要剩得下一个完整的超时才发
@@ -533,6 +546,8 @@ const LIMIT = {
   flowLiveMs: 8000,       // /app/flow 问实时进度最多等多久（2.7；以前跟着传输调用的 60 秒，App 的请求也跟着挂着）
   jobless: 5 * MIN,       // 批量作业在跑、作业号没找到（910 的 running: 1）：多久再接一次作业号（2.7）
   trackBatch: 40,         // 追踪一轮最多问几条（2.7 起按编号往后翻）
+  goneEvery: 3 * HOUR, goneBatch: 100,   // 3.5.14：当「找不到了」的隔多久再问一次片库、一次问几条（片库一次最多收 100 个追踪码）
+  unseen: HOUR,           // 3.5.14：抵达这么久、片库正常回答却还是没有 → 面板的 unseen
   /* 2.8 */
   lbMs: 40000,            // 等影片库最多多久
   pushDeadline: 34000,    // 推送的 deadlineMs（影片库 v7.2：8–50 秒）：比 lbMs 短，影片库到点就回「稍后再推」，不会那边建成了、这边超时
@@ -630,6 +645,8 @@ const STAGE_TEXT = {
   done: '已发行', failed: '失败', cancelled: '已取消',
 };
 const VIDEO_RE = /\.(mkv|mp4|m4v|ts|m2ts|mts|avi|mov|wmv|flv|webm|rmvb|iso)$/i;
+/** 认得出、可不是能直接放的影片（3.5.14）：压缩包、文字、图片、字幕、音频、片库不收的老格式 */
+const NOT_FILM = /\.(zip|rar|7z|tar|gz|bz2|xz|00\d|r\d\d|exe|msi|apk|dmg|pkg|txt|nfo|srt|ass|ssa|sub|sup|idx|vtt|jpe?g|png|gif|webp|bmp|pdf|docx?|epub|html?|url|torrent|mp3|m4a|wav|ape|mka|cue|log|xml|json|mpe?g|vob|rm|3gp|f4v|ogv|divx|asf)$/i;
 const SAMPLE_RE = /(^|[.\s_\-\[(])(sample|trailer|预告|花絮)([.\s_\-\])]|$)/i;
 
 const base = (env, k, d) => String(env[k] || d).replace(/\/+$/, '');
@@ -753,6 +770,13 @@ async function saveReq(env, r){
           JSON.stringify(r.d || {}), t, r.since || t, r.next || 0, r.bat || 0, r.id, r.rev).run();
   const ok = !!(res.meta && res.meta.changes);
   if (ok){ r.rev++; r.updated = t; }
+  return ok;
+}
+/** 只存 data（3.5.14）：不动 updated，App 上「最近」的时间不跳 */
+async function saveData(env, r){
+  const res = await (await db(env)).prepare(`UPDATE tj_req SET ${DATA_SET}, rev = rev + 1 WHERE id = ? AND rev = ?`).bind(JSON.stringify(r.d), r.id, r.rev).run();
+  const ok = !!(res.meta && res.meta.changes);
+  if (ok) r.rev++;
   return ok;
 }
 
@@ -1187,7 +1211,7 @@ async function streamSync(c, items, tv, codes, tmdbs){
     if (!r.ok) throw err('片库：' + (j.error || 'HTTP ' + r.status), { status: r.status });
     if (j.off) return { off: 1, why: '片库关了 AUTO_FOLDER', tvSub: '', tvWhy: 'off' };
     const tvSub = typeof j.tvSub === 'string' ? j.tvSub.trim().slice(0, 64) : '';
-    return { has: j.has || {}, where: j.where || null, found: j.found || null, root: j.root || '',
+    return { has: j.has || {}, where: j.where || null, found: j.found || null, root: j.root || '', stale: j.stale ? 1 : 0,      // stale：片库这会儿列不出 Dropbox，拿旧的回答
              tvSub, tvWhy: tvSub ? '' : typeof j.tvSub === 'string' ? 'flat' : 'old' };
   });
   if (typeof s.tvSub === 'string') await stSubNote(c, s.tvSub, s.tvWhy);
@@ -1419,7 +1443,7 @@ async function pkWalk(c, root, depth = 3){
     for (const id of level.slice(0, 12)){
       for (const f of await pkChildren(c, id)){
         if (f.kind === 'drive#folder') next.push(f.id);
-        else files.push({ id: String(f.id), name: String(f.name || ''), size: Number(f.size) || 0, parent: String(f.parent_id || id) });
+        else files.push({ id: String(f.id), name: String(f.name || ''), size: Number(f.size) || 0, parent: String(f.parent_id || id), mime_type: f.mime_type, file_category: f.file_category, file_extension: f.file_extension });
       }
     }
     level = next;
@@ -1559,12 +1583,18 @@ const mustWait = (e) => !!(e.budget || e.switching || e.verify || e.full || e.ci
 const keepTrying = (e) => { if (mustWait(e)) throw e; };
 /** 当前规格不行了：删掉 PikPak 上的任务和文件（清洗挑剩的原文件夹也删），记下试过，回到 ① 推下一个。
     2.7：以前删失败一律吞掉（预算用完也吞），任务接着在云下载、文件留在 PikPak 没人管；「放弃」的日志放在删完以后，重做时不重复记 */
-async function drop(c, r, why){
+async function drop(c, r, why, still){
   if (r.d.task) await pkDelTasks(c, [r.d.task], true).catch(keepTrying);
   if (r.d.file) await pkTrash(c, [r.d.file]).catch(keepTrying);
   if (r.d.junk) await pkTrash(c, [r.d.junk]).catch(keepTrying);
   await clog(c, r.id, '放弃 ' + ((r.d.cur && r.d.cur.t) || '这个规格') + '：' + why);
-  if (r.d.cur && r.d.cur.tid != null) r.d.tried = [...new Set([...(r.d.tried || []), r.d.cur.tid])];
+  if (r.d.cur && r.d.cur.tid != null){
+    r.d.tried = [...new Set([...(r.d.tried || []), r.d.cur.tid])];
+    /* 3.5.14：still = 只是一直没动静（0%）的，记在 zero 里，过几天再试一次（revive）；再试是因为别的不行就划掉 */
+    const zero = (r.d.zero || []).filter(x => x !== r.d.cur.tid);
+    if (still) zero.push(r.d.cur.tid);
+    if (zero.length) r.d.zero = zero; else delete r.d.zero;
+  }
   forget(r);
   go(r, 'queued', why + '，换下一个规格');
 }
@@ -1572,7 +1602,7 @@ async function drop(c, r, why){
 const DROP_KEYS = ['cur', 'task', 'file', 'fname', 'fkind', 'item', 'kind', 'job', 'newname', 'pmax', 'pat', 'org', 'check',
                    'busySince', 'ctries', 'rtries', 'lost', 'cb', 'cbAt', 'rb', 'rbAt', 'wait', 'vbad', 'vtries', 'fromPk', 'batch', 'sub', 'tag', 'rode',
                    'junk', 'orgN', 'cretry', 'rre', 'b404', 'webTried', 'headFix', 'crawl', 'restUntil',
-                   'pkt', 'burn', 'burnN', 'ext', 'acct', 'jtot', 'swapped', 'cutN', 'webBad', 'pt', 'real'];
+                   'pkt', 'burn', 'burnN', 'ext', 'acct', 'jtot', 'swapped', 'cutN', 'webBad', 'pt', 'real', 'fitAt'];
 function forget(r){ for (const k of DROP_KEYS) delete r.d[k]; r.bat = 0; }
 /** 资源位：PikPak 同时云下载几个、VPS 同时传几个（面板里可调）。满了就排队等，不算出错。
     批量传输在跑（2.6）：它一个作业就占着 VPS，单个传输一律等它传完（16 路并行已经把 rclone 的内存用到头了） */
@@ -2396,6 +2426,15 @@ async function tidyFailed(c){
   const bare = rows.filter(r => !FAIL_CODES.includes(r.d.code)), put = [];
   for (const r of bare){ r.d.code = codeOf(r); put.push(d.prepare(`UPDATE tj_req SET ${DATA_SET}, rev = rev + 1 WHERE id = ? AND rev = ?`).bind(JSON.stringify(r.d), r.id, r.rev)); }
   if (put.length){ const res = await d.batch(put); bare.forEach((r, i) => { if (res[i].meta && res[i].meta.changes) r.rev++; }); }
+  /* 3.5.14 以前一直 0% 换掉的没记在 zero 里（revive 过几天再试一次用）：从日志里补，只做一次 */
+  if (!(await kvGet(c.env, 'zero:log'))){
+    const said = (await d.prepare("SELECT rid, msg FROM tj_log WHERE msg LIKE '放弃 %：云下载 1 小时还是 0%'").all()).results || [];
+    for (const r of rows){
+      const zero = (r.d.vers || []).filter(v => (r.d.tried || []).includes(v.tid) && said.some(x => x.rid === r.id && x.msg.startsWith('放弃 ' + v.t + '：'))).map(v => v.tid);
+      if (zero.length && !r.d.zero){ r.d.zero = zero; await saveData(c.env, r); }
+    }
+    await kvPut(c.env, 'zero:log', 1);
+  }
   const clean = rows.filter(r => !r.d.cstart && !r.d.rode && !r.d.vtries && !['copy', 'verify', 'purge', 'release'].includes(r.d.lastStage)).slice(0, 40);
   if (clean.length && c.cfg.tagNames !== false && !depOpenUntil(c, 'stream')){
     try { const s = await streamSync(c, [], false, [], [...new Set(clean.map(tmdbKey))]); c.memo.found = { keys: new Set(clean.map(tmdbKey)), s }; }
@@ -2407,21 +2446,21 @@ async function tidyFailed(c){
       if (await libHasAlready(c, r)){ if (await saveReq(c.env, r)) n++; } else r.d.dup = was;
     }
   }
-  /* 账户：一次最多问 4 个；有人在的（userOK 记 7 天）不重复问 */
+  /* 账户：一次最多问 4 个，问过的 20 小时里不重复问（n = 连着几次没有，0 = 人在）。3.5.14：停用的算在；两次都没有的也照样再问，不再 7 天不看 */
   const seen = new Map();
   const goneUser = async (u) => {
     if (u === 'admin') return false;
     if (seen.has(u)) return seen.get(u);
     const k = 'gone:' + u, old = await kvGet(c.env, k).catch(() => null);
     let v = null;                                          // null = 这次还说不准
-    if (old && old.n >= 2 && t - old.at < 7 * DAY) v = true;
-    else if (old && t - old.at < 20 * HOUR) v = null;
+    if (old && t - old.at < 20 * HOUR) v = old.n >= 2 ? true : old.n ? null : false;
     else if (seen.asked >= 4 || c.n > c.max - 4) return null;
     else {
       seen.asked = (seen.asked || 0) + 1; c.n++;
       try {
-        if (await userOK(c.env, u)){ v = false; if (old) await kvDel(c.env, k); }
-        else { const m = (old ? old.n : 0) + 1; await kvPut(c.env, k, { n: m, at: t }, 30 * DAY); v = m >= 2 ? true : null; }
+        const m = await userOK(c.env, u, true) ? 0 : (old ? old.n : 0) + 1;
+        await kvPut(c.env, k, { n: m, at: t }, 30 * DAY);
+        v = m >= 2 ? true : m ? null : false;
       } catch {}
     }
     seen.set(u, v);
@@ -2465,14 +2504,16 @@ async function revive(c){
       let v;
       try { v = await lbVersions(c, r.src, r.tmdb, r.src === 'tv' ? r.season : 0); }
       catch (e){ if (e.budget) throw e; if (e.status !== 404) continue; v = { items: [] }; }
-      const tried = new Set(r.d.tried || []), bad = await badTids(c);
+      /* 3.5.14：3 天、7 天那两次，上次 1 小时一直 0% 的也再试一次（那会儿没人做种，过几天常常又有了）；种子不对的、下过不行的不试 */
+      const zero = r.nr.n === 1 || r.nr.n === 2 ? r.d.zero || [] : [], keep = (r.d.tried || []).filter(x => !zero.includes(x));
+      const tried = new Set(keep), bad = await badTids(c);
       const fresh = wantOf(v.items, r.d.want).filter(x => !tried.has(x.tid) && !bad[badKey(r.src, x.tid)]);
       count(); r.d.revAt = t;
       if (!fresh.length){ await mark(r); continue; }
-      const keep = r.d.tried || [];
+      const again = fresh.every(x => zero.includes(x.tid));
       rewind(r, c.cfg);
       r.d.tried = keep;                                      // 试过的不再试
-      r.note = '索引里有新的规格了，接着来';
+      r.note = again ? '上次一直 0% 的规格再试一次' : '索引里有新的规格了，接着来';
     } else {
       const { burn, burnN } = r.d, landed = r.d.item && r.d.kind;
       if (landed && (how === 'clean' || how === 'next') && ['copy', 'verify'].includes(r.d.lastStage)){
@@ -2906,7 +2947,7 @@ async function stQueued(c, r){
     catch (e){ if (e.status === 404) return fail(r, '影片库的索引里没有这部片了', 'nores'); throw e; }
     r.d.vers = wantOf(v.items, r.d.want).map(x => ({ tid: x.tid, t: String(x.title || '').slice(0, 200), mb: x.mb || 0, size: x.size || '',
       res: x.res || '', labels: (x.labels || []).slice(0, 6), total: x.total || 0 }));
-    r.d.versAt = t;
+    r.d.versAt = t; r.d.versFit = v.fit ? 1 : 0;           // 3.5.14：这张表里认错的帖子已经挪出去了（索引库 v7.7 起）
     if (v.title) r.title = v.title;
     if (v.year) r.year = String(v.year);
     if (v.poster) r.poster = v.poster;
@@ -2917,10 +2958,13 @@ async function stQueued(c, r){
   const skipped = [];
   for (const x of r.d.vers){
     if (bad[badKey(r.src, x.tid)] && !(r.d.tried || []).includes(x.tid) && !(r.d.pushTry && r.d.pushTry.tid === x.tid)){
-      r.d.tried = [...(r.d.tried || []), x.tid]; skipped.push(x.t);
+      r.d.tried = [...(r.d.tried || []), x.tid]; skipped.push(x);
     }
   }
-  if (skipped.length) await clog(c, r.id, '跳过 ' + skipped.length + ' 个没有种子的帖子（别的请求推过，影片库说没有种子附件也没有磁力链接）：' + skipped.slice(0, 3).join('；').slice(0, 300));
+  const other = skipped.filter(x => bad[badKey(r.src, x.tid)].other), none = skipped.filter(x => !other.includes(x));
+  const names = (a) => a.slice(0, 3).map(x => x.t).join('；').slice(0, 300);
+  if (none.length) await clog(c, r.id, '跳过 ' + none.length + ' 个没有种子的帖子（别的请求推过，影片库说没有种子附件也没有磁力链接）：' + names(none));
+  if (other.length) await clog(c, r.id, '跳过 ' + other.length + ' 个种子不对的帖子（别的请求下过，下来的是别的片子）：' + names(other));
   const tried = new Set(r.d.tried || []);
   /* 2.8：上一次推送结果不明的那个规格（pushTry）先推：版本表 6 小时一刷、顺序变了，也先把它对清楚，不把可能已经建成的任务晾在 PikPak 上 */
   const pt = r.d.pushTry;
@@ -2960,7 +3004,7 @@ async function stQueued(c, r){
      「按这边带的 btih 找」，不对）；btih 照样带上，不碍事。
      deadlineMs 比这边等它的 40 秒短：它快到点就不再去建任务，回「稍后再推」。老版本影片库不认这几个字段，照旧推 */
   const check = !!(r.d.pushTry && r.d.pushTry.tid === v.tid);
-  const item = { tid: v.tid, name: r.title || '', ...(check ? { check: 1, ...(r.d.pushTry.btih ? { btih: r.d.pushTry.btih } : {}) } : {}) };
+  const item = { tid: v.tid, name: r.title || '', t: v.t || '', ...(check ? { check: 1, ...(r.d.pushTry.btih ? { btih: r.d.pushTry.btih } : {}) } : {}) };
   let j;
   try { j = await lb(c, '/api/pikpush?src=' + r.src, { method: 'POST', body: JSON.stringify({ parent, items: [item], deadlineMs: LIMIT.pushDeadline, ...(check ? { check: 1 } : {}) }) }); }
   catch (e){
@@ -3014,7 +3058,7 @@ async function stQueued(c, r){
   r.note = '这个规格推不了，换下一个';
   r.next = t;
 }
-/* ── 没有种子的帖子（3.0）：tj_kv 的 bad:tid = { 'movie:123': { at, why } }，记 7 天、最多 3000 个；一轮只读一次 ── */
+/* ── 没有种子的帖子（3.0）、种子是别的片子的（3.5.14，other: 1）：tj_kv 的 bad:tid = { 'movie:123': { at, why, other } }，记 7 天、最多 3000 个；一轮只读一次 ── */
 const NO_TORRENT = /没有种子|没有磁力|种子附件|no (torrent|magnet)/i;
 const badKey = (src, tid) => src + ':' + tid;
 async function badTids(c){
@@ -3024,9 +3068,9 @@ async function badTids(c){
   for (const k of Object.keys(m)) if (!m[k] || t - (m[k].at || 0) > LIMIT.badTidAge) delete m[k];
   return (c.memo.bad = m);
 }
-async function markBad(c, src, tid, why){
+async function markBad(c, src, tid, why, other){
   const m = await badTids(c);
-  m[badKey(src, tid)] = { at: now(), why: String(why || '').slice(0, 60) };
+  m[badKey(src, tid)] = { at: now(), why: String(why || '').slice(0, 60), ...(other ? { other: 1 } : {}) };
   const keys = Object.keys(m);
   if (keys.length > LIMIT.badTidMax) keys.sort((a, b) => m[a].at - m[b].at).slice(0, keys.length - LIMIT.badTidMax).forEach(k => delete m[k]);
   await kvPut(c.env, 'bad:tid', m).catch(() => {});
@@ -3056,6 +3100,81 @@ function pushHold(c, r, why){
   r.next = now() + LIMIT.pushHold;
 }
 
+/* ── 下下来的是不是推的那一部（3.5.14）──
+   论坛有几段帖子的种子是别的片子的（12 月 19 日一天就有 12 次：要《愚者之夜》，下来的是《方糖之声》）。以前没有哪一步比过名字，照样当「可以播放」交出去。
+   现在拿 PikPak 报的名字和推的那个帖子比：中文看两个字一组有多少一样，英文看片名里的单词；有一种文字对得上就是同一部（帖子标题、请求的片名、这一部别的规格的标题都算）。
+   说「不是」要够准，说错了人家就少一部片：
+     · 中文、英文都能比，都对不上 → 不是
+     · 只有一种文字能比、对不上 → 还得清晰度、第几季、几集、年份、大小里也有说不拢的才算不是（还不知道多大时要两样）；大小和帖子写的一样就放过
+     · 没法比的（一串编号、日文、繁体）→ 放过
+   线上 147 次真实下载：下错的 12 次全认得出，对的 135 次没有误伤；同一部的 5294 对不同帖子互相比，也没有误伤 */
+const NAME_TAGS = new Set(('the an of and in on to for with at from by is my your part vol season complete movie film uhd bluray blu ray bdrip bd web dl webrip hdtv remux ' +
+  'x264 x265 h264 h265 hevc avc aac ac3 ddp dts hd ma truehd atmos flac dv dovi hdr hdr10 sdr nf amzn dsnp hmax atvp hulu stan bit 10bit fps repack proper cn hk tw en us uk jp kr').split(' '));
+/** 汉字里不是片名的：第几季、全几集、字幕音轨这些 */
+const NAME_HAN = /全\s*\d*\s*[集话話回期]|第\s*[\d一二三四五六七八九十百]+(?:\s*[-~至到]\s*[\d一二三四五六七八九十百]+)?\s*[季集部期话話回]|完结|更新至?|(?:中文|中英|简繁英?|简体|繁体|双语|特效|内封|内嵌)?字幕|(?:国语|粤语|英语|日语|韩语|多)?(?:配音|音轨)|国语|粤语|双语|无删减|完整版|杜比视界|高清|超清|蓝光|原盘|版本/g;
+/** 常见的繁体字：和简体的标题一个字一个字比不了 */
+const HAN_OLD = /[國學開關門們個來時實對電話愛麗絲夢遊戰爭劍俠龍鳳馬鳥魚貓飛東車長樂書畫語說讀寫聽聲響風雲氣無盡傳與戀謎殺機據點線紅綠藍黃銀銅鐵錢買賣從後會為應該過還進遠連運達選邊難雙顆體驗黨亂靈]/;
+const pairsOf = (s) => new Set([...s].slice(0, -1).map((x, i) => x + s[i + 1]));
+/** 名字拆开：han 片名的汉字，en 片名的英文单词，再加清晰度、第几季、几集、年份 */
+function nameParts(s){
+  const raw = String(s || '').normalize('NFKC').replace(/【[^】]*】/g, ' ').replace(/\bwww\.[\w.-]+/gi, ' ').replace(VIDEO_RE, '');
+  const res = /\b(2160|1080|720|480)[pi]\b/i.exec(raw);
+  const ss = /\bS(\d{1,2})(?!\d)/i.exec(raw) || /第\s*(\d{1,2}|[一二三四五六七八九十])\s*季/.exec(raw);
+  const all = /全\s*(\d{1,4})\s*[集话話回期]/.exec(raw) || /第\s*\d{1,4}\s*-\s*(\d{1,4})\s*[集话話回期]/.exec(raw);
+  const t = raw.replace(/\[[^\]]*\]/g, ' ');
+  const han = /[ぁ-ヿ]/.test(t) || HAN_OLD.test(t) ? '' : (t.replace(NAME_HAN, ' ').match(/[㐀-鿿]+/g) || []).join('');
+  const lat = t.normalize('NFKD').replace(/[̀-ͯ'’]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const cut = /^(?:(.*?) )?(?:(?:19|20)\d\d|s\d{1,2}(?:e\d+)?|(?:2160|1080|720|480)[pi]|4k)(?= |$)/.exec(lat);      // 片名在年份、季号、清晰度前面
+  return { han, en: (cut ? cut[1] || '' : lat).split(' ').filter(w => w.length > 1 && w.length < 25 && !/^[\da-f]*\d[\da-f]*$/.test(w) && !NAME_TAGS.has(w)),
+    res: res ? res[1] : '', season: ss ? Number(ss[1]) || '一二三四五六七八九十'.indexOf(ss[1]) + 1 : 0,
+    eps: all ? Number(all[1]) : /第\s*\d{1,4}\s*[集话話回期]/.test(raw) ? 1 : 0,
+    years: (raw.match(/(?<!\d)(?:19|20)\d\d(?![\dpi])/gi) || []).map(Number).filter(y => y <= new Date(now()).getFullYear() + 1) };
+}
+/** 两个名字：han / en 各是 true 对得上、false 对不上、null 没法比 */
+function sameName(a, b){
+  const both = (x, y) => [...x].filter(v => y.has(v)).length;
+  const share = (x, y) => x.size && y.size ? both(x, y) / Math.min(x.size, y.size) : 0;
+  const x = a.en.join(''), y = b.en.join(''), p = new Set(a.han), q = new Set(b.han);
+  return {
+    han: p.size && q.size ? share(pairsOf(a.han), pairsOf(b.han)) >= 0.34 || (share(p, q) >= 0.5 && both(p, q) >= Math.min(2, p.size, q.size)) : null,
+    en: x && y ? share(new Set(a.en), new Set(b.en)) >= 0.34 || (Math.min(x.length, y.length) > 3 && (x.includes(y) || y.includes(x))) || share(pairsOf(x), pairsOf(y)) >= 0.6 : null,
+  };
+}
+/** 下来的（got = PikPak 报的名字，bytes = 多大，不知道给 0）和推的（r.d.cur）：'same' 对得上、'other' 是别的片子、'' 说不准 */
+function filmOf(r, got, bytes){
+  const cur = r.d.cur || {}, g = nameParts(got), p = nameParts(cur.t);
+  let han = null, en = null;
+  for (const t of [cur.t, r.title, ...(r.d.vers || []).map(x => x.t)]){
+    const s = sameName(g, nameParts(t));
+    if (s.han || s.en) return 'same';
+    if (s.han === false) han = false;
+    if (s.en === false) en = false;
+  }
+  if (han === null && en === null) return '';
+  if (han === false && en === false) return 'other';
+  const off = bytes > 0 && cur.mb > 0 ? Math.abs(bytes / 1048576 / cur.mb - 1) : null;      // 线上对的都差不到 3%，下错的差两三成以上
+  if (off !== null && off < 0.03) return '';
+  const gap = Math.min(...g.years.flatMap(x => p.years.map(y => Math.abs(x - y))));
+  const odd = ['res', 'season', 'eps'].filter(k => g[k] && p[k] && g[k] !== p[k]).length + (gap > 1 && gap < Infinity) + (r.src === 'movie' && (g.season || g.eps) > 0) + (off > 0.3);
+  return odd >= (off === null ? 2 : 1) ? 'other' : '';
+}
+/** 下错了：这个帖子记下来 7 天（别的请求也不推它），换下一个规格 */
+async function dropOther(c, r, why){
+  const got = String(r.d.fname || '').replace(/【[^】]*】/g, '').trim().slice(0, 60);
+  await markBad(c, r.src, r.d.cur.tid, '种子是别的片子：' + got, 1);
+  return drop(c, r, '下下来的是别的片子（PikPak 上叫 ' + got + (why ? '，' + why : '') + '），这个帖子的种子不对');
+}
+/** 剧集核对时再看一眼（带上整季有多大）：是别的片子；名字说不准的看集数 —— 文件夹自己写的总集数和帖子说的不一样、视频比集数多出一大截。
+    回 null = 没问题；名字对得上的，集数不一样也不算 */
+function seasonOdd(r, v){
+  const say = Number(r.d.cur && r.d.cur.total) || 0, own = Number(v.total) || 0, vids = Number(v.vids) || 0;
+  const film = filmOf(r, r.d.fname, Number(v.bytes) || 0);
+  if (film === 'other') return '';
+  if (film || !say) return null;
+  if (own > 0 && own !== say) return '它自己写着全 ' + own + ' 集，帖子说全 ' + say + ' 集';
+  return vids > say * 3 && vids >= say + 10 ? '里面有 ' + vids + ' 个视频，帖子说全 ' + say + ' 集' : null;
+}
+
 async function stDownload(c, r){
   const t = now();
   const tasks = await pkTasks(c);
@@ -3064,10 +3183,11 @@ async function stDownload(c, r){
     if (task.phase === 'PHASE_TYPE_ERROR') return drop(c, r, 'PikPak 云下载失败' + (task.message ? '（' + String(task.message).slice(0, 60) + '）' : ''));
     if (task.file_id && !r.d.file) r.d.file = String(task.file_id);
     if (task.file_name) r.d.fname = String(task.file_name);
+    if (r.d.cur && task.file_name && filmOf(r, r.d.fname, Number(task.file_size) || 0) === 'other') return dropOther(c, r);      // 3.5.14：不用等下完
     const p = clamp((Number(task.progress) || 0) / 100, 0, 1);
     if (r.d.pmax == null || p > r.d.pmax + 0.001){ r.d.pmax = p; r.d.pat = t; }
     r.pct = p;
-    if (!(r.d.pmax > 0) && t - r.since > LIMIT.dlZero) return drop(c, r, '云下载 1 小时还是 0%（多半是死种）');
+    if (!(r.d.pmax > 0) && t - r.since > LIMIT.dlZero) return drop(c, r, '云下载 1 小时还是 0%（多半是死种）', true);
     if (t - (r.d.pat || r.since) > LIMIT.dlStall) return drop(c, r, '云下载 2 小时没有进度');
     if (t - r.since > LIMIT.dlMax) return drop(c, r, '云下载 12 小时还没完成');
     r.note = 'PikPak 云下载 ' + Math.round(p * 100) + '%';
@@ -3097,6 +3217,7 @@ async function stDownload(c, r){
   r.d.fkind = f.kind === 'drive#folder' ? 'dir' : 'file';
   r.d.bytes = Number(f.size) || 0;
   await clog(c, r.id, 'PikPak 云下载完成：' + r.d.fname);
+  if (r.d.cur && filmOf(r, r.d.fname, r.d.bytes) === 'other') return dropOther(c, r);
   /* 3.0：名字里有 rclone 会转写的字符（全角 ：？｜ 这些、开头结尾的空格、结尾的点）先改掉，不然传输 Worker 找不到这个文件夹 */
   r.d.fname = await pkSafeName(c, r, r.d.file, r.d.fname);
   go(r, r.src === 'tv' ? 'check' : 'clean');
@@ -3120,6 +3241,14 @@ async function pkInTree(c, id, home, junk){
   const g = (await pkWalk(c, String(junk))).find(x => x.id === String(id));
   return g ? { id: g.id, name: g.name, kind: 'drive#file', parent_id: g.parent, size: g.size } : null;
 }
+/** 名字没有认得的视频扩展名的这个文件是不是那部片（3.5.14：《当世界静止时》下了 10 小时，PikPak 上的名字就是帖子标题、少了 .mkv，当成「不是视频」扔掉了）：
+    PikPak 说它是视频，或者够推的那个规格八成大；认得出是别的东西的、只有那个规格三成大的（广告片）不算。回该补的扩展名，不是就回 '' */
+function filmExt(r, f){
+  const says = String(f.mime_type || '') + ' ' + (f.file_category || '') + ' ' + (f.file_extension || '');
+  const part = r.d.cur && r.d.cur.mb > 0 ? (Number(f.size) || 0) / 1048576 / r.d.cur.mb : 0;
+  if (NOT_FILM.test(f.name || '') || (part > 0 && part < 0.3) || !(/video/i.test(says) || VIDEO_RE.test(f.file_extension || '') || part >= 0.8)) return '';
+  return /mp4/i.test(says) ? '.mp4' : '.mkv';
+}
 async function stClean(c, r){
   const to = await afterPrep(c);                  // 先定下去哪儿（可能问一次传输 Worker；放在挪文件之前，中途被掐下一轮也能重入）
   const parent = await autoFolder(c);
@@ -3130,14 +3259,25 @@ async function stClean(c, r){
   let walked = 0;
   if (f.kind === 'drive#folder'){
     const files = await pkWalk(c, String(f.id));
-    const vids = files.filter(x => VIDEO_RE.test(x.name) && !SAMPLE_RE.test(x.name)).sort((a, b) => b.size - a.size);
-    if (!vids.length) return drop(c, r, '文件夹里没有视频');
-    const big = vids[0];
+    const all = files.filter(x => !SAMPLE_RE.test(x.name)).sort((a, b) => b.size - a.size);
+    /* 3.5.14：最大的那个没有扩展名、其实就是那部片：文件夹里没有别的视频、或者别的只是小广告片（不到它的三成）才用它 */
+    const vid = all.find(x => VIDEO_RE.test(x.name)), top = all[0], big = top && top !== vid && !(vid && vid.size > top.size * 0.3) && filmExt(r, top) ? top : vid;
+    if (!big) return drop(c, r, '文件夹里没有视频');
     r.d.junk = String(f.id); r.d.file = String(big.id);
     walked = files.length;
-    f = { id: big.id, name: big.name, kind: 'drive#file', parent_id: big.parent, size: big.size };   // 列目录时拿到的，省一次读
+    f = { ...big, kind: 'drive#file', parent_id: big.parent };   // 列目录时拿到的，省一次读
   }
-  if (!VIDEO_RE.test(f.name || '')) return drop(c, r, '下下来的不是视频文件');
+  if (!VIDEO_RE.test(f.name || '')){
+    /* 3.5.14：名字没有扩展名，其实就是那部片 → 补上再往下走 */
+    const ext = filmExt(r, f), what = (/\.[a-z0-9]{1,5}$/i.exec(f.name || '') || ['没有扩展名'])[0] + '，' + (f.mime_type || '没写类型') + '，' + gb(Number(f.size) || 0);
+    if (!ext) return drop(c, r, '下下来的不是视频文件（' + what + '）');
+    const name = safeName(f.name) + ext;
+    try { await pkRename(c, String(f.id), name, String(f.parent_id || parent)); }
+    catch (e){ keepTrying(e); return drop(c, r, '名字没有扩展名，PikPak 又不让改名（' + String(e.message).slice(0, 60) + '）'); }
+    if (c.memo.kids) c.memo.kids.clear();
+    f = { ...f, name };
+    await clog(c, r.id, '名字没有扩展名，可就是那部片（' + what + '）：改名 ' + name);
+  }
   if (String(f.parent_id || '') !== parent){ await pkMove(c, [String(f.id)], parent); if (c.memo.kids) c.memo.kids.delete(parent); }
   const moved = (await pkFile(c, String(f.id), [parent])) || f;
   r.d.item = String(moved.name || f.name); r.d.kind = 'file'; r.d.bytes = Number(moved.size) || Number(f.size) || 0;
@@ -3280,6 +3420,13 @@ async function stCheckRun(c, r){
   const v = await tf(c, 'check', withSub(r, { dir, total }));
   r.d.check = { k: v.k, total: v.total || 0, vids: v.vids || 0, miss: (v.miss || []).slice(0, 30) };
   if (Number(v.bytes) > 0) r.d.bytes = Number(v.bytes);          // 3.2：剧集多大（挑 Dropbox 目标用；PikPak 上文件夹的大小常是 0）
+  /* 3.5.14：是别的剧就不收；名字对得上、可文件夹自己写的集数和视频都比帖子说的少，TMDB 也说播了更多集：没下全 */
+  const say = (r.d.cur && r.d.cur.total) || 0, odd = r.d.cur ? seasonOdd(r, v) : null;
+  if (odd != null) return dropOther(c, r, odd);
+  if (v.k === 'ok' && v.total > 0 && v.total < say && v.vids < say){
+    const a = await airedCount(c, r.tmdb, r.season || 1);
+    if (a && a.aired > v.total) return drop(c, r, '不完整：文件夹写着全 ' + v.total + ' 集，帖子说全 ' + say + ' 集');
+  }
   r.pct = 0.5;
   if (v.k === 'ok' || v.k === 'unsure'){
     await clog(c, r.id, '整季核对：' + (v.k === 'ok' ? '完整' : '文件数够（集号没全认出）') + '，' + v.vids + ' 个视频 / 共 ' + (v.total || total) + ' 集');
@@ -3401,9 +3548,32 @@ async function renamed(c, r){
   go(r, to);
 }
 
+/** 3.5.14：下好了、等着传的，传之前再问一次索引库「推的那个帖子是不是这一部的」。
+    索引库以前会把别的片子的帖子认到这一部名下（要《超级无敌掌门狗》，推的是《敌》的帖子）：下来的和帖子对得上，filmOf 看不出来，不拦就照样传过去。
+    v7.7 起它把认错的放进 skipped（why: 'other'），回包带 fit: 1。明说不是的才换；没问成、说不准的（doubt）、老版本的索引库 → 照常等着传，6 小时后再问。
+    版本表来的时候就筛过的（versFit）、问过没事的不再问。一轮最多问 LIMIT.fitAsk 条 */
+async function misfiled(c, r){
+  const cur = r.d.cur, t = now();
+  if (!cur || cur.tid == null || r.d.versFit || r.d.fitAt > t - 6 * HOUR || r.d.job || r.d.batch || c.memo.lbDown) return false;
+  if ((c.memo.fitN = (c.memo.fitN || 0) + 1) > LIMIT.fitAsk) return false;
+  let v;
+  try { v = await lbVersions(c, r.src, r.tmdb, r.src === 'tv' ? r.season : 0); }
+  catch (e){ if (e.budget) throw e; c.memo.lbDown = 1; return false; }                 // 索引库忙、连不上：这一轮都不问了，不算这一步出错
+  r.d.fitAt = t;
+  if (!v || !v.fit) return false;
+  if ((v.skipped || []).some(x => x.tid === cur.tid && x.why === 'other')){
+    await drop(c, r, '影片库以前把这个帖子认错了，它是别的片子');
+    delete r.d.vers; delete r.d.versAt;                                                 // 换新的版本表再挑
+    return true;
+  }
+  if (!(v.items || []).some(x => x.tid === cur.tid && x.doubt)) r.d.versFit = 1;
+  return false;
+}
+
 /** ④ 等待凑批（2.6）：先加追踪码（同一个文件夹一轮只列一次），然后停在这儿，等凑批那一步（batchGate）一起挑走——
     不用每轮都排上。关了批量传输、传输 Worker 不会批量 → 直接去单个传输 */
 async function stReady(c, r){
+  if (await misfiled(c, r)) return;
   if (r.d.tag === undefined) await tagItem(c, r);
   await fixHeadless(c, r);
   const caps = await tfCaps(c);
@@ -3845,13 +4015,11 @@ function libVerdict(r, s){
   if (!s || s.err) return 'wait';
   if (s.locked) return 'wait';                       // 3.5：口令对不上、锁着：会好的，接着催
   if (s.off) return 'off';
-  if (s.has && s.has[r.d.item]) return 'has';
-  const w = r.d.tag && s.where && s.where[String(r.id)];
-  if (w && (r.d.kind !== 'dir' || w.ready)){
-    if (!w.auto && !r.d.home) r.d.home = { path: w.path, at: now() };
-    return 'has';
-  }
-  return 'wait';
+  const w = r.d.tag && s.where && s.where[String(r.id)], named = !!(s.has && s.has[r.d.item]);
+  if (!named && !(w && (r.d.kind !== 'dir' || w.ready))) return 'wait';
+  if (r.d.home && r.d.home.gone){ delete r.d.home; delete r.d.tmiss; }      // 3.5.14：以前当「找不到了」的又有了，接着追踪
+  if (!named && !w.auto && !r.d.home) r.d.home = { path: w.path, at: now() };
+  return 'has';
 }
 /** 问片库这一部（顺便让它马上重看一眼 /auto）。这一轮已经一次问过的就用那一份；问不成不算出错 */
 async function libCheck(c, r){
@@ -3902,6 +4070,8 @@ async function libNudge(env, c){
   const stmts = [];
   for (const r of list){
     const k = libVerdict(r, s);
+    /* 3.5.14：片库正常回答了、就是没有这一部的，记下时刻（adminState 的 unseen 看它）；没问成、锁着、拿旧回答的不算 */
+    if (k === 'wait' && s.has && !s.stale) r.d.libNo = now(); else delete r.d.libNo;
     if (k === 'has'){
       r.d.lib = now(); r.next = 0;
       await clog(c, r.id, '片库已收录 → 可以播放了' + (r.d.home ? '（在 ' + r.d.home.path + '）' : ''));
@@ -5192,32 +5362,44 @@ async function gateInfo(env, cfg){
 }
 
 /** 就绪以后接着追踪追踪码（v2.3）：工作人员把它挪去哪儿了。30 分钟一轮，一次问完（最多 40 条），最多追 30 天。
-    只改 data（不动 updated：App 上「最近」的时间不跳）；哪儿都找不到连着 trackLost 次（改了名 / 删了）就不追了 */
+    只改 data（不动 updated：App 上「最近」的时间不跳）；哪儿都找不到连着 trackLost 次（改了名 / 删了）就当「找不到了」。
+    3.5.14：当「找不到了」的不是从此不看：30 天里每 3 小时一次问完（最多 100 条），又有了就接着追踪 ——
+    传输和片库读的不是同一个 Dropbox 的那几天，新片子片库一部都看不到，3 小时就全当「找不到了」，片库换过来以后也没人再看 */
 async function trackHomes(env, c){
   if (c.cfg.tagNames === false || depOpenUntil(c, 'stream') || c.n >= c.max - 2) return;
   if (!(await lease(env, 'track', LIMIT.trackEvery - 30000))) return;
-  const d = await db(env);
+  if (await trackRound(env, c) && c.n < c.max - 2 && await lease(env, 'track:gone', LIMIT.goneEvery - 30000)) await trackRound(env, c, 1);
+}
+/** gone = 1：只看当「找不到了」的那些。回 false = 片库没问成 */
+async function trackRound(env, c, gone){
+  const d = await db(env), key = gone ? 'track:gcur' : 'track:cur', most = gone ? LIMIT.goneBatch : LIMIT.trackBatch;
   /* 往后翻（2.7）：游标存在 tj_kv 的 track:cur（结束时刻 since + 编号），一次 40 条，不满 40 条就从头再来。
      以前每次挑最新的 40 条（按 updated），还在 /auto 的不写，下一次又是这 40 条，更早的（工作人员挪走的那些）从来轮不到。
      沿着 tj_req_stage(stage, since) 从游标往后读，读够 40 条就停：done 的 since 就是结束的时刻，30 天以前的一行都不读
      （按主键翻的话，每从头来一次都要把 30 天以前的历史再读一遍） */
-  const cur = (await kvGet(env, 'track:cur').catch(() => null)) || {};
+  const cur = (await kvGet(env, key).catch(() => null)) || {};
   const cs = Number(cur.since) || 0, ci = Number(cur.id) || 0;
   const list = ((await d.prepare(`SELECT * FROM tj_req INDEXED BY tj_req_stage WHERE stage = 'done' AND since >= ? AND NOT (since = ? AND id <= ?)
-      AND json_extract(data, '$.tag') != '' AND json_extract(data, '$.home') IS NULL ORDER BY since, id LIMIT ?`)
-    .bind(Math.max(cs, now() - LIMIT.trackDays), cs, ci, LIMIT.trackBatch).all()).results || []).map(rowOf);
+      AND json_extract(data, '$.tag') != '' AND ${gone ? "json_extract(data, '$.home.gone') = 1" : "json_extract(data, '$.home') IS NULL"} ORDER BY since, id LIMIT ?`)
+    .bind(Math.max(cs, now() - LIMIT.trackDays), cs, ci, most).all()).results || []).map(rowOf);
   const last = list[list.length - 1];
-  const nextCur = list.length < LIMIT.trackBatch ? { since: 0, id: 0 } : { since: last.since || 0, id: last.id };
-  if (!list.length){ if (cs || ci) await kvPut(env, 'track:cur', nextCur).catch(() => {}); return; }
+  const nextCur = list.length < most ? { since: 0, id: 0 } : { since: last.since || 0, id: last.id };
+  if (!list.length){ if (cs || ci) await kvPut(env, key, nextCur).catch(() => {}); return true; }
   let s;
   try { s = await streamSync(c, [], false, list.map(r => String(r.id))); }
-  catch (e){ if (e.budget) throw e; return; }
-  if (s.off || !s.where) return;
-  await kvPut(env, 'track:cur', nextCur).catch(() => {});
+  catch (e){ if (e.budget) throw e; return false; }
+  if (s.off || !s.where) return false;
+  await kvPut(env, key, nextCur).catch(() => {});
   const stmts = [];
   for (const r of list){
     const w = s.where[String(r.id)];
-    if (w && w.auto){ if (!r.d.tmiss) continue; r.d.tmiss = 0; }
+    if (gone || !r.d.lib){
+      /* 3.5.14：片库从来没收录过的不算「找不到了」（libNudge 在催，14 天以后这里接着看）；有了就算收录 */
+      if (libVerdict(r, s) !== 'has') continue;
+      await clog(c, r.id, (r.d.lib ? '片库里又找到了追踪码 ' + r.d.tag + (r.d.home ? '，工作人员已归档：' : '，接着追踪：') : '片库已收录 → 可以播放了：') + w.path);
+      if (!r.d.lib){ r.d.lib = now(); delete r.d.libNo; r.next = 0; }
+    }
+    else if (w && w.auto){ if (!r.d.tmiss) continue; r.d.tmiss = 0; }
     else if (w){
       r.d.home = { path: w.path, at: now() }; delete r.d.tmiss;
       await clog(c, r.id, '工作人员已归档：' + w.path + '（按追踪码 ' + r.d.tag + ' 找到的）');
@@ -5226,12 +5408,13 @@ async function trackHomes(env, c){
       if (r.d.tmiss < LIMIT.trackLost) { /* 片库的列表可能慢一点，下一轮再找 */ }
       else {
         r.d.home = { gone: 1, at: now() };
-        await clog(c, r.id, '片库里哪儿都找不到追踪码 ' + r.d.tag + '（可能改了名或删了），不再追踪');
+        await clog(c, r.id, '片库里哪儿都找不到追踪码 ' + r.d.tag + '（可能改了名或删了），先不追踪了；30 天里它又出现会自己接着追');
       }
     }
-    stmts.push(d.prepare(`UPDATE tj_req SET ${DATA_SET}, rev = rev + 1 WHERE id = ? AND rev = ?`).bind(JSON.stringify(r.d), r.id, r.rev));
+    stmts.push(d.prepare(`UPDATE tj_req SET ${DATA_SET}, next = ?, rev = rev + 1 WHERE id = ? AND rev = ?`).bind(JSON.stringify(r.d), r.next || 0, r.id, r.rev));
   }
   if (stmts.length) await d.batch(stmts);
+  return true;
 }
 
 /** 一轮。2.7：租约带主人、跑完就还（以前 55 秒、从不还，一轮跑过 55 秒下一分钟的定时任务就拿到租约，两轮推进同一条：
@@ -5491,26 +5674,66 @@ function pickFor(m, id){
 
 /* ── 账户：得真实存在 ──
    新账户（security.cuven.us，2026-12-14 起 App 用它）：带的是账户编号 u_…（姓名可以重名、可以改），问 /v1/users/<编号>/exists；
-   老账户（check.cuven.us，网页版切过去以前）：带的是用户名，问 /check/<用户名> */
+   老账户（check.cuven.us，网页版切过去以前）：带的是用户名，问 /check/<用户名>。
+   any（3.5.14）= 只问账户还在不在：停用的（回 { exists: false, known: true }）是暂时进不来，不是没了；老版本的账户服务不回 known，照 exists 算。
+   问到「在」的记下时刻（老版本记的是 1）：App 的接口一小时里算数（以前 7 天：停用了还能再加一个星期），账户服务这会儿问不成时 7 天里的照旧算 */
 const ACCOUNT_ID = /^u_[A-Za-z0-9_-]{8,40}$/;
-async function userOK(env, name){
+async function userOK(env, name, any){
   if (!name || name.length > 64 || /[\/\\\x00-\x1f]/.test(name)) return false;
   const isId = ACCOUNT_ID.test(name);
   const k = 'u:' + (isId ? name : name.toLowerCase());
-  if (await kvGet(env, k)) return true;
+  const seen = await kvGet(env, k);
+  if (seen && now() - seen < (any ? 7 * DAY : LIMIT.userFresh)) return true;
   const c = context(env, CFG_DEF, 4);
   const url = isId
     ? base(env, 'SECURITY_BASE', 'https://security.cuven.us') + '/v1/users/' + encodeURIComponent(name) + '/exists'
     /* 和 App 以前登录时同一个接口：/check/<用户名> → { exists }（老账户可能没有 username_ 账户档，不能拿它判断） */
     : base(env, 'ACCOUNT_BASE', 'https://check.cuven.us') + '/check/' + encodeURIComponent(name);
-  const r = await xfetch(c, url, {}, 10000);
-  if (r.status === 404) return false;
-  if (!r.ok) throw err('暂时核对不了账户，稍后再试', { status: 503 });
-  const j = await readJSON(r);
-  const ok = !!(j && j.exists === true);
-  if (ok) await kvPut(env, k, 1, 7 * DAY);
-  return ok;
+  const r = await xfetch(c, url, {}, 10000).catch(() => null);
+  const j = r && r.status === 404 && !isId ? { exists: false } : r && r.ok ? await readJSON(r) : null;      // 新账户没有的也回 200：404 是接口出事了，不能当没有这个人
+  if (!j || typeof j.exists !== 'boolean'){ if (seen) return true; throw err('暂时核对不了账户，稍后再试', { status: 503 }); }
+  if (j.exists){ await kvPut(env, k, now(), 7 * DAY); await kvDel(env, 'gone:' + name); }      // 3.5.14：人在 → 以前问到「没有」的不再算数（tidyFailed）
+  else if (seen) await kvDel(env, k);
+  return j.exists || !!(any && j.known === true);
 }
+
+/** App 带来的登录令牌是谁的（3.5.14，做法和 watch/worker.js 的 whoami 一样）。认过的 5 分钟里不再问：只在内存里记令牌的指纹，令牌不存、不进日志 */
+const TOK = new Map();
+async function tokenUser(env, request, auth){
+  const k = String.fromCharCode(...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(auth))));
+  const had = TOK.get(k);
+  if (had && had.until > now()) return had.id;
+  /* 账户服务每次认人都过一遍风控（看 User-Agent、来源 IP）：原样带上这个人设备的。不带 User-Agent 会被当成「用脚本调接口」停用账户，千万别删 */
+  const headers = { Authorization: auth, 'User-Agent': request.headers.get('user-agent') || 'Cuven' }, ip = request.headers.get('cf-connecting-ip');
+  if (ip) headers['CF-Connecting-IP'] = ip;
+  const r = await env.SECURITY.fetch('https://security.cuven.us/v1/me', { headers, signal: AbortSignal.timeout(10000) }).catch(() => null);
+  if (r && r.status === 401) return '';
+  const j = r && r.ok ? await readJSON(r) : null, id = String((j && j.user && j.user.id) || '');
+  if (!ACCOUNT_ID.test(id)) throw err('暂时核对不了账户，稍后再试', { status: 503 });
+  if (TOK.size > 500) TOK.clear();
+  TOK.set(k, { id, until: now() + 5 * MIN });
+  return id;
+}
+/** 「我的请求」、提交、凑批进度是谁在问（3.5.14）：账户编号，认不得回 ''。
+    带了登录令牌的（App 下一版起）以令牌为准，和 x-cuven-user 对不上的不收（要绑 SECURITY，没绑当没带）；
+    只带编号的（现在的 App）：编号的样子得对、账户得在。用户名、admin 一律不收 */
+async function appWho(env, request){
+  let said = String(request.headers.get('x-cuven-user') || '').trim();
+  try { said = decodeURIComponent(said); } catch {}                  // App 按 encodeURIComponent 编码后放进头里（头里只能放 ASCII）
+  const auth = request.headers.get('authorization') || '';
+  if (env.SECURITY && /^Bearer\s+\S/.test(auth)){
+    const id = await tokenUser(env, request, auth).catch(e => { if (!said) throw e; return null; });
+    if (id !== null) return said && said !== id ? '' : id;            // null = 账户服务这会儿问不成：和没带令牌一样，照编号认
+  }
+  return ACCOUNT_ID.test(said) && await userOK(env, said) ? said : '';
+}
+/** 这个人 24 小时里新加了几部（3.5.14）：看最新的 500 条，跟上别人的不算（第一个人 = 加的人） */
+async function madeToday(d, user){
+  const x = await d.prepare(`SELECT COUNT(*) AS n FROM tj_req WHERE id > (SELECT MAX(id) FROM tj_req) - 500 AND created > ? AND json_extract(users, '$[0]') = ?`)
+    .bind(now() - DAY, user).first();
+  return (x && x.n) || 0;
+}
+const dayCap = (cfg) => Math.max(LIMIT.userDay, 2 * cfg.userCap);
 
 async function createReq(env, user, body, admin){
   const src = body.src === 'tv' ? 'tv' : body.src === 'movie' ? 'movie' : '';
@@ -5552,6 +5775,8 @@ async function createReq(env, user, body, admin){
     const mine = await d.prepare(`SELECT COUNT(*) AS n FROM tj_req INDEXED BY tj_req_stage WHERE ${CAPPED_SQL}
       AND EXISTS (SELECT 1 FROM json_each(tj_req.users) WHERE value = ?)`).bind(user).first();
     if ((mine && mine.n) >= cfg.userCap) return json({ error: '你同时进行中的请求已经有 ' + cfg.userCap + ' 个了，等它们传完再来', cap: 'user' }, 429);
+    /* 3.5.14：一天新加的也有上限（一家人用不到；开头的字照旧，App 认得出是太多了） */
+    if (await madeToday(d, user) >= dayCap(cfg)) return json({ error: '现在排队的请求太多了：这个账户一天里加了 ' + dayCap(cfg) + ' 部，明天再来', cap: 'day' }, 429);
     const all = await d.prepare(`SELECT COUNT(*) AS n FROM tj_req INDEXED BY tj_req_stage WHERE ${CAPPED_SQL}`).first();
     if ((all && all.n) >= cfg.globalCap) return json({ error: '现在排队的请求太多了，稍后再来', cap: 'global' }, 429);
   }
@@ -5635,7 +5860,7 @@ async function createBatch(env, user, body){
     /* 限额：这个人的、全部的（等发行的不算），一条语句数完 */
     const cnt = await d.prepare(`SELECT COUNT(*) AS n, SUM(CASE WHEN EXISTS (SELECT 1 FROM json_each(tj_req.users) WHERE value = ?) THEN 1 ELSE 0 END) AS mine
         FROM tj_req INDEXED BY tj_req_stage WHERE ${CAPPED_SQL}`).bind(user).first();
-    let mine = (cnt && cnt.mine) || 0, all = (cnt && cnt.n) || 0;
+    let mine = (cnt && cnt.mine) || 0, all = (cnt && cnt.n) || 0, made = await madeToday(d, user);
     const make = [], join = [], refail = [];
     for (const x of good){
       const l = live.get(x.key);
@@ -5643,8 +5868,9 @@ async function createBatch(env, user, body){
       const f = failed.get(x.key);
       if (f){ res.set(x.key, { result: 'failedRecently', row: f }); if (!f.users.includes(user)) refail.push(f.id); continue; }
       if (mine >= cfg.userCap){ res.set(x.key, { result: 'limit', cap: 'user' }); continue; }
+      if (made >= dayCap(cfg)){ res.set(x.key, { result: 'limit', cap: 'day' }); continue; }
       if (all >= cfg.globalCap){ res.set(x.key, { result: 'limit', cap: 'global' }); continue; }
-      mine++; all++; make.push(x); res.set(x.key, { result: 'created' });
+      mine++; all++; made++; make.push(x); res.set(x.key, { result: 'created' });
     }
     bid = await nextBid(d);
     const stmts = [];
@@ -6053,7 +6279,7 @@ async function adminState(env){
      以前整张表按「结束没有」排一遍序，面板开着每 15 秒读一遍整张 tj_req */
   /* 3.1.1：互不依赖的读一起发（以前十几次一个接一个，控制台的「请求添加」页打开要 4–6 秒） */
   const c = context(env, cfg, 1);
-  const [actR, recentR, logsR, tok, queuedR, slots, health, gate, bx, batchesR, tfCapsV, stSubV, tickLast] = await Promise.all([
+  const [actR, recentR, logsR, tok, queuedR, slots, health, gate, bx, batchesR, tfCapsV, stSubV, tickLast, unseenR] = await Promise.all([
     d.prepare(`SELECT * FROM tj_req INDEXED BY tj_req_stage WHERE ${ACTIVE_SQL} ORDER BY id DESC LIMIT 200`).all(),
     d.prepare('SELECT * FROM tj_req ORDER BY id DESC LIMIT 200').all(),
     d.prepare('SELECT * FROM tj_log ORDER BY id DESC LIMIT 200').all(),
@@ -6067,15 +6293,20 @@ async function adminState(env){
     d.prepare("SELECT * FROM tj_batch WHERE ended = 0 AND stage = 'copy' ORDER BY id").all(),
     kvGet(env, 'tf:caps'),
     kvGet(env, 'st:sub').catch(() => null),
-    kvGet(env, 'tick:last')
+    kvGet(env, 'tick:last'),
+    /* 3.5.14：抵达一小时、片库正常回答了却还是没有的（libNo 是最近一次这么回答的时刻） */
+    d.prepare(`SELECT id, json_extract(data, '$.ready') AS at FROM tj_req INDEXED BY tj_req_stnext WHERE stage = 'done' AND next > 0 AND json_valid(data)
+      AND json_extract(data, '$.libNo') >= json_extract(data, '$.ready') + ? ORDER BY id LIMIT 500`).bind(LIMIT.unseen).all()
   ]);
+  const un = health.stream.fails || health.stream.trips ? [] : unseenR.results || [];      // 片库这会儿问不成：先不说
+  const unseen = un.length ? { n: un.length, since: Math.min(...un.map(x => x.at)), ids: un.map(x => x.id) } : null;
   const act = actR.results || [];
   const recent = recentR.results || [];
   const byId = new Map();
   for (const x of act.concat(recent)) byId.set(x.id, x);
   const reqs = [...byId.values()].sort((a, b) => (ENDED.includes(a.stage) - ENDED.includes(b.stage)) || b.id - a.id).slice(0, 200)
     .map(x => { const r = rowOf(x); return { ...view(r, true), users: r.users, item: r.d.item || '', cur: r.d.cur ? r.d.cur.t : '', tried: (r.d.tried || []).length,
-      tag: r.d.tag || '', home: r.d.home ? (r.d.home.gone ? '找不到了（改了名或删了）' : r.d.home.path) : '', sub: r.d.sub || '', bat: r.bat || 0, bid: r.bid || 0,
+      tag: r.d.tag || '', home: r.d.home ? (r.d.home.gone ? (r.d.lib ? '找不到了（改了名或删了）' : '片库还没收录') : r.d.home.path) : '', sub: r.d.sub || '', bat: r.bat || 0, bid: r.bid || 0,
       vers: (r.d.vers || []).length, next: r.next || 0, since: r.since || 0, errs: r.d.errs || 0, check: r.d.check || null,
       /* 3.0：code = 失败的原因码（不是失败的为空）；hold = 进行中、卡在账号 / 依赖上原地等的原因码（PikPak 空间满、登录不上…；没卡为空） */
       code: codeOf(r), hold: r.d.wait === 'hold' && ['queued', 'check', 'rename'].includes(r.stage) ? failCode(r.note, r.stage) : !ENDED.includes(r.stage) && HOLD_CODE[r.d.wait] || '', parks: r.d.parks || 0,
@@ -6171,13 +6402,13 @@ async function adminState(env){
   const spaceFull = tickLast && tickLast.dstFull && now() - (Number(tickLast.at) || 0) < LIMIT.gateFresh ? tickLast.dstFull
     : (act.map(rowOf).find(r => r.d.wait === 'space') || {}).note || '';      // 3.4：在等空间的那几条睡着时也一直看得到
   return { ver: VER, forceAdd: 1, now: now(), health, slots, tick: tickLast, queued: queued.length, gate, batch, batches, caps, space, spaceFull, spare, pkVerify,
-    stopFail, pkTraffic: pkTrf, pkSlow, pkRelease, pkQuota: pkQuotaOut, pkSpace: pkSpaceOut, pausedUntil: cfg.paused && cfg.pausedUntil || 0,
+    stopFail, unseen, pkTraffic: pkTrf, pkSlow, pkRelease, pkQuota: pkQuotaOut, pkSpace: pkSpaceOut, pausedUntil: cfg.paused && cfg.pausedUntil || 0,
     cfg: { pkUser: mask(cfg.pkUser), pkSet: !!(cfg.pkUser && cfg.pkPass), tpl: cfg.tpl, lang: cfg.lang, grp: cfg.grp,
            userCap: cfg.userCap, globalCap: cfg.globalCap, paused: !!cfg.paused, pausedUntil: cfg.paused && cfg.pausedUntil || 0, overTraffic: cfg.overTraffic, copyHold: cfg.copyHold || null, pkToken: tok ? { exp: tok.exp } : null,
            pkSlots: cfg.pkSlots, vpsSlots: cfg.vpsSlots, autoReady: cfg.autoReady !== false, tagNames: cfg.tagNames !== false,
            batch: cfg.batch !== false, smart: cfg.smart !== false, batchMin: cfg.batchMin, batchMax: cfg.batchMax, batchWait: cfg.batchWait, xfers: cfg.xfers,
            checkers: cfg.checkers, basketMax: cfg.basketMax, tvSub: cfg.tvSub || '' },
-    env: { LB_GATE: !!env.LB_GATE, LINK_KEY: !!env.LINK_KEY, LB_BASE: base(env, 'LB_BASE', 'https://lb.cuven.us'),
+    env: { LB_GATE: !!env.LB_GATE, LINK_KEY: !!env.LINK_KEY, SECURITY: !!env.SECURITY, LB_BASE: base(env, 'LB_BASE', 'https://lb.cuven.us'),
            TRANSFER_BASE: base(env, 'TRANSFER_BASE', 'https://transfer.cuven.us'), AUTO_DIR: String(env.AUTO_DIR || 'auto'),
            STREAM_BASE: base(env, 'STREAM_BASE', 'https://stream.cuven.online') },
     reqs, logs };
@@ -6384,29 +6615,24 @@ export default {
         if (p === '/app/detail' && request.method === 'GET') return await appDetail(env, Q);
         /* 2.8：App「全部影片」一次拿齐每一年的电影 / 剧集第一页 */
         if (p === '/app/years' && request.method === 'GET') return await appYears(env, Q, request, ctx);
-        /* App 把用户名按 encodeURIComponent 编码后放进头里（头里只能放 ASCII） */
-        const appUser = () => { let u = String(request.headers.get('x-cuven-user') || '').trim(); try { u = decodeURIComponent(u); } catch {} return u; };
+        /* 3.5.14：下面几个都先认人。以前两个 GET 只看有没有带编号，写 admin 就看得到站长和自动拉片加的全部 */
+        let user = '';
+        if (/^\/app\/(requests|requests\/batch|flow)$/.test(p)){
+          if (!request.headers.get('x-cuven-user') && !request.headers.get('authorization')) return json({ error: '要登录' }, 401);
+          user = await appWho(env, request);
+          if (!user) return json({ error: '账户核对不上，重新登录再试' }, 401);
+        }
         /* 2.6：请求中心按「确认」一次提交整个请求篮 */
         if (p === '/app/requests/batch' && request.method === 'POST'){
-          const user = appUser();
-          if (!user) return json({ error: '要登录' }, 401);
-          if (!(await userOK(env, user))) return json({ error: '账户核对不上，重新登录再试' }, 401);
           const body = await request.json().catch(() => null);
           if (!body) return json({ error: '正文是 { items: [{ src, id, season }] }' }, 400);
           return await createBatch(env, user, body);
         }
         /* 2.6：凑批进度和正在传的那一批 */
-        if (p === '/app/flow' && request.method === 'GET'){
-          const user = appUser();
-          if (!user) return json({ error: '要登录' }, 401);
-          return await appFlow(env, user, request);
-        }
+        if (p === '/app/flow' && request.method === 'GET') return await appFlow(env, user, request);
         if (p === '/app/requests'){
-          const user = appUser();
-          if (!user) return json({ error: '要登录' }, 401);
           if (request.method === 'GET') return await appRequests(env, user, request);
           if (request.method === 'POST'){
-            if (!(await userOK(env, user))) return json({ error: '账户核对不上，重新登录再试' }, 401);
             const body = await request.json().catch(() => null);
             if (!body) return json({ error: '正文是 { src, id, season }' }, 400);
             return await createReq(env, user, body, false);

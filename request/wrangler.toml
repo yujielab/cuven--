@@ -13,6 +13,11 @@ binding = "DB"
 database_name = "cuven-request"
 database_id = "填 wrangler d1 create cuven-request 打印出来的 id"
 
+# 认 App 带来的登录令牌（3.5.14）；没有也能用，只认账户编号
+[[services]]
+binding = "SECURITY"
+service = "cuven-security"
+
 [vars]
 LB_BASE = "https://lb.cuven.us"
 TRANSFER_BASE = "https://transfer.cuven.us"

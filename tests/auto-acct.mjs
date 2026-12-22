@@ -288,6 +288,10 @@ Object.assign(B.team, { dead: 0, rt: 'REFRESH-team2', tok: 'tok-team2' }); later
 r = await admin('accounts', { appKey: 'appT', appSecret: 'SECRET-team', refreshToken: 'REFRESH-team2', auto: true });
 ok(r.status === 200 && r.body.auto.id === TEAM && r.body.auto.broken === false && r.body.list.length === 1 && r.body.autoOld.length === 0, '重新交一次（没说成员：用授权的那位管理员）：同一个号，好了', r.body);
 ok(r.body.list[0].label === '传输' && r.body.list[0].team === true, '名字留着', r.body.list);
+B.team.tokenDown = 1;
+r = await admin('accounts', { appKey: 'appT', appSecret: 'SECRET-team', refreshToken: 'REFRESH-team2', auto: true });
+ok(r.status === 503 && /过几分钟再试/.test(r.body.error) && !/重新授权/.test(r.body.error), 'Dropbox 换令牌那边一时不行：不说成授权坏了（后台会当成要人去弄的）', [r.status, r.body]);
+B.team.tokenDown = 0;
 
 // 9. 清理：/auto 里多余的那份在新号里删，自己号里同名的不动；还原也回到新号
 const keep = put(B.own, '/ram/Dupe.Film.2021.2160p.WEB-DL.mkv', { size: 20 * GB, hash: 'same' });

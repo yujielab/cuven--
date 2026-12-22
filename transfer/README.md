@@ -1,6 +1,6 @@
 # Cuven Transfer Worker（transfer.cuven.us）
 
-当前版本 **934**（版本号 `Cuven Bangkok 934 / (S)`）。线上跑的是哪一版，浏览器打开 `https://transfer.cuven.us/version` 就能看到，不经过页面脚本。
+当前版本 **935**（版本号 `Cuven Bangkok 935 / (S)`）。线上跑的是哪一版，浏览器打开 `https://transfer.cuven.us/version` 就能看到，不经过页面脚本。
 
 PikPak → Dropbox 的传输面板，加上给[请求添加 Worker](../request/README.md) 用的服务端接口。代码见 [`worker.js`](worker.js)。
 
@@ -105,6 +105,7 @@ const t = head + '.' + b64u(new Uint8Array(await crypto.subtle.sign('HMAC', key,
 
 - `POST /api/link/pikpak-auth { user, pass }`：换 / 重新登录 PikPak 账号，925 起分步走，见「换 PikPak 账号（925）」。
 - `POST /api/link/pikpak-check {}`：两边各 `operations/stat` 一次 auto，回 `{ pikpak: { ok, exists, id } , webdav: { ok, exists }, auto }`（看不到时有 `error`）。
+  远端整个没了（机器重装过）也回 `exists: 0`，另带 `missing: 1`（935）：账户控制台存着账号的，看见以后自己推过来，`pikpak:` 就建回来了。
   控制台拿 `pikpak.id` 和请求添加 `/admin/api/pk` 回的 `auto.id` 比，不一样就推一次 `pikpak-auth`。
 - `POST /api/link/about {}`：两边网盘的容量（`operations/about`，两边同时问、各 30 秒），回 `{ dropbox: { ok, total, used, free, trashed }, pikpak: {...} }`，单位字节，网盘没回的项是 `null`；问不到的那边是 `{ ok: 0, error }`。控制台拿它做容量预测。
 
@@ -130,11 +131,12 @@ const t = head + '.' + b64u(new Uint8Array(await crypto.subtle.sign('HMAC', key,
 传输换了 Dropbox 账号，新片都进了新号的 `/auto`；片库读的还是它自己那个号，App 里看不到（2026-12-22）。
 
 - `dbxtest` 每个目标多回 `acct`：这个 Dropbox 账号的编号，和片库的算法一样（`dbx-` 加上 `acct|<account_id>` 的 SHA-1 前 10 位），看不出是谁。控制台拿它和片库读 `/auto` 的那个账号比。
-- `POST /api/link/dbxlib { key, by }`：把第一个 Dropbox 目标的登录交给片库，片库从那以后在这个号里读 `/auto`。要片库 v25.35 起；`ping` 的 `caps` 里有 `dbxlib`。
+- `POST /api/link/dbxlib { key, by }`：把第一个 Dropbox 目标的登录交给片库，片库从那以后在这个号里读 `/auto`。要片库 v25.36 起（v25.35 认不出整个团队的令牌）；`ping` 的 `caps` 里有 `dbxlib`。
   1. `config/get` 读出 App Key / Secret 和令牌里的 `refresh_token`。团队令牌再带上那位成员的邮箱（`impersonate`，没补的先补上）。
   2. 直接 `POST` 给片库的 `/api/admin/lib/accounts`，带 `auto: true`。`key` 是片库的 `OS_ADMIN_TOKEN`，调用方每次带来，只放进这一次的请求头。
   3. 片库认出来的账号和自己算的是同一个才算接上，回 `{ ok: 1, id, team }`。
-- 没接上回 `{ ok: 0, error }`（HTTP 照样 200，口令不像样的 400），`error` 说原因和去哪儿点：缺 `refresh_token` 或 App Key / Secret（到「配置」页重新授权）、正在换授权、落点不是 `auto`、连不上、口令不对、片库还是旧版。再叫一次就是重来，叫几次都一样。
+- 没接上回 `{ ok: 0, error }`（HTTP 照样 200，口令不像样的 400），`error` 说原因和去哪儿点：缺 `refresh_token` 或 App Key / Secret、授权被收回了（都是到「配置」页重新授权）、App 少了权限、正在换授权、落点不是 `auto`、连不上、口令不对、片库还是旧版。再叫一次就是重来，叫几次都一样。
+- 令牌看着没过期、Dropbox 却不认（授权被收回了，或者 VPS 的钟不准）：当场续一个再问，`dbxtest` 也一样。Dropbox 自己出错、限流（5xx、429）只说「过几分钟再试」，不叫人重新授权。
 - 登录、令牌、邮箱、`key` 不进回包、日志、KV 和最近的错误。片库的地址写死在 Worker 里，请求里给的不认，也不跟着跳转。Dropbox、rclone、片库的原话先把这几样打掉再带回来；`config/get` 出错时 rclone 的原话不要（那一份设置里有登录）。面板（浏览器）用不了这个接口。
 
 ## 还在更新的季怎么改名（930）
@@ -195,10 +197,11 @@ const t = head + '.' + b64u(new Uint8Array(await crypto.subtle.sign('HMAC', key,
 | 内存 | 按内存收并发（924）；925 起开作业时、自查时远程设内存软上限（机器的六成），高过 80% 顺手回收一次；部署命令里也写 `GOMEMLIMIT` |
 | 磁盘 | 传输不落盘，会长的只有 `/root/panel*.log`（部署命令写死了 `--log-file`，不走 journald）。925 的部署命令带 logrotate（20 MB、留 2 份）；**已经装好的机器**在面板「诊断与自修复 › 日志自动截断」里跑一次。远程做不了：日志文件是 rclone 启动时打开的，rc 改不了路径、也没有清空的接口；日志级别能远程改（`options/set` 的 `main.LogLevel`，当场生效，rclone 重启后回到启动参数那一级），但那是少记日志，出了事没处查，不自动做，要不要由站长定。933 起自查把 `panel` 开头的日志全算上（rclone 1.71.0 – 1.72.0 没设上限也会每 100 MB 切一份、旧的不删），算出一天长多少、多久写满；半年以上才写满的不叫人 |
 | 机器重启 | 服务 `enable` 了，Swap 写进 fstab，会自己起来 |
+| 机器重装、换了一台 | 装回 rclone 就连得上，网盘的登录却没了，什么都传不动。935 起自查说出来少了哪几个、去哪儿建（`remote_missing`）；怎么从头建一台见「机器重装了、换了一台」 |
 | 证书 | Worker 走 HTTP 连 rclone，VPS 上没有证书，不会到期 |
 
-- `POST /api/link/health`：一次看完，回 `{ ok, version, up（秒）, starts（24 小时启动次数）, busy, disk: { total, free }, log: { bytes, files, rotate（自动截断装没装）, level, perDay, days（多久写满）}, mem: { total, rclone, pct, hot }, load, did: [自己处理了什么], todo: [{ code, say }] }`。
-  `todo` 空 = 不用管；`code`：`disk`、`log`、`debug`（日志开着 DEBUG）、`restarts`、`vps_down`。连不上回 5xx + `vps_down`。后台一小时问一次就够，`starts` 靠它攒。
+- `POST /api/link/health`：一次看完，回 `{ ok, version, up（秒）, starts（24 小时启动次数）, busy, disk: { total, free }, log: { bytes, files, rotate（自动截断装没装）, level, perDay, days（多久写满）}, mem: { total, rclone, pct, hot }, load, did: [自己处理了什么], todo: [{ code, say }], missing?: ['pikpak:', …] }`。
+  `todo` 空 = 不用管；`code`：`disk`、`log`、`debug`（日志开着 DEBUG）、`restarts`、`remote_missing`（传输要用的远端 VPS 上没有，`missing` 里是哪几个；没问到名单的不下结论）、`vps_down`。连不上回 5xx + `vps_down`。后台一小时问一次就够，`starts` 靠它攒。
 - `POST /api/link/restart { force? }`：让 rclone 退出、由 systemd 拉起，等它回来再答。有东西在传回 409；这边从不自己重启（没用 systemd 装的话，退出了没人拉）。
 - `POST /api/link/now`：在跑的作业各在传什么。`stop` 多收 `{ group }`（老 rclone 问不出作业号）。
 
@@ -533,15 +536,32 @@ Worker 每次调用最多同时开 6 个连接，多出来的要排队。`vpsFet
 
 ## 部署现状 / 运维要点
 
-**现状**：仓库里是 934，线上是不是这一版用 `/version` 核对。[请求添加](../request/README.md) 2.9 用到的都在这一版里：批量传输和剧集区（910），整理的 `left`、单项 copy 的 `retry: 1`（911）。
+**现状**：仓库里是 935，线上是不是这一版用 `/version` 核对。[请求添加](../request/README.md) 2.9 用到的都在这一版里：批量传输和剧集区（910），整理的 `left`、单项 copy 的 `retry: 1`（911）。
 请求添加按 `ping` 回的 `caps` 决定走不走批量、剧集区，30 分钟问一次。
 
 **部署 / 换版本**
 1. 粘贴 `worker.js`，部署。不改存储，也没有迁移；面板的任务进度存在浏览器本机，重新部署不丢。
 2. 变量见上面的表。`LINK_KEY`、`VPS_PASS` 选「密钥」；`LINK_KEY` 和请求添加的 `LINK_KEY` 是同一串。
 3. VPS 上的 rclone rcd 听在 `VPS_HOST:VPS_PORT`（默认 `vps2.cuven.us:8080`），要有三个 remote：`webdav:`（PikPak 的 WebDAV，读）、`pikpak:`（原生后端：整理、改名、删除、核对）、`dropbox:`。
-   没装的话，面板「诊断 › 部署并检查」给一键命令（装 rclone、建 1G Swap、写 systemd 单元、自启），也有手动分步的。
+   没装的话，面板「诊断 › 部署并检查」给一键命令（装 rclone、建 1G Swap、写 systemd 单元、自启），也有手动分步的。整台重来见下面「机器重装了、换了一台」。
 4. 部署完打开 `/version` 对一下版本，再在请求添加的面板里点「测试连接」。
+
+**机器重装了、换了一台**
+
+网盘的登录（rclone 的远端）只存在 VPS 上，机器没了就没了。片库照常能看，但不进新片。照这个顺序建回来（机器没重来过、自查却报了 `remote_missing` 的，从第 5 步做起，点名哪个建哪个）：
+1. 地址变了的先改地址：`vps2.cuven.us` 的 A 记录指到新机器（别加 AAAA，VPS 没听 IPv6），或者在账户控制台「服务 › 传输」改「VPS 地址」。
+2. 在服务商的网页上打开 VNC（或者用 SSH），用 root 登录。
+3. 打开传输面板「诊断 › 部署并检查 › 部署」，复制「整段粘贴执行」那一段，粘贴到 VPS 上。它会问 rclone 的用户名和密码：填和账户控制台「服务 › 传输」里一样的。最后一行是「部署完成」才算好。
+   Swap、日志自动截断、开机自启、崩溃自己拉起都在这一段里，不用另外做。
+4. 服务商那边有防火墙（安全组）的，放行端口（默认 8080）。回面板点「开始检测」，出来「连上了」再点「去添加 Remote」。
+5. Dropbox：面板「配置 › Remote 设置 › 新建 › Dropbox」，名称填 `dropbox`（传输设置里改过名字的，填改过的那个），再填 App Key / Secret 和授权码。建完它自己读一次，当场说能不能用。
+   「更多 Dropbox 目标」里写着的，一个一个照样建，名称对上。
+6. PikPak：不用动手。账户控制台存着账号的，半小时内自己推过来，`pikpak:` 就建回来了；不想等，或者没存过，在「服务 › 索引库」把 PikPak 账号重新保存一次。
+   建好以后片子直接从 `pikpak:` 拿，`webdav:` 不建也能传。
+7. 还想走 WebDAV 的：「新建 › WebDAV」，名称填 `webdav`，地址、用户名、密码用 PikPak 给 WebDAV 单独生成的那一份。认出是同一个账号以后，来源自己切回去（最多半小时）。
+   这一个只能手动建：`pikpak-auth` 带来的 `webdavUser` / `webdavPass` 只改已经有的 `webdav:`，不会新建。
+8. 用自动分类的才要 `dropbox2`：面板建不了，在 VPS 上跑 `rclone config`。
+9. 自查里没有 `remote_missing` 就齐了，再在请求添加的面板里点「测试连接」。
 
 **日常看什么**
 - 请求添加面板「系统」卡里传输（VPS）那一行：熔断了说明 VPS 连着几次没回，先看下面的排障。
@@ -572,7 +592,7 @@ Worker 每次调用最多同时开 6 个连接，多出来的要排队。`vpsFet
 node transfer/tests/run.mjs
 ```
 
-rclone rc 全部模拟，不需要网络和 VPS，也不用装依赖。共十九组（现在 23 + 11 + 13 + 162 + 16 + 42 + 18 + 35 + 28 + 29 + 59 + 35 + 117 + 78 + 47 + 52 + 14 + 167 + 92 项）：
+rclone rc 全部模拟，不需要网络和 VPS，也不用装依赖。共十九组（现在 23 + 11 + 13 + 162 + 16 + 42 + 18 + 35 + 28 + 29 + 59 + 35 + 131 + 78 + 47 + 63 + 14 + 167 + 92 项）：
 - `link.mjs`：接口的基本功能；914 的单项复制参数（分块、缓冲、`transfers` 的上下限和默认、`SizeOnly` 合进同一个 `_config`）。
 - `retry.mjs`：52x 重试、备用入口、批量接口。
 - `verify.mjs`：逐个文件核对、补传换来源。
@@ -595,10 +615,10 @@ rclone rc 全部模拟，不需要网络和 VPS，也不用装依赖。共十九
   - `stats` 去掉问的这一次自己。
 - `limits.mjs`（923）：流量用完 / Dropbox 满了的 `code`、看见了就停作业（收尾、没停成、换 isolate 还认得）、开之前看装不装得下、`tfRoom` 的各种怪数、远端名字宽松收、`remotes` 不带令牌。
 - `load.mjs`（924）：按内存收并发、内存紧的减半和放开、写死的并发和提醒、`about` 的错误分类、每一项传了多少字节。
-- `swap.mjs`（925）：换账号整条路（顺利、登不上、流量也用完、停不下来、慢、换到一半坏了退回去、同一个账号、没有 `auto`、WebDAV 对不上）、`health`、`restart`、`/api/panel`。
+- `swap.mjs`（925）：换账号整条路（顺利、登不上、流量也用完、停不下来、慢、换到一半坏了退回去、同一个账号、没有 `auto`、WebDAV 对不上）、`health`（935：远端没了的说得出少了哪几个、去哪儿建；正在换账号的、没问到名单的不说）、`restart`、`/api/panel`。
 - `ongoing.mjs`（930）：还在更新的季怎么改名。服务器和页面两份解析过同一张表；片库那边用真的 `Stream_v25.js` 里的 `tvParseName` 读改好的名字；文件补齐了才写 `[Full-N]`。
 - `reauth.mjs`（932）：给已有的 Dropbox 重新授权。六种没成的情况原来的都一点没动；回包丢了、换到一半 VPS 没了；有作业在用时停掉再换 / 传完再换；两个页面同时换；留下的临时远端；令牌不漏。
-- `dbxlib.mjs`（934）：把登录交给片库。个人号、团队令牌（成员一起交）、没有 `refresh_token` / App Key / Secret；片库不收、不认口令、还是旧版、让跳走、连不上、认成了别的账号；rclone 和 Dropbox 出错。最后把所有回包、日志、KV 查一遍：没有口令、登录、令牌、邮箱。
+- `dbxlib.mjs`（934）：把登录交给片库。个人号、团队令牌（成员一起交）、没有 `refresh_token` / App Key / Secret、授权被收回、App 少了权限、Dropbox 自己出错和限流；片库不收、不认口令、还是旧版、让跳走、连不上、认成了别的账号；rclone 和 Dropbox 出错。最后把所有回包、日志、KV 查一遍：没有口令、登录、令牌、邮箱。
 - `logs.mjs`（933）：自查怎么看日志。切出来的旧日志也算、多久写满、什么时候才叫人、不认识的文件不看、只看不改。
 - `mobile.mjs`（931）：用真的浏览器在 402×874、466×678（折起的 iPhone Duo）、360×740 上打开面板。每个页签、每块折叠展开以后：不横向溢出、能点的都有 44×44、字不小于 13、输入框不小于 16、说明气泡装得下自己的字；深色下字看得清、当场切换；看在传的并停一个、全部停止、新的 Dropbox 授权各走一遍，数点几下。没装 Playwright 就跳过。
 - `with-tj.mjs`（928）：和请求添加的联合测试。真的 `transfer/worker.js` + 真的 `request/worker.js`（要 3.5.1 起，`TJ_WORKER=路径` 换一份，仓库里的不到就跳过），两边走真的 `/api/link/*`；假的只有 rclone rc、PikPak、Dropbox、影片库、片库、D1 / KV，时间是假的。

@@ -2423,6 +2423,10 @@
 //    · /api/link/dbxlib：把第一个 Dropbox 目标的登录从 rclone 直接交给片库，片库从那以后在这个号里读 /auto。
 //      登录、令牌、邮箱、片库的口令不进回包、日志、KV；片库的地址写死。面板用不了它（ping 的 caps 有 dbxlib）
 //    · dbxtest 每个目标多回 acct（账号的编号，和片库的算法一样）：控制台拿来比是不是同一个号
+//  935 机器重装过、换过，rclone 起来了、网盘的登录却没了：自查说出来少了哪几个、去哪儿建（remote_missing），以前照样说没事
+//    · pikpak-check 遇到远端没了回 exists: 0：控制台存着账号的会自己推过来，pikpak: 不用人管。README 有从头建一台的清单
+//    · Dropbox 的授权被收回：当场续一次再问，续不上的说去哪儿重新授权；Dropbox 自己出错、限流的不叫人重新授权
+//    · ping 带上 acct: 1 就回 dbxAcct（现在送达哪个 Dropbox，编号）：控制台每 10 分钟看一次，换了号片库马上跟过去，以前最多要等 6 小时
 //  注意: Worker 出站仅支持 HTTP 端口 80/8080/8880/2052/2082/2086/2095
 //        因此 VPS 面板服务默认跑在 8080
 // ============================================================
@@ -2496,7 +2500,7 @@ function isBlockedHost(host) {
 /* 版本标识单一来源。核心名与编号分开存，是因为编号每次都动、名字不动；
    拼好的 VER 同时供 /version、关于卡、window.Cuven 三处消费，不会走散。 */
 const CORE  = 'Cuven Bangkok';
-const BUILD = '934 / (S)';
+const BUILD = '935 / (S)';
 const VER   = CORE + ' ' + BUILD;
 
 export default {
@@ -2810,11 +2814,12 @@ async function dbxApi(tok, path, body, member, root) {
   if (r.ok) return { ok: true, data: d || {} };
   const e = d && typeof d.error === 'object' && d.error || {};
   return { ok: false, status: r.status, tag: String(e['.tag'] || ''), scope: String(e.required_scope || ''),
-           error: String(d && d.error_summary || text || 'HTTP ' + r.status).slice(0, 200) };
+           error: String(d && d.error_summary || !/^\s*</.test(text) && text || 'HTTP ' + r.status).slice(0, 200) };
 }
-const dbxWhy = x => x.tag === 'missing_scope'
-  ? '这是整个团队的令牌，还缺权限 ' + (x.scope || '（Dropbox 没说是哪个）') + '：' + DBX_TEAM_FIX
-  : x.error;
+/* one = 个人号的令牌（不是整个团队的） */
+const dbxWhy = (x, one) => x.tag !== 'missing_scope' ? x.error
+  : one ? '这个 App 少了权限 ' + (x.scope || '（Dropbox 没说是哪个）') + '：到 Dropbox App Console › 这个 App › Permissions 勾上，点 Submit，再到传输面板「配置」里给它重新授权'
+  : '这是整个团队的令牌，还缺权限 ' + (x.scope || '（Dropbox 没说是哪个）') + '：' + DBX_TEAM_FIX;
 
 /* 团队令牌 → 以谁的身份读写。回 { email } 或 { error }（说清楚缺什么、去哪儿改） */
 async function dbxTeamMember(tok) {
@@ -2856,16 +2861,18 @@ async function dbxRefresh(cid, csec, rt) {
       body: 'grant_type=refresh_token&refresh_token=' + encodeURIComponent(rt), signal: AbortSignal.timeout(15000) });
   } catch (e) { return { error: '连不上 Dropbox 续令牌（网络波动或超时）' }; }
   const d = await r.json().catch(() => ({}));
+  /* [935] Dropbox 自己出错、限流：授权没坏，别叫人去重新授权 */
+  if (r.status === 429 || r.status >= 500) return { error: 'Dropbox 这会儿续不了令牌（HTTP ' + r.status + '），过几分钟再试' };
   return d.access_token ? { tok: String(d.access_token) }
     : { error: '令牌续不上（' + String(d.error_description || d.error || 'HTTP ' + r.status).slice(0, 120) + '）：到传输面板「配置」里给它重新授权' };
 }
 
 /* [922] 远端设置（config/get 读出来的）里能用的 access token：过期、或一分钟内过期，就用 refresh_token 续一个
-   （不写回 rclone，它自己会续）。回 { tok } 或 { error } */
-async function dbxCfgTok(cf) {
+   （不写回 rclone，它自己会续）。[935] again = 看着没过期，Dropbox 却不认：直接续。回 { tok } 或 { error } */
+async function dbxCfgTok(cf, again) {
   let tk = {}; try { tk = JSON.parse(cf.token || '{}') || {}; } catch (e) {}
   const tok = String(tk.access_token || '');
-  if (tok && Date.parse(tk.expiry || '') > Date.now() + 60000) return { tok: tok };
+  if (tok && !again && Date.parse(tk.expiry || '') > Date.now() + 60000) return { tok: tok };
   if (!tk.refresh_token || !cf.client_id || !cf.client_secret)
     return { error: '令牌过期了，又没法自己续（缺 refresh_token 或 App Key / Secret）：到传输面板「配置」里给它重新授权' };
   return dbxRefresh(String(cf.client_id), String(cf.client_secret), String(tk.refresh_token));
@@ -3124,11 +3131,16 @@ async function dbxWho(env, remote) {
   if (!g.ok) return no('读不到这个远端的设置：' + (g.rc ? 'rclone 回了 HTTP ' + g.rcStatus : g.error));
   if (!w.cf.type) return no('VPS 上没有 ' + name + ': 这个远端：到传输面板「配置 › Remote 设置 › 新建 › Dropbox」用这个名字建');
   if (w.cf.type !== 'dropbox') return no('不是 Dropbox 远端');
-  const t = await dbxCfgTok(w.cf);
-  if (t.error) return no(t.error);
-  w.tok = t.tok;
-  /* 个人号的令牌：直接问得到账号；整个团队的令牌：Dropbox 回「operates on a single Dropbox account」 */
-  let acc = await dbxApi(w.tok, 'users/get_current_account', null);
+  /* 个人号的令牌：直接问得到账号；整个团队的令牌：Dropbox 回「operates on a single Dropbox account」。
+     看着没过期、Dropbox 却不认（授权被收回了，或者 VPS 的钟不准）：当场续一个再问，续不上的那句里写着去哪儿重新授权 */
+  let acc = null;
+  for (const again of [0, 1]) {
+    const t = await dbxCfgTok(w.cf, again);
+    if (t.error) return no(t.error);
+    w.tok = t.tok;
+    acc = await dbxApi(w.tok, 'users/get_current_account', null);
+    if (acc.status !== 401 || acc.tag === 'missing_scope') break;
+  }
   if (!acc.ok && DBX_TEAM_ERR.test(acc.error)) {
     w.team = 1;
     if (!w.cf.impersonate) {
@@ -3146,9 +3158,24 @@ async function dbxWho(env, remote) {
     w.member = String(mi.profile.team_member_id);
     acc = await dbxApi(w.tok, 'users/get_current_account', null, w.member);
   }
-  if (!acc.ok) return no('问不到账号：' + (w.team ? dbxWhy(acc) : acc.error));
+  if (!acc.ok) return no('问不到账号：' + dbxWhy(acc, !w.team));
   w.a = acc.data || {};
   return w;
+}
+/* [935] 现在送达哪个 Dropbox（编号，ping 带 acct: 1 时回）。平常只多读一次 rclone 的设置：登录没变就用记着的编号，变了才去问 Dropbox 这是谁；
+   没问成的半小时后再问。KV 里记的是登录的摘要和编号，还原不出登录，也看不出是谁。不知道就回 ''，控制台接着用「测试 Dropbox」的结果 */
+async function dbxNow(env, remote) {
+  const name = String(remote || '').replace(/:.*$/, '');
+  if (!name || tfLocked(name) || !env.CFG) return '';
+  const g = await linkRc(env, 'config/get', { name: name }, 10000), cf = g.ok && g.data || {};
+  let tk = {}; try { tk = JSON.parse(cf.token || '{}') || {}; } catch (e) {}
+  if (cf.type !== 'dropbox' || !tk.refresh_token) return '';
+  const k = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', tfEnc(['dbx-now', name, tk.refresh_token, cf.impersonate || ''].join('|')))), x => x.toString(16).padStart(2, '0')).join('').slice(0, 24);
+  let was = null; try { was = JSON.parse(await env.CFG.get('dbx:now') || 'null'); } catch (e) {}
+  if (was && was.k === k && (was.id || Date.now() - was.at < 30 * 60000)) return was.id;
+  const w = await dbxWho(env, remote), id = w.error ? '' : await dbxAcct(w.a.account_id);
+  await env.CFG.put('dbx:now', JSON.stringify({ k: k, id: id, at: Date.now() })).catch(() => {});
+  return id;
 }
 async function dbxWhere(env, remote, c, o) {
   const name = String(remote || '').replace(/:.*$/, '');
@@ -3239,7 +3266,7 @@ async function dbxLib(env, c, remote, b) {
   const say = d && typeof d.error === 'string' ? d.error : '';
   if (r.status === 401) return no('片库不认这个口令：账户控制台里存的片库口令，要和片库 Worker 的 OS_ADMIN_TOKEN 一样');
   if (r.status === 404 && !say) return no('片库的后台接口没开：片库 Worker 的 OS_ADMIN_TOKEN 没配，或者不到 24 位');
-  if (/授权码都要填/.test(say) || r.ok && d && !('auto' in d)) return no('片库还是旧版，不会读别的 Dropbox 里的 /auto。片库升级到 v25.35 再接');
+  if (/授权码都要填/.test(say) || r.ok && d && !('auto' in d)) return no('片库还是旧版，不会读别的 Dropbox 里的 /auto。片库升级到 v25.36 再接');
   if (!r.ok) return no(say ? '片库没收下：' + say : '片库出错了（HTTP ' + r.status + '），过几分钟再接');
   if (!d) return no('片库回的看不懂，不知道接上没有，过几分钟再看一次');
   if (d.added !== acct) return no('片库认出来的账号和传输用的不是同一个，没接上');
@@ -16219,12 +16246,29 @@ async function tfLogs(env, L, R, O, disk) {
   if (out.rotate === 1 ? out.bytes > 1024 ** 3 : !slow && (out.bytes > 1024 ** 3 || out.days != null && out.days <= 60)) out.need = 1;
   return out;
 }
+/* [935] 传输要用的远端，机器上还有没有。机器重装过、换过：rclone 起来了、连得上，网盘的登录却没了，片子一条都传不动，
+   以前自查照样说没事。没问到、回的不像名单的不下结论。都在回 null，不在回 { missing: ['pikpak:', …], say } */
+async function tfGone(env, c, L) {
+  const l = L.ok ? (L.data || {}).remotes : 0;
+  if (l !== null && !Array.isArray(l)) return null;                  // 一个远端都没有时 rclone 回 null，不是空数组
+  const have = new Set((l || []).map(x => String(x).replace(/:$/, '') + ':')), gone = a => tfRemotes(a).filter(x => !have.has(x));
+  /* 正在登录 PikPak 的不提它。PikPak 重新登录以后来源自己改走 pikpak:（pkWebdavFix），所以 webdav: 只在真的从它拿、PikPak 又还在的时候才算 */
+  const busy = pkSwapOpen(await pkSwapGet(env)), pk = busy ? [] : gone([c.pikpak]);
+  const wd = busy || pk.length || c.webdav === c.pikpak || ((await tfSrc(env, true)) || {}).use === 'pikpak' ? [] : gone([c.webdav]);
+  const dbx = gone([c.dropbox].concat(c.dropboxes)), all = pk.concat(wd, dbx);
+  if (!all.length) return null;
+  const list = a => a.slice(0, 4).join('、') + (a.length > 4 ? ' 等 ' + a.length + ' 个' : ''), bare = a => list(a.map(x => x.slice(0, -1)));
+  return { missing: all, say: 'VPS 上的 rclone 里没有 ' + list(all) + ' 了（机器重装过、换过都会这样），用到它的传输都开不了。'
+    + (pk.length ? 'PikPak：账户控制台存着账号的，半小时内自己建回来；没建回来就在「服务 › 索引库」把 PikPak 账号重新保存一次。' : '')
+    + (wd.length ? 'WebDAV：在传输面板「配置 › Remote 设置 › 新建 › WebDAV」重新建，名称填 ' + bare(wd) + '，地址和账号照 PikPak 给 WebDAV 单独生成的填。' : '')
+    + (dbx.length ? 'Dropbox：在传输面板「配置 › Remote 设置 › 新建 › Dropbox」重新授权，名称填 ' + bare(dbx) + '。' : '') };
+}
 async function tfHealth(env) {
-  const [V, S, M, D, L, R, O] = await linkPool([['core/version'], ['core/stats'], ['core/memstats'], ['operations/about', { fs: '/' }],
+  const [V, S, M, D, L, R, O, N] = await linkPool([['core/version'], ['core/stats'], ['core/memstats'], ['operations/about', { fs: '/' }],
     /* [933] 只问 panel 开头的日志，别的文件名不看 */
     ['operations/list', { fs: '/root', remote: '', _filter: { IncludeRule: ['/panel*.log*'] }, opt: { filesOnly: true, noMimeType: true } }],
     ['operations/stat', { fs: '/etc/logrotate.d', remote: 'cuven-panel' }],
-    ['options/get', { blocks: 'main' }]], 4, q => linkRc(env, q[0], q[1] || {}, 12000));
+    ['options/get', { blocks: 'main' }], ['config/listremotes']], 4, q => linkRc(env, q[0], q[1] || {}, 12000));
   const todo = [], did = [];
   if (!V.ok) return { ok: 0, error: V.error, code: 'vps_down', status: V.status,
     todo: [{ code: 'vps_down', say: 'VPS 上的 rclone 没回应。systemd 会自己拉起它，等两分钟再看；一直不回就到云厂商那边重启机器，再不行在面板「诊断与自修复」里照着做' }] };
@@ -16238,6 +16282,8 @@ async function tfHealth(env) {
     await tfSoft(env); did.push('memlimit');
     if (m.pct > 80 && (await linkRc(env, 'core/gc', {}, 10000)).ok) did.push('gc');
   }
+  const g = await tfGone(env, c, N);
+  if (g) { out.missing = g.missing; todo.push({ code: 'remote_missing', say: g.say }); }
   const r = D.ok ? tfRoom(D.data) : null;
   out.disk = r && !r.unknown ? { total: r.total, free: r.free } : null;
   out.log = await tfLogs(env, L, R, O, out.disk);
@@ -16368,6 +16414,9 @@ async function linkApi(request, env, p, ctx) {
       if (!name) return json({ error: '原生 PikPak 远端的名字不对（RC_PIKPAK 要写成「名字:」）' }, 500);
       const look = async (remote) => {
         const r = await linkRc(env, 'operations/stat', { fs: remote, remote: c.auto, opt: { noModTime: true, noMimeType: true } }, 20000);
+        /* [935] 远端整个没了（机器重装过）：里面的 auto 当然也不在，回 exists: 0 —— 控制台看见「不在」会把存着的账号推过来，pikpak: 自己就建回来了。
+           以前当成没读到，一直等 */
+        if (r.rc && /didn't find section in config/i.test(r.error || '')) return { ok: 0, exists: 0, missing: 1, error: 'VPS 上没有 ' + remote + ' 这个远端（机器重装过、换过都会这样）' };
         if (!r.ok) return { ok: 0, error: String(r.error || '出错了').slice(0, 300) };
         const it = (r.data || {}).item;
         return it ? { ok: 1, exists: 1, id: String(it.ID || '') } : { ok: 0, exists: 0, error: c.auto + ' 文件夹不在（账号不对，或者还没建）' };
@@ -16488,12 +16537,12 @@ async function linkApi(request, env, p, ctx) {
       return json({ stats: st.ok ? st.data : { error: st.error }, jobs: jobs });
     }
     if (p === '/api/link/ping') {
-      const r = await linkRc(env, 'core/version', {}, 15000);
+      const [r, acct] = await Promise.all([linkRc(env, 'core/version', {}, 15000), b.acct ? dbxNow(env, primary).catch(() => '') : '']);
       /* [913] 健康信息：ms = 这一次连 rclone 用了多久（含重试），retried = 重试了几次，via = 哪个入口答的，
          errors = 最近的错误（这个 isolate 记的 + KV 里存的，新的在前，最多 5 条），pass = 设没设密码，login = 面板登录开没开 */
       const h = { core: VER, build: BUILD, ms: r.ms, retried: r.retried || 0, via: r.via || '',
                   errors: await tfErrors(env), pass: !!c.pass, store: !!env.CFG, login: 1,
-                  waits: (({ mem, ...w }) => w)(await tfWaits(env)), load: await tfLoadView(env), ...(await tfSrcView(env, c)) };                    // [923] 哪个来源的下载流量用完了：{ pikpak: { at, used, limit } }
+                  waits: (({ mem, ...w }) => w)(await tfWaits(env)), load: await tfLoadView(env), ...(await tfSrcView(env, c)), ...(acct ? { dbxAcct: acct } : {}) };                    // [923] 哪个来源的下载流量用完了：{ pikpak: { at, used, limit } }
       /* [910] caps：请求添加据此决定走不走批量 / 剧集区（909 不认识的接口回 400「item 不对」，不是 404） */
       return r.ok ? json(Object.assign({ ok: 1, version: (r.data || {}).version || '', caps: ['sub', 'batch', 'xf', 'dst', 'drop', 'probe', 'code', 'load', 'swap', 'health', 'tend', 'reauth', 'dbxlib'], tv: c.tv, dsts: [primary].concat(c.dropboxes.filter(x => x !== primary)) }, h))
                   : json(Object.assign({ ok: 0, error: r.error || '出错了' }, h), r.status || 502);
