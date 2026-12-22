@@ -406,7 +406,7 @@ print("swift \\(pass) \\(fail)")
 `);
     const files = [...new Set(swift.map(([f]) => f).filter(Boolean))].map(f => path.join(ROOT, 'ios', f)).filter(f => fs.existsSync(f));
     const c = spawnSync(cc, ['-swift-version', '5', '-o', bin, main, ...files], { encoding: 'utf8' });
-    ok(c.status === 0, '能单独编的那几个文件编得过', (c.stderr || '') + (c.stdout || ''));
+    ok(c.status === 0, '能单独编的那几个文件编得过', ((c.stderr || '') + (c.stdout || '')).split('\n').filter(l => / error: /.test(l)).join('\n') || c.stderr);
     if (c.status === 0) {
       const r = spawnSync(bin, { encoding: 'utf8' });
       const m = /swift (\d+) (\d+)/.exec(r.stdout || '');

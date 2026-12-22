@@ -5,6 +5,7 @@ import SwiftUI
 // 别的 iPhone、iPad 上在导航栏右上角；iPhone Duo 侧边一列的形态里是「+」展开的滑块上的一档（DetailArcMenu.swift）。
 // · 下载（用户要求「下载指的是预先缓存 100%」：Precache.download）：整部缓存到本机，在 App 里放（离线也行）。
 //   ↓ → 一圈进度 + 停止方块（下载中，点开是「暂停 / 取消」）→ 一圈进度 + ↓（暂停了、断了，点开是「继续 / 取消」）→ ✓（点开是「删除下载」）；
+//   不能下载的片源（不是 MKV：Precache.canDownload）没有这颗钮；片库里换了文件的，下载的那一份跟过来（Precache.relink）；
 // · 以前还有一颗「分享」（发一条 cuven://movie/<TMDB 编号> 的链接）：用户要求移除。别人发来的这种链接照样打得开（DeepLink）。
 
 struct DetailDownloadButton: View {
@@ -33,7 +34,12 @@ struct DetailDownloadButton: View {
             switch it.phase {
             case .done:
                 Menu {
-                    Button(L("删除下载"), systemImage: "trash", role: .destructive) { confirmDelete = true }
+                    if it.path == video.path {
+                        deleteButton
+                    } else {
+                        // 有网时放的是片库里现在的那一份（照样用流量），说一声
+                        Section(L("下载的是另一个版本，没有网络时播放。")) { deleteButton }
+                    }
                 } label: {
                     Image(systemName: "checkmark")
                 }
@@ -71,6 +77,10 @@ struct DetailDownloadButton: View {
             .accessibilityIdentifier("detail-download")
         }
     }
+
+    private var deleteButton: some View {
+        Button(L("删除下载"), systemImage: "trash", role: .destructive) { confirmDelete = true }
+    }
 }
 
 /// 开始下载：开不了就回一个提示
@@ -91,7 +101,8 @@ enum DetailDownloadStarter {
             return PrecacheAlert(title: L("储存空间不足"),
                                  message: L("下载这部影片至少需要 \(gb) GB 可用空间。可前往「设置」>「通用」>「\(deviceName) 储存空间」清理后再试。"))
         case .unavailable:
-            return PrecacheAlert(title: L("无法下载"), message: L("演示模式下无法下载影片。"))
+            return PrecacheAlert(title: L("无法下载"),
+                                 message: DemoData.enabled ? L("演示模式下无法下载影片。") : L("这部影片不支持下载，可以在线播放。"))
         }
     }
 }
@@ -119,6 +130,67 @@ struct DownloadRing: View {
         }
         .frame(width: 20, height: 20)
         .animation(.easeInOut(duration: 0.4), value: progress)
+    }
+}
+
+// MARK: - 片库里没有了的下载
+//
+// 片子从片库里删掉了、又认不出换成了哪一份：没有详情页，下载好的几十 GB 以前看不到也删不掉。账户页「缓存」下面一部一行，
+// 样子和「缓存」那一行一样（AccountUsage.swift 的 cacheRow）。没有就什么都不画
+
+struct GoneDownloads: View {
+    /// 「删除」先问一句（删了就再也下不到了）
+    @State private var asking: Precache.Item?
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Precache.shared.orphans) { it in
+                row(it)
+                    .padding(.top, 12)
+            }
+        }
+        .confirmationDialog(L("删除下载？"), isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }),
+                            titleVisibility: .visible, presenting: asking) { it in
+            Button(L("删除下载"), role: .destructive) { Precache.shared.delete(path: it.path) }
+            Button(L("取消"), role: .cancel) {}
+        } message: { it in
+            Text(L("《\(Self.title(it))》已不在片库，删除后不能再次下载。"))
+        }
+    }
+
+    private static func title(_ it: Precache.Item) -> String { it.title ?? FileName.title(it.name) }
+
+    private func row(_ it: Precache.Item) -> some View {
+        // 辅助功能大字号：「删除」挪到字下面
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 12))
+        return layout {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(Self.title(it))
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(.white)
+                Text(L("已不在片库 · \(Format.size(it.bytes))"))
+                    .font(.subheadline)
+                    .monospacedDigit()
+                    .foregroundStyle(DSInk.tertiary)
+            }
+            .accessibilityElement(children: .combine)
+            Spacer(minLength: 8)
+            Button { asking = it } label: {
+                Text(L("删除"))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 13)
+                    .frame(minHeight: 30)
+                    .glassEffect(.regular.interactive(), in: Capsule())
+                    .frame(minHeight: 44)
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(L("删除下载"))
+        }
     }
 }
 

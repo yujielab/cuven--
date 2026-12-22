@@ -581,10 +581,12 @@ final class AppModel {
         Task { await refreshAll() }
     }
 
-    /// 片库里的文件换了位置、换了一份：进度和片单跟过去
+    /// 片库里的文件换了位置、换了一份：进度、片单、下载好的跟过去
     private func relink() {
         playback.relink(videos: videos, series: series, moves: libMoves, twin: twin)
         watchlist.relink(videos: videos, series: series, moves: libMoves, twin: twin)
+        // 下载好的也跟过去。手上还是上次存的片库时不叫：少了哪一部说不准，会错当成「已不在片库」
+        if libraryFetched { Precache.shared.relink(videos: videos, moves: libMoves, twin: twin) }
     }
 
     /// 进度、片单里记着的那个电影文件没有了：同一部现在留着的是哪一份（按资料里的 TMDB 编号认，那个文件名的资料还在本机）
