@@ -7448,7 +7448,7 @@ body.voice-on .dock > *{ pointer-events:none !important; }
        · 功能：face.html 的完整鉴权链路（账户查找 / 密码 / 面容 ID /
                邮箱验证码 / 注册 / 旧版升级 / 忘记密码 / 重设）
        · 整层只有登录；登录着点头像开的是账户面板（openAccountSheet，页面自己的弹层）
-       · 成功出口：本窗口的事件 facescan:complete（不再用 postMessage，见 finish）
+       · 成功出口沿用原契约：postMessage {type:'facescan:complete'}
      ════════════════════════════════════════════════════════════════════ -->
 <style id="cvl-style">
 /* 登录态背景 = Sky Pro 流体画布（见 #cvlViz），不再是主页的景深。
@@ -8180,16 +8180,17 @@ function stop(){if(raf){cancelAnimationFrame(raf);raf=0}}
        （cuven_sec_v1），几个标签页共用；换令牌用 Web Locks 排队（同一时间只换一次），换之前先把随机数 nonce 存好再发——
        回复丢了，下次拿同一张旧令牌、同一个 nonce 重试，后端原样再给一次。
      · 页面别处照旧看 cuven_login / cuven_login_ts / cuven_username / cuven_email（另加 cuven_user_id）：这里登录、换令牌时写。
-     · 退出登录：后端作废这一次登录，这个人在本机的东西一起清掉。开着面容 ID 快速登录（本机通行密钥，只在本机核对）的账户
+     · 退出登录：后端作废这一次登录，本机的令牌、名字、头像清掉。开着面容 ID 快速登录（本机通行密钥，只在本机核对）的账户
        还可以选「保留面容 ID 登录」：不在后端登出，刷新令牌挪进 cuven_sec_parked，面容验证通过后拿它换一对新的。
-     · 本机的观看进度、搜索记录是给哪个账户记的，记在 cuven_last_user_id（退出时不删）：换了人登录就先清掉上一个人的。
+     · 本机的观看进度、搜索记录是哪个账户的，记在 cuven_last_user_id（退出时不删）：换了人登录，上一个人的按账户收进
+       cuven_mine_<编号>，换回来再放回去（settleOwner）。网页版的进度只存在本机，清掉就没有第二份了。
    ═════════════════════════════════════════════════════════════════ */
 (function () {
   'use strict';
   var API = 'https://security.cuven.us';
-  var KEY = 'cuven_sec_v1', PARK = 'cuven_sec_parked', DROP = 'cuven_sec_drop', LAST = 'cuven_last_user_id';
-  /* 一个人自己的东西：继续观看、播放进度、看到第几集、搜过的词、上线提醒、头像。片库的缓存人人一样，不在这里 */
-  var MINE = ['continue_watching_v2', 'play_progress_v1', 'tv_progress_v1', 'search_history_v2', 'cn_query_map_v1', 'cuven_cs_remind_v1', 'cuven_avatar_cache_v1'];
+  var KEY = 'cuven_sec_v1', PARK = 'cuven_sec_parked', DROP = 'cuven_sec_drop', LAST = 'cuven_last_user_id', BOX = 'cuven_mine_';
+  /* 一个人自己的东西：继续观看、播放进度、看到第几集、搜过的词、上线提醒。片库的缓存人人一样，不在这里 */
+  var MINE = ['continue_watching_v2', 'play_progress_v1', 'tv_progress_v1', 'search_history_v2', 'cuven_cs_remind_v1'];
   var inflight = null, dropping = {};
 
   function load(k) { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch (_) { return null; } }
@@ -8200,10 +8201,12 @@ function stop(){if(raf){cancelAnimationFrame(raf);raf=0}}
     return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   }
   /* 登录时报给后端的设备（App「登录的设备」、新设备登录提醒、光学配对的确认卡上显示）。
-     iPad 的 Safari 默认报桌面版 UA（写 Macintosh）：有触摸屏的「Mac」就是 iPad，不然批准卡上写着一台用户没有的 Mac */
+     iPad 的 Safari 默认报桌面版 UA（写 Macintosh）：有触摸屏的「Mac」就是 iPad，屏幕小的是开了「请求桌面网站」的 iPhone ——
+     不然批准卡上写着一台用户没有的 Mac */
   function device() {
-    var ua = navigator.userAgent, pad = /iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
-    var os = /iPhone/.test(ua) ? 'iPhone' : pad ? 'iPad' : /Mac/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'Windows' : /Android/.test(ua) ? 'Android' : '电脑';
+    var ua = navigator.userAgent, touch = /Macintosh/.test(ua) && navigator.maxTouchPoints > 1;
+    var phone = /iPhone/.test(ua) || (touch && Math.min(screen.width, screen.height) < 500);
+    var os = phone ? 'iPhone' : touch || /iPad/.test(ua) ? 'iPad' : /Mac/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'Windows' : /Android/.test(ua) ? 'Android' : '电脑';
     var br = /Edg\//.test(ua) ? 'Edge' : /Chrome\//.test(ua) ? 'Chrome' : /Firefox\//.test(ua) ? 'Firefox' : /Safari\//.test(ua) ? 'Safari' : '浏览器';
     return { name: os + ' · ' + br, platform: 'web', app: 'Cuven Web' };
   }
@@ -8233,10 +8236,6 @@ function stop(){if(raf){cancelAnimationFrame(raf);raf=0}}
   }
   function clearLegacy() {
     try { ['cuven_login', 'cuven_login_ts', 'cuven_username', 'cuven_email', 'cuven_user_id', 'cuven_avatar_cache_v1'].forEach(function (k) { localStorage.removeItem(k); }); } catch (_) {}
-  }
-  function wipeMine() {
-    MINE.forEach(function (k) { try { localStorage.removeItem(k); } catch (_) {} });
-    try { sessionStorage.removeItem('cuven_profile_v1'); } catch (_) {}
   }
 
   /* 后端作废一条登录（退出登录、被新的一条换下来的）：先记下来再发，后端答应了才划掉 ——
@@ -8272,7 +8271,7 @@ function stop(){if(raf){cancelAnimationFrame(raf);raf=0}}
     var s = adopt(t), old = state();
     s.method = method || '';
     save(KEY, s);
-    if (!changedHands()) settleOwner();                                // 换了人的留给下次载入清：登录完页面会重新载入
+    if (!changedHands()) settleOwner();                                // 换了人的留给下次载入再换：登录完页面会重新载入
     if (old && old.refresh.sessionId !== t.sessionId) drop(old.refresh);
     try { sessionStorage.removeItem('cuven_signout_notice'); } catch (_) {}
     writeLegacy(t.user);
@@ -8393,8 +8392,8 @@ function stop(){if(raf){cancelAnimationFrame(raf);raf=0}}
     try { return !!email && localStorage.getItem('cuven_faceid_quick') === email && !!localStorage.getItem('cuven_webauthn_cred_' + email); } catch (_) { return false; }
   }
 
-  /* 退出登录：后端作废这一次登录，本机不再认得这个人。
-     keep：开着面容 ID 快速登录的人选了保留 → 只在本机停着，后端不登出，进度也都留着 */
+  /* 退出登录：后端作废这一次登录，本机不再认得这个人。观看进度不动，换了人登录时才收起来（settleOwner）。
+     keep：开着面容 ID 快速登录的人选了保留 → 只在本机停着，后端不登出 */
   function signOut(keep) {
     var s = state();
     if (!s) return;
@@ -8406,7 +8405,6 @@ function stop(){if(raf){cancelAnimationFrame(raf);raf=0}}
       return;
     }
     drop(s.refresh, s.accessUntil > Date.now() ? s.access : '');
-    wipeMine();
     /* 停着的那条没有了，快速登录也就用不成：开关一起去掉，下次登录会再问要不要开 */
     if (q) try { ['cuven_faceid_quick', 'cuven_webauthn_cred_' + email, 'cuven_faceid_asked_' + s.user.id].forEach(function (k) { localStorage.removeItem(k); }); } catch (_) {}
   }
@@ -8417,13 +8415,28 @@ function stop(){if(raf){cancelAnimationFrame(raf);raf=0}}
     try { last = localStorage.getItem(LAST) || ''; } catch (_) {}
     return !!(s && last && last !== s.user.id);
   }
-  /* 以前登出、换人都不清：下一个人的首页直接是上一个人的「继续观看」，放同一部片还从他的位置接着放。
-     App 也是「换了账户登录，上一位的片单、进度先清掉」。放在页面最早的地方做：后面的脚本一载入就读这些存档 */
+  /* 本机这几样现在归登录着的这个人。以前登出、换人都不管：下一个人的首页直接是上一个人的「继续观看」，放同一部片还从
+     他的位置接着放。App 是换了账户就清掉，它在云端有一份；网页版只有本机这一份，一家人轮流用一台电脑，清一次就丢一次 ——
+     所以上一个人的收进 cuven_mine_<编号>，这个人以前收着的放回来。没记过是谁的（旧版本留下的）算现在这个人的。
+     放在页面最早的地方做：后面的脚本一载入就读这些存档。
+     先记下归谁，再搬：两个标签页同时打开时，另一个看到已经换好了就不会再搬一遍 */
   function settleOwner() {
-    var s = state();
-    if (!s) return;
-    if (changedHands()) wipeMine();
-    try { localStorage.setItem(LAST, s.user.id); } catch (_) {}
+    var s = state(), id = s && s.user.id, last, bag = {}, back;
+    if (!id) return;
+    try {
+      last = localStorage.getItem(LAST);
+      if (last === id) return;
+      localStorage.setItem(LAST, id);
+      if (!last) return;
+      MINE.forEach(function (k) { var v = localStorage.getItem(k); if (v) bag[k] = v; });
+      try { if (Object.keys(bag).length) localStorage.setItem(BOX + last, JSON.stringify(bag)); }
+      catch (_) { localStorage.setItem(LAST, last); return; }          // 存储满了，收不进去：先不换，下次打开再来，别把人家的弄丢
+      back = load(BOX + id) || {};
+      MINE.forEach(function (k) { if (back[k]) localStorage.setItem(k, back[k]); else localStorage.removeItem(k); });
+      localStorage.removeItem(BOX + id);
+      localStorage.removeItem('cuven_avatar_cache_v1');
+      sessionStorage.removeItem('cuven_profile_v1');
+    } catch (_) {}
   }
 
   /* 资料（R2 的 profile 集合：选的哪个默认头像……）：回 value（没有是 null），读不到回 undefined */
@@ -8476,7 +8489,8 @@ function stop(){if(raf){cancelAnimationFrame(raf);raf=0}}
      后端：security.cuven.us（2026-12-14 起，和 App 同一个；接口都在上面的 CuvenID 里）
        电子邮件 + 密码登录；忘记密码 = 邮箱验证码 → 设定新密码；光学配对（/v1/pair/*）
        账户只从早期访问申请审批通过后开：查不到只说找不到（用户要求「不允许主动创建账户」）
-     出口契约：在 window 上派一个 facescan:complete 事件，detail 里是 { type, result, mode, username }
+     出口契约（与原 face.html 一致，index 的桥接不用改）：
+       postMessage {type:'facescan:complete', result, mode, username}
    ═════════════════════════════════════════════════════════════════ */
 (function () {
   'use strict';
@@ -9195,14 +9209,14 @@ function stop(){if(raf){cancelAnimationFrame(raf);raf=0}}
     autoT = setTimeout(finish, ms);
   }
 
-  /* 出口：只在本窗口派事件，index 的桥接接住。以前还往外 postMessage，桥接那头又不看是谁发的 ——
-     别的网站把这个页面开成弹出窗口，发一条消息就能把人踢下线，或者让页面显示它写的「已登录：…」 */
+  /* 出口：沿用原 face.html 的广播契约，index 的桥接原样接住 */
   function finish() {
     if (st.finished) return;
     st.finished = true;
     clearTimeout(autoT);
     var detail = { type: 'facescan:complete', result: st.result, mode: st.mode, username: st.user };
     try { window.dispatchEvent(new CustomEvent('facescan:complete', { detail: detail })); } catch (_) {}
+    try { window.postMessage(detail, '*'); } catch (_) {}
   }
 
   /* ══ 光学配对（web/pair.js，按需加载）══════════════════════════════
@@ -22890,8 +22904,8 @@ function sweepLocalCaches() {
       const keys = [];
       for (let i = 0; i < store.length; i++) keys.push(store.key(i));
       for (const k of keys) {
-        /* 面容 ID 快速登录：这台设备上的通行密钥编号、问没问过 —— 键名带着账户，只能按前缀认 */
-        if (!k || CACHE_KEEP.has(k) || /^cuven_(webauthn_cred|faceid_asked)_/.test(k)) continue;
+        /* 键名带着账户，只能按前缀认：面容 ID 快速登录的通行密钥编号、问没问过，别的账户收在这台设备上的观看进度 */
+        if (!k || CACHE_KEEP.has(k) || /^cuven_(webauthn_cred|faceid_asked|mine)_/.test(k)) continue;
         try { store.removeItem(k); n++; } catch (_) {}
       }
     } catch (_) {}
@@ -23027,13 +23041,13 @@ function openAccountSheet() {
 }
 function acCloseLabel(text) { const b = document.querySelector('#sheetMenu .sheet-cancel'); if (b) b.textContent = text; }
 
-/* 退出前先问一句：网页版的观看进度只存在这台设备上，退出会一起清掉，说清楚 */
+/* 退出前先问一句，顺便说清楚观看进度还在（只存在这台设备上，退出不清，见 CuvenID.settleOwner） */
 function confirmSignOut() {
   const quick = !!(window.CuvenID && CuvenID.quick());
   $('sheetBody').innerHTML =
     '<div class="sheet-title">要退出登录吗？</div>' +
-    acRow('acOut', 'ph-sign-out', 'var(--red)', '退出登录', '本机的观看进度和搜索记录会一起清除') +
-    (quick ? acRow('acPark', 'ph-lock-simple', '', '退出，保留面容 ID 登录', '下次用面容 ID 回来，观看进度都还在') : '');
+    acRow('acOut', 'ph-sign-out', 'var(--red)', '退出登录', '观看进度留在这台设备上，下次登录还在') +
+    (quick ? acRow('acPark', 'ph-lock-simple', '', '退出，保留面容 ID 登录', '下次不用输密码') : '');
   acCloseLabel('取消');
   $('acOut').addEventListener('click', () => signOutHere(false));
   if (quick) $('acPark').addEventListener('click', () => signOutHere(true));
@@ -23043,9 +23057,6 @@ function signOutHere(keep) {
   clearTVLogin(keep);
   applyTVAuthAvatar();
   enforceTVLoginGate();
-  /* 登录页底下的主页重画一遍：「继续观看」那排别留着上一个人的 */
-  state.scrollMemory = {};
-  if (state.currentTab === 'home') { renderHome(); window.scrollTo({ top: 0, behavior: 'instant' }); } else navTo('home');
 }
 
 /* 登录的设备：和 App 里那一页同一份清单（security.cuven.us/v1/devices），文案也一样 */
@@ -23323,28 +23334,44 @@ function initTVAccountBridge() {
     }
   }, true);
 
-  /* 登录成功（CuvenLogin.finish）。只认本窗口自己派的事件，还要本机真的存着一条登录 ——
-     以前听的是 message，不看来源：任何网站都能冒充 */
-  window.addEventListener('facescan:complete', e => {
-    const data = (e && e.detail) || {};
-    if (data.result === 'verify-fail' || !(window.CuvenID && CuvenID.user())) return;
-    /* 换了人：整页重新载入。上一个人的存档在载入最开头清掉（CuvenID.settleOwner），欢迎页上的名字、
-       主页的「继续观看」、内存里的也都不剩 —— 一处处去改总会漏 */
-    if (CuvenID.changedHands()) { location.reload(); return; }
-    who = CuvenID.user().id;
-    const p = setTVLogin(data.username || '');
-    document.body.classList.remove('tv-auth-required');
-    applyTVAuthAvatar();
-    refreshTVAccountAvatar();
-    toast(p.name ? '已登录：' + p.name : '已登录');
-    closeTVAccount();
-    bootTVAfterAuth();
+  window.addEventListener('message', e => {
+    /* 只听同源的（合法的发送方只有这个页面自己）。以前不看是谁发的：别的网站把这个页面开成弹出窗口，
+       发一条消息就能把人踢下线，或者让页面显示它写的「已登录：…」 */
+    if (e.origin !== location.origin) return;
+    const data = e && e.data;
+    if (!data || typeof data !== 'object') return;
+
+    if (data.type === 'facescan:complete') {
+      if (data.result === 'verify-fail') return;
+      /* 换了人：整页重新载入。上一个人的存档在载入最开头收起来（CuvenID.settleOwner），欢迎页上的名字、
+         主页的「继续观看」、内存里的也都换掉 —— 一处处去改总会漏 */
+      if (window.CuvenID && CuvenID.changedHands()) { location.reload(); return; }
+      who = (window.CuvenID && CuvenID.user()) ? CuvenID.user().id : '';
+      const p = setTVLogin(data.username || data.user || '');
+      document.body.classList.remove('tv-auth-required');
+      applyTVAuthAvatar();
+      refreshTVAccountAvatar();
+      toast(p.name ? '已登录：' + p.name : '已登录');
+      closeTVAccount();
+      bootTVAfterAuth();
+    } else if (data.type === 'account:close') {
+      applyTVAuthAvatar();
+      refreshTVAccountAvatar();
+      closeTVAccount();
+    } else if (data.type === 'account:logout') {
+      clearTVLogin();
+      applyTVAuthAvatar();
+      toast('已退出登录');
+      enforceTVLoginGate();
+    } else if (data.type === 'account:manage') {
+      toast('账户管理已在当前面板中打开');
+    }
   });
 
   window.addEventListener('storage', e => {
     if (e.key && !/^cuven_/.test(e.key)) return;
     /* 另一个标签页退出了：这一页也回登录页；那边登录好了：这一页不用再登一次，换了人就重新载入 */
-    if (!e.key || e.key === 'cuven_sec_v1' || e.key === 'cuven_login') {
+    if (!e.key || /^cuven_(sec_v1|login|login_ts)$/.test(e.key)) {     /* 几个键一个一个到：最后到的那个也要看，不然判成「还没登录」就停在那儿了 */
       const now = (window.CuvenID && CuvenID.user()) ? CuvenID.user().id : '';
       if (now) window.__tvLoggedOut = false;
       if (now && who && now !== who) { location.reload(); return; }

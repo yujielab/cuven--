@@ -502,9 +502,10 @@
   var HIDE_GRACE = 3000;                 // 标签页切到后台这么久才暂停（切走一下马上回来的不算）
   var GEN = 0;                           // 第几次 login()：只有最新的一次能登录，旧的看到自己过时了就收摊
   var noop = function () {};
-  // 有触摸屏的「Mac」是 iPad（它的 Safari 默认报桌面版 UA），和 index.html 的 CuvenID.device 同一条规则
+  // 有触摸屏的「Mac」是 iPad（屏幕小的是开了「请求桌面网站」的 iPhone），和 index.html 的 CuvenID.device 同一条规则
   function deviceName() {
-    var ua = navigator.userAgent, pad = /iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1), os = /iPhone/.test(ua) ? 'iPhone' : pad ? 'iPad' : /Mac/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'Windows' : /Android/.test(ua) ? 'Android' : '电脑';
+    var ua = navigator.userAgent, touch = /Macintosh/.test(ua) && navigator.maxTouchPoints > 1, phone = /iPhone/.test(ua) || (touch && Math.min(screen.width, screen.height) < 500);
+    var os = phone ? 'iPhone' : touch || /iPad/.test(ua) ? 'iPad' : /Mac/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'Windows' : /Android/.test(ua) ? 'Android' : '电脑';
     var br = /Edg\//.test(ua) ? 'Edge' : /Chrome\//.test(ua) ? 'Chrome' : /Firefox\//.test(ua) ? 'Firefox' : /Safari\//.test(ua) ? 'Safari' : '浏览器';
     return os + ' · ' + br;
   }
