@@ -1,6 +1,8 @@
 /**
- * Dropbox Video Proxy — Cloudflare Worker (v25.43 · 2026-12-22)
+ * Dropbox Video Proxy — Cloudflare Worker (v25.44 · 2026-12-22)
  *
+ * v25.44 —— 《痴迷》有两份一模一样的文件：带记号的那份认对了，不带记号的认成了同名的另一部，App 里就多出一部放错片子的。两份都认成《痴迷》，
+ *   多出来的那份后台自己会删（见 NAME_FIX）
  * v25.43 —— 《电锯人》在 TMDB 上没有中文名，改对以后 App 上成了「Chainsaw Man」，搜「电锯人」找不到：写明中文名
  * v25.42 —— 照片长（文件的和 TMDB 的）、集数把请求来的片子全对了一遍，又有 5 部要的和下来的不是同一部，照真的那一部认（AUTO_TAG_FIX）：
  *   《电锯人》第 1 季标成了「总集篇」，真人版《凡人修仙传》标成了动画，《龙之家族》第 3 季标成了幕后特辑……
@@ -2056,7 +2058,7 @@ function osVttFull(cues, dur) {
   return out.join('\n');
 }
 
-const STREAM_VER = 'v25.43';
+const STREAM_VER = 'v25.44';
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 //  v25.17：OpenSubtitles 上所有语言的字幕（目录 + 有人选了才下载）、增强搜索、调用记录（后台诊断）
@@ -5119,6 +5121,7 @@ const NAME_FIX = [
   ['the.brick.layer.2023.', 'movie', 927107],                                          // 《谍影追凶》（The Bricklayer）
   ['despicable.me.1.2010.', 'movie', 20352],                                           // 《神偷奶爸》
   ['米莱迪.2023.', 'movie', 845111],                                                    // 《三个火枪手：米莱迪》
+  ['obsession 2025 usa bluray remux uhd dovi ', 'movie', 1339713],                     // 《痴迷》：片名后面写的是电影节那年，TMDB 上算 2026 年的，以前认成 2025 年的同名另一部
   ['2026.twenty.twenty.six.s01.', 'tv', 317556, 1, 'Twenty Twenty Six'],
   ['天.56.56.days.s01.', 'tv', 241372, 1, '56 Days'],
   ['56.56.days.s01.', 'tv', 241372, 1, '56 Days'],

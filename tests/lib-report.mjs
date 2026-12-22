@@ -236,5 +236,16 @@ ok(r.body.movies.includes(964819) && !r.body.movies.includes(1023755), 'v25.42�
   ok(st.title === '电锯人', 'v25.43：TMDB 上没有中文名的，用写明的那个', st);
   ok(st.tmdbId === 114410 && st.season === 1 && st.total === 12 && sh && sh.folders.some(f => f.path === saw && f.season === 1) && !r.body.shows.some(x => x.id === 299555), 'v25.42：「总集篇」的记号，下来的是《电锯人》第 1 季', { st, sh }); }
 
+// ── v25.44 两份一模一样的文件，一份带记号、一份不带：名字里写的是电影节那年，不带记号的认成了同名的另一部
+H.tmdb.movies.push({ id: 1339713, title: '痴迷', query: 'Obsession', date: '2026-05-15' }, { id: 1436161, title: 'Obsession', query: 'Obsession', date: '2025-03-01' });
+const obs = '/ram/Obsession 2025 USA BluRay REMUX UHD DoVi HDR10 2160p Atmos TrueHD7.1-DreamHD';
+put(`${obs}.mkv`, 52 * GB); put(`${obs}.[auto-m1339713-r81].mkv`, 52 * GB);
+put('/ram/Obsession.2025.1080p.WEB-DL.H264-GRP.mkv', 4 * GB);
+await app('/api/refresh'); await app('/api/all');
+for (let i = 0; i < 3; i++) { r = await admin('report'); if (!r.body.pending) break; }
+ok(r.body.dups.find(d => d.id === 1339713)?.files.length === 2, 'v25.44：两份《痴迷》归成一部', r.body.dups.map(d => [d.id, d.files.map(f => f.path)]).slice(-3));
+ok(r.body.movies.includes(1436161) && r.body.dups.find(d => d.id === 1436161) === undefined, 'v25.44：真的那部 2025 年的《Obsession》还是它自己');
+ok(same(r.body, await appReport()), 'v25.44：和 App 照三个接口算出来的一样');
+
 console.log(fail ? `✗ 片库自己出的报告 ${pass} 项通过，${fail} 项失败` : `✓ 片库自己出的报告 ${pass} 项全部通过`);
 process.exit(fail ? 1 : 0);

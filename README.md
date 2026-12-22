@@ -82,7 +82,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 
 | 组件 | 仓库里的版本 | 跑在哪 |
 | --- | --- | --- |
-| Stream Worker `Stream_v25.js` | v25.43 | stream.cuven.online 上线的就是这一版（Cloudflare 里的 Worker 名是 `muddy-math-2343`）；edge1 / edge2.cuven.online 经 Cloudflare for SaaS 路由到同一个 Worker |
+| Stream Worker `Stream_v25.js` | v25.44 | stream.cuven.online 上线的就是这一版（Cloudflare 里的 Worker 名是 `muddy-math-2343`）；edge1 / edge2.cuven.online 经 Cloudflare for SaaS 路由到同一个 Worker |
 | 网页版 `web/` | 没有单独的版本号，以 `main` 为准 | tv.cuven.us，Worker `cuven-tv`，用 `tools/tv-deploy/deploy.py` 发布 |
 | iOS「Cuven max」`ios/` | 1.0（`MARKETING_VERSION`），构建号 = `ios.yml` 的运行号 | 未签名 IPA：`refs/ci/ios-ipa/<分支>`；`main` 上的构建另发 Release「ios-latest」 |
 | Windows `windows/` | 1.0.0 | Release「windows-latest」；每次 CI 的包在 `refs/ci/windows/<分支>` |
@@ -415,6 +415,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 - **v25.36**（独立复核查出、同一天补上）：整个团队的令牌认得出来了（Dropbox 的原话前面带着接口名，以前只看前 100 个字，正好切掉了要认的那几个字）；
   存号的那份读不出来、写不进去就报错，不再当成「一个号都没有」写回去（改之前那一份另存 `lib-accounts.prev.json`）；
   删 `/auto` 里的，哪个号没答上来就不删；以前送达过的号被停了、授权没了，不挡着新片和还原；片子从 `/auto` 挪走以后，老路径照 id 放得出来。
+- **v25.44**：《痴迷》有两份一模一样的文件，带追踪码的认对了，不带的认成了同名的另一部（2025），App 里多出一部放错片子的；两份都认成《痴迷》，多出来的那份后台自己会删。
 - **v25.43**：《电锯人》在 TMDB 上没有中文名，改对以后 App 上成了「Chainsaw Man」、搜「电锯人」找不到，写明中文名。
 - **v25.42**：照片长（文件的和 TMDB 的）、集数把请求来的片子全对了一遍，又有 5 部要的和下来的不是同一部，照真的那一部认：《电锯人》第 1 季标成了「总集篇」，真人版《凡人修仙传》标成了动画，《龙之家族》第 3 季标成了幕后特辑。
 - **v25.41**：片库里有、App 里却看不到的 13 部电影和 8 季剧集认出来了（TMDB 上认不出的，App 不显示）。文件名写成「原名 AKA 英文名」的两个名字都搜；年份写了两遍、片名和规格词同名（《Opus》）、导演剪辑版、「某某 1」也认得。文件名帮不上忙的，照文件核对过片长和音轨以后写在 `NAME_FIX` 里。App（build 961 起）每 7 天在后台把资料核对一遍，改认过的才会换过来。
