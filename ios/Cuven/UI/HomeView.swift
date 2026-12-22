@@ -75,7 +75,8 @@ struct HomeView: View {
 
     /// 今年和去年（「2026」「2025」）
     private var homeYears: [Int] {
-        let y = Calendar.current.component(.year, from: Date())
+        // 公历的年份：系统日历选了佛历、日本历、民国历的手机上，Calendar.current 给的是 2569、8、115，这两排整个不出来
+        let y = FilmYears.current()
         return [y, y - 1]
     }
 

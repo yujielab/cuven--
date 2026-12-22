@@ -356,7 +356,7 @@ struct YearTrailerRow: View {
 
     /// 「2026 ›」+ 灰字（参考图「Arcade 名人堂 › / 知名角色等你來相遇」）
     private var header: some View {
-        let current = Calendar.current.component(.year, from: Date())
+        let current = FilmYears.current()
         let sub = year == current ? L("今年上映的电影和剧集") : L("\(year) 年上映的电影和剧集")
         // 设计轮 1：和别的分区标题同一个部件（DSSectionLabel），只是大一级；副标题从 Title 3 收成 Body，「2026」更突出
         return NavigationLink(value: Route.year(year)) {
