@@ -9,7 +9,7 @@ import UserNotifications
 // （/app/requests/batch）。之后请求添加 Worker 接管整条链：推到 PikPak → 云下载 → 清洗（电影留在 /auto，剧集放进 /auto/ram2）→
 // 凑满至少 16 部再一起传到 Dropbox（16 路并行传输、16 路并发核对）→ 就绪。批量传输时请求中心最上面那张卡有动画和进度条（/app/flow）。
 // App 这边只做三件事：发请求、轮询进度（详情页那张五步进度卡）、状态一变发一条本机通知。
-// 通知只在这三处发：进入最终发行审批、已就绪、没能添加（只说结果，不说内部出了什么事）。App 不在前台时靠系统的后台刷新（BGAppRefreshTask）偶尔看一眼，不保证准时。
+// 通知只在这几处发：进入最终发行审批、已就绪、没能添加、暂时没有片源（只说结果，不说内部出了什么事）。App 不在前台时靠系统的后台刷新（BGAppRefreshTask）偶尔看一眼，不保证准时。
 
 /// 索引里的一部片 / 一部剧（还没在片库里），详情页的路由参数
 struct CatalogTitle: Hashable, Sendable {
@@ -234,6 +234,7 @@ enum RequestAPIError: LocalizedError {
 
 /// tj.cuven.us 的 App 接口
 enum RequestAPI {
+    static let host = "tj.cuven.us"
     static let base = "https://tj.cuven.us"
 
     private static let session: URLSession = {
@@ -256,6 +257,18 @@ enum RequestAPI {
     /// 用户名放进头里：头里只能放 ASCII，按 encodeURIComponent 编码（服务器那头解回来）
     private static func userHeader(_ user: String) -> String {
         user.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-_.!~*'()"))) ?? user
+    }
+
+    /// 「我的请求」、提交、凑批进度这几个接口要知道是谁：账户编号照旧放在 x-cuven-user 里，
+    /// 再带上登录的访问令牌（和 security.cuven.us 要登录的接口一样），服务器凭它核对真是这个账户，不是照着编号冒充的。
+    /// 令牌只给 tj.cuven.us 自己（走 https）；登录的不是这个账户（正在换账户）、一时换不到令牌（没网）就不带，请求照样发
+    private static func signed(_ url: URL, as user: String) async -> URLRequest {
+        var r = URLRequest(url: url)
+        r.setValue(userHeader(user), forHTTPHeaderField: "x-cuven-user")
+        guard url.scheme == "https", url.host() == host, TokenBroker.stored()?.userId == user,
+              case .success(let token) = await TokenBroker.shared.token() else { return r }
+        r.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        return r
     }
 
     private static func send<T: Decodable>(_ req: URLRequest) async throws -> T {
@@ -362,8 +375,7 @@ enum RequestAPI {
 
     /// 我的请求。带上次的 ETag：没变服务器回 304，这里回 items = nil（不用重新解码、不重画）
     static func mine(user: String, etag: String?) async throws -> (items: [RequestStatus]?, etag: String?) {
-        var r = URLRequest(url: url("/app/requests", []))
-        r.setValue(userHeader(user), forHTTPHeaderField: "x-cuven-user")
+        var r = await signed(url("/app/requests", []), as: user)
         if let etag { r.setValue(etag, forHTTPHeaderField: "If-None-Match") }
         let (data, resp) = try await session.data(for: r)
         UsageMeter.shared.add(data.count, to: .data)
@@ -406,10 +418,9 @@ enum RequestAPI {
     /// 请求中心按「确认」：一次提交整个请求篮（tj 2.6 的 /app/requests/batch）。
     /// 服务器还是老版本（没有这个接口，回 404）：退回一部一部提交（同时最多 4 个）
     static func createBatch(user: String, items: [RequestBasket.Item]) async throws -> BatchCreated {
-        var r = URLRequest(url: url("/app/requests/batch", []))
+        var r = await signed(url("/app/requests/batch", []), as: user)
         r.httpMethod = "POST"
         r.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        r.setValue(userHeader(user), forHTTPHeaderField: "x-cuven-user")
         r.timeoutInterval = 40
         let list: [[String: Any]] = items.map { i in
             var o: [String: Any] = ["src": i.kind.rawValue, "id": i.id, "title": i.title, "year": i.year]
@@ -458,8 +469,7 @@ enum RequestAPI {
 
     /// /app/flow：凑批的进度和正在跑的那一批（tj 2.6 起；老版本回 404 → nil）
     static func flow(user: String, etag: String?) async throws -> (info: RequestFlowInfo?, etag: String?, unchanged: Bool) {
-        var r = URLRequest(url: url("/app/flow", []))
-        r.setValue(userHeader(user), forHTTPHeaderField: "x-cuven-user")
+        var r = await signed(url("/app/flow", []), as: user)
         if let etag { r.setValue(etag, forHTTPHeaderField: "If-None-Match") }
         let (data, resp) = try await session.data(for: r)
         UsageMeter.shared.add(data.count, to: .data)
@@ -473,10 +483,9 @@ enum RequestAPI {
     }
 
     static func create(user: String, title: CatalogTitle, season: Int) async throws -> RequestStatus {
-        var r = URLRequest(url: url("/app/requests", []))
+        var r = await signed(url("/app/requests", []), as: user)
         r.httpMethod = "POST"
         r.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        r.setValue(userHeader(user), forHTTPHeaderField: "x-cuven-user")
         var body: [String: Any] = ["src": title.kind.rawValue, "id": title.id]
         if title.kind == .tv { body["season"] = season }
         r.httpBody = try JSONSerialization.data(withJSONObject: body)
@@ -491,7 +500,10 @@ enum RequestAPI {
 @Observable
 final class RequestStore {
     static let shared = RequestStore()
-    static let refreshTask = "us.cuven.tv.requests"
+    /// 后台刷新任务的名字：以包里 Info.plist 写着的为准。重签时包名变了，SideStore 会把这个名字跟着改，
+    /// 还照写死的那个去排，系统就再也不会叫醒 App
+    static let refreshTask: String = (Bundle.main.object(forInfoDictionaryKey: "BGTaskSchedulerPermittedIdentifiers") as? [String])?
+        .first { $0.hasSuffix(".requests") } ?? "us.cuven.tv.requests"
 
     /// 知道的所有请求进度（我的 + 详情页 / 目录里带回来的别人的）：查某一部、某一季的进度用
     private(set) var items: [RequestStatus] = []
@@ -643,6 +655,8 @@ final class RequestStore {
              many: { L("\($0) 部影片暂时没有片源。找到后会自动添加，并再次提醒你。") }, tag: 4)
         post(release, one: { L("\($0)已进入最终发行审批，就绪后会再提醒你。") }, many: { L("\($0) 部影片已进入最终发行审批，就绪后会再提醒你。") }, tag: 3)
         if !ready.isEmpty { refreshLibraryAfterRelease() }
+        // 告诉「新片上架通知」：这几部到了由上面的「已就绪」说，它不再说一遍
+        NewTitles.requested(list)
         items = list
         mine = list.sorted { $0.id > $1.id }
         RequestBasket.shared.dropSubmitted(list)
@@ -787,19 +801,28 @@ final class RequestStore {
 
     // MARK: 后台刷新（App 不在前台时偶尔看一眼，发通知）
 
-    /// 进后台时：还有在跑的请求就排一次后台刷新（系统决定什么时候真的叫醒，最早 15 分钟后）
+    /// 进后台时排一次后台刷新（系统决定什么时候真的叫醒）：
+    /// · 有在跑的请求：最早 15 分钟后；全都要等到以后某一天才接着来的，和下面一样
+    /// · 等片源的（nores：说过「找到后会自动添加，并再次提醒你」）、开着「新片上架通知」的、这一次没问成的：不急，最早 4 小时后
     func scheduleBackgroundRefresh() {
-        guard hasActive || items.contains(where: { $0.stage == "release" && $0.state == .active }) else { return }
+        guard let user, !user.isEmpty else { return }
+        let running = (hasActive && !parked) || items.contains(where: { $0.stage == "release" && $0.state == .active })
+        let waiting = hasActive || mine.contains(where: { $0.state == .failed && $0.hintCode == "nores" })
+        guard running || waiting || failures > 0 || NewTitles.wanted else { return }
         let r = BGAppRefreshTaskRequest(identifier: Self.refreshTask)
-        r.earliestBeginDate = Date(timeIntervalSinceNow: 15 * 60)
+        r.earliestBeginDate = Date(timeIntervalSinceNow: running ? 15 * 60 : 4 * 3600)
         try? BGTaskScheduler.shared.submit(r)
     }
 
     func handleBackgroundRefresh() async {
         let u = user ?? UserDefaults.standard.string(forKey: Self.userKey)
         guard let u, !u.isEmpty else { return }
+        // 系统在后台把 App 重新启动起来时还没有谁调过 start：先记下是谁。以前这时 user 是空的，问回来的被 refresh 当成
+        // 「问的时候换了账户」丢掉：不发通知，也不再排下一次
+        if user == nil { user = u }
         await refresh(user: u)
         scheduleBackgroundRefresh()
+        await NewTitles.checkInBackground()
     }
 }
 

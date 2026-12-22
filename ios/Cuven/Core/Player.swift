@@ -384,6 +384,11 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     /// 加载画面上点了关闭：收起加载画面和播放器（播放器收起时走 closedByUser）
     private func cancelLoading() {
         plog("cancelled while loading")
+        // 遥测：等了 8 秒以上还没放出来、自己关掉的，也记一次放不出来（以前只有弹了错误提示的才报）。手机自己没网的不算
+        if !startedPlaying, Date().timeIntervalSince(tapAt) > 8, NetworkAuto.shared.currentPath?.online != false {
+            Telemetry.shared.count(.error)
+            Telemetry.shared.event("error", "加载太久，没等到就关掉了")
+        }
         PlayerLoadingOverlay.shared.hide()
         if let vc = controller, vc.presentingViewController != nil, !inPiP {
             vc.dismiss(animated: true)
