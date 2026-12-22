@@ -1534,12 +1534,12 @@ console.log('\n■ v7.2 请求添加的突发推送：不重复建任务、时�
   {
     const { env, W } = mk();
     const I = H.isolate(env, W, { expose: ['srcEnter', 'srcLeave', 'HEAVY', 'SUB', 'HEAVY_RE'] });
-    await I.k.srcEnter('tv');                         // 剧集那一批正在跑（另一个源）
+    const inTv = await I.k.srcEnter('tv');            // 剧集那一批正在跑（另一个源）
     const t0 = Date.now();
     const ls = await I.call('/api/pikpak?do=ls');
-    ok(ls.status === 200 && (await ls.json()).folders.length === 1 && Date.now() - t0 < 2000 && vm.runInContext('GN + GSRC', I.c) === '1tv',
+    ok(ls.status === 200 && (await ls.json()).folders.length === 1 && Date.now() - t0 < 2000 && vm.runInContext('GH.size + GSRC', I.c) === '1tv',
       '另一个源正占着闸门：列文件夹照样马上回来（不排闸门，以前要等那一批跑完）');
-    I.k.srcLeave();
+    I.k.srcLeave(inTv);
     ok(!I.k.HEAVY_RE.test('/api/pikpush'), '/api/pikpush 不再算重活');
     I.k.HEAVY.set(987654, Date.now());              // 建索引正在跑，isolate 全局的子请求计数快见底了
     I.k.SUB.n = I.k.SUB.max - 1;
@@ -1620,44 +1620,107 @@ console.log('\n■ v7.2 影片库接口扛突发：版本表、换源不清缓�
   {
     const G = H.isolate(env, W, { expose: ['srcEnter', 'srcLeave'] });
     const { srcEnter, srcLeave } = G.k;
-    const order = [];
+    const order = [], slip = {};                         // 进去拿到的条子，走的时候交回
+    const go = (id, n) => srcEnter(id).then(h => { slip[n] = h; order.push(n); });
     const tick = (ms) => new Promise(r => setTimeout(r, ms));
-    await srcEnter('movie'); order.push('m1');
-    const pTv = srcEnter('tv').then(() => order.push('tv'));
+    await go('movie', 'm1');
+    const pTv = go('tv', 'tv');
     await tick(15);
-    const pM2 = srcEnter('movie').then(() => order.push('m2'));
+    const pM2 = go('movie', 'm2');
     await tick(15);
     const early = order.join();
-    srcLeave();                                          // m1 走了
+    srcLeave(slip.m1);                                   // m1 走了
     await tick(15);
-    srcLeave();                                          // m2 也走了：剧集进
-    await pTv;
-    srcLeave();
+    srcLeave(slip.m2);                                   // m2 也走了：剧集进
+    await pTv; await pM2;
+    srcLeave(slip.tv);
     /* 第二轮：剧集已经等了 2.6 秒 */
     order.length = 0;
-    await srcEnter('movie'); order.push('m1');
-    const qTv = srcEnter('tv').then(() => order.push('tv'));
+    await go('movie', 'm1');
+    const qTv = go('tv', 'tv');
     await tick(15);
     G.clock.off += 2600;
-    const qM2 = srcEnter('movie').then(() => order.push('m2'));
+    const qM2 = go('movie', 'm2');
     await tick(15);
     const held = order.join();
-    srcLeave();                                          // m1 走了：先放等得最久的剧集
+    srcLeave(slip.m1);                                   // m1 走了：先放等得最久的剧集
     await qTv;
     await tick(15);
     const mid = order.join();
-    srcLeave();                                          // 剧集走了：电影进
+    srcLeave(slip.tv);                                   // 剧集走了：电影进
     await qM2;
-    srcLeave();
+    srcLeave(slip.m2);
     ok(early.startsWith('m1,m2') && held === 'm1' && mid === 'm1,tv' && order.join() === 'm1,tv,m2',
       '闸门公平：另一个源刚开始等时同源照常并发（' + early + '）；等了 2.5 秒以上，同源新来的先排队（' + held + '），闸门空了先放等得最久的（' + order.join() + '）');
     /* 等不到：409 带 Retry-After */
-    await srcEnter('tv');
+    const inTv = await srcEnter('tv');
     const iv = setInterval(() => { G.clock.off += 1000; }, 1);
     const busy = await G.call('/api/catalog?src=movie');
     clearInterval(iv);
-    srcLeave();
+    srcLeave(inTv);
     ok(busy.status === 409 && busy.headers.get('retry-after') === '5' && (await busy.json()).busy === 1, '另一个源一直占着：25 秒后回 409，带 Retry-After: 5');
+  }
+
+  /* [v7.9] 搜片时每打一个字，App 就取消上一次：请求没走完就没了，finally 不会跑，它的计时器也跟着没了 */
+  {
+    const tick = (ms) => new Promise(r => setTimeout(r, ms));
+    const within = (p, ms) => Promise.race([p, tick(ms).then(() => null)]);
+    const G = H.isolate(env, W, { expose: ['srcEnter', 'srcLeave', 'GH'] });
+    const gone = await G.k.srcEnter('movie');
+    clearInterval(gone.tick);                            // 没走 srcLeave 就没了
+    let inTv = 0;
+    const pTv = G.k.srcEnter('tv').then(h => { inTv = 1; return h; });
+    await tick(20);
+    const soon = inTv;
+    for (let i = 0; i < 20 && !inTv; i++) { G.clock.off += 400; await tick(8); }
+    const hTv = await within(pTv, 500);
+    ok(!soon && hTv && !G.k.GH.has(gone) && G.k.GH.size === 1, '占着闸门的请求被取消、没人还闸门：六秒没报到就放另一个源进（以前等满两分钟，等的时候还空转到内存撑爆）');
+    /* 还在干活的不误伤：时钟一下跳过去 7 秒（整个 isolate 卡了一下），它照样报到，排着的就继续排 */
+    let inMv = 0;
+    const pMv = G.k.srcEnter('movie').then(h => { inMv = 1; return h; });
+    await tick(10);
+    G.clock.off += 7000;
+    await tick(700);
+    const kept = !inMv && G.k.GH.has(hTv);
+    G.k.srcLeave(hTv);
+    const hMv = await within(pMv, 500);
+    ok(kept && hMv, '还在干活的请求：时钟一下跳过去 7 秒也不当它没了，走了才放下一个');
+    G.k.srcLeave(hMv);
+
+    /* 影片表读到一半，带头的请求没了：后来的不能一直等它 */
+    const J = H.isolate(env, W, { expose: ['GH'] });
+    const rg = r2.get;
+    let hang = 1;
+    r2.get = (k, o) => (hang && k === 'idx/v4/movies.json' ? new Promise(() => {}) : rg(k, o));
+    J.call('/api/catalog?src=movie&own=all&min=0&q=a').catch(() => {});
+    await tick(20);
+    hang = 0;
+    const lead = vm.runInContext('idxJob', J.c);
+    clearInterval(lead.tick);
+    for (const h of J.k.GH) clearInterval(h.tick);
+    const next = J.call('/api/catalog?src=movie&own=all&min=0');
+    const other = J.call('/api/catalog?src=tv&own=all&min=0');
+    await tick(10);
+    for (let i = 0; i < 24; i++) { J.clock.off += 400; await tick(8); }
+    const got = await within(next, 500), got2 = await within(other, 500);
+    ok(got && got.status === 200 && (await got.json()).items[0].id === 900001 && got2 && got2.status === 200 && (await got2.json()).items[0].id === 510001,
+      '影片表读到一半、带头的请求没了：后来的自己读一遍，两个源都搜得出来（以前这个 isolate 里一直搜不出）');
+
+    /* 带头的读失败了：搭车的一起报错，下一次照常 */
+    const E = H.isolate(env, W);
+    let bad = 1;
+    r2.get = (k, o) => (bad && k === 'idx/v4/movies.json' ? Promise.reject(new Error('R2 断了')) : rg(k, o));
+    const two = await Promise.all([E.call('/api/catalog?src=movie&own=all&q=x'), E.call('/api/catalog?src=movie&own=all&q=y')]);
+    bad = 0;
+    const heal = await E.call('/api/catalog?src=movie&own=all&min=0');
+    ok(two.every(r => r.status === 500) && heal.status === 200, '影片表真读不出来：同时来的两个都报错，不卡着；下一次照常');
+
+    /* 客户端断开也走完：一进门就把这一次挂进 waitUntil */
+    const held = [];
+    const pr = E.c.__worker.fetch(new Request('https://idx.test/api/catalog?src=movie&own=all&min=0'), env, { waitUntil(p) { held.push(p); }, passThroughOnException() {} });
+    const n0 = held.length;
+    r2.get = rg;
+    ok(n0 === 1 && (await pr).status === 200 && (await within(held[0].then(() => 1), 500)) === 1, '一进门就把这一次挂进 waitUntil：客户端断开，影片表照样读完、闸门有人还');
   }
 }
 
@@ -2004,16 +2067,16 @@ console.log('\n■ 取件');
 console.log('\n■ 边界与兜底');
 {
   const { env, W } = H.makeEnv();
-  const I = H.isolate(env, W, { expose: ['GN', 'GSRC', 'GLAST'] });
+  const I = H.isolate(env, W, { expose: ['GH'] });
   W.img.fail = true;
   const im = await I.call('/img?p=/abc.jpg');
   ok(im.status === 502, '海报上游断网：回 502，不抛异常');
   const cat = await (await I.call('/api/catalog?page=abc&min=xyz')).json();
   ok(cat.page === 1 && !cat.error, '目录页码 / 评分参数乱填：按默认处理');
   /* 源闸门卡死：剧集那一批的后台任务永远不结束 */
-  I.c.__set('GN', 1); I.c.__set('GSRC', 'tv'); I.c.__set('GLAST', Date.now() - 130000);
+  I.k.GH.add({ seen: Date.now() - 7000 }); I.c.__set('GSRC', 'tv');
   const r = await I.call('/api/state?src=movie');
-  ok(r.status === 200, '源闸门两分钟没有进出：判为卡死、强制放行，不再一直回 409');
+  ok(r.status === 200 && !I.k.GH.has([...I.k.GH].find(h => h.seen < Date.now() - 6000)), '占着闸门的请求六秒没报到：当它没了、放行，不再一直回 409');
 }
 
 console.log('\n■ 浏览器里的打包（ZIP / CRC32 / base64）');
