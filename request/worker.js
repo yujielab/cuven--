@@ -505,6 +505,7 @@ const MIN = 60000, HOUR = 3600000, DAY = 86400000;
 const LIMIT = {
   userActive: 50,         // 一个用户同时进行中的请求（2.6：请求中心一次能提交 50 部）
   globalActive: 200,      // 全部进行中的请求
+  fitAsk: 3,              // 3.5.14：等着传的，一轮最多问几条「帖子是不是这一部的」（misfiled）
   userDay: 100,           // 3.5.14：一个用户 24 小时里最多新加几部（不到「同时进行中」的两倍就按两倍，见 dayCap）
   userFresh: HOUR,        // 3.5.14：App 的接口上，问到「账户在」管多久（见 userOK）
   perTick: 24,            // 一轮最多推进几条（轮询类的步骤批量问，便宜）
@@ -1601,7 +1602,7 @@ async function drop(c, r, why, still){
 const DROP_KEYS = ['cur', 'task', 'file', 'fname', 'fkind', 'item', 'kind', 'job', 'newname', 'pmax', 'pat', 'org', 'check',
                    'busySince', 'ctries', 'rtries', 'lost', 'cb', 'cbAt', 'rb', 'rbAt', 'wait', 'vbad', 'vtries', 'fromPk', 'batch', 'sub', 'tag', 'rode',
                    'junk', 'orgN', 'cretry', 'rre', 'b404', 'webTried', 'headFix', 'crawl', 'restUntil',
-                   'pkt', 'burn', 'burnN', 'ext', 'acct', 'jtot', 'swapped', 'cutN', 'webBad', 'pt', 'real'];
+                   'pkt', 'burn', 'burnN', 'ext', 'acct', 'jtot', 'swapped', 'cutN', 'webBad', 'pt', 'real', 'fitAt'];
 function forget(r){ for (const k of DROP_KEYS) delete r.d[k]; r.bat = 0; }
 /** 资源位：PikPak 同时云下载几个、VPS 同时传几个（面板里可调）。满了就排队等，不算出错。
     批量传输在跑（2.6）：它一个作业就占着 VPS，单个传输一律等它传完（16 路并行已经把 rclone 的内存用到头了） */
@@ -2946,7 +2947,7 @@ async function stQueued(c, r){
     catch (e){ if (e.status === 404) return fail(r, '影片库的索引里没有这部片了', 'nores'); throw e; }
     r.d.vers = wantOf(v.items, r.d.want).map(x => ({ tid: x.tid, t: String(x.title || '').slice(0, 200), mb: x.mb || 0, size: x.size || '',
       res: x.res || '', labels: (x.labels || []).slice(0, 6), total: x.total || 0 }));
-    r.d.versAt = t;
+    r.d.versAt = t; r.d.versFit = v.fit ? 1 : 0;           // 3.5.14：这张表里认错的帖子已经挪出去了（索引库 v7.7 起）
     if (v.title) r.title = v.title;
     if (v.year) r.year = String(v.year);
     if (v.poster) r.poster = v.poster;
@@ -3003,7 +3004,7 @@ async function stQueued(c, r){
      「按这边带的 btih 找」，不对）；btih 照样带上，不碍事。
      deadlineMs 比这边等它的 40 秒短：它快到点就不再去建任务，回「稍后再推」。老版本影片库不认这几个字段，照旧推 */
   const check = !!(r.d.pushTry && r.d.pushTry.tid === v.tid);
-  const item = { tid: v.tid, name: r.title || '', ...(check ? { check: 1, ...(r.d.pushTry.btih ? { btih: r.d.pushTry.btih } : {}) } : {}) };
+  const item = { tid: v.tid, name: r.title || '', t: v.t || '', ...(check ? { check: 1, ...(r.d.pushTry.btih ? { btih: r.d.pushTry.btih } : {}) } : {}) };
   let j;
   try { j = await lb(c, '/api/pikpush?src=' + r.src, { method: 'POST', body: JSON.stringify({ parent, items: [item], deadlineMs: LIMIT.pushDeadline, ...(check ? { check: 1 } : {}) }) }); }
   catch (e){
@@ -3547,9 +3548,32 @@ async function renamed(c, r){
   go(r, to);
 }
 
+/** 3.5.14：下好了、等着传的，传之前再问一次索引库「推的那个帖子是不是这一部的」。
+    索引库以前会把别的片子的帖子认到这一部名下（要《超级无敌掌门狗》，推的是《敌》的帖子）：下来的和帖子对得上，filmOf 看不出来，不拦就照样传过去。
+    v7.7 起它把认错的放进 skipped（why: 'other'），回包带 fit: 1。明说不是的才换；没问成、说不准的（doubt）、老版本的索引库 → 照常等着传，6 小时后再问。
+    版本表来的时候就筛过的（versFit）、问过没事的不再问。一轮最多问 LIMIT.fitAsk 条 */
+async function misfiled(c, r){
+  const cur = r.d.cur, t = now();
+  if (!cur || cur.tid == null || r.d.versFit || r.d.fitAt > t - 6 * HOUR || r.d.job || r.d.batch || c.memo.lbDown) return false;
+  if ((c.memo.fitN = (c.memo.fitN || 0) + 1) > LIMIT.fitAsk) return false;
+  let v;
+  try { v = await lbVersions(c, r.src, r.tmdb, r.src === 'tv' ? r.season : 0); }
+  catch (e){ if (e.budget) throw e; c.memo.lbDown = 1; return false; }                 // 索引库忙、连不上：这一轮都不问了，不算这一步出错
+  r.d.fitAt = t;
+  if (!v || !v.fit) return false;
+  if ((v.skipped || []).some(x => x.tid === cur.tid && x.why === 'other')){
+    await drop(c, r, '影片库以前把这个帖子认错了，它是别的片子');
+    delete r.d.vers; delete r.d.versAt;                                                 // 换新的版本表再挑
+    return true;
+  }
+  if (!(v.items || []).some(x => x.tid === cur.tid && x.doubt)) r.d.versFit = 1;
+  return false;
+}
+
 /** ④ 等待凑批（2.6）：先加追踪码（同一个文件夹一轮只列一次），然后停在这儿，等凑批那一步（batchGate）一起挑走——
     不用每轮都排上。关了批量传输、传输 Worker 不会批量 → 直接去单个传输 */
 async function stReady(c, r){
+  if (await misfiled(c, r)) return;
   if (r.d.tag === undefined) await tagItem(c, r);
   await fixHeadless(c, r);
   const caps = await tfCaps(c);

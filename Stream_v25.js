@@ -1,5 +1,7 @@
 /**
- * Dropbox Video Proxy — Cloudflare Worker (v25.36 · 2026-12-22)
+ * Dropbox Video Proxy — Cloudflare Worker (v25.37 · 2026-12-22)
+ *
+ * v25.37 —— 接传输的 Dropbox 时，Dropbox 换令牌那边一时出错（5xx、限流）不再说成「重新授权」：后台会当成要人去弄的，先不往 Dropbox 传新片
  *
  * v25.36 —— /auto 换号：独立复核查出的
  *           · 整个团队的令牌认得出来了：Dropbox 的原话前面带着接口名，以前只看前 100 个字，正好切掉了要认的那几个字
@@ -2032,7 +2034,7 @@ function osVttFull(cues, dur) {
   return out.join('\n');
 }
 
-const STREAM_VER = 'v25.36';
+const STREAM_VER = 'v25.37';
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 //  v25.17：OpenSubtitles 上所有语言的字幕（目录 + 有人选了才下载）、增强搜索、调用记录（后台诊断）
@@ -4625,6 +4627,8 @@ async function libTokenFor(env, cred) {
     body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: cred.refreshToken, client_id: cred.appKey, client_secret: cred.appSecret }),
   }, { retries: 1, timeout: 10_000 });
   const d = await res.json().catch(() => ({}));
+  // v25.37：5xx、429、回的不是那份 JSON，是 Dropbox 那边一时的事。以前也说成「重新授权」，后台会当成要人去弄的、先不往 Dropbox 传新片
+  if (!d.access_token && !(res.status === 400 || res.status === 401 || res.status === 403)) throw Object.assign(new Error(`Dropbox 这会儿没答好（HTTP ${res.status}），过几分钟再试`), { status: 503 });
   if (!res.ok || !d.access_token) throw Object.assign(new Error('这个 Dropbox 号的授权不能用了（App Key / Secret 不对，或者授权被收回了）：重新授权一次'), { status: 400 });
   return d.access_token;
 }

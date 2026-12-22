@@ -2426,6 +2426,7 @@
 //  935 机器重装过、换过，rclone 起来了、网盘的登录却没了：自查说出来少了哪几个、去哪儿建（remote_missing），以前照样说没事
 //    · pikpak-check 遇到远端没了回 exists: 0：控制台存着账号的会自己推过来，pikpak: 不用人管。README 有从头建一台的清单
 //    · Dropbox 的授权被收回：当场续一次再问，续不上的说去哪儿重新授权；Dropbox 自己出错、限流的不叫人重新授权
+//    · ping 带上 acct: 1 就回 dbxAcct（现在送达哪个 Dropbox，编号）：控制台每 10 分钟看一次，换了号片库马上跟过去，以前最多要等 6 小时
 //  注意: Worker 出站仅支持 HTTP 端口 80/8080/8880/2052/2082/2086/2095
 //        因此 VPS 面板服务默认跑在 8080
 // ============================================================
@@ -3160,6 +3161,21 @@ async function dbxWho(env, remote) {
   if (!acc.ok) return no('问不到账号：' + dbxWhy(acc, !w.team));
   w.a = acc.data || {};
   return w;
+}
+/* [935] 现在送达哪个 Dropbox（编号，ping 带 acct: 1 时回）。平常只多读一次 rclone 的设置：登录没变就用记着的编号，变了才去问 Dropbox 这是谁；
+   没问成的半小时后再问。KV 里记的是登录的摘要和编号，还原不出登录，也看不出是谁。不知道就回 ''，控制台接着用「测试 Dropbox」的结果 */
+async function dbxNow(env, remote) {
+  const name = String(remote || '').replace(/:.*$/, '');
+  if (!name || tfLocked(name) || !env.CFG) return '';
+  const g = await linkRc(env, 'config/get', { name: name }, 10000), cf = g.ok && g.data || {};
+  let tk = {}; try { tk = JSON.parse(cf.token || '{}') || {}; } catch (e) {}
+  if (cf.type !== 'dropbox' || !tk.refresh_token) return '';
+  const k = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', tfEnc(['dbx-now', name, tk.refresh_token, cf.impersonate || ''].join('|')))), x => x.toString(16).padStart(2, '0')).join('').slice(0, 24);
+  let was = null; try { was = JSON.parse(await env.CFG.get('dbx:now') || 'null'); } catch (e) {}
+  if (was && was.k === k && (was.id || Date.now() - was.at < 30 * 60000)) return was.id;
+  const w = await dbxWho(env, remote), id = w.error ? '' : await dbxAcct(w.a.account_id);
+  await env.CFG.put('dbx:now', JSON.stringify({ k: k, id: id, at: Date.now() })).catch(() => {});
+  return id;
 }
 async function dbxWhere(env, remote, c, o) {
   const name = String(remote || '').replace(/:.*$/, '');
@@ -16521,12 +16537,12 @@ async function linkApi(request, env, p, ctx) {
       return json({ stats: st.ok ? st.data : { error: st.error }, jobs: jobs });
     }
     if (p === '/api/link/ping') {
-      const r = await linkRc(env, 'core/version', {}, 15000);
+      const [r, acct] = await Promise.all([linkRc(env, 'core/version', {}, 15000), b.acct ? dbxNow(env, primary).catch(() => '') : '']);
       /* [913] 健康信息：ms = 这一次连 rclone 用了多久（含重试），retried = 重试了几次，via = 哪个入口答的，
          errors = 最近的错误（这个 isolate 记的 + KV 里存的，新的在前，最多 5 条），pass = 设没设密码，login = 面板登录开没开 */
       const h = { core: VER, build: BUILD, ms: r.ms, retried: r.retried || 0, via: r.via || '',
                   errors: await tfErrors(env), pass: !!c.pass, store: !!env.CFG, login: 1,
-                  waits: (({ mem, ...w }) => w)(await tfWaits(env)), load: await tfLoadView(env), ...(await tfSrcView(env, c)) };                    // [923] 哪个来源的下载流量用完了：{ pikpak: { at, used, limit } }
+                  waits: (({ mem, ...w }) => w)(await tfWaits(env)), load: await tfLoadView(env), ...(await tfSrcView(env, c)), ...(acct ? { dbxAcct: acct } : {}) };                    // [923] 哪个来源的下载流量用完了：{ pikpak: { at, used, limit } }
       /* [910] caps：请求添加据此决定走不走批量 / 剧集区（909 不认识的接口回 400「item 不对」，不是 404） */
       return r.ok ? json(Object.assign({ ok: 1, version: (r.data || {}).version || '', caps: ['sub', 'batch', 'xf', 'dst', 'drop', 'probe', 'code', 'load', 'swap', 'health', 'tend', 'reauth', 'dbxlib'], tv: c.tv, dsts: [primary].concat(c.dropboxes.filter(x => x !== primary)) }, h))
                   : json(Object.assign({ ok: 0, error: r.error || '出错了' }, h), r.status || 502);

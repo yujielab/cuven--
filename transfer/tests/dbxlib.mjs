@@ -210,6 +210,23 @@ await fresh(); H.dbx = 'internal_error for me@example.com ' + AT('user');
 [s, j] = await dbxlib();
 ok(j.ok === 0 && /internal_error/.test(j.error) && !sent.length, 'Dropbox 出错：原话打码', j);
 
+// ── 现在送达哪个号（ping 带 acct: 1）：登录没变只读一次设置，换了号马上看得出 ──
+await fresh();
+[s, j] = await call('ping'); ok(!('dbxAcct' in j) && !calls.some(x => x[0] === 'config/get'), '没要就不看', j);
+[s, j] = await call('ping', { acct: 1 });
+ok(s === 200 && j.ok === 1 && j.dbxAcct === idOf('dbid:ME') && calls.some(x => x[1] === 'users/get_current_account'), '带 acct：回现在送达的号的编号，和 dbxlib、dbxtest 的一样', j);
+calls = []; [s, j] = await call('ping', { acct: 1 });
+ok(j.dbxAcct === idOf('dbid:ME') && calls.filter(x => x[0] === 'config/get').length === 1 && !calls.some(x => x[0] === 'dbx' || x[0] === 'oauth'), '登录没变：只读一次设置，不再问 Dropbox', calls);
+RC.dropbox = TEAM(); [s, j] = await call('ping', { acct: 1 });
+ok(j.dbxAcct === idOf('dbid:BOSS'), '换了号：下一次就看得出来', j);
+RC.dropbox = USER(); H.dbxDown = 1; [s, j] = await call('ping', { acct: 1 });
+ok(s === 200 && j.ok === 1 && !('dbxAcct' in j), 'Dropbox 没答：照常回，不乱说是哪个号', j);
+H = {}; calls = []; [s, j] = await call('ping', { acct: 1 });
+ok(!('dbxAcct' in j) && !calls.some(x => x[0] === 'dbx'), '没问成的半小时里不再问', calls);
+H = {}; H.down = 1; [s, j] = await call('ping', { acct: 1 });
+ok(s !== 200 && j.ok === 0 && !('dbxAcct' in j), 'VPS 连不上：照旧说连不上', [s, j]);
+env.kv.delete('tf:err');
+
 // ── 谁能用、怎么认 ──
 await fresh();
 [s, j] = await call('ping'); ok(j.caps.includes('dbxlib') && j.core.includes('935'), 'ping 的 caps 有 dbxlib', [j.caps, j.core]);

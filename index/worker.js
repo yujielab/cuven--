@@ -7841,7 +7841,8 @@ export default {
         const nt = await ntLoad(env).catch(() => ({}));
         const skipped = other.filter(r => !season || (r.sn || 1) === season).map(r => ({ tid: r.tid, title: r.title, why: 'other', whyText: '帖子写的是别的片', at: 0 }));
         items = items.filter(x => { const n = nt[x.tid]; if (!n || !(Date.now() - n[1] < NT.days * 86400e3)) return true; skipped.push({ tid: x.tid, title: x.title, why: n[0], whyText: NT_WHY[n[0]] || '', at: n[1] }); return false; });
-        const out = { id:+id, src:SRC.id, title:m[F.N], original:m[F.O], year:m[F.Y], poster:m[F.P], seasons, season, items: items.slice(0, 16),
+        /* fit: 1 = 这张表里认错的帖子已经挪出去了（v7.7 起）：请求添加拿它把以前认错、已经下好在等传的也换掉 */
+        const out = { id:+id, src:SRC.id, title:m[F.N], original:m[F.O], year:m[F.Y], poster:m[F.P], seasons, season, fit: 1, items: items.slice(0, 16),
           ...(skipped.length ? { skipped: skipped.slice(0, 16) } : {}) };
         if (Q.get('own') === '1'){ const lib = await libPeek(env).catch(() => null); out.own = libHasId(movies, ver, lib, id); }
         return json(out);

@@ -136,12 +136,13 @@ globalThis.fetch = async (url, init = {}) => {
       const items = W.versions[key];
       if (!items) return J({ error: '索引里没有这部影片' }, 404);
       return J({ id: +id, src, title: src === 'tv' ? '权力的游戏' : '搏击俱乐部', original: 'X', year: src === 'tv' ? '2011' : '1999', poster: '/p.jpg',
-                 own: 0, seasons: src === 'tv' ? [1, 2] : [], season: src === 'tv' ? +(season || 2) : 0, items });
+                 own: 0, seasons: src === 'tv' ? [1, 2] : [], season: src === 'tv' ? +(season || 2) : 0, items,
+                 ...(W.fit ? { fit: 1, ...((W.fit[key] || []).length ? { skipped: W.fit[key] } : {}) } : {}) });      // v7.7 起：认错的帖子在 skipped 里
     }
     if (p === '/api/pikpush'){
       const it = body.items[0];
       const chk = !!(it.check || body.check);
-      W.push.push({ src: u.searchParams.get('src'), parent: body.parent, tid: it.tid, check: chk ? 1 : 0, btih: it.btih || '', deadlineMs: body.deadlineMs });
+      W.push.push({ src: u.searchParams.get('src'), parent: body.parent, tid: it.tid, t: it.t || '', check: chk ? 1 : 0, btih: it.btih || '', deadlineMs: body.deadlineMs });
       if (W.pushStop){ return J({ items: [{ tid: it.tid, ok: 0, retry: 1, held: 1 }], ok: 0, stop: W.pushStop }); }
       /* v7.2 的几种回法 */
       const mode = W.pushSeq.length ? W.pushSeq.shift() : '';
@@ -5820,6 +5821,55 @@ env.DB.prepare = prepSt;
     const s7 = await show(60307, '仙人七[全10集].1080p.WEB-DL 8.79GB', 10, '魔法学院[全10集].1080p', vv('ok', 10, 10, 3 * G));
     ok(s7.log.some(m => /下下来的是别的片子（PikPak 上叫 魔法学院/.test(m)), '3.5.14：核对时知道整季多大了：片名对不上、大小也差得远 → 不收', s7);
     env.DB.db.exec("DELETE FROM tj_kv WHERE k = 'bad:tid'"); W.tasks.clear(); W.check = [];
+  }
+
+  /* ══ 3.5.14 等着传的再问一次索引库：以前它把别的片子的帖子认到这一部名下，下来的和帖子对得上，名字比不出来 ══ */
+  {
+    const asks = () => W.fitAsk || 0;
+    const still = async () => { await setup(); await call('POST', '/admin/api/cfg', { admin: true, body: { copyHold: { why: '先不传' } } });      // 不让凑批那一步开一批
+      W.hook = (u) => { if (u.pathname === '/api/link/versions'){ W.fitAsk = asks() + 1; if (W.lbOut) return J({ error: 'x' }, 502); } return null; }; };
+    await still(); env.DB.db.exec("DELETE FROM tj_kv WHERE k = 'bad:tid'"); W.push.length = 0; W.tasks.clear();
+    const G2 = { tid: 60402, title: '超级无敌掌门狗：最强复仇鹅[简繁英字幕].Wallace.Gromit.2024.1080p.WEB-DL 5.00GB', mb: 5120, res: '1080p' };
+    const BAD = '敌[简繁字幕].Teki.Cometh.2024.1080p.BluRay';
+    LAYOUT[60402] = () => [G2.title.replace(/ [\d.]+GB$/, ''), [['a.mkv', 5e9]]];
+    const hold = (id, tid, t, d = {}) => { const f = video(t + '.mkv');
+      return [ins('ready', { item: t + '.mkv', file: f, kind: 'file', tag: '', fname: t + '.mkv', cur: { tid, t, mb: 9000 }, vers: [{ tid, t, mb: 9000 }], versAt: Date.now(), ...d }, { src: 'movie', tmdb: id, title: '超级无敌掌门狗：最强复仇鹅', next: 0 }), f]; };
+    W.versions['movie:13101'] = [{ tid: 60401, title: BAD, mb: 9000 }, G2];
+
+    /* 老版本的索引库（不带 fit）：照常等着传，6 小时里不再问 */
+    const [g1, gf1] = hold(13101, 60401, BAD);
+    await tick(); const n1 = asks(); due(g1); await tick();
+    ok(n1 === 1 && asks() === 1 && row(g1).stage !== 'queued' && !W.files.get(gf1).trashed && !row(g1).d.versFit, '3.5.14：老版本的索引库说不出来 → 照常等着传，过 6 小时再问', { n1, n: asks(), r: row(g1) });
+    /* 新版本说这个帖子是别的片子：删掉、换新的版本表、推对的那个 */
+    W.fit = { 'movie:13101': [{ tid: 60401, title: BAD, why: 'other', whyText: '帖子写的是别的片', at: 0 }] };
+    W.versions['movie:13101'] = [G2];
+    env.DB.db.prepare("UPDATE tj_req SET next = 0, data = json_set(data, '$.fitAt', ?) WHERE id = ?").run(Date.now() - 7 * 36e5, g1);
+    await tick(); due(g1); await tick();
+    let q = row(g1);
+    ok(W.files.get(gf1).trashed && logs27(g1).some(m => /影片库以前把这个帖子认错了，它是别的片子/.test(m)) && q.stage === 'download' && q.d.cur.tid === 60402 && q.d.versFit === 1 && !q.d.fitAt,
+       '3.5.14：等着传的那个是别的片子 → 扔掉，按新的版本表推对的那个', { q, log: logs27(g1) });
+    ok(W.push.some(x => x.tid === 60402 && x.t === G2.title), '3.5.14：推送带上帖子标题（索引库拿它和种子里的名字比）', W.push);
+    /* 推的那张表就是筛过的：清洗好了直接等着传，不再问 */
+    const n2 = asks(); for (const t of [...W.tasks.keys()]) finishTask(t);
+    for (let k = 0; k < 4; k++){ due(g1); await tick(); }
+    ok(asks() === n2 && !['queued', 'download'].includes(row(g1).stage), '3.5.14：版本表来的时候就筛过的不再问', { n2, n: asks(), r: row(g1) });
+
+    /* 没事的问一次就够；说不准的（doubt）不动它；索引库连不上不算错、这一轮只问一次；一轮最多问 3 条 */
+    await still(); W.fit = {}; W.fitAsk = 0;
+    W.versions['movie:13102'] = [{ tid: 60411, title: 'X', mb: 1 }]; W.versions['movie:13103'] = [{ tid: 60412, title: 'X', mb: 1, doubt: 1 }];
+    const [g2] = hold(13102, 60411, '某部片二.2024.1080p'), [g3] = hold(13103, 60412, '某部片三.2024.1080p');
+    await tick(); const n3 = asks(); due(g2, g3); await tick();
+    ok(n3 === 2 && asks() === 2 && row(g2).d.versFit === 1 && !row(g3).d.versFit && [g2, g3].every(x => row(x).stage !== 'queued'), '3.5.14：没事的记下来；说不准的照常等着传', { n3, n: asks(), a: row(g2).d, b: row(g3).d });
+    await still(); W.fit = {}; W.fitAsk = 0; W.lbOut = 1;
+    const many = [13111, 13112, 13113, 13114, 13115].map((id, i) => { W.versions['movie:' + id] = [{ tid: 60420 + i, title: 'X', mb: 1 }]; return hold(id, 60420 + i, '某部片' + id + '.2024.1080p')[0]; });
+    await tick();
+    ok(asks() <= 2 && many.every(x => row(x).stage !== 'queued' && row(x).stage !== 'failed' && !row(x).d.errs), '3.5.14：索引库连不上 → 不算出错，这一轮不再问', { n: asks(), r: many.map(x => row(x)) });
+    await still(); W.fit = {}; W.fitAsk = 0; W.lbOut = 0;
+    many.length = 0; for (let i = 0; i < 5; i++) many.push(hold(13111 + i, 60420 + i, '某部片' + i + '.2024.1080p')[0]);
+    await tick();
+    ok(asks() === 3, '3.5.14：一轮最多问 3 条', asks());
+    W.hook = null; W.fit = null; W.lbOut = 0;
+    await call('POST', '/admin/api/cfg', { admin: true, body: { copyHold: null } });
   }
 
   /* ══ 3.5.14 名字没有扩展名、其实就是那部片：补上接着走；1 小时一直 0% 的规格过几天再试一次 ══ */
