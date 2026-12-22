@@ -249,21 +249,20 @@ struct DownloadPillLayer: View {
     let column: Bool
     /// 自己画的导航在不在（整屏的页面收着导航时弹窗也不出）
     let chrome: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         GeometryReader { safe in
             let sf = safe.frame(in: .global)
             GeometryReader { full in
                 let ff = full.frame(in: .global)
-                let lead = max(0, sf.minX - ff.minX)
-                let room = max(0, full.size.width - lead - max(0, ff.maxX - sf.maxX))
+                let side = sides(full.size, lead: max(0, sf.minX - ff.minX), trail: max(0, ff.maxX - sf.maxX))
+                let room = max(0, full.size.width - side.lead - side.trail)
                 // 侧边一列的形态离上沿 12；别的让出导航栏那一行（44）再空 10
                 let top = max(0, sf.minY - ff.minY) + (column ? 12 : 54)
-                content(top: top, room: room)
+                DownloadPillStage(chrome: chrome, top: top, room: room)
                     .padding(.top, top)
                     .frame(width: room, height: full.size.height, alignment: .top)
-                    .offset(x: lead)
+                    .offset(x: side.lead)
             }
             .ignoresSafeArea()
         }
@@ -272,9 +271,26 @@ struct DownloadPillLayer: View {
         .background { DownloadPillWatch() }
     }
 
-    private func content(top: CGFloat, room: CGFloat) -> some View {
+    /// 内容那一块左右各让开多少。折起竖拿时状态栏那一列一定在右边：退出横屏播放、转回竖屏的那几秒，
+    /// 系统还把它报在左边、或者还没报，照着摆弹窗会偏一下（导航胶囊以前就这样，见 DuoNavLayer）
+    private func sides(_ size: CGSize, lead: CGFloat, trail: CGFloat) -> (lead: CGFloat, trail: CGFloat) {
+        guard column, size.height > size.width, DuoLayout.isFolded(window: size) else { return (lead, trail) }
+        return (0, max(lead, trail, 64))
+    }
+}
+
+/// 弹窗在不在、是哪一部、整条还是一小颗：只有这一块读，变的时候外面两层尺寸不重算
+private struct DownloadPillStage: View {
+    let chrome: Bool
+    /// 弹窗离屏幕上沿多远（滑出去要滑这么多）
+    let top: CGFloat
+    /// 内容那一块多宽
+    let room: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
         let pill = DownloadPill.shared
-        return ZStack(alignment: .top) {
+        ZStack(alignment: .top) {
             if chrome, !pill.hushed, let row = pill.row {
                 DownloadPillView(row: row, expanded: pill.expanded, width: min(380, max(240, room - 40)))
                     .id(row.id)
