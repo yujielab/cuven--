@@ -13201,10 +13201,19 @@ const tmdbCache = (() => {
       } catch { try { sessionStorage.setItem(KEY, JSON.stringify(mem)); } catch {} }
     }, 800);
   };
+  /* 问到的资料认多久：7 天；不齐的（没海报、没字标）3 天，和 ArtGate / LogoGate 那句「三天后再问一次」对上。
+     以前没有期限：片库把认错的片改对了，来过的浏览器一直是旧的片名、海报、简介；当时没海报的，三天一到又拿这份旧的
+     判成没海报。按写进来的时间（_w）算 —— _t 每看一眼就刷新，常看到的那些永远不过期。没有 _w 的老条目都当过期。
+     过期的不扔：先去问，问不到照旧用旧的（见 fetchTmdb） */
+  const DAY = 86400000;
+  const inDate = v => Date.now() - (v._w || 0) < ((v.poster || v.posterClean) && !('logoChecked' in v && !v.logo) ? 7 : 3) * DAY;
   return {
     get: k => { const v = mem[k]; if (v) v._t = Date.now(); return v; },
-    has: k => k in mem,
-    set: (k, v) => { mem[k] = v; if (v) v._t = Date.now(); persist(); },
+    /* 还在期限里的那份；过期的、没有的都是 null */
+    fresh(k) { return mem[k] && inDate(mem[k]) ? this.get(k) : null; },
+    /* 手里这份是不是过期的（总账给的那份不带 _t，不算） */
+    isOld: v => !!(v && v._t && !inDate(v)),
+    set: (k, v) => { mem[k] = v; if (v) v._t = v._w = Date.now(); persist(); },
     clear: () => { mem = {}; try { localStorage.removeItem(KEY); sessionStorage.removeItem(KEY); } catch {} },
   };
 })();
@@ -13327,6 +13336,7 @@ const cnIndex = (() => {
   const KEY = 'cn_title_index_v2';                 /* v2：旧匹配算法认错的中文名作废 */
   try { localStorage.removeItem('cn_title_index_v1'); } catch (_) {}
   const RETRY_MS = 3 * 86400000;         /* TMDB 确实查不到的片子，三天后再试一次 */
+  const FRESH_MS = 7 * 86400000;         /* 查到了的也只认七天：以前永远算数，片库改对了片名，这里一直是认错的那个，搜对的名字反而「未找到」 */
   let mem = {};
   try { mem = JSON.parse(localStorage.getItem(KEY) || '{}') || {}; } catch (_) { mem = {}; }
   let saveT = 0;
@@ -13345,16 +13355,18 @@ const cnIndex = (() => {
     settled(name) {
       const r = mem[name];
       if (!r) return false;
-      if (r.t) return true;
-      return (Date.now() - (r.a || 0)) < RETRY_MS;
+      /* w：核对的时间。老条目只有 a（有名字的那些当没核对过，名字先用着、后台重问） */
+      return Date.now() - (r.w || (r.t ? 0 : r.a) || 0) < (r.t ? FRESH_MS : RETRY_MS);
     },
     /* 返回值 = 「索引真的变了吗」，供调用方决定要不要重建检索表 */
     put(name, title, year) {
       if (!name) return false;
       const t = String(title == null ? '' : title).trim();
       const prev = mem[name];
-      if (prev && prev.t === t) { prev.a = Date.now(); return false; }
-      mem[name] = { t: t, y: String(year == null ? '' : year), a: Date.now() };
+      /* 名字没变：时间也要存下来，不然每次打开都把整个片库重问一遍。
+         早先有名字、这回说没有：不当真，留着原来的（和 App 的定期核对一样） */
+      if (prev && (prev.t === t || !t)) { prev.w = Date.now(); persist(); return false; }
+      mem[name] = { t: t, y: String(year == null ? '' : year), w: Date.now() };
       persist();
       /* 中文名变了，检索表就旧了：作废它，下次搜索时重建（几千部也就几毫秒）。
          放在这里而不是各个调用点 —— 有的调用点只记名字、不管检索表 */
@@ -13382,7 +13394,7 @@ const cnWarm = (() => {
     for (let i = 0; i < state.allVideos.length; i++) {
       const v = state.allVideos[i];
       if (cnIndex.settled(v.name)) continue;
-      const d = tmdbCache.get(v.name + ':logo') || tmdbCache.get(v.name);
+      const d = tmdbCache.fresh(v.name + ':logo') || tmdbCache.fresh(v.name);   /* 过期的不算：拿它填，认错的名字又续七天 */
       if (d && d.title && cnIndex.put(v.name, d.title, d.year)) n++;
     }
     return n;
@@ -13416,14 +13428,17 @@ const cnWarm = (() => {
               body: JSON.stringify({ queries: batch.map(v => ({ name: v.name, logo: false })), language: 'zh-CN' })
             }
           });
-          fails = 0;
           const sure = !!(data && data.__match >= 2);
+          let got = 0;
           batch.forEach(v => {
             if (!data || !Object.prototype.hasOwnProperty.call(data, v.name)) return;   /* 这次没问成：下一轮再问 */
             const d = data[v.name];
+            got++;
             if (cnIndex.put(v.name, d && d.title, d && d.year)) changed++;
-            if (d || sure) ArtGate.settle(v.name, d);
+            if (d || (sure && !cnIndex.get(v.name).t)) ArtGate.settle(v.name, d);   /* 早先认得、这回说没有：不在这儿收它的卡，有没有图由海报那一路定 */
           });
+          if (!got) throw 0;                 /* 一条都没答上来：和没连上一样算，不然这 40 条每隔一秒问一遍，没个完 */
+          fails = 0;
         } catch (_) {
           /* 网络抖动 / 后端没这个接口：连挫三次就收手，中文搜不到只是退化，不该刷屏 */
           if (++fails >= MAX_FAILS) { finished = true; break; }
@@ -13477,6 +13492,7 @@ function upgradeCardTitle(el, d) {
   const card = el.closest && el.closest('.card');
   if (!card) return;
   const name = card.dataset.name;
+  if (name && tmdbCache.isOld(d) && cnIndex.get(name)) return;   /* 没问到新的、先用着的旧资料：不拿它改名，也不算刚核对过 */
   if (name) cnIndex.put(name, d.title, d.year);
   card.querySelectorAll('.card-title, .card-overlay-title, .lib-title, .mas-t').forEach(t => {
     if (t.textContent !== d.title) t.textContent = d.title;
@@ -13668,24 +13684,27 @@ const NEG_TTL = 90 * 1000;
 function negSet(k) { negTmdbCache.set(k, Date.now() + NEG_TTL); }
 function negHas(k) { const e = negTmdbCache.get(k); if (!e) return false; if (Date.now() > e) { negTmdbCache.delete(k); return false; } return true; }
 
+/* 有旧资料垫底的那一问：没问到、或者 2.5 秒还没回音，先用旧的（答案晚到照样记下，下次就是新的） */
+function orOld(p, old) {
+  return old ? Promise.race([p.then(v => v || old), new Promise(r => setTimeout(r, 2500, old))]) : p;
+}
+
 function fetchTmdb(name, withLogo) {
   const key = name + (withLogo ? ':logo' : '');
-  if (tmdbCache.has(key)) {
-    const v = tmdbCache.get(key);
-    if (v !== null) return Promise.resolve(v);
-    
-  }
+  const hit = tmdbCache.fresh(key), old = hit ? null : (tmdbCache.get(key) || null);
+  if (hit) return Promise.resolve(hit);
   /* 总账命中就到此为止。它没有演员表和剧照 —— 需要那两样的只有详情页，
      而详情页走的是 withLogo=true 这一支，故意不短路。 */
   if (!withLogo) { const rx = RecvIndex.tmdb(name); if (rx) return Promise.resolve(rx); }
-  if (negHas(key)) return Promise.resolve(null);
+  if (negHas(key)) return Promise.resolve(old);
   if (state.tmdbInFlight.has(key)) return state.tmdbInFlight.get(key);
   const promise = new Promise(resolve => {
     state.tmdbBatchQueue.push({ name, withLogo, resolve });
     if (!state.tmdbBatchTimer) state.tmdbBatchTimer = setTimeout(flushTmdbBatch, 50);
   });
-  state.tmdbInFlight.set(key, promise);
-  promise.finally(() => state.tmdbInFlight.delete(key)); return promise;
+  const kept = orOld(promise, old);
+  state.tmdbInFlight.set(key, kept);
+  promise.finally(() => state.tmdbInFlight.delete(key)); return kept;
 }
 
 async function flushTmdbBatch() {
@@ -13718,12 +13737,13 @@ async function flushTmdbBatch() {
       const k = i.name + (i.withLogo ? ':logo' : '');
       const answered = !!data && Object.prototype.hasOwnProperty.call(data, i.name);
       const result = answered ? data[i.name] : null;
+      const old = !result && tmdbCache.get(k);
       if (result) { tmdbCache.set(k, result); }
-      else { negSet(k); }
+      else { negSet(k); if (old && answered && sure) tmdbCache.set(k, old); }   /* 早先有、这回说没有：留着旧的，过几天再问 */
       /* 顺手把中文名收进检索索引:这一趟本来就是 zh-CN,补齐管线能少发一次请求。
          空结果也记账 —— TMDB 明确说了没有,后台补齐不必再问一遍（没问成的不记） */
       if (answered) { try { cnIndex.put(i.name, result && result.title, result && result.year); } catch (_) {} }
-      if (result || (answered && sure)) ArtGate.settle(i.name, result);   /* 没有封面 → 屏上这部片的卡收起来 */
+      if (result || (answered && sure && !old)) ArtGate.settle(i.name, result);   /* 没有封面 → 屏上这部片的卡收起来 */
       i.resolve(result);
     });
   } catch {
@@ -17142,22 +17162,24 @@ const tvMetaMiss = new Set();
 function tvFetchMeta(q, year, id) {
   if (!q && !id) return Promise.resolve(null);
   const key = id ? 'tv:#' + id : tvMetaKey(q, year);
-  if (tmdbCache.has(key)) { const v = tmdbCache.get(key); if (v) return Promise.resolve(v); }
+  const hit = tmdbCache.fresh(key), old = hit ? null : (tmdbCache.get(key) || null);   /* 过期的照旧先问，问不到用旧的（同 fetchTmdb） */
+  if (hit) return Promise.resolve(hit);
   if (tvMetaInflight.has(key)) return tvMetaInflight.get(key);
   const p = (async () => {
     try {
       const qs = new URLSearchParams({ query: q || '', type: 'tv', logo: '1', language: 'zh-CN', include_image_language: 'zh,en,null' });
       if (year) qs.set('year', year);
       if (id) qs.set('id', id);
-      const d = await fetchJSON(API + '/api/tmdb?' + qs, { timeout: 9000, retries: 0 });
+      const d = await fetchJSON(API + '/api/tmdb?' + qs, { timeout: 9000, retries: 0 }) || old;
       tmdbCache.set(key, d || null);
       if (!d) tvMetaMiss.add(key); else tvMetaMiss.delete(key);
       return d || null;
     } catch (_) { return null; }
   })();
-  tvMetaInflight.set(key, p);
+  const kept = orOld(p, old);
+  tvMetaInflight.set(key, kept);
   p.finally(() => tvMetaInflight.delete(key));
-  return p;
+  return kept;
 }
 
 /* 重建即重新认领：首页每次 renderHome 都换一批 DOM，旧观察器若不断开，

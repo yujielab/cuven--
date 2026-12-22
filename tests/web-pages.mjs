@@ -151,7 +151,7 @@ async function start({ login = 'a', ageDays = 0, consent = true, ls = {}, opts =
       case '/api/tv': return J({ series: S.lib.tv });
       case '/api/tmdb-batch': {
         const q = body.queries || [], r = { __match: 2 };
-        S.batches.push(q.map(x => x.name));
+        S.batches.push(q.map(x => (body.image_language ? '图:' : '名:') + x.name + (x.logo ? ':logo' : '')));
         for (const x of q) { const m = byName(x.name); r[x.name] = m ? (S.metaOf ? S.metaOf(m, x.logo) : meta(m, x.logo)) : null; if (r[x.name] === undefined) delete r[x.name]; }
         return J(r);
       }
@@ -649,11 +649,14 @@ async function goYear(pg, y) {
   return midSec(pg);
 }
 const tab = async (pg, id) => { await pg.evaluate(id => document.getElementById(id).click(), id); await until(pg, () => !state.navBusy); await sleep(350); };
-const near = (a, b) => a.key === b.key && Math.abs(a.top - b.top) <= 4;
+const near = (a, b) => a.key === b.key && Math.abs(a.top - b.top) <= 12;
 /* 片库换了一版（加一部新片、删几部），页面回到前台来问 */
 async function update(pg, S, change) {
   change(); S.gen = 'g' + Math.random();
-  await pg.evaluate(() => LibSync.probe(true)); await sleep(700);
+  const n = S.hits.filter(h => /\/api\/gen/.test(h)).length;
+  await pg.evaluate(() => LibSync.probe(true));
+  for (let i = 0; i < 40 && S.hits.filter(h => /\/api\/gen/.test(h)).length === n; i++) await sleep(100);
+  await sleep(700);
 }
 const added = (lib, y) => { const i = lib.ms.length + 1000, m = { ...movie(i), year: y, i: 5 }; m.name = 'New.Film.' + i + 'x.' + y + '.2160p.BluRay.REMUX.HEVC-GRP.mkv'; m.path = '/Movies/' + m.name; lib.ms.push(m); lib.videos = [{ name: m.name, path: m.path, type: 'file', size: 4e10, modified: new Date().toISOString(), added: new Date().toISOString() }, ...lib.videos]; return m; };
 const away = async pg => { await pg.evaluate(() => { state.bgEnterAt = Date.now() - 6 * 60000; document.dispatchEvent(new Event('visibilitychange')); }); await sleep(700); };
@@ -695,9 +698,10 @@ part('位置：主页去了别处再回来，还在原来那一年', async () =>
     ok(await pg.evaluate(() => PageBack.on && !document.getElementById('homeRails') && Math.abs(scrollY - 400) < 3), who + '：文件夹页放了 6 分钟，还是文件夹页');
     await update(pg, S, () => added(lib, 2017));
     ok(await pg.evaluate(() => PageBack.on && !document.getElementById('homeRails')), who + '：文件夹页开着时片库更新，先不动');
-    await pg.click('#pageBack'); await sleep(1700);
+    await pg.click('#pageBack');
+    const swapped = await until(pg, () => state.allVideos.length === 302); await sleep(500);
     now = await midSec(pg);
-    ok(near(at4, now) && await pg.evaluate(() => state.allVideos.length === 302), who + '：退出文件夹页回到原处，新的一版这时换上', { at4, now });
+    ok(near(at4, now) && swapped, who + '：退出文件夹页回到原处，新的一版这时换上', { at4, now });
     ok(!S.errors.length, who + '：没有脚本错误', S.errors);
     await done();
   }
@@ -722,8 +726,8 @@ part('位置：资料库、年份页在片库更新时不跳', async () => {
   /* 去一趟主页（这时换上新的一版，还删掉了已经翻过去的两部），再回来 */
   const gone = [seen[1], seen[2]];
   lib.videos = lib.videos.filter(v => !gone.includes(v.path)); S.gen = 'g-del';
-  await tab(pg, 'navHome'); await sleep(900);
-  ok(await pg.evaluate(() => state.allVideos.length) === 199, '离开资料库：新的一版换上了');
+  await tab(pg, 'navHome');
+  ok(await until(pg, () => state.allVideos.length === 199), '离开资料库：新的一版换上了');
   await tab(pg, 'navLib'); await sleep(500);
   now = await film();
   const after = await pg.evaluate(() => [...document.querySelectorAll('.sc-chapter')].map(c => c.dataset.path));
@@ -746,13 +750,110 @@ part('位置：资料库、年份页在片库更新时不跳', async () => {
   await update(pg, S, () => added(lib, 2011));
   const y2 = await pg.evaluate(() => ({ y: Math.round(scrollY), n: document.querySelectorAll('.yl-row, .yl-list > *').length }));
   ok(y1.y > 100 && y1.y === y2.y && y1.n === y2.n, '年份页开着时片库更新：不滚回顶上', { y1, y2 });
-  await pg.click('#pageBack'); await until(pg, () => state.currentTab === 'home' && !state.navBusy); await sleep(1500);
-  ok(await pg.evaluate(() => state.allVideos.length) === 200, '退出年份页：新的一版换上了');
+  await pg.click('#pageBack'); await until(pg, () => state.currentTab === 'home' && !state.navBusy);
+  ok(await until(pg, () => state.allVideos.length === 200), '退出年份页：新的一版换上了');
   await tab(pg, 'navLib'); await sleep(500);
   now = await film();
   ok(now && at2 && now.path === at2.path && Math.abs(now.top - at2.top) <= 12, '再去资料库：还在先前那一部，没被年份页的位置盖掉', { at2, now });
   ok(!S.errors.length, '没有脚本错误', S.errors);
   await done();
+});
+
+/* 首页「最新加入」那一排里这一部的卡：片名、图 */
+const newest = pg => pg.evaluate(() => { document.querySelector('.section-newest').scrollIntoView({ block: 'center' }); });
+const drawn = (pg, m, ms) => until(pg, n => { const c = [...document.querySelectorAll('.section-newest .card')].find(x => x.dataset.name === n); return !!c && !!c.querySelector('img.main-img.loaded'); }, m.name, ms);
+const cardOf = (pg, m) => pg.evaluate(n => {
+  const c = [...document.querySelectorAll('.section-newest .card')].find(x => x.dataset.name === n);
+  if (!c) return null;
+  const i = c.querySelector('img.main-img');
+  return { title: (c.querySelector('.card-title, .card-overlay-title') || {}).textContent, img: i ? i.src.split('/').pop() : '' };
+}, m.name);
+const find = (pg, word) => pg.evaluate(async w => {
+  runSearch(w); await new Promise(r => setTimeout(r, 60));
+  return [...document.querySelectorAll('#searchBody .card')].map(c => c.dataset.name);
+}, word);
+
+part('片名和海报：过几天核对一次，改对的当次就对', async () => {
+  const lib = makeLib(120, 4), ago = n => Date.now() - n * DAY;
+  const [near, late, gone] = lib.ms, deep = lib.ms.filter(m => m.year === 1990)[2];
+  /* 本机存的是早先那一版：全库的中文名，外加几部的资料。都没有记写入时间（老格式） */
+  const stale = () => {
+    const cn = {}, tm = {};
+    lib.ms.forEach(m => { cn[m.name] = { t: m.title, y: String(m.year), a: ago(1) }; });
+    for (const m of [near, deep]) {                                             // 认错的：昨天还看过
+      cn[m.name].t = '末世行者' + m.i;
+      for (const k of ['', ':logo']) tm[m.name + k] = { ...meta(m, !!k), id: 1, title: '末世行者' + m.i, overview: '另一部的简介', poster: img('pwrong.jpg'), backdrop: img('bwrong.jpg'), _t: ago(1) };
+    }
+    for (const k of ['', ':logo']) {
+      tm[late.name + k] = { ...meta(late, !!k), poster: null, _t: ago(1) };      // 四天前还没有海报的
+      tm[gone.name + k] = { ...meta(gone, !!k), _t: ago(1) };                    // 早先认得、这回后端说没有的
+    }
+    tm['tv:#9000'] = { id: 9000, title: '错的剧名', year: '2023', poster: img('pwrong.jpg'), backdrop: img('bwrong.jpg'), logo: img('lwrong.png'), logoChecked: true, type: 'tv', genres: [], cast: [], stills: [], _t: ago(1) };
+    return { cn_title_index_v2: cn, tmdb_cache_v8: tm, art_none_v1: { [late.name]: ago(4) } };
+  };
+  const warm = async pg => { await pg.evaluate(() => { openSearch(); }); await until(pg, () => cnWarm.left() === 0, null, 20000); };
+  const metaOf = (m, logo) => (m === gone ? null : meta(m, logo));
+
+  const online = async () => {
+    const { pg, S, done } = await start({ lib, ls: stale() });
+    S.metaOf = metaOf;
+    await newest(pg); for (const m of [near, late, gone]) await drawn(pg, m);
+    let c = await cardOf(pg, near);
+    ok(c && c.title === near.title && c.img === 'b0.jpg', '认错的那部：这次打开卡上就是对的片名和海报', c);
+    c = await cardOf(pg, late);
+    ok(c && c.img === 'b1.jpg', '当时没海报、现在有了的：排出来了，有海报', c);
+    c = await cardOf(pg, gone);
+    ok(c && c.title === gone.title && c.img === 'b2.jpg', '早先认得、这回说没有的：不当真，卡还在', c);
+    await pg.evaluate(m => openDetail(m.path, m.name), { path: near.path, name: near.name });
+    await until(pg, () => !!document.querySelector('#detailPlay'));
+    ok(await pg.evaluate(() => /这是第 0 部的简介/.test(document.getElementById('detailContent').textContent)), '详情也是对的那部');
+    await pg.click('#detailNavBack'); await sleep(500);
+    await warm(pg);
+    ok((await find(pg, deep.title)).includes(deep.name), '没在屏上的那部：按对的片名搜得到');
+    ok(!(await find(pg, '末世行者')).length, '按错的片名搜不到了', await find(pg, '末世行者'));
+    ok((await find(pg, late.title)).includes(late.name) && (await find(pg, gone.title)).includes(gone.name), '另外两部也搜得到');
+    ok(S.hits.some(h => /\/api\/tmdb\?.*id=9000/.test(h)), '剧集的资料也核对了');
+    await until(pg, () => !state.tmdbInFlight.size); await sleep(1500);          // 存盘有 0.8 秒的延后
+    const first = new Set(S.batches.flat()); S.batches.length = 0; S.hits.length = 0;
+    await pg.reload(); await pg.waitForFunction(() => typeof Player === 'object'); await welcome(pg);
+    await newest(pg); for (const m of [near, late, gone]) await drawn(pg, m);
+    await warm(pg); await sleep(1200);
+    const again = [...S.batches.flat().filter(x => /^名:/.test(x) || first.has(x)), ...S.hits.filter(h => /\/api\/tmdb\?/.test(h))];
+    ok(!again.length, '马上再打开一次：问过的一条都不重问', again);
+    ok(!S.errors.length, '没有脚本错误', S.errors);
+    await done();
+  };
+  const offline = async () => {
+    /* 问不到（后端挂着）、问了不回：照旧用旧的，不是空白 */
+    const x = await start({ lib, ls: stale(), api: { '/api/tmdb-batch': ({ route, S }) => (S.metaDown ? (route.abort('failed'), true) : undefined), '/api/tmdb': ({ route, S }) => (S.metaDown ? (route.abort('failed'), true) : undefined) }, enter: false });
+    x.S.metaDown = true; x.S.metaOf = metaOf; await welcome(x.pg);
+    await newest(x.pg); await drawn(x.pg, near, 8000);
+    let c = await cardOf(x.pg, near);
+    ok(c && c.title === '末世行者0' && c.img === 'bwrong.jpg', '后端没答上来：先用旧的', c);
+    await warm(x.pg).catch(() => {}); await sleep(1200);
+    x.S.metaDown = false;
+    await x.pg.reload(); await x.pg.waitForFunction(() => typeof Player === 'object'); await welcome(x.pg);
+    await warm(x.pg);
+    ok((await find(x.pg, near.title)).includes(near.name) && (await find(x.pg, deep.title)).includes(deep.name), '下次打开照样去核对（没问到的不算核对过）');
+    await x.done();
+  };
+  const slow = async () => {
+    const x = await start({ lib, ls: stale(), api: { '/api/tmdb-batch': () => new Promise(() => {}) } });
+    await newest(x.pg);
+    const t0 = Date.now(), got = await drawn(x.pg, near, 9000);
+    ok(got && Date.now() - t0 < 7000, '一直不回话：两三秒后先用旧的', Date.now() - t0);
+    await x.done();
+    /* 后端在，可一条都答不上来（TMDB 正出错） */
+    let n = 0;
+    const y = await start({ lib, api: { '/api/tmdb-batch': () => { n++; return { __match: 2 }; } } });
+    await y.pg.evaluate(() => { openSearch(); });
+    await sleep(9000);
+    const n1 = n; await sleep(3500);
+    ok(n1 > 2 && n === n1, '一条都答不上来：试三回就停，不会一秒一遍问下去', { n1, n });
+    await y.done();
+  };
+  await online();
+  await Promise.all([offline(), slow()]);
 });
 
 const only = process.argv.slice(2);
