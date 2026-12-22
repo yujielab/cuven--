@@ -56,11 +56,14 @@ struct HomeView: View {
             .toolbar(.hidden, for: .navigationBar)
         }
         .sheet(isPresented: $pairScanning) { PairScanSheet().environment(account).environment(\.colorScheme, .light) }
-        // 分享来的链接（cuven://movie/…）：推进那一部的详情页
-        .onChange(of: model.openRequest) { _, r in
+        // 分享来的链接（cuven://movie/…）、小组件、通知：打开那一部的详情页。整条路径换成它，不往上叠：
+        // 小组件里常常一直是同一部，以前每点一次多压一层一样的，返回要按好几次。
+        // initial：这一页刚重建好（换语言、退出登录后），要去的那一页可能已经在等了
+        .onChange(of: model.openRequest, initial: true) { _, r in
             guard let r else { return }
             model.openRequest = nil
-            path.append(r)
+            if !WatchParty.shared.inRoom { pairScanning = false }
+            path = NavigationPath([r])
         }
         // 头图每 6 小时换一轮（AppModel.resolveHeroes）：从后台回来时跨过了整点，就换上这一轮的
         .onChange(of: scenePhase) { _, p in

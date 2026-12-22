@@ -680,11 +680,17 @@ final class RequestStore {
     private func apply(_ list: [RequestStatus]) {
         // 一批一起就绪时（一批最多 16 部）：同一种结果超过 3 条就合成一条通知，不刷一屏横幅
         var ready: [String] = [], failed: [String] = [], release: [String] = [], waiting: [String] = []
-        for s in list { notifyIfChanged(s, ready: &ready, failed: &failed, release: &release, waiting: &waiting) }
-        func post(_ names: [String], one: (String) -> String, many: (Int) -> String, tag: Int) {
-            if names.count > 3 { RequestNotice.post(id: tag, body: many(names.count)) } else { names.forEach { RequestNotice.post(id: tag, body: one($0)) } }
+        // 「已就绪」那几条点了打开哪一部（和 ready 一一对着）；别的、合成一条的都去「请求」
+        var opens: [DeepLink.Destination] = []
+        for s in list {
+            notifyIfChanged(s, ready: &ready, failed: &failed, release: &release, waiting: &waiting)
+            if ready.count > opens.count { opens.append(.title(s.catalogTitle)) }
         }
-        post(ready, one: { L("\($0)已就绪，现在可以观看。") }, many: { L("\($0) 部影片已就绪，现在可以观看。") }, tag: 1)
+        func post(_ names: [String], opens: [DeepLink.Destination] = [], one: (String) -> String, many: (Int) -> String, tag: Int) {
+            if names.count > 3 { RequestNotice.post(id: tag, body: many(names.count)); return }
+            for (i, n) in names.enumerated() { RequestNotice.post(id: tag, body: one(n), open: i < opens.count ? opens[i] : .requests) }
+        }
+        post(ready, opens: opens, one: { L("\($0)已就绪，现在可以观看。") }, many: { L("\($0) 部影片已就绪，现在可以观看。") }, tag: 1)
         post(failed, one: { L("\($0)未能添加。可以稍后再次请求。") }, many: { L("\($0) 部影片未能添加。可以稍后再次请求。") }, tag: 2)
         post(waiting, one: { L("\($0)暂时没有片源。找到后会自动添加，并再次提醒你。") },
              many: { L("\($0) 部影片暂时没有片源。找到后会自动添加，并再次提醒你。") }, tag: 4)
@@ -875,12 +881,14 @@ enum RequestNotice {
         }
     }
 
-    static func post(id: Int, body: String) {
+    /// open：点了去哪儿
+    static func post(id: Int, body: String, open: DeepLink.Destination = .requests) {
         let c = UNMutableNotificationContent()
         c.title = L("请求添加", "title")
         c.body = body
         c.sound = .default
         c.threadIdentifier = "requests"
+        c.userInfo = [DeepLink.noticeKey: DeepLink.url(open).absoluteString]
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "request-\(id)-\(UUID().uuidString.prefix(6))", content: c, trigger: nil))
     }
 }

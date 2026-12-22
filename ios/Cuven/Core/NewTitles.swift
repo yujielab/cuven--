@@ -114,7 +114,7 @@ enum NewTitles {
         let new = last == nil ? [] : fresh(items, seen: keys.union(mine))
         let all = keys.union(items.map(\.key))
         guard save(Seen(keys: all, at: Date().timeIntervalSince1970, mine: mine)), wanted, !new.isEmpty else { return }
-        post(text(new.map(\.name)))
+        post(text(new.map(\.name)), of: new)
     }
 
     /// 自己的请求里，到了会由「已就绪」的通知说的那几部：在跑的、已经好了的、等片源的。
@@ -137,13 +137,20 @@ enum NewTitles {
     @MainActor private static var noted: Set<String>?
 
     /// 和请求添加、预先缓存的通知一个样子
-    private static func post(_ body: String) {
+    private static func post(_ body: String, of new: [Item]) {
         let c = UNMutableNotificationContent()
         c.title = L("新片上架")
         c.body = body
         c.sound = .default
         c.threadIdentifier = "new-titles"
+        c.userInfo = [DeepLink.noticeKey: DeepLink.url(opens(new)).absoluteString]
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "new-titles-\(UUID().uuidString.prefix(6))", content: c, trigger: nil))
+    }
+
+    /// 点了去哪儿：只说了一部的打开那一部；几部的去主页，新来的都排在那儿
+    static func opens(_ new: [Item]) -> DeepLink.Destination {
+        guard new.count == 1, let i = new.first else { return .home }
+        return .title(CatalogTitle(kind: i.src == "tv" ? .tv : .movie, id: i.id, title: i.title, year: "", poster: nil, season: i.season))
     }
 
     // MARK: 见过哪些

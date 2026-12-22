@@ -39,6 +39,8 @@ struct CuvenApp: App {
         StallWatch.shared.start()
         // 后台「锁定所有人的 App」（数据迁移时）：开着时定时问一下，锁着就整屏盖住
         MaintenanceLock.shared.start()
+        // 通知的代理要在启动完之前装上：App 是点通知点开的那一次，晚了（以前等主页出来、Precache.boot 里才装）系统就不说点的是哪一条
+        PrecacheNotice.install()
         let first = WelcomePeelGate.showsAtLaunch(acc)
         _peel = State(initialValue: first)
         _peelBlur = State(initialValue: first)
@@ -179,6 +181,53 @@ struct RootView: View {
         Task { @MainActor in quietTab = false }
     }
 
+    /// 从 App 外面进来（小组件、分享来的链接、点通知）：先把盖在上面的播放器、弹层收起来，再去要去的那一页。
+    /// 以前只在底下推进：暂停着一部片回桌面、再点小组件里的另一部，回来看到的还是原来那一部，像没点上。
+    /// 正在一起看的房间里不收（不把人从大家在看的那部里带出来），没登录时也不收（盖着的是登录页，登录以后才看得到那一页）
+    private func openFromOutside(_ go: @escaping @MainActor () -> Void) {
+        guard !showsLogin, !WatchParty.shared.inRoom else { go(); return }
+        CoverCloser.clear(then: go)
+    }
+
+    /// 片子的链接（小组件、分享来的、预先缓存那条通知）。点的就是全屏放着的那一部：播放器留着，接着看——
+    /// 继续观看的第一格多半就是它，暂停着回桌面再点进来，不能反倒把它关了
+    private func openLink(_ url: URL) {
+        if let r = PlayerCoordinator.shared.onScreen, let t = DeepLink.parse(url), let id = t.pathID,
+           PrecacheFiles.id(for: (t.series ? r.seriesPath : r.path) ?? "") == id { return }
+        openFromOutside {
+            switchQuietly(.home)
+            model.openLink(url)
+        }
+    }
+
+    /// 点了通知：就绪的、新上架的打开那一部；没能添加的去「请求」；几部新片合成一条的去主页；预先缓存那条带的就是片子的链接
+    private func openNotice(_ url: URL) {
+        guard let d = DeepLink.destination(of: url) else { openLink(url); return }
+        openFromOutside {
+            switch d {
+            case .title(let t):
+                switchQuietly(.home)
+                model.openRequest = page(of: t)
+            case .requests:
+                // 停在里面某一部的详情页上的话也回到清单，不然看着像没点上
+                roots[.requests, default: 0] += 1
+                switchQuietly(.requests)
+            case .home:
+                roots[.home, default: 0] += 1
+                switchQuietly(.home)
+            }
+        }
+    }
+
+    /// 通知说的那一部：片库里有就是它的详情页；刚就绪、片库还没刷新到的先开它的申请页（那一页片库一到就变成「立即播放」）
+    private func page(of t: CatalogTitle) -> Route {
+        if let v = RequestPlayback.movie(t, model: model) { return .movie(v) }
+        if let s = RequestPlayback.series(t, season: t.season, model: model) { return .series(s) }
+        // 播放器开着时回到前台，片库不会重取：刚收起来，补一次（隔得不久的它自己不取）
+        model.appBecameActive()
+        return .catalog(t)
+    }
+
     var body: some View {
         let column = barEdge != nil || DuoLayout.isColumn(window: window)
             || DuoLayout.hasSideColumn(leading: sideInsets.leading, trailing: sideInsets.trailing)
@@ -228,7 +277,7 @@ struct RootView: View {
         // 标签栏不在滚动时缩小：HIG 只在标签栏带附件（迷你播放器之类）时这么做（C10）；标签名一字一词（C8）。
         // 换标签的触感只有 NavShell 里 .sensoryFeedback 那一下：以前这里还多一句 onChange 里的 Haptics.selection()，每换一次震两下
         .onChange(of: model.searchRequest) { _, q in if q != nil { switchQuietly(.search) } }
-        .modifier(BasketOpensRequests(tab: $tab, quiet: $quietTab))
+        .modifier(BasketOpensRequests(tab: $tab, quiet: $quietTab, openNotice: openNotice))
         // iPad：标签栏能展开成侧边栏（iPadOS 26 浮在顶上的那一条）；13 寸横拿这种特别宽的窗口一打开就是侧边栏
         .modifier(PadTabStyle(wide: window.width >= DSMetrics.xlWidth))
         // 分享来的链接（隔空投送的 cuven://movie/…）：切到主页、推进那一部的详情页（DeepLink）
@@ -238,8 +287,7 @@ struct RootView: View {
                 WatchParty.shared.openInvite(code: code, model: model)
                 return
             }
-            switchQuietly(.home)
-            model.openLink(url)
+            openLink(url)
         }
         .onChange(of: model.movies.count) { _, _ in
             model.retryPendingLink()
@@ -470,12 +518,13 @@ private struct SideColumnProbe: ViewModifier {
     }
 }
 
-/// 详情页上已经加进请求中心的那部再按一下：切到「请求」去确认；键盘 ⌘1–5 / ⌘F（AppNav）切标签。
+/// 详情页上已经加进请求中心的那部再按一下：切到「请求」去确认；键盘 ⌘1–5 / ⌘F（AppNav）切标签；点了通知去它说的那一页。
 /// 单独一个修饰器：RootView 那一长串修饰器再长，编译器就推不动类型了
 private struct BasketOpensRequests: ViewModifier {
     @Binding var tab: AppTab
     /// App 自己换的标签不震（RootView.switchQuietly）
     @Binding var quiet: Bool
+    let openNotice: @MainActor (URL) -> Void
 
     func body(content: Content) -> some View {
         content
@@ -491,6 +540,12 @@ private struct BasketOpensRequests: ViewModifier {
             .onChange(of: AppNav.shared.serial) { _, _ in
                 if let t = AppNav.shared.wanted { tab = t }
             }
+            // 冷启动时点的是哪一条比界面先到：一出来就看一眼。下一轮再去：片库要等 RootView.onAppear 才读进来
+            .onChange(of: AppNav.shared.notice, initial: true) { _, url in
+                guard let url else { return }
+                AppNav.shared.notice = nil
+                Task { @MainActor in openNotice(url) }
+            }
     }
 }
 
@@ -502,10 +557,54 @@ final class AppNav {
     private(set) var wanted: AppTab?
     /// 每按一次加一（连按同一个也算变了）
     private(set) var serial = 0
+    /// 点了一条通知，要去的地方（PrecacheNoticePresenter 写、BasketOpensRequests 接走）
+    var notice: URL?
 
     func go(_ t: AppTab) {
         wanted = t
         serial += 1
+    }
+}
+
+/// 把盖在主窗口上面的（播放器、片段合集、各种 sheet、提示框）都收起来，收完了再接着做。
+/// 画中画不在里面：播放器这时已经收起来了，照旧接着放
+@MainActor
+enum CoverCloser {
+    /// 连着点了两下：只认后一下
+    private static var serial = 0
+
+    static func clear(then go: @escaping @MainActor () -> Void) {
+        serial += 1
+        let mine = serial
+        guard topCover() != nil else { go(); return }
+        Task { @MainActor in
+            // 从最上面一层一层收：一下子从底下全收掉，夹在中间的播放器不一定知道自己被收了，进度就没存。
+            // 正在升起 / 收起的先等它做完（这时叫它收，系统直接不理）；最多等 5 秒，收不掉也照样去
+            for _ in 0..<100 {
+                guard mine == serial else { return }
+                guard let top = topCover() else { break }
+                if !top.isBeingPresented, !top.isBeingDismissed, top.transitionCoordinator == nil { close(top) }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            if mine == serial { go() }
+        }
+    }
+
+    private static func close(_ top: UIViewController) {
+        let pc = top.presentationController
+        top.presentingViewController?.dismiss(animated: false) {
+            // 人往下拉收起时系统会告诉弹它的那一边，代码收的不说：补一句，那边记着的「开着」才回到关着，下次点还弹得出来
+            if let pc { pc.delegate?.presentationControllerDidDismiss?(pc) }
+        }
+    }
+
+    private static func topCover() -> UIViewController? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+        // 只看 App 自己那扇窗口：一起看那一层、播放器的加载画面、维护时的等待屏各在自己的窗口里
+        var top = scene?.windows.first { $0.windowLevel == .normal }?.rootViewController?.presentedViewController
+        while let next = top?.presentedViewController { top = next }
+        return top
     }
 }
 
