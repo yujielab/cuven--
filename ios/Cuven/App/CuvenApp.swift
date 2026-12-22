@@ -228,6 +228,22 @@ struct RootView: View {
         return .catalog(t)
     }
 
+    /// 退出登录、被踢下线。登录页只是盖在上面的一层，底下的页面不会消失：以前直播、短剧的声音接着响，登录页上没有能停的地方；
+    /// 正放着的影片还盖在登录页上面，照样看得下去
+    private func signedOut() {
+        LivePlayback.shared.hush()
+        ShortPlayback.shared.hush()
+        // 先离开一起看、再停影片：离开时大家正停着等人的话，播放器会自己接着放
+        WatchParty.shared.leave()
+        PlayerCoordinator.shared.pauseForMaintenance()
+        CoverCloser.clear {}
+        // 他停在里面的页面也一起收掉（和换语言一样整页重建），下一个登录的人不会接着看到
+        for t in [AppTab.home, .library, .requests, .search, .account] { roots[t, default: 0] += 1 }
+        switchQuietly(.home)
+        // 主屏幕上的小组件不再列他看到哪儿了
+        WidgetExport.shared.schedule(after: 0)
+    }
+
     var body: some View {
         let column = barEdge != nil || DuoLayout.isColumn(window: window)
             || DuoLayout.hasSideColumn(leading: sideInsets.leading, trailing: sideInsets.trailing)
@@ -366,8 +382,10 @@ struct RootView: View {
                 model.start()
                 // 没登录时点开的一起看邀请链接：现在打开
                 WatchParty.shared.loggedIn(model: model)
+                // 小组件换成这个人的「继续观看」
+                WidgetExport.shared.schedule(after: 0)
             } else {
-                switchQuietly(.home)
+                signedOut()
             }
         }
         // 头像预先存在本机（用户要求）：一启动、一登录就在后台拉好存上，回到前台再看一眼有没有换（同一张 10 分钟内不重拉）

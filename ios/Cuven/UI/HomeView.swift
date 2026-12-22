@@ -131,8 +131,9 @@ struct HomeView: View {
                 ForEach(HomeCategory.allCases) { c in categoryShelf(c, m) }
                 finale(m)
             }
-            // 直播、短剧：开没开通、频道表 / 平台表（取过一阵内不再取）
-            .task {
+            // 直播、短剧：开没开通、频道表 / 平台表（取过一阵内不再取）。换了登录的人重来一遍：登录页只是盖在上面，
+            // 主页不会重新出现，以前再登录后这两排不见了，换个人登录看到的还是上一个人的收藏、看过的
+            .task(id: account.session?.key) {
                 await LiveStore.shared.refreshIfNeeded()
                 await ShortsStore.shared.refreshIfNeeded()
             }
