@@ -230,6 +230,8 @@ final class ShortsStore: SavedLists {
         var at: Double
         /// 上次和云端对齐时的样子（旧版存的没有这一项）
         var base: Base?
+        /// 正要写上去、还没收到回话的那一份（App 这时被关掉，下次也认得出云端那份是自己写的）
+        var sent: Saved?
     }
 
     /// 云端那一份的样子（集合 shorts）。旧版 App 也读写它：格式别动，at 要比它手里那份晚它才认
@@ -309,6 +311,7 @@ final class ShortsStore: SavedLists {
             history = p.hist
             prefsAt = p.at
             base = p.base
+            sent = p.sent
         }
         // 上次的平台表先摆出来（同一个账户的），后台再刷新
         if let url = Self.cacheURL, let d = try? Data(contentsOf: url), let r = try? JSONDecoder().decode(PlatformsReply.self, from: d),
@@ -569,7 +572,7 @@ final class ShortsStore: SavedLists {
     /// 存本机，连同上次对齐时的样子（重启以后还认得出别处拿掉过什么）。push：过一会儿和云端对一次（SavedSync）
     private func savePrefs(push: Bool) {
         if push { prefsAt = Date().timeIntervalSince1970 * 1000 }
-        let p = Prefs(owner: owner, fav: favorites, hist: history, at: prefsAt, base: base)
+        let p = Prefs(owner: owner, fav: favorites, hist: history, at: prefsAt, base: base, sent: sent)
         if let d = try? JSONEncoder().encode(p) { UserDefaults.standard.set(d, forKey: Self.prefsKey) }
         if push { sync.touch() }
     }
