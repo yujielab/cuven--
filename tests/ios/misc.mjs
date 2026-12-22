@@ -529,6 +529,9 @@ ${(/^\s*let column = .*$/m.exec(feed) || ['let column = false'])[0]}
     ok(f.shown == "5" && f.mounts == 1 && f.taps == 1, "系统补报第五部：不算换")
     report("6", 951)
     ok(f.shown == "6" && f.mounts == 2, "对齐以后照常认")
+    report(nil, 951)
+    ok(f.shown == "6" && f.mounts == 2 && f.taps == 2, "窗口没变、系统也报了一下 nil：不震、不换预告片，页码点不跳回第一颗")
+    f.current = "6"
 
     f.held = true
     let quick = Task { @MainActor in await f.realign(669, proxy) }
