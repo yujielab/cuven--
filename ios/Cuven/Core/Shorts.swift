@@ -4,6 +4,7 @@ import NaturalLanguage
 import Observation
 import QuartzCore
 import Translation
+import UIKit
 
 // 短剧（用户要求 2026-12-15：「加入短剧支持 兼容 APIShort api」，用户说明有授权）。
 // 平台表、片单、搜索、分集、每集的地址都从账户服务来（security.cuven.us /v1/shorts…；APIShort 的密钥只在后端，
@@ -789,7 +790,15 @@ final class ShortPlayback {
     @ObservationIgnored private var timeObs: Any?
     @ObservationIgnored private var watchdog: Task<Void, Never>?
     @ObservationIgnored private var lastSaved = Date.distantPast
+    /// 该停着：人按的暂停，或者被别处叫停的（hush）。这时换上新的地址也不放
     @ObservationIgnored private var userPaused = false
+    /// App 不在前台（切出去、锁屏、来电盖着）
+    @ObservationIgnored private var away = false
+    /// 离开前台时正在放（或者正在载入）：系统会把它停下，回来自己接着放。
+    /// 摘耳机、闹钟这些人还在前台时停的不算：不自己把声音放出来，点一下再放
+    @ObservationIgnored private var resumesOnReturn = false
+    /// 这一集是谁开的（账户编号）：中途换了人登录，看到哪儿不记到新的人头上
+    @ObservationIgnored private var viewer: String?
     /// 这条地址放起来以后查过有没有画面了
     @ObservationIgnored private var videoChecked = false
     /// 有一条地址是「只有声音、没有画面」（视频编码 iPhone 解不了）
@@ -803,14 +812,93 @@ final class ShortPlayback {
             let s = t.seconds
             Task { @MainActor [weak self] in self?.tick(s) }
         }
+        let nc = NotificationCenter.default
+        // 影片播放器盖上来了：这边先停（以前两边一起响）
+        nc.addObserver(forName: .cuvenPlayerPresented, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.hush() }
+        }
+        nc.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.left() }
+        }
+        nc.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.returned() }
+        }
     }
 
-    /// 开一集（resume：从第几秒接着放）
-    func open(platform: String, drama: ShortDrama, episode n: Int, resume: Double = 0) {
+    // MARK: 让出声音、切出去再回来
+
+    /// 别处要出声了（影片开播、一起看的等候室、维护那一屏）、退出登录了：先停下来不再出声，画面留着；
+    /// 正在载入的也不会过一会儿又自己放出来。人再点播放接着放。没在放时什么都不做，可以重复叫
+    func hush() {
+        guard state != .idle else { return }
+        // 系统已经停下它、等着回到前台自己接着放的，也别再放了
+        userPaused = true
+        resumesOnReturn = false
+        guard state == .loading || state == .playing else { return }
+        watchdog?.cancel()
+        player.pause()
+        state = .paused
+        saveProgress(push: false)
+    }
+
+    /// 自己要出声了：影片的画中画先停。要在自己开始放之前叫：停影片时会反过来把直播、短剧也停一下（hush）
+    private func takeOver() {
+        if PlayerCoordinator.shared.isOpen { PlayerCoordinator.shared.pauseForMaintenance() }
+    }
+
+    /// 停着的接着放（人点了播放；切出去再回来）
+    private func resume() {
+        takeOver()
+        userPaused = false
+        resumesOnReturn = false
+        guard let item = player.currentItem else {
+            // 停下时地址还没要来：接着等，来了就放
+            state = .loading
+            return
+        }
+        // 停着的时候这条流断了（在后台久了）：重新要地址，从停下的地方接着放
+        if item.status == .failed { return retry() }
+        player.playImmediately(atRate: store.speed)
+        if item.status == .readyToPlay, loadProgress >= 1 {
+            state = .playing
+        } else {
+            // 还没放起来过（载入时被停下的）：照载入算，放起来了 controlChanged 接着办，等太久照样换下一条
+            state = .loading
+            watch(index, token)
+        }
+    }
+
+    private func left() {
+        away = true
+        resumesOnReturn = !userPaused && (state == .loading || state == .playing)
+    }
+
+    /// 回到前台：离开时在放、被系统停下的接着放（人按的暂停、被别处叫停的、摘耳机停的都不动）
+    private func returned() {
+        away = false
+        guard resumesOnReturn else { return }
+        resumesOnReturn = false
+        switch state {
+        case .playing where player.timeControlStatus != .paused:
+            break
+        case .playing, .paused, .loading:
+            resume()
+        case .failed:
+            // 在后台断的网、没等到地址：回来再试一次
+            retry()
+        default:
+            break
+        }
+    }
+
+    /// 开一集（resume：从第几秒接着放；quiet：先停着，人点了再放——这一页自己又出来了、影片还开着小窗，不抢它的声音）
+    func open(platform: String, drama: ShortDrama, episode n: Int, resume: Double = 0, quiet: Bool = false) {
         if self.platform == platform, self.drama?.id == drama.id, episode == n, state != .idle, !isFailed { return }
         // 遥测：打开短剧
         Telemetry.shared.event("open_shorts", "\(platform)/\(drama.id)")
         saveProgress(push: true)
+        if !quiet { takeOver() }
+        viewer = store.owner
         token += 1
         let mine = token
         self.platform = platform
@@ -826,11 +914,12 @@ final class ShortPlayback {
         cueLanguage = nil
         translated = [:]
         translating = false
-        userPaused = false
+        userPaused = quiet
+        resumesOnReturn = false
         sawNoPicture = false
         resumeAt = resume
         loadProgress = 0.08
-        state = .loading
+        state = quiet ? .paused : .loading
         stopItem()
         Task {
             let key = "\(platform)|\(drama.id)|\(n)"
@@ -881,8 +970,10 @@ final class ShortPlayback {
     func retry() {
         guard let platform, let d = drama else { return }
         let n = episode
+        // 还没放起来过：从本来要接着放的地方（以前续播时第一次没连上，点重试就从头放了）
+        let from = position > 0 ? position : resumeAt
         state = .idle
-        open(platform: platform, drama: d, episode: n, resume: position)
+        open(platform: platform, drama: d, episode: n, resume: from)
     }
 
     func togglePause() {
@@ -893,13 +984,14 @@ final class ShortPlayback {
             state = .paused
             saveProgress(push: false)
         case .paused:
-            userPaused = false
-            player.playImmediately(atRate: store.speed)
-            state = .playing
+            resume()
         case .ended:
+            takeOver()
             seek(to: 0)
             userPaused = false
             player.playImmediately(atRate: store.speed)
+            // seek 把「放完」改成了「停着」：以前没改回来，画面在放，播放键一直盖在上面
+            state = .playing
         default:
             break
         }
@@ -948,10 +1040,14 @@ final class ShortPlayback {
         cue = nil
         translated = [:]
         onEnded = nil
+        userPaused = false
+        resumesOnReturn = false
     }
 
     private func saveProgress(push: Bool) {
-        guard let platform, let d = drama, episode > 0, state != .idle else { return }
+        guard let platform, let d = drama, episode > 0, state != .idle, viewer == store.owner else { return }
+        // 要接着上次放、还没放起来就停了：别把上次看到哪儿改成 0 秒
+        if position == 0, resumeAt > 3 { return }
         // 放完了的那一集：下次从下一集开头接着看
         if state == .ended, let next = info?.next {
             store.noteProgress(platform, d, episode: next, position: 0, total: info?.total, push: push)
@@ -1048,6 +1144,7 @@ final class ShortPlayback {
             let t = resumeAt
             resumeAt = 0
             if let d = player.currentItem?.duration.seconds, d.isFinite, t < d - 5 {
+                position = t
                 player.seek(to: CMTime(seconds: t, preferredTimescale: 600))
             }
         }
@@ -1055,11 +1152,34 @@ final class ShortPlayback {
 
     private func controlChanged(_ i: Int, _ mine: Int) {
         guard mine == token, index == i else { return }
-        if player.timeControlStatus == .playing, state == .loading {
+        switch player.timeControlStatus {
+        case .playing where state == .loading:
             loadProgress = 1
             state = .playing
             watchdog?.cancel()
             if let next = info?.next { prefetch(next) }
+        case .playing where state == .paused && !userPaused:
+            // 系统停过又自己放起来了
+            state = .playing
+        case .paused where state == .playing && !userPaused && !nearEnd:
+            // 不是人按的：切出去、锁屏、来电、摘耳机时系统停的。以前还当在放：画面定着、中间没有播放键，要点三下才接着放
+            state = .paused
+            saveProgress(push: false)
+        default:
+            break
+        }
+    }
+
+    /// 快放完了：放到头播放器也会自己停，那一下不算系统停的
+    private var nearEnd: Bool { duration > 0 && position > duration - 1 }
+
+    /// 10 秒还没放起来就换下一条地址（不在前台时不算：系统不让放，回来接着放时重新计）
+    private func watch(_ i: Int, _ mine: Int) {
+        watchdog?.cancel()
+        watchdog = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(10))
+            guard let self, !Task.isCancelled, self.state == .loading, !self.away else { return }
+            self.fail(i, mine)
         }
     }
 
@@ -1119,15 +1239,13 @@ final class ShortPlayback {
         endObs = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
             Task { @MainActor [weak self] in self?.ended(i, mine) }
         }
-        state = .loading
+        // 要地址的时候被叫停了：先挂上，不放，也不算超时；人点了播放再放
+        state = userPaused ? .paused : .loading
         player.replaceCurrentItem(with: item)
         player.defaultRate = store.speed
-        if !userPaused { player.playImmediately(atRate: store.speed) }
-        watchdog = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(10))
-            guard let self, !Task.isCancelled, self.state == .loading else { return }
-            self.fail(i, mine)
-        }
+        guard !userPaused else { return }
+        player.playImmediately(atRate: store.speed)
+        watch(i, mine)
     }
 }
 
