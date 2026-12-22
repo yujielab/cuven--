@@ -1180,7 +1180,7 @@ node tests/bench.mjs [样片…]   # 性能基准：每一段都切一遍，量 
 node index/tests/run.mjs      # 索引库
 node request/tests/run.mjs    # 请求添加（智能凑批开 / 关各跑一遍）
 node tests/ios.mjs            # App：对着源码查几处规矩；装了 swiftc（或 SWIFTC 指着它）时把只用 Foundation 的那几个文件编出来跑（ONLY=external 只跑那一份）
-node tests/external.mjs       # App 外接影片库：从连上服务器到放完整条路，对着一台模拟的 WebDAV；在 Mac 上跑还会用系统播放器放一遍。这六份都要 swiftc，前面加 SWIFTC=路径
+node tests/external.mjs       # App 外接影片库：从连上服务器到放完整条路，对着一台模拟的 WebDAV；在 Mac 上跑还会用系统播放器放一遍，设 CUVENTX_LIB 连本机转音轨一起查。这六份都要 swiftc，前面加 SWIFTC=路径
 node tests/webdav.mjs         # App 外接影片库：WebDAV 客户端、从文件名认片；电脑上有 rclone、Apache、nginx 这些就拿真的服务器再跑一遍
 node tests/emby.mjs           # App 外接影片库：Emby / Jellyfin 客户端，用录下来的回应；tests/emby/start-*.sh 能起真的服务器
 node tests/remux.mjs          # App 外接影片库：MKV 换封装，和 Stream_v25.js 逐字节对照（要 ffmpeg、mkvmerge）

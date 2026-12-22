@@ -383,7 +383,8 @@ async function slow() {
   if (process.env.EXTERNAL_LOUD) console.log(t, JSON.stringify({ held, read: at_, rss: await weigh(), asked }));
   ok(held?.sent - held?.read < 150 * MB, `${t}：停着的时候没有一直往下收`, held);
   ok(at_ === from + n * MB && got.digest('hex') === want.digest('hex'), `${t}：接着读，内容一个字节不差`, [at_, from + n * MB]);
-  ok(asked.length === 1, `${t}：一条连接读到底，没有从头再来`, asked);
+  // 停过了请求的超时，系统会把连接断掉：从停下的地方再要一次，不重下
+  ok(asked.length <= 2 && asked.reduce((x, e) => x + e.sent, 0) < (n + 40) * MB, `${t}：从停下的地方接上，没有从头再来`, asked);
   app.end(); dav.close();
   fs.rmSync(big, { force: true });
 }
