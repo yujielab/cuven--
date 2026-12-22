@@ -2419,6 +2419,10 @@
 //    · 面板跟着系统走深色：颜色收成样式表开头的变量，深色只在末尾改变量；浅色一点没变。画图的颜色用 onScheme 定，当场切换
 //  933 VPS 自查把日志看全：panel 开头的都算（rclone 1.71.0 – 1.72.0 每 100 MB 切一份、旧的不删），一天长多少、多久写满、
 //      自动截断装没装、什么级别；半年以上才写满的不叫人。只看，不改级别、不删文件
+//  934 传输换了 Dropbox 账号，片库跟着换（用户 2026-12-22：新片都进了新号，片库还在读原来那个，App 里看不到）
+//    · /api/link/dbxlib：把第一个 Dropbox 目标的登录从 rclone 直接交给片库，片库从那以后在这个号里读 /auto。
+//      登录、令牌、邮箱、片库的口令不进回包、日志、KV；片库的地址写死。面板用不了它（ping 的 caps 有 dbxlib）
+//    · dbxtest 每个目标多回 acct（账号的编号，和片库的算法一样）：控制台拿来比是不是同一个号
 //  注意: Worker 出站仅支持 HTTP 端口 80/8080/8880/2052/2082/2086/2095
 //        因此 VPS 面板服务默认跑在 8080
 // ============================================================
@@ -2492,7 +2496,7 @@ function isBlockedHost(host) {
 /* 版本标识单一来源。核心名与编号分开存，是因为编号每次都动、名字不动；
    拼好的 VER 同时供 /version、关于卡、window.Cuven 三处消费，不会走散。 */
 const CORE  = 'Cuven Bangkok';
-const BUILD = '933 / (S)';
+const BUILD = '934 / (S)';
 const VER   = CORE + ' ' + BUILD;
 
 export default {
@@ -3101,46 +3105,61 @@ const randId = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), x => 
    · 落点文件夹本身是团队 / 共享文件夹，或者在这种文件夹里面：内容会进团队文件夹 —— 只报告（换落点去传输设置）
    · o.write：真的在落点里建一个测试文件夹，用 Dropbox API 找它（先在成员自己的文件夹里找，找不到再去团队空间的根目录找），
      从团队空间的根目录看它的完整路径，再删掉
-   回 { remote, ok, team, member（打码的邮箱）, teamSpace, home, path, where, was, fixed, auto, test, error }：
+   回 { remote, ok, team, acct, member（打码的邮箱）, teamSpace, home, path, where, was, fixed, auto, test, error }：
    where = personal / team（团队空间的根目录）/ other；auto = personal / shared / none（还没有，第一次传输时在个人文件夹里建）/ unknown。
+   [934] acct = 这个 Dropbox 账号的编号（dbxAcct）：后台拿它和片库读 /auto 的那个账号比。
    令牌、完整的邮箱不进回包 */
 const dbxMask = e => String(e || '').replace(/^(.{0,2})[^@]*(@.*)$/, '$1***$2');
+/* [934] 账号的编号，片库的算法一模一样：同一个 Dropbox 两边算出来是同一个号，从号看不出是谁 */
+const dbxAcct = async id => id ? 'dbx-' + Array.from(new Uint8Array(await crypto.subtle.digest('SHA-1', tfEnc('acct|' + id))), x => x.toString(16).padStart(2, '0')).join('').slice(0, 10) : '';
+/* [934] 这个远端登的是谁（dbxWhere、dbxLib 共用）：读 rclone 里的设置和令牌，问 Dropbox 这是哪个账号。
+   回 { cf, tok, team, member（团队成员的 ID）, a（账号）}，不成的多一个 error。带着登录，只在服务器里用 */
+async function dbxWho(env, remote) {
+  const name = String(remote || '').replace(/:.*$/, '');
+  const w = { cf: {}, tok: '', team: 0, member: '', a: {} }, no = error => Object.assign(w, { error: error });
+  const read = async () => { const g = await linkRc(env, 'config/get', { name: name }, 15000); if (g.ok) w.cf = g.data || {}; return g; };
+  if (!name || tfLocked(name)) return no(TF_LOCK_MSG);
+  const g = await read();
+  /* 这一份设置里有登录：rclone 自己报的错只说状态码，不带原话 */
+  if (!g.ok) return no('读不到这个远端的设置：' + (g.rc ? 'rclone 回了 HTTP ' + g.rcStatus : g.error));
+  if (!w.cf.type) return no('VPS 上没有 ' + name + ': 这个远端：到传输面板「配置 › Remote 设置 › 新建 › Dropbox」用这个名字建');
+  if (w.cf.type !== 'dropbox') return no('不是 Dropbox 远端');
+  const t = await dbxCfgTok(w.cf);
+  if (t.error) return no(t.error);
+  w.tok = t.tok;
+  /* 个人号的令牌：直接问得到账号；整个团队的令牌：Dropbox 回「operates on a single Dropbox account」 */
+  let acc = await dbxApi(w.tok, 'users/get_current_account', null);
+  if (!acc.ok && DBX_TEAM_ERR.test(acc.error)) {
+    w.team = 1;
+    if (!w.cf.impersonate) {
+      /* 921 以前建的、还没补 impersonate：先补上，再读一次设置 */
+      const h = await dbxTeamHeal(env, remote);
+      if (!h.ok) return no('团队令牌：' + h.error);
+      await read();
+      if (!w.cf.impersonate) return no('团队令牌：补上以成员身份读写没成功，过几分钟再测');
+    }
+    const gi = await dbxApi(w.tok, 'team/members/get_info_v2', { members: [{ '.tag': 'email', email: String(w.cf.impersonate) }] });
+    if (!gi.ok) return no(dbxWhy(gi));
+    const mi = (gi.data.members_info || [])[0] || {};
+    if (mi['.tag'] !== 'member_info' || !mi.profile || !mi.profile.team_member_id)
+      return no('Dropbox 团队里查不到设好的这位成员：到传输面板「配置」里给它重新授权');
+    w.member = String(mi.profile.team_member_id);
+    acc = await dbxApi(w.tok, 'users/get_current_account', null, w.member);
+  }
+  if (!acc.ok) return no('问不到账号：' + (w.team ? dbxWhy(acc) : acc.error));
+  w.a = acc.data || {};
+  return w;
+}
 async function dbxWhere(env, remote, c, o) {
   const name = String(remote || '').replace(/:.*$/, '');
   const out = { remote: remote, ok: 0 };
-  if (!name || tfLocked(name)) return Object.assign(out, { error: TF_LOCK_MSG });
-  let g = await linkRc(env, 'config/get', { name: name }, 15000);
-  if (!g.ok) return Object.assign(out, { error: '读不到这个远端的设置：' + g.error });
-  let cf = g.data || {};
-  if (cf.type !== 'dropbox') return Object.assign(out, { error: '不是 Dropbox 远端' });
-  const t = await dbxCfgTok(cf);
-  if (t.error) return Object.assign(out, { error: t.error });
-  /* 个人号的令牌：直接问得到账号；整个团队的令牌：Dropbox 回「operates on a single Dropbox account」 */
-  let acc = await dbxApi(t.tok, 'users/get_current_account', null);
-  let member = '';
-  if (!acc.ok && DBX_TEAM_ERR.test(acc.error)) {
-    out.team = 1;
-    if (!cf.impersonate) {
-      /* 921 以前建的、还没补 impersonate：先补上，再读一次设置 */
-      const h = await dbxTeamHeal(env, remote);
-      if (!h.ok) return Object.assign(out, { error: '团队令牌：' + h.error });
-      g = await linkRc(env, 'config/get', { name: name }, 15000);
-      if (g.ok) cf = g.data || {};
-      if (!cf.impersonate) return Object.assign(out, { error: '团队令牌：补上以成员身份读写没成功，过几分钟再测' });
-    }
-    const gi = await dbxApi(t.tok, 'team/members/get_info_v2', { members: [{ '.tag': 'email', email: String(cf.impersonate) }] });
-    if (!gi.ok) return Object.assign(out, { error: dbxWhy(gi) });
-    const mi = (gi.data.members_info || [])[0] || {};
-    if (mi['.tag'] !== 'member_info' || !mi.profile || !mi.profile.team_member_id)
-      return Object.assign(out, { error: 'Dropbox 团队里查不到设好的这位成员：到传输面板「配置」里给它重新授权' });
-    member = String(mi.profile.team_member_id);
-    acc = await dbxApi(t.tok, 'users/get_current_account', null, member);
-  }
-  if (!acc.ok) return Object.assign(out, { error: '问不到账号：' + (out.team ? dbxWhy(acc) : acc.error) });
-  const a = acc.data || {}, ri = a.root_info || {};
+  const w = await dbxWho(env, remote);
+  if (w.team) out.team = 1;
+  if (w.error) return Object.assign(out, { error: w.error });
+  const { cf, tok, member, a } = w, ri = a.root_info || {};
   const rootNs = String(ri.root_namespace_id || ''), homeNs = String(ri.home_namespace_id || '');
   const tsp = !!(rootNs && homeNs && rootNs !== homeNs);
-  Object.assign(out, { member: dbxMask(a.email), teamSpace: tsp ? 1 : 0, home: tsp ? String(ri.home_path || '') : '' });
+  Object.assign(out, { acct: await dbxAcct(a.account_id), member: dbxMask(a.email), teamSpace: tsp ? 1 : 0, home: tsp ? String(ri.home_path || '') : '' });
   const autoPath = c.auto ? '/' + c.auto : '';
   out.path = out.home + (autoPath || '/');
   const ns = String(cf.root_namespace || '');
@@ -3156,7 +3175,7 @@ async function dbxWhere(env, remote, c, o) {
   /* 落点文件夹：从成员自己的文件夹看（rclone 现在也这么看）。在共享 / 团队文件夹里的东西带着那个文件夹的 ID；
      团队空间里，成员文件夹自己的 ID 就是 home_namespace_id，不算 */
   if (autoPath) {
-    const m = await dbxApi(t.tok, 'files/get_metadata', { path: autoPath }, member);
+    const m = await dbxApi(tok, 'files/get_metadata', { path: autoPath }, member);
     if (m.ok) {
       const si = (m.data || {}).sharing_info || {};
       const sid = String(si.shared_folder_id || si.parent_shared_folder_id || '');
@@ -3168,11 +3187,11 @@ async function dbxWhere(env, remote, c, o) {
     const mk = await linkRc(env, 'operations/mkdir', { fs: remote, remote: rel }, 20000);
     if (!mk.ok) out.test = { ok: 0, error: '测试文件夹建不出来：' + mk.error };
     else {
-      let f = await dbxApi(t.tok, 'files/get_metadata', { path: '/' + rel }, member);
+      let f = await dbxApi(tok, 'files/get_metadata', { path: '/' + rel }, member);
       let mine = f.ok ? 1 : 0, full = '';
-      if (!f.ok && tsp) f = await dbxApi(t.tok, 'files/get_metadata', { path: '/' + rel }, member, rootNs);
+      if (!f.ok && tsp) f = await dbxApi(tok, 'files/get_metadata', { path: '/' + rel }, member, rootNs);
       if (f.ok && tsp && (f.data || {}).id) {
-        const fr = mine ? await dbxApi(t.tok, 'files/get_metadata', { path: String(f.data.id) }, member, rootNs) : f;
+        const fr = mine ? await dbxApi(tok, 'files/get_metadata', { path: String(f.data.id) }, member, rootNs) : f;
         if (fr.ok) full = String((fr.data || {}).path_display || '');
       } else if (f.ok) full = String((f.data || {}).path_display || '');
       const rm = await linkRc(env, 'operations/rmdir', { fs: remote, remote: rel }, 20000);
@@ -3181,6 +3200,51 @@ async function dbxWhere(env, remote, c, o) {
     }
   }
   return Object.assign(out, { ok: 1 });
+}
+
+/* [934] 让片库读这个 Dropbox 里的 /auto（用户 2026-12-22：传输换了 Dropbox 账号，片库还在读原来那个，传好的片子 App 里看不到）。
+   登录从 rclone 直接交给片库，不经过别人：App Key / Secret、令牌里的 refresh_token；团队令牌再带上那位成员的邮箱。
+   片库的地址写死在这里，请求里给的不认，也不跟着跳转。key 是片库后台的口令，控制台每次带来，只进这一次的请求头，不存不记。
+   回 { ok: 1, id, team } 或 { ok: 0, error }。回包、错误记录、日志里没有登录、令牌、邮箱、地址：别人的原话（Dropbox、rclone、片库）
+   先把手里这几样逐个打掉、邮箱整个去掉，再过一遍 dbxClean；程序自己的报错不往外说（里面可能带着请求头） */
+const LIB_ACCTS = 'https://stream.cuven.online/api/admin/lib/accounts';
+async function dbxLib(env, c, remote, b) {
+  const key = typeof b.key === 'string' ? b.key : '', hide = [key];
+  const no = (error, status) => ({ status: status, ok: 0, error: dbxClean(hide.map(x => String(x || '')).filter(x => x.length > 5)
+    .sort((x, y) => y.length - x.length).reduce((t, x) => t.split(x).join('***'), error).replace(/[\w.+%-]+@[\w.-]+/g, '***')) });
+  if (!/^[\x21-\x7e]{8,512}$/.test(key)) return no('没带片库后台的口令，或者带的不完整', 400);
+  if (c.auto.toLowerCase() !== 'auto') return no('传输现在写进 /' + c.auto + '，片库只读 /auto，接了也看不到。到账户控制台 › 服务 › 传输 把「落点文件夹」改成 auto 再接');
+  if (await dbxHeld(env, remote)) return no('在给 ' + remote + ' 换授权，换完再接');
+  const w = await dbxWho(env, remote), cf = w.cf;
+  let tk = {}; try { tk = JSON.parse(cf.token || '{}') || {}; } catch (e) {}
+  const cid = String(cf.client_id || ''), csec = String(cf.client_secret || ''), rt = String(tk.refresh_token || ''), who = w.team ? String(cf.impersonate || '') : '';
+  hide.push(cid, csec, rt, tk.access_token, w.tok, cf.impersonate, w.member, w.a.email, w.a.account_id);
+  if (w.error) return no(/连不上 VPS/.test(w.error) ? '连不上 VPS，读不到 rclone 里的授权。等它恢复再接' : w.error);
+  if (!rt || !cid || !csec) return no('rclone 里的 ' + remote + ' 缺' + (rt ? '自己的 App Key / Secret' : '能自己续的令牌（refresh_token）')
+    + '，交给片库也用不久。到传输面板「配置」页，点它那一行的圆圈箭头重新授权，再接');
+  const acct = await dbxAcct(w.a.account_id);
+  if (!acct) return no('Dropbox 没说这是哪个账号，过几分钟再接');
+  let r = null, d = null;
+  try {
+    r = await fetch(LIB_ACCTS, { method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(30000),
+      headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
+      body: JSON.stringify(Object.assign({ appKey: cid, appSecret: csec, refreshToken: rt, label: '传输的 Dropbox（' + remote.replace(/:$/, '') + '）',
+                                           by: String(b.by || '').slice(0, 80), auto: true }, who ? { member: who } : {})) });
+    d = JSON.parse(await r.text());
+    if (typeof d !== 'object') d = null;
+  } catch (e) {
+    if (/^(Timeout|Abort)Error$/.test(e && e.name)) return no('等片库回答超时：可能已经接上了，过几分钟再看一次');
+    if (!r) return no('连不上片库，过几分钟再接');
+  }
+  const say = d && typeof d.error === 'string' ? d.error : '';
+  if (r.status === 401) return no('片库不认这个口令：账户控制台里存的片库口令，要和片库 Worker 的 OS_ADMIN_TOKEN 一样');
+  if (r.status === 404 && !say) return no('片库的后台接口没开：片库 Worker 的 OS_ADMIN_TOKEN 没配，或者不到 24 位');
+  if (/授权码都要填/.test(say) || r.ok && d && !('auto' in d)) return no('片库还是旧版，不会读别的 Dropbox 里的 /auto。片库升级到 v25.35 再接');
+  if (!r.ok) return no(say ? '片库没收下：' + say : '片库出错了（HTTP ' + r.status + '），过几分钟再接');
+  if (!d) return no('片库回的看不懂，不知道接上没有，过几分钟再看一次');
+  if (d.added !== acct) return no('片库认出来的账号和传输用的不是同一个，没接上');
+  if (d.auto && (d.auto.id !== acct || d.auto.broken)) return no('片库存下了这个账号，可是还没在用它读 /auto');
+  return { ok: 1, id: acct, team: w.team ? 1 : 0 };
 }
 
 /* ══════════════════ 采集线程（Web Worker 源）══════════════════
@@ -15306,8 +15370,9 @@ async function linkRc(env, path, payload, ms, again) {
   const x = await vpsFetch({ hosts: [c.host, alt], port: c.port, path: path, timeout: ms || 25000,
                              auth: 'Basic ' + btoa(c.user + ':' + c.pass), body: JSON.stringify(payload || {}) });
   const took = Date.now() - t0;
-  /* config/create 的错误不记：里面可能带着参数（PikPak 密码）。[921] config/update 也不记（参数里是成员邮箱） */
-  const bad = async (o) => { if (path !== 'config/create' && path !== 'config/update') await tfNote(env, path, o.status, o.error); return Object.assign(o, { ms: took, via: x.host, retried: x.attempts - 1 }); };
+  /* config/create 的错误不记：里面可能带着参数（PikPak 密码）。[921] config/update 也不记（参数里是成员邮箱）。
+     [934] config/get 的 rclone 原话也不记：那一份设置里有登录（连不上 VPS 照记） */
+  const bad = async (o) => { if (path !== 'config/create' && path !== 'config/update' && !(o.rc && path === 'config/get')) await tfNote(env, path, o.status, o.error); return Object.assign(o, { ms: took, via: x.host, retried: x.attempts - 1 }); };
   if (x.thrown) {
     if (x.timedOut) return bad({ ok: false, status: 504, error: 'VPS 响应超时' });
     return bad({ ok: false, status: 502, error: '连不上 VPS（' + (x.thrown && x.thrown.message || x.thrown) + '）' + (x.attempts > 1 ? '，已重试 ' + (x.attempts - 1) + ' 次' : '') });
@@ -16430,7 +16495,7 @@ async function linkApi(request, env, p, ctx) {
                   errors: await tfErrors(env), pass: !!c.pass, store: !!env.CFG, login: 1,
                   waits: (({ mem, ...w }) => w)(await tfWaits(env)), load: await tfLoadView(env), ...(await tfSrcView(env, c)) };                    // [923] 哪个来源的下载流量用完了：{ pikpak: { at, used, limit } }
       /* [910] caps：请求添加据此决定走不走批量 / 剧集区（909 不认识的接口回 400「item 不对」，不是 404） */
-      return r.ok ? json(Object.assign({ ok: 1, version: (r.data || {}).version || '', caps: ['sub', 'batch', 'xf', 'dst', 'drop', 'probe', 'code', 'load', 'swap', 'health', 'tend', 'reauth'], tv: c.tv, dsts: [primary].concat(c.dropboxes.filter(x => x !== primary)) }, h))
+      return r.ok ? json(Object.assign({ ok: 1, version: (r.data || {}).version || '', caps: ['sub', 'batch', 'xf', 'dst', 'drop', 'probe', 'code', 'load', 'swap', 'health', 'tend', 'reauth', 'dbxlib'], tv: c.tv, dsts: [primary].concat(c.dropboxes.filter(x => x !== primary)) }, h))
                   : json(Object.assign({ ok: 0, error: r.error || '出错了' }, h), r.status || 502);
     }
 
@@ -16620,6 +16685,12 @@ async function linkApi(request, env, p, ctx) {
         out.push(w);
       }
       return json({ dropboxes: out, skipped: all.slice(3), auto: c.auto });
+    }
+
+    /* [934] 让片库读第一个 Dropbox 目标里的 /auto（见 dbxLib）。{ key, by }；dst 不管 */
+    if (p === '/api/link/dbxlib') {
+      const { status, ...o } = await dbxLib(env, c, primary, b).catch(() => ({ ok: 0, error: '出错了，没接上，过几分钟再接' }));
+      return json(o, status || 200);
     }
 
     /* [908] 一次问好几个作业（请求添加每一轮只发一次）：{ ids: [..] } → { jobs: { id: 同 /api/link/job } }，最多 12 个

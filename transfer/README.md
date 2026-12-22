@@ -1,6 +1,6 @@
 # Cuven Transfer Worker（transfer.cuven.us）
 
-当前版本 **915**（版本号 `Cuven Bangkok 915 / (S)`）。线上跑的是哪一版，浏览器打开 `https://transfer.cuven.us/version` 就能看到，不经过页面脚本。
+当前版本 **934**（版本号 `Cuven Bangkok 934 / (S)`）。线上跑的是哪一版，浏览器打开 `https://transfer.cuven.us/version` 就能看到，不经过页面脚本。
 
 PikPak → Dropbox 的传输面板，加上给[请求添加 Worker](../request/README.md) 用的服务端接口。代码见 [`worker.js`](worker.js)。
 
@@ -124,6 +124,18 @@ const t = head + '.' + b64u(new Uint8Array(await crypto.subtle.sign('HMAC', key,
 哪一步没成都会说是哪一步，原来的不动。手机半路断网，服务器照样做完，页面连上以后接着问。锁住的 `dropbox2` 不能换。
 
 接口是 `/api/link/dropbox-auth`（`ping` 的 `caps` 里有 `reauth`）：先 `{ remote, start: 1 }` 拿编号，再 `{ remote, id, code }`；回 `state`：`done` / `inuse` / `waiting` / `ready`（VPS 没回应，用同一个编号再问）/ `failed`（`at` 是哪一步）。之后可以带 `stop: 1`、`wait: 1`、`cancel: 1`。KV 里只记编号、名字和走到哪一步，没有令牌。
+
+## 让片库读这个 Dropbox 的 `/auto`（934）
+
+传输换了 Dropbox 账号，新片都进了新号的 `/auto`；片库读的还是它自己那个号，App 里看不到（2026-12-22）。
+
+- `dbxtest` 每个目标多回 `acct`：这个 Dropbox 账号的编号，和片库的算法一样（`dbx-` 加上 `acct|<account_id>` 的 SHA-1 前 10 位），看不出是谁。控制台拿它和片库读 `/auto` 的那个账号比。
+- `POST /api/link/dbxlib { key, by }`：把第一个 Dropbox 目标的登录交给片库，片库从那以后在这个号里读 `/auto`。要片库 v25.35 起；`ping` 的 `caps` 里有 `dbxlib`。
+  1. `config/get` 读出 App Key / Secret 和令牌里的 `refresh_token`。团队令牌再带上那位成员的邮箱（`impersonate`，没补的先补上）。
+  2. 直接 `POST` 给片库的 `/api/admin/lib/accounts`，带 `auto: true`。`key` 是片库的 `OS_ADMIN_TOKEN`，调用方每次带来，只放进这一次的请求头。
+  3. 片库认出来的账号和自己算的是同一个才算接上，回 `{ ok: 1, id, team }`。
+- 没接上回 `{ ok: 0, error }`（HTTP 照样 200，口令不像样的 400），`error` 说原因和去哪儿点：缺 `refresh_token` 或 App Key / Secret（到「配置」页重新授权）、正在换授权、落点不是 `auto`、连不上、口令不对、片库还是旧版。再叫一次就是重来，叫几次都一样。
+- 登录、令牌、邮箱、`key` 不进回包、日志、KV 和最近的错误。片库的地址写死在 Worker 里，请求里给的不认，也不跟着跳转。Dropbox、rclone、片库的原话先把这几样打掉再带回来；`config/get` 出错时 rclone 的原话不要（那一份设置里有登录）。面板（浏览器）用不了这个接口。
 
 ## 还在更新的季怎么改名（930）
 
@@ -255,7 +267,8 @@ rclone 的 dropbox 远端有一项 `impersonate`（团队成员的邮箱）：rc
    - `where`：`personal` / `team`（团队空间的根目录）/ `other`；
    - `teamSpace`：根命名空间和成员自己的不是同一个；
    - `home`：成员文件夹从根目录看的路径；
-   - `path`：落点从根目录看的完整路径。
+   - `path`：落点从根目录看的完整路径；
+   - `acct`：这个账号的编号（934，见「让片库读这个 Dropbox 的 `/auto`」）。
 4. 带 `fix` 时，`root_namespace` 指着别处就 `config/update { root_namespace: '' }` 清掉，再 `fscache/clear`。回 `fixed: 1, was`。
 5. 从成员自己的文件夹看一眼落点。它本身是共享 / 团队文件夹，或者在这种文件夹里面（`sharing_info` 带的 ID 不是成员文件夹自己的），就回 `auto: 'shared'`：内容会进团队文件夹，只报告。还没建的回 `auto: 'none'`。
 6. 带 `write` 时做一次写入测试：
@@ -396,7 +409,8 @@ Dropbox 分块 48Mi、BufferSize 16Mi，每路约 64 MiB，路数由守护进程
 | `job { jobid, detail? }` / `jobs { ids }` | 作业进度。作业不见了（rclone 重启过）回 `missing`。`detail: 1` 多回 ETA、文件数、正在传的文件（见下面） |
 | `stop { jobid }` | 停一个作业 |
 | `stopall {}` | 922：停掉所有在跑的作业，回 `{ stopped, failed, more }`，见「写进个人文件夹、后台测试，一键停掉所有作业（922）」 |
-| `dbxtest { dst?, write?, fix? }` | 922：每个 Dropbox 目标写进哪儿（个人文件夹 / 团队空间），可以真的建、删一个测试文件夹，见同一节 |
+| `dbxtest { dst?, write?, fix? }` | 922：每个 Dropbox 目标写进哪儿（个人文件夹 / 团队空间），可以真的建、删一个测试文件夹，见同一节。934 起多回 `acct`（账号的编号） |
+| `dbxlib { key, by }` | 934：让片库读第一个 Dropbox 目标里的 `/auto`，回 `{ ok, id, team }` 或 `{ ok: 0, error }`，见「让片库读这个 Dropbox 的 `/auto`（934）」 |
 | `copy { item, kind, from?, sizeOnly?, retry?, transfers? }` | `webdav:auto/<item>` → `dropbox:auto/<item>`。补传时可以用 `from: 'pikpak'` 改从原生后端拿，`sizeOnly` 只按大小判断。`retry: 1`（911）：上一次没拿到回答，先看那个作业是不是还在跑，在跑就接上（`reused: true`）。914：目录收 `transfers`（1–16，默认 4，回包里有），每路约 24 MiB（见「单项复制的内存（914）」） |
 | `verify { item, kind }` | 两端逐个文件核对（见下面），回 `ok`，以及缺了哪些（`missing`）、哪些大小不对（`differ`）、Dropbox 那边多了几个（`extra`） |
 | `purge { item, kind }` | 删 PikPak 那份。本来就没了回 `{ ok: 1, gone: 1 }`（911） |
@@ -519,7 +533,7 @@ Worker 每次调用最多同时开 6 个连接，多出来的要排队。`vpsFet
 
 ## 部署现状 / 运维要点
 
-**现状**：仓库里是 933，线上是不是这一版用 `/version` 核对。[请求添加](../request/README.md) 2.9 用到的都在这一版里：批量传输和剧集区（910），整理的 `left`、单项 copy 的 `retry: 1`（911）。
+**现状**：仓库里是 934，线上是不是这一版用 `/version` 核对。[请求添加](../request/README.md) 2.9 用到的都在这一版里：批量传输和剧集区（910），整理的 `left`、单项 copy 的 `retry: 1`（911）。
 请求添加按 `ping` 回的 `caps` 决定走不走批量、剧集区，30 分钟问一次。
 
 **部署 / 换版本**
@@ -558,7 +572,7 @@ Worker 每次调用最多同时开 6 个连接，多出来的要排队。`vpsFet
 node transfer/tests/run.mjs
 ```
 
-rclone rc 全部模拟，不需要网络和 VPS，也不用装依赖。共十八组（现在 23 + 11 + 13 + 162 + 16 + 42 + 18 + 35 + 28 + 27 + 59 + 35 + 117 + 78 + 47 + 14 + 167 + 92 项）：
+rclone rc 全部模拟，不需要网络和 VPS，也不用装依赖。共十九组（现在 23 + 11 + 13 + 162 + 16 + 42 + 18 + 35 + 28 + 29 + 59 + 35 + 117 + 78 + 47 + 52 + 14 + 167 + 92 项）：
 - `link.mjs`：接口的基本功能；914 的单项复制参数（分块、缓冲、`transfers` 的上下限和默认、`SizeOnly` 合进同一个 `_config`）。
 - `retry.mjs`：52x 重试、备用入口、批量接口。
 - `verify.mjs`：逐个文件核对、补传换来源。
@@ -584,6 +598,7 @@ rclone rc 全部模拟，不需要网络和 VPS，也不用装依赖。共十八
 - `swap.mjs`（925）：换账号整条路（顺利、登不上、流量也用完、停不下来、慢、换到一半坏了退回去、同一个账号、没有 `auto`、WebDAV 对不上）、`health`、`restart`、`/api/panel`。
 - `ongoing.mjs`（930）：还在更新的季怎么改名。服务器和页面两份解析过同一张表；片库那边用真的 `Stream_v25.js` 里的 `tvParseName` 读改好的名字；文件补齐了才写 `[Full-N]`。
 - `reauth.mjs`（932）：给已有的 Dropbox 重新授权。六种没成的情况原来的都一点没动；回包丢了、换到一半 VPS 没了；有作业在用时停掉再换 / 传完再换；两个页面同时换；留下的临时远端；令牌不漏。
+- `dbxlib.mjs`（934）：把登录交给片库。个人号、团队令牌（成员一起交）、没有 `refresh_token` / App Key / Secret；片库不收、不认口令、还是旧版、让跳走、连不上、认成了别的账号；rclone 和 Dropbox 出错。最后把所有回包、日志、KV 查一遍：没有口令、登录、令牌、邮箱。
 - `logs.mjs`（933）：自查怎么看日志。切出来的旧日志也算、多久写满、什么时候才叫人、不认识的文件不看、只看不改。
 - `mobile.mjs`（931）：用真的浏览器在 402×874、466×678（折起的 iPhone Duo）、360×740 上打开面板。每个页签、每块折叠展开以后：不横向溢出、能点的都有 44×44、字不小于 13、输入框不小于 16、说明气泡装得下自己的字；深色下字看得清、当场切换；看在传的并停一个、全部停止、新的 Dropbox 授权各走一遍，数点几下。没装 Playwright 就跳过。
 - `with-tj.mjs`（928）：和请求添加的联合测试。真的 `transfer/worker.js` + 真的 `request/worker.js`（要 3.5.1 起，`TJ_WORKER=路径` 换一份，仓库里的不到就跳过），两边走真的 `/api/link/*`；假的只有 rclone rc、PikPak、Dropbox、影片库、片库、D1 / KV，时间是假的。

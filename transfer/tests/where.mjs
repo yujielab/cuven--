@@ -2,6 +2,7 @@
 // rclone rc 和 Dropbox 都是模拟的：团队空间里，成员自己的文件夹（H1，从根目录看是 /Boss）和团队空间的根目录（R1）各是一个命名空间；
 // rclone 的远端没设 root_namespace 时建在 H1，设成 R1 时建在 R1（跟真 rclone 一样：路径不带开头的 /）
 import { pathToFileURL, fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 const worker = (await import(pathToFileURL(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'worker.js')).href)).default;
 
@@ -120,6 +121,9 @@ let d3 = by(j, 'dropbox3:');
 ok(d3.ok === 1 && d3.team === 1 && d3.where === 'personal' && RC.dropbox3.impersonate === 'boss@example.com', '还没补 impersonate 的：先补上，再测', d3);
 let d4 = by(j, 'dropbox4:');
 ok(d4.ok === 1 && !d4.team && d4.where === 'personal' && d4.teamSpace === 0 && d4.home === '' && d4.path === '/auto' && d4.member === 'me***@example.com', '个人号：写进自己的 Dropbox', d4);
+// [934] acct：账号的编号（片库的算法，这里独立写一遍）。同一位成员的两个远端是同一个号，个人号是另一个
+const acctOf = a => 'dbx-' + createHash('sha1').update('acct|' + a).digest('hex').slice(0, 10);
+ok(d.acct === acctOf('dbid:B') && d3.acct === d.acct && d4.acct === acctOf('dbid:U') && d4.acct !== d.acct, '每个目标都回账号的编号', [d.acct, d3.acct, d4.acct]);
 ok(rcCalls('operations/mkdir').length === 0 && rcCalls('config/update').length === 1, '只看的时候不建文件夹，只补了 impersonate', rcCalls('config/update').map(c => c[2]));
 ok(leak(JSON.stringify(j)).length === 0, '回包里没有令牌、密钥、完整邮箱', leak(JSON.stringify(j)));
 
@@ -140,6 +144,7 @@ calls = [];
 [s, j] = await call('dbxtest', { dst: 'dropbox:' });
 d = by(j, 'dropbox:');
 ok(d.ok === 1 && d.where === 'team' && d.path === '' && !d.fixed && RC.dropbox.root_namespace === 'R1' && rcCalls('config/update').length === 0, '指着团队空间：报告 where team，不 fix 不改', d);
+ok(d.acct === acctOf('dbid:B'), '指着别处的也回编号', d.acct);
 calls = [];
 [s, j] = await call('dbxtest', { dst: 'dropbox:', fix: 1, write: 1 });
 d = by(j, 'dropbox:');
