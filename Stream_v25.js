@@ -2,6 +2,7 @@
  * Dropbox Video Proxy — Cloudflare Worker (v25.38 · 2026-12-22)
  *
  * v25.38 —— 网页「即将加入 › 加入时邮件提醒我」又存得下了：v25.34 收紧编号的时候漏了网页发的 np-<TMDB 编号>，全被拒收，网页还照样说已设置
+ *   · 点进额外电影文件夹（/ram-pack1）下面的文件夹又列得出来了：App 和网页发的是切掉 /ram 剩下的 -pack1/…，v25.34 起一律回 404
  * v25.37 —— 接传输的 Dropbox 时，Dropbox 换令牌那边一时出错（5xx、限流）不再说成「重新授权」：后台会当成要人去弄的，先不往 Dropbox 传新片
  *   · 自检页真的去问一次 TMDB 的钥匙还认不认（一小时一次），不认了打 ⚠️，后台会提醒；以前只看变量填没填
  *
@@ -7600,7 +7601,8 @@ async function handleList(url, request, env, ctx) {
   const inExtra = sub.startsWith('/') && roots.slice(1).some(r => pathUnder(sub, r));
   const folder = inExtra ? sub : sub ? `${root}${sub}` : root;
   // v25.34：拼出来的不能跑到片库文件夹外面（/ram 后面接 -x 就成了 /ram-x）
-  if (sub && !inExtra && (!pathUnder(folder, root) || /\/\.{1,2}(\/|$)/.test(folder))) return jsonResponse({ error: 'Not found' }, 404, { 'Cache-Control': 'no-store' });
+  // v25.38：落在额外的文件夹里也算：App 和网页点进 /ram-pack1 下面的文件夹时，发的是切掉 /ram 剩下的 -pack1/…（v25.34 起一律 404）
+  if (sub && !inExtra && (!roots.some(r => pathUnder(folder, r)) || /\/\.{1,2}(\/|$)/.test(folder))) return jsonResponse({ error: 'Not found' }, 404, { 'Cache-Control': 'no-store' });
   // 根目录那一页把额外的文件夹也列出来（网页版从这里进）
   const extraDirs = !sub && roots.length > 1
     ? roots.slice(1).map(r => ({ name: r.split('/').pop(), path: r, type: 'folder', size: 0, modified: null, added: null })) : [];
