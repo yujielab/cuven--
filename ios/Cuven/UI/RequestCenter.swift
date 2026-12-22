@@ -82,9 +82,9 @@ struct RequestCenterView: View {
     @ViewBuilder
     private func content(_ m: DSMetrics) -> some View {
         let active = store.mine.filter { $0.state == .active }
-        // 已就绪、没成的各留最近 10 个（分开两张卡，一边多了不挤掉另一边）
-        let ended = Array(store.mine.filter { $0.state == .done }.prefix(Self.keep))
-            + Array(store.mine.filter { $0.state != .active && $0.state != .done }.prefix(Self.keep))
+        // 已就绪、没成的各留最近 10 个（分开两张卡，一边多了不挤掉另一边）。下来的是另一部的算没成（store.shown）：点进去能重新请求
+        let over = store.mine.filter { $0.state != .active }.map { store.shown($0) }
+        let ended = Array(over.filter { $0.state == .done }.prefix(Self.keep)) + Array(over.filter { $0.state != .done }.prefix(Self.keep))
         let showFlow = !RequestFlowStats.inFlow(store.mine).isEmpty || store.flow?.batch != nil
         if showFlow && m.width >= Self.splitWidth {
             split(m, active: active, ended: ended)

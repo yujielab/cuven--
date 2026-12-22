@@ -509,6 +509,9 @@ final class RequestStore {
     private(set) var items: [RequestStatus] = []
     /// 只有我自己的请求（/app/requests 和刚提交的），新的在前：请求中心用
     private(set) var mine: [RequestStatus] = []
+    /// 下错了的（RequestStatus.key）：当初要的是这一部，下来的是另一部（论坛的帖子挂错了种子），片库已经照真的那一部认。
+    /// 每次拿到片库时由 AppModel 算（misdelivered）；真的那一部后来到了，就不在这里面了
+    var wrong: Set<String> = []
     /// 凑批的进度、正在跑的那一批（/app/flow；请求中心开着时才问）
     private(set) var flow: RequestFlowInfo?
     /// 上一次拿到 flow 的时刻：进度条按速度往前推算到「现在」
@@ -540,17 +543,25 @@ final class RequestStore {
     /// 我进行中的请求有几个（标签栏「请求」上的角标）
     var activeCount: Int { mine.filter { $0.state == .active }.count }
 
+    /// 给界面看的：服务器说已就绪、可下来的是另一部的，当取消了的 —— 不写「已就绪」、不给「播放」，能重新请求
+    func shown(_ s: RequestStatus) -> RequestStatus {
+        guard s.state == .done, wrong.contains(s.key) else { return s }
+        var x = s
+        x.state = .cancelled
+        return x
+    }
+
     /// 这一部 / 这一季最要紧的那一条：进行中的优先，其次最新的
     func status(src: String, id: Int, season: Int) -> RequestStatus? {
         let k = RequestStatus.key(src: src, id: id, season: season)
         let all = items.filter { $0.key == k }
-        return all.first { $0.state == .active } ?? all.max { $0.id < $1.id }
+        return (all.first { $0.state == .active } ?? all.max { $0.id < $1.id }).map { shown($0) }
     }
 
     /// 一部剧任何一季的进度（目录卡上的角标）
     func anyStatus(src: String, id: Int) -> RequestStatus? {
         let all = items.filter { $0.src == src && $0.tmdb == id }
-        return all.first { $0.state == .active } ?? all.max { $0.id < $1.id }
+        return (all.first { $0.state == .active } ?? all.max { $0.id < $1.id }).map { shown($0) }
     }
 
     /// 服务器回来的（详情页、目录里带的）也记下，详情页切季时马上有；是我的那条就连请求中心一起更新。
@@ -659,7 +670,8 @@ final class RequestStore {
         NewTitles.requested(list)
         items = list
         mine = list.sorted { $0.id > $1.id }
-        RequestBasket.shared.dropSubmitted(list)
+        // 下错了的那几部重新放进来，不当成「已经有了」拿掉
+        RequestBasket.shared.dropSubmitted(list.map { shown($0) })
         UserDefaults.standard.set(seen.reduce(into: [String: String]()) { $0[String($1.key)] = $1.value }, forKey: Self.seenKey)
     }
 
@@ -860,6 +872,35 @@ extension AppModel {
             out[id, default: []].insert(s.season ?? 1)
         }
         return out
+    }
+
+    /// 片库认出来的这部剧是哪一部（TMDB 编号）；还没认出来 → nil
+    func tmdbID(_ s: Series) -> Int? {
+        if let id = s.tmdbId, id > 0 { return id }
+        return seriesMetas[s.path]?.id
+    }
+
+    /// 下错了的请求（RequestStatus.key）：追踪码写着当初要的那一部，片库认出来的是另一部。真的那一部后来也到了的不算
+    var misdelivered: Set<String> {
+        var out = Set<String>()
+        for v in videos {
+            guard let i = AutoTag.info(in: v.path), !i.tv, !i.holds(meta(v)?.id) else { continue }
+            out.insert(RequestStatus.key(src: "movie", id: i.tmdb, season: 0))
+        }
+        for s in series {
+            guard let i = AutoTag.info(in: s.path), i.tv, !i.holds(tmdbID(s)) else { continue }
+            out.insert(RequestStatus.key(src: "tv", id: i.tmdb, season: max(1, i.season)))
+        }
+        guard !out.isEmpty else { return out }
+        for v in videos { if let id = meta(v)?.id { out.remove(RequestStatus.key(src: "movie", id: id, season: 0)) } }
+        for s in series { if let id = tmdbID(s) { out.remove(RequestStatus.key(src: "tv", id: id, season: max(1, s.season ?? 1))) } }
+        return out
+    }
+
+    /// 片库、资料换过以后重算一次；没变就不写，看着它的界面不用白刷一遍
+    func noteMisdelivered() {
+        let now = misdelivered
+        if RequestStore.shared.wrong != now { RequestStore.shared.wrong = now }
     }
 
     /// 目录里这一条是不是片库里已经有了（剧集：有任何一季就算有，整部剧走片库的详情页）

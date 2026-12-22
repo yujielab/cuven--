@@ -736,7 +736,7 @@ struct CatalogRequestState {
     let queued: Bool
 
     init(_ item: CatalogItem) {
-        let raw = RequestStore.shared.anyStatus(src: item.src, id: item.id) ?? item.req
+        let raw = RequestStore.shared.anyStatus(src: item.src, id: item.id) ?? item.req.map { RequestStore.shared.shown($0) }
         status = raw?.state == .cancelled ? nil : raw
         queued = RequestBasket.shared.containsAny(src: item.src, id: item.id)
     }

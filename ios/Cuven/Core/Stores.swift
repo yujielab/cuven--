@@ -594,6 +594,7 @@ final class AppModel {
             DiskCache.save(FolderCache(root: libraryRoot, folders: lib.folders), "folders.json")
             metaRound = 0
             await loadMetas()
+            noteMisdelivered()
             // 片名、年份齐了再挑头图（要按英文名去 Apple TV 查无字背景和字标）。放到后台：挑头图要一部部去问 Apple TV，
             // 「立即播放」刚发行的片子、下拉刷新都在等这个函数返回，不该等头图
             Task { await self.resolveHeroes() }
@@ -759,6 +760,7 @@ final class AppModel {
             }
             stampAudit()
             guard changed > 0 else { return }
+            noteMisdelivered()
             saveMetas()
             DiskCache.save(Array(hidden), "hidden.json")
             Perf.log("metas audited: \(changed) changed")
@@ -863,6 +865,7 @@ final class AppModel {
         DiskCache.save(series, "series.json")
         playback.relink(videos: videos, series: series, moves: libMoves)
         watchlist.relink(videos: videos, series: series, moves: libMoves)
+        noteMisdelivered()
         // 首页那排要先知道谁有字标：最新的 24 部先取
         await withTaskGroup(of: Void.self) { g in
             for s in series.prefix(24) { g.addTask { await self.ensureSeriesMeta(s) } }

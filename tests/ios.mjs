@@ -103,6 +103,30 @@ ${cut(req, 'static func signed(').replace('private ', '')}
 }`]);
 }
 
+// ── 下错过的那几部：片库说是另一部的，不当成当初要的那一部 ─────────
+// 2026-12-22：要动画版《凡人修仙传》，论坛的帖子挂错了种子，下来的是真人版。片库照真的认了，App 却先看文件夹名里的追踪码：
+// 点开动画版还是「播放」、放出来还是真人版；自己请求过的一直写「已就绪」，再请求一次也会被从待确认里拿掉
+{
+  const views = code('Cuven/UI/RequestViews.swift'), req = code('Cuven/Core/Requests.swift'), st = code('Cuven/Core/Stores.swift');
+  const movie = cut(views, 'static func movie(_ t: CatalogTitle'), series = cut(views, 'static func series(_ t: CatalogTitle');
+  ok(/AutoTag\.info\(in: v\.path\), !i\.tv, i\.tmdb == t\.id else \{ return false \}\s*return i\.holds\(model\.meta\(v\)\?\.id\)/.test(movie), '电影：追踪码对上了还要片库没说是另一部');
+  ok(/i\.tmdb == t\.id, i\.holds\(model\.tmdbID\(s\)\) else \{ return false \}/.test(series), '剧集：一样');
+  ok(/func holds\(_ known: Int\?\) -> Bool \{ known == nil \|\| known == tmdb \}/.test(code('Cuven/Core/FileName.swift')), '片库还没认出来的照旧信追踪码');
+  for (const f of ['func status(src', 'func anyStatus(src']) ok(/\.map \{ shown\(\$0\) \}/.test(cut(req, f)), f + '：下错了的不当已就绪');
+  ok(/s\.state == \.done, wrong\.contains\(s\.key\)/.test(cut(req, 'func shown(_ s')) && /x\.state = \.cancelled/.test(cut(req, 'func shown(_ s')), '只动「已就绪」的那几条，当取消了的');
+  ok(/dropSubmitted\(list\.map \{ shown\(\$0\) \}\)/.test(cut(req, 'private func apply(_ list')), '重新放进待确认的不被拿掉');
+  ok(/store\.mine\.filter \{ \$0\.state != \.active \}\.map \{ store\.shown\(\$0\) \}/.test(code('Cuven/UI/RequestCenter.swift')), '请求中心：不列在「已就绪」里');
+  for (const f of ['Cuven/UI/RequestViews.swift', 'Cuven/UI/AllFilmsView.swift']) ok(!/\?\? item\.req\s*$/m.test(code(f)), f + '：目录带回来的那条也过一遍');
+  ok(/else if let st, st\.state != \.cancelled \{/.test(cut(views, 'private func seasonChip(')), '选季：取消了的那一季不写「100%」');
+  ok((st.match(/^\s*noteMisdelivered\(\)$/gm) || []).length === 3, '片库、剧集表、资料核对，三处换过以后都重算');
+  swift.push([null, `
+    let a = AutoTag.info(in: "/ram2/The.Immortal.Ascension.S01.2160p.[Full-30][CN]-Cuven®.[auto-tv106449s1-r62]")!
+    ok(a.tv && a.tmdb == 106449 && a.season == 1, "读得出追踪码")
+    ok(!a.holds(243224), "片库说是真人版：不作数")
+    ok(a.holds(106449) && a.holds(nil), "片库说的一样、还没认出来：作数")
+  `, cut(read('Cuven/Core/FileName.swift'), 'enum AutoTag {')]);
+}
+
 // ── 新片上架通知：开关开着真的会发，不重复 ─────────────────────────
 {
   const nt = code('Cuven/Core/NewTitles.swift'), st = code('Cuven/Core/Stores.swift'), req = code('Cuven/Core/Requests.swift');

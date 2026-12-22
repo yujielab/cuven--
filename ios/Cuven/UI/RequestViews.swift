@@ -751,7 +751,7 @@ struct CatalogDetailView: View {
                     Image(systemName: "checkmark.circle.fill").font(.caption)
                         // 旁白念「已在片库」，不念符号名
                         .accessibilityLabel(L("已在片库"))
-                } else if let st {
+                } else if let st, st.state != .cancelled {
                     Text(st.state == .done ? L("已就绪") : st.state == .failed ? st.failedText : "\(st.pct)%")
                         .font(.caption.weight(.semibold)).monospacedDigit()
                         .foregroundStyle(on ? Color.black.opacity(0.6) : (st.state != .failed ? requestGreen : st.noSource ? DSInk.secondary : requestRed))
@@ -898,12 +898,13 @@ enum RequestPlayback {
     struct Problem { let title: String; let message: String }
 
     /// 片库里的这部电影：先看名字（或所在文件夹）里的追踪码 [auto-m550-r13]——确定的 TMDB 编号，不用等片名认出来；
-    /// 没有追踪码的再按 TMDB 编号对
+    /// 没有追踪码的再按 TMDB 编号对。追踪码写着这一部、片库说是另一部的不算（下错过的几部）：
+    /// 以前点开动画版《凡人修仙传》是「播放」，放出来的却是真人版，也没法重新请求
     static func movie(_ t: CatalogTitle, model: AppModel) -> Video? {
         guard t.kind == .movie else { return nil }
         if let v = model.videos.first(where: { v in
-            guard let i = AutoTag.info(in: v.path) else { return false }
-            return !i.tv && i.tmdb == t.id
+            guard let i = AutoTag.info(in: v.path), !i.tv, i.tmdb == t.id else { return false }
+            return i.holds(model.meta(v)?.id)
         }) { return v }
         return model.movies.first { model.meta($0)?.id == t.id }
     }
@@ -912,11 +913,11 @@ enum RequestPlayback {
     static func series(_ t: CatalogTitle, season: Int, model: AppModel) -> Series? {
         guard t.kind == .tv else { return nil }
         if let s = model.series.first(where: { s in
-            guard let i = AutoTag.info(in: s.path), i.tv, i.tmdb == t.id else { return false }
+            guard let i = AutoTag.info(in: s.path), i.tv, i.tmdb == t.id, i.holds(model.tmdbID(s)) else { return false }
             return season == 0 || i.season == season || (i.season == 0 && (s.season ?? 1) == season)
         }) { return s }
         return model.series.first { s in
-            (s.tmdbId ?? model.seriesMetas[s.path]?.id) == t.id && (season == 0 || max(1, s.season ?? 1) == season)
+            model.tmdbID(s) == t.id && (season == 0 || max(1, s.season ?? 1) == season)
         }
     }
 
@@ -970,7 +971,7 @@ struct CatalogPosterLink: View {
 
     var body: some View {
         // 取消了的当没有；放进了请求中心的，上一次没能添加 / 取消了也写「已加入」（和「全部影片 › 可申请」的横卡一样）
-        let raw = RequestStore.shared.anyStatus(src: item.src, id: item.id) ?? item.req
+        let raw = RequestStore.shared.anyStatus(src: item.src, id: item.id) ?? item.req.map { RequestStore.shared.shown($0) }
         let st = raw?.state == .cancelled ? nil : raw
         let queued = RequestBasket.shared.containsAny(src: item.src, id: item.id)
         let showStatus = st.map { $0.state == .done || $0.state == .active || !queued } ?? false
