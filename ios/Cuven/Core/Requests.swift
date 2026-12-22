@@ -9,7 +9,7 @@ import UserNotifications
 // （/app/requests/batch）。之后请求添加 Worker 接管整条链：推到 PikPak → 云下载 → 清洗（电影留在 /auto，剧集放进 /auto/ram2）→
 // 凑满至少 16 部再一起传到 Dropbox（16 路并行传输、16 路并发核对）→ 就绪。批量传输时请求中心最上面那张卡有动画和进度条（/app/flow）。
 // App 这边只做三件事：发请求、轮询进度（详情页那张五步进度卡）、状态一变发一条本机通知。
-// 通知只在这三处发：进入最终发行审批、已就绪、没能添加（只说结果，不说内部出了什么事）。App 不在前台时靠系统的后台刷新（BGAppRefreshTask）偶尔看一眼，不保证准时。
+// 通知只在这几处发：进入最终发行审批、已就绪、没能添加、暂时没有片源（只说结果，不说内部出了什么事）。App 不在前台时靠系统的后台刷新（BGAppRefreshTask）偶尔看一眼，不保证准时。
 
 /// 索引里的一部片 / 一部剧（还没在片库里），详情页的路由参数
 struct CatalogTitle: Hashable, Sendable {
@@ -796,19 +796,28 @@ final class RequestStore {
 
     // MARK: 后台刷新（App 不在前台时偶尔看一眼，发通知）
 
-    /// 进后台时：还有在跑的请求就排一次后台刷新（系统决定什么时候真的叫醒，最早 15 分钟后）
+    /// 进后台时排一次后台刷新（系统决定什么时候真的叫醒）：
+    /// · 有在跑的请求：最早 15 分钟后；全都要等到以后某一天才接着来的，和下面一样
+    /// · 等片源的（nores：说过「找到后会自动添加，并再次提醒你」）、开着「新片上架通知」的、这一次没问成的：不急，最早 4 小时后
     func scheduleBackgroundRefresh() {
-        guard hasActive || items.contains(where: { $0.stage == "release" && $0.state == .active }) else { return }
+        guard let user, !user.isEmpty else { return }
+        let running = (hasActive && !parked) || items.contains(where: { $0.stage == "release" && $0.state == .active })
+        let waiting = hasActive || mine.contains(where: { $0.state == .failed && $0.hintCode == "nores" })
+        guard running || waiting || failures > 0 || NewTitles.wanted else { return }
         let r = BGAppRefreshTaskRequest(identifier: Self.refreshTask)
-        r.earliestBeginDate = Date(timeIntervalSinceNow: 15 * 60)
+        r.earliestBeginDate = Date(timeIntervalSinceNow: running ? 15 * 60 : 4 * 3600)
         try? BGTaskScheduler.shared.submit(r)
     }
 
     func handleBackgroundRefresh() async {
         let u = user ?? UserDefaults.standard.string(forKey: Self.userKey)
         guard let u, !u.isEmpty else { return }
+        // 系统在后台把 App 重新启动起来时还没有谁调过 start：先记下是谁。以前这时 user 是空的，问回来的被 refresh 当成
+        // 「问的时候换了账户」丢掉：不发通知，也不再排下一次
+        if user == nil { user = u }
         await refresh(user: u)
         scheduleBackgroundRefresh()
+        await NewTitles.checkInBackground()
     }
 }
 

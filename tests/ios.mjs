@@ -1,4 +1,4 @@
-// App（ios/）里几处「不看着就会悄悄坏掉」的地方：跨年时年份不少一节、令牌只给该给的服务器……
+// App（ios/）里几处「不看着就会悄悄坏掉」的地方：跨年时年份不少一节、令牌只给该给的服务器、说了会提醒的真的提醒……
 // 这台机器上编不了整个 App（要 Xcode）：能单独编的那几个文件（只用 Foundation）用 swiftc 真的编出来跑，其余的对着源码查。
 // 用法：node tests/ios.mjs [仓库目录]；找不到 swiftc 时跳过要编的那几项（环境变量 SWIFTC 可以指定在哪）
 import fs from 'node:fs';
@@ -26,7 +26,7 @@ const cut = (src, mark) => {
   return '';
 };
 
-/* 要编的：[用到的文件（剪一段出来编的写 null）, 测试代码, 放在最外层的代码]；最后一起编一次 */
+/* 要编的：[用到的文件（剪一段出来编的写 null）, 测试代码, 它要的替身和剪下来的代码]；各在各的名字空间里，最后一起编一次 */
 const swift = [];
 
 // ── 全部影片：跨了年不少掉 2020 年 ─────────────────────────────────
@@ -103,6 +103,110 @@ ${cut(req, 'static func signed(').replace('private ', '')}
 }`]);
 }
 
+// ── 新片上架通知：开关开着真的会发，不重复 ─────────────────────────
+{
+  const nt = code('Cuven/Core/NewTitles.swift'), st = code('Cuven/Core/Stores.swift'), req = code('Cuven/Core/Requests.swift');
+  ok(/static let notifyKey = NewTitles\.key/.test(code('Cuven/UI/AccountView.swift')) && /forKey: key\)/.test(nt), '「我的」里那个开关就是 NewTitles 看的那一个');
+  ok(/need\.isEmpty \{ metaReady = true; NewTitles\.check\(self\); return \}/.test(st) && (st.match(/NewTitles\.check\(self\)/g) || []).length === 3, '片库、剧集载入完都看一眼（没有新文件名时也看）');
+  ok(/guard save\(Seen\([^\n]*wanted else/.test(cut(nt, 'private static func settle(')), '先记下再发：记不下来就不发，关着只记不发');
+  swift.push([null, `
+    typealias I = NewTitles.Item
+    let now = Relative.date("2026-12-22T08:00:00Z")!
+    func movie(_ id: Int, _ at: String) -> I { I(src: "movie", id: id, season: 0, title: "片\\(id)", added: at) }
+    let a = movie(1, "2026-12-20T08:00:00Z"), b = movie(2, "2026-12-21T08:00:00.123Z"), old = movie(3, "2026-11-01T08:00:00Z")
+    let s1 = I(src: "tv", id: 9, season: 1, title: "剧", added: "2026-12-19T00:00:00Z"), s2 = I(src: "tv", id: 9, season: 2, title: "剧", added: "2026-12-22T00:00:00Z")
+    same(NewTitles.fresh([a, b, s1, s2], seen: ["tv-9-1"], now: now).map(\\.key), ["tv-9-2", "movie-2-0", "movie-1-0"], "没见过的才算，最新的在前；新的一季算新的")
+    same(NewTitles.fresh([a, b], seen: ["movie-1-0", "movie-2-0"], now: now).count, 0, "说过的不再说")
+    same(NewTitles.fresh([movie(1, "2026-12-22T07:00:00Z")], seen: ["movie-1-0"], now: now).count, 0, "换成更好的版本不算新片")
+    same(NewTitles.fresh([old, movie(4, "")], seen: [], now: now).count, 0, "老片子改认了编号、没有入库时间的都不算")
+    same(NewTitles.fresh([a, movie(1, "2026-12-21T00:00:00Z")], seen: [], now: now).count, 1, "同一部有两个文件只说一次")
+    same(s2.name, "《剧》第 2 季", "剧集带第几季")
+    same(NewTitles.text([a.name]), "《片1》已上架，现在可以观看。", "一部")
+    same(NewTitles.text(["《甲》", "《乙》", "《丙》"]), "《甲》、《乙》、《丙》已上架，现在可以观看。", "三部全写")
+    same(NewTitles.text(["《甲》", "《乙》", "《丙》", "《丁》"]), "《甲》、《乙》、《丙》等影片已上架，现在可以观看。", "再多写「等影片」，不写数")
+  `, `enum RequestStatus { ${cut(req, 'static func key(src: String')} }
+enum Relative {
+    static func date(_ s: String?) -> Date? {
+        let f = ISO8601DateFormatter(), m = ISO8601DateFormatter()
+        m.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return s.flatMap { m.date(from: $0) ?? f.date(from: $0) }
+    }
+}
+enum NewTitles {
+${(/static let window.*/.exec(nt) || [''])[0]}
+${cut(nt, 'struct Item:')}
+${cut(nt, 'static func fresh(')}
+${cut(nt, 'static func text(')}
+}`]);
+
+  // 后台刷新：系统把 App 冷启动起来的那一次也要收得下结果；等片源的、开着新片通知的也接着排
+  swift.push([null, `
+    typealias S = RequestStatus
+    func wake(_ list: [S]?, user: String? = nil, saved: String? = "u_1", on: Bool = false) async -> (RequestStore, Double?) {
+        RequestAPI.answer = list
+        UserDefaults.saved = saved
+        NewTitles.wanted = on
+        BGTaskScheduler.last = nil
+        let s = RequestStore()
+        s.user = user
+        await s.handleBackgroundRefresh()
+        return (s, BGTaskScheduler.last.map { ($0.timeIntervalSinceNow / 60).rounded() })
+    }
+    var (s, at) = await wake([S(stage: "copy", state: .active)])
+    ok(s.mine.count == 1, "冷启动：问回来的不丢（通知在 apply 里发）")
+    same(at, 15, "有在跑的：一刻钟后再看")
+    (s, at) = await wake([S(stage: "failed", state: .failed, hintCode: "nores")])
+    same(at, 240, "等片源的：说过会再次提醒，也接着看")
+    (s, at) = await wake([S(stage: "queued", state: .active, resumes: Date(timeIntervalSinceNow: 5 * 86_400))])
+    same(at, 240, "要等到以后哪一天的：不用一刻钟看一次")
+    (s, at) = await wake([S(stage: "failed", state: .failed, hintCode: "nores_end"), S(stage: "done", state: .done)])
+    same(at, nil, "都有结果了、新片通知关着：不再排")
+    (s, at) = await wake([], on: true)
+    ok(at == 240 && NewTitles.looked == 5, "开着新片上架通知：没有请求也接着排，每次都看一眼片库")
+    (s, at) = await wake(nil)
+    same(at, 240, "这一次没问成：过几个小时再看")
+    (s, at) = await wake([S(stage: "copy", state: .active)], saved: nil, on: true)
+    ok(s.mine.isEmpty && at == nil, "没登录：什么都不做")
+  `, `struct RequestStatus: Sendable {
+    enum State { case active, done, failed, cancelled }
+    var stage: String, state: State, hintCode: String? = nil, resumes: Date? = nil
+}
+struct Down: Error {}
+enum RequestAPI {
+    nonisolated(unsafe) static var answer: [RequestStatus]?
+    static func mine(user: String, etag: String?) async throws -> (items: [RequestStatus]?, etag: String?) {
+        guard let answer else { throw Down() }
+        return (answer, "t")
+    }
+}
+final class UserDefaults: Sendable {
+    static let standard = UserDefaults()
+    nonisolated(unsafe) static var saved: String?
+    func string(forKey: String) -> String? { Self.saved }
+}
+enum NewTitles {
+    nonisolated(unsafe) static var wanted = false
+    nonisolated(unsafe) static var looked = 0
+    static func checkInBackground() async { looked += 1 }
+}
+final class BGAppRefreshTaskRequest { var earliestBeginDate: Date?; init(identifier: String) {} }
+final class BGTaskScheduler: Sendable {
+    static let shared = BGTaskScheduler()
+    nonisolated(unsafe) static var last: Date?
+    func submit(_ r: BGAppRefreshTaskRequest) throws { Self.last = r.earliestBeginDate }
+}
+@MainActor final class RequestStore {
+    static let refreshTask = "t", userKey = "k"
+    var items: [RequestStatus] = [], mine: [RequestStatus] = [], user: String?, etag: String?, refreshing = false, failures = 0
+    func apply(_ list: [RequestStatus]) { items = list; mine = list }
+${cut(req, 'var hasActive: Bool {')}
+${cut(req, 'private var parked: Bool {')}
+${cut(req, 'func refresh(user: String)')}
+${cut(req, 'func scheduleBackgroundRefresh()')}
+${cut(req, 'func handleBackgroundRefresh()')}
+}`]);
+}
+
 // ── 把能单独编的那几个文件编出来跑一遍 ─────────────────────────────
 {
   const cc = [process.env.SWIFTC, 'swiftc'].filter(Boolean).find(c => spawnSync(c, ['--version']).status === 0);
@@ -118,7 +222,9 @@ nonisolated(unsafe) var pass = 0
 nonisolated(unsafe) var fail = 0
 func ok(_ c: Bool, _ n: String) { if c { pass += 1 } else { fail += 1; print("✗", n) } }
 func same<T: Equatable>(_ a: T, _ b: T, _ n: String) { ok(a == b, a == b ? n : "\\(n)：要 \\(b)，得到 \\(a)") }
-${swift.map(([, body, top], i) => `${top || ''}\nfunc t${i}() async {${body}}\nawait t${i}()`).join('\n')}
+/// 界面文案：测试里不查英文表
+func L(_ s: String) -> String { s }
+${swift.map(([, body, top], i) => `enum T${i} {\n${top || ''}\n@MainActor static func run() async {${body}}\n}\nawait T${i}.run()`).join('\n')}
 print("swift \\(pass) \\(fail)")
 `);
     const files = [...new Set(swift.map(([f]) => f).filter(Boolean))].map(f => path.join(ROOT, 'ios', f)).filter(f => fs.existsSync(f));

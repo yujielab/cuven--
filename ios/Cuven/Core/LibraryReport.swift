@@ -49,10 +49,15 @@ enum LibraryReport {
 }
 
 extension AppModel {
-    /// 要报的片库（键名见后台 lrParse）；这一次还没从服务器取到片库或剧集、还有文件名在问资料：nil（等齐了再报，不报半份）
+    /// 这一次打开 App 片库、剧集都从服务器取到了，文件名的资料也都问完了（没有还在问的）
+    var libraryComplete: Bool {
+        guard libraryFetched, seriesFetched, !videos.isEmpty, !series.isEmpty else { return false }
+        return !videos.contains(where: { metas[$0.name] == nil && !hidden.contains($0.name) })
+    }
+
+    /// 要报的片库（键名见后台 lrParse）；还没取齐：nil（等齐了再报，不报半份）
     func libraryReportBody() -> [String: Any]? {
-        guard libraryFetched, seriesFetched, !videos.isEmpty, !series.isEmpty else { return nil }
-        if videos.contains(where: { metas[$0.name] == nil && !hidden.contains($0.name) }) { return nil }
+        guard libraryComplete else { return nil }
 
         // 电影：同一个 TMDB 编号的文件归到一起。App 只显示规格最高的那一份（derive），别的几份就是重复的
         var groups: [Int: [Video]] = [:]

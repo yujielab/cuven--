@@ -671,7 +671,7 @@ final class AppModel {
         // 缺的按现在要的那种语言算：英文界面里只有中文那份的也算缺（先拿中文那份垫着显示，英文的问到了换上）
         let lang = ContentLanguage.current
         let need = videos.map(\.name).filter { !metaPair.has($0, english: lang != nil) && !hidden.contains($0) }
-        if need.isEmpty { metaReady = true; return }
+        if need.isEmpty { metaReady = true; NewTitles.check(self); return }
         let chunks = stride(from: 0, to: need.count, by: 80).map { Array(need[$0..<min($0 + 80, need.count)]) }
         var i = 0
         while i < chunks.count {
@@ -697,6 +697,8 @@ final class AppModel {
         let left = videos.contains { !metaPair.has($0.name, english: nowEnglish) && !hidden.contains($0.name) }
         // 看要不要把片库报给后台（自动拉片、片库体检用；LibraryReport.swift）：还有文件名没问到资料的它自己不报
         LibraryReport.maybeSend(self)
+        // 「新片上架通知」：多了哪几部（NewTitles.swift；没取齐时它自己等下一次）
+        NewTitles.check(self)
         if left && metaRound < 3 && !metaRetryPending {
             metaRound += 1
             // 没回答的过 8 秒再问：在后台等，不让调用的地方（下拉刷新、「立即播放」刚发行的片子）跟着多等 8 秒、三轮就是半分钟
@@ -791,6 +793,7 @@ final class AppModel {
         }
         saveSeriesMetas()
         LibraryReport.maybeSend(self)
+        NewTitles.check(self)
     }
 
     /// 片库上报里的片名一律用中文那份资料（后台控制台是中文的；英文界面里 metas 是英文的）

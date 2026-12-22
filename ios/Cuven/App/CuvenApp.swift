@@ -89,7 +89,8 @@ struct CuvenApp: App {
         .backgroundTask(.urlSession(Precache.sessionID)) {
             await Precache.shared.handleBackgroundWake()
         }
-        // 请求添加：App 不在前台时系统偶尔叫醒一次，看看进度有没有变，变了发本机通知（RequestStore）
+        // 请求添加：App 不在前台时系统偶尔叫醒一次，看看进度有没有变，变了发本机通知（RequestStore）；
+        // 开着「新片上架通知」的顺便看一眼片库（NewTitles）
         .backgroundTask(.appRefresh(RequestStore.refreshTask)) {
             await RequestStore.shared.handleBackgroundRefresh()
         }

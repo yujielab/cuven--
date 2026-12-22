@@ -259,7 +259,7 @@ struct AccountView: View {
     /// 顶上那一截的颜色：头像的主色（取不到是紫色）
     @State private var tint = AccountPalette.fallback
 
-    static let notifyKey = "cuven_notify_new_titles"
+    static let notifyKey = NewTitles.key
     @Environment(\.horizontalSizeClass) private var hsc
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// 头部滚出去了多少：只有头部那两小块读它（AccountHeaderFade），整页不跟着每一帧重算
