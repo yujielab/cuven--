@@ -369,7 +369,8 @@ final class LiveStore: SavedLists {
 final class LivePlayback {
     static let shared = LivePlayback()
 
-    enum State: Equatable { case idle, loading, playing, failed(String) }
+    /// paused：被别处叫停的（hush）。人在系统播放器里自己按的暂停不算，还是 playing
+    enum State: Equatable { case idle, loading, playing, paused, failed(String) }
 
     let player: AVPlayer = {
         let p = AVPlayer()
@@ -383,8 +384,9 @@ final class LivePlayback {
     /// 第几条流（从 1 数，给界面说「换到第 2 条」）
     private(set) var streamNumber = 0
     private(set) var streamCount = 0
-    /// 画中画开着：离开看台的页面也接着放
-    var inPiP = false
+    /// 画中画开着：离开看台的页面也接着放（LivePiP 写）
+    fileprivate(set) var inPiP = false
+    let pip = LivePiP()
 
     // MARK: 字幕（用户要求 2026-12-18「为直播接入字幕」）
     //
@@ -532,13 +534,87 @@ final class LivePlayback {
     @ObservationIgnored private var watchdog: Task<Void, Never>?
     @ObservationIgnored private var token = 0
 
-    func play(_ ch: LiveChannel) {
+    init() {
+        // 影片播放器盖上来了：这边先停（以前开着小窗看直播时点开一部片，两边一起响）
+        NotificationCenter.default.addObserver(forName: .cuvenPlayerPresented, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.hush() }
+        }
+    }
+
+    // MARK: 让出声音
+
+    /// 别处要出声了（影片开播、一起看的等候室、维护那一屏）、退出登录了：先停下来不再出声，画面留着；
+    /// 正在载入的也不会过一会儿又自己放出来。人再点播放接着放。没在放时什么都不做，可以重复叫
+    func hush() {
+        guard state == .loading || state == .playing else { return }
+        watchdog?.cancel()
+        player.pause()
+        state = .paused
+    }
+
+    /// 自己要出声了：影片的画中画、短剧先停。要在自己开始放之前叫：停影片时会反过来把直播、短剧也停一下（hush）
+    private func takeOver() {
+        if PlayerCoordinator.shared.isOpen { PlayerCoordinator.shared.pauseForMaintenance() }
+        ShortPlayback.shared.hush()
+    }
+
+    /// 被叫停以后人又点了这个台：接着放（系统播放器、小窗上的播放键走 controlChanged）
+    func resume() {
+        guard state == .paused, let c = current else { return }
+        // 停着的时候这条流断了：重新要地址
+        if player.currentItem?.status == .failed { return play(c) }
+        takeOver()
+        state = .loading
+        // 停下时地址还没要来：接着等，来了就放
+        guard player.currentItem != nil else { return }
+        player.play()
+        watch(index, token)
+    }
+
+    // MARK: 看台页在不在屏上
+
+    /// 在屏上的看台页，每页一个编号：换页时新的一页可能比旧的先报到，只记「在 / 不在」会把新的当成没了
+    @ObservationIgnored private var pages: Set<UUID> = []
+    /// 最近那一页是从哪一串里点进来的、怎么把看台页推回来（小窗点「还原」时看台页可能已经关了）
+    @ObservationIgnored private var lastPage: (context: [String], open: (LiveWatchTarget) -> Void)?
+
+    func pageShown(_ page: UUID, context: [String], open: @escaping (LiveWatchTarget) -> Void) {
+        pages.insert(page)
+        lastPage = (context, open)
+    }
+
+    /// 看台页走了：画中画开着就让它接着放
+    func pageHidden(_ page: UUID) {
+        pages.remove(page)
+        stopIfUnseen()
+    }
+
+    func isShown(_ page: UUID) -> Bool { pages.contains(page) }
+
+    fileprivate var pageVisible: Bool { !pages.isEmpty }
+
+    /// 没有看台页、也没有小窗了：停播（不然只剩声音，屏幕上没有地方能停）
+    fileprivate func stopIfUnseen() {
+        if pages.isEmpty, !inPiP { stop() }
+    }
+
+    /// 把正在放的这个台的看台页推回来
+    fileprivate func reopenPage() {
+        guard let ch = current, let p = lastPage else { return }
+        p.open(LiveWatchTarget(id: ch.id, context: p.context))
+    }
+
+    // MARK: 放
+
+    /// quiet：先停着，人点了播放再放（看台页自己又出来了、影片还开着小窗：不抢它的声音）
+    func play(_ ch: LiveChannel, quiet: Bool = false) {
+        if !quiet { takeOver() }
         // 遥测：打开直播频道
         Telemetry.shared.event("open_live", ch.id)
         token += 1
         let mine = token
         current = ch
-        state = .loading
+        state = quiet ? .paused : .loading
         streamNumber = 0
         streamCount = 0
         stopItem()
@@ -590,9 +666,31 @@ final class LivePlayback {
     }
 
     private func controlChanged(_ i: Int, _ mine: Int) {
-        guard mine == token, index == i, player.timeControlStatus == .playing else { return }
-        state = .playing
+        guard mine == token, index == i else { return }
+        switch player.timeControlStatus {
+        case .playing:
+            // 被叫停以后人点了播放（系统播放器、小窗上的键）：这时才又轮到这边出声
+            if state == .paused { takeOver() }
+            state = .playing
+            watchdog?.cancel()
+        case .waitingToPlayAtSpecifiedRate where state == .paused:
+            // 点了播放、还要等数据：照载入算，等太久照样换下一条
+            takeOver()
+            state = .loading
+            watch(i, mine)
+        default:
+            break
+        }
+    }
+
+    /// 12 秒还没放起来就换下一条
+    private func watch(_ i: Int, _ mine: Int) {
         watchdog?.cancel()
+        watchdog = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(12))
+            guard let self, !Task.isCancelled, self.state == .loading else { return }
+            self.fail(i, mine)
+        }
     }
 
     private func start(_ i: Int, _ mine: Int) {
@@ -626,14 +724,81 @@ final class LivePlayback {
         failObs = NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main) { [weak self] _ in
             Task { @MainActor [weak self] in self?.fail(i, mine) }
         }
-        state = .loading
+        // 要地址的时候被叫停了：先挂上，不放，也不算超时；人点了播放再放
+        let hold = state == .paused
+        if !hold { state = .loading }
         player.replaceCurrentItem(with: item)
-        player.play()
+        if !hold { player.play() }
         loadCaptions(item, i, mine)
-        watchdog = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(12))
-            guard let self, !Task.isCancelled, self.state != .playing else { return }
-            self.fail(i, mine)
+        if !hold { watch(i, mine) }
+    }
+}
+
+/// 直播的画中画。系统播放器的 delegate 是弱引用：以前挂的是看台页自己的那个，页面一关它跟着没了，小窗关没关再也没人说，
+/// inPiP 一直是 true——从此看完哪个台按返回都不停播，屏幕上又没有地方能停，要重启 App。现在由 LivePlayback 这个单例拿着
+@MainActor
+final class LivePiP: NSObject, AVPlayerViewControllerDelegate {
+    /// 开着小窗的那个系统播放器：看台页关了也留着它，小窗才有着落
+    private var held: AVPlayerViewController?
+    /// 点了「还原」，正在把看台页请回来：这期间小窗没了不算没人看
+    private(set) var restoring = false
+
+    func playerViewControllerWillStartPictureInPicture(_ playerViewController: AVPlayerViewController) {
+        held = playerViewController
+        LivePlayback.shared.inPiP = true
+    }
+
+    func playerViewController(_ playerViewController: AVPlayerViewController, failedToStartPictureInPictureWithError error: any Error) {
+        closed(playerViewController)
+    }
+
+    func playerViewControllerDidStopPictureInPicture(_ playerViewController: AVPlayerViewController) {
+        closed(playerViewController)
+    }
+
+    private func closed(_ vc: AVPlayerViewController) {
+        // 开着小窗又在另一个看台页里开了一个：旧的那个收起来不算
+        guard held === vc else { return }
+        held = nil
+        LivePlayback.shared.inPiP = false
+        if !restoring { LivePlayback.shared.stopIfUnseen() }
+    }
+
+    /// 小窗点了「还原」：看台页在屏上就直接收；不在的先请回来，等它出来了再收（以前什么都不发生，小窗没了、声音还在）
+    func playerViewController(_ playerViewController: AVPlayerViewController,
+                              restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) {
+        let live = LivePlayback.shared
+        guard !live.pageVisible else {
+            completionHandler(true)
+            return
         }
+        restoring = true
+        Task { @MainActor in
+            // 看台页只在主页那一栈里。人在别的标签时它可能还在那儿：切回去就出来了；一会儿没出来，是已经关了，再推一页
+            AppNav.shared.go(.home)
+            await self.pageAppears(within: 4)
+            if !live.pageVisible {
+                live.reopenPage()
+                await self.pageAppears(within: 20)
+            }
+            self.restoring = false
+            completionHandler(true)
+            // 小窗已经没了、页面却没出来：照关掉收拾
+            live.stopIfUnseen()
+        }
+    }
+
+    /// 等看台页出来，最多等几个 50 毫秒
+    private func pageAppears(within n: Int) async {
+        for _ in 0..<n where !LivePlayback.shared.pageVisible { try? await Task.sleep(for: .milliseconds(50)) }
+    }
+}
+
+extension PlayerCoordinator {
+    /// 影片还开着吗（缩成小窗也算）。它正在收起来时，底下那一页就已经又出来了：先等它收完（最多一秒）。
+    /// 看台页、看短剧的那一页自己又出来时问一下：不然影片刚缩成小窗，就被底下那一页又放起来、把它停掉
+    func stillOpen() async -> Bool {
+        for _ in 0..<20 where isOpen { try? await Task.sleep(for: .milliseconds(50)) }
+        return isOpen
     }
 }

@@ -841,9 +841,10 @@ final class ShortPlayback {
         saveProgress(push: false)
     }
 
-    /// 自己要出声了：影片的画中画先停。要在自己开始放之前叫：停影片时会反过来把直播、短剧也停一下（hush）
+    /// 自己要出声了：影片的画中画、直播的小窗先停。要在自己开始放之前叫：停影片时会反过来把直播、短剧也停一下（hush）
     private func takeOver() {
         if PlayerCoordinator.shared.isOpen { PlayerCoordinator.shared.pauseForMaintenance() }
+        LivePlayback.shared.hush()
     }
 
     /// 停着的接着放（人点了播放；切出去再回来）
