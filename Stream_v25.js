@@ -3,6 +3,8 @@
  *
  * v25.38 —— 网页「即将加入 › 加入时邮件提醒我」又存得下了：v25.34 收紧编号的时候漏了网页发的 np-<TMDB 编号>，全被拒收，网页还照样说已设置
  *   · 点进额外电影文件夹（/ram-pack1）下面的文件夹又列得出来了：App 和网页发的是切掉 /ram 剩下的 -pack1/…，v25.34 起一律回 404
+ *   · 自动清理：留下的那份只在以前送达过的 Dropbox 里、要删的在片库自己的号里 → 不删（那个号的授权哪天没了，片子就彻底没了）
+ *
  * v25.37 —— 接传输的 Dropbox 时，Dropbox 换令牌那边一时出错（5xx、限流）不再说成「重新授权」：后台会当成要人去弄的，先不往 Dropbox 传新片
  *   · 自检页真的去问一次 TMDB 的钥匙还认不认（一小时一次），不认了打 ⚠️，后台会提醒；以前只看变量填没填
  *
@@ -4923,6 +4925,15 @@ async function dbxHome(env, path) {
   }
   return undefined;
 }
+/** v25.38：留下的那份只在以前送达过的号里、要删的不在同一个号里 → 回一句为什么不删。那个号的授权哪天没了，留下的那份就放不了（oldDead），
+ *  片库自己号里的这份再一删，片子就彻底没了。问不清楚就抛 */
+async function cleanOldHome(env, keep, drop) {
+  if (!dbxSides(env, keep).some(x => x && x.old)) return '';
+  const k = await dbxHome(env, keep);
+  if (!k || !k.old) return '';
+  const d = await dbxHome(env, drop);
+  return d && d.key === k.key ? '' : `留下的那份在以前送达过的 Dropbox（${k.label || '以前那个号'}）里，那个号的授权没了就放不了：不删`;
+}
 
 /** Dropbox 里叫这个名字的文件夹（search_v2，只看名字）：加文件夹时路径写错了，告诉后台同名的在哪儿 */
 async function dbxFindFolders(env, name) {
@@ -6739,8 +6750,11 @@ async function libClean(env, ctx, b) {
       }
     }
     // 要现场看文件、量片长、问 TMDB 的放最后：最多 4 对一起，时间到了剩下的下一轮再来
-    const got = await parallel(pairs.map(x => async () => (late() ? { why: '这一次没来得及核对，下一轮接着', later: 1 }
-      : cleanSameFilm({ ...x.keep, name: x.keep.name || '', up: x.ups[0] }, { ...x.d, name: x.d.name || '', up: x.ups[1] }, ask, runs, env))), 4);
+    const got = await parallel(pairs.map(x => async () => {
+      if (late()) return { why: '这一次没来得及核对，下一轮接着', later: 1 };
+      const far = await cleanOldHome(env, x.keep.path, x.d.path);
+      return far ? { why: far, month: 1 } : cleanSameFilm({ ...x.keep, name: x.keep.name || '', up: x.ups[0] }, { ...x.d, name: x.d.name || '', up: x.ups[1] }, ask, runs, env);
+    }), 4);
     pairs.forEach(({ keep, d, held }, i) => {
       const r = got[i] instanceof Error || !got[i] ? { why: '核对的时候出错了，先不删', later: 1 } : got[i];
       if (r.relist) relist = true;
@@ -6797,7 +6811,7 @@ async function libClean(env, ctx, b) {
         let q;
         try { q = await cleanSeasonScan(o, env); } catch { split = '同一季还有别的目录，这会儿列不出来，先不删'; break; }
         if (!q.loose && q.sns.size < 2 && q.have.size >= want && (o.declared || q.have.size) === want && !cleanOdd(o, q) && [...have].every(x => q.have.has(x)) && !cleanTiny(q, r).length && !await cleanSameSeason(s, o, show)) {
-          other = cleanSameCut(cleanRel(o.path, roots), rel, q.tongue, r.tongue);
+          other = cleanSameCut(cleanRel(o.path, roots), rel, q.tongue, r.tongue) || await cleanOldHome(env, o.path, s.path).catch(() => '这会儿问不到它在哪个 Dropbox 里');
           if (!other) { full = { q, s: o, path: o.path }; break; }
         }
         if (q.newest && Date.now() - q.newest < CLEAN_QUIET_MS) fresh = true;
@@ -6914,6 +6928,8 @@ async function libClean(env, ctx, b) {
         if (ds.remux && !ks.remux && Math.floor(ds.hi / 1000) >= Math.floor(ks.lo / 1000)) { held('要删的是 REMUX（原盘无损），留下的是同分辨率的压制版：不自动删'); continue; }
         if (ks.lo === ds.hi && ks.size * 2 < ds.size) { held('规格写得一样，但留下的那份小了一半以上'); continue; }
         if (!ds.newest || !ks.newest || Date.now() - Math.max(ds.newest, ks.newest) < CLEAN_QUIET_MS) { held('3 天内还有新文件，可能还在传'); continue; }
+        const far = await cleanOldHome(env, keep.path, s.path).catch(() => '这会儿问不到留下的那份在哪个 Dropbox 里，先不删');
+        if (far) { held(far); continue; }
         const ep = await cleanSameEp(keep, ks, s, ds, runs, env);
         if (ep) { held(ep.why); continue; }
         n++;
