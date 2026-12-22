@@ -3242,7 +3242,7 @@ env.DB.prepare = prepSt;
   };
   const [, vj] = await call('GET', '/version');
   /* 2.9 改了：VER 是 tj 2.9；3.0 又改成 tj 3.0（下面几条都按 vj.ver 比，部署前的 tj 2.8 缓存照旧不用） */
-  ok(vj && vj.ver === 'tj 3.5.5', 'VER 是 tj 3.5.5', vj);
+  ok(vj && vj.ver === 'tj 3.5.6', 'VER 是 tj 3.5.6', vj);
 
   /* 部署之前（tj 2.8）这一个小时里缓存下的：目录页一格一份（宽的、还新鲜）、默认参数拼好的回包。key 和 2.8 算出来的一模一样。
      影片库已经是认 ystrict 的（strict = true）= README 写的顺序：先影片库 v7.3、再 tj 2.8.1 */
@@ -5049,6 +5049,30 @@ env.DB.prepare = prepSt;
   ok(copies(t0).length === 1 && row(al).d.wait === 'pktraffic' && !kv('pk:traffic').web && (await state()).pkTraffic.webdav === 0, '3.5.3：要的 WebDAV、实际走的原生（from）→ 不记成 WebDAV 被拦，也不来回撞', { n: copies(t0).length, t: kv('pk:traffic'), r: row(al) });
   W.hook = null;
 
+  /* 3.5.6 关联应用的用量：线上 12-22 的真实结构 */
+  await setup();
+  const real = (used, limit = T) => { const o = { total_assets: 0, assets: 0, size: 0 }, d = { total_assets: 0, assets: used, size: used };
+    return { transfer: { download: o }, base: { download: { total_assets: 4 * T, assets: used } }, apps_summary: { offline: { ...o, total_assets: 10995116277760 }, download: { total_assets: limit, assets: used, size: used }, upload: { ...o, total_assets: 274877906944 }, download_daily: o }, clients: [{ offline: o, download: d, upload: o, sessions: [{ offline: o, download: d, upload: o }] }] }; };
+  W.quota = real(9105710118720);
+  await tick();
+  let qa = (await state()).pkQuota;
+  ok(qa.apps && qa.apps.used === 9105710118720 && qa.apps.limit === T && qa.apps.at > 0 && qa.apps.free === true && qa.appsRaw === undefined, '3.5.6：关联应用用了多少 / 上限；超 8 倍没量到慢 → free', qa);
+  W.quota = real(T * 1.1); W.quota.clients[0].name = 'rclone'; advance(H); await tick();
+  qa = (await state()).pkQuota;
+  ok(qa.apps && Math.abs(qa.apps.used - T * 1.1) < 2, '3.5.6：下一次读到新的数就换', qa.apps);
+  ok(qa.apps && !qa.apps.free, '3.5.6：不到 1.3 倍没有 free', qa.apps);
+  setKv('pk:slow', { obs: [[Date.now(), 'webdav', 'r1#0', 90000]] }); W.quota = real(3 * T); advance(H); await tick();
+  ok(!(await state()).pkQuota.apps.free, '3.5.6：超了、这一天里量到过慢 → 不说「没真的限」');
+  W.quota = real(3 * T, 0); advance(H); await tick();
+  ok((await state()).pkQuota.apps === null, '3.5.6：上限是 0 → 不带');
+  W.quota = real(3 * T); advance(H); await tick(); delete W.quota.apps_summary; advance(H); await tick();
+  ok((await state()).pkQuota.apps === null && (await state()).pkQuota.src === 'pikpak', '3.5.6：字段没了 → 不带，别的照旧');
+  W.quota = real(3 * T); advance(H); await tick();
+  const had = (await state()).pkQuota.apps; W.quota = null;
+  const q0 = kv('pk:quota'); setKv('pk:quota', { ...q0, apps: { ...q0.apps, at: Date.now() - 32 * 24 * H } });
+  ok(had && (await state()).pkQuota.apps === null, '3.5.6：跨月了、还没重新读到 → 当没有', had);
+  W.quota = null;
+
   /* 放回去有节奏、有上限 */
   await setup();
   const many = Array.from({ length: 5 }, (_, i) => ins('failed', { item: 'Many' + i + '.mkv', kind: 'file', tag: '', lastStage: 'verify', code: 'pk_traffic', revc: i === 0 ? { pk_traffic: 5 } : {} }, { since: Date.now() - 2 * H + i }));
@@ -5092,7 +5116,7 @@ env.DB.prepare = prepSt;
   W.quota.apps_summary = { total: '1099511627776', used: 123, user_id: 'u-998877', list: [{ name: 'rclone', app_id: 'YNxT9w7GMdWvEOKaXXXXXXXXXX', used: '555', email: 'a@b.com', note: 'secret words', expire_time: '2027-01-01T00:00:00Z' }] };
   W.quota.clients = { YNxT9w7GMdWvEOKa: { type: 'webdav', assets: 7, access_token: 'tok', nick: 'someone@x.com' }, title: 'me@x.com' };
   advance(H); await tick();
-  const ar = (await state()).pkQuota.appsRaw;
+  const ar = kv('pk:quota').appsRaw;
   ok(JSON.stringify(JSON.parse(ar)) === JSON.stringify({ apps_summary: { total: '1099511627776', used: 123, list: [{ name: 'rclone', used: '555', expire_time: '2027-01-01T00:00:00Z' }] }, clients: { '#1': { type: 'webdav', assets: 7 } } }), '3.5.3：关联应用的用量存一份原样的，编号、口令、邮箱、别的文字都不留', ar);
   const q3 = (await state()).pkQuota;
   ok(q3.src === 'pikpak' && q3.used === T && q3.resetAt === 0 && q3.expireAt > 0 && /transfer/.test(q3.raw), '3.4.3：额度：挨个找有数的那一层；会员到期不当成重置', q3);
