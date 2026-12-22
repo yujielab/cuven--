@@ -133,7 +133,7 @@ globalThis.fetch = async (input, init = {}) => {
 
 const exp = Math.floor(Date.now() / 1000) + 3600;
 const cookie = `auth=${exp}.${crypto.createHmac('sha256', H.SECRET).update(`sess|${exp}`).digest('hex')}`;
-const get = async (u) => { const r = await H.call(u, 'GET', { Cookie: cookie }); return { status: r.status, body: await r.json().catch(() => null) }; };
+const get = async (u, h = {}) => { const r = await H.call(u, 'GET', { Cookie: cookie, ...h }); return { status: r.status, body: await r.json().catch(() => null) }; };
 const admin = async (sub, method = 'GET', body, token = H.env.OS_ADMIN_TOKEN) => {
   const r = await H.worker.fetch(new Request(`https://w.test/api/admin/lib/${sub}`, { method, headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
     body: body ? JSON.stringify(body) : undefined }), H.env, H.ctx);
@@ -143,7 +143,7 @@ const admin = async (sub, method = 'GET', body, token = H.env.OS_ADMIN_TOKEN) =>
 };
 const clean = b => admin('clean', 'POST', b);
 const allPaths = async () => ((await get('/api/all')).body?.videos || []).map(v => v.path).sort();
-const tvList = async () => ((await get('/api/tv?refresh=1')).body?.series || []);
+const tvList = async () => ((await get('/api/tv?refresh=1', { authorization: 'Bearer ' + H.env.OS_ADMIN_TOKEN })).body?.series || []);   // v25.34：带后台口令的强制重列不限次数
 const has = p => D.files.has(p.toLowerCase());
 const why = (r, p) => ((r.body?.held || []).find(x => x.path === p) || {}).why || '';
 

@@ -69,7 +69,7 @@ globalThis.fetch = async (input, init = {}) => {
 const exp = Math.floor(Date.now() / 1000) + 3600;
 const cookie = `auth=${exp}.${crypto.createHmac('sha256', H.SECRET).update(`sess|${exp}`).digest('hex')}`;
 const app = async (u, method = 'GET', body) => {
-  const r = await H.worker.fetch(new Request('https://w.test' + u, { method, headers: { Cookie: cookie, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }), H.env, H.ctx);
+  const r = await H.worker.fetch(new Request('https://w.test' + u, { method, headers: { Cookie: cookie, 'content-type': 'application/json', ...(/refresh/.test(u) ? { authorization: 'Bearer ' + H.env.OS_ADMIN_TOKEN } : {}) }, body: body ? JSON.stringify(body) : undefined }), H.env, H.ctx);
   const out = await r.json().catch(() => null); await settle(); return out;
 };
 const admin = async (sub, method = 'GET', body, token = H.env.OS_ADMIN_TOKEN) => {

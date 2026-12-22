@@ -566,7 +566,8 @@ enum Route: Hashable {
     case catalog(CatalogTitle)
     /// 「全部影片」的分类页：可立即播放 / 可申请 × 电影 / 剧集（FilmCategoryPage.swift）
     case filmCategory(FilmCategory)
-    /// 同一种分类页，只看某一年的：全部影片里那一年的「电影 ›」「剧集 ›」（用户要求：按钮挪到每一年的小标题上）
+    /// 同一种分类页，只看某一年的：全部影片里那一年的「电影 ›」「剧集 ›」（用户要求：按钮挪到每一年的小标题上）；
+    /// 年份是 FilmYears.earlier 时是最后那一节「更早」
     case filmYear(FilmCategory, Int)
     /// 直播（UI/LiveViews.swift）：首页、某个国家 / 分类 / 收藏 / 最近的频道列表、看某个台
     case live
@@ -602,6 +603,8 @@ enum FilmCategory: String, CaseIterable, Hashable, Sendable {
     /// 只看某一年的那一页（全部影片里那一年的「电影 ›」「剧集 ›」）：大标题；nil 就是全部年份的那一页
     func title(year: Int?) -> String {
         guard let year else { return title }
+        // 全部影片最后那一节「更早」（只有可立即播放的有）
+        if year == FilmYears.earlier { return series ? L("更早 · 剧集") : L("更早 · 电影") }
         // 一种一句整话（不拿「电影 / 剧集」去拼）：英文的词序、大小写和中文不一样
         switch self {
         case .playableMovie: return L("\(year) · 电影")
@@ -614,6 +617,10 @@ enum FilmCategory: String, CaseIterable, Hashable, Sendable {
     /// 大标题下那一句灰字（只看某一年的那一页）
     func blurb(year: Int?) -> String {
         guard let year else { return blurb }
+        if year == FilmYears.earlier {
+            return series ? L("片库中 \(FilmYears.oldest) 年以前上映的全部剧集，新上映的在前。")
+                : L("片库中 \(FilmYears.oldest) 年以前上映的全部电影，新上映的在前。")
+        }
         switch self {
         case .playableMovie: return L("片库中 \(year) 年上映的全部电影，新加入的在前。")
         case .playableSeries: return L("片库中 \(year) 年上映的全部剧集，新加入的在前。")

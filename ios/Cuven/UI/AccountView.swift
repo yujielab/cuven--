@@ -259,7 +259,7 @@ struct AccountView: View {
     /// 顶上那一截的颜色：头像的主色（取不到是紫色）
     @State private var tint = AccountPalette.fallback
 
-    static let notifyKey = "cuven_notify_new_titles"
+    static let notifyKey = NewTitles.key
     @Environment(\.horizontalSizeClass) private var hsc
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// 头部滚出去了多少：只有头部那两小块读它（AccountHeaderFade），整页不跟着每一帧重算
@@ -280,8 +280,11 @@ struct AccountView: View {
                     // 组与组之间 34 → 窄屏 44、宽屏 52（用户要求「保持一定的留白，整个界面看上去不会拥挤」）：
                     // 以前一张卡的底和下一个组名只隔 34，组名读着像贴在上一张卡下面
                     VStack(alignment: .leading, spacing: hsc == .compact ? 44 : 52) {
-                        // 个人资料卡（账户页移植（网页版）：网页版账户页的第一张卡）
-                        ProfileCard { profileSheet = $0 }
+                        // 个人资料卡（账户页移植（网页版）：网页版账户页的第一张卡）；签名最后 48 小时上面多一张
+                        VStack(alignment: .leading, spacing: 18) {
+                            signatureNotice
+                            ProfileCard { profileSheet = $0 }
+                        }
                         // 网络（网页版的第二张卡：45 根竖条的滑块，在 iOS 上管正片缓冲多少秒，AccountUsage.swift）；
                         // Cuven Pass Pro（影片经加速节点传输，AccountPassPro.swift）并在这张卡里（用户要求）
                         NetworkSpeedCard()
@@ -419,6 +422,20 @@ struct AccountView: View {
     }
 
     // MARK: 各组
+
+    /// 重签的签名快到期了（SignatureExpiry）：过期以后 App 打不开，所以放在最上面；平时没有这一张
+    @ViewBuilder
+    private var signatureNotice: some View {
+        if let end = SignatureExpiry.soon() {
+            AccountCard {
+                AccountRow(icon: "exclamationmark.circle", title: L("App 签名即将到期"), subtitle: SignatureExpiry.text(end), subtitleLines: 3) {
+                    EmptyView()
+                }
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("account-signature")
+        }
+    }
 
     /// 观看：点进去是整页清单（在这一页里推进去）。行里不写「共 N 部」（用户要求全局去掉影片计数）
     private var watchingGroup: some View {

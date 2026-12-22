@@ -195,14 +195,23 @@ enum SignedEntitlements {
         return nil
     }
 
-    static func profile() -> [String: Any]? {
+    static func profile() -> [String: Any]? { provisioning()?["Entitlements"] as? [String: Any] }
+
+    /// 同一份文件里写着签名什么时候到期（ExpirationDate；SignatureExpiry 用）。没有这份文件是 nil
+    static func expiration() -> Date? { provisioning()?["ExpirationDate"] as? Date }
+
+    private static func provisioning() -> [String: Any]? {
         guard let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
-              let data = try? Data(contentsOf: url),
-              let start = data.range(of: Data("<?xml".utf8)),
+              let data = try? Data(contentsOf: url) else { return nil }
+        return plist(inProfile: data)
+    }
+
+    /// CMS 里包着的那一份 plist
+    static func plist(inProfile data: Data) -> [String: Any]? {
+        guard let start = data.range(of: Data("<?xml".utf8)),
               let end = data.range(of: Data("</plist>".utf8), in: start.lowerBound..<data.endIndex) else { return nil }
         let xml = data.subdata(in: start.lowerBound..<end.upperBound)
-        let plist = (try? PropertyListSerialization.propertyList(from: xml, format: nil)) as? [String: Any]
-        return plist?["Entitlements"] as? [String: Any]
+        return (try? PropertyListSerialization.propertyList(from: xml, format: nil)) as? [String: Any]
     }
 
     /// SuperBlob（大端）：magic 0xfade0cc0、长度、块数，后面每块 (类型, 偏移)；权限块 magic 0xfade7171、长度，后面是 XML plist
