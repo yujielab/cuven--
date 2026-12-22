@@ -66,7 +66,7 @@ final class FeedbackCenter {
     static let shared = FeedbackCenter()
     /// 「晃动 iPhone 报告问题」（默认开）
     static let shakeKey = "cuven_shake_feedback"
-    static let endpoint = URL(string: "https://feedback.cuven.us/report")!
+    static let endpoint = URL(string: Backend.feedbackReport)!
 
     /// 报告里要写的 App 状态（App 起来时挂上）
     @ObservationIgnored weak var model: AppModel?

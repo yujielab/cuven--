@@ -246,8 +246,8 @@ enum RequestAPIError: LocalizedError {
 
 /// tj.cuven.us 的 App 接口
 enum RequestAPI {
-    static let host = "tj.cuven.us"
-    static let base = "https://tj.cuven.us"
+    static let host = Backend.requestsHost
+    static let base = Backend.requestsBase
 
     private static let session: URLSession = {
         let cfg = URLSessionConfiguration.default
