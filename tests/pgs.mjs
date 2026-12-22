@@ -165,6 +165,21 @@ ok(/LANGUAGE="yue-Hans"/.test(l5(6)) && /DEFAULT=YES/.test(l5(6)) && /LANGUAGE="
     let e3 = '';
     try { await I.pgsReadWindow(cxD, idxD, [tD], 15000, 120000); } catch (e) { e3 = e.message; }
     ok(/500|续传放弃/.test(e3), 'v25.48：一上来就读不出来：照旧报错', e3.slice(0, 120));
+    /* Dropbox 慢：读满 8 秒就先交，剩下的接着要（这里的钟走得快 10 倍，8 秒 = 真的 0.8 秒） */
+    net.bad = null;
+    const z = Date.now();
+    I.Date = class extends Date { static now() { return z + (Date.now() - z) * 10; } };
+    let at = 0, n = 0, longest = 0, ev4 = [], cut = 0;
+    while (at < 120000 && n < 30) {
+      n++;
+      const q = Date.now(), w4 = await I.pgsReadWindow(cxD, idxD, [tD], at, 120000);
+      longest = Math.max(longest, Date.now() - q);
+      if (!(w4.upto > at)) break;
+      if (w4.upto < 120000) cut++;
+      ev4 = ev4.concat(w4.tracks[3]); at = w4.upto;
+    }
+    I.Date = Date;
+    ok(at === 120000 && cut >= 2 && ev4.length === 144 && ev4.every((e, i) => e.i === i) && longest < 2600, 'v25.48：慢的时候读满 8 秒先交，接着要，一句不少不重', { at, n, cut, len: ev4.length, longest });
   }
   I.fetch = globalThis.fetch;
 }

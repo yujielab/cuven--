@@ -3,7 +3,7 @@
  *
  * v25.48 —— 片子自带的图形字幕转文字，有几部总差几段、永远做不完（《真人快打2》《龙猫》《帕丁顿熊2》……，一天半里失败 1386 次）：
  *   读一段要开几十上百条连接，平台一个请求同时只让开 6 条，排着队的过了 400 毫秒没回头，被当成「慢」各补一发，回源次数翻倍、超过上限，整段报错。
- *   现在一次最多同时读 5 段、慢了也不补发；按打算开几条连接切，读不完的从 upto 接着要；中间有一处读不出来，前面读到的照给
+ *   现在一次最多同时读 5 段、慢了也不补发；按打算开几条连接切，读满 8 秒就先交，读不完的从 upto 接着要；中间有一处读不出来，前面读到的照给
  * v25.47 —— 《猛禽小队和哈莉·奎茵》认成了 TMDB 上一条没有海报的同名条目，App 里一直看不到：写明是哪一部
  * v25.46 —— 62 季剧集的末尾各多出两「集」：其实是种子里带着的广告小片（几百 KB，整个名字就是【更多…请访问 www.…】），看完大结局自动接着放广告。不再算影片。
  *   五季剧集 App 里一直看不到（目录名清洗成了「Ⅱ.1080p…」「Re.1080p…」，TMDB 认不出）：目录名认不出的改看里面的文件名；还认不出的写进报告（lost），后台列出来。
@@ -16951,6 +16951,7 @@ const PGS_CLUSTERS = 70;                             // 一次最多读几个簇
 const PGS_PLAN = 100;                                // v25.48：一次打算开几条连接（簇头一条、字幕块附近每一小窗一条）：到了就停，剩下的下一次
 const PGS_OPENS = 300;                               // 真开的上限：补读整块、断了重连都算（付费计划一次请求 1000 个子请求）
 const PGS_CONC = 5;                                  // 同时读几段：平台一个请求只让同时开 6 条连接，多的排队，排队的会被当成「慢」各补一发
+const PGS_MS = 8000;                                 // 读满这么久就不再开新的簇，读到哪算哪：手机边认边接着要，不干等
 const PGS_LINE = 300;
 const PGS_MEM = new Map();                           // 键 → { at, rec }（没有的只信 60 秒：别的机房刚存的要看得到）
 const pgsKey = async (cx, num) => (await osKeyOf(cx.identity)) + '-' + num;
@@ -17159,7 +17160,7 @@ function pgsRender(set, st) {
   }
   return any ? { ink: out, w: W, h: H } : { clear: true };
 }
-/** 一次最多同时读 n 段，多的在这里排队（到了 fetch 里再排，就会被当成慢、各补一发） */
+/** 一次最多同时读 n 段，多的在这里排队（到了 fetch 里再排，就会被当成慢、各补一发）。first：插到最前（补读整块的） */
 function pgsPool(read, n) {
   let on = 0;
   const q = [];
@@ -17170,11 +17171,12 @@ function pgsPool(read, n) {
       read(a, b).then(ok, no).finally(() => { on--; next(); });
     }
   };
-  return (a, b) => { const p = new Promise((ok, no) => { q.push([a, b, ok, no]); }); next(); return p; };
+  return (a, b, first) => { const p = new Promise((ok, no) => { q[first ? 'unshift' : 'push']([a, b, ok, no]); }); next(); return p; };
 }
 /** 读一段时间里几条轨的显示集（只读字幕块：簇头 16 字节 + 块附近一小窗，几条轨的块挨着，一个簇读一次），解出来画成 PNG。
- *  一次最多 PGS_CLUSTERS 个簇、打算开 PGS_PLAN 条连接；upto = 下次从哪一刻接着要 */
+ *  一次最多 PGS_CLUSTERS 个簇、打算开 PGS_PLAN 条连接、读 PGS_MS 那么久；upto = 下次从哪一刻接着要 */
 async function pgsReadWindow(cx, idx, tracks, t0, t1) {
+  const until = Date.now() + PGS_MS;
   const read = pgsPool(hlsSmallReader(cx, PGS_OPENS, false), PGS_CONC);      // 后台认字，不赶时间：慢了不补发，少打 Dropbox
   const toMs = u => Math.round(u * idx.scaleNs / 1e6);
   let want = [];
@@ -17193,19 +17195,20 @@ async function pgsReadWindow(cx, idx, tracks, t0, t1) {
     if (!es.length || Math.abs(e.rel - es[es.length - 1].rel) >= 65536) plan++;
     es.push(e);
   }
-  if (upto < t1) want = want.filter(e => e.ms < upto);
   const got = new Map();
-  // v25.48：有一处读不出来，它前面的照给（从那儿接着要）；一上来就读不出来才报错
-  let badAt = Infinity, badWhy = null;
-  await Promise.all([...byCl].map(([cl, es]) => readCluster(cl, es).catch(e => {
-    const at = Math.min(...es.map(x => x.ms));
-    if (at < badAt) { badAt = at; badWhy = e; }
-  })));
-  if (badWhy) {
-    if (!want.some(e => e.ms < badAt)) throw badWhy;
-    upto = badAt;
-    want = want.filter(e => e.ms < upto);
-  }
+  // v25.48：按时间先后一个簇一个簇读。到点了不再开新的；有一处读不出来，它前面的照给。都从 upto 接着要，一上来就读不出来才报错
+  const list = [...byCl];
+  let k = 0, badWhy = null;
+  const stop = es => { upto = Math.min(upto, ...es.map(x => x.ms)); };
+  await Promise.all(Array.from({ length: PGS_CONC }, async () => {
+    while (k < list.length && !badWhy && (!k || Date.now() < until)) {
+      const [cl, es] = list[k++];
+      await readCluster(cl, es).catch(e => { badWhy = badWhy || e; stop(es); });
+    }
+  }));
+  if (k < list.length) stop(list[k][1]);
+  if (upto < t1) want = want.filter(e => e.ms < upto);
+  if (badWhy && !want.length) throw badWhy;
   async function readCluster(cl, es) {
     const abs = idx.segStart + cl;
     const wins = [];
@@ -17228,7 +17231,7 @@ async function pgsReadWindow(cx, idx, tracks, t0, t1) {
         let at = data + e.rel - base, b = buf;
         let el = ebmlChildren(b, at, b.length).next().value;
         if (el && el.cut && el.size < 4 * 1048576) {
-          b = await read(base + at, base + el.end - 1);       // 大的显示集：补读整块
+          b = await read(base + at, base + el.end - 1, true); // 大的显示集：补读整块
           at = 0;
           el = ebmlChildren(b, 0, b.length).next().value;
         }
