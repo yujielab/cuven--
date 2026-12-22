@@ -3245,7 +3245,7 @@ env.DB.prepare = prepSt;
   };
   const [, vj] = await call('GET', '/version');
   /* 2.9 改了：VER 是 tj 2.9；3.0 又改成 tj 3.0（下面几条都按 vj.ver 比，部署前的 tj 2.8 缓存照旧不用） */
-  ok(vj && vj.ver === 'tj 3.5.9', 'VER 是 tj 3.5.9', vj);
+  ok(vj && vj.ver === 'tj 3.5.11', 'VER 是 tj 3.5.11', vj);
 
   /* 部署之前（tj 2.8）这一个小时里缓存下的：目录页一格一份（宽的、还新鲜）、默认参数拼好的回包。key 和 2.8 算出来的一模一样。
      影片库已经是认 ystrict 的（strict = true）= README 写的顺序：先影片库 v7.3、再 tj 2.8.1 */
@@ -5466,6 +5466,134 @@ env.DB.prepare = prepSt;
     ok(row(g1).stage !== 'failed' && row(g2).stage === 'failed', '3.5.9：流量用完时，没资源的照样查索引、有新规格就接着来；流量失败的等恢复', [row(g1), row(g2).stage]);
     W.over = ''; W.lib = old; env.DB.db.exec("DELETE FROM tj_kv WHERE k = 'pk:traffic' OR k LIKE 'gone:%'");
     await setup();
+  }
+
+  /* 3.5.10 关联应用的额度先留给有人请求的 */
+  {
+    const D1 = 24 * H, bj = (t) => new Date(t + 8 * H), sys = (...ids) => env.DB.db.exec("UPDATE tj_req SET users = '[\"admin\"]' WHERE id IN (" + ids.join(',') + ')');
+    const to = (day, hour = 12) => { let d = bj(Date.now()), t = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), day, hour) - 8 * H; if (t <= Date.now()) t = Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, day, hour) - 8 * H; advance(t - Date.now()); };
+    const quota = (apps) => setKv('pk:quota', { tryAt: Date.now() + 90 * D1, src: 'pikpak', used: 1 * T, limit: 4 * T, at: Date.now(), ...(apps ? { apps: { limit: T, at: Date.now(), ...apps } } : {}) });
+    const clean = () => env.DB.db.exec("DELETE FROM tj_kv WHERE k IN ('pk:quota', 'pk:slow', 'pk:traffic', 'pk:rel')");
+    const auto = (n, gb, o = {}, x = {}) => { const id = ins('ready', { item: 'AP' + n + '.mkv', kind: 'file', tag: '', bytes: gb * G, ...o }, x); sys(id); return id; };
+    const start = async (day, apps, hour) => { await setup(); clean(); to(day, hour); W.about = null; W.space = [{ remote: 'dropbox:', ok: 1, total: 90 * T, used: T, free: 89 * T }]; quota(apps); W.batchJobs = [9760, 9761]; W.job[9760] = W.job[9761] = { finished: false, success: false, bytes: 1, total: 9e12, speed: 9e6 }; };
+    const sent = () => W.batchCalls.flatMap(b => b.items.map(x => x.item)).sort();
+    const again = async () => { env.DB.db.exec("DELETE FROM tj_kv WHERE k = 'health'"); advance(M + 1000); await tick(); };
+
+    /* 用了 700 GB：自动的还剩 68 GB；60 的进得去，30 的让一让；真人 200 GB 的照传 */
+    await start(5, { used: 700 * G }); let a1 = auto(1, 60), a2 = auto(2, 30), u = ins('ready', { item: 'Person.mkv', kind: 'file', tag: '', bytes: 200 * G });
+    await again(); let s = await state();
+    ok(sent().join() === 'Person.mkv' && [a1, a2].every(id => row(id).d.wait === 'appshold' && row(id).stage === 'ready' && row(id).note === '关联应用的额度先留给有人请求的，月底最后 6 天再传'), '3.5.10：剩的不够 → 有人请求的照传，自动拉片的让一让', { sent: sent(), a: row(a1), u: row(u) });
+    ok(s.reqs.find(r => r.id === a1).wait === 'apps' && !s.reqs.find(r => r.id === a1).hold && !s.reqs.find(r => r.id === a1).errs, '3.5.10：state 里 wait = apps，不算出错', s.reqs.find(r => r.id === a1));
+    await start(5, { used: 700 * G }); a1 = auto(1, 60); a2 = auto(2, 30); await again();
+    ok(sent().join() === 'AP2.mkv' && row(a1).d.wait === 'appshold', '3.5.10：没有人请求的时候，自动的按剩的放（小的先）', sent());
+    /* 开了、传完了还没算进用量的也占着 */
+    await start(5, { used: 700 * G }); const dn = ins('done', { item: 'Done.mkv', kind: 'file', bytes: 50 * G }, { since: Date.now() + 1 }); a1 = auto(1, 30); await again();
+    ok(!sent().length && row(a1).d.wait === 'appshold', '3.5.10：读额度以后传完的也算进去', row(a1)); env.DB.db.exec('DELETE FROM tj_req WHERE id = ' + dn);
+
+    /* 在传的整部算，不按进度扣 */
+    await start(5, { used: 700 * G }); const cp = ins('copy', { item: 'Cp.mkv', kind: 'file', tag: '', bytes: 60 * G, job: 9768, cstart: Date.now() - H }, { next: Date.now() + 99 * H }); env.DB.db.exec('UPDATE tj_req SET pct = 0.9 WHERE id = ' + cp);
+    a1 = auto(1, 30); await again(); ok(!sent().length && row(a1).d.wait === 'appshold', '3.5.11：在传的整部算，不按进度凭空多出额度', { s: sent(), r: row(a1) }); env.DB.db.exec('DELETE FROM tj_req WHERE id = ' + cp);
+    await start(5, { used: 700 * G }); a1 = auto(1, 70); await again();
+
+    /* 等三个星期不判死；到月底最后 6 天放开、不因为等久了马上放弃 */
+    for (let i = 0; i < 16; i++){ advance(D1); quota({ used: 760 * G }); due(a1); await tick(); }
+    ok(row(a1).stage === 'ready' && row(a1).d.wait === 'appshold' && !row(a1).d.errs, '3.5.10：等了 16 天不算待太久', row(a1));
+    to(27); quota({ used: 700 * G }); due(a1); await again(); await again();
+    ok(sent().join() === 'AP1.mkv' && row(a1).stage === 'copy' && row(a1).d.wait !== 'appshold', '3.5.10：月底最后 6 天 → 放开', { r: row(a1), s: sent() });
+
+    /* 跨月：按北京月。上个月的 1 T 不算；UTC 月初（北京 1 日 8 点）不再清一次 */
+    await start(1, { used: 1.01 * T }, -1); advance(2 * H); a1 = auto(1, 60); await again();
+    ok(sent().join() === 'AP1.mkv', '3.5.10：北京跨了月 → 上个月用满的不算', { s: sent(), t: bj(Date.now()).toISOString() });
+    await start(1, { used: 760 * G }, 7); advance(2 * H); a1 = auto(1, 60); await again();
+    ok(!sent().length && row(a1).d.wait === 'appshold', '3.5.10：北京 1 日 8 点（UTC 月初）用量不当成 0', { s: sent(), t: bj(Date.now()).toISOString() });
+
+    /* 算不准 = 没有这道闸 */
+    for (const [name, apps] of [['没有 apps', null], ['上限 0', { used: 5, limit: 0 }], ['上限小得离谱', { used: 5, limit: 1024 }], ['一天多没读到新的', { used: 900 * G, at: Date.now() - 1 }], ['用量不是数', { used: 'x' }], ['用量是负的', { used: -1 }], ['时间在将来', { used: 900 * G, at: Date.now() + 99 * D1 }], ['没有时间', { used: 900 * G, at: 0 }], ['超了 1.3 倍没变慢', { used: 1.5 * T }]]){
+      await start(5, apps); if (/一天多/.test(name)) quota({ used: 900 * G, at: Date.now() - 25 * H }); a1 = auto(1, 60); await again();
+      ok(sent().join() === 'AP1.mkv', '3.5.10：' + name + ' → 当没有这道闸', { s: sent(), r: row(a1) });
+    }
+    await start(5, { used: 900 * G }); setKv('pk:quota', 'x'); a1 = auto(1, 60); await again(); ok(sent().join() === 'AP1.mkv', '3.5.10：额度记的是坏的 → 当没有这道闸', sent());
+
+    /* 单个传输那一道：不在分批放行也管；真人的不管；有人跟上了马上放 */
+    await start(5, { used: 760 * G }); await cfg({ batch: false });
+    const c1 = ins('copy', { item: 'ApSolo.mkv', kind: 'file', tag: '', bytes: 60 * G, vtries: 1 }, { next: 0 }), c2 = ins('copy', { item: 'ApSoloP.mkv', kind: 'file', tag: '', bytes: 60 * G }, { next: 0 }); sys(c1);
+    W.copyJobs = [9762, 9763]; W.job[9762] = W.job[9763] = { finished: false, success: false, bytes: 1, total: 9e12, speed: 9e6 };
+    await again();
+    ok(!copies(0, 'ApSolo.mkv').length && row(c1).d.wait === 'appshold' && !row(c1).d.ctries && copies(0, 'ApSoloP.mkv').length === 1, '3.5.10：单个传输也管，真人的照传', { a: row(c1), p: row(c2) });
+    env.DB.db.exec("UPDATE tj_req SET users = json_insert(users, '$[#]', 'alice') WHERE id = " + c1); due(c1); await again();
+    ok(copies(0, 'ApSolo.mkv').length === 1 && !row(c1).d.wait, '3.5.10：有人跟上了 → 马上传', row(c1));
+    /* 停住的自动拉片不挡真人的批量；App 上也不把它们算进「等着的」 */
+    await start(5, { used: 760 * G }); const c3 = ins('copy', { item: 'Solo3.mkv', kind: 'file', tag: '', bytes: 60 * G }, { next: 0 }); sys(c3); await again();
+    a1 = auto(1, 60); await again(); const p1 = ins('ready', { item: 'P1.mkv', kind: 'file', tag: '', bytes: 60 * G }); await again();
+    ok(sent().join() === 'P1.mkv' && row(c3).d.wait === 'appshold', '3.5.10：停着的自动拉片不挡有人请求的', { s: sent(), c3: row(c3), p1: row(p1) });
+
+    /* 3.5.11 关联应用的数清得晚：真的去问额度接口，上个月 8.28 T、这个月头一天还是 8.28 T */
+    const month0 = () => { const d = bj(Date.now()); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1) - 8 * H; };
+    const ask = async (used) => { W.quota = { base: { download: { total_assets: 4 * T, assets: 1 * T } }, apps_summary: { download: { total_assets: T, assets: used } } }; const q = kv('pk:quota') || {}; delete q.tryAt; setKv('pk:quota', q); await tick(); };
+    const lag = async (used2) => { await setup(); clean(); W.space = [{ remote: 'dropbox:', ok: 1, total: 90 * T, used: T, free: 89 * T }]; W.batchJobs = [9765, 9766]; for (const j of [9765, 9766]) W.job[j] = { finished: false, success: false, bytes: 1, total: 9e12, speed: 9e6 };
+      to(1, -1); await ask(8.28 * T); advance(2 * H); await ask(used2); };
+    await lag(8.29 * T);
+    const l1 = ins('done', { item: 'L1.mkv', kind: 'file', bytes: 750 * G }, { since: month0() + 10 * M }); a1 = auto(1, 60); a2 = auto(2, 10); u = ins('ready', { item: 'Person.mkv', kind: 'file', tag: '', bytes: 60 * G }); await again();
+    ok(sent().join() === 'Person.mkv' && row(a1).d.wait === 'appshold' && (await state()).pkQuota.apps.stale === true && !(await state()).pkQuota.apps.free, '3.5.11：新的一个月、关联应用的数还是上个月的 → 不当成没真的限，从月初数起，有人请求的照传', { s: sent(), r: row(a1), q: (await state()).pkQuota.apps });
+    env.DB.db.exec('DELETE FROM tj_req WHERE id = ' + l1);
+    /* 跨月的时候正在传的：不知道月初以后读了多少，整部算 */
+    await lag(8.29 * T); const l2 = ins('copy', { item: 'L2.mkv', kind: 'file', tag: '', bytes: 740 * G, job: 9767, cstart: month0() - H, cbAt: Date.now() }, { next: Date.now() + 99 * H }); env.DB.db.exec('UPDATE tj_req SET pct = 0.9 WHERE id = ' + l2);
+    a1 = auto(1, 60); await again(); ok(!sent().length && row(a1).d.wait === 'appshold', '3.5.11：跨月时正在传的整部算进去', { s: sent(), r: row(a1) });
+    env.DB.db.exec('DELETE FROM tj_req WHERE id = ' + l2);
+    /* 上个月用了 1 T、UTC 才清：没清之前自动的等着；清了以后，这个月已经放过一份的不再放一份 */
+    await lag(1.0 * T); const p0 = kv('pk:quota'); await setup(); clean(); setKv('pk:quota', { ...p0, apps: { used: 1.0 * T, limit: T, at: Date.now() }, appsLast: { used: 1.0 * T, at: Date.now() }, appsPrev: { used: 1.0 * T, m: p0.appsPrev.m }, appsFell: 0 });
+    a1 = auto(1, 60); await again(); const st1 = row(a1).d.wait;
+    const l3 = ins('done', { item: 'L3.mkv', kind: 'file', bytes: 750 * G }, { since: month0() + M }); await ask(1 * G); await again();
+    ok(st1 === 'appshold' && row(a1).d.wait === 'appshold' && kv('pk:quota').appsFell > 0, '3.5.11：没清之前等着；清得晚的，清了以后不再放一份', { st1, r: row(a1), q: kv('pk:quota') });
+    env.DB.db.exec('DELETE FROM tj_req WHERE id = ' + l3);
+    await lag(8.29 * T); a1 = auto(1, 900); await again();
+    advance(2 * H); await ask(5 * G); env.DB.db.exec('UPDATE tj_req SET data = json_set(data, \'$.bytes\', ' + 60 * G + ') WHERE id = ' + a1); await again();
+    ok(row(a1).d.wait !== 'appshold' && !(await state()).pkQuota.apps.stale, '3.5.11：掉下来了 → 按读到的数算', row(a1));
+    for (let i = 0; i < 3; i++){ advance(D1); await ask(1.5 * T); }
+    a1 = auto(3, 60); await again();
+    ok(row(a1).d.wait !== 'appshold' && !(await state()).pkQuota.apps.stale && kv('pk:quota').appsFell > 0, '3.5.11：掉下来过以后又超了 1.3 倍没变慢 → 照旧当没真的限', { r: row(a1), q: kv('pk:quota') });
+    await lag(1 * G); a1 = auto(1, 60); await again(); ok(sent().join() === 'AP1.mkv', '3.5.11：按时清零的照常传', { s: sent(), q: kv('pk:quota') });
+    W.quota = null;
+
+    /* 3.5.11 清零晚几分钟：月初 3 小时里 30 分钟再探（北京、UTC 都算），平时照老间隔 */
+    for (const [name, hour, quick] of [['北京 1 日 0 点', 0, 1], ['UTC 1 日 0 点', 8, 1], ['北京 1 日 14 点', 14, 0], ['北京 5 日', 96 + 12, 0]]){
+      await setup(); clean(); to(1, hour); W.over = OVER;
+      setKv('pk:traffic', { at: Date.now() - 9 * D1, since: Date.now() - 9 * D1, used: 8 * T, limit: 4 * T, n: 5, nextAt: Date.now() + 5 * H, probeAt: Date.now() - H, src: 'pikpak' });
+      const e1 = ins('ready', { item: 'E.mkv', kind: 'file', tag: '', bytes: G, file: video('E.mkv'), wait: 'pktraffic' });
+      if (!quick) setKv('pk:traffic', { ...kv('pk:traffic'), nextAt: Date.now() });
+      advance(5000); await tick(); const v1 = kv('pk:traffic'); W.over = ''; advance(31 * M); await tick(); const v2 = kv('pk:traffic');
+      ok(v1.probeAt > 0 && !v1.off && (quick ? v1.nextAt - v1.probeAt === 30 * M && v2.off > 0 : v1.nextAt - v1.probeAt === (hour < 72 ? 2 : 6) * H && !v2.off), '3.5.11：' + name + ' 没恢复 → ' + (quick ? '30 分钟后再探，恢复了马上接着' : '照老间隔'), { v1, v2 });
+    }
+    clean(); W.over = '';
+
+    /* 站长手动加的算有人请求的；老数据、不带 hand 的当自动的 */
+    const add = async (tmdb, o = {}) => { W.versions['movie:' + tmdb] = [{ tid: tmdb, title: 'H', mb: 60 * 1024 }]; return (await call('POST', '/admin/api/add', { admin: true, body: { src: 'movie', id: tmdb, ...o } }))[1]; };
+    await start(5, { used: 760 * G });
+    const h1 = (await add(12101, { hand: 1 })).request.id, h2 = (await add(12102, { hand: true })).request.id, n1 = (await add(12103)).request.id, n2 = (await add(12104, { hand: 0 })).request.id;
+    const [, uj] = await call('POST', '/app/requests', { user: 'alice', body: { src: 'movie', id: 12101, hand: 1 } });
+    ok(row(h1).d.hand === 1 && row(h2).d.hand === 1 && !row(n1).d.hand && !row(n2).d.hand && uj.joined === 1 && !('hand' in uj.request), '3.5.10：add 带 hand → 记上；不带的不记；App 上看不到', [row(h1).d, row(n1).d]);
+    env.DB.db.exec(`UPDATE tj_req SET stage = 'cancelled' WHERE id IN (${[h1, h2, n1, n2].join(',')})`);
+    a1 = auto(1, 60); a2 = auto(2, 60, { hand: 1 }); await again();
+    ok(sent().join() === 'AP2.mkv' && row(a1).d.wait === 'appshold' && (await state()).reqs.find(r => r.id === a2).hand === 1, '3.5.10：额度不够 → 手动加的照样传，自动的、没有记号的停', { s: sent(), r: row(a1) });
+    /* 先自动后手动：记上，下一轮就放；这一轮正拿着旧数据的存回来也盖不掉 */
+    await start(5, { used: 760 * G }); a1 = auto(1, 60, {}, { tmdb: 12105 }); await again(); const w0 = row(a1).d.wait;
+    const jn = await add(12105, { hand: 1 }); const h3 = row(a1).d.hand;
+    await again();
+    ok(w0 === 'appshold' && jn.joined === 1 && h3 === 1 && row(a1).d.hand === 1 && sent().join() === 'AP1.mkv', '3.5.10：先自动后手动 → 记上，下一轮就放', { w0, jn, r: row(a1), s: sent() });
+    await start(5, { used: 760 * G }); await cfg({ batch: false }); a1 = ins('copy', { item: 'HandS.mkv', kind: 'file', tag: '', bytes: 60 * G }, { next: 0, tmdb: 12106 }); sys(a1); await again();
+    const w1 = row(a1); W.copyJobs = [9764]; W.job[9764] = { finished: false, success: false, bytes: 1, total: 9e12, speed: 9e6 }; await add(12106, { hand: 1 }); await again();
+    ok(w1.d.wait === 'appshold' && row(a1).d.job === 9764, '3.5.10：停着的单个传输手动加一次 → 下一轮就传', { w1, r: row(a1) });
+    await setup(); clean(); const q1 = ins('queued', { dup: 0 }, { tmdb: 12107, next: 1 }); sys(q1); W.versions['movie:12107'] = [{ tid: 12107, title: 'H', mb: 1000 }];
+    let mid = 0; W.hook = async () => { if (!mid && W.push.some(x => x.tid === 12107)){ mid = 1; await add(12107, { hand: 1 }); } };
+    const prep = env.DB.batch; env.DB.batch = async function (...x){ if (!mid && row(q1).stage === 'queued' && W.push.some(y => y.tid === 12107)){ mid = 1; await add(12107, { hand: 1 }); } return prep.apply(this, x); };
+    await tick(); env.DB.batch = prep; W.hook = null;
+    ok(mid === 1 && row(q1).stage === 'download' && row(q1).d.hand === 1 && row(q1).d.task, '3.5.10：推进到一半站长手动加 → 这一轮存回来记号还在、进度也在', { mid, r: row(q1) });
+    /* 重来、换号重推、从头来：记号都在 */
+    const keepH = async (act, id) => { await call('POST', '/admin/api/req', { admin: true, body: { id, act } }); return row(id).d.hand; };
+    const k1 = ins('failed', { hand: 1, lastStage: 'copy', item: 'K1.mkv', kind: 'file' }), k2 = ins('ready', { hand: 1, item: 'K2.mkv', kind: 'file' }), k3 = ins('copy', { hand: 1, item: 'K3.mkv', kind: 'file', tag: '', acct: 'old', cur: { tid: 9, t: 'x', mb: 1000 } }, { next: 0 }); sys(k1, k2, k3);
+    const kr = [await keepH('retry', k1), await keepH('reset', k2)]; await tick();
+    ok(kr.join() === '1,1' && row(k3).d.hand === 1 && row(k3).d.again === 9, '3.5.10：重试、从头来、换号重推以后记号还在', { kr, r: row(k3) });
+    clean(); await setup();
   }
 
   /* 装不下全部：小的先进能多进几部就用小的 */
