@@ -874,14 +874,21 @@ part('海报：断一下网，回来自己补上', async () => {
   await until(pg, () => document.querySelectorAll('.year-pill[data-year]').length > 20);
   S.down = true; await ctx.setOffline(true);
   await roll(pg, 2005);
+  await until(pg, () => {                                                       // 等到真的问过、没问到
+    const cs = [...document.querySelectorAll('#homeRails .year-section .card')].filter(c => { const r = c.getBoundingClientRect(); return r.top < innerHeight && r.bottom > 0 && r.left < innerWidth && r.right > 0; });
+    return cs.length > 2 && cs.every(c => negHas(c.dataset.name));
+  }, null, 20000);
   let r = await row(pg);
   ok(r.n > 2 && !r.img, '断网时滚到的那几排：没有图', r);
   S.down = false; await ctx.setOffline(false);
   ok(await all(pg, 15000), '网络一恢复就补上了', await row(pg));
 
   /* 只是图片服务器一时连不上：没有「网络已恢复」那一下 */
+  const pics = () => S.hits.filter(h => h.startsWith('img ')).length, p0 = pics();
   S.imgDown = true;
   await roll(pg, 1995);
+  r = await row(pg);
+  for (let i = 0; i < 60 && pics() - p0 < r.n; i++) await sleep(200);           // 等到图真的要过、没要到
   let held = null;
   for (let i = 0; i < 60 && !held; i++) { r = await row(pg); if (r.n > 2 && !r.img && !r.bad && r.ph === r.n) held = r; else await sleep(200); }
   ok(!!held, '图没下来：放回占位，不是一块空白', r);
