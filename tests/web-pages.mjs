@@ -901,6 +901,57 @@ part('海报：断一下网，回来自己补上', async () => {
   await done();
 });
 
+part('演员：在资料库中搜索', async () => {
+  const lib = makeLib(80, 6), [m1, m2, m3] = [lib.ms[5], lib.ms[40], lib.ms[71]];
+  const asked = [];
+  const { pg, S, done } = await start({ lib, api: { '/api/tmdb/person': ({ u }) => { asked.push(u.searchParams.get('id')); return { id: 1337, name: '某演员', credits: [
+    ...[m2, m3].map(m => ({ id: m.id, media_type: 'movie', title: m.title, date: m.year + '-05-05' })),
+    { id: 9002, media_type: 'tv', title: '剧集2号', date: '2018-01-01' }, { id: 77777, media_type: 'movie', title: '库里没有的', date: '1999-01-01' },
+    { id: 88888, media_type: 'movie', title: lib.ms[9].title, date: (lib.ms[9].year - 20) + '-01-01' }] }; } } });
+  S.metaOf = (m, logo) => { const d = meta(m, logo); if (logo) d.cast.unshift({ id: 1337, name: '某演员', character: '主角', profile_path: null }); return d; };
+  const look = () => pg.evaluate(() => ({ head: (document.querySelector('#searchBody .search-result-count') || {}).textContent || '', films: [...document.querySelectorAll('#searchBody .card[data-name]')].map(c => c.dataset.name), tv: [...document.querySelectorAll('#searchBody [data-tv-path]')].map(c => c.dataset.tvPath), empty: !!document.querySelector('#searchBody .empty') }));
+  const right = x => x.films.length === 3 && [m1, m2, m3].every(m => x.films.includes(m.name)) && x.tv.length === 1 && x.tv[0] === lib.tv[2].path;
+  await pg.evaluate(m => openDetail(m.path, m.name), { path: m1.path, name: m1.name });
+  await until(pg, () => !!document.querySelector('#castStrip .cast-card-small')); await sleep(400);
+  await pg.click('#castStrip .cast-card-small'); await sleep(500);
+  await pg.click('#sheetBody .sheet-btn');
+  const listed = () => until(pg, () => /某演员/.test((document.querySelector('#searchBody .search-result-count') || {}).textContent || '') && document.querySelectorAll('#searchBody .card[data-name]').length > 1);
+  await listed();
+  let x = await look();
+  ok(right(x) && asked.join() === '1337', '列出库里有他的那几部，连刚才那部', x);
+  /* 后台补到中文名会把搜索重跑一遍：不能又盖成「未找到」 */
+  await pg.evaluate(() => { runSearch(document.getElementById('searchInput').value); });
+  x = await look();
+  ok(right(x), '重搜一遍还是这几部', x);
+  await back(pg);
+  let l = await layers(pg);
+  ok(!l.search && !l.detail && l.tab === 'home', '后退：搜索收起，回主页', l);
+
+  /* 从搜索结果里点进来的，再去搜演员 */
+  await searchOpen(pg, m1.title);
+  await until(pg, () => !!document.querySelector('#castStrip .cast-card-small'));
+  await pg.click('#castStrip .cast-card-small'); await sleep(500); await pg.click('#sheetBody .sheet-btn');
+  await listed();
+  x = await look();
+  ok(right(x), '从搜索结果点进来的也一样', x);
+  await pg.fill('#searchInput', m2.title); await sleep(500);
+  x = await look();
+  ok(x.films.length === 1 && x.films[0] === m2.name, '改搜别的词：照常按片名搜', x);
+
+  /* 另一个译名：让后端认一下，拿英文名对 */
+  S.api['/api/tmdb'] = ({ u }) => (u.searchParams.get('query') === '别的译名' ? meta(m3) : u.searchParams.get('query') === '没有这个' ? null : undefined);
+  await pg.fill('#searchInput', '别的译名');
+  await until(pg, () => /别的译名/.test((document.querySelector('#searchBody .search-result-count') || {}).textContent || ''));
+  x = await look();
+  ok(x.films.includes(m3.name) && x.head.includes(m3.en), '另一个译名：按原名找到了', x);
+  await pg.fill('#searchInput', '没有这个');
+  await until(pg, () => /没有这个/.test((document.querySelector('#searchBody .empty') || {}).textContent || '')); await sleep(900);
+  ok((await look()).empty && !/没有这个/.test((await store(pg, ['cn_query_map_v1'])).cn_query_map_v1 || ''), '没认出来的不存成永久的');
+  ok(await pg.evaluate(() => document.querySelector('#navSearch .ns-ph').textContent) === '搜索电影、剧集', '搜索框里不写「提问」');
+  ok(!S.errors.length, '没有脚本错误', S.errors);
+  await done();
+});
+
 const only = process.argv.slice(2);
 const T0 = Date.now();
 for (const p of parts) {

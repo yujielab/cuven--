@@ -6329,7 +6329,7 @@ html.rail.rail-float #view-library:has(.lib-showcase) .library-veil {
     <span class="ns-field">
       <input id="searchInput" type="search" placeholder=" " aria-label="搜索电影、剧集"
              autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
-      <span class="ns-ph" aria-hidden="true">搜索或提问</span>
+      <span class="ns-ph" aria-hidden="true">搜索电影、剧集</span>
       <span class="ns-caret" aria-hidden="true"></span>
       <span class="ns-mirror" aria-hidden="true"></span>
     </span>
@@ -13508,10 +13508,11 @@ const cnQueryMap = (() => {
   const KEY = 'cn_query_map_v1';
   let mem = {};
   try { mem = JSON.parse(localStorage.getItem(KEY) || '{}') || {}; } catch (_) { mem = {}; }
+  for (const q in mem) if (!mem[q]) delete mem[q];   /* 没换到的只记这一趟：以前存成永久的，后来认得了也不再问 */
   return {
     has: q => q in mem,
     get: q => mem[q] || '',
-    set(q, v) { mem[q] = v || ''; try { localStorage.setItem(KEY, JSON.stringify(mem)); } catch (_) {} }
+    set(q, v) { mem[q] = v || ''; try { if (v) localStorage.setItem(KEY, JSON.stringify(mem)); } catch (_) {} }
   };
 })();
 
@@ -20673,19 +20674,53 @@ function openFullCastSheet() {
   openSheet();
 }
 
+/* 库里有他的哪几部。检索表只认片名，以前拿演员名去搜，连刚才那部他主演的都是「未找到」。
+   现在按编号问他的作品表（App 的演员页用的同一个接口），和片库对 */
 function searchByActor() {
   if (!state.selectedActor) return;
-  const name = state.selectedActor.name || '';
+  const name = (state.selectedActor.name || '').trim(), id = state.selectedActor.id, from = state.detailFile;   /* 关详情会清掉这几样，先拿住 */
   if (!name) { closeSheet(); return; }
   closeSheet();
+  /* 详情那一格历史直接改成搜索的：先退一格、马上又压一格，两下会抢，之后后退就不灵了。
+     从搜索结果点进来的不用改，关掉详情底下就是搜索那一格 */
+  if (!$('searchView').classList.contains('on') && history.state?.view === 'detail') navHistory.replace({ view: 'search' }, '#search');
   closeDetail();
   openSearch();
-  setTimeout(() => {
+  const mine = state.actorSearch = { name, from, credits: [] };
+  const show = () => {
     const si = $('searchInput');
     if (!si) return;
     si.value = name;
     si.dispatchEvent(new Event('input', { bubbles: true }));
-  }, 350);
+  };
+  setTimeout(show, 350);
+  if (!id) return;                                  /* 没有编号：只列刚才那部 */
+  fetchJSON(API + '/api/tmdb/person?id=' + encodeURIComponent(id), { timeout: 8000, retries: 1 }).then(d => {
+    mine.credits = (d && d.credits) || [];
+    if (state.actorSearch === mine && $('searchInput').value.trim() === name) runSearch(name);
+  }).catch(() => {});
+}
+
+/* 作品表对片库：本机有资料的按 TMDB 编号，没有的按中文名相同、年份差不过一年；剧集按编号。
+   每次现算 —— 刚打开时中文名还没补齐，算好存着会漏 */
+function actorWorks(a) {
+  const mv = new Map(), tv = new Set(), byName = new Map();
+  a.credits.forEach(c => {
+    if (c.media_type === 'tv') { tv.add(+c.id); return; }
+    mv.set(+c.id, c);
+    const k = normKey(c.title); if (k) byName.set(k, parseInt(c.date, 10) || 0);
+  });
+  const isFrom = path => !!a.from && a.from.path === path;
+  const films = state.allVideos.filter(v => {
+    if (isFrom(v.path)) return true;
+    const m = RecvIndex.tmdb(v.name) || tmdbCache.get(v.name) || tmdbCache.get(v.name + ':logo');
+    if (m && m.id) return m.type !== 'tv' && mv.has(+m.id);
+    const y = byName.get(normKey(showTitle(v.name))), mine = parseInt(parse(v.name).year, 10) || 0;
+    return y != null && (!y || !mine || Math.abs(y - mine) <= 1);
+  });
+  films.sort((x, y) => (parseInt(parse(y.name).year, 10) || 0) - (parseInt(parse(x.name).year, 10) || 0));
+  return (_tvCache || []).filter(s => isFrom(s.path) || (s.tmdbId && tv.has(+s.tmdbId))).map(s => ({ tv: true, s }))
+    .concat(films.map(v => ({ v })));
 }
 
 let _selfPop = 0;      /* 详情页 / 搜索自己关掉、或弹层补那一格时动的历史：popstate 里认出来吞掉 */
@@ -21198,16 +21233,16 @@ function renderSearchEmpty(raw) {
   body.innerHTML = '<div class="empty"><div class="empty-title">未找到「' + esc(raw) + '」相关结果</div><div>' + esc(hint) + '</div></div>';
 }
 
-/* 中文没命中 → 让 TMDB 把这个词翻成英文原名,再回来对一次库。
-   worker 若忽略 language 原样吐中文,这里就当没拿到 —— 宁可不认,不能乱认。 */
+/* 中文没命中 → 让 TMDB 认一下是哪部,拿它的英文名(或原名)再回来对一次库。
+   以前拿 title 当英文名,可后端的 title 一律是中文,这条路从来没通过。 */
 let _cnAliasReq = 0;
 async function cnAlias(q) {
   if (!q || !CJK.test(q)) return '';
   if (cnQueryMap.has(q)) return cnQueryMap.get(q);
   try {
-    const p = new URLSearchParams({ query: q, language: 'en-US' });
+    const p = new URLSearchParams({ query: q });
     const d = await fetchJSON(API + '/api/tmdb?' + p, { timeout: 8000, retries: 0 });
-    const t = (d && d.title) || '';
+    const t = (d && (d.en || d.original_title)) || '';
     const alias = (t && !CJK.test(t)) ? t : '';
     cnQueryMap.set(q, alias);
     return alias;
@@ -21219,6 +21254,13 @@ function runSearch(query) {
   const raw = String(query == null ? '' : query).trim();
   if (!raw) { renderSearchInitial(); return; }
   if (!state.searchIndex) buildSearchIndex();
+
+  /* 从演员弹层过来、词还是他的名字：列他的作品（见 searchByActor）。放在这里，后台补到中文名、重搜那一遍时也走这条 */
+  if (state.actorSearch && state.actorSearch.name === raw) {
+    const works = actorWorks(state.actorSearch);
+    if (works.length) renderSearchResults(raw, works, '参演'); else renderSearchEmpty(raw);
+    return;
+  }
 
   const tokens = searchTokens(raw);
   if (!tokens.length) { renderSearchInitial(); return; }
@@ -21244,7 +21286,8 @@ function runSearch(query) {
     if (!hits.length) return;
     renderSearchResults(raw, hits, '按原名「' + alias + '」匹配');
     /* 顺手把这几部的中文名钉进索引,下次不用再绕远端 */
-    hits.forEach(v => {
+    hits.forEach(({ v }) => {
+      if (!v) return;                       /* 剧集条目没有 v */
       try {
         fetchTmdb(v.name, false).then(d => {
           if (d && d.title && cnIndex.put(v.name, d.title, d.year)) buildSearchIndex();
