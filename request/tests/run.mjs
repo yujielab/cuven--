@@ -3245,7 +3245,7 @@ env.DB.prepare = prepSt;
   };
   const [, vj] = await call('GET', '/version');
   /* 2.9 改了：VER 是 tj 2.9；3.0 又改成 tj 3.0（下面几条都按 vj.ver 比，部署前的 tj 2.8 缓存照旧不用） */
-  ok(vj && vj.ver === 'tj 3.5.13', 'VER 是 tj 3.5.13', vj);
+  ok(vj && vj.ver === 'tj 3.5.14', 'VER 是 tj 3.5.14', vj);
 
   /* 部署之前（tj 2.8）这一个小时里缓存下的：目录页一格一份（宽的、还新鲜）、默认参数拼好的回包。key 和 2.8 算出来的一模一样。
      影片库已经是认 ystrict 的（strict = true）= README 写的顺序：先影片库 v7.3、再 tj 2.8.1 */
@@ -5714,6 +5714,110 @@ env.DB.prepare = prepSt;
   const [rc] = await call('POST', '/admin/api/req', { admin: true, body: { id: rs, act: 'reset' } });
   const rr = env.DB.db.prepare('SELECT stage, users, data FROM tj_req WHERE id = ?').get(rs), rd = JSON.parse(rr.data);
   ok(rc === 200 && rr.stage === 'queued' && rr.users === '["alice"]' && rd.tried.length === 0 && !rd.file && !rd.item && !rd.vtries && W.files.get(rf).trashed, '3.4.1：reset → 回到排队、试过的清零、旧文件丢掉、申请人留着', rr);
+
+  /* ══ 3.5.14 下下来的是别的片子：PikPak 一报名字就比；别的写法（英文名、繁体、日文、乱码、别的规格）不误伤 ══ */
+  {
+    const ask = async (src, id, vers, season) => { W.versions[src + ':' + id + (src === 'tv' ? ':' + (season || 1) : '')] = vers;
+      return (await call('POST', '/admin/api/add', { admin: true, body: { src, id, season: season || 1, force: 1 } }))[1].request.id; };
+    const put = (tid, name, kids) => { LAYOUT[tid] = () => [name, kids || [['a.mkv', 5e9]]]; };
+    const bads = () => kv('bad:tid') || {};
+    const AD = '【更多高清影视请访问 www.example.com】';
+    await setup(); env.DB.db.exec("DELETE FROM tj_kv WHERE k = 'bad:tid'"); W.push.length = 0; W.tasks.clear(); W.check = [];
+
+    /* 还在下就认出来：删任务和文件、记下这个帖子、换下一个规格；别的请求也不再推它 */
+    const V = [{ tid: 60001, title: '愚者之夜[简繁英字幕].Fool.Night.2026.1080p.NF.WEB-DL 4.66GB', mb: 4772, res: '1080p' }, { tid: 60002, title: '愚者之夜[中文字幕].Fool.Night.2026.720p.WEB-DL 2.10GB', mb: 2150, res: '720p' }];
+    put(60001, AD + '方糖之声[中文字幕].The.Sound.of.Sugar.2021.1080p.WEB-DL'); put(60002, AD + '愚者之夜[中文字幕].Fool.Night.2026.720p.WEB-DL');
+    const w1 = await ask('movie', 13001, V);
+    await tick();
+    const t0 = row(w1).d.task, file0 = row(w1).d.file;
+    due(w1); await tick();
+    let q = row(w1);
+    ok(!W.tasks.has(t0) && W.files.get(file0).trashed && q.d.tried.includes(60001) && bads()['movie:60001'].other === 1 && ['queued', 'download'].includes(q.stage)
+       && logs27(w1).some(m => /^放弃 愚者之夜.*：下下来的是别的片子（PikPak 上叫 方糖之声.*），这个帖子的种子不对$/.test(m) && !/example/.test(m.split('PikPak 上叫')[1])),
+       '3.5.14：还在下、名字是别的片子 → 不等下完就删掉，记下这个帖子，换下一个规格', { q, log: logs27(w1) });
+    due(w1); await tick();
+    ok(row(w1).stage === 'download' && row(w1).d.cur.tid === 60002, '3.5.14：接着推下一个规格', row(w1));
+    for (const t of [...W.tasks.keys()]) finishTask(t);
+    due(w1); await tick();
+    ok(row(w1).stage === 'clean' && logs27(w1).filter(m => /别的片子/.test(m)).length === 1, '3.5.14：名字对得上的照常往下走', row(w1));
+    const w2 = await ask('movie', 13002, V);
+    const p0 = W.push.length; due(w2); await tick();
+    ok(W.push.slice(p0).every(x => x.tid !== 60001) && row(w2).d.tried.includes(60001) && logs27(w2).some(m => /^跳过 1 个种子不对的帖子（别的请求下过，下来的是别的片子）/.test(m)) && !logs27(w2).some(m => /没有种子的帖子/.test(m)),
+       '3.5.14：别的请求不再推这个帖子，日志说的是种子不对，不是没有种子', { p: W.push.slice(p0), log: logs27(w2) });
+
+    /* 下完才看得到名字的（以前就这样当成对的交出去）；只剩这一个规格 → 说没有能下完的 */
+    await setup(); env.DB.db.exec("DELETE FROM tj_kv WHERE k = 'bad:tid'"); W.tasks.clear();
+    const w3 = await ask('movie', 13003, [{ tid: 60003, title: '末世行者[简繁英字幕].The.Dog.Stars.2026.2160p.BluRay 22.35GB', mb: 22886, res: '2160p' }]);
+    put(60003, AD + '夜脊[简繁英字幕].The.Spine.of.Night.2021.1080p.BluRay');
+    await tick(); W.tasks.get(row(w3).d.task).file_name = '';
+    due(w3); await tick(); const mid3 = row(w3);
+    finishTask(mid3.d.task); due(w3); await tick();
+    ok(mid3.stage === 'download' && bads()['movie:60003'] && logs27(w3).some(m => /下下来的是别的片子（PikPak 上叫 夜脊/.test(m)), '3.5.14：下完才报名字的，下完那一刻比', { mid3, log: logs27(w3) });
+    due(w3); await tick();
+    ok(row(w3).stage === 'failed' && row(w3).d.code === 'nores' && !W.tf.some(([op, b]) => op === 'copy' && /夜脊/.test(b.item || '')), '3.5.14：只有这一个规格 → 失败 nores，错的片子没有传', row(w3));
+
+    /* 只有一种文字能比的：清晰度、集数、年份里有两样说不拢才算（还不知道多大）；知道多大时看大小 */
+    await setup(); env.DB.db.exec("DELETE FROM tj_kv WHERE k = 'bad:tid'"); W.tasks.clear();
+    const odd = [
+      ['tv', '降世神通：七净土[全13集].Avatar.Seven.Havens.S01.1080p.AMZN.WEB-DL 9.49GB', 9718, AD + '银翼杀手2099[杜比视界版本][全8集].2099.S01.2160p.AMZN.WEB-DL', 0],
+      ['tv', '古战场传奇：吾血之亲[全10集].Outlander.Blood.of.My.Blood.S02.2160p.WEB-DL 39.41GB', 40356, AD + '师兄啊师兄[第01-169集][国语音轨+中文字幕].2023.1080p.WEB-DL', 0],
+      ['tv', '再婚皇后[全10集].The.Remarried.Empress.S01.2160p.DSNP.WEB-DL 59.28GB', 60703, AD + '归还者的魔法要特别[第08集][中文字幕].1080p.CR.WEB-DL', 0],
+      ['movie', '起义[简繁英字幕].2026.2160p.BluRay 20.00GB', 20480, '白雪公主和七个小矮人[简繁英字幕].2026.2160p.BluRay', 4 * G],
+    ];
+    const fine = [
+      ['movie', '铁轨的尽头.Where.the.Tracks.End.2023.1080p.NF.WEBRip 5GB', 5120, 'Where.the.Tracks.End.2023.SPANISH.1080p.NF.WEBRip', 0],
+      ['movie', '登峰传奇：丹增诺盖[杜比视界版本].Tenzing.2026.2160p.Apple.TV.WEB-DL 20GB', 20480, AD + '登峰传奇：丹增诺盖[简繁英字幕].Tenzing.2026.1080p.ATVP.WEB-DL', 6 * G],
+      ['movie', '英国病人[简繁英字幕].The.English.Patient.1996.2160p.BluRay 24GB', 24576, '英國病人.1996.1080p.BluRay', 0],
+      ['movie', '蜘蛛侠：英雄无归.Spider-Man.No.Way.Home.2021.2160p 20GB', 20480, 'Spiderman.No.Way.Home.2021.1080p', 9 * G],
+      ['movie', '寄生虫.Parasite.2019.1080p.BluRay 12GB', 12288, 'Gisaengchung.2019.KOREAN.1080p.BluRay', 0],
+      ['movie', '寄生虫.Parasite.2019.1080p.BluRay 12GB', 12288, 'Gisaengchung.2017.KOREAN.2160p.BluRay', 12.05 * G],
+      ['movie', '某部片.Some.Film.2024.2160p 4GB', 4096, 'a94a8fe5ccb19ba61c4c0873d391e987982fbbd3', 9 * G],
+      ['movie', '1917[简繁英字幕].1917.2019.2160p.BluRay 20GB', 20480, '1917.2019.1080p.BluRay', 0],
+      ['tv', '鬼灭之刃：柱训练篇[全8集].Demon.Slayer.S04.1080p.NF.WEB-DL 9GB', 9216, '[Group] 鬼滅の刃 柱稽古編 [01-08][720p]', 0],
+      ['tv', '许愿吧，精灵[全13集].2160p.NF.WEB-DL 59GB', 60416, 'Genie.Make.a.Wish.S01.2025.2160p.NF.WEB-DL', 0],
+      ['tv', '爱，死亡和机器人.第四季[全10集].Love.Death.and.Robots.S04.2160p.NF 10GB', 10240, 'LOVE.DEATH.+.ROBOTS.S04.1080p.NF.WEB-DL', 0],
+    ];
+    const run = async (list, base) => {
+      const ids = [];
+      for (const [i, [src, title, mb, name]] of list.entries()){ put(base + i, name); ids.push(await ask(src, base + i, [{ tid: base + i, title, mb, res: '', total: Number((/全(\d+)集/.exec(title) || [])[1]) || 0 }])); }
+      for (let k = 0; k < 4; k++){
+        await tick();
+        list.forEach((x, i) => { const t = W.tasks.get(row(ids[i]).d.task); if (t && x[4]) t.file_size = String(Math.round(x[4])); });
+        due(...ids);
+      }
+      return ids.map(id => logs27(id).some(m => /下下来的是别的片子/.test(m)));
+    };
+    const o1 = await run(odd, 60100), f1b = await run(fine, 60200);
+    ok(o1.every(Boolean), '3.5.14：只有中文能比的，清晰度 / 集数 / 大小也说不拢 → 是别的片子', o1);
+    ok(f1b.every(x => !x), '3.5.14：只有英文名、别的规格、繁体、日文、连写、译名、乱码 → 都放过', f1b.map((x, i) => x && fine[i][1]).filter(Boolean));
+
+    /* 剧集核对时再看一眼：名字没法比，看集数；名字对得上的不管 */
+    await setup(); env.DB.db.exec("DELETE FROM tj_kv WHERE k = 'bad:tid'"); W.tasks.clear(); W.check = [];
+    const show = async (id, title, total, name, check) => {
+      put(id, name, [['S01E01.mkv', 2e9]]);
+      const rid = await ask('tv', id, [{ tid: id, title, mb: 9000, total }]);
+      await tick(); finishTask(row(rid).d.task); due(rid); await tick();
+      const at = row(rid).stage; W.check = [check]; if (at === 'check'){ due(rid); await tick(); }
+      W.check = [];
+      return { at, r: row(rid), log: logs27(rid) };
+    };
+    const vv = (k, total, vids, bytes) => ({ k, total, vids, have: [], miss: [], ongoing: false, ...(bytes ? { bytes } : {}) });
+    const s1 = await show(60301, '仙人[全12集].1080p.WEB-DL 8.79GB', 12, 'Season.1', vv('ok', 10, 10));
+    const s2 = await show(60302, '仙人二[全10集].1080p.WEB-DL 8.79GB', 10, 'Season.1', vv('ok', 10, 338));
+    const s3 = await show(60303, '仙人三[全10集].1080p.WEB-DL 8.79GB', 10, 'Season.1', vv('ok', 10, 20));
+    const s4 = await show(60304, '日本三国[全12集].Sangoku.S01.1080p.WEB-DL 8.79GB', 12, '日本三国.S01.1080p', vv('ok', 24, 24));
+    ok([s1, s2, s3, s4].every(x => x.at === 'check') && s1.log.some(m => /下下来的是别的片子（PikPak 上叫 Season\.1，它自己写着全 10 集，帖子说全 12 集）/.test(m)) && s2.log.some(m => /里面有 338 个视频，帖子说全 10 集/.test(m)) && bads()['tv:60301'] && bads()['tv:60302'],
+       '3.5.14：文件夹自己写的集数和帖子说的不一样、视频比集数多出一大截 → 不收', [s1.log, s2.log]);
+    ok([s3, s4].every(x => x.r.stage === 'rename' || x.r.stage === 'ready' || x.r.stage === 'copy'), '3.5.14：一集两个文件、名字对得上只是集数多 → 照收', [s3, s4]);
+    W.aired['60305:1'] = { total: 10, aired: 10 }; W.aired['60306:1'] = { total: 8, aired: 8 };
+    const s5 = await show(60305, '同乐者[全10集].Pluribus.S01.1080p.WEB-DL 8.79GB', 10, '同乐者[全8集].Pluribus.S01.1080p', vv('ok', 8, 8));
+    const s6 = await show(60306, '同乐者[全10集].Pluribus.S01.1080p.WEB-DL 8.79GB', 10, '同乐者[全8集].Pluribus.S01.1080p', vv('ok', 8, 8));
+    ok(s5.log.some(m => /不完整：文件夹写着全 8 集，帖子说全 10 集/.test(m)) && !bads()['tv:60305'] && !s6.log.some(m => /不完整/.test(m)) && s6.r.stage !== 'queued',
+       '3.5.14：是同一部、集数写得少：TMDB 也说播了更多集才当成没下全', [s5.log, s6.log]);
+    const s7 = await show(60307, '仙人七[全10集].1080p.WEB-DL 8.79GB', 10, '魔法学院[全10集].1080p', vv('ok', 10, 10, 3 * G));
+    ok(s7.log.some(m => /下下来的是别的片子（PikPak 上叫 魔法学院/.test(m)), '3.5.14：核对时知道整季多大了：片名对不上、大小也差得远 → 不收', s7);
+    env.DB.db.exec("DELETE FROM tj_kv WHERE k = 'bad:tid'"); W.tasks.clear(); W.check = [];
+  }
 
   await setup();
   env.DB.db.exec('DELETE FROM tj_req'); env.DB.db.exec('DELETE FROM tj_batch'); env.DB.db.exec("DELETE FROM tj_kv WHERE k IN ('sp:full', 'pk:traffic')");

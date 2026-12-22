@@ -1,6 +1,9 @@
 /**
  * Cuven 请求添加 Worker（tj.cuven.us）v3.4
  *
+ * v3.5.14 PikPak 一报名字就和推的那个帖子比（filmOf）：明显是别的片子 → 不等下完就删掉、这个帖子记 7 天（bad:tid 的 other）、换下一个规格。
+ *   中英文名、繁体、译名、乱码这些说不准的放过；剧集核对整季时再看一眼集数和大小（seasonOdd）
+ *
  * v3.5.12 额度接口坏了：手上是这个月的用量就一直按它拦，还是上个月的过一天才放开；清零比北京月初晚的，从用量掉下来那一刻数起（appsFellAt），
  *   不把清零以前传的压到这个月头上
  *
@@ -490,7 +493,7 @@
  * 控制面板接口（x-admin-key: ADMIN_KEY）：/admin/api/state · cfg · pk · links · req · add · tick
  */
 
-const VER = 'tj 3.5.13';
+const VER = 'tj 3.5.14';
 const MIN = 60000, HOUR = 3600000, DAY = 86400000;
 const LIMIT = {
   userActive: 50,         // 一个用户同时进行中的请求（2.6：请求中心一次能提交 50 部）
@@ -2917,10 +2920,13 @@ async function stQueued(c, r){
   const skipped = [];
   for (const x of r.d.vers){
     if (bad[badKey(r.src, x.tid)] && !(r.d.tried || []).includes(x.tid) && !(r.d.pushTry && r.d.pushTry.tid === x.tid)){
-      r.d.tried = [...(r.d.tried || []), x.tid]; skipped.push(x.t);
+      r.d.tried = [...(r.d.tried || []), x.tid]; skipped.push(x);
     }
   }
-  if (skipped.length) await clog(c, r.id, '跳过 ' + skipped.length + ' 个没有种子的帖子（别的请求推过，影片库说没有种子附件也没有磁力链接）：' + skipped.slice(0, 3).join('；').slice(0, 300));
+  const other = skipped.filter(x => bad[badKey(r.src, x.tid)].other), none = skipped.filter(x => !other.includes(x));
+  const names = (a) => a.slice(0, 3).map(x => x.t).join('；').slice(0, 300);
+  if (none.length) await clog(c, r.id, '跳过 ' + none.length + ' 个没有种子的帖子（别的请求推过，影片库说没有种子附件也没有磁力链接）：' + names(none));
+  if (other.length) await clog(c, r.id, '跳过 ' + other.length + ' 个种子不对的帖子（别的请求下过，下来的是别的片子）：' + names(other));
   const tried = new Set(r.d.tried || []);
   /* 2.8：上一次推送结果不明的那个规格（pushTry）先推：版本表 6 小时一刷、顺序变了，也先把它对清楚，不把可能已经建成的任务晾在 PikPak 上 */
   const pt = r.d.pushTry;
@@ -3014,7 +3020,7 @@ async function stQueued(c, r){
   r.note = '这个规格推不了，换下一个';
   r.next = t;
 }
-/* ── 没有种子的帖子（3.0）：tj_kv 的 bad:tid = { 'movie:123': { at, why } }，记 7 天、最多 3000 个；一轮只读一次 ── */
+/* ── 没有种子的帖子（3.0）、种子是别的片子的（3.5.14，other: 1）：tj_kv 的 bad:tid = { 'movie:123': { at, why, other } }，记 7 天、最多 3000 个；一轮只读一次 ── */
 const NO_TORRENT = /没有种子|没有磁力|种子附件|no (torrent|magnet)/i;
 const badKey = (src, tid) => src + ':' + tid;
 async function badTids(c){
@@ -3024,9 +3030,9 @@ async function badTids(c){
   for (const k of Object.keys(m)) if (!m[k] || t - (m[k].at || 0) > LIMIT.badTidAge) delete m[k];
   return (c.memo.bad = m);
 }
-async function markBad(c, src, tid, why){
+async function markBad(c, src, tid, why, other){
   const m = await badTids(c);
-  m[badKey(src, tid)] = { at: now(), why: String(why || '').slice(0, 60) };
+  m[badKey(src, tid)] = { at: now(), why: String(why || '').slice(0, 60), ...(other ? { other: 1 } : {}) };
   const keys = Object.keys(m);
   if (keys.length > LIMIT.badTidMax) keys.sort((a, b) => m[a].at - m[b].at).slice(0, keys.length - LIMIT.badTidMax).forEach(k => delete m[k]);
   await kvPut(c.env, 'bad:tid', m).catch(() => {});
@@ -3056,6 +3062,81 @@ function pushHold(c, r, why){
   r.next = now() + LIMIT.pushHold;
 }
 
+/* ── 下下来的是不是推的那一部（3.5.14）──
+   论坛有几段帖子的种子是别的片子的（12 月 19 日一天就有 12 次：要《愚者之夜》，下来的是《方糖之声》）。以前没有哪一步比过名字，照样当「可以播放」交出去。
+   现在拿 PikPak 报的名字和推的那个帖子比：中文看两个字一组有多少一样，英文看片名里的单词；有一种文字对得上就是同一部（帖子标题、请求的片名、这一部别的规格的标题都算）。
+   说「不是」要够准，说错了人家就少一部片：
+     · 中文、英文都能比，都对不上 → 不是
+     · 只有一种文字能比、对不上 → 还得清晰度、第几季、几集、年份、大小里也有说不拢的才算不是（还不知道多大时要两样）；大小和帖子写的一样就放过
+     · 没法比的（一串编号、日文、繁体）→ 放过
+   线上 147 次真实下载：下错的 12 次全认得出，对的 135 次没有误伤；同一部的 5294 对不同帖子互相比，也没有误伤 */
+const NAME_TAGS = new Set(('the an of and in on to for with at from by is my your part vol season complete movie film uhd bluray blu ray bdrip bd web dl webrip hdtv remux ' +
+  'x264 x265 h264 h265 hevc avc aac ac3 ddp dts hd ma truehd atmos flac dv dovi hdr hdr10 sdr nf amzn dsnp hmax atvp hulu stan bit 10bit fps repack proper cn hk tw en us uk jp kr').split(' '));
+/** 汉字里不是片名的：第几季、全几集、字幕音轨这些 */
+const NAME_HAN = /全\s*\d*\s*[集话話回期]|第\s*[\d一二三四五六七八九十百]+(?:\s*[-~至到]\s*[\d一二三四五六七八九十百]+)?\s*[季集部期话話回]|完结|更新至?|(?:中文|中英|简繁英?|简体|繁体|双语|特效|内封|内嵌)?字幕|(?:国语|粤语|英语|日语|韩语|多)?(?:配音|音轨)|国语|粤语|双语|无删减|完整版|杜比视界|高清|超清|蓝光|原盘|版本/g;
+/** 常见的繁体字：和简体的标题一个字一个字比不了 */
+const HAN_OLD = /[國學開關門們個來時實對電話愛麗絲夢遊戰爭劍俠龍鳳馬鳥魚貓飛東車長樂書畫語說讀寫聽聲響風雲氣無盡傳與戀謎殺機據點線紅綠藍黃銀銅鐵錢買賣從後會為應該過還進遠連運達選邊難雙顆體驗黨亂靈]/;
+const pairsOf = (s) => new Set([...s].slice(0, -1).map((x, i) => x + s[i + 1]));
+/** 名字拆开：han 片名的汉字，en 片名的英文单词，再加清晰度、第几季、几集、年份 */
+function nameParts(s){
+  const raw = String(s || '').normalize('NFKC').replace(/【[^】]*】/g, ' ').replace(/\bwww\.[\w.-]+/gi, ' ').replace(VIDEO_RE, '');
+  const res = /\b(2160|1080|720|480)[pi]\b/i.exec(raw);
+  const ss = /\bS(\d{1,2})(?!\d)/i.exec(raw) || /第\s*(\d{1,2}|[一二三四五六七八九十])\s*季/.exec(raw);
+  const all = /全\s*(\d{1,4})\s*[集话話回期]/.exec(raw) || /第\s*\d{1,4}\s*-\s*(\d{1,4})\s*[集话話回期]/.exec(raw);
+  const t = raw.replace(/\[[^\]]*\]/g, ' ');
+  const han = /[ぁ-ヿ]/.test(t) || HAN_OLD.test(t) ? '' : (t.replace(NAME_HAN, ' ').match(/[㐀-鿿]+/g) || []).join('');
+  const lat = t.normalize('NFKD').replace(/[̀-ͯ'’]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const cut = /^(?:(.*?) )?(?:(?:19|20)\d\d|s\d{1,2}(?:e\d+)?|(?:2160|1080|720|480)[pi]|4k)(?= |$)/.exec(lat);      // 片名在年份、季号、清晰度前面
+  return { han, en: (cut ? cut[1] || '' : lat).split(' ').filter(w => w.length > 1 && w.length < 25 && !/^[\da-f]*\d[\da-f]*$/.test(w) && !NAME_TAGS.has(w)),
+    res: res ? res[1] : '', season: ss ? Number(ss[1]) || '一二三四五六七八九十'.indexOf(ss[1]) + 1 : 0,
+    eps: all ? Number(all[1]) : /第\s*\d{1,4}\s*[集话話回期]/.test(raw) ? 1 : 0,
+    years: (raw.match(/(?<!\d)(?:19|20)\d\d(?![\dpi])/gi) || []).map(Number).filter(y => y <= new Date(now()).getFullYear() + 1) };
+}
+/** 两个名字：han / en 各是 true 对得上、false 对不上、null 没法比 */
+function sameName(a, b){
+  const both = (x, y) => [...x].filter(v => y.has(v)).length;
+  const share = (x, y) => x.size && y.size ? both(x, y) / Math.min(x.size, y.size) : 0;
+  const x = a.en.join(''), y = b.en.join(''), p = new Set(a.han), q = new Set(b.han);
+  return {
+    han: p.size && q.size ? share(pairsOf(a.han), pairsOf(b.han)) >= 0.34 || (share(p, q) >= 0.5 && both(p, q) >= Math.min(2, p.size, q.size)) : null,
+    en: x && y ? share(new Set(a.en), new Set(b.en)) >= 0.34 || (Math.min(x.length, y.length) > 3 && (x.includes(y) || y.includes(x))) || share(pairsOf(x), pairsOf(y)) >= 0.6 : null,
+  };
+}
+/** 下来的（got = PikPak 报的名字，bytes = 多大，不知道给 0）和推的（r.d.cur）：'same' 对得上、'other' 是别的片子、'' 说不准 */
+function filmOf(r, got, bytes){
+  const cur = r.d.cur || {}, g = nameParts(got), p = nameParts(cur.t);
+  let han = null, en = null;
+  for (const t of [cur.t, r.title, ...(r.d.vers || []).map(x => x.t)]){
+    const s = sameName(g, nameParts(t));
+    if (s.han || s.en) return 'same';
+    if (s.han === false) han = false;
+    if (s.en === false) en = false;
+  }
+  if (han === null && en === null) return '';
+  if (han === false && en === false) return 'other';
+  const off = bytes > 0 && cur.mb > 0 ? Math.abs(bytes / 1048576 / cur.mb - 1) : null;      // 线上对的都差不到 3%，下错的差两三成以上
+  if (off !== null && off < 0.03) return '';
+  const gap = Math.min(...g.years.flatMap(x => p.years.map(y => Math.abs(x - y))));
+  const odd = ['res', 'season', 'eps'].filter(k => g[k] && p[k] && g[k] !== p[k]).length + (gap > 1 && gap < Infinity) + (r.src === 'movie' && (g.season || g.eps) > 0) + (off > 0.3);
+  return odd >= (off === null ? 2 : 1) ? 'other' : '';
+}
+/** 下错了：这个帖子记下来 7 天（别的请求也不推它），换下一个规格 */
+async function dropOther(c, r, why){
+  const got = String(r.d.fname || '').replace(/【[^】]*】/g, '').trim().slice(0, 60);
+  await markBad(c, r.src, r.d.cur.tid, '种子是别的片子：' + got, 1);
+  return drop(c, r, '下下来的是别的片子（PikPak 上叫 ' + got + (why ? '，' + why : '') + '），这个帖子的种子不对');
+}
+/** 剧集核对时再看一眼（带上整季有多大）：是别的片子；名字说不准的看集数 —— 文件夹自己写的总集数和帖子说的不一样、视频比集数多出一大截。
+    回 null = 没问题；名字对得上的，集数不一样也不算 */
+function seasonOdd(r, v){
+  const say = Number(r.d.cur && r.d.cur.total) || 0, own = Number(v.total) || 0, vids = Number(v.vids) || 0;
+  const film = filmOf(r, r.d.fname, Number(v.bytes) || 0);
+  if (film === 'other') return '';
+  if (film || !say) return null;
+  if (own > 0 && own !== say) return '它自己写着全 ' + own + ' 集，帖子说全 ' + say + ' 集';
+  return vids > say * 3 && vids >= say + 10 ? '里面有 ' + vids + ' 个视频，帖子说全 ' + say + ' 集' : null;
+}
+
 async function stDownload(c, r){
   const t = now();
   const tasks = await pkTasks(c);
@@ -3064,6 +3145,7 @@ async function stDownload(c, r){
     if (task.phase === 'PHASE_TYPE_ERROR') return drop(c, r, 'PikPak 云下载失败' + (task.message ? '（' + String(task.message).slice(0, 60) + '）' : ''));
     if (task.file_id && !r.d.file) r.d.file = String(task.file_id);
     if (task.file_name) r.d.fname = String(task.file_name);
+    if (r.d.cur && task.file_name && filmOf(r, r.d.fname, Number(task.file_size) || 0) === 'other') return dropOther(c, r);      // 3.5.14：不用等下完
     const p = clamp((Number(task.progress) || 0) / 100, 0, 1);
     if (r.d.pmax == null || p > r.d.pmax + 0.001){ r.d.pmax = p; r.d.pat = t; }
     r.pct = p;
@@ -3097,6 +3179,7 @@ async function stDownload(c, r){
   r.d.fkind = f.kind === 'drive#folder' ? 'dir' : 'file';
   r.d.bytes = Number(f.size) || 0;
   await clog(c, r.id, 'PikPak 云下载完成：' + r.d.fname);
+  if (r.d.cur && filmOf(r, r.d.fname, r.d.bytes) === 'other') return dropOther(c, r);
   /* 3.0：名字里有 rclone 会转写的字符（全角 ：？｜ 这些、开头结尾的空格、结尾的点）先改掉，不然传输 Worker 找不到这个文件夹 */
   r.d.fname = await pkSafeName(c, r, r.d.file, r.d.fname);
   go(r, r.src === 'tv' ? 'check' : 'clean');
@@ -3280,6 +3363,13 @@ async function stCheckRun(c, r){
   const v = await tf(c, 'check', withSub(r, { dir, total }));
   r.d.check = { k: v.k, total: v.total || 0, vids: v.vids || 0, miss: (v.miss || []).slice(0, 30) };
   if (Number(v.bytes) > 0) r.d.bytes = Number(v.bytes);          // 3.2：剧集多大（挑 Dropbox 目标用；PikPak 上文件夹的大小常是 0）
+  /* 3.5.14：是别的剧就不收；名字对得上、可文件夹自己写的集数和视频都比帖子说的少，TMDB 也说播了更多集：没下全 */
+  const say = (r.d.cur && r.d.cur.total) || 0, odd = r.d.cur ? seasonOdd(r, v) : null;
+  if (odd != null) return dropOther(c, r, odd);
+  if (v.k === 'ok' && v.total > 0 && v.total < say && v.vids < say){
+    const a = await airedCount(c, r.tmdb, r.season || 1);
+    if (a && a.aired > v.total) return drop(c, r, '不完整：文件夹写着全 ' + v.total + ' 集，帖子说全 ' + say + ' 集');
+  }
   r.pct = 0.5;
   if (v.k === 'ok' || v.k === 'unsure'){
     await clog(c, r.id, '整季核对：' + (v.k === 'ok' ? '完整' : '文件数够（集号没全认出）') + '，' + v.vids + ' 个视频 / 共 ' + (v.total || total) + ' 集');
