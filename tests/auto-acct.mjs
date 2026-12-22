@@ -16,12 +16,14 @@ console.error = (...a) => { logs.push(a.map(String).join(' ')); };
 class MemR2 {
   constructor() { this.m = new Map(); }
   async put(key, value, opts = {}) {
+    if (this.noPut && this.noPut.test(key)) throw new Error('r2 internal error');
     const body = typeof value === 'string' ? value : Buffer.from(value instanceof ArrayBuffer ? new Uint8Array(value) : value).toString('utf8');
     this.m.set(key, { body, meta: (opts && opts.customMetadata) || {}, http: (opts && opts.httpMetadata) || {}, etag: crypto.randomUUID() });
     return { etag: this.m.get(key).etag };
   }
   async get(key) {
     if (this.down && this.down.test(key)) throw new Error('r2 internal error');
+    if (this.failNext && this.failNext(key)) throw new Error('r2 internal error');
     const e = this.m.get(key);
     if (!e) return null;
     return { body: { cancel: async () => {} }, etag: e.etag, json: async () => JSON.parse(e.body), text: async () => e.body,
@@ -75,7 +77,8 @@ function listing(b, dir, recursive) {
   return [...folders.values(), ...files].map(({ text, ...e }) => e);
 }
 const known = (b, d) => !d || [...b.files.keys()].some(k => under(k, d.toLowerCase()) && k !== d.toLowerCase());
-const TEAM_ERR = 'Error in call to API function "x": This API function operates on a single Dropbox account, but the OAuth 2 access token you provided is for an entire Dropbox Business team. '
+// Dropbox 的原话，前面带着接口的名字（v25.35 只看前 100 个字，正好把认团队令牌的那几个字切掉了）
+const TEAM_ERR = ep => 'Error in call to API function "' + ep + '": This API function operates on a single Dropbox account, but the OAuth 2 access token you provided is for an entire Dropbox Business team. '
   + 'Since your API app key has team member file access permissions, you can operate on a team member\'s Dropbox by providing the "Dropbox-API-Select-User" HTTP header.';
 const j409 = s => new Response(JSON.stringify({ error_summary: s }), { status: 409 });
 const base = globalThis.fetch;
@@ -100,11 +103,13 @@ globalThis.fetch = async (input, init = {}) => {
   const ep = u.pathname.slice(3), p = String(body.path || '').toLowerCase();
   b.calls.push(ep + ' ' + p);
   if (b.down) return new Response('down', { status: 500 });
+  const hook = b.hook && b.hook(ep, p);
+  if (hook) return hook;
   if (b.dead) return new Response('{"error_summary":"invalid_access_token/.."}', { status: 401 });
   if (b.member) {
     if (ep === 'team/members/get_info_v2') return Response.json({ members_info: [body.members[0].email === b.who.email ? { '.tag': 'member_info', profile: { team_member_id: b.member, email: b.who.email } } : { '.tag': 'id_not_found' }] });
     if (ep === 'team/token/get_authenticated_admin') return Response.json({ admin_profile: { team_member_id: b.member, email: b.who.email } });
-    if (req.headers.get('dropbox-api-select-user') !== b.member) return new Response(TEAM_ERR, { status: 400 });
+    if (req.headers.get('dropbox-api-select-user') !== b.member) return new Response(TEAM_ERR(ep), { status: 400 });
   } else if (req.headers.get('dropbox-api-select-user')) return new Response('select_user not allowed', { status: 400 });
   const strip = e => { const { text, ...x } = e; return x; };
   if (ep === 'users/get_current_account') return Response.json(b.who);
@@ -339,6 +344,70 @@ r = await admin('accounts/auto', { id: 'dbx-nope' });
 ok(r.status === 404, '没有这个号：404', r.body);
 r = await admin('accounts/auto', { id: NEXT });
 ok(r.status === 200 && r.body.auto.id === NEXT && r.body.autoOld.length === 0, '手动指过去', r.body);
+
+// 14a. 交过来的时候 R2 出了一次错：读不出来、写不进去都不能把别的号抹掉，也不能回「好了」
+const saved = () => JSON.parse(R2.m.get('lib-accounts.json').body);
+const hand = { appKey: 'appT', appSecret: 'SECRET-team', refreshToken: 'REFRESH-team2', auto: true };
+for (let k = 1; k <= 6; k++) {
+  let n = 0;
+  later(k % 2 ? 1000 : 40_000);
+  R2.failNext = key => key === 'lib-accounts.json' && ++n === k;
+  await admin('accounts', hand);
+  R2.failNext = null;
+  if (!saved().list.some(x => x.id === NEXT)) { ok(false, `第 ${k} 次读 R2 出错：别的号还在`, saved().list.map(x => x.id)); break; }
+  if (k === 6) ok(true, 'R2 哪一次读不出来都不抹掉别的号');
+}
+await admin('accounts/auto', { id: NEXT });
+R2.noPut = /lib-accounts\.json/;
+r = await admin('accounts', hand);
+R2.noPut = null;
+ok(r.status >= 500 && saved().auto === NEXT, '写不进去：不回「好了」，还是原来那个号', r.body);
+r = await admin('accounts', hand);
+ok(r.status === 200 && r.body.auto.id === TEAM && r.body.autoOld.some(x => x.id === NEXT), '再交一次就好', r.body);
+
+// 14b. 以前那个号被停了（令牌还换得到，问什么都 401）：不挡着新片；片子从 /auto 挪进了片库，照它的 id 放得出来
+later(70_000);
+put(B.team, '/auto/While.Old.Stopped.2027.1080p.[auto-m702-r202].mkv', { age: 0 });
+B.next.hook = () => new Response('{"error_summary":"user_suspended/.."}', { status: 401 });
+await cron();
+all = await paths();
+ok(all.some(p => /While\.Old/.test(p)), '以前那个号被停了：新片照样出来', all);
+B.next.hook = null; B.next.dead = 1; B.own.rt = null;
+const left = B.own.files.get(oldAuto.path_lower);
+later(70_000); await cron();
+ok((await play(oldAuto.path_display)).status === 206, '（先放一次，记下它的 id）');
+B.own.files.delete(oldAuto.path_lower);
+B.own.files.set('/ram/left.over.2019.mkv', { ...left, path_display: '/ram/Left.Over.2019.mkv', path_lower: '/ram/left.over.2019.mkv' });
+later(4 * 3600_000 + 120_000);
+pl = await play(oldAuto.path_display);
+ok(pl.status === 206, '片子挪走了、以前那个号又没了授权：照 id 放得出来（继续观看里存的是老路径）', pl);
+pl = await play('/auto/Never.Existed.2001.mkv');
+ok(pl.status === 404 && /moved/.test(pl.err), '哪儿都没有的：还是 404 moved，不是 503', pl);
+B.own.files.delete('/ram/left.over.2019.mkv'); B.own.files.set(oldAuto.path_lower, left); B.next.dead = 0;
+
+// 14c. 同一季在两个号的 /auto 里都有：删之前没看清在哪个号里，就不删（文件夹没有版本号可核对，删错了找不回特别篇）
+H.tmdb.shows.push({ id: 604, name: 'Two Homes', original: 'Two Homes', first: '2020-01-01', seasons: [{ n: 1, air: '2020-01-01', count: 3, eps: Array.from({ length: 3 }, () => ({ zh: 'x', en: 'x' })) }] });
+const good = '/ram2/Two.Homes.S01.2020.2160p.WEB-DL.[Full-3].[auto-tv604s1-r147]', dup = '/auto/ram2/Two.Homes.S01.2020.1080p.WEB-DL.[Full-3].[auto-tv604s1-r150]';
+for (const i of [1, 2, 3]) {
+  put(B.own, `${good}/Two.Homes.S01E0${i}.2160p.WEB-DL.mkv`, { size: 6 * GB });
+  put(B.team, `${dup}/Two.Homes.S01E0${i}.1080p.WEB-DL.mkv`, { size: 2 * GB });
+  put(B.own, `${dup}/Two.Homes.S01E0${i}.1080p.WEB-DL.mkv`, { size: 2 * GB });
+}
+put(B.own, `${dup}/Specials/Two.Homes.S00E01.Only.Here.1080p.mkv`, { size: 2 * GB });
+later(5 * 60_000); await cron(); await get('/api/refresh', BEARER); await settle(); await series();
+for (let k = 1; k <= 5; k++) {
+  let asks = 0;
+  B.team.hook = (ep, p) => ep === 'files/get_metadata' && p === dup.toLowerCase() && ++asks >= k ? new Response('{"error_summary":"internal_error/"}', { status: 500 }) : null;
+  r = await admin('clean', { dups: [{ keep: good, drop: [dup] }] });
+  B.team.hook = null;
+  if (B.own.deleted.some(x => x.includes('two.homes'))) break;
+}
+ok(!B.own.deleted.some(x => x.includes('two.homes')), '现在送达的号那一下没答上来：不去删片库自己号里同名的那一季', [B.own.deleted, r.body]);
+r = await admin('clean', { dups: [{ keep: good, drop: [dup] }] });
+ok(r.status === 200 && !B.own.deleted.some(x => x.includes('two.homes')) && (B.team.deleted.some(x => x.includes('two.homes')) || r.body.held?.length > 0 || !r.body.deleted?.length), '答得上来时：只动现在送达的那个号里的', [B.team.deleted, r.body]);
+for (const b of [B.own, B.team]) for (const k of [...b.files.keys()]) if (k.includes('two.homes')) b.files.delete(k);
+await admin('accounts/auto', { id: NEXT }); await admin('accounts/remove', { id: TEAM });
+later(70_000); await cron();
 
 // 15. 口令不对一律不认；片库自己换成团队的号也读得了（带着成员）
 const no = await H.worker.fetch(new Request('https://w.test/api/admin/lib/accounts', { method: 'POST', body: '{}' }), H.env, H.ctx);

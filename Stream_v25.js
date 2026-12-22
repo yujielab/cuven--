@@ -1,5 +1,11 @@
 /**
- * Dropbox Video Proxy — Cloudflare Worker (v25.35 · 2026-12-22)
+ * Dropbox Video Proxy — Cloudflare Worker (v25.36 · 2026-12-22)
+ *
+ * v25.36 —— /auto 换号：独立复核查出的
+ *           · 整个团队的令牌认得出来了：Dropbox 的原话前面带着接口名，以前只看前 100 个字，正好切掉了要认的那几个字
+ *           · 存号的那份读不出来、写不进去就报错：以前 R2 出一次错会当成「一个号都没有」写回去，把片库自己的号抹掉。改之前那一份另存 lib-accounts.prev.json
+ *           · 删 /auto 里的：几个号依次问，哪个没答上来就不删（以前会跳过去，删到片库自己号里同名的那一季）
+ *           · 以前送达过的号被停了、授权没了：不挡着新片，也不挡着还原；片子从 /auto 挪走以后，老路径照 id 放得出来
  *
  * v25.35 —— /auto 从传输送达的那个 Dropbox 读（用户 2026-12-22：「你直接叫片库读传输到达的那个账户的auto」）
  *           · 传输用的 Dropbox 和片库自己的可以不是同一个：传输把那个号的授权直接交过来（POST /api/admin/lib/accounts，auto: true），
@@ -2026,7 +2032,7 @@ function osVttFull(cues, dur) {
   return out.join('\n');
 }
 
-const STREAM_VER = 'v25.35';
+const STREAM_VER = 'v25.36';
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 //  v25.17：OpenSubtitles 上所有语言的字幕（目录 + 有人选了才下载）、增强搜索、调用记录（后台诊断）
@@ -3947,13 +3953,16 @@ function dbxSides(env, p) {
   const r = autoRoot(env);
   return r && pathUnder(p, r) ? [...a, null] : [null];
 }
+/** 以前送达过的号，授权没了（或者那个号被停了、不让读）：那里的片子反正放不了，当它里面什么都没有，不挡着别的号。
+ *  现在送达的那个、片库自己的号出错，还有一时连不上（429、5xx、超时）的，照旧算出错 */
+const oldDead = (side, e) => !!(side && side.old && e && (e.code === 'DBX_DEAD' || [400, 401, 403].includes(e.status)));
 /** 挨个号找：ask(side) 回 null = 这个号里没有。哪个号先有就用哪个；都没有 → null。
  *  有的号问不到、别的号里又没有 → 抛那个错（不能当「没有这个文件」） */
 async function dbxEach(env, p, ask) {
   let err = null;
   for (const side of dbxSides(env, p)) {
     try { const r = await ask(side); if (r != null) return r; }
-    catch (e) { err = err || e; }
+    catch (e) { if (!oldDead(side, e)) err = err || e; }
   }
   if (err) throw err;
   return null;
@@ -4001,24 +4010,27 @@ async function dbxListAll(folder, env, prof, keep, slim, pages = 50) {
  */
 async function dbxGetTempLink(filePath, env, prof) {
   const url = 'https://api.dropboxapi.com/2/files/get_temporary_link';
+  let miss = null;
   const hit = await dbxEach(env, filePath, async side => {
     const res = await dbxPost(url, { path: filePath }, env, prof, side);
     if (res.ok) return res.json();
     const txt = res.status === 409 ? await res.text().catch(() => '') : '';
     if (res.status !== 409) { try { res.body && await res.body.cancel(); } catch {} }
     if (res.status === 409 && /not_found|not found/i.test(txt)) return null;
-    throw new Error(`get_temporary_link failed: ${res.status}`);
-  });
+    throw Object.assign(new Error(`get_temporary_link failed: ${res.status}`), { status: res.status });
+  }).catch(e => { miss = e; return null; });
   if (hit) return hit;
+  if (miss && dbxSides(env, filePath).length === 1) throw miss;
   // v25.18：边缘缓存里没记下 id 的（这个机房没人放过）→ 片库锁定那一刻记下的 id
   const id = await linkIdOf(filePath) || await lockIdOf(env, filePath).catch(() => null);
   if (id) {
     for (const side of dbxSides(env, filePath)) {
-      const r2 = await dbxPost(url, { path: id }, env, prof, side);
-      if (r2.ok) return r2.json();
-      try { r2.body && await r2.body.cancel(); } catch {}
+      const r2 = await dbxPost(url, { path: id }, env, prof, side).catch(e => { miss = miss || e; return null; });
+      if (r2 && r2.ok) return r2.json();
+      try { r2 && r2.body && await r2.body.cancel(); } catch {}
     }
   }
+  if (miss) throw miss;
   const e = new Error(`get_temporary_link: ${filePath} not found (moved?)`);
   e.code = 'DBX_MOVED';
   e.status = 404;
@@ -4579,7 +4591,7 @@ async function libCfgLoad(env, fresh = false) {
     if (!x) continue;
     try {
       const c = await libDecrypt(env, x.enc);
-      autos.push({ id, key: `${id}|${x.at || 0}`, label: x.label || '', member: x.member || '', cred: { appKey: x.appKey, appSecret: c.appSecret, refreshToken: c.refreshToken } });
+      autos.push({ id, key: `${id}|${x.at || 0}`, ...(id !== accs.auto ? { old: 1 } : {}), label: x.label || '', member: x.member || '', cred: { appKey: x.appKey, appSecret: c.appSecret, refreshToken: c.refreshToken } });
     } catch { autoBroken.push(id); }
   }
   const next = { acct, cred, label, broken, member, autos, autoBroken, unsure, ...libFoldersOf(roots, acct) };
@@ -4623,7 +4635,7 @@ async function dbxWith(token, ep, body, member = '') {
     body: body == null ? undefined : JSON.stringify(body),
   }, { retries: 1, timeout: 15_000 });
   if (res.status === 409) { const t = await res.text().catch(() => ''); if (/not_found/.test(t)) return null; throw new Error(`${ep}: 409 ${t.slice(0, 100)}`); }
-  if (!res.ok) { const t = await res.text().catch(() => ''); throw new Error(`${ep} ${res.status} ${t.slice(0, 100)}`); }
+  if (!res.ok) { const t = await res.text().catch(() => ''); throw new Error(`${ep} ${res.status} ${t.slice(0, 300)}`); }
   return res.json();
 }
 const libWhoOf = a => ({ name: a?.name?.display_name || '', email: a?.email || '', type: a?.account_type?.['.tag'] || '', id: a?.account_id || '' });
@@ -4638,15 +4650,15 @@ async function libMainId(env, accs) {
   try {
     const w = libWhoOf(await dbxWith(await getAccessToken(env), 'users/get_current_account', null));
     if (!w.id) return '';
-    const id = await libIdOf(w.id), cur = (await r2GetJson(env, LIB_ACCOUNTS_R2)) || { active: 'env', list: [] };
-    await r2PutJson(env, LIB_ACCOUNTS_R2, { ...cur, env: { ...(cur.env || {}), name: w.name, email: w.email, id, k } });
+    const id = await libIdOf(w.id), cur = await libAccsRead(env);
+    await libAccsWrite(env, { ...cur, env: { ...(cur.env || {}), name: w.name, email: w.email, id, k } });
     return id;
   } catch { return ''; }
 }
 
 /** 后台看的：现在用哪个号、有哪些号（不回任何凭据） */
 async function libAccountsState(env) {
-  const accs = (await r2GetJson(env, LIB_ACCOUNTS_R2)) || {};
+  const accs = await libAccsRead(env);
   const cfg = await libCfgLoad(env, true);
   const mask = k => (k ? String(k).slice(0, 4) + '…' : '');
   // v25.35：/auto 从哪个号读（autoFrom）；auto = 传输送达的那个号（就是片库自己的号时是 null）；autoOld = 以前送达过的。broken = 授权不能用了
@@ -4687,6 +4699,18 @@ async function libSpace(env) {
   return { main, auto: cur ? by.get(cur) || null : null, old: cfg.autos.filter(x => x.id !== cur).map(x => by.get(x.id)).filter(Boolean) };
 }
 
+/** 要改写 lib-accounts.json 之前读的：读不出来就抛，不能当成「一个号都没有」写回去（那样会把片库自己的号抹掉） */
+async function libAccsRead(env) {
+  const o = env.FILE_CACHE ? await env.FILE_CACHE.get(LIB_ACCOUNTS_R2) : null;
+  return o ? o.json() : { active: 'env', list: [] };
+}
+/** 写也一样：没写进去就抛，不能回「好了」。写之前那一份留着（lib-accounts.prev.json） */
+async function libAccsWrite(env, accs, was) {
+  if (!env.FILE_CACHE) return;
+  const http = { httpMetadata: { contentType: 'application/json' } };
+  if (was && (was.list || []).length) await env.FILE_CACHE.put(LIB_ACCOUNTS_R2.replace(/\.json$/, '.prev.json'), JSON.stringify(was), http);
+  await env.FILE_CACHE.put(LIB_ACCOUNTS_R2, JSON.stringify(accs), http);
+}
 /** 加一个号（传输面板「添加 Dropbox」同一套：App Key / Secret + 授权码）。同一个 Dropbox 账号再加一次 = 换新的授权。加了不马上用。
  *  v25.35：传输把它那个号直接交过来（refreshToken 代替授权码，member = 团队令牌以谁的身份：成员的邮箱）；
  *  auto = 从现在起 /auto 在这个号里读（先看真的读得了）。回包、日志里都没有凭据 */
@@ -4708,7 +4732,7 @@ async function libAddAccount(env, ctx, { appKey, appSecret, code, refreshToken, 
   }
   const { who, mid } = await libWhoIs(token, member);
   if (auto) await libAutoTry(env, token, mid);
-  const accs = (await r2GetJson(env, LIB_ACCOUNTS_R2)) || { active: 'env', list: [] };
+  const accs = await libAccsRead(env);
   const list = accs.list || [];
   const hit = list.find(x => who.id && x.accountId === who.id);
   const id = hit ? hit.id : who.id ? await libIdOf(who.id) : 'dbx-' + crypto.randomUUID().slice(0, 8);
@@ -4718,7 +4742,7 @@ async function libAddAccount(env, ctx, { appKey, appSecret, code, refreshToken, 
   const own = auto && id === await libMainId(env, accs);
   // 片库正用着的号交过来的是同一个号的授权：片库自己那份授权不动（能用着呢），只说 /auto 在它里面
   const base = own ? accs : { ...accs, list: hit ? list.map(x => (x.id === id ? entry : x)) : list.concat([entry]) };
-  await r2PutJson(env, LIB_ACCOUNTS_R2, auto ? libAutoTo(base, own ? '' : id) : base);
+  await libAccsWrite(env, auto ? libAutoTo(base, own ? '' : id) : base, accs);
   await libCfgLoad(env, true);
   if (auto) await libAutoRelist(env, ctx);
   return { added: id, account: { id, name: who.name, email: who.email, type: who.type, team: !!mid }, ...(await libAccountsState(env)) };
@@ -4773,9 +4797,9 @@ async function libAutoRelist(env, ctx) {
 }
 /** 手动改 /auto 从哪个号读：{ id }，'' = 片库自己的号。平常用不着 —— 传输交过来的时候自己就改了 */
 async function libAutoUse(env, ctx, { id = '' } = {}) {
-  const accs = (await r2GetJson(env, LIB_ACCOUNTS_R2)) || { active: 'env', list: [] };
+  const accs = await libAccsRead(env);
   if (id && !(accs.list || []).some(x => x.id === id)) throw Object.assign(new Error('没有这个号'), { status: 404 });
-  await r2PutJson(env, LIB_ACCOUNTS_R2, libAutoTo(accs, id));
+  await libAccsWrite(env, libAutoTo(accs, id), accs);
   await libCfgLoad(env, true);
   await libAutoRelist(env, ctx);
   return libAccountsState(env);
@@ -4801,7 +4825,7 @@ async function libDirsOf(env, id, path) {
 /** 换号：片库改用这个号，电影主文件夹、额外的、剧集文件夹一起给（先在那个号里看都在不在）。id = env：回到 Worker 变量那个号 */
 async function libUseAccount(env, ctx, { id, main, extra = [], tv, by = '' } = {}) {
   const bad = msg => Object.assign(new Error(msg), { status: 400 });
-  const accs = (await r2GetJson(env, LIB_ACCOUNTS_R2)) || { active: 'env', list: [] };
+  const accs = await libAccsRead(env);
   const a = id && id !== 'env' ? (accs.list || []).find(x => x.id === id) : null;
   if (id !== 'env' && !a) throw Object.assign(new Error('没有这个号'), { status: 404 });
   const roots = (await r2GetJson(env, LIB_ROOTS_R2)) || {};
@@ -4828,10 +4852,10 @@ async function libUseAccount(env, ctx, { id, main, extra = [], tv, by = '' } = {
   }
   const folders = { main: fixed[m], extra: ex.map(x => fixed[x]), tv: t ? fixed[t] : null };
   await r2PutJson(env, LIB_ROOTS_R2, { ...roots, byAccount: { ...(roots.byAccount || {}), ...(roots.extra && !(roots.byAccount || {}).env ? { env: { extra: roots.extra } } : {}), [id]: folders }, at: Date.now(), by: String(by || '').slice(0, 80) });
-  await r2PutJson(env, LIB_ACCOUNTS_R2, { ...accs, active: id });
+  await libAccsWrite(env, { ...accs, active: id }, accs);
   await libCfgLoad(env, true);
   // 记下 Worker 变量那个号是谁（列表里好认）
-  if (id === 'env') { try { const who = libWhoOf(await dbxWith(token, 'users/get_current_account', null)); await r2PutJson(env, LIB_ACCOUNTS_R2, { ...accs, active: id, env: { name: who.name, email: who.email } }); } catch {} }
+  if (id === 'env') { try { const who = libWhoOf(await dbxWith(token, 'users/get_current_account', null)); await libAccsWrite(env, { ...accs, active: id, env: { name: who.name, email: who.email } }); } catch {} }
   if (!(await libLock(env, true))) ctx?.waitUntil?.(Promise.all([
     singleFlight('warm', () => warmCaches(env, { full: true })).catch(() => {}),
     singleFlight('tv-scan', () => tvRefresh(env, ctx, { fresh: true, metaMs: 0 })).catch(() => {}),
@@ -4841,12 +4865,12 @@ async function libUseAccount(env, ctx, { id, main, extra = [], tv, by = '' } = {
 
 /** 删一个号（正在用的删不了：先换回别的号） */
 async function libRemoveAccount(env, ctx, { id } = {}) {
-  const accs = (await r2GetJson(env, LIB_ACCOUNTS_R2)) || { active: 'env', list: [] };
+  const accs = await libAccsRead(env);
   if (!id || id === 'env') throw Object.assign(new Error('Worker 变量里那个号删不了'), { status: 400 });
   if (accs.active === id) throw Object.assign(new Error('片库正在用这个号：先换到别的号再删'), { status: 400 });
   if (accs.auto === id) throw Object.assign(new Error('传输把新片送到这个号，片库正从它里面读 /auto：传输换到别的号以后才能删'), { status: 400 });
   const wasOld = (accs.autoOld || []).includes(id);
-  await r2PutJson(env, LIB_ACCOUNTS_R2, { ...accs, ...(wasOld ? { autoOld: accs.autoOld.filter(x => x !== id) } : {}), list: (accs.list || []).filter(x => x.id !== id) });
+  await libAccsWrite(env, { ...accs, ...(wasOld ? { autoOld: accs.autoOld.filter(x => x !== id) } : {}), list: (accs.list || []).filter(x => x.id !== id) }, accs);
   const roots = (await r2GetJson(env, LIB_ROOTS_R2)) || {};
   if (roots.byAccount && roots.byAccount[id]) { const b = { ...roots.byAccount }; delete b[id]; await r2PutJson(env, LIB_ROOTS_R2, { ...roots, byAccount: b }); }
   if (wasOld) { await libCfgLoad(env, true); await libAutoRelist(env, ctx); }
@@ -4879,14 +4903,18 @@ async function dbxMetaOf(env, path) {
 async function dbxMetaOn(env, path, side) {
   const res = await dbxPost('https://api.dropboxapi.com/2/files/get_metadata', { path }, env, { retries: 1, timeout: 12_000 }, side);
   if (res.status === 409) { const t = await res.text().catch(() => ''); if (/not_found/.test(t)) return null; throw new Error(`get_metadata: 409 ${t.slice(0, 80)}`); }
-  if (!res.ok) { try { res.body && await res.body.cancel(); } catch {} throw new Error(`get_metadata failed: ${res.status}`); }
+  if (!res.ok) { try { res.body && await res.body.cancel(); } catch {} throw Object.assign(new Error(`get_metadata failed: ${res.status}`), { status: res.status }); }
   return res.json();
 }
 
 /** v25.35：这个路径现在在哪个号里（null = 片库自己的号）；哪个号里都没有回 undefined；问不清楚就抛 */
 async function dbxHome(env, path) {
-  const hit = await dbxEach(env, path, async side => { const m = await dbxMetaOn(env, path, side); return m && m['.tag'] !== 'deleted' ? { side } : null; });
-  return hit ? hit.side : undefined;
+  for (const side of dbxSides(env, path)) {
+    let m = null;
+    try { m = await dbxMetaOn(env, path, side); } catch (e) { if (!oldDead(side, e)) throw e; }
+    if (m && m['.tag'] !== 'deleted') return side;
+  }
+  return undefined;
 }
 
 /** Dropbox 里叫这个名字的文件夹（search_v2，只看名字）：加文件夹时路径写错了，告诉后台同名的在哪儿 */
@@ -5104,6 +5132,7 @@ const AUTO_MEM_MS = 15_000;
 async function autoList(env, { fresh = false, minAt = 0, dbx } = {}) {
   const root = autoRoot(env);
   if (!root) return { root: '', at: Date.now(), entries: [] };
+  await libCfgLoad(env, true);
   libSure();
   // v25.35：几个号里的 /auto 叠在一起；片库自己的号里 /auto 本来就在片库文件夹里面的，本体已经收了，不重复叠
   const own = !autoSplit() || !(pathUnder(root, libMainRoot(env)) || pathUnder(root, tvRoot(env)));
@@ -5112,9 +5141,9 @@ async function autoList(env, { fresh = false, minAt = 0, dbx } = {}) {
   if (!fresh && _autoMem && _autoMem.root === root && _autoMem.from === from && Date.now() - _autoMem.at < AUTO_MEM_MS && _autoMem.at >= minAt) return _autoMem;
   return singleFlight(from ? 'auto-list:' + from : 'auto-list', async () => {
     const at = Date.now();
-    const lists = await Promise.all(sides.map((side, i) => dbxListTree(root, env, side ? { ...dbx, side } : dbx).catch(e => {
+    const lists = await Promise.all(sides.map(side => dbxListTree(root, env, side ? { ...(dbx || { retries: 1, timeout: 10_000, maxWait: 5_000 }), side } : dbx).catch(e => {
       // 以前送达过的号授权没了：那里的片子也放不了，不能让它挡着新片（现在送达的那个、片库自己的号列不出来照旧报错，调用方先用上一份）
-      if (i > 0 && side && e && e.code === 'DBX_DEAD') return [];
+      if (oldDead(side, e)) return [];
       throw e;
     })));
     const entries = lists.length === 1 ? lists[0] : [], seen = new Set();
@@ -6953,7 +6982,11 @@ async function libRestore(env, ctx, b) {
   const one = async f => {
     if (Date.now() - t0 > 60_000) { out.failed.push({ path: f.path, rev: f.rev, error: '这一次没来得及，再点一次接着还原' }); return; }
     try {
-      const sides = dbxSides(env, f.path);                    // v25.35：/auto 里的可能在别的号里
+      // v25.35：/auto 里的可能在别的号里；以前送达过的号授权没了的不问（它里面的也还原不了）
+      const sides = [];
+      for (const side of dbxSides(env, f.path)) {
+        if (!side || !side.old || await getAccessToken(env, side).then(() => true, e => !oldDead(side, e))) sides.push(side);
+      }
       for (const side of sides) {
         const cur = await call('get_metadata', { path: f.path }, side);
         if (cur.ok) { out.there.push(f.path); return; }
@@ -7491,9 +7524,9 @@ async function handleHealth(env, request) {
       : `${ar} · 还没列过${tvSubNote}`]);
     // v25.35：传输送达的号和片库自己的不是同一个：那边通不通（不写是哪个号）
     if (autoSplit()) {
-      const side = _libCfg.autos[0];
-      const good = await getAccessToken(env, side).then(() => true, () => false);
-      c.extras.push(['传输送达的 Dropbox', good ? '✅ /auto 从它里面读' : '❌ 连不上（授权不能用了？后台会自己重新接）']);
+      const side = _libCfg.autos.find(x => !x.old);
+      const good = !side || await getAccessToken(env, side).then(() => true, () => false);
+      c.extras.push(['传输送达的 Dropbox', !side ? '✅ 就是片库自己的号' : good ? '✅ /auto 从它里面读' : '❌ 连不上（授权不能用了？后台会自己重新接）']);
     }
   } catch {}
   // v25.22：分段直出的闸门现在什么样（每个 isolate 各有一份，这里是回这一页的那个）
