@@ -15,7 +15,7 @@ Apple 的协议拿不到、也不该照搬，所以**编码、解码、协议全
                                        │                  回：哪台设备、在哪里、什么时候、离你近不近 → 确认卡片
                                        │                                  面容 ID / 设备密码
                                        │ ◀────────────── POST /v1/pair/approve
-  回：一套登录令牌（只交一次）◀──────────┘
+  回：一套登录令牌（只给这一台）◀──────────┘
 ```
 
 > 账户后端 `security.cuven.us`（2026-12-14 起；App、网页版、Windows 版都用它，旧的 `check.cuven.us` 已下线）单独部署，**Worker 源码不在这个公开仓库里**。
@@ -121,7 +121,7 @@ T4 上一步 128 个样本约 0.33 秒（数据整批在 GPU 上生成 + 半精�
 | 接口 | 谁调 | 客户端发什么、拿到什么 |
 | --- | --- | --- |
 | `POST /v1/pair/open {device}` | 要登录的设备 | 回 `{id, secret, poll, ttl, exp}`（`ttl` 秒；`exp` 是后端时钟的毫秒，用来对钟）。`device` 是 `{name, platform, app}` 或一个名字 |
-| `POST /v1/pair/wait {id, poll, wait}` | 要登录的设备 | 长轮询，`wait` 最多 20000 毫秒。`status`：`pending` / `peeked`（还在等；`peeked` = 有人扫过，带最新的 `exp`）、`approved`（带 `session`：给这台设备的一套登录令牌，只交一次；再问一次就没有 `session` 了）、`cancelled`、`expired` |
+| `POST /v1/pair/wait {id, poll, wait}` | 要登录的设备 | 长轮询，`wait` 最多 20000 毫秒。`status`：`pending` / `peeked`（还在等；`peeked` = 有人扫过，带最新的 `exp`）、`approved`（带 `session`：给这台设备的一套登录令牌；30 秒内同一台设备再来问，给的还是这一份——断网没收到也不用重扫，过了 30 秒就没有 `session` 了）、`cancelled`、`expired` |
 | `POST /v1/pair/cancel {id, poll}` | 要登录的设备 | 关掉这一团（换码、离开页面时） |
 | `POST /v1/pair/peek {id, secret}` | 扫描端（带访问令牌） | 回 `who`（设备名、大概位置、IP 前几段、那边的当地时间）、`near: {level, org, country}`（`same_network` / `same_country` / `foreign` / `unknown`） |
 | `POST /v1/pair/approve {id, secret, ackFar?}` | 扫描端（带访问令牌） | 面容 ID 之后批准，回 `{ok}`。那台设备不在同一个国家或地区时先回 409 `needs_ack`，确认它就在面前再带 `ackFar: true` |

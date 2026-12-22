@@ -4,7 +4,7 @@ import LocalAuthentication
 // MARK: - 光学配对的后端（security.cuven.us /v1/pair/*）
 //
 // 要登录的设备（这台 iPhone 的登录页「光学 ID 登录」，或者网页）：open → 显示粒子云 → wait 长轮询（快到期、没人扫过就提前换一团）
-//   → 批准以后 wait 里直接拿到一套登录令牌（只交一次）。
+//   → 批准以后 wait 里直接拿到一套登录令牌（30 秒内再问还是给这一份，断网没收到也不用重扫）。
 // 已登录的 iPhone（账户页「扫描登录其他设备」）：扫到 → peek 看是哪台设备、离你多远 → 面容 ID / 设备密码 → approve。
 //   扫描端凭自己的登录（访问令牌）去批准：以前的设备令牌、「先验证一下身份」那一步都没有了。
 // 后端：没有这一团或 secret 对不上回 not_found（多半是误读，接着扫）；真有这一团只是过期、用过了回 expired / used；
@@ -28,7 +28,7 @@ enum PairService {
     /// 后端拿扫描端自己的请求和那台设备比：level = same_network（同一个网段 / 同一家运营商）、same_country、foreign、unknown；
     /// org、country 是那台设备的网络运营方、国家或地区（两位代码）
     struct Near: Decodable { let level: String?; let org: String?; let country: String? }
-    /// wait 的回复：pending / peeked（还在等；peeked = 有人扫过）、approved（带 session：给这台设备的登录，只交一次）、
+    /// wait 的回复：pending / peeked（还在等；peeked = 有人扫过）、approved（带 session：给这台设备的登录，30 秒内再问还是这一份）、
     /// cancelled、expired
     struct Waited: Decodable {
         let status: String?

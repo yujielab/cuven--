@@ -10,7 +10,7 @@
  *    3D 的云在滚、码钉在屏幕平面上（慢慢转）：眼睛看是云的浓淡有点起伏，相机几帧一平均，滚动的结构就抹平了，码显出来。
  *    码平面的 y 朝下（和相机拍屏幕的行号同一手性），单位 = 云的半径
  *  · 登录：POST security.cuven.us/v1/pair/open → 显示云 → /v1/pair/wait 长轮询（快过期、手机还没看过就提前换一团）→ 批准了就回调
- *    （回调里带一套登录令牌 session，只交一次）。
+ *    （回调里带一套登录令牌 session；30 秒内再问还是给这一份）。
  *    网页不要设备令牌（不发 want_device / device:true）
  */
 (function () {
@@ -635,7 +635,7 @@
         }
         if (!r.status && (r._http === 429 || r._http >= 500)) { retryT = setTimeout(wait, 2000); return; }   // 服务端一时不行：码还有效，接着等
         // 过期 / 作废 / 取消 / 用过 / 找不到：旧码立刻不画，再开一团
-        if (r.status === 'done' || r.status === 'approved') note = '已在 iPhone 上批准，但这台设备没收到结果，请再扫一次';   // 登录只交一次，上一次没收到
+        if (r.status === 'done' || r.status === 'approved') note = '已在 iPhone 上批准，但这台设备没收到结果，请再扫一次';   // 登录交出去过了 30 秒就不再给，上一次没收到
         cur = null; clearTimeout(expT);
         if (cloud) cloud.clear();
         open();

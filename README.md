@@ -30,7 +30,7 @@ PikPak 云下载、清洗、批量传进 Dropbox。传到以后，App 里就能�
 | `vps/pass-pro/` | Cuven Pass Pro 加速节点：在 VPS 上一条命令装好 nginx 反向代理和分段缓存 | [vps/pass-pro/README.md](vps/pass-pro/README.md) |
 | `watch/` | 「一起看」房间服务（watch.cuven.us，Worker `cuven-watch`）：每个房间一个 Durable Object，同步播放、等缓冲、聊天、邀请落地页 | [watch/README.md](watch/README.md) |
 | `tools/tv-deploy/` | 把 `web/` 的三个文件打进一个小 Worker，发布到 tv.cuven.us | 本文「部署」 |
-| `tests/` | Stream Worker 回归测试（`run.mjs`）、网页版测试（`web.mjs`）、性能基准（`bench.mjs`）、样片脚本 | 本文「测试」 |
+| `tests/` | Stream Worker 回归测试（`run.mjs`）、网页版测试（`web.mjs`、`web-play.mjs`、`web-pages.mjs`）、App 逻辑测试（`ios.mjs`、`watch-sim.mjs`）、性能基准（`bench.mjs`）、样片脚本 | 本文「测试」 |
 | `docs/` | iOS 设计规则（每条带 HIG 出处编号）、光影框架设计、HIG 摘录（`docs/hig/`） | [docs/ios-design.md](docs/ios-design.md) |
 | `.github/workflows/` | CI：`ios.yml`（IPA）、`windows.yml`（安装包），三个只在手动运行时截图的 iOS 工作流 | 本文「打包与 CI」 |
 
@@ -465,7 +465,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
   取临时链接时路径找不到就按 id 再取一次，照样能播（解锁以后这份还留着，拿着旧路径的 App 也播得了）。
 - 解锁：先按 id 认出每个文件挪去了哪儿，再整库重新对一遍——挪过的片子「上新时间」用原来的（只往早里改）；
   在线字幕的记录（键 = sha1(路径|content_hash)）跟着挪到新路径的键下（后台分批，cron 接着做，新键下已有的不盖）；
-  挪动表留 90 天（`GET /api/lib/moves` → `[[旧路径, 新路径], …]`，A→B 以后又 B→C 的，A 也指向 C），App 按它把「继续观看」「稍后再看」接到新路径。
+  挪动表留 90 天（`GET /api/lib/moves` → `[[旧路径, 新路径], …]`，A→B 以后又 B→C 的，A 也指向 C），App 和网页版按它把「继续观看」「稍后再看」接到新路径。
   图形字幕认字的记录按内容指纹存，本来就不受影响。
 - 后台接口 `/api/admin/lib/*`（和 `/api/admin/os/*` 同一个机密 `OS_ADMIN_TOKEN`）：`state`、`lock`（`{ by, note }`）、`unlock`、`moves`。
 - 测试：`node tests/lib-lock.mjs`（25 项：内存里的 Dropbox 替身，锁定、整理、解锁、再整理一次）。
@@ -782,11 +782,13 @@ tv.cuven.us 是一个单文件 SPA（Stream · Cinematic Edition），直连同�
 - **片源**：Safari / iOS 上 MKV 走上面的 HLS 链路，MP4 / MOV 和其它浏览器走 `/stream` 直连。
 - **字幕**：HLS 的字幕在主列表的字幕组里，中文（简体优先）默认开启，由系统播放器显示和切换。直连时自动挂上同目录外挂字幕，
   中文默认打开（浏览器按系统语言自己再开一条时会被扳回来，不会两条叠着出）。
-- **优选入口**：Worker 配了 `EDGE_HOSTS` 时，页面会在空闲时实测各入口（`/api/edge/ping`），选最快的来放片，6 小时测一次；出错退回默认入口。
+- **优选入口**：Worker 配了 `EDGE_HOSTS` 时，页面会在空闲时实测各入口（`/api/edge/ping`），选最快的来放片，6 小时测一次；连不上就退回默认入口并忘掉它，10 分钟后重测。
 - **续播**：进度记在本地（`play_progress_v1`）：每 5 秒、暂停、关闭、切到后台各记一次。再次打开从上次的位置继续；
   看完自动清掉。「继续观看」卡片上有进度条。
 - **剧集**：播完在系统播放器里直接接下一集（快播完时就把下一集预热好）。
-- **出错**：签名过期或网络中断时，换新签名从原位置重连（最多两次）。文件本身转不了 HLS（比如缺 Cues）时，直接显示原因。
+- **出错**：先问清原因再说。签名过期时换新签名从原位置重连（最多两次）；没网时等网回来自己接着放；服务器忙自动再试两次；
+  片子挪走了按挪动表换到新位置接着放，真没有了才说不在片库里。文件本身转不了 HLS（比如缺 Cues）时，直接显示原因。
+  浏览器放不出这部片子的声音（DTS、TrueHD、E-AC-3）时画面照放，播放器里说一句；放不出画面就停下来说明。
 - **iPhone Duo**：按 Safari 27.1 实测视口适配：折起竖拿 382×580（加到主屏幕的 App 里是 466×678）、折起横拿 594×368、
   展开竖拿 669×825、展开横拿 951×543。
   - **全新导航栏（折起竖拿）**：底部那条胶囊换成贴右缘浮着的一枚竖向玻璃胶囊，只放图标，自上而下是主页、资料库、搜索，
@@ -1134,6 +1136,8 @@ node tests/clean.mjs          # Stream Worker：片库自动清理（v25.26 – 
 node tests/lib-report.mjs     # Stream Worker：片库自己出的清单（v25.31），19 项，不用样片
 node tests/audio-tx.mjs       # 转码 Worker：大得离谱的请求不做，真分段照转，63 项，不用样片
 node tests/web.mjs            # 网页版：需要 Playwright + Chromium（PLAYWRIGHT_PATH 可指定其 index.js）
+node tests/web-play.mjs       # 网页版的播放和续播：断网、入口坏了、没声音、换位置、画中画、键盘，不用样片
+node tests/web-pages.mjs      # 网页版的登录、账户、浏览：告知页、退出登录、返回手势、搜索、刷新片库，不用样片（后面写段名只跑那几段）
 node tests/bench.mjs [样片…]   # 性能基准：每一段都切一遍，量 Worker 的 CPU（BENCH_REPEAT=3 取最好的一遍）
 
 node index/tests/run.mjs      # 索引库
