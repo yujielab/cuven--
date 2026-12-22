@@ -2416,6 +2416,7 @@
 //    · 「配置」页 Dropbox 那一行的圆圈箭头；接口 /api/link/dropbox-auth（ping 的 caps 有 reauth）
 //    · 新授权先建成临时远端、读一次根目录，通了才一次换掉令牌那几项，别的设置不动；没成的换回去
 //    · 有作业在用：停掉再换，或者传完再换；换的那一会儿不开新的（503 switching）。手机断网服务器照样做完
+//    · 面板跟着系统走深色：颜色收成样式表开头的变量，深色只在末尾改变量；浅色一点没变。画图的颜色用 onScheme 定，当场切换
 //  注意: Worker 出站仅支持 HTTP 端口 80/8080/8880/2052/2082/2086/2095
 //        因此 VPS 面板服务默认跑在 8080
 // ============================================================
@@ -3287,7 +3288,8 @@ const HTML = `
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-<meta name="theme-color" content="#f4f4f8">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f4f4f8">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0b0b0d">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Cuven Transfer">
@@ -3304,7 +3306,41 @@ const HTML = `
      选中态必须有第二信号（白 thumb 位移 + 字重），不能只靠颜色。
      ═══════════════════════════════════════════════════════════ */
   :root{
-    color-scheme:light;              /* 纯浅色界面：别让深色模式的 UA 样式染指输入件和滚动条 */
+    color-scheme:light dark;         /* [932] 跟着系统走：输入件、滚动条、光标的系统样式一起换 */
+    /* ── [932] 颜色收成变量（用户要求跟着系统走深色）──
+       浅色的值就是原来写在各条规则里的那一个，一点没变；深色只改变量，规则不分两份（见样式表末尾）。
+       名字：--nNNN 是中性灰（数字 = 浅色下的亮度），--sf 卡片面，--paper 纸面，--thumb 选中的那一块，--k 黑，
+       带 -c 的是给 rgba() 用的三个数；--gl 高光的强弱，--edge 描边 / 刻线的颜色 */
+    --sf:#fff; --sf-c:255,255,255; --paper:#fff; --paper-c:255,255,255;
+    --thumb:#fff; --thumb-c:255,255,255; --thumb-p:252,252,254; --gl:1;
+    --k:#000; --k-c:0,0,0; --blob:#000; --on-ink:#fff; --on-ink-c:255,255,255; --ink-press:#000;
+    --edge:20,20,30; --edge-k:1; --edge2:16,20,34; --dot:11,11,18;
+    --page:#f1f1f5; --page-2:#f8f8fa; --page-3:#ececf1;
+    --ts-ink:#222222; --ts-green:#0FA958; --sk-hot:#E86A00; --sk-num:#D2600A; --sk-name:#4C4D56;
+    --red-s:var(--red); --green-s:var(--green);
+    --n159:oklch(0.159 0 0);
+    --n280:oklch(0.28 0.006 285.8);
+    --n373:oklch(0.373 0.012 286.1);
+    --n402:oklch(0.402 0.012 286.1);
+    --n620:oklch(0.62 0.006 286.1);
+    --n620b:oklch(0.62 0.012 286.1);
+    --n718:oklch(0.718 0.011 286.1);
+    --n783:oklch(0.783 0.009 286.1);
+    --n813:oklch(0.813 0.008 286.2);
+    --n822:oklch(0.822 0.008 286.2);
+    --n836:oklch(0.836 0.007 286.2);
+    --n837:oklch(0.837 0.005 260);
+    --n884:oklch(0.884 0.006 286.2);
+    --n906:oklch(0.906 0.007 286.3);
+    --n920:oklch(0.92 0.004 286.3);
+    --n925:oklch(0.925 0.004 286.3);
+    --n930:oklch(0.93 0.003 286.3);
+    --n945:oklch(0.945 0.002 286.3);
+    --n949:oklch(0.949 0.002 286.3);
+    --n955:oklch(0.955 0.003 286.3);
+    --n965:oklch(0.965 0.003 286.1);
+    --n968:oklch(0.968 0.003 286.3);
+    --n977:oklch(0.977 0.001 286.4);
     --bg:    #ffffff;
     --text:  oklch(0.206 0.006 285.9);/* ink */
     --dim:   oklch(0.562 0.012 286);  /* ink-2，JS 里有引用，名字不能改 */
@@ -3384,12 +3420,12 @@ const HTML = `
      铺满那一列。改成挂在 html 的固定伪层上，铺满视口、不跟着滚。
      点距 18px / 点径 1.5px / 不透明度 .20 —— 是原稿在手机宽度下
      （viewBox 1000 缩到 ~390）实际算出来的那一档，不是另拍的数。 */
-  html{background:#f1f1f5}
+  html{background:var(--page)}
   html::before,html::after{content:'';position:fixed;inset:0;z-index:-1;pointer-events:none}
   html::before{background:radial-gradient(120% 86% at 50% 38%,
-    #ffffff 0%,#f8f8fa 58%,#ececf1 100%)}
+    var(--paper) 0%,var(--page-2) 58%,var(--page-3) 100%)}
   html::after{
-    background-image:radial-gradient(circle,rgba(11,11,18,.20) 0 .75px,transparent .8px);
+    background-image:radial-gradient(circle,rgba(var(--dot),.20) 0 .75px,transparent .8px);
     background-size:18px 18px;background-position:9px 5px;
     -webkit-mask-image:radial-gradient(78% 62% at 50% 38%,
       #000 0%,rgba(0,0,0,.55) 55%,transparent 100%);
@@ -3428,8 +3464,8 @@ const HTML = `
      （.62/.38/.14 → .72/.46/.16）：顶栏的字直接贴着屏幕边，用底部那档洗不干净。 */
   .topedge{position:fixed;left:0;right:0;top:0;z-index:var(--z-edge);pointer-events:none;
     height:calc(var(--r-top-h, var(--top-h)) + 16px);
-    background:linear-gradient(to bottom,rgba(255,255,255,.72) 20%,rgba(255,255,255,.46) 52%,
-      rgba(255,255,255,.16) 78%,rgba(255,255,255,0) 100%)}
+    background:linear-gradient(to bottom,rgba(var(--paper-c),.72) 20%,rgba(var(--paper-c),.46) 52%,
+      rgba(var(--paper-c),.16) 78%,rgba(var(--paper-c),0) 100%)}
   .topedge span{position:absolute;left:0;right:0;top:0;display:block}
   .topedge span:nth-child(1){height:100%;-webkit-backdrop-filter:blur(.8px);backdrop-filter:blur(.8px)}
   .topedge span:nth-child(2){height:78%;-webkit-backdrop-filter:blur(2.6px);backdrop-filter:blur(2.6px)}
@@ -3442,7 +3478,7 @@ const HTML = `
 
   /* 状态胶囊：白底之后不能再靠玻璃填充，改 1px 描边；
      live 用慢呼吸（2.6s 小幅度）而不是急促 pulse，基调是 Calm */
-  .pill{display:flex;align-items:center;gap:7px;background:#fff;border:1px solid var(--line);
+  .pill{display:flex;align-items:center;gap:7px;background:var(--sf);border:1px solid var(--line);
     border-radius:100px;padding:7px 13px;font-size:var(--fs-sub);font-weight:600;color:var(--dim);
     transition:color .4s,border-color .4s,transform var(--t-soft,var(--d-3)) var(--e-soft,var(--e-out))}
   /* 完成态可以点回表单，此时才给按压反馈；空闲/传输中按下去没反应就不该有反馈 */
@@ -3458,7 +3494,7 @@ const HTML = `
   @keyframes breathe{0%,100%{opacity:1}50%{opacity:.45}}
 
   /* 卡片：白底上层级不能靠填充色，1px 描边 + 极浅投影（同 deployment-dashboard） */
-  .card{background:#fff;border:1px solid var(--line);border-radius:var(--r-card);
+  .card{background:var(--sf);border:1px solid var(--line);border-radius:var(--r-card);
     box-shadow:0 1px 2px rgba(20,20,30,.045);
     padding:20px;margin-bottom:16px}
   .label{font-size:var(--fs-foot);font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--faint)}
@@ -3470,7 +3506,7 @@ const HTML = `
      白底上填充式输入会跟卡片糊在一起，所以“凹面”只留给 pre / 空态。 */
   select,input[type=text],input[type=password]{
     -webkit-appearance:none;appearance:none;width:100%;
-    background:#fff;border:1px solid var(--line);border-radius:10px;
+    background:var(--sf);border:1px solid var(--line);border-radius:10px;
     color:var(--text);font:inherit;font-size:var(--fs-lead);padding:11px 13px;outline:none;
     transition:border-color .16s ease,box-shadow .16s ease}
   select:focus,input:focus{border-color:var(--sky);box-shadow:0 0 0 3px var(--sky-f)}
@@ -3482,7 +3518,7 @@ const HTML = `
      按压反馈拆两段：按下 80ms 内即时到位（反馈活在 press 上，不能等松手），
      松手沿 soft spring 回弹——和 JS 里的弹簧同一条曲线，两套手感并成一套。 */
   .btn{width:100%;margin-top:0;border:1px solid var(--ink-2nd);border-radius:var(--r-in);padding:15px 0;
-    background:var(--ink-2nd);color:#fff;font:inherit;font-size:var(--fs-lead);font-weight:650;
+    background:var(--ink-2nd);color:var(--on-ink);font:inherit;font-size:var(--fs-lead);font-weight:650;
     letter-spacing:-.01em;box-shadow:0 1px 2px rgba(17,17,20,.18);
     transition:transform var(--t-soft,var(--d-3)) var(--e-soft,var(--e-morph)),opacity .3s,
       box-shadow .25s var(--e-out),background .16s,border-color .16s}
@@ -3490,11 +3526,11 @@ const HTML = `
     transition-duration:.08s,.3s,.08s,.16s,.16s}
   .btn:disabled{opacity:.4}
   /* 次级动作：白底描边（同 worker-settings 的 .btn），不再是灰实心 */
-  .btn.ghost{background:#fff;border-color:var(--line);color:var(--text);box-shadow:none}
+  .btn.ghost{background:var(--sf);border-color:var(--line);color:var(--text);box-shadow:none}
   .btn.ghost:active{background:var(--field)}
-  .btn.green{background:var(--green);border-color:var(--green)}
+  .btn.green{background:var(--green-s);border-color:var(--green)}
   /* 行内小动作：随机 / 复制，统一成描边小按钮 */
-  .ws .btn.hot{background:var(--acc2);border-color:var(--acc2);color:#fff}
+  .ws .btn.hot{background:var(--acc2);border-color:var(--acc2);color:var(--on-ink)}
   .msg{font-size:var(--fs-sub);margin-top:10px;display:none;word-break:break-all;line-height:1.6}
   .ws .msg{margin:0;padding:0 16px 15px}
   .msg.bad{color:var(--red)} .msg.good{color:var(--green)} .msg.warn{color:var(--amber)}
@@ -3511,7 +3547,7 @@ const HTML = `
     --acc:var(--sky); --acc-d:var(--sky-d); --on-acc:#fff; /* 第一重点色指回全局白云蓝 */
     --acc-f:oklch(var(--sky-lch)/.10); --ring:oklch(var(--sky-lch)/.26);
     --acc2:oklch(0.179 0.006 285.8);                     /* 第二重点色：黑 */
-    --red:oklch(0.626 0.193 23); --red-f:oklch(0.976 0.009 17.3); --red-l:oklch(0.913 0.024 14.5); --red-d:oklch(0.462 0.113 20.4);
+    --red-s:var(--red); --red:oklch(0.626 0.193 23); --red-f:oklch(0.976 0.009 17.3); --red-l:oklch(0.913 0.024 14.5); --red-d:oklch(0.462 0.113 20.4);
     color:var(--ink);font-size:var(--fs-body)}
   .ws :focus{outline:none}
   /* Apple 实测焦点环：先垫 3px 的背景色把控件与晕圈隔开，再套 2px 品牌晕。
@@ -3585,24 +3621,24 @@ const HTML = `
   /* 热区外扩后会盖到隔壁输入框的上边缘，所以真正的控件统一抬一层 */
   .ws .inp,.sel,.ws .btn,.lg,.trash{position:relative;z-index:1}
   .ii:active,.io:active{transform:scale(.88);transition-duration:.08s,.16s,.16s}
-  .ii{width:15px;height:15px;border-radius:50%;background:oklch(0.813 0.008 286.2);color:#fff;display:grid;
+  .ii{width:15px;height:15px;border-radius:50%;background:var(--n813);color:#fff;display:grid;
     place-items:center;font:inherit;font-size:var(--fs-micro);font-weight:700;font-style:normal}
-  .io{width:14px;height:14px;color:oklch(0.813 0.008 286.2);display:grid;place-items:center}
+  .io{width:14px;height:14px;color:var(--n813);display:grid;place-items:center}
   .io svg{width:100%;height:100%;display:block}
   .ii[aria-expanded="true"]{background:var(--acc)}
   .io[aria-expanded="true"]{color:var(--acc)}
 
   /* 说明气泡：与 .sel 弹层同一套锚定与出入场，只是内容换成正文 */
   .pop.tip{min-width:0;max-width:min(310px,calc(100vw - 28px));padding:13px 15px;
-    font-size:var(--fs-sub);line-height:1.72;letter-spacing:-.006em;color:oklch(0.373 0.012 286.1);
+    font-size:var(--fs-sub);line-height:1.72;letter-spacing:-.006em;color:var(--n373);
     text-align:left;white-space:normal;max-height:min(440px,64vh)}
-  .pop.tip b{color:oklch(0.159 0 0);font-weight:600}
+  .pop.tip b{color:var(--n159);font-weight:600}
   .pop.tip code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:var(--fs-foot);
-    background:oklch(0.968 0.003 286.3);border-radius:5px;padding:1px 5px}
+    background:var(--n968);border-radius:5px;padding:1px 5px}
 
   /* 圆角加大到 30 后，齐边的子元素（如表头灰条）方角会戳出圆角，统一按圆角裁掉。
      内部控件都内缩 17px，裁切不会碰到它们的焦点环。 */
-  .ws .card{background:#fff;border:1px solid var(--line);border-radius:var(--r-card);
+  .ws .card{background:var(--sf);border:1px solid var(--line);border-radius:var(--r-card);
     margin-bottom:12px;padding:0;box-shadow:none;overflow:hidden;
     /* Safari 对圆角父 + 合成子元素经常不裁，这层空 mask 是逼它认账的老办法 */
     -webkit-mask-image:radial-gradient(#fff,#fff);mask-image:radial-gradient(#fff,#fff)}
@@ -3616,7 +3652,7 @@ const HTML = `
   /* 36px：与 .ws .btn 同档。原来是 40，同一行里 [一键] 比 [展开] 高一截，
      两件并排的控件不同高，行的基线就散了。 */
   .sel{display:inline-flex;align-items:center;gap:9px;height:36px;padding:0 12px;
-    border:1px solid var(--line);border-radius:var(--r-in);background:#fff;
+    border:1px solid var(--line);border-radius:var(--r-in);background:var(--sf);
     font:inherit;font-size:var(--fs-callout);letter-spacing:-.012em;color:var(--ink);
     transition:border-color .16s ease,background .16s ease,box-shadow .16s ease,
       transform var(--t-soft,var(--d-3)) var(--e-soft,var(--e-out))}
@@ -3626,7 +3662,7 @@ const HTML = `
   .sel svg{width:14px;height:14px;color:var(--ink-3);flex:none}
   .link{border:0;background:none;padding:0;font:inherit;font-size:var(--fs-body);font-weight:550;
     color:var(--ink);letter-spacing:-.014em;text-decoration:underline;
-    text-decoration-color:oklch(0.836 0.007 286.2);text-underline-offset:4px;word-break:break-all}
+    text-decoration-color:var(--n836);text-underline-offset:4px;word-break:break-all}
 
   /* 数值 / 选项标签：短促竖向 crossfade */
   .vc{position:relative;display:inline-block;overflow:hidden;vertical-align:bottom;min-width:0}
@@ -3638,7 +3674,7 @@ const HTML = `
 
   /* 16px 是硬要求：iOS 对小于 16px 的输入框，聚焦时会自动放大整页且不会缩回 */
   .ws .inp{width:100%;height:44px;min-width:0;border:1px solid var(--line);border-radius:var(--r-in);
-    background:#fff;font:inherit;font-size:var(--fs-lead);letter-spacing:-.012em;color:var(--ink);
+    background:var(--sf);font:inherit;font-size:var(--fs-lead);letter-spacing:-.012em;color:var(--ink);
     padding:0 12px;outline:none;text-align:left;
     transition:border-color .16s ease,box-shadow .16s ease}
   .ws .inp:focus{border-color:var(--acc);box-shadow:0 0 0 3px var(--acc-f)}
@@ -3648,16 +3684,16 @@ const HTML = `
 
   /* 空态：虚线框；.solid 是同一个盒子换实线，用来承载真实行 */
   .ws .empty{display:flex;align-items:center;gap:12px;min-height:58px;padding:10px 12px 10px 15px;
-    border:1px dashed oklch(0.884 0.006 286.2);border-radius:var(--r-in);background:var(--field);
+    border:1px dashed var(--n884);border-radius:var(--r-in);background:var(--field);
     font-size:var(--fs-callout);color:var(--ink-2);letter-spacing:-.012em;text-align:left;
     transition:opacity var(--d-22) ease,filter var(--d-22) ease}
   .ws .empty .sp{flex:1}
   .ws .empty.hide{opacity:0;filter:blur(4px)}
-  .ws .solid{border-style:solid;border-color:var(--line);background:#fff;color:var(--ink)}
+  .ws .solid{border-style:solid;border-color:var(--line);background:var(--sf);color:var(--ink)}
 
   .ws .btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;
     width:auto;height:36px;padding:0 14px;border:1px solid var(--line);border-radius:var(--r-in);
-    background:#fff;flex:none;margin:0;box-shadow:none;
+    background:var(--sf);flex:none;margin:0;box-shadow:none;
     font:inherit;font-size:var(--fs-callout);font-weight:550;letter-spacing:-.012em;color:var(--ink);
     transition:background .16s ease,border-color .16s ease,
       transform var(--t-soft,var(--d-3)) var(--e-soft,var(--e-out))}
@@ -3673,10 +3709,10 @@ const HTML = `
      另配 aria-expanded 与 aria-label，图标钮没有可读文字，这两个必须给。 */
   .ws .btn.fold{width:36px;padding:0}
   .ws .btn.fold svg{width:18px;height:18px}
-  .ws .btn.fold[aria-expanded="true"]{background:var(--acc2);border-color:var(--acc2);color:#fff}
-  .ws .btn.fold[aria-expanded="true"]:active{background:#000;border-color:#000}
-  .ws .btn.pri{background:var(--acc2);border-color:var(--acc2);color:#fff}
-  .ws .btn.pri:active{background:oklch(0.28 0.006 285.8);border-color:oklch(0.28 0.006 285.8)}
+  .ws .btn.fold[aria-expanded="true"]{background:var(--acc2);border-color:var(--acc2);color:var(--on-ink)}
+  .ws .btn.fold[aria-expanded="true"]:active{background:var(--ink-press);border-color:var(--ink-press)}
+  .ws .btn.pri{background:var(--acc2);border-color:var(--acc2);color:var(--on-ink)}
+  .ws .btn.pri:active{background:var(--n280);border-color:var(--n280)}
   /* 第二重点色：与主行动并置时用黑，避免两个蓝按钮争焦点 */
   /* ── 行尾动作列 ──
      诊断页每一行的右端共用一条列宽：部署行是 [一键][展开] 两件并排，其余行
@@ -3688,8 +3724,9 @@ const HTML = `
      部署 / 新建 Remote 那两颗是 36px 的 ellipsis 方钮，不吃列宽（撑到 125 只会
      剩一片空白），但它们贴的是同一条右边，所以整列右缘仍是一条线。 */
   #verify,#repairHead,#maintHead,#rnScan,#rnRun{flex:0 1 var(--act-w,auto);white-space:nowrap}
-  .ws .btn.ink{background:var(--acc2);border-color:var(--acc2);color:#fff}
-  .ws .btn.ink:active{background:#000;border-color:#000}
+  .stack>#rnRun{flex:none}            /* [932] 它在竖排里，上面那个「宽度」会变成高度（126 高的一大块） */
+  .ws .btn.ink{background:var(--acc2);border-color:var(--acc2);color:var(--on-ink)}
+  .ws .btn.ink:active{background:var(--ink-press);border-color:var(--ink-press)}
   /* 窄屏下整幅动作按钮（参考实现在 ≤620px 也是 width:100%） */
   .ws .btn.wide{width:100%;height:46px;font-size:var(--fs-body);font-weight:600}
 
@@ -3714,14 +3751,14 @@ const HTML = `
     /* 开态转黑（第二重点色）；--g-soft 是推进沿的过渡档，跟着从淡蓝换成中性灰。
        关态的轨道从中灰提到浅白：一黑一近白，两态隔得更开。
        代价是白 thumb 压在近白轨道上没了边界 —— 靠下面 .track 那圈内描边补回来。 */
-    --gray:oklch(0.945 0.002 286.3); --g-vivid:var(--ink-2nd); --g-soft:oklch(0.62 0.006 286.1);
+    --gray:var(--n945); --g-vivid:var(--ink-2nd); --g-soft:var(--n620);
     position:relative;flex:none;width:var(--tw);height:var(--th);
     border:0;padding:0;background:none;-webkit-tap-highlight-color:transparent;
     touch-action:manipulation}
   /* 内描边只在浅的那一头看得见（压在黑色推进段上等于没画），
      所以一条规则同时管住两态：关态给近白轨道一个边，开态什么也不加 */
   .lg .track{position:absolute;inset:0;border-radius:999px;
-    box-shadow:inset 0 0 0 1px rgba(20,20,30,.075);
+    box-shadow:inset 0 0 0 1px rgba(var(--edge),calc(.075*var(--edge-k)));
     background:linear-gradient(90deg,
       var(--g-vivid) 0px,
       var(--g-vivid) calc(var(--gp) - 15px),
@@ -3750,7 +3787,7 @@ const HTML = `
   .cond{overflow:hidden}
   .cond-in{padding:0 16px 15px}
   .condbox{display:flex;flex-direction:column;gap:10px;padding:12px 13px;
-    border:1px dashed oklch(0.906 0.007 286.3);border-radius:var(--r-in);background:var(--field)}
+    border:1px dashed var(--n906);border-radius:var(--r-in);background:var(--field)}
   .condbox .row{min-height:0;padding:0;gap:10px}
   .dgrp{display:flex;flex-direction:column;gap:10px}
   .condbox pre,.condbox .inp{border-radius:4px}   /* 同心：13 − 13 padding ≈ 0，下限取 4 */
@@ -3765,7 +3802,7 @@ const HTML = `
   .ws pre[data-c]{cursor:pointer;-webkit-user-select:none;user-select:none;
     -webkit-touch-callout:none;
     transition:background .16s ease,border-color var(--d-2) var(--e-out)}
-  .ws pre[data-c]:active{background:oklch(0.955 0.003 286.3)}
+  .ws pre[data-c]:active{background:var(--n955)}
   .ws pre[data-c].copied{border-color:var(--green)}
   /* 焦点环沿用 .ws 的两层规格，但圆角得还给 pre 自己 ——
      通用的 :focus-visible 会把 border-radius 顶成 11，和 4 的命令块对不上 */
@@ -3809,8 +3846,8 @@ const HTML = `
   .rbadge.a{background:#D9600A}
   .rbadge.b{background:#0061FF}
   .rbadge.c{background:#6B3FD4}
-  .trash{width:36px;height:36px;border:1px solid var(--line);border-radius:var(--r-in);background:#fff;
-    color:oklch(0.783 0.009 286.1);display:grid;place-items:center;justify-self:end;flex:none;
+  .trash{width:36px;height:36px;border:1px solid var(--line);border-radius:var(--r-in);background:var(--sf);
+    color:var(--n783);display:grid;place-items:center;justify-self:end;flex:none;
     transition:background .16s ease,color .16s ease,border-color .16s ease,
       transform var(--t-soft,var(--d-3)) var(--e-soft,var(--e-out))}
   .trash::after{content:'';position:absolute;inset:-8px}   /* 36px 对手指偏小，热区悄悄扩到 52 */
@@ -3819,7 +3856,7 @@ const HTML = `
   .trash svg{width:14px;height:14px}
   /* [916] 锁住的 remote（dropbox2，分类账号）：删除钮的位置换成一把锁，同尺寸、不可点 */
   .rlock{width:36px;height:36px;border-radius:var(--r-in);display:grid;place-items:center;justify-self:end;flex:none;
-    color:oklch(0.62 0.012 286.1);background:oklch(0.965 0.003 286.1)}
+    color:var(--n620b);background:var(--n965)}
   .rlock svg{width:14px;height:14px}
 
   /* ── 锚定弹层（fixed 定位，不能收在 .ws 里） ── */
@@ -3827,7 +3864,7 @@ const HTML = `
      transform-origin 由 JS 锚到触发它的那个控件上，空间关系一眼可读 */
   .pop{position:fixed;z-index:var(--z-pop);min-width:var(--pw);max-height:min(320px,60vh);
     overflow-y:auto;overscroll-behavior:contain;
-    background:#fff;border:1px solid oklch(0.92 0.004 286.3);border-radius:var(--r-pop);
+    background:var(--sf);border:1px solid var(--n920);border-radius:var(--r-pop);
     box-shadow:0 14px 38px rgb(15 15 25 / 14%),0 2px 6px rgb(15 15 25 / 6%);
     padding:5px;opacity:0;filter:blur(5px);transform:scale(.96) translateY(var(--fromY,-4px));
     transform-origin:var(--originX,18px) var(--originY,top);
@@ -3839,13 +3876,13 @@ const HTML = `
   .pop:not(.on){pointer-events:none}   /* 正在淡出的弹层不能再吃掉下一次点按 */
   .pop button{display:flex;align-items:center;gap:8px;width:100%;height:44px;padding:0 10px;
     border:0;border-radius:var(--r-pop-in);   /* 同心：16 − 5 padding */background:none;font:inherit;font-size:var(--fs-callout);
-    letter-spacing:-.012em;color:oklch(0.159 0 0);text-align:left;transition:background .14s ease}
+    letter-spacing:-.012em;color:var(--n159);text-align:left;transition:background .14s ease}
   .pop button:active{background:var(--field);transition-duration:.05s}
   /* 键盘在选项间移动时，高亮必须瞬移——动画会让 UI 跟不上手速 */
   .pop.kb button{transition-duration:0ms}
   .pop button.act{background:oklch(var(--sky-lch)/.10)}
   .pop-none{display:flex;align-items:center;min-height:44px;padding:0 12px;
-    font-size:var(--fs-callout);letter-spacing:-.012em;color:oklch(0.718 0.011 286.1);white-space:nowrap}
+    font-size:var(--fs-callout);letter-spacing:-.012em;color:var(--n718);white-space:nowrap}
   .pop button .tick{margin-left:auto;width:13px;height:13px;color:var(--sky);opacity:0;flex:none}
   .pop button[aria-selected="true"] .tick{opacity:1}
   .pop button[aria-selected="true"]{font-weight:600;color:var(--sky-d)}
@@ -3859,9 +3896,9 @@ const HTML = `
   .confirm-in .sp{flex:1;min-width:12px}
   /* 超限确认条挂在裸 .sec 里（不是卡片），左右那份内衬边距要收掉，改成上方留白 */
   .ghostbtn{height:34px;padding:0 13px;border:1px solid var(--red-l);border-radius:9px;
-    background:#fff;font:inherit;font-size:var(--fs-sub);font-weight:550;color:var(--red-d);flex:none}
+    background:var(--sf);font:inherit;font-size:var(--fs-sub);font-weight:550;color:var(--red-d);flex:none}
   .delsm{height:34px;padding:0 13px;border:1px solid var(--red);border-radius:9px;
-    background:var(--red);color:#fff;font:inherit;font-size:var(--fs-sub);font-weight:600;flex:none}
+    background:var(--red-s);color:#fff;font:inherit;font-size:var(--fs-sub);font-weight:600;flex:none}
 
   /* 折叠：height 之外 min-height / padding / margin / border 也必须一起归零，
      否则 min-height 会把 height:0 顶住，直到元素被移除才瞬间塌陷 */
@@ -3906,7 +3943,7 @@ const HTML = `
     --tsize:clamp(27px,8.4vw,35px);     /* 标题字号 ≈ 黑圆直径 */
     --gap:clamp(12px,4vw,16px);
     --lit:0.175 0.017 273.6;            /* 白底上的「光」必须比底更暗，所以是一支冷墨 */
-    position:fixed;inset:0;z-index:var(--z-overlay);background:#fff;
+    position:fixed;inset:0;z-index:var(--z-overlay);background:var(--paper);
     opacity:0;visibility:hidden;pointer-events:none;   /* 全屏固定层不能只靠 visibility 挡住命中 */
     transition:opacity .26s var(--e-out),visibility 0s .26s;
     -webkit-user-select:none;user-select:none}
@@ -3933,14 +3970,14 @@ const HTML = `
   /* 面：罩住整组，让标题是在同一束光里出现的 */
   .allset .wash{width:calc(11 * var(--mark));height:calc(8.6 * var(--mark));border-radius:0;
     background:radial-gradient(closest-side,oklch(var(--lit)/.060) 0%,oklch(var(--lit)/.030) 44%,oklch(var(--lit)/0) 80%)}
-  .allset .disc{fill:#000;opacity:0;transform:scale(.82);transform-box:view-box;transform-origin:50% 50%}
+  .allset .disc{fill:var(--k);opacity:0;transform:scale(.82);transform-box:view-box;transform-origin:50% 50%}
   .allset .spec{opacity:0;transform-box:fill-box;transform-origin:50% 50%}
-  .allset .ck{fill:none;stroke:#fff;stroke-width:3.4;stroke-linecap:round;stroke-linejoin:round;
+  .allset .ck{fill:none;stroke:var(--paper);stroke-width:3.4;stroke-linecap:round;stroke-linejoin:round;
     opacity:0;transform:scale(.94);transform-box:view-box;transform-origin:50% 50%}
-  .allset .bloom{fill:none;stroke:#fff;stroke-width:4.4;stroke-linecap:round;stroke-linejoin:round;
+  .allset .bloom{fill:none;stroke:var(--paper);stroke-width:4.4;stroke-linecap:round;stroke-linejoin:round;
     opacity:0;filter:blur(1.8px)}
   .allset .title{font-size:var(--tsize);font-weight:600;letter-spacing:-.021em;line-height:1.12;
-    text-align:center;white-space:nowrap;color:rgba(0,0,0,.58);
+    text-align:center;white-space:nowrap;color:rgba(var(--k-c),.58);
     opacity:0;transform:translate3d(0,7px,0);filter:blur(11px)}
   .allset .sub{font-size:var(--fs-sub);line-height:1.7;text-align:center;color:var(--faint);
     font-variant-numeric:tabular-nums;margin:-2px 0 0;max-width:min(320px,80vw);
@@ -3951,12 +3988,12 @@ const HTML = `
     display:flex;justify-content:center;pointer-events:none;z-index:2}
   .allset .cta{position:relative;overflow:hidden;-webkit-appearance:none;appearance:none;border:0;
     min-width:170px;height:50px;padding:0 34px;border-radius:999px;
-    background:linear-gradient(rgba(255,255,255,.68),rgba(255,255,255,.46)),oklch(var(--sky-lch)/.05);
+    background:linear-gradient(rgba(var(--sf-c),.68),rgba(var(--sf-c),.46)),oklch(var(--sky-lch)/.05);
     -webkit-backdrop-filter:blur(26px) saturate(180%);backdrop-filter:blur(26px) saturate(180%);
     box-shadow:0 14px 34px rgba(16,20,34,.10),0 2px 6px rgba(16,20,34,.055),
-      inset 0 0 0 1px rgba(16,20,34,.10),inset 0 1px 0 rgba(255,255,255,.95),
-      inset 0 -1px 0 rgba(16,20,34,.045);
-    color:#000;font:inherit;font-size:var(--fs-lead);font-weight:600;letter-spacing:-.012em;
+      inset 0 0 0 1px rgba(var(--edge2),.10),inset 0 1px 0 rgba(255,255,255,calc(.95*var(--gl))),
+      inset 0 -1px 0 rgba(var(--edge2),.045);
+    color:var(--k);font:inherit;font-size:var(--fs-lead);font-weight:600;letter-spacing:-.012em;
     opacity:0;transform:translate3d(0,10px,0) scale(.965);filter:blur(7px);pointer-events:none;
     transition:background .18s var(--e-out),box-shadow .18s var(--e-out),
       transform var(--t-soft,var(--d-3)) var(--e-soft,var(--e-out))}
@@ -3964,18 +4001,18 @@ const HTML = `
   .allset .lbl{position:relative}
   .allset .cta:active{transform:scale(.965);
     box-shadow:0 4px 12px rgba(16,20,34,.07),0 1px 3px rgba(16,20,34,.05),
-      inset 0 0 0 1px rgba(16,20,34,.13),inset 0 1px 0 rgba(255,255,255,.9),
-      inset 0 -1px 0 rgba(16,20,34,.05);
+      inset 0 0 0 1px rgba(var(--edge2),.13),inset 0 1px 0 rgba(255,255,255,calc(.9*var(--gl))),
+      inset 0 -1px 0 rgba(var(--edge2),.05);
     transition-duration:.18s,.08s,.08s}
   .allset .cta:focus-visible{outline:2px solid oklch(var(--sky-lch)/.85);outline-offset:3px}
   .allset .hint{position:absolute;left:0;right:0;bottom:calc(env(safe-area-inset-bottom,0px) + 14px);
     border:0;background:none;font:inherit;font-size:var(--fs-foot);letter-spacing:.01em;
-    color:rgba(0,0,0,.28);opacity:0;transition:opacity .5s linear;pointer-events:none;z-index:3}
+    color:rgba(var(--k-c),.28);opacity:0;transition:opacity .5s linear;pointer-events:none;z-index:3}
   .allset .hint.show{opacity:1;pointer-events:auto}
   /* 光学落定：不再是「继续动」，而是「越来越干净」 */
   .allset.done .settle,.allset.done .group,.allset.done .title,.allset.done .sub{
     opacity:1!important;transform:none!important;filter:none!important}
-  .allset.done .title{color:#000!important}
+  .allset.done .title{color:var(--k)!important}
   .allset.done .disc,.allset.done .ck{opacity:1!important;transform:none!important}
   .allset.done .ck{stroke-dasharray:none!important;stroke-dashoffset:0!important}
   .allset.done .lyr,.allset.done .spec,.allset.done .bloom,.allset.done .warm{display:none!important}
@@ -3993,7 +4030,7 @@ const HTML = `
     -webkit-backdrop-filter:blur(7px);backdrop-filter:blur(7px);
     -webkit-mask-image:linear-gradient(to top,#000 30%,rgba(0,0,0,.72) 52%,rgba(0,0,0,.32) 74%,transparent 100%);
     mask-image:linear-gradient(to top,#000 30%,rgba(0,0,0,.72) 52%,rgba(0,0,0,.32) 74%,transparent 100%);
-    background:linear-gradient(to top,rgba(255,255,255,.62) 16%,rgba(255,255,255,.38) 48%,rgba(255,255,255,.14) 76%,rgba(255,255,255,0) 96%)}
+    background:linear-gradient(to top,rgba(var(--paper-c),.62) 16%,rgba(var(--paper-c),.38) 48%,rgba(var(--paper-c),.14) 76%,rgba(var(--paper-c),0) 96%)}
   /* ══════════ 边缘薄膜 Edge Warp Spring（搬 edge-warp-spring.html）══════════
      左右两条黑色薄膜只在「转移」页出现，隆起的中心锚在源与目标之间那颗球上：
      推它 → 局部凹陷 → 拉伸 → 回弹，读起来是屏幕本身被手指压弯，而不是一个
@@ -4008,7 +4045,7 @@ const HTML = `
   .warp.live{visibility:visible}
   .warp.l{left:0}
   .warp.r{right:0}
-  .warp-body{fill:#000}
+  .warp-body{fill:var(--blob)}
   .warp-hair,.warp-halo{fill:none;stroke-linecap:round}
   /* 薄膜散掉之后现身的路线：源卡下沿 → 连线 → 节点 → 一段贝塞尔绕进胶囊左端；
      胶囊右端 → 一段贝塞尔甩出去 → 节点 → 连线 → 目标卡上沿。两段曲线关于
@@ -4068,7 +4105,7 @@ const HTML = `
      那张卡的 70%）。实底白、不带投影也不带毛玻璃 —— 它不再是"浮在纸面上的
      一颗玻璃球"，而是把两端接在一起的一段留白，边界交给两侧那两条橙色虚线去说。 */
   .worb{--gx:0;width:70%;height:var(--worb);border-radius:999px;
-    display:grid;place-items:center;background:#fff;
+    display:grid;place-items:center;background:var(--sf);
     /* 一圈细灰描边，和两张卡同一支 var(--line)、同一个 1px —— 它和卡是一家的。
        用 border 不用 inset 阴影：全局 box-sizing:border-box，边框吃在里面，
        高度仍旧是 --worb、宽度仍旧是 70%，几何一个数都不用改。 */
@@ -4104,7 +4141,7 @@ const HTML = `
     background:rgba(var(--glass),var(--glass-a));
     -webkit-backdrop-filter:blur(20px) saturate(180%);backdrop-filter:blur(20px) saturate(180%);
     box-shadow:0 8px 26px rgba(18,18,28,.10),0 1px 3px rgba(18,18,28,.06),
-               inset 0 0 0 1px rgba(20,20,30,.05)}
+               inset 0 0 0 1px rgba(var(--edge),calc(.05*var(--edge-k)))}
   .etoast[hidden]{display:none}
   .et-head{display:flex;align-items:flex-start;gap:10px}
   /* --et-opt：中文字面在行盒里偏上（实测标题墨迹中心比行盒中线高 1.0pt，
@@ -4131,11 +4168,11 @@ const HTML = `
   .et-x:active{transform:scale(.9);color:var(--text)}
   .et-x svg{width:15px;height:15px;display:block}
   .et-cta{margin-top:14px;width:100%;height:42px;padding:0;border:0;border-radius:999px;
-    background:rgba(20,20,30,.055);color:var(--text);
+    background:rgba(var(--edge),calc(.055*var(--edge-k)));color:var(--text);
     font:inherit;font-size:var(--fs-body);font-weight:600;letter-spacing:-.008em;
     -webkit-tap-highlight-color:transparent;
     transition:transform var(--t-control) var(--e-morph),background .18s ease,color .18s ease}
-  .et-cta:active{transform:scale(.97);background:rgba(20,20,30,.085)}
+  .et-cta:active{transform:scale(.97);background:rgba(var(--edge),calc(.085*var(--edge-k)))}
   .et-cta.ok{color:var(--green)}
   .et-cta:focus-visible{outline:none;box-shadow:0 0 0 3px var(--ring-surface),0 0 0 5px var(--acc)}
   .et-x:focus-visible{outline:none;box-shadow:0 0 0 3px var(--ring-surface),0 0 0 5px var(--acc)}
@@ -4150,7 +4187,7 @@ const HTML = `
   html[data-tier="low"] .etoast{-webkit-backdrop-filter:blur(10px) saturate(150%);
     backdrop-filter:blur(10px) saturate(150%)}
   @media (prefers-reduced-transparency:reduce){
-    .etoast{background:#fff;-webkit-backdrop-filter:none;backdrop-filter:none}
+    .etoast{background:var(--sf);-webkit-backdrop-filter:none;backdrop-filter:none}
   }
   @media (prefers-reduced-motion:reduce){
     .etoast.in,.etoast.out{animation:none}
@@ -4163,7 +4200,7 @@ const HTML = `
   .pauseveil{position:fixed;inset:0;z-index:calc(var(--z-bar) - 5);display:none;
     align-items:center;justify-content:center;
     -webkit-backdrop-filter:blur(18px) saturate(150%);backdrop-filter:blur(18px) saturate(150%);
-    background:rgba(255,255,255,.40);opacity:0;
+    background:rgba(var(--paper-c),.40);opacity:0;
     transition:opacity var(--d-34) var(--e-out)}
   .pauseveil.live{display:flex}
   .pauseveil.on{opacity:1}
@@ -4173,7 +4210,7 @@ const HTML = `
                transform .52s var(--e-out)}
   .pauseveil.on span{opacity:1;filter:blur(0);transform:none}
   @media (prefers-reduced-transparency:reduce){
-    .pauseveil{-webkit-backdrop-filter:none;backdrop-filter:none;background:rgba(255,255,255,.92)}
+    .pauseveil{-webkit-backdrop-filter:none;backdrop-filter:none;background:rgba(var(--paper-c),.92)}
   }
   .dockwrap{position:fixed;left:0;right:0;bottom:calc(env(safe-area-inset-bottom) + 14px);
     z-index:var(--z-bar);display:flex;flex-direction:column;align-items:center;
@@ -4184,10 +4221,10 @@ const HTML = `
     /* Platter 档：坞下内容持续滚动，取 20px */
     -webkit-backdrop-filter:blur(20px) saturate(180%);backdrop-filter:blur(20px) saturate(180%);
     box-shadow:0 8px 26px rgba(18,18,28,.10),0 1px 3px rgba(18,18,28,.06),
-               inset 0 0 0 1px rgba(20,20,30,.05);
+               inset 0 0 0 1px rgba(var(--edge),calc(.05*var(--edge-k)));
     transition:box-shadow .34s var(--e-out)}
   .dock.press{box-shadow:0 4px 14px rgba(18,18,28,.085),0 1px 2px rgba(18,18,28,.05),
-              inset 0 0 0 1px rgba(20,20,30,.055)}
+              inset 0 0 0 1px rgba(var(--edge),calc(.055*var(--edge-k)))}
   /* thumb 的平移与改宽走 layout spring：JS 把弹簧积分成 linear() 写在 :root 上，
      CSS 过渡和 runSpring 因此是同一条曲线（JS 未跑完前退到 --e-morph） */
   /* 选中态从"压深一层灰"改成"提亮一块白"：thumb 是半透白 + backdrop 提亮提饱和，
@@ -4195,22 +4232,22 @@ const HTML = `
      内缘高光，凑出 SDR 屏上能做到的 HDR 观感（真 HDR 白在 CSS 里还没有可靠出口）。
      半透 + backdrop 这套正是本文件已有的液态玻璃词汇（同 .lg 的透镜）。 */
   .dock .hl{position:absolute;left:0;top:5px;bottom:5px;width:0;border-radius:999px;
-    background:rgba(255,255,255,.88);opacity:0;pointer-events:none;
+    background:rgba(var(--thumb-c),.88);opacity:0;pointer-events:none;
     -webkit-backdrop-filter:brightness(1.22) saturate(1.35);
     backdrop-filter:brightness(1.22) saturate(1.35);
     box-shadow:0 1px 2px rgba(18,18,28,.10),0 6px 16px rgba(18,18,28,.055),
-               0 0 18px 1px rgba(255,255,255,.95),
-               inset 0 0 0 .5px rgba(255,255,255,.92),
-               inset 0 1px 1px rgba(255,255,255,1);
+               0 0 18px 1px rgba(255,255,255,calc(.95*var(--gl))),
+               inset 0 0 0 .5px rgba(255,255,255,calc(.92*var(--gl))),
+               inset 0 1px 1px rgba(255,255,255,calc(1*var(--gl)));
     transition:transform var(--t-layout,420ms) var(--e-layout,var(--e-morph)),
                width var(--t-layout,420ms) var(--e-layout,var(--e-morph)),
                opacity .2s ease,background .22s ease,box-shadow .22s ease}
   /* 按下时收掉 bloom：亮度是"选中"的信号，按压要往回收才不会和选中打架 */
-  .dock.press .hl{background:rgba(252,252,254,.95);
-    box-shadow:0 1px 2px rgba(18,18,28,.12),inset 0 0 0 .5px rgba(255,255,255,.8)}
+  .dock.press .hl{background:rgba(var(--thumb-p),.95);
+    box-shadow:0 1px 2px rgba(18,18,28,.12),inset 0 0 0 .5px rgba(255,255,255,calc(.8*var(--gl)))}
   /* 弱机：backdrop 的每帧重采样最贵，thumb 又是全程在动的那一个，直接落成实心白 */
   html[data-tier="low"] .dock .hl{-webkit-backdrop-filter:none;backdrop-filter:none;
-    background:#fff}
+    background:var(--thumb)}
   .dock button{position:relative;z-index:1;flex:1 1 0;min-width:0;border:0;background:none;
     display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;
     padding:9px 0 8px;color:var(--faint);font:inherit;font-size:var(--fs-cap);font-weight:500;
@@ -4262,7 +4299,7 @@ const HTML = `
     transition:opacity .22s ease,filter .22s ease,transform .26s var(--e-morph)}
   /* 墨点：入场引导，30×80 竖条 → 52×52 圆 */
   .pillink{position:absolute;left:50%;top:0;width:30px;height:80px;border-radius:52px;
-    background:#fff;opacity:0;pointer-events:none;transform:translate(-15px,0) scale(.01);
+    background:var(--sf);opacity:0;pointer-events:none;transform:translate(-15px,0) scale(.01);
     box-shadow:0 8px 26px rgba(18,18,28,.10)}
   .pillel{position:relative;z-index:1;display:flex;width:100%;min-height:var(--r-nav-h, var(--nav-h));
     align-items:center;border-radius:999px;opacity:0;
@@ -4277,7 +4314,7 @@ const HTML = `
     -webkit-backdrop-filter:blur(calc(7px * (2 - var(--alpha,1)))) saturate(180%);
     backdrop-filter:blur(calc(7px * (2 - var(--alpha,1)))) saturate(180%);
     box-shadow:0 8px 26px rgba(18,18,28,.10),0 1px 3px rgba(18,18,28,.06),
-               inset 0 0 0 1px rgba(20,20,30,.05)}
+               inset 0 0 0 1px rgba(var(--edge),calc(.05*var(--edge-k)))}
   .pillhost.on .pillbg{opacity:1}
   /* 落定后把气泡交回布局：读数变长时宽度自己跟，不用弹簧每帧写 */
   .pillhost.set .pillbg{left:0;top:0;width:100%;height:100%;transform:none;
@@ -4317,9 +4354,9 @@ const HTML = `
   /* 语义色不跟着重点色走：完成=绿，出错=红 */
   .pillhost.ok  .pillsub,
   .pillhost.bad .pillsub{font-size:var(--fs-sub);font-weight:600;color:var(--dim)}
-  .pillhost.ok  .pillicon{background:var(--green)}
+  .pillhost.ok  .pillicon{background:var(--green-s)}
   .pillhost.ok  .pilltop{color:var(--green)}
-  .pillhost.bad .pillicon{background:var(--red)}
+  .pillhost.bad .pillicon{background:var(--red-s)}
   .pillhost.bad .pilltop{color:var(--red)}
   /* 胶囊在时把正文底部留白补高，最后一行不会被压在下面 */
   body.haspill{padding-bottom:calc(env(safe-area-inset-bottom) + 175px)}
@@ -4365,7 +4402,7 @@ const HTML = `
      语义（同 .condbox 的命令盒、原内存条的余量斜纹段）。
      内缩账：盒子 margin 8 + 1px 虚线 + 里面 7 = 16，与卡里其他行同一条内容列，
      所以框是往外扩的，行本身没挪位置。 */
-  .membox{margin:16px 8px 12px;border:1px dashed oklch(0.925 0.004 286.3);
+  .membox{margin:16px 8px 12px;border:1px dashed var(--n925);
     border-radius:14px}
   .membox>.row{min-height:56px;padding:11px 7px}
   /* 上限那一行与环之间给一道发丝：一个是能改的旋钮、一个是算出来的结果，
@@ -4399,7 +4436,7 @@ const HTML = `
   }
   /* 手动项：从一个虚线大盒子改成一摞小卡，每项自成一张，层次比平铺清楚 */
   .mstack{display:flex;flex-direction:column;gap:9px}
-  .mstack .mrow{display:flex;align-items:center;gap:10px;background:#fff;
+  .mstack .mrow{display:flex;align-items:center;gap:10px;background:var(--sf);
     border:1px solid var(--line);border-radius:var(--r-in);padding:11px 13px;min-height:56px}
   .mstack .mrow .lb{font-size:var(--fs-callout)}
   .mstack .mrow .inp{width:88px;height:34px;text-align:right}
@@ -4409,7 +4446,7 @@ const HTML = `
   .mstack .mrow.wide .pair{display:flex;gap:9px}
   .mstack .mrow.wide .pair .inp{flex:1 1 0;min-width:0}
   .mstack .mrow.wide .pair .btn{flex:none;width:auto;height:42px;padding:0 16px;
-    border-color:var(--line);background:#fff;color:var(--ink);font-size:var(--fs-callout);font-weight:600}
+    border-color:var(--line);background:var(--sf);color:var(--ink);font-size:var(--fs-callout);font-weight:600}
 
   /* ── 折叠盘里的字段行 ──
      原来是「卡里套小卡里套输入框」三层描边（.cond-in 内缩 + .mrow 白色小卡 + .inp）。
@@ -4432,7 +4469,7 @@ const HTML = `
   .tseg .tink{position:absolute;left:3px;top:3px;bottom:3px;z-index:0;
     /* 格宽由 --tn 推导，加一格只改标记上的数字；tn=2 时算出来就是原来的 50%-3px */
     width:calc((100% - 6px) / var(--tn,2));
-    border-radius:999px;background:#fff;pointer-events:none;
+    border-radius:999px;background:var(--thumb);pointer-events:none;
     box-shadow:0 3px 8px rgba(18,20,40,.10),0 1px 1px rgba(18,20,40,.04);
     transition:transform var(--t-layout,420ms) var(--e-layout,var(--e-morph))}
   .tseg.i1 .tink{transform:translateX(100%)}
@@ -4471,7 +4508,7 @@ const HTML = `
   .lownote.hard{color:var(--red)}
   /* 暂停是中性动作，不能和「停止」一样红 */
   .stop.hold{border-color:var(--line);background:var(--chip);color:var(--text)}
-  #resumeAll{border-color:var(--ink-2nd);background:var(--ink-2nd);color:#fff}
+  #resumeAll{border-color:var(--ink-2nd);background:var(--ink-2nd);color:var(--on-ink)}
   #haltBtn.armed{border-color:var(--amber);background:oklch(0.767 0.157 71.7/.12);color:var(--amber)}
   /* ══════════ 动作胶囊（严格照 action-capsule.html）══════════
      整条是一块表面：高亮不是各按钮自己的背景，而是同一块胶囊在区域之间
@@ -4509,7 +4546,7 @@ const HTML = `
     background:rgba(var(--glass),var(--glass-a));
     -webkit-backdrop-filter:blur(20px) saturate(180%);backdrop-filter:blur(20px) saturate(180%);
     box-shadow:0 8px 26px rgba(18,18,28,.10),0 1px 3px rgba(18,18,28,.06),
-               inset 0 0 0 1px rgba(20,20,30,.05);
+               inset 0 0 0 1px rgba(var(--edge),calc(.05*var(--edge-k)));
     transition:box-shadow 340ms var(--e-out)}
   .acap.live{display:flex}
   .acap.in{animation:acapIn 440ms var(--e-out) backwards}
@@ -4523,24 +4560,24 @@ const HTML = `
     transition:opacity 180ms var(--ease-exit),filter 220ms var(--ease-exit),
                transform 260ms var(--ease-exit)}
   .acap.hot{box-shadow:0 11px 30px rgba(18,18,28,.13),0 2px 5px rgba(18,18,28,.07),
-            inset 0 0 0 1px rgba(20,20,30,.06)}
+            inset 0 0 0 1px rgba(var(--edge),calc(.06*var(--edge-k)))}
   .acap.press{box-shadow:0 4px 14px rgba(18,18,28,.085),0 1px 2px rgba(18,18,28,.05),
-              inset 0 0 0 1px rgba(20,20,30,.055)}
+              inset 0 0 0 1px rgba(var(--edge),calc(.055*var(--edge-k)))}
 
   /* 高亮四边同一个内缩 --pad；分隔线长度走原稿的比值（22/58）。
      换浅玻璃之后高亮跟坞的 thumb 同一套：不是压暗，是提亮成一块白。 */
   .acap .achl{position:absolute;left:0;top:var(--pad);height:calc(100% - var(--pad) * 2);
-    border-radius:999px;background:rgba(255,255,255,.92);
-    box-shadow:0 1px 2px rgba(18,18,28,.08),inset 0 0 0 .5px rgba(255,255,255,.9);
+    border-radius:999px;background:rgba(var(--thumb-c),.92);
+    box-shadow:0 1px 2px rgba(18,18,28,.08),inset 0 0 0 .5px rgba(255,255,255,calc(.9*var(--gl)));
     opacity:0;transform:translate3d(0,0,0);width:0;pointer-events:none;
     transition:transform 420ms var(--e-morph),width 420ms var(--e-morph),
                opacity 180ms ease,background 220ms ease}
   .acap .achl.on{opacity:1}
-  .acap.press .achl{background:rgba(252,252,254,.98)}
+  .acap.press .achl{background:rgba(var(--thumb-p),.98)}
 
   .acap .acsp{position:absolute;top:50%;width:1px;
     height:calc(var(--h) * .379);margin-top:calc(var(--h) * -.19);
-    background:rgba(20,20,30,.16);pointer-events:none;opacity:0;
+    background:rgba(var(--edge),calc(.16*var(--edge-k)));pointer-events:none;opacity:0;
     transition:opacity 260ms ease,transform 260ms var(--e-out)}
   .acap.in .acsp{opacity:1;
     animation:acapSepIn 260ms var(--e-out) calc(250ms + var(--si) * 55ms) backwards}
@@ -4609,7 +4646,7 @@ const HTML = `
     border-radius:100px;padding:9px 18px;font:inherit;font-size:var(--fs-callout);font-weight:600;
     transition:transform var(--t-soft,var(--d-3)) var(--e-soft,var(--e-morph))}
   .stop:active{transform:scale(.95);transition-duration:.08s}
-  .stop.armed{background:var(--red);border-color:var(--red);color:#fff;animation:breathe 1s ease-in-out infinite}
+  .stop.armed{background:var(--red-s);border-color:var(--red);color:#fff;animation:breathe 1s ease-in-out infinite}
 
   /* ══════════ 监控区：并行文件小卡 + 总速度大图 ══════════
      照 speed-dashboard.html 的组件搬过来：小卡 = 每个并行文件的实时速度，
@@ -4686,7 +4723,7 @@ const HTML = `
   .metric-title .fn-b{white-space:nowrap;flex:none}
   .pulse{width:6px;height:6px;border-radius:50%;background:var(--sky);flex:none;opacity:.9;
     transition:background .4s}
-  .pulse.idle{background:oklch(0.837 0.005 260)}
+  .pulse.idle{background:var(--n837)}
   .metric-value-row{display:flex;align-items:baseline;gap:10px;margin-top:6px}
   .metric-value{font-size:var(--fs-hero);font-weight:700;letter-spacing:.004em;line-height:1.1;
     font-variant-numeric:tabular-nums;
@@ -4717,7 +4754,7 @@ const HTML = `
   .plot{position:relative;height:300px;margin-top:8px}
   .plot svg{display:block;width:100%;height:100%}
 
-  .grid-line{stroke:rgba(20,20,30,.09);stroke-width:1;stroke-dasharray:3 4}
+  .grid-line{stroke:rgba(var(--edge),calc(.09*var(--edge-k)));stroke-width:1;stroke-dasharray:3 4}
   .axis-text{fill:var(--faint);font-size:var(--fs-cap);font-family:inherit;letter-spacing:-.01em}
   .axis-text.strong{fill:var(--dim);font-weight:600}
   .axis-el{opacity:0;transition:opacity var(--d-2) var(--e-out)}
@@ -4731,20 +4768,20 @@ const HTML = `
   .line-main{fill:none;stroke:var(--sky);stroke-linecap:round;stroke-linejoin:round}
   .line-area{stroke:none}
 
-  .hover-guide{stroke:rgba(20,20,30,.10);stroke-width:1;stroke-dasharray:3 4;opacity:0;
+  .hover-guide{stroke:rgba(var(--edge),calc(.10*var(--edge-k)));stroke-width:1;stroke-dasharray:3 4;opacity:0;
     transition:opacity 140ms var(--e-out)}
   .hover-guide.on{opacity:1}
   .hover-halo{fill:oklch(var(--sky-lch)/.11);opacity:0;transform-box:fill-box;transform-origin:center;
     transform:scale(.7);transition:opacity 140ms var(--e-out),transform 180ms var(--e-out)}
-  .hover-dot{fill:#fff;stroke:var(--sky);stroke-width:2;opacity:0;transform-box:fill-box;
+  .hover-dot{fill:var(--sf);stroke:var(--sky);stroke-width:2;opacity:0;transform-box:fill-box;
     transform-origin:center;transform:scale(.7);
     transition:opacity 140ms var(--e-out),transform var(--d-16) var(--e-out)}
   .hover-halo.on,.hover-dot.on{opacity:1;transform:scale(1)}
   .tooltip{position:absolute;top:0;left:0;pointer-events:none;z-index:4;
     padding:8px 11px;border-radius:12px;white-space:nowrap;
-    background:rgba(255,255,255,.82);
+    background:rgba(var(--sf-c),.82);
     -webkit-backdrop-filter:blur(20px) saturate(180%);backdrop-filter:blur(20px) saturate(180%);
-    border:1px solid rgba(20,20,30,.07);
+    border:1px solid rgba(var(--edge),calc(.07*var(--edge-k)));
     box-shadow:0 1px 2px rgba(20,20,30,.04),0 12px 28px rgba(20,20,30,.10);
     opacity:0;filter:blur(3px);transform:translate(-50%,5px) scale(.975);
     transition:opacity var(--d-16) var(--e-out),filter var(--d-2) var(--e-out),
@@ -4758,13 +4795,13 @@ const HTML = `
   /* ---------- 共享形变展开层：z-index 要压过导航坞(50)和胶囊 ---------- */
   #morph{position:fixed;inset:0;z-index:var(--z-morph);pointer-events:none}
   #morph.on{pointer-events:auto}
-  .scrim{position:absolute;inset:0;background:rgba(255,255,255,.55);opacity:0;
+  .scrim{position:absolute;inset:0;background:rgba(var(--paper-c),.55);opacity:0;
     transition:opacity var(--d-28) var(--e-out)}
   .scrim.on{opacity:1}
   /* 半径与源卡同用 --r-card：形变全程半径同一，接管 / 交还那两帧不跳角。
      #morph 挂在 body 级，v6.0 那轮 .ws 作用域的圆角阶梯没扫到它，14 是梯前旧值。
      已验算 × 钮（top:10/right:12 的 30px 圆）最远点距角弧圆心 20.8 < 30，裁不到 */
-  .surface{position:absolute;background:#fff;border:1px solid var(--line);border-radius:var(--r-card);
+  .surface{position:absolute;background:var(--sf);border:1px solid var(--line);border-radius:var(--r-card);
     box-shadow:0 1px 2px rgba(20,20,30,.045);overflow:hidden;contain:strict;
     padding:16px 18px 0;transition:box-shadow var(--d-34) var(--e-out)}
   .surface.lifted{box-shadow:0 2px 8px rgba(20,20,30,.05),0 26px 56px rgba(20,20,30,.10)}
@@ -4798,7 +4835,7 @@ const HTML = `
   .fill{height:100%;width:0%;border-radius:100px;
     background:linear-gradient(90deg,var(--sky),var(--sky-l));
     transition:background .5s}
-  .fill.ok{background:var(--green)}
+  .fill.ok{background:var(--green-s)}
   /* ══════════ Transfer Surface（几何与材质照 transfer-surface.html）══════════
      尺寸全部从条高 --tsh 派生；条本身的材质（深蓝→青渐变、bloom、screen 扫光、
      内高光）与全部弹簧参数一律不动。
@@ -4817,26 +4854,26 @@ const HTML = `
      由 --tspad 原样补回上下，所以卡片总高一分没变，只是条更细、四周更松。
      三个值的唯一真相在 measure() 里，这里的默认值只是 JS 跑起来之前的兜底。 */
   .ts-card{--tsh:92px;--tsbh:63px;--tspad:15px;--tsfl:25%;--tsfr:25%;
-    color:#222222;font-weight:700;padding:16px 18px}
+    color:var(--ts-ink);font-weight:700;padding:16px 18px}
   /* 两个读数并在同一行，一左一右；状态那句撤了 —— 头部的状态胶囊
      （传输中 / 已暂停 / 传输完成）本来就一直在说这件事，卡里再说一遍是重复。
      字一律黑，只有数据走亮绿：标签退到墨色、值往前站，一眼就知道该看哪。 */
   .ts-row{display:flex;justify-content:space-between;align-items:baseline;
     gap:14px;margin-bottom:calc(var(--tsh)*.10)}
 
-  .ts-eta{display:flex;align-items:baseline;gap:calc(var(--tsh)*.05);color:#222222;
+  .ts-eta{display:flex;align-items:baseline;gap:calc(var(--tsh)*.05);color:var(--ts-ink);
     font-size:calc(var(--tsh)*.152);line-height:1;white-space:nowrap}
   .ts-eta svg{width:calc(var(--tsh)*.155);height:calc(var(--tsh)*.155);flex:none;display:block;
-    color:#222222;align-self:center}
-  .ts-eta .val{display:inline-block;min-width:calc(var(--tsh)*.40);color:#0FA958;
+    color:var(--ts-ink);align-self:center}
+  .ts-eta .val{display:inline-block;min-width:calc(var(--tsh)*.40);color:var(--ts-green);
     will-change:filter,opacity}
 
-  .ts-speed{display:flex;align-items:baseline;color:#222222;
+  .ts-speed{display:flex;align-items:baseline;color:var(--ts-ink);
     font-size:calc(var(--tsh)*.152);line-height:1;letter-spacing:-.01em;
     transition:opacity .55s var(--e-morph)}
   .ts-speed .arw{font-size:calc(var(--tsh)*.14);opacity:.55}
   .ts-speed .unit{opacity:.55;margin-left:.14em}
-  .ts-speed .num{display:inline-block;color:#0FA958;will-change:transform,filter}
+  .ts-speed .num{display:inline-block;color:var(--ts-green);will-change:transform,filter}
 
   .ts-bar{position:relative;width:100%;height:var(--tsbh);isolation:isolate;
     margin-block:var(--tspad)}
@@ -4901,14 +4938,14 @@ const HTML = `
     font-size:calc(var(--tsh)*.155);line-height:1;letter-spacing:-.015em;
     white-space:nowrap;will-change:transform,filter,opacity}
   /* 浅底上白条走到 100% 会连着背景一起消失，所以是深条 + 白 ✓ */
-  .ts-conn{position:absolute;z-index:3;background:#222222;border-radius:999px;
+  .ts-conn{position:absolute;z-index:3;background:var(--ts-ink);border-radius:999px;
     display:flex;align-items:center;justify-content:center;overflow:hidden}
   .ts-conn svg{width:56%;height:56%;display:block}
-  .ts-conn path{stroke:#fff;stroke-width:3.4;stroke-linecap:round;stroke-linejoin:round;fill:none}
+  .ts-conn path{stroke:var(--sf);stroke-width:3.4;stroke-linecap:round;stroke-linejoin:round;fill:none}
   .grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:14px}
   .stat{padding:16px 18px;margin:0}
   .stat b{display:block;margin-top:6px;font-size:var(--fs-title);font-weight:650;letter-spacing:.010em;font-variant-numeric:tabular-nums}
-  .done-mark{flex:none;width:25px;height:25px;border-radius:50%;background:var(--green);color:#fff;
+  .done-mark{flex:none;width:25px;height:25px;border-radius:50%;background:var(--green-s);color:#fff;
     display:none;align-items:center;justify-content:center;font-size:var(--fs-callout);font-weight:700;margin-left:10px}
   #monitor.done .done-mark{display:flex;animation:pop .62s var(--e-morph) both}
   #monitor.done .pct{color:var(--green)}
@@ -4932,8 +4969,8 @@ const HTML = `
   .link{color:var(--sky-d);word-break:break-all;text-decoration:underline;
     text-decoration-color:oklch(var(--sky-lch)/.38);text-underline-offset:4px}
 
-  pre{background:oklch(0.977 0.001 286.4);border:1px solid var(--hair);border-radius:11px;padding:13px;
-    font-family:ui-monospace,"SF Mono",Menlo,monospace;font-size:var(--fs-cap);line-height:1.6;color:oklch(0.402 0.012 286.1);
+  pre{background:var(--n977);border:1px solid var(--hair);border-radius:11px;padding:13px;
+    font-family:ui-monospace,"SF Mono",Menlo,monospace;font-size:var(--fs-cap);line-height:1.6;color:var(--n402);
     white-space:pre-wrap;word-break:break-all;max-height:160px;overflow-y:auto;overscroll-behavior:contain;border-radius:var(--r-in)}
   /* 关于卡：版本与署名只在「配置」页出现一次，不再跟着每一页 */
   .abv{font-size:var(--fs-sub);color:var(--ink-2);letter-spacing:-.015em;font-variant-numeric:tabular-nums}
@@ -5011,16 +5048,16 @@ const HTML = `
 
   /* 降低透明度：毛玻璃面全部落成实心白，模糊一并摘掉 */
   @media (prefers-reduced-transparency:reduce){
-    .dock,.pillbg,.tooltip,.allset .cta,.acap{background:#fff;
+    .dock,.pillbg,.tooltip,.allset .cta,.acap{background:var(--sf);
       -webkit-backdrop-filter:none;backdrop-filter:none}
-    .acap .achl{background:oklch(0.949 0.002 286.3);box-shadow:inset 0 0 0 1px rgba(20,20,30,.07)}
+    .acap .achl{background:var(--n949);box-shadow:inset 0 0 0 1px rgba(var(--edge),calc(.07*var(--edge-k)))}
     /* 坞落成实心白之后，白 thumb 就没了 —— 换回浅灰 + 内描边，选中态还得看得见 */
-    .dock .hl{background:oklch(0.949 0.002 286.3);
+    .dock .hl{background:var(--n949);
       -webkit-backdrop-filter:none;backdrop-filter:none;
-      box-shadow:inset 0 0 0 1px rgba(20,20,30,.07)}
+      box-shadow:inset 0 0 0 1px rgba(var(--edge),calc(.07*var(--edge-k)))}
     body::after{-webkit-backdrop-filter:none;backdrop-filter:none;
-      background:linear-gradient(to top,rgba(255,255,255,.95) 30%,rgba(255,255,255,0))}
-    .topedge{background:linear-gradient(to bottom,rgba(255,255,255,.95) 40%,rgba(255,255,255,0))}
+      background:linear-gradient(to top,rgba(var(--paper-c),.95) 30%,rgba(var(--paper-c),0))}
+    .topedge{background:linear-gradient(to bottom,rgba(var(--paper-c),.95) 40%,rgba(var(--paper-c),0))}
     .topedge span{-webkit-backdrop-filter:none;backdrop-filter:none}
   }
   /* ── 弱机档（html[data-tier="low"]，由启动时的 HW 探测写入）──
@@ -5039,13 +5076,13 @@ const HTML = `
   .plot,.ms-chart{contain:layout paint}
   /* 高对比：浮面的发丝内描边加深，让边界不再只靠投影 */
   @media (prefers-contrast:more){
-    .lg .track{box-shadow:inset 0 0 0 1px rgba(20,20,30,.34)}
-    .dock,.pillbg{background:#fff;box-shadow:0 8px 26px rgba(18,18,28,.10),
-      inset 0 0 0 1px rgba(20,20,30,.4)}
-    .dock .hl{background:oklch(0.93 0.003 286.3);
+    .lg .track{box-shadow:inset 0 0 0 1px rgba(var(--edge),calc(.34*var(--edge-k)))}
+    .dock,.pillbg{background:var(--sf);box-shadow:0 8px 26px rgba(18,18,28,.10),
+      inset 0 0 0 1px rgba(var(--edge),calc(.4*var(--edge-k)))}
+    .dock .hl{background:var(--n930);
       -webkit-backdrop-filter:none;backdrop-filter:none;
-      box-shadow:inset 0 0 0 1px rgba(20,20,30,.3)}
-    .card,.pill,.sel,.ws .inp{border-color:oklch(0.822 0.008 286.2)}
+      box-shadow:inset 0 0 0 1px rgba(var(--edge),calc(.3*var(--edge-k)))}
+    .card,.pill,.sel,.ws .inp{border-color:var(--n822)}
   }
   /* ══════════ 传输流 Sankey ══════════
      几何 / 动效 1:1 搬自 sankey-flow.html：一套 (u,v) 布局、弹簧驱动几何、
@@ -5065,7 +5102,7 @@ const HTML = `
     font:inherit;font-size:var(--fs-sub);font-weight:500;color:var(--dim);letter-spacing:-.006em}
   .sk-tab.on{font-weight:650;color:var(--text)}
   .sk-tab:focus-visible{outline:2px solid rgba(255,122,0,.9);outline-offset:-2px}
-  .sk-ink{position:absolute;top:2px;bottom:2px;left:0;width:0;z-index:0;background:#fff;border-radius:999px;
+  .sk-ink{position:absolute;top:2px;bottom:2px;left:0;width:0;z-index:0;background:var(--thumb);border-radius:999px;
     box-shadow:0 3px 8px rgba(18,20,40,.10),0 1px 1px rgba(18,20,40,.04);pointer-events:none}
 
   /* 读数行：选中流带 / 节点时在这里说话（不做浮动标签，避免压住带子） */
@@ -5077,7 +5114,7 @@ const HTML = `
     transition:background .2s}
   .sk-t1{font-size:var(--fs-sub);font-weight:550;color:var(--text);letter-spacing:-.008em;
     white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
-  .sk-t2{font-size:var(--fs-sub);font-weight:620;color:#E86A00;font-variant-numeric:tabular-nums;
+  .sk-t2{font-size:var(--fs-sub);font-weight:620;color:var(--sk-hot);font-variant-numeric:tabular-nums;
     white-space:nowrap;margin-left:auto;flex:none}
 
   /* 数据没到位之前先把图收起来：一张空着的大白卡什么也没说，还把后面的内容
@@ -5104,9 +5141,9 @@ const HTML = `
   .sk-nl{position:absolute;max-width:100%}
   /* 节点板一律「左白右蓝」，标签固定压在左端 —— 底是近白，所以只需一套：
      数值深橙（对白 3.88:1，仍读作橙），名字深墨。 */
-  .sk-nl .v{font-size:var(--fs-callout);font-weight:620;letter-spacing:-.012em;line-height:1.2;color:#D2600A;
+  .sk-nl .v{font-size:var(--fs-callout);font-weight:620;letter-spacing:-.012em;line-height:1.2;color:var(--sk-num);
     font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .sk-nl .n{font-size:var(--fs-cap);font-weight:500;line-height:1.25;margin-top:1px;color:#4C4D56;
+  .sk-nl .n{font-size:var(--fs-cap);font-weight:500;line-height:1.25;margin-top:1px;color:var(--sk-name);
     white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 
 
@@ -5135,9 +5172,9 @@ const HTML = `
   /* 预览：左边一列 原/新 标签，右边一列值 —— 两行的值落在同一条参考线上，
      眼睛只需要横扫一次就能对出差别。解析出东西了才从虚线空态转成实线白卡。 */
   .rnprev{display:grid;grid-template-columns:auto minmax(0,1fr);gap:7px 11px;align-items:start;
-    padding:13px;border:1px dashed oklch(0.906 0.007 286.3);border-radius:var(--r-in);
+    padding:13px;border:1px dashed var(--n906);border-radius:var(--r-in);
     background:var(--field);transition:border-color .18s ease,background .18s ease}
-  .rnprev.ok{border-style:solid;border-color:var(--line);background:#fff}
+  .rnprev.ok{border-style:solid;border-color:var(--line);background:var(--sf)}
   .rnpv-k{font-size:var(--fs-foot);font-weight:650;color:var(--ink-3);padding-top:2px}
   .rnpv-o{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:var(--fs-cap);
     line-height:1.55;color:var(--ink-3);word-break:break-all;
@@ -5160,13 +5197,13 @@ const HTML = `
   .pkhead{display:flex;align-items:center;gap:12px}
   .rnpick{display:flex;flex-wrap:wrap;gap:8px}
   .pk{display:inline-flex;align-items:center;gap:7px;height:34px;padding:0 13px;
-    border:1px solid var(--line);border-radius:999px;background:#fff;flex:none;
+    border:1px solid var(--line);border-radius:999px;background:var(--sf);flex:none;
     font:inherit;font-size:var(--fs-callout);font-weight:550;letter-spacing:-.012em;color:var(--ink-2);
     transition:background .16s ease,border-color .16s ease,color .16s ease,
       transform var(--t-soft,var(--d-3)) var(--e-soft,var(--e-out))}
   .pk b{font-weight:650;font-variant-numeric:tabular-nums;color:var(--ink-3)}
-  .pk.on{background:var(--acc2);border-color:var(--acc2);color:#fff}
-  .pk.on b{color:rgba(255,255,255,.72)}
+  .pk.on{background:var(--acc2);border-color:var(--acc2);color:var(--on-ink)}
+  .pk.on b{color:rgba(var(--on-ink-c),.72)}
   .pk:active{transform:scale(.96);transition-duration:.16s,.16s,.16s,.08s}
   .pk:disabled{opacity:.4}
   .pkempty{font-size:var(--fs-sub);color:var(--ink-3)}
@@ -5191,7 +5228,7 @@ const HTML = `
   .rnold.full{-webkit-line-clamp:99}
   .rnx{position:relative;flex:none;width:28px;height:28px;padding:0;
     display:inline-flex;align-items:center;justify-content:center;
-    border:1px solid var(--line);border-radius:9px;background:#fff;color:var(--ink-3);
+    border:1px solid var(--line);border-radius:9px;background:var(--sf);color:var(--ink-3);
     transition:background .16s ease,color .16s ease,
       transform var(--t-soft,var(--d-3)) var(--e-soft,var(--e-out))}
   .rnx::after{content:'';position:absolute;inset:-8px}   /* 28px 对手指偏小，热区扩到 44 */
@@ -5240,6 +5277,41 @@ const HTML = `
   }
   @media (max-width:400px){.ws .row.wrap{row-gap:18px}}   /* 控件掉到第二行时，和上面的信息点拉开 */
   @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+  /* ══════════ [932] 深色 ══════════
+     只在这里改变量；上面的规则一条都不重复写。正文对底 ≥ 4.5，大字和图标 ≥ 3（tests/mobile.mjs 逐个字量）。
+     层次：纸面最暗，卡片亮一档，输入框里、选中的那一块再亮一档 —— 深色下投影看不见，靠亮度分前后 */
+  @media (prefers-color-scheme:dark){
+    :root{
+      --bg:#0f0f12; --text:oklch(0.95 0.004 286); --dim:oklch(0.745 0.01 286); --faint:oklch(0.68 0.01 286);
+      --line:oklch(0.36 0.006 286); --hair:oklch(0.32 0.006 286); --field:oklch(0.27 0.006 286); --chip:oklch(0.30 0.006 286);
+      --sky-d:oklch(0.76 0.11 253); --sky-t:oklch(0.76 0.11 253); --sky-l:oklch(0.56 0.12 253);
+      --ink-2nd:oklch(0.94 0.004 286); --green:oklch(0.74 0.17 150); --red:oklch(0.72 0.16 23); --amber:oklch(0.79 0.13 70);
+      --red-s:oklch(0.56 0.2 26); --green-s:oklch(0.54 0.14 150);
+      --rule-dash:oklch(0.95 0.004 286 / .2); --glass:46,46,52; --glass-a:.78;
+      --sf:#1c1c20; --sf-c:28,28,32; --paper:#0f0f12; --paper-c:15,15,18;
+      --thumb:#4a4a52; --thumb-c:74,74,82; --thumb-p:66,66,74; --gl:.1;
+      --k:#fff; --k-c:255,255,255; --blob:#3a3a41; --on-ink:#131316; --on-ink-c:19,19,22; --ink-press:#c9c9cf;
+      --edge:255,255,255; --edge-k:1.7; --edge2:255,255,255; --dot:255,255,255;
+      --page:#0b0b0d; --page-2:#0d0d10; --page-3:#09090b;
+      --ts-ink:#ececf0; --ts-green:#34C77B; --sk-hot:#FF9447; --sk-num:#FFA45C; --sk-name:#d2d3da;
+      --n159:oklch(0.970 0.006 286); --n280:oklch(0.860 0.006 286); --n373:oklch(0.830 0.006 286); --n402:oklch(0.820 0.006 286); --n620:oklch(0.700 0.006 286); --n620b:oklch(0.700 0.006 286); --n718:oklch(0.660 0.006 286); --n783:oklch(0.660 0.006 286); --n813:oklch(0.620 0.006 286); --n822:oklch(0.593 0.006 286); --n836:oklch(0.550 0.006 286); --n837:oklch(0.548 0.006 286); --n884:oklch(0.440 0.006 286); --n906:oklch(0.420 0.006 286); --n920:oklch(0.408 0.006 286); --n925:oklch(0.404 0.006 286); --n930:oklch(0.400 0.006 286); --n945:oklch(0.385 0.006 286); --n949:oklch(0.377 0.006 286); --n955:oklch(0.310 0.006 286); --n965:oklch(0.300 0.006 286); --n968:oklch(0.285 0.006 286); --n977:oklch(0.270 0.006 286);
+    }
+    .ws{
+      --line:oklch(0.37 0.006 286); --hair:oklch(0.32 0.006 286); --field:oklch(0.26 0.006 286);
+      --ink:oklch(0.97 0.003 286); --ink-2:oklch(0.745 0.01 286); --ink-3:oklch(0.68 0.01 286);
+      --acc2:oklch(0.94 0.004 286); --red-s:oklch(0.56 0.2 26);
+      --red:oklch(0.72 0.16 23); --red-f:oklch(0.27 0.05 20); --red-l:oklch(0.42 0.08 20); --red-d:oklch(0.84 0.08 20);
+    }
+    .rule,.rule.tight,.ws .sec + .sec:has(.card)::before{--rule-dash:oklch(0.95 0.004 286 / .3)}
+    .allset{--lit:0.9 0.02 273.6}
+    .tune-badge.hot{background:oklch(0.33 0.05 70)} .tune-badge.over{background:oklch(0.33 0.07 20)}
+    .ii{color:#131316} .ii[aria-expanded="true"]{color:#fff}
+    .lg .lens{background:rgba(236,236,240,var(--a))}
+    .lg{--g-vivid:oklch(0.62 0.14 253)}       /* 开着的底不能跟着墨色变白：白滑块就看不见了 */
+    .allset .hint{color:rgba(255,255,255,.6)}
+    .m-tag{fill:#fff}
+    .pillicon svg{stroke:#131316} .pillhost.ok .pillicon svg,.pillhost.bad .pillicon svg{stroke:#fff}
+  }
 </style>
 </head>
 <body>
@@ -6026,6 +6098,11 @@ const HTML = `
 <script>
 (() => {
   const _cache = {};
+  /* [932] 深浅跟着系统走。CSS 那边全是变量，当场就换；画图的几处（流向图、进度条、内存环）颜色写在脚本里：
+     onScheme 先定一次，系统换了再定一次，然后借 resize 让它们重画 */
+  const DARK = matchMedia('(prefers-color-scheme: dark)');
+  const onScheme = f => { f(); DARK.addEventListener('change', f); };
+  DARK.addEventListener('change', () => setTimeout(() => dispatchEvent(new Event('resize')), 60));
   const $ = id => _cache[id] || (_cache[id] = document.getElementById(id));
   const esc = s => String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;');
   const setText = (el, v) => { if (el && el.textContent !== v) el.textContent = v; };
@@ -7226,12 +7303,13 @@ const HTML = `
        周围是最浅的一片，亮橙正好跳出来），数值压深到 #D2600A（亮橙对白只有
        2.61:1，写在板上就没了；深橙 3.88:1，仍读作橙）。
        出错那一档留红（语义色不换皮），同样走「左白右红」。 */
-    const RGB = {
+    /* [932] 深色：四档蓝压暗，亮字压在上面才读得清；橙、红照旧 */
+    const RGB = {}; onScheme(() => Object.assign(RGB, DARK.matches ? { p1: '58,102,152', p2: '50,87,130', p3: '43,74,110', p4: '37,62,92', orange: '255,140,50', bad: '176,66,76' } : {
       p1: '127,168,212', p2: '153,185,223', p3: '179,203,233', p4: '204,221,242',
       orange: '255,122,0', bad: '233,110,120'
-    };
-    const HEX = { p1: '#7FA8D4', p2: '#99B9DF', p3: '#B3CBE9', p4: '#CCDDF2',
-                  orange: '#FF7A00', bad: '#E96E78' };
+    }));
+    const HEX = {}; onScheme(() => Object.assign(HEX, DARK.matches ? { p1: '#5C93CF', p2: '#4C7DB3', p3: '#406A98', p4: '#36597F', orange: '#FF8C32', bad: '#E96E78' } : { p1: '#7FA8D4', p2: '#99B9DF', p3: '#B3CBE9', p4: '#CCDDF2',
+                  orange: '#FF7A00', bad: '#E96E78' }));
     /* [入色, 出色]：上段四个来源按深浅分档；中后两段越靠近结局沉一档 */
     const TONE = {
       a: ['p1', 'p1'], b: ['p2', 'p2'], c: ['p3', 'p3'], d: ['p4', 'p4'],
@@ -7329,7 +7407,8 @@ const HTML = `
         grad(gid(l.key), uA, uB, [['0%', rgba(a, .40)], ['32%', rgba(a, .20)],
           ['68%', rgba(b, .20)], ['100%', rgba(b, .40)]]);
       });
-      const sp = ['rgba(255,255,255,0)', 'rgba(255,255,255,.85)', 'rgba(255,255,255,.35)', 'rgba(255,255,255,0)'];
+      const sk = DARK.matches ? .25 : 1;                 // [932] 深色下高光收着点
+      const sp = [0, .85, .35, 0].map(x => 'rgba(255,255,255,' + (x ? +(x * sk).toFixed(3) : 0) + ')');
       grad('sksp0', S[0], S[1], [['0%', sp[0]], ['30%', sp[1]], ['70%', sp[2]], ['100%', sp[3]]]);
       grad('sksp1', S[2], S[3], [['0%', sp[0]], ['30%', sp[1]], ['70%', sp[2]], ['100%', sp[3]]]);
       /* 主链路（marching 虚线）是整张图里唯一在动的东西，给亮橙独占 */
@@ -7916,6 +7995,7 @@ const HTML = `
     }
 
     /* ---------- 尺寸 / 重建 / 入场 ---------- */
+    DARK.addEventListener('change', () => { if (built) buildDefs(); });      // [932] 渐变的编号不变，换掉就跟着换色
     function rebuild(seed) {
       buildDefs(); buildFlows(); buildNodes();
       LAY = layout();
@@ -8189,10 +8269,10 @@ const HTML = `
        没有对应物；每帧重写一遍这么长的 repeating-linear-gradient 只是白烧。
        散焦层也铺同一张影线：被 12px 模糊糊开之后自然摊成一层淡橙，
        那正是"这张影线的失焦像"，不用另配颜色。 */
-    const HATCH = 'repeating-linear-gradient(135deg,#ffffff 0,#ffffff 9.5px,'
-      + 'rgba(255,102,51,.42) 10px,rgba(255,102,51,.42) 11.5px,#ffffff 12px)';
+    const HATCH = 'repeating-linear-gradient(135deg,var(--sf) 0,var(--sf) 9.5px,'
+      + 'rgba(255,102,51,.42) 10px,rgba(255,102,51,.42) 11.5px,var(--sf) 12px)';
     matR.style.background = HATCH; bloomR.style.background = HATCH;
-    const PCT_L = hx('#222222'), PCT_R = hx('#222222');
+    const PCT_L = hx('#222222'), PCT_R = []; onScheme(() => Object.assign(PCT_R, hx(DARK.matches ? '#ececf0' : '#222222')));   // [932] 右边压在卡片上，深色下用亮字
 
     let W = 0, H = 125, prog = 0, state = 'idle', hp = Math.random();
     let lastFL = -1, lastFR = -1;
@@ -9240,7 +9320,7 @@ const HTML = `
       { filter: 'blur(2.6px)', offset: .58 }, { filter: 'blur(.7px)', offset: .84 },
       { filter: 'blur(0px)', offset: 1 }], 680, 170, 'linear');
     A($('asTitle'), [{ transform: 'translate3d(0,7px,0)' }, { transform: 'none' }], 700, 170);
-    A($('asTitle'), [{ color: 'rgba(0,0,0,.58)' }, { color: 'rgba(0,0,0,1)' }], 720, 170);
+    A($('asTitle'), [{ color: 'rgba(var(--k-c),.58)' }, { color: 'rgba(var(--k-c),1)' }], 720, 170);
     /* 300–860 副行：晚一步、模糊更浅，跟在同一束光里 */
     A($('asSub'), [{ opacity: 0 }, { opacity: 1 }], 520, 300, AS_SOFT);
     A($('asSub'), [{ filter: 'blur(7px)', offset: 0 }, { filter: 'blur(2px)', offset: .55 },
@@ -9888,7 +9968,7 @@ const HTML = `
        所以画布只留到环的下沿再加一点余白。 */
     const C = { W:600, H:442, cx:300, cy:253, R:268, k:.60,
                 rBase:17.7, rFoc:22.5, rPush:2.4, gap:9, minA:10, labY:28, fs:26 };
-    const REST = [189,189,196], DIM = [214,214,220];
+    const REST = [], DIM = []; onScheme(() => { Object.assign(REST, DARK.matches ? [84,84,92] : [189,189,196]); Object.assign(DIM, DARK.matches ? [62,62,69] : [214,214,220]); });
     /* 三段用量走 App 的蓝阶（深 → 浅 = 基线 → 分块 → 缓冲），超预算整套换红。
        余量不给彩色（它本来就是"没用掉的"），但也不能用图例里那个 #E8E8EA ——
        那和静息灰几乎同值，聚焦它等于没反应。取一档比静息更深的中性灰，
@@ -9896,8 +9976,8 @@ const HTML = `
     /* 三段用量走 App 的蓝阶（深 → 浅 = 基线 → 分块 → 缓冲），超预算整套换红。
        余量取绿（= App 的 --green）：蓝/红是"吃掉的"，绿是"还剩的"，一眼分得开；
        超预算时余量本来就是 0、这一段根本不存在，所以两套色板里它都是绿。 */
-    const COOL = { base:'#3071BC', chunk:'#4A90E2', buf:'#7FB2EC', free:'#16A34A' };
-    const HOT  = { base:'#8D3A3D', chunk:'#DC2626', buf:'#EF7F74', free:'#16A34A' };
+    const COOL = {}; onScheme(() => Object.assign(COOL, DARK.matches ? { base:'#4A8AD6', chunk:'#6FA9EC', buf:'#9CC5F2', free:'#2FB866' } : { base:'#3071BC', chunk:'#4A90E2', buf:'#7FB2EC', free:'#16A34A' }));
+    const HOT = {}; onScheme(() => Object.assign(HOT, DARK.matches ? { base:'#B85A5E', chunk:'#EF5350', buf:'#F29A91', free:'#2FB866' } : { base:'#8D3A3D', chunk:'#DC2626', buf:'#EF7F74', free:'#16A34A' }));
     const NAME = { base:'基线', chunk:'分块', buf:'缓冲', free:'余量' };
     const ORDER = ['base','chunk','buf','free'];
 
@@ -10079,6 +10159,8 @@ const HTML = `
         s.st.forEach(x=>x.setAttribute('stop-color',c)); s.lgs.forEach(x=>x.setAttribute('stop-color',c)); });
     }
 
+    DARK.addEventListener('change',()=>{ paint(); wake(); });      // [932]
+
     function setFocus(i){
       if(i===focus) return;
       focus=i; anyF.to(i<0?0:1);
@@ -10127,7 +10209,7 @@ const HTML = `
         /* 名字的三档：静息 .75；这一段被探到时归零（让位给上面那条大标签，
            同一个名字不写两遍）；别的段被探到时退到 .45 —— 跟环身的后退同一拍。
            .45 而不是更低：默认就有一段是亮着的，"别人被探到"才是常态， */
-        setA(s.tag,'opacity',(e*(1-f)*(0.75-0.30*dim*(1-f))).toFixed(3));
+        setA(s.tag,'opacity',(e*(1-f)*(0.75-(DARK.matches?0.22:0.30)*dim*(1-f))).toFixed(3));
         const r=(C.rBase+(C.rFoc-C.rBase)*f)*(0.52+0.48*e);
         const R=C.R+C.rPush*f-C.rBase*1.25*(1-e);
         const d=ringPath(s.a0,s.a1,R,r);
@@ -13775,6 +13857,10 @@ const HTML = `
     }
     wake();
   }
+
+  /* [932] 上面「正在进行」展开、收起，球就挪了位置，而这里没动静时不画：叫醒它重画一次，连线才跟得上 */
+  if (window.ResizeObserver && document.getElementById('nowBox'))
+    new ResizeObserver(() => { if (W) { dashKey = ''; wake(); } }).observe(document.getElementById('nowBox'));
 
   /* ── 锚点：隆起中心跟着中心那颗球走，滚出视口就整块收回 ── */
   let anchor = 0, lastAnchor = 0, vis = 0;

@@ -81,6 +81,19 @@ const audit = () => {
   return out;
 };
 
+// [932] 深色：每一个字对它底下实际的底色（一层层叠出来的）量对比度。正文 4.5；大字、图标、圆标 3。
+// 进度条里的百分比不量（底是渐变，量不出来）；停用的、快隐去的不算
+const contrast = ()=>{const cv=document.createElement('canvas');cv.width=cv.height=1;const x=cv.getContext('2d',{willReadFrequently:true});const memo={};
+ const px=c=>memo[c]||(memo[c]=(()=>{x.clearRect(0,0,1,1);x.fillStyle='#000';x.fillStyle=c;x.fillRect(0,0,1,1);const d=x.getImageData(0,0,1,1).data;return[d[0],d[1],d[2],d[3]/255]})());
+ const over=(a,b)=>[0,1,2].map(i=>a[i]*a[3]+b[i]*(1-a[3])).concat(1);const lum=c=>{const f=c.slice(0,3).map(v=>(v/=255)<=.04045?v/12.92:((v+.055)/1.055)**2.4);return .2126*f[0]+.7152*f[1]+.0722*f[2]};
+ const page=px(getComputedStyle(document.documentElement).getPropertyValue('--page').trim()||'#fff');const bad={};
+ const bgOf=e=>{const st=[];for(let n=e;n&&n!==document.documentElement;n=n.parentElement){const c=getComputedStyle(n),b=px(c.backgroundColor);if(b[3]>0)st.push(b);if(b[3]>=1)break}return st.reverse().reduce((a,b)=>over(b,a),page)};
+ const id=e=>(e.id?'#'+e.id:'')+(typeof e.className==='string'&&e.className?'.'+e.className.trim().split(/\s+/).join('.'):'')||e.tagName+' in '+(e.parentElement.id||e.parentElement.className);
+ let n=0;for(const e of document.body.querySelectorAll('*')){if(e.closest('svg')&&e.tagName!=='text'||e.closest('[inert],[hidden]')||e.closest(':disabled')||e.matches('.tt-time,.tt-val *,.ts-pct'))continue;const r=e.getBoundingClientRect(),c=getComputedStyle(e);if(r.width<2||r.height<2||c.visibility==='hidden')continue;let op=1;for(let q=e;q;q=q.parentElement)op*=+getComputedStyle(q).opacity;if(op<.6)continue;
+  const has=[...e.childNodes].some(n=>n.nodeType===3&&n.textContent.trim())||e.matches('input:not([type=checkbox])');const icon=e.matches('button')&&e.querySelector('svg')&&!e.textContent.trim();if(!has&&!icon)continue;n++;
+  const bg=bgOf(e),chk=(col,need,k)=>{const f=over(px(col),bg),a=lum(f),b=lum(bg),v=(Math.max(a,b)+.05)/(Math.min(a,b)+.05);if(v<need)bad[id(e)+k]=v.toFixed(2)+' '+(e.textContent||'').trim().slice(0,12)};
+  const fs=parseFloat(c.fontSize),big=fs>=24||fs>=18.6&&+c.fontWeight>=700;chk(e.tagName==='text'?c.fill:c.color,icon||big||e.matches('.ii,.rbadge')?3:4.5,'');if(e.placeholder)chk(getComputedStyle(e,'::placeholder').color,4.5,'::占位')}
+ return{n,bad}};
 const b = await chromium.launch();
 async function size([W, H]) {
   const at = W + '×' + H + ' ', c = await b.newContext({ viewport: { width: W, height: H }, hasTouch: true, isMobile: true }), p = await c.newPage(), errs = [];
@@ -129,6 +142,12 @@ async function running([W, H]) {
   await p.fill('#srcPath', 'auto'); await p.fill('#dstPath', 'auto'); await p.locator('#go').tap();
   await p.waitForFunction(() => /确认/.test(document.getElementById('go').textContent), null, { timeout: 15000 }); await p.locator('#go').tap();
   await p.waitForFunction(() => document.getElementById('totalCard').offsetHeight > 50, null, { timeout: 15000 }); await p.waitForTimeout(4000);
+  /* [932] 画图用的颜色写在脚本里：当场切到深色也要重画，切回来还是原来那套 */
+  const stops = () => p.evaluate(() => [...document.querySelectorAll('#skDefs stop')].map(s => s.getAttribute('stop-color')).join());
+  const s0 = await stops(); await p.emulateMedia({ colorScheme: 'dark' }); await p.waitForTimeout(700); const s1 = await stops();
+  const cr = await p.evaluate(contrast); ok(!Object.keys(cr.bad).length, at + '，深色：字都看得清', cr.bad);
+  await p.emulateMedia({ colorScheme: 'light' }); await p.waitForTimeout(700);
+  ok(s0 && s0 !== s1 && await stops() === s0, at + '：切深浅，流向图跟着重画');
   const a = await p.evaluate(audit);
   ok(!a.over.length, at + '：不横向溢出', a.over); ok(!a.small.length, at + '：每个能点的都有 44×44', a.small);
   const gap = await p.evaluate(() => document.getElementById('route').getBoundingClientRect().top - document.querySelector('#nowBox .card').getBoundingClientRect().bottom);
@@ -138,6 +157,26 @@ async function running([W, H]) {
 await Promise.all([[402, 874], [466, 678]].map(running)); reset();
 
 const fetchPanel = q => worker.fetch(new Request(ORG + '/api/panel', { method: 'POST', headers: { ...q.headers(), cookie: CK }, body: q.postData() }), env);
+// ── [932] 深色，和当场切换 ──
+async function dark([W, H]) {
+  const at = W + '×' + H + ' 深色 ', c = await b.newContext({ viewport: { width: W, height: H }, hasTouch: true, isMobile: true, colorScheme: 'dark' }), p = await c.newPage(), errs = [];
+  p.on('pageerror', e => errs.push(e.message));
+  await p.goto(login()); await p.waitForSelector('[data-g]', { state: 'attached', timeout: 15000 }); await p.waitForTimeout(1500);
+  const tap = async s => { await p.locator(s).first().tap({ timeout: 5000 }); await p.waitForTimeout(600); };
+  const see = async n => { const r = await p.evaluate(contrast); ok(r.n > 10 && !Object.keys(r.bad).length, at + n + '：字都看得清', r.bad); };
+  const sheet = () => p.evaluate(() => { const g = (s, k) => getComputedStyle(document.querySelector(s))[k]; return [g('.ws .card', 'backgroundColor'), g('.ws .inp', 'backgroundColor'), g('body', 'color'), getComputedStyle(document.documentElement).colorScheme]; });
+  await tap('[data-o]'); await see('转移'); await tap('#selSrc'); await see('下拉'); await p.touchscreen.tap(8, 12); await p.waitForTimeout(400);
+  await tap('#tabs [data-t=conf]'); await tap('#addHead'); await tap('#addType [data-v=dropbox]'); await tap('#tuneHead'); await tap('#clsHead'); await tap('#remoteChips .trash[data-del]'); await see('配置（全展开、问删不删）');
+  await tap('#remoteChips .rekey[data-n=dropbox]'); await see('重新授权');
+  await tap('#tabs [data-t=dep]'); for (const s of ['#deployHead', '#repairHead', '#maintHead', '#rnGo', '#rnListHead', '#ogGo']) await tap(s); await see('诊断（代码块、改名列表）');
+  ok((await p.locator('#rnRun').boundingBox()).height < 60, at + '「重命名」按钮不是一大块');
+  await p.locator('[data-tip=depcheck]').scrollIntoViewIfNeeded(); await tap('[data-tip=depcheck]'); await see('说明气泡'); await p.touchscreen.tap(8, 12);
+  const d = await sheet(); await p.emulateMedia({ colorScheme: 'light' }); await p.waitForTimeout(600); const l = await sheet();
+  ok(l[0] === 'rgb(255, 255, 255)' && l[1] === 'rgb(255, 255, 255)' && d[0] !== l[0] && d[1] !== l[1] && d[2] !== l[2] && d[3] === 'light dark', at + '系统一换，当场跟着换；浅色还是白的', { d, l });
+  ok(!errs.length, at + '没有脚本错误', errs); await c.close();
+}
+await Promise.all([[402, 874], [466, 678]].map(dark)); reset();
+
 // ── 三件常做的事，数点几下 ──
 const c = await b.newContext({ viewport: { width: 402, height: 874 }, hasTouch: true, isMobile: true }), p = await c.newPage();
 let taps = 0; const tap = async s => { taps++; await p.locator(s).first().tap({ timeout: 5000 }); await p.waitForTimeout(500); };
