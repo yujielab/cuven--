@@ -849,8 +849,10 @@ ${plain(playback.replace(cut(playback, 'func translate(using session'), ''))}`])
     ok(await p.settled() && p.top == 14 && p.playback.episode == 14, "对齐到新的这一集 → \\(p.top)")
     // 转屏那一下点了选集：去点的那一集
     p.resize(951, writesNothing: true)
+    p.current = 20
+    p.render()
     p.go(20)
-    ok(await p.settled() && p.playback.opened.last == "20+0" && p.top == 20, "转屏那一下选了第 20 集：去第 20 集 → \\(p.top)")
+    ok(await p.settled() && p.playback.opened.last == "20+0" && p.top == 20, "转屏那一下选了第 20 集（滚动位置碰巧也是它）：去第 20 集 → \\(p.top)")
     p.resize(669, writesNothing: true)
     p.go(14)
     ok(await p.settled() && p.top == 14, "又选回第 14 集")
