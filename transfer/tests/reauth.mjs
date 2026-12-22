@@ -74,6 +74,7 @@ const start = async (w = worker) => (await callOn(w, 'dropbox-auth', { remote: '
 const same = (a, b) => JSON.stringify(Object.entries(a).sort()) === JSON.stringify(Object.entries(b).sort());
 const fresh = async () => { reset(); out.push(JSON.stringify([...env.kv])); env = mkEnv(); worker = await load(Math.random()); };
 let s, j, id;
+const now0 = Date.now.bind(Date); let skew = 0; Date.now = () => now0() + skew;      // 往后拨
 
 // ── 顺利 ──
 reset();
@@ -116,8 +117,17 @@ ok(j.state === 'inuse' && j.n === 1 && j.jobs[0] === 'x.mkv' && same(RC.dropbox,
 ok(j.state === 'waiting' && !JOBS[5].fin && same(RC.dropbox, OLD()), '传完再换：等着，不停它', j);
 [s, j] = await call('copy', { item: 'A.mkv' }); ok(s === 503 && j.code === 'switching' && j.retry === 1, '等的时候不开新的（不然永远等不完）', j);
 [s, j] = await call('copy', { item: 'A.mkv', dst: 'dropbox3:' }); ok(j.code !== 'switching', '传到别的 Dropbox 的照常', j);
+[s, j] = await call('verify', { item: 'A.mkv', kind: 'file' }); ok(j.code !== 'switching', '等的时候核对照做：先传完的几批不会拖到换完再去新号里核对', j);
+/* [936] 最后一个也传完了：再等 4 分钟（请求添加核对完）才换。页面 10 秒问一次 */
 JOBS[5].fin = 1; [s, j] = await re({ id, wait: 1 });
-ok(j.state === 'done' && RC.dropbox.token.includes('AT-new') && calls.filter(c => c[0] === 'oauth').length === 1, '传完了就换上，授权码只用了一次', j);
+ok(j.state === 'waiting' && j.settle === 1 && j.n === 0 && /都传完了，等请求添加核对完就换，还要大约 4 分钟/.test(j.error) && same(RC.dropbox, OLD()), '刚传完：先不换，等核对', j);
+[s, j] = await call('batch-verify', { items: [{ item: 'A.mkv', kind: 'file' }] }); ok(j.code !== 'switching', '这时候核对的还是原来的号', j);
+[s, j] = await call('copy', { item: 'A.mkv' }); ok(s === 503 && j.code === 'switching', '这时候也不开新的', j);
+const wait10 = async n => { for (let i = 0; i < n; i++) { skew += 10000; [s, j] = await re({ id, wait: 1 }); if (j.state !== 'waiting') return i + 1; } return 0; };
+ok(await wait10(20) === 0 && /大约 1 分钟/.test(j.error), '三分多钟：还在等', j);
+skew += 120000; [s, j] = await re({ id, wait: 1 }); ok(j.state === 'waiting' && /大约 4 分钟/.test(j.error), '页面断过两分钟（这中间可能又开过新的）：从头数', j);
+ok(await wait10(30) === 24, '满 4 分钟就换', j);
+ok(j.state === 'done' && RC.dropbox.token.includes('AT-new') && calls.filter(c => c[0] === 'oauth').length === 1, '换上了，授权码只用了一次', j);
 [s, j] = await call('copy', { item: 'A.mkv' }); ok(j.code !== 'switching', '换完马上能开新的', j);
 await fresh(); JOBS = { 5: { group: 'tjb/9', dst: 'dropbox{Ab1}:auto', file: 'x.mkv' }, 6: { group: 'tjb/10', dst: 'dropbox3:auto', file: 'y.mkv' }, 7: { group: 'tjc/Z/1' } };
 id = await start(); [s, j] = await re({ id, code: 'USER' }); ok(j.state === 'inuse' && j.n === 2, '还在列文件的也算在用', j);
