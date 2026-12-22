@@ -1146,6 +1146,7 @@
   "此影片已从片库移除。": "This title is no longer in the library.",
   "此文件夹中还没有可播放的影片。": "This folder has no playable titles yet.",
   "此电子邮件地址已用于其他账户。请换一个地址。": "This email address is already used by another account. Use a different one.",
+  "此电子邮件地址无法接收邮件，收不到验证码。请联系 Cuven 重设密码。": "This email address can’t receive mail, so codes won’t arrive. Contact Cuven to reset your password.",
   "此电子邮件已绑定其他账户，请换一个地址": "This email is already used by another account. Use a different one.",
   "此设备不支持这部影片的格式。": "This device doesn’t support this title’s format.",
   "此设备不支持这部影片的画面格式。可在「我的 › 改进兼容性」中选择「增强」，或在详情页选择规格较低的版本。": "This device doesn’t support this title’s picture format. Go to Account > Improve Compatibility and choose Enhanced, or choose a lower-quality version on the detail page.",

@@ -122,28 +122,17 @@ final class FeedbackCenter {
 
     // MARK: 提交
 
-    /// 提交：报告 JSON + 截图（JPEG）。成功返回报告编号
+    /// 提交：一整包 JSON——报告，加上截图（JPEG 的 base64）。成功返回报告编号。
+    /// 不用表单（multipart）：cuven.us 前面的防火墙（Cloudflare 的 OWASP 规则）把表单里的图片和日志当成攻击，一律回 403，
+    /// 上线两周一份报告都没收到过（用户 2026-12-23 报「无法提交」才查出来）；同样的内容放在 JSON 里就放行
     func submit(description: String, screenshot: UIImage?) async throws -> String {
-        let report = makeReport(description: description, hasScreenshot: screenshot != nil)
-        let json = try JSONSerialization.data(withJSONObject: report, options: [.sortedKeys])
-        let jpeg = screenshot.flatMap { $0.jpegData(compressionQuality: 0.72) }
-        let boundary = "cuven-" + UUID().uuidString
-        var body = Data()
-        func part(_ name: String, filename: String?, type: String, data: Data) {
-            var head = "--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\""
-            if let filename { head += "; filename=\"\(filename)\"" }
-            head += "\r\nContent-Type: \(type)\r\n\r\n"
-            body.append(Data(head.utf8))
-            body.append(data)
-            body.append(Data("\r\n".utf8))
-        }
-        part("report", filename: nil, type: "application/json; charset=utf-8", data: json)
-        if let jpeg { part("screenshot", filename: "screenshot.jpg", type: "image/jpeg", data: jpeg) }
-        body.append(Data("--\(boundary)--\r\n".utf8))
+        var pack: [String: Any] = ["report": makeReport(description: description, hasScreenshot: screenshot != nil)]
+        if let jpeg = screenshot?.jpegData(compressionQuality: 0.72) { pack["screenshot"] = jpeg.base64EncodedString() }
+        let body = try JSONSerialization.data(withJSONObject: pack, options: [.sortedKeys, .withoutEscapingSlashes])
 
         var request = URLRequest(url: Self.endpoint, timeoutInterval: 45)
         request.httpMethod = "POST"
-        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
         let (data, response) = try await URLSession.shared.upload(for: request, from: body)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         let reply = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
@@ -152,8 +141,9 @@ final class FeedbackCenter {
             case 429: throw FeedbackError.server(L("提交过于频繁。请一分钟后再试。"))
             case 413: throw FeedbackError.server(L("内容过大。请去掉截图后再试。"))
             default:
-                // 状态码只记进日志，不给人看
+                // 状态码只记进日志、报给后台（没有报告进来，那边就不知道有人交不上来），不给人看
                 Perf.log("feedback failed \(status)")
+                Telemetry.shared.event("feedback_fail", "\(status)")
                 throw FeedbackError.server(L("无法提交。请稍后再试。"))
             }
         }
