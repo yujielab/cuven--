@@ -2412,6 +2412,11 @@
 //  931 面板按手机过了一遍（用户「后台应该为移动端专门设计和优化」）
 //    · 说明气泡的字漫出去、删除确认的按钮错位、释压 / 暂停 / 终止只有 36 高、字太小
 //    · 新建 Dropbox 完当场读一次根目录，授权能不能用马上知道
+//  932 给已有的 Dropbox 重新授权：先换成、再替掉旧的（以前要先删再建，换到一半断网远端就没了）
+//    · 「配置」页 Dropbox 那一行的圆圈箭头；接口 /api/link/dropbox-auth（ping 的 caps 有 reauth）
+//    · 新授权先建成临时远端、读一次根目录，通了才一次换掉令牌那几项，别的设置不动；没成的换回去
+//    · 有作业在用：停掉再换，或者传完再换；换的那一会儿不开新的（503 switching）。手机断网服务器照样做完
+//    · 面板跟着系统走深色：颜色收成样式表开头的变量，深色只在末尾改变量；浅色一点没变。画图的颜色用 onScheme 定，当场切换
 //  注意: Worker 出站仅支持 HTTP 端口 80/8080/8880/2052/2082/2086/2095
 //        因此 VPS 面板服务默认跑在 8080
 // ============================================================
@@ -2485,7 +2490,7 @@ function isBlockedHost(host) {
 /* 版本标识单一来源。核心名与编号分开存，是因为编号每次都动、名字不动；
    拼好的 VER 同时供 /version、关于卡、window.Cuven 三处消费，不会走散。 */
 const CORE  = 'Cuven Bangkok';
-const BUILD = '931 / (S)';
+const BUILD = '932 / (S)';
 const VER   = CORE + ' ' + BUILD;
 
 export default {
@@ -2557,7 +2562,7 @@ export default {
     return json({ error: 'not found' }, 404);
   }
 };
-const PANEL_OPS = new Set(['now', 'about', 'stop', 'stopall', 'pikpak-auth', 'pikpak-auth-status', 'health']);
+const PANEL_OPS = new Set(['now', 'about', 'stop', 'stopall', 'pikpak-auth', 'pikpak-auth-status', 'health', 'dropbox-auth']);
 
 /* base64 → 字节流。Workers 里有 atob，不用再拉解码库 */
 function iconRes(b64) {
@@ -2706,6 +2711,12 @@ async function rcProxy(request, env) {
   const path = String(b.path || '');
   let tg = await rcTarget(env || {}, b.target);
   if (tg.error) return json({ error: tg.error }, tg.status || 400);
+  /* [932] 面板自己开的传输也一样：正在换授权的 Dropbox 先不碰 */
+  if (/^(sync\/(copy|move)|operations\/movefile|config\/(create|delete))$/.test(path)) {
+    const q = b.payload || {}, st = await dbxSwapGet(env || {});
+    if (st && DBX_HOLD.has(st.step) && st.lease > Date.now() && (st.remote === q.name || fsIs(q.srcFs, st.remote) || fsIs(q.dstFs, st.remote)))
+      return json({ error: '在给 ' + st.remote + ' 换授权，换完再来' }, 503);
+  }
   // 护栏（host 白名单 / SSRF / 端口 / 接口 / 分级超时）全在 rcCall 里，这里不再抄一份
   let r = await rcCall(tg, path, b.payload || {});
   /* [913] 密码刚在控制台改过：别的 isolate 手里还是 30 秒内的旧设置。401 就重读一次设置，密码变了再试一次 */
@@ -2731,10 +2742,13 @@ async function rcProxy(request, env) {
 async function dbxToken(request) {
   let b;
   try { b = await request.json(); } catch (e) { return json({ error: '请求体不是 JSON' }, 400); }
-  const code = String(b.code || '').trim();
-  const cid = String(b.client_id || '').trim();
-  const csec = String(b.client_secret || '').trim();
-  if (!code || !cid || !csec) return json({ error: '缺少 code / client_id / client_secret' }, 400);
+  const x = await dbxExchange(String(b.code || '').trim(), String(b.client_id || '').trim(), String(b.client_secret || '').trim());
+  return x.error ? json({ error: x.error, detail: x.detail, team: x.team }, x.status) : json({ token: x.token, impersonate: x.impersonate });
+}
+
+/* 授权码 → rclone 的 token（JSON 串），团队令牌多回 impersonate。[932] 从 dbxToken 里抽出来：重新授权（dbxSwap*）也用 */
+async function dbxExchange(code, cid, csec) {
+  if (!code || !cid || !csec) return { error: '缺少 code / client_id / client_secret', status: 400 };
   let r;
   try {
     r = await fetch('https://api.dropbox.com/oauth2/token', {
@@ -2746,24 +2760,24 @@ async function dbxToken(request) {
       body: 'code=' + encodeURIComponent(code) + '&grant_type=authorization_code',
       signal: AbortSignal.timeout(20000)
     });
-  } catch (e) { return json({ error: '连不上 Dropbox（网络波动或超时），请再点一次' }, 502); }
+  } catch (e) { return { error: '连不上 Dropbox（网络波动或超时），请再点一次', status: 502 }; }
   const d = await r.json().catch(() => ({}));
-  if (!d.access_token) return json({ error: '换取失败（授权码过期或已用过，或 Key/Secret 不对）', detail: d }, 400);
+  if (!d.access_token) return { error: '换取失败（授权码过期或已用过，或 Key/Secret 不对）', detail: d, status: 400 };
   /* [921] 整个团队的令牌（回包里有 team_id、没有 account_id）：找出授权的管理员，rclone 以这位管理员的身份读写。
      找不到、缺权限就不建：建出来的远端每一次读写都会被 Dropbox 拒 */
   let imp = '';
   if (d.team_id && !d.account_id) {
     const who = await dbxTeamMember(d.access_token);
-    if (who.error) return json({ error: who.error, team: 1 }, 400);
+    if (who.error) return { error: who.error, team: 1, status: 400 };
     imp = who.email;
   }
   const expiry = new Date(Date.now() + (d.expires_in || 14400) * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
-  return json({ token: JSON.stringify({
+  return { token: JSON.stringify({
     access_token: d.access_token,
     token_type: 'bearer',
     refresh_token: d.refresh_token,
     expiry: expiry
-  }), impersonate: imp || undefined });
+  }), impersonate: imp || undefined };
 }
 
 /* [921] Dropbox Business 团队令牌。App 勾了 team 开头的权限，授权出来的是整个团队的令牌：拿它直接读写文件、问用量，Dropbox 回
@@ -2837,7 +2851,7 @@ async function dbxRefresh(cid, csec, rt) {
   } catch (e) { return { error: '连不上 Dropbox 续令牌（网络波动或超时）' }; }
   const d = await r.json().catch(() => ({}));
   return d.access_token ? { tok: String(d.access_token) }
-    : { error: '令牌续不上（' + String(d.error_description || d.error || 'HTTP ' + r.status).slice(0, 120) + '）：到传输面板删掉这个远端重新授权' };
+    : { error: '令牌续不上（' + String(d.error_description || d.error || 'HTTP ' + r.status).slice(0, 120) + '）：到传输面板「配置」里给它重新授权' };
 }
 
 /* [922] 远端设置（config/get 读出来的）里能用的 access token：过期、或一分钟内过期，就用 refresh_token 续一个
@@ -2847,7 +2861,7 @@ async function dbxCfgTok(cf) {
   const tok = String(tk.access_token || '');
   if (tok && Date.parse(tk.expiry || '') > Date.now() + 60000) return { tok: tok };
   if (!tk.refresh_token || !cf.client_id || !cf.client_secret)
-    return { error: '令牌过期了，又没法自己续（缺 refresh_token 或 App Key / Secret）：到传输面板删掉这个远端重新授权' };
+    return { error: '令牌过期了，又没法自己续（缺 refresh_token 或 App Key / Secret）：到传输面板「配置」里给它重新授权' };
   return dbxRefresh(String(cf.client_id), String(cf.client_secret), String(tk.refresh_token));
 }
 
@@ -2867,7 +2881,7 @@ async function dbxTeamHeal(env, remote) {
   if (!g.ok) return done({ error: '读不到这个远端的设置：' + g.error });
   const cf = g.data || {};
   if (cf.type !== 'dropbox') return done({ error: '不是 Dropbox 远端' });
-  if (cf.impersonate) return done({ error: '已经设了以成员身份读写，Dropbox 还是不认：到传输面板删掉这个远端重新授权' });
+  if (cf.impersonate) return done({ error: '已经设了以成员身份读写，Dropbox 还是不认：到传输面板「配置」里给它重新授权' });
   const t = await dbxCfgTok(cf);
   if (t.error) return done({ error: t.error });
   const who = await dbxTeamMember(t.tok);
@@ -2878,6 +2892,204 @@ async function dbxTeamHeal(env, remote) {
   await linkRc(env, 'fscache/clear', {}, 5000);
   return done({ ok: 1 });
 }
+
+/* ══════════════════ [932] 给已有的 Dropbox 重新授权 ══════════════════
+   以前只能先删再建：手机上换到一半断了网，那个远端就没了，传输全停（2026-12-22 站长要求改成先换成、再替掉旧的）。
+   现在分两步，哪一步没成，原来的都一点不动：
+     ① 准备：授权码换成新令牌，照原来的设置建一个临时远端（cuven-dbx-<编号>），用它读一次根目录
+     ② 替换：确认没有作业在用原来的，一次 config/update 把令牌那几项换掉（rclone 只改给的项、改完一次存盘；名字、别的设置不动），
+        再用原来的名字读一次。读不了就把旧的写回去。最后删掉临时的
+   · 有作业在用：停在 ① 之后，让人选停掉再换（stop）还是传完再换（wait：不再开新的，页面开着就一直等）。
+     不能边传边换：在传的作业手里拿着旧令牌，它续期的时候会把旧令牌写回设置里，新的就被盖掉了
+   · 团队令牌以授权的管理员身份读写，root_namespace 不带过来：写进个人文件夹，和新建的一样
+   · 两个页面同时换：编号不同、临时远端各用各的，后来的被挡住（lease 过了才让）；真撞上了也是两份都试过的授权，不会写坏
+   · 手机断了网，这边照样做完（ctx.waitUntil）。留下的临时远端：下次打开面板、或者后台来问的时候清掉
+   KV 里只记编号、名字、走到哪一步；令牌、密钥、邮箱不进 KV、不进回包、不进日志 */
+const DBX_KEY = 'tf:dbxswap', DBX_TMP = 'cuven-dbx-', DBX_TMP_MS = 30 * 60000;
+const DBX_AUTH = ['token', 'client_id', 'client_secret', 'impersonate', 'root_namespace'];
+const DBX_HOLD = new Set(['wait', 'stop', 'hold', 'swap']);
+const DBX_GATED = new Set(['copy', 'batch-copy', 'verify', 'batch-verify']);
+let DBX_SWAP = null;
+/** KV 在别的机房可能慢几十秒：和这个 isolate 手里的比，新的算数 */
+async function dbxSwapGet(env) {
+  let v = null;
+  if (env.CFG) { try { v = JSON.parse(await env.CFG.get(DBX_KEY) || 'null'); } catch (e) {} }
+  return DBX_SWAP && (!v || DBX_SWAP.t > v.t) ? DBX_SWAP : v;
+}
+async function dbxSwapPut(env, st, step, lease) {
+  Object.assign(st, { step: step, lease: lease ? Date.now() + lease : 0, t: Date.now() });
+  DBX_SWAP = Object.assign({}, st);
+  if (env.CFG) { try { await env.CFG.put(DBX_KEY, JSON.stringify(st), { expirationTtl: 86400 }); } catch (e) {} }
+}
+/** 这个 Dropbox 现在是不是正在换（在换的这一会儿不开新的传输） */
+async function dbxHeld(env, fs) {
+  const st = await dbxSwapGet(env);
+  return !!st && DBX_HOLD.has(st.step) && st.lease > Date.now() && fsIs(fs, st.remote);
+}
+/** rclone 说的路径是不是这个远端：dropbox:auto、dropbox,chunk_size=48Mi:auto、dropbox{哈希}:auto */
+const fsIs = (fs, name) => { const s = String(fs || ''); return s.startsWith(name) && /^(?::|[,{].*:)/.test(s.slice(name.length)); };
+/** rclone 的原话里可能带着邮箱、令牌：打码再给人看 */
+const dbxClean = s => String(s || '').replace(/[^\s"'<>@]+@[^\s"'<>]+/g, m => dbxMask(m)).replace(/[A-Za-z0-9_\-.~+/=]{24,}/g, '***').slice(0, 200);
+const dbxCfg = async (env, name) => { const g = await linkRc(env, 'config/get', { name: name }, 12000); return g.ok ? { ok: true, c: g.data || {} } : g; };
+const dbxList = (env, name) => linkRc(env, 'operations/list', { fs: name + ':', remote: '', opt: { dirsOnly: true, noModTime: true, noMimeType: true } }, 25000);
+
+/** 哪些作业在用这个远端：[{ id, group, name }]；问不到回 { error }。
+    正在传的看它写的是哪边；还没开始传的（在列目录）看不出来，算在用 —— 宁可多问一句 */
+async function dbxBusy(env, name) {
+  const [S, L] = await Promise.all([linkRc(env, 'core/stats', {}, 12000), linkRc(env, 'job/list', {}, 12000)]);
+  if (!S.ok || !L.ok) return { error: (S.ok ? L : S).error };
+  const by = new Map();
+  ((S.data || {}).transferring || []).forEach(x => {
+    if (!x) return;
+    const g = String(x.group || ''), o = by.get(g) || { id: 0, group: g, name: '', use: false };
+    if (!x.dstFs && !x.srcFs || fsIs(x.dstFs, name) || fsIs(x.srcFs, name)) { o.use = true; o.name = o.name || String(x.name || '').split('/').pop().slice(0, 80); }
+    by.set(g, o);
+  });
+  const ids = Array.isArray((L.data || {}).runningIds) ? L.data.runningIds.map(x => parseInt(x, 10)).filter(x => x > 0 && x !== S.rcid && x !== L.rcid).slice(-20) : [];
+  const ask = l => linkPool(l, 4, id => linkRc(env, 'job/status', { jobid: id }, 6000));
+  const js = await ask(ids), live = x => x.ok && x.data && !x.data.finished;
+  /* 真的 rclone 每个 rc 调用都占一个作业号（面板自己问状态、列目录也算）：job/N 组里没在传东西的，隔一秒还在跑才算 */
+  const maybe = ids.filter((id, i) => live(js[i]) && /^job\//.test(String(js[i].data.group || '')) && !by.has(String(js[i].data.group)));
+  if (maybe.length) {
+    await new Promise(res => setTimeout(res, 1200));
+    const again = await ask(maybe);
+    maybe.forEach((id, i) => { js[ids.indexOf(id)] = again[i]; });
+  }
+  ids.forEach((id, i) => {
+    const j = live(js[i]) ? js[i].data : null;
+    if (!j) return;
+    const g = String(j.group || ''), o = by.get(g);
+    if (o) o.id = id; else by.set(g || 'job/' + id, { id: id, group: g, name: '作业 ' + id + '（在列文件）', use: true });
+  });
+  return Array.from(by.values()).filter(o => o.use).map(({ use, ...o }) => o);
+}
+
+/** 清掉没人要的临时远端。keep：这一个别动。换到一半断掉的，先清一次 rclone 的远端缓存（免得拿着旧令牌的那份把设置写回去） */
+async function dbxTidy(env, keep) {
+  const st = await dbxSwapGet(env);
+  if (st && st.lease > Date.now()) keep = keep || st.id;
+  const l = await linkRc(env, 'config/listremotes', {}, 10000);
+  if (!l.ok) return { error: l.error };
+  const old = ((l.data || {}).remotes || []).map(x => String(x).replace(/:$/, '')).filter(x => x.startsWith(DBX_TMP)).filter(x => {
+    const id = x.slice(DBX_TMP.length);
+    if (id === keep) return false;
+    return st && st.id === id ? st.step === 'done' || st.step === 'failed' || !(st.lease + DBX_TMP_MS > Date.now())
+                              : !(Date.now() - parseInt(id.slice(0, 8), 36) < DBX_TMP_MS);
+  });
+  if (st && st.step === 'swap' && !(st.lease > Date.now())) { await linkRc(env, 'fscache/clear', {}, 5000); await dbxSwapPut(env, st, 'failed'); }
+  await linkPool(old.slice(0, 10), 3, n => linkRc(env, 'config/delete', { name: n }, 8000));
+  return { cleaned: old.length };
+}
+
+/** 面板 / 后台的一次「重新授权」。b：{ remote, start } 先问要用哪个 App；{ remote, id, code, client_id?, client_secret? } 准备 + 替换；
+    { remote, id, stop | wait } 准备好了、有作业在用时选；{ remote, id, cancel } 不换了 */
+async function dbxSwap(env, b) {
+  const name = String(b.remote || '').trim().replace(/:$/, '');
+  if (!/^[\w.+@ -]{1,64}$/.test(name) || name.startsWith(DBX_TMP)) return { status: 400, error: '远端名字不对' };
+  if (tfLocked(name)) return { status: 400, error: TF_LOCK_MSG };
+  const no = (at, error, o) => Object.assign({ ok: 0, state: 'failed', at: at, kept: 1, error: error + '。原来的没动' }, o);
+  if (b.start) {
+    await dbxTidy(env);
+    const g = await dbxCfg(env, name);
+    if (!g.ok) return { status: g.status || 502, error: '读不到这个远端的设置：' + dbxClean(g.error) };
+    if (g.c.type !== 'dropbox') return { status: 400, error: name + ' 不是 Dropbox' };
+    /* App Key 本来就要写在授权页的网址里，不是秘密；Secret 只说有没有 */
+    return { ok: 1, state: 'start', id: Date.now().toString(36) + randId(), client_id: g.c.client_secret ? String(g.c.client_id || '') : '' };
+  }
+  const id = String(b.id || '');
+  if (!/^[a-z0-9]{14,24}$/.test(id)) return { status: 400, error: '编号不对：关掉重新点一次「重新授权」' };
+  const tmp = DBX_TMP + id, cur = await dbxSwapGet(env);
+  const drop = async () => (await linkRc(env, 'config/delete', { name: tmp }, 8000)).ok;
+  if (cur && cur.id !== id && cur.lease > Date.now())
+    return no('lock', '另一个页面正在给 ' + cur.remote + ' 换授权，那边换完再来', { code: 'switching' });
+  const st = cur && cur.id === id ? cur : { id: id, remote: name, at: Date.now() };
+  if (st.remote !== name) return { status: 400, error: '编号是给 ' + st.remote + ' 的' };
+  if (st.step === 'done') return { ok: 1, state: 'done', id: id, remote: name };
+  if (b.cancel) { if (st.step === 'swap' && st.lease > Date.now()) return { status: 409, error: '正在替换，停不下来，等几秒看结果' }; await drop(); await dbxSwapPut(env, st, 'failed'); return { ok: 1, state: 'none' }; }
+
+  /* 同一个编号上一次的请求还在做（手机断了网、网页自己接着问）：别插手，等它做完 */
+  if ((st.step === 'new' || st.step === 'swap') && st.lease > Date.now())
+    return { ok: 0, id: id, state: 'waiting', jobs: [], n: 0, error: st.step === 'new' ? '正在试新授权' : '正在换上去' };
+
+  // ── ① 准备 ──
+  if (b.code) {
+    await dbxSwapPut(env, st, 'new', 60000);
+    const end = async (o) => { await dbxSwapPut(env, st, 'failed'); return o; };
+    await dbxTidy(env, id);
+    const g = await dbxCfg(env, name);
+    if (!g.ok) return end(no('read', '读不到 ' + name + ' 现在的设置：' + dbxClean(g.error)));
+    if (g.c.type !== 'dropbox') return end(no('read', name + ' 不是 Dropbox'));
+    const own = String(b.client_id || '').trim();
+    const x = await dbxExchange(String(b.code).trim(), own || String(g.c.client_id || ''), own ? String(b.client_secret || '').trim() : String(g.c.client_secret || ''));
+    if (x.error) return end(no('code', x.error, x.team ? { code: 'team' } : {}));
+    const prm = Object.assign({}, g.c);
+    delete prm.type; DBX_AUTH.forEach(k => { delete prm[k]; });
+    Object.assign(prm, { client_id: own || g.c.client_id, client_secret: own ? String(b.client_secret).trim() : g.c.client_secret, token: x.token }, x.impersonate ? { impersonate: x.impersonate } : {});
+    const mk = await linkRc(env, 'config/create', { name: tmp, type: 'dropbox', parameters: prm, opt: { nonInteractive: true, noObscure: true } }, 25000);
+    if (!mk.ok) { await drop(); return end(no('create', '新授权拿到了，但在 VPS 上存不下来（' + dbxClean(mk.error) + '）')); }
+    const l = await dbxList(env, tmp);
+    if (!l.ok) { await drop(); return end(no('test', '新授权读不了 Dropbox（' + dbxClean(l.error) + '）', { code: netCode(l) })); }
+    st.team = x.impersonate ? 1 : 0;
+    await dbxSwapPut(env, st, 'ready', 60000);
+  }
+
+  // ── ② 替换 ──
+  const n = await dbxCfg(env, tmp);
+  if (!n.ok) return { status: 502, id: id, state: 'ready', retry: 1, error: '新授权准备好了，但 VPS 没回应，再点一次。原来的没动' };
+  if (n.c.type !== 'dropbox' || !n.c.token) { await dbxSwapPut(env, st, 'failed'); return no('ready', '准备好的新授权已经清掉了（隔太久了），重新拿一次授权码'); }
+  /* 先占住（不再开新的），再看有没有在用的：反过来的话，看完到占住之间可能又开了一个 */
+  const mode = b.stop ? 'stop' : b.wait ? 'wait' : 'swap';
+  await dbxSwapPut(env, st, mode === 'swap' ? 'hold' : mode, 60000);
+  const t0 = Date.now();
+  let use = await dbxBusy(env, name);
+  if (b.stop) {
+    for (let k = 0; Array.isArray(use) && use.length && Date.now() - t0 < 25000; k++) {
+      await linkPool(use.slice(0, 20), 4, j => j.id ? linkRc(env, 'job/stop', { jobid: j.id }, 8000) : linkRc(env, 'job/stopgroup', { group: j.group }, 8000));
+      await new Promise(res => setTimeout(res, Math.min(1500, 200 * (k + 1))));
+      use = await dbxBusy(env, name);
+    }
+  }
+  if (!Array.isArray(use)) { await dbxSwapPut(env, st, 'ready', 60000); return { status: 502, id: id, state: 'ready', retry: 1, error: '看不了有没有作业在用（' + dbxClean(use.error) + '），先没换，再点一次。原来的没动' }; }
+  if (use.length) {
+    await dbxSwapPut(env, st, mode === 'swap' ? 'ready' : mode, 60000);
+    return { ok: 0, id: id, state: mode === 'swap' ? 'inuse' : 'waiting', jobs: use.map(j => j.name || j.group).slice(0, 10), n: use.length,
+      error: mode === 'swap' ? '新授权能用。有 ' + use.length + ' 个作业正在用 ' + name + '，要先停掉或者等它们传完' : '还在等 ' + use.length + ' 个作业' + (mode === 'stop' ? '停下来' : '传完') };
+  }
+  await dbxSwapPut(env, st, 'swap', 90000);
+  const o = await dbxCfg(env, name);
+  if (!o.ok || o.c.type !== 'dropbox') { await dbxSwapPut(env, st, 'ready', 60000); return { status: 502, id: id, state: 'ready', retry: 1, error: '读不到原来的设置，先没换，再点一次。原来的没动' }; }
+  const pick = c => { const r = {}; DBX_AUTH.forEach(k => { if (o.c[k] || n.c[k]) r[k] = String(c[k] || ''); }); return r; };
+  const set = prm => linkRc(env, 'config/update', { name: name, parameters: prm, opt: { nonInteractive: true, noObscure: true } }, 20000);
+  const done = c => String(c.token || '') === String(n.c.token);
+  if (!done(o.c)) {
+    const u = await set(pick(n.c));
+    const v = await dbxCfg(env, name);                                   // 不看回包，看它真的写成了什么：回包丢了、其实换成了的也认得
+    if (!v.ok) { await dbxSwapPut(env, st, 'swap', 2000); return { status: 502, id: id, state: 'ready', retry: 1, error: '换到一半 VPS 不回应了，还不知道换没换成：再点一次接着做' }; }
+    if (!done(v.c)) { await drop(); await dbxSwapPut(env, st, 'failed'); return no('swap', '新授权能用，但没写进去（' + (u.ok ? 'rclone 没改' : dbxClean(u.error)) + '）'); }
+    await linkRc(env, 'fscache/clear', {}, 5000);
+    /* 别的设置一项都不能少、不能变；再用原来的名字读一次 */
+    const lost = Object.keys(o.c).filter(k => !DBX_AUTH.includes(k) && String(o.c[k]) !== String(v.c[k] == null ? '' : v.c[k]));
+    let l = lost.length ? null : await dbxList(env, name);
+    if (l && !l.ok) l = await dbxList(env, name);
+    if (lost.length || (!l.ok && l.rc)) {
+      const back = Object.assign({}, pick(o.c)); lost.forEach(k => { back[k] = String(o.c[k]); });
+      await set(back);
+      const w = await dbxCfg(env, name), good = w.ok && String(w.c.token || '') === String(o.c.token || '');
+      await linkRc(env, 'fscache/clear', {}, 5000);
+      const why = lost.length ? 'rclone 把别的设置也改了' : '换上以后读不了（' + dbxClean(l.error) + '）';
+      if (good) await drop();
+      await dbxSwapPut(env, st, 'failed');
+      return good ? Object.assign(no('verify', why), { error: why + '，已经换回原来的' })
+                  : { ok: 0, state: 'failed', at: 'verify', kept: 0, error: why + '，换回原来的也没成：到「诊断」页看 VPS，恢复以后再重新授权一次' };
+    }
+    st.seen = l.ok ? 1 : 0;
+  }
+  DBX_HEAL.delete(name);
+  const left = !await drop();
+  await dbxSwapPut(env, st, 'done');
+  return { ok: 1, state: 'done', id: id, remote: name, team: st.team ? 1 : 0, tested: st.seen === 0 ? 0 : 1, left: left ? 1 : 0 };
+}
+const randId = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), x => (x % 36).toString(36)).join('');
 
 /* [922] 这个 Dropbox 远端把东西写进哪儿（后台「测试 Dropbox」；用户要求 2026-12-21「若使用 dropbox团队令牌 应该向个人文件夹传输内容
    而非团队文件夹，允许后台测试」）。
@@ -2918,7 +3130,7 @@ async function dbxWhere(env, remote, c, o) {
     if (!gi.ok) return Object.assign(out, { error: dbxWhy(gi) });
     const mi = (gi.data.members_info || [])[0] || {};
     if (mi['.tag'] !== 'member_info' || !mi.profile || !mi.profile.team_member_id)
-      return Object.assign(out, { error: 'Dropbox 团队里查不到设好的这位成员：到传输面板删掉这个远端重新授权' });
+      return Object.assign(out, { error: 'Dropbox 团队里查不到设好的这位成员：到传输面板「配置」里给它重新授权' });
     member = String(mi.profile.team_member_id);
     acc = await dbxApi(t.tok, 'users/get_current_account', null, member);
   }
@@ -3076,7 +3288,8 @@ const HTML = `
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-<meta name="theme-color" content="#f4f4f8">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f4f4f8">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0b0b0d">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Cuven Transfer">
@@ -3093,7 +3306,41 @@ const HTML = `
      选中态必须有第二信号（白 thumb 位移 + 字重），不能只靠颜色。
      ═══════════════════════════════════════════════════════════ */
   :root{
-    color-scheme:light;              /* 纯浅色界面：别让深色模式的 UA 样式染指输入件和滚动条 */
+    color-scheme:light dark;         /* [932] 跟着系统走：输入件、滚动条、光标的系统样式一起换 */
+    /* ── [932] 颜色收成变量（用户要求跟着系统走深色）──
+       浅色的值就是原来写在各条规则里的那一个，一点没变；深色只改变量，规则不分两份（见样式表末尾）。
+       名字：--nNNN 是中性灰（数字 = 浅色下的亮度），--sf 卡片面，--paper 纸面，--thumb 选中的那一块，--k 黑，
+       带 -c 的是给 rgba() 用的三个数；--gl 高光的强弱，--edge 描边 / 刻线的颜色 */
+    --sf:#fff; --sf-c:255,255,255; --paper:#fff; --paper-c:255,255,255;
+    --thumb:#fff; --thumb-c:255,255,255; --thumb-p:252,252,254; --gl:1;
+    --k:#000; --k-c:0,0,0; --blob:#000; --on-ink:#fff; --on-ink-c:255,255,255; --ink-press:#000;
+    --edge:20,20,30; --edge-k:1; --edge2:16,20,34; --dot:11,11,18;
+    --page:#f1f1f5; --page-2:#f8f8fa; --page-3:#ececf1;
+    --ts-ink:#222222; --ts-green:#0FA958; --sk-hot:#E86A00; --sk-num:#D2600A; --sk-name:#4C4D56;
+    --red-s:var(--red); --green-s:var(--green);
+    --n159:oklch(0.159 0 0);
+    --n280:oklch(0.28 0.006 285.8);
+    --n373:oklch(0.373 0.012 286.1);
+    --n402:oklch(0.402 0.012 286.1);
+    --n620:oklch(0.62 0.006 286.1);
+    --n620b:oklch(0.62 0.012 286.1);
+    --n718:oklch(0.718 0.011 286.1);
+    --n783:oklch(0.783 0.009 286.1);
+    --n813:oklch(0.813 0.008 286.2);
+    --n822:oklch(0.822 0.008 286.2);
+    --n836:oklch(0.836 0.007 286.2);
+    --n837:oklch(0.837 0.005 260);
+    --n884:oklch(0.884 0.006 286.2);
+    --n906:oklch(0.906 0.007 286.3);
+    --n920:oklch(0.92 0.004 286.3);
+    --n925:oklch(0.925 0.004 286.3);
+    --n930:oklch(0.93 0.003 286.3);
+    --n945:oklch(0.945 0.002 286.3);
+    --n949:oklch(0.949 0.002 286.3);
+    --n955:oklch(0.955 0.003 286.3);
+    --n965:oklch(0.965 0.003 286.1);
+    --n968:oklch(0.968 0.003 286.3);
+    --n977:oklch(0.977 0.001 286.4);
     --bg:    #ffffff;
     --text:  oklch(0.206 0.006 285.9);/* ink */
     --dim:   oklch(0.562 0.012 286);  /* ink-2，JS 里有引用，名字不能改 */
@@ -3173,12 +3420,12 @@ const HTML = `
      铺满那一列。改成挂在 html 的固定伪层上，铺满视口、不跟着滚。
      点距 18px / 点径 1.5px / 不透明度 .20 —— 是原稿在手机宽度下
      （viewBox 1000 缩到 ~390）实际算出来的那一档，不是另拍的数。 */
-  html{background:#f1f1f5}
+  html{background:var(--page)}
   html::before,html::after{content:'';position:fixed;inset:0;z-index:-1;pointer-events:none}
   html::before{background:radial-gradient(120% 86% at 50% 38%,
-    #ffffff 0%,#f8f8fa 58%,#ececf1 100%)}
+    var(--paper) 0%,var(--page-2) 58%,var(--page-3) 100%)}
   html::after{
-    background-image:radial-gradient(circle,rgba(11,11,18,.20) 0 .75px,transparent .8px);
+    background-image:radial-gradient(circle,rgba(var(--dot),.20) 0 .75px,transparent .8px);
     background-size:18px 18px;background-position:9px 5px;
     -webkit-mask-image:radial-gradient(78% 62% at 50% 38%,
       #000 0%,rgba(0,0,0,.55) 55%,transparent 100%);
@@ -3217,8 +3464,8 @@ const HTML = `
      （.62/.38/.14 → .72/.46/.16）：顶栏的字直接贴着屏幕边，用底部那档洗不干净。 */
   .topedge{position:fixed;left:0;right:0;top:0;z-index:var(--z-edge);pointer-events:none;
     height:calc(var(--r-top-h, var(--top-h)) + 16px);
-    background:linear-gradient(to bottom,rgba(255,255,255,.72) 20%,rgba(255,255,255,.46) 52%,
-      rgba(255,255,255,.16) 78%,rgba(255,255,255,0) 100%)}
+    background:linear-gradient(to bottom,rgba(var(--paper-c),.72) 20%,rgba(var(--paper-c),.46) 52%,
+      rgba(var(--paper-c),.16) 78%,rgba(var(--paper-c),0) 100%)}
   .topedge span{position:absolute;left:0;right:0;top:0;display:block}
   .topedge span:nth-child(1){height:100%;-webkit-backdrop-filter:blur(.8px);backdrop-filter:blur(.8px)}
   .topedge span:nth-child(2){height:78%;-webkit-backdrop-filter:blur(2.6px);backdrop-filter:blur(2.6px)}
@@ -3231,7 +3478,7 @@ const HTML = `
 
   /* 状态胶囊：白底之后不能再靠玻璃填充，改 1px 描边；
      live 用慢呼吸（2.6s 小幅度）而不是急促 pulse，基调是 Calm */
-  .pill{display:flex;align-items:center;gap:7px;background:#fff;border:1px solid var(--line);
+  .pill{display:flex;align-items:center;gap:7px;background:var(--sf);border:1px solid var(--line);
     border-radius:100px;padding:7px 13px;font-size:var(--fs-sub);font-weight:600;color:var(--dim);
     transition:color .4s,border-color .4s,transform var(--t-soft,var(--d-3)) var(--e-soft,var(--e-out))}
   /* 完成态可以点回表单，此时才给按压反馈；空闲/传输中按下去没反应就不该有反馈 */
@@ -3247,7 +3494,7 @@ const HTML = `
   @keyframes breathe{0%,100%{opacity:1}50%{opacity:.45}}
 
   /* 卡片：白底上层级不能靠填充色，1px 描边 + 极浅投影（同 deployment-dashboard） */
-  .card{background:#fff;border:1px solid var(--line);border-radius:var(--r-card);
+  .card{background:var(--sf);border:1px solid var(--line);border-radius:var(--r-card);
     box-shadow:0 1px 2px rgba(20,20,30,.045);
     padding:20px;margin-bottom:16px}
   .label{font-size:var(--fs-foot);font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--faint)}
@@ -3259,7 +3506,7 @@ const HTML = `
      白底上填充式输入会跟卡片糊在一起，所以“凹面”只留给 pre / 空态。 */
   select,input[type=text],input[type=password]{
     -webkit-appearance:none;appearance:none;width:100%;
-    background:#fff;border:1px solid var(--line);border-radius:10px;
+    background:var(--sf);border:1px solid var(--line);border-radius:10px;
     color:var(--text);font:inherit;font-size:var(--fs-lead);padding:11px 13px;outline:none;
     transition:border-color .16s ease,box-shadow .16s ease}
   select:focus,input:focus{border-color:var(--sky);box-shadow:0 0 0 3px var(--sky-f)}
@@ -3271,7 +3518,7 @@ const HTML = `
      按压反馈拆两段：按下 80ms 内即时到位（反馈活在 press 上，不能等松手），
      松手沿 soft spring 回弹——和 JS 里的弹簧同一条曲线，两套手感并成一套。 */
   .btn{width:100%;margin-top:0;border:1px solid var(--ink-2nd);border-radius:var(--r-in);padding:15px 0;
-    background:var(--ink-2nd);color:#fff;font:inherit;font-size:var(--fs-lead);font-weight:650;
+    background:var(--ink-2nd);color:var(--on-ink);font:inherit;font-size:var(--fs-lead);font-weight:650;
     letter-spacing:-.01em;box-shadow:0 1px 2px rgba(17,17,20,.18);
     transition:transform var(--t-soft,var(--d-3)) var(--e-soft,var(--e-morph)),opacity .3s,
       box-shadow .25s var(--e-out),background .16s,border-color .16s}
@@ -3279,11 +3526,11 @@ const HTML = `
     transition-duration:.08s,.3s,.08s,.16s,.16s}
   .btn:disabled{opacity:.4}
   /* 次级动作：白底描边（同 worker-settings 的 .btn），不再是灰实心 */
-  .btn.ghost{background:#fff;border-color:var(--line);color:var(--text);box-shadow:none}
+  .btn.ghost{background:var(--sf);border-color:var(--line);color:var(--text);box-shadow:none}
   .btn.ghost:active{background:var(--field)}
-  .btn.green{background:var(--green);border-color:var(--green)}
+  .btn.green{background:var(--green-s);border-color:var(--green)}
   /* 行内小动作：随机 / 复制，统一成描边小按钮 */
-  .ws .btn.hot{background:var(--acc2);border-color:var(--acc2);color:#fff}
+  .ws .btn.hot{background:var(--acc2);border-color:var(--acc2);color:var(--on-ink)}
   .msg{font-size:var(--fs-sub);margin-top:10px;display:none;word-break:break-all;line-height:1.6}
   .ws .msg{margin:0;padding:0 16px 15px}
   .msg.bad{color:var(--red)} .msg.good{color:var(--green)} .msg.warn{color:var(--amber)}
@@ -3300,7 +3547,7 @@ const HTML = `
     --acc:var(--sky); --acc-d:var(--sky-d); --on-acc:#fff; /* 第一重点色指回全局白云蓝 */
     --acc-f:oklch(var(--sky-lch)/.10); --ring:oklch(var(--sky-lch)/.26);
     --acc2:oklch(0.179 0.006 285.8);                     /* 第二重点色：黑 */
-    --red:oklch(0.626 0.193 23); --red-f:oklch(0.976 0.009 17.3); --red-l:oklch(0.913 0.024 14.5); --red-d:oklch(0.462 0.113 20.4);
+    --red-s:var(--red); --red:oklch(0.626 0.193 23); --red-f:oklch(0.976 0.009 17.3); --red-l:oklch(0.913 0.024 14.5); --red-d:oklch(0.462 0.113 20.4);
     color:var(--ink);font-size:var(--fs-body)}
   .ws :focus{outline:none}
   /* Apple 实测焦点环：先垫 3px 的背景色把控件与晕圈隔开，再套 2px 品牌晕。
@@ -3374,24 +3621,24 @@ const HTML = `
   /* 热区外扩后会盖到隔壁输入框的上边缘，所以真正的控件统一抬一层 */
   .ws .inp,.sel,.ws .btn,.lg,.trash{position:relative;z-index:1}
   .ii:active,.io:active{transform:scale(.88);transition-duration:.08s,.16s,.16s}
-  .ii{width:15px;height:15px;border-radius:50%;background:oklch(0.813 0.008 286.2);color:#fff;display:grid;
+  .ii{width:15px;height:15px;border-radius:50%;background:var(--n813);color:#fff;display:grid;
     place-items:center;font:inherit;font-size:var(--fs-micro);font-weight:700;font-style:normal}
-  .io{width:14px;height:14px;color:oklch(0.813 0.008 286.2);display:grid;place-items:center}
+  .io{width:14px;height:14px;color:var(--n813);display:grid;place-items:center}
   .io svg{width:100%;height:100%;display:block}
   .ii[aria-expanded="true"]{background:var(--acc)}
   .io[aria-expanded="true"]{color:var(--acc)}
 
   /* 说明气泡：与 .sel 弹层同一套锚定与出入场，只是内容换成正文 */
   .pop.tip{min-width:0;max-width:min(310px,calc(100vw - 28px));padding:13px 15px;
-    font-size:var(--fs-sub);line-height:1.72;letter-spacing:-.006em;color:oklch(0.373 0.012 286.1);
+    font-size:var(--fs-sub);line-height:1.72;letter-spacing:-.006em;color:var(--n373);
     text-align:left;white-space:normal;max-height:min(440px,64vh)}
-  .pop.tip b{color:oklch(0.159 0 0);font-weight:600}
+  .pop.tip b{color:var(--n159);font-weight:600}
   .pop.tip code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:var(--fs-foot);
-    background:oklch(0.968 0.003 286.3);border-radius:5px;padding:1px 5px}
+    background:var(--n968);border-radius:5px;padding:1px 5px}
 
   /* 圆角加大到 30 后，齐边的子元素（如表头灰条）方角会戳出圆角，统一按圆角裁掉。
      内部控件都内缩 17px，裁切不会碰到它们的焦点环。 */
-  .ws .card{background:#fff;border:1px solid var(--line);border-radius:var(--r-card);
+  .ws .card{background:var(--sf);border:1px solid var(--line);border-radius:var(--r-card);
     margin-bottom:12px;padding:0;box-shadow:none;overflow:hidden;
     /* Safari 对圆角父 + 合成子元素经常不裁，这层空 mask 是逼它认账的老办法 */
     -webkit-mask-image:radial-gradient(#fff,#fff);mask-image:radial-gradient(#fff,#fff)}
@@ -3405,7 +3652,7 @@ const HTML = `
   /* 36px：与 .ws .btn 同档。原来是 40，同一行里 [一键] 比 [展开] 高一截，
      两件并排的控件不同高，行的基线就散了。 */
   .sel{display:inline-flex;align-items:center;gap:9px;height:36px;padding:0 12px;
-    border:1px solid var(--line);border-radius:var(--r-in);background:#fff;
+    border:1px solid var(--line);border-radius:var(--r-in);background:var(--sf);
     font:inherit;font-size:var(--fs-callout);letter-spacing:-.012em;color:var(--ink);
     transition:border-color .16s ease,background .16s ease,box-shadow .16s ease,
       transform var(--t-soft,var(--d-3)) var(--e-soft,var(--e-out))}
@@ -3415,7 +3662,7 @@ const HTML = `
   .sel svg{width:14px;height:14px;color:var(--ink-3);flex:none}
   .link{border:0;background:none;padding:0;font:inherit;font-size:var(--fs-body);font-weight:550;
     color:var(--ink);letter-spacing:-.014em;text-decoration:underline;
-    text-decoration-color:oklch(0.836 0.007 286.2);text-underline-offset:4px;word-break:break-all}
+    text-decoration-color:var(--n836);text-underline-offset:4px;word-break:break-all}
 
   /* 数值 / 选项标签：短促竖向 crossfade */
   .vc{position:relative;display:inline-block;overflow:hidden;vertical-align:bottom;min-width:0}
@@ -3427,7 +3674,7 @@ const HTML = `
 
   /* 16px 是硬要求：iOS 对小于 16px 的输入框，聚焦时会自动放大整页且不会缩回 */
   .ws .inp{width:100%;height:44px;min-width:0;border:1px solid var(--line);border-radius:var(--r-in);
-    background:#fff;font:inherit;font-size:var(--fs-lead);letter-spacing:-.012em;color:var(--ink);
+    background:var(--sf);font:inherit;font-size:var(--fs-lead);letter-spacing:-.012em;color:var(--ink);
     padding:0 12px;outline:none;text-align:left;
     transition:border-color .16s ease,box-shadow .16s ease}
   .ws .inp:focus{border-color:var(--acc);box-shadow:0 0 0 3px var(--acc-f)}
@@ -3437,16 +3684,16 @@ const HTML = `
 
   /* 空态：虚线框；.solid 是同一个盒子换实线，用来承载真实行 */
   .ws .empty{display:flex;align-items:center;gap:12px;min-height:58px;padding:10px 12px 10px 15px;
-    border:1px dashed oklch(0.884 0.006 286.2);border-radius:var(--r-in);background:var(--field);
+    border:1px dashed var(--n884);border-radius:var(--r-in);background:var(--field);
     font-size:var(--fs-callout);color:var(--ink-2);letter-spacing:-.012em;text-align:left;
     transition:opacity var(--d-22) ease,filter var(--d-22) ease}
   .ws .empty .sp{flex:1}
   .ws .empty.hide{opacity:0;filter:blur(4px)}
-  .ws .solid{border-style:solid;border-color:var(--line);background:#fff;color:var(--ink)}
+  .ws .solid{border-style:solid;border-color:var(--line);background:var(--sf);color:var(--ink)}
 
   .ws .btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;
     width:auto;height:36px;padding:0 14px;border:1px solid var(--line);border-radius:var(--r-in);
-    background:#fff;flex:none;margin:0;box-shadow:none;
+    background:var(--sf);flex:none;margin:0;box-shadow:none;
     font:inherit;font-size:var(--fs-callout);font-weight:550;letter-spacing:-.012em;color:var(--ink);
     transition:background .16s ease,border-color .16s ease,
       transform var(--t-soft,var(--d-3)) var(--e-soft,var(--e-out))}
@@ -3462,10 +3709,10 @@ const HTML = `
      另配 aria-expanded 与 aria-label，图标钮没有可读文字，这两个必须给。 */
   .ws .btn.fold{width:36px;padding:0}
   .ws .btn.fold svg{width:18px;height:18px}
-  .ws .btn.fold[aria-expanded="true"]{background:var(--acc2);border-color:var(--acc2);color:#fff}
-  .ws .btn.fold[aria-expanded="true"]:active{background:#000;border-color:#000}
-  .ws .btn.pri{background:var(--acc2);border-color:var(--acc2);color:#fff}
-  .ws .btn.pri:active{background:oklch(0.28 0.006 285.8);border-color:oklch(0.28 0.006 285.8)}
+  .ws .btn.fold[aria-expanded="true"]{background:var(--acc2);border-color:var(--acc2);color:var(--on-ink)}
+  .ws .btn.fold[aria-expanded="true"]:active{background:var(--ink-press);border-color:var(--ink-press)}
+  .ws .btn.pri{background:var(--acc2);border-color:var(--acc2);color:var(--on-ink)}
+  .ws .btn.pri:active{background:var(--n280);border-color:var(--n280)}
   /* 第二重点色：与主行动并置时用黑，避免两个蓝按钮争焦点 */
   /* ── 行尾动作列 ──
      诊断页每一行的右端共用一条列宽：部署行是 [一键][展开] 两件并排，其余行
@@ -3477,8 +3724,9 @@ const HTML = `
      部署 / 新建 Remote 那两颗是 36px 的 ellipsis 方钮，不吃列宽（撑到 125 只会
      剩一片空白），但它们贴的是同一条右边，所以整列右缘仍是一条线。 */
   #verify,#repairHead,#maintHead,#rnScan,#rnRun{flex:0 1 var(--act-w,auto);white-space:nowrap}
-  .ws .btn.ink{background:var(--acc2);border-color:var(--acc2);color:#fff}
-  .ws .btn.ink:active{background:#000;border-color:#000}
+  .stack>#rnRun{flex:none}            /* [932] 它在竖排里，上面那个「宽度」会变成高度（126 高的一大块） */
+  .ws .btn.ink{background:var(--acc2);border-color:var(--acc2);color:var(--on-ink)}
+  .ws .btn.ink:active{background:var(--ink-press);border-color:var(--ink-press)}
   /* 窄屏下整幅动作按钮（参考实现在 ≤620px 也是 width:100%） */
   .ws .btn.wide{width:100%;height:46px;font-size:var(--fs-body);font-weight:600}
 
@@ -3503,14 +3751,14 @@ const HTML = `
     /* 开态转黑（第二重点色）；--g-soft 是推进沿的过渡档，跟着从淡蓝换成中性灰。
        关态的轨道从中灰提到浅白：一黑一近白，两态隔得更开。
        代价是白 thumb 压在近白轨道上没了边界 —— 靠下面 .track 那圈内描边补回来。 */
-    --gray:oklch(0.945 0.002 286.3); --g-vivid:var(--ink-2nd); --g-soft:oklch(0.62 0.006 286.1);
+    --gray:var(--n945); --g-vivid:var(--ink-2nd); --g-soft:var(--n620);
     position:relative;flex:none;width:var(--tw);height:var(--th);
     border:0;padding:0;background:none;-webkit-tap-highlight-color:transparent;
     touch-action:manipulation}
   /* 内描边只在浅的那一头看得见（压在黑色推进段上等于没画），
      所以一条规则同时管住两态：关态给近白轨道一个边，开态什么也不加 */
   .lg .track{position:absolute;inset:0;border-radius:999px;
-    box-shadow:inset 0 0 0 1px rgba(20,20,30,.075);
+    box-shadow:inset 0 0 0 1px rgba(var(--edge),calc(.075*var(--edge-k)));
     background:linear-gradient(90deg,
       var(--g-vivid) 0px,
       var(--g-vivid) calc(var(--gp) - 15px),
@@ -3539,7 +3787,7 @@ const HTML = `
   .cond{overflow:hidden}
   .cond-in{padding:0 16px 15px}
   .condbox{display:flex;flex-direction:column;gap:10px;padding:12px 13px;
-    border:1px dashed oklch(0.906 0.007 286.3);border-radius:var(--r-in);background:var(--field)}
+    border:1px dashed var(--n906);border-radius:var(--r-in);background:var(--field)}
   .condbox .row{min-height:0;padding:0;gap:10px}
   .dgrp{display:flex;flex-direction:column;gap:10px}
   .condbox pre,.condbox .inp{border-radius:4px}   /* 同心：13 − 13 padding ≈ 0，下限取 4 */
@@ -3554,7 +3802,7 @@ const HTML = `
   .ws pre[data-c]{cursor:pointer;-webkit-user-select:none;user-select:none;
     -webkit-touch-callout:none;
     transition:background .16s ease,border-color var(--d-2) var(--e-out)}
-  .ws pre[data-c]:active{background:oklch(0.955 0.003 286.3)}
+  .ws pre[data-c]:active{background:var(--n955)}
   .ws pre[data-c].copied{border-color:var(--green)}
   /* 焦点环沿用 .ws 的两层规格，但圆角得还给 pre 自己 ——
      通用的 :focus-visible 会把 border-radius 顶成 11，和 4 的命令块对不上 */
@@ -3570,7 +3818,7 @@ const HTML = `
   /* ── 表：Remote 列表沿用参考的 vhead / vrow 网格 ── */
   /* 横向内缩取 16：与 .ws .row 同一条内容列，整张卡（表头 / 列表 / 新建行 /
      折叠盘里的字段行）左右都落在同一条线上 */
-  .vhead,.vrow{display:grid;grid-template-columns:minmax(0,1fr) 84px 40px;gap:9px;
+  .vhead,.vrow{display:grid;grid-template-columns:minmax(0,1fr) 62px 36px 36px;gap:9px;
     align-items:center;padding:9px 16px}
   .vhead{background:var(--field);border-top-left-radius:calc(var(--r-card) - 1px);
     border-top-right-radius:calc(var(--r-card) - 1px);border-bottom:var(--hairw) solid var(--hair);
@@ -3598,8 +3846,8 @@ const HTML = `
   .rbadge.a{background:#D9600A}
   .rbadge.b{background:#0061FF}
   .rbadge.c{background:#6B3FD4}
-  .trash{width:36px;height:36px;border:1px solid var(--line);border-radius:var(--r-in);background:#fff;
-    color:oklch(0.783 0.009 286.1);display:grid;place-items:center;justify-self:end;flex:none;
+  .trash{width:36px;height:36px;border:1px solid var(--line);border-radius:var(--r-in);background:var(--sf);
+    color:var(--n783);display:grid;place-items:center;justify-self:end;flex:none;
     transition:background .16s ease,color .16s ease,border-color .16s ease,
       transform var(--t-soft,var(--d-3)) var(--e-soft,var(--e-out))}
   .trash::after{content:'';position:absolute;inset:-8px}   /* 36px 对手指偏小，热区悄悄扩到 52 */
@@ -3608,7 +3856,7 @@ const HTML = `
   .trash svg{width:14px;height:14px}
   /* [916] 锁住的 remote（dropbox2，分类账号）：删除钮的位置换成一把锁，同尺寸、不可点 */
   .rlock{width:36px;height:36px;border-radius:var(--r-in);display:grid;place-items:center;justify-self:end;flex:none;
-    color:oklch(0.62 0.012 286.1);background:oklch(0.965 0.003 286.1)}
+    color:var(--n620b);background:var(--n965)}
   .rlock svg{width:14px;height:14px}
 
   /* ── 锚定弹层（fixed 定位，不能收在 .ws 里） ── */
@@ -3616,7 +3864,7 @@ const HTML = `
      transform-origin 由 JS 锚到触发它的那个控件上，空间关系一眼可读 */
   .pop{position:fixed;z-index:var(--z-pop);min-width:var(--pw);max-height:min(320px,60vh);
     overflow-y:auto;overscroll-behavior:contain;
-    background:#fff;border:1px solid oklch(0.92 0.004 286.3);border-radius:var(--r-pop);
+    background:var(--sf);border:1px solid var(--n920);border-radius:var(--r-pop);
     box-shadow:0 14px 38px rgb(15 15 25 / 14%),0 2px 6px rgb(15 15 25 / 6%);
     padding:5px;opacity:0;filter:blur(5px);transform:scale(.96) translateY(var(--fromY,-4px));
     transform-origin:var(--originX,18px) var(--originY,top);
@@ -3628,13 +3876,13 @@ const HTML = `
   .pop:not(.on){pointer-events:none}   /* 正在淡出的弹层不能再吃掉下一次点按 */
   .pop button{display:flex;align-items:center;gap:8px;width:100%;height:44px;padding:0 10px;
     border:0;border-radius:var(--r-pop-in);   /* 同心：16 − 5 padding */background:none;font:inherit;font-size:var(--fs-callout);
-    letter-spacing:-.012em;color:oklch(0.159 0 0);text-align:left;transition:background .14s ease}
+    letter-spacing:-.012em;color:var(--n159);text-align:left;transition:background .14s ease}
   .pop button:active{background:var(--field);transition-duration:.05s}
   /* 键盘在选项间移动时，高亮必须瞬移——动画会让 UI 跟不上手速 */
   .pop.kb button{transition-duration:0ms}
   .pop button.act{background:oklch(var(--sky-lch)/.10)}
   .pop-none{display:flex;align-items:center;min-height:44px;padding:0 12px;
-    font-size:var(--fs-callout);letter-spacing:-.012em;color:oklch(0.718 0.011 286.1);white-space:nowrap}
+    font-size:var(--fs-callout);letter-spacing:-.012em;color:var(--n718);white-space:nowrap}
   .pop button .tick{margin-left:auto;width:13px;height:13px;color:var(--sky);opacity:0;flex:none}
   .pop button[aria-selected="true"] .tick{opacity:1}
   .pop button[aria-selected="true"]{font-weight:600;color:var(--sky-d)}
@@ -3648,9 +3896,9 @@ const HTML = `
   .confirm-in .sp{flex:1;min-width:12px}
   /* 超限确认条挂在裸 .sec 里（不是卡片），左右那份内衬边距要收掉，改成上方留白 */
   .ghostbtn{height:34px;padding:0 13px;border:1px solid var(--red-l);border-radius:9px;
-    background:#fff;font:inherit;font-size:var(--fs-sub);font-weight:550;color:var(--red-d);flex:none}
+    background:var(--sf);font:inherit;font-size:var(--fs-sub);font-weight:550;color:var(--red-d);flex:none}
   .delsm{height:34px;padding:0 13px;border:1px solid var(--red);border-radius:9px;
-    background:var(--red);color:#fff;font:inherit;font-size:var(--fs-sub);font-weight:600;flex:none}
+    background:var(--red-s);color:#fff;font:inherit;font-size:var(--fs-sub);font-weight:600;flex:none}
 
   /* 折叠：height 之外 min-height / padding / margin / border 也必须一起归零，
      否则 min-height 会把 height:0 顶住，直到元素被移除才瞬间塌陷 */
@@ -3695,7 +3943,7 @@ const HTML = `
     --tsize:clamp(27px,8.4vw,35px);     /* 标题字号 ≈ 黑圆直径 */
     --gap:clamp(12px,4vw,16px);
     --lit:0.175 0.017 273.6;            /* 白底上的「光」必须比底更暗，所以是一支冷墨 */
-    position:fixed;inset:0;z-index:var(--z-overlay);background:#fff;
+    position:fixed;inset:0;z-index:var(--z-overlay);background:var(--paper);
     opacity:0;visibility:hidden;pointer-events:none;   /* 全屏固定层不能只靠 visibility 挡住命中 */
     transition:opacity .26s var(--e-out),visibility 0s .26s;
     -webkit-user-select:none;user-select:none}
@@ -3722,14 +3970,14 @@ const HTML = `
   /* 面：罩住整组，让标题是在同一束光里出现的 */
   .allset .wash{width:calc(11 * var(--mark));height:calc(8.6 * var(--mark));border-radius:0;
     background:radial-gradient(closest-side,oklch(var(--lit)/.060) 0%,oklch(var(--lit)/.030) 44%,oklch(var(--lit)/0) 80%)}
-  .allset .disc{fill:#000;opacity:0;transform:scale(.82);transform-box:view-box;transform-origin:50% 50%}
+  .allset .disc{fill:var(--k);opacity:0;transform:scale(.82);transform-box:view-box;transform-origin:50% 50%}
   .allset .spec{opacity:0;transform-box:fill-box;transform-origin:50% 50%}
-  .allset .ck{fill:none;stroke:#fff;stroke-width:3.4;stroke-linecap:round;stroke-linejoin:round;
+  .allset .ck{fill:none;stroke:var(--paper);stroke-width:3.4;stroke-linecap:round;stroke-linejoin:round;
     opacity:0;transform:scale(.94);transform-box:view-box;transform-origin:50% 50%}
-  .allset .bloom{fill:none;stroke:#fff;stroke-width:4.4;stroke-linecap:round;stroke-linejoin:round;
+  .allset .bloom{fill:none;stroke:var(--paper);stroke-width:4.4;stroke-linecap:round;stroke-linejoin:round;
     opacity:0;filter:blur(1.8px)}
   .allset .title{font-size:var(--tsize);font-weight:600;letter-spacing:-.021em;line-height:1.12;
-    text-align:center;white-space:nowrap;color:rgba(0,0,0,.58);
+    text-align:center;white-space:nowrap;color:rgba(var(--k-c),.58);
     opacity:0;transform:translate3d(0,7px,0);filter:blur(11px)}
   .allset .sub{font-size:var(--fs-sub);line-height:1.7;text-align:center;color:var(--faint);
     font-variant-numeric:tabular-nums;margin:-2px 0 0;max-width:min(320px,80vw);
@@ -3740,12 +3988,12 @@ const HTML = `
     display:flex;justify-content:center;pointer-events:none;z-index:2}
   .allset .cta{position:relative;overflow:hidden;-webkit-appearance:none;appearance:none;border:0;
     min-width:170px;height:50px;padding:0 34px;border-radius:999px;
-    background:linear-gradient(rgba(255,255,255,.68),rgba(255,255,255,.46)),oklch(var(--sky-lch)/.05);
+    background:linear-gradient(rgba(var(--sf-c),.68),rgba(var(--sf-c),.46)),oklch(var(--sky-lch)/.05);
     -webkit-backdrop-filter:blur(26px) saturate(180%);backdrop-filter:blur(26px) saturate(180%);
     box-shadow:0 14px 34px rgba(16,20,34,.10),0 2px 6px rgba(16,20,34,.055),
-      inset 0 0 0 1px rgba(16,20,34,.10),inset 0 1px 0 rgba(255,255,255,.95),
-      inset 0 -1px 0 rgba(16,20,34,.045);
-    color:#000;font:inherit;font-size:var(--fs-lead);font-weight:600;letter-spacing:-.012em;
+      inset 0 0 0 1px rgba(var(--edge2),.10),inset 0 1px 0 rgba(255,255,255,calc(.95*var(--gl))),
+      inset 0 -1px 0 rgba(var(--edge2),.045);
+    color:var(--k);font:inherit;font-size:var(--fs-lead);font-weight:600;letter-spacing:-.012em;
     opacity:0;transform:translate3d(0,10px,0) scale(.965);filter:blur(7px);pointer-events:none;
     transition:background .18s var(--e-out),box-shadow .18s var(--e-out),
       transform var(--t-soft,var(--d-3)) var(--e-soft,var(--e-out))}
@@ -3753,18 +4001,18 @@ const HTML = `
   .allset .lbl{position:relative}
   .allset .cta:active{transform:scale(.965);
     box-shadow:0 4px 12px rgba(16,20,34,.07),0 1px 3px rgba(16,20,34,.05),
-      inset 0 0 0 1px rgba(16,20,34,.13),inset 0 1px 0 rgba(255,255,255,.9),
-      inset 0 -1px 0 rgba(16,20,34,.05);
+      inset 0 0 0 1px rgba(var(--edge2),.13),inset 0 1px 0 rgba(255,255,255,calc(.9*var(--gl))),
+      inset 0 -1px 0 rgba(var(--edge2),.05);
     transition-duration:.18s,.08s,.08s}
   .allset .cta:focus-visible{outline:2px solid oklch(var(--sky-lch)/.85);outline-offset:3px}
   .allset .hint{position:absolute;left:0;right:0;bottom:calc(env(safe-area-inset-bottom,0px) + 14px);
     border:0;background:none;font:inherit;font-size:var(--fs-foot);letter-spacing:.01em;
-    color:rgba(0,0,0,.28);opacity:0;transition:opacity .5s linear;pointer-events:none;z-index:3}
+    color:rgba(var(--k-c),.28);opacity:0;transition:opacity .5s linear;pointer-events:none;z-index:3}
   .allset .hint.show{opacity:1;pointer-events:auto}
   /* 光学落定：不再是「继续动」，而是「越来越干净」 */
   .allset.done .settle,.allset.done .group,.allset.done .title,.allset.done .sub{
     opacity:1!important;transform:none!important;filter:none!important}
-  .allset.done .title{color:#000!important}
+  .allset.done .title{color:var(--k)!important}
   .allset.done .disc,.allset.done .ck{opacity:1!important;transform:none!important}
   .allset.done .ck{stroke-dasharray:none!important;stroke-dashoffset:0!important}
   .allset.done .lyr,.allset.done .spec,.allset.done .bloom,.allset.done .warm{display:none!important}
@@ -3782,7 +4030,7 @@ const HTML = `
     -webkit-backdrop-filter:blur(7px);backdrop-filter:blur(7px);
     -webkit-mask-image:linear-gradient(to top,#000 30%,rgba(0,0,0,.72) 52%,rgba(0,0,0,.32) 74%,transparent 100%);
     mask-image:linear-gradient(to top,#000 30%,rgba(0,0,0,.72) 52%,rgba(0,0,0,.32) 74%,transparent 100%);
-    background:linear-gradient(to top,rgba(255,255,255,.62) 16%,rgba(255,255,255,.38) 48%,rgba(255,255,255,.14) 76%,rgba(255,255,255,0) 96%)}
+    background:linear-gradient(to top,rgba(var(--paper-c),.62) 16%,rgba(var(--paper-c),.38) 48%,rgba(var(--paper-c),.14) 76%,rgba(var(--paper-c),0) 96%)}
   /* ══════════ 边缘薄膜 Edge Warp Spring（搬 edge-warp-spring.html）══════════
      左右两条黑色薄膜只在「转移」页出现，隆起的中心锚在源与目标之间那颗球上：
      推它 → 局部凹陷 → 拉伸 → 回弹，读起来是屏幕本身被手指压弯，而不是一个
@@ -3797,7 +4045,7 @@ const HTML = `
   .warp.live{visibility:visible}
   .warp.l{left:0}
   .warp.r{right:0}
-  .warp-body{fill:#000}
+  .warp-body{fill:var(--blob)}
   .warp-hair,.warp-halo{fill:none;stroke-linecap:round}
   /* 薄膜散掉之后现身的路线：源卡下沿 → 连线 → 节点 → 一段贝塞尔绕进胶囊左端；
      胶囊右端 → 一段贝塞尔甩出去 → 节点 → 连线 → 目标卡上沿。两段曲线关于
@@ -3857,7 +4105,7 @@ const HTML = `
      那张卡的 70%）。实底白、不带投影也不带毛玻璃 —— 它不再是"浮在纸面上的
      一颗玻璃球"，而是把两端接在一起的一段留白，边界交给两侧那两条橙色虚线去说。 */
   .worb{--gx:0;width:70%;height:var(--worb);border-radius:999px;
-    display:grid;place-items:center;background:#fff;
+    display:grid;place-items:center;background:var(--sf);
     /* 一圈细灰描边，和两张卡同一支 var(--line)、同一个 1px —— 它和卡是一家的。
        用 border 不用 inset 阴影：全局 box-sizing:border-box，边框吃在里面，
        高度仍旧是 --worb、宽度仍旧是 70%，几何一个数都不用改。 */
@@ -3893,7 +4141,7 @@ const HTML = `
     background:rgba(var(--glass),var(--glass-a));
     -webkit-backdrop-filter:blur(20px) saturate(180%);backdrop-filter:blur(20px) saturate(180%);
     box-shadow:0 8px 26px rgba(18,18,28,.10),0 1px 3px rgba(18,18,28,.06),
-               inset 0 0 0 1px rgba(20,20,30,.05)}
+               inset 0 0 0 1px rgba(var(--edge),calc(.05*var(--edge-k)))}
   .etoast[hidden]{display:none}
   .et-head{display:flex;align-items:flex-start;gap:10px}
   /* --et-opt：中文字面在行盒里偏上（实测标题墨迹中心比行盒中线高 1.0pt，
@@ -3920,11 +4168,11 @@ const HTML = `
   .et-x:active{transform:scale(.9);color:var(--text)}
   .et-x svg{width:15px;height:15px;display:block}
   .et-cta{margin-top:14px;width:100%;height:42px;padding:0;border:0;border-radius:999px;
-    background:rgba(20,20,30,.055);color:var(--text);
+    background:rgba(var(--edge),calc(.055*var(--edge-k)));color:var(--text);
     font:inherit;font-size:var(--fs-body);font-weight:600;letter-spacing:-.008em;
     -webkit-tap-highlight-color:transparent;
     transition:transform var(--t-control) var(--e-morph),background .18s ease,color .18s ease}
-  .et-cta:active{transform:scale(.97);background:rgba(20,20,30,.085)}
+  .et-cta:active{transform:scale(.97);background:rgba(var(--edge),calc(.085*var(--edge-k)))}
   .et-cta.ok{color:var(--green)}
   .et-cta:focus-visible{outline:none;box-shadow:0 0 0 3px var(--ring-surface),0 0 0 5px var(--acc)}
   .et-x:focus-visible{outline:none;box-shadow:0 0 0 3px var(--ring-surface),0 0 0 5px var(--acc)}
@@ -3939,7 +4187,7 @@ const HTML = `
   html[data-tier="low"] .etoast{-webkit-backdrop-filter:blur(10px) saturate(150%);
     backdrop-filter:blur(10px) saturate(150%)}
   @media (prefers-reduced-transparency:reduce){
-    .etoast{background:#fff;-webkit-backdrop-filter:none;backdrop-filter:none}
+    .etoast{background:var(--sf);-webkit-backdrop-filter:none;backdrop-filter:none}
   }
   @media (prefers-reduced-motion:reduce){
     .etoast.in,.etoast.out{animation:none}
@@ -3952,7 +4200,7 @@ const HTML = `
   .pauseveil{position:fixed;inset:0;z-index:calc(var(--z-bar) - 5);display:none;
     align-items:center;justify-content:center;
     -webkit-backdrop-filter:blur(18px) saturate(150%);backdrop-filter:blur(18px) saturate(150%);
-    background:rgba(255,255,255,.40);opacity:0;
+    background:rgba(var(--paper-c),.40);opacity:0;
     transition:opacity var(--d-34) var(--e-out)}
   .pauseveil.live{display:flex}
   .pauseveil.on{opacity:1}
@@ -3962,7 +4210,7 @@ const HTML = `
                transform .52s var(--e-out)}
   .pauseveil.on span{opacity:1;filter:blur(0);transform:none}
   @media (prefers-reduced-transparency:reduce){
-    .pauseveil{-webkit-backdrop-filter:none;backdrop-filter:none;background:rgba(255,255,255,.92)}
+    .pauseveil{-webkit-backdrop-filter:none;backdrop-filter:none;background:rgba(var(--paper-c),.92)}
   }
   .dockwrap{position:fixed;left:0;right:0;bottom:calc(env(safe-area-inset-bottom) + 14px);
     z-index:var(--z-bar);display:flex;flex-direction:column;align-items:center;
@@ -3973,10 +4221,10 @@ const HTML = `
     /* Platter 档：坞下内容持续滚动，取 20px */
     -webkit-backdrop-filter:blur(20px) saturate(180%);backdrop-filter:blur(20px) saturate(180%);
     box-shadow:0 8px 26px rgba(18,18,28,.10),0 1px 3px rgba(18,18,28,.06),
-               inset 0 0 0 1px rgba(20,20,30,.05);
+               inset 0 0 0 1px rgba(var(--edge),calc(.05*var(--edge-k)));
     transition:box-shadow .34s var(--e-out)}
   .dock.press{box-shadow:0 4px 14px rgba(18,18,28,.085),0 1px 2px rgba(18,18,28,.05),
-              inset 0 0 0 1px rgba(20,20,30,.055)}
+              inset 0 0 0 1px rgba(var(--edge),calc(.055*var(--edge-k)))}
   /* thumb 的平移与改宽走 layout spring：JS 把弹簧积分成 linear() 写在 :root 上，
      CSS 过渡和 runSpring 因此是同一条曲线（JS 未跑完前退到 --e-morph） */
   /* 选中态从"压深一层灰"改成"提亮一块白"：thumb 是半透白 + backdrop 提亮提饱和，
@@ -3984,22 +4232,22 @@ const HTML = `
      内缘高光，凑出 SDR 屏上能做到的 HDR 观感（真 HDR 白在 CSS 里还没有可靠出口）。
      半透 + backdrop 这套正是本文件已有的液态玻璃词汇（同 .lg 的透镜）。 */
   .dock .hl{position:absolute;left:0;top:5px;bottom:5px;width:0;border-radius:999px;
-    background:rgba(255,255,255,.88);opacity:0;pointer-events:none;
+    background:rgba(var(--thumb-c),.88);opacity:0;pointer-events:none;
     -webkit-backdrop-filter:brightness(1.22) saturate(1.35);
     backdrop-filter:brightness(1.22) saturate(1.35);
     box-shadow:0 1px 2px rgba(18,18,28,.10),0 6px 16px rgba(18,18,28,.055),
-               0 0 18px 1px rgba(255,255,255,.95),
-               inset 0 0 0 .5px rgba(255,255,255,.92),
-               inset 0 1px 1px rgba(255,255,255,1);
+               0 0 18px 1px rgba(255,255,255,calc(.95*var(--gl))),
+               inset 0 0 0 .5px rgba(255,255,255,calc(.92*var(--gl))),
+               inset 0 1px 1px rgba(255,255,255,calc(1*var(--gl)));
     transition:transform var(--t-layout,420ms) var(--e-layout,var(--e-morph)),
                width var(--t-layout,420ms) var(--e-layout,var(--e-morph)),
                opacity .2s ease,background .22s ease,box-shadow .22s ease}
   /* 按下时收掉 bloom：亮度是"选中"的信号，按压要往回收才不会和选中打架 */
-  .dock.press .hl{background:rgba(252,252,254,.95);
-    box-shadow:0 1px 2px rgba(18,18,28,.12),inset 0 0 0 .5px rgba(255,255,255,.8)}
+  .dock.press .hl{background:rgba(var(--thumb-p),.95);
+    box-shadow:0 1px 2px rgba(18,18,28,.12),inset 0 0 0 .5px rgba(255,255,255,calc(.8*var(--gl)))}
   /* 弱机：backdrop 的每帧重采样最贵，thumb 又是全程在动的那一个，直接落成实心白 */
   html[data-tier="low"] .dock .hl{-webkit-backdrop-filter:none;backdrop-filter:none;
-    background:#fff}
+    background:var(--thumb)}
   .dock button{position:relative;z-index:1;flex:1 1 0;min-width:0;border:0;background:none;
     display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;
     padding:9px 0 8px;color:var(--faint);font:inherit;font-size:var(--fs-cap);font-weight:500;
@@ -4051,7 +4299,7 @@ const HTML = `
     transition:opacity .22s ease,filter .22s ease,transform .26s var(--e-morph)}
   /* 墨点：入场引导，30×80 竖条 → 52×52 圆 */
   .pillink{position:absolute;left:50%;top:0;width:30px;height:80px;border-radius:52px;
-    background:#fff;opacity:0;pointer-events:none;transform:translate(-15px,0) scale(.01);
+    background:var(--sf);opacity:0;pointer-events:none;transform:translate(-15px,0) scale(.01);
     box-shadow:0 8px 26px rgba(18,18,28,.10)}
   .pillel{position:relative;z-index:1;display:flex;width:100%;min-height:var(--r-nav-h, var(--nav-h));
     align-items:center;border-radius:999px;opacity:0;
@@ -4066,7 +4314,7 @@ const HTML = `
     -webkit-backdrop-filter:blur(calc(7px * (2 - var(--alpha,1)))) saturate(180%);
     backdrop-filter:blur(calc(7px * (2 - var(--alpha,1)))) saturate(180%);
     box-shadow:0 8px 26px rgba(18,18,28,.10),0 1px 3px rgba(18,18,28,.06),
-               inset 0 0 0 1px rgba(20,20,30,.05)}
+               inset 0 0 0 1px rgba(var(--edge),calc(.05*var(--edge-k)))}
   .pillhost.on .pillbg{opacity:1}
   /* 落定后把气泡交回布局：读数变长时宽度自己跟，不用弹簧每帧写 */
   .pillhost.set .pillbg{left:0;top:0;width:100%;height:100%;transform:none;
@@ -4106,9 +4354,9 @@ const HTML = `
   /* 语义色不跟着重点色走：完成=绿，出错=红 */
   .pillhost.ok  .pillsub,
   .pillhost.bad .pillsub{font-size:var(--fs-sub);font-weight:600;color:var(--dim)}
-  .pillhost.ok  .pillicon{background:var(--green)}
+  .pillhost.ok  .pillicon{background:var(--green-s)}
   .pillhost.ok  .pilltop{color:var(--green)}
-  .pillhost.bad .pillicon{background:var(--red)}
+  .pillhost.bad .pillicon{background:var(--red-s)}
   .pillhost.bad .pilltop{color:var(--red)}
   /* 胶囊在时把正文底部留白补高，最后一行不会被压在下面 */
   body.haspill{padding-bottom:calc(env(safe-area-inset-bottom) + 175px)}
@@ -4154,7 +4402,7 @@ const HTML = `
      语义（同 .condbox 的命令盒、原内存条的余量斜纹段）。
      内缩账：盒子 margin 8 + 1px 虚线 + 里面 7 = 16，与卡里其他行同一条内容列，
      所以框是往外扩的，行本身没挪位置。 */
-  .membox{margin:16px 8px 12px;border:1px dashed oklch(0.925 0.004 286.3);
+  .membox{margin:16px 8px 12px;border:1px dashed var(--n925);
     border-radius:14px}
   .membox>.row{min-height:56px;padding:11px 7px}
   /* 上限那一行与环之间给一道发丝：一个是能改的旋钮、一个是算出来的结果，
@@ -4188,7 +4436,7 @@ const HTML = `
   }
   /* 手动项：从一个虚线大盒子改成一摞小卡，每项自成一张，层次比平铺清楚 */
   .mstack{display:flex;flex-direction:column;gap:9px}
-  .mstack .mrow{display:flex;align-items:center;gap:10px;background:#fff;
+  .mstack .mrow{display:flex;align-items:center;gap:10px;background:var(--sf);
     border:1px solid var(--line);border-radius:var(--r-in);padding:11px 13px;min-height:56px}
   .mstack .mrow .lb{font-size:var(--fs-callout)}
   .mstack .mrow .inp{width:88px;height:34px;text-align:right}
@@ -4198,7 +4446,7 @@ const HTML = `
   .mstack .mrow.wide .pair{display:flex;gap:9px}
   .mstack .mrow.wide .pair .inp{flex:1 1 0;min-width:0}
   .mstack .mrow.wide .pair .btn{flex:none;width:auto;height:42px;padding:0 16px;
-    border-color:var(--line);background:#fff;color:var(--ink);font-size:var(--fs-callout);font-weight:600}
+    border-color:var(--line);background:var(--sf);color:var(--ink);font-size:var(--fs-callout);font-weight:600}
 
   /* ── 折叠盘里的字段行 ──
      原来是「卡里套小卡里套输入框」三层描边（.cond-in 内缩 + .mrow 白色小卡 + .inp）。
@@ -4221,7 +4469,7 @@ const HTML = `
   .tseg .tink{position:absolute;left:3px;top:3px;bottom:3px;z-index:0;
     /* 格宽由 --tn 推导，加一格只改标记上的数字；tn=2 时算出来就是原来的 50%-3px */
     width:calc((100% - 6px) / var(--tn,2));
-    border-radius:999px;background:#fff;pointer-events:none;
+    border-radius:999px;background:var(--thumb);pointer-events:none;
     box-shadow:0 3px 8px rgba(18,20,40,.10),0 1px 1px rgba(18,20,40,.04);
     transition:transform var(--t-layout,420ms) var(--e-layout,var(--e-morph))}
   .tseg.i1 .tink{transform:translateX(100%)}
@@ -4260,7 +4508,7 @@ const HTML = `
   .lownote.hard{color:var(--red)}
   /* 暂停是中性动作，不能和「停止」一样红 */
   .stop.hold{border-color:var(--line);background:var(--chip);color:var(--text)}
-  #resumeAll{border-color:var(--ink-2nd);background:var(--ink-2nd);color:#fff}
+  #resumeAll{border-color:var(--ink-2nd);background:var(--ink-2nd);color:var(--on-ink)}
   #haltBtn.armed{border-color:var(--amber);background:oklch(0.767 0.157 71.7/.12);color:var(--amber)}
   /* ══════════ 动作胶囊（严格照 action-capsule.html）══════════
      整条是一块表面：高亮不是各按钮自己的背景，而是同一块胶囊在区域之间
@@ -4298,7 +4546,7 @@ const HTML = `
     background:rgba(var(--glass),var(--glass-a));
     -webkit-backdrop-filter:blur(20px) saturate(180%);backdrop-filter:blur(20px) saturate(180%);
     box-shadow:0 8px 26px rgba(18,18,28,.10),0 1px 3px rgba(18,18,28,.06),
-               inset 0 0 0 1px rgba(20,20,30,.05);
+               inset 0 0 0 1px rgba(var(--edge),calc(.05*var(--edge-k)));
     transition:box-shadow 340ms var(--e-out)}
   .acap.live{display:flex}
   .acap.in{animation:acapIn 440ms var(--e-out) backwards}
@@ -4312,24 +4560,24 @@ const HTML = `
     transition:opacity 180ms var(--ease-exit),filter 220ms var(--ease-exit),
                transform 260ms var(--ease-exit)}
   .acap.hot{box-shadow:0 11px 30px rgba(18,18,28,.13),0 2px 5px rgba(18,18,28,.07),
-            inset 0 0 0 1px rgba(20,20,30,.06)}
+            inset 0 0 0 1px rgba(var(--edge),calc(.06*var(--edge-k)))}
   .acap.press{box-shadow:0 4px 14px rgba(18,18,28,.085),0 1px 2px rgba(18,18,28,.05),
-              inset 0 0 0 1px rgba(20,20,30,.055)}
+              inset 0 0 0 1px rgba(var(--edge),calc(.055*var(--edge-k)))}
 
   /* 高亮四边同一个内缩 --pad；分隔线长度走原稿的比值（22/58）。
      换浅玻璃之后高亮跟坞的 thumb 同一套：不是压暗，是提亮成一块白。 */
   .acap .achl{position:absolute;left:0;top:var(--pad);height:calc(100% - var(--pad) * 2);
-    border-radius:999px;background:rgba(255,255,255,.92);
-    box-shadow:0 1px 2px rgba(18,18,28,.08),inset 0 0 0 .5px rgba(255,255,255,.9);
+    border-radius:999px;background:rgba(var(--thumb-c),.92);
+    box-shadow:0 1px 2px rgba(18,18,28,.08),inset 0 0 0 .5px rgba(255,255,255,calc(.9*var(--gl)));
     opacity:0;transform:translate3d(0,0,0);width:0;pointer-events:none;
     transition:transform 420ms var(--e-morph),width 420ms var(--e-morph),
                opacity 180ms ease,background 220ms ease}
   .acap .achl.on{opacity:1}
-  .acap.press .achl{background:rgba(252,252,254,.98)}
+  .acap.press .achl{background:rgba(var(--thumb-p),.98)}
 
   .acap .acsp{position:absolute;top:50%;width:1px;
     height:calc(var(--h) * .379);margin-top:calc(var(--h) * -.19);
-    background:rgba(20,20,30,.16);pointer-events:none;opacity:0;
+    background:rgba(var(--edge),calc(.16*var(--edge-k)));pointer-events:none;opacity:0;
     transition:opacity 260ms ease,transform 260ms var(--e-out)}
   .acap.in .acsp{opacity:1;
     animation:acapSepIn 260ms var(--e-out) calc(250ms + var(--si) * 55ms) backwards}
@@ -4398,7 +4646,7 @@ const HTML = `
     border-radius:100px;padding:9px 18px;font:inherit;font-size:var(--fs-callout);font-weight:600;
     transition:transform var(--t-soft,var(--d-3)) var(--e-soft,var(--e-morph))}
   .stop:active{transform:scale(.95);transition-duration:.08s}
-  .stop.armed{background:var(--red);border-color:var(--red);color:#fff;animation:breathe 1s ease-in-out infinite}
+  .stop.armed{background:var(--red-s);border-color:var(--red);color:#fff;animation:breathe 1s ease-in-out infinite}
 
   /* ══════════ 监控区：并行文件小卡 + 总速度大图 ══════════
      照 speed-dashboard.html 的组件搬过来：小卡 = 每个并行文件的实时速度，
@@ -4475,7 +4723,7 @@ const HTML = `
   .metric-title .fn-b{white-space:nowrap;flex:none}
   .pulse{width:6px;height:6px;border-radius:50%;background:var(--sky);flex:none;opacity:.9;
     transition:background .4s}
-  .pulse.idle{background:oklch(0.837 0.005 260)}
+  .pulse.idle{background:var(--n837)}
   .metric-value-row{display:flex;align-items:baseline;gap:10px;margin-top:6px}
   .metric-value{font-size:var(--fs-hero);font-weight:700;letter-spacing:.004em;line-height:1.1;
     font-variant-numeric:tabular-nums;
@@ -4506,7 +4754,7 @@ const HTML = `
   .plot{position:relative;height:300px;margin-top:8px}
   .plot svg{display:block;width:100%;height:100%}
 
-  .grid-line{stroke:rgba(20,20,30,.09);stroke-width:1;stroke-dasharray:3 4}
+  .grid-line{stroke:rgba(var(--edge),calc(.09*var(--edge-k)));stroke-width:1;stroke-dasharray:3 4}
   .axis-text{fill:var(--faint);font-size:var(--fs-cap);font-family:inherit;letter-spacing:-.01em}
   .axis-text.strong{fill:var(--dim);font-weight:600}
   .axis-el{opacity:0;transition:opacity var(--d-2) var(--e-out)}
@@ -4520,20 +4768,20 @@ const HTML = `
   .line-main{fill:none;stroke:var(--sky);stroke-linecap:round;stroke-linejoin:round}
   .line-area{stroke:none}
 
-  .hover-guide{stroke:rgba(20,20,30,.10);stroke-width:1;stroke-dasharray:3 4;opacity:0;
+  .hover-guide{stroke:rgba(var(--edge),calc(.10*var(--edge-k)));stroke-width:1;stroke-dasharray:3 4;opacity:0;
     transition:opacity 140ms var(--e-out)}
   .hover-guide.on{opacity:1}
   .hover-halo{fill:oklch(var(--sky-lch)/.11);opacity:0;transform-box:fill-box;transform-origin:center;
     transform:scale(.7);transition:opacity 140ms var(--e-out),transform 180ms var(--e-out)}
-  .hover-dot{fill:#fff;stroke:var(--sky);stroke-width:2;opacity:0;transform-box:fill-box;
+  .hover-dot{fill:var(--sf);stroke:var(--sky);stroke-width:2;opacity:0;transform-box:fill-box;
     transform-origin:center;transform:scale(.7);
     transition:opacity 140ms var(--e-out),transform var(--d-16) var(--e-out)}
   .hover-halo.on,.hover-dot.on{opacity:1;transform:scale(1)}
   .tooltip{position:absolute;top:0;left:0;pointer-events:none;z-index:4;
     padding:8px 11px;border-radius:12px;white-space:nowrap;
-    background:rgba(255,255,255,.82);
+    background:rgba(var(--sf-c),.82);
     -webkit-backdrop-filter:blur(20px) saturate(180%);backdrop-filter:blur(20px) saturate(180%);
-    border:1px solid rgba(20,20,30,.07);
+    border:1px solid rgba(var(--edge),calc(.07*var(--edge-k)));
     box-shadow:0 1px 2px rgba(20,20,30,.04),0 12px 28px rgba(20,20,30,.10);
     opacity:0;filter:blur(3px);transform:translate(-50%,5px) scale(.975);
     transition:opacity var(--d-16) var(--e-out),filter var(--d-2) var(--e-out),
@@ -4547,13 +4795,13 @@ const HTML = `
   /* ---------- 共享形变展开层：z-index 要压过导航坞(50)和胶囊 ---------- */
   #morph{position:fixed;inset:0;z-index:var(--z-morph);pointer-events:none}
   #morph.on{pointer-events:auto}
-  .scrim{position:absolute;inset:0;background:rgba(255,255,255,.55);opacity:0;
+  .scrim{position:absolute;inset:0;background:rgba(var(--paper-c),.55);opacity:0;
     transition:opacity var(--d-28) var(--e-out)}
   .scrim.on{opacity:1}
   /* 半径与源卡同用 --r-card：形变全程半径同一，接管 / 交还那两帧不跳角。
      #morph 挂在 body 级，v6.0 那轮 .ws 作用域的圆角阶梯没扫到它，14 是梯前旧值。
      已验算 × 钮（top:10/right:12 的 30px 圆）最远点距角弧圆心 20.8 < 30，裁不到 */
-  .surface{position:absolute;background:#fff;border:1px solid var(--line);border-radius:var(--r-card);
+  .surface{position:absolute;background:var(--sf);border:1px solid var(--line);border-radius:var(--r-card);
     box-shadow:0 1px 2px rgba(20,20,30,.045);overflow:hidden;contain:strict;
     padding:16px 18px 0;transition:box-shadow var(--d-34) var(--e-out)}
   .surface.lifted{box-shadow:0 2px 8px rgba(20,20,30,.05),0 26px 56px rgba(20,20,30,.10)}
@@ -4587,7 +4835,7 @@ const HTML = `
   .fill{height:100%;width:0%;border-radius:100px;
     background:linear-gradient(90deg,var(--sky),var(--sky-l));
     transition:background .5s}
-  .fill.ok{background:var(--green)}
+  .fill.ok{background:var(--green-s)}
   /* ══════════ Transfer Surface（几何与材质照 transfer-surface.html）══════════
      尺寸全部从条高 --tsh 派生；条本身的材质（深蓝→青渐变、bloom、screen 扫光、
      内高光）与全部弹簧参数一律不动。
@@ -4606,26 +4854,26 @@ const HTML = `
      由 --tspad 原样补回上下，所以卡片总高一分没变，只是条更细、四周更松。
      三个值的唯一真相在 measure() 里，这里的默认值只是 JS 跑起来之前的兜底。 */
   .ts-card{--tsh:92px;--tsbh:63px;--tspad:15px;--tsfl:25%;--tsfr:25%;
-    color:#222222;font-weight:700;padding:16px 18px}
+    color:var(--ts-ink);font-weight:700;padding:16px 18px}
   /* 两个读数并在同一行，一左一右；状态那句撤了 —— 头部的状态胶囊
      （传输中 / 已暂停 / 传输完成）本来就一直在说这件事，卡里再说一遍是重复。
      字一律黑，只有数据走亮绿：标签退到墨色、值往前站，一眼就知道该看哪。 */
   .ts-row{display:flex;justify-content:space-between;align-items:baseline;
     gap:14px;margin-bottom:calc(var(--tsh)*.10)}
 
-  .ts-eta{display:flex;align-items:baseline;gap:calc(var(--tsh)*.05);color:#222222;
+  .ts-eta{display:flex;align-items:baseline;gap:calc(var(--tsh)*.05);color:var(--ts-ink);
     font-size:calc(var(--tsh)*.152);line-height:1;white-space:nowrap}
   .ts-eta svg{width:calc(var(--tsh)*.155);height:calc(var(--tsh)*.155);flex:none;display:block;
-    color:#222222;align-self:center}
-  .ts-eta .val{display:inline-block;min-width:calc(var(--tsh)*.40);color:#0FA958;
+    color:var(--ts-ink);align-self:center}
+  .ts-eta .val{display:inline-block;min-width:calc(var(--tsh)*.40);color:var(--ts-green);
     will-change:filter,opacity}
 
-  .ts-speed{display:flex;align-items:baseline;color:#222222;
+  .ts-speed{display:flex;align-items:baseline;color:var(--ts-ink);
     font-size:calc(var(--tsh)*.152);line-height:1;letter-spacing:-.01em;
     transition:opacity .55s var(--e-morph)}
   .ts-speed .arw{font-size:calc(var(--tsh)*.14);opacity:.55}
   .ts-speed .unit{opacity:.55;margin-left:.14em}
-  .ts-speed .num{display:inline-block;color:#0FA958;will-change:transform,filter}
+  .ts-speed .num{display:inline-block;color:var(--ts-green);will-change:transform,filter}
 
   .ts-bar{position:relative;width:100%;height:var(--tsbh);isolation:isolate;
     margin-block:var(--tspad)}
@@ -4690,14 +4938,14 @@ const HTML = `
     font-size:calc(var(--tsh)*.155);line-height:1;letter-spacing:-.015em;
     white-space:nowrap;will-change:transform,filter,opacity}
   /* 浅底上白条走到 100% 会连着背景一起消失，所以是深条 + 白 ✓ */
-  .ts-conn{position:absolute;z-index:3;background:#222222;border-radius:999px;
+  .ts-conn{position:absolute;z-index:3;background:var(--ts-ink);border-radius:999px;
     display:flex;align-items:center;justify-content:center;overflow:hidden}
   .ts-conn svg{width:56%;height:56%;display:block}
-  .ts-conn path{stroke:#fff;stroke-width:3.4;stroke-linecap:round;stroke-linejoin:round;fill:none}
+  .ts-conn path{stroke:var(--sf);stroke-width:3.4;stroke-linecap:round;stroke-linejoin:round;fill:none}
   .grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:14px}
   .stat{padding:16px 18px;margin:0}
   .stat b{display:block;margin-top:6px;font-size:var(--fs-title);font-weight:650;letter-spacing:.010em;font-variant-numeric:tabular-nums}
-  .done-mark{flex:none;width:25px;height:25px;border-radius:50%;background:var(--green);color:#fff;
+  .done-mark{flex:none;width:25px;height:25px;border-radius:50%;background:var(--green-s);color:#fff;
     display:none;align-items:center;justify-content:center;font-size:var(--fs-callout);font-weight:700;margin-left:10px}
   #monitor.done .done-mark{display:flex;animation:pop .62s var(--e-morph) both}
   #monitor.done .pct{color:var(--green)}
@@ -4721,8 +4969,8 @@ const HTML = `
   .link{color:var(--sky-d);word-break:break-all;text-decoration:underline;
     text-decoration-color:oklch(var(--sky-lch)/.38);text-underline-offset:4px}
 
-  pre{background:oklch(0.977 0.001 286.4);border:1px solid var(--hair);border-radius:11px;padding:13px;
-    font-family:ui-monospace,"SF Mono",Menlo,monospace;font-size:var(--fs-cap);line-height:1.6;color:oklch(0.402 0.012 286.1);
+  pre{background:var(--n977);border:1px solid var(--hair);border-radius:11px;padding:13px;
+    font-family:ui-monospace,"SF Mono",Menlo,monospace;font-size:var(--fs-cap);line-height:1.6;color:var(--n402);
     white-space:pre-wrap;word-break:break-all;max-height:160px;overflow-y:auto;overscroll-behavior:contain;border-radius:var(--r-in)}
   /* 关于卡：版本与署名只在「配置」页出现一次，不再跟着每一页 */
   .abv{font-size:var(--fs-sub);color:var(--ink-2);letter-spacing:-.015em;font-variant-numeric:tabular-nums}
@@ -4800,16 +5048,16 @@ const HTML = `
 
   /* 降低透明度：毛玻璃面全部落成实心白，模糊一并摘掉 */
   @media (prefers-reduced-transparency:reduce){
-    .dock,.pillbg,.tooltip,.allset .cta,.acap{background:#fff;
+    .dock,.pillbg,.tooltip,.allset .cta,.acap{background:var(--sf);
       -webkit-backdrop-filter:none;backdrop-filter:none}
-    .acap .achl{background:oklch(0.949 0.002 286.3);box-shadow:inset 0 0 0 1px rgba(20,20,30,.07)}
+    .acap .achl{background:var(--n949);box-shadow:inset 0 0 0 1px rgba(var(--edge),calc(.07*var(--edge-k)))}
     /* 坞落成实心白之后，白 thumb 就没了 —— 换回浅灰 + 内描边，选中态还得看得见 */
-    .dock .hl{background:oklch(0.949 0.002 286.3);
+    .dock .hl{background:var(--n949);
       -webkit-backdrop-filter:none;backdrop-filter:none;
-      box-shadow:inset 0 0 0 1px rgba(20,20,30,.07)}
+      box-shadow:inset 0 0 0 1px rgba(var(--edge),calc(.07*var(--edge-k)))}
     body::after{-webkit-backdrop-filter:none;backdrop-filter:none;
-      background:linear-gradient(to top,rgba(255,255,255,.95) 30%,rgba(255,255,255,0))}
-    .topedge{background:linear-gradient(to bottom,rgba(255,255,255,.95) 40%,rgba(255,255,255,0))}
+      background:linear-gradient(to top,rgba(var(--paper-c),.95) 30%,rgba(var(--paper-c),0))}
+    .topedge{background:linear-gradient(to bottom,rgba(var(--paper-c),.95) 40%,rgba(var(--paper-c),0))}
     .topedge span{-webkit-backdrop-filter:none;backdrop-filter:none}
   }
   /* ── 弱机档（html[data-tier="low"]，由启动时的 HW 探测写入）──
@@ -4828,13 +5076,13 @@ const HTML = `
   .plot,.ms-chart{contain:layout paint}
   /* 高对比：浮面的发丝内描边加深，让边界不再只靠投影 */
   @media (prefers-contrast:more){
-    .lg .track{box-shadow:inset 0 0 0 1px rgba(20,20,30,.34)}
-    .dock,.pillbg{background:#fff;box-shadow:0 8px 26px rgba(18,18,28,.10),
-      inset 0 0 0 1px rgba(20,20,30,.4)}
-    .dock .hl{background:oklch(0.93 0.003 286.3);
+    .lg .track{box-shadow:inset 0 0 0 1px rgba(var(--edge),calc(.34*var(--edge-k)))}
+    .dock,.pillbg{background:var(--sf);box-shadow:0 8px 26px rgba(18,18,28,.10),
+      inset 0 0 0 1px rgba(var(--edge),calc(.4*var(--edge-k)))}
+    .dock .hl{background:var(--n930);
       -webkit-backdrop-filter:none;backdrop-filter:none;
-      box-shadow:inset 0 0 0 1px rgba(20,20,30,.3)}
-    .card,.pill,.sel,.ws .inp{border-color:oklch(0.822 0.008 286.2)}
+      box-shadow:inset 0 0 0 1px rgba(var(--edge),calc(.3*var(--edge-k)))}
+    .card,.pill,.sel,.ws .inp{border-color:var(--n822)}
   }
   /* ══════════ 传输流 Sankey ══════════
      几何 / 动效 1:1 搬自 sankey-flow.html：一套 (u,v) 布局、弹簧驱动几何、
@@ -4854,7 +5102,7 @@ const HTML = `
     font:inherit;font-size:var(--fs-sub);font-weight:500;color:var(--dim);letter-spacing:-.006em}
   .sk-tab.on{font-weight:650;color:var(--text)}
   .sk-tab:focus-visible{outline:2px solid rgba(255,122,0,.9);outline-offset:-2px}
-  .sk-ink{position:absolute;top:2px;bottom:2px;left:0;width:0;z-index:0;background:#fff;border-radius:999px;
+  .sk-ink{position:absolute;top:2px;bottom:2px;left:0;width:0;z-index:0;background:var(--thumb);border-radius:999px;
     box-shadow:0 3px 8px rgba(18,20,40,.10),0 1px 1px rgba(18,20,40,.04);pointer-events:none}
 
   /* 读数行：选中流带 / 节点时在这里说话（不做浮动标签，避免压住带子） */
@@ -4866,7 +5114,7 @@ const HTML = `
     transition:background .2s}
   .sk-t1{font-size:var(--fs-sub);font-weight:550;color:var(--text);letter-spacing:-.008em;
     white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
-  .sk-t2{font-size:var(--fs-sub);font-weight:620;color:#E86A00;font-variant-numeric:tabular-nums;
+  .sk-t2{font-size:var(--fs-sub);font-weight:620;color:var(--sk-hot);font-variant-numeric:tabular-nums;
     white-space:nowrap;margin-left:auto;flex:none}
 
   /* 数据没到位之前先把图收起来：一张空着的大白卡什么也没说，还把后面的内容
@@ -4893,9 +5141,9 @@ const HTML = `
   .sk-nl{position:absolute;max-width:100%}
   /* 节点板一律「左白右蓝」，标签固定压在左端 —— 底是近白，所以只需一套：
      数值深橙（对白 3.88:1，仍读作橙），名字深墨。 */
-  .sk-nl .v{font-size:var(--fs-callout);font-weight:620;letter-spacing:-.012em;line-height:1.2;color:#D2600A;
+  .sk-nl .v{font-size:var(--fs-callout);font-weight:620;letter-spacing:-.012em;line-height:1.2;color:var(--sk-num);
     font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .sk-nl .n{font-size:var(--fs-cap);font-weight:500;line-height:1.25;margin-top:1px;color:#4C4D56;
+  .sk-nl .n{font-size:var(--fs-cap);font-weight:500;line-height:1.25;margin-top:1px;color:var(--sk-name);
     white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 
 
@@ -4924,9 +5172,9 @@ const HTML = `
   /* 预览：左边一列 原/新 标签，右边一列值 —— 两行的值落在同一条参考线上，
      眼睛只需要横扫一次就能对出差别。解析出东西了才从虚线空态转成实线白卡。 */
   .rnprev{display:grid;grid-template-columns:auto minmax(0,1fr);gap:7px 11px;align-items:start;
-    padding:13px;border:1px dashed oklch(0.906 0.007 286.3);border-radius:var(--r-in);
+    padding:13px;border:1px dashed var(--n906);border-radius:var(--r-in);
     background:var(--field);transition:border-color .18s ease,background .18s ease}
-  .rnprev.ok{border-style:solid;border-color:var(--line);background:#fff}
+  .rnprev.ok{border-style:solid;border-color:var(--line);background:var(--sf)}
   .rnpv-k{font-size:var(--fs-foot);font-weight:650;color:var(--ink-3);padding-top:2px}
   .rnpv-o{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:var(--fs-cap);
     line-height:1.55;color:var(--ink-3);word-break:break-all;
@@ -4949,13 +5197,13 @@ const HTML = `
   .pkhead{display:flex;align-items:center;gap:12px}
   .rnpick{display:flex;flex-wrap:wrap;gap:8px}
   .pk{display:inline-flex;align-items:center;gap:7px;height:34px;padding:0 13px;
-    border:1px solid var(--line);border-radius:999px;background:#fff;flex:none;
+    border:1px solid var(--line);border-radius:999px;background:var(--sf);flex:none;
     font:inherit;font-size:var(--fs-callout);font-weight:550;letter-spacing:-.012em;color:var(--ink-2);
     transition:background .16s ease,border-color .16s ease,color .16s ease,
       transform var(--t-soft,var(--d-3)) var(--e-soft,var(--e-out))}
   .pk b{font-weight:650;font-variant-numeric:tabular-nums;color:var(--ink-3)}
-  .pk.on{background:var(--acc2);border-color:var(--acc2);color:#fff}
-  .pk.on b{color:rgba(255,255,255,.72)}
+  .pk.on{background:var(--acc2);border-color:var(--acc2);color:var(--on-ink)}
+  .pk.on b{color:rgba(var(--on-ink-c),.72)}
   .pk:active{transform:scale(.96);transition-duration:.16s,.16s,.16s,.08s}
   .pk:disabled{opacity:.4}
   .pkempty{font-size:var(--fs-sub);color:var(--ink-3)}
@@ -4980,7 +5228,7 @@ const HTML = `
   .rnold.full{-webkit-line-clamp:99}
   .rnx{position:relative;flex:none;width:28px;height:28px;padding:0;
     display:inline-flex;align-items:center;justify-content:center;
-    border:1px solid var(--line);border-radius:9px;background:#fff;color:var(--ink-3);
+    border:1px solid var(--line);border-radius:9px;background:var(--sf);color:var(--ink-3);
     transition:background .16s ease,color .16s ease,
       transform var(--t-soft,var(--d-3)) var(--e-soft,var(--e-out))}
   .rnx::after{content:'';position:absolute;inset:-8px}   /* 28px 对手指偏小，热区扩到 44 */
@@ -5029,6 +5277,41 @@ const HTML = `
   }
   @media (max-width:400px){.ws .row.wrap{row-gap:18px}}   /* 控件掉到第二行时，和上面的信息点拉开 */
   @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+  /* ══════════ [932] 深色 ══════════
+     只在这里改变量；上面的规则一条都不重复写。正文对底 ≥ 4.5，大字和图标 ≥ 3（tests/mobile.mjs 逐个字量）。
+     层次：纸面最暗，卡片亮一档，输入框里、选中的那一块再亮一档 —— 深色下投影看不见，靠亮度分前后 */
+  @media (prefers-color-scheme:dark){
+    :root{
+      --bg:#0f0f12; --text:oklch(0.95 0.004 286); --dim:oklch(0.745 0.01 286); --faint:oklch(0.68 0.01 286);
+      --line:oklch(0.36 0.006 286); --hair:oklch(0.32 0.006 286); --field:oklch(0.27 0.006 286); --chip:oklch(0.30 0.006 286);
+      --sky-d:oklch(0.76 0.11 253); --sky-t:oklch(0.76 0.11 253); --sky-l:oklch(0.56 0.12 253);
+      --ink-2nd:oklch(0.94 0.004 286); --green:oklch(0.74 0.17 150); --red:oklch(0.72 0.16 23); --amber:oklch(0.79 0.13 70);
+      --red-s:oklch(0.56 0.2 26); --green-s:oklch(0.54 0.14 150);
+      --rule-dash:oklch(0.95 0.004 286 / .2); --glass:46,46,52; --glass-a:.78;
+      --sf:#1c1c20; --sf-c:28,28,32; --paper:#0f0f12; --paper-c:15,15,18;
+      --thumb:#4a4a52; --thumb-c:74,74,82; --thumb-p:66,66,74; --gl:.1;
+      --k:#fff; --k-c:255,255,255; --blob:#3a3a41; --on-ink:#131316; --on-ink-c:19,19,22; --ink-press:#c9c9cf;
+      --edge:255,255,255; --edge-k:1.7; --edge2:255,255,255; --dot:255,255,255;
+      --page:#0b0b0d; --page-2:#0d0d10; --page-3:#09090b;
+      --ts-ink:#ececf0; --ts-green:#34C77B; --sk-hot:#FF9447; --sk-num:#FFA45C; --sk-name:#d2d3da;
+      --n159:oklch(0.970 0.006 286); --n280:oklch(0.860 0.006 286); --n373:oklch(0.830 0.006 286); --n402:oklch(0.820 0.006 286); --n620:oklch(0.700 0.006 286); --n620b:oklch(0.700 0.006 286); --n718:oklch(0.660 0.006 286); --n783:oklch(0.660 0.006 286); --n813:oklch(0.620 0.006 286); --n822:oklch(0.593 0.006 286); --n836:oklch(0.550 0.006 286); --n837:oklch(0.548 0.006 286); --n884:oklch(0.440 0.006 286); --n906:oklch(0.420 0.006 286); --n920:oklch(0.408 0.006 286); --n925:oklch(0.404 0.006 286); --n930:oklch(0.400 0.006 286); --n945:oklch(0.385 0.006 286); --n949:oklch(0.377 0.006 286); --n955:oklch(0.310 0.006 286); --n965:oklch(0.300 0.006 286); --n968:oklch(0.285 0.006 286); --n977:oklch(0.270 0.006 286);
+    }
+    .ws{
+      --line:oklch(0.37 0.006 286); --hair:oklch(0.32 0.006 286); --field:oklch(0.26 0.006 286);
+      --ink:oklch(0.97 0.003 286); --ink-2:oklch(0.745 0.01 286); --ink-3:oklch(0.68 0.01 286);
+      --acc2:oklch(0.94 0.004 286); --red-s:oklch(0.56 0.2 26);
+      --red:oklch(0.72 0.16 23); --red-f:oklch(0.27 0.05 20); --red-l:oklch(0.42 0.08 20); --red-d:oklch(0.84 0.08 20);
+    }
+    .rule,.rule.tight,.ws .sec + .sec:has(.card)::before{--rule-dash:oklch(0.95 0.004 286 / .3)}
+    .allset{--lit:0.9 0.02 273.6}
+    .tune-badge.hot{background:oklch(0.33 0.05 70)} .tune-badge.over{background:oklch(0.33 0.07 20)}
+    .ii{color:#131316} .ii[aria-expanded="true"]{color:#fff}
+    .lg .lens{background:rgba(236,236,240,var(--a))}
+    .lg{--g-vivid:oklch(0.62 0.14 253)}       /* 开着的底不能跟着墨色变白：白滑块就看不见了 */
+    .allset .hint{color:rgba(255,255,255,.6)}
+    .m-tag{fill:#fff}
+    .pillicon svg{stroke:#131316} .pillhost.ok .pillicon svg,.pillhost.bad .pillicon svg{stroke:#fff}
+  }
 </style>
 </head>
 <body>
@@ -5461,8 +5744,26 @@ const HTML = `
   <section class="sec">
     <h3 class="sh">Remote 设置 <button type="button" class="ii" data-pop data-tip="remote" aria-label="说明" aria-expanded="false">i</button><span class="sp"></span></h3>
     <div class="card" data-f data-fh>
-      <div class="vhead"><span>Name</span><span>Type</span><span></span></div>
+      <div class="vhead"><span>Name</span><span>Type</span><span></span><span></span></div>
       <div id="remoteChips"></div>
+      <!-- [932] 给已有的 Dropbox 重新授权：先用新的试通，再一次替换 -->
+      <div class="cond collapsed" id="reFold" inert data-f data-fh>
+        <div class="cond-in">
+          <div class="fld"><span class="lb" id="reTitle" tabindex="-1">重新授权</span>
+            <span class="note">先用新授权读一次，通了才换。中间哪一步没成，原来的都不动。</span></div>
+          <div class="fld" id="reApp" style="display:none"><span class="lb">App Key / Secret</span>
+            <div class="pair"><input class="inp mono" type="text" id="reCid" placeholder="App Key" spellcheck="false" aria-label="App Key"><input class="inp mono" type="text" id="reCsec" placeholder="App Secret" spellcheck="false" aria-label="App Secret"></div></div>
+          <div class="fld"><span class="lb">授权码</span>
+            <span class="note" id="reLinkWrap" style="display:none"><a class="link" id="reLink" target="_blank" rel="noopener">打开 Dropbox 授权页</a></span>
+            <input class="inp mono" type="text" id="reCode" placeholder="粘贴授权码" spellcheck="false" autocomplete="off" aria-label="授权码"></div>
+          <div class="fld act" id="reAct"><button class="btn ink wide" type="button" id="reGo">换上新授权</button></div>
+          <div class="fld act" id="reUse" style="display:none">
+            <button class="btn ink wide" type="button" id="reStop">停掉再换</button>
+            <button class="btn wide" type="button" id="reWait">传完再换</button></div>
+          <span class="msg" id="reMsg" role="status"></span>
+          <div class="fld act"><button class="btn wide" type="button" id="reNo">不换了</button></div>
+        </div>
+      </div>
       <div class="row grp"><span class="lb">新建 <button type="button" class="io" data-pop data-tip="addremote" aria-label="说明" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="9"/><path d="M12 11v5.4" stroke-linecap="round"/><circle cx="12" cy="7.9" r=".95" fill="currentColor" stroke="none"/></svg></button></span><span class="sp"></span>
         <button class="btn fold" type="button" id="addHead" aria-expanded="false" aria-label="展开"><svg viewBox="90 2 932 932" fill="currentColor" aria-hidden="true"><path d="M184 373Q171 373 159.0 376.0Q147 379 137 386Q126 392 117.5 400.5Q109 409 102 420Q96 431 93.0 443.0Q90 455 90 468Q90 481 93.0 493.0Q96 505 102 516Q109 526 117.5 534.5Q126 543 136 550Q147 556 159.0 559.5Q171 563 184 563Q198 563 209.5 559.5Q221 556 232 550Q243 543 251.5 534.5Q260 526 266 516Q273 505 276.0 493.0Q279 481 279 468Q279 455 276.0 443.0Q273 431 266 420Q260 409 251.5 400.5Q243 392 232 386Q221 379 209.5 376.0Q198 373 184 373ZM556 373Q543 373 531.0 376.0Q519 379 508 386Q497 392 488.5 400.5Q480 409 474 420Q467 431 464.0 443.0Q461 455 461 468Q461 481 464.0 493.0Q467 505 473 516Q480 526 488.5 534.5Q497 543 508 550Q519 556 531.0 559.5Q543 563 556 563Q569 563 581.0 559.5Q593 556 603 550Q614 543 622.5 534.5Q631 526 637 516Q644 505 647.0 493.0Q650 481 650 468Q650 455 647.0 443.0Q644 431 638 420Q631 409 622.5 400.5Q614 392 604 386Q593 379 581.0 376.0Q569 373 556 373ZM927 373Q914 373 902.0 376.0Q890 379 880 386Q869 392 860.0 400.5Q851 409 845 420Q839 431 836.0 443.0Q833 455 833 468Q833 481 836.0 493.0Q839 505 845 516Q851 526 860.0 534.5Q869 543 879 550Q890 556 902.0 559.5Q914 563 927 563Q940 563 952.0 559.5Q964 556 975 550Q986 543 994.5 534.5Q1003 526 1009 516Q1016 505 1019.0 493.0Q1022 481 1022 468Q1022 455 1019.0 443.0Q1016 431 1010 420Q1003 409 994.5 400.5Q986 392 975 386Q964 379 952.0 376.0Q940 373 927 373Z"/></svg></button></div>
       <div class="cond collapsed" id="addFold" inert data-f data-fh>
@@ -5797,6 +6098,11 @@ const HTML = `
 <script>
 (() => {
   const _cache = {};
+  /* [932] 深浅跟着系统走。CSS 那边全是变量，当场就换；画图的几处（流向图、进度条、内存环）颜色写在脚本里：
+     onScheme 先定一次，系统换了再定一次，然后借 resize 让它们重画 */
+  const DARK = matchMedia('(prefers-color-scheme: dark)');
+  const onScheme = f => { f(); DARK.addEventListener('change', f); };
+  DARK.addEventListener('change', () => setTimeout(() => dispatchEvent(new Event('resize')), 60));
   const $ = id => _cache[id] || (_cache[id] = document.getElementById(id));
   const esc = s => String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;');
   const setText = (el, v) => { if (el && el.textContent !== v) el.textContent = v; };
@@ -6209,7 +6515,7 @@ const HTML = `
     addremote: '<b>WebDAV</b> 适用于任何支持 WebDAV 的服务：Nextcloud、坚果云、Alist、群晖等，用户名密码可以留空（匿名访问）。<br><br><b>Dropbox</b> 官方 API 要求自建 App —— 用你自己的 App Key / Secret 换 token，配额和限速就算在你自己的 App 上，比共用的公共 client_id 稳得多。',
     wname: 'remote 的名字，之后在源 / 目标里用 <code>名字:</code> 引用。只用字母、数字和下划线。',
     wurl: 'WebDAV 的根地址，要带 <code>http(s)://</code> 和端口。层级填错会出现「能连上但看不到文件」——多数服务的根路径长得像 <code>/dav</code> 或 <code>/remote.php/dav/files/用户名</code>。',
-    dname: 'remote 的名字，之后在源 / 目标里用 <code>名字:</code> 引用。<br><br>不填就自动取一个没用过的（<code>dropbox</code>，有了就 <code>dropbox3</code>、<code>dropbox4</code>…）；已经有的名字不能再建（要重新授权先删掉）。<br><br>🔒 <code>dropbox2</code> 是分类账号，锁定了：不能用这个名字。<br><br>Dropbox Business（团队）账号也能用：App 勾了 team 开头的权限，授权出来的是整个团队的令牌，这时 App 还要勾上 <code>members.read</code>、<code>team_data.member</code>（再加 <code>team_info.read</code> 更省事）。建的时候自动认出授权的管理员，以这位管理员的身份读写。',
+    dname: 'remote 的名字，之后在源 / 目标里用 <code>名字:</code> 引用。<br><br>不填就自动取一个没用过的（<code>dropbox</code>，有了就 <code>dropbox3</code>、<code>dropbox4</code>…）；已经有的名字不能再建（要重新授权，点列表里它那一行的圆圈箭头）。<br><br>🔒 <code>dropbox2</code> 是分类账号，锁定了：不能用这个名字。<br><br>Dropbox Business（团队）账号也能用：App 勾了 team 开头的权限，授权出来的是整个团队的令牌，这时 App 还要勾上 <code>members.read</code>、<code>team_data.member</code>（再加 <code>team_info.read</code> 更省事）。建的时候自动认出授权的管理员，以这位管理员的身份读写。',
     organize: '扫描父目录下<b>一层</b>子文件夹，对名称中带 <code>[全8集]</code> 之类总集数信息的目录逐一核对文件是否齐全，再把「范围」中点亮的类别移到回收目录或直接删除。<br><br>流程分三步：位置 → 完整性 → 处理。同一时刻只有一个主按钮可用，它即是当前步骤的操作。<br><br>与「文件夹重命名」是彼此独立的两节：各自选择 remote、各自扫描、各自记录进度，先做哪一个都可以，也可以只做其中一个。',
     rename: '发布组的目录名里混着站点广告、字幕语种和编码规格，刮削器无法从中识别片名，整个目录只能显示为原始字符串。<br><br>这里把它整理成刮削器能识别的形式：<b>移除括号内的广告与规格 → 提取年份、季、集 → 在第一个技术标签处截断 → 分离中英文标题</b>，再按所选模板重新组合。<br><br>全部在本地完成，<b>不联网、不查询 TMDB</b>，同一个名称始终得到相同结果，因此每一条都可以在执行前逐一核对。<br><br>流程分两步：位置 → 命名。扫描完成后即可预览与执行，<b>不需要先做完整性检查</b>。<br><br>重命名在同一个 remote 内由服务端完成，<b>不重新传输任何数据</b>；若目标名称已存在，内容将被合并。',
     rntpl: '<b>标题 (年份)</b> 是 Emby 与 Jellyfin 的标准剧集目录格式，整季文件直接放在其中也能正确归季，日常推荐使用。<br><br><b>标题 (年份) S01</b> 适合同一剧集的多季目录平铺存放，依靠名称区分。<br><br><b>标题 (年份)/Season 01</b> 会创建剧名与季两级目录，中间目录由 rclone 自动创建。<br><br><b>标题.年份</b> 适用于仅支持点号分隔的旧版刮削器。<br><br><b>发布名</b>不面向刮削器，用于整理发布格式的名称：移除广告、中文别名、平台、片源、音轨与编码，仅保留标题、季、分辨率与动态范围，并将中文标签规范化为 <code>[Full-4]</code> 与 <code>[CN-HK-EN]</code>（还在更新的写 <code>[Up-8of36]</code>：更到第 8 集、共 36 集，文件齐了才写 <code>[Full-36]</code>），末尾替换为你的署名。这两个标签可被再次识别，因此重命名后仍可用于完整性核对。',
@@ -6997,12 +7303,13 @@ const HTML = `
        周围是最浅的一片，亮橙正好跳出来），数值压深到 #D2600A（亮橙对白只有
        2.61:1，写在板上就没了；深橙 3.88:1，仍读作橙）。
        出错那一档留红（语义色不换皮），同样走「左白右红」。 */
-    const RGB = {
+    /* [932] 深色：四档蓝压暗，亮字压在上面才读得清；橙、红照旧 */
+    const RGB = {}; onScheme(() => Object.assign(RGB, DARK.matches ? { p1: '58,102,152', p2: '50,87,130', p3: '43,74,110', p4: '37,62,92', orange: '255,140,50', bad: '176,66,76' } : {
       p1: '127,168,212', p2: '153,185,223', p3: '179,203,233', p4: '204,221,242',
       orange: '255,122,0', bad: '233,110,120'
-    };
-    const HEX = { p1: '#7FA8D4', p2: '#99B9DF', p3: '#B3CBE9', p4: '#CCDDF2',
-                  orange: '#FF7A00', bad: '#E96E78' };
+    }));
+    const HEX = {}; onScheme(() => Object.assign(HEX, DARK.matches ? { p1: '#5C93CF', p2: '#4C7DB3', p3: '#406A98', p4: '#36597F', orange: '#FF8C32', bad: '#E96E78' } : { p1: '#7FA8D4', p2: '#99B9DF', p3: '#B3CBE9', p4: '#CCDDF2',
+                  orange: '#FF7A00', bad: '#E96E78' }));
     /* [入色, 出色]：上段四个来源按深浅分档；中后两段越靠近结局沉一档 */
     const TONE = {
       a: ['p1', 'p1'], b: ['p2', 'p2'], c: ['p3', 'p3'], d: ['p4', 'p4'],
@@ -7100,7 +7407,8 @@ const HTML = `
         grad(gid(l.key), uA, uB, [['0%', rgba(a, .40)], ['32%', rgba(a, .20)],
           ['68%', rgba(b, .20)], ['100%', rgba(b, .40)]]);
       });
-      const sp = ['rgba(255,255,255,0)', 'rgba(255,255,255,.85)', 'rgba(255,255,255,.35)', 'rgba(255,255,255,0)'];
+      const sk = DARK.matches ? .25 : 1;                 // [932] 深色下高光收着点
+      const sp = [0, .85, .35, 0].map(x => 'rgba(255,255,255,' + (x ? +(x * sk).toFixed(3) : 0) + ')');
       grad('sksp0', S[0], S[1], [['0%', sp[0]], ['30%', sp[1]], ['70%', sp[2]], ['100%', sp[3]]]);
       grad('sksp1', S[2], S[3], [['0%', sp[0]], ['30%', sp[1]], ['70%', sp[2]], ['100%', sp[3]]]);
       /* 主链路（marching 虚线）是整张图里唯一在动的东西，给亮橙独占 */
@@ -7687,6 +7995,7 @@ const HTML = `
     }
 
     /* ---------- 尺寸 / 重建 / 入场 ---------- */
+    DARK.addEventListener('change', () => { if (built) buildDefs(); });      // [932] 渐变的编号不变，换掉就跟着换色
     function rebuild(seed) {
       buildDefs(); buildFlows(); buildNodes();
       LAY = layout();
@@ -7960,10 +8269,10 @@ const HTML = `
        没有对应物；每帧重写一遍这么长的 repeating-linear-gradient 只是白烧。
        散焦层也铺同一张影线：被 12px 模糊糊开之后自然摊成一层淡橙，
        那正是"这张影线的失焦像"，不用另配颜色。 */
-    const HATCH = 'repeating-linear-gradient(135deg,#ffffff 0,#ffffff 9.5px,'
-      + 'rgba(255,102,51,.42) 10px,rgba(255,102,51,.42) 11.5px,#ffffff 12px)';
+    const HATCH = 'repeating-linear-gradient(135deg,var(--sf) 0,var(--sf) 9.5px,'
+      + 'rgba(255,102,51,.42) 10px,rgba(255,102,51,.42) 11.5px,var(--sf) 12px)';
     matR.style.background = HATCH; bloomR.style.background = HATCH;
-    const PCT_L = hx('#222222'), PCT_R = hx('#222222');
+    const PCT_L = hx('#222222'), PCT_R = []; onScheme(() => Object.assign(PCT_R, hx(DARK.matches ? '#ececf0' : '#222222')));   // [932] 右边压在卡片上，深色下用亮字
 
     let W = 0, H = 125, prog = 0, state = 'idle', hp = Math.random();
     let lastFL = -1, lastFR = -1;
@@ -9011,7 +9320,7 @@ const HTML = `
       { filter: 'blur(2.6px)', offset: .58 }, { filter: 'blur(.7px)', offset: .84 },
       { filter: 'blur(0px)', offset: 1 }], 680, 170, 'linear');
     A($('asTitle'), [{ transform: 'translate3d(0,7px,0)' }, { transform: 'none' }], 700, 170);
-    A($('asTitle'), [{ color: 'rgba(0,0,0,.58)' }, { color: 'rgba(0,0,0,1)' }], 720, 170);
+    A($('asTitle'), [{ color: 'rgba(var(--k-c),.58)' }, { color: 'rgba(var(--k-c),1)' }], 720, 170);
     /* 300–860 副行：晚一步、模糊更浅，跟在同一束光里 */
     A($('asSub'), [{ opacity: 0 }, { opacity: 1 }], 520, 300, AS_SOFT);
     A($('asSub'), [{ filter: 'blur(7px)', offset: 0 }, { filter: 'blur(2px)', offset: .55 },
@@ -9341,6 +9650,9 @@ const HTML = `
     'stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 6.6h15M9.5 6.6V4.8h5v1.8"/>' +
     '<path d="M6.6 6.6 7.5 20a1.4 1.4 0 0 0 1.4 1.3h6.2A1.4 1.4 0 0 0 16.5 20l.9-13.4"/></svg>';
 
+  const REKEY = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" ' +
+    'stroke-linecap="round" stroke-linejoin="round"><path d="M19.5 12a7.5 7.5 0 1 1-2.3-5.4"/><path d="M19.8 3.6v3.9h-3.9"/></svg>';
+
   /* Remote 列表用参考里的 vhead / vrow 网格；删除是就地长出的 .confirm 条，
      不弹系统 confirm，也不做“点两下垃圾桶就没了”的无声销毁。 */
   function renderRemotes() {
@@ -9355,8 +9667,9 @@ const HTML = `
           '<span class="vname">' + esc(r) + ':</span>' +
           '<span class="vc vtype" data-t="' + esc(r) + '"></span>' +
           (isLocked(r)
-            ? '<span class="rlock" role="img" aria-label="' + esc(r) + ' 已锁定：分类账号，不能删除" title="分类账号，锁定了">' + LOCK + '</span>'
-            : '<button class="trash" type="button" aria-label="删除 ' + esc(r) + '">' + TRASH + '</button>') +
+            ? '<span></span><span class="rlock" role="img" aria-label="' + esc(r) + ' 已锁定：分类账号，不能删除" title="分类账号，锁定了">' + LOCK + '</span>'
+            : '<button class="trash rekey" type="button" style="visibility:hidden" data-n="' + esc(r) + '" aria-label="给 ' + esc(r) + ' 重新授权">' + REKEY + '</button>' +
+              '<button class="trash" type="button" data-del aria-label="删除 ' + esc(r) + '">' + TRASH + '</button>') +
         '</div>' +
         (isLocked(r) ? '' :
         '<div class="confirm collapsed" inert data-f data-fh><div class="confirm-in">' +
@@ -9375,13 +9688,16 @@ const HTML = `
         if (k) vset(el, '<span class="rbadge ' + k + '" role="img" aria-label="'
           + { a: 'WebDAV', b: 'Dropbox', c: 'PikPak' }[k] + '">' + k.toUpperCase() + '</span>', false, true);
         else vset(el, t || '—');
+        const re = el.parentNode.querySelector('.rekey');               // [932] 只有 Dropbox 能重新授权（PikPak 在「转移」页重新登录）
+        if (re && k === 'b') re.style.visibility = '';
       }));
+    box.querySelectorAll('.rekey').forEach(b => b.onclick = () => REAUTH.open(b.dataset.n));
 
     const close = () => {
       box.querySelectorAll('.confirm').forEach(f => { f.classList.add('collapsed'); f.inert = true; });
       box.querySelectorAll('.trash').forEach(t => t.classList.remove('armed'));
     };
-    box.querySelectorAll('.trash').forEach(b => b.onclick = () => {
+    box.querySelectorAll('.trash[data-del]').forEach(b => b.onclick = () => {
       const cf = b.closest('.vrow').nextElementSibling, want = cf.classList.contains('collapsed');
       reflow(() => { close(); if (want) { cf.classList.remove('collapsed'); cf.inert = false; b.classList.add('armed'); } });
     });
@@ -9398,6 +9714,88 @@ const HTML = `
     });
   }
 
+  /* ---------- [932] 给已有的 Dropbox 重新授权 ----------
+     活全在服务器上做（/api/panel dropbox-auth）：这边只交授权码、问人怎么办、报结果。令牌不经过浏览器 */
+  const REAUTH = (() => {
+    let name = '', id = '', cid = '', run = 0, going = false;
+    const post = async body => {
+      const r = await fetch('/api/panel', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ op: 'dropbox-auth', body: body }) });
+      const d = await r.json().catch(() => null);
+      if (!d) throw new Error('HTTP ' + r.status);
+      return d;
+    };
+    /* 说哪一步没成要原话：不走 bad（那条会改写成统一的弹窗文案） */
+    const say = (k, m) => { showMsg($('reMsg'), k === 'bad' ? 'warn' : k, m); after(200, () => $('reMsg').scrollIntoView({ block: 'center', behavior: 'smooth' })); };
+    const view = s => {                                   // ask = 有作业在用，让人选
+      $('reAct').style.display = s === 'ask' || s === 'wait' ? 'none' : '';
+      $('reUse').style.display = s === 'ask' ? '' : 'none';
+    };
+    const link = () => {
+      const k = cid || $('reCid').value.trim();
+      $('reLinkWrap').style.display = k ? '' : 'none';
+      if (k) $('reLink').href = 'https://www.dropbox.com/oauth2/authorize?client_id=' + encodeURIComponent(k) + '&response_type=code&token_access_type=offline&force_reapprove=true';
+    };
+    const shut = () => { run++; going = false; reflow(() => { $('reFold').classList.add('collapsed'); $('reFold').inert = true; }); };
+    async function open(n) {
+      const me = ++run; name = n; id = ''; cid = ''; going = false;
+      $('reTitle').textContent = '给 ' + n + ': 重新授权'; $('reCode').value = ''; $('reCsec').value = '';
+      $('reMsg').style.display = 'none'; $('reApp').style.display = 'none'; $('reLinkWrap').style.display = 'none'; $('reGo').disabled = true; view('');
+      reflow(() => { $('reFold').classList.remove('collapsed'); $('reFold').inert = false; });
+      after(480, () => { $('reFold').scrollIntoView({ block: 'center', behavior: 'smooth' }); $('reTitle').focus({ preventScroll: true }); });
+      try {
+        const d = await post({ remote: n, start: 1 });
+        if (me !== run) return;
+        if (d.error) { say('bad', d.error); return; }
+        id = d.id; cid = d.client_id || '';
+        $('reApp').style.display = cid ? 'none' : ''; link(); $('reGo').disabled = false;
+      } catch (e) { if (me === run) say('bad', '连不上：' + e.message + '。原来的没动，关掉再点一次'); }
+    }
+    async function step(body, doing) {
+      if (going || !id) return;
+      const me = run; going = true; $('reGo').disabled = true; say('warn', doing);
+      let d = null, miss = 0, code = body.code ? body : null;
+      for (;;) {
+        try { d = await post(Object.assign({ remote: name, id: id }, body)); miss = 0; }
+        catch (e) {
+          /* 断网了：服务器那边会接着做完。网回来以后用编号接着问，授权码不再交第二次 */
+          if (me !== run) return;
+          if (++miss > 20) { d = { state: 'failed', error: '一直连不上：' + e.message + '。网好了以后重新点一次「重新授权」看看，原来的要么没动，要么已经换好' }; break; }
+          say('warn', '网断了，在重连。原来的不会丢'); await sleep(3000); body = body.stop ? { stop: 1 } : body.wait ? { wait: 1 } : {}; continue;
+        }
+        if (me !== run) return;
+        if (d.code === 'switching' && miss === 0 && !body.code) { say('warn', d.error); await sleep(4000); if (me !== run) return; continue; }
+        /* 授权码那一下根本没送到服务器：再交一次（送到过的话 Dropbox 会说用过了） */
+        if (d.at === 'ready' && code && !body.code) { body = code; code = null; continue; }
+        if (d.state !== 'waiting') break;
+        say('warn', d.error + ((d.jobs || []).length ? '：' + d.jobs.slice(0, 3).join('、') : '') + '。' + (body.wait ? '这之前不开新的传输。别关这一页' : '')); view('wait');
+        body = body.wait ? { wait: 1 } : body.stop ? { stop: 1 } : {};
+        await sleep(body.wait ? 10000 : 2500);
+        if (me !== run) return;
+      }
+      going = false; $('reGo').disabled = false; view('');
+      if (d.state === 'done') {
+        $('reCode').value = ''; $('reCsec').value = ''; id = '';
+        $('reGo').disabled = true;
+        say('good', name + ': 换好了' + (d.tested === 0 ? '（VPS 正忙，换完没来得及再读一次；新授权换之前试过，能读）' : '，试过能读') + (d.team ? '。团队账号，写进授权的管理员自己的文件夹' : ''));
+        NOW.wake();
+      } else if (d.state === 'inuse') { view('ask'); say('warn', d.error + '：' + (d.jobs || []).slice(0, 3).join('、') + '。停掉的，请求添加会自己从断点重来'); }
+      else if (d.state === 'ready') { $('reCode').value = ''; say('bad', d.error); }
+      else { $('reCode').value = ''; say('bad', d.error || '没换成。原来的没动'); }
+    }
+    $('reCid').addEventListener('input', link);
+    $('reGo').onclick = () => {
+      const code = $('reCode').value.trim(), k = $('reCid').value.trim(), s = $('reCsec').value.trim();
+      if (!cid && $('reApp').style.display !== 'none' && (!k || !s)) { say('bad', 'App Key 和 Secret 都要填'); return; }
+      /* 没填码 = 接着做上一次准备好的（VPS 刚才没回应） */
+      step(code ? Object.assign({ code: code }, cid ? {} : { client_id: k, client_secret: s }) : {}, code ? '正在用新授权试读，十几秒' : '接着做');
+    };
+    $('reStop').onclick = () => step({ stop: 1 }, '正在停作业');
+    $('reWait').onclick = () => step({ wait: 1 }, '等它们传完');
+    $('reNo').onclick = () => { if (id) post({ remote: name, id: id, cancel: 1 }).catch(() => {}); id = ''; shut(); };
+    return { open: open, tidy: () => post({ tidy: 1 }).catch(() => {}) };
+  })();
+
   async function loadRemotes() {
     if (!connected) return;
     try {
@@ -9406,8 +9804,11 @@ const HTML = `
          隔离之后没这回事，A 可以 dbx→wd、B 可以 gdrive→s3，互不知情。
          取交集反而会把对方没有的 remote 藏起来，纯属添乱。 */
       const d = await api('config/listremotes', {}, curSrv);
-      srvOf(curSrv).remotes = d.remotes || [];
-      remotes = d.remotes || [];
+      /* [932] 重新授权用的临时远端不给人看；看见了就叫服务器清掉没人要的（正在用的它不会动） */
+      const seen = (d.remotes || []).filter(x => String(x).indexOf('cuven-dbx-') !== 0);
+      if (seen.length < (d.remotes || []).length) REAUTH.tidy();
+      srvOf(curSrv).remotes = seen;
+      remotes = seen;
       const opts = remotes.map(r => '<option value="' + esc(r) + '">' + esc(r) + ':</option>').join('');
       $('srcRemote').innerHTML = opts; $('dstRemote').innerHTML = opts;
       $('rnRemote').innerHTML = opts; $('ogRemote').innerHTML = opts;
@@ -9475,7 +9876,7 @@ const HTML = `
     if (!connected) { showMsg($('dMsg'), 'bad', '先在「诊断」页检测连接'); return; }
     if (isLocked(name)) { showMsg($('dMsg'), 'bad', LOCK_MSG); return; }
     /* [916] 已经有的名字不覆盖：以前同名直接盖掉（不填名字 = dropbox，就是传输在用的那个） */
-    if (!name || remotes.indexOf(name) >= 0) { showMsg($('dMsg'), 'bad', '「' + name + '」已经有了：新账号换个名字（比如 ' + nextDbx() + '）。要给它重新授权，先在上面的列表里删掉再建'); return; }
+    if (!name || remotes.indexOf(name) >= 0) { showMsg($('dMsg'), 'bad', '「' + name + '」已经有了：新账号换个名字（比如 ' + nextDbx() + '）。要给它重新授权，点上面列表里它那一行的圆圈箭头'); return; }
     if (!cid || !csec || !code) { showMsg($('dMsg'), 'bad', 'App Key / Secret / 授权码都必填'); return; }
     $('dAdd').disabled = true; blab($('dAdd'), '换取中…');
     try {
@@ -9567,7 +9968,7 @@ const HTML = `
        所以画布只留到环的下沿再加一点余白。 */
     const C = { W:600, H:442, cx:300, cy:253, R:268, k:.60,
                 rBase:17.7, rFoc:22.5, rPush:2.4, gap:9, minA:10, labY:28, fs:26 };
-    const REST = [189,189,196], DIM = [214,214,220];
+    const REST = [], DIM = []; onScheme(() => { Object.assign(REST, DARK.matches ? [84,84,92] : [189,189,196]); Object.assign(DIM, DARK.matches ? [62,62,69] : [214,214,220]); });
     /* 三段用量走 App 的蓝阶（深 → 浅 = 基线 → 分块 → 缓冲），超预算整套换红。
        余量不给彩色（它本来就是"没用掉的"），但也不能用图例里那个 #E8E8EA ——
        那和静息灰几乎同值，聚焦它等于没反应。取一档比静息更深的中性灰，
@@ -9575,8 +9976,8 @@ const HTML = `
     /* 三段用量走 App 的蓝阶（深 → 浅 = 基线 → 分块 → 缓冲），超预算整套换红。
        余量取绿（= App 的 --green）：蓝/红是"吃掉的"，绿是"还剩的"，一眼分得开；
        超预算时余量本来就是 0、这一段根本不存在，所以两套色板里它都是绿。 */
-    const COOL = { base:'#3071BC', chunk:'#4A90E2', buf:'#7FB2EC', free:'#16A34A' };
-    const HOT  = { base:'#8D3A3D', chunk:'#DC2626', buf:'#EF7F74', free:'#16A34A' };
+    const COOL = {}; onScheme(() => Object.assign(COOL, DARK.matches ? { base:'#4A8AD6', chunk:'#6FA9EC', buf:'#9CC5F2', free:'#2FB866' } : { base:'#3071BC', chunk:'#4A90E2', buf:'#7FB2EC', free:'#16A34A' }));
+    const HOT = {}; onScheme(() => Object.assign(HOT, DARK.matches ? { base:'#B85A5E', chunk:'#EF5350', buf:'#F29A91', free:'#2FB866' } : { base:'#8D3A3D', chunk:'#DC2626', buf:'#EF7F74', free:'#16A34A' }));
     const NAME = { base:'基线', chunk:'分块', buf:'缓冲', free:'余量' };
     const ORDER = ['base','chunk','buf','free'];
 
@@ -9758,6 +10159,8 @@ const HTML = `
         s.st.forEach(x=>x.setAttribute('stop-color',c)); s.lgs.forEach(x=>x.setAttribute('stop-color',c)); });
     }
 
+    DARK.addEventListener('change',()=>{ paint(); wake(); });      // [932]
+
     function setFocus(i){
       if(i===focus) return;
       focus=i; anyF.to(i<0?0:1);
@@ -9806,7 +10209,7 @@ const HTML = `
         /* 名字的三档：静息 .75；这一段被探到时归零（让位给上面那条大标签，
            同一个名字不写两遍）；别的段被探到时退到 .45 —— 跟环身的后退同一拍。
            .45 而不是更低：默认就有一段是亮着的，"别人被探到"才是常态， */
-        setA(s.tag,'opacity',(e*(1-f)*(0.75-0.30*dim*(1-f))).toFixed(3));
+        setA(s.tag,'opacity',(e*(1-f)*(0.75-(DARK.matches?0.22:0.30)*dim*(1-f))).toFixed(3));
         const r=(C.rBase+(C.rFoc-C.rBase)*f)*(0.52+0.48*e);
         const R=C.R+C.rPush*f-C.rBase*1.25*(1-e);
         const d=ringPath(s.a0,s.a1,R,r);
@@ -13455,6 +13858,10 @@ const HTML = `
     wake();
   }
 
+  /* [932] 上面「正在进行」展开、收起，球就挪了位置，而这里没动静时不画：叫醒它重画一次，连线才跟得上 */
+  if (window.ResizeObserver && document.getElementById('nowBox'))
+    new ResizeObserver(() => { if (W) { dashKey = ''; wake(); } }).observe(document.getElementById('nowBox'));
+
   /* ── 锚点：隆起中心跟着中心那颗球走，滚出视口就整块收回 ── */
   let anchor = 0, lastAnchor = 0, vis = 0;
   function measure() {
@@ -14485,7 +14892,7 @@ async function tfRemoteList(env, fresh) {
   if (!fresh && TF_REMOTES.v && TF_REMOTES.k === k && Date.now() - TF_REMOTES.at < 60000) return { list: TF_REMOTES.v };
   const lr = await linkRc(env, 'config/listremotes', {}, 8000);
   if (!lr.ok) return { error: String(lr.error || '出错了').slice(0, 200) };
-  const names = ((lr.data || {}).remotes || []).map(x => String(x).replace(/:$/, '')).filter(x => x !== PK_NEXT && x !== PK_PREV && x !== WD_NEXT).slice(0, 24);
+  const names = ((lr.data || {}).remotes || []).map(x => String(x).replace(/:$/, '')).filter(x => x !== PK_NEXT && x !== PK_PREV && x !== WD_NEXT && !x.startsWith(DBX_TMP)).slice(0, 24);
   const ts = await linkPool(names, 4, n => linkRc(env, 'config/get', { name: n }, 6000));
   const list = names.map((n, i) => Object.assign({ name: n + ':', type: ts[i].ok ? String((ts[i].data || {}).type || '') : '' }, tfLocked(n) ? { locked: 1 } : {}));
   if (ts.every(x => x.ok)) TF_REMOTES = { at: Date.now(), k, v: list };
@@ -15687,6 +16094,9 @@ async function linkTend(env) {
       if (!(st.lease > Date.now())) { st.lease = Date.now() + 40000; await pkSwapPut(env, st); await pkSwapRun(env, st, Date.now() + 25000); }
       return;
     }
+    /* [932] 重新授权换到一半没人管了（lease 过了半小时）：清掉临时远端 */
+    const ds = await dbxSwapGet(env);
+    if (ds && ds.step !== 'done' && ds.step !== 'failed' && Date.now() > ds.lease + DBX_TMP_MS) { await dbxTidy(env); if (ds.step !== 'swap') await dbxSwapPut(env, ds, 'failed'); }
     const v = await tfSrc(env);
     if (v && v.use === 'pikpak' && !(v.next > Date.now())) await wdStep(env, linkCfg(env));
   } catch (e) {}
@@ -15795,6 +16205,8 @@ async function linkApi(request, env, p, ctx) {
     const sw = await pkSwapGet(env);
     if (pkSwapOpen(sw) && PK_SWAP_BUSY.has(sw.step) && (sw.step !== 'stop' || pkSwapLive(sw)) || pkSwapJust(env, sw)) return json({ error: '在换 PikPak 账号，换完再来', code: 'switching', retry: 1 }, 503);
   }
+  /* [932] 这个 Dropbox 正在换授权：先不开新的（和换 PikPak 账号一个码，请求添加本来就会等） */
+  if (DBX_GATED.has(p.slice(10)) && await dbxHeld(env, c.dropbox)) return json({ error: '在给 ' + c.dropbox + ' 换授权，换完再来', code: 'switching', retry: 1 }, 503);
   const fail = (r) => json(Object.assign({ error: r.error || '出错了' }, linkWhy(r.error)), r.status || 502);   // [923] 带上 code
   /* [910] 路径只从这里拼：remote + auto + [/sub] + [/name]。sub 为空时和 909 一个字节都不差 */
   const at = (remote, name, sub) => remote + c.auto + (sub ? '/' + sub : '') + (name ? '/' + name : '');
@@ -15979,7 +16391,7 @@ async function linkApi(request, env, p, ctx) {
                   errors: await tfErrors(env), pass: !!c.pass, store: !!env.CFG, login: 1,
                   waits: (({ mem, ...w }) => w)(await tfWaits(env)), load: await tfLoadView(env), ...(await tfSrcView(env, c)) };                    // [923] 哪个来源的下载流量用完了：{ pikpak: { at, used, limit } }
       /* [910] caps：请求添加据此决定走不走批量 / 剧集区（909 不认识的接口回 400「item 不对」，不是 404） */
-      return r.ok ? json(Object.assign({ ok: 1, version: (r.data || {}).version || '', caps: ['sub', 'batch', 'xf', 'dst', 'drop', 'probe', 'code', 'load', 'swap', 'health', 'tend'], tv: c.tv, dsts: [primary].concat(c.dropboxes.filter(x => x !== primary)) }, h))
+      return r.ok ? json(Object.assign({ ok: 1, version: (r.data || {}).version || '', caps: ['sub', 'batch', 'xf', 'dst', 'drop', 'probe', 'code', 'load', 'swap', 'health', 'tend', 'reauth'], tv: c.tv, dsts: [primary].concat(c.dropboxes.filter(x => x !== primary)) }, h))
                   : json(Object.assign({ ok: 0, error: r.error || '出错了' }, h), r.status || 502);
     }
 
@@ -16123,6 +16535,14 @@ async function linkApi(request, env, p, ctx) {
        作业号，这一次自己的 job/list 也在 runningIds 里：按它的作业号（X-Rclone-Jobid）跳过。
        老 rclone 没有 runningIds：看统计里正在传的文件属于哪个组，一组一个 job/stopgroup（还在列目录、核对的作业停不到，回 partial: 1）。
        停下的作业 rclone 记成失败（context canceled），请求添加的看门狗之后会从断点重开 —— 要停住，后台一起暂停请求添加的定时任务 */
+    /* [932] 重新授权（dbxSwap）。手机半路断网，请求会被取消：交给 waitUntil，照样做完 */
+    if (p === '/api/link/dropbox-auth') {
+      const job = b.tidy ? dbxTidy(env) : dbxSwap(env, b);
+      if (ctx && ctx.waitUntil) ctx.waitUntil(job.catch(() => {}));
+      const { status, ...o } = await job;
+      return json(o, status || 200);
+    }
+
     if (p === '/api/link/stopall') {
       const jl = await linkRc(env, 'job/list', {}, 15000);
       if (!jl.ok) return fail(jl);
