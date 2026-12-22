@@ -201,6 +201,12 @@ private enum EAPhase {
 
 // MARK: - 页面
 
+/// 交了一次申请。单独一个对象：人离开以后这一页的 @State 就作不得数了，路上的那次请求手里拿着它才问得到
+@MainActor
+private final class EATrip {
+    var left = false
+}
+
 struct EarlyAccessView: View {
     /// 回到落地页
     let onBack: () -> Void
@@ -227,6 +233,8 @@ struct EarlyAccessView: View {
     /// 触感：填错、交上去了
     @State private var shakes = 0
     @State private var sent = 0
+    /// 这一次交上去以后人走了没有（点了「Back」）
+    @State private var trip: EATrip?
 
     private static let top = "early-top"
 
@@ -287,7 +295,7 @@ struct EarlyAccessView: View {
                 .scaleEffect(entered ? 1 : 0.985)
                 .blur(radius: entered ? 0 : 10)
                 .offset(x: m.card.minX, y: m.card.minY)
-            EACaption(small: m.small, dark: false, enabled: phase == .form || phase == .joined, onBack: onBack)
+            EACaption(small: m.small, dark: false, enabled: phase == .form || phase == .joined, onBack: leave)
                 .frame(width: m.card.width, height: m.captionHeight)
                 .opacity(entered && !phase.filming ? 1 : 0)
                 .offset(x: m.card.minX, y: m.card.maxY)
@@ -466,6 +474,8 @@ struct EarlyAccessView: View {
         let want = value(.want).trimmingCharacters(in: .whitespacesAndNewlines)
         let email = value(.email).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let password = value(.password)
+        let trip = EATrip()
+        self.trip = trip
         Task {
             // 和原版一样一点确认就开播；交申请同时走。先等一两帧：光标收掉、正在填的空位换回平常的样子再截图
             try? await Task.sleep(for: .milliseconds(80))
@@ -479,9 +489,24 @@ struct EarlyAccessView: View {
                 film?.reset()
                 frozen = nil
                 phase = .form
-                complain((error as? LocalizedError)?.errorDescription ?? "Could not send. Please try again.")
+                let why = (error as? LocalizedError)?.errorDescription ?? "Could not send. Please try again."
+                // 网很慢时动画先放完、露出「Back」，请求过一会儿才失败：人已经不在这一页，红字没人看得到——
+                // 他会以为交上了，一直等一封不会来的邮件。这时用系统弹窗说
+                if trip.left { Self.tell(why) } else { complain(why) }
             }
         }
+    }
+
+    /// 点了「Back」：回落地页；申请要是还在路上，记下人已经走了
+    private func leave() {
+        trip?.left = true
+        onBack()
+    }
+
+    private static func tell(_ why: String) {
+        let a = UIAlertController(title: "Your application wasn’t sent", message: why, preferredStyle: .alert)
+        a.addAction(UIAlertAction(title: "OK", style: .default))
+        UIApplication.topViewController()?.present(a, animated: true)
     }
 
     /// 填错：下面一行红字（读屏念出来），整句抖一下
@@ -574,7 +599,7 @@ struct EarlyAccessView: View {
         case "failed":
             if phase == .sealing || phase == .mailing { showJoined() }
         case "back":
-            onBack()
+            leave()
         default:
             break
         }
