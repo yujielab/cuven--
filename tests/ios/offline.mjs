@@ -182,7 +182,7 @@ struct StreamSign { var hls: String? }
 }
 struct NetworkPath: Equatable { enum Kind { case wifi, wired, cellular, other }; var online: Bool, kind: Kind, expensive: Bool, constrained: Bool }
 struct NetworkCheck { var path: NetworkPath, at: Date, mbps: Double?, rttMs: Double? }
-@MainActor final class NetworkAuto { static let shared = NetworkAuto(); var currentPath: NetworkPath?, last: NetworkCheck? }
+@MainActor final class NetworkAuto { static let shared = NetworkAuto(); var currentPath: NetworkPath?, last: NetworkCheck?, justChanged = false }
 enum NetworkSpeed { static let current = 100 }
 enum DemoData { static let enabled = false }
 enum AutoDownload { static var enabled: Bool { UserDefaults.standard.object(forKey: "auto") as? Bool ?? true } }
@@ -388,6 +388,7 @@ ${cut(pc, 'struct PrecacheScan')}
     World.relaunch()
     World.reply = { _, _ in 503 }
     _ = await Precache.shared.playbackURL(path: "/在放.mkv", upstreamMaster: URL(string: "https://example.com/hls/\\(b)/master.m3u8")!)
+    ok(phase(b) == .done, "一开始放就还是下好的（\\(phase(b)!)）")
     NotificationCenter.default.post(.cuvenPlayerPresented)
     await Clock.run(120)
     ok(phase(b) == .done, "放下好的、服务器没回应：还是下好的（\\(phase(b)!)）")
@@ -682,4 +683,97 @@ ${files}
 ${cut(pc, 'enum PrecacheHLS {')}
 ${open(cut(ps, 'final class PrecacheServer: NSObject'))}
 `]);
+
+  // ── 五、放着时断了要重新接：没网、整部下载的，直接接着放本机那一份，不干等网 ──
+  // Player.swift 的 recover 和它等网、放本机那几步原样剪出来；取片源里只留「没网就放本机的」那一行
+  const pl = code('Cuven/Core/Player.swift'), step = m => open(cut(pl, m)).replace(/Task\.sleep\(nanoseconds:/g, 'Clock.sleep(nanoseconds:');
+  const first = pl.match(/^ *if usePrecache, NetworkAuto\.shared\.currentPath\?\.online == false, let s = await offlineSource\(req\) \{ return s \}$/m)?.[0] ?? '';
+  ok(first !== '' && pl.indexOf(first) > pl.indexOf('func resolve(') && pl.indexOf(first) < pl.indexOf('nextPrefetch, pf.path'), '取片源：没网先看本机有没有');
+  swift.push([null, `
+    World.reset()
+    let a = download("整部", segs: 100), half = download("一半", segs: 100), part = download("没下完", segs: 400)
+    await Clock.run(3600, until: { phase(a) == .done && phase(half) == .done && Precache.shared.items[part]!.progress > 0.4 })
+    Precache.shared.pause(path: "/没下完.mkv")
+    Precache.shared.items[half]!.full = nil
+    /// 放着这一部的播放器
+    func playing(_ name: String) -> Coordinator {
+        PassPro.shared.marked = 0; PassPro.shared.alternates = 0
+        let c = Coordinator()
+        c.current = PlayRequest(path: "/" + name + ".mkv", name: name + ".mkv")
+        return c
+    }
+    let web = Source(url: URL(string: "https://example.com/x")!, base: "https://edge.example.com", viaPass: true, isHLS: true)
+
+    World.online = false
+    var c = playing("整部")
+    c.recover("proxy restarted")
+    var t = await Clock.run(200, until: { !c.shown.isEmpty || c.gaveUp })
+    ok(t < 2 && c.shown.last?.source.precached == true && !c.gaveUp, "没网、本机有整部：马上接着放本机的（\\(t) 秒，放弃 \\(c.gaveUp)）")
+    c.recover("interrupted", failed: web, blame: true, position: 60)
+    t = await Clock.run(200, until: { c.shown.count == 2 || c.gaveUp })
+    ok(t < 4 && c.shown.last?.source.precached == true && PassPro.shared.alternates == 0 && PassPro.shared.marked == 0, "又断一次：还是本机的，不去问别的线路、不怪加速入口（\\(t) 秒，问了 \\(PassPro.shared.alternates) 次）")
+    c.recover("interrupted", failed: c.shown.last?.source, blame: true, position: 60)
+    Clock.after(40) { World.online = true }
+    t = await Clock.run(200, until: { c.shown.count == 3 || c.gaveUp })
+    ok(t > 40 && t < 60 && c.shown.last?.source.precached == false && !c.gaveUp, "本机那份接了两次都不行：照旧等网，网回来接着放（\\(t) 秒）")
+
+    // 只缓存了一半的、本机那份坏了要绕开的、没下载的：照旧等网，最多一分半钟
+    for (name, bypass) in [("一半", false), ("整部", true), ("没有", false)] {
+        World.online = false
+        c = playing(name)
+        c.bypassPrecache = bypass
+        c.recover("interrupted", failed: web, blame: true)
+        t = await Clock.run(200, until: { !c.shown.isEmpty || c.gaveUp })
+        ok(t > 90 && t < 95 && c.gaveUp && c.shown.isEmpty, "\\(name)\\(bypass ? "（绕开本机那份）" : "")：照旧等网（\\(t) 秒，放弃 \\(c.gaveUp)）")
+    }
+    // 整部的还没下完：本机有的照放，连着两次都断在没下到的地方就等网
+    c = playing("没下完")
+    for n in 1...3 { c.recover("interrupted", failed: web, blame: true); if n == 3 { Clock.after(30) { World.online = true } }; t = await Clock.run(200, until: { c.shown.count == n || c.gaveUp }) }
+    ok(c.shown.map(\\.source.precached) == [true, true, false] && t > 30, "整部的还没下完：试两次本机的，再等网（\\(c.shown.map(\\.source.precached))，\\(t) 秒）")
+
+    // 有网：和以前一样
+    c = playing("整部")
+    c.recover("interrupted", failed: web, blame: true)
+    t = await Clock.run(200, until: { !c.shown.isEmpty || c.gaveUp })
+    ok(t < 2 && c.shown.last?.source.precached == false && PassPro.shared.marked == 1, "有网：照旧重新取片源、记下坏的入口（\\(t) 秒）")
+    c.recover("interrupted", failed: web, blame: true)
+    await Clock.run(200, until: { c.shown.count == 2 || c.gaveUp })
+    ok(PassPro.shared.alternates == 1, "有网、第二次：照旧换条线路")
+  `, world + `
+struct PlayRequest { var path: String, name: String }
+typealias MediaRoute = (base: String, viaPass: Bool)
+struct Source { var url: URL, base: String, viaPass: Bool, isHLS = false, precached = false, compatApplied = 0 }
+final class Playing { enum S { case ready, failed }; var status = S.ready }
+final class Player { enum S { case playing, paused }; var currentItem: Playing?, timeControlStatus = S.paused }
+@MainActor final class WatchParty { static let shared = WatchParty(); func holdForSystem() {} }
+@MainActor final class PassPro {
+    static let shared = PassPro()
+    var marked = 0, alternates = 0
+    func markDown(base: String) { marked += 1 }
+    func alternateBase(excluding: String) async -> MediaRoute { alternates += 1; await Clock.wait(2.5); return (base: APIClient.base, viaPass: false) }
+}
+enum PlayerErrorText { static func chain(_ e: Error?) -> [NSError] { [] }; static func code(_ e: Error?) -> String { "" } }
+static func plog(_ s: String, error: Bool = false) {}
+@MainActor final class Coordinator {
+    static let unstable = "", offline = ""
+    var current: PlayRequest?, player: Player?, controller: Int? = 1, reloadTask: Task<Void, Never>?, gaveUp = false, inPiP = false, recovering = false
+    var resumeOverride: Double?, recoverWindowStart: Date?, lastPlayingAt: Date?, lastAttemptAt: Date?, pausedAt: Date?, recoverAttempts = 0, reloadGen = 0
+    var recoverWantsPlay = true, bypassPrecache = false, passFallbackTried = false, resumePaused = false
+    var shown: [(at: Double, source: Source)] = []
+    func reconnecting(_ s: String) {}
+    func recovered(held: Bool) { recovering = false }
+    func alertIfPermanent(_ e: Error) -> Bool { false }
+    func giveUp(_ r: PlayRequest, error: Error?) { gaveUp = true; recovering = false }
+    func show(_ s: Source, _ r: PlayRequest) { shown.append((Clock.now, s)) }
+    func compatible(_ u: URL) async -> (url: URL, applied: Int) { (u, 0) }
+    func resolve(_ req: PlayRequest, route: MediaRoute? = nil, usePrecache: Bool = true) async throws -> Source {
+        ${first.trim()}
+        guard World.online else { throw Unreachable() }
+        return Source(url: URL(string: "https://example.com/online")!, base: APIClient.base, viaPass: false, isHLS: true)
+    }
+${step('func recover(')}
+${step('func healed(')}
+${step('func waitForNetwork(')}
+${step('func offlineSource(')}
+}`]);
 };

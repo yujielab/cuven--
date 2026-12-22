@@ -1359,8 +1359,12 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
             let backoff: [Double] = [0.5, 2, 5, 10]
             try? await Task.sleep(nanoseconds: UInt64(backoff[min(attempt, backoff.count) - 1] * 1_000_000_000))
             guard let self, gen == self.reloadGen else { return }
-            // 断网：等网回来再取（最多 90 秒），不急着报错
-            let back = await self.waitForNetwork(gen: gen)
+            // 断网：等网回来再取（最多 90 秒），不急着报错。整部下载的不等：下面 resolve 没网时直接放本机那一份（以前本机有整部，
+            // 也干等一分半钟再说「播放中断」，点「重试」还是一样）；接了两次都不行（正好缺在这里）的照旧等网。只缓存了一半的照旧等
+            let local = attempt <= 2 && !self.bypassPrecache && NetworkAuto.shared.currentPath?.online == false
+                && Precache.shared.item(path: req.path)?.isFull == true
+            var back = local
+            if !local { back = await self.waitForNetwork(gen: gen) }
             guard gen == self.reloadGen else { return }
             guard back else {
                 self.reloadTask = nil
@@ -1380,7 +1384,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
                 // 线路的问题（网络是通的）：经加速入口的，这个入口 10 分钟内不用，PassPro 马上换次优的
                 // 刚换过网络（Wi‑Fi ↔ 蜂窝）30 秒内的错多半是换网那一下：不把入口记坏（不然最快的入口 10 分钟不能用）
                 if blame, online, !proxyRefused, f.viaPass, !NetworkAuto.shared.justChanged { PassPro.shared.markDown(base: f.base) }
-                if attempt >= 2 { route = await PassPro.shared.alternateBase(excluding: f.base) }
+                if attempt >= 2, !local { route = await PassPro.shared.alternateBase(excluding: f.base) }
             }
             if route == nil, self.passFallbackTried { route = (base: APIClient.base, viaPass: false) }
             guard gen == self.reloadGen else { return }
