@@ -117,11 +117,13 @@ final class WidgetExport {
         WidgetCenter.shared.reloadTimelines(ofKind: WidgetStore.kind)
     }
 
-    /// 要显示哪几部：继续观看（片库里找得到的），没有就是最新加入
+    /// 要显示哪几部：继续观看（片库里找得到的），没有就是最新加入。
+    /// 没登录时不列继续观看：进度还留在本机（同一个人再登录时要用），以前退出登录、把 iPad 借给别人以后，主屏幕上还是他在看什么、看到哪
     private static func picks(_ model: AppModel) -> (WidgetShelfKind, [Pick]) {
         var out: [Pick] = []
         var seen = Set<String>()
-        for e in model.playback.continueWatching {
+        let signedIn = DemoData.enabled || TokenBroker.stored() != nil
+        for e in signedIn ? model.continueWatching : [] {
             guard out.count < 6 else { break }
             let line = PlayerPanelData.remainingLabel(e)
             if let sp = e.seriesPath {

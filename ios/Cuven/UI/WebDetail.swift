@@ -38,8 +38,8 @@ private struct MovieDetailChrome: ViewModifier {
             .blur(radius: arcOpen ? 7 : 0)
             .animation(DSMotion.adapt(.smooth(duration: 0.4), reduce: reduceMotion), value: arcOpen)
             .toolbar {
-                // 「分享」用户要求移除：只剩「下载」
-                if !arc {
+                // 「分享」用户要求移除：只剩「下载」（不能下载的片源没有）
+                if !arc, Precache.shared.offersDownload(video.path) {
                     ToolbarItem(placement: .topBarTrailing) {
                         DetailDownloadButton(video: video, title: title, runtime: runtime, alert: $alert)
                     }
@@ -53,6 +53,39 @@ private struct MovieDetailChrome: ViewModifier {
                                        open: $arcOpen, anchor: anchor, onRestart: onRestart)
                 }
             }
+            // 菜单开着时把 Duo 转成、展开成不用「+」的形态：菜单那一层没了，以前没人把它收起来，整页一直是糊的
+            .onChange(of: arc) { _, on in if !on { folded() } }
+            // 两边都用「+」（折起 ↔ 展开横拿，别的机型转屏）：胶囊还照旧窗口摆着，也收起来
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { _ in if arcOpen { folded() } }
+    }
+
+    /// 窗口变了：菜单直接收好，「+」马上跟到新的位置（平时收起要等 0.45 秒的动画）
+    private func folded() {
+        arcOpen = false
+        anchor.frozen = false
+    }
+}
+
+/// 「+」占的那一格、这一行的左边挪了地方。菜单展开着时不跟着挪（frozen），先记着，收起来那一下补上：
+/// 以前直接丢掉，展开着时窗口变了，「+」收起后还留在旧坐标上，要滚动一下才归位
+extension DetailArcAnchor {
+    func place(_ r: CGRect) {
+        guard !frozen else { held.rect = r; return }
+        // 卡顿：这一格整个滚出屏幕顶上以后（在看演员、相关影片）不再每帧写，弧形菜单那一层不跟着整页滚动每帧重算；
+        // 滚出去的那一下照写（「+」跟着藏起来），滚回来一露头就接着写
+        if r.maxY < 0, rect.maxY < 0, r.size == rect.size { return }
+        rect = r
+    }
+
+    func place(leading x: CGFloat) {
+        guard !frozen else { held.leading = x; return }
+        if leading != x { leading = x }
+    }
+
+    func catchUp() {
+        if let r = held.rect { rect = r }
+        if let x = held.leading { leading = x }
+        held = (nil, nil)
     }
 }
 
@@ -62,6 +95,8 @@ struct MovieDetailView: View {
     /// 智能添加按钮（账户页「界面」里打开）：别的机型也用「+」；iPhone Duo 折起时一直用
     @AppStorage(SmartAddButton.key) private var smartAdd = false
     private var arc: Bool { column || smartAdd }
+    /// 换了一部、断网以后又连上了：画面和预告片重问一次（画面定下来的不换）
+    private var askKey: String { "\(video.path)@\(NetworkAuto.shared.reconnectCount)" }
     let video: Video
     @State private var full: Meta?
     /// Apple TV 上对上的那一部：有就用它的无字背景、竖版全屏图、字标和预告片（对不上就是 TMDB 的）
@@ -92,6 +127,7 @@ struct MovieDetailView: View {
             onPlay: { play(meta) },
             onRestart: restartAction(meta, resume: resume),
             watchInvite: { to in await watchInvite(meta, to: to) },
+            watchKey: video.path,
             genres: meta?.genres ?? [],
             overview: meta?.overview,
             director: meta?.director,
@@ -121,7 +157,12 @@ struct MovieDetailView: View {
             Text(a.message)
         }
 
-        .task { full = await model.fullMeta(for: video) }
+        // 没网时打开的：演员、剧照、预告片都没问到，网回来了自己再问一次（和 RemoteImage 一样看 reconnectCount）——
+        // 以前这几段整个不出现，像这部片本来就没有，要退出去再进来。问到过的记在内存里，不再走网络
+        .task(id: NetworkAuto.shared.reconnectCount) {
+            let m = await model.fullMeta(for: video)
+            if !Task.isCancelled { full = m }
+        }
         // 在线字幕：打开详情页时先让后台去找（不等），点播放时主列表里就有这一条备选
         .task(id: video.path) {
             guard !DemoData.enabled else { return }
@@ -129,7 +170,7 @@ struct MovieDetailView: View {
             // 片子自带的图形字幕（蓝光 PGS）：后台认成文字传上去，所有设备的字幕菜单里都有（PGSText）
             PGSText.kick(path: video.path)
         }
-        .task(id: video.path) {
+        .task(id: askKey) {
             // 画面和字标只定一次（用户要求：不先出一张、过一会儿又跳成另一张）：
             // 这一部的 Apple TV 这次已经问过 → 全片库的 Apple TV 素材（本地就有）→ 等这一部的 Apple TV 最多 0.8 秒 → TMDB
             if art == nil { art = quickArt() }
@@ -145,7 +186,9 @@ struct MovieDetailView: View {
                 atv = await model.atv(for: video)
             }
             // 和资料库展映同一份：Apple TV 上的公开预告（订阅才看得了的不要）；atv 已经记在内存里，不再走网络
-            trailers = await model.trailers(for: video)
+            let t = await model.trailers(for: video)
+            // 网回来重问时，被换下的那一次拿到的是空的，别拿它盖掉
+            if !Task.isCancelled { trailers = t }
         }
         // TMDB 全量结果里才有字标的：原来没有字标（写的是片名）才补上；已经有字标就不换
         .onChange(of: full?.logo) { _, l in
@@ -316,6 +359,10 @@ struct SeriesDetailView: View {
     /// 下一集放哪一集、按钮怎么写、有没有进度（卡顿）：由 SeriesNextWatch 那一小块读播放进度，只在结果变了时写进来。
     /// 以前在整页的 body 里读：放片时进度每 5 秒写一次，整页（连同每张分集卡）跟着重算
     @State private var nextUp: SeriesNextUp?
+    /// 片库里还没有、能请求的季（影片库里有的）：季菜单最后多一项「请求其他季」。以前这部剧只要有一季在片库里，
+    /// 搜索、全部影片里就不再列它，别的季没有地方可以请求
+    @State private var wanted: [Int] = []
+    @State private var ask: CatalogTitle?
 
     private var current: Series { picked ?? series }
 
@@ -354,6 +401,7 @@ struct SeriesDetailView: View {
                 guard let next, let i = files.firstIndex(of: next.file) else { return L("无法播放这一集。") }
                 return await watchInvite(index: i, to: to)
             },
+            watchKey: current.path,
             genres: meta?.genres ?? [],
             overview: meta?.overview,
             director: meta?.director,
@@ -370,6 +418,8 @@ struct SeriesDetailView: View {
         .background {
             SeriesNextWatch(files: files, seriesPath: current.path, value: $nextUp)
         }
+        .navigationDestination(item: $ask) { t in CatalogDetailView(title: t).duoHidesTabBar().dsSoftTopEdge().blurPopPage() }
+        .task { await findWanted() }
         .task(id: current.path) { await load() }
         .task(id: current.path) {
             atv = nil
@@ -411,7 +461,7 @@ struct SeriesDetailView: View {
                     .foregroundStyle(.white)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 8)
-                if seasons.count > 1 { seasonMenu }
+                if seasons.count > 1 || !wanted.isEmpty { seasonMenu }
             }
             .padding(.horizontal, m.margin)
 
@@ -469,6 +519,9 @@ struct SeriesDetailView: View {
             })) {
                 ForEach(seasons, id: \.path) { s in Text(Self.seasonName(s)).tag(s.path) }
             }
+            if !wanted.isEmpty {
+                Button(L("请求其他季"), systemImage: "plus") { askSeason() }
+            }
         } label: {
             HStack(spacing: 4) {
                 Text(Self.seasonName(current))
@@ -507,7 +560,8 @@ struct SeriesDetailView: View {
     }
 
     private static func seasonName(_ s: Series) -> String {
-        s.seasonText ?? s.season.map { L("第 \($0) 季") } ?? s.name
+        if let t = s.seasonText, !t.isEmpty { return t }
+        return s.season.map { L("第 \(max(1, $0)) 季") } ?? s.name
     }
 
     // MARK: 文字
@@ -528,7 +582,10 @@ struct SeriesDetailView: View {
         let pick: (EpisodeFile, String)
         if let last = playback.lastEpisode(of: seriesPath), let i = files.firstIndex(where: { $0.path == last.path }) {
             let f = files[i]
-            if last.fraction < 0.9 { pick = (f, L("继续播放第 \(f.ep ?? i + 1) 集")) }
+            // 排上了还没放过的、只看了几秒的：写「播放」
+            if last.fraction < 0.9 {
+                pick = (f, playback.resumePosition(f.path) != nil ? L("继续播放第 \(f.ep ?? i + 1) 集") : L("播放第 \(f.ep ?? i + 1) 集"))
+            }
             else if i + 1 < files.count { let n = files[i + 1]; pick = (n, L("播放第 \(n.ep ?? i + 2) 集")) }
             else { pick = (f, L("重看第 \(f.ep ?? i + 1) 集")) }
         } else {
@@ -609,6 +666,26 @@ struct SeriesDetailView: View {
         return DetailMediaArt.trailerArt(wide: wide, stills: stills)
     }
 
+    // MARK: 别的季
+
+    /// 影片库里有、片库里没有的季。问不到就当没有：只是多一条路，不出错误
+    private func findWanted() async {
+        guard !DemoData.enabled, wanted.isEmpty else { return }
+        await model.ensureSeriesMeta(series)
+        guard let id = model.tmdbID(series),
+              let d = try? await RequestAPI.detail(CatalogTitle(kind: .tv, id: id, title: series.name, year: "", poster: nil), season: nil) else { return }
+        let have = model.ownedSeasons[id] ?? []
+        wanted = d.seasons.filter { $0 > 0 && !have.contains($0) }.sorted()
+    }
+
+    /// 去请求页，停在正看着的这一季后面的那一季（没有更后面的就是缺的第一季）
+    private func askSeason() {
+        guard let id = model.tmdbID(series) else { return }
+        let m = model.seriesMetas[current.path], now = max(1, current.season ?? 1)
+        ask = CatalogTitle(kind: .tv, id: id, title: current.displayTitle(m), year: year(m) ?? "", poster: m?.poster ?? m?.posterClean,
+                           season: wanted.first { $0 > now } ?? wanted.first ?? 0)
+    }
+
     // MARK: 数据与播放
 
     private func load() async {
@@ -630,8 +707,9 @@ struct SeriesDetailView: View {
             failed = L("无法载入剧集。\(FriendlyError.message(error))")
         }
         loading = false
-        if let id = current.tmdbId ?? model.seriesMetas[current.path]?.id, let s = current.season {
-            if let eps = try? await APIClient.shared.season(tmdbId: id, season: s, lang: ContentLanguage.current) {
+        if let id = current.tmdbId ?? model.seriesMetas[current.path]?.id {
+            // 文件夹没写第几季的，服务器给的是 0：当第 1 季问（TMDB 的第 0 季是特别篇，集名、剧照会配成特别篇的）
+            if let eps = try? await APIClient.shared.season(tmdbId: id, season: max(1, current.season ?? 1), lang: ContentLanguage.current) {
                 var d: [Int: SeasonEpisode] = [:]
                 for e in eps { if let n = e.ep { d[n] = e } }
                 info = d
@@ -792,6 +870,8 @@ struct DetailScaffold<Episodes: View>: View {
     /// 长按「播放」：这颗胶囊原地变成「@」输入框，输对方的用户名或电子邮件邀请一起看（WatchInvite.swift）。
     /// 发出去：成了返回 nil，不成返回原因。能直接播的电影、剧集才有；「可请求」的那种没有
     var watchInvite: ((String) async -> String?)? = nil
+    /// 这一页是哪一部（电影是文件路径，剧集是剧集目录）：刚离开的一起看放的就是它时，「播放」下面多一行「回到一起看」（WatchTip）
+    var watchKey: String? = nil
     /// 「简介」卡：类型（弹层里用）、整段简介、导演
     let genres: [String]
     let overview: String?
@@ -1211,32 +1291,19 @@ struct DetailScaffold<Episodes: View>: View {
                 if let arcAnchor {
                     Color.clear
                         .frame(width: 48, height: 48)
-                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { r in
-                            guard !arcAnchor.frozen else { return }
-                            // 卡顿：这一格整个滚出屏幕顶上以后（在看演员、相关影片）不再每帧写，弧形菜单那一层不跟着整页滚动每帧重算；
-                            // 滚出去的那一下照写（「+」跟着藏起来），滚回来一露头就接着写
-                            let a = arcAnchor.rect
-                            if r.maxY < 0, a.maxY < 0, r.size == a.size { return }
-                            arcAnchor.rect = r
-                        }
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { r in arcAnchor.place(r) }
                         .accessibilityHidden(true)
                 } else if onRestart != nil {
                     moreMenu
                 }
             }
             // 这一行的左边（「播放」的左边）：「+」展开的那条胶囊往左一直长到这里（用户要求 2026-12-18「调整长度」）
-            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minX } action: { x in
-                if let arcAnchor, !arcAnchor.frozen, arcAnchor.leading != x { arcAnchor.leading = x }
-            }
+            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minX } action: { x in arcAnchor?.place(leading: x) }
             .padding(.top, 4)
             // 「一起看」怎么用：「播放」下面一行小字。用户要求（2026-12-21）一直在、照这句写；
             // 以前只出现 3 次、用过一次就不再出现，后来就看不到入口在哪了
             if watchInvite != nil, customAction == nil, !playDisabled, !precacheRowShown {
-                Text(L("您可以按住上方播放按钮邀请好友同您一起观看"))
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("detail-watch-tip")
+                WatchTip(key: watchKey)
             }
         }
         .frame(maxWidth: maxW, alignment: .leading)
@@ -1669,6 +1736,7 @@ struct DetailHeroBackdrop: View {
         let tone = DetailPalette.baseColor(shown?.art.edge)
         let imgEnd = min(1, imageHeight / max(1, height))
         let key = Self.key(url, width, imageHeight)
+        let ask = "\(key)@\(NetworkAuto.shared.reconnectCount)"
         ZStack(alignment: .top) {
             tone
             ZStack {
@@ -1693,7 +1761,8 @@ struct DetailHeroBackdrop: View {
         .animation(.easeInOut(duration: 0.8), value: shown?.key)
         .onAppear { if let s = shown { onEdge(s.art.edge) } }
         .onChange(of: shown?.key) { _, _ in if let s = shown { onEdge(s.art.edge) } }
-        .task(id: key) {
+        // 断网时没取到的，网回来了再取一次（海报、字标早就这样）；已经有画面的一进来就返回
+        .task(id: ask) {
             guard let url else { return }
             if shown?.key == key { return }
             let aspect = width / max(1, imageHeight)

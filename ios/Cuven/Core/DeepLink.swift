@@ -19,11 +19,16 @@ enum DeepLink {
     }
 
     static func movie(path: String, tmdbID: Int?) -> URL {
+        movie(pathID: PrecacheFiles.id(for: path), tmdbID: tmdbID)
+    }
+
+    /// 手上只有路径编号的（预先缓存那条通知）
+    static func movie(pathID: String, tmdbID: Int? = nil) -> URL {
         var c = URLComponents()
         c.scheme = scheme
         c.host = "movie"
         c.path = "/" + String(tmdbID ?? 0)
-        c.queryItems = [URLQueryItem(name: "p", value: PrecacheFiles.id(for: path))]
+        c.queryItems = [URLQueryItem(name: "p", value: pathID)]
         return c.url ?? URL(string: "cuven://movie/0")!
     }
 
@@ -44,5 +49,55 @@ enum DeepLink {
         let p = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "p" }?.value
         guard id != nil || !(p ?? "").isEmpty else { return nil }
         return Target(tmdbID: id, pathID: p, series: host == "series")
+    }
+
+    // MARK: 点了通知去哪儿
+
+    /// 本机通知的 userInfo 里写去处的那一格（一条链接）。没有这一格的（旧版发的、签名到期那条）点了只打开 App
+    static let noticeKey = "link"
+
+    /// 通知里除了片子的链接，还有这三种去处（RootView.openNotice）
+    enum Destination: Equatable {
+        /// 就绪的、新上架的那一部（那一季）。发通知时片库多半还没刷新到它，手上只有 TMDB 编号；
+        /// 片名、年份、海报也带着：片库里一时找不到，就先开它的申请页
+        case title(CatalogTitle)
+        /// 「请求」：没能添加的、等片源的、几部合成一条的
+        case requests
+        /// 主页：几部新片合成一条的
+        case home
+    }
+
+    static func url(_ d: Destination) -> URL {
+        var c = URLComponents()
+        c.scheme = scheme
+        switch d {
+        case .title(let t):
+            c.host = "title"
+            c.path = "/\(t.kind.rawValue)/\(t.id)"
+            c.queryItems = [URLQueryItem(name: "n", value: t.title), URLQueryItem(name: "y", value: t.year), URLQueryItem(name: "s", value: String(t.season))]
+                + (t.poster.map { [URLQueryItem(name: "i", value: $0)] } ?? [])
+        case .requests:
+            c.host = "requests"
+        case .home:
+            c.host = "home"
+        }
+        return c.url ?? URL(string: "cuven://home")!
+    }
+
+    /// 不是上面三种的（片子的链接）回 nil：照平常的链接打开
+    static func destination(of url: URL) -> Destination? {
+        guard url.scheme?.lowercased() == scheme else { return nil }
+        switch url.host?.lowercased() {
+        case "requests": return .requests
+        case "home": return .home
+        case "title":
+            let parts = url.pathComponents.filter { $0 != "/" }
+            guard parts.count == 2, let kind = CatalogTitle.Kind(rawValue: parts[0]), let id = Int(parts[1]), id > 0 else { return nil }
+            let q = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            func value(_ name: String) -> String? { q.first { $0.name == name }?.value }
+            return .title(CatalogTitle(kind: kind, id: id, title: value("n") ?? "", year: value("y") ?? "",
+                                       poster: value("i"), season: value("s").flatMap { Int($0) } ?? 0))
+        default: return nil
+        }
     }
 }

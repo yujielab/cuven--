@@ -600,13 +600,16 @@ struct CatalogDetailView: View {
 
     private var store: RequestStore { RequestStore.shared }
     private var basket: RequestBasket { RequestBasket.shared }
-    private var seasonKey: Int { title.kind == .tv ? (season > 0 ? season : (detail?.season ?? 0)) : 0 }
+    /// 看的是哪一季：自己点的 → 点进来时说的那一季 → 服务器挑的最新一季
+    private var seasonKey: Int { title.kind == .tv ? (season > 0 ? season : title.season > 0 ? title.season : (detail?.season ?? 0)) : 0 }
     private var ownedSeasons: Set<Int> { title.kind == .tv ? (model.ownedSeasons[title.id] ?? []) : [] }
 
     var body: some View {
-        // 进行中 / 失败了的请求才变成五步进度卡；取消了的当没请求过（可以重新放进请求中心）
+        // 进行中 / 刚失败的请求才变成五步进度卡；取消了的、失败过了一天的当没请求过（可以重新放进请求中心）
         let raw = pending ?? store.status(src: title.kind.rawValue, id: title.id, season: seasonKey)
-        let status = raw?.state == .cancelled ? nil : raw
+        let status = raw?.closed == true ? nil : raw
+        // 别人请求的、正在走的那一条：「我的请求」那条轮询不管它，看着这一页的时候自己问
+        let watch = status.flatMap { s in s.state == .active && !store.mine.contains { $0.id == s.id } ? s.id : nil }
         let inLibrary = libraryMovie != nil || librarySeries != nil
         let done = inLibrary || status?.state == .done
         let available = (detail?.count ?? 0) > 0 && !inLibrary
@@ -639,6 +642,13 @@ struct CatalogDetailView: View {
             sections(m)
         }
         .task(id: title) { await load() }
+        .task(id: watch) {
+            while watch != nil, !DemoData.enabled, !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(30))
+                guard !Task.isCancelled, let dd = try? await RequestAPI.detail(title, season: seasonKey > 0 ? seasonKey : nil) else { continue }
+                note(dd)
+            }
+        }
         .onAppear { if done { showPlay = true } }
         // 完成了：100% 的卡停 1.5 秒，再收回成「立即播放」（刚打开页面、还在载入时就完成的，直接是「立即播放」）
         .onChange(of: done) { _, now in
@@ -751,7 +761,7 @@ struct CatalogDetailView: View {
                     Image(systemName: "checkmark.circle.fill").font(.caption)
                         // 旁白念「已在片库」，不念符号名
                         .accessibilityLabel(L("已在片库"))
-                } else if let st, st.state != .cancelled {
+                } else if let st, !st.closed {
                     Text(st.state == .done ? L("已就绪") : st.state == .failed ? st.failedText : "\(st.pct)%")
                         .font(.caption.weight(.semibold)).monospacedDigit()
                         .foregroundStyle(on ? Color.black.opacity(0.6) : (st.state != .failed ? requestGreen : st.noSource ? DSInk.secondary : requestRed))
@@ -791,7 +801,7 @@ struct CatalogDetailView: View {
         let lang = ContentLanguage.current
         async let m = APIClient.shared.tmdb(query: title.title, year: title.year.isEmpty ? nil : title.year,
                                             type: title.kind == .tv ? "tv" : "movie", id: title.id, full: true, lang: lang)
-        async let d = RequestAPI.detail(title, season: nil)
+        async let d = RequestAPI.detail(title, season: title.season > 0 ? title.season : nil)
         let mm = (try? await m) ?? nil
         meta = mm
         fallback.cancel()
@@ -803,10 +813,13 @@ struct CatalogDetailView: View {
         detail = dd
         loadFailed = dd == nil
         loading = false
-        if let dd {
-            store.merge(dd.req)
-            for (_, r) in dd.reqs { store.merge(r) }
-        }
+        if let dd { note(dd) }
+    }
+
+    /// 服务器带回来的进度（这一部、每一季）都记下
+    private func note(_ dd: CatalogDetail) {
+        store.merge(dd.req)
+        for (_, r) in dd.reqs { store.merge(r) }
     }
 
     /// 「重新载入」：再问一次服务器（按钮先回到「正在查询…」）
@@ -823,7 +836,7 @@ struct CatalogDetailView: View {
         loading = true
         if let dd = try? await RequestAPI.detail(title, season: n) {
             detail = dd
-            store.merge(dd.req)
+            note(dd)
         }
         loading = false
     }
@@ -970,9 +983,9 @@ struct CatalogPosterLink: View {
     let slot: String
 
     var body: some View {
-        // 取消了的当没有；放进了请求中心的，上一次没能添加 / 取消了也写「已加入」（和「全部影片 › 可申请」的横卡一样）
+        // 取消了的、失败过了一天的当没有；放进了请求中心的，上一次没能添加 / 取消了也写「已加入」（和「全部影片 › 可申请」的横卡一样）
         let raw = RequestStore.shared.anyStatus(src: item.src, id: item.id) ?? item.req.map { RequestStore.shared.shown($0) }
-        let st = raw?.state == .cancelled ? nil : raw
+        let st = raw?.closed == true ? nil : raw
         let queued = RequestBasket.shared.containsAny(src: item.src, id: item.id)
         let showStatus = st.map { $0.state == .done || $0.state == .active || !queued } ?? false
         ZoomLink(route: .catalog(item.catalogTitle), slot: slot) {

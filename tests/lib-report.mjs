@@ -236,5 +236,67 @@ ok(r.body.movies.includes(964819) && !r.body.movies.includes(1023755), 'v25.42�
   ok(st.title === '电锯人', 'v25.43：TMDB 上没有中文名的，用写明的那个', st);
   ok(st.tmdbId === 114410 && st.season === 1 && st.total === 12 && sh && sh.folders.some(f => f.path === saw && f.season === 1) && !r.body.shows.some(x => x.id === 299555), 'v25.42：「总集篇」的记号，下来的是《电锯人》第 1 季', { st, sh }); }
 
+// ── v25.44 两份一模一样的文件，一份带记号、一份不带：名字里写的是电影节那年，不带记号的认成了同名的另一部
+H.tmdb.movies.push({ id: 1339713, title: '痴迷', query: 'Obsession', date: '2026-05-15' }, { id: 1436161, title: 'Obsession', query: 'Obsession', date: '2025-03-01' });
+const obs = '/ram/Obsession 2025 USA BluRay REMUX UHD DoVi HDR10 2160p Atmos TrueHD7.1-DreamHD';
+put(`${obs}.mkv`, 52 * GB); put(`${obs}.[auto-m1339713-r81].mkv`, 52 * GB);
+put('/ram/Obsession.2025.1080p.WEB-DL.H264-GRP.mkv', 4 * GB);
+await app('/api/refresh'); await app('/api/all');
+for (let i = 0; i < 3; i++) { r = await admin('report'); if (!r.body.pending) break; }
+ok(r.body.dups.find(d => d.id === 1339713)?.files.length === 2, 'v25.44：两份《痴迷》归成一部', r.body.dups.map(d => [d.id, d.files.map(f => f.path)]).slice(-3));
+ok(r.body.movies.includes(1436161) && r.body.dups.find(d => d.id === 1436161) === undefined, 'v25.44：真的那部 2025 年的《Obsession》还是它自己');
+ok(same(r.body, await appReport()), 'v25.44：和 App 照三个接口算出来的一样');
+
+// ── v25.46 目录名认不出的剧集照里面的文件名认；还认不出的写进报告；种子里带着的广告小片不算一集；《骸骨骑士》归位
+H.tmdb.shows.push({ id: 123528, name: '骸骨骑士大人异世界冒险中', original: 'Skeleton Knight in Another World', first: '2022-04-07', seasons: [{ n: 1, air: '2022-04-07', count: 12 }, { n: 2, air: '2026-10-01', count: 12 }] },
+  { id: 225303, name: '积木熊', original: 'BE@RBRICK', first: '2025-03-21', seasons: [{ n: 1, air: '2025-03-21', count: 13 }] },
+  { id: 30984, name: '死神', original: 'BLEACH', first: '2004-10-05', seasons: [{ n: 1, air: '2004-10-05', count: 366 }] },
+  { id: 7001, name: '别的剧', original: 'Re', first: '2001-01-01', seasons: [{ n: 9, air: '2001-01-01', count: 5 }] });
+const ep2 = i => String(i).padStart(2, '0'), ads = ['【更多电视剧集下载请访问 www.BPHDTV.com】【更多剧集打包下载请访问 www.BPHDTV.com】.MKV', '【更多无水印高品质资源请访问 www.Butailing.com】【更多无水印高品质资源请访问 www.Butailing.com】.MP4'];
+const sk = '/ram2/Ⅱ.1080p.[Full-12][CN]-Cuven®', sk57 = `${sk}.[auto-tv123528s1-r57]`, bear = '/ram2/Be.BE.S01.2160p.DV.[Full-13][CN-HK-EN]-Cuven®', bleach = '/ram2/BLEACH.Thousand-Year.Blood.War.S04.1080p.[Full-10][CN-HK-EN]-Cuven®';
+const one1 = '/ram2/Qy.1080p.[Full-3]-Cuven®', odd = '/ram2/Zz.1080p.[Full-3]-Cuven®', bare = '/ram2/Qx.1080p.[Full-3]-Cuven®', gents = '/ram2/绅士们.The.Gentlemen.S01.2160p.[Full-10]-Cuven®';
+for (let i = 1; i <= 12; i++) { put(`${sk}/Skeleton.Knight.in.Another.World.S02E${ep2(i)}.1080p.WEB-DL.mkv`, GB); put(`${sk57}/Skeleton.Knight.in.Another.World.S02E${ep2(i)}.1080p.WEB-DL.mkv`, GB); }
+for (let i = 1; i <= 13; i++) put(`${bear}/积木熊.BE@RBRICK.S01E${ep2(i)}.2025.2160p.ATVP.WEB-DL.mkv`, 4 * GB);
+for (let i = 1; i <= 10; i++) put(`${bleach}/BLEACH.Thousand-Year.Blood.War.S04E${ep2(i)}.1080p.DSNP.mkv`, GB);
+for (let i = 1; i <= 3; i++) { put(`${odd}/Nobody.Knows.This.Show.S01E${ep2(i)}.1080p.mkv`, GB); put(`${bare}/${ep2(i)}.mkv`, GB); }
+// 只有一个文件写着别的片名（混进来的一集、一段介绍）：不算数；TMDB 搜出来的名字只有几分像：也不算
+for (const n of ['Lioness.S01E01', 'Qy.S01E02', 'Qy.S01E03']) put(`${one1}/${n}.1080p.mkv`, GB);
+H.tmdb.shows.push({ id: 7004, name: '别人都知道的节目', original: 'Nobody Knows These Shows', q: ['Nobody Knows This Show'], first: '2020-01-01', seasons: [{ n: 1, air: '2020-01-01', count: 3 }] });
+// 目录名写着 10 集，其实只有 8 集正片，另外两个是广告
+H.tmdb.shows.push({ id: 7002, name: '绅士们', original: 'The Gentlemen', first: '2024-03-07', seasons: [{ n: 1, air: '2024-03-07', count: 10 }] });
+for (let i = 1; i <= 8; i++) put(`${gents}/The.Gentlemen.S01E${ep2(i)}.2160p.mkv`, 5 * GB);
+for (const d of [bear, gents]) for (const a of ads) put(`${d}/${a}`, 636976);
+put('/ram/' + ads[0], 636976);
+put('/ram/Qwx.Zzyv.Unknown.2019.1080p.mkv', 7 * GB); put('/ram/Qwx.Zzyv.Unknown.2019.1080p.sample.mkv', GB / 10);
+await app('/api/refresh'); await app('/api/all');
+for (let i = 0; i < 4; i++) await app('/api/tv?refresh=1');                    // 目录名先问一轮，认不出的下一轮照文件名问
+for (let i = 0; i < 3; i++) { r = await admin('report'); if (!r.body.pending) break; }
+{ const all = (await app('/api/tv')).series, of = p => all.find(x => x.path === p) || {}, eps = async p => (await app('/api/tv/episodes?path=' + encodeURIComponent(p))).episodes;
+  ok(of(sk).tmdbId === 123528 && of(sk).season === 2 && of(sk).title === '骸骨骑士大人异世界冒险中' && of(sk).total === 12 && !of(sk).tmdbMiss, 'v25.46：目录名只剩「Ⅱ」的，照文件名认出来，片名用 TMDB 的', of(sk));
+  ok(of(sk57).season === 2 && of(sk57).code === 'x57' && of(sk57).tmdbId === 123528, 'v25.46：标着第 1 季、下来的是第 2 季：算第 2 季，第 1 季还能请求', of(sk57));
+  ok(of(bear).tmdbId === 225303 && of(bear).title === '积木熊', 'v25.46：「Be.BE」照文件名认成《积木熊》', of(bear));
+  ok(of(bleach).tmdbId === 30984 && of(bleach).title === '死神' && of(bleach).season === 4, 'v25.46：千年血战篇写明是《死神》', of(bleach));
+  ok(of(bear).episodes === 13 && (await eps(bear)).every(e => !/请访问/.test(e.name)), 'v25.46：广告小片不当成第 14、15 集', of(bear).episodes);
+  ok(of(gents).episodes === 8 && of(gents).complete === false, 'v25.46：广告凑成「齐了」的，照实写缺两集', of(gents));
+  ok(of(odd).tmdbMiss === true && of(bare).tmdbMiss === true && of(one1).tmdbMiss === true && of(odd).title === 'Zz', 'v25.46：文件名也认不出的、只有集号的、只有一集写着别的片名的，照旧认不出，不乱挂', [of(odd), of(bare), of(one1)]);
+  const lost = (r.body.lost || []).map(x => `${x.kind}:${x.path.split('/').pop()}${x.ep ? ':' + x.ep : ''}`).sort();
+  ok(JSON.stringify(lost) === JSON.stringify(['movie:Qwx.Zzyv.Unknown.2019.1080p.mkv', `show:${bare.split('/').pop()}:3`, `show:${odd.split('/').pop()}:3`, `show:${one1.split('/').pop()}:3`].concat(lost.filter(x => !/Qwx|Qx\.|Zz\.|Qy\./.test(x))).sort()) && !lost.some(x => /sample|请访问/i.test(x)), 'v25.46：App 里看不到的列出来；样片、广告不列', lost);
+  ok(!(await app('/api/all')).videos.some(v => /请访问/.test(v.name)), 'v25.46：电影文件夹里的广告也不算影片');
+  ok(same(r.body, await appReport()), 'v25.46：和 App 照三个接口算出来的一样'); }
+// 照文件名认的记在文件名那个片名下，不记在「Re」这种半截名字下：另一部也叫「Re」的不会跟着认错
+{ const re1 = '/ram2/Re.1080p.[Full-2]-Cuven®', re2 = '/ram2/Re.1080p.[Full-2][CN]-Cuven®';
+  H.tmdb.shows.push({ id: 65942, name: 'Re：从零开始的异世界生活', original: 'Re ZERO Starting Life in Another World', first: '2016-04-04', seasons: [{ n: 1, air: '2016-04-04', count: 85 }] }, { id: 7003, name: '创作者', original: 'Re CREATORS', first: '2017-04-08', seasons: [{ n: 1, air: '2017-04-08', count: 22 }] });
+  H.tmdb.shows.splice(H.tmdb.shows.findIndex(x => x.id === 7001), 1);
+  for (let i = 1; i <= 2; i++) { put(`${re1}/Re.ZERO.Starting.Life.in.Another.World.S04E${ep2(i)}.1080p.mkv`, GB); put(`${re2}/Re.CREATORS.S04E${ep2(i)}.1080p.mkv`, GB); }
+  await app('/api/refresh'); for (let i = 0; i < 4; i++) await app('/api/tv?refresh=1');
+  const all = (await app('/api/tv')).series, of = p => all.find(x => x.path === p) || {};
+  ok(of(re1).tmdbId === 65942 && of(re2).tmdbId === 7003, 'v25.46：目录名都只剩「Re」的两部，各认各的', [of(re1), of(re2)]); }
+
+// ── v25.47 片名和另一条没日期、没海报的条目一模一样：App 不显示没有海报的，等于看不到，写明是哪一部
+H.tmdb.movies.push({ id: 495764, title: '猛禽小队和哈莉·奎茵', query: 'Birds of Prey (and the Fantabulous Emancipation of One Harley Quinn)', q: ['Birds of Prey'], date: '2020-02-05' }, { id: 1125037, title: 'Birds of Prey', query: 'Birds of Prey', date: '', poster: null });
+put('/ram/Birds of Prey 2020 USA BluRay Remux UHD DoVi HDR10 2160p Atmos TrueHD7.1-DreamHD.mkv', 53 * GB);
+await app('/api/refresh'); r = await admin('report');
+ok(r.body.movies.includes(495764) && !r.body.movies.includes(1125037), 'v25.47：《猛禽小队和哈莉·奎茵》认对', r.body.movies);
+
 console.log(fail ? `✗ 片库自己出的报告 ${pass} 项通过，${fail} 项失败` : `✓ 片库自己出的报告 ${pass} 项全部通过`);
 process.exit(fail ? 1 : 0);

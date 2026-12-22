@@ -870,7 +870,8 @@ final class LoginCovers {
         guard !refreshed, !refreshing else { return }
         refreshing = true
         defer { refreshing = false }
-        let year = Calendar.current.component(.year, from: Date())
+        // 公历的今年：系统日历选了佛历的手机上，以前问的是 2563 到 2569 年（日本历是 2 到 8 年），一张新封面都拿不到
+        let year = FilmYears.current()
         while !refreshed, !Task.isCancelled {
             let etag = urls.isEmpty ? nil : UserDefaults.standard.string(forKey: Self.etagKey)
             do {

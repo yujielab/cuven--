@@ -113,11 +113,11 @@ ${cut(req, 'static func signed(').replace('private ', '')}
   ok(/i\.tmdb == t\.id, i\.holds\(model\.tmdbID\(s\)\) else \{ return false \}/.test(series), '剧集：一样');
   ok(/func holds\(_ known: Int\?\) -> Bool \{ known == nil \|\| known == tmdb \}/.test(code('Cuven/Core/FileName.swift')), '片库还没认出来的照旧信追踪码');
   for (const f of ['func status(src', 'func anyStatus(src']) ok(/\.map \{ shown\(\$0\) \}/.test(cut(req, f)), f + '：下错了的不当已就绪');
-  ok(/s\.state == \.done, wrong\.contains\(s\.key\)/.test(cut(req, 'func shown(_ s')) && /x\.state = \.cancelled/.test(cut(req, 'func shown(_ s')), '只动「已就绪」的那几条，当取消了的');
+  ok(/guard s\.state == \.done else \{ return s \}\s*let bad = wrong\.contains\(s\.key\)/.test(cut(req, 'func shown(_ s')) && /x\.state = \.cancelled/.test(cut(req, 'func shown(_ s')), '只动「已就绪」的那几条，当取消了的');
   ok(/dropSubmitted\(list\.map \{ shown\(\$0\) \}\)/.test(cut(req, 'private func apply(_ list')), '重新放进待确认的不被拿掉');
   ok(/store\.mine\.filter \{ \$0\.state != \.active \}\.map \{ store\.shown\(\$0\) \}/.test(code('Cuven/UI/RequestCenter.swift')), '请求中心：不列在「已就绪」里');
   for (const f of ['Cuven/UI/RequestViews.swift', 'Cuven/UI/AllFilmsView.swift']) ok(!/\?\? item\.req\s*$/m.test(code(f)), f + '：目录带回来的那条也过一遍');
-  ok(/else if let st, st\.state != \.cancelled \{/.test(cut(views, 'private func seasonChip(')), '选季：取消了的那一季不写「100%」');
+  ok(/else if let st, !st\.closed \{/.test(cut(views, 'private func seasonChip(')) && /var closed: Bool \{ state == \.cancelled \|\| reopened \}/.test(req), '选季：取消了的那一季不写「100%」');
   ok((st.match(/^\s*noteMisdelivered\(\)$/gm) || []).length === 3, '片库、剧集表、资料核对，三处换过以后都重算');
   swift.push([null, `
     let a = AutoTag.info(in: "/ram2/The.Immortal.Ascension.S01.2160p.[Full-30][CN]-Cuven®.[auto-tv106449s1-r62]")!
@@ -197,7 +197,7 @@ enum DiskCache { static let dir = FileManager.default.temporaryDirectory.appendi
 enum NewTitles {
     nonisolated(unsafe) static var wanted = true
     nonisolated(unsafe) static var posted: [String] = []
-    static func post(_ body: String) { posted.append(body) }
+    static func post(_ body: String, of new: [Item]) { posted.append(body) }
 ${(/static let window.*/.exec(nt) || [''])[0]}
     @MainActor static var noted: Set<String>?
 ${['struct Item:', 'static func fresh(', 'static func text(', 'static func requested(', 'private static func toldElsewhere(', 'private static func settle(', 'private struct Seen:', 'private static var file:',
@@ -348,6 +348,11 @@ ${cut(sg, 'enum SignatureExpiry {')}`]);
     same(close(after: 12, online: nil), ["count", "error"], "网络情况还不知道：照报")
     same(close(after: 12, online: false), [], "手机自己没网：不报")
     same(close(after: 60, playing: true), [], "已经放起来了：不报")
+    let pip = Player(tapAt: Date(), startedPlaying: false)
+    pip.inPiP = true; pip.loadToken = 7; pip.beganPath = "新点的"; pip.current = .init(path: "小窗里的"); pip.player = .init(currentItem: 1)
+    pip.cancelLoading()
+    ok(pip.loadToken == 8 && !pip.closed, "画中画里点了取消：正在准备的那一部作废，过几秒不会自己放起来")
+    ok(pip.beganPath == "小窗里的" && pip.observed == 1 && pip.startedPlaying, "小窗里还是原来那一部，按得动")
   `, `@MainActor final class Telemetry {
     enum C { case error }
     static let shared = Telemetry()
@@ -360,11 +365,23 @@ ${cut(sg, 'enum SignatureExpiry {')}`]);
 @MainActor final class VC { var presentingViewController: VC?; func dismiss(animated: Bool) {} }
 static func plog(_ s: String) {}
 @MainActor final class Player {
-    var tapAt: Date, startedPlaying: Bool, closed = false, inPiP = false, controller: VC?
+    struct AV { var currentItem: Int? }
+    struct Req { var path: String }
+    var tapAt: Date, startedPlaying: Bool, closed = false, inPiP = false, controller: VC?, loadToken = 0
+    var player: AV?, current: Req?, beganPath: String?, trackPicks: Int? = 1, observed: Int?
+    func observe(_ i: Int) { observed = i }
     init(tapAt: Date, startedPlaying: Bool) { self.tapAt = tapAt; self.startedPlaying = startedPlaying }
     func closedByUser() { closed = true }
+    func stopRecovery() {}
 ${cut(code('Cuven/Core/Player.swift'), 'private func cancelLoading()').replace('private func', 'func')}
 }`]);
+}
+
+// ── 按块分开放的那几份（tests/ios/*.mjs）：每份 export default ({ ROOT, read, code, cut, ok, swift }) => { … } ──
+{
+  const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), 'ios');
+  for (const f of fs.existsSync(dir) ? fs.readdirSync(dir).filter(f => f.endsWith('.mjs')).sort() : [])
+    (await import(path.join(dir, f))).default({ ROOT, read, code, cut, ok, swift });
 }
 
 // ── 把能单独编的那几个文件编出来跑一遍 ─────────────────────────────
@@ -389,7 +406,7 @@ print("swift \\(pass) \\(fail)")
 `);
     const files = [...new Set(swift.map(([f]) => f).filter(Boolean))].map(f => path.join(ROOT, 'ios', f)).filter(f => fs.existsSync(f));
     const c = spawnSync(cc, ['-swift-version', '5', '-o', bin, main, ...files], { encoding: 'utf8' });
-    ok(c.status === 0, '能单独编的那几个文件编得过', (c.stderr || '') + (c.stdout || ''));
+    ok(c.status === 0, '能单独编的那几个文件编得过', ((c.stderr || '') + (c.stdout || '')).split('\n').filter(l => / error: /.test(l)).join('\n') || c.stderr);
     if (c.status === 0) {
       const r = spawnSync(bin, { encoding: 'utf8' });
       const m = /swift (\d+) (\d+)/.exec(r.stdout || '');

@@ -157,7 +157,7 @@ globalThis.fetch = async (input, init = {}) => {
       overview: (zhQ ? x.overview : x.overviewEn) || '', vote_average: 8 });
     if (p === '/search/tv') {
       const ql = (q.query || '').toLowerCase();
-      const res = tmdb.shows.filter(x => [x.name, x.original].some(n => n && n.toLowerCase() === ql) &&
+      const res = tmdb.shows.filter(x => [x.name, x.original, ...(x.q || [])].some(n => n && n.toLowerCase() === ql) &&
         (!q.year || x.first.startsWith(q.year) || x.seasons.some(se => (se.air || '').startsWith(q.year))));
       return Response.json({ results: res.map(brief) });
     }

@@ -11,6 +11,7 @@ import UIKit
 //   还没回播放器之前遇到断网、超时、5xx：隔一会儿再取（最多约 20 秒）；签名过期（401 / 403）重新签一次再取；
 //   已经回了、中途断了：直接掐断连接（播放器知道这一段没取完，会自己再要），不让半截分段被当成完整的；
 //   字幕取不到给一份空的（不让播放器为字幕停下来），字幕的列表取不到就照本机的视频列表现做一份；
+// · 没网时放的（Precache.offlinePlaybackURL）：主列表出存好的那份、不列本机没有的音轨；缺的不去取、马上回，网回来了再照常取；
 // · 主列表每次都问一次 Worker（在线字幕会变）；存着上次的就最多等 2 秒，问不到 / 太慢就用存下的；
 // · 播放器要到了第几段视频，告诉 Precache：后台下载跟到那儿往后接着下（PrecacheEvents.requested）。
 // 只接受本机的连接；不认识的路径、带「..」的一律 404。
@@ -52,6 +53,8 @@ final class PrecacheServer: NSObject, URLSessionDataDelegate, @unchecked Sendabl
     private var waiters: [UUID: CheckedContinuation<UInt16?, Never>] = [:]
     /// 影片编号 → Worker 那边的 /hls/<签名>/
     private var upstream: [String: URL] = [:]
+    /// 没网时放的那几部（setOffline）
+    private var offline = Set<String>()
     private var relays: [Int: Relay] = [:]
     /// 正在写缓存的（编号|相对路径）：同一个文件同时只有一路在写
     private var writers = Set<String>()
@@ -167,6 +170,12 @@ final class PrecacheServer: NSObject, URLSessionDataDelegate, @unchecked Sendabl
 
     func setUpstream(id: String, base: URL) {
         q.async { self.upstream[id] = base }
+    }
+
+    /// 这一部现在是没网时放的。和有没有上游地址分开记：联网时下载、放过的，地址还留着，后台重新签名也会补上，
+    /// 只看地址的话就去问 Worker、白等一二十秒，还把本机没有的音轨也列给播放器
+    func setOffline(id: String, _ on: Bool) {
+        q.async { if on { self.offline.insert(id) } else { self.offline.remove(id) } }
     }
 
     /// 改进兼容性：给播放器的主列表地址换成本机的（开不起来就是 nil，照原样播）。enhanced：增强级（多去掉 HDR / HDCP 标记、杜比 8 档按 HDR10 放）
@@ -591,9 +600,11 @@ final class PrecacheServer: NSObject, URLSessionDataDelegate, @unchecked Sendabl
             try? FileManager.default.removeItem(at: saved)
             hasSaved = false
         }
-        guard let base = upstream[id] else {
-            if hasSaved { serve(c, saved, rel: "master.m3u8", range: nil, headOnly: headOnly) } else { status(c, 503) }
-            return
+        // 没网时放的、没有上游地址的：出存好的那份，本机没有的音轨不列（存着的文件不动，联网时照旧全都列）
+        guard !offline.contains(id), let base = upstream[id] else {
+            guard hasSaved, let text = try? String(contentsOf: saved, encoding: .utf8) else { return status(c, 503) }
+            let out = PrecacheHLS.offline(text) { PrecacheCheck.whole(id, $0) }
+            return send(c, Data(out.utf8), type: PrecacheServer.m3u8, headOnly: headOnly)
         }
         let answered = Once()
         if hasSaved {
@@ -713,6 +724,7 @@ final class PrecacheServer: NSObject, URLSessionDataDelegate, @unchecked Sendabl
     /// 去 Worker 取一回（每回都重新看上游地址：中间可能重新签过名）
     private func fire(_ r: Relay) {
         guard !r.gone else { return end(r) }
+        if offline.contains(r.id) { return checkNetwork(r) }
         guard let base = upstream[r.id] else {
             // 没有上游、重新签名也拿不到（断网放下载好的片子）：字幕给空的 / 本机生成的列表（以前回 503，播放器可能卡在那儿），别的照旧报错
             guard !r.renewed else { return giveUp(r, network: true) }
@@ -726,6 +738,18 @@ final class PrecacheServer: NSObject, URLSessionDataDelegate, @unchecked Sendabl
         r.task = task
         relays[task.taskIdentifier] = r
         task.resume()
+    }
+
+    /// 没网时放的，要到了本机没有的：还没网就不取了，马上回（取也是白等二十秒，播放器停在那儿）；网回来了就照常取
+    private func checkNetwork(_ r: Relay) {
+        Task { @MainActor in
+            let online = NetworkAuto.shared.currentPath?.online == true
+            self.q.async {
+                guard online else { return self.giveUp(r, network: true) }
+                self.offline.remove(r.id)
+                self.fire(r)
+            }
+        }
     }
 
     /// 签名过期（401 / 403）、没有上游地址：回主线程重新签一次（Precache.renewBase，照旧走原来的入口），再取
@@ -928,12 +952,14 @@ final class PrecacheServer: NSObject, URLSessionDataDelegate, @unchecked Sendabl
         PrecacheEvents.relayEnded(id: r.id, rel: r.rel)
     }
 
-    /// 字幕的二级列表：「<idh>/s0.m3u8」「<idh>/x0.m3u8」「<idh>/o0.m3u8」
+    /// 字幕的二级列表：「<idh>/s0.m3u8」「<idh>/x0.m3u8」「<idh>/o0.m3u8」、图形字幕认好字的「<idh>/g5.m3u8」（中文那条常是默认的）、
+    /// 在线找来的别的语言「<idh>/ol-ja.m3u8」「<idh>/ol-zh-tw.m3u8」
     private static func isSubtitlePlaylist(_ rel: String) -> Bool {
         let parts = rel.split(separator: "/")
         guard parts.count == 2, parts[1].hasSuffix(".m3u8") else { return false }
         let name = parts[1].dropLast(5)
-        guard let kind = name.first, "sxo".contains(kind), name.count > 1 else { return false }
+        if name.hasPrefix("ol-") { return name.count > 3 && name.dropFirst(3).allSatisfy { ($0.isASCII && $0.isLetter) || $0 == "-" } }
+        guard let kind = name.first, "sxog".contains(kind), name.count > 1 else { return false }
         return name.dropFirst().allSatisfy(\.isNumber)
     }
 

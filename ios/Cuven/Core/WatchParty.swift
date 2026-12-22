@@ -36,6 +36,11 @@ import UIKit
 //   · 跟上别人「停」：马上停下，再精确跳到按的人停的那一格（大家停在同一帧）。
 //   · 自己缓冲超过 2.5 秒：告诉房间（大家停下等）；数据到了先停在房间停的那一格再说「好了」，大家到点一起接着放。
 //     房间等够 10 秒先放了的话，好了以后照上面自己对齐追上。
+//   · 房间里只剩自己（朋友走了、还没来、断着）：没有要跟的人，反过来房间跟着自己（leadAlone、pauseRoomIfAlone）——锁屏、来电时
+//     房间也停在这儿，卡过、出错恢复过、断过网以后把房间的时间线挪到自己这儿。以前照旧追着房间走：锁屏半分钟回来就往前跳半分钟，
+//     离片尾近的直接当成放完了，进度也清掉。
+//   · 投到电视上（隔空播放）时和画中画一样：手机锁屏、去用别的 App，电视照样跟着房间（offscreenOK）。
+//   · 断网：一直试着重连（最多半小时），连上就跟上大家；断着时按的播放 / 暂停，连上以后照房间现在的位置发出去。
 
 @MainActor
 @Observable
@@ -125,7 +130,26 @@ final class WatchParty {
         var media: Media
         var hostName: String
         var members: [String]
+        /// 里面这些人的编号（设备那一条的），和 members 一一对应
+        var memberIDs: [String] = []
         var started: Bool
+    }
+
+    /// 上一次在的房间（存在本机）：App 被系统杀掉、关掉播放器以后还能回去——房间结束以前，服务器一直让来过的设备回来
+    struct LastRoom: Codable, Equatable {
+        var code: String
+        /// 房间里放的是哪一部 / 哪部剧
+        var path: String
+        var seriesPath: String?
+        /// 哪个账户、哪台设备进去的
+        var uid: String
+        var me: String
+        var joined: Date
+        /// 人还在里面（没有自己关掉播放器、点离开）：App 被杀掉的话，再打开时问一句要不要回去
+        var inside: Bool
+
+        /// 详情页上的这一部（电影是文件路径，剧集是剧集目录）是不是房间里放的
+        func isAbout(_ key: String) -> Bool { path == key || seriesPath == key }
     }
 
     enum WatchError: LocalizedError, Equatable {
@@ -154,18 +178,18 @@ final class WatchParty {
 
     // MARK: 房间的状态（界面读）
 
-    private(set) var phase: Phase = .idle
+    private(set) var phase: Phase = .idle { didSet { keepAwake() } }
     private(set) var code: String?
     private(set) var media: Media?
     private(set) var hostID: String?
     private(set) var meID: String?
     /// 自己的账户（发起人按账户认：发起人的哪台设备都能结束）
     private(set) var meUID: String?
-    private(set) var members: [Member] = []
+    private(set) var members: [Member] = [] { didSet { keepAwake() } }
     /// 邀请了、还没进来的人（等候室里「等待加入」）
     private(set) var invited: [Invitee] = []
     private(set) var messages: [Message] = []
-    private(set) var state = PlayState()
+    private(set) var state = PlayState() { didSet { keepAwake() } }
     private(set) var started = false
     /// 邀请到什么时候还能进来（服务器 publicRoom 的 joinUntil）：等候室的通行证上倒数
     private(set) var joinUntil: Date?
@@ -210,6 +234,12 @@ final class WatchParty {
     /// 离开以后那一句（「某某结束了一起看」）：播放器还开着、不在画中画时才显示（以前播放器关了还留在竖屏的 App 上面）
     var noticeVisible: Bool { notice != nil && playerVisible && !pipActive }
 
+    /// 能回去的房间（查过了：还在、里面还有别人）：详情页「播放」下面多一行「一起看还在进行，点这里回去」（WatchTip）
+    private(set) var returnable: LastRoom?
+    /// 在自己的等候室里等的那个人也邀请了自己：等候室上问一句要不要去 TA 那边（WatchLobbyView）
+    var crossInvite: WatchInboxStore.Invite?
+    @ObservationIgnored private var lastRoom: LastRoom? = WatchParty.loadLastRoom()
+
     /// 加入页正显示着（被邀请的人点了「加入」）：连上时房间已经在放、或者正在准备开播（大家在载入）时先不进播放器，
     /// 留在加入页把波纹放完，点「跟上大家」再进。离开房间时清掉。
     /// 用户反馈 2026-12-20「build 892 没有看到效果」：以前加入已经开始的房间是马上进播放器，加入页一闪就收下去，波纹没机会放；
@@ -217,10 +247,12 @@ final class WatchParty {
     /// 服务器只等点「开始」那一刻在房间里的人（loadWait 的名单），连上时已经在准备的，自己不在名单里，多停一会儿不会让别人等；
     /// 自己进来以后才点的「开始」（名单里有自己）照旧马上进（见 "state"）
     @ObservationIgnored var holdJoin = false
+    /// 断了 90 秒还没连上：不再挂着「正在重新连接」、也不再停着等大家，后台接着试（见 loosen）
+    @ObservationIgnored private var loosened = false
     /// 等候室已经开着时在邀请弹窗上点了「加入」（比如开着账户页「一起看邀请」等邀请）：开着的那张 sheet 换成加入页。
     /// WatchLobbyView 接过去就清掉
     var lobbyJoin: WatchJoinTicket?
-    /// 一起看的 sheet 已经开着（收到的邀请、出错页）、自己不在房间里时点开了邀请链接：开着的那张换成这个邀请（以前链接被忽略）
+    /// 一起看的 sheet 已经开着时点开了邀请链接：开着的那张换成这个邀请；开着的是自己的等候室就先问一句（以前链接被忽略）
     var lobbyInvite: String?
     /// 没登录时点开的邀请链接：登录以后再打开（以前停在「请先登录。」，登录后就没了）
     @ObservationIgnored private var pendingInvite: String?
@@ -271,6 +303,8 @@ final class WatchParty {
     @ObservationIgnored private var holdUntil: Double = 0
     /// 系统把播放器停了（切到后台、来电）：回到前台或者人按了之前不去放
     @ObservationIgnored private var systemHeld = false
+    /// 被系统停着、刚又放起来的时刻（本机毫秒）：接下来收到的那一下「播放」是接着放，不是把大家叫到这个旧位置来（见 flushLocal）
+    @ObservationIgnored private var unheldAt = 0.0
     /// 自己发起的精确跳转：还有几个没跳完、目标、跳完以后一小会儿（时间跳变的通知认得出是自己的）
     @ObservationIgnored private var seeksInFlight = 0
     @ObservationIgnored private var seekTarget: Double?
@@ -341,6 +375,25 @@ final class WatchParty {
     @ObservationIgnored private var ownRequest: PlayRequest?
     @ObservationIgnored private var playerVisible = false
     @ObservationIgnored private var pipActive = false
+    /// 这一集对上过房间了：这以后房间里只剩自己时，才让房间跟着自己（第一次进来要先跟上房间的位置）
+    @ObservationIgnored private var syncedPath: String?
+    /// 被系统停下（锁屏、来电）时房间里只有自己，房间也跟着停了：那一下的编号（系统又接着放时，房间也接着）
+    @ObservationIgnored private var soloPause: String?
+    /// 断着的时候按过播放 / 暂停：连上以后发出去，位置照房间现在的（自己那个是断着时的，已经旧了）
+    @ObservationIgnored private var offlineOp = false
+    /// 断过、重新连上了：片源好着的话下一次 align() 就处理（见 rejoined）
+    private struct Rejoin {
+        /// 断之前这边知道的房间状态
+        var before: PlayState
+        /// 发出去还没收到回声的那一下
+        var unheard: String?
+        /// 断了 90 秒以上（这期间是自己看自己的）
+        var long: Bool
+    }
+    @ObservationIgnored private var rejoin: Rejoin?
+    /// 在等的时候不自动锁屏（见 keepAwake）
+    @ObservationIgnored private var waitingAwake = false
+    @ObservationIgnored private var awakeTask: Task<Void, Never>?
     @ObservationIgnored private var observersInstalled = false
     @ObservationIgnored private var noticeTask: Task<Void, Never>?
     /// 加载画面上那句「等大家准备好…」是不是这边写的（别的提示是播放器自己的，不动）
@@ -422,6 +475,8 @@ final class WatchParty {
         } else {
             if inv.at == nil { inv.at = Date() }
             invited.append(inv)
+            // TA 可能刚好也邀请了自己（那条邀请先到了）
+            WatchInboxStore.shared.sheetClosed()
         }
     }
 
@@ -429,6 +484,7 @@ final class WatchParty {
     func abandonIfUnused() {
         guard inRoom, phase != .watching, ownRequest != nil, invited.isEmpty, members.count <= 1, !WatchLobby.isShowing else { return }
         sendJSON(["t": "end"])
+        forgetRoom(code)
         teardown()
     }
 
@@ -468,8 +524,8 @@ final class WatchParty {
             return
         }
         if !inRoom { lastError = nil }
-        // 一起看的 sheet 已经开着、自己不在房间里：交给开着的那张换成这个邀请
-        if WatchLobby.isUp, !inRoom {
+        // 一起看的 sheet 已经开着：交给开着的那张（换成这个邀请；是自己的等候室就先问要不要离开）
+        if WatchLobby.isUp {
             lobbyInvite = c
             return
         }
@@ -502,8 +558,9 @@ final class WatchParty {
             guard let o = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let room = o["room"] as? [String: Any], let m = Self.media(from: room["media"] as? [String: Any]) else { return .failure(.network) }
             let host = Self.personName((room["host"] as? [String: Any])?["name"]) ?? L("朋友")
-            let names = (o["members"] as? [[String: Any]] ?? []).compactMap { $0["name"] as? String }
-            return .success(RoomInfo(code: code, media: m, hostName: host, members: names, started: room["started"] as? Bool ?? false))
+            let inside = (o["members"] as? [[String: Any]] ?? []).filter { $0["name"] is String }
+            return .success(RoomInfo(code: code, media: m, hostName: host, members: inside.compactMap { $0["name"] as? String },
+                                     memberIDs: inside.map { $0["id"] as? String ?? "" }, started: room["started"] as? Bool ?? false))
         } catch let e as WatchError {
             return .failure(e)
         } catch {
@@ -528,20 +585,129 @@ final class WatchParty {
     /// 自己离开（别人看到「离开了」）。发起人、房间里只剩自己：直接结束（以前房间留着，还没来的人进来是个空房间）
     func leave() {
         guard inRoom else { return }
-        sendJSON(["t": aloneHost ? "end" : "bye"])
+        let ends = aloneHost, room = code
+        sendJSON(["t": ends ? "end" : "bye"])
         // 被邀请来的：这条邀请放回「一起看邀请」，想回去还能回去（房间还在的话）
         if !isHost, let c = code { WatchInboxStore.shared.restore(code: c) }
         teardown()
+        guard let room, lastRoom?.code == room else { return }
+        if ends {
+            forgetRoom(room)
+            return
+        }
+        // 别人还在里面：详情页上留一个「回到一起看」（点了叉、手滑关掉播放器的，以前 App 里没有回去的地方）
+        lastRoom?.inside = false
+        saveLastRoom()
+        Task { await lookForReturn() }
     }
 
     /// 自己是发起人、房间里没有别人（掉线等着回来的也算别人）
     var aloneHost: Bool { isHost && members.allSatisfy { $0.id == meID } }
 
+    /// 房间里现在只有自己：别人走了、还没来、断着（断着的那位回来时照房间的位置跟上，和平常一样）
+    var alone: Bool { !members.contains { $0.id != meID && !$0.away } }
+
+    /// 画面不在这块屏幕上也在放：画中画，或者投在电视上（隔空播放时手机锁屏、去用别的 App，电视照放）——照样跟着房间。
+    /// 以前只认画中画：投屏时手机一锁屏，朋友暂停再继续、拖了进度条，电视就停着不动了
+    private var offscreenOK: Bool { pipActive || player?.isExternalPlaybackActive == true }
+
     /// 发起人结束：所有人的这次一起看都结束（各自接着看）
     func endForAll() {
         guard inRoom, isHost else { return }
         sendJSON(["t": "end"])
+        forgetRoom(code)
         teardown()
+    }
+
+    // MARK: 回到一起看
+
+    private static let lastRoomKey = "cuven_watch_last_room"
+
+    private static func loadLastRoom() -> LastRoom? {
+        guard let d = UserDefaults.standard.data(forKey: lastRoomKey) else { return nil }
+        return try? JSONDecoder().decode(LastRoom.self, from: d)
+    }
+
+    private func saveLastRoom() {
+        UserDefaults.standard.set(lastRoom.flatMap { try? JSONEncoder().encode($0) }, forKey: Self.lastRoomKey)
+    }
+
+    /// 进了房间（或者房间换了集）：记下来
+    private func rememberRoom() {
+        guard let code, let m = media, let meID, let meUID else { return }
+        let since = lastRoom?.code == code ? lastRoom?.joined : nil
+        lastRoom = LastRoom(code: code, path: m.path, seriesPath: m.seriesPath, uid: meUID, me: meID, joined: since ?? Date(), inside: true)
+        saveLastRoom()
+        returnable = nil
+    }
+
+    /// 这个房间没了（结束了、过期了、去了别的）：没有可回去的
+    func forgetRoom(_ c: String?) {
+        guard let c, lastRoom?.code == c else { return }
+        returnable = nil
+        lastRoom = nil
+        saveLastRoom()
+    }
+
+    /// 详情页出现：刚离开的房间放的就是这一部的话，看看还能不能回去
+    func refreshReturn(for key: String?) async {
+        guard let key, let r = lastRoom, r.isAbout(key) else { return }
+        await lookForReturn()
+    }
+
+    /// 这个房间是不是自己刚离开的那个（加入页上写「回到一起看」，不写「某某 邀请你一起看」）
+    func isReturning(_ c: String) -> Bool { lastRoom?.code == c }
+
+    /// 刚离开的房间还能不能回去：还在、里面还有别人。能的话详情页「播放」下面多一行回去的入口
+    func lookForReturn() async {
+        guard !inRoom, let r = lastRoom else {
+            returnable = nil
+            return
+        }
+        // 一个房间最长 12 小时
+        guard Date().timeIntervalSince(r.joined) < 12 * 3600 else {
+            forgetRoom(r.code)
+            return
+        }
+        switch await info(code: r.code) {
+        case .success(let i):
+            guard !inRoom, lastRoom?.code == r.code else { return }
+            var now = r
+            now.path = i.media.path
+            now.seriesPath = i.media.seriesPath
+            // 房间码会重复用：里面放的不是原来那一部（同一部剧换了集算同一部），就不是原来那个房间了
+            guard now.path == r.path || (now.seriesPath != nil && now.seriesPath == r.seriesPath) else {
+                forgetRoom(r.code)
+                return
+            }
+            returnable = i.memberIDs.contains { $0 != r.me } ? now : nil
+        case .failure(let e):
+            guard !inRoom, lastRoom?.code == r.code else { return }
+            if [.ended, .expired, .notFound].contains(e) { forgetRoom(r.code) } else { returnable = nil }
+        }
+    }
+
+    /// App 打开、登录着：上次是在一起看里被系统杀掉的话，问一句要不要回去（只问这一次；里面没人了、结束了就不问）
+    func offerReturn(user: String?, model: AppModel) {
+        guard !inRoom, !DemoData.enabled, let r = lastRoom else { return }
+        guard r.uid == user else {
+            forgetRoom(r.code)
+            return
+        }
+        guard r.inside else { return }
+        lastRoom?.inside = false
+        saveLastRoom()
+        Task {
+            await lookForReturn()
+            guard !inRoom, returnable?.code == r.code, !WatchLobby.isUp else { return }
+            openInvite(code: r.code, model: model)
+        }
+    }
+
+    /// 在自己的等候室里、等的就是这个人（按账户）
+    func isWaiting(for uid: String?) -> Bool {
+        guard phase == .lobby, !started, let uid else { return false }
+        return invited.contains { $0.id == uid }
     }
 
     /// 等候室里点了「开始播放」（from：从哪儿开始，秒）。房间已经开始了就直接进去跟上大家
@@ -588,7 +754,10 @@ final class WatchParty {
     }
 
     private func leaveQuietly() {
-        if inRoom { sendJSON(["t": aloneHost ? "end" : "bye"]) }
+        if inRoom {
+            sendJSON(["t": aloneHost ? "end" : "bye"])
+            forgetRoom(code)
+        }
         teardown()
     }
 
@@ -596,9 +765,13 @@ final class WatchParty {
         if phase == .watching, let p = player {
             // 正停着等大家准备、等人缓冲：自己接着放（不会因为房间没了一直停着）
             let waiting = !state.playing && (preparing || state.cause == "wait")
+            let front = !systemHeld && (UIApplication.shared.applicationState == .active || offscreenOK)
             // 房间在放、这边正停着对齐（跳到位了、等着到点开播）：也接着放（以前这一刻房间没了，播放器就一直停在那儿，要自己再按一下）
-            let aligning = state.playing && planning && !systemHeld && (UIApplication.shared.applicationState == .active || pipActive)
-            if waiting || aligning { p.play() }
+            let aligning = state.playing && planning && front
+            // 片源还没准备好（刚进来、还在加载）：不用等大家了，好了自己放起来（以前加载画面一直停着，只能取消重来）
+            let loading = (p.currentItem?.status != .readyToPlay || PlayerCoordinator.shared.isPreparingStart)
+                && (state.playing || PlayerLoadingOverlay.shared.isShowing) && front
+            if loading { PlayerCoordinator.shared.releaseHold() } else if waiting || aligning { p.play() }
         }
         socketGen += 1
         joinWatchdog?.cancel()
@@ -636,6 +809,12 @@ final class WatchParty {
         disconnectedSince = nil
         ownRequest = nil
         attachedPath = nil
+        syncedPath = nil
+        soloPause = nil
+        offlineOp = false
+        rejoin = nil
+        loosened = false
+        crossInvite = nil
         holdJoin = false
         if loadingNotice {
             loadingNotice = false
@@ -807,22 +986,38 @@ final class WatchParty {
         let since = disconnectedSince ?? Date()
         disconnectedSince = since
         let gone = Date().timeIntervalSince(since)
-        // 断了 90 秒还连不上：算了（房间那边过 60 秒也当你走了）
-        if gone > 90 {
+        // 还没进去过、一直连不上：90 秒算了。已经在里面的接着试，最多半小时：房间结束以前服务器一直让来过的设备回来，
+        // 连上就跟上大家（以前也是 90 秒就散了：过一段隧道、断一会儿网就被请出去，App 里也没有回去的地方）
+        if gone > (meID == nil ? 90 : 1800) {
             fail(.network)
             return
         }
-        reconnecting = true
+        if gone > 90 { loosen() } else { reconnecting = true }
         WatchOverlay.shared.update()
         reconnectTask?.cancel()
-        // 房间那边 60 秒内回来不算离开：这段时间 1 秒、然后每 3 秒试一次（以前 1、2、4、8、15 秒，断 20 秒可能还要再等 15 秒）；之后 8 秒。
-        // 网络一回来（NetworkAuto）马上连，不等
-        let delay: Double = gone < 1 ? 1 : (gone < 60 ? 3 : 8)
+        // 房间那边 60 秒内回来不算离开：这段时间 1 秒、然后每 3 秒试一次（以前 1、2、4、8、15 秒，断 20 秒可能还要再等 15 秒）；
+        // 之后 8 秒，断了 5 分钟以上 20 秒。网络一回来（NetworkAuto）马上连，不等
+        let delay: Double = gone < 1 ? 1 : (gone < 60 ? 3 : (gone < 300 ? 8 : 20))
         reconnectTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(delay))
             guard let self, !Task.isCancelled, self.inRoom else { return }
             self.connect()
         }
+    }
+
+    /// 断了 90 秒还没连上：说一声、不再一直挂着「正在重新连接」，后台接着试，连上了照常跟上大家。
+    /// 正停着等房间的（等大家准备好、等人缓冲、换过片源还没对上）自己先放起来；人按了暂停的不动
+    private func loosen() {
+        guard !loosened else { return }
+        loosened = true
+        reconnecting = false
+        guard phase == .watching else { return }
+        toast(L("和一起看的连接断开了。你可以先继续看，连上以后会跟上大家。"))
+        let waiting = preparing || (!state.playing && state.cause == "wait")
+        guard let p = player, !systemHeld, waiting || (state.playing && armedAt == nil) else { return }
+        if waiting { state = PlayState(playing: true, pos: state.pos, at: serverNow(), cause: "resume", seq: state.seq) }
+        syncLoadingNotice()
+        drivePlay(p)
     }
 
     /// 网络回来了（NetworkAuto）：断着的话马上重连，不等下一次重试
@@ -834,6 +1029,8 @@ final class WatchParty {
 
     private func fail(_ e: WatchError) {
         let wasWatching = phase == .watching
+        // 结束了、过期了：没有可回去的；只是连不上的留着（下次打开 App、详情页上还能回去）
+        if [.ended, .expired, .notFound].contains(e) { forgetRoom(code) }
         teardown()
         if wasWatching {
             showNotice(e == .network ? L("已断开与一起看的连接。你可以继续观看。") : e == .ended ? L("这次一起看已结束。你可以继续观看。") : (e.errorDescription ?? L("已离开一起看。")))
@@ -902,8 +1099,10 @@ final class WatchParty {
         switch t {
         case "welcome":
             let again = meID != nil
+            let old = Rejoin(before: state, unheard: pendingID, long: loosened), mine = media
             connected = true
             reconnecting = false
+            loosened = false
             disconnectedSince = nil
             let you = o["you"] as? [String: Any]
             meID = you?["id"] as? String
@@ -929,6 +1128,7 @@ final class WatchParty {
             joinWatchdog?.cancel()
             joinWatchdog = nil
             if phase == .joining { phase = .lobby }
+            rememberRoom()
             // 第一次进来：收件箱里的这一条这时才收起（以前点「加入」就收，加入没成的话就再也找不回来）
             if !again, let c = code { WatchInboxStore.shared.joined(code: c) }
             // 房间已经在放 / 在准备开播：直接进播放器跟上大家（加入页按住时先留在加入页放波纹，见 holdJoin）
@@ -942,7 +1142,15 @@ final class WatchParty {
                 // 断线期间房间换了集：跟上房间这一集（以前停在旧的那集上，操作还会把大家拉到旧那集的位置）。
                 // 只在重新连上时做：第一次进来由上面的 enterPlayer 开播放器（等候室收起以后）。以前第一次进来这里也开一遍——
                 // 等候室还没收完就去弹播放器，收完又开一遍：片子准备两次，触感、统计都多记一次
-                if again, let m = media, attachedPath != m.path, let model { PlayerCoordinator.shared.follow(request(for: m), model: model) }
+                if again, let m = media, attachedPath != m.path {
+                    if let mine, alone, mine.path == attachedPath, mine.seriesPath != nil, mine.seriesPath == m.seriesPath {
+                        catchUpEpisode(mine, long: old.long)
+                    } else if let model {
+                        PlayerCoordinator.shared.follow(request(for: m), model: model)
+                    }
+                } else if again {
+                    rejoin = old
+                }
                 align()
                 reportLoadedIfReady()
             }
@@ -977,6 +1185,9 @@ final class WatchParty {
             let by = o["by"] as? [String: Any]
             media = m
             started = true
+            rememberRoom()
+            // 自己换的集、后面还跟着自己的一下（见 catchUpEpisode）：等那一下的回声，不先停到开头
+            if pendingID != nil, attachedPath == m.path, (by?["id"] as? String) == meID, Self.nowMS() - pendingSince < 3000 { return }
             pendingID = nil
             state = Self.state(from: o["state"] as? [String: Any])
             stateFresh = true
@@ -1067,6 +1278,7 @@ final class WatchParty {
         case "ended":
             let by = (o["by"] as? [String: Any])?["name"] as? String
             let wasWatching = phase == .watching
+            forgetRoom(code)
             teardown()
             if wasWatching {
                 showNotice(by.map { L("\($0) 结束了一起看。你可以继续观看。") } ?? L("这次一起看已结束。你可以继续观看。"))
@@ -1151,7 +1363,8 @@ final class WatchParty {
     /// 换上片源之前问：一起看里放这一集从哪儿开始。nil = 不归一起看管，照常。
     /// 一起看时一律先停着（hold）：片源好了由这里按房间的时间线对齐、到点开播（各家加载快慢不一，不让播放器自己先放起来）
     func startPoint(for req: PlayRequest) -> (pos: Double, hold: Bool)? {
-        guard phase == .watching, let m = media else { return nil }
+        // 断了很久、正自己看自己的（loosened）：照平常放，不停着等房间
+        guard phase == .watching, !loosened, let m = media else { return nil }
         if req.path == m.path { return (expected(), true) }
         // 自己换到同一部剧的另一集（「下一集」、播完接着放）：大家从这一集开头一起开始
         if let s = req.seriesPath, s == m.seriesPath { return (0, true) }
@@ -1171,7 +1384,8 @@ final class WatchParty {
                                kind: "episode", seriesPath: s, episode: request.episode)
                 media = nm
                 pendingID = nil
-                state = PlayState(playing: false, pos: 0, at: serverNow(), byID: meID, cause: "media", seq: state.seq)
+                // 断了很久、自己看自己的：自己接着放，连上以后再说（见 catchUpEpisode）
+                state = PlayState(playing: loosened, pos: 0, at: serverNow(), byID: meID, cause: "media", seq: state.seq)
                 sendJSON(["t": "media", "media": Self.json(nm)])
             } else if wireTitle(request) != m.title {
                 // 在一起看的播放器里开始看别的片子（半折面板的「继续观看」）：离开这次一起看（别人接着看原来那部）
@@ -1199,6 +1413,7 @@ final class WatchParty {
         relearnUsed = false
         localSeek = false
         planCut = false
+        offlineOp = false
         seen = []
         resetDrift()
         loadStartLatency()
@@ -1206,11 +1421,11 @@ final class WatchParty {
             // 系统停的（切到后台、来电）不是人按的
             let info = note.userInfo?[AVPlayer.rateDidChangeReasonKey]
             let reason = (info as? AVPlayer.RateDidChangeReason)?.rawValue ?? (info as? String)
-            // 放不下去了（网络断、出错，系统自己停的）也不是人按的：以前当成「某某 暂停了」发给大家，所有人跟着停
-            let system = reason == AVPlayer.RateDidChangeReason.appBackgrounded.rawValue
+            let interrupted = reason == AVPlayer.RateDidChangeReason.appBackgrounded.rawValue
                 || reason == AVPlayer.RateDidChangeReason.audioSessionInterrupted.rawValue
-                || reason == AVPlayer.RateDidChangeReason.setRateFailed.rawValue
-            Task { @MainActor in self?.rateChanged(system: system) }
+            // 放不下去了（网络断、出错，系统自己停的）也不是人按的：以前当成「某某 暂停了」发给大家，所有人跟着停
+            let system = interrupted || reason == AVPlayer.RateDidChangeReason.setRateFailed.rawValue
+            Task { @MainActor in self?.rateChanged(system: system, interrupted: interrupted) }
         }
         controlObs = p.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
             Task { @MainActor in self?.controlChanged() }
@@ -1237,9 +1452,25 @@ final class WatchParty {
         // 加载画面是换片源时重新盖上的（提示清空了）：要的话重新写上
         loadingNotice = false
         syncLoadingNotice()
-        // 先停着：片源好了按房间的时间线对齐、到点开播
-        drivePause(p)
+        // 先停着：片源好了按房间的时间线对齐、到点开播（断了很久的自己放自己的，不停）
+        if loosened { wantPlaying = true } else { drivePause(p) }
         WatchOverlay.shared.update()
+    }
+
+    /// 在等的时候手机不自动锁屏：加入中、等候室里、房间停着等别人接着放（系统只在片子正在放的时候不锁屏）。
+    /// 以前等着等着屏幕黑了，连接跟着断：对方开始了、接着放了，这边不知道，开头没看到。连着 20 分钟就放开，免得忘了关一直耗电
+    private func keepAwake() {
+        let want = phase == .joining || phase == .lobby || (phase == .watching && !state.playing && !alone)
+        guard want != waitingAwake else { return }
+        waitingAwake = want
+        awakeTask?.cancel()
+        awakeTask = nil
+        UIApplication.shared.isIdleTimerDisabled = want
+        guard want else { return }
+        awakeTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(20 * 60))
+            if !Task.isCancelled { UIApplication.shared.isIdleTimerDisabled = false }
+        }
     }
 
     /// 画中画开着 / 关了：画中画时一起看的那一层不显示，同步照旧
@@ -1288,7 +1519,11 @@ final class WatchParty {
                 // 播放器关了：那一句（「某某结束了一起看」）不再留在 App 上面
                 self.noticeTask?.cancel()
                 self.notice = nil
-                if self.phase == .watching { self.leave() }
+                if self.phase == .watching {
+                    self.leave()
+                    // 一起看的时候收到的别的邀请：现在再问
+                    WatchInboxStore.shared.sheetClosed()
+                }
                 WatchOverlay.shared.update()
             }
         }
@@ -1297,7 +1532,10 @@ final class WatchParty {
                 guard let self, self.inRoom else { return }
                 // 回到前台：连接断了马上重连（连着的话重新校几次时）；播放器跟上大家。
                 // 被系统停过、回来时已经在放了（锁屏上点了播放、打断结束自己接着放）：当成该放，不当人按的发出去（以前会把大家拉回被打断的位置）
-                if self.systemHeld, let p = self.player, p.rate != 0 { self.wantPlaying = true }
+                if self.systemHeld, let p = self.player, p.rate != 0 {
+                    self.wantPlaying = true
+                    self.resumeRoomIfAlone(p)
+                }
                 self.systemHeld = false
                 if !self.connected, self.code != nil {
                     self.reconnectTask?.cancel()
@@ -1363,11 +1601,12 @@ final class WatchParty {
     private var canSendLocal: Bool {
         guard phase == .watching, connected, let p = player, p.currentItem?.status == .readyToPlay,
               attachedPath == media?.path, let a = armedAt, Self.nowMS() - a > 600 else { return false }
-        return UIApplication.shared.applicationState == .active || pipActive
+        return UIApplication.shared.applicationState == .active || offscreenOK
     }
 
-    /// 播放器的速度变了：和这边让它做的一致是自己的回声；不一致才是人按的
-    private func rateChanged(system: Bool) {
+    /// 播放器的速度变了：和这边让它做的一致是自己的回声；不一致才是人按的。
+    /// system：系统停的；interrupted：其中锁屏、切走、来电这几种（另一种是出错放不下去，过一会儿自己会恢复）
+    private func rateChanged(system: Bool, interrupted: Bool) {
         guard phase == .watching, let p = player else { return }
         let playing = p.rate != 0
         // 一起看时大家都是正常速度：在播放器里选了别的速度，收到通知就改回来（等下一拍再改的话，这一会儿里多走的那一点要一直差着）
@@ -1384,11 +1623,91 @@ final class WatchParty {
                 systemHeld = true
                 // 这边也当它停着：回到前台时 align() 看到「该停、确实停着」就不会当成人按的暂停发出去，而是对齐、到点跟上大家
                 wantPlaying = false
+                if interrupted { pauseRoomIfAlone(p) }
             }
             return
         }
         guard armedAt != nil else { return }
         noteLocal(seek: false)
+    }
+
+    /// 锁屏、切走、来电把播放器停了，房间里又只有自己：房间也停在这儿（没有别人在看）。以前什么都不说，房间照走——
+    /// 回来时跳到半分钟、几分钟以后，离片尾近的直接当成放完了：剧集跳下一集、电影关掉，进度也清掉。
+    /// 断着的时候说不了，重新连上时补（见 rejoined）
+    private func pauseRoomIfAlone(_ p: AVPlayer) {
+        guard alone, connected, state.playing, syncedPath != nil, syncedPath == media?.path else { return }
+        let pos = p.currentTime().seconds
+        guard pos.isFinite else { return }
+        cancelPlan()
+        command("pause", pos: pos, playing: false)
+        soloPause = state.id
+    }
+
+    /// 系统又接着放了（打断结束、在锁屏上按了播放）：房间是因为这边被系统停下才停的，也接着放
+    private func resumeRoomIfAlone(_ p: AVPlayer) {
+        guard let id = soloPause else { return }
+        soloPause = nil
+        let pos = p.currentTime().seconds
+        guard connected, !state.playing, state.id == id, pos.isFinite else { return }
+        command("play", pos: pos, playing: true)
+    }
+
+    /// 断着的时候自己接到了下一集，房间里又没有别人：房间跟着换到这一集（以前被拉回上一集）
+    private func catchUpEpisode(_ mine: Media, long: Bool) {
+        media = mine
+        rememberRoom()
+        sendJSON(["t": "media", "media": Self.json(mine)])
+        stateFresh = false
+        guard long, let p = player, p.currentTime().seconds.isFinite else {
+            // 刚断一会儿：播放器还停在开头等着，照平常换集那样（准备好了一起放）
+            state = PlayState(playing: false, pos: 0, at: serverNow(), byID: meID, cause: "media", seq: state.seq)
+            return
+        }
+        // 断了很久，自己已经在看了：从自己这儿接着
+        syncedPath = mine.path
+        wantPlaying = p.rate != 0
+        command(wantPlaying ? "play" : "pause", pos: p.currentTime().seconds, playing: wantPlaying)
+    }
+
+    /// 断过、重新连上了，播放器还开着、片源好着：这边断着时动过的，和房间对一下
+    private func rejoined(_ p: AVPlayer, _ r: Rejoin) {
+        guard !preparing else { return }
+        let before = r.before, unheard = r.unheard
+        let playing = p.rate != 0
+        // 房间里没有别人，现在这条时间线也不是别人按出来的（还是原来那一条、自己按的，或者服务器自己定的：等够了先放、
+        // 人都断着时停在那一刻）：房间跟着自己。别人按了暂停再走的：照房间的来
+        let untouched = state.byID == nil || state.seq == before.seq
+            || (state.id != nil && (state.id == before.id || state.id == unheard))
+        if alone, syncedPath != nil, syncedPath == media?.path, untouched {
+            let pos = p.currentTime().seconds
+            guard pos.isFinite else { return }
+            stateFresh = false
+            wantPlaying = playing
+            guard playing != state.playing || abs(pos - expected()) > 0.5 else { return }
+            command(playing ? "play" : "pause", pos: pos, playing: playing)
+            if !playing, systemHeld { soloPause = state.id }
+            return
+        }
+        // 换过片源的（断网时出错恢复过）：播放器放着、停着不是人按的
+        guard armedAt != nil, !systemHeld else { return }
+        // 断着的时候两边按了一样的（都按了暂停、都按了播放）：不用再说，位置照房间的。
+        // 不然下一步 align() 会当成人刚按的，照自己断着时的旧位置发「跳到」，把大家拉走
+        guard playing != state.playing else {
+            wantPlaying = playing
+            return
+        }
+        // 断着的时候按过播放 / 暂停，或者按的那一下正好丢在断掉的连接里
+        let lost = unheard != nil && unheard != state.id && before.byID == meID && before.playing == playing
+        guard playing != wantPlaying || lost else { return }
+        if r.long {
+            // 断了很久，这期间是自己看自己的：不拿来停下大家。自己停着的先停着，按播放就跟上大家；自己放着、大家停着的跟着停
+            if !playing { systemHeld = true }
+            wantPlaying = playing
+        } else {
+            // 接下来 align() 当成人按的发出去。位置照房间现在的——以前照自己断着时停的那个旧位置发，所有人被停下、还被拉回几十秒
+            offlineOp = true
+            wantPlaying = state.playing
+        }
     }
 
     /// 片子的时间跳了：自己让它跳的（落在目标附近）不算；别的是人拖了进度条、按了快进快退
@@ -1435,8 +1754,8 @@ final class WatchParty {
         cancelPlan()
         localTask?.cancel()
         // 停下：等 120 毫秒再看（播放器出错、恢复时自己停的那一下，系统那边会先说是系统停的）；
-        // 画中画里等 0.5 秒（关掉画中画时系统会先停一下，那不是暂停给大家看的）
-        let wait = seek ? 280 : (pipActive ? 500 : 120)
+        // 画中画里、投到电视上等 0.5 秒（关掉画中画、断开投屏时系统会先停一下，那不是暂停给大家看的）
+        let wait = seek ? 280 : (offscreenOK ? 500 : 120)
         localTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(wait))
             guard let self, !Task.isCancelled else { return }
@@ -1450,6 +1769,7 @@ final class WatchParty {
             holdUntil = 0
             localSeek = false
             planCut = false
+            offlineOp = false
             return
         }
         let playing = p.rate != 0
@@ -1466,9 +1786,10 @@ final class WatchParty {
             return
         }
         holdUntil = 0
-        let sought = localSeek, cut = planCut
+        let sought = localSeek, cut = planCut, offline = offlineOp
         localSeek = false
         planCut = false
+        offlineOp = false
         let pos = p.currentTime().seconds
         guard pos.isFinite else { return }
         // 播到片尾自己停下的不算「暂停」（接下来是换下一集或者关掉）
@@ -1476,9 +1797,11 @@ final class WatchParty {
             wantPlaying = false
             return
         }
-        let wasHeld = systemHeld
         // 被系统停着（出错恢复、来电、放弃恢复）、现在还停着：不是人按的暂停，不发给大家
-        if wasHeld, !playing { return }
+        if systemHeld, !playing { return }
+        // 播放器一放起来 systemHeld 就清掉了（见 controlChanged），比收齐这一下早：刚清掉的也算。以前没算上——来电只在顶上
+        // 出一条（没离开 App）时，挂了电话接着放，大家都被拉回打断的地方
+        let wasHeld = systemHeld || (!sought && Self.nowMS() - unheldAt < 1500)
         // 这边正在对齐（播放器是这边停下的，不是人按的暂停）、房间在放的时候拖了进度条：发「跳到」，大家从那儿接着放；
         // 自己下一拍照新的时间线对齐、到点开播。以前照「播放器停着」发了「暂停」——拖一下，所有人都停在那儿
         if !playing, cut, state.playing {
@@ -1509,8 +1832,9 @@ final class WatchParty {
         } else {
             return
         }
-        // 被系统停过、房间也停着时按「播放」：从房间停的地方放（这边还停在被打断时的位置）
-        command(cause, pos: wasHeld && cause == "play" ? expected() : pos, playing: playing)
+        // 被系统停过、房间也停着时按「播放」：从房间停的地方放（这边还停在被打断时的位置）；断着的时候按的：照房间现在的位置
+        let follows = (wasHeld && cause == "play") || (offline && cause != "seek")
+        command(cause, pos: follows ? expected() : pos, playing: playing)
     }
 
     /// 播放器自己停下的（恢复不了、问「重试 / 关闭」）：不是人按的暂停，不发给大家
@@ -1537,9 +1861,11 @@ final class WatchParty {
         switch p.timeControlStatus {
         case .playing:
             // 被系统停过、现在又在放了（打断结束、出错恢复好了）：不再按着，下一拍跟上大家（以前要回到前台才跟）
-            if systemHeld, UIApplication.shared.applicationState == .active || pipActive {
+            if systemHeld, UIApplication.shared.applicationState == .active || offscreenOK {
                 systemHeld = false
+                unheldAt = Self.nowMS()
                 wantPlaying = true
+                resumeRoomIfAlone(p)
             }
             bufferTask?.cancel()
             bufferArmed = false
@@ -1582,8 +1908,9 @@ final class WatchParty {
             let wait = max(500, 2500 - (now - (waitingSince ?? now)))
             bufferTask = Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(Int(wait)))
+                // 房间里只有自己：没有人要等，不用说（好了以后房间跟着自己，见 leadAlone）
                 guard let self, !Task.isCancelled, let p = self.player, p.timeControlStatus == .waitingToPlayAtSpecifiedRate,
-                      self.state.playing, !self.localBuffering, self.connected else { return }
+                      self.state.playing, !self.localBuffering, self.connected, !self.alone else { return }
                 let pos = p.currentTime().seconds
                 self.localBuffering = true
                 // 到点开播以后一直没放起来：算没对上（等数据等晚的）
@@ -1615,6 +1942,10 @@ final class WatchParty {
         let now = Self.nowMS()
         // 人正在按（收齐了才发）：不去动播放器
         if now < holdUntil { return }
+        if let r = rejoin {
+            rejoin = nil
+            rejoined(p, r)
+        }
         // 在等数据：房间知道了（大家在等）；这边不去停它，数据到了再说。
         // 房间已经在别处放了（有人拖了进度条、等够了大家先放了）：不再等旧位置的数据，直接跟过去
         // （以前要等旧位置下好、放一下才跳过去，跳过去再卡，又让大家等一次）。刚跟过、又卡在新位置的：先等一等这儿的数据
@@ -1633,6 +1964,7 @@ final class WatchParty {
         let cur = p.currentTime().seconds
         guard cur.isFinite else { return }
         noteSeen(cur, playing: p.rate != 0, at: now)
+        if abs(cur - expected()) < 0.5 { syncedPath = media?.path }
         let wasArmed = armedAt != nil
         if !wasArmed { armedAt = now }
         // 播放器的放 / 停和这边让它做的不一样：是人刚按的（通知还在路上）——当人的操作处理，不把它拉回去
@@ -1654,7 +1986,9 @@ final class WatchParty {
             return
         }
         // 切到别的 App（没开画中画）、系统停了（来电）：不在后台把片子放起来；回到前台再跟上
-        if (UIApplication.shared.applicationState != .active && !pipActive) || systemHeld { return }
+        if (UIApplication.shared.applicationState != .active && !offscreenOK) || systemHeld { return }
+        // 房间里只有自己：没有要跟的人，房间跟着自己走
+        if leadAlone(p, item, cur: cur, now: now) { return }
         // 房间这一集快放完了：在放的让它自己放到头——放到头才会接下一集、记成看完（以前提前半秒把大家都停住，谁也到不了片尾，
         // 连续剧不会接下一集）。停在了片尾前面的（在后台、被系统停过、落后太多），房间已经过了片尾：照放完处理
         let dur = item.duration.seconds
@@ -1743,6 +2077,35 @@ final class WatchParty {
         guard (justBroke && off > 0.12 && since >= cool) || (steady && since >= max(8000, cool)) else { return }
         // 只在对齐不用等数据时才动：要跳去的那一格还没下好的话，跳过去又要卡一下——不如先差着接着放，下好了再对
         if jumpIsCheap(item, cur: cur, drift: d) { startOnTime(p) }
+    }
+
+    /// 房间里只有自己：房间的时间线跟着自己走。卡过、出错恢复过以后落在后面的，把时间线挪到自己这儿，不往前跳；
+    /// 小的差不管，不为它停下重对。以前照房间的位置追：卡 25 秒就少看 25 秒，离片尾近的还会当成放完了。
+    /// 返回 true：这一拍到这儿为止（没在放的返回 false：照挪过的时间线到点开播）
+    private func leadAlone(_ p: AVPlayer, _ item: AVPlayerItem, cur: Double, now: Double) -> Bool {
+        guard alone, syncedPath != nil, syncedPath == media?.path, !planning, !stateFresh, seeksInFlight == 0 else { return false }
+        // 片尾那两秒照常（放到头、接下一集）
+        let dur = item.duration.seconds
+        if dur.isFinite, dur > 0, cur >= dur - 2 { return false }
+        let moving = p.rate != 0
+        if moving {
+            // 在等数据：等它好了再说
+            guard p.timeControlStatus == .playing else { return true }
+            // 刚到点开播、还没真的走起来（最多等 4 秒）
+            if let f = firedAt {
+                if cur - firedPos < 0.2, now - f < 4000 { return true }
+                firedAt = nil
+                misses = 0
+                aim = 0
+            }
+            wantPlaying = true
+        }
+        if abs(cur - expected()) > 0.5 {
+            command("seek", pos: cur, playing: true)
+            resetDrift()
+        }
+        if moving { setSync(cur - expected()) }
+        return moving
     }
 
     /// 对齐、到点开播：挑一个稍后的服务器时刻（来得及先跳到那一格；房间定好了将来的时刻就用它），先停下精确跳过去，
@@ -1887,7 +2250,7 @@ final class WatchParty {
             return
         }
         // 切到别的 App 了（没开画中画）、被系统停着：不在后台放起来，回来再对齐
-        guard UIApplication.shared.applicationState == .active || pipActive, !systemHeld else {
+        guard UIApplication.shared.applicationState == .active || offscreenOK, !systemHeld else {
             planning = false
             return
         }

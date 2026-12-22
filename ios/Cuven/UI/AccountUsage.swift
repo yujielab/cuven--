@@ -394,6 +394,7 @@ struct UsageInsightsCard: View {
                     .padding(.top, 20)
                 cacheRow
                     .padding(.top, 12)
+                GoneDownloads()
             }
             .padding(.horizontal, AccountMetrics.inset)
             .padding(.top, 18)

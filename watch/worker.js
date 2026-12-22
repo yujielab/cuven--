@@ -45,8 +45,12 @@ const MAX_AGE = 12 * 3600_000;        // 一个房间最长 12 小时
 const EMPTY_GRACE = 10 * 60_000;      // 人都走了 10 分钟后清掉
 const AWAY_GRACE = 60_000;            // 掉线 60 秒内回来不算离开
 const LIVE_MAX = 40_000;              // 40 秒没有心跳（App 每 10 秒一次）的连接：开播、换集时不等它（挂在后台、早就断了只是还没关）
+const BEAT_KEEP = 15_000;             // 心跳隔 15 秒以上才记一次
+const BEAT_SLACK = 10_000;            // 所以「最后在的时候」照记着的那次再加 10 秒
 const SEEN_KEEP = 32;                 // 进来过的设备最多记 32 台
 const WAIT_MAX = 10_000;              // 有人缓冲：大家最多等 10 秒
+const WAIT_ALL_MAX = 3 * 60_000;      // 连着的人一个都没好：没有「大家」可以先放，接着等，最多 3 分钟
+const WAIT_LATE = 3000;               // 这样等到第一个人好了：再给别人 3 秒
 // 同一个人 5 分钟内最多让大家等 2 次，再卡就不等了（自己追）。用户要求 2026-12-20「不要频繁对齐互相卡顿」：以前 2 分钟 3 次，
 // 一个人网络不好，所有人一会儿停一下。App 那边卡住 2.5 秒以上才说「在缓冲」（以前 0.6 秒），短的自己跟上
 const WAIT_BUDGET = 2;
@@ -660,11 +664,18 @@ export class WatchRoom {
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
     // 同一台设备重连：旧的那条关掉（不算离开）
+    let before = 0;
     for (const old of this.ctx.getWebSockets(key)) {
-      try { old.serializeAttachment({ ...(old.deserializeAttachment() || {}), replaced: true }); old.close(4001, 'replaced'); } catch {}
+      try {
+        const a = old.deserializeAttachment() || {};
+        if (!a.left && !a.replaced) before = Math.max(before, a.seenAt || a.joined || 0);
+        old.serializeAttachment({ ...a, replaced: true });
+        old.close(4001, 'replaced');
+      } catch {}
     }
     this.ctx.acceptWebSocket(server, [key]);
-    server.serializeAttachment({ id: key, uid: String(user.id), name: user.name, buffering: false, hello: false, joined: Date.now() });
+    // before：顶掉的那条最后一次心跳（见 freezeIfUnwatched）
+    server.serializeAttachment({ id: key, uid: String(user.id), name: user.name, buffering: false, hello: false, joined: Date.now(), ...(before ? { before } : {}) });
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -689,8 +700,8 @@ export class WatchRoom {
         let changed = false;
         const rtt = Number(msg.r);
         if (msg.r != null && Number.isFinite(rtt) && rtt >= 0 && rtt < 10_000 && Math.abs((me.rtt ?? -1e9) - rtt) >= 10) { next.rtt = Math.round(rtt); changed = true; }
-        // 最后一次心跳（开播、换集时不等早就没动静的连接）：隔 15 秒以上才记一次
-        if (!me.seenAt || now - me.seenAt >= 15_000) { next.seenAt = now; changed = true; }
+        // 最后一次心跳（开播、换集时不等早就没动静的连接；都没动静了时间线停在那时）：隔 15 秒以上才记一次
+        if (!me.seenAt || now - me.seenAt >= BEAT_KEEP) { next.seenAt = now; changed = true; }
         const d = Number(msg.d);
         if (msg.d === null && me.drift != null) { delete next.drift; changed = true; }
         else if (msg.d != null && Number.isFinite(d) && Math.abs(d) < 3_600_000 && Math.round(d) !== me.drift) { next.drift = Math.round(d); changed = true; }
@@ -710,6 +721,9 @@ export class WatchRoom {
         const wasInvited = !!this.invited[uid];
         if (wasInvited) delete this.invited[uid];
         this.seen[me.id] = now;
+        const idle = this.freezeIfUnwatched(me, now);
+        delete this.room.emptyAt;
+        delete me.before;
         const ids = Object.keys(this.seen);
         if (ids.length > SEEN_KEEP) for (const k of ids.sort((x, y) => this.seen[x] - this.seen[y]).slice(0, ids.length - SEEN_KEEP)) delete this.seen[k];
         ws.serializeAttachment({ ...me, hello: true, seenAt: now });
@@ -718,6 +732,7 @@ export class WatchRoom {
         const chat = (await this.ctx.storage.get('chat')) || [];
         this.send(ws, { t: 'welcome', you: { id: me.id, uid: me.uid || me.id, name: me.name }, room: this.publicRoom(), members: await this.memberList(true), invited: Object.values(this.invited), state: this.state, chat, s: now });
         this.broadcast({ t: 'member', ev: back ? 'back' : 'join', member: await this.memberCard(me, true) }, ws);
+        if (idle) this.broadcast({ t: 'state', state: this.state }, ws);
         await this.schedule();
         // 被 @ 邀请的人进来了：他所有设备上的那条邀请都收起来（App 自己也会收；这里兜底，比如从邀请链接进来的）
         if (wasInvited) await this.clearInbox(uid);
@@ -738,8 +753,7 @@ export class WatchRoom {
         if (!this.wait || !this.wait.load || !this.wait.ids.includes(me.id)) return;
         if (msg.path && this.room.media && msg.path !== this.room.media.path) return;
         this.wait.ids = this.wait.ids.filter(x => x !== me.id);
-        if (!this.wait.ids.length) await this.resume('resume');
-        else await this.persist();
+        await this.oneReady(now);
         return;
       }
       case 'play':
@@ -790,8 +804,7 @@ export class WatchRoom {
           }
         } else if (bw) {
           bw.ids = bw.ids.filter(x => x !== me.id);
-          if (!bw.ids.length) await this.resume('resume');
-          else await this.persist();
+          await this.oneReady(now);
         }
         return;
       }
@@ -858,6 +871,8 @@ export class WatchRoom {
       this.wait.ids = this.wait.ids.filter(x => x !== me.id);
       if (!this.wait.ids.length) await this.resume('resume');
     }
+    // 这一下以后没有别人连着了：记下什么时候开始没人在看（60 秒后还没人回来，时间线停在这一刻，见 freezeIfEmpty；有人回来就作废）
+    if (!this.members().some(m => m.id !== me.id)) this.room.emptyAt = lastHeard(me, Date.now());
     await this.persist();
     this.broadcast({ t: 'member', ev: 'away', member: { id: me.id, name: me.name } });
     await this.schedule();
@@ -895,13 +910,40 @@ export class WatchRoom {
     await this.persist();
   }
 
-  /** 人都走了（没有连着的、也没有掉线等着回来的）：时间线停在现在的位置。
-   *  以前接着「放」，后来进来的人（还在邀请有效期里）一进来就跳到几十分钟以后 */
+  /** 又有一个人好了：都好了就一起放。10 秒早就过了、一个都没好才接着等到现在的（见 alarm）：再给别人 3 秒，
+   *  只慢一两秒的那位不至于还是错过开头 */
+  async oneReady(now) {
+    if (!this.wait.ids.length) return this.resume('resume');
+    if (this.wait.over) {
+      delete this.wait.over;
+      this.wait.until = now + WAIT_LATE;
+      await this.persist();
+      return this.schedule();
+    }
+    return this.persist();
+  }
+
+  /** 人都走了（没有连着的、也没有掉线等着回来的）：时间线停在最后一个人断开的那一刻。
+   *  以前接着「放」，后来进来的人（还在邀请有效期里）一进来就跳到几十分钟以后；后来停在 60 秒等完的那一刻，
+   *  一个人看着、手机一锁就断开的，回来平白少看一分钟 */
   freezeIfEmpty() {
     if (this.members().length || Object.keys(this.away).length || !this.state || !this.state.playing) return;
-    const now = Date.now();
+    const now = Math.min(this.room.emptyAt || Infinity, Date.now());
     this.wait = null;
     this.setState({ playing: false, pos: clampPos(expected(this.state, now)), at: now, by: null, cause: 'pause' });
+  }
+
+  /** 有人连上时：房间说「在放」，可一分钟以上没有一台设备有心跳——都锁了屏、App 被系统挂起，连接却还挂着没断
+   *  （两个人约好歇一会儿，各自锁屏）。其实没人在看：停在最后还有人的那一刻，不让回来的人少看这一段 */
+  freezeIfUnwatched(me, now) {
+    if (this.room.test || this.wait || !this.state || !this.state.playing) return false;
+    let last = Math.max(this.room.emptyAt || 0, me.before || 0, this.state.at || 0);
+    for (const a of this.members()) if (a.id !== me.id) last = Math.max(last, a.seenAt || a.joined || 0);
+    for (const a of Object.values(this.away)) last = Math.max(last, a.until - AWAY_GRACE);
+    if (now - last < AWAY_GRACE) return false;
+    const at = this.room.emptyAt === last ? last : last + BEAT_SLACK;
+    this.setState({ playing: false, pos: clampPos(expected(this.state, at)), at, by: null, cause: 'pause' });
+    return true;
   }
 
   /** 一起开始要留多久（毫秒）：最慢那台的单程（来回的一半）再加 120 毫秒余量，150～800 */
@@ -966,7 +1008,19 @@ export class WatchRoom {
       this.room = null;
       return;
     }
-    if (this.wait && now >= this.wait.until) await this.resume('timeout');
+    if (this.wait && now >= this.wait.until) {
+      // 连着的人一个都没好（冷片源、同一个源站慢）：没有「大家」可以先放，接着等，有一个好了再给别人 3 秒就放（最多 3 分钟）。
+      // 以前照样「先放」：谁也没在看，开头就这么过去了
+      const live = this.members().filter(a => now - (a.seenAt || a.joined || 0) < LIVE_MAX);
+      const since = this.wait.since || (this.wait.since = this.wait.until - WAIT_MAX);
+      if (live.length && live.every(a => this.wait.ids.includes(a.id)) && now - since < WAIT_ALL_MAX) {
+        this.wait.until = now + 1500;
+        this.wait.over = true;
+        await this.persist();
+      } else {
+        await this.resume('timeout');
+      }
+    }
     let changed = false;
     for (const [id, a] of Object.entries(this.away)) {
       if (now >= a.until) {
@@ -1076,6 +1130,12 @@ export class WatchRoom {
       try { ws.send(s); } catch {}
     }
   }
+}
+
+/** 这台设备最后在的时候：连接刚断开就是现在；40 秒没有心跳的（App 早就被系统挂起、断了网，连接过一会儿才关）是最后一次心跳 */
+function lastHeard(a, now) {
+  const seen = a.seenAt || a.joined || now;
+  return now - seen < LIVE_MAX ? now : seen + BEAT_SLACK;
 }
 
 function clampPos(v) {
