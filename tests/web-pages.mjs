@@ -891,8 +891,8 @@ part('海报：断一下网，回来自己补上', async () => {
   await roll(pg, 1995);
   r = await row(pg);
   for (let i = 0; i < 60 && pics() - p0 < r.n; i++) await sleep(200);           // 等到图真的要过、没要到
-  let held = null;
-  for (let i = 0; i < 60 && !held; i++) { r = await row(pg); if (r.n > 2 && !r.img && !r.bad && r.ph === r.n) held = r; else await sleep(200); }
+  let held = null;                                                              // 断开之前就预先取好的那一两张照常有图，别的都得是占位
+  for (let i = 0; i < 60 && !held; i++) { r = await row(pg); if (r.ph > 2 && !r.bad && r.ph + r.img === r.n) held = r; else await sleep(200); }
   ok(!!held, '图没下来：放回占位，不是一块空白', r);
   S.imgDown = false;
   ok(await all(pg, 18000), '过几秒自己再要一次，补上了', await row(pg));
