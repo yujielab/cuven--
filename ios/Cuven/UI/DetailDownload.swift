@@ -135,7 +135,7 @@ struct DownloadRing: View {
 
 // MARK: - 片库里没有了的下载
 //
-// 片子从片库里删掉了、又认不出换成了哪一份：没有详情页，下载好的几十 GB 以前看不到也删不掉。账户页「缓存」下面一部一行，
+// 下载的那个文件从片库里删掉了，哪一页上都找不到它（Precache.orphans）：几十 GB 以前看不到也删不掉。账户页「缓存」下面一部一行，
 // 样子和「缓存」那一行一样（AccountUsage.swift 的 cacheRow）。没有就什么都不画
 
 struct GoneDownloads: View {
@@ -155,7 +155,7 @@ struct GoneDownloads: View {
             Button(L("删除下载"), role: .destructive) { Precache.shared.delete(path: it.path) }
             Button(L("取消"), role: .cancel) {}
         } message: { it in
-            Text(L("《\(Self.title(it))》已不在片库，删除后不能再次下载。"))
+            Text(L("《\(Self.title(it))》的这个版本已从片库移除，删除后不能再次下载。"))
         }
     }
 
@@ -171,7 +171,7 @@ struct GoneDownloads: View {
                 Text(Self.title(it))
                     .font(.body.weight(.semibold))
                     .foregroundStyle(.white)
-                Text(L("已不在片库 · \(Format.size(it.bytes))"))
+                Text(L("已从片库移除 · \(Format.size(it.bytes))"))
                     .font(.subheadline)
                     .monospacedDigit()
                     .foregroundStyle(DSInk.tertiary)
