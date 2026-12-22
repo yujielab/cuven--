@@ -1635,7 +1635,8 @@ struct ShortsHomeView: View {
         // 常用的几家（最近看过的）：额度不够时先搜它们
         let prefer = store.history.map(\.platform).reduce(into: [String]()) { if !$0.contains($1), $0.count < 4 { $0.append($1) } }
         let r = await store.searchAll(text, prefer: prefer)
-        guard text == submitted else { return }
+        // 搜到一半点进了别的页，这个任务就取消了：别把「没等到」说成搜不了，回来会再搜
+        guard text == submitted, !Task.isCancelled else { return }
         switch r {
         case .success(let v):
             searched = text
@@ -1803,14 +1804,16 @@ struct ShortEpisodeGrid: View {
 /// 一屏一集往上翻的那一叠：现在是第几集。
 /// 转屏、iPhone Duo 折起 / 展开、iPad 拖分屏时一页跟着变高变矮，滚到的位置却还停在旧高度的整数倍上（停在别的两集中间），
 /// 系统还会把滚动位置写成 nil、写成碰巧露出来的那一集。以前照单全收：手指一碰就从头放错的那一集，原来看到哪儿也被盖掉。
-/// 现在从高度一变到重新对齐好，写进来的都不算换集；对齐用最后那个作数的集号
+/// 现在一页的高和上次对齐时不一样，写进来的就都不算换集；对齐用记住的那一集
 struct ShortPager {
     /// 人翻到的、自己跳到的那一集（不会变回 nil）
     private(set) var episode: Int?
-    /// 对齐过的那一页有多高（正在重新对齐是 nil）
+    /// 上次对齐时一页多高（正在重新对齐是 nil）
     private var height: CGFloat?
-    /// 第几次变高矮（变个不停时只有最后一次说了算）
-    private var round = 0
+    private var placed = false
+
+    /// 正在重新对齐
+    var aligning: Bool { placed && height == nil }
 
     /// 自己跳到一集（选集、放完翻下一集、刚打开）
     mutating func jump(to n: Int) { episode = n }
@@ -1822,22 +1825,17 @@ struct ShortPager {
         return n
     }
 
-    /// 一页的高变成了 h：要重新对齐就返回这是第几次（刚摆出来、没变的返回 nil）
-    mutating func resized(to h: CGFloat) -> Int? {
-        if height == nil, round == 0 { height = h }
-        guard h != height else { return nil }
+    /// 一页现在是 h 高：要重新对齐吗（刚摆出来的、和上次对齐时一样高的不用）
+    mutating func resized(to h: CGFloat) -> Bool {
+        if !placed { height = h }
+        placed = true
+        guard h != height else { return false }
         height = nil
-        round += 1
-        return round
+        return true
     }
 
-    /// 还是最后那一次吗（又变了就让给后来的）
-    func isLatest(_ r: Int) -> Bool { r == round }
-
-    /// 第 r 次对齐好了
-    mutating func aligned(_ r: Int, height h: CGFloat) {
-        if r == round { height = h }
-    }
+    /// 对齐好了，或者人已经上手翻了：写进来的滚动位置又算数了
+    mutating func aligned(_ h: CGFloat) { height = h }
 }
 
 struct ShortWatchView: View {
@@ -1852,6 +1850,9 @@ struct ShortWatchView: View {
     @State private var loadError: String?
     @State private var current: Int?
     @State private var paging = ShortPager()
+    /// 翻页器滚到了哪（点数）。翻的时候每一帧都在变，放在盒子里：不让整页跟着重算
+    private final class Scrolled { var y: CGFloat = 0 }
+    @State private var scrolled = Scrolled()
     /// 这一页在屏上（被别的页盖着时转屏，滚动位置也会变：不能因此在看不见的地方开播）
     @State private var onScreen = false
     /// 「重试」一次加一：分集表跟着这一页取，离开了就不取了
@@ -2014,8 +2015,8 @@ struct ShortWatchView: View {
                     playback.togglePause()
                     showChrome()
                 }
-                ShortcutKey(L("上一集"), .upArrow) { if let p = previousEpisode(before: current) { go(p) } }
-                ShortcutKey(L("下一集"), .downArrow) { if let n = nextEpisode(after: current) { go(n) } }
+                ShortcutKey(L("上一集"), .upArrow) { if let p = previousEpisode(before: paging.episode) { go(p) } }
+                ShortcutKey(L("下一集"), .downArrow) { if let n = nextEpisode(after: paging.episode) { go(n) } }
                 ShortcutKey(L("返回"), .escape) { dismiss() }
             }
         }
@@ -2172,13 +2173,15 @@ struct ShortWatchView: View {
     }
 
     private func go(_ n: Int) {
-        guard n != current else { return }
+        let from = paging.episode
+        guard n != from else { return }
         paging.jump(to: n)
-        if let c = current, abs(n - c) == 1, !reduceMotion {
+        if let c = from, abs(n - c) == 1, !reduceMotion {
             withAnimation(.smooth(duration: 0.35)) { current = n }
         } else {
             current = n
         }
+        turned(to: n)
     }
 
     /// 一集放完：翻到下一集；最后一集就停在「全剧终」
@@ -2190,6 +2193,16 @@ struct ShortWatchView: View {
         } else {
             withAnimation(.smooth(duration: 0.4)) { current = next }
         }
+        turned(to: next)
+    }
+
+    /// 换到了第 n 集：开播（本来就在放这一集就不动：刚打开、重新对齐时）。
+    /// 自己跳过去的也直接叫它，不等滚动位置的 onChange：转屏那一下系统可能碰巧已经写成了这一集，值没变就不会响，会停在封面上
+    private func turned(to n: Int, haptic: Bool = true) {
+        if isCurrent, playback.episode == n { return }
+        if haptic { Haptics.selection() }
+        open(n)
+        showChrome()
     }
 
     // MARK: 画面
@@ -2301,36 +2314,40 @@ struct ShortWatchView: View {
             .scrollIndicators(.hidden)
             .contentMargins(0, for: .scrollContent)
             .ignoresSafeArea()
+            .onScrollGeometryChange(for: CGFloat.self) { g in
+                g.contentOffset.y + g.contentInsets.top
+            } action: { _, y in
+                scrolled.y = y
+            }
+            // 人上手翻了：不再去对齐，翻到哪集就是哪集
+            .onScrollPhaseChange { _, phase in
+                if phase == .interacting, paging.aligning { paging.aligned(size.height) }
+            }
             .onChange(of: current) { old, n in
                 guard onScreen, let n = paging.moved(to: n, height: size.height) else { return }
-                // 重新对齐、刚打开时：就是正在放的这一集
-                if isCurrent, playback.episode == n { return }
-                if old != nil { Haptics.selection() }
-                open(n)
-                showChrome()
+                turned(to: n, haptic: old != nil)
             }
-            .onChange(of: size.height, initial: true) { _, h in realign(proxy, h) }
+            .task(id: size.height) { await align(proxy, size.height) }
         }
     }
 
-    /// 一页变高变矮了：把正在看的这一集重新对齐（写法同主页头图 Design.swift）。转屏、折起 / 展开的动画走完时再对一次，
-    /// 那之前写进来的滚动位置都不算换集
-    private func realign(_ proxy: ScrollViewProxy, _ h: CGFloat) {
-        guard let round = paging.resized(to: h) else { return }
-        Task { @MainActor in
-            for wait in [0, 400] {
-                try? await Task.sleep(for: .milliseconds(wait))
-                guard paging.isLatest(round) else { return }
-                guard let n = paging.episode else { break }
-                var t = Transaction()
-                t.disablesAnimations = true
-                withTransaction(t) {
-                    proxy.scrollTo(n, anchor: .top)
-                    current = n
-                }
+    /// 一页变高变矮了：把正在看的这一集重新对齐（写法同主页头图 Design.swift）。对完以后，转屏、折起 / 展开的动画走到一半、
+    /// 走完时各看一眼滚到了哪，偏了就再对一次（还没排出来的那几页，系统第一次不一定滚得准）。又变了就取消重来
+    private func align(_ proxy: ScrollViewProxy, _ h: CGFloat) async {
+        guard paging.resized(to: h) else { return }
+        for wait in [0, 100, 300, 400] {
+            try? await Task.sleep(for: .milliseconds(wait))
+            guard !Task.isCancelled, paging.aligning else { return }
+            guard let n = paging.episode, let i = episodes.firstIndex(where: { $0.n == n }) else { break }
+            if wait > 0, current == n, abs(scrolled.y - CGFloat(i) * h) < 1 { continue }
+            var t = Transaction()
+            t.disablesAnimations = true
+            withTransaction(t) {
+                proxy.scrollTo(n, anchor: .top)
+                current = n
             }
-            paging.aligned(round, height: h)
         }
+        paging.aligned(h)
     }
 
     private func page(_ ep: ShortEpisodes.Ep, fill: Bool) -> some View {
@@ -2402,7 +2419,7 @@ struct ShortWatchView: View {
                 .padding(.horizontal, 32)
             HStack(spacing: 12) {
                 Button(L("重试"), action: retry).buttonStyle(.bordered)
-                if let next = nextEpisode(after: current) { Button(L("下一集")) { go(next) }.buttonStyle(.bordered) }
+                if let next = nextEpisode(after: paging.episode) { Button(L("下一集")) { go(next) }.buttonStyle(.bordered) }
             }
             .tint(.white)
         }
@@ -2676,10 +2693,10 @@ struct ShortWatchView: View {
             Divider().overlay(DSFill.hairline)
             ScrollViewReader { proxy in
                 ScrollView {
-                    ShortEpisodeGrid(episodes: episodes, current: current, watchedUpTo: watchedUpTo) { go($0) }
+                    ShortEpisodeGrid(episodes: episodes, current: paging.episode, watchedUpTo: watchedUpTo) { go($0) }
                         .padding(16)
                 }
-                .onAppear { if let current { proxy.scrollTo(current, anchor: .center) } }
+                .onAppear { if let n = paging.episode { proxy.scrollTo(n, anchor: .center) } }
             }
         }
     }
@@ -2688,13 +2705,13 @@ struct ShortWatchView: View {
         NavigationStack {
             ScrollViewReader { proxy in
                 ScrollView {
-                    ShortEpisodeGrid(episodes: episodes, current: current, watchedUpTo: watchedUpTo) { n in
+                    ShortEpisodeGrid(episodes: episodes, current: paging.episode, watchedUpTo: watchedUpTo) { n in
                         showEpisodes = false
                         go(n)
                     }
                     .padding(20)
                 }
-                .onAppear { if let current { proxy.scrollTo(current, anchor: .center) } }
+                .onAppear { if let n = paging.episode { proxy.scrollTo(n, anchor: .center) } }
             }
             .navigationTitle(L("选集 · 共 \(total) 集"))
             .navigationBarTitleDisplayMode(.inline)
