@@ -5916,6 +5916,10 @@ env.DB.prepare = prepSt;
     const l2 = await look(3.1), r2 = row(z1);
     ok(l1.length === 0 && n1 === 1 && l2.join() === '62001' && r2.stage === 'download' && r2.d.cur.tid === 62001 && !r2.d.tried.includes(62001) && logs27(z1).some(m => /自己重来（nores 第 2 \/ 5 次/.test(m)),
        '3.5.14：第二次（3 天）看索引时 0% 的那个再试一次；种子不对的、下过不行的不试', { l1, l2, r2 });
+    /* 3.5.15：再试的时候 App 上还是「暂时没有片源」（说过一次就够了）；真下起来才变成进行中 */
+    const app62 = async () => { const v = (await call('GET', '/app/requests', { user: 'u_alice00001' }))[1].items.find(x => x.id === z1); return v && [v.stage, v.state, v.hintCode].join('|'); };
+    const h1 = await app62(); W.tasks.get(r2.d.task).progress = 4; due(z1); await tick(); const h2 = await app62();
+    ok(h1 === 'failed|failed|nores' && /^download\|active/.test(h2) && !row(z1).d.hush, '3.5.15：0% 的再试一次，App 上不动；真下起来了才变成进行中', { h1, h2 });
     /* 这一次是别的原因不行（不是视频）→ 从 zero 里划掉，7 天那次不再试 */
     const zf = W.files.get(W.tasks.get(r2.d.task).file_id); zf.name = 'x.zip'; zf.kind = 'drive#file'; W.tasks.get(r2.d.task).file_name = 'x.zip'; finishTask(r2.d.task);
     due(z1); await tick(); due(z1); await tick(); due(z1); await tick();
@@ -5941,6 +5945,18 @@ env.DB.prepare = prepSt;
     ok([e2, e3, e4].every(id => row(id).stage === 'failed') && W.push.every(x => ![64002, 64003, 64004].includes(x.tid)), '3.5.15：压缩包、死种、后来又请求过的不动', [e2, e3, e4].map(row));
     env.DB.db.exec("DELETE FROM tj_kv WHERE k = 'tidy'"); const e6 = mk64(6, '下下来的不是视频文件'); await tick();
     ok(row(e6).stage === 'failed', '3.5.15：只做一次', row(e6));
+    /* 3.5.15：12-03 论坛登录坏了、把所有规格都当成「没有种子附件」烧光的也放回去；那以后真没种子的不放 */
+    await setup(); env.DB.db.exec("DELETE FROM tj_kv WHERE k IN ('bad:tid', 'tidy', 'ext:log')"); W.push.length = 0;
+    const bad3 = (n, at) => { const v = [1, 2].map(i => ({ tid: 65000 + n * 10 + i, title: '那天的' + n + i, mb: 900 })); W.versions['movie:' + (65000 + n)] = v; const id = ins('failed', { code: 'nores', lastStage: 'queued', tried: v.map(x => x.tid), vers: v.map(x => ({ tid: x.tid, t: x.title, mb: x.mb })) }, { tmdb: 65000 + n, since: Date.now() - H }); for (const x of v) env.DB.db.prepare('INSERT INTO tj_log (rid, at, msg) VALUES (?, ?, ?)').run(id, at, '推不了 ' + x.title + '：该帖没有种子附件，也没有磁力链接'); return id; };
+    const b1 = bad3(1, Date.UTC(2026, 11, 3, 4, 51)), b2 = bad3(2, Date.UTC(2026, 11, 20));
+    await tick(); due(b1); await tick();
+    ok(row(b1).stage === 'download' && row(b1).d.cur.tid === 65011 && logs27(b1).some(m => /自己重来：上次论坛登录坏了/.test(m)) && row(b2).stage === 'failed', '3.5.15：论坛登录坏了那一阵烧光规格的自己再来一次，真没种子的不动', [row(b1), row(b2), logs27(b1)]);
+    /* 3.5.15：片库列不出来的格式：电影换下一个规格；剧集看传输回的 unplay */
+    await setup(); env.DB.db.exec("DELETE FROM tj_kv WHERE k = 'bad:tid'");
+    const t1 = cl(film({ name: T5 + '.ts' }), 61021), t2 = cl(pkFolderWith(T5 + ' 3', [[T5 + '.m2ts', 5325043317], ['x.nfo', 10]]), 61023, { fkind: 'dir' }), t3 = cl(film({ name: T5 + '.MKV' }), 61025);
+    W.files.get(row(t2).d.file).phase = 'PHASE_TYPE_COMPLETE';
+    await tick(); await tick();
+    ok([t1, t2].every(id => !it(id) && row(id).d.tried.length >= 1) && logs27(t1).some(m => /片库放不了这种文件（\.ts）/.test(m)) && logs27(t2).some(m => /片库放不了这种文件（\.m2ts）/.test(m)) && /\.MKV$/.test(it(t3)), '3.5.15：片库列不出来的格式（.ts、.m2ts…）换下一个规格，大写的 .MKV 照收', [t1, t2, t3].map(id => [row(id).stage, logs27(id)]));
     env.DB.db.exec("DELETE FROM tj_kv WHERE k = 'bad:tid'"); W.tasks.clear();
   }
 
@@ -5962,6 +5978,9 @@ env.DB.prepare = prepSt;
     ok((await state()).unseen === null && row(u1).d.libNo > 0, '3.5.14：刚传完、还不到一小时的：不算看不到', { s: (await state()).unseen, r: row(u1) });
     await go(90);
     let s = await state();
+    ok(s.unseen && s.unseen.late.join() === [u1, u2].join(), '3.5.15：还没有比它们晚到又列出来的 → late 里都有', s.unseen);
+    const u3 = fin(3); W.lib.where[String(u3)] = { path: '/auto/ram2/' + row(u3).d.item, auto: true, kind: 'tv', ready: true }; await go(30); s = await state();
+    ok(row(u3).d.lib > 0 && s.unseen && s.unseen.n === 2 && s.unseen.late.length === 0, '3.5.15：比它们晚到的片库列出来了 → late 是空的（是那两部自己的问题）', { u: s.unseen, r: row(u3) });
     ok(s.unseen && s.unseen.n === 2 && s.unseen.ids.join() === [u1, u2].join() && s.unseen.since === row(u1).d.ready && s.unseen.since - t0 < 1000,
        '3.5.14：一个多小时了、片库正常回答却还是没有 → state.unseen = { n, since, ids }', s.unseen);
     /* 片库问不成、锁着、拿旧回答的：不说 */
