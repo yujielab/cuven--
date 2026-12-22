@@ -428,7 +428,7 @@ rclone 往 Dropbox 一个文件不能多线程上传，单个文件最快约 5 M
 - **`overTraffic`**：`hold`（默认）= 用完就不传；`webdav` = 改走 WebDAV 接着传。线上 12-21 看到 WebDAV 这时候没有被拦，但会继续超额。
 - **误判失败的放回去**：14 天内失败的，note 里有流量用完的错误、或者失败前 3 小时的日志里有，原因码改成 `pk_traffic`；恢复以后每 2 分钟放两条，从出事的那一步接着来，每条最多 3 次。原因是 `dropbox_full`（没有报满的目标时）、「依赖一天都连不上」（依赖都没在熔断时）的也一样。
 - **额度**：每小时问一次 `GET /vip/v1/quantity/list?type=transfer`。这个接口官方没有文档，字段名按几种常见写法认，原样留在 `pkQuota.raw`。线上 `transfer.download` 的两个数都是 0，所以挨个找有数的那一层（有没有别的层带着数还没验证到）；外层的到期时间多半是会员的，只放进 `expireAt`；问不到就按这个月传完的字节估（`src: "own"`，偏小）。
-- **只停传输（3.4.1）**：`POST /admin/api/cfg { "copyHold": { "why": "…" } }`：停掉 tj 自己起的传输作业、不开新的，云下载、清洗、凑批的计划照常；`{ "copyHold": null }` 放开，批量用同一个 key 接着开。面板里人起的作业不动。
+- **只停传输（3.4.1）**：`POST /admin/api/cfg { "copyHold": { "why": "…" } }`：停掉 tj 自己起的传输作业、不开新的，云下载、清洗、凑批的计划照常；`{ "copyHold": null }` 放开，批量用同一个 key 接着开。没停成的（传输回 5xx、超时）作业号留着，每分钟再停一次；那边说没有这个作业、早结束了就清掉（3.5.6）。面板里人起的作业不动。
 - **管理员补集（3.4.1）**：`POST /admin/api/add` 带 `force: 1`，片库里已有也照样下；剧集再带 `want: 8`（3.4.2）= 至少 8 集，标题写着总集数又不到的规格不要，标题没写的核对整季时按 8 集数。state 有 `forceAdd: 1` 说明认这两个。`POST /admin/api/req { id, act: "reset" }`：回到排队、试过的规格清零、旧文件进回收站、编号和申请人留着；在批量里传着的回 409。
 - **带时间的暂停**：`POST /admin/api/cfg { "paused": true, "pausedHours": 6 }`，到点定时任务自己恢复、写一条日志。不给 `pausedHours` = 一直停到有人关；已经带着时间在暂停时再存一次 `paused: true`，时间留着；要改成一直停，明说 `pausedHours: 0`。
 
@@ -446,6 +446,7 @@ cfg.overTraffic: "hold" | "webdav"
 space[]:   只有一个目标时也给；多了 used、known（0 = 没问到 / 没报配额，这时 free = null，不等于满）、at、full: null | { since, until, n }
 cfg.copyHold: null | { why, at }（3.4.1）；batches[].wait 多了 pktraffic、space、copyhold
 reqs[].wait（3.4.1）: "" | throttle | captcha | space | traffic | hold | burn | auth —— 在歇着 / 等外面的事，不是卡住；restUntil: 0 | 歇到什么时候；burn: 读掉的字节
+stopFail: [{ id（请求）, batch（批量，二选一，另一个是 0）, job, n（停了几次）, since, err }]（3.5.6：停了 3 次以上还没停掉的作业；没有 = []）；batches[].stopFail: null | { job, n, at, err }（第一次没停成就有）
 reqs[].hold: 多了 pk_traffic、dropbox_full、pk_full、auth（原地等着，不是出错）
 ```
 
@@ -924,7 +925,7 @@ CI 不跑这一套，改了 `worker.js` 在本机跑一遍。
 | 3.1 | 共用并行预算：一批收尾时接着开下一批，单个补传按预算开，同时最多 2 批；`state.batches`（见「共用并行预算（3.1）」） |
 | 3.2 | 多个 Dropbox 目标：开批 / 单个传输挑装得下、剩得最多的那个，已经有的永远不换；`state.space`、`spaceFull`（见「多个 Dropbox 目标（3.2 / 3.3）」） |
 | 3.3 | 主的优先、一部剧一组（装不下整组换、旧的那半份核对一致后删；有季落在备用没合并 → 等，不分开放）；传到一半满了整组换；`state.spare`、`/admin/api/spare`（合并完成） |
-| 3.5.6 | 关联应用的真实用量当线索：到了上限，一部慢、掐表也慢就认 |
+| 3.5.6 | 关联应用的真实用量当线索：到了上限，一部慢、掐表也慢就认。停作业没停成的留着作业号每分钟再停，不当成停了 |
 | 3.5.5 | 量总速度最多 1 小时多就定下来；批量刚开时的路数不再算多 |
 | 3.5.4 | 两个来源都慢时先量总速度，再定慢慢传还是停着 |
 | 3.5.3 | 认传输 923–928 拒开时的 `code`（`pk_verify`、`dst_full`、`pk_traffic`）、`about` 的 `ok: 0`、回包实际的来源 `from` |

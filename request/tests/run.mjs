@@ -260,7 +260,9 @@ globalThis.fetch = async (url, init = {}) => {
       }
       case 'job': return J({ error: '', speed: 2097152, ...jobOf(body.jobid) });
       case 'jobs': return J({ jobs: Object.fromEntries(body.ids.map(id => [id, { error: '', speed: 1, ...jobOf(id) }])) });
-      case 'stop': (W.stopped = W.stopped || []).push(body.jobid); return J({ ok: 1 });
+      case 'stop':
+        if (W.stopDown && W.stopDown(body.jobid)) return J({ error: '连不上 VPS' }, 503);      // 3.5.6
+        (W.stopped = W.stopped || []).push(body.jobid); return J({ ok: 1 });
       case 'pikpak-probe': return J(W.probe ? W.probe(body) : { ok: 1, bytes: 2097152 });   // 3.3.11（传输 920）
       case 'verify': {
         if (W.verifyDown){ W.verifyDown--; return J({ error: '核对时列 Dropbox 那边失败：HTTP 524', side: 'dst' }, 502); }
@@ -5231,6 +5233,69 @@ env.DB.prepare = prepSt;
   W.copyJobs = [9986]; W.job[9986] = { finished: false, success: false, bytes: 1, total: 9 }; W.batchJobs = [9987]; W.job[9987] = { finished: false, success: false, bytes: 1, total: 9 };
   t0 = W.tf.length; await tick(); await tick();
   ok(W.batchCalls.length > bc && row(cb[0]).stage === 'copy' && (await state()).cfg.copyHold === null && row(ch).next < Date.now() + H && row(ch).d.wait !== 'copyhold', '3.4.1：放开 → 批量用同一个 key 接着开，单个接着排', { n: W.batchCalls.slice(bc), r: row(ch) });
+
+  /* 3.5.6 停作业没停成（503）：作业号留着、每分钟再停、不开第二个；那边说没有了 / 早结束了就清掉 */
+  {
+    const run = (o = {}) => ({ finished: false, success: false, bytes: 2 * G, total: 10 * G, speed: 9e6, ...o });
+    const bjob = () => { const x = env.DB.db.prepare('SELECT stage, data FROM tj_batch ORDER BY id DESC LIMIT 1').get(); return x && { stage: x.stage, d: JSON.parse(x.data) }; };
+    const noOpen = () => env.DB.db.exec("DELETE FROM tj_kv WHERE k = 'health'");                // 只看停作业，熔断另有测试
+    const beat = async () => { noOpen(); advance(M + 1000); await tick(); };
+    const single = (job, o = {}) => ins('copy', { item: 'SF' + job + '.mkv', kind: 'file', tag: '', bytes: 10 * G, job, cstart: Date.now(), cb: 2 * G, cbAt: Date.now(), ...o }, { next: 0 });
+
+    await setup(); W.stopDown = () => true;
+    for (const i of [0, 1]) ins('ready', { item: 'SB' + i + '.mkv', kind: 'file', tag: '', bytes: G });
+    W.batchJobs = [9701]; W.job[9701] = run(); await tick();
+    ok(bjob().d.job === 9701, '3.5.6 停作业：先有一批在传', bjob());
+    const s1 = single(9702); W.job[9702] = run();
+    await cfg({ copyHold: { why: '换号' } });
+    const nStop = (j) => W.tf.filter(([op, b]) => op === 'stop' && b.jobid === j).length;
+    let c0 = W.tf.length;
+    await beat();
+    ok(row(s1).d.job === 9702 && row(s1).d.wait === 'copyhold' && !row(s1).d.burn && bjob().d.job === 9701 && bjob().d.wait === 'copyhold', '3.5.6：刹车时停作业回 503 → 单个、批量的作业号都留着', { r: row(s1), b: bjob() });
+    ok(!((await state()).stopFail || []).length, '3.5.6：才一次没停成，面板先不写');
+    await beat(); await beat(); await beat();
+    let sf = await state(); sf.stopFail = sf.stopFail || [];
+    ok(nStop(9701) >= 4 && nStop(9702) >= 4 && !copies(c0).length && W.batchCalls.length === 1, '3.5.6：刹着车也每分钟接着停，不开第二个', { a: nStop(9701), b: nStop(9702) });
+    ok(sf.stopFail.length === 2 && sf.stopFail.some(x => x.id === s1 && x.job === 9702 && x.n >= 3) && sf.stopFail.some(x => x.batch > 0 && x.job === 9701) && sf.logs.filter(l => /作业 #9702 停了 3 次还没停掉/.test(l.msg)).length === 1
+       && sf.logs.filter(l => /作业 #9701 停了 3 次还没停掉/.test(l.msg)).length === 1, '3.5.6：停了 3 次还不行 → 各记一条事件，state.stopFail 里有', { f: sf.stopFail, l: sf.logs.map(l => l.msg).slice(0, 8) });
+    W.stopDown = null; await beat(); await beat(); sf = await state(); sf.stopFail = sf.stopFail || [];
+    ok(W.stopped.includes(9701) && W.stopped.includes(9702) && !row(s1).d.job && !row(s1).d.stopFail && row(s1).d.burn === 2 * G && !bjob().d.job && !sf.stopFail.length && !row(s1).d.ctries, '3.5.6：VPS 好了 → 停掉、清号、不算出错', { r: row(s1), b: bjob() });
+
+    /* VPS 重启过 / 早结束了：停还是回 503，可是问得到它不在了 → 清掉，不会永远卡着 */
+    for (const [name, o] of [['作业没了', { missing: 1, finished: true }], ['早结束了', { finished: true, success: false }]]){
+      await setup(); W.stopDown = () => true;
+      const id = single(9703); W.job[9703] = run(o);
+      await cfg({ copyHold: { why: '换号' } }); await beat();
+      ok(!row(id).d.job && !row(id).d.stopFail && row(id).d.wait === 'copyhold', '3.5.6：停作业回 503、那边' + name + ' → 清号', row(id));
+    }
+
+    /* 不在刹车：卡住一小时要停掉重开，没停成 → 不重开、不算一次；停成了才重开 */
+    await setup({}); await cfg({ batch: false }); W.stopDown = () => true;
+    const s2 = single(9704, { cstart: Date.now() - 3 * H, cbAt: Date.now() - 2 * H }); W.job[9704] = run();
+    W.copyJobs = [9705]; W.job[9705] = run();
+    c0 = W.tf.length; await beat(); due(s2); await beat();
+    ok(row(s2).d.job === 9704 && !row(s2).d.ctries && !copies(c0).length, '3.5.6：卡住的没停成 → 不开第二个、不算次数', row(s2));
+    W.stopDown = null; due(s2); await beat(); due(s2); advance(2 * M); await tick();
+    ok(W.stopped.includes(9704) && row(s2).d.job === 9705 && row(s2).d.ctries === 1, '3.5.6：停成了 → 照旧重开', row(s2));
+
+    /* 换了 PikPak 账号：旧账号上在传的没停成 → 先不重推；停成了再推 */
+    await setup(); W.stopDown = () => true;
+    const s3 = single(9706, { acct: 'old-account', cur: { tid: 5, t: 'x', mb: 1000 } }); W.job[9706] = run();
+    await beat();
+    ok(row(s3).stage === 'copy' && row(s3).d.job === 9706, '3.5.6：换了账号、旧作业没停成 → 先不重推', row(s3));
+    W.stopDown = null; due(s3); await beat();
+    ok(W.stopped.includes(9706) && row(s3).stage !== 'copy' && !row(s3).d.job, '3.5.6：停成了 → 重推', row(s3));
+
+    /* 面板：批量改来源、从头来，没停成就照实说，什么都不改 */
+    await setup(); for (const i of [0, 1]) ins('ready', { item: 'SC' + i + '.mkv', kind: 'file', tag: '', bytes: G });
+    W.batchJobs = [9707]; W.job[9707] = run(); await tick(); W.stopDown = () => true; noOpen();
+    const bid = env.DB.db.prepare('SELECT id FROM tj_batch ORDER BY id DESC LIMIT 1').get().id;
+    const [a1] = await call('POST', '/admin/api/batch', { admin: true, body: { id: bid, act: 'native' } });
+    noOpen(); const s4 = single(9708); W.job[9708] = run();
+    const [a2] = await call('POST', '/admin/api/req', { admin: true, body: { id: s4, act: 'reset' } });
+    ok(a1 === 502 && bjob().d.job === 9707 && !bjob().d.from && a2 === 502 && row(s4).stage === 'copy' && row(s4).d.job === 9708, '3.5.6：面板改来源 / 从头来，没停成 → 502，不动', { a1, a2, b: bjob(), r: row(s4) });
+    W.stopDown = null; noOpen();
+  }
 
   /* 装不下全部：小的先进能多进几部就用小的 */
   await setup({ space: [{ remote: 'dropbox:', ok: 1, total: 1000 * G, used: 940 * G, free: 60 * G }] });
