@@ -14,7 +14,7 @@ const ok = (c, n, x) => { if (c) pass++; else { fail++; console.log('✗', n, x 
 
 // ── 假的 rclone ──
 const LONG = 'The.Extraordinarily.Long.Series.Name.Without.Any.Spaces.S01E07.2160p.WEB-DL.DDP5.1.Atmos.DV.HDR10Plus.H265-XYZ.mkv';
-let REM, JOBS, badDbx = false;
+let REM, JOBS, CF = {}, badDbx = false;
 const reset = () => { REM = ['webdav', 'pikpak', 'dropbox', 'dropbox2', 'dropbox3']; JOBS = { 11: { group: 'tjb/41' }, 12: { group: 'tjc/Some.Movie/17' } }; };
 reset();
 globalThis.fetch = async (url, init) => {
@@ -25,9 +25,10 @@ globalThis.fetch = async (url, init) => {
   switch (p) {
     case 'core/version': return okj({ version: 'v1.71.0' });
     case 'config/listremotes': return okj({ remotes: REM });
-    case 'config/create': REM = REM.concat(b.name); return okj({});
-    case 'config/delete': REM = REM.filter(x => x !== b.name); return okj({});
-    case 'config/get': return okj({ type: /drop/.test(b.name) ? 'dropbox' : b.name === 'pikpak' ? 'pikpak' : 'webdav' });
+    case 'config/create': REM = REM.concat(b.name); CF[b.name] = { type: b.type, ...b.parameters }; return okj({});
+    case 'config/update': CF[b.name] = { ...CF[b.name], ...b.parameters }; return okj({});
+    case 'config/delete': REM = REM.filter(x => x !== b.name); delete CF[b.name]; return okj({});
+    case 'config/get': if (CF[b.name]) return okj(CF[b.name]); return okj({ type: /drop/.test(b.name) ? 'dropbox' : b.name === 'pikpak' ? 'pikpak' : 'webdav' });
     case 'core/stats': return okj({ bytes: 5e10, totalBytes: 2e11, speed: live.length ? 8e7 : 0, transfers: 1, totalTransfers: 7, transferring: live.filter(([, j]) => !b.group || j.group === b.group)
       .map(([, j]) => ({ name: 'ram2/' + LONG, srcFs: 'webdav:auto', dstFs: 'dropbox:auto', group: j.group, size: 6e10, bytes: 1e10, percentage: 20, speed: 4e7 })) });
     case 'core/memstats': return okj({ Sys: 3e8, HeapReleased: 1e8 });
@@ -97,9 +98,10 @@ async function size([W, H]) {
   await p.touchscreen.tap(8, 12); await p.waitForTimeout(400); ok(!(await p.locator('.pop').count()), at + '点别处能关掉下拉');
   await tab('conf'); await see('配置'); await tap('#addHead');
   for (const v of ['webdav', 'pikpak', 'dropbox']) { await tap('#addType [data-v=' + v + ']'); await see('配置（新建 ' + v + '）'); }
-  await tap('#tuneHead'); await tap('#clsHead'); await tap('#remoteChips .trash'); await see('配置（全展开、问删不删）');
+  await tap('#tuneHead'); await tap('#clsHead'); await tap('#remoteChips .trash[data-del]'); await see('配置（全展开、问删不删）');
   const cf = await p.locator('#remoteChips .confirm:not(.collapsed) button').evaluateAll(l => l.map(e => { const r = e.getBoundingClientRect(); return [r.y, r.width, r.height]; }));
   ok(cf.length === 2 && Math.abs(cf[0][0] - cf[1][0]) < 1 && Math.abs(cf[0][1] - cf[1][1]) < 1 && cf[0][2] >= 44, at + '删除确认：两个按钮并排、一样宽', cf);
+  await tap('#remoteChips .rekey[data-n=dropbox]'); await p.waitForTimeout(900); await see('配置（重新授权）');
   await tab('dep'); for (const s of ['#deployHead', '#repairHead', '#maintHead']) await tap(s);
   await tap('#rnGo'); await tap('#rnListHead'); await tap('#ogGo'); await see('诊断（全展开、扫过目录）');
   // 说明气泡：每一个都量，正文不能比气泡长还漫出来
@@ -135,11 +137,13 @@ async function running([W, H]) {
 }
 await Promise.all([[402, 874], [466, 678]].map(running)); reset();
 
+const fetchPanel = q => worker.fetch(new Request(ORG + '/api/panel', { method: 'POST', headers: { ...q.headers(), cookie: CK }, body: q.postData() }), env);
 // ── 三件常做的事，数点几下 ──
 const c = await b.newContext({ viewport: { width: 402, height: 874 }, hasTouch: true, isMobile: true }), p = await c.newPage();
 let taps = 0; const tap = async s => { taps++; await p.locator(s).first().tap({ timeout: 5000 }); await p.waitForTimeout(500); };
 const lands = s => p.waitForFunction(s, null, { timeout: 15000 }).then(() => true, () => false);
 await p.goto(login()); await p.waitForSelector('[data-g]', { timeout: 15000 });
+const CK = (await c.cookies()).map(x => x.name + '=' + x.value).join('; ');
 ok(await p.evaluate(() => { const r = document.querySelector('[data-g]').getBoundingClientRect(); return r.top > 0 && r.bottom < innerHeight; }), '一打开就看得见在传什么，不用点');
 await tap('[data-g]'); await tap('[data-g]');
 ok(await lands(() => document.querySelectorAll('[data-g]').length === 1) && taps === 2, '停一个：点两下（第二下是确认）', taps);
@@ -159,6 +163,21 @@ await tap('#tabs [data-t=conf]'); await tap('#addHead'); await tap('#addType [da
 const et = await p.locator('#eToast').innerText();                 // 出错统一弹在坞上面
 ok(/授权已过期/.test(et) && !/测试通过/.test(m.t) && await p.locator('#eToast').isVisible(), '授权不能用：当场说授权不行', { et, m });
 await tap('#etClose'); ok(!(await p.locator('#eToast').isVisible()), '提示关得掉');
+// ── [932] 给已有的 Dropbox 重新授权 ──
+reset(); badDbx = false; CF.dropbox = { type: 'dropbox', client_id: 'cid', client_secret: 'sec', token: 'OLD', chunk_size: '96Mi' };
+const said = re => p.waitForFunction(x => new RegExp(x).test(document.getElementById('reMsg').textContent), re, { timeout: 25000 }).then(() => true, () => false);
+await p.goto(login()); await p.waitForTimeout(2500); await tap('#tabs [data-t=conf]');
+ok(await p.locator('.rekey:visible').count() === 2, '只有能换的 Dropbox 有「重新授权」（锁住的、别的类型没有）');
+taps = 0; await tap('.rekey[data-n=dropbox]'); await p.locator('#reLink').waitFor({ timeout: 8000 });
+ok(/client_id=cid&/.test(await p.locator('#reLink').getAttribute('href')) && !(await p.locator('#reApp').isVisible()), '授权页直接给出来，App Key / Secret 不用再填');
+await p.fill('#reCode', 'code'); await tap('#reGo');
+ok(await said('正在用 dropbox') && CF.dropbox.token === 'OLD' && await p.locator('#reStop').isVisible() && await p.locator('#reWait').isVisible(), '有作业在用：先不换，两个选择');
+await tap('#reStop'); ok(await said('换好了') && CF.dropbox.token !== 'OLD' && CF.dropbox.chunk_size === '96Mi' && taps === 3, '停掉再换：换好了（点 3 下，填 1 格）', { taps, m: await p.locator('#reMsg').textContent() });
+ok(!REM.some(x => /cuven-dbx/.test(x)), '临时的不留'); ok(!/cuven-dbx/.test(await p.locator('#remoteChips').innerText()), '列表里看不到临时的');
+CF.dropbox.token = 'OLD'; JOBS = {}; await tap('.rekey[data-n=dropbox]'); await p.waitForTimeout(600); await p.fill('#reCode', 'code');
+let cutN = 0; await p.route('**/api/panel', async rt => {                  // 交上去了、回包没回来：手机断网
+  if (/"code"/.test(rt.request().postData() || '')) { cutN++; fetchPanel(rt.request()); return rt.abort('internetdisconnected'); } return rt.continue(); });
+await tap('#reGo'); ok(await said('换好了') && CF.dropbox.token !== 'OLD' && cutN === 1, '交授权码的时候断了网：服务器做完，页面自己接上，码不重复交', { cutN, m: await p.locator('#reMsg').textContent() });
 ok(await p.evaluate(() => [...document.querySelectorAll('input[type=text]')].every(e => e.getAttribute('autocapitalize') === 'off')), '输入框不自动大写');
 await b.close(); srv.close();
 console.log(fail ? `✗ 面板手机版面 ${pass} 项通过，${fail} 项失败` : `✓ 面板手机版面 ${pass} 项全部通过`);
