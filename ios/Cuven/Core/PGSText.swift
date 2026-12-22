@@ -21,7 +21,7 @@ import Vision
 enum PGSText {
     /// playing：开始播放这一部（先做它）
     static func kick(path: String, playing: Bool = false) {
-        guard path.lowercased().hasSuffix(".mkv"), !DemoData.enabled else { return }
+        guard !ExternalPath.isExternal(path), path.lowercased().hasSuffix(".mkv"), !DemoData.enabled else { return }
         Task.detached(priority: .utility) { await PGSRunner.shared.request(path, playing: playing) }
     }
 

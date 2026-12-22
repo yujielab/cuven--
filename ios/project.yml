@@ -11,6 +11,12 @@ settings:
     SWIFT_VERSION: "5.0"
     MARKETING_VERSION: "1.0"
     CURRENT_PROJECT_VERSION: "1"
+# 本机音频转码的库（DTS、TrueHD… → AC-3，见 Vendor/CuvenTx/build.sh）：编好了才链接，ios.yml 编成之后设 CUVENTX=YES。
+# 别的工作流和没跑过 build.sh 的电脑上没有这个变量，等于没写这一段，App 照样编得过
+include:
+  - path: Vendor/CuvenTx/link.yml
+    relativePaths: false
+    enable: ${CUVENTX}
 # 外部的 Swift 包。Libraries.dev 的 Border beam、Distortion waves（用户要求 2026-12-20）：跟 main 分支（包作者说旧的版本号标签早于现在的清单）；
 # 里面的 .metal 着色器由 Xcode 的构建系统编进包的 default.metallib（CI 走 xcodebuild，没问题）。iOS 17 起，App 是 26
 packages:

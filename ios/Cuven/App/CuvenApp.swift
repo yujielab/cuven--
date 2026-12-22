@@ -365,6 +365,8 @@ struct RootView: View {
             WidgetExport.shared.attach(model)
             // 想看、观看进度、播放设置存到云端（security.cuven.us → R2）：接上片单和进度，登录着就先拉一遍
             CloudSync.shared.attach(model)
+            // 用户自己加的服务器（WebDAV / Emby / Jellyfin）：里面的影片并进片库。不用登录的版本都记在同一个名下
+            ExternalStore.shared.attach(model, user: account.session?.userId ?? (account.loginRequired ? nil : "local"))
             // 报告问题时写片库、继续观看的数量
             FeedbackCenter.shared.model = model
             // 编辑推荐预告片的后台下载：一启动就接上（上次没下完的接着下，App 不在时下完的这时交回来）

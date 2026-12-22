@@ -84,6 +84,8 @@ struct Date: Comparable {
         if newValue { for j in jobs where !j.over { j.go() } }
     } }
     static func reset() {
+        // 上一段的那一份还可能晚一步存盘：写的是空的，不会漏进这一段
+        Precache.shared.items = [:]
         try? FileManager.default.removeItem(at: root)
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         Clock.timers = []; films = [:]; reply = { _, _ in 200 }; hls = { "/hls/" + $0 + "/" }
@@ -250,7 +252,7 @@ ${cut(code('Cuven/Core/FileName.swift'), 'enum AutoTag {')}
 `;
 
   // ── 一、整部下载：缺着就不打对勾，服务器好了自己补齐 ──
-  swift.push([null, `
+  swift.push(['Cuven/External/ExternalModels.swift', `
     World.reset()
     var a = download("好好的")
     await Clock.run(600, until: { phase(a) == .done })
@@ -685,6 +687,9 @@ enum CompatHLS {
     static func media(_ t: String, base: URL, dir: String, proxy: String) -> String { t }
 }
 enum Perf { static func log(_ s: String) {} }
+/// 外接影片的那一路（/e/…）另有测试：tests/external.mjs
+final class ReelService {}
+enum ReelConnection { static func serve(_ c: NWConnection, _ r: ReelService, rel: String, query: String?, range: String?, headOnly: Bool) {} }
 final class UserDefaults { nonisolated(unsafe) static let standard = UserDefaults(); func integer(forKey: String) -> Int { 0 }; func set(_ v: Int, forKey: String) {} }
 final class NotificationCenter {
     struct Name { static let cuvenProxyPortChanged = Name() }
@@ -754,13 +759,27 @@ ${open(cut(ps, 'final class PrecacheServer: NSObject'))}
     c.recover("interrupted", failed: web, blame: true)
     await Clock.run(200, until: { c.shown.count == 2 || c.gaveUp })
     ok(PassPro.shared.alternates == 1, "有网、第二次：照旧换条线路")
+
+    // 用户自己的服务器上的：接了 4 次还是断，请那台服务器转码再来 4 次；转了也不行才停下来问。全程不碰片库的加速线路
+    c = playing("外接"); c.external = true; c.current = PlayRequest(path: "ext:nas/1", name: "1.mkv")
+    var home = web; home.external = true
+    for n in 1...4 { c.recover("interrupted", failed: home, blame: true); await Clock.run(200, until: { c.shown.count == n || c.gaveUp }) }
+    ok(c.shown.count == 4 && !c.serverConvert, "外接影片断了：先照原样接（\(c.shown.count) 次）")
+    c.recover("interrupted", failed: home, blame: true); await Clock.run(200, until: { c.shown.count == 5 || c.gaveUp })
+    ok(c.serverConvert && c.shown.count == 5 && !c.gaveUp, "接了 4 次还是断：请服务器转码")
+    for n in 6...8 { c.recover("interrupted", failed: home, blame: true); await Clock.run(200, until: { c.shown.count == n || c.gaveUp }) }
+    c.recover("interrupted", failed: home, blame: true); await Clock.run(200, until: { c.gaveUp })
+    ok(c.gaveUp && c.shown.count == 8, "转了码也老是断：停下来问（\(c.shown.count)）")
+    ok(PassPro.shared.marked == 0 && PassPro.shared.alternates == 0, "外接影片不记片库入口的坏账，也不换加速线路")
   `, world + `
 struct PlayRequest { var path: String, name: String }
 typealias MediaRoute = (base: String, viaPass: Bool)
-struct Source { var url: URL, base: String, viaPass: Bool, isHLS = false, precached = false, compatApplied = 0 }
+struct Source { var url: URL, base: String, viaPass: Bool, isHLS = false, precached = false, compatApplied = 0, external = false }
 final class Playing { enum S { case ready, failed }; var status = S.ready }
 final class Player { enum S { case playing, paused }; var currentItem: Playing?, timeControlStatus = S.paused }
 @MainActor final class WatchParty { static let shared = WatchParty(); func holdForSystem() {} }
+/// 用户自己的服务器上的（ext:…）：能请它转码的那几部
+@MainActor final class ExternalPlayback { static let shared = ExternalPlayback(); func canConvert(_ path: String) -> Bool { path.hasPrefix("ext:") } }
 @MainActor final class PassPro {
     static let shared = PassPro()
     var marked = 0, alternates = 0
@@ -771,9 +790,10 @@ enum PlayerErrorText { static func chain(_ e: Error?) -> [NSError] { [] }; stati
 static func plog(_ s: String, error: Bool = false) {}
 @MainActor final class Coordinator {
     static let unstable = "", offline = ""
+    static func code(_ e: Error) -> String { "" }
     var current: PlayRequest?, player: Player?, controller: Int? = 1, reloadTask: Task<Void, Never>?, gaveUp = false, inPiP = false, recovering = false
     var resumeOverride: Double?, recoverWindowStart: Date?, lastPlayingAt: Date?, lastAttemptAt: Date?, pausedAt: Date?, recoverAttempts = 0, reloadGen = 0
-    var recoverWantsPlay = true, bypassPrecache = false, passFallbackTried = false, resumePaused = false
+    var recoverWantsPlay = true, bypassPrecache = false, passFallbackTried = false, resumePaused = false, external = false, serverConvert = false
     var shown: [(at: Double, source: Source)] = []
     func reconnecting(_ s: String) {}
     func recovered(held: Bool) { recovering = false }

@@ -52,11 +52,11 @@ final class UsageMeter: @unchecked Sendable {
 
     // MARK: 记账
 
-    /// 记一笔：bytes ≤ 0 不记；演示模式不记
-    func add(_ bytes: Int64, to category: Category, at date: Date = Date()) {
+    /// 记一笔：bytes ≤ 0 不记；演示模式不记。report：报不报给账户服务
+    func add(_ bytes: Int64, to category: Category, at date: Date = Date(), report: Bool = true) {
         guard bytes > 0, !DemoData.enabled else { return }
         // 看片的流量（正片、预告片）同时攒着报给账户服务
-        if category != .data { UsageReporter.note(bytes) }
+        if category != .data, report { UsageReporter.note(bytes) }
         let t = Int64(date.timeIntervalSince1970)
         let schedule: Bool = lock.withLock {
             if t < hourStart || t >= hourEnd {
@@ -222,6 +222,8 @@ final class UsageTap {
     /// 当前片源已经记过的字节
     private var counted: Int64 = 0
     private var lastSample = Date.distantPast
+    /// 现在这个片源的字节报不报给账户服务。外接影片是从用户自己的服务器来的，不占片库的流量：只在这台设备上记，不报
+    private var reports = true
 
     init(_ category: UsageMeter.Category) {
         self.category = category
@@ -233,8 +235,8 @@ final class UsageTap {
         flush(current)
     }
 
-    /// 立刻结一次：current 是接下来挂着的片源（nil = 卸下）；换了就先把旧的结清、再从零记新的
-    func flush(_ current: AVPlayerItem?) {
+    /// 立刻结一次：current 是接下来挂着的片源（nil = 卸下）；换了就先把旧的结清、再从零记新的。reports：新的这个报不报
+    func flush(_ current: AVPlayerItem?, reports next: Bool = true) {
         lastSample = Date()
         if let old = item, old !== current {
             settle(Self.bytes(old))
@@ -242,13 +244,14 @@ final class UsageTap {
         if current !== item {
             item = current
             counted = 0
+            reports = next
         }
         if let current { settle(Self.bytes(current)) }
     }
 
     private func settle(_ total: Int64) {
         if total > counted {
-            UsageMeter.shared.add(total - counted, to: category)
+            UsageMeter.shared.add(total - counted, to: category, report: reports)
             counted = total
         } else if total < counted {
             counted = total          // 日志被系统截短了（少见）：从这里重新起算，不倒扣

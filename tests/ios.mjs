@@ -1,6 +1,7 @@
 // App（ios/）里几处「不看着就会悄悄坏掉」的地方：跨年时年份不少一节、令牌只给该给的服务器、说了会提醒的真的提醒……
 // 这台机器上编不了整个 App（要 Xcode）：能单独编的那几个文件（只用 Foundation）用 swiftc 真的编出来跑，其余的对着源码查。
-// 用法：node tests/ios.mjs [仓库目录]；找不到 swiftc 时跳过要编的那几项（环境变量 SWIFTC 可以指定在哪）
+// 用法：node tests/ios.mjs [仓库目录]；找不到 swiftc 时跳过要编的那几项（环境变量 SWIFTC 可以指定在哪）。
+// ONLY=external 只编 tests/ios/external.mjs 那一份；KEEP=1 编出来的留着，好看出错的是哪一行
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -26,7 +27,8 @@ const cut = (src, mark) => {
   return '';
 };
 
-/* 要编的：[用到的文件（剪一段出来编的写 null）, 测试代码, 它要的替身和剪下来的代码]；各在各的名字空间里，最后一起编一次 */
+/* 要编的：[用到的文件（剪一段出来编的写 null，几个写成数组）, 测试代码, 它要的替身和剪下来的代码, 放在最外层的]；
+   前两样各在各的名字空间里，最后一起编一次。用到的文件里要的类型放最外层（同名的，各组自己的那份优先） */
 const swift = [];
 
 // ── 全部影片：跨了年不少掉 2020 年 ─────────────────────────────────
@@ -134,7 +136,7 @@ ${cut(req, 'static func signed(').replace('private ', '')}
   ok(/need\.isEmpty \{ metaReady = true; NewTitles\.check\(self\); auditMetas\(\); return \}/.test(st) && (st.match(/NewTitles\.check\(self\)/g) || []).length === 3, '片库、剧集载入完都看一眼（没有新文件名时也看）');
   // 资料定期核对：片库那边改认过的、以前认不出的，这台设备也看得到
   const audit = cut(st, 'private func auditMetas()'), take = cut(st, 'private func applyAudit(');
-  ok(/guard !auditing, libraryFetched, !videos\.isEmpty/.test(audit) && /else \{ return \}\s*changed \+= applyAudit/.test(audit) && /last\[0\] == SecurityAPI\.buildNumber/.test(audit) && audit.indexOf('stampAudit()') > audit.indexOf('applyAudit'), '资料核对：片库取到了才核对，中途没连上不算核对过，换了版本也核对一遍');
+  ok(/guard !auditing, libraryFetched, !ownVideos\.isEmpty/.test(audit) && /else \{ return \}\s*changed \+= applyAudit/.test(audit) && /last\[0\] == SecurityAPI\.buildNumber/.test(audit) && audit.indexOf('stampAudit()') > audit.indexOf('applyAudit'), '资料核对：片库取到了才核对，中途没连上不算核对过，换了版本也核对一遍');
   ok(/guard let meta = value, meta\.hasArt, let id = meta\.id else \{ continue \}/.test(take) && /old\.id == nil \|\| old\.id == id \{ continue \}/.test(take) && /if englishLoaded \{ pair\.en\[name\] = nil/.test(take), '资料核对：服务器说没有的不当真，编号没变的不动，没读进来的英文那份不写空');
   ok((st.match(/metaPair\.dropStale\(\)/g) || []).length === 2, '资料核对：两种语言的编号对不上，不用旧的英文那份');
   ok(/guard save\(Seen\([^\n]*wanted, !new\.isEmpty else/.test(cut(nt, 'private static func settle(')), '先记下再发：记不下来就不发，关着只记不发');
@@ -368,7 +370,7 @@ static func plog(_ s: String) {}
     struct AV { var currentItem: Int? }
     struct Req { var path: String }
     var tapAt: Date, startedPlaying: Bool, closed = false, inPiP = false, controller: VC?, loadToken = 0
-    var player: AV?, current: Req?, beganPath: String?, trackPicks: Int? = 1, observed: Int?
+    var player: AV?, current: Req?, beganPath: String?, trackPicks: Int? = 1, observed: Int?, external = false
     func observe(_ i: Int) { observed = i }
     init(tapAt: Date, startedPlaying: Bool) { self.tapAt = tapAt; self.startedPlaying = startedPlaying }
     func closedByUser() { closed = true }
@@ -379,8 +381,9 @@ ${cut(code('Cuven/Core/Player.swift'), 'private func cancelLoading()').replace('
 
 // ── 按块分开放的那几份（tests/ios/*.mjs）：每份 export default ({ ROOT, read, code, cut, ok, swift }) => { … } ──
 {
-  const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), 'ios');
-  for (const f of fs.existsSync(dir) ? fs.readdirSync(dir).filter(f => f.endsWith('.mjs')).sort() : [])
+  const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), 'ios'), only = process.env.ONLY;
+  if (only) swift.length = 0;
+  for (const f of fs.existsSync(dir) ? fs.readdirSync(dir).filter(f => f.endsWith('.mjs') && (!only || f === only + '.mjs')).sort() : [])
     (await import(path.join(dir, f))).default({ ROOT, read, code, cut, ok, swift });
 }
 
@@ -390,7 +393,8 @@ ${cut(code('Cuven/Core/Player.swift'), 'private func cancelLoading()').replace('
   if (!cc) console.log('· 没有 swiftc：跳过要编的 ' + swift.length + ' 组');
   else {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cuven-ios-'));
-    const main = path.join(dir, 'main.swift'), bin = path.join(dir, 't');
+    const main = path.join(dir, 'main.swift'), top = path.join(dir, 'top.swift'), bin = path.join(dir, 't');
+    fs.writeFileSync(top, ['import Foundation', ...swift.map(t => t[3]).filter(Boolean)].join('\n') + '\n');
     fs.writeFileSync(main, `import Foundation
 #if canImport(FoundationNetworking)
 import FoundationNetworking
@@ -401,12 +405,15 @@ func ok(_ c: Bool, _ n: String) { if c { pass += 1 } else { fail += 1; print("�
 func same<T: Equatable>(_ a: T, _ b: T, _ n: String) { ok(a == b, a == b ? n : "\\(n)：要 \\(b)，得到 \\(a)") }
 /// 界面文案：测试里不查英文表
 func L(_ s: String) -> String { s }
+func L(_ s: String, _ context: String) -> String { s }
 ${swift.map(([, body, top], i) => `enum T${i} {\n${top || ''}\n@MainActor static func run() async {${body}}\n}\nawait T${i}.run()`).join('\n')}
 print("swift \\(pass) \\(fail)")
 `);
-    const files = [...new Set(swift.map(([f]) => f).filter(Boolean))].map(f => path.join(ROOT, 'ios', f)).filter(f => fs.existsSync(f));
-    const c = spawnSync(cc, ['-swift-version', '5', '-o', bin, main, ...files], { encoding: 'utf8' });
-    ok(c.status === 0, '能单独编的那几个文件编得过', ((c.stderr || '') + (c.stdout || '')).split('\n').filter(l => / error: /.test(l)).join('\n') || c.stderr);
+    const files = [...new Set(swift.flatMap(([f]) => f || []))].map(f => path.join(ROOT, 'ios', f)).filter(f => fs.existsSync(f));
+    const c = spawnSync(cc, ['-swift-version', '5', '-o', bin, main, top, ...files], { encoding: 'utf8' });
+    // 一样的错只列一次：少一个替身，常常一口气报几十处
+    const errors = [...new Set(((c.stderr || '') + (c.stdout || '')).split('\n').map(l => l.match(/^[^ ].*?(\w+\.swift):\d+:\d+: error: (.*)/)).filter(Boolean).map(m => `${m[1]} ${m[2]}`))];
+    ok(c.status === 0, '能单独编的那几个文件编得过', errors.join('\n') || c.stderr);
     if (c.status === 0) {
       const r = spawnSync(bin, { encoding: 'utf8' });
       const m = /swift (\d+) (\d+)/.exec(r.stdout || '');
@@ -414,7 +421,8 @@ print("swift \\(pass) \\(fail)")
       ok(!!m, '跑得完', r.stderr);
       if (m) { pass += +m[1]; fail += +m[2]; }
     }
-    fs.rmSync(dir, { recursive: true, force: true });
+    if (process.env.KEEP) console.log('· 编的那一份留在 ' + dir);
+    else fs.rmSync(dir, { recursive: true, force: true });
   }
 }
 

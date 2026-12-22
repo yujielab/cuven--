@@ -1,0 +1,337 @@
+import Foundation
+
+/// 一条字幕（秒，影片自己的时间）
+struct RemuxCue: Codable, Equatable, Sendable {
+    var start: Double
+    var end: Double
+    /// 已经是 WebVTT 的写法：<i><b><u> 留着，别的转义过
+    var text: String
+    /// 接在时间后面的位置设置，空 = 没有
+    var settings = ""
+}
+
+/// 从视频分段里顺手留下来的一个字幕块（原样，单位和簇里的时间一样）
+struct RemuxSubtitleBlock: Equatable, Sendable {
+    var time: Int
+    /// -1 = 没写
+    var duration: Int
+    var data: Data
+}
+
+/// 字幕 → 分段 WebVTT：内封的（SRT / ASS）一段一段从 MKV 里取，外挂的整份读进来再按段切
+enum RemuxSubtitles {
+    static let top = " line:8%"
+
+    // MARK: 内封
+
+    /// 自己去文件里取。Cues 里写了每一块的位置就只读那几块；没写的把这一段扫一遍
+    static func segment(_ index: RemuxIndex, sub i: Int, _ segment: Int, from source: RemuxSource) async throws -> Data {
+        guard index.subs.indices.contains(i), (0..<index.segmentCount).contains(segment) else { return vtt([]) }
+        let s = index.subs[i], (from, to) = window(index, segment)
+        var picks: [Pick] = []
+        for p in stride(from: 0, to: s.positions.count - 3, by: 4) {
+            let pick = Pick(time: s.positions[p], duration: s.positions[p + 1], cluster: s.positions[p + 2], relative: s.positions[p + 3])
+            let start = index.seconds(pick.time), end = pick.duration >= 0 ? start + index.seconds(pick.duration) : start + 10
+            if start < to, end > from { picks.append(pick) }
+        }
+        guard !s.positions.isEmpty, picks.allSatisfy({ $0.relative >= 0 }) else {
+            return try await scan(index, i, segment, source)
+        }
+        var cues: [RemuxCue] = []
+        for (p, b) in try await read(picks, s.number, index, source) {
+            let duration = b.duration >= 0 ? b.duration : p.duration
+            if let c = cue(index, s, p.time, duration, b.frames.first) { cues.append(c) }
+        }
+        return vtt(SubtitleClean.clean(cues, duration: index.duration, partial: true))
+    }
+
+    /// 从 RemuxSegment 留下来的块
+    static func segment(_ index: RemuxIndex, sub i: Int, _ segment: Int, blocks: [RemuxSubtitleBlock]) -> Data {
+        guard index.subs.indices.contains(i) else { return vtt([]) }
+        let cues = blocks.compactMap { cue(index, index.subs[i], $0.time, $0.duration, RemuxBytes($0.data)) }
+        return vtt(SubtitleClean.clean(cues, duration: index.duration, partial: true))
+    }
+
+    private static func scan(_ index: RemuxIndex, _ i: Int, _ segment: Int, _ source: RemuxSource) async throws -> Data {
+        var wants = RemuxSegment.Wants()
+        wants.video = false
+        wants.subs = [i]
+        let parser = RemuxSegment(index, segment, wants: wants), range = index.range(of: segment)
+        var at = range.lowerBound
+        while at < range.upperBound, !parser.isDone {
+            try Task.checkCancellation()
+            let d = try await source.read(at..<min(range.upperBound, at + 1 << 20))
+            if d.isEmpty { break }
+            _ = try parser.feed(d)
+            at += Int64(d.count)
+        }
+        _ = try parser.finish()
+        return Self.segment(index, sub: i, segment, blocks: parser.subtitleBlocks(i))
+    }
+
+    private struct Pick { var time: Int, duration: Int, cluster: Int, relative: Int }
+
+    /// 同一个簇里挨着的几块一起读；簇头也要（块的位置从簇头后面算起，簇头长短不一）。同时最多四个请求
+    private static func read(_ picks: [Pick], _ track: Int, _ index: RemuxIndex, _ source: RemuxSource) async throws -> [(Pick, MkvBlock)] {
+        struct Window { var cluster: Int, from: Int, to: Int, picks: [Pick] = [] }
+        let close = 65536, room = 16384, size = Int(index.size)
+        var windows: [Window] = []
+        for (_, list) in Dictionary(grouping: picks.enumerated(), by: { $0.element.cluster }).sorted(by: { $0.value[0].offset < $1.value[0].offset }) {
+            let start = index.segmentStart + list[0].element.cluster
+            guard start < size else { continue }
+            windows.append(Window(cluster: start, from: start, to: start + 16))
+            for p in list.map(\.element).sorted(by: { $0.relative < $1.relative }) where p.relative < size {
+                // 簇头是 5 到 12 个字节
+                let from = start + 5 + p.relative, to = start + 12 + p.relative + room, last = windows.count - 1
+                if from - (windows[last].to - (windows[last].picks.isEmpty ? 16 : room)) < close {
+                    windows[last].to = max(windows[last].to, to)
+                    windows[last].picks.append(p)
+                } else {
+                    windows.append(Window(cluster: start, from: from, to: to, picks: [p]))
+                }
+            }
+        }
+        func fetch(_ from: Int, _ to: Int) async throws -> RemuxBytes {
+            let a = min(from, size), b = min(max(a, to), size)
+            return a == b ? RemuxBytes([]) : RemuxBytes(try await source.read(Int64(a)..<Int64(b)))
+        }
+        let ranges = windows.map { ($0.from, $0.to) }
+        var data = [RemuxBytes](repeating: RemuxBytes([]), count: ranges.count)
+        try await withThrowingTaskGroup(of: (Int, RemuxBytes).self) { group in
+            var next = 0
+            while next < min(4, ranges.count) {
+                let n = next
+                group.addTask { (n, try await fetch(ranges[n].0, ranges[n].1)) }
+                next += 1
+            }
+            while let (n, d) = try await group.next() {
+                data[n] = d
+                try Task.checkCancellation()
+                if next < ranges.count {
+                    let n = next
+                    group.addTask { (n, try await fetch(ranges[n].0, ranges[n].1)) }
+                    next += 1
+                }
+            }
+        }
+        var out: [(Pick, MkvBlock)] = [], base = -1
+        for (w, d) in zip(windows, data) {
+            if w.from == w.cluster {
+                // 不是簇：索引和文件对不上，这一簇的都不要
+                base = -1
+                if let id = try? Ebml.id(d, 0, d.count), id.value == MkvID.cluster, let sz = try? Ebml.size(d, id.length, d.count) {
+                    base = w.cluster + id.length + sz.length
+                }
+            }
+            guard base >= 0 else { continue }
+            for p in w.picks {
+                let at = base + p.relative
+                var u = d, walk = MkvWalk(d, at - w.from, d.count)
+                guard var el = try? walk.next() else { continue }
+                if el.cut, el.size < 4 << 20 {
+                    // 少见的超长字幕块：整块补读
+                    u = try await fetch(at, w.from + el.end)
+                    walk = MkvWalk(u)
+                    guard let again = try? walk.next() else { continue }
+                    el = again
+                }
+                if !el.cut, let b = try? MkvBlock(u, el), b.track == track { out.append((p, b)) }
+            }
+        }
+        return out
+    }
+
+    /// 一块 → 一条。没写多久的按 3 秒
+    private static func cue(_ index: RemuxIndex, _ s: RemuxIndex.Subtitle, _ time: Int, _ duration: Int, _ frame: RemuxBytes?) -> RemuxCue? {
+        guard var d = frame else { return nil }
+        if let strip = s.strip { d = RemuxBytes([UInt8](strip) + d.array) }
+        else if s.zlib { guard let u = RemuxInflate.zlib(d) else { return nil }; d = u }
+        var b = d.array
+        if b.starts(with: [0xEF, 0xBB, 0xBF]) { b.removeFirst(3) }
+        while b.last == 0 { b.removeLast() }
+        let u = RemuxText.Units(String(decoding: b, as: UTF8.self).utf16)
+        let line: RemuxText.Line
+        if s.format == .ass {
+            // ReadOrder, Layer, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+            let parts = u.split(separator: 0x2C, maxSplits: 8, omittingEmptySubsequences: false)
+            if parts.count == 9 {
+                if isStaff(parts[2]) || isStaff(parts[3]) { return nil }
+                line = RemuxText.ass(RemuxText.Units(parts[8]))
+            } else { line = RemuxText.ass(u) }
+        } else { line = plain(u) }
+        guard !line.text.isEmpty else { return nil }
+        let start = index.seconds(time)
+        return RemuxCue(start: start, end: start + (duration >= 0 ? index.seconds(duration) : 3), text: RemuxText.string(line.text), settings: line.top ? top : "")
+    }
+
+    private static func plain(_ u: RemuxText.Units) -> RemuxText.Line {
+        let l = RemuxText.leftover(u)
+        return RemuxText.Line(text: RemuxText.escape(l?.text ?? u), top: l?.top ?? false)
+    }
+
+    private static func isStaff(_ u: ArraySlice<UInt16>) -> Bool {
+        SubtitleClean.staff.pattern.test(RemuxText.string(RemuxText.Units(RemuxText.trim(u))))
+    }
+
+    // MARK: 外挂
+
+    /// 整份解析、清洗。ext：srt / ass / ssa / vtt，带不带点都行。duration：片长，认片尾的署名用（0 = 按最后一条的结束算）
+    static func parse(_ file: Data, ext: String, duration: Double = 0) -> [RemuxCue] {
+        let e = ext.lowercased(), kind = e.hasPrefix(".") ? String(e.dropFirst()) : e
+        // 字幕没有这么大的；ASS 里塞了字体的也够
+        var u = RemuxText.newlines(RemuxText.Units(RemuxText.decode(file.prefix(32 << 20)).utf16))
+        if u.first == 0xFEFF { u.removeFirst() }
+        let isASS = kind == "ass" || kind == "ssa" || u.indices.contains { u[$0] == 0x5B && RemuxText.has(u[...], $0, "[events]", anyCase: true) }
+        return SubtitleClean.clean(isASS ? events(u) : timed(u), duration: duration)
+    }
+
+    private static func events(_ u: RemuxText.Units) -> [RemuxCue] {
+        var out: [RemuxCue] = [], inside = false
+        var start = 1, end = 2, text = 9, style = 3, name = 4
+        for raw in u.split(separator: 0x0A) {
+            let l = RemuxText.trim(raw)
+            guard let first = l.first else { continue }
+            if first == 0x5B {
+                if RemuxText.has(l, l.startIndex, "[events]", anyCase: true) { inside = true; continue }
+                if l.last == 0x5D, !l.contains(where: { $0 == 0x2028 || $0 == 0x2029 }) { if inside { break }; continue }
+            }
+            guard inside else { continue }
+            if let body = after(l, "format") {
+                let cols = body.split(separator: 0x2C, omittingEmptySubsequences: false).map { RemuxText.string(RemuxText.Units(RemuxText.trim($0))).lowercased() }
+                start = cols.firstIndex(of: "start") ?? start
+                end = cols.firstIndex(of: "end") ?? end
+                text = cols.firstIndex(of: "text") ?? text
+                style = cols.firstIndex(of: "style") ?? -1
+                name = cols.firstIndex(of: "name") ?? -1
+                continue
+            }
+            guard let body = after(l, "dialogue") else { continue }
+            let parts = body.split(separator: 0x2C, maxSplits: max(0, text), omittingEmptySubsequences: false)
+            func part(_ i: Int) -> ArraySlice<UInt16> { parts.indices.contains(i) ? parts[i] : [] }
+            guard let a = clock(part(start)), let b = clock(part(end)), b > a, !isStaff(part(style)), !isStaff(part(name)) else { continue }
+            let line = RemuxText.ass(RemuxText.Units(part(text)))
+            if !line.text.isEmpty { out.append(RemuxCue(start: a, end: b, text: RemuxText.string(line.text), settings: line.top ? top : "")) }
+        }
+        return out
+    }
+
+    /// 「Format :」「Dialogue:」后面的
+    private static func after(_ l: ArraySlice<UInt16>, _ word: StaticString) -> ArraySlice<UInt16>? {
+        guard RemuxText.has(l, l.startIndex, word, anyCase: true) else { return nil }
+        var p = l.startIndex + word.utf8CodeUnitCount
+        while p < l.endIndex, RemuxText.isSpace(l[p]) { p += 1 }
+        return p < l.endIndex && l[p] == 0x3A ? l[(p + 1)...] : nil
+    }
+
+    /// SRT / VTT：空行隔开的一块一块
+    private static func timed(_ u: RemuxText.Units) -> [RemuxCue] {
+        var out: [RemuxCue] = [], p = 0
+        if RemuxText.has(u[...], 0, "WEBVTT"), let n = u.firstIndex(of: 0x0A) { p = n }
+        while p < u.count {
+            // 一块到下一个空行为止
+            var q = p
+            while q < u.count, !(u[q] == 0x0A && q + 1 < u.count && u[q + 1] == 0x0A) { q += 1 }
+            let lines = RemuxText.trim(u[p..<q]).split(separator: 0x0A, omittingEmptySubsequences: false)
+            p = q
+            while p < u.count, u[p] == 0x0A { p += 1 }
+            guard let at = lines.firstIndex(where: { arrow($0) != nil }), let (a, b) = span(lines[at]), b > a else { continue }
+            let line = plain(RemuxText.Units(lines[(at + 1)...].joined(separator: [0x0A])))
+            if !line.text.isEmpty { out.append(RemuxCue(start: a, end: b, text: RemuxText.string(line.text), settings: line.top ? top : "")) }
+        }
+        return out
+    }
+
+    private static func arrow(_ l: ArraySlice<UInt16>) -> Int? { l.indices.first { l[$0] == 0x2D && RemuxText.has(l, $0, "-->") } }
+
+    // MARK: 时间
+
+    /// 从 p 起的数字，几位在 range 里；读完 p 停在后面
+    private static func digits(_ l: ArraySlice<UInt16>, _ p: inout Int, _ range: ClosedRange<Int>) -> ArraySlice<UInt16>? {
+        let from = p
+        while p < l.endIndex, p - from < range.upperBound, RemuxText.isDigit(l[p]) { p += 1 }
+        return p - from >= range.lowerBound ? l[from..<p] : nil
+    }
+
+    private static func number(_ d: ArraySlice<UInt16>) -> Double { d.reduce(0) { $0 * 10 + Double($1 - 0x30) } }
+
+    private static func take(_ l: ArraySlice<UInt16>, _ p: inout Int, _ any: [UInt16]) -> Bool {
+        guard p < l.endIndex, any.contains(l[p]) else { return false }
+        p += 1
+        return true
+    }
+
+    /// 时:分:秒.毫秒。hours 是 nil：没有「时」那一格
+    private static func clock(_ l: ArraySlice<UInt16>, _ p: inout Int, hours: ClosedRange<Int>?, minutes: ClosedRange<Int>, point: [UInt16]) -> Double? {
+        var q = p, h = 0.0
+        if let hours {
+            guard let d = digits(l, &q, hours), take(l, &q, [0x3A]) else { return nil }
+            h = number(d)
+        }
+        guard let m = digits(l, &q, minutes), take(l, &q, [0x3A]), let s = digits(l, &q, 2...2), take(l, &q, point),
+              let f = digits(l, &q, 1...3) else { return nil }
+        p = q
+        return h * 3600 + number(m) * 60 + number(s) + number(f + [UInt16](repeating: 0x30, count: 3 - f.count)) / 1000
+    }
+
+    /// ASS 的一格时间：0:00:01.50
+    private static func clock(_ l: ArraySlice<UInt16>) -> Double? {
+        for i in l.indices where RemuxText.isDigit(l[i]) {
+            var p = i
+            if let t = clock(l, &p, hours: 1...12, minutes: 2...2, point: [0x2E, 0x3A]) { return t }
+        }
+        return nil
+    }
+
+    /// 00:00:01,000 --> 00:00:02,000，「时」可以没有
+    private static func span(_ l: ArraySlice<UInt16>) -> (Double, Double)? {
+        func one(_ p: inout Int) -> Double? {
+            clock(l, &p, hours: 1...2, minutes: 1...2, point: [0x2C, 0x2E]) ?? clock(l, &p, hours: nil, minutes: 1...2, point: [0x2C, 0x2E])
+        }
+        func blanks(_ p: inout Int) { while p < l.endIndex, RemuxText.isSpace(l[p]) { p += 1 } }
+        for i in l.indices where RemuxText.isDigit(l[i]) {
+            var p = i
+            guard let a = one(&p) else { continue }
+            blanks(&p)
+            guard RemuxText.has(l, p, "-->") else { continue }
+            p += 3
+            blanks(&p)
+            if let b = one(&p) { return (a, b) }
+        }
+        return nil
+    }
+
+    // MARK: 输出
+
+    /// 这一段管哪些时刻
+    private static func window(_ index: RemuxIndex, _ k: Int) -> (Double, Double) {
+        (k == 0 ? 0 : index.seconds(index.cuts[k * 3 + 2]), k + 1 < index.segmentCount ? index.seconds(index.cuts[k * 3 + 5]) : index.duration + 1)
+    }
+
+    /// 外挂字幕的一段：cues 是 parse 出来的整份
+    static func segment(_ index: RemuxIndex, _ segment: Int, cues: [RemuxCue]) -> Data {
+        guard (0..<index.segmentCount).contains(segment) else { return vtt([]) }
+        let (from, to) = window(index, segment)
+        return vtt(cues.filter { $0.start < to && $0.end > from })
+    }
+
+    /// clock：影片的 0 秒对着画面时间戳的哪儿（90 kHz）
+    static func vtt(_ cues: [RemuxCue], clock: Int = RemuxIndex.shift * 90000) -> Data {
+        var out = "WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:\(clock),LOCAL:00:00:00.000\n"
+        var last: [RemuxCue] = []
+        for (_, c) in cues.enumerated().sorted(by: { ($0.element.start, $0.element.end, $0.offset) < ($1.element.start, $1.element.end, $1.offset) })
+        where !c.text.isEmpty && c.end > c.start {
+            // ASS 多图层常有完全相同的对白
+            if let l = last.first, l.start != c.start || l.end != c.end { last = [] }
+            if last.contains(where: { $0.text == c.text }) { continue }
+            last.append(c)
+            out += "\n\(time(c.start)) --> \(time(c.end))\(c.settings)\n\(c.text)\n"
+        }
+        return Data(out.utf8)
+    }
+
+    private static func time(_ s: Double) -> String {
+        let ms = max(0, RemuxMath.rounded(s * 1000))
+        func pad(_ v: Int, _ n: Int = 2) -> String { let t = String(v); return String(repeating: "0", count: max(0, n - t.count)) + t }
+        return "\(pad(ms / 3_600_000)):\(pad(ms / 60000 % 60)):\(pad(ms / 1000 % 60)).\(pad(ms % 1000, 3))"
+    }
+}

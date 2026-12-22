@@ -28,6 +28,11 @@ enum DiskCache {
         return try? JSONDecoder().decode(T.self, from: data)
     }
 
+    static func remove(_ name: String) {
+        let url = dir.appendingPathComponent(name)
+        queue.async { try? FileManager.default.removeItem(at: url) }
+    }
+
     static func clear() {
         // 排在还没写完的后面：清掉以后不会又被之前排着的那一笔写回来
         let d = dir
@@ -95,7 +100,7 @@ final class PlaybackStore {
         // 剧集看到头的留着：详情页靠最近看的那一集知道接着该放第几集。电影看完就清掉
         if e.fraction >= 0.95, e.seriesPath == nil { finish(e.path); return }
         put(e)
-        persist()
+        persist(upload: !ExternalPath.isExternal(e.path))
     }
 
     /// 剧集的一集看完了：这一集留一条看到头的，后面还有就把下一集排上（「继续观看」列的就是它）。
@@ -109,7 +114,7 @@ final class PlaybackStore {
             n.updated = e.updated.addingTimeInterval(0.001)
             put(n)
         }
-        persist()
+        persist(upload: !ExternalPath.isExternal(e.path))
     }
 
     private func put(_ e: WatchEntry) {
@@ -121,7 +126,7 @@ final class PlaybackStore {
         guard entries[path] != nil else { return }
         entries[path] = nil
         tomb([path])
-        persist()
+        persist(upload: !ExternalPath.isExternal(path))
     }
 
     func clearAll() {
@@ -130,8 +135,9 @@ final class PlaybackStore {
         persist()
     }
 
-    /// 记下「这几条没了」（云同步用）
-    private func tomb(_ paths: [String]) {
+    /// 记下「这几条没了」（云同步用）。外接的影片不同步，也就不用记
+    private func tomb(_ all: [String]) {
+        let paths = all.filter { !ExternalPath.isExternal($0) }
         guard !paths.isEmpty else { return }
         let now = CloudClock.now
         for p in paths { removed[p] = now }
@@ -146,14 +152,15 @@ final class PlaybackStore {
 
     // MARK: 云同步（CloudSync）
 
-    /// 本机这一份（时间都是整毫秒，来回转不走样）
+    /// 本机这一份（时间都是整毫秒，来回转不走样）。外接影片（ext:…）只留在这台设备：片名、封面地址都不往账户服务传
     func cloudDoc() -> ProgressDoc {
-        ProgressDoc(entries: entries.values.map(CloudProgress.init).sorted { $0.path < $1.path }, removed: removed)
+        ProgressDoc(entries: entries.values.filter { !ExternalPath.isExternal($0.path) }.map(CloudProgress.init).sorted { $0.path < $1.path },
+                    removed: removed)
     }
 
     /// 合并好的那一份写回本机（不再触发上传）
     func applyCloud(_ doc: ProgressDoc) {
-        var next: [String: WatchEntry] = [:]
+        var next = entries.filter { ExternalPath.isExternal($0.key) }      // 云端没有的那几条照旧留着
         for c in doc.entries { next[c.path] = c.entry }
         if removed != doc.removed {
             removed = doc.removed
@@ -161,7 +168,7 @@ final class PlaybackStore {
         }
         guard next != entries else { return }
         entries = next
-        persist(fromCloud: true)
+        persist(upload: false)
     }
 
     /// 换了账户：上一位的进度不留（不合进这个账户）
@@ -169,7 +176,7 @@ final class PlaybackStore {
         entries = [:]
         removed = [:]
         saveRemoved()
-        persist(fromCloud: true)
+        persist(upload: false)
     }
 
     /// 继续观看：每部剧只留最近那一集；最近那一集看到头了、后面又没有的不列。
@@ -184,7 +191,8 @@ final class PlaybackStore {
                 guard seen.insert(s).inserted else { return false }
                 return e.fraction < 0.95 && (e.position > 30 || known[s, default: 0] > 1)
             }
-            .prefix(20)
+            // 多留一些：片库里没有了的（移除了的服务器上的）由 AppModel.continueWatching 去掉，再取前 20
+            .prefix(60)
             .map { $0 }
     }
 
@@ -228,11 +236,12 @@ final class PlaybackStore {
         }
     }
 
-    private func persist(fromCloud: Bool = false) {
+    /// upload：要不要让云同步传上去（刚从云端来的、外接影片的不用）
+    private func persist(upload: Bool = true) {
         // 小组件（继续观看）跟着变：WidgetExport 自己防抖，内容没变不写
         WidgetExport.shared.schedule()
         if DemoData.enabled { return }
-        if !fromCloud { CloudSync.shared.touch(.progress) }
+        if upload { CloudSync.shared.touch(.progress) }
         saveTask?.cancel()
         let list = Array(entries.values)
         let key = self.key
@@ -278,13 +287,13 @@ final class WatchlistStore {
     func toggle(_ key: String, kind: WatchItem.Kind) {
         if let i = items.firstIndex(where: { $0.key == key }) {
             items.remove(at: i)
-            removed[key] = CloudClock.now
+            if !ExternalPath.isExternal(key) { removed[key] = CloudClock.now }
         } else {
             items.insert(WatchItem(key: key, kind: kind, added: Date()), at: 0)
             removed[key] = nil
         }
         saveRemoved()
-        save()
+        save(upload: !ExternalPath.isExternal(key))
     }
 
     private func saveRemoved() {
@@ -295,20 +304,23 @@ final class WatchlistStore {
 
     // MARK: 云同步（CloudSync）
 
+    /// 外接影片（ext:…）只留在这台设备，和 PlaybackStore 一样
     func cloudDoc() -> WatchlistDoc {
-        WatchlistDoc(items: items.map(CloudWatchItem.init), removed: removed)
+        WatchlistDoc(items: items.filter { !ExternalPath.isExternal($0.key) }.map(CloudWatchItem.init), removed: removed)
     }
 
     /// 合并好的那一份写回本机（不再触发上传）
     func applyCloud(_ doc: WatchlistDoc) {
-        let next = doc.items.compactMap(\.item)
+        var next = doc.items.compactMap(\.item)
+        let mine = items.filter { ExternalPath.isExternal($0.key) }        // 云端没有的那几部照旧留着，按加的先后插回去
+        if !mine.isEmpty { next = (next + mine).sorted { $0.added > $1.added } }
         if removed != doc.removed {
             removed = doc.removed
             saveRemoved()
         }
         guard next != items else { return }
         items = next
-        save(fromCloud: true)
+        save(upload: false)
     }
 
     /// 换了账户：上一位的片单不留（不合进这个账户）
@@ -316,7 +328,7 @@ final class WatchlistStore {
         items = []
         removed = [:]
         saveRemoved()
-        save(fromCloud: true)
+        save(upload: false)
     }
 
     /// 和 PlaybackStore.relink 一样：片子换了位置、换了一份，片单跟到新路径
@@ -342,10 +354,10 @@ final class WatchlistStore {
         }
     }
 
-    private func save(fromCloud: Bool = false) {
+    private func save(upload: Bool = true) {
         guard !DemoData.enabled, let d = try? JSONEncoder().encode(items) else { return }
         UserDefaults.standard.set(d, forKey: storeKey)
-        if !fromCloud { CloudSync.shared.touch(.watchlist) }
+        if upload { CloudSync.shared.touch(.watchlist) }
     }
 }
 
@@ -427,6 +439,7 @@ private final class RestoreSlots: @unchecked Sendable {
     var folders: FolderCache?
     var atvArt: AtvArtCache?
     var trailers: TrailerIndex?
+    var shelf: ExternalShelf?
 }
 
 /// 片库给的资料（文件名 / 剧集目录 → TMDB）按内容的语言各存一份：zh 是不带 lang 问来的，en 是 lang=en 问来的英文那一份。
@@ -476,7 +489,7 @@ final class AppModel {
 
     var phase: Phase = .idle
     var videos: [Video] = []
-    var metas: [String: Meta] = [:]          // 文件名 → TMDB（给界面读的：按界面语言合好的，见 MetaPair）
+    var metas: [String: Meta] = [:]          // 文件名（外接的：路径，见 Video.metaKey）→ TMDB（给界面读的：按界面语言合好的，见 MetaPair）
     /// 两种语言各一份（metas / seriesMetas 是从它们合出来的）；英文那份只在英文界面时读进来
     @ObservationIgnored private var metaPair = MetaPair()
     @ObservationIgnored private var seriesPair = MetaPair()
@@ -494,6 +507,12 @@ final class AppModel {
     /// 片库是哪一刻的样子（两样里早的那个；还没都取到 → nil）
     var shelfAt: Date? { libraryAt.flatMap { a in seriesAt.map { min(a, $0) } } }
     var seriesMetas: [String: Meta] = [:]    // 剧集目录 → TMDB（带字标）
+    /// videos / series / metas / seriesMetas 是两份合出来的：片库自己的（ownVideos、ownSeries、metaPair、seriesPair），
+    /// 和用户自己加的服务器上的（shelf：WebDAV / Emby / Jellyfin，见 External/ExternalStore.swift）。
+    /// 取片库、核对资料、上报、「新」角标、接新路径都只看自己的那份
+    @ObservationIgnored private(set) var ownVideos: [Video] = []
+    @ObservationIgnored private(set) var ownSeries: [Series] = []
+    @ObservationIgnored private var shelf = ExternalShelf()
     var heroes: [Hero] = []
     var metaReady = false
     /// 演员弹层「在资料库中搜索」：要搜的词。根视图看到就换到「搜索」标签，搜索页填进搜索框后清掉
@@ -561,11 +580,13 @@ final class AppModel {
         Task { await refreshHeroes() }
     }
 
-    func refreshAll() async {
+    /// pulled：人在页上下拉的（外接的那几台跟着早一点重读）
+    func refreshAll(pulled: Bool = false) async {
         if DemoData.enabled { return }
         async let a: Void = refreshLibrary()
         async let b: Void = refreshSeries()
         async let c: Void = refreshHeroes()
+        ExternalStore.shared.refresh(pulled: pulled)          // 外接的在后台慢慢读（一台 WebDAV 可能要几分钟），不让这里等
         _ = await (a, b, c)
     }
 
@@ -583,24 +604,25 @@ final class AppModel {
 
     /// 片库里的文件换了位置、换了一份：进度、片单、下载好的跟过去
     private func relink() {
-        playback.relink(videos: videos, series: series, moves: libMoves, twin: twin)
-        watchlist.relink(videos: videos, series: series, moves: libMoves, twin: twin)
+        playback.relink(videos: ownVideos, series: ownSeries, moves: libMoves, twin: twin)
+        watchlist.relink(videos: ownVideos, series: ownSeries, moves: libMoves, twin: twin)
         // 下载好的也跟过去。手上还是上次存的片库时不叫：少了哪一部说不准，会错当成「已不在片库」
-        if libraryFetched { Precache.shared.relink(videos: videos, moves: libMoves, twin: twin) }
+        if libraryFetched { Precache.shared.relink(videos: ownVideos, moves: libMoves, twin: twin) }
     }
 
     /// 进度、片单里记着的那个电影文件没有了：同一部现在留着的是哪一份（按资料里的 TMDB 编号认，那个文件名的资料还在本机）
     private func twin(_ path: String) -> String? {
-        guard let name = path.split(separator: "/").last, let id = metas[String(name)]?.id else { return nil }
-        return movies.first { meta($0)?.id == id }?.path
+        guard !ExternalPath.isExternal(path), let name = path.split(separator: "/").last, let id = metas[String(name)]?.id else { return nil }
+        return movies.first { !$0.isExternal && meta($0)?.id == id }?.path
     }
 
     /// 放的时候服务器说这个文件不在片库里了：重取一遍片库，看现在是哪一份（后面几集也换过去）。真没有了 → nil
     func replaced(_ req: PlayRequest) async -> PlayRequest? {
+        guard !ExternalPath.isExternal(req.path) else { return nil }
         async let films: Void = refreshLibrary()
         async let shows: Void = refreshSeries()
         _ = await (films, shows)
-        let now = LibraryNow(videos: videos, series: series, moves: libMoves, twin: twin)
+        let now = LibraryNow(videos: ownVideos, series: ownSeries, moves: libMoves, twin: twin)
         var r = req
         guard let sp = req.seriesPath else {
             guard let p = now.movie(req.path), let v = video(path: p) else { return nil }
@@ -626,12 +648,18 @@ final class AppModel {
     /// 继续观看里放得出来的：片库从服务器取到以后，片库里没有了的不列（以前首页一直留着一张点了放不出来的卡）。
     /// 记录还在，片子回来了、接到换的那一份上了就又出现；没取到之前照记着的列。整部下载好的照样列：从本机放得出来
     var continueWatching: [WatchEntry] {
-        let list = playback.continueWatching
-        guard libraryFetched, seriesFetched, !videos.isEmpty, !series.isEmpty else { return list }
-        return list.filter { e in
+        let list = playback.continueWatching.filter { e in
+            // 外接的：那台服务器删掉了、那一部没有了就不列（清单在本机，不用等取到）
+            guard ExternalPath.isExternal(e.path) else { return true }
             if let sp = e.seriesPath { return series.contains { $0.path == sp } }
-            return video(path: e.path) != nil || Precache.shared.item(path: e.path).map { $0.isFull && $0.phase == .done } == true
+            return video(path: e.path) != nil
         }
+        guard libraryFetched, seriesFetched, !ownVideos.isEmpty, !ownSeries.isEmpty else { return Array(list.prefix(20)) }
+        return Array(list.lazy.filter { e in
+            if ExternalPath.isExternal(e.path) { return true }
+            if let sp = e.seriesPath { return self.series.contains { $0.path == sp } }
+            return self.video(path: e.path) != nil || Precache.shared.item(path: e.path).map { $0.isFull && $0.phase == .done } == true
+        }.prefix(20))
     }
 
     private func restore() {
@@ -640,7 +668,7 @@ final class AppModel {
         // 英文界面多读两份：英文那一份的资料（metas.en.json、series-metas.en.json）
         let r = RestoreSlots()
         let english = ContentLanguage.current != nil
-        DispatchQueue.concurrentPerform(iterations: english ? 11 : 9) { i in
+        DispatchQueue.concurrentPerform(iterations: english ? 12 : 10) { i in
             switch i {
             case 0: r.videos = DiskCache.load([Video].self, "library.json")
             case 1: r.metas = DiskCache.load([String: Meta].self, "metas.json")
@@ -651,20 +679,25 @@ final class AppModel {
             case 6: r.folders = DiskCache.load(FolderCache.self, "folders.json")
             case 7: r.atvArt = DiskCache.load(AtvArtCache.self, "atv-art.json")
             case 8: r.trailers = DiskCache.load(TrailerIndex.self, "trailer-index.json")
-            case 9: r.metasEn = DiskCache.load([String: Meta].self, "metas.en.json")
+            case 9: r.shelf = DiskCache.load(ExternalShelf.self, ExternalShelf.file)
+            case 10: r.metasEn = DiskCache.load([String: Meta].self, "metas.en.json")
             default: r.seriesMetasEn = DiskCache.load([String: Meta].self, "series-metas.en.json")
             }
         }
-        if let v = r.videos { videos = v }
+        // 换过账户的：上一位的那份不拿出来
+        if let x = r.shelf, x.owner == ExternalStore.owner { shelf = x }
+        if let v = r.videos { ownVideos = v }
         if let m = r.metas { metaPair.zh = m }
         if let m = r.metasEn { metaPair.en = m; metaPair.dropStale() }
         if let h = r.hidden { hidden = Set(h) }
-        if let s = r.series { series = s }
+        if let s = r.series { ownSeries = s }
         if let sm = r.seriesMetas { seriesPair.zh = sm }
         if let sm = r.seriesMetasEn { seriesPair.en = sm }
         englishLoaded = english
-        metas = metaPair.merged(english: english)
-        seriesMetas = seriesPair.merged(english: english)
+        videos = mergedVideos()
+        series = mergedSeries()
+        metas = mergedMetas(english: english)
+        seriesMetas = mergedSeriesMetas(english: english)
         if let he = r.heroes { heroes = he }
         if let f = r.folders { folders = f.folders; libraryRoot = f.root }
         if let a = r.atvArt {
@@ -677,6 +710,54 @@ final class AppModel {
         dataVersion &+= 1
         // 读本地缓存要多久（启动时在主线程上：CI 的二次启动看这一行）
         Perf.log("restore: \(videos.count) videos, \(metas.count) metas in \(Perf.ms(since: t0)) ms")
+    }
+
+    // MARK: 外接影片库（External/ExternalStore.swift）
+
+    private func mergedVideos() -> [Video] {
+        shelf.videos.isEmpty ? ownVideos : (ownVideos + shelf.videos).sorted { $0.addedKey > $1.addedKey }
+    }
+
+    private func mergedSeries() -> [Series] {
+        guard !shelf.series.isEmpty else { return ownSeries }
+        // 剧集表里没写编号的，资料里认出来的也算（和 showID 一样）：不然季菜单里会出现两个「第 1 季」
+        let own = ownSeries.map { s -> Series in
+            guard s.tmdbId == nil, let id = seriesPair.pick(s.path, english: false)?.id else { return s }
+            var n = s
+            n.tmdbId = id
+            return n
+        }
+        return (ownSeries + ExternalShelf.seasons(shelf.series, besides: own)).sorted { ($0.added ?? "") > ($1.added ?? "") }
+    }
+
+    private func mergedMetas(english: Bool) -> [String: Meta] {
+        let own = metaPair.merged(english: english)
+        return shelf.metas.isEmpty ? own : own.merging(shelf.metas) { a, _ in a }
+    }
+
+    /// 外接的剧集点开过的，问到的全量资料（字标、演员）也按路径存在 seriesPair 里；它没有的拿服务器自己给的补
+    private func mergedSeriesMetas(english: Bool) -> [String: Meta] {
+        let own = seriesPair.merged(english: english)
+        return shelf.seriesMetas.isEmpty ? own : own.merging(shelf.seriesMetas) { ExternalShelf.merge($1, $0) }
+    }
+
+    /// 外接的那份换了：加了、删了服务器，读到新的清单，资料问到了
+    func setShelf(_ s: ExternalShelf) {
+        guard s != shelf, !DemoData.enabled else { return }
+        let gone = Set(shelf.series.map(\.path)).subtracting(s.series.map(\.path))
+        shelf = s
+        if s.isEmpty { DiskCache.remove(ExternalShelf.file) } else { DiskCache.save(s, ExternalShelf.file) }
+        if !gone.isEmpty {
+            for p in gone { seriesPair.zh[p] = nil; seriesPair.en[p] = nil }
+            saveSeriesMetas()
+        }
+        let english = ContentLanguage.current != nil
+        videos = mergedVideos()
+        series = mergedSeries()
+        metas = mergedMetas(english: english)
+        seriesMetas = mergedSeriesMetas(english: english)
+        dataVersion &+= 1
+        if !videos.isEmpty { metaReady = metaReady || !metas.isEmpty }
     }
 
     func refreshLibrary() async {
@@ -692,8 +773,9 @@ final class AppModel {
             let vids = lib.videos.filter { FileName.isVideo($0.name) }.sorted { $0.addedKey > $1.addedKey }
             if let m = try? await movesTask { libMoves = m }
             // 和手上的一样（回到前台时多半是这样）：不写，界面不用白重算一遍
-            if !libraryFetched || vids != videos || lib.folders != folders {
-                videos = vids
+            if !libraryFetched || vids != ownVideos || lib.folders != folders {
+                ownVideos = vids
+                videos = mergedVideos()
                 folders = lib.folders
                 libraryRoot = lib.root ?? ""
                 dataVersion &+= 1
@@ -721,7 +803,8 @@ final class AppModel {
         } catch {
             if videos.isEmpty { phase = .failed(FriendlyError.message(error)) } else if phase == .loading { phase = .ready }
             freezeFresh()   // 没连上：就按上次存下的片库算
-            if videos.isEmpty { retryWhenOnline() }
+            // 只有外接的那几部时页上不报错，片库自己的照样等网络回来再取
+            if ownVideos.isEmpty { retryWhenOnline() }
         }
     }
 
@@ -735,7 +818,8 @@ final class AppModel {
             for _ in 0..<300 {
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
                 guard let self, !Task.isCancelled else { return }
-                guard case .failed = self.phase else { break }
+                if case .loading = self.phase { break }
+                guard self.ownVideos.isEmpty else { break }
                 let online = NetworkAuto.shared.currentPath?.online
                 if online == false { sawOffline = true; continue }
                 // 网络一直是通的（服务器那头出错）：不在这里一直问，交给「重试」
@@ -776,9 +860,10 @@ final class AppModel {
     /// 入库时间（added，没有就 modified）晚于上次记下的水位的算新；第一次打开整个库都比 0 新——那不叫新片，叫片库，
     /// 所以首次只记水位、不标新。算完立刻把水位抬到这一回最新的入库时间
     private func freezeFresh() {
-        guard !freshFrozen, !videos.isEmpty else { return }
+        let list = DemoData.enabled ? videos : ownVideos
+        guard !freshFrozen, !list.isEmpty else { return }
         freshFrozen = true
-        let stamps = videos.map { (path: $0.path, t: Relative.date($0.addedKey)?.timeIntervalSince1970 ?? 0) }
+        let stamps = list.map { (path: $0.path, t: Relative.date($0.addedKey)?.timeIntervalSince1970 ?? 0) }
         if DemoData.enabled {
             // 演示数据：当作上次是 4 天前打开的（最新入库的两部算新），不读写真实的水位
             let seen = Date().timeIntervalSince1970 - 4 * 86_400
@@ -795,10 +880,10 @@ final class AppModel {
     func loadMetas() async {
         // 缺的按现在要的那种语言算：英文界面里只有中文那份的也算缺（先拿中文那份垫着显示，英文的问到了换上）
         let lang = ContentLanguage.current
-        let need = videos.map(\.name).filter { !metaPair.has($0, english: lang != nil) && !hidden.contains($0) }
+        let need = ownVideos.map(\.name).filter { !metaPair.has($0, english: lang != nil) && !hidden.contains($0) }
         if need.isEmpty { metaReady = true; NewTitles.check(self); auditMetas(); return }
         // 本机一份都没有（刚装好）：这一轮问到的就是最新的，不用再核对一遍
-        if metas.isEmpty { stampAudit() }
+        if metaPair.zh.isEmpty, metaPair.en.isEmpty { stampAudit() }
         let chunks = stride(from: 0, to: need.count, by: 80).map { Array(need[$0..<min($0 + 80, need.count)]) }
         var i = 0
         while i < chunks.count {
@@ -821,7 +906,7 @@ final class AppModel {
         DiskCache.save(Array(hidden), "hidden.json")
         Perf.log("metas saved in \(Perf.ms(since: t2)) ms")
         let nowEnglish = ContentLanguage.current != nil
-        let left = videos.contains { !metaPair.has($0.name, english: nowEnglish) && !hidden.contains($0.name) }
+        let left = ownVideos.contains { !metaPair.has($0.name, english: nowEnglish) && !hidden.contains($0.name) }
         // 看要不要把片库报给后台（自动拉片、片库体检用；LibraryReport.swift）：还有文件名没问到资料的它自己不报
         LibraryReport.maybeSend(self)
         // 「新片上架通知」：多了哪几部（NewTitles.swift；没取齐时它自己等下一次）
@@ -857,7 +942,7 @@ final class AppModel {
     /// 所以每 7 天在后台从头问一遍（一批 80 个，一批接一批，不和前面的抢）：编号变了的换掉，以前认不出的补上，
     /// 没变的不动。服务器说「没有」的不当真，本机那份照旧留着；中途没连上就下次再来
     private func auditMetas() {
-        guard !auditing, libraryFetched, !videos.isEmpty else { return }
+        guard !auditing, libraryFetched, !ownVideos.isEmpty else { return }
         let last = (UserDefaults.standard.string(forKey: Self.auditKey) ?? "").split(separator: "|")
         if last.count == 2, last[0] == SecurityAPI.buildNumber, let at = Double(last[1]) {
             let age = Date().timeIntervalSince1970 - at
@@ -867,7 +952,7 @@ final class AppModel {
         Task(priority: .utility) {
             defer { auditing = false }
             let lang = ContentLanguage.current
-            let names = videos.map(\.name)
+            let names = ownVideos.map(\.name)
             var changed = 0
             for start in stride(from: 0, to: names.count, by: 80) {
                 let chunk = Array(names[start..<min(start + 80, names.count)])
@@ -900,9 +985,9 @@ final class AppModel {
         let n = gone.count
         guard n > 0 else { return 0 }
         // 「有没有预告片」是按文件记的，记的是改认之前那一部的：重查
-        for v in videos where gone.contains(v.name) { trailerKnown[v.path] = nil; trailerStamps[v.path] = nil }
+        for v in ownVideos where gone.contains(v.name) { trailerKnown[v.path] = nil; trailerStamps[v.path] = nil }
         metaPair = pair
-        metas = pair.merged(english: ContentLanguage.current != nil)
+        metas = mergedMetas(english: ContentLanguage.current != nil)
         hidden = h
         dataVersion &+= 1
         return n
@@ -924,7 +1009,7 @@ final class AppModel {
             }
         }
         metaPair = pair
-        metas = pair.merged(english: ContentLanguage.current != nil)
+        metas = mergedMetas(english: ContentLanguage.current != nil)
         hidden = h
         dataVersion &+= 1
     }
@@ -961,13 +1046,14 @@ final class AppModel {
                 if let sm = loaded.1 { seriesPair.en = sm.merging(seriesPair.en) { _, new in new } }
             }
             let now = ContentLanguage.current != nil
-            metas = metaPair.merged(english: now)
-            seriesMetas = seriesPair.merged(english: now)
+            metas = mergedMetas(english: now)
+            seriesMetas = mergedSeriesMetas(english: now)
             dataVersion &+= 1
             metaRound = 0
+            ExternalStore.shared.languageChanged()
             await loadMetas()
             await withTaskGroup(of: Void.self) { g in
-                for s in series.prefix(24) { g.addTask { await self.ensureSeriesMeta(s) } }
+                for s in ownSeries.prefix(24) { g.addTask { await self.ensureSeriesMeta(s) } }
             }
             saveSeriesMetas()
         }
@@ -977,15 +1063,18 @@ final class AppModel {
         guard let list = try? await APIClient.shared.tvList() else { return }
         let now = list.filter { $0.tmdbMiss != true && ($0.episodes ?? 0) > 0 }
             .sorted { ($0.added ?? "") > ($1.added ?? "") }
-        if now != series { series = now }
+        if now != ownSeries {
+            ownSeries = now
+            series = mergedSeries()
+        }
         seriesFetched = true
         seriesAt = Date()
-        DiskCache.save(series, "series.json")
+        DiskCache.save(ownSeries, "series.json")
         relink()
         noteMisdelivered()
         // 首页那排要先知道谁有字标：最新的 24 部先取
         await withTaskGroup(of: Void.self) { g in
-            for s in series.prefix(24) { g.addTask { await self.ensureSeriesMeta(s) } }
+            for s in ownSeries.prefix(24) { g.addTask { await self.ensureSeriesMeta(s) } }
         }
         saveSeriesMetas()
         LibraryReport.maybeSend(self)
@@ -1064,7 +1153,8 @@ final class AppModel {
         var keys = Set<String>()
         var all: [Video] = []
         for h in heroes { if let v = video(path: h.path), keys.insert(atvArtKey(v)).inserted { all.append(v) } }
-        for v in movies where keys.insert(atvArtKey(v)).inserted { all.append(v) }
+        // 外接的不上头图：那台服务器可能没开着，头图一点就要放得出来
+        for v in movies where !v.isExternal && keys.insert(atvArtKey(v)).inserted { all.append(v) }
         func rated(_ least: Double) -> [Video] {
             all.filter { v in
                 guard !heroMisses.contains(v.path), let r = meta(v)?.rating, r >= least else { return false }
@@ -1133,7 +1223,7 @@ final class AppModel {
         if !picks.isEmpty {
             rot.picks = picks.map(\.video.path)
             // 记录别越记越长：只留还在片库里的，最多 300 部
-            let known = Set(videos.map(\.path))
+            let known = Set(ownVideos.map(\.path))
             rot.seen = Array(rot.seen.filter { known.contains($0) && !rot.picks.contains($0) }.suffix(300))
             Self.saveHeroRotation(rot)
         }
@@ -1217,6 +1307,8 @@ final class AppModel {
     /// 剧集的 TMDB（按剧集表认好的编号取，带字标 / 纯净海报 / 剧照）
     func ensureSeriesMeta(_ s: Series, force: Bool = false) async {
         if DemoData.enabled { return }
+        // 外接的只按编号问（剧名、目录名不发出去）；没认出编号的就用那台服务器自己给的资料
+        if s.isExternal, (s.tmdbId ?? 0) <= 0 { return }
         // 有没有按现在要的那种语言算：英文界面里只有中文那份的再问一次英文的（问到之前中文那份照样显示）
         let lang = ContentLanguage.current
         // 本机那份的编号和剧集表给的对不上（片库那边改认过）：也再问一次，这一次打开 App 只补问一回
@@ -1226,10 +1318,11 @@ final class AppModel {
         if seriesInflight.contains(s.path) { return }
         seriesInflight.insert(s.path)
         defer { seriesInflight.remove(s.path) }
-        let q = s.en ?? s.zh ?? s.title ?? s.folder ?? ""
-        if let m = try? await APIClient.shared.tmdb(query: q, year: s.year, type: "tv", id: s.tmdbId, full: true, lang: lang) {
+        let q = s.isExternal ? "" : s.en ?? s.zh ?? s.title ?? s.folder ?? ""
+        if let m = try? await APIClient.shared.tmdb(query: q, year: s.isExternal ? nil : s.year, type: "tv", id: s.tmdbId, full: true, lang: lang) {
             seriesPair.put(m, for: s.path)
-            seriesMetas[s.path] = seriesPair.pick(s.path, english: ContentLanguage.current != nil)
+            let now = seriesPair.pick(s.path, english: ContentLanguage.current != nil)
+            seriesMetas[s.path] = shelf.seriesMetas[s.path].map { ExternalShelf.merge($0, now) } ?? now
             if (seriesPair.zh.count + seriesPair.en.count) % 8 == 0 { saveSeriesMetas() }
         }
     }
@@ -1262,7 +1355,16 @@ final class AppModel {
     func fullMeta(for v: Video) async -> Meta? {
         if DemoData.enabled { return metas[v.name] }
         let lang = ContentLanguage.current
-        if let hit = fullMetaCache[v.name], hit.lang == lang { return hit }
+        if let hit = fullMetaCache[v.metaKey], hit.lang == lang { return hit }
+        if v.isExternal {
+            // 外接的只按编号问；没有编号的就是那台服务器自己给的那份
+            guard let base = metas[v.path], let id = base.id, id > 0,
+                  let found = try? await APIClient.shared.tmdb(query: "", year: nil, type: "movie", id: id, full: true, lang: lang)
+            else { return fullMetaCache[v.path] ?? metas[v.path] }
+            let m = ExternalShelf.merge(base, found)
+            fullMetaCache[v.path] = m
+            return m
+        }
         if let m = try? await APIClient.shared.metaBatch([v.name], full: true, lang: lang), let hit = m[v.name], let meta = hit {
             fullMetaCache[v.name] = meta
             return meta
@@ -1279,8 +1381,9 @@ final class AppModel {
 
     /// 这一部的原声语种：先看详情页取过的全量结果，再看片库的简要结果（剧集看剧集的结果），TMDB 给了原始语言的那份优先。
     /// settled = 是 TMDB 给的原始语言；不是（按原名猜的、或者不知道：老 Worker、存在本机的旧结果）就值得重新问一次
-    func audioOrigin(name: String, seriesPath: String?) -> (origin: TrackPrefs.Origin?, settled: Bool) {
-        let found: [Meta?] = seriesPath.map { [seriesMetas[$0]] } ?? [fullMetaCache[name], metas[name]]
+    /// key：Video.metaKey（片库自己的是文件名，外接的是路径）
+    func audioOrigin(name key: String, seriesPath: String?) -> (origin: TrackPrefs.Origin?, settled: Bool) {
+        let found: [Meta?] = seriesPath.map { [seriesMetas[$0]] } ?? [fullMetaCache[key], metas[key]]
         for m in found { if let o = TrackPrefs.origin(of: m), o.fromTMDB { return (o, true) } }
         for m in found { if let o = TrackPrefs.origin(of: m) { return (o, false) } }
         return (nil, false)
@@ -1291,6 +1394,8 @@ final class AppModel {
         if !DemoData.enabled, originAsked.insert(seriesPath ?? name).inserted {
             if let sp = seriesPath {
                 if let s = series.first(where: { $0.path == sp }) { await ensureSeriesMeta(s, force: true) }
+            } else if ExternalPath.isExternal(name) {
+                if let v = video(path: name) { _ = await fullMeta(for: v) }
             } else if let r = try? await APIClient.shared.metaBatch([name], full: true, lang: ContentLanguage.current), let hit = r[name], let meta = hit {
                 fullMetaCache[name] = meta
             }
@@ -1303,17 +1408,17 @@ final class AppModel {
 
     // MARK: 取用
 
-    func meta(_ v: Video) -> Meta? { metas[v.name] }
+    func meta(_ v: Video) -> Meta? { metas[v.metaKey] }
 
     /// 给人看的片名（跟界面语言走：英文界面优先英文片名）
     func title(_ v: Video) -> String {
-        if let t = metas[v.name]?.displayTitle, !t.isEmpty { return t }
+        if let t = metas[v.metaKey]?.displayTitle, !t.isEmpty { return t }
         return FileName.title(v.name)
     }
 
     /// 服务器给的中文片名，和界面语言无关。存进观看记录、发给一起看的人的用这个：老版本、别的设备、别人那边认的都是它
     func rawTitle(_ v: Video) -> String {
-        if let t = metas[v.name]?.title, !t.isEmpty { return t }
+        if let t = metas[v.metaKey]?.title, !t.isEmpty { return t }
         return FileName.title(v.name)
     }
 
@@ -1343,7 +1448,7 @@ final class AppModel {
     }
 
     func year(_ v: Video) -> Int? {
-        if let y = metas[v.name]?.year, let n = Int(y.prefix(4)) { return n }
+        if let y = metas[v.metaKey]?.year, let n = Int(y.prefix(4)) { return n }
         return FileName.year(v.name)
     }
 
@@ -1422,10 +1527,17 @@ final class AppModel {
         // 能显示的电影：有 TMDB、有海报。同一部片（同一个 TMDB 编号）有几个文件时只放规格最高的那一个
         // （用户要求「有重复影片时自动隐藏，仅展示较高规格」：分辨率 → 动态范围 → 音轨 → REMUX → 文件大；都一样的留最新入库的）。
         // 排在这部片最新入库的那个文件的位置上（「最新加入」的先后不跟着变）；别的版本在详情页里照样找得到（versions）
+        // 片库里有的，外接的那几份只在它的详情页里当别的版本：卡片、先后都照片库的来
+        let owned: Set<Int> = shelf.videos.isEmpty ? [] : Set(ownVideos.compactMap { v -> Int? in
+            guard let m = metas[v.name], m.hasArt, m.type != "tv" else { return nil }
+            return m.id
+        })
         var slot: [Int: Int] = [:]
         var out: [Video] = []
         for v in videos {
-            guard let m = metas[v.name], m.hasArt, m.type != "tv" else { continue }
+            // 外接的没有海报也放（用户自己的片子，不能不见了）
+            guard let m = metas[v.metaKey], m.hasArt || v.isExternal, m.type != "tv" else { continue }
+            if v.isExternal, m.id.map({ owned.contains($0) }) ?? (shelf.lead[v.path] != nil) { continue }
             if let id = m.id {
                 if let i = slot[id] {
                     if Self.higherSpec(v, than: out[i]) { out[i] = v }
@@ -1448,20 +1560,26 @@ final class AppModel {
     }
 
     /// 同一部片的两个文件比规格：a 比 b 高才换（一样高的不换：留着先排到的、最新入库的那个）
-    static func higherSpec(_ a: Video, than b: Video) -> Bool {
+    nonisolated static func higherSpec(_ a: Video, than b: Video) -> Bool {
         let ra = specRank(a.name), rb = specRank(b.name)
         if ra != rb { return ra > rb }
         return (a.size ?? 0) > (b.size ?? 0)
     }
 
-    static func specRank(_ name: String) -> Int {
+    nonisolated static func specRank(_ name: String) -> Int {
         MediaSpec(name: name).rank + (name.localizedCaseInsensitiveContains("remux") ? 1 : 0)
     }
 
     /// 同一部片的所有文件（4K / 1080p 等不同版本）
     func versions(of v: Video) -> [Video] {
-        guard let id = metas[v.name]?.id else { return [v] }
-        let all = videos.filter { metas[$0.name]?.id == id }
+        guard let id = metas[v.metaKey]?.id else {
+            // 没认出来的外接影片：同一部的几份是一起记着的
+            guard v.isExternal else { return [v] }
+            let lead = shelf.lead[v.path] ?? v.path
+            let all = shelf.videos.filter { $0.path == lead || shelf.lead[$0.path] == lead }
+            return all.isEmpty ? [v] : all
+        }
+        let all = videos.filter { metas[$0.metaKey]?.id == id }
         return all.isEmpty ? [v] : all
     }
 
@@ -1473,6 +1591,8 @@ final class AppModel {
         if DemoData.enabled { return nil }
         if let hit = atvCache[v.path] { return hit }
         let m = meta(v)
+        // 外接的：片名是 TMDB 给的才去问，用户服务器上自己写的名字不发出去
+        if v.isExternal, (m?.id ?? 0) <= 0 { return nil }
         let (r, transient) = await atvFetch(names: [m?.en, m?.originalTitle], year: year(v), type: "Movie")
         // 网络断了 / 后端出错：这次算没有，但不记下来（下次再问）；确定没有（404、对不上）才记
         if !transient { atvCache[v.path] = .some(r) }
@@ -1497,8 +1617,9 @@ final class AppModel {
 
     /// 资料库的顺序（网页版 lib-showcase 的 sortOrder）：上映新的在前；同一天按入库时间；再按片名。
     /// 按 dataVersion 缓存（资料库每换一章都要读一次，全片库排一遍不便宜）
+    /// 外接的不算：全片库一部部去问一遍 Apple TV，用户自己那几千部不跟着问（点开详情页时照样有预告片）
     var showcaseOrder: [Video] {
-        let list = movies
+        let list = movies.filter { !$0.isExternal }
         if showcaseOrderVersion == dataVersion { return showcaseOrderCache }
         let sorted = list.sorted { a, b in
             let ra = releaseKey(a), rb = releaseKey(b)
@@ -1676,6 +1797,7 @@ final class AppModel {
 
     /// 这部有没有预告片：nil = 这次没问成（网络 / 后端出错），下次再问
     private func trailerProbe(_ v: Video) async -> Bool? {
+        if v.isExternal { return false }
         if let hit = atvCache[v.path] { return !Self.playable(hit?.trailers).isEmpty }
         let m = meta(v)
         let (r, transient) = await atvFetch(names: [m?.en, m?.originalTitle], year: year(v), type: "Movie")
@@ -1697,7 +1819,8 @@ final class AppModel {
         if DemoData.enabled { return nil }
         if let hit = atvCache[s.path] { return hit }
         let m = seriesMetas[s.path]
-        let (r, transient) = await atvFetch(names: [s.en, m?.en, m?.originalTitle], year: Int(s.year ?? "") ?? m?.year.flatMap { Int($0.prefix(4)) }, type: "Show")
+        if s.isExternal, (m?.id ?? 0) <= 0 { return nil }
+        let (r, transient) = await atvFetch(names: [s.isExternal ? nil : s.en, m?.en, m?.originalTitle], year: Int(s.year ?? "") ?? m?.year.flatMap { Int($0.prefix(4)) }, type: "Show")
         // 和电影一样：网络断了 / 后端出错只算这次没有，不记下来（以前也记成「没有」，这回打开 App 这部剧就再也没有预告片）
         if !transient { atvCache[s.path] = .some(r) }
         return r
@@ -1737,7 +1860,7 @@ final class AppModel {
 
     /// 素材表的键：认出了 TMDB 编号的按编号（同一部片的 4K / 1080p 等版本共用一份），没认出的按文件路径
     func atvArtKey(_ v: Video) -> String {
-        if let id = metas[v.name]?.id { return "m\(id)" }
+        if let id = metas[v.metaKey]?.id { return "m\(id)" }
         return v.path
     }
 
@@ -1757,7 +1880,7 @@ final class AppModel {
         // 先问首页上看得见的（今日推荐、最新加入），再按入库新旧问其余的；没问过的在前，要刷新的在后
         var fresh: [AtvArtQuery] = [], stale: [AtvArtQuery] = []
         var seen = Set<String>()
-        for v in todayPicks + movies {
+        for v in todayPicks + movies where !v.isExternal {
             let k = atvArtKey(v)
             guard seen.insert(k).inserted else { continue }
             if let t = atvArtMisses[k], now - t < missTTL { continue }
@@ -1992,7 +2115,7 @@ final class AppModel {
             }
         }
         for v in movies {
-            let mm = fullMetaCache[v.name] ?? meta(v)
+            let mm = fullMetaCache[v.metaKey] ?? meta(v)
             if let c = role(mm?.cast), seen.insert("m:" + v.path).inserted {
                 out.append(ActorWork(entry: .movie(v), character: c.character, date: mm?.releaseDate ?? mm?.year))
             }
@@ -2337,7 +2460,7 @@ final class AppModel {
     private func computePremiumEntries(limit: Int) -> [HomeEntry] {
         var best: [Int: Int] = [:]
         for v in videos {
-            guard let id = metas[v.name]?.id else { continue }
+            guard let id = metas[v.metaKey]?.id else { continue }
             let sc = specScore(file: v.name)
             if sc > best[id, default: 0] { best[id] = sc }
         }
@@ -2511,7 +2634,7 @@ final class AppModel {
         let pool = pool0.filter { seen.insert(title($0).lowercased()).inserted }
         let picks = Array(Self.shuffle(pool, seed: seed).prefix(15))
         let list = picks.sorted { a, b in
-            let ra = metas[a.name]?.rating ?? 0, rb = metas[b.name]?.rating ?? 0
+            let ra = metas[a.metaKey]?.rating ?? 0, rb = metas[b.metaKey]?.rating ?? 0
             if ra != rb { return ra > rb }
             let ya = year(a) ?? 0, yb = year(b) ?? 0
             if ya != yb { return ya > yb }
@@ -2567,7 +2690,7 @@ final class AppModel {
         }
         var hits: [SearchHit] = []
         for v in movies {
-            let m = metas[v.name]
+            let m = metas[v.metaKey]
             var s = score([m?.title, m?.en, m?.originalTitle, FileName.title(v.name)])
             if s == 0, let y = year(v), String(y) == q { s = 40 }
             guard s > 0 else { continue }
@@ -2611,6 +2734,7 @@ final class AppModel {
         ImagePipeline.shared.clearDisk()
         PrecacheServer.shared.reset()
         Precache.shared.verify()
+        ExternalStore.shared.cachesCleared()
     }
 
     /// 缓存一共占了多少：和 clearCaches 清的是同几样

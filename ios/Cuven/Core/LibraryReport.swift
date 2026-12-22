@@ -51,17 +51,18 @@ enum LibraryReport {
 extension AppModel {
     /// 这一次打开 App 片库、剧集都从服务器取到了，文件名的资料也都问完了（没有还在问的）
     var libraryComplete: Bool {
-        guard libraryFetched, seriesFetched, !videos.isEmpty, !series.isEmpty else { return false }
-        return !videos.contains(where: { metas[$0.name] == nil && !hidden.contains($0.name) })
+        guard libraryFetched, seriesFetched, !ownVideos.isEmpty, !ownSeries.isEmpty else { return false }
+        return !ownVideos.contains(where: { metas[$0.name] == nil && !hidden.contains($0.name) })
     }
 
-    /// 要报的片库（键名见后台 lrParse）；还没取齐：nil（等齐了再报，不报半份）
+    /// 要报的片库（键名见后台 lrParse）；还没取齐：nil（等齐了再报，不报半份）。
+    /// 只有片库自己的：用户自己加的服务器上有什么，一概不报
     func libraryReportBody() -> [String: Any]? {
         guard libraryComplete else { return nil }
 
         // 电影：同一个 TMDB 编号的文件归到一起。App 只显示规格最高的那一份（derive），别的几份就是重复的
         var groups: [Int: [Video]] = [:]
-        for v in videos {
+        for v in ownVideos {
             guard let m = metas[v.name], m.type != "tv", let id = m.id else { continue }
             groups[id, default: []].append(v)
         }
@@ -85,7 +86,7 @@ extension AppModel {
         // 剧集：一个目录一季，按剧（TMDB 编号）归到一起
         var shows: [Int: (title: String, year: String, folders: [[String: Any]])] = [:]
         var unmatched = 0
-        for s in series {
+        for s in ownSeries {
             guard let id = s.tmdbId ?? seriesMetas[s.path]?.id else { unmatched += 1; continue }
             let folder: [String: Any] = ["season": s.season ?? 1, "path": s.path, "ep": s.episodes ?? 0, "total": s.total ?? 0,
                                          "declared": s.declared ?? 0, "size": s.size ?? 0, "res": s.res ?? ""]
@@ -102,8 +103,8 @@ extension AppModel {
             "v": 1,
             "deviceId": LibraryReport.deviceId,
             "build": Int(SecurityAPI.buildNumber) ?? 0,
-            "videos": videos.count,
-            "hidden": videos.filter { hidden.contains($0.name) }.count,
+            "videos": ownVideos.count,
+            "hidden": ownVideos.filter { hidden.contains($0.name) }.count,
             "unmatchedShows": unmatched,
             "movies": groups.keys.sorted(),
             "dups": dups,

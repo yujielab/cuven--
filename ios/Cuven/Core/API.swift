@@ -35,6 +35,8 @@ enum FriendlyError {
                 break
             }
         }
+        // 用户自己加的服务器（外接影片库）
+        if let x = error as? ExternalError, !x.message.isEmpty { return x.message }
         // 版本太旧（强制更新开着、低于门槛）
         if let api = error as? APIError, case .http(426, _) = api {
             return api.errorDescription ?? L("请更新到最新版 Cuven Max。")
@@ -205,6 +207,8 @@ final class APIClient: @unchecked Sendable {
     }
 
     func episodes(seriesPath: String) async throws -> [EpisodeFile] {
+        // 外接的那几季：问用户自己的服务器，路径不发给片库
+        if ExternalPath.isExternal(seriesPath) { return try await ExternalStore.shared.episodeFiles(seriesPath) }
         let p: EpisodesPayload = try await get("/api/tv/episodes", [("path", seriesPath)], timeout: 25)
         return p.episodes
     }
@@ -272,7 +276,7 @@ final class APIClient: @unchecked Sendable {
     /// 每部片都会有一条在线字幕备选；片子自带中文字幕时仍默认用自带的。播放时 HLS 主列表里就有它，不必等。
     /// 已经找好的（回包里有在线那一条）记在本机，之后再打开不再问（用户要求「自动缓存已经获取的字幕避免触发拉取」：SubsReady）
     func warmSubs(path: String) async {
-        if SubsReady.has(path) { return }
+        if ExternalPath.isExternal(path) || SubsReady.has(path) { return }
         let r: SubsWarm? = try? await get("/api/subs", [("path", path), ("warm", "1")], timeout: 15, fresh: true)
         if r?.subs?.contains(where: { $0.online == true }) == true { SubsReady.mark(path) }
     }
@@ -337,6 +341,8 @@ final class APIClient: @unchecked Sendable {
     /// 都没问到：同一个文件上一次问到的还在有效期里（没有过期时间，或者离过期还有 10 分钟以上）就照用；
     /// 不然抛原来的错（URLError / APIError），不说成别的
     func streamSign(path: String) async throws -> StreamSign {
+        // 外接影片不经过片库：走到这儿就是哪里漏了，路径也不发出去
+        if ExternalPath.isExternal(path) { throw URLError(.unsupportedURL) }
         // 手上已经有这个文件还有效的那份（播放中恢复时常见）：每次少等一点，问不到就早点用它，别让恢复卡在签名上半分钟
         let timeouts: [TimeInterval] = lastGoodSign(for: path) != nil ? [6, 4, 4] : [12, 8, 8]
         let waits: [Double] = [0.5, 1.5]

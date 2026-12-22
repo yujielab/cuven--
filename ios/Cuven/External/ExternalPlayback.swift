@@ -1,0 +1,254 @@
+import AVFoundation
+import Foundation
+import VideoToolbox
+
+/// 外接影片怎么放：从用户自己的服务器读过来，在本机换成播放器认得的样子，经本机代理（PrecacheServer 的 /e/<令牌>/）交给播放器。
+///
+/// · MKV：边读边改装成 fMP4 的 HLS（ExternalReel + Remux/），DTS、TrueHD 这类音轨在本机转成 AC-3；
+/// · MP4 / MOV：原样转，只修文件头里的几个标记；
+/// · 本机放不了的（AVI、TS、VC-1，没有 AV1 解码器的机型…）：Emby / Jellyfin 请那台服务器转码（ExternalRelay），WebDAV 只能说不支持。
+///
+/// 一部片子一个会话。自动恢复、换兼容档时接着用原来的：索引、刚读过的几段都还在
+@MainActor
+final class ExternalPlayback {
+    static let shared = ExternalPlayback()
+
+    struct Ready {
+        var url: URL
+        var isHLS: Bool
+        var video: HLSVideoInfo?
+        /// 那台服务器转码出来的
+        var converted: Bool
+    }
+
+    @MainActor
+    private final class Session {
+        let key: String
+        let path: String
+        let token: String
+        let reel: ReelService
+        /// 令牌后面的那一截
+        let entry: String
+        let isHLS: Bool
+        let video: HLSVideoInfo?
+        let converted: Bool
+        let opened: ExternalStore.Opened
+
+        var used = Date()
+        var position = 0.0
+        var paused = false
+        var reported = Date.distantPast
+        /// 报进度一条接一条发：后发的不会先到
+        var sending: Task<Void, Never>?
+
+        init(key: String, path: String, token: String, reel: ReelService, entry: String, isHLS: Bool, video: HLSVideoInfo?,
+             converted: Bool, opened: ExternalStore.Opened) {
+            self.key = key; self.path = path; self.token = token; self.reel = reel; self.entry = entry
+            self.isHLS = isHLS; self.video = video; self.converted = converted; self.opened = opened
+        }
+    }
+
+    private var sessions: [Session] = []
+    private var opening: [String: Task<Session, Error>] = [:]
+    /// 关掉播放器加一：那以后才打开好的不要了
+    private var round = 0
+    /// 正在报进度的那一部
+    private var reporting: Session?
+    /// 请服务器转码的那一部停着时隔一会儿招呼一声，不然它一分钟就把转码停了
+    private var pinging: Task<Void, Never>?
+
+    private init() {}
+
+    // MARK: 打开
+
+    /// convert：请那台服务器转码；fresh：从头重开（连接坏了、地址过期了）
+    func open(_ path: String, name: String, convert: Bool = false, fresh: Bool = false) async throws -> Ready {
+        let key = convert ? path + "#convert" : path
+        if fresh, let old = sessions.first(where: { $0.key == key }) { end(old) }
+        let s: Session
+        if let have = sessions.first(where: { $0.key == key }) {
+            s = have
+        } else {
+            let job = opening[key] ?? Task { try await self.make(path, name: name, key: key, convert: convert) }
+            opening[key] = job
+            defer { if opening[key] == job { opening[key] = nil } }
+            s = try await job.value
+        }
+        s.used = Date()
+        // 端口可能换过（代理在后台被系统收了又重开）：每次按现在的拼
+        guard let port = await PrecacheServer.shared.start(), let url = URL(string: "http://127.0.0.1:\(port)/e/\(s.token)/\(s.entry)") else {
+            throw URLError(.cannotLoadFromNetwork)
+        }
+        return Ready(url: url, isHLS: s.isHLS, video: s.video, converted: s.converted)
+    }
+
+    /// 下一集先打开好：自动接下一集时不用再等
+    func prepare(_ path: String, name: String) {
+        guard !sessions.contains(where: { $0.path == path }) else { return }
+        Task { _ = try? await open(path, name: name) }
+    }
+
+    /// 本机放不了时，那台服务器能不能转码
+    func canConvert(_ path: String) -> Bool {
+        sessions.contains { $0.path == path && !$0.converted && $0.opened.stream.transcode != nil }
+    }
+
+    private func make(_ path: String, name: String, key: String, convert: Bool) async throws -> Session {
+        let mine = round, t0 = Date()
+        var opened = try await ExternalStore.shared.open(path, name: name)
+        let token = PrecacheServer.newToken()
+        let s: Session
+        var film: ExternalFilm?
+        if !convert, opened.stream.url != nil {
+            do {
+                film = try await Self.read(path, opened)
+            } catch let e as ExternalError {
+                guard case .unsupported(let why) = e, opened.stream.transcode != nil else { throw e }
+                Perf.log("external: \(why), asking the server to convert")
+            }
+        }
+        if let film {
+            let v = film.video
+            s = Session(key: key, path: path, token: token, reel: film.reel, entry: film.entry, isHLS: film.isHLS,
+                        video: HLSVideoInfo(codecs: v.codecs, range: v.range, width: v.width, height: v.height, dvProfile: v.dvProfile),
+                        converted: false, opened: opened)
+        } else {
+            guard let master = opened.stream.transcode else { throw ExternalError.unsupported(opened.stream.container) }
+            // 报进度时按「在转码」报
+            opened.stream.url = nil
+            let relay = ExternalRelay(http: opened.http, master: master, headers: opened.stream.headers, token: token, single: AVPlayer.eligibleForHDRPlayback,
+                                      subtitles: await ExternalSubtitles.prepare(opened.stream, files: opened.client == nil, inside: true, http: opened.http), duration: opened.stream.duration)
+            s = Session(key: key, path: path, token: token, reel: relay, entry: "master.m3u8", isHLS: true, video: nil, converted: true, opened: opened)
+        }
+        guard mine == round, !Task.isCancelled else {
+            await s.reel.close()
+            throw ExternalError.cancelled
+        }
+        Perf.log("external: \(s.converted ? "server conversion" : s.isHLS ? "repackaged" : "original") ready in \(Perf.ms(since: t0)) ms\(s.video.map { " (\($0.summary))" } ?? "")")
+        PrecacheServer.shared.mount(s.reel, token: token)
+        sessions.append(s)
+        // 上一集、这一集、下一集
+        while sessions.count > 3, let old = sessions.filter({ $0 !== reporting && $0 !== s }).min(by: { $0.used < $1.used }) { end(old) }
+        return s
+    }
+
+    // MARK: 收拾
+
+    /// 播放器关了
+    func closed() {
+        round += 1
+        for j in opening.values { j.cancel() }
+        opening = [:]
+        for s in sessions { end(s) }
+    }
+
+    private func end(_ s: Session) {
+        sessions.removeAll { $0 === s }
+        PrecacheServer.shared.unmount(token: s.token)
+        // 转码的那一份还没放起来就关了，也要告诉服务器别转了
+        if reporting === s { stop(s) } else if s.converted { send(.stopped, s) }
+        Task { await s.reel.close() }
+    }
+
+    // MARK: 进度报给那台服务器
+
+    /// 放到哪儿了（播放器记进度时顺手告诉这里）：Emby / Jellyfin 的别的客户端能接着看。只报给用户自己的那台服务器。
+    /// 换到别的影片时，前一部报「停了」
+    func progress(_ path: String, position: Double, paused: Bool) {
+        let s = sessions.filter { $0.path == path }.max { $0.used < $1.used }
+        if let r = reporting, r !== s { stop(r) }
+        guard let s, position.isFinite, position >= 0 else { return }
+        s.position = position
+        s.used = Date()
+        if reporting !== s {
+            reporting = s
+            (s.paused, s.reported) = (paused, Date())
+            send(.started, s)
+        } else if paused != s.paused || Date().timeIntervalSince(s.reported) >= 10 {
+            (s.paused, s.reported) = (paused, Date())
+            send(.progress, s)
+        }
+        keepAlive(s)
+    }
+
+    /// 放到头了
+    func finished(_ path: String, position: Double) {
+        guard let s = reporting, s.path == path else { return }
+        if position.isFinite, position > 0 { s.position = position }
+        stop(s)
+    }
+
+    private func stop(_ s: Session) {
+        if reporting === s { reporting = nil }
+        pinging?.cancel()
+        pinging = nil
+        send(.stopped, s)
+    }
+
+    private func send(_ event: EmbyClient.PlaybackEvent, _ s: Session) {
+        guard let client = s.opened.client else { return }
+        let before = s.sending, stream = s.opened.stream, at = s.position, paused = s.paused
+        s.sending = Task {
+            await before?.value
+            await client.report(event, stream: stream, position: at, paused: paused)
+        }
+    }
+
+    private func keepAlive(_ s: Session) {
+        guard s.converted, s.paused else {
+            pinging?.cancel()
+            pinging = nil
+            return
+        }
+        guard pinging == nil else { return }
+        pinging = Task { [weak self, weak s] in
+            // 停了一个小时的不管了：再放时服务器从那儿重新转
+            for _ in 0..<120 {
+                try? await Task.sleep(nanoseconds: 30_000_000_000)
+                guard !Task.isCancelled, let self, let s, self.reporting === s else { return }
+                self.send(.progress, s)
+            }
+        }
+    }
+
+    // MARK: 认格式
+
+    private nonisolated static func read(_ path: String, _ o: ExternalStore.Opened) async throws -> ExternalFilm {
+        try await ExternalFilm.open(path, o.stream, files: o.client == nil, http: o.http, transcoding: RemuxAudio.isAvailable) { file in
+            try await ExternalIndexCache.index(path, file, modified: o.file.modified)
+        } decodes: { av1, dolbyOnly in
+            // AV1 只有带硬解的机型放得了；杜比视界 5 档没有别的机型能看的底子，照普通 HEVC 放颜色全是错的
+            if av1, !VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1) { throw ExternalError.unsupported("av1") }
+            if dolbyOnly, !VTIsHardwareDecodeSupported(kCMVideoCodecType_DolbyVisionHEVC) { throw ExternalError.unsupported("dolby vision 5") }
+        }
+    }
+}
+
+/// 建好的索引存在本机（只有轨道和分段在文件的哪儿，没有片名、地址）：接着看、再打开时不用重读文件头和文件尾
+private enum ExternalIndexCache {
+    private static let limit = 40
+
+    private static var folder: URL { DiskCache.dir.appendingPathComponent("external-index", isDirectory: true) }
+
+    static func index(_ path: String, _ file: ExternalFileReader, modified: String?) async throws -> RemuxIndex {
+        let at = folder.appendingPathComponent(ExternalPath.hash("\(path)|\(file.size)|\(modified ?? "")") + ".json")
+        if let d = try? Data(contentsOf: at), let x = try? JSONDecoder().decode(RemuxIndex.self, from: d),
+           x.version == RemuxIndex.current, x.size == file.size {
+            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: at.path)
+            return x
+        }
+        let x = try await RemuxIndex.build(from: file)
+        Task.detached(priority: .utility) { save(x, at) }
+        return x
+    }
+
+    private static func save(_ x: RemuxIndex, _ at: URL) {
+        guard let d = try? JSONEncoder().encode(x) else { return }
+        let fm = FileManager.default
+        try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        try? d.write(to: at, options: .atomic)
+        guard let all = try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey]), all.count > limit else { return }
+        func date(_ u: URL) -> Date { (try? u.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast }
+        for u in all.sorted(by: { date($0) > date($1) }).dropFirst(limit) { try? fm.removeItem(at: u) }
+    }
+}

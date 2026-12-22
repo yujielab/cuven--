@@ -903,6 +903,7 @@ extension AppModel {
         var out: [Int: Set<Int>] = [:]
         for s in series {
             guard let id = s.tmdbId ?? seriesMetas[s.path]?.id else { continue }
+            if s.isExternal, s.season == 0 { continue }             // 外接的 0 是特别篇，不是没写
             out[id, default: []].insert(max(1, s.season ?? 1))     // 没写第几季的（0）当第 1 季
         }
         return out
@@ -917,17 +918,17 @@ extension AppModel {
     /// 下错了的请求（RequestStatus.key）：追踪码写着当初要的那一部，片库认出来的是另一部。真的那一部后来也到了的不算
     var misdelivered: Set<String> {
         var out = Set<String>()
-        for v in videos {
+        for v in ownVideos {
             guard let i = AutoTag.info(in: v.path), !i.tv, !i.holds(meta(v)?.id) else { continue }
             out.insert(RequestStatus.key(src: "movie", id: i.tmdb, season: 0))
         }
-        for s in series {
+        for s in ownSeries {
             guard let i = AutoTag.info(in: s.path), i.tv, !i.holds(tmdbID(s)) else { continue }
             out.insert(RequestStatus.key(src: "tv", id: i.tmdb, season: max(1, i.season)))
         }
         guard !out.isEmpty else { return out }
-        for v in videos { if let id = meta(v)?.id { out.remove(RequestStatus.key(src: "movie", id: id, season: 0)) } }
-        for s in series { if let id = tmdbID(s) { out.remove(RequestStatus.key(src: "tv", id: id, season: max(1, s.season ?? 1))) } }
+        for v in ownVideos { if let id = meta(v)?.id { out.remove(RequestStatus.key(src: "movie", id: id, season: 0)) } }
+        for s in ownSeries { if let id = tmdbID(s) { out.remove(RequestStatus.key(src: "tv", id: id, season: max(1, s.season ?? 1))) } }
         return out
     }
 
@@ -935,11 +936,11 @@ extension AppModel {
     private var shelfKeys: Set<String>? {
         guard libraryComplete else { return nil }
         var out = Set<String>()
-        for v in videos {
+        for v in ownVideos {
             if let id = meta(v)?.id { out.insert(RequestStatus.key(src: "movie", id: id, season: 0)) }
             if let i = AutoTag.info(in: v.path), !i.tv { out.insert(RequestStatus.key(src: "movie", id: i.tmdb, season: 0)) }
         }
-        for s in series {
+        for s in ownSeries {
             if let id = tmdbID(s) { out.insert(RequestStatus.key(src: "tv", id: id, season: max(1, s.season ?? 1))) }
             if let i = AutoTag.info(in: s.path), i.tv { out.insert(RequestStatus.key(src: "tv", id: i.tmdb, season: max(1, i.season))) }
         }

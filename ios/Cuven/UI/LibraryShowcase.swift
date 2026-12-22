@@ -88,7 +88,7 @@ struct LibraryView: View {
                 .ignoresSafeArea(edges: [.top, .horizontal])
                 .background(Color.black)
                 .settledRefreshable {
-                    await model.refreshAll()
+                    await model.refreshAll(pulled: true)
                     // 下拉刷新以后重新按上映日期排（人就在最上面，不会跳）
                     joined = []
                 }

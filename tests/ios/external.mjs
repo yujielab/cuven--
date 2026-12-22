@@ -1,0 +1,178 @@
+// 外接影片库（用户自己加的 WebDAV / Emby / Jellyfin）：并进片库的规矩、只留在本机的几样、口令放在哪儿。
+// 连服务器、换封装、字幕那些另有测试：tests/{external,emby,webdav,remux,remux-mp4,remux-audio}.mjs
+export default ({ read, code, cut, ok, swift }) => {
+  const st = code('Cuven/Core/Stores.swift'), cs = code('Cuven/Core/CloudSync.swift'), pl = code('Cuven/Core/Player.swift');
+  const md = code('Cuven/Core/Models.swift'), xs = code('Cuven/External/ExternalStore.swift'), xm = code('Cuven/External/ExternalModels.swift');
+  const plain = s => s.replace(/@ObservationIgnored /g, '').replace(/private(\(set\))? /g, '');
+
+  // ── 不出这台设备的 ──
+  const report = code('Cuven/Core/LibraryReport.swift');
+  ok(report.includes('for v in ownVideos') && report.includes('for s in ownSeries') && !/in (videos|series)\b/.test(report), '片库上报：只报片库自己的，用户服务器上有什么一概不报');
+  ok(/for v in model\.movies where !v\.isExternal/.test(code('Cuven/Core/NewTitles.swift')), '新片上架通知：不说用户自己放进去的');
+  ok(/usage\.flush\(item, reports: !s\.external\)/.test(pl) && /if category != \.data, report \{ UsageReporter\.note/.test(code('Cuven/Core/Usage.swift')), '外接影片的流量不报给账户服务（报多了会停用账户）');
+  ok(/guard !ExternalPath\.isExternal\(path\)/.test(cut(code('Cuven/Core/PGSText.swift'), 'static func kick(')), '图形字幕认字：不拿外接影片的路径去问片库');
+  ok(/ExternalPath\.isExternal\(seriesPath\) \{ return try await ExternalStore/.test(cut(code('Cuven/Core/API.swift'), 'func episodes(seriesPath:')), '一季有哪几集：外接的问用户自己的服务器');
+  ok(!/password|token/i.test(cut(xm, 'struct ExternalServer:')) && !/UserDefaults|DiskCache/.test(cut(xs, 'enum ExternalVault')) && /Keychain\.set/.test(cut(xs, 'enum ExternalVault')), '口令只放钥匙串：名单里没有');
+  ok(!/Perf\.log\([^\n]*\\\((s|server|gone|old)\.(name|base|host|username)/.test(xs), '诊断里不写服务器的名字、地址');
+  ok(/coverings > 0 \? nil : Self\.snapshot/.test(code('Cuven/Core/Feedback.swift')), '填地址、口令的那几页：「报告问题」不带截图');
+
+  // ── 系统那一层 ──
+  const plist = read('Cuven/Info.plist').replace(/<!--[\s\S]*?-->/g, '');
+  ok(/NSAllowsArbitraryLoads<\/key>\s*<true\/>/.test(plist) && !/NSAllowsLocalNetworking|NSAllowsArbitraryLoadsForMedia/.test(plist), 'http 的服务器连得上（另外两条在的话这一条不作数）');
+  for (const h of ['cuven.us', 'stream.cuven.online', 'tmdb.org']) ok(plist.includes(`<key>${h}</key>`), '自己的域名照旧只走 https：' + h);
+  ok(/NSLocalNetworkUsageDescription/.test(plist) && ['zh-Hans', 'en'].every(l => read(`Cuven/Resources/${l}.lproj/InfoPlist.strings`).includes('NSLocalNetworkUsageDescription')), '本地网络的权限说明，中英都有');
+
+  // ── 路径 ──
+  swift.push(['Cuven/External/ExternalModels.swift', `
+    let f = ExternalPath.file("1a2b3c4d", "99~2"), s = ExternalPath.season("1a2b3c4d", "77", 0)
+    ok(ExternalPath.isExternal(f) && !ExternalPath.isExternal("/ram/甲.mkv") && !ExternalPath.isExternal(nil), "外接的和片库自己的一眼分得开")
+    same(ExternalPath.split(f)?.rest, "99~2", "编号原样取得回来"); same(ExternalPath.server(of: s), "1a2b3c4d", "哪台服务器")
+    ok(!f.contains("#") && !s.contains("#"), "路径里没有 #（片库拿它分目录和季）")
+    let nas = ExternalPath.serverID(kind: .jellyfin, base: "http://192.168.1.2:8096", username: "a", serverId: "ABC")
+    same(ExternalPath.serverID(kind: .jellyfin, base: "https://nas.example.com", username: "b", serverId: "abc"), nas, "同一台换了地址：编号不变，进度接得上")
+    ok(ExternalPath.serverID(kind: .webdav, base: "http://nas/dav", username: "a", serverId: nil) != ExternalPath.serverID(kind: .webdav, base: "http://nas/dav", username: "b", serverId: nil), "WebDAV 换了用户是另一台")
+    same(nas.count, 8, "8 位")
+    same(ExternalPath.hash("é"), ExternalPath.hash("e\\u{301}"), "同一个名字的两种写法（Mac 和别的系统）算同一个")
+  `]);
+
+  // ── 进度、想看：外接的只留在本机 ──
+  swift.push([null, `
+    let t0 = Date(timeIntervalSince1970: 1_780_000_000)
+    func e(_ p: String, _ pos: Double, _ at: Double, series: String? = nil) -> WatchEntry {
+        WatchEntry(path: p, name: "n", title: "t", subtitle: nil, artwork: nil, position: pos, duration: 7200, updated: t0.addingTimeInterval(at), seriesPath: series, episode: nil)
+    }
+    let p = PlaybackStore()
+    p.update(e("ext:nas/1", 900, 1))
+    same(CloudSync.shared.n, 0, "放外接影片：不叫云同步")
+    p.update(e("/ram/甲.mkv", 900, 2)); same(CloudSync.shared.n, 1, "放片库里的：照旧同步")
+    same(p.cloudDoc().entries.map(\\.path), ["/ram/甲.mkv"], "传上去的那份里没有外接的")
+    p.applyCloud(ProgressDoc(entries: [CloudProgress(e("/ram/乙.mkv", 60, 3))], removed: [:]))
+    same(p.entries.keys.sorted(), ["/ram/乙.mkv", "ext:nas/1"], "云端来的盖下来：外接的还在")
+    same(CloudSync.shared.n, 1, "云端来的不再传回去")
+    p.finish("ext:nas/1"); same(p.removed.count, 0, "外接的看完清掉：不记给别的设备"); same(CloudSync.shared.n, 1, "也不叫同步")
+    p.update(e("ext:nas/2", 900, 9)); p.clearAll()
+    ok(p.entries.isEmpty && !p.removed.keys.contains { $0.hasPrefix("ext:") }, "清除继续观看：一起清，删除的记录里没有外接的")
+
+    let w = WatchlistStore()
+    w.toggle("ext:nas/1", kind: .movie); same(CloudSync.shared.n, 2, "（清除那一次）加外接的想看：不同步")
+    w.toggle("/ram/甲.mkv", kind: .movie)
+    same(w.cloudDoc().items.map(\\.key), ["/ram/甲.mkv"], "想看传上去的那份里没有外接的")
+    w.applyCloud(WatchlistDoc(items: [CloudWatchItem(WatchItem(key: "/ram/丙.mkv", kind: .movie, added: t0))], removed: [:]))
+    same(w.items.map(\\.key), ["ext:nas/1", "/ram/丙.mkv"], "云端来的盖下来：外接的按加的先后插回去")
+    w.toggle("ext:nas/1", kind: .movie); same(w.removed.count, 0, "拿掉外接的：不记给别的设备")
+  `, `
+${cut(st, 'struct WatchEntry:')}
+${cut(st, 'struct WatchItem:')}
+enum DemoData { static let enabled = false }
+struct Video { var path: String }
+struct Series { var path: String, season: Int? = nil }
+@MainActor final class WidgetExport { static let shared = WidgetExport(); func schedule() {} }
+@MainActor final class CloudSync { enum N { case progress, watchlist }; static let shared = CloudSync(); var n = 0; func touch(_ x: N) { n += 1 } }
+${cut(cs, 'enum CloudClock {')}
+${cut(cs, 'struct CloudWatchItem:')}
+${cut(cs, 'struct WatchlistDoc:')}
+${cut(cs, 'struct CloudProgress:')}
+${cut(cs, 'struct ProgressDoc:')}
+@MainActor final class PlaybackStore {
+    var entries: [String: WatchEntry] = [:], removed: [String: Int64] = [:]
+    func saveRemoved() {}
+    func persist(upload: Bool = true) { if upload { CloudSync.shared.touch(.progress) } }
+${['func update(_ e: WatchEntry)', 'private func put(_ e', 'func finish(_ path', 'func clearAll()', 'private func tomb(', 'func cloudDoc() -> ProgressDoc', 'func applyCloud(_ doc: ProgressDoc)'].map(m => plain(cut(cut(st, 'final class PlaybackStore {'), m))).join('\n')}
+}
+@MainActor final class WatchlistStore {
+    var items: [WatchItem] = [], removed: [String: Int64] = [:]
+    func saveRemoved() {}
+    func save(upload: Bool = true) { if upload { CloudSync.shared.touch(.watchlist) } }
+${['func toggle(', 'func cloudDoc() -> WatchlistDoc', 'func applyCloud(_ doc: WatchlistDoc)'].map(m => plain(cut(cut(st, 'final class WatchlistStore {'), m))).join('\n')}
+}`]);
+
+  // ── 并进片库 ──
+  // 片库自己的那几样类型放在最外层（ExternalShelf.swift 要用）；AppModel 里合并的那几步原样剪出来
+  const model = ['private func mergedVideos()', 'private func mergedSeries()', 'private func mergedMetas(', 'private func mergedSeriesMetas(', 'private func derive()',
+    'var movies: [Video] {', 'func versions(of v: Video)', 'func year(_ v: Video)'].map(m => plain(cut(st, m))).join('\n');
+  swift.push([['Cuven/External/ExternalModels.swift', 'Cuven/External/ExternalShelf.swift'], `
+    func file(_ key: String, _ name: String, _ gb: Double = 1) -> ExternalFile { ExternalFile(key: key, name: name, size: Int64(gb * 1e9), container: "mkv", modified: "2026-01-01T00:00:00Z") }
+    func film(_ key: String, _ title: String, _ year: Int? = 2020, tmdb: Int? = nil, added: String = "2026-05-01T00:00:00Z", poster: String? = nil, _ files: ExternalFile...) -> ExternalMovie {
+        ExternalMovie(key: key, title: title, year: year, tmdb: tmdb, images: poster.map { ExternalImages(poster: $0) }, added: added, files: files)
+    }
+    func show(_ key: String, _ title: String, tmdb: Int? = nil, _ seasons: (Int, Int)...) -> ExternalShow {
+        ExternalShow(key: key, title: title, year: 2019, tmdb: tmdb, added: "2026-05-01T00:00:00Z", seasons: seasons.map { ExternalSeason(number: $0.0, count: $0.1, episodes: []) })
+    }
+    let nas = ExternalServer(id: "nas00001", kind: .webdav, name: "NAS", base: "http://nas/dav", username: "u"), jelly = ExternalServer(id: "jelly001", kind: .jellyfin, name: "J", base: "http://nas:8096", username: "u")
+    func shelf(_ list: [(ExternalServer, ExternalCatalog)], _ book: ExternalBook = ExternalBook()) -> ExternalShelf { ExternalShelf.build(list.map { (server: $0.0, catalog: $0.1) }, book: book, english: false) }
+
+    let m = Model()
+    m.ownVideos = [Video(name: "沙丘.2160p.mkv", path: "/ram/沙丘.2160p.mkv", size: 60_000_000_000, modified: nil, added: "2026-01-01T00:00:00Z")]
+    m.metaPair.zh = ["沙丘.2160p.mkv": Meta(id: 438631, title: "沙丘", year: "2021", poster: "p", type: "movie")]
+    m.ownSeries = [Series(id: "/ram/剧S1", path: "/ram/剧S1", title: "剧", en: nil, season: 1, year: "2019", episodes: 8, full: true, added: "2026-02-01T00:00:00Z")]
+    m.seriesPair.zh = ["/ram/剧S1": Meta(id: 700, title: "剧", type: "tv")]
+    m.refresh()
+    let before = m.movies
+
+    m.shelf = shelf([(nas, ExternalCatalog(movies: [
+        film("a", "沙丘", 2021, tmdb: 438631, added: "2026-12-01T00:00:00Z", file("a1", "Dune.2021.2160p.REMUX.mkv", 90)),
+        film("b", "降临", 2016, tmdb: 329865, poster: "x", file("b1", "Arrival.1080p.mkv", 8), file("b2", "Arrival.2160p.mkv", 40)),
+        film("c", "家庭录像", nil, file("c1", "家庭录像.1080p.mkv", 2), file("c2", "家庭录像.2160p.mkv", 9)),
+    ])), (jelly, ExternalCatalog(movies: [film("d", "降临", 2016, tmdb: 329865, poster: "y", file("d1", "Arrival.2160p.mkv", 70)), film("e", "没编号", 2001, tmdb: 0, file("e1", "e.mkv")), film("f", "也没编号", 2002, tmdb: 0, file("f1", "f.mkv"))]))])
+    m.refresh()
+    same(m.movies.first { $0.name.hasPrefix("沙丘") }?.path, before[0].path, "片库里有的：卡片还是片库那一份，哪怕外接的规格更高")
+    same(m.movies.filter { m.metas[$0.metaKey]?.id == 438631 }.count, 1, "不出两张卡")
+    same(m.versions(of: before[0]).map(\\.path), ["ext:nas00001/a1", "/ram/沙丘.2160p.mkv"], "详情页的版本里两份都有")
+    same(m.movies.filter { m.metas[$0.metaKey]?.id == 329865 }.map(\\.path), ["ext:jelly001/d1"], "几台服务器都有的：一张卡，规格最高的那份")
+    same(m.versions(of: m.movies.first { $0.path == "ext:jelly001/d1" }!).count, 3, "三份都在版本里")
+    same(m.movies.filter { $0.path.hasPrefix("ext:nas00001/c") }.map(\\.path), ["ext:nas00001/c2"], "没海报、认不出的也有卡；几份文件只放最好的那份")
+    same(m.versions(of: m.movies.first { $0.path == "ext:nas00001/c2" }!).map(\\.path).sorted(), ["ext:nas00001/c1", "ext:nas00001/c2"], "它的别的几份在版本里")
+    ok(m.movies.contains { $0.path == "ext:jelly001/e1" } && m.movies.contains { $0.path == "ext:jelly001/f1" }, "服务器写着编号 0 的：当没有，不会混成一部")
+    same(m.ownVideos.count, 1, "片库自己的那份没被动过")
+
+    // 剧集
+    m.shelf = shelf([(nas, ExternalCatalog(shows: [show("s", "剧", tmdb: 700, (0, 2), (1, 8), (2, 10)), show("u", "没认出的剧", (1, 3))])), (jelly, ExternalCatalog(shows: [show("t", "剧", tmdb: 700, (1, 12), (2, 10))]))])
+    m.refresh()
+    let seasons = m.series.filter { ($0.tmdbId ?? m.seriesMetas[$0.path]?.id) == 700 }.map(\\.path).sorted()
+    same(seasons, ["/ram/剧S1", "ext:jelly001/tv/t/1", "ext:nas00001/tv/s/0", "ext:nas00001/tv/s/2"], "同一季：集数更多的外接那份才留，几台一样多留先加的；特别篇不当第 1 季")
+    ok(m.series.contains { $0.path == "ext:nas00001/tv/u/1" }, "没认出编号的剧照样有")
+    same(m.series.first { $0.path == "ext:nas00001/tv/s/0" }?.seasonLabel, "特别篇", "第 0 季写「特别篇」")
+    same(m.series.filter { $0.path.hasPrefix("ext:nas00001/tv/s") }.sorted { $0.seasonSlot < $1.seasonSlot }.map(\\.season), [2, 0], "季菜单里特别篇排最后")
+
+    // 全拿掉：和没加过一样
+    m.shelf = ExternalShelf(); m.refresh()
+    same(m.movies, before, "移除服务器：片库回到原样"); same(m.series.count, 1, "剧集也是")
+
+    // 资料：问到的在前，服务器自己的补；认不出的过两周再问
+    var book = ExternalBook()
+    book.put(Meta(id: 329865, title: "降临（TMDB）", poster: "tmdb"), .movie, 329865)
+    let one = shelf([(nas, ExternalCatalog(movies: [film("b", "降临", 2016, tmdb: 329865, poster: "x", file("b1", "a.mkv"))]))], book)
+    same(one.metas["ext:nas00001/b1"]?.title, "降临（TMDB）", "TMDB 问到的片名在前"); same(one.metas["ext:nas00001/b1"]?.year, "2016", "它没有的拿服务器的补")
+    let now = 1_800_000_000.0
+    ok(book.wantsName(.movie, "家庭录像", nil, now: now), "没问过的名字要问")
+    book.name(.movie, "家庭录像", nil, is: nil, now: now)
+    ok(!book.wantsName(.movie, "家庭录像", nil, now: now + 86_400) && book.wantsName(.movie, "家庭录像", nil, now: now + 15 * 86_400), "认不出的过两周再问")
+    book.name(.movie, "沙丘", 2021, is: 438631, now: now)
+    same(shelf([(nas, ExternalCatalog(movies: [film("a", "沙丘", 2021, file("a1", "a.mkv"))]))], book).metas["ext:nas00001/a1"]?.id, 438631, "按片名和年份认出来的编号用得上")
+    book.keep(ids: [], names: []); ok(book.zh.isEmpty && book.named.isEmpty && book.missed.isEmpty, "移除以后不留着")
+    same(ExternalBook.query(.movie, "沙丘 [IMAX] a/b", 2021), "沙丘 IMAX a b (2021).mkv", "拿去认的只有片名和年份")
+    same(ExternalBook.query(.tv, "剧", nil), "剧 - S01E01.mkv", "剧集写成剧集的样子")
+    // 存回来还是同一份
+    let copy = try? JSONDecoder().decode(ExternalShelf.self, from: JSONEncoder().encode(one)); same(copy, one, "存在本机再读回来一样")
+  `, `
+enum Perf { static func log(_ s: String) {}; static func ms(since: Date) -> Int { 0 } }
+${plain(cut(st, 'struct MetaPair {'))}
+@MainActor final class Model {
+    var ownVideos: [Video] = [], ownSeries: [Series] = [], shelf = ExternalShelf(), metaPair = MetaPair(), seriesPair = MetaPair()
+    var videos: [Video] = [], series: [Series] = [], metas: [String: Meta] = [:], seriesMetas: [String: Meta] = [:]
+    var dataVersion = 0, derivedVersion = -1, cachedMovies: [Video] = [], cachedYearGroups: [(Int, [Video])] = []
+    func refresh() { videos = mergedVideos(); series = mergedSeries(); metas = mergedMetas(english: false); seriesMetas = mergedSeriesMetas(english: false); dataVersion += 1 }
+    static func higherSpec(_ a: Video, than b: Video) -> Bool { AppModel.higherSpec(a, than: b) }
+${model}
+}`, `
+${cut(md, 'struct AnyKey')}
+${cut(md, 'extension KeyedDecodingContainer {')}
+${['struct Video:', 'struct CastMember:', 'struct Still:', 'struct Meta:', 'struct Series:'].map(m => cut(md, m)).join('\n')}
+enum L10n { static let isEnglish = false; static func t(_ s: String) -> String { s } }
+enum FileName { static func year(_ s: String) -> Int? { nil } }
+struct MediaSpec { var rank: Int; init(name: String) { rank = name.contains("2160p") ? 40 : name.contains("1080p") ? 20 : 0 } }
+enum AppModel {
+${cut(st, 'nonisolated static func higherSpec(')}
+${cut(st, 'nonisolated static func specRank(')}
+}`]);
+};

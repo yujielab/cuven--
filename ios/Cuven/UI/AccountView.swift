@@ -450,6 +450,20 @@ struct AccountView: View {
             }
             .buttonStyle(AccountRowPress())
             AccountDivider()
+            // 用户自己的 WebDAV / Emby / Jellyfin，里面的影片并进片库（用户要求 2026-12-22；ExternalServersView.swift）
+            if !DemoData.enabled {
+                NavigationLink {
+                    ExternalServersView(tint: tint)
+                        .duoHidesTabBar()
+                        .dsSoftTopEdge()
+                        .blurPopPage()
+                } label: {
+                    AccountRow(icon: "server.rack", title: L("我的服务器"), subtitle: "WebDAV · Emby · Jellyfin") { AccountChevron() }
+                }
+                .buttonStyle(AccountRowPress())
+                .accessibilityIdentifier("account-servers")
+                AccountDivider()
+            }
             // 「一起看邀请」那一行按用户要求移除（2026-12-21：一起看的邀请是即时弹窗，不用到这里翻）
             // 小组件页（用户要求专门一页：上方无缝形变的预览、底部小 / 中 / 大滑块；WidgetPreview.swift）
             NavigationLink {

@@ -37,10 +37,7 @@ enum PlayerPanelData {
     static func refine(_ info: PlayerInfo, for req: PlayRequest, model: AppModel) async -> PlayerInfo? {
         var out = info
         if let sp = req.seriesPath {
-            guard let id = model.seriesMetas[sp]?.id, let ep = req.episode else { return nil }
-            let season = max(1, model.series.first { $0.path == sp }?.season ?? 1)
-            guard let eps = try? await APIClient.shared.season(tmdbId: id, season: season, lang: ContentLanguage.current),
-                  let e = eps.first(where: { $0.ep == ep }) else { return nil }
+            guard let ep = req.episode, let e = await model.episodeInfo(sp)[ep] else { return nil }
             if let n = e.name, !n.isEmpty { out.heading = n }
             if let o = e.overview, !o.isEmpty { out.overview = o }
             if let r = e.runtime, r > 0 { out.facts.append(Format.runtime(r)) }

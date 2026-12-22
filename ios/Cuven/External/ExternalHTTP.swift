@@ -1,0 +1,454 @@
+import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking        // 只有 Linux 上测的时候要
+#endif
+#if canImport(CryptoKit)
+import CryptoKit
+#endif
+#if canImport(Security)
+import Security
+#endif
+
+/// 去外接服务器的网络出口，一台服务器一个：
+/// · WebDAV 的用户名密码由它带（先按 Basic 带上，服务器要 Digest 就照它出的题算一遍）；
+/// · 只认系统信任的证书，和用户点过「信任」的那一张自签证书（按指纹）；
+/// · 跳到别的主机时（Alist 把文件跳到网盘直链）把口令和令牌去掉，Range 留着。
+/// 小请求走 send，影片文件走 open（边收边给）。状态都在 q 上动，q 也是 URLSession 的回调队列
+final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @unchecked Sendable {
+    private let q = DispatchQueue(label: "us.cuven.external.http")
+    private let host: String
+    private let port: Int
+    private let https: Bool
+    /// WebDAV 的用户名密码。Emby / Jellyfin 是 nil：它们的令牌由客户端放在请求头里
+    private let login: (user: String, password: String)?
+    private let trusted: String?
+    private var digest: DigestAuth?
+    /// http 上已经问过服务器要哪种验证了
+    private var asked = false
+    private var jobs: [Int: Job] = [:]
+    /// 最近一次不受信任的证书的指纹：连不上时好告诉用户「要不要信任」
+    private var stranger: String?
+
+    /// 这些头只能给用户自己的服务器
+    private static let secrets = ["Authorization", "X-Emby-Authorization", "X-Emby-Token", "X-MediaBrowser-Token", "Cookie"]
+
+    static let userAgent: String = {
+        let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1"
+        return "CuvenMax/\(v)"
+    }()
+
+    private lazy var session: URLSession = {
+        let c = URLSessionConfiguration.ephemeral
+        c.requestCachePolicy = .reloadIgnoringLocalCacheData
+        c.urlCache = nil
+        // 两次收到东西之间最多隔这么久（被按住的不算）。每个请求自己另写（见 start）：两边都写了时系统取短的那个
+        c.timeoutIntervalForRequest = 90
+        c.timeoutIntervalForResource = 24 * 3600
+        c.httpMaximumConnectionsPerHost = 8
+        c.httpAdditionalHeaders = ["User-Agent": Self.userAgent]
+        let oq = OperationQueue()
+        oq.maxConcurrentOperationCount = 1
+        oq.underlyingQueue = q
+        return URLSession(configuration: c, delegate: self, delegateQueue: oq)
+    }()
+
+    init(base: String, login: (user: String, password: String)?, trusted: String?) {
+        let u = URL(string: base)
+        host = (u?.host ?? "").lowercased()
+        https = u?.scheme?.lowercased() == "https"
+        port = u?.port ?? (https ? 443 : 80)
+        self.login = login
+        self.trusted = trusted
+        super.init()
+    }
+
+    convenience init(server: ExternalServer, secret: ExternalSecret) {
+        let login = server.kind == .webdav && !(server.username.isEmpty && (secret.password ?? "").isEmpty)
+            ? (user: server.username, password: secret.password ?? "") : nil
+        self.init(base: server.base, login: login, trusted: server.trusted)
+    }
+
+    /// 不用了：正在传的全停
+    func shutdown() { q.async { self.session.invalidateAndCancel() } }
+
+    // MARK: 小请求
+
+    func send(_ request: URLRequest, limit: Int = 48 << 20) async throws -> (Data, HTTPURLResponse) {
+        let body = try await open(request)
+        var out = Data()
+        while let d = try await body.next() {
+            out.append(d)
+            if out.count > limit { body.cancel(); throw ExternalError.badResponse }
+        }
+        return (out, body.response)
+    }
+
+    // MARK: 影片文件：边收边给
+
+    /// 回应头到了就返回，身子接着收
+    func open(_ request: URLRequest) async throws -> ExternalBody {
+        let body = try await start(request)
+        guard again(body) else { return body }
+        // 401 的说明很短：收完它，这条连接还能接着用
+        var n = 0
+        while n < 64 << 10, let d = try? await body.next() { n += d.count }
+        body.cancel()
+        return try await start(request)
+    }
+
+    private func start(_ request: URLRequest) async throws -> ExternalBody {
+        try Task.checkCancellation()
+        let job = Job()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (c: CheckedContinuation<ExternalBody, Error>) in
+                q.async {
+                    var r = request
+                    // 没另外写的（60 是系统的默认值）等 25 秒：网盘开一个文件可能要好几秒
+                    if r.timeoutInterval == 60 { r.timeoutInterval = 25 }
+                    if self.mine(r.url) { job.bare = !self.authorize(&r) }
+                    let task = self.session.dataTask(with: r)
+                    job.task = task
+                    job.waiting = c
+                    self.jobs[task.taskIdentifier] = job
+                    if job.cancelled { task.cancel() }
+                    task.resume()
+                }
+            }
+        } onCancel: {
+            q.async { job.cancelled = true; job.task?.cancel() }
+        }
+    }
+
+    fileprivate final class Job: @unchecked Sendable {
+        var task: URLSessionDataTask?
+        var waiting: CheckedContinuation<ExternalBody, Error>?
+        var body: ExternalBody?
+        var cancelled = false
+        var bare = false
+    }
+
+    // MARK: 用户名密码
+
+    /// 是不是用户自己的那台服务器：同一个主机，端口、协议都一样，或者升成了 https
+    private func mine(_ url: URL?) -> Bool {
+        guard let url, (url.host ?? "").lowercased() == host else { return false }
+        let tls = url.scheme?.lowercased() == "https"
+        return tls ? true : (!https && (url.port ?? 80) == port)
+    }
+
+    /// 带上口令。没加密的 http 上头一次先空着手问（回 false）：服务器要的是 Digest 的话，密码就不会原样发出去
+    @discardableResult
+    private func authorize(_ r: inout URLRequest) -> Bool {
+        guard let login else { return true }
+        if let d = digest, let v = d.header(method: r.httpMethod ?? "GET", url: r.url, user: login.user, password: login.password) {
+            digest?.count += 1
+            r.setValue(v, forHTTPHeaderField: "Authorization")
+        } else if https || asked {
+            r.setValue("Basic " + Data("\(login.user):\(login.password)".utf8).base64EncodedString(), forHTTPHeaderField: "Authorization")
+        } else {
+            return false
+        }
+        return true
+    }
+
+    /// 看回应决定要不要换个带法再发一次：服务器要 Digest（记下它出的题）；或者刚才是空着手问的
+    /// （没要口令的也再带着问一次：有的服务器给没登录的人看的是另一份目录）
+    private func again(_ b: ExternalBody) -> Bool {
+        guard login != nil, mine(b.response.url) else { return false }
+        return q.sync {
+            if b.response.statusCode == 401, let h = b.response.value(forHTTPHeaderField: "WWW-Authenticate"), let d = DigestAuth(h) {
+                // 题没变、也没说过期：就是密码不对，再答一次还是错
+                if let old = digest, old.nonce == d.nonce, !d.stale { return false }
+                digest = d
+                asked = true
+                return true
+            }
+            if b.bare { asked = true }
+            return b.bare
+        }
+    }
+
+    // MARK: URLSession 回调（都在 q 上）
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        var r = request
+        let old = task.originalRequest
+        // 系统跟着跳的时候会把 PROPFIND / POST 换成 GET、把请求头丢掉几个：按原来的补回来（303 就是要换成 GET 的）
+        if response.statusCode != 303, let m = old?.httpMethod, m != "GET", m != "HEAD" {
+            r.httpMethod = m
+            r.httpBody = old?.httpBody
+        }
+        for (k, v) in old?.allHTTPHeaderFields ?? [:] where r.value(forHTTPHeaderField: k) == nil && !k.lowercased().hasPrefix("content-length") {
+            r.setValue(v, forHTTPHeaderField: k)
+        }
+        if mine(r.url) {
+            authorize(&r)
+        } else {
+            for k in Self.secrets { r.setValue(nil, forHTTPHeaderField: k) }
+        }
+        completionHandler(r)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        guard let job = jobs[dataTask.taskIdentifier], let http = response as? HTTPURLResponse else { return completionHandler(.cancel) }
+        let body = ExternalBody(response: http, url: dataTask.currentRequest?.url ?? http.url, task: dataTask, bare: job.bare)
+        job.body = body
+        let w = job.waiting
+        job.waiting = nil
+        completionHandler(.allow)
+        w?.resume(returning: body)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        jobs[dataTask.taskIdentifier]?.body?.push(data)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard let job = jobs.removeValue(forKey: task.taskIdentifier) else { return }
+        let e = error.map { Self.map($0, stranger: stranger) }
+        if let w = job.waiting {
+            job.waiting = nil
+            w.resume(throwing: e ?? .badResponse)
+        }
+        job.body?.end(e)
+    }
+
+    #if canImport(Security)
+    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        let space = challenge.protectionSpace
+        guard space.authenticationMethod == NSURLAuthenticationMethodServerTrust, space.host.lowercased() == host,
+              let trust = space.serverTrust else { return completionHandler(.performDefaultHandling, nil) }
+        if SecTrustEvaluateWithError(trust, nil) { return completionHandler(.performDefaultHandling, nil) }
+        guard let leaf = (SecTrustCopyCertificateChain(trust) as? [SecCertificate])?.first else { return completionHandler(.performDefaultHandling, nil) }
+        let mark = SHA256.hash(data: SecCertificateCopyData(leaf) as Data).map { String(format: "%02x", $0) }.joined()
+        if mark == trusted { return completionHandler(.useCredential, URLCredential(trust: trust)) }
+        stranger = mark
+        completionHandler(.performDefaultHandling, nil)
+    }
+    #endif
+
+    // MARK: 出错
+
+    /// 网络层的错换成用户听得懂的那几类
+    static func map(_ error: Error, stranger: String? = nil) -> ExternalError {
+        if let e = error as? ExternalError { return e }
+        if error is CancellationError { return .cancelled }
+        guard let e = error as? URLError else { return .unreachable }
+        switch e.code {
+        case .cancelled:
+            return .cancelled
+        case .badURL, .unsupportedURL:
+            return .badAddress
+        case .serverCertificateUntrusted, .serverCertificateHasBadDate, .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid:
+            return stranger.map { .untrusted($0) } ?? .unreachable
+        case .userAuthenticationRequired:
+            return .signIn
+        case .badServerResponse, .cannotParseResponse, .cannotDecodeRawData, .cannotDecodeContentData:
+            return .badResponse
+        case .notConnectedToInternet, .cannotConnectToHost, .networkConnectionLost, .timedOut:
+            // 没给「本地网络」权限：系统报的是「没连上网」，只在附带的说明里写着原因
+            let info = String(describing: (e as NSError).userInfo).lowercased()
+            return info.contains("local network prohibited") || info.contains("localnetworkdenied") ? .localNetworkDenied : .unreachable
+        default:
+            return .unreachable
+        }
+    }
+
+    /// HTTP 状态换成错；2xx 是 nil
+    static func problem(_ code: Int) -> ExternalError? {
+        switch code {
+        case 200..<300: return nil
+        case 401: return .signIn
+        case 403: return .forbidden
+        case 404, 410: return .notFound
+        default: return .server(code)
+        }
+    }
+}
+
+/// 一个正在往下收的回应。收得比用得快就先按住，用掉一些再接着收：4K 原盘一秒十几 MB，不能全堆在内存里
+final class ExternalBody: @unchecked Sendable {
+    let response: HTTPURLResponse
+    /// 跟着跳转走完以后真正在取的地址（网盘直链）
+    let url: URL?
+
+    /// 没带口令去问的那一次
+    fileprivate let bare: Bool
+
+    private static let high = 24 << 20, low = 10 << 20
+    private let lock = NSLock()
+    private let task: URLSessionDataTask
+    private var chunks: [Data] = []
+    private var first = 0
+    private var held = 0
+    private var ended = false
+    private var error: ExternalError?
+    private var paused = false
+    private var waiter: CheckedContinuation<Data?, Error>?
+
+    fileprivate init(response: HTTPURLResponse, url: URL?, task: URLSessionDataTask, bare: Bool) {
+        self.response = response
+        self.url = url
+        self.task = task
+        self.bare = bare
+    }
+
+    /// 已经收到、还没用的字节数
+    var waitingBytes: Int { lock.lock(); defer { lock.unlock() }; return held }
+
+    /// 下一块；nil = 完整地收完了；中途断了抛错
+    func next() async throws -> Data? {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (c: CheckedContinuation<Data?, Error>) in
+                lock.lock()
+                if first < chunks.count {
+                    let d = chunks[first]
+                    chunks[first] = Data()
+                    first += 1
+                    if first > 64 { chunks.removeFirst(first); first = 0 }
+                    held -= d.count
+                    let go = paused && held < Self.low
+                    if go { paused = false }
+                    lock.unlock()
+                    if go { task.resume() }
+                    c.resume(returning: d)
+                } else if let e = error {
+                    lock.unlock()
+                    c.resume(throwing: e)
+                } else if ended {
+                    lock.unlock()
+                    c.resume(returning: nil)
+                } else {
+                    let old = waiter
+                    waiter = c
+                    lock.unlock()
+                    old?.resume(throwing: ExternalError.cancelled)
+                }
+            }
+        } onCancel: {
+            self.cancel()
+        }
+    }
+
+    func cancel() {
+        task.cancel()
+        end(.cancelled)
+    }
+
+    fileprivate func push(_ d: Data) {
+        guard !d.isEmpty else { return }
+        lock.lock()
+        if ended { lock.unlock(); return }
+        if let w = waiter {
+            waiter = nil
+            lock.unlock()
+            w.resume(returning: d)
+            return
+        }
+        chunks.append(d)
+        held += d.count
+        let stop = !paused && held > Self.high
+        if stop { paused = true }
+        lock.unlock()
+        if stop { task.suspend() }
+    }
+
+    fileprivate func end(_ e: ExternalError?) {
+        lock.lock()
+        if ended { lock.unlock(); return }
+        ended = true
+        error = e
+        let w = waiter
+        waiter = nil
+        lock.unlock()
+        if let e { w?.resume(throwing: e) } else { w?.resume(returning: nil) }
+    }
+}
+
+/// HTTP Digest（RFC 7616）：群晖、Apache 有的配成这种。密码不直接发，按服务器出的题算个答案
+struct DigestAuth: Sendable {
+    var realm = "", nonce = "", opaque: String?, algorithm = "MD5", qop: String?, stale = false
+    /// 同一道题答过几次（nc）
+    var count = 1
+
+    init?(_ header: String) {
+        guard let r = header.range(of: "Digest ", options: .caseInsensitive) else { return nil }
+        for (k, v) in Self.fields(String(header[r.upperBound...])) {
+            switch k {
+            case "realm": realm = v
+            case "nonce": nonce = v
+            case "opaque": opaque = v
+            case "algorithm": algorithm = v.uppercased()
+            case "stale": stale = v.lowercased() == "true"
+            case "qop": qop = v.lowercased().split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.contains("auth") ? "auth" : nil
+            default: break
+            }
+        }
+        guard !nonce.isEmpty else { return nil }
+    }
+
+    /// key=value、key="value"，逗号分开（引号里的逗号不算）；碰到下一种认证方式（「, Basic realm=」）就停
+    static func fields(_ s: String) -> [(String, String)] {
+        var out: [(String, String)] = []
+        var i = s.startIndex
+        while i < s.endIndex, out.count < 32 {
+            while i < s.endIndex, s[i] == "," || s[i] == " " { i = s.index(after: i) }
+            guard let eq = s[i...].firstIndex(of: "=") else { break }
+            let key = s[i..<eq].trimmingCharacters(in: .whitespaces)
+            if key.contains(" ") { break }
+            i = s.index(after: eq)
+            var value = ""
+            if i < s.endIndex, s[i] == "\"" {
+                i = s.index(after: i)
+                while i < s.endIndex, s[i] != "\"" {
+                    if s[i] == "\\", s.index(after: i) < s.endIndex { i = s.index(after: i) }
+                    value.append(s[i])
+                    i = s.index(after: i)
+                }
+                if i < s.endIndex { i = s.index(after: i) }
+            } else {
+                while i < s.endIndex, s[i] != "," { value.append(s[i]); i = s.index(after: i) }
+                value = value.trimmingCharacters(in: .whitespaces)
+            }
+            out.append((key.lowercased(), value))
+        }
+        return out
+    }
+
+    func header(method: String, url: URL?, user: String, password: String, cnonce: String? = nil) -> String? {
+        guard let url, let c = URLComponents(url: url, resolvingAgainstBaseURL: true) else { return nil }
+        let path = c.percentEncodedPath.isEmpty ? "/" : c.percentEncodedPath
+        let uri = path + (c.percentEncodedQuery.map { "?" + $0 } ?? "")
+        let nc = String(format: "%08x", count)
+        let cn = cnonce ?? String(format: "%08x%08x", UInt32.random(in: .min ... .max), UInt32.random(in: .min ... .max))
+        guard var a1 = hash("\(user):\(realm):\(password)"), let a2 = hash("\(method):\(uri)") else { return nil }
+        if algorithm.hasSuffix("-SESS") {
+            guard let s = hash("\(a1):\(nonce):\(cn)") else { return nil }
+            a1 = s
+        }
+        guard let answer = hash(qop == nil ? "\(a1):\(nonce):\(a2)" : "\(a1):\(nonce):\(nc):\(cn):auth:\(a2)") else { return nil }
+        func q(_ s: String) -> String { "\"" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\"" }
+        var h = "Digest username=\(q(user)), realm=\(q(realm)), nonce=\(q(nonce)), uri=\(q(uri)), response=\"\(answer)\", algorithm=\(algorithm)"
+        if let o = opaque { h += ", opaque=\(q(o))" }
+        if qop != nil { h += ", qop=auth, nc=\(nc), cnonce=\"\(cn)\"" }
+        return h
+    }
+
+    private func hash(_ s: String) -> String? {
+        #if canImport(CryptoKit)
+        func hex<T: Sequence>(_ d: T) -> String where T.Element == UInt8 { d.map { String(format: "%02x", $0) }.joined() }
+        let d = Data(s.utf8)
+        return algorithm.hasPrefix("SHA-256") ? hex(SHA256.hash(data: d)) : hex(Insecure.MD5.hash(data: d))
+        #else
+        return Self.hasher?(algorithm, s)
+        #endif
+    }
+
+    #if !canImport(CryptoKit)
+    /// 只有 Linux 上测的时候用：那边没有 CryptoKit
+    nonisolated(unsafe) static var hasher: ((String, String) -> String)?
+    #endif
+}

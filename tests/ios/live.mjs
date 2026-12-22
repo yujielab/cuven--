@@ -652,6 +652,8 @@ final class AVMutableMetadataItem { enum ID { case commonIdentifierTitle }; var 
 final class CVPixelBuffer {}
 static let kCVPixelBufferPixelFormatTypeKey = "f", kCVPixelFormatType_32BGRA = 1
 static func CACurrentMediaTime() -> Double { 0 }
+/// 声音的类别（PlaybackAudio.swift）：这里不管
+@MainActor enum PlaybackAudio { static func open(_ what: String) {} }
 final class AVPlayerItemVideoOutput { init(pixelBufferAttributes: [String: Any]) {}
     func itemTime(forHostTime: Double) -> CMTime { .zero }
     func hasNewPixelBuffer(forItemTime: CMTime) -> Bool { false }

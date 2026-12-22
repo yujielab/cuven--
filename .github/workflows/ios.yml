@@ -69,6 +69,26 @@ jobs:
           sudo xcodebuild -downloadComponent MetalToolchain
           wait_ready
 
+      # 本机音频转码（DTS、TrueHD… → AC-3）用的库：audio-tx/tx.c + 精简的 FFmpeg，从源码编。脚本和 tx.c 没改就用存着的
+      - name: 本机音频转码的库（缓存）
+        uses: actions/cache@v4
+        with:
+          path: ios/Vendor/CuvenTx/build
+          key: cuventx-${{ hashFiles('ios/Vendor/CuvenTx/build.sh', 'ios/Vendor/CuvenTx/include/**', 'audio-tx/tx.c') }}
+
+      # 编不成也照样出 IPA，只是这一版放不了那几种声音：原因打在这一步里。编成了才设 CUVENTX，工程才会去链接它（ios/project.yml）
+      - name: 本机音频转码的库（没有就编）
+        timeout-minutes: 10
+        continue-on-error: true
+        env:
+          CUVENTX_SLICES: iphoneos
+        run: |
+          if bash ios/Vendor/CuvenTx/build.sh; then
+            echo "CUVENTX=YES" >> "$GITHUB_ENV"
+          else
+            echo "::warning title=本机音频转码::库没编成，这一版不能在手机上转 DTS、TrueHD 这些声音，原因见这一步的输出"
+          fi
+
       - name: 生成工程（XcodeGen）
         run: |
           HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install xcodegen
