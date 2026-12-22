@@ -1,5 +1,8 @@
 /**
- * Cuven 请求添加 Worker（tj.cuven.us）v3.5.17
+ * Cuven 请求添加 Worker（tj.cuven.us）v3.5.18
+ *
+ * v3.5.18 一轮里哪一步因为程序自己的错停了（查询写错、读到空的），记下来给后台看（state.oops），不再只写进日志没人知道；
+ *   每小时那次整理换个记号，上线以后马上补跑一遍
  *
  * v3.5.17 每小时那次整理又能做完了：里面有一句查询的 LIKE 太长（D1 最多 50 个字节），线上每次都停在那一步，
  *   该放回去再来一次的 4 条（#50、#51、#52、#149）没放，后面的几步（片库里已经有了的收尾、账户没了的）也都没轮到
@@ -512,7 +515,7 @@
  * 控制面板接口（x-admin-key: ADMIN_KEY）：/admin/api/state · cfg · pk · links · req · add · tick
  */
 
-const VER = 'tj 3.5.17';
+const VER = 'tj 3.5.18';
 const MIN = 60000, HOUR = 3600000, DAY = 86400000;
 const LIMIT = {
   userActive: 50,         // 一个用户同时进行中的请求（2.6：请求中心一次能提交 50 部）
@@ -753,6 +756,22 @@ async function lease(env, k, ms, owner){
     'INSERT INTO tj_kv (k, v, exp) VALUES (?, ?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v, exp = excluded.exp WHERE tj_kv.exp < ?')
     .bind(k, owner || '1', t + ms, t).run();
   return !!(r.meta && r.meta.changes);
+}
+/** 一轮里某一步出了错（3.5.18）。断网、限速、预算、数据库忙的自己会好，只写日志；程序自己的错（查询写错、读到空的）每次都会停在同一句，
+    以前也只写日志，没人看：3.5.15 起每小时的整理一直没做完，要不是去翻记号根本不知道。
+    记在 tj_kv 的 oops：{ 步骤: { n 几次, first, at, msg } }，24 小时没再错就不算了；后台从 state.oops 看 */
+const isBug = (e) => e instanceof ReferenceError || (e instanceof TypeError && /undefined|null|is not (?:a |iter)/.test(e.message || '')) || /SQLITE_(?:ERROR|CONSTRAINT|MISMATCH|TOOBIG)/.test((e && e.message) || '');
+async function oops(env, step, e){
+  if (!e || e.budget) return;
+  console.error(step + '：', e.message);
+  if (!isBug(e)) return;
+  try {
+    const t = now(), m = (await kvGet(env, 'oops')) || {}, o = m[step] && t - m[step].at < DAY ? m[step] : null, msg = String(e.message).slice(0, 200);
+    if (o && o.msg === msg && t - o.at < 5 * MIN) return;      // 每分钟都错的，5 分钟记一次就够
+    m[step] = { n: o ? o.n + 1 : 1, first: o ? o.first : t, at: t, msg };
+    for (const k of Object.keys(m)) if (t - m[k].at > DAY) delete m[k];
+    await kvPut(env, 'oops', m, DAY);
+  } catch {}
 }
 /** 还租约（2.7）：exp = 0 比现在早，下一个马上拿得到；只还自己的（v = 这一轮的令牌） */
 async function unlease(env, k, owner){
@@ -2432,7 +2451,7 @@ function nextRev(r){
    · 片库里已经有了的（按追踪码，别的请求传的）：标成已就绪。自己传到一半的不算（片库里那份可能就是它没传完的）
    · 申请的账户都没了的：隔 20 小时以上两次都说没有才收起来（标成取消，面板上还能重试）；有一个问不成、有一个还在就不动 */
 async function tidyFailed(c){
-  if (c.n > c.max - 10 || !(await lease(c.env, 'tidy', HOUR - 30000))) return 0;
+  if (c.n > c.max - 10 || !(await lease(c.env, 'tidy2', HOUR - 30000))) return 0;
   const d = await db(c.env), t = now();
   const rows = ((await d.prepare("SELECT * FROM tj_req INDEXED BY tj_req_stage WHERE stage = 'failed' AND since >= ? ORDER BY since DESC LIMIT 200").bind(t - 90 * DAY).all()).results || []).map(rowOf);
   let n = 0;
@@ -5504,11 +5523,11 @@ async function tickRun(env, cfg, t){
   const d = await db(env);
   const out = { done: 0, steps: [], due: 0 };
   try {
-    try { await leftSweep(c); } catch (e){ if (!e.budget) console.error('停留下的作业：', e && e.message); }      // 3.5.7
+    try { await leftSweep(c); } catch (e){ await oops(env, '停留下的作业', e); }      // 3.5.7
     /* 批量传输（2.6）：先问一次正在传的那一批（一个作业，传完的成员一起去核对），再看要不要开下一批。
        开批 / 退回单个传输的这几条先写进去，下面挑到期的时候看到的就是新的 */
     try { await batchStep(c); await batchGate(c); }
-    catch (e){ if (!e.budget) console.error('批量传输：', e && e.message); }
+    catch (e){ await oops(env, '批量传输', e); }
     await flush(c);
     const rows = (await d.prepare(`SELECT * FROM tj_req INDEXED BY tj_req_stnext WHERE stage IN (${ACTIVE.map(() => '?').join(',')}) AND next <= ? ORDER BY users = '["admin"]' AND COALESCE(CASE WHEN json_valid(data) THEN json_extract(data, '$.hand') END, 0) != 1, next ASC LIMIT 60`)
       .bind(...ACTIVE, now()).all()).results || [];
@@ -5542,7 +5561,7 @@ async function tickRun(env, cfg, t){
     await flush(c);
     if (!c.memo.gated && (!c.memo.batch || relayCheck(c).ok) && (c.memo.gateSaw !== 0 || c.memo.fresh) && now() - c.t0 < LIMIT.tickMs){
       try { await batchGate(c); }
-      catch (e){ if (!e.budget) console.error('凑批：', e && e.message); }
+      catch (e){ await oops(env, '凑批', e); }
     }
   } finally {
     await flush(c).catch(e => console.error('写入失败：', e && e.message));
@@ -5551,7 +5570,7 @@ async function tickRun(env, cfg, t){
   /* 就绪以后的追踪（v2.3）：放在最后，用剩下的子请求和时间 */
   if (now() - c.t0 < LIMIT.tickMs){
     try { await libNudge(env, c); await trackHomes(env, c); await flush(c); }
-    catch (e){ if (!e.budget) console.error('追踪：', e && e.message); }
+    catch (e){ await oops(env, '就绪以后的追踪', e); }
   }
   /* 片库认的剧集区（2.8）：这一轮谁都没问到片库、记着的又旧过 6 小时（或者从来没问过）→ 顺手问一次（只读；熔断中、预算不够不问）。
      2.8 复查：和追踪一样只在这一轮的 22 秒之内。原因 = 它的只读超时是 30 秒（只受 95 秒的截止时刻管），一轮已经用了 50 秒、
@@ -5568,13 +5587,13 @@ async function tickRun(env, cfg, t){
       if (n) out.revived = n;
       const m = await tidyFailed(c);
       if (m) out.tidied = m;
-    } catch (e){ if (!e.budget) console.error('流量 / 额度：', e && e.message); }
+    } catch (e){ await oops(env, '流量、额度和整理', e); }
     await flush(c).catch(e => console.error('写入失败：', e && e.message));
   }
   /* 3.3.11：「要人机验证」的记号还挂着：自己探一次原生接口（30 分钟最多一次；这一轮的 22 秒之内才探，最多等 60 秒） */
   if (now() - c.t0 < LIMIT.tickMs){
     try { const pr = await pkProbe(c); if (pr){ out.pkProbe = pr; await flush(c); } }
-    catch (e){ if (!e.budget) console.error('PikPak 自检：', e && e.message); }
+    catch (e){ await oops(env, 'PikPak 自检', e); }
   }
   if (c.healthDirty) await kvPut(env, 'health', c.health).catch(() => {});
   /* 每小时清一次（3.5；以前日志靠碰运气清，过期的 tj_kv、收尾的批次从来不清） */
@@ -6449,6 +6468,7 @@ async function adminState(env){
                probeAt: sl.probeAt || 0, nextAt: sl.native ? sl.nextAt || 0 : 0, waiting: (w && w.n) || 0 };
   }
   const ap3 = appsNow(quota, now());
+  const oopsOut = Object.entries((await kvGet(env, 'oops').catch(() => null)) || {}).filter(([, x]) => now() - x.at < DAY).map(([step, x]) => ({ step, ...x }));      // 3.5.18
   const pkQuotaOut = quota && quota.at ? { src: quota.src, used: quota.used || 0, limit: quota.limit || 0, at: quota.at, resetAt: quota.resetAt || 0, expireAt: quota.expireAt || 0,
     perDay: quota.perDay || 0, fullAt: quota.fullAt || 0, offline: quota.offline || null, upload: quota.upload || null, err: quota.err || '', raw: quota.raw || '',
     /* 3.5.6：关联应用这个月用了多少；free = 超过上限 1.3 倍还没量到慢（这个月没真的限） */
@@ -6457,7 +6477,7 @@ async function adminState(env){
   const spaceFull = tickLast && tickLast.dstFull && now() - (Number(tickLast.at) || 0) < LIMIT.gateFresh ? tickLast.dstFull
     : (act.map(rowOf).find(r => r.d.wait === 'space') || {}).note || '';      // 3.4：在等空间的那几条睡着时也一直看得到
   return { ver: VER, forceAdd: 1, now: now(), health, slots, tick: tickLast, queued: queued.length, gate, batch, batches, caps, space, spaceFull, spare, pkVerify,
-    stopFail, unseen, pkTraffic: pkTrf, pkSlow, pkRelease, pkQuota: pkQuotaOut, pkSpace: pkSpaceOut, pausedUntil: cfg.paused && cfg.pausedUntil || 0,
+    stopFail, unseen, ...(oopsOut.length ? { oops: oopsOut } : {}), pkTraffic: pkTrf, pkSlow, pkRelease, pkQuota: pkQuotaOut, pkSpace: pkSpaceOut, pausedUntil: cfg.paused && cfg.pausedUntil || 0,
     cfg: { pkUser: mask(cfg.pkUser), pkSet: !!(cfg.pkUser && cfg.pkPass), tpl: cfg.tpl, lang: cfg.lang, grp: cfg.grp,
            userCap: cfg.userCap, globalCap: cfg.globalCap, paused: !!cfg.paused, pausedUntil: cfg.paused && cfg.pausedUntil || 0, overTraffic: cfg.overTraffic, copyHold: cfg.copyHold || null, pkToken: tok ? { exp: tok.exp } : null,
            pkSlots: cfg.pkSlots, vpsSlots: cfg.vpsSlots, autoReady: cfg.autoReady !== false, tagNames: cfg.tagNames !== false,
@@ -6654,7 +6674,7 @@ async function adminLinks(env){
    ══════════════════════════════════════════════════════════════════ */
 export default {
   async scheduled(event, env, ctx){
-    ctx.waitUntil(tick(env).catch(e => console.error('tick 失败：', e && e.message)));
+    ctx.waitUntil(tick(env).catch(e => oops(env, '整轮', e)));
   },
 
   async fetch(request, env, ctx){

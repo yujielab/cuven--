@@ -3252,7 +3252,7 @@ env.DB.prepare = prepSt;
   };
   const [, vj] = await call('GET', '/version');
   /* 2.9 改了：VER 是 tj 2.9；3.0 又改成 tj 3.0（下面几条都按 vj.ver 比，部署前的 tj 2.8 缓存照旧不用） */
-  ok(vj && vj.ver === 'tj 3.5.17', 'VER 是 tj 3.5.17', vj);
+  ok(vj && vj.ver === 'tj 3.5.18', 'VER 是 tj 3.5.18', vj);
 
   /* 部署之前（tj 2.8）这一个小时里缓存下的：目录页一格一份（宽的、还新鲜）、默认参数拼好的回包。key 和 2.8 算出来的一模一样。
      影片库已经是认 ystrict 的（strict = true）= README 写的顺序：先影片库 v7.3、再 tj 2.8.1 */
@@ -5444,7 +5444,7 @@ env.DB.prepare = prepSt;
   {
     const users = (id, ...u) => env.DB.db.prepare('UPDATE tj_req SET users = ? WHERE id = ?').run(JSON.stringify(u), id);
     const F = (o = {}, x = {}) => ins('failed', { lastStage: 'queued', tried: [1], vers: [{ tid: 1 }], ...o }, { note: '所有规格都试过了，没有一个能完整下完', since: Date.now() - 20 * 24 * H, ...x });
-    const hour = async () => { env.DB.db.exec("DELETE FROM tj_kv WHERE k IN ('tidy', 'revive', 'health')"); await tick(); };
+    const hour = async () => { env.DB.db.exec("DELETE FROM tj_kv WHERE k IN ('tidy2', 'revive', 'health')"); await tick(); };
     await setup(); env.DB.db.exec("DELETE FROM tj_kv WHERE k LIKE 'gone:%' OR k LIKE 'u:%'"); const old = W.lib;
     W.lib = { ...W.lib, mode: '', found: {} };
     const f1 = F(), f2 = F({ code: 'nores' }, { tmdb: 9801 }), f3 = F({ code: 'verify', lastStage: 'verify', cstart: 1, revEnd: 1 }, { tmdb: 9802 }), f4 = F({ revEnd: 1 }), f5 = F({ revEnd: 1 }), f6 = F({ revEnd: 1 });
@@ -5930,7 +5930,7 @@ env.DB.prepare = prepSt;
     ok(r3.stage === 'failed' && !(r3.d.zero || []).includes(62001) && r3.d.tried.includes(62001) && l3.length === 0, '3.5.14：再试时因为别的不行的，之后不再试', { r3, l3 });
 
     /* 以前的没记在 zero 里：每小时收拾那一次从日志里补，只做一次 */
-    await setup(); env.DB.db.exec("DELETE FROM tj_kv WHERE k IN ('bad:tid', 'zero:log', 'tidy')");
+    await setup(); env.DB.db.exec("DELETE FROM tj_kv WHERE k IN ('bad:tid', 'zero:log', 'tidy2')");
     setKv('ext:log', 1);
     const old1 = ins('failed', { code: 'nores', lastStage: 'queued', tried: [63001, 63002], vers: [{ tid: 63001, t: '老的甲' }, { tid: 63002, t: '老的乙' }] }, { since: Date.now() - H });
     for (const m of ['放弃 老的甲：云下载 1 小时还是 0%（多半是死种）', '放弃 老的乙：下下来的不是视频文件']) env.DB.db.prepare('INSERT INTO tj_log (rid, at, msg) VALUES (?, ?, ?)').run(old1, Date.now() - H, m);
@@ -5938,7 +5938,7 @@ env.DB.prepare = prepSt;
     ok(row(old1).stage === 'failed' && (row(old1).d.zero || []).join() === '63001' && kv('zero:log') === 1, '3.5.14：以前 0% 换掉的从日志里补上', row(old1));
 
     /* 3.5.15：以前因为名字没有扩展名、当成「不是视频」扔掉的（《当世界静止时》）：放回去再来一次，只做一次。压缩包（日志带类型）、后来又请求过的不放 */
-    await setup(); env.DB.db.exec("DELETE FROM tj_kv WHERE k IN ('bad:tid', 'tidy', 'ext:log')"); W.push.length = 0;
+    await setup(); env.DB.db.exec("DELETE FROM tj_kv WHERE k IN ('bad:tid', 'tidy2', 'ext:log')"); W.push.length = 0;
     const T64 = n => ({ tid: 64000 + n, title: '老片' + n, mb: 900 });
     const mk64 = (n, msg, x = {}) => { W.versions['movie:' + (64000 + n)] = [T64(n)]; const id = ins('failed', { code: 'nores', lastStage: 'queued', tried: [64000 + n], vers: [{ tid: 64000 + n, t: '老片' + n, mb: 900 }] }, { tmdb: 64000 + n, since: Date.now() - H, ...x }); env.DB.db.prepare('INSERT INTO tj_log (rid, at, msg) VALUES (?, ?, ?)').run(id, Date.now() - H, '放弃 老片' + n + '：' + msg); return id; };
     const e1 = mk64(1, '下下来的不是视频文件'), e2 = mk64(2, '下下来的不是视频文件（.zip，application/zip，0.90 GB）'), e3 = mk64(3, '云下载 1 小时还是 0%（多半是死种）');
@@ -5946,10 +5946,21 @@ env.DB.prepare = prepSt;
     await tick(); due(e1); await tick();
     ok(row(e1).stage === 'download' && row(e1).d.cur.tid === 64001 && logs27(e1).some(m => /自己重来：上次下下来的那个文件名字没有扩展名/.test(m)) && kv('ext:log') === 1, '3.5.15：以前没有扩展名被扔掉的自己再来一次', { r: row(e1), log: logs27(e1) });
     ok([e2, e3, e4].every(id => row(id).stage === 'failed') && W.push.every(x => ![64002, 64003, 64004].includes(x.tid)), '3.5.15：压缩包、死种、后来又请求过的不动', [e2, e3, e4].map(row));
-    env.DB.db.exec("DELETE FROM tj_kv WHERE k = 'tidy'"); const e6 = mk64(6, '下下来的不是视频文件'); await tick();
+    env.DB.db.exec("DELETE FROM tj_kv WHERE k = 'tidy2'"); const e6 = mk64(6, '下下来的不是视频文件'); await tick();
     ok(row(e6).stage === 'failed', '3.5.15：只做一次', row(e6));
+    /* 3.5.18：整理停在一句写错的查询上：记进 oops、状态里看得到；五分钟里同一个错只记一次；断网、预算这类的不记；一天没再错就没有了 */
+    await setup(); env.DB.db.exec("DELETE FROM tj_kv WHERE k IN ('tidy2', 'zero:log', 'oops')");
+    const prep = env.DB.prepare; let bad = 'D1_ERROR: LIKE or GLOB pattern too complex: SQLITE_ERROR';
+    const st18 = async () => (await call('GET', '/admin/api/state', { admin: true }))[1].oops;
+    env.DB.prepare = function(q){ if (bad && /云下载 1 小时还是 0%/.test(q)) throw new Error(bad); return prep.call(this, q); };
+    await tick(); const o1 = await st18(); env.DB.db.exec("DELETE FROM tj_kv WHERE k = 'tidy2'"); await tick(); const o2 = await st18();
+    advance(61 * 60e3); await tick(); const o3 = await st18();
+    ok(o1 && o1.length === 1 && o1[0].step === '流量、额度和整理' && o1[0].n === 1 && /too complex/.test(o1[0].msg) && o2[0].n === 1 && o3[0].n === 2 && o3[0].first === o1[0].first, '3.5.18：程序自己的错记下来，状态里看得到', [o1, o2, o3]);
+    env.DB.db.exec("DELETE FROM tj_kv WHERE k IN ('tidy2', 'oops')"); bad = 'D1_ERROR: D1 DB is overloaded. Requests queued for too long.'; await tick(); const o4 = await st18();
+    bad = ''; env.DB.prepare = prep; env.DB.db.exec("DELETE FROM tj_kv WHERE k = 'tidy2'"); await tick();
+    ok(o4 === undefined && (await st18()) === undefined && kv('zero:log') === 1, '3.5.18：数据库忙这类自己会好的不记；好了以后照常做完', o4);
     /* 3.5.15：12-03 论坛登录坏了、把所有规格都当成「没有种子附件」烧光的也放回去；那以后真没种子的不放 */
-    await setup(); env.DB.db.exec("DELETE FROM tj_kv WHERE k IN ('bad:tid', 'tidy', 'ext:log')"); W.push.length = 0;
+    await setup(); env.DB.db.exec("DELETE FROM tj_kv WHERE k IN ('bad:tid', 'tidy2', 'ext:log')"); W.push.length = 0;
     const bad3 = (n, at) => { const v = [1, 2].map(i => ({ tid: 65000 + n * 10 + i, title: '那天的' + n + i, mb: 900 })); W.versions['movie:' + (65000 + n)] = v; const id = ins('failed', { code: 'nores', lastStage: 'queued', tried: v.map(x => x.tid), vers: v.map(x => ({ tid: x.tid, t: x.title, mb: x.mb })) }, { tmdb: 65000 + n, since: Date.now() - H }); for (const x of v) env.DB.db.prepare('INSERT INTO tj_log (rid, at, msg) VALUES (?, ?, ?)').run(id, at, '推不了 ' + x.title + '：该帖没有种子附件，也没有磁力链接'); return id; };
     const b1 = bad3(1, Date.UTC(2026, 11, 3, 4, 51)), b2 = bad3(2, Date.UTC(2026, 11, 20));
     await tick(); due(b1); await tick();
@@ -6048,7 +6059,7 @@ env.DB.prepare = prepSt;
     W.acct = { [P]: 'paused', [R9]: 'active' };
     const fail = (user, x = {}) => { const id = ins('failed', { code: 'nores', lastStage: 'queued', tried: [1], vers: [{ tid: 1, t: 'x' }], revEnd: 1 }, { since: Date.now() - 5 * 24 * H, ...x });
       env.DB.db.prepare('UPDATE tj_req SET users = ? WHERE id = ?').run(JSON.stringify([user]), id); return id; };
-    const hour = async () => { env.DB.db.exec("DELETE FROM tj_kv WHERE k IN ('tidy', 'revive', 'health')"); await tick(); };
+    const hour = async () => { env.DB.db.exec("DELETE FROM tj_kv WHERE k IN ('tidy2', 'revive', 'health')"); await tick(); };
     const p1 = fail(P), q1 = fail(Q9), r1 = fail(R9);
     setKv('gone:' + R9, { n: 2, at: Date.now() - 3 * 24 * H });                    // 停用那几天问到过两次「没有」，现在恢复了
     let asks = 0; W.hook = (u) => { if (u.host === 'security.cuven.us') asks++; };

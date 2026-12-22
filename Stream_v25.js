@@ -1,6 +1,7 @@
 /**
- * Dropbox Video Proxy — Cloudflare Worker (v25.42 · 2026-12-22)
+ * Dropbox Video Proxy — Cloudflare Worker (v25.43 · 2026-12-22)
  *
+ * v25.43 —— 《电锯人》在 TMDB 上没有中文名，改对以后 App 上成了「Chainsaw Man」，搜「电锯人」找不到：写明中文名
  * v25.42 —— 照片长（文件的和 TMDB 的）、集数把请求来的片子全对了一遍，又有 5 部要的和下来的不是同一部，照真的那一部认（AUTO_TAG_FIX）：
  *   《电锯人》第 1 季标成了「总集篇」，真人版《凡人修仙传》标成了动画，《龙之家族》第 3 季标成了幕后特辑……
  * v25.41 —— 片库里有、App 里却看不到的 13 部电影和 8 季剧集认出来了（另有 5 部电影、1 季剧集是多出来的一份）：TMDB 上认不出的，App 不显示。
@@ -2055,7 +2056,7 @@ function osVttFull(cues, dur) {
   return out.join('\n');
 }
 
-const STREAM_VER = 'v25.42';
+const STREAM_VER = 'v25.43';
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 //  v25.17：OpenSubtitles 上所有语言的字幕（目录 + 有人选了才下载）、增强搜索、调用记录（后台诊断）
@@ -5101,7 +5102,7 @@ const AUTO_TAG_FIX = {
   'm1705028-r48': ['movie', 782054, 0],       // 要《哆啦A梦生日SP》（2021），下来的是《大雄的宇宙小战争2021》
   'm1023755-r49': ['movie', 964819, 0],       // 要《The Moons》（8 分钟的短片），下来的是《99个月亮》（112 分钟，德语）
   'tv325709s3-r22': ['tv', 94997, 3],         // 要《龙之家族：幕后特辑》第 3 季，下来的是正片《龙之家族》第 3 季
-  'tv299555s1-r99': ['tv', 114410, 1],        // 要《电锯人 总集篇》（2 集），下来的是《电锯人》第 1 季（12 集）
+  'tv299555s1-r99': ['tv', 114410, 1, '电锯人'],   // 要《电锯人 总集篇》（2 集），下来的是《电锯人》第 1 季（12 集）；TMDB 上它没有中文名，写明
   'tv106449s1-r62': ['tv', 243224, 1],        // 要动画《凡人修仙传》，下来的是真人版（2025，30 集）
 };
 /* v25.41 —— 名字认不出来、或者认成了同名另一部的：照文件核对过（片长、音轨、年份都对得上），直接写明是哪一部。
@@ -5139,7 +5140,7 @@ function autoTag(name) {
   if (!m) return null;
   const type = m[1].toLowerCase() === 'tv' ? 'tv' : 'movie', season = m[3] ? +m[3] : 0;
   const fix = AUTO_TAG_FIX[`${type === 'tv' ? 'tv' : 'm'}${+m[2]}${season ? 's' + season : ''}-r${+m[4]}`];
-  return fix ? { type: fix[0], id: fix[1], season: fix[2], code: 'x' + m[4], fixed: true } : { type, id: +m[2], season, code: m[4] };
+  return fix ? { type: fix[0], id: fix[1], season: fix[2], code: 'x' + m[4], fixed: true, zh: fix[3] || '' } : { type, id: +m[2], season, code: m[4] };
 }
 
 // 文件名像一集：S01E02 / 1x02 / EP02 / Episode 2 / 第2集
@@ -10262,6 +10263,7 @@ async function tvScan(env, { fresh = false, prev = null, autoL = null, dbx } = {
     if (g.fix) { info.zh = ''; info.en = g.fix.en; info.season = g.fix.season; }
     if (g.tag && g.tag.type !== 'tv') g.tag = null;
     if (g.tag && g.tag.season && !info.season) info.season = g.tag.season;
+    if (g.tag && g.tag.zh && !info.zh) info.zh = g.tag.zh;
     if (g.seasonDir) {
       const sn = tvParseName(g.seasonDir).season;
       if (/^(season\s*0+|s0+)$/i.test(g.seasonDir.trim())) continue;   // Season 0 / S00 = 特别篇
