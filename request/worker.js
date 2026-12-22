@@ -5,6 +5,8 @@
  *   中英文名、繁体、译名、乱码这些说不准的放过；剧集核对整季时再看一眼集数和大小（seasonOdd）
  *   · 下来的单个文件名字没有扩展名，PikPak 说是视频、或者够推的那个规格八成大：补上 .mkv 接着走（filmExt），以前当「不是视频」扔掉
  *   · 1 小时一直 0% 换掉的规格记在 d.zero：「没资源」的 3 天、7 天看索引那两次再试一次（种子不对的、下过不行的不试）
+ *   · 传完一小时、片库正常回答却还是没有的列在 state.unseen（传输换了 Dropbox、片库还读旧的那个时就是这样）；
+ *     当「找不到了」的每 3 小时再问一次片库、最多 30 天，又有了就接着追踪（trackRound）；片库从来没收录过的不当「找不到了」
  *
  * v3.5.12 额度接口坏了：手上是这个月的用量就一直按它拦，还是上个月的过一天才放开；清零比北京月初晚的，从用量掉下来那一刻数起（appsFellAt），
  *   不把清零以前传的压到这个月头上
@@ -538,6 +540,8 @@ const LIMIT = {
   flowLiveMs: 8000,       // /app/flow 问实时进度最多等多久（2.7；以前跟着传输调用的 60 秒，App 的请求也跟着挂着）
   jobless: 5 * MIN,       // 批量作业在跑、作业号没找到（910 的 running: 1）：多久再接一次作业号（2.7）
   trackBatch: 40,         // 追踪一轮最多问几条（2.7 起按编号往后翻）
+  goneEvery: 3 * HOUR, goneBatch: 100,   // 3.5.14：当「找不到了」的隔多久再问一次片库、一次问几条（片库一次最多收 100 个追踪码）
+  unseen: HOUR,           // 3.5.14：抵达这么久、片库正常回答却还是没有 → 面板的 unseen
   /* 2.8 */
   lbMs: 40000,            // 等影片库最多多久
   pushDeadline: 34000,    // 推送的 deadlineMs（影片库 v7.2：8–50 秒）：比 lbMs 短，影片库到点就回「稍后再推」，不会那边建成了、这边超时
@@ -1201,7 +1205,7 @@ async function streamSync(c, items, tv, codes, tmdbs){
     if (!r.ok) throw err('片库：' + (j.error || 'HTTP ' + r.status), { status: r.status });
     if (j.off) return { off: 1, why: '片库关了 AUTO_FOLDER', tvSub: '', tvWhy: 'off' };
     const tvSub = typeof j.tvSub === 'string' ? j.tvSub.trim().slice(0, 64) : '';
-    return { has: j.has || {}, where: j.where || null, found: j.found || null, root: j.root || '',
+    return { has: j.has || {}, where: j.where || null, found: j.found || null, root: j.root || '', stale: j.stale ? 1 : 0,      // stale：片库这会儿列不出 Dropbox，拿旧的回答
              tvSub, tvWhy: tvSub ? '' : typeof j.tvSub === 'string' ? 'flat' : 'old' };
   });
   if (typeof s.tvSub === 'string') await stSubNote(c, s.tvSub, s.tvWhy);
@@ -3981,13 +3985,11 @@ function libVerdict(r, s){
   if (!s || s.err) return 'wait';
   if (s.locked) return 'wait';                       // 3.5：口令对不上、锁着：会好的，接着催
   if (s.off) return 'off';
-  if (s.has && s.has[r.d.item]) return 'has';
-  const w = r.d.tag && s.where && s.where[String(r.id)];
-  if (w && (r.d.kind !== 'dir' || w.ready)){
-    if (!w.auto && !r.d.home) r.d.home = { path: w.path, at: now() };
-    return 'has';
-  }
-  return 'wait';
+  const w = r.d.tag && s.where && s.where[String(r.id)], named = !!(s.has && s.has[r.d.item]);
+  if (!named && !(w && (r.d.kind !== 'dir' || w.ready))) return 'wait';
+  if (r.d.home && r.d.home.gone){ delete r.d.home; delete r.d.tmiss; }      // 3.5.14：以前当「找不到了」的又有了，接着追踪
+  if (!named && !w.auto && !r.d.home) r.d.home = { path: w.path, at: now() };
+  return 'has';
 }
 /** 问片库这一部（顺便让它马上重看一眼 /auto）。这一轮已经一次问过的就用那一份；问不成不算出错 */
 async function libCheck(c, r){
@@ -4038,6 +4040,8 @@ async function libNudge(env, c){
   const stmts = [];
   for (const r of list){
     const k = libVerdict(r, s);
+    /* 3.5.14：片库正常回答了、就是没有这一部的，记下时刻（adminState 的 unseen 看它）；没问成、锁着、拿旧回答的不算 */
+    if (k === 'wait' && s.has && !s.stale) r.d.libNo = now(); else delete r.d.libNo;
     if (k === 'has'){
       r.d.lib = now(); r.next = 0;
       await clog(c, r.id, '片库已收录 → 可以播放了' + (r.d.home ? '（在 ' + r.d.home.path + '）' : ''));
@@ -5328,32 +5332,44 @@ async function gateInfo(env, cfg){
 }
 
 /** 就绪以后接着追踪追踪码（v2.3）：工作人员把它挪去哪儿了。30 分钟一轮，一次问完（最多 40 条），最多追 30 天。
-    只改 data（不动 updated：App 上「最近」的时间不跳）；哪儿都找不到连着 trackLost 次（改了名 / 删了）就不追了 */
+    只改 data（不动 updated：App 上「最近」的时间不跳）；哪儿都找不到连着 trackLost 次（改了名 / 删了）就当「找不到了」。
+    3.5.14：当「找不到了」的不是从此不看：30 天里每 3 小时一次问完（最多 100 条），又有了就接着追踪 ——
+    传输和片库读的不是同一个 Dropbox 的那几天，新片子片库一部都看不到，3 小时就全当「找不到了」，片库换过来以后也没人再看 */
 async function trackHomes(env, c){
   if (c.cfg.tagNames === false || depOpenUntil(c, 'stream') || c.n >= c.max - 2) return;
   if (!(await lease(env, 'track', LIMIT.trackEvery - 30000))) return;
-  const d = await db(env);
+  if (await trackRound(env, c) && c.n < c.max - 2 && await lease(env, 'track:gone', LIMIT.goneEvery - 30000)) await trackRound(env, c, 1);
+}
+/** gone = 1：只看当「找不到了」的那些。回 false = 片库没问成 */
+async function trackRound(env, c, gone){
+  const d = await db(env), key = gone ? 'track:gcur' : 'track:cur', most = gone ? LIMIT.goneBatch : LIMIT.trackBatch;
   /* 往后翻（2.7）：游标存在 tj_kv 的 track:cur（结束时刻 since + 编号），一次 40 条，不满 40 条就从头再来。
      以前每次挑最新的 40 条（按 updated），还在 /auto 的不写，下一次又是这 40 条，更早的（工作人员挪走的那些）从来轮不到。
      沿着 tj_req_stage(stage, since) 从游标往后读，读够 40 条就停：done 的 since 就是结束的时刻，30 天以前的一行都不读
      （按主键翻的话，每从头来一次都要把 30 天以前的历史再读一遍） */
-  const cur = (await kvGet(env, 'track:cur').catch(() => null)) || {};
+  const cur = (await kvGet(env, key).catch(() => null)) || {};
   const cs = Number(cur.since) || 0, ci = Number(cur.id) || 0;
   const list = ((await d.prepare(`SELECT * FROM tj_req INDEXED BY tj_req_stage WHERE stage = 'done' AND since >= ? AND NOT (since = ? AND id <= ?)
-      AND json_extract(data, '$.tag') != '' AND json_extract(data, '$.home') IS NULL ORDER BY since, id LIMIT ?`)
-    .bind(Math.max(cs, now() - LIMIT.trackDays), cs, ci, LIMIT.trackBatch).all()).results || []).map(rowOf);
+      AND json_extract(data, '$.tag') != '' AND ${gone ? "json_extract(data, '$.home.gone') = 1" : "json_extract(data, '$.home') IS NULL"} ORDER BY since, id LIMIT ?`)
+    .bind(Math.max(cs, now() - LIMIT.trackDays), cs, ci, most).all()).results || []).map(rowOf);
   const last = list[list.length - 1];
-  const nextCur = list.length < LIMIT.trackBatch ? { since: 0, id: 0 } : { since: last.since || 0, id: last.id };
-  if (!list.length){ if (cs || ci) await kvPut(env, 'track:cur', nextCur).catch(() => {}); return; }
+  const nextCur = list.length < most ? { since: 0, id: 0 } : { since: last.since || 0, id: last.id };
+  if (!list.length){ if (cs || ci) await kvPut(env, key, nextCur).catch(() => {}); return true; }
   let s;
   try { s = await streamSync(c, [], false, list.map(r => String(r.id))); }
-  catch (e){ if (e.budget) throw e; return; }
-  if (s.off || !s.where) return;
-  await kvPut(env, 'track:cur', nextCur).catch(() => {});
+  catch (e){ if (e.budget) throw e; return false; }
+  if (s.off || !s.where) return false;
+  await kvPut(env, key, nextCur).catch(() => {});
   const stmts = [];
   for (const r of list){
     const w = s.where[String(r.id)];
-    if (w && w.auto){ if (!r.d.tmiss) continue; r.d.tmiss = 0; }
+    if (gone || !r.d.lib){
+      /* 3.5.14：片库从来没收录过的不算「找不到了」（libNudge 在催，14 天以后这里接着看）；有了就算收录 */
+      if (libVerdict(r, s) !== 'has') continue;
+      await clog(c, r.id, (r.d.lib ? '片库里又找到了追踪码 ' + r.d.tag + (r.d.home ? '，工作人员已归档：' : '，接着追踪：') : '片库已收录 → 可以播放了：') + w.path);
+      if (!r.d.lib){ r.d.lib = now(); delete r.d.libNo; r.next = 0; }
+    }
+    else if (w && w.auto){ if (!r.d.tmiss) continue; r.d.tmiss = 0; }
     else if (w){
       r.d.home = { path: w.path, at: now() }; delete r.d.tmiss;
       await clog(c, r.id, '工作人员已归档：' + w.path + '（按追踪码 ' + r.d.tag + ' 找到的）');
@@ -5362,12 +5378,13 @@ async function trackHomes(env, c){
       if (r.d.tmiss < LIMIT.trackLost) { /* 片库的列表可能慢一点，下一轮再找 */ }
       else {
         r.d.home = { gone: 1, at: now() };
-        await clog(c, r.id, '片库里哪儿都找不到追踪码 ' + r.d.tag + '（可能改了名或删了），不再追踪');
+        await clog(c, r.id, '片库里哪儿都找不到追踪码 ' + r.d.tag + '（可能改了名或删了），先不追踪了；30 天里它又出现会自己接着追');
       }
     }
-    stmts.push(d.prepare(`UPDATE tj_req SET ${DATA_SET}, rev = rev + 1 WHERE id = ? AND rev = ?`).bind(JSON.stringify(r.d), r.id, r.rev));
+    stmts.push(d.prepare(`UPDATE tj_req SET ${DATA_SET}, next = ?, rev = rev + 1 WHERE id = ? AND rev = ?`).bind(JSON.stringify(r.d), r.next || 0, r.id, r.rev));
   }
   if (stmts.length) await d.batch(stmts);
+  return true;
 }
 
 /** 一轮。2.7：租约带主人、跑完就还（以前 55 秒、从不还，一轮跑过 55 秒下一分钟的定时任务就拿到租约，两轮推进同一条：
@@ -6189,7 +6206,7 @@ async function adminState(env){
      以前整张表按「结束没有」排一遍序，面板开着每 15 秒读一遍整张 tj_req */
   /* 3.1.1：互不依赖的读一起发（以前十几次一个接一个，控制台的「请求添加」页打开要 4–6 秒） */
   const c = context(env, cfg, 1);
-  const [actR, recentR, logsR, tok, queuedR, slots, health, gate, bx, batchesR, tfCapsV, stSubV, tickLast] = await Promise.all([
+  const [actR, recentR, logsR, tok, queuedR, slots, health, gate, bx, batchesR, tfCapsV, stSubV, tickLast, unseenR] = await Promise.all([
     d.prepare(`SELECT * FROM tj_req INDEXED BY tj_req_stage WHERE ${ACTIVE_SQL} ORDER BY id DESC LIMIT 200`).all(),
     d.prepare('SELECT * FROM tj_req ORDER BY id DESC LIMIT 200').all(),
     d.prepare('SELECT * FROM tj_log ORDER BY id DESC LIMIT 200').all(),
@@ -6203,15 +6220,20 @@ async function adminState(env){
     d.prepare("SELECT * FROM tj_batch WHERE ended = 0 AND stage = 'copy' ORDER BY id").all(),
     kvGet(env, 'tf:caps'),
     kvGet(env, 'st:sub').catch(() => null),
-    kvGet(env, 'tick:last')
+    kvGet(env, 'tick:last'),
+    /* 3.5.14：抵达一小时、片库正常回答了却还是没有的（libNo 是最近一次这么回答的时刻） */
+    d.prepare(`SELECT id, json_extract(data, '$.ready') AS at FROM tj_req INDEXED BY tj_req_stnext WHERE stage = 'done' AND next > 0 AND json_valid(data)
+      AND json_extract(data, '$.libNo') >= json_extract(data, '$.ready') + ? ORDER BY id LIMIT 500`).bind(LIMIT.unseen).all()
   ]);
+  const un = health.stream.fails || health.stream.trips ? [] : unseenR.results || [];      // 片库这会儿问不成：先不说
+  const unseen = un.length ? { n: un.length, since: Math.min(...un.map(x => x.at)), ids: un.map(x => x.id) } : null;
   const act = actR.results || [];
   const recent = recentR.results || [];
   const byId = new Map();
   for (const x of act.concat(recent)) byId.set(x.id, x);
   const reqs = [...byId.values()].sort((a, b) => (ENDED.includes(a.stage) - ENDED.includes(b.stage)) || b.id - a.id).slice(0, 200)
     .map(x => { const r = rowOf(x); return { ...view(r, true), users: r.users, item: r.d.item || '', cur: r.d.cur ? r.d.cur.t : '', tried: (r.d.tried || []).length,
-      tag: r.d.tag || '', home: r.d.home ? (r.d.home.gone ? '找不到了（改了名或删了）' : r.d.home.path) : '', sub: r.d.sub || '', bat: r.bat || 0, bid: r.bid || 0,
+      tag: r.d.tag || '', home: r.d.home ? (r.d.home.gone ? (r.d.lib ? '找不到了（改了名或删了）' : '片库还没收录') : r.d.home.path) : '', sub: r.d.sub || '', bat: r.bat || 0, bid: r.bid || 0,
       vers: (r.d.vers || []).length, next: r.next || 0, since: r.since || 0, errs: r.d.errs || 0, check: r.d.check || null,
       /* 3.0：code = 失败的原因码（不是失败的为空）；hold = 进行中、卡在账号 / 依赖上原地等的原因码（PikPak 空间满、登录不上…；没卡为空） */
       code: codeOf(r), hold: r.d.wait === 'hold' && ['queued', 'check', 'rename'].includes(r.stage) ? failCode(r.note, r.stage) : !ENDED.includes(r.stage) && HOLD_CODE[r.d.wait] || '', parks: r.d.parks || 0,
@@ -6307,7 +6329,7 @@ async function adminState(env){
   const spaceFull = tickLast && tickLast.dstFull && now() - (Number(tickLast.at) || 0) < LIMIT.gateFresh ? tickLast.dstFull
     : (act.map(rowOf).find(r => r.d.wait === 'space') || {}).note || '';      // 3.4：在等空间的那几条睡着时也一直看得到
   return { ver: VER, forceAdd: 1, now: now(), health, slots, tick: tickLast, queued: queued.length, gate, batch, batches, caps, space, spaceFull, spare, pkVerify,
-    stopFail, pkTraffic: pkTrf, pkSlow, pkRelease, pkQuota: pkQuotaOut, pkSpace: pkSpaceOut, pausedUntil: cfg.paused && cfg.pausedUntil || 0,
+    stopFail, unseen, pkTraffic: pkTrf, pkSlow, pkRelease, pkQuota: pkQuotaOut, pkSpace: pkSpaceOut, pausedUntil: cfg.paused && cfg.pausedUntil || 0,
     cfg: { pkUser: mask(cfg.pkUser), pkSet: !!(cfg.pkUser && cfg.pkPass), tpl: cfg.tpl, lang: cfg.lang, grp: cfg.grp,
            userCap: cfg.userCap, globalCap: cfg.globalCap, paused: !!cfg.paused, pausedUntil: cfg.paused && cfg.pausedUntil || 0, overTraffic: cfg.overTraffic, copyHold: cfg.copyHold || null, pkToken: tok ? { exp: tok.exp } : null,
            pkSlots: cfg.pkSlots, vpsSlots: cfg.vpsSlots, autoReady: cfg.autoReady !== false, tagNames: cfg.tagNames !== false,

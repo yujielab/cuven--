@@ -292,7 +292,7 @@ globalThis.fetch = async (url, init = {}) => {
     const where = Object.fromEntries(codes.filter(k => W.lib.where && W.lib.where[k]).map(k => [k, W.lib.where[k]]));
     const found = Object.fromEntries(tmdbs.filter(k => W.lib.found && W.lib.found[k]).map(k => [k, W.lib.found[k]]));
     return J({ ok: true, root: '/auto', movies: W.lib.seen.size, has: Object.fromEntries(items.map(n => [n, W.lib.seen.has(n)])), where, found,
-               ...(typeof W.lib.tvSub === 'string' ? { tvSub: W.lib.tvSub } : {}) });
+               ...(typeof W.lib.tvSub === 'string' ? { tvSub: W.lib.tvSub } : {}), ...(W.lib.stale ? { stale: 1 } : {}) });
   }
   /* TMDB 分季 */
   if (u.host === 'stream.cuven.online' && p === '/api/tmdb/season'){
@@ -974,7 +974,7 @@ W.catalog.tv = [{ id: 1399, title: '权力的游戏', year: '2011', poster: '/g.
 const lastTick = () => JSON.parse(env.DB.db.prepare("SELECT v FROM tj_kv WHERE k = 'tick:last'").get().v);
 const reset26 = () => {
   env.DB.db.exec('DELETE FROM tj_req'); env.DB.db.exec('DELETE FROM tj_batch');
-  env.DB.db.exec("DELETE FROM tj_kv WHERE k IN ('health', 'tick:last', 'track', 'track:cur', 'tf:caps', 'tv:id', 'flow:live', 'st:sub', 'st:try', 'pk:traffic', 'pk:slow', 'pk:rel', 'pk:quota', 'pk:space', 'sp:full', 'tf:space', 'revive')");
+  env.DB.db.exec("DELETE FROM tj_kv WHERE k IN ('health', 'tick:last', 'track', 'track:cur', 'track:gone', 'track:gcur', 'tf:caps', 'tv:id', 'flow:live', 'st:sub', 'st:try', 'pk:traffic', 'pk:slow', 'pk:rel', 'pk:quota', 'pk:space', 'sp:full', 'tf:space', 'revive')");
   W.batchCalls = []; W.batchRun = {}; W.batchJobs = []; W.bverify = []; W.bpurge = []; W.vbad = new Map(); W.copyWhileBatch = 0; W.nofilter = false;
 };
 const batchPost = (user, items) => call('POST', '/app/requests/batch', { user, body: { items } });
@@ -5873,6 +5873,71 @@ env.DB.prepare = prepSt;
     await tick();
     ok(row(old1).stage === 'failed' && (row(old1).d.zero || []).join() === '63001' && kv('zero:log') === 1, '3.5.14：以前 0% 换掉的从日志里补上', row(old1));
     env.DB.db.exec("DELETE FROM tj_kv WHERE k = 'bad:tid'"); W.tasks.clear();
+  }
+
+  /* ══ 3.5.14 传完了片库却看不到（传输换了 Dropbox、片库还读旧的）：state.unseen；当「找不到了」的片库又有了就自己接着追 ══ */
+  {
+    await setup(); env.DB.db.exec('DELETE FROM tj_log');
+    const lib0 = W.lib, MB1 = 1048576;
+    W.lib = { mode: 'on', seen: new Set(), where: {} };
+    /* 传完了、自动通过了、片库还没收录的一季 */
+    const fin = (n, o = {}, x = {}) => {
+      const id = ins('done', { item: '', kind: 'dir', sub: 'ram2', ready: Date.now(), libTries: 0, bytes: 900 * MB1, ...o }, { next: Date.now() + M, ...x });
+      const tag = '[auto-tv' + (252000 + n) + 's1-r' + id + ']', d = row(id).d;
+      env.DB.db.prepare("UPDATE tj_req SET src = 'tv', tmdb = ?, season = 1, data = ? WHERE id = ?").run(252000 + n, JSON.stringify({ ...d, item: '第' + n + '部.S01.' + tag, tag }), id);
+      return id;
+    };
+    const go = async (min) => { for (let i = 0; i < min; i += 30){ advance(30 * M + 1000); await tick(); } };
+    const t0 = Date.now(), u1 = fin(1); advance(5 * M); const u2 = fin(2);
+    advance(M); await tick();
+    ok((await state()).unseen === null && row(u1).d.libNo > 0, '3.5.14：刚传完、还不到一小时的：不算看不到', { s: (await state()).unseen, r: row(u1) });
+    await go(90);
+    let s = await state();
+    ok(s.unseen && s.unseen.n === 2 && s.unseen.ids.join() === [u1, u2].join() && s.unseen.since === row(u1).d.ready && s.unseen.since - t0 < 1000,
+       '3.5.14：一个多小时了、片库正常回答却还是没有 → state.unseen = { n, since, ids }', s.unseen);
+    /* 片库问不成、锁着、拿旧回答的：不说 */
+    W.lib.mode = 'down'; await go(30); s = await state();
+    const down = s.unseen;
+    W.lib.mode = 'on'; await go(60); const back = (await state()).unseen;
+    W.hook = (u) => u.host === 'stream.cuven.online' ? J({ error: 'locked' }, 423) : null; await go(30); const locked = (await state()).unseen;
+    W.hook = null; await go(30); const back2 = (await state()).unseen;
+    W.lib.stale = 1; await go(30); const stale = (await state()).unseen; W.lib.stale = 0;
+    ok(down === null && back && back.n === 2 && locked === null && back2 && back2.n === 2 && stale === null, '3.5.14：片库连不上、锁着、列不出 Dropbox 拿旧回答的时候不算；好了照样说', { down, back, locked, back2, stale });
+    /* 从来没收录过的不当「找不到了」 */
+    await go(300);
+    ok(!row(u1).d.home && !row(u1).d.tmiss && !logs27(u1).some(m => /找不到追踪码/.test(m)) && (await state()).reqs.find(x => x.id === u1).home === '', '3.5.14：片库从来没收录过的，不当「改了名或删了」', { r: row(u1), log: logs27(u1) });
+    /* 片库换过来了：半小时里自己看见，不用等 6 小时一次的催 */
+    advance(30 * H); await tick(); await tick();
+    ok(row(u1).next > Date.now() + 5 * H && (await state()).unseen.n === 2, '3.5.14：一天以后 6 小时催一次，照样列在 unseen 里', row(u1));
+    for (const id of [u1, u2]) W.lib.where[String(id)] = { path: '/auto/ram2/' + row(id).d.item, auto: true, kind: 'tv', ready: true };
+    await go(30); s = await state();
+    ok(s.unseen === null && [u1, u2].every(id => row(id).d.lib > 0 && row(id).next === 0 && !row(id).d.libNo && logs27(id).some(m => /^片库已收录 → 可以播放了：\/auto\/ram2\//.test(m))),
+       '3.5.14：片库读得到以后半小时里自己变成已收录，unseen 清掉', { u: s.unseen, r: row(u1), log: logs27(u1) });
+
+    /* 以前已经当「找不到了」的：3 小时一次一起问；片库从来没收录过的（线上那几部）和收录过又没了的都认，最多看 30 天 */
+    await setup(); W.lib.where = {};
+    const g1 = fin(11, { home: { gone: 1, at: Date.now() }, tmiss: 6, libTries: 40 }, { next: Date.now() + 5 * H });                             // 从来没收录过，还在 6 小时催一次
+    const g2 = fin(12, { home: { gone: 1, at: Date.now() }, tmiss: 6, lib: Date.now() }, { next: 0 });
+    const g3 = fin(13, { home: { gone: 1, at: Date.now() }, tmiss: 6, lib: Date.now() }, { next: 0 });
+    const g4 = fin(14, { home: { gone: 1, at: Date.now() }, tmiss: 6, lib: Date.now() }, { next: 0, since: Date.now() - 31 * 24 * H });            // 31 天前的
+    const many = []; for (let i = 0; i < 105; i++) many.push(fin(100 + i, { home: { gone: 1, at: Date.now() }, tmiss: 6, lib: Date.now() }, { next: 0 }));
+    ok((await state()).reqs.find(x => x.id === g1).home === '片库还没收录' && /找不到了/.test((await state()).reqs.find(x => x.id === g2).home), '3.5.14：面板上从来没收录过的写「片库还没收录」');
+    W.sync = []; await tick(); await go(150);
+    const asks = W.sync.filter(x => x.codes.length > 40);
+    ok(asks.length === 1 && asks[0].codes.length === 100 && !asks[0].codes.includes(String(g4)) && row(g2).d.home.gone === 1, '3.5.14：当「找不到了」的一次最多问 100 个、3 小时里只问一次，30 天以前的不问', W.sync.map(x => x.codes.length));
+    W.lib.where[String(g1)] = { path: '/auto/ram2/' + row(g1).d.item, auto: true, kind: 'tv', ready: true };
+    W.lib.where[String(g2)] = { path: '/auto/ram2/' + row(g2).d.item, auto: true, kind: 'tv', ready: true };
+    W.lib.where[String(g3)] = { path: '/ram2/' + row(g3).d.item, auto: false, kind: 'tv', ready: true };
+    const upd = env.DB.db.prepare('SELECT updated FROM tj_req WHERE id = ?').get(g2).updated;
+    await go(420);
+    ok(row(g1).d.lib > 0 && row(g1).next === 0 && !row(g1).d.home && !row(g1).d.tmiss && logs27(g1).some(m => /^片库已收录/.test(m)), '3.5.14：从来没收录过又当成「找不到了」的：片库有了就变成已收录', { r: row(g1), log: logs27(g1) });
+    ok(!row(g2).d.home && !row(g2).d.tmiss && logs27(g2).some(m => /又找到了追踪码 .*，接着追踪：\/auto\/ram2\//.test(m)) && row(g3).d.home.path.startsWith('/ram2/') && logs27(g3).some(m => /工作人员已归档：\/ram2\//.test(m)),
+       '3.5.14：收录过又没了的：又有了接着追踪；已经挪进片库的记下归宿', { a: row(g2), b: row(g3), l: [logs27(g2), logs27(g3)] });
+    ok(env.DB.db.prepare('SELECT updated FROM tj_req WHERE id = ?').get(g2).updated === upd, '3.5.14：重新追踪只改记录，App 上的时间不跳');
+    W.lib.where[String(g2)] = { path: '/ram2/' + row(g2).d.item, auto: false, kind: 'tv', ready: true };
+    await go(90);
+    ok((row(g2).d.home || {}).path === W.lib.where[String(g2)].path, '3.5.14：接着追踪以后工作人员归档了照样认得', row(g2));
+    W.lib = lib0; W.hook = null; env.DB.db.exec('DELETE FROM tj_req');
   }
 
   await setup();
