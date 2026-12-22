@@ -323,7 +323,8 @@ function tmdbApi(W, u) {
   const db = T[kind] || [];
   if (m[3]) {
     const it = db.find(x => String(x.id) === m[3]);
-    return it ? Response.json({ ...it, overview: 'x', genres: [], external_ids: {} }) : new Response('{}', { status: 404 });
+    const en = it && it.en && /^en/.test(u.searchParams.get('language') || '');      // 详情也按语言给片名（en = 英文名）
+    return it ? Response.json({ ...it, ...(en ? { title: it.en, name: it.en } : {}), overview: 'x', genres: [], external_ids: {} }) : new Response('{}', { status: 404 });
   }
   const q = norm(u.searchParams.get('query'));
   const yk = kind === 'movie' ? 'primary_release_year' : 'first_air_date_year';

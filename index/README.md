@@ -31,7 +31,7 @@
 | 取件 | `POST /api/fetch`（一次最多 8 部）、`/api/thread`、`/api/magnet`、`/api/torrent`。`/api/pack` 已下线，回 410 |
 | 导入 | `POST /api/import`、`POST /api/fsearch` |
 | PikPak | `/api/pikpak?do=status\|ls\|mkdir`（不排源闸门）、`POST /api/pikpak?do=account`（v7.4：控制台设置 / 更新账号）、`POST /api/pikpush` |
-| 请求添加 | `GET /api/link/versions?src=movie\|tv&id=<TMDB>[&season=N][&own=1]` |
+| 请求添加 | `GET /api/link/versions?src=movie\|tv&id=<TMDB>[&season=N][&own=1]`（`skipped` = 没给出去的：拿不到种子的、写的是别的片的） |
 | 体检 / 修复 | `/api/diagnose`、`/api/repair?do=`、`/api/unlock`、`/api/migrate`、`/api/optimize`、`/api/split`、`/api/reset` |
 
 `src=movie|tv` 选源（默认电影）。两个源各占一套 R2 键，同一个 isolate 同一时刻只跑一个源：另一个源在干活时先排队（推送最多等 20 秒，别的 25 秒），等不到回 409（带 `Retry-After`）。
@@ -97,6 +97,19 @@
   轮到的那一年里来不及认的帖子排进留底队列，由之后的定时任务接着认。
 - 体检多一项「今年的新片」（`idx.year`，电影、剧集一起看）：1 月 15 日以后论坛的年份筛选里还没有今年，报不正常，写明要人看哪里。
 - 页面的年份条从服务器拿新年份：`/api/state` 的 `years`，`/api/catalog` 在有新年份时也带 `years`。
+
+**片名不再从中间切断，认错的帖子不给出去**
+
+以前中文名切到第一个英文字母为止：「哆啦A梦：大雄的宇宙小战争」成了「哆啦」，「我的SHINee世界」成了「我的」，剩下的一两个字又被「互相包含」认到别的片上。
+有人等的是生日特别节目，下来的是剧场版。
+
+- 贴着汉字的字母算中文名（X战警、哆啦A梦、三体X、歪心狼对阵ACME）；「沙丘Dune.Part.Two」照旧从 Dune 算英文名。
+- 英文名前面的数字留着：`99.Moons`、`28.Years.Later`。「飞驰人生 2 Pegasus」的 2 是中文名的续集号，不动。
+- 特辑、总集篇、幕后、花絮这类字只有一边有，就不算同一部（名字一字不差的除外）。
+- 解析器版本 4 → 5：以前认不出的自动重认一遍。
+- `/api/link/versions` 给出去之前再核对一次帖子名：和片名、原名、英文名、各地译名（对不上时问一次 TMDB，记 30 天）没有一处沾边的，
+  挪进 `skipped`（`why: 'other'`）；只有另一个中文名、说不准的留着，带 `doubt: 1` 排到最后。TMDB 问不到时一条都不去掉。
+  这样以前认错、存在索引里的老行也不会再推出去。
 
 ### v7.6：内存
 
@@ -623,7 +636,7 @@ Cuven索引库-20261112/
 ## 测试
 
 ```sh
-node index/tests/run.mjs        # 主套件，现在 350 项。不用网络、不用装依赖
+node index/tests/run.mjs        # 主套件，现在 359 项。不用网络、不用装依赖
 node index/tests/ui.mjs         # 页面（Playwright）：要能 require('playwright')，例如在仓库根目录
                                 #   npm i --no-save playwright && npx playwright install chromium
 node index/tests/workerd.mjs    # 真 workerd 冒烟：用 npx 拉 wrangler@3.114.0 起 wrangler dev --local（要能连 npm）
@@ -638,6 +651,7 @@ node index/tests/match-synth.mjs [旧版 worker.js]    # 大样本压测；给�
 `run.mjs` 覆盖：
 - **v7.7 年份**：2027 年的编号当天学到、当天收；没有编号的年份一次也不去要；对不上的一排不学；更早的年份一天轮一个、一次看不完第二天接着看；
   换 isolate、重算汇总、重建都不丢；体检 1 月 15 日前不吵、之后报出来。
+- **v7.7 片名**：19 种写法的切法；总集篇和正片不互相认；版本表里认错的、说不准的、TMDB 问不到的各怎么处理。
 - **v7.3 严格年份**：`ystrict=1` 只留这一年上映的、第 N 页满、`total` / 角标 / `hidden` 准；没有年份的不留，剧集按首播年；不带 `ystrict` 与 v7.2 逐字节相同；
   缓存键严格 / 宽分开，部署前存下的宽结果不被当成严格的；参数名带 `&` / `=` 的请求串不到真请求的键上；3 万部的表严格那一遍不比宽口径慢。
 - **v7.2 突发推送**：回包丢了 / 5xx 之后再推认领原任务、不建第二个，任务删了照常重推，同一次调用重复的 tid，32 秒时限，`Retry-After` 封顶，

@@ -2413,6 +2413,89 @@ console.log('\n■ v7.7 新的一年自己从论坛学、更早的年份轮着�
   ok(P.SRCS.movie.years.join() === '2027,2026,2025,2024' && /data-y="2027"/.test(P.document.el.innerHTML), '页面：年份条多出 2027（只加一次）');
 }
 
+console.log('\n■ v7.7 片名：贴着汉字的字母、英文名前面的数字；认错的帖子不给出去');
+{
+  const { env, r2, W } = H.makeEnv();
+  const I = H.isolate(env, W, { expose: ['dropCaches'] }), X = I.c;
+  const T = [
+    ['哆啦A梦：大雄的宇宙小战争2021[国粤日多音轨/简繁字幕].Doraemon.the.Movie.Nobita\'s.Little.Star.Wars.2021.2022.1080p.BluRay.x265 10.34GB', '哆啦A梦：大雄的宇宙小战争2021', 'Doraemon the Movie Nobita\'s Little Star Wars'],
+    ['我的SHINee世界[中文字幕].My.SHINee.World.2023.1080p.WEB-DL.H264.AAC 6.21GB', '我的SHINee世界', 'My SHINee World'],
+    ['99个月亮[中文字幕].99.Moons.2022.1080p.WEB-DL 5GB', '99个月亮', '99 Moons'],
+    ['惊变28年2：白骨圣殿[简繁英字幕].28.Years.Later.The.Bone.Temple.2026.2160p.WEB-DL 20GB', '惊变28年2：白骨圣殿', '28 Years Later The Bone Temple'],
+    ['歪心狼对阵ACME[简繁英字幕].Coyote.vs.Acme.2026.2160p.BluRay 24GB', '歪心狼对阵ACME', 'Coyote vs Acme'],
+    ['多喜一家人[60帧率版本].60FPS.2026.2160p.WEB-DL 9GB', '多喜一家人', null],
+    ['三体X.Three.Body.X.2024.1080p 1GB', '三体X', 'Three Body X'],
+    ['名侦探柯南M28：星云之谜.Detective.Conan.2025.1080p 1GB', '名侦探柯南M28：星云之谜', 'Detective Conan'],
+    ['12.Years.a.Slave.2013.1080p.BluRay 9GB', '12 Years a Slave', '12 Years a Slave'],
+    ['为奴十二年.12.Years.a.Slave.2013.1080p.BluRay 9GB', '为奴十二年', '12 Years a Slave'],
+    ['对面恶女看过来.10.Things.I.Hate.About.You.1999.1080p 9GB', '对面恶女看过来', '10 Things I Hate About You'],
+    /* 这些和以前切得一样 */
+    ['沙丘Dune.Part.Two.2024.2160p.WEB-DL 10GB', '沙丘', 'Dune Part Two'],
+    ['沙丘DUNE.PART.TWO.2024.2160p.WEB-DL 10GB', '沙丘', 'DUNE PART TWO'],
+    ['飞驰人生 2 Pegasus 2 2024 1080p WEB-DL 6GB', '飞驰人生 2', 'Pegasus 2'],
+    ['飞驰人生2.Pegasus.2.2024.1080p.WEB-DL 6GB', '飞驰人生2', 'Pegasus 2'],
+    ['F1：狂飙飞车.F1.The.Movie.2025.2160p.WEB-DL 20GB', 'F1：狂飙飞车', 'F1 The Movie'],
+    ['X战警.X-Men.2000.1080p.BluRay 9GB', 'X战警', 'X-Men'],
+    ['A.I.人工智能.A.I.Artificial.Intelligence.2001.1080p.BluRay 9GB', 'A.I.人工智能', 'A I Artificial Intelligence'],
+    ['Re:从零开始的异世界生活.Re.Zero.2016.1080p 9GB', 'Re:从零开始的异世界生活', 'Re Zero'],
+  ];
+  const wrong = T.filter(([t, cn, la]) => { const p = X.parseTitle(t); return p.cn !== cn || p.latin !== la; }).map(([t]) => { const p = X.parseTitle(t); return t.slice(0, 20) + ' → ' + p.cn + ' / ' + p.latin; });
+  ok(!wrong.length, `片名切对 ${T.length} 种写法（贴着汉字的字母归中文名、英文名前面的数字留着、续集号不动）${wrong.length ? '：' + wrong.join('；') : ''}`);
+
+  const pick = (t, cand, o = { yearLocked: true }) => { const p = X.parseTitle(t); return X.pickTMDB([{ poster_path: '/x', popularity: 90, ...cand }], p.cn, p.latin, p.years, o); };
+  ok(!pick(T[0][0], { id: 1, title: '哆啦A梦生日SP：大雄的行星探查任务 & 魔术道具的用途', original_title: 'ドラえもん誕生日スペシャル', release_date: '2021-09-04' })
+    && !pick(T[1][0], { id: 2, title: '我的过错', original_title: 'Culpa mía', release_date: '2023-06-08' }), '宇宙小战争不认成生日特别节目、我的SHINee世界不认成我的过错（以前切成「哆啦」「我的」，都认错了）');
+  ok(!pick('电锯人[全12集][中文字幕].Chainsaw.Man.S01.2022.1080p.WEB-DL 20GB', { id: 3, name: '电锯人 总集篇', original_name: 'チェンソーマン 総集篇', first_air_date: '2022-09-05' }, { tv: true })
+    && !pick('绝命毒师[全13集].Breaking.Bad.2010.1080p 30GB', { id: 4, title: '绝命毒师 幕后特辑', original_title: 'The Making of Breaking Bad', release_date: '2010-05-01' })
+    && pick('电锯人 总集篇[中文字幕].Chainsaw.Man.The.Compilation.2022.1080p 8GB', { id: 3, title: '电锯人 总集篇', original_title: 'チェンソーマン 総集篇', release_date: '2022-09-05' })
+    && pick('幕后玩家.A.or.B.2018.1080p 6GB', { id: 5, title: '幕后玩家', original_title: '幕后玩家', release_date: '2018-04-27' }), '总集篇、幕后特辑不收正片的帖子；总集篇自己的帖子、片名里本来就有「幕后」的照认');
+
+  /* 版本表：认错的老行（以前认进来的，没人再核对） */
+  W.forum.boards['44'] = { 'movie_nianfen=31': [
+    { tid: 501, title: '甲片[简繁英字幕].Aaa.Movie.2024.2160p.WEB-DL.H265 12GB' },
+    { tid: 502, title: '乙片[中文字幕].Bbb.2024.1080p.WEB-DL.H264 5GB' },
+    { tid: 503, title: '丙片[中文字幕].Ccc.2024.2160p.WEB-DL.H265 20GB' },
+    { tid: 504, title: '丁片[中文字幕].2024.2160p.BluRay.REMUX 60GB' },
+  ] };
+  ['甲片', '乙片', '丙片', '丁片'].forEach((n, i) => W.tmdb.movie.push({ id: 9000 + i, title: n, original_title: n, release_date: '2024-05-01', poster_path: '/p.jpg', popularity: 9, vote_average: 7, vote_count: 100 }));
+  await buildAll(I);
+  /* 把四条都挂到同一部片名下，再把片名和帖子名换成要测的 */
+  const rows = [
+    '超级无敌掌门狗：最强复仇鹅[简繁英字幕].Wallace.&.Gromit.Vengeance.Most.Fowl.2024.2160p.WEB-DL.H265 12GB',   // 片名对得上
+    '敌[简繁字幕].Teki.Cometh.2024.1080p.BluRay.x264 11GB',                                                       // 中英文都是别的片
+    '酷狗宝贝：企鹅复仇记[中文字幕].Wallace.and.Gromit.2024.1080p.WEB-DL.H264 6GB',                               // 另一个中文名，英文对得上
+    '阿高与阿狗[中文字幕].2024.2160p.BluRay.REMUX 60GB',                                                          // 只有另一个中文名：说不准
+  ];
+  const film = { title: '超级无敌掌门狗：最强复仇鹅', original_title: 'Wallace & Gromit: Vengeance Most Fowl' };
+  W.tmdb.movie[0] = { ...W.tmdb.movie[0], ...film, en: film.original_title };
+  const list = async (id = 9000, src = 'movie') => (await (await I.call('/api/link/versions?src=' + src + '&id=' + id)).json());
+  const real = X.movieRows; let shown = rows;
+  X.movieRows = async () => shown.map((t, i) => ({ tid: 501 + i, title: t, score: 100 - i, spec: 0, mb: 1000 + i * 700 }));
+  const mv = r2.json(NS + 'movies.json'); mv.m[9000][0] = film.title; mv.m[9000][1] = film.original_title; await r2.put(NS + 'movies.json', JSON.stringify(mv)); I.k.dropCaches();
+  W.tmdb.fail = () => new Response('{}', { status: 503 });
+  let v = await list();
+  ok(v.items.map(x => x.tid).join() === '501,503,502,504' && v.items[2].doubt && v.items[3].doubt && !v.skipped, 'TMDB 问不到英文名：对不上的先留着，排到最后');
+  W.tmdb.fail = null; W.tmdb.calls = 0;
+  v = await list(); const c1 = W.tmdb.calls; await list();
+  ok(v.items.map(x => x.tid).join() === '501,503,504' && v.items[2].doubt === 1 && !v.items[0].doubt && v.skipped.length === 1 && v.skipped[0].tid === 502 && v.skipped[0].why === 'other', '「敌 Teki Cometh」不再挂在超级无敌掌门狗名下给出去；换了中文名的照给；只有另一个中文名、说不准的排最后');
+  ok(c1 === 1 && W.tmdb.calls === 1, '英文名和各地译名只问一次 TMDB，记住');
+  /* 片名全对得上：不多问 TMDB，回包和以前一样 */
+  shown = [rows[0], rows[2]]; W.tmdb.movie[0].id = 9000; W.tmdb.calls = 0; v = await list();
+  ok(W.tmdb.calls === 0 && !v.skipped && !JSON.stringify(v).includes('doubt'), '都对得上：不问 TMDB，回包不多一个字');
+  /* 片名靠别名对上：TMDB 的译名里有 */
+  const mv2 = r2.json(NS + 'movies.json'); mv2.m[9001][0] = '三位一体：核灭边缘'; mv2.m[9001][1] = '三位一體'; await r2.put(NS + 'movies.json', JSON.stringify(mv2)); I.k.dropCaches();
+  Object.assign(W.tmdb.movie[1], { title: '三位一体：核灭边缘', original_title: '三位一體', en: 'Trinity', alternative_titles: { titles: [{ title: 'The Trinity Test' }] }, translations: { translations: [{ data: { title: '核潜密令' } }] } });
+  shown = ['核潜密令[简繁英字幕].Trinity.2024.2160p.WEB-DL 12GB', '核潜密令[中文字幕].2024.1080p.WEB-DL 6GB', '师兄啊师兄[中文字幕].Shi.Xiong.2024.1080p.WEB-DL 6GB'];
+  v = await list(9001);
+  ok(v.items.map(x => x.tid).join() === '501,502' && !v.items.some(x => x.doubt) && v.skipped[0].tid === 503, '另一个中文名、英文名对得上的照给（英文名从 TMDB 问来）；译名里有的也认');
+  /* 特辑名下的正片 */
+  const mv3 = r2.json(NS + 'movies.json'); mv3.m[9002][0] = '电锯人 总集篇'; mv3.m[9002][1] = 'チェンソーマン 総集篇'; await r2.put(NS + 'movies.json', JSON.stringify(mv3)); I.k.dropCaches();
+  shown = ['电锯人[中文字幕].Chainsaw.Man.2024.1080p.WEB-DL 40GB', '电锯人 总集篇[中文字幕].Chainsaw.Man.The.Compilation.2024.1080p.WEB-DL 8GB'];
+  v = await list(9002);
+  ok(v.items.map(x => x.tid).join() === '502' && v.skipped[0].tid === 501, '总集篇名下挂着的正片不给出去');
+  X.movieRows = real;
+}
+
 console.log('\n■ 页面里的脚本都能解析');
 {
   const { env, W } = H.makeEnv();

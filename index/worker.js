@@ -2,6 +2,9 @@
  * [v7.7] 新的一年、认错的片、挂错的种子、论坛登录不上时说清楚
  *   · 年份：写死的年份表只到 2026，2027 年的帖子会一条也进不来、也没有提示。现在每天的增量从列表页的年份筛选里自己学新年份的编号
  *     （state.yids，绝不猜），学到当天就收；1 月 15 日以后还没有，体检报出来。最新三年以外的年份一天轮一个：老片出了新版本也收得到。
+ *   · 片名：贴着汉字的字母是中文名的一部分（哆啦A梦、我的SHINee世界），以前从字母切断，剩下「哆啦」「我的」认到别的片上；
+ *     英文名前面的数字留着（99 Moons）。特辑、总集篇、幕后不再和正片互相认。
+ *   · /api/link/versions 不再把认错的帖子给出去：片名、原名、英文名、各地译名没有一处对得上的挪进 skipped（why: other），说不准的排最后（doubt: 1）。
  */
 /**
  * [v7.6] 内存（2026-12-20，线上日志：一周里十来次「Worker exceeded memory limit」—— 推送 /api/pikpush、
@@ -1625,6 +1628,8 @@ const TECH_WORDS = [
   'CATCHPLAY', 'NowPlayer', 'MyTVSuper', 'ViuTV', 'Viu', 'KKTV', 'LineTV', 'FriDay',
   'Bahamut', 'Baha', 'B-?Global', 'Bilibili', 'iQIYI', 'Youku', 'MGTV', 'HULU', 'PCOK',
   'CRAV', 'iTunes', 'ColorWEB',
+  /* [v7.7] 帧率：以前「60FPS」会被当成英文名 */
+  '\\d{2,3}FPS',
 ];
 /* 前后都得靠着分隔符，免得吃掉真片名里的词（DVDRip 不会被当成 DVD） */
 const TECH_RE = new RegExp('(?:^|[\\s.\\[(（|/·_-])(?:' + TECH_WORDS.join('|') +
@@ -1636,20 +1641,49 @@ function techAt(s){
   return m.index + (/^[\s.\[(（|/·_-]/.test(m[0]) ? 1 : 0);
 }
 
+const HAN = /[\u3400-\u9fff]/;
+const CN_NUM = '零一二三四五六七八九';
+/** 1–99 的中文写法：12 → 十二、28 → 二十八 */
+const cnNum = (n) => n < 10 ? CN_NUM[n] : (n < 20 ? '' : CN_NUM[Math.floor(n / 10)]) + '十' + (n % 10 ? CN_NUM[n % 10] : '');
+/**
+ * 英文名从第几个字起；没有回 -1。
+ * [v7.7] 贴着汉字的字母是中文名的一部分。以前从第一个字母切断：「哆啦A梦」成了「哆啦」、「我的SHINee世界」成了「我的」，
+ * 剩下这一两个字去 TMDB 搜，「互相包含」就认到别的片上去了。
+ *   · 右边紧跟着汉字（或「：」加汉字）的：X战警、哆啦A梦、我的SHINee世界、名侦探柯南M28：星云；
+ *   · 只贴着左边汉字的：不超过两个字母（三体X），或者全大写、后面的英文名不是全大写（歪心狼对阵ACME.Coyote.vs.Acme）；
+ *     「沙丘Dune.Part.Two」「沙丘DUNE.PART.TWO」照旧从 Dune 算英文名；
+ *   · 开头那一串后面 8 个字以内就是汉字、中间没有空格的（A.I.人工智能、Re:从零开始、F1：狂飙飞车，v6.5）。
+ * 英文名前面的数字（99.Moons、28.Years.Later）也算英文名：没有中文名、中文名里也有这个数，
+ * 或者用点连着、英文名里没再出现这个数（对面恶女看过来.10.Things…）；不然那是中文名的续集号（飞驰人生 2 Pegasus 2）。
+ */
+function latinAt(s){
+  const iCJK = s.search(HAN), i0 = s.search(/[A-Za-z]/);
+  const from = i0 >= 0 && iCJK > i0 && iCJK - i0 <= 8 && !/\s/.test(s.slice(i0, iCJK)) ? iCJK : 0;
+  const runs = [...s.slice(from).matchAll(/[A-Za-z0-9]*[A-Za-z][A-Za-z0-9]*/g)].map(m => [from + m.index, m[0]]);
+  let at = -1;
+  for (let k = 0; k < runs.length; k++){
+    const [i, w] = runs[k], next = (runs[k + 1] || [])[1] || '';
+    if (/^[:：]?[\u3400-\u9fff]/.test(s.slice(i + w.length))) continue;
+    if (i > 0 && HAN.test(s[i - 1]) && techAt(w) < 0
+        && (w.length <= 2 || (w === w.toUpperCase() && /[a-z]/.test(next) && techAt(next) < 0))) continue;
+    at = i; break;
+  }
+  if (at <= 0) return at;
+  const d = /(?:^|[\s.])((?:\d{1,3}[.\s]+)+)$/.exec(s.slice(0, at));
+  if (d){
+    const p = at - d[1].length, cn = s.slice(0, p), n = parseInt(d[1], 10);
+    if (!HAN.test(cn) || cn.includes(String(n)) || (n < 100 && cn.includes(cnNum(n)))
+        || (s[p - 1] === '.' && !new RegExp('(?:^|[\\s.])' + n + '(?=[\\s.]|$)').test(s.slice(at)))) at = p;
+  }
+  return at;
+}
+
 function parseTitle(raw){
   let t = String(raw).trim().replace(/\s*\d+(?:\.\d+)?\s*(?:TB|GB|MB)\s*$/i,'');
   if (isTV()) t = trimTV(t);
   const years = [...new Set(t.match(/(?:19|20)\d{2}/g)||[])];
   const s = t.replace(/\[[^\]]*\]/g,' ').replace(/【[^】]*】/g,' ').replace(/\s+/g,' ').trim();
-  let iLat = s.search(/[A-Za-z]/);
-  /* [v6.5] 中文名以字母开头（「F1：狂飙飞车」「X战警」「K星异客」「V字仇杀队」）：字母后面紧接着就是汉字，
-     这几个字母是中文名的一部分 —— 以前拿「第一个字母」当中文名的终点，中文名切成空的，
-     又凑不出三个字母的英文名，整帖被跳过、永远进不了索引。英文名从汉字之后的第一个字母算起 */
-  const iCJK = s.search(/[\u3400-\u9fff]/);
-  if (iLat >= 0 && iCJK > iLat && iCJK - iLat <= 8 && !/\s/.test(s.slice(iLat, iCJK))){
-    const r2 = s.slice(iCJK).search(/[A-Za-z]/);
-    iLat = r2 >= 0 ? iCJK + r2 : -1;
-  }
+  const iLat = latinAt(s);
   const my = s.match(SEPY);
   const iYr = my ? my.index + my[1].length : -1;
   const iTech = techAt(s);
@@ -1896,10 +1930,56 @@ function simTok(a, b){
   return n / Math.min(A.size, B.size);
 }
 
+/* ══════════════════════════════════════════════════════════════════
+   [v7.7] 两个名字说的是不是同一部
+   中文看两个字一组的重合，英文看单词的重合，都拿少的那边做分母。年份、季号、分辨率往后的规格不算，虚词不算。
+   拿线上 147 次下完的记录比过：帖子名和种子名重合不到 NAME_SAME 的 12 次全是别的片，其余 135 次没有一次误判。
+   ══════════════════════════════════════════════════════════════════ */
+const NAME_SAME = 0.34;
+const NAME_STOP = new Set(('the a an of and in on to for with at from by is my your part vol season complete s e uhd bluray blu ray web dl webrip hdtv bdrip '
+  + 'remux x264 x265 h264 h265 hevc avc aac ddp dts hd ma truehd atmos dv hdr hdr10 hdr10plus dovi sdr nf amzn dsnp hmax max atvp apple tv itunes hulu pcok '
+  + 'www com cc net org hq 10bit 8bit cn hk en sg jp kr us uk mkv mp4 repack proper').split(' '));
+/** 只有虚词的两个字（我的、你是）不算数：哪部片都可能有 */
+const NAME_FN = /^[的了是在我你他她它们这那之与和及不一有个]+$/;
+/** 名字拆开：zh = 中文两字一组（只有一个字的就用那个字），en = 英文单词。方括号里的说明、第几季、全几集不要 */
+const NAME_MEM = new Map();
+function nameBits(raw){
+  const key = String(raw || ''), got = NAME_MEM.get(key);
+  if (got) return got;
+  let s = key.replace(/【[^】]*】/g, '').replace(/\[[^\]]*\]/g, ' ').normalize('NFKC')
+    .replace(/第\s*[\d一二三四五六七八九十百]+\s*[季集部期]|[全共]\s*\d+\s*集|\d+\s*集全|全集|完结/g, ' ');
+  const zh = new Set(), en = new Set();
+  for (const w of t2s(s).match(/[\u4e00-\u9fff]+/g) || []){
+    if (w.length === 1) zh.add(w);
+    for (let i = 0; i + 1 < w.length; i++){ const g = w.slice(i, i + 2); if (!NAME_FN.test(g)) zh.add(g); }
+  }
+  s = s.normalize('NFD').replace(/[\u0300-\u036f'’]/g, '')
+    .split(/\b(?:19|20)\d\d\b(?=.*(?:1080|2160|720|4k))|\bS\d\d|\b(?:2160|1080|720|480)[pi]\b/i)[0].toLowerCase();
+  for (const w of s.match(/[a-z0-9]+/g) || []) if (w.length > 1 && !NAME_STOP.has(w) && !/^\d+(?:gb|mb)?$/.test(w)) en.add(w);
+  if (NAME_MEM.size >= 400) NAME_MEM.clear();      // 一次版本表里同一个名字要比几十遍；只留几百个，不常驻
+  NAME_MEM.set(key, { zh, en });
+  return { zh, en };
+}
+/** 两个名字的重合：{ zh, en }，各是 0–1；有一边没有这种文字的是 null（没法比） */
+function nameCmp(a, b){
+  const A = nameBits(a), B = nameBits(b);
+  const f = (x, y) => { if (!x.size || !y.size) return null; let n = 0; for (const v of x) if (y.has(v)) n++; return n / Math.min(x.size, y.size); };
+  return { zh: f(A.zh, B.zh), en: f(A.en, B.en) };
+}
+/** 明明白白是两部：比得了，可中文、英文都对不上 */
+function nameOther(a, b){
+  const c = nameCmp(a, b);
+  return (c.zh != null || c.en != null) && Math.max(c.zh || 0, c.en || 0) < NAME_SAME;
+}
+
+/* [v7.7] 特辑、总集篇、幕后这类：片名里只有一边带这种字，就不是同一部（「电锯人」的帖子认到「电锯人 总集篇」上，下来的是整部剧） */
+const EXTRA_RE = /特[辑輯]|特[别別][篇編编]|[总總総]集[篇編编]|幕[后後]|花絮|\b(?:recap|compilation|making[ .]of|behind[ .]the[ .]scenes|featurette)\b/i;
+const isExtra = (...names) => names.some(x => EXTRA_RE.test(String(x || '')));
+
 function pickTMDB(results, cn, latin, years, opt = {}){
   let best = null, top = 0;
   const tv = !!opt.tv;
-  const ccn = cleanCN(cn);
+  const ccn = cleanCN(cn), extra = isExtra(cn, latin);
   /* [v6] 比对用 canon：繁体 / 全角 / 重音 / 罗马数字 / 冠词都折到同一个键上。
      「互相包含」要求短的那个至少两个字符 —— 一个字的片名包含在任何片名里都不算数 */
   const nc = canon(cn), nl = canon(latin), nc2 = canon(ccn);
@@ -1910,9 +1990,11 @@ function pickTMDB(results, cn, latin, years, opt = {}){
     if (!r || r.adult) continue;
     const ry = (r.release_date||'').slice(0,4);
     const nt = canon(r.title), no = canon(r.original_title);
-    const ts = Math.max(hit(nt,nc), hit(no,nc), hit(nt,nc2), hit(no,nc2))
-             + Math.max(hit(no,nl), hit(nt,nl));
-    const ss = Math.max(simTok(r.title, latin), simTok(r.original_title, latin),
+    const odd = isExtra(r.title, r.original_title) !== extra;      // 只有一边是特辑 / 总集篇：名字一字不差才算
+    const h = odd ? (a, b) => a && a === b ? 5 : 0 : hit;
+    const ts = Math.max(h(nt,nc), h(no,nc), h(nt,nc2), h(no,nc2))
+             + Math.max(h(no,nl), h(nt,nl));
+    const ss = odd ? 0 : Math.max(simTok(r.title, latin), simTok(r.original_title, latin),
                         simTok(r.title, ccn), simTok(r.original_title, ccn));
     if (!ts && ss < 0.7) continue;                      // 片名对不上就不是它
     let s = ts + (ss >= 0.95 ? 2.5 : ss >= 0.7 ? 1.5 : 0);
@@ -2073,6 +2155,39 @@ async function tmdbMeta(env, id, ctx){
   return out;
 }
 
+/** [v7.7] 一部片的别的叫法：第一个是英文名，后面是各地译名、别名。问一次 TMDB，记 30 天；问不到回 null */
+async function filmNames(env, id){
+  const k = SRC.metaPre + 'nm:' + id;
+  const hit = await jget(env, k).catch(() => null);
+  if (Array.isArray(hit)) return hit;
+  if (!env.TMDB_KEY || subLeft() < 4) return null;
+  const d = await tmdb(env, '/' + SRC.kind + '/' + id, { language: 'en-US', append_to_response: 'alternative_titles,translations' }).catch(() => null);
+  if (!d) return null;
+  const alt = d.alternative_titles || {}, tr = (d.translations && d.translations.translations) || [];
+  const out = [...new Set([d.title || d.name, d.original_title || d.original_name, ...(alt.titles || alt.results || []).map(x => x && x.title),
+    ...tr.map(x => x && x.data && (x.data.title || x.data.name))].filter(Boolean).map(x => String(x).slice(0, 120)))].slice(0, 80);
+  await jput(env, k, out, TTL.tmdbFind).catch(() => {});
+  return out;
+}
+/**
+ * [v7.7] 一条帖子是不是这部片的：1 = 名字沾边，0 = 说不准（只有中文名、又是另一个译名；TMDB 问不到），-1 = 不是。
+ * 不是 = 中文、英文（片名、原名、英文名、各地译名）没有一处对得上；或者这部片是特辑 / 总集篇，帖子是正片。
+ */
+function postFit(title, m, names){
+  if (isExtra(m[F.N], m[F.O]) && !isExtra(title)){
+    const a = canon(parseTitle(title).cn), b = canon(m[F.N]);
+    if (a && a !== b && b.includes(a)) return -1;
+  }
+  let near = false, en = false;
+  for (const n of [m[F.N], m[F.O], ...(names || [])]){
+    const c = nameCmp(title, n);
+    if (Math.max(c.zh || 0, c.en || 0) >= NAME_SAME) return 1;
+    if (c.zh || c.en) near = true;
+    if (names && n === names[0] && c.en != null) en = true;
+  }
+  return !near && en ? -1 : 0;
+}
+
 /* ══════════ R2 ══════════ */
 /* [v6] 读：「对象不存在」和「读失败」必须分开。
    v5 的 r2get 把两者都当成「不存在」—— R2 偶发的读中断（body 读到一半断了、JSON 解析失败）
@@ -2177,8 +2292,9 @@ const blankMovies = () => ({ v:4, m:{}, k:{}, u:{}, pv:0 });
    TMDB 补了条目就能自己捡回来。
    ══════════════════════════════════════════════════════════════════ */
 /* v3（v6.4）：认定加了英文、别名、英文主标题三轮 —— 以前「认不出」的结论全部作废、重新排队可重试
-   v4（v6.5）：中文名以字母开头的（F1：狂飙飞车 / X战警）不再切成空的 */
-const PARSER_V = 4;
+   v4（v6.5）：中文名以字母开头的（F1：狂飙飞车 / X战警）不再切成空的
+   v5（v7.7）：中文名中间带字母的（哆啦A梦）不再从字母切断；英文名前面的数字留着（99 Moons） */
+const PARSER_V = 5;
 const U_TTL = 7 * 86400_000;
 
 function parserMigrate(movies, pend){
@@ -7580,6 +7696,12 @@ export default {
         /* [v7.2] 剧集先去掉单集 / 一段、整季包排在前面，再折叠：折叠的签名不看「全 N 集 / 第 1-12 集」，
            同组同规格同体积的一份整季包和一份分段转帖会折成一条，留下的要是分段那条，下面一筛就整季都没了 */
         let dec = (await movieRows(env, movies, id, ver, state)).map(decorate);
+        /* [v7.7] 认错的帖子不给出去：以前认进来的行没有人再核对，「超级无敌掌门狗」名下挂着「敌 Teki Cometh」，请求添加照推。
+           先拿片名、原名比，有对不上的才去 TMDB 问英文名和各地译名；说不准的留着，排到最后 */
+        let names = null;
+        if (dec.some(r => postFit(r.title, m, null) < 1)) names = await filmNames(env, id);
+        const other = [], doubt = new Set();
+        dec = dec.filter(r => { const f = postFit(r.title, m, names); if (f < 0) other.push(r); else if (!f) doubt.add(r.tid); return f >= 0; });
         if (isTV()) dec = dec.filter(r => packOf(r.title) !== 'part')
           .sort((a, b) => (packOf(a.title) === 'full' ? 0 : 1) - (packOf(b.title) === 'full' ? 0 : 1) || betterRow(a, b));
         const rows = collapse(dec);
@@ -7594,12 +7716,13 @@ export default {
             .filter(x => x.pack !== 'part')
             .sort((a, b) => (a.pack === 'full' ? 0 : 1) - (b.pack === 'full' ? 0 : 1));
         }
+        if (doubt.size) items = items.map(x => doubt.has(x.tid) ? { ...x, doubt: 1 } : x).sort((a, b) => (a.doubt || 0) - (b.doubt || 0));
         /* [v7.2] own（片库里有没有）改成 &own=1 才算：请求添加不看它，以前每次都要建整张缺片判定表，
            还会顺手起一次片库后台刷新、把源闸门攥住几秒到几十秒。要的时候也只看一眼内存 / R2 里的成品，不刷新 */
         /* [v7.5] 推送 / 取件时发现拿不到种子的帖子（nt）：挪出 items，放进 skipped（带原因），请求添加不用再一个个试到失败。
            记录 14 天后过期，到时候会再给出去试一次（帖子可能补了种子） */
         const nt = await ntLoad(env).catch(() => ({}));
-        const skipped = [];
+        const skipped = other.filter(r => !season || (r.sn || 1) === season).map(r => ({ tid: r.tid, title: r.title, why: 'other', whyText: '帖子写的是别的片', at: 0 }));
         items = items.filter(x => { const n = nt[x.tid]; if (!n || !(Date.now() - n[1] < NT.days * 86400e3)) return true; skipped.push({ tid: x.tid, title: x.title, why: n[0], whyText: NT_WHY[n[0]] || '', at: n[1] }); return false; });
         const out = { id:+id, src:SRC.id, title:m[F.N], original:m[F.O], year:m[F.Y], poster:m[F.P], seasons, season, items: items.slice(0, 16),
           ...(skipped.length ? { skipped: skipped.slice(0, 16) } : {}) };
