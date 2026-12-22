@@ -28,6 +28,7 @@ globalThis.fetch = async (url, init) => {
   if (ERR[p]) return ERR[p] === 'down' ? new Response('<html>524</html>', { status: 524 }) : rcErr(ERR[p]);
   const fs = String(b.fs || ''), name = fs.split(':')[0], c = CONF[name], id = nextId++, H = { 'x-rclone-jobid': String(id) };
   const list = () => /webdav/.test(name) ? WD[(c || {}).user] : FILES[userOf(c || {})];
+  if (/^operations\//.test(p) && /^[\w-]+:/.test(fs) && !c) return rcErr('didn\'t find section in config file ("' + name + '")');
   switch (p) {
     case 'core/version': return okj({ version: 'v1.72.0' });
     case 'config/listremotes': return okj({ remotes: Object.keys(CONF) });
@@ -307,6 +308,29 @@ await call('health'); skew += 3600000; [s, j] = await call('health');
 ok(j.todo.map(x => x.code).sort().join() === 'disk,restarts' && /日志占/.test(j.todo[0].say) && j.did.includes('gc') && j.starts === 3, '磁盘快满、反复重启：说得出来；内存高顺手回收', j);
 ERR['core/version'] = 'down'; [s, j] = await call('health');
 ok(s >= 500 && j.code === 'vps_down' && j.todo.length === 1, '连不上：vps_down', [s, j]);
+/* [934] 机器重装过、换过：rclone 起来了、连得上，网盘的登录没了。以前自查照样说没事 */
+const lost = () => (j.todo.find(x => x.code === 'remote_missing') || {}).say || '';
+const KSRC = () => JSON.parse(env.CFG.m.get('tf:src') || 'null');
+next(); CONF = {}; [s, j] = await call('health');
+ok(s === 200 && j.ok === 1 && j.todo.length === 1 && j.missing.join() === 'pikpak:,dropbox:' && /没有 pikpak:、dropbox: 了/.test(lost()), '登录都没了：自查说出来少了哪几个', j);
+ok(/「服务 › 索引库」/.test(lost()) && /「配置 › Remote 设置 › 新建 › Dropbox」/.test(lost()) && /名称填 dropbox。/.test(lost()) && !/WebDAV/.test(lost()) && lost().length < 300, '去哪儿点、填什么名字都有（控制台只收 300 字）', lost());
+[s, j] = await call('pikpak-check');
+ok(j.pikpak.ok === 0 && j.pikpak.exists === 0 && j.pikpak.missing === 1 && /没有 pikpak: 这个远端/.test(j.pikpak.error), 'pikpak-check 也说远端没了（exists 0）：控制台照「不一致」把存着的账号推过来', j);
+SLOW = 1e9; env.PK_SWAP_WAIT_MS = '60'; await call('pikpak-auth', NEW); [s, j] = await call('health');
+ok(j.missing.join() === 'dropbox:', '正在重新登录 PikPak：先不提它', j); SLOW = 0; delete env.PK_SWAP_WAIT_MS; await call('pikpak-auth-status');
+ok(userOf(CONF.pikpak) === 'new@example.com' && !CONF.webdav && KSRC().use === 'pikpak', 'PikPak 账号重新保存一次：pikpak: 建回来了，来源改走它', [Object.keys(CONF), KSRC()]);
+[s, j] = await call('health'); ok(j.missing.join() === 'dropbox:' && !/PikPak|WebDAV/.test(lost()), '只剩 Dropbox', j);
+CONF.dropbox = { type: 'dropbox' }; [s, j] = await call('health'); ok(!j.missing && !j.todo.length, 'Dropbox 也建好了：没有要办的（没有 webdav: 不算少）', j);
+next({ RC_DROPBOX_MORE: 'dropbox3:,dropbox4:' }); delete CONF.webdav; CONF.dropbox4 = { type: 'dropbox' }; [s, j] = await call('health');
+ok(j.missing.join() === 'webdav:,dropbox3:' && /「配置 › Remote 设置 › 新建 › WebDAV」/.test(lost()) && /名称填 webdav，/.test(lost()) && /名称填 dropbox3。/.test(lost()) && !/索引库/.test(lost()), '来源就是 webdav: 的要它；更多 Dropbox 目标也看', j);
+env.RC_WEBDAV = 'pikpak:'; [s, j] = await call('health'); ok(j.missing.join() === 'dropbox3:', '来源设成 pikpak: 的不要 webdav:', j);
+for (const [n, r] of [['没问到', () => rcErr('boom')], ['回的不像名单', () => okj({})], ['名单不是数组', () => okj({ remotes: 'x' })], ['连不上', () => new Response('<html>524</html>', { status: 524 })]]) {
+  next(); CONF = {}; const f1 = globalThis.fetch; globalThis.fetch = async (u, i) => /config\/listremotes$/.test(String(u)) ? r() : f1(u, i);
+  [s, j] = await call('health'); globalThis.fetch = f1; ok(j.ok === 1 && !j.missing && !j.todo.length, n + '：不下结论', j);
+}
+next(); { const f1 = globalThis.fetch; globalThis.fetch = async (u, i) => /config\/listremotes$/.test(String(u)) ? okj({ remotes: null }) : f1(u, i);
+  [s, j] = await call('health'); globalThis.fetch = f1; ok(j.missing.join() === 'pikpak:,dropbox:', '一个都没有时 rclone 回 null：算没有', j); }
+
 next(); JOBS[5] = { group: 'tjb/41', file: 'x/a.mkv' }; [s, j] = await call('restart');
 ok(s === 409 && j.waiting[0] === 'a.mkv' && !did('core/quit'), '有东西在传：不重启', [s, j]);
 JOBS = {}; env.PK_SWAP_WAIT_MS = '300'; [s, j] = await call('restart');

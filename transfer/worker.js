@@ -2423,6 +2423,8 @@
 //    · /api/link/dbxlib：把第一个 Dropbox 目标的登录从 rclone 直接交给片库，片库从那以后在这个号里读 /auto。
 //      登录、令牌、邮箱、片库的口令不进回包、日志、KV；片库的地址写死。面板用不了它（ping 的 caps 有 dbxlib）
 //    · dbxtest 每个目标多回 acct（账号的编号，和片库的算法一样）：控制台拿来比是不是同一个号
+//    · 机器重装过、换过，rclone 起来了、网盘的登录却没了：自查说出来少了哪几个、去哪儿建（remote_missing），以前照样说没事。
+//      pikpak-check 遇到远端没了回 exists: 0：控制台存着账号的会自己推过来，pikpak: 不用人管。README 有从头建一台的清单
 //  注意: Worker 出站仅支持 HTTP 端口 80/8080/8880/2052/2082/2086/2095
 //        因此 VPS 面板服务默认跑在 8080
 // ============================================================
@@ -16219,12 +16221,29 @@ async function tfLogs(env, L, R, O, disk) {
   if (out.rotate === 1 ? out.bytes > 1024 ** 3 : !slow && (out.bytes > 1024 ** 3 || out.days != null && out.days <= 60)) out.need = 1;
   return out;
 }
+/* [934] 传输要用的远端，机器上还有没有。机器重装过、换过：rclone 起来了、连得上，网盘的登录却没了，片子一条都传不动，
+   以前自查照样说没事。没问到、回的不像名单的不下结论。都在回 null，不在回 { missing: ['pikpak:', …], say } */
+async function tfGone(env, c, L) {
+  const l = L.ok ? (L.data || {}).remotes : 0;
+  if (l !== null && !Array.isArray(l)) return null;                  // 一个远端都没有时 rclone 回 null，不是空数组
+  const have = new Set((l || []).map(x => String(x).replace(/:$/, '') + ':')), gone = a => tfRemotes(a).filter(x => !have.has(x));
+  /* 正在登录 PikPak 的不提它。PikPak 重新登录以后来源自己改走 pikpak:（pkWebdavFix），所以 webdav: 只在真的从它拿、PikPak 又还在的时候才算 */
+  const busy = pkSwapOpen(await pkSwapGet(env)), pk = busy ? [] : gone([c.pikpak]);
+  const wd = busy || pk.length || c.webdav === c.pikpak || ((await tfSrc(env, true)) || {}).use === 'pikpak' ? [] : gone([c.webdav]);
+  const dbx = gone([c.dropbox].concat(c.dropboxes)), all = pk.concat(wd, dbx);
+  if (!all.length) return null;
+  const list = a => a.slice(0, 4).join('、') + (a.length > 4 ? ' 等 ' + a.length + ' 个' : ''), bare = a => list(a.map(x => x.slice(0, -1)));
+  return { missing: all, say: 'VPS 上的 rclone 里没有 ' + list(all) + ' 了（机器重装过、换过都会这样），用到它的传输都开不了。'
+    + (pk.length ? 'PikPak：账户控制台存着账号的，半小时内自己建回来；没建回来就在「服务 › 索引库」把 PikPak 账号重新保存一次。' : '')
+    + (wd.length ? 'WebDAV：在传输面板「配置 › Remote 设置 › 新建 › WebDAV」重新建，名称填 ' + bare(wd) + '，地址和账号照 PikPak 给 WebDAV 单独生成的填。' : '')
+    + (dbx.length ? 'Dropbox：在传输面板「配置 › Remote 设置 › 新建 › Dropbox」重新授权，名称填 ' + bare(dbx) + '。' : '') };
+}
 async function tfHealth(env) {
-  const [V, S, M, D, L, R, O] = await linkPool([['core/version'], ['core/stats'], ['core/memstats'], ['operations/about', { fs: '/' }],
+  const [V, S, M, D, L, R, O, N] = await linkPool([['core/version'], ['core/stats'], ['core/memstats'], ['operations/about', { fs: '/' }],
     /* [933] 只问 panel 开头的日志，别的文件名不看 */
     ['operations/list', { fs: '/root', remote: '', _filter: { IncludeRule: ['/panel*.log*'] }, opt: { filesOnly: true, noMimeType: true } }],
     ['operations/stat', { fs: '/etc/logrotate.d', remote: 'cuven-panel' }],
-    ['options/get', { blocks: 'main' }]], 4, q => linkRc(env, q[0], q[1] || {}, 12000));
+    ['options/get', { blocks: 'main' }], ['config/listremotes']], 4, q => linkRc(env, q[0], q[1] || {}, 12000));
   const todo = [], did = [];
   if (!V.ok) return { ok: 0, error: V.error, code: 'vps_down', status: V.status,
     todo: [{ code: 'vps_down', say: 'VPS 上的 rclone 没回应。systemd 会自己拉起它，等两分钟再看；一直不回就到云厂商那边重启机器，再不行在面板「诊断与自修复」里照着做' }] };
@@ -16238,6 +16257,8 @@ async function tfHealth(env) {
     await tfSoft(env); did.push('memlimit');
     if (m.pct > 80 && (await linkRc(env, 'core/gc', {}, 10000)).ok) did.push('gc');
   }
+  const g = await tfGone(env, c, N);
+  if (g) { out.missing = g.missing; todo.push({ code: 'remote_missing', say: g.say }); }
   const r = D.ok ? tfRoom(D.data) : null;
   out.disk = r && !r.unknown ? { total: r.total, free: r.free } : null;
   out.log = await tfLogs(env, L, R, O, out.disk);
@@ -16368,6 +16389,9 @@ async function linkApi(request, env, p, ctx) {
       if (!name) return json({ error: '原生 PikPak 远端的名字不对（RC_PIKPAK 要写成「名字:」）' }, 500);
       const look = async (remote) => {
         const r = await linkRc(env, 'operations/stat', { fs: remote, remote: c.auto, opt: { noModTime: true, noMimeType: true } }, 20000);
+        /* [934] 远端整个没了（机器重装过）：里面的 auto 当然也不在，回 exists: 0 —— 控制台看见「不在」会把存着的账号推过来，pikpak: 自己就建回来了。
+           以前当成没读到，一直等 */
+        if (r.rc && /didn't find section in config/i.test(r.error || '')) return { ok: 0, exists: 0, missing: 1, error: 'VPS 上没有 ' + remote + ' 这个远端（机器重装过、换过都会这样）' };
         if (!r.ok) return { ok: 0, error: String(r.error || '出错了').slice(0, 300) };
         const it = (r.data || {}).item;
         return it ? { ok: 1, exists: 1, id: String(it.ID || '') } : { ok: 0, exists: 0, error: c.auto + ' 文件夹不在（账号不对，或者还没建）' };
