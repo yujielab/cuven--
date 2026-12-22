@@ -1,5 +1,11 @@
 /**
- * Dropbox Video Proxy — Cloudflare Worker (v25.40 · 2026-12-22)
+ * Dropbox Video Proxy — Cloudflare Worker (v25.41 · 2026-12-22)
+ *
+ * v25.41 —— 片库里有、App 里却看不到的 17 部电影和 9 季剧集认出来了：TMDB 上认不出的，App 不显示。
+ *   · 「原名 AKA 英文名」（O Agente Secreto AKA The Secret Agent）两个名字都搜；两个名字各撞上一部时，看哪一部两个名字都叫过
+ *   · 年份写了两遍、片名和规格词同名（《Opus》）、The Director's Cut、「某某 1」也认得
+ *   · 文件名帮不上忙的（拼音、整理时中文名丢了的），照文件核对过以后写明是哪一部（NAME_FIX）；连同 4 部认成同名另一部的
+ *   · 又查出两部下错的（《求救信号》2021 / 2026，《名侦探柯南》那条下来的是别的片），一样照真的那一部认
  *
  * v25.40 —— 以前下错的 5 部照真的那一部认：论坛的帖子挂错了种子，要《末世行者》下来的是《白雪公主》，App 里点开放的就是另一部。
  *   文件是好的，不改名、不删；当初要的那 5 部算没有，能重新请求（见 AUTO_TAG_FIX）
@@ -2047,7 +2053,7 @@ function osVttFull(cues, dur) {
   return out.join('\n');
 }
 
-const STREAM_VER = 'v25.40';
+const STREAM_VER = 'v25.41';
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 //  v25.17：OpenSubtitles 上所有语言的字幕（目录 + 有人选了才下载）、增强搜索、调用记录（后台诊断）
@@ -5088,7 +5094,39 @@ const AUTO_TAG_FIX = {
   'tv326247s1-r60': ['tv', 322051, 1],        // 要《愚者之夜》，下来的是《方糖之声》第 1 季
   'tv284833s1-r73': ['tv', 171802, 1],        // 要《降世神通：七净土》，下来的是《银翼杀手 2099》第 1 季
   'tv207484s2-r108': ['tv', 218642, 1],       // 要《古战场传奇：吾血之亲》第 2 季，下来的是《师兄啊师兄》第 1 季（169 集）
+  'm672521-r46': ['movie', 1137844, 0],       // 要《求救信号》（2021），下来的是同名的 2026 年那部
+  'm1777750-r38': ['movie', 1800349, 0],      // 要《名侦探柯南：30号杀人事件》，下来的是《The Counterfeit》（2026，96 分钟）
 };
+/* v25.41 —— 名字认不出来、或者认成了同名另一部的：照文件核对过（片长、音轨、年份都对得上），直接写明是哪一部。
+   认不出的在 App 里根本看不到，认错的点开是另一部的海报和简介。
+   第一项是文件名 / 剧集目录名开头的一截（小写），写到分得清为止；带追踪码的不看这里（看上面那张）。剧集多写季和英文名 */
+const NAME_FIX = [
+  ['the.one.2025.2160p.hq.web-dl.', 'movie', 1366558],                                 // 《独一无二》122 分钟；以前认成 3 分钟的短片《The 1%》
+  ['shui.guai.2026.', 'movie', 1745328],                                               // 《水怪》74 分钟；以前认成《二龙湖水怪》
+  ['napoleon.the.directors.cut.2160p.', 'movie', 753342],                              // 《拿破仑》导演剪辑版 205 分钟；以前认成《Napoleon: The Ticket》
+  ["doraemon.the.movie.nobita's.little.star.wars.2021.2022.", 'movie', 782054],        // 《大雄的宇宙小战争2021》；以前认成 2021 年的生日特别篇
+  ['doraemon.the.movie.nobitas.earth.symphony.2024.', 'movie', 1148677],               // 《大雄的地球交响乐》
+  ['feng.yan.wei.jin.2026.', 'movie', 1751789],                                        // 《烽烟未尽》
+  ["if.it's.not.now.then.when.2023.", 'movie', 1026227],                               // 《还有明天》（C'è ancora domani）118 分钟，意大利语原声
+  ['groom.and.two.brides.2025.', 'movie', 1446358],                                    // 《新娘二选一》（Groom & Two Brides）
+  ['the.brick.layer.2023.', 'movie', 927107],                                          // 《谍影追凶》（The Bricklayer）
+  ['despicable.me.1.2010.', 'movie', 20352],                                           // 《神偷奶爸》
+  ['米莱迪.2023.', 'movie', 845111],                                                    // 《三个火枪手：米莱迪》
+  ['2026.twenty.twenty.six.s01.', 'tv', 317556, 1, 'Twenty Twenty Six'],
+  ['天.56.56.days.s01.', 'tv', 241372, 1, '56 Days'],
+  ['56.56.days.s01.', 'tv', 241372, 1, '56 Days'],
+  ['bae.2024.', 'tv', 238108, 1, 'Call Me Bae'],
+  ['for.nwsl.for.nwsl.s01.', 'tv', 283696, 1, 'For the Win: NWSL'],
+  ['seventeen.our.chapter.seventeen.our.chapter.s01.', 'tv', 303077, 1, 'SEVENTEEN: OUR CHAPTER'],
+  ['无字片源.vaka.vaka.s01.', 'tv', 309400, 1, 'Vaka'],
+  ['瑞奇热维斯之街猫一族.短剧.', 'tv', 300480, 1, 'Ricky Gervais Alley Cats'],
+  ['special.ops.lioness.s03.', 'tv', 113962, 3, 'Lioness'],
+];
+/** 名字 → { type, id, season, en, fixed }；不在那张表里 → null */
+function nameFix(name) {
+  const s = String(name || '').toLowerCase().replace(/[’‘]/g, "'"), f = NAME_FIX.find(x => s.startsWith(x[0]));
+  return f ? { type: f[1], id: f[2], season: f[3] || 0, en: f[4] || '', fixed: true } : null;
+}
 /** 名字 → { type: 'movie' | 'tv', id, season, code }；没有追踪码 → null */
 function autoTag(name) {
   const m = AUTO_TAG_RE.exec(String(name || ''));
@@ -5779,6 +5817,7 @@ async function handleLibMoves(env) {
 const LIB_IDS_R2 = 'lib-ids-v1.json';     // { at, names: { 文件名: [编号, 'm' | 't', 年份, 中文名, 第几天记的] } }；认不出的编号是 0
 const LIB_IDS_ASK = 240;                  // 一次最多新认几个文件名
 const LIB_IDS_TMDB = 400;                 // 一次最多问几下 TMDB（一个名字 2–8 下；一次请求总共只能发 1000 个子请求）
+const LIB_IDS_V = 2;                      // 认片名的规矩改了就加一：以前记着「认不出」的全部重认一次（认得出的照旧）
 const LIB_IDS_MISS = 3, LIB_IDS_KEEP = 45;   // 认不出的过 3 天再问；认出来的 45 天重新认一次（认片的规矩会改、TMDB 会合并条目）
 
 /** 名字里写的规格，写法和 App 一样（MediaSpec）：4K · 杜比视界 · HEVC · 杜比全景声（TrueHD 7.1）。只给人看，比高低用 appSpecRank */
@@ -5803,7 +5842,11 @@ async function libNameIds(names, env, ctx) {
   const day = Math.floor(Date.now() / 86400_000);
   const saved = (await r2GetJson(env, LIB_IDS_R2)) || {};
   // v25.40：下错的那几部，以前记着的是当初要的那一部：不作数，重新认
-  const map = new Map(Object.entries((saved && saved.names) || {}).filter(([n, v]) => { const t = Array.isArray(v) && autoTag(n); return Array.isArray(v) && !(t && t.fixed && v[0] !== t.id); }));
+  const map = new Map(Object.entries((saved && saved.names) || {}).filter(([n, v]) => {
+    if (!Array.isArray(v) || (!v[0] && saved.v !== LIB_IDS_V)) return false;
+    const t = autoTag(n) || nameFix(n);
+    return !(t && t.fixed && v[0] !== t.id);
+  }));
   const fresh = v => v && day - (v[4] || 0) < (v[0] ? LIB_IDS_KEEP : LIB_IDS_MISS);
   const uniq = [...new Set(names)];
   // 从没认过的先认；认过、到期要重认的排后面（重认之前照旧用着上次的）
@@ -5832,7 +5875,7 @@ async function libNameIds(names, env, ctx) {
   if (changed) {
     const now = new Set(uniq), out = {};
     for (const [n, v] of map) if (now.has(n) || day - (v[4] || 0) < LIB_IDS_KEEP) out[n] = v;      // 早就不在片库里的不留
-    await r2PutJson(env, LIB_IDS_R2, { at: Date.now(), names: out });
+    await r2PutJson(env, LIB_IDS_R2, { v: LIB_IDS_V, at: Date.now(), names: out });
   }
   return { of: n => map.get(n) || null, pending: uniq.filter(n => !map.has(n)).length };
 }
@@ -6352,7 +6395,7 @@ function cleanEpSpan(name) {
    别的一律当不是：认不上、TMDB 这会儿问不成，都不删。回空串 = 同一部；不然是为什么 */
 const CLEAN_TAG = /\[auto-m(\d{1,9})-r\d+\]/i;
 /** 请求添加打的记号里是哪一部（下错的几部按真的那一部，见 AUTO_TAG_FIX）；没有记号 → 0 */
-const cleanTagId = name => { const t = CLEAN_TAG.test(name) && autoTag(name); return t && t.type === 'movie' ? t.id : 0; };
+const cleanTagId = name => { const t = CLEAN_TAG.test(name) ? autoTag(name) : nameFix(name); return t && t.type === 'movie' ? t.id : 0; };
 const CLEAN_TMDB_BUDGET = 240;            // 一次清理最多问这么多下 TMDB（一个名字 2–8 下）
 function cleanAsker(env) {
   const ids = new Map(), budget = { left: CLEAN_TMDB_BUDGET };
@@ -8938,7 +8981,7 @@ const TMDB_CACHE = 'https://cache.internal/tmdb-v9/';   // v9：简要结果也�
 /** q：一句片名，或 mtParse 的结果（中英文名都进键 —— 只拿其中一个当键，两部片会互相顶掉），或 { id, type } */
 function tmdbCacheKey(q, year, full, kind, lang) {
   const obj = q && typeof q === 'object';
-  const t = obj ? (q.id ? `#${q.type}:${q.id}` : [q.en, q.zh, q.alt].filter(Boolean).join('|')) : String(q || '');
+  const t = obj ? (q.id ? `#${q.type}:${q.id}` : [q.en, q.zh, q.alt, q.aka].filter(Boolean).join('|')) : String(q || '');
   const y = obj ? (q.year || '') : (year || '');
   const p = new URLSearchParams({ q: t.toLowerCase() });
   if (y) p.set('y', y);
@@ -9689,7 +9732,8 @@ function mtParse(name) {
   let yi = -1, edSeen = false;
   for (let i = 1; i < toks.length; i++) {
     const k = kind(toks[i - 1]);
-    if (k === 'spec' || k === 'se') break;
+    // 打头的那个词不当规格看：《Opus》（2025）和一种音频编码同名，以前后面的年份就不认了
+    if (i > 1 && (k === 'spec' || k === 'se')) break;
     if (k === 'ed') edSeen = true;
     const m = MT_YEAR.exec(toks[i]);
     if (m && +m[1] >= 1900 && +m[1] <= nowY + 1 && !(edSeen && yi > 0)) yi = i;
@@ -9703,10 +9747,17 @@ function mtParse(name) {
   let head = toks.slice(0, end);
   for (;;) {
     const n = head.length;
-    if (n > 2 && MT_EDITION2.test(head[n - 2].replace(/['’]/g, '') + ' ' + head[n - 1])) { head = head.slice(0, n - 2); continue; }
+    if (n > 2 && MT_EDITION2.test(head[n - 2].replace(/['’]/g, '') + ' ' + head[n - 1])) {
+      head = head.slice(0, n - 2);
+      // 「Napoleon The Director's Cut」：前面那个 The 是版本的，不是片名的
+      if (head.length > 1 && /^the$/i.test(head[head.length - 1])) head = head.slice(0, -1);
+      continue;
+    }
     if (n > 1 && kind(head[n - 1]) === 'ed') { head = head.slice(0, n - 1); continue; }
     break;
   }
+  // 年份写了两遍（Never.Let.Go.2024.2024）：前一个不是片名
+  if (yi > 0 && head.length > 1 && head[head.length - 1] === toks[yi]) head = head.slice(0, -1);
   const tail = toks.slice(end);
   const out = { zh: '', en: '', alt: '', year: yi > 0 ? MT_YEAR.exec(toks[yi])[1] : '', tv: false, season: 0, extra: false, title: '' };
   // 季集号：S01E02 / 1x02 / Season 1 / 第一季
@@ -9723,6 +9774,9 @@ function mtParse(name) {
   for (const t of head) (MT_NATIVE.test(t) ? nat : lat).push(t);
   out.zh = nat.join(' ').replace(/[\s:：·\-–—]+$/, '').trim();
   out.en = /[a-z0-9]/i.test(lat.join('')) ? lat.join(' ').replace(/^[\s:：\-–—]+|[\s:：\-–—]+$/g, '').trim() : '';
+  // 「原名 AKA 英文名」：两个名字都要，合在一起搜什么都搜不到（tmdbMatch 里两个一起认）
+  const ak = /^(?:(.+?)\s+)?(?:aka|a k a)\s+(.+)$/i.exec(out.en);
+  if (ak && (ak[1] || out.zh)) { out.en = (ak[1] || ak[2]).trim(); if (ak[1]) out.aka = ak[2].trim(); }
   if (alt && alt !== out.zh) out.alt = alt;
   if (!out.zh && out.alt) { out.zh = out.alt; out.alt = ''; }
   out.title = out.en || out.zh;
@@ -9787,7 +9841,7 @@ function mtYearScore(qy, cy, tv) {
 
 function mtScore(c, q, kind) {
   const names = [c.zh, c.en, c.orig, ...(c.alt || [])].filter(Boolean);
-  const qs = [q.en, q.zh, q.alt].filter(Boolean);
+  const qs = [q.en, q.zh, q.alt, q.aka].filter(Boolean);
   let sim = 0;
   for (const a of qs) for (const b of names) { const v = mtSim(a, b); if (v > sim) sim = v; }
   const cy = parseInt(String(c.date || '').slice(0, 4), 10) || 0;
@@ -9868,6 +9922,10 @@ const MT_ACCEPT = 75;   // 总分门槛：片名一模一样、没有年份时�
 async function tmdbMatch(q, env, kind = '', budget = null) {
   if (!q || q.extra || !(q.en || q.zh || q.alt)) return null;
   const cands = new Map();
+  if (q.aka && !q.tv && kind !== 'tv') {
+    const b = await mtAka(q, env, kind, budget, cands);
+    if (b) return b;
+  }
   const queries = [...new Set([q.en, q.zh, q.alt].filter(Boolean))];
   const best = () => {
     let b = null;
@@ -9907,6 +9965,30 @@ async function tmdbMatch(q, env, kind = '', budget = null) {
     b = best();
     if (b && ok(b, strictTv(b.c))) return b;
   }
+  // 第一部被写成「某某 1」（Despicable.Me.1.2010）：去掉那个 1 再认一次，名字要一字不差、年份要对
+  if (!q.tv && q.year && /\S\s1$/.test(q.en || '')) {
+    b = await tmdbMatch({ ...q, en: q.en.slice(0, -2) }, env, kind || 'movie', budget);
+    if (b && b.sim >= 0.95 && b.ys >= 12) return b;
+  }
+  return null;
+}
+
+/** v25.41「原名 AKA 英文名」：两个名字各搜一遍，只要名字一字不差、年份对得上的。
+    两个名字各自都撞上同名的片子时（The Bridge AKA Aftermath），看哪一部两个名字都叫过（别名表）；都没有，取评的人多的那部 */
+async function mtAka(q, env, kind, budget, cands) {
+  const good = () => [...cands.values()].filter(c => c.type === 'movie').map(c => ({ c, ...mtScore(c, q, kind) })).filter(x => x.sim >= 0.95 && (x.ys >= 12 || !q.year));
+  for (const y of new Set([q.year || '', ''])) {
+    for (const n of [q.en, q.aka]) await mtCollect(cands, 'movie', n, y, env, budget);
+    let l = good();
+    if (!l.length) continue;
+    if (l.length > 1) {
+      l = l.sort((a, b) => (b.c.votes || 0) - (a.c.votes || 0)).slice(0, 4);
+      for (const x of l) await mtAliases(x.c, env, budget);
+      const both = c => Math.min(...[q.en, q.aka].map(n => Math.max(0, ...[c.zh, c.en, c.orig, ...(c.alt || [])].filter(Boolean).map(t => mtSim(n, t))))) >= 0.85 ? 1 : 0;
+      l = l.map(x => ({ x, b: both(x.c) })).sort((a, b) => b.b - a.b || (b.x.c.votes || 0) - (a.x.c.votes || 0)).map(o => o.x);
+    }
+    return l[0];
+  }
   return null;
 }
 
@@ -9918,7 +10000,11 @@ async function tmdbSearch(type, query, year, env) {
 
 /** 文件名 → { title, year, zh, en, alt, tv, season, extra }（title = 英文名，没有就中文名）。
     文件名一定带扩展名（osGuess 还会特意补一个「.x」）：先去掉最后一段，再交给 mtParse */
-function parseFilename(fn) { return mtParse(String(fn || '').replace(/\.[^./\s]{1,6}$/, '')); }
+function parseFilename(fn) {
+  const p = mtParse(String(fn || '').replace(/\.[^./\s]{1,6}$/, '')), f = nameFix(fn);
+  if (f) { p.id = f.id; p.type = f.type; }        // 写明了是哪一部的：按编号取（NAME_FIX）
+  return p;
+}
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 //  剧集（TV_FOLDER，默认 /ram2）：/api/tv、/api/tv/episodes、/api/tmdb/season
@@ -10154,8 +10240,8 @@ async function tvScan(env, { fresh = false, prev = null, autoL = null, dbx } = {
       season: info.season, seasonLabel: info.season ? `第 ${info.season} 季` : '', year: info.year,
       res: info.res, hdr: info.hdr, codec: info.codec, source: info.source, audio: info.audio,
       langs: info.langs, tags: info.tags, brand: info.brand,
-      full: info.full, declared: info.declared, tmdbId: g.tag ? g.tag.id : 0, total: 0,
-      ...(g.tag ? { tagId: g.tag.id, code: g.tag.code } : {}),
+      full: info.full, declared: info.declared, tmdbId: g.tag ? g.tag.id : g.fix ? g.fix.id : 0, total: 0,
+      ...(g.tag ? { tagId: g.tag.id, code: g.tag.code } : g.fix ? { fixId: g.fix.id } : {}),
       episodes: list.length, complete: !!(info.declared ? list.length >= info.declared : info.full),
       size: list.reduce((n, x) => n + (x.size || 0), 0), added: added || null,
     });
@@ -10164,6 +10250,10 @@ async function tvScan(env, { fresh = false, prev = null, autoL = null, dbx } = {
     const info = tvParseName(g.top);
     // v25.2：文件夹名里的追踪码给了 TMDB 编号和季，不用猜
     g.tag = autoTag(g.top);
+    // v25.41：目录名认不出的那几季（NAME_FIX）：片名用 TMDB 的，不用目录名里剩下的那半截
+    g.fix = g.tag ? null : nameFix(g.top);
+    if (g.fix && g.fix.type !== 'tv') g.fix = null;
+    if (g.fix) { info.zh = ''; info.en = g.fix.en; info.season = g.fix.season; }
     if (g.tag && g.tag.type !== 'tv') g.tag = null;
     if (g.tag && g.tag.season && !info.season) info.season = g.tag.season;
     if (g.seasonDir) {
@@ -10233,7 +10323,7 @@ function tvFp(d) {
   return fnv1a(s);
 }
 
-const tvMetaKey = s => s.tagId ? `#tv:${s.tagId}|${s.season || 0}` : `${String(s.en || s.zh || s.title || '').toLowerCase()}|${s.season || 0}`;
+const tvMetaKey = s => s.tagId || s.fixId ? `#tv:${s.tagId || s.fixId}|${s.season || 0}` : `${String(s.en || s.zh || s.title || '').toLowerCase()}|${s.season || 0}`;
 
 /** TMDB：编号、中文名、这一季的首播年份、这一季的集数。
     中英文名一起交给 tmdbMatch 打分（不再拿第一条）；认不上记 miss、三天后再试；TMDB 出错一小时后再试 */
@@ -10241,12 +10331,13 @@ async function tvLookup(s, env) {
   const q = { en: s.en || '', zh: s.zh || '', alt: '', year: s.year || '', tv: true, season: s.season || 0, extra: false, title: s.en || s.zh || '' };
   let m = null;
   // v25.2：带追踪码的按编号取
-  try { m = s.tagId ? await mtById('tv', s.tagId, env) : await tmdbMatch(q, env, 'tv'); }
+  const byId = s.tagId || s.fixId || 0;
+  try { m = byId ? await mtById('tv', byId, env) : await tmdbMatch(q, env, 'tv'); }
   catch { return { miss: 1, err: 1, at: Date.now() - TV_META_RETRY_MS + 3600e3 }; }
   if (!m) return { miss: 1, at: Date.now() };
   const hit = Object.assign({}, m.c.raw, { id: m.c.id });
   // v25.5：带追踪码的，mtById 取回来的就是 /tv/{id}?language=zh-CN 的详情（带 seasons）—— 不再原样取第二遍
-  const d = s.tagId && m.c.raw && Array.isArray(m.c.raw.seasons) ? m.c.raw
+  const d = byId && m.c.raw && Array.isArray(m.c.raw.seasons) ? m.c.raw
     : await fetchRetry(`https://api.themoviedb.org/3/tv/${hit.id}?api_key=${env.TMDB_API_KEY}&language=zh-CN`, {}, { retries: 1, timeout: 6000 })
       .then(r => (r.ok ? r.json() : null)).catch(() => null);
   const sn = s.season || 1;
