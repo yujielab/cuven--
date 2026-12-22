@@ -1,5 +1,112 @@
 /**
- * Cuven 请求添加 Worker（tj.cuven.us）v3.2
+ * Cuven 请求添加 Worker（tj.cuven.us）v3.4
+ *
+ * v3.5.12 额度接口坏了：手上是这个月的用量就一直按它拦，还是上个月的过一天才放开；清零比北京月初晚的，从用量掉下来那一刻数起（appsFellAt），
+ *   不把清零以前传的压到这个月头上
+ *
+ * v3.5.11 1 月 1 日前补两处：关联应用的数清得比总流量晚（还是上个月的）不当成「超了没变慢」，用量当 0、从北京月初数起（appsStale）；
+ *   月初那 3 小时（北京、UTC）流量没恢复就 30 分钟再探，不等 6 小时（monthEdge）
+ *
+ * v3.5.10 关联应用每月 1 T 的额度先留给有人请求的：自动拉片一个北京月最多用到 75%，月底最后 6 天再放开（autoRoom / autoFit）。
+ *   没排上的 wait = appshold（state 里是 apps），不算出错、不算待太久；有人请求的不受管；额度没读到、数字不对就当没有这道闸
+ *   站长手动加的（/admin/api/add 带 hand: 1，记 d.hand）也算有人请求的；自动拉片先加了的，再手动加一次就记上
+ *
+ * v3.5.9 失败的那些有人管：每小时补原因码、片库里已经有的标成已就绪、申请的账户没了的收起来（tidyFailed）；
+ *   流量用完时「没资源」的照样查索引（以前整个停着）；控制台查到片库里有的可以标（/admin/api/req act: 'have'）
+ *
+ * v3.5.8 用户看到的「我的请求」（App 到现在都不显示 hint，只显示第几步、百分比、成没成和最上面那张卡）
+ *   · 额度用完、来源全慢停着、刹车的时候不给凑批 / 停着的批量：App 不再写几天的「即将开始」「正在估算剩余时间」
+ *   · 因为外面的原因失败、自己还会再来的一直当在进行，不来回报「未能添加」；hint 说得清楚（知道重置日才写日子）
+ *   · 有人请求的比自动拉片的先：推送、开批、单个传、自己放回去
+ *
+ * v3.5.7 停干净、手机面板
+ *   · 取消 / 删掉在传的单个：先停它的作业，没停成的记在 tj_kv 的 stop:*，定时任务接着停；批量在跑、作业号没找到的，刹车时按统计组停（传输 925 起）
+ *   · 面板（手机）：底部四个页签（概况 / 请求 / 设置 / 日志），第一页就能暂停、恢复、看 PikPak 流量和限速；请求能只看「要留意」的；
+ *   系统弹窗换成关得掉的弹层；跟着系统深浅色；断网留着上一次的，不再每 15 秒弹一次。接口、存储没动。检查：request/tests/panel.mjs
+ *
+ * v3.5.6 「关联应用」（rclone、WebDAV）这个月用了多少、上限多少（额度接口的 apps_summary.download，线上 12-22：8.28 / 1 TiB 却没被限速，所以只当线索）
+ *   · 到了上限的 98%：有一部量到慢、pikpak-probe 掐表也慢 → 直接认成「关联应用用完了」，不用凑 3 部；没到上限的不这么说
+ *   · 超过 1.3 倍还没量到慢 = 这个月没真的限（pkQuota.apps.free）；跨月以后没重新读到之前当没有；加了量、又有额度了自己收掉记号
+ *   · 停作业（/api/link/stop）回 5xx / 超时以前当停成了、作业号清成 0，VPS 上那个还在传却没人认领（换 PikPak 账号时一直等不到停干净）。
+ *     现在停成了（或者那边说没有这个作业、早结束了）才清；没停成的号留着，每分钟再停，刹车（copyHold）时也停；停了 3 次还不行记事件、state.stopFail、面板写出来
+ *
+ * v3.5.5 量总速度收个口：量满 1 小时还凑不够 4 路（或者快慢不上不下），就按每路速度 × 并行数算：够 1 MB/s 慢慢传，不够停着；
+ *   一部在传的都没有 = 慢慢传（来了就开、接着量）。批量刚开、还没列完的按它有几部算几路（以前按满路数算，一部也当成 16 路，会误判成停着）
+ *
+ * v3.5.4 两个来源都慢时先量总速度再定（官方没说限的是每个文件还是整个账号）：照常开几路，看 15 分钟以上合起来多快
+ *   · 每个文件限的（路数够的话合起来够 1 MB/s）→ 细水长流：不停、不换、不因为慢重开，一部一部单个传（小的传完先上线），有人在等的、小的先，大的最多占一半路
+ *   · 整个账号限的（开了 4 路以上，合起来还不到 400 KB/s）→ 停着等，每天试一次（3.5.2 的老办法）
+ *   · state.pkSlow.mode = measure / trickle / hold、total = 量到的总速度
+ *
+ * v3.5.3 和传输 923–928 对齐（9/9 的联合测试查出来的）：传输拒开时带的 code 都认
+ *   · pk_verify（要人机验证）：等到它说的时间（5–30 分钟），不算出错、不判失败，批量不拆；一天还没过才拆成单个
+ *   · dst_full（装不下）：等空间，不算出错；批量退回等待凑批，按新的剩余挑装得下的
+ *   · about 回 ok: 0 的 Dropbox 当没问成（以前当成有空间、不限量，往授权坏了的那个里传）
+ *   · 「WebDAV」实际被传输换成了原生接口的（回包的 from）：按实际的来源记流量用完、记快慢
+ *
+ * v3.5.2 一整个来源变慢（PikPak 的「关联应用」一个月只能用 25% 的下载流量，超了每个文件约 100 KB/s，到下月 1 日）
+ *   · 量出来的才算：一天里同一个来源有 3 部（6 小时内没见过它快的话 2 部）每个文件都不到 0.5 MB/s → 用 pikpak-probe 掐表核一下 → 记 pk:slow（state.pkSlow）
+ *   · 只有一个来源慢：新的、在传的马上改走另一个，不再一条一条等 30 分钟、歇 4 小时；两个都慢：像流量用完那样停着等，每天试一次，快了走分批放行；
+ *     下月 1 日、换账号自己作废。原生接口明明快、传着还是慢 = VPS / Dropbox 那头的事，不怪来源
+ *
+ * v3.5.1 认得传输 925 的「在换 PikPak 账号」（503 { code: 'switching' }）：等一分钟再来，不算出错、不计熔断、不换规格；换号时被停掉的作业不算次数，
+ *   批量里的先核对，换完照 3.4.5 重推。传输换完、这边的账号还没存的那几分钟里「找不到」也不算。老版本传输没有这个 code，照旧
+ *
+ * v3.5 一个月没人看也不停下来等人（README「没人看的时候」有整张表）
+ *   · 失败的按原因码自己重来（REV）：隔多久、同一步重来 / 清掉 Dropbox 那份重传 / 换下一个规格，都有次数上限，读掉的字节接着算（burnMax 照旧）；
+ *     「没资源」的隔 1 天到 14 天看一次索引，有没试过的新规格才重来。同一部后来又有了新的请求的，旧的不再动
+ *   · 机密 / 账号不对（影片库、传输回 401 / 403，没配口令，PikPak 登不上，rclone 没有这个远端）：原地等，10 → 30 分钟看一次，改好了自己接着；
+ *     以前 20 次就判失败、在传的批量被当成传完了
+ *   · 来源没了（/auto 被删、文件被清）：同一个规格最多重推 2 次，再换规格
+ *   · 清 PikPak 一直清不掉：文件已经到了，照常上架；等发行的不因为出错判失败
+ *   · 同一步最多待 14 天（等流量恢复的 35 天），到了就放弃这一次、照原因码重来
+ *   · 片库口令对不上 / 锁着：接着催，每 6 小时一次、最多 14 天。copyHold 24 小时自己放开（hours: 0 = 一直）
+ *   · tj_kv 过期的、tj_log、tj_batch 每小时清一次
+ *   · 给 App：可选字段 hintCode / hint（为什么在等，不带内部信息）；自己还会重来的失败先不算失败；/app/flow 的说明不带网盘名
+ *
+ * v3.4.5 换 PikPak 账号补漏：探流量跳过旧账号上的（在新账号上是 404，探不通、间隔白白往上加）；批量没在传的话拆开，旧账号上的成员去重推；
+ *   核对时来源不在了的认得（单个、批量两种回法）；「要人机验证」的记号也作废；以前传过一半的重推以后按大小认，不整份重传
+ *
+ * v3.4.4 控制面板在手机上：请求列表在窄屏改成一条一张卡（以前表格把整页撑到 700 宽、缩小显示，「规格 / 名字」那一列看不到）；
+ *   手指点的地方至少 44 高、输入框 16 号字（iOS 不再放大页面）；留出安全区（iPhone Duo 折起时侧边那一列、横屏的刘海）；横着拿时顶栏不固定。
+ *   正在改设置时，15 秒一次的自动刷新不再把没保存的冲掉
+ *
+ * v3.4.3
+ *   · 流量恢复后分批放行（pk:rel）：先放 1 部去试，真的读到 100 MB / 传完一部没再报流量用完 → 再放 5 部 → 又有一部读到了 → 在传的不超过
+ *     面板的并行传输数，每轮补。有人请求的排在自动拉片前面，同样的话小的先；试的那部一直没动静，每 15 分钟多放一部。中途又报用完：马上停止放行，
+ *     间隔接着往上数。没轮到的写「流量恢复了，排队放行，前面还有 N 部」（state.reqs[].release、state.pkRelease）
+ *   · 换了 PikPak 账号：流量记号作废、走同一套分批放行；旧账号上的重推也分批（不超过 PikPak 同时云下载的位子）；/auto 的文件夹编号一起作废
+ *   · 额度接口：线上 transfer.download 的两个数都是 0，改成挨个找有数的那一层；会员到期时间不再当成流量重置时间
+ *
+ * v3.4.2：管理员添加剧集带 want: N（至少要几集）：标题写着总集数、又不到 N 的规格不要（建的时候、之后重取版本表都筛），标题没写的核对整季时按 N；
+ *   state 带 forceAdd: 1（片库自己补齐看到它才用 force / want）
+ *
+ * v3.4.1
+ *   · 单条下载量封顶：每次作业实际读的字节（成功、失败、停掉的都算）累加到 r.d.burn，超过这一部大小 3 倍就停下，写「重下太多次」，
+ *     等 24 小时或者人点「现在」/「重试」。防烧流量的最后一道，和别的规则无关；批量按成员大小摊
+ *   · cfg.copyHold = { why, at }（控制台写、清）：停掉 tj 自己起的传输作业、不开新的；云下载、清洗、凑批的计划照常
+ *   · 只有一个 Dropbox、装不下全部时：先来先进，和「小的先进」比，哪个进得多用哪个
+ *   · 批量太慢：同一个作业跑满 30 分钟、近 30 分钟平均不到 2 MB/s、还要 3 小时以上 → 换一次来源；换了 30 分钟还慢 → 停掉，传完的先上线，
+ *     剩下的单个传。流量用完、要人机验证时不换到原生接口（也就不动它）
+ *   · 推送时记下是哪个 PikPak 账号推的（r.d.acct，散列的前 8 位）：换了账号，旧账号上的文件找不到了 → 忘掉，同一个规格重推，不算试过
+ *   · 管理员添加带 force: 1：片库里已有也照样下（补缺的集）；/admin/api/req 新动作 reset：回到排队、试过的规格清零、旧文件丢掉、保留申请人
+ *   · state.reqs[] 多了 wait（throttle / captcha / space / traffic / hold / burn / auth）、restUntil
+ *
+ * v3.4（用户：「后台应该是高度自动化的……99%的时间人工应该不需要介入」）：外部的限制不当成自己出错，停下来的都会自己接着走
+ *   线上 12-20 起 PikPak「本月下载流量」用完（4.01 / 4 TB），没有一处认得，一天多里又涨到 8.67 TB。查日志：三部剧每 20 分钟一圈
+ *   「dropbox: 腾出空间了，接着传」→ 整份从 PikPak 重读 → insufficient_space，来回 178 次（信了 rclone 报的剩余空间）
+ *   · 流量用完（monthly_download_size_exceeded /「Downstream Traffic X T has exceeded the limit Y T」）：PikPak 接口、传输接口、rclone 作业
+ *     报的归成一种（原因码 pk_traffic），记在 pk:traffic（state.pkTraffic）。不开新的传输 / 批量，等着的不算出错、不耗次数、不换规格；
+ *     推送、云下载、清洗、改名照常走。cfg.overTraffic = 'webdav' 时改成走 WebDAV 接着传（线上实测 WebDAV 没被拦；默认 'hold' 不传）
+ *   · 清洗卡住的原因：「读单个文件」（GET /drive/v1/files/<id>）会顺带取下载链接，流量用完就报错。用完时改从目录列表里找（pkFile 的 parents）
+ *   · 自己恢复：问一次单个文件的详情（不花流量）；是 rclone 报的、问不了的再用传输的 pikpak-probe（2 MB）。间隔 30 分钟 → 6 小时，
+ *     跨月、到了重置时间、换了账号马上探。恢复了叫醒等着的；因为流量被判失败的一次两条放回去，每条最多 3 次
+ *   · 额度（state.pkQuota）：每小时问一次，算照这几天的速度哪天用完；问不到就按这个月传完的字节估
+ *   · 暂停可以带时间：cfg { paused: true, pausedHours: N } → pausedUntil，到点自己恢复
+ *   · Dropbox 空间：只有一个目标也看；配额是硬上限（用量到配额 = 剩 0，不信 rclone 溢出的剩余），没报配额 = 不知道（不拦）。
+ *     报过 insufficient_space 的目标记进 sp:full：30 分钟 → 6 小时才放一部去试，真的多出空间或传成功了就清掉
+ *   · PikPak 空间：剩的装不下就先不推；Dropbox 授权出错（团队令牌、令牌失效）等着，30 分钟 → 6 小时再试，一周才判失败；
+ *     同一部反复整份重读超过 3 倍大小：歇 6 小时起；因为 Dropbox 满、依赖连不上被判失败的，好了也自己放回去
  *
  * v3.3.11（用户：「又提示人机验证了检查」）。配传输 920（/api/link/pikpak-probe）
  *   · 「要人机验证」的记号以前只有走原生接口的补传传成功一次才清；被拦过的都改走了 WebDAV，没有要走原生的就一直挂着，
@@ -383,7 +490,7 @@
  * 控制面板接口（x-admin-key: ADMIN_KEY）：/admin/api/state · cfg · pk · links · req · add · tick
  */
 
-const VER = 'tj 3.3.11';
+const VER = 'tj 3.5.12';
 const MIN = 60000, HOUR = 3600000, DAY = 86400000;
 const LIMIT = {
   userActive: 50,         // 一个用户同时进行中的请求（2.6：请求中心一次能提交 50 部）
@@ -402,6 +509,7 @@ const LIMIT = {
   recopyMax: 3,           // 核对不一致最多补传几次
   verifySettle: 45000,    // 传完等这么久再核对（两边的目录列表刷新一下）
   verifyRecheck: 2 * MIN, // 第一次核对不一致：隔这么久再核对一次，还不一致才补传
+  stopSay: 3,             // 3.5.6 停作业停了几次还没停掉就记一条事件、面板上写出来
   copyStall: HOUR,        // 传输这么久没有新字节：停掉重开
   renameStall: 30 * MIN,  // 改名这么久没有进展：停掉重来
   lostMax: 5,             // rclone 作业丢了（VPS 重启）最多重开几次
@@ -484,6 +592,24 @@ const LIMIT = {
   /* 3.2 多个 Dropbox */
   spaceEvery: 10 * MIN,   // 多久问一次各 Dropbox 剩多少（/api/link/about）
   spaceMargin: 20 * 1073741824,   // 挑目标时多留这么多（另外再乘 1.1）
+  /* 3.4 */
+  extGap: [30 * MIN, HOUR, 2 * HOUR, 4 * HOUR, 6 * HOUR],   // 外部限制（流量用完、Dropbox 满、授权出错）：隔多久再探 / 再试，由短到长
+  trafficPark: 30 * MIN,  // 等流量恢复的：多久自己醒一次（恢复的那一刻会一起叫醒）
+  trafficAgain: 2 * HOUR, // 探着好了、这么久以内又报用完：当没好过，间隔接着往上数
+  quotaEvery: HOUR,       // 多久问一次 PikPak 的流量额度
+  pkSpaceEvery: 30 * MIN, // 多久问一次 PikPak 剩多少空间（剩得不多、流量用完时 10 分钟）
+  pkReserve: 50 * 1073741824,     // 推送时给 PikPak 留多少（最多总量的 3%）
+  spaceGrew: 10 * 1073741824,     // 报过满的 Dropbox：剩余比那时候多出这么多 = 真的腾出来了
+  stageMax: 14 * DAY, trafficMax: 35 * DAY,      // 3.5 同一步最多待多久
+  revDays: 45, revTotal: 12, goneMax: 2, libDays: 14 * DAY, holdHours: 24, keepBatches: 500,
+  authGiveUp: 7 * DAY,    // Dropbox 授权出错最多等多久
+  burnMax: 3,             // 同一部从 PikPak 读的字节超过它大小的几倍就先歇着
+  burnRest: DAY,          // 3.4.1：等这么久再试一次（或者人点）
+  relProof: 100 * 1048576, relFew: 5, relNudge: 15 * MIN,      // 3.4.3 分批放行
+  srcSee: 10 * MIN, srcSlow: 512 * 1024, srcFast: 2 * 1048576, srcTry: DAY,      // 3.5.2 来源变慢：看多久、每个文件多慢算慢、多快算快、多久试一次
+  totWin: 15 * MIN, totOk: 1048576, totHold: 400 * 1024, totLanes: 4, totMax: HOUR,      // 3.5.4 量总速度：看多久、多快算够、多慢算整个账号限的、几路以上才算数
+  slowFor: 30 * MIN, slowSpeed: 2 * 1048576, slowEta: 3 * HOUR,      // 3.4.1 批量太慢
+  revEvery: 2 * MIN, revPer: 2, revMax: 3,   // 误判失败的放回去：隔多久一次、一次几条、每条最多几次
 };
 const ACTIVE = ['queued', 'download', 'clean', 'check', 'rename', 'ready', 'copy', 'verify', 'purge', 'release'];
 const ENDED = ['done', 'failed', 'cancelled'];
@@ -621,7 +747,7 @@ async function getReq(env, id){
 async function saveReq(env, r){
   const t = now();
   const res = await (await db(env)).prepare(
-    `UPDATE tj_req SET title = ?, year = ?, poster = ?, stage = ?, pct = ?, note = ?, data = ?, updated = ?, since = ?,
+    `UPDATE tj_req SET title = ?, year = ?, poster = ?, stage = ?, pct = ?, note = ?, ${DATA_SET}, updated = ?, since = ?,
        next = ?, bat = ?, rev = rev + 1 WHERE id = ? AND rev = ?`)
     .bind(r.title || '', r.year || '', r.poster || '', r.stage, +r.pct || 0, r.note || '',
           JSON.stringify(r.d || {}), t, r.since || t, r.next || 0, r.bat || 0, r.id, r.rev).run();
@@ -648,6 +774,7 @@ const CFG_DEF = { pkUser: '', pkPass: '', tpl: 'rel', lang: 'en', grp: 'Cuven®'
                   xfers: 16,         // 批量传输：并行传输几个文件（rclone Transfers）
                   checkers: 16,       // 批量传输：并发核对几个（rclone Checkers）
                   basketMax: 50,      // 请求中心一次最多提交几条
+                  overTraffic: 'hold',   // 3.4 PikPak 本月下载流量用完时：hold = 不传，等恢复；webdav = 走 WebDAV 接着传（会继续超额）
                   tvSub: 'ram2' };    // 剧集放在 /auto 下面哪个文件夹（PikPak 和 Dropbox 一样；空 = 直接放 /auto；2.8：片库也说认得才用）
 /** 剧集区的名字：一层、不带斜杠（和传输 Worker 的 AUTO_TV_DIR、Stream 的 AUTO_TV_SUB 一致） */
 const subOK = (s) => /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/.test(s);
@@ -690,7 +817,27 @@ async function saveCfg(env, patch){
   if (typeof patch.grp === 'string') next.grp = patch.grp.slice(0, 40);
   if (patch.userCap != null) next.userCap = clamp(parseInt(patch.userCap, 10) || LIMIT.userActive, 1, 100);
   if (patch.globalCap != null) next.globalCap = clamp(parseInt(patch.globalCap, 10) || LIMIT.globalActive, 1, 1000);
-  if (patch.paused != null) next.paused = !!patch.paused;
+  if (patch.paused != null){
+    /* 3.4：pausedHours = 暂停几个小时，到点定时任务自己恢复（tick）；不给 = 一直停到有人关（老行为）。
+       已经带着时间在暂停、又存了一次 paused: true（面板存别的设置时会一起带上）：时间留着；要改成一直停，明说 pausedHours: 0 */
+    const h = patch.pausedHours == null || patch.pausedHours === '' ? null : Number(patch.pausedHours) || 0;
+    const keep = h === null && raw.paused && raw.pausedUntil > now();
+    next.paused = !!patch.paused;
+    if (!next.paused) delete next.pausedUntil;
+    else if (h > 0) next.pausedUntil = now() + clamp(h * HOUR, MIN, 30 * DAY);
+    else if (!keep) delete next.pausedUntil;
+  }
+  /* 3.4.1 控制台的刹车：{ why } 或者一句话 = 停掉自己起的传输、不开新的；null / false / '' = 放开（等着的马上叫醒） */
+  if (patch.copyHold !== undefined){
+    const h = patch.copyHold;
+    if (h) next.copyHold = { why: String((typeof h === 'object' ? h.why : h === true ? '' : h) || '控制台让先停').slice(0, 200), at: (raw.copyHold && raw.copyHold.at) || now(),
+                                 until: Number(h.hours) === 0 && h.hours != null && h.hours !== '' ? 0 : now() + clamp(Number(h.hours) || LIMIT.holdHours, 0.1, 720) * HOUR };      // 3.5：到点自己放开
+    else {
+      delete next.copyHold;
+      if (raw.copyHold) await (await db(env)).prepare(`UPDATE tj_req SET next = ? WHERE stage IN ('ready', 'copy') AND json_valid(data) AND json_extract(data, '$.wait') = 'copyhold'`).bind(now()).run();
+    }
+  }
+  if (['hold', 'webdav'].includes(patch.overTraffic)) next.overTraffic = patch.overTraffic;     // 3.4
   if (patch.autoReady != null) next.autoReady = !!patch.autoReady;
   if (patch.tagNames != null) next.tagNames = !!patch.tagNames;
   if (patch.pkSlots != null) next.pkSlots = clamp(parseInt(patch.pkSlots, 10) || CFG_DEF.pkSlots, 1, 20);
@@ -704,10 +851,29 @@ async function saveCfg(env, patch){
   if (typeof patch.tvSub === 'string'){ const s = patch.tvSub.trim(); if (!s || subOK(s)) next.tvSub = s; }
   /* 凑批的下限不能比一批最多几部还大 */
   if ((next.batchMin ?? CFG_DEF.batchMin) > (next.batchMax ?? CFG_DEF.batchMax)) next.batchMin = next.batchMax ?? CFG_DEF.batchMax;
-  if (next.pkUser !== raw.pkUser || next.pkPassEnc !== raw.pkPassEnc){ await kvDel(env, 'pk:tok'); PK_MEM = null; PK_FAIL = null; }
+  if (next.pkUser !== raw.pkUser || next.pkPassEnc !== raw.pkPassEnc){ await kvDel(env, 'pk:tok'); PK_MEM = null; PK_FAIL = null;
+    /* 3.4：换了 PikPak 账号：额度、空间是旧账号的，作废；流量用完的记号马上重新探 */
+    await kvDel(env, 'pk:quota'); await kvDel(env, 'pk:space');
+    /* 3.4.1：以前推的没记账号：换之前补上旧账号，后面才认得出它们不在新账号上 */
+    if (next.pkUser !== raw.pkUser && raw.pkUser)
+      await (await db(env)).prepare(`UPDATE tj_req SET data = json_set(data, '$.acct', ?) WHERE stage IN ('download', 'clean', 'check', 'rename', 'ready', 'copy', 'verify')
+          AND json_valid(data) AND json_extract(data, '$.acct') IS NULL`).bind(acctOf(raw)).run();
+    if (next.pkUser !== raw.pkUser){
+      /* 3.4.3：新账号：旧账号的流量记号、/auto 的文件夹编号都不作数；等着的分批放行，旧账号上的叫醒去重推 */
+      await kvDel(env, 'auto:id'); await kvDel(env, 'tv:id'); await kvDel(env, 'pk:verify'); await kvDel(env, 'pk:slow');
+      const had = await kvGet(env, 'pk:traffic');
+      await kvDel(env, 'pk:traffic');
+      if (raw.pkUser && next.pkUser) await relStart(env, 'acct', !!(had && had.at && !had.off));
+    } else {
+      const v = await kvGet(env, 'pk:traffic');
+      if (v && v.at && !v.off) await kvPut(env, 'pk:traffic', { ...v, n: 0, nextAt: 0, web: 0 });
+    }
+  }
   await kvPut(env, 'cfg', next);
   return loadCfg(env);
 }
+/** 哪个 PikPak 账号（3.4.1）：散列的前 8 位，不记账号本身 */
+const acctOf = (cfg) => cfg.pkUser ? md5('tj:' + String(cfg.pkUser).trim().toLowerCase()).slice(0, 8) : '';
 const mask = (u) => { u = String(u || ''); const i = u.indexOf('@'); return !u ? '' : i > 0 ? u.slice(0, Math.min(2, i)) + '***' + u.slice(i) : u.slice(0, 3) + '***' + u.slice(-2); };
 
 /* ══════════════════════════════════════════════════════════════════
@@ -755,7 +921,7 @@ const DEPS = { lb: '影片库', vps: '传输（VPS）', pikpak: 'PikPak', stream
 const STAGE_DEPS = { queued: ['lb'], download: ['pikpak'], clean: ['pikpak'], check: ['vps'], rename: ['vps'], ready: [],
                      copy: ['vps'], verify: ['vps'], purge: ['vps'], release: [] };
 /** logic = 对方明确回的「不行」（传输 Worker 910 的 409 nofilter / exists），不是对方坏了 */
-const transientErr = (e) => !!(e && !e.budget && !e.circuit && !e.logic && (e.net || e.status >= 500 || e.status === 429 || e.status === 409));
+const transientErr = (e) => !!(e && !e.traffic && !e.switching && !e.verify && !e.full && !e.budget && !e.circuit && !e.logic && (e.net || e.status >= 500 || e.status === 429 || e.status === 409));
 async function loadHealth(env){
   const h = (await kvGet(env, 'health')) || {};
   for (const k of Object.keys(DEPS)) h[k] = { fails: 0, trips: 0, open: 0, err: '', ok: 0, bad: 0, ...(h[k] || {}) };
@@ -768,6 +934,10 @@ function depOpenUntil(c, dep){
 function depResult(c, dep, e){
   if (!c.health) return;
   const h = c.health[dep], t = now();
+  /* 3.5：要人改设置的（口令不对、没有这个远端）：记在这个依赖上，等着它的每一条都说得清要做什么；通了就清掉 */
+  const fix = needFix(e);
+  if (fix && h.fix !== fix){ h.fix = fix; h.fixAt = t; c.healthDirty = true; }
+  if (!e && h.fix){ delete h.fix; delete h.fixAt; c.healthDirty = true; }
   if (!e){
     if (h.fails || h.trips || h.open){ h.fails = 0; h.trips = 0; h.open = 0; c.healthDirty = true; }
     if (t - h.ok > MIN){ h.ok = t; c.healthDirty = true; }
@@ -827,14 +997,43 @@ const lbVersions = (c, src, id, season) =>
    传输 Worker 908 起自己会对 52x 重试；到这里还是 5xx，说明 VPS 那头真的有问题，算进熔断。
    422 是 rclone 自己回的逻辑错（作业没了、文件夹不在），不算 VPS 坏了 */
 /** 只读的传输调用（2.7：一轮快到截止时刻时可以缩短超时）；别的（copy / rename / organize / purge / stop / batch-copy / batch-purge）都有副作用 */
+/* 3.5.1 换 PikPak 账号（传输 925 分步换）：这几个接口回 503 { code: 'switching' }，在传的作业会被停掉 */
+const SW_OPS = new Set(['copy', 'batch-copy', 'rename', 'organize', 'check', 'verify', 'batch-verify', 'purge', 'batch-purge', 'pikpak-probe']);
+const SW_TEXT = '正在换 PikPak 账号，换完接着传';
+/** 作业是被停掉的（换号、有人在面板里停），不是自己出错 */
+const CUT = /context cancell?ed|job (was )?(stopped|cancell?ed)|operation was cancell?ed/i;
+/** 刚换过（最后一次看到 switching 在 10 分钟内）：这边的账号可能还没存，「找不到」不能当真 */
+const swRecent = (c) => now() - (c.memo.swAt || 0) < 10 * MIN;
+function swWait(c, r){ r.d.wait = 'switch'; r.note = SW_TEXT; r.next = now() + MIN; }
+/** 被停掉的作业：换号的不限次数；不是换号的一条最多 5 次，再多就照出错算 */
+function cutFree(c, r){
+  if (swRecent(c)) return true;
+  r.d.cutN = (r.d.cutN || 0) + 1;
+  return r.d.cutN <= 5;
+}
 const TF_READ = new Set(['ping', 'job', 'jobs', 'exists', 'check', 'verify', 'batch-verify']);
 async function tf(c, op, body, ms){
   if (!c.env.LINK_KEY) throw err('还没配 LINK_KEY（传输 Worker 的 LINK_KEY）', { conf: 1 });
+  /* 3.5.1：这一轮已经知道在换号：会被挡的那几个接口不用再问 */
+  if (c.memo.sw && SW_OPS.has(op)) throw err(SW_TEXT, { tf: 1, status: 503, switching: 1 });
   return depCall(c, 'vps', async () => {
     const r = await xfetch(c, base(c.env, 'TRANSFER_BASE', 'https://transfer.cuven.us') + '/api/link/' + op, {
       method: 'POST', headers: { 'x-cuven-link': c.env.LINK_KEY, 'content-type': 'application/json' }, body: JSON.stringify(body || {}) },
       ms || 60000, TF_READ.has(op));
     const j = await readJSON(r);
+    if (!r.ok && j.code === 'switching'){
+      c.memo.sw = 1; c.memo.swAt = now();
+      await kvPut(c.env, 'tf:switch', { at: now() }, HOUR).catch(() => {});
+      throw err(SW_TEXT, { tf: 1, status: r.status, body: j, switching: 1 });
+    }
+    /* 3.5.3：要人机验证 / Dropbox 装不下：传输自己先拦下来的（一个字节都没下），advance / batchLaunch 原地等 */
+    if (!r.ok && j.code === 'pk_verify') throw err('传输：' + String(j.error || 'PikPak 要人机验证'), { tf: 1, status: r.status, body: j, verify: 1 });
+    if (!r.ok && j.code === 'dst_full') throw err('传输：' + String(j.error || 'Dropbox 装不下'), { tf: 1, status: r.status, body: j, full: 1 });
+    /* 3.4：PikPak 本月下载流量用完了（rclone 的原生 pikpak 后端报的）：记下，advance 原地等，不算 VPS 坏了 */
+    if (!r.ok && (PK_TRAFFIC.test(String(j.error || '')) || j.code === 'pk_traffic')){
+      await pkTrafficMark(c, j.error, 'rclone', j.from === 'webdav', j);
+      throw err('传输：' + trafficText(c.memo.pkt), { status: r.status, tf: 1, body: j, traffic: 1 });
+    }
     if (!r.ok) throw err('传输：' + (j.error || 'HTTP ' + r.status), { status: r.status, net: r.status >= 500 ? 1 : 0, tf: 1, body: j,
                                                                     logic: r.status === 409 && (j.nofilter || j.exists) ? 1 : 0 });
     return j;
@@ -981,7 +1180,8 @@ async function streamSync(c, items, tv, codes, tmdbs){
     /* 让片库重看一眼 /auto、回收录了没有：重复问没有坏处，算只读 */
     const r = await xfetch(c, base(c.env, 'STREAM_BASE', 'https://stream.cuven.online') + '/api/auto/sync?' + q, { method: 'POST', headers }, 30000, true);
     if (r.status === 404) return { off: 1, why: '片库是老版本，没有 /api/auto/sync', tvSub: '', tvWhy: 'old' };
-    if (r.status === 401 || r.status === 403) return { off: 1, why: '片库要口令（STREAM_SYNC_KEY 和它的 AUTO_SYNC_KEY 对不上）' };
+    if (r.status === 401 || r.status === 403) return { off: 1, locked: 1, why: '片库要口令（STREAM_SYNC_KEY 和它的 AUTO_SYNC_KEY 对不上）' };
+    if (r.status === 423) return { off: 1, locked: 1, why: '片库锁着' };
     if (r.status >= 500 || r.status === 429) throw err('片库：HTTP ' + r.status, { status: r.status, net: 1 });
     const j = await readJSON(r);
     if (!r.ok) throw err('片库：' + (j.error || 'HTTP ' + r.status), { status: r.status });
@@ -1055,8 +1255,9 @@ function pkError(j, status){
   return err(hit ? hit[1] + '：' + raw.slice(0, 80) : 'PikPak：' + raw.slice(0, 140),
     { pk: 1, code: Number(j && j.error_code) || 0, perr: String((j && j.error) || ''), status, notFound: /not_found/i.test(key) });
 }
-async function pkJSON(c, method, url, body, headers){
-  return depCall(c, 'pikpak', async () => {
+/** soft（3.4）= 可有可无的（问额度）：问不成不算进熔断 */
+async function pkJSON(c, method, url, body, headers, soft){
+  const go1 = async () => {
     const r = await xfetch(c, url, { method, body: body == null ? undefined : JSON.stringify(body),
       headers: { 'content-type': 'application/json; charset=utf-8', accept: 'application/json', 'user-agent': PK.ua, ...(headers || {}) } },
       25000, method === 'GET');
@@ -1066,9 +1267,15 @@ async function pkJSON(c, method, url, body, headers){
     if (j && !j.error && r.status < 400) return j;
     if (!j) throw err('PikPak 回的不是 JSON（HTTP ' + r.status + '）', { pk: 1, status: r.status, net: r.status >= 500 ? 1 : 0 });
     const e = pkError(j, r.status);
+    /* 3.4：本月下载流量用完了：账号的限制，不是 PikPak 坏了，也不是这一部出错 */
+    if (PK_TRAFFIC.test(txt)){
+      await pkTrafficMark(c, txt, 'pikpak');
+      throw err(trafficText(c.memo.pkt), { pk: 1, status: r.status, traffic: 1 });
+    }
     if (r.status >= 500 || r.status === 429 || /too_many_requests|frequen/i.test(e.perr || '')) e.net = 1;   // PikPak 那头忙：算暂时性的
     throw e;
-  });
+  };
+  return soft ? go1() : depCall(c, 'pikpak', go1);
 }
 async function pkCaptcha(c, action, meta){
   const dev = pkDevice(c.cfg);
@@ -1136,9 +1343,9 @@ async function pkCall(c, method, path, opt = {}){
   for (let i = 0; ; i++){
     const h = { authorization: 'Bearer ' + st.access, 'x-device-id': pkDevice(c.cfg) };
     if (ct) h['x-captcha-token'] = ct;
-    try { return await pkJSON(c, method, PK.api + path + qs, opt.body, h); }
+    try { return await pkJSON(c, method, PK.api + path + qs, opt.body, h, opt.soft); }
     catch (e){
-      if (i >= 2 || e.budget || e.net) throw e;
+      if (i >= 2 || e.budget || e.net || e.traffic) throw e;
       if (e.code === 16 || e.code === 4121 || e.code === 4122 || e.status === 401 || /unauthenticated|invalid_token/i.test(e.perr || '')){ st = await pkAuth(c, true); continue; }
       if (e.code === 9 || /captcha/i.test(e.perr || '')){ ct = await pkCaptcha(c, method + ':' + path, pkSignMeta(c, st.sub)); continue; }
       throw e;
@@ -1159,9 +1366,36 @@ async function pkTasks(c){
   }
   return (c.memo.tasks = map);
 }
-async function pkFile(c, id){
+/** 一个文件 / 文件夹的详情，没有了回 null。
+    3.4：这个接口对单个文件会顺带取下载链接，本月下载流量用完时回 monthly_download_size_exceeded（线上 43 部卡在清洗就是它；列目录、挪、
+    改名、对文件夹问都没事）。parents = 它可能在哪几个文件夹里：用完时先从这些文件夹的列表里找；列表里没有的才问
+    （404 = 真没了；又报用完 = 在、但不知道在哪，往上抛，等恢复） */
+async function pkFile(c, id, parents){
+  const listed = async () => {
+    for (const p of (typeof parents === 'function' ? await parents() : parents) || []){
+      if (!p) continue;
+      const f = (await kidList(c, p)).find(x => String(x.id) === String(id));
+      if (f) return f;
+    }
+    return null;
+  };
+  const known = await pkTraffic(c);
+  if (known){ const f = await listed(); if (f) return f; }
   try { return await pkCall(c, 'GET', '/drive/v1/files/' + encodeURIComponent(id), { q: { thumbnail_size: 'SIZE_SMALL' } }); }
-  catch (e){ if (e.notFound || e.status === 404) return null; throw e; }
+  catch (e){
+    if (e.notFound || e.status === 404) return null;
+    if (e.traffic && !known){ const f = await listed(); if (f) return f; }
+    throw e;
+  }
+}
+/** 改名。3.4：万一改完了、回详情那一下报流量用完：看一眼列表，名字已经是新的就算改成了 */
+async function pkRename(c, id, name, parent){
+  try { await pkCall(c, 'PATCH', '/drive/v1/files/' + encodeURIComponent(id), { body: { name } }); }
+  catch (e){
+    if (!e.traffic || !parent) throw e;
+    const f = (await kidList(c, typeof parent === 'function' ? await parent() : parent, true)).find(x => String(x.id) === String(id));
+    if (!f || f.name !== name) throw e;
+  }
 }
 /** 一个文件夹下面的东西（文件 + 文件夹，不进回收站里的） */
 async function pkChildren(c, parent){
@@ -1232,6 +1466,15 @@ async function forgetFolders(c){
   await kvDel(c.env, 'auto:id').catch(() => {});
   await kvDel(c.env, 'tv:id').catch(() => {});
 }
+/** 一个文件夹的列表（3.4），和 kidFind 共用这一轮的缓存；fresh = 重新列 */
+async function kidList(c, parent, fresh){
+  const m = c.memo.kids || (c.memo.kids = new Map());
+  const e = m.get(parent);
+  if (e && !fresh) return e.list;
+  const list = await pkChildren(c, parent);
+  m.set(parent, { list, again: false });
+  return list;
+}
 /** 在一个文件夹里按名字找（2.6）：一轮里同一个文件夹只列一次（16 部一起加追踪码时不用列 16 次）；
     列过但没找到（这一轮里刚挪进来的）再重新列一次，还没有就是没有 */
 async function kidFind(c, parent, name){
@@ -1267,14 +1510,15 @@ function fail(r, why, code){
 }
 /* 3.0 原因码（控制台的「失败处理」按它走，不再拿正则猜 note）：
    nores 没资源 · pk_mismatch VPS 上 rclone 的 pikpak: 远端和这边登的不是同一个 PikPak 账号 · pk_full PikPak 空间满 · dropbox_full Dropbox 满 · auth 授权 / 登录失效 · dir_missing 文件夹找不到 ·
-   verify 两端核对对不上 · rename 改名失败 · stall 传输卡住 · vps VPS / rclone 不稳 · dep 别的依赖一直连不上 ·
+   pk_traffic PikPak 本月下载流量用完（3.4）· verify 两端核对对不上 · rename 改名失败 · stall 传输卡住 · vps VPS / rclone 不稳 · dep 别的依赖一直连不上 ·
    internal 内部状态出错 · other 别的 */
-const FAIL_CODES = ['nores', 'pk_mismatch', 'pk_full', 'dropbox_full', 'auth', 'dir_missing', 'verify', 'rename', 'stall', 'vps', 'dep', 'internal', 'other'];
+const FAIL_CODES = ['nores', 'pk_traffic', 'pk_mismatch', 'pk_full', 'dropbox_full', 'auth', 'dir_missing', 'verify', 'rename', 'stall', 'vps', 'dep', 'internal', 'other'];
 const VPS_STAGES = new Set(['check', 'rename', 'copy', 'verify', 'purge']);
 /** 原因文字 → 原因码。fail() 没给码时用；/admin/api/state、/admin/api/failed 给 3.0 以前失败的（没存码）也用它补上 */
 function failCode(why, stage){
   const s = String(why || '');
   if (/^内部状态出错/.test(s)) return 'internal';
+  if (PK_TRAFFIC.test(s)) return 'pk_traffic';
   if (/pikpak: 远端/.test(s)) return 'pk_mismatch';
   if (/所有规格都试过了|还没有这.{0,4}(季|部片)的(整季)?资源|索引里没有这部片/.test(s)) return 'nores';
   if (/insufficient_space|insufficient space|dropbox.{0,40}(满|full|quota|空间)/i.test(s)) return 'dropbox_full';
@@ -1309,7 +1553,8 @@ function clog(c, rid, msg){
 }
 /** 删不成（2.7）：预算用完、熔断、PikPak 那头抖了、登录在冷却 → 往上抛，这一条原地不动，下一轮再走到这儿再删（drop 可以重做）；
     别的错（任务 / 文件早就没了、没填 PikPak）当删完了 */
-const keepTrying = (e) => { if (e.budget || e.circuit || e.cool || transientErr(e)) throw e; };
+const mustWait = (e) => !!(e.budget || e.switching || e.verify || e.full || e.circuit || e.cool || e.traffic || transientErr(e));
+const keepTrying = (e) => { if (mustWait(e)) throw e; };
 /** 当前规格不行了：删掉 PikPak 上的任务和文件（清洗挑剩的原文件夹也删），记下试过，回到 ① 推下一个。
     2.7：以前删失败一律吞掉（预算用完也吞），任务接着在云下载、文件留在 PikPak 没人管；「放弃」的日志放在删完以后，重做时不重复记 */
 async function drop(c, r, why){
@@ -1324,7 +1569,8 @@ async function drop(c, r, why){
 /** 这个规格在 PikPak / 传输上的一切都忘掉（试过哪些不动）。2.6 起 ready 那一步能换规格，追踪码（tag）也得忘掉，下一个规格重新加 */
 const DROP_KEYS = ['cur', 'task', 'file', 'fname', 'fkind', 'item', 'kind', 'job', 'newname', 'pmax', 'pat', 'org', 'check',
                    'busySince', 'ctries', 'rtries', 'lost', 'cb', 'cbAt', 'rb', 'rbAt', 'wait', 'vbad', 'vtries', 'fromPk', 'batch', 'sub', 'tag', 'rode',
-                   'junk', 'orgN', 'cretry', 'rre', 'b404', 'webTried', 'headFix', 'crawl', 'restUntil'];
+                   'junk', 'orgN', 'cretry', 'rre', 'b404', 'webTried', 'headFix', 'crawl', 'restUntil',
+                   'pkt', 'burn', 'burnN', 'ext', 'acct', 'jtot', 'swapped', 'cutN', 'webBad', 'pt', 'real'];
 function forget(r){ for (const k of DROP_KEYS) delete r.d[k]; r.bat = 0; }
 /** 资源位：PikPak 同时云下载几个、VPS 同时传几个（面板里可调）。满了就排队等，不算出错。
     批量传输在跑（2.6）：它一个作业就占着 VPS，单个传输一律等它传完（16 路并行已经把 rclone 的内存用到头了） */
@@ -1388,6 +1634,8 @@ const withDst = (r, o) => r.d.dst ? { ...o, dst: r.d.dst } : o;
 const estBytes = (r) => Number(r.d.bytes) || (r.d.cur && Number(r.d.cur.mb) ? Number(r.d.cur.mb) * 1048576 : 0);
 const LANDED = new Set(['purge', 'release', 'done']);          // 核对一致了：字节已经在那个 Dropbox 里
 const groupKey = (x) => x.src === 'tv' ? 'tv:' + x.tmdb : 'r:' + x.id;
+/** 3.4：Dropbox 那边授权的问题（不是 PikPak 的） */
+const DBX_AUTH = /OAuth 2 access token|entire Dropbox Business team|(expired|invalid)_access_token|invalid_grant/i;
 const SPACE_ERR = /insufficient_space|insufficient space|over_quota|storage quota|dropbox.{0,40}(满|full|quota|空间)/i;
 /* 3.3.1：从 PikPak 下载被它的风控拦了（rclone 原生 pikpak：captcha_invalid、unauthenticated / please re-login）——
    机器自己过不了人机验证；重登只会更像机器人。等你用这个账号在 PikPak 的 App / 网页登录一次过验证 */
@@ -1418,7 +1666,7 @@ async function pkMark(c, t, err, rid, more){
 async function pkProbe(c){
   if (c.memo.pkv === undefined) c.memo.pkv = await kvGet(c.env, 'pk:verify').catch(() => null);
   const v = c.memo.pkv, t = now();
-  if (!(v && v.at)) return '';
+  if (!(v && v.at) || await pkTraffic(c)) return '';         // 3.4：流量用完了：探了也是报流量，等它恢复
   if (t - Number(v.at) < LIMIT.pkProbeGap || t - (Number(v.probeAt) || 0) < LIMIT.pkProbeGap) return '';
   if (c.slots && c.slots.native > 0) return '';            // 走原生接口的在传：它自己就是在试（传成功了清，被拦了记）
   if (depOpenUntil(c, 'vps') || c.n > c.max - 4) return '';
@@ -1430,6 +1678,7 @@ async function pkProbe(c){
   try { j = await tf(c, 'pikpak-probe', withSub(r, { item: r.d.item, kind: r.d.kind }), 60000); }
   catch (e){
     if (e.budget) throw e;
+    if (e.switching) return '';
     c.memo.pkv = { ...v, probeAt: t, probeErr: String(e.message || '').slice(0, 160) };
     await kvPut(c.env, 'pk:verify', c.memo.pkv).catch(() => {});
     return 'error';
@@ -1446,6 +1695,7 @@ async function pkProbe(c){
     await clog(c, 0, 'PikPak 原生接口自检：还要人机验证（已经 ' + Math.max(1, Math.round((t - since) / MIN)) + ' 分钟），30 分钟后再探');
     return 'verify';
   }
+  if (PK_TRAFFIC.test(String(j.error || ''))) await pkTrafficMark(c, j.error, 'rclone');      // 3.4
   c.memo.pkv = { ...v, probeAt: t, probeErr: String(j.error || '没探成').slice(0, 160) };
   await kvPut(c.env, 'pk:verify', c.memo.pkv).catch(() => {});
   return 'error';
@@ -1455,13 +1705,15 @@ const bjt = (t) => new Date(Number(t) + 8 * HOUR).toISOString().slice(11, 16);
 /** 3.3.11：PikPak 给这个文件限速了：停掉，歇一阵（4 → 8 → 16 → 24 小时）再传，换另一个来源（原生接口 ↔ WebDAV）。
     不算出错次数；歇着的没有作业，不占传输路数，也不算「排队的单个传输」（不挡开批） */
 async function crawlRest(c, r, t, s, sp){
-  await stopJob(c, r.d.job);
+  if (!(await stopJob(c, r))) return;
+  burned(r, s.bytes);
   r.d.job = 0;
   r.d.crawl = (r.d.crawl || 0) + 1;
   r.d.restUntil = t + Math.min(LIMIT.crawlRest * 2 ** (r.d.crawl - 1), LIMIT.crawlRestMax);
   const was = r.d.fromPk ? '原生接口' : 'WebDAV';
   /* 换另一个来源：原生接口 → WebDAV（按大小认）；WebDAV → 原生接口（还在等人机验证的话，到时候按 3.3.4 照旧先走 WebDAV） */
-  if (r.d.fromPk){ r.d.fromPk = 0; r.d.webTried = 1; } else { r.d.fromPk = 1; delete r.d.webTried; }
+  if (isSlow(c, r.d.fromPk ? 'webdav' : 'native')){}      // 3.5.2：另一个整个都慢：不换过去
+  else if (r.d.fromPk){ r.d.fromPk = 0; r.d.webTried = 1; } else { r.d.fromPk = 1; delete r.d.webTried; }
   const left = (s.total - s.bytes) / Math.max(sp, 1) / 3600;
   const eta = left >= 48 ? (left / 24).toFixed(1) + ' 天' : Math.round(left) + ' 小时';
   r.d.wait = 'crawl';
@@ -1471,6 +1723,837 @@ async function crawlRest(c, r, t, s, sp){
                       r.d.crawl + ' 次歇到 ' + bjt(r.d.restUntil) + '，到时候改走' + (r.d.fromPk ? '原生接口' : ' WebDAV') + '（不算出错）');
   r.next = r.d.restUntil;
 }
+/* ══════════════════════════════════════════════════════════════════
+   3.4 PikPak 本月下载流量用完、额度、空间
+   · pk:traffic = { at 最近一次看到, since 从什么时候开始, used / limit（字节，0 = 没报）, src 谁报的（pikpak 接口 / rclone）, err 原文,
+                    n 探过几次, nextAt 下一次探, probeAt 上一次探, web WebDAV 也被拦的时刻, resetAt }；off = 恢复的时刻（留着算间隔）
+   · pk:quota = 额度接口问到的；pk:space = 剩多少空间
+   ══════════════════════════════════════════════════════════════════ */
+const PK_TRAFFIC = /monthly_download_size|downstream traffic [\d.]+ ?[kmgtp]?i?b? has exceeded|本月下载流量用完/i;
+/** 「Downstream Traffic 8.67 T has exceeded the limit 4 T」→ { used, limit }（字节；没写就是 0） */
+function trafficNums(text){
+  const m = /Downstream Traffic ([\d.]+) ?([KMGTP]?)i?B? has exceeded the limit ([\d.]+) ?([KMGTP]?)/i.exec(String(text || ''));
+  const b = (n, u) => Math.round(Number(n) * 1024 ** ' KMGTP'.indexOf((u || ' ').toUpperCase())) || 0;
+  return m ? { used: b(m[1], m[2]), limit: b(m[3], m[4]) } : { used: 0, limit: 0 };
+}
+const tb = (n) => String(Math.round(Number(n) / 1099511627776 * 100) / 100);
+const trafficText = (v) => 'PikPak 本月下载流量用完了' + (v && v.used && v.limit ? '（' + tb(v.used) + ' / ' + tb(v.limit) + ' TB）' : '') + '，恢复以后自己接着传';
+const extGap = (n) => LIMIT.extGap[Math.min(Math.max(0, n | 0), LIMIT.extGap.length - 1)];
+/** 流量用完的记号（没用完 = null），一轮只读一次 */
+async function pkTraffic(c){
+  if (c.memo.pkt === undefined) c.memo.pkt = await kvGet(c.env, 'pk:traffic').catch(() => null);
+  const v = c.memo.pkt;
+  return v && v.at && !v.off ? v : null;
+}
+async function trafficSave(c, v){ c.memo.pkt = v; await kvPut(c.env, 'pk:traffic', v).catch(() => {}); }
+/** 看到「流量用完」：记下来（已经记着的只更新数字）。web = 走 WebDAV 的也报了这个 */
+async function pkTrafficMark(c, text, src, web, j){
+  const t = now(), cur = await pkTraffic(c), was = c.memo.pkt, num = trafficNums(text);
+  if (!num.used && j && Number(j.used) > 0 && Number(j.limit) > 0){ num.used = Number(j.used); num.limit = Number(j.limit); }      // 传输 923 起直接给字节数
+  const patch = { at: t, src, ...(num.used ? num : {}), ...(web ? { web: t } : {}),
+                  err: String(text || '').replace(/\s+/g, ' ').slice(0, 600) };
+  if (cur){
+    /* 同一轮里十几部都报一遍：数字没变、刚记过，不重复写 */
+    if (t - cur.at < 5 * MIN && !web && (!num.used || num.used === cur.used)) return;
+    return trafficSave(c, { ...cur, ...patch });
+  }
+  /* 3.4.3：还在分批放行就又报了：停止放行，剩下的照旧等，间隔接着往上数 */
+  const rel = await kvGet(c.env, 'pk:rel').catch(() => null);
+  const again = was && was.off && (t - was.off < LIMIT.trafficAgain || rel);     // 刚探着好了又报：间隔接着往上数，不从头来
+  const n = again ? was.n || 0 : 0;
+  const first = again ? 0 : await trafficStamp(c, (was && was.off) || 0);
+  await trafficSave(c, { used: 0, limit: 0, since: again ? was.since : first || t, n, nextAt: t + probeGap(n, t), probeAt: 0, web: 0, resetAt: 0, ...patch });
+  if (rel){
+    await kvDel(c.env, 'pk:rel'); c.memo.rel = null;
+    await (await db(c.env)).prepare(`UPDATE tj_req SET data = json_set(data, '$.wait', 'pktraffic'), note = ? WHERE stage IN ('ready', 'copy') AND json_valid(data) AND json_extract(data, '$.wait') = 'release'`)
+      .bind(trafficText(c.memo.pkt)).run();
+  }
+  await clog(c, 0, trafficText(c.memo.pkt) + '：不开新的传输（不算出错、不换规格），推送、云下载、清洗照常；' + durText(probeGap(n, t)) + '后开始探');
+}
+/** 因为流量用完被判失败的（14 天内）：原因码改成 pk_traffic，恢复以后放回去（revive）。note 里有就认；note 没有的看失败前 3 小时的日志。
+    日志只整张扫一遍（没有 rid 索引），记号刚立起来、刚恢复的时候各一次。回日志里最早看到的时刻 */
+async function trafficStamp(c, from0){
+  try {
+    const d = await db(c.env);
+    const seen = (await d.prepare(`SELECT rid, MIN(at) AS a, MAX(at) AS b FROM tj_log
+        WHERE at > ? AND (msg LIKE '%monthly_download_size%' OR msg LIKE '%Downstream Traffic%has exceeded%') GROUP BY rid`).bind(from0 || 0).all()).results || [];
+    const by = new Map(seen.map(x => [x.rid, x]));
+    const rows = ((await d.prepare("SELECT * FROM tj_req INDEXED BY tj_req_stage WHERE stage = 'failed' AND since >= ?")
+      .bind(now() - LIMIT.failedDays * DAY).all()).results || []).map(rowOf);
+    const stmts = [];
+    for (const r of rows){
+      const l = by.get(r.id);
+      if (r.d.code === 'pk_traffic' || r.d.lastStage === 'queued') continue;
+      if (!PK_TRAFFIC.test(r.note || '') && !(l && l.b <= r.since + MIN && l.b >= r.since - 3 * HOUR)) continue;
+      r.d.code = 'pk_traffic';
+      stmts.push(d.prepare(`UPDATE tj_req SET ${DATA_SET}, rev = rev + 1 WHERE id = ? AND rev = ?`).bind(JSON.stringify(r.d), r.id, r.rev));
+    }
+    if (stmts.length) await d.batch(stmts);
+    const from = Math.min(...seen.map(x => x.a), Infinity);
+    return from < Infinity && now() - from < 31 * DAY ? from : 0;
+  } catch (e){ console.error('找因为流量失败的：', e && e.message); return 0; }
+}
+/* ── 3.5.2 一整个来源变慢 ──
+   pk:slow = { webdav: 0 | { since }, native: 0 | { since }, obs: [[时刻, 来源, 哪个文件, 字节 / 秒]], fast: { 来源: 上一次见到快的时刻 }, ask: 要核一下的来源, until, why, nextAt, probeAt, tryId }
+   限额的比例、原生接口算不算在内官方没说清，所以只看量出来的速度，不按用了多少算 */
+const srcOf = (fromPk, real) => real === 'pikpak' || !real && fromPk ? 'native' : 'webdav';
+/** 3.5.3 这一次实际从哪读的（传输 925 起，WebDAV 登的不是这个账号时会自己换成原生接口，回包的 from 是实际的）。
+    要的是 WebDAV、给的是原生 = 这阵子没有 WebDAV 可走（alias）：流量用完、变慢时别指望它。老版本不回 from = 按要的算 */
+async function realSrc(c, fromPk, real){
+  real = real === 'pikpak' || real === 'webdav' ? real : '';
+  if (!fromPk && real){
+    const v = await slowLoad(c), alias = real === 'pikpak' ? 1 : 0;
+    if ((v.alias || 0) !== alias){ v.alias = alias; await slowSave(c); }
+  }
+  return real;
+}
+const SRC_NAME = { webdav: 'WebDAV', native: '原生接口' };
+const nextMonth = (t) => { const d = new Date(t); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1); };
+const slowSave = (c) => kvPut(c.env, 'pk:slow', c.memo.slow).catch(() => {});
+async function slowLoad(c){
+  if (c.memo.slow === undefined) c.memo.slow = (await kvGet(c.env, 'pk:slow').catch(() => null)) || {};
+  return c.memo.slow;
+}
+const isSlow = (c, src) => !!(c.memo.slow && c.memo.slow[src]);
+const noWeb = (c) => !!(c.memo.slow && c.memo.slow.alias);
+const allSlow = (c) => isSlow(c, 'native') && (isSlow(c, 'webdav') || noWeb(c));
+/** 3.5.4 两个都慢时怎么办：measure 正在量 / trickle 细水长流 / hold 停着等。3.5.2 记下的没有 mode = hold */
+const slowMode = (c) => allSlow(c) ? c.memo.slow.mode || 'hold' : '';
+const slowHold = (c) => slowMode(c) === 'hold';
+const trickling = (c) => allSlow(c) && !slowHold(c);
+/** 又读了多少字节（只在两个都慢、没停着的时候数，量总速度用） */
+function moved(c, bytes){ if (trickling(c) && bytes > 0) c.memo.slow.moved = (c.memo.slow.moved || 0) + bytes; }
+/** 每轮末尾：这会儿几路在传、合起来多快，定 trickle 还是 hold */
+async function slowTotal(c){
+  const v = c.memo.slow, t = now(), rows = ((await (await db(c.env)).prepare("SELECT * FROM tj_req WHERE stage = 'copy' AND bat = 0 LIMIT 200").all()).results || []).map(rowOf);
+  let lanes = rows.filter(r => r.d.job).reduce((a, r) => a + costOf(r), 0);
+  for (const b of c.memo.runs || []) if (holdsVps(b) && !b.ended) lanes += Math.min(inflight(c, b, t), listed(b, b.d.live || {}, t) ? 16 : Math.max(1, (b.items || []).length));
+  const ps = Array.isArray(v.win) ? v.win : (v.win = []);
+  ps.push([t, v.moved || 0, lanes]);
+  while (ps.length > 2 && t - ps[1][0] >= LIMIT.totWin) ps.shift();
+  const a = ps[0], span = t - a[0];
+  const at = v.measAt || Math.max(...[v.webdav, v.native].map(x => (x && x.since) || 0)), long = t - at >= LIMIT.totMax;
+  if (!lanes){                                             // 没有在传的：没什么可量，照常开；量满 1 小时还没有就先当慢慢传，来了接着量
+    if (v.mode === 'measure' && long){ v.mode = 'trickle'; delete v.undAt; await clog(c, 0, '两个来源都慢，一小时里没有在传的，没法量：来了先慢慢传，边传边量'); }
+    return slowSave(c);
+  }
+  if (span < LIMIT.totWin) return slowSave(c);
+  const avg = ps.reduce((x, p) => x + p[2], 0) / ps.length, total = ((v.moved || 0) - a[1]) / (span / 1000);
+  v.total = Math.round(total); v.lanes = Math.round(avg);
+  const was = v.mode, fits = total / avg * budgetOf(c.cfg) >= LIMIT.totOk;
+  const sure = total >= LIMIT.totOk || avg >= LIMIT.totLanes && fits ? 'trickle' : avg >= LIMIT.totLanes && total < LIMIT.totHold ? 'hold' : '';
+  /* 3.5.5：说不准的从什么时候开始；满 1 小时按手上的数定 */
+  if (sure) delete v.undAt; else v.undAt = v.undAt || (was === 'measure' ? at : t);
+  const mode = sure || (t - v.undAt >= LIMIT.totMax ? fits ? 'trickle' : 'hold' : was);
+  if (mode !== 'hold') v.mode = mode;
+  else { v.mode = 'hold'; delete v.undAt; v.nextAt = t + LIMIT.srcTry; delete v.win; v.moved = 0; }
+  await slowSave(c);
+  if (v.mode !== was) await clog(c, 0, '两个来源都慢，量了 ' + Math.round(span / MIN) + ' 分钟：' + v.lanes + ' 路合起来 ' + Math.round(total / 1024) + ' KB/s → ' +
+    (v.mode === 'trickle' ? '开满了够用，慢慢传（不停、不重开）' : '开满了也不够用，停着等，每天试一次'));
+}
+const slowText = () => 'PikPak 下载太慢（像是这个月的限额到了），先停着，每天试一次，快了自己接着传';
+/** 看一眼在传的有多快。files = 还有几个文件在传；p = [上一次看的时刻, 字节]（至少 8 分钟前的）。回这会儿每个文件多快（-1 = 还说不准） */
+async function slowSee(c, src, key, files, p, bytes, left, at){
+  const t = now();
+  if (!p || t - p[0] < 8 * MIN || t - at < LIMIT.srcSee || left < 100 * 1048576) return -1;
+  const per = Math.max(0, bytes - p[1]) / ((t - p[0]) / 1000) / Math.max(1, files), v = await slowLoad(c);
+  if (per >= LIMIT.srcFast){
+    const had = (v.obs || []).some(o => o[1] === src) || v[src];
+    if (had || t - ((v.fast || {})[src] || 0) > HOUR){
+      v.obs = (v.obs || []).filter(o => o[1] !== src); v.fast = { ...(v.fast || {}), [src]: t };
+      if (v[src]) await slowClear(c, src, '在传的又快了（' + (per / 1048576).toFixed(1) + ' MB/s）'); else await slowSave(c);
+    }
+  } else if (per < LIMIT.srcSlow && !v[src] && !(t - (v.other || 0) < DAY)){
+    const keys = Array.from({ length: clamp(files, 1, 3) }, (_, i) => key + '#' + i), old = (v.obs || []).filter(o => t - o[0] < DAY && !(o[1] === src && keys.includes(o[2])));
+    const fresh = keys.some(k => !(v.obs || []).some(o => o[1] === src && o[2] === k));
+    v.obs = old.concat(keys.map(k => [t, src, k, Math.round(per)])).slice(-40);
+    const n = v.obs.filter(o => o[1] === src).length;
+    if (n >= 3 || n >= 2 && t - ((v.fast || {})[src] || 0) > 6 * HOUR){ v.ask = src; delete v.askApps; }
+    /* 3.5.6：关联应用的额度到了：一部慢就去掐表核（半小时最多一次） */
+    else if (!v.ask && t - (v.appsAt || 0) > 30 * MIN && await appsOver(c)){ v.ask = src; v.askApps = 1; v.appsAt = t; }
+    if (fresh || v.ask) await slowSave(c);
+  }
+  return per;
+}
+/** 原生接口这会儿快不快：pikpak-probe 读 2 MB，自己掐表（限到 100 KB/s 的要 10 秒以上才读得到 1 MB）。回 'fast' / 'slow' / ''（说不准） */
+async function slowProbe(c){
+  if (depOpenUntil(c, 'vps') || c.n > c.max - 4 || !(await tfCaps(c)).probe) return '';
+  const rows = ((await (await db(c.env)).prepare("SELECT * FROM tj_req WHERE stage IN ('ready', 'copy', 'verify') ORDER BY id DESC LIMIT 60").all()).results || []).map(rowOf)
+    .filter(r => r.d.item && r.d.kind && !acctMoved(c, r)).sort((a, b) => (b.d.kind === 'file') - (a.d.kind === 'file'));      // 单个大文件的先：文件夹会挑最小的，太小掐不准
+  if (!rows.length) return '';
+  const t = now();
+  let j;
+  try { j = await tf(c, 'pikpak-probe', withSub(rows[0], { item: rows[0].d.item, kind: rows[0].d.kind }), 60000); }
+  catch (e){ if (e.budget) throw e; return ''; }
+  if (PK_TRAFFIC.test(String(j.error || ''))){ await pkTrafficMark(c, j.error, 'rclone'); return ''; }
+  const ms = now() - t, b = Number(j.bytes) || 0;
+  return !j.ok ? '' : ms < 8000 && b >= 1048576 ? 'fast' : ms >= 10000 && b < 2.1e6 ? 'slow' : '';
+}
+/** 3.5.6 这个月「关联应用」的用量（跨月了、没给、上限是 0 = null）。over = 到上限了 */
+const APPS_FULL = 0.98, APPS_FREE = 1.3;
+function appsNow(q, t){
+  const a = q && q.apps;
+  return a && a.limit > 0 && a.used >= 0 && a.at > 0 && !newMonth(a.at, t) ? a : null;
+}
+/** 3.5.11 这个数还是上个月的（进了新的北京月，没比上个月最后一次少一成过）。上个月本来就没怎么用（不到一成）的看不出来，不算 */
+function appsStale(q, t){
+  const a = q && q.apps, p = q && q.appsPrev, m = bjMonth(t);
+  if (!(a && a.at > 0 && bjMonth(a.at) === m && a.limit > 0)) return false;
+  return !!(p && p.m < m && p.used >= a.limit * 0.1 && q.appsFell !== m && a.used >= p.used * 0.9);
+}
+async function appsOver(c){
+  if (c.memo.quota === undefined) c.memo.quota = await kvGet(c.env, 'pk:quota').catch(() => null);
+  const a = appsNow(c.memo.quota, now());
+  return a && a.used >= a.limit * APPS_FULL && !appsStale(c.memo.quota, now()) ? a : null;
+}
+const appsWhy = (a, until) => { const d = new Date(until); return '关联应用（rclone、WebDAV）这个月的 ' + tb(a.limit) + ' T 用完了，PikPak 会慢到 ' + (d.getUTCMonth() + 1) + ' 月 ' + d.getUTCDate() + ' 日'; };
+async function slowMark(c, src, why, cause){
+  const v = await slowLoad(c), t = now();
+  if (v[src]) return;
+  v[src] = { since: t }; v.until = nextMonth(t); v.why = why; v.cause = cause || ''; v.nextAt = t + LIMIT.srcTry; v.obs = (v.obs || []).filter(o => o[1] !== src);
+  await slowSave(c);
+  if (allSlow(c)){
+    /* 3.5.4：先不停：照常开几路，量一量合起来多快 */
+    v.mode = 'measure'; v.measAt = t; delete v.undAt; v.win = []; v.moved = 0; v.total = 0; await slowSave(c);
+    await kvDel(c.env, 'pk:rel'); c.memo.rel = null;
+    await (await db(c.env)).prepare(`UPDATE tj_req SET next = ?, data = json_remove(data, '$.wait', '$.restUntil') WHERE stage IN ('ready', 'copy') AND json_valid(data) AND json_extract(data, '$.wait') IN ('release', 'crawl')`).bind(t).run();
+  } else await (await db(c.env)).prepare(`UPDATE tj_req SET next = ?, data = json_remove(data, '$.restUntil') WHERE stage = 'copy' AND json_valid(data) AND json_extract(data, '$.wait') = 'crawl'`).bind(t).run();      // 限速歇着的不用歇了：换个来源就快
+  await clog(c, 0, '来源变慢：' + SRC_NAME[src] + ' ' + why + '。' + (allSlow(c) ? '两个来源都慢：先照常开几路，量一量合起来多快' : '新的都改走' + SRC_NAME[src === 'webdav' ? 'native' : 'webdav']) + '，最迟下月 1 日重新算');
+}
+/** 这个来源好了（src = 'all'：两个都不算了）。之前两个都慢、停着的：分批放行 */
+async function slowClear(c, src, why){
+  const v = await slowLoad(c), was = slowHold(c);
+  if (!v.webdav && !v.native) return;
+  if (src === 'all'){ v.webdav = 0; v.native = 0; } else v[src] = 0;
+  v.obs = []; delete v.ask; delete v.tryId;
+  if (!v.webdav && !v.native) delete v.cause;
+  for (const k of ['mode', 'measAt', 'undAt', 'win', 'moved', 'total', 'lanes']) delete v[k];
+  await slowSave(c);
+  await clog(c, 0, '来源不慢了：' + (src === 'all' ? '两个都重新算' : SRC_NAME[src]) + '（' + why + '）');
+  if (was){ await flush(c); await relStart(c.env, 'slow', true); }
+}
+/** 每轮末尾：到了下月 1 日作废；量出来慢的核一下再记；两个都慢的每天试一次（先 0 成本的 pikpak-probe，还慢就放最小的一部走 WebDAV 去试） */
+async function slowStep(c){
+  const v = await slowLoad(c), t = now();
+  if (await pkTraffic(c)) return;                          // 流量用完：本来就停着
+  if ((v.webdav || v.native) && t >= v.until) return slowClear(c, 'all', '到下个月了');
+  /* 3.5.6：因为关联应用用完记的，后来又有额度了（买了加量、重置了） */
+  if (v.cause === 'apps' && (v.webdav || v.native)){
+    await appsOver(c);
+    const a = appsNow(c.memo.quota, t), since = Math.max(...[v.webdav, v.native].map(x => (x && x.since) || 0));
+    if (a && a.at > since && a.used < a.limit * 0.9) return slowClear(c, 'all', '关联应用又有额度了（' + tb(a.used) + ' / ' + tb(a.limit) + ' TB）');
+  }
+  if (v.ask){
+    const src = v.ask, ob = (v.obs || []).filter(o => o[1] === src), sp = Math.max(0, ...ob.map(o => o[3]));
+    const why = '一天里 ' + new Set(ob.map(o => o[2])).size + ' 个文件都不到 ' + Math.max(1, Math.round(sp / 1024)) + ' KB/s';
+    const k = await slowProbe(c), only = v.askApps, over = k === 'slow' ? await appsOver(c) : null;
+    delete v.ask; delete v.askApps;
+    if (only && !over) return slowSave(c);                 // 只有一部慢、掐表不慢（说不准）：不认，照老规矩接着攒
+    if (src === 'native' && k === 'fast'){
+      /* 原生接口读得快、传着却慢：慢在 VPS 往 Dropbox 那一段，换来源没用；WebDAV 的记号也多半冤枉 */
+      v.other = t; v.obs = []; const w = v.webdav; v.webdav = 0;
+      await slowSave(c);
+      return clog(c, 0, '传得慢，但是 PikPak 原生接口读得快：慢在 VPS / Dropbox 那头，不换来源' + (w ? '，收掉 WebDAV 变慢的记号' : ''));
+    }
+    const say = over ? appsWhy(over, nextMonth(t)) : '', cause = over ? 'apps' : '';
+    await slowMark(c, src, say || why, cause);
+    if (src === 'webdav' && k === 'slow') await slowMark(c, 'native', say || '读 2 MB 要 10 秒以上', cause);
+    return;
+  }
+  if (trickling(c)) await slowTotal(c);
+  if (!v.native || t < (v.nextAt || 0)) return;
+  v.nextAt = t + LIMIT.srcTry; v.probeAt = t;
+  if (await slowProbe(c) === 'fast'){ await slowSave(c); return slowClear(c, 'native', '试着读了一下，快了'); }
+  if (slowHold(c)){
+    const rows = ((await (await db(c.env)).prepare("SELECT * FROM tj_req WHERE stage = 'copy' AND bat = 0 AND json_valid(data) AND COALESCE(json_extract(data, '$.job'), 0) = 0 LIMIT 100").all()).results || []).map(rowOf)
+      .concat(((await (await db(c.env)).prepare("SELECT * FROM tj_req WHERE stage = 'ready' LIMIT 200").all()).results || []).map(rowOf)).filter(r => relWaits(r) && !acctMoved(c, r) && r.d.tag !== undefined && estBytes(r) > 300 * 1048576);
+    const r = rows.sort((a, b) => estBytes(a) - estBytes(b))[0];
+    if (r){
+      v.tryId = r.id;
+      if (r.stage === 'ready') go(r, 'copy', '试一下来源快了没有');
+      delete r.d.wait; r.d.fromPk = 0; r.d.webTried = 1; r.next = t;
+      c.pending.push(r);
+      await clog(c, r.id, '拿这一部去试 WebDAV 快了没有');
+    }
+  }
+  await slowSave(c);
+}
+/** 开传输之前定来源：想走的那个慢、另一个不慢就换。回 false = 要等（两个都慢；只剩的那个这会儿走不了） */
+async function slowPick(c, r){
+  const v = await slowLoad(c);
+  if (allSlow(c)) return !slowHold(c) || v.tryId === r.id;      // 3.5.4：慢慢传的时候不换来源
+  if (isSlow(c, 'webdav') && !noWeb(c) && !r.d.fromPk){ r.d.fromPk = 1; r.d.redo = 1; await clog(c, r.id, 'WebDAV 这阵子慢，改走原生接口（已经传过去的按大小认）'); }
+  else if (isSlow(c, 'native') && r.d.fromPk && !r.d.webBad){ r.d.fromPk = 0; r.d.webTried = 1; await clog(c, r.id, '原生接口这阵子慢，改走 WebDAV（已经传过去的按大小认）'); }
+  return true;
+}
+/** 在传的这个来源慢了：'switch' = 停掉换另一个，'hold' = 停掉等着，'' = 接着传（没慢、快传完了） */
+function slowAct(c, src, per, left){
+  if (per < 0 || per >= LIMIT.srcSlow || !isSlow(c, src) || left / Math.max(per, 1) < 3600) return '';
+  return allSlow(c) ? slowHold(c) ? 'hold' : '' : 'switch';
+}
+/** 这一条（不给 = 批量）现在能不能传：回不能传的原因，空 = 能。
+    overTraffic = 'webdav'：走 WebDAV 的照传；要走原生接口的先改走 WebDAV 试一次，WebDAV 也打不开的等恢复 */
+async function trafficHold(c, r){
+  const v = await pkTraffic(c);
+  if (!v){ await slowLoad(c); return slowHold(c) && !(r && r.id && c.memo.slow.tryId === r.id) ? slowText() : ''; }      // 3.5.2
+  await slowLoad(c);
+  if (c.cfg.overTraffic === 'webdav' && !v.web && !noWeb(c)){
+    if (!r || !r.d.fromPk) return '';
+    if (!r.d.webTried){
+      r.d.webTried = 1; r.d.fromPk = 0;
+      await clog(c, r.id, '原生接口的下载流量用完了：改走 WebDAV 传（已经传过去的按大小认，不重传）');
+      return '';
+    }
+  }
+  return trafficText(v);
+}
+const holdText = (c) => '传输先停着：' + c.cfg.copyHold.why;
+function trafficWait(c, r){
+  const over = c.memo.pkt && c.memo.pkt.at && !c.memo.pkt.off;
+  r.d.wait = over ? 'pktraffic' : 'pkslow';
+  r.note = over ? trafficText(c.memo.pkt) : slowText();
+  r.next = now() + LIMIT.trafficPark;
+}
+/* ── 3.4.3 分批放行：流量刚恢复 / 刚换账号，几十部一起开传会压垮 VPS（1 核 1 GB），也可能一下又把流量用完 ──
+   pk:rel = { at, why: 'traffic' | 'acct', phase: 'probe' | 'few' | 'open', since 这一档从什么时候开始 }。
+   管的是「新开的传输」：没进批量的单个传输（copy、没作业）、等待凑批的（ready）。在等空间、限速歇着、等人机验证这些的不排，免得占着名额 */
+const REL_OUT = new Set(['space', 'crawl', 'burn', 'auth', 'pkverify', 'copyhold']);
+const relWaits = (r) => (r.stage === 'ready' || r.stage === 'copy' && !r.d.job && !r.d.batch) && !!r.d.item && !REL_OUT.has(r.d.wait) && !(r.d.restUntil > now());
+/** 有人请求的：申请人里有不是 admin 的，或者站长手动加的（d.hand，3.5.10）。自动拉片、补缺的季申请人也是 admin，不带 hand */
+const byUser = (r) => r.d.hand === 1 || (r.users || []).some(u => u && u !== 'admin');
+/** 先后：有人请求的 → 小的（不知道多大的当 20 GB）→ 先来的 */
+const relSort = (rows) => rows.sort((a, b) => byUser(b) - byUser(a) || (estBytes(a) || 20 * 1073741824) - (estBytes(b) || 20 * 1073741824) || (a.created || 0) - (b.created || 0) || a.id - b.id);
+/** 这一档最多在传几部。fresh = 放行以后开的：从最早的那部开传算起，每 15 分钟没动静多放一部（还没开传的不算时间：重推、下载可能要几个小时） */
+const relAt = (r) => Number(r.d.job ? r.d.cstart : r.since) || 0;
+function relCap(rel, cfg, fresh){
+  if (rel.phase === 'open') return budgetOf(cfg);
+  const t0 = fresh.length ? Math.max(rel.since, Math.min(...fresh.map(relAt))) : now();
+  return Math.min(1 + LIMIT.relFew, budgetOf(cfg), (rel.phase === 'few' ? 1 + LIMIT.relFew : 1) + Math.floor((now() - t0) / LIMIT.relNudge));
+}
+/** 立起来：等流量的改成等放行，旧账号上的叫醒；wake = 原来在等流量 */
+async function relStart(env, why, wake){
+  const t = now(), d = await db(env);
+  await kvPut(env, 'pk:rel', { at: t, why, phase: 'probe', since: t });
+  await d.prepare(`UPDATE tj_req SET next = ?, data = CASE WHEN stage IN ('ready', 'copy') THEN json_set(data, '$.wait', 'release') ELSE data END,
+      note = CASE WHEN stage IN ('ready', 'copy') THEN ? ELSE note END
+      WHERE stage IN ('clean', 'check', 'rename', 'ready', 'copy', 'verify', 'download') AND json_valid(data) AND json_extract(data, '$.wait') IN ('pktraffic', 'pkslow')`)
+    .bind(t, relText(why)).run();
+  if (why === 'acct') await d.prepare(`UPDATE tj_req SET next = ? WHERE stage IN ('download', 'clean', 'check', 'rename', 'ready', 'copy') AND bat = 0`).bind(t).run();
+}
+const relText = (why, ahead) => (why === 'acct' ? '换了 PikPak 账号' : why === 'slow' ? 'PikPak 下载又快了' : 'PikPak 流量恢复了') + '，排队放行' + (ahead == null ? '' : ahead > 0 ? '：前面还有 ' + ahead + ' 部' : '：下一个就是它');
+/** 每轮开头读一次：在放行的话把排队的、在传的数出来；轮到的单个传输叫醒（ready 的由凑批那一步挑） */
+/* ── 3.5.10 关联应用（rclone、WebDAV）每个月 1 T 的额度要是当真：攒着的自动拉片 1 日当天就能用光，之后有人请求的要等到下个月。
+   所以自动拉片一个月最多用到 75%，剩下的留给有人请求的；月底最后 6 天没用完的再给它们。有人请求的不受这道闸管，只占数。
+   算不准的（没读到额度、数字不对）一律当没有这道闸 ── */
+const APPS_KEEP = 0.75, APPS_TAIL = 6 * DAY, EST0 = 20 * 1073741824;
+const APPS_TEXT = '关联应用的额度先留给有人请求的，月底最后 6 天再传';
+const bjMonth = (t) => monthOf(t + 8 * HOUR);           // 只按北京月：UTC 月初再算一次的话，北京 0 点清零的那种会在 8 点把用量当 0、全放出去
+/** 自动拉片这个月还能用多少字节（Infinity = 不管） */
+async function autoRoom(c){
+  try {
+    const q = await kvGet(c.env, 'pk:quota'), a = q && q.apps, t = now(), num = (x) => typeof x === 'number' && Number.isFinite(x);
+    if (!a || !num(a.limit) || !num(a.used) || !num(a.at) || !(a.limit >= 10 * 1073741824) || a.used < 0 || !(a.at > 0) || a.at > t + HOUR) return Infinity;      // 上限小得离谱：算不准
+    /* 3.5.12：手上还是上个月的数、过了一天没读到新的：放开。是这个月的就一直按它拦（同一个月只增不减，接口坏了也不放） */
+    if (t - a.at > DAY && (bjMonth(a.at) !== bjMonth(t) || appsStale(q, t))) return Infinity;
+    const d = new Date(t + 8 * HOUR), month0 = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1) - 8 * HOUR;
+    /* 3.5.11：还没读到这个月的数（跨月了没再读；读到的还是上个月的、又超过 1.3 倍）：用量当 0，这个月开的、传完的从月初数起。
+       上个月没超那么多、还没清的照读到的算：额度真的还没回来，自动的等它清 */
+    const same = bjMonth(a.at) === bjMonth(t) && !(a.used > a.limit * APPS_FREE && appsStale(q, t));
+    if (same && a.used > a.limit * APPS_FREE && !c.memo.slow.webdav && !c.memo.slow.native && !(c.memo.slow.obs || []).some(o => t - o[0] < DAY)) return Infinity;      // 超了没变慢：这个月没真的限
+    if (Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1) - 8 * HOUR - t < APPS_TAIL) return Infinity;
+    const rows = ((await (await db(c.env)).prepare(`SELECT * FROM tj_req WHERE stage = 'copy' UNION ALL SELECT * FROM tj_req INDEXED BY tj_req_stage
+        WHERE stage IN ('verify', 'purge', 'release', 'done') AND since >= ?`).bind(month0).all()).results || []).map(rowOf);
+    /* 读额度以后传完的、还在传的没算进 used，都整部算。片库里本来就有的没传过，不算 */
+    /* own = 这个月从头数的一共。3.5.12：看到用量掉下来了就从那一刻数起（之前传的用的是上个月的额度；掉下来到读到之间的在 used 里）。
+       没看到掉下来的照北京月初。那一刻以前就开了的不算进 own：之后读的那截在 used 里，整部算会白压几百 GB */
+    const from = same && q.appsFell === bjMonth(t) && q.appsFellAt >= month0 ? q.appsFellAt : month0;
+    const began = new Map(from > month0 ? ((await (await db(c.env)).prepare('SELECT id, data FROM tj_batch WHERE updated >= ?').bind(month0).all()).results || []).map(x => { try { return [x.id, Number(JSON.parse(x.data).started) || 0]; } catch { return [x.id, 0]; } }) : []);
+    const startOf = (r) => (r.bat && began.get(r.bat)) || Number(r.d.cstart) || r.since || 0;
+    let out = 0, own = 0;
+    for (const r of rows){
+      if (r.stage === 'copy' ? !(r.d.job || r.d.batch) : r.d.dup === 1) continue;
+      const b = estBytes(r) || EST0;
+      if (from === month0 || startOf(r) >= from) own += b;
+      if (r.stage === 'copy' || r.since >= a.at) out += b;      // 在传的整部算：用量一小时才读一次，按进度扣的话这中间会凭空多出额度
+    }
+    const left = a.limit * APPS_KEEP - Math.max(own, same ? a.used + out : 0);
+    return Number.isFinite(left) ? left : Infinity;
+  } catch (e){ console.error('自动拉片的额度没算成，当没有这道闸：', e && e.message); return Infinity; }
+}
+/** 排好序的逐条过：有人请求的都要、只减额度；自动的放得下才要。剩下的额度记在 c.memo.autoRest */
+function autoFit(c, rows){
+  if (!(c.memo.autoLeft < Infinity)) return rows;
+  let left = c.memo.autoLeft;
+  const ok = rows.filter(r => { const b = estBytes(r) || EST0; if (!byUser(r) && b > left) return false; left -= b; return true; });
+  c.memo.autoRest = left;
+  return ok;
+}
+/** 这一部现在能不能开：这一轮开头一起排过的看排没排上；后来的（刚清洗好、刚歇完）看还剩不剩 */
+function autoOk(c, r){
+  if (byUser(r) || !(c.memo.autoLeft < Infinity)) return true;
+  const m = c.memo.autoSeen;
+  return m && m.has(r.id) ? m.get(r.id) : (estBytes(r) || EST0) <= (c.memo.autoRest ?? c.memo.autoLeft);
+}
+function autoHold(r){ r.d.wait = 'appshold'; r.note = APPS_TEXT; r.next = now() + 10 * MIN; }
+/** 又轮到了：在这儿等的几个星期不算「这一步待太久」 */
+function autoFree(r){ if (r.d.wait === 'appshold'){ delete r.d.wait; r.since = now(); } }
+async function relLoad(c){
+  const rel = await kvGet(c.env, 'pk:rel').catch(() => null);
+  c.memo.rel = null;
+  await slowLoad(c);
+  /* 3.5.4：慢慢传的时候单个传输可以开满并行数（平时最多 vpsSlots 个） */
+  if (trickling(c)) c.slots.vps.max = budgetOf(c.cfg);
+  c.memo.autoLeft = await autoRoom(c);
+  if (c.memo.autoLeft < Infinity){
+    const all = relSort((((await (await db(c.env)).prepare(`SELECT * FROM tj_req WHERE stage IN ('ready', 'copy')`).all()).results || []).map(rowOf)).filter(r => relWaits(r) && !acctMoved(c, r)));
+    const ok = new Set(autoFit(c, all).map(r => r.id));
+    c.memo.autoSeen = new Map(all.map(r => [r.id, ok.has(r.id)]));
+  }
+  if (!rel || !rel.at || await pkTraffic(c) || allSlow(c)) return;
+  const d = await db(c.env);
+  const rows = ((await d.prepare(`SELECT * FROM tj_req WHERE stage IN ('ready', 'copy') ORDER BY id LIMIT 400`).all()).results || []).map(rowOf);
+  const moved = (await d.prepare(`SELECT COUNT(*) AS n FROM tj_req WHERE stage IN ('queued', 'download', 'clean', 'check', 'rename') AND json_valid(data)
+      AND (json_extract(data, '$.again') IS NOT NULL OR json_extract(data, '$.acct') != ?)`).bind(acctOf(c.cfg)).first() || {}).n || 0;
+  const wait = relSort(rows.filter(r => relWaits(r) && !acctMoved(c, r) && autoOk(c, r)));
+  /* 试的时候只数放行以后开的（以前就在传的不算）；放开以后数全部在传的 */
+  const run = rows.filter(r => r.stage === 'copy' && (r.d.job || r.d.batch)), fresh = run.filter(r => relAt(r) >= rel.at);
+  const m = c.memo.rel = { ...rel, wait, run: run.length, fresh: fresh.length, cap0: relCap(rel, c.cfg, fresh) };
+  if (rel.phase === 'open' && !wait.some(r => r.d.wait === 'release') && !rows.some(r => acctMoved(c, r)) && !moved){
+    await kvDel(c.env, 'pk:rel'); c.memo.rel = null;
+    return clog(c, 0, '分批放行完了，照平常的规矩传');
+  }
+  const go1 = wait.slice(0, relRoom(c)).filter(r => r.stage === 'copy' && r.next > now() && r.d.wait === 'release').map(r => r.id);
+  if (go1.length) await d.prepare('UPDATE tj_req SET next = ? WHERE id IN (SELECT value FROM json_each(?))').bind(now(), JSON.stringify(go1)).run();
+}
+/** 还能新开几部（不在放行 = 不限） */
+function relRoom(c){
+  const m = c.memo.rel;
+  return m ? Math.max(0, (m.phase === 'open' ? budgetOf(c.cfg) - m.run : m.cap0 - m.fresh)) : Infinity;
+}
+/** 单个传输轮到了没有。回前面还有几部，-1 = 轮到了 */
+function relAhead(c, r){
+  if (!c.memo.rel) return -1;
+  const i = c.memo.rel.wait.findIndex(x => x.id === r.id), n = i < 0 ? c.memo.rel.wait.length : i;
+  return n < relRoom(c) ? -1 : n;
+}
+/** 开了一部 / 一批：从排队的里拿掉，占上名额 */
+function relTook(c, ids){
+  const m = c.memo.rel;
+  if (!m) return;
+  m.wait = m.wait.filter(x => !ids.includes(x.id)); m.run += ids.length; m.fresh += ids.length;
+}
+/** 放行以后开的那些读到东西了（没报流量用完）：往下一档走。from = 这个作业什么时候开的 */
+async function relProof(c, bytes, done, from){
+  const m = c.memo.rel;
+  if (!m || m.phase === 'open' || !(from >= m.since) || !(done && bytes > 0 || bytes >= LIMIT.relProof)) return;
+  m.phase = m.phase === 'probe' ? 'few' : 'open'; m.since = now(); m.cap0 = Math.min(1 + LIMIT.relFew, budgetOf(c.cfg));
+  await kvPut(c.env, 'pk:rel', { at: m.at, why: m.why, phase: m.phase, since: m.since }).catch(() => {});
+  await clog(c, 0, '分批放行：读到 ' + gb(bytes) + '，流量没再报用完，' + (m.phase === 'few' ? '再放 ' + LIMIT.relFew + ' 部' : '接下来在传的不超过 ' + budgetOf(c.cfg) + ' 部，空出来就补') + '（还有 ' + m.wait.length + ' 部在排）');
+}
+function relWait(c, r, ahead){
+  r.d.wait = 'release'; r.note = relText(c.memo.rel.why, ahead); r.next = now() + 10 * MIN;
+}
+/** 不花流量地试一下：找一个还在 PikPak 上的视频，问它的详情（流量用完时就是这一下报错）。回 'ok' / 'over' / 'error' / ''（没有能问的） */
+async function trafficAsk(c, rows){
+  if (!c.cfg.pkUser || !c.cfg.pkPass) return '';
+  for (const r of rows.filter(x => x.d.file).slice(0, 3)){
+    try {
+      let id = r.d.file;
+      if (r.src === 'tv' || r.d.kind === 'dir'){
+        const f = (await pkChildren(c, id)).find(x => x.kind !== 'drive#folder' && VIDEO_RE.test(x.name || ''));
+        if (!f) continue;
+        id = f.id;
+      }
+      const f = await pkCall(c, 'GET', '/drive/v1/files/' + encodeURIComponent(id), { q: { thumbnail_size: 'SIZE_SMALL' } });
+      if (f.kind === 'drive#folder' || f.trashed) continue;
+      return 'ok';
+    } catch (e){
+      if (e.budget) throw e;
+      if (e.traffic) return 'over';
+      if (e.notFound || e.status === 404) continue;
+      return 'error';
+    }
+  }
+  return '';
+}
+const monthOf = (t) => { const d = new Date(t); return d.getUTCFullYear() * 12 + d.getUTCMonth(); };
+/** 跨月了没有：PikPak 按哪个时区算不知道，UTC 和北京时间的月初都算 */
+const newMonth = (a, b) => monthOf(a) !== monthOf(b) || monthOf(a + 8 * HOUR) !== monthOf(b + 8 * HOUR);
+/** 3.5.11 月初那 3 小时（北京、UTC 的 1 日 0 点起）：清零常常晚几秒、几分钟，30 分钟就再探一次，不照老间隔等 6 小时。先问的是视频详情，不花流量 */
+const monthEdge = (t) => [0, 8 * HOUR].some(z => { const d = new Date(t + z); return t + z - Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1) < 3 * HOUR; });
+/** 北京 1–3 日也可能才清零：最多隔 2 小时 */
+const probeGap = (n, t) => Math.min(extGap(n), monthEdge(t) ? 30 * MIN : new Date(t + 8 * HOUR).getUTCDate() <= 3 ? 2 * HOUR : Infinity);
+/** 流量用完的时候定时探（每轮末尾）。最省流量的先来：
+    1. 问一个视频的详情（0 流量）：还报用完 = 没恢复；
+    2. rclone 报的、或者没有能问的：再用传输的 pikpak-probe 读 2 MB 确认（rclone 登的可能不是同一个账号）；
+    3. 两样都没法用：看额度接口；还不行就放开让一部去试（又报用完的话间隔接着往上数）
+    恢复了：清掉、叫醒等着的 */
+async function trafficStep(c){
+  const v = await pkTraffic(c), t = now();
+  if (!v) return '';
+  const seen = v.probeAt || v.at;
+  if (t < (v.nextAt || 0) && !newMonth(seen, t) && !(v.resetAt > 0 && v.resetAt <= t && seen < v.resetAt)) return '';
+  if (c.n > c.max - 8) return '';
+  const rows = ((await (await db(c.env)).prepare("SELECT * FROM tj_req WHERE stage IN ('clean', 'ready', 'copy', 'verify') ORDER BY next ASC LIMIT 200").all()).results || []).map(rowOf);
+  /* 3.4.5：旧账号上的在新账号上是 404，拿来探只会一直探不通：跳过；剩下的一条都没有 = 换过账号，直接当恢复，先放一部去试 */
+  const all = rows.length;
+  for (let i = rows.length - 1; i >= 0; i--) if (acctMoved(c, rows[i])) rows.splice(i, 1);
+  let k = all && !rows.length ? 'ok' : await trafficAsk(c, rows);
+  if (rows.length && (k === 'ok' && v.src === 'rclone' || !k || k === 'error')){
+    const r = rows.find(x => x.d.item && x.d.kind);
+    if (r && !depOpenUntil(c, 'vps') && (await tfCaps(c)).probe){
+      try {
+        const j = await tf(c, 'pikpak-probe', withSub(r, { item: r.d.item, kind: r.d.kind }), 60000);
+        if (j.ok) k = 'ok';
+        else if (PK_TRAFFIC.test(String(j.error || ''))){ await pkTrafficMark(c, j.error, 'rclone'); k = 'over'; }
+        else if (j.verify) k = 'ok';                      // 拦在人机验证 = 不是流量的事了（人机验证另有一套）
+        else k = k || 'error';
+      } catch (e){ if (e.budget) throw e; if (e.switching) return ''; k = e.traffic ? 'over' : k || 'error'; }
+    }
+  }
+  const q = await pkQuota(c, true);
+  if (!k){
+    if (q && q.src === 'pikpak' && q.limit) k = q.used < q.limit ? 'ok' : 'over';
+    else if (!rows.length) k = 'error';                   // 流水线是空的：不急，下次再说
+    else k = 'ok';
+  }
+  const n = (v.n || 0) + (monthEdge(t) ? 0 : 1), cur = c.memo.pkt;
+  if (k !== 'ok'){
+    await trafficSave(c, { ...cur, n, probeAt: t, nextAt: t + probeGap(n, t), resetAt: q ? q.resetAt || 0 : cur.resetAt || 0 });
+    return k;
+  }
+  await trafficSave(c, { off: t, since: v.since, n });
+  await trafficStamp(c);
+  await flush(c);
+  await relStart(c.env, 'traffic', true);
+  await clog(c, 0, 'PikPak 下载流量恢复了（停了约 ' + durText(t - v.since) + '）：先放 1 部去试，没再报用完就分批接着传；因为它判失败的分批放回去');
+  return 'ok';
+}
+/** PikPak 的流量额度：GET /vip/v1/quantity/list?type=transfer。官方没有文档，字段名按几种常见写法认，认不出来就把数字原样留在 raw 里，
+    用这个月传完的字节顶上（src: 'own'，偏小：重读、别处下载的不算）。问不到不算出错 */
+function quotaPick(o){
+  if (!o || typeof o !== 'object') return null;
+  const get = (ks) => { for (const k of ks) if (o[k] != null && o[k] !== '' && Number.isFinite(Number(o[k]))) return Number(o[k]); return null; };
+  const limit = get(['total_assets', 'total', 'limit', 'quota', 'total_size', 'max']);
+  let used = get(['used', 'used_assets', 'usage', 'used_size', 'assets']);
+  const left = get(['remain', 'remaining', 'left', 'available', 'surplus']);
+  if (used == null && left != null && limit) used = limit - left;
+  return limit > 0 && used != null && used >= 0 ? { used, limit } : null;
+}
+function quotaTime(...os){
+  for (const o of os) if (o && typeof o === 'object') for (const k of ['reset_time', 'expire_time', 'expires_time', 'expire_at', 'end_time']){
+    const x = o[k]; if (!x) continue;
+    const n = Number(x), t = n > 0 ? (n < 1e12 ? n * 1000 : n) : Date.parse(x);
+    if (t > now() && t < now() + 400 * DAY) return t;
+  }
+  return 0;
+}
+/** 3.5.3 「关联应用」各用了多少（apps_summary、clients）：结构还没见过，先存一份看。只留数字、布尔、时间和应用名 / 类型这几种字段里的短文字；
+    名字像 id、口令、邮箱、用户、设备的字段整个去掉，别的字段里的文字一律不留 */
+const APP_DROP = /id$|^id|_id|token|secret|pass|mail|user|account|phone|device|avatar|icon|url|link|ip$|^ip|sub$|sign|key/i;
+const APP_TEXT = /^(name|app_?name|client_?name|title|label|type|kind|category|status|platform|unit|period|.*(time|date|_at))$/i;
+function appsClean(x, k, depth){
+  if (x == null || depth > 6) return undefined;
+  if (typeof x === 'boolean') return x;
+  if (typeof x === 'number') return Math.abs(x) < 1e16 ? x : undefined;
+  if (typeof x === 'string'){
+    if (/^-?\d{1,15}(\.\d+)?$/.test(x)) return x;
+    return APP_TEXT.test(k) && x.length <= 60 && !/@|[A-Za-z0-9_-]{24,}|\d{7,}/.test(x.replace(/^\d{4}-\d\d-\d\dT?.*$/, '')) ? x : undefined;
+  }
+  if (Array.isArray(x)) return x.slice(0, 30).map(y => appsClean(y, k, depth + 1)).filter(y => y !== undefined);
+  const o = {};
+  /* 键本身也可能是编号 / 邮箱（按用户、应用编号分的）：换成 #1、#2 */
+  let i = 0;
+  for (const [q, y] of Object.entries(x)){
+    if (APP_DROP.test(q)) continue;
+    const v = appsClean(y, q, depth + 1);
+    if (v !== undefined) o[/^[a-z][a-z_]{0,30}$/.test(q) ? q : '#' + (++i)] = v;
+  }
+  return o;
+}
+async function pkQuota(c, force){
+  if (!c.cfg.pkUser || !c.cfg.pkPass) return null;
+  const old = (await kvGet(c.env, 'pk:quota').catch(() => null)) || {}, t = now();
+  if (!force && t - (old.tryAt || 0) < LIMIT.quotaEvery) return old;
+  if (c.n > c.max - 5 || depOpenUntil(c, 'pikpak')) return old;
+  const v = { ...old, tryAt: t };
+  let dl = null;
+  try {
+    const j = await pkCall(c, 'GET', '/vip/v1/quantity/list', { q: { type: 'transfer', limit: 200 }, soft: 1 });
+    /* 线上 12-21：transfer.download = { info: '', total_assets: 0, assets: 0 }：挨个找有数的那一层（上限是 0 = 没给） */
+    const boxes = [j.transfer, j.base, j.data, j].filter(x => x && typeof x === 'object' && x.download && typeof x.download === 'object');
+    const box = boxes.find(x => quotaPick(x.download)) || boxes[0] || {};
+    dl = quotaPick(box.download);
+    const reset = dl ? quotaTime(box.download) : 0, end = quotaTime(box, j.base, j);      // 外层的到期时间多半是会员的，不当成重置
+    v.offline = quotaPick(box.offline); v.upload = quotaPick(box.upload);
+    v.resetAt = reset && reset < t + 35 * DAY ? reset : 0;
+    v.expireAt = end;
+    v.raw = JSON.stringify({ keys: Object.keys(j), ...Object.fromEntries(['transfer', 'base', 'data'].filter(k => j[k] && j[k].download).map(k => [k, j[k].download])) }).slice(0, 500);
+    /* 3.5.6 */
+    const ap = quotaPick(j.apps_summary && j.apps_summary.download);
+    if (ap) v.apps = { used: ap.used, limit: ap.limit, at: t }; else delete v.apps;
+    /* 3.5.11：进了新的北京月：记住上个月最后一次读到多少（appsPrev），这个月掉下来过没有（appsFell = 哪个月）。它清得可能比总流量晚 */
+    const last = old.appsLast || (old.apps && old.apps.at > 0 ? { used: old.apps.used, at: old.apps.at } : null);
+    if (ap){
+      if (last && bjMonth(last.at) !== bjMonth(t)) v.appsPrev = { used: last.used, m: bjMonth(last.at) };
+      if (v.appsPrev && ap.used < v.appsPrev.used * 0.9 && v.appsFell !== bjMonth(t)){ v.appsFell = bjMonth(t); v.appsFellAt = t; }      // appsFellAt（3.5.12）= 头一次读到掉下来
+      v.appsLast = { used: ap.used, at: t };
+    }
+    const apps = appsClean({ apps_summary: j.apps_summary, clients: j.clients }, '', 0);
+    v.appsRaw = Object.keys(apps).length ? JSON.stringify(apps).slice(0, 1500) : '';
+    delete v.err;
+  } catch (e){ if (e.budget) throw e; v.err = String((e && e.message) || e).slice(0, 160); }
+  const mark = await pkTraffic(c);
+  /* 接口说没用完、下载却报用完 = 字段认错了（或者不是同一个数）：信报错里的数 */
+  if (dl && mark && mark.used && dl.used < mark.limit * 0.98) dl = null;
+  if (dl){ v.src = 'pikpak'; v.used = dl.used; v.limit = dl.limit; v.at = t; }
+  else if (mark && mark.used){ v.src = 'error'; v.used = mark.used; v.limit = mark.limit; v.at = mark.at; }
+  else {
+    const m0 = new Date(t), from = Date.UTC(m0.getUTCFullYear(), m0.getUTCMonth(), 1);
+    const x = await (await db(c.env)).prepare(`SELECT SUM(CASE WHEN json_valid(data) THEN COALESCE(json_extract(data, '$.bytes'), 0) ELSE 0 END) AS b
+        FROM tj_req INDEXED BY tj_req_stage WHERE stage = 'done' AND since >= ?`).bind(from).first();
+    v.src = 'own'; v.used = Number(x && x.b) || 0; v.limit = v.limit || 0; v.at = t;
+  }
+  /* 每天用多少：最近 3 天的样本（换了来源、数字变小 = 重置了，从头记） */
+  let ss = v.ssrc === v.src && Array.isArray(v.samples) ? v.samples : [];
+  if (ss.length && ss[ss.length - 1][1] > v.used) ss = [];
+  if (!ss.length || v.at - ss[ss.length - 1][0] >= HOUR - MIN) ss = ss.concat([[v.at, v.used]]);
+  v.samples = ss.filter(x => x[0] >= t - 3 * DAY).slice(-80); v.ssrc = v.src;
+  const a = v.samples[0], b = v.samples[v.samples.length - 1];
+  v.perDay = a && b && b[0] - a[0] >= 6 * HOUR ? Math.round((b[1] - a[1]) / (b[0] - a[0]) * DAY) : 0;
+  v.fullAt = v.limit && v.used < v.limit && v.perDay > 0 ? Math.round(v.at + (v.limit - v.used) / v.perDay * DAY) : 0;
+  await kvPut(c.env, 'pk:quota', v).catch(() => {});
+  return v;
+}
+/** PikPak 剩多少空间（/drive/v1/about，不花流量）。推送前看它（stQueued），别塞满 */
+async function pkSpace(c, ask){
+  if (c.memo.pks === undefined) c.memo.pks = await kvGet(c.env, 'pk:space').catch(() => null);
+  let v = c.memo.pks;
+  if (!ask || !c.cfg.pkUser || !c.cfg.pkPass) return v;
+  const t = now(), tight = !!(await pkTraffic(c)) || (v && v.limit && v.limit - v.usage < v.limit / 4);
+  if (v && t - (v.tryAt || 0) < (tight ? 10 * MIN : LIMIT.pkSpaceEvery)) return v;
+  if (c.n > c.max - 5 || depOpenUntil(c, 'pikpak')) return v;
+  try {
+    const q = (await pkCall(c, 'GET', '/drive/v1/about', { soft: 1 })).quota || {};
+    v = { at: t, tryAt: t, limit: Number(q.limit) || 0, usage: Number(q.usage) || 0 };
+  } catch (e){ if (e.budget) throw e; v = { ...(v || {}), tryAt: t }; }
+  c.memo.pks = v;
+  await kvPut(c.env, 'pk:space', v).catch(() => {});
+  return v;
+}
+/** 推这一个规格之前看 PikPak 装不装得下（正在云下载的按还没算进用量扣掉）。回装不下的原因；不知道剩多少、一个小时以前的不拦 */
+async function pkRoom(c, mb){
+  const v = await pkSpace(c);
+  if (!(v && v.limit > 0) || now() - (v.at || 0) > HOUR) return '';
+  const need = (Number(mb) || 0) * 1048576, keep = Math.min(LIMIT.pkReserve, v.limit * 0.03);
+  const free = v.limit - v.usage - ((c.slots && c.slots.pkBytes) || 0);
+  if (need + keep > v.limit) return '';                    // 比整个网盘还大：照旧推，让它自己报
+  return free - keep >= need ? '' : 'PikPak 空间不够了（剩 ' + gb(free) + '，这一部要 ' + gb(need) + '），传走一些腾出来自己接着推';
+}
+/* ── 3.5 失败以后自己重来：原因码 → [隔多久, 怎么来] 一步一步试，用完就真放弃 ──
+   again = 从出事的那一步接着来；clean = 把 Dropbox 上没传对的那份删掉（传输只删带追踪码的）重传；next = 换下一个规格；look = 看索引里有没有新规格
+   读掉的字节（burn）接着算，不清零：重来不会绕过下载量封顶 */
+const REV = {
+  pk_traffic:   [[10 * MIN, 'again'], [6 * HOUR, 'again'], [DAY, 'again'], [3 * DAY, 'again'], [7 * DAY, 'again']],
+  dropbox_full: [[10 * MIN, 'again'], [6 * HOUR, 'again'], [DAY, 'again'], [3 * DAY, 'again'], [7 * DAY, 'again']],
+  dep:          [[10 * MIN, 'again'], [HOUR, 'again'], [6 * HOUR, 'again'], [DAY, 'again'], [3 * DAY, 'again'], [7 * DAY, 'again']],
+  vps:          [[HOUR, 'again'], [6 * HOUR, 'again'], [DAY, 'again'], [3 * DAY, 'again'], [7 * DAY, 'next']],
+  stall:        [[HOUR, 'again'], [6 * HOUR, 'again'], [DAY, 'next'], [3 * DAY, 'next']],
+  auth:         [[6 * HOUR, 'again'], [DAY, 'again'], [3 * DAY, 'again'], [7 * DAY, 'again']],
+  pk_full:      [[6 * HOUR, 'again'], [DAY, 'again'], [3 * DAY, 'again'], [7 * DAY, 'again']],
+  pk_mismatch:  [[6 * HOUR, 'again'], [DAY, 'again'], [3 * DAY, 'again'], [7 * DAY, 'again']],
+  dir_missing:  [[HOUR, 'again'], [DAY, 'next'], [3 * DAY, 'next']],
+  verify:       [[HOUR, 'clean'], [DAY, 'next'], [3 * DAY, 'next']],
+  rename:       [[HOUR, 'again'], [DAY, 'next']],
+  internal:     [[HOUR, 'again'], [DAY, 'next']],
+  other:        [[HOUR, 'again'], [DAY, 'again'], [3 * DAY, 'next']],
+  nores:        [[DAY, 'look'], [3 * DAY, 'look'], [7 * DAY, 'look'], [14 * DAY, 'look'], [14 * DAY, 'look']],
+};
+/** 用完了还不行、或者只有人能改的：一句话「要人做什么」 */
+const NEED = {
+  nores: '不用：索引里没有能下完的规格，有新帖子再请求', pk_traffic: 'PikPak 换个有流量的账号', dropbox_full: '给 Dropbox 腾空间', dep: '看哪个依赖一直连不上',
+  vps: '看 VPS 上的 rclone', stall: '看 VPS 的网速', auth: '重新授权 / 填口令（看原因里写的是哪一个）', pk_full: '给 PikPak 腾空间', pk_mismatch: '把 VPS 的 pikpak: 远端换成和请求添加一样的账号',
+  dir_missing: '看 VPS 的 rclone 能不能列出 PikPak 的 /auto', verify: '看 Dropbox 上那份为什么总对不上', rename: '看 PikPak 上那个文件夹', internal: '程序的问题，把日志发给开发', other: '看原因',
+};
+const revCode = (r) => /依赖一天都连不上/.test(r.note || '') ? 'dep' : codeOf(r);
+/** 这一条失败的什么时候自己再来：{ at（0 = 不会了）, how, n, max } */
+function nextRev(r){
+  const code = revCode(r), steps = REV[code] || REV.other, n = (r.d.revc && r.d.revc[code]) || 0;
+  const st = r.d.revEnd || (r.d.rev || 0) >= LIMIT.revTotal ? null : steps[n];
+  return { code, n, max: steps.length, at: st ? (r.d.revAt || r.since || 0) + st[0] : 0, how: st ? st[1] : '' };
+}
+/* ── 3.5.9 失败的那些每小时收拾一次 ──
+   · 3.0 以前失败的没存原因码：照说明补上存下来（以前每次现猜，直接看库的只看得到空的）
+   · 片库里已经有了的（按追踪码，别的请求传的）：标成已就绪。自己传到一半的不算（片库里那份可能就是它没传完的）
+   · 申请的账户都没了的：隔 20 小时以上两次都说没有才收起来（标成取消，面板上还能重试）；有一个问不成、有一个还在就不动 */
+async function tidyFailed(c){
+  if (c.n > c.max - 10 || !(await lease(c.env, 'tidy', HOUR - 30000))) return 0;
+  const d = await db(c.env), t = now();
+  const rows = ((await d.prepare("SELECT * FROM tj_req INDEXED BY tj_req_stage WHERE stage = 'failed' AND since >= ? ORDER BY since DESC LIMIT 200").bind(t - 90 * DAY).all()).results || []).map(rowOf);
+  let n = 0;
+  const bare = rows.filter(r => !FAIL_CODES.includes(r.d.code)), put = [];
+  for (const r of bare){ r.d.code = codeOf(r); put.push(d.prepare(`UPDATE tj_req SET ${DATA_SET}, rev = rev + 1 WHERE id = ? AND rev = ?`).bind(JSON.stringify(r.d), r.id, r.rev)); }
+  if (put.length){ const res = await d.batch(put); bare.forEach((r, i) => { if (res[i].meta && res[i].meta.changes) r.rev++; }); }
+  const clean = rows.filter(r => !r.d.cstart && !r.d.rode && !r.d.vtries && !['copy', 'verify', 'purge', 'release'].includes(r.d.lastStage)).slice(0, 40);
+  if (clean.length && c.cfg.tagNames !== false && !depOpenUntil(c, 'stream')){
+    try { const s = await streamSync(c, [], false, [], [...new Set(clean.map(tmdbKey))]); c.memo.found = { keys: new Set(clean.map(tmdbKey)), s }; }
+    catch (e){ if (e.budget) throw e; }
+    if (c.memo.found && c.memo.found.s.found) for (const r of clean){
+      if (!c.memo.found.s.found[tmdbKey(r)] || await liveOther(c.env, r)) continue;
+      const was = r.d.dup;
+      delete r.d.dup;
+      if (await libHasAlready(c, r)){ if (await saveReq(c.env, r)) n++; } else r.d.dup = was;
+    }
+  }
+  /* 账户：一次最多问 4 个；有人在的（userOK 记 7 天）不重复问 */
+  const seen = new Map();
+  const goneUser = async (u) => {
+    if (u === 'admin') return false;
+    if (seen.has(u)) return seen.get(u);
+    const k = 'gone:' + u, old = await kvGet(c.env, k).catch(() => null);
+    let v = null;                                          // null = 这次还说不准
+    if (old && old.n >= 2 && t - old.at < 7 * DAY) v = true;
+    else if (old && t - old.at < 20 * HOUR) v = null;
+    else if (seen.asked >= 4 || c.n > c.max - 4) return null;
+    else {
+      seen.asked = (seen.asked || 0) + 1; c.n++;
+      try {
+        if (await userOK(c.env, u)){ v = false; if (old) await kvDel(c.env, k); }
+        else { const m = (old ? old.n : 0) + 1; await kvPut(c.env, k, { n: m, at: t }, 30 * DAY); v = m >= 2 ? true : null; }
+      } catch {}
+    }
+    seen.set(u, v);
+    return v;
+  };
+  for (const r of rows){
+    if (r.stage !== 'failed' || !r.users.length) continue;
+    let all = true;
+    for (const u of r.users){ const v = await goneUser(u); if (v !== true) all = false; if (v === false) break; }
+    if (!all) continue;
+    r.d.lastStage = r.d.lastStage || 'queued'; r.d.nouser = 1; r.d.revEnd = 1;
+    r.stage = 'cancelled'; r.next = 0; r.since = t; r.note = '申请的账户已经不在了，收起来（原来：' + String(r.note || '').slice(0, 120) + '）';
+    if (await saveReq(c.env, r)){ n++; await clog(c, r.id, r.note); }
+  }
+  return n;
+}
+async function revive(c){
+  const d = await db(c.env), t = now();
+  const wait = !!(await trafficHold(c) || c.memo.rel && c.memo.rel.phase !== 'open');      // 3.4.3：还在试着放行，先不添。3.5.9：「没资源」的照样去看索引（不花流量，以前流量一用完就十几天没人看）
+  if (!(await lease(c.env, 'revive', LIMIT.revEvery - 5000))) return 0;
+  const rows = ((await d.prepare("SELECT * FROM tj_req INDEXED BY tj_req_stage WHERE stage = 'failed' AND since >= ? ORDER BY since LIMIT 500")
+    .bind(t - LIMIT.revDays * DAY).all()).results || []).map(rowOf).filter(r => { r.nr = nextRev(r); return r.nr.at && r.nr.at <= t && (!wait || r.nr.how === 'look'); }).sort((a, b) => byUser(b) - byUser(a));      // 3.5.8：有人请求的先放回去
+  if (!rows.length) return 0;
+  const dsts = (await tfCaps(c)).dsts, full = Object.entries(await fullMap(c)).some(([k, f]) => f.until > t && (!dsts.length || dsts.includes(k))),      // 到点了没人去试的不挡：放回去的就是去试的那一部
+         down = Object.keys(DEPS).some(k => depOpenUntil(c, k));
+  /* 只动 data：updated 是给 App / 「一天内刚失败过」用的，看一眼索引不算动过 */
+  const mark = (r) => d.prepare(`UPDATE tj_req SET ${DATA_SET}, rev = rev + 1 WHERE id = ? AND rev = ?`).bind(JSON.stringify(r.d), r.id, r.rev).run();
+  let n = 0, seen = 0;
+  for (const r of rows){
+    if (n >= LIMIT.revPer || ++seen > 20 || c.n > c.max - 4) break;
+    const { code, how } = r.nr;
+    if (code === 'dropbox_full' && full || (code === 'dep' || code === 'vps') && down) continue;
+    /* 同一部后来又有别的请求了（在进行、传完了、被取消了、又失败了）：旧的这条不再动，不会拉两份 */
+    if (await d.prepare('SELECT id FROM tj_req WHERE src = ? AND tmdb = ? AND season = ? AND id > ? LIMIT 1').bind(r.src, r.tmdb, r.season, r.id).first() || await liveOther(c.env, r)){
+      r.d.revEnd = 1; await mark(r); continue;
+    }
+    const why = r.note, count = () => { r.d.revc = { ...(r.d.revc || {}), [code]: r.nr.n + 1 }; };
+    if (how === 'look'){
+      if (depOpenUntil(c, 'lb')) continue;
+      n++;
+      let v;
+      try { v = await lbVersions(c, r.src, r.tmdb, r.src === 'tv' ? r.season : 0); }
+      catch (e){ if (e.budget) throw e; if (e.status !== 404) continue; v = { items: [] }; }
+      const tried = new Set(r.d.tried || []), bad = await badTids(c);
+      const fresh = wantOf(v.items, r.d.want).filter(x => !tried.has(x.tid) && !bad[badKey(r.src, x.tid)]);
+      count(); r.d.revAt = t;
+      if (!fresh.length){ await mark(r); continue; }
+      const keep = r.d.tried || [];
+      rewind(r, c.cfg);
+      r.d.tried = keep;                                      // 试过的不再试
+      r.note = '索引里有新的规格了，接着来';
+    } else {
+      const { burn, burnN } = r.d, landed = r.d.item && r.d.kind;
+      if (landed && (how === 'clean' || how === 'next') && ['copy', 'verify'].includes(r.d.lastStage)){
+        try { await tf(c, 'drop', withDst(r, withSub(r, { item: r.d.item, kind: r.d.kind }))); }
+        catch (e){ if (e.budget) throw e; if (!(e.status === 400 && !needFix(e))) continue; }      // 400 = 名字里没有追踪码，不删；别的下次再来
+      }
+      count();
+      rewind(r, c.cfg);
+      if (how === 'next'){ r.d.lastStage = r.stage; await dropPk(c, r); r.stage = 'queued'; r.note = '换下一个规格再来'; }
+      else {
+        if (burn){ r.d.burn = burn; if (burnN) r.d.burnN = burnN; }
+        if (how === 'clean'){ r.stage = 'copy'; r.d.vtries = 0; r.d.fromPk = r.d.fromPk ? 0 : 1; if (!r.d.fromPk) r.d.webTried = 1; delete r.d.redo; delete r.d.left; }
+        r.note = '自己接着来';
+      }
+      n++;
+    }
+    delete r.d.revAt;
+    r.d.rev = (r.d.rev || 0) + 1;
+    if (!(await saveReq(c.env, r))) continue;
+    await clog(c, r.id, '自己重来（' + code + ' 第 ' + (r.nr.n + 1) + ' / ' + r.nr.max + ' 次，从「' + STAGE_TEXT[r.stage] + '」）：原来失败是因为 ' + String(why).slice(0, 120));
+  }
+  return n;
+}
+/** 换规格：PikPak 上的任务和文件清掉（尽量），这个规格算试过 */
+async function dropPk(c, r){
+  if (c.cfg.pkUser) for (const f of [() => r.d.task && pkDelTasks(c, [r.d.task], true), () => r.d.file && pkTrash(c, [r.d.file]), () => r.d.junk && pkTrash(c, [r.d.junk])])
+    try { await f(); } catch (e){ if (e.budget) throw e; }
+  if (r.d.cur && r.d.cur.tid != null) r.d.tried = [...new Set([...(r.d.tried || []), r.d.cur.tid])];
+  forget(r);
+  for (const k of ['cstart', 'redo', 'left', 'spaceWait', 'gone']) delete r.d[k];
+}
+/* ── 3.4 报过「满了」的 Dropbox（sp:full = { [目标]: { at, since, n, until, free } }）：没报空间的、报得不准的（团队空间、rclone 溢出）只看剩余会一直以为有，
+   线上就这样把三部剧整份重读了 178 次。报满以后歇着，到 until 放一部去试（试的那一下就把 until 往后推，别的接着等）；
+   剩余比报满的时候多出 10 GB 以上 = 真的腾出来了，或者传成功了：清掉 ── */
+async function fullMap(c){
+  if (c.memo.full === undefined) c.memo.full = (await kvGet(c.env, 'sp:full').catch(() => null)) || {};
+  return c.memo.full;
+}
+const fullSave = (c) => kvPut(c.env, 'sp:full', c.memo.full).catch(() => {});
+const primaryOf = async (c) => (await tfCaps(c)).dsts[0] || 'dropbox:';
+/** 一个目标剩多少：配额是硬上限（用量到了配额 = 0，不信 rclone 溢出的剩余）；null = 没问成，Infinity = 问到了但没报配额 */
+function freeOf(x){
+  if (!x || !x.ok) return null;
+  const total = Number(x.total) || 0, used = Number(x.used) || 0;
+  if (!(total > 0)) return Infinity;
+  const real = Math.max(0, total - used);
+  return x.free == null ? real : Math.min(real, Math.max(0, Number(x.free) || 0));
+}
+async function fullMark(c, rm, info){
+  const m = await fullMap(c), old = m[rm], t = now();
+  const n = old ? old.n || 0 : 0, f = info && Number.isFinite(Number(info.free)) && info.free != null ? Number(info.free) : freeOf(((await spaceOf(c)) || []).find(x => x.remote === rm));
+  /* 还在歇着（同一批好几部一起报、去试的那一部已经往后推过了）：不再推一次 */
+  const held = old && old.until > t;
+  m[rm] = { at: t, since: (old && old.since) || t, n: held ? n : n + 1, until: held ? old.until : t + extGap(n), free: f != null && Number.isFinite(f) ? f : null };
+  await fullSave(c);
+  c.memo.sm = undefined;
+  const sp = await kvGet(c.env, 'tf:space').catch(() => null);         // 下一轮重新问剩多少
+  if (sp){
+    /* 3.5.3：传输刚问到的剩余比这边记的新：先用它的，下一轮再重新问 */
+    if (info && info.free != null && Number.isFinite(Number(info.free))) for (const x of sp.list || []) if (x.remote === rm && x.total > 0){ x.free = Number(info.free); x.used = Math.max(0, x.total - x.free); }
+    if (c.memo.space) c.memo.space = sp.list;
+    await kvPut(c.env, 'tf:space', { ...sp, at: 0 }).catch(() => {});
+  }
+}
+/** 开了一个传到 rm 的作业：rm 报过满的话这就是去试的那一个，别的等到下一次 */
+async function fullTry(c, rm){
+  const m = await fullMap(c), f = m[rm];
+  if (!f) return;
+  f.until = now() + extGap(f.n || 0); f.n = (f.n || 0) + 1;
+  await fullSave(c);
+  c.memo.sm = undefined;
+}
+async function fullClear(c, rm, why){
+  const m = await fullMap(c);
+  if (!m[rm]) return;
+  delete m[rm];
+  await fullSave(c);
+  c.memo.sm = undefined;
+  /* 3.5：因为它满才「重下太多次」歇着的：叫醒，再给一次整份的量 */
+  await (await db(c.env)).prepare(`UPDATE tj_req SET next = ?, data = json_remove(data, '$.restUntil') WHERE stage = 'copy' AND json_valid(data)
+      AND json_extract(data, '$.wait') = 'burn' AND json_extract(data, '$.spaceWait') = ?`).bind(now(), rm).run();
+  await clog(c, 0, rm + ' 有空间了（' + why + '），等空间的接着传');
+}
 async function spaceOf(c){
   if (c.memo.space !== undefined) return c.memo.space;
   let v = await kvGet(c.env, 'tf:space').catch(() => null);
@@ -1478,8 +2561,8 @@ async function spaceOf(c){
     try {
       const j = await tf(c, 'about', {});
       if (Array.isArray(j.dropboxes)){
-        v = { at: now(), list: j.dropboxes.slice(0, 20).map(x => ({ remote: String(x.remote || ''), ok: x.ok === false ? 0 : 1,
-              total: Number(x.total) || 0, used: Number(x.used) || 0, free: Number(x.free) || 0 })) };
+        v = { at: now(), list: j.dropboxes.slice(0, 20).map(x => ({ remote: String(x.remote || ''), ok: x.ok && !x.unknown ? 1 : 0,          // 传输 923 起「没读到」回 ok: 0、unknown，不能当成剩 0
+              total: Number(x.total) || 0, used: Number(x.used) || 0, free: x.free == null ? null : Number(x.free) || 0 })) };
         await kvPut(c.env, 'tf:space', v).catch(() => {});
       }
     } catch (e){ if (e.budget) throw e; }
@@ -1491,9 +2574,33 @@ async function spaceModel(c){
   if (c.memo.sm !== undefined) return c.memo.sm;
   c.memo.sm = null;
   const caps = await tfCaps(c);
-  if (!caps.dst || caps.dsts.length < 2) return null;
-  const sp = await spaceOf(c);
-  return (c.memo.sm = sp ? await buildModel(c.env, caps.dsts, sp) : { unknown: 1, dsts: caps.dsts, primary: caps.dsts[0] });
+  if (!caps.dst || !caps.dsts.length) return null;
+  const sp = await spaceOf(c), single = caps.dsts.length < 2;
+  /* 3.4：只有一个目标也看（以前完全不看，满了就一直整份重读）；没问成 / 没报配额的不拦，只看报没报过满 */
+  if (!sp && !single) return (c.memo.sm = { unknown: 1, dsts: caps.dsts, primary: caps.dsts[0] });
+  const sm = await buildModel(c.env, caps.dsts, sp || []);
+  sm.single = single;
+  if (single && sm.free[sm.primary] == null) sm.free[sm.primary] = Infinity;
+  const m = await fullMap(c);
+  /* 3.5：换了 Dropbox、改了远端名字：不在设置里的不管了 */
+  for (const k of Object.keys(m)) if (!caps.dsts.includes(k)){ delete m[k]; await fullSave(c); }
+  sm.held = {};
+  for (const rm of caps.dsts){
+    const f = m[rm];
+    if (!f) continue;
+    if (f.free != null && Number.isFinite(sm.free[rm]) && sm.free[rm] - f.free >= LIMIT.spaceGrew){ await fullClear(c, rm, '剩余多出 ' + gb(sm.free[rm] - f.free)); continue; }
+    if (f.until > now()){ sm.held[rm] = f; sm.free[rm] = 0; }
+  }
+  return (c.memo.sm = sm);
+}
+/** 只有一个目标：这一条现在装不装得下（3.4）。回 '' = 能传；不然是写给人看的原因。need = 还要传多少（0 = 不知道） */
+function soloFull(sm, need, self){
+  const rm = sm.primary, f = sm.held[rm];
+  if (f) return rm + ' 满了（上一次传到一半报空间不够）：' + bjt(f.until) + ' 再放一部去试，腾出空间会马上接着传';
+  const room = sm.free[rm] - (sm.pinnedOn[rm] || 0) + (self || 0) - LIMIT.spaceMargin;
+  if (!Number.isFinite(room) || room >= need * 1.1) return '';
+  return rm + ' 装不下（剩 ' + gb(sm.free[rm]) + (sm.pinnedOn[rm] ? '，在传的还要 ' + gb(sm.pinnedOn[rm] - (self || 0)) : '') + '，这一部要 ' + gb(need) + '，还差 ' +
+         gb(need * 1.1 - room) + '，含预留 20 GB）：有空间自己接着传';
 }
 /** 空间账本：各目标剩多少（free）、还没落地的定了目标的占多少（pinnedOn）、没定目标的按组的目标占多少（looseOn）、每一组在哪（groups） */
 async function buildModel(env, dsts, sp){
@@ -1510,7 +2617,7 @@ async function buildModel(env, dsts, sp){
       SELECT r.id, r.src, r.tmdb, r.stage, s.dst, 0, NULL, 0 FROM tj_spare s JOIN tj_req r ON r.id = s.rid
       WHERE s.merged = 0 AND r.stage = 'done'`).all()).results || []);
   const free = {};
-  for (const rm of dsts){ const x = sp.find(y => y.remote === rm); free[rm] = x && x.ok ? Math.max(0, Number(x.free) || 0) : null; }
+  for (const rm of dsts){ const x = sp.find(y => y.remote === rm); free[rm] = freeOf(x); }
   const groups = new Map(), pinnedOn = {}, looseOn = {};
   /* 这一条在哪：自己的 dst（不在设置里的不算）；3.2 以前开过传输、没有 dst 的 = 主目标 */
   const own = (x) => x.dst ? (dsts.includes(x.dst) ? x.dst : '') : (x.cs ? primary : '');
@@ -1535,7 +2642,7 @@ function roomOn(sm, rm, key){
   const self = g && targetOf(g) === rm ? g.loose : 0;
   return sm.free[rm] - (sm.pinnedOn[rm] || 0) - (sm.looseOn[rm] || 0) + self - LIMIT.spaceMargin;
 }
-const spaceText = (sm, key) => sm.dsts.map(rm => rm + ' 剩 ' + (sm.free[rm] == null ? '?' : gb(Math.max(0, roomOn(sm, rm, key) + LIMIT.spaceMargin)))).join('，');
+const spaceText = (sm, key) => sm.dsts.map(rm => rm + ' 剩 ' + (sm.free[rm] == null || sm.free[rm] === Infinity ? '?' : gb(Math.max(0, roomOn(sm, rm, key) + LIMIT.spaceMargin)))).join('，');
 /** 这一组该放哪：{ dst } / { dst, from }（整组从 from 换过来）/ { wait: 说明 } */
 function placeGroup(sm, key){
   const g = sm.groups.get(key) || { pin: '', landed: '', pinned: 0, loose: 0 };
@@ -1565,7 +2672,7 @@ function commitPlace(sm, key, p){
 /** 换目标（整组换 / 传到一半满了）：在跑的单个作业停掉；之前在旧的那个上传过（一半）的记进 drops，新的那份核对一致以后删 */
 async function switchTo(c, r, to, why){
   const from = r.d.dst || '';
-  if (r.d.job){ await stopJob(c, r.d.job); r.d.job = 0; }
+  if (r.d.job){ if (!(await stopJob(c, r))) return; burned(r); r.d.job = 0; }      // 没停成：先不换，下一轮再来
   const partial = !!(r.d.cstart || r.d.rode || r.d.vtries || r.d.full || r.stage === 'verify');
   const drops = (r.d.drops || []).filter(x => x !== to);
   if (partial && from && from !== to && !drops.includes(from)) drops.push(from);
@@ -1589,10 +2696,16 @@ async function followGroup(c, r){
     回 true = 处理了（换了 / 等着）；false = 只有一个目标（照旧出错重试） */
 async function spaceFull(c, r, at){
   const sm = await spaceModel(c);
-  if (!sm || sm.unknown) return false;
-  sm.free[at] = 0;                                           // 这一轮当它满了；缓存作废，下一轮重新问各剩多少
-  const sp = await kvGet(c.env, 'tf:space').catch(() => null);
-  if (sp) await kvPut(c.env, 'tf:space', { ...sp, at: 0 }).catch(() => {});
+  /* 3.4：只有一个目标 / 传输不认 dst：等着，不算出错（以前三次就判失败，再被整份重传） */
+  if (!sm || sm.unknown || sm.single){
+    r.d.spaceWait = at; r.d.wait = 'space';
+    r.note = (sm && sm.single && soloFull(sm, Number(r.d.left) || estBytes(r), r.d.cstart ? estBytes(r) : 0)) || at + ' 满了，空出来接着传';
+    const f = (await fullMap(c))[at];
+    r.next = clamp((f && f.until) || 0, now() + 5 * MIN, now() + 30 * MIN);
+    c.memo.dstFull = c.memo.dstFull || r.note;
+    return true;
+  }
+  sm.free[at] = 0;                                           // 这一轮当它满了
   const key = groupKey(r), g = sm.groups.get(key);
   const wait = (why) => { r.d.spaceWait = at; r.d.wait = 'space'; r.note = why; r.next = now() + 10 * MIN; c.memo.dstFull = c.memo.dstFull || why; };
   if (g && g.landed === at){ wait(at + ' 满了：同一部剧的其他季在它上面（还没合并），等它腾出空间接着传（不分开放）'); return true; }
@@ -1611,7 +2724,12 @@ async function spaceFull(c, r, at){
 /** 等过空间的（spaceWait）开传之前再看一眼：那边腾出来了就接着传；还不够就看能不能整组换；都不行接着等。回 true = 现在传 */
 async function spaceRetry(c, r){
   const sm = await spaceModel(c);
-  if (!sm){ delete r.d.spaceWait; return true; }
+  if (!sm || sm.single){
+    const rm = sm ? sm.primary : await primaryOf(c), f = (await fullMap(c))[rm], est = estBytes(r);
+    if (sm ? !soloFull(sm, Number(r.d.left) > 0 ? Number(r.d.left) : est, r.d.cstart ? est : 0) : !(f && f.until > now())){ delete r.d.spaceWait; return true; }
+    await spaceFull(c, r, rm);
+    return false;
+  }
   if (sm.unknown){ r.note = '还不知道各 Dropbox 剩多少，问到了接着传'; r.next = now() + 5 * MIN; return false; }
   const at = r.d.dst || sm.primary, key = groupKey(r);
   const need = Number(r.d.left) > 0 ? Number(r.d.left) : estBytes(r);
@@ -1676,9 +2794,70 @@ async function jobStatus(c, id){
   const m = c.memo.jobs && c.memo.jobs[id];
   if (m && !m.error) return m;
   try { return await tf(c, 'job', { jobid: id }); }
-  catch (e){ if (transientErr(e) || e.budget || e.circuit) throw e; return { finished: true, success: false, error: e.message }; }
+  catch (e){ if (transientErr(e) || e.budget || e.circuit || needFix(e)) throw e; return { finished: true, success: false, error: e.message }; }
 }
-async function stopJob(c, id){ await tf(c, 'stop', { jobid: id }).catch(e => { if (e.budget) throw e; }); }
+/** 3.4.1：这一部从 PikPak 实际读了多少（每个作业完了、停了都记，不管成没成） */
+function burned(r, bytes){ r.d.burn = (r.d.burn || 0) + Math.max(Number(bytes) || 0, r.d.cb || 0); r.d.cb = 0; }
+/** 停掉 x（请求 / 批量）在跑的作业。回 true = 停成了、或者那边说没有这个作业 / 早结束了，调用的地方才可以清作业号；
+    回 false = 没停成（VPS 抖了、超时）：作业号留着（还算它占着路数，不会再开一个），一分钟后调用的地方照样再停。
+    3.5.6 以前不管停没停成都清成 0：VPS 上那个作业还在读写，却没人认领，换 PikPak 账号时一直等不到「没有我们的文件在传」 */
+async function stopJob(c, x){
+  const id = x.d.job || jobGroup(x);                       // 批量在跑、作业号没找到的按统计组停（传输 925 起）
+  let why;
+  try { await tf(c, 'stop', x.d.job ? { jobid: id } : { group: id }, 20000); delete x.d.stopFail; return true; }
+  catch (e){
+    if (e.budget) throw e;
+    why = e;
+    if (!x.d.job && e.status === 400) return null;         // 老版本传输不认 group：停不到，照旧（不算没停成）
+  }
+  /* 没停成：问一句它还在不在（回答丢了其实停了、VPS 重启过没有这个作业了） */
+  if (x.d.job && !why.circuit && !needFix(why)){
+    try { const s = await tf(c, 'job', { jobid: id }, 15000); if (s.missing || s.finished){ delete x.d.stopFail; return true; } }
+    catch (e){ if (e.budget) throw e; }
+  }
+  const old = stopFailOf(x), f = x.d.stopFail = { job: id, n: (old ? old.n : 0) + (why.circuit ? 0 : 1), at: old ? old.at : now(), err: String(why.message || why).slice(0, 120) };
+  if (!x.items) x.next = now() + MIN;
+  if (f.n === LIMIT.stopSay && !(old && old.n === f.n))
+    clog(c, x.items ? 0 : x.id, (x.items ? '批量 #' + x.id + '：' : '') + '传输作业 #' + id + ' 停了 ' + f.n + ' 次还没停掉（' + f.err + '），它还在传，每分钟再停一次');
+  return false;
+}
+/** 没停成的记录，只认现在这个作业号的 */
+const stopFailOf = (x) => { const f = x.d.stopFail; return f && f.job === (x.d.job || jobGroup(x)) ? f : null; };
+/** 批量在跑、作业号没找到时，传输说的那个统计组（空 = 没有） */
+const jobGroup = (x) => !x.d.job && x.d.running && x.d.group || '';
+
+/* ── 取消 / 删掉的单个传输留下的作业（3.5.7）：请求没了，作业号记在 tj_kv 的 stop:<作业号>:<请求编号>，定时任务每轮接着停，
+   停成了、早跑完了、没有这个作业了、这个号已经是别人的了（VPS 重启过、重试时又接上了）就删掉这条记录 ── */
+const leftOf = (r) => r.stage === 'copy' && !r.d.batch && r.d.job
+  ? { k: 'stop:' + r.d.job + ':' + r.id, v: { job: r.d.job, rid: r.id, g: 'tjc/' + (r.d.sub ? r.d.sub + '/' : '') + (r.d.item || '') + '/', cost: costOf(r), at: now() } } : null;
+const leftList = async (env) => ((await (await db(env)).prepare("SELECT k, v FROM tj_kv WHERE k >= 'stop:' AND k < 'stop;' ORDER BY k LIMIT 50").all()).results || [])
+  .map(x => { try { return { k: x.k, v: JSON.parse(x.v) }; } catch { return null; } }).filter(x => x && x.v && x.v.job);
+async function leftStop(c, x){
+  const d = await db(c.env), v = x.v;
+  const own = await d.prepare(`SELECT id FROM tj_req WHERE stage IN ('copy', 'rename') AND json_valid(data) AND json_extract(data, '$.job') = ?
+    UNION ALL SELECT id FROM tj_batch WHERE ended = 0 AND json_valid(data) AND json_extract(data, '$.job') = ? LIMIT 1`).bind(v.job, v.job).first();
+  if (own){ await kvDel(c.env, x.k); return true; }
+  const y = { id: v.rid, d: { job: v.job, stopFail: v.fail } };
+  let done = false;
+  try {
+    const s = await tf(c, 'job', { jobid: v.job }, 10000), g = String(s.group || '');
+    done = !!(s.missing || s.finished || g && !g.startsWith(v.g));      // 跑完了 / 没有了 / 是别人的作业：不去停
+  } catch (e){ if (e.budget) throw e; }
+  if (!done && await stopJob(c, y)){ done = true; await clog(c, v.rid, '取消 / 删掉的这一条，它的传输作业 #' + v.job + ' 停掉了'); }
+  if (done) await kvDel(c.env, x.k);
+  else await d.prepare('UPDATE tj_kv SET v = ? WHERE k = ?').bind(JSON.stringify({ ...v, fail: y.d.stopFail }), x.k).run();
+  return done;
+}
+/** 每轮开头：一轮最多停 4 个；没停掉的还占着路数 */
+async function leftSweep(c){
+  const xs = await leftList(c.env);
+  xs.sort((a, b) => ((a.v.fail || {}).n || 0) - ((b.v.fail || {}).n || 0));
+  let i = 0;
+  for (const x of xs)
+    if (i++ >= 4 || depOpenUntil(c, 'vps') || !(await leftStop(c, x))){ c.slots.vps.used++; c.slots.vpsCost += x.v.cost || 0; }
+}
+/** 面板点完马上试一次，最多等 4 秒；没停成的定时任务接着停 */
+const leftNow = (c, x) => Promise.race([leftStop(c, x).catch(() => false), new Promise(ok => setTimeout(ok, 4000, false))]);
 
 /** 追踪码里的 TMDB 那一截：电影 m550，剧集 tv1399s2 */
 const tmdbKey = (r) => r.src === 'tv' ? 'tv' + r.tmdb + 's' + (r.season || 1) : 'm' + r.tmdb;
@@ -1709,6 +2888,8 @@ async function libHasAlready(c, r){
   return true;
 }
 
+/** 3.4.2：标题写着总集数、又不到 want 的不要（没写的留着，核对整季时按 want 数） */
+const wantOf = (items, want) => (items || []).filter(x => !(want > 0 && Number(x.total) > 0 && Number(x.total) < want));
 async function stQueued(c, r){
   const t = now();
   /* 2.9 复查：wait: 'hold' = 上一次推进时推送卡在影片库 / PikPak / 论坛账号的问题上（pushHold）。这一次重新看，还卡着再记上 */
@@ -1721,7 +2902,7 @@ async function stQueued(c, r){
     let v;
     try { v = await lbVersions(c, r.src, r.tmdb, r.src === 'tv' ? r.season : 0); }
     catch (e){ if (e.status === 404) return fail(r, '影片库的索引里没有这部片了', 'nores'); throw e; }
-    r.d.vers = (v.items || []).map(x => ({ tid: x.tid, t: String(x.title || '').slice(0, 200), mb: x.mb || 0, size: x.size || '',
+    r.d.vers = wantOf(v.items, r.d.want).map(x => ({ tid: x.tid, t: String(x.title || '').slice(0, 200), mb: x.mb || 0, size: x.size || '',
       res: x.res || '', labels: (x.labels || []).slice(0, 6), total: x.total || 0 }));
     r.d.versAt = t;
     if (v.title) r.title = v.title;
@@ -1741,7 +2922,8 @@ async function stQueued(c, r){
   const tried = new Set(r.d.tried || []);
   /* 2.8：上一次推送结果不明的那个规格（pushTry）先推：版本表 6 小时一刷、顺序变了，也先把它对清楚，不把可能已经建成的任务晾在 PikPak 上 */
   const pt = r.d.pushTry;
-  const v = (pt && r.d.vers.find(x => x.tid === pt.tid && !tried.has(x.tid))) || r.d.vers.find(x => !tried.has(x.tid));
+  const v = (pt && r.d.vers.find(x => x.tid === pt.tid && !tried.has(x.tid)))
+    || (r.d.again && r.d.vers.find(x => x.tid === r.d.again && !tried.has(x.tid))) || r.d.vers.find(x => !tried.has(x.tid));
   if (!v) return fail(r, r.d.vers.length ? '所有规格都试过了，没有一个能完整下完' : (r.src === 'tv' ? '影片库里还没有这一季的整季资源' : '影片库里还没有这部片的资源'), 'nores');
   if (pt && pt.tid !== v.tid) delete r.d.pushTry;          // 那个规格已经不在版本表里了 / 试过了
   /* 2.8：这一轮前面那条推送刚碰上论坛账号 / PikPak 账号层面的问题：这一条也先不推（结果一样，白花一个子请求） */
@@ -1752,6 +2934,9 @@ async function stQueued(c, r){
     r.next = t + 2 * MIN;
     return;
   }
+  /* 3.4：PikPak 剩的装不下就先不推（流量用完时传不走，会越堆越满） */
+  const tight = await pkRoom(c, v.mb);
+  if (tight){ r.d.wait = 'pkspace'; r.note = tight; r.next = t + 15 * MIN; return; }
   delete r.d.wait;
   /* 剧集推进剧集区（2.6，/auto/ram2）：传输 Worker 认得 sub、片库也说它读这个文件夹（2.8，tvSubFor）才这么放，
      不然照旧放 /auto（之后的调用都按推送时记下的 r.d.sub 走：片库后来升级了，已经推了的也不挪）。
@@ -1795,8 +2980,10 @@ async function stQueued(c, r){
     /* adopted（上一次结果不明时其实建成了）/ dedup（影片库记着建成了）：和推成一样往下走 */
     const how = it.adopted ? '（认领了上一次结果不明时建成的任务，没有新建）' : it.dedup ? '（影片库认出上一次已经建成，没有新建）' : '';
     delete r.d.pushTry;
+    if (c.slots) c.slots.pkBytes = (c.slots.pkBytes || 0) + (Number(v.mb) || 0) * 1048576;
     r.d.cur = v; r.d.task = it.task || ''; r.d.file = it.file || ''; r.d.fname = it.fileName || it.name || '';
     if (sub) r.d.sub = sub; else delete r.d.sub;
+    r.d.acct = acctOf(c.cfg); delete r.d.again;      // 3.4.1
     await clog(c, r.id, '已推送到 PikPak' + how + '：' + v.t);
     return go(r, 'download', '已推送到 PikPak，等云下载开始');
   }
@@ -1896,9 +3083,9 @@ async function stDownload(c, r){
     }
     r.d.file = String(hit.id);
   }
-  const f = await pkFile(c, r.d.file);
+  const f = await pkFile(c, r.d.file, async () => [await homeOf(c, r)]);
   if (!f && t - r.since < 10 * MIN){ r.next = t + MIN; return; }     // 刚推送，文件还没建出来
-  if (!f || f.trashed) return drop(c, r, '云下载的文件不见了');
+  if (!f || f.trashed) return lostSrc(c, r, '云下载的文件不见了');
   if (f.phase && f.phase !== 'PHASE_TYPE_COMPLETE'){
     if (f.phase === 'PHASE_TYPE_ERROR') return drop(c, r, 'PikPak 云下载失败');
     if (t - r.since > LIMIT.dlMax) return drop(c, r, '云下载 12 小时还没完成');
@@ -1925,11 +3112,19 @@ async function afterPrep(c){
     2.7：下下来的是文件夹时，挪之前先记下 r.d.file = 挑中的视频、r.d.junk = 原文件夹（这一轮后面哪一下被掐，advance 照样把它们存下），
     然后和「下下来的就是单个视频」走同一条路：不在 /auto 才挪、读回名字、删原文件夹。下一轮从这个视频接着做（已经在 /auto 就不再挪），
     不会再去原文件夹里找（以前那样找 →「文件夹里没有视频」→ 换规格，挪出来的视频留在 /auto 没人管） */
+async function pkInTree(c, id, home, junk){
+  const f = (await kidList(c, home)).find(x => String(x.id) === String(id));
+  if (f) return f;
+  const g = (await pkWalk(c, String(junk))).find(x => x.id === String(id));
+  return g ? { id: g.id, name: g.name, kind: 'drive#file', parent_id: g.parent, size: g.size } : null;
+}
 async function stClean(c, r){
   const to = await afterPrep(c);                  // 先定下去哪儿（可能问一次传输 Worker；放在挪文件之前，中途被掐下一轮也能重入）
   const parent = await autoFolder(c);
-  let f = await pkFile(c, r.d.file);
-  if (!f || f.trashed) return drop(c, r, '云下载的文件不见了');
+  /* 3.4：流量用完时从列表里找：已经挪到 /auto 的在 /auto；挑中了还没挪走的在原文件夹里（往下翻） */
+  let f = r.d.junk && await pkTraffic(c) ? await pkInTree(c, r.d.file, parent, r.d.junk) : null;
+  if (!f) f = await pkFile(c, r.d.file, [parent]);
+  if (!f || f.trashed) return lostSrc(c, r, '云下载的文件不见了');
   let walked = 0;
   if (f.kind === 'drive#folder'){
     const files = await pkWalk(c, String(f.id));
@@ -1942,7 +3137,7 @@ async function stClean(c, r){
   }
   if (!VIDEO_RE.test(f.name || '')) return drop(c, r, '下下来的不是视频文件');
   if (String(f.parent_id || '') !== parent){ await pkMove(c, [String(f.id)], parent); if (c.memo.kids) c.memo.kids.delete(parent); }
-  const moved = (await pkFile(c, String(f.id))) || f;
+  const moved = (await pkFile(c, String(f.id), [parent])) || f;
   r.d.item = String(moved.name || f.name); r.d.kind = 'file'; r.d.bytes = Number(moved.size) || Number(f.size) || 0;
   r.d.item = await pkSafeName(c, r, String(f.id), r.d.item);          // 3.0：见 pkSafeName
   if (r.d.junk){
@@ -1975,9 +3170,11 @@ function safeName(name){
 async function pkSafeName(c, r, id, name){
   const want = safeName(name);
   if (!id || want === name) return name;
-  try { await pkCall(c, 'PATCH', '/drive/v1/files/' + encodeURIComponent(id), { body: { name: want } }); }
-  catch (e){ if (e.budget || e.circuit || e.cool || transientErr(e)) throw e; await clog(c, r.id, '名字里有传输认不得的字符，想改成 ' + want + ' 没改成（' + String(e.message).slice(0, 60) + '），照原名'); return name; }
-  const back = await pkFile(c, id).catch(e => { if (e.budget) throw e; return null; });
+  const home = () => homeOf(c, r);
+  try { await pkRename(c, id, want, home); }
+  catch (e){ if (mustWait(e)) throw e; await clog(c, r.id, '名字里有传输认不得的字符，想改成 ' + want + ' 没改成（' + String(e.message).slice(0, 60) + '），照原名'); return name; }
+  if (c.memo.kids) c.memo.kids.clear();
+  const back = await pkFile(c, id, async () => [await home()]).catch(e => { if (e.budget) throw e; return null; });
   const got = String((back && back.name) || want);
   if (c.memo.kids) c.memo.kids.clear();
   await clog(c, r.id, '名字里有传输认不得的字符，改名：' + name + ' → ' + got);
@@ -1991,9 +3188,9 @@ async function healMissing(c, r, e){
   const t = now(), why = String(e.message || '').replace(/^传输：/, '').slice(0, 80);
   r.d.miss = (r.d.miss || 0) + 1;
   if (r.d.miss > LIMIT.missMax) return missDrop(c, r, '传输一直找不到这个文件夹（' + why + '）');
-  const f = await pkFile(c, r.d.file);
-  if (!f || f.trashed) return missDrop(c, r, '下下来的文件夹在 PikPak 上不见了');
   const home = await homeOf(c, r);
+  const f = await pkFile(c, r.d.file, [home]);
+  if (!f || f.trashed) return missDrop(c, r, '下下来的文件夹在 PikPak 上不见了');
   const name = String(f.name || '');
   /* 改名那一步：其实已经改成新名字了 */
   if (r.stage === 'rename' && r.d.newname && name === r.d.newname && String(f.parent_id || '') === home){
@@ -2073,7 +3270,7 @@ async function stCheckRun(c, r){
     if (left > 0) await clog(c, r.id, '整理了 ' + r.d.orgN + ' 次还剩 ' + left + ' 个垃圾文件没删掉，照常核对');
     r.d.org = 1;
   }
-  let total = (r.d.cur && r.d.cur.total) || 0;
+  let total = (r.d.cur && r.d.cur.total) || r.d.want || 0;
   if (!total){
     if (r.d.tmdbTotal == null){ const a = await airedCount(c, r.tmdb, r.season || 1); r.d.tmdbTotal = a ? a.aired : 0; r.d.tmdbAll = a ? a.total : 0; }
     total = r.d.tmdbTotal || 0;
@@ -2142,7 +3339,7 @@ async function stRename(c, r){
   if (!s.finished){
     if (s.bytes > (r.d.rb || 0)){ r.d.rb = s.bytes; r.d.rbAt = t; }
     if (t - (r.d.rbAt || r.since) > LIMIT.renameStall){
-      await stopJob(c, r.d.job);
+      if (!(await stopJob(c, r))) return;
       r.d.job = 0; r.d.rtries = (r.d.rtries || 0) + 1; r.d.rre = 1;
       await clog(c, r.id, '改名 ' + Math.round(LIMIT.renameStall / MIN) + ' 分钟没有进展，停掉重来');
       if (r.d.rtries >= 3) return renameGiveUp(c, r, '改名一直没有进展');
@@ -2152,6 +3349,8 @@ async function stRename(c, r){
   }
   r.d.job = 0;
   if (!s.success){
+    if (CUT.test(String(s.error || '')) && cutFree(c, r)){ r.d.rre = 1; r.note = '改名作业被停了，马上再来'; r.next = t + MIN; return; }      // 3.5.1
+    if (PK_TRAFFIC.test(String(s.error || ''))){ await pkTrafficMark(c, s.error, 'rclone'); r.d.rre = 1; return trafficWait(c, r); }   // 3.4
     /* 2.8：作业失败、报原名找不到，而新名字已经记下了 = 上一次其实挪完了（909 / 910 那条路：作业丢了以后重发改名，
        真 rclone 的 _async sync/move 当场回作业号，原来的已经不在 → 作业跑完是 directory not found）。用新名字往下走，
        不再重试 3 次判死（文件在 PikPak 新名字底下没人管）。
@@ -2178,9 +3377,9 @@ async function stRename(c, r){
     就照现在的名字往下传（和「发行名已经有了，照原名传」一样）；查不了 / 不在原处 / 可能挪了一半 → 照旧判失败（rename） */
 async function renameGiveUp(c, r, why){
   if (!canHeal(c, r)) return fail(r, why, 'rename');
-  const f = await pkFile(c, r.d.file);
-  if (!f || f.trashed) return missDrop(c, r, '改名时文件夹在 PikPak 上不见了');
   const home = await homeOf(c, r);
+  const f = await pkFile(c, r.d.file, [home]);
+  if (!f || f.trashed) return missDrop(c, r, '改名时文件夹在 PikPak 上不见了');
   if (String(f.parent_id || '') !== home) return fail(r, why + '（文件夹也不在该在的地方了）', 'rename');
   const name = String(f.name || '');
   if (r.d.newname && r.d.newname !== name && await kidFind(c, home, r.d.newname)) return fail(r, why + '（新名字的文件夹也在，可能挪了一半）', 'rename');
@@ -2210,6 +3409,15 @@ async function stReady(c, r){
   r.note = smartOn(c.cfg) ? '等待凑批（智能凑批：最多凑 ' + gateNeed(c.cfg) + ' 部，所有人加起来不够就按这会儿能凑到的几部开）'
                           : '等待凑批：清洗好的凑够 ' + gateNeed(c.cfg) + ' 部一起传';
   r.next = now() + LIMIT.readyPark;
+  if (c.cfg.copyHold){ r.d.wait = 'copyhold'; r.note = holdText(c); }
+  else if (r.d.wait === 'copyhold') delete r.d.wait;
+  if (!c.cfg.copyHold && !autoOk(c, r)) autoHold(r);      // 3.5.10
+  else {
+    if (!c.cfg.copyHold) autoFree(r);
+    if (c.memo.rel) relWait(c, r, null);
+    else if (r.d.wait === 'release') delete r.d.wait;
+  }
+  if (await trafficHold(c)) trafficWait(c, r);       // 3.4：等流量恢复（恢复的那一刻一起叫醒）
 }
 
 async function stCopy(c, r){
@@ -2232,19 +3440,47 @@ async function stCopy(c, r){
     r.next = t + LIMIT.verifySettle;
     return;
   }
+  /* 3.4.1 控制台的刹车（cfg.copyHold）：在传的停掉，不开新的 */
+  if (c.cfg.copyHold){
+    r.d.wait = 'copyhold'; r.note = holdText(c);
+    if (r.d.job){
+      if (!(await stopJob(c, r))){ r.note += '（在传的作业还没停掉，接着停）'; return; }      // next 是一分钟后
+      burned(r); r.d.job = 0; await clog(c, r.id, '停掉传输：' + holdText(c));
+    }
+    r.next = t + 10 * MIN;
+    return;
+  }
   /* 3.3：在传的单个作业，同一部剧整组换了目标：停掉，整个文件夹传到新的（下一轮开） */
   if (r.d.job && r.d.dst){ const was = r.d.dst; await followGroup(c, r); if (r.d.dst !== was) return; }
   if (!r.d.job){
     /* 3.3.11：PikPak 给这个文件限速、在歇着的：到点再传（面板「立即」会提前叫醒） */
     if (r.d.restUntil){
-      if (t < r.d.restUntil){ r.d.wait = 'crawl'; r.next = r.d.restUntil; return; }
+      if (t < r.d.restUntil){ if (r.d.wait !== 'burn') r.d.wait = 'crawl'; r.next = r.d.restUntil; return; }
       delete r.d.restUntil;
     }
+    /* 3.4：PikPak 本月下载流量用完：不开新的，等恢复（不算出错） */
+    if (await trafficHold(c, r)) return trafficWait(c, r);
+    if (!autoOk(c, r)) return autoHold(r);             // 3.5.10：关联应用的额度先留给有人请求的
+    autoFree(r);
+    /* 3.4.3：流量刚恢复：分批放行，没轮到的排着 */
+    const ahead = relAhead(c, r);
+    if (ahead >= 0) return relWait(c, r, ahead);
+    /* 3.4.1 下载量封顶：读掉的超过这一部大小的 burnMax 倍还没传完 → 停下，等 24 小时或者人点。到点只再给一次整份的量 */
+    const size = estBytes(r) || r.d.jtot || 0;
+    if (size > 0 && (r.d.burn || 0) >= Math.max(LIMIT.burnMax * size * 0.99, 1073741824)){
+      const read = r.d.burn;
+      r.d.burn = (LIMIT.burnMax - 1) * size; r.d.burnN = (r.d.burnN || 0) + 1;
+      const rest = Math.min(LIMIT.burnRest * 2 ** (r.d.burnN - 1), 7 * DAY);      // 3.5：1 → 2 → 4 → 7 天，外面一直没好也不会每天整份读一遍
+      r.d.wait = 'burn'; r.d.restUntil = r.next = t + rest;
+      r.note = '重下太多次：已经从 PikPak 读了 ' + gb(read) + '（这一部才 ' + gb(size) + '）还没传完，停下，' + durText(rest) + '后再试一次（或者点「现在」）';
+      return clog(c, r.id, r.note);
+    }
     /* 3.3.3：PikPak 要人机验证时，走原生接口的补传：上一次被拦以后 30 分钟内都不开，之后一次只放一部去试（过了就都放） */
+    if (!(await trafficHold(c, r))) await slowPick(c, r);
     if (r.d.fromPk){
       const hold = await pkHold(c, t);
       /* 3.3.4：还没在原生接口被拦的这段时间里试过 WebDAV：先走一次 WebDAV（已经传过去的按大小认）；WebDAV 也打不开再回来等 */
-      if (hold && !r.d.webTried){
+      if (hold && !r.d.webTried && (!isSlow(c, 'webdav') || t - c.memo.slow.webdav.since > DAY)){      // 3.5.2：WebDAV 刚记成慢的不换过去；一天以后原生又走不了，就当试一次
         r.d.webTried = 1; r.d.fromPk = 0;
         await clog(c, r.id, '原生接口在等人机验证：先改走 WebDAV 试一次（已经传过去的按大小认，不重传）');
       } else if (hold){ r.d.wait = 'pkverify'; r.note = hold; r.next = t + 5 * MIN; return; }
@@ -2263,12 +3499,24 @@ async function stCopy(c, r){
     /* 3.3：等过空间的先再看一眼（腾出来了 / 整组换了才传）；同一部剧整组换了目标的跟过去 */
     await dstLive(c, r);
     if (r.d.spaceWait && !(await spaceRetry(c, r))) return;
+    const sm1 = await spaceModel(c);
+    if (sm1 && sm1.single){
+      /* 3.4：只有一个目标：第一次传的看装不装得下；传过一部分的按还差多少（不知道就只看报没报过满） */
+      const first = !r.d.vtries && !r.d.rode && !r.d.cstart;
+      if (soloFull(sm1, first ? estBytes(r) : Number(r.d.left) || 0, r.d.cstart ? estBytes(r) : 0)) return void await spaceFull(c, r, sm1.primary);
+    } else if (!sm1){
+      if (((await fullMap(c))['dropbox:'] || {}).until > t) return void await spaceFull(c, r, 'dropbox:');
+    } else if (sm1.held && (r.d.dst || r.d.cstart || r.d.vtries) && sm1.held[r.d.dst || sm1.primary]){
+      const was = r.d.dst;                             // 定了目标的，那个目标报过满：整组换 / 等
+      await spaceFull(c, r, r.d.dst || sm1.primary);
+      if (r.d.dst === was) return;
+    }
     await followGroup(c, r);
     /* 补传第二次起改从 PikPak 原生接口拿、只按大小判断（WebDAV 列表里没有 / 拿不到的文件；两个后端修改时间对不上）
        2.8：上一次 copy 暂时性失败、没拿到作业号（cretry）→ 带 retry: 1：传输 Worker 911 按统计组看上一次是不是其实开了、还在跑，
        在跑就接上（reused），不开第二个 rclone 作业。老版本不认 retry，照旧开 */
     const body = r.d.fromPk ? { item: r.d.item, kind: r.d.kind, from: 'pikpak', sizeOnly: 1 }
-                            : { item: r.d.item, kind: r.d.kind, ...(r.d.webTried ? { sizeOnly: 1 } : {}) };
+                            : { item: r.d.item, kind: r.d.kind, ...(r.d.webTried || r.d.redo ? { sizeOnly: 1 } : {}) };
     if (r.d.cretry) body.retry = 1;
     /* 3.1：传输 914 起目录收 transfers（每路和批量一样约 24 MiB 内存）：按共用预算里它占的那几路开 */
     if (r.d.kind !== 'file' && (await tfCaps(c)).xf) body.transfers = Math.min(LIMIT.dirCost, budgetOf(c.cfg));
@@ -2278,7 +3526,7 @@ async function stCopy(c, r){
     if (!r.d.dst && !r.d.vtries && !r.d.rode && !r.d.cstart){
       const sm = await spaceModel(c);
       if (sm && sm.unknown){ r.note = '还不知道各 Dropbox 剩多少，问到了再传'; r.next = t + 5 * MIN; return; }
-      if (sm){
+      if (sm && !sm.single){
         const key = groupKey(r), p = placeGroup(sm, key);
         if (p.wait){ r.d.wait = 'space'; r.note = p.wait; r.next = t + 10 * MIN; c.memo.dstFull = c.memo.dstFull || p.wait; return; }
         const g0 = sm.groups.get(key), landedHere = !!(g0 && g0.landed === p.dst);
@@ -2291,12 +3539,20 @@ async function stCopy(c, r){
     catch (e){ if (transientErr(e)) r.d.cretry = 1; throw e; }      // 超时、断线、5xx：那边可能开了，下一次带 retry
     if (!j.jobid) throw err('传输没给作业号');
     delete r.d.cretry;
-    r.d.job = j.jobid; r.d.cstart = t; r.d.cb = 0; r.d.cbAt = t;
+    r.d.real = await realSrc(c, !!r.d.fromPk, j.from);
+    r.d.job = j.jobid; r.d.cstart = t; r.d.cb = 0; r.d.cbAt = t; r.d.pt = [t, 0];
+    relTook(c, [r.id]);
+    await fullTry(c, r.d.dst || await primaryOf(c));
+    if (sm1 && sm1.single && c.memo.sm) c.memo.sm.pinnedOn[sm1.primary] = (c.memo.sm.pinnedOn[sm1.primary] || 0) + estBytes(r);
     if (j.reused) await clog(c, r.id, '接上了上一次其实已经开了的传输作业 #' + j.jobid + '（没再开第二个）');
     r.note = r.d.vtries ? '补传到 Dropbox' + (r.d.fromPk ? '（从 PikPak 原生接口）' : '') : '开始传输到 Dropbox'; r.next = t + 30000;
     return;
   }
   const s = await jobStatus(c, r.d.job);
+  moved(c, (Number(s.bytes) || 0) - (r.d.cb || 0));
+  if (Number(s.total) > (r.d.jtot || 0)) r.d.jtot = Number(s.total);      // 大小没记到的（剧集）用它
+  if (s.missing || s.finished) burned(r, s.bytes);
+  if (!s.missing && !(s.finished && PK_TRAFFIC.test(String(s.error || '')))) await relProof(c, Number(s.bytes) || 0, s.finished && s.success, r.d.cstart);
   if (s.missing){
     /* VPS 重启过，作业没了：重新开（rclone copy 会跳过已经传完的文件） */
     r.d.job = 0; r.d.lost = (r.d.lost || 0) + 1;
@@ -2310,7 +3566,7 @@ async function stCopy(c, r){
     if (r.d.fromPk && !(r.d.cb > 0) && t - (r.d.cstart || t) > LIMIT.nativeStall){
       if (c.memo.pkv === undefined) c.memo.pkv = await kvGet(c.env, 'pk:verify').catch(() => null);
       if (c.memo.pkv && c.memo.pkv.at){
-        await stopJob(c, r.d.job);
+        if (!(await stopJob(c, r))) return;
         r.d.job = 0;
         /* 3.3.6：还拦着：被拦的时间记成现在（再等 pkProbeGap），下一轮它按 3.3.4 先走一次 WebDAV（试过了就等） */
         c.memo.pkv = { ...c.memo.pkv, at: t, rid: r.id };
@@ -2319,17 +3575,33 @@ async function stCopy(c, r){
         r.next = t + MIN; return;
       }
     }
+    /* 3.5.2：整个来源都慢：马上换另一个 / 停着等，不用等 30 分钟、歇 4 小时 */
+    {
+      const src = srcOf(r.d.fromPk, r.d.real), left = Math.max(0, (Number(s.total) || estBytes(r)) - (Number(s.bytes) || 0));
+      const per = await slowSee(c, src, 'r' + r.id, costOf(r), r.d.pt, Number(s.bytes) || 0, left, r.d.cstart || t);
+      if (per >= 0) r.d.pt = [t, Number(s.bytes) || 0];
+      const act = slowAct(c, src, per, left);
+      if (act && !(act === 'switch' && src === 'native' && r.d.webBad)){
+        if (!(await stopJob(c, r))) return;
+        burned(r, s.bytes); r.d.job = 0;
+        if (c.memo.slow.tryId === r.id){ delete c.memo.slow.tryId; await slowSave(c); }
+        await clog(c, r.id, SRC_NAME[src] + ' 太慢（每个文件 ' + Math.round(per / 1024) + ' KB/s）：停掉，' + (act === 'switch' ? '换另一个来源' : '等它恢复') + '（不算出错）');
+        if (act === 'hold') return trafficWait(c, r);
+        r.note = '来源太慢，换另一个'; r.next = t; return;
+      }
+    }
     /* 3.3.11：PikPak 给这个文件限速了（线上 12-19：三部 30–78 GB 的 REMUX 反复下过以后 WebDAV 0.1 MB/s、原生 0.3 MB/s，
        别的文件照样 10 MB/s 以上；照这样要传 3–9 天，一直占着路数）：开了 crawlFor，平均和这会儿都不到 crawlSpeed、
        还要 crawlEta 以上 → 停掉，歇一阵再换另一个来源传 */
     const ran = t - (r.d.cstart || t);
-    if (ran > LIMIT.crawlFor && Number(s.total) > Number(s.bytes)){
+    if (ran > LIMIT.crawlFor && !trickling(c) && Number(s.total) > Number(s.bytes)){
       const sp = Math.max(Number(s.speed) || 0, (Number(s.bytes) || 0) / (ran / 1000));
       if (sp < LIMIT.crawlSpeed && (s.total - s.bytes) / Math.max(sp, 1) * 1000 > LIMIT.crawlEta) return crawlRest(c, r, t, s, sp);
     }
     /* 看门狗：一直没有新字节 = 卡住了，停掉重开（copy 跳过已经传完的） */
     if (t - (r.d.cbAt || r.d.cstart || t) > LIMIT.copyStall){
-      await stopJob(c, r.d.job);
+      if (!(await stopJob(c, r))) return;
+      burned(r, s.bytes);
       r.d.job = 0; r.d.ctries = (r.d.ctries || 0) + 1;
       await clog(c, r.id, '传输 ' + Math.round(LIMIT.copyStall / MIN) + ' 分钟没有进展，停掉重开（第 ' + r.d.ctries + ' 次）');
       if (r.d.ctries >= LIMIT.copyTries) return park(c, r, '传输一直没有进展', 'stall', () => { r.d.ctries = 0; });
@@ -2343,6 +3615,18 @@ async function stCopy(c, r){
   }
   r.d.job = 0;
   if (!s.success){
+    /* 3.5.1：作业是被停掉的（换号）、刚换完来源找不到：不算出错次数，一分钟后再来（还在换就等着，换完了照 3.4.5 重推） */
+    if (CUT.test(String(s.error || '')) && cutFree(c, r) || swRecent(c) && srcGone(s.error)){
+      await clog(c, r.id, '传输作业停了（' + String(s.error || '').slice(0, 80) + '），不算出错次数，马上再来');
+      r.note = '传输作业被停了，马上再来'; r.next = t + MIN; return;
+    }
+    /* 3.4：PikPak 本月下载流量用完：记下，等恢复；不算出错次数、不换来源 */
+    if (PK_TRAFFIC.test(String(s.error || ''))){
+      await pkTrafficMark(c, s.error, 'rclone', srcOf(r.d.fromPk, r.d.real) === 'webdav');
+      await clog(c, r.id, '传输停了：' + trafficText(c.memo.pkt) + '（不算出错次数）');
+      if (await trafficHold(c, r)) return trafficWait(c, r);
+      r.note = '改走 WebDAV 接着传'; r.next = t + MIN; return;
+    }
     /* 3.3.1：PikPak 要人机验证：记下（state.pkVerify，控制台据此告诉你怎么办），30 分钟后再试，不算出错次数 */
     if (PK_VERIFY.test(String(s.error || ''))){
       await pkMark(c, t, s.error, r.id);                 // 3.3.11：连着被拦的接着记 since
@@ -2354,27 +3638,55 @@ async function stCopy(c, r){
     }
     /* 3.3.4：等人机验证时改走 WebDAV 的那一次，WebDAV 也打不开来源 → 回原生接口排队（不算出错次数） */
     if (r.d.webTried && !r.d.fromPk && /failed to open source object/i.test(String(s.error || ''))){
-      r.d.fromPk = 1;
+      r.d.fromPk = 1; r.d.webBad = 1;
       await clog(c, r.id, 'WebDAV 也打不开（' + String(s.error || '').slice(0, 80) + '），回原生接口排队');
       r.note = '回原生接口排队'; r.next = t + 2 * MIN;
       return;
     }
     /* 3.3：Dropbox 满了（insufficient_space）、配了多个目标：整部剧换到下一个装得下的 / 等它腾出空间，不算出错次数 */
     if (SPACE_ERR.test(String(s.error || ''))){
-      const sm = await spaceModel(c);
-      if (sm && !sm.unknown){ await clog(c, r.id, '传输出错：' + String(s.error || '').slice(0, 120)); await spaceFull(c, r, r.d.dst || sm.primary); return; }
+      /* 3.4：只有一个目标也一样等着；这个目标记成满了，由短到长放一部去试（以前信剩余，每 20 分钟整份重读一遍） */
+      const at = r.d.dst || await primaryOf(c);
+      await clog(c, r.id, '传输停了：' + at + ' 满了（' + String(s.error || '').slice(0, 120) + '），不算出错次数');
+      await fullMark(c, at);
+      await spaceFull(c, r, at);
+      return;
+    }
+    /* 3.4：Dropbox 的授权出了问题（团队令牌、令牌失效，线上 12-21 就有一阵）：不是这一部的错，等着，30 分钟 → 6 小时再试；一周还不行才判失败 */
+    if (DBX_AUTH.test(String(s.error || ''))){
+      const x = r.d.ext && r.d.ext.k === 'auth' ? r.d.ext : { k: 'auth', n: 0, since: t };
+      const why = 'Dropbox 授权有问题（' + String(s.error).slice(0, 80) + '）';
+      if (t - x.since > LIMIT.authGiveUp) return fail(r, '传输失败：' + why, 'auth');
+      const w = extGap(x.n);
+      r.d.ext = { ...x, n: x.n + 1 }; r.d.wait = 'auth';
+      r.note = why + '：' + durText(w) + '后自己再试';
+      r.next = t + w;
+      return clog(c, r.id, r.note + '，不算出错次数');
     }
     r.d.ctries = (r.d.ctries || 0) + 1;
     await clog(c, r.id, '传输出错（第 ' + r.d.ctries + ' 次）：' + (s.error || '未知'));
     if (r.d.ctries >= LIMIT.copyTries){
       /* 3.0：Dropbox 满了、授权失效、来源找不到：自己再试也没用，直接失败（带原因码）；别的（VPS / rclone 抖）先自己再来 */
       const why = '传输失败：' + String(s.error || '').slice(0, 80), code = failCode(why, 'copy');
-      if (['dropbox_full', 'auth', 'dir_missing'].includes(code)) return fail(r, why, code);
+      /* 3.5 来源找不到：按文件编号问 PikPak。真没了 → 重推；改了名 → 用现在的名字；都对 → 换另一个来源再来，再不行按 VPS 出错自己再来 */
+      if (code === 'dir_missing'){
+        if (canHeal(c, r)){
+          const f = await pkFile(c, r.d.file, async () => [await homeOf(c, r)]);
+          if (!f || f.trashed) return lostSrc(c, r, '传的时候来源不见了');
+          if (f.name && f.name !== r.d.item){
+            await clog(c, r.id, '来源在 PikPak 上叫 ' + f.name + '，改用这个名字'); r.d.item = f.name; r.d.ctries = 0; r.next = t + MIN; return;
+          }
+          if (!r.d.fromPk && !r.d.swapped){ r.d.swapped = 1; r.d.fromPk = 1; r.d.ctries = 0; r.note = '来源在，换原生接口再传'; r.next = t + MIN; return; }
+        }
+        return park(c, r, why, code, () => { r.d.ctries = 0; });
+      }
       return park(c, r, why, 'vps', () => { r.d.ctries = 0; });
     }
     r.note = '传输出错，重试'; r.next = t + 2 * MIN; return;
   }
   r.pct = 1;
+  delete r.d.ext;
+  if (Number(s.bytes) > 0) await fullClear(c, r.d.dst || await primaryOf(c), '传成功了一部');
   /* 3.3.1：从 PikPak 原生接口下载成功了 = 验证过了：清掉记号（控制台的告警跟着收） */
   if (r.d.fromPk){ c.memo.pkv = null; await kvPut(c.env, 'pk:verify', null).catch(() => {}); }
   go(r, 'verify');
@@ -2399,11 +3711,14 @@ async function stVerify(c, r){
   if (m && m.err.has(r.id)) throw m.err.get(r.id);
   const v = (m && m.res.get(r.id)) || await tf(c, 'verify', withDst(r, withSub(r, { item: r.d.item, kind: r.d.kind })));
   const sideErr = (v.src && v.src.err) || (v.dst && v.dst.err);
+  if (v.src && v.src.err && acctMoved(c, r) && SRC_NONE.test(v.src.err)) return acctRequeue(c, r);      // 3.4.5
+  if (v.src && v.src.err && SRC_NONE.test(v.src.err) && swRecent(c)) return swWait(c, r);      // 3.5.1：传输刚换完、这边的账号还没存
+  if (v.src && v.src.err && SRC_NONE.test(v.src.err) && await srcLost(c, r)) return;
   if (sideErr) throw err('核对时列目录失败：' + String(sideErr).slice(0, 100), { net: 1 });
   if (v.ok){
     await clog(c, r.id, '两端核对一致：' + v.src.count + ' 个文件 / ' + gb(v.src.bytes) +
       (v.extra ? '（Dropbox 那边多 ' + v.extra + ' 个，不影响）' : '') + (r.d.vtries ? '，补传 ' + r.d.vtries + ' 次后' : ''));
-    delete r.d.vbad; delete r.d.full; delete r.d.left;
+    delete r.d.vbad; delete r.d.full; delete r.d.left; delete r.d.pkt; delete r.d.burn; delete r.d.burnN;
     /* 3.3：落在备用空间里了（目标不是主目标）：记下，控制台据此提醒合并；合并完成以前同一部剧新来的季也放这儿 */
     const dsts = (await tfCaps(c)).dsts;
     if (r.d.dst && dsts.length && r.d.dst !== dsts[0])
@@ -2419,14 +3734,22 @@ async function stVerify(c, r){
   r.d.left = Math.max(0, Number((v.src || {}).bytes || 0) - Number((v.dst || {}).bytes || 0));   // 3.3：还差多少（等空间时按它算）
   /* 3.3：这一条所在的 Dropbox 传满了（批量作业报 insufficient_space）：不在原地补传，整部剧换 / 等它腾出空间 */
   if (r.d.full){
-    const sm = await spaceModel(c);
-    if (sm && !sm.unknown){
-      await clog(c, r.id, '两端核对不一致（' + what + '），这一批传的时候 Dropbox 满了');
-      go(r, 'copy', '补传');
-      await spaceFull(c, r, r.d.dst || sm.primary);
-      return;
-    }
+    await clog(c, r.id, '两端核对不一致（' + what + '），这一批传的时候 Dropbox 满了');
+    if (r.bat) r.d.rode = r.bat;                     // 传过一半：整组换的时候旧的那份要记着删
+    go(r, 'copy', '补传');
     delete r.d.full;
+    await spaceFull(c, r, r.d.dst || await primaryOf(c));
+    return;
+  }
+  /* 3.4：这一批是因为 PikPak 流量用完停的：缺的等恢复再补，不算补传次数 */
+  if (r.d.pkt){
+    delete r.d.vbad;
+    await clog(c, r.id, '两端核对不一致（' + what + '），这一批' + (r.d.pkt === 1 ? '传的时候 PikPak 流量用完了：等恢复再补' : '的作业是被停掉的：接着补，不算补传次数'));
+    delete r.d.pkt;
+    if (r.bat){ r.d.rode = r.bat; r.bat = 0; delete r.d.batch; }
+    go(r, 'copy', '补传');
+    if (await trafficHold(c, r)) trafficWait(c, r);
+    return;
   }
   r.d.vbad = (r.d.vbad || 0) + 1;
   await clog(c, r.id, '两端核对不一致（' + what + '）' + (sample.length ? '：' + sample.join('，') : '') +
@@ -2468,14 +3791,16 @@ async function fixHeadless(c, r){
   let rest = item.slice(head.length);
   if (r.src === 'tv' && r.season > 0 && !/\.S\d{2}(?=[.\-\[]|$)/i.test(rest)) rest = '.S' + String(r.season).padStart(2, '0') + rest;
   const name = title + rest;
-  const hit = await kidFind(c, await homeOf(c, r), item);
+  const home = await homeOf(c, r);
+  const hit = await kidFind(c, home, item);
   if (!hit) return;
-  try { await pkCall(c, 'PATCH', '/drive/v1/files/' + encodeURIComponent(hit.id), { body: { name } }); }
+  try { await pkRename(c, hit.id, name, home); }
   catch (e){
-    if (e.budget || e.net || transientErr(e)){ delete r.d.headFix; throw e; }
+    if (e.net || mustWait(e)){ delete r.d.headFix; throw e; }
     return clog(c, r.id, '名字开头缺了标题，想改成 ' + name + ' 没改成（' + String(e.message).slice(0, 60) + '），照原名传');
   }
-  const back = await pkFile(c, String(hit.id)).catch(e => { if (e.budget) throw e; return null; });
+  hit.name = name;
+  const back = await pkFile(c, String(hit.id), [home]).catch(e => { if (e.budget) throw e; return null; });
   r.d.item = hit.name = String((back && back.name) || name);
   await clog(c, r.id, '名字开头缺了标题（只剩「' + head + '」）：用中文名补上，改成 ' + r.d.item);
 }
@@ -2489,15 +3814,16 @@ async function tagItem(c, r){
   if (c.cfg.tagNames === false){ r.d.tag = ''; return; }
   if (!(c.cfg.pkUser && c.cfg.pkPass)) return skip('没填 PikPak 账号');
   /* 剧集区的在 /auto/ram2 里找；这一轮同一个文件夹只列一次（2.6：一批 16 部一起加追踪码） */
-  const hit = await kidFind(c, await homeOf(c, r), r.d.item);
+  const home = await homeOf(c, r);
+  const hit = await kidFind(c, home, r.d.item);
   if (!hit) return skip('/' + (c.env.AUTO_DIR || 'auto') + (r.d.sub ? '/' + r.d.sub : '') + ' 里没找到 ' + r.d.item);
   const name = withTag(r.d.item, tag, r.d.kind);
-  try { await pkCall(c, 'PATCH', '/drive/v1/files/' + encodeURIComponent(hit.id), { body: { name } }); }
-  catch (e){ if (e.budget || e.net || transientErr(e)) throw e; return skip('PikPak：' + e.message); }
+  try { await pkRename(c, hit.id, name, home); }
+  catch (e){ if (e.net || mustWait(e)) throw e; return skip('PikPak：' + e.message); }
   /* 改成了就先记下新名字（2.6：一轮给十几部加追踪码，读回来之前可能就用完了子请求预算；
      下一轮看到名字里已经有追踪码就不再改，不会拿旧名字去找、找不到就照旧名传） */
   r.d.item = name; hit.name = name;
-  const back = await pkFile(c, String(hit.id));
+  const back = await pkFile(c, String(hit.id), [home]);
   hit.name = String((back && back.name) || name);            // 这一轮列出来的那一份也跟着改名
   r.d.item = String((back && back.name) || name);
   r.d.tag = r.d.item.includes(tag) ? tag : '';
@@ -2515,6 +3841,7 @@ function finish(r, note){
     按名字认，也按追踪码认（名字写法对不上、已经被挪进 ram / ram2 都算；挪走了顺手记下归宿） */
 function libVerdict(r, s){
   if (!s || s.err) return 'wait';
+  if (s.locked) return 'wait';                       // 3.5：口令对不上、锁着：会好的，接着催
   if (s.off) return 'off';
   if (s.has && s.has[r.d.item]) return 'has';
   const w = r.d.tag && s.where && s.where[String(r.id)];
@@ -2581,10 +3908,11 @@ async function libNudge(env, c){
       await clog(c, r.id, '片库不收录 /auto（' + (s.why || '') + '），要等工作人员挪进片库才能播放');
     } else {
       r.d.libTries = (r.d.libTries || 0) + 1;
-      if (now() - (r.d.ready || r.since || 0) > DAY){ r.next = 0; await clog(c, r.id, '片库一天都没收录，不再催（等工作人员挪进片库）'); }
-      else r.next = now() + (r.d.libTries < 15 ? LIMIT.autoPoll : 30 * MIN);
+      const age = now() - (r.d.ready || r.since || 0);      // 3.5：一天以后改成 6 小时催一次，最多 14 天（以前一天就不催了）
+      if (age > LIMIT.libDays){ r.next = 0; await clog(c, r.id, '片库 14 天都没收录，不再催'); }
+      else r.next = now() + (r.d.libTries < 15 ? LIMIT.autoPoll : age < DAY ? 30 * MIN : 6 * HOUR);
     }
-    stmts.push(d.prepare('UPDATE tj_req SET data = ?, next = ?, rev = rev + 1 WHERE id = ? AND rev = ?')
+    stmts.push(d.prepare(`UPDATE tj_req SET ${DATA_SET}, next = ?, rev = rev + 1 WHERE id = ? AND rev = ?`)
       .bind(JSON.stringify(r.d), r.next || 0, r.id, r.rev));
   }
   await d.batch(stmts);
@@ -2641,25 +3969,140 @@ const STAGES = { queued: stQueued, download: stDownload, clean: stClean, check: 
 /** 需要 PikPak 账号的步骤 */
 const NEEDS_PK = new Set(['download', 'clean']);
 
+/** 3.4.1：这一部是用别的 PikPak 账号推的（换过账号了）：文件在旧账号上，这边和 VPS 都看不到。
+    忘掉文件，同一个规格重新推，不算试过。批量作业里的等那一批完了再说；核对的先核对（可能早传完了），来源没了才重推 */
+const SRC_NONE = /not found|没有这个文件|没有这一项|不在了/i;
+const ACCT_STAGES = new Set(['download', 'clean', 'check', 'rename', 'ready', 'copy', 'verify']);
+const acctMoved = (c, r) => !!(r.d.acct && c.cfg.pkUser && ACCT_STAGES.has(r.stage) && r.d.acct !== acctOf(c.cfg));
+/** 重推也分批（3.4.3）：在重推的 + 新账号上在下载的不超过 PikPak 同时云下载的位子。回前面还有几部，-1 = 轮到了 */
+async function acctAhead(c, r){
+  if (!c.memo.rq){
+    const rows = ((await (await db(c.env)).prepare(`SELECT * FROM tj_req WHERE stage IN ('queued', 'download', 'clean', 'check', 'rename', 'ready', 'copy')`).all()).results || []).map(rowOf);
+    const busy = rows.filter(x => x.stage === 'queued' ? x.d.again : x.stage === 'download' && !acctMoved(c, x)).length;
+    c.memo.rq = { ids: relSort(rows.filter(x => acctMoved(c, x) && !x.d.batch)).map(x => x.id), room: Math.max(0, (c.cfg.pkSlots || CFG_DEF.pkSlots) - busy) };
+  }
+  const i = c.memo.rq.ids.indexOf(r.id);
+  return i < c.memo.rq.room ? -1 : i;
+}
+async function acctRequeue(c, r){
+  if (r.d.job && !(await stopJob(c, r))) return;
+  await clog(c, r.id, '换了 PikPak 账号，这一部的文件在旧账号上：同一个规格重新推（不算试过）');
+  repush(r, '换了 PikPak 账号，重新推');
+}
+/** 忘掉 PikPak 上的文件，同一个规格回到排队，不算试过（换了账号、来源没了） */
+function repush(r, note){
+  const tid = r.d.cur && r.d.cur.tid;
+  if (r.d.cstart || r.d.rode || r.d.vtries || r.bat || r.stage === 'verify') r.d.redo = 1;      // Dropbox 上可能已经有一部分：再传的时候按大小认
+  const { burn, burnN } = r.d;
+  forget(r);
+  if (burn){ r.d.burn = burn; if (burnN) r.d.burnN = burnN; }
+  for (const k of ['cstart', 'cbAt', 'spaceWait', 'left', 'full', 'pushTry', 'miss', 'mm']) delete r.d[k];
+  if (tid != null) r.d.again = tid;
+  r.d.errs = 0; delete r.d.errSince;
+  r.stage = 'queued'; r.pct = 0; r.since = r.next = now(); r.note = note;
+}
+/** 核对时说来源不在了：问 PikPak 是不是真没了，是就重推（Dropbox 上已经传好的按大小认，不重读）。回 true = 处理了 */
+async function srcLost(c, r){
+  if (!canHeal(c, r)) return false;
+  const f = await pkFile(c, r.d.file, async () => [await homeOf(c, r)]);
+  if (f && !f.trashed) return false;
+  await lostSrc(c, r, '核对的时候来源不见了');
+  return true;
+}
+/** 3.5 来源没了（/auto 被删、被谁清掉了）：不是规格的错，同一个规格最多重推 goneMax 次，再没了才换规格 */
+async function lostSrc(c, r, why){
+  if ((r.d.gone || 0) >= LIMIT.goneMax || !(r.d.cur && r.d.cur.tid != null)) return drop(c, r, why);
+  r.d.gone = (r.d.gone || 0) + 1;
+  await clog(c, r.id, why + '：同一个规格重新推（第 ' + r.d.gone + ' / ' + LIMIT.goneMax + ' 次）');
+  repush(r, '文件不见了，重新推');
+}
+
+/** 3.5 机密 / 账号 / 远端配得不对（要人改设置）：不是这一部的错。回一句「要人做什么」；不是这种 = '' */
+function needFix(e){
+  if (!e) return '';
+  const m = String(e.message || ''), no = e.status === 401 || e.status === 403;
+  if (/didn't find section in config file|没有这个远端/i.test(m)) return 'VPS 上 rclone 没有这个远端：在传输设置里把远端名字改对';
+  if (e.lb && no) return '影片库的口令对不上：把影片库 Worker 的 GATE 填进请求添加的 LB_GATE';
+  if (e.tf && no) return '传输的口令对不上：把传输 Worker 的 LINK_KEY 填进请求添加的 LINK_KEY';
+  if (e.conf) return '设置没填全：' + m.slice(0, 80);
+  if (e.auth || e.pk && no) return 'PikPak 登录不上：在请求添加的控制面板重新填账号密码，或者用这个账号在 App 里登录一次过验证';
+  return '';
+}
+/** 等着人改设置：10 → 20 → 30 分钟看一次，改好了自己接着；不算出错次数 */
+function keyWait(c, r, fix){
+  const n = r.d.keyN = (r.d.wait === 'key' ? r.d.keyN || 0 : 0) + 1;
+  if (n === 1) clog(c, r.id, fix + '（等着，改好了自己接着）');
+  r.d.wait = 'key'; r.d.fix = fix; r.note = fix + '。改好了自己接着';
+  r.d.errs = 0; delete r.d.errSince;
+  r.next = now() + Math.min(30, 10 * n) * MIN;
+}
+/** 同一步待太久（14 天；等流量的 35 天）：放弃这一次，原因码按在等什么算，外面好了照 REV 自己重来 */
+const GIVE_AS = { space: 'dropbox_full', pkspace: 'pk_full', key: 'auth', auth: 'auth', pkverify: 'auth', pktraffic: 'pk_traffic', pkslow: 'pk_traffic', release: 'pk_traffic' };
+async function tooLong(c, r){
+  if (r.d.job && trickling(c)) return false;                // 3.5.4：大的慢慢传，十几天也正常
+  if (r.stage === 'release' || r.d.batch || r.d.wait === 'appshold' || !(r.since > 1e12)) return false;      // 3.5.10：留额度等着的不算待太久
+  const code = GIVE_AS[r.d.wait] || '', max = code === 'pk_traffic' ? LIMIT.trafficMax : LIMIT.stageMax;
+  if (now() - r.since < max) return false;
+  if (r.d.job && !(await stopJob(c, r)) && r.d.stopFail.n < 30) return true;      // 停了 30 次还不行就不等了，照样放弃
+  const why = '「' + STAGE_TEXT[r.stage] + '」待了 ' + Math.round(max / DAY) + ' 天：' + String(r.note || '').slice(0, 120);
+  await clog(c, r.id, why + '，这一次先放弃');
+  fail(r, why, code || (r.d.wait === 'hold' ? failCode(r.note, r.stage) : 'stall'));
+  return true;
+}
+const VERIFY_TEXT = 'PikPak 要人机验证：用这个 PikPak 账号在 App 或网页上登录一次过验证；过了自己接着传';
+/** 传输说什么时候再来（retryAt），夹在 5–30 分钟 */
+const verifyAt = (e) => clamp(Number(e.body && e.body.retryAt) || 0, now() + 5 * MIN, now() + 30 * MIN);
 async function advance(c, r){
   const fn = STAGES[r.stage];
   if (!fn) return;
   const before = r.stage;
+  if (await tooLong(c, r)) return;
   /* 要用的依赖在熔断：原地等它恢复（错开一点，免得恢复那一刻一窝蜂） */
   for (const dep of STAGE_DEPS[r.stage] || []){
     const until = depOpenUntil(c, dep);
     if (until){ r.note = DEPS[dep] + '暂时不可用，等它恢复'; r.next = until + Math.floor(Math.random() * 20000); return; }
   }
   if (NEEDS_PK.has(r.stage) && !(c.cfg.pkUser && c.cfg.pkPass)){
-    r.note = '等控制面板填 PikPak 账号和密码'; r.next = now() + 5 * MIN; return;
+    keyWait(c, r, '还没填 PikPak 账号：在请求添加的控制面板填上'); r.next = now() + 5 * MIN; return;
   }
   /* 3.0：整理 / 改名时原地等 pikpak: 远端（healMissing 记的 hold）：这一次重新看，还找不到它再记上 */
   if (r.d.wait === 'hold' && r.stage !== 'queued') delete r.d.wait;
+  if (['pktraffic', 'pkslow', 'pkspace', 'switch'].includes(r.d.wait)) delete r.d.wait;      // 3.4：重新看，还等着的再记上
+  if (acctMoved(c, r) && !r.d.batch && r.stage !== 'verify'){
+    const n = await acctAhead(c, r);
+    if (n < 0) return acctRequeue(c, r);
+    r.d.wait = 'release'; r.note = '换了 PikPak 账号，这一部要重新推，排着：前面还有 ' + n + ' 部'; r.next = now() + 5 * MIN;
+    return;
+  }
   try {
     await fn(c, r);
     if (r.stage === before && r.d.errs){ r.d.errs = 0; delete r.d.errSince; }
+    if (r.d.wait === 'key') delete r.d.wait;
+    if (r.d.wait !== 'key'){ delete r.d.keyN; delete r.d.fix; }
   } catch (e){
     if (e.budget){ r.next = now(); return; }
+    /* 3.5.1：在换号：等一分钟；刚才作业没了算的那一次也还回去 */
+    if (e.switching){ if (r.d.wait !== 'switch' && r.d.lost > 0) r.d.lost--; r.d.cutN = 0; return swWait(c, r); }
+    if (swRecent(c) && !acctMoved(c, r) && e.tf && (srcGone(e.message) || SRC_NONE.test(e.message || '')) && !(e.body && e.body.side === 'dst')) return swWait(c, r);
+    /* 3.4：PikPak 本月下载流量用完：等它恢复，不算出错（以前攒的次数也清掉：都是它） */
+    if (e.traffic){ r.d.errs = 0; delete r.d.errSince; return trafficWait(c, r); }
+    /* 3.4.1：换过 PikPak 账号、核对时来源不在了（旧账号上的） */
+    if (r.stage === 'verify' && acctMoved(c, r) && SRC_NONE.test(e.message || '') && !(e.body && e.body.side === 'dst')) return acctRequeue(c, r);
+    /* 3.5.3：要人机验证：等到传输说的时间；记号已经有了就不再记（一记时间就往后推，自检轮不到） */
+    if (e.verify){
+      r.d.errs = 0; delete r.d.errSince;
+      if (c.memo.pkv === undefined) c.memo.pkv = await kvGet(c.env, 'pk:verify').catch(() => null);
+      if (!(c.memo.pkv && c.memo.pkv.at)) await pkMark(c, now(), e.message, r.id);
+      r.d.wait = 'pkverify'; r.note = VERIFY_TEXT; r.next = verifyAt(e);
+      return;
+    }
+    if (e.full){
+      r.d.errs = 0; delete r.d.errSince;
+      const at = String((e.body && e.body.remote) || r.d.dst || await primaryOf(c));
+      await clog(c, r.id, '传输没开：' + String(e.message).replace(/^传输：/, '').slice(0, 120) + '，不算出错次数');
+      await fullMark(c, at, e.body);
+      return void await spaceFull(c, r, at);
+    }
     if (e.circuit){ r.note = String(e.message); r.next = (e.until || now() + 2 * MIN) + Math.floor(Math.random() * 20000); return; }
     /* 影片库 409（源闸门忙，2.8）：不是出错，照 Retry-After 再来（最多 2 分钟），不算出错次数、不算熔断 */
     if (e.busy){
@@ -2674,13 +4117,22 @@ async function advance(c, r){
        所以这里和推送碰上的一样：原地等 10 分钟、不算出错次数，这一轮后面排队的也不再去问（c.memo.lbHold）——
        不然每一条都去列一次、每一条都记一次出错 */
     if (e.acct) return pushHold(c, r, lbHoldWhy(e));
+    if (r.stage === 'verify' && SRC_NONE.test(e.message || '') && e.body && e.body.side === 'src' && await srcLost(c, r)) return;
+    const fix = needFix(e);
+    if (fix) return keyWait(c, r, fix);              // 3.5：以前 20 次就判失败
     if (e.bug){ await clog(c, r.id, '内部状态出错：' + e.message); return fail(r, '内部状态出错：' + e.message, 'internal'); }
     const transient = transientErr(e) || !!e.cool;
     r.d.errs = (r.d.errs || 0) + 1;
     r.d.errSince = r.d.errSince || now();
     r.note = String(e.message || e).slice(0, 160);
     await clog(c, r.id, STAGE_TEXT[r.stage] + ' 出错（第 ' + r.d.errs + ' 次）：' + r.note);
-    if (e.conf){ r.next = now() + 10 * MIN; return; }
+    /* 3.5：文件已经到 Dropbox 了，只是 PikPak 那份清不掉：照常上架，不判失败；等发行的一直问 */
+    const stuck = !transient && r.d.errs >= LIMIT.stepErrors || transient && now() - r.d.errSince > LIMIT.depGiveUp;
+    if (stuck && r.stage === 'purge' && !r.d.purged){
+      r.d.purged = now(); r.d.errs = 0; delete r.d.errSince; delete r.d.drops; r.next = now();
+      return clog(c, r.id, 'PikPak 那份一直清不掉（' + r.note + '）：文件已经到了，照常上架，那一份留着');
+    }
+    if (r.stage === 'release'){ r.next = now() + 30 * MIN; return; }
     if (!transient && r.d.errs >= LIMIT.stepErrors) return fail(r, STAGE_TEXT[r.stage] + '一直出错：' + r.note);
     if (transient && now() - r.d.errSince > LIMIT.depGiveUp) return fail(r, STAGE_TEXT[r.stage] + '：依赖一天都连不上，停下等人处理（' + r.note + '）');
     /* 退避：2、4、8…30 分钟（暂时性的减半），带 ±15% 抖动 */
@@ -2710,6 +4162,7 @@ function schedule(rows){
   /* 最后按编号（2.6）：请求中心一次提交的 created 都一样，以前靠 D1 按 next 索引回来的顺序（同一时刻的按编号），
      加了 stage 索引以后 D1 可能换一个索引、回来的顺序跟着变；写明白，不看 D1 挑哪个索引 */
   return list.sort((a, b) => (STAGE_PRI[b.stage] || 0) - (STAGE_PRI[a.stage] || 0)
+    || byUser(b) - byUser(a)                             // 3.5.8：有人请求的先，自动拉片的让一让
     || (a._fair || 0) - (b._fair || 0)
     || b.users.length - a.users.length
     || (a.next || 0) - (b.next || 0)
@@ -2718,13 +4171,13 @@ function schedule(rows){
 }
 async function loadSlots(c){
   const rows = (await (await db(c.env)).prepare("SELECT stage, data FROM tj_req WHERE stage IN ('download', 'copy')").all()).results || [];
-  let pk = 0, vps = 0, cost = 0, native = 0;
+  let pk = 0, vps = 0, cost = 0, native = 0, pkBytes = 0;
   for (const x of rows){
-    if (x.stage === 'download'){ pk++; continue; }
+    if (x.stage === 'download'){ pk++; try { pkBytes += estBytes({ d: JSON.parse(x.data || '{}') || {} }); } catch {} continue; }
     try { const dd = JSON.parse(x.data || '{}') || {}; if (dd.job){ vps++; cost += costOf({ d: dd }); if (dd.fromPk) native++; } } catch {}
   }
   /* batch = 正在传的那一批（2.6，batchStep 填）：它一个作业占着 VPS。vpsCost（3.1）= 在跑的单个传输一共占几路（共用并行预算） */
-  c.slots = { pk: { used: pk, max: c.cfg.pkSlots || CFG_DEF.pkSlots }, vps: { used: vps, max: c.cfg.vpsSlots || CFG_DEF.vpsSlots }, batch: 0, vpsCost: cost, native };
+  c.slots = { pk: { used: pk, max: c.cfg.pkSlots || CFG_DEF.pkSlots }, vps: { used: vps, max: c.cfg.vpsSlots || CFG_DEF.vpsSlots }, batch: 0, vpsCost: cost, native, pkBytes };
   return c.slots;
 }
 /** 这一轮要问的东西先一次问完：批量的核对和删除（2.6）、rclone 作业（传输 / 改名）、发行检查、片库收录、新请求查重。
@@ -2836,12 +4289,14 @@ function appSig(r){
   const v = view(r);
   return [v.stage, v.step, v.pct, v.title, v.year, v.poster, v.batch || 0].join('\u0001');
 }
+/** 写整份 data 时把库里的 hand 留着：站长中途手动加了一次（只改库里那一行、不动 rev），这一轮拿着旧的存回来不会把它盖掉，哪条路重写 data 都一样 */
+const DATA_SET = `data = json_patch(?, CASE WHEN json_valid(data) AND json_extract(data, '$.hand') = 1 THEN '{"hand":1}' ELSE '{}' END)`;
 /** 不写 users（2.7）：一轮里从不改 users，写的话会拿这一轮开头读到的旧名单把中途跟上的人盖掉——以前靠跟上时 rev + 1 挡住，
     代价是这一轮推进完的那条（已经挪了文件、开了传输）存不进去，下一轮重做一遍。
     updated：r.touch === false（这一轮推进了、App 看到的没变）就留着库里的（CASE 用的是库里那一行，中途跟上改的也不会被盖回去） */
 function saveStmt(d, r){
   return d.prepare(
-    `UPDATE tj_req SET title = ?, year = ?, poster = ?, stage = ?, pct = ?, note = ?, data = ?, updated = CASE WHEN ? THEN ? ELSE updated END,
+    `UPDATE tj_req SET title = ?, year = ?, poster = ?, stage = ?, pct = ?, note = ?, ${DATA_SET}, updated = CASE WHEN ? THEN ? ELSE updated END,
        since = ?, next = ?, bat = ?, rev = rev + 1 WHERE id = ? AND rev = ?`)
     .bind(r.title || '', r.year || '', r.poster || '', r.stage, +r.pct || 0, r.note || '',
           JSON.stringify(r.d || {}), r.touch === false ? 0 : 1, now(), r.since || now(), r.next || 0, r.bat || 0, r.id, r.rev);
@@ -3145,14 +4600,53 @@ async function batchStep(c){
   const two = runs.slice(0, LIMIT.maxRuns).sort((x, y) => (holdsVps(y) - holdsVps(x)) || x.id - y.id);
   for (const x of two) if (c.memo.copying.has(x.id)) await batchStepOne(c, x);
 }
+/** 3.4.1：这个作业跑满 slowFor 以上、近 slowFor 的平均不到 slowSpeed、照这样还要 slowEta 以上（每 5 分钟记一个点） */
+function batchSlow(b, l, t){
+  const ps = Array.isArray(b.d.pts) ? b.d.pts : (b.d.pts = []);
+  if (!ps.length || t - ps[ps.length - 1][0] >= 5 * MIN){ ps.push([t, l.bytes]); while (ps.length > 12) ps.shift(); }
+  if (!(b.d.jobAt > 0) || t - b.d.jobAt < LIMIT.slowFor) return 0;
+  const p = ps.filter(x => t - x[0] >= LIMIT.slowFor).pop();
+  if (!p) return 0;
+  const sp = Math.max(Number(l.speed) || 0, (l.bytes - p[1]) / ((t - p[0]) / 1000));     // rclone 自己报的也慢才算
+  const left = Math.max(0, (Number(l.total) || Number(b.d.total) || 0) - l.bytes);
+  return sp < LIMIT.slowSpeed && left / Math.max(sp, 1) * 1000 > LIMIT.slowEta ? Math.max(sp, 1) : 0;
+}
+/** 批量的作业完了 / 停了：读掉的字节记在批次上（3.4.1，收尾时按大小摊给成员） */
+const bBurn = (b, bytes) => { b.d.burn = (b.d.burn || 0) + Math.max(Number(bytes) || 0, b.d.cb || 0); b.d.cb = 0; delete b.d.pts; delete b.d.pt; };
 /** 一批的一轮（3.1 从 batchStep 抽出来）：没作业 → 预算够就（重）开；有作业 → 问进度、看门狗、传完了去核对 */
 async function batchStepOne(c, b){
   const d = await db(c.env);
+  /* 3.4.1 控制台的刹车：在传的停掉，放开以后同一个 key 接着开 */
+  if (c.cfg.copyHold){
+    if (b.d.job || jobGroup(b)){
+      const first = b.d.wait !== 'copyhold', ok = await stopJob(c, b);
+      b.d.wait = 'copyhold';
+      if (ok === null){ if (first) return saveBatch(c, b); return; }
+      if (!ok) return saveBatch(c, b);                       // 没停成：号留着，刹着车也每一轮接着停
+      bBurn(b); b.d.job = 0; b.d.tryAt = 0; delete b.d.running;
+      await clog(c, 0, '批量 #' + b.id + ' 停掉传输：' + holdText(c));
+    } else if (b.d.wait === 'copyhold') return;
+    b.d.wait = 'copyhold';
+    return saveBatch(c, b);
+  }
+  if (b.d.wait === 'copyhold') delete b.d.wait;
   /* 还没开成（上一轮 VPS 抖了）/ 停掉重开 / 作业丢了：同一个 key 再开。
      3.1：别的批在传时，空出 relayFree（8）路以上才开，transfers = min(B, 空出的)（它自己不在 used 里：没作业的不算）；
      只有它自己时照旧马上开（单个传输最多占 vpsSlots × 4 路，空出的一般够；不够就按空出的开，至少 1 路）。
      910 说在传、作业号没接上（running）的不用看预算：同一个 key 再问，不会开第二个 */
   if (!b.d.job){
+    /* 3.4：PikPak 流量用完 / Dropbox 报满：不（重）开，恢复了同一个 key 接着开 */
+    if (!b.d.running){
+      if (isSlow(c, 'webdav') && b.d.from !== 'pikpak' && !isSlow(c, 'native')){ b.d.from = 'pikpak'; b.d.flip = 0; } else if (isSlow(c, 'native') && b.d.from === 'pikpak' && !isSlow(c, 'webdav')){ delete b.d.from; b.d.flip = b.d.flip || 1; }      // 3.5.2
+      const f = (await fullMap(c))[b.d.dst || await primaryOf(c)];
+      const w = await trafficHold(c, { id: 0, d: { fromPk: b.d.from === 'pikpak', webTried: 1 } }) ? 'pktraffic' : f && f.until > now() ? 'space' : '';
+      if (w){ if (b.d.wait !== w){ b.d.wait = w; await saveBatch(c, b); } return; }
+    }
+    /* 3.4.5：换过 PikPak 账号、这一批没在传：里面有旧账号上的就拆开（传过的先核对，来源没了的重推；没传过的直接重推） */
+    if (!b.d.running && (await d.prepare(`SELECT COUNT(*) AS n FROM tj_req WHERE bat = ? AND stage = 'copy' AND json_valid(data) AND json_extract(data, '$.acct') != ?`).bind(b.id, acctOf(c.cfg) || '-').first()).n > 0 && c.cfg.pkUser)
+      return relSplit(c, b);
+    /* 3.4.3：在分批放行，这一批还没（重）开、比能放的多：拆开，成员各自排队（传过的先核对，没传过的回去凑批） */
+    if (!b.d.running && c.memo.rel && c.memo.rel.phase !== 'open' && (b.items || []).length > 1) return relSplit(c, b);
     /* 这一轮刚有一批传完（batchDone）：下一轮再开（成员刚去核对，这一轮的预算还没重算） */
     if (c.memo.endedNow) return;
     if (!b.d.running){
@@ -3171,10 +4665,13 @@ async function batchStepOne(c, b){
   try { s = await tf(c, 'job', { jobid: b.d.job, detail: 1 }); }
   catch (e){
     if (e.budget) throw e;
-    if (e.circuit || transientErr(e)) return;          // VPS 抖了：下一轮再问
+    if (e.circuit || transientErr(e) || needFix(e)) return;          // VPS 抖了、口令对不上（3.5）：下一轮再问
     s = { finished: true, success: false, error: e.message };
   }
   const t = now();
+  moved(c, (Number(s.bytes) || 0) - (b.d.cb || 0));
+  if (s.missing || s.finished) bBurn(b, s.bytes);
+  if (!s.missing && !(s.finished && PK_TRAFFIC.test(String(s.error || '')))) await relProof(c, Number(s.bytes) || 0, s.finished && s.success || Number(s.transfers) > 0, b.d.jobAt);
   if (s.missing){
     b.d.job = 0; b.d.lost = (b.d.lost || 0) + 1;
     await clog(c, 0, '批量 #' + b.id + ' 的传输作业没了（VPS 重启过？），下一轮从断点重开');
@@ -3186,7 +4683,8 @@ async function batchStepOne(c, b){
     if (live.bytes > (b.d.cb || 0)){ b.d.cb = live.bytes; b.d.cbAt = t; }
     /* 看门狗：一直没有新字节 = 卡住了，停掉重开（rclone copy 跳过已经传完的） */
     if (t - (b.d.cbAt || b.d.started || t) > LIMIT.copyStall){
-      await stopJob(c, b.d.job);
+      if (!(await stopJob(c, b))) return saveBatch(c, b);
+      bBurn(b, live.bytes);
       b.d.job = 0; b.d.ctries = (b.d.ctries || 0) + 1; b.d.cb = 0;
       await clog(c, 0, '批量 #' + b.id + ' 传输 ' + Math.round(LIMIT.copyStall / MIN) + ' 分钟没有进展，停掉重开（第 ' + b.d.ctries + ' 次）');
       if (b.d.ctries >= LIMIT.copyTries) return batchDone(c, b, { success: false, error: '传输一直没有进展' });
@@ -3196,18 +4694,57 @@ async function batchStepOne(c, b){
     if (!b.d.jobAt) b.d.jobAt = t;                     // 3.3.3 以前开的作业：从第一次问到进度算起
     /* 3.3.3 拖尾：只剩一两个文件、慢到还要 6 小时以上，连着 30 分钟 → 停掉作业，这一批照常核对：传完的先上线，没传完的单个补传
        （线上：33 GB 的 REMUX 0.1 MB/s 要传 4 天，同一批另外 9 部一直停在 87%，下一批也开不了） */
-    const slow = tailSlow(b, live, t);
+    const slow = trickling(c) ? 0 : tailSlow(b, live, t);      // 3.5.4：慢慢传的时候不拆（拆了正在下的白下）
     if (slow){
       b.d.slowAt = b.d.slowAt || t;
       if (t - b.d.slowAt >= LIMIT.tailWait){
         const left = live.files - live.done;
-        await stopJob(c, b.d.job);
+        if (!(await stopJob(c, b))) return saveBatch(c, b);
+        bBurn(b, live.bytes);
         delete b.d.slowAt;
         await clog(c, 0, '批量 #' + b.id + ' 只剩 ' + left + ' 个文件在传，' + (live.speed / 1048576).toFixed(1) + ' MB/s 还要约 ' + Math.round(slow / 3600) +
           ' 小时：停掉作业，这一批先核对，传完的先上线，没传完的单个补传');
         return batchDone(c, b, { finished: true, success: false, error: '最后 ' + left + ' 个文件传得太慢，单个补传' });
       }
     } else delete b.d.slowAt;
+    /* 3.5.2：整个来源都慢 */
+    if (!slow){
+      const src = srcOf(b.d.from === 'pikpak', b.d.real), files = Math.max(1, live.files - live.done), left = Math.max(0, (live.total || b.d.total || 0) - live.bytes);
+      if (!b.d.pt) b.d.pt = [b.d.jobAt || t, 0];
+      const per = await slowSee(c, src, 'b' + b.id, files, b.d.pt, live.bytes, left, b.d.jobAt || t);
+      if (per >= 0) b.d.pt = [t, live.bytes];
+      const act = slowAct(c, src, per, left);
+      if (act){
+        if (!(await stopJob(c, b))) return saveBatch(c, b);
+        bBurn(b, live.bytes);
+        b.d.job = 0; b.d.tryAt = 0; delete b.d.cbAt; delete b.d.live;
+        await clog(c, 0, '批量 #' + b.id + '：' + SRC_NAME[src] + ' 太慢（每个文件 ' + Math.round(per / 1024) + ' KB/s），停掉，' + (act === 'switch' ? '换另一个来源重开' : '等它恢复'));
+        if (act === 'hold') return batchDone(c, b, { finished: true, success: false, split: 1, error: '来源太慢，停着等' });
+        return saveBatch(c, b);
+      }
+    }
+    /* 3.4.1 整批都慢：换一次来源；换过了还慢 → 停掉，传完的先上线，剩下的单个传。
+       要换到原生接口而流量用完 / 在等人机验证：不换，也不拆（拆开了走的还是同一个来源） */
+    const crawl = slow || isSlow(c, b.d.from === 'pikpak' ? 'webdav' : 'native') ? 0 : batchSlow(b, live, t);      // 另一个来源整个都慢：不换
+    if (crawl){
+      const say = '批量 #' + b.id + ' 太慢（近 30 分钟平均 ' + (crawl / 1048576).toFixed(1) + ' MB/s）';
+      const toNative = b.d.from !== 'pikpak';
+      if (c.memo.pkv === undefined) c.memo.pkv = await kvGet(c.env, 'pk:verify').catch(() => null);
+      if (b.d.flip){
+        if (!(await stopJob(c, b))) return saveBatch(c, b);
+        bBurn(b, live.bytes);
+        await clog(c, 0, say + '，换过来源还是慢：停掉作业，传完的先上线，剩下的单个传');
+        return batchDone(c, b, { finished: true, success: false, error: '换过来源还是太慢，单个传' });
+      }
+      if (!toNative || !(await pkTraffic(c)) && !(c.memo.pkv && c.memo.pkv.at)){
+        if (!(await stopJob(c, b))) return saveBatch(c, b);
+        bBurn(b, live.bytes);
+        b.d.flip = t; b.d.job = 0; b.d.tryAt = 0; delete b.d.cbAt; delete b.d.live;
+        if (toNative) b.d.from = 'pikpak'; else delete b.d.from;
+        await clog(c, 0, say + '：停掉，下一轮改从' + (toNative ? ' PikPak 原生接口' : ' WebDAV') + '读（已经传完的按大小认，不重传）');
+        return saveBatch(c, b);
+      }
+    }
     const p = b.d.pmax = Math.max(b.d.pmax || 0, batchPct(b, live));      // 只往前走（2.7，见 batchShown）
     await saveBatch(c, b);
     /* 成员的进度一条 SQL 一起改：往前走了 0.5% 以上才改（2.7：只往前，重开以后不往回跳）；
@@ -3227,6 +4764,9 @@ async function batchLaunch(c, b){
   /* 这期间被取消 / 删掉 / 面板改过的成员不传了 */
   const rows = ((await d.prepare("SELECT * FROM tj_req WHERE bat = ? AND stage = 'copy'").bind(b.id).all()).results || [])
     .map(rowOf).filter(r => r.d.batch === b.id && r.d.item);
+  /* 3.4.1 下载量封顶：这一批读掉的超过总大小 3 倍还没传完：不重开，去核对，缺的单个传（单个的也封顶） */
+  if (rows.length && b.d.total > 0 && (b.d.burn || 0) > Math.max(LIMIT.burnMax * b.d.total, 1073741824))
+    return batchDone(c, b, { finished: true, success: false, error: '重下太多次（读了 ' + gb(b.d.burn) + '，这一批才 ' + gb(b.d.total) + '）' });
   if (!rows.length){
     b.stage = 'done'; b.ended = now();
     await clog(c, 0, '批量 #' + b.id + '：成员都取消了，不传了');
@@ -3246,7 +4786,7 @@ async function batchLaunch(c, b){
     /* 3.3.2：面板把这一批改成从 PikPak 原生接口读（b.d.from）：带上来源；已经传完的按大小认（原生接口和 WebDAV 给的修改时间不一样，
        不按大小认会把传完的全部重传一遍）。默认还是 WebDAV（原生接口量大容易惹 PikPak 风控） */
     j = await tf(c, 'batch-copy', { key: String(b.id), items: rows.map(bItem), transfers: xfers, checkers, ...(b.d.dst ? { dst: b.d.dst } : {}),
-                                    ...(b.d.from === 'pikpak' ? { from: 'pikpak', sizeOnly: 1 } : {}) });
+                                    ...(b.d.from === 'pikpak' ? { from: 'pikpak', sizeOnly: 1 } : b.d.flip || rows.some(r => r.d.redo) ? { sizeOnly: 1 } : {}) });
     /* 910：这一批的那一组在跑、作业号没找到（一般是上一次开作业的回答丢了）→ { jobid: 0, reused, running: 1 }。
        不是出错（2.7）：以前当「没给作业号」，每 70 秒重问一次（VPS 在传 16 路时再列一遍），面板写着出错、App 一直 0%，
        一天后还退回一个一个传，和还在跑的批量作业一起传。现在记成在传，5 分钟后同一个 key 再问（传完了它会开下一组 / 给作业号） */
@@ -3254,7 +4794,7 @@ async function batchLaunch(c, b){
       const t = now(), first = !b.d.started;
       if (!b.d.running) await clog(c, 0, '批量 #' + b.id + '：传输 Worker 说这一批在传，但没找到作业号；先当它在传，' + Math.round(LIMIT.jobless / MIN) + ' 分钟后再接作业号');
       if (first) for (const r of rows) await clog(c, r.id, '批量 #' + b.id + ' 开始传输到 Dropbox（' + rows.length + ' 部一起，' + xfers + ' 路并行）');
-      b.d.running = b.d.running || t; b.d.started = b.d.started || t; b.d.tryAt = t;
+      b.d.running = b.d.running || t; b.d.started = b.d.started || t; b.d.tryAt = t; b.d.group = String(j.group || '');
       delete b.d.err; delete b.d.errSince; b.d.tries = 0;
       return saveBatch(c, b);
     }
@@ -3262,7 +4802,32 @@ async function batchLaunch(c, b){
   } catch (e){
     if (e.budget) throw e;
     const t = now();
-    if (e.circuit || transientErr(e)){
+    if (e.switching){
+      if (b.d.wait !== 'switch') await d.prepare("UPDATE tj_req SET note = ? WHERE bat = ? AND stage = 'copy'").bind(SW_TEXT, b.id).run();
+      if (b.d.wait !== 'switch' && b.d.lost > 0) b.d.lost--;
+      b.d.wait = 'switch'; b.d.tryAt = 0;
+      return saveBatch(c, b);
+    }      // 3.5.1
+    /* 3.5.3：要人机验证：同一个 key 等着再开，不拆；一天还没过就拆成单个（单个的会改走 WebDAV、有总时限） */
+    if (e.verify){
+      if (b.d.wait !== 'pkverify'){ b.d.wait = 'pkverify'; b.d.waitAt = t; await d.prepare("UPDATE tj_req SET note = ? WHERE bat = ? AND stage = 'copy'").bind(VERIFY_TEXT, b.id).run(); }
+      if (c.memo.pkv === undefined) c.memo.pkv = await kvGet(c.env, 'pk:verify').catch(() => null);
+      if (!(c.memo.pkv && c.memo.pkv.at)) await pkMark(c, t, e.message, 0);
+      if (t - (b.d.waitAt || t) > DAY) return batchSingles(c, b, rows, 'PikPak 一天都在要人机验证');
+      b.d.tryAt = verifyAt(e) - 70000;                       // 开之前要隔 70 秒：到点正好能开
+      return saveBatch(c, b);
+    }
+    /* 3.5.3：整批装不下：退回等待凑批，按新的剩余挑装得下的（以前拆成单个，一个一个去撞） */
+    if (e.full){
+      await fullMark(c, String((e.body && e.body.remote) || b.d.dst || await primaryOf(c)), e.body);
+      const why = String(e.message).replace(/^传输：/, '').slice(0, 120);
+      for (const r of rows){ delete r.d.batch; r.bat = 0; go(r, 'ready'); r.note = why + '，等空间'; await clog(c, r.id, '批量 #' + b.id + ' 没开：' + why + '，回去等凑批（不算出错次数）'); c.pending.push(r); }
+      b.stage = 'done'; b.ended = t; b.d.off = why; b.d.job = 0;
+      batchNext(c, b);
+      return saveBatch(c, b);
+    }
+    if (e.traffic){ b.d.wait = 'pktraffic'; b.d.tryAt = 0; return saveBatch(c, b); }      // 3.4：等流量恢复再开，不退回单个
+    if (e.circuit || transientErr(e) || needFix(e)){
       /* VPS 抖了：下一轮同一个 key 再开（正在跑的会被认出来，不会开出两个）。一天都开不了才退回一个一个传 */
       b.d.tries = (b.d.tries || 0) + 1; b.d.err = String(e.message || e).slice(0, 160); b.d.errSince = b.d.errSince || t;
       if (t - b.d.errSince > LIMIT.depGiveUp) return batchSingles(c, b, rows, 'VPS 一天都开不了批量传输');
@@ -3281,8 +4846,10 @@ async function batchLaunch(c, b){
   /* 接上的是同一个作业：字节数接着算（看门狗不重新计时）；新开的作业从 0 算起 */
   if (!j.reused || !b.d.cbAt){ b.d.cb = 0; b.d.cbAt = t; }
   b.d.job = j.jobid; b.d.started = b.d.started || t; b.d.xfers = xfers; b.d.xf = xfers; b.d.checkers = checkers;
+  if (!j.reused) await fullTry(c, b.d.dst || await primaryOf(c));
   if (!j.reused || !b.d.jobAt) b.d.jobAt = t;        // 3.3.3：这个作业什么时候开的（列完没有按它算）
-  delete b.d.err; delete b.d.errSince; delete b.d.running;
+  delete b.d.err; delete b.d.errSince; delete b.d.running; if (['switch', 'pkverify', 'pktraffic'].includes(b.d.wait)) delete b.d.wait; delete b.d.waitAt;
+  b.d.real = await realSrc(c, b.d.from === 'pikpak', j.from);
   if (j.total != null && !(b.d.total > 0)) b.d.total = Number(j.total) || 0;
   if (j.files != null && !(b.d.files > 0)) b.d.files = Number(j.files) || 0;
   await saveBatch(c, b);
@@ -3305,17 +4872,34 @@ async function batchSingles(c, b, rows, why){
   await saveBatch(c, b);
 }
 
+/** 3.4.3：分批放行时，停着没开的一批拆开 */
+async function relSplit(c, b){
+  if (b.d.started) return batchDone(c, b, { finished: true, success: false, split: 1, error: '拆开分批传' });
+  const rows = ((await (await db(c.env)).prepare("SELECT * FROM tj_req WHERE bat = ? AND stage = 'copy'").bind(b.id).all()).results || []).map(rowOf).filter(r => r.d.batch === b.id);
+  for (const r of rows){ delete r.d.batch; r.bat = 0; go(r, 'ready'); if (c.memo.rel && !acctMoved(c, r)) relWait(c, r, null); c.pending.push(r); }
+  b.stage = 'done'; b.ended = now(); b.d.off = '拆开分批传';
+  await clog(c, 0, '批量 #' + b.id + '：' + b.d.off + '，成员回去凑批');
+  batchNext(c, b);
+  await saveBatch(c, b);
+}
 /** 作业跑完了（成功、出错、看门狗放弃都一样）：成员一起去核对（一条一条判断，对不上的单个补传）。
     这期间取消了的：不核对、不删，日志写清楚它传到 Dropbox 的那份留在原处 */
 async function batchDone(c, b, s){
   const d = await db(c.env);
   const rows = ((await d.prepare('SELECT * FROM tj_req WHERE bat = ?').bind(b.id).all()).results || []).map(rowOf);
-  const t = now();
+  const t = now(), se = s.success ? '' : String(s.error || '');
+  const over = PK_TRAFFIC.test(se), dst = b.d.dst || await primaryOf(c);
+  if (over) await pkTrafficMark(c, se, 'rclone', srcOf(b.d.from === 'pikpak', b.d.real) === 'webdav');
+  if (SPACE_ERR.test(se)) await fullMark(c, dst);
+  if (s.success) await fullClear(c, dst, '批量 #' + b.id + ' 传完了');
   let n = 0;
   for (const r of rows){
     if (r.stage === 'copy' && r.d.batch === b.id){
       delete r.d.batch; r.d.ctries = 0;
-      if (!s.success && B404.test(String(s.error || '')) && !PK_VERIFY.test(String(s.error || ''))) r.d.b404 = 1;   // 3.3.4：人机验证不是 404
+      if (b.d.total > 0 && b.d.burn > 0) r.d.burn = (r.d.burn || 0) + Math.round(estBytes(r) * b.d.burn / b.d.total);     // 3.4.1
+      if (over || s.split || CUT.test(se) || swRecent(c)) r.d.pkt = over ? 1 : 2;      // 2 = 作业是被停掉的（3.5.1）
+                                        // 3.4：流量用完停的，核对对不上时等恢复，不算补传次数
+      if (!s.success && !over && B404.test(String(s.error || '')) && !PK_VERIFY.test(String(s.error || ''))) r.d.b404 = 1;   // 3.3.4：人机验证不是 404
       if (!s.success && SPACE_ERR.test(String(s.error || ''))) r.d.full = 1;     // 3.3：传到一半 Dropbox 满了，核对对不上时整部剧换
       go(r, 'verify', '批量 #' + b.id + ' 传完，等两边的列表刷新一下再核对');
       r.next = t + LIMIT.verifySettle;
@@ -3390,12 +4974,23 @@ async function batchGate(c){
     }
   }
   const d = await db(c.env), t = now();
-  const all = ((await d.prepare("SELECT * FROM tj_req WHERE stage = 'ready' ORDER BY since, id LIMIT 200").all()).results || []).map(rowOf);
-  const ready = all.filter(r => r.d.tag !== undefined);
+  let all = ((await d.prepare("SELECT * FROM tj_req WHERE stage = 'ready' ORDER BY since, id LIMIT 200").all()).results || []).map(rowOf);
+  let ready = all.filter(r => r.d.tag !== undefined && !acctMoved(c, r));      // 3.4.1：换过 PikPak 账号的先去重推（advance）
   c.memo.gateSaw = ready.length;                     // 一个加好追踪码的都没有：这一轮末尾不用再来一次（除非这一轮刚加好）
+  /* 3.4：PikPak 流量用完：不开批，等着（不算出错） */
+  const over = await trafficHold(c) || (cfg.copyHold ? holdText(c) : '');
   /* until：挡着开批的那件事预计什么时候完（VPS 熔断到几点）；0 = 不知道（单个传输在传 / 排队）；不传 = 没有挡着的（2.9 复查，见 gateShow） */
   const show = (wait, until) => smart ? gateShow(c, all, wait, until).catch(showErr) : undefined;
   if (!ready.length) return;
+  if (over){ c.memo.gated = 1; return show(over, 0); }
+  /* 3.5.10：没排上额度的自动拉片不进批（不算出错、不算卡住）；又排上了的接着凑 */
+  for (const r of ready){
+    if (autoOk(c, r)){ if (r.d.wait === 'appshold'){ autoFree(r); r.note = '等待凑批'; c.pending.push(r); } }
+    else if (r.d.wait !== 'appshold'){ autoHold(r); c.pending.push(r); }
+  }
+  if (c.pending && c.pending.length) await flush(c);
+  ready = ready.filter(r => r.d.wait !== 'appshold'); all = all.filter(r => r.d.wait !== 'appshold');
+  if (!ready.length){ c.memo.plan = null; return; }
   if (depOpenUntil(c, 'vps')) return show('传输（VPS）暂时不可用，恢复了再开', depOpenUntil(c, 'vps'));
   const caps = await tfCaps(c);
   if (cfg.batch === false || (caps.known && !caps.batch)){
@@ -3417,23 +5012,70 @@ async function batchGate(c){
   if (c.slots.vps.used < c.slots.vps.max){
     const solo = await d.prepare(`SELECT COUNT(*) AS n FROM tj_req WHERE stage = 'copy' AND +bat = 0 AND next <= ?
         AND COALESCE(json_extract(data, '$.job'), 0) = 0
-        AND COALESCE(json_extract(data, '$.wait'), '') NOT IN ('pkverify', 'space', 'crawl')`).bind(t + LIMIT.stuck).first();
+        AND COALESCE(json_extract(data, '$.wait'), '') NOT IN ('pkverify', 'space', 'crawl', 'pktraffic', 'auth', 'burn', 'copyhold', 'release', 'pkslow', 'appshold')`).bind(t + LIMIT.stuck).first();
     if (solo && solo.n) return show((relay ? relay.why + '；' : '') + '排队的单个传输先传，传完再开', 0);
   }
-  const why0 = await gateWhy(c, all, ready);
+  /* 3.4.3：在分批放行：按放行的顺序，最多开还能放的那几部（轮到的单个传输的名额先留出来）；试的时候不等凑满 */
+  const rel = c.memo.rel;
+  let room = Infinity;
+  if (rel){
+    room = relRoom(c);
+    room -= rel.wait.slice(0, room).filter(r => r.stage === 'copy').length;
+    if (room < 1){ c.memo.gated = 1; return show(relText(rel.why) + '（' + rel.wait.length + ' 部在排）', 0); }
+  }
+  /* 3.5.4 慢慢传：不凑批（一批要等最大的那个，小的传完也上不了线），一部一部单个开；有人请求的、小的先，
+     按 100 KB/s 要两天以上的大文件最多占一半的路 */
+  if (trickling(c)){
+    const g = budget(c), big = (r) => estBytes(r) > 2 * DAY / 1000 * 100 * 1024 && !byUser(r);
+    const run = ((await d.prepare("SELECT * FROM tj_req WHERE stage = 'copy' AND bat = 0 LIMIT 200").all()).results || []).map(rowOf).filter(r => r.d.job || !REL_OUT.has(r.d.wait) && r.d.wait !== 'appshold');
+    let free = g.B - run.reduce((a, r) => a + costOf(r), 0) - g.runs.reduce((a, b) => a + inflight(c, b, t), 0), bigs = run.filter(big).reduce((a, r) => a + costOf(r), 0);
+    for (const r of relSort(ready.slice())){
+      const cost = costOf(r);
+      if (free < Math.min(cost, g.B)) break;
+      if (big(r) && bigs + cost > g.B / 2) continue;
+      if (big(r)) bigs += cost;
+      free -= cost;
+      go(r, 'copy', '下载慢，单个慢慢传'); delete r.d.wait;
+      c.pending.push(r);
+    }
+    c.memo.gated = 1;
+    return show('PikPak 下载慢，一部一部慢慢传', 0);
+  }
+  const why0 = rel && rel.phase !== 'open' ? relText(rel.why) + '，先放 ' + Math.min(room, ready.length) + ' 部' : await gateWhy(c, all, ready);
   if (!why0) return;
   /* 3.1 接力开的：原因里写上前一批只剩几个在传、这一批开几路 */
   const why = relay ? why0 + '；' + relay.why : why0;
   const xf = relay ? relay.xf : (soloXf || budgetOf(cfg));
   c.memo.plan = null;                                // 2.9：开了 = 等着的已经走了，这一轮记下的凑批计划作废
-  const max = clamp(cfg.batchMax || CFG_DEF.batchMax, 1, LIMIT.batchMax);
-  const sorted = ready.slice().sort((a, b) => (a.since || 0) - (b.since || 0) || b.users.length - a.users.length || a.id - b.id);
+  const max = Math.min(clamp(cfg.batchMax || CFG_DEF.batchMax, 1, LIMIT.batchMax), room);
+  const sorted = rel ? relSort(ready.slice()) : ready.slice().sort((a, b) => byUser(b) - byUser(a) || (a.since || 0) - (b.since || 0) || b.users.length - a.users.length || a.id - b.id);
   let pick = sorted.slice(0, max), dst = '';
   /* 3.3 多个 Dropbox：一部剧一组（同一部剧的几季算一组），第一个不用等的组定这一批去哪（主 Dropbox 优先），
      后面去同一个目标、装得下的组跟进来；去别的目标的下一批再开；都装不下就不开 */
   const sm = await spaceModel(c);
   if (sm && sm.unknown) return show('还不知道各 Dropbox 剩多少，问到了再开', 0);
-  if (sm){
+  if (sm && sm.single){
+    /* 3.4：只有一个目标：按先来后到，装得下的进这一批；装不下的接着等（写清楚差多少），不挡后面小的 */
+    const f = (await fullMap(c))[sm.primary], pin0 = sm.pinnedOn[sm.primary] || 0;
+    let why1 = '';
+    const fit = (list) => {                                // 报过满的：先放一部去试
+      sm.pinnedOn[sm.primary] = pin0;
+      const got = [];
+      for (const r of list){
+        if (got.length >= (f ? 1 : max)) break;
+        const need = estBytes(r), own = r.d.cstart ? need : 0, w = soloFull(sm, need, own);
+        if (w){ why1 = why1 || w; continue; }
+        sm.pinnedOn[sm.primary] += need - own;
+        got.push(r);
+      }
+      return got;
+    };
+    pick = fit(sorted);
+    /* 3.4.1：先来先进，装不下全部时看看小的先进能不能多进几部 */
+    if (why1 && !f){ const p2 = fit(sorted.slice().sort((x, y) => byUser(y) - byUser(x) || estBytes(x) - estBytes(y))); if (p2.length > pick.length) pick = p2; }
+    if (why1) c.memo.dstFull = why1;
+    if (!pick.length) return show(why1, 0);
+  } else if (sm){
     const plan = planBatch(sm, sorted, max);
     if (!plan.take.length){ c.memo.dstFull = plan.why || 'Dropbox 都满了'; return show(c.memo.dstFull, 0); }
     pick = plan.take; dst = plan.dst;
@@ -3442,10 +5084,10 @@ async function batchGate(c){
   for (const r of pick) await fixHeadless(c, r).catch(e => { if (e.budget) throw e; });
   /* 在库里也挡住：在 copy 的批次还是这一轮看到的那几批（3.1：以前是「一批都没有」，现在接力时是「还是那一批」，
      所以同时最多 maxRuns 批）。2.6 的面板「推进一轮」不拿租约，和定时任务撞上时两边都走到这儿；2.7 起面板也拿租约，这里留着兜底 */
-  const seen = c.memo.copying.size;
+  const seen = c.memo.copying.size, src1 = isSlow(c, 'webdav') && !isSlow(c, 'native') ? { from: 'pikpak' } : {};      // 3.5.2：WebDAV 慢的时候新的批量走原生接口
   const res = await d.prepare(`INSERT INTO tj_batch (stage, items, data, created, updated) SELECT ?, ?, ?, ?, ?
       WHERE (SELECT COUNT(*) FROM tj_batch WHERE ended = 0 AND stage = 'copy') = ? AND ? < ?`)
-    .bind('copy', JSON.stringify(pick.map(r => ({ rid: r.id, ...bItem(r) }))), JSON.stringify({ why, xf, ...(dst ? { dst } : {}) }), t, t, seen, seen, LIMIT.maxRuns).run();
+    .bind('copy', JSON.stringify(pick.map(r => ({ rid: r.id, ...bItem(r) }))), JSON.stringify({ why, xf, ...(dst ? { dst } : {}), ...src1 }), t, t, seen, seen, LIMIT.maxRuns).run();
   if (!(res.meta && res.meta.changes)){
     /* 另一边刚开了一批：这一轮不开，也当它在传（单个传输接着排队，那一批的成员停着） */
     const xs = ((await d.prepare("SELECT * FROM tj_batch WHERE ended = 0 AND stage = 'copy' ORDER BY id").all()).results || []).map(batchOf);
@@ -3457,7 +5099,7 @@ async function batchGate(c){
   const id = res.meta.last_row_id;
   for (const r of pick){
     go(r, 'copy', '批量 #' + id + '：开始传输');
-    r.bat = id; r.d.batch = id; r.next = t + LIMIT.memberPark;
+    r.bat = id; r.d.batch = id; r.next = t + LIMIT.memberPark; delete r.d.wait;
     if (dst){                                        // 3.2：成员都记下这一批的目标（补传、核对、发行检查都用它）
       /* 3.3：之前在别的 Dropbox 上传过一半的（整组换过来的）：新的这份核对一致以后删旧的 */
       if (r.d.dst && r.d.dst !== dst && (r.d.cstart || r.d.rode || r.d.vtries)){ const dr = (r.d.drops || []).filter(x => x !== dst); if (!dr.includes(r.d.dst)) dr.push(r.d.dst); r.d.drops = dr; }
@@ -3466,8 +5108,9 @@ async function batchGate(c){
     await clog(c, r.id, '凑批：进批量 #' + id + '（' + pick.length + ' 部一起传，' + why + '）');
     c.pending.push(r);
   }
+  relTook(c, pick.map(r => r.id));
   await flush(c);                                    // 先记下成员，再开作业（开了作业没记下来，下一轮同一个 key 再开也不会开出两个）
-  const b = batchOf({ id, stage: 'copy', items: '[]', data: JSON.stringify({ why, xf, ...(dst ? { dst } : {}) }), created: t, updated: t, ended: 0 });
+  const b = batchOf({ id, stage: 'copy', items: '[]', data: JSON.stringify({ why, xf, ...(dst ? { dst } : {}), ...src1 }), created: t, updated: t, ended: 0 });
   c.memo.runs.push(b); c.memo.copying.add(id);
   if (!c.memo.batch){ c.memo.batch = b; c.slots.batch = id; }
   c.memo.gated = 1;
@@ -3524,7 +5167,7 @@ async function gateWhy(c, all, ready){
 async function gateInfo(env, cfg){
   const w = (cfg.batchWait || CFG_DEF.batchWait) * MIN;
   const g = await (await db(env)).prepare(`SELECT COUNT(*) AS n, MIN(since) AS oldest, MIN(since + CASE WHEN bid > 0 THEN ? ELSE ? END) AS lb
-      FROM tj_req WHERE stage = 'ready'`).bind(w, Math.min(w, LIMIT.oldWait)).first();
+      FROM tj_req WHERE stage = 'ready' AND (NOT json_valid(data) OR COALESCE(json_extract(data, '$.wait'), '') != 'appshold')`).bind(w, Math.min(w, LIMIT.oldWait)).first();
   const out = { ready: (g && g.n) || 0, need: gateNeed(cfg) };
   if (!smartOn(cfg)){
     if (out.ready){ out.oldest = g.oldest || 0; if (out.ready < out.need) out.launchBy = g.lb || 0; }
@@ -3582,7 +5225,7 @@ async function trackHomes(env, c){
         await clog(c, r.id, '片库里哪儿都找不到追踪码 ' + r.d.tag + '（可能改了名或删了），不再追踪');
       }
     }
-    stmts.push(d.prepare('UPDATE tj_req SET data = ?, rev = rev + 1 WHERE id = ? AND rev = ?').bind(JSON.stringify(r.d), r.id, r.rev));
+    stmts.push(d.prepare(`UPDATE tj_req SET ${DATA_SET}, rev = rev + 1 WHERE id = ? AND rev = ?`).bind(JSON.stringify(r.d), r.id, r.rev));
   }
   if (stmts.length) await d.batch(stmts);
 }
@@ -3592,7 +5235,18 @@ async function trackHomes(env, c){
     一轮有截止时刻（c.end，见 xfetch），跑不过租约 */
 async function tick(env, opt = {}){
   const t = now();
-  const cfg = await loadCfg(env);
+  let cfg = await loadCfg(env);
+  /* 3.4：带时间的暂停到点了：自己恢复 */
+  if (cfg.paused && cfg.pausedUntil > 0 && cfg.pausedUntil <= t){
+    cfg = await saveCfg(env, { paused: false });
+    await logMsg(env, 0, '暂停到点了，定时任务自己恢复');
+  }
+  /* 3.5：刹车到点自己放开（3.4 写的没有 until：按 24 小时） */
+  if (cfg.copyHold && cfg.copyHold.until !== 0 && t > (cfg.copyHold.until || cfg.copyHold.at + LIMIT.holdHours * HOUR)){
+    const why = cfg.copyHold.why;
+    cfg = await saveCfg(env, { copyHold: null });
+    await logMsg(env, 0, '「传输先停着」到点了，自己放开（' + why + '）');
+  }
   if (cfg.paused && !opt.force) return { paused: 1 };
   const owner = t.toString(36) + '.' + Math.random().toString(36).slice(2, 10);
   if (!(await lease(env, 'tick', LIMIT.tickLease, owner))) return { busy: 1 };
@@ -3600,20 +5254,26 @@ async function tick(env, opt = {}){
   finally { await unlease(env, 'tick', owner).catch(e => console.error('还租约失败：', e && e.message)); }
 }
 async function tickRun(env, cfg, t){
+  /* 3.5：先试着写一下：D1 写不进去的时候这一轮什么都不做。不然推送、传输都发出去了、结果没存下，下一轮再来一遍（推出好几份没人管的下载） */
+  try { await (await db(env)).batch([env.DB.prepare("UPDATE tj_kv SET v = v WHERE k = 'tick'")]); }
+  catch (e){ console.error('D1 写不进去，这一轮不做：', e && e.message); return { nodb: 1 }; }
   const c = context(env, cfg);
   c.end = c.t0 + LIMIT.tickEnd;
   c.health = await loadHealth(env);
   c.logs = []; c.pending = [];
   await loadSlots(c);
+  await relLoad(c);
+  c.memo.swAt = ((await kvGet(env, 'tf:switch').catch(() => null)) || {}).at || 0;      // 3.5.1
   const d = await db(env);
   const out = { done: 0, steps: [], due: 0 };
   try {
+    try { await leftSweep(c); } catch (e){ if (!e.budget) console.error('停留下的作业：', e && e.message); }      // 3.5.7
     /* 批量传输（2.6）：先问一次正在传的那一批（一个作业，传完的成员一起去核对），再看要不要开下一批。
        开批 / 退回单个传输的这几条先写进去，下面挑到期的时候看到的就是新的 */
     try { await batchStep(c); await batchGate(c); }
     catch (e){ if (!e.budget) console.error('批量传输：', e && e.message); }
     await flush(c);
-    const rows = (await d.prepare(`SELECT * FROM tj_req INDEXED BY tj_req_stnext WHERE stage IN (${ACTIVE.map(() => '?').join(',')}) AND next <= ? ORDER BY next ASC LIMIT 60`)
+    const rows = (await d.prepare(`SELECT * FROM tj_req INDEXED BY tj_req_stnext WHERE stage IN (${ACTIVE.map(() => '?').join(',')}) AND next <= ? ORDER BY users = '["admin"]' AND COALESCE(CASE WHEN json_valid(data) THEN json_extract(data, '$.hand') END, 0) != 1, next ASC LIMIT 60`)
       .bind(...ACTIVE, now()).all()).results || [];
     const list = schedule(rows);
     out.due = list.length;
@@ -3626,6 +5286,8 @@ async function tickRun(env, cfg, t){
       const heldNative = held.vps && !!r.d.fromPk;
       const sig = appSig(r);
       await advance(c, r);
+      /* 3.5：别睡过总时限（歇着的可能一睡 7 天） */
+      if (r.since > 1e12 && r.stage !== 'release' && r.d.wait !== 'appshold' && !ENDED.includes(r.stage) && !r.d.batch) r.next = Math.min(r.next || 0, Math.max(now(), r.since + (GIVE_AS[r.d.wait] === 'pk_traffic' ? LIMIT.trafficMax : LIMIT.stageMax)));
       r.touch = appSig(r) !== sig;                     // App 看到的变了才动 updated（2.7，见 saveStmt）
       if (r.stage === 'ready' && r.d.tag !== undefined) c.memo.fresh = 1;   // 这一轮加好了追踪码（或者醒过来）的等待凑批
       c.slots.pk.used += (r.stage === 'download' ? 1 : 0) - (held.pk ? 1 : 0);
@@ -3658,13 +5320,31 @@ async function tickRun(env, cfg, t){
      2.8 复查：和追踪一样只在这一轮的 22 秒之内。原因 = 它的只读超时是 30 秒（只受 95 秒的截止时刻管），一轮已经用了 50 秒、
      片库又慢（列 Dropbox 要 8–16 秒，老版本更久），这一轮就跑过 60 秒，下一分钟的定时任务拿不到租约、回 busy —— 可有可无的事耽误了正事 */
   if (now() - c.t0 < LIMIT.tickMs) await stSubCheck(c);
+  /* 3.4：流量用完了的探一下；平时问额度、空间；外面的问题好了的放回去。都是可有可无的，用剩下的子请求和时间 */
+  if (now() - c.t0 < LIMIT.tickMs){
+    try {
+      const k = await trafficStep(c);
+      if (k) out.traffic = k;
+      await slowStep(c);
+      await pkSpace(c, true); await pkQuota(c);
+      const n = await revive(c);
+      if (n) out.revived = n;
+      const m = await tidyFailed(c);
+      if (m) out.tidied = m;
+    } catch (e){ if (!e.budget) console.error('流量 / 额度：', e && e.message); }
+    await flush(c).catch(e => console.error('写入失败：', e && e.message));
+  }
   /* 3.3.11：「要人机验证」的记号还挂着：自己探一次原生接口（30 分钟最多一次；这一轮的 22 秒之内才探，最多等 60 秒） */
   if (now() - c.t0 < LIMIT.tickMs){
     try { const pr = await pkProbe(c); if (pr){ out.pkProbe = pr; await flush(c); } }
     catch (e){ if (!e.budget) console.error('PikPak 自检：', e && e.message); }
   }
   if (c.healthDirty) await kvPut(env, 'health', c.health).catch(() => {});
-  if (Math.random() < 0.03) await d.prepare('DELETE FROM tj_log WHERE id < (SELECT MAX(id) - 4000 FROM tj_log)').run().catch(() => {});
+  /* 每小时清一次（3.5；以前日志靠碰运气清，过期的 tj_kv、收尾的批次从来不清） */
+  if (await lease(env, 'sweep', HOUR).catch(() => false)){
+    for (const [q, ...a] of [['DELETE FROM tj_log WHERE id < (SELECT MAX(id) - 4000 FROM tj_log)'], ['DELETE FROM tj_kv WHERE exp > 0 AND exp < ?', now() - DAY],
+      ['DELETE FROM tj_batch WHERE ended > 0 AND id < (SELECT MAX(id) - ? FROM tj_batch)', LIMIT.keepBatches]]) await d.prepare(q).bind(...a).run().catch(e => console.error('清理：', e && e.message));
+  }
   out.fetches = c.n; out.over = c.over || 0; out.ms = now() - c.t0; out.slots = c.slots; out.batch = c.memo.launch || null;
   /* 2.9：这一轮算的凑批计划跟着 tick:last 存（gateInfo 给 App / 面板用；不多写一次）。没算（关了智能凑批、没有等着的、这一轮开了批）就不带 */
   const p = c.memo.plan;
@@ -3690,9 +5370,51 @@ function stepProgress(r){
     default: return 0;
   }
 }
+/** 3.5 给 App 的「为什么在等」（可选字段，老版本 App 不认）：只说大概，不带网盘、版本、内部步骤。App 按 hintCode 用自己的话（中英） */
+const HINT = { queue: '正在排队，轮到后会自动继续', busy: '暂时繁忙，恢复后会自动继续', source: '正在等待来源，时间可能较长', nores: '暂时没有可用的资源，有了会自动添加', nores_end: '暂时没有可用的资源', slow: '传输比平时慢，仍在继续' };
+/** 3.5.8 整个系统这会儿在等什么（给 App 的话用）：本月额度用完（reset = 已经知道的重置时刻，不知道 = 0）、来源全慢（hold / trickle）、刹车、停着没在传的批量。
+    只在有进行中的请求时读一次 */
+async function appCtx(env, cfg){
+  const [tr, sl, bs] = await Promise.all([kvGet(env, 'pk:traffic').catch(() => null), kvGet(env, 'pk:slow').catch(() => null),
+    (await db(env)).prepare("SELECT id, data FROM tj_batch WHERE ended = 0 AND stage = 'copy'").all().catch(() => ({ results: [] }))]);
+  const over = !!(tr && tr.at && !tr.off), all = !!(sl && sl.webdav && sl.native && !(sl.until && sl.until <= now()));
+  const held = new Map((bs.results || []).map(batchOf).filter(b => !b.d.job && !b.d.running && B_HELD.has(b.d.wait)).map(b => [b.id, b.d.wait]));
+  return { over, reset: over && tr.resetAt > now() ? tr.resetAt : 0, slow: !over && all ? sl.mode || 'hold' : '', hold: !!(cfg && cfg.copyHold), held };
+}
+const B_HELD = new Set(['pktraffic', 'copyhold', 'space', 'pkverify']);
+const quotaHint = (x) => { const d = x && x.reset ? new Date(x.reset + 8 * HOUR) : null; return '本月的额度用完了，' + (d ? '大约 ' + (d.getUTCMonth() + 1) + ' 月 ' + d.getUTCDate() + ' 日之后' : '恢复后') + '会自动继续'; };
+/** 回 [hintCode, 那句话]；没有要说的 = null */
+function hintFor(r, state, x){
+  const w = r.d.wait || r.d.batch && x && x.held.get(r.d.batch) || '';
+  if (state === 'active' && w === 'pktraffic') return ['busy', quotaHint(x)];
+  if (state === 'active' && w === 'pkslow') return ['busy', '最近传输很慢，先排着，恢复后会自动继续'];
+  const h = hintOf(w === (r.d.wait || '') ? r : { ...r, d: { ...r.d, wait: w } }, state);
+  if (h) return [h, HINT[h]];
+  return state === 'active' && r.stage === 'copy' && x && x.slow === 'trickle' ? ['slow', HINT.slow] : null;
+}
+function hintOf(r, state){
+  if (state === 'failed') return revCode(r) === 'nores' ? (nextRev(r).at ? 'nores' : 'nores_end') : '';
+  if (state !== 'active') return '';
+  const w = r.d.wait || '';
+  if (['release', 'vps', 'pk'].includes(w) || r.stage === 'ready' && !w) return 'queue';
+  if (w || r.d.errs > 2) return 'busy';
+  if (r.stage === 'download' && now() - (r.d.pat || r.since || 0) > 30 * MIN) return 'source';
+  return '';
+}
+const OUTSIDE = new Set(['pk_traffic', 'dropbox_full', 'dep', 'vps', 'auth', 'pk_full', 'pk_mismatch']);
 /** 一条请求的进度。internal = 控制面板用：多带内部说明（note）、当前规格、试过几个。
     给 App 的不带这些——用户不该看到推到哪个网盘、哪个版本、下载出了什么错 */
-function view(r, internal, gate){
+function view(r, internal, gate, raw, x){
+  /* 3.5：失败了可是自己马上（一天内）还会再来的，App 上先当还在进行：不来回报「未能添加」；「没资源」照实说。
+     3.5.8：外面的原因（流量、空间、授权、连不上）只要还会自己再来，不管隔几天都当在进行：以前隔到 3 天的那一次先报「未能添加」，
+     放回去又变成进行中，再失败又通知一次；而且这些事请求的人什么都做不了 */
+  if (!internal && !raw && r.stage === 'failed' && revCode(r) !== 'nores'){
+    const a = nextRev(r);
+    if (a.at && (OUTSIDE.has(a.code) || a.at < Math.max(now(), r.since || 0) + DAY + HOUR)){
+      const v = view({ ...r, stage: r.d.lastStage && STEP_OF[r.d.lastStage] ? r.d.lastStage : 'queued', bat: 0, d: { ...r.d, wait: x && x.over && a.code === 'pk_traffic' ? 'pktraffic' : 'again' } }, false, gate, 0, x);
+      return v;
+    }
+  }
   const state = r.stage === 'done' ? 'done' : r.stage === 'failed' ? 'failed' : r.stage === 'cancelled' ? 'cancelled' : 'active';
   /* 失败 / 取消停在出事的那一步 */
   const at = state === 'active' || state === 'done' ? r.stage : (r.d.lastStage || 'queued');
@@ -3705,6 +5427,7 @@ function view(r, internal, gate){
   if (r.bid > 0) out.bid = r.bid;
   if (r.bat > 0 && ['copy', 'verify', 'purge'].includes(r.stage)) out.batch = r.bat;
   if (r.stage === 'ready' && gate) out.wait = { ready: gate.ready, need: gate.need };
+  if (!internal){ const h = hintFor(r, state, x); if (h) [out.hintCode, out.hint] = h; }
   if (internal){
     out.note = r.note || '';
     out.spec = r.d.cur ? { res: r.d.cur.res || '', labels: r.d.cur.labels || [], size: r.d.cur.size || '' } : null;
@@ -3725,7 +5448,7 @@ async function latestFor(env, src, ids, cap = 90){
   const m = new Map();
   for (const x of res.results || []){
     const k = x.tmdb + ':' + (x.season || 0);
-    if (!m.has(k)) m.set(k, view(rowOf(x)));
+    if (!m.has(k)){ const v = view(rowOf(x)); delete v.hint; delete v.hintCode; m.set(k, v); }      // 目录里不带「为什么在等」（会随时间变，白白换 ETag）
   }
   return m;
 }
@@ -3770,7 +5493,7 @@ async function createReq(env, user, body, admin){
   if (src === 'tv' && !(parseInt(body.season, 10) > 0)) return json({ error: '剧集要说明第几季' }, 400);
   const d = await db(env);
   const cfg = await loadCfg(env);
-  const t = now();
+  const t = now(), hand = admin && (body.hand === true || Number(body.hand) === 1);      // 3.5.10：站长手动加的
   /* 同一部 / 同一季已经在进行中：跟上 */
   const live = rowOf(await d.prepare(`SELECT * FROM tj_req WHERE src = ? AND tmdb = ? AND season = ? AND stage NOT IN ('done','failed','cancelled')`)
     .bind(src, id, season).first());
@@ -3782,6 +5505,12 @@ async function createReq(env, user, body, admin){
           AND NOT EXISTS (SELECT 1 FROM json_each(tj_req.users) WHERE value = ?)`).bind(user, t, live.id, user).run();
       live.users.push(user);
     }
+    /* 自动拉片先加了、站长又手动加：记上，停着留额度的马上放（不动 rev，道理同上；正在推进的那一轮存回来也盖不掉，见 DATA_SET） */
+    if (hand && live.d.hand !== 1){
+      await d.prepare(`UPDATE tj_req SET data = json_set(data, '$.hand', 1), next = CASE WHEN json_extract(data, '$.wait') = 'appshold' THEN ? ELSE next END WHERE id = ? AND json_valid(data)`).bind(t, live.id).run();
+      live.d.hand = 1;
+      await logMsg(env, live.id, '面板：手动又加了一次，算有人请求的');
+    }
     return json({ request: view(live), joined: 1 });
   }
   /* 刚失败过：一天之内用户不能重开（面板上随时能重试） */
@@ -3791,7 +5520,7 @@ async function createReq(env, user, body, admin){
     if (last && t - (last.updated || 0) < LIMIT.refail){
       if (!last.users.includes(user))
         await d.prepare('UPDATE tj_req SET users = ? WHERE id = ?').bind(JSON.stringify([...last.users, user].slice(-50)), last.id).run();
-      return json({ request: view(last), failedRecently: 1 });
+      return json({ request: view(last, false, null, 1), failedRecently: 1 });
     }
     const mine = await d.prepare(`SELECT COUNT(*) AS n FROM tj_req INDEXED BY tj_req_stage WHERE ${CAPPED_SQL}
       AND EXISTS (SELECT 1 FROM json_each(tj_req.users) WHERE value = ?)`).bind(user).first();
@@ -3807,9 +5536,12 @@ async function createReq(env, user, body, admin){
     if (e.status === 404) return json({ error: '影片库里没有这部片', none: 1 }, 404);
     return json({ error: '暂时连不上影片库，稍后再试' }, 503);
   }
-  if (!(v.items || []).length) return json({ error: src === 'tv' ? '这一季还没有可用的整季资源' : '这部片还没有可用的资源', none: 1 }, 404);
+  const want = admin && src === 'tv' ? clamp(parseInt(body.want, 10) || 0, 0, 999) : 0;
+  v.items = wantOf(v.items, want);
+  if (!v.items.length) return json({ error: want ? '没有写着 ' + want + ' 集以上的整季资源' : src === 'tv' ? '这一季还没有可用的整季资源' : '这部片还没有可用的资源', none: 1 }, 404);
   const data = { vers: v.items.map(x => ({ tid: x.tid, t: String(x.title || '').slice(0, 200), mb: x.mb || 0, size: x.size || '',
-                   res: x.res || '', labels: (x.labels || []).slice(0, 6), total: x.total || 0 })), versAt: t, tried: [] };
+                   res: x.res || '', labels: (x.labels || []).slice(0, 6), total: x.total || 0 })), versAt: t, tried: [],
+                 ...(admin && Number(body.force) === 1 ? { dup: 0 } : {}), ...(want ? { want } : {}), ...(hand ? { hand: 1 } : {}) };      // 3.4.1 force：不核对片库里有没有（补缺的集）
   try {
     const res = await d.prepare(`INSERT INTO tj_req (src, tmdb, season, title, year, poster, users, stage, pct, note, data, created, updated, since, next)
       VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?, ?, ?, ?, ?, ?)`)
@@ -3924,7 +5656,7 @@ async function createBatch(env, user, body){
     const base = { src: x.src, id: x.id, season: x.season };
     if (x.bad) return { ...base, result: 'invalid' };
     const v = res.get(x.key);
-    return { ...base, result: v.result, ...(v.cap ? { cap: v.cap } : {}), ...(v.row ? { request: view(v.row, false, gate) } : {}) };
+    return { ...base, result: v.result, ...(v.cap ? { cap: v.cap } : {}), ...(v.row ? { request: view(v.row, false, gate, v.result === 'failedRecently') } : {}) };
   }) });
 }
 
@@ -4129,8 +5861,9 @@ async function appRequests(env, user, request){
       UNION ALL SELECT * FROM tj_req INDEXED BY tj_req_stage WHERE ${ENDED_SQL} AND since > ? AND ${mineQ}
       ORDER BY id DESC LIMIT 60`).bind(user, t - 30 * DAY, user).all();
   const rows = (res.results || []).map(rowOf);
-  const gate = rows.some(r => r.stage === 'ready') ? await gateInfo(env, await loadCfg(env)) : null;
-  const body = JSON.stringify({ items: rows.map(r => view(r, false, gate)) });
+  const live = rows.some(r => !['done', 'cancelled'].includes(r.stage)), cfg = live ? await loadCfg(env) : null;
+  const gate = rows.some(r => r.stage === 'ready') ? await gateInfo(env, cfg) : null, x = live ? await appCtx(env, cfg) : null;
+  const body = JSON.stringify({ items: rows.map(r => view(r, false, gate, 0, x)) });
   const tag = 'W/"' + md5(body).slice(0, 20) + '"';
   const h = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', etag: tag };
   if (request && request.headers.get('if-none-match') === tag) return new Response(null, { status: 304, headers: h });
@@ -4175,8 +5908,11 @@ async function appFlow(env, user, request){
       ORDER BY (b.stage = 'copy') DESC, CASE WHEN b.stage = 'copy' THEN -b.id ELSE b.id END DESC LIMIT 1`).bind(user).first()
   ]);
   gate.mine = (mineReady && mineReady.n) || 0;
+  /* 3.5.8 App 的卡片：gate 在 =「等待传输 · 即将开始」，batch 在 =「正在传输 · 剩余…」。额度用完、来源全慢停着、刹车的时候几天都不会开始：不给 */
+  const x = gate.mine || bx ? await appCtx(env, cfg) : null;
+  if (x && (x.over && cfg.overTraffic !== 'webdav' || x.slow === 'hold' || x.hold)) gate.mine = 0;
   let batch = null;
-  if (bx){
+  if (bx && !x.held.has(bx.id)){
     const b = batchOf(bx);
     const mine = ((await d.prepare(`SELECT id FROM tj_req WHERE bat = ? AND stage NOT IN ('cancelled', 'failed')
         AND EXISTS (SELECT 1 FROM json_each(tj_req.users) WHERE value = ?) ORDER BY id`).bind(b.id, user).all()).results || []).map(x => x.id);
@@ -4191,6 +5927,8 @@ async function appFlow(env, user, request){
               files: { done: copying ? live.done || 0 : (b.d.files || live.files || 0), total: b.d.files || live.files || 0 },
               started: b.d.started || 0, pct: copying ? Math.round(shown.pct * 100) : 100 };
   }
+  /* 3.5：凑批的说明是写给控制台看的，碰上外部限制会带网盘名、传输的内部说法：给 App 的换成大概的话 */
+  if (gate.why && /PikPak|dropbox|VPS|rclone|WebDAV|Worker|传输先停着/i.test(gate.why)) gate.why = /排队放行|在传/.test(gate.why) ? HINT.queue : HINT.busy;
   const out = { gate: gate.mine ? gate : null, batch, poll: batch && batch.stage === 'copy' ? 5 : 20 };
   const tag = 'W/"' + md5(JSON.stringify(out)).slice(0, 20) + '"';
   const h = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', etag: tag };
@@ -4224,9 +5962,10 @@ async function adminBatch(env, body){
   if (b.ended || b.stage !== 'copy') return json({ error: '这一批不在传输中' }, 409);
   const want = act === 'native' ? 'pikpak' : '';
   if ((b.d.from || '') === want) return json({ ok: 1, batch: b.id, from: want || 'webdav', unchanged: 1 });
-  if (want) b.d.from = want; else delete b.d.from;
   const job = b.d.job || 0;
-  if (job) await stopJob(c, job);
+  if ((job || jobGroup(b)) && (await stopJob(c, b)) === false) return json({ error: '作业 ' + (job || b.d.group) + ' 没停成（' + b.d.stopFail.err + '），来源没改，过一会儿再点一次' }, 502);
+  if (want) b.d.from = want; else delete b.d.from;
+  if (job) bBurn(b);
   b.d.job = 0; b.d.cb = 0; b.d.tryAt = 0;
   delete b.d.cbAt; delete b.d.running; delete b.d.wait;
   await saveBatch(c, b);
@@ -4269,6 +6008,17 @@ async function adminSpare(env, body){
   return json({ ok: 1, merged: merged.length, still: still.map(x => ({ id: x.id, title: x.title, season: x.season, remote: x.remote, item: x.item })),
                 left: left.reduce((a, s) => a + s.landed, 0) });
 }
+/** 3.4：原地等外部限制的（r.d.wait）→ 原因码（state 的 reqs[].hold） */
+/** 3.4.1：在歇着 / 等外面的事（不是卡住，别去推它）：state 的 reqs[].wait */
+const WAIT_AS = { appshold: 'apps', pkslow: 'traffic', switch: 'hold', key: 'auth', crawl: 'throttle', pkverify: 'captcha', space: 'space', pkspace: 'space', pktraffic: 'traffic', copyhold: 'hold', hold: 'hold', release: 'traffic', burn: 'burn', auth: 'auth' };
+const HOLD_CODE = { pkslow: 'pk_traffic', pktraffic: 'pk_traffic', space: 'dropbox_full', pkspace: 'pk_full', auth: 'auth', key: 'auth' };
+/** 3.5 自己还会不会再来：{ at, n, max }（at = 0：不会了）；不是失败的 = null */
+const autoOf = (r) => { if (r.stage !== 'failed') return null; const x = nextRev(r); return { at: x.at, n: x.n, max: x.max }; };
+/** 要人做什么；不用人 = '' */
+const needOf = (r) => r.stage === 'failed' ? (nextRev(r).at ? '' : NEED[revCode(r)] || NEED.other)
+  : ENDED.includes(r.stage) ? '' : r.d.wait === 'key' ? r.d.fix || '' : r.d.wait === 'pkverify' ? '用这个 PikPak 账号在 App 或网页上登录一次过验证' : r.d.wait === 'auth' ? '看 Dropbox 的授权' : '';
+/** 它这一步要用的依赖在等人改设置（批量成员、等待凑批的自己没有记） */
+const depNeed = (r, health) => { for (const k of r.stage === 'ready' ? ['vps'] : STAGE_DEPS[r.stage] || []) if (health[k] && health[k].fix) return health[k].fix; return ''; };
 async function adminState(env){
   const d = await db(env);
   const cfg = await loadCfg(env);
@@ -4301,7 +6051,22 @@ async function adminState(env){
       tag: r.d.tag || '', home: r.d.home ? (r.d.home.gone ? '找不到了（改了名或删了）' : r.d.home.path) : '', sub: r.d.sub || '', bat: r.bat || 0, bid: r.bid || 0,
       vers: (r.d.vers || []).length, next: r.next || 0, since: r.since || 0, errs: r.d.errs || 0, check: r.d.check || null,
       /* 3.0：code = 失败的原因码（不是失败的为空）；hold = 进行中、卡在账号 / 依赖上原地等的原因码（PikPak 空间满、登录不上…；没卡为空） */
-      code: codeOf(r), hold: r.d.wait === 'hold' && ['queued', 'check', 'rename'].includes(r.stage) ? failCode(r.note, r.stage) : '', parks: r.d.parks || 0 }; });
+      code: codeOf(r), hold: r.d.wait === 'hold' && ['queued', 'check', 'rename'].includes(r.stage) ? failCode(r.note, r.stage) : !ENDED.includes(r.stage) && HOLD_CODE[r.d.wait] || '', parks: r.d.parks || 0,
+      wait: !ENDED.includes(r.stage) && WAIT_AS[r.d.wait] || '', restUntil: !ENDED.includes(r.stage) && r.d.restUntil || 0, burn: r.d.burn || 0,
+      hand: r.d.hand === 1 ? 1 : 0, auto: autoOf(r), need: needOf(r) || depNeed(r, health) }; })
+    .map(x => x.need && !x.wait && x.stage !== 'failed' ? { ...x, wait: 'auth', hold: 'auth' } : x);
+  /* 3.4.3：分批放行：排到第几个现算（存的 note 是上一次醒来时的） */
+  const rel = await kvGet(env, 'pk:rel').catch(() => null), all3 = act.map(rowOf), cr = { cfg };
+  const line = rel && rel.at ? relSort(all3.filter(r => relWaits(r) && !acctMoved(cr, r) && r.d.wait !== 'appshold')) : [], mv = relSort(all3.filter(r => acctMoved(cr, r) && !r.d.batch && r.stage !== 'verify'));
+  for (const x of reqs){
+    let i = line.findIndex(r => r.id === x.id);
+    if (i >= 0){ x.release = { ahead: i, of: line.length, why: rel.why }; x.wait = 'traffic'; x.hold = ''; x.note = relText(rel.why, i); continue; }
+    i = mv.findIndex(r => r.id === x.id);
+    if (i >= 0){ x.release = { ahead: i, of: mv.length, why: 'repush' }; x.wait = 'traffic'; x.hold = ''; x.note = '换了 PikPak 账号，这一部要重新推' + (i ? '，前面还有 ' + i + ' 部' : ''); }
+  }
+  const run3 = all3.filter(r => r.stage === 'copy' && (r.d.job || r.d.batch)), fresh3 = rel ? run3.filter(r => relAt(r) >= rel.at) : [];
+  const pkRelease = rel && rel.at ? { phase: rel.phase, why: rel.why, at: rel.at, since: rel.since, cap: relCap(rel, cfg, fresh3), waiting: line.length, repush: mv.length,
+    running: (rel.phase === 'open' ? run3 : fresh3).length } : null;
   const logs = logsR.results || [];
   /* 排队位置：和定时任务同一套排序（每个人的第一个先上、人多的优先、先来后到） */
   const queued = schedule(queuedR.results || []);
@@ -4325,8 +6090,12 @@ async function adminState(env){
              pct: Math.round(shown.pct * 100), bytes: shown.bytes, total: shown.total, speed: running ? live.speed || 0 : 0,
              eta: running ? live.eta ?? null : null, files: Number(live.files) || b.d.files || 0, done: Number(live.done) || 0,
              fresh: liveFresh(b, t3) ? 1 : 0, started: b.d.started || 0, wait: b.d.wait || '', dst: b.d.dst || '',
-             from: b.d.from === 'pikpak' ? 'pikpak' : 'webdav' };
+             from: b.d.from === 'pikpak' ? 'pikpak' : 'webdav', stopFail: stopFailOf(b) };
   });
+  /* 3.5.6 停不掉的作业（停过 LIMIT.stopSay 次以上，还在每分钟停） */
+  const stopFail = [...all3.map(r => ({ id: r.id, batch: 0, f: stopFailOf(r) })), ...batches.map(b => ({ id: 0, batch: b.id, f: b.stopFail })),
+    ...(await leftList(env)).map(x => ({ id: x.v.rid, batch: 0, f: x.v.fail }))]
+    .filter(x => x.f && x.f.n >= LIMIT.stopSay).map(x => ({ id: x.id, batch: x.batch, job: x.f.job, n: x.f.n, since: x.f.at, err: x.f.err }));
   slots.budget = { B: budgetOf(cfg), used: (slots.vpsCost || 0) + batches.reduce((a, x) => a + x.inflight, 0) };
   slots.budget.free = Math.max(0, slots.budget.B - slots.budget.used);
   /* 2.8：片库认不认剧集区（st:sub）一起算进去：面板上写清楚剧集放哪儿、为什么 */
@@ -4334,22 +6103,50 @@ async function adminState(env){
   /* 3.2：各 Dropbox 目标剩多少（tf:space）、已经分到它还没落地的（3.3：定了目标的 + 按组的目标算的没定的）；
      spaceFull = 上一轮因为都装不下没开批 / 没传（控制台看这个）；3.3 spare = 用了备用空间、还没点「合并完成」的（控制台据此提醒） */
   let space = [];
-  if (caps.dst && caps.dsts.length > 1){
+  const fulls = (await kvGet(env, 'sp:full').catch(() => null)) || {};
+  if (caps.dst && caps.dsts.length){
     const sp = await kvGet(env, 'tf:space').catch(() => null);
     const list = (sp && Array.isArray(sp.list)) ? sp.list : [];
     const sm = list.length ? await buildModel(env, caps.dsts, list).catch(() => null) : null;
     space = caps.dsts.map((rm, i) => { const x = list.find(y => y.remote === rm) || {};
-      return { remote: rm, primary: i === 0 ? 1 : 0, ok: x.ok === undefined ? null : x.ok, free: x.free ?? null, total: x.total ?? null,
+      return { remote: rm, primary: i === 0 ? 1 : 0, ok: x.ok === undefined ? null : x.ok, free: Number.isFinite(freeOf(x)) ? freeOf(x) : null, total: x.total || null,
+               used: x.total ? x.used ?? null : null, known: Number.isFinite(freeOf(x)) ? 1 : 0, at: (sp && sp.at) || 0,
+               full: fulls[rm] ? { since: fulls[rm].since, until: fulls[rm].until, n: fulls[rm].n } : null,      // 3.4
                assigned: sm ? (sm.pinnedOn[rm] || 0) + (sm.looseOn[rm] || 0) : 0 }; });
   }
   const spare = await spareOf(env, (caps.dsts && caps.dsts[0]) || 'dropbox:').catch(() => []);
   /* 3.3.1：最近 3 小时里 PikPak 要过人机验证（还没有原生接口下载成功过） */
   const pkv = await kvGet(env, 'pk:verify').catch(() => null);
   const pkVerify = pkv && pkv.at && now() - pkv.at < 3 * HOUR ? pkv : null;
-  const spaceFull = tickLast && tickLast.dstFull && now() - (Number(tickLast.at) || 0) < LIMIT.gateFresh ? tickLast.dstFull : '';
-  return { ver: VER, now: now(), health, slots, tick: tickLast, queued: queued.length, gate, batch, batches, caps, space, spaceFull, spare, pkVerify,
+  /* 3.4 */
+  const [trf, quota, pkSp] = await Promise.all(['pk:traffic', 'pk:quota', 'pk:space'].map(k => kvGet(env, k).catch(() => null)));
+  const sl = await kvGet(env, 'pk:slow').catch(() => null);
+  let pkTrf = null;
+  if (trf && trf.at && !trf.off){
+    const w = await d.prepare(`SELECT COUNT(*) AS n FROM tj_req WHERE ${ACTIVE_SQL} AND json_valid(data) AND json_extract(data, '$.wait') = 'pktraffic'`).first();
+    pkTrf = { used: trf.used || 0, limit: trf.limit || 0, since: trf.since, at: trf.at, probeAt: trf.probeAt || 0, nextAt: trf.nextAt || 0, resetAt: trf.resetAt || 0,
+              src: trf.src || '', webdav: trf.web || sl && sl.alias ? 0 : 1, mode: cfg.overTraffic, waiting: (w && w.n) || 0, text: trafficText(trf), err: String(trf.err || '').slice(0, 600) };
+  }
+  /* 3.5.2 */
+  let pkSlow = null;
+  if (sl && (sl.webdav || sl.native)){
+    const both = sl.native && (sl.webdav || sl.alias), w = both ? await d.prepare(`SELECT COUNT(*) AS n FROM tj_req WHERE ${ACTIVE_SQL} AND json_valid(data) AND json_extract(data, '$.wait') = 'pkslow'`).first() : null;
+    pkSlow = { mode: both ? sl.mode || 'hold' : '', total: both ? sl.total || 0 : 0, lanes: both ? sl.lanes || 0 : 0,
+               src: both ? 'all' : sl.webdav ? 'webdav' : 'native', since: Math.min(...[sl.webdav, sl.native].filter(Boolean).map(x => x.since)), until: sl.until, why: sl.why || '', cause: sl.cause || '',
+               probeAt: sl.probeAt || 0, nextAt: sl.native ? sl.nextAt || 0 : 0, waiting: (w && w.n) || 0 };
+  }
+  const ap3 = appsNow(quota, now());
+  const pkQuotaOut = quota && quota.at ? { src: quota.src, used: quota.used || 0, limit: quota.limit || 0, at: quota.at, resetAt: quota.resetAt || 0, expireAt: quota.expireAt || 0,
+    perDay: quota.perDay || 0, fullAt: quota.fullAt || 0, offline: quota.offline || null, upload: quota.upload || null, err: quota.err || '', raw: quota.raw || '',
+    /* 3.5.6：关联应用这个月用了多少；free = 超过上限 1.3 倍还没量到慢（这个月没真的限） */
+    apps: ap3 ? { used: ap3.used, limit: ap3.limit, at: ap3.at, ...(appsStale(quota, now()) ? { stale: true } : ap3.used > ap3.limit * APPS_FREE && !(sl && (sl.webdav || sl.native || (sl.obs || []).some(o => now() - o[0] < DAY))) ? { free: true } : {}) } : null } : null;
+  const pkSpaceOut = pkSp && pkSp.limit ? { limit: pkSp.limit, usage: pkSp.usage, free: Math.max(0, pkSp.limit - pkSp.usage), at: pkSp.at } : null;
+  const spaceFull = tickLast && tickLast.dstFull && now() - (Number(tickLast.at) || 0) < LIMIT.gateFresh ? tickLast.dstFull
+    : (act.map(rowOf).find(r => r.d.wait === 'space') || {}).note || '';      // 3.4：在等空间的那几条睡着时也一直看得到
+  return { ver: VER, forceAdd: 1, now: now(), health, slots, tick: tickLast, queued: queued.length, gate, batch, batches, caps, space, spaceFull, spare, pkVerify,
+    stopFail, pkTraffic: pkTrf, pkSlow, pkRelease, pkQuota: pkQuotaOut, pkSpace: pkSpaceOut, pausedUntil: cfg.paused && cfg.pausedUntil || 0,
     cfg: { pkUser: mask(cfg.pkUser), pkSet: !!(cfg.pkUser && cfg.pkPass), tpl: cfg.tpl, lang: cfg.lang, grp: cfg.grp,
-           userCap: cfg.userCap, globalCap: cfg.globalCap, paused: !!cfg.paused, pkToken: tok ? { exp: tok.exp } : null,
+           userCap: cfg.userCap, globalCap: cfg.globalCap, paused: !!cfg.paused, pausedUntil: cfg.paused && cfg.pausedUntil || 0, overTraffic: cfg.overTraffic, copyHold: cfg.copyHold || null, pkToken: tok ? { exp: tok.exp } : null,
            pkSlots: cfg.pkSlots, vpsSlots: cfg.vpsSlots, autoReady: cfg.autoReady !== false, tagNames: cfg.tagNames !== false,
            batch: cfg.batch !== false, smart: cfg.smart !== false, batchMin: cfg.batchMin, batchMax: cfg.batchMax, batchWait: cfg.batchWait, xfers: cfg.xfers,
            checkers: cfg.checkers, basketMax: cfg.basketMax, tvSub: cfg.tvSub || '' },
@@ -4366,10 +6163,10 @@ async function adminReq(env, body){
     if (!ids.length) return json({ error: 'ids 是空的' }, 400);
     if (ids.length > LIMIT.reqBatch) return json({ error: '一次最多 ' + LIMIT.reqBatch + ' 条' }, 400);
     const cfg = await loadCfg(env);
-    const results = [];
+    const results = [], slow = {};                       // slow.vps = 有一条没马上停成：后面的不等，交给定时任务
     for (const id of ids){
       let status, j;
-      try { [status, j] = await adminReqOne(env, cfg, id, String(body.act || '')); }
+      try { [status, j] = await adminReqOne(env, cfg, id, String(body.act || ''), { slow }); }
       catch (e){ status = 500; j = { error: (e && e.message) || String(e) }; }
       results.push({ id, status, ok: status === 200 && j.ok ? 1 : 0, ...(j.error ? { error: j.error } : {}), ...(j.request ? { request: j.request } : {}) });
     }
@@ -4378,12 +6175,36 @@ async function adminReq(env, body){
   const [status, j] = await adminReqOne(env, await loadCfg(env), parseInt(body.id, 10) || 0, String(body.act || ''));
   return json(j, status);
 }
-async function adminReqOne(env, cfg, id, act){
+/** 从出事的那一步重来（面板 / 控制台的重试、3.4 自己放回去的共用）：推送之前的从头来，试过的规格清零 */
+function rewind(r, cfg){
+  let from = ENDED.includes(r.stage) ? (r.d.lastStage || 'queued') : r.stage;
+  /* 等待凑批时取消的（2.6）：取消时 PikPak 那份已经删了，从推送那一步重来（同一个规格可以再推） */
+  if (r.stage === 'cancelled' && from === 'ready' && cfg.pkUser){ forget(r); from = 'queued'; }
+  if (from === 'queued'){ r.d.tried = []; delete r.d.versAt; }
+  /* 批量传输里出的事（2.6）：离开那一批；还没传完的回去等凑批（关了批量就直接单个传） */
+  if (r.bat || r.d.batch){
+    if (from === 'copy' && r.d.batch) from = cfg.batch === false ? 'copy' : 'ready';
+    delete r.d.batch; r.bat = 0;
+  }
+  r.d.errs = 0; r.d.ctries = 0; r.d.rtries = 0; r.d.job = 0;
+  /* 3.0：重试 = 人 / 控制台看过了，自愈的次数、原因码从头算 */
+  for (const k of ['errSince', 'code', 'parks', 'miss', 'missDrops', 'lost', 'nouser', 'mm', 'restUntil', 'crawl', 'ext', 'burn', 'burnN', 'wait', 'again']) delete r.d[k];
+  delete r.d.fix; delete r.d.keyN;
+  r.stage = from; r.next = now(); r.since = now();
+}
+/** 同一部 / 同一季别的在进行中的那一条 */
+const liveOther = async (env, r) => (await db(env)).prepare(`SELECT id FROM tj_req WHERE src = ? AND tmdb = ? AND season = ? AND id != ? AND ${ACTIVE_SQL}`)
+  .bind(r.src, r.tmdb, r.season, r.id).first();
+async function adminReqOne(env, cfg, id, act, opt = {}){
   const r = await getReq(env, id);
   if (!r) return [404, { error: '没有这条请求' }];
   const c = context(env, cfg, 20);
+  let left = null;                                     // 3.5.7 取消的单个传输留下的作业
   if (act === 'delete'){
-    await (await db(env)).prepare('DELETE FROM tj_req WHERE id = ?').bind(r.id).run();
+    const left = leftOf(r), d = await db(env);
+    await d.batch([d.prepare('DELETE FROM tj_req WHERE id = ?').bind(r.id),
+      ...(left ? [d.prepare('INSERT OR REPLACE INTO tj_kv (k, v, exp) VALUES (?, ?, 0)').bind(left.k, JSON.stringify(left.v))] : [])]);
+    if (left && !(opt.slow && opt.slow.vps)) if (!(await leftNow(c, left)) && opt.slow) opt.slow.vps = 1;
     await logMsg(env, r.id, '面板：删除');
     return [200, { ok: 1 }];
   }
@@ -4400,27 +6221,39 @@ async function adminReqOne(env, cfg, id, act){
     if (r.stage === 'copy' && r.d.batch)
       await logMsg(env, r.id, '面板：取消。批量 #' + r.d.batch + ' 正在传，这一批照常跑完；这一条传完不核对、不删，它传到 Dropbox 的那份会留在原处');
     /* since = 取消的时刻（2.7：/app/requests 按 since 取 30 天内结束的，和 done / failed 一样） */
+    left = leftOf(r);
+    if (left){ burned(r); r.d.job = 0; r.d.cretry = 1; }      // 再重试时那个还没停掉的话，接上它，不开第二个
     r.stage = 'cancelled'; r.next = 0; r.note = '已取消'; r.since = now();
   } else if (act === 'retry'){
     /* 失败 / 取消的：从出事的那一步重来（推送之前的就从头来，试过的规格清零） */
-    let from = ENDED.includes(r.stage) ? (r.d.lastStage || 'queued') : r.stage;
     if (r.stage === 'done') return [400, { error: '已经发行了' }];
-    const live = await (await db(env)).prepare(`SELECT id FROM tj_req WHERE src = ? AND tmdb = ? AND season = ? AND id != ? AND stage NOT IN ('done','failed','cancelled')`)
-      .bind(r.src, r.tmdb, r.season, r.id).first();
+    const live = await liveOther(env, r);
     if (live) return [409, { error: '同一部 / 同一季已经有一条在进行中（#' + live.id + '）' }];
-    /* 等待凑批时取消的（2.6）：取消时 PikPak 那份已经删了，从推送那一步重来（同一个规格可以再推） */
-    if (r.stage === 'cancelled' && from === 'ready' && cfg.pkUser){ forget(r); from = 'queued'; }
-    if (from === 'queued'){ r.d.tried = []; delete r.d.versAt; }
-    /* 批量传输里出的事（2.6）：离开那一批；还没传完的回去等凑批（关了批量就直接单个传） */
-    if (r.bat || r.d.batch){
-      if (from === 'copy' && r.d.batch) from = cfg.batch === false ? 'copy' : 'ready';
-      delete r.d.batch; r.bat = 0;
+    rewind(r, cfg);
+    for (const k of ['rev', 'revc', 'revAt', 'revEnd', 'gone']) delete r.d[k];                                  // 3.4
+    r.note = '面板：重试';
+  } else if (act === 'have'){
+    /* 3.5.9 控制台查到片库里已经有这一部了（没有追踪码、这边认不出来的）：标成已就绪 */
+    if (!['failed', 'cancelled'].includes(r.stage)) return [400, { error: '只有失败 / 取消的能标成已有' }];
+    if (await liveOther(env, r)) return [409, { error: '同一部 / 同一季已经有一条在进行中' }];
+    delete r.d.nouser; r.d.lib = r.d.ready = now();
+    finish(r, '片库里已有，可以播放');
+  } else if (act === 'reset'){
+    /* 3.4.1：整个从头来：试过的规格清零、旧文件丢掉（进回收站）、申请人和编号留着 */
+    if (r.stage === 'done') return [400, { error: '已经发行了' }];
+    if (r.stage === 'copy' && r.d.batch) return [409, { error: '在批量 #' + r.d.batch + ' 里传着，等它传完再来' }];
+    if (await liveOther(env, r)) return [409, { error: '同一部 / 同一季已经有一条在进行中' }];
+    if (r.d.job && !(await stopJob(c, r))) return [502, { error: '传输作业 ' + r.d.job + ' 没停成（' + r.d.stopFail.err + '），过一会儿再点一次' }];
+    if (cfg.pkUser){
+      if (r.d.task) await pkDelTasks(c, [r.d.task], true).catch(() => {});
+      for (const id of [r.d.file, r.d.junk]) if (id) await pkTrash(c, [id]).catch(() => {});
     }
-    r.d.errs = 0; r.d.ctries = 0; r.d.rtries = 0; r.d.job = 0;
-    /* 3.0：重试 = 人 / 控制台看过了，自愈的次数、原因码从头算 */
-    delete r.d.code; delete r.d.parks; delete r.d.miss; delete r.d.missDrops; delete r.d.lost; delete r.d.mm;
-    delete r.d.restUntil; delete r.d.crawl;          // 3.3.11
-    r.stage = from; r.next = now(); r.since = now(); r.note = '面板：重试';
+    rewind(r, cfg);
+    forget(r);
+    const keep = {};
+    for (const k of ['dup', 'want', 'hand', 'dst', 'dstAt', 'drops']) if (r.d[k] !== undefined) keep[k] = r.d[k];
+    r.d = { ...keep, tried: [] };
+    r.stage = 'queued'; r.pct = 0; r.note = '从头来：重新排队';
   } else if (act === 'skip'){
     if (!['download', 'clean', 'check', 'queued', 'ready'].includes(r.stage)) return [400, { error: '只有推送 / 下载 / 清洗 / 等待凑批阶段能换规格' }];
     if (!cfg.pkUser) return [400, { error: '先填 PikPak 账号' }];
@@ -4428,9 +6261,14 @@ async function adminReqOne(env, cfg, id, act){
   } else if (act === 'now'){
     r.next = 0;
     delete r.d.restUntil;                              // 3.3.11：限速歇着的，提前叫醒
+    if (r.d.wait === 'burn') delete r.d.burn;          // 3.4.1：人看过了，重新数
   } else return [400, { error: '未知操作' }];
   if (r.stage === 'failed' || r.stage === 'cancelled') r.d.lastStage = r.d.lastStage || 'queued';
   const ok = await saveReq(env, r);
+  if (ok && left){
+    await kvPut(env, left.k, left.v);
+    if (!(opt.slow && opt.slow.vps) && !(await leftNow(c, left)) && opt.slow) opt.slow.vps = 1;
+  }
   await logMsg(env, r.id, '面板：' + act);
   return [200, { ok: ok ? 1 : 0, request: view(r, true) }];
 }
@@ -4450,7 +6288,7 @@ async function adminFailed(env, Q){
   const items = rows.map(r => ({ id: r.id, src: r.src, tmdb: r.tmdb, season: r.season || 0, title: r.title || '', year: r.year || '',
     code: codeOf(r), note: r.note || '', lastStage: r.d.lastStage || 'queued', failedAt: r.since || 0, created: r.created || 0,
     users: r.users.length, tried: (r.d.tried || []).length, vers: (r.d.vers || []).length, versAt: r.d.versAt || 0,
-    cur: r.d.cur ? r.d.cur.t : '', sub: r.d.sub || '', errs: r.d.errs || 0, parks: r.d.parks || 0, logs: logs.get(r.id) || [] }));
+    cur: r.d.cur ? r.d.cur.t : '', sub: r.d.sub || '', errs: r.d.errs || 0, parks: r.d.parks || 0, auto: autoOf(r), need: needOf(r), logs: logs.get(r.id) || [] }));
   const by = {};
   for (const x of items) by[x.code] = (by[x.code] || 0) + 1;
   return { ver: VER, now: now(), days, n: items.length, by, items };
@@ -4582,46 +6420,103 @@ export default {
    控制面板
    ══════════════════════════════════════════════════════════════════ */
 const PANEL = `<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark light"><meta name="theme-color" content="#0b0c0f" media="(prefers-color-scheme: dark)"><meta name="theme-color" content="#f3f4f7" media="(prefers-color-scheme: light)">
 <title>Cuven 请求添加</title>
 <style>
-:root{--bg:#0b0c0f;--card:#15171c;--line:#262a33;--text:#e9ebf0;--dim:#8b91a0;--accent:#30d158;--warn:#ff9f0a;--bad:#ff453a;--blue:#0a84ff}
+:root{color-scheme:dark;--bg:#0b0c0f;--card:#15171c;--line:#262a33;--text:#e9ebf0;--dim:#9aa1b0;--accent:#30d158;--on:#04210d;--warn:#ff9f0a;--bad:#ff6259;--field:#0f1115;--btn:#232731;--track:#2a2f39;--glass:rgba(11,12,15,.92);--p1:#0d3a1d;--p2:#3b1210;--p3:#10263f;--p3t:#64b5ff}
+@media (prefers-color-scheme:light){:root{color-scheme:light;--bg:#f3f4f7;--card:#fff;--line:#d9dce3;--text:#15171c;--dim:#5b6270;--accent:#157a35;--on:#fff;--warn:#8f5200;--bad:#c1231a;--field:#f7f8fa;--btn:#eceef2;--track:#d9dce3;--glass:rgba(243,244,247,.94);--p1:#dcf3e2;--p2:#fbe3e1;--p3:#e0edfb;--p3t:#0b5cad}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Segoe UI",sans-serif}
-header{display:flex;align-items:center;gap:12px;padding:16px 20px;border-bottom:1px solid var(--line);position:sticky;top:0;background:rgba(11,12,15,.9);backdrop-filter:blur(12px);z-index:2}
-h1{font-size:17px;margin:0}h2{font-size:15px;margin:0 0 12px}.ver{color:var(--dim);font-size:12px}
+header{display:flex;align-items:center;gap:12px;padding:16px 20px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--glass);backdrop-filter:blur(12px);z-index:2}
+h1{font-size:17px;margin:0}h2{font-size:15px;margin:0 0 12px}.ver{color:var(--dim);font-size:13px}
 main{max-width:1180px;margin:0 auto;padding:20px;display:grid;gap:16px}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px}
-label{display:block;color:var(--dim);font-size:12px;margin:10px 0 4px}
-input,select{width:100%;background:#0f1115;border:1px solid var(--line);color:var(--text);border-radius:9px;padding:8px 10px;font:inherit}
-button{background:#232731;color:var(--text);border:1px solid var(--line);border-radius:9px;padding:7px 12px;font:inherit;cursor:pointer}
-button:hover{border-color:#3a404c}button.pri{background:var(--accent);color:#04210d;border-color:transparent;font-weight:600}
-button.small{padding:3px 8px;font-size:12px}.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+label{display:block;color:var(--dim);font-size:13px;margin:10px 0 4px}
+input,select{width:100%;background:var(--field);border:1px solid var(--line);color:var(--text);border-radius:9px;padding:8px 10px;font:inherit}
+button{background:var(--btn);color:var(--text);border:1px solid var(--line);border-radius:9px;padding:7px 12px;font:inherit;cursor:pointer}
+@media (hover:hover){button:hover{border-color:var(--dim)}}button:active{opacity:.6}button:disabled{opacity:.5}:focus-visible{outline:2px solid var(--accent);outline-offset:2px}button.pri{background:var(--accent);color:var(--on);border-color:transparent;font-weight:600}
+button.small{padding:3px 8px;font-size:13px}.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .ok{color:var(--accent)}.bad{color:var(--bad)}.warn{color:var(--warn)}.dim{color:var(--dim)}
 table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:9px 8px;border-bottom:1px solid var(--line);vertical-align:top}
-th{color:var(--dim);font-weight:500;font-size:12px}td .t{font-weight:600}.mono{font-family:ui-monospace,Menlo,monospace;font-size:12px}
-.bar{display:flex;gap:3px;margin:4px 0 2px}.bar i{flex:1;height:6px;border-radius:3px;background:#2a2f39}.bar i.on{background:var(--accent)}
-.bar i.cur{background:linear-gradient(90deg,var(--accent) var(--p),#2a2f39 var(--p))}
-.pill{display:inline-block;padding:1px 8px;border-radius:99px;font-size:12px;background:#232731}
-.pill.active{background:#0d3a1d;color:var(--accent)}.pill.failed{background:#3b1210;color:var(--bad)}.pill.done{background:#10263f;color:#64b5ff}
-.log{max-height:360px;overflow:auto}.log div{padding:3px 0;border-bottom:1px dashed #1f232b}
+th{color:var(--dim);font-weight:500;font-size:13px}td .t{font-weight:600}.mono{font-family:ui-monospace,Menlo,monospace;font-size:13px}
+.bar{display:flex;gap:3px;margin:4px 0 2px}.bar i{flex:1;height:6px;border-radius:3px;background:var(--track)}.bar i.on{background:var(--accent)}
+.bar i.cur{background:linear-gradient(90deg,var(--accent) var(--p),var(--track) var(--p))}
+.pill{display:inline-block;padding:1px 8px;border-radius:99px;font-size:13px;background:var(--btn)}
+.pill.active{background:var(--p1);color:var(--accent)}.pill.failed{background:var(--p2);color:var(--bad)}.pill.done{background:var(--p3);color:var(--p3t)}
+.log{max-height:360px;overflow:auto}.log div{padding:3px 0;border-bottom:1px dashed var(--line)}
 #login{max-width:360px;margin:12vh auto}.hide{display:none!important}
-@media (max-width:720px){td:nth-child(3),th:nth-child(3){display:none}main{padding:12px}}
+/* 3.4.4 手机：安全区、点得准、不放大、列表改成卡片 */
+header{padding:calc(12px + env(safe-area-inset-top)) calc(20px + env(safe-area-inset-right)) 12px calc(20px + env(safe-area-inset-left))}
+main{grid-template-columns:minmax(0,1fr);padding:20px calc(20px + env(safe-area-inset-right)) calc(20px + env(safe-area-inset-bottom)) calc(20px + env(safe-area-inset-left))}
+.grid{grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr))}
+.card{overflow-wrap:anywhere}header button,h1{white-space:nowrap}.acts{white-space:nowrap}
+@media (pointer:coarse),(max-width:720px),(max-height:500px){
+ button,button.small{min-height:44px;min-width:44px;font-size:15px;padding:8px 14px}
+ input,select{min-height:44px;font-size:16px}
+ input[type=checkbox]{width:22px!important;min-height:22px;height:22px;flex:none;margin:0}
+ label.row{min-height:44px;flex-wrap:nowrap;font-size:14px}
+}
+@media (max-width:720px){
+ header{position:static;flex-wrap:wrap;gap:8px;padding-left:calc(12px + env(safe-area-inset-left));padding-right:calc(12px + env(safe-area-inset-right))}
+ main{padding:12px calc(12px + env(safe-area-inset-right)) calc(20px + env(safe-area-inset-bottom)) calc(12px + env(safe-area-inset-left));gap:12px}
+ .card{padding:14px}#login{margin:8vh calc(16px + env(safe-area-inset-right)) 0 calc(16px + env(safe-area-inset-left))}
+}
+@media (max-width:900px){
+ #list table,#list tbody,#list tr,#list td{display:block;width:auto;min-width:0!important;max-width:none!important}#list thead{display:none}
+ #list tr{padding:12px 0;border-bottom:1px solid var(--line)}#list tr:last-child{border-bottom:0}#list td{padding:3px 0;border:0}
+ .acts{display:flex;flex-wrap:wrap;gap:8px;padding-top:8px!important}
+}
+@media (max-height:500px){header{position:static}}
+/* 3.5.7 手机：底部四个页签，一次只看一块；没保存的设置、弹层、提示条 */
+button,.spec{-webkit-tap-highlight-color:transparent}label.row{flex-wrap:nowrap}label.row input{flex:none}.row:has(>div>label){align-items:flex-end}
+.tabs,.savebar,.phone{display:none}
+.meter{height:10px;border-radius:5px;background:var(--track);overflow:hidden;margin:8px 0}.meter i{display:block;height:100%;background:var(--accent)}.meter.over i{background:var(--bad)}
+.big{font-size:22px;font-weight:700;line-height:1.25;font-variant-numeric:tabular-nums}
+.kv{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 12px;margin-top:8px}.kv span:nth-child(odd){color:var(--dim)}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px}.chips button[aria-pressed=true]{background:var(--text);color:var(--bg);border-color:transparent;font-weight:600}
+.need{color:var(--warn);font-weight:600}#net{position:sticky;top:0}
+dialog{background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:16px;padding:0;width:min(560px,calc(100vw - 32px));max-height:80vh;max-height:80dvh;overflow:hidden}
+dialog[open]{display:flex;flex-direction:column}dialog::backdrop{background:rgba(0,0,0,.55)}
+#dt{font-size:16px;font-weight:600;padding:16px 16px 8px;overflow-wrap:anywhere}#db{padding:0 16px 12px;overflow:auto;overscroll-behavior:contain;overflow-wrap:anywhere}
+#db div{padding:6px 0;border-bottom:1px solid var(--line)}#db div:last-child{border:0}.df{display:flex;gap:8px;padding:12px 16px;border-top:1px solid var(--line)}.df button{flex:1}
+button.danger{background:var(--bad);color:var(--card);border-color:transparent;font-weight:600}
+#toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(24px + env(safe-area-inset-bottom));background:var(--text);color:var(--bg);border-radius:12px;padding:10px 16px;max-width:calc(100vw - 32px);z-index:9;overflow-wrap:anywhere}
+@media (max-width:900px){
+ .tabs{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:5;background:var(--glass);backdrop-filter:blur(12px);border-top:1px solid var(--line);padding:4px calc(8px + env(safe-area-inset-right)) calc(4px + env(safe-area-inset-bottom)) calc(8px + env(safe-area-inset-left))}
+ .tabs button{flex:1;background:none;border:0;min-height:48px;padding:4px;color:var(--dim)}.tabs button[aria-current=page]{color:var(--accent);font-weight:700}
+ .tabs b{display:inline-block;min-width:20px;border-radius:10px;background:var(--bad);color:var(--card);font-size:13px;line-height:20px;padding:0 5px;margin-left:4px}.tabs b:empty{display:none}
+ main{padding-bottom:calc(84px + env(safe-area-inset-bottom))}html{scroll-padding-bottom:calc(150px + env(safe-area-inset-bottom))}
+ #app:not([data-tab=home]) .s-home,#app:not([data-tab=reqs]) .s-reqs,#app:not([data-tab=set]) .s-set,#app:not([data-tab=log]) .s-log{display:none}
+ .phone{display:block}.wide{display:none}.s-log .log{max-height:none}
+ #toast{bottom:calc(76px + env(safe-area-inset-bottom))}
+ .savebar.on{display:flex;align-items:center;gap:8px;position:fixed;z-index:4;left:0;right:0;bottom:calc(57px + env(safe-area-inset-bottom));background:var(--card);border-top:1px solid var(--line);padding:8px calc(12px + env(safe-area-inset-right)) 8px calc(12px + env(safe-area-inset-left))}.savebar span{flex:1}
+ #app:not([data-tab=set]) .savebar{display:none}
+ /* 键盘弹出来的时候，底下这两条不挡输入框 */
+ #app:has(input:not([type=checkbox]):focus) .tabs,#app:has(input:not([type=checkbox]):focus) .savebar{display:none}
+ .spec:not(.open) .sp{max-height:3em;line-height:1.5;overflow:hidden}.spec{min-height:44px;cursor:pointer}.spec:not(.open)::after{content:'点开看全';color:var(--dim)}
+ .chips{gap:6px}.chips button{padding:8px 10px}
+ dialog{margin:auto auto 0;width:100%;max-width:640px;border-radius:16px 16px 0 0;border-bottom:0}.df{padding-bottom:calc(12px + env(safe-area-inset-bottom))}#dt,#db,.df{padding-left:calc(16px + env(safe-area-inset-left));padding-right:calc(16px + env(safe-area-inset-right))}
+}
+@media (max-width:720px){header{position:sticky;flex-wrap:nowrap;padding-top:calc(6px + env(safe-area-inset-top));padding-bottom:6px}header .ver{display:none}}
 </style></head><body>
 <div id="login" class="card"><h2>Cuven 请求添加 · 控制面板</h2><label>口令（ADMIN_KEY）</label><input id="key" type="password" autocomplete="current-password">
 <div class="row" style="margin-top:12px"><button class="pri" id="enter">进入</button><span id="lerr" class="bad"></span></div></div>
-<div id="app" class="hide">
+<div id="app" class="hide" data-tab="home">
 <header><h1>请求添加</h1><span class="ver" id="ver"></span><span style="flex:1"></span>
-<button id="tick">立即跑一轮</button><button id="refresh">刷新</button><button id="logout">退出</button></header>
+<button id="tick">立即跑一轮</button><button id="refresh">刷新</button><button id="logout" class="wide">退出</button></header>
 <main>
-<div class="card"><h2>系统</h2><div id="sys" class="dim">—</div></div>
-<div class="grid">
+<div id="net" class="card bad hide" role="status"></div>
+<div class="card s-home"><h2>定时任务</h2><div id="run"></div></div>
+<div class="card s-home"><h2>PikPak 流量</h2><div id="traf" class="dim">—</div></div>
+<div class="card s-home"><h2>系统</h2><div id="sys" class="dim">—</div></div>
+<div class="grid s-set">
  <div class="card"><h2>PikPak（清洗用）</h2>
   <div id="pkline" class="dim">—</div>
-  <label>账号（邮箱 / 手机号）</label><input id="pkUser" autocomplete="off" placeholder="不改就留空">
+  <label>账号（邮箱 / 手机号）</label><input id="pkUser" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="不改就留空">
   <label>密码</label><input id="pkPass" type="password" autocomplete="new-password" placeholder="不改就留空">
   <div class="row" style="margin-top:12px"><button class="pri" id="savePk">保存</button><button id="testPk">测试登录</button><span id="pkres"></span></div>
-  <p class="dim" style="font-size:12px;margin:10px 0 0">必须和影片库 Worker 的 PIKPAK_USER 是同一个账号。密码用 ADMIN_KEY 派生的密钥加密后存进 D1。</p>
+  <p class="dim" style="font-size:13px;margin:10px 0 0">必须和影片库 Worker 的 PIKPAK_USER 是同一个账号。密码用 ADMIN_KEY 派生的密钥加密后存进 D1。</p>
  </div>
  <div class="card"><h2>连接</h2><div id="links" class="dim">—</div><div class="row" style="margin-top:12px"><button id="testLinks">测试影片库 / 传输</button></div>
   <h2 style="margin-top:18px">剧集命名</h2>
@@ -4630,18 +6525,18 @@ th{color:var(--dim);font-weight:500;font-size:12px}td .t{font-weight:600}.mono{f
   <label>发行组</label><input id="grp">
  </div>
  <div class="card"><h2>限额</h2>
-  <label>每个用户同时进行中</label><input id="userCap" type="number" min="1" max="100">
-  <label>全部同时进行中</label><input id="globalCap" type="number" min="1" max="1000">
-  <label>PikPak 同时云下载</label><input id="pkSlots" type="number" min="1" max="20">
-  <label>VPS 同时传输（单个传输；太多会把 rclone 内存吃满）</label><input id="vpsSlots" type="number" min="1" max="8">
+  <label>每个用户同时进行中</label><input id="userCap" type="number" inputmode="numeric" min="1" max="100">
+  <label>全部同时进行中</label><input id="globalCap" type="number" inputmode="numeric" min="1" max="1000">
+  <label>PikPak 同时云下载</label><input id="pkSlots" type="number" inputmode="numeric" min="1" max="20">
+  <label>VPS 同时传输（单个传输；太多会把 rclone 内存吃满）</label><input id="vpsSlots" type="number" inputmode="numeric" min="1" max="8">
   <label class="row" style="margin-top:12px;color:var(--text)"><input id="batch" type="checkbox" style="width:auto"> 批量传输：清洗好的凑够一批一起传（关了就一部一部传）</label>
-  <div class="row"><div style="flex:1"><label>凑够几部开一批</label><input id="batchMin" type="number" min="1" max="16"></div>
-   <div style="flex:1"><label>一批最多几部</label><input id="batchMax" type="number" min="1" max="16"></div>
-   <div style="flex:1"><label>最多等（分钟）</label><input id="batchWait" type="number" min="1" max="1440"></div></div>
+  <div class="row"><div style="flex:1"><label>凑够几部开一批</label><input id="batchMin" type="number" inputmode="numeric" min="1" max="16"></div>
+   <div style="flex:1"><label>一批最多几部</label><input id="batchMax" type="number" inputmode="numeric" min="1" max="16"></div>
+   <div style="flex:1"><label>最多等（分钟）</label><input id="batchWait" type="number" inputmode="numeric" min="1" max="1440"></div></div>
   <label class="row" style="margin-top:8px;color:var(--text)"><input id="smart" type="checkbox" style="width:auto"> 智能凑批：所有人加起来凑不满一批时，按这会儿能凑到的几部开（不等赶不上的；最多等的分钟照旧。关了就是固定凑够上面的数）</label>
-  <div class="row"><div style="flex:1"><label>并行传输（Transfers）</label><input id="xfers" type="number" min="1" max="16"></div>
-   <div style="flex:1"><label>并发核对（Checkers）</label><input id="checkers" type="number" min="1" max="16"></div>
-   <div style="flex:1"><label>请求中心一次最多</label><input id="basketMax" type="number" min="1" max="50"></div></div>
+  <div class="row"><div style="flex:1"><label>并行传输（Transfers）</label><input id="xfers" type="number" inputmode="numeric" min="1" max="16"></div>
+   <div style="flex:1"><label>并发核对（Checkers）</label><input id="checkers" type="number" inputmode="numeric" min="1" max="16"></div>
+   <div style="flex:1"><label>请求中心一次最多</label><input id="basketMax" type="number" inputmode="numeric" min="1" max="50"></div></div>
   <label>剧集放在 /auto 下面哪个文件夹（PikPak 和 Dropbox 一样，空 = 直接放 /auto；要和传输 Worker 的 AUTO_TV_DIR 一致）</label><input id="tvSub" placeholder="ram2">
   <label class="row" style="margin-top:12px;color:var(--text)"><input id="autoReady" type="checkbox" style="width:auto"> 文件抵达 /auto 自动通过最终审核（不等工作人员发行）</label>
   <label class="row" style="margin-top:8px;color:var(--text)"><input id="tagNames" type="checkbox" style="width:auto"> 名字里带追踪码 [auto-m550-r13]（挪走以后也能一直追踪）</label>
@@ -4649,23 +6544,75 @@ th{color:var(--dim);font-weight:500;font-size:12px}td .t{font-weight:600}.mono{f
   <div class="row" style="margin-top:12px"><button class="pri" id="saveCfg">保存设置</button><span id="cfgres"></span></div>
   <h2 style="margin-top:18px">手动添加</h2>
   <div class="row"><select id="addSrc" style="width:90px"><option value="movie">电影</option><option value="tv">剧集</option></select>
-  <input id="addId" placeholder="TMDB 编号" style="flex:1"><input id="addSeason" placeholder="季" style="width:60px"><button id="add">添加</button></div><div id="addres" class="dim"></div>
+  <input id="addId" inputmode="numeric" placeholder="TMDB 编号" style="flex:1 1 120px"><input id="addSeason" inputmode="numeric" placeholder="季" style="width:64px"><button id="add">添加</button></div><div id="addres" class="dim"></div>
  </div>
 </div>
-<div class="card"><h2>请求</h2><table><thead><tr><th>影片</th><th>进度</th><th>规格 / 名字</th><th>用户</th><th></th></tr></thead><tbody id="reqs"></tbody></table></div>
-<div class="card"><h2>日志</h2><div id="log" class="log mono"></div></div>
-</main></div>
+<div class="card s-reqs" id="list"><h2>请求</h2><div class="chips" id="chips"></div><table><thead><tr><th>影片</th><th>进度</th><th>规格 / 名字</th><th>用户</th><th></th></tr></thead><tbody id="reqs"></tbody></table></div>
+<div class="card s-log"><h2>日志</h2><div id="log" class="log mono"></div></div>
+<div class="phone s-set"><button id="logout2" style="width:100%">退出登录</button></div>
+</main>
+<div class="savebar" id="savebar"><span class="warn">改了还没保存</span><button class="pri" id="save2">保存设置</button></div>
+<nav class="tabs" id="tabs"><button data-t="home">概况</button><button data-t="reqs">请求<b id="nbad"></b></button><button data-t="set">设置</button><button data-t="log">日志</button></nav></div>
+<dialog id="dlg" aria-labelledby="dt"><div id="dt"></div><div id="db"></div><div class="df"><button id="dno">关闭</button><button id="dyes">好</button></div></dialog>
+<div id="toast" class="hide" role="status"></div>
 <script>
 var KEY='';try{KEY=localStorage.getItem('tjkey')||''}catch(e){}
 var $=function(id){return document.getElementById(id)};
+/* 3.4.4：改了还没保存的设置：自动刷新不去动它 */
+var DIRTY=false,FORM=['tpl','lang','grp','userCap','globalCap','pkSlots','vpsSlots','batch','smart','batchMin','batchMax','batchWait','xfers','checkers','basketMax','tvSub','autoReady','tagNames','paused'];
+function dirty(on){DIRTY=on;$('savebar').classList.toggle('on',on)}
+function touched(e){if(FORM.indexOf(e.target.id)>=0){dirty(true);$('cfgres').innerHTML='<span class="warn">改了还没保存</span>'}}
+document.addEventListener('input',touched);document.addEventListener('change',touched);
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
 function ago(t){if(!t)return'';var s=Math.round((Date.now()-t)/1000);if(s<60)return s+' 秒前';if(s<3600)return Math.round(s/60)+' 分钟前';if(s<86400)return Math.round(s/3600)+' 小时前';return Math.round(s/86400)+' 天前'}
 function api(op,body){return fetch('/admin/api/'+op,{method:body?'POST':'GET',headers:{'x-admin-key':KEY,'content-type':'application/json'},body:body?JSON.stringify(body):undefined}).then(function(r){return r.json().then(function(j){if(!r.ok)throw new Error(j.error||('HTTP '+r.status));return j})})}
+/* 3.5.7 弹层（代替系统弹窗：日志长了看得全、关得掉）、提示条、页签 */
+var YES=null,TT=0;
+function sheet(title,html,yes,fn,bad){$('dt').textContent=title;$('db').innerHTML=html;$('dyes').classList.toggle('hide',!yes);$('dyes').textContent=yes||'';$('dyes').className=(yes?'':'hide ')+(bad?'danger':'pri');$('dno').textContent=yes?'不了':'关闭';YES=fn||null;var d=$('dlg');if(!d.open)d.showModal();$('db').scrollTop=0}
+$('dno').onclick=function(){$('dlg').close()};$('dyes').onclick=function(){var f=YES;$('dlg').close();if(f)f()};
+$('dlg').onclick=function(e){if(e.target===this)this.close()};
+function say(t,bad){var x=$('toast');x.textContent=t;x.classList.remove('hide');clearTimeout(TT);TT=setTimeout(function(){x.classList.add('hide')},bad?6000:2500)}
+function oops(e){say(e.message||String(e),1)}
+function tab(t){$('app').dataset.tab=t;[].forEach.call($('tabs').children,function(b){if(b.dataset.t===t)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')});try{localStorage.setItem('tjtab',t)}catch(e){}}
+$('tabs').onclick=function(e){var b=e.target.closest('button');if(!b)return;tab(b.dataset.t);window.scrollTo(0,0)};
+var TAB='home';try{TAB=localStorage.getItem('tjtab')||TAB}catch(e){}if(['home','reqs','set','log'].indexOf(TAB)<0)TAB='home';tab(TAB);
+function hm(t){var d=new Date(t);return (d.getMonth()+1)+' 月 '+d.getDate()+' 日 '+('0'+d.getHours()).slice(-2)+':'+('0'+d.getMinutes()).slice(-2)}
+/* 暂停 / 恢复：一点就到，不用去设置里找；只发 paused 这一项，别的设置不动 */
+function runHtml(s){var on=s.cfg.paused;return '<div class="row"><div style="flex:1 1 160px"><div class="big '+(on?'warn':'ok')+'">'+(on?'已暂停':'在跑')+'</div><div class="dim">'+(on?(s.pausedUntil?'到 '+hm(s.pausedUntil)+' 自己恢复':'一直停到你点恢复'):(s.tick?'上一轮 '+ago(s.tick.at):'还没跑过'))+'</div></div><button id="pause" class="'+(on?'pri':'')+'">'+(on?'恢复':'暂停')+'</button></div>'}
+function setPause(on){api('cfg',{paused:on}).then(function(){say(on?'已暂停':'已恢复');load()}).catch(oops)}
+$('run').onclick=function(e){if(!e.target.closest('#pause'))return;if(S.cfg.paused)return setPause(false);sheet('暂停定时任务？','<p>不再推送、清洗、开新的传输。VPS 上已经在传的会接着传完。要点「恢复」才接着跑。</p>','暂停',function(){setPause(true)})};
+/* PikPak 流量：用了多少、超没超、慢不慢、什么时候恢复 */
+function trafHtml(s){var t=s.pkTraffic,q=s.pkQuota||{},w=s.pkSlow,rel=s.pkRelease,T=function(n){return (n/1099511627776).toFixed(2)+' TB'},h='';
+ var used=q.used||(t&&t.used)||0,lim=q.limit||(t&&t.limit)||0,reset=(t&&t.resetAt)||q.resetAt,over=!!t||lim>0&&used>=lim;
+ h+='<div class="big '+(over||w?'warn':'ok')+'">'+(t?(t.mode==='webdav'?'用完了，改走 WebDAV':'用完了，先停着'):rel?'恢复了，分批放行':w?(w.mode==='hold'?'被限速，先停着':w.src==='all'?'被限速，慢慢传':'一个来源慢，走另一个'):over?'超了额度，还能传':'正常')+'</div>';
+ if(used)h+=(lim?'<div class="meter'+(over?' over':'')+'"><i style="width:'+Math.min(100,used/lim*100).toFixed(1)+'%"></i></div>':'')+'<div>本月下载 <b>'+T(used)+'</b>'+(lim?' / '+T(lim)+'（'+Math.round(used/lim*100)+'%）':'')+(q.src==='own'?' <span class="dim">按传完的估的</span>':'')+'</div>';
+ var kv=[];
+ if(q.apps)kv.push(['关联应用',T(q.apps.used)+' / '+T(q.apps.limit)+(q.apps.free?'，超了但没变慢':'')]);
+ if(reset&&(over||w))kv.push(['额度重置',hm(reset)]);
+ if(!over&&q.fullAt)kv.push(['照这速度',hm(q.fullAt)+' 用完']);
+ if(t){kv.push(['在等的',t.waiting+' 部']);if(t.nextAt)kv.push(['下次再试',hm(t.nextAt)])}
+ if(w){if(w.total)kv.push(['现在速度',Math.round(w.total/1024)+' KB/s（'+w.lanes+' 路合起来）']);if(w.waiting)kv.push(['在等的',w.waiting+' 部'])}
+ if(rel)kv.push(['在传',rel.running+' / '+rel.cap+' 部'],['在排',rel.waiting+' 部'+(rel.repush?'，'+rel.repush+' 部等着重新推':'')]);
+ if(kv.length)h+='<div class="kv">'+kv.map(function(x){return '<span>'+x[0]+'</span><span>'+esc(x[1])+'</span>'}).join('')+'</div>';
+ var why=t?t.text:w?w.why:rel?(rel.why==='acct'?'换了 PikPak 账号':rel.why==='slow'?'PikPak 下载又快了':'PikPak 流量恢复了')+'，先放几部试试':'';
+ if(why)h+='<div class="dim" style="margin-top:8px">'+esc(why)+'</div>';
+ if(!used&&!t&&!w&&!rel)h+='<div class="dim">还没问到这个月用了多少</div>';
+ return h}
+/* 请求：要留意的（失败、等人处理、出错）放在一个筛选里 */
+var S=null,FIL='all',OPEN={};
+function care(r){return r.state==='failed'||r.state==='active'&&!!(r.need||r.hold&&r.hold!=='pk_traffic'||r.errs>=3)}
+var FILS=[['all','全部',function(){return true}],['care','要留意',care],['active','进行中',function(r){return r.state==='active'}],['done','已就绪',function(r){return r.state==='done'}]];
+$('chips').onclick=function(e){var b=e.target.closest('button');if(!b)return;FIL=b.dataset.f;render(S)};
 function show(on){$('login').classList.toggle('hide',on);$('app').classList.toggle('hide',!on)}
 function gbs(n){return ((n||0)/1073741824).toFixed(1)+' GB'}
 function dur(sec){if(sec==null)return'—';sec=Math.max(0,Math.round(sec));if(sec<60)return sec+' 秒';if(sec<3600)return Math.round(sec/60)+' 分钟';return (sec/3600).toFixed(1)+' 小时'}
 /* 系统卡里的凑批和批量传输（2.6）。2.9：智能凑批开着，need 是有效的凑批数（full = 固定的），带一句为什么、预计什么时候开。
    2.9 复查：「预计」只在有 why（定时任务这一轮算的计划）时写；定时任务没在跑、照 2.8 给的是硬上限，写「最晚」（以前看 full，智能凑批开着就一律写「预计」） */
+function extHtml(s){var h='';
+ if(s.cfg&&s.cfg.copyHold)h+='<div class="warn">传输先停着：'+esc(s.cfg.copyHold.why)+'</div>';
+ (s.stopFail||[]).forEach(function(x){h+='<div class="warn">'+(x.batch?'批量 #'+x.batch:'#'+x.id)+' 的传输作业 '+x.job+' 停了 '+x.n+' 次还没停掉（'+esc(x.err)+'），每分钟再停一次</div>'});
+ if(s.spaceFull)h+='<div class="warn">'+esc(s.spaceFull)+'</div>';
+ return h}
 function flowHtml(s){
  var g=s.gate||{},b=s.batch,cp=s.caps||{},c=s.cfg||{};
  var h='<div style="margin-top:6px">凑批 <b>'+(g.ready||0)+' / '+(g.need||0)+'</b>'+(c.batch?'':' <span class="warn">（批量传输关了）</span>')+
@@ -4685,45 +6632,54 @@ function flowHtml(s){
 function stLine(want,st,why){if(!want)return'剧集直接放 /auto（这边没开剧集区）';if(st==null)return'<span class="warn">还没问到片库认不认 /auto/'+esc(want)+'：剧集先放 /auto</span>';if(st===want)return'<span class="ok">片库认得 /auto/'+esc(want)+'</span>';if(st==='')return'<span class="warn">'+(why==='old'?'片库是老版本':why==='off'?'片库没开 /auto（关了 AUTO_FOLDER）':why==='flat'?'片库没开剧集区（AUTO_TV_SUB=off）':'片库不读剧集区')+'：剧集先放 /auto</span>';return'<span class="bad">片库读的是 /auto/'+esc(st)+'，和这里的 '+esc(want)+' 对不上：剧集先放 /auto</span>'}
 function bar(r){var h='<div class="bar">';for(var i=1;i<=5;i++){if(i<r.step||r.state==='done')h+='<i class="on"></i>';else if(i===r.step&&r.state==='active'){var p=Math.max(0,Math.min(100,(r.pct-(i-1)*20)*5));h+='<i class="cur" style="--p:'+p+'%"></i>'}else h+='<i></i>'}return h+'</div>'}
 function render(s){
+ S=s;$('run').innerHTML=runHtml(s);$('traf').className='';$('traf').innerHTML=trafHtml(s);
+ var nb=s.reqs.filter(care).length;$('nbad').textContent=nb||'';
+ $('chips').innerHTML=FILS.map(function(f){return '<button data-f="'+f[0]+'" aria-pressed="'+(FIL===f[0])+'">'+f[1]+' '+s.reqs.filter(f[2]).length+'</button>'}).join('');
  $('ver').textContent=s.ver;var c=s.cfg;
  $('pkline').innerHTML=c.pkSet?'<span class="ok">已填</span> '+esc(c.pkUser)+(c.pkToken?' · 令牌到 '+new Date(c.pkToken.exp).toLocaleTimeString():''):'<span class="warn">还没填 PikPak 账号</span>';
- $('tpl').value=c.tpl;$('lang').value=c.lang;$('grp').value=c.grp;$('userCap').value=c.userCap;$('globalCap').value=c.globalCap;$('paused').checked=c.paused;$('autoReady').checked=c.autoReady;$('tagNames').checked=c.tagNames;
+ if(!DIRTY){$('tpl').value=c.tpl;$('lang').value=c.lang;$('grp').value=c.grp;$('userCap').value=c.userCap;$('globalCap').value=c.globalCap;$('paused').checked=c.paused;$('autoReady').checked=c.autoReady;$('tagNames').checked=c.tagNames;
  $('pkSlots').value=c.pkSlots;$('vpsSlots').value=c.vpsSlots;
  $('batch').checked=c.batch;$('smart').checked=c.smart;$('batchMin').value=c.batchMin;$('batchMax').value=c.batchMax;$('batchWait').value=c.batchWait;
- $('xfers').value=c.xfers;$('checkers').value=c.checkers;$('basketMax').value=c.basketMax;$('tvSub').value=c.tvSub;
+ $('xfers').value=c.xfers;$('checkers').value=c.checkers;$('basketMax').value=c.basketMax;$('tvSub').value=c.tvSub}
  var NAMES={lb:'影片库',vps:'传输（VPS）',pikpak:'PikPak',stream:'片库 / TMDB'};
  var hs=Object.keys(NAMES).map(function(k){var h=s.health[k]||{};var open=h.open&&h.open>s.now;
   return '<span class="pill '+(open?'failed':'active')+'">'+NAMES[k]+' '+(open?'熔断到 '+new Date(h.open).toLocaleTimeString():'正常')+'</span>'+
    (h.err&&h.bad&&s.now-h.bad<3600000?' <span class="dim">'+esc(h.err)+'（'+ago(h.bad)+'）</span>':'')}).join('<br>');
  var sl=s.slots||{pk:{},vps:{}};
  $('sys').innerHTML=hs+'<div style="margin-top:10px">PikPak 云下载 <b>'+sl.pk.used+' / '+sl.pk.max+'</b> · VPS 传输 <b>'+sl.vps.used+' / '+sl.vps.max+'</b>'+(sl.batch?' <span class="warn">（批量 #'+sl.batch+' 在传，单个的排队）</span>':'')+' · 排队 <b>'+s.queued+'</b>'+
-  (s.tick?' · 上一轮 '+ago(s.tick.at)+'，推进 '+s.tick.done+' / 到期 '+s.tick.due+'，子请求 '+s.tick.fetches+(s.tick.over?'（用完了，'+s.tick.over+' 处留到下一轮）':'')+'，'+s.tick.ms+' ms':' · 定时任务还没跑过')+'</div>'+flowHtml(s);
+  (s.tick?' · 上一轮 '+ago(s.tick.at)+'，推进 '+s.tick.done+' / 到期 '+s.tick.due+'，子请求 '+s.tick.fetches+(s.tick.over?'（用完了，'+s.tick.over+' 处留到下一轮）':'')+'，'+s.tick.ms+' ms':' · 定时任务还没跑过')+'</div>'+extHtml(s)+flowHtml(s);
  var e=s.env;$('links').innerHTML='影片库 '+esc(e.LB_BASE)+(e.LB_GATE?'':' <span class="bad">缺 LB_GATE</span>')+'<br>传输 '+esc(e.TRANSFER_BASE)+(e.LINK_KEY?'':' <span class="bad">缺 LINK_KEY</span>')+'<br>目录 /'+esc(e.AUTO_DIR)+'<br>片库 '+esc(e.STREAM_BASE);
- $('reqs').innerHTML=s.reqs.map(function(r){
+ var pick=FILS.filter(function(f){return f[0]===FIL})[0][2];
+ $('reqs').innerHTML=s.reqs.filter(pick).map(function(r){
   var acts=r.state==='active'?'<button class="small" data-a="now" data-id="'+r.id+'">现在</button> <button class="small" data-a="skip" data-id="'+r.id+'">换规格</button> <button class="small" data-a="cancel" data-id="'+r.id+'">取消</button>':
-   (r.state!=='done'?'<button class="small" data-a="retry" data-id="'+r.id+'">重试</button> ':'')+'<button class="small" data-a="delete" data-id="'+r.id+'">删除</button>';
+   (r.state!=='done'?'<button class="small pri" data-a="retry" data-id="'+r.id+'">重试</button> ':'')+'<button class="small" data-a="delete" data-id="'+r.id+'">删除</button>';
   return '<tr><td><div class="t">'+esc(r.title||r.tmdb)+(r.season?' · 第 '+r.season+' 季':'')+'</div><div class="dim">#'+r.id+' · '+(r.src==='tv'?'剧集':'电影')+' '+r.tmdb+' · '+ago(r.created)+'</div></td>'+
-   '<td style="min-width:200px"><span class="pill '+r.state+'">'+esc(r.state==='active'?('STEP '+r.step+' · '+r.label):r.state==='done'?'已就绪':r.state==='failed'?'失败':'已取消')+'</span> <b>'+r.pct+'%</b>'+(r.pos?' <span class="dim">排队第 '+r.pos+' 位</span>':'')+bar(r)+'<div class="dim">'+esc(r.note)+(r.errs?' <span class="warn">（出错 '+r.errs+' 次）</span>':'')+'</div><div class="dim">'+(r.next&&r.state==='active'?'下次 '+new Date(r.next).toLocaleTimeString():'')+'</div></td>'+
-   '<td class="mono" style="max-width:340px;word-break:break-all">'+esc(r.cur||'')+(r.item?'<div class="ok">'+(r.sub?'<span class="dim">'+esc(r.sub)+'/</span>':'')+esc(r.item)+'</div>':'')+(r.bat?'<div class="warn">批量 #'+r.bat+'</div>':'')+(r.bid?'<div class="dim">请求中心第 '+r.bid+' 次提交</div>':'')+(r.home?'<div class="dim">→ '+esc(r.home)+'</div>':'')+'<div class="dim">规格 '+(r.tried+(r.cur?1:0))+' / '+r.vers+'</div></td>'+
-   '<td>'+esc((r.users||[]).join('、'))+'</td><td style="white-space:nowrap"><button class="small" data-a="log" data-id="'+r.id+'">日志</button> '+acts+'</td></tr>'}).join('')||'<tr><td colspan="5" class="dim">还没有请求</td></tr>';
+   '<td style="min-width:200px"><span class="pill '+r.state+'">'+esc(r.state==='active'?('STEP '+r.step+' · '+r.label):r.state==='done'?'已就绪':r.state==='failed'?'失败':'已取消')+'</span> <b>'+r.pct+'%</b>'+(r.pos?' <span class="dim">排队第 '+r.pos+' 位</span>':'')+bar(r)+'<div class="dim">'+esc(r.note)+(r.errs?' <span class="warn">（出错 '+r.errs+' 次）</span>':'')+'</div>'+(r.need?'<div class="need">要你处理：'+esc(r.need)+'</div>':'')+(r.auto&&r.auto.at?'<div class="dim">'+hm(r.auto.at)+' 自己再来</div>':'')+'<div class="dim">'+(r.next&&r.state==='active'?'下次 '+new Date(r.next).toLocaleTimeString():'')+'</div></td>'+
+   '<td class="mono" style="max-width:340px;word-break:break-all"><div class="spec'+(OPEN[r.id]?' open':'')+'" data-id="'+r.id+'"><div class="sp">'+esc(r.cur||'')+(r.item?'<div class="ok">'+(r.sub?'<span class="dim">'+esc(r.sub)+'/</span>':'')+esc(r.item)+'</div>':'')+(r.bat?'<div class="warn">批量 #'+r.bat+'</div>':'')+(r.bid?'<div class="dim">请求中心第 '+r.bid+' 次提交</div>':'')+(r.home?'<div class="dim">→ '+esc(r.home)+'</div>':'')+'<div class="dim">规格 '+(r.tried+(r.cur?1:0))+' / '+r.vers+'</div></div></div></td>'+
+   '<td>'+esc((r.users||[]).join('、'))+'</td><td class="acts"><button class="small" data-a="log" data-id="'+r.id+'">日志</button> '+acts+'</td></tr>'}).join('')||'<tr><td colspan="5" class="dim">'+(s.reqs.length?'这一类没有':'还没有请求')+'</td></tr>';
  $('log').innerHTML=s.logs.map(function(l){return '<div><span class="dim">'+new Date(l.at).toLocaleString()+'</span> '+(l.rid?'#'+l.rid+' ':'')+esc(l.msg)+'</div>'}).join('');
 }
-function load(){return api('state').then(function(s){show(true);render(s)}).catch(function(e){if(/口令/.test(e.message)){show(false);$('lerr').textContent=KEY?e.message:''}else alert(e.message)})}
+function load(){return api('state').then(function(s){show(true);$('net').classList.add('hide');render(s)}).catch(function(e){if(/口令/.test(e.message)){show(false);$('lerr').textContent=KEY?e.message:''}else if(S){$('net').textContent='刷新不了：'+e.message+'。下面是上一次的';$('net').classList.remove('hide')}else{show(false);$('lerr').textContent=e.message}})}
 $('enter').onclick=function(){KEY=$('key').value.trim();try{localStorage.setItem('tjkey',KEY)}catch(e){}load()};
 $('key').onkeydown=function(e){if(e.key==='Enter')$('enter').click()};
+$('save2').onclick=function(){$('saveCfg').click()};$('logout2').onclick=function(){$('logout').click()};
 $('logout').onclick=function(){KEY='';try{localStorage.removeItem('tjkey')}catch(e){}show(false)};
-$('refresh').onclick=load;
-$('tick').onclick=function(){this.disabled=true;var b=this;api('tick',{}).then(function(r){b.disabled=false;load()}).catch(function(e){b.disabled=false;alert(e.message)})};
+$('refresh').onclick=function(){load().then(function(){if($('net').classList.contains('hide'))say('刷新了')})};
+$('tick').onclick=function(){this.disabled=true;var b=this;api('tick',{}).then(function(r){b.disabled=false;say(r.paused?'定时任务暂停着':r.busy?'上一轮还在跑':'跑完一轮，推进 '+(r.done||0)+' 部');load()}).catch(function(e){b.disabled=false;oops(e)})};
 $('savePk').onclick=function(){var u=$('pkUser').value.trim(),p=$('pkPass').value;if(!u&&!p)return;var body={};if(u)body.pkUser=u;if(p)body.pkPass=p;api('cfg',body).then(function(s){$('pkUser').value='';$('pkPass').value='';$('pkres').innerHTML='<span class="ok">已保存</span>';render(s)}).catch(function(e){$('pkres').innerHTML='<span class="bad">'+esc(e.message)+'</span>'})};
 $('testPk').onclick=function(){$('pkres').textContent='…';api('pk',{}).then(function(r){$('pkres').innerHTML=r.ok?'<span class="ok">登录成功</span> '+(r.limit?(r.usage/1073741824).toFixed(1)+' / '+(r.limit/1073741824).toFixed(0)+' GB':'')+(r.auto?(r.auto.same?' · /auto 对得上':' <span class="bad">'+esc(r.auto.hint||r.auto.err||'')+'</span>'):''):'<span class="bad">'+esc(r.err||'')+'</span>'}).catch(function(e){$('pkres').innerHTML='<span class="bad">'+esc(e.message)+'</span>'})};
 $('testLinks').onclick=function(){$('links').textContent='…';api('links',{}).then(function(r){$('links').innerHTML='影片库：'+(r.lb.ok?'<span class="ok">通</span> · PikPak '+esc(r.lb.pikpak):'<span class="bad">'+esc(r.lb.err)+'</span>')+'<br>传输：'+(r.transfer.ok?'<span class="ok">通</span> · rclone '+esc(r.transfer.rclone)+' · '+esc(r.transfer.core):'<span class="bad">'+esc(r.transfer.err)+'</span>')+'<br>片库：'+(r.stream.ok?(r.stream.off?'<span class="warn">不收录 /auto</span> · '+esc(r.stream.why):'<span class="ok">通</span> · 收录 '+esc(r.stream.root)+'，传完就能播放')+('tvSub' in r.stream?' · '+stLine(r.stream.want,r.stream.tvSub,r.stream.tvWhy):''):'<span class="bad">'+esc(r.stream.err)+'</span>')}).catch(function(e){$('links').textContent=e.message})};
 $('saveCfg').onclick=function(){api('cfg',{tpl:$('tpl').value,lang:$('lang').value,grp:$('grp').value,userCap:$('userCap').value,globalCap:$('globalCap').value,pkSlots:$('pkSlots').value,vpsSlots:$('vpsSlots').value,paused:$('paused').checked,autoReady:$('autoReady').checked,tagNames:$('tagNames').checked,
- batch:$('batch').checked,smart:$('smart').checked,batchMin:$('batchMin').value,batchMax:$('batchMax').value,batchWait:$('batchWait').value,xfers:$('xfers').value,checkers:$('checkers').value,basketMax:$('basketMax').value,tvSub:$('tvSub').value}).then(function(s){$('cfgres').innerHTML='<span class="ok">已保存</span>';render(s)}).catch(function(e){$('cfgres').innerHTML='<span class="bad">'+esc(e.message)+'</span>'})};
-$('add').onclick=function(){api('add',{src:$('addSrc').value,id:$('addId').value,season:$('addSeason').value}).then(function(r){$('addres').textContent=r.joined?'已经在进行中':'已添加';load()}).catch(function(e){$('addres').textContent=e.message})};
-$('reqs').onclick=function(e){var b=e.target.closest('button[data-a]');if(!b)return;var a=b.dataset.a,id=+b.dataset.id;
- if(a==='log'){api('log?id='+id).then(function(r){alert(r.items.map(function(l){return new Date(l.at).toLocaleString()+'  '+l.msg}).join('\\n')||'没有日志')});return}
- if((a==='delete'||a==='cancel')&&!confirm(a==='delete'?'删除这条记录？':'取消这条请求？（PikPak 上下了一半的会删掉）'))return;
- api('req',{id:id,act:a}).then(load).catch(function(e){alert(e.message)})};
+ batch:$('batch').checked,smart:$('smart').checked,batchMin:$('batchMin').value,batchMax:$('batchMax').value,batchWait:$('batchWait').value,xfers:$('xfers').value,checkers:$('checkers').value,basketMax:$('basketMax').value,tvSub:$('tvSub').value}).then(function(s){dirty(false);say('设置保存了');$('cfgres').innerHTML='<span class="ok">已保存</span>';render(s)}).catch(function(e){$('cfgres').innerHTML='<span class="bad">'+esc(e.message)+'</span>'})};
+$('add').onclick=function(){api('add',{src:$('addSrc').value,id:$('addId').value,season:$('addSeason').value,hand:1}).then(function(r){$('addres').textContent=r.joined?'已经在进行中':'已添加';load()}).catch(function(e){$('addres').textContent=e.message})};
+var DID={now:'马上推进它',skip:'换下一个规格',cancel:'取消了',retry:'重试了，从出事的那一步接着来',delete:'删了'};
+$('reqs').onclick=function(e){var sp=e.target.closest('.spec');if(sp){var k=sp.dataset.id;OPEN[k]=!OPEN[k];sp.classList.toggle('open',OPEN[k]);return}
+ var b=e.target.closest('button[data-a]');if(!b)return;var a=b.dataset.a,id=+b.dataset.id,r=S.reqs.filter(function(x){return x.id===id})[0]||{},n='#'+id+' '+(r.title||'');
+ if(a==='log'){b.disabled=true;api('log?id='+id).then(function(j){b.disabled=false;sheet(n,j.items.map(function(l){return '<div><span class="dim">'+hm(l.at)+'</span><br>'+esc(l.msg)+'</div>'}).join('')||'没有日志')}).catch(function(e){b.disabled=false;oops(e)});return}
+ var go=function(){b.disabled=true;api('req',{id:id,act:a}).then(function(){say(n+'：'+DID[a]);return load()}).catch(function(e){b.disabled=false;oops(e)})};
+ if(a==='delete')sheet('删除这条记录？','<p>'+esc(n)+'</p><p class="dim">删了就找不回来。单个在传的会停掉；批量里的照常传完。</p>','删除',go,1);
+ else if(a==='cancel')sheet('取消这条请求？','<p>'+esc(n)+'</p><p class="dim">PikPak 上下了一半的会删掉。单个在传的会停掉；批量里的照常传完。之后还能重试。</p>','取消请求',go,1);
+ else go()};
 if(KEY)load();else show(false);
 setInterval(function(){if(KEY&&!document.hidden&&!$('app').classList.contains('hide'))load()},15000);
 </script></body></html>`;

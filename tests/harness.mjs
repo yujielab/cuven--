@@ -353,7 +353,7 @@ export async function internals() {
   const src = fs.readFileSync(path.join(HERE, '..', 'Stream_v25.js'), 'utf8')
     .replace(/^export default \{/m, 'globalThis.__worker = {') + '\n;globalThis.__k = { HLS_VER, HLS_IDX_CACHE };';
   const c = vm.createContext({ TextDecoder, TextEncoder, btoa, atob, console, Request, Response, Headers, URL,
-    URLSearchParams, crypto: globalThis.crypto, setTimeout, clearTimeout, AbortController, ReadableStream,
+    URLSearchParams, crypto: globalThis.crypto, setTimeout, clearTimeout, AbortController, AbortSignal, ReadableStream,
     DecompressionStream, Blob, caches: globalThis.caches, fetch: globalThis.fetch });
   vm.runInContext(src, c);
   return c;

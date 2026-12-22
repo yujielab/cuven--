@@ -2357,6 +2357,68 @@
 //      fix = root_namespace 指着别处（团队空间的根目录）就清掉，之后写进个人文件夹
 //    · /api/link/stopall：job/list 的 runningIds 挨个 job/stop（一次最多 36 个，多了回 more），
 //      没有 runningIds 的老 rclone 按正在传的文件所属的组 job/stopgroup
+//  923 外部的限制是「等」，不是「重试」（用户 2026-12-22「后台应该是高度自动化的」「配额不是硬上限是错误的
+//      Dropbox在空间满的时候所有上传内容都不会保存」）
+//    根因（线上 2026-12-20）：Dropbox 满了以后 rclone 报的剩余空间溢出成 8 EB 级的数，被当成「有空间」，同一批从 PikPak
+//      整份重下 178 次、烧掉约 4.5 TB，把 PikPak 的「本月下载流量」用完了；之后原生接口一律 monthly_download_size_exceeded。
+//      另外 6 次保存传输设置有 4 次被拒，3 次只是 'dropbox3' 少写了冒号
+//    · 错误多一个稳定的 code（linkWhy）：pk_traffic（PikPak 本月流量用完，带 used / limit）、dst_full（Dropbox 满了）。
+//      两样都不算「VPS 抖了」：回 422，不回 502
+//    · job / jobs 问进度时看见这两种错，当场停掉作业（stopped: 1）：dst_full 马上停；pk_traffic 等已经在写的文件收完尾再停
+//    · copy / batch-copy 开之前先问目标剩多少：装不下就不开（422 dst_full，带 need / free）；
+//      原生接口半小时内刚报过流量用完，也不开（422 pk_traffic）
+//    · about 的数过一遍 tfRoom：用的比总的多 = 剩 0，溢出的按「总 − 用」，全是 0 = 没问到（unknown），不当成满、也不当成有空间
+//    · 远端名字收得宽松（补冒号、去空格、认大小写），改了什么在 fixed 里说；config 多回 remotes（只有名字和类型）
+//  924 小内存机器自己收并发；错误说得出该不该找人（用户 2026-12-22「99%的时间人工应该不需要介入」）
+//    根因（线上）：VPS 只有 1 GB 内存，请求添加照默认要 16 路传输、16 路检查，内存占到 97%，rclone 随时会被系统杀掉
+//    · 开传输时按机器内存算这次最多几路（tfLoad）：1 GB 是 10 路、检查 8 路；减掉已经在传的；调用方要得少就照少的开。
+//      内存估到 92% 以上，之后开的作业减半，回到 80% 以下再放开；后台量得到真的占用，用 /api/link/mem { pct } 告诉这边
+//    · 传输设置多三项：mem（机器内存 MB，不填当 1024）、xfers、checkers（写死的并发，不填 = 自动）。写死的照写死的开，超了给提醒
+//    · about / dbxtest 的错误带 code：auth（授权失效）/ team（团队令牌缺成员身份、缺权限）/ other（网络、VPS，过会儿自己好）
+//    · job { per: 1 } 回每一项传了多少字节（itemBytes）；jobs { bytes: 1 } 跑完的作业也回 bytes
+//    · 面板手动开的转移碰上 Dropbox 满了 / PikPak 流量用完：自己停下，不再当成「低速」停了又开
+//  925 换 PikPak 账号可以经常做、VPS 自查、面板在手机上打开就能用（用户 2026-12-22「99%的时间人工应该不需要介入」）
+//    · pikpak-auth 改成分步走（pkSwapRun）：新账号先登在临时远端上，登得上、下得动，才停旧账号的作业、换过去；
+//      登不上、流量也用完的，旧账号原样不动。换的时候出错退回旧账号。60 秒内做不完先回 202，pikpak-auth-status 接着做、给结果
+//    · health：磁盘、日志、内存、反复重启、连不连得上，一次看完，说得出哪样要人管；restart：没有作业在跑时让 rclone 退出、由 systemd 拉起
+//    · 面板多一节「正在进行」：打开就看得到在传什么、各网盘剩多少，能停一个、全停、重新登录 PikPak。不用先填地址
+//    · 部署命令：日志自动截断、内存上限、反复崩溃也一直拉起
+//  926 换了号以后不去旧账号上找文件；碰上人机验证停下来等（2026-12-22 控制台「流量用完自己换备用账号」要用）
+//    根因：webdav: 是另一个远端，有自己的用户名和密码；pikpak-auth 只换原生的，传输默认又从 webdav: 拿 —— 换完还在旧账号上找
+//    · 换完比一次两边的 auto：不是同一个账号，默认来源自己切到 pikpak:（按大小认，回包 from / source 写着）；
+//      WebDAV 又对上了（换回原账号、改了密码）自己切回去。pikpak-auth 可以多收 webdavUser / webdavPass，一起重建
+//    · 原生接口要人机验证：code: 'pk_verify'，和流量用完一样停作业、半小时内不再开，探通了放开
+//  927 换账号没人盯也做得完；认 WebDAV 是不是同一个账号换成硬办法
+//    · 换到一半没人再问：控制台、请求添加平常调的接口（ping / about / now / health / stats / jobs / copy…）顺手在后台接着做（linkTend）。
+//      KV 读到旧状态、两边同时做也不会把 pikpak: 写坏：临时远端没了就看 pikpak: 是不是已经换好
+//    · 以前比两边 auto 的文件名，两个账号放着大半同名的就判错。现在在 pikpak: 的根目录建一个随机名字的空文件夹，WebDAV 看得见才算同一个账号；
+//      列表有缓存，没看见先不下结论（这期间走原生），半小时还看不见才算不是
+//    · rclone 同步调用出错时回包里带着原样的参数（input，可能有密码）：读的时候就丢掉
+//  928 和请求添加连起来测（tests/with-tj.mjs：两边都用真的 Worker）找出来的，各自都对、合起来不对：
+//    · 换账号几十秒就换完，请求添加一分钟才看一次，一次 503 switching 都没碰上，跑去新账号上找旧账号的文件、记成出错：
+//      换完以后再挡 3 分钟，保证它看得到
+//    · 流量用完拒开的那句话里没有网盘的原话，请求添加按原话认，当成普通出错攒次数：带上原话和数字
+//    · rclone 重启以后作业号从头数，它手里的旧号正好是别的调用（列目录、问状态），「已完成、成功」被当成自己传完 / 改完了名：
+//      改名也带统计组（tjr/…），问到跑成功了、不带 tj 组、什么都没传过的回 missing
+//    · 换账号之前先把上一次认 WebDAV 的空文件夹删掉（换走以后就删不到了）
+//  929 换账号的两处（控制台拿真的三方连起来跑出来的）
+//    · 两边同时在认 WebDAV：先到的认出来、删了记号文件夹切回去，后到的看不见文件夹就当「没看见」写回去，半小时后判成别的账号：
+//      没看见时先看原生那边文件夹还在不在，不在 = 别人认完了，不写
+//    · 作业早就停了、登录早就成了，超过 10 分钟才有人问，一问就作废：先接着做，做不下去才作废（半小时没人问过的直接作废）
+//  930 还在更新的季不再写成 [Full-N]（独立审查查出来的）
+//    · 「更新至 08 集 / 共 36 集」以前改名成 [Full-36]，片库会当成缺集的季、过几天删掉；现在写 [Up-8of36]
+//      （文件夹名里不能有斜杠）。更至、连载、更新中、未完结、ongoing 都认；写在括号里的以前整块丢掉，认不出来
+//    · 真的齐了才写 [Full-36]：名字写着更新至 36 集 / 共 36 集，或者改名时数过文件一集不缺
+//  931 面板按手机过了一遍（用户「后台应该为移动端专门设计和优化」）
+//    · 说明气泡的字漫出去、删除确认的按钮错位、释压 / 暂停 / 终止只有 36 高、字太小
+//    · 新建 Dropbox 完当场读一次根目录，授权能不能用马上知道
+//  932 给已有的 Dropbox 重新授权：先换成、再替掉旧的（以前要先删再建，换到一半断网远端就没了）
+//    · 「配置」页 Dropbox 那一行的圆圈箭头；接口 /api/link/dropbox-auth（ping 的 caps 有 reauth）
+//    · 新授权先建成临时远端、读一次根目录，通了才一次换掉令牌那几项，别的设置不动；没成的换回去
+//    · 有作业在用：停掉再换，或者传完再换；换的那一会儿不开新的（503 switching）。手机断网服务器照样做完
+//    · 面板跟着系统走深色：颜色收成样式表开头的变量，深色只在末尾改变量；浅色一点没变。画图的颜色用 onScheme 定，当场切换
+//  933 VPS 自查把日志看全：panel 开头的都算（rclone 1.71.0 – 1.72.0 每 100 MB 切一份、旧的不删），一天长多少、多久写满、
+//      自动截断装没装、什么级别；半年以上才写满的不叫人。只看，不改级别、不删文件
 //  注意: Worker 出站仅支持 HTTP 端口 80/8080/8880/2052/2082/2086/2095
 //        因此 VPS 面板服务默认跑在 8080
 // ============================================================
@@ -2430,15 +2492,15 @@ function isBlockedHost(host) {
 /* 版本标识单一来源。核心名与编号分开存，是因为编号每次都动、名字不动；
    拼好的 VER 同时供 /version、关于卡、window.Cuven 三处消费，不会走散。 */
 const CORE  = 'Cuven Bangkok';
-const BUILD = '922 / (S)';
+const BUILD = '933 / (S)';
 const VER   = CORE + ' ' + BUILD;
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const p = url.pathname;
     // [907] 给「请求添加」Worker 用的服务端接口（见文件末尾 linkApi）
-    if (p.startsWith('/api/link/')) return linkApi(request, env || {}, p);
+    if (p.startsWith('/api/link/')) return linkApi(request, env || {}, p, ctx);
     env = env || {};
     /* [913] 面板要登录：账户控制台签一张 5 分钟的一次性通行证 → /auth 换成 12 小时的会话 cookie（见 tfAuth） */
     if (request.method === 'GET' && p === '/auth') return tfAuth(request, env, url);
@@ -2488,9 +2550,21 @@ export default {
       if (!await tfSession(request, env)) return json({ error: '没登录或登录过期了：从账户控制台 › 服务 › 传输 打开面板', login: 1 }, 401);
       return p === '/api/rc' ? rcProxy(request, env) : dbxToken(request);
     }
+    /* [925] 面板「正在进行」那一节：登录了的会话可以用这几个 /api/link 接口（口令由服务器补上，不进浏览器） */
+    if (request.method === 'POST' && p === '/api/panel') {
+      const og = request.headers.get('origin');
+      if (og && og !== url.origin) return json({ error: '不是从面板发的请求' }, 403);
+      if (!await tfSession(request, env)) return json({ error: '没登录或登录过期了：从账户控制台 › 服务 › 传输 打开面板', login: 1 }, 401);
+      let b; try { b = await request.json(); } catch (e) { return json({ error: '请求体不是 JSON' }, 400); }
+      const op = String((b || {}).op || '');
+      if (!PANEL_OPS.has(op)) return json({ error: '不允许的操作: ' + op.slice(0, 40) }, 400);
+      return linkApi(new Request(url.origin + '/api/link/' + op, { method: 'POST',
+        headers: { 'x-cuven-link': String(env.LINK_KEY), 'content-type': 'application/json' }, body: JSON.stringify((b || {}).body || {}) }), env, '/api/link/' + op, ctx);
+    }
     return json({ error: 'not found' }, 404);
   }
 };
+const PANEL_OPS = new Set(['now', 'about', 'stop', 'stopall', 'pikpak-auth', 'pikpak-auth-status', 'health', 'dropbox-auth']);
 
 /* base64 → 字节流。Workers 里有 atob，不用再拉解码库 */
 function iconRes(b64) {
@@ -2524,7 +2598,7 @@ const VPS_IDEM_RETRY = new Set([502, 503, 520]);
 const RC_IDEMPOTENT = new Set([
   'core/version', 'core/stats', 'core/memstats', 'core/pid', 'core/bwlimit', 'job/status', 'job/list', 'job/stop',
   // [910] 批量传输认作业用：列统计组、停一整组（停两次和停一次一样）
-  'core/group-list', 'job/stopgroup',
+  'core/group-list', 'job/stopgroup', 'core/transferred',
   'operations/list', 'operations/size', 'operations/stat', 'operations/fsinfo', 'operations/about', 'operations/mkdir',
   'config/get', 'config/listremotes', 'config/providers', 'options/get', 'rc/noop', 'vfs/stats'
 ]);
@@ -2639,6 +2713,12 @@ async function rcProxy(request, env) {
   const path = String(b.path || '');
   let tg = await rcTarget(env || {}, b.target);
   if (tg.error) return json({ error: tg.error }, tg.status || 400);
+  /* [932] 面板自己开的传输也一样：正在换授权的 Dropbox 先不碰 */
+  if (/^(sync\/(copy|move)|operations\/movefile|config\/(create|delete))$/.test(path)) {
+    const q = b.payload || {}, st = await dbxSwapGet(env || {});
+    if (st && DBX_HOLD.has(st.step) && st.lease > Date.now() && (st.remote === q.name || fsIs(q.srcFs, st.remote) || fsIs(q.dstFs, st.remote)))
+      return json({ error: '在给 ' + st.remote + ' 换授权，换完再来' }, 503);
+  }
   // 护栏（host 白名单 / SSRF / 端口 / 接口 / 分级超时）全在 rcCall 里，这里不再抄一份
   let r = await rcCall(tg, path, b.payload || {});
   /* [913] 密码刚在控制台改过：别的 isolate 手里还是 30 秒内的旧设置。401 就重读一次设置，密码变了再试一次 */
@@ -2664,10 +2744,13 @@ async function rcProxy(request, env) {
 async function dbxToken(request) {
   let b;
   try { b = await request.json(); } catch (e) { return json({ error: '请求体不是 JSON' }, 400); }
-  const code = String(b.code || '').trim();
-  const cid = String(b.client_id || '').trim();
-  const csec = String(b.client_secret || '').trim();
-  if (!code || !cid || !csec) return json({ error: '缺少 code / client_id / client_secret' }, 400);
+  const x = await dbxExchange(String(b.code || '').trim(), String(b.client_id || '').trim(), String(b.client_secret || '').trim());
+  return x.error ? json({ error: x.error, detail: x.detail, team: x.team }, x.status) : json({ token: x.token, impersonate: x.impersonate });
+}
+
+/* 授权码 → rclone 的 token（JSON 串），团队令牌多回 impersonate。[932] 从 dbxToken 里抽出来：重新授权（dbxSwap*）也用 */
+async function dbxExchange(code, cid, csec) {
+  if (!code || !cid || !csec) return { error: '缺少 code / client_id / client_secret', status: 400 };
   let r;
   try {
     r = await fetch('https://api.dropbox.com/oauth2/token', {
@@ -2679,24 +2762,24 @@ async function dbxToken(request) {
       body: 'code=' + encodeURIComponent(code) + '&grant_type=authorization_code',
       signal: AbortSignal.timeout(20000)
     });
-  } catch (e) { return json({ error: '连不上 Dropbox（网络波动或超时），请再点一次' }, 502); }
+  } catch (e) { return { error: '连不上 Dropbox（网络波动或超时），请再点一次', status: 502 }; }
   const d = await r.json().catch(() => ({}));
-  if (!d.access_token) return json({ error: '换取失败（授权码过期或已用过，或 Key/Secret 不对）', detail: d }, 400);
+  if (!d.access_token) return { error: '换取失败（授权码过期或已用过，或 Key/Secret 不对）', detail: d, status: 400 };
   /* [921] 整个团队的令牌（回包里有 team_id、没有 account_id）：找出授权的管理员，rclone 以这位管理员的身份读写。
      找不到、缺权限就不建：建出来的远端每一次读写都会被 Dropbox 拒 */
   let imp = '';
   if (d.team_id && !d.account_id) {
     const who = await dbxTeamMember(d.access_token);
-    if (who.error) return json({ error: who.error, team: 1 }, 400);
+    if (who.error) return { error: who.error, team: 1, status: 400 };
     imp = who.email;
   }
   const expiry = new Date(Date.now() + (d.expires_in || 14400) * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
-  return json({ token: JSON.stringify({
+  return { token: JSON.stringify({
     access_token: d.access_token,
     token_type: 'bearer',
     refresh_token: d.refresh_token,
     expiry: expiry
-  }), impersonate: imp || undefined });
+  }), impersonate: imp || undefined };
 }
 
 /* [921] Dropbox Business 团队令牌。App 勾了 team 开头的权限，授权出来的是整个团队的令牌：拿它直接读写文件、问用量，Dropbox 回
@@ -2770,7 +2853,7 @@ async function dbxRefresh(cid, csec, rt) {
   } catch (e) { return { error: '连不上 Dropbox 续令牌（网络波动或超时）' }; }
   const d = await r.json().catch(() => ({}));
   return d.access_token ? { tok: String(d.access_token) }
-    : { error: '令牌续不上（' + String(d.error_description || d.error || 'HTTP ' + r.status).slice(0, 120) + '）：到传输面板删掉这个远端重新授权' };
+    : { error: '令牌续不上（' + String(d.error_description || d.error || 'HTTP ' + r.status).slice(0, 120) + '）：到传输面板「配置」里给它重新授权' };
 }
 
 /* [922] 远端设置（config/get 读出来的）里能用的 access token：过期、或一分钟内过期，就用 refresh_token 续一个
@@ -2780,7 +2863,7 @@ async function dbxCfgTok(cf) {
   const tok = String(tk.access_token || '');
   if (tok && Date.parse(tk.expiry || '') > Date.now() + 60000) return { tok: tok };
   if (!tk.refresh_token || !cf.client_id || !cf.client_secret)
-    return { error: '令牌过期了，又没法自己续（缺 refresh_token 或 App Key / Secret）：到传输面板删掉这个远端重新授权' };
+    return { error: '令牌过期了，又没法自己续（缺 refresh_token 或 App Key / Secret）：到传输面板「配置」里给它重新授权' };
   return dbxRefresh(String(cf.client_id), String(cf.client_secret), String(tk.refresh_token));
 }
 
@@ -2794,12 +2877,13 @@ async function dbxTeamHeal(env, remote) {
   if (!name || tfLocked(name)) return { error: TF_LOCK_MSG };
   const last = DBX_HEAL.get(name);
   if (last && Date.now() - last.at < DBX_HEAL_GAP) return last.r;
-  const done = r => { DBX_HEAL.set(name, { at: Date.now(), r: r }); return r; };
+  /* [924] 只是网络 / VPS 抖了的，一分钟以后就能再试 */
+  const done = r => { DBX_HEAL.set(name, { at: Date.now() - (r.error && netCode(r.error) === 'other' ? DBX_HEAL_GAP - 60000 : 0), r: r }); return r; };
   const g = await linkRc(env, 'config/get', { name: name }, 15000);
   if (!g.ok) return done({ error: '读不到这个远端的设置：' + g.error });
   const cf = g.data || {};
   if (cf.type !== 'dropbox') return done({ error: '不是 Dropbox 远端' });
-  if (cf.impersonate) return done({ error: '已经设了以成员身份读写，Dropbox 还是不认：到传输面板删掉这个远端重新授权' });
+  if (cf.impersonate) return done({ error: '已经设了以成员身份读写，Dropbox 还是不认：到传输面板「配置」里给它重新授权' });
   const t = await dbxCfgTok(cf);
   if (t.error) return done({ error: t.error });
   const who = await dbxTeamMember(t.tok);
@@ -2810,6 +2894,204 @@ async function dbxTeamHeal(env, remote) {
   await linkRc(env, 'fscache/clear', {}, 5000);
   return done({ ok: 1 });
 }
+
+/* ══════════════════ [932] 给已有的 Dropbox 重新授权 ══════════════════
+   以前只能先删再建：手机上换到一半断了网，那个远端就没了，传输全停（2026-12-22 站长要求改成先换成、再替掉旧的）。
+   现在分两步，哪一步没成，原来的都一点不动：
+     ① 准备：授权码换成新令牌，照原来的设置建一个临时远端（cuven-dbx-<编号>），用它读一次根目录
+     ② 替换：确认没有作业在用原来的，一次 config/update 把令牌那几项换掉（rclone 只改给的项、改完一次存盘；名字、别的设置不动），
+        再用原来的名字读一次。读不了就把旧的写回去。最后删掉临时的
+   · 有作业在用：停在 ① 之后，让人选停掉再换（stop）还是传完再换（wait：不再开新的，页面开着就一直等）。
+     不能边传边换：在传的作业手里拿着旧令牌，它续期的时候会把旧令牌写回设置里，新的就被盖掉了
+   · 团队令牌以授权的管理员身份读写，root_namespace 不带过来：写进个人文件夹，和新建的一样
+   · 两个页面同时换：编号不同、临时远端各用各的，后来的被挡住（lease 过了才让）；真撞上了也是两份都试过的授权，不会写坏
+   · 手机断了网，这边照样做完（ctx.waitUntil）。留下的临时远端：下次打开面板、或者后台来问的时候清掉
+   KV 里只记编号、名字、走到哪一步；令牌、密钥、邮箱不进 KV、不进回包、不进日志 */
+const DBX_KEY = 'tf:dbxswap', DBX_TMP = 'cuven-dbx-', DBX_TMP_MS = 30 * 60000;
+const DBX_AUTH = ['token', 'client_id', 'client_secret', 'impersonate', 'root_namespace'];
+const DBX_HOLD = new Set(['wait', 'stop', 'hold', 'swap']);
+const DBX_GATED = new Set(['copy', 'batch-copy', 'verify', 'batch-verify']);
+let DBX_SWAP = null;
+/** KV 在别的机房可能慢几十秒：和这个 isolate 手里的比，新的算数 */
+async function dbxSwapGet(env) {
+  let v = null;
+  if (env.CFG) { try { v = JSON.parse(await env.CFG.get(DBX_KEY) || 'null'); } catch (e) {} }
+  return DBX_SWAP && (!v || DBX_SWAP.t > v.t) ? DBX_SWAP : v;
+}
+async function dbxSwapPut(env, st, step, lease) {
+  Object.assign(st, { step: step, lease: lease ? Date.now() + lease : 0, t: Date.now() });
+  DBX_SWAP = Object.assign({}, st);
+  if (env.CFG) { try { await env.CFG.put(DBX_KEY, JSON.stringify(st), { expirationTtl: 86400 }); } catch (e) {} }
+}
+/** 这个 Dropbox 现在是不是正在换（在换的这一会儿不开新的传输） */
+async function dbxHeld(env, fs) {
+  const st = await dbxSwapGet(env);
+  return !!st && DBX_HOLD.has(st.step) && st.lease > Date.now() && fsIs(fs, st.remote);
+}
+/** rclone 说的路径是不是这个远端：dropbox:auto、dropbox,chunk_size=48Mi:auto、dropbox{哈希}:auto */
+const fsIs = (fs, name) => { const s = String(fs || ''); return s.startsWith(name) && /^(?::|[,{].*:)/.test(s.slice(name.length)); };
+/** rclone 的原话里可能带着邮箱、令牌：打码再给人看 */
+const dbxClean = s => String(s || '').replace(/[^\s"'<>@]+@[^\s"'<>]+/g, m => dbxMask(m)).replace(/[A-Za-z0-9_\-.~+/=]{24,}/g, '***').slice(0, 200);
+const dbxCfg = async (env, name) => { const g = await linkRc(env, 'config/get', { name: name }, 12000); return g.ok ? { ok: true, c: g.data || {} } : g; };
+const dbxList = (env, name) => linkRc(env, 'operations/list', { fs: name + ':', remote: '', opt: { dirsOnly: true, noModTime: true, noMimeType: true } }, 25000);
+
+/** 哪些作业在用这个远端：[{ id, group, name }]；问不到回 { error }。
+    正在传的看它写的是哪边；还没开始传的（在列目录）看不出来，算在用 —— 宁可多问一句 */
+async function dbxBusy(env, name) {
+  const [S, L] = await Promise.all([linkRc(env, 'core/stats', {}, 12000), linkRc(env, 'job/list', {}, 12000)]);
+  if (!S.ok || !L.ok) return { error: (S.ok ? L : S).error };
+  const by = new Map();
+  ((S.data || {}).transferring || []).forEach(x => {
+    if (!x) return;
+    const g = String(x.group || ''), o = by.get(g) || { id: 0, group: g, name: '', use: false };
+    if (!x.dstFs && !x.srcFs || fsIs(x.dstFs, name) || fsIs(x.srcFs, name)) { o.use = true; o.name = o.name || String(x.name || '').split('/').pop().slice(0, 80); }
+    by.set(g, o);
+  });
+  const ids = Array.isArray((L.data || {}).runningIds) ? L.data.runningIds.map(x => parseInt(x, 10)).filter(x => x > 0 && x !== S.rcid && x !== L.rcid).slice(-20) : [];
+  const ask = l => linkPool(l, 4, id => linkRc(env, 'job/status', { jobid: id }, 6000));
+  const js = await ask(ids), live = x => x.ok && x.data && !x.data.finished;
+  /* 真的 rclone 每个 rc 调用都占一个作业号（面板自己问状态、列目录也算）：job/N 组里没在传东西的，隔一秒还在跑才算 */
+  const maybe = ids.filter((id, i) => live(js[i]) && /^job\//.test(String(js[i].data.group || '')) && !by.has(String(js[i].data.group)));
+  if (maybe.length) {
+    await new Promise(res => setTimeout(res, 1200));
+    const again = await ask(maybe);
+    maybe.forEach((id, i) => { js[ids.indexOf(id)] = again[i]; });
+  }
+  ids.forEach((id, i) => {
+    const j = live(js[i]) ? js[i].data : null;
+    if (!j) return;
+    const g = String(j.group || ''), o = by.get(g);
+    if (o) o.id = id; else by.set(g || 'job/' + id, { id: id, group: g, name: '作业 ' + id + '（在列文件）', use: true });
+  });
+  return Array.from(by.values()).filter(o => o.use).map(({ use, ...o }) => o);
+}
+
+/** 清掉没人要的临时远端。keep：这一个别动。换到一半断掉的，先清一次 rclone 的远端缓存（免得拿着旧令牌的那份把设置写回去） */
+async function dbxTidy(env, keep) {
+  const st = await dbxSwapGet(env);
+  if (st && st.lease > Date.now()) keep = keep || st.id;
+  const l = await linkRc(env, 'config/listremotes', {}, 10000);
+  if (!l.ok) return { error: l.error };
+  const old = ((l.data || {}).remotes || []).map(x => String(x).replace(/:$/, '')).filter(x => x.startsWith(DBX_TMP)).filter(x => {
+    const id = x.slice(DBX_TMP.length);
+    if (id === keep) return false;
+    return st && st.id === id ? st.step === 'done' || st.step === 'failed' || !(st.lease + DBX_TMP_MS > Date.now())
+                              : !(Date.now() - parseInt(id.slice(0, 8), 36) < DBX_TMP_MS);
+  });
+  if (st && st.step === 'swap' && !(st.lease > Date.now())) { await linkRc(env, 'fscache/clear', {}, 5000); await dbxSwapPut(env, st, 'failed'); }
+  await linkPool(old.slice(0, 10), 3, n => linkRc(env, 'config/delete', { name: n }, 8000));
+  return { cleaned: old.length };
+}
+
+/** 面板 / 后台的一次「重新授权」。b：{ remote, start } 先问要用哪个 App；{ remote, id, code, client_id?, client_secret? } 准备 + 替换；
+    { remote, id, stop | wait } 准备好了、有作业在用时选；{ remote, id, cancel } 不换了 */
+async function dbxSwap(env, b) {
+  const name = String(b.remote || '').trim().replace(/:$/, '');
+  if (!/^[\w.+@ -]{1,64}$/.test(name) || name.startsWith(DBX_TMP)) return { status: 400, error: '远端名字不对' };
+  if (tfLocked(name)) return { status: 400, error: TF_LOCK_MSG };
+  const no = (at, error, o) => Object.assign({ ok: 0, state: 'failed', at: at, kept: 1, error: error + '。原来的没动' }, o);
+  if (b.start) {
+    await dbxTidy(env);
+    const g = await dbxCfg(env, name);
+    if (!g.ok) return { status: g.status || 502, error: '读不到这个远端的设置：' + dbxClean(g.error) };
+    if (g.c.type !== 'dropbox') return { status: 400, error: name + ' 不是 Dropbox' };
+    /* App Key 本来就要写在授权页的网址里，不是秘密；Secret 只说有没有 */
+    return { ok: 1, state: 'start', id: Date.now().toString(36) + randId(), client_id: g.c.client_secret ? String(g.c.client_id || '') : '' };
+  }
+  const id = String(b.id || '');
+  if (!/^[a-z0-9]{14,24}$/.test(id)) return { status: 400, error: '编号不对：关掉重新点一次「重新授权」' };
+  const tmp = DBX_TMP + id, cur = await dbxSwapGet(env);
+  const drop = async () => (await linkRc(env, 'config/delete', { name: tmp }, 8000)).ok;
+  if (cur && cur.id !== id && cur.lease > Date.now())
+    return no('lock', '另一个页面正在给 ' + cur.remote + ' 换授权，那边换完再来', { code: 'switching' });
+  const st = cur && cur.id === id ? cur : { id: id, remote: name, at: Date.now() };
+  if (st.remote !== name) return { status: 400, error: '编号是给 ' + st.remote + ' 的' };
+  if (st.step === 'done') return { ok: 1, state: 'done', id: id, remote: name };
+  if (b.cancel) { if (st.step === 'swap' && st.lease > Date.now()) return { status: 409, error: '正在替换，停不下来，等几秒看结果' }; await drop(); await dbxSwapPut(env, st, 'failed'); return { ok: 1, state: 'none' }; }
+
+  /* 同一个编号上一次的请求还在做（手机断了网、网页自己接着问）：别插手，等它做完 */
+  if ((st.step === 'new' || st.step === 'swap') && st.lease > Date.now())
+    return { ok: 0, id: id, state: 'waiting', jobs: [], n: 0, error: st.step === 'new' ? '正在试新授权' : '正在换上去' };
+
+  // ── ① 准备 ──
+  if (b.code) {
+    await dbxSwapPut(env, st, 'new', 60000);
+    const end = async (o) => { await dbxSwapPut(env, st, 'failed'); return o; };
+    await dbxTidy(env, id);
+    const g = await dbxCfg(env, name);
+    if (!g.ok) return end(no('read', '读不到 ' + name + ' 现在的设置：' + dbxClean(g.error)));
+    if (g.c.type !== 'dropbox') return end(no('read', name + ' 不是 Dropbox'));
+    const own = String(b.client_id || '').trim();
+    const x = await dbxExchange(String(b.code).trim(), own || String(g.c.client_id || ''), own ? String(b.client_secret || '').trim() : String(g.c.client_secret || ''));
+    if (x.error) return end(no('code', x.error, x.team ? { code: 'team' } : {}));
+    const prm = Object.assign({}, g.c);
+    delete prm.type; DBX_AUTH.forEach(k => { delete prm[k]; });
+    Object.assign(prm, { client_id: own || g.c.client_id, client_secret: own ? String(b.client_secret).trim() : g.c.client_secret, token: x.token }, x.impersonate ? { impersonate: x.impersonate } : {});
+    const mk = await linkRc(env, 'config/create', { name: tmp, type: 'dropbox', parameters: prm, opt: { nonInteractive: true, noObscure: true } }, 25000);
+    if (!mk.ok) { await drop(); return end(no('create', '新授权拿到了，但在 VPS 上存不下来（' + dbxClean(mk.error) + '）')); }
+    const l = await dbxList(env, tmp);
+    if (!l.ok) { await drop(); return end(no('test', '新授权读不了 Dropbox（' + dbxClean(l.error) + '）', { code: netCode(l) })); }
+    st.team = x.impersonate ? 1 : 0;
+    await dbxSwapPut(env, st, 'ready', 60000);
+  }
+
+  // ── ② 替换 ──
+  const n = await dbxCfg(env, tmp);
+  if (!n.ok) return { status: 502, id: id, state: 'ready', retry: 1, error: '新授权准备好了，但 VPS 没回应，再点一次。原来的没动' };
+  if (n.c.type !== 'dropbox' || !n.c.token) { await dbxSwapPut(env, st, 'failed'); return no('ready', '准备好的新授权已经清掉了（隔太久了），重新拿一次授权码'); }
+  /* 先占住（不再开新的），再看有没有在用的：反过来的话，看完到占住之间可能又开了一个 */
+  const mode = b.stop ? 'stop' : b.wait ? 'wait' : 'swap';
+  await dbxSwapPut(env, st, mode === 'swap' ? 'hold' : mode, 60000);
+  const t0 = Date.now();
+  let use = await dbxBusy(env, name);
+  if (b.stop) {
+    for (let k = 0; Array.isArray(use) && use.length && Date.now() - t0 < 25000; k++) {
+      await linkPool(use.slice(0, 20), 4, j => j.id ? linkRc(env, 'job/stop', { jobid: j.id }, 8000) : linkRc(env, 'job/stopgroup', { group: j.group }, 8000));
+      await new Promise(res => setTimeout(res, Math.min(1500, 200 * (k + 1))));
+      use = await dbxBusy(env, name);
+    }
+  }
+  if (!Array.isArray(use)) { await dbxSwapPut(env, st, 'ready', 60000); return { status: 502, id: id, state: 'ready', retry: 1, error: '看不了有没有作业在用（' + dbxClean(use.error) + '），先没换，再点一次。原来的没动' }; }
+  if (use.length) {
+    await dbxSwapPut(env, st, mode === 'swap' ? 'ready' : mode, 60000);
+    return { ok: 0, id: id, state: mode === 'swap' ? 'inuse' : 'waiting', jobs: use.map(j => j.name || j.group).slice(0, 10), n: use.length,
+      error: mode === 'swap' ? '新授权能用。有 ' + use.length + ' 个作业正在用 ' + name + '，要先停掉或者等它们传完' : '还在等 ' + use.length + ' 个作业' + (mode === 'stop' ? '停下来' : '传完') };
+  }
+  await dbxSwapPut(env, st, 'swap', 90000);
+  const o = await dbxCfg(env, name);
+  if (!o.ok || o.c.type !== 'dropbox') { await dbxSwapPut(env, st, 'ready', 60000); return { status: 502, id: id, state: 'ready', retry: 1, error: '读不到原来的设置，先没换，再点一次。原来的没动' }; }
+  const pick = c => { const r = {}; DBX_AUTH.forEach(k => { if (o.c[k] || n.c[k]) r[k] = String(c[k] || ''); }); return r; };
+  const set = prm => linkRc(env, 'config/update', { name: name, parameters: prm, opt: { nonInteractive: true, noObscure: true } }, 20000);
+  const done = c => String(c.token || '') === String(n.c.token);
+  if (!done(o.c)) {
+    const u = await set(pick(n.c));
+    const v = await dbxCfg(env, name);                                   // 不看回包，看它真的写成了什么：回包丢了、其实换成了的也认得
+    if (!v.ok) { await dbxSwapPut(env, st, 'swap', 2000); return { status: 502, id: id, state: 'ready', retry: 1, error: '换到一半 VPS 不回应了，还不知道换没换成：再点一次接着做' }; }
+    if (!done(v.c)) { await drop(); await dbxSwapPut(env, st, 'failed'); return no('swap', '新授权能用，但没写进去（' + (u.ok ? 'rclone 没改' : dbxClean(u.error)) + '）'); }
+    await linkRc(env, 'fscache/clear', {}, 5000);
+    /* 别的设置一项都不能少、不能变；再用原来的名字读一次 */
+    const lost = Object.keys(o.c).filter(k => !DBX_AUTH.includes(k) && String(o.c[k]) !== String(v.c[k] == null ? '' : v.c[k]));
+    let l = lost.length ? null : await dbxList(env, name);
+    if (l && !l.ok) l = await dbxList(env, name);
+    if (lost.length || (!l.ok && l.rc)) {
+      const back = Object.assign({}, pick(o.c)); lost.forEach(k => { back[k] = String(o.c[k]); });
+      await set(back);
+      const w = await dbxCfg(env, name), good = w.ok && String(w.c.token || '') === String(o.c.token || '');
+      await linkRc(env, 'fscache/clear', {}, 5000);
+      const why = lost.length ? 'rclone 把别的设置也改了' : '换上以后读不了（' + dbxClean(l.error) + '）';
+      if (good) await drop();
+      await dbxSwapPut(env, st, 'failed');
+      return good ? Object.assign(no('verify', why), { error: why + '，已经换回原来的' })
+                  : { ok: 0, state: 'failed', at: 'verify', kept: 0, error: why + '，换回原来的也没成：到「诊断」页看 VPS，恢复以后再重新授权一次' };
+    }
+    st.seen = l.ok ? 1 : 0;
+  }
+  DBX_HEAL.delete(name);
+  const left = !await drop();
+  await dbxSwapPut(env, st, 'done');
+  return { ok: 1, state: 'done', id: id, remote: name, team: st.team ? 1 : 0, tested: st.seen === 0 ? 0 : 1, left: left ? 1 : 0 };
+}
+const randId = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), x => (x % 36).toString(36)).join('');
 
 /* [922] 这个 Dropbox 远端把东西写进哪儿（后台「测试 Dropbox」；用户要求 2026-12-21「若使用 dropbox团队令牌 应该向个人文件夹传输内容
    而非团队文件夹，允许后台测试」）。
@@ -2850,7 +3132,7 @@ async function dbxWhere(env, remote, c, o) {
     if (!gi.ok) return Object.assign(out, { error: dbxWhy(gi) });
     const mi = (gi.data.members_info || [])[0] || {};
     if (mi['.tag'] !== 'member_info' || !mi.profile || !mi.profile.team_member_id)
-      return Object.assign(out, { error: 'Dropbox 团队里查不到设好的这位成员：到传输面板删掉这个远端重新授权' });
+      return Object.assign(out, { error: 'Dropbox 团队里查不到设好的这位成员：到传输面板「配置」里给它重新授权' });
     member = String(mi.profile.team_member_id);
     acc = await dbxApi(t.tok, 'users/get_current_account', null, member);
   }
@@ -3008,7 +3290,8 @@ const HTML = `
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-<meta name="theme-color" content="#f4f4f8">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f4f4f8">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0b0b0d">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Cuven Transfer">
@@ -3025,7 +3308,41 @@ const HTML = `
      选中态必须有第二信号（白 thumb 位移 + 字重），不能只靠颜色。
      ═══════════════════════════════════════════════════════════ */
   :root{
-    color-scheme:light;              /* 纯浅色界面：别让深色模式的 UA 样式染指输入件和滚动条 */
+    color-scheme:light dark;         /* [932] 跟着系统走：输入件、滚动条、光标的系统样式一起换 */
+    /* ── [932] 颜色收成变量（用户要求跟着系统走深色）──
+       浅色的值就是原来写在各条规则里的那一个，一点没变；深色只改变量，规则不分两份（见样式表末尾）。
+       名字：--nNNN 是中性灰（数字 = 浅色下的亮度），--sf 卡片面，--paper 纸面，--thumb 选中的那一块，--k 黑，
+       带 -c 的是给 rgba() 用的三个数；--gl 高光的强弱，--edge 描边 / 刻线的颜色 */
+    --sf:#fff; --sf-c:255,255,255; --paper:#fff; --paper-c:255,255,255;
+    --thumb:#fff; --thumb-c:255,255,255; --thumb-p:252,252,254; --gl:1;
+    --k:#000; --k-c:0,0,0; --blob:#000; --on-ink:#fff; --on-ink-c:255,255,255; --ink-press:#000;
+    --edge:20,20,30; --edge-k:1; --edge2:16,20,34; --dot:11,11,18;
+    --page:#f1f1f5; --page-2:#f8f8fa; --page-3:#ececf1;
+    --ts-ink:#222222; --ts-green:#0FA958; --sk-hot:#E86A00; --sk-num:#D2600A; --sk-name:#4C4D56;
+    --red-s:var(--red); --green-s:var(--green);
+    --n159:oklch(0.159 0 0);
+    --n280:oklch(0.28 0.006 285.8);
+    --n373:oklch(0.373 0.012 286.1);
+    --n402:oklch(0.402 0.012 286.1);
+    --n620:oklch(0.62 0.006 286.1);
+    --n620b:oklch(0.62 0.012 286.1);
+    --n718:oklch(0.718 0.011 286.1);
+    --n783:oklch(0.783 0.009 286.1);
+    --n813:oklch(0.813 0.008 286.2);
+    --n822:oklch(0.822 0.008 286.2);
+    --n836:oklch(0.836 0.007 286.2);
+    --n837:oklch(0.837 0.005 260);
+    --n884:oklch(0.884 0.006 286.2);
+    --n906:oklch(0.906 0.007 286.3);
+    --n920:oklch(0.92 0.004 286.3);
+    --n925:oklch(0.925 0.004 286.3);
+    --n930:oklch(0.93 0.003 286.3);
+    --n945:oklch(0.945 0.002 286.3);
+    --n949:oklch(0.949 0.002 286.3);
+    --n955:oklch(0.955 0.003 286.3);
+    --n965:oklch(0.965 0.003 286.1);
+    --n968:oklch(0.968 0.003 286.3);
+    --n977:oklch(0.977 0.001 286.4);
     --bg:    #ffffff;
     --text:  oklch(0.206 0.006 285.9);/* ink */
     --dim:   oklch(0.562 0.012 286);  /* ink-2，JS 里有引用，名字不能改 */
@@ -3105,12 +3422,12 @@ const HTML = `
      铺满那一列。改成挂在 html 的固定伪层上，铺满视口、不跟着滚。
      点距 18px / 点径 1.5px / 不透明度 .20 —— 是原稿在手机宽度下
      （viewBox 1000 缩到 ~390）实际算出来的那一档，不是另拍的数。 */
-  html{background:#f1f1f5}
+  html{background:var(--page)}
   html::before,html::after{content:'';position:fixed;inset:0;z-index:-1;pointer-events:none}
   html::before{background:radial-gradient(120% 86% at 50% 38%,
-    #ffffff 0%,#f8f8fa 58%,#ececf1 100%)}
+    var(--paper) 0%,var(--page-2) 58%,var(--page-3) 100%)}
   html::after{
-    background-image:radial-gradient(circle,rgba(11,11,18,.20) 0 .75px,transparent .8px);
+    background-image:radial-gradient(circle,rgba(var(--dot),.20) 0 .75px,transparent .8px);
     background-size:18px 18px;background-position:9px 5px;
     -webkit-mask-image:radial-gradient(78% 62% at 50% 38%,
       #000 0%,rgba(0,0,0,.55) 55%,transparent 100%);
@@ -3149,8 +3466,8 @@ const HTML = `
      （.62/.38/.14 → .72/.46/.16）：顶栏的字直接贴着屏幕边，用底部那档洗不干净。 */
   .topedge{position:fixed;left:0;right:0;top:0;z-index:var(--z-edge);pointer-events:none;
     height:calc(var(--r-top-h, var(--top-h)) + 16px);
-    background:linear-gradient(to bottom,rgba(255,255,255,.72) 20%,rgba(255,255,255,.46) 52%,
-      rgba(255,255,255,.16) 78%,rgba(255,255,255,0) 100%)}
+    background:linear-gradient(to bottom,rgba(var(--paper-c),.72) 20%,rgba(var(--paper-c),.46) 52%,
+      rgba(var(--paper-c),.16) 78%,rgba(var(--paper-c),0) 100%)}
   .topedge span{position:absolute;left:0;right:0;top:0;display:block}
   .topedge span:nth-child(1){height:100%;-webkit-backdrop-filter:blur(.8px);backdrop-filter:blur(.8px)}
   .topedge span:nth-child(2){height:78%;-webkit-backdrop-filter:blur(2.6px);backdrop-filter:blur(2.6px)}
@@ -3163,7 +3480,7 @@ const HTML = `
 
   /* 状态胶囊：白底之后不能再靠玻璃填充，改 1px 描边；
      live 用慢呼吸（2.6s 小幅度）而不是急促 pulse，基调是 Calm */
-  .pill{display:flex;align-items:center;gap:7px;background:#fff;border:1px solid var(--line);
+  .pill{display:flex;align-items:center;gap:7px;background:var(--sf);border:1px solid var(--line);
     border-radius:100px;padding:7px 13px;font-size:var(--fs-sub);font-weight:600;color:var(--dim);
     transition:color .4s,border-color .4s,transform var(--t-soft,var(--d-3)) var(--e-soft,var(--e-out))}
   /* 完成态可以点回表单，此时才给按压反馈；空闲/传输中按下去没反应就不该有反馈 */
@@ -3179,7 +3496,7 @@ const HTML = `
   @keyframes breathe{0%,100%{opacity:1}50%{opacity:.45}}
 
   /* 卡片：白底上层级不能靠填充色，1px 描边 + 极浅投影（同 deployment-dashboard） */
-  .card{background:#fff;border:1px solid var(--line);border-radius:var(--r-card);
+  .card{background:var(--sf);border:1px solid var(--line);border-radius:var(--r-card);
     box-shadow:0 1px 2px rgba(20,20,30,.045);
     padding:20px;margin-bottom:16px}
   .label{font-size:var(--fs-foot);font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--faint)}
@@ -3191,7 +3508,7 @@ const HTML = `
      白底上填充式输入会跟卡片糊在一起，所以“凹面”只留给 pre / 空态。 */
   select,input[type=text],input[type=password]{
     -webkit-appearance:none;appearance:none;width:100%;
-    background:#fff;border:1px solid var(--line);border-radius:10px;
+    background:var(--sf);border:1px solid var(--line);border-radius:10px;
     color:var(--text);font:inherit;font-size:var(--fs-lead);padding:11px 13px;outline:none;
     transition:border-color .16s ease,box-shadow .16s ease}
   select:focus,input:focus{border-color:var(--sky);box-shadow:0 0 0 3px var(--sky-f)}
@@ -3203,7 +3520,7 @@ const HTML = `
      按压反馈拆两段：按下 80ms 内即时到位（反馈活在 press 上，不能等松手），
      松手沿 soft spring 回弹——和 JS 里的弹簧同一条曲线，两套手感并成一套。 */
   .btn{width:100%;margin-top:0;border:1px solid var(--ink-2nd);border-radius:var(--r-in);padding:15px 0;
-    background:var(--ink-2nd);color:#fff;font:inherit;font-size:var(--fs-lead);font-weight:650;
+    background:var(--ink-2nd);color:var(--on-ink);font:inherit;font-size:var(--fs-lead);font-weight:650;
     letter-spacing:-.01em;box-shadow:0 1px 2px rgba(17,17,20,.18);
     transition:transform var(--t-soft,var(--d-3)) var(--e-soft,var(--e-morph)),opacity .3s,
       box-shadow .25s var(--e-out),background .16s,border-color .16s}
@@ -3211,11 +3528,11 @@ const HTML = `
     transition-duration:.08s,.3s,.08s,.16s,.16s}
   .btn:disabled{opacity:.4}
   /* 次级动作：白底描边（同 worker-settings 的 .btn），不再是灰实心 */
-  .btn.ghost{background:#fff;border-color:var(--line);color:var(--text);box-shadow:none}
+  .btn.ghost{background:var(--sf);border-color:var(--line);color:var(--text);box-shadow:none}
   .btn.ghost:active{background:var(--field)}
-  .btn.green{background:var(--green);border-color:var(--green)}
+  .btn.green{background:var(--green-s);border-color:var(--green)}
   /* 行内小动作：随机 / 复制，统一成描边小按钮 */
-  .ws .btn.hot{background:var(--acc2);border-color:var(--acc2);color:#fff}
+  .ws .btn.hot{background:var(--acc2);border-color:var(--acc2);color:var(--on-ink)}
   .msg{font-size:var(--fs-sub);margin-top:10px;display:none;word-break:break-all;line-height:1.6}
   .ws .msg{margin:0;padding:0 16px 15px}
   .msg.bad{color:var(--red)} .msg.good{color:var(--green)} .msg.warn{color:var(--amber)}
@@ -3232,7 +3549,7 @@ const HTML = `
     --acc:var(--sky); --acc-d:var(--sky-d); --on-acc:#fff; /* 第一重点色指回全局白云蓝 */
     --acc-f:oklch(var(--sky-lch)/.10); --ring:oklch(var(--sky-lch)/.26);
     --acc2:oklch(0.179 0.006 285.8);                     /* 第二重点色：黑 */
-    --red:oklch(0.626 0.193 23); --red-f:oklch(0.976 0.009 17.3); --red-l:oklch(0.913 0.024 14.5); --red-d:oklch(0.462 0.113 20.4);
+    --red-s:var(--red); --red:oklch(0.626 0.193 23); --red-f:oklch(0.976 0.009 17.3); --red-l:oklch(0.913 0.024 14.5); --red-d:oklch(0.462 0.113 20.4);
     color:var(--ink);font-size:var(--fs-body)}
   .ws :focus{outline:none}
   /* Apple 实测焦点环：先垫 3px 的背景色把控件与晕圈隔开，再套 2px 品牌晕。
@@ -3306,24 +3623,24 @@ const HTML = `
   /* 热区外扩后会盖到隔壁输入框的上边缘，所以真正的控件统一抬一层 */
   .ws .inp,.sel,.ws .btn,.lg,.trash{position:relative;z-index:1}
   .ii:active,.io:active{transform:scale(.88);transition-duration:.08s,.16s,.16s}
-  .ii{width:15px;height:15px;border-radius:50%;background:oklch(0.813 0.008 286.2);color:#fff;display:grid;
+  .ii{width:15px;height:15px;border-radius:50%;background:var(--n813);color:#fff;display:grid;
     place-items:center;font:inherit;font-size:var(--fs-micro);font-weight:700;font-style:normal}
-  .io{width:14px;height:14px;color:oklch(0.813 0.008 286.2);display:grid;place-items:center}
+  .io{width:14px;height:14px;color:var(--n813);display:grid;place-items:center}
   .io svg{width:100%;height:100%;display:block}
   .ii[aria-expanded="true"]{background:var(--acc)}
   .io[aria-expanded="true"]{color:var(--acc)}
 
   /* 说明气泡：与 .sel 弹层同一套锚定与出入场，只是内容换成正文 */
   .pop.tip{min-width:0;max-width:min(310px,calc(100vw - 28px));padding:13px 15px;
-    font-size:var(--fs-sub);line-height:1.72;letter-spacing:-.006em;color:oklch(0.373 0.012 286.1);
-    text-align:left;white-space:normal;overflow:visible}
-  .pop.tip b{color:oklch(0.159 0 0);font-weight:600}
+    font-size:var(--fs-sub);line-height:1.72;letter-spacing:-.006em;color:var(--n373);
+    text-align:left;white-space:normal;max-height:min(440px,64vh)}
+  .pop.tip b{color:var(--n159);font-weight:600}
   .pop.tip code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:var(--fs-foot);
-    background:oklch(0.968 0.003 286.3);border-radius:5px;padding:1px 5px}
+    background:var(--n968);border-radius:5px;padding:1px 5px}
 
   /* 圆角加大到 30 后，齐边的子元素（如表头灰条）方角会戳出圆角，统一按圆角裁掉。
      内部控件都内缩 17px，裁切不会碰到它们的焦点环。 */
-  .ws .card{background:#fff;border:1px solid var(--line);border-radius:var(--r-card);
+  .ws .card{background:var(--sf);border:1px solid var(--line);border-radius:var(--r-card);
     margin-bottom:12px;padding:0;box-shadow:none;overflow:hidden;
     /* Safari 对圆角父 + 合成子元素经常不裁，这层空 mask 是逼它认账的老办法 */
     -webkit-mask-image:radial-gradient(#fff,#fff);mask-image:radial-gradient(#fff,#fff)}
@@ -3337,7 +3654,7 @@ const HTML = `
   /* 36px：与 .ws .btn 同档。原来是 40，同一行里 [一键] 比 [展开] 高一截，
      两件并排的控件不同高，行的基线就散了。 */
   .sel{display:inline-flex;align-items:center;gap:9px;height:36px;padding:0 12px;
-    border:1px solid var(--line);border-radius:var(--r-in);background:#fff;
+    border:1px solid var(--line);border-radius:var(--r-in);background:var(--sf);
     font:inherit;font-size:var(--fs-callout);letter-spacing:-.012em;color:var(--ink);
     transition:border-color .16s ease,background .16s ease,box-shadow .16s ease,
       transform var(--t-soft,var(--d-3)) var(--e-soft,var(--e-out))}
@@ -3347,7 +3664,7 @@ const HTML = `
   .sel svg{width:14px;height:14px;color:var(--ink-3);flex:none}
   .link{border:0;background:none;padding:0;font:inherit;font-size:var(--fs-body);font-weight:550;
     color:var(--ink);letter-spacing:-.014em;text-decoration:underline;
-    text-decoration-color:oklch(0.836 0.007 286.2);text-underline-offset:4px;word-break:break-all}
+    text-decoration-color:var(--n836);text-underline-offset:4px;word-break:break-all}
 
   /* 数值 / 选项标签：短促竖向 crossfade */
   .vc{position:relative;display:inline-block;overflow:hidden;vertical-align:bottom;min-width:0}
@@ -3358,8 +3675,8 @@ const HTML = `
   @keyframes vOut{from{transform:none;opacity:1}to{transform:translateY(-52%);opacity:0}}
 
   /* 16px 是硬要求：iOS 对小于 16px 的输入框，聚焦时会自动放大整页且不会缩回 */
-  .ws .inp{width:100%;height:42px;min-width:0;border:1px solid var(--line);border-radius:var(--r-in);
-    background:#fff;font:inherit;font-size:var(--fs-lead);letter-spacing:-.012em;color:var(--ink);
+  .ws .inp{width:100%;height:44px;min-width:0;border:1px solid var(--line);border-radius:var(--r-in);
+    background:var(--sf);font:inherit;font-size:var(--fs-lead);letter-spacing:-.012em;color:var(--ink);
     padding:0 12px;outline:none;text-align:left;
     transition:border-color .16s ease,box-shadow .16s ease}
   .ws .inp:focus{border-color:var(--acc);box-shadow:0 0 0 3px var(--acc-f)}
@@ -3369,16 +3686,16 @@ const HTML = `
 
   /* 空态：虚线框；.solid 是同一个盒子换实线，用来承载真实行 */
   .ws .empty{display:flex;align-items:center;gap:12px;min-height:58px;padding:10px 12px 10px 15px;
-    border:1px dashed oklch(0.884 0.006 286.2);border-radius:var(--r-in);background:var(--field);
+    border:1px dashed var(--n884);border-radius:var(--r-in);background:var(--field);
     font-size:var(--fs-callout);color:var(--ink-2);letter-spacing:-.012em;text-align:left;
     transition:opacity var(--d-22) ease,filter var(--d-22) ease}
   .ws .empty .sp{flex:1}
   .ws .empty.hide{opacity:0;filter:blur(4px)}
-  .ws .solid{border-style:solid;border-color:var(--line);background:#fff;color:var(--ink)}
+  .ws .solid{border-style:solid;border-color:var(--line);background:var(--sf);color:var(--ink)}
 
   .ws .btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;
     width:auto;height:36px;padding:0 14px;border:1px solid var(--line);border-radius:var(--r-in);
-    background:#fff;flex:none;margin:0;box-shadow:none;
+    background:var(--sf);flex:none;margin:0;box-shadow:none;
     font:inherit;font-size:var(--fs-callout);font-weight:550;letter-spacing:-.012em;color:var(--ink);
     transition:background .16s ease,border-color .16s ease,
       transform var(--t-soft,var(--d-3)) var(--e-soft,var(--e-out))}
@@ -3394,10 +3711,10 @@ const HTML = `
      另配 aria-expanded 与 aria-label，图标钮没有可读文字，这两个必须给。 */
   .ws .btn.fold{width:36px;padding:0}
   .ws .btn.fold svg{width:18px;height:18px}
-  .ws .btn.fold[aria-expanded="true"]{background:var(--acc2);border-color:var(--acc2);color:#fff}
-  .ws .btn.fold[aria-expanded="true"]:active{background:#000;border-color:#000}
-  .ws .btn.pri{background:var(--acc2);border-color:var(--acc2);color:#fff}
-  .ws .btn.pri:active{background:oklch(0.28 0.006 285.8);border-color:oklch(0.28 0.006 285.8)}
+  .ws .btn.fold[aria-expanded="true"]{background:var(--acc2);border-color:var(--acc2);color:var(--on-ink)}
+  .ws .btn.fold[aria-expanded="true"]:active{background:var(--ink-press);border-color:var(--ink-press)}
+  .ws .btn.pri{background:var(--acc2);border-color:var(--acc2);color:var(--on-ink)}
+  .ws .btn.pri:active{background:var(--n280);border-color:var(--n280)}
   /* 第二重点色：与主行动并置时用黑，避免两个蓝按钮争焦点 */
   /* ── 行尾动作列 ──
      诊断页每一行的右端共用一条列宽：部署行是 [一键][展开] 两件并排，其余行
@@ -3409,8 +3726,9 @@ const HTML = `
      部署 / 新建 Remote 那两颗是 36px 的 ellipsis 方钮，不吃列宽（撑到 125 只会
      剩一片空白），但它们贴的是同一条右边，所以整列右缘仍是一条线。 */
   #verify,#repairHead,#maintHead,#rnScan,#rnRun{flex:0 1 var(--act-w,auto);white-space:nowrap}
-  .ws .btn.ink{background:var(--acc2);border-color:var(--acc2);color:#fff}
-  .ws .btn.ink:active{background:#000;border-color:#000}
+  .stack>#rnRun{flex:none}            /* [932] 它在竖排里，上面那个「宽度」会变成高度（126 高的一大块） */
+  .ws .btn.ink{background:var(--acc2);border-color:var(--acc2);color:var(--on-ink)}
+  .ws .btn.ink:active{background:var(--ink-press);border-color:var(--ink-press)}
   /* 窄屏下整幅动作按钮（参考实现在 ≤620px 也是 width:100%） */
   .ws .btn.wide{width:100%;height:46px;font-size:var(--fs-body);font-weight:600}
 
@@ -3435,14 +3753,14 @@ const HTML = `
     /* 开态转黑（第二重点色）；--g-soft 是推进沿的过渡档，跟着从淡蓝换成中性灰。
        关态的轨道从中灰提到浅白：一黑一近白，两态隔得更开。
        代价是白 thumb 压在近白轨道上没了边界 —— 靠下面 .track 那圈内描边补回来。 */
-    --gray:oklch(0.945 0.002 286.3); --g-vivid:var(--ink-2nd); --g-soft:oklch(0.62 0.006 286.1);
+    --gray:var(--n945); --g-vivid:var(--ink-2nd); --g-soft:var(--n620);
     position:relative;flex:none;width:var(--tw);height:var(--th);
     border:0;padding:0;background:none;-webkit-tap-highlight-color:transparent;
     touch-action:manipulation}
   /* 内描边只在浅的那一头看得见（压在黑色推进段上等于没画），
      所以一条规则同时管住两态：关态给近白轨道一个边，开态什么也不加 */
   .lg .track{position:absolute;inset:0;border-radius:999px;
-    box-shadow:inset 0 0 0 1px rgba(20,20,30,.075);
+    box-shadow:inset 0 0 0 1px rgba(var(--edge),calc(.075*var(--edge-k)));
     background:linear-gradient(90deg,
       var(--g-vivid) 0px,
       var(--g-vivid) calc(var(--gp) - 15px),
@@ -3471,7 +3789,7 @@ const HTML = `
   .cond{overflow:hidden}
   .cond-in{padding:0 16px 15px}
   .condbox{display:flex;flex-direction:column;gap:10px;padding:12px 13px;
-    border:1px dashed oklch(0.906 0.007 286.3);border-radius:var(--r-in);background:var(--field)}
+    border:1px dashed var(--n906);border-radius:var(--r-in);background:var(--field)}
   .condbox .row{min-height:0;padding:0;gap:10px}
   .dgrp{display:flex;flex-direction:column;gap:10px}
   .condbox pre,.condbox .inp{border-radius:4px}   /* 同心：13 − 13 padding ≈ 0，下限取 4 */
@@ -3486,7 +3804,7 @@ const HTML = `
   .ws pre[data-c]{cursor:pointer;-webkit-user-select:none;user-select:none;
     -webkit-touch-callout:none;
     transition:background .16s ease,border-color var(--d-2) var(--e-out)}
-  .ws pre[data-c]:active{background:oklch(0.955 0.003 286.3)}
+  .ws pre[data-c]:active{background:var(--n955)}
   .ws pre[data-c].copied{border-color:var(--green)}
   /* 焦点环沿用 .ws 的两层规格，但圆角得还给 pre 自己 ——
      通用的 :focus-visible 会把 border-radius 顶成 11，和 4 的命令块对不上 */
@@ -3502,7 +3820,7 @@ const HTML = `
   /* ── 表：Remote 列表沿用参考的 vhead / vrow 网格 ── */
   /* 横向内缩取 16：与 .ws .row 同一条内容列，整张卡（表头 / 列表 / 新建行 /
      折叠盘里的字段行）左右都落在同一条线上 */
-  .vhead,.vrow{display:grid;grid-template-columns:minmax(0,1fr) 84px 40px;gap:9px;
+  .vhead,.vrow{display:grid;grid-template-columns:minmax(0,1fr) 62px 36px 36px;gap:9px;
     align-items:center;padding:9px 16px}
   .vhead{background:var(--field);border-top-left-radius:calc(var(--r-card) - 1px);
     border-top-right-radius:calc(var(--r-card) - 1px);border-bottom:var(--hairw) solid var(--hair);
@@ -3530,8 +3848,8 @@ const HTML = `
   .rbadge.a{background:#D9600A}
   .rbadge.b{background:#0061FF}
   .rbadge.c{background:#6B3FD4}
-  .trash{width:36px;height:36px;border:1px solid var(--line);border-radius:var(--r-in);background:#fff;
-    color:oklch(0.783 0.009 286.1);display:grid;place-items:center;justify-self:end;flex:none;
+  .trash{width:36px;height:36px;border:1px solid var(--line);border-radius:var(--r-in);background:var(--sf);
+    color:var(--n783);display:grid;place-items:center;justify-self:end;flex:none;
     transition:background .16s ease,color .16s ease,border-color .16s ease,
       transform var(--t-soft,var(--d-3)) var(--e-soft,var(--e-out))}
   .trash::after{content:'';position:absolute;inset:-8px}   /* 36px 对手指偏小，热区悄悄扩到 52 */
@@ -3540,7 +3858,7 @@ const HTML = `
   .trash svg{width:14px;height:14px}
   /* [916] 锁住的 remote（dropbox2，分类账号）：删除钮的位置换成一把锁，同尺寸、不可点 */
   .rlock{width:36px;height:36px;border-radius:var(--r-in);display:grid;place-items:center;justify-self:end;flex:none;
-    color:oklch(0.62 0.012 286.1);background:oklch(0.965 0.003 286.1)}
+    color:var(--n620b);background:var(--n965)}
   .rlock svg{width:14px;height:14px}
 
   /* ── 锚定弹层（fixed 定位，不能收在 .ws 里） ── */
@@ -3548,7 +3866,7 @@ const HTML = `
      transform-origin 由 JS 锚到触发它的那个控件上，空间关系一眼可读 */
   .pop{position:fixed;z-index:var(--z-pop);min-width:var(--pw);max-height:min(320px,60vh);
     overflow-y:auto;overscroll-behavior:contain;
-    background:#fff;border:1px solid oklch(0.92 0.004 286.3);border-radius:var(--r-pop);
+    background:var(--sf);border:1px solid var(--n920);border-radius:var(--r-pop);
     box-shadow:0 14px 38px rgb(15 15 25 / 14%),0 2px 6px rgb(15 15 25 / 6%);
     padding:5px;opacity:0;filter:blur(5px);transform:scale(.96) translateY(var(--fromY,-4px));
     transform-origin:var(--originX,18px) var(--originY,top);
@@ -3560,13 +3878,13 @@ const HTML = `
   .pop:not(.on){pointer-events:none}   /* 正在淡出的弹层不能再吃掉下一次点按 */
   .pop button{display:flex;align-items:center;gap:8px;width:100%;height:44px;padding:0 10px;
     border:0;border-radius:var(--r-pop-in);   /* 同心：16 − 5 padding */background:none;font:inherit;font-size:var(--fs-callout);
-    letter-spacing:-.012em;color:oklch(0.159 0 0);text-align:left;transition:background .14s ease}
+    letter-spacing:-.012em;color:var(--n159);text-align:left;transition:background .14s ease}
   .pop button:active{background:var(--field);transition-duration:.05s}
   /* 键盘在选项间移动时，高亮必须瞬移——动画会让 UI 跟不上手速 */
   .pop.kb button{transition-duration:0ms}
   .pop button.act{background:oklch(var(--sky-lch)/.10)}
   .pop-none{display:flex;align-items:center;min-height:44px;padding:0 12px;
-    font-size:var(--fs-callout);letter-spacing:-.012em;color:oklch(0.718 0.011 286.1);white-space:nowrap}
+    font-size:var(--fs-callout);letter-spacing:-.012em;color:var(--n718);white-space:nowrap}
   .pop button .tick{margin-left:auto;width:13px;height:13px;color:var(--sky);opacity:0;flex:none}
   .pop button[aria-selected="true"] .tick{opacity:1}
   .pop button[aria-selected="true"]{font-weight:600;color:var(--sky-d)}
@@ -3580,9 +3898,9 @@ const HTML = `
   .confirm-in .sp{flex:1;min-width:12px}
   /* 超限确认条挂在裸 .sec 里（不是卡片），左右那份内衬边距要收掉，改成上方留白 */
   .ghostbtn{height:34px;padding:0 13px;border:1px solid var(--red-l);border-radius:9px;
-    background:#fff;font:inherit;font-size:var(--fs-sub);font-weight:550;color:var(--red-d);flex:none}
+    background:var(--sf);font:inherit;font-size:var(--fs-sub);font-weight:550;color:var(--red-d);flex:none}
   .delsm{height:34px;padding:0 13px;border:1px solid var(--red);border-radius:9px;
-    background:var(--red);color:#fff;font:inherit;font-size:var(--fs-sub);font-weight:600;flex:none}
+    background:var(--red-s);color:#fff;font:inherit;font-size:var(--fs-sub);font-weight:600;flex:none}
 
   /* 折叠：height 之外 min-height / padding / margin / border 也必须一起归零，
      否则 min-height 会把 height:0 顶住，直到元素被移除才瞬间塌陷 */
@@ -3627,7 +3945,7 @@ const HTML = `
     --tsize:clamp(27px,8.4vw,35px);     /* 标题字号 ≈ 黑圆直径 */
     --gap:clamp(12px,4vw,16px);
     --lit:0.175 0.017 273.6;            /* 白底上的「光」必须比底更暗，所以是一支冷墨 */
-    position:fixed;inset:0;z-index:var(--z-overlay);background:#fff;
+    position:fixed;inset:0;z-index:var(--z-overlay);background:var(--paper);
     opacity:0;visibility:hidden;pointer-events:none;   /* 全屏固定层不能只靠 visibility 挡住命中 */
     transition:opacity .26s var(--e-out),visibility 0s .26s;
     -webkit-user-select:none;user-select:none}
@@ -3654,14 +3972,14 @@ const HTML = `
   /* 面：罩住整组，让标题是在同一束光里出现的 */
   .allset .wash{width:calc(11 * var(--mark));height:calc(8.6 * var(--mark));border-radius:0;
     background:radial-gradient(closest-side,oklch(var(--lit)/.060) 0%,oklch(var(--lit)/.030) 44%,oklch(var(--lit)/0) 80%)}
-  .allset .disc{fill:#000;opacity:0;transform:scale(.82);transform-box:view-box;transform-origin:50% 50%}
+  .allset .disc{fill:var(--k);opacity:0;transform:scale(.82);transform-box:view-box;transform-origin:50% 50%}
   .allset .spec{opacity:0;transform-box:fill-box;transform-origin:50% 50%}
-  .allset .ck{fill:none;stroke:#fff;stroke-width:3.4;stroke-linecap:round;stroke-linejoin:round;
+  .allset .ck{fill:none;stroke:var(--paper);stroke-width:3.4;stroke-linecap:round;stroke-linejoin:round;
     opacity:0;transform:scale(.94);transform-box:view-box;transform-origin:50% 50%}
-  .allset .bloom{fill:none;stroke:#fff;stroke-width:4.4;stroke-linecap:round;stroke-linejoin:round;
+  .allset .bloom{fill:none;stroke:var(--paper);stroke-width:4.4;stroke-linecap:round;stroke-linejoin:round;
     opacity:0;filter:blur(1.8px)}
   .allset .title{font-size:var(--tsize);font-weight:600;letter-spacing:-.021em;line-height:1.12;
-    text-align:center;white-space:nowrap;color:rgba(0,0,0,.58);
+    text-align:center;white-space:nowrap;color:rgba(var(--k-c),.58);
     opacity:0;transform:translate3d(0,7px,0);filter:blur(11px)}
   .allset .sub{font-size:var(--fs-sub);line-height:1.7;text-align:center;color:var(--faint);
     font-variant-numeric:tabular-nums;margin:-2px 0 0;max-width:min(320px,80vw);
@@ -3672,12 +3990,12 @@ const HTML = `
     display:flex;justify-content:center;pointer-events:none;z-index:2}
   .allset .cta{position:relative;overflow:hidden;-webkit-appearance:none;appearance:none;border:0;
     min-width:170px;height:50px;padding:0 34px;border-radius:999px;
-    background:linear-gradient(rgba(255,255,255,.68),rgba(255,255,255,.46)),oklch(var(--sky-lch)/.05);
+    background:linear-gradient(rgba(var(--sf-c),.68),rgba(var(--sf-c),.46)),oklch(var(--sky-lch)/.05);
     -webkit-backdrop-filter:blur(26px) saturate(180%);backdrop-filter:blur(26px) saturate(180%);
     box-shadow:0 14px 34px rgba(16,20,34,.10),0 2px 6px rgba(16,20,34,.055),
-      inset 0 0 0 1px rgba(16,20,34,.10),inset 0 1px 0 rgba(255,255,255,.95),
-      inset 0 -1px 0 rgba(16,20,34,.045);
-    color:#000;font:inherit;font-size:var(--fs-lead);font-weight:600;letter-spacing:-.012em;
+      inset 0 0 0 1px rgba(var(--edge2),.10),inset 0 1px 0 rgba(255,255,255,calc(.95*var(--gl))),
+      inset 0 -1px 0 rgba(var(--edge2),.045);
+    color:var(--k);font:inherit;font-size:var(--fs-lead);font-weight:600;letter-spacing:-.012em;
     opacity:0;transform:translate3d(0,10px,0) scale(.965);filter:blur(7px);pointer-events:none;
     transition:background .18s var(--e-out),box-shadow .18s var(--e-out),
       transform var(--t-soft,var(--d-3)) var(--e-soft,var(--e-out))}
@@ -3685,18 +4003,18 @@ const HTML = `
   .allset .lbl{position:relative}
   .allset .cta:active{transform:scale(.965);
     box-shadow:0 4px 12px rgba(16,20,34,.07),0 1px 3px rgba(16,20,34,.05),
-      inset 0 0 0 1px rgba(16,20,34,.13),inset 0 1px 0 rgba(255,255,255,.9),
-      inset 0 -1px 0 rgba(16,20,34,.05);
+      inset 0 0 0 1px rgba(var(--edge2),.13),inset 0 1px 0 rgba(255,255,255,calc(.9*var(--gl))),
+      inset 0 -1px 0 rgba(var(--edge2),.05);
     transition-duration:.18s,.08s,.08s}
   .allset .cta:focus-visible{outline:2px solid oklch(var(--sky-lch)/.85);outline-offset:3px}
   .allset .hint{position:absolute;left:0;right:0;bottom:calc(env(safe-area-inset-bottom,0px) + 14px);
     border:0;background:none;font:inherit;font-size:var(--fs-foot);letter-spacing:.01em;
-    color:rgba(0,0,0,.28);opacity:0;transition:opacity .5s linear;pointer-events:none;z-index:3}
+    color:rgba(var(--k-c),.28);opacity:0;transition:opacity .5s linear;pointer-events:none;z-index:3}
   .allset .hint.show{opacity:1;pointer-events:auto}
   /* 光学落定：不再是「继续动」，而是「越来越干净」 */
   .allset.done .settle,.allset.done .group,.allset.done .title,.allset.done .sub{
     opacity:1!important;transform:none!important;filter:none!important}
-  .allset.done .title{color:#000!important}
+  .allset.done .title{color:var(--k)!important}
   .allset.done .disc,.allset.done .ck{opacity:1!important;transform:none!important}
   .allset.done .ck{stroke-dasharray:none!important;stroke-dashoffset:0!important}
   .allset.done .lyr,.allset.done .spec,.allset.done .bloom,.allset.done .warm{display:none!important}
@@ -3714,7 +4032,7 @@ const HTML = `
     -webkit-backdrop-filter:blur(7px);backdrop-filter:blur(7px);
     -webkit-mask-image:linear-gradient(to top,#000 30%,rgba(0,0,0,.72) 52%,rgba(0,0,0,.32) 74%,transparent 100%);
     mask-image:linear-gradient(to top,#000 30%,rgba(0,0,0,.72) 52%,rgba(0,0,0,.32) 74%,transparent 100%);
-    background:linear-gradient(to top,rgba(255,255,255,.62) 16%,rgba(255,255,255,.38) 48%,rgba(255,255,255,.14) 76%,rgba(255,255,255,0) 96%)}
+    background:linear-gradient(to top,rgba(var(--paper-c),.62) 16%,rgba(var(--paper-c),.38) 48%,rgba(var(--paper-c),.14) 76%,rgba(var(--paper-c),0) 96%)}
   /* ══════════ 边缘薄膜 Edge Warp Spring（搬 edge-warp-spring.html）══════════
      左右两条黑色薄膜只在「转移」页出现，隆起的中心锚在源与目标之间那颗球上：
      推它 → 局部凹陷 → 拉伸 → 回弹，读起来是屏幕本身被手指压弯，而不是一个
@@ -3729,7 +4047,7 @@ const HTML = `
   .warp.live{visibility:visible}
   .warp.l{left:0}
   .warp.r{right:0}
-  .warp-body{fill:#000}
+  .warp-body{fill:var(--blob)}
   .warp-hair,.warp-halo{fill:none;stroke-linecap:round}
   /* 薄膜散掉之后现身的路线：源卡下沿 → 连线 → 节点 → 一段贝塞尔绕进胶囊左端；
      胶囊右端 → 一段贝塞尔甩出去 → 节点 → 连线 → 目标卡上沿。两段曲线关于
@@ -3789,7 +4107,7 @@ const HTML = `
      那张卡的 70%）。实底白、不带投影也不带毛玻璃 —— 它不再是"浮在纸面上的
      一颗玻璃球"，而是把两端接在一起的一段留白，边界交给两侧那两条橙色虚线去说。 */
   .worb{--gx:0;width:70%;height:var(--worb);border-radius:999px;
-    display:grid;place-items:center;background:#fff;
+    display:grid;place-items:center;background:var(--sf);
     /* 一圈细灰描边，和两张卡同一支 var(--line)、同一个 1px —— 它和卡是一家的。
        用 border 不用 inset 阴影：全局 box-sizing:border-box，边框吃在里面，
        高度仍旧是 --worb、宽度仍旧是 70%，几何一个数都不用改。 */
@@ -3825,7 +4143,7 @@ const HTML = `
     background:rgba(var(--glass),var(--glass-a));
     -webkit-backdrop-filter:blur(20px) saturate(180%);backdrop-filter:blur(20px) saturate(180%);
     box-shadow:0 8px 26px rgba(18,18,28,.10),0 1px 3px rgba(18,18,28,.06),
-               inset 0 0 0 1px rgba(20,20,30,.05)}
+               inset 0 0 0 1px rgba(var(--edge),calc(.05*var(--edge-k)))}
   .etoast[hidden]{display:none}
   .et-head{display:flex;align-items:flex-start;gap:10px}
   /* --et-opt：中文字面在行盒里偏上（实测标题墨迹中心比行盒中线高 1.0pt，
@@ -3852,11 +4170,11 @@ const HTML = `
   .et-x:active{transform:scale(.9);color:var(--text)}
   .et-x svg{width:15px;height:15px;display:block}
   .et-cta{margin-top:14px;width:100%;height:42px;padding:0;border:0;border-radius:999px;
-    background:rgba(20,20,30,.055);color:var(--text);
+    background:rgba(var(--edge),calc(.055*var(--edge-k)));color:var(--text);
     font:inherit;font-size:var(--fs-body);font-weight:600;letter-spacing:-.008em;
     -webkit-tap-highlight-color:transparent;
     transition:transform var(--t-control) var(--e-morph),background .18s ease,color .18s ease}
-  .et-cta:active{transform:scale(.97);background:rgba(20,20,30,.085)}
+  .et-cta:active{transform:scale(.97);background:rgba(var(--edge),calc(.085*var(--edge-k)))}
   .et-cta.ok{color:var(--green)}
   .et-cta:focus-visible{outline:none;box-shadow:0 0 0 3px var(--ring-surface),0 0 0 5px var(--acc)}
   .et-x:focus-visible{outline:none;box-shadow:0 0 0 3px var(--ring-surface),0 0 0 5px var(--acc)}
@@ -3871,7 +4189,7 @@ const HTML = `
   html[data-tier="low"] .etoast{-webkit-backdrop-filter:blur(10px) saturate(150%);
     backdrop-filter:blur(10px) saturate(150%)}
   @media (prefers-reduced-transparency:reduce){
-    .etoast{background:#fff;-webkit-backdrop-filter:none;backdrop-filter:none}
+    .etoast{background:var(--sf);-webkit-backdrop-filter:none;backdrop-filter:none}
   }
   @media (prefers-reduced-motion:reduce){
     .etoast.in,.etoast.out{animation:none}
@@ -3884,7 +4202,7 @@ const HTML = `
   .pauseveil{position:fixed;inset:0;z-index:calc(var(--z-bar) - 5);display:none;
     align-items:center;justify-content:center;
     -webkit-backdrop-filter:blur(18px) saturate(150%);backdrop-filter:blur(18px) saturate(150%);
-    background:rgba(255,255,255,.40);opacity:0;
+    background:rgba(var(--paper-c),.40);opacity:0;
     transition:opacity var(--d-34) var(--e-out)}
   .pauseveil.live{display:flex}
   .pauseveil.on{opacity:1}
@@ -3894,7 +4212,7 @@ const HTML = `
                transform .52s var(--e-out)}
   .pauseveil.on span{opacity:1;filter:blur(0);transform:none}
   @media (prefers-reduced-transparency:reduce){
-    .pauseveil{-webkit-backdrop-filter:none;backdrop-filter:none;background:rgba(255,255,255,.92)}
+    .pauseveil{-webkit-backdrop-filter:none;backdrop-filter:none;background:rgba(var(--paper-c),.92)}
   }
   .dockwrap{position:fixed;left:0;right:0;bottom:calc(env(safe-area-inset-bottom) + 14px);
     z-index:var(--z-bar);display:flex;flex-direction:column;align-items:center;
@@ -3905,10 +4223,10 @@ const HTML = `
     /* Platter 档：坞下内容持续滚动，取 20px */
     -webkit-backdrop-filter:blur(20px) saturate(180%);backdrop-filter:blur(20px) saturate(180%);
     box-shadow:0 8px 26px rgba(18,18,28,.10),0 1px 3px rgba(18,18,28,.06),
-               inset 0 0 0 1px rgba(20,20,30,.05);
+               inset 0 0 0 1px rgba(var(--edge),calc(.05*var(--edge-k)));
     transition:box-shadow .34s var(--e-out)}
   .dock.press{box-shadow:0 4px 14px rgba(18,18,28,.085),0 1px 2px rgba(18,18,28,.05),
-              inset 0 0 0 1px rgba(20,20,30,.055)}
+              inset 0 0 0 1px rgba(var(--edge),calc(.055*var(--edge-k)))}
   /* thumb 的平移与改宽走 layout spring：JS 把弹簧积分成 linear() 写在 :root 上，
      CSS 过渡和 runSpring 因此是同一条曲线（JS 未跑完前退到 --e-morph） */
   /* 选中态从"压深一层灰"改成"提亮一块白"：thumb 是半透白 + backdrop 提亮提饱和，
@@ -3916,22 +4234,22 @@ const HTML = `
      内缘高光，凑出 SDR 屏上能做到的 HDR 观感（真 HDR 白在 CSS 里还没有可靠出口）。
      半透 + backdrop 这套正是本文件已有的液态玻璃词汇（同 .lg 的透镜）。 */
   .dock .hl{position:absolute;left:0;top:5px;bottom:5px;width:0;border-radius:999px;
-    background:rgba(255,255,255,.88);opacity:0;pointer-events:none;
+    background:rgba(var(--thumb-c),.88);opacity:0;pointer-events:none;
     -webkit-backdrop-filter:brightness(1.22) saturate(1.35);
     backdrop-filter:brightness(1.22) saturate(1.35);
     box-shadow:0 1px 2px rgba(18,18,28,.10),0 6px 16px rgba(18,18,28,.055),
-               0 0 18px 1px rgba(255,255,255,.95),
-               inset 0 0 0 .5px rgba(255,255,255,.92),
-               inset 0 1px 1px rgba(255,255,255,1);
+               0 0 18px 1px rgba(255,255,255,calc(.95*var(--gl))),
+               inset 0 0 0 .5px rgba(255,255,255,calc(.92*var(--gl))),
+               inset 0 1px 1px rgba(255,255,255,calc(1*var(--gl)));
     transition:transform var(--t-layout,420ms) var(--e-layout,var(--e-morph)),
                width var(--t-layout,420ms) var(--e-layout,var(--e-morph)),
                opacity .2s ease,background .22s ease,box-shadow .22s ease}
   /* 按下时收掉 bloom：亮度是"选中"的信号，按压要往回收才不会和选中打架 */
-  .dock.press .hl{background:rgba(252,252,254,.95);
-    box-shadow:0 1px 2px rgba(18,18,28,.12),inset 0 0 0 .5px rgba(255,255,255,.8)}
+  .dock.press .hl{background:rgba(var(--thumb-p),.95);
+    box-shadow:0 1px 2px rgba(18,18,28,.12),inset 0 0 0 .5px rgba(255,255,255,calc(.8*var(--gl)))}
   /* 弱机：backdrop 的每帧重采样最贵，thumb 又是全程在动的那一个，直接落成实心白 */
   html[data-tier="low"] .dock .hl{-webkit-backdrop-filter:none;backdrop-filter:none;
-    background:#fff}
+    background:var(--thumb)}
   .dock button{position:relative;z-index:1;flex:1 1 0;min-width:0;border:0;background:none;
     display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;
     padding:9px 0 8px;color:var(--faint);font:inherit;font-size:var(--fs-cap);font-weight:500;
@@ -3983,7 +4301,7 @@ const HTML = `
     transition:opacity .22s ease,filter .22s ease,transform .26s var(--e-morph)}
   /* 墨点：入场引导，30×80 竖条 → 52×52 圆 */
   .pillink{position:absolute;left:50%;top:0;width:30px;height:80px;border-radius:52px;
-    background:#fff;opacity:0;pointer-events:none;transform:translate(-15px,0) scale(.01);
+    background:var(--sf);opacity:0;pointer-events:none;transform:translate(-15px,0) scale(.01);
     box-shadow:0 8px 26px rgba(18,18,28,.10)}
   .pillel{position:relative;z-index:1;display:flex;width:100%;min-height:var(--r-nav-h, var(--nav-h));
     align-items:center;border-radius:999px;opacity:0;
@@ -3998,7 +4316,7 @@ const HTML = `
     -webkit-backdrop-filter:blur(calc(7px * (2 - var(--alpha,1)))) saturate(180%);
     backdrop-filter:blur(calc(7px * (2 - var(--alpha,1)))) saturate(180%);
     box-shadow:0 8px 26px rgba(18,18,28,.10),0 1px 3px rgba(18,18,28,.06),
-               inset 0 0 0 1px rgba(20,20,30,.05)}
+               inset 0 0 0 1px rgba(var(--edge),calc(.05*var(--edge-k)))}
   .pillhost.on .pillbg{opacity:1}
   /* 落定后把气泡交回布局：读数变长时宽度自己跟，不用弹簧每帧写 */
   .pillhost.set .pillbg{left:0;top:0;width:100%;height:100%;transform:none;
@@ -4038,9 +4356,9 @@ const HTML = `
   /* 语义色不跟着重点色走：完成=绿，出错=红 */
   .pillhost.ok  .pillsub,
   .pillhost.bad .pillsub{font-size:var(--fs-sub);font-weight:600;color:var(--dim)}
-  .pillhost.ok  .pillicon{background:var(--green)}
+  .pillhost.ok  .pillicon{background:var(--green-s)}
   .pillhost.ok  .pilltop{color:var(--green)}
-  .pillhost.bad .pillicon{background:var(--red)}
+  .pillhost.bad .pillicon{background:var(--red-s)}
   .pillhost.bad .pilltop{color:var(--red)}
   /* 胶囊在时把正文底部留白补高，最后一行不会被压在下面 */
   body.haspill{padding-bottom:calc(env(safe-area-inset-bottom) + 175px)}
@@ -4086,7 +4404,7 @@ const HTML = `
      语义（同 .condbox 的命令盒、原内存条的余量斜纹段）。
      内缩账：盒子 margin 8 + 1px 虚线 + 里面 7 = 16，与卡里其他行同一条内容列，
      所以框是往外扩的，行本身没挪位置。 */
-  .membox{margin:16px 8px 12px;border:1px dashed oklch(0.925 0.004 286.3);
+  .membox{margin:16px 8px 12px;border:1px dashed var(--n925);
     border-radius:14px}
   .membox>.row{min-height:56px;padding:11px 7px}
   /* 上限那一行与环之间给一道发丝：一个是能改的旋钮、一个是算出来的结果，
@@ -4120,17 +4438,17 @@ const HTML = `
   }
   /* 手动项：从一个虚线大盒子改成一摞小卡，每项自成一张，层次比平铺清楚 */
   .mstack{display:flex;flex-direction:column;gap:9px}
-  .mstack .mrow{display:flex;align-items:center;gap:10px;background:#fff;
+  .mstack .mrow{display:flex;align-items:center;gap:10px;background:var(--sf);
     border:1px solid var(--line);border-radius:var(--r-in);padding:11px 13px;min-height:56px}
   .mstack .mrow .lb{font-size:var(--fs-callout)}
   .mstack .mrow .inp{width:88px;height:34px;text-align:right}
   /* 宽版行：标签在上、输入占满，用于「添加 Remote」这类长字段 */
   .mstack .mrow.wide{flex-direction:column;align-items:stretch;gap:9px;padding:13px 13px 15px}
-  .mstack .mrow.wide .inp{width:100%;height:42px;text-align:left;font-size:var(--fs-lead)}
+  .mstack .mrow.wide .inp{width:100%;height:44px;text-align:left;font-size:var(--fs-lead)}
   .mstack .mrow.wide .pair{display:flex;gap:9px}
   .mstack .mrow.wide .pair .inp{flex:1 1 0;min-width:0}
   .mstack .mrow.wide .pair .btn{flex:none;width:auto;height:42px;padding:0 16px;
-    border-color:var(--line);background:#fff;color:var(--ink);font-size:var(--fs-callout);font-weight:600}
+    border-color:var(--line);background:var(--sf);color:var(--ink);font-size:var(--fs-callout);font-weight:600}
 
   /* ── 折叠盘里的字段行 ──
      原来是「卡里套小卡里套输入框」三层描边（.cond-in 内缩 + .mrow 白色小卡 + .inp）。
@@ -4153,7 +4471,7 @@ const HTML = `
   .tseg .tink{position:absolute;left:3px;top:3px;bottom:3px;z-index:0;
     /* 格宽由 --tn 推导，加一格只改标记上的数字；tn=2 时算出来就是原来的 50%-3px */
     width:calc((100% - 6px) / var(--tn,2));
-    border-radius:999px;background:#fff;pointer-events:none;
+    border-radius:999px;background:var(--thumb);pointer-events:none;
     box-shadow:0 3px 8px rgba(18,20,40,.10),0 1px 1px rgba(18,20,40,.04);
     transition:transform var(--t-layout,420ms) var(--e-layout,var(--e-morph))}
   .tseg.i1 .tink{transform:translateX(100%)}
@@ -4192,7 +4510,7 @@ const HTML = `
   .lownote.hard{color:var(--red)}
   /* 暂停是中性动作，不能和「停止」一样红 */
   .stop.hold{border-color:var(--line);background:var(--chip);color:var(--text)}
-  #resumeAll{border-color:var(--ink-2nd);background:var(--ink-2nd);color:#fff}
+  #resumeAll{border-color:var(--ink-2nd);background:var(--ink-2nd);color:var(--on-ink)}
   #haltBtn.armed{border-color:var(--amber);background:oklch(0.767 0.157 71.7/.12);color:var(--amber)}
   /* ══════════ 动作胶囊（严格照 action-capsule.html）══════════
      整条是一块表面：高亮不是各按钮自己的背景，而是同一块胶囊在区域之间
@@ -4230,7 +4548,7 @@ const HTML = `
     background:rgba(var(--glass),var(--glass-a));
     -webkit-backdrop-filter:blur(20px) saturate(180%);backdrop-filter:blur(20px) saturate(180%);
     box-shadow:0 8px 26px rgba(18,18,28,.10),0 1px 3px rgba(18,18,28,.06),
-               inset 0 0 0 1px rgba(20,20,30,.05);
+               inset 0 0 0 1px rgba(var(--edge),calc(.05*var(--edge-k)));
     transition:box-shadow 340ms var(--e-out)}
   .acap.live{display:flex}
   .acap.in{animation:acapIn 440ms var(--e-out) backwards}
@@ -4244,24 +4562,24 @@ const HTML = `
     transition:opacity 180ms var(--ease-exit),filter 220ms var(--ease-exit),
                transform 260ms var(--ease-exit)}
   .acap.hot{box-shadow:0 11px 30px rgba(18,18,28,.13),0 2px 5px rgba(18,18,28,.07),
-            inset 0 0 0 1px rgba(20,20,30,.06)}
+            inset 0 0 0 1px rgba(var(--edge),calc(.06*var(--edge-k)))}
   .acap.press{box-shadow:0 4px 14px rgba(18,18,28,.085),0 1px 2px rgba(18,18,28,.05),
-              inset 0 0 0 1px rgba(20,20,30,.055)}
+              inset 0 0 0 1px rgba(var(--edge),calc(.055*var(--edge-k)))}
 
   /* 高亮四边同一个内缩 --pad；分隔线长度走原稿的比值（22/58）。
      换浅玻璃之后高亮跟坞的 thumb 同一套：不是压暗，是提亮成一块白。 */
   .acap .achl{position:absolute;left:0;top:var(--pad);height:calc(100% - var(--pad) * 2);
-    border-radius:999px;background:rgba(255,255,255,.92);
-    box-shadow:0 1px 2px rgba(18,18,28,.08),inset 0 0 0 .5px rgba(255,255,255,.9);
+    border-radius:999px;background:rgba(var(--thumb-c),.92);
+    box-shadow:0 1px 2px rgba(18,18,28,.08),inset 0 0 0 .5px rgba(255,255,255,calc(.9*var(--gl)));
     opacity:0;transform:translate3d(0,0,0);width:0;pointer-events:none;
     transition:transform 420ms var(--e-morph),width 420ms var(--e-morph),
                opacity 180ms ease,background 220ms ease}
   .acap .achl.on{opacity:1}
-  .acap.press .achl{background:rgba(252,252,254,.98)}
+  .acap.press .achl{background:rgba(var(--thumb-p),.98)}
 
   .acap .acsp{position:absolute;top:50%;width:1px;
     height:calc(var(--h) * .379);margin-top:calc(var(--h) * -.19);
-    background:rgba(20,20,30,.16);pointer-events:none;opacity:0;
+    background:rgba(var(--edge),calc(.16*var(--edge-k)));pointer-events:none;opacity:0;
     transition:opacity 260ms ease,transform 260ms var(--e-out)}
   .acap.in .acsp{opacity:1;
     animation:acapSepIn 260ms var(--e-out) calc(250ms + var(--si) * 55ms) backwards}
@@ -4330,7 +4648,7 @@ const HTML = `
     border-radius:100px;padding:9px 18px;font:inherit;font-size:var(--fs-callout);font-weight:600;
     transition:transform var(--t-soft,var(--d-3)) var(--e-soft,var(--e-morph))}
   .stop:active{transform:scale(.95);transition-duration:.08s}
-  .stop.armed{background:var(--red);border-color:var(--red);color:#fff;animation:breathe 1s ease-in-out infinite}
+  .stop.armed{background:var(--red-s);border-color:var(--red);color:#fff;animation:breathe 1s ease-in-out infinite}
 
   /* ══════════ 监控区：并行文件小卡 + 总速度大图 ══════════
      照 speed-dashboard.html 的组件搬过来：小卡 = 每个并行文件的实时速度，
@@ -4407,7 +4725,7 @@ const HTML = `
   .metric-title .fn-b{white-space:nowrap;flex:none}
   .pulse{width:6px;height:6px;border-radius:50%;background:var(--sky);flex:none;opacity:.9;
     transition:background .4s}
-  .pulse.idle{background:oklch(0.837 0.005 260)}
+  .pulse.idle{background:var(--n837)}
   .metric-value-row{display:flex;align-items:baseline;gap:10px;margin-top:6px}
   .metric-value{font-size:var(--fs-hero);font-weight:700;letter-spacing:.004em;line-height:1.1;
     font-variant-numeric:tabular-nums;
@@ -4438,7 +4756,7 @@ const HTML = `
   .plot{position:relative;height:300px;margin-top:8px}
   .plot svg{display:block;width:100%;height:100%}
 
-  .grid-line{stroke:rgba(20,20,30,.09);stroke-width:1;stroke-dasharray:3 4}
+  .grid-line{stroke:rgba(var(--edge),calc(.09*var(--edge-k)));stroke-width:1;stroke-dasharray:3 4}
   .axis-text{fill:var(--faint);font-size:var(--fs-cap);font-family:inherit;letter-spacing:-.01em}
   .axis-text.strong{fill:var(--dim);font-weight:600}
   .axis-el{opacity:0;transition:opacity var(--d-2) var(--e-out)}
@@ -4452,20 +4770,20 @@ const HTML = `
   .line-main{fill:none;stroke:var(--sky);stroke-linecap:round;stroke-linejoin:round}
   .line-area{stroke:none}
 
-  .hover-guide{stroke:rgba(20,20,30,.10);stroke-width:1;stroke-dasharray:3 4;opacity:0;
+  .hover-guide{stroke:rgba(var(--edge),calc(.10*var(--edge-k)));stroke-width:1;stroke-dasharray:3 4;opacity:0;
     transition:opacity 140ms var(--e-out)}
   .hover-guide.on{opacity:1}
   .hover-halo{fill:oklch(var(--sky-lch)/.11);opacity:0;transform-box:fill-box;transform-origin:center;
     transform:scale(.7);transition:opacity 140ms var(--e-out),transform 180ms var(--e-out)}
-  .hover-dot{fill:#fff;stroke:var(--sky);stroke-width:2;opacity:0;transform-box:fill-box;
+  .hover-dot{fill:var(--sf);stroke:var(--sky);stroke-width:2;opacity:0;transform-box:fill-box;
     transform-origin:center;transform:scale(.7);
     transition:opacity 140ms var(--e-out),transform var(--d-16) var(--e-out)}
   .hover-halo.on,.hover-dot.on{opacity:1;transform:scale(1)}
   .tooltip{position:absolute;top:0;left:0;pointer-events:none;z-index:4;
     padding:8px 11px;border-radius:12px;white-space:nowrap;
-    background:rgba(255,255,255,.82);
+    background:rgba(var(--sf-c),.82);
     -webkit-backdrop-filter:blur(20px) saturate(180%);backdrop-filter:blur(20px) saturate(180%);
-    border:1px solid rgba(20,20,30,.07);
+    border:1px solid rgba(var(--edge),calc(.07*var(--edge-k)));
     box-shadow:0 1px 2px rgba(20,20,30,.04),0 12px 28px rgba(20,20,30,.10);
     opacity:0;filter:blur(3px);transform:translate(-50%,5px) scale(.975);
     transition:opacity var(--d-16) var(--e-out),filter var(--d-2) var(--e-out),
@@ -4479,13 +4797,13 @@ const HTML = `
   /* ---------- 共享形变展开层：z-index 要压过导航坞(50)和胶囊 ---------- */
   #morph{position:fixed;inset:0;z-index:var(--z-morph);pointer-events:none}
   #morph.on{pointer-events:auto}
-  .scrim{position:absolute;inset:0;background:rgba(255,255,255,.55);opacity:0;
+  .scrim{position:absolute;inset:0;background:rgba(var(--paper-c),.55);opacity:0;
     transition:opacity var(--d-28) var(--e-out)}
   .scrim.on{opacity:1}
   /* 半径与源卡同用 --r-card：形变全程半径同一，接管 / 交还那两帧不跳角。
      #morph 挂在 body 级，v6.0 那轮 .ws 作用域的圆角阶梯没扫到它，14 是梯前旧值。
      已验算 × 钮（top:10/right:12 的 30px 圆）最远点距角弧圆心 20.8 < 30，裁不到 */
-  .surface{position:absolute;background:#fff;border:1px solid var(--line);border-radius:var(--r-card);
+  .surface{position:absolute;background:var(--sf);border:1px solid var(--line);border-radius:var(--r-card);
     box-shadow:0 1px 2px rgba(20,20,30,.045);overflow:hidden;contain:strict;
     padding:16px 18px 0;transition:box-shadow var(--d-34) var(--e-out)}
   .surface.lifted{box-shadow:0 2px 8px rgba(20,20,30,.05),0 26px 56px rgba(20,20,30,.10)}
@@ -4519,7 +4837,7 @@ const HTML = `
   .fill{height:100%;width:0%;border-radius:100px;
     background:linear-gradient(90deg,var(--sky),var(--sky-l));
     transition:background .5s}
-  .fill.ok{background:var(--green)}
+  .fill.ok{background:var(--green-s)}
   /* ══════════ Transfer Surface（几何与材质照 transfer-surface.html）══════════
      尺寸全部从条高 --tsh 派生；条本身的材质（深蓝→青渐变、bloom、screen 扫光、
      内高光）与全部弹簧参数一律不动。
@@ -4538,26 +4856,26 @@ const HTML = `
      由 --tspad 原样补回上下，所以卡片总高一分没变，只是条更细、四周更松。
      三个值的唯一真相在 measure() 里，这里的默认值只是 JS 跑起来之前的兜底。 */
   .ts-card{--tsh:92px;--tsbh:63px;--tspad:15px;--tsfl:25%;--tsfr:25%;
-    color:#222222;font-weight:700;padding:16px 18px}
+    color:var(--ts-ink);font-weight:700;padding:16px 18px}
   /* 两个读数并在同一行，一左一右；状态那句撤了 —— 头部的状态胶囊
      （传输中 / 已暂停 / 传输完成）本来就一直在说这件事，卡里再说一遍是重复。
      字一律黑，只有数据走亮绿：标签退到墨色、值往前站，一眼就知道该看哪。 */
   .ts-row{display:flex;justify-content:space-between;align-items:baseline;
     gap:14px;margin-bottom:calc(var(--tsh)*.10)}
 
-  .ts-eta{display:flex;align-items:baseline;gap:calc(var(--tsh)*.05);color:#222222;
+  .ts-eta{display:flex;align-items:baseline;gap:calc(var(--tsh)*.05);color:var(--ts-ink);
     font-size:calc(var(--tsh)*.152);line-height:1;white-space:nowrap}
   .ts-eta svg{width:calc(var(--tsh)*.155);height:calc(var(--tsh)*.155);flex:none;display:block;
-    color:#222222;align-self:center}
-  .ts-eta .val{display:inline-block;min-width:calc(var(--tsh)*.40);color:#0FA958;
+    color:var(--ts-ink);align-self:center}
+  .ts-eta .val{display:inline-block;min-width:calc(var(--tsh)*.40);color:var(--ts-green);
     will-change:filter,opacity}
 
-  .ts-speed{display:flex;align-items:baseline;color:#222222;
+  .ts-speed{display:flex;align-items:baseline;color:var(--ts-ink);
     font-size:calc(var(--tsh)*.152);line-height:1;letter-spacing:-.01em;
     transition:opacity .55s var(--e-morph)}
   .ts-speed .arw{font-size:calc(var(--tsh)*.14);opacity:.55}
   .ts-speed .unit{opacity:.55;margin-left:.14em}
-  .ts-speed .num{display:inline-block;color:#0FA958;will-change:transform,filter}
+  .ts-speed .num{display:inline-block;color:var(--ts-green);will-change:transform,filter}
 
   .ts-bar{position:relative;width:100%;height:var(--tsbh);isolation:isolate;
     margin-block:var(--tspad)}
@@ -4622,14 +4940,14 @@ const HTML = `
     font-size:calc(var(--tsh)*.155);line-height:1;letter-spacing:-.015em;
     white-space:nowrap;will-change:transform,filter,opacity}
   /* 浅底上白条走到 100% 会连着背景一起消失，所以是深条 + 白 ✓ */
-  .ts-conn{position:absolute;z-index:3;background:#222222;border-radius:999px;
+  .ts-conn{position:absolute;z-index:3;background:var(--ts-ink);border-radius:999px;
     display:flex;align-items:center;justify-content:center;overflow:hidden}
   .ts-conn svg{width:56%;height:56%;display:block}
-  .ts-conn path{stroke:#fff;stroke-width:3.4;stroke-linecap:round;stroke-linejoin:round;fill:none}
+  .ts-conn path{stroke:var(--sf);stroke-width:3.4;stroke-linecap:round;stroke-linejoin:round;fill:none}
   .grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:14px}
   .stat{padding:16px 18px;margin:0}
   .stat b{display:block;margin-top:6px;font-size:var(--fs-title);font-weight:650;letter-spacing:.010em;font-variant-numeric:tabular-nums}
-  .done-mark{flex:none;width:25px;height:25px;border-radius:50%;background:var(--green);color:#fff;
+  .done-mark{flex:none;width:25px;height:25px;border-radius:50%;background:var(--green-s);color:#fff;
     display:none;align-items:center;justify-content:center;font-size:var(--fs-callout);font-weight:700;margin-left:10px}
   #monitor.done .done-mark{display:flex;animation:pop .62s var(--e-morph) both}
   #monitor.done .pct{color:var(--green)}
@@ -4653,8 +4971,8 @@ const HTML = `
   .link{color:var(--sky-d);word-break:break-all;text-decoration:underline;
     text-decoration-color:oklch(var(--sky-lch)/.38);text-underline-offset:4px}
 
-  pre{background:oklch(0.977 0.001 286.4);border:1px solid var(--hair);border-radius:11px;padding:13px;
-    font-family:ui-monospace,"SF Mono",Menlo,monospace;font-size:var(--fs-cap);line-height:1.6;color:oklch(0.402 0.012 286.1);
+  pre{background:var(--n977);border:1px solid var(--hair);border-radius:11px;padding:13px;
+    font-family:ui-monospace,"SF Mono",Menlo,monospace;font-size:var(--fs-cap);line-height:1.6;color:var(--n402);
     white-space:pre-wrap;word-break:break-all;max-height:160px;overflow-y:auto;overscroll-behavior:contain;border-radius:var(--r-in)}
   /* 关于卡：版本与署名只在「配置」页出现一次，不再跟着每一页 */
   .abv{font-size:var(--fs-sub);color:var(--ink-2);letter-spacing:-.015em;font-variant-numeric:tabular-nums}
@@ -4676,13 +4994,49 @@ const HTML = `
   .stop,.ghostbtn,.delsm{position:relative}
   .stop::after,.pill.done::after,.ghostbtn::after,.delsm::after,.ttab::after,.sk-tab::after,.lg::after,
   .ws .btn::after,.sel::after,.ms-close::after{content:'';position:absolute;border-radius:inherit}
-  .stop::after{inset:-4px} .pill.done::after{inset:-6px}
-  .ghostbtn::after,.delsm::after{inset:-5px -2px}
-  .ws .btn::after{inset:-4px} .sel::after{inset:-4px} .ms-close::after{inset:-7px}
+  /* [925] 伪元素从描边里面量起，36 + 4×2 实际只有 42（描边两边各占 1）：各多补 1，凑够 44 */
+  .stop::after{inset:-5px} .pill.done::after{inset:-7px}
+  .ghostbtn::after,.delsm::after{inset:-6px -2px}
+  .ws .btn::after{inset:-5px} .sel::after{inset:-5px} .ms-close::after{inset:-7px}
   /* .sel 从 40 降到 36 之后，原来的 -2px 只够 40px 热区，补到 -4px 才回到 44 */
   /* v5.4 那轮之后出生的三个可点件补齐：相邻 tab 只补竖向 ——
      横向一补，两个热区就在中缝互相重叠（44px 规矩的另一半是"不许重叠"） */
   .ttab::after{inset:-4px 0} .sk-tab::after{inset:-5px 0} .lg::after{inset:-3px}
+
+  /* ── [925] 正在进行 ──
+     手机从后台点进来最常看的一节：在传什么、停一个、全停、剩多少、重新登录 PikPak。行高、按钮、确认条都用现成的 */
+  .nwrow{display:flex;align-items:center;gap:12px;padding:12px 16px;border-top:1px solid var(--hair)}
+  .nwrow:first-child{border-top:0}
+  .nwt{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
+  .nwt b{font-size:var(--fs-body);font-weight:600;letter-spacing:-.012em}
+  .nwt b,.nwt span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .nwt span{font-size:var(--fs-sub);color:var(--ink-2);font-variant-numeric:tabular-nums}
+  .nwt .warn{color:var(--red);white-space:normal}
+  .nwsp{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px 12px;padding:14px 16px;border-top:1px solid var(--hair);
+    font-size:var(--fs-callout)}
+  .nwsp span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .nwsp i{font-style:normal;color:var(--ink-2);text-align:right;font-variant-numeric:tabular-nums} .nwsp i.warn{color:var(--red)}
+  .nwt[role=button]{cursor:pointer;min-height:44px;justify-content:center}
+  .nwfiles{padding:0 16px 12px;font-size:var(--fs-sub);color:var(--ink-2);line-height:1.5}
+  .nwfiles div{word-break:break-all;padding:4px 0}
+  #nowBox:not([hidden]) + .ws{margin-top:26px}
+  .nwfold{overflow:hidden} .nwfold.collapsed{display:none}
+  /* 刘海横过来、iPhone Duo 折起时侧边那一列：左右也要让开。只在正文顶到边的宽度里才加（宽屏本来就居中，两边空着） */
+  @media (max-width:680px){
+    body{padding-left:calc(18px + env(safe-area-inset-left));padding-right:calc(18px + env(safe-area-inset-right))}
+    header{padding-left:calc(18px + env(safe-area-inset-left));padding-right:calc(18px + env(safe-area-inset-right))}
+    .dockwrap{padding-left:calc(18px + env(safe-area-inset-left));padding-right:calc(18px + env(safe-area-inset-right))}
+  }
+  /* 手机横过来只有 390 高：固定的顶栏 + 坞占掉四成，正文只剩一条缝。顶栏跟着页面滚走，坞压矮（字收起，图标、热区照旧） */
+  @media (max-height:480px){
+    header{position:absolute} .topedge{display:none}
+    :root{--nav-h:54px}
+    .dock button span{display:none}
+    .dockwrap{bottom:calc(env(safe-area-inset-bottom) + 6px)}
+    body::after{height:calc(env(safe-area-inset-bottom) + 66px)}
+  }
+  /* 全屏的「已就绪」盖着的时候，后面的页面不跟着滚 */
+  html:has(.allset.on){overflow:hidden}
 
   /* .ws 之外的可点件也要有键盘焦点环（.ws 里已有作用域规则） */
   .dock button:focus-visible,.btn:focus-visible,.stop:focus-visible,
@@ -4696,16 +5050,16 @@ const HTML = `
 
   /* 降低透明度：毛玻璃面全部落成实心白，模糊一并摘掉 */
   @media (prefers-reduced-transparency:reduce){
-    .dock,.pillbg,.tooltip,.allset .cta,.acap{background:#fff;
+    .dock,.pillbg,.tooltip,.allset .cta,.acap{background:var(--sf);
       -webkit-backdrop-filter:none;backdrop-filter:none}
-    .acap .achl{background:oklch(0.949 0.002 286.3);box-shadow:inset 0 0 0 1px rgba(20,20,30,.07)}
+    .acap .achl{background:var(--n949);box-shadow:inset 0 0 0 1px rgba(var(--edge),calc(.07*var(--edge-k)))}
     /* 坞落成实心白之后，白 thumb 就没了 —— 换回浅灰 + 内描边，选中态还得看得见 */
-    .dock .hl{background:oklch(0.949 0.002 286.3);
+    .dock .hl{background:var(--n949);
       -webkit-backdrop-filter:none;backdrop-filter:none;
-      box-shadow:inset 0 0 0 1px rgba(20,20,30,.07)}
+      box-shadow:inset 0 0 0 1px rgba(var(--edge),calc(.07*var(--edge-k)))}
     body::after{-webkit-backdrop-filter:none;backdrop-filter:none;
-      background:linear-gradient(to top,rgba(255,255,255,.95) 30%,rgba(255,255,255,0))}
-    .topedge{background:linear-gradient(to bottom,rgba(255,255,255,.95) 40%,rgba(255,255,255,0))}
+      background:linear-gradient(to top,rgba(var(--paper-c),.95) 30%,rgba(var(--paper-c),0))}
+    .topedge{background:linear-gradient(to bottom,rgba(var(--paper-c),.95) 40%,rgba(var(--paper-c),0))}
     .topedge span{-webkit-backdrop-filter:none;backdrop-filter:none}
   }
   /* ── 弱机档（html[data-tier="low"]，由启动时的 HW 探测写入）──
@@ -4724,13 +5078,13 @@ const HTML = `
   .plot,.ms-chart{contain:layout paint}
   /* 高对比：浮面的发丝内描边加深，让边界不再只靠投影 */
   @media (prefers-contrast:more){
-    .lg .track{box-shadow:inset 0 0 0 1px rgba(20,20,30,.34)}
-    .dock,.pillbg{background:#fff;box-shadow:0 8px 26px rgba(18,18,28,.10),
-      inset 0 0 0 1px rgba(20,20,30,.4)}
-    .dock .hl{background:oklch(0.93 0.003 286.3);
+    .lg .track{box-shadow:inset 0 0 0 1px rgba(var(--edge),calc(.34*var(--edge-k)))}
+    .dock,.pillbg{background:var(--sf);box-shadow:0 8px 26px rgba(18,18,28,.10),
+      inset 0 0 0 1px rgba(var(--edge),calc(.4*var(--edge-k)))}
+    .dock .hl{background:var(--n930);
       -webkit-backdrop-filter:none;backdrop-filter:none;
-      box-shadow:inset 0 0 0 1px rgba(20,20,30,.3)}
-    .card,.pill,.sel,.ws .inp{border-color:oklch(0.822 0.008 286.2)}
+      box-shadow:inset 0 0 0 1px rgba(var(--edge),calc(.3*var(--edge-k)))}
+    .card,.pill,.sel,.ws .inp{border-color:var(--n822)}
   }
   /* ══════════ 传输流 Sankey ══════════
      几何 / 动效 1:1 搬自 sankey-flow.html：一套 (u,v) 布局、弹簧驱动几何、
@@ -4750,7 +5104,7 @@ const HTML = `
     font:inherit;font-size:var(--fs-sub);font-weight:500;color:var(--dim);letter-spacing:-.006em}
   .sk-tab.on{font-weight:650;color:var(--text)}
   .sk-tab:focus-visible{outline:2px solid rgba(255,122,0,.9);outline-offset:-2px}
-  .sk-ink{position:absolute;top:2px;bottom:2px;left:0;width:0;z-index:0;background:#fff;border-radius:999px;
+  .sk-ink{position:absolute;top:2px;bottom:2px;left:0;width:0;z-index:0;background:var(--thumb);border-radius:999px;
     box-shadow:0 3px 8px rgba(18,20,40,.10),0 1px 1px rgba(18,20,40,.04);pointer-events:none}
 
   /* 读数行：选中流带 / 节点时在这里说话（不做浮动标签，避免压住带子） */
@@ -4762,7 +5116,7 @@ const HTML = `
     transition:background .2s}
   .sk-t1{font-size:var(--fs-sub);font-weight:550;color:var(--text);letter-spacing:-.008em;
     white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
-  .sk-t2{font-size:var(--fs-sub);font-weight:620;color:#E86A00;font-variant-numeric:tabular-nums;
+  .sk-t2{font-size:var(--fs-sub);font-weight:620;color:var(--sk-hot);font-variant-numeric:tabular-nums;
     white-space:nowrap;margin-left:auto;flex:none}
 
   /* 数据没到位之前先把图收起来：一张空着的大白卡什么也没说，还把后面的内容
@@ -4789,9 +5143,9 @@ const HTML = `
   .sk-nl{position:absolute;max-width:100%}
   /* 节点板一律「左白右蓝」，标签固定压在左端 —— 底是近白，所以只需一套：
      数值深橙（对白 3.88:1，仍读作橙），名字深墨。 */
-  .sk-nl .v{font-size:var(--fs-callout);font-weight:620;letter-spacing:-.012em;line-height:1.2;color:#D2600A;
+  .sk-nl .v{font-size:var(--fs-callout);font-weight:620;letter-spacing:-.012em;line-height:1.2;color:var(--sk-num);
     font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .sk-nl .n{font-size:var(--fs-cap);font-weight:500;line-height:1.25;margin-top:1px;color:#4C4D56;
+  .sk-nl .n{font-size:var(--fs-cap);font-weight:500;line-height:1.25;margin-top:1px;color:var(--sk-name);
     white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 
 
@@ -4820,9 +5174,9 @@ const HTML = `
   /* 预览：左边一列 原/新 标签，右边一列值 —— 两行的值落在同一条参考线上，
      眼睛只需要横扫一次就能对出差别。解析出东西了才从虚线空态转成实线白卡。 */
   .rnprev{display:grid;grid-template-columns:auto minmax(0,1fr);gap:7px 11px;align-items:start;
-    padding:13px;border:1px dashed oklch(0.906 0.007 286.3);border-radius:var(--r-in);
+    padding:13px;border:1px dashed var(--n906);border-radius:var(--r-in);
     background:var(--field);transition:border-color .18s ease,background .18s ease}
-  .rnprev.ok{border-style:solid;border-color:var(--line);background:#fff}
+  .rnprev.ok{border-style:solid;border-color:var(--line);background:var(--sf)}
   .rnpv-k{font-size:var(--fs-foot);font-weight:650;color:var(--ink-3);padding-top:2px}
   .rnpv-o{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:var(--fs-cap);
     line-height:1.55;color:var(--ink-3);word-break:break-all;
@@ -4845,13 +5199,13 @@ const HTML = `
   .pkhead{display:flex;align-items:center;gap:12px}
   .rnpick{display:flex;flex-wrap:wrap;gap:8px}
   .pk{display:inline-flex;align-items:center;gap:7px;height:34px;padding:0 13px;
-    border:1px solid var(--line);border-radius:999px;background:#fff;flex:none;
+    border:1px solid var(--line);border-radius:999px;background:var(--sf);flex:none;
     font:inherit;font-size:var(--fs-callout);font-weight:550;letter-spacing:-.012em;color:var(--ink-2);
     transition:background .16s ease,border-color .16s ease,color .16s ease,
       transform var(--t-soft,var(--d-3)) var(--e-soft,var(--e-out))}
   .pk b{font-weight:650;font-variant-numeric:tabular-nums;color:var(--ink-3)}
-  .pk.on{background:var(--acc2);border-color:var(--acc2);color:#fff}
-  .pk.on b{color:rgba(255,255,255,.72)}
+  .pk.on{background:var(--acc2);border-color:var(--acc2);color:var(--on-ink)}
+  .pk.on b{color:rgba(var(--on-ink-c),.72)}
   .pk:active{transform:scale(.96);transition-duration:.16s,.16s,.16s,.08s}
   .pk:disabled{opacity:.4}
   .pkempty{font-size:var(--fs-sub);color:var(--ink-3)}
@@ -4876,7 +5230,7 @@ const HTML = `
   .rnold.full{-webkit-line-clamp:99}
   .rnx{position:relative;flex:none;width:28px;height:28px;padding:0;
     display:inline-flex;align-items:center;justify-content:center;
-    border:1px solid var(--line);border-radius:9px;background:#fff;color:var(--ink-3);
+    border:1px solid var(--line);border-radius:9px;background:var(--sf);color:var(--ink-3);
     transition:background .16s ease,color .16s ease,
       transform var(--t-soft,var(--d-3)) var(--e-soft,var(--e-out))}
   .rnx::after{content:'';position:absolute;inset:-8px}   /* 28px 对手指偏小，热区扩到 44 */
@@ -4905,7 +5259,61 @@ const HTML = `
     font-size:var(--fs-cap);line-height:1.7;color:var(--ink-2);word-break:break-all}
   .rnfiles li b{flex:none;width:52px;font-weight:650;color:var(--ink-3);
     font-variant-numeric:tabular-nums}
+  /* ── [931] 手机上再过一遍（2026-12-22，用户「后台应该为移动端专门设计和优化」）──
+     402×874 和折起的 iPhone Duo（466×678）逐张卡量的：
+       · 最小的两档字（12.5、11.5）提到 13：坞上的字、徽标、文件名、命令块
+       · 删除确认：说明占一行，两个按钮平分一行、44 高（以前在 466 宽上取消挂在右上、确认掉到左下）
+       · App Key / Secret、账号 / 密码上下排：并排时一格只看得见十来个字符，粘进去核对不了
+       · 说明气泡以前正文比气泡长，字漫到页面上；现在超出的在气泡里滚（.pop.tip 那条，不分宽度） */
+  @media (max-width:680px){
+    :root{--fs-foot:13px;--fs-cap:13px}
+    .rbadge,.job-route .rbadge{font-size:13px}
+    .confirm-in>.sp{display:none}
+    .confirm-in>span:not(.sp){flex:1 0 100%}
+    .confirm-in>button{flex:1 1 0;height:44px}
+    .ws .pair{display:grid;grid-template-columns:minmax(0,1fr)}
+    .io::after{inset:-20px -15px -15px}   /* 下面紧挨着输入框（输入框压在热区上面），往上多要一点，凑够 44 */
+    .rnx::after{inset:-9px}
+    .acap{--h:46px}                      /* 释压 / 暂停 / 终止：以前只有 36 高 */
+    #nowBox:not([hidden]) ~ * #route{margin-top:22px}   /* 路线那行别贴着「正在进行」的卡 */
+  }
+  @media (max-width:400px){.ws .row.wrap{row-gap:18px}}   /* 控件掉到第二行时，和上面的信息点拉开 */
   @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+  /* ══════════ [932] 深色 ══════════
+     只在这里改变量；上面的规则一条都不重复写。正文对底 ≥ 4.5，大字和图标 ≥ 3（tests/mobile.mjs 逐个字量）。
+     层次：纸面最暗，卡片亮一档，输入框里、选中的那一块再亮一档 —— 深色下投影看不见，靠亮度分前后 */
+  @media (prefers-color-scheme:dark){
+    :root{
+      --bg:#0f0f12; --text:oklch(0.95 0.004 286); --dim:oklch(0.745 0.01 286); --faint:oklch(0.68 0.01 286);
+      --line:oklch(0.36 0.006 286); --hair:oklch(0.32 0.006 286); --field:oklch(0.27 0.006 286); --chip:oklch(0.30 0.006 286);
+      --sky-d:oklch(0.76 0.11 253); --sky-t:oklch(0.76 0.11 253); --sky-l:oklch(0.56 0.12 253);
+      --ink-2nd:oklch(0.94 0.004 286); --green:oklch(0.74 0.17 150); --red:oklch(0.72 0.16 23); --amber:oklch(0.79 0.13 70);
+      --red-s:oklch(0.56 0.2 26); --green-s:oklch(0.54 0.14 150);
+      --rule-dash:oklch(0.95 0.004 286 / .2); --glass:46,46,52; --glass-a:.78;
+      --sf:#1c1c20; --sf-c:28,28,32; --paper:#0f0f12; --paper-c:15,15,18;
+      --thumb:#4a4a52; --thumb-c:74,74,82; --thumb-p:66,66,74; --gl:.1;
+      --k:#fff; --k-c:255,255,255; --blob:#3a3a41; --on-ink:#131316; --on-ink-c:19,19,22; --ink-press:#c9c9cf;
+      --edge:255,255,255; --edge-k:1.7; --edge2:255,255,255; --dot:255,255,255;
+      --page:#0b0b0d; --page-2:#0d0d10; --page-3:#09090b;
+      --ts-ink:#ececf0; --ts-green:#34C77B; --sk-hot:#FF9447; --sk-num:#FFA45C; --sk-name:#d2d3da;
+      --n159:oklch(0.970 0.006 286); --n280:oklch(0.860 0.006 286); --n373:oklch(0.830 0.006 286); --n402:oklch(0.820 0.006 286); --n620:oklch(0.700 0.006 286); --n620b:oklch(0.700 0.006 286); --n718:oklch(0.660 0.006 286); --n783:oklch(0.660 0.006 286); --n813:oklch(0.620 0.006 286); --n822:oklch(0.593 0.006 286); --n836:oklch(0.550 0.006 286); --n837:oklch(0.548 0.006 286); --n884:oklch(0.440 0.006 286); --n906:oklch(0.420 0.006 286); --n920:oklch(0.408 0.006 286); --n925:oklch(0.404 0.006 286); --n930:oklch(0.400 0.006 286); --n945:oklch(0.385 0.006 286); --n949:oklch(0.377 0.006 286); --n955:oklch(0.310 0.006 286); --n965:oklch(0.300 0.006 286); --n968:oklch(0.285 0.006 286); --n977:oklch(0.270 0.006 286);
+    }
+    .ws{
+      --line:oklch(0.37 0.006 286); --hair:oklch(0.32 0.006 286); --field:oklch(0.26 0.006 286);
+      --ink:oklch(0.97 0.003 286); --ink-2:oklch(0.745 0.01 286); --ink-3:oklch(0.68 0.01 286);
+      --acc2:oklch(0.94 0.004 286); --red-s:oklch(0.56 0.2 26);
+      --red:oklch(0.72 0.16 23); --red-f:oklch(0.27 0.05 20); --red-l:oklch(0.42 0.08 20); --red-d:oklch(0.84 0.08 20);
+    }
+    .rule,.rule.tight,.ws .sec + .sec:has(.card)::before{--rule-dash:oklch(0.95 0.004 286 / .3)}
+    .allset{--lit:0.9 0.02 273.6}
+    .tune-badge.hot{background:oklch(0.33 0.05 70)} .tune-badge.over{background:oklch(0.33 0.07 20)}
+    .ii{color:#131316} .ii[aria-expanded="true"]{color:#fff}
+    .lg .lens{background:rgba(236,236,240,var(--a))}
+    .lg{--g-vivid:oklch(0.62 0.14 253)}       /* 开着的底不能跟着墨色变白：白滑块就看不见了 */
+    .allset .hint{color:rgba(255,255,255,.6)}
+    .m-tag{fill:#fff}
+    .pillicon svg{stroke:#131316} .pillhost.ok .pillicon svg,.pillhost.bad .pillicon svg{stroke:#fff}
+  }
 </style>
 </head>
 <body>
@@ -4976,6 +5384,8 @@ const HTML = `
           <pre id="cmd-fixauth" data-c="fixauth" tabindex="0"></pre>
           <div class="row"><span class="lb">内存吃紧 / 被 OOM（建 Swap）</span><span class="sp"></span><span class="cph" data-cp="fixswap">点击代码复制</span></div>
           <pre id="cmd-fixswap" data-c="fixswap" tabindex="0"></pre>
+          <div class="row"><span class="lb">日志自动截断</span><span class="sp"></span><span class="cph" data-cp="fixlog">点击代码复制</span></div>
+          <pre id="cmd-fixlog" data-c="fixlog" tabindex="0"></pre>
           <div class="row"><span class="lb">rclone 重装 / 升级</span><span class="sp"></span><span class="cph" data-cp="fixrclone">点击代码复制</span></div>
           <pre id="cmd-fixrclone" data-c="fixrclone" tabindex="0"></pre>
         </div></div>
@@ -5156,6 +5566,28 @@ const HTML = `
 
 <!-- ===== 传输页 ===== -->
 <div class="tabpage" id="page-trans">
+<!-- [925] 正在进行：打开就看得到，不用先连接 -->
+<div class="ws" id="nowBox" hidden>
+  <section class="sec">
+    <h3 class="sh">正在进行 <span class="sp"></span><span class="rnstep" id="nwSpeed"></span></h3>
+    <div class="card" data-f data-fh>
+      <div id="nwJobs" aria-live="off"></div>
+      <div class="nwsp" id="nwSpace" hidden></div>
+      <div class="stack grp" id="nwAct">
+        <button class="btn wide" type="button" id="nwAll" hidden>全部停止</button>
+        <button class="btn wide" type="button" id="nwPk" aria-expanded="false">重新登录 PikPak</button>
+      </div>
+      <div class="nwfold collapsed" id="nwPkFold" inert>
+        <form class="stack" id="nwPkForm" style="padding-top:0">
+          <input class="inp" type="text" id="nwUser" name="username" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="PikPak 邮箱 / 手机号" aria-label="PikPak 账号">
+          <input class="inp" type="password" id="nwPass" name="password" autocomplete="current-password" placeholder="密码" aria-label="PikPak 密码">
+          <button class="btn wide pri" type="submit" id="nwPkGo">登录</button>
+        </form>
+      </div>
+      <span class="msg" id="nwMsg" role="status"></span>
+    </div>
+  </section>
+</div>
 <div class="ws" id="form">
 
   <section class="sec">
@@ -5314,8 +5746,26 @@ const HTML = `
   <section class="sec">
     <h3 class="sh">Remote 设置 <button type="button" class="ii" data-pop data-tip="remote" aria-label="说明" aria-expanded="false">i</button><span class="sp"></span></h3>
     <div class="card" data-f data-fh>
-      <div class="vhead"><span>Name</span><span>Type</span><span></span></div>
+      <div class="vhead"><span>Name</span><span>Type</span><span></span><span></span></div>
       <div id="remoteChips"></div>
+      <!-- [932] 给已有的 Dropbox 重新授权：先用新的试通，再一次替换 -->
+      <div class="cond collapsed" id="reFold" inert data-f data-fh>
+        <div class="cond-in">
+          <div class="fld"><span class="lb" id="reTitle" tabindex="-1">重新授权</span>
+            <span class="note">先用新授权读一次，通了才换。中间哪一步没成，原来的都不动。</span></div>
+          <div class="fld" id="reApp" style="display:none"><span class="lb">App Key / Secret</span>
+            <div class="pair"><input class="inp mono" type="text" id="reCid" placeholder="App Key" spellcheck="false" aria-label="App Key"><input class="inp mono" type="text" id="reCsec" placeholder="App Secret" spellcheck="false" aria-label="App Secret"></div></div>
+          <div class="fld"><span class="lb">授权码</span>
+            <span class="note" id="reLinkWrap" style="display:none"><a class="link" id="reLink" target="_blank" rel="noopener">打开 Dropbox 授权页</a></span>
+            <input class="inp mono" type="text" id="reCode" placeholder="粘贴授权码" spellcheck="false" autocomplete="off" aria-label="授权码"></div>
+          <div class="fld act" id="reAct"><button class="btn ink wide" type="button" id="reGo">换上新授权</button></div>
+          <div class="fld act" id="reUse" style="display:none">
+            <button class="btn ink wide" type="button" id="reStop">停掉再换</button>
+            <button class="btn wide" type="button" id="reWait">传完再换</button></div>
+          <span class="msg" id="reMsg" role="status"></span>
+          <div class="fld act"><button class="btn wide" type="button" id="reNo">不换了</button></div>
+        </div>
+      </div>
       <div class="row grp"><span class="lb">新建 <button type="button" class="io" data-pop data-tip="addremote" aria-label="说明" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="9"/><path d="M12 11v5.4" stroke-linecap="round"/><circle cx="12" cy="7.9" r=".95" fill="currentColor" stroke="none"/></svg></button></span><span class="sp"></span>
         <button class="btn fold" type="button" id="addHead" aria-expanded="false" aria-label="展开"><svg viewBox="90 2 932 932" fill="currentColor" aria-hidden="true"><path d="M184 373Q171 373 159.0 376.0Q147 379 137 386Q126 392 117.5 400.5Q109 409 102 420Q96 431 93.0 443.0Q90 455 90 468Q90 481 93.0 493.0Q96 505 102 516Q109 526 117.5 534.5Q126 543 136 550Q147 556 159.0 559.5Q171 563 184 563Q198 563 209.5 559.5Q221 556 232 550Q243 543 251.5 534.5Q260 526 266 516Q273 505 276.0 493.0Q279 481 279 468Q279 455 276.0 443.0Q273 431 266 420Q260 409 251.5 400.5Q243 392 232 386Q221 379 209.5 376.0Q198 373 184 373ZM556 373Q543 373 531.0 376.0Q519 379 508 386Q497 392 488.5 400.5Q480 409 474 420Q467 431 464.0 443.0Q461 455 461 468Q461 481 464.0 493.0Q467 505 473 516Q480 526 488.5 534.5Q497 543 508 550Q519 556 531.0 559.5Q543 563 556 563Q569 563 581.0 559.5Q593 556 603 550Q614 543 622.5 534.5Q631 526 637 516Q644 505 647.0 493.0Q650 481 650 468Q650 455 647.0 443.0Q644 431 638 420Q631 409 622.5 400.5Q614 392 604 386Q593 379 581.0 376.0Q569 373 556 373ZM927 373Q914 373 902.0 376.0Q890 379 880 386Q869 392 860.0 400.5Q851 409 845 420Q839 431 836.0 443.0Q833 455 833 468Q833 481 836.0 493.0Q839 505 845 516Q851 526 860.0 534.5Q869 543 879 550Q890 556 902.0 559.5Q914 563 927 563Q940 563 952.0 559.5Q964 556 975 550Q986 543 994.5 534.5Q1003 526 1009 516Q1016 505 1019.0 493.0Q1022 481 1022 468Q1022 455 1019.0 443.0Q1016 431 1010 420Q1003 409 994.5 400.5Q986 392 975 386Q964 379 952.0 376.0Q940 373 927 373Z"/></svg></button></div>
       <div class="cond collapsed" id="addFold" inert data-f data-fh>
@@ -5650,6 +6100,11 @@ const HTML = `
 <script>
 (() => {
   const _cache = {};
+  /* [932] 深浅跟着系统走。CSS 那边全是变量，当场就换；画图的几处（流向图、进度条、内存环）颜色写在脚本里：
+     onScheme 先定一次，系统换了再定一次，然后借 resize 让它们重画 */
+  const DARK = matchMedia('(prefers-color-scheme: dark)');
+  const onScheme = f => { f(); DARK.addEventListener('change', f); };
+  DARK.addEventListener('change', () => setTimeout(() => dispatchEvent(new Event('resize')), 60));
   const $ = id => _cache[id] || (_cache[id] = document.getElementById(id));
   const esc = s => String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;');
   const setText = (el, v) => { if (el && el.textContent !== v) el.textContent = v; };
@@ -5947,8 +6402,8 @@ const HTML = `
   }, true);
   /* 滚动时：下拉列表直接收起（跟随会和惯性打架），说明气泡改成跟着锚点走——
      手机上点靠下的 ⓘ 常会带出一点滚动，一收就等于点不开。锚点滚出视口才关。 */
-  addEventListener('scroll', () => {
-    if (!pop) return;
+  addEventListener('scroll', e => {
+    if (!pop || pop.contains(e.target)) return;          // [931] 在弹层自己里面滚：选项多的下拉、长说明，不收不挪
     if (!pop.classList.contains('tip')) { closePop(false); return; }
     const r = popAnchor.getBoundingClientRect();
     if (r.bottom < -4 || r.top > innerHeight + 4) { closePop(false); return; }
@@ -6062,10 +6517,10 @@ const HTML = `
     addremote: '<b>WebDAV</b> 适用于任何支持 WebDAV 的服务：Nextcloud、坚果云、Alist、群晖等，用户名密码可以留空（匿名访问）。<br><br><b>Dropbox</b> 官方 API 要求自建 App —— 用你自己的 App Key / Secret 换 token，配额和限速就算在你自己的 App 上，比共用的公共 client_id 稳得多。',
     wname: 'remote 的名字，之后在源 / 目标里用 <code>名字:</code> 引用。只用字母、数字和下划线。',
     wurl: 'WebDAV 的根地址，要带 <code>http(s)://</code> 和端口。层级填错会出现「能连上但看不到文件」——多数服务的根路径长得像 <code>/dav</code> 或 <code>/remote.php/dav/files/用户名</code>。',
-    dname: 'remote 的名字，之后在源 / 目标里用 <code>名字:</code> 引用。<br><br>不填就自动取一个没用过的（<code>dropbox</code>，有了就 <code>dropbox3</code>、<code>dropbox4</code>…）；已经有的名字不能再建（要重新授权先删掉）。<br><br>🔒 <code>dropbox2</code> 是分类账号，锁定了：不能用这个名字。<br><br>Dropbox Business（团队）账号也能用：App 勾了 team 开头的权限，授权出来的是整个团队的令牌，这时 App 还要勾上 <code>members.read</code>、<code>team_data.member</code>（再加 <code>team_info.read</code> 更省事）。建的时候自动认出授权的管理员，以这位管理员的身份读写。',
+    dname: 'remote 的名字，之后在源 / 目标里用 <code>名字:</code> 引用。<br><br>不填就自动取一个没用过的（<code>dropbox</code>，有了就 <code>dropbox3</code>、<code>dropbox4</code>…）；已经有的名字不能再建（要重新授权，点列表里它那一行的圆圈箭头）。<br><br>🔒 <code>dropbox2</code> 是分类账号，锁定了：不能用这个名字。<br><br>Dropbox Business（团队）账号也能用：App 勾了 team 开头的权限，授权出来的是整个团队的令牌，这时 App 还要勾上 <code>members.read</code>、<code>team_data.member</code>（再加 <code>team_info.read</code> 更省事）。建的时候自动认出授权的管理员，以这位管理员的身份读写。',
     organize: '扫描父目录下<b>一层</b>子文件夹，对名称中带 <code>[全8集]</code> 之类总集数信息的目录逐一核对文件是否齐全，再把「范围」中点亮的类别移到回收目录或直接删除。<br><br>流程分三步：位置 → 完整性 → 处理。同一时刻只有一个主按钮可用，它即是当前步骤的操作。<br><br>与「文件夹重命名」是彼此独立的两节：各自选择 remote、各自扫描、各自记录进度，先做哪一个都可以，也可以只做其中一个。',
     rename: '发布组的目录名里混着站点广告、字幕语种和编码规格，刮削器无法从中识别片名，整个目录只能显示为原始字符串。<br><br>这里把它整理成刮削器能识别的形式：<b>移除括号内的广告与规格 → 提取年份、季、集 → 在第一个技术标签处截断 → 分离中英文标题</b>，再按所选模板重新组合。<br><br>全部在本地完成，<b>不联网、不查询 TMDB</b>，同一个名称始终得到相同结果，因此每一条都可以在执行前逐一核对。<br><br>流程分两步：位置 → 命名。扫描完成后即可预览与执行，<b>不需要先做完整性检查</b>。<br><br>重命名在同一个 remote 内由服务端完成，<b>不重新传输任何数据</b>；若目标名称已存在，内容将被合并。',
-    rntpl: '<b>标题 (年份)</b> 是 Emby 与 Jellyfin 的标准剧集目录格式，整季文件直接放在其中也能正确归季，日常推荐使用。<br><br><b>标题 (年份) S01</b> 适合同一剧集的多季目录平铺存放，依靠名称区分。<br><br><b>标题 (年份)/Season 01</b> 会创建剧名与季两级目录，中间目录由 rclone 自动创建。<br><br><b>标题.年份</b> 适用于仅支持点号分隔的旧版刮削器。<br><br><b>发布名</b>不面向刮削器，用于整理发布格式的名称：移除广告、中文别名、平台、片源、音轨与编码，仅保留标题、季、分辨率与动态范围，并将中文标签规范化为 <code>[Full-4]</code> 与 <code>[CN-HK-EN]</code>，末尾替换为你的署名。这两个标签可被再次识别，因此重命名后仍可用于完整性核对。',
+    rntpl: '<b>标题 (年份)</b> 是 Emby 与 Jellyfin 的标准剧集目录格式，整季文件直接放在其中也能正确归季，日常推荐使用。<br><br><b>标题 (年份) S01</b> 适合同一剧集的多季目录平铺存放，依靠名称区分。<br><br><b>标题 (年份)/Season 01</b> 会创建剧名与季两级目录，中间目录由 rclone 自动创建。<br><br><b>标题.年份</b> 适用于仅支持点号分隔的旧版刮削器。<br><br><b>发布名</b>不面向刮削器，用于整理发布格式的名称：移除广告、中文别名、平台、片源、音轨与编码，仅保留标题、季、分辨率与动态范围，并将中文标签规范化为 <code>[Full-4]</code> 与 <code>[CN-HK-EN]</code>（还在更新的写 <code>[Up-8of36]</code>：更到第 8 集、共 36 集，文件齐了才写 <code>[Full-36]</code>），末尾替换为你的署名。这两个标签可被再次识别，因此重命名后仍可用于完整性核对。',
     rnlang: '中英文标题都会被解析，此处仅决定写入哪一个。<br><br>刮削器按目录名称搜索，因此应与<b>媒体库的语言设置</b>保持一致。<br><br><b>中英并列</b>同时写入两者，便于人工辨认，但会降低刮削命中率：多数刮削器不会将其拆分尝试。',
     rnlist: '逐条列出本次扫描到的目录与将要写入的新名称。名称可直接编辑，<b>编辑过的条目不再随模板变化</b>；右上角的 <b>×</b> 把该条移出本次范围。<br><br>每一条也可以单独执行「改名」，不必整批运行。<br><br>整批执行时会先单独跑通第一条，确认存储端支持重命名后再<b>并行</b>处理其余条目，并按存储端的限流反馈自动调整并发。<br><br>连续 3 次出现相同错误会自动停止：那通常说明存储端不支持重命名，而非这些目录本身的问题。',
     rnwhere: '选择一个 remote 并填写父目录。扫描范围是该目录的<b>下一层</b>子文件夹，不递归。<br><br>例如填写 <code>Media/剧集</code>，只会列出其中的剧集目录，不会展开每一季内部的文件。留空表示 remote 根目录。',
@@ -6850,12 +7305,13 @@ const HTML = `
        周围是最浅的一片，亮橙正好跳出来），数值压深到 #D2600A（亮橙对白只有
        2.61:1，写在板上就没了；深橙 3.88:1，仍读作橙）。
        出错那一档留红（语义色不换皮），同样走「左白右红」。 */
-    const RGB = {
+    /* [932] 深色：四档蓝压暗，亮字压在上面才读得清；橙、红照旧 */
+    const RGB = {}; onScheme(() => Object.assign(RGB, DARK.matches ? { p1: '58,102,152', p2: '50,87,130', p3: '43,74,110', p4: '37,62,92', orange: '255,140,50', bad: '176,66,76' } : {
       p1: '127,168,212', p2: '153,185,223', p3: '179,203,233', p4: '204,221,242',
       orange: '255,122,0', bad: '233,110,120'
-    };
-    const HEX = { p1: '#7FA8D4', p2: '#99B9DF', p3: '#B3CBE9', p4: '#CCDDF2',
-                  orange: '#FF7A00', bad: '#E96E78' };
+    }));
+    const HEX = {}; onScheme(() => Object.assign(HEX, DARK.matches ? { p1: '#5C93CF', p2: '#4C7DB3', p3: '#406A98', p4: '#36597F', orange: '#FF8C32', bad: '#E96E78' } : { p1: '#7FA8D4', p2: '#99B9DF', p3: '#B3CBE9', p4: '#CCDDF2',
+                  orange: '#FF7A00', bad: '#E96E78' }));
     /* [入色, 出色]：上段四个来源按深浅分档；中后两段越靠近结局沉一档 */
     const TONE = {
       a: ['p1', 'p1'], b: ['p2', 'p2'], c: ['p3', 'p3'], d: ['p4', 'p4'],
@@ -6953,7 +7409,8 @@ const HTML = `
         grad(gid(l.key), uA, uB, [['0%', rgba(a, .40)], ['32%', rgba(a, .20)],
           ['68%', rgba(b, .20)], ['100%', rgba(b, .40)]]);
       });
-      const sp = ['rgba(255,255,255,0)', 'rgba(255,255,255,.85)', 'rgba(255,255,255,.35)', 'rgba(255,255,255,0)'];
+      const sk = DARK.matches ? .25 : 1;                 // [932] 深色下高光收着点
+      const sp = [0, .85, .35, 0].map(x => 'rgba(255,255,255,' + (x ? +(x * sk).toFixed(3) : 0) + ')');
       grad('sksp0', S[0], S[1], [['0%', sp[0]], ['30%', sp[1]], ['70%', sp[2]], ['100%', sp[3]]]);
       grad('sksp1', S[2], S[3], [['0%', sp[0]], ['30%', sp[1]], ['70%', sp[2]], ['100%', sp[3]]]);
       /* 主链路（marching 虚线）是整张图里唯一在动的东西，给亮橙独占 */
@@ -7540,6 +7997,7 @@ const HTML = `
     }
 
     /* ---------- 尺寸 / 重建 / 入场 ---------- */
+    DARK.addEventListener('change', () => { if (built) buildDefs(); });      // [932] 渐变的编号不变，换掉就跟着换色
     function rebuild(seed) {
       buildDefs(); buildFlows(); buildNodes();
       LAY = layout();
@@ -7813,10 +8271,10 @@ const HTML = `
        没有对应物；每帧重写一遍这么长的 repeating-linear-gradient 只是白烧。
        散焦层也铺同一张影线：被 12px 模糊糊开之后自然摊成一层淡橙，
        那正是"这张影线的失焦像"，不用另配颜色。 */
-    const HATCH = 'repeating-linear-gradient(135deg,#ffffff 0,#ffffff 9.5px,'
-      + 'rgba(255,102,51,.42) 10px,rgba(255,102,51,.42) 11.5px,#ffffff 12px)';
+    const HATCH = 'repeating-linear-gradient(135deg,var(--sf) 0,var(--sf) 9.5px,'
+      + 'rgba(255,102,51,.42) 10px,rgba(255,102,51,.42) 11.5px,var(--sf) 12px)';
     matR.style.background = HATCH; bloomR.style.background = HATCH;
-    const PCT_L = hx('#222222'), PCT_R = hx('#222222');
+    const PCT_L = hx('#222222'), PCT_R = []; onScheme(() => Object.assign(PCT_R, hx(DARK.matches ? '#ececf0' : '#222222')));   // [932] 右边压在卡片上，深色下用亮字
 
     let W = 0, H = 125, prog = 0, state = 'idle', hp = Math.random();
     let lastFL = -1, lastFR = -1;
@@ -8616,16 +9074,21 @@ const HTML = `
      （本脚本活在 Worker 的模板字符串里），shell 侧全走双引号 + { echo; } 组合。 */
   function unitBlock(port, user, pass) {
     return '{ echo "[Unit]"; echo "Description=Cuven Transfer (rclone rc)"; '
-      + 'echo "After=network-online.target"; echo "Wants=network-online.target"; echo ""; '
+      + 'echo "After=network-online.target"; echo "Wants=network-online.target"; echo "StartLimitIntervalSec=0"; echo ""; '
       + 'echo "[Service]"; '
       + 'echo "ExecStart=/usr/bin/rclone rcd --rc-addr=0.0.0.0:' + port + ' --rc-user=' + user
       + ' --rc-pass=' + pass + ' --rc-job-expire-duration=24h --use-mmap --log-file=/root/panel.log --log-level INFO"; '
-      + 'echo "Restart=always"; echo "RestartSec=3"; echo ""; '
+      /* [925] 没人盯着也撑得住：反复崩溃不放弃（StartLimitIntervalSec=0 写在 [Unit]）；内存软上限 = 机器的六成；内存真不够时先杀它、不杀 sshd */
+      + 'echo "Restart=always"; echo "RestartSec=3"; echo "Environment=GOMEMLIMIT=$(( $(free -m | sed -n 2p | tr -s " " | cut -d" " -f2) * 6 / 10 ))MiB"; '
+      + 'echo "OOMScoreAdjust=500"; echo ""; '
       + 'echo "[Install]"; echo "WantedBy=multi-user.target"; } > /etc/systemd/system/cuven-panel.service';
   }
   const swapBlock = 'swapon --show | grep -q . || { fallocate -l 1G /swapfile || '
     + 'dd if=/dev/zero of=/swapfile bs=1M count=1024; chmod 600 /swapfile; mkswap /swapfile; '
     + 'swapon /swapfile; grep -q /swapfile /etc/fstab || echo "/swapfile none swap sw 0 0" >> /etc/fstab; }';
+  /* [925] 日志：每天看一次，过 20 MB 就截断，留 2 份压缩的（copytruncate：rclone 一直开着这个文件，挪走了它还往旧的里写） */
+  const logBlock = '{ command -v logrotate >/dev/null || apt-get install -y -qq logrotate; }; '
+    + '{ echo "/root/panel.log {"; echo "  size 20M"; echo "  rotate 2"; echo "  compress"; echo "  copytruncate"; echo "  missingok"; echo "  notifempty"; echo "}"; } > /etc/logrotate.d/cuven-panel';
   /* [913] 用户名、密码在 VPS 上现场输入：命令里只有变量名，复制、截图都不会带出密码 */
   const askBlock = 'read -rp "rclone 用户名（直接回车 = admin）：" RC_USER; [ -n "$RC_USER" ] || RC_USER=admin; '
     + 'read -rsp "rclone 密码（和账户控制台 › 服务 › 传输 里填的一样）：" RC_PASS; echo';
@@ -8636,6 +9099,7 @@ const HTML = `
       'command -v curl >/dev/null && command -v unzip >/dev/null || { apt-get update -qq; apt-get install -y -qq curl unzip; }',
       'command -v rclone >/dev/null || curl -fsSL https://rclone.org/install.sh | bash',
       swapBlock,
+      logBlock,
       askBlock,
       unitBlock(port, user, pass),
       'systemctl daemon-reload; systemctl enable --now cuven-panel; sleep 1',
@@ -8659,6 +9123,7 @@ const HTML = `
       + 'echo "本机已放行 :' + port + '（云厂商安全组要在控制台另开）"';
     $('cmd-fixauth').textContent =
       askBlock + '\\n' + unitBlock(port, user, pass) + '\\nsystemctl daemon-reload; systemctl restart cuven-panel; echo "已按刚输入的密码重写服务"';
+    $('cmd-fixlog').textContent = logBlock + '; logrotate -f /etc/logrotate.d/cuven-panel; ls -lh /root/panel.log*';
     $('cmd-fixswap').textContent = swapBlock + '\\nfree -m | sed -n "2,3p"';
     $('cmd-fixrclone').textContent =
       'curl -fsSL https://rclone.org/install.sh | bash; rclone version | head -1; systemctl restart cuven-panel';
@@ -8738,6 +9203,7 @@ const HTML = `
   async function verify() {
     formToSrv();
     const si = curSrv, x = SRV[si];
+    if (!x.host && NOW.host) { x.host = NOW.host; srvToForm(); }        // [925] 没填就用传输设置里的那台
     if (!x.host) { showMsg($('vMsg'), 'bad', '请先填 VPS IP 或域名'); return; }
 
     verifying = true;
@@ -8856,7 +9322,7 @@ const HTML = `
       { filter: 'blur(2.6px)', offset: .58 }, { filter: 'blur(.7px)', offset: .84 },
       { filter: 'blur(0px)', offset: 1 }], 680, 170, 'linear');
     A($('asTitle'), [{ transform: 'translate3d(0,7px,0)' }, { transform: 'none' }], 700, 170);
-    A($('asTitle'), [{ color: 'rgba(0,0,0,.58)' }, { color: 'rgba(0,0,0,1)' }], 720, 170);
+    A($('asTitle'), [{ color: 'rgba(var(--k-c),.58)' }, { color: 'rgba(var(--k-c),1)' }], 720, 170);
     /* 300–860 副行：晚一步、模糊更浅，跟在同一束光里 */
     A($('asSub'), [{ opacity: 0 }, { opacity: 1 }], 520, 300, AS_SOFT);
     A($('asSub'), [{ filter: 'blur(7px)', offset: 0 }, { filter: 'blur(2px)', offset: .55 },
@@ -8954,7 +9420,7 @@ const HTML = `
        放前面等于拿上一页的身份去问"我现在可见吗"，答案永远是否，环一帧都不画。 */
     if (t === 'conf') MEM.wake(); else MEM.sleep();
     syncVeil();                                        // 罩子只在转移页出现
-    if (t === 'trans') { layoutMain(); fnodes.forEach(n => n.card && n.card.layout());
+    if (t === 'trans') { NOW.wake(); layoutMain(); fnodes.forEach(n => n.card && n.card.layout());
       SK.layout(); TS.layout(); chartsWake(); }
     // 每个视图只宣告一次；之后重访直接呈现
     const pg = document.getElementById('page-' + t);
@@ -9186,6 +9652,9 @@ const HTML = `
     'stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 6.6h15M9.5 6.6V4.8h5v1.8"/>' +
     '<path d="M6.6 6.6 7.5 20a1.4 1.4 0 0 0 1.4 1.3h6.2A1.4 1.4 0 0 0 16.5 20l.9-13.4"/></svg>';
 
+  const REKEY = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" ' +
+    'stroke-linecap="round" stroke-linejoin="round"><path d="M19.5 12a7.5 7.5 0 1 1-2.3-5.4"/><path d="M19.8 3.6v3.9h-3.9"/></svg>';
+
   /* Remote 列表用参考里的 vhead / vrow 网格；删除是就地长出的 .confirm 条，
      不弹系统 confirm，也不做“点两下垃圾桶就没了”的无声销毁。 */
   function renderRemotes() {
@@ -9200,8 +9669,9 @@ const HTML = `
           '<span class="vname">' + esc(r) + ':</span>' +
           '<span class="vc vtype" data-t="' + esc(r) + '"></span>' +
           (isLocked(r)
-            ? '<span class="rlock" role="img" aria-label="' + esc(r) + ' 已锁定：分类账号，不能删除" title="分类账号，锁定了">' + LOCK + '</span>'
-            : '<button class="trash" type="button" aria-label="删除 ' + esc(r) + '">' + TRASH + '</button>') +
+            ? '<span></span><span class="rlock" role="img" aria-label="' + esc(r) + ' 已锁定：分类账号，不能删除" title="分类账号，锁定了">' + LOCK + '</span>'
+            : '<button class="trash rekey" type="button" style="visibility:hidden" data-n="' + esc(r) + '" aria-label="给 ' + esc(r) + ' 重新授权">' + REKEY + '</button>' +
+              '<button class="trash" type="button" data-del aria-label="删除 ' + esc(r) + '">' + TRASH + '</button>') +
         '</div>' +
         (isLocked(r) ? '' :
         '<div class="confirm collapsed" inert data-f data-fh><div class="confirm-in">' +
@@ -9220,13 +9690,16 @@ const HTML = `
         if (k) vset(el, '<span class="rbadge ' + k + '" role="img" aria-label="'
           + { a: 'WebDAV', b: 'Dropbox', c: 'PikPak' }[k] + '">' + k.toUpperCase() + '</span>', false, true);
         else vset(el, t || '—');
+        const re = el.parentNode.querySelector('.rekey');               // [932] 只有 Dropbox 能重新授权（PikPak 在「转移」页重新登录）
+        if (re && k === 'b') re.style.visibility = '';
       }));
+    box.querySelectorAll('.rekey').forEach(b => b.onclick = () => REAUTH.open(b.dataset.n));
 
     const close = () => {
       box.querySelectorAll('.confirm').forEach(f => { f.classList.add('collapsed'); f.inert = true; });
       box.querySelectorAll('.trash').forEach(t => t.classList.remove('armed'));
     };
-    box.querySelectorAll('.trash').forEach(b => b.onclick = () => {
+    box.querySelectorAll('.trash[data-del]').forEach(b => b.onclick = () => {
       const cf = b.closest('.vrow').nextElementSibling, want = cf.classList.contains('collapsed');
       reflow(() => { close(); if (want) { cf.classList.remove('collapsed'); cf.inert = false; b.classList.add('armed'); } });
     });
@@ -9243,6 +9716,88 @@ const HTML = `
     });
   }
 
+  /* ---------- [932] 给已有的 Dropbox 重新授权 ----------
+     活全在服务器上做（/api/panel dropbox-auth）：这边只交授权码、问人怎么办、报结果。令牌不经过浏览器 */
+  const REAUTH = (() => {
+    let name = '', id = '', cid = '', run = 0, going = false;
+    const post = async body => {
+      const r = await fetch('/api/panel', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ op: 'dropbox-auth', body: body }) });
+      const d = await r.json().catch(() => null);
+      if (!d) throw new Error('HTTP ' + r.status);
+      return d;
+    };
+    /* 说哪一步没成要原话：不走 bad（那条会改写成统一的弹窗文案） */
+    const say = (k, m) => { showMsg($('reMsg'), k === 'bad' ? 'warn' : k, m); after(200, () => $('reMsg').scrollIntoView({ block: 'center', behavior: 'smooth' })); };
+    const view = s => {                                   // ask = 有作业在用，让人选
+      $('reAct').style.display = s === 'ask' || s === 'wait' ? 'none' : '';
+      $('reUse').style.display = s === 'ask' ? '' : 'none';
+    };
+    const link = () => {
+      const k = cid || $('reCid').value.trim();
+      $('reLinkWrap').style.display = k ? '' : 'none';
+      if (k) $('reLink').href = 'https://www.dropbox.com/oauth2/authorize?client_id=' + encodeURIComponent(k) + '&response_type=code&token_access_type=offline&force_reapprove=true';
+    };
+    const shut = () => { run++; going = false; reflow(() => { $('reFold').classList.add('collapsed'); $('reFold').inert = true; }); };
+    async function open(n) {
+      const me = ++run; name = n; id = ''; cid = ''; going = false;
+      $('reTitle').textContent = '给 ' + n + ': 重新授权'; $('reCode').value = ''; $('reCsec').value = '';
+      $('reMsg').style.display = 'none'; $('reApp').style.display = 'none'; $('reLinkWrap').style.display = 'none'; $('reGo').disabled = true; view('');
+      reflow(() => { $('reFold').classList.remove('collapsed'); $('reFold').inert = false; });
+      after(480, () => { $('reFold').scrollIntoView({ block: 'center', behavior: 'smooth' }); $('reTitle').focus({ preventScroll: true }); });
+      try {
+        const d = await post({ remote: n, start: 1 });
+        if (me !== run) return;
+        if (d.error) { say('bad', d.error); return; }
+        id = d.id; cid = d.client_id || '';
+        $('reApp').style.display = cid ? 'none' : ''; link(); $('reGo').disabled = false;
+      } catch (e) { if (me === run) say('bad', '连不上：' + e.message + '。原来的没动，关掉再点一次'); }
+    }
+    async function step(body, doing) {
+      if (going || !id) return;
+      const me = run; going = true; $('reGo').disabled = true; say('warn', doing);
+      let d = null, miss = 0, code = body.code ? body : null;
+      for (;;) {
+        try { d = await post(Object.assign({ remote: name, id: id }, body)); miss = 0; }
+        catch (e) {
+          /* 断网了：服务器那边会接着做完。网回来以后用编号接着问，授权码不再交第二次 */
+          if (me !== run) return;
+          if (++miss > 20) { d = { state: 'failed', error: '一直连不上：' + e.message + '。网好了以后重新点一次「重新授权」看看，原来的要么没动，要么已经换好' }; break; }
+          say('warn', '网断了，在重连。原来的不会丢'); await sleep(3000); body = body.stop ? { stop: 1 } : body.wait ? { wait: 1 } : {}; continue;
+        }
+        if (me !== run) return;
+        if (d.code === 'switching' && miss === 0 && !body.code) { say('warn', d.error); await sleep(4000); if (me !== run) return; continue; }
+        /* 授权码那一下根本没送到服务器：再交一次（送到过的话 Dropbox 会说用过了） */
+        if (d.at === 'ready' && code && !body.code) { body = code; code = null; continue; }
+        if (d.state !== 'waiting') break;
+        say('warn', d.error + ((d.jobs || []).length ? '：' + d.jobs.slice(0, 3).join('、') : '') + '。' + (body.wait ? '这之前不开新的传输。别关这一页' : '')); view('wait');
+        body = body.wait ? { wait: 1 } : body.stop ? { stop: 1 } : {};
+        await sleep(body.wait ? 10000 : 2500);
+        if (me !== run) return;
+      }
+      going = false; $('reGo').disabled = false; view('');
+      if (d.state === 'done') {
+        $('reCode').value = ''; $('reCsec').value = ''; id = '';
+        $('reGo').disabled = true;
+        say('good', name + ': 换好了' + (d.tested === 0 ? '（VPS 正忙，换完没来得及再读一次；新授权换之前试过，能读）' : '，试过能读') + (d.team ? '。团队账号，写进授权的管理员自己的文件夹' : ''));
+        NOW.wake();
+      } else if (d.state === 'inuse') { view('ask'); say('warn', d.error + '：' + (d.jobs || []).slice(0, 3).join('、') + '。停掉的，请求添加会自己从断点重来'); }
+      else if (d.state === 'ready') { $('reCode').value = ''; say('bad', d.error); }
+      else { $('reCode').value = ''; say('bad', d.error || '没换成。原来的没动'); }
+    }
+    $('reCid').addEventListener('input', link);
+    $('reGo').onclick = () => {
+      const code = $('reCode').value.trim(), k = $('reCid').value.trim(), s = $('reCsec').value.trim();
+      if (!cid && $('reApp').style.display !== 'none' && (!k || !s)) { say('bad', 'App Key 和 Secret 都要填'); return; }
+      /* 没填码 = 接着做上一次准备好的（VPS 刚才没回应） */
+      step(code ? Object.assign({ code: code }, cid ? {} : { client_id: k, client_secret: s }) : {}, code ? '正在用新授权试读，十几秒' : '接着做');
+    };
+    $('reStop').onclick = () => step({ stop: 1 }, '正在停作业');
+    $('reWait').onclick = () => step({ wait: 1 }, '等它们传完');
+    $('reNo').onclick = () => { if (id) post({ remote: name, id: id, cancel: 1 }).catch(() => {}); id = ''; shut(); };
+    return { open: open, tidy: () => post({ tidy: 1 }).catch(() => {}) };
+  })();
+
   async function loadRemotes() {
     if (!connected) return;
     try {
@@ -9251,8 +9806,11 @@ const HTML = `
          隔离之后没这回事，A 可以 dbx→wd、B 可以 gdrive→s3，互不知情。
          取交集反而会把对方没有的 remote 藏起来，纯属添乱。 */
       const d = await api('config/listremotes', {}, curSrv);
-      srvOf(curSrv).remotes = d.remotes || [];
-      remotes = d.remotes || [];
+      /* [932] 重新授权用的临时远端不给人看；看见了就叫服务器清掉没人要的（正在用的它不会动） */
+      const seen = (d.remotes || []).filter(x => String(x).indexOf('cuven-dbx-') !== 0);
+      if (seen.length < (d.remotes || []).length) REAUTH.tidy();
+      srvOf(curSrv).remotes = seen;
+      remotes = seen;
       const opts = remotes.map(r => '<option value="' + esc(r) + '">' + esc(r) + ':</option>').join('');
       $('srcRemote').innerHTML = opts; $('dstRemote').innerHTML = opts;
       $('rnRemote').innerHTML = opts; $('ogRemote').innerHTML = opts;
@@ -9304,6 +9862,10 @@ const HTML = `
     } catch (e) { showMsg($('pMsg'), 'bad', '失败：' + e.message + '（账号密码不对，或这台 rclone 太老没有 pikpak 后端 —— 需要 v1.62 以上）'); }
     $('pAdd').disabled = false; blab($('pAdd'), '现在创建');
   };
+  /* [931] iPhone 键盘会把首字母变大写、把账号和路径「纠正」成别的词：这一页的输入框没有一个是写句子的，全关掉 */
+  document.querySelectorAll('input:not([type=checkbox]),textarea').forEach(e => {
+    e.setAttribute('autocapitalize', 'off'); e.setAttribute('autocorrect', 'off');
+  });
   $('dCid').oninput = () => {
     const cid = $('dCid').value.trim();
     $('dLinkWrap').style.display = cid ? 'block' : 'none';
@@ -9316,7 +9878,7 @@ const HTML = `
     if (!connected) { showMsg($('dMsg'), 'bad', '先在「诊断」页检测连接'); return; }
     if (isLocked(name)) { showMsg($('dMsg'), 'bad', LOCK_MSG); return; }
     /* [916] 已经有的名字不覆盖：以前同名直接盖掉（不填名字 = dropbox，就是传输在用的那个） */
-    if (!name || remotes.indexOf(name) >= 0) { showMsg($('dMsg'), 'bad', '「' + name + '」已经有了：新账号换个名字（比如 ' + nextDbx() + '）。要给它重新授权，先在上面的列表里删掉再建'); return; }
+    if (!name || remotes.indexOf(name) >= 0) { showMsg($('dMsg'), 'bad', '「' + name + '」已经有了：新账号换个名字（比如 ' + nextDbx() + '）。要给它重新授权，点上面列表里它那一行的圆圈箭头'); return; }
     if (!cid || !csec || !code) { showMsg($('dMsg'), 'bad', 'App Key / Secret / 授权码都必填'); return; }
     $('dAdd').disabled = true; blab($('dAdd'), '换取中…');
     try {
@@ -9330,8 +9892,17 @@ const HTML = `
       if (d.impersonate) prm.impersonate = d.impersonate;
       await api('config/create', { name: name, type: 'dropbox', parameters: prm,
         opt: { nonInteractive: true } });
-      showMsg($('dMsg'), 'good', '创建成功（' + name + ':）' + (d.impersonate ? '：团队账号，以授权的管理员身份读写' : '') + '，可以去传输页使用了');
+      const made = '创建成功（' + name + ':）' + (d.impersonate ? '：团队账号，以授权的管理员身份读写' : '');
       $('dCode').value = ''; loadRemotes();
+      /* [931] 建完马上读一次根目录：授权能不能用当场就知道，不用再去别处试。
+         读不了也照实说（建是建好了）；用的是本来就放行的 operations/list。
+         结果滚进视野：按钮常常正贴着坞，下面那行字会被坞盖住 */
+      blab($('dAdd'), '测试中…');
+      try {
+        await api('operations/list', { fs: name + ':', remote: '', opt: { dirsOnly: true, noModTime: true, noMimeType: true } });
+        showMsg($('dMsg'), 'good', made + '，测试通过，可以去传输页使用了');
+      } catch (e2) { showMsg($('dMsg'), 'bad', made + '，但读不了：' + e2.message); }
+      after(300, () => $('dMsg').scrollIntoView({ block: 'center', behavior: 'smooth' }));
     } catch (e) { showMsg($('dMsg'), 'bad', '失败：' + e.message + '（授权码只能用一次，失败请重新拿码）'); }
     $('dAdd').disabled = false; blab($('dAdd'), '现在创建');   // 复位文案要跟 HTML 里的初值一致
   };
@@ -9399,7 +9970,7 @@ const HTML = `
        所以画布只留到环的下沿再加一点余白。 */
     const C = { W:600, H:442, cx:300, cy:253, R:268, k:.60,
                 rBase:17.7, rFoc:22.5, rPush:2.4, gap:9, minA:10, labY:28, fs:26 };
-    const REST = [189,189,196], DIM = [214,214,220];
+    const REST = [], DIM = []; onScheme(() => { Object.assign(REST, DARK.matches ? [84,84,92] : [189,189,196]); Object.assign(DIM, DARK.matches ? [62,62,69] : [214,214,220]); });
     /* 三段用量走 App 的蓝阶（深 → 浅 = 基线 → 分块 → 缓冲），超预算整套换红。
        余量不给彩色（它本来就是"没用掉的"），但也不能用图例里那个 #E8E8EA ——
        那和静息灰几乎同值，聚焦它等于没反应。取一档比静息更深的中性灰，
@@ -9407,8 +9978,8 @@ const HTML = `
     /* 三段用量走 App 的蓝阶（深 → 浅 = 基线 → 分块 → 缓冲），超预算整套换红。
        余量取绿（= App 的 --green）：蓝/红是"吃掉的"，绿是"还剩的"，一眼分得开；
        超预算时余量本来就是 0、这一段根本不存在，所以两套色板里它都是绿。 */
-    const COOL = { base:'#3071BC', chunk:'#4A90E2', buf:'#7FB2EC', free:'#16A34A' };
-    const HOT  = { base:'#8D3A3D', chunk:'#DC2626', buf:'#EF7F74', free:'#16A34A' };
+    const COOL = {}; onScheme(() => Object.assign(COOL, DARK.matches ? { base:'#4A8AD6', chunk:'#6FA9EC', buf:'#9CC5F2', free:'#2FB866' } : { base:'#3071BC', chunk:'#4A90E2', buf:'#7FB2EC', free:'#16A34A' }));
+    const HOT = {}; onScheme(() => Object.assign(HOT, DARK.matches ? { base:'#B85A5E', chunk:'#EF5350', buf:'#F29A91', free:'#2FB866' } : { base:'#8D3A3D', chunk:'#DC2626', buf:'#EF7F74', free:'#16A34A' }));
     const NAME = { base:'基线', chunk:'分块', buf:'缓冲', free:'余量' };
     const ORDER = ['base','chunk','buf','free'];
 
@@ -9503,7 +10074,7 @@ const HTML = `
              el('stop',{offset:'1','stop-color':COOL[k],'stop-opacity':'.3'})];
       s.lgs.forEach(x=>s.lg.appendChild(x));
       s.lead=L.mLeads.appendChild(el('line',{class:'m-lead',stroke:'url(#mlg'+i+')','stroke-width':2.4}));
-      s.tag=L.mTags.appendChild(el('text',{class:'m-tag','font-size':19,opacity:0}));
+      s.tag=L.mTags.appendChild(el('text',{class:'m-tag','font-size':innerWidth<=680?25:19,opacity:0}));
       s.tag.textContent=NAME[k];
       const lab=el('g',{class:'m-lab'}), inner=el('g',{class:'in'});
       s.dot=inner.appendChild(el('rect',{width:11,height:11,rx:3,y:-11,fill:COOL[k]}));
@@ -9590,6 +10161,8 @@ const HTML = `
         s.st.forEach(x=>x.setAttribute('stop-color',c)); s.lgs.forEach(x=>x.setAttribute('stop-color',c)); });
     }
 
+    DARK.addEventListener('change',()=>{ paint(); wake(); });      // [932]
+
     function setFocus(i){
       if(i===focus) return;
       focus=i; anyF.to(i<0?0:1);
@@ -9638,7 +10211,7 @@ const HTML = `
         /* 名字的三档：静息 .75；这一段被探到时归零（让位给上面那条大标签，
            同一个名字不写两遍）；别的段被探到时退到 .45 —— 跟环身的后退同一拍。
            .45 而不是更低：默认就有一段是亮着的，"别人被探到"才是常态， */
-        setA(s.tag,'opacity',(e*(1-f)*(0.75-0.30*dim*(1-f))).toFixed(3));
+        setA(s.tag,'opacity',(e*(1-f)*(0.75-(DARK.matches?0.22:0.30)*dim*(1-f))).toFixed(3));
         const r=(C.rBase+(C.rFoc-C.rBase)*f)*(0.52+0.48*e);
         const R=C.R+C.rPush*f-C.rBase*1.25*(1-e);
         const d=ringPath(s.a0,s.a1,R,r);
@@ -9830,13 +10403,22 @@ const HTML = `
       const si = SRV.indexOf(x);
       const l = await api('job/list', {}, si);
       const alive = [];
-      for (const id of (l.jobids || [])) {
+      let grp = '';
+      /* [925] rclone 每个调用都占一个作业号，24 小时下来几千个：挨个问要好几分钟。1.72 起直接说哪些在跑；老的只看最新 40 个。
+         请求添加开的（tj 开头的组）不接管：它们在「正在进行」里，接过来暂停、低速判断都不对 */
+      const ids = Array.isArray(l.runningIds) ? l.runningIds : (l.jobids || []).slice().sort((p, q) => q - p).slice(0, 40);
+      for (const id of ids) {
         if (sizeJobs.indexOf(id) >= 0) continue;
         try { const st = await api('job/status', { jobid: id }, si);
-          if (!st.finished) alive.push(id); } catch (e) {}
+          if (st.finished || String(st.group || '').indexOf('tj') === 0) continue;
+          /* 同步的小调用（列目录、问状态）这一刻也算在跑：过一会儿还在的才是传输 */
+          await sleep(400);
+          if ((await api('job/status', { jobid: id }, si)).finished) continue;
+          if (!alive.length) grp = String(st.group || '');
+          alive.push(id); } catch (e) {}
       }
       if (alive.length && !jobs.length) {
-        x.job = { dir: '', root: true, jobid: alive[0], state: 'run', srv: x.id };
+        x.job = { dir: '', root: true, jobid: alive[0], group: grp, state: 'run', srv: x.id };
         lastSi = si;
         jobs = alive; route = '<b>接管运行中的任务</b> #' + alive.join(', #');
         doneState = false; history = []; lastBytes = null; ema = null;
@@ -9903,6 +10485,18 @@ const HTML = `
       if (s.lastError && s.lastError !== lastErrSeen) {
         lastErrSeen = s.lastError;
         raise(s.lastError, 'rclone/file');
+        /* [924] Dropbox 满了 / PikPak 流量用完：接着传也存不进去、下不来，停下等人处理。
+           不停的话速度掉到 0，会被「低速自动暂停」当成偶发，停了又开，从头再下一遍。
+           接管来的任务没有原始参数，停了回不来，不动它 */
+        const lim = String(s.lastError).toLowerCase();
+        const full = lim.indexOf('insufficient_space') >= 0;
+        if ((full || lim.indexOf('download_size_exceeded') >= 0) && !adopted && !xPause && jobs.length) {
+          throttled = true; lastErrSeen = '';           // 继续以后还是满的，再停一次
+          setTimeout(() => {
+            pauseXfer('manual');
+            lowNote(full ? 'Dropbox 满了，已停下 · 腾出空间后点「继续」' : 'PikPak 下载流量用完了，已停下 · 重置以后点「继续」');
+          }, 0);
+        }
       }
     } else { $('err').style.display = 'none'; if (!doneState) $('tailCard').style.display = ''; }
     document.title = (total > 0 ? tgtPct.toFixed(0) + '% · ' : '') + 'Cuven Transfer';
@@ -9988,7 +10582,7 @@ const HTML = `
         const L = live().filter(x => x.job && x.job.jobid);
         await Promise.all(L.map(async x => {
           try {
-            x.stats = await api('core/stats', { group: 'job/' + x.job.jobid }, SRV.indexOf(x));
+            x.stats = await api('core/stats', { group: x.job.group || 'job/' + x.job.jobid }, SRV.indexOf(x));
             x.statsAt = Date.now(); x.miss = 0; x.err = '';
           } catch (e) {
             x.miss++; x.err = e.message;
@@ -10019,7 +10613,7 @@ const HTML = `
        
         if (++statusTick % 2 === 0) await checkJobs();
       } else if (connected && !doneState) {
-        setPill('', '空闲');
+        setPill(NOW.busy ? 'live' : '', NOW.busy ? '传输中' : '空闲');
         if (statusTick++ % 3 === 0) await adopt();
       }
     } catch (e) {
@@ -10556,6 +11150,140 @@ const HTML = `
     apply(true);
   });
 
+  /* ══════════ [925] 正在进行 ══════════
+     操作者多半在手机上从后台点进来，只为几件事：在传什么、停一个、全停、还剩多少、重新登录 PikPak。以前一件都不在面上 ——
+     要先填地址、检测连接，接管来的作业还不显示进度。这一节走 /api/panel（登录的会话直接用服务器那几个接口），不依赖连接状态。
+     只在「转移」页开着、页面在前台时问：有作业 4 秒一次，没有 15 秒；剩多少空间 5 分钟一次 */
+  const NOW = (() => {
+    let t = 0, spaceAt = 0, busy = false, armed = '', armT = 0, onHost = null, last = null, stopped = {}, open = {};
+    const self = { host: '', busy: false };
+    const post = async (op, body) => {
+      const ctrl = new AbortController(), k = setTimeout(() => ctrl.abort(), 70000);
+      try {
+        const r = await fetch('/api/panel', { method: 'POST', signal: ctrl.signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ op: op, body: body || {} }) });
+        const d = await r.json().catch(() => ({}));
+        d.http = r.status;
+        if (!r.ok && !d.state) throw new Error(d.error || 'HTTP ' + r.status);
+        return d;
+      } catch (e) { throw new Error(e.name === 'AbortError' ? '请求超时' : e.message); }
+      finally { clearTimeout(k); }
+    };
+    const msg = (k, m) => { if (m) showMsg($('nwMsg'), k, m); else $('nwMsg').style.display = 'none'; };
+    /* 停是不能反悔的：第一下变成「确认」，4 秒不点就收回 */
+    const arm = (key) => { armed = key; clearTimeout(armT); if (key) armT = setTimeout(() => { armed = ''; draw(); }, 4000); draw(); };
+    function draw() {
+      if (!last) return;
+      const js = last.jobs.filter(j => !stopped[j.group]);
+      $('nwSpeed').textContent = js.length && last.speed ? fb(last.speed, true) : '';
+      const w = last.waits || {};
+      const notes = [];
+      if (last.swap === 'switching' || last.swap === 'waiting') notes.push('正在换 PikPak 账号，换完再传');
+      if (w.pikpak && Date.now() - w.pikpak.at < 1800000) notes.push(w.pikpak.code === 'pk_verify' ? 'PikPak 要人机验证：用这个账号在 App 或网页上登录一次' : 'PikPak 的下载流量用完了，在等重置');
+      const html = notes.map(x => '<div class="nwrow"><div class="nwt"><span class="warn">' + esc(x) + '</span></div></div>').join('')
+        + (js.length ? js.map(j => {
+          const f = j.files.slice().sort((p, q) => q.pct - p.pct), one = f[0];
+          const key = 'g:' + j.group;
+          const title = j.name || (one ? one.name : '其他作业');
+          const sub = !f.length ? '在列文件，还没开始传'
+            : (f.length > 1 ? f.length + ' 个文件' : Math.round(one.pct) + '%') + (j.speed ? ' · ' + fb(j.speed, true) : '') + (f.length > 1 || j.name ? ' · ' + one.name : '');
+          const gq = esc(j.group).split('"').join('&quot;'), on = open[j.group] && f.length;
+          return '<div class="nwrow"><div class="nwt"' + (f.length ? ' role="button" tabindex="0" aria-expanded="' + !!on + '" data-o="' + gq + '"' : '') + '><b title="' + esc(title).split('"').join('&quot;') + '">' + esc(title) + '</b><span>' + esc(sub) + '</span></div>'
+            + (j.group ? '<button class="btn" type="button" data-g="' + esc(j.group).split('"').join('&quot;') + '" data-id="' + (j.id || 0) + '">' + (armed === key ? '确认停' : '停止') + '</button>' : '') + '</div>'
+            + (on ? '<div class="nwfiles">' + f.map(q => '<div>' + Math.round(q.pct) + '% · ' + esc(q.name) + '</div>').join('') + '</div>' : '');
+        }).join('') : '<div class="nwrow"><div class="nwt"><span>现在没有在传的</span></div></div>');
+      const box = $('nwJobs');
+      if (box.dataset.h !== html) { box.dataset.h = html; box.innerHTML = html; }
+      $('nwAll').hidden = !js.length;
+      /* 右上角：别处（请求添加）开的作业在传，也写「传输中」；面板自己的作业、暂停、完成态归原来那套管 */
+      self.busy = js.length > 0;
+      if (connected && !jobs.length && !xPause && !halted && !doneState) setPill(js.length ? 'live' : '', js.length ? '传输中' : '空闲');
+      $('nwAll').textContent = armed === 'all' ? '确认全部停止' : '全部停止';
+    }
+    async function space() {
+      if (Date.now() - spaceAt < 300000) return;
+      spaceAt = Date.now();
+      try {
+        const d = await post('about');
+        const line = (nm, x) => '<span>' + esc(nm) + '</span>' + (x && x.ok
+          ? '<i' + (x.total && x.free < x.total * 0.03 ? ' class="warn"' : '') + '>' + (x.free > 0 ? '剩 ' + fb(x.free) : '满了') + '</i>'
+          : '<i class="warn">' + (x && x.code === 'auth' ? '要重新授权' : x && x.code === 'team' ? '授权缺权限' : '没问到') + '</i>');
+        $('nwSpace').innerHTML = (d.dropboxes || []).map(x => line(String(x.remote).split(':')[0].replace('dropbox', 'Dropbox '), x)).join('') + line('PikPak', d.pikpak);
+        $('nwSpace').hidden = false;
+      } catch (e) { spaceAt = Date.now() - 270000; }
+    }
+    async function tickNow() {
+      clearTimeout(t);
+      if (document.hidden || (curTab !== 'trans' && self.host)) { t = setTimeout(tickNow, 2000); return; }
+      let ok1 = false;
+      try {
+        const d = await post('now'); last = d; ok1 = true;
+        for (const g in stopped) if (Date.now() - stopped[g] > 12000) delete stopped[g];
+        $('nowBox').hidden = false; draw();
+        if (!self.host && d.host) { self.host = d.host; if (onHost) onHost(d.host); }
+        space();
+      } catch (e) {
+        /* 问不到：第一次就问不到留在原来的页；看过的留着上一次的，说一声 */
+        if (last) $('nwSpeed').textContent = '没连上，在重试';
+        else if (String(e.message).indexOf('没登录') >= 0) raise(e.message, 'panel');
+      }
+      t = setTimeout(tickNow, ok1 ? (last.jobs.length ? 4000 : 15000) : 8000);
+    }
+    $('nwJobs').onclick = async e => {
+      const o = e.target.closest('[data-o]');
+      if (o) { open[o.dataset.o] = !open[o.dataset.o]; draw(); return; }
+      const b = e.target.closest('[data-g]'); if (!b || busy) return;
+      const g = b.dataset.g, id = +b.dataset.id;
+      if (armed !== 'g:' + g) { arm('g:' + g); return; }
+      arm(''); busy = true; msg();
+      try { await post('stop', id ? { jobid: id } : { group: g }); stopped[g] = Date.now(); draw(); }
+      catch (x) { msg('bad', '没停成：' + x.message); }
+      busy = false; clearTimeout(t); t = setTimeout(tickNow, 1500);
+    };
+    $('nwJobs').onkeydown = e => { if ((e.key === 'Enter' || e.key === ' ') && e.target.dataset.o) { e.preventDefault(); e.target.click(); } };
+    $('nwAll').onclick = async () => {
+      if (busy) return;
+      if (armed !== 'all') { arm('all'); return; }
+      arm(''); busy = true; msg(); $('nwAll').disabled = true;
+      try {
+        let d, n = 0;
+        do { d = await post('stopall'); } while (d.more && ++n < 5);
+        if (d.failed && d.failed.length) msg('bad', d.failed.length + ' 个没停下，再点一次');
+        else { last.jobs.forEach(j => { stopped[j.group] = Date.now(); }); msg('good', '都停了。请求添加的会自己接着传；要一直停着，到账户控制台暂停它'); }
+        draw();
+      } catch (x) { msg('bad', '没停成：' + x.message); }
+      $('nwAll').disabled = false; busy = false; clearTimeout(t); t = setTimeout(tickNow, 1500);
+    };
+    $('nwPk').onclick = () => {
+      const open = $('nwPkFold').classList.contains('collapsed');
+      $('nwPkFold').classList.toggle('collapsed', !open); $('nwPkFold').inert = !open;
+      $('nwPk').setAttribute('aria-expanded', String(open)); $('nwPk').textContent = open ? '收起' : '重新登录 PikPak';
+      if (open) $('nwUser').focus({ preventScroll: true });
+    };
+    $('nwPkForm').onsubmit = async e => {
+      e.preventDefault();
+      const user = $('nwUser').value.trim(), pass = $('nwPass').value;
+      if (!user || !pass) { msg('bad', '账号和密码都要填'); return; }
+      const go = $('nwPkGo'); go.disabled = true; msg('warn', '正在登录，最多一两分钟。换了账号会先停掉正在传的');
+      try {
+        let d = await post('pikpak-auth', { user: user, pass: pass });
+        for (let i = 0; i < 40 && (d.state === 'switching' || d.state === 'waiting'); i++) {
+          msg('warn', d.error); await sleep(3000);
+          d = await post('pikpak-auth-status', { id: d.id });
+        }
+        if (d.state === 'done') {
+          $('nwPass').value = ''; if (d.ok) $('nwPk').onclick();
+          msg(d.ok ? 'good' : 'bad', d.ok ? '登上了：' + d.account.user + (d.probe && d.probe.ok ? '，能下载' : '') + (d.source === 'pikpak' && d.webdav && d.webdav.same !== 1 ? '。传输先改走原生接口，等认出 WebDAV 是同一个账号再切回去' : '') : d.error);
+          spaceAt = 0;
+        } else msg('bad', d.error || '没登上');
+      } catch (x) { msg('bad', '没登上：' + x.message); }
+      go.disabled = false; clearTimeout(t); t = setTimeout(tickNow, 500);
+    };
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) { clearTimeout(t); t = setTimeout(tickNow, 100); } });
+    self.start = f => { onHost = f; tickNow(); };
+    self.wake = () => { clearTimeout(t); t = setTimeout(tickNow, 50); };
+    return self;
+  })();
+
   /* ---------- 刷新后接回原任务，连路线和配方一起 ---------- */
   async function restoreJob() {
     let o; try { o = JSON.parse(store('cuven_job') || 'null'); } catch (e) {}
@@ -10631,8 +11359,10 @@ const HTML = `
   {
     /* 开机静默重连：每台各探一次 core/version。一台通就能用（单机模式跑），
        两台都通才恢复并行。不通的那台标 ok=false，界面照实说。 */
+    const bootConn = () => {
     const cands = SRV.filter(x => x.on && x.ok && x.host);
-    if (cands.length) {
+    if (!cands.length) return;
+    {
       cfg = { host: cands[0].host, port: cands[0].port };
       Promise.all(SRV.map(async (x, i) => {
         if (!x.on || !x.host) { x.ok = false; return; }
@@ -10649,6 +11379,16 @@ const HTML = `
         if (!await restoreJob()) adopt();
           });
     }
+    };
+    bootConn();
+    /* [925] 换了手机、清过浏览器数据：以前停在「诊断」页要人先手填地址。服务器本来就知道是哪台（传输设置里的），问到了直接连。
+       首屏先切到「转移」：在传什么、剩多少一打开就看得到；连不上才留在原来的诊断页 */
+    const seen = SRV[0].ok && SRV[0].host;
+    NOW.start(host => {
+      if (seen || !host || SRV[0].host) return;
+      SRV[0].host = host; SRV[0].port = FIX.port; SRV[0].on = true; SRV[0].ok = true;
+      srvToForm(); buildCmds(); saveCfg(); bootConn();
+    });
   }
   guard('调优字段', () => {
     // v1 的单份调优：认下来给两台各铺一份当起点（之后各调各的，落在 cuven_cfg 里）
@@ -10818,6 +11558,42 @@ const HTML = `
   const RN_CJK_PUNCT = /[\\u3000-\\u303f\\uff00-\\uffef]/;
   const rnWordy = function (t) { return /[\\p{L}\\p{N}]/u.test(String(t || '')); };
 
+  /* [930] 还在更新的季（2026-12-22 独立审查：「更新至 08 集 / 共 36 集」照样写成 [Full-36]，片库会当成缺集的季删掉）。
+     在剥括号之前先认：[更新至08集/共36集] 这种整块写在括号里的，剥括号那步会当规格词丢掉，旗子和总集数一起没了。
+     认得：更新至 / 更新到 / 更至 / 连载至 N 集、已更 N 集、更新中、连载中、未完结、[连载]、ongoing，
+     还有自己写出去的 [Up-8of36]（总集数不知道 [Up-8]，到第几集不知道 [Up-of36]，都不知道 [Updating]）。
+     不写 [Up-8/36]：文件夹名里不能有斜杠。片库 tvParseName 认总集数只看 Full-N、全/共 N 集、E01-E10，
+     这几种写法一个也不沾，读出来是「没写一共几集」，自动清理就不会碰它。返回去掉这些字样以后的名字 */
+  function rnOngoing(s, hit) {
+    const up = function (n, unit) {
+      hit.ongoing = true;
+      const k = rnCn2n(n) || 0;
+      if (!unit && k >= 1900) return;                    // 「更新至2026」是年份
+      if (k > hit.upto) hit.upto = k;
+    };
+    s = s.replace(/\\[up-([0-9]{1,4})?(?:(?:of|-|\\/)([0-9]{1,4}))?\\]/ig, function (m, a, b) {
+      if (!a && !b) return m;
+      hit.ongoing = true;
+      if (a) hit.upto = parseInt(a, 10);
+      if (b && !hit.total) hit.total = parseInt(b, 10);
+      return ' ';
+    });
+    s = s.replace(/\\[updating\\]/ig, function () { hit.ongoing = true; return ' '; });
+    s = s.replace(/已?(?:更新|更|连载|連載)\\s*[至到]\\s*(?:第\\s*)?(?:S[0-9]{1,2}\\s*)?(?:EP?\\s*)?([0-9]{1,4}|[一二三四五六七八九十]{1,4})(?![0-9一二三四五六七八九十])(?!\\s*[季年月日部])\\s*([集话話期])?(?:[\\s\\/／|｜丨,，、-]*(?=[全共]))?/ig,
+      function (m, n, u) { up(n, u); return ' '; });
+    s = s.replace(/(?:已更新?|更新)\\s*(?:第\\s*)?(?:[0-9]{1,4}\\s*[-~]\\s*)?([0-9]{1,4})\\s*([集话話期])(?:[\\s\\/／|｜丨,，、-]*(?=[全共]))?/g,
+      function (m, n, u) { up(n, u); return ' '; });
+    s = s.replace(/(?:更新|连载|連載)[至到中]|尚?未完(?:[结結]|待[续續])/g, function () { hit.ongoing = true; return ' '; });
+    // 单独一个「连载」：两边都是分隔符才算，《连载小说》这种片名不动
+    s = s.replace(/([\\s._[【(（-])(?:连载|連載)(?=$|[\\s._\\]】)）-])/g, function (m, a) { hit.ongoing = true; return a; });
+    // ongoing：前面已经有季号 / 年份 / 总集数，或者自己占一个括号，才算；片名里的 Ongoing 不动
+    s = s.replace(/([\\s._[【(（-])on-?going(?=$|[\\s._\\]】)）-])/ig, function (m, a, at, all) {
+      if (!/[[【(（]/.test(a) && !/\\bS[0-9]{1,2}(?![0-9])|season|第.{1,3}季|[集话話]|[\\s._(（[](?:19|20)[0-9]{2}(?![0-9])/i.test(all.slice(0, at))) return m;
+      hit.ongoing = true; return a;
+    });
+    return s;
+  }
+
   /* 括号块。规则按"这一块到底是什么"分四类，而不是一律删：
        · 纯年份            → 记下年份
        · 集数区间 01-12    → 记下集数
@@ -10840,9 +11616,13 @@ const HTML = `
       let mm = /^(?:ep?)?([0-9]{1,4})\\s*[-~至]\\s*(?:ep?)?([0-9]{1,4})$/i.exec(t) || /^(?:ep?)([0-9]{1,4})$/i.exec(t);
       if (mm) {
         hit.ep = hit.ep || parseInt(mm[1], 10);
-        if (mm[2]) hit.total = hit.total || parseInt(mm[2], 10);
+        // [930] 还在更新的：[01-08] 的 8 是更到第几集，不是一共几集
+        if (mm[2] && hit.ongoing) hit.upto = hit.upto || parseInt(mm[2], 10);
+        else if (mm[2]) hit.total = hit.total || parseInt(mm[2], 10);
         return ' ';
       }
+      // [930] 还在更新的：[共36集 国语中字] 整块要丢，先把总集数记下来
+      if (hit.ongoing && (mm = /[全共]\\s*([0-9]{1,4})\\s*[集话話]/.exec(t))) hit.total = hit.total || parseInt(mm[1], 10);
       if (RN_AD.test(t) || RN_CJUNK.test(t)) return ' ';
       const toks = t.toLowerCase().split(/[\\s._-]+/).filter(Boolean);
       if (toks.length && toks.every(rnHard)) return ' ';
@@ -10853,11 +11633,12 @@ const HTML = `
 
   function rnParse(raw) {
     const src = String(raw == null ? '' : raw).trim();
-    const hit = { year: 0, season: 0, season2: 0, ep: 0, total: 0, ongoing: false,
+    const hit = { year: 0, season: 0, season2: 0, ep: 0, total: 0, upto: 0, ongoing: false,
                   res: '', hdr: [] };
     let s = src;
 
     s = s.replace(/\\.(mkv|mp4|avi|ts|m2ts|iso|rmvb|mov|wmv)$/i, '');
+    s = rnOngoing(s, hit);
     s = rnBrackets(s, hit);
     s = s.replace(/(https?:\\/\\/)?(www\\.)?[a-z0-9-]+\\.(com|net|org|cc|top|xyz|tv|me|club|vip|info|win|site|pw|icu|co|cn|io|la)\\b/ig, ' ');
     s = s.replace(/@[A-Za-z0-9_-]+/g, ' ');
@@ -10880,10 +11661,7 @@ const HTML = `
       if (!hit.total) hit.total = parseInt(n, 10) || 0; return ' ';
     });
     /* 「更新至 8 集」不是总集数，是还在更新 —— 拿它当基准会把每一部在播的剧
-       都判成不完整。记一个旗子，完整性检查直接跳过这类 */
-    s = s.replace(/更新至\\s*([0-9一二三四五六七八九十]{1,4})\\s*集?/g, function () {
-      hit.ongoing = true; return ' ';
-    });
+       都判成不完整。[930] 挪到最前面的 rnOngoing 里认（「更新至第8集」以前会先被上面「第N集」吃掉） */
     s = s.replace(/(已?完结|全集|未删减|无删减)/g, ' ');
 
     /* 结尾的发布组：-BlackTV / -CMCT。只剥结尾那一段，
@@ -10914,7 +11692,8 @@ const HTML = `
         stop = true;
       } else if ((m = /^e(?:p)?([0-9]{1,4})(?:-e?p?([0-9]{1,4}))?$/i.exec(t)) && i > 0) {
         if (!hit.ep) hit.ep = parseInt(m[1], 10);
-        if (m[2] && !hit.total) hit.total = parseInt(m[2], 10);
+        if (m[2] && hit.ongoing) hit.upto = hit.upto || parseInt(m[2], 10);
+        else if (m[2] && !hit.total) hit.total = parseInt(m[2], 10);
         stop = true;
       } else if (/^(19|20)[0-9]{2}$/.test(t)) {
         const y = parseInt(t, 10);
@@ -10948,11 +11727,13 @@ const HTML = `
       if (cb) cnP.push(cb);
       if (eb) enP.push(eb);
     }
+    // [930] 「更新至36集 / 共36集」：更到头了，就是齐的
+    if (hit.ongoing && hit.total && hit.upto >= hit.total) { hit.ongoing = false; hit.upto = 0; }
     return { raw: src, cn: rnTidy(cnP.join(' ')), en: rnTidy(enP.join(' ')),
              year: hit.year, season: hit.season, season2: hit.season2, ep: hit.ep,
-             total: hit.total, ongoing: hit.ongoing,
+             total: hit.total, ongoing: hit.ongoing, upto: hit.upto,
              res: rnSpecs(src).res, hdr: rnSpecs(src).hdr, subs: rnSubs(src),
-             tv: !!(hit.season || hit.ep || hit.total) };
+             tv: !!(hit.season || hit.ep || hit.total || hit.ongoing) };
   }
 
   /* 杜比视界写成中文时也要认（【杜比视界版本】），并按 DV → HDR10 → HLG 排序：
@@ -11011,6 +11792,7 @@ const HTML = `
      广告块、中文别名、平台、片源、音轨、编码全部丢掉，只留下
      标题 + 季 + 分辨率 + 动态范围，再把两类中文标签折成规范括号：
        [全4集]     → [Full-4]
+       [更新至8集/共36集] → [Up-8of36]（[930] 还没完，等齐了再写 [Full-36]）
        [简繁英字幕] → [CN-HK-EN]
      末尾换成自己的署名。目标形状：
        Worst.Ex.Ever.S02.2160p.HDR10.[Full-4][CN-HK-EN]-Cuven® */
@@ -11028,13 +11810,15 @@ const HTML = `
     if (p.season) {
       let sx = 'S' + (p.season < 10 ? '0' + p.season : p.season);
       if (p.season2) sx += '-S' + (p.season2 < 10 ? '0' + p.season2 : p.season2);
-      else if (p.ep && p.ep <= 999 && !p.total) sx += 'E' + (p.ep < 10 ? '0' + p.ep : p.ep);
+      else if (p.ep && p.ep <= 999 && !p.total && !p.ongoing) sx += 'E' + (p.ep < 10 ? '0' + p.ep : p.ep);
       seg.push(sx);
     }
     if (p.res) seg.push(p.res);
     for (let i = 0; i < p.hdr.length; i++) seg.push(p.hdr[i]);
     let tag = '';
-    if (p.total) tag += '[Full-' + p.total + ']';
+    // [930] 还在更新的不写 [Full-N]（见 rnOngoing）
+    if (p.ongoing) tag += (p.upto || p.total) ? '[Up-' + (p.upto || '') + (p.total ? 'of' + p.total : '') + ']' : '[Updating]';
+    else if (p.total) tag += '[Full-' + p.total + ']';
     if (p.subs && p.subs.length) tag += '[' + p.subs.join('-') + ']';
     const g = String(grp == null ? '' : grp).trim();
     return seg.join('.') + (tag ? '.' + tag : '') + (g ? '-' + g : '');
@@ -11123,7 +11907,13 @@ const HTML = `
        empty  一个视频都没有（挂载没生效 / 目录结构不一样）
        unsure 视频数够了但集号认不出（中文名、无编号、单文件多集） */
   function rnVerdict(p, names) {
-    if (!p || !p.total || p.ongoing) return { k: 'skip' };
+    if (!p || !p.total) return { k: 'skip' };
+    /* [930] 还在更新的：只看是不是已经齐了（名字是更到一半时起的，后来补齐了），齐了照样回 ok；
+       没齐一律 skip，绝不说它缺集 */
+    if (p.ongoing) {
+      const v = rnVerdict(Object.assign({}, p, { ongoing: false }), names);
+      return v.k === 'ok' ? v : { k: 'skip' };
+    }
     const files = [], part = [], other = [];
     let vids = 0;
     for (let i = 0; i < names.length; i++) {
@@ -11616,7 +12406,8 @@ const HTML = `
     if (p.res) a.push(p.res);
     if (p.hdr && p.hdr.length) a.push(p.hdr.join('+'));
     if (p.subs && p.subs.length) a.push(p.subs.join('-'));
-    if (p.total) a.push('全 ' + p.total + ' 集');
+    if (p.ongoing) a.push('更新中' + (p.upto ? ' ' + p.upto + (p.total ? ' / ' + p.total : '') + ' 集' : p.total ? '（共 ' + p.total + ' 集）' : ''));
+    else if (p.total) a.push('全 ' + p.total + ' 集');
     if (p.season) a.push('S' + rnSs(p) + (p.season2 ? '-S' + rnPad(p.season2) : ''));
     if (p.year) a.push(String(p.year));
     return a.join(' · ');
@@ -11756,6 +12547,7 @@ const HTML = `
         const r = rows[i];
         if (r.done || r.edited) continue;
         r.p = rnParse(r.old);
+        if (r.full) r.p.ongoing = false;    // [930] 名字写着还在更新，文件其实齐了
         if (!isName) continue;              // 整理只要解析结果里的总集数，不算新名字
         r.next = rnFormat(r.p, rnTpl, rnLang, rnGrp);
         r.same = (!r.next || r.next === r.old);
@@ -11967,6 +12759,16 @@ const HTML = `
         rows = names.slice(0, 300).map(n => ({ old: n }));   // 重扫 = 旧判决全部作废
         pvI = 0;
         calc();
+        /* [930] 名字写着还在更新、又写了一共几集的：数一遍文件，齐了就写 [Full-N]，没齐（或者列不出来）写 [Up-8of36] */
+        const upd = isName ? rows.filter(r => r.p && r.p.ongoing && r.p.total) : [];
+        if (upd.length) {
+          const got = await scanFiles(upd, b);
+          upd.forEach(r => {
+            const ps = got[r.old];
+            if (Array.isArray(ps) && rnVerdict(r.p, ps.map(rnBase)).k === 'ok') r.full = true;
+          });
+          calc();
+        }
         if (isName) rows.forEach(r => { r.dup = !r.same && !!have[String(r.next).split('/')[0]]; });
         step = names.length ? 1 : 0;
         if (names.length > 300) showMsg(q('Msg'), 'warn', '此目录包含 ' + names.length + ' 个子文件夹，仅显示前 300 个');
@@ -12050,7 +12852,7 @@ const HTML = `
         const paths = got || [];
         /* 判决只对带 [全N集] 的目录说得出话，其余仍是 skip —— 但「一个文件都
            没有」跟总集数无关，那就是个空壳，照判 bare */
-        r.chk = (r.p && r.p.total && !r.p.ongoing)
+        r.chk = (r.p && r.p.total && !(r.p.ongoing && !paths.length))
           ? rnVerdict(r.p, paths.map(rnBase))
           : (paths.length ? { k: 'skip' }
              : { k: 'bare', total: 0, vids: 0, files: [], other: [], part: [] });
@@ -13058,6 +13860,10 @@ const HTML = `
     wake();
   }
 
+  /* [932] 上面「正在进行」展开、收起，球就挪了位置，而这里没动静时不画：叫醒它重画一次，连线才跟得上 */
+  if (window.ResizeObserver && document.getElementById('nowBox'))
+    new ResizeObserver(() => { if (W) { dashKey = ''; wake(); } }).observe(document.getElementById('nowBox'));
+
   /* ── 锚点：隆起中心跟着中心那颗球走，滚出视口就整块收回 ── */
   let anchor = 0, lastAnchor = 0, vis = 0;
   function measure() {
@@ -13662,6 +14468,10 @@ const HTML = `
     [['permission denied', 'forbidden', 'access denied', 'operation not permitted', 'http 403'],
      '没有权限',
      '当前账号对该位置没有读写权限。请更换账号，或向管理员申请权限。'],
+    /* [923] PikPak 本月的下载流量用完了：不是出错，等它重置 */
+    [['monthly_download_size_exceeded', 'daily_download_size_exceeded', 'downstream traffic'],
+     '在等 PikPak 流量重置',
+     'PikPak 这个账号的下载流量用完了，重置以前重试也下不了。等它重置，或者换一个还有流量的账号。'],
     [['no space left', 'insufficient_space', 'insufficient space', 'over quota',
       'quota exceeded', 'storage quota', 'not enough space'],
      '目标位置空间不足',
@@ -13978,11 +14788,14 @@ const LINK_RC = new Set([
   'operations/list', 'operations/size', 'operations/stat', 'operations/mkdir',
   'operations/deletefile', 'operations/purge', 'operations/copyfile',
   'sync/copy', 'sync/move',
+  'config/delete', 'core/quit', 'core/gc', 'debug/set-soft-memory-limit',   // [925] 换账号的临时远端；VPS 自查、重启 rclone
   'config/create', 'fscache/clear',                                    // [913] pikpak-auth：换 PikPak 账号
   'config/get', 'config/update',                                       // [921] 团队令牌：读出远端的令牌、补上 impersonate（dbxTeamHeal，只在服务器上用）
   'operations/rmdir',                                                  // [922] 测试 Dropbox：删掉刚建的空测试文件夹
   'operations/about',                                                  // [913] about：两边网盘的容量
   'config/listremotes',                                                // [915] 存「更多 Dropbox 目标」前核对远端在不在
+  'core/memstats', 'core/transferred',                                 // [924] 估内存占用；一个作业里每个文件传了多少
+  'options/get',                                                       // [933] 自查：日志是什么级别（只读，只取 LogLevel）
   'core/stats-delete'                                                  // [920] pikpak-probe 探完删掉自己的统计组
 ]);
 
@@ -13993,7 +14806,8 @@ const LINK_RC = new Set([
 const TF_CFG_KEY = 'tf:cfg';
 const TF_CFG_FIELDS = { host: 'VPS_HOST', alt: 'VPS_ALT', port: 'VPS_PORT', user: 'VPS_USER', pass: 'VPS_PASS', webdav: 'RC_WEBDAV',
                         pikpak: 'RC_PIKPAK', dropbox: 'RC_DROPBOX', auto: 'AUTO_DIR', tv: 'AUTO_TV_DIR',
-                        more: 'RC_DROPBOX_MORE' };          // [915] 更多 Dropbox 目标：「名字:」用逗号隔开
+                        more: 'RC_DROPBOX_MORE',            // [915] 更多 Dropbox 目标：「名字:」用逗号隔开
+                        mem: 'VPS_MEM_MB', xfers: 'LINK_XFERS', checkers: 'LINK_CHECKERS' };   // [924] 机器内存（MB）、写死的并发；空 = 自动
 let TF_CFG = { at: 0, v: null, k: null };      // k：读的时候用的 LINK_KEY（换了口令就重读）
 const tfB64 = u8 => { let s = ''; for (const b of u8) s += String.fromCharCode(b); return btoa(s); };
 const tfUnb64 = s => Uint8Array.from(atob(String(s)), c => c.charCodeAt(0));
@@ -14049,7 +14863,11 @@ const linkCfg = env => {
     dropboxes: tfRemotes(pick('more', '')).filter(x => !tfLocked(x)),   // [916] dropbox2 锁着：变量里写了也不认
     auto: String(pick('auto', 'auto')).replace(/^\/+|\/+$/g, ''),
     /* [910] 剧集区：auto 下面固定的一层名字（PikPak、Dropbox 两边一样），不收路径 */
-    tv: linkName(pick('tv', '')) || 'ram2'
+    tv: linkName(pick('tv', '')) || 'ram2',
+    /* [924] 0 = 没填（mem 当 1024，并发自动算） */
+    mem: Math.max(0, parseInt(pick('mem', ''), 10) || 0),
+    xfers: Math.min(16, Math.max(0, parseInt(pick('xfers', ''), 10) || 0)),
+    checkers: Math.min(16, Math.max(0, parseInt(pick('checkers', ''), 10) || 0))
   };
 };
 /** [915] 远端名字的列表：数组或逗号隔开的字符串 → 去重的「名字:」数组（不合格的丢掉） */
@@ -14058,6 +14876,30 @@ function tfRemotes(v) {
   const out = [];
   for (const x of a) { const r = String(x || '').trim(); if (/^[A-Za-z0-9_\-]{1,40}:$/.test(r) && !out.includes(r)) out.push(r); }
   return out;
+}
+/** [923] 人填的远端名字宽松一点收：去空格、全角冒号当半角、少了冒号补上、大小写按 rclone 里已有的对（known = 「名字:」的数组）。
+    线上 6 次保存有 3 次是 'dropbox3' 少写冒号被拒。回「名字:」；认不出来的回 '' */
+function tfRemoteFix(v, known) {
+  const n = String(v == null ? '' : v).replace(/\s+/g, '').replace(/[:：]+$/, '');
+  if (!/^[A-Za-z0-9_\-]{1,40}$/.test(n)) return '';
+  const r = n + ':', have = known || [];
+  if (have.includes(r)) return r;
+  const same = have.filter(x => x.toLowerCase() === r.toLowerCase());
+  return same.length === 1 ? same[0] : r;
+}
+/** [923] rclone 里有哪些远端：[{ name: '名字:', type }]。类型要一个一个 config/get —— 那里面有令牌和密钥，只取 type，别的当场丢掉。
+    每个 isolate 记一分钟；问不到回 { error }（看设置照样看得到） */
+let TF_REMOTES = { at: 0, k: '', v: null };
+async function tfRemoteList(env, fresh) {
+  const c = linkCfg(env), k = c.host + ':' + c.port;
+  if (!fresh && TF_REMOTES.v && TF_REMOTES.k === k && Date.now() - TF_REMOTES.at < 60000) return { list: TF_REMOTES.v };
+  const lr = await linkRc(env, 'config/listremotes', {}, 8000);
+  if (!lr.ok) return { error: String(lr.error || '出错了').slice(0, 200) };
+  const names = ((lr.data || {}).remotes || []).map(x => String(x).replace(/:$/, '')).filter(x => x !== PK_NEXT && x !== PK_PREV && x !== WD_NEXT && !x.startsWith(DBX_TMP)).slice(0, 24);
+  const ts = await linkPool(names, 4, n => linkRc(env, 'config/get', { name: n }, 6000));
+  const list = names.map((n, i) => Object.assign({ name: n + ':', type: ts[i].ok ? String((ts[i].data || {}).type || '') : '' }, tfLocked(n) ? { locked: 1 } : {}));
+  if (ts.every(x => x.ok)) TF_REMOTES = { at: Date.now(), k, v: list };
+  return { list };
 }
 /** [915] 这一次写进哪个 Dropbox：不给 = 主目标；给了必须是主目标或者「更多」里的一个 */
 function tfDst(c, dst) {
@@ -14071,11 +14913,12 @@ function tfCfgSrc(env) {
   for (const [k, e] of Object.entries(TF_CFG_FIELDS)) out[k] = o[k] != null ? 'console' : (env[e] != null && env[e] !== '' ? 'env' : 'default');
   return out;
 }
-/** 控制台填的一组设置：逐项校验，回 [清洗过的, 出错的说明] */
-function tfCfgClean(set, cur) {
-  const out = {}, bad = [];
+/** 控制台填的一组设置：逐项校验，回 [清洗过的, 出错的说明, 替人改了什么]
+    [923] known：rclone 里已有的远端（「名字:」），大小写按它对 */
+const TF_REMOTE_LABEL = { webdav: 'WebDAV 远端', pikpak: 'PikPak 远端', dropbox: 'Dropbox 远端' };
+function tfCfgClean(set, known) {
+  const out = {}, bad = [], fixed = [];
   const host = v => /^[a-zA-Z0-9.\-]{1,253}$/.test(v) && !isBlockedHost(v);
-  const remote = v => /^[A-Za-z0-9_\-]{1,40}:$/.test(v);
   for (const [k, raw] of Object.entries(set || {})) {
     if (!Object.hasOwn(TF_CFG_FIELDS, k) || raw == null) continue;
     const v = String(raw).trim();
@@ -14085,21 +14928,35 @@ function tfCfgClean(set, cur) {
     else if (k === 'port') { const n = parseInt(v, 10); if (ALLOWED_PORTS.has(n)) out.port = String(n); else bad.push('端口必须是 80 / 8080 / 8880 / 2052 / 2082 / 2086 / 2095 之一（Cloudflare Worker 出站限制）'); }
     else if (k === 'user') { if (v && v.length <= 64 && !v.includes(':')) out.user = v; else bad.push('用户名 1–64 个字符，不能有冒号'); }
     else if (k === 'webdav' || k === 'pikpak' || k === 'dropbox') {
-      if (tfLocked(v)) bad.push(TF_LOCK_MSG);                       // [916]
-      else if (remote(v)) out[k] = v; else bad.push(k + ' 远端要写成「名字:」，比如 ' + k + ':');
+      const r = tfRemoteFix(v, known);
+      if (tfLocked(r)) bad.push(TF_LOCK_MSG);                       // [916]
+      else if (r) { out[k] = r; if (r !== String(raw)) fixed.push(TF_REMOTE_LABEL[k] + '：' + String(raw).slice(0, 60) + ' → ' + r); }
+      else bad.push(k + ' 远端要写成「名字:」，比如 ' + k + ':');
     }
     else if (k === 'auto') { if (v && v.length <= 80 && !/(^|\/)\.\.(\/|$)|[:\\]/.test(v)) out.auto = v.replace(/^\/+|\/+$/g, ''); else bad.push('落点文件夹不对（不能有 .. 和冒号）'); }
     else if (k === 'tv') { const n = linkName(v); if (n) out.tv = n; else bad.push('剧集区只能是一层名字（不能有斜杠、..）'); }
+    else if (k === 'mem') { if (!v || (/^\d{3,6}$/.test(v) && Number(v) >= 256)) out.mem = v; else bad.push('机器内存写 MB 数（256 以上，比如 1024），不填就按 1024 算'); }
+    else if (k === 'xfers' || k === 'checkers') {
+      if (!v || (/^\d{1,2}$/.test(v) && Number(v) >= 1 && Number(v) <= 16)) out[k] = v;
+      else bad.push((k === 'xfers' ? '并发传输' : '并发检查') + '写 1–16，不填就按机器内存自动算');
+    }
     else if (k === 'more') {
-      const a = Array.isArray(raw) ? raw.map(x => String(x || '').trim()).filter(Boolean) : v.split(/[,，\s]+/).filter(Boolean);
-      const wrong = a.filter(x => !/^[A-Za-z0-9_\-]{1,40}:$/.test(x));
-      if (a.some(tfLocked)) bad.push(TF_LOCK_MSG);                   // [916]
+      /* [923] 逗号（全角半角）、空格都算分隔；光剩一个冒号的（「dropbox3 :」拆出来的）不算 */
+      const a = (Array.isArray(raw) ? raw : [raw]).flatMap(x => String(x == null ? '' : x).split(/[,，\s]+/)).filter(x => x.replace(/[:：]/g, ''));
+      const fx = a.map(x => tfRemoteFix(x, known));
+      const wrong = a.filter((x, i) => !fx[i]);
+      if (fx.some(tfLocked)) bad.push(TF_LOCK_MSG);                  // [916]
       else if (wrong.length) bad.push('更多 Dropbox 目标要写成「名字:」，比如 dropbox3:（不对的：' + wrong.slice(0, 5).join('、') + '）');
-      else if (a.length > 8) bad.push('更多 Dropbox 目标最多 8 个');
-      else out.more = tfRemotes(a).join(',');
+      else {
+        const uniq = tfRemotes(fx);
+        if (uniq.length > 8) { bad.push('更多 Dropbox 目标最多 8 个'); continue; }
+        out.more = uniq.join(',');
+        a.forEach((x, i) => { if (x !== fx[i]) fixed.push('更多 Dropbox 目标：' + x + ' → ' + fx[i]); });
+        if (uniq.length < fx.length) fixed.push('更多 Dropbox 目标：重复的只留一个');
+      }
     }
   }
-  return [out, bad];
+  return [out, bad, fixed];
 }
 async function tfCfgSave(env, set) {
   const raw = await env.CFG.get(TF_CFG_KEY);
@@ -14118,7 +14975,7 @@ async function tfCfgSave(env, set) {
 function tfCfgView(env) {
   const c = linkCfg(env);
   return { host: c.host, alt: c.alt, port: c.port, user: c.user, pass: !!c.pass, webdav: c.webdav, pikpak: c.pikpak, dropbox: c.dropbox, more: c.dropboxes,
-           auto: c.auto, tv: c.tv, src: tfCfgSrc(env), store: !!env.CFG, ports: [...ALLOWED_PORTS] };
+           auto: c.auto, tv: c.tv, mem: c.mem || null, xfers: c.xfers || null, checkers: c.checkers || null, src: tfCfgSrc(env), store: !!env.CFG, ports: [...ALLOWED_PORTS] };
 }
 
 /* ══════════════════ [913] 面板登录 ══════════════════
@@ -14256,6 +15113,186 @@ async function tfErrors(env) {
    光秃秃的 429 / 503 / EOF / tls 会撞上文件名、路径里的数字和字母 */
 const LINK_TRANSIENT = /\b(timeout|timed out|deadline exceeded|connection (reset|refused)|unexpected EOF|broken pipe|no such host|TLS handshake|too_many_requests|too_many_write_operations|too many requests|rate.?limit(ed|_exceeded|exceeded)?|service unavailable|bad gateway|gateway timeout|internal server error|temporar(y|ily)|try again)\b|\b(HTTP|status|error)[ :]*(429|50[0234])\b/i;
 
+/* [923] 外部的限制：再试也没用、要等的。单独一类，不算「后端暂时不行」（LINK_TRANSIENT 先问这里），带一个稳定的 code：
+     pk_traffic = PikPak 这个账号的下载流量用完了（原生接口取下载链接时回 monthly_download_size_exceeded /
+                  「Downstream Traffic 8.67 T has exceeded the limit 4 T」），等它重置；used / limit 是字节，原话里没有就是 null
+     dst_full   = Dropbox 满了（insufficient_space）：之后传的都不会保存，不能接着下
+   VPS 自己的磁盘满（no space left on device）、PikPak 的空间满（file_space_not_enough）不是这两样，不算 */
+const LINK_PK_TRAFFIC = /(monthly|daily)_download_size_exceeded|downstream traffic\b.{0,80}\bhas exceeded the limit/i;
+const LINK_PK_VERIFY = /captcha_invalid|captcha_required|verification code is invalid/i;
+const LINK_DST_FULL = /insufficient_space|insufficient space|\bover_quota\b/i;
+const linkBytes = (n, u) => { const v = Number(n) * 1024 ** ' KMGTPE'.indexOf(String(u || ' ').toUpperCase()); return Number.isFinite(v) ? Math.round(v) : null; };
+function linkWhy(text) {
+  const t = String(text || '');
+  if (LINK_PK_TRAFFIC.test(t)) {
+    const m = /downstream traffic\s+([\d.]+)\s*([KMGTPE]?)(?:i?B)?\s+has exceeded the limit\s+(?:of\s+)?([\d.]+)\s*([KMGTPE]?)/i.exec(t);
+    return { code: 'pk_traffic', used: m ? linkBytes(m[1], m[2]) : null, limit: m ? linkBytes(m[3], m[4]) : null,
+             say: '在等 PikPak 流量重置' + (m ? '（用了 ' + m[1] + ' ' + m[2] + '，上限 ' + m[3] + ' ' + m[4] + '）' : '') };
+  }
+  /* [926] 原生接口要人机验证：只认验证码那几句（unauthenticated 也可能只是登录过期，不停作业） */
+  if (LINK_PK_VERIFY.test(t)) return { code: 'pk_verify', say: 'PikPak 要人机验证：用这个账号在 App 或网页上登录一次；半小时后自己再试' };
+  if (LINK_DST_FULL.test(t)) return { code: 'dst_full', say: 'Dropbox 满了，等腾出空间' };
+  return null;
+}
+
+/* [923] 原生接口 / WebDAV 刚报过「流量用完」：记在 KV 的 tf:wait（{ pikpak: { at, used, limit }, webdav: … }），半小时内不再用它开新作业。
+   半小时以后放一次过去看看重置了没有；pikpak-probe 探通了当场清掉。10 分钟内重复的不写（KV 免费版一天 1000 次写） */
+const TF_WAIT_KEY = 'tf:wait', TF_WAIT_MS = 30 * 60 * 1000;
+let TF_WAIT = { at: 0, v: {} };
+async function tfWaits(env, fresh) {
+  if (!env.CFG) return TF_WAIT.v;
+  if (!fresh && Date.now() - TF_WAIT.at < 30000) return TF_WAIT.v;
+  try { const o = JSON.parse(await env.CFG.get(TF_WAIT_KEY) || '{}'); TF_WAIT = { at: Date.now(), v: o && typeof o === 'object' ? o : {} }; }
+  catch (e) { TF_WAIT.at = Date.now(); }                    // 读不到：接着用上一次的
+  return TF_WAIT.v;
+}
+async function tfWaitSet(env, src, why) {
+  const old = (await tfWaits(env, true))[src];
+  if (why ? old && Date.now() - old.at < 600000 : !old) return;
+  const v = Object.assign({}, TF_WAIT.v);
+  if (why) v[src] = Object.assign({ at: Date.now(), used: why.used, limit: why.limit }, why.code === 'pk_verify' ? { code: 'pk_verify' } : {}); else delete v[src];
+  TF_WAIT = { at: Date.now(), v };
+  if (env.CFG) { try { await env.CFG.put(TF_WAIT_KEY, JSON.stringify(v), { expirationTtl: 86400 }); } catch (e) {} }
+}
+/* [924] 小内存机器的并发。线上那台只有 1 GB，请求添加照默认要 16 路，内存占到 97%。
+   每路实际要多少：Dropbox 分块 16 MiB（Go 堆里，垃圾回收之前会有两份）+ 缓冲 8 MiB + 连接约 4 MiB ≈ 44 MiB；
+   系统和 rclone 自己约 250 MiB。传输连同它们最多用到机器内存的七成：路数 = (内存 × 0.7 − 250) / 44，2–16 路（1 GB = 10 路，2 GB 以上 = 16 路）；
+   为什么是七成：线上四天的快照（366 份）里，同时传 5 个的中位速度 51 MB/s，6 个 59，9–10 个 76–88，16 个 90（CPU 也到 90%）——
+   10 路几乎不丢速度，内存还留三成；
+   检查只占一点点内存，但 16 路列目录会把小机器的 CPU 占满：1.5 GB 以下 8 路。
+   内存紧（hot）：高过 92% 之后开的作业减半，低于 80% 才放开（中间不变，免得来回跳）。占用从两处来：
+     · 后台量到的真数（/api/link/mem）：15 分钟内以它为准
+     · 没有的话按 core/memstats 估：rclone 向系统要的 − 还回去的 + 正在传的缓冲（mmap，不在 Go 的统计里）+ 系统 200 MiB
+   写死的并发（xfers / checkers）照写死的来，不减；超过自动算的就给一句提醒 */
+const TF_MEM_DEF = 1024;
+let TF_SOFT = 0;
+const tfSoft = env => linkRc(env, 'debug/set-soft-memory-limit', { 'mem-limit': Math.round((linkCfg(env).mem || TF_MEM_DEF) * 0.6) * 1048576 }, 5000);
+function tfAuto(c, hot) {
+  const mem = c.mem || TF_MEM_DEF;
+  let x = Math.min(16, Math.max(2, Math.floor((mem * 0.7 - 250) / 44))), k = mem < 1536 ? 8 : 16;
+  if (hot) { x = Math.max(1, Math.floor(x / 2)); k = Math.max(2, Math.floor(k / 2)); }
+  return { transfers: x, checkers: k };
+}
+/** 记着的内存占用；两小时没更新的不算（后台不报了、也估不出来，不能一直减半） */
+const tfMemOf = v => (v.mem && Date.now() - v.mem.at < 7200000 ? v.mem : null);
+/** 记一次内存占用（百分比），回现在紧不紧。只在状态变了、或者真数旧过 10 分钟时写 KV */
+async function tfMemSet(env, pct, real) {
+  const old = tfMemOf(await tfWaits(env, true)), t = Date.now();
+  if (!real && old && old.real && t - old.at < 900000) return old;
+  const hot = pct > 92 ? 1 : pct < 80 ? 0 : old ? old.hot : 0;
+  const m = { at: t, pct: Math.round(pct), hot: hot, real: real ? 1 : 0 };
+  if (old ? old.hot === hot && old.real === m.real && !(real && t - old.at > 600000) : !hot && !real) return m;
+  const v = Object.assign({}, TF_WAIT.v, { mem: m });
+  TF_WAIT = { at: t, v };
+  if (env.CFG) { try { await env.CFG.put(TF_WAIT_KEY, JSON.stringify(v), { expirationTtl: 86400 }); } catch (e) {} }
+  return m;
+}
+/** 给人看的那几项：现在按多少内存算、最多几路、紧不紧、写死的超了没有 */
+async function tfLoadView(env) {
+  const c = linkCfg(env), m = tfMemOf(await tfWaits(env)), a = tfAuto(c, 0);
+  const now = tfAuto(c, m && m.hot), warn = [];
+  if (c.xfers > a.transfers) warn.push('并发传输写死成 ' + c.xfers + ' 路，这台机器（' + (c.mem || TF_MEM_DEF) + ' MB 内存）照算最多 ' + a.transfers + ' 路：内存可能不够，rclone 会被系统杀掉。清空这一项就按内存自动算');
+  if (c.checkers > a.checkers) warn.push('并发检查写死成 ' + c.checkers + ' 路，这台机器照算最多 ' + a.checkers + ' 路');
+  return { mem: c.mem || TF_MEM_DEF, assumed: c.mem ? 0 : 1, transfers: c.xfers || now.transfers, checkers: c.checkers || now.checkers,
+           manual: c.xfers || c.checkers ? 1 : 0, hot: m ? m.hot : 0, pct: m ? m.pct : null, warn: warn };
+}
+/** 开作业之前：调用方要 want 路传输、ck 路检查，实际给几路。已经在传的先减掉（几个作业加起来不超过上限，至少给 1 路） */
+async function tfLoad(env, want, ck) {
+  const c = linkCfg(env);
+  /* [925] 顺手给 rclone 设内存软上限（机器内存的六成；每个 isolate 半小时一次）：快到上限时它自己多做垃圾回收，不等系统来杀。
+     rclone 重启以后就没了，所以隔一阵再设；老的 rclone 没有这个接口，不管结果 */
+  const cap0 = Date.now() - TF_SOFT > 1800000 ? (TF_SOFT = Date.now(), tfSoft(env)) : null;
+  const [S, M] = await Promise.all([linkRc(env, 'core/stats', {}, 5000), linkRc(env, 'core/memstats', {}, 5000), cap0]);
+  const busy = S.ok && Array.isArray((S.data || {}).transferring) ? S.data.transferring.length : 0;
+  let m = tfMemOf(await tfWaits(env));
+  const d = (M.ok && M.data) || {};
+  if (Number(d.Sys) > 0)
+    m = await tfMemSet(env, (Number(d.Sys) - (Number(d.HeapReleased) || 0) + (busy * 8 + 200) * 1048576) / ((c.mem || TF_MEM_DEF) * 1048576) * 100, false);
+  const a = tfAuto(c, m && m.hot);
+  const cap = Math.max(1, (c.xfers || a.transfers) - busy);
+  const out = { transfers: Math.min(want, cap), checkers: Math.min(ck, c.checkers || a.checkers) };
+  if (out.transfers < want) out.limited = '要 ' + want + ' 路，开 ' + out.transfers + ' 路（' + (c.xfers ? '传输设置里写死最多 ' + c.xfers + ' 路' : (c.mem || TF_MEM_DEF) + ' MB 内存最多 ' + a.transfers + ' 路')
+    + (busy ? '，已经在传 ' + busy + ' 个' : '') + (m && m.hot && !c.xfers ? '，内存紧，先减半' : '') + '）';
+  return out;
+}
+
+/* [924] 问网盘出的错该不该找人：auth = 授权失效，要重新授权；team = 团队令牌缺成员身份 / 缺权限，要去改 App；
+   other = 网络、限流、VPS，过会儿自己会好。o：linkRc 的回答（不是 rclone 自己回的错一律 other），或者我们自己写的说明文字 */
+const NET_AUTH_ERR = /invalid_grant|(invalid|expired)_access_token|invalid_token|invalid_client|token (has |was |is )?(been )?(expired|revoked|malformed)|token expired|empty token found|couldn't fetch token|unauthenticated|please re-?login|没法自己续|重新授权/i;
+function netCode(o) {
+  const rc = o && typeof o === 'object', t = String(rc ? o.error || '' : o || '');
+  if (rc && !o.rc) return 'other';
+  if (/连不上|响应超时|认证失败|HTTP 5\d\d/.test(t)) return 'other';
+  if (rc && LINK_TRANSIENT.test(t) && !/invalid_grant/i.test(t)) return 'other';
+  if (DBX_TEAM_ERR.test(t) || /团队/.test(t) && !/invalid_grant|refresh token|没法自己续/i.test(t)) return 'team';
+  return NET_AUTH_ERR.test(t) ? 'auth' : 'other';
+}
+
+/** 这个来源现在开得了吗：开不了回 422 要带的那几项，开得了回 null */
+async function tfWaitGate(env, src) {
+  const w = (await tfWaits(env))[src];
+  if (!w || Date.now() - w.at >= TF_WAIT_MS) return null;
+  if (w.code === 'pk_verify') return { error: 'PikPak 要人机验证（captcha_invalid）：刚被拦过，这一轮不开传输，免得越撞越久。用这个账号在 App 或网页上登录一次', code: 'pk_verify', from: src, since: w.at, retryAt: w.at + TF_WAIT_MS };
+  /* [928] 带上网盘的原话（请求添加按它认、从里面读数字）：以前只有中文说明，被当成普通出错攒次数 */
+  const tb = n => (Number(n) / 1024 ** 4).toFixed(2) + ' T';
+  return { error: 'PikPak 本月下载流量用完了，在等重置：' + (src === 'pikpak' ? '原生接口' : 'WebDAV') + '刚报过（monthly_download_size_exceeded' +
+                  (w.used && w.limit ? ': Downstream Traffic ' + tb(w.used) + ' has exceeded the limit ' + tb(w.limit) : '') + '），这一轮不开传输',
+           code: 'pk_traffic', used: w.used, limit: w.limit, from: src, since: w.at, retryAt: w.at + TF_WAIT_MS };
+}
+
+/* [923] 这里停掉的作业为什么停：rclone 之后只说 context canceled，回答又可能没送到调用方。
+   这个 isolate 记一份、KV 记一份（tf:halt:<作业号>，一天）；统计组对得上才算（rclone 重启以后作业号从头数） */
+const TF_HALT = new Map();
+async function tfHaltSet(env, id, group, error) {
+  const o = { g: group, e: String(error || '').slice(0, 300) };
+  TF_HALT.set(id, o);
+  if (TF_HALT.size > 200) TF_HALT.delete(TF_HALT.keys().next().value);
+  if (env.CFG) { try { await env.CFG.put('tf:halt:' + id, JSON.stringify(o), { expirationTtl: 86400 }); } catch (e) {} }
+}
+async function tfHaltGet(env, id, group) {
+  let o = TF_HALT.get(id);
+  if (!o && env.CFG) { try { o = JSON.parse(await env.CFG.get('tf:halt:' + id) || 'null'); } catch (e) {} }
+  return o && o.g === group ? o.e : '';
+}
+
+/* [923] 网盘的容量归一化：所有「剩多少」都从这里过（about、开传输之前的检查）。
+   Dropbox 满了（用的比总的多）时 rclone 拿「总 − 用」当无符号数减，剩余溢出成 8 EB 级的数 —— 以前原样交出去，被当成有空间。
+     · 总、用都有：剩 = min(网盘说的, 总 − 用)，用 ≥ 总就是 0；网盘说的没有、是负数、是溢出值，都按「总 − 用」
+     · 总、用、剩全是 0（或者没给）= 没问到：回 unknown，数字都是 null。不能当成满，也不能当成有空间
+     · 只有剩余、没有总数：看着正常（1 EB 以下、大于 0）才信 */
+function tfRoom(d) {
+  const n = v => (v == null || v === '' || !Number.isFinite(Number(v)) || Number(v) < 0 ? null : Number(v));
+  const total = n((d || {}).total), used = n((d || {}).used), trashed = n((d || {}).trashed);
+  let free = n((d || {}).free);
+  if (free != null && free >= 2 ** 60) free = null;
+  if (total > 0 && used != null) { const left = Math.max(0, total - used); free = free == null ? left : Math.min(free, left); }
+  else if (total > 0) { if (free > total) free = null; }
+  else if (!(free > 0)) free = null;
+  return free == null ? { total: total || null, used: used || null, free: null, trashed: trashed, unknown: true }
+                      : { total: total, used: used, free: free, trashed: trashed };
+}
+const linkGb = n => (Math.max(0, Number(n) || 0) / 1073741824).toFixed(1) + ' GB';
+/* [923] 开传输之前：目标装不装得下。rclone 的 batch_mode=sync 是整个文件传上去以后才知道没空间，一批 16 个会全部下完再全部作废。
+     room：目标的 about（tfRoom 过了的；没问到 = null，照以前那样开，不拦）；files：来源的列表（要传的）；dst：一个函数，列目标上已经有的
+     装得下（按全部算）→ 直接过；不够 → 列一次目标，减掉已经传好的再比
+   回 null = 可以开，或者要回给调用方的 [正文, 状态]：
+     422 dst_full（带 need = 还要多少、free）；目标列不出来 → 503 retry（没查清楚，不冒整份重下的险） */
+async function linkFits(room, files, dst, remote) {
+  if (!room || room.free == null || !files) return null;
+  const size = f => Math.max(0, f.size || 0);
+  if (files.reduce((s, f) => s + size(f), 0) <= room.free) return null;
+  let have;
+  try { have = new Map((await dst()).map(f => [linkKey(f.path), f.size])); }
+  catch (e) {
+    if (!e.notFound) return [{ error: 'Dropbox 快满了，又没查清楚已经传了多少（' + e.message + '），这一轮不开传输', retry: 1 }, 503];
+    have = new Map();
+  }
+  const need = files.reduce((s, f) => s + (have.get(linkKey(f.path)) === f.size ? 0 : size(f)), 0);
+  if (need <= room.free) return null;
+  return [{ error: remote + ' 装不下：还要传 ' + linkGb(need) + '，只剩 ' + linkGb(room.free) + '（insufficient_space），没有开传输',
+            code: 'dst_full', need: need, free: room.free, remote: remote }, 422];
+}
+
 /** 服务端自己调 rclone rc：同样的 host / 端口护栏，自己的接口白名单，异步作业不占边缘的超时 */
 async function linkRc(env, path, payload, ms, again) {
   const c = linkCfg(env);
@@ -14277,6 +15314,8 @@ async function linkRc(env, path, payload, ms, again) {
   }
   const r = x.r, text = x.text;
   let data = null; try { data = JSON.parse(text); } catch (e) {}
+  /* [927] rclone 出错的回包带着原样的参数（input：config/create 的有密码），丢掉。job/status 不带参数（1.71 到现在的源码都看过） */
+  if (data && !r.ok) delete data.input;
   if (r.status === 401) {
     /* [913] 密码刚在控制台改过、这个 isolate 还拿着 30 秒内的旧设置：重读一次，账号密码变了就再试一次 */
     if (!again) {
@@ -14293,7 +15332,8 @@ async function linkRc(env, path, payload, ms, again) {
      gone() / job not found / stop 的判断不受影响）；别的照旧 422 */
   if (!r.ok) {
     const msg = (data && data.error) || '';
-    const transient = !!msg && r.status >= 500 && LINK_TRANSIENT.test(msg);
+    /* [923] 流量用完、Dropbox 满了是要等的，不是抖了 */
+    const transient = !!msg && r.status >= 500 && !linkWhy(msg) && LINK_TRANSIENT.test(msg);
     const o = { ok: false, status: msg ? (transient ? 502 : 422) : 502, rc: !!msg, rcStatus: r.status,
                 error: msg || edgeErr(r.status, text, x.attempts - 1), data: data };
     return o.status === 422 ? o : bad(o);
@@ -14305,8 +15345,13 @@ async function linkRc(env, path, payload, ms, again) {
 
 /** 一个异步作业的进度。rclone 重启过、作业没了：missing（调用方从头再来，不算 VPS 出错）
     [910] 统计组从 job/status 的 group 读：批量传输开的时候带了 _group（tjb/<key>，重开过是 tjb/<key>/<n>），不是 job/<id>；
-    还是 2 次调用。detail：多回 eta、文件数、检查数、错误、正在传的文件（按路径归到条目） */
-async function linkJob(env, id, detail, lite) {
+    还是 2 次调用。detail：多回 eta、文件数、检查数、错误、正在传的文件（按路径归到条目）
+    [923] 看见 PikPak 流量用完 / Dropbox 满了：多回 code（pk_traffic 另有 used / limit）、say（一句人话），还在跑的当场停掉
+    （回 finished: 1、success: 0、stopped: 1，error 是网盘的原话 —— 老的请求添加照旧认得 insufficient_space）：
+      · dst_full 马上停：接着下的都存不进去，白烧 PikPak 的流量
+      · pk_traffic 先等已经在写的文件传完（draining: 还剩几个），剩下的都开不了头了再停
+    until：过了这个时刻就不停了（jobs 一次问 12 个，不能拖过调用方的 60 秒），下一轮再停 */
+async function linkJob(env, id, detail, lite, until, per) {
   /* [911] 两次调用各 8 秒（以前 15 秒）：jobs 12 个、4 个一轮，最多 3 轮 × 16 秒 = 48 秒，不会拖过调用方的 60 秒。
      这两个 rclone 都从内存里答，8 秒还没回 = VPS 真的忙不过来了 */
   const r = await linkRc(env, 'job/status', { jobid: id }, 8000);
@@ -14316,20 +15361,70 @@ async function linkJob(env, id, detail, lite) {
   }
   const s = r.data || {};
   const group = String(s.group || '') || 'job/' + id;
+  /* [928] 这边开的作业都带 tj 开头的组。跑成功了、组名是默认的 job/<号> = 一次普通调用：rclone 重启过，这个号从头数轮到了别人
+     （没成功的照旧把原话交出去：可能是面板那边开的） */
+  if (s.finished && s.success && s.group === 'job/' + id) {
+    /* 不带 key 的批量也是默认的组：传过、核对过东西的才是真作业 */
+    const q = await linkRc(env, 'core/stats', { group: group }, 8000), y = q.data || {};
+    if (q.ok && !(Number(y.bytes) || Number(y.transfers) || Number(y.checks) || Number(y.totalTransfers))) return { finished: true, success: false, missing: 1, error: 'job not found' };
+  }
   /* [911] lite（jobs 用）：跑完的作业不问统计 —— 调用方（改名 / 传输 / 批量收尾）跑完了只看 success / error，
      jobs 里每个跑完的作业省一次调用。单个 job 照旧回 bytes / total */
-  if (lite && s.finished && !detail) return { finished: true, success: !!s.success, error: s.error || '' };
+  let error = String(s.error || ''), halted = 0;
+  if (s.finished && !s.success && !linkWhy(error) && /cancell?ed/i.test(error)) {
+    const e = await tfHaltGet(env, id, group);
+    if (e) { error = e; halted = 1; }
+  }
+  const tag = w => (w ? Object.assign({}, w, halted ? { stopped: 1 } : {}) : {});
+  const done = s.finished && !s.success ? linkWhy(error) : null;
+  /* 半小时以前就结束的作业再问一遍，说明不了现在的流量（可能已经重置了），不记 */
+  const old = Date.now() - Date.parse(s.endTime || '') > TF_WAIT_MS;
+  if (done && done.code !== 'dst_full' && !halted && !old) await tfWaitSet(env, 'pikpak', done);
+  if (lite && s.finished && !detail) return Object.assign({ finished: true, success: !!s.success, error: error }, tag(done));
   const st = await linkRc(env, 'core/stats', { group: group }, 8000);
   /* [911] 统计没问到（job/status 问到了）：以前当成 0 字节回去，批量的进度一下掉回 0%（成员一起写成「传输到 Dropbox 0%」）。
      detail（批量那条）回 503，请求添加的「VPS 抖了：下一轮再问」；不带 detail 的不回 bytes / total / speed，
      老调用方的进度保持上一次的（看门狗只认字节数往上走） */
   if (!st.ok) {
     if (detail && !s.finished) return { error: '作业统计没问到：' + st.error, status: 503 };
-    return { finished: !!s.finished, success: !!s.success, error: s.error || '', group: group, stats: 0 };
+    return Object.assign({ finished: !!s.finished, success: !!s.success, error: error, group: group, stats: 0 }, tag(done));
   }
   const x = st.data || {};
-  const o = { finished: !!s.finished, success: !!s.success, error: s.error || '',
-              bytes: Number(x.bytes) || 0, total: Number(x.totalBytes) || 0, speed: Number(x.speed) || 0 };
+  let fin = !!s.finished, why = done, drain = 0;
+  if (!fin) {
+    why = linkWhy(x.lastError);
+    if (why) {
+      const tr = Array.isArray(x.transferring) ? x.transferring : [];
+      if (why.code !== 'dst_full') {
+        drain = tr.filter(t => Number(t.bytes) > 0).length;
+        await tfWaitSet(env, tr.some(t => String(t.srcFs || '').startsWith(linkCfg(env).webdav.replace(/:$/, ''))) ? 'webdav' : 'pikpak', why);
+      }
+      if (!drain && !(until && Date.now() > until)) {
+        const h = await linkRc(env, 'job/stop', { jobid: id }, 8000);
+        if (h.ok || (h.rc && /not found/i.test(h.error || ''))) {
+          fin = true; halted = 1; error = String(x.lastError);
+          await tfHaltSet(env, id, group, error);
+        }
+      }
+    }
+  } else if (!s.success && !why && (why = linkWhy(x.lastError)) && why.code !== 'dst_full' && !old) await tfWaitSet(env, 'pikpak', why);
+  const o = Object.assign({ finished: fin, success: !!s.success, error: error }, tag(why), drain ? { draining: drain } : {}, {
+              bytes: Number(x.bytes) || 0, total: Number(x.totalBytes) || 0, speed: Number(x.speed) || 0 });
+  /* [924] per：这个作业里每一项各传了多少字节（传完的、失败的、正在传的都算）——「单条最多下 3 倍」要按项封顶，批量作业只有总数不够。
+     rclone 只留最近 100 个传完的文件，满了带 itemsCut */
+  if (per) {
+    const q = await linkRc(env, 'core/transferred', { group: group }, 8000);
+    if (q.ok) {
+      const cc = linkCfg(env), by = {}, list = Array.isArray((q.data || {}).transferred) ? q.data.transferred : [];
+      list.concat(Array.isArray(x.transferring) ? x.transferring : []).forEach(t => {
+        if (!t || t.checked || (!t.srcFs && !group.startsWith('tjb/'))) return;
+        const w = linkWhich(t, cc), k = (w.sub ? w.sub + '/' : '') + w.item;
+        if (w.item) by[k] = (by[k] || 0) + (Number(t.bytes) || 0);
+      });
+      o.itemBytes = by;
+      if (list.length >= 100) o.itemsCut = 1;
+    }
+  }
   if (!detail) return o;
   const c = linkCfg(env), n = v => Number(v) || 0;
   return Object.assign(o, {
@@ -14635,7 +15730,498 @@ async function linkProbe(env, ids, group, until, asked) {
   return null;
 }
 
-async function linkApi(request, env, p) {
+/* ══════════════════ [925] 换 PikPak 账号 ══════════════════
+   控制台要能自己换（流量用完换备用账号），所以随时可能换、没有人看着。以前是直接拿新账号重建 pikpak: —— 登录失败时旧的已经删了，
+   两头都登不上；正在传的作业也不管。现在一步一步来，每一步做完把走到哪儿记进 KV（tf:swap；不记账号密码）：
+     login   新账号建在临时远端 cuven-pikpak-next 上（异步，密码只在这一次调用里）。登不上：删掉临时的，旧账号从头到尾没动过
+     probe   登上的是不是这个账号；从 auto 里挑最小的文件读一点，流量用完 / 要人机验证的不换（force: 1 照换）
+     stop    停掉所有作业，等它们真的停下（同一个账号重新登录的不用停）。停不下来：回 409 waiting，说清楚等哪几个，再问一次接着等
+     backup  现在的 pikpak: 抄一份到 cuven-pikpak-prev（都在 VPS 上的 rclone.conf 里，不经过 KV）
+     swap    用临时远端的登录结果重建 pikpak:（不再登录一次，免得又要验证码），清 rclone 的远端缓存，看一眼通不通
+     restore 不通：用备份退回旧账号
+     clean   删掉两个临时远端
+   config/create 会先把同名的整段删掉再写（rclone 源码 CreateRemote），旧令牌、root_folder_id、设备号跟着清掉；只有不属于账号的选项（回收站、
+   分块这些）抄过来。stop 开始到换完，copy / 改名 / 删除 / 核对一律回 503 switching，不会有作业拿着新账号去找旧账号的文件。
+   一次调用最多做 55 秒（剩的时间不够做下一步就先停在那儿）；没做完回 202，pikpak-auth-status 每问一次接着往下做。10 分钟还没走到 backup 就作废 */
+const PK_NEXT = 'cuven-pikpak-next', PK_PREV = 'cuven-pikpak-prev', WD_NEXT = 'cuven-webdav-next';
+const PK_SWAP_KEY = 'tf:swap', PK_SWAP_MS = 55000, PK_SWAP_TTL = 600000;
+const PK_KEEP = ['use_trash', 'trashed_only', 'no_media_link', 'hash_memory_limit', 'chunk_size', 'upload_cutoff', 'upload_concurrency', 'encoding', 'user_agent', 'description'];
+const PK_SWAP_BUSY = new Set(['stop', 'backup', 'swap', 'restore', 'clean']);
+const PK_GATED = new Set(['copy', 'batch-copy', 'rename', 'organize', 'check', 'verify', 'batch-verify', 'purge', 'batch-purge', 'pikpak-probe']);
+let PK_SWAP = null;                       // 没绑 KV 时只靠这一份
+async function pkSwapGet(env) {
+  if (!env.CFG) return PK_SWAP;
+  try { return JSON.parse(await env.CFG.get(PK_SWAP_KEY) || 'null'); } catch (e) { return PK_SWAP; }
+}
+async function pkSwapPut(env, st) {
+  PK_SWAP = st;
+  if (env.CFG) { try { await env.CFG.put(PK_SWAP_KEY, JSON.stringify(st), { expirationTtl: pkSwapOpen(st) ? 7 * 86400 : 3600 }); } catch (e) {} }
+}
+/** [928] 换了别的账号、刚换完 3 分钟以内：接着挡。请求添加一分钟看一次，换得快的话一次都碰不上，不知道换过 */
+const pkSwapJust = (env, st) => !!st && st.step === 'done' && !st.same && Date.now() - (st.ended || 0) < (env.PK_SWAP_HOLD_MS != null ? Number(env.PK_SWAP_HOLD_MS) : 180000);
+/** 还没走到头（不管过了多久）：要有人接着做。pkSwapLive 只管「现在能不能开始换另一个」 */
+const pkSwapOpen = st => !!st && st.step !== 'done' && st.step !== 'failed';
+const pkSwapLive = st => !!st && st.step !== 'done' && st.step !== 'failed'
+  && (Date.now() - st.at < PK_SWAP_TTL || ((st.step === 'swap' || st.step === 'restore' || st.step === 'clean') && Date.now() - st.at < 3 * PK_SWAP_TTL));
+const pkMask = u => { const v = String(u || ''); return v.includes('@') ? dbxMask(v) : v.length > 6 ? v.slice(0, 3) + '***' + v.slice(-2) : '***'; };
+const pkTag = async (env, t) => (await tfSign(env, 'pk.' + t)).slice(0, 16);
+/** 令牌是哪个账号的：PikPak 的 access token 是 JWT，sub 就是账号编号 */
+function pkSub(token) {
+  try { return String(JSON.parse(new TextDecoder().decode(unb64u(String(JSON.parse(token).access_token).split('.')[1].replace(/=+$/, '')))).sub || ''); }
+  catch (e) { return ''; }
+}
+const pkCfg = async (env, name) => { const r = await linkRc(env, 'config/get', { name: name }, 10000); return r.ok ? { ok: true, c: r.data || {} } : r; };
+/** 把一个远端的设置写成另一个（密码已经是混淆过的：noObscure，不再混淆一遍） */
+async function pkWrite(env, name, params) {
+  const p = Object.assign({}, params); delete p.type;
+  return linkRc(env, 'config/create', { name: name, type: 'pikpak', parameters: p, opt: { noObscure: true, nonInteractive: true } }, 20000);
+}
+async function pkDrop(env, wd) { await linkPool([PK_NEXT, PK_PREV].concat(wd ? WD_NEXT : []), 3, n => linkRc(env, 'config/delete', { name: n }, 8000)); }
+/** 登录为什么不成：只归类，不带 rclone 的原话（里面可能有账号） */
+function pkLoginWhy(t) {
+  if (PK_PROBE_VERIFY.test(t) && !/unauthenticated|re-?login/i.test(t)) return { code: 'pk_verify', error: 'PikPak 要人机验证：用这个账号在 App 或网页上登录一次，过一会儿再换' };
+  if (/invalid_account_or_password|account_or_password|invalid.{0,20}password|invalid_argument|user.{0,20}not.{0,10}(found|exist)|unauthenticated/i.test(t)) return { code: 'auth', error: '账号或密码不对' };
+  if (/too_many|too many|frequen|rate.?limit/i.test(t)) return { code: 'pk_busy', error: 'PikPak 说登录太频繁，过一会儿再换' };
+  return { code: 'other', error: 'PikPak 登录没成（网络，或者 PikPak 那头的问题），过一会儿再换' };
+}
+
+/** 从 PikPak 读最多 2 MB 到内存（不落盘、不写 Dropbox），看现在下不下得动。[920] 的 pikpak-probe 和 [925] 换账号共用。
+    回 { ok, bytes } / { ok: 0, verify } / { ok: 0, code: 'pk_traffic' … } / { ok: 0, error }；连不上 rclone 回 { fail } */
+async function pkRead(env, fs, name) {
+  const t0 = Date.now(), group = 'tjp/' + t0, mem = ':memory:cuven-pkprobe', key = 'probe-' + t0;
+  const r = await linkRc(env, 'operations/copyfile', { srcFs: fs, srcRemote: name, dstFs: mem, dstRemote: key, _async: true, _group: group,
+                                                       _config: { MaxTransfer: '2M', CutoffMode: 'hard', LowLevelRetries: 1, Retries: 1 } }, 15000);
+  if (!r.ok) return r.rc ? Object.assign({ ok: 0, error: String(r.error || '').slice(0, 300) }, linkWhy(r.error), PK_PROBE_VERIFY.test(r.error || '') ? { verify: 1, code: 'pk_verify' } : {}) : { ok: 0, fail: r, error: r.error };
+  const id = (r.data || {}).jobid;
+  const wait = Math.max(10, Number(env.LINK_PROBE_WAIT_MS) || 20000), until = Date.now() + wait;
+  let s = null;
+  do {
+    await new Promise(res => setTimeout(res, Math.min(1500, wait)));
+    const q = await linkRc(env, 'job/status', { jobid: id }, 8000);
+    if (q.ok) s = q.data || {};
+  } while (!(s && s.finished) && Date.now() < until);
+  const st = await linkRc(env, 'core/stats', { group: group }, 8000);
+  const bytes = st.ok ? Number((st.data || {}).bytes) || 0 : 0;
+  /* 20 秒还没读完 2 MB（被限速）：停掉；读到了字节就算能下载。读完的小文件在内存里，删掉；统计组也删掉 */
+  const tidy = [linkRc(env, 'operations/deletefile', { fs: mem, remote: key }, 5000), linkRc(env, 'core/stats-delete', { group: group }, 5000)];
+  if (!(s && s.finished)) tidy.push(linkRc(env, 'job/stop', { jobid: id }, 5000));
+  await Promise.all(tidy);
+  const e = String((s && s.error) || '');
+  if ((s && s.success) || /max transfer limit reached/i.test(e) || bytes > 0) return { ok: 1, bytes: bytes };
+  /* [923] 下载流量用完了：不是要人机验证，也不是没探成 —— 等重置 */
+  if (PK_PROBE_VERIFY.test(e)) return { ok: 0, verify: 1, code: 'pk_verify', error: e.slice(0, 300) };
+  const why = linkWhy(e);
+  if (why) return Object.assign({ ok: 0, error: e.slice(0, 300) }, why);
+  return { ok: 0, error: (e || (s ? '20 秒一个字节都没读到' : '作业状态没问到')).slice(0, 300) };
+}
+
+/** 停掉现在在跑的作业，等它们真的停下。回还没停的（[] = 停干净了），问不出来回 { error, status }。
+    skip：换账号自己的那个登录作业，不停。
+    rclone 1.72 起 job/list 有 runningIds：挨个停、挨个问；老的认统计组：正在传的 + 最近 20 个 tj 开头的（还在列目录的也停得到） */
+async function linkQuiet(env, until, skip) {
+  const ints = a => Array.from(new Set((a || []).map(x => parseInt(x, 10)).filter(x => x > 0)));
+  let left = [];
+  for (let round = 0; round < 3; round++) {
+    const jl = await linkRc(env, 'job/list', {}, 10000);
+    if (!jl.ok) return { error: jl.error, status: jl.status };
+    if (Array.isArray((jl.data || {}).runningIds)) {
+      left = ints(jl.data.runningIds).filter(x => x !== jl.rcid && x !== skip).slice(0, LINK_STOP_MAX);
+      if (!left.length) return [];
+      await linkPool(left, 4, id => linkRc(env, 'job/stop', { jobid: id }, 8000));
+      for (let k = 0; left.length && k < 6 && Date.now() < until; k++) {
+        if (k) await new Promise(res => setTimeout(res, Math.min(1500, Math.max(10, until - Date.now()))));
+        const st = await linkPool(left, 4, id => linkRc(env, 'job/status', { jobid: id }, 6000));
+        left = left.filter((id, i) => !(st[i].ok ? (st[i].data || {}).finished : st[i].rc && /not found/i.test(st[i].error || '')));
+      }
+      if (left.length) return left.map(id => '作业 ' + id);
+      continue;                          // 停的这一会儿可能又开了新的：再看一遍
+    }
+    const [G, S] = await Promise.all([linkRc(env, 'core/group-list', {}, 10000), linkRc(env, 'core/stats', {}, 10000)]);
+    if (!G.ok || !S.ok) return { error: (G.ok ? S : G).error, status: (G.ok ? S : G).status };
+    const busy = x => Array.from(new Set(((x.data || {}).transferring || []).map(t => String((t && t.group) || '')).filter(Boolean)));
+    const mine = ((G.data || {}).groups || []).map(String).filter(g => /^tj[bcpr]\//.test(g)).slice(-20);
+    await linkPool(Array.from(new Set(busy(S).concat(mine))), 4, g => linkRc(env, 'job/stopgroup', { group: g }, 8000));
+    for (let k = 0; k < 6; k++) {
+      const q = await linkRc(env, 'core/stats', {}, 8000);
+      if (!q.ok) return { error: q.error, status: q.status };
+      left = ((q.data || {}).transferring || []).map(t => String((t && t.name) || '').split('/').pop().slice(0, 60));
+      if (!left.length) return [];
+      if (Date.now() >= until) break;
+      await new Promise(res => setTimeout(res, Math.min(1500, Math.max(10, until - Date.now()))));
+    }
+    return left;
+  }
+  return left;
+}
+
+/** 往下走，直到做完、失败、要等，或者到点。每一步都可以重来（上一次做到一半断了，再问一次从这一步重做） */
+async function pkSwapRun(env, st, until) {
+  const c = linkCfg(env), main = c.pikpak.slice(0, -1), nextFs = PK_NEXT + ':';
+  const save = async (step) => { st.step = step; st.lease = Date.now() + 40000; await pkSwapPut(env, st); };
+  const end = async (o) => { delete st.waiting; Object.assign(st, o, { ended: Date.now(), lease: 0 }); await pkSwapPut(env, st); };
+  const giveUp = async (o) => { await pkDrop(env, st.wd); await end(Object.assign({ step: 'failed', kept: 1 }, o)); };
+  const seen = async (fs) => {
+    const r = await linkRc(env, 'operations/stat', { fs: fs, remote: c.auto, opt: { noModTime: true, noMimeType: true } }, 15000);
+    return r.ok ? { ok: 1, id: String(((r.data || {}).item || {}).ID || ''), has: (r.data || {}).item ? 1 : 0 } : { ok: 0, error: String(r.error || '') };
+  };
+  const need = { probe: 25000, stop: 8000, backup: 8000, swap: 15000, restore: 15000, clean: 15000 };
+  for (let first = st.step; ;) {
+    if (st.step === 'done' || st.step === 'failed') return st;
+    if (Date.now() + (st.step === first ? 0 : need[st.step] || 0) >= until) { st.lease = 0; await pkSwapPut(env, st); return st; }
+    if (['login', 'probe', 'stop'].includes(st.step) && Date.now() - st.at > 3 * PK_SWAP_TTL) {      // [929] 隔得太久：不再突然把作业停掉去换
+      await giveUp({ code: st.waiting ? 'busy' : 'other', error: '半小时没换成（' + (st.waiting ? '作业停不下来：' + st.waiting.join('、') : '停在 ' + st.step) + '），还是原来的账号' });
+      return st;
+    }
+    /* [927] 手里的状态可能是旧的（KV 别处写的最多晚一分钟看到），也可能别人刚做完：临时远端已经没了、pikpak: 已经是新账号 = 换好了，只剩收尾。
+       不看这一眼，拿着「该换了」去抄一个不存在的临时远端，会把好好的 pikpak: 写空 */
+    if (st.step === 'probe' || st.step === 'stop' || st.step === 'backup' || st.step === 'swap') {
+      const [n, m] = await Promise.all([pkCfg(env, PK_NEXT), pkCfg(env, main)]);
+      if (!n.ok || !m.ok) { st.lease = 0; await pkSwapPut(env, st); return st; }
+      if (!n.c.token) {
+        if (m.c.token && await pkTag(env, String(m.c.user || '').toLowerCase()) === st.tag) { await save('clean'); continue; }
+        if (st.step === 'swap' && st.backup && !m.c.token) { await save('restore'); continue; }
+        await giveUp({ code: 'other', error: '登录好的新账号不见了（rclone 重装过？），没有换，再来一次' }); return st;
+      }
+    }
+    if (st.step === 'login') {
+      const q = await linkRc(env, 'job/status', { jobid: st.job }, 8000);
+      const x = q.data || {};
+      if (q.ok && x.finished) {
+        if (x.success) { await save('probe'); continue; }
+        await tfNote(env, 'config/create', 422, 'PikPak 远端重建失败');
+        await giveUp(pkLoginWhy(String(x.error || ''))); return st;
+      }
+      if (!q.ok && q.rc) { await giveUp({ code: 'other', error: '登录到一半 rclone 重启了，再换一次' }); return st; }
+      if (Date.now() - st.at > 120000) { await giveUp({ code: 'other', error: 'PikPak 两分钟没回登录结果，过一会儿再换' }); return st; }
+      await new Promise(res => setTimeout(res, Math.min(1000, Math.max(10, until - Date.now()))));
+      continue;
+    }
+    if (st.step === 'probe') {
+      const [n, a] = await Promise.all([pkCfg(env, PK_NEXT), seen(nextFs)]);
+      if (!n.ok || !a.ok) {
+        if (!n.ok && !n.rc) { st.lease = 0; await pkSwapPut(env, st); return st; }              // VPS 抖了：下次再问接着做
+        await giveUp(a.ok ? { code: 'other', error: '读不到刚登录的结果，再换一次' } : Object.assign(pkLoginWhy(a.error), { error: '登上了，但读不了网盘：' + pkLoginWhy(a.error).error })); return st;
+      }
+      const sub = pkSub(n.c.token);
+      if (!n.c.token || await pkTag(env, String(n.c.user || '').toLowerCase()) !== st.tag) { await giveUp({ code: 'other', error: '登上的不是要换的这个账号，没有换' }); return st; }
+      st.uid = sub ? await pkTag(env, sub) : '';
+      if (!a.has && st.mkauto) {
+        const mk = await linkRc(env, 'operations/mkdir', { fs: nextFs, remote: c.auto }, 15000);
+        if (mk.ok) Object.assign(a, await seen(nextFs));
+      }
+      st.autoId = a.id; st.auto = a.has;
+      const f = a.has ? await linkFiles(env, nextFs + c.auto, null, 12000).then(l => l.filter(x => x.size > 0).sort((p, q) => p.size - q.size)[0], () => null) : null;
+      const pr = f ? await pkRead(env, nextFs + c.auto, f.path) : { ok: null, why: 'auto 里没有文件，没法试' };
+      st.probe = { ok: pr.ok, bytes: pr.bytes, code: pr.code || (pr.verify ? 'pk_verify' : undefined), used: pr.used, limit: pr.limit, why: pr.why || (pr.ok === 0 ? '没读到' : undefined) };
+      if (st.probe.code && !st.force) {
+        await giveUp(st.probe.code === 'pk_traffic' ? { code: 'pk_traffic', used: pr.used, limit: pr.limit, error: '这个账号的下载流量也用完了，没有换' }
+                                                    : { code: 'pk_verify', error: '这个账号登得上，但下载要人机验证，没有换：先在 App 或网页上登录一次' }); return st;
+      }
+      const old = await pkCfg(env, main);
+      st.same = old.ok && String(old.c.user || '').toLowerCase() === String(n.c.user || '').toLowerCase() ? 1 : 0;
+      await save(st.same ? 'backup' : 'stop'); continue;
+    }
+    if (st.step === 'stop') {
+      const left = await linkQuiet(env, Math.min(until, Date.now() + 20000), st.job);
+      if (Array.isArray(left) && !left.length) { delete st.waiting; await save('backup'); continue; }
+      st.waiting = Array.isArray(left) ? left.slice(0, 10) : ['VPS 没回（' + String(left.error || '').slice(0, 80) + '）'];
+      /* [929] 先看停没停，再看过没过期：以前倒过来，作业第 7 分钟就停了、第 11 分钟才有人问，照样作废 */
+      if (Date.now() - st.at > PK_SWAP_TTL) { await giveUp({ code: 'busy', error: '10 分钟没换成（作业停不下来：' + st.waiting.join('、') + '），还是原来的账号' }); return st; }
+      st.lease = 0; await pkSwapPut(env, st); return st;
+    }
+    if (st.step === 'backup') {
+      /* 上一次其实已经换过去了、只是没记下来：pikpak: 已经是新账号，这时候再抄就把备份盖掉了 */
+      const [m, n, b] = await Promise.all([pkCfg(env, main), pkCfg(env, PK_NEXT), pkCfg(env, PK_PREV)]);
+      const wrote = m.ok && n.ok && b.ok && b.c.token && m.c.token && m.c.token === n.c.token;
+      if (!m.ok) { st.lease = 0; await pkSwapPut(env, st); return st; }
+      if (!wrote) {
+        const v = await tfSrc(env, true);              // [928] 上一次认 WebDAV 的空文件夹还在旧账号上：趁还没换先删
+        if (v && v.mark) { await linkRc(env, 'operations/rmdir', { fs: c.pikpak, remote: v.mark }, 8000); await tfSrcPut(env, { use: 'pikpak', next: Date.now() + 60000 }); }
+      }
+      if (!wrote && m.c.user) {
+        const w = await pkWrite(env, PK_PREV, m.c);
+        if (!w.ok) { await giveUp({ code: 'other', error: '备份旧账号没成，没有换' }); return st; }
+        st.backup = 1;
+      }
+      await save('swap'); continue;
+    }
+    if (st.step === 'swap') {
+      const [n, b] = await Promise.all([pkCfg(env, PK_NEXT), pkCfg(env, PK_PREV)]);
+      if (!n.ok) { st.lease = 0; await pkSwapPut(env, st); return st; }
+      const p = { user: n.c.user, pass: n.c.pass, token: n.c.token };
+      for (const k of ['device_id', 'captcha_token']) if (n.c[k]) p[k] = n.c[k];
+      for (const k of PK_KEEP) if (b.ok && b.c[k] != null && b.c[k] !== '') p[k] = b.c[k];
+      const w = await pkWrite(env, main, p);
+      /* rclone 缓存着用旧账号建的远端：清掉（老的 rclone 没有 fscache/clear，不管结果） */
+      await linkRc(env, 'fscache/clear', {}, 5000);
+      const v = w.ok ? await seen(c.pikpak) : { ok: 0 };
+      await save(v.ok ? 'clean' : st.backup ? 'restore' : 'failed');
+      if (!v.ok && !st.backup) { await pkDrop(env, st.wd); await end({ step: 'failed', code: 'other', error: '新账号写进去以后读不了，原来也没有账号可以退回' }); return st; }
+      continue;
+    }
+    if (st.step === 'restore') {
+      const b = await pkCfg(env, PK_PREV);
+      if (b.ok && !b.c.user) {
+        /* 备份没了：别人已经退回去 / 换好了，或者真的没有可退的 */
+        const m = await pkCfg(env, main), v = m.ok && m.c.token ? await seen(c.pikpak) : { ok: 0 };
+        if (v.ok && await pkTag(env, String(m.c.user || '').toLowerCase()) === st.tag) { await save('clean'); continue; }
+        await giveUp(v.ok ? { code: 'other', error: '新账号没换成，已经退回原来的账号', restored: 1 } : { code: 'other', kept: 0, error: '新账号没换成，旧账号的备份也不在了：要重新登录一次 PikPak' }); return st;
+      }
+      const w = b.ok ? await pkWrite(env, main, b.c) : { ok: false };
+      if (!w.ok) { st.lease = 0; st.error = '新账号没换成，旧账号还没退回去：再问一次接着退'; await pkSwapPut(env, st); return st; }
+      await linkRc(env, 'fscache/clear', {}, 5000);
+      await giveUp({ code: 'other', error: '新账号换上去以后读不了，已经退回原来的账号', restored: 1 }); return st;
+    }
+    if (st.step === 'clean') {
+      const [m, a, d] = await Promise.all([pkCfg(env, main), seen(c.pikpak), pkWebdavFix(env, st, c)]);
+      await pkDrop(env, st.wd);
+      if (!(st.probe && st.probe.code)) { await tfWaitSet(env, 'pikpak', null); await tfWaitSet(env, 'webdav', null); }
+      const sub = m.ok ? pkSub(m.c.token) : '';
+      const match = m.ok && await pkTag(env, String(m.c.user || '').toLowerCase()) === st.tag && (!st.uid || await pkTag(env, sub) === st.uid) ? 1 : 0;
+      await end({ step: 'done', match: match, clean: m.ok && !m.c.root_folder_id ? 1 : 0, webdav: d, src: await tfSrcView(env, c),
+                  autoId: a.id || st.autoId || '', auto: a.ok ? a.has : st.auto });
+      return st;
+    }
+    await giveUp({ code: 'other', error: '走到了认不得的一步，没有换' }); return st;
+  }
+}
+/* [927] 默认来源 + WebDAV 是不是同一个账号。平常从 webdav: 拿，KV 里没有 tf:src。换了账号以后记成
+     { use: 'pikpak', mark, markAt, wd, other?, next }
+   在 pikpak: 的根目录建一个随机名字的空文件夹（mark；不建在 auto 里，请求添加和片库都看不见它），从 webdav: 找它：
+     看见了 = 同一个账号，删掉文件夹、切回 webdav:。WebDAV 的列表有缓存，没看见先不下结论：每 2 分钟看一次，这期间都走原生
+     半小时还没看见 = 不是同一个（other）。之后 WebDAV 换了用户名、或者过了一天，再从头认一次；WebDAV 出错的不算「没看见」
+   以前比两边 auto 的文件名：两个账号里放着大半同名的东西就判错（请求添加会在新账号上重推，几天后正是这样）。
+   WebDAV 的用户名是单独生成的，和账号对不上；大小、时间两个后端给的也不一样，都不能用来认 */
+const TF_SRC_KEY = 'tf:src', WD_LAG = 30 * 60000;
+let TF_SRC = { at: 0, v: null };
+async function tfSrc(env, fresh) {
+  if (env.CFG && (fresh || Date.now() - TF_SRC.at > 15000)) {
+    try { TF_SRC = { at: Date.now(), v: JSON.parse(await env.CFG.get(TF_SRC_KEY) || 'null') }; } catch (e) {}
+  }
+  return TF_SRC.v;
+}
+async function tfSrcPut(env, v) {
+  TF_SRC = { at: Date.now(), v };
+  if (env.CFG) { try { if (v) await env.CFG.put(TF_SRC_KEY, JSON.stringify(v)); else await env.CFG.delete(TF_SRC_KEY); } catch (e) {} }
+}
+const wdName = c => (/^[A-Za-z0-9_\-]{1,40}:$/.test(c.webdav) && c.webdav !== c.pikpak ? c.webdav.slice(0, -1) : '');
+/** 认一步。回 { same: 1 / 0 / null }；不在认（来源就是 webdav:）回 null */
+async function wdStep(env, c) {
+  const v = Object.assign({}, await tfSrc(env, true));
+  if (v.use !== 'pikpak' || !wdName(c)) return null;
+  if (v.next > Date.now()) return { same: v.other ? 0 : null };                       // 等着调用的这一会儿，别人刚看过
+  const rm = n => linkRc(env, 'operations/rmdir', { fs: c.pikpak, remote: n }, 10000);
+  const w = await pkCfg(env, wdName(c));
+  const tag = w.ok ? await pkTag(env, 'wd.' + String(w.c.user || '').toLowerCase()) : v.wd;
+  if (v.mark && w.ok && v.wd && tag !== v.wd) { await rm(v.mark); delete v.mark; }                    // 认到一半 WebDAV 换了账号：从头认
+  if (v.other && (tag !== v.wd || Date.now() - v.other > 86400000)) { delete v.other; delete v.mark; }
+  v.wd = tag;
+  if (v.other) { await tfSrcPut(env, Object.assign(v, { next: Date.now() + 600000 })); return { same: 0 }; }
+  if (!v.mark && await tfWaitGate(env, 'pikpak').then(g => g && g.code === 'pk_verify')) { await tfSrcPut(env, Object.assign(v, { next: Date.now() + 600000 })); return { same: null }; }   // 正被人机验证拦着：不去撞
+  if (!v.mark) {
+    const name = 'cuven-check-' + b64u(crypto.getRandomValues(new Uint8Array(9))).replace(/[-_]/g, 'x');
+    const mk = await linkRc(env, 'operations/mkdir', { fs: c.pikpak, remote: name }, 15000);
+    if (!mk.ok) { await tfSrcPut(env, Object.assign(v, { next: Date.now() + 600000 })); return { same: null }; }
+    v.mark = name; v.markAt = Date.now();
+    await tfSrcPut(env, Object.assign(v, { next: Date.now() + 5000 }));
+  }
+  const r = await linkRc(env, 'operations/stat', { fs: c.webdav, remote: v.mark, opt: { noModTime: true, noMimeType: true } }, 12000);
+  if (r.ok && (r.data || {}).item) { await tfSrcPut(env, null); await rm(v.mark); return { same: 1 }; }
+  const miss = r.ok || (r.rc && /not found|doesn't exist/i.test(r.error || ''));
+  if (miss) {
+    /* [929] 没看见：先看原生那边文件夹还在不在。不在 = 别处（控制台连着问 ping、stats，两边都在后台认）已经认完、删掉了，
+       这时候把手里的旧状态写回去，就把人家切回的 webdav: 盖掉了 */
+    const own = await linkRc(env, 'operations/stat', { fs: c.pikpak, remote: v.mark, opt: { noModTime: true, noMimeType: true } }, 12000);
+    if (!own.ok) return { same: null, ok: 0 };
+    if (!(own.data || {}).item) {
+      const n = await tfSrc(env, true);
+      if (n && n.mark === v.mark) { delete v.mark; await tfSrcPut(env, Object.assign(v, { next: 0 })); }      // 状态没人动过、文件夹却没了（被人删了）：重新建一个
+      return { same: n ? n.other ? 0 : null : 1 };
+    }
+  }
+  if (miss && Date.now() - v.markAt > WD_LAG) {
+    await rm(v.mark); delete v.mark;
+    await tfSrcPut(env, Object.assign(v, { other: Date.now(), next: Date.now() + 600000 }));
+    return { same: 0 };
+  }
+  await tfSrcPut(env, Object.assign(v, { next: Date.now() + (miss ? 120000 : 600000) }));
+  return { same: null, ok: miss ? 1 : 0 };
+}
+/** 现在传输默认从哪边拿：{ source, sourceWhy?, webdavIs? }；webdavIs = checking（在认）/ other（不是同一个账号） */
+async function tfSrcView(env, c) {
+  if (c.webdav === c.pikpak) return { source: 'pikpak', sourceWhy: '传输设置里来源填的就是原生远端' };
+  const v = await tfSrc(env);
+  if (!v || v.use !== 'pikpak') return { source: 'webdav' };
+  return v.other ? { source: 'pikpak', webdavIs: 'other', sourceWhy: 'WebDAV 还连着别的 PikPak 账号，从原生接口拿' }
+                 : { source: 'pikpak', webdavIs: 'checking', sourceWhy: '刚换过 PikPak 账号，正在认 WebDAV 是不是同一个（最多半小时），先从原生接口拿' };
+}
+/** 调用方要的来源 → 真正用的 */
+async function linkSrc(env, c, want) {
+  if (want === 'pikpak' || c.webdav === c.pikpak) return 'pikpak';
+  const v = await tfSrc(env);
+  return v && v.use === 'pikpak' ? 'pikpak' : 'webdav';
+}
+/** [926] 换完账号：webdav: 怎么办。给了新的 WebDAV 账号密码（先写在 cuven-webdav-next 上）：连得上就换过去。然后开始认是不是同一个账号。
+    回 { ok, same, user（打码）, uid, rebuilt?, error? } */
+async function pkWebdavFix(env, st, c) {
+  const wn = wdName(c), out = {};
+  if (wn && st.wd) {
+    const [n, o] = await Promise.all([pkCfg(env, WD_NEXT), pkCfg(env, wn)]);
+    if (n.ok && n.c.user && o.ok) {
+      const t = await linkRc(env, 'operations/list', { fs: WD_NEXT + ':', remote: '', opt: { noModTime: true, noMimeType: true } }, 12000);
+      const put = p => { const q = Object.assign({}, p); delete q.type; return linkRc(env, 'config/create', { name: wn, type: 'webdav', parameters: q, opt: { noObscure: true, nonInteractive: true } }, 15000); };
+      if (!t.ok) out.error = '给的 WebDAV 账号连不上，没有换';
+      else if ((await put(n.c)).ok) out.rebuilt = 1;
+      else { await put(o.c); out.error = 'WebDAV 远端没写成，还是原来的'; }
+      await linkRc(env, 'fscache/clear', {}, 5000);
+    }
+  }
+  if (!wn) return Object.assign(out, { ok: 1, same: c.webdav === c.pikpak ? 1 : null });
+  const w = await pkCfg(env, wn);
+  if (w.ok && w.c.user) Object.assign(out, { user: pkMask(w.c.user), uid: await pkTag(env, 'wd.' + String(w.c.user).toLowerCase()) });
+  /* 同一个账号重新登录、WebDAV 也没换：来源不动 */
+  if (st.same && !out.rebuilt) { const v = await tfSrc(env, true); return Object.assign(out, { ok: 1, same: v && v.use === 'pikpak' ? (v.other ? 0 : null) : 1 }); }
+  const old = await tfSrc(env, true);
+  if (old && old.mark) await linkRc(env, 'operations/rmdir', { fs: c.pikpak, remote: old.mark }, 8000);      // 上一次没认完的（在别的账号里就删不到，是个空文件夹）
+  await tfSrcPut(env, { use: 'pikpak', next: 0 });
+  const r = await wdStep(env, c) || { same: null };
+  return Object.assign({ ok: r.ok === 0 ? 0 : 1, same: r.same }, out);
+}
+/* [927] 顺手照看：没有定时任务，也不能指望换账号的那一头一直在问（控制台可能正好重启）。平常每几分钟就有人调的接口，
+   答完以后在后台接着做一步（waitUntil，最多 25 秒）：没换完的账号接着换，没认完的 WebDAV 接着认。同一时间只有一个在做（lease / next） */
+const LINK_TEND = new Set(['ping', 'about', 'now', 'health', 'stats', 'config', 'mem', 'jobs', 'job', 'copy', 'batch-copy', 'exists', 'verify', 'batch-verify']);
+async function linkTend(env) {
+  try {
+    const st = await pkSwapGet(env);
+    if (pkSwapOpen(st)) {
+      if (!(st.lease > Date.now())) { st.lease = Date.now() + 40000; await pkSwapPut(env, st); await pkSwapRun(env, st, Date.now() + 25000); }
+      return;
+    }
+    /* [932] 重新授权换到一半没人管了（lease 过了半小时）：清掉临时远端 */
+    const ds = await dbxSwapGet(env);
+    if (ds && ds.step !== 'done' && ds.step !== 'failed' && Date.now() > ds.lease + DBX_TMP_MS) { await dbxTidy(env); if (ds.step !== 'swap') await dbxSwapPut(env, ds, 'failed'); }
+    const v = await tfSrc(env);
+    if (v && v.use === 'pikpak' && !(v.next > Date.now())) await wdStep(env, linkCfg(env));
+  } catch (e) {}
+}
+const PK_STEP = { login: '正在登录新账号', probe: '正在试新账号能不能下载', stop: '正在停旧账号的作业', backup: '正在换过去', swap: '正在换过去', restore: '没换成，正在退回旧账号', clean: '正在收尾' };
+/** 给调用方看的：state = done / switching / waiting / failed */
+function pkSwapView(st, remote) {
+  if (!st) return { state: 'none' };
+  const o = { state: st.step === 'done' || st.step === 'failed' ? st.step : st.waiting ? 'waiting' : 'switching', id: st.id, step: st.step, remote: remote,
+              account: { user: st.mask, uid: st.uid || '', same: st.same, match: st.match }, probe: st.probe, ms: (st.ended || Date.now()) - st.at };
+  if (o.state === 'done') {
+    const ok = st.auto ? 1 : 0;
+    return Object.assign({ ok: ok }, o, { autoId: st.autoId || '', clean: st.clean, webdav: st.webdav }, st.src, { error: ok ? undefined : linkCfgAutoMissing });
+  }
+  if (o.state === 'failed') return Object.assign({ ok: 0 }, o, { code: st.code, error: st.error, used: st.used, limit: st.limit, kept: st.kept, restored: st.restored });
+  if (o.state === 'waiting') return Object.assign({ ok: 0 }, o, { code: 'busy', waiting: st.waiting, retry: 1, error: '旧账号的作业还没停下来：' + st.waiting.join('、') + '。还没换，再问一次接着等' });
+  return Object.assign({ ok: 0, retry: 1 }, o, { error: st.error || '在换 PikPak 账号：' + (PK_STEP[st.step] || st.step) });
+}
+const linkCfgAutoMissing = '换好了，但这个账号里 auto 文件夹不在（账号不对，或者还没建）';
+
+/* ══════════════════ [925] VPS 自查 ══════════════════
+   没有人盯一个月，机器上会坏的几样，一次看完：磁盘（rclone 传输不落盘，写磁盘的只有它自己的日志）、内存、是不是反复重启、连不连得上。
+   能自己处理的当场处理（垃圾回收、内存软上限），要人动手的写进 todo：{ code, say }。只读，不删 VPS 上的任何文件 */
+/* [933] 日志：一共多大、多久写满、要不要人管（以前只看 panel.log 一个文件、过 1 GB 就叫人）。
+   · rclone 1.71.0 – 1.72.0 有个毛病：没设 --log-file-max-size（-1）时本该一直写一个文件，却每 100 MB 切一份 panel-<时间>.log，
+     旧的一份都不删。只看 panel.log 的话永远不到 100 MB，盘却在满。所以 panel 开头的全算
+   · 多久写满：每 6 小时记一次大小（KV，只有数字），只加变大的部分（截断过的不倒扣），看够 12 小时才算
+   · 半年以上才写满的不叫人；自动截断装了没有看 /etc/logrotate.d/cuven-panel 在不在
+   · 级别只看不改：rclone 的 options/set 能当场改 LogLevel，但 INFO 每传完一个文件才写一行，写得多的是出错那些行，降到 NOTICE 照样有 ——
+     省不下多少，出事时却少了线索。要不要远程改由站长定 */
+async function tfLogs(env, L, R, O, disk) {
+  if (!L.ok) return null;
+  const fs = ((L.data || {}).list || []).filter(f => f && !f.IsDir && /^panel.*\.log/.test(String(f.Name || '')));
+  if (!fs.length) return null;
+  const out = { bytes: fs.reduce((s, f) => s + (Number(f.Size) || 0), 0), files: fs.length };
+  if (R.ok) out.rotate = (R.data || {}).item ? 1 : 0;
+  const lv = O.ok ? ((O.data || {}).main || {}).LogLevel : null;                // 回的是名字；万一是数字，照源码里的顺序（6 = INFO，7 = DEBUG）。别的设置不看
+  if (lv != null) out.level = typeof lv === 'number' ? ({ 3: 'ERROR', 4: 'WARNING', 5: 'NOTICE', 6: 'INFO', 7: 'DEBUG' })[lv] || String(lv) : String(lv).slice(0, 12).toUpperCase();
+  let h = []; if (env.CFG) { try { const v = JSON.parse(await env.CFG.get('tf:logs') || '[]'); if (Array.isArray(v)) h = v; } catch (e) {} }
+  h = h.filter(x => Date.now() - x.at < 14 * 86400000);
+  const last = h[h.length - 1];
+  const all = h.concat({ at: Date.now(), b: out.bytes });
+  if (!last || Date.now() - last.at >= 6 * 3600000) { if (env.CFG) { try { await env.CFG.put('tf:logs', JSON.stringify(all.slice(-60)), { expirationTtl: 15 * 86400 }); } catch (e) {} } }
+  const span = all[all.length - 1].at - all[0].at;
+  if (span >= 12 * 3600000) {
+    let up = 0; for (let i = 1; i < all.length; i++) up += Math.max(0, all[i].b - all[i - 1].b);
+    out.perDay = Math.round(up / span * 86400000);
+    if (disk && out.perDay > 0) out.days = Math.min(9999, Math.floor(disk.free / out.perDay));
+  }
+  const slow = out.perDay != null && (out.days == null || out.days > 180);
+  /* 装了自动截断的每天才看一次，一天内长过头是正常的：过 1 GB 才算没管住 */
+  if (out.rotate === 1 ? out.bytes > 1024 ** 3 : !slow && (out.bytes > 1024 ** 3 || out.days != null && out.days <= 60)) out.need = 1;
+  return out;
+}
+async function tfHealth(env) {
+  const [V, S, M, D, L, R, O] = await linkPool([['core/version'], ['core/stats'], ['core/memstats'], ['operations/about', { fs: '/' }],
+    /* [933] 只问 panel 开头的日志，别的文件名不看 */
+    ['operations/list', { fs: '/root', remote: '', _filter: { IncludeRule: ['/panel*.log*'] }, opt: { filesOnly: true, noMimeType: true } }],
+    ['operations/stat', { fs: '/etc/logrotate.d', remote: 'cuven-panel' }],
+    ['options/get', { blocks: 'main' }]], 4, q => linkRc(env, q[0], q[1] || {}, 12000));
+  const todo = [], did = [];
+  if (!V.ok) return { ok: 0, error: V.error, code: 'vps_down', status: V.status,
+    todo: [{ code: 'vps_down', say: 'VPS 上的 rclone 没回应。systemd 会自己拉起它，等两分钟再看；一直不回就到云厂商那边重启机器，再不行在面板「诊断与自修复」里照着做' }] };
+  const c = linkCfg(env), mem = (c.mem || TF_MEM_DEF) * 1048576, d = (M.ok && M.data) || {};
+  const busy = S.ok && Array.isArray((S.data || {}).transferring) ? S.data.transferring.length : 0;
+  const out = { ok: 1, version: (V.data || {}).version || '', busy: busy };
+  if (Number(d.Sys) > 0) {
+    const rc = Number(d.Sys) - (Number(d.HeapReleased) || 0);
+    const m = await tfMemSet(env, (rc + (busy * 8 + 200) * 1048576) / mem * 100, false);
+    out.mem = { total: mem, rclone: rc, pct: m.pct, hot: m.hot, real: m.real };
+    await tfSoft(env); did.push('memlimit');
+    if (m.pct > 80 && (await linkRc(env, 'core/gc', {}, 10000)).ok) did.push('gc');
+  }
+  const r = D.ok ? tfRoom(D.data) : null;
+  out.disk = r && !r.unknown ? { total: r.total, free: r.free } : null;
+  out.log = await tfLogs(env, L, R, O, out.disk);
+  if (out.disk && (out.disk.free < 1024 ** 3 || out.disk.free < out.disk.total * 0.05))
+    todo.push({ code: 'disk', say: 'VPS 磁盘只剩 ' + linkGb(out.disk.free) + (out.log && out.log.bytes > 5e8 ? '，其中 rclone 的日志占 ' + linkGb(out.log.bytes) : '') + '。写满以后 rclone 存不了续期的令牌，两边网盘会陆续登不上' });
+  else if (out.log && out.log.need) todo.push({ code: 'log', say: 'rclone 的日志有 ' + linkGb(out.log.bytes) + '（' + out.log.files + ' 个文件）'
+    + (out.log.days != null ? '，照现在的速度 ' + out.log.days + ' 天写满磁盘' : '') + (out.log.rotate === 1 ? '。自动截断装了，但没管住' : '，没有自动截断') + '：面板「诊断与自修复」里跑一次「日志自动截断」' });
+  if (out.log && out.log.level === 'DEBUG') todo.push({ code: 'debug', say: 'rclone 的日志开着 DEBUG：长得很快，还会把参数（可能有密码）写进日志。查完问题记得调回 INFO：面板「诊断与自修复」里重写一次服务' });
+  /* 什么时候启动的：和上次记的差一分钟以上 = 重启过。一天里 3 次以上多半是内存不够被系统杀了 */
+  const up = S.ok ? Number((S.data || {}).elapsedTime) || 0 : 0;
+  if (up > 0) {
+    out.up = Math.round(up);
+    const born = Date.now() - up * 1000;
+    let h = null; if (env.CFG) { try { h = JSON.parse(await env.CFG.get('tf:born') || 'null'); } catch (e) {} }
+    let list = Array.isArray(h) ? h.filter(x => Date.now() - x < 7 * 86400000) : [];
+    if (!list.some(x => Math.abs(x - born) < 60000)) {
+      list = list.concat(Math.round(born)).slice(-20);
+      if (env.CFG) { try { await env.CFG.put('tf:born', JSON.stringify(list), { expirationTtl: 8 * 86400 }); } catch (e) {} }
+    }
+    out.starts = list.filter(x => Date.now() - x < 86400000).length;
+    if (out.starts >= 3) todo.push({ code: 'restarts', say: 'rclone 一天里启动了 ' + out.starts + ' 次，多半是内存不够被系统杀掉：把传输设置里的机器内存（mem）填对，或者把并发调低' });
+  }
+  return Object.assign(out, { load: await tfLoadView(env), did: did, todo: todo });
+}
+
+/** 面板「正在进行」：在跑的作业各在传什么。用统计里正在传的文件归组，再补上还没开始传（在列目录）的作业 */
+async function linkNow(env) {
+  const c = linkCfg(env);
+  const [S, L] = await Promise.all([linkRc(env, 'core/stats', {}, 12000), linkRc(env, 'job/list', {}, 12000)]);
+  if (!S.ok) return S;
+  const x = S.data || {}, by = new Map(), n = v => Number(v) || 0;
+  const add = g => { if (!by.has(g)) by.set(g, { group: g, id: 0, files: [] }); return by.get(g); };
+  (Array.isArray(x.transferring) ? x.transferring : []).forEach(t => add(String(t.group || '')).files.push(
+    { name: String(t.name || '').split('/').pop(), pct: n(t.percentage), speed: n(t.speedAvg || t.speed), size: n(t.size), bytes: n(t.bytes) }));
+  const run = L.ok && Array.isArray((L.data || {}).runningIds) ? L.data.runningIds.map(v => parseInt(v, 10)).filter(v => v > 0 && v !== S.rcid && v !== L.rcid).slice(-20) : [];
+  const st = await linkPool(run, 4, id => linkRc(env, 'job/status', { jobid: id }, 6000));
+  run.forEach((id, i) => {
+    const j = (st[i].ok && st[i].data) || null, g = j ? String(j.group || '') : '';
+    if (j && !j.finished && (by.has(g) || /^tj[bcp]\//.test(g))) add(g).id = id;
+  });
+  const jobs = Array.from(by.values()).map(o => {
+    const m = /^tjb\/([^/]+)/.exec(o.group), k = /^tjc\/(.+?)(?:\/\d+)?$/.exec(o.group);
+    return Object.assign(o, { kind: m ? 'batch' : k ? 'copy' : 'other', name: m ? '批量 #' + m[1] : k ? k[1].split('/').pop() : '',
+      speed: o.files.reduce((s, f) => s + f.speed, 0) });
+  });
+  return { ok: true, data: { host: c.host, jobs: jobs, speed: jobs.reduce((s, o) => s + o.speed, 0), waits: (({ mem, ...w }) => w)(await tfWaits(env)), swap: pkSwapView(await pkSwapGet(env), c.pikpak).state } };
+}
+
+async function linkApi(request, env, p, ctx) {
   if (!env.LINK_KEY) return json({ error: '这台传输 Worker 没开放 /api/link（没配 LINK_KEY）' }, 404);
   if (request.headers.get('x-cuven-link') !== String(env.LINK_KEY)) return json({ error: '口令不对' }, 401);
   if (request.method !== 'POST') return json({ error: '请用 POST' }, 405);
@@ -14653,25 +16239,47 @@ async function linkApi(request, env, p) {
     if (!d) return json({ error: 'dst 不对：只能是 ' + [primary].concat(c.dropboxes).join(' / ') }, 400);
     c.dropbox = d;
   }
-  const fail = (r) => json({ error: r.error || '出错了' }, r.status || 502);
+  if (ctx && ctx.waitUntil && LINK_TEND.has(p.slice(10))) ctx.waitUntil(linkTend(env));
+  if (PK_GATED.has(p.slice(10))) {
+    const sw = await pkSwapGet(env);
+    if (pkSwapOpen(sw) && PK_SWAP_BUSY.has(sw.step) && (sw.step !== 'stop' || pkSwapLive(sw)) || pkSwapJust(env, sw)) return json({ error: '在换 PikPak 账号，换完再来', code: 'switching', retry: 1 }, 503);
+  }
+  /* [932] 这个 Dropbox 正在换授权：先不开新的（和换 PikPak 账号一个码，请求添加本来就会等） */
+  if (DBX_GATED.has(p.slice(10)) && await dbxHeld(env, c.dropbox)) return json({ error: '在给 ' + c.dropbox + ' 换授权，换完再来', code: 'switching', retry: 1 }, 503);
+  const fail = (r) => json(Object.assign({ error: r.error || '出错了' }, linkWhy(r.error)), r.status || 502);   // [923] 带上 code
   /* [910] 路径只从这里拼：remote + auto + [/sub] + [/name]。sub 为空时和 909 一个字节都不差 */
   const at = (remote, name, sub) => remote + c.auto + (sub ? '/' + sub : '') + (name ? '/' + name : '');
   const dirOf = sub => [c.auto, sub].filter(Boolean).join('/');
   const gone = r => !!(r.rc && /not found|doesn't exist/i.test(r.error || ''));
+  /* [923] 开传输之前问一次目标剩多少（10 秒）；没问到回 null */
+  const linkRoom = async (remote) => {
+    const r = await linkRc(env, 'operations/about', { fs: remote }, 10000);
+    const m = r.ok ? tfRoom(r.data) : null;
+    return m && !m.unknown ? m : null;
+  };
+  /* [926] 从 PikPak 列目录、开作业时碰上要等的（流量、人机验证）：记下，回 code */
+  const hit = async (src, msg) => { const w = linkWhy(msg); if (w && w.code !== 'dst_full') await tfWaitSet(env, src, w); return w || {}; };
   try {
     if (p === '/api/link/config') {
+      let fixed = [];
       if (b.set || b.reset) {
         if (!env.CFG) return json({ error: '这个传输 Worker 还没绑 KV（CFG）：设置只能看不能改' }, 409);
         if (b.reset) { await env.CFG.delete(TF_CFG_KEY); TF_CFG = { at: 0, v: null, k: null }; }
         else {
-          const [clean, bad] = tfCfgClean(b.set, linkCfg(env));
+          /* [923] 先不看 rclone 校验一遍：格式不对的当场回，不用连 VPS */
+          const [first, bad0] = tfCfgClean(b.set);
+          if (bad0.length) return json({ error: bad0.join('；') }, 400);
+          /* [915] 更多 Dropbox 目标：存之前用 config/listremotes 核对 rclone 里有没有（用存之前的连接设置问）。
+             [923] 三个主要的远端也问一次，只为对大小写；问不到照样存（和以前一样不核对） */
+          const lr = first.more || first.webdav || first.pikpak || first.dropbox ? await linkRc(env, 'config/listremotes', {}, 15000) : null;
+          const known = lr && lr.ok ? ((lr.data || {}).remotes || []).map(x => String(x).replace(/:$/, '') + ':') : [];
+          const [clean, bad, fx] = tfCfgClean(b.set, known);
           if (bad.length) return json({ error: bad.join('；') }, 400);
-          /* [915] 更多 Dropbox 目标：存之前用 config/listremotes 核对 rclone 里有没有（用存之前的连接设置问） */
+          fixed = fx;
           const more = clean.more ? clean.more.split(',') : [];
           if (more.length) {
-            const lr = await linkRc(env, 'config/listremotes', {}, 15000);
             if (!lr.ok) return json({ error: '没核对成 rclone 里有哪些远端（' + lr.error + '），这次没存' }, lr.status || 502);
-            const have = new Set(((lr.data || {}).remotes || []).map(x => String(x) + ':'));
+            const have = new Set(known);
             const miss = more.filter(x => !have.has(x));
             if (miss.length) return json({ error: 'rclone 里没有这些远端：' + miss.join('、') + '。先在面板「添加 Remote › 添加 Dropbox」里授权建好，再填这里。这次没存', missing: miss }, 400);
           }
@@ -14679,9 +16287,13 @@ async function linkApi(request, env, p) {
         }
         await tfCfgLoad(env, true);
         const r = await linkRc(env, 'core/version', {}, 15000);
-        return json({ saved: 1, ping: r.ok ? { ok: 1, version: (r.data || {}).version || '' } : { ok: 0, error: r.error }, config: tfCfgView(env) });
+        const rm = r.ok ? await tfRemoteList(env, true) : { error: r.error };
+        return json({ saved: 1, ping: r.ok ? { ok: 1, version: (r.data || {}).version || '' } : { ok: 0, error: r.error }, config: tfCfgView(env),
+                      fixed: fixed, remotes: rm.list || null, remotesError: rm.error, load: await tfLoadView(env) });
       }
-      return json({ config: tfCfgView(env) });
+      /* [923] remotes：rclone 里有哪些远端 [{ name, type }]，控制台拿去给人选（不用自己打字）；问不到是 null + remotesError */
+      const rm = await tfRemoteList(env);
+      return json({ config: tfCfgView(env), remotes: rm.list || null, remotesError: rm.error, load: await tfLoadView(env) });
     }
     /* [913] 控制台换了 PikPak 账号：rclone 的 webdav: 跟着换了，原生 pikpak: 远端还登在旧账号上，
        整理 / 核对一直报「directory not found」。pikpak-auth 用新账号重建原生远端；pikpak-check 看两边 auto 在不在、
@@ -14698,21 +16310,71 @@ async function linkApi(request, env, p) {
       if (p === '/api/link/pikpak-check') {
         const [pk, wd] = await Promise.all([look(c.pikpak), look(c.webdav)]);
         delete wd.id;
-        return json({ pikpak: pk, webdav: wd, auto: c.auto });
+        return json(Object.assign({ pikpak: pk, webdav: wd, auto: c.auto }, await tfSrcView(env, c)));
       }
       const user = String(b.user == null ? '' : b.user).trim(), pw = String(b.pass == null ? '' : b.pass);
       if (!user || !pw || user.length > 200 || pw.length > 200) return json({ error: 'PikPak 账号和密码都要填（各最多 200 个字符）' }, 400);
-      const scrub = t => String(t || '').split(pw).join('***').slice(0, 300);
-      const r = await linkRc(env, 'config/create', { name: name, type: 'pikpak', parameters: { user: user, pass: pw },
-                                                     opt: { obscure: true, nonInteractive: true } }, 30000);
-      if (!r.ok) {
-        await tfNote(env, 'config/create', r.status, 'PikPak 远端重建失败');
-        return json({ error: 'PikPak 远端没重建成：' + scrub(r.error) }, r.status || 502);
+      if (tfLocked(name)) return json({ error: TF_LOCK_MSG }, 400);
+      const until = Date.now() + Math.max(50, Number(env.PK_SWAP_WAIT_MS) || PK_SWAP_MS), tag = await pkTag(env, user.toLowerCase());
+      let st = await pkSwapGet(env);
+      if (pkSwapLive(st) && st.tag !== tag) return json(Object.assign(pkSwapView(st, c.pikpak), { ok: 0, code: 'switching', error: '正在换另一个 PikPak 账号，换完再来' }), 409);
+      if (!pkSwapLive(st)) {
+        st = { id: b64u(crypto.getRandomValues(new Uint8Array(9))), at: Date.now(), step: 'login', tag: tag, mask: pkMask(user),
+               force: b.force ? 1 : 0, mkauto: b.mkauto ? 1 : 0, wd: 0, lease: Date.now() + 25000 };
+        const r = await linkRc(env, 'config/create', { name: PK_NEXT, type: 'pikpak', parameters: { user: user, pass: pw },
+                                                       opt: { obscure: true, nonInteractive: true }, _async: true }, 20000);
+        if (!r.ok || !(r.data || {}).jobid) {
+          await tfNote(env, 'config/create', r.status, 'PikPak 远端重建失败');
+          return json(Object.assign({ ok: 0, state: 'failed', kept: 1 }, r.rc ? pkLoginWhy(String(r.error || '')) : { code: 'other', error: '连不上 VPS' },
+                                    { error: 'PikPak 远端没重建成，还是原来的账号：' + (r.rc ? pkLoginWhy(String(r.error || '')).error : r.error || 'rclone 没回作业号') }), r.rc ? (pkLoginWhy(String(r.error || '')).code === 'other' ? 502 : 422) : r.ok ? 502 : r.status || 502);
+        }
+        st.job = r.data.jobid;
+        /* [926] WebDAV 的账号密码（PikPak 单独给的一对）：照现在的 webdav: 抄一份、换上新的，先放在临时远端上，最后那步再试 */
+        const wu = String(b.webdavUser == null ? '' : b.webdavUser).trim(), wp = String(b.webdavPass == null ? '' : b.webdavPass);
+        if (wu && wp && wu.length <= 200 && wp.length <= 200 && /^[A-Za-z0-9_\-]{1,40}:$/.test(c.webdav) && c.webdav !== c.pikpak) {
+          const o = await pkCfg(env, c.webdav.slice(0, -1));
+          if (o.ok && o.c.type === 'webdav') {
+            const q = Object.assign({}, o.c, { user: wu, pass: wp }); delete q.type;
+            st.wd = (await linkRc(env, 'config/create', { name: WD_NEXT, type: 'webdav', parameters: q, opt: { obscure: true, nonInteractive: true } }, 10000)).ok ? 1 : 0;
+          }
+        }
+        await pkSwapPut(env, st);
+      } else if (st.lease > Date.now()) return json(pkSwapView(st, c.pikpak), 202);
+      const v = pkSwapView(await pkSwapRun(env, st, until), c.pikpak);
+      return json(v, v.state === 'done' ? 200 : v.state === 'waiting' ? 409 : v.state === 'failed' ? (v.code === 'other' ? 502 : 422) : 202);
+    }
+    /* [925] 换到哪一步了：没做完的接着往下做（最多 55 秒），一律回 200，看 state */
+    if (p === '/api/link/pikpak-auth-status') {
+      const st = await pkSwapGet(env);
+      if (st && b.id && b.id !== st.id) return json({ state: 'none' });
+      if (pkSwapOpen(st) && !(st.lease > Date.now())) await pkSwapRun(env, st, Date.now() + Math.max(50, Number(env.PK_SWAP_WAIT_MS) || PK_SWAP_MS));
+      return json(pkSwapView(st, c.pikpak));
+    }
+    if (p === '/api/link/now') {
+      const r = await linkNow(env);
+      return r.ok ? json(r.data) : fail(r);
+    }
+    if (p === '/api/link/health') {
+      const h = await tfHealth(env);
+      return json(h, h.ok ? 200 : h.status || 502);
+    }
+    /* [925] 重启 rclone：core/quit 让它退出，systemd（Restart=always）3 秒后拉起。日志、内存乱了用它收拾。
+       有作业在传就不做（409，说清楚是哪些），force: 1 才停。只在调用方明说的时候做，这边从不自己做 ——
+       不是用面板的部署命令装的（没有 systemd），退出了就没人拉起 */
+    if (p === '/api/link/restart') {
+      const s0 = await linkRc(env, 'core/stats', {}, 10000);
+      if (!s0.ok) return fail(s0);
+      const tr = Array.isArray((s0.data || {}).transferring) ? s0.data.transferring : [];
+      if (tr.length && !b.force) return json({ ok: 0, code: 'busy', retry: 1, waiting: tr.slice(0, 10).map(t => String(t.name || '').split('/').pop()), error: '还有 ' + tr.length + ' 个文件在传，没有重启' }, 409);
+      const q = await linkRc(env, 'core/quit', {}, 8000);
+      if (!q.ok) return fail(q);
+      const till = Date.now() + Math.max(50, Number(env.PK_SWAP_WAIT_MS) || 40000);
+      while (Date.now() < till) {
+        await new Promise(res => setTimeout(res, Math.min(3000, Math.max(10, till - Date.now()))));
+        const s1 = await linkRc(env, 'core/stats', {}, 4000);
+        if (s1.ok && (Number((s1.data || {}).elapsedTime) || 0) < Math.max(1, Number((s0.data || {}).elapsedTime) || 0)) { TF_SOFT = 0; return json({ ok: 1, up: Math.round(Number(s1.data.elapsedTime) || 0) }); }
       }
-      /* rclone 缓存着用旧账号建的远端：清掉（老的 rclone 没有 fscache/clear，不管结果） */
-      await linkRc(env, 'fscache/clear', {}, 5000);
-      const pk = await look(c.pikpak);
-      return json({ ok: pk.ok ? 1 : 0, remote: c.pikpak, autoId: pk.id || '', error: pk.ok ? undefined : scrub(pk.error) });
+      return json({ ok: 0, code: 'vps_down', error: 'rclone 退出了，40 秒还没起来：多半没有用 systemd 装，到面板「诊断与自修复」照着做' }, 502);
     }
     /* [913] 两边网盘的容量（字节）：控制台拿去做容量预测（Dropbox 剩的不够下一批就先停、提前告警）。
        只读，两边同时问，各 30 秒；网盘没回的项是 null */
@@ -14724,20 +16386,30 @@ async function linkApi(request, env, p) {
           /* [921] Dropbox 说这是整个团队的令牌：补上以成员身份读写（dbxTeamHeal），再问一次。team: 1 = 这一轮碰上了团队令牌 */
           if (dbx && DBX_TEAM_ERR.test(err)) {
             const h = await dbxTeamHeal(env, remote);
-            if (!h.ok) return { ok: 0, team: 1, error: ('团队令牌：' + h.error).slice(0, 300) };
+            if (!h.ok) return { ok: 0, team: 1, code: netCode('团队令牌：' + h.error), error: ('团队令牌：' + h.error).slice(0, 300) };
             const again = await one(remote, false);
-            if (!again.ok && DBX_TEAM_ERR.test(again.error)) again.error = '团队令牌：补上了以成员身份读写，rclone 还没换过来，过几分钟再看';
+            if (!again.ok && DBX_TEAM_ERR.test(again.error)) Object.assign(again, { code: 'other', error: '团队令牌：补上了以成员身份读写，rclone 还没换过来，过几分钟再看' });
             return Object.assign(again, { team: 1 });
           }
-          return { ok: 0, error: err.slice(0, 300) };
+          return { ok: 0, code: netCode(r), error: err.slice(0, 300) };
         }
-        const d = r.data || {}, n = v => (v == null || !Number.isFinite(Number(v)) ? null : Number(v));
-        return { ok: 1, total: n(d.total), used: n(d.used), free: n(d.free), trashed: n(d.trashed) };
+        /* [923] 归一化（tfRoom）。没问到剩多少 = ok: 0 + unknown：老的调用方把 null 当 0，回 ok: 1 就成了「满了」 */
+        const m = tfRoom(r.data);
+        return m.unknown ? Object.assign({ ok: 0, code: 'other', error: '网盘没说剩多少（回来的总量、用量、剩余都是空的或者对不上），过会儿再问' }, m) : Object.assign({ ok: 1 }, m);
       };
       /* [915] 每个 Dropbox 目标各问一次、同时发、各自 30 秒；dropbox 还是主目标（向下兼容） */
       const dsts = [primary].concat(c.dropboxes.filter(x => x !== primary));
       const [all, pikpak] = await Promise.all([Promise.all(dsts.map(x => one(x, true))), one(c.pikpak, false)]);
       return json({ dropbox: all[0], pikpak, dropboxes: all.map((x, i) => Object.assign({ remote: dsts[i] }, x)) });
+    }
+    /* [924] 后台量到的机器内存占用（百分比）：紧了，之后开的作业减半（见 tfAuto）。不给 pct = 只看现在怎么算的 */
+    if (p === '/api/link/mem') {
+      if (b.pct != null) {
+        const v = Number(b.pct);
+        if (!(v > 0 && v <= 100)) return json({ error: 'pct 不对（1–100）' }, 400);
+        await tfMemSet(env, v, true);
+      }
+      return json({ load: await tfLoadView(env) });
     }
     if (p === '/api/link/stats') {
       const [st, jl] = await Promise.all([linkRc(env, 'core/stats', {}, 15000), linkRc(env, 'job/list', {}, 15000)]);
@@ -14755,9 +16427,10 @@ async function linkApi(request, env, p) {
       /* [913] 健康信息：ms = 这一次连 rclone 用了多久（含重试），retried = 重试了几次，via = 哪个入口答的，
          errors = 最近的错误（这个 isolate 记的 + KV 里存的，新的在前，最多 5 条），pass = 设没设密码，login = 面板登录开没开 */
       const h = { core: VER, build: BUILD, ms: r.ms, retried: r.retried || 0, via: r.via || '',
-                  errors: await tfErrors(env), pass: !!c.pass, store: !!env.CFG, login: 1 };
+                  errors: await tfErrors(env), pass: !!c.pass, store: !!env.CFG, login: 1,
+                  waits: (({ mem, ...w }) => w)(await tfWaits(env)), load: await tfLoadView(env), ...(await tfSrcView(env, c)) };                    // [923] 哪个来源的下载流量用完了：{ pikpak: { at, used, limit } }
       /* [910] caps：请求添加据此决定走不走批量 / 剧集区（909 不认识的接口回 400「item 不对」，不是 404） */
-      return r.ok ? json(Object.assign({ ok: 1, version: (r.data || {}).version || '', caps: ['sub', 'batch', 'xf', 'dst', 'drop', 'probe'], tv: c.tv, dsts: [primary].concat(c.dropboxes.filter(x => x !== primary)) }, h))
+      return r.ok ? json(Object.assign({ ok: 1, version: (r.data || {}).version || '', caps: ['sub', 'batch', 'xf', 'dst', 'drop', 'probe', 'code', 'load', 'swap', 'health', 'tend', 'reauth'], tv: c.tv, dsts: [primary].concat(c.dropboxes.filter(x => x !== primary)) }, h))
                   : json(Object.assign({ ok: 0, error: r.error || '出错了' }, h), r.status || 502);
     }
 
@@ -14778,6 +16451,22 @@ async function linkApi(request, env, p) {
         const parsed = rnParse(dir);
         const hint = parseInt(b.season, 10);
         if (!parsed.season && !parsed.season2 && hint >= 1 && hint <= 99) { parsed.season = hint; parsed.tv = true; }
+        /* [930] 名字写着还在更新：文件其实已经齐了的，照齐的写 [Full-N]；没齐、列不出来，写 [Up-8of36]。
+           列不出来是因为文件夹不在了（上一次挪完了、回包丢了）：看看齐的那个名字在不在，在就用它，下面照「上一次挪完了」回 done */
+        if (parsed.ongoing && !parsed.total) parsed.total = parseInt(b.total, 10) || 0;
+        if (parsed.ongoing && parsed.total && tpl === 'rel') {
+          const fp = Object.assign({}, parsed, { ongoing: false, upto: 0 });
+          let full = false;
+          try { full = rnVerdict(parsed, (await linkFiles(env, at(c.pikpak, dir, sub), null, 12000)).map(f => f.name)).k === 'ok'; }
+          catch (e) {
+            const fn = e.notFound ? linkName(rnFormat(fp, tpl, lang, grp)) : '';
+            if (fn) {
+              const fx = await linkRc(env, 'operations/stat', { fs: at(c.pikpak, '', to), remote: fn, opt: { noModTime: true, noMimeType: true } }, 8000);
+              full = !!(fx.ok && (fx.data || {}).item);
+            }
+          }
+          if (full) Object.assign(parsed, fp);
+        }
         const name = linkName(rnFormat(parsed, tpl, lang, grp)) || dir;
         if (!to && linkKey(name) === linkKey(c.tv)) return json({ error: '改完的名字不能是剧集区 ' + c.tv + ' 本身' }, 400);
         if (name === dir && sub === to) return json({ name: dir, same: 1, sub: to });
@@ -14785,7 +16474,7 @@ async function linkApi(request, env, p) {
         /* 上一次其实挪完了：回 200 done，带一个确认用的异步 stat（看新名字那个文件夹，马上跑完、成功）的作业号 ——
            老的请求添加照常等作业跑完、换成新名字。拿不到作业号回 null（调用方自己决定怎么办） */
         const doneAns = async () => {
-          const cf = await linkRc(env, 'operations/stat', { fs: at(c.pikpak, '', to), remote: name, opt: opt, _async: true }, 10000);
+          const cf = await linkRc(env, 'operations/stat', { fs: at(c.pikpak, '', to), remote: name, opt: opt, _async: true, _group: 'tjr/' + name + '/' + Date.now() }, 10000);
           return cf.ok && (cf.data || {}).jobid ? json({ name: name, jobid: cf.data.jobid, sub: to, done: 1 }) : cf.ok ? null : cf;
         };
         /* [910] 用到剧集区（sub / to 不为空）才走这两步，sub、to 都空 = 909 原样：
@@ -14828,7 +16517,7 @@ async function linkApi(request, env, p) {
         /* [911] 太晚了就不挪：sync/move 再给 30 秒，前面花了 28 秒以上，调用方（60 秒超时）多半等不到回包 ——
            回 503 retry，下一轮再来（重来安全：上一次真挪完了的话，上面会认出来回 done） */
         if (Date.now() - t0 > 28000) return json({ error: 'VPS 太慢，这一轮没改名（下一轮再来）', retry: 1 }, 503);
-        const r = await linkRc(env, 'sync/move', { srcFs: at(c.pikpak, dir, sub), dstFs: at(c.pikpak, name, to), deleteEmptySrcDirs: true, _async: true }, 30000);
+        const r = await linkRc(env, 'sync/move', { srcFs: at(c.pikpak, dir, sub), dstFs: at(c.pikpak, name, to), deleteEmptySrcDirs: true, _async: true, _group: 'tjr/' + name + '/' + Date.now() }, 30000);
         return r.ok ? json({ name: name, jobid: (r.data || {}).jobid, sub: to }) : fail(r);
       }
       const files = await linkFiles(env, at(c.pikpak, dir, sub));
@@ -14854,31 +16543,45 @@ async function linkApi(request, env, p) {
       if (!pr.total && total > 0) pr.total = total;
       const v = rnVerdict(pr, files.map(f => f.name));
       return json({ k: v.k, total: v.total || pr.total || 0, vids: v.vids || 0, have: v.have || [], miss: v.miss || [],
-                    other: (v.other || []).slice(0, 20), part: (v.part || []).slice(0, 20), ongoing: !!pr.ongoing,
+                    other: (v.other || []).slice(0, 20), part: (v.part || []).slice(0, 20), ongoing: !!pr.ongoing && v.k !== 'ok',
                     bytes: files.reduce((s, f) => s + f.size, 0) });
     }
 
     if (p === '/api/link/job') {
       const id = parseInt(b.jobid, 10);
       if (!id) return json({ error: '缺 jobid' }, 400);
-      const j = await linkJob(env, id, !!b.detail);
+      const j = await linkJob(env, id, !!b.detail, false, 0, !!b.per);
       return j.status ? fail(j) : json(j);
     }
 
     /* [908] 停一个作业（请求添加的看门狗：传输一小时没动静，先停掉再从头 copy；copy 会跳过已经传完的文件） */
     if (p === '/api/link/stop') {
       const id = parseInt(b.jobid, 10);
+      /* [925] 也可以按统计组停（rclone 1.72 以前问不出作业号，只知道文件属于哪一组） */
+      const g = String(b.group || '');
+      if (!id && /^(tj[bcp]|job)\/.{1,300}$/.test(g)) {
+        const q = await linkRc(env, 'job/stopgroup', { group: g }, 15000);
+        return q.ok ? json({ ok: 1 }) : fail(q);
+      }
       if (!id) return json({ error: '缺 jobid' }, 400);
       const r = await linkRc(env, 'job/stop', { jobid: id }, 15000);
       if (!r.ok && !(r.rc && /not found/i.test(r.error || ''))) return fail(r);
       return json({ ok: 1 });
     }
 
-    /* [922] 停掉 VPS 上所有在跑的作业（后台「全部停止」）：job/list 的 runningIds（rclone 1.70 起有）新的先停，挨个 job/stop，
+    /* [922] 停掉 VPS 上所有在跑的作业（后台「全部停止」）：job/list 的 runningIds（rclone 1.72 起有）新的先停，挨个 job/stop，
        一次最多 LINK_STOP_MAX 个（免费版一次调用最多 50 个子请求），没停完回 more: 1，后台再叫一次。真 rclone 每个 rc 调用都占一个
        作业号，这一次自己的 job/list 也在 runningIds 里：按它的作业号（X-Rclone-Jobid）跳过。
        老 rclone 没有 runningIds：看统计里正在传的文件属于哪个组，一组一个 job/stopgroup（还在列目录、核对的作业停不到，回 partial: 1）。
        停下的作业 rclone 记成失败（context canceled），请求添加的看门狗之后会从断点重开 —— 要停住，后台一起暂停请求添加的定时任务 */
+    /* [932] 重新授权（dbxSwap）。手机半路断网，请求会被取消：交给 waitUntil，照样做完 */
+    if (p === '/api/link/dropbox-auth') {
+      const job = b.tidy ? dbxTidy(env) : dbxSwap(env, b);
+      if (ctx && ctx.waitUntil) ctx.waitUntil(job.catch(() => {}));
+      const { status, ...o } = await job;
+      return json(o, status || 200);
+    }
+
     if (p === '/api/link/stopall') {
       const jl = await linkRc(env, 'job/list', {}, 15000);
       if (!jl.ok) return fail(jl);
@@ -14911,7 +16614,11 @@ async function linkApi(request, env, p) {
     if (p === '/api/link/dbxtest') {
       const all = b.dst != null && b.dst !== '' ? [c.dropbox] : [primary].concat(c.dropboxes.filter(x => x !== primary));
       const out = [];
-      for (const x of all.slice(0, 3)) out.push(await dbxWhere(env, x, c, { write: !!b.write, fix: !!b.fix }));
+      for (const x of all.slice(0, 3)) {
+        const w = await dbxWhere(env, x, c, { write: !!b.write, fix: !!b.fix });
+        if (w.error) w.code = netCode((w.team && !/团队/.test(w.error) ? '团队令牌：' : '') + w.error);          // [924]
+        out.push(w);
+      }
       return json({ dropboxes: out, skipped: all.slice(3), auto: c.auto });
     }
 
@@ -14919,7 +16626,8 @@ async function linkApi(request, env, p) {
        [910] 最多 4 个作业同时问（每个还是 2 次调用），不再一下子全发出去 */
     if (p === '/api/link/jobs') {
       const ids = Array.from(new Set((Array.isArray(b.ids) ? b.ids : []).map(x => parseInt(x, 10)).filter(x => x > 0))).slice(0, 12);
-      const rs = await linkPool(ids, 4, id => linkJob(env, id, false, true));
+      const till = Date.now() + 36000;
+      const rs = await linkPool(ids, 4, id => linkJob(env, id, false, !b.bytes, till));     // [924] bytes: 1 = 跑完的也问统计
       const jobs = {};
       ids.forEach((id, i) => { jobs[id] = rs[i]; });
       /* [911] 一个都没问到、而且全是连不上 VPS（5xx）：回 502（和 batch-purge 一样）。以前回 200 —— 请求添加的熔断
@@ -14959,10 +16667,17 @@ async function linkApi(request, env, p) {
       const key = b.key == null ? '' : String(b.key).trim();
       if (key && !/^[A-Za-z0-9._:\-]{1,64}$/.test(key)) return json({ error: 'key 不对（字母、数字和 . _ : -，最多 64 个）' }, 400);
       const num = x => { const n = parseInt(x, 10); return isFinite(n) ? Math.max(1, Math.min(LINK_BATCH, n)) : LINK_BATCH; };
-      const from = b.from === 'pikpak' ? 'pikpak' : 'webdav';
+      const from = await linkSrc(env, c, b.from);                 // [926] WebDAV 不是同一个账号时改走原生
       const src = from === 'pikpak' ? c.pikpak : c.webdav;
       const filter = linkFilter(v.items);
       const t0 = Date.now();
+      /* [926] 这个来源刚被拦过（流量、人机验证）：连列目录都不去撞，只看这一批是不是已经在跑 */
+      const wt = await tfWaitGate(env, from);
+      if (wt) {
+        const s = key ? await linkBatchSlot(env, key, t0 + 20000) : {};
+        if (s.jobid || s.running) return json(Object.assign({ jobid: s.jobid || 0, reused: true, group: s.group, from: from }, s.running ? { running: 1 } : {}));
+        return json(wt, 422);
+      }
       const late = () => Date.now() - t0 > LINK_LAUNCH_BY;
       /* ① 探针：用同一套过滤列一次来源。列回来有这一批以外的东西 = 这台 rclone 不认 _filter，开出去的 sync/copy
          会把整个 auto 搬过去（别人的片、没下完的 .part）—— 不开，回 409 nofilter，调用方退回逐个传。
@@ -14971,8 +16686,10 @@ async function linkApi(request, env, p) {
          这批有剧集才建剧集区；5 秒超时、不看结果，sync/copy 自己也会建）。
          三样同时走（以前一个接一个：探针 35 秒 + 查作业 + 建目录 15 秒，sync/copy 可能到 59 秒才发出去）；
          同时最多 4 个连接：探针 1 个 + 查作业最多 3 个，建目录在查完以后 */
-      const [L, S] = await Promise.all([
+      /* [923] 同时问一次目标剩多少（最多 5 个连接）；没问到就照以前那样开 */
+      const [L, R, S] = await Promise.all([
         linkFiles(env, at(src), filter, 35000).then(list => ({ list: list }), e => ({ e: e })),
+        linkRoom(c.dropbox),
         (async () => {
           const s = key ? await linkBatchSlot(env, key, t0 + LINK_LAUNCH_BY - 8000) : { group: '' };
           if (!s.error && !s.jobid && !s.running) {
@@ -15000,9 +16717,15 @@ async function linkApi(request, env, p) {
          探针列失败也照样接上 —— VPS 忙着传这一批的时候列表最容易超时。
          在跑、作业号没找到：jobid 0 + running（老的请求添加当成「没给作业号」，下一轮再来；作业传完、停下来以后就开得出来了） */
       if (S.jobid || S.running) return json(Object.assign({ jobid: S.jobid || 0, reused: true, group: S.group, from: from }, S.running ? { running: 1 } : {}, sums || {}));
-      if (L.e) return json({ error: '开批量传输前列来源失败：' + L.e.message, side: 'src' }, L.e.notFound ? 422 : 502);
+      if (L.e) return json(Object.assign({ error: '开批量传输前列来源失败：' + L.e.message, side: 'src' }, await hit(from, L.e.message)), L.e.notFound ? 422 : 502);
+      /* [923] 目标装不下：不开（接上在跑的那一步在前面，不受影响） */
+      const min = linkMin(env);
+      const full = await linkFits(R, L.list.filter(f => !linkTiny(f, min) && !LINK_SKIP.test(f.name)),
+                                  () => linkFiles(env, at(c.dropbox), filter, Math.max(3000, t0 + LINK_LAUNCH_BY - 2000 - Date.now())), c.dropbox);
+      if (full) return json(full[0], full[1]);
       /* 太晚了：调用方（60 秒超时）等不到 sync/copy 的回包，多半已经放弃、下一轮会再来 —— 不开。就在发出去之前看（停组之后再看一次） */
       const tooLate = () => json({ error: 'VPS 太慢，这一轮没开批量传输（下一轮再来）', retry: 1 }, 503);
+      const ld = await tfLoad(env, num(b.transfers), num(b.checkers));          // [924] 按机器内存收并发
       if (late()) return tooLate();
       /* 最新那一组没在传、也没找到它的作业：先停掉这一组（跑完了的停一下什么都不发生；还在列目录的停掉，下面开的接着传） */
       if (S.stop) {
@@ -15014,8 +16737,8 @@ async function linkApi(request, env, p) {
          16 路同时上传会撞 too_many_write_operations / 429），BufferSize 8Mi —— 16 × (16 + 8) + 100 ≈ 480 MB；
          CheckFirst：先核完再传，totalBytes 不再边传边涨，进度条不往回跳。
          统计组用这一次的（tjb/<key>、tjb/<key>/2…）：重开不和上一次的字节数、文件数、错误搅在一起 */
-      const cfg = { Transfers: num(b.transfers), Checkers: num(b.checkers), BufferSize: '8Mi', CheckFirst: true };
-      if (b.sizeOnly) cfg.SizeOnly = true;
+      const cfg = { Transfers: ld.transfers, Checkers: ld.checkers, BufferSize: '8Mi', CheckFirst: true };
+      if (b.sizeOnly || (from === 'pikpak' && b.from !== 'pikpak')) cfg.SizeOnly = true;       // 两个后端的修改时间对不上，替它换的来源按大小认
       const body = { srcFs: at(src), dstFs: at(linkTuned(c.dropbox, 'chunk_size=16Mi,batch_mode=sync')),
                      _async: true, _config: cfg, _filter: filter };
       /* [918] 25 MB 以下的（字幕除外）逐个排除：探针刚用同一套过滤列过来源，就按它列出来的 */
@@ -15023,9 +16746,9 @@ async function linkApi(request, env, p) {
       if (tiny.length) body._filter = Object.assign({}, filter, { FilterRule: tiny.concat(filter.FilterRule) });
       if (S.group) body._group = S.group;
       const r = await linkRc(env, 'sync/copy', body, 15000);
-      if (!r.ok) return fail(r);
+      if (!r.ok) { await hit(from, r.error); return fail(r); }
       const jobid = (r.data || {}).jobid;
-      return json(Object.assign({ jobid: jobid, group: S.group || 'job/' + jobid, from: from }, sums));
+      return json(Object.assign({ jobid: jobid, group: S.group || 'job/' + jobid, from: from }, ld, sums));
     }
 
     /* [910] 批量核对：两边各列一次（同一套过滤，同时发），按条目分开，逐个走 909 的 linkCompare。
@@ -15034,11 +16757,11 @@ async function linkApi(request, env, p) {
     if (p === '/api/link/batch-verify') {
       const v = linkItems(b.items, LINK_BATCH, c);
       if (v.error) return json({ error: v.error, index: v.index }, 400);
-      const srcRemote = b.src === 'webdav' ? c.webdav : c.pikpak;
+      const srcRemote = b.src === 'webdav' && await linkSrc(env, c, 'webdav') === 'webdav' ? c.webdav : c.pikpak;
       const filter = linkFilter(v.items);
       const side = fs => linkFiles(env, fs, filter).then(list => ({ list: list }), e => ({ e: e }));
       const [A, B] = await Promise.all([side(at(srcRemote)), side(at(c.dropbox))]);
-      if (A.e) return json({ error: '核对时列 PikPak 那边失败：' + A.e.message, side: 'src' }, A.e.notFound ? 422 : 502);
+      if (A.e) return json(Object.assign({ error: '核对时列 PikPak 那边失败：' + A.e.message, side: 'src' }, linkWhy(A.e.message)), A.e.notFound ? 422 : 502);
       if (B.e && !B.e.notFound) return json({ error: '核对时列 Dropbox 那边失败：' + B.e.message, side: 'dst' }, 502);
       const S = linkSplit(A.list, v.items, c).idx, D = linkSplit(B.e ? [] : B.list, v.items, c).idx;
       const results = {};
@@ -15090,41 +16813,24 @@ async function linkApi(request, env, p) {
         try { list = await linkFiles(env, at(c.pikpak, item, sub), null, 15000); }
         catch (e) {
           if (e.notFound) return json({ error: 'PikPak 上没有这一项了' }, 422);
-          if (PK_PROBE_VERIFY.test(e.message || '')) return json({ ok: 0, verify: 1, error: String(e.message).slice(0, 300) });
+          if (PK_PROBE_VERIFY.test(e.message || '')) { await tfWaitSet(env, 'pikpak', { code: 'pk_verify' }); return json({ ok: 0, verify: 1, code: 'pk_verify', error: String(e.message).slice(0, 300) }); }
           return e.status >= 500 && !e.rc ? fail({ error: e.message, status: e.status }) : json({ ok: 0, error: '列不出这一项：' + String(e.message || '').slice(0, 200) });
         }
         const f = list.filter(x => x.size > 0).sort((a, b) => a.size - b.size)[0];
         if (!f) return json({ ok: 0, error: '这一项里没有文件' });
         fs = at(c.pikpak, item, sub); name = f.path;
       }
-      const t0 = Date.now(), group = 'tjp/' + t0, mem = ':memory:cuven-pkprobe', key = 'probe-' + t0;
-      const r = await linkRc(env, 'operations/copyfile', { srcFs: fs, srcRemote: name, dstFs: mem, dstRemote: key, _async: true, _group: group,
-                                                           _config: { MaxTransfer: '2M', CutoffMode: 'hard', LowLevelRetries: 1, Retries: 1 } }, 15000);
-      if (!r.ok) return r.rc ? json({ ok: 0, error: String(r.error || '').slice(0, 300) }) : fail(r);
-      const id = (r.data || {}).jobid;
-      const wait = Math.max(10, Number(env.LINK_PROBE_WAIT_MS) || 20000), until = Date.now() + wait;
-      let s = null;
-      do {
-        await new Promise(res => setTimeout(res, Math.min(1500, wait)));
-        const q = await linkRc(env, 'job/status', { jobid: id }, 8000);
-        if (q.ok) s = q.data || {};
-      } while (!(s && s.finished) && Date.now() < until);
-      const st = await linkRc(env, 'core/stats', { group: group }, 8000);
-      const bytes = st.ok ? Number((st.data || {}).bytes) || 0 : 0;
-      /* 20 秒还没读完 2 MB（被限速）：停掉；读到了字节就算能下载。读完的小文件在内存里，删掉；统计组也删掉 */
-      const tidy = [linkRc(env, 'operations/deletefile', { fs: mem, remote: key }, 5000), linkRc(env, 'core/stats-delete', { group: group }, 5000)];
-      if (!(s && s.finished)) tidy.push(linkRc(env, 'job/stop', { jobid: id }, 5000));
-      await Promise.all(tidy);
-      const e = String((s && s.error) || '');
-      if ((s && s.success) || /max transfer limit reached/i.test(e) || bytes > 0) return json({ ok: 1, bytes: bytes });
-      if (PK_PROBE_VERIFY.test(e)) return json({ ok: 0, verify: 1, error: e.slice(0, 300) });
-      return json({ ok: 0, error: (e || (s ? '20 秒一个字节都没读到' : '作业状态没问到')).slice(0, 300) });
+      const x = await pkRead(env, fs, name);
+      if (x.fail) return fail(x.fail);
+      if (x.ok) await tfWaitSet(env, 'pikpak', null);
+      else if (x.code === 'pk_traffic' || x.code === 'pk_verify') await tfWaitSet(env, 'pikpak', x);
+      return json(x);
     }
 
     if (p === '/api/link/copy') {
       /* [909] from: 'pikpak' —— 补传时改从 rclone 原生 pikpak 后端拿（WebDAV 列表里没有 / 拿不到的文件）；
          sizeOnly —— 只按大小判断要不要传（两个后端的修改时间对不上，不加这个会把传好的也重传一遍） */
-      const from = b.from === 'pikpak' ? 'pikpak' : 'webdav';
+      const from = await linkSrc(env, c, b.from);                 // [926]
       const srcRemote = from === 'pikpak' ? c.pikpak : c.webdav;
       /* [914] 单项复制的内存和批量一样可控（请求添加改成「共用并行预算」：批量收尾时接着开下一批，补传在空出来的路数里跑）：
          · Dropbox 连接串和 batch-copy 一样：chunk_size=16Mi、batch_mode=sync（以前用远端默认的 48Mi 分块）
@@ -15132,9 +16838,9 @@ async function linkApi(request, env, p) {
          · 目录收 transfers（1–16，默认 4，和以前守护进程的默认一样），Checkers = min(2 × transfers, 16)
          · sizeOnly 的 SizeOnly 合进同一个 _config
          老的调用方不带 transfers：照旧 4 路，只是每路内存小了。ping 的 caps 里有 'xf' 说明认 transfers */
-      const xf = Math.min(16, Math.max(1, parseInt(b.transfers, 10) || 4));
-      const cfg = kind === 'dir' ? { Transfers: xf, Checkers: Math.min(2 * xf, 16), BufferSize: '8Mi' } : { BufferSize: '8Mi' };
-      if (b.sizeOnly) cfg.SizeOnly = true;
+      const want = Math.min(16, Math.max(1, parseInt(b.transfers, 10) || 4));
+      const cfg = { BufferSize: '8Mi' };                     // 目录的 Transfers / Checkers 开之前才定（[924] tfLoad）
+      if (b.sizeOnly || (from === 'pikpak' && b.from !== 'pikpak')) cfg.SizeOnly = true;
       const dst = linkTuned(c.dropbox, 'chunk_size=16Mi,batch_mode=sync');
       const extra = { _config: cfg };
       /* [911] 单项复制也认统计组（以前一个都不带）：开出去的回包丢了（520、连接断了，sync/copy 不重试），调用方下一轮再来，
@@ -15159,29 +16865,54 @@ async function linkApi(request, env, p) {
         }
         group = s.group;
       }
-      await mk;
+      /* [923] 来源的下载流量刚用完：不开（上面「接上在跑的」不受影响）。目标剩多少和建目录同时问 */
+      const wt = await tfWaitGate(env, from);
+      if (wt) { await mk; return json(wt, 422); }
+      const [room] = await Promise.all([linkRoom(c.dropbox), mk]);
       /* [918] 文件夹：先列一次来源，25 MB 以下的（字幕除外）逐个排除；列不出来（10 秒）就只按名字排除广告 / 杂项 */
-      let tiny = [];
-      if (kind === 'dir' && linkMin(env) > 0 && Date.now() - t0 < 16000) {
-        tiny = await linkFiles(env, at(srcRemote, item, sub), null, 10000).then(list => linkTinyRules(list, linkMin(env)), () => []);
+      let tiny = [], files = null;
+      const min = linkMin(env);
+      if (kind === 'dir' && (min > 0 || room) && Date.now() - t0 < 16000) {
+        const list = await linkFiles(env, at(srcRemote, item, sub), null, 10000).catch(() => null);
+        if (list) { tiny = linkTinyRules(list, min); files = list.filter(f => !linkTiny(f, min) && !LINK_SKIP.test(f.name) && !rnJunk(f.name)); }
+      } else if (kind === 'file' && room && Date.now() - t0 < 16000) {
+        /* 单个文件不列目录，看一眼它多大；看不到就不拦 */
+        const x = await linkRc(env, 'operations/stat', { fs: at(srcRemote, '', sub), remote: item, opt: { noModTime: true, noMimeType: true } }, 8000);
+        const it = x.ok && (x.data || {}).item;
+        if (it && Number(it.Size) > 0) files = [{ path: item, name: item, size: Number(it.Size) }];
+      }
+      /* [923] 装不下就不开：以前整份从 PikPak 下完才发现存不进去，过一会儿又从头来 */
+      const full = await linkFits(room, files, async () => {
+        if (kind === 'dir') return linkFiles(env, at(c.dropbox, item, sub), null, 10000);
+        const x = await linkRc(env, 'operations/stat', { fs: at(c.dropbox, '', sub), remote: item, opt: { noModTime: true, noMimeType: true } }, 8000);
+        if (!x.ok) throw Object.assign(new Error(x.error), { notFound: gone(x) });
+        return (x.data || {}).item ? [{ path: item, size: Number(x.data.item.Size) }] : [];
+      }, c.dropbox);
+      if (full) return json(full[0], full[1]);
+      let ld = {};
+      if (kind === 'dir') {
+        ld = await tfLoad(env, want, Math.min(2 * want, 16));
+        ld.checkers = Math.min(ld.checkers, 2 * ld.transfers);
+        cfg.Transfers = ld.transfers; cfg.Checkers = ld.checkers;
       }
       if (Date.now() - t0 > 28000) return json({ error: 'VPS 太慢，这一轮没开传输（下一轮再来）', retry: 1 }, 503);
       const r = kind === 'dir'
         ? await linkRc(env, 'sync/copy', Object.assign({ srcFs: at(srcRemote, item, sub), dstFs: at(dst, item, sub), _async: true, _group: group, _filter: linkJunkFilter(tiny) }, extra), 30000)
         : await linkRc(env, 'operations/copyfile', Object.assign({ srcFs: at(srcRemote, '', sub), srcRemote: item, dstFs: at(dst, '', sub), dstRemote: item, _async: true, _group: group }, extra), 30000);
-      return r.ok ? json(Object.assign({ jobid: (r.data || {}).jobid, from: from }, kind === 'dir' ? { transfers: xf } : {})) : fail(r);
+      if (!r.ok) await hit(from, r.error);
+      return r.ok ? json(Object.assign({ jobid: (r.data || {}).jobid, from: from }, ld)) : fail(r);
     }
 
     if (p === '/api/link/verify') {
       /* [909] 源头默认用原生 pikpak 后端（src: 'webdav' 可以改回 WebDAV）；列失败 = 没核对成（502 / 422），不是不一致 */
-      const srcRemote = b.src === 'webdav' ? c.webdav : c.pikpak;
+      const srcRemote = b.src === 'webdav' && await linkSrc(env, c, 'webdav') === 'webdav' ? c.webdav : c.pikpak;
       /* [911] 两边同时列 / 同时看（和 batch-verify 一样）。以前一个接一个：两次列目录各 50 秒、两次 stat 各 30 秒，
          一个大的季两边各列 40 秒就是 80 秒，调用方 60 秒早放弃了，算一次 VPS 出错 —— 这种季永远核对不成，次次撞熔断。
          回的错照旧：先看 PikPak 那边，再看 Dropbox 那边 */
       if (kind === 'dir') {
         const side = fs => linkFiles(env, fs).then(list => ({ list: list }), e => ({ e: e }));
         const [A, B] = await Promise.all([side(at(srcRemote, item, sub)), side(at(c.dropbox, item, sub))]);
-        if (A.e) return json({ error: '核对时列 PikPak 那边失败：' + A.e.message, side: 'src' }, A.e.notFound ? 422 : 502);
+        if (A.e) return json(Object.assign({ error: '核对时列 PikPak 那边失败：' + A.e.message, side: 'src' }, linkWhy(A.e.message)), A.e.notFound ? 422 : 502);
         if (B.e && !B.e.notFound) return json({ error: '核对时列 Dropbox 那边失败：' + B.e.message, side: 'dst' }, 502);
         const cmp = linkCompare(A.list, B.e ? [] : B.list, linkMin(env));       // Dropbox 那边还没有这个文件夹 = 全缺
         return json(Object.assign({ via: srcRemote }, cmp, { ok: cmp.ok ? 1 : 0 }));
@@ -15328,6 +17059,42 @@ const RN_CJK_PUNCT = /[\u3000-\u303f\uff00-\uffef]/;
 /** [919] 有没有字母或数字（只剩标点的不算标题） */
 const rnWordy = (t) => /[\p{L}\p{N}]/u.test(String(t || ''));
 
+/* [930] 还在更新的季（2026-12-22 独立审查：「更新至 08 集 / 共 36 集」照样写成 [Full-36]，片库会当成缺集的季删掉）。
+   在剥括号之前先认：[更新至08集/共36集] 这种整块写在括号里的，剥括号那步会当规格词丢掉，旗子和总集数一起没了。
+   认得：更新至 / 更新到 / 更至 / 连载至 N 集、已更 N 集、更新中、连载中、未完结、[连载]、ongoing，
+   还有自己写出去的 [Up-8of36]（总集数不知道 [Up-8]，到第几集不知道 [Up-of36]，都不知道 [Updating]）。
+   不写 [Up-8/36]：文件夹名里不能有斜杠。片库 tvParseName 认总集数只看 Full-N、全/共 N 集、E01-E10，
+   这几种写法一个也不沾，读出来是「没写一共几集」，自动清理就不会碰它。返回去掉这些字样以后的名字 */
+function rnOngoing(s, hit) {
+  const up = function (n, unit) {
+    hit.ongoing = true;
+    const k = rnCn2n(n) || 0;
+    if (!unit && k >= 1900) return;                    // 「更新至2026」是年份
+    if (k > hit.upto) hit.upto = k;
+  };
+  s = s.replace(/\[up-([0-9]{1,4})?(?:(?:of|-|\/)([0-9]{1,4}))?\]/ig, function (m, a, b) {
+    if (!a && !b) return m;
+    hit.ongoing = true;
+    if (a) hit.upto = parseInt(a, 10);
+    if (b && !hit.total) hit.total = parseInt(b, 10);
+    return ' ';
+  });
+  s = s.replace(/\[updating\]/ig, function () { hit.ongoing = true; return ' '; });
+  s = s.replace(/已?(?:更新|更|连载|連載)\s*[至到]\s*(?:第\s*)?(?:S[0-9]{1,2}\s*)?(?:EP?\s*)?([0-9]{1,4}|[一二三四五六七八九十]{1,4})(?![0-9一二三四五六七八九十])(?!\s*[季年月日部])\s*([集话話期])?(?:[\s\/／|｜丨,，、-]*(?=[全共]))?/ig,
+    function (m, n, u) { up(n, u); return ' '; });
+  s = s.replace(/(?:已更新?|更新)\s*(?:第\s*)?(?:[0-9]{1,4}\s*[-~]\s*)?([0-9]{1,4})\s*([集话話期])(?:[\s\/／|｜丨,，、-]*(?=[全共]))?/g,
+    function (m, n, u) { up(n, u); return ' '; });
+  s = s.replace(/(?:更新|连载|連載)[至到中]|尚?未完(?:[结結]|待[续續])/g, function () { hit.ongoing = true; return ' '; });
+  // 单独一个「连载」：两边都是分隔符才算，《连载小说》这种片名不动
+  s = s.replace(/([\s._[【(（-])(?:连载|連載)(?=$|[\s._\]】)）-])/g, function (m, a) { hit.ongoing = true; return a; });
+  // ongoing：前面已经有季号 / 年份 / 总集数，或者自己占一个括号，才算；片名里的 Ongoing 不动
+  s = s.replace(/([\s._[【(（-])on-?going(?=$|[\s._\]】)）-])/ig, function (m, a, at, all) {
+    if (!/[[【(（]/.test(a) && !/\bS[0-9]{1,2}(?![0-9])|season|第.{1,3}季|[集话話]|[\s._(（[](?:19|20)[0-9]{2}(?![0-9])/i.test(all.slice(0, at))) return m;
+    hit.ongoing = true; return a;
+  });
+  return s;
+}
+
 /* 括号块。规则按"这一块到底是什么"分四类，而不是一律删：
      · 纯年份            → 记下年份
      · 集数区间 01-12    → 记下集数
@@ -15350,9 +17117,13 @@ function rnBrackets(s, hit) {
     let mm = /^(?:ep?)?([0-9]{1,4})\s*[-~至]\s*(?:ep?)?([0-9]{1,4})$/i.exec(t) || /^(?:ep?)([0-9]{1,4})$/i.exec(t);
     if (mm) {
       hit.ep = hit.ep || parseInt(mm[1], 10);
-      if (mm[2]) hit.total = hit.total || parseInt(mm[2], 10);
+      // [930] 还在更新的：[01-08] 的 8 是更到第几集，不是一共几集
+      if (mm[2] && hit.ongoing) hit.upto = hit.upto || parseInt(mm[2], 10);
+      else if (mm[2]) hit.total = hit.total || parseInt(mm[2], 10);
       return ' ';
     }
+    // [930] 还在更新的：[共36集 国语中字] 整块要丢，先把总集数记下来
+    if (hit.ongoing && (mm = /[全共]\s*([0-9]{1,4})\s*[集话話]/.exec(t))) hit.total = hit.total || parseInt(mm[1], 10);
     if (RN_AD.test(t) || RN_CJUNK.test(t)) return ' ';
     const toks = t.toLowerCase().split(/[\s._-]+/).filter(Boolean);
     if (toks.length && toks.every(rnHard)) return ' ';
@@ -15363,11 +17134,12 @@ function rnBrackets(s, hit) {
 
 function rnParse(raw) {
   const src = String(raw == null ? '' : raw).trim();
-  const hit = { year: 0, season: 0, season2: 0, ep: 0, total: 0, ongoing: false,
+  const hit = { year: 0, season: 0, season2: 0, ep: 0, total: 0, upto: 0, ongoing: false,
                 res: '', hdr: [] };
   let s = src;
 
   s = s.replace(/\.(mkv|mp4|avi|ts|m2ts|iso|rmvb|mov|wmv)$/i, '');
+  s = rnOngoing(s, hit);
   s = rnBrackets(s, hit);
   s = s.replace(/(https?:\/\/)?(www\.)?[a-z0-9-]+\.(com|net|org|cc|top|xyz|tv|me|club|vip|info|win|site|pw|icu|co|cn|io|la)\b/ig, ' ');
   s = s.replace(/@[A-Za-z0-9_-]+/g, ' ');
@@ -15390,10 +17162,7 @@ function rnParse(raw) {
     if (!hit.total) hit.total = parseInt(n, 10) || 0; return ' ';
   });
   /* 「更新至 8 集」不是总集数，是还在更新 —— 拿它当基准会把每一部在播的剧
-     都判成不完整。记一个旗子，完整性检查直接跳过这类 */
-  s = s.replace(/更新至\s*([0-9一二三四五六七八九十]{1,4})\s*集?/g, function () {
-    hit.ongoing = true; return ' ';
-  });
+     都判成不完整。[930] 挪到最前面的 rnOngoing 里认（「更新至第8集」以前会先被上面「第N集」吃掉） */
   s = s.replace(/(已?完结|全集|未删减|无删减)/g, ' ');
 
   /* 结尾的发布组：-BlackTV / -CMCT。只剥结尾那一段，
@@ -15424,7 +17193,8 @@ function rnParse(raw) {
       stop = true;
     } else if ((m = /^e(?:p)?([0-9]{1,4})(?:-e?p?([0-9]{1,4}))?$/i.exec(t)) && i > 0) {
       if (!hit.ep) hit.ep = parseInt(m[1], 10);
-      if (m[2] && !hit.total) hit.total = parseInt(m[2], 10);
+      if (m[2] && hit.ongoing) hit.upto = hit.upto || parseInt(m[2], 10);
+      else if (m[2] && !hit.total) hit.total = parseInt(m[2], 10);
       stop = true;
     } else if (/^(19|20)[0-9]{2}$/.test(t)) {
       const y = parseInt(t, 10);
@@ -15458,11 +17228,13 @@ function rnParse(raw) {
     if (cb) cnP.push(cb);
     if (eb) enP.push(eb);
   }
+  // [930] 「更新至36集 / 共36集」：更到头了，就是齐的
+  if (hit.ongoing && hit.total && hit.upto >= hit.total) { hit.ongoing = false; hit.upto = 0; }
   return { raw: src, cn: rnTidy(cnP.join(' ')), en: rnTidy(enP.join(' ')),
            year: hit.year, season: hit.season, season2: hit.season2, ep: hit.ep,
-           total: hit.total, ongoing: hit.ongoing,
+           total: hit.total, ongoing: hit.ongoing, upto: hit.upto,
            res: rnSpecs(src).res, hdr: rnSpecs(src).hdr, subs: rnSubs(src),
-           tv: !!(hit.season || hit.ep || hit.total) };
+           tv: !!(hit.season || hit.ep || hit.total || hit.ongoing) };
 }
 
 /* 杜比视界写成中文时也要认（【杜比视界版本】），并按 DV → HDR10 → HLG 排序：
@@ -15521,6 +17293,7 @@ function rnTidy(t) {
    广告块、中文别名、平台、片源、音轨、编码全部丢掉，只留下
    标题 + 季 + 分辨率 + 动态范围，再把两类中文标签折成规范括号：
      [全4集]     → [Full-4]
+     [更新至8集/共36集] → [Up-8of36]（[930] 还没完，等齐了再写 [Full-36]）
      [简繁英字幕] → [CN-HK-EN]
    末尾换成自己的署名。目标形状：
      Worst.Ex.Ever.S02.2160p.HDR10.[Full-4][CN-HK-EN]-Cuven® */
@@ -15538,13 +17311,15 @@ function rnRelease(p, lang, grp) {
   if (p.season) {
     let sx = 'S' + (p.season < 10 ? '0' + p.season : p.season);
     if (p.season2) sx += '-S' + (p.season2 < 10 ? '0' + p.season2 : p.season2);
-    else if (p.ep && p.ep <= 999 && !p.total) sx += 'E' + (p.ep < 10 ? '0' + p.ep : p.ep);
+    else if (p.ep && p.ep <= 999 && !p.total && !p.ongoing) sx += 'E' + (p.ep < 10 ? '0' + p.ep : p.ep);
     seg.push(sx);
   }
   if (p.res) seg.push(p.res);
   for (let i = 0; i < p.hdr.length; i++) seg.push(p.hdr[i]);
   let tag = '';
-  if (p.total) tag += '[Full-' + p.total + ']';
+  // [930] 还在更新的不写 [Full-N]（见 rnOngoing）
+  if (p.ongoing) tag += (p.upto || p.total) ? '[Up-' + (p.upto || '') + (p.total ? 'of' + p.total : '') + ']' : '[Updating]';
+  else if (p.total) tag += '[Full-' + p.total + ']';
   if (p.subs && p.subs.length) tag += '[' + p.subs.join('-') + ']';
   const g = String(grp == null ? '' : grp).trim();
   return seg.join('.') + (tag ? '.' + tag : '') + (g ? '-' + g : '');
@@ -15633,7 +17408,13 @@ function rnEps(name) {
      empty  一个视频都没有（挂载没生效 / 目录结构不一样）
      unsure 视频数够了但集号认不出（中文名、无编号、单文件多集） */
 function rnVerdict(p, names) {
-  if (!p || !p.total || p.ongoing) return { k: 'skip' };
+  if (!p || !p.total) return { k: 'skip' };
+  /* [930] 还在更新的：只看是不是已经齐了（名字是更到一半时起的，后来补齐了），齐了照样回 ok；
+     没齐一律 skip，绝不说它缺集 */
+  if (p.ongoing) {
+    const v = rnVerdict(Object.assign({}, p, { ongoing: false }), names);
+    return v.k === 'ok' ? v : { k: 'skip' };
+  }
   const files = [], part = [], other = [];
   let vids = 0;
   for (let i = 0; i < names.length; i++) {

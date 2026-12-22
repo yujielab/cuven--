@@ -1,0 +1,194 @@
+// v25.31：片库自己出的报告（GET /api/admin/lib/report）——和 App 会报的那一份要一模一样。
+// 拿 App 的那三个接口（/api/all、/api/tmdb-batch、/api/tv）照 LibraryReport.swift 的算法算一份，和它比：node tests/lib-report.mjs
+import crypto from 'node:crypto';
+import * as H from './harness.mjs';
+
+let pass = 0, fail = 0;
+const ok = (c, n, x) => { if (c) pass++; else { fail++; console.log('✗', n, x !== undefined ? JSON.stringify(x).slice(0, 1200) : ''); } };
+const settle = async () => { while (H.pending.length) await Promise.all(H.pending.splice(0)); };
+
+class MemR2 {
+  constructor() { this.m = new Map(); this.puts = []; }
+  async put(key, value, opts = {}) {
+    const body = typeof value === 'string' ? value : Buffer.from(value instanceof ArrayBuffer ? new Uint8Array(value) : value).toString('utf8');
+    this.puts.push(key);
+    this.m.set(key, { body, meta: (opts && opts.customMetadata) || {}, etag: crypto.randomUUID() });
+    return { etag: this.m.get(key).etag };
+  }
+  async get(key) {
+    const e = this.m.get(key);
+    return e ? { body: { cancel: async () => {} }, etag: e.etag, json: async () => JSON.parse(e.body), text: async () => e.body,
+      arrayBuffer: async () => new TextEncoder().encode(e.body).buffer, customMetadata: e.meta, httpMetadata: {} } : null;
+  }
+  async head(key) { const e = this.m.get(key); return e ? { etag: e.etag, customMetadata: e.meta } : null; }
+  async delete(key) { this.m.delete(key); }
+  async list({ prefix = '' } = {}) { return { objects: [...this.m.keys()].filter(k => k.startsWith(prefix)).map(k => ({ key: k, size: this.m.get(k).body.length })), truncated: false }; }
+}
+const R2 = new MemR2();
+Object.assign(H.env, { ROOT_FOLDER: '/ram', TV_FOLDER: '/ram2', FILE_CACHE: R2, OS_ADMIN_TOKEN: 'a'.repeat(32), TMDB_API_KEY: 'k' });
+
+/* 只读的 Dropbox：列目录就够了 */
+const GB = 1024 ** 3, files = new Map(), log = [];
+let seq = 0;
+function put(p, size) {
+  const t = new Date(Date.now() - 30 * 86400_000 - seq * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+  const e = { '.tag': 'file', name: p.split('/').pop(), path_display: p, path_lower: p.toLowerCase(), id: 'id:' + (++seq), size,
+    content_hash: crypto.createHash('sha256').update(p).digest('hex'), server_modified: t, client_modified: t };
+  files.set(e.path_lower, e); log.push(e);
+  return e;
+}
+function drop(p) { const e = files.get(p.toLowerCase()); files.delete(p.toLowerCase()); log.push({ '.tag': 'deleted', name: e.name, path_display: e.path_display, path_lower: e.path_lower }); }
+const under = (p, dir) => { const d = dir.toLowerCase(); return !d || p === d || p.startsWith(d + '/'); };
+const base = globalThis.fetch;
+globalThis.fetch = async (input, init = {}) => {
+  const req = input instanceof Request ? input : new Request(input, init), u = new URL(req.url);
+  if (u.host !== 'api.dropboxapi.com' || u.pathname === '/oauth2/token') return base(input, init);
+  if (u.pathname === '/2/users/get_current_account') return Response.json({ account_id: 'dbid:x', email: 'x@example.com', account_type: { '.tag': 'pro' }, root_info: { '.tag': 'user', root_namespace_id: '1', home_namespace_id: '1' } });
+  const b = await req.clone().json().catch(() => ({}));
+  if (u.pathname === '/2/files/list_folder') {
+    const dir = b.path || '', all = [...files.values()].filter(e => under(e.path_lower, dir) && e.path_lower !== dir.toLowerCase());
+    if (dir && !all.length) return new Response(JSON.stringify({ error_summary: 'path/not_found/..', error: { '.tag': 'path', path: { '.tag': 'not_found' } } }), { status: 409 });
+    const dirs = new Map();
+    for (const e of all) {
+      let acc = dir;
+      for (const seg of e.path_display.slice(dir.length).split('/').filter(Boolean).slice(0, -1)) {
+        acc += '/' + seg;
+        if (!dirs.has(acc.toLowerCase())) dirs.set(acc.toLowerCase(), { '.tag': 'folder', name: seg, path_display: acc, path_lower: acc.toLowerCase(), id: 'id:dir' + acc });
+        if (!b.recursive) break;
+      }
+    }
+    return Response.json({ entries: [...dirs.values(), ...all.filter(e => b.recursive || !e.path_lower.slice(dir.length + 1).includes('/'))], has_more: false, cursor: `vd:${log.length}:${dir}:${b.recursive ? 1 : 0}` });
+  }
+  if (u.pathname === '/2/files/list_folder/continue') {
+    const [, at, dir, rec] = String(b.cursor).split(':');
+    return Response.json({ entries: log.slice(+at).filter(e => under(e.path_lower, dir) && (rec === '1' || !e.path_lower.slice(dir.length + 1).includes('/'))), has_more: false, cursor: `vd:${log.length}:${dir}:${rec}` });
+  }
+  return new Response('not mocked: ' + u.pathname, { status: 404 });
+};
+
+const exp = Math.floor(Date.now() / 1000) + 3600;
+const cookie = `auth=${exp}.${crypto.createHmac('sha256', H.SECRET).update(`sess|${exp}`).digest('hex')}`;
+const app = async (u, method = 'GET', body) => {
+  const r = await H.worker.fetch(new Request('https://w.test' + u, { method, headers: { Cookie: cookie, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }), H.env, H.ctx);
+  const out = await r.json().catch(() => null); await settle(); return out;
+};
+const admin = async (sub, method = 'GET', body, token = H.env.OS_ADMIN_TOKEN) => {
+  const r = await H.worker.fetch(new Request(`https://w.test/api/admin/lib/${sub}`, { method, headers: token ? { authorization: 'Bearer ' + token, 'content-type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined }), H.env, H.ctx);
+  const out = { status: r.status, body: await r.json().catch(() => null) }; await settle(); return out;
+};
+
+/* App 的算法（LibraryReport.swift 的 libraryReportBody、Stores.swift 的 derive / higherSpec），从 App 用的那三个接口算 */
+async function appReport() {
+  const C = await H.internals();
+  const videos = (await app('/api/all')).videos, metas = {}, hidden = new Set();
+  const names = videos.map(v => v.name);
+  for (let i = 0; i < names.length; i += 80) {
+    const r = await app('/api/tmdb-batch', 'POST', { queries: names.slice(i, i + 80).map(name => ({ name })) });
+    for (const n of names.slice(i, i + 80)) if (r[n]) metas[n] = r[n]; else hidden.add(n);
+  }
+  const groups = new Map(), slot = new Map();
+  for (const v of videos) {
+    const m = metas[v.name];
+    if (!m || m.type === 'tv' || !m.id) continue;
+    groups.set(m.id, [...(groups.get(m.id) || []), v]);
+    const cur = slot.get(m.id), a = C.appSpecRank(v.name), b = cur ? C.appSpecRank(cur.name) : -1;
+    if (!cur || a > b || (a === b && (v.size || 0) > (cur.size || 0))) slot.set(m.id, v);
+  }
+  const dups = [...groups].filter(([, f]) => f.length > 1).sort((x, y) => x[0] - y[0]).map(([id, f]) => ({ id, title: metas[f[0].name].title, year: metas[f[0].name].year,
+    files: f.slice().sort((x, y) => (x.path < y.path ? -1 : 1)).map(v => ({ path: v.path, size: v.size, shown: slot.get(id) === v })) }));
+  const shows = new Map();
+  let unmatched = 0;
+  for (const s of (await app('/api/tv')).series.filter(x => x.tmdbMiss !== true && (x.episodes || 0) > 0)) {
+    if (!s.tmdbId) { unmatched++; continue; }
+    const g = shows.get(s.tmdbId) || { id: s.tmdbId, title: s.zh || s.title || s.name, year: s.year || '', folders: [] };
+    g.folders.push({ season: s.season ?? 1, path: s.path, ep: s.episodes || 0, total: s.total || 0, declared: s.declared || 0, size: s.size || 0, res: s.res || '' });
+    shows.set(s.tmdbId, g);
+  }
+  const list = [...shows.values()].sort((x, y) => x.id - y.id);
+  for (const g of list) g.folders.sort((x, y) => x.season - y.season || (x.path < y.path ? -1 : 1));
+  return { videos: videos.length, hidden: hidden.size, unmatchedShows: unmatched, movies: [...groups.keys()].sort((x, y) => x - y), dups, shows: list };
+}
+const strip = r => ({ videos: r.videos, hidden: r.hidden, unmatchedShows: r.unmatchedShows, movies: r.movies, shows: r.shows,
+  dups: r.dups.map(d => ({ ...d, files: d.files.map(({ path, size, shown }) => ({ path, size, shown })) })) });
+const same = (a, b) => JSON.stringify(strip(a)) === JSON.stringify(strip(b));
+
+// ── 片库
+H.tmdb.movies.push(
+  { id: 91, title: '沙丘', query: 'Dune', date: '2021-09-15' }, { id: 92, title: '降临', query: 'Arrival', date: '2016-11-10' },
+  { id: 93, title: '米纳里', query: 'Minari', date: '2020-02-14' }, { id: 94, title: '另一条路', query: 'Another Way', date: '2022-01-01' });
+H.tmdb.shows.push({ id: 501, name: '缺集的剧', original: 'Gap Show', first: '2020-01-01', seasons: [{ n: 1, air: '2020-01-01', count: 10 }, { n: 2, air: '2021-01-01', count: 8 }] });
+put('/ram/Dune.2021.1080p.BluRay.x264.DTS.5.1.mkv', 12 * GB);
+put('/ram/Dune.2021.2160p.UHD.BluRay.REMUX.DV.HDR.TrueHD.Atmos.7.1.mkv', 60 * GB);
+put('/ram/Sub/Dune (2021) 1080p WEB-DL.mkv', 8 * GB);
+put('/ram/Arrival.2016.2160p.WEB-DL.DV.DDP5.1.Atmos.mkv', 20 * GB);
+put('/ram/Minari.2020.1080p.WEB-DL.DDP5.1.mkv', 7 * GB);
+put('/ram/Minari.2020.1080p.WEB-DL.DDP5.1-GRP.mkv', 9 * GB);               // 一样高：App 留大的那份
+put('/ram/Ling.Yi.Tiao.Lu.2022.1080p.WEB-DL.[auto-m94-r9].mkv', 7 * GB);    // 编号写在名字里：不靠片名认
+put('/ram/Another.Way.2022.2160p.WEB-DL.mkv', 18 * GB);
+put('/ram/Nobody.Knows.This.One.2023.1080p.mkv', 5 * GB);                   // TMDB 上没有
+put('/ram/Dune.2021.Trailer.1080p.mkv', 1 * GB);                            // 预告
+for (let i = 1; i <= 5; i++) put(`/ram2/Gap.Show.S01.[全10集].1080p/Gap.Show.S01E0${i}.1080p.mkv`, 2 * GB);
+for (let i = 1; i <= 8; i++) put(`/ram2/Gap.Show.S02.2160p/Gap.Show.S02E0${i}.2160p.mkv`, 4 * GB);
+for (let i = 1; i <= 2; i++) put(`/ram2/Mystery.Thing.S01/Mystery.Thing.S01E0${i}.mkv`, 2 * GB);   // TMDB 上没有的剧
+await app('/api/all'); await app('/api/tv?refresh=1');
+
+// ── 门
+ok((await admin('report', 'GET', null, '')).status === 401 && (await admin('report', 'GET', null, 'b'.repeat(32))).status === 401, '不带机密、机密不对：401');
+ok((await admin('report', 'POST', {})).status === 404, '只读：POST 没有这个接口');
+
+// ── 和 App 会报的一模一样
+let r = await admin('report');
+ok(r.status === 200 && r.body.ok && r.body.v === 1 && r.body.source === 'worker' && r.body.pending === 0 && Date.now() - r.body.at < 60_000, '齐了：带版本、来源、片库的时间', r);
+const want = await appReport();
+ok(same(r.body, want), '和 App 照三个接口算出来的一样', { worker: strip(r.body), app: want });
+ok(r.body.movies.join() === '91,92,93,94' && r.body.hidden === 2, '四部电影；TMDB 没有的、预告算认不出', r.body);
+const shown = id => (r.body.dups.find(d => d.id === id)?.files || []).filter(f => f.shown).map(f => f.path);
+ok(/REMUX/.test(shown(91)[0]) && shown(91).length === 1 && r.body.dups.find(d => d.id === 91).files.length === 3, '三份《沙丘》：显示规格最高的那一份', r.body.dups);
+ok(/-GRP/.test(shown(93)[0]), '规格一样高：显示大的那份', shown(93));
+ok(r.body.dups.some(d => d.id === 94 && d.files.length === 2), '名字里写着编号的和照片名认的归到一起');
+ok(r.body.dups.find(d => d.id === 91).files.find(f => f.shown).spec === '4K · 杜比视界 · 杜比全景声（TrueHD 7.1）', '规格写得和 App 一样', r.body.dups.find(d => d.id === 91).files.map(f => f.spec));
+const gap = r.body.shows.find(s => s.id === 501);
+ok(gap && gap.folders.length === 2 && gap.folders[0].season === 1 && gap.folders[0].ep === 5 && gap.folders[0].declared === 10 && gap.folders[1].ep === 8, '剧集按季，带现有几集、写着几集', r.body.shows);
+ok(!r.body.shows.some(s => s.folders.some(f => /Mystery/.test(f.path))), 'TMDB 上没有的剧不报（App 也不显示）');
+
+// ── 认过的记着：第二次一下 TMDB 都不问，也不重写
+let n = H.tmdb.calls.length, w = R2.puts.filter(k => k === 'lib-ids-v1.json').length;
+H.resetCaches?.();
+r = await admin('report');
+ok(same(r.body, want) && H.tmdb.calls.length === n && R2.puts.filter(k => k === 'lib-ids-v1.json').length === w, '第二次：不问 TMDB、不重写那份记录', [H.tmdb.calls.length - n]);
+
+// ── 删掉一份、加一份：报告跟着片库走
+drop('/ram/Dune.2021.1080p.BluRay.x264.DTS.5.1.mkv');
+put('/ram/Arrival.2016.1080p.WEB-DL.mkv', 6 * GB);
+await app('/api/refresh'); await app('/api/all');
+r = await admin('report');
+ok(r.body.dups.find(d => d.id === 91).files.length === 2 && r.body.dups.some(d => d.id === 92), '删一份、加一份以后跟着变', r.body.dups?.map(d => [d.id, d.files.length]));
+
+// ── TMDB 出错：不把「没问成」记成「没有」，也不报半份
+put('/ram/Brand.New.Film.2024.1080p.mkv', 5 * GB);
+H.tmdb.movies.push({ id: 95, title: '新片', query: 'Brand New Film', date: '2024-05-01' });
+await app('/api/refresh'); await app('/api/all');
+H.tmdb.fail = () => true;
+r = await admin('report');
+ok(r.status === 200 && r.body.pending === 1 && !r.body.movies && !r.body.dups && !r.body.shows, 'TMDB 出错：还差 1 个，不报半份', r.body);
+H.tmdb.fail = null;
+r = await admin('report');
+ok(r.body.pending === 0 && r.body.movies.includes(95), 'TMDB 好了：接着认，齐了才报', r.body.pending);
+
+// ── 片子很多：一次认一批，几次认完
+for (let i = 0; i < 520; i++) { put(`/ram/Bulk.Film.${1000 + i}.Title.2001.1080p.mkv`, 3 * GB); H.tmdb.movies.push({ id: 7000 + i, title: `片 ${i}`, query: `Bulk Film ${1000 + i} Title`, date: '2001-01-01' }); }
+await app('/api/refresh'); await app('/api/all');
+const left = [];
+for (let i = 0; i < 6; i++) { r = await admin('report'); left.push(r.body.pending); if (!r.body.pending) break; }
+ok(left.length >= 3 && left.length <= 5 && left.every((x, i) => !i || x < left[i - 1]) && left[left.length - 1] === 0, '520 个新文件：每次少一批，几次认完', left);
+ok(r.body.movies.length === 525 && r.body.videos === 531, '认完以后一部不少', [r.body.movies.length, r.body.videos]);
+
+// ── 片库锁着：不出报告（文件夹正在挪）
+await admin('lock', 'POST', { by: 'test', note: '整理' });
+r = await admin('report');
+ok(r.status === 423 && r.body.code === 'locked', '片库锁着：423', r);
+await admin('unlock', 'POST', {});
+ok((await admin('report')).body.pending === 0, '解锁以后照常');
+
+console.log(fail ? `✗ 片库自己出的报告 ${pass} 项通过，${fail} 项失败` : `✓ 片库自己出的报告 ${pass} 项全部通过`);
+process.exit(fail ? 1 : 0);

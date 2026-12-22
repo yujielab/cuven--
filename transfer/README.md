@@ -103,13 +103,97 @@ const t = head + '.' + b64u(new Uint8Array(await crypto.subtle.sign('HMAC', key,
 
 控制台换了 PikPak 账号以后，rclone 的 `webdav:` 跟着换了，原生 `pikpak:` 远端还登在旧账号上，整理 / 核对一直报 `directory not found`。两个接口（都只认 `x-cuven-link`，不用面板登录）：
 
-- `POST /api/link/pikpak-auth { user, pass }`：用 `config/create`（`type: pikpak`，`opt: { obscure: true, nonInteractive: true }`）按新账号重建原生远端（名字取 `RC_PIKPAK` 去掉冒号），
-  再清一次 rclone 的远端缓存（`fscache/clear`，老 rclone 没有就跳过），然后看一眼 `pikpak:auto`。
-  回 `{ ok, remote, autoId, error? }`：`ok: 1` 是 auto 看得到，`autoId` 是它的文件夹 ID。重建失败回 4xx / 5xx `{ error }`。
-  密码不进回包、不进最近的错误（`config/create` 失败只记「PikPak 远端重建失败」，rclone 的报错里出现密码会抹成 `***`）。
+- `POST /api/link/pikpak-auth { user, pass }`：换 / 重新登录 PikPak 账号，925 起分步走，见「换 PikPak 账号（925）」。
 - `POST /api/link/pikpak-check {}`：两边各 `operations/stat` 一次 auto，回 `{ pikpak: { ok, exists, id } , webdav: { ok, exists }, auto }`（看不到时有 `error`）。
   控制台拿 `pikpak.id` 和请求添加 `/admin/api/pk` 回的 `auto.id` 比，不一样就推一次 `pikpak-auth`。
 - `POST /api/link/about {}`：两边网盘的容量（`operations/about`，两边同时问、各 30 秒），回 `{ dropbox: { ok, total, used, free, trashed }, pikpak: {...} }`，单位字节，网盘没回的项是 `null`；问不到的那边是 `{ ok: 0, error }`。控制台拿它做容量预测。
+
+## 深色（932）
+
+面板跟着系统走深浅，切换时当场换。颜色都是样式表开头的变量，浅色的值就是原来那些；深色只在样式表末尾的 `@media (prefers-color-scheme:dark)` 里改变量，加颜色时两边都要给。流向图、进度条、内存环的颜色写在脚本里，用 `onScheme` 定。`mobile.mjs` 逐个字量对比度：正文 4.5，大字和图标 3。
+
+## 给已有的 Dropbox 重新授权（932）
+
+「配置」页列表里，Dropbox 那一行的圆圈箭头。App Key / Secret 用原来存着的，只要去授权页拿一个授权码。以前要先删再建，换到一半断了网，那个远端就没了。
+
+1. **准备**：授权码换成新令牌，照原来的设置建一个临时远端 `cuven-dbx-<编号>`，用它读一次根目录。
+2. **看有没有作业在用**：有就停在这里，选「停掉再换」或者「传完再换」。等的时候这个 Dropbox 不开新的传输（回 503 `switching`）；页面要开着，关掉一分钟后照常开新的。不能边传边换：在传的作业续期时会把旧令牌写回设置里。
+3. **替换**：一次 `config/update` 只改令牌、App Key / Secret、`impersonate`、`root_namespace`，名字和别的设置不动。再用原来的名字读一次，读不了就换回旧的。
+4. 删掉临时的。没删掉的，下次打开面板时清。
+
+哪一步没成都会说是哪一步，原来的不动。手机半路断网，服务器照样做完，页面连上以后接着问。锁住的 `dropbox2` 不能换。
+
+接口是 `/api/link/dropbox-auth`（`ping` 的 `caps` 里有 `reauth`）：先 `{ remote, start: 1 }` 拿编号，再 `{ remote, id, code }`；回 `state`：`done` / `inuse` / `waiting` / `ready`（VPS 没回应，用同一个编号再问）/ `failed`（`at` 是哪一步）。之后可以带 `stop: 1`、`wait: 1`、`cancel: 1`。KV 里只记编号、名字和走到哪一步，没有令牌。
+
+## 还在更新的季怎么改名（930）
+
+片库把 `[Full-36]` 读成「一共 36 集」，不够就算缺集，可能自动删掉。所以还在更新的季不写 `[Full-N]`：
+
+| 原名里写着 | 发布名里写 |
+|---|---|
+| 更新至 08 集、共 36 集 | `[Up-8of36]` |
+| 更新至 08 集，没写一共几集 | `[Up-8]` |
+| 连载中 / 更新中 / 未完结 / ongoing，共 36 集 | `[Up-of36]` |
+| 连载中，别的都没写 | `[Updating]` |
+| 更新至 36 集、共 36 集 | `[Full-36]`（更到头了就是齐的） |
+
+- 文件夹名里不能有斜杠，所以不是 `[Up-8/36]`。这几种写法片库都读成「没写一共几集」，自动清理不碰。
+- 名字写着还在更新、又写了一共几集的，改名时数一遍文件：一集不缺就写 `[Full-36]`，没齐或者列不出来就写 `[Up-…]`。`/api/link/check` 也一样：齐了回 `ok`、`ongoing: false`，没齐回 `skip`，不说它缺集。
+- 已经传到 Dropbox 的文件夹不会自己改名。
+
+## 换 PikPak 账号（925）
+
+控制台要能自己换备用账号，所以随时可能换、没人看着。`POST /api/link/pikpak-auth { user, pass, force?, mkauto?, webdavUser?, webdavPass? }`：
+
+1. **登录**：新账号先登在临时远端 `cuven-pikpak-next` 上。登不上：旧账号、正在传的作业都没动过（`kept: 1`）。
+2. **试**：登上的是不是这个账号；从 `auto` 里挑最小的文件读最多 2 MB。流量也用完了、要人机验证的不换（`force: 1` 照换）。`mkauto: 1`：没有 `auto` 就建一个。
+3. **停**：停掉所有在跑的作业，等它们真的停下（同一个账号重新登录的不用停）。停不下来回 409 `waiting`，再问一次接着等；过了 10 分钟再问还没停就作废（问的时候已经停了的照样换完，929）。半小时没人问过的直接作废。
+4. **换**：旧的先抄一份备份（留在 VPS 的 rclone 里，不进 KV），再重建 `pikpak:`。`config/create` 会先删掉同名的整段，旧令牌、`root_folder_id`、设备号跟着清掉；回收站、分块这些不属于账号的选项留着。换完读不了就用备份退回去（`restored: 1`）。
+
+从第 3 步到换完以后 3 分钟（928：请求添加一分钟才看一次，换得快的话一次都碰不上），`copy`、改名、删除、核对回 503 `{ code: 'switching', retry: 1 }`。一次调用最多约 55 秒，做不完回 202；`POST /api/link/pikpak-auth-status { id? }` 每问一次接着往下做，一律回 200，看 `state`。做到一半没人问就停在那儿，927 起别的接口会顺手接着做。
+
+| `state` | HTTP（`pikpak-auth`） | 意思 |
+| --- | --- | --- |
+| `done` | 200 | 换好了。`ok: 0` = 换好了但没有 `auto` 文件夹 |
+| `switching` | 202 | 在换，`step`、`error`（一句人话）说到哪一步 |
+| `waiting` | 409 | `code: 'busy'`，`waiting: [...]` 是还没停下来的 |
+| `failed` | 422 / 502 | `code`：`auth`（账号密码不对）、`pk_verify`（要人机验证）、`pk_busy`（登录太频繁）、`pk_traffic`（新账号流量也用完了，带 `used` / `limit`）、`busy`（停不下来）、`other`；只有 `other` 是 502 |
+
+都带：`id`、`step`、`ms`、`remote`、`account: { user（打码）, uid（账号编号的散列，同一个账号每次一样）, match（换完再核对一次对不对得上）, same（和原来是同一个） }`、`probe: { ok, bytes, code? }`（`ok: null` = 没有文件可试）。
+`done` 另有 `autoId`、`clean`（旧的 `root_folder_id` 清掉了）、`webdav`、`source`，见下面。正在换别的账号时回 409 `code: 'switching'`。密码、令牌、完整账号不进回包、不进 KV、不进错误记录。
+
+**`webdav:` 是另一个远端（926、927）**：它有自己的用户名和密码，`pikpak-auth` 换的是原生的 `pikpak:`，传输默认却从 `webdav:` 拿。所以换了账号以后默认来源先切到 `pikpak:`，认出 WebDAV 是同一个账号再自己切回去：
+
+- **怎么认**：在 `pikpak:` 的根目录（不在 `auto` 里）建一个随机名字的空文件夹 `cuven-check-…`，从 `webdav:` 看得见 = 同一个账号，删掉、切回。WebDAV 列表有缓存，没看见先不下结论（`webdavIs: 'checking'`），每 2 分钟看一次；半小时还看不见 = 不是同一个（`'other'`）。之后 WebDAV 换了用户名、或者过了一天，再从头认一次。
+- 走原生的时候，`copy` / `batch-copy` 不带 `from` 也用 `pikpak:`、按大小认，回包 `from: 'pikpak'`；`verify` 带 `src: 'webdav'` 也改看原生。**调用方不用改 `config`。**
+- 给了 `webdavUser` / `webdavPass`（PikPak 给 WebDAV 单独生成的一对）：先放在临时远端上试，连得上就换进 `webdav:`（网址这些照旧），再照上面认；连不上就不动，原因在 `webdav.error`。
+- 回包 `webdav: { ok, same: 1 / 0 / null（还在认）, user（打码）, uid, rebuilt?, error? }`，`source: 'webdav' / 'pikpak'` 是现在默认从哪边拿，`sourceWhy` 说为什么；`ping`、`pikpak-check` 也带 `source`、`webdavIs`。
+
+**没人接着问也做得完（927）**：没有定时任务。`ping`、`about`、`now`、`health`、`stats`、`jobs`、`copy` 这些平常几分钟就有人调的接口，答完以后在后台接着做一步（`linkTend`，`waitUntil` 最多 25 秒，同一时间只有一个在做）。`pikpak-auth-status` 照样可以问，问得勤换得快。`ping` 的 `caps` 有 `'tend'`。
+
+**密码**：rclone 的 `job/status` 不带输入参数，日志只有 DEBUG 级别（`-vv`）才写参数，部署命令用的是 INFO（查的是 1.71 的源码；`job/status` 一直看到最新版）。同步调用出错时回包里有原样的参数，读的时候就丢掉。**别把 VPS 上的 rclone 开成 `-vv` 再换账号。**
+
+**人机验证（926）**：原生接口回 `captcha_invalid` 这类，`code: 'pk_verify'`，和流量用完一样：在跑的作业收尾后停掉，半小时内不再用原生接口开作业（连目录都不列），`pikpak-probe` 探通了当场放开；`ping` 的 `waits.pikpak.code` 是 `pk_verify`。
+
+## 没人盯着的时候（925）
+
+| 会坏的 | 现在怎么处理 |
+| --- | --- |
+| rclone 崩溃、被系统杀 | systemd `Restart=always`；925 的部署命令再加 `StartLimitIntervalSec=0`（反复崩也一直拉）、`OOMScoreAdjust=500`（内存不够先杀它，不杀 sshd） |
+| 内存 | 按内存收并发（924）；925 起开作业时、自查时远程设内存软上限（机器的六成），高过 80% 顺手回收一次；部署命令里也写 `GOMEMLIMIT` |
+| 磁盘 | 传输不落盘，会长的只有 `/root/panel*.log`（部署命令写死了 `--log-file`，不走 journald）。925 的部署命令带 logrotate（20 MB、留 2 份）；**已经装好的机器**在面板「诊断与自修复 › 日志自动截断」里跑一次。远程做不了：日志文件是 rclone 启动时打开的，rc 改不了路径、也没有清空的接口；日志级别能远程改（`options/set` 的 `main.LogLevel`，当场生效，rclone 重启后回到启动参数那一级），但那是少记日志，出了事没处查，不自动做，要不要由站长定。933 起自查把 `panel` 开头的日志全算上（rclone 1.71.0 – 1.72.0 没设上限也会每 100 MB 切一份、旧的不删），算出一天长多少、多久写满；半年以上才写满的不叫人 |
+| 机器重启 | 服务 `enable` 了，Swap 写进 fstab，会自己起来 |
+| 证书 | Worker 走 HTTP 连 rclone，VPS 上没有证书，不会到期 |
+
+- `POST /api/link/health`：一次看完，回 `{ ok, version, up（秒）, starts（24 小时启动次数）, busy, disk: { total, free }, log: { bytes, files, rotate（自动截断装没装）, level, perDay, days（多久写满）}, mem: { total, rclone, pct, hot }, load, did: [自己处理了什么], todo: [{ code, say }] }`。
+  `todo` 空 = 不用管；`code`：`disk`、`log`、`debug`（日志开着 DEBUG）、`restarts`、`vps_down`。连不上回 5xx + `vps_down`。后台一小时问一次就够，`starts` 靠它攒。
+- `POST /api/link/restart { force? }`：让 rclone 退出、由 systemd 拉起，等它回来再答。有东西在传回 409；这边从不自己重启（没用 systemd 装的话，退出了没人拉）。
+- `POST /api/link/now`：在跑的作业各在传什么。`stop` 多收 `{ group }`（老 rclone 问不出作业号）。
+
+## 面板「正在进行」（925）
+
+面板放在「转移」页最上面，打开就看得到在传什么、各网盘剩多少；停一个、全停、重新登录 PikPak 都是两下。换了手机也不用先填地址：服务器说是哪台就连哪台。
+它走 `POST /api/panel { op, body }`：要登录的会话、同源；`op` 只有 `now`、`about`、`stop`、`stopall`、`pikpak-auth`、`pikpak-auth-status`、`health`，口令由服务器补上，不进浏览器。
 
 ## 多个 Dropbox 目标（915）
 
@@ -193,6 +277,49 @@ rclone 的 dropbox 远端有一项 `impersonate`（团队成员的邮箱）：rc
 停下的作业 rclone 记成失败（context canceled），请求添加的看门狗过一会儿会从断点重开。要停住，控制台的「全部停止」默认先暂停请求添加的定时任务。
 
 **`stats`。** `runningIds` 里去掉问的这两次调用自己（`core/stats`、`job/list` 的作业号）。`jobids` 照旧。
+
+## 外部的限制是「等」，不是「重试」（923）
+
+线上 2026-12-20：Dropbox 满了以后 rclone 报的剩余空间溢出成 8 EB 级的数，被当成「有空间」，同一批从 PikPak 整份重下 178 次、烧掉约 4.5 TB，把 PikPak 的本月下载流量用完了。
+
+**稳定的代码**：错误回包、`job` / `jobs` 里多一个 `code`（没有这个字段 = 普通的错，照旧处理），另有 `say`（一句人话）。`ping` 的 `caps` 多一个 `'code'`。
+
+| `code` | 什么时候 | 另外带的 |
+| --- | --- | --- |
+| `pk_traffic` | PikPak 这个账号的下载流量用完了（`monthly_download_size_exceeded`、`Downstream Traffic … has exceeded the limit …`），等重置 | `used`、`limit`（字节，原话里没有就是 `null`） |
+| `dst_full` | Dropbox 满了（`insufficient_space`），或者开之前就算出装不下 | 开之前算出来的带 `need`（还要多少）、`free`、`remote` |
+
+- 这两样回 422，不回 502：不是 VPS 抖了，再试也没用。VPS 自己的磁盘满（`no space left on device`）不算 `dst_full`。
+- **问进度时当场停**：`job` / `jobs` 看见还在跑的作业报了这两种错，就 `job/stop`，回 `finished: true, success: false, stopped: 1`，`error` 是网盘的原话。
+  - `dst_full` 马上停。`pk_traffic` 有文件已经在写时先不停，回 `draining`（还剩几个在写），都写完了再停。没停成的照实回还在跑，下一轮再停。
+  - 停过的作业 rclone 之后只说 `context canceled`：原因记在 KV `tf:halt:<作业号>`（一天），再问还是同样的 `code`。
+- **开之前先看**（`copy` / `batch-copy`）：
+  - 问一次目标剩多少。装不下时列一次目标、减掉已经传好的再比，还是装不下就回 422 `dst_full`，不开。目标列不出来回 503 `retry`。没问到剩多少就不拦，和以前一样开。
+  - 这个来源半小时内刚报过流量用完：回 422 `pk_traffic`，带 `from`、`since`、`retryAt`，不开。原生接口和 WebDAV 分开记（KV `tf:wait`），半小时后放一次过去试；`pikpak-probe` 探通了当场放开。已经在跑的照样接上。
+  - `ping` 多回 `waits`：`{ pikpak: { at, used, limit } }`，现在在等什么。
+- **容量归一化**（`tfRoom`，`about` 和上面的检查都用它）：用的 ≥ 总的 = 剩 0；剩余是溢出、负数、比「总 − 用」大的，取「总 − 用」；
+  总、用、剩全是 0 或者没给 = 没问到，回 `ok: 0, unknown: true, free: null`，不能当成满，也不能当成有空间。
+- **远端名字宽松收**（`config { set }`）：`dropbox3` 补成 `dropbox3:`，去空格，全角冒号、全角逗号都认，去重，大小写按 rclone 里已有的对。改了什么在 `fixed`（一句一条的数组）里。`dropbox2` 照旧拒绝。
+- **`config` 多回 `remotes`**：`[{ name: 'dropbox3:', type: 'dropbox' }]`，锁定的带 `locked: 1`；只有名字和类型。问不到是 `null`，另有 `remotesError`。
+
+**累计传了多少**：`job` 的 `bytes`（不带 `detail` 也有）是这个作业从开到现在实际传的字节，重试的也算在里面（按 rclone 的统计方式，没拿真作业量过）。同一项重开过几次，把每个作业最后的 `bytes` 加起来。924 起：
+- `job { per: 1 }` 多回 `itemBytes: { '<[sub/]item>': 字节 }`，批量作业里每一项各传了多少（失败的、正在传的都算，只核对的不算）。rclone 只留最近 100 个文件，满了带 `itemsCut: 1`。
+- `jobs { ids, bytes: 1 }`：跑完的作业也回 `bytes`（不带 `bytes: 1` 照旧不回，少问一次）。
+
+## 小内存机器的并发（924）
+
+线上那台 VPS 只有 1 GB 内存，照默认开 16 路传输、16 路检查，内存占到 97%。现在 `copy`（文件夹）和 `batch-copy` 开作业时按机器内存收：
+
+- **自动**：每路约 44 MiB（分块 16 × 2 + 缓冲 8 + 连接 4），系统和 rclone 自己约 250 MiB，连同它们最多用七成内存：路数 = (内存 × 0.7 − 250) / 44，2–16 路。
+  1 GB = 10 路，2 GB 以上 = 16 路（线上快照：5 路中位 51 MB/s，9–10 路 76–88，16 路 90）。检查：1.5 GB 以下 8 路，以上 16 路。缓冲照旧 8Mi。已经在传的先减掉，至少给 1 路。
+- 调用方给的 `transfers` / `checkers` 是上限：要得少就开少的。回包里 `transfers`、`checkers` 是实际开的，收过的带 `limited`（为什么）。
+- **内存紧**：高过 92% 之后开的作业减半，低于 80% 才放开；已经在跑的不动。占用优先用后台报的（`POST /api/link/mem { pct }`，15 分钟内算数），没有就按 `core/memstats` 估；两小时没消息就当不紧。
+- **传输设置多三项**：`mem`（机器内存 MB，不填当 1024；变量 `VPS_MEM_MB`）、`xfers`、`checkers`（写死的并发 1–16，不填 = 自动；变量 `LINK_XFERS` / `LINK_CHECKERS`）。写死的照开，内存紧也不减，超过自动算的在 `load.warn` 里给提醒。
+- `config`、`ping`、`mem` 都回 `load`：`{ mem, assumed, transfers, checkers, manual, hot, pct, warn: [] }`。`ping` 的 `caps` 多一个 `'load'`。
+
+**该不该找人**：`about`、`dbxtest` 问不到时带 `code`：`auth`（授权失效，要重新授权）、`team`（团队令牌缺成员身份或权限，要去改 App）、`other`（网络、限流、VPS，过会儿自己好，不用找人）。
+
+**面板手动开的转移**：碰上 Dropbox 满了、PikPak 流量用完会自己停下，等点「继续」；以前速度掉到 0 会被「低速自动暂停」停了又开。
 
 ## 单项复制的内存（914）
 
@@ -392,7 +519,7 @@ Worker 每次调用最多同时开 6 个连接，多出来的要排队。`vpsFet
 
 ## 部署现状 / 运维要点
 
-**现状**：仓库里是 922，线上是不是这一版用 `/version` 核对。[请求添加](../request/README.md) 2.9 用到的都在这一版里：批量传输和剧集区（910），整理的 `left`、单项 copy 的 `retry: 1`（911）。
+**现状**：仓库里是 933，线上是不是这一版用 `/version` 核对。[请求添加](../request/README.md) 2.9 用到的都在这一版里：批量传输和剧集区（910），整理的 `left`、单项 copy 的 `retry: 1`（911）。
 请求添加按 `ping` 回的 `caps` 决定走不走批量、剧集区，30 分钟问一次。
 
 **部署 / 换版本**
@@ -404,7 +531,7 @@ Worker 每次调用最多同时开 6 个连接，多出来的要排队。`vpsFet
 
 **日常看什么**
 - 请求添加面板「系统」卡里传输（VPS）那一行：熔断了说明 VPS 连着几次没回，先看下面的排障。
-- 内存：2G 的 VPS，批量传输 16 路约 480 MB（见「批量传输」）。面板上手动开的转移另算，并行参数在「转移能效设置」里调，别和批量同时开满。
+- 内存：924 起按机器内存自动收并发（见「小内存机器的并发（924）」）；机器不是 1 GB 的，在传输设置里填 `mem`。面板上手动开的转移另算，并行参数在「转移能效设置」里调，别和批量同时开满。
 - 想停一个作业：面板上停，或者 `POST /api/link/stop { jobid }`。请求添加把停掉的批量作业当成传完了：成员照常去两端核对，没传完的离开那一批、一个一个补传。
 
 **排障**
@@ -431,14 +558,14 @@ Worker 每次调用最多同时开 6 个连接，多出来的要排队。`vpsFet
 node transfer/tests/run.mjs
 ```
 
-rclone rc 全部模拟，不需要网络和 VPS，也不用装依赖。共十组（现在 23 + 11 + 13 + 162 + 16 + 42 + 28 + 35 + 26 + 27 项）：
+rclone rc 全部模拟，不需要网络和 VPS，也不用装依赖。共十八组（现在 23 + 11 + 13 + 162 + 16 + 42 + 18 + 35 + 28 + 27 + 59 + 35 + 117 + 78 + 47 + 14 + 167 + 92 项）：
 - `link.mjs`：接口的基本功能；914 的单项复制参数（分块、缓冲、`transfers` 的上下限和默认、`SizeOnly` 合进同一个 `_config`）。
 - `retry.mjs`：52x 重试、备用入口、批量接口。
 - `verify.mjs`：逐个文件核对、补传换来源。
 - `batch.mjs`（910、911）：批量传输 / 核对 / 删除、剧集区 `sub`、改名挪进剧集区、`exists { tv }`、作业 detail、并发上限。模拟的 rclone 按 `_filter` 的 IncludeRule 匹配，认反斜杠转义和 IgnoreCase。作业号和统计组也照真的 rclone 来：每个调用都占一个作业号（放在 `X-Rclone-Jobid` 里），`job/list` 只回 `jobids`，`core/group-list` 按建组的先后排。另外还测了：两轮之间隔了很多调用的重来、重开换统计组、改名「挪完了但回包丢了」，以及用虚拟时钟测的 40 秒截止。911 一节每条加固各有回归测试（虚拟时钟测总时长，子请求数，rclone 500 的分类，回包丢了以后的重来）。模拟的 rclone 也改得和真的一样：`_async` 的 `sync/move` 来源不在了，是当场回作业号、作业失败，不是同步回 404。
 - `config.mjs`（912）：传输设置的看 / 改 / 清掉、KV 覆盖变量、密码加密、`stats`。
 - `auth.mjs`（913）：通行证（对、过期、签名不对、换了前半段、有效期太长、重放、没绑 KV）、会话 cookie（改过、过期、换了 `LINK_KEY`、通行证冒充）、没登录 `/api/rc` 被拒且一次 VPS 都不连、密码只从服务器拿、别的地址被拒、Origin 检查、`/api/link/*` 照旧、`ping` 的健康信息、改密码后 401 自己接上、KV 读一次失败接上。
-- `pikpak.mjs`（913）：`pikpak-auth` 重建原生远端（参数、清缓存、回 auto 的 ID、老 rclone 没有 `fscache/clear`、失败时抹掉密码、错误记录里没有密码）、`pikpak-check` 换账号前后、`about` 两边容量。
+- `pikpak.mjs`（913）：`pikpak-check`、`pikpak-probe`、`about` 两边容量。
 - `dst.mjs`（915）：「更多 Dropbox 目标」的存（格式不对、rclone 里没有、核对不了都不存；去重；清空；变量），每个碰 Dropbox 的接口带 `dst`、不给 `dst`、不在名单里的 `dst`，`about` 的 `dropboxes`（一个失败不拖别的），`ping` 的 `dsts`。
 - `team.mjs`（921）：团队令牌。`about` 自己补上 `impersonate`（过期的令牌先续、以成员身份验一次、`config/update` 只改这一项、清缓存、再问一次），补好以后不再碰设置；缺 `members.read` / `team_data.member` 说缺哪个、不改 rclone；10 分钟内不重试；没有 `team_info.read` 时列成员（唯一的管理员；不止一位就不选）；令牌续不上；补上了 rclone 还不认；面板换码（团队令牌回 `impersonate`、个人令牌不带、缺权限 400）；回包和最近的错误里没有令牌、密钥、邮箱；面板脚本都能解析。
 - `where.mjs`（922）：写进哪儿和全部停止。模拟的 Dropbox 里成员文件夹和团队空间的根目录各是一个命名空间，rclone 按 `root_namespace` 建在其中一个。
@@ -452,3 +579,12 @@ rclone rc 全部模拟，不需要网络和 VPS，也不用装依赖。共十组
     - 一次 30 个，回 `more`；自己这次的 `job/list` 不停；
     - 老 rclone 按组停；VPS 连不上回错误。
   - `stats` 去掉问的这一次自己。
+- `limits.mjs`（923）：流量用完 / Dropbox 满了的 `code`、看见了就停作业（收尾、没停成、换 isolate 还认得）、开之前看装不装得下、`tfRoom` 的各种怪数、远端名字宽松收、`remotes` 不带令牌。
+- `load.mjs`（924）：按内存收并发、内存紧的减半和放开、写死的并发和提醒、`about` 的错误分类、每一项传了多少字节。
+- `swap.mjs`（925）：换账号整条路（顺利、登不上、流量也用完、停不下来、慢、换到一半坏了退回去、同一个账号、没有 `auto`、WebDAV 对不上）、`health`、`restart`、`/api/panel`。
+- `ongoing.mjs`（930）：还在更新的季怎么改名。服务器和页面两份解析过同一张表；片库那边用真的 `Stream_v25.js` 里的 `tvParseName` 读改好的名字；文件补齐了才写 `[Full-N]`。
+- `reauth.mjs`（932）：给已有的 Dropbox 重新授权。六种没成的情况原来的都一点没动；回包丢了、换到一半 VPS 没了；有作业在用时停掉再换 / 传完再换；两个页面同时换；留下的临时远端；令牌不漏。
+- `logs.mjs`（933）：自查怎么看日志。切出来的旧日志也算、多久写满、什么时候才叫人、不认识的文件不看、只看不改。
+- `mobile.mjs`（931）：用真的浏览器在 402×874、466×678（折起的 iPhone Duo）、360×740 上打开面板。每个页签、每块折叠展开以后：不横向溢出、能点的都有 44×44、字不小于 13、输入框不小于 16、说明气泡装得下自己的字；深色下字看得清、当场切换；看在传的并停一个、全部停止、新的 Dropbox 授权各走一遍，数点几下。没装 Playwright 就跳过。
+- `with-tj.mjs`（928）：和请求添加的联合测试。真的 `transfer/worker.js` + 真的 `request/worker.js`（要 3.5.1 起，`TJ_WORKER=路径` 换一份，仓库里的不到就跳过），两边走真的 `/api/link/*`；假的只有 rclone rc、PikPak、Dropbox、影片库、片库、D1 / KV，时间是假的。
+  走一部电影、一季剧、一批；每一步上换 PikPak 账号（换成、换不成、停不下来、退回去、再换回来）；rclone 重启、作业号从头数；KV 读到旧的；VPS 连不上 1 小时；流量用完、人机验证、Dropbox 满了 / 问不到。`TF_FROM=旧版 worker.js` 多跑一组「旧版跑到一半换成现在这版」。`ONLY=名字` 只跑几条，`LOUD=1` 打印每一次调用。

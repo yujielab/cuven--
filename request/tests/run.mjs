@@ -4,7 +4,7 @@
 // 2.9：整套跑两遍 —— 先照默认开着「智能凑批」跑，最后再开一个子进程（TJ_SMART=0）把智能凑批关掉、从头再跑一遍：
 // 关了就该和 2.8 一模一样，2.8 以前的每一条检查都照原样过（只有几条结果因为智能凑批本来就该变的，开着时换成 2.9 的检查，旁边写着为什么）。
 import { DatabaseSync } from 'node:sqlite';
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import path from 'node:path';
 
@@ -12,6 +12,9 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 /** 2.9：这一遍智能凑批开没开（子进程那一遍 TJ_SMART=0 = 关了，2.8 的样子） */
 const SMART = process.env.TJ_SMART !== '0';
 let pass = 0, failN = 0;
+/* 3.5：子进程一开头就开，和这一遍同时跑（关了智能凑批的一遍、没人看的时候的两样），最后一起收 */
+const child = (args, env) => new Promise(res => { const p = spawn(process.execPath, args, { env: { ...process.env, ...env } }); let o = '', e = ''; p.stdout.on('data', x => { o += x; }); p.stderr.on('data', x => { e += x; }); p.on('close', () => res({ stdout: o, stderr: e })); });
+const KIDS = process.env.TJ_SMART ? null : [child([fileURLToPath(import.meta.url)], { TJ_SMART: '0' }), ...['cases', 'soak', 'slow'].map(x => child([path.join(HERE, 'unattended.mjs'), x], {}))];
 const ok = (cond, name, extra) => { if (cond) pass++; else { failN++; console.log('✗', name, extra !== undefined ? JSON.stringify(extra) : ''); } };
 
 /* ── 假时钟 ── */
@@ -71,6 +74,9 @@ const W = {
   lbCalls: 0,
   fileGetDown: 0,            // PikPak 读单个文件（GET /drive/v1/files/<id>）接下来几次回 500
   /* 2.7 */
+  quota: null,               // 3.4：/vip/v1/quantity/list 回什么（null = 404）
+  about: null,               // 3.4：/drive/v1/about 的 quota
+  over: '',                  // 3.4：PikPak 本月下载流量用完：对单个文件的详情回这个错（文件夹、列表、挪、改名照常）
   hook: null,                // (url, method, body) → 回一个 Response 就用它，不回就照常模拟（中途掐一下、拨时钟、模拟有人跟上）
   batchJobless: false,       // batch-copy：这一批在跑、作业号没找到 → { jobid: 0, reused, running: 1 }（910）
   renameDone: false,         // rename：上一次其实改完了 → { name, sub, jobid, done: 1 }（910）
@@ -254,7 +260,10 @@ globalThis.fetch = async (url, init = {}) => {
       }
       case 'job': return J({ error: '', speed: 2097152, ...jobOf(body.jobid) });
       case 'jobs': return J({ jobs: Object.fromEntries(body.ids.map(id => [id, { error: '', speed: 1, ...jobOf(id) }])) });
-      case 'stop': (W.stopped = W.stopped || []).push(body.jobid); return J({ ok: 1 });
+      case 'stop':
+        if (!body.jobid && (!body.group || W.stopOld)) return J({ error: '缺 jobid' }, 400);
+        if (W.stopDown && W.stopDown(body.jobid || body.group)) return J({ error: '连不上 VPS' }, 503);      // 3.5.7
+        (W.stopped = W.stopped || []).push(body.jobid || body.group); return J({ ok: 1 });
       case 'pikpak-probe': return J(W.probe ? W.probe(body) : { ok: 1, bytes: 2097152 });   // 3.3.11（传输 920）
       case 'verify': {
         if (W.verifyDown){ W.verifyDown--; return J({ error: '核对时列 Dropbox 那边失败：HTTP 524', side: 'dst' }, 502); }
@@ -310,7 +319,8 @@ globalThis.fetch = async (url, init = {}) => {
   if (u.host === 'api-drive.mypikpak.com'){
     if (!String(H.authorization || '').startsWith('Bearer AT')) return J({ error: 'unauthenticated', error_code: 16 }, 401);
     W.pkCalls.push(m + ' ' + p);
-    if (p === '/drive/v1/about') return J({ quota: { limit: '6597069766656', usage: '1099511627776' } });
+    if (p === '/drive/v1/about') return J({ quota: W.about || { limit: '6597069766656', usage: '1099511627776' } });
+    if (p === '/vip/v1/quantity/list') return W.quota ? J(W.quota) : J({ error: 'not_found', error_code: 5 }, 404);
     if (p === '/drive/v1/tasks' && m === 'GET') return J({ tasks: [...W.tasks.values()], next_page_token: '' });
     if (p === '/drive/v1/tasks' && m === 'DELETE'){
       for (const id of u.searchParams.getAll('task_ids')){
@@ -323,6 +333,7 @@ globalThis.fetch = async (url, init = {}) => {
       const f = W.files.get(decodeURIComponent(p.slice('/drive/v1/files/'.length)));
       if (m === 'GET' && W.fileGetDown > 0){ W.fileGetDown--; return J({ error: 'internal_error', error_code: 500 }, 500); }
       if (f && m === 'PATCH'){ W.renames.push([f.name, body.name]); if (W.renameDeny) return J({ error: 'permission_denied', error_code: 7 }, 403); f.name = body.name; }
+      if (f && m === 'GET' && W.over && f.kind !== 'drive#folder') return J({ error: 'monthly_download_size_exceeded', error_code: 3, error_description: W.over }, 400);
       return f ? J(f) : J({ error: 'file_not_found', error_code: 3 }, 404);
     }
     if (p === '/drive/v1/files' && m === 'GET'){
@@ -963,7 +974,7 @@ W.catalog.tv = [{ id: 1399, title: '权力的游戏', year: '2011', poster: '/g.
 const lastTick = () => JSON.parse(env.DB.db.prepare("SELECT v FROM tj_kv WHERE k = 'tick:last'").get().v);
 const reset26 = () => {
   env.DB.db.exec('DELETE FROM tj_req'); env.DB.db.exec('DELETE FROM tj_batch');
-  env.DB.db.exec("DELETE FROM tj_kv WHERE k IN ('health', 'tick:last', 'track', 'track:cur', 'tf:caps', 'tv:id', 'flow:live', 'st:sub', 'st:try')");
+  env.DB.db.exec("DELETE FROM tj_kv WHERE k IN ('health', 'tick:last', 'track', 'track:cur', 'tf:caps', 'tv:id', 'flow:live', 'st:sub', 'st:try', 'pk:traffic', 'pk:slow', 'pk:rel', 'pk:quota', 'pk:space', 'sp:full', 'tf:space', 'revive')");
   W.batchCalls = []; W.batchRun = {}; W.batchJobs = []; W.bverify = []; W.bpurge = []; W.vbad = new Map(); W.copyWhileBatch = 0; W.nofilter = false;
 };
 const batchPost = (user, items) => call('POST', '/app/requests/batch', { user, body: { items } });
@@ -2092,7 +2103,7 @@ const PK500 = () => J({ error: 'internal_error', error_code: 500 }, 500);
     !/^SELECT \* FROM tj_req ORDER BY id DESC LIMIT 200$/.test(s.trim()));
   const hot = all.filter(s => /INDEXED BY/.test(s));
   ok(!scans(all).length, '/app/requests、面板、限额、一轮定时任务的查询没有一条把 tj_req 整张表读一遍（400 行历史）', scans(all));
-  ok(['ORDER BY next ASC', "stage = 'done' AND next > 0", 'UNION ALL', 'COUNT(*)', 'ORDER BY since, id', 'ORDER BY id DESC LIMIT 200'].every(k => hot.some(s => s.includes(k))),
+  ok(['next ASC LIMIT 60', "stage = 'done' AND next > 0", 'UNION ALL', 'COUNT(*)', 'ORDER BY since, id', 'ORDER BY id DESC LIMIT 200'].every(k => hot.some(s => s.includes(k))),
      '每轮挑到期的、libNudge、/app/requests、限额、追踪、面板进行中的那几条都写了 INDEXED BY', hot.map(s => s.replace(/\s+/g, ' ').slice(0, 80)));
   env.DB.db.exec('ANALYZE');
   try {
@@ -3234,7 +3245,7 @@ env.DB.prepare = prepSt;
   };
   const [, vj] = await call('GET', '/version');
   /* 2.9 改了：VER 是 tj 2.9；3.0 又改成 tj 3.0（下面几条都按 vj.ver 比，部署前的 tj 2.8 缓存照旧不用） */
-  ok(vj && vj.ver === 'tj 3.3.11', 'VER 是 tj 3.3.11', vj);
+  ok(vj && vj.ver === 'tj 3.5.12', 'VER 是 tj 3.5.12', vj);
 
   /* 部署之前（tj 2.8）这一个小时里缓存下的：目录页一格一份（宽的、还新鲜）、默认参数拼好的回包。key 和 2.8 算出来的一模一样。
      影片库已经是认 ystrict 的（strict = true）= README 写的顺序：先影片库 v7.3、再 tj 2.8.1 */
@@ -3885,7 +3896,9 @@ env.DB.prepare = prepSt;
   const k = ins27('copy', { item: 'Full.mkv', kind: 'file', tag: '', job: 5104, cstart: Date.now(), ctries: 2, cur: { tid: 1, t: 'x' } });
   W.job[5104] = { finished: true, success: false, error: 'upload failed: insufficient_space/' };
   await tick();
-  ok(row27(k).stage === 'failed' && row27(k).d.code === 'dropbox_full' && !row27(k).d.parks, '3.0：Dropbox 满了 → 不自己再试，直接失败 dropbox_full', row27(k).d);
+  /* 3.4 改了：以前满三次直接失败 dropbox_full（等人）；现在等着，不算出错次数，有空间自己接着 */
+  ok(row27(k).stage === 'copy' && row27(k).d.wait === 'space' && row27(k).d.ctries === 2 && !row27(k).d.parks, '3.4：Dropbox 满了 → 等着，不判失败、不算出错次数', row27(k).d);
+  env.DB.db.exec("DELETE FROM tj_kv WHERE k = 'sp:full'");
 
   /* 没有种子附件 / 磁力链接的帖子：记下来，别的请求不再推它；全是这种的直接失败 nores、一次都不推 */
   env.DB.db.exec('DELETE FROM tj_req');
@@ -4221,7 +4234,7 @@ env.DB.prepare = prepSt;
   readyN(2, 'One');
   W.batchJobs = [5341]; W.job[5341] = { finished: false, success: false, bytes: 1, total: 20 * G };
   await tick();
-  ok(W.batchCalls.length === 1 && !('dst' in W.batchCalls[0]) && W.abouts === 0, '3.2：只配了一个目标 → 和以前一样', W.batchCalls[0]);
+  ok(W.batchCalls.length === 1 && !('dst' in W.batchCalls[0]) && W.abouts === 1, '3.2：只配了一个目标 → 不带 dst（3.4：也问一次剩多少）', W.batchCalls[0]);
 
   /* 3.3：定了目标的（进过批、被重试退回凑批的）跟着自己的目标凑批：去 dropbox2 的这一批只有它，别的（去主的）下一批 */
   await setup();
@@ -4470,8 +4483,9 @@ env.DB.prepare = prepSt;
   const N1 = runBatch(9441, { jobAt: Date.now() - 10 * 60000 }, { speed: 50e6 });
   const N2 = runBatch(9442, { jobAt: Date.now() - 10 * 60000 }, { speed: 1e5 }, 1);
   W.batchJobs = [];
+  env.DB.db.prepare("INSERT OR REPLACE INTO tj_kv (k, v, exp) VALUES ('pk:slow', ?, 0)").run(JSON.stringify({ other: Date.now() }));      // 只看这两条：3.5.2 的先不判
   await tick(); advance(31 * 60000); W.job[9441].bytes = 2e9; W.job[9442].bytes = 2e8; await tick();
-  ok(brow(N1.id).stage === 'copy' && brow(N2.id).stage === 'copy' && !brow(N1.id).d.slowAt && brow(N2.id).d.job === 9442,
+  ok(brow(N1.id).stage === 'copy' && brow(N2.id).stage === 'copy' && !brow(N1.id).d.slowAt && brow(N1.id).d.job === 9441 && brow(N2.id).d.flip > 0,      // 3.4.1：就这一部的不拆，但太慢会换一次来源
      '3.3.3 拖尾：速度正常的、这一批就这一部的 → 不拆', { n1: brow(N1.id).d, n2: brow(N2.id).d });
 
   /* PikPak 要人机验证：走原生接口的补传——被拦以后 30 分钟内都不开；之后一次只放一部去试；试过了（成功）其他的接着开 */
@@ -4777,6 +4791,899 @@ env.DB.prepare = prepSt;
   W.batchJobs = []; W.copyJobs = []; W.probe = null; W.caps = ['sub', 'batch'];
 }
 
+/* ══ 3.4 外部的限制不当成自己出错：PikPak 本月下载流量用完、带时间的暂停、Dropbox 配额是硬上限、误判失败的放回去 ══ */
+{
+  const G = 1073741824, T = 1024 * G, H = 3600e3, M = 60000;
+  const OVER = '{"title":"Downstream Traffic 8.67 T has exceeded the limit 4 T","description":"This transfer traffic is much higher than normal usage."}';
+  const RC = 'failed to open source object: can\'t download: Error "monthly_download_size_exceeded" (3): ' + OVER;
+  let seq = 0;
+  const ins = (stage, data, extra = {}) => {
+    const t = Date.now(), tmdb = extra.tmdb || 9900 + (seq++);
+    return Number(env.DB.db.prepare(`INSERT INTO tj_req (src, tmdb, season, title, users, stage, note, data, created, updated, since, next, bid, bat)
+      VALUES (?, ?, 0, 'x', '["alice"]', ?, ?, ?, ?, ?, ?, ?, 0, ?)`)
+      .run('movie', tmdb, stage, extra.note || '', JSON.stringify(data), t, t, extra.since ?? t - 60000, extra.next ?? (stage === 'failed' ? 0 : t + H), extra.bat ?? 0).lastInsertRowid);
+  };
+  const row = (id) => { const x = env.DB.db.prepare('SELECT stage, bat, note, data, next FROM tj_req WHERE id = ?').get(id); return x && { ...x, d: JSON.parse(x.data) }; };
+  const due = (...ids) => env.DB.db.exec('UPDATE tj_req SET next = 0 WHERE id IN (' + ids.join(',') + ')');
+  const kv = (k) => { const x = env.DB.db.prepare('SELECT v FROM tj_kv WHERE k = ?').get(k); return x ? JSON.parse(x.v) : null; };
+  const setKv = (k, v) => env.DB.db.prepare('INSERT OR REPLACE INTO tj_kv (k, v, exp) VALUES (?, ?, 0)').run(k, JSON.stringify(v));
+  const state = async () => (await call('GET', '/admin/api/state', { admin: true }))[1];
+  const cfg = (body) => call('POST', '/admin/api/cfg', { admin: true, body });
+  const copies = (from, name) => W.tf.slice(from).filter(([op, b]) => op === 'copy' && (!name || b.item === name)).map(([, b]) => b);
+  const video = (name, parent = 'AUTO', size = 5 * G) => { const id = 'v' + (W.seq++); W.files.set(id, { id, name, kind: 'drive#file', parent_id: parent, size: String(size), phase: 'PHASE_TYPE_COMPLETE', trashed: false }); return id; };
+  const setup = async (o = {}) => {
+    reset26(); env.DB.db.exec('DELETE FROM tj_log');
+    W.caps = ['sub', 'batch', 'dst', 'probe']; W.dsts = o.dsts || ['dropbox:']; W.space = o.space || [{ remote: 'dropbox:', ok: 1, total: 20 * T, used: 1 * T, free: 19 * T }];
+    W.copyJobs = []; W.batchJobs = []; W.hook = null; W.over = ''; W.quota = null; W.about = null; W.probe = null; W.verifyOK = true; W.stopped = [];
+    await cfg({ pkUser: 'pk@x.com', pkPass: 'pkpass', paused: false, batch: true, batchMin: 2, batchMax: 16, batchWait: 600, vpsSlots: 4, xfers: 16, overTraffic: 'hold', copyHold: null, pkSlots: 16, autoReady: true, tagNames: true });
+    env.DB.db.exec("DELETE FROM tj_kv WHERE k = 'pk:rel'");       // 上一段换过账号的话
+    await call('POST', '/admin/api/links', { admin: true, body: {} });
+  };
+
+  /* 1–3. 清洗：读单个视频的详情报流量用完 → 从列表里找，照样清洗完、加好追踪码；不开批，不算出错 */
+  await setup();
+  W.over = OVER;
+  const junk = pkFolderWith('Movie.Over.2160p', [['Movie.Over.mkv', 9e9], ['ad.txt', 1]]); W.files.get(junk).phase = 'PHASE_TYPE_COMPLETE';
+  const cl = ins('clean', { file: junk, fkind: 'dir', fname: 'Movie.Over.2160p', cur: { tid: 1, t: 'x', mb: 9000 } }, { next: 0 });
+  const j2 = pkFolderWith('Movie.Mid.2160p', []); W.files.get(j2).phase = 'PHASE_TYPE_COMPLETE';
+  const cl2 = ins('clean', { file: video('Movie.Mid.mkv'), junk: j2, fkind: 'dir', fname: 'Movie.Mid.2160p', errs: 7, errSince: 1, cur: { tid: 2, t: 'y', mb: 5000 } }, { next: 0 });
+  await tick(); await tick();
+  const t1 = W.tf.length;
+  due(cl, cl2); await tick();
+  let a = row(cl), b = row(cl2), st = await state();
+  ok([a, b].every(x => x.stage === 'ready' && x.d.wait === 'pktraffic' && !x.d.errs && !x.d.tried && /\[auto-m\d+-r\d+\]\.mkv$/.test(x.d.item)) && W.files.get(junk).trashed && W.files.get(j2).trashed
+     && /^PikPak 本月下载流量用完了（8\.67 \/ 4 TB），恢复以后自己接着传$/.test(a.note),
+     '3.4：流量用完时清洗照常做完（从列表里找，不取下载链接）：挪、删原文件夹、加追踪码，停在等待凑批；不算出错、不换规格', { a, b });
+  ok(W.batchCalls.length === 0 && copies(t1).length === 0 && st.pkTraffic && st.pkTraffic.used === Math.round(8.67 * T) && st.pkTraffic.limit === 4 * T && st.pkTraffic.waiting === 2 && st.pkTraffic.src === 'pikpak'
+     && st.pkTraffic.since > 0 && st.pkTraffic.nextAt > Date.now() && st.reqs.filter(r => r.hold === 'pk_traffic').length === 2 && st.pkQuota.src === 'error',
+     '3.4：流量用完 → 不开批；state.pkTraffic 写着用了多少、上限、几部在等；请求的 hold = pk_traffic', st.pkTraffic);
+  ok(/本月下载流量用完了/.test(st.gate.why || '') || !SMART, '3.4：凑批的说明写着在等流量恢复', st.gate);
+
+  /* 探：没到时间不探；到了还用完 → 间隔变长；恢复 → 清掉、叫醒、开批 */
+  const asks = () => W.pkCalls.filter(x => /^GET \/drive\/v1\/files\/v|^GET \/drive\/v1\/files\/f/.test(x)).length;
+  let n0 = asks();
+  await tick();
+  ok(asks() === n0, '3.4：没到时间不探', asks() - n0);
+  advance(30 * M); await tick();
+  const v1 = kv('pk:traffic');
+  ok(asks() === n0 + 1 && v1.n === 1 && v1.nextAt > Date.now() + 50 * M, '3.4：到时间探一次（问一个视频的详情，不花流量）；还用完 → 下一次隔 1 小时', { d: asks() - n0, v1 });
+  W.over = '';
+  advance(62 * M);
+  await tick();
+  ok(kv('pk:traffic').off > 0 && (await state()).pkTraffic === null, '3.4：恢复了 → 自己清掉记号', kv('pk:traffic'));
+  W.batchJobs = [9901]; W.job[9901] = { finished: false, success: false, bytes: 1, total: 9e9 };
+  await tick();
+  ok(W.batchCalls.length === 1 && W.batchCalls[0].items.length === 1 && [cl, cl2].filter(id => row(id).stage === 'copy' && row(id).d.batch && !row(id).d.wait).length === 1, '3.4.3：恢复以后先放一部去试', W.batchCalls);
+
+  /* 单个传输报流量用完：不耗次数、不换来源；停着；跨月马上探；rclone 报的恢复前再用 pikpak-probe 确认 */
+  await setup();
+  const fid = video('Solo.mkv');
+  const so = ins('copy', { item: 'Solo.mkv', file: fid, kind: 'file', tag: '', vtries: 1, fromPk: 1, ctries: 1, bytes: 5 * G, job: 9911, cstart: Date.now() - H, cb: 1, cbAt: Date.now() }, { next: 0 });
+  W.job[9911] = { finished: true, success: false, bytes: 0, total: 9, error: RC };
+  const f0 = ins('failed', { item: 'Bad.mkv', kind: 'file', tag: '', lastStage: 'copy', code: 'vps', parks: 2, bytes: 5 * G, fromPk: 1, vtries: 1, cur: { tid: 1 } },
+                 { since: Date.now() - H, note: '传输失败：failed to open source object: can\'t download: Error "monthly_download_size_excee' });
+  const f1 = ins('failed', { item: 'Other.mkv', kind: 'file', tag: '', lastStage: 'copy', code: 'vps' }, { since: Date.now() - 5 * M, note: '传输失败：connection reset' });
+  const f2 = ins('failed', { item: 'Logged.mkv', kind: 'file', tag: '', lastStage: 'copy', code: 'verify' }, { since: Date.now() - H, note: '补传 3 次后两端还是对不上' });
+  env.DB.db.prepare('INSERT INTO tj_log (rid, at, msg) VALUES (?, ?, ?)').run(f2, Date.now() - H - 5 * M, '传输出错（第 1 次）：' + RC);
+  await tick();
+  a = row(so);
+  ok(a.stage === 'copy' && a.d.wait === 'pktraffic' && a.d.ctries === 1 && !a.d.parks && a.d.fromPk === 1 && !a.d.job && kv('pk:traffic').src === 'rclone', '3.4：rclone 报流量用完 → 等着，不算出错次数、不换来源', a);
+  ok(row(f0).d.code === 'pk_traffic' && row(f1).d.code === 'vps' && row(f2).d.code === 'pk_traffic', '3.4：以前因为它判失败的认出来（note 里有、或者失败前的日志里有）；不相干的不动', [f0, f1, f2].map(i => row(i).d.code));
+  ok([f0, f2].every(i => row(i).stage === 'failed'), '3.4：流量还没恢复 → 不放回去');
+  due(so); let t0 = W.tf.length; await tick();
+  ok(!copies(t0).length && row(so).d.wait === 'pktraffic', '3.4：流量用完时叫醒也不开传输');
+  W.probe = () => ({ ok: 0, error: RC });
+  setKv('pk:traffic', { ...kv('pk:traffic'), nextAt: 0 }); t0 = W.tf.length;
+  await tick();
+  ok(kv('pk:traffic').at && !kv('pk:traffic').off && W.tf.slice(t0).some(([op]) => op === 'pikpak-probe'), '3.4：rclone 报的：接口说能下了，pikpak-probe 还报用完 → 没恢复（登的不是同一个账号）', kv('pk:traffic'));
+  W.probe = null;
+  setKv('pk:traffic', { ...kv('pk:traffic'), n: 4, nextAt: Date.now() + 6 * H, probeAt: Date.now() - 40 * 24 * H });
+  W.copyJobs = [9912, 9913, 9914]; for (const j of [9912, 9913, 9914]) W.job[j] = { finished: false, success: false, bytes: 1, total: 9 };
+  t0 = W.tf.length;
+  await tick();
+  ok(kv('pk:traffic').off > 0, '3.4：跨月了 → 不等间隔，马上探；恢复', kv('pk:traffic'));
+  await tick(); await tick();
+  ok(copies(t0, 'Solo.mkv').length === 1 && row(so).d.job > 0, '3.4：恢复 → 接着传', row(so));
+  ok(row(f0).stage === 'copy' && row(f0).d.rev === 1 && !row(f0).d.parks && !row(f0).d.code && row(f2).stage === 'copy' && row(f1).stage === 'failed', '3.4：恢复 → 误判失败的放回去，别的失败不动', [f0, f1, f2].map(row));
+
+  /* 3.4.3 分批放行：1 → 再 5 → 不超过并行数；有人请求的在前、小的先；排着的说清楚前面还有几部；中途又报用完 → 停止放行、间隔接着数 */
+  const relRun = async (n) => {
+    await setup();
+    setKv('pk:traffic', { at: Date.now(), since: Date.now() - 9 * H, used: 8 * T, limit: 4 * T, n: 2, nextAt: Date.now(), probeAt: 0, src: 'pikpak' });
+    const ids = Array.from({ length: n }, (_, i) => ins('ready', { item: 'Rel' + i + '.mkv', file: video('Rel' + i + '.mkv'), kind: 'file', tag: '', bytes: (n - i) * G, wait: 'pktraffic' }));
+    env.DB.db.exec(`UPDATE tj_req SET users = '["admin"]'`);
+    if (n) env.DB.db.prepare(`UPDATE tj_req SET users = '["admin","alice"]' WHERE id = ?`).run(ids[0]);      // 最大的那部有人等
+    W.hook = (u, m, body) => { if (u.pathname !== '/api/link/batch-copy') return null; W.tf.push(['batch-copy', body]); W.batchCalls.push(body); const j = 9000 + W.batchCalls.length; W.job[j] = { finished: false, success: false, bytes: 1, total: 50 * G, speed: 9e6, transfers: 0, totalTransfers: body.items.length }; W.batchRun[body.key] = j; return J({ jobid: j, total: 50 * G, files: body.items.length }); };
+    return ids;
+  };
+  let ids = await relRun(24);
+  const inCopy = () => ids.filter(i => row(i).stage === 'copy').length;
+  await tick();
+  let sr = await state();
+  const at = (i) => sr.reqs.find(r => r.id === ids[i]);
+  ok(kv('pk:traffic').off && inCopy() === 0 && sr.pkTraffic === null && sr.pkRelease.phase === 'probe' && sr.pkRelease.cap === 1 && sr.pkRelease.waiting === 24 && at(0).release.ahead === 0 && at(23).release.ahead === 1 && at(1).release.ahead === 23
+     && at(1).note === 'PikPak 流量恢复了，排队放行：前面还有 23 部' && at(1).wait === 'traffic' && !at(1).hold, '3.4.3：恢复 → 不是一起放：排着，写清楚前面还有几部；有人请求的在前，同样的小的先', { rel: sr.pkRelease, a: at(1) });
+  await tick(); await tick(); await tick();
+  ok(inCopy() === 1 && W.batchCalls.length === 1 && row(ids[0]).stage === 'copy', '3.4.3：先只放 1 部去试（有人等的那部），没读到东西之前不再放', { n: inCopy() });
+  W.job[9001].bytes = 2e8;
+  await tick();
+  ok(inCopy() === 6 && (await state()).pkRelease.phase === 'few', '3.4.3：读到 100 MB 没再报用完 → 再放 5 部', { n: inCopy(), rel: (await state()).pkRelease });
+  await tick();
+  ok(inCopy() === 6, '3.4.3：这 5 部还没读到东西 → 不再放', inCopy());
+  W.job[9002].bytes = 2e8; W.job[9001] = { finished: true, success: true, bytes: 50 * G, total: 50 * G };      // 同时最多两批：试的那批完了才轮得到第三批
+  let peak = 0;
+  for (let i = 0; i < 6; i++){ await tick(); peak = Math.max(peak, inCopy()); }
+  ok(peak > 6 && peak <= 16, '3.4.3：放开以后在传的不超过并行数（16）', { peak, rel: (await state()).pkRelease });
+  for (let i = 0; i < 40 && ids.some(x => !['release', 'done'].includes(row(x).stage)); i++){
+    for (const j of Object.values(W.batchRun)) if (W.job[j] && !W.job[j].finished) W.job[j] = { finished: true, success: true, bytes: 50 * G, total: 50 * G };
+    env.DB.db.exec("UPDATE tj_req SET next = 0 WHERE stage IN ('verify', 'purge')");
+    await tick();
+  }
+  await tick();
+  ok(ids.every(x => row(x).stage === 'done') && !kv('pk:rel') && (await state()).pkRelease === null, '3.4.3：全部传完，放行的记号自己收掉', ids.map(x => row(x).stage));
+
+  ids = await relRun(12);
+  await tick(); await tick();
+  W.job[9001] = { finished: true, success: false, bytes: 0, total: 9, error: RC };
+  W.vbad.set(row(ids[0]).d.item, 9);
+  await tick();
+  sr = await state();
+  ok(sr.pkTraffic && !sr.pkRelease && kv('pk:traffic').n === 3 && kv('pk:traffic').nextAt > Date.now() + 3.5 * H && ids.slice(1).every(i => row(i).stage === 'ready' && row(i).d.wait === 'pktraffic' && /用完了/.test(row(i).note)),
+     '3.4.3：试的那部又报用完 → 马上停止放行，剩下的照旧等，间隔接着往上数', { t: kv('pk:traffic'), rows: ids.map(i => row(i).d.wait) });
+  W.vbad.clear();
+  /* 试的那部一直没动静：每 15 分钟多放一部，不会永远卡在一部上 */
+  ids = await relRun(12);
+  await tick(); await tick(); advance(32 * M); await tick(); await tick();
+  ok(inCopy() >= 2 && inCopy() <= 4, '3.4.3：试的那部一直没动静 → 过一阵多放一部', inCopy());
+  /* 单个补传也排队，在等空间的不占名额 */
+  await relRun(0);
+  const rc1 = ins('copy', { item: 'RC1.mkv', file: video('RC1.mkv'), kind: 'file', tag: '', vtries: 1, bytes: G, wait: 'pktraffic' });
+  const rc2 = ins('copy', { item: 'RC2.mkv', file: video('RC2.mkv'), kind: 'file', tag: '', vtries: 1, bytes: 2 * G, wait: 'pktraffic' });
+  const rc0 = ins('copy', { item: 'RC0.mkv', file: video('RC0.mkv'), kind: 'file', tag: '', vtries: 1, bytes: G / 2, wait: 'auth' });
+  W.copyJobs = [9801, 9802, 9803]; for (const j of W.copyJobs) W.job[j] = { finished: false, success: false, bytes: 1, total: G, speed: 9e6 };
+  await tick(); await tick(); await tick();
+  ok(row(rc1).d.job === 9801 && !row(rc2).d.job && row(rc2).d.wait === 'release' && !row(rc0).d.job, '3.4.3：单个补传也一部一部放；在等别的事的不占名额', [rc0, rc1, rc2].map(row));
+  W.hook = null;
+
+  /* 从头到尾：流量用完 → 换 PikPak 账号 → 旧账号上的分批重推 → 下完、清洗 → 分批放行 → 传完 */
+  await relRun(0); await cfg({ pkSlots: 3 });
+  setKv('pk:traffic', { at: Date.now(), since: Date.now(), used: 8 * T, limit: 4 * T, n: 4, nextAt: Date.now() + 6 * H, probeAt: Date.now(), src: 'pikpak' });
+  setKv('auto:id', { id: 'OLD', name: 'auto' });
+  W.over = OVER;
+  ids = Array.from({ length: 8 }, (_, i) => { W.versions['movie:' + (9700 + i)] = [{ tid: 700 + i, title: 'V' + i, mb: 5000 }, { tid: 800 + i, title: 'W' + i, mb: 5000 }];
+    return ins('ready', { item: 'Sw' + i + '.mkv', file: video('Sw' + i + '.mkv', 'OLD'), kind: 'file', tag: '', dup: 0, bytes: 5 * G, wait: 'pktraffic', cur: { tid: 800 + i, t: 'W' + i, mb: 5000 }, tried: [700 + i] }, { tmdb: 9700 + i }); });
+  env.DB.db.exec(`UPDATE tj_req SET users = '["admin"]'`); env.DB.db.prepare(`UPDATE tj_req SET users = '["alice"]' WHERE id = ?`).run(ids[5]);
+  const push0 = W.push.length;
+  await cfg({ pkUser: 'spare@x.com', pkPass: 'pkpass' });
+  W.over = '';                                                     // 新账号没用完
+  sr = await state();
+  ok(sr.pkTraffic === null && sr.pkRelease.why === 'acct' && sr.pkRelease.repush === 8 && at(5).release.ahead === 0 && at(0).release.why === 'repush' && !JSON.stringify(kv('pk:rel')).includes('@'), '3.4.3：换账号 → 流量记号作废，旧账号上的排队重推，有人请求的先', { rel: sr.pkRelease, r: at(0) });
+  let pkPeak = 0, first = 0, copyPeak1 = 0;
+  const vis = [];
+  for (let i = 0; i < 90 && ids.some(x => row(x).stage !== 'done'); i++){
+    await tick();
+    const rs = ids.map(row), dl = rs.filter(r => r.stage === 'download').length, cp = rs.filter(r => r.stage === 'copy' && (r.d.job || r.d.batch)).length;
+    pkPeak = Math.max(pkPeak, dl + rs.filter(r => r.stage === 'queued').length);
+    const ph = (kv('pk:rel') || {}).phase;
+    if (ph === 'probe'){ copyPeak1 = Math.max(copyPeak1, cp); }
+    if (cp && !first) first = i + 1;
+    vis.push([dl, cp, ph]);
+    for (const [id, t] of [...W.tasks]) if (t.phase === 'PHASE_TYPE_RUNNING') finishTask(id);
+    if (i % 2) for (const j of Object.values(W.batchRun)) if (W.job[j] && !W.job[j].finished) W.job[j] = { finished: true, success: true, bytes: 5 * G, total: 5 * G };
+  }
+  const pushed = W.push.slice(push0);
+  ok(ids.every(x => row(x).stage === 'done') && pushed.length === 8 && pushed.every(p => p.tid >= 800 && p.parent === 'AUTO') && pushed.slice(0, 3).some(p => p.tid === 805), '3.4.3：换号 → 重推（同一个规格、推进新账号的 /auto、每部只推一次）→ 传完，没人插手', { st: ids.map(x => row(x).stage), pushed, vis });
+  ok(pkPeak <= 3 && copyPeak1 === 1 && !kv('pk:rel'), '3.4.3：重推不超过 PikPak 位子；传输先放一部；完了记号收掉', { pkPeak, copyPeak1, rel: kv('pk:rel'), vis });
+  W.hook = null; W.job = {}; W.batchRun = {};
+
+  /* 3.4.5：换号时有批量停在等流量、有的在核对：都自己重推；人机验证的记号作废 */
+  await relRun(0); await cfg({ overTraffic: 'hold' });
+  const mk = (n) => { W.versions['movie:' + n] = [{ tid: n, title: 'M' + n, mb: 5000 }]; return n; };
+  const nb = (data) => Number(env.DB.db.prepare("INSERT INTO tj_batch (stage, items, data, created, updated) VALUES ('copy', '[{},{}]', ?, ?, ?)").run(JSON.stringify(data), Date.now(), Date.now()).lastInsertRowid);
+  setKv('pk:traffic', { at: Date.now(), since: Date.now(), used: 8 * T, limit: 4 * T, n: 4, nextAt: Date.now() + 6 * H, probeAt: Date.now(), src: 'rclone' });
+  setKv('pk:verify', { at: Date.now(), since: Date.now(), err: 'x' });
+  const b1 = nb({ wait: 'pktraffic', total: 9 }), b2 = nb({ wait: 'pktraffic', started: Date.now() - H, jobAt: Date.now() - H, total: 9 });
+  const mem = [mk(9710), mk(9711), mk(9712), mk(9713)].map((n, i) => ins('copy', { item: 'Mb' + n + '.mkv', file: 'gone' + n, kind: 'file', tag: '', dup: 0, bytes: 5 * G, batch: i < 2 ? b1 : b2, cur: { tid: n, t: 'M', mb: 5000 } }, { tmdb: n, bat: i < 2 ? b1 : b2 }));
+  const ve = ins('verify', { item: 'Ve.mkv', file: 'gone', kind: 'file', tag: '', dup: 0, bytes: 5 * G, cstart: 1, cur: { tid: mk(9714), t: 'M', mb: 5000 } }, { tmdb: 9714, next: 0 });
+  const hk = W.hook;
+  W.hook = (u, m, body) => { const none = (x) => /^(Mb|Ve)/.test(x);
+    if (u.pathname === '/api/link/verify' && none(body.item)) return J({ error: 'PikPak 那边没有这个文件了：' + body.item, side: 'src' }, 422);
+    if (u.pathname === '/api/link/batch-verify' && body.items.some(x => none(x.item))) return J({ results: Object.fromEntries(body.items.map(x => [x.item, { ok: 0, src: { count: 0, bytes: 0, err: 'object not found' }, dst: { count: 0, bytes: 0 } }])) });
+    return hk(u, m, body); };
+  const pu = W.push.length;
+  await cfg({ pkUser: 'third@x.com', pkPass: 'pkpass' });
+  ok(!kv('pk:verify') && !kv('pk:traffic') && kv('pk:rel').phase === 'probe', '3.4.5：保存新账号那一刻：流量、人机验证的记号作废，马上进「先放一部试」', kv('pk:rel'));
+  for (let i = 0; i < 8; i++) await tick();
+  const five = [...mem, ve];
+  ok(five.every(i => ['queued', 'download', 'clean', 'ready', 'copy'].includes(row(i).stage) && !(row(i).d.tried || []).length && !/^(Mb|Ve)/.test(row(i).d.item || '')) && new Set(W.push.slice(pu).map(p => p.tid)).size === 5 && W.push.length === pu + 5 && row(ve).d.redo === 1 && !row(mem[0]).d.errs,
+     '3.4.5：停着的批量拆开、核对中的来源没了 → 都重推一次，不算试过、不算出错', five.map(row));
+  /* 新账号也用完了：探的时候跳过旧账号上的；一条能问的都没有 → 当恢复，先放一部 */
+  await relRun(0);
+  const od = ins('ready', { item: 'Od.mkv', file: 'gone', kind: 'file', tag: '', acct: 'deadbeef', wait: 'pktraffic' });
+  setKv('pk:traffic', { at: Date.now(), since: Date.now(), used: 1, limit: 1, n: 0, nextAt: 0, probeAt: Date.now(), src: 'rclone' });
+  t0 = W.tf.length; await tick();
+  ok(kv('pk:traffic').off && kv('pk:rel').phase === 'probe' && !W.tf.slice(t0).some(([op]) => op === 'pikpak-probe'), '3.4.5：只剩旧账号上的 → 不拿它们探，直接先放一部试', { t: kv('pk:traffic'), od: row(od) });
+  W.hook = null; W.job = {}; W.batchRun = {};
+
+  /* 3.5.3 传输 923–928 拒开时的 code */
+  await setup();
+  let deny = null;
+  const refuse = () => { W.hook = (u, m, body) => deny && /\/api\/link\/(copy|batch-copy)$/.test(u.pathname) ? (W.tf.push([u.pathname.split('/').pop(), body]), J(deny, 422)) : null; };
+  refuse();
+  const inTen = Date.now() + 12 * M;
+  deny = { error: 'PikPak 要人机验证（captcha_invalid）：刚被拦过', code: 'pk_verify', from: 'pikpak', retryAt: inTen };
+  const pv = ins('copy', { item: 'PV.mkv', kind: 'file', tag: '', vtries: 1, fromPk: 1, webTried: 1, errs: 7, bytes: G }, { next: 0 });
+  await tick();
+  const at1 = kv('pk:verify').at;
+  ok(row(pv).stage === 'copy' && row(pv).d.wait === 'pkverify' && !row(pv).d.errs && at1 && Math.abs(row(pv).next - inTen) < 4 * M && kv('health').vps.fails === 0, '3.5.3：422 pk_verify → 等到它说的时间，不算出错、不计熔断', row(pv));
+  for (let i = 0; i < 6; i++){ deny.retryAt = Date.now() + 5 * M; due(pv); await tick(); }
+  ok(kv('pk:verify').at === at1 && !row(pv).d.errs, '3.5.3：已经记着「要人机验证」→ 不再往后推时间（自检轮得到）', kv('pk:verify'));
+  await setup(); refuse();
+  deny = { error: 'x', code: 'pk_verify', from: 'pikpak', retryAt: Date.now() + 10 * M };
+  const pb = [0, 1].map(i => ins('ready', { item: 'PB' + i + '.mkv', kind: 'file', tag: '', bytes: G }));
+  await tick(); await tick();
+  ok(pb.every(i => row(i).d.batch && /人机验证/.test(row(i).note)) && (await state()).batches[0].wait === 'pkverify', '3.5.3：批量碰上 pk_verify → 不拆，等着', pb.map(row));
+  deny = null; W.batchJobs = [9995]; W.job[9995] = { finished: false, success: false, bytes: 1, total: 9 };
+  advance(12 * M); await tick();
+  const sb = (await state()).batches;
+  ok((sb[0] || {}).job === 9995 && !(sb[0] || {}).wait, '3.5.3：过了验证 → 同一批接着开', (await state()).batches);
+  await setup(); refuse();
+  deny = { error: 'dropbox: 装不下：还要传 20.0 GB，只剩 5.0 GB（insufficient_space），没有开传输', code: 'dst_full', need: 20 * G, free: 5 * G, remote: 'dropbox:' };
+  const dl = ins('copy', { item: 'DL.mkv', kind: 'file', tag: '', errs: 3, bytes: 20 * G }, { next: 0 });
+  await tick();
+  ok(row(dl).stage === 'copy' && row(dl).d.wait === 'space' && !row(dl).d.errs && !row(dl).d.ctries && ((kv('sp:full') || {})['dropbox:'] || {}).free === 5 * G, '3.5.3：422 dst_full → 等空间，不算出错', { r: row(dl), f: kv('sp:full') });
+  await setup(); refuse();
+  const db1 = [0, 1].map(i => ins('ready', { item: 'DB' + i + '.mkv', kind: 'file', tag: '', bytes: 20 * G }));
+  await tick();
+  ok(db1.every(i => row(i).stage === 'ready' && !row(i).d.batch && !row(i).bat) && env.DB.db.prepare("SELECT COUNT(*) n FROM tj_log WHERE msg LIKE '批量 #% 没开：%装不下%不算出错次数%'").get().n === 2, '3.5.3：整批装不下 → 退回等待凑批，不拆成单个去撞', db1.map(row));
+  deny = null;
+  /* 两个 Dropbox，主的 about 回 ok: 0（数字）→ 不往那里传 */
+  await setup({ dsts: ['dropbox:', 'dropbox2:'], space: [{ remote: 'dropbox:', ok: 0, error: 'expired_access_token' }, { remote: 'dropbox2:', ok: 1, total: 2000 * G, used: 0, free: 2000 * G }] });
+  ins('ready', { item: 'Z0.mkv', kind: 'file', tag: '', bytes: G }); ins('ready', { item: 'Z1.mkv', kind: 'file', tag: '', bytes: G });
+  await tick();
+  ok(W.batchCalls.length === 1 && W.batchCalls[0].dst === 'dropbox2:', '3.5.3：主的 Dropbox 问不成（ok: 0）→ 放到问得到的那个', W.batchCalls);
+  /* overTraffic = webdav，可传输把 WebDAV 换成了原生（回包 from: pikpak）：没有 WebDAV 可走，等着，不一分钟一次地撞 */
+  await setup(); await cfg({ overTraffic: 'webdav' });
+  setKv('pk:traffic', { at: Date.now(), since: Date.now(), used: 8 * T, limit: 4 * T, n: 0, nextAt: Date.now() + 9 * H, probeAt: Date.now(), src: 'rclone' });
+  W.hook = (u, m, body) => u.pathname === '/api/link/copy' ? (W.tf.push(['copy', body]), J({ jobid: 9996, from: 'pikpak' })) : null;
+  W.job[9996] = { finished: true, success: false, bytes: 0, total: 9, error: RC };
+  const al = ins('copy', { item: 'AL.mkv', kind: 'file', tag: '', vtries: 1, bytes: G }, { next: 0 });
+  t0 = W.tf.length; for (let i = 0; i < 8; i++){ due(al); await tick(); }
+  ok(copies(t0).length === 1 && row(al).d.wait === 'pktraffic' && !kv('pk:traffic').web && (await state()).pkTraffic.webdav === 0, '3.5.3：要的 WebDAV、实际走的原生（from）→ 不记成 WebDAV 被拦，也不来回撞', { n: copies(t0).length, t: kv('pk:traffic'), r: row(al) });
+  W.hook = null;
+
+  /* 3.5.6 关联应用的用量：线上 12-22 的真实结构 */
+  await setup();
+  const real = (used, limit = T) => { const o = { total_assets: 0, assets: 0, size: 0 }, d = { total_assets: 0, assets: used, size: used };
+    return { transfer: { download: o }, base: { download: { total_assets: 4 * T, assets: used } }, apps_summary: { offline: { ...o, total_assets: 10995116277760 }, download: { total_assets: limit, assets: used, size: used }, upload: { ...o, total_assets: 274877906944 }, download_daily: o }, clients: [{ offline: o, download: d, upload: o, sessions: [{ offline: o, download: d, upload: o }] }] }; };
+  W.quota = real(9105710118720);
+  await tick();
+  let qa = (await state()).pkQuota;
+  ok(qa.apps && qa.apps.used === 9105710118720 && qa.apps.limit === T && qa.apps.at > 0 && qa.apps.free === true && qa.appsRaw === undefined, '3.5.6：关联应用用了多少 / 上限；超 8 倍没量到慢 → free', qa);
+  W.quota = real(T * 1.1); W.quota.clients[0].name = 'rclone'; advance(H); await tick();
+  qa = (await state()).pkQuota;
+  ok(qa.apps && Math.abs(qa.apps.used - T * 1.1) < 2, '3.5.6：下一次读到新的数就换', qa.apps);
+  ok(qa.apps && !qa.apps.free, '3.5.6：不到 1.3 倍没有 free', qa.apps);
+  setKv('pk:slow', { obs: [[Date.now(), 'webdav', 'r1#0', 90000]] }); W.quota = real(3 * T); advance(H); await tick();
+  ok(!(await state()).pkQuota.apps.free, '3.5.6：超了、这一天里量到过慢 → 不说「没真的限」');
+  W.quota = real(3 * T, 0); advance(H); await tick();
+  ok((await state()).pkQuota.apps === null, '3.5.6：上限是 0 → 不带');
+  W.quota = real(3 * T); advance(H); await tick(); delete W.quota.apps_summary; advance(H); await tick();
+  ok((await state()).pkQuota.apps === null && (await state()).pkQuota.src === 'pikpak', '3.5.6：字段没了 → 不带，别的照旧');
+  W.quota = real(3 * T); advance(H); await tick();
+  const had = (await state()).pkQuota.apps; W.quota = null;
+  const q0 = kv('pk:quota'); setKv('pk:quota', { ...q0, apps: { ...q0.apps, at: Date.now() - 32 * 24 * H } });
+  ok(had && (await state()).pkQuota.apps === null, '3.5.6：跨月了、还没重新读到 → 当没有', had);
+  W.quota = null;
+
+  /* 放回去有节奏、有上限 */
+  await setup();
+  const many = Array.from({ length: 5 }, (_, i) => ins('failed', { item: 'Many' + i + '.mkv', kind: 'file', tag: '', lastStage: 'verify', code: 'pk_traffic', revc: i === 0 ? { pk_traffic: 5 } : {} }, { since: Date.now() - 2 * H + i }));
+  await tick();
+  ok(many.filter(i => row(i).stage !== 'failed').length === 2 && row(many[0]).stage === 'failed', '3.4：一次最多放两条；次数用完的不再放', many.map(i => row(i).stage));
+
+  /* overTraffic = webdav：走 WebDAV 的照传，走原生接口的先改走 WebDAV */
+  await setup(); await cfg({ overTraffic: 'webdav' });
+  setKv('pk:traffic', { at: Date.now(), since: Date.now(), used: 8 * T, limit: 4 * T, n: 0, nextAt: Date.now() + 9 * H, src: 'rclone' });
+  const wd = ins('copy', { item: 'Web.mkv', kind: 'file', tag: '', vtries: 1, fromPk: 1, bytes: G }, { next: 0 });
+  W.copyJobs = [9921]; W.job[9921] = { finished: true, success: false, bytes: 0, total: 9, error: 'failed to open source object: Not Found' };
+  t0 = W.tf.length; await tick();
+  ok(copies(t0, 'Web.mkv').length === 1 && !copies(t0, 'Web.mkv')[0].from && copies(t0, 'Web.mkv')[0].sizeOnly === 1, '3.4：overTraffic = webdav → 原生接口用完了，改走 WebDAV 接着传', copies(t0));
+  due(wd); await tick(); due(wd); t0 = W.tf.length; await tick();
+  ok(!copies(t0, 'Web.mkv').length && row(wd).d.wait === 'pktraffic', '3.4：WebDAV 也打不开 → 等恢复，不来回换', row(wd));
+
+  /* 批量因为流量用完停的：缺的等恢复再补，不算补传次数 */
+  await setup();
+  const bs = [0, 1].map(i => ins('ready', { item: 'BT' + i + '.mkv', kind: 'file', tag: '', bytes: G }));
+  W.batchJobs = [9931]; W.job[9931] = { finished: false, success: false, bytes: 1, total: 9 };
+  await tick();
+  W.job[9931] = { finished: true, success: false, bytes: 1, total: 9, error: RC };
+  W.vbad.set('BT1.mkv', 9);
+  await tick(); due(...bs); await tick(); due(...bs); await tick();
+  ok(row(bs[1]).stage === 'copy' && row(bs[1]).d.wait === 'pktraffic' && !row(bs[1]).d.vtries && !row(bs[1]).d.b404 && !['copy', 'verify'].includes(row(bs[0]).stage), '3.4：批量因为流量用完停的：传完的照常上线，缺的等恢复再补，不算补传次数', bs.map(row));
+  W.vbad.clear();
+
+  /* 5. 额度接口：字段宽容，算哪天用完；问不到按传完的估；换账号作废 */
+  await setup();
+  W.quota = { transfer: { download: { total_assets: String(4 * T), assets: String(T), expire_time: new Date(Date.now() + 9 * 24 * H).toISOString() }, offline: { total_assets: 100, assets: 5 } } };
+  await tick();
+  W.quota.transfer.download.assets = String(1.5 * T);
+  advance(12 * H); await tick();
+  const q = (await state()).pkQuota;
+  ok(q.src === 'pikpak' && q.used === 1.5 * T && q.limit === 4 * T && Math.abs(q.perDay - T) < 0.02 * T && Math.abs(q.fullAt - (Date.now() + 2.5 * 24 * H)) < 2 * H && q.resetAt > Date.now() && q.offline.used === 5,
+     '3.4：额度：已用 / 上限 / 重置时间 / 照现在的速度哪天用完', q);
+  /* 线上的样子：transfer 那一层全是 0，数在 base 里；外层的到期时间是会员的，不当成流量重置 */
+  await setup();
+  W.quota = { transfer: { download: { info: '', total_assets: 0, assets: 0 } }, base: { expire_time: new Date(Date.now() + 20 * 24 * H).toISOString(), download: { total_assets: 4 * T, assets: T } } };
+  await tick();
+  W.quota.apps_summary = { total: '1099511627776', used: 123, user_id: 'u-998877', list: [{ name: 'rclone', app_id: 'YNxT9w7GMdWvEOKaXXXXXXXXXX', used: '555', email: 'a@b.com', note: 'secret words', expire_time: '2027-01-01T00:00:00Z' }] };
+  W.quota.clients = { YNxT9w7GMdWvEOKa: { type: 'webdav', assets: 7, access_token: 'tok', nick: 'someone@x.com' }, title: 'me@x.com' };
+  advance(H); await tick();
+  const ar = kv('pk:quota').appsRaw;
+  ok(JSON.stringify(JSON.parse(ar)) === JSON.stringify({ apps_summary: { total: '1099511627776', used: 123, list: [{ name: 'rclone', used: '555', expire_time: '2027-01-01T00:00:00Z' }] }, clients: { '#1': { type: 'webdav', assets: 7 } } }), '3.5.3：关联应用的用量存一份原样的，编号、口令、邮箱、别的文字都不留', ar);
+  const q3 = (await state()).pkQuota;
+  ok(q3.src === 'pikpak' && q3.used === T && q3.resetAt === 0 && q3.expireAt > 0 && /transfer/.test(q3.raw), '3.4.3：额度：挨个找有数的那一层；会员到期不当成重置', q3);
+  await setup();
+  ins('done', { bytes: 3 * G }, { next: 0, since: Date.now() });
+  await tick();
+  const q2 = (await state()).pkQuota;
+  ok(q2.src === 'own' && q2.used === 3 * G && kv('health').pikpak.fails === 0, '3.4：额度接口问不到 → 按这个月传完的估，不算 PikPak 坏了', q2);
+
+  /* PikPak 空间：装不下就先不推，腾出来接着推 */
+  await setup();
+  W.versions['movie:9990'] = [{ tid: 77, title: 'Big', mb: 90 * 1024, size: '90G' }];
+  W.about = { limit: String(1000 * G), usage: String(930 * G) };
+  await tick();
+  const qd = ins('queued', { dup: 0 }, { tmdb: 9990, next: 0 });
+  const p0 = W.push.length; await tick();
+  ok(W.push.length === p0 && row(qd).d.wait === 'pkspace' && !row(qd).d.errs && /PikPak 空间不够了（剩 70\.00 GB，这一部要 90\.00 GB）/.test(row(qd).note), '3.4：PikPak 装不下 → 先不推，写清楚差多少', row(qd));
+  W.about.usage = String(200 * G); advance(31 * M); await tick(); due(qd); await tick();
+  ok(W.push.length === p0 + 1 && row(qd).stage === 'download', '3.4：腾出来了 → 自己接着推', row(qd));
+
+  /* 6. 带时间的暂停：到点自己恢复；不给 pausedHours = 老行为；存别的设置不会把时间弄丢 */
+  await setup();
+  await cfg({ paused: true, pausedHours: 2 });
+  let s6 = await state();
+  ok(s6.cfg.paused && Math.abs(s6.pausedUntil - Date.now() - 2 * H) < M && s6.cfg.pausedUntil === s6.pausedUntil && (await cron()).paused === 1, '3.4：{ paused: true, pausedHours: 2 } → pausedUntil', s6.cfg);
+  await cfg({ paused: true, grp: 'Cuven®' });
+  ok((await state()).pausedUntil === s6.pausedUntil, '3.4：暂停着又存一次别的设置 → 时间还在');
+  const r6 = await cron(2 * H + M); s6 = await state();
+  ok(!r6.paused && !s6.cfg.paused && s6.pausedUntil === 0 && s6.logs.some(l => /暂停到点了/.test(l.msg)), '3.4：到点 → 定时任务自己恢复，写一条日志', r6);
+  await cfg({ paused: true });
+  ok((await cron(400 * H)).paused === 1 && (await state()).pausedUntil === 0, '3.4：不给 pausedHours → 一直停到有人关（老行为）');
+  await cfg({ paused: false });
+
+  /* 7. Dropbox：只有一个目标，配额是硬上限；装不下的不开传、写清楚差多少，小的照传；有空间自己接着 */
+  await setup({ space: [{ remote: 'dropbox:', ok: 1, total: 1000 * G, used: 1003 * G, free: 9e18 }] });
+  const big = ins('copy', { item: 'BigD.mkv', kind: 'file', tag: '', bytes: 60 * G }, { next: 0 });
+  t0 = W.tf.length; await tick();
+  let s7 = await state();
+  ok(!copies(t0).length && row(big).d.wait === 'space' && !row(big).d.ctries && s7.space.length === 1 && s7.space[0].free === 0 && s7.space[0].known === 1 && /装不下（剩 0\.00 GB，这一部要 60\.00 GB，还差 \d+\.\d\d GB/.test(row(big).note) && s7.spaceFull,
+     '3.4：用量过了配额、rclone 的剩余溢出 → 当剩 0，不开传，写清楚差多少', { r: row(big), space: s7.space });
+  W.space[0] = { remote: 'dropbox:', ok: 1, total: 1000 * G, used: 940 * G, free: 60 * G };
+  const sm = [ins('ready', { item: 'BigR.mkv', kind: 'file', tag: '', bytes: 60 * G }, { since: Date.now() - 9 * M }), ins('ready', { item: 'S1.mkv', kind: 'file', tag: '', bytes: 5 * G }), ins('ready', { item: 'S2.mkv', kind: 'file', tag: '', bytes: 5 * G })];
+  W.batchJobs = [9941]; W.job[9941] = { finished: false, success: false, bytes: 1, total: 9 };
+  advance(11 * M); await tick();
+  ok(W.batchCalls.length === 1 && W.batchCalls[0].items.map(x => x.item).join() === 'S1.mkv,S2.mkv' && !W.batchCalls[0].dst && row(sm[0]).stage === 'ready', '3.4：装不下的大的等着，不挡后面小的', W.batchCalls);
+  W.space[0] = { remote: 'dropbox:', ok: 1, total: 1000 * G, used: 100 * G, free: 900 * G };
+  W.job[9941] = { finished: true, success: true, bytes: 9, total: 9 };
+  advance(11 * M); due(big); W.copyJobs = [9942]; W.job[9942] = { finished: false, success: false, bytes: 1, total: 9 };
+  t0 = W.tf.length; await tick(); due(big); await tick();
+  ok(copies(t0, 'BigD.mkv').length === 1, '3.4：腾出来了 → 自己接着传', row(big));
+
+  /* 传到一半 insufficient_space、剩余还说有：歇着，由短到长一次放一部去试（线上：三部剧整份重读了 178 次） */
+  await setup();
+  const sp = [0, 1, 2].map(i => ins('copy', { item: 'Sp' + i + '.mkv', kind: 'file', tag: '', vtries: 1, bytes: 40 * G, job: 9950 + i, cstart: Date.now() - H, cb: 1, cbAt: Date.now() }, { next: 0 }));
+  W.hook = (u, m, body) => u.pathname === '/api/link/copy' ? (W.tf.push(['copy', body]), J({ jobid: 9960 })) : null;
+  for (const j of [9950, 9951, 9952, 9960]) W.job[j] = { finished: true, success: false, bytes: 0, total: 40 * G, error: 'upload failed: path/insufficient_space' };
+  t0 = W.tf.length;
+  for (let i = 0; i < 24 * 2; i++){ advance(27 * M); due(...sp); await tick(); }
+  ok(copies(t0).length >= 4 && copies(t0).length <= 8 && sp.every(i => row(i).stage === 'copy' && !row(i).d.ctries && row(i).d.wait === 'space'), '3.4：报满以后一天最多试几次，不再反复整份重读；不算出错', { n: copies(t0).length, full: kv('sp:full') });
+  W.job[9960] = { finished: true, success: true, bytes: 40 * G, total: 40 * G };
+  t0 = W.tf.length;
+  for (let i = 0; i < 16; i++){ advance(27 * M); due(...sp.filter(x => row(x).stage === 'copy')); await tick(); }
+  ok(!kv('sp:full')['dropbox:'] && sp.every(i => row(i).stage !== 'copy'), '3.4：试的那一部传成功 → 清掉，剩下的接着传', { full: kv('sp:full'), rows: sp.map(row) });
+  W.hook = null;
+
+  /* 没报配额（total 0 / null）= 不知道，不当成满 */
+  await setup({ space: [{ remote: 'dropbox:', ok: 1, total: null, used: null, free: null }] });
+  const nk = ins('copy', { item: 'NoQuota.mkv', kind: 'file', tag: '', bytes: 60 * G }, { next: 0 });
+  W.copyJobs = [9971]; W.job[9971] = { finished: false, success: false, bytes: 1, total: 9 };
+  t0 = W.tf.length; await tick();
+  s7 = await state();
+  ok(copies(t0).length === 1 && s7.space[0].free === null && s7.space[0].known === 0, '3.4：Dropbox 没报配额 → 不知道，照传，state 里 free = null、known = 0', s7.space);
+
+  /* 8. Dropbox 授权出错：等着，不判失败；因为 Dropbox 满判失败的有空间了放回去；反复整份重读的歇着 */
+  await setup();
+  const au = ins('copy', { item: 'Auth.mkv', kind: 'file', tag: '', ctries: 2, bytes: G, job: 9981, cstart: Date.now(), cb: 1, cbAt: Date.now() }, { next: 0 });
+  W.job[9981] = { finished: true, success: false, bytes: 0, total: 9, error: 'upload failed: This API function operates on a single Dropbox account, but the OAuth 2 access token you provided is for an entire Dropbox Business team.' };
+  const df = ins('failed', { item: 'DF.mkv', kind: 'file', tag: '', lastStage: 'verify', code: 'dropbox_full' }, { since: Date.now() - H, note: '传输失败：path/insufficient_space' });
+  const bu = ins('copy', { item: 'Burn.mkv', kind: 'file', tag: '', bytes: 10 * G, burn: 25 * G, job: 9982, cstart: Date.now(), cb: 1, cbAt: Date.now() }, { next: 0 });
+  W.job[9982] = { finished: true, success: false, bytes: 9 * G, total: 10 * G, error: 'connection reset by peer' };
+  await tick();
+  ok(row(au).stage === 'copy' && row(au).d.wait === 'auth' && row(au).d.ctries === 2 && /30 分钟后自己再试/.test(row(au).note) && (await state()).reqs.find(r => r.id === au).hold === 'auth', '3.4：Dropbox 授权出错 → 等着，由短到长再试，不判失败', row(au));
+  ok(row(df).stage !== 'failed', '3.4：因为 Dropbox 满判失败的，没有报满的目标了 → 放回去', row(df));
+  due(bu); await tick();
+  ok(row(bu).d.wait === 'burn' && row(bu).d.restUntil > Date.now() + 23 * H && row(bu).stage === 'copy' && /^重下太多次：已经从 PikPak 读了 34\.00 GB（这一部才 10\.00 GB）/.test(row(bu).note), '3.4.1：同一部读掉的超过它 3 倍大小还没传完 → 停下，等 24 小时或人点', row(bu));
+  const bs8 = (await state()).reqs.find(r => r.id === bu);
+  ok(bs8.wait === 'burn' && bs8.restUntil === row(bu).d.restUntil && (await state()).reqs.find(r => r.id === au).wait === 'auth', '3.4.1：state 每条带 wait、restUntil', bs8);
+  due(bu); t0 = W.tf.length; await tick();
+  ok(!copies(t0, 'Burn.mkv').length && row(bu).d.wait === 'burn', '3.4.1：没到点不传');
+  W.copyJobs = [9983]; W.job[9983] = { finished: false, success: false, bytes: 1, total: 10 * G };
+  await call('POST', '/admin/api/req', { admin: true, body: { id: bu, act: 'now' } });
+  t0 = W.tf.length; await tick();
+  ok(copies(t0, 'Burn.mkv').length === 1 && !row(bu).d.burn, '3.4.1：人点「现在」→ 重新数，接着传', row(bu));
+
+  /* copyHold：停掉自己起的作业，不开新的；放开以后接着 */
+  await setup();
+  const ch = ins('copy', { item: 'CH.mkv', kind: 'file', tag: '', vtries: 1, bytes: 10 * G, job: 9984, cstart: Date.now(), cb: 2 * G, cbAt: Date.now() }, { next: 0 });
+  W.job[9984] = { finished: false, success: false, bytes: 2 * G, total: 10 * G, speed: 9e6 };
+  const cb = [0, 1].map(i => ins('ready', { item: 'CB' + i + '.mkv', kind: 'file', tag: '', bytes: G }));
+  W.batchJobs = [9985]; W.job[9985] = { finished: false, success: false, bytes: 1, total: 9e9, speed: 9e6 };
+  await tick();
+  const cr = ins('ready', { item: 'CR.mkv', kind: 'file', tag: '', bytes: G }, { next: 0 });
+  await cfg({ copyHold: { why: '烧了一大堆却一个没落地' } });
+  due(ch); await tick();
+  let sh = await state();
+  ok(W.stopped.includes(9984) && W.stopped.includes(9985) && !W.tf.some(([op]) => op === 'stopall') && row(ch).d.wait === 'copyhold' && row(ch).d.burn === 2 * G && !row(ch).d.ctries && sh.cfg.copyHold.why === '烧了一大堆却一个没落地' && sh.cfg.copyHold.at > 0
+     && sh.reqs.find(r => r.id === ch).wait === 'hold' && sh.batches[0].wait === 'copyhold' && sh.batches[0].job === 0, '3.4.1：copyHold → 只停自己起的作业，不算出错', { stopped: W.stopped, r: row(ch), b: sh.batches });
+  const bc = W.batchCalls.length; t0 = W.tf.length; due(ch); await tick();
+  ok(W.batchCalls.length === bc && !copies(t0).length && row(cr).stage === 'ready', '3.4.1：停着时不开新的批量、单个');
+  W.job[9984].finished = W.job[9985].finished = true;
+  await cfg({ copyHold: null });
+  W.copyJobs = [9986]; W.job[9986] = { finished: false, success: false, bytes: 1, total: 9 }; W.batchJobs = [9987]; W.job[9987] = { finished: false, success: false, bytes: 1, total: 9 };
+  t0 = W.tf.length; await tick(); await tick();
+  ok(W.batchCalls.length > bc && row(cb[0]).stage === 'copy' && (await state()).cfg.copyHold === null && row(ch).next < Date.now() + H && row(ch).d.wait !== 'copyhold', '3.4.1：放开 → 批量用同一个 key 接着开，单个接着排', { n: W.batchCalls.slice(bc), r: row(ch) });
+
+  /* 3.5.6 停作业没停成（503）：作业号留着、每分钟再停、不开第二个；那边说没有了 / 早结束了就清掉 */
+  {
+    const run = (o = {}) => ({ finished: false, success: false, bytes: 2 * G, total: 10 * G, speed: 9e6, ...o });
+    const bjob = () => { const x = env.DB.db.prepare('SELECT stage, data FROM tj_batch ORDER BY id DESC LIMIT 1').get(); return x && { stage: x.stage, d: JSON.parse(x.data) }; };
+    const noOpen = () => env.DB.db.exec("DELETE FROM tj_kv WHERE k = 'health'");                // 只看停作业，熔断另有测试
+    const beat = async () => { noOpen(); advance(M + 1000); await tick(); };
+    const single = (job, o = {}) => ins('copy', { item: 'SF' + job + '.mkv', kind: 'file', tag: '', bytes: 10 * G, job, cstart: Date.now(), cb: 2 * G, cbAt: Date.now(), ...o }, { next: 0 });
+
+    await setup(); W.stopDown = () => true;
+    for (const i of [0, 1]) ins('ready', { item: 'SB' + i + '.mkv', kind: 'file', tag: '', bytes: G });
+    W.batchJobs = [9701]; W.job[9701] = run(); await tick();
+    ok(bjob().d.job === 9701, '3.5.6 停作业：先有一批在传', bjob());
+    const s1 = single(9702); W.job[9702] = run();
+    await cfg({ copyHold: { why: '换号' } });
+    const nStop = (j) => W.tf.filter(([op, b]) => op === 'stop' && b.jobid === j).length;
+    let c0 = W.tf.length;
+    await beat();
+    ok(row(s1).d.job === 9702 && row(s1).d.wait === 'copyhold' && !row(s1).d.burn && bjob().d.job === 9701 && bjob().d.wait === 'copyhold', '3.5.6：刹车时停作业回 503 → 单个、批量的作业号都留着', { r: row(s1), b: bjob() });
+    ok(!((await state()).stopFail || []).length, '3.5.6：才一次没停成，面板先不写');
+    await beat(); await beat(); await beat();
+    let sf = await state(); sf.stopFail = sf.stopFail || [];
+    ok(nStop(9701) >= 4 && nStop(9702) >= 4 && !copies(c0).length && W.batchCalls.length === 1, '3.5.6：刹着车也每分钟接着停，不开第二个', { a: nStop(9701), b: nStop(9702) });
+    ok(sf.stopFail.length === 2 && sf.stopFail.some(x => x.id === s1 && x.job === 9702 && x.n >= 3) && sf.stopFail.some(x => x.batch > 0 && x.job === 9701) && sf.logs.filter(l => /作业 #9702 停了 3 次还没停掉/.test(l.msg)).length === 1
+       && sf.logs.filter(l => /作业 #9701 停了 3 次还没停掉/.test(l.msg)).length === 1, '3.5.6：停了 3 次还不行 → 各记一条事件，state.stopFail 里有', { f: sf.stopFail, l: sf.logs.map(l => l.msg).slice(0, 8) });
+    W.stopDown = null; await beat(); await beat(); sf = await state(); sf.stopFail = sf.stopFail || [];
+    ok(W.stopped.includes(9701) && W.stopped.includes(9702) && !row(s1).d.job && !row(s1).d.stopFail && row(s1).d.burn === 2 * G && !bjob().d.job && !sf.stopFail.length && !row(s1).d.ctries, '3.5.6：VPS 好了 → 停掉、清号、不算出错', { r: row(s1), b: bjob() });
+
+    /* VPS 重启过 / 早结束了：停还是回 503，可是问得到它不在了 → 清掉，不会永远卡着 */
+    for (const [name, o] of [['作业没了', { missing: 1, finished: true }], ['早结束了', { finished: true, success: false }]]){
+      await setup(); W.stopDown = () => true;
+      const id = single(9703); W.job[9703] = run(o);
+      await cfg({ copyHold: { why: '换号' } }); await beat();
+      ok(!row(id).d.job && !row(id).d.stopFail && row(id).d.wait === 'copyhold', '3.5.6：停作业回 503、那边' + name + ' → 清号', row(id));
+    }
+
+    /* 不在刹车：卡住一小时要停掉重开，没停成 → 不重开、不算一次；停成了才重开 */
+    await setup({}); await cfg({ batch: false }); W.stopDown = () => true;
+    const s2 = single(9704, { cstart: Date.now() - 3 * H, cbAt: Date.now() - 2 * H }); W.job[9704] = run();
+    W.copyJobs = [9705]; W.job[9705] = run();
+    c0 = W.tf.length; await beat(); due(s2); await beat();
+    ok(row(s2).d.job === 9704 && !row(s2).d.ctries && !copies(c0).length, '3.5.6：卡住的没停成 → 不开第二个、不算次数', row(s2));
+    W.stopDown = null; due(s2); await beat(); due(s2); advance(2 * M); await tick();
+    ok(W.stopped.includes(9704) && row(s2).d.job === 9705 && row(s2).d.ctries === 1, '3.5.6：停成了 → 照旧重开', row(s2));
+
+    /* 换了 PikPak 账号：旧账号上在传的没停成 → 先不重推；停成了再推 */
+    await setup(); W.stopDown = () => true;
+    const s3 = single(9706, { acct: 'old-account', cur: { tid: 5, t: 'x', mb: 1000 } }); W.job[9706] = run();
+    await beat();
+    ok(row(s3).stage === 'copy' && row(s3).d.job === 9706, '3.5.6：换了账号、旧作业没停成 → 先不重推', row(s3));
+    W.stopDown = null; due(s3); await beat();
+    ok(W.stopped.includes(9706) && row(s3).stage !== 'copy' && !row(s3).d.job, '3.5.6：停成了 → 重推', row(s3));
+
+    /* 面板：批量改来源、从头来，没停成就照实说，什么都不改 */
+    await setup(); for (const i of [0, 1]) ins('ready', { item: 'SC' + i + '.mkv', kind: 'file', tag: '', bytes: G });
+    W.batchJobs = [9707]; W.job[9707] = run(); await tick(); W.stopDown = () => true; noOpen();
+    const bid = env.DB.db.prepare('SELECT id FROM tj_batch ORDER BY id DESC LIMIT 1').get().id;
+    const [a1] = await call('POST', '/admin/api/batch', { admin: true, body: { id: bid, act: 'native' } });
+    noOpen(); const s4 = single(9708); W.job[9708] = run();
+    const [a2] = await call('POST', '/admin/api/req', { admin: true, body: { id: s4, act: 'reset' } });
+    ok(a1 === 502 && bjob().d.job === 9707 && !bjob().d.from && a2 === 502 && row(s4).stage === 'copy' && row(s4).d.job === 9708, '3.5.6：面板改来源 / 从头来，没停成 → 502，不动', { a1, a2, b: bjob(), r: row(s4) });
+    W.stopDown = null; noOpen();
+
+    /* 取消 / 删掉在传的单个：去停 VPS 上的作业；没停成的记着接着停 */
+    const left = () => env.DB.db.prepare("SELECT k, v FROM tj_kv WHERE k LIKE 'stop:%'").all();
+    const act = (id, a) => call('POST', '/admin/api/req', { admin: true, body: { id, act: a } });
+    const stops = (j) => W.tf.filter(([op, b]) => op === 'stop' && b.jobid === j).length;
+    for (const a of ['cancel', 'delete']){
+      await setup(); await cfg({ batch: false });
+      let id = single(9710, { kind: 'file' }); W.job[9710] = run({ group: 'tjc/SF9710.mkv/1' });
+      let [st, j] = await act(id, a);
+      ok(st === 200 && j.ok && W.stopped.includes(9710) && !left().length, '3.5.7：' + a + ' 在传的单个 → 马上停掉它的作业', { st, j, s: W.stopped });
+      W.stopDown = () => true; id = single(9711); W.job[9711] = run({ group: 'tjc/SF9711.mkv/1' });
+      [st, j] = await act(id, a);
+      const x = row(id);
+      ok(st === 200 && j.ok && (a === 'cancel' ? x.stage === 'cancelled' && x.note === '已取消' : !x) && left().length === 1, '3.5.7：' + a + ' 时没停成 → 照样算办好了，作业号记下来', { st, j, x, l: left() });
+      await beat(); await beat(); await beat();
+      const s = await state();
+      ok(stops(9711) >= 4 && left().length === 1 && (s.stopFail || []).some(f => f.job === 9711 && f.n >= 3), '3.5.7：' + a + ' 留下的作业每分钟接着停，停不掉写出来', { n: stops(9711), f: s.stopFail });
+      W.stopDown = null; await beat();
+      ok(W.stopped.includes(9711) && !left().length && !((await state()).stopFail || []).length, '3.5.7：' + a + ' 留下的停掉了 → 记录清掉', left());
+      /* 自己传完了的、这个号已经是别人的：不停 */
+      W.stopDown = () => true;
+      for (const n of [9712, 9713, 9714]){ W.job[n] = run({ group: 'tjc/SF' + n + '.mkv/1' }); await act(single(n), a); noOpen(); }
+      ok(left().length === 3, '3.5.7：' + a + ' 三条都记下了', left());
+      W.stopDown = null; W.stopped = [];
+      W.job[9712] = run({ finished: true, success: true }); W.job[9713] = run({ group: 'tjc/别的.mkv/2' });
+      const other = single(9714, { item: 'Other.mkv' });
+      await beat();
+      ok(!left().length && !W.stopped.length && row(other).d.job === 9714, '3.5.7：传完了的、号已经是别人的 → 不去停，记录清掉，用同一个号的别的请求照常传', { l: left(), s: W.stopped, r: row(other) });
+    }
+    /* 正常传完的、批量里的：取消不碰批量的作业 */
+    await setup(); for (const i of [0, 1]) ins('ready', { item: 'SD' + i + '.mkv', kind: 'file', tag: '', bytes: G });
+    W.batchJobs = [9720]; W.job[9720] = run(); await tick();
+    await act(env.DB.db.prepare("SELECT id FROM tj_req WHERE bat > 0 AND stage = 'copy' LIMIT 1").get().id, 'cancel');
+    ok(!W.stopped.length && !left().length && bjob().d.job === 9720, '3.5.7：取消批量里的一部 → 批量的作业照常跑', W.stopped);
+    /* 没停掉就又点了重试：带 retry 去接上，不开第二个 */
+    await setup(); await cfg({ batch: false }); W.stopDown = () => true;
+    const re = single(9721); W.job[9721] = run({ group: 'tjc/SF9721.mkv/1' }); await act(re, 'cancel'); await act(re, 'retry');
+    W.copyJobs = [9721]; c0 = W.tf.length; due(re); await beat(); W.stopDown = null; due(re); await beat();
+    ok(copies(c0).every(b => b.retry === 1) && copies(c0).length === 1 && row(re).d.job === 9721 && !left().length && !W.stopped.length, '3.5.7：取消没停掉又重试 → 接上原来那个作业，不再停它', { c: copies(c0), r: row(re), l: left() });
+
+    /* 批量在跑、作业号没找到：刹车时按统计组停；老版本传输不认就照旧 */
+    for (const old of [0, 1]){
+      await setup(); for (const i of [0, 1]) ins('ready', { item: 'SE' + i + '.mkv', kind: 'file', tag: '', bytes: G });
+      W.batchJobs = [9722]; W.job[9722] = run(); await tick();
+      const b0 = env.DB.db.prepare('SELECT id, data FROM tj_batch ORDER BY id DESC LIMIT 1').get(), g = 'tjb/' + b0.id;
+      env.DB.db.prepare('UPDATE tj_batch SET data = ? WHERE id = ?').run(JSON.stringify({ ...JSON.parse(b0.data), job: 0, tryAt: 0 }), b0.id);
+      W.batchJobless = 1; await beat();
+      ok(bjob().d.running && !bjob().d.job, '3.5.7：批量在跑、作业号没找到', bjob());
+      W.stopOld = old; W.stopDown = () => !old; await cfg({ copyHold: { why: '换号' } }); await beat(); await beat();
+      if (old) ok(bjob().d.running && bjob().d.wait === 'copyhold' && !(await state()).stopFail?.length && !W.stopped.length, '3.5.7：老版本传输不认按组停 → 照旧，不报错', bjob());
+      else {
+        ok(bjob().d.running && W.tf.filter(([op, b]) => op === 'stop' && b.group === g).length >= 2, '3.5.7：按组停没停成 → 接着停', bjob());
+        W.stopDown = null; await beat();
+        ok(W.stopped.includes(g) && !bjob().d.running && bjob().stage === 'copy' && bjob().d.wait === 'copyhold', '3.5.7：按统计组停掉了', { s: W.stopped, b: bjob() });
+      }
+      W.batchJobless = 0; W.stopOld = 0; W.stopDown = null;
+    }
+    noOpen();
+  }
+
+  /* 3.5.8 用户在「我的请求」里读到什么。每种状态各造一条，按 App 的写法拼出来（App 不显示 hint）；TABLE=1 打印成表 */
+  {
+    const STEP = ['等待制片商', '等待回应', '等待品质管理', '等待传输', '最终发行审批'], INNER = /PikPak|dropbox|rclone|VPS|WebDAV|Worker|copyHold|作业|远端|网盘|规格|批量|\d+ ?路|流量|人机|授权|\/auto/i;
+    const card = (x) => x.state === 'done' ? '已就绪' : x.state === 'failed' ? '未能添加 · 无法添加这部影片。请稍后再试。' : x.state === 'cancelled' ? '已取消' : 'STEP ' + x.step + ' OF 5 · ' + STEP[x.step - 1] + ' · ' + x.pct + '% Complete';
+    const top = (f) => f.batch ? '正在传输' + (f.batch.stage === 'verify' ? ' · 正在核对' : f.batch.stage === 'purge' ? ' · 即将完成' : f.batch.speed > 0 || f.batch.eta > 0 ? ' · 剩余…' : ' · 正在估算剩余时间…') : f.gate && f.gate.ready > 0 ? '等待传输 · 即将开始' : '—';
+    const reset = Date.now() + 9 * 864e5, d8 = new Date(reset + 8 * H), day = (d8.getUTCMonth() + 1) + ' 月 ' + d8.getUTCDate() + ' 日';
+    const over = (r) => setKv('pk:traffic', { at: Date.now(), since: Date.now(), used: 8 * T, limit: 4 * T, n: 0, nextAt: Date.now() + H, probeAt: Date.now(), src: 'pikpak', resetAt: r });
+    const slow = (mode) => setKv('pk:slow', { webdav: { since: 1 }, native: { since: 1 }, until: Date.now() + 9e8, mode, obs: [] });
+    const base = { item: '可怜的东西.2160p.REMUX.mkv', kind: 'file', tag: '', bytes: 30 * G, cur: { tid: 1, t: 'Poor.Things.2160p.REMUX', mb: 30720 } };
+    const batch = (d, n = 1) => Number(env.DB.db.prepare('INSERT INTO tj_batch (stage, items, data, created, updated) VALUES (?, ?, ?, ?, ?)').run('copy', JSON.stringify([{ rid: 1, item: 'x', kind: 'file', sub: '' }]), JSON.stringify({ why: '凑够 1 部', total: 9e9, ...d }), Date.now(), Date.now()).lastInsertRowid);
+    const fail = (code, note, days, o = {}) => ['failed', { ...base, code, lastStage: 'copy', revc: { [code]: days }, ...o }, { note, since: Date.now() - H }];
+    /* 名字, 阶段, data, 额外的列, 先做什么；want = 卡上、hint、最上面那张卡 */
+    const CASES = [
+      ['排队', ['queued', {}], null, /STEP 1 OF 5 · 等待制片商/, '', '—'],
+      ['下载中', ['download', { ...base, task: 't', pat: Date.now() }], null, /STEP 2 OF 5/, '', '—'],
+      ['下载 30 分钟没动', ['download', { ...base, task: 't', pat: Date.now() - H }], null, /STEP 2 OF 5/, 'source', '—'],
+      ['清洗、核对整季、改名', ['check', { ...base }], null, /STEP 3 OF 5/, '', '—'],
+      ['等凑批', ['ready', { ...base }], null, /STEP 4 OF 5 · 等待传输 · 60%/, 'queue', '等待传输 · 即将开始'],
+      ['单个在传', ['copy', { ...base, job: 9730 }], null, /STEP 4 OF 5/, '', '—'],
+      ['核对两端', ['verify', { ...base }], null, /STEP 4 OF 5/, '', '—'],
+      ['等流量（不知道哪天重置）', ['ready', { ...base, wait: 'pktraffic' }], () => over(0), /STEP 4 OF 5/, '本月的额度用完了，恢复后会自动继续', '—'],
+      ['等流量（知道哪天重置）', ['copy', { ...base, wait: 'pktraffic' }], () => over(reset), /STEP 4 OF 5/, '本月的额度用完了，大约 ' + day + '之后会自动继续', '—'],
+      ['等流量的批量', ['copy', { ...base, B: { wait: 'pktraffic' } }], () => over(0), /STEP 4 OF 5/, '本月的额度用完了，恢复后会自动继续', '—'],
+      ['恢复了排队放行', ['copy', { ...base, wait: 'release' }], null, /STEP 4 OF 5/, 'queue', '—'],
+      ['刹车 copyHold', ['copy', { ...base, wait: 'copyhold' }], () => cfg({ copyHold: { why: '换 PikPak 账号' } }), /STEP 4 OF 5/, 'busy', '—'],
+      ['刹车时的批量', ['copy', { ...base, B: { wait: 'copyhold' } }], () => cfg({ copyHold: { why: '换 PikPak 账号' } }), /STEP 4 OF 5/, 'busy', '—'],
+      ['来源慢，慢慢传', ['copy', { ...base, job: 9731 }], () => slow('trickle'), /STEP 4 OF 5/, 'slow', '—'],
+      ['来源慢，停着', ['ready', { ...base, wait: 'pkslow' }], () => slow('hold'), /STEP 4 OF 5/, '最近传输很慢，先排着，恢复后会自动继续', '—'],
+      ['Dropbox 满', ['copy', { ...base, wait: 'space' }], null, /STEP 4 OF 5/, 'busy', '—'],
+      ['PikPak 满', ['queued', { ...base, wait: 'pkspace' }], null, /STEP 1 OF 5/, 'busy', '—'],
+      ['要人机验证', ['copy', { ...base, wait: 'pkverify' }], null, /STEP 4 OF 5/, 'busy', '—'],
+      ['口令 / 授权不对', ['copy', { ...base, wait: 'key', fix: '改 LINK_KEY' }], null, /STEP 4 OF 5/, 'busy', '—'],
+      ['换号重推', ['queued', { again: 1 }], null, /STEP 1 OF 5/, '', '—'],
+      ['限速歇着', ['copy', { ...base, wait: 'crawl', restUntil: Date.now() + 8 * H }], null, /STEP 4 OF 5/, 'busy', '—'],
+      ['批量在传', ['copy', { ...base, B: { job: 9732, jobAt: Date.now(), live: { bytes: 1e9, total: 9e9, speed: 9e6, eta: 900, at: Date.now() } } }], null, /STEP 4 OF 5/, '', '正在传输 · 剩余…'],
+      ['等片库收录', ['release', { ...base }], null, /STEP 5 OF 5/, '', '—'],
+      ['没有资源', fail('nores', '规格都试过了', 0, { lastStage: 'queued' }), null, /未能添加/, 'nores', '—'],
+      ['流量失败，3 天后自己再来', fail('pk_traffic', 'PikPak 流量用完', 3), () => over(0), /STEP 4 OF 5/, '本月的额度用完了，恢复后会自动继续', '—'],
+      ['Dropbox 满失败，7 天后自己再来', fail('dropbox_full', '传输失败：path/insufficient_space', 4), null, /STEP 4 OF 5/, 'busy', '—'],
+      ['真的放弃了', fail('dropbox_full', '传输失败：path/insufficient_space', 9), null, /未能添加/, '', '—'],
+      ['已取消', ['cancelled', { lastStage: 'copy' }], null, /已取消/, '', '—'], ['已就绪', ['done', { ...base }], null, /已就绪/, '', '—'],
+    ], rowsOut = [];
+    for (const [name, [stage, data, extra = {}], before, want, hint, flow] of CASES){
+      await setup(); env.DB.db.exec("DELETE FROM tj_kv WHERE k IN ('pk:traffic', 'pk:slow', 'tick:last', 'flow:live')");
+      if (before) await before();
+      const { B, ...dd } = data, bat = B ? batch(B) : 0;
+      W.job[9732] = { finished: false, success: false, bytes: 1e9, total: 9e9, speed: 9e6, eta: 900 };
+      ins(stage, { ...dd, ...(bat ? { batch: bat } : {}) }, { since: Date.now() - 6e5, ...extra, bat });
+      const x = (await call('GET', '/app/requests', { user: 'alice' }))[1].items[0], f = (await call('GET', '/app/flow', { user: 'alice' }))[1];
+      rowsOut.push([name, card(x), top(f), x.hint || '—']);
+      ok(want.test(card(x)) && top(f) === flow && (/^[a-z]*$/.test(hint) ? (x.hintCode || '') === hint : x.hint === hint), '3.5.8 用户看到的：' + name, { card: card(x), flow: top(f), hint: x.hint, code: x.hintCode });
+      ok(!INNER.test((x.hint || '') + (f.gate && f.gate.why || '')) && !('note' in x) && !('spec' in x), '3.5.8 没有内部的话：' + name, { x, f });
+      await cfg({ copyHold: null });
+    }
+    if (process.env.TABLE && process.env.TJ_SMART === undefined) for (const r of rowsOut) console.log('| ' + r.join(' | ') + ' |');
+    env.DB.db.exec("DELETE FROM tj_kv WHERE k IN ('pk:traffic', 'pk:slow')");
+
+    /* 有人请求的比自动拉片的先：平常开批、流量恢复放行、装不下全部、推送、自己放回去 */
+    const sys = (...ids) => env.DB.db.exec("UPDATE tj_req SET users = '[\"admin\"]' WHERE id IN (" + ids.join(',') + ')');
+    for (const [how, prep, bytes] of [['平常', async () => {}, 5], ['1 月 1 日流量恢复', async () => setKv('pk:rel', { at: Date.now(), why: 'traffic', phase: 'probe', since: Date.now() }), 60],
+      ['Dropbox 装不下全部', async () => {}, 40]]){
+      await setup(/装不下/.test(how) ? { space: [{ remote: 'dropbox:', ok: 1, total: 1000 * G, used: 930 * G, free: 70 * G }] } : {});
+      const autos = Array.from({ length: 20 }, (_, i) => ins('ready', { item: 'Auto' + i + '.mkv', kind: 'file', tag: '', bytes: 4 * G }, { since: Date.now() - 5 * H }));
+      sys(...autos);
+      const u = ins('ready', { item: 'User.mkv', kind: 'file', tag: '', bytes: bytes * G }, { since: Date.now() - M });
+      await prep(); await cfg({ batchMin: 16 }); W.batchJobs = [9740]; W.job[9740] = { finished: false, success: false, bytes: 1, total: 9e9 };
+      await tick(); await tick();
+      const first = W.batchCalls[0] ? W.batchCalls[0].items.map(x => x.item) : copies(0).map(x => x.item);
+      ok(first.includes('User.mkv') && first.length <= 16, '3.5.8 有人请求的先传：' + how, first);
+    }
+    await setup(); W.push.length = 0;
+    const q = [...Array(70)].map((_, i) => { W.versions['movie:' + (12000 + i)] = [{ tid: 12000 + i, title: 'Q', mb: 1000 }]; return ins('queued', { dup: 0 }, { tmdb: 12000 + i, next: 1, since: Date.now() - H }); });
+    sys(...q.slice(0, 68)); await tick();
+    ok(W.push.slice(0, 2).map(x => x.tid ?? x).join() === '12068,12069', '3.5.8 有人请求的先推（前面排着 68 部自动拉片）', W.push.slice(0, 4));
+    await setup();
+  }
+
+  /* 3.5.9 失败的那些：补原因码、片库里已有的标就绪、账户没了的收起来；流量用完时「没资源」照样查索引 */
+  {
+    const users = (id, ...u) => env.DB.db.prepare('UPDATE tj_req SET users = ? WHERE id = ?').run(JSON.stringify(u), id);
+    const F = (o = {}, x = {}) => ins('failed', { lastStage: 'queued', tried: [1], vers: [{ tid: 1 }], ...o }, { note: '所有规格都试过了，没有一个能完整下完', since: Date.now() - 20 * 24 * H, ...x });
+    const hour = async () => { env.DB.db.exec("DELETE FROM tj_kv WHERE k IN ('tidy', 'revive', 'health')"); await tick(); };
+    await setup(); env.DB.db.exec("DELETE FROM tj_kv WHERE k LIKE 'gone:%' OR k LIKE 'u:%'"); const old = W.lib;
+    W.lib = { ...W.lib, mode: '', found: {} };
+    const f1 = F(), f2 = F({ code: 'nores' }, { tmdb: 9801 }), f3 = F({ code: 'verify', lastStage: 'verify', cstart: 1, revEnd: 1 }, { tmdb: 9802 }), f4 = F({ revEnd: 1 }), f5 = F({ revEnd: 1 }), f6 = F({ revEnd: 1 });
+    env.DB.db.exec('UPDATE tj_req SET data = json_set(data, \'$.revEnd\', 1) WHERE id IN (' + [f1, f2].join(',') + ')');
+    users(f4, 'mallory', 'u_Mallory000001'); users(f5, 'mallory', 'bob'); users(f6, 'admin');
+    W.lib.found = { m9801: { path: '/ram/有了.[auto-m9801-r3].mkv', code: 3, kind: 'movie' }, m9802: { path: '/auto/一半.[auto-m9802-r' + f3 + '].mkv', auto: 1, code: f3, kind: 'movie' } };
+    const up = env.DB.db.prepare('SELECT updated FROM tj_req WHERE id = ?').get(f1).updated;
+    await hour();
+    ok(row(f1).d.code === 'nores' && row(f1).stage === 'failed' && env.DB.db.prepare('SELECT updated FROM tj_req WHERE id = ?').get(f1).updated === up, '3.5.9：没记原因码的老失败 → 补上，App 的时间不动', row(f1));
+    ok(row(f2).stage === 'done' && /片库里已有/.test(row(f2).note), '3.5.9：片库里已经有了 → 标成已就绪', row(f2));
+    ok(row(f3).stage === 'failed', '3.5.9：自己传到一半、核对不上的 → 不拿它那半份当已有', row(f3));
+    ok([f4, f5, f6].every(id => row(id).stage === 'failed'), '3.5.9：账户没了只问到一次 → 先不动');
+    advance(H); await hour(); ok(row(f4).stage === 'failed', '3.5.9：一小时后再问也不算第二次');
+    advance(21 * H); await hour();
+    ok(row(f4).stage === 'cancelled' && row(f4).d.nouser === 1 && /账户已经不在了/.test(row(f4).note) && row(f5).stage === 'failed' && row(f6).stage === 'failed', '3.5.9：隔天还是没有 → 收起来；还有一个人在的、站长加的不动', [row(f4), row(f5).stage, row(f6).stage]);
+    const [rs] = await call('POST', '/admin/api/req', { admin: true, body: { id: f4, act: 'retry' } });
+    ok(rs === 200 && row(f4).stage === 'queued' && !row(f4).d.nouser && !row(f4).d.revEnd, '3.5.9：收起来的面板还能重试', row(f4));
+    const [h1] = await call('POST', '/admin/api/req', { admin: true, body: { id: f5, act: 'have' } }), [h2] = await call('POST', '/admin/api/req', { admin: true, body: { id: f4, act: 'have' } });
+    ok(h1 === 200 && row(f5).stage === 'done' && h2 === 400 && row(f4).stage === 'queued', '3.5.9：控制台说片库里有 → 已就绪；在进行的不收', { h1, h2 });
+
+    /* 流量用完：没资源的照样看索引，有新规格就接着来；流量失败的不放 */
+    await setup(); W.over = OVER; setKv('pk:traffic', { at: Date.now(), since: Date.now(), used: 8 * T, limit: 4 * T, n: 0, nextAt: Date.now() + 99 * H, probeAt: Date.now(), src: 'pikpak' });
+    const g1 = F({ code: 'nores' }, { tmdb: 9803 }), g2 = F({ code: 'pk_traffic', lastStage: 'copy' }, { note: 'monthly_download_size_exceeded' });
+    W.versions['movie:9803'] = [{ tid: 1, title: 'A', mb: 1000 }, { tid: 98031, title: 'B', mb: 1000 }];
+    await hour(); await tick();
+    ok(row(g1).stage !== 'failed' && row(g2).stage === 'failed', '3.5.9：流量用完时，没资源的照样查索引、有新规格就接着来；流量失败的等恢复', [row(g1), row(g2).stage]);
+    W.over = ''; W.lib = old; env.DB.db.exec("DELETE FROM tj_kv WHERE k = 'pk:traffic' OR k LIKE 'gone:%'");
+    await setup();
+  }
+
+  /* 3.5.10 关联应用的额度先留给有人请求的 */
+  {
+    const D1 = 24 * H, bj = (t) => new Date(t + 8 * H), sys = (...ids) => env.DB.db.exec("UPDATE tj_req SET users = '[\"admin\"]' WHERE id IN (" + ids.join(',') + ')');
+    const to = (day, hour = 12) => { let d = bj(Date.now()), t = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), day, hour) - 8 * H; if (t <= Date.now()) t = Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, day, hour) - 8 * H; advance(t - Date.now()); };
+    const quota = (apps) => setKv('pk:quota', { tryAt: Date.now() + 90 * D1, src: 'pikpak', used: 1 * T, limit: 4 * T, at: Date.now(), ...(apps ? { apps: { limit: T, at: Date.now(), ...apps } } : {}) });
+    const clean = () => env.DB.db.exec("DELETE FROM tj_kv WHERE k IN ('pk:quota', 'pk:slow', 'pk:traffic', 'pk:rel')");
+    const auto = (n, gb, o = {}, x = {}) => { const id = ins('ready', { item: 'AP' + n + '.mkv', kind: 'file', tag: '', bytes: gb * G, ...o }, x); sys(id); return id; };
+    const start = async (day, apps, hour) => { await setup(); clean(); to(day, hour); W.about = null; W.space = [{ remote: 'dropbox:', ok: 1, total: 90 * T, used: T, free: 89 * T }]; quota(apps); W.batchJobs = [9760, 9761]; W.job[9760] = W.job[9761] = { finished: false, success: false, bytes: 1, total: 9e12, speed: 9e6 }; };
+    const sent = () => W.batchCalls.flatMap(b => b.items.map(x => x.item)).sort();
+    const again = async () => { env.DB.db.exec("DELETE FROM tj_kv WHERE k = 'health'"); advance(M + 1000); await tick(); };
+
+    /* 用了 700 GB：自动的还剩 68 GB；60 的进得去，30 的让一让；真人 200 GB 的照传 */
+    await start(5, { used: 700 * G }); let a1 = auto(1, 60), a2 = auto(2, 30), u = ins('ready', { item: 'Person.mkv', kind: 'file', tag: '', bytes: 200 * G });
+    await again(); let s = await state();
+    ok(sent().join() === 'Person.mkv' && [a1, a2].every(id => row(id).d.wait === 'appshold' && row(id).stage === 'ready' && row(id).note === '关联应用的额度先留给有人请求的，月底最后 6 天再传'), '3.5.10：剩的不够 → 有人请求的照传，自动拉片的让一让', { sent: sent(), a: row(a1), u: row(u) });
+    ok(s.reqs.find(r => r.id === a1).wait === 'apps' && !s.reqs.find(r => r.id === a1).hold && !s.reqs.find(r => r.id === a1).errs, '3.5.10：state 里 wait = apps，不算出错', s.reqs.find(r => r.id === a1));
+    await start(5, { used: 700 * G }); a1 = auto(1, 60); a2 = auto(2, 30); await again();
+    ok(sent().join() === 'AP2.mkv' && row(a1).d.wait === 'appshold', '3.5.10：没有人请求的时候，自动的按剩的放（小的先）', sent());
+    /* 开了、传完了还没算进用量的也占着 */
+    await start(5, { used: 700 * G }); const dn = ins('done', { item: 'Done.mkv', kind: 'file', bytes: 50 * G }, { since: Date.now() + 1 }); a1 = auto(1, 30); await again();
+    ok(!sent().length && row(a1).d.wait === 'appshold', '3.5.10：读额度以后传完的也算进去', row(a1)); env.DB.db.exec('DELETE FROM tj_req WHERE id = ' + dn);
+
+    /* 在传的整部算，不按进度扣 */
+    await start(5, { used: 700 * G }); const cp = ins('copy', { item: 'Cp.mkv', kind: 'file', tag: '', bytes: 60 * G, job: 9768, cstart: Date.now() - H }, { next: Date.now() + 99 * H }); env.DB.db.exec('UPDATE tj_req SET pct = 0.9 WHERE id = ' + cp);
+    a1 = auto(1, 30); await again(); ok(!sent().length && row(a1).d.wait === 'appshold', '3.5.11：在传的整部算，不按进度凭空多出额度', { s: sent(), r: row(a1) }); env.DB.db.exec('DELETE FROM tj_req WHERE id = ' + cp);
+    await start(5, { used: 700 * G }); a1 = auto(1, 70); await again();
+
+    /* 等三个星期不判死；到月底最后 6 天放开、不因为等久了马上放弃 */
+    for (let i = 0; i < 16; i++){ advance(D1); quota({ used: 760 * G }); due(a1); await tick(); }
+    ok(row(a1).stage === 'ready' && row(a1).d.wait === 'appshold' && !row(a1).d.errs, '3.5.10：等了 16 天不算待太久', row(a1));
+    to(27); quota({ used: 700 * G }); due(a1); await again(); await again();
+    ok(sent().join() === 'AP1.mkv' && row(a1).stage === 'copy' && row(a1).d.wait !== 'appshold', '3.5.10：月底最后 6 天 → 放开', { r: row(a1), s: sent() });
+
+    /* 跨月：按北京月。上个月的 1 T 不算；UTC 月初（北京 1 日 8 点）不再清一次 */
+    await start(1, { used: 1.01 * T }, -1); advance(2 * H); a1 = auto(1, 60); await again();
+    ok(sent().join() === 'AP1.mkv', '3.5.10：北京跨了月 → 上个月用满的不算', { s: sent(), t: bj(Date.now()).toISOString() });
+    await start(1, { used: 760 * G }, 7); advance(2 * H); a1 = auto(1, 60); await again();
+    ok(!sent().length && row(a1).d.wait === 'appshold', '3.5.10：北京 1 日 8 点（UTC 月初）用量不当成 0', { s: sent(), t: bj(Date.now()).toISOString() });
+
+    /* 算不准 = 没有这道闸 */
+    for (const [name, apps] of [['没有 apps', null], ['上限 0', { used: 5, limit: 0 }], ['上限小得离谱', { used: 5, limit: 1024 }], ['用量不是数', { used: 'x' }], ['用量是负的', { used: -1 }], ['时间在将来', { used: 900 * G, at: Date.now() + 99 * D1 }], ['没有时间', { used: 900 * G, at: 0 }], ['超了 1.3 倍没变慢', { used: 1.5 * T }]]){
+      await start(5, apps); a1 = auto(1, 60); await again();
+      ok(sent().join() === 'AP1.mkv', '3.5.10：' + name + ' → 当没有这道闸', { s: sent(), r: row(a1) });
+    }
+    await start(5, { used: 900 * G }); setKv('pk:quota', 'x'); a1 = auto(1, 60); await again(); ok(sent().join() === 'AP1.mkv', '3.5.10：额度记的是坏的 → 当没有这道闸', sent());
+
+    /* 单个传输那一道：不在分批放行也管；真人的不管；有人跟上了马上放 */
+    await start(5, { used: 760 * G }); await cfg({ batch: false });
+    const c1 = ins('copy', { item: 'ApSolo.mkv', kind: 'file', tag: '', bytes: 60 * G, vtries: 1 }, { next: 0 }), c2 = ins('copy', { item: 'ApSoloP.mkv', kind: 'file', tag: '', bytes: 60 * G }, { next: 0 }); sys(c1);
+    W.copyJobs = [9762, 9763]; W.job[9762] = W.job[9763] = { finished: false, success: false, bytes: 1, total: 9e12, speed: 9e6 };
+    await again();
+    ok(!copies(0, 'ApSolo.mkv').length && row(c1).d.wait === 'appshold' && !row(c1).d.ctries && copies(0, 'ApSoloP.mkv').length === 1, '3.5.10：单个传输也管，真人的照传', { a: row(c1), p: row(c2) });
+    env.DB.db.exec("UPDATE tj_req SET users = json_insert(users, '$[#]', 'alice') WHERE id = " + c1); due(c1); await again();
+    ok(copies(0, 'ApSolo.mkv').length === 1 && !row(c1).d.wait, '3.5.10：有人跟上了 → 马上传', row(c1));
+    /* 停住的自动拉片不挡真人的批量；App 上也不把它们算进「等着的」 */
+    await start(5, { used: 760 * G }); const c3 = ins('copy', { item: 'Solo3.mkv', kind: 'file', tag: '', bytes: 60 * G }, { next: 0 }); sys(c3); await again();
+    a1 = auto(1, 60); await again(); const p1 = ins('ready', { item: 'P1.mkv', kind: 'file', tag: '', bytes: 60 * G }); await again();
+    ok(sent().join() === 'P1.mkv' && row(c3).d.wait === 'appshold', '3.5.10：停着的自动拉片不挡有人请求的', { s: sent(), c3: row(c3), p1: row(p1) });
+
+    /* 3.5.11 关联应用的数清得晚：真的去问额度接口，上个月 8.28 T、这个月头一天还是 8.28 T */
+    const month0 = () => { const d = bj(Date.now()); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1) - 8 * H; };
+    const ask = async (used) => { W.quota = { base: { download: { total_assets: 4 * T, assets: 1 * T } }, apps_summary: { download: { total_assets: T, assets: used } } }; const q = kv('pk:quota') || {}; delete q.tryAt; setKv('pk:quota', q); await tick(); };
+    const lag = async (used2, used1 = 8.28 * T) => { await setup(); clean(); W.space = [{ remote: 'dropbox:', ok: 1, total: 90 * T, used: T, free: 89 * T }]; W.batchJobs = [9765, 9766]; for (const j of [9765, 9766]) W.job[j] = { finished: false, success: false, bytes: 1, total: 9e12, speed: 9e6 };
+      to(1, -1); await ask(used1); advance(2 * H); await ask(used2); };
+    await lag(8.29 * T);
+    const l1 = ins('done', { item: 'L1.mkv', kind: 'file', bytes: 750 * G }, { since: month0() + 10 * M }); a1 = auto(1, 60); a2 = auto(2, 10); u = ins('ready', { item: 'Person.mkv', kind: 'file', tag: '', bytes: 60 * G }); await again();
+    ok(sent().join() === 'Person.mkv' && row(a1).d.wait === 'appshold' && (await state()).pkQuota.apps.stale === true && !(await state()).pkQuota.apps.free, '3.5.11：新的一个月、关联应用的数还是上个月的 → 不当成没真的限，从月初数起，有人请求的照传', { s: sent(), r: row(a1), q: (await state()).pkQuota.apps });
+    env.DB.db.exec('DELETE FROM tj_req WHERE id = ' + l1);
+    /* 跨月的时候正在传的：不知道月初以后读了多少，整部算 */
+    await lag(8.29 * T); const l2 = ins('copy', { item: 'L2.mkv', kind: 'file', tag: '', bytes: 740 * G, job: 9767, cstart: month0() - H, cbAt: Date.now() }, { next: Date.now() + 99 * H }); env.DB.db.exec('UPDATE tj_req SET pct = 0.9 WHERE id = ' + l2);
+    a1 = auto(1, 60); await again(); ok(!sent().length && row(a1).d.wait === 'appshold', '3.5.11：跨月时正在传的整部算进去', { s: sent(), r: row(a1) });
+    env.DB.db.exec('DELETE FROM tj_req WHERE id = ' + l2);
+    /* 3.5.12 额度接口坏了：手上是这个月的数就一直拦；还是上个月的，过一天才放开 */
+    await start(20, { used: 900 * G, at: 0 }); quota({ used: 900 * G, at: Date.now() - 10 * D1 }); a1 = auto(1, 60); await again();
+    ok(!sent().length && row(a1).d.wait === 'appshold', '3.5.12：十天没读到新的、手上是这个月的数 → 照旧拦', { s: sent(), r: row(a1) });
+    for (const [h, go1] of [[20, 0], [30, 1]]){
+      await start(1, null, -1); quota({ used: 0.9 * T }); const q9 = kv('pk:quota'); advance(h * H); setKv('pk:quota', q9);
+      const l4 = ins('done', { item: 'L4.mkv', kind: 'file', bytes: 750 * G }, { since: month0() + M }); a1 = auto(1, 60); await again();
+      ok(sent().length === go1 && (go1 || row(a1).d.wait === 'appshold'), '3.5.12：手上还是上个月的数，' + h + ' 小时没读到新的 → ' + (go1 ? '放开' : '先按月初数起的拦'), { s: sent(), r: row(a1) });
+      env.DB.db.exec('DELETE FROM tj_req WHERE id = ' + l4);
+    }
+    /* 上个月用了 1 T、北京 1 日 8 点多才清：没清之前自动的等着；清了以后从那一刻数起，月初那几个小时传的不压着这个月 */
+    const late = async () => { await lag(1.0 * T, 1.0 * T); return ins('done', { item: 'L3.mkv', kind: 'file', bytes: 750 * G }, { since: month0() + M }); };
+    let l3 = await late(); a1 = auto(1, 60); await again(); const st1 = row(a1).d.wait;
+    advance(8 * H); await ask(12 * G); await again(); const q3 = kv('pk:quota');
+    ok(st1 === 'appshold' && sent().join() === 'AP1.mkv' && q3.appsFellAt > month0() + 8 * H, '3.5.12：没清之前等着；清了以后从掉下来那一刻数起，接着传', { st1, s: sent(), r: row(a1), q3 });
+    env.DB.db.exec('DELETE FROM tj_req WHERE id = ' + l3);
+    /* 掉下来的时候正在传的：不整部压着（读到的数里有） */
+    l3 = await late(); const l6 = ins('copy', { item: 'L6.mkv', kind: 'file', tag: '', bytes: 500 * G, job: 9769, cstart: Date.now() }, { next: Date.now() + 99 * H });
+    advance(8 * H); await ask(1 * G); env.DB.db.exec("UPDATE tj_req SET stage = 'done', since = " + (Date.now() + 1) + ' WHERE id = ' + l6); advance(H + 5 * M); await ask(100 * G); a1 = auto(1, 400); await again();
+    ok(sent().join() === 'AP1.mkv', '3.5.12：掉下来的时候正在传的，按读到的数算、不整部压着', { s: sent(), r: row(a1), q: kv('pk:quota') });
+    env.DB.db.exec('DELETE FROM tj_req WHERE id IN (' + l3 + ',' + l6 + ')');
+    /* 清了以后传的照样算：再传 750 GB 就停，appsFellAt 不跟着往后挪 */
+    l3 = await late(); advance(8 * H); await ask(1 * G); const f0 = kv('pk:quota').appsFellAt; advance(2 * H);
+    const l5 = ins('done', { item: 'L5.mkv', kind: 'file', bytes: 750 * G }, { since: Date.now() - H }); await ask(20 * G); a1 = auto(1, 60); await again();
+    ok(kv('pk:quota').appsFellAt === f0 && !sent().length && row(a1).d.wait === 'appshold', '3.5.12：清了以后传的照样算进去，那一刻只记一次', { s: sent(), r: row(a1), q: kv('pk:quota') });
+    env.DB.db.exec('DELETE FROM tj_req WHERE id IN (' + l3 + ',' + l5 + ')');
+    await lag(8.29 * T); a1 = auto(1, 900); await again();
+    advance(2 * H); await ask(5 * G); env.DB.db.exec('UPDATE tj_req SET data = json_set(data, \'$.bytes\', ' + 60 * G + ') WHERE id = ' + a1); await again();
+    ok(row(a1).d.wait !== 'appshold' && !(await state()).pkQuota.apps.stale, '3.5.11：掉下来了 → 按读到的数算', row(a1));
+    for (let i = 0; i < 3; i++){ advance(D1); await ask(1.5 * T); }
+    a1 = auto(3, 60); await again();
+    ok(row(a1).d.wait !== 'appshold' && !(await state()).pkQuota.apps.stale && kv('pk:quota').appsFell > 0, '3.5.11：掉下来过以后又超了 1.3 倍没变慢 → 照旧当没真的限', { r: row(a1), q: kv('pk:quota') });
+    await lag(1 * G); a1 = auto(1, 60); await again(); ok(sent().join() === 'AP1.mkv', '3.5.11：按时清零的照常传', { s: sent(), q: kv('pk:quota') });
+    W.quota = null;
+
+    /* 3.5.11 清零晚几分钟：月初 3 小时里 30 分钟再探（北京、UTC 都算），平时照老间隔 */
+    for (const [name, hour, quick] of [['北京 1 日 0 点', 0, 1], ['UTC 1 日 0 点', 8, 1], ['北京 1 日 14 点', 14, 0], ['北京 5 日', 96 + 12, 0]]){
+      await setup(); clean(); to(1, hour); W.over = OVER;
+      setKv('pk:traffic', { at: Date.now() - 9 * D1, since: Date.now() - 9 * D1, used: 8 * T, limit: 4 * T, n: 5, nextAt: Date.now() + 5 * H, probeAt: Date.now() - H, src: 'pikpak' });
+      const e1 = ins('ready', { item: 'E.mkv', kind: 'file', tag: '', bytes: G, file: video('E.mkv'), wait: 'pktraffic' });
+      if (!quick) setKv('pk:traffic', { ...kv('pk:traffic'), nextAt: Date.now() });
+      advance(5000); await tick(); const v1 = kv('pk:traffic'); W.over = ''; advance(31 * M); await tick(); const v2 = kv('pk:traffic');
+      ok(v1.probeAt > 0 && !v1.off && (quick ? v1.nextAt - v1.probeAt === 30 * M && v2.off > 0 : v1.nextAt - v1.probeAt === (hour < 72 ? 2 : 6) * H && !v2.off), '3.5.11：' + name + ' 没恢复 → ' + (quick ? '30 分钟后再探，恢复了马上接着' : '照老间隔'), { v1, v2 });
+    }
+    clean(); W.over = '';
+
+    /* 站长手动加的算有人请求的；老数据、不带 hand 的当自动的 */
+    const add = async (tmdb, o = {}) => { W.versions['movie:' + tmdb] = [{ tid: tmdb, title: 'H', mb: 60 * 1024 }]; return (await call('POST', '/admin/api/add', { admin: true, body: { src: 'movie', id: tmdb, ...o } }))[1]; };
+    await start(5, { used: 760 * G });
+    const h1 = (await add(12101, { hand: 1 })).request.id, h2 = (await add(12102, { hand: true })).request.id, n1 = (await add(12103)).request.id, n2 = (await add(12104, { hand: 0 })).request.id;
+    const [, uj] = await call('POST', '/app/requests', { user: 'alice', body: { src: 'movie', id: 12101, hand: 1 } });
+    ok(row(h1).d.hand === 1 && row(h2).d.hand === 1 && !row(n1).d.hand && !row(n2).d.hand && uj.joined === 1 && !('hand' in uj.request), '3.5.10：add 带 hand → 记上；不带的不记；App 上看不到', [row(h1).d, row(n1).d]);
+    env.DB.db.exec(`UPDATE tj_req SET stage = 'cancelled' WHERE id IN (${[h1, h2, n1, n2].join(',')})`);
+    a1 = auto(1, 60); a2 = auto(2, 60, { hand: 1 }); await again();
+    ok(sent().join() === 'AP2.mkv' && row(a1).d.wait === 'appshold' && (await state()).reqs.find(r => r.id === a2).hand === 1, '3.5.10：额度不够 → 手动加的照样传，自动的、没有记号的停', { s: sent(), r: row(a1) });
+    /* 先自动后手动：记上，下一轮就放；这一轮正拿着旧数据的存回来也盖不掉 */
+    await start(5, { used: 760 * G }); a1 = auto(1, 60, {}, { tmdb: 12105 }); await again(); const w0 = row(a1).d.wait;
+    const jn = await add(12105, { hand: 1 }); const h3 = row(a1).d.hand;
+    await again();
+    ok(w0 === 'appshold' && jn.joined === 1 && h3 === 1 && row(a1).d.hand === 1 && sent().join() === 'AP1.mkv', '3.5.10：先自动后手动 → 记上，下一轮就放', { w0, jn, r: row(a1), s: sent() });
+    await start(5, { used: 760 * G }); await cfg({ batch: false }); a1 = ins('copy', { item: 'HandS.mkv', kind: 'file', tag: '', bytes: 60 * G }, { next: 0, tmdb: 12106 }); sys(a1); await again();
+    const w1 = row(a1); W.copyJobs = [9764]; W.job[9764] = { finished: false, success: false, bytes: 1, total: 9e12, speed: 9e6 }; await add(12106, { hand: 1 }); await again();
+    ok(w1.d.wait === 'appshold' && row(a1).d.job === 9764, '3.5.10：停着的单个传输手动加一次 → 下一轮就传', { w1, r: row(a1) });
+    await setup(); clean(); const q1 = ins('queued', { dup: 0 }, { tmdb: 12107, next: 1 }); sys(q1); W.versions['movie:12107'] = [{ tid: 12107, title: 'H', mb: 1000 }];
+    let mid = 0; W.hook = async () => { if (!mid && W.push.some(x => x.tid === 12107)){ mid = 1; await add(12107, { hand: 1 }); } };
+    const prep = env.DB.batch; env.DB.batch = async function (...x){ if (!mid && row(q1).stage === 'queued' && W.push.some(y => y.tid === 12107)){ mid = 1; await add(12107, { hand: 1 }); } return prep.apply(this, x); };
+    await tick(); env.DB.batch = prep; W.hook = null;
+    ok(mid === 1 && row(q1).stage === 'download' && row(q1).d.hand === 1 && row(q1).d.task, '3.5.10：推进到一半站长手动加 → 这一轮存回来记号还在、进度也在', { mid, r: row(q1) });
+    /* 重来、换号重推、从头来：记号都在 */
+    const keepH = async (act, id) => { await call('POST', '/admin/api/req', { admin: true, body: { id, act } }); return row(id).d.hand; };
+    const k1 = ins('failed', { hand: 1, lastStage: 'copy', item: 'K1.mkv', kind: 'file' }), k2 = ins('ready', { hand: 1, item: 'K2.mkv', kind: 'file' }), k3 = ins('copy', { hand: 1, item: 'K3.mkv', kind: 'file', tag: '', acct: 'old', cur: { tid: 9, t: 'x', mb: 1000 } }, { next: 0 }); sys(k1, k2, k3);
+    const kr = [await keepH('retry', k1), await keepH('reset', k2)]; await tick();
+    ok(kr.join() === '1,1' && row(k3).d.hand === 1 && row(k3).d.again === 9, '3.5.10：重试、从头来、换号重推以后记号还在', { kr, r: row(k3) });
+    clean(); await setup();
+  }
+
+  /* 装不下全部：小的先进能多进几部就用小的 */
+  await setup({ space: [{ remote: 'dropbox:', ok: 1, total: 1000 * G, used: 940 * G, free: 60 * G }] });
+  ins('ready', { item: 'L0.mkv', kind: 'file', tag: '', bytes: 35 * G }, { since: Date.now() - 20 * M });
+  for (const i of [1, 2, 3]) ins('ready', { item: 'L' + i + '.mkv', kind: 'file', tag: '', bytes: 10 * G });
+  W.batchJobs = [9988]; W.job[9988] = { finished: false, success: false, bytes: 1, total: 9 };
+  await cfg({ batchWait: 5 });
+  await tick();
+  ok(W.batchCalls.length === 1 && W.batchCalls[0].items.map(x => x.item).join() === 'L1.mkv,L2.mkv,L3.mkv', '3.4.1：装不下全部 → 进得多的那一种', W.batchCalls);
+
+  /* 批量太慢：换一次来源；换过还慢 → 停掉单个传；流量用完时不换到原生接口 */
+  const slowB = async (over) => {
+    await setup(); if (over) await cfg({ overTraffic: 'webdav' });
+    const ids = [0, 1, 2, 3].map(i => ins('ready', { item: 'SL' + i + '.mkv', kind: 'file', tag: '', bytes: 20 * G }));
+    if (over) setKv('pk:traffic', { at: Date.now(), since: Date.now(), used: 8 * T, limit: 4 * T, n: 0, nextAt: Date.now() + 99 * H, probeAt: Date.now(), src: 'rclone' });
+    W.batchJobs = [9990, 9991]; for (const j of [9990, 9991]) W.job[j] = { finished: false, success: false, bytes: 1e9, total: 80 * G, speed: 3e5, transfers: 0, totalTransfers: 4 };
+    setKv('pk:slow', { other: Date.now() });            // 只看 3.4.1 这一条：3.5.2 的「整个来源变慢」先不判
+    for (let i = 0; i < 12; i++){ for (const j of [9990, 9991]) W.job[j].bytes += 6e7; await tick(); }
+    return ids;
+  };
+  await slowB(false);
+  W.job[9990].finished = true;
+  await tick();
+  ok(W.stopped.includes(9990) && W.batchCalls.length === 2 && W.batchCalls[1].from === 'pikpak' && W.batchCalls[1].sizeOnly === 1, '3.4.1：批量近 30 分钟不到 2 MB/s、还要 3 小时以上 → 换一次来源', { s: W.stopped, c: W.batchCalls.map(x => x.from) });
+  for (let i = 0; i < 13; i++){ W.job[9991].bytes += 6e7; await tick(); }
+  ok(W.stopped.includes(9991) && W.batchCalls.length === 2 && env.DB.db.prepare('SELECT stage FROM tj_batch ORDER BY id DESC LIMIT 1').get().stage !== 'copy', '3.4.1：换了还慢 → 停掉，去核对，剩下的单个传', W.stopped);
+  await slowB(true);
+  ok(!W.stopped.includes(9990) && W.batchCalls.length === 1, '3.4.1：流量用完时不换到原生接口', W.stopped);
+
+  /* 换 PikPak 账号：旧账号上的忘掉文件、同一个规格重推，不算试过；以前没记账号的也认得 */
+  await setup();
+  W.versions['movie:9991'] = [{ tid: 81, title: 'A', mb: 1000 }, { tid: 82, title: 'B', mb: 1000 }];
+  const ac = ins('ready', { item: 'Ac.mkv', file: video('Ac.mkv'), kind: 'file', tag: '', dup: 0, cur: { tid: 82, t: 'B', mb: 1000 }, tried: [] }, { tmdb: 9991 });
+  await cfg({ pkUser: 'pk2@x.com', pkPass: 'pkpass' });
+  const acct0 = row(ac).d.acct;
+  due(ac); await tick();
+  const mid = row(ac); due(ac); const p9 = W.push.length; await tick();
+  ok(/^[0-9a-f]{8}$/.test(acct0) && !JSON.stringify(mid.d).includes('pk') && (mid.stage === 'queued' || mid.stage === 'download') && !mid.d.item && !(mid.d.tried || []).length && row(ac).stage === 'download' && W.push[W.push.length - 1].tid === 82 && row(ac).d.acct && row(ac).d.acct !== acct0,
+     '3.4.1：换了 PikPak 账号 → 同一个规格重推，不算试过；只记散列', { acct0, mid, now: row(ac), p: W.push.slice(p9) });
+
+  /* 管理员 force、reset */
+  await setup();
+  W.versions['movie:9992'] = [{ tid: 83, title: 'A', mb: 1000 }];
+  const [, fo] = await call('POST', '/admin/api/add', { admin: true, body: { src: 'movie', id: 9992, force: 1 } });
+  ok(fo.created === 1 && row(fo.request.id).d.dup === 0, '3.4.1：管理员添加 force: 1 → 不核对片库里有没有', fo);
+  /* 3.4.2 want：标题写着总集数、不到 want 的不要；重取版本表也筛；不是管理员的不认 */
+  W.versions['tv:9993:1'] = [{ tid: 84, title: '全4集', mb: 1, total: 4 }, { tid: 85, title: '全8集', mb: 1, total: 8 }, { tid: 86, title: '没写', mb: 1, total: 0 }];
+  const [, wa] = await call('POST', '/admin/api/add', { admin: true, body: { src: 'tv', id: 9993, season: 1, force: 1, want: 8 } });
+  const wr = () => row(wa.request.id).d;
+  const v0 = wr().vers.map(x => x.tid).join();
+  env.DB.db.prepare("UPDATE tj_req SET next = 0, data = json_set(data, '$.versAt', 0) WHERE id = ?").run(wa.request.id);
+  await tick();
+  /* 同一轮里别的请求（9992）也会推，先后不一定：只看这一条推的是哪几个 */
+  const pw = W.push.filter(x => x.tid >= 84 && x.tid <= 86);
+  ok(v0 === '85,86' && wr().vers.map(x => x.tid).join() === '85,86' && wr().versAt > 0 && wr().want === 8 && pw.length === 1 && pw[0].tid === 85 && (await state()).forceAdd === 1, '3.4.2：want: 8 → 写着全 4 集的不要，重取版本表也筛；state.forceAdd = 1', { v0, d: wr(), p: W.push });
+  W.versions['tv:9994:1'] = [{ tid: 87, title: '全4集', mb: 1, total: 4 }];
+  const [w4] = await call('POST', '/admin/api/add', { admin: true, body: { src: 'tv', id: 9994, season: 1, force: 1, want: 8 } });
+  const [w2, wj] = await call('POST', '/app/requests', { user: 'alice', body: { src: 'tv', id: 9994, season: 1, force: 1, want: 8 } });
+  ok(w4 === 404 && w2 === 200 && row(wj.request.id).d.want === undefined && row(wj.request.id).d.dup === undefined, '3.4.2：都不够 → 404 none；App 用户带 force / want 不认', { w4, w2 });
+  const rf = video('Rs.mkv');
+  const rs = ins('failed', { item: 'Rs.mkv', file: rf, kind: 'file', tag: '', lastStage: 'copy', code: 'verify', tried: [1, 2], vtries: 3, cur: { tid: 3 } }, { since: Date.now() });
+  const [rc] = await call('POST', '/admin/api/req', { admin: true, body: { id: rs, act: 'reset' } });
+  const rr = env.DB.db.prepare('SELECT stage, users, data FROM tj_req WHERE id = ?').get(rs), rd = JSON.parse(rr.data);
+  ok(rc === 200 && rr.stage === 'queued' && rr.users === '["alice"]' && rd.tried.length === 0 && !rd.file && !rd.item && !rd.vtries && W.files.get(rf).trashed, '3.4.1：reset → 回到排队、试过的清零、旧文件丢掉、申请人留着', rr);
+
+  await setup();
+  env.DB.db.exec('DELETE FROM tj_req'); env.DB.db.exec('DELETE FROM tj_batch'); env.DB.db.exec("DELETE FROM tj_kv WHERE k IN ('sp:full', 'pk:traffic')");
+  W.caps = ['sub', 'batch']; W.dsts = null; W.space = null; W.about = null; W.quota = null; W.copyJobs = []; W.batchJobs = [];
+}
+
 /* ── 共用的 D1：别人的表原样不动，自己的表缺的列补上了 ── */
 {
   const theirs = env.DB.db.prepare("SELECT v FROM kv WHERE k = 'theirs'").get();
@@ -4790,12 +5697,17 @@ env.DB.prepare = prepSt;
 /* 2.9：开着智能凑批跑完了，再开一个子进程把它关掉（TJ_SMART=0）从头跑一遍：关了就该和 2.8 一模一样，2.8 以前的检查照原样过。
    子进程那一遍的 ✗ 前面加「（关了智能凑批）」，两遍的数加在一起 */
 if (!process.env.TJ_SMART){
-  const sub = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], { env: { ...process.env, TJ_SMART: '0' }, encoding: 'utf8', maxBuffer: 64 << 20 });
+  const [sub, ...more] = await Promise.all(KIDS);
   const out = String(sub.stdout || '');
   for (const line of out.split('\n')) if (line.startsWith('✗')) console.log('（关了智能凑批）' + line);
   const m = /(\d+) 项通过，(\d+) 项失败/.exec(out);
   if (m){ pass += +m[1]; failN += +m[2]; }
   else { failN++; console.log('✗ 关了智能凑批的那一遍没跑完', String(sub.stderr || '').split('\n').filter(l => !/ExperimentalWarning|trace-warnings/.test(l)).slice(-12).join('\n')); }
+  for (const x of more){
+    for (const line of x.stdout.split('\n')) if (line.startsWith('✗')) console.log(line);
+    const k = /没人看的时候（(\w+)）：(\d+) 项通过，(\d+) 项失败/.exec(x.stdout);
+    if (k){ pass += +k[2]; failN += +k[3]; } else { failN++; console.log('✗ 没人看的时候没跑完', x.stderr.slice(-1500)); }
+  }
   console.log(`\n智能凑批开着的一遍 + 关了（2.8 的样子）的一遍${m ? '（关了的那一遍：' + m[1] + ' 项通过，' + m[2] + ' 项失败）' : ''}`);
 }
 console.log(`\n请求添加 Worker：${pass} 项通过，${failN} 项失败`);
