@@ -141,7 +141,7 @@ struct PairShowView: View {
                 cur = c
                 continue
             }
-            // 过期 / 取消 / 已经批准过（登录只交一次，上一次没收到）、或者后端不认这一团了：马上不画它，再开一团
+            // 过期 / 取消 / 已经批准过（登录交出去过了 30 秒，上一次没收到）、或者后端不认这一团了：马上不画它，再开一团
             shown = nil; opened = nil; cur = nil
             if r.status == "approved" { note = L("另一台设备已批准，但这台设备没有收到结果。请重新扫描。") }
         }
