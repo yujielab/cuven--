@@ -2496,6 +2496,37 @@ console.log('\n■ v7.7 片名：贴着汉字的字母、英文名前面的数�
   X.movieRows = real;
 }
 
+console.log('\n■ v7.8 同名的两部剧（动画版 / 真人版）不混着给');
+{
+  const { env, r2, W } = H.makeEnv();
+  const I = H.isolate(env, W, { expose: ['dropCaches'] }), X = I.c, TV = 'idx/tv/';
+  const show = (id, title, year, en) => { W.tmdb.tv.push({ id, name: title, original_name: title, first_air_date: year + '-07-25', poster_path: '/p.jpg', popularity: 9, vote_average: 7, vote_count: 100, en }); return [title, title, String(year), '/p.jpg']; };
+  const all = { 106449: show(106449, '凡人修仙传', 2020, "A Record of a Mortal's Journey to Immortality"), 243224: show(243224, '凡人修仙传', 2025, 'The Immortal Ascension'),
+    64010: show(64010, '请回答1988', 2015, 'Reply 1988'), 1668: show(1668, '老友记', 1994, 'Friends') };
+  await r2.put(TV + 'movies.json', JSON.stringify({ m: all, k: {} })); await r2.put(TV + 'state.json', JSON.stringify({ done: true, ver: 1 })); I.k.dropCaches();
+  const real = X.movieRows; let shown = [];
+  X.movieRows = async () => shown.map(([t, sn], i) => ({ tid: 700 + i, title: t, score: 100 - i, spec: 0, mb: 1000 + i * 700, sn: sn || 0 }));
+  const list = async (id, season = 1) => { const v = await (await I.call('/api/link/versions?src=tv&id=' + id + '&season=' + season)).json(); return { ids: (v.items || []).map(x => x.tid + (x.doubt ? '?' : '')).join(), out: (v.skipped || []).map(x => x.tid + x.why).join(), v }; };
+  /* 线上 #62 那张版本表原样 */
+  const FAN = ['凡人修仙传[高码版][全30集][国语配音/中文字幕].The.Immortal.Ascension.S01.2025.2160p.WEB-DL.H265.HQ.AAC-ColorTV 218.02GB', "凡人修仙传[全17集][国语配音/中文字幕].A.Record.of.a.Mortal's.Journey.to.Immortality.2020.S01.2160p.WEB-DL.H265.AAC-Huawei 46.74GB",
+    '凡人修仙传[全30集][国语配音/中文字幕].The.Immortal.Ascension.S01.2025.2160p.WEB-DL.H265.AAC-ColorTV 38.31GB', "凡人修仙传[全17集][国语配音/中文字幕].A.Record.of.a.Mortal's.Journey.to.Immortality.2020.S01.Remaster.2160p.WEB-DL.H265.AAC-Huawei 12.07GB"].map(t => [t, 1]);
+  shown = FAN; let a = await list(106449), b = await list(243224);
+  ok(a.ids === '701,703' && a.out === '700other,702other', '要动画版《凡人修仙传》：只给 2020 那两个，真人版的挪出去' + (a.ids === '701,703' ? '' : '：' + JSON.stringify(a.v).slice(0, 300)));
+  ok(b.ids === '700,702' && b.out === '701other,703other', '要真人版的反过来也一样' + (b.ids === '700,702' ? '' : '：' + JSON.stringify(b.v).slice(0, 300)));
+  /* 没写英文名、英文名对得上的：只排后面 */
+  shown = [['凡人修仙传[全30集][中文字幕].2025.2160p.WEB-DL.H265 90GB', 1], FAN[1]]; a = await list(106449);
+  ok(a.ids === '701,700?' && !a.out, '没写英文名、年份对不上的：说不准，排到最后，不去掉');
+  shown = [['老友记.第一季[全24集].Friends.S01.2012.Remaster.2160p.BluRay.REMUX 200GB', 1], ['老友记.第一季[全24集].Friends.S01.1994.1080p.BluRay 60GB', 1]]; a = await list(1668);
+  ok(a.ids === '701,700?' && !a.out, '年份写的是重制那年、英文名对得上的：排到最后，不去掉');
+  /* 不受影响的：片名自带的数字、以后的年份、第 2 季、没写年份 */
+  shown = [['请回答1988[全20集][中文字幕].Reply.1988.S01.1080p.NF.WEB-DL 40GB', 1], ['请回答1988[全20集][中文字幕].Reply.1988.2015.S01.1080p.WEB-DL 30GB', 1], ['请回答1988[全20集].1080p.WEB-DL.1920x1080 20GB', 0]];
+  W.tmdb.calls = 0; a = await list(64010);
+  ok(a.ids === '700,701,702' && !a.out && W.tmdb.calls === 0, '片名里自带的 1988、画面尺寸 1920x1080 不当年份：原样给，也不问 TMDB');
+  shown = [['老友记.第二季[全24集].Friends.S02.1999.1080p.BluRay 60GB', 2]]; a = await list(1668, 2);
+  ok(a.ids === '700' && !a.out, '第 2 季以后写哪一年都有：不看');
+  X.movieRows = real;
+}
+
 console.log('\n■ v7.7 帖子写着这部、种子是另一部：不推，换下一个');
 {
   const { env, W } = H.makeEnv({ PIKPAK_USER: 'me@pk.test', PIKPAK_PASS: 'pk-secret' });
