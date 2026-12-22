@@ -8,15 +8,16 @@ import SwiftUI
 // 版式（干净、克制）：
 // · 大标题「全部影片」，下面一枚分段控件：「可立即播放」（片库里的，按下去就放）/「可申请」（影片库索引里有、片库里还没有的，
 //   点开是「请求添加」的详情页）。两边各是一整页，互不混在一起
-// · 往下按年份一节一节：2026、2025 … 2020（今年往前数七年）。每一节的标题和主页年份那两排同一个样子（大一级的「2026 ›」，
-//   点进年份页）。用户要求哪里都不写有几部：标题下面不再有「128 部电影 · 54 部剧集」那行灰字
+// · 往下按年份一节一节：今年 … 2021、2020（FilmYears：固定到 2020 年，跨了年是顶上多一节）。每一节的标题和主页年份那两排
+//   同一个样子（大一级的「2026 ›」，点进年份页）。用户要求哪里都不写有几部：标题下面不再有「128 部电影 · 54 部剧集」那行灰字
+// · 可立即播放的最后一节是「更早」：2020 年以前的电影一排、剧集一排（一年就一两部，不一年一节），一部都没有就不出
 // · 每一节里电影一排、剧集一排（小标题「电影」「剧集」，不带数字），没有的那排不出、两排都没有的年份整节不出
 // · 电影那一排（用户要求）：主页分类区那种竖版海报 + 字标（DSPosterLockup，可立即播放 / 可申请都是）；剧集那一排照旧是下面这张横卡。
 // · 可立即播放：剧集的卡和主页年份那两排同一张（YearTrailerCard：上面剧照，下面小海报 + 字标 + 片名 + 一行灰字）；
 //   全面放开：主页那两排只放有字标的，这里片库里这一年的全部都放（没字标的就是片名），剧集还没取到资料的先取
 // · 可申请（用户要求「布局和 UI 和可立即播放的一致，2026 至 2020 年影片库里的全部」）：同一张横卡，剧照、字标按 TMDB 编号
 //   一排一次取（CatalogArt）；右边那颗胶囊是请求的状态（申请 / 已加入 / 已请求 42% / 已就绪），请求进行中剧照底边一道进度线；
-//   长按电影可以直接放进请求中心。一打开页面就用 /app/years 一次问完七年 × 电影 / 剧集的第一页（tj 2.8；老版本一年一年问），
+//   长按电影可以直接放进请求中心。一打开页面就用 /app/years 一次问完最近八年 × 电影 / 剧集的第一页（tj 2.8；老版本一年一年问），
 //   本机存着上次的，再打开先有画面再更新；一排滑到头再取下一页（滤掉别的年份之后不到 8 张就自己接着翻，翻到第 8 页为止）
 // 一节就是一个懒加载的块：几百部片也只建看得到的那几排。
 // · 每一年里「电影 ›」「剧集 ›」那两个小标题就是打开分类的按钮（用户要求「更新按钮的功能和位置」：以前分段控件下面单独一行两颗胶囊，
@@ -36,11 +37,10 @@ struct AllFilmsView: View {
     @State private var mode: Mode = .playable
     private var catalog: CatalogYears { CatalogYears.shared }
 
-    /// 今年往前数七年（2026 → 2020）
-    private var years: [Int] {
-        let y = Calendar.current.component(.year, from: Date())
-        return Array((y - 6...y).reversed())
-    }
+    /// 今年一直到 2020 年（FilmYears）
+    private var years: [Int] { FilmYears.sections(newest: model.newestYear) }
+    /// 要画的那几节：可立即播放的底下再加一节「更早」
+    private var sections: [Int] { mode == .playable ? years + [FilmYears.earlier] : years }
 
     var body: some View {
         // 片库里已经有的（TMDB 编号）：可申请那几节在这里一起算一次再传下去。卡顿：以前每一节的 body 各把整个片库过一遍，
@@ -56,7 +56,7 @@ struct AllFilmsView: View {
                 VStack(alignment: .leading, spacing: m.shelfGap) {
                     picker(m)
                     LazyVStack(alignment: .leading, spacing: m.shelfGap + 8, pinnedViews: []) {
-                        ForEach(years, id: \.self) { y in
+                        ForEach(sections, id: \.self) { y in
                             switch mode {
                             case .playable: PlayableYear(year: y, metrics: m)
                             case .requestable: RequestableYear(year: y, metrics: m, catalog: catalog, owned: owned, shows: shows)
@@ -117,13 +117,15 @@ struct AllFilmsView: View {
 // MARK: - 年份那一节的标题（和主页年份那两排同一个部件，点进年份页）
 
 private struct YearHeader: View {
+    /// 哪一年；FilmYears.earlier 写「更早」
     let year: Int
     let metrics: DSMetrics
     var link = true
 
     var body: some View {
         // 只有年份（用户要求不写有几部电影、几部剧集）
-        let label = DSSectionLabel(title: String(year), chevron: link, showcase: true, wide: metrics.wide)
+        let title = year == FilmYears.earlier ? L("更早") : String(year)
+        let label = DSSectionLabel(title: title, chevron: link, showcase: true, wide: metrics.wide)
             .padding(.horizontal, metrics.margin)
             .contentShape(Rectangle())
             .accessibilityElement(children: .combine)
@@ -186,22 +188,25 @@ private struct KindLabel: View {
 
 private struct PlayableYear: View {
     @Environment(AppModel.self) private var model
+    /// 哪一年；FilmYears.earlier 是最后那一节「更早」：2020 年以前的合在一起，新的年份在前，标题不点（没有哪一年的年份页可进）
     let year: Int
     let metrics: DSMetrics
 
+    private var earlier: Bool { year == FilmYears.earlier }
+
     var body: some View {
-        let movies = model.movies(inYear: year).sorted { $0.addedKey > $1.addedKey }
-        let shows = model.seriesInYear(year).sorted { ($0.added ?? "") > ($1.added ?? "") }
+        let movies = earlier ? model.earlierMovies : model.movies(inYear: year).sorted { $0.addedKey > $1.addedKey }
+        let shows = earlier ? model.earlierSeries : model.seriesInYear(year).sorted { ($0.added ?? "") > ($1.added ?? "") }
         if !movies.isEmpty || !shows.isEmpty {
             VStack(alignment: .leading, spacing: metrics.titleGap + 6) {
-                YearHeader(year: year, metrics: metrics)
+                YearHeader(year: year, metrics: metrics, link: !earlier)
                 // 「电影」那一排的底到「剧集」那个小标题隔开一段（subsectionGap）：以前和年份标题到「电影」一样近，
                 // 「剧集」读着像是挂在电影那一排底下的
                 VStack(alignment: .leading, spacing: metrics.subsectionGap) {
                     if !movies.isEmpty {
                         VStack(alignment: .leading, spacing: metrics.titleGap) {
                             KindLabel(title: L("电影"), route: .filmYear(.playableMovie, year), id: "all-films-kind-movie-\(year)",
-                                  hint: L("打开 \(year) 年可立即播放的电影"), metrics: metrics)
+                                  hint: earlier ? L("打开更早的可立即播放的电影") : L("打开 \(year) 年可立即播放的电影"), metrics: metrics)
                             DSShelf(metrics: metrics) {
                                 ForEach(movies, id: \.path) { v in movieCard(v) }
                             }
@@ -210,7 +215,7 @@ private struct PlayableYear: View {
                     if !shows.isEmpty {
                         VStack(alignment: .leading, spacing: metrics.titleGap) {
                             KindLabel(title: L("剧集"), route: .filmYear(.playableSeries, year), id: "all-films-kind-series-\(year)",
-                                  hint: L("打开 \(year) 年可立即播放的剧集"), metrics: metrics)
+                                  hint: earlier ? L("打开更早的可立即播放的剧集") : L("打开 \(year) 年可立即播放的剧集"), metrics: metrics)
                             DSShelf(metrics: metrics) {
                                 ForEach(shows, id: \.path) { s in seriesCard(s) }
                             }
@@ -312,7 +317,7 @@ final class CatalogYears {
     /// 打开「全部影片」就问（不等切到「可申请」）：tj 2.8 的 /app/years 一次问完几年 × 电影 / 剧集的第一页；
     /// 老版本没有这个接口：每一年、每一类各问第一页（同时最多 4 个）
     func prefetch(years: [Int]) async {
-        guard !prefetching, let lo = years.min(), let hi = years.max() else { return }
+        guard !prefetching, let hi = years.max() else { return }
         if let fetchedAt, Date().timeIntervalSince(fetchedAt) < 300 { return }
         prefetching = true
         defer { prefetching = false }
@@ -324,7 +329,8 @@ final class CatalogYears {
         await restore(years)
         if !noYears {
             do {
-                let r = try await RequestAPI.years(from: lo, to: hi, per: 24, etag: pages.isEmpty ? nil : etag)
+                // 只问最近八年（服务器一次最多给这么多）；再早的几年回包里没有，滑到那一节再各自问
+                let r = try await RequestAPI.years(from: FilmYears.firstAsked(years), to: hi, per: 24, etag: pages.isEmpty ? nil : etag)
                 if r.old {
                     // 只有 /app/years 回 404 才算老版本（没有这个接口）：这个进程里往后都一年一年问
                     noYears = true

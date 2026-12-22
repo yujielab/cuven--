@@ -17,7 +17,7 @@ import UIKit
 struct FilmCategoryPage: View {
     @Environment(AppModel.self) private var model
     let category: FilmCategory
-    /// 只看这一年的（全部影片里那一年的「电影 ›」「剧集 ›」进来的）；nil：全部年份
+    /// 只看这一年的（全部影片里那一年的「电影 ›」「剧集 ›」进来的）；FilmYears.earlier：最后那一节「更早」；nil：全部年份
     var year: Int? = nil
 
     var body: some View {
@@ -80,12 +80,16 @@ private struct PlayableCategoryPage: View {
 
     /// 空的时候的标题：电影 / 剧集、有没有年份各写一句（英文的词序不一样，不拿「电影」「剧集」去拼）
     private var emptyTitle: String {
-        if let year { return category.series ? L("\(year) 年暂无剧集") : L("\(year) 年暂无电影") }
+        if let year, year != FilmYears.earlier { return category.series ? L("\(year) 年暂无剧集") : L("\(year) 年暂无电影") }
         return category.series ? L("暂无剧集") : L("暂无电影")
     }
 
     /// 某一年的：片库里这一年的电影（或剧集，一部剧一张），新加入的在前
     private func yearEntries(_ y: Int) -> [HomeEntry] {
+        // 「更早」：2020 年以前的合在一起，新的年份在前（和全部影片最后那一节一样）
+        if y == FilmYears.earlier {
+            return category.series ? model.earlierSeries.map { HomeEntry.series($0) } : model.earlierMovies.map { HomeEntry.movie($0) }
+        }
         if category.series {
             return model.seriesInYear(y).sorted { ($0.added ?? "") > ($1.added ?? "") }.map { HomeEntry.series($0) }
         }
@@ -769,10 +773,9 @@ final class CatalogFeed {
 
     /// 演示数据（UI 测试用，不连网）：全部影片「可申请」那几年的几条，新的年份在前
     private func fillDemo() {
-        let y = Calendar.current.component(.year, from: Date())
         var list: [CatalogItem] = []
         var have = Set<String>()
-        for year in (y - 6...y).reversed() {
+        for year in FilmYears.sections() {
             for i in CatalogYears.demo(CatalogYears.Key(year: year, src: src)).items {
                 guard have.insert(i.uid).inserted else { continue }
                 list.append(i)

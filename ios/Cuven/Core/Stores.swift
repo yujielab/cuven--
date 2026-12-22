@@ -2211,6 +2211,35 @@ final class AppModel {
         memoized("series-year-\(y)") { uniqueShows(series.filter { Int($0.year ?? "") == y }) }
     }
 
+    /// 片库里最新的是哪一年的（电影、剧集一起看）；一部都没有是 nil
+    var newestYear: Int? {
+        let shows: Int = memoized("series-newest-year") { series.compactMap { Int($0.year ?? "") }.max() ?? 0 }
+        let top = max(yearGroups.first?.year ?? 0, shows)
+        return top > 0 ? top : nil
+    }
+
+    /// 2020 年以前的电影（全部影片最后那一节「更早」）：新的年份在前，同一年最新入库的在前
+    var earlierMovies: [Video] {
+        memoized("earlier-movies") {
+            var out: [Video] = []
+            for g in yearGroups where g.year < FilmYears.oldest { out += g.videos.sorted { $0.addedKey > $1.addedKey } }
+            return out
+        }
+    }
+
+    /// 2020 年以前的剧集，先后同上；同一部剧一张卡。没有年份的不算（多半是新剧，只是文件夹名里没写）
+    var earlierSeries: [Series] {
+        memoized("earlier-series") {
+            var old: [(year: Int, added: String, show: Series)] = []
+            for s in series {
+                if let y = Int(s.year ?? ""), y < FilmYears.oldest { old.append((y, s.added ?? "", s)) }
+            }
+            old.sort { $0.year != $1.year ? $0.year > $1.year : $0.added > $1.added }
+            let shows: [Series] = old.map(\.show)
+            return uniqueShows(shows)
+        }
+    }
+
     // MARK: 主页几排的缓存
 
     /// 主页、专区页每次重画都要的几排（大类、年份、精选、类型）：以前每次都把全片库扫一遍，资料一批批到的时候整个主页跟着一遍遍重扫。
