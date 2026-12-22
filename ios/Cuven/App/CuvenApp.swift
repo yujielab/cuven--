@@ -203,6 +203,7 @@ struct RootView: View {
     /// 点了通知：就绪的、新上架的打开那一部；没能添加的去「请求」；几部新片合成一条的去主页；预先缓存那条带的就是片子的链接
     private func openNotice(_ url: URL) {
         guard let d = DeepLink.destination(of: url) else { openLink(url); return }
+        if case .title(let t) = d, isOnScreen(t) { return }
         openFromOutside {
             switch d {
             case .title(let t):
@@ -217,6 +218,13 @@ struct RootView: View {
                 switchQuietly(.home)
             }
         }
+    }
+
+    /// 通知说的就是全屏放着的那一部（剧集是那部剧）：和小组件一样，播放器留着
+    private func isOnScreen(_ t: CatalogTitle) -> Bool {
+        guard let r = PlayerCoordinator.shared.onScreen else { return false }
+        if let sp = r.seriesPath { return RequestPlayback.series(t, season: t.season, model: model)?.path == sp }
+        return RequestPlayback.movie(t, model: model)?.path == r.path
     }
 
     /// 通知说的那一部：片库里有就是它的详情页；刚就绪、片库还没刷新到的先开它的申请页（那一页片库一到就变成「立即播放」）
@@ -236,7 +244,8 @@ struct RootView: View {
         // 先离开一起看、再停影片：离开时大家正停着等人的话，播放器会自己接着放
         WatchParty.shared.leave()
         PlayerCoordinator.shared.pauseForMaintenance()
-        CoverCloser.clear {}
+        // 问他的那些提示框也收：底下的页面都要重建了
+        CoverCloser.clear(questions: true) {}
         // 他停在里面的页面也一起收掉（和换语言一样整页重建），下一个登录的人不会接着看到
         for t in [AppTab.home, .library, .requests, .search, .account] { roots[t, default: 0] += 1 }
         switchQuietly(.home)
@@ -584,24 +593,29 @@ final class AppNav {
     }
 }
 
-/// 把盖在主窗口上面的（播放器、片段合集、各种 sheet、提示框）都收起来，收完了再接着做。
-/// 画中画不在里面：播放器这时已经收起来了，照旧接着放
+/// 把盖在主窗口上面的（播放器、片段合集、各种 sheet）都收起来，收完了再接着做。画中画照旧接着放
 @MainActor
 enum CoverCloser {
     /// 连着点了两下：只认后一下
     private static var serial = 0
 
-    static func clear(then go: @escaping @MainActor () -> Void) {
+    /// questions：底下那一页自己弹的提示框（「退出登录？」「删除下载？」）收不收。从外面进来时不收：它不挡着要去的那一页，
+    /// 留着让人答；替人收掉的话弹它的那一页不一定知道，下次点同一颗钮就再也弹不出来
+    static func clear(questions: Bool = false, then go: @escaping @MainActor () -> Void) {
         serial += 1
         let mine = serial
-        guard topCover() != nil else { go(); return }
+        guard topCover(questions) != nil else { go(); return }
         Task { @MainActor in
             // 从最上面一层一层收：一下子从底下全收掉，夹在中间的播放器不一定知道自己被收了，进度就没存。
             // 正在升起 / 收起的先等它做完（这时叫它收，系统直接不理）；最多等 5 秒，收不掉也照样去
             for _ in 0..<100 {
                 guard mine == serial else { return }
-                guard let top = topCover() else { break }
-                if !top.isBeingPresented, !top.isBeingDismissed, top.transitionCoordinator == nil { close(top) }
+                guard let top = topCover(questions) else { break }
+                if !top.isBeingPresented, !top.isBeingDismissed, top.transitionCoordinator == nil {
+                    // 画中画开着：播放器那一层系统自己会收，这里不碰，小窗口里的接着放
+                    if top is CuvenPlayerViewController, PlayerCoordinator.shared.isOpen, PlayerCoordinator.shared.onScreen == nil { break }
+                    close(top)
+                }
                 try? await Task.sleep(for: .milliseconds(50))
             }
             if mine == serial { go() }
@@ -616,11 +630,12 @@ enum CoverCloser {
         }
     }
 
-    private static func topCover() -> UIViewController? {
+    private static func topCover(_ questions: Bool) -> UIViewController? {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         let scene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
         // 只看 App 自己那扇窗口：一起看那一层、播放器的加载画面、维护时的等待屏各在自己的窗口里
         var top = scene?.windows.first { $0.windowLevel == .normal }?.rootViewController?.presentedViewController
+        if !questions, top is UIAlertController { return nil }
         while let next = top?.presentedViewController { top = next }
         return top
     }

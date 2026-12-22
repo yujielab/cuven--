@@ -298,8 +298,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     private var seekingItem: ObjectIdentifier?
     /// 正在放（全屏、半折的面板、画中画都算）
     var isOpen: Bool { current != nil }
-    /// 全屏放着的是哪一部（画中画里的不算）：从小组件点的就是它时，播放器留着接着看（RootView.openLink）
-    var onScreen: PlayRequest? { inPiP ? nil : current }
+    /// 全屏放着的是哪一部（画中画里的、正在收起的不算）：从小组件、通知点的就是它时，播放器留着接着看（RootView.openLink）
+    var onScreen: PlayRequest? { inPiP || controller?.isBeingDismissed == true ? nil : current }
     /// 一起看：换上片源后自己的第一次跳转（跳到接着放的位置）还没做完——这时候一起看别去动播放器（两边的跳转会互相打断）
     var isPreparingStart: Bool { pendingSeek != nil || seekingItem != nil }
     /// 有视频轨、放了几秒还没有画面：画面下面说一声（PlayerVideoNotice）
