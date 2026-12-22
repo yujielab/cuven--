@@ -42,7 +42,7 @@ async function world(){
   /* 开一个传输作业：50 MB/s（w.f.slow = 'webdav' | 'all'：那个来源每个文件 100 KB/s）；开的那一刻来源不在就报找不到 */
   /* w.f.slowAll = 1：整个账号一共 100 KB/s，在传的几路分 */
   const lanes = () => Math.max(1, [...w.jobs.values()].filter(j => j.parts && !j.res && !j.lost && !j.stop).reduce((a, j) => a + j.left, 0));
-  const rate = (j) => w.f.stall ? 0 : w.f.slow === 'all' && w.f.slowAll ? 100 * 1024 * j.left / w.lanes : w.f.slow === 'all' || w.f.slow === 'webdav' && j.from !== 'pikpak' || w.f.slow === 'native' && j.from === 'pikpak' ? 100 * 1024 * j.left : 50 * 1048576;
+  const rate = (j) => w.f.stall ? 0 : w.f.slow === 'all' && w.f.slowAll ? 100 * 1024 * j.left / w.lanes : w.f.slow === 'all' || w.f.slow === 'webdav' && j.from !== 'pikpak' || w.f.slow === 'native' && j.from === 'pikpak' ? (w.f.kbps || 100) * 1024 * j.left : 50 * 1048576;
   const move = (j) => { if (!j.res && !j.lost && !j.stop){ j.pos = Math.min(j.total, (j.pos || 0) + rate(j) * (CLOCK - (j.seen || j.at)) / 1000); w.busy = (w.busy || 0) + (CLOCK - (j.seen || j.at)) * j.left / H; if (rate(j) < 1e7) w.crawl = (w.crawl || 0) + (CLOCK - (j.seen || j.at)) * j.left / H; } j.seen = CLOCK; return j.pos || 0; };
   w.advance = () => { w.lanes = lanes(); for (const j of w.jobs.values()) if (!j.res) move(j); };
   const open = (items, from) => {
@@ -386,6 +386,21 @@ async function slows(){
   ok(y.left === 0 && y.drainHours <= 48, '没人看：2 月 1 日恢复 → 分批放行，两天内把积压的传完', y);
   const c = await slowMonth('native');
   ok(c.out.inSlow + c.out.before >= c.out.asked - 6 && c.out.crawlHours <= 2, '没人看：只有原生接口慢 → 照常走 WebDAV', c.out);
+  /* 3.5.5 在传的一直不到 4 路：量满 1 小时按手上的数定，不会一直停在 measure（控制台量满 2 小时就不等了） */
+  for (const [name, n, kbps, want, batch] of [['只有 1 部、100 KB/s（开满 16 路够 1 MB/s）', 1, 100, 'trickle'], ['只有 1 批 1 部、100 KB/s', 1, 100, 'trickle', 1], ['只有 1 部、20 KB/s（开满也不够）', 1, 20, 'hold'], ['2 部、20 KB/s', 2, 20, 'hold'], ['一部都没有', 0, 100, 'trickle']]){
+    CLOCK = Date.UTC(2027, 0, 5);
+    const w = await world(); if (!batch) await w.api('admin/api/cfg', { batch: false });
+    for (let i = 1; i <= n; i++) await w.add(i, V(i, 30));
+    if (n) while (w.rows().filter(r => r.stage === 'copy').length < n) await w.tick(1);
+    w.f.slow = 'all'; w.f.kbps = kbps;
+    const t = CLOCK, m = { since: t };
+    w.env.DB.db.prepare("INSERT OR REPLACE INTO tj_kv (k, v, exp) VALUES ('pk:slow', ?, 0)").run(JSON.stringify({ webdav: m, native: m, until: Date.UTC(2027, 1, 1), obs: [], mode: 'measure', win: [], moved: 0, nextAt: t + D, why: 'x' }));
+    let min = 0, mode = 'measure';
+    while (min < 110 && mode === 'measure'){ await w.tick(1); min++; mode = (await w.api('admin/api/state')).pkSlow.mode; }
+    ok(mode === want && min <= 80, '没人看：量总速度时' + name + ' → 一个多小时内定下来：' + want, { mode, min, s: (await w.api('admin/api/state')).pkSlow });
+    for (let i = 0; i < 12; i++) await w.tick(1);
+    if (want === 'hold') ok(w.stops >= 1 && w.rows().every(r => !r.d.ctries && !r.d.errs), '没人看：' + name + '：停着等，不算出错', brief(w));
+  }
   /* 慢在 VPS 往 Dropbox 那一段（原生接口读得快）：不怪来源 */
   CLOCK = Date.UTC(2027, 0, 1);
   const w = await world(); await std(w); w.f.slow = 'all'; w.f.fastProbe = 1;
