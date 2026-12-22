@@ -1,6 +1,11 @@
 /**
  * Cuven 请求添加 Worker（tj.cuven.us）v3.4
  *
+ * v3.5.7 停干净、手机面板
+ *   · 取消 / 删掉在传的单个：先停它的作业，没停成的记在 tj_kv 的 stop:*，定时任务接着停；批量在跑、作业号没找到的，刹车时按统计组停（传输 925 起）
+ *   · 面板（手机）：底部四个页签（概况 / 请求 / 设置 / 日志），第一页就能暂停、恢复、看 PikPak 流量和限速；请求能只看「要留意」的；
+ *   系统弹窗换成关得掉的弹层；跟着系统深浅色；断网留着上一次的，不再每 15 秒弹一次。接口、存储没动。检查：request/tests/panel.mjs
+ *
  * v3.5.6 「关联应用」（rclone、WebDAV）这个月用了多少、上限多少（额度接口的 apps_summary.download，线上 12-22：8.28 / 1 TiB 却没被限速，所以只当线索）
  *   · 到了上限的 98%：有一部量到慢、pikpak-probe 掐表也慢 → 直接认成「关联应用用完了」，不用凑 3 部；没到上限的不这么说
  *   · 超过 1.3 倍还没量到慢 = 这个月没真的限（pkQuota.apps.free）；跨月以后没重新读到之前当没有；加了量、又有额度了自己收掉记号
@@ -467,7 +472,7 @@
  * 控制面板接口（x-admin-key: ADMIN_KEY）：/admin/api/state · cfg · pk · links · req · add · tick
  */
 
-const VER = 'tj 3.5.6';
+const VER = 'tj 3.5.7';
 const MIN = 60000, HOUR = 3600000, DAY = 86400000;
 const LIMIT = {
   userActive: 50,         // 一个用户同时进行中的请求（2.6：请求中心一次能提交 50 部）
@@ -2646,15 +2651,16 @@ function burned(r, bytes){ r.d.burn = (r.d.burn || 0) + Math.max(Number(bytes) |
     回 false = 没停成（VPS 抖了、超时）：作业号留着（还算它占着路数，不会再开一个），一分钟后调用的地方照样再停。
     3.5.6 以前不管停没停成都清成 0：VPS 上那个作业还在读写，却没人认领，换 PikPak 账号时一直等不到「没有我们的文件在传」 */
 async function stopJob(c, x){
-  const id = x.d.job;
+  const id = x.d.job || jobGroup(x);                       // 批量在跑、作业号没找到的按统计组停（传输 925 起）
   let why;
-  try { await tf(c, 'stop', { jobid: id }, 20000); delete x.d.stopFail; return true; }
+  try { await tf(c, 'stop', x.d.job ? { jobid: id } : { group: id }, 20000); delete x.d.stopFail; return true; }
   catch (e){
     if (e.budget) throw e;
     why = e;
+    if (!x.d.job && e.status === 400) return null;         // 老版本传输不认 group：停不到，照旧（不算没停成）
   }
   /* 没停成：问一句它还在不在（回答丢了其实停了、VPS 重启过没有这个作业了） */
-  if (!why.circuit && !needFix(why)){
+  if (x.d.job && !why.circuit && !needFix(why)){
     try { const s = await tf(c, 'job', { jobid: id }, 15000); if (s.missing || s.finished){ delete x.d.stopFail; return true; } }
     catch (e){ if (e.budget) throw e; }
   }
@@ -2665,7 +2671,42 @@ async function stopJob(c, x){
   return false;
 }
 /** 没停成的记录，只认现在这个作业号的 */
-const stopFailOf = (x) => { const f = x.d.stopFail; return f && x.d.job && f.job === x.d.job ? f : null; };
+const stopFailOf = (x) => { const f = x.d.stopFail; return f && f.job === (x.d.job || jobGroup(x)) ? f : null; };
+/** 批量在跑、作业号没找到时，传输说的那个统计组（空 = 没有） */
+const jobGroup = (x) => !x.d.job && x.d.running && x.d.group || '';
+
+/* ── 取消 / 删掉的单个传输留下的作业（3.5.7）：请求没了，作业号记在 tj_kv 的 stop:<作业号>:<请求编号>，定时任务每轮接着停，
+   停成了、早跑完了、没有这个作业了、这个号已经是别人的了（VPS 重启过、重试时又接上了）就删掉这条记录 ── */
+const leftOf = (r) => r.stage === 'copy' && !r.d.batch && r.d.job
+  ? { k: 'stop:' + r.d.job + ':' + r.id, v: { job: r.d.job, rid: r.id, g: 'tjc/' + (r.d.sub ? r.d.sub + '/' : '') + (r.d.item || '') + '/', cost: costOf(r), at: now() } } : null;
+const leftList = async (env) => ((await (await db(env)).prepare("SELECT k, v FROM tj_kv WHERE k >= 'stop:' AND k < 'stop;' ORDER BY k LIMIT 50").all()).results || [])
+  .map(x => { try { return { k: x.k, v: JSON.parse(x.v) }; } catch { return null; } }).filter(x => x && x.v && x.v.job);
+async function leftStop(c, x){
+  const d = await db(c.env), v = x.v;
+  const own = await d.prepare(`SELECT id FROM tj_req WHERE stage IN ('copy', 'rename') AND json_valid(data) AND json_extract(data, '$.job') = ?
+    UNION ALL SELECT id FROM tj_batch WHERE ended = 0 AND json_valid(data) AND json_extract(data, '$.job') = ? LIMIT 1`).bind(v.job, v.job).first();
+  if (own){ await kvDel(c.env, x.k); return true; }
+  const y = { id: v.rid, d: { job: v.job, stopFail: v.fail } };
+  let done = false;
+  try {
+    const s = await tf(c, 'job', { jobid: v.job }, 10000), g = String(s.group || '');
+    done = !!(s.missing || s.finished || g && !g.startsWith(v.g));      // 跑完了 / 没有了 / 是别人的作业：不去停
+  } catch (e){ if (e.budget) throw e; }
+  if (!done && await stopJob(c, y)){ done = true; await clog(c, v.rid, '取消 / 删掉的这一条，它的传输作业 #' + v.job + ' 停掉了'); }
+  if (done) await kvDel(c.env, x.k);
+  else await d.prepare('UPDATE tj_kv SET v = ? WHERE k = ?').bind(JSON.stringify({ ...v, fail: y.d.stopFail }), x.k).run();
+  return done;
+}
+/** 每轮开头：一轮最多停 4 个；没停掉的还占着路数 */
+async function leftSweep(c){
+  const xs = await leftList(c.env);
+  xs.sort((a, b) => ((a.v.fail || {}).n || 0) - ((b.v.fail || {}).n || 0));
+  let i = 0;
+  for (const x of xs)
+    if (i++ >= 4 || depOpenUntil(c, 'vps') || !(await leftStop(c, x))){ c.slots.vps.used++; c.slots.vpsCost += x.v.cost || 0; }
+}
+/** 面板点完马上试一次，最多等 4 秒；没停成的定时任务接着停 */
+const leftNow = (c, x) => Promise.race([leftStop(c, x).catch(() => false), new Promise(ok => setTimeout(ok, 4000, false))]);
 
 /** 追踪码里的 TMDB 那一截：电影 m550，剧集 tv1399s2 */
 const tmdbKey = (r) => r.src === 'tv' ? 'tv' + r.tmdb + 's' + (r.season || 1) : 'm' + r.tmdb;
@@ -4417,10 +4458,12 @@ async function batchStepOne(c, b){
   const d = await db(c.env);
   /* 3.4.1 控制台的刹车：在传的停掉，放开以后同一个 key 接着开 */
   if (c.cfg.copyHold){
-    if (b.d.job){
+    if (b.d.job || jobGroup(b)){
+      const first = b.d.wait !== 'copyhold', ok = await stopJob(c, b);
       b.d.wait = 'copyhold';
-      if (!(await stopJob(c, b))) return saveBatch(c, b);      // 没停成：号留着，刹着车也每一轮接着停
-      bBurn(b); b.d.job = 0; b.d.tryAt = 0;
+      if (ok === null){ if (first) return saveBatch(c, b); return; }
+      if (!ok) return saveBatch(c, b);                       // 没停成：号留着，刹着车也每一轮接着停
+      bBurn(b); b.d.job = 0; b.d.tryAt = 0; delete b.d.running;
       await clog(c, 0, '批量 #' + b.id + ' 停掉传输：' + holdText(c));
     } else if (b.d.wait === 'copyhold') return;
     b.d.wait = 'copyhold';
@@ -4591,7 +4634,7 @@ async function batchLaunch(c, b){
       const t = now(), first = !b.d.started;
       if (!b.d.running) await clog(c, 0, '批量 #' + b.id + '：传输 Worker 说这一批在传，但没找到作业号；先当它在传，' + Math.round(LIMIT.jobless / MIN) + ' 分钟后再接作业号');
       if (first) for (const r of rows) await clog(c, r.id, '批量 #' + b.id + ' 开始传输到 Dropbox（' + rows.length + ' 部一起，' + xfers + ' 路并行）');
-      b.d.running = b.d.running || t; b.d.started = b.d.started || t; b.d.tryAt = t;
+      b.d.running = b.d.running || t; b.d.started = b.d.started || t; b.d.tryAt = t; b.d.group = String(j.group || '');
       delete b.d.err; delete b.d.errSince; b.d.tries = 0;
       return saveBatch(c, b);
     }
@@ -5056,6 +5099,7 @@ async function tickRun(env, cfg, t){
   const d = await db(env);
   const out = { done: 0, steps: [], due: 0 };
   try {
+    try { await leftSweep(c); } catch (e){ if (!e.budget) console.error('停留下的作业：', e && e.message); }      // 3.5.7
     /* 批量传输（2.6）：先问一次正在传的那一批（一个作业，传完的成员一起去核对），再看要不要开下一批。
        开批 / 退回单个传输的这几条先写进去，下面挑到期的时候看到的就是新的 */
     try { await batchStep(c); await batchGate(c); }
@@ -5716,7 +5760,7 @@ async function adminBatch(env, body){
   const want = act === 'native' ? 'pikpak' : '';
   if ((b.d.from || '') === want) return json({ ok: 1, batch: b.id, from: want || 'webdav', unchanged: 1 });
   const job = b.d.job || 0;
-  if (job && !(await stopJob(c, b))) return json({ error: '作业 ' + job + ' 没停成（' + b.d.stopFail.err + '），来源没改，过一会儿再点一次' }, 502);
+  if ((job || jobGroup(b)) && (await stopJob(c, b)) === false) return json({ error: '作业 ' + (job || b.d.group) + ' 没停成（' + b.d.stopFail.err + '），来源没改，过一会儿再点一次' }, 502);
   if (want) b.d.from = want; else delete b.d.from;
   if (job) bBurn(b);
   b.d.job = 0; b.d.cb = 0; b.d.tryAt = 0;
@@ -5846,7 +5890,8 @@ async function adminState(env){
              from: b.d.from === 'pikpak' ? 'pikpak' : 'webdav', stopFail: stopFailOf(b) };
   });
   /* 3.5.6 停不掉的作业（停过 LIMIT.stopSay 次以上，还在每分钟停） */
-  const stopFail = [...all3.map(r => ({ id: r.id, batch: 0, f: stopFailOf(r) })), ...batches.map(b => ({ id: 0, batch: b.id, f: b.stopFail }))]
+  const stopFail = [...all3.map(r => ({ id: r.id, batch: 0, f: stopFailOf(r) })), ...batches.map(b => ({ id: 0, batch: b.id, f: b.stopFail })),
+    ...(await leftList(env)).map(x => ({ id: x.v.rid, batch: 0, f: x.v.fail }))]
     .filter(x => x.f && x.f.n >= LIMIT.stopSay).map(x => ({ id: x.id, batch: x.batch, job: x.f.job, n: x.f.n, since: x.f.at, err: x.f.err }));
   slots.budget = { B: budgetOf(cfg), used: (slots.vpsCost || 0) + batches.reduce((a, x) => a + x.inflight, 0) };
   slots.budget.free = Math.max(0, slots.budget.B - slots.budget.used);
@@ -5915,10 +5960,10 @@ async function adminReq(env, body){
     if (!ids.length) return json({ error: 'ids 是空的' }, 400);
     if (ids.length > LIMIT.reqBatch) return json({ error: '一次最多 ' + LIMIT.reqBatch + ' 条' }, 400);
     const cfg = await loadCfg(env);
-    const results = [];
+    const results = [], slow = {};                       // slow.vps = 有一条没马上停成：后面的不等，交给定时任务
     for (const id of ids){
       let status, j;
-      try { [status, j] = await adminReqOne(env, cfg, id, String(body.act || '')); }
+      try { [status, j] = await adminReqOne(env, cfg, id, String(body.act || ''), { slow }); }
       catch (e){ status = 500; j = { error: (e && e.message) || String(e) }; }
       results.push({ id, status, ok: status === 200 && j.ok ? 1 : 0, ...(j.error ? { error: j.error } : {}), ...(j.request ? { request: j.request } : {}) });
     }
@@ -5947,12 +5992,16 @@ function rewind(r, cfg){
 /** 同一部 / 同一季别的在进行中的那一条 */
 const liveOther = async (env, r) => (await db(env)).prepare(`SELECT id FROM tj_req WHERE src = ? AND tmdb = ? AND season = ? AND id != ? AND ${ACTIVE_SQL}`)
   .bind(r.src, r.tmdb, r.season, r.id).first();
-async function adminReqOne(env, cfg, id, act){
+async function adminReqOne(env, cfg, id, act, opt = {}){
   const r = await getReq(env, id);
   if (!r) return [404, { error: '没有这条请求' }];
   const c = context(env, cfg, 20);
+  let left = null;                                     // 3.5.7 取消的单个传输留下的作业
   if (act === 'delete'){
-    await (await db(env)).prepare('DELETE FROM tj_req WHERE id = ?').bind(r.id).run();
+    const left = leftOf(r), d = await db(env);
+    await d.batch([d.prepare('DELETE FROM tj_req WHERE id = ?').bind(r.id),
+      ...(left ? [d.prepare('INSERT OR REPLACE INTO tj_kv (k, v, exp) VALUES (?, ?, 0)').bind(left.k, JSON.stringify(left.v))] : [])]);
+    if (left && !(opt.slow && opt.slow.vps)) if (!(await leftNow(c, left)) && opt.slow) opt.slow.vps = 1;
     await logMsg(env, r.id, '面板：删除');
     return [200, { ok: 1 }];
   }
@@ -5969,6 +6018,8 @@ async function adminReqOne(env, cfg, id, act){
     if (r.stage === 'copy' && r.d.batch)
       await logMsg(env, r.id, '面板：取消。批量 #' + r.d.batch + ' 正在传，这一批照常跑完；这一条传完不核对、不删，它传到 Dropbox 的那份会留在原处');
     /* since = 取消的时刻（2.7：/app/requests 按 since 取 30 天内结束的，和 done / failed 一样） */
+    left = leftOf(r);
+    if (left){ burned(r); r.d.job = 0; r.d.cretry = 1; }      // 再重试时那个还没停掉的话，接上它，不开第二个
     r.stage = 'cancelled'; r.next = 0; r.note = '已取消'; r.since = now();
   } else if (act === 'retry'){
     /* 失败 / 取消的：从出事的那一步重来（推送之前的就从头来，试过的规格清零） */
@@ -6005,6 +6056,10 @@ async function adminReqOne(env, cfg, id, act){
   } else return [400, { error: '未知操作' }];
   if (r.stage === 'failed' || r.stage === 'cancelled') r.d.lastStage = r.d.lastStage || 'queued';
   const ok = await saveReq(env, r);
+  if (ok && left){
+    await kvPut(env, left.k, left.v);
+    if (!(opt.slow && opt.slow.vps) && !(await leftNow(c, left)) && opt.slow) opt.slow.vps = 1;
+  }
   await logMsg(env, r.id, '面板：' + act);
   return [200, { ok: ok ? 1 : 0, request: view(r, true) }];
 }
@@ -6157,28 +6212,30 @@ export default {
    ══════════════════════════════════════════════════════════════════ */
 const PANEL = `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark light"><meta name="theme-color" content="#0b0c0f" media="(prefers-color-scheme: dark)"><meta name="theme-color" content="#f3f4f7" media="(prefers-color-scheme: light)">
 <title>Cuven 请求添加</title>
 <style>
-:root{--bg:#0b0c0f;--card:#15171c;--line:#262a33;--text:#e9ebf0;--dim:#8b91a0;--accent:#30d158;--warn:#ff9f0a;--bad:#ff453a;--blue:#0a84ff}
+:root{color-scheme:dark;--bg:#0b0c0f;--card:#15171c;--line:#262a33;--text:#e9ebf0;--dim:#9aa1b0;--accent:#30d158;--on:#04210d;--warn:#ff9f0a;--bad:#ff6259;--field:#0f1115;--btn:#232731;--track:#2a2f39;--glass:rgba(11,12,15,.92);--p1:#0d3a1d;--p2:#3b1210;--p3:#10263f;--p3t:#64b5ff}
+@media (prefers-color-scheme:light){:root{color-scheme:light;--bg:#f3f4f7;--card:#fff;--line:#d9dce3;--text:#15171c;--dim:#5b6270;--accent:#157a35;--on:#fff;--warn:#8f5200;--bad:#c1231a;--field:#f7f8fa;--btn:#eceef2;--track:#d9dce3;--glass:rgba(243,244,247,.94);--p1:#dcf3e2;--p2:#fbe3e1;--p3:#e0edfb;--p3t:#0b5cad}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Segoe UI",sans-serif}
-header{display:flex;align-items:center;gap:12px;padding:16px 20px;border-bottom:1px solid var(--line);position:sticky;top:0;background:rgba(11,12,15,.9);backdrop-filter:blur(12px);z-index:2}
-h1{font-size:17px;margin:0}h2{font-size:15px;margin:0 0 12px}.ver{color:var(--dim);font-size:12px}
+header{display:flex;align-items:center;gap:12px;padding:16px 20px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--glass);backdrop-filter:blur(12px);z-index:2}
+h1{font-size:17px;margin:0}h2{font-size:15px;margin:0 0 12px}.ver{color:var(--dim);font-size:13px}
 main{max-width:1180px;margin:0 auto;padding:20px;display:grid;gap:16px}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px}
-label{display:block;color:var(--dim);font-size:12px;margin:10px 0 4px}
-input,select{width:100%;background:#0f1115;border:1px solid var(--line);color:var(--text);border-radius:9px;padding:8px 10px;font:inherit}
-button{background:#232731;color:var(--text);border:1px solid var(--line);border-radius:9px;padding:7px 12px;font:inherit;cursor:pointer}
-button:hover{border-color:#3a404c}button.pri{background:var(--accent);color:#04210d;border-color:transparent;font-weight:600}
-button.small{padding:3px 8px;font-size:12px}.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+label{display:block;color:var(--dim);font-size:13px;margin:10px 0 4px}
+input,select{width:100%;background:var(--field);border:1px solid var(--line);color:var(--text);border-radius:9px;padding:8px 10px;font:inherit}
+button{background:var(--btn);color:var(--text);border:1px solid var(--line);border-radius:9px;padding:7px 12px;font:inherit;cursor:pointer}
+@media (hover:hover){button:hover{border-color:var(--dim)}}button:active{opacity:.6}button:disabled{opacity:.5}:focus-visible{outline:2px solid var(--accent);outline-offset:2px}button.pri{background:var(--accent);color:var(--on);border-color:transparent;font-weight:600}
+button.small{padding:3px 8px;font-size:13px}.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .ok{color:var(--accent)}.bad{color:var(--bad)}.warn{color:var(--warn)}.dim{color:var(--dim)}
 table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:9px 8px;border-bottom:1px solid var(--line);vertical-align:top}
-th{color:var(--dim);font-weight:500;font-size:12px}td .t{font-weight:600}.mono{font-family:ui-monospace,Menlo,monospace;font-size:12px}
-.bar{display:flex;gap:3px;margin:4px 0 2px}.bar i{flex:1;height:6px;border-radius:3px;background:#2a2f39}.bar i.on{background:var(--accent)}
-.bar i.cur{background:linear-gradient(90deg,var(--accent) var(--p),#2a2f39 var(--p))}
-.pill{display:inline-block;padding:1px 8px;border-radius:99px;font-size:12px;background:#232731}
-.pill.active{background:#0d3a1d;color:var(--accent)}.pill.failed{background:#3b1210;color:var(--bad)}.pill.done{background:#10263f;color:#64b5ff}
-.log{max-height:360px;overflow:auto}.log div{padding:3px 0;border-bottom:1px dashed #1f232b}
+th{color:var(--dim);font-weight:500;font-size:13px}td .t{font-weight:600}.mono{font-family:ui-monospace,Menlo,monospace;font-size:13px}
+.bar{display:flex;gap:3px;margin:4px 0 2px}.bar i{flex:1;height:6px;border-radius:3px;background:var(--track)}.bar i.on{background:var(--accent)}
+.bar i.cur{background:linear-gradient(90deg,var(--accent) var(--p),var(--track) var(--p))}
+.pill{display:inline-block;padding:1px 8px;border-radius:99px;font-size:13px;background:var(--btn)}
+.pill.active{background:var(--p1);color:var(--accent)}.pill.failed{background:var(--p2);color:var(--bad)}.pill.done{background:var(--p3);color:var(--p3t)}
+.log{max-height:360px;overflow:auto}.log div{padding:3px 0;border-bottom:1px dashed var(--line)}
 #login{max-width:360px;margin:12vh auto}.hide{display:none!important}
 /* 3.4.4 手机：安全区、点得准、不放大、列表改成卡片 */
 header{padding:calc(12px + env(safe-area-inset-top)) calc(20px + env(safe-area-inset-right)) 12px calc(20px + env(safe-area-inset-left))}
@@ -6202,21 +6259,55 @@ main{grid-template-columns:minmax(0,1fr);padding:20px calc(20px + env(safe-area-
  .acts{display:flex;flex-wrap:wrap;gap:8px;padding-top:8px!important}
 }
 @media (max-height:500px){header{position:static}}
+/* 3.5.7 手机：底部四个页签，一次只看一块；没保存的设置、弹层、提示条 */
+button,.spec{-webkit-tap-highlight-color:transparent}label.row{flex-wrap:nowrap}label.row input{flex:none}.row:has(>div>label){align-items:flex-end}
+.tabs,.savebar,.phone{display:none}
+.meter{height:10px;border-radius:5px;background:var(--track);overflow:hidden;margin:8px 0}.meter i{display:block;height:100%;background:var(--accent)}.meter.over i{background:var(--bad)}
+.big{font-size:22px;font-weight:700;line-height:1.25;font-variant-numeric:tabular-nums}
+.kv{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 12px;margin-top:8px}.kv span:nth-child(odd){color:var(--dim)}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px}.chips button[aria-pressed=true]{background:var(--text);color:var(--bg);border-color:transparent;font-weight:600}
+.need{color:var(--warn);font-weight:600}#net{position:sticky;top:0}
+dialog{background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:16px;padding:0;width:min(560px,calc(100vw - 32px));max-height:80vh;max-height:80dvh;overflow:hidden}
+dialog[open]{display:flex;flex-direction:column}dialog::backdrop{background:rgba(0,0,0,.55)}
+#dt{font-size:16px;font-weight:600;padding:16px 16px 8px;overflow-wrap:anywhere}#db{padding:0 16px 12px;overflow:auto;overscroll-behavior:contain;overflow-wrap:anywhere}
+#db div{padding:6px 0;border-bottom:1px solid var(--line)}#db div:last-child{border:0}.df{display:flex;gap:8px;padding:12px 16px;border-top:1px solid var(--line)}.df button{flex:1}
+button.danger{background:var(--bad);color:var(--card);border-color:transparent;font-weight:600}
+#toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(24px + env(safe-area-inset-bottom));background:var(--text);color:var(--bg);border-radius:12px;padding:10px 16px;max-width:calc(100vw - 32px);z-index:9;overflow-wrap:anywhere}
+@media (max-width:900px){
+ .tabs{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:5;background:var(--glass);backdrop-filter:blur(12px);border-top:1px solid var(--line);padding:4px calc(8px + env(safe-area-inset-right)) calc(4px + env(safe-area-inset-bottom)) calc(8px + env(safe-area-inset-left))}
+ .tabs button{flex:1;background:none;border:0;min-height:48px;padding:4px;color:var(--dim)}.tabs button[aria-current=page]{color:var(--accent);font-weight:700}
+ .tabs b{display:inline-block;min-width:20px;border-radius:10px;background:var(--bad);color:var(--card);font-size:13px;line-height:20px;padding:0 5px;margin-left:4px}.tabs b:empty{display:none}
+ main{padding-bottom:calc(84px + env(safe-area-inset-bottom))}html{scroll-padding-bottom:calc(150px + env(safe-area-inset-bottom))}
+ #app:not([data-tab=home]) .s-home,#app:not([data-tab=reqs]) .s-reqs,#app:not([data-tab=set]) .s-set,#app:not([data-tab=log]) .s-log{display:none}
+ .phone{display:block}.wide{display:none}.s-log .log{max-height:none}
+ #toast{bottom:calc(76px + env(safe-area-inset-bottom))}
+ .savebar.on{display:flex;align-items:center;gap:8px;position:fixed;z-index:4;left:0;right:0;bottom:calc(57px + env(safe-area-inset-bottom));background:var(--card);border-top:1px solid var(--line);padding:8px calc(12px + env(safe-area-inset-right)) 8px calc(12px + env(safe-area-inset-left))}.savebar span{flex:1}
+ #app:not([data-tab=set]) .savebar{display:none}
+ /* 键盘弹出来的时候，底下这两条不挡输入框 */
+ #app:has(input:not([type=checkbox]):focus) .tabs,#app:has(input:not([type=checkbox]):focus) .savebar{display:none}
+ .spec:not(.open) .sp{max-height:3em;line-height:1.5;overflow:hidden}.spec{min-height:44px;cursor:pointer}.spec:not(.open)::after{content:'点开看全';color:var(--dim)}
+ .chips{gap:6px}.chips button{padding:8px 10px}
+ dialog{margin:auto auto 0;width:100%;max-width:640px;border-radius:16px 16px 0 0;border-bottom:0}.df{padding-bottom:calc(12px + env(safe-area-inset-bottom))}#dt,#db,.df{padding-left:calc(16px + env(safe-area-inset-left));padding-right:calc(16px + env(safe-area-inset-right))}
+}
+@media (max-width:720px){header{position:sticky;flex-wrap:nowrap;padding-top:calc(6px + env(safe-area-inset-top));padding-bottom:6px}header .ver{display:none}}
 </style></head><body>
 <div id="login" class="card"><h2>Cuven 请求添加 · 控制面板</h2><label>口令（ADMIN_KEY）</label><input id="key" type="password" autocomplete="current-password">
 <div class="row" style="margin-top:12px"><button class="pri" id="enter">进入</button><span id="lerr" class="bad"></span></div></div>
-<div id="app" class="hide">
+<div id="app" class="hide" data-tab="home">
 <header><h1>请求添加</h1><span class="ver" id="ver"></span><span style="flex:1"></span>
-<button id="tick">立即跑一轮</button><button id="refresh">刷新</button><button id="logout">退出</button></header>
+<button id="tick">立即跑一轮</button><button id="refresh">刷新</button><button id="logout" class="wide">退出</button></header>
 <main>
-<div class="card"><h2>系统</h2><div id="sys" class="dim">—</div></div>
-<div class="grid">
+<div id="net" class="card bad hide" role="status"></div>
+<div class="card s-home"><h2>定时任务</h2><div id="run"></div></div>
+<div class="card s-home"><h2>PikPak 流量</h2><div id="traf" class="dim">—</div></div>
+<div class="card s-home"><h2>系统</h2><div id="sys" class="dim">—</div></div>
+<div class="grid s-set">
  <div class="card"><h2>PikPak（清洗用）</h2>
   <div id="pkline" class="dim">—</div>
-  <label>账号（邮箱 / 手机号）</label><input id="pkUser" autocomplete="off" placeholder="不改就留空">
+  <label>账号（邮箱 / 手机号）</label><input id="pkUser" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="不改就留空">
   <label>密码</label><input id="pkPass" type="password" autocomplete="new-password" placeholder="不改就留空">
   <div class="row" style="margin-top:12px"><button class="pri" id="savePk">保存</button><button id="testPk">测试登录</button><span id="pkres"></span></div>
-  <p class="dim" style="font-size:12px;margin:10px 0 0">必须和影片库 Worker 的 PIKPAK_USER 是同一个账号。密码用 ADMIN_KEY 派生的密钥加密后存进 D1。</p>
+  <p class="dim" style="font-size:13px;margin:10px 0 0">必须和影片库 Worker 的 PIKPAK_USER 是同一个账号。密码用 ADMIN_KEY 派生的密钥加密后存进 D1。</p>
  </div>
  <div class="card"><h2>连接</h2><div id="links" class="dim">—</div><div class="row" style="margin-top:12px"><button id="testLinks">测试影片库 / 传输</button></div>
   <h2 style="margin-top:18px">剧集命名</h2>
@@ -6225,18 +6316,18 @@ main{grid-template-columns:minmax(0,1fr);padding:20px calc(20px + env(safe-area-
   <label>发行组</label><input id="grp">
  </div>
  <div class="card"><h2>限额</h2>
-  <label>每个用户同时进行中</label><input id="userCap" type="number" min="1" max="100">
-  <label>全部同时进行中</label><input id="globalCap" type="number" min="1" max="1000">
-  <label>PikPak 同时云下载</label><input id="pkSlots" type="number" min="1" max="20">
-  <label>VPS 同时传输（单个传输；太多会把 rclone 内存吃满）</label><input id="vpsSlots" type="number" min="1" max="8">
+  <label>每个用户同时进行中</label><input id="userCap" type="number" inputmode="numeric" min="1" max="100">
+  <label>全部同时进行中</label><input id="globalCap" type="number" inputmode="numeric" min="1" max="1000">
+  <label>PikPak 同时云下载</label><input id="pkSlots" type="number" inputmode="numeric" min="1" max="20">
+  <label>VPS 同时传输（单个传输；太多会把 rclone 内存吃满）</label><input id="vpsSlots" type="number" inputmode="numeric" min="1" max="8">
   <label class="row" style="margin-top:12px;color:var(--text)"><input id="batch" type="checkbox" style="width:auto"> 批量传输：清洗好的凑够一批一起传（关了就一部一部传）</label>
-  <div class="row"><div style="flex:1"><label>凑够几部开一批</label><input id="batchMin" type="number" min="1" max="16"></div>
-   <div style="flex:1"><label>一批最多几部</label><input id="batchMax" type="number" min="1" max="16"></div>
-   <div style="flex:1"><label>最多等（分钟）</label><input id="batchWait" type="number" min="1" max="1440"></div></div>
+  <div class="row"><div style="flex:1"><label>凑够几部开一批</label><input id="batchMin" type="number" inputmode="numeric" min="1" max="16"></div>
+   <div style="flex:1"><label>一批最多几部</label><input id="batchMax" type="number" inputmode="numeric" min="1" max="16"></div>
+   <div style="flex:1"><label>最多等（分钟）</label><input id="batchWait" type="number" inputmode="numeric" min="1" max="1440"></div></div>
   <label class="row" style="margin-top:8px;color:var(--text)"><input id="smart" type="checkbox" style="width:auto"> 智能凑批：所有人加起来凑不满一批时，按这会儿能凑到的几部开（不等赶不上的；最多等的分钟照旧。关了就是固定凑够上面的数）</label>
-  <div class="row"><div style="flex:1"><label>并行传输（Transfers）</label><input id="xfers" type="number" min="1" max="16"></div>
-   <div style="flex:1"><label>并发核对（Checkers）</label><input id="checkers" type="number" min="1" max="16"></div>
-   <div style="flex:1"><label>请求中心一次最多</label><input id="basketMax" type="number" min="1" max="50"></div></div>
+  <div class="row"><div style="flex:1"><label>并行传输（Transfers）</label><input id="xfers" type="number" inputmode="numeric" min="1" max="16"></div>
+   <div style="flex:1"><label>并发核对（Checkers）</label><input id="checkers" type="number" inputmode="numeric" min="1" max="16"></div>
+   <div style="flex:1"><label>请求中心一次最多</label><input id="basketMax" type="number" inputmode="numeric" min="1" max="50"></div></div>
   <label>剧集放在 /auto 下面哪个文件夹（PikPak 和 Dropbox 一样，空 = 直接放 /auto；要和传输 Worker 的 AUTO_TV_DIR 一致）</label><input id="tvSub" placeholder="ram2">
   <label class="row" style="margin-top:12px;color:var(--text)"><input id="autoReady" type="checkbox" style="width:auto"> 文件抵达 /auto 自动通过最终审核（不等工作人员发行）</label>
   <label class="row" style="margin-top:8px;color:var(--text)"><input id="tagNames" type="checkbox" style="width:auto"> 名字里带追踪码 [auto-m550-r13]（挪走以后也能一直追踪）</label>
@@ -6244,36 +6335,73 @@ main{grid-template-columns:minmax(0,1fr);padding:20px calc(20px + env(safe-area-
   <div class="row" style="margin-top:12px"><button class="pri" id="saveCfg">保存设置</button><span id="cfgres"></span></div>
   <h2 style="margin-top:18px">手动添加</h2>
   <div class="row"><select id="addSrc" style="width:90px"><option value="movie">电影</option><option value="tv">剧集</option></select>
-  <input id="addId" inputmode="numeric" placeholder="TMDB 编号" style="flex:1 1 120px"><input id="addSeason" placeholder="季" style="width:60px"><button id="add">添加</button></div><div id="addres" class="dim"></div>
+  <input id="addId" inputmode="numeric" placeholder="TMDB 编号" style="flex:1 1 120px"><input id="addSeason" inputmode="numeric" placeholder="季" style="width:64px"><button id="add">添加</button></div><div id="addres" class="dim"></div>
  </div>
 </div>
-<div class="card" id="list"><h2>请求</h2><table><thead><tr><th>影片</th><th>进度</th><th>规格 / 名字</th><th>用户</th><th></th></tr></thead><tbody id="reqs"></tbody></table></div>
-<div class="card"><h2>日志</h2><div id="log" class="log mono"></div></div>
-</main></div>
+<div class="card s-reqs" id="list"><h2>请求</h2><div class="chips" id="chips"></div><table><thead><tr><th>影片</th><th>进度</th><th>规格 / 名字</th><th>用户</th><th></th></tr></thead><tbody id="reqs"></tbody></table></div>
+<div class="card s-log"><h2>日志</h2><div id="log" class="log mono"></div></div>
+<div class="phone s-set"><button id="logout2" style="width:100%">退出登录</button></div>
+</main>
+<div class="savebar" id="savebar"><span class="warn">改了还没保存</span><button class="pri" id="save2">保存设置</button></div>
+<nav class="tabs" id="tabs"><button data-t="home">概况</button><button data-t="reqs">请求<b id="nbad"></b></button><button data-t="set">设置</button><button data-t="log">日志</button></nav></div>
+<dialog id="dlg" aria-labelledby="dt"><div id="dt"></div><div id="db"></div><div class="df"><button id="dno">关闭</button><button id="dyes">好</button></div></dialog>
+<div id="toast" class="hide" role="status"></div>
 <script>
 var KEY='';try{KEY=localStorage.getItem('tjkey')||''}catch(e){}
 var $=function(id){return document.getElementById(id)};
 /* 3.4.4：改了还没保存的设置：自动刷新不去动它 */
 var DIRTY=false,FORM=['tpl','lang','grp','userCap','globalCap','pkSlots','vpsSlots','batch','smart','batchMin','batchMax','batchWait','xfers','checkers','basketMax','tvSub','autoReady','tagNames','paused'];
-function touched(e){if(FORM.indexOf(e.target.id)>=0){DIRTY=true;$('cfgres').innerHTML='<span class="warn">改了还没保存</span>'}}
+function dirty(on){DIRTY=on;$('savebar').classList.toggle('on',on)}
+function touched(e){if(FORM.indexOf(e.target.id)>=0){dirty(true);$('cfgres').innerHTML='<span class="warn">改了还没保存</span>'}}
 document.addEventListener('input',touched);document.addEventListener('change',touched);
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
 function ago(t){if(!t)return'';var s=Math.round((Date.now()-t)/1000);if(s<60)return s+' 秒前';if(s<3600)return Math.round(s/60)+' 分钟前';if(s<86400)return Math.round(s/3600)+' 小时前';return Math.round(s/86400)+' 天前'}
 function api(op,body){return fetch('/admin/api/'+op,{method:body?'POST':'GET',headers:{'x-admin-key':KEY,'content-type':'application/json'},body:body?JSON.stringify(body):undefined}).then(function(r){return r.json().then(function(j){if(!r.ok)throw new Error(j.error||('HTTP '+r.status));return j})})}
+/* 3.5.7 弹层（代替系统弹窗：日志长了看得全、关得掉）、提示条、页签 */
+var YES=null,TT=0;
+function sheet(title,html,yes,fn,bad){$('dt').textContent=title;$('db').innerHTML=html;$('dyes').classList.toggle('hide',!yes);$('dyes').textContent=yes||'';$('dyes').className=(yes?'':'hide ')+(bad?'danger':'pri');$('dno').textContent=yes?'不了':'关闭';YES=fn||null;var d=$('dlg');if(!d.open)d.showModal();$('db').scrollTop=0}
+$('dno').onclick=function(){$('dlg').close()};$('dyes').onclick=function(){var f=YES;$('dlg').close();if(f)f()};
+$('dlg').onclick=function(e){if(e.target===this)this.close()};
+function say(t,bad){var x=$('toast');x.textContent=t;x.classList.remove('hide');clearTimeout(TT);TT=setTimeout(function(){x.classList.add('hide')},bad?6000:2500)}
+function oops(e){say(e.message||String(e),1)}
+function tab(t){$('app').dataset.tab=t;[].forEach.call($('tabs').children,function(b){if(b.dataset.t===t)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')});try{localStorage.setItem('tjtab',t)}catch(e){}}
+$('tabs').onclick=function(e){var b=e.target.closest('button');if(!b)return;tab(b.dataset.t);window.scrollTo(0,0)};
+var TAB='home';try{TAB=localStorage.getItem('tjtab')||TAB}catch(e){}if(['home','reqs','set','log'].indexOf(TAB)<0)TAB='home';tab(TAB);
+function hm(t){var d=new Date(t);return (d.getMonth()+1)+' 月 '+d.getDate()+' 日 '+('0'+d.getHours()).slice(-2)+':'+('0'+d.getMinutes()).slice(-2)}
+/* 暂停 / 恢复：一点就到，不用去设置里找；只发 paused 这一项，别的设置不动 */
+function runHtml(s){var on=s.cfg.paused;return '<div class="row"><div style="flex:1 1 160px"><div class="big '+(on?'warn':'ok')+'">'+(on?'已暂停':'在跑')+'</div><div class="dim">'+(on?(s.pausedUntil?'到 '+hm(s.pausedUntil)+' 自己恢复':'一直停到你点恢复'):(s.tick?'上一轮 '+ago(s.tick.at):'还没跑过'))+'</div></div><button id="pause" class="'+(on?'pri':'')+'">'+(on?'恢复':'暂停')+'</button></div>'}
+function setPause(on){api('cfg',{paused:on}).then(function(){say(on?'已暂停':'已恢复');load()}).catch(oops)}
+$('run').onclick=function(e){if(!e.target.closest('#pause'))return;if(S.cfg.paused)return setPause(false);sheet('暂停定时任务？','<p>不再推送、清洗、开新的传输。VPS 上已经在传的会接着传完。要点「恢复」才接着跑。</p>','暂停',function(){setPause(true)})};
+/* PikPak 流量：用了多少、超没超、慢不慢、什么时候恢复 */
+function trafHtml(s){var t=s.pkTraffic,q=s.pkQuota||{},w=s.pkSlow,rel=s.pkRelease,T=function(n){return (n/1099511627776).toFixed(2)+' TB'},h='';
+ var used=q.used||(t&&t.used)||0,lim=q.limit||(t&&t.limit)||0,reset=(t&&t.resetAt)||q.resetAt,over=!!t||lim>0&&used>=lim;
+ h+='<div class="big '+(over||w?'warn':'ok')+'">'+(t?(t.mode==='webdav'?'用完了，改走 WebDAV':'用完了，先停着'):rel?'恢复了，分批放行':w?(w.mode==='hold'?'被限速，先停着':w.src==='all'?'被限速，慢慢传':'一个来源慢，走另一个'):over?'超了额度，还能传':'正常')+'</div>';
+ if(used)h+=(lim?'<div class="meter'+(over?' over':'')+'"><i style="width:'+Math.min(100,used/lim*100).toFixed(1)+'%"></i></div>':'')+'<div>本月下载 <b>'+T(used)+'</b>'+(lim?' / '+T(lim)+'（'+Math.round(used/lim*100)+'%）':'')+(q.src==='own'?' <span class="dim">按传完的估的</span>':'')+'</div>';
+ var kv=[];
+ if(q.apps)kv.push(['关联应用',T(q.apps.used)+' / '+T(q.apps.limit)+(q.apps.free?'，超了但没变慢':'')]);
+ if(reset&&(over||w))kv.push(['额度重置',hm(reset)]);
+ if(!over&&q.fullAt)kv.push(['照这速度',hm(q.fullAt)+' 用完']);
+ if(t){kv.push(['在等的',t.waiting+' 部']);if(t.nextAt)kv.push(['下次再试',hm(t.nextAt)])}
+ if(w){if(w.total)kv.push(['现在速度',Math.round(w.total/1024)+' KB/s（'+w.lanes+' 路合起来）']);if(w.waiting)kv.push(['在等的',w.waiting+' 部'])}
+ if(rel)kv.push(['在传',rel.running+' / '+rel.cap+' 部'],['在排',rel.waiting+' 部'+(rel.repush?'，'+rel.repush+' 部等着重新推':'')]);
+ if(kv.length)h+='<div class="kv">'+kv.map(function(x){return '<span>'+x[0]+'</span><span>'+esc(x[1])+'</span>'}).join('')+'</div>';
+ var why=t?t.text:w?w.why:rel?(rel.why==='acct'?'换了 PikPak 账号':rel.why==='slow'?'PikPak 下载又快了':'PikPak 流量恢复了')+'，先放几部试试':'';
+ if(why)h+='<div class="dim" style="margin-top:8px">'+esc(why)+'</div>';
+ if(!used&&!t&&!w&&!rel)h+='<div class="dim">还没问到这个月用了多少</div>';
+ return h}
+/* 请求：要留意的（失败、等人处理、出错）放在一个筛选里 */
+var S=null,FIL='all',OPEN={};
+function care(r){return r.state==='failed'||r.state==='active'&&!!(r.need||r.hold&&r.hold!=='pk_traffic'||r.errs>=3)}
+var FILS=[['all','全部',function(){return true}],['care','要留意',care],['active','进行中',function(r){return r.state==='active'}],['done','已就绪',function(r){return r.state==='done'}]];
+$('chips').onclick=function(e){var b=e.target.closest('button');if(!b)return;FIL=b.dataset.f;render(S)};
 function show(on){$('login').classList.toggle('hide',on);$('app').classList.toggle('hide',!on)}
 function gbs(n){return ((n||0)/1073741824).toFixed(1)+' GB'}
 function dur(sec){if(sec==null)return'—';sec=Math.max(0,Math.round(sec));if(sec<60)return sec+' 秒';if(sec<3600)return Math.round(sec/60)+' 分钟';return (sec/3600).toFixed(1)+' 小时'}
 /* 系统卡里的凑批和批量传输（2.6）。2.9：智能凑批开着，need 是有效的凑批数（full = 固定的），带一句为什么、预计什么时候开。
    2.9 复查：「预计」只在有 why（定时任务这一轮算的计划）时写；定时任务没在跑、照 2.8 给的是硬上限，写「最晚」（以前看 full，智能凑批开着就一律写「预计」） */
-function extHtml(s){var h='',t=s.pkTraffic,q=s.pkQuota,T=function(n){return (n/1099511627776).toFixed(2)+' TB'};
+function extHtml(s){var h='';
  if(s.cfg&&s.cfg.copyHold)h+='<div class="warn">传输先停着：'+esc(s.cfg.copyHold.why)+'</div>';
  (s.stopFail||[]).forEach(function(x){h+='<div class="warn">'+(x.batch?'批量 #'+x.batch:'#'+x.id)+' 的传输作业 '+x.job+' 停了 '+x.n+' 次还没停掉（'+esc(x.err)+'），每分钟再停一次</div>'});
- if(s.pausedUntil)h+='<div class="warn">定时任务暂停到 '+new Date(s.pausedUntil).toLocaleString()+'，到点自己恢复</div>';
- if(t)h+='<div class="warn">'+esc(t.text)+' · '+t.waiting+' 部在等 · 下次探 '+new Date(t.nextAt).toLocaleTimeString()+'</div>';
- if(s.pkSlow)h+='<div class="warn">'+(s.pkSlow.src==='all'?(s.pkSlow.mode==='hold'?'PikPak 两个来源都慢，先停着（'+s.pkSlow.waiting+' 部在等，每天试一次）':'PikPak 两个来源都慢，'+(s.pkSlow.mode==='trickle'?'慢慢传着':'在量总速度')+(s.pkSlow.total?'（'+s.pkSlow.lanes+' 路合起来 '+Math.round(s.pkSlow.total/1024)+' KB/s）':'')):(s.pkSlow.src==='webdav'?'WebDAV':'原生接口')+' 这阵子慢，都走另一个来源')+' · '+esc(s.pkSlow.why)+'</div>';
- if(s.pkRelease)h+='<div class="warn">'+(s.pkRelease.why==='acct'?'换了 PikPak 账号':s.pkRelease.why==='slow'?'PikPak 下载又快了':'PikPak 流量恢复了')+'，分批放行：在传 '+s.pkRelease.running+' / '+s.pkRelease.cap+' 部，还有 '+s.pkRelease.waiting+' 部在排'+(s.pkRelease.repush?'，'+s.pkRelease.repush+' 部等着重新推':'')+'</div>';
- if(!t&&q&&q.used)h+='<div class="dim">PikPak 本月下载约 '+T(q.used)+(q.limit?' / '+T(q.limit):'')+(q.fullAt?' · 照这个速度 '+new Date(q.fullAt).toLocaleDateString()+' 用完':'')+(q.src==='own'?'（按传完的估的）':'')+'</div>';
- if(q&&q.apps)h+='<div class="dim">关联应用（rclone、WebDAV）用了 '+T(q.apps.used)+' / 上限 '+T(q.apps.limit)+(q.apps.free?' · 超了但没变慢，这个月没真的限':'')+'</div>';
  if(s.spaceFull)h+='<div class="warn">'+esc(s.spaceFull)+'</div>';
  return h}
 function flowHtml(s){
@@ -6295,6 +6423,9 @@ function flowHtml(s){
 function stLine(want,st,why){if(!want)return'剧集直接放 /auto（这边没开剧集区）';if(st==null)return'<span class="warn">还没问到片库认不认 /auto/'+esc(want)+'：剧集先放 /auto</span>';if(st===want)return'<span class="ok">片库认得 /auto/'+esc(want)+'</span>';if(st==='')return'<span class="warn">'+(why==='old'?'片库是老版本':why==='off'?'片库没开 /auto（关了 AUTO_FOLDER）':why==='flat'?'片库没开剧集区（AUTO_TV_SUB=off）':'片库不读剧集区')+'：剧集先放 /auto</span>';return'<span class="bad">片库读的是 /auto/'+esc(st)+'，和这里的 '+esc(want)+' 对不上：剧集先放 /auto</span>'}
 function bar(r){var h='<div class="bar">';for(var i=1;i<=5;i++){if(i<r.step||r.state==='done')h+='<i class="on"></i>';else if(i===r.step&&r.state==='active'){var p=Math.max(0,Math.min(100,(r.pct-(i-1)*20)*5));h+='<i class="cur" style="--p:'+p+'%"></i>'}else h+='<i></i>'}return h+'</div>'}
 function render(s){
+ S=s;$('run').innerHTML=runHtml(s);$('traf').className='';$('traf').innerHTML=trafHtml(s);
+ var nb=s.reqs.filter(care).length;$('nbad').textContent=nb||'';
+ $('chips').innerHTML=FILS.map(function(f){return '<button data-f="'+f[0]+'" aria-pressed="'+(FIL===f[0])+'">'+f[1]+' '+s.reqs.filter(f[2]).length+'</button>'}).join('');
  $('ver').textContent=s.ver;var c=s.cfg;
  $('pkline').innerHTML=c.pkSet?'<span class="ok">已填</span> '+esc(c.pkUser)+(c.pkToken?' · 令牌到 '+new Date(c.pkToken.exp).toLocaleTimeString():''):'<span class="warn">还没填 PikPak 账号</span>';
  if(!DIRTY){$('tpl').value=c.tpl;$('lang').value=c.lang;$('grp').value=c.grp;$('userCap').value=c.userCap;$('globalCap').value=c.globalCap;$('paused').checked=c.paused;$('autoReady').checked=c.autoReady;$('tagNames').checked=c.tagNames;
@@ -6309,31 +6440,37 @@ function render(s){
  $('sys').innerHTML=hs+'<div style="margin-top:10px">PikPak 云下载 <b>'+sl.pk.used+' / '+sl.pk.max+'</b> · VPS 传输 <b>'+sl.vps.used+' / '+sl.vps.max+'</b>'+(sl.batch?' <span class="warn">（批量 #'+sl.batch+' 在传，单个的排队）</span>':'')+' · 排队 <b>'+s.queued+'</b>'+
   (s.tick?' · 上一轮 '+ago(s.tick.at)+'，推进 '+s.tick.done+' / 到期 '+s.tick.due+'，子请求 '+s.tick.fetches+(s.tick.over?'（用完了，'+s.tick.over+' 处留到下一轮）':'')+'，'+s.tick.ms+' ms':' · 定时任务还没跑过')+'</div>'+extHtml(s)+flowHtml(s);
  var e=s.env;$('links').innerHTML='影片库 '+esc(e.LB_BASE)+(e.LB_GATE?'':' <span class="bad">缺 LB_GATE</span>')+'<br>传输 '+esc(e.TRANSFER_BASE)+(e.LINK_KEY?'':' <span class="bad">缺 LINK_KEY</span>')+'<br>目录 /'+esc(e.AUTO_DIR)+'<br>片库 '+esc(e.STREAM_BASE);
- $('reqs').innerHTML=s.reqs.map(function(r){
+ var pick=FILS.filter(function(f){return f[0]===FIL})[0][2];
+ $('reqs').innerHTML=s.reqs.filter(pick).map(function(r){
   var acts=r.state==='active'?'<button class="small" data-a="now" data-id="'+r.id+'">现在</button> <button class="small" data-a="skip" data-id="'+r.id+'">换规格</button> <button class="small" data-a="cancel" data-id="'+r.id+'">取消</button>':
-   (r.state!=='done'?'<button class="small" data-a="retry" data-id="'+r.id+'">重试</button> ':'')+'<button class="small" data-a="delete" data-id="'+r.id+'">删除</button>';
+   (r.state!=='done'?'<button class="small pri" data-a="retry" data-id="'+r.id+'">重试</button> ':'')+'<button class="small" data-a="delete" data-id="'+r.id+'">删除</button>';
   return '<tr><td><div class="t">'+esc(r.title||r.tmdb)+(r.season?' · 第 '+r.season+' 季':'')+'</div><div class="dim">#'+r.id+' · '+(r.src==='tv'?'剧集':'电影')+' '+r.tmdb+' · '+ago(r.created)+'</div></td>'+
-   '<td style="min-width:200px"><span class="pill '+r.state+'">'+esc(r.state==='active'?('STEP '+r.step+' · '+r.label):r.state==='done'?'已就绪':r.state==='failed'?'失败':'已取消')+'</span> <b>'+r.pct+'%</b>'+(r.pos?' <span class="dim">排队第 '+r.pos+' 位</span>':'')+bar(r)+'<div class="dim">'+esc(r.note)+(r.errs?' <span class="warn">（出错 '+r.errs+' 次）</span>':'')+'</div><div class="dim">'+(r.next&&r.state==='active'?'下次 '+new Date(r.next).toLocaleTimeString():'')+'</div></td>'+
-   '<td class="mono" style="max-width:340px;word-break:break-all">'+esc(r.cur||'')+(r.item?'<div class="ok">'+(r.sub?'<span class="dim">'+esc(r.sub)+'/</span>':'')+esc(r.item)+'</div>':'')+(r.bat?'<div class="warn">批量 #'+r.bat+'</div>':'')+(r.bid?'<div class="dim">请求中心第 '+r.bid+' 次提交</div>':'')+(r.home?'<div class="dim">→ '+esc(r.home)+'</div>':'')+'<div class="dim">规格 '+(r.tried+(r.cur?1:0))+' / '+r.vers+'</div></td>'+
-   '<td>'+esc((r.users||[]).join('、'))+'</td><td class="acts"><button class="small" data-a="log" data-id="'+r.id+'">日志</button> '+acts+'</td></tr>'}).join('')||'<tr><td colspan="5" class="dim">还没有请求</td></tr>';
+   '<td style="min-width:200px"><span class="pill '+r.state+'">'+esc(r.state==='active'?('STEP '+r.step+' · '+r.label):r.state==='done'?'已就绪':r.state==='failed'?'失败':'已取消')+'</span> <b>'+r.pct+'%</b>'+(r.pos?' <span class="dim">排队第 '+r.pos+' 位</span>':'')+bar(r)+'<div class="dim">'+esc(r.note)+(r.errs?' <span class="warn">（出错 '+r.errs+' 次）</span>':'')+'</div>'+(r.need?'<div class="need">要你处理：'+esc(r.need)+'</div>':'')+(r.auto&&r.auto.at?'<div class="dim">'+hm(r.auto.at)+' 自己再来</div>':'')+'<div class="dim">'+(r.next&&r.state==='active'?'下次 '+new Date(r.next).toLocaleTimeString():'')+'</div></td>'+
+   '<td class="mono" style="max-width:340px;word-break:break-all"><div class="spec'+(OPEN[r.id]?' open':'')+'" data-id="'+r.id+'"><div class="sp">'+esc(r.cur||'')+(r.item?'<div class="ok">'+(r.sub?'<span class="dim">'+esc(r.sub)+'/</span>':'')+esc(r.item)+'</div>':'')+(r.bat?'<div class="warn">批量 #'+r.bat+'</div>':'')+(r.bid?'<div class="dim">请求中心第 '+r.bid+' 次提交</div>':'')+(r.home?'<div class="dim">→ '+esc(r.home)+'</div>':'')+'<div class="dim">规格 '+(r.tried+(r.cur?1:0))+' / '+r.vers+'</div></div></div></td>'+
+   '<td>'+esc((r.users||[]).join('、'))+'</td><td class="acts"><button class="small" data-a="log" data-id="'+r.id+'">日志</button> '+acts+'</td></tr>'}).join('')||'<tr><td colspan="5" class="dim">'+(s.reqs.length?'这一类没有':'还没有请求')+'</td></tr>';
  $('log').innerHTML=s.logs.map(function(l){return '<div><span class="dim">'+new Date(l.at).toLocaleString()+'</span> '+(l.rid?'#'+l.rid+' ':'')+esc(l.msg)+'</div>'}).join('');
 }
-function load(){return api('state').then(function(s){show(true);render(s)}).catch(function(e){if(/口令/.test(e.message)){show(false);$('lerr').textContent=KEY?e.message:''}else alert(e.message)})}
+function load(){return api('state').then(function(s){show(true);$('net').classList.add('hide');render(s)}).catch(function(e){if(/口令/.test(e.message)){show(false);$('lerr').textContent=KEY?e.message:''}else if(S){$('net').textContent='刷新不了：'+e.message+'。下面是上一次的';$('net').classList.remove('hide')}else{show(false);$('lerr').textContent=e.message}})}
 $('enter').onclick=function(){KEY=$('key').value.trim();try{localStorage.setItem('tjkey',KEY)}catch(e){}load()};
 $('key').onkeydown=function(e){if(e.key==='Enter')$('enter').click()};
+$('save2').onclick=function(){$('saveCfg').click()};$('logout2').onclick=function(){$('logout').click()};
 $('logout').onclick=function(){KEY='';try{localStorage.removeItem('tjkey')}catch(e){}show(false)};
-$('refresh').onclick=load;
-$('tick').onclick=function(){this.disabled=true;var b=this;api('tick',{}).then(function(r){b.disabled=false;load()}).catch(function(e){b.disabled=false;alert(e.message)})};
+$('refresh').onclick=function(){load().then(function(){if($('net').classList.contains('hide'))say('刷新了')})};
+$('tick').onclick=function(){this.disabled=true;var b=this;api('tick',{}).then(function(r){b.disabled=false;say(r.paused?'定时任务暂停着':r.busy?'上一轮还在跑':'跑完一轮，推进 '+(r.done||0)+' 部');load()}).catch(function(e){b.disabled=false;oops(e)})};
 $('savePk').onclick=function(){var u=$('pkUser').value.trim(),p=$('pkPass').value;if(!u&&!p)return;var body={};if(u)body.pkUser=u;if(p)body.pkPass=p;api('cfg',body).then(function(s){$('pkUser').value='';$('pkPass').value='';$('pkres').innerHTML='<span class="ok">已保存</span>';render(s)}).catch(function(e){$('pkres').innerHTML='<span class="bad">'+esc(e.message)+'</span>'})};
 $('testPk').onclick=function(){$('pkres').textContent='…';api('pk',{}).then(function(r){$('pkres').innerHTML=r.ok?'<span class="ok">登录成功</span> '+(r.limit?(r.usage/1073741824).toFixed(1)+' / '+(r.limit/1073741824).toFixed(0)+' GB':'')+(r.auto?(r.auto.same?' · /auto 对得上':' <span class="bad">'+esc(r.auto.hint||r.auto.err||'')+'</span>'):''):'<span class="bad">'+esc(r.err||'')+'</span>'}).catch(function(e){$('pkres').innerHTML='<span class="bad">'+esc(e.message)+'</span>'})};
 $('testLinks').onclick=function(){$('links').textContent='…';api('links',{}).then(function(r){$('links').innerHTML='影片库：'+(r.lb.ok?'<span class="ok">通</span> · PikPak '+esc(r.lb.pikpak):'<span class="bad">'+esc(r.lb.err)+'</span>')+'<br>传输：'+(r.transfer.ok?'<span class="ok">通</span> · rclone '+esc(r.transfer.rclone)+' · '+esc(r.transfer.core):'<span class="bad">'+esc(r.transfer.err)+'</span>')+'<br>片库：'+(r.stream.ok?(r.stream.off?'<span class="warn">不收录 /auto</span> · '+esc(r.stream.why):'<span class="ok">通</span> · 收录 '+esc(r.stream.root)+'，传完就能播放')+('tvSub' in r.stream?' · '+stLine(r.stream.want,r.stream.tvSub,r.stream.tvWhy):''):'<span class="bad">'+esc(r.stream.err)+'</span>')}).catch(function(e){$('links').textContent=e.message})};
 $('saveCfg').onclick=function(){api('cfg',{tpl:$('tpl').value,lang:$('lang').value,grp:$('grp').value,userCap:$('userCap').value,globalCap:$('globalCap').value,pkSlots:$('pkSlots').value,vpsSlots:$('vpsSlots').value,paused:$('paused').checked,autoReady:$('autoReady').checked,tagNames:$('tagNames').checked,
- batch:$('batch').checked,smart:$('smart').checked,batchMin:$('batchMin').value,batchMax:$('batchMax').value,batchWait:$('batchWait').value,xfers:$('xfers').value,checkers:$('checkers').value,basketMax:$('basketMax').value,tvSub:$('tvSub').value}).then(function(s){DIRTY=false;$('cfgres').innerHTML='<span class="ok">已保存</span>';render(s)}).catch(function(e){$('cfgres').innerHTML='<span class="bad">'+esc(e.message)+'</span>'})};
+ batch:$('batch').checked,smart:$('smart').checked,batchMin:$('batchMin').value,batchMax:$('batchMax').value,batchWait:$('batchWait').value,xfers:$('xfers').value,checkers:$('checkers').value,basketMax:$('basketMax').value,tvSub:$('tvSub').value}).then(function(s){dirty(false);say('设置保存了');$('cfgres').innerHTML='<span class="ok">已保存</span>';render(s)}).catch(function(e){$('cfgres').innerHTML='<span class="bad">'+esc(e.message)+'</span>'})};
 $('add').onclick=function(){api('add',{src:$('addSrc').value,id:$('addId').value,season:$('addSeason').value}).then(function(r){$('addres').textContent=r.joined?'已经在进行中':'已添加';load()}).catch(function(e){$('addres').textContent=e.message})};
-$('reqs').onclick=function(e){var b=e.target.closest('button[data-a]');if(!b)return;var a=b.dataset.a,id=+b.dataset.id;
- if(a==='log'){api('log?id='+id).then(function(r){alert(r.items.map(function(l){return new Date(l.at).toLocaleString()+'  '+l.msg}).join('\\n')||'没有日志')});return}
- if((a==='delete'||a==='cancel')&&!confirm(a==='delete'?'删除这条记录？':'取消这条请求？（PikPak 上下了一半的会删掉）'))return;
- api('req',{id:id,act:a}).then(load).catch(function(e){alert(e.message)})};
+var DID={now:'马上推进它',skip:'换下一个规格',cancel:'取消了',retry:'重试了，从出事的那一步接着来',delete:'删了'};
+$('reqs').onclick=function(e){var sp=e.target.closest('.spec');if(sp){var k=sp.dataset.id;OPEN[k]=!OPEN[k];sp.classList.toggle('open',OPEN[k]);return}
+ var b=e.target.closest('button[data-a]');if(!b)return;var a=b.dataset.a,id=+b.dataset.id,r=S.reqs.filter(function(x){return x.id===id})[0]||{},n='#'+id+' '+(r.title||'');
+ if(a==='log'){b.disabled=true;api('log?id='+id).then(function(j){b.disabled=false;sheet(n,j.items.map(function(l){return '<div><span class="dim">'+hm(l.at)+'</span><br>'+esc(l.msg)+'</div>'}).join('')||'没有日志')}).catch(function(e){b.disabled=false;oops(e)});return}
+ var go=function(){b.disabled=true;api('req',{id:id,act:a}).then(function(){say(n+'：'+DID[a]);return load()}).catch(function(e){b.disabled=false;oops(e)})};
+ if(a==='delete')sheet('删除这条记录？','<p>'+esc(n)+'</p><p class="dim">删了就找不回来。单个在传的会停掉；批量里的照常传完。</p>','删除',go,1);
+ else if(a==='cancel')sheet('取消这条请求？','<p>'+esc(n)+'</p><p class="dim">PikPak 上下了一半的会删掉。单个在传的会停掉；批量里的照常传完。之后还能重试。</p>','取消请求',go,1);
+ else go()};
 if(KEY)load();else show(false);
 setInterval(function(){if(KEY&&!document.hidden&&!$('app').classList.contains('hide'))load()},15000);
 </script></body></html>`;
