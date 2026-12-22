@@ -1,4 +1,9 @@
 /**
+ * [v7.7] 新的一年、认错的片、挂错的种子、论坛登录不上时说清楚
+ *   · 年份：写死的年份表只到 2026，2027 年的帖子会一条也进不来、也没有提示。现在每天的增量从列表页的年份筛选里自己学新年份的编号
+ *     （state.yids，绝不猜），学到当天就收；1 月 15 日以后还没有，体检报出来。最新三年以外的年份一天轮一个：老片出了新版本也收得到。
+ */
+/**
  * [v7.6] 内存（2026-12-20，线上日志：一周里十来次「Worker exceeded memory limit」—— 推送 /api/pikpush、
  *   剧集目录搜索 /api/catalog；出事前那一下 CPU 飙到 26 秒，是贴着 128 MB 反复垃圾回收）：
  *   · KEYC（片名比对键）不再常驻：索引里每部片都存了比对键（F.K），现算只是几个小数组 —— 一次全量判定多花约 20 ms，
@@ -422,6 +427,9 @@ const SRC_TV = {
 };
 const SOURCES = { movie: SRC_MOVIE, tv: SRC_TV };
 const srcOf = (v) => (SOURCES[String(v||'').toLowerCase()] ? String(v).toLowerCase() : 'movie');
+/* [v7.7] 上面写死的年份表只到 2026。新的一年由每天的增量从论坛列表页的年份筛选里学（yearsIn），
+   记在 state.yids，读到 state 就并进来（yearsApply）。base = 写死的那一份 */
+for (const s of Object.values(SOURCES)) s.base = { years: s.years, order: s.order };
 
 /* 下面这五个绑定是全局的：换源只重新绑定，从不改动对象本身 ——
    于是任何"进函数时抓了一份引用"的地方，读到的都还是同一套键。 */
@@ -429,6 +437,20 @@ let SRC = SRC_MOVIE;
 let FID = SRC.fid, YEARS = SRC.years, BUILD_ORDER = SRC.order;
 let IDX = SRC.idx, LIB = SRC.lib, PEND = SRC.pend;
 const isTV = () => SRC.kind === 'tv';
+/** 把 state.yids（论坛新开的年份 → 编号）并进这个源的年份表。只加比写死的更新的年份；换新对象，不改旧的（别处可能正拿着） */
+function yearsApply(state, s = SRC){
+  const got = (state && state.yids) || {}, top = s.base.order[0], years = { ...s.years };
+  let n = 0;
+  for (const k of Object.keys(got)){
+    const y = Number(k), id = Number(got[k]);
+    if (y > top && id > 0 && years[y] !== id){ years[y] = id; n++; }
+  }
+  if (!n) return 0;
+  s.years = years;
+  s.order = Object.keys(years).map(Number).filter(y => y > top).sort((a, b) => b - a).concat(s.base.order);
+  if (s === SRC){ YEARS = s.years; BUILD_ORDER = s.order; }
+  return n;
+}
 
 /* [v7.2] isolate 上挂着的成品缓存（影片表、目录行、缺片判定表、片库成品）不带源标识，以前换一次源就整份作废 ——
    请求添加一轮里电影、剧集交替着推，几乎每次调用都要从 R2 重读、重解析整张影片表和片库，还会顺手起一次片库后台刷新。
@@ -1506,6 +1528,29 @@ function parseBoard(html){
 }
 /** 页面是不是长得像正常列表页 —— 用来区分"真的没帖"和"页面不对" */
 const looksLikeBoard = (html) => /forumdisplay|list_\d+_\d+\.html|class="th"|threadlist/i.test(html);
+/**
+ * [v7.7] 列表页顶上那一排年份筛选（链接 …&movie_nianfen=33…>2026<，或者下拉框）→ 写死的表里没有的新年份 { 2027: 34 }。
+ * 至少两年和已知的编号对得上、没有一年对不上，才信这一排；认不出来回 null。
+ * 编号绝不猜：论坛遇到不认识的编号可能回没筛选过的整版，别的年份的帖子就全记到新的一年头上了。
+ */
+function yearsIn(html){
+  const top = SRC.base.order[0], max = new Date().getUTCFullYear() + 1;
+  const link = new RegExp('[?&;]' + SRC.ykey + '=(\\d{1,6})(?!\\d)[^<>]*>\\s*(?:<[^<>]{1,80}>\\s*)*(20\\d\\d)\\s*年?\\s*<', 'g');
+  const opt = /<option\b[^<>]*?\bvalue=["']?(\d{1,6})(?!\d)[^<>]*>\s*(20\d\d)\s*年?\s*</gi;
+  for (const re of [link, opt]){
+    const ids = new Map();
+    let same = 0, bad = 0;
+    for (const m of html.matchAll(re)){
+      const y = Number(m[2]), id = Number(m[1]);
+      if (!id || (ids.has(y) ? ids.get(y) !== id : [...ids.values()].includes(id))) bad++;
+      ids.set(y, id);
+    }
+    for (const [y, id] of ids) if (SRC.base.years[y]) SRC.base.years[y] === id ? same++ : bad++;
+    if (bad || same < 2) continue;
+    return Object.fromEntries([...ids].filter(([y]) => y > top && y <= max));
+  }
+  return null;
+}
 const lastPage = (html) => Number(html.match(new RegExp('list_' + FID + '_(\\d+)\\.html" class="last"'))?.[1]
   || html.match(/class="last"[^>]*>[^<]*?(\d+)/)?.[1]
   || html.match(/>\.{2,}\s*(\d+)</)?.[1] || 0);
@@ -2236,6 +2281,7 @@ async function loadIndex(env, force){
       movies.m = movies.m||{}; movies.k = movies.k||{}; movies.u = movies.u||{};
       v = { movies, state }; metag = mr.etag || null;
     }
+    yearsApply(v.state, SOURCES[sid]);
     if (gen === idxGen){
       const ent = { v, exp: Date.now()+45000, metag };
       if (slotPut(sid, 'idx', ent)) idxCache = ent;
@@ -2260,6 +2306,7 @@ async function loadForWrite(env){
   if (!movies || typeof movies !== 'object' || !state || typeof state !== 'object' || !state.years)
     throw Object.assign(new Error('索引文件形状不对（movies / state）—— 不敢接着写，去体检里「从备份恢复」'), { corrupt: 1 });
   movies.m = movies.m||{}; movies.k = movies.k||{}; movies.u = movies.u||{};
+  yearsApply(state);
   const m0 = Object.keys(movies.m).length;
   if (mr.val === undefined && (state.movies || 0) > 0)
     throw Object.assign(new Error('movies.json 不见了（state 记着 ' + state.movies + ' 部）—— 不会用空表覆盖，去体检里「从备份恢复」'), { corrupt: 1 });
@@ -2310,7 +2357,7 @@ const lockErr = (msg) => Object.assign(new Error(msg), { busy: 1, wait: 5, stale
 async function withIndexLock(env, fn){
   const got = await r2getE(env, IDX.state);
   const st = got.val === undefined ? blankState() : got.val;
-  govLoad(st);
+  govLoad(st); yearsApply(st);
   const now = Date.now();
   const at = lockAt(st.lock);
   if (at && now - at < LOCK_MS){
@@ -2701,6 +2748,18 @@ const listURL = (env, year, pg) => base(env)+'forum.php?mod=forumdisplay&fid='+F
   + '&filter=sortid&sortid=1&searchsort=1&' + SRC.ykey + '=' + YEARS[year]
   + srcFilter(env) + (pg>1?'&page='+pg:'');
 
+/** [v7.7] 列表页上看到了新的年份：记进 state.yids（跟着这一轮一起提交）、并进年份表。返回新学到几年 */
+function learnYears(state, got){
+  const add = Object.keys(got || {}).filter(y => (state.yids || {})[y] !== got[y]);
+  if (!add.length) return 0;
+  state.yids = { ...state.yids, ...got };
+  yearsApply(state);
+  const msg = '论坛新开了 ' + add.map(y => y + ' 年（编号 ' + got[y] + '）').join('、') + '，记下来开始收录';
+  trace('index', msg, { lvl: 'info' });
+  eventsFlush(state, [{ at: Date.now(), ch: 'index', lvl: 'info', msg }]);
+  return add.length;
+}
+
 /** 拉一页列表：限速 / 跳转 / 登录墙 分开处理，只有 auth 才重登 */
 async function fetchList(env, year, pg){
   return autoRetry('list '+year+'p'+pg, async (i, prevCls) => {
@@ -2708,7 +2767,7 @@ async function fetchList(env, year, pg){
     const { r, html, bytes } = await reqHTML(env, listURL(env, year, pg), { cookie:s.cookie, referer: base(env) });
     if (r.status >= 300 && r.status < 400) throw new Error('列表页被跳转（登录墙）');
     if (loginWall(html)) throw new Error('列表页需要登录（登录墙）');
-    return { html, bytes, rows: parseBoard(html), last: lastPage(html), board: looksLikeBoard(html) };
+    return { html, bytes, rows: parseBoard(html), last: lastPage(html), board: looksLikeBoard(html), years: yearsIn(html) };
   }, { tries: 3, gap: 800, onRetry: async (cls) => { if (cls === 'auth') await dropSession(env); } });
 }
 
@@ -2924,6 +2983,7 @@ async function buildInner(env, opt = {}, deaths = 0, lk = null){
       movies: state.movies||0, rels: state.rels||0 };
   }
 
+  if (year && !YEARS[Number(year)]) throw new Error('未知年份 ' + year + '：论坛的年份筛选里还没认出它的编号');
   const order = year ? [Number(year)] : BUILD_ORDER;
   let target = null;
   for (const y of order){
@@ -3012,6 +3072,7 @@ async function buildInner(env, opt = {}, deaths = 0, lk = null){
       }
       const res = x.res;
       stillBad.delete(pg); pipe('list', 'o');
+      learnYears(state, res.years);
       if (!st.last && res.last) st.last = res.last;
       if (!res.rows.length){
         /* [修复 2] 页面正常但没帖 —— 只有确认过总页数、或连续两页空，才敢收尾 */
@@ -3247,7 +3308,17 @@ async function buildInner(env, opt = {}, deaths = 0, lk = null){
   return out;
 }
 
-/** 每日增量：只扫近三年前几页 */
+/* [v7.7] 每天轮着多看一个更早的年份。以前只看最新三年：2023 年以前的片出了新版本，索引永远不知道，等着它的人也等不到。
+   新的一年加进来以后，被挤出前三的那一年也在这里轮到。一年一次没看完（新帖多、额度用完）就记住看到第几页，第二天接着看 */
+const OLD_EVERY = 20 * 3600e3;
+function oldTurn(state){
+  const ys = BUILD_ORDER.slice(3).filter(y => state.years[y] && state.years[y].done), o = state.oldB || {};
+  if (!ys.length || Date.now() - (o.at || 0) < OLD_EVERY) return null;
+  if (o.pg > 1 && ys.includes(o.y)) return { y: o.y, pg: o.pg };
+  return { y: ys[(ys.indexOf(o.y) + 1) % ys.length], pg: 1 };
+}
+
+/** 每日增量：最新三年的前几页，外加轮到的那一个更早的年份 */
 async function incremental(env, headPages = 0){
   return withIndexLock(env, async (deaths, lk) => {
     const t0 = Date.now();
@@ -3270,24 +3341,31 @@ async function incremental(env, headPages = 0){
     }
 
     const ps = partSet(env, state, { cap: Math.max(300, PART_ROWS >> Math.min(3, deaths)) });
-    let added = 0, calls = 0, failed = 0;
+    let added = 0, calls = 0, failed = 0, newYears = 0;
 
-    for (const y of BUILD_ORDER.slice(0,3)){
+    /* 更早的那一年排在第二个：排最后的话，新帖多的日子额度总在它之前用完，永远轮不到 */
+    const old = oldTurn(state), turns = BUILD_ORDER.slice(0, 3).map(y => ({ y, pg: 1 }));
+    if (old) turns.splice(1, 0, old);
+    for (const T of turns){
+      const y = T.y;
       if (Date.now()-t0 > budget || govCoolLeft()) break;
       const seen = await ps.seen(y);
+      const mark = (pg) => { if (T === old) state.oldB = pg ? { y, pg, at: Date.now() } : { y, at: Date.now() }; };
 
-      for (let pg = 1; pg <= headPages; pg++){
+      for (let pg = T.pg; pg < T.pg + headPages; pg++){
         if (Date.now()-t0 > budget) break;
         if (subLeft() < 10){ budgetHit = 1; break; }
         let res;
         pipe('list', 'i');
-        try { res = await fetchList(env, y, pg); pipe('list', 'o'); }
+        try { res = await fetchList(env, y, pg); pipe('list', 'o'); newYears += learnYears(state, res.years); }
         catch (e){
           pipe('list', 'e');
           if (e.budget){ budgetHit = 1; break; }
           failed++; trace(classify(e), '增量 '+y+' 第 '+pg+' 页: '+e.message); break;
         }
         const rows = res.rows.filter(x => !seen.has(Number(x.tid)));
+        const end = !!(res.last && pg >= res.last);  // 已经是最后一页
+        mark(rows.length && !end ? pg + 1 : 0);
         if (!rows.length) break;                     // 这页全旧 → 后面更旧
 
         const byName = new Map();
@@ -3309,13 +3387,13 @@ async function incremental(env, headPages = 0){
           pipe('parse', 'o');
         }
         /* 已经认过的先入库，认不出来的攒到一起走 matchBatch */
-        const need = [];
+        const need = [], rest = new Set();
         for (const g of byName.values()){
           const id = movies.k[g.key];
           if (id != null && movies.m[id]){
             const n = await ps.push(y, movies, id, g.rows);
             added += n; pipe('store', 'o', n);
-          } else if (!uSkip(movies, g.key)) need.push(g);
+          } else if (!uSkip(movies, g.key)){ need.push(g); rest.add(g); }
         }
         for (let i = 0; i < need.length && calls < PLAN.tmdb; ){
           const room = Math.min(5, Math.floor((subLeft() - 8) / 2));
@@ -3329,7 +3407,7 @@ async function incremental(env, headPages = 0){
           for (const g of batch){
             const r = res.get(g.key);
             if (r == null){ pipe('match', 'e'); continue; }
-            calls++;
+            calls++; rest.delete(g);
             if (r.miss){
               movies.u[g.key] = Date.now();
               pendAdd(pend, g, y, r.why || 'nohit');
@@ -3343,7 +3421,9 @@ async function incremental(env, headPages = 0){
           }
           if (budgetHit) break;
         }
-        if (budgetHit) break;
+        /* 更早的年份几天才轮到一次：这一轮没来得及认的连同帖子行排进留底队列，由之后的定时任务接着认 */
+        if (T === old) for (const g of rest) if (pendAdd(pend, g, y, 'wait')) pendDirty = 1;
+        if (budgetHit || end) break;
       }
     }
 
@@ -3352,14 +3432,14 @@ async function incremental(env, headPages = 0){
     state.deaths = 0;
     pipeSave(state, 'incremental', Date.now() - t0);
     if (pendDirty){ await lk.check(); await pendSave(env, pend, state); }
-    const isum = '增量扫描：新增片源 ' + added + ' · TMDB ' + calls + ' · 子请求 ' +
+    const isum = '增量扫描：新增片源 ' + added + (old ? ' · 顺带看了 ' + old.y + ' 年' : '') + ' · TMDB ' + calls + ' · 子请求 ' +
       SUB.n + '/' + SUB.max + ' · ' + ((Date.now() - t0) / 1000).toFixed(1) + 's';
     trace('index', isum, { lvl: budgetHit ? 'warn' : 'info' });
     if (added) eventsFlush(state, [{ at: Date.now(), ch:'pipe', lvl:'info', msg: isum }]);
     govSave(state);
     state.lastIncremental = { at: Date.now(), added, calls, failed, ms: Date.now()-t0 };
     await commitIndex(env, lk, movies, state, { m0 });
-    return { added, calls, failed, degraded: deaths, movies: state.movies, rels: state.rels,
+    return { added, calls, failed, newYears, degraded: deaths, movies: state.movies, rels: state.rels,
              sub: SUB.n, subMax: SUB.max, budgetHit, plan: PLAN.name, ms: Date.now()-t0 };
   });
 }
@@ -3410,7 +3490,7 @@ async function migrateYear(env, year){
     state.migrated = state.migrated || {};
     state.migAt = state.migAt || {};
 
-    const pending = BUILD_ORDER.filter(y => !state.migrated[y]);
+    const pending = SRC.base.order.filter(y => !state.migrated[y]);
     const y = year ? Number(year) : pending[0];
     if (!y) return { done:true, msg:'迁移已完成', movies: state.movies||0 };
 
@@ -3488,7 +3568,7 @@ async function migrateYear(env, year){
     state.deaths = 0;
     movieKeysFill(movies);
     await commitIndex(env, lk, movies, state, { m0 });
-    const left = BUILD_ORDER.filter(x => !state.migrated[x]);
+    const left = SRC.base.order.filter(x => !state.migrated[x]);
     return { year:y, rows, parts: pn.length, total, movies: state.movies,
       yearDone: done, left: left.length, done: !left.length,
       msg: done ? y+' 年迁移完成' : y+' 年还剩 '+(ids.length-i)+' 部，继续调用即可' };
@@ -3631,6 +3711,16 @@ async function diagnose(env){
         (u.via === 'r2' ? ' · 总账直读（公开 R2）' : ' · 经 Stream 取总账，取不到则回落文件名认定');
     })());
 
+  /* [v7.7] 索引先读进来：论坛新开的年份（state.yids）要并进年份表，下面试哪一年的版块也看它 */
+  let movies = null, state = null, readErr = null;
+  try {
+    movies = await r2get(env, IDX.movies, null);
+    state  = await r2get(env, IDX.state, null);
+  } catch (e){ readErr = e; }
+  yearsApply(state);
+  /* 试最新的、已经有帖子的那一年（一月初新开的那一年还是空的） */
+  const tryYear = BUILD_ORDER.find(y => ((state && state.relsByYear) || {})[y]) || BUILD_ORDER[0];
+
   /* 2. 限速状态 —— 放在网络检查前面，先说清楚现在能不能打 */
   const cool = govCoolLeft();
   add('net.rate','限速状态', cool ? 'warn' : (GOV.gap > 1200 ? 'warn' : 'ok'),
@@ -3659,10 +3749,10 @@ async function diagnose(env){
   }, 'relogin');
   /* [v5.2] 把切出来的片名亮出来。v5.1 只报一个"解析率 100%"，可
      「魔法姐妹露露与莉莉 .1080」也算解析成功 —— 数字好看，实际搜不中。 */
-  let boardRows = [];
+  let boardRows = [], boardYears = null;
   await timed('net.board','列表解析', async () => {
-    const res = await fetchList(env, BUILD_ORDER[0], 1);
-    boardRows = res.rows || [];
+    const res = await fetchList(env, tryYear, 1);
+    boardRows = res.rows || []; boardYears = res.years;
     if (!res.rows.length) return { level: res.board ? 'warn':'fail',
       detail: res.board ? '页面正常但没解析出帖子（可能这一页真的空）'
                         : '页面不像版块页，选择器可能已失效' };
@@ -3691,7 +3781,7 @@ async function diagnose(env){
       if (!pt.cn) continue;
       const key = groupKey(pt);
       if (gs.some(g => g.key === key)) continue;
-      gs.push({ key, ...pt, hint: BUILD_ORDER[0], title: row.title, rows: [row] });
+      gs.push({ key, ...pt, hint: tryYear, title: row.title, rows: [row] });
       if (gs.length >= 3) break;
     }
     if (!gs.length) return { level:'warn', detail:'这一页没有可抽查的帖子' };
@@ -3775,11 +3865,23 @@ async function diagnose(env){
     ' · 单轮 '+planOf(env).pages+' 页 / '+planOf(env).tmdb+' 次 TMDB · 单片 '+PART_ROWS+' 行');
 
   /* 3. 索引本身 */
-  let movies = null, state = null;
-  try {
-    movies = await r2get(env, IDX.movies, null);
-    state  = await r2get(env, IDX.state, null);
-  } catch (e){ add('idx.read','索引可读','fail', e.message, e.corrupt ? 'restore' : null); }
+  if (readErr) add('idx.read','索引可读','fail', readErr.message, readErr.corrupt ? 'restore' : null);
+  /* [v7.7] 今年在论坛的年份筛选里有没有编号：没有的话今年的新帖子一条也进不来。元旦后论坛要过几天才加，1 月 15 日以后还没有才算不正常。
+     控制台只体检电影这一边，剧集的一起在这里看（还没建过索引的源不看） */
+  {
+    const d = new Date(), y = d.getUTCFullYear(), late = d.getUTCMonth() > 0 || d.getUTCDate() > 15;
+    const no = [];
+    for (const s of Object.values(SOURCES)){
+      const st = s === SRC ? state : await r2get(env, s.idx.state, null).catch(() => null);
+      if (s !== SRC && !(st && st.movies)) continue;
+      yearsApply(st, s);
+      if (!s.years[y] && !(s === SRC && boardYears && boardYears[y])) no.push(s.name);
+    }
+    add('idx.year', '今年的新片', no.length && late ? 'fail' : 'ok',
+      !no.length ? y + ' 年的帖子都收得到'
+        : late ? '论坛的年份筛选里没有认出 ' + y + ' 年（' + no.join('、') + '），' + y + ' 年的新帖子收不进来'
+        : '论坛还没开 ' + y + ' 年（' + no.join('、') + '），每天自己看，开了就收');
+  }
   if (state){
     add('idx.commit','提交一致', state.heal || state.resync ? 'warn' : 'ok',
       state.heal ? '上一轮掐在两次提交之间，影片表计数待按分片重算（定时任务会自动做）'
@@ -3894,7 +3996,7 @@ async function diagnose(env){
           avg>34?'optimize':null, y0);
       }
     }
-    const notMig = BUILD_ORDER.filter(y => !(state.migrated||{})[y] && !(state.relsByYear||{})[y]);
+    const notMig = SRC.base.order.filter(y => !(state.migrated||{})[y] && !(state.relsByYear||{})[y]);
     if (notMig.length && await r2get(env, IDX.v3.movies, null).catch(()=>null))
       add('idx.migrate','v3 遗留数据','warn','还有 '+notMig.length+' 年没从 v3 迁过来','migrate');
   }
@@ -3940,6 +4042,7 @@ async function diagnose(env){
     'idx.unmatched.legacy': '「重扫未匹配」倒回游标重走列表页，做一次就够，要人点', 'pk.login': 'PikPak 要人机验证或账号密码不对：在控制台重设账号',
     'pk.space': 'PikPak 空间满了：会员过期的要续费；回收站可以在控制台清空（pkTrash）',
     'net.lib': '片库清单拿不到：看 RECV_BASE / STREAM_BASE 的配置和 Stream 那边', 'lib.list': '片库对照的数据太旧：看 Stream 那边的实时清单',
+    'idx.year': '用电脑登录论坛，打开上面写的版块，看「年份」那一排有没有今年：有的话，把点它以后的网址发给维护的人（要加进索引库的年份表）；没有就不用管，论坛加上以后系统自己会认出来',
     'idx.part': '分片偏大：「拆分大片」（split）会自动做', 'idx.match': '抽查的片名一组都没认下：看 TMDB 和片名解析',
   };
   for (const c of checks){
@@ -4083,8 +4186,9 @@ async function repair(env, action, arg, opt = {}){
       const n0 = Object.keys(movies.m).length, r0 = state.rels || 0;
       for (const k of liveKeys(state)) graveAdd(state, k);
       const st2 = { ...blankState(), grave: (state.grave || []).slice(-2000), bakAt: state.bakAt, bakDay: state.bakDay,
-                    ver: state.ver || 0, migrated: state.migrated || {}, cool: state.cool };
+                    ver: state.ver || 0, migrated: state.migrated || {}, cool: state.cool, yids: state.yids };
       if (!st2.cool) delete st2.cool;
+      if (!st2.yids) delete st2.yids;
       const mv2 = blankMovies(); mv2.pv = PARSER_V;
       await commitIndex(env, lk, mv2, st2, { shrink: true, force: true });
       /* 留底队列在提交之后清：掐在两次写之间，旧队列还在，重建时会被新抓的覆盖掉 */
@@ -7286,15 +7390,16 @@ function pkResp(e){
 /** 一个源的日常：增量 → 补建 → 顺手认一批片库 */
 async function cronOne(env){
   const st = await r2get(env, IDX.state, blankState());
-  govLoad(st);
+  govLoad(st); yearsApply(st);
   if (govCoolLeft()){ trace('rate','cron 跳过：仍在限速冷却'); await maintain(env).catch(() => {}); return; }
   const allDone = BUILD_ORDER.every(y => st.years?.[y]?.done);
   /* 一步失败不连累后面：增量 / 补建出错（锁忙、限速）照样做片库对照与日常维护 */
   try {
     if (allDone){
-      await incremental(env);
-      /* [v6.2] 极限模式没认完就关了页面：排队的条目由定时任务接着认（普通模式那一轮会先认它们） */
-      if ((st.pend && st.pend.wait) && subLeft() > 16) await buildChunk(env);
+      const r = await incremental(env);
+      /* [v6.2] 极限模式没认完就关了页面：排队的条目由定时任务接着认（普通模式那一轮会先认它们）
+         [v7.7] 刚学到新的一年：接着就把那一年的版块收进来 */
+      if (((st.pend && st.pend.wait) || (r && r.newYears)) && subLeft() > 16) await buildChunk(env);
     }
     else { await incremental(env, 2); await buildChunk(env); }
   } catch (e){ trace('cron', SRC.name + ' 增量 / 补建：' + (e.message || e), { lvl: e.busy ? 'info' : 'warn' }); }
@@ -7569,6 +7674,7 @@ export default {
           });
           body = { ...r, src: SRC.id, indexed: state.movies||0, at: state.at||0,
             building: !BUILD_ORDER.every(y=>state.years?.[y]?.done),
+            ...(BUILD_ORDER.length > SRC.base.order.length ? { years: BUILD_ORDER } : {}),
             lib: { on: lib?1:0, files: lib?lib.files:0, ids: lib?lib.ids.size:0,
                    todo: lib?lib.todo:0, at: lib?lib.at:0, own,
                    match: lib ? (() => { const st = libOwn(movies, ver, lib).stat;
@@ -7670,7 +7776,7 @@ export default {
             st = await stateMutate(env, (x) => { if (x.pend && x.pend.gchk != null) return false; x.pend = fresh; }).catch(() => ({ ...st, pend: fresh }));
           }
         }
-        govLoad(st);
+        govLoad(st); yearsApply(st);
         const at = lockAt(st.lock), age = at ? Date.now()-at : 0;
         const busy = age > 0 && age < LOCK_MS;
         const pl = planOf(env);
@@ -10028,6 +10134,13 @@ document.getElementById('dgo').onclick = function(){ view('dl'); setTimeout(star
    片库
    ══════════════════════════════════════════════════════════════════ */
 function yearList(){ return SRCS[S.src].years; }
+/* [v7.7] 论坛新开的年份：服务器学到了会带回来（/api/catalog、/api/state 的 years），并进这个源的年份条 */
+function moreYears(ys){
+  var L = SRCS[S.src].years, n = 0;
+  (ys || []).forEach(function(x){ var y = +(x.year || x); if (y > L[0] && L.indexOf(y) < 0){ L.push(y); L.sort(function(a,b){ return b - a; }); n++; } });
+  var el = n ? document.getElementById('years') : null;
+  if (el) el.innerHTML = yearChips();
+}
 var SORTS = [['new','最新'],['vote','评分'],['spec','规格'],['hot','热门']];
 var MINS  = [[6,'6分+'],[7,'7分+'],[8,'8分+'],[0,'不限']];
 var OWNS  = [['all','全部'],['hide','缺片'],['only','已有']];
@@ -10256,7 +10369,7 @@ function lib(reset){
                       hidden:j.hidden, counts:j.counts, total:j.total,
                       building:j.building, indexed:j.indexed };
     S.busy = false; S.items = j.items; S.pages = j.pages; S.page = 1;
-    S.indexed = j.indexed; S.building = j.building;
+    S.indexed = j.indexed; S.building = j.building; moreYears(j.years);
     S.lib = j.lib || null; S.hidden = j.hidden || 0; S.counts = j.counts || {};
     if (!j.indexed && !S.q){ body.innerHTML = setupHTML(); sum.innerHTML = ''; syncCtl(); return; }
     body.innerHTML = j.items.length ? tiles(j.items) + tailHTML(j.pages > 1) : emptyHTML(j);
@@ -11360,7 +11473,7 @@ function loadState(){
   api('/api/lib').then(function(l){ S.libst = l; if (S.view === 'idx' && S.st) renderIndex(); }, function(){});
   api('/api/state').then(function(st){
     if (S.view !== 'idx') return;
-    S.st = st; GRAB = st.grabMax || GRAB; MAX = st.cartMax || MAX;
+    S.st = st; GRAB = st.grabMax || GRAB; MAX = st.cartMax || MAX; moreYears(st.years);
     renderIndex();
   }).catch(function(e){
     var ip = document.getElementById('ip');

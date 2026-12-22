@@ -1956,7 +1956,7 @@ console.log('\n■ 重试匹配 / 重置年份 / 重算汇总 / 压实码本 / �
   ok(rsy && rsy.done, '重算汇总：' + (rsy && rsy.msg));
   verify(I.c, r2, W, '压实 + 重算之后的不变量');
   const dg = await (await I.call('/api/diagnose')).json();
-  const fails = dg.checks.filter(c => c.level === 'fail').map(c => c.name + '：' + c.detail);
+  const fails = dg.checks.filter(c => c.level === 'fail' && c.id !== 'idx.year').map(c => c.name + '：' + c.detail);   // idx.year 看日历，v7.7 那一节单独测
   ok(!dg.error && !fails.length, `体检跑通：${dg.checks.length} 项，${dg.verdict}${fails.length ? '；' + fails.join('；') : ''}`);
   void films;
 }
@@ -2306,6 +2306,111 @@ console.log('\n■ v7.6 内存：附件 / 帖子页太大不读进来；比对�
   const e2 = k.rowKeys(row(2, '星际穿越', 'Interstellar', false));
   ok(e1.keys.length && e2.keys.length && k.KEYC.size === 1 && !k.KEYC.has(1) && k.KEYC.has(2),
     '比对键：索引里存了的（现在是全部）现算、不常驻；要跑 canon() 的才缓存（KEYC ' + k.KEYC.size + ' 条）');
+}
+
+console.log('\n■ v7.7 新的一年自己从论坛学、更早的年份轮着看');
+{
+  const DAY = 86400e3, YK = 'movie_nianfen', TK = 'tv_shangyingshijian_3';
+  const MID = { 2026: 33, 2025: 32, 2024: 31, 2023: 30, 2022: 29, 2021: 28, 2020: 26, 2019: 25 }, TID = { 2026: 23, 2025: 22, 2024: 21, 2023: 20, 2022: 19, 2021: 18, 2020: 17 };
+  const { env, r2, W } = H.makeEnv({ PLAN: 'free' });
+  W.forum.filters = { 44: { ykey: YK, ids: { ...MID } }, 2: { ykey: TK, ids: { ...TID } } };
+  W.forum.boards['44'] = {}; W.forum.boards['2'] = {};
+  const NAME = { 2027: '元旦大片', 2026: '北方来信', 2025: '风的形状', 2024: '山中旧事', 2023: '海边一夜', 2022: '雪线之上', 2021: '长街灯火', 2020: '南城往事' };
+  const post = (y, v) => ({ tid: y * 100 + v, title: `${NAME[y]}.Film.${y}.${['2160p', '1080p', '720p'][v % 3]}.WEB-DL.H265 ${10 + v}GB` });
+  for (const y of Object.keys(NAME)) {
+    W.tmdb.movie.push({ id: +y, title: NAME[y], original_title: 'Film ' + y, release_date: y + '-05-01', poster_path: '/p.jpg', popularity: 30, vote_average: 7, vote_count: 100 });
+    if (MID[y]) W.forum.boards['44'][YK + '=' + MID[y]] = [post(+y, 1)];
+  }
+  for (const y of Object.keys(TID)) W.forum.boards['2'][TK + '=' + TID[y]] = [];
+  W.forum.boards['2'][TK + '=23'] = [{ tid: 9501, title: '长夜将明[全12集][中文字幕].Long.Night.S01.2026.2160p.WEB-DL.H265 40GB' }];
+  W.tmdb.tv.push({ id: 11, name: '长夜将明', original_name: 'Long Night', first_air_date: '2026-10-01', popularity: 9, vote_average: 7, vote_count: 9 }, { id: 12, name: '春日新剧', original_name: 'Spring Show', first_air_date: '2027-01-05', popularity: 9, vote_average: 7, vote_count: 9 });
+  let asked = [];
+  W.forum.fail = (u) => { const q = u.searchParams; if (q.get('mod') === 'forumdisplay' && (q.has(YK) || q.has(TK))) asked.push(q.get(YK) || 'tv' + q.get(TK)); return null; };
+  let I = H.isolate(env, W);
+  const to = (t) => { I.clock.off = t - Date.now(); r2.clockOff = I.clock.off; };
+  const day = async () => { asked = []; await I.cron(); await I.settle(); I.clock.off += DAY; return asked.slice(); };
+  const get = async (p) => { const r = await I.call(p); return [r.status, await r.json()]; };
+  const vers = async (y) => { const [s, j] = await get('/api/link/versions?id=' + y); return s === 200 ? j.items.length : 0; };
+  to(Date.UTC(2026, 11, 20, 20));
+  for (let i = 0; i < 12; i++) await day();
+  ok((await get('/api/state'))[1].done && await vers(2026) === 1 && await vers(2020) === 1, '先把 2020 到 2026 建完');
+
+  /* 更早的年份：2023 / 2022 / 2021 / 2020 各多一个版本，最新三年每天都看，更早的一天看一个 */
+  for (const y of [2023, 2022, 2021, 2020]) W.forum.boards['44'][YK + '=' + MID[y]].unshift(post(y, 2));
+  const olds = [];
+  for (let i = 0; i < 4; i++) { const a = await day(); olds.push(a.filter(x => ['30', '29', '28', '26'].includes(x)).join('+')); if (!['33', '32', '31'].every(x => a.includes(x))) olds.push('最新三年没看全：' + a); }
+  ok(olds.length === 4 && new Set(olds).size === 4 && olds.every(x => /^\d+$/.test(x)), '最新三年每天看，更早的一天轮一个：' + olds.join(' → '));
+  ok((await Promise.all([2023, 2022, 2021, 2020].map(vers))).every(n => n === 2), '2020 到 2023 年的片出了新版本，四天之内都收进来（以前永远不知道）');
+  I.clock.off -= DAY - 3600e3; asked = []; await I.call('/api/incremental'); I.clock.off += DAY - 3600e3;
+  ok(asked.includes('33') && !asked.some(x => ['30', '29', '28', '26'].includes(x)), '同一天再跑一次增量：更早的年份不再多看');
+
+  /* 一年里新帖太多，一次看不完：记住页码，第二天接着看（同一年） */
+  W.forum.perPage = 5;
+  for (let v = 3; v < 23; v++) W.forum.boards['44'][YK + '=30'].unshift(post(2023, v));
+  const pages = [];
+  W.forum.fail = (u) => { const q = u.searchParams; if (q.get(YK) === '30') pages.push(q.get('page') || '1'); return null; };
+  for (let i = 0; i < 6; i++) { await I.cron(); await I.settle(); I.clock.off += DAY; }
+  ok(await vers(2023) >= 16 && new Set(pages.slice(0, 5)).size === 5, `更早的一年多了 20 个新帖、一页 5 个：分两天看完（页码 ${pages.join(' ')}），一个不漏`);
+  const dt = (await get('/api/detail?id=2023&own=all'))[1]; ok(dt.movie && r2.json(NS + 'movies.json').m[2023][8] === 22, '2023 年那一部 22 个帖子都在');
+  W.forum.perPage = 20;
+
+  /* 更早的一年一下多了 26 部没见过的片，免费计划一次认不完：没轮到认的排进留底队列，之后的定时任务接着认，不等下次轮到 */
+  const HX = '甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳午未申酉戌亥天地玄黄';
+  for (let i = 0; i < 26; i++) {
+    W.tmdb.movie.push({ id: 5000 + i, title: '旧片' + HX[i], original_title: 'Old ' + i, release_date: '2021-05-01', poster_path: '/p.jpg', popularity: 9, vote_average: 7, vote_count: 100 });
+    W.forum.boards['44'][YK + '=28'].unshift({ tid: 700000 + i, title: `旧片${HX[i]}.Old.${i}.2021.1080p.WEB-DL.H265 9GB` });
+  }
+  const got = () => Object.keys(r2.json(NS + 'movies.json').m).filter(k => +k >= 5000 && +k < 5026).length;
+  let first = 0, waits = 0; for (let i = 0; i < 5; i++) { await day(); if (!first && got()) { first = got(); waits = (r2.json(NS + 'state.json').pend || {}).wait || 0; } }
+  ok(first > 0 && first < 26 && waits === 26 - first && got() === 26, `更早的一年多了 26 部没见过的片：当天认 ${first} 部、${waits} 部排队，之后几天全认完`);
+
+  /* 元旦：论坛还没开 2027 → 不猜编号，体检 1 月 15 日以前不吵、以后要人看 */
+  asked = []; W.forum.fail = (u) => { const q = u.searchParams; if (q.get('mod') === 'forumdisplay' && (q.has(YK) || q.has(TK))) asked.push(q.get(YK) || 'tv' + q.get(TK)); return null; };
+  const known = new Set([...Object.values(MID).map(String), ...Object.values(TID).map(x => 'tv' + x)]);
+  const year = async () => { const [, d] = await get('/api/diagnose'); return d.checks.find(c => c.id === 'idx.year'); };
+  to(Date.UTC(2027, 0, 5, 20)); await I.cron(); await I.settle();
+  let y1 = await year(); ok(y1.level === 'ok' && !y1.human && /还没开 2027 年（电影、剧集）/.test(y1.detail), '1 月 5 日论坛还没开 2027：体检不吵（' + y1.detail + '）');
+  const br = (await get('/api/build?year=2027'))[1];
+  to(Date.UTC(2027, 0, 20, 20)); await I.cron(); await I.settle();
+  y1 = await year(); ok(y1.level === 'fail' && !y1.auto && /年份/.test(y1.human) && /2027 年的新帖子收不进来/.test(y1.detail), '1 月 20 日还没有：体检不正常，写明要人做什么（' + y1.detail + '）');
+  ok(/未知年份 2027/.test(br.error || '') && asked.every(x => known.has(x)) && !r2.json(NS + 'state.json').years[2027], '没有编号的年份一次也不去要（论坛会回没筛选过的整版），也不留下空的一年');
+
+  /* 论坛开了 2027（编号不是顺着排的）：当天学到、当天就收，编号和年份都进 state */
+  W.forum.filters[44].ids[2027] = 41; W.forum.filters[2].ids[2027] = 27;
+  W.forum.boards['44'][YK + '=41'] = [post(2027, 2), post(2027, 1)];
+  W.forum.boards['2'][TK + '=27'] = [{ tid: 9601, title: '春日新剧[全8集][中文字幕].Spring.Show.S01.2027.2160p.WEB-DL.H265 30GB' }];
+  const y2 = await year(); ok(y2.level === 'fail' && /（剧集）/.test(y2.detail) && !/电影/.test(y2.detail), '体检那一页上已经看得到电影的 2027：只说剧集（' + y2.detail + '）');
+  await day(); await day();
+  const s27 = r2.json(NS + 'state.json');
+  ok(s27.yids && s27.yids[2027] === 41 && await vers(2027) === 2 && asked.every(x => known.has(x) || x === '41' || x === 'tv27'), '论坛一开 2027 就学到编号 41，2027 年的片收进来了');
+  ok(r2.json('idx/tv/state.json').yids[2027] === 27 && (await get('/api/link/versions?src=tv&id=12'))[0] === 200, '剧集版块的 2027（编号 27）也一样');
+  ok((await year()).level === 'ok', '学到以后体检这一项正常');
+  const cat = (await get('/api/catalog?year=2027&ystrict=1&own=all&min=0'))[1];
+  ok(cat.total === 1 && cat.years[0] === 2027, '目录筛 2027 年有片，回包带上年份给页面');
+
+  /* 被挤出前三的 2024 还会轮到；新的 isolate 从 state 里认得 2027；重算汇总、重建都不丢 */
+  W.forum.boards['44'][YK + '=31'].unshift(post(2024, 2));
+  I = H.isolate(env, W); I.clock.off = r2.clockOff = Date.UTC(2027, 0, 25, 20) - Date.now();
+  const st = (await get('/api/state'))[1]; ok(st.years[0].year === 2027 && st.years.length === 8 && st.done, '新的 isolate：/api/state 的年份从 2027 起');
+  for (let i = 0; i < 5; i++) await day();
+  ok(await vers(2024) === 2, '2024 被挤出最新三年以后还会轮到，新版本照样收');
+  for (let i = 0; i < 10; i++) if ((await get('/api/repair?do=resync'))[1].done) break;
+  verify(I.c, r2, W, '重算汇总之后 2027 年的片还在');
+  ok(r2.json(NS + 'movies.json').m[2027] && await vers(2027) === 2, '重算汇总不丢 2027 年');
+  await get('/api/repair?do=rebuildSource&sure=1');
+  ok(r2.json(NS + 'state.json').yids[2027] === 41, '重建本源索引：学到的编号留着');
+
+  /* 只信对得上的一排：有一年对不上、只有一年对得上、别的下拉框里的年份，都不学 */
+  const X = I.X || I.c, a = (y, id) => `<a href="forum.php?fid=44&amp;${YK}=${id}">${y}</a>`;
+  ok(X.yearsIn && JSON.stringify(X.yearsIn(a(2026, 33) + a(2025, 32) + a(2027, 41))) === '{"2027":41}', '认得出：两年对得上');
+  ok([a(2026, 33) + a(2027, 41), a(2026, 33) + a(2025, 32) + a(2024, 99) + a(2027, 41), a(2026, 33) + a(2025, 32) + a(2027, 33), '<option value="1">2027</option><option value="2">2026</option><option value="3">2025</option>', ''].every(h => X.yearsIn(h) === null), '对不上的不学：只有一年对得上、有一年编号变了、两年同一个编号、别的下拉框');
+  ok(JSON.stringify(X.yearsIn('<select><option value="0">不限</option></select><select name="s"><option value="41">2027年</option><option value="33" selected>2026年</option><option value="32">2025年</option></select>')) === '{"2027":41}', '下拉框写法也认');
+  /* 页面的年份条 */
+  const pg = fs.readFileSync(H.SRC_FILE, 'utf8'), cut = (n) => { const i = pg.indexOf('function ' + n + '('); return pg.slice(i, pg.indexOf('\n}\n', i) + 2); };
+  const P = vm.createContext({ S: { src: 'movie', year: '' }, SRCS: { movie: { years: [2026, 2025, 2024] } }, document: { el: { innerHTML: '' }, getElementById() { return this.el; } } });
+  vm.runInContext('function yearList(){ return SRCS[S.src].years; }' + cut('yearChips') + cut('moreYears'), P);
+  vm.runInContext('moreYears([{year:2027},{year:2026}]); moreYears([2027,2026]); moreYears(null);', P);
+  ok(P.SRCS.movie.years.join() === '2027,2026,2025,2024' && /data-y="2027"/.test(P.document.el.innerHTML), '页面：年份条多出 2027（只加一次）');
 }
 
 console.log('\n■ 页面里的脚本都能解析');

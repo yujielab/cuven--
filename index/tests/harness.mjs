@@ -234,11 +234,20 @@ function forumPage(W, u) {
     const ykey = [...q.keys()].find(k => k in board) || Object.keys(board).find(k => q.get(k.split('=')[0]) === k.split('=')[1]);
     let list = [];
     for (const k of Object.keys(board)) { const [kk, vv] = k.split('='); if (q.get(kk) === vv) list = board[k]; }
+    /* filters[fid] = { ykey, ids: { 2026: 33, … } }：列表页顶上那一排年份筛选（Discuz 分类信息的写法）。
+       请求的编号不在里面 → 回没筛选过的整版：真论坛可能就是这样，所以编号不能猜 */
+    const fl = F.filters && F.filters[fid];
+    let bar = '';
+    if (fl) {
+      const link = (id, text) => `<li><a href="forum.php?mod=forumdisplay&amp;fid=${fid}&amp;filter=sortid&amp;sortid=1&amp;searchsort=1&amp;${fl.ykey}=${id}&amp;diqu=all" class="xi2">${text}</a></li>`;
+      if (!Object.values(fl.ids).map(String).includes(String(q.get(fl.ykey)))) list = Object.values(board).flat();
+      bar = '<ul class="cl">' + link('all', '不限') + Object.entries(fl.ids).sort((a, b) => b[0] - a[0]).map(([y, id]) => link(id, y)).join('') + '</ul>' + (fl.html || '');
+    }
     const pg = Number(q.get('page') || 1);
     const per = F.perPage;
     const last = Math.max(1, Math.ceil(list.length / per));
     const rows = list.slice((pg - 1) * per, pg * per);
-    let html = '<div id="threadlist" class="th">forumdisplay';
+    let html = bar + '<div id="threadlist" class="th">forumdisplay';
     for (const r of rows) html += `<a href="${r.tid}_1.html" title="${r.title.replace(/"/g, '&quot;')}">x</a>\n`;
     html += `<a href="list_${fid}_${last}.html" class="last">... ${last}</a></div>`;
     void ykey;

@@ -111,7 +111,7 @@ try {
     const bk = await (await get('/api/repair?do=backup')).json();
     ok(bk.ok && bk.files === 3, '手动备份：' + (bk.msg || bk.error));
     const dg = await (await get('/api/diagnose')).json();
-    ok(dg.checks && !dg.checks.some(c => c.level === 'fail'), `体检：${dg.verdict}`);
+    ok(dg.checks && !dg.checks.some(c => c.level === 'fail' && c.id !== 'idx.year'), `体检：${dg.verdict}`);
     /* 极限模式：重置 2025 年，用页面里那一份调度代码（<turbo> 标记之间）在真 workerd 里重建 ——
        认定工的 Object.create(env)、POST 正文、并发的 /api/tm 都在真运行时里走一遍 */
     const rs = await (await get('/api/reset?year=2025')).json();
