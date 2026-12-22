@@ -8,7 +8,7 @@ import Translation
 // 短剧（用户要求 2026-12-15：「加入短剧支持 兼容 APIShort api」，用户说明有授权）。
 // 平台表、片单、搜索、分集、每集的地址都从账户服务来（security.cuven.us /v1/shorts…；APIShort 的密钥只在后端，
 // 只给控制台「直播 › 谁能看」里的账户）。一集给一串地址按顺序试：直连 → 转播（live.cuven.us）→ 次一档的直连。
-// 收藏、看到第几集第几秒存本机，也同步到云端（集合 shorts）。界面见 UI/ShortsViews.swift。
+// 收藏、看到第几集第几秒存本机，也同步到云端（集合 shorts，SavedSync.swift）。界面见 UI/ShortsViews.swift。
 
 struct ShortPlatform: Codable, Identifiable, Hashable, Sendable {
     struct Lang: Codable, Hashable, Sendable {
@@ -175,7 +175,7 @@ enum ShortSaved: String, Hashable, Sendable {
 
 @MainActor
 @Observable
-final class ShortsStore {
+final class ShortsStore: SavedLists {
     static let shared = ShortsStore()
 
     enum Access: Equatable { case unknown, allowed, denied }
@@ -201,9 +201,14 @@ final class ShortsStore {
     private(set) var history: [ShortRef] = []
 
     @ObservationIgnored private var loadedAt: Date?
-    @ObservationIgnored private var owner: String?
+    /// 收藏、看过的是谁的
+    @ObservationIgnored private(set) var owner: String?
     @ObservationIgnored private var prefsAt: Double = 0
-    @ObservationIgnored private var syncTask: Task<Void, Never>?
+    /// 上次和云端对齐时的样子（三方合并的底）；没对过、换了账户是 nil
+    @ObservationIgnored private var base: Base?
+    /// 正要写上去的那一份
+    @ObservationIgnored private var sent: Saved?
+    private let sync = SavedSync("shorts")
     @ObservationIgnored private var feedCache: [String: (at: Date, reply: FeedReply)] = [:]
     @ObservationIgnored private var homeCache: [String: (at: Date, home: ShortHome)] = [:]
     @ObservationIgnored private var episodeCache: [String: (at: Date, eps: ShortEpisodes)] = [:]
@@ -222,6 +227,39 @@ final class ShortsStore {
         var fav: [ShortRef]
         var hist: [ShortRef]
         var at: Double
+        /// 上次和云端对齐时的样子（旧版存的没有这一项）
+        var base: Base?
+    }
+
+    /// 云端那一份的样子（集合 shorts）。旧版 App 也读写它：格式别动，at 要比它手里那份晚它才认
+    private struct Saved: Codable {
+        var fav: [ShortRef]
+        var hist: [ShortRef]
+        var at: Double
+
+        init(fav: [ShortRef], hist: [ShortRef], at: Double) {
+            self.fav = fav
+            self.hist = hist
+            self.at = at
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            fav = try c.decodeIfPresent([ShortRef].self, forKey: .fav) ?? []
+            hist = try c.decodeIfPresent([ShortRef].self, forKey: .hist) ?? []
+            at = try c.decodeIfPresent(Double.self, forKey: .at) ?? 0
+        }
+    }
+
+    /// 对齐时的样子只记编号：收藏了哪几部、看过的每一部那时记的是几点看的（播放时每 10 秒存一次，名字、封面不用再存一遍）
+    private struct Base: Codable {
+        var fav: [String]
+        var hist: [String: Double]
+
+        init(_ s: Saved) {
+            fav = s.fav.map(\.id)
+            hist = Dictionary(s.hist.map { ($0.id, $0.at) }, uniquingKeysWith: { a, b in max(a, b) })
+        }
     }
 
     private struct UIPrefs: Codable {
@@ -269,6 +307,7 @@ final class ShortsStore {
             favorites = p.fav
             history = p.hist
             prefsAt = p.at
+            base = p.base
         }
         // 上次的平台表先摆出来（同一个账户的），后台再刷新
         if let url = Self.cacheURL, let d = try? Data(contentsOf: url), let r = try? JSONDecoder().decode(PlatformsReply.self, from: d),
@@ -276,6 +315,7 @@ final class ShortsStore {
             platforms = r.platforms
             access = .allowed
         }
+        sync.list = self
     }
 
     var platform: ShortPlatform? { platforms.first { $0.id == platformID } ?? platforms.first }
@@ -321,6 +361,8 @@ final class ShortsStore {
             favorites = []
             history = []
             prefsAt = 0
+            base = nil
+            sent = nil
             loadedAt = nil
             feedCache = [:]
             homeCache = [:]
@@ -330,15 +372,25 @@ final class ShortsStore {
             hotCache = nil
             savePrefs(push: false)
         }
-        if let t = loadedAt, Date().timeIntervalSince(t) < 6 * 3600, access != .unknown { return }
+        if let t = loadedAt, Date().timeIntervalSince(t) < 6 * 3600, access != .unknown {
+            // 平台表不用再取，收藏和看过的还是对一下（别的设备可能刚看过；上次没写上去的也在这时补）
+            sync.refresh()
+            return
+        }
         await refresh()
     }
 
     func refresh() async {
-        guard !loading, TokenBroker.stored() != nil else { return }
+        guard !loading, let uid = TokenBroker.stored()?.userId else { return }
         loading = true
         defer { loading = false }
-        switch await SecurityAPI.authed("GET", "/v1/shorts", timeout: 20) {
+        let reply = await SecurityAPI.authed("GET", "/v1/shorts", timeout: 20)
+        // 等回复的时候换了人登录：这份是给上一个人的，不要，替现在这个人重新取（另开一个任务：叫这里的页面可能已经不在了）
+        guard uid == TokenBroker.stored()?.userId else {
+            Task { await refreshIfNeeded() }
+            return
+        }
+        switch reply {
         case .success(let data):
             guard let r = try? JSONDecoder().decode(PlatformsReply.self, from: data) else {
                 failure = L("请稍后再试。")
@@ -356,7 +408,7 @@ final class ShortsStore {
                 saveUI()
             }
             if let url = Self.cacheURL { try? data.write(to: url, options: .atomic) }
-            await pullPrefs()
+            await sync.run().value
         case .failure(let f):
             if f.status == 403, f.code == "shorts_not_enabled" {
                 access = .denied
@@ -513,28 +565,66 @@ final class ShortsStore {
         savePrefs(push: true)
     }
 
+    /// 存本机，连同上次对齐时的样子（重启以后还认得出别处拿掉过什么）。push：过一会儿和云端对一次（SavedSync）
     private func savePrefs(push: Bool) {
         if push { prefsAt = Date().timeIntervalSince1970 * 1000 }
-        let p = Prefs(owner: owner, fav: favorites, hist: history, at: prefsAt)
+        let p = Prefs(owner: owner, fav: favorites, hist: history, at: prefsAt, base: base)
         if let d = try? JSONEncoder().encode(p) { UserDefaults.standard.set(d, forKey: Self.prefsKey) }
-        guard push else { return }
-        // 改完 2 秒没再改才往云端写一次（直接盖：一个人用，新的那份赢）
-        syncTask?.cancel()
-        let body = (try? JSONEncoder().encode(Prefs(owner: nil, fav: favorites, hist: history, at: prefsAt))) ?? Data("{}".utf8)
-        syncTask = Task {
-            try? await Task.sleep(for: .seconds(2))
-            guard !Task.isCancelled else { return }
-            _ = await CloudData.put("shorts", raw: body, base: .overwrite)
-        }
+        if push { sync.touch() }
     }
 
-    private func pullPrefs() async {
-        guard case .success(let doc) = await CloudData.get("shorts"), let v = doc.value,
-              let p = try? JSONDecoder().decode(Prefs.self, from: v), p.at > prefsAt else { return }
-        favorites = p.fav
-        history = p.hist
-        prefsAt = p.at
+    var syncs: Bool { access == .allowed }
+
+    func merge(cloud data: Data?) throws -> Data? {
+        let cloud = try data.map { try JSONDecoder().decode(Saved.self, from: $0) }
+        // 上次其实写上了、只是没收到回话：云端这份就是那时写的，拿它当底（不然这台后来取消的，会被当成别处新加的又放回来）
+        if let cloud, let sent, sent.at == cloud.at { base = Base(sent) }
+        // 云端还没有（第一次写、被清掉了）：不当成别处全取消了，本机的都留着
+        let old = cloud == nil ? nil : base
+        let there = cloud ?? Saved(fav: [], hist: [], at: 0)
+        let ids = SavedMerge.ids(favorites.map(\.id), base: old?.fav, cloud: there.fav.map(\.id), newer: prefsAt >= there.at)
+        // 同一部两边都有：取收藏得晚的那条，一样就用云端的（两台都各用各的，会你改一遍我改一遍）
+        let refs = Dictionary((favorites + there.fav).map { ($0.id, $0) }, uniquingKeysWith: { a, b in a.at > b.at ? a : b })
+        let fav = ids.compactMap { refs[$0] }
+        let hist = Self.mergeHistory(history, base: old?.hist ?? [:], cloud: there.hist)
+        if fav != favorites { favorites = fav }
+        if hist != history { history = hist }
+        base = cloud.map { Base($0) }
+        if fav == there.fav, hist == there.hist {
+            prefsAt = there.at
+            sent = nil
+        } else {
+            // 比云端那份晚，旧版 App 才认（几台设备的钟差一点也不怕）
+            prefsAt = max(Date().timeIntervalSince1970 * 1000, there.at + 1)
+            sent = Saved(fav: fav, hist: hist, at: prefsAt)
+        }
         savePrefs(push: false)
+        return try sent.map { try JSONEncoder().encode($0) }
+    }
+
+    func mergeSaved() {
+        base = sent.map { Base($0) }
+        sent = nil
+        savePrefs(push: false)
+    }
+
+    /// 看过的两边合成一份：同一部取看得晚的那条，最多 60 部。只有一边有的：上次对齐时两边都有，就是另一边移除了，
+    /// 那之后没再看过就跟着移除；对齐以后才看的留着
+    private static func mergeHistory(_ mine: [ShortRef], base: [String: Double], cloud: [ShortRef]) -> [ShortRef] {
+        let a = Dictionary(mine.map { ($0.id, $0) }, uniquingKeysWith: { x, _ in x })
+        let b = Dictionary(cloud.map { ($0.id, $0) }, uniquingKeysWith: { x, _ in x })
+        var all: [ShortRef] = []
+        for id in Set(a.keys).union(b.keys) {
+            if let x = a[id], let y = b[id] {
+                all.append(x.at > y.at ? x : y)
+            } else if let r = a[id] ?? b[id] {
+                // 时间是小数，来回一趟可能差一丁点：差 1 毫秒以内算没再看过
+                if let t = base[id], r.at <= t + 1 { continue }
+                all.append(r)
+            }
+        }
+        all.sort { $0.at != $1.at ? $0.at > $1.at : $0.id < $1.id }
+        return Array(all.prefix(60))
     }
 }
 

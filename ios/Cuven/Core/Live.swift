@@ -6,7 +6,7 @@ import Observation
 // 直播（用户要求 2026-12-15：「帮我在 Cuven Max 中添加 IPTV 源提供的节目或流媒体」「自研转播，支持尽可能多的 iptv」）。
 // 频道表从账户服务来（security.cuven.us /v1/live/channels，只给控制台里开通了直播的账户）；放的时候要一组转播地址
 // （/v1/live/play → https://live.cuven.us/v/<通行证>/index.m3u8，源站地址和账号都在后端）。
-// 一个台有几条流：第一条放不出来（出错、12 秒还没起来）就自动换下一条。收藏、最近看过存本机，也同步到云端（集合 live）。
+// 一个台有几条流：第一条放不出来（出错、12 秒还没起来）就自动换下一条。收藏、最近看过存本机，也同步到云端（集合 live，SavedSync.swift）。
 
 struct LiveChannel: Codable, Identifiable, Hashable, Sendable {
     let id: String
@@ -78,7 +78,7 @@ struct LiveWatchTarget: Hashable, Sendable {
 
 @MainActor
 @Observable
-final class LiveStore {
+final class LiveStore: SavedLists {
     static let shared = LiveStore()
 
     enum Access: Equatable { case unknown, allowed, denied }
@@ -95,8 +95,13 @@ final class LiveStore {
 
     @ObservationIgnored private var byID: [String: LiveChannel] = [:]
     @ObservationIgnored private var loadedAt: Date?
-    @ObservationIgnored private var owner: String?
-    @ObservationIgnored private var syncTask: Task<Void, Never>?
+    /// 收藏、最近看过是谁的
+    @ObservationIgnored private(set) var owner: String?
+    /// 上次和云端对齐时的样子（三方合并的底）；没对过、换了账户是 nil
+    @ObservationIgnored private var base: Saved?
+    /// 正要写上去的那一份
+    @ObservationIgnored private var sent: Saved?
+    private let sync = SavedSync("live")
 
     private static let prefsKey = "cuven_live_prefs"
     private static var cacheURL: URL? {
@@ -107,8 +112,30 @@ final class LiveStore {
         var owner: String?
         var fav: [String]
         var recent: [String]
-        /// 上次改的时间（毫秒）：和云端那份比，新的那份赢
+        /// 上次改的时间（毫秒）
         var at: Double
+        /// 上次和云端对齐时的样子（旧版存的没有这一项）
+        var base: Saved?
+    }
+
+    /// 云端那一份的样子（集合 live）。旧版 App 也读写它：格式别动，at 要比它手里那份晚它才认
+    private struct Saved: Codable {
+        var fav: [String]
+        var recent: [String]
+        var at: Double
+
+        init(fav: [String], recent: [String], at: Double) {
+            self.fav = fav
+            self.recent = recent
+            self.at = at
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            fav = try c.decodeIfPresent([String].self, forKey: .fav) ?? []
+            recent = try c.decodeIfPresent([String].self, forKey: .recent) ?? []
+            at = try c.decodeIfPresent(Double.self, forKey: .at) ?? 0
+        }
     }
 
     init() {
@@ -117,6 +144,7 @@ final class LiveStore {
             favorites = p.fav
             recents = p.recent
             prefsAt = p.at
+            base = p.base
         }
         // 上次的频道表先摆出来（同一个账户的），后台再刷新
         if let url = Self.cacheURL, let d = try? Data(contentsOf: url), let c = try? JSONDecoder().decode(LiveCatalog.self, from: d),
@@ -124,6 +152,7 @@ final class LiveStore {
             setChannels(c.channels)
             access = .allowed
         }
+        sync.list = self
     }
 
     @ObservationIgnored private var prefsAt: Double = 0
@@ -209,18 +238,30 @@ final class LiveStore {
             favorites = []
             recents = []
             prefsAt = 0
+            base = nil
+            sent = nil
             loadedAt = nil
             savePrefs(push: false)
         }
-        if let t = loadedAt, Date().timeIntervalSince(t) < 1800, access != .unknown { return }
+        if let t = loadedAt, Date().timeIntervalSince(t) < 1800, access != .unknown {
+            // 频道表不用再取，收藏和最近看过还是对一下（别的设备可能刚改过；上次没写上去的也在这时补）
+            sync.refresh()
+            return
+        }
         await refresh()
     }
 
     func refresh() async {
-        guard !loading, TokenBroker.stored() != nil else { return }
+        guard !loading, let uid = TokenBroker.stored()?.userId else { return }
         loading = true
         defer { loading = false }
-        switch await SecurityAPI.authed("GET", "/v1/live/channels", timeout: 40) {
+        let reply = await SecurityAPI.authed("GET", "/v1/live/channels", timeout: 40)
+        // 等回复的时候换了人登录：这份是给上一个人的，不要，替现在这个人重新取（另开一个任务：叫这里的页面可能已经不在了）
+        guard uid == TokenBroker.stored()?.userId else {
+            Task { await refreshIfNeeded() }
+            return
+        }
+        switch reply {
         case .success(let data):
             guard let c = try? JSONDecoder().decode(LiveCatalog.self, from: data) else {
                 failure = "请稍后再试。"
@@ -231,7 +272,7 @@ final class LiveStore {
             failure = nil
             loadedAt = Date()
             if let url = Self.cacheURL { try? data.write(to: url, options: .atomic) }
-            await pullPrefs()
+            await sync.run().value
         case .failure(let f):
             if f.status == 403, f.code == "live_not_enabled" {
                 access = .denied
@@ -278,29 +319,44 @@ final class LiveStore {
         savePrefs(push: true)
     }
 
+    /// 存本机，连同上次对齐时的样子（重启以后还认得出别处拿掉过什么）。push：是这台改的，过一会儿和云端对一次（SavedSync）
     private func savePrefs(push: Bool) {
         if push { prefsAt = Date().timeIntervalSince1970 * 1000 }
-        let p = Prefs(owner: owner, fav: favorites, recent: recents, at: prefsAt)
+        let p = Prefs(owner: owner, fav: favorites, recent: recents, at: prefsAt, base: base)
         if let d = try? JSONEncoder().encode(p) { UserDefaults.standard.set(d, forKey: Self.prefsKey) }
-        guard push else { return }
-        // 改完 2 秒没再改才往云端写一次（直接盖：一个人用，新的那份赢）
-        syncTask?.cancel()
-        let body = (try? JSONSerialization.data(withJSONObject: ["fav": favorites, "recent": recents, "at": prefsAt])) ?? Data("{}".utf8)
-        syncTask = Task {
-            try? await Task.sleep(for: .seconds(2))
-            guard !Task.isCancelled else { return }
-            _ = await CloudData.put("live", raw: body, base: .overwrite)
-        }
+        if push { sync.touch() }
     }
 
-    private func pullPrefs() async {
-        guard case .success(let doc) = await CloudData.get("live"), let v = doc.value,
-              let o = (try? JSONSerialization.jsonObject(with: v)) as? [String: Any] else { return }
-        let at = (o["at"] as? Double) ?? 0
-        guard at > prefsAt else { return }
-        favorites = o["fav"] as? [String] ?? []
-        recents = o["recent"] as? [String] ?? []
-        prefsAt = at
+    var syncs: Bool { access == .allowed }
+
+    func merge(cloud data: Data?) throws -> Data? {
+        let cloud = try data.map { try JSONDecoder().decode(Saved.self, from: $0) }
+        // 上次其实写上了、只是没收到回话：云端这份就是那时写的，拿它当底（不然这台后来取消的，会被当成别处新加的又放回来）
+        if let cloud, let sent, sent.at == cloud.at { base = sent }
+        // 云端还没有（第一次写、被清掉了）：不当成别处全取消了，本机的都留着
+        let old = cloud == nil ? nil : base
+        let there = cloud ?? Saved(fav: [], recent: [], at: 0)
+        let newer = prefsAt >= there.at
+        let fav = SavedMerge.ids(favorites, base: old?.fav, cloud: there.fav, newer: newer)
+        let seen = Array(SavedMerge.ids(recents, base: old?.recent, cloud: there.recent, newer: newer).prefix(30))
+        if fav != favorites { favorites = fav }
+        if seen != recents { recents = seen }
+        base = cloud
+        if fav == there.fav, seen == there.recent {
+            prefsAt = there.at
+            sent = nil
+        } else {
+            // 比云端那份晚，旧版 App 才认（几台设备的钟差一点也不怕）
+            prefsAt = max(Date().timeIntervalSince1970 * 1000, there.at + 1)
+            sent = Saved(fav: fav, recent: seen, at: prefsAt)
+        }
+        savePrefs(push: false)
+        return try sent.map { try JSONEncoder().encode($0) }
+    }
+
+    func mergeSaved() {
+        base = sent
+        sent = nil
         savePrefs(push: false)
     }
 }
