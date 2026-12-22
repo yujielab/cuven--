@@ -34,7 +34,8 @@ import simd
 //   和睁闭两路都给）；两只都睁开 0.25 秒换回中点；换的时候 0.12 秒滑过去。看平面画面时两只眼会一起告诉大脑「这是平的」，
 //   闭上一只、视点又对准那只眼，是手机屏幕上最强的立体感；
 // · 玻璃反光的光：ARKit 从脸上的明暗估房间里主光源的方向和亮度（换到屏幕坐标）；没有就按重力当成头顶的灯；
-// · 设备太热（thermalState 严重以上）先停，凉下来再开；退到后台系统会自己停摄像头。
+// · 设备热了：很热（thermalState 的 serious）降到 30 帧接着追，过热（critical）才停摄像头，凉下来再开（见 thermalChanged）；
+//   退到后台系统会自己停摄像头。
 //
 // iPhone Duo（用户提醒「注意 iPhone Duo 内外屏的摄像头位置」，照 Apple 的《Choosing a camera by the direction it faces》）：
 // · 两块屏各有一颗前置摄像头：外屏那颗在角上（侧边那一列顶上，一直露着）；内屏那颗藏在屏幕底下，开着时屏上出现一块
@@ -59,7 +60,34 @@ final class HeadTracker {
 
     enum Status: Equatable {
         case off, starting, calibrating, tracking, noFace, denied
-        case unavailable(String)
+        /// 停着，和为什么停着
+        case unavailable(Stop)
+
+        /// 停着时告诉人的话（没停着：nil）
+        var stopText: String? {
+            switch self {
+            case .denied: L("视差需要使用相机。请前往「设置」>「Cuven」打开「相机」。")
+            case .unavailable(let why): why.text
+            default: nil
+            }
+        }
+    }
+
+    /// 停着的原因。过热、被系统收回的，好了会自己接着追
+    enum Stop: Equatable {
+        case tooHot
+        /// 前置摄像头打不开
+        case noCamera
+        /// 前置摄像头被系统收回了（分屏、台前调度、通话）
+        case taken
+
+        var text: String {
+            switch self {
+            case .tooHot: L("设备温度过高，视差已暂停。温度降低后会自动恢复。")
+            case .noCamera: L("无法打开前置摄像头。")
+            case .taken: L("使用分屏浏览、台前调度或通话时，前置摄像头暂时不可用。恢复后会自动继续。")
+            }
+        }
     }
 
     /// 这会儿用的哪一路（设置里显示）
@@ -97,6 +125,11 @@ final class HeadTracker {
 
     /// 视线校准页在收样本：每一帧（追踪着、没眨眼）的视线特征交给它
     @ObservationIgnored var gazeSink: ((GazeFeature) -> Void)?
+    /// 收样本时当成眨眼丢掉了几帧（校准没成时写进日志，看得出是不是卡在这儿）
+    @ObservationIgnored var gazeBlinks = 0
+    /// 这个人的眼皮平时垂着多少（见 isBlink）
+    @ObservationIgnored private var lidRest = 0.0
+    @ObservationIgnored private var lidT = 0.0
     /// 单眼模式开着（ParallaxSettings.mono，视差那一页每一帧照设置给）
     @ObservationIgnored var monocularEnabled = true
     /// 单眼模式这会儿用的哪只眼：−1 左眼、1 右眼、0 两只眼的中点（提示用）
@@ -185,6 +218,8 @@ final class HeadTracker {
     @ObservationIgnored private var searchFrom: Double = 0
     @ObservationIgnored private var lastTurn: Double = 0
     @ObservationIgnored private var thermalObserver: NSObjectProtocol?
+    /// 过热停下、凉下来以后，等着重新打开
+    @ObservationIgnored private var coolDown: Task<Void, Never>?
     @ObservationIgnored private var deviceObserver: NSObjectProtocol?
 
     /// 一帧的视点：位置（x、y）、尺子（w：偏移按 w × span 一个单位）、远近（d：和正中时的比就是 distance）。
@@ -220,9 +255,16 @@ final class HeadTracker {
     /// 隔了这么久才又认到脸 = 找回来了：不跳，从画面现在的位置过渡到真的位置
     private static let regainGap = 0.25
 
-    private static var tooHot: Bool {
+    /// 很热：降帧率接着追
+    private static var hot: Bool {
         ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
     }
+
+    /// 过热：停下摄像头
+    private static var tooHot: Bool { ProcessInfo.processInfo.thermalState == .critical }
+
+    /// 过热停下、降下来以后再等这么久才重新打开：不在那条线上来回开关
+    private static let coolTime = 20.0
 
     /// 开（几个画面在用就开着，最后一个关掉才关摄像头）
     func start() {
@@ -270,6 +312,8 @@ final class HeadTracker {
         users = max(0, users - 1)
         guard users == 0 else { return }
         shutCamera()
+        coolDown?.cancel()
+        coolDown = nil
         motion.stopDeviceMotionUpdates()
         status = .off
         offset = .zero
@@ -321,7 +365,7 @@ final class HeadTracker {
     private func launch() {
         guard input == nil, users > 0 else { return }
         if Self.tooHot {
-            status = .unavailable("设备太热，视差先停了")
+            status = .unavailable(.tooHot)
             return
         }
         let gen = generation + 1
@@ -332,7 +376,7 @@ final class HeadTracker {
             }
         }
         if !arkitOff, HeadARSource.supported {
-            let s = HeadARSource(report: { face, t in
+            let s = HeadARSource(slow: Self.hot, report: { face, t in
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated { HeadTracker.shared.ingest(face, at: t, generation: gen) }
                 }
@@ -356,7 +400,7 @@ final class HeadTracker {
             }, paused: paused)
             begin(c, as: .vision, generation: gen)
         } catch {
-            status = .unavailable("前置摄像头打不开")
+            status = .unavailable(.noCamera)
         }
     }
 
@@ -415,7 +459,7 @@ final class HeadTracker {
     private func sourcePaused(_ on: Bool, generation gen: Int) {
         guard users > 0, input != nil, gen == generation else { return }
         if on {
-            status = .unavailable("前置摄像头暂时被系统收回（分屏、台前调度、通话时会这样），还回来就接着追")
+            status = .unavailable(.taken)
             resetWorld()
             offset = .zero
             distance = 1
@@ -430,15 +474,32 @@ final class HeadTracker {
         }
     }
 
+    /// 设备的温度换档了。苹果给 App 的说法：很热（serious）——帧率从 60 降到 30、少算；过热（critical）——能停就停下摄像头这些。
+    /// 以前很热就把摄像头关了，还一直挂着「温度过高」；可手机摸着不烫也会到这一档（用户反馈 2026-12-23，iPhone 13 Pro Max：
+    /// 「一直提示温度过高，但设备没有很明显的发热」），视差跟着停、视线也校准不了。现在很热时降到 30 帧接着追、什么也不说，过热才停
     private func thermalChanged() {
         guard users > 0 else { return }
+        Perf.log("parallax tracker: thermal \(ProcessInfo.processInfo.thermalState.rawValue), \(status)")
         if Self.tooHot {
+            coolDown?.cancel()
+            coolDown = nil
+            // 没给相机权限的本来就没开，那句话留着
+            guard status != .denied else { return }
             shutCamera()
-            status = .unavailable("设备太热，视差先停了")
-        } else if input == nil, case .unavailable = status {
-            neutral = nil
-            samples = []
-            launch()
+            status = .unavailable(.tooHot)
+            return
+        }
+        if Self.hot { input?.easeOff() }
+        guard input == nil, case .unavailable = status, coolDown == nil else { return }
+        coolDown = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(Self.coolTime))
+            guard !Task.isCancelled else { return }
+            let me = HeadTracker.shared
+            me.coolDown = nil
+            guard me.input == nil, case .unavailable = me.status else { return }
+            me.neutral = nil
+            me.samples = []
+            me.launch()
         }
     }
 
@@ -606,10 +667,11 @@ final class HeadTracker {
     }
 
     private func updateGaze(_ face: HeadFace, head: CGPoint, at t: Double) {
-        // 单眼模式时只看睁着的那只眼眨没眨（闭着的那只一直是「闭」）
-        var blinking = face.blink
-        if monoEye != 0, let l = face.lidL, let r = face.lidR { blinking = (monoEye == 1 ? r : l) > 0.55 }
-        guard let g = face.gaze, !blinking, g.x.isFinite, g.y.isFinite else { return }
+        guard !isBlink(face, at: t) else {
+            if gazeSink != nil { gazeBlinks += 1 }
+            return
+        }
+        guard let g = face.gaze, g.x.isFinite, g.y.isFinite else { return }
         let feature = GazeFeature(g0: g.x, g1: g.y, ex: Double(head.x), ey: Double(head.y))
         gazeSink?(feature)
         guard let model = gazeModel else { return }
@@ -625,6 +687,22 @@ final class HeadTracker {
         fixating = stillSince.map { t - $0 > 0.15 } ?? false
         gaze = CGPoint(x: x, y: y)
         gazeT = t
+    }
+
+    /// 这一帧是不是在眨眼。ARKit 给的「闭了多少」（0…1）因人而异：眼睛细的、拿得低往下看的，没眨也可能过半，
+    /// 按一条固定的线（0.55）整段都算眨眼，校准时一帧样本也收不到。所以跟这个人平时垂着多少比：多闭了三成以上才算
+    /// （平时睁得大的人还是 0.55 那条线）。单眼模式时只看睁着的那只（闭着的那只一直是「闭」）
+    private func isBlink(_ face: HeadFace, at t: Double) -> Bool {
+        guard source != .vision, let l = face.lidL, let r = face.lidR else {
+            if monoEye != 0, let l = face.lidL, let r = face.lidR { return (monoEye == 1 ? r : l) > 0.55 }
+            return face.blink
+        }
+        let lid = monoEye == 0 ? max(l, r) : (monoEye == 1 ? r : l)
+        // 睁得更大马上跟过去，垂下来慢慢跟（1.5 秒）：眨一下眼不会把「平时」带高
+        let dt = lidT > 0 ? min(0.2, max(0, t - lidT)) : 0
+        lidT = t
+        lidRest += (lid - lidRest) * (lid < lidRest ? 0.3 : 1 - exp(-dt / 1.5))
+        return lid > min(0.85, max(0.55, lidRest + 0.3))
     }
 
     // MARK: 陀螺仪
@@ -1128,6 +1206,8 @@ final class HeadCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
         let output = AVCaptureVideoDataOutput()
         output.alwaysDiscardsLateVideoFrames = true
         output.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange]
+        // 只取画面，不碰 App 的声音（放片子的那一类见 PlaybackAudio）
+        session.automaticallyConfiguresApplicationAudioSession = false
         session.beginConfiguration()
         session.sessionPreset = session.canSetSessionPreset(.vga640x480) ? .vga640x480 : .medium
         guard session.canAddInput(input), session.canAddOutput(output) else {

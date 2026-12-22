@@ -75,6 +75,7 @@ final class FeedbackCenter {
     /// 导航形态：Duo 侧边一列 / 底下横胶囊 / 系统标签栏
     @ObservationIgnored var layout = "standard"
     @ObservationIgnored private var observer: NSObjectProtocol?
+    @ObservationIgnored private var thermalObserver: NSObjectProtocol?
 
     static var shakeEnabled: Bool {
         UserDefaults.standard.object(forKey: shakeKey) as? Bool ?? true
@@ -85,6 +86,10 @@ final class FeedbackCenter {
         guard observer == nil else { return }
         observer = NotificationCenter.default.addObserver(forName: .cuvenDeviceShaken, object: nil, queue: .main) { _ in
             Task { @MainActor in FeedbackCenter.shared.shaken() }
+        }
+        // 设备的温度换档记一笔：报告里看得出什么时候热起来的、那会儿在做什么
+        thermalObserver = NotificationCenter.default.addObserver(forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { Perf.log("device thermal → \(FeedbackCenter.thermal(ProcessInfo.processInfo.thermalState))") }
         }
     }
 
@@ -203,6 +208,7 @@ final class FeedbackCenter {
                 "expensive": path?.expensive ?? false,
                 "constrained": path?.constrained ?? false
             ] as [String: Any],
+            "audio": PlaybackAudio.report(),
             "widget": [
                 "appGroups": WidgetStore.groupIDs,
                 "shelfKind": shelf?.kind.rawValue ?? "none",

@@ -783,6 +783,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     /// 点了就弹：系统播放器先出来（加载封面在上面），片源准备好再挂上
     private func presentPlayer(_ req: PlayRequest) {
         if controller?.presentingViewController != nil || inPiP { return }
+        PlaybackAudio.open("movie")
         let p = player ?? AVPlayer()
         p.automaticallyWaitsToMinimizeStalling = true
         p.allowsExternalPlayback = true
@@ -1044,6 +1045,9 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
             if !startedPlaying {
                 startedPlaying = true
                 plog("playing after \(Perf.ms(since: tapAt)) ms")
+                // 声音还是「影视」那一类吗（静音时也出声）；记一句，出了声音的问题看得出当时什么样
+                PlaybackAudio.check("playing")
+                plog("audio \(PlaybackAudio.summary)\(p.isMuted ? ", player muted" : "")")
                 reassertTracks(item, at: "playing")
                 PlayerLoadingOverlay.shared.finish()
             }
@@ -1778,9 +1782,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         mediaResets += 1
         plog("media services reset", error: true)
         let pos = capturePosition()
-        let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .moviePlayback)
-        try? session.setActive(true)
+        PlaybackAudio.restore()
+        try? AVAudioSession.sharedInstance().setActive(true)
         // 还在取这一集的片源（刚点播放、换集）：换好播放器就行，取到的片源挂到新的上面（不为上一集重接）
         guard observedItem != nil, let req = current else {
             rebuildPlayer()

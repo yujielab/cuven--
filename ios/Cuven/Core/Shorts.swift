@@ -862,6 +862,7 @@ final class ShortPlayback {
         }
         // 停着的时候这条流断了（在后台久了）：重新要地址，从停下的地方接着放
         if item.status == .failed { return retry() }
+        PlaybackAudio.open("short")
         player.playImmediately(atRate: store.speed)
         if item.status == .readyToPlay, loadProgress >= 1 {
             state = .playing
@@ -1248,6 +1249,7 @@ final class ShortPlayback {
         player.replaceCurrentItem(with: item)
         player.defaultRate = store.speed
         guard !userPaused else { return }
+        PlaybackAudio.open("short")
         player.playImmediately(atRate: store.speed)
         watch(i, mine)
     }

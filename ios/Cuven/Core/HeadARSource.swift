@@ -33,10 +33,13 @@ protocol HeadSource: AnyObject, Sendable {
     func setInterface(_ o: UIInterfaceOrientation)
     func start()
     func stop()
+    /// 设备很热：降到 30 帧接着追（摄像头 + Vision 那一路自己看温度，不用叫）
+    func easeOff()
 }
 
 extension HeadSource {
     func setInterface(_ o: UIInterfaceOrientation) {}
+    func easeOff() {}
 }
 
 final class HeadARSource: NSObject, ARSessionDelegate, HeadSource, @unchecked Sendable {
@@ -55,13 +58,16 @@ final class HeadARSource: NSObject, ARSessionDelegate, HeadSource, @unchecked Se
     private let report: @Sendable (HeadFace?, Double) -> Void
     private let failed: @Sendable (String) -> Void
     private let paused: @Sendable (Bool) -> Void
+    /// 降到 30 帧了没有。只降不升：换一次画面要断一下，凉一点就换回去会来回断（下次打开视差再按那时的温度来）
+    private let slow: OSAllocatedUnfairLock<Bool>
     /// 镜像自检的票数（只在 queue 上动）：> 3 翻，< −3 不翻；定下来以前不报
     private var mirrorVotes = 0
     private var mirrored = false
     private var decided = false
 
-    init(report: @escaping @Sendable (HeadFace?, Double) -> Void, failed: @escaping @Sendable (String) -> Void,
+    init(slow: Bool, report: @escaping @Sendable (HeadFace?, Double) -> Void, failed: @escaping @Sendable (String) -> Void,
          paused: @escaping @Sendable (Bool) -> Void) {
+        self.slow = OSAllocatedUnfairLock(initialState: slow)
         self.report = report
         self.failed = failed
         self.paused = paused
@@ -79,17 +85,35 @@ final class HeadARSource: NSObject, ARSessionDelegate, HeadSource, @unchecked Se
     }
 
     func start() {
+        session.run(configuration(), options: [.resetTracking, .removeExistingAnchors])
+    }
+
+    /// 换成 30 帧接着追：不重来，认着的脸、正中都留着
+    func easeOff() {
+        let already = slow.withLock { (on: inout Bool) -> Bool in
+            let was = on
+            on = true
+            return was
+        }
+        guard !already else { return }
+        let c = configuration()
+        // 这台机器没有更慢的一档：换了也白换
+        guard let now = session.configuration?.videoFormat.framesPerSecond, c.videoFormat.framesPerSecond < now else { return }
+        session.run(c)
+    }
+
+    private func configuration() -> ARFaceTrackingConfiguration {
         let c = ARFaceTrackingConfiguration()
         c.maximumNumberOfTrackedFaces = 1
         // 玻璃反光要房间主光源的方向（面部追踪按脸上的明暗估，给 ARDirectionalLightEstimate）
         c.isLightEstimationEnabled = true
-        // 能 60 帧就 60 帧，同样帧率里挑画面最小的（省电；人脸在近处，够用）
+        // 能 60 帧就 60 帧（设备很热时 30 帧），同样帧率里挑画面最小的（省电；人脸在近处，够用）
         let formats = ARFaceTrackingConfiguration.supportedVideoFormats
-        let fast = formats.filter { $0.framesPerSecond >= 60 }
-        if let f = (fast.isEmpty ? formats : fast).min(by: { $0.imageResolution.width < $1.imageResolution.width }) {
+        let wanted = slow.withLock { $0 } ? formats.filter { $0.framesPerSecond <= 30 } : formats.filter { $0.framesPerSecond >= 60 }
+        if let f = (wanted.isEmpty ? formats : wanted).min(by: { $0.imageResolution.width < $1.imageResolution.width }) {
             c.videoFormat = f
         }
-        session.run(c, options: [.resetTracking, .removeExistingAnchors])
+        return c
     }
 
     func stop() {

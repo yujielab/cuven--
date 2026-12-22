@@ -1493,7 +1493,7 @@
   "让 %@ 退出登录": "Sign Out %@",
   "议会": "Legislative",
   "设备温度过高，相机已暂停。": "The device is too hot. The camera has been paused.",
-  "设备温度过高，视差已暂停。": "The device is too hot. Optical Immersion is paused.",
+  "设备温度过高，视差已暂停。温度降低后会自动恢复。": "The device is too hot. Optical Immersion is paused and will resume when it cools down.",
   "设备过热": "Device Overheating",
   "设备降温中": "Device Cooling Down",
   "设备：温度 %@ · 低电量模式 %@": "Device: Temperature %@ · Low Power Mode %@",
