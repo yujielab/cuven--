@@ -234,6 +234,7 @@ enum RequestAPIError: LocalizedError {
 
 /// tj.cuven.us 的 App 接口
 enum RequestAPI {
+    static let host = "tj.cuven.us"
     static let base = "https://tj.cuven.us"
 
     private static let session: URLSession = {
@@ -256,6 +257,18 @@ enum RequestAPI {
     /// 用户名放进头里：头里只能放 ASCII，按 encodeURIComponent 编码（服务器那头解回来）
     private static func userHeader(_ user: String) -> String {
         user.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-_.!~*'()"))) ?? user
+    }
+
+    /// 「我的请求」、提交、凑批进度这几个接口要知道是谁：账户编号照旧放在 x-cuven-user 里，
+    /// 再带上登录的访问令牌（和 security.cuven.us 要登录的接口一样），服务器凭它核对真是这个账户，不是照着编号冒充的。
+    /// 令牌只给 tj.cuven.us 自己（走 https）；登录的不是这个账户（正在换账户）、一时换不到令牌（没网）就不带，请求照样发
+    private static func signed(_ url: URL, as user: String) async -> URLRequest {
+        var r = URLRequest(url: url)
+        r.setValue(userHeader(user), forHTTPHeaderField: "x-cuven-user")
+        guard url.scheme == "https", url.host() == host, TokenBroker.stored()?.userId == user,
+              case .success(let token) = await TokenBroker.shared.token() else { return r }
+        r.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        return r
     }
 
     private static func send<T: Decodable>(_ req: URLRequest) async throws -> T {
@@ -362,8 +375,7 @@ enum RequestAPI {
 
     /// 我的请求。带上次的 ETag：没变服务器回 304，这里回 items = nil（不用重新解码、不重画）
     static func mine(user: String, etag: String?) async throws -> (items: [RequestStatus]?, etag: String?) {
-        var r = URLRequest(url: url("/app/requests", []))
-        r.setValue(userHeader(user), forHTTPHeaderField: "x-cuven-user")
+        var r = await signed(url("/app/requests", []), as: user)
         if let etag { r.setValue(etag, forHTTPHeaderField: "If-None-Match") }
         let (data, resp) = try await session.data(for: r)
         UsageMeter.shared.add(data.count, to: .data)
@@ -406,10 +418,9 @@ enum RequestAPI {
     /// 请求中心按「确认」：一次提交整个请求篮（tj 2.6 的 /app/requests/batch）。
     /// 服务器还是老版本（没有这个接口，回 404）：退回一部一部提交（同时最多 4 个）
     static func createBatch(user: String, items: [RequestBasket.Item]) async throws -> BatchCreated {
-        var r = URLRequest(url: url("/app/requests/batch", []))
+        var r = await signed(url("/app/requests/batch", []), as: user)
         r.httpMethod = "POST"
         r.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        r.setValue(userHeader(user), forHTTPHeaderField: "x-cuven-user")
         r.timeoutInterval = 40
         let list: [[String: Any]] = items.map { i in
             var o: [String: Any] = ["src": i.kind.rawValue, "id": i.id, "title": i.title, "year": i.year]
@@ -458,8 +469,7 @@ enum RequestAPI {
 
     /// /app/flow：凑批的进度和正在跑的那一批（tj 2.6 起；老版本回 404 → nil）
     static func flow(user: String, etag: String?) async throws -> (info: RequestFlowInfo?, etag: String?, unchanged: Bool) {
-        var r = URLRequest(url: url("/app/flow", []))
-        r.setValue(userHeader(user), forHTTPHeaderField: "x-cuven-user")
+        var r = await signed(url("/app/flow", []), as: user)
         if let etag { r.setValue(etag, forHTTPHeaderField: "If-None-Match") }
         let (data, resp) = try await session.data(for: r)
         UsageMeter.shared.add(data.count, to: .data)
@@ -473,10 +483,9 @@ enum RequestAPI {
     }
 
     static func create(user: String, title: CatalogTitle, season: Int) async throws -> RequestStatus {
-        var r = URLRequest(url: url("/app/requests", []))
+        var r = await signed(url("/app/requests", []), as: user)
         r.httpMethod = "POST"
         r.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        r.setValue(userHeader(user), forHTTPHeaderField: "x-cuven-user")
         var body: [String: Any] = ["src": title.kind.rawValue, "id": title.id]
         if title.kind == .tv { body["season"] = season }
         r.httpBody = try JSONSerialization.data(withJSONObject: body)
