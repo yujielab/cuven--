@@ -13188,6 +13188,7 @@ const playProgress = (() => {
       write(keep);
     },
     remove(path) { const d = read(); if (d[path]) { delete d[path]; write(d); } },
+    all: read,
     ratio(path) { const p = read()[path]; return p && p.dur > 0 ? Math.min(1, p.pos / p.dur) : 0; },
   };
 })();
@@ -16643,19 +16644,32 @@ const tvProgress = (() => {
   const KEY = 'tv_progress_v1';
   const read = () => { try { return JSON.parse(localStorage.getItem(KEY) || '{}') || {}; } catch (_) { return {}; } };
   const write = d => { try { localStorage.setItem(KEY, JSON.stringify(d)); } catch (_) {} };
+  const seenOf = r => (r && Array.isArray(r.seen) ? r.seen : []);
   return {
     get(id) { return read()[id] || null; },
+    all: read,
+    /* 开始放这一集。seen（看完的集）以前在这里就记，点开看两秒也算「已看」、下次直接跳到下一集；
+       现在看到片尾才记（finish）。fin：最近放的这一集看完了没有；没有这个字段的是以前留下的老记录 */
     mark(id, ep, name) {
       if (!id) return;
       const d = read();
-      const cur = d[id] || { seen: [] };
-      const seen = Array.isArray(cur.seen) ? cur.seen : [];
-      if (ep && !seen.includes(ep)) seen.push(ep);
-      d[id] = { ep: ep || cur.ep || 0, name: name || cur.name || '', ts: Date.now(), seen: seen.slice(-400) };
+      const cur = d[id] || {};
+      d[id] = { ep: ep || cur.ep || 0, name: name || cur.name || '', ts: Date.now(), seen: seenOf(cur), fin: ep ? 0 : cur.fin };
       /* 只留最近看的 60 部，别让这个键无限长 */
       const keys = Object.keys(d).sort((a, b) => (d[b].ts || 0) - (d[a].ts || 0)).slice(0, 60);
       const keep = {}; keys.forEach(k => keep[k] = d[k]);
       write(keep);
+    },
+    /* 这一集看到片尾了。自动接下一集时先 mark(下一集)、再轮到这里收尾上一集 —— 别把下一集也记成看完 */
+    finish(id, ep) {
+      const d = read(), cur = d[id];
+      if (!cur || !ep) return;
+      const seen = seenOf(cur), last = cur.ep === ep;
+      if (seen.includes(ep) && (!last || cur.fin === 1)) return;                /* 片尾那一段每 5 秒来一次：记过了就不再写 */
+      if (!seen.includes(ep)) seen.push(ep);
+      cur.seen = seen.slice(-400);
+      if (last) cur.fin = 1;
+      write(d);
     },
   };
 })();
@@ -17187,14 +17201,28 @@ function tvEpTitle(ep) {
   return ep.epTitle ? base + ' · ' + ep.epTitle : base;
 }
 
-/* 下一集 = 看过的最大集号 + 1，没看过就是第一集 */
+/* 看完了的是哪几集（文件路径）。存着位置的看位置：过了九成才算（和 App 同一条线）；没存位置的 ——
+   看到片尾那一刻清掉了，或者才看了十几秒 —— 看 tvProgress 记没记「看完」。最近那一集是老记录（没有 fin）时
+   分不清是哪一种，照以前的规矩算看完 */
+function tvDone(id, eps) {
+  const pr = tvProgress.get(id), seen = pr && Array.isArray(pr.seen) ? pr.seen : [], at = playProgress.all(), out = new Set();
+  for (const e of eps) {
+    const p = at[e.path], r = p && p.dur > 0 ? p.pos / p.dur : 0;
+    if (r > 0 ? r >= 0.9 : pr && pr.ep === e.ep ? pr.fin !== 0 : seen.includes(e.ep)) out.add(e.path);
+  }
+  return out;
+}
+
+/* 接着看哪一集：上次那一集没看完就还是它，看完了才是集号更大的下一集，没看过就是第一集。
+   以前一开始放就算看过、直接取下一集 —— 看到一半退出来，按「继续看」就把剩下那半集跳过去了 */
 function tvNextEp(id, eps) {
   const pr = tvProgress.get(id);
   if (!pr || !pr.ep) return { ep: eps[0], resume: false };
+  const same = eps.find(e => e.ep === pr.ep);
+  if (same && !tvDone(id, [same]).size) return { ep: same, resume: false };
   const next = eps.find(e => e.ep > pr.ep);
   if (next) return { ep: next, resume: false };
-  const same = eps.find(e => e.ep === pr.ep) || eps[eps.length - 1];
-  return { ep: same, resume: true };
+  return { ep: same || eps[eps.length - 1], resume: true };
 }
 
 function tvPlayEp(seriesId, ep, eps) {
@@ -17271,8 +17299,7 @@ function tvSeasonsOf(s) {
 }
 
 /* m = TMDB 该集元数据（第二波才有）。没有它时用文件名那一份，尺寸不变 */
-function tvEpTileInner(e, s, pr, m) {
-  const seen = pr && Array.isArray(pr.seen) && pr.seen.includes(e.ep);
+function tvEpTileInner(e, s, seen, m) {
   const title = (m && m.name) || e.epTitle || ('第 ' + e.ep + ' 集');
   const desc = (m && m.overview) || '';
   const still = (m && m.still) || '';
@@ -17298,16 +17325,16 @@ function tvEpTileInner(e, s, pr, m) {
 
 function tvEpisodeGalleryHTML(s, eps, seasons) {
   if (!eps || !eps.length) return '';
-  const pr = tvProgress.get(s.id);
+  const done = tvDone(s.id, eps);
   const seasonBtn = (seasons && seasons.length > 1)
     ? '<button class="stills-header-action" id="tvSeasonBtn" type="button">' + esc(s.seasonLabel || '选择季') +
       '<i class="ph ph-caret-right" aria-hidden="true"></i></button>'
     : '';
   const tiles = eps.map((e, i) =>
-    '<li class="stills-tile stills-gallery-item ep-tile' + (pr && Array.isArray(pr.seen) && pr.seen.includes(e.ep) ? ' done' : '') + '"' +
+    '<li class="stills-tile stills-gallery-item ep-tile' + (done.has(e.path) ? ' done' : '') + '"' +
       ' role="listitem" data-staggered-item style="--stagger-index: ' + i + ';"' +
       ' data-ep-path="' + esc(e.path) + '" data-ep="' + e.ep + '">' +
-      tvEpTileInner(e, s, pr, null) +
+      tvEpTileInner(e, s, done.has(e.path), null) +
     '</li>').join('');
   return '<div class="stills-section ep-section">' +
       '<div class="stills-section-header"><h3>剧集 · ' + esc(tvCountLabel(s)) + '</h3>' + seasonBtn + '</div>' +
@@ -17367,10 +17394,17 @@ function tvBindEpisodeTiles(scope, s, eps) {
     if (!tile) return;
     const ep = eps.find(x => x.path === tile.dataset.epPath);
     if (!ep) return;
-    tile.classList.add('done');
-    const badge = tile.querySelector('.ep-badge');
-    if (badge && badge.textContent.indexOf('已看') < 0) badge.textContent += ' · 已看';
-    tvPlayEp(s.id, ep, eps);
+    tvPlayEp(s.id, ep, eps);                      /* 「已看」等看到片尾再标（tvPaintSeen） */
+  });
+}
+
+/* 播放器开合以后，分集卡上的「已看」照现在的记录重写一遍 */
+function tvPaintSeen(scope, s, eps) {
+  const done = tvDone(s.id, eps);
+  scope.querySelectorAll('.ep-tile').forEach(tile => {
+    const on = done.has(tile.dataset.epPath), badge = tile.querySelector('.ep-badge');
+    tile.classList.toggle('done', on);
+    if (badge) badge.textContent = '第 ' + tile.dataset.ep + ' 集' + (on ? ' · 已看' : '');
   });
 }
 
@@ -17399,12 +17433,12 @@ async function tvFillEpisodeTiles(scope, s, art, eps, alive) {
   const list = (d && d.episodes) || [];
   if (!list.length) return;
   const by = {}; list.forEach(x => { by[x.ep] = x; });
-  const pr = tvProgress.get(s.id);
+  const done = tvDone(s.id, eps);
   scope.querySelectorAll('.ep-tile').forEach(tile => {
     const m = by[Number(tile.dataset.ep)];
     const e = eps.find(x => x.path === tile.dataset.epPath);
     if (!m || !e) return;
-    tile.innerHTML = tvEpTileInner(e, s, pr, m);
+    tile.innerHTML = tvEpTileInner(e, s, done.has(e.path), m);
     tvHydrateTile(tile);
   });
   tvEpClampCheck(scope);        /* 剧情是这一波才到的，量要在换装之后 */
@@ -20118,16 +20152,17 @@ async function openDetail(path, name, opts) {
 
   /* 剧集的「播放」指向下一集：没看过是第 1 集，看过就接着往下。
      「更多」也跟着指向那一集 —— 对着一个目录开文件菜单没有意义 */
-  const nextEp = (series && episodes.length) ? tvNextEp(series.id, episodes) : null;
-  const playTarget = nextEp ? { path: nextEp.ep.path, name: nextEp.ep.name } : { path, name };
+  let nextEp = (series && episodes.length) ? tvNextEp(series.id, episodes) : null;
+  let playTarget = nextEp ? { path: nextEp.ep.path, name: nextEp.ep.name } : { path, name };
   /* 起播提速：详情页一打开就把签名、HLS 索引取好，点「播放」时不用再等这两步 */
   try { Player.prewarm(playTarget.path, playTarget.name); } catch (_) {}
-  const playLabel = !series
+  const playText = () => !series
     ? '立即播放'
     : (!nextEp ? '暂无可播放文件'
       : (tvProgress.get(series.id)
           ? (nextEp.resume ? '重看第 ' + nextEp.ep.ep + ' 集' : '继续看第 ' + nextEp.ep.ep + ' 集')
           : '播放第 ' + (nextEp.ep.ep || 1) + ' 集'));
+  const playLabel = playText();
 
   
   
@@ -20289,9 +20324,29 @@ async function openDetail(path, name, opts) {
       }
     };
   }
-  $('detailPlay').onclick = () => { if (series) { if (nextEp) tvPlayEp(series.id, nextEp.ep, episodes); } else playVideo(path, name, { title: fileTitle }); };
-  $('detailMore').onclick = () => openSheetForFile(playTarget.path, playTarget.name);
-  $('detailNavMore').onclick = () => openSheetForFile(playTarget.path, playTarget.name);
+  /* 该放哪一集现算：连着看了几集再退出来，底下还是这一页。以前只在打开时算一次，按钮还指着最早那一集，
+     按下去从头重放，看到第几集也被改了回去 */
+  const syncEp = () => {
+    nextEp = tvNextEp(series.id, episodes);
+    playTarget = { path: nextEp.ep.path, name: nextEp.ep.name };
+    const label = content.querySelector('#detailPlay span');
+    if (label) label.textContent = playText();
+    tvPaintSeen(content, series, episodes);
+  };
+  const playNext = () => { syncEp(); tvPlayEp(series.id, nextEp.ep, episodes); };
+  $('detailPlay').onclick = () => { if (series) { if (nextEp) playNext(); } else playVideo(path, name, { title: fileTitle }); };
+  /* 剧集的「更多 → 播放」和大按钮是同一件事（以前当成一部电影放：不记看到第几集，放完也不接下一集） */
+  const openMore = () => openSheetForFile(playTarget.path, playTarget.name, nextEp ? playNext : null);
+  $('detailMore').onclick = openMore;
+  $('detailNavMore').onclick = openMore;
+  if (nextEp) {
+    const onPlayer = () => {
+      if (state.detailReq !== myReq) { window.removeEventListener('cuven:player', onPlayer); return; }
+      syncEp();
+      if (!Player.isOpen()) { try { Player.prewarm(playTarget.path, playTarget.name); } catch (_) {} }
+    };
+    window.addEventListener('cuven:player', onPlayer);
+  }
 
   const logoImg = $('detailLogoImg');
   if (logoImg) {
@@ -21423,12 +21478,13 @@ document.addEventListener('DOMContentLoaded', () => {
 })();
 
 
-function openSheetForFile(path, name) {
-  state.selectedFile = { path, name };
+/* play：不当成一部电影单独放的（剧集的那一集），给出怎么放 */
+function openSheetForFile(path, name, play) {
+  state.selectedFile = { path, name, play };
   const title = showTitle(name);
   $('sheetBody').innerHTML = '<div class="sheet-title">' + esc(title || name) + '</div>' +
     
-    '<button class="sheet-btn" onclick="playVideo(state.selectedFile.path, state.selectedFile.name)"><div class="si" style="color:var(--orange)"><i class="ph-fill ph-play-circle"></i></div><div><div class="sl">播放</div><div class="sd">' + (Player.appleHls ? '站内播放 · 杜比视界 · HDR · 多音轨字幕' : '站内播放') + '</div></div></button>';
+    '<button class="sheet-btn" onclick="(state.selectedFile.play || playVideo)(state.selectedFile.path, state.selectedFile.name)"><div class="si" style="color:var(--orange)"><i class="ph-fill ph-play-circle"></i></div><div><div class="sl">播放</div><div class="sd">' + (Player.appleHls ? '站内播放 · 杜比视界 · HDR · 多音轨字幕' : '站内播放') + '</div></div></button>';
   openSheet();
 }
 function openSheet() {
@@ -22388,7 +22444,8 @@ const Player = (() => {
     if (!(d > 0) || !isFinite(d) || !cur.playedOnce) return;
     if (t >= d - Math.max(30, d * 0.04)) {
       playProgress.remove(cur.path);
-      if (!cur.series) continueWatching.remove(cur.path);
+      if (cur.series) tvProgress.finish(cur.series.id, cur.ep && cur.ep.ep);
+      else continueWatching.remove(cur.path);
       return;
     }
     if (t > 15) playProgress.set(cur.path, t, d);
