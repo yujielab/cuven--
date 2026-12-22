@@ -82,12 +82,12 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 
 | 组件 | 仓库里的版本 | 跑在哪 |
 | --- | --- | --- |
-| Stream Worker `Stream_v25.js` | v25.41 | stream.cuven.online 上线的就是这一版（Cloudflare 里的 Worker 名是 `muddy-math-2343`）；edge1 / edge2.cuven.online 经 Cloudflare for SaaS 路由到同一个 Worker |
+| Stream Worker `Stream_v25.js` | v25.42 | stream.cuven.online 上线的就是这一版（Cloudflare 里的 Worker 名是 `muddy-math-2343`）；edge1 / edge2.cuven.online 经 Cloudflare for SaaS 路由到同一个 Worker |
 | 网页版 `web/` | 没有单独的版本号，以 `main` 为准 | tv.cuven.us，Worker `cuven-tv`，用 `tools/tv-deploy/deploy.py` 发布 |
 | iOS「Cuven max」`ios/` | 1.0（`MARKETING_VERSION`），构建号 = `ios.yml` 的运行号 | 未签名 IPA：`refs/ci/ios-ipa/<分支>`；`main` 上的构建另发 Release「ios-latest」 |
 | Windows `windows/` | 1.0.0 | Release「windows-latest」；每次 CI 的包在 `refs/ci/windows/<分支>` |
 | 索引库 `index/` | v7.7 | lb.cuven.us（Worker `morning-mode-3846`） |
-| 请求添加 `request/` | 3.5.16 | tj.cuven.us（Worker `tj`，自带一个 D1） |
+| 请求添加 `request/` | 3.5.17 | tj.cuven.us（Worker `tj`，自带一个 D1） |
 | 传输 `transfer/` | 936 | transfer.cuven.us（单文件；912 起可绑 KV `CFG` 让控制台改设置），加上 VPS 上的 rclone rcd |
 | 转码 `audio-tx/` | FFmpeg 6.1.1 精简 WASM；2026-12-22 起大得离谱的请求不做 | Worker `cuven-audio-tx`（audio.cuven.us 或 Service Binding），可选 |
 | 光学配对 `pairing/` | CPC 规范第 2 版 | 显示端 `web/pair.js`、iOS、Windows；后端 security.cuven.us `/v1/pair/*` |
@@ -415,7 +415,8 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 - **v25.36**（独立复核查出、同一天补上）：整个团队的令牌认得出来了（Dropbox 的原话前面带着接口名，以前只看前 100 个字，正好切掉了要认的那几个字）；
   存号的那份读不出来、写不进去就报错，不再当成「一个号都没有」写回去（改之前那一份另存 `lib-accounts.prev.json`）；
   删 `/auto` 里的，哪个号没答上来就不删；以前送达过的号被停了、授权没了，不挡着新片和还原；片子从 `/auto` 挪走以后，老路径照 id 放得出来。
-- **v25.41**：片库里有、App 里却看不到的 17 部电影和 9 季剧集认出来了（TMDB 上认不出的，App 不显示）。文件名写成「原名 AKA 英文名」的两个名字都搜；年份写了两遍、片名和规格词同名（《Opus》）、导演剪辑版、「某某 1」也认得。文件名帮不上忙的，照文件核对过片长和音轨以后写在 `NAME_FIX` 里。App（build 961 起）每 7 天在后台把资料核对一遍，改认过的才会换过来。
+- **v25.42**：照片长（文件的和 TMDB 的）、集数把请求来的片子全对了一遍，又有 6 部要的和下来的不是同一部，照真的那一部认：《电锯人》第 1 季标成了「总集篇」，真人版《凡人修仙传》标成了动画，《龙之家族》第 3 季标成了幕后特辑。
+- **v25.41**：片库里有、App 里却看不到的 13 部电影和 8 季剧集认出来了（TMDB 上认不出的，App 不显示）。文件名写成「原名 AKA 英文名」的两个名字都搜；年份写了两遍、片名和规格词同名（《Opus》）、导演剪辑版、「某某 1」也认得。文件名帮不上忙的，照文件核对过片长和音轨以后写在 `NAME_FIX` 里。App（build 961 起）每 7 天在后台把资料核对一遍，改认过的才会换过来。
 - **v25.40**：以前下错的 5 部照真的那一部认。论坛的帖子挂错了种子，要的是一部、下来的是另一部：点《末世行者》放出来的是《白雪公主》，标着《古战场传奇》第 2 季的其实是《师兄啊师兄》169 集。文件都是好的，不改名、不删；当初要的那 5 部算没有，能重新请求。对照表在 `AUTO_TAG_FIX`；请求添加 3.5.14 起传之前就认得出来，不会再有新的。
 - **v25.39**：在线字幕登录被拒过一次、后来登上了的，自检页不再过了几个小时还写「被拒」。以前后台会照着发信，叫人去改 OpenSubtitles 的密码。
 - **v25.38**：网页「即将加入 › 加入时邮件提醒我」又存得下了。v25.34 收紧编号时漏了网页发的 `np-<TMDB 编号>`，全被拒收。

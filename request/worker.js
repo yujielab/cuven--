@@ -1,5 +1,8 @@
 /**
- * Cuven 请求添加 Worker（tj.cuven.us）v3.5.16
+ * Cuven 请求添加 Worker（tj.cuven.us）v3.5.17
+ *
+ * v3.5.17 每小时那次整理又能做完了：里面有一句查询的 LIKE 太长（D1 最多 50 个字节），线上每次都停在那一步，
+ *   该放回去再来一次的 4 条（#50、#51、#52、#149）没放，后面的几步（片库里已经有了的收尾、账户没了的）也都没轮到
  *
  * v3.5.16 刚传完就换了 Dropbox 的：片库在原来那个号里列得出来就算到了，不从 PikPak 再传一遍（以前一批能白传几百 GB）
  *
@@ -509,7 +512,7 @@
  * 控制面板接口（x-admin-key: ADMIN_KEY）：/admin/api/state · cfg · pk · links · req · add · tick
  */
 
-const VER = 'tj 3.5.16';
+const VER = 'tj 3.5.17';
 const MIN = 60000, HOUR = 3600000, DAY = 86400000;
 const LIMIT = {
   userActive: 50,         // 一个用户同时进行中的请求（2.6：请求中心一次能提交 50 部）
@@ -2450,7 +2453,8 @@ async function tidyFailed(c){
      · 12-03 论坛登录坏了，索引库（v7.2 以前）把游客看到的帖子都当成「没有种子附件」，几分钟里把所有规格烧光 */
   if (!(await kvGet(c.env, 'ext:log'))){
     const OLD = '：下下来的不是视频文件', NONE = '：该帖没有种子附件，也没有磁力链接';
-    const said = (await d.prepare("SELECT rid, msg FROM tj_log WHERE msg LIKE '放弃 %" + OLD + "' OR msg LIKE '推不了 %" + NONE + "' AND at < ?").bind(Date.UTC(2026, 11, 10)).all()).results || [];
+    /* 3.5.17：D1 的 LIKE 最多 50 个字节（一个汉字 3 个），后半句写进 LIKE 里线上会报错、这一整步就停在这儿 → 只比开头，后半句用 instr */
+    const said = (await d.prepare("SELECT rid, msg FROM tj_log WHERE (msg LIKE '放弃 %' AND instr(msg, ?) > 0) OR (msg LIKE '推不了 %' AND instr(msg, ?) > 0 AND at < ?)").bind(OLD, NONE, Date.UTC(2026, 11, 10)).all()).results || [];
     for (const r of rows.filter(r => r.d.code === 'nores' && said.some(x => x.rid === r.id))){
       const has = (m) => said.some(x => x.rid === r.id && x.msg === m);
       const back = (r.d.vers || []).filter(v => (r.d.tried || []).includes(v.tid) && (has('放弃 ' + v.t + OLD) || has('推不了 ' + v.t + NONE))).map(v => v.tid);

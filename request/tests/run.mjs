@@ -24,10 +24,12 @@ Date.now = () => realNow() + OFF;
 const advance = (ms) => { OFF += ms; };
 
 /* ── D1 ── */
+/** 线上的 D1：LIKE / GLOB 一个模式最多 50 个字节，超了就报错（本地的 SQLite 是 5 万）。照线上的来：3.5.15 有一句写长了，本地全过、线上每次都停在那儿 */
+const d1Like = (sql) => { for (const m of String(sql).matchAll(/\b(?:LIKE|GLOB)\s+'((?:[^']|'')*)'/gi)) if (Buffer.byteLength(m[1]) > 50) throw new Error('D1_ERROR: LIKE or GLOB pattern too complex: SQLITE_ERROR'); };
 class D1 {
   constructor(){ this.db = new DatabaseSync(':memory:'); }
   prepare(sql){
-    const db = this.db;
+    const db = this.db; d1Like(sql);
     const st = { args: [],
       bind(...a){ st.args = a; return st; },
       async first(){ return db.prepare(sql).get(...st.args) ?? null; },
@@ -359,7 +361,7 @@ env.DB.db.exec("CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT)");
 env.DB.db.exec("INSERT INTO kv (k, v) VALUES ('theirs', 'keep me')");
 env.DB.db.exec("CREATE TABLE log (id INTEGER PRIMARY KEY, line TEXT)");
 env.DB.db.exec("CREATE TABLE tj_kv (k TEXT PRIMARY KEY, v TEXT)");
-const worker = (await import(pathToFileURL(path.join(HERE, '..', 'worker.js')).href)).default;
+const worker = (await import(pathToFileURL(process.env.TJ_WORKER || path.join(HERE, '..', 'worker.js')).href)).default;
 const call = async (method, p, { body, user, admin, headers } = {}) => {
   const h = { 'content-type': 'application/json', ...headers };
   if (user) h['x-cuven-user'] = encodeURIComponent(user);
@@ -3250,7 +3252,7 @@ env.DB.prepare = prepSt;
   };
   const [, vj] = await call('GET', '/version');
   /* 2.9 改了：VER 是 tj 2.9；3.0 又改成 tj 3.0（下面几条都按 vj.ver 比，部署前的 tj 2.8 缓存照旧不用） */
-  ok(vj && vj.ver === 'tj 3.5.16', 'VER 是 tj 3.5.16', vj);
+  ok(vj && vj.ver === 'tj 3.5.17', 'VER 是 tj 3.5.17', vj);
 
   /* 部署之前（tj 2.8）这一个小时里缓存下的：目录页一格一份（宽的、还新鲜）、默认参数拼好的回包。key 和 2.8 算出来的一模一样。
      影片库已经是认 ystrict 的（strict = true）= README 写的顺序：先影片库 v7.3、再 tj 2.8.1 */
