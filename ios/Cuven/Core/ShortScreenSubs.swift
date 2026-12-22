@@ -233,7 +233,11 @@ final class ShortScreenSubs {
     private func scan(_ playback: ShortPlayback) async {
         guard !done else { return }
         let main = playback.player.currentTime().seconds
-        guard main.isFinite, playback.state == .playing || playback.state == .loading else { return }
+        guard main.isFinite, playback.state == .playing || playback.state == .loading else {
+            // 停着（人按的、系统停的、放完了）：预读也停下，不自己往前跑到片尾；接着放时 steer 再把它带起来
+            if reader.rate != 0 { reader.pause() }
+            return
+        }
         // 拖了进度条（往回拖、往前跳）：时间轴留着，从新位置接着认
         if main < lastMain - 1 || main > lastMain + 4 {
             if let i = open { timeline[i].end = timeline[i].end ?? lastMain }

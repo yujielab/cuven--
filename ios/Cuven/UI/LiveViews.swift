@@ -341,8 +341,6 @@ struct LiveListView: View {
 struct LivePlayerHost: UIViewControllerRepresentable {
     let player: AVPlayer
 
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
     func makeUIViewController(context: Context) -> AVPlayerViewController {
         let vc = AVPlayerViewController()
         vc.player = player
@@ -350,24 +348,14 @@ struct LivePlayerHost: UIViewControllerRepresentable {
         vc.canStartPictureInPictureAutomaticallyFromInline = true
         vc.updatesNowPlayingInfoCenter = true
         vc.videoGravity = .resizeAspect
-        vc.delegate = context.coordinator
+        // delegate 是弱引用：交给不会跟着页面没了的那个（见 LivePiP）
+        vc.delegate = LivePlayback.shared.pip
         vc.view.backgroundColor = .black
         return vc
     }
 
     func updateUIViewController(_ vc: AVPlayerViewController, context: Context) {
         if vc.player !== player { vc.player = player }
-    }
-
-    @MainActor
-    final class Coordinator: NSObject, AVPlayerViewControllerDelegate {
-        func playerViewControllerDidStartPictureInPicture(_ playerViewController: AVPlayerViewController) {
-            LivePlayback.shared.inPiP = true
-        }
-
-        func playerViewControllerDidStopPictureInPicture(_ playerViewController: AVPlayerViewController) {
-            LivePlayback.shared.inPiP = false
-        }
     }
 }
 
@@ -376,6 +364,10 @@ struct LiveWatchView: View {
     private let store = LiveStore.shared
     private let playback = LivePlayback.shared
     @State private var currentID: String
+    /// 这一页的编号（LivePlayback 记哪些看台页在屏上）；出来过了
+    @State private var page = UUID()
+    @State private var opened = false
+    @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(target: LiveWatchTarget) {
@@ -414,7 +406,13 @@ struct LiveWatchView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         .duoHidesTabBar()
-        .onAppear { start(currentID) }
+        .onAppear {
+            // 小窗点「还原」时这一页可能已经关了：照这样推回来
+            playback.pageShown(page, context: target.context) { [model] t in model.openRequest = .liveWatch(t) }
+            // 人刚点开的这一页算点了播放；从别的标签回来、盖在上面的收走了、小窗「还原」的不算
+            if opened || playback.pip.restoring { comeBack() } else { start(currentID, tapped: true) }
+            opened = true
+        }
         // iPad 外接键盘：↑ ↓ 换台，C 开关字幕（空格播放 / 暂停由系统播放器自己处理）
         .background {
             ZStack {
@@ -437,17 +435,29 @@ struct LiveWatchView: View {
                 break
             }
         }
-        .onDisappear {
-            // 开着画中画就让它接着放
-            if !playback.inPiP { playback.stop() }
+        .onDisappear { playback.pageHidden(page) }
+    }
+
+    /// 这一页自己又出来了：接着放。影片还开着小窗就先停着，不抢它的声音，人点了再放
+    private func comeBack() {
+        Task {
+            let quiet = await PlayerCoordinator.shared.stillOpen()
+            // 等的时候又走了
+            guard playback.isShown(page) else { return }
+            start(currentID, quiet: quiet)
         }
     }
 
-    private func start(_ id: String) {
+    /// tapped：人点的（主页的卡、列表里的一行、上一个 / 下一个）；页面自己又出来时不算
+    private func start(_ id: String, tapped: Bool = false, quiet: Bool = false) {
         currentID = id
         guard let ch = store.channel(id) else { return }
-        if playback.current?.id == id, playback.state != .idle { return }
-        playback.play(ch)
+        if playback.current?.id == id, playback.state != .idle {
+            // 被别处叫停的（影片开播、一起看…）：人再点它就接着放，页面自己回来时不放
+            if tapped { playback.resume() }
+            return
+        }
+        playback.play(ch, quiet: quiet)
     }
 
     private var playerArea: some View {
@@ -562,6 +572,7 @@ struct LiveWatchView: View {
         case .idle: ""
         case .loading: playback.streamNumber > 1 ? L("正在重新连接") : L("正在连接")
         case .playing: L("正在播放")
+        case .paused: L("已暂停")
         case .failed: L("无法播放")
         }
     }
@@ -635,7 +646,7 @@ struct LiveWatchView: View {
         let ids = context.map(\.id)
         guard ids.count > 1, let i = ids.firstIndex(of: currentID) else { return }
         Haptics.selection()
-        start(ids[(i + d + ids.count) % ids.count])
+        start(ids[(i + d + ids.count) % ids.count], tapped: true)
     }
 
     private var list: some View {
@@ -644,7 +655,7 @@ struct LiveWatchView: View {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(context) { ch in
                         HStack(spacing: 0) {
-                            Button { start(ch.id) } label: {
+                            Button { start(ch.id, tapped: true) } label: {
                                 LiveChannelRow(channel: ch, current: ch.id == currentID)
                             }
                             .buttonStyle(.plain)

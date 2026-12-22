@@ -980,6 +980,8 @@ struct ShortsHomeView: View {
     @FocusState private var searching: Bool
     /// 聚合搜索的结果（还没回来是 nil）、只看哪一家（nil 是全部）、「继续搜」「重试」正在跑
     @State private var found: ShortSearchAll?
+    /// found 是搜哪个词搜出来的（没搜成是空的）
+    @State private var searched = ""
     @State private var searchFilter: String?
     @State private var searchingMore = false
     @State private var searchError: String?
@@ -1622,6 +1624,10 @@ struct ShortsHomeView: View {
 
     private func runSearch() async {
         let text = submitted
+        // 点进一部再返回，.task 会重跑：词没换、结果还摆着，就什么都不动
+        // （以前先清空、再把所有平台搜一遍，选的平台、「继续搜」补来的、滑到的位置全没了）
+        if !text.isEmpty, text == searched, found != nil { return }
+        searched = ""
         found = nil
         searchFilter = nil
         searchError = nil
@@ -1632,6 +1638,7 @@ struct ShortsHomeView: View {
         guard text == submitted else { return }
         switch r {
         case .success(let v):
+            searched = text
             withAnimation(.easeOut(duration: 0.2)) { found = v }
         case .failure(let e):
             searchError = e.isNetwork ? L("无法连接网络。请检查网络连接。") : L("无法搜索短剧。请稍后再试。")
@@ -1793,6 +1800,46 @@ struct ShortEpisodeGrid: View {
     }
 }
 
+/// 一屏一集往上翻的那一叠：现在是第几集。
+/// 转屏、iPhone Duo 折起 / 展开、iPad 拖分屏时一页跟着变高变矮，滚到的位置却还停在旧高度的整数倍上（停在别的两集中间），
+/// 系统还会把滚动位置写成 nil、写成碰巧露出来的那一集。以前照单全收：手指一碰就从头放错的那一集，原来看到哪儿也被盖掉。
+/// 现在从高度一变到重新对齐好，写进来的都不算换集；对齐用最后那个作数的集号
+struct ShortPager {
+    /// 人翻到的、自己跳到的那一集（不会变回 nil）
+    private(set) var episode: Int?
+    /// 对齐过的那一页有多高（正在重新对齐是 nil）
+    private var height: CGFloat?
+    /// 第几次变高矮（变个不停时只有最后一次说了算）
+    private var round = 0
+
+    /// 自己跳到一集（选集、放完翻下一集、刚打开）
+    mutating func jump(to n: Int) { episode = n }
+
+    /// 滚动位置换成了 n：真的换到了这一集就返回它，不作数的返回 nil。h：现在一页多高
+    mutating func moved(to n: Int?, height h: CGFloat) -> Int? {
+        guard let n, n == episode || h == height else { return nil }
+        episode = n
+        return n
+    }
+
+    /// 一页的高变成了 h：要重新对齐就返回这是第几次（刚摆出来、没变的返回 nil）
+    mutating func resized(to h: CGFloat) -> Int? {
+        if height == nil, round == 0 { height = h }
+        guard h != height else { return nil }
+        height = nil
+        round += 1
+        return round
+    }
+
+    /// 还是最后那一次吗（又变了就让给后来的）
+    func isLatest(_ r: Int) -> Bool { r == round }
+
+    /// 第 r 次对齐好了
+    mutating func aligned(_ r: Int, height h: CGFloat) {
+        if r == round { height = h }
+    }
+}
+
 struct ShortWatchView: View {
     let target: ShortWatchTarget
     private let store = ShortsStore.shared
@@ -1804,6 +1851,11 @@ struct ShortWatchView: View {
     @State private var meta: ShortEpisodes?
     @State private var loadError: String?
     @State private var current: Int?
+    @State private var paging = ShortPager()
+    /// 这一页在屏上（被别的页盖着时转屏，滚动位置也会变：不能因此在看不见的地方开播）
+    @State private var onScreen = false
+    /// 「重试」一次加一：分集表跟着这一页取，离开了就不取了
+    @State private var attempt = 0
     @State private var showEpisodes = false
     @State private var introOpen = false
     @State private var scrub: Double?
@@ -1967,8 +2019,9 @@ struct ShortWatchView: View {
                 ShortcutKey(L("返回"), .escape) { dismiss() }
             }
         }
-        .task { await load() }
+        .task(id: attempt) { await load() }
         .onDisappear {
+            onScreen = false
             hideTask?.cancel()
             loaderTask?.cancel()
             hintTask?.cancel()
@@ -2017,6 +2070,7 @@ struct ShortWatchView: View {
             }
         }
         .onAppear {
+            onScreen = true
             refreshTranslation()
             refreshScreenSubs()
         }
@@ -2075,8 +2129,15 @@ struct ShortWatchView: View {
 
     private func load() async {
         playback.onEnded = { n in advance(after: n) }
-        switch await store.episodes(target.platform, target.drama.id) {
+        // 自己又回到这一页、影片还开着小窗：先停着，不抢它的声音，人点了再放
+        var quiet = false
+        if paging.episode != nil { quiet = await PlayerCoordinator.shared.stillOpen() }
+        let r = await store.episodes(target.platform, target.drama.id)
+        // 等的时候离开了这一页：不在看不见的地方开播，也别把「没等到」说成没联网；回来会再走一遍
+        guard !Task.isCancelled else { return }
+        switch r {
         case .success(let m):
+            loadError = nil
             guard !m.episodes.isEmpty else {
                 loadError = L("这部短剧暂时没有可看的剧集。")
                 return
@@ -2084,28 +2145,35 @@ struct ShortWatchView: View {
             meta = m
             let saved = store.progress(target.platform, target.drama.id)
             watchedUpTo = saved?.episode ?? 0
-            let want = target.episode ?? saved?.episode ?? m.episodes.first!.n
+            // 被别的页盖住过、又回来了：接着放离开时的那一集（不是当初点进来的那一集）
+            let back = paging.episode
+            let want = back ?? target.episode ?? saved?.episode ?? m.episodes.first!.n
             let n = m.episodes.contains { $0.n == want && $0.ok } ? want : (m.episodes.first { $0.ok }?.n ?? m.episodes.first!.n)
-            if target.episode == nil, saved?.episode == n, let p = saved?.position, p > 3 {
+            if back != nil || target.episode == nil, saved?.episode == n, let p = saved?.position, p > 3 {
                 resumeEpisode = n
                 resumePosition = p
             }
             await Task.yield()
-            current = n
+            guard !Task.isCancelled else { return }
+            paging.jump(to: n)
+            if current != n { current = n }
+            // 直接开：回来时 current 本来就是这一集，onChange 不会响（以前就不放了，只剩一张模糊的封面，点了也没反应）
+            open(n, quiet: quiet)
         case .failure(let e):
             loadError = e.isNetwork ? L("无法连接网络。请检查网络连接后重试。") : L("无法载入这部短剧。请稍后再试。")
         }
     }
 
-    private func open(_ n: Int) {
+    private func open(_ n: Int, quiet: Bool = false) {
         let r = n == resumeEpisode ? resumePosition : 0
         resumeEpisode = nil
         watchedUpTo = max(watchedUpTo, n)
-        playback.open(platform: target.platform, drama: drama, episode: n, resume: r)
+        playback.open(platform: target.platform, drama: drama, episode: n, resume: r, quiet: quiet)
     }
 
     private func go(_ n: Int) {
         guard n != current else { return }
+        paging.jump(to: n)
         if let c = current, abs(n - c) == 1, !reduceMotion {
             withAnimation(.smooth(duration: 0.35)) { current = n }
         } else {
@@ -2116,6 +2184,7 @@ struct ShortWatchView: View {
     /// 一集放完：翻到下一集；最后一集就停在「全剧终」
     private func advance(after n: Int) {
         guard let next = nextEpisode(after: n) else { return }
+        paging.jump(to: next)
         if reduceMotion {
             current = next
         } else {
@@ -2129,7 +2198,10 @@ struct ShortWatchView: View {
         ZStack {
             Color.black
             if let e = loadError {
-                failure(e) { Task { loadError = nil; await load() } }
+                failure(e) {
+                    loadError = nil
+                    attempt += 1
+                }
             } else if episodes.isEmpty {
                 ShortAuroraLoader(target: nil, status: L("正在打开…"))
             } else {
@@ -2213,26 +2285,51 @@ struct ShortWatchView: View {
     private func pager(_ size: CGSize, wide: Bool) -> some View {
         // 竖的画面默认铺满整个屏（用户要求：短剧默认覆盖全屏幕；两边或上下裁掉一点）；横的画面、宽屏留黑边
         let fill = !wide && playback.videoAspect < 1
-        return ScrollView(.vertical) {
-            LazyVStack(spacing: 0) {
-                ForEach(episodes) { ep in
-                    page(ep, fill: fill)
-                        .frame(width: size.width, height: size.height)
-                        .id(ep.n)
+        return ScrollViewReader { proxy in
+            ScrollView(.vertical) {
+                LazyVStack(spacing: 0) {
+                    ForEach(episodes) { ep in
+                        page(ep, fill: fill)
+                            .frame(width: size.width, height: size.height)
+                            .id(ep.n)
+                    }
+                }
+                .scrollTargetLayout()
+            }
+            .scrollTargetBehavior(.paging)
+            .scrollPosition(id: $current)
+            .scrollIndicators(.hidden)
+            .contentMargins(0, for: .scrollContent)
+            .ignoresSafeArea()
+            .onChange(of: current) { old, n in
+                guard onScreen, let n = paging.moved(to: n, height: size.height) else { return }
+                // 重新对齐、刚打开时：就是正在放的这一集
+                if isCurrent, playback.episode == n { return }
+                if old != nil { Haptics.selection() }
+                open(n)
+                showChrome()
+            }
+            .onChange(of: size.height, initial: true) { _, h in realign(proxy, h) }
+        }
+    }
+
+    /// 一页变高变矮了：把正在看的这一集重新对齐（写法同主页头图 Design.swift）。转屏、折起 / 展开的动画走完时再对一次，
+    /// 那之前写进来的滚动位置都不算换集
+    private func realign(_ proxy: ScrollViewProxy, _ h: CGFloat) {
+        guard let round = paging.resized(to: h) else { return }
+        Task { @MainActor in
+            for wait in [0, 400] {
+                try? await Task.sleep(for: .milliseconds(wait))
+                guard paging.isLatest(round) else { return }
+                guard let n = paging.episode else { break }
+                var t = Transaction()
+                t.disablesAnimations = true
+                withTransaction(t) {
+                    proxy.scrollTo(n, anchor: .top)
+                    current = n
                 }
             }
-            .scrollTargetLayout()
-        }
-        .scrollTargetBehavior(.paging)
-        .scrollPosition(id: $current)
-        .scrollIndicators(.hidden)
-        .contentMargins(0, for: .scrollContent)
-        .ignoresSafeArea()
-        .onChange(of: current) { old, n in
-            guard let n else { return }
-            if old != nil { Haptics.selection() }
-            open(n)
-            showChrome()
+            paging.aligned(round, height: h)
         }
     }
 

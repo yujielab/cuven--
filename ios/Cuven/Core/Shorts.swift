@@ -4,11 +4,12 @@ import NaturalLanguage
 import Observation
 import QuartzCore
 import Translation
+import UIKit
 
 // 短剧（用户要求 2026-12-15：「加入短剧支持 兼容 APIShort api」，用户说明有授权）。
 // 平台表、片单、搜索、分集、每集的地址都从账户服务来（security.cuven.us /v1/shorts…；APIShort 的密钥只在后端，
 // 只给控制台「直播 › 谁能看」里的账户）。一集给一串地址按顺序试：直连 → 转播（live.cuven.us）→ 次一档的直连。
-// 收藏、看到第几集第几秒存本机，也同步到云端（集合 shorts）。界面见 UI/ShortsViews.swift。
+// 收藏、看到第几集第几秒存本机，也同步到云端（集合 shorts，SavedSync.swift）。界面见 UI/ShortsViews.swift。
 
 struct ShortPlatform: Codable, Identifiable, Hashable, Sendable {
     struct Lang: Codable, Hashable, Sendable {
@@ -175,7 +176,7 @@ enum ShortSaved: String, Hashable, Sendable {
 
 @MainActor
 @Observable
-final class ShortsStore {
+final class ShortsStore: SavedLists {
     static let shared = ShortsStore()
 
     enum Access: Equatable { case unknown, allowed, denied }
@@ -201,9 +202,14 @@ final class ShortsStore {
     private(set) var history: [ShortRef] = []
 
     @ObservationIgnored private var loadedAt: Date?
-    @ObservationIgnored private var owner: String?
+    /// 收藏、看过的是谁的
+    @ObservationIgnored private(set) var owner: String?
     @ObservationIgnored private var prefsAt: Double = 0
-    @ObservationIgnored private var syncTask: Task<Void, Never>?
+    /// 上次和云端对齐时的样子（三方合并的底）；没对过、换了账户是 nil
+    @ObservationIgnored private var base: Base?
+    /// 正要写上去的那一份
+    @ObservationIgnored private var sent: Saved?
+    private let sync = SavedSync("shorts")
     @ObservationIgnored private var feedCache: [String: (at: Date, reply: FeedReply)] = [:]
     @ObservationIgnored private var homeCache: [String: (at: Date, home: ShortHome)] = [:]
     @ObservationIgnored private var episodeCache: [String: (at: Date, eps: ShortEpisodes)] = [:]
@@ -222,6 +228,39 @@ final class ShortsStore {
         var fav: [ShortRef]
         var hist: [ShortRef]
         var at: Double
+        /// 上次和云端对齐时的样子（旧版存的没有这一项）
+        var base: Base?
+    }
+
+    /// 云端那一份的样子（集合 shorts）。旧版 App 也读写它：格式别动，at 要比它手里那份晚它才认
+    private struct Saved: Codable {
+        var fav: [ShortRef]
+        var hist: [ShortRef]
+        var at: Double
+
+        init(fav: [ShortRef], hist: [ShortRef], at: Double) {
+            self.fav = fav
+            self.hist = hist
+            self.at = at
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            fav = try c.decodeIfPresent([ShortRef].self, forKey: .fav) ?? []
+            hist = try c.decodeIfPresent([ShortRef].self, forKey: .hist) ?? []
+            at = try c.decodeIfPresent(Double.self, forKey: .at) ?? 0
+        }
+    }
+
+    /// 对齐时的样子只记编号：收藏了哪几部、看过的每一部那时记的是几点看的（播放时每 10 秒存一次，名字、封面不用再存一遍）
+    private struct Base: Codable {
+        var fav: [String]
+        var hist: [String: Double]
+
+        init(_ s: Saved) {
+            fav = s.fav.map(\.id)
+            hist = Dictionary(s.hist.map { ($0.id, $0.at) }, uniquingKeysWith: { a, b in max(a, b) })
+        }
     }
 
     private struct UIPrefs: Codable {
@@ -269,6 +308,7 @@ final class ShortsStore {
             favorites = p.fav
             history = p.hist
             prefsAt = p.at
+            base = p.base
         }
         // 上次的平台表先摆出来（同一个账户的），后台再刷新
         if let url = Self.cacheURL, let d = try? Data(contentsOf: url), let r = try? JSONDecoder().decode(PlatformsReply.self, from: d),
@@ -276,6 +316,7 @@ final class ShortsStore {
             platforms = r.platforms
             access = .allowed
         }
+        sync.list = self
     }
 
     var platform: ShortPlatform? { platforms.first { $0.id == platformID } ?? platforms.first }
@@ -321,6 +362,8 @@ final class ShortsStore {
             favorites = []
             history = []
             prefsAt = 0
+            base = nil
+            sent = nil
             loadedAt = nil
             feedCache = [:]
             homeCache = [:]
@@ -330,15 +373,25 @@ final class ShortsStore {
             hotCache = nil
             savePrefs(push: false)
         }
-        if let t = loadedAt, Date().timeIntervalSince(t) < 6 * 3600, access != .unknown { return }
+        if let t = loadedAt, Date().timeIntervalSince(t) < 6 * 3600, access != .unknown {
+            // 平台表不用再取，收藏和看过的还是对一下（别的设备可能刚看过；上次没写上去的也在这时补）
+            sync.refresh()
+            return
+        }
         await refresh()
     }
 
     func refresh() async {
-        guard !loading, TokenBroker.stored() != nil else { return }
+        guard !loading, let uid = TokenBroker.stored()?.userId else { return }
         loading = true
         defer { loading = false }
-        switch await SecurityAPI.authed("GET", "/v1/shorts", timeout: 20) {
+        let reply = await SecurityAPI.authed("GET", "/v1/shorts", timeout: 20)
+        // 等回复的时候换了人登录：这份是给上一个人的，不要，替现在这个人重新取（另开一个任务：叫这里的页面可能已经不在了）
+        guard uid == TokenBroker.stored()?.userId else {
+            Task { await refreshIfNeeded() }
+            return
+        }
+        switch reply {
         case .success(let data):
             guard let r = try? JSONDecoder().decode(PlatformsReply.self, from: data) else {
                 failure = L("请稍后再试。")
@@ -356,7 +409,7 @@ final class ShortsStore {
                 saveUI()
             }
             if let url = Self.cacheURL { try? data.write(to: url, options: .atomic) }
-            await pullPrefs()
+            await sync.run().value
         case .failure(let f):
             if f.status == 403, f.code == "shorts_not_enabled" {
                 access = .denied
@@ -513,28 +566,66 @@ final class ShortsStore {
         savePrefs(push: true)
     }
 
+    /// 存本机，连同上次对齐时的样子（重启以后还认得出别处拿掉过什么）。push：过一会儿和云端对一次（SavedSync）
     private func savePrefs(push: Bool) {
         if push { prefsAt = Date().timeIntervalSince1970 * 1000 }
-        let p = Prefs(owner: owner, fav: favorites, hist: history, at: prefsAt)
+        let p = Prefs(owner: owner, fav: favorites, hist: history, at: prefsAt, base: base)
         if let d = try? JSONEncoder().encode(p) { UserDefaults.standard.set(d, forKey: Self.prefsKey) }
-        guard push else { return }
-        // 改完 2 秒没再改才往云端写一次（直接盖：一个人用，新的那份赢）
-        syncTask?.cancel()
-        let body = (try? JSONEncoder().encode(Prefs(owner: nil, fav: favorites, hist: history, at: prefsAt))) ?? Data("{}".utf8)
-        syncTask = Task {
-            try? await Task.sleep(for: .seconds(2))
-            guard !Task.isCancelled else { return }
-            _ = await CloudData.put("shorts", raw: body, base: .overwrite)
-        }
+        if push { sync.touch() }
     }
 
-    private func pullPrefs() async {
-        guard case .success(let doc) = await CloudData.get("shorts"), let v = doc.value,
-              let p = try? JSONDecoder().decode(Prefs.self, from: v), p.at > prefsAt else { return }
-        favorites = p.fav
-        history = p.hist
-        prefsAt = p.at
+    var syncs: Bool { access == .allowed }
+
+    func merge(cloud data: Data?) throws -> Data? {
+        let cloud = try data.map { try JSONDecoder().decode(Saved.self, from: $0) }
+        // 上次其实写上了、只是没收到回话：云端这份就是那时写的，拿它当底（不然这台后来取消的，会被当成别处新加的又放回来）
+        if let cloud, let sent, sent.at == cloud.at { base = Base(sent) }
+        // 云端还没有（第一次写、被清掉了）：不当成别处全取消了，本机的都留着
+        let old = cloud == nil ? nil : base
+        let there = cloud ?? Saved(fav: [], hist: [], at: 0)
+        let ids = SavedMerge.ids(favorites.map(\.id), base: old?.fav, cloud: there.fav.map(\.id), newer: prefsAt >= there.at)
+        // 同一部两边都有：取收藏得晚的那条，一样就用云端的（两台都各用各的，会你改一遍我改一遍）
+        let refs = Dictionary((favorites + there.fav).map { ($0.id, $0) }, uniquingKeysWith: { a, b in a.at > b.at ? a : b })
+        let fav = ids.compactMap { refs[$0] }
+        let hist = Self.mergeHistory(history, base: old?.hist ?? [:], cloud: there.hist)
+        if fav != favorites { favorites = fav }
+        if hist != history { history = hist }
+        base = cloud.map { Base($0) }
+        if fav == there.fav, hist == there.hist {
+            prefsAt = there.at
+            sent = nil
+        } else {
+            // 比云端那份晚，旧版 App 才认（几台设备的钟差一点也不怕）
+            prefsAt = max(Date().timeIntervalSince1970 * 1000, there.at + 1)
+            sent = Saved(fav: fav, hist: hist, at: prefsAt)
+        }
         savePrefs(push: false)
+        return try sent.map { try JSONEncoder().encode($0) }
+    }
+
+    func mergeSaved() {
+        base = sent.map { Base($0) }
+        sent = nil
+        savePrefs(push: false)
+    }
+
+    /// 看过的两边合成一份：同一部取看得晚的那条，最多 60 部。只有一边有的：上次对齐时两边都有，就是另一边移除了，
+    /// 那之后没再看过就跟着移除；对齐以后才看的留着
+    private static func mergeHistory(_ mine: [ShortRef], base: [String: Double], cloud: [ShortRef]) -> [ShortRef] {
+        let a = Dictionary(mine.map { ($0.id, $0) }, uniquingKeysWith: { x, _ in x })
+        let b = Dictionary(cloud.map { ($0.id, $0) }, uniquingKeysWith: { x, _ in x })
+        var all: [ShortRef] = []
+        for id in Set(a.keys).union(b.keys) {
+            if let x = a[id], let y = b[id] {
+                all.append(x.at > y.at ? x : y)
+            } else if let r = a[id] ?? b[id] {
+                // 时间是小数，来回一趟可能差一丁点：差 1 毫秒以内算没再看过
+                if let t = base[id], r.at <= t + 1 { continue }
+                all.append(r)
+            }
+        }
+        all.sort { $0.at != $1.at ? $0.at > $1.at : $0.id < $1.id }
+        return Array(all.prefix(60))
     }
 }
 
@@ -699,7 +790,15 @@ final class ShortPlayback {
     @ObservationIgnored private var timeObs: Any?
     @ObservationIgnored private var watchdog: Task<Void, Never>?
     @ObservationIgnored private var lastSaved = Date.distantPast
+    /// 该停着：人按的暂停，或者被别处叫停的（hush）。这时换上新的地址也不放
     @ObservationIgnored private var userPaused = false
+    /// App 不在前台（切出去、锁屏、来电盖着）
+    @ObservationIgnored private var away = false
+    /// 离开前台时正在放（或者正在载入）：系统会把它停下，回来自己接着放。
+    /// 摘耳机、闹钟这些人还在前台时停的不算：不自己把声音放出来，点一下再放
+    @ObservationIgnored private var resumesOnReturn = false
+    /// 这一集是谁开的（账户编号）：中途换了人登录，看到哪儿不记到新的人头上
+    @ObservationIgnored private var viewer: String?
     /// 这条地址放起来以后查过有没有画面了
     @ObservationIgnored private var videoChecked = false
     /// 有一条地址是「只有声音、没有画面」（视频编码 iPhone 解不了）
@@ -713,14 +812,94 @@ final class ShortPlayback {
             let s = t.seconds
             Task { @MainActor [weak self] in self?.tick(s) }
         }
+        let nc = NotificationCenter.default
+        // 影片播放器盖上来了：这边先停（以前两边一起响）
+        nc.addObserver(forName: .cuvenPlayerPresented, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.hush() }
+        }
+        nc.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.left() }
+        }
+        nc.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.returned() }
+        }
     }
 
-    /// 开一集（resume：从第几秒接着放）
-    func open(platform: String, drama: ShortDrama, episode n: Int, resume: Double = 0) {
+    // MARK: 让出声音、切出去再回来
+
+    /// 别处要出声了（影片开播、一起看的等候室、维护那一屏）、退出登录了：先停下来不再出声，画面留着；
+    /// 正在载入的也不会过一会儿又自己放出来。人再点播放接着放。没在放时什么都不做，可以重复叫
+    func hush() {
+        guard state != .idle else { return }
+        // 系统已经停下它、等着回到前台自己接着放的，也别再放了
+        userPaused = true
+        resumesOnReturn = false
+        guard state == .loading || state == .playing else { return }
+        watchdog?.cancel()
+        player.pause()
+        state = .paused
+        saveProgress(push: false)
+    }
+
+    /// 自己要出声了：影片的画中画、直播的小窗先停。要在自己开始放之前叫：停影片时会反过来把直播、短剧也停一下（hush）
+    private func takeOver() {
+        if PlayerCoordinator.shared.isOpen { PlayerCoordinator.shared.pauseForMaintenance() }
+        LivePlayback.shared.hush()
+    }
+
+    /// 停着的接着放（人点了播放；切出去再回来）
+    private func resume() {
+        takeOver()
+        userPaused = false
+        resumesOnReturn = false
+        guard let item = player.currentItem else {
+            // 停下时地址还没要来：接着等，来了就放
+            state = .loading
+            return
+        }
+        // 停着的时候这条流断了（在后台久了）：重新要地址，从停下的地方接着放
+        if item.status == .failed { return retry() }
+        player.playImmediately(atRate: store.speed)
+        if item.status == .readyToPlay, loadProgress >= 1 {
+            state = .playing
+        } else {
+            // 还没放起来过（载入时被停下的）：照载入算，放起来了 controlChanged 接着办，等太久照样换下一条
+            state = .loading
+            watch(index, token)
+        }
+    }
+
+    private func left() {
+        away = true
+        resumesOnReturn = !userPaused && (state == .loading || state == .playing)
+    }
+
+    /// 回到前台：离开时在放、被系统停下的接着放（人按的暂停、被别处叫停的、摘耳机停的都不动）
+    private func returned() {
+        away = false
+        guard resumesOnReturn else { return }
+        resumesOnReturn = false
+        switch state {
+        case .playing where player.timeControlStatus != .paused:
+            break
+        case .playing, .paused, .loading:
+            resume()
+        case .failed:
+            // 在后台断的网、没等到地址：回来再试一次
+            retry()
+        default:
+            break
+        }
+    }
+
+    /// 开一集（resume：从第几秒接着放；quiet：先停着，人点了再放——这一页自己又出来了、影片还开着小窗，不抢它的声音）
+    func open(platform: String, drama: ShortDrama, episode n: Int, resume: Double = 0, quiet: Bool = false) {
         if self.platform == platform, self.drama?.id == drama.id, episode == n, state != .idle, !isFailed { return }
         // 遥测：打开短剧
         Telemetry.shared.event("open_shorts", "\(platform)/\(drama.id)")
         saveProgress(push: true)
+        if !quiet { takeOver() }
+        viewer = store.owner
         token += 1
         let mine = token
         self.platform = platform
@@ -736,11 +915,12 @@ final class ShortPlayback {
         cueLanguage = nil
         translated = [:]
         translating = false
-        userPaused = false
+        userPaused = quiet
+        resumesOnReturn = false
         sawNoPicture = false
         resumeAt = resume
         loadProgress = 0.08
-        state = .loading
+        state = quiet ? .paused : .loading
         stopItem()
         Task {
             let key = "\(platform)|\(drama.id)|\(n)"
@@ -791,8 +971,10 @@ final class ShortPlayback {
     func retry() {
         guard let platform, let d = drama else { return }
         let n = episode
+        // 还没放起来过：从本来要接着放的地方（以前续播时第一次没连上，点重试就从头放了）
+        let from = position > 0 ? position : resumeAt
         state = .idle
-        open(platform: platform, drama: d, episode: n, resume: position)
+        open(platform: platform, drama: d, episode: n, resume: from)
     }
 
     func togglePause() {
@@ -803,13 +985,14 @@ final class ShortPlayback {
             state = .paused
             saveProgress(push: false)
         case .paused:
-            userPaused = false
-            player.playImmediately(atRate: store.speed)
-            state = .playing
+            resume()
         case .ended:
+            takeOver()
             seek(to: 0)
             userPaused = false
             player.playImmediately(atRate: store.speed)
+            // seek 把「放完」改成了「停着」：以前没改回来，画面在放，播放键一直盖在上面
+            state = .playing
         default:
             break
         }
@@ -858,10 +1041,14 @@ final class ShortPlayback {
         cue = nil
         translated = [:]
         onEnded = nil
+        userPaused = false
+        resumesOnReturn = false
     }
 
     private func saveProgress(push: Bool) {
-        guard let platform, let d = drama, episode > 0, state != .idle else { return }
+        guard let platform, let d = drama, episode > 0, state != .idle, viewer == store.owner else { return }
+        // 要接着上次放、还没放起来就停了：别把上次看到哪儿改成 0 秒
+        if position == 0, resumeAt > 3 { return }
         // 放完了的那一集：下次从下一集开头接着看
         if state == .ended, let next = info?.next {
             store.noteProgress(platform, d, episode: next, position: 0, total: info?.total, push: push)
@@ -958,6 +1145,7 @@ final class ShortPlayback {
             let t = resumeAt
             resumeAt = 0
             if let d = player.currentItem?.duration.seconds, d.isFinite, t < d - 5 {
+                position = t
                 player.seek(to: CMTime(seconds: t, preferredTimescale: 600))
             }
         }
@@ -965,11 +1153,34 @@ final class ShortPlayback {
 
     private func controlChanged(_ i: Int, _ mine: Int) {
         guard mine == token, index == i else { return }
-        if player.timeControlStatus == .playing, state == .loading {
+        switch player.timeControlStatus {
+        case .playing where state == .loading:
             loadProgress = 1
             state = .playing
             watchdog?.cancel()
             if let next = info?.next { prefetch(next) }
+        case .playing where state == .paused && !userPaused:
+            // 系统停过又自己放起来了
+            state = .playing
+        case .paused where state == .playing && !userPaused && !nearEnd:
+            // 不是人按的：切出去、锁屏、来电、摘耳机时系统停的。以前还当在放：画面定着、中间没有播放键，要点三下才接着放
+            state = .paused
+            saveProgress(push: false)
+        default:
+            break
+        }
+    }
+
+    /// 快放完了：放到头播放器也会自己停，那一下不算系统停的
+    private var nearEnd: Bool { duration > 0 && position > duration - 1 }
+
+    /// 10 秒还没放起来就换下一条地址（不在前台时不算：系统不让放，回来接着放时重新计）
+    private func watch(_ i: Int, _ mine: Int) {
+        watchdog?.cancel()
+        watchdog = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(10))
+            guard let self, !Task.isCancelled, self.state == .loading, !self.away else { return }
+            self.fail(i, mine)
         }
     }
 
@@ -1029,15 +1240,13 @@ final class ShortPlayback {
         endObs = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
             Task { @MainActor [weak self] in self?.ended(i, mine) }
         }
-        state = .loading
+        // 要地址的时候被叫停了：先挂上，不放，也不算超时；人点了播放再放
+        state = userPaused ? .paused : .loading
         player.replaceCurrentItem(with: item)
         player.defaultRate = store.speed
-        if !userPaused { player.playImmediately(atRate: store.speed) }
-        watchdog = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(10))
-            guard let self, !Task.isCancelled, self.state == .loading else { return }
-            self.fail(i, mine)
-        }
+        guard !userPaused else { return }
+        player.playImmediately(atRate: store.speed)
+        watch(i, mine)
     }
 }
 
