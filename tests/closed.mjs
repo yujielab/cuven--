@@ -161,5 +161,12 @@ await remind('12345', 'subscribe', 'b@example.com'); await remind('cs-2607-a');
 ok(kept().length === 3, '别的人、别的片各一份', kept());
 ok((await remind('../x')).status === 400 && kept().length === 3, '编号不像样的不收');
 
+{ // v25.38：网页真的发的那种编号（web/index.html 里 id: 'np-' + it.id）收得下。以前（v25.34 起）漏了它，网页上的「加入时邮件提醒我」全被拒收
+  const web = (await import('node:fs')).readFileSync(new URL('../web/index.html', import.meta.url), 'utf8'), pre = /id: '([a-z]+-)' \+ it\.id,/.exec(web)?.[1];
+  ok(pre === 'np-', '网页发的编号前缀', pre);
+  const r = await remind(pre + '1011985'); await settle();
+  ok(r.status === 202 && [...R2.m.keys()].some(k => k.startsWith('remind/v1/' + pre + '1011985-')), '网页的编号存得下', r.status);
+}
+
 console.log(`${fail ? '✗' : '✓'} 收口 ${pass} 项通过${fail ? `，${fail} 项失败` : ''}`);
 process.exit(fail ? 1 : 0);

@@ -82,7 +82,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 
 | 组件 | 仓库里的版本 | 跑在哪 |
 | --- | --- | --- |
-| Stream Worker `Stream_v25.js` | v25.37 | stream.cuven.online 上线的就是这一版（Cloudflare 里的 Worker 名是 `muddy-math-2343`）；edge1 / edge2.cuven.online 经 Cloudflare for SaaS 路由到同一个 Worker |
+| Stream Worker `Stream_v25.js` | v25.38 | stream.cuven.online 上线的就是这一版（Cloudflare 里的 Worker 名是 `muddy-math-2343`）；edge1 / edge2.cuven.online 经 Cloudflare for SaaS 路由到同一个 Worker |
 | 网页版 `web/` | 没有单独的版本号，以 `main` 为准 | tv.cuven.us，Worker `cuven-tv`，用 `tools/tv-deploy/deploy.py` 发布 |
 | iOS「Cuven max」`ios/` | 1.0（`MARKETING_VERSION`），构建号 = `ios.yml` 的运行号 | 未签名 IPA：`refs/ci/ios-ipa/<分支>`；`main` 上的构建另发 Release「ios-latest」 |
 | Windows `windows/` | 1.0.0 | Release「windows-latest」；每次 CI 的包在 `refs/ci/windows/<分支>` |
@@ -415,6 +415,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 - **v25.36**（独立复核查出、同一天补上）：整个团队的令牌认得出来了（Dropbox 的原话前面带着接口名，以前只看前 100 个字，正好切掉了要认的那几个字）；
   存号的那份读不出来、写不进去就报错，不再当成「一个号都没有」写回去（改之前那一份另存 `lib-accounts.prev.json`）；
   删 `/auto` 里的，哪个号没答上来就不删；以前送达过的号被停了、授权没了，不挡着新片和还原；片子从 `/auto` 挪走以后，老路径照 id 放得出来。
+- **v25.38**：网页「即将加入 › 加入时邮件提醒我」又存得下了。v25.34 收紧编号时漏了网页发的 `np-<TMDB 编号>`，全被拒收。
 - **v25.37**：Dropbox 换令牌那边一时出错（5xx、限流）回 503「过几分钟再试」，不再说成授权坏了。
   自检页（`/health`）真的去问一次 TMDB 的钥匙还认不认（一小时一次），不认了那一行打 ⚠️，后台据此提醒。
 

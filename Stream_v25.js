@@ -1,6 +1,7 @@
 /**
- * Dropbox Video Proxy — Cloudflare Worker (v25.37 · 2026-12-22)
+ * Dropbox Video Proxy — Cloudflare Worker (v25.38 · 2026-12-22)
  *
+ * v25.38 —— 网页「即将加入 › 加入时邮件提醒我」又存得下了：v25.34 收紧编号的时候漏了网页发的 np-<TMDB 编号>，全被拒收，网页还照样说已设置
  * v25.37 —— 接传输的 Dropbox 时，Dropbox 换令牌那边一时出错（5xx、限流）不再说成「重新授权」：后台会当成要人去弄的，先不往 Dropbox 传新片
  *   · 自检页真的去问一次 TMDB 的钥匙还认不认（一小时一次），不认了打 ⚠️，后台会提醒；以前只看变量填没填
  *
@@ -2035,7 +2036,7 @@ function osVttFull(cues, dur) {
   return out.join('\n');
 }
 
-const STREAM_VER = 'v25.37';
+const STREAM_VER = 'v25.38';
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 //  v25.17：OpenSubtitles 上所有语言的字幕（目录 + 有人选了才下载）、增强搜索、调用记录（后台诊断）
@@ -8810,7 +8811,7 @@ async function handleRemind(request, env, ctx) {
 
   const id = String(b?.id || '').slice(0, 80);
   if (!id) return jsonResponse({ error: 'Missing id' }, 400);
-  if (!/^(\d{1,10}|cs-[\w-]{1,40})$/.test(id)) return jsonResponse({ error: 'Bad id' }, 400);
+  if (!/^((np-)?\d{1,10}|cs-[\w-]{1,40})$/.test(id)) return jsonResponse({ error: 'Bad id' }, 400);   // np-：网页「即将加入」发的编号（v25.34 起漏了它，全被拒收）
   const entry = {
     id,
     title:  String(b?.title  || '').slice(0, 200),
