@@ -26,13 +26,16 @@ globalThis.fetch = async (url, init = {}) => {
   const u = new URL(url), h = new Headers(init.headers), body = typeof init.body === 'string' ? init.body : '';
   if (u.hostname === 'api.dropbox.com') {
     calls.push(['oauth']);
+    if (H.oauthDown) return new Response('<html>' + H.oauthDown + '</html>', { status: H.oauthDown });
     if (H.oauth) return okj({ error: 'invalid_grant', error_description: H.oauth }, 400);
-    return okj({ access_token: AT('user'), expires_in: 14400 });
+    return okj({ access_token: AT(new URLSearchParams(body).get('refresh_token') === RT('team') ? 'team' : 'user'), expires_in: 14400 });
   }
   if (u.hostname === 'api.dropboxapi.com') {
     const p = u.pathname.slice(3), a = h.get('authorization') || '', sel = h.get('dropbox-api-select-user') || '', team = a === 'Bearer ' + AT('team');
     calls.push(['dbx', p, sel]);
     if (H.dbx) return okj({ error_summary: H.dbx }, 500);
+    if (H.dbxDown) return new Response('<!DOCTYPE html><html>oops</html>', { status: 503 });
+    if (H.scope) return okj({ error_summary: 'missing_scope/.', error: { '.tag': 'missing_scope', required_scope: H.scope } }, 401);
     if (!team && a !== 'Bearer ' + AT('user')) return okj({ error_summary: 'invalid_access_token/' }, 401);
     if (team && !sel && !/^team\//.test(p)) return new Response('Error in call to API function "' + p + '": This API function operates on a single Dropbox account, but the OAuth 2 access token you provided is for an entire Dropbox Business team.', { status: 400 });
     const pf = { team_member_id: 'dbmid:BOSS', email: 'boss@example.com' };
@@ -105,6 +108,30 @@ ok(j.ok === 1 && calls.some(c => c[0] === 'oauth') && sent[0].body.refreshToken 
 await fresh({ dropbox: Object.assign(USER(), { token: tok('user', { expiry: '2020-01-01T00:00:00Z' }) }) }); H.oauth = 'refresh token ' + RT('user') + ' is invalid for ' + CID;
 [s, j] = await dbxlib();
 ok(j.ok === 0 && /重新授权/.test(j.error) && !sent.length, '授权被收回：叫人重新授权，不交', j);
+// 看着没过期、Dropbox 却不认（授权被收回了，或者 VPS 的钟不准）：当场续一个再问，续不上的说去哪儿重新授权
+for (const [n, f, who] of [['user', USER, 'dbid:ME'], ['team', TEAM, 'dbid:BOSS']]) {
+  const stale = { dropbox: Object.assign(f(), { token: tok(n, { access_token: 'stale-access-token-that-is-long' }) }) };
+  await fresh(stale);
+  [s, j] = await dbxlib();
+  ok(j.ok === 1 && j.id === idOf(who) && calls.filter(c => c[0] === 'oauth').length === 1 && sent[0].body.refreshToken === RT(n), n + '：令牌没过期可是不认了：续一个再接', j);
+  await fresh(stale); H.oauth = 'refresh token is invalid or revoked';
+  [s, j] = await dbxlib();
+  ok(j.ok === 0 && /到传输面板「配置」.*重新授权/.test(j.error) && !/invalid_access_token/.test(j.error) && !sent.length, n + '：授权收回了：说去哪儿重新授权', j);
+  [s, j] = await call('dbxtest', {});
+  ok(/到传输面板「配置」.*重新授权/.test(j.dropboxes[0].error), n + '：「测试 Dropbox」也这么说', j.dropboxes[0]);
+}
+await fresh(); H.scope = 'account_info.read';
+[s, j] = await dbxlib();
+ok(j.ok === 0 && /account_info\.read/.test(j.error) && /重新授权/.test(j.error) && !/团队/.test(j.error) && !sent.length && !calls.some(c => c[0] === 'oauth'), '个人号的 App 少了权限：说是哪个、去哪儿勾', j);
+// Dropbox 自己出错、限流：过一会儿就好，别叫人去重新授权
+for (const st of [500, 503, 429]) {
+  await fresh({ dropbox: Object.assign(USER(), { token: tok('user', { expiry: '2020-01-01T00:00:00Z' }) }) }); H.oauthDown = st;
+  [s, j] = await dbxlib();
+  ok(j.ok === 0 && j.error.includes('HTTP ' + st) && /过几分钟/.test(j.error) && !/重新授权|</.test(j.error) && !sent.length, 'Dropbox 续令牌时回 ' + st + '：只说过几分钟再试', j);
+}
+await fresh(); H.dbxDown = 1;
+[s, j] = await dbxlib();
+ok(j.ok === 0 && /HTTP 503/.test(j.error) && !/重新授权|</.test(j.error) && !sent.length, 'Dropbox 回了一页网页：只说状态码', j);
 
 // ── 交不了的：说清楚缺什么、去哪儿点 ──
 for (const [n, cf] of [['没有 refresh_token', { token: tok('user', { refresh_token: undefined }) }], ['没有 App Secret', { client_secret: '' }], ['没有 App Key', { client_id: '' }], ['令牌读不懂', { token: '{oops' }]]) {
@@ -147,9 +174,9 @@ ok(j.ok === 0 && /口令/.test(j.error), '片库不认口令', j);
 [s, j] = await lib(() => new Response('Not found', { status: 404 }));
 ok(j.ok === 0 && /OS_ADMIN_TOKEN/.test(j.error), '片库的后台接口没开', j);
 [s, j] = await lib(() => okj({ error: 'App Key、App Secret、授权码都要填' }, 400));
-ok(j.ok === 0 && /v25\.35/.test(j.error), '片库还是旧版：说升级', j);
+ok(j.ok === 0 && /v25\.36/.test(j.error), '片库还是旧版：说升级', j);
 [s, j] = await lib(b => okj({ added: idOf('dbid:ME'), list: [] }));
-ok(j.ok === 0 && /v25\.35/.test(j.error), '收下了，可是没有 auto 这一项：也是旧版', j);
+ok(j.ok === 0 && /v25\.36/.test(j.error), '收下了，可是没有 auto 这一项：也是旧版', j);
 [s, j] = await lib(() => new Response('<html>' + KEY + '</html>', { status: 502 }));
 ok(j.ok === 0 && /502/.test(j.error), '片库出错（网页）：只说状态码', j);
 [s, j] = await lib(() => new Response('<html>' + KEY + '</html>', { status: 200 }));
