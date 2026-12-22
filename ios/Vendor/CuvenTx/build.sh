@@ -11,7 +11,7 @@
 #
 # 可以不设的环境变量：
 #   CUVENTX_OUT     产物放哪儿（默认这个目录下的 build/）
-#   CUVENTX_SLICES  macOS 上编哪几份（默认「iphoneos iphonesimulator」；CI 只要真机的）
+#   CUVENTX_SLICES  macOS 上编哪几份（默认「iphoneos iphonesimulator」；CI 只要真机的；macosx 是给 tests/external.mjs 用的）
 #   CUVENTX_FLAGS   另外加给 configure 的参数；CUVENTX_CFLAGS 另外加给编译器的（FFmpeg 和 tx.c 都加）
 #   CUVENTX_CROSS   Linux 上交叉编译的前缀（aarch64-linux-gnu-：拿 qemu 跑 NEON 那条路）；CC 换编译器
 #   FFMPEG_TARBALL  手上已有的源码包，就不下载了（照样对 SHA-256）
@@ -180,6 +180,7 @@ else
     case "$s" in
       iphoneos) apple "$s" "arm64-apple-ios$IOS_MIN" ;;
       iphonesimulator) apple "$s" "arm64-apple-ios$IOS_MIN-simulator" ;;
+      macosx) apple "$s" "arm64-apple-macos$IOS_MIN" ;;
       *) die "不认识的平台：$s" ;;
     esac
     set -- "$@" -library "$WORK/$s/libCuvenTx.a" -headers "$INC"

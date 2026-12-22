@@ -1,7 +1,7 @@
 # Cuven 原生 iOS App（ios/，SwiftUI）→ IPA
 #
 # 只有 macOS 上的 Xcode 能编 iOS：这里用 GitHub 的 macOS 构建机。
-#   · ios/ 或本文件有改动、推到 main / claude/** / cuven/** 时自动编；也可以在 Actions 页手动点 Run workflow。
+#   · ios/、audio-tx/tx.c 或本文件有改动、推到 main / claude/** / cuven/** 时自动编；也可以在 Actions 页手动点 Run workflow。
 #   · 用 Xcode 27（runs-on: xcode-27）：iPhone Duo 的系统行为要 iOS 27.1 SDK。
 #   · 产物是未签名 IPA（Cuven-unsigned.ipa）：用 AltStore / SideStore / Sideloadly（自己的 Apple ID 重签）
 #     或 TrollStore 装到手机上。每次运行都挂在该次运行的 Artifacts 里；main 上的构建另外发布到
@@ -11,7 +11,8 @@ name: iOS App
 on:
   push:
     branches: [main, 'claude/**', 'cuven/**']
-    paths: ['ios/**', '.github/workflows/ios.yml']
+    # audio-tx/tx.c：App 里的音频转码（ios/Vendor/CuvenTx）也是拿它编的
+    paths: ['ios/**', 'audio-tx/tx.c', '.github/workflows/ios.yml']
   workflow_dispatch:
 
 permissions:

@@ -328,7 +328,7 @@ final class ExternalBody: @unchecked Sendable {
                     let go = paused && held < Self.low
                     if go { paused = false }
                     lock.unlock()
-                    if go { task.resume() }
+                    if go { hold(false) }
                     c.resume(returning: d)
                 } else if let e = error {
                     lock.unlock()
@@ -369,12 +369,19 @@ final class ExternalBody: @unchecked Sendable {
         if stop { paused = true }
         lock.unlock()
         guard stop else { return }
-        task.suspend()
+        hold(true)
         // 就在这一瞬间那头用掉了、先放了手：放在按住前面的不算数，再放一次，不然就一直按着了
         lock.lock()
         let go = !paused
         lock.unlock()
-        if go { task.resume() }
+        if go { hold(false) }
+    }
+
+    /// 按住、放开。Linux 的 URLSession 一放开就把请求从头再发一遍：那边只有测试用，不按
+    private func hold(_ on: Bool) {
+        #if !canImport(FoundationNetworking)
+        if on { task.suspend() } else { task.resume() }
+        #endif
     }
 
     fileprivate func end(_ e: ExternalError?) {

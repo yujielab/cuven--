@@ -140,8 +140,8 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 - **存在哪**：密码、令牌在钥匙串里（只在这台设备上）；服务器的地址、名字按 Cuven 账户记在本机，退出登录就不显示了。都不上云、不写进诊断日志；这几页开着时「报告问题」不带截图。
 - **并进片库**（`ExternalShelf.swift`、`ExternalStore.swift`）：路径写成 `ext:<服务器>/<编号>`。片库里有的（同一个 TMDB 编号）卡片不变，外接的那份进详情页的版本列表；没有的多一张卡。
   剧集一季一季并，同一季外接的那份集数更多才用它。第 0 季是特别篇，排最后。打开 App 时更新（Emby / Jellyfin 至少隔 15 分钟，WebDAV 6 小时），下拉刷新时再勤一点；登录失效了就停下，等人重新登录。
-- **认片**：Emby / Jellyfin 用服务器自己写的 TMDB 编号；WebDAV 从文件夹和文件名里认（`ExternalNaming.swift`，规则和片库的一样往下走）。没编号的只把整理过的片名和年份拿去问片库服务，
-  不带服务器地址、文件夹和原文件名；认不出的两周后再问，先用服务器自己的海报。
+- **认片**：Emby / Jellyfin 用服务器自己写的 TMDB 编号，没编号的就用服务器自己的资料和海报；WebDAV 从文件夹和文件名里认（`ExternalNaming.swift`），
+  只把整理过的片名和年份拿去问片库服务，不带服务器地址、文件夹和原文件名，认不出的两周后再问。
 - **怎么放**（`ExternalPlayback.swift`）：本机代理多一条 `/e/<令牌>/…`，边从用户的服务器读边换成系统播放器认得的样子：
   | 文件 | 做法 |
   | --- | --- |
@@ -226,7 +226,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 
 ### 打包与 CI
 
-- **IPA**（`.github/workflows/ios.yml`）：推到 `main`、`claude/**` 或 `cuven/**`、改动落在 `ios/**`（或工作流本身）时自动跑，也可以手动运行。打包前给 App 和小组件扩展 ad-hoc 签一遍、写进 App Group 权限（`ios/Entitlements/`）：重签工具和 TrollStore 才认得出小组件要和 App 共用目录。
+- **IPA**（`.github/workflows/ios.yml`）：推到 `main`、`claude/**` 或 `cuven/**`、改动落在 `ios/**`、`audio-tx/tx.c`（App 里的音频转码也用它）或工作流本身时自动跑，也可以手动运行。打包前给 App 和小组件扩展 ad-hoc 签一遍、写进 App Group 权限（`ios/Entitlements/`）：重签工具和 TrollStore 才认得出小组件要和 App 共用目录。
   在 `xcode-27` 构建机上用 XcodeGen 生成工程，`xcodebuild archive`（Release、不签名），打成 `Cuven-unsigned.ipa`，构建号是这次的运行号。
   产物在三个地方：这次运行的 Artifacts（`Cuven-ipa-<运行号>`）；`refs/ci/ios-ipa/<分支>`（不是分支，只留最新一次）；
   `main` 上的构建另发 Release「ios-latest」。在会话里取 IPA：
@@ -1135,7 +1135,7 @@ service = "cuven-audio-tx"
 
 **App**
 - [ ] iOS：`ios.yml` 绿，IPA 在 `refs/ci/ios-ipa/<分支>` 和 Release「ios-latest」。真机上走一遍：登录与光学配对、主页、详情、播放（断网再连上看自动恢复）、
-      请求添加、iPhone Duo 折起 / 展开 / 半折、iPad。有问题打开「播放器诊断」截图。
+      我的服务器（加一台、放一部 MKV 和一部 MP4）、请求添加、iPhone Duo 折起 / 展开 / 半折、iPad。有问题打开「播放器诊断」截图。
 - [ ] Windows：`windows.yml` 绿，安装包在 Release「windows-latest」。
 
 ## 限制
@@ -1159,6 +1159,8 @@ service = "cuven-audio-tx"
 - 流畅插帧不处理杜比视界；HDR10 / HLG 插帧是实验项。插帧在半折、画中画、倍速、投屏、后台、过热、低电量模式下自动停。
 - 预先缓存每部最多文件大小的一半、最多 3 部，而且要留出 max(5 GB, 总容量 10%) 的空间；「下载」要放得下整部。
 - iPad 没开多窗口：全 App 只有一个播放器。
+- 我的服务器：外接影片不能下载、不能一起看。WebDAV 没有服务器帮着转码，AVI、TS、VC-1 这些放不了。
+  坚果云、群晖、Nextcloud、IIS 的 WebDAV 没有拿真的服务器试过，只照着它们的回应写了样例。
 - 截图工作流只在手动运行时跑；App 的改动靠真机反馈确认，仓库里没有 iOS 单元测试。
 
 ## 测试
@@ -1178,7 +1180,7 @@ node tests/bench.mjs [样片…]   # 性能基准：每一段都切一遍，量 
 node index/tests/run.mjs      # 索引库
 node request/tests/run.mjs    # 请求添加（智能凑批开 / 关各跑一遍）
 node tests/ios.mjs            # App：对着源码查几处规矩；装了 swiftc（或 SWIFTC 指着它）时把只用 Foundation 的那几个文件编出来跑（ONLY=external 只跑那一份）
-node tests/external.mjs       # App 外接影片库：从连上服务器到放完整条路，对着一台模拟的 WebDAV。这六份都要 swiftc，前面加 SWIFTC=路径
+node tests/external.mjs       # App 外接影片库：从连上服务器到放完整条路，对着一台模拟的 WebDAV；在 Mac 上跑还会用系统播放器放一遍。这六份都要 swiftc，前面加 SWIFTC=路径
 node tests/webdav.mjs         # App 外接影片库：WebDAV 客户端、从文件名认片；电脑上有 rclone、Apache、nginx 这些就拿真的服务器再跑一遍
 node tests/emby.mjs           # App 外接影片库：Emby / Jellyfin 客户端，用录下来的回应；tests/emby/start-*.sh 能起真的服务器
 node tests/remux.mjs          # App 外接影片库：MKV 换封装，和 Stream_v25.js 逐字节对照（要 ffmpeg、mkvmerge）

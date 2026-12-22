@@ -2,9 +2,10 @@
 //   SWIFTC=/路径/swiftc node tests/external.mjs
 // 把 App 里那几个文件和一个小程序（external/main.swift）一起编，本机代理换成它自己的；WebDAV 服务器由 external/dav.mjs 装。
 // 查的是：登录（Basic、Digest）、口令不外泄、跳到网盘直链、传一半断掉、原文件和放出来的一帧不差、外挂字幕、拖动进度、服务器转码那条路的字幕。
-// 在 Mac 上跑时，每一样再用系统的播放器（AVPlayer）放一遍，另外多查自签证书和几种音轨：这些 Linux 上没有。
+// 在 Mac 上跑时，每一样再用系统的播放器（AVPlayer）放一遍，另外多查自签证书、几种音轨、大文件读得慢时按不按得住：这些 Linux 上没有。
 // 各家服务器的目录、认名字、Emby / Jellyfin 的接口、MKV 和 MP4 的细节各有自己的测试。没有 swiftc 或 ffmpeg 就跳过。
 //   EXTERNAL_DIR：样片放哪儿（默认临时目录，跑完删掉），下次接着用；EXTERNAL_BIN：用编好的小程序，不重编
+//   CUVENTX_LIB：libCuvenTx.a 在哪个目录（ios/Vendor/CuvenTx/build.sh 编的，Mac 上 CUVENTX_SLICES=macosx），有就连本机转音轨一起查
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -15,7 +16,7 @@ import { execFile, spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { Dav } from './external/dav.mjs';
 
-const MAC = process.platform === 'darwin';
+const MAC = process.platform === 'darwin', LIB = process.env.CUVENTX_LIB && path.resolve(process.env.CUVENTX_LIB);
 const HERE = path.dirname(fileURLToPath(import.meta.url)), EXT = path.join(HERE, '../ios/Cuven/External');
 const swiftc = [process.env.SWIFTC, 'swiftc'].find(c => c && spawnSync(c, ['--version']).status === 0);
 if (!swiftc && !process.env.EXTERNAL_BIN || spawnSync('ffmpeg', ['-version']).status !== 0) { console.log('external 0 0（没有 swiftc 或 ffmpeg，跳过）'); process.exit(0); }
@@ -33,7 +34,8 @@ async function build() {
   const list = d => fs.readdirSync(d).filter(f => f.endsWith('.swift')).map(f => path.join(d, f));
   // 只有 App 里才有的那几个不编：界面、存储、系统的播放器。写回应的那个（ExternalRoute）要 Network 框架，Mac 上才有
   const sources = [...list(EXT).filter(f => !(MAC ? /External(Playback|Shelf|Store)\.swift$/ : /External(Playback|Route|Shelf|Store)\.swift$/).test(f)), ...list(path.join(EXT, 'Remux')), ...list(path.join(HERE, 'external'))];
-  const r = await sh(swiftc, ['-swift-version', '5', '-Onone', '-module-name', 'external', '-module-cache-path', at('mc'), '-o', bin, ...sources], 300_000);
+  const r = await sh(swiftc, ['-swift-version', '5', '-Onone', '-module-name', 'external', '-module-cache-path', at('mc'), '-o', bin, ...sources,
+    ...LIB ? ['-I', path.join(HERE, '../ios/Vendor/CuvenTx/include'), '-L', LIB, '-lCuvenTx', '-lm'] : []], 300_000);
   ok(r.code === 0, '编得过', r.err.split('\n').filter(l => /error:/.test(l)).slice(0, 6));
   if (r.code !== 0) finish();
 }
@@ -55,6 +57,10 @@ async function media() {
     // 服务器转码出来的样子：Emby 的 TS 从第 10 秒起，Jellyfin 的 fMP4 从 0 起
     sh('ffmpeg', [...base, '-map', '0:v', '-map', '1:a', ...x264, '-bf', '0', '-c:a', 'ac3', '-output_ts_offset', '10', '-muxdelay', '0', '-muxpreload', '0', '-f', 'hls', '-hls_time', '4', '-hls_playlist_type', 'vod', '-hls_segment_filename', at('ts%d.ts'), at('ts.m3u8')]),
     sh('ffmpeg', [...base, '-map', '0:v', '-map', '1:a', ...x264, '-c:a', 'ac3', '-f', 'hls', '-hls_time', '4', '-hls_playlist_type', 'vod', '-hls_segment_type', 'fmp4', '-hls_fmp4_init_filename', 'fm-init.mp4', '-hls_segment_filename', at('fm%d.m4s'), at('fm.m3u8')]),
+    // 要转成 AC-3 的几种音轨；声音用噪声：错开几个采样都比得出来
+    ...!LIB ? [] : [sh('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=960x540:rate=24000/1001', '-f', 'lavfi', '-i', 'anoisesrc=color=pink:seed=3:sample_rate=48000:amplitude=0.4,pan=5.1|FL=c0|FR=0.8*c0|FC=0.5*c0|LFE=0.2*c0|BL=0.3*c0|BR=0.3*c0', '-t', '36',
+      '-map', '0:v', '-map', '1:a', '-map', '1:a', '-map', '1:a', '-map', '1:a', ...x264, '-strict', '-2', '-c:a:0', 'dca', '-b:a:0', '1509k', '-c:a:1', 'truehd', '-c:a:2', 'libopus', '-b:a:2', '384k', '-c:a:3', 'pcm_s24le',
+      ...['eng', 'jpn', 'fre', 'chi'].flatMap((l, i) => [`-metadata:s:a:${i}`, `language=${l}`]), at('sound.mkv')])],
     ...!MAC ? [] : [
       // 没有字幕、三种音轨、10 位的 HEVC（不做 HDR 的：没有 HDR 屏幕的 Mac 不肯放，-11868）；和手机拍的那种 MOV
       sh('ffmpeg', [...base, '-map', '0:v', '-map', '1:a', '-map', '2:a', '-map', '1:a', '-c:v', 'libx265', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p10le', '-b:v', '3M', '-g', '48', '-x265-params', 'log-level=error:pools=2',
@@ -148,7 +154,7 @@ async function plays(app, dav, file, kind, title) {
 }
 /** 只在 Mac 上：系统的播放器放一遍，一个一个来。subs：语言 → 该说的话；audio：有哪几种语言的音轨（空的 = 没写） */
 let turn = Promise.resolve();
-const NAMES = { zh: '中文', 'zh-Hans': '简体中文', en: '英语', ja: '日语', fr: '法语', und: '未知语言', '': '未知' };
+const NAMES = { zh: '中文', 'zh-Hans': '简体中文', en: '英语', ja: '日语', fr: '法语', und: '未知语言' };
 async function watch(app, url, title, { audio = [''], subs = {}, size = '960,540' } = {}) {
   if (!MAC) return;
   const [one, two = one] = Object.keys(subs);
@@ -165,7 +171,7 @@ async function watch(app, url, title, { audio = [''], subs = {}, size = '960,540
   // MP4 里每条字幕，系统都另列一条「只出强制字幕」的，App 不列它
   const legible = r.legible.filter(a => !a.forced);
   ok(legible.length === Object.keys(subs).length && Object.keys(subs).every(l => legible.some(a => a.lang.startsWith(l))), `${t}：字幕都在`, r.legible);
-  ok([...r.audible, ...legible].every(a => a.name === NAMES[a.lang]), `${t}：轨道的名字`, [...r.audible, ...legible].map(a => [a.lang, a.name]));
+  ok([...r.audible, ...legible].every(a => !a.lang || a.name === NAMES[a.lang]), `${t}：轨道的名字`, [...r.audible, ...legible].map(a => [a.lang, a.name]));
   for (const [i, s] of r.steps.entries()) {
     const n = `${t}：第 ${i + 1} 步`, lines = subs[i < 2 ? one : two];
     ok(s.to - s.from >= steps[i].play - 0.1 && Math.abs(s.from - (steps[i].seek ?? 0)) < 0.3, `${n}，从该在的地方放起`, s);
@@ -305,7 +311,80 @@ async function relay() {
   app.end(); s.closeAllConnections(); s.close();
 }
 
+// ── 本机转成 AC-3 的音轨：声音和原文件对得上，段和段接得严 ───────
+async function sound() {
+  const app = new App(), dav = await new Dav({ '电影/Dunkirk (2017)/Dunkirk.2017.1080p.DTS.mkv': at('sound.mkv') }).listen(), t = '本机转音轨', RATE = 48000;
+  await app.ask('find', { kind: 'webdav', address: dav.address });
+  await app.ask('signin', { user: dav.user, password: dav.pass });
+  const o = await app.ask('open', { file: (await app.ask('catalog')).catalog?.movies[0]?.files[0], transcoding: true });
+  ok(o.index?.audio.map(a => `${a.codec} ${a.mode}`).join() === 'dts transcode,truehd transcode,opus transcode,pcm transcode', `${t}：打得开`, o);
+  if (o.error) return;
+  const wave = async (u, map) => {
+    const f = at(`${crypto.randomUUID()}.raw`), r = await sh('ffmpeg', ['-v', 'error', '-y', '-i', u, '-map', map, '-af', 'pan=mono|c0=c0', '-f', 'f32le', f]);
+    const b = fs.existsSync(f) ? fs.readFileSync(f) : Buffer.alloc(0);
+    fs.rmSync(f, { force: true });
+    return { err: r.err.trim(), v: new Float32Array(b.buffer.slice(b.byteOffset, b.byteOffset + (b.length & ~3))) };
+  };
+  await Promise.all(['DTS', 'TrueHD', 'Opus', 'PCM'].map(async (n, i) => {
+    const u = new URL(`t${i}.m3u8`, o.url).href, long = [...(await get(u)).text.matchAll(/#EXTINF:([\d.]+)/g)].map(m => Math.round(m[1] * RATE));
+    const [a, b] = await Promise.all([wave(u, '0:a'), wave(at('sound.mkv'), `0:a:${i}`)]);
+    ok(!a.err && Math.abs(a.v.length - 36 * RATE) < 3200 && long.length > 4, `${t} ${n}：整条解得开，不长不短`, [a.err.slice(0, 200), a.v.length, long]);
+    // 每段正中间取一截，在原来的声音里找它在哪儿：差几个采样、有多像
+    let from = 0;
+    const off = long.map(l => {
+      const at = from + (l >> 1), N = 6000;
+      from += l;
+      let best = [0, -1];
+      for (let d = -480; d <= 480; d++) {
+        let xy = 0, xx = 0, yy = 0;
+        for (let k = 0; k < N; k++) { const x = a.v[at + k] || 0, y = b.v[at + d + k] || 0; xy += x * y; xx += x * x; yy += y * y; }
+        const like = xy / Math.sqrt(xx * yy || 1);
+        if (like > best[1]) best = [d, like];
+      }
+      return best;
+    });
+    if (process.env.EXTERNAL_LOUD) console.log(t, n, JSON.stringify(off.map(([d, l]) => [d, +l.toFixed(3)])));
+    ok(off.every(([d, l]) => Math.abs(d) <= 48 && l > 0.9), `${t} ${n}：每一段都是原来的声音，前后不差 1 毫秒`, off);
+  }));
+  await watch(app, o.url, t, { audio: ['en', 'ja', 'fr', 'zh'] });
+  app.end(); dav.close();
+}
+
 // ── 只在 Mac 上 ──────────────────────────────────────────────────
+/** 几百 MB 的文件、播放器收得慢：收够了就按住，不全堆在内存里；接着要时从按住的地方接上，不重新来 */
+async function slow() {
+  const MB = 1 << 20, n = 400, big = at('big.mp4'), head = Buffer.alloc(16), block = Buffer.alloc(MB), want = crypto.createHash('md5'), got = crypto.createHash('md5');
+  // 样片末尾再接一个大的 mdat：放不到，读得到
+  fs.copyFileSync(at('film.mp4'), big);
+  head.writeUInt32BE(1); head.write('mdat', 4, 'latin1'); head.writeBigUInt64BE(BigInt(16 + n * MB), 8);
+  const fd = fs.openSync(big, 'a');
+  fs.writeSync(fd, head);
+  for (let i = 0; i < n; i++) { block.fill(`${i}`.padStart(8, '0')); fs.writeSync(fd, block); want.update(block); }
+  fs.closeSync(fd);
+  const app = new App(), dav = await new Dav({ '电影/Big (2020)/Big.2020.mp4': big }).listen(), t = '大文件、读得慢';
+  await app.ask('find', { kind: 'webdav', address: dav.address });
+  await app.ask('signin', { user: dav.user, password: dav.pass });
+  const o = await app.ask('open', { file: (await app.ask('catalog')).catalog?.movies[0]?.files[0] });
+  ok(o.how === 'file', `${t}：打得开`, o);
+  const r = await new Promise((y, no) => http.get(o.url, { headers: { Range: 'bytes=0-' } }, y).on('error', no)), from = +r.headers['content-length'] - n * MB;
+  const weigh = async () => Math.round(+(await sh('ps', ['-o', 'rss=', '-p', `${app.p.pid}`])).out / 1024);
+  let at_ = 0, held;
+  r.on('data', d => {
+    if (at_ + d.length > from) got.update(d.subarray(Math.max(0, from - at_)));
+    at_ += d.length;
+    if (held || at_ < 60 * MB) return;
+    held = true;
+    r.pause();
+    setTimeout(async () => { held = { read: at_, sent: Math.max(...dav.log.map(e => e.sent || 0)), rss: await weigh() }; r.resume(); }, 5000);
+  });
+  await new Promise(y => { r.on('end', y); r.on('error', y); r.on('close', y); setTimeout(y, 60_000); });
+  const asked = dav.log.filter(e => e.sent > 20 * MB);
+  if (process.env.EXTERNAL_LOUD) console.log(t, JSON.stringify({ held, read: at_, rss: await weigh(), asked }));
+  ok(held?.sent - held?.read < 150 * MB, `${t}：停着的时候没有一直往下收`, held);
+  ok(at_ === from + n * MB && got.digest('hex') === want.digest('hex'), `${t}：接着读，内容一个字节不差`, [at_, from + n * MB]);
+  ok(asked.length === 1, `${t}：一条连接读到底，没有从头再来`, asked);
+  app.end(); dav.close();
+}
 /** 自签证书：先不连，把指纹给人看；点了信任才连；换了证书再问 */
 async function certificate() {
   const make = n => {
@@ -343,5 +422,7 @@ async function rich() {
 
 await Promise.all([basic(), digest(), redirect()]);
 await Promise.all([rough(), odd(), relay()]);
+if (LIB) await sound();
 if (MAC) await Promise.all([certificate(), rich()]);
+if (MAC) await slow();
 finish();

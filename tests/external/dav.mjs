@@ -104,6 +104,8 @@ export class Dav {
     if (q.method === 'HEAD') return r.end();
     const to = this.cut ? Math.min(b, a + this.cut - 1) : b, s = fs.createReadStream(f, { start: a, end: to });
     this.open.add(e);
+    e.sent = 0;
+    s.on('data', d => { e.sent += d.length; });
     r.on('close', () => { this.open.delete(e); s.destroy(); });
     if (to < b) { s.on('data', d => { if (!r.write(d)) { s.pause(); r.once('drain', () => s.resume()); } }); s.on('end', () => setTimeout(() => r.destroy(), 20)); } else s.pipe(r);
   }
