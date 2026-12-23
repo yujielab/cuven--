@@ -135,6 +135,10 @@ struct ServerNoticeSheet: View {
     private static let flood = LinearGradient(stops: [.init(color: red, location: 0), .init(color: red, location: 0.6), .init(color: deep, location: 1)], startPoint: .top, endPoint: .bottom)
     fileprivate static let ink = Color(red: 0.114, green: 0.114, blue: 0.122), mist = Color(red: 0.961, green: 0.961, blue: 0.969), gray = Color(red: 0.431, green: 0.431, blue: 0.451)
 
+    /// 画面底下褪成白的那一截：先慢后快再慢，看不出从哪儿开始、到哪儿为止
+    private static let melt: [Gradient.Stop] = zip([0.7, 0.75, 0.8, 0.86, 0.92, 0.97, 1] as [CGFloat], [1, 0.93, 0.76, 0.5, 0.24, 0.07, 0] as [Double])
+        .map { Gradient.Stop(color: Color.black.opacity($1), location: $0) }
+
     /// 透的那几层、实的那一层各怎么走
     private static let veil = Animation.timingCurve(0.7, 0.1, 0.5, 0.8, duration: 0.78)
     private static let cover = Animation.timingCurve(0.4, 0.6, 0.2, 0.9, duration: 0.84).delay(0.33)
@@ -228,24 +232,35 @@ struct ServerNoticeSheet: View {
     /// 白的：认出来的是什么、和 Cuven 是两家。照用户 2026-12-24 的第二段录屏（另一个 App 的「已核实」单子）摆：
     /// 一整块画面铺到卡片最顶上、一段左对齐的话、一颗黑按钮、一行小字按钮
     private var first: some View {
-        let picture = ServerNoticeZoom(out: shown || reduceMotion ? 1 : 0, title: L("检测到 Cuvee 协议"))
+        let scene = ServerNoticeZoom(out: shown || reduceMotion ? 1 : 0, title: L("检测到 Cuvee 协议"))
             .animation(.timingCurve(0.62, 0, 0.2, 1, duration: 1.45).delay(1.3), value: shown)
-            .accessibilityElement()
-            .accessibilityLabel(L("检测到 Cuvee 协议"))
-            .accessibilityAddTraits(.isHeader)
+        // 底下没有硬边（用户要求 2026-12-24）：清楚的先淡掉，露出糊的那一层，糊的再一路褪成白
+        let picture = ZStack {
+            scene
+                .blur(radius: 16, opaque: true)
+                .scaleEffect(x: 1.08)
+                .mask { LinearGradient(stops: Self.melt, startPoint: .top, endPoint: .bottom) }
+            scene
+                .mask { LinearGradient(stops: [.init(color: .black, location: 0.62), .init(color: .clear, location: 0.8)], startPoint: .top, endPoint: .bottom) }
+        }
+        .clipped()
+        .accessibilityElement()
+        .accessibilityLabel(L("检测到 Cuvee 协议"))
+        .accessibilityAddTraits(.isHeader)
         // 跟着镜头换的三句话：前一句糊着退场，后一句从模糊里浮出来（用户要求 2026-12-24）
-        let words = ZStack(alignment: .topLeading) {
+        let words = ZStack(alignment: .top) {
             line(1, L("乍看之下，它很大。")).accessibilityHidden(true)
             line(2, L("不妨退后一步。")).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 7) {
+            VStack(spacing: 8) {
                 line(3, L("一字之差，天壤之别。"))
                 // 只比两边都公开写着的：Cuvee 官网的开源许可页写明各平台的界面都用 Flutter
                 line(3, L("Cuvee 和 Cuven 不是同一家。Cuvee 用跨平台框架，Cuven Max 为 Apple 设备原生打造，视频走 Apple 的 HLS 标准，直通系统播放器。"), small: true)
             }
         }
         .fixedSize(horizontal: false, vertical: true)
-        .frame(maxWidth: 460, alignment: .leading)
-        .padding(EdgeInsets(top: 20, leading: 24, bottom: 0, trailing: 24))
+        .frame(maxWidth: 460)
+        // 往上叠进画面褪色的那一截
+        .padding(EdgeInsets(top: -22, leading: 24, bottom: 0, trailing: 24))
         let foot = VStack(spacing: 0) {
             button(L("继续"), .white, Self.ink) {
                 guard !turned else { return }
@@ -268,14 +283,14 @@ struct ServerNoticeSheet: View {
         // 画面占掉剩下的高；字调得很大、装不下时上面能滚
         return ViewThatFits(in: .vertical) {
             VStack(spacing: 0) {
-                picture.frame(minHeight: 230, idealHeight: 230, maxHeight: .infinity)
+                picture.frame(minHeight: 260, idealHeight: 260, maxHeight: .infinity)
                 words
                 foot
             }
             VStack(spacing: 0) {
                 ScrollView {
                     VStack(spacing: 0) {
-                        picture.frame(height: 230)
+                        picture.frame(height: 260)
                         words
                     }
                 }
@@ -286,12 +301,14 @@ struct ServerNoticeSheet: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    /// 第几句：没轮到的糊在下面一点，说过的糊着往上退
+    /// 第几句：没轮到的糊在下面一点，说过的糊着往上退。最后一句从画面的红里出来，慢慢沉成黑的
     private func line(_ n: Int, _ t: String, small: Bool = false) -> some View {
         Text(t)
             .font(small ? .subheadline : .title2.bold())
             .lineSpacing(small ? 3 : 0)
-            .foregroundStyle(small ? Self.gray : Self.ink)
+            .multilineTextAlignment(.center)
+            .foregroundStyle(small ? Self.gray : n == 3 && beat < 3 ? Self.red : Self.ink)
+            .animation(.easeInOut(duration: 0.75), value: beat)
             .blur(radius: beat == n || reduceMotion ? 0 : 10)
             .opacity(beat == n ? 1 : 0)
             .offset(y: beat == n || reduceMotion ? 0 : beat < n ? 8 : -8)
@@ -468,9 +485,9 @@ private struct ServerNoticeZoom: View, Animatable {
     var body: some View {
         Canvas { g, box in
             guard box.width > 40, box.height > 80 else { return }
-            // 拉到头时的样子：「Cuven」加句点，横着居中；标题在上面，字往下让一点
+            // 拉到头时的样子：「Cuven」加句点，横着居中；上面有标题，底下一截要褪成白，字放在中间那块里
             let size = min(120, box.width * 0.25), width = Self.ours.width * size, r = size * 0.088, gap = size * 0.05
-            let middle = (box.height + 44) / 2, left = (box.width - width - gap - r * 2) / 2, base = middle + size * 0.36
+            let middle = (box.height * 0.82 + 44) / 2, left = (box.width - width - gap - r * 2) / 2, base = middle + size * 0.36
             let end = CGPoint(x: left + width + gap + r, y: base - r), start = CGPoint(x: box.width / 2, y: middle)
             // 开头句点要大到盖满整块画面：放大这么多倍，绕着 pivot 缩回来
             let most = hypot(box.width / 2, max(middle, box.height - middle)) * 1.06 / r, k = pow(most, 1 - out)
