@@ -152,10 +152,11 @@ import Observation
         ok(await set("").isEmpty, "手上没有的改了资料：不理")
         // 仿的不连
         if let i = store.servers.firstIndex(where: { $0.id == a.id }) {
-            live.drop(a.id); store.servers[i].loose = true
+            live.drop(a.id); store.servers[i].loose = true; store.servers[i].kind = .emby
             live.wake(); await T.rest(0.5)
             ok(!live.isListening(a.id), "只是仿着写的：不连")
-            store.servers[i].loose = nil
+            store.servers[i].kind = ka
+            store.servers[i].loose = ka == .emby ? false : nil
         }
         live.wake(); _ = await T.wait(8) { live.isListening(a.id) }
 

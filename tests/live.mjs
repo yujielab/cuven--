@@ -1,4 +1,4 @@
-// 自己的服务器会自己说话、一处看完别处也标上、打不开时找另一份（ios/Cuven/External/ExternalLive.swift、ExternalTwin.swift）：App 自己的代码连着真的 Emby、Jellyfin 走一遍。
+// 自己的服务器会自己说话、一处看完别处也标上、打不开时找另一份（ios/Cuven/External/ExternalStore+Live.swift、ExternalStore+Twin.swift）：App 自己的代码连着真的 Emby、Jellyfin 走一遍。
 // 先编：MAIN=live OUT=/tmp/cuven-live bash tools/typecheck/check.sh；再 node tests/live.mjs（APP=<编出来的 app>）。走的步骤在 tools/typecheck/src/live.swift。
 // 要 EMBY_URL、JELLYFIN_URL 和 *_ADMIN_USER / *_ADMIN_PASS（tests/emby/start-*.sh 打印的），两台上都有《沙丘》（TMDB 438631）、《盗火线》（949）和《人生切割术》（95396）第一季
 import fs from 'node:fs';

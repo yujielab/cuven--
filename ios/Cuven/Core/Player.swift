@@ -313,6 +313,9 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     private var versionsTried: Set<String> = []
     /// 这一次点播放以来打不开、换到别处去的（playTwin）
     private var twinsTried: Set<String> = []
+    /// 老是卡、量过一次别的线路的那一部（changeLineIfSlow）；刚换了线路，要从头打开
+    private var lineTried: String?
+    private var lineMoved = false
     /// 换了版本以后从哪一档兼容开始（不再从原样、标准重新试一遍），和接着放的位置（原来那个版本看到哪儿了）
     private var compatFloor: Compat.Level = .off
     private var resumeOverride: Double?
@@ -443,6 +446,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         installAppObservers()
         versionsTried = []
         twinsTried = []
+        lineTried = nil
         dropSwitchUsed = false
         compatFloor = .off
         resumeOverride = nil
@@ -896,7 +900,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
             self.closeThenAlert(L("无法继续播放"), why.playbackMessage)
         }
         // 第二次恢复起从头重开：连接坏了、地址过期了都在这里换掉
-        let r = try await ExternalPlayback.shared.open(req.path, name: req.name, convert: serverConvert, fresh: recoverAttempts > 1, local: !bypassPrecache)
+        let r = try await ExternalPlayback.shared.open(req.path, name: req.name, convert: serverConvert, fresh: recoverAttempts > 1 || lineMoved, local: !bypassPrecache)
         PlayerLoadingOverlay.shared.stage(.source)
         plog("source external\(r.local ? ", downloaded" : "")\(r.converted ? ", converted by the server" : r.isHLS ? ", repackaged" : "")")
         var s = Source(url: r.url, base: APIClient.base, viaPass: false, isHLS: r.isHLS, video: r.video)
@@ -2053,6 +2057,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
 
     /// 一直卡：问 PassPro 有没有别的能用的线路，有就从当前位置换过去（5 分钟最多换一次；没有就接着用现在的，不报错）
     private func rerouteIfSlow() {
+        if source?.external == true { return changeLineIfSlow() }
         guard startedPlaying, !recovering, !gaveUp, reloadTask == nil, let req = current, let s = source, !s.external else { return }
         if let l = lastReroute, Date().timeIntervalSince(l) < 300 { return }
         lastReroute = Date()
@@ -2094,6 +2099,41 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
             } catch {
                 guard gen == self.reloadGen else { return }
                 plog("reroute failed: \(PlayerErrorText.code(error))")
+                self.reloadEnded()
+            }
+        }
+    }
+
+    /// 自己的服务器有几条线路、手上这条老是卡：各量一次，有明显快的就从这一秒换过去。一部片只量一次；没有就接着用现在的，不说什么
+    private func changeLineIfSlow() {
+        guard startedPlaying, !recovering, !gaveUp, reloadTask == nil, let req = current, lineTried != req.path, let s = source, !s.precached, !s.converted, !s.lan else { return }
+        lineTried = req.path
+        stallTimes = []
+        reloadGen += 1
+        let gen = reloadGen
+        reloadTask = Task { @MainActor [weak self] in
+            let moved = await ExternalStore.shared.quicker(for: req.path)
+            guard let self, gen == self.reloadGen else { return }
+            guard moved else {
+                plog("stalling, no quicker address")
+                self.reloadEnded()
+                return
+            }
+            plog("stalling, moved to a quicker address")
+            do {
+                self.lineMoved = true
+                defer { self.lineMoved = false }
+                let ns = try await self.resolve(req)
+                guard gen == self.reloadGen else { return }
+                self.reloadTask = nil
+                guard self.controller != nil || self.inPiP else { return }
+                if let pos = self.capturePosition() { self.resumeOverride = pos }
+                // 取片源这会儿人按了暂停：换上以后还停着
+                self.resumePaused = self.pausedAt != nil
+                self.show(ns, req)
+            } catch {
+                guard gen == self.reloadGen else { return }
+                plog("quicker address failed: \(Self.code(error))")
                 self.reloadEnded()
             }
         }

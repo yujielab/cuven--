@@ -193,6 +193,52 @@ extension ExternalStore {
         }
     }
 
+    // MARK: 放着放着老是卡
+
+    /// 正在放的这一份老是卡：每条线路各读它中间的一小截，明显快的（两倍以上）换过去，回 true。
+    /// 人挑的线路不动；影片其实在别处的（网盘直链）换线路没有用
+    func quicker(for path: String) async -> Bool {
+        guard let s = server(ExternalPath.server(of: path)), s.kind != .plex, let o = ExternalPlayback.shared.opened(path) else { return false }
+        // 别处已经换过线路了，放着的还是原来那条上的：照新的重开就行
+        if let u = o.stream.url?.absoluteString, !u.hasPrefix(s.base + "/"), s.routes.contains(where: { u.hasPrefix($0.base + "/") }) { return true }
+        return await quicker(s, o.stream)
+    }
+
+    func quicker(_ s: ExternalServer, _ f: ExternalStream) async -> Bool {
+        guard s.lines != nil, let net = trips.net, routes(s.id).hand?.net != net, let u = f.url?.absoluteString, u.hasPrefix(s.base + "/") else { return false }
+        let uid = user, from = max(0, (f.size ?? 0) / 2)
+        let own = await speed(u, ExternalLine(base: s.base, trusted: s.trusted), f.headers, from)
+        var best: (line: ExternalLine, landing: String, speed: Double)?
+        for l in s.routes where l.base != s.base {
+            guard let landing = await check(l, s) else { continue }
+            let v = await speed(landing + u.dropFirst(s.base.count), ExternalLine(base: landing, trusted: l.trusted), f.headers, from)
+            if v > best?.speed ?? 0 { best = (l, landing, v) }
+        }
+        guard !Task.isCancelled, let best, best.speed > own * 2, uid == user, trips.net == net, let now = server(s.id), now.base == s.base, now.routes.contains(best.line) else { return false }
+        // 这个网络上往后都用它；原来那条先不再试着回去
+        remember(s.id) { $0.best[net] = best.landing }
+        trips.misses["\(net) \(s.base)"] = 3
+        adopt(s.id, best.line, landing: best.landing)
+        Perf.log("external \(s.kind.rawValue) moved to a quicker address")
+        return true
+    }
+
+    /// 一秒给几个字节：读 1 MB，最多读六秒。读不到是 0
+    private func speed(_ url: String, _ l: ExternalLine, _ headers: [String: String], _ from: Int64) async -> Double {
+        guard let u = URL(string: url) else { return 0 }
+        let h = ExternalHTTP(base: l.base, login: nil, trusted: l.trusted)
+        defer { h.shutdown() }
+        var r = URLRequest(url: u, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6)
+        for (k, v) in headers { r.setValue(v, forHTTPHeaderField: k) }
+        r.setValue("bytes=\(from)-\(from + (1 << 20) - 1)", forHTTPHeaderField: "Range")
+        let t = Date()
+        var n = 0
+        guard let body = try? await h.open(r), (200..<300).contains(body.response.statusCode) else { return 0 }
+        while n < 1 << 20, Date().timeIntervalSince(t) < 6, let d = try? await body.next() { n += d.count }
+        body.cancel()
+        return Double(n) / max(Date().timeIntervalSince(t), 0.001)
+    }
+
     private func back(_ l: ExternalLine, _ s: ExternalServer, _ net: String) async {
         let uid = user, key = "\(net) \(l.base)", landing = await check(l, s)
         guard uid == user, trips.net == net else { return }
