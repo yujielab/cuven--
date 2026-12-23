@@ -116,10 +116,13 @@ enum RemuxTranscode {
         switch s.kind {
         case 4: return Double(opusSamples(d)) * 1e9 / 48000
         case 6...11, 14: return Double(d.count) / Double(max(1, s.channels * ((s.bits == 0 ? 16 : s.bits) >> 3))) * 1e9 / Double(s.rate)
-        default:
-            // 文件里写了一帧多长的照它的；没写的（TS、VOB）看这一帧自己：DTS 是 10.67 毫秒，当成 20 毫秒的话每段都对不齐，接缝上「嗒」的一声
-            return s.frameNs > 0 ? s.frameNs : length(s, RemuxBytes(d.prefix(16)), d.count) ?? (s.kind == 1 ? 512e9 / Double(max(1, s.rate)) : 20e6)
+        default: return s.frameNs > 0 ? s.frameNs : 20e6
         }
+    }
+
+    /// 引擎拆出来的（TS、VOB）没写一帧多长：看这一帧自己（纳秒）。DTS 是 10.67 毫秒，当成 20 毫秒的话每段都对不齐，接缝上「嗒」的一声
+    static func span(_ s: RemuxIndex.Source, _ d: Data) -> Double {
+        length(s, RemuxBytes(d.prefix(16)), d.count) ?? (s.kind == 1 ? 512e9 / Double(max(1, s.rate)) : advance(s, d))
     }
 
     /// Opus 一个包几个采样（48k），看第一个字节

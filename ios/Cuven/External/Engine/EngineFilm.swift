@@ -537,7 +537,7 @@ private final class EngineSounds {
         }
         // 写的时间常常忽早忽晚（VOB 里一帧跨两包的、WMA）：差得不多就照采样数接着往后排，不重不漏，接缝处也没有轻响。
         // 差了又一直差下去的是真的挪了位置（或者开头那一帧就写错了），照写的来
-        let length = x.mode == .copy ? Double(x.frameSamples) * 1e6 / Double(x.timescale) : x.source.map { RemuxTranscode.advance($0, s.data) / 1000 } ?? 0
+        let length = x.mode == .copy ? Double(x.frameSamples) * 1e6 / Double(x.timescale) : x.source.map { RemuxTranscode.span($0, s.data) / 1000 } ?? 0
         if plan.clock?.isMapped == true, x.mode == .copy, length > 0 {
             // 光盘里每一段写的时间都准，只是段和段的接口上帧对不齐：和前一帧撞在一格的不要，空了一格的把前一帧再放一遍（空着就是「嗒」的一声）
             following[stream] = Double(t) + length
