@@ -74,7 +74,7 @@ struct DetailVersionMenu: View {
     /// 一份叫什么：「4K · 杜比视界」。写出来一样的再加上音轨，还一样就加上大小
     static func labels(_ files: [Video]) -> [String] {
         let specs = files.map { MediaSpec(name: $0.name, size: $0.size) }
-        let short = specs.map { s in [s.resolution, s.range.map { L10n.t($0) }].compactMap { $0 }.joined(separator: " · ") }
+        let short = specs.map { s in [s.resolution, s.isStereo ? "3D" : nil, s.range.map { L10n.t($0) }].compactMap { $0 }.joined(separator: " · ") }
         let long = zip(short, specs).map { t, s in [t.isEmpty ? nil : t, s.audio.map { L10n.t($0) }].compactMap { $0 }.joined(separator: " · ") }
         func alone(_ t: String, _ all: [String]) -> Bool { !t.isEmpty && all.filter { $0 == t }.count == 1 }
         return files.indices.map { i in

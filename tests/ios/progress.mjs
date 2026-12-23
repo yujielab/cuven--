@@ -202,6 +202,8 @@ ${cut(st, 'func replaced(_ req: PlayRequest)')}
     p.saveProgress(); same(s.log, ["电影 3600"], "停下那一刻记一次")
     p.saveProgress(); p.saveProgress(); same(s.log.count, 1, "没动过的不再记（旧位置不盖掉别的设备上新的）")
     p.player = AV(3605, 7200); p.saveProgress(); same(s.log.last, "电影 3605", "接着放了：照记")
+    p.current = PlayRequest(path: "花絮"); p.player = AV(30, 60); p.saveProgress(); same(s.log.last, "电影 3605", "用户服务器上的花絮：不进「继续观看」")
+    p.current = PlayRequest(path: "电影"); p.player = AV(3605, 7200)
     // 从 60 分接着放、还没动就关
     s.log = []; p.savedAt = ("电影", 3600); p.player = AV(3600.4, 7200); p.saveProgress(); same(s.log, [], "点开没看就关：不记")
     // 剧集看到片尾
@@ -235,6 +237,7 @@ struct AV { var t: Double, d: Double, rate: Float = 0; init(_ t: Double, _ d: Do
 @MainActor final class WatchParty { static let shared = WatchParty(); var staysAtEnd = false }
 @MainActor final class VC { func dismiss(animated: Bool) {} }
 @MainActor final class Usage { func flush(_ i: Item?) {} }
+@MainActor final class ExternalMore { static let shared = ExternalMore(); func isExtra(_ p: String) -> Bool { p == "花絮" } }
 @MainActor final class ExternalPlayback { static let shared = ExternalPlayback(); func progress(_ path: String, position: Double, paused: Bool) {}; func finished(_ path: String, position: Double) {} }
 static func plog(_ s: String) {}
 @MainActor final class Player {

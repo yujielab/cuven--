@@ -80,7 +80,7 @@ struct Date: Comparable {
     /// 整部下完、去存在线字幕的
     static var kept: [String] = []
     /// 不认 Range（从头给整份）；几台机器各给各的记号
-    static var whole = false, mixed = false
+    static var whole = false, mixed = false, barred = false
     /// 一截：那台服务器这时怎么答；收不收，照后台会话的回调那样对清单（ExternalCopy.check）
     static func piece(_ j: Job, _ id: String, _ p: ExternalCopy.Piece) -> (status: Int, size: Int64) {
         let link = links[Int(j.url.lastPathComponent)!]
@@ -109,7 +109,7 @@ struct Date: Comparable {
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         Clock.timers = []; films = [:]; reply = { _, _ in 200 }; hls = { "/hls/" + $0 + "/" }
         asked = []; signs = 0; jobs = []; lies = 0; ticked = []; gone = []; space = (900 << 30, 1000 << 30)
-        remotes = [:]; refuse = nil; linkLife = 1e9; links = []; doubts = 0; whole = false; mixed = false; PrecacheNotice.sent = []
+        remotes = [:]; refuse = nil; linkLife = 1e9; links = []; doubts = 0; whole = false; mixed = false; barred = false; PrecacheNotice.sent = []
         online = true
         NotificationCenter.default.handlers = []; UserDefaults.standard.d = [:]; PrecacheServer.shared.upstream = [:]; PrecacheServer.shared.offline = []
         Precache.shared = Precache()
@@ -252,7 +252,9 @@ struct ExternalSource {
 }
 @MainActor final class ExternalStore {
     static let shared = ExternalStore()
-    func hasOriginal(_ path: String) -> Bool { !path.hasSuffix("/光盘") }
+    func hasOriginal(_ path: String) -> Bool { !path.hasSuffix("/光盘") && mayDownload(path) }
+    /// 管理员后来不让下载了
+    func mayDownload(_ path: String) -> Bool { !World.barred }
     /// 整部下完了：在线字幕也存一份（tests/external 里查）
     func keepOnline(_ path: String) async { World.kept.append(path) }
     func locate(_ path: String, name: String, was: ExternalCopy?, doubt: Bool) async throws -> ExternalSource {
@@ -1153,8 +1155,57 @@ ${step('func offlineSource(')}
         World.reset(); World.linkLife = life
         a = add("网盘", 12 << 30, away: true)
         let fine = await done(a)
-        ok(fine && World.signs <= Int(130 / life) + 3 && pieces(a) < 192 + World.signs * 3 + 1, "直链 \\(Int(life)) 秒过期：下完（问了 \\(World.signs) 次，下了 \\(pieces(a)) 截，\\(state(a))）")
+        ok(fine && World.signs <= Int(200 / life) + 3 && pieces(a) < 192 + World.signs * 3 + 1, "直链 \\(Int(life)) 秒过期：下完（问了 \\(World.signs) 次，下了 \\(pieces(a)) 截，\\(state(a))）")
     }
+
+    // ── 会话 7：下载守规矩 ──
+    // 一次一部、一部两截；下完一部接着下一部
+    World.reset()
+    a = add("甲", 2 << 30)
+    var b2 = add("乙", 2 << 30), top = 0, both = false
+    for _ in 0..<400 where phase(a) != .done || phase(b2) != .done {
+        await Clock.run(1)
+        let live = World.jobs.filter { !$0.over }, films = Set(live.compactMap { PrecacheFiles.parse($0.taskDescription)?.id })
+        top = max(top, live.count); both = both || films.count > 1
+    }
+    ok(phase(a) == .done && phase(b2) == .done && top == 2 && !both, "外接的一次下一部、最多两截（最多 \(top)，两部一起 \(both)，\(state(a))，\(state(b2))）")
+    // 网盘直链只许一条连接：多的那条 403，降成一截，不算过期、不重问
+    World.reset()
+    a = add("一条", 2 << 30, away: true)
+    World.reply = { _, rel in World.jobs.filter { !$0.over }.count > 0 ? 403 : 200 }
+    let narrow = await done(a)
+    ok(narrow && World.signs == 1 && pieces(a) <= 66, "只许一条连接的直链：一截一截下完（问了 \(World.signs) 次地址，下了 \(pieces(a)) 截）")
+    // 429：至少等它说的那么久
+    World.reset()
+    a = add("限流", 2 << 30)
+    await Clock.run(10)
+    let had = pieces(a)
+    Precache.shared.finished(id: a, rel: World.missing(a).last!, status: 429, size: -1, failed: true, cancelled: false, from: nil, wait: 300)
+    await Clock.run(290)
+    ok(pieces(a) - had <= 2 && phase(a) == .queued, "429：在下的下完就停着等（又下 \(pieces(a) - had) 截）")
+    let rested = await done(a)
+    ok(rested, "等够了接着下完（\(state(a))）")
+    // 服务器说不许：问一次就停，说得出为什么；许了以后接着下
+    World.reset(); World.refuse = .noDownload
+    a = add("不许")
+    await Clock.run(7200)
+    ok(phase(a) == .failed && World.signs == 1 && Precache.shared.items[a]?.refused == true, "不许下载：问一次就停（\(World.signs) 次）")
+    World.refuse = nil
+    Precache.shared.resume(path: path("不许"))
+    let allowed = await done(a)
+    ok(allowed && Precache.shared.items[a]?.refused == nil, "后来许了：按「继续下载」下完")
+    // 下到一半管理员关掉了：停下；没点过的不给下载钮，下好的照旧在
+    World.reset()
+    a = add("关掉前", 1 << 30)
+    let kept = await done(a)
+    b2 = add("关到一半", 4 << 30)
+    await Clock.run(20)
+    World.barred = true
+    let before = pieces(b2)
+    await Clock.run(3600)
+    ok(kept && phase(a) == .done && phase(b2) == .failed && Precache.shared.items[b2]?.refused == true && pieces(b2) - before <= 2, "管理员关掉下载：正在下的停下，下好的还在（又下 \(pieces(b2) - before) 截）")
+    ok(!Precache.shared.canResume(path("关到一半")) && Precache.shared.offersDownload(path("关掉前")) && Precache.shared.offersDownload(path("关到一半")) && !Precache.shared.offersDownload(path("新的")), "没下过的不给下载钮；下过的还看得到、删得掉")
+    World.barred = false
 
     // 下到一半服务器上换了一份：从头下，两份不混在一起
     for (name, now) in [("一样大", World.Remote(size: 2 << 30, etag: "b")), ("大小也变了", World.Remote(size: 3 << 30, etag: "a"))] {

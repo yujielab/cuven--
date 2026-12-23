@@ -2180,6 +2180,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
                     item.isPlaybackLikelyToKeepUp ? "ok" : "low"))
         guard pos.isFinite, dur.isFinite, dur > 0, pos > 1 else { return }
         ExternalPlayback.shared.progress(req.path, position: pos, paused: p.rate == 0)
+        // 用户服务器上的预告片、花絮：不进「继续观看」
+        if ExternalMore.shared.isExtra(req.path) { return }
         // 停着没动过的不再记一遍：换了设备接着看以后，回来把这台停着的播放器关掉，旧位置会带着新的时间盖掉那边的
         if let s = savedAt, s.path == req.path, abs(s.position - pos) < 1 { return }
         savedAt = (req.path, pos)

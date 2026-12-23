@@ -621,7 +621,7 @@ final class ExternalStore {
                                       item: ids.first, source: ids.count > 1 ? ids[1] : nil)
         let stream = try await media(s) { try await $0.stream(f) }
         // 从翻库、搜索那里直接放的：收进清单，「继续观看」才有它
-        if known == nil, model?.playback.entries[path]?.seriesPath == nil { adopt(path) }
+        if known == nil, !ExternalMore.shared.isExtra(path), model?.playback.entries[path]?.seriesPath == nil { adopt(path) }
         return Opened(http: http(s), file: f, stream: stream, client: client(s))
     }
 
@@ -638,8 +638,9 @@ final class ExternalStore {
 
     // MARK: 下载
 
-    /// 有没有一份能整份取走的原文件（给不给「下载」）：光盘的文件夹、镜像没有。清单里没有它的说不准，先当有
+    /// 有没有一份能整份取走的原文件（给不给「下载」）：光盘的文件夹、镜像没有；服务器不让下、分成几段的也不给。清单里没有它的说不准，先当有
     func hasOriginal(_ path: String) -> Bool {
+        guard mayDownload(path), !isSplit(path) else { return false }
         guard let (id, key) = ExternalPath.split(path), let f = webdavFile(id, key) else { return true }
         return f.disc != true && f.container != "iso"
     }
@@ -652,8 +653,9 @@ final class ExternalStore {
         // 没登录、WebDAV 的清单还没读到：说不准，过一会儿再问
         guard user != nil, let id = ExternalPath.server(of: path) else { throw ExternalError.unreachable }
         if let s = servers.first(where: { $0.id == id }), !s.kind.isMediaServer, catalogs[id] == nil { throw ExternalError.unreachable }
+        guard mayDownload(path) else { throw ExternalError.noDownload }
         let o = try await open(path, name: name)
-        return try await ExternalSource.find(o.stream, http: o.http, was: was, doubt: doubt)
+        return try await ExternalSource.find(o.stream, http: o.http, door: o.client?.door(o.stream), was: was, doubt: doubt)
     }
 
     /// 下载好的那一份：从本机放，不问服务器（服务器还在名单里的，进度照样报给它）。没下完、缺了文件的是 nil

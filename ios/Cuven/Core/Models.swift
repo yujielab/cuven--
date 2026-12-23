@@ -158,11 +158,13 @@ struct CastMember: Codable, Hashable, Sendable {
     var name: String
     var character: String?
     var profilePath: String?
+    /// 从用户自己的服务器来的：他在那台上的编号（「ext:服务器/person/编号」）
+    var place: String?
 
-    enum CodingKeys: String, CodingKey { case id, name, character, profilePath = "profile_path" }
+    enum CodingKeys: String, CodingKey { case id, name, character, place, profilePath = "profile_path" }
 
-    init(id: Int? = nil, name: String, character: String? = nil, profilePath: String? = nil) {
-        self.id = id; self.name = name; self.character = character; self.profilePath = profilePath
+    init(id: Int? = nil, name: String, character: String? = nil, profilePath: String? = nil, place: String? = nil) {
+        self.id = id; self.name = name; self.character = character; self.profilePath = profilePath; self.place = place
     }
 
     init(from decoder: Decoder) throws {
@@ -171,6 +173,7 @@ struct CastMember: Codable, Hashable, Sendable {
         name = c.str(.name) ?? ""
         character = c.str(.character)
         profilePath = c.str(.profilePath)
+        place = c.str(.place)
     }
 
     var profileURL: URL? {
@@ -735,7 +738,11 @@ struct Trailer: Decodable, Hashable, Identifiable, Sendable {
     /// 时长（秒）和这一段自己的画面：Apple 给了才有（Worker 原样带过来）
     var duration: Double? = nil
     var image: String? = nil
-    var id: String { hls }
+    /// 用户自己的服务器上的：不是网址，交给播放器放（ExternalMore）
+    var path: String? = nil
+    /// 花絮，不是预告片
+    var isExtra: Bool? = nil
+    var id: String { path ?? hls }
 }
 
 // MARK: - 全片库的 Apple TV 素材（POST /api/atv/art）

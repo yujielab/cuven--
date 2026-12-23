@@ -241,6 +241,8 @@ struct MediaSpec {
     var video: String?
     var audio: String?
     var size: String?
+    /// 左右、上下拼在一起的立体片：普通屏幕上看是两个画面
+    var isStereo = false
 
     init(name: String, size: Int64? = nil) {
         func has(_ p: String) -> Bool { name.range(of: p, options: [.regularExpression, .caseInsensitive]) != nil }
@@ -251,6 +253,10 @@ struct MediaSpec {
         else if has("2160p|[. _-]4K[. _-]|UHD") { resolution = "4K" }
         else if has("1080[pi]") { resolution = "1080p" }
         else if has("720p") { resolution = "720p" }
+
+        // 年份后面的才算：片名里也有「3D」（Step Up 3D）。单写着 SBS 的不算：那是韩国的电视台
+let gap = "[. _\\-\\[\\])(]", halves = "(h(alf)?|f(ull)?)[. _-]?"
+        isStereo = has("\(gap)\(halves)sbs\(gap)|(19|20)[0-9]{2}.*\(gap)(3D|\(halves)(ou|tab))\(gap)")
 
         if has("DOLBY[. _-]?VISION|[. _-]DV[. _-]|DoVi") { range = "杜比视界" }
         else if has("HDR10\\+|HDR10PLUS") { range = "HDR10+" }
@@ -287,7 +293,7 @@ struct MediaSpec {
         return name[r].replacingOccurrences(of: " ", with: ".")
     }
 
-    /// 同一部片几个版本比高低（重复的影片只展示规格较高的那个：AppModel.higherSpec）：分辨率 → 动态范围 → 音轨。认不出分辨率的排在 720p 下面
+    /// 同一部片几个版本比高低（重复的影片只展示规格较高的那个：AppModel.higherSpec）：分辨率 → 动态范围 → 音轨。认不出分辨率的排在 720p 下面；3D 的排在 2D 后面
     var rank: Int {
         let res: Int
         switch resolution {
@@ -307,7 +313,7 @@ struct MediaSpec {
         }
         let a = (audio ?? "").lowercased()
         let sound = a.contains("全景声") || a.contains("dts:x") ? 3 : (a.contains("truehd") || a.contains("dts-hd") ? 2 : (a.isEmpty ? 0 : 1))
-        return res * 1000 + hdr * 100 + sound * 10
+        return res * 1000 + hdr * 100 + sound * 10 - (isStereo ? 10_000 : 0)
     }
 
     /// 卡上的大字：「4K · 杜比视界」；什么都认不出就是 nil

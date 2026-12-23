@@ -15,6 +15,8 @@ struct ActorPage: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let member: CastMember
     @State private var info: PersonInfo?
+    /// 用户的几台媒体服务器上他还有哪些（ExternalMore）；nil 是还没问完
+    @State private var more: ExternalMore.Artist?
     /// 资料问完了没有（没问到也算）
     @State private var asked = false
     /// 按了几次「重试」
@@ -39,7 +41,7 @@ struct ActorPage: View {
             let fullW = geo.size.width + insets.leading + insets.trailing
             let fullH = geo.size.height + insets.top + insets.bottom
             let photoH = ActorText.photoHeight(width: fullW, height: fullH)
-            let works = model.works(of: member, info: info)
+            let works = ExternalMore.shared.merged(model.works(of: member, info: info), more?.works ?? [], info?.credits, model)
             let palette = DetailPalette.from(edge)
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
@@ -87,10 +89,24 @@ struct ActorPage: View {
         }
         .task(id: askKey) {
             if info == nil { asked = false }
-            let p = await model.person(member)
+            var who = member
+            if who.id == nil, who.place != nil {
+                // 没有 TMDB 编号的：那台服务器上说不定写着，有就照平常的走，没有就用它自己的简介
+                let a = await ExternalMore.shared.artist(who)
+                guard !Task.isCancelled else { return }
+                more = a
+                info = a.info
+                who.id = a.tmdb
+            }
+            let p = await model.person(who)
             guard !Task.isCancelled else { return }
             if let p { info = p }
             asked = true
+        }
+        .task(id: member) {
+            guard member.id != nil else { return }
+            let a = await ExternalMore.shared.artist(member)
+            if !Task.isCancelled { more = a }
         }
         .task(id: ActorText.photo(member, info: info)) { edge = await ActorText.edgeColor(ActorText.photo(member, info: info)) }
         .onAppear {
@@ -102,7 +118,9 @@ struct ActorPage: View {
 
     /// 片库里没有他的作品时那一行
     private func noWorks(_ palette: DetailPalette) -> some View {
-        let state = ActorNoWorks(asked: asked, found: info != nil, hasID: member.id != nil)
+        // 服务器还没答完：不先说没有
+        let waiting = more == nil && (member.id != nil || member.place != nil) && !ExternalStore.shared.reachable.isEmpty
+        let state = waiting ? .loading : ActorNoWorks(asked: asked, found: info != nil, hasID: member.id != nil)
         return VStack(alignment: .leading, spacing: 12) {
             // 还在载入：系统的转圈加一句「正在载入…」（HIG：载入时给看得见的进度）
             HStack(spacing: 8) {

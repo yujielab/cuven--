@@ -107,6 +107,11 @@ struct MovieDetailView: View {
     /// Apple TV 上对上的那一部：有就用它的无字背景、竖版全屏图、字标和预告片（对不上就是 TMDB 的）
     @State private var atv: AtvLookup?
     @State private var trailers: [Trailer] = []
+    /// 问过 Apple TV 了；用户服务器上的预告片、花絮（ExternalMore）
+    @State private var trailersAsked = false
+    @State private var bonus: [Trailer] = []
+    /// 片库里凑不满时，用户服务器上同类的几部
+    @State private var alike: [HomeEntry] = []
     /// 头部的画面和字标：定下来就不再换（DetailArt）
     @State private var art: DetailArt?
     /// 预先缓存、下载开不了（空间不够、演示数据）时说一声
@@ -142,14 +147,16 @@ struct MovieDetailView: View {
             related: related(meta),
             thumb: TMDBImage.url(meta?.poster ?? meta?.posterClean, "w185"),
             cast: meta?.cast ?? [],
-            trailers: trailers,
+            trailers: DetailText.trailers(trailers, asked: trailersAsked, bonus),
             trailerArt: trailerArt(meta),
-            stills: DetailText.stills(meta),
+            // 认出了是哪一部的等 TMDB 的剧照，不先出服务器的又换掉
+            stills: DetailText.stills(full ?? (ExternalShelf.known(meta?.id) == nil ? meta : nil)),
             // 交一个闭包、到「播放」那一格里才算（卡顿）：这里不再读 Precache，下载进度一变不再整页重算
             precache: DetailPrecacheSource(make: { precacheState(meta) }),
             downloadPath: video.path,
             versions: versionMenu,
-            arcAnchor: arc ? arcAnchor : nil
+            arcAnchor: arc ? arcAnchor : nil,
+            onReachRelated: { await findAlike() }
         ) { _ in
             EmptyView()
         }
@@ -158,6 +165,7 @@ struct MovieDetailView: View {
         .modifier(MovieDetailChrome(video: video, title: model.title(given), runtime: meta?.runtime, tmdbID: meta?.id, arc: arc,
                                     alert: $precacheAlert, anchor: arcAnchor, onRestart: restartAction(meta, resume: resume)))
         .background { DetailResumeWatch(path: video.path, hasResume: $hasResume) }
+        .background { DownloadRefusal(path: video.path, alert: $precacheAlert) }
         .alert(precacheAlert?.title ?? "", isPresented: Binding(get: { precacheAlert != nil }, set: { if !$0 { precacheAlert = nil } }),
                presenting: precacheAlert) { _ in
             Button(L("好"), role: .cancel) {}
@@ -198,6 +206,7 @@ struct MovieDetailView: View {
             let t = await model.trailers(for: given)
             // 网回来重问时，被换下的那一次拿到的是空的，别拿它盖掉
             if !Task.isCancelled { trailers = t }
+            if !Task.isCancelled { trailersAsked = true }
         }
         // TMDB 全量结果里才有字标的：原来没有字标（写的是片名）才补上；已经有字标就不换
         .onChange(of: full?.logo) { _, l in
@@ -220,8 +229,22 @@ struct MovieDetailView: View {
             let m = await model.fullMeta(for: given)
             if !Task.isCancelled, let m { full = m }
         }
+        // 自己拍的、音乐视频：不是哪一部电影，不拿名字去别处找
+        guard !ExternalMore.shared.isClip(given.path) else { return }
         let m = model.meta(given)
         await ExternalStore.shared.look(for: ExternalWanted(isMovie: true, tmdb: ExternalShelf.known(m?.id), names: [m?.title, m?.originalTitle, m?.en].compactMap { $0 }, year: model.year(given)))
+        let found = await ExternalMore.shared.bonus(of: servers)
+        if !Task.isCancelled { bonus = found }
+    }
+
+    /// 这一部在用户服务器上的那几份：正在放的那份在前
+    private var servers: [String] { ([video] + [given] + model.versions(of: given)).filter(\.isExternal).map(\.path) }
+
+    /// 滚到底了：外接的片子、有类型、片库里凑不满三部的，问它那台服务器一次
+    private func findAlike() async {
+        guard alike.isEmpty, video.isExternal, (full ?? model.meta(given))?.genreNames?.isEmpty == false, model.related(to: given, limit: 3).count < 3 else { return }
+        let l = await ExternalMore.shared.similar(to: video.path)
+        if !Task.isCancelled { alike = l }
     }
 
     /// 能挑的版本，两份以上才有。片库自己的只算卡片放的那一份（用户要求：重复的自动隐藏，只展示规格高的），用户服务器上的全列
@@ -331,7 +354,14 @@ struct MovieDetailView: View {
     private func related(_ m: Meta?) -> DetailRelated? {
         // raw：服务器给的类型名（点进这一类的全部按它找）；g：给人看的（跟界面语言走）
         guard let raw = m?.genreNames?.first, let g = m?.genres?.first else { return nil }
-        let items = model.related(to: given, limit: 3).map { v -> DetailRelatedItem in
+        var films = model.related(to: given, limit: 3)
+        for case .movie(let v) in alike where films.count < 3 {
+            let id = ExternalShelf.known(model.meta(v)?.id)
+            if v.path == given.path || v.path == video.path || films.contains(where: { $0.path == v.path }) { continue }
+            if let id, id == m?.id || films.contains(where: { model.meta($0)?.id == id }) { continue }
+            films.append(v)
+        }
+        let items = films.map { v -> DetailRelatedItem in
             let mm = model.meta(v)
             return DetailRelatedItem(id: v.path, title: model.title(v),
                                      subtitle: DetailText.line([model.year(v).map { String($0) }, mm?.genres?.first, DetailText.rating(mm?.rating)]),
@@ -408,6 +438,11 @@ struct SeriesDetailView: View {
     @State private var loading = true
     @State private var failed: String?
     @State private var atv: AtvLookup?
+    /// 问过 Apple TV 了；用户服务器上的预告片、花絮（ExternalMore）
+    @State private var atvAsked = false
+    @State private var bonus: [Trailer] = []
+    /// 片库里凑不满时，用户服务器上同类的几部
+    @State private var alike: [HomeEntry] = []
     /// 头部的画面和字标：定下来就不再换（换季也不换：同一部剧）
     @State private var art: DetailArt?
     /// 下一集放哪一集、按钮怎么写、有没有进度（卡顿）：由 SeriesNextWatch 那一小块读播放进度，只在结果变了时写进来。
@@ -473,9 +508,10 @@ struct SeriesDetailView: View {
             related: related(meta),
             thumb: TMDBImage.url(meta?.poster ?? meta?.posterClean, "w185"),
             cast: meta?.cast ?? [],
-            trailers: DetailText.playable(atv?.trailers),
+            trailers: DetailText.trailers(DetailText.playable(atv?.trailers), asked: atvAsked, bonus),
             trailerArt: trailerArt(meta),
-            stills: DetailText.stills(meta)
+            stills: DetailText.stills(atvAsked || ExternalShelf.known(meta?.id) == nil ? meta : nil),
+            onReachRelated: { await findAlike() }
         ) { m in
             episodes(m, fallbackArt: fallbackArt)
         }
@@ -489,6 +525,7 @@ struct SeriesDetailView: View {
         .onChange(of: arrival?.path) { if let arrival { picked = arrival } }
         .task(id: current.path) {
             atv = nil
+            atvAsked = false
             await model.ensureSeriesMeta(current)
             // 画面和字标只定一次：这部剧的 Apple TV 这次问过就直接用；没问过最多等 0.8 秒，等不到用 TMDB 的，之后不换
             if art == nil, let hit = model.atvCached(path: current.path) { art = seriesArt(hit) }
@@ -503,6 +540,7 @@ struct SeriesDetailView: View {
             } else {
                 atv = await model.atv(for: current)
             }
+            if !Task.isCancelled { atvAsked = true }
         }
         .onChange(of: model.seriesMetas[current.path]?.logo) { _, l in
             if let l, !l.isEmpty, art != nil, (art?.logo ?? "").isEmpty { art?.logo = l }
@@ -746,7 +784,8 @@ struct SeriesDetailView: View {
         let mine = current.tmdbId ?? m?.id
         var seen = Set<String>()
         var items: [DetailRelatedItem] = []
-        for s in model.series(inGenre: raw) {
+        let more = alike.compactMap { e -> Series? in if case .series(let s) = e { return s } else { return nil } }
+        for s in model.series(inGenre: raw) + more {
             let sm = model.seriesMetas[s.path]
             let key = (s.tmdbId ?? sm?.id).map { "t\($0)" } ?? "n" + s.name
             if let mine, (s.tmdbId ?? sm?.id) == mine { continue }
@@ -780,6 +819,17 @@ struct SeriesDetailView: View {
             let have = model.ownedSeasons[id] ?? []
             wanted.removeAll { have.contains($0) }
         }
+        let paths = ([current, series] + model.sources(of: current) + ExternalStore.shared.seasons(known: series.path, seeking())).filter(\.isExternal).map(\.path)
+        let found = await ExternalMore.shared.bonus(of: paths)
+        if !Task.isCancelled { bonus = found }
+    }
+
+    /// 滚到底了：外接的剧、有类型、片库里凑不满三部的，问它那台服务器一次
+    private func findAlike() async {
+        let m = model.seriesMetas[current.path]
+        guard alike.isEmpty, current.isExternal, m?.genreNames?.isEmpty == false, (related(m)?.items.count ?? 0) < 3 else { return }
+        let l = await ExternalMore.shared.similar(to: current.path)
+        if !Task.isCancelled { alike = l }
     }
 
     /// 这一季在几处都有时，上次是在另外哪一处看的（就在 s 看的是 nil）
@@ -1062,6 +1112,8 @@ struct DetailScaffold<Episodes: View>: View {
     var customAction: AnyView? = nil
     /// iPhone Duo「侧边一列」：弧形菜单的「+」顶替「…」（用户要求），这一行只留出那一格、把它的框记下来
     var arcAnchor: DetailArcAnchor? = nil
+    /// 滚到「更多××」那儿了（外接的影片这时才去问服务器）
+    var onReachRelated: (() async -> Void)? = nil
     /// 分集那一段（电影没有）：拿到当前宽度的版面尺寸再排
     @ViewBuilder var episodes: (DSMetrics) -> Episodes
 
@@ -1155,6 +1207,7 @@ struct DetailScaffold<Episodes: View>: View {
                                 DetailRelatedCard(related: related, palette: palette, wide: m.wide)
                             }
                         }
+                        if let onReachRelated { DetailReach(key: genres, action: onReachRelated).padding(.top, -m.shelfGap) }
                     }
                     .padding(.top, 28)
                     .padding(.bottom, m.shelfGap)
@@ -1615,7 +1668,9 @@ struct DetailScaffold<Episodes: View>: View {
     private func mediaSection(_ m: DSMetrics) -> some View {
         let shown = stills.count >= 2 ? stillShown : []
         // 不叫 title：会把这一页的片名（self.title，全屏预告片的标题要用它）挡住
-        let sectionTitle = !trailers.isEmpty && !shown.isEmpty ? L("预告片与剧照") : (trailers.isEmpty ? L("剧照") : L("预告片"))
+        let sectionTitle = DetailText.mediaTitle(trailers, stills: !shown.isEmpty)
+        // 全屏预告片只放得了 Apple TV 的；用户服务器上的交给播放器
+        let apple = trailers.filter { $0.path == nil }
         let groupGap = (m.gutter * 1.5).rounded()
         let items = trailers.indices.map { DetailMediaItem.trailer($0) } + shown.indices.map { DetailMediaItem.still($0) }
         return DSSection(title: sectionTitle, metrics: m) {
@@ -1625,7 +1680,13 @@ struct DetailScaffold<Episodes: View>: View {
                     case .trailer(let i):
                         let t = trailers[i]
                         DetailTrailerCard(trailer: t, art: t.image ?? (trailerArt.isEmpty ? nil : trailerArt[i % trailerArt.count]),
-                                          metrics: m, onPlay: { TrailerPlayerView.present(movieTitle: title, trailers: trailers, start: i) })
+                                          metrics: m, onPlay: {
+                                              if let path = t.path {
+                                                  PlayerCoordinator.shared.play(PlayRequest(path: path, name: t.title ?? title, title: title, subtitle: t.title, artwork: t.image), model: model)
+                                              } else {
+                                                  TrailerPlayerView.present(movieTitle: title, trailers: apple, start: apple.firstIndex(of: t) ?? 0)
+                                              }
+                                          })
                             .padding(.trailing, i == trailers.count - 1 && !shown.isEmpty ? groupGap : 0)
                     case .still(let i):
                         DetailStillCard(art: TMDBImage.url(shown[i], "w1280"), title: L("第 \(i + 1) 幕"), detail: L("剧照", "one"),
@@ -1981,6 +2042,21 @@ enum DetailMediaArt {
     }
 }
 
+/// 看不见的一条：滚到露出来了做一次；key（类型）后来才知道的，那时再做一次
+private struct DetailReach: View {
+    let key: [String]
+    let action: () async -> Void
+    @State private var reached = false
+
+    var body: some View {
+        Color.clear
+            .frame(height: 1)
+            .onScrollVisibilityChange(threshold: 0.01) { on in if on { reached = true } }
+            .task(id: reached ? key : nil) { if reached { await action() } }
+            .accessibilityHidden(true)
+    }
+}
+
 struct DetailTrailerCard: View {
     let trailer: Trailer
     let art: String?
@@ -1990,13 +2066,14 @@ struct DetailTrailerCard: View {
 
     var body: some View {
         let title = trailer.title.flatMap { $0.isEmpty ? nil : $0 }
-        DSMediaCard(art: TMDBImage.url(art, "w780"), title: title ?? L("预告片", "one"),
-                    detail: TrailerLength.label(trailer.duration ?? seconds) ?? (title == nil ? nil : L("预告片", "one")),
+        let kind = trailer.isExtra == true ? L("花絮") : L("预告片", "one")
+        DSMediaCard(art: TMDBImage.url(art, "w780"), title: title ?? kind,
+                    detail: TrailerLength.label(trailer.duration ?? seconds) ?? (title == nil ? nil : kind),
                     metrics: metrics, identifier: "trailer-card", action: onPlay) {
             Button(L("播放"), systemImage: "play.fill", action: onPlay)
         }
         .task(id: trailer.hls) {
-            guard trailer.duration == nil, seconds == nil else { return }
+            guard trailer.duration == nil, seconds == nil, trailer.path == nil else { return }
             seconds = await TrailerLength.shared.seconds(trailer.hls)
         }
     }
@@ -2099,6 +2176,21 @@ enum DetailText {
     /// 「剧照」那一排：TMDB 的剧照（大图地址，没有就用缩略图的）
     static func stills(_ m: Meta?) -> [String] {
         (m?.stills ?? []).compactMap { $0.url ?? $0.thumb }.filter { !$0.isEmpty }
+    }
+
+    /// Apple TV 有预告片就用它的，没有才用用户服务器上的（没问完先不出，免得出来又换掉）；花絮接在后面
+    static func trailers(_ apple: [Trailer], asked: Bool, _ own: [Trailer]) -> [Trailer] {
+        let extras = own.filter { $0.isExtra == true }
+        return (apple.isEmpty && asked ? own.filter { $0.isExtra != true } : apple) + extras
+    }
+
+    /// 预告片、花絮、剧照那一排叫什么
+    static func mediaTitle(_ list: [Trailer], stills: Bool) -> String {
+        let extras = list.contains { $0.isExtra == true }
+        if list.contains(where: { $0.isExtra != true }) {
+            return extras ? (stills ? L("预告片、花絮与剧照") : L("预告片与花絮")) : (stills ? L("预告片与剧照") : L("预告片"))
+        }
+        return extras ? (stills ? L("花絮与剧照") : L("花絮")) : L("剧照")
     }
 
     /// 几段字用「 · 」连起来，空的跳过

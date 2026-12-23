@@ -261,6 +261,8 @@ final class Precache {
         /// 同 EpisodeFile：一个文件里有几集的到第几集为止；没写集号的叫什么
         var last: Int?
         var label: String?
+        /// 那台服务器不让下载，停下的
+        var refused: Bool?
 
         /// 用户自己的服务器上的
         var isExternal: Bool { ExternalPath.isExternal(path) }
@@ -319,11 +321,15 @@ final class Precache {
     }
 
     static let sessionID = "us.cuven.tv.precache"
+    /// 外接影片另用一个会话：同一台主机最多两条连接（退到后台时一次排给系统一大批，几条一起跑由会话管）
+    static let homeSessionID = "us.cuven.tv.precache.home"
     /// 缓存到上限的这么多就算「能看了」：发通知（用户要求 25%）
     nonisolated static let readyFraction = 0.25
     private static let indexName = "index.json"
     private static let maxItems = 3
     private static let perItem = 3
+    /// 外接的一次只下一部、一部最多两截：都是别人的服务器、网盘，同时要得多了会被限流、封号
+    private static let homeLanes = 2
     private static let backgroundBatch = 160
     /// 整部的连着歇了这么多回（大约半个小时）、一个文件都没多出来：标没下完
     private static let giveUpAfter = 20
@@ -339,10 +345,17 @@ final class Precache {
     @ObservationIgnored private var films: [String: ExternalCopy] = [:]
     /// 外接的：有一截下来，记号和清单上的对不上
     @ObservationIgnored private var doubtful = Set<String>()
+    /// 外接的：那头（多半是网盘直链）只许一条连接，一截一截下
+    @ObservationIgnored private var single = Set<String>()
+    /// 外接的：服务器说了等多久再来（Retry-After），到这时候以前不去
+    @ObservationIgnored private var held: [String: Date] = [:]
     @ObservationIgnored private var preparing = Set<String>()
     @ObservationIgnored private var playingID: String?
     @ObservationIgnored private var session: URLSession?
+    @ObservationIgnored private var home: URLSession?
+    /// 一个会话一份：任务编号只在自己的会话里不重
     @ObservationIgnored private let delegate = PrecacheSessionDelegate()
+    @ObservationIgnored private let homeDelegate = PrecacheSessionDelegate()
     @ObservationIgnored private var started = false
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     /// 连着失败了几个文件（一部一部分开记：一部的文件没了，别的片照下，也不会因为别的片下得动就一直试它）
@@ -404,6 +417,9 @@ final class Precache {
 
     /// 详情页给不给「下载」：能下的给；现在这一份不能下、早先下过另一份的也给，好看得到、删得掉
     func offersDownload(_ path: String) -> Bool { downloadable(path) || item(path: path)?.isFull == true }
+
+    /// 停着的还能不能接着下：服务器后来不让下了的不能
+    func canResume(_ path: String) -> Bool { !ExternalPath.isExternal(path) || ExternalStore.shared.mayDownload(path) }
 
     /// 详情页要不要把「播放」换成「预先画面质量处理」：网络速度低于 50%，或者测到的网速不够这部片的码率（留 25% 余量）。
     /// 只给 HLS 的片源（MKV：Worker 重封装成 HLS 的那种），离线、演示数据时不给
@@ -882,13 +898,16 @@ final class Precache {
         started = true
         PrecacheFiles.emptyTrash()
         PrecacheNotice.install()
-        let cfg = URLSessionConfiguration.background(withIdentifier: Self.sessionID)
-        cfg.isDiscretionary = false
-        cfg.sessionSendsLaunchEvents = true
-        cfg.httpMaximumConnectionsPerHost = 6
-        cfg.timeoutIntervalForResource = 24 * 3600
-        let s = URLSession(configuration: cfg, delegate: delegate, delegateQueue: nil)
-        session = s
+        func open(_ cfg: URLSessionConfiguration, _ most: Int, _ d: PrecacheSessionDelegate) -> URLSession {
+            cfg.isDiscretionary = false
+            cfg.sessionSendsLaunchEvents = true
+            cfg.httpMaximumConnectionsPerHost = most
+            cfg.timeoutIntervalForResource = 24 * 3600
+            return URLSession(configuration: cfg, delegate: d, delegateQueue: nil)
+        }
+        let s = open(URLSessionConfiguration.background(withIdentifier: Self.sessionID), 6, delegate)
+        let h = open(URLSessionConfiguration.background(withIdentifier: Self.homeSessionID), Self.homeLanes, homeDelegate)
+        (session, home) = (s, h)
         // 早先不能下载的片源（MP4、MOV）也给下载钮，点过的一直停在 0%：永远下不了，删掉（那颗钮现在也不给了）
         for it in items.values where !Self.canDownload(it.path) && it.bytes <= 0 { remove(it.id) }
         let nc = NotificationCenter.default
@@ -908,11 +927,13 @@ final class Precache {
         ]
         // 上次排给系统的还在下的：记回正在下（免得又排一遍）
         s.getAllTasks { list in
-            let found = list.compactMap { t -> (String, String)? in
-                guard let p = PrecacheFiles.parse(t.taskDescription) else { return nil }
-                return (p.id, p.rel)
+            h.getAllTasks { more in
+                let found = (list + more).compactMap { t -> (String, String)? in
+                    guard let p = PrecacheFiles.parse(t.taskDescription) else { return nil }
+                    return (p.id, p.rel)
+                }
+                Task { @MainActor in Precache.shared.adopt(found) }
             }
-            Task { @MainActor in Precache.shared.adopt(found) }
         }
         // 标着下好的整部，对一遍文件齐不齐（在后台，只看有没有）：早先的版本连着失败三次的当成不缺，缺着几段也打了对勾；
         // 系统空间吃紧时也可能清掉一些。没齐的接着下
@@ -963,7 +984,7 @@ final class Precache {
 
     /// 回到前台：退到后台前排给系统的那一大批（每部最多 160 个）只留离播放位置最近的几个，其余取消，照平常的节奏下
     private func enteredForeground() {
-        for id in items.keys { trim(id, keep: Self.perItem) }
+        for id in items.keys { trim(id, keep: lanes(id)) }
         pump()
     }
 
@@ -1068,6 +1089,13 @@ final class Precache {
     private static func running(_ p: Phase) -> Bool { p == .preparing || p == .queued || p == .downloading }
 
     /// 下不下去了：排着的取消，标没下完（「下载未完成」「继续下载」）
+    /// 那台服务器不让下载：停下，说清楚
+    private func refuse(_ id: String) {
+        bases[id] = nil
+        items[id]?.refused = true
+        fail(id)
+    }
+
     private func fail(_ id: String) {
         guard let it = items[id], Self.running(it.phase) else { return }
         cancelTasks(id)
@@ -1082,14 +1110,27 @@ final class Precache {
         errorStreak[id] = nil
         fruitless[id] = nil
         resting[id] = nil
+        held[id] = nil
+        if items[id]?.refused != nil { items[id]?.refused = nil }
     }
 
-    /// 又下到了一个文件：服务器是好的，不用再歇
+    /// 又下到了一个文件：服务器是好的，不用再歇（它说了等多久的照等）
     private func progressed(_ id: String, _ rel: String) {
         failures[id]?[rel] = nil
         errorStreak[id] = nil
         fruitless[id] = nil
-        resting[id] = nil
+        if !isHeld(id) { resting[id] = nil }
+    }
+
+    private func isHeld(_ id: String) -> Bool { held[id].map { $0 > Date() } ?? false }
+
+    /// 429：至少等它说的那么久（最多一个小时），不算这一截没下成
+    private func hold(_ id: String, _ wait: Double?) {
+        waitAndRetry(id)
+        guard let at = resting[id] else { return }
+        let until = Date().addingTimeInterval(min(max(wait ?? 0, 0), 3600))
+        if until > at { resting[id] = until }
+        held[id] = resting[id]
     }
 
     /// 片源的签名地址（12 小时有效，6 小时换一次）；外接的是那份文件现在的地址
@@ -1138,7 +1179,7 @@ final class Precache {
             // 密码不对、文件没了、没有原文件可下：再问也一样，标没下完（密码不对还一遍遍试，有的服务器会把账户锁住）
             if let e = error as? ExternalError, e.isFinal {
                 Perf.log("precache: external source refused: \(e.code)")
-                fail(id)
+                if e == .noDownload { refuse(id) } else { fail(id) }
             }
             return nil
         }
@@ -1227,7 +1268,34 @@ final class Precache {
         if status == 412 { doubtful.insert(id) }
         guard let b = bases[id], from == nil || from == b.url else { return true }
         bases[id]?.dead = true
+        // 下到过东西才不灵的：过期了，不是嫌人多。换了新地址再两截一起试
+        if b.worked { single.remove(id) }
         return b.worked && Date().timeIntervalSince(b.at) > 60
+    }
+
+    /// 还有一截在下的时候，那头不让了：多半是只许一条连接。往后一截一截下，不算没下成
+    private func crowded(_ id: String, _ status: Int, _ from: URL?) -> Bool {
+        guard [403, 429, 503].contains(status), let b = bases[id], from == b.url, b.source?.away == true || status == 503,
+              inflight[id]?.isEmpty == false else { return false }
+        return single.insert(id).inserted
+    }
+
+    /// 一部同时下几个
+    private func lanes(_ id: String) -> Int { items[id]?.isExternal == true ? (single.contains(id) ? 1 : Self.homeLanes) : Self.perItem }
+
+    /// 外接的只留一部：正在下的那部先下完。不让下载的停下
+    private func oneHome(_ list: [Item]) -> [Item] {
+        let mine = list.filter(\.isExternal)
+        guard !mine.isEmpty else { return list }
+        let barred = Set(mine.filter { !ExternalStore.shared.mayDownload($0.path) }.map(\.id))
+        for id in barred { refuse(id) }
+        let left = mine.filter { !barred.contains($0.id) }
+        let turn = left.first { $0.phase == .downloading || inflight[$0.id]?.isEmpty == false } ?? left.first
+        for it in left where it.id != turn?.id {
+            if inflight[it.id]?.isEmpty == false { cancelTasks(it.id) }
+            if it.phase != .queued { items[it.id]?.phase = .queued }
+        }
+        return list.filter { !$0.isExternal || $0.id == turn?.id }
     }
 
     // MARK: 播放列表
@@ -1271,7 +1339,7 @@ final class Precache {
     }
 
     private func pump() {
-        guard started, let session else { return }
+        guard started else { return }
         var active = items.values.filter { ($0.phase == .queued || $0.phase == .downloading) && plans[$0.id] != nil }
             .sorted { a, b in
                 let pa = a.id == playingID ? 1 : 0, pb = b.id == playingID ? 1 : 0
@@ -1287,11 +1355,11 @@ final class Precache {
             active = active.filter { $0.id == playingID }
         }
         // 歇着的不占名额，别的片照下
-        active = active.filter { resting[$0.id] == nil }
+        active = oneHome(active.filter { resting[$0.id] == nil })
         let allowed = Set((good && !playerUp ? active.prefix(Self.maxItems) : active.prefix(1)).map(\.id))
-        // 一部同时下几个：平常 3 个；播放器开着时在放的这一部 1 个（网络好 2 个），多排的取消
-        let limit = playerUp ? (good ? 2 : 1) : Self.perItem
+        // 一部同时下几个：平常 3 个（外接的两个）；播放器开着时在放的这一部 1 个（网络好 2 个），多排的取消
         for it in active {
+            let limit = playerUp ? min(good ? 2 : 1, lanes(it.id)) : lanes(it.id)
             guard allowed.contains(it.id) else {
                 if it.phase != .queued { items[it.id]?.phase = .queued }
                 continue
@@ -1314,7 +1382,7 @@ final class Precache {
                 continue
             }
             if items[it.id]?.phase != .downloading { items[it.id]?.phase = .downloading }
-            for rel in next { enqueue(session, id: it.id, base: base, rel: rel) }
+            for rel in next { enqueue(id: it.id, base: base, rel: rel) }
         }
     }
 
@@ -1329,7 +1397,8 @@ final class Precache {
         }
     }
 
-    private func enqueue(_ session: URLSession, id: String, base: Base, rel: String) {
+    private func enqueue(id: String, base: Base, rel: String) {
+        guard let session = base.source == nil ? session : home else { return }
         var req: URLRequest
         if let source = base.source {
             // 外接的：原文件里的一截
@@ -1399,15 +1468,15 @@ final class Precache {
 
     /// 退到后台前：把后面一大截先排给系统（App 睡着时系统照样全速下）
     private func topUpForBackground() {
-        guard started, let session else { return }
+        guard started else { return }
         // 播放器开着（画中画、暂停着锁屏）：不排那一大批，照播放时的节奏（只下在放的这一部、1–2 个）
         if playerUp { return pump() }
         // 歇着的排在后面：网络差时一次只下一部，别让下不动的那部占着
-        let active = items.values.filter { ($0.phase == .queued || $0.phase == .downloading) && plans[$0.id] != nil }
+        let active = oneHome(items.values.filter { ($0.phase == .queued || $0.phase == .downloading) && plans[$0.id] != nil && !isHeld($0.id) }
             .sorted { a, b in
                 let ra = resting[a.id] != nil, rb = resting[b.id] != nil
                 return ra != rb ? rb : a.used > b.used
-            }
+            })
         let picked = networkGood ? Array(active.prefix(Self.maxItems)) : Array(active.prefix(1))
         for it in picked {
             // 外接的地址过期了：排了也是白排，先换一个
@@ -1428,7 +1497,9 @@ final class Precache {
             }
             // 服务器正出错的：App 睡着时没有人叫它再试，歇着的也在这里接着试——先只排几个，不把一百多个请求一起砸过去；
             // 下到了，系统下一次叫醒 App 时再照常排一大批
-            if fruitless[it.id] != nil { room = min(room, Self.perItem) }
+            if fruitless[it.id] != nil { room = min(room, lanes(it.id)) }
+            // 只许一条连接的：一截下完再排下一截
+            if single.contains(it.id) { room = 1 - (inflight[it.id]?.count ?? 0) }
             var next = nextFiles(it.id, limit: room)
             let idle = inflight[it.id]?.isEmpty ?? true
             if next.isEmpty, idle, stuck(it.id) {
@@ -1436,10 +1507,10 @@ final class Precache {
                 waitAndRetry(it.id)
                 guard let p = items[it.id]?.phase, Self.running(p) else { return topUpForBackground() }
                 failures[it.id] = nil
-                next = nextFiles(it.id, limit: Self.perItem)
+                next = nextFiles(it.id, limit: lanes(it.id))
             }
             if next.isEmpty && idle { reconcile(it.id); continue }
-            for rel in next { enqueue(session, id: it.id, base: base, rel: rel) }
+            for rel in next { enqueue(id: it.id, base: base, rel: rel) }
             if items[it.id]?.phase != .downloading { items[it.id]?.phase = .downloading }
         }
     }
@@ -1518,8 +1589,8 @@ final class Precache {
 
     // MARK: 下载的结果
 
-    /// from：是从哪个地址下的（外接的地址会过期，要认得出是不是现在用的这个）
-    fileprivate func finished(id: String, rel: String, status: Int, size: Int64, failed: Bool, cancelled: Bool, from: URL? = nil) {
+    /// from：是从哪个地址下的（外接的地址会过期，要认得出是不是现在用的这个）。wait：服务器说的等多少秒再来
+    fileprivate func finished(id: String, rel: String, status: Int, size: Int64, failed: Bool, cancelled: Bool, from: URL? = nil, wait: Double? = nil) {
         inflight[id]?.remove(rel)
         cancelling[id]?.remove(rel)
         guard let it = items[id] else {
@@ -1539,6 +1610,10 @@ final class Precache {
             progressed(id, rel)
             checkSpace()
             saveSoon()
+        } else if it.isExternal, !cancelled, crowded(id, status, from) {
+            Perf.log("precache: one connection at a time")
+        } else if it.isExternal, !cancelled, status == 429 || status == 503 && wait != nil {
+            hold(id, wait)
         } else if it.isExternal, !cancelled, lapsed(id, status, from) {
             Perf.log("precache: external address expired")
         } else if !cancelled {
@@ -1654,6 +1729,7 @@ final class Precache {
         bases[id] = nil
         films[id] = nil
         doubtful.remove(id)
+        single.remove(id)
         relaying[id] = nil
         cancelling[id] = nil
         if playingID == id { playingID = nil }
@@ -1664,8 +1740,10 @@ final class Precache {
     private func cancelTasks(_ id: String) {
         if let busy = inflight[id], !busy.isEmpty { cancelling[id, default: []].formUnion(busy) }
         inflight[id] = []
-        session?.getAllTasks { list in
-            for t in list where PrecacheFiles.parse(t.taskDescription)?.id == id { t.cancel() }
+        for s in [session, home] {
+            s?.getAllTasks { list in
+                for t in list where PrecacheFiles.parse(t.taskDescription)?.id == id { t.cancel() }
+            }
         }
     }
 
@@ -1765,8 +1843,9 @@ final class PrecacheSessionDelegate: NSObject, URLSessionDownloadDelegate, @unch
         let cancelled = r == nil && (error as? URLError)?.code == .cancelled
         let failed = error != nil || size < 0
         let from = task.originalRequest?.url
+        let wait = (task.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Retry-After").flatMap { Double($0.trimmingCharacters(in: .whitespaces)) }
         Task { @MainActor in
-            Precache.shared.finished(id: p.id, rel: p.rel, status: status, size: size, failed: failed, cancelled: cancelled, from: from)
+            Precache.shared.finished(id: p.id, rel: p.rel, status: status, size: size, failed: failed, cancelled: cancelled, from: from, wait: wait)
         }
     }
 

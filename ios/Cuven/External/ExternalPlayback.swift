@@ -126,7 +126,7 @@ final class ExternalPlayback {
         let s: Session
         var film: ExternalFilm?
         // 下载时连在线字幕一起存了的、没有网的，不去问；放本机那一份时本来马上就开，少等一会儿
-        let online = opened.stream.subtitles.contains { $0.isOnline } || NetworkAuto.shared.currentPath?.online == false ? nil : ExternalStore.shared.online(path, opened)
+        let online = opened.stream.subtitles.contains { $0.isOnline } || ExternalMore.shared.isExtra(path) || NetworkAuto.shared.currentPath?.online == false ? nil : ExternalStore.shared.online(path, opened)
         if kept != nil { online?.patience = 1.5 }
         if !convert, opened.stream.url != nil {
             do {
@@ -188,6 +188,8 @@ final class ExternalPlayback {
     func progress(_ path: String, position: Double, paused: Bool) {
         let s = sessions.filter { $0.path == path }.max { $0.used < $1.used }
         if let r = reporting, r !== s { stop(r) }
+        // 预告片、花絮不报：不然服务器上会多出「在看」的一条
+        if ExternalMore.shared.isExtra(path) { return }
         guard let s, position.isFinite, position >= 0 else { return }
         s.position = position
         s.used = Date()
