@@ -88,6 +88,10 @@ enum Unit {
         t = ExternalTracks([], index: nil, beside: [], server: server)
         same([t.index(audio: true, tag: "chi", name: "Chinese"), t.index(audio: false, tag: "eng", name: "English"), t.index(audio: false, tag: "zh-Hans", name: "中文"), t.index(audio: true, tag: "und", name: "")], [2, 3, nil, nil], "MP4")
         same(t.onlySound, nil, "两条音轨")
+        // MP4 里有 Cuven 另找来的中文：放的是哪一条中文分不出来，别的语言照认
+        let found = ExternalReel.Sidecar(url: nil, ext: "srt", lang: "zh-Hans", name: "", place: .online)
+        t = ExternalTracks([], index: nil, beside: [found], server: tracks([(1, true, "en", false), (2, false, "zh", true), (3, false, "en", false)]))
+        same([t.index(audio: false, tag: "zh-Hans", name: ""), t.index(audio: false, tag: "en", name: "")], [nil, 3], "MP4 里另找来的字幕")
         same(ExternalTracks([], index: nil, beside: [], server: tracks([(1, true, nil, false), (7, true, "en", true)])).index(audio: true, tag: "und", name: ""), 1, "只有一条音轨")
 
         for (n, want) in [("中英双语", true), ("简体&英文", true), ("chs&eng", true), ("Simplified Chinese + English", true), ("简体/繁体", false), ("English & French", false), ("简体中文", false), ("AC3 + DTS", false)] {

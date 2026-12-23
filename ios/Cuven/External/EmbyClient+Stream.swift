@@ -21,13 +21,16 @@ extension EmbyClient {
         let image = file.container == "iso" && Self.opensDiscs
         let can = policy?.converts != false, apart = !image && (file.disc == true || file.container == "strm" || (file.size == nil && file.source != nil))
         let first: Ask = can && !apart ? .either : .original
-        let p = try await playback(item, wanted, first), s = try await pick(p, item, wanted)
+        var p = try await playback(item, wanted, first), s = try await pick(p, item, wanted)
+        // 默认的那条字幕它觉得放不了的，会不给原文件，或者把字烧进转码的画面里：说好不要字幕再问一次。选过哪条还是照头一次说的
+        let picked = Self.picked(s), quiet = !isDirect(s) && (hls(s).map(Self.isBurning) ?? ((s.subtitle ?? -1) >= 0))
+        if quiet, let p2 = try? await playback(item, wanted, first, Self.noText), let s2 = try? await pick(p2, item, wanted) { (p, s) = (p2, s2) }
         if Task.isCancelled { throw ExternalError.cancelled }
 
         let container = EmbyNaming.container(s), own = s.item ?? item, source = s.id ?? wanted
         if var list = listed(s, own, p.session) {
             list.entry = key.first
-            (list.tracks, list.picked) = (Self.tracks(s), Self.picked(s))
+            (list.tracks, list.picked) = (Self.tracks(s), picked)
             if can { list.convert = ExternalConversion { try await conversion(item, source) } }
             return list
         }
@@ -35,13 +38,11 @@ extension EmbyClient {
         // 光盘的文件夹没有一份能直接放的影片；镜像是一份文件，里面的正片本机自己找（ExternalDisc）。
         // 管理员限了码率的照它说的办：Emby 这时只说不能直接取（SupportsDirectStream），SupportsDirectPlay 还是 true，DirectStreamUrl 写的就是转码的地址
         // Jellyfin 见了镜像一律说不能直接取，原文件照样给；限没限码率看转码的地址里写着多少，没给地址的看不出来，照它说的
-        let direct = s.canDirect && (s.canStream || hls(s) == nil)
+        let direct = isDirect(s)
         if s.isDisc ? container == "iso" && Self.opensDiscs && (direct || kind == .jellyfin && s.transcode != nil && !Self.isLimited(s)) : direct {
             url = join(s.direct) ?? original(own, source, container)
         } else {
             converted = hls(s)
-            // 画面里带着默认的那条字幕的：重新要一份不带的
-            if let u = converted, Self.isBurning(u), let clean = try? await conversion(item, source) { converted = clean }
             if converted == nil, can, first == .original || s.isDisc {
                 // 服务器忙，不是不给：照实说，过一会儿再来
                 do { converted = try await conversion(item, source) } catch ExternalError.server(let c) where c != 500 { throw ExternalError.server(c) } catch {}
@@ -60,12 +61,16 @@ extension EmbyClient {
                                  duration: s.ticks.flatMap { $0 > 0 ? Double($0) / 10_000_000 : nil },
                                  chapters: s.chapters.compactMap(\.chapter).sorted { $0.start < $1.start }, sounds: Self.sounds(s))
         out.entry = key.first
-        (out.tracks, out.picked) = (Self.tracks(s), Self.picked(s))
+        (out.tracks, out.picked) = (Self.tracks(s), picked)
         if can, converted == nil { out.convert = ExternalConversion { try await conversion(item, source) } }
         // 直链写在回应里的，过期了只能再问一次
-        if !mine, join(s.direct) == url { out.renew = { join(try await pick(try await playback(item, source, first), item, source).direct) } }
+        if !mine, join(s.direct) == url { out.renew = { join(try await pick(try await playback(item, source, first, quiet ? Self.noText : [:]), item, source).direct) } }
         return out
     }
+
+    private func isDirect(_ s: EmbySource) -> Bool { s.canDirect && (s.canStream || hls(s) == nil) }
+
+    private static var noText: [String: Any] { ["SubtitleStreamIndex": -1] }
 
     /// 转码的地址里写着最多多少码率：比报给它的低一大截，是管理员限的
     private static func isLimited(_ s: EmbySource) -> Bool {
@@ -108,7 +113,7 @@ extension EmbyClient {
             "AllowVideoStreamCopy": true, "AllowAudioStreamCopy": true, "IsPlayback": true,
         ]
         // 转码的不写的话，默认的图形字幕会被烧进画面里。要原文件时不写：写了，它就不说人在别的客户端里选过哪条字幕了
-        if ask == .converted { body["SubtitleStreamIndex"] = -1 }
+        if ask == .converted { body.merge(Self.noText) { $1 } }
         body["MediaSourceId"] = source
         body.merge(more) { $1 }
         // Emby 前面的反代多半只看网址认人、认客户端；网址里没有令牌的，有的会把服务器自己的钥匙写进给我们的地址

@@ -21,8 +21,9 @@ struct ExternalAutoSkip: Equatable, Sendable {
     mutating func jumped(to t: Double) {
         guard t.isFinite else { return }
         // 开播那一下也算「跳到 0」
-        if t < 0.5, furthest < 1 { return }
+        if t < Self.arrive, furthest < 1, last == nil { return }
         landed = t
+        furthest = max(furthest, t)
         if let l = last, t < l.upperBound - 1 { isOver = true }
     }
 

@@ -354,7 +354,7 @@ ${cut(sg, 'enum SignatureExpiry {')}`]);
     pip.inPiP = true; pip.loadToken = 7; pip.beganPath = "新点的"; pip.current = .init(path: "小窗里的"); pip.player = .init(currentItem: 1)
     pip.cancelLoading()
     ok(pip.loadToken == 8 && !pip.closed, "画中画里点了取消：正在准备的那一部作废，过几秒不会自己放起来")
-    ok(pip.beganPath == "小窗里的" && pip.observed == 1 && pip.startedPlaying, "小窗里还是原来那一部，按得动")
+    ok(pip.beganPath == "小窗里的" && pip.observed == 1 && pip.startedPlaying && TrackMemory.shared.keys == ["小窗里的"], "小窗里还是原来那一部，按得动；选过的音轨字幕也照它的")
   `, `@MainActor final class Telemetry {
     enum C { case error }
     static let shared = Telemetry()
@@ -365,6 +365,7 @@ ${cut(sg, 'enum SignatureExpiry {')}`]);
 @MainActor final class NetworkAuto { struct P { var online: Bool }; static let shared = NetworkAuto(); var currentPath: P? }
 @MainActor final class PlayerLoadingOverlay { static let shared = PlayerLoadingOverlay(); func hide() {} }
 @MainActor final class VC { var presentingViewController: VC?; func dismiss(animated: Bool) {} }
+@MainActor final class TrackMemory { static let shared = TrackMemory(); var keys: [String] = []; func begin(_ k: [String]) { keys = k } }
 static func plog(_ s: String) {}
 @MainActor final class Player {
     struct AV { var currentItem: Int? }
@@ -375,6 +376,7 @@ static func plog(_ s: String) {}
     init(tapAt: Date, startedPlaying: Bool) { self.tapAt = tapAt; self.startedPlaying = startedPlaying }
     func closedByUser() { closed = true }
     func stopRecovery() {}
+    func trackKeys(_ r: Req) -> [String] { [r.path] }
 ${cut(code('Cuven/Core/Player.swift'), 'private func cancelLoading()').replace('private func', 'func')}
 }`]);
 }

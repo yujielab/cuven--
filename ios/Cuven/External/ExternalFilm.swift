@@ -64,9 +64,10 @@ struct ExternalFilm: Sendable {
                 try decodes(mp4.needsAV1, mp4.dvProfile == 5)
                 try await hears(mp4.audioPlayable)
                 let inside = mp4.tracks.filter { ["sbtl", "subt", "clcp"].contains($0.kind) }.map { $0.lang ?? "und" }
-                let texts = await ExternalSubtitles.texts(ExternalSubtitles.add(await found, from: online, to: await subtitles, inside: inside), beside: mp4, http: http, since: began)
+                let beside = ExternalSubtitles.add(await found, from: online, to: await subtitles, inside: inside)
+                let texts = await ExternalSubtitles.texts(beside, beside: mp4, http: http, since: began)
                 if !texts.isEmpty { mp4 = try await RemuxMP4.inspect(file, texts: texts) }
-                let reel = ExternalReel(path: path, file: file, film: .file(mp4), sidecars: [], transcoding: false,
+                let reel = ExternalReel(path: path, file: file, film: .file(mp4), sidecars: beside, transcoding: false,
                                         audioName: { _ in "" }, subtitleName: { _ in "" })
                 return ExternalFilm(reel: reel, entry: mp4.quicktime ? "file.mov" : "file.mp4", isHLS: false,
                                     video: Video(codecs: mp4.codecs, range: mp4.range, width: mp4.video?.width, height: mp4.video?.height,

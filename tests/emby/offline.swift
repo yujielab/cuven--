@@ -1499,6 +1499,15 @@ enum Offline {
         ok(r.stream?.url == nil && r.stream?.transcode != nil && r.fake.asks.count == 1, "Emby 限了码率：嘴上还说能直接放，地址是转码的", r.stream as Any)
         r = await run(.emby, info(source(no)), can)
         ok(r.error == "no stream" && r.fake.asks.count == 1, "两样都不给：停下，不硬取原文件", [r.error, r.fake.asks.count])
+        // 默认的那条字幕它放不了：不给原文件，或者转码的画面里烧着字。说好不要字幕再问一次，选过哪条照头一次说的
+        let texts: JSON = ["MediaStreams": video + [["Type": "Audio", "Index": 1], ["Type": "Subtitle", "Index": 2, "IsDefault": true, "Codec": "arib_caption"], ["Type": "Subtitle", "Index": 3, "Codec": "arib_caption"]], "DefaultSubtitleStreamIndex": 3]
+        for burnt in [["TranscodingUrl": hls + "&SubtitleStreamIndex=3", "SupportsTranscoding": true], [:]] as [JSON] {
+            for free in [true, false] {
+                let calm = info(source(free ? texts : texts.merging(no) { _, b in b }.merging(["TranscodingUrl": hls]) { _, b in b }))
+                r = await run(.jellyfin, info(source(texts.merging(no) { _, b in b }.merging(burnt) { _, b in b })), nil, more: { q in (q.body["SubtitleStreamIndex"] as? Int == -1 ? Fake.Reply(calm) : nil) })
+                ok((r.stream?.url != nil) == free && r.stream?.transcode?.query?.contains("SubtitleStreamIndex") != true && r.stream?.picked?.subtitle == 3 && r.fake.asks.count == 2 && !r.fake.asks[1].isConverted, "字幕放不了的 \(burnt.count) \(free)", r.stream as Any)
+            }
+        }
         // 不许转码的账户、反代说不能转却留着地址的、限流
         r = await run(.emby, info(source(["DirectStreamUrl": direct])), can, policy: ExternalPolicy(converts: false))
         can1 = await r.stream?.converts()
@@ -2050,9 +2059,9 @@ enum Offline {
             ok(f.asks.last?.body["AudioStreamIndex"] == nil && f.asks.last?.body["SubtitleStreamIndex"] as? Int == 4, "对不准的不写 \(e)", f.asks.last?.body ?? [:])
         }
         // 服务器说的默认，哪些是人选过的
-        func pick(_ audio: Int?, _ sub: Int?, subs: [(Int, Bool, Bool)] = [(3, true, false), (4, false, false), (5, false, true)]) -> ExternalServerPick? {
+        func pick(_ audio: Int?, _ sub: Int?, subs: [(Int, Bool, Bool)] = [(3, true, false), (4, false, false), (5, false, true)], beside: Set<Int> = []) -> ExternalServerPick? {
             var j: JSON = ["Id": "s", "MediaStreams": [["Type": "Audio", "Index": 1, "IsDefault": true, "Language": "eng"], ["Type": "Audio", "Index": 2, "IsDefault": true, "Language": "chi"]]
-                + subs.map { ["Type": "Subtitle", "Index": $0.0, "IsDefault": $0.1, "IsForced": $0.2, "Codec": "subrip", "Language": "eng"] }]
+                + subs.map { ["Type": "Subtitle", "Index": $0.0, "IsDefault": $0.1, "IsForced": $0.2, "IsExternal": beside.contains($0.0), "IsTextSubtitleStream": true, "Codec": "subrip", "Language": "eng"] }]
             j["DefaultAudioStreamIndex"] = audio
             j["DefaultSubtitleStreamIndex"] = sub
             return (try? JSONDecoder().decode(EmbySource.self, from: JSONSerialization.data(withJSONObject: j))).flatMap(EmbyClient.picked)
@@ -2063,6 +2072,9 @@ enum Offline {
         same(pick(9, 9), nil, "说的那条不在单子里")
         same(pick(1, 5), nil, "强制字幕不算")
         same(pick(1, -1), ExternalServerPick(audio: nil, subtitle: -1), "有默认的字幕、却说不开：人关的")
+        let loose = [(3, false, true), (4, false, false), (5, false, false), (6, false, false)]
+        same([4, 5, 6].map { pick(1, $0, subs: loose, beside: [3, 5, 6])?.subtitle }, [nil, nil, 6], "一条默认的都没标：服务器自己会开头一条外挂的，说的是它不算人选的")
+        same(pick(1, 5, subs: loose + [(7, true, false)], beside: [3, 5, 6])?.subtitle, 5, "标了默认的，却说外挂的那条：人选的")
         same(pick(1, -1, subs: [(4, false, false)]), nil, "本来就没有默认的字幕：不开不是人关的")
         // 下载在本机的那一份：条目记得住，每打开一次一个新的会话编号；以前下载的没有这一项
         var copy = ExternalCopy(size: 5, container: "mkv")
@@ -2128,6 +2140,9 @@ enum Offline {
             same(go(m) { a in _ = a.skip(at: 20, m); a.jumped(to: 0); return a.skip(at: 20, m) }, nil, "跳过以后自己拖回来：不再跳")
             same(go(m) { a in _ = a.skip(at: 20, m); a.jumped(to: 95); a.jumped(to: 800); return a.isOver ? 0...1 : nil }, nil, "跳过以后往后拖：不算回来")
             same(go(head) { a in a.jumped(to: 0); return a.skip(at: 0.1, head) }, 0...60, "一开头就是片头：开播那一下不算人拖的")
+            same(go(head) { a in a.jumped(to: 0.9); return a.skip(at: 1, head) }, 0...60, "开播那一下，手机忙，过了快一秒才看")
+            same(go(head) { a in _ = a.skip(at: 0.2, head); a.jumped(to: 0.3); return a.skip(at: 0.4, head) }, nil, "刚跳过又拖回最开头：想看")
+            same(go(head) { a in a.jumped(to: 500); a.jumped(to: 0); return a.skip(at: 0.1, head) }, nil, "接着看的，拖回开头：想看")
             same(go(head) { a in _ = a.skip(at: 500, head); a.jumped(to: 0); return a.skip(at: 0.1, head) }, nil, "看到后面又拖回开头：想看")
             same(go(head) { $0.skip(at: 6, head, fresh: true) }, 0...60, "标记晚到几秒")
             same(go(head) { $0.skip(at: 6, head) }, nil, "不是刚到手的")

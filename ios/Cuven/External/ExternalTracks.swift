@@ -19,11 +19,14 @@ struct ExternalTracks: Sendable {
 
     private(set) var entries: [Entry] = []
     private let server: [ExternalServerTrack]
+    /// Cuven 另找来的字幕是哪几种语言：MP4 的菜单里分不出在放的是它，还是服务器上的
+    private let ours: Set<String>
 
     /// lines：主列表里 #EXT-X-MEDIA 那几行；index：片子的索引（服务器转码的没有）；beside：旁边那几条字幕（x0、x1…）；
     /// sound：服务器转码的那一份里是哪条声音
     init(_ lines: [String], index x: RemuxIndex?, beside: [ExternalReel.Sidecar], sound: Int? = nil, server: [ExternalServerTrack]) {
         self.server = server
+        ours = Set(beside.filter { $0.index == nil && $0.place != .more }.map { Self.base($0.lang) })
         // 影片里的几条：两边数得一样多、语言也都对得上，才按先后对
         func pair(_ langs: [String], audio: Bool) -> [Int]? {
             let own = server.filter { $0.isAudio == audio && !$0.isExternal }
@@ -58,7 +61,7 @@ struct ExternalTracks: Sendable {
         }
         let there = server.filter { $0.isAudio == audio && !(audio && $0.isExternal) }
         if audio, there.count == 1 { return there[0].index }
-        guard !Self.base(tag).isEmpty else { return nil }
+        guard !Self.base(tag).isEmpty, audio || !ours.contains(Self.base(tag)) else { return nil }
         return only(there.filter { Self.base($0.lang ?? "") == Self.base(tag) })?.index
     }
 

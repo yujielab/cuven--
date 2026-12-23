@@ -487,6 +487,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
                 beganPath = cur.path
                 startedPlaying = true
                 trackPicks = nil                     // 音轨、字幕照人选的，不再对一遍
+                TrackMemory.shared.begin(trackKeys(cur))
                 observe(item)
             }
         } else {

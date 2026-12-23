@@ -288,6 +288,8 @@ final class ExternalPlayback {
         // 播放器跳过去时常常落在前面一个关键帧上：早几秒转起
         guard let master = try? await client.converted(old.opened.stream, sound: sound, at: max(0, position - 5)) else {
             relay.drop(sound: sound)
+            // 记着的话，每次开播都要先换过去、再退回来
+            TrackMemory.shared.audio(nil)
             return true
         }
         guard mine == round, sessions.contains(where: { $0 === old }) else { return false }
