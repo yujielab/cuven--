@@ -47,6 +47,9 @@ final class ExternalStore {
     @ObservationIgnored var logoQueue: [(kind: ExternalBook.Kind, id: Int)] = []
     @ObservationIgnored var logoAsked: [String: Date] = [:]
     @ObservationIgnored var logoJobs = 0
+    /// 正在问的、刚问过的文件大小（ExternalStore+Size）
+    @ObservationIgnored var weighing: [String: Task<Int64?, Never>] = [:]
+    @ObservationIgnored var weighed: [String: Date] = [:]
     /// 每台媒体服务器最新加入的（主页那一排、服务器的页面）
     private(set) var newcomers: [String: [HomeEntry]] = [:]
     @ObservationIgnored private var links: [String: ExternalHTTP] = [:]
@@ -523,6 +526,7 @@ final class ExternalStore {
     /// 用不着的资料不留，存一次
     private func prune() {
         let w = wanted()
+        book.sizes = book.sizes?.filter { server(ExternalPath.server(of: $0.key)) != nil }
         book.keep(ids: Set(w.ids.map { ExternalBook.key($0.kind, $0.id) }), names: Set(w.names.map { ExternalBook.key($0.kind, $0.title, $0.year) }))
         if servers.isEmpty { DiskCache.remove(ExternalBook.file); DiskCache.remove(Self.syncFile) } else { DiskCache.save(book, ExternalBook.file) }
     }
@@ -580,7 +584,7 @@ final class ExternalStore {
         guard let server = ExternalPath.server(of: seriesPath) else { return [] }
         // 一个文件里有两集的只列一次：列表按路径认
         var seen = Set<String>()
-        return list.map { EpisodeFile(ep: $0.number, path: ExternalPath.file(server, $0.file.key), name: $0.file.name, size: $0.file.size, last: $0.last, label: $0.label) }
+        return list.map { EpisodeFile(ep: $0.number, path: ExternalPath.file(server, $0.file.key), name: $0.file.name, size: book.size($0.file, server), last: $0.last, label: $0.label) }
             .filter { seen.insert($0.path).inserted }
     }
 

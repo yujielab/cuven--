@@ -43,7 +43,7 @@ struct ExternalShelf: Codable, Equatable, Sendable {
                 let id = known(m.tmdb) ?? book.id(.movie, m.title, m.year) ?? same.id(.movie, m.title, m.original, m.year)
                 let meta = Self.meta(m, id: id, book: book, english: english)
                 let files = m.files.map { f in
-                    Video(name: f.name, path: ExternalPath.file(server.id, f.key), size: f.size, modified: f.modified, added: m.added ?? f.modified)
+                    Video(name: f.name, path: ExternalPath.file(server.id, f.key), size: book.size(f, server.id), modified: f.modified, added: m.added ?? f.modified)
                 }
                 for v in files { out.metas[v.path] = meta }
                 out.videos += files
@@ -218,6 +218,8 @@ struct ExternalBook: Codable, Equatable, Sendable {
     var named: [String: Int] = [:]
     /// 认不出的名字、确定没有的编号是什么时候问的
     var missed: [String: Double] = [:]
+    /// 服务器没写多大、问来的（ExternalStore.weigh）：路径 → 字节
+    var sizes: [String: Int64]?
 
     static let file = "external-book.json"
     /// 认不出的过这么久再问一次
@@ -247,6 +249,9 @@ struct ExternalBook: Codable, Equatable, Sendable {
         let key = Self.key(k, id)
         return (english ? en[key] : zh[key])?.logoChecked != true && now - (missed[key] ?? 0) > Self.again
     }
+
+    /// 给人看的大小：服务器写的、算出来的、问来的
+    func size(_ f: ExternalFile, _ server: String) -> Int64? { f.size ?? f.about ?? sizes?[ExternalPath.file(server, f.key)] }
 
     mutating func miss(_ k: Kind, _ id: Int, now: Double) { missed[Self.key(k, id)] = now }
 

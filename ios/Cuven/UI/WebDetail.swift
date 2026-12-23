@@ -172,6 +172,7 @@ struct MovieDetailView: View {
             if !Task.isCancelled { full = m }
         }
         .task(id: given.path) { await gather() }
+        .onChange(of: picked?.path) { Task { await weigh() } }
         // 在线字幕：打开详情页时先让后台去找（不等），点播放时主列表里就有这一条备选
         .task(id: video.path) {
             guard !DemoData.enabled else { return }
@@ -217,11 +218,19 @@ struct MovieDetailView: View {
         if given.isExternal {
             // 列表里的那份是简要的：取全了，简介、演员、有几个版本才有
             await ExternalStore.shared.open(film: given.path)
+            Task { await weigh() }
             let m = await model.fullMeta(for: given)
             if !Task.isCancelled, let m { full = m }
         }
         let m = model.meta(given)
         await ExternalStore.shared.look(for: ExternalWanted(isMovie: true, tmdb: ExternalShelf.known(m?.id), names: [m?.title, m?.originalTitle, m?.en].compactMap { $0 }, year: model.year(given)))
+    }
+
+    /// 「流量能效」要知道文件多大（用户要求 2026-12-23）：用户服务器上的，服务器没写的现在问
+    private func weigh() async {
+        let v = video
+        guard v.isExternal, (v.size ?? 0) <= 0 else { return }
+        await ExternalStore.shared.weigh(v.path)
     }
 
     /// 能挑的版本，两份以上才有。片库自己的只算卡片放的那一份（用户要求：重复的自动隐藏，只展示规格高的），用户服务器上的全列
@@ -731,12 +740,21 @@ struct SeriesDetailView: View {
         let day = DetailFacts.day(m?.releaseDate)
         let y = year(m).flatMap { Int($0) }
         if day != nil || y != nil { s.release = DetailStats.Release(date: day, year: y, verb: "首播", season: current.seasonText) }
-        if let r = m?.runtime, r > 0 { s.runtime = DetailStats.Runtime(minutes: r, perEpisode: true) }
+        let long = minutes(m)
+        if let r = long { s.runtime = DetailStats.Runtime(minutes: r, perEpisode: true) }
         let sizes = files.compactMap(\.size).filter { $0 > 0 }
         let avg: Int64? = sizes.isEmpty ? nil : sizes.reduce(0, +) / Int64(sizes.count)
-        s.efficiency = DetailFacts.efficiency(bytes: avg, minutes: m?.runtime)
+        s.efficiency = DetailFacts.efficiency(bytes: avg, minutes: long)
         if let r = m?.rating, r > 0 { s.rating = r }
         return s
+    }
+
+    /// 每集多长。用户服务器上的剧，TMDB 没写的拿这一季各集自己的平均
+    private func minutes(_ m: Meta?) -> Int? {
+        if let r = m?.runtime, r > 0 { return r }
+        guard current.isExternal else { return nil }
+        let l = info.values.compactMap(\.runtime).filter { $0 > 0 }
+        return l.isEmpty ? nil : l.reduce(0, +) / l.count
     }
 
     /// 「更多××剧集 ›」：同类型的几部剧（同一部剧的别的季不算，一部只出一次）
@@ -833,8 +851,17 @@ struct SeriesDetailView: View {
             failed = L("无法载入剧集。\(FriendlyError.message(error))")
         }
         loading = false
+        Task { await weigh() }
         let path = current.path, found = await model.episodeInfo(path, tmdb: current.tmdbId)
         if !Task.isCancelled, current.path == path { info = found }
+    }
+
+    /// 「流量能效」要知道文件多大：用户服务器上的，一集都没写的问中间那一集（一季里差不多大，不用每集都问）
+    private func weigh() async {
+        guard current.isExternal, !files.isEmpty, !files.contains(where: { ($0.size ?? 0) > 0 }) else { return }
+        let f = files[files.count / 2]
+        guard let n = await ExternalStore.shared.weigh(f.path), let i = files.firstIndex(where: { $0.path == f.path }) else { return }
+        withAnimation(.smooth) { files[i].size = n }
     }
 
     /// 媒体服务器上还没点开过的剧：先问有哪几季。停在哪一季见 landing

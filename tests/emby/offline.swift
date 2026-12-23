@@ -797,6 +797,15 @@ enum Offline {
         for (o, want, name) in list { same(await file(o), want, "列表里：\(name)") }
         same(await file(["Path": NSNull()], "Face/Off"), "Face Off (2021).mkv mkv -", "列表里：片名里有斜杠")
 
+        // 没写多大的（探过的 .strm）：码率 × 片长
+        func about(_ o: JSON) -> Int64? {
+            guard let d = try? JSONSerialization.data(withJSONObject: o), let s = try? JSONDecoder().decode(EmbySource.self, from: d) else { return -1 }
+            return EmbyClient.about(s)
+        }
+        same([about(["Size": 34, "Bitrate": 3_185_396, "RunTimeTicks": 200_000_000]), about(["Bitrate": "8000000", "RunTimeTicks": 72_000_000_000]), about(["Size": 9_000_000, "Bitrate": 8_000_000, "RunTimeTicks": 72_000_000_000]),
+              about(["Size": 0]), about(["Bitrate": 1_962_527]), about(["Bitrate": 0, "RunTimeTicks": 5]), about(["Bitrate": -3, "RunTimeTicks": 5]), about(["Bitrate": 1e18, "RunTimeTicks": 9e18])],
+             [7_963_490, 7_200_000_000, nil, nil, nil, nil, nil, nil], "没写多大的拿码率算；写着的、算不出来的不算")
+
         let one = item("Movie", "7", "Dune (2021) {tmdb-438631}", 3, ["OriginalTitle": "Dune", "PremiereDate": "2021-09-15T00:00:00Z", "CommunityRating": 7.84, "Genres": ["科幻"], "RunTimeTicks": 93_000_000_000,
                                                                       "ImageTags": ["Primary": "p", "Logo": "l"], "BackdropImageTags": ["b"], "ProviderIds": ["Imdb": "tt1160419"]])
         let series = item("Series", "8", "Dark", 4, ["Path": "/tv/Dark (2017)", "ProviderIds": ["Tmdb": "70523"], "People": [["Name": "甲", "Type": "Actor"]]])
