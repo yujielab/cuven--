@@ -30,7 +30,7 @@ PikPak 云下载、清洗、批量传进 Dropbox。传到以后，App 里就能�
 | `transfer/` | 传输 Worker（transfer.cuven.us）：VPS 上 rclone 的面板，加上 `/api/link/*`（PikPak → Dropbox 批量传输、逐个文件核对） | [transfer/README.md](transfer/README.md) |
 | `pairing/` | 光学配对（Cuven 粒子码 CPC）：规范、Python 参考实现、训练与模型；后端在 security.cuven.us | [pairing/README.md](pairing/README.md) |
 | `vps/pass-pro/` | Cuven Pass Pro 加速节点：在 VPS 上一条命令装好 nginx 反向代理和分段缓存 | [vps/pass-pro/README.md](vps/pass-pro/README.md) |
-| `watch/` | 「一起看」房间服务（watch.cuven.us，Worker `cuven-watch`）：每个房间一个 Durable Object，同步播放、等缓冲、聊天、邀请落地页；「Cuven 云端」：保管、监控用户授权的外接服务器，一起看时转给没有那台服务器的人 | [watch/README.md](watch/README.md) |
+| `watch/` | 「一起看」房间服务（watch.cuven.us，Worker `cuven-watch`）：每个房间一个 Durable Object，同步播放、等缓冲、聊天、邀请落地页；「Cuven Max Cloud」：保管、监控用户授权的外接服务器，一起看时转给没有那台服务器的人 | [watch/README.md](watch/README.md) |
 | `tools/tv-deploy/` | 把 `web/` 的三个文件打进一个小 Worker，发布到 tv.cuven.us | 本文「部署」 |
 | `tools/typecheck/` | 在 Linux 上把 App 的片库、外接服务器、下载、云端同步那部分真的编一遍（苹果的框架用替身），半分钟；推送之前先过这个 | 本文「测试」 |
 | `tests/` | Stream Worker 回归测试（`run.mjs`）、网页版测试（`web.mjs`、`web-play.mjs`、`web-pages.mjs`）、App 逻辑测试（`ios.mjs`、`watch-sim.mjs`）、App 外接影片库的测试（`external.mjs`、`emby.mjs`、`login.mjs`、`webdav.mjs`、`remux*.mjs`）、性能基准（`bench.mjs`）、样片脚本 | 本文「测试」 |
@@ -96,7 +96,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 | 光学配对 `pairing/` | CPC 规范第 2 版 | 显示端 `web/pair.js`、iOS、Windows；后端 security.cuven.us `/v1/pair/*` |
 | Pass Pro 节点 `vps/pass-pro/` | `install.sh` 1.0 | VPS，pass.cuven.us（灰云 A 记录） |
 | 账户与同步 | v1 | security.cuven.us（不在本仓库）；旧的 check.cuven.us 已下线（只摘了域名） |
-| 一起看 `watch/` | v3（迁移标签 v3：房间 + 收件箱 + 「Cuven 云端」的保管处） | 上线的还是 v2，v3 还没上线（没上线时 App 里「Cuven 云端」那几样不出声，别的照旧）。watch.cuven.us，Worker `cuven-watch`（2026-12-18 上线，同日加 @ 邀请），用 `watch/deploy.py` 发布；@ 邀请要账户服务的用户名和 `/v1/watch/invite`（同日上线） |
+| 一起看 `watch/` | v3（迁移标签 v3：房间 + 收件箱 + 「Cuven Max Cloud」的保管处） | 上线的还是 v2，v3 还没上线（没上线时 App 里「Cuven Max Cloud」那几样不出声，别的照旧）。watch.cuven.us，Worker `cuven-watch`（2026-12-18 上线，同日加 @ 邀请），用 `watch/deploy.py` 发布；@ 邀请要账户服务的用户名和 `/v1/watch/invite`（同日上线） |
 
 ## iOS App「Cuven max」（`ios/`）
 
@@ -123,24 +123,24 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 | 改进兼容性 | 账户与设置 › 兼容性：关闭 / 标准 / 增强，给 A13 及更早的芯片、iPad（第 9 代）这类机型。**标准**：经本机代理改 HLS 主列表和初始化分段里的规格标记（HEVC 标到 Main · Level ≤ 5.1、杜比视界 5 档 Level ≤ 7、去掉 SUPPLEMENTAL-CODECS），字节数不变、画面数据一个不动。**增强**：再去掉 VIDEO-RANGE / HDCP-LEVEL，分辨率、码率、帧率封顶，杜比视界 8 档按 HDR10 基础层放（修 AVFoundation -11868）。默认按机型（GPU 不到 Apple 7 代或内存不到 3.5 GB 就是标准）。起播失败时一档档往上试，再试同一部规格更低的版本。上限可以由「获取软件更新」热更新 |
 | Cuven Pass Pro | 全自动，没有开关。候选入口：直连、`/api/edge` 列出的 Cloudflare 入口（`EDGE_HOSTS`，现在是 edge1 / edge2.cuven.online）、运行时配置下发的 `pass.edges` 和加速节点 `pass.nodes`（默认 pass.cuven.us）。先同时 ping（`/api/edge/ping?b=0`，3 秒不回的不要），再在延迟最低的三个里各下一段比速度（差不到 8% 时延迟低的胜）；结果按网络类型记 6 小时，换网络或过期在后台重选。播放前确认入口能用，播放中入口出错就 10 分钟内不用它，马上换次优的。只有影片走选中的入口，接口照旧直连；只认 cuven.us / cuven.online 下的主机名（`PassPro.swift`） |
 | 获取软件更新 | 账户与设置的「网络」「兼容性」两组各一行：取 `/api/app/runtime`（Stream v25.7），拿到就生效、存在本机。内容是加速节点表、额外的边缘入口和改进兼容性的上限；下发 `pass.nodes: []` 就是远程撤下加速节点。账户页打开时，离上次取超过一天会悄悄取一次（`RuntimeUpdate.swift`） |
-| 我的服务器 | 「我的」› 观看 › 我的服务器：加上自己的 WebDAV、Emby、Jellyfin，上面的影片和剧集并进片库，和自己的片子一样找、一样看；看到哪儿和服务器互通，没有这台服务器的朋友也能一起看。见下面「我的服务器（外接影片库）」 |
+| Cuven Smart Library | 「我的」› 观看 › Cuven Smart Library（以前叫「我的服务器」）：加上自己的 WebDAV、Emby、Jellyfin，上面的影片和剧集并进片库，和自己的片子一样找、一样看；看到哪儿和服务器互通，没有这台服务器的朋友也能一起看。见下面「Cuven Smart Library（外接影片库）」 |
 | 请求添加 | 片库里没有的影片（影片库索引里的全部电影、剧集），详情页「播放」换成「上滑申请添加」胶囊，放进请求篮（最多 50 部电影或剧集的一季，按「确认」一次提交）。标签栏「请求」是请求中心：五步进度卡（等待制片商 → 等待回应 → 等待品质管理 → 等待传输 → 最终发行审批）、凑批进度、最近 10 个请求。有进行中的请求时每 30 秒问一次 tj，没有时 5 分钟一次（带 ETag，失败按倍数放慢，最慢 10 分钟）；问自己的请求、提交时除了账户编号（`x-cuven-user`）再带登录的访问令牌（`Authorization`，只给 tj.cuven.us），服务器凭它核对是本人；就绪、没能添加、暂时没有片源时发本机通知，App 不在前台时靠系统偶尔叫醒看一眼（有在跑的最早 15 分钟后，等片源的最早 4 小时后，准不准时由系统定；重签工具改了包名、没把后台任务的名字跟着改的，系统可能一直不叫醒，那就等打开 App 时再说） |
-| 账户与设置（「我的」） | 照 Apple「游戏」App 的个人页：头像主色的渐变底、头像和名字、个人资料卡，然后是：**网络**（网络速度滑块 + 自动调整、获取软件更新）· **使用洞察**（本机真实流量，正片和预告片的流量每 5 分钟报给账户服务，供风控按 24 小时算——从「我的服务器」放的只记在本机，不报；「清除缓存」打开整屏的 Prismatic Data Dissolution 动画，Metal）· **观看**（继续观看、想看、清除继续观看、我的服务器；新片上架通知：片库多了没见过的电影、新的一季剧集，就合成一条本机通知，App 打开时和系统在后台叫醒时看，不重复，`NewTitles.swift`）· **播放**（自动播放下一集、流畅插帧、**播放器诊断**、首选音轨、首选字幕、智能字幕状态）· **兼容性**（改进兼容性、获取软件更新）· **登录与安全**（面容 ID、登录方式与时间）· 退出登录 |
+| 账户与设置（「我的」） | 照 Apple「游戏」App 的个人页：头像主色的渐变底、头像和名字、个人资料卡，然后是：**网络**（网络速度滑块 + 自动调整、获取软件更新）· **使用洞察**（本机真实流量，正片和预告片的流量每 5 分钟报给账户服务，供风控按 24 小时算——从「Cuven Smart Library」放的只记在本机，不报；「清除缓存」打开整屏的 Prismatic Data Dissolution 动画，Metal）· **观看**（继续观看、想看、清除继续观看、Cuven Smart Library；新片上架通知：片库多了没见过的电影、新的一季剧集，就合成一条本机通知，App 打开时和系统在后台叫醒时看，不重复，`NewTitles.swift`）· **播放**（自动播放下一集、流畅插帧、**播放器诊断**、首选音轨、首选字幕、智能字幕状态）· **兼容性**（改进兼容性、获取软件更新）· **登录与安全**（面容 ID、登录方式与时间）· 退出登录 |
 | 小组件 | 主屏幕小组件「继续观看」（扩展 `CuvenWidgets/`，画面和数据在 `Shared/`），照 Apple TV 的继续观看小组件：小号 1 部、中号 2 部、大号顶上一张大画面加几行（越高行数越多；大画面左下是这部片的海报 logo，没有 logo 的用片名），iPad 还有特大；右上角字标「Cuven Today」（Playfair Display Black 900 Italic，`ios/Shared/Fonts/`，OFL），配色跟随系统浅色 / 深色。没看完的电影和剧集按最近看的排，一部都没有就换成片库最新加入的；点一部打开它的详情页（`cuven://movie/…`、`cuven://series/…`）。App 把名字、灰字、链接和缩好的图写进 App Group（`group.us.cuven.tv`；重签改过名的自动认：可执行文件里签进去的权限 → `embedded.mobileprovision` → `ALTAppGroups` → 按新包名推的，拿得到的每个都写一份），小组件只读、不联网（`Core/WidgetExport.swift`）。「我的」›「观看」›「小组件」推进小组件页（这一页收起自己画的导航）：上方亮色预览，底部「小 / 中 / 大」滑块，换尺寸时预览无缝形变（几种尺寸是同一套图、片名、字标、细线，位置、大小、字号、颜色连续地变过去：`Shared/WidgetViews.swift` 的 `WidgetArrangement`；`UI/WidgetPreview.swift`，右上角「+」说明怎么加到主屏幕） |
 | 报告问题 | 在任何页面晃一下手机（「我的」›「反馈」里能关），先截下当前整个窗口，再从最上面那一层弹出「报告问题」（UI 照 ChatGPT 那张：截图能去掉、写描述、晃动开关、提交；`UI/FeedbackSheet.swift`）。提交时连同一份诊断 JSON（App 版本、设备、窗口和 Duo 形态、网络、登录和当前标签页、几项设置、App Group 和小组件、最近 800 行 `Perf.log`、播放器事件；`Core/Feedback.swift`）上传到 `https://feedback.cuven.us/report`，一整包 JSON，截图是里面的 base64（不用表单：防火墙会把表单里的图片和日志当成攻击，回 403）：Cloudflare（Cuven Team）上的 Worker `cuven-feedback`，存进 R2 桶 `cuven-feedback`（`reports/<日期>/<时分秒-编号>/` 下 report.json、screenshot.jpg、summary.txt；Worker 源码不在本仓库）。「我的」›「反馈」›「报告问题」不晃也能打开。上传不了时（服务器拦着、没网）点「改用分享发送」，用系统的分享把报告 JSON 和截图发出去；报告里另有 perf 一节：主线程卡顿记录（`Core/StallWatch.swift`，Release 包里也开：主线程连着忙 34 / 100 / 250 / 1000 毫秒以上各几次、最长多久、最近 20 次 100 毫秒以上的在哪一页）和侧边胶囊取色一次的耗时 |
 | iPad | 按窗口宽度分档（`DSMetrics.Tier`），网格、卡宽、头图高度跟着档走；宽窗口里请求中心左右两栏、详情页「简介」和「影片详细信息」并排；触控板指针悬停、ProMotion 120 帧、HDR 字标。多窗口没开：全 App 只有一个播放器 |
 | iPhone Duo | 按 Apple 的 [Designing for iPhone Duo](https://developer.apple.com/design/human-interface-guidelines/designing-for-iphone-duo)：内容只按安全区和尺寸类别排版，不认机型；所有页面全屏，横排一直铺到侧边那一列底下，字和按钮留在安全区里。展开以后是 tvOS 的样子：同一套部件按可用宽度长大。用 Xcode 26 编的包在 Duo 上只能待在状态栏那一列左边，所以 IPA 在 Xcode 27 上打 |
 | 界面语言 | 「我的」›「语言」：跟随系统 / 简体中文 / English，选了马上换、不用重启，停在哪一页还在哪一页；登录首页右上角也能换。英文界面里片名优先用英文名，类型、季、日期、时长都是英文写法，简介、演职员、分集名、人物页也是英文的（片库 v25.25 起）；小组件跟着 App 里选的语言。系统自己的界面（播放器的音轨 / 字幕菜单、系统弹窗的按钮）下次打开 App 时跟上。做法见下面「界面语言」 |
 
-### 我的服务器（外接影片库，`ios/Cuven/External/`）
+### Cuven Smart Library（外接影片库，`ios/Cuven/External/`）
 
 用户要求（2026-12-22）：「允许用户在设置中添加 webdav/emby/jellyfin/ 以扩展影片库」。App 直接连用户自己的服务器，不经过片库服务，也不经过加速线路；
-没同意「Cuven 云端」（见下面）时，服务器的地址、文件夹、文件名一概不发出去，要片库服务帮忙的只有两件事：认片（发整理过的片名、年份或 TMDB 编号）、找在线字幕（见下面「字幕」）。
+没同意「Cuven Max Cloud」（见下面）时，服务器的地址、文件夹、文件名一概不发出去，要片库服务帮忙的只有两件事：认片（发整理过的片名、年份或 TMDB 编号）、找在线字幕（见下面「字幕」）。
 
 - **加一台**（`UI/ExternalServersView.swift`、`ExternalConnect.swift`）：填地址（没写协议、端口的自己试）→ 登录（WebDAV 是 Basic / Digest）→
   挑媒体库或文件夹（不挑 = 全部）。服务器证书是自签的，把指纹给人看过、点了信任才连；换了证书会再问。登录被拒的（密码不对、不让这台设备登录、被防火墙拦下）分开说，密码不对的不反复去试。
 - **几条线路**（`ExternalStore+Lines.swift`、`UI/ExternalLinesView.swift`）：同一台 Emby / Jellyfin 可以存几个地址（内网、外网、反代）。平时只用一条，它不通了才按先后换到编号对得上的；「登录信息」›「线路」里能自己挑。
-- **存在哪**：密码、令牌在钥匙串里（只在这台设备上）；服务器的地址、名字按 Cuven 账户记在本机，退出登录就不显示了。同意「Cuven 云端」以后才另存一份到云端。都不写进诊断日志；这几页开着时「报告问题」不带截图。
+- **存在哪**：密码、令牌在钥匙串里（只在这台设备上）；服务器的地址、名字按 Cuven 账户记在本机，退出登录就不显示了。同意「Cuven Max Cloud」以后才另存一份到云端。都不写进诊断日志；这几页开着时「报告问题」不带截图。
 - **取清单**：WebDAV 没有搜索、也没有「最新加入」，整个读一遍（6 小时一次）。Emby / Jellyfin 不整库读（用户要求 2026-12-23「不要扫库应该用高效的办法对这种大型 emby 库」）：
   每台只取最新的一小批和用过的那几部（`ExternalKept.swift`），翻到哪一页取哪一页，点开哪一部才取全它（`ExternalBrowse.swift`、`UI/ServerViews.swift`）。文件多大服务器没写的（没放过的 `.strm`），打开详情页时向它要头一个字节问出来（`ExternalStore+Size.swift`），「流量能效」用。登录失效了就停下，等人重新登录。
 - **翻库**（`UI/ServerViews.swift`、`EmbyClient+Library.swift`）：电影、剧集、家庭视频、音乐视频、合集都能翻，最前面是收藏；能按没看过、收藏、4K、连载中、类型、年份筛。家庭视频、音乐视频不进影片库，也不拿名字去认。
@@ -171,10 +171,10 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
   从当前位置换过去；断开、关了播放器就收掉。HomePod 只有声音，画面留在手机上。
 - **看过的**（`EmbyClient+State.swift`、`ExternalStore+State.swift`）：和用户自己的 Emby / Jellyfin 互通。在电视上看到哪儿，「继续观看」里从那儿接着放；看完了、标为已看 / 未看、收藏、从「继续观看」移除，两边一致。
   没有网时看的先记着，连上了补回去，服务器上更新的不盖掉。打开 App、下拉、回到前台时问一次，不定时去问。用掉的流量只记在这台设备上，不报；也不进服务运行情况的统计。
-- **一起看**（`ExternalShare.swift`、`ExternalLoan.swift`；用户要求 2026-12-23「允许 emby 库也有一起看」）：片库里有同一部的放片库的；没有的，发起人同意「Cuven 云端」以后，App 在那台服务器上另外登录一次（设备名「Cuven 一起看」），
+- **一起看**（`ExternalShare.swift`、`ExternalLoan.swift`；用户要求 2026-12-23「允许 emby 库也有一起看」）：片库里有同一部的放片库的；没有的，发起人同意「Cuven Max Cloud」以后，App 在那台服务器上另外登录一次（设备名「Cuven 一起看」），
   把这个令牌和这一季的清单交给房间服务，由它转给没有这台服务器的朋友。别人看不到地址、账户和令牌；借来看的不进自己的「继续观看」，也不往哪台服务器报进度。一起看结束，令牌当场登出。
   WebDAV、只在家里连得上的、家庭视频和音乐视频、光盘镜像不能借。
-- **Cuven 云端**（`ExternalCloud.swift`、`ExternalCloudDoc.swift`、`UI/ExternalCloudViews.swift`；用户要求 2026-12-23「一键同意不要分很多」）：只问一次，「我的服务器」里只有一个开关，关掉就把云端存的全部删掉。同意以后：
+- **Cuven Max Cloud**（以前叫「Cuven 云端」；`ExternalCloud.swift`、`ExternalCloudDoc.swift`、`UI/ExternalCloudViews.swift`；用户要求 2026-12-23「一键同意不要分很多」）：只问一次，「Cuven Smart Library」里只有一个开关，关掉就把云端存的全部删掉。同意以后：
   服务器（地址、登录凭证、挑过的库）加密存到房间服务，换设备登录时自动恢复；外接影片看到哪儿、想看存进账户数据的 `external`；云端每 6 小时看一次在不在线、有没有新加入的，新加入的发本机通知；
   遥测只有服务器的种类和版本、快慢、放没放成和错误码，没有片名、文件名、地址。云端存什么、多久、怎么删见 [watch/README.md](watch/README.md)「Cuven 云端」。
 - **转码库**（`ios/Vendor/CuvenTx/build.sh`）：把 FFmpeg 6.1.1 精简到只剩这几种解码器和 AC-3 编码器，编成 xcframework。CI 里编一次、按脚本和 `audio-tx/tx.c` 的内容缓存；
@@ -501,7 +501,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 - **v25.36**（独立复核查出、同一天补上）：整个团队的令牌认得出来了（Dropbox 的原话前面带着接口名，以前只看前 100 个字，正好切掉了要认的那几个字）；
   存号的那份读不出来、写不进去就报错，不再当成「一个号都没有」写回去（改之前那一份另存 `lib-accounts.prev.json`）；
   删 `/auto` 里的，哪个号没答上来就不删；以前送达过的号被停了、授权没了，不挡着新片和还原；片子从 `/auto` 挪走以后，老路径照 id 放得出来。
-- **v25.49**（还没上线）：App「我的服务器」里的影片也有在线字幕。文件在用户自己那边，这边读不到：App 报 TMDB / IMDb 编号、季和集、文件指纹、片长、帧率、片源种类，
+- **v25.49**（还没上线）：App「Cuven Smart Library」里的影片也有在线字幕。文件在用户自己那边，这边读不到：App 报 TMDB / IMDb 编号、季和集、文件指纹、片长、帧率、片源种类，
   这边照原来那一套去找、挑、下载、清洗、认繁简、记调用。`GET /api/subs/ext` 是有哪几条（`warm=1` 只查目录，不花下载额度），`/api/subs/ext/vtt` 是整份 WebVTT；
   POST 上来这个文件自己的字幕每句的时刻（没有字）就拿它对齐，当场算、不存。文件的那份目录还没查好时，先照着按编号查的那份列。不收服务器地址、文件名、片名，调用记录里写的是编号。
   测试：`node tests/subs-ext.mjs`（52 项）。
@@ -1197,7 +1197,7 @@ service = "cuven-audio-tx"
 
 **App**
 - [ ] iOS：`ios.yml` 绿，IPA 在 `refs/ci/ios-ipa/<分支>` 和 Release「ios-latest」。真机上走一遍：登录与光学配对、主页、详情、播放（断网再连上看自动恢复）、
-      我的服务器（加一台、放一部 MKV 和一部 MP4）、请求添加、iPhone Duo 折起 / 展开 / 半折、iPad。有问题打开「播放器诊断」截图。
+      Cuven Smart Library（加一台、放一部 MKV 和一部 MP4）、请求添加、iPhone Duo 折起 / 展开 / 半折、iPad。有问题打开「播放器诊断」截图。
 - [ ] Windows：`windows.yml` 绿，安装包在 Release「windows-latest」。
 
 ## 限制
@@ -1221,7 +1221,7 @@ service = "cuven-audio-tx"
 - 流畅插帧不处理杜比视界；HDR10 / HLG 插帧是实验项。插帧在半折、画中画、倍速、投屏、后台、过热、低电量模式下自动停。
 - 预先缓存每部最多文件大小的一半、最多 3 部，而且要留出 max(5 GB, 总容量 10%) 的空间；「下载」要放得下整部。
 - iPad 没开多窗口：全 App 只有一个播放器。
-- 我的服务器：一起看时，WebDAV、只在家里连得上的（IP 地址、内网）借不给朋友；有的公益服不许别人的 IP 连，云端也会被拒。隔空播放时电视直接从手机上取片子，要连着同一个网络；路由器不让设备互相连的（访客网络）只有声音，用屏幕镜像可以。光盘镜像（ISO）、整张蓝光 / DVD 的文件夹放不了（Emby、Jellyfin 能转码的除外）。
+- Cuven Smart Library：一起看时，WebDAV、只在家里连得上的（IP 地址、内网）借不给朋友；有的公益服不许别人的 IP 连，云端也会被拒。隔空播放时电视直接从手机上取片子，要连着同一个网络；路由器不让设备互相连的（访客网络）只有声音，用屏幕镜像可以。光盘镜像（ISO）、整张蓝光 / DVD 的文件夹放不了（Emby、Jellyfin 能转码的除外）。
   要解码再编码的那几种（AVI、WMV、VC-1……）更费电；系统不让 App 在后台用硬件编码器，切到后台、画中画时放完缓冲的那一截会停，回来接着放。
   坚果云、群晖、Nextcloud、IIS 的 WebDAV 没有拿真的服务器试过，只照着它们的回应写了样例。
 - 截图工作流只在手动运行时跑；App 的改动靠真机反馈确认，仓库里没有 iOS 单元测试。

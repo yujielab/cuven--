@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-// MARK: - Cuven 云端（「我的服务器」最下面一行；做的事在 External/ExternalCloud.swift）
+// MARK: - Cuven Max Cloud（「Cuven Smart Library」最下面一行；以前叫「Cuven 云端」；做的事在 External/ExternalCloud.swift）
 //
 // 用户要求「一键同意不要分很多」：只问一次，只有这一个开关，不写说明文字。关掉要先点头：云端存的会全部删掉。
 
@@ -15,8 +15,8 @@ struct ExternalCloudCard: View {
     var body: some View {
         if cloud.user != nil {
             AccountCard {
-                AccountRow(icon: "icloud", title: L("Cuven 云端")) {
-                    Toggle(L("Cuven 云端"), isOn: Binding(get: { cloud.agreed }, set: { on in
+                AccountRow(icon: "icloud", title: "Cuven Max Cloud") {
+                    Toggle("Cuven Max Cloud", isOn: Binding(get: { cloud.agreed }, set: { on in
                         if on { Task { await cloud.turnOn() } } else { confirming = true }
                     }))
                     .labelsHidden()
@@ -57,8 +57,8 @@ enum ExternalCloudPrompt {
         guard let top = UIApplication.topViewController(), !(top is UIAlertController), top.viewIfLoaded?.window != nil else { return nil }
         return await withCheckedContinuation { (c: CheckedContinuation<Bool?, Never>) in
             let answer = Answer(c)
-            let a = UIAlertController(title: L("允许 Cuven 云端保存我的服务器？"),
-                                      message: L("服务器地址、登录凭证、观看进度和运行状况会加密存到 Cuven 云端，用于多设备同步、后台监控和一起看。你可以随时在「我的服务器」里关闭并删除。"),
+            let a = UIAlertController(title: L("接入 Cuven Max Cloud？"),
+                                      message: L("服务器地址、登录凭证、观看进度和运行状况会加密存到 Cuven Max Cloud，用于多设备同步、后台监控和一起看。你可以随时在「Cuven Smart Library」里关闭并删除。"),
                                       preferredStyle: .alert)
             a.addAction(UIAlertAction(title: L("暂不"), style: .cancel) { _ in answer.give(false) })
             let yes = UIAlertAction(title: L("同意"), style: .default) { _ in answer.give(true) }

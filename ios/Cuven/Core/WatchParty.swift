@@ -1009,9 +1009,9 @@ final class WatchParty {
         if let e = refusal(o?["error"] as? String) { return e }
         // 借用服务器的那几种：只认码，话自己说
         switch o?["error"] as? String {
-        case "share_unreachable": return .refused(L("Cuven 云端无法连接此服务器，无法一起看。"))
-        case "share_mismatch": return .refused(L("此地址上的服务器已更换，无法一起看。请在「我的服务器」中重新登录。"))
-        case "share_refused": return .refused(L("服务器拒绝了 Cuven 云端的访问，无法一起看。"))
+        case "share_unreachable": return .refused(L("Cuven Max Cloud 无法连接此服务器，无法一起看。"))
+        case "share_mismatch": return .refused(L("此地址上的服务器已更换，无法一起看。请在「Cuven Smart Library」中重新登录。"))
+        case "share_refused": return .refused(L("服务器拒绝了 Cuven Max Cloud 的访问，无法一起看。"))
         case "share_invalid": return .refused(L("无法一起看这部影片。"))
         default: break
         }

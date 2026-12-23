@@ -1,10 +1,10 @@
 import Foundation
 import Observation
 
-/// 「我的服务器」交给 Cuven 云端的那一份：换设备时自动恢复、后台监控、一起看都靠它。
+/// 「Cuven Smart Library」（以前叫「我的服务器」）交给 Cuven Max Cloud（以前叫「Cuven 云端」，注释里简写成云端）的那一份：换设备时自动恢复、后台监控、一起看都靠它。
 ///
 /// 用户要求「一键同意不要分很多」：只问一次，点了「同意」对现在的、以后加的服务器都算数；
-/// 「我的服务器」里只有一个开关，关掉就把云端存的全部删掉。
+/// 「Cuven Smart Library」里只有一个开关，关掉就把云端存的全部删掉。
 ///
 /// · 服务器（地址、登录凭证、挑过的库）和遥测交给房间服务的保管处（/v1/servers）；
 /// · 看到哪儿、想看、同意的那一刻在账户数据的 external 里（CloudSync 读写，这里出内容、管合并）；
@@ -154,7 +154,7 @@ final class ExternalCloud {
         return agreed ? true : await ask()
     }
 
-    /// 「我的服务器」打开着、里面有服务器：没问过的问一次
+    /// 「Cuven Smart Library」打开着、里面有服务器：没问过的问一次
     func offer() async {
         guard user != nil, !agreed, !state.declined else { return }
         await look()

@@ -150,7 +150,7 @@ func e(_ s: Int, _ n: Int) -> String { "ext:srv00001/s\(s)e\(n)" }
         srv.refuse = "share_unreachable"
         let r = PlayRequest(path: film, name: "a.mkv", title: "电影")
         var why = await host(r)
-        check(why == "Cuven 云端无法连接此服务器，无法一起看。", "说清楚（\(why ?? "-")）")
+        check(why == "Cuven Max Cloud 无法连接此服务器，无法一起看。", "说清楚（\(why ?? "-")）")
         check(party.phase == .idle && share.released.last == true, "登出")
         srv.refuse = nil; srv.knowsShare = false; srv.share = nil; share.released = []
         why = await host(r)

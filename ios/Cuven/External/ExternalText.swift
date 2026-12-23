@@ -33,7 +33,7 @@ extension ExternalError {
     /// 放片时说的：连着的那台服务器的口令变了，要去设置里改
     var playbackMessage: String {
         switch self {
-        case .signIn, .untrusted, .denied, .moved: return L("无法登录服务器。请在「我的服务器」中重新登录。")
+        case .signIn, .untrusted, .denied, .moved: return L("无法登录服务器。请在「Cuven Smart Library」中重新登录。")
         case .unreachable: return L("无法连接服务器。请检查网络连接后重试。")
         case .notFound: return L("此影片已从服务器移除。")
         default: return message

@@ -2548,7 +2548,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
             let host = URL(string: s.base)?.host?.lowercased() ?? "?"
             // 加速入口有两种：Cloudflare 边缘入口、加速节点（VPS，「获取软件更新」下发的 pass.nodes，没下发用自带的）
             let nodes = Set(RuntimeUpdate.shared.passNodes + (RuntimeConfig.builtIn.pass?.nodes ?? []).map { $0.lowercased() })
-            d.route = s.external ? (s.converted ? L("我的服务器 · 转码") : L("我的服务器"))
+            d.route = s.external ? (s.converted ? L("Cuven Smart Library · 转码") : "Cuven Smart Library")
                 : !s.viaPass ? L("直连") : (nodes.contains(host) ? L("加速节点 \(host)") : L("入口 \(host)"))
             d.precached = s.precached
             d.compat = s.compatApplied == .off ? nil : s.compatApplied.title

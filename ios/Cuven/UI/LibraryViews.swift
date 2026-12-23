@@ -300,7 +300,7 @@ private struct SearchContent: View {
                     }
                 }
                 if !servers.isEmpty {
-                    DSSection(title: L("我的服务器"), metrics: metrics) {
+                    DSSection(title: "Cuven Smart Library", metrics: metrics) {
                         DSShelf(metrics: metrics) {
                             ForEach(servers) { s in
                                 ZoomLink(route: .server(s.id), slot: "search-server") {

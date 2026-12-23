@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-// MARK: - 我的服务器（「我的」›「观看」›「我的服务器」）
+// MARK: - Cuven Smart Library（「我的」›「观看」›「Cuven Smart Library」；2026-12-23 以前叫「我的服务器」，用户改的名字）
 //
 // 用户要求 2026-12-22「允许用户在设置中添加 webdav/emby/jellyfin/ 以扩展影片库」。
 // · 名单页：加过的服务器一张卡，下面「添加服务器」三行（WebDAV / Emby / Jellyfin），点哪行就填哪种的地址；
@@ -56,7 +56,8 @@ struct ExternalServersView: View {
     private var store: ExternalStore { .shared }
 
     var body: some View {
-        ServerSettingsFrame(title: L("我的服务器"), tint: tint) {
+        ServerSettingsFrame(title: "Cuven Smart Library", tint: tint) {
+            SmartLibraryIntro()
             if !store.servers.isEmpty {
                 AccountCard {
                     ForEach(store.servers) { s in
@@ -92,6 +93,37 @@ struct ExternalServersView: View {
         }
         .animation(.easeOut(duration: 0.25), value: store.servers)
         .sheet(item: $sheet) { ExternalServerSheet(mode: $0) }
+    }
+}
+
+/// 这一页是什么（用户 2026-12-23 要求写给人看的那段话）：最上面一张卡，符号和下面几行的对齐
+private struct SmartLibraryIntro: View {
+    @ScaledMetric(relativeTo: .title3) private var iconSize: CGFloat = 21
+    @ScaledMetric(relativeTo: .title3) private var iconColumn: CGFloat = AccountMetrics.iconColumn
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let big = typeSize.isAccessibilitySize
+        let layout = big ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: AccountMetrics.gap))
+        AccountCard {
+            layout {
+                Image(systemName: "sparkles.rectangle.stack")
+                    .font(.system(size: iconSize, weight: .regular))
+                    .foregroundStyle(.white)
+                    .frame(width: big ? nil : iconColumn)
+                    .accessibilityHidden(true)
+                Text(L("Cuven Smart Library 是集成尖端技术的媒体库管理服务，允许你通过 Emby、Plex 或其它第三方服务器中读取影片剧集并接入 Cuven Max Cloud 以面对未来的扩展功能。"))
+                    .font(.subheadline)
+                    .lineSpacing(3)
+                    .foregroundStyle(DSInk.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, AccountMetrics.inset)
+            .padding(.vertical, 16)
+        }
+        .accessibilityIdentifier("servers-intro")
     }
 }
 
