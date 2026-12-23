@@ -128,7 +128,7 @@ actor Driver {
             let dir = URL(fileURLWithPath: s("dir"))
             guard let film = ExternalCopy.load(in: dir), film.isWhole(in: dir) else { throw Bad(what: "not whole") }
             let stream = film.stream(in: dir)
-            return try await play(stream, files: stream.item == nil, http: ExternalHTTP(base: "", login: nil, trusted: nil), convert: false, transcoding: false, online: online(c, duration: nil))
+            return try await play(stream, files: stream.item == nil, http: ExternalHTTP(base: "", login: nil, trusted: nil), convert: false, transcoding: c["transcoding"] as? Bool ?? false, online: online(c, duration: nil))
         case "found":
             // 下载完了，找来的中文字幕也存一份
             ExternalCopy.Found(lang: s("lang"), label: s("label")).save(Data(s("text").utf8), in: URL(fileURLWithPath: s("dir")))

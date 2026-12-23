@@ -4,7 +4,7 @@
 // 查的是：TS、AVI、WMV… 由引擎拆的那条路，登录（Basic、Digest）、口令不外泄、跳到网盘直链、传一半断掉、原文件和放出来的一帧不差、外挂字幕、拖动进度、服务器转码那条路的字幕。
 // 在 Mac 上跑时，每一样再用系统的播放器（AVPlayer）放一遍，另外多查自签证书、几种音轨、大文件读得慢时按不按得住：这些 Linux 上没有。
 // 各家服务器的目录、认名字、Emby / Jellyfin 的接口、MKV 和 MP4 的细节各有自己的测试。没有 swiftc 或 ffmpeg 就跳过。
-//   EXTERNAL_DIR：样片放哪儿（默认临时目录，跑完删掉），下次接着用；EXTERNAL_BIN：用编好的小程序，不重编；EXTERNAL_ONLY=engine / tracks / online：只查引擎、字幕音轨、在线字幕那一段
+//   EXTERNAL_DIR：样片放哪儿（默认临时目录，跑完删掉），下次接着用；EXTERNAL_BIN：用编好的小程序，不重编；EXTERNAL_ONLY=engine / copies / tracks / online / refused：只查引擎、下载好的 TS 和 AVI、字幕音轨、在线字幕、被拒的那一段
 //   CUVENTX_LIB：libCuvenTx.a 在哪个目录（ios/Vendor/CuvenTx/build.sh 编的，Mac 上 CUVENTX_SLICES=macosx），有就连本机转音轨一起查
 //   CUVENVX_LIB：libCuvenVx.a 在哪个目录（ios/Vendor/CuvenVx/build.sh，同上），有就连 TS、AVI、WMV… 一起查
 import crypto from 'node:crypto';
@@ -765,6 +765,29 @@ async function rich() {
 }
 
 /** 下到本机再放：直链过期的、中途换了文件的、口令不跟到别的主机去；下好了服务器关着也放得一模一样 */
+/** 要过引擎的（TS、AVI）下载好了：服务器关了，从本机那一份放，和在线放时一样 */
+async function engineKept() {
+  const names = { 沙丘: ['沙丘 (2021)/沙丘.2021.1080p.ts', 'film.ts'], Arrival: ['Arrival (2016)/Arrival.2016.avi', 'film.avi'] };
+  const app = new App(), dav = await new Dav(Object.fromEntries(Object.values(names).map(([n, f]) => [n, at(f)])), { auth: 'none' }).listen();
+  await app.ask('find', { kind: 'webdav', address: dav.address });
+  await app.ask('signin', { user: '', password: '' });
+  const c = (await app.ask('catalog')).catalog, all = [];
+  for (const [title, [, f]] of Object.entries(names)) {
+    const file = c?.movies.find(m => m.title === title)?.files[0], dir = at('kept-' + f);
+    fs.rmSync(dir, { recursive: true, force: true });
+    const live = await app.ask('open', { file, transcoding: true }), want = live.url ? await packets(live.url) : live;
+    all.push([f, dir, want, await app.ask('keep', { file, dir, piece: 1_500_000 })]);
+    if (live.token) await app.ask('close', { token: live.token });
+  }
+  dav.close();
+  await Promise.all(all.map(async ([f, dir, want, k]) => {
+    const o = await app.ask('kept', { dir, transcoding: true }), p = o.url ? await packets(o.url) : { n: [] };
+    // 重新编码的每次出来的字节不一定一样：只比有几包
+    ok(k.whole && o.engine && p.n.length > 1 && p.n.join() === want.n?.join() && (f !== 'film.ts' || p.tracks.join() === want.tracks.join()) && !p.err, `服务器关了，从本机放 ${f}：和在线放时一样`, [k, o, p.n, want.n, p.err]);
+  }));
+  app.end();
+}
+
 async function kept() {
   const piece = 1_500_000, dir = n => { const d = at('kept-' + n); fs.rmSync(d, { recursive: true, force: true }); return d; };
   const enterQuietly = async (files, o) => {
@@ -960,14 +983,14 @@ async function online() {
 if (process.env.EXTERNAL_ONLY === 'tracks') { await tracks(); finish(); }
 if (process.env.EXTERNAL_ONLY === 'online') { await online(); finish(); }
 if (process.env.EXTERNAL_ONLY === 'refused') { await refused(); finish(); }
-if (process.env.EXTERNAL_ONLY !== 'engine') {
+if (!['engine', 'copies'].includes(process.env.EXTERNAL_ONLY)) {
   await Promise.all([basic(), digest(), redirect()]);
   await Promise.all([rough(), odd(), post(), relay(), online(), refused()]);
   await kept();
   await tracks();
   if (LIB) await sound();
 }
-if (VX) await engine();
+if (VX) { if (process.env.EXTERNAL_ONLY !== 'copies') await engine(); await engineKept(); }
 if (MAC) await Promise.all([certificate(), rich()]);
 if (MAC) await slow();
 finish();
