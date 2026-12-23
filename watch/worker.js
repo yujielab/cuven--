@@ -1953,8 +1953,10 @@ export class ServerVault {
         await s.put('withdrawn', now);
         this.told = null;
         await this.tell('drop', { uid });
-        await Promise.allSettled(loans.filter(([, l]) => l.code).map(([lid, l]) =>
-          stub(this.env, l.code).fetch('https://room/share-end', { method: 'POST', body: JSON.stringify({ lid }) })));
+        // 正借着的一定要收回来：没说成的再说两次
+        await Promise.all(loans.filter(([, l]) => l.code).map(async ([lid, l]) => {
+          for (let i = 0; i < 3; i++) try { if ((await stub(this.env, l.code).fetch('https://room/share-end', { method: 'POST', body: JSON.stringify({ lid }) })).ok) return; } catch {}
+        }));
         return json({ ok: true, withdrawn: now });
       }
       case 'events': {

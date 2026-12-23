@@ -558,6 +558,53 @@ const parts = {
     ok(p.filter(x => x.status === 206).length === 2 && p.filter(x => x.err === 'share_busy').length === 2, '同时几条的上限');
   },
 
+  async '再当一回攻击者'() {
+    const s = emby('https://attack.example.com'), who = 'mallory';
+    await M.consent(who);
+    await M.call('PUT', '/v1/servers/ab12cd34', who, record(s));
+    const inside = await Promise.all(['loan', 'dump', 'withdraw', 'admin', 'list', 'secrets', '../servers', 'ab12cd34/x', '%61b12cd34'].map(x => M.call('POST', '/v1/servers/' + x, who, {})));
+    const rooms = await Promise.all(['film-meter', 'film-dump', 'share-end', 'share-put', 'admin-info', 'film/0/../../share-end', 'film/-1', 'film/0/subs/../0', 'film/0x0'].map(x => M.call('GET', '/v1/rooms/000003/' + x, who)));
+    ok([...inside, ...rooms].every(r => r.status === 404), '里面用的操作，外面叫不到');
+    const got = await Promise.all(Array.from({ length: 30 }, () => M.call('GET', '/v1/servers?secrets=1', who)));
+    ok(got.filter(r => r.status === 200).length === 10, '同时要 30 次恢复：只给 10 次');
+    await M.call('DELETE', '/v1/servers', who); await M.consent(who, Date.now());
+    ok((await M.call('GET', '/v1/servers?secrets=1', who)).status === 429, '关掉再同意：次数不清零');
+    const now = Date.now(), mix = await Promise.all([M.call('PUT', '/v1/servers/ab12cd34', who, record(s)), M.call('DELETE', '/v1/servers', who), M.call('PUT', '/v1/servers/ab12cd35', who, record(s)), M.call('POST', '/v1/servers/events', who, { events: [] })]);
+    ok(mix[1].status === 200 && (await M.dump('VAULT', 'vault:acc_mallory')).length === 1, '关掉的同时又在存：存储里还是只剩关掉的时刻');
+    await M.consent(who, now + 1e12);
+    ok((await M.call('GET', '/v1/servers', who)).data.consent.at <= Date.now(), '写在将来的同意：照现在算，以后还关得掉');
+    await M.call('PUT', '/v1/servers/ab12cd34', who, record(s, { updated: 9e13 }));
+    ok((await M.call('DELETE', '/v1/servers/ab12cd34?at=' + (Date.now() + 61_000), who)).status === 200, '写在将来的服务器：照样移除得了');
+    // 回一大堆、慢慢吐、跳转地址很长
+    const sizes = {
+      很大: () => new Response('{"Id":"' + 'x'.repeat(3 << 20) + '"}'),
+      不停地吐: () => new Response(new ReadableStream({ async pull(c) { await sleep(100); try { c.enqueue(new Uint8Array([32])); } catch {} } })),
+      跳转地址很长: () => new Response(null, { status: 302, headers: { Location: 'https://attack.example.com/' + 'a'.repeat(5000) } }),
+      不是JSON: () => new Response('<html>'), 空的: () => new Response(null, { status: 200 }), 编号不是字: () => J({ Id: { a: 1 } }),
+    };
+    for (const [name, f] of Object.entries(sizes)) {
+      s.over['/System'] = f;
+      const t = Date.now(), r = await M.call('POST', '/v1/rooms', who, { media: media(1), share: share(s) });
+      ok(['share_unreachable', 'share_mismatch'].includes(r.err) && Date.now() - t < 5000, '对方服务器回得' + name + '：' + r.err);
+    }
+    s.over = {};
+    // 密文挪给别的账户、别的一台、别的用途，改一个字节、改版本号：都解不开
+    const x = await import('data:text/javascript;base64,' + Buffer.from(source + '\nexport { seal, unseal };').toString('base64')), env = { VAULT_KEY: KEY };
+    const blob = await x.seal(env, 'a', 'server|a|1', { v: 1 }), flip = i => { const b = blob.slice(); b[i] ^= 1; return b; };
+    const open = await Promise.all([['a', 'server|a|1', blob], ['b', 'server|a|1', blob], ['a', 'server|a|2', blob], ['a', 'news|a|1', blob], ['a', 'server|a|1', flip(0)], ['a', 'server|a|1', flip(5)], ['a', 'server|a|1', flip(20)], ['a', 'server|a|1', blob.slice(0, 9)]].map(v => x.unseal(env, ...v)));
+    ok(open[0]?.v === 1 && open.slice(1).every(v => v === null), '密文挪了地方、改过：都解不开');
+    // 冒充发起人
+    const c = (await M.call('POST', '/v1/rooms', who, { media: media(1), share: share(s) })).data.code;
+    const fake = await M.mf.dispatchFetch(`https://watch.cuven.us/v1/rooms/${c}/ws?x=1`, { headers: { Upgrade: 'websocket', Authorization: 'Bearer u-guest9', 'X-Watch-User': encodeURIComponent(JSON.stringify({ id: 'acc_mallory', name: 'x' })) } });
+    const G = []; fake.webSocket.addEventListener('message', e => G.push(JSON.parse(e.data))); fake.webSocket.accept();
+    fake.webSocket.send('{"t":"hello"}');
+    ok((await until(() => G.find(m => m.t === 'welcome'))).you.uid === 'acc_guest9', '自己带 X-Watch-User 冒充发起人：不认');
+    fake.webSocket.send('{"t":"end"}'); fake.webSocket.send('{"t":"bye"}');
+    await sleep(200);
+    ok(!s.dead.size, '客人说结束、离开：收不走发起人的');
+    ok((await M.call('GET', `/v1/rooms/${c}/film/0?ticket=${G.find(m => m.t === 'welcome').share.ticket}`)).status === 401, '票写在地址里：不认');
+  },
+
   async '到期、空了：收回'() {
     const c = client(start(quick(base, { MAX_AGE: 2500, JOIN_WINDOW: 1000 }))), s = emby('https://expire.example.com');
     await c.consent('exa');
