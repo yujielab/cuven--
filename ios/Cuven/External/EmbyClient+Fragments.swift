@@ -8,7 +8,8 @@ final class EmbyFragments: @unchecked Sendable {
     typealias Fetch = @Sendable (URL) async throws -> Data
 
     private struct Part { var start: Double; var map: Int }
-    private struct Map { var key: Int; var url: URL; var data: Data? }
+    /// asking：正在要它的有几个
+    private struct Map { var key: Int; var url: URL; var data: Data?; var asking = 0 }
     /// 一次 ffmpeg：base 是它的 0 秒大约在影片的哪儿，shift 是每条轨要加多少（按那条轨自己的刻度）
     private struct Job { var map: Int; var base: Double; var shift: [UInt32: Int64] }
 
@@ -49,13 +50,30 @@ final class EmbyFragments: @unchecked Sendable {
         return sync { maps.first { $0.key == k }?.data.flatMap { $0.isEmpty ? nil : $0 } }
     }
 
-    /// 去要一段之前先等 init.mp4 到手。续播时播放器两个一起要：后到的那个让服务器另起一次 ffmpeg，前一个就没人写了（Emby 4.7 回 500）
+    /// 要整份过手的：init.mp4 和它的分段。播放器只要一截（Range）也照整份去要，不然改不了
+    func whole(_ url: URL) -> Bool {
+        let k = Self.key(url)
+        return sync { parts[k] != nil || maps.contains { $0.key == k } }
+    }
+
+    /// 去要一段之前先等 init.mp4 到手。续播时播放器两个一起要：后到的那个让服务器另起一次 ffmpeg，前一个就没人写了（Emby 4.7 回 500）。
+    /// 没有人在要 init.mp4 的，只等 3 秒。每次 turn 都要配一个 done
     func turn(_ url: URL) async {
         let k = Self.key(url)
-        guard let map = sync({ parts[k]?.map }) else { return }
-        for _ in 0..<1200 where sync({ maps[map].data }) == nil {
+        let map: Int? = sync {
+            if let i = maps.firstIndex(where: { $0.key == k }) { maps[i].asking += 1 }
+            return parts[k]?.map
+        }
+        guard let map else { return }
+        for n in 0..<1200 where sync({ maps[map].data == nil && (n < 60 || maps[map].asking > 0) }) {
             guard (try? await Task.sleep(nanoseconds: 50_000_000)) != nil else { return }
         }
+    }
+
+    /// 这个地址的事办完了，成没成都算
+    func done(_ url: URL) {
+        let k = Self.key(url)
+        sync { if let i = maps.firstIndex(where: { $0.key == k }) { maps[i].asking -= 1 } }
     }
 
     /// 给这个地址的回应（200 的）配一个；不用管的是 nil

@@ -149,7 +149,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
   | MP4 / MOV | 原样转，只改文件头里播放器会拒播的几个标记；旁边的字幕文件做成文字轨接在后面（`RemuxMP4*.swift`） |
   | DTS / TrueHD / Opus / Vorbis / MP2 / MP3 / PCM 音轨 | 在本机转成 AC-3 5.1（`RemuxAudio.swift` + `Vendor/CuvenTx`，和 `audio-tx/` 同一份 C 代码） |
   | 本机放不了的（AVI、TS、VC-1、没有 AV1 解码器的机型……） | Emby / Jellyfin 请那台服务器转码，经本机代理转给播放器（`ExternalRelay.swift`）；WebDAV 说一声放不了 |
-- **看过的**：进度、看完了报给用户自己的 Emby / Jellyfin；「继续观看」和片单里的外接影片只存在本机，不上云。不计流量、不进服务运行情况的统计。不能下载、不能一起看。
+- **看过的**：进度、看完了报给用户自己的 Emby / Jellyfin；「继续观看」和片单里的外接影片只存在本机，不上云。用掉的流量只记在这台设备上，不报；也不进服务运行情况的统计。不能下载、不能一起看。
 - **转码库**（`ios/Vendor/CuvenTx/build.sh`）：把 FFmpeg 6.1.1 精简到只剩这几种解码器和 AC-3 编码器，编成 xcframework。CI 里编一次、按脚本和 `audio-tx/tx.c` 的内容缓存；
   没编出来时 App 照样能编（`CUVENTX=YES` 才链接进去，见 `link.yml`），只是这几种音轨改请服务器转码。
 - 测试：`tests/external.mjs`、`tests/emby.mjs`、`tests/webdav.mjs`、`tests/remux.mjs`、`tests/remux-mp4.mjs`、`tests/remux-audio.mjs`；合并、同步、上报的规矩在 `tests/ios/external.mjs`。

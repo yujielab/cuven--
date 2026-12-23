@@ -72,8 +72,9 @@ final class ExternalRelay: ReelService, @unchecked Sendable {
             let list = url.path.lowercased().hasSuffix(".m3u8")
             // 刚开始转码，第一段常常要等上好一会儿（NAS 上十几二十秒）
             var req = request(url, timeout: 75)
-            if !list, let r = reply.range { req.setValue(r, forHTTPHeaderField: "Range") }
+            if !list, let r = reply.range, !fragments.whole(url) { req.setValue(r, forHTTPHeaderField: "Range") }
             await fragments.turn(url)
+            defer { fragments.done(url) }
             let body = try await emby && !list ? open(req, again: patience) : http.open(req)
             defer { body.cancel() }
             let code = body.response.statusCode

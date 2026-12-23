@@ -284,7 +284,7 @@ async function relay() {
   const secret = 'tok-123', seen = [], lost = [];
   const s = http.createServer((q, r) => {
     const u = new URL(q.url, 'http://x'), n = path.basename(u.pathname);
-    seen.push({ url: q.url, token: q.headers['x-emby-token'] });
+    seen.push({ url: q.url, token: q.headers['x-emby-token'], range: q.headers.range });
     if (n === 'master.m3u8') {
       const k = u.searchParams.get('k');
       return r.end(`#EXTM3U\n#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="theirs",URI="theirs.m3u8"\n#EXT-X-STREAM-INF:BANDWIDTH=5000000,CODECS="avc1.42c01f,ac-3",SUBTITLES="subs"\n${k}.m3u8?api_key=${secret}&k=${k}\n#EXT-X-STREAM-INF:BANDWIDTH=5000000\nsecond.m3u8\n`);
@@ -293,7 +293,10 @@ async function relay() {
     if (!fs.existsSync(f)) { r.writeHead(404); return r.end(); }
     // Emby 有时就是不回：这一段头一次要，晾着
     if (n === 'fm3.mp4' && !lost.length) return lost.push(n);
-    r.end(fs.readFileSync(f));
+    // Jellyfin 认 Range
+    const b = fs.readFileSync(f), [, from, to] = /^bytes=(\d+)-(\d*)$/.exec(q.headers.range ?? '') ?? [];
+    if (from) r.writeHead(206, { 'Content-Range': `bytes ${from}-${to || b.length - 1}/${b.length}` });
+    r.end(from ? b.subarray(+from, to ? +to + 1 : b.length) : b);
   });
   await new Promise(r => s.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${s.address().port}`, app = new App();
@@ -310,7 +313,9 @@ async function relay() {
     await watch(app, o.url, `转码 ${k}`, { subs: { zh: LINES, en: THERE } });
   }));
   ok(seen.every(e => e.token === secret), '转码：令牌放在请求头里', seen.filter(e => e.token !== secret).slice(0, 3));
+  ok(!seen.some(e => /\/fm\S*\.mp4/.test(e.url) && e.range), '转码 fm：要改时间的都整份要', seen.filter(e => e.range).slice(0, 5));
   ok(lost.length === 1, '转码：有一段头一次没有回应，再要一次', lost);
+  if (process.env.EXTERNAL_LOUD) console.log('转码：服务器收到', seen.length, '次请求，只要一截的', JSON.stringify(seen.filter(e => e.range).map(e => [path.basename(e.url.split('?')[0]), e.range])));
   app.end(); s.closeAllConnections(); s.close();
 }
 
