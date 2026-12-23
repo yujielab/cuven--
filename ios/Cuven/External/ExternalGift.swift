@@ -356,6 +356,8 @@ final class ExternalGifts {
         case 410:
             let e = a?.expired == true
             if let old = list.first(where: { $0.key == key }) { await lost(old.id, expired: e) }
+            // 链接上的钥匙和手上记着的不是同一把（云端每次给的都不一样）：对不上是哪一份，全部问一遍
+            else if list.contains(where: { !$0.own }) { Task { await ask() } }
             throw Trouble.gone(expired: e)
         case 403 where a?.error == "share_full": throw Trouble.full
         case 429: throw Trouble.busy
