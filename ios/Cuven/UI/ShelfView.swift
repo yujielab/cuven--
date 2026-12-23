@@ -11,10 +11,13 @@ struct ShelfView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let shelf: Shelf
+    /// 某一类：片库的列完以后，接着列用户几台媒体服务器上的
+    @State private var feed: ServerFeed?
 
     var body: some View {
         if shelf.blurb != nil {
-            CollectionPage(shelf: shelf, entries: entries)
+            CollectionPage(shelf: shelf, entries: ExternalMore.shared.following(entries, feed, model), feed: feed)
+                .onAppear { if feed == nil, case .genre(let g) = shelf { feed = ExternalMore.shared.feed(genre: g) } }
         } else {
             grid
         }

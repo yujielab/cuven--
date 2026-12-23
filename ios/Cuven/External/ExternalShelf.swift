@@ -304,6 +304,9 @@ enum ExternalGenre {
         "纪录片": "纪录", "传记": "历史", "科学幻想": "科幻", "记录": "纪录",
     ]
 
+    /// 去服务器上按类型找时用的：它的类型名跟着它自己的语言走，几种叫法都给
+    static func names(_ chinese: String) -> [String] { [chinese] + table.filter { $0.value == chinese && $0.key != chinese }.keys.sorted().map(\.capitalized) }
+
     static func chinese(_ list: [String]?) -> [String]? {
         guard let list, !list.isEmpty else { return nil }
         var seen = Set<String>()

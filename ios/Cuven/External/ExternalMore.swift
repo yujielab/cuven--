@@ -134,20 +134,37 @@ final class ExternalMore {
     /// 片库里的在前面挑，服务器上的按 TMDB 编号去重后接进来，新的在前
     func merged(_ own: [ActorWork], _ more: [ActorWork], _ credits: [PersonCredit]?, _ model: AppModel) -> [ActorWork] {
         guard !more.isEmpty else { return own }
-        func slot(_ e: HomeEntry) -> String {
-            switch e {
-            case .movie(let v): return ExternalShelf.known(model.meta(v)?.id).map { "m\($0)" } ?? e.id
-            case .series(let s): return ExternalShelf.known(s.tmdbId ?? model.seriesMetas[s.path]?.id).map { "t\($0)" } ?? e.id
-            }
-        }
-        var seen = Set(own.map { slot($0.entry) }), out = own
+        var seen = Set(own.map { slot($0.entry, model) }), out = own
         let roles = Dictionary((credits ?? []).map { (($0.mediaType == "tv" ? "t" : "m") + String($0.id), $0) }) { a, _ in a }
         for w in more {
-            let k = slot(w.entry)
+            let k = slot(w.entry, model)
             guard seen.insert(k).inserted else { continue }
             out.append(ActorWork(entry: w.entry, character: roles[k]?.character, date: roles[k]?.date ?? w.date))
         }
         return out.enumerated().sorted { ($0.element.date ?? "", $1.offset) > ($1.element.date ?? "", $0.offset) }.map(\.element)
+    }
+
+    /// 是哪一部：认得出 TMDB 编号的看编号
+    private func slot(_ e: HomeEntry, _ model: AppModel) -> String {
+        switch e {
+        case .movie(let v): return ExternalShelf.known(model.meta(v)?.id).map { "m\($0)" } ?? e.id
+        case .series(let s): return ExternalShelf.known(s.tmdbId ?? model.seriesMetas[s.path]?.id).map { "t\($0)" } ?? e.id
+        }
+    }
+
+    // MARK: 某一年、某一类：片库的列完以后接着列服务器上的
+
+    /// 没有媒体服务器的是 nil
+    func feed(years: [Int] = [], genre: String? = nil) -> ServerFeed? {
+        guard !DemoData.enabled, !store.reachable.isEmpty else { return nil }
+        return ServerFeed(.everywhere(movies: true, shows: true, years: years, genres: genre.map(ExternalGenre.names) ?? []))
+    }
+
+    /// 片库的在前；服务器上的接在后面，片库里已经有的不再出
+    func following(_ own: [HomeEntry], _ feed: ServerFeed?, _ model: AppModel) -> [HomeEntry] {
+        guard let more = feed?.entries, !more.isEmpty else { return own }
+        var seen = Set(own.map { slot($0, model) })
+        return own + more.filter { seen.insert(slot($0, model)).inserted }
     }
 
     // MARK: 同类的几部
