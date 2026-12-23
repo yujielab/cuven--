@@ -51,6 +51,34 @@ function relay(name, root) {
   };
 }
 
+/** 真的一台「电视」：另一个登录，开着 WebSocket，说自己能遥控；叫它放什么、暂停、跳，它照做并报上去 */
+async function screen(kind, root) {
+  const base = root + (kind === 'emby' ? '/emby' : ''), at = { pos: 0, item: null, paused: false, orders: [] };
+  let t;
+  const auth = () => `MediaBrowser Client="TV App", Device="Living Room", DeviceId="cuven-screen", Version="1.0"${t ? `, Token="${t}"` : ''}`;
+  const call = async (p, b) => { const r = await fetch(base + p, { method: 'POST', headers: { 'content-type': 'application/json', authorization: auth(), 'x-emby-authorization': auth(), ...t && { 'x-emby-token': t } }, body: JSON.stringify(b ?? {}) }), x = await r.text(); return x[0] === '{' ? JSON.parse(x) : null; };
+  t = (await call('/Users/AuthenticateByName', { Username: who, Pw: 'p1' })).AccessToken;
+  const ws = new WebSocket(base.replace(/^http/, 'ws') + (kind === 'emby' ? '/embywebsocket' : '/socket') + `?api_key=${t}&deviceId=cuven-screen`, { headers: { authorization: auth() } });
+  const say = what => call('/Sessions/Playing' + what, { ItemId: at.item, MediaSourceId: at.source, PlaySessionId: at.session, PositionTicks: Math.round(at.pos * 1e7), IsPaused: at.paused, CanSeek: true, PlayMethod: 'DirectPlay' });
+  ws.onmessage = async e => {
+    const m = JSON.parse(e.data), d = m.Data;
+    if (m.MessageType === 'Play') {
+      at.orders.push('Play'); Object.assign(at, { item: String(d.ItemIds[0]), pos: d.StartPositionTicks / 1e7, paused: false });
+      const p = await call(`/Items/${at.item}/PlaybackInfo?IsPlayback=true`, {}); at.source = p?.MediaSources?.[0]?.Id; at.session = p?.PlaySessionId;
+      await say('');  await say('/Progress');
+    }
+    if (m.MessageType === 'Playstate' && at.item) {
+      at.orders.push(d.Command);
+      if (/pause/i.test(d.Command)) at.paused = d.Command === 'Pause';
+      if (d.Command === 'Seek') at.pos = d.SeekPositionTicks / 1e7;
+      if (d.Command === 'Stop') { await say('/Stopped'); at.item = null; } else await say('/Progress');
+    }
+  };
+  await new Promise((r, no) => { ws.onopen = r; ws.onerror = () => no(new Error('电视连不上')); });
+  await call('/Sessions/Capabilities/Full', { PlayableMediaTypes: ['Video'], SupportedCommands: ['DisplayMessage'], SupportsMediaControl: true });
+  return { at, off: async () => { ws.close(); await call('/Sessions/Logout'); } };
+}
+
 const made = [], dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cuven-live-'));
 let good = true;
 try {
@@ -58,9 +86,14 @@ try {
   // 两台轮着当「在这儿看的那台」
   for (const [a, b] of [[made[0], made[1]], [made[1], made[0]]]) {
     const A = relay('A', a.root), B = relay('B', b.root), ways = { A, B };
-    let back = [];
+    let back = [], tv = null;
     const knob = http.createServer(async (q, r) => {
-      const l = log, d = new URL(q.url, 'http://x').searchParams.get('down');
+      const l = log, x = new URL(q.url, 'http://x').searchParams, d = x.get('down');
+      // 开、关那台「电视」；问它听到过什么
+      if (x.has('tv')) {
+        if (x.get('tv') === 'on') tv = await screen(a.kind, a.root); else if (x.get('tv') === 'off') { await tv?.off(); tv = null; }
+        return r.end(JSON.stringify(tv?.at ?? {}));
+      }
       log = [];
       if (d) back.push(await ways[d].down()); else if (d === '') { for (const f of back) await f(); back = []; }
       r.end(JSON.stringify(l));
@@ -72,7 +105,7 @@ try {
       const p = spawn(APP, [], { env, stdio: 'inherit' }), late = setTimeout(() => { console.log('✗ 两分钟还没走完'); p.kill('SIGKILL'); }, 120000);
       p.on('exit', c => { clearTimeout(late); done(c === 0); });
     }) && good;
-    A.end(); B.end(); knob.close(); knob.closeAllConnections();
+    await tv?.off().catch(() => {}); A.end(); B.end(); knob.close(); knob.closeAllConnections();
   }
 } catch (e) { good = false; console.log('✗', e.message); }
 for (const m of made) await m.drop();

@@ -1164,6 +1164,7 @@ private struct SeriesEpisodeCard: View {
         if partial {
             Button(L("从头播放"), systemImage: "arrow.counterclockwise", action: restart)
         }
+        RemoteMenuItem(path: file.path, title: series.displayTitle(model.seriesMetas[series.path]) + " · " + SeriesDetailView.badge(file), play: play)
         if ExternalStore.shared.canMark(file.path) {
             if !done { Button(L("标为已看"), systemImage: "checkmark.circle") { mark(true) } }
             if done || partial { Button(L("标为未看"), systemImage: "circle") { mark(false) } }

@@ -45,6 +45,7 @@ final class ExternalLive {
         e.leaving = nil
         if e.holds == 1, e.socket == nil { e.tried = false }
         connect(id)
+        ExternalScreens.shared.look(id)
     }
 
     /// 从一页点进另一页会先离开再进来：等一会儿再关

@@ -201,6 +201,8 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
   自己的几台设备都开着时，这台停下、暂停、标了已看，别的设备马上去那台服务器重看一眼（`ExternalCloudNudge.swift`），不用等下次回到前台。
 - **自己会说**（`ExternalStore+Live.swift`、`UI/ExternalLiveView.swift`）：那台服务器的页、上面某一部的详情页、有它的「继续观看」开着时，和它连一条 WebSocket。电视上看到哪儿、看完、收藏了，这里马上跟着变；库变了攒十秒重读一次最新的，一分钟最多一次。
   去后台就关，一次打开只试一回，连不上就和以前一样。仿 Emby 接口的、朋友分享来的、Plex 不连。Jellyfin 的令牌放在请求头里（12 起不认地址里的），Emby 只认地址里的；都不写进日志。
+- **手机挑片，电视放**（`EmbyClient+Remote.swift`、`ExternalRemote.swift`、`UI/ExternalRemoteView.swift`）：同一个账户在电视上开着 Emby / Jellyfin 的，长按影片、分集「在其他设备上播放」，从看到的那儿放起来，手机这一页就是遥控器：暂停、跳、停，「在此设备上继续」把它接回手机。
+  平时没有这一项：打开那台服务器的页面时顺便问一句有没有这样的设备（十分钟里最多一次），见过才出现，三十天没再见到就收起来。只列这个账户自己的设备；遥控的那一页开着时三秒问一次，收起来就不问。
 - **几处都有的**（`ExternalStore+Twin.swift`）：按同一个 TMDB 编号认，只看这台设备上已经知道的，不去搜。
   还没开播就打不开（连不上、文件没了、没有能放的），从同一个位置接着放片库里或自己别的服务器上的那一份：片长差 2% 以上的不要，画质一样或低一些的在前。服务器不让放的、限流的不换。
   放完了、手动标成已看的，自己别的服务器上的同一部、同一集也标成已看，没有网先记着；未看、收藏不带过去。
@@ -226,7 +228,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 - **解码库**（`ios/Vendor/CuvenVx/build.sh`）：另一份精简的 FFmpeg（7.1.6，拆容器、解画面、去隔行），做法一样（`CUVENVX=YES`）。它读的是用户服务器上随便什么文件，要跟着 FFmpeg 的安全更新走，
   所以和上面那份分开；两份都只露自己的几个函数，名字不会撞。没编出来时，TS、AVI 这些和以前一样请服务器转码，WebDAV 的不收进片库。
 - 测试：`tests/external.mjs`（带上 `CUVENTX_LIB`、`CUVENVX_LIB` 就连两个库一起查）、`tests/emby.mjs`、`tests/webdav.mjs`、`tests/remux.mjs`、`tests/remux-mp4.mjs`、`tests/remux-audio.mjs`；登录（密码、代码）、权限、换线路在 `tests/login.mjs`；服务器的页面（榜单、补封面和字标、几排、记着的排序）在 `tests/browse.mjs`；合并、同步、上报的规矩在 `tests/ios/external.mjs`，小组件、链接在 `tests/ios/links.mjs`，云端那一半（几台设备互相叫、好几台一起恢复、线路跟着改）在 `tests/ios/cloud.mjs`；记住音轨字幕的规矩在 `tests/ios/tracks.mjs`，双语字幕单独查加 `EXTERNAL_ONLY=duet`。
-  Plex 在 `tests/plex.mjs`（假的 plex.tv 和 Plex 服务器在 `tests/plex/server.mjs`，故意严；步骤在 `tools/typecheck/src/plex.swift`）；实时更新、处处已看、换另一份在 `tests/live.mjs`（要一台 Emby 和一台 Jellyfin；Linux 上 libcurl 要带 WebSocket 支持）。
+  Plex 在 `tests/plex.mjs`（假的 plex.tv 和 Plex 服务器在 `tests/plex/server.mjs`，故意严；步骤在 `tools/typecheck/src/plex.swift`）；实时更新、处处已看、换另一份、遥控电视（一台真的登录着的假电视）在 `tests/live.mjs`（要一台 Emby 和一台 Jellyfin；Linux 上 libcurl 要带 WebSocket 支持）。
 
 ### 界面语言（中文 / 英文，`Shared/L10n.swift`）
 

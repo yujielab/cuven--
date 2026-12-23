@@ -209,6 +209,47 @@ import Observation
         ok(!store.hasTwin(path(film), series: nil, ExternalError.unreachable) && !store.hasTwin(path(e1), series: sp, ExternalError.unreachable), "那一处也连不上：没有")
         store.status[b.id] = .idle
 
+        // ── 叫电视放，手机当遥控器 ──
+        struct Told: Decodable { var orders: [String]?, item: String?, pos: Double?, paused: Bool? }
+        func box(_ q: String) async -> Told { (try? await URLSession.shared.data(from: URL(string: "\(env["KNOB"]!)/?tv=\(q)")!)).flatMap { try? JSONDecoder().decode(Told.self, from: $0.0) } ?? Told() }
+        let screens = ExternalScreens.shared, rc = ExternalRemote(path(film), title: "Heat")!
+        ok(!screens.offers(path(film)), "没见过能遥控的：菜单里没有这一项")
+        _ = await box("on")
+        rc.pace = 0.4
+        let eyes = Task { await rc.watch() }
+        ok(await T.wait(8) { rc.screens?.first?.name == "Living Room" } && rc.screens?.count == 1, "看得见那台电视，只有它", rc.screens as Any)
+        ok(screens.offers(path(film)) && !screens.offers(sp) && !screens.offers(ExternalPath.file(b.id, film2)), "见过以后菜单里有了；一季没有，另一台服务器没有")
+        if let s = rc.screens?.first { await rc.start(on: s, at: 5) }
+        ok(rc.isStarting && rc.current?.name == "Living Room", "叫了，等它放起来")
+        ok(await T.wait(10) { !rc.isStarting && rc.current?.playing?.item == film }, "放起来了", [rc.current as Any, rc.problem as Any])
+        var told = await box("now")
+        ok(told.item == film && Int(told.pos ?? 0) == 5, "放的就是它，从第 5 秒起", told)
+        rc.toggle()
+        ok(rc.current?.playing?.isPaused == true, "手机上马上变")
+        ok(await T.wait(5) { await box("now").paused == true }, "电视暂停了")
+        rc.seek(to: 12)
+        ok(await T.wait(5) { Int(await box("now").pos ?? 0) == 12 }, "电视跳过去了")
+        await T.rest(3)
+        ok(rc.current?.playing?.isPaused == true && Int(rc.position(at: Date())) == 12, "它报上来的对得上", rc.current as Any)
+        rc.toggle()
+        ok(await T.wait(5) { await box("now").paused == false }, "电视接着放")
+        await T.rest(1.2)
+        ok(rc.position(at: Date()) > 12.5, "手机上的时间自己往前走", rc.position(at: Date()))
+        let left = await rc.stop()
+        ok(left > 12 && rc.current == nil, "停下来，记得停在哪儿", left)
+        ok(await T.wait(5) { await box("now").item == nil }, "电视停了")
+        // 电视那边自己停了的：手机回到挑设备那一步
+        if let s = rc.screens?.first { await rc.start(on: s, at: 0) }
+        _ = await T.wait(10) { !rc.isStarting }
+        try? await store.media(store.server(a.id)!) { c in if let s = try await c.screens().first { try await c.tell(.stop, on: s.id) } }
+        ok(await T.wait(8) { rc.current == nil }, "那边停了，这边跟着", rc.current as Any)
+        // 叫了没动静的
+        rc.patience = 1
+        await rc.start(on: ExternalScreen(id: "nobody", name: "x", app: nil), at: 0)
+        ok(await T.wait(8) { rc.current == nil && (rc.isSilent || rc.problem != nil) }, "没有动静：说一声", [rc.isSilent, rc.problem as Any])
+        eyes.cancel()
+        told = await box("off")
+
         // ── 移除 ──
         live.hold(b.id)
         ok(await T.wait(8) { live.isListening(a.id) && live.isListening(b.id) }, "一台一条")
