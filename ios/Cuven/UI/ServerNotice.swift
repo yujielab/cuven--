@@ -1,48 +1,49 @@
 import AVKit
-import CryptoKit
 import SwiftUI
 import UIKit
 
-/// 连上某几台第三方服务器时说明一次（用户要求 2026-12-23）：它不是 Cuven 的，影片和字幕由 Cuven Max 自己处理。
-/// 只能靠名字认，名字谁都能起：所以只说这台是谁的、在这边怎么放，不说对方用了什么。
-/// 别的几句也只讲 Cuven 自己（用户要求 2026-12-24）
-/// 名字不写进公开仓库，只比对指纹
+/// 连上支持 Cuvee 协议的服务器时说明一次（用户要求 2026-12-23）：Cuvee 和 Cuven 名字相近，不是同一家；影片和字幕由 Cuven Max 自己处理。
+/// 以前靠服务器的名字猜，2026-12-24 起真的问服务器有没有那个入口。别的几句只讲 Cuven 自己
 @MainActor
 enum ServerNotice {
-    /// 名字有几个字 → 指纹
-    nonisolated private static let marks: [Int: Set<String>] = [8: ["ea2cb1d5ba0b7818"], 3: ["6d15b0dcb5c65609"], 2: ["5d60f2bb34fb8280"]]
-    /// 2：2026-12-24 换了样子，说过的再说一次
-    private static let key = "cuven.server.notice.2"
+    private static let key = "cuven.server.notice.3"
     private static var waiting: Task<Void, Never>?
 
-    private static var told: Set<String> {
-        get { Set(UserDefaults.standard.stringArray(forKey: key) ?? []) }
-        set { UserDefaults.standard.set(newValue.sorted(), forKey: key) }
+    /// 哪台服务器到什么时候为止不用再问（1970 起的秒）。说过了的一直不用
+    private static var quiet: [String: Double] {
+        get { UserDefaults.standard.dictionary(forKey: key) as? [String: Double] ?? [:] }
+        set { UserDefaults.standard.set(newValue, forKey: key) }
     }
 
-    /// 名字里带着那几个名字中的一个。大小写、全角半角、空格不管
-    nonisolated static func matches(_ name: String) -> Bool {
-        let s = Array(name.precomposedStringWithCompatibilityMapping.lowercased().filter { !$0.isWhitespace }.prefix(80))
-        return marks.contains { n, all in
-            s.count >= n && (0...(s.count - n)).contains { i in
-                all.contains(SHA256.hash(data: Data(("cuven.server.notice|" + String(s[i..<(i + n)])).utf8)).prefix(8).map { String(format: "%02x", $0) }.joined())
-            }
-        }
+    /// 有没有 Cuvee 协议的入口。不登录、只问一次：有的回 400，带着 WebSocket 的版本（不是 WebSocket 的请求都这样回）；没有的是 404。
+    /// 连不上是 nil
+    nonisolated private static func speaksCuvee(_ s: ExternalServer) async -> Bool? {
+        let root = s.base.lowercased().hasSuffix("/emby") ? String(s.base.dropLast(5)) : s.base
+        guard let u = URL(string: root + "/cuvee/ws") else { return false }
+        let http = ExternalHTTP(server: s, secret: ExternalSecret())
+        defer { http.shutdown() }
+        guard let (_, res) = try? await http.send(URLRequest(url: u, timeoutInterval: 8), limit: 1 << 16) else { return nil }
+        return res.value(forHTTPHeaderField: "Sec-WebSocket-Version") != nil
     }
 
-    /// 打开它的页面时看一眼，每台只说一次；added：刚加进来的，说过也再说。
+    /// 打开它的页面时看一眼，每台只说一次；没有那个入口的过三十天再问。added：刚加进来的，说过也再说。
     /// 上面正盖着别的（添加的那一页还没收起来、数据单子开着）：等它走了再说。放着片子就不说了
     static func check(_ id: String, added: Bool = false) {
-        guard let s = ExternalStore.shared.server(id), s.kind.isMediaServer, added || !told.contains(id), matches(s.name) else { return }
+        guard let s = ExternalStore.shared.server(id), s.kind.isMediaServer, added || Date.now.timeIntervalSince1970 >= (quiet[id] ?? 0) else { return }
         waiting?.cancel()
         waiting = Task {
             // 刚加进来时，数据单子排在前面（ExternalCloud.offer）
             try? await Task.sleep(for: .seconds(added ? 1.6 : 0.5))
+            guard !Task.isCancelled, let there = await speaksCuvee(s), !Task.isCancelled else { return }
+            guard there else {
+                quiet[id] = Date.now.timeIntervalSince1970 + 30 * 86400
+                return
+            }
             for _ in 0..<240 {
                 guard !Task.isCancelled, ExternalStore.shared.server(id) != nil, let top = UIApplication.topViewController(), !(top is AVPlayerViewController), !(top is ServerNoticeHost) else { return }
                 if !(top is UIAlertController), !(top is UIHostingController<CloudDataSheet>), !top.isBeingPresented, !top.isBeingDismissed,
                    top.transitionCoordinator == nil, top.viewIfLoaded?.window != nil {
-                    told.insert(id)
+                    quiet[id] = .greatestFiniteMagnitude
                     top.present(ServerNoticeHost(), animated: true)
                     return
                 }
@@ -60,7 +61,7 @@ final class ServerNoticeHost: UIHostingController<ServerNoticeSheet> {
     init() {
         super.init(rootView: ServerNoticeSheet())
         rootView = ServerNoticeSheet(turning: { [weak self] in self?.turning() }, close: { [weak self] in self?.dismiss(animated: true) })
-        let height = min(760, UIFontMetrics(forTextStyle: .body).scaledValue(for: 600))
+        let height = min(760, UIFontMetrics(forTextStyle: .body).scaledValue(for: 610))
         modalPresentationStyle = .formSheet
         modalPresentationCapturesStatusBarAppearance = true
         overrideUserInterfaceStyle = .light
@@ -115,7 +116,8 @@ struct ServerNoticeSheet: View {
 
     @State private var turned = false
     @ScaledMetric(relativeTo: .title3) private var badge: CGFloat = 72
-    @ScaledMetric(relativeTo: .subheadline) private var tick: CGFloat = 13
+    @ScaledMetric(relativeTo: .caption) private var dot: CGFloat = 16
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private static let red = Color(red: 0.984, green: 0.216, blue: 0.047), deep = Color(red: 0.863, green: 0.188, blue: 0.031)
@@ -194,7 +196,7 @@ struct ServerNoticeSheet: View {
 
     // MARK: 两屏
 
-    /// 白的：这台服务器是谁的
+    /// 白的：认出来的是什么、和 Cuven 是两家
     private var first: some View {
         page {
             Image(systemName: "server.rack")
@@ -203,15 +205,14 @@ struct ServerNoticeSheet: View {
                 .frame(width: badge, height: badge)
                 .background(Self.red, in: Circle())
                 .accessibilityHidden(true)
-            title(L("检测到第三方服务器"), .black)
+            title(L("检测到 Cuvee 协议"), .black)
             VStack(alignment: .leading, spacing: 12) {
-                Text(L("这台服务器与 Cuven 无关，Cuven 没有授权它使用 Cuven 的技术。"))
+                Text(L("这台服务器支持 Cuvee 协议。Cuvee 和 Cuven 名字相近，但不是同一家。"))
+                    .font(.headline)
                 Text(L("Cuven 早已告别早期构建，历经上千次迭代，建立了完整的自有传输与播放体系，并支持原生色彩管理、精准音频处理及 Cuven Neural Engine。"))
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(L("真正的技术积累，没有捷径。"))
-                    Text(L("版本可以被复现，迭代的历史无法被复制。"))
-                }
-                .fontWeight(.semibold)
+                    .foregroundStyle(.black.opacity(0.7))
+                Text(L("真正的技术积累，没有捷径。"))
+                    .fontWeight(.semibold)
             }
             .font(.subheadline)
             .foregroundStyle(.black)
@@ -231,10 +232,24 @@ struct ServerNoticeSheet: View {
         }
     }
 
-    /// 在这边用得上的（清单和说法是用户定的，2026-12-24）
-    private var features: [String] {
-        [L("Cuven Max 引擎"), L("Cuven 神经网络"), L("Cuven 字幕清洗技术"), L("Cuven Max Cloud 支持"),
-         L("Cuven 提供的 Apple 原生色准管理"), L("Cuven 提供的 Apple 原生音频校准"), L("Cuven 全部的扩展功能")]
+    /// 在这边用得上的（清单和说法是用户定的，2026-12-24）：引擎单独一条，别的两两一对，前面那截写小
+    private var features: some View {
+        let row = dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+        return VStack(spacing: 8) {
+            reveal(engine(1.62), 1.62)
+            row {
+                reveal(tile("Cuven", L("深度训练的神经网络"), 1.7), 1.7)
+                reveal(tile("Cuven", L("字幕清洗技术"), 1.76), 1.76)
+            }
+            row {
+                reveal(tile(L("Cuven 提供的"), L("Apple 原生色准管理"), 1.82), 1.82)
+                reveal(tile(L("Cuven 提供的"), L("Apple 原生音频校准"), 1.88), 1.88)
+            }
+            row {
+                reveal(tile("Cuven Max", L("Cloud 云端扩展"), 1.94), 1.94)
+                reveal(tile("Cuven", L("全部的扩展功能"), 2), 2)
+            }
+        }
     }
 
     /// 红的：在这边怎么放
@@ -259,18 +274,11 @@ struct ServerNoticeSheet: View {
                 .foregroundStyle(.white.opacity(0.85))
                 .multilineTextAlignment(.center)
                 .padding(.top, 6), 1.53)
-            VStack(spacing: 0) {
-                ForEach(Array(features.enumerated()), id: \.offset) { i, name in
-                    let at = 1.7 + Double(i) * 0.06
-                    reveal(feature(name, at + 0.12), at)
-                }
-            }
-            .padding(.vertical, 6)
-            .background { reveal(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(.white.opacity(0.1)).strokeBorder(.white.opacity(0.12)), 1.62) }
+            features
             .padding(.top, 18)
         } button: {
             VStack(spacing: 22) {
-                reveal(Text(L("有些毛病，只有旧版本才有。"))
+                reveal(Text(L("版本可以被复现，迭代的历史无法被复制。"))
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.white)
                     .multilineTextAlignment(.center), 2.2)
@@ -285,7 +293,7 @@ struct ServerNoticeSheet: View {
     private func page<C: View, B: View>(@ViewBuilder _ content: () -> C, @ViewBuilder button: () -> B) -> some View {
         let c = VStack(spacing: 0, content: content).frame(maxWidth: .infinity), b = button()
         return ViewThatFits(in: .vertical) {
-            VStack(spacing: 0) { c; Spacer(minLength: 20); b }
+            VStack(spacing: 0) { c; Spacer(minLength: 16); b }
             VStack(spacing: 0) { ScrollView { c }.scrollIndicators(.hidden); b.padding(.top, 12) }
         }
         .padding(.horizontal, 20)
@@ -304,23 +312,46 @@ struct ServerNoticeSheet: View {
             .padding(.top, 18)
     }
 
-    /// 一行一个勾，勾是画出来的
-    private func feature(_ name: String, _ delay: Double) -> some View {
+    private func engine(_ at: Double) -> some View {
         HStack(spacing: 12) {
-            Text(name).fontWeight(.medium).foregroundStyle(.white)
+            Text(L("Cuven Max 引擎")).font(.headline).foregroundStyle(.white)
             Spacer(minLength: 0)
-            ServerNoticeTick()
-                .trim(from: 0, to: turned ? 1 : 0)
-                .stroke(.white, style: StrokeStyle(lineWidth: tick * 0.17, lineCap: .round, lineJoin: .round))
-                .animation(reduceMotion ? .easeInOut(duration: 0.25) : .easeOut(duration: 0.24).delay(delay), value: turned)
-                .frame(width: tick, height: tick * 0.72)
-                .accessibilityHidden(true)
+            mark(dot * 1.25, at + 0.1)
         }
-        .font(.subheadline)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
+        .padding(14)
+        .background(.white.opacity(0.2), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay { RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(.white.opacity(0.14)) }
         .accessibilityElement(children: .combine)
         .accessibilityValue(L("支持"))
+    }
+
+    private func tile(_ lead: String, _ name: String, _ at: Double) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(lead).font(.caption).foregroundStyle(.white.opacity(0.78))
+            Text(name).font(.subheadline.weight(.semibold)).foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.75)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .overlay(alignment: .topTrailing) { mark(dot, at + 0.1).padding(10) }
+        .background(.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay { RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(.white.opacity(0.13)) }
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(L("支持"))
+    }
+
+    /// 小的白圆勾，和顶上那个大的一样：圆弹出来，勾画出来
+    private func mark(_ size: CGFloat, _ delay: Double) -> some View {
+        Circle().fill(.white)
+            .overlay {
+                ServerNoticeCheck(zoom: 1.55)
+                    .trim(from: 0, to: turned ? 1 : 0)
+                    .stroke(Self.red, style: StrokeStyle(lineWidth: size * 0.11, lineCap: .round, lineJoin: .round))
+                    .animation(reduceMotion ? .easeInOut(duration: 0.25) : .easeOut(duration: 0.24).delay(delay + 0.14), value: turned)
+            }
+            .frame(width: size, height: size)
+            .scaleEffect(turned || reduceMotion ? 1 : 0.2)
+            .animation(.spring(response: 0.3, dampingFraction: 0.6).delay(delay), value: turned)
+            .accessibilityHidden(true)
     }
 
     private func button(_ t: String, _ ink: Color, _ fill: Color, _ act: @escaping () -> Void) -> some View {
@@ -357,21 +388,15 @@ private struct ServerNoticeWave: Shape {
 }
 
 private struct ServerNoticeCheck: Shape {
-    func path(in r: CGRect) -> Path {
-        Path { p in
-            p.move(to: CGPoint(x: r.minX + r.width * 0.365, y: r.minY + r.height * 0.51))
-            p.addLine(to: CGPoint(x: r.minX + r.width * 0.46, y: r.minY + r.height * 0.605))
-            p.addLine(to: CGPoint(x: r.minX + r.width * 0.64, y: r.minY + r.height * 0.415))
-        }
-    }
-}
+    /// 圆小的时候勾画大一些
+    var zoom: CGFloat = 1
 
-private struct ServerNoticeTick: Shape {
     func path(in r: CGRect) -> Path {
-        Path { p in
-            p.move(to: CGPoint(x: r.minX, y: r.minY + r.height * 0.54))
-            p.addLine(to: CGPoint(x: r.minX + r.width * 0.36, y: r.maxY))
-            p.addLine(to: CGPoint(x: r.maxX, y: r.minY))
+        func at(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: r.midX + r.width * x * zoom, y: r.midY + r.height * y * zoom) }
+        return Path { p in
+            p.move(to: at(-0.135, 0.01))
+            p.addLine(to: at(-0.04, 0.105))
+            p.addLine(to: at(0.14, -0.085))
         }
     }
 }
