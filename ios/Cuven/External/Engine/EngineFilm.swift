@@ -540,6 +540,7 @@ private final class EngineSounds {
         let length = x.mode == .copy ? Double(x.frameSamples) * 1e6 / Double(x.timescale) : x.source.map { RemuxTranscode.advance($0, s.data) / 1000 } ?? 0
         if plan.clock?.isMapped == true, x.mode == .copy, length > 0 {
             // 光盘里每一段写的时间都准，只是段和段的接口上帧对不齐：和前一帧撞在一格的不要，空了一格的把前一帧再放一遍（空着就是「嗒」的一声）
+            following[stream] = Double(t) + length
             s.t = slot(t, x)
             if let p = newest[stream] {
                 let n = (Double(s.t - p.t) / length).rounded()
@@ -547,6 +548,13 @@ private final class EngineSounds {
                 if n == 2 { tails[stream, default: []].append(Sample(t: slot(p.t + Int64(length), x), key: true, data: p.data)) }
             }
             newest[stream] = s
+            tails[stream, default: []].append(s)
+            reached[stream] = max(reached[stream] ?? .min, s.t)
+            return
+        }
+        if plan.clock?.isMapped == true, plan.sounds[i].way == .plain {
+            // 转码的也照写的来，一帧准确多长由转码那边算
+            following[stream] = Double(t) + length
             tails[stream, default: []].append(s)
             reached[stream] = max(reached[stream] ?? .min, s.t)
             return

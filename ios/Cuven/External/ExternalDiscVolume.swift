@@ -17,7 +17,7 @@ struct DiscExtent: Codable, Equatable, Sendable {
 
 /// 从镜像里读来的一小块。照哪个位置取都行，超出去的是 0：镜像坏了只会认不出来，不会读到外面去
 struct DiscData: Sendable {
-    private let b: [UInt8]
+    let b: [UInt8]
     init<S: Sequence>(_ d: S) where S.Element == UInt8 { b = [UInt8](d) }
 
     var count: Int { b.count }
@@ -39,8 +39,11 @@ struct DiscData: Sendable {
 actor DiscBytes {
     /// 大到装得下一张 4K 原盘的整个目录（两兆多）；手上最多留多少
     private static let window: Int64 = 5 << 19, most = 64 << 20
+    /// 认一张盘最多取多少：再多的是坏的，或者有人存心做的
+    private static let limit: Int64 = 160 << 20
     private let file: ExternalFileReader
     private var held: [(at: Int64, data: Data)] = []
+    private var got: Int64 = 0
 
     let size: Int64
 
@@ -77,6 +80,8 @@ actor DiscBytes {
     }
 
     private func take(_ r: Range<Int64>) async throws {
+        got += r.upperBound - r.lowerBound
+        guard got <= Self.limit else { throw ExternalError.unsupported("disc: too much to read") }
         let d = try await file.read(r)
         guard Int64(d.count) == r.upperBound - r.lowerBound else { throw ExternalError.badResponse }
         held.append((r.lowerBound, d))
@@ -123,6 +128,11 @@ struct DiscVolume: Sendable {
         return (16..<24).contains { ["BEA01", "NSR02", "NSR03", "TEA01", "CD001"].contains(d.text($0 * 2048 + 1, 5)) }
     }
 
+    /// 认不出来的当没有；断网、取消了的照样往外抛：不然会说成「不支持这种格式」，认到一半的还会被当成认全了存下来
+    static func maybe<T>(_ f: () async throws -> T) async throws -> T? {
+        do { return try await f() } catch ExternalError.unsupported { return nil }
+    }
+
     /// 卷的描述：每样留编号最大的那一份
     private struct Marks {
         var starts: [Int: Int64] = [:]
@@ -148,10 +158,10 @@ struct DiscVolume: Sendable {
         if !marks.isWhole {
             let last = Int(bytes.size / Self.sector) - 1
             for a in [256, last, last - 256] where a > 255 && !marks.isWhole {
-                guard let d = try? await bytes.read(Int64(a) * Self.sector, 512), Self.tag(d) == 2 else { continue }
+                guard let d = try await Self.maybe({ try await bytes.read(Int64(a) * Self.sector, 512) }), Self.tag(d) == 2 else { continue }
                 for i in [16, 24] where !marks.isWhole {
                     let n = min(64, d.le(i, 4) / 2048), from = d.le(i + 4, 4)
-                    for s in from..<from + n { if let x = try? await bytes.read(Int64(s) * Self.sector, 2048) { marks.take(x, at: s) } }
+                    for s in from..<from + n { if let x = try await Self.maybe({ try await bytes.read(Int64(s) * Self.sector, 2048) }) { marks.take(x, at: s) } }
                 }
             }
         }
@@ -163,9 +173,11 @@ struct DiscVolume: Sendable {
             if kind == 2, v.text(at + 5, 23).contains("Metadata") {
                 // 它自己的描述在外面那个分区里。正的那份读不出来就用备份的
                 parts = [.plain(start)]
+                let outside = self
                 var found: Node?
                 for i in [40, 44] where found == nil {
-                    if let d = try? await block(Place(block: v.le(at + i, 4), part: 0), 2048) { found = try? await node(d, part: 0) }
+                    let p = Place(block: v.le(at + i, 4), part: 0)
+                    found = try await Self.maybe { try await outside.node(try await outside.block(p, 2048), part: 0) }
                 }
                 guard let found else { throw Self.bad }
                 table.append(.file(found.extents))
@@ -194,7 +206,7 @@ struct DiscVolume: Sendable {
         var out: [UInt8] = []
         for e in n.extents {
             let d = try await bytes.read(e.at, Int(e.count))
-            out += (0..<d.count).map { UInt8(d[$0]) }
+            out += d.b
         }
         return DiscData(out)
     }
@@ -204,7 +216,7 @@ struct DiscVolume: Sendable {
         guard n.isFolder else { return [] }
         let d = try await data(n)
         var out: [Entry] = [], at = 0
-        while at + 38 <= d.count, d.le(at, 2) == 257, out.count < 20_000 {
+        while at + 38 <= d.count, d.le(at, 2) == 257, out.count < 10_000 {
             let flags = d[at + 18], long = d[at + 19], more = d.le(at + 36, 2), from = at + 38 + more
             // 指回上一层的、删掉了的不算
             if flags & 0x0C == 0, long > 1 {
@@ -255,10 +267,11 @@ struct DiscVolume: Sendable {
         let kind = Self.tag(d), long = kind == 266
         guard kind == 261 || long else { throw Self.bad }
         let size = Int64(d.le(56, 8)), form = d.le(34, 2) & 7, from = (long ? 216 : 176) + d.le(long ? 208 : 168, 4), used = d.le(long ? 212 : 172, 4)
-        guard size >= 0 else { throw Self.bad }
+        guard size >= 0, size <= bytes.size else { throw Self.bad }
         var out = Node(isFolder: d[27] == 4, size: size, extents: [])
         if form == 3 {
-            out.inside = d.part(from, min(used, Int(min(size, 2048))))
+            let inside = d.part(from, min(used, Int(min(size, 2048))))
+            (out.inside, out.size) = (inside, Int64(inside.count))
             return out
         }
         // 短的只写位置（和描述在同一个分区），长的写明哪个分区
@@ -272,7 +285,8 @@ struct DiscVolume: Sendable {
             if type == 3 {
                 // 一块里写不下，接在别处
                 hops += 1
-                guard hops < 1000 else { throw Self.bad }
+                try Task.checkCancellation()
+                guard hops < 400, out.extents.count < 20_000 else { throw Self.bad }
                 table = try await block(p, 2048)
                 guard Self.tag(table) == 258 else { throw Self.bad }
                 (i, end) = (24, 24 + table.le(20, 4))

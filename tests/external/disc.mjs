@@ -140,13 +140,13 @@ const n = (v, size) => { const b = Buffer.alloc(size); for (let i = size - 1, x 
 const cat = (...l) => Buffer.concat(l.map(x => typeof x === 'string' ? Buffer.from(x, 'latin1') : Array.isArray(x) ? Buffer.from(x) : x));
 const sized = (d, size = 4) => cat(n(d.length, size), d);
 
-/** items：{ clip, from, to（45 kHz）, angles }；audio / text：[[pid, coding, 语言]]；marks：[[第几段, 45 kHz]] */
+/** items：{ clip, from, to（45 kHz）, angles, joined（和前一段无缝接着）, audio（这一段另有一套声音） }；audio / text：[[pid, coding, 语言]]；marks：[[第几段, 45 kHz]] */
 export function playlist(items, { audio = [], text = [], marks = [], video = [0x1011, 0x1B] } = {}) {
   const stream = (pid, about) => cat(sized(cat([1], n(pid, 2), n(0, 6)), 1), sized(about, 1));
-  const table = sized(cat(n(0, 2), [1, audio.length, text.length, 0, 0, 0, 0, 0], n(0, 4), stream(video[0], cat([video[1], 0x61], n(0, 3))),
-    ...audio.map(([p, c, l]) => stream(p, cat([c, 0x61], l))), ...text.map(([p, l]) => stream(p, cat([0x90], l, [0])))), 2);
-  const list = items.map(i => sized(cat(i.clip, 'M2TS', n((i.angles ? 0x10 : 0) | 1, 2), [0], n(i.from, 4), n(i.to, 4), n(0, 8), [0, 0], n(0, 2),
-    ...i.angles ? [cat([i.angles + 1, 0], ...Array.from({ length: i.angles }, () => cat('09999', 'M2TS', [0])))] : [], table), 2));
+  const table = own => sized(cat(n(0, 2), [1, own.length, text.length, 0, 0, 0, 0, 0], n(0, 4), stream(video[0], cat([video[1], 0x61], n(0, 3))),
+    ...own.map(([p, c, l]) => stream(p, cat([c, 0x61], l))), ...text.map(([p, l]) => stream(p, cat([0x90], l, [0])))), 2);
+  const list = items.map(i => sized(cat(i.clip, 'M2TS', n((i.angles ? 0x10 : 0) | (i.joined ? 5 : 1), 2), [0], n(i.from, 4), n(i.to, 4), n(0, 8), [0, 0], n(0, 2),
+    ...i.angles ? [cat([i.angles + 1, 0], ...Array.from({ length: i.angles }, () => cat('09999', 'M2TS', [0])))] : [], table(i.audio ?? audio)), 2));
   const play = sized(cat(n(0, 2), n(items.length, 2), n(0, 2), ...list)), mark = sized(cat(n(marks.length, 2), ...marks.map(([i, t]) => cat([0, 1], n(i, 2), n(t, 4), n(0xFFFF, 2), n(0, 4)))));
   const app = sized(cat([0, 1], n(0, 2), n(0, 8), n(0, 2)));
   return cat('MPLS0200', n(40 + app.length, 4), n(40 + app.length + play.length, 4), n(0, 4), n(0, 20), app, play, mark);

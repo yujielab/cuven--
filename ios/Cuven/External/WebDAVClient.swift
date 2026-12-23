@@ -444,7 +444,7 @@ struct WebDAVClient: Sendable {
         let l = list.sorted { $0.path < $1.path }
         let look = ExternalPath.hash(l.map { "\($0.name)|\($0.size ?? -1)|\($0.modified ?? "")|\($0.isFolder)" }.joined(separator: "\n"))
         if l.count > 1, stop.above.contains(look) { return f }
-        let videos = l.contains { !$0.isFolder && ExternalNaming.isVideo($0.name) }
+        let videos = l.contains { !$0.isFolder && ExternalNaming.isVideo($0.name) && !ExternalNaming.isImage($0.name) }
         for e in l {
             if ExternalNaming.isSystem(e.name) { continue }
             guard e.isFolder else {

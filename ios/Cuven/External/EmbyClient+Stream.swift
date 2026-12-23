@@ -33,9 +33,9 @@ extension EmbyClient {
         var url: URL?, converted: URL?
         // 光盘的文件夹没有一份能直接放的影片；镜像是一份文件，里面的正片本机自己找（ExternalDisc）。
         // 管理员限了码率的照它说的办：Emby 这时只说不能直接取（SupportsDirectStream），SupportsDirectPlay 还是 true，DirectStreamUrl 写的就是转码的地址
-        // Jellyfin 见了镜像一律说不能直接取，原文件照样给；限没限码率看转码的地址里写着多少
+        // Jellyfin 见了镜像一律说不能直接取，原文件照样给；限没限码率看转码的地址里写着多少，没给地址的看不出来，照它说的
         let direct = s.canDirect && (s.canStream || hls(s) == nil)
-        if s.isDisc ? container == "iso" && Self.opensDiscs && (direct || kind == .jellyfin && !Self.isLimited(s)) : direct {
+        if s.isDisc ? container == "iso" && Self.opensDiscs && (direct || kind == .jellyfin && s.transcode != nil && !Self.isLimited(s)) : direct {
             url = join(s.direct) ?? original(own, source, container)
         } else {
             converted = hls(s)
@@ -45,7 +45,7 @@ extension EmbyClient {
             }
             if Task.isCancelled { throw ExternalError.cancelled }
         }
-        guard url != nil || converted != nil else { throw s.isDisc ? ExternalError.unsupported(container) : .noStream }
+        guard url != nil || converted != nil else { throw s.isDisc && !(container == "iso" && Self.opensDiscs) ? ExternalError.unsupported(container) : .noStream }
         // .strm：Jellyfin 12 以前转手时不认 Range，拖不了进度。它指的地址这边也连得上的（网盘多半是），直接去那儿取，它自家的客户端也这么做。
         // 本机放不了的格式不必：反正要转码
         if kind == .jellyfin, s.isRemote, Self.reads(s, container), let u = url, let there = s.path.flatMap({ URL(string: $0) }),

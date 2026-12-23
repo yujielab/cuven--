@@ -1562,6 +1562,9 @@ enum Offline {
                 r = await run(.jellyfin, info(source(never.merging(["TranscodingUrl": "/videos/1/master.m3u8?VideoBitrate=\(rate)&TranscodeReasons=VideoCodecNotSupported"]) { $1 })), can)
                 ok(takes ? r.stream?.url?.path.hasSuffix("/stream.iso") == true && r.stream?.transcode == nil : r.stream?.url == nil && r.stream?.transcode != nil, "Jellyfin 的镜像：码率上限 \(rate)，\(takes ? "直接取" : "请它转")", r.stream as Any)
             }
+            // 账户不许转码的，回应里没有转码的地址：看不出限没限码率，照它说的不能直接取
+            r = await run(.jellyfin, info(source(never)), nil, policy: ExternalPolicy(converts: false))
+            same(r.error, opens ? "no stream" : "unsupported iso", "Jellyfin 的镜像，账户不许转码：不越过去")
         }
         EmbyClient.opensDiscs = false
         for (code, want) in [("NotAllowed", "playback refused"), ("RateLimitExceeded", "stream limit"), ("PlanLimitExceeded", "stream limit"), ("SomethingNew", "playback refused")] {

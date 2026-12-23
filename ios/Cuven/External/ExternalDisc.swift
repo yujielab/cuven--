@@ -10,7 +10,7 @@ struct ExternalDisc: Codable, Equatable, Sendable {
     /// 几段接起来的，时间各走各的：从接好以后的第几个字节起，那儿写着的时刻（90 kHz）是片子的几分几秒（微秒）
     struct Joint: Codable, Equatable, Sendable { var pos: Int64; var raw: Int64; var t: Int64 }
 
-    static let current = 1
+    static let current = 2
     var version = Self.current
     /// 整个镜像多大
     var size: Int64
@@ -31,6 +31,9 @@ struct ExternalDisc: Codable, Equatable, Sendable {
     /// DVD 字幕的十六种颜色，照 FFmpeg 的写法
     var palette: String?
 
+    /// 几段画面不是一起编的：不能原样拷，得重新编一遍
+    var mixed = false
+
     /// seconds：服务器说的片长（有几部片子、几集的盘靠它认是哪一部）
     static func open(_ file: ExternalFileReader, lasting seconds: Double? = nil) async throws -> ExternalDisc {
         let volume = try await DiscVolume(DiscBytes(file, head: try await file.read(0..<min(file.size, 512 << 10))))
@@ -38,7 +41,7 @@ struct ExternalDisc: Codable, Equatable, Sendable {
         // 有的外面多套了一层文件夹
         if !isDisc(top) {
             for f in top.filter(\.isFolder).prefix(8) {
-                if let l = try? await volume.list(f), isDisc(l) { top = l; break }
+                if let l = try await maybe({ try await volume.list(f) }), isDisc(l) { top = l; break }
             }
         }
         var found: ExternalDisc?
@@ -48,8 +51,11 @@ struct ExternalDisc: Codable, Equatable, Sendable {
         guard let found, !found.extents.isEmpty else { throw ExternalError.unsupported("disc: nothing to play") }
         // 没传完、被截断的镜像
         guard found.extents.allSatisfy({ $0.at >= 0 && $0.end <= file.size }) else { throw ExternalError.unsupported("disc: cut short") }
+        try Task.checkCancellation()
         return found
     }
+
+    private static func maybe<T>(_ f: () async throws -> T) async throws -> T? { try await DiscVolume.maybe(f) }
 
     /// 蓝光有没有加密：没加密的每 192 个字节的第 5 个都是 0x47。放不了时才看，好说清楚为什么
     func isLocked(_ file: ExternalFileReader) async -> Bool {
@@ -75,39 +81,46 @@ struct ExternalDisc: Codable, Equatable, Sendable {
         // 有的盘放了几百份假列表：从大的看起，最多两百份
         var lists: [(name: String, node: DiscVolume.Node)] = []
         for (name, e) in try await files(v, inside, "PLAYLIST", "MPLS") {
-            if let n = try? await v.node(e), n.size < 2 << 20 { lists.append((name, n)) }
+            if let n = try await maybe({ try await v.node(e) }), n.size < 2 << 20 { lists.append((name, n)) }
         }
         lists = Array(lists.sorted { ($0.node.size, $1.name) > ($1.node.size, $0.name) }.prefix(200))
         // 正片多半就是最大的那一段：它的索引一起取回来，少跑一趟
         let infos = try await files(v, inside, "CLIPINF", "CLPI")
         var best: (name: String, node: DiscVolume.Node)?
-        for (name, e) in streams { if let n = try? await v.node(e), n.size > best?.node.size ?? 0 { best = (name, n) } }
+        for (name, e) in streams { if let n = try await maybe({ try await v.node(e) }), n.size > best?.node.size ?? 0 { best = (name, n) } }
         var guess: [DiscExtent] = []
-        if let e = best.flatMap({ infos[$0.name] }), let n = try? await v.node(e), n.size < 4 << 20 { guess = n.extents }
+        if let e = best.flatMap({ infos[$0.name] }), let n = try await maybe({ try await v.node(e) }), n.size < 4 << 20 { guess = n.extents }
         try await v.bytes.fetch(lists.flatMap(\.node.extents) + guess)
         var plays: [DiscPlaylist] = []
         for (name, n) in lists {
-            if let d = try? await v.data(n), let p = DiscPlaylist(d, name: name), p.items.allSatisfy({ streams[$0.clip] != nil }) { plays.append(p) }
+            if let d = try await maybe({ try await v.data(n) }), let p = DiscPlaylist(d, name: name), p.items.allSatisfy({ streams[$0.clip] != nil }) { plays.append(p) }
         }
-        guard let main = DiscPlaylist.main(plays, lasting: seconds) else {
+        guard var main = DiscPlaylist.main(plays, lasting: seconds) else {
             // 没有列表、列表坏了：就放最大的那段
             return best.map { ExternalDisc(size: v.bytes.size, ext: "m2ts", extents: $0.node.extents) }
         }
+        let mixed = try await trim(&main, v, streams)
 
         // 每一段的索引
-        let clips = Set(main.items.map(\.clip))
-        var tables: [String: DiscVolume.Node] = [:], keys: [String: [DiscPlaylist.Key]] = [:]
-        for c in clips { if let e = infos[c], let n = try? await v.node(e), n.size < 16 << 20 { tables[c] = n } }
-        try? await v.bytes.fetch(tables.values.flatMap(\.extents))
-        for (c, n) in tables { if let d = try? await v.data(n, most: 16 << 20) { keys[c] = DiscPlaylist.keys(d) } }
+        var tables: [(clip: String, node: DiscVolume.Node)] = [], keys: [String: [DiscPlaylist.Key]] = [:]
+        for c in Set(main.items.map(\.clip)) { if let e = infos[c], let n = try await maybe({ try await v.node(e) }), n.size < 16 << 20 { tables.append((c, n)) } }
+        _ = try await maybe { try await v.bytes.fetch(tables.flatMap(\.node.extents)) }
+        for (c, n) in tables {
+            try Task.checkCancellation()
+            if let d = try await maybe({ try await v.data(n, most: 16 << 20) }) { keys[c] = DiscPlaylist.keys(d) }
+        }
 
         var out = ExternalDisc(size: v.bytes.size, ext: "m2ts", extents: [])
-        var pos: Int64 = 0, now = 0, begins: [Int] = [], last: Int64?
+        out.mixed = mixed
+        var pos: Int64 = 0, now = 0, begins: [Int] = [], last: Int64?, clips: [String: DiscVolume.Node] = [:]
         for i in main.items {
             guard let e = streams[i.clip] else { return nil }
-            let n = try await v.node(e), k = keys[i.clip] ?? []
-            // 从进点（或者它前面）那个关键帧切起，到出点后面那个为止。索引里的时刻只准到 256 分之一格
-            let a = k.last { $0.t <= i.start }, b = k.first { $0.t >= i.end && $0.pos > a?.pos ?? 0 }
+            let n: DiscVolume.Node
+            if let have = clips[i.clip] { n = have } else { n = try await v.node(e); clips[i.clip] = n }
+            let k = keys[i.clip] ?? []
+            // 从进点（或者它前面）那个关键帧切起，到出点一秒以后的那个为止：声音比同一时刻的画面晚写进文件，切早了接口前面会少一截声音。
+            // 多出来的不放（EngineClock）。索引里的时刻只准到 256 分之一格
+            let a = k.last { $0.t <= i.start }, b = k.first { $0.t >= i.end + 45_000 && $0.pos > a?.pos ?? 0 }
             let from = min(a?.pos ?? 0, n.size), to = min(b?.pos ?? n.size, n.size), start = a.map { i.start - $0.t > 256 ? $0.t : i.start } ?? i.start
             begins.append(now - (start - i.start))
             guard to > from, i.end > start else { continue }
@@ -121,6 +134,7 @@ struct ExternalDisc: Codable, Equatable, Sendable {
                 out.points += [at, us(now + x.t + 256 - start)]
             }
             out.extents += cut(n.extents, from, to)
+            guard out.extents.count < 100_000 else { throw ExternalError.unsupported("disc: too many pieces") }
             pos += to - from
             now += i.end - start
         }
@@ -132,6 +146,43 @@ struct ExternalDisc: Codable, Equatable, Sendable {
         let inOrder = Set(marks.filter { $0 >= 0 && $0 < Double(now) / 45_000 - 1 }).sorted()
         if inOrder.count > 1 { out.chapters = inOrder }
         return out
+    }
+
+    /// 正片前后常接着发行商的片头、警告画面，是另外编的，有的连声音都没有：从它认起的话，整部片都没有声音，画面也解不开。
+    /// 和最长的那一段对不上的，短的不要；长的是片子的一部分，留着。回 true：留下的里有另外编的，画面要重新编一遍
+    private static func trim(_ p: inout DiscPlaylist, _ v: DiscVolume, _ streams: [String: DiscVolume.Entry]) async throws -> Bool {
+        let l = p.items
+        guard l.count > 1, let main = l.indices.max(by: { l[$0].length < l[$1].length }) else { return false }
+        // 无缝接着的是一起编的，不用看
+        var apart = Set(l.indices), i = main
+        while i + 1 < l.count, l[i + 1].joined { i += 1; apart.remove(i) }
+        i = main
+        while i > 0, l[i].joined { i -= 1; apart.remove(i) }
+        apart.remove(main)
+        guard !apart.isEmpty else { return false }
+        // 看每一段开头的参数集：一样的才是一起编的
+        var heads: [String: [DiscExtent]] = [:], sets: [String: [UInt8]] = [:]
+        for c in [l[main].clip] + Set(apart.map { l[$0].clip }).sorted().prefix(30) {
+            if let e = streams[c], let n = try await maybe({ try await v.node(e) }) { heads[c] = cut(n.extents, 0, min(n.size, 196_608)) }
+        }
+        _ = try await maybe { try await v.bytes.fetch(heads.values.flatMap { $0 }) }
+        for (c, e) in heads {
+            var d: [UInt8] = []
+            for x in e { d += try await maybe({ try await v.bytes.read(x.at, Int(x.count)) })?.b ?? [] }
+            sets[c] = DiscPlaylist.sets(DiscData(d), l[main].video)
+        }
+        var kept: [Int] = [], mixed = false
+        for i in l.indices {
+            if apart.contains(i) {
+                let same = sets[l[main].clip] == nil || sets[l[i].clip] == sets[l[main].clip], short = l[i].length < min(300 * 45_000, l[main].length / 4)
+                if short, !same || l[i].table != l[main].table { continue }
+                if !same { mixed = true }
+            }
+            kept.append(i)
+        }
+        p.items = kept.map { l[$0] }
+        p.marks = p.marks.compactMap { m in kept.firstIndex(of: m.item).map { ($0, m.t) } }
+        return mixed
     }
 
     /// 45 kHz → 微秒
@@ -153,22 +204,22 @@ struct ExternalDisc: Codable, Equatable, Sendable {
     private static func dvd(_ v: DiscVolume, _ folder: DiscVolume.Entry) async throws -> ExternalDisc? {
         let all = try await v.list(folder)
         // VTS_03_1.VOB：第 3 套的第 1 块；_0 是菜单
-        var sets: [String: [(part: String, node: DiscVolume.Node)]] = [:]
+        var sets: [String: [String: DiscVolume.Node]] = [:]
         for e in all {
             let n = e.name.uppercased()
             guard n.count == 12, n.hasPrefix("VTS_"), n.hasSuffix(".VOB"), let part = n.dropFirst(7).first, ("1"..."9").contains(part) else { continue }
-            sets[String(n.dropFirst(4).prefix(2)), default: []].append((String(part), try await v.node(e)))
+            let set = String(n.dropFirst(4).prefix(2))
+            if sets[set]?[String(part)] == nil { sets[set, default: [:]][String(part)] = try await v.node(e) }
         }
-        func total(_ l: [(part: String, node: DiscVolume.Node)]) -> Int64 { l.reduce(0) { $0 + $1.node.size } }
+        func total(_ l: [String: DiscVolume.Node]) -> Int64 { l.values.reduce(0) { $0 + $1.size } }
         guard let main = sets.max(by: { (total($0.value), $1.key) < (total($1.value), $0.key) }), total(main.value) > 0 else { return nil }
-        var out = ExternalDisc(size: v.bytes.size, ext: "vob", extents: DiscExtent.join(main.value.sorted { $0.part < $1.part }.flatMap(\.node.extents)))
+        var out = ExternalDisc(size: v.bytes.size, ext: "vob", extents: DiscExtent.join(main.value.sorted { $0.key < $1.key }.flatMap(\.value.extents)))
         // 加密的（CSS）：中间抽一小段看看，写着「加扰」的就是
-        if let e = out.extents.max(by: { $0.count < $1.count }), e.count > 1 << 20 {
-            let d = try await v.bytes.read(e.at + e.count / 2 / 2048 * 2048, 128 << 10)
+        if let e = out.extents.max(by: { $0.count < $1.count }), e.count > 1 << 20, let d = try await maybe({ try await v.bytes.read(e.at + e.count / 2 / 2048 * 2048, 128 << 10) }) {
             let packs = stride(from: 0, to: d.count, by: 2048).filter { d.be($0, 4) == 0x1BA && d.be($0 + 14, 3) == 1 && d[$0 + 17] >= 0xBD && d[$0 + 17] != 0xBE && d[$0 + 17] != 0xBF }
             if packs.count > 8, packs.filter({ d[$0 + 20] & 0x30 != 0 }).count > packs.count / 4 { throw ExternalError.unsupported(locked) }
         }
-        if let e = named(all, "VTS_\(main.key)_0.IFO"), let n = try? await v.node(e), let d = try? await v.data(n) { out.describe(d) }
+        if let e = named(all, "VTS_\(main.key)_0.IFO"), let d = try await maybe({ try await v.data(try await v.node(e)) }) { out.describe(d) }
         return out
     }
 
@@ -208,10 +259,10 @@ struct ExternalDisc: Codable, Equatable, Sendable {
     /// 里面最大的那个影片文件（有人拿 ISO 当压缩包用）
     private static func loose(_ v: DiscVolume, _ top: [DiscVolume.Entry]) async throws -> ExternalDisc? {
         var all = top
-        for f in top.filter(\.isFolder).prefix(20) { all += (try? await v.list(f)) ?? [] }
+        for f in top.filter(\.isFolder).prefix(20) { all += try await maybe({ try await v.list(f) }) ?? [] }
         var best: (ext: String, node: DiscVolume.Node)?
         for e in all where !e.isFolder && ExternalNaming.isVideo(e.name) && !e.name.lowercased().hasSuffix(".iso") {
-            if let n = try? await v.node(e), n.size > best?.node.size ?? 0 { best = ((e.name as NSString).pathExtension.lowercased(), n) }
+            if let n = try await maybe({ try await v.node(e) }), n.size > best?.node.size ?? 0 { best = ((e.name as NSString).pathExtension.lowercased(), n) }
         }
         return best.map { ExternalDisc(size: v.bytes.size, ext: $0.ext, extents: $0.node.extents) }
     }
@@ -228,6 +279,13 @@ struct DiscPlaylist: Sendable {
         var sounds = 0
         /// 画面有多清楚，只用来比大小
         var picture = 0
+        /// 画面是哪条流、哪种编码
+        var video = (pid: 0, coding: 0)
+        /// 和前一段无缝接着
+        var joined = false
+        /// 有哪几条流，原样一整张表：和别的段比是不是一样
+        var table: [UInt8] = []
+        var length: Int { end - start }
     }
     /// 索引里的一个关键帧：什么时候、在这一段的第几个字节
     struct Key: Equatable, Sendable { var t: Int; var pos: Int64 }
@@ -250,6 +308,8 @@ struct DiscPlaylist: Sendable {
             guard i.end > i.start else { at = next; continue }
             // 几个机位的：只看第一个
             let q = p + 32 + (d[p + 10] & 0x10 != 0 ? 2 + max(0, d[p + 32] - 1) * 10 : 0)
+            i.joined = [5, 6].contains(d[p + 10] & 15)
+            i.table = d.part(q + 2, d.be(q, 2)).b
             i.read(d, q)
             items.append(i)
             at = next
@@ -284,12 +344,14 @@ struct DiscPlaylist: Sendable {
         // 第一条就是画面
         let e = base + 2, bits = d.be(e + 2, 6), coarse = bits >> 18 & 0xFFFF, fine = bits & 0x3FFFF, map = base + d.be(e + 8, 4), low = map + d.be(map, 4)
         guard coarse > 0, fine > 0, low + fine * 4 <= d.count, map + 4 + coarse * 8 <= d.count else { return [] }
-        var out: [Key] = []
+        var out: [Key] = [], next = 0
         out.reserveCapacity(fine)
         for c in 0..<coarse {
-            let a = map + 4 + c * 8, first = d.be(a, 4) >> 14, t = (d.be(a, 4) & 0x3FFE) << 18, spn = d.be(a + 4, 4) & ~0x1FFFF
+            // 一条接一条往后走：往回指的是坏的
+            let a = map + 4 + c * 8, first = max(next, d.be(a, 4) >> 14), t = (d.be(a, 4) & 0x3FFE) << 18, spn = d.be(a + 4, 4) & ~0x1FFFF
             let last = c + 1 < coarse ? d.be(a + 8, 4) >> 14 : fine
-            for f in first..<max(first, min(last, fine)) {
+            next = max(first, min(last, fine))
+            for f in first..<next {
                 let x = d.be(low + f * 4, 4), k = Key(t: t + (x >> 17 & 0x7FF) << 8, pos: Int64(spn + x & 0x1FFFF) * 192)
                 // 时间从头再来的（一段里有两截时间）：后面的不要
                 if let p = out.last, k.pos <= p.pos || k.t <= p.t { continue }
@@ -297,6 +359,34 @@ struct DiscPlaylist: Sendable {
             }
         }
         return out
+    }
+
+    /// 一段开头那一帧前面的参数集（SPS、PPS，HEVC 还有 VPS），接成一串。别的编码、看不出来的是 nil
+    static func sets(_ d: DiscData, _ video: (pid: Int, coding: Int)) -> [UInt8]? {
+        guard video.coding == 0x1B || video.coding == 0x24 else { return nil }
+        var es: [UInt8] = [], begun = false
+        for at in stride(from: 0, to: d.count - 191, by: 192) {
+            guard d[at + 4] == 0x47 else { return nil }
+            guard d.be(at + 5, 2) & 0x1FFF == video.pid else { continue }
+            let head = d[at + 5] & 0x40 != 0
+            if head, begun { break }
+            begun = begun || head
+            guard begun, d[at + 7] & 0x10 != 0 else { continue }
+            var from = at + 8 + (d[at + 7] & 0x20 != 0 ? 1 + d[at + 8] : 0)
+            if head { from += 9 + d[from + 8] }
+            if from < at + 192 { es += d.b[from..<at + 192] }
+        }
+        // 00 00 01 隔开的一个个单元
+        var out: [UInt8] = [], from: Int?, i = 0
+        func take(_ to: Int) {
+            guard let from, from < to else { return }
+            let kind = video.coding == 0x1B ? Int(es[from] & 0x1F) : Int(es[from] >> 1 & 0x3F)
+            if (video.coding == 0x1B ? [7, 8] : [32, 33, 34]).contains(kind) { out += es[from..<to].reversed().drop { $0 == 0 }.reversed() + [0, 0, 1] }
+        }
+        while i + 2 < es.count {
+            if es[i] == 0, es[i + 1] == 0, es[i + 2] == 1 { take(i); from = i + 3; i += 3 } else { i += 1 }
+        }
+        return out.isEmpty ? nil : out
     }
 }
 
@@ -313,7 +403,9 @@ private extension DiscPlaylist.Item {
                 at += 1 + d[at]
                 guard at <= q + 2 + d.be(q, 2) else { return }
                 switch kind {
-                case 0: picture = max(picture, [1: 1, 2: 1, 3: 2, 7: 2, 5: 3, 4: 4, 6: 5, 8: 6][d[about + 1] >> 4] ?? 0)
+                case 0:
+                    if video.pid == 0 { video = (pid, coding) }
+                    picture = max(picture, [1: 1, 2: 1, 3: 2, 7: 2, 5: 3, 4: 4, 6: 5, 8: 6][d[about + 1] >> 4] ?? 0)
                 case 1: sounds += 1; languages[pid] = d.text(about + 2, 3)
                 default: languages[pid] = d.text(about + (coding == 0x92 ? 2 : 1), 3)
                 }

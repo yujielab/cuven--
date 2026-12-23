@@ -155,7 +155,9 @@ final class EngineReader {
     /// 上一次跳到了文件开头
     private(set) var atStart = true
     private var pace: Int64?
-    private var at: Int64 = 0
+    /// 每条流最近一包在文件的哪儿：一个 PES 里装着几帧的，只有头一帧写着
+    private var at: [Int: Int64] = [:]
+    private var last: Int64 = 0
 
     init(_ media: EngineMedia, video: Int, clock: EngineClock?, origin: Int64) {
         self.media = media
@@ -170,10 +172,10 @@ final class EngineReader {
             guard media.streams.indices.contains(i) else { continue }
             var p = Packet(raw: raw, stream: i)
             guard written != EngineMedia.none else { return p }
-            if raw.pos >= 0 { at = raw.pos }
+            if raw.pos >= 0 { (at[i], last) = (raw.pos, raw.pos) }
             let s = media.streams[i]
             if let clock {
-                guard let t = clock.time(written, at: at, near: pace, turning: i == video) else { continue }
+                guard let t = clock.time(written, at: at[i] ?? last, near: pace, turning: i == video) else { continue }
                 if i == video {
                     pace = t
                     if raw.pos >= 0 { clock.learn(EngineClock.Point(pos: raw.pos, t: t)) }
@@ -191,6 +193,7 @@ final class EngineReader {
 
     func rewind(to pos: Int64) throws {
         pace = nil
+        (at, last) = ([:], max(0, pos))
         atStart = pos <= 0
         try media.seek(byte: max(0, pos))
     }

@@ -164,7 +164,8 @@ struct EnginePlan {
         (size.width, size.height) = (s.width, s.height)
         (size.displayWidth, size.displayHeight) = (s.width * s.sar.0, s.height * s.sar.1)
 
-        let copies = exact && ["h264", "hevc"].contains(s.codec) && !s.oddChroma && !s.interlaced && s.depth <= (s.codec == "hevc" ? 10 : 8)
+        // 几段画面不是一起编的（ExternalDisc.mixed）：原样拷的话后面几段解不开，重新编一遍
+        let copies = disc?.mixed != true && exact && ["h264", "hevc"].contains(s.codec) && !s.oddChroma && !s.interlaced && s.depth <= (s.codec == "hevc" ? 10 : 8)
         var video: RemuxIndex.Video?
         if copies {
             func some(_ x: Int) -> Int? { x == 2 || x == 0 ? nil : x }
