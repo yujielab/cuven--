@@ -661,7 +661,7 @@ struct ExternalServerSheet: View {
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 900_000_000)
             dismiss()
-            ServerNotice.check(d.server.id)
+            ServerNotice.check(d.server.id, added: true)
         }
     }
 }

@@ -218,7 +218,7 @@ enum ExternalCloudPrompt {
     }
 
     private static var top: UIViewController? {
-        guard let top = UIApplication.topViewController(), !(top is UIAlertController), !(top is CloudDataHost), !top.isBeingDismissed, top.viewIfLoaded?.window != nil else { return nil }
+        guard let top = UIApplication.topViewController(), !(top is UIAlertController), !(top is CloudDataHost), !(top is ServerNoticeHost), !top.isBeingDismissed, top.viewIfLoaded?.window != nil else { return nil }
         return top
     }
 

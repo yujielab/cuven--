@@ -1,3 +1,4 @@
+import AVKit
 import CryptoKit
 import SwiftUI
 import UIKit
@@ -9,7 +10,9 @@ import UIKit
 enum ServerNotice {
     /// 名字有几个字 → 指纹
     nonisolated private static let marks: [Int: Set<String>] = [8: ["ea2cb1d5ba0b7818"], 3: ["6d15b0dcb5c65609"], 2: ["5d60f2bb34fb8280"]]
-    private static let key = "cuven.server.notice"
+    /// 2：2026-12-24 换了样子，说过的再说一次
+    private static let key = "cuven.server.notice.2"
+    private static var waiting: Task<Void, Never>?
 
     private static var told: Set<String> {
         get { Set(UserDefaults.standard.stringArray(forKey: key) ?? []) }
@@ -26,23 +29,293 @@ enum ServerNotice {
         }
     }
 
-    /// 刚加进来、打开它的页面时看一眼，每台只说一次。上面正盖着别的（添加的那一页还没收起来、数据单子开着）：等它走了再说
-    static func check(_ id: String) {
-        guard let s = ExternalStore.shared.server(id), s.kind.isMediaServer, !told.contains(id), matches(s.name) else { return }
-        Task {
-            for _ in 0..<20 {
-                try? await Task.sleep(nanoseconds: 500_000_000)
-                guard !told.contains(id), ExternalStore.shared.server(id) != nil else { return }
-                guard let top = UIApplication.topViewController(), !(top is UIAlertController), !(top is UIHostingController<CloudDataSheet>),
-                      !top.isBeingPresented, !top.isBeingDismissed, top.transitionCoordinator == nil, top.viewIfLoaded?.window != nil else { continue }
-                told.insert(id)
-                let text = [L("这台服务器由第三方运营，与 Cuven 无关，Cuven 没有授权它使用 Cuven 的技术。"),
-                            L("影片由 Cuven Max 自己的引擎播放，以呈现正确的色彩和声音；字幕由 Cuven 处理，避免乱码。神经关键帧等扩展功能照常可用。")]
-                let a = UIAlertController(title: L("第三方服务器"), message: text.joined(separator: "\n\n"), preferredStyle: .alert)
-                a.addAction(UIAlertAction(title: L("好"), style: .default))
-                top.present(a, animated: true)
-                return
+    /// 打开它的页面时看一眼，每台只说一次；added：刚加进来的，说过也再说。
+    /// 上面正盖着别的（添加的那一页还没收起来、数据单子开着）：等它走了再说。放着片子就不说了
+    static func check(_ id: String, added: Bool = false) {
+        guard let s = ExternalStore.shared.server(id), s.kind.isMediaServer, added || !told.contains(id), matches(s.name) else { return }
+        waiting?.cancel()
+        waiting = Task {
+            // 刚加进来时，数据单子排在前面（ExternalCloud.offer）
+            try? await Task.sleep(for: .seconds(added ? 1.6 : 0.5))
+            for _ in 0..<240 {
+                guard !Task.isCancelled, ExternalStore.shared.server(id) != nil, let top = UIApplication.topViewController(), !(top is AVPlayerViewController), !(top is ServerNoticeHost) else { return }
+                if !(top is UIAlertController), !(top is UIHostingController<CloudDataSheet>), !top.isBeingPresented, !top.isBeingDismissed,
+                   top.transitionCoordinator == nil, top.viewIfLoaded?.window != nil {
+                    told.insert(id)
+                    top.present(ServerNoticeHost(), animated: true)
+                    return
+                }
+                try? await Task.sleep(for: .seconds(0.5))
             }
+        }
+    }
+}
+
+/// iPhone 上从下面升起，高度正好装得下；iPad、展开的 iPhone Duo 上是居中的卡片
+final class ServerNoticeHost: UIHostingController<ServerNoticeSheet> {
+    init() {
+        super.init(rootView: ServerNoticeSheet())
+        rootView = ServerNoticeSheet(turning: { [weak self] in self?.turning() }, close: { [weak self] in self?.dismiss(animated: true) })
+        let height = min(760, UIFontMetrics(forTextStyle: .body).scaledValue(for: 520))
+        modalPresentationStyle = .formSheet
+        overrideUserInterfaceStyle = .light
+        view.backgroundColor = .clear
+        preferredContentSize = CGSize(width: 440, height: height)
+        if let sheet = sheetPresentationController {
+            sheet.detents = [.custom(identifier: .init("notice")) { min(height, $0.maximumDetentValue) }]
+            sheet.prefersGrabberVisible = true
+        }
+    }
+
+    required init?(coder aDecoder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    /// 红的盖上来时，顶上那根小横条跟着没有
+    private func turning() {
+        guard let sheet = sheetPresentationController else { return }
+        sheet.animateChanges { sheet.prefersGrabberVisible = false }
+    }
+}
+
+/// 照用户 2026-12-24 发的录屏做的（另一个 App 的「加速」单子，颜色、快慢都从录屏上一帧帧量的）：
+/// 白卡片点「继续」→ 三层透的、一层实的箭头从下往上扫，扫过的先变糊再盖成红色 → 白点弹成圆、勾画出来 → 标题、说明、明细、按钮一样一样浮上来
+struct ServerNoticeSheet: View {
+    var turning: () -> Void = {}
+    var close: () -> Void = {}
+
+    @State private var turned = false
+    @ScaledMetric(relativeTo: .title3) private var badge: CGFloat = 72
+    @ScaledMetric(relativeTo: .subheadline) private var column: CGFloat = 26
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private static let red = Color(red: 0.984, green: 0.216, blue: 0.047), deep = Color(red: 0.863, green: 0.188, blue: 0.031)
+    private static let flood = LinearGradient(stops: [.init(color: red, location: 0), .init(color: red, location: 0.6), .init(color: deep, location: 1)], startPoint: .top, endPoint: .bottom)
+    private static let paper = LinearGradient(stops: [.init(color: .white, location: 0), .init(color: .white, location: 0.5), .init(color: Color(white: 0.9), location: 1)], startPoint: .top, endPoint: .bottom)
+
+    /// 透的那几层、实的那一层各怎么走
+    private static let veil = Animation.timingCurve(0.7, 0.1, 0.5, 0.8, duration: 0.78)
+    private static let cover = Animation.timingCurve(0.4, 0.6, 0.2, 0.9, duration: 0.84).delay(0.33)
+
+    var body: some View {
+        ZStack {
+            first
+                .background { Self.paper.ignoresSafeArea() }
+                .disabled(turned)
+                .allowsHitTesting(!turned)
+                .accessibilityHidden(turned)
+            if reduceMotion {
+                Self.flood.ignoresSafeArea()
+                    .opacity(turned ? 1 : 0)
+                    .animation(.easeInOut(duration: 0.25), value: turned)
+                    .allowsHitTesting(false)
+            } else {
+                sweep.disabled(true).allowsHitTesting(false).accessibilityHidden(true)
+            }
+            second
+                .disabled(!turned)
+                .allowsHitTesting(turned)
+                .accessibilityHidden(!turned)
+        }
+        .environment(\.colorScheme, .light)
+        // 勾画出来的那一下震一下；半路关掉的不震
+        .task(id: turned) {
+            guard turned else { return }
+            try? await Task.sleep(for: .seconds(reduceMotion ? 0.1 : 1.45))
+            guard !Task.isCancelled else { return }
+            Haptics.success()
+            UIAccessibility.post(notification: .screenChanged, argument: nil)
+        }
+    }
+
+    // MARK: 扫过去
+
+    private var sweep: some View {
+        ZStack {
+            first
+                .background { Self.paper.ignoresSafeArea() }
+                .blur(radius: 9)
+                .mask { layer(Color.black, 0) }
+            layer(Self.red.opacity(0.24), 0)
+            layer(Self.red.opacity(0.1), 0.08)
+            layer(Self.red.opacity(0.1), 0.16)
+            ServerNoticeWave(rise: turned ? 1 : 0)
+                .fill(Self.flood)
+                .animation(Self.cover, value: turned)
+                .ignoresSafeArea()
+        }
+    }
+
+    private func layer(_ c: Color, _ delay: Double) -> some View {
+        ServerNoticeWave(rise: turned ? 1 : 0)
+            .fill(c)
+            .animation(Self.veil.delay(delay), value: turned)
+            .ignoresSafeArea()
+    }
+
+    /// 一样一样浮上来
+    private func reveal<V: View>(_ v: V, _ delay: Double) -> some View {
+        v.opacity(turned ? 1 : 0)
+            .offset(y: turned || reduceMotion ? 0 : 8)
+            .animation(reduceMotion ? .easeInOut(duration: 0.25) : .easeOut(duration: 0.38).delay(delay), value: turned)
+    }
+
+    // MARK: 两屏
+
+    /// 白的：这台服务器是谁的
+    private var first: some View {
+        page {
+            Image(systemName: "server.rack")
+                .font(.system(size: badge * 0.42, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: badge, height: badge)
+                .background(Self.red, in: Circle())
+                .accessibilityHidden(true)
+            title(L("第三方服务器"), .black)
+            VStack(alignment: .leading, spacing: 0) {
+                point("person.2.fill", L("这台服务器由第三方运营"))
+                point("link", L("与 Cuven 无关"))
+                point("checkmark.seal.fill", L("Cuven 没有授权它使用 Cuven 的技术"))
+            }
+            .padding(.vertical, 6)
+            .background(Color.black.opacity(0.05), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .padding(.top, 26)
+        } button: {
+            button(L("继续"), .white, Self.red) {
+                guard !turned else { return }
+                Haptics.light()
+                turning()
+                turned = true
+            }
+            .accessibilityIdentifier("server-notice-next")
+        }
+    }
+
+    /// 红的：在这边怎么放
+    private var second: some View {
+        page {
+            Circle().fill(.white)
+                .overlay {
+                    ServerNoticeCheck()
+                        .trim(from: 0, to: turned ? 1 : 0)
+                        .stroke(Self.red, style: StrokeStyle(lineWidth: badge * 0.066, lineCap: .round, lineJoin: .round))
+                        .animation(reduceMotion ? .easeInOut(duration: 0.25) : .easeInOut(duration: 0.32).delay(1.43), value: turned)
+                }
+                .frame(width: badge, height: badge)
+                .scaleEffect(turned || reduceMotion ? 1 : 0.2)
+                .animation(.spring(response: 0.34, dampingFraction: 0.55).delay(1.08), value: turned)
+                .opacity(turned ? 1 : 0)
+                .animation(.easeOut(duration: reduceMotion ? 0.25 : 0.1).delay(reduceMotion ? 0 : 1.08), value: turned)
+                .accessibilityHidden(true)
+            reveal(title(L("由 Cuven Max 播放"), .white), 1.43)
+            reveal(Text(L("以呈现正确的色彩和声音"))
+                .font(.subheadline)
+                .foregroundStyle(.white.opacity(0.85))
+                .multilineTextAlignment(.center)
+                .padding(.top, 6), 1.53)
+            VStack(spacing: 0) {
+                reveal(line(L("播放引擎"), "Cuven Max"), 1.76)
+                reveal(line(L("字幕"), L("由 Cuven 处理，避免乱码")), 1.82)
+                reveal(line(L("神经关键帧等扩展功能"), L("照常可用")), 1.88)
+            }
+            .padding(.vertical, 6)
+            .background { reveal(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(.white.opacity(0.1)).strokeBorder(.white.opacity(0.12)), 1.62) }
+            .padding(.top, 24)
+        } button: {
+            reveal(button(L("好"), Self.deep, .white, close).accessibilityIdentifier("server-notice-done"), 1.92)
+        }
+    }
+
+    // MARK: 一块一块
+
+    /// 按钮在最下面，别的从上往下排；字调得很大、装不下时上面那些能滚
+    private func page<C: View, B: View>(@ViewBuilder _ content: () -> C, @ViewBuilder button: () -> B) -> some View {
+        let c = VStack(spacing: 0, content: content).frame(maxWidth: .infinity), b = button()
+        return ViewThatFits(in: .vertical) {
+            VStack(spacing: 0) { c; Spacer(minLength: 20); b }
+            VStack(spacing: 0) { ScrollView { c }.scrollIndicators(.hidden); b.padding(.top, 12) }
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 52)
+        .padding(.bottom, 24)
+        .frame(maxWidth: 460)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func title(_ t: String, _ c: Color) -> some View {
+        Text(t)
+            .font(.title3.weight(.semibold))
+            .foregroundStyle(c)
+            .multilineTextAlignment(.center)
+            .accessibilityAddTraits(.isHeader)
+            .padding(.top, 18)
+    }
+
+    private func point(_ icon: String, _ t: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Image(systemName: icon)
+                .foregroundStyle(Self.red)
+                .fontWeight(.semibold)
+                .frame(width: column)
+                .accessibilityHidden(true)
+            Text(t).foregroundStyle(.black)
+            Spacer(minLength: 0)
+        }
+        .font(.subheadline)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func line(_ name: String, _ value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(name).foregroundStyle(.white.opacity(0.8))
+            Spacer(minLength: 0)
+            Text(value).fontWeight(.semibold).foregroundStyle(.white).multilineTextAlignment(.trailing)
+        }
+        .font(.subheadline)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func button(_ t: String, _ ink: Color, _ fill: Color, _ act: @escaping () -> Void) -> some View {
+        Button(action: act) {
+            Text(t)
+                .font(.body.weight(.semibold))
+                .foregroundStyle(ink)
+                .frame(maxWidth: .infinity, minHeight: 52)
+                .background(fill, in: Capsule())
+                .contentShape(Capsule())
+        }
+        .buttonStyle(PressableStyle(scale: 0.97))
+        .keyboardShortcut(.defaultAction)
+    }
+}
+
+/// 箭头形的一层：rise 0 在底下看不见，1 盖满（两边比尖角低一截）
+private struct ServerNoticeWave: Shape {
+    var rise: CGFloat
+    var animatableData: CGFloat { get { rise } set { rise = newValue } }
+
+    func path(in r: CGRect) -> Path {
+        let drop = r.width * 0.1, tip = r.maxY - (r.height + drop) * rise
+        return Path { p in
+            guard rise > 0 else { return }
+            p.move(to: CGPoint(x: r.midX, y: tip))
+            p.addLine(to: CGPoint(x: r.maxX, y: tip + drop))
+            p.addLine(to: CGPoint(x: r.maxX, y: max(r.maxY, tip + drop)))
+            p.addLine(to: CGPoint(x: r.minX, y: max(r.maxY, tip + drop)))
+            p.addLine(to: CGPoint(x: r.minX, y: tip + drop))
+            p.closeSubpath()
+        }
+    }
+}
+
+private struct ServerNoticeCheck: Shape {
+    func path(in r: CGRect) -> Path {
+        Path { p in
+            p.move(to: CGPoint(x: r.minX + r.width * 0.365, y: r.minY + r.height * 0.51))
+            p.addLine(to: CGPoint(x: r.minX + r.width * 0.46, y: r.minY + r.height * 0.605))
+            p.addLine(to: CGPoint(x: r.minX + r.width * 0.64, y: r.minY + r.height * 0.415))
         }
     }
 }
