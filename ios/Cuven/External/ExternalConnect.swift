@@ -124,18 +124,20 @@ enum ExternalConnect {
                 return try withExtendedLifetime(spot) { (try gate.bookmark(url), gate.seed(url), gate.name(url)) }
             }
         } catch { throw error as? ExternalError ?? (error is CancellationError ? .cancelled : .unpicked) }
-        let host = ExternalPath.hash("folder|" + got.seed), name = got.name.replacingOccurrences(of: "/", with: ":")
-        var s = known.first { $0.server.host == host }?.server
-        // 改过名、换了地方挂的，编号对不上：照书签找一遍。没插着的那几个问不到，不等
-        if s == nil {
-            for k in known {
-                let at = try? await FolderLane().run(within: 5) { _ -> String in
-                    let spot = FolderSpot(try gate.resolve(k.bookmark).url, gate)
-                    return withExtendedLifetime(spot) { gate.seed(spot.url) }
-                }
-                if at == got.seed { s = k.server; break }
+        var host = ExternalPath.hash("folder|" + got.seed), s: ExternalServer?
+        let name = got.name.replacingOccurrences(of: "/", with: ":")
+        // 编号对得上的先问。改过名、换了地方挂的，编号对不上：照书签找一遍。没插着的那几个问不到，不等
+        for k in known.filter({ $0.server.host == host }) + known.filter({ $0.server.host != host }) {
+            let at = try? await FolderLane().run(within: 5) { _ -> String in
+                let spot = FolderSpot(try gate.resolve(k.bookmark).url, gate)
+                return withExtendedLifetime(spot) { gate.seed(spot.url) }
             }
+            // 编号对得上、可是重新选取过，现在指着别处：那一条不能动，这个另起一条
+            guard at == got.seed || at == nil && k.server.host == host else { continue }
+            s = k.server
+            break
         }
+        if s == nil { while known.contains(where: { $0.server.host == host }) { host = ExternalPath.hash("folder|" + host) } }
         if Task.isCancelled { throw ExternalError.cancelled }
         let base = "folder://\(host)/" + WebDAVClient.encode(name.isEmpty ? "Folder" : name)
         let server = s ?? ExternalServer(id: ExternalPath.serverID(kind: .folder, base: "folder://" + host, username: "", serverId: nil), kind: .folder, name: name, base: base, username: "")

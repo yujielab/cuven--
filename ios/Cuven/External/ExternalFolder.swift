@@ -61,10 +61,10 @@ final class FolderLane: @unchecked Sendable {
             try await withCheckedThrowingContinuation { (c: CheckedContinuation<T, Error>) in
                 turn.wait(c)
                 q.async {
-                    guard !turn.isOver else { return }
-                    let r = Result { try work { turn.isOver } }
+                    // 轮到时已经没人等了：不做，也要说一声轮到过，不然刚好这时到点的那一下会当成一直卡着
+                    let r = turn.isOver ? nil : Result { try work { turn.isOver } }
                     self.lock.withLock { turn.returned = true; self.stuck = false }
-                    turn.end(r)
+                    if let r { turn.end(r) }
                 }
                 Self.clock.asyncAfter(deadline: .now() + seconds) { [weak self] in
                     guard turn.end(.failure(ExternalError.unplugged)), let self else { return }
@@ -243,12 +243,13 @@ actor FolderDisk: FolderLister {
         return true
     }
 
-    /// 「/名字/里面/一部.mkv」→ 真的在哪儿。第一截是加进来时的名字，不管现在叫什么
+    /// 「/名字/里面/一部.mkv」→ 真的在哪儿。第一截是加进来时的名字，不管现在叫什么。
+    /// 只拼字、不碰硬盘（没写 isDirectory 的，系统会先去看一眼是不是文件夹）：这里不在 lane 上，共享卡死了没人管得了它
     private nonisolated static func place(_ href: String, _ top: URL) throws -> URL {
         var u = top
         for p in href.split(separator: "/").dropFirst() {
             guard let s = String(p).removingPercentEncoding, !s.isEmpty, s != ".", s != "..", !s.contains("/"), !s.utf8.contains(0) else { throw ExternalError.notFound }
-            u.appendPathComponent(s)
+            u.appendPathComponent(s, isDirectory: false)
         }
         return u
     }
@@ -309,21 +310,26 @@ actor FolderDisk: FolderLister {
         let all = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: keys, options: []), want = Set(keys)
         let href = folder.href.hasSuffix("/") ? folder.href : folder.href + "/", path = folder.path == "/" ? "" : folder.path
         let stamp = ISO8601DateFormatter()
-        var out: [WebDAVClient.Entry] = []
+        var out: [WebDAVClient.Entry] = [], blind: Error?
         for u in all {
             if gone() { throw ExternalError.cancelled }
             var name = u.lastPathComponent, stub = false
             // 还没下来的，老的 iCloud 云盘放的是一个「.名字.icloud」
             if name.hasPrefix("."), name.hasSuffix(".icloud"), name.count > 8 { (name, stub) = (String(name.dropFirst().dropLast(7)), true) }
             if ExternalNaming.isSystem(name) { continue }
-            guard let v = try? u.resourceValues(forKeys: want) else { continue }
+            let v: URLResourceValues
+            do { v = try u.resourceValues(forKeys: want) } catch { blind = error; continue }
             // 链接不跟：指到外面的不该看，指到里面的已经列着了
             if v.isSymbolicLink == true { continue }
             let isFolder = v.isDirectory == true
-            if isFolder ? v.isPackage == true || packages.contains((name as NSString).pathExtension.lowercased()) : v.isRegularFile != true { continue }
+            // 没有后缀的不算包：蓝光的 BDMV，系统可能也说是一份东西
+            let ext = (name as NSString).pathExtension.lowercased()
+            if isFolder ? !ext.isEmpty && (v.isPackage == true || packages.contains(ext)) : v.isRegularFile != true { continue }
             out.append(.init(href: href + WebDAVClient.encode(name), path: path + "/" + name.precomposedStringWithCanonicalMapping, name: name.precomposedStringWithCanonicalMapping,
                              isFolder: isFolder, size: isFolder || stub ? nil : v.fileSize.map(Int64.init), modified: v.contentModificationDate.map(stamp.string)))
         }
+        // 名字列出来了、看哪样都看不到：正列着时硬盘拔了。不能当成里面就这几样
+        if let blind, !FileManager.default.fileExists(atPath: dir.path) { throw blind }
         return out
     }
 
@@ -404,7 +410,7 @@ actor FolderDisk: FolderLister {
         for wait in [0.5, 1.5, 0] {
             do { return try await body() } catch {
                 let e = await judge(error, try? await root())
-                guard wait > 0, e == .unplugged || e == .badResponse, Date().timeIntervalSince(began) < 10 else { throw e == .badResponse ? ExternalError.unplugged : e }
+                guard wait > 0, e == .unplugged || e == .badResponse, Date().timeIntervalSince(began) < 10 else { throw e == .badResponse ? ExternalError.unplugged : e == .notFound ? ExternalError.removed : e }
                 do { try await Task.sleep(nanoseconds: UInt64(wait * 1e9)) } catch { throw ExternalError.cancelled }
             }
         }

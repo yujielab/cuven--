@@ -35,17 +35,30 @@ extension ExternalStore {
     /// 先打开着的（ahead）不为它去下
     func arrive(_ o: Opened, _ path: String, ahead: Bool) async throws {
         guard let u = o.stream.url, let disk = o.http.disk else { return }
-        do { if try await disk.isHere(u) { return } } catch ExternalError.notFound { throw ExternalError.removed }
+        guard try await !here(disk, u) else { return }
         guard !ahead else { throw ExternalError.cancelled }
         try await disk.fetch(u)
         // 旁边的字幕也一样，小得很，顺手
         for t in o.stream.subtitles where (try? await disk.isHere(t.url)) == false { try? await disk.fetch(t.url) }
         Perf.log("external: asking the system to download the file first")
         defer { ExternalPlayback.shared.onFetching?(path, false) }
-        while try await !disk.isHere(u) {
+        // 刚叫了去下的几秒里，系统说的可能还是上一次没下成；断网的先等一会儿，多半是换网那一下
+        var turns = 0, offline = 0
+        while try await !here(disk, u) {
             ExternalPlayback.shared.onFetching?(path, true)
-            if try await disk.isFailed(u) { throw ExternalError.fetching }
+            offline = NetworkAuto.shared.currentPath?.online == false ? offline + 1 : 0
+            if offline > 8 { throw ExternalError.fetching }
+            if turns > 4, try await disk.isFailed(u) { throw ExternalError.fetching }
+            turns += 1
             do { try await Task.sleep(nanoseconds: 1_000_000_000) } catch { throw ExternalError.cancelled }
+        }
+    }
+
+    /// 下完那一刻，系统拿真的换掉占位的：中间可能哪个都不在，再看一眼才算没了
+    private func here(_ disk: FolderDisk, _ u: URL) async throws -> Bool {
+        do { return try await disk.isHere(u) } catch ExternalError.notFound {
+            do { try await Task.sleep(nanoseconds: 500_000_000) } catch { throw ExternalError.cancelled }
+            do { return try await disk.isHere(u) } catch ExternalError.notFound { throw ExternalError.removed }
         }
     }
 }

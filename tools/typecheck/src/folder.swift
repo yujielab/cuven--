@@ -68,6 +68,18 @@ final class Gate: FolderGate, @unchecked Sendable {
         store.attach(model, user: "u1")
         ok(await T.wait(3) { store.ready }, "开始了", nil)
 
+        // ── 排队的：等的那件刚做完、后来的正好到点，不能从此当成一直卡着 ──
+        var jammed = 0
+        for i in 0..<60 {
+            let lane = FolderLane(), slow = Task { try await lane.run(within: 5) { _ in usleep(10_000) } }
+            await T.rest(0.002)
+            _ = try? await lane.run(within: 0.0075 + Double(i % 6) * 0.0002) { _ in }
+            _ = try? await slow.value
+            await T.rest(0.02)
+            if lane.isStuck { jammed += 1 }
+        }
+        ok(jammed == 0, "排队到点的不算卡住", jammed)
+
         // ── 加进来 ──
         func add(_ u: URL) async throws -> String {
             let x = try await store.picked(u)
@@ -153,6 +165,17 @@ final class Gate: FolderGate, @unchecked Sendable {
         back.close(); store.add(back.server, secret: back.secret)
         ok(await T.wait(5) { store.status[id] == .idle && has("Dune") }, "重新选取以后接着用", store.status)
         ok(store.servers.count == 1 && store.server(id)?.name == "我的硬盘" && model.videos.first { $0.name.hasPrefix("Dune") }?.path == dune && model.playback.resumePosition(dune) == 600, "名字、看到哪儿了都在", store.servers.map(\.name))
+
+        // 原来那个地方又有了一个文件夹（旧硬盘插回来了）：是另一条，不能把重新选取过的那条顶掉
+        let shot = store.secret(id).bookmark
+        try put(d, "Alien (1979).mkv")
+        let second = try await add(d)
+        ok(second != id && store.servers.count == 2 && store.secret(id).bookmark == shot, "重新选取过的那条指着别处：旧的再加进来是新的一条", store.servers.map(\.base))
+        ok(await T.wait(5) { has("Alien") && has("Dune") && store.status[second] == .idle }, "两条都在", model.videos.map(\.name))
+        let third = try await add(d)
+        ok(third == second && store.servers.count == 2, "再加一次还是那一条")
+        store.remove(second)
+        do { _ = try await store.open(ExternalPath.file(id, "没有这一份"), name: ""); ok(false, "清单里没有的") } catch { ok(ExternalStore.plain(error) == .removed, "清单里没有的，说的也是文件夹", error) }
 
         // ── 换了人、移除 ──
         store.signedIn("u2")

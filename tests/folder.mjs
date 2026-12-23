@@ -235,8 +235,8 @@ const parts = {
     const back = await app.ask('catalog');
     ok(!back.error && back.same, '插回去和拔之前一样', back.error);
     // 收到一半没了：要么整份，要么说没连上；不能拿半份当成全部
-    for (let i = 0; i < 6; i++) {
-      await app.ask('start'); await nap(0.002 * i * i); await pull();
+    for (let i = 0; i < 26; i++) {
+      await app.ask('start'); await nap(i < 6 ? 0.002 * i * i : i % 10 * 0.0004); await pull();
       const e = await app.ask('end');
       ok(e.error === 'folder not connected' || e.catalog && words(e.catalog).length === words(full.catalog).length, `收到一半拔了（${i}）`, e.error ?? words(e.catalog).length);
       await plug();
@@ -262,9 +262,9 @@ const parts = {
     // 放着的那份被换掉、删掉
     fs.rmSync(path.join(d, 'Dune (2021).mkv')); await app.ask('drop'); await app.ask('pick', { dir: d });
     const e = await app.ask('open', { file: f });
-    ok(e.error === 'not found', '只是文件没了，说的是文件', e);
+    ok(e.error === 'file removed', '只是文件没了，说的是文件', e);
     fs.symlinkSync(film, path.join(d, 'Dune (2021).mkv'));
-    ok((await app.ask('open', { file: f })).error === 'not found', '后来换成指到外面的链接：不开', e);
+    ok((await app.ask('open', { file: f })).error === 'file removed', '后来换成指到外面的链接：不开', e);
     app.end();
   },
 
