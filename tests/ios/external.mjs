@@ -203,6 +203,8 @@ ${['func toggle(', 'func cloudDoc() -> WatchlistDoc', 'func applyCloud(_ doc: Wa
     static func isLineDown(_ e: ExternalError) -> Bool { false }
     func worked(_ s: ExternalServer) {}
     func reroute(_ s: ExternalServer) async -> ExternalServer? { nil }
+    func near(_ s: ExternalServer) async -> ExternalServer { s }
+    func trustImages() {}
     func relocate(_ s: ExternalServer, _ to: String) async throws -> ExternalServer? { nil }
 ${['func media<T: Sendable>(', 'private func attempt<T: Sendable>(', 'private func rejected(', 'private func login('].map(m => plain(cut(xs, m))).join('\n')}
 }

@@ -132,6 +132,8 @@ struct ExternalMarks: Equatable, Sendable {
     static let lead = 2.0
     /// 片头最长五分钟：再长的多半是认错了
     static let longest = 300.0
+    /// 录下来的节目，一段广告最长一刻钟
+    static let longestAds = 900.0
     /// 前情提要和片头隔着不到这么多秒的，算挨着
     static let near = 3.0
     /// 下集预告放完，离结束不到这么多秒：是片尾的一部分
@@ -152,11 +154,11 @@ struct ExternalMarks: Equatable, Sendable {
         func ends(_ k: ExternalChapter.Kind) -> Bool { [.introEnd, .recapEnd, .adEnd, .previewEnd].contains(k) }
         let all = list.filter { $0.start.isFinite && $0.start >= 0 && $0.start < self.duration + 1 }.sorted { ($0.start, ends($0.kind) ? 0 : 1) < ($1.start, ends($1.kind) ? 0 : 1) }
         // 一个起点配它后面最近的终点；中间又来一个起点的，前面那个作废
-        func ranges(_ start: ExternalChapter.Kind, _ end: ExternalChapter.Kind, before last: Double) -> [ClosedRange<Double>] {
+        func ranges(_ start: ExternalChapter.Kind, _ end: ExternalChapter.Kind, before last: Double, most: Double = ExternalMarks.longest) -> [ClosedRange<Double>] {
             var out: [ClosedRange<Double>] = [], from: Double?
             for c in all {
                 if c.kind == start { from = c.start } else if c.kind == end {
-                    if let a = from, c.start - a > Self.lead * 2, c.start - a <= Self.longest, c.start < last { out.append(a...c.start) }
+                    if let a = from, c.start - a > Self.lead * 2, c.start - a <= most, c.start < last { out.append(a...c.start) }
                     from = nil
                 }
             }
@@ -164,7 +166,7 @@ struct ExternalMarks: Equatable, Sendable {
         }
         let end = self.duration - Self.lead
         intros = ranges(.introStart, .introEnd, before: end)
-        skips = Self.joined(intros.map { (.intro, $0) } + ranges(.recapStart, .recapEnd, before: end).map { (.recap, $0) } + ranges(.adStart, .adEnd, before: end).map { (.ad, $0) })
+        skips = Self.joined(intros.map { (.intro, $0) } + ranges(.recapStart, .recapEnd, before: end).map { (.recap, $0) } + ranges(.adStart, .adEnd, before: end, most: Self.longestAds).map { (.ad, $0) })
         // 前半部就开始的不是片尾；离结束只剩几秒的不值得跳
         func late(_ t: Double) -> Bool { t > self.duration / 2 && t < self.duration - Self.lead * 2 }
         credits = all.first { $0.kind == .credits && late($0.start) }?.start

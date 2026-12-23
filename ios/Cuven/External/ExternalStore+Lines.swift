@@ -37,6 +37,7 @@ extension ExternalStore {
         guard let now = server(s.id) else { return nil }
         if now.base != s.base { return now }                    // 别处刚换过
         if let job = rerouting[s.id] { return await job.value }
+        if s.kind == .plex { return await replex(now) }
         // 云端刚试过还通的那条先试，再是这个网络里通过的
         let others = ExternalCloud.shared.leading(ordered(now.routes.filter { $0.base != s.base }, on: s.id), on: s.id)
         guard !others.isEmpty, Date().timeIntervalSince(rerouted[s.id] ?? .distantPast) > 60 else { return nil }
@@ -175,7 +176,7 @@ extension ExternalStore {
     func use(line base: String, on id: String) {
         guard let s = server(id), s.base != base, let l = s.routes.first(where: { $0.base == base }) else { return }
         rerouted[id] = nil
-        picked(base, on: id)
+        if s.kind == .plex { hold(plex: id) } else { picked(base, on: id) }
         adopt(id, l)
         if !needsHand(id) { refresh(id) }
     }

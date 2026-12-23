@@ -222,9 +222,11 @@ struct ServerMenuItems: View {
         if store.canMark(path) {
             let liked = store.isFavorite(path) == true, seen = store.state(path)?.played == true
             Section {
-                Button(liked ? L("取消收藏") : L("收藏"), systemImage: liked ? "heart.slash" : "heart") {
-                    store.favorite(path, !liked)
-                    Haptics.light()
+                if store.server(ExternalPath.server(of: path))?.kind.hasFavorites == true {
+                    Button(liked ? L("取消收藏") : L("收藏"), systemImage: liked ? "heart.slash" : "heart") {
+                        store.favorite(path, !liked)
+                        Haptics.light()
+                    }
                 }
                 Button(seen ? L("标为未看") : L("标为已看"), systemImage: seen ? "circle" : "checkmark.circle") {
                     store.mark(path, watched: !seen)

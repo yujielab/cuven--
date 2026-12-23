@@ -60,6 +60,8 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
     private let trusted: String?
     /// 一起看借来的：地址和票由它换（ExternalLoan）。建好就定下，不再改
     var loan: ExternalLoan?
+    /// 去的是 Plex：EmbyClient 的问法由它换成 Plex 的。建好就定下，不再改
+    var plex: PlexBridge?
     private var digest: DigestAuth?
     /// http 上已经问过服务器要哪种验证了
     private var asked = false
@@ -78,7 +80,7 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
     private let folder: String
 
     /// 这些头只能给用户自己的服务器
-    private static let secrets = ["Authorization", "X-Emby-Authorization", "X-Emby-Token", "X-MediaBrowser-Token", "Cookie", ExternalLoan.header]
+    private static let secrets = ["Authorization", "X-Emby-Authorization", "X-Emby-Token", "X-MediaBrowser-Token", "X-Plex-Token", "Cookie", ExternalLoan.header]
 
     static let userAgent: String = {
         let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1"
@@ -120,6 +122,7 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
         let login = server.kind == .webdav && !(server.username.isEmpty && (secret.password ?? "").isEmpty)
             ? (user: server.username, password: secret.password ?? "") : nil
         self.init(base: server.base, login: login, trusted: server.trusted)
+        if server.kind == .plex { plex = PlexBridge(base: server.base, machine: server.serverId, user: server.userId) }
     }
 
     /// 不用了：正在传的全停
@@ -175,6 +178,12 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
             guard let d = try? Data(contentsOf: u), d.count <= limit, let r = HTTPURLResponse(url: u, statusCode: 200, httpVersion: nil, headerFields: nil) else { throw ExternalError.notFound }
             return (d, r)
         }
+        if let plex, let r = try await plex.answer(request, limit, self) { return r }
+        return try await take(request, limit: limit)
+    }
+
+    /// 照原样发、整个收下
+    func take(_ request: URLRequest, limit: Int) async throws -> (Data, HTTPURLResponse) {
         let body = try await open(request)
         var out = Data()
         while let d = try await body.next() {
@@ -189,6 +198,7 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
     /// 回应头到了就返回，身子接着收
     func open(_ request: URLRequest) async throws -> ExternalBody {
         if let loan { return try await loan.open(request, status: { $0.response.statusCode }, drop: { $0.cancel() }) { try await self.start($0) } }
+        if let plex { return try await plex.open(request, self) { try await self.start($0) } }
         let body = try await start(request)
         guard again(body) else { return body }
         // 401 的说明很短：收完它，这条连接还能接着用

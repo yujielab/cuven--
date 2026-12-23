@@ -329,7 +329,7 @@ extension EmbyClient {
     /// 听它说话的那条连接。没登录的是 nil。
     /// Jellyfin 从请求头里认（12 起地址里带令牌的一律 403）；Emby 只认地址里的（只在请求头里带，握得上手，可什么都不说）
     func live() -> URLRequest? {
-        guard let t = token, !t.isEmpty, userId?.isEmpty == false, base.lowercased().hasPrefix("http") else { return nil }
+        guard kind != .plex, let t = token, !t.isEmpty, userId?.isEmpty == false, base.lowercased().hasPrefix("http") else { return nil }
         let at = "ws" + base.dropFirst(4), id = "deviceId=" + Self.escape(device.id)
         guard let u = URL(string: kind == .jellyfin ? "\(at)/socket?\(id)" : "\(at)/embywebsocket?api_key=\(Self.escape(t))&\(id)") else { return nil }
         var r = URLRequest(url: u, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: ExternalHTTP.quiet)

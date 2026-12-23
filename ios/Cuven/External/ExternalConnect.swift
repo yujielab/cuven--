@@ -180,7 +180,7 @@ enum ExternalConnect {
         case .notFound: return 6
         case .badResponse: return 7
         case .unreachable: return 8
-        case .badAddress, .unsupported, .refused, .noDownload, .limited, .noStream, .lent, .cancelled: return 9
+        case .badAddress, .unsupported, .refused, .noDownload, .limited, .noStream, .lent, .away, .ended, .cancelled: return 9
         }
     }
 }

@@ -278,7 +278,7 @@ final class ExternalStore {
         guard let user, let i = servers.firstIndex(where: { $0.id == id }) else { return }
         ExternalShare.shared.forget(id)
         let gone = servers.remove(at: i)
-        if gone.kind.isMediaServer {
+        if gone.kind == .plex { leavePlex(secret(id).password) } else if gone.kind.isMediaServer {
             // 换一条连接去说：手上那条马上要停
             let old = EmbyClient(kind: gone.kind, base: gone.base, transport: ExternalHTTP(server: gone, secret: secret(id)), device: Self.device,
                                  userId: gone.userId, token: secret(id).token)
@@ -369,7 +369,7 @@ final class ExternalStore {
     /// 媒体服务器：令牌被作废了（服务器那边登出、改过设置）拿存着的密码重新登录一次再来；这条线路不通就换一条再来
     func media<T: Sendable>(_ s: ExternalServer, _ body: @Sendable (EmbyClient) async throws -> T) async throws -> T {
         // 传进来的那份可能旧了：这会儿里换过线路
-        let s = server(s.id) ?? s
+        let s = s.kind == .plex ? await near(s) : server(s.id) ?? s
         do {
             let r = try await attempt(s, body)
             worked(s)
@@ -452,7 +452,11 @@ final class ExternalStore {
         }
         let job = Task {
             let r: (userId: String, token: String, policy: ExternalPolicy?)
-            do { r = try await ExternalCloud.shared.noting(.login, s.id) { try await c.signIn(username: s.username, password: password) } } catch let e as ExternalError {
+            do {
+                r = try await ExternalCloud.shared.noting(.login, s.id) { try await c.signIn(username: s.username, password: password) }
+                // 账户给的还是服务器刚说不认的那一个：再要也一样，歇一会儿
+                if s.kind == .plex, r.token == old { throw ExternalError.denied }
+            } catch let e as ExternalError {
                 if !Task.isCancelled, self.user == user, secret(s.id).password == password { rejected(s.id, e) }
                 throw e
             }
@@ -469,6 +473,7 @@ final class ExternalStore {
             fresh.userId = r.userId
             fresh.token = r.token
             fresh.policy = r.policy
+            if s.kind == .plex { trustImages() }          // 取图也用这个令牌
             return fresh
         }
         logins[s.id] = job
@@ -953,9 +958,11 @@ final class ExternalStore {
     /// 外接服务器上的海报：交给认得它、认得它证书的出口。每条线路都认：换线路以前画上的还写着原来的地址
     private func trustImages() {
         var now: [String: ExternalHTTP] = [:], list: [(base: String, http: ExternalHTTP)] = []
-        for l in servers.flatMap(\.routes) {
-            let key = "\(l.base) \(l.trusted ?? "")"
+        for (s, l) in servers.flatMap({ s in s.routes.map { (s, $0) } }) {
+            // Plex 的图要带令牌才给：换了令牌的重开一个
+            let token = s.kind == .plex ? secret(s.id).token : nil, key = "\(l.base) \(l.trusted ?? "") \(token.map(ExternalPath.hash) ?? "")"
             let h = now[key] ?? pictures[key] ?? ExternalHTTP(base: l.base, login: nil, trusted: l.trusted)
+            if s.kind == .plex, h.plex == nil { h.plex = PlexBridge(base: l.base, machine: s.serverId, user: s.userId, own: PlexIdentity.headers(Self.device, token: token)) }
             now[key] = h
             list.append((l.base, h))
         }

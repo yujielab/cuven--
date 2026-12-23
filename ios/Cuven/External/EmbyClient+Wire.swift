@@ -312,7 +312,7 @@ struct EmbyChapter: Decodable {
     /// 没写是哪一种的就是章节
     var chapter: ExternalChapter? {
         guard let t = ticks, t >= 0 else { return nil }
-        let kinds: [String: ExternalChapter.Kind] = ["IntroStart": .introStart, "IntroEnd": .introEnd, "CreditsStart": .credits]
+        let kinds: [String: ExternalChapter.Kind] = ["IntroStart": .introStart, "IntroEnd": .introEnd, "CreditsStart": .credits, "BreakStart": .adStart, "BreakEnd": .adEnd]
         return ExternalChapter(kind: marker.flatMap { kinds[$0] } ?? .chapter, start: Double(t) / 10_000_000, name: name)
     }
 }

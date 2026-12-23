@@ -123,7 +123,7 @@ extension ExternalStore {
 
     /// 在这个网络上用通了。第一条记下来；后来因为它不通才换过去的不盖掉它，好了还回去
     func worked(_ s: ExternalServer) {
-        guard s.lines != nil, let net = trips.net else { return }
+        guard s.kind != .plex, s.lines != nil, let net = trips.net else { return }
         let old = routes(s.id).best[net]
         guard old == nil || !s.routes.contains(where: { $0.base == old }) else { return }
         remember(s.id) { $0.best[net] = s.base }
@@ -181,7 +181,8 @@ extension ExternalStore {
             }
             return
         }
-        for s in servers where s.lines != nil && !needsHand(s.id) && rerouting[s.id] == nil {
+        // Plex 的线路由账户给，另有一套挑法（near）
+        for s in servers where s.kind != .plex && s.lines != nil && !needsHand(s.id) && rerouting[s.id] == nil {
             let r = routes(s.id)
             if let h = r.hand, h.net != net { remember(s.id) { $0.hand = nil } }
             if let a = trips.asked[s.id], a.net == net, Date().timeIntervalSince(a.at) < 300 { continue }

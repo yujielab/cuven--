@@ -329,7 +329,7 @@ extension EmbyClient {
     /// 转码那一份自己的会话编号写在它的地址里
     private static func session(_ u: URL?) -> String? {
         guard let u, let q = URLComponents(url: u, resolvingAgainstBaseURL: true)?.queryItems else { return nil }
-        return q.first { $0.name.lowercased() == "playsessionid" }?.value
+        return q.first { ["playsessionid", "x-plex-session-identifier"].contains($0.name.lowercased()) }?.value
     }
 }
 

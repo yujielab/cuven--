@@ -29,7 +29,7 @@ enum ServerNotice {
     /// 打开它的页面时看一眼，每台只说一次；没有那个入口的过三十天再问。added：刚加进来的，说过也再说。
     /// 上面正盖着别的（添加的那一页还没收起来、数据单子开着）：等它走了再说。放着片子就不说了
     static func check(_ id: String, added: Bool = false) {
-        guard let s = ExternalStore.shared.server(id), s.kind.isMediaServer, added || Date.now.timeIntervalSince1970 >= (quiet[id] ?? 0) else { return }
+        guard let s = ExternalStore.shared.server(id), s.kind.isMediaServer, s.kind.joinsCloud, added || Date.now.timeIntervalSince1970 >= (quiet[id] ?? 0) else { return }
         waiting?.cancel()
         waiting = Task {
             // 刚加进来时，数据单子排在前面（ExternalCloud.offer）

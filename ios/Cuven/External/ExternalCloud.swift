@@ -205,7 +205,7 @@ final class ExternalCloud {
     func offer() async {
         guard user != nil, isUnasked else { return }
         await look()
-        guard user != nil, checked, isUnasked, ExternalStore.shared.user == user, !ExternalStore.shared.servers.isEmpty else { return }
+        guard user != nil, checked, isUnasked, ExternalStore.shared.user == user, ExternalStore.shared.servers.contains(where: \.kind.joinsCloud) else { return }
         _ = await ask()
     }
 
@@ -341,7 +341,7 @@ final class ExternalCloud {
     @discardableResult
     private func stamp() -> Bool {
         guard agreed, ready, let user else { return false }
-        let store = ExternalStore.shared, now = CloudClock.now, before = marks, ids = Set(store.servers.map(\.id))
+        let store = ExternalStore.shared, now = CloudClock.now, before = marks, ids = Set(store.servers.filter(\.kind.joinsCloud).map(\.id))
         for id in listed.subtracting(ids) {
             state.removals[id] = max(now, (marks[id]?.at ?? 0) + 1)
             (marks[id], state.health[id], state.seen[id], health[id]) = (nil, nil, nil, nil)
@@ -349,7 +349,7 @@ final class ExternalCloud {
             state.looked?[id] = nil
             state.fresh?.remove(id)
         }
-        for s in store.servers {
+        for s in store.servers where s.kind.joinsCloud {
             let secret = ExternalVault.load(user, s.id) ?? ExternalSecret(), one = CloudServer(s, secret), content = one.mark
             state.removals[s.id] = nil
             // 换设备刚登录好的：换来的令牌是这台自己的，不用又交一遍。这当中人改过的照样交
@@ -535,7 +535,7 @@ final class ExternalCloud {
         guard ready else { return true }
         stamp()
         var clash = false
-        for s in ExternalStore.shared.servers.prefix(20) {
+        for s in ExternalStore.shared.servers.filter(\.kind.joinsCloud).prefix(20) {
             guard let m = marks[s.id], !m.sent, let secret = ExternalVault.load(uid, s.id), secret.stale != true else { continue }
             var one = CloudServer(s, secret, updated: m.at)
             // 等着的这会儿又改了：下一轮再交
@@ -788,7 +788,7 @@ final class ExternalCloud {
         func live() -> Bool { mine == epoch && user == uid && agreed }
         _ = await fetch(uid, live)
         guard live(), ready, NetworkAuto.shared.currentPath?.kind != .cellular else { return }
-        for s in ExternalStore.shared.servers where s.kind.isMediaServer && CloudServer(s, ExternalSecret()).lan == true {
+        for s in ExternalStore.shared.servers where s.kind.isMediaServer && s.kind.joinsCloud && CloudServer(s, ExternalSecret()).lan == true {
             guard let u = URL(string: s.base + "/System/Info/Public") else { continue }
             let http = ExternalHTTP(server: s, secret: ExternalSecret())
             let up = (try? await http.send(URLRequest(url: u, timeoutInterval: 3), limit: 1 << 16)) != nil
@@ -902,7 +902,7 @@ final class ExternalCloud {
 
     private func note(_ what: CloudEvent.What, on s: ExternalServer, since: Date, _ error: ExternalError? = nil, how: String? = nil, container: String? = nil,
                       video: String? = nil, audio: String? = nil) {
-        guard error != .cancelled else { return }
+        guard error != .cancelled, s.kind.joinsCloud else { return }
         // 云端说离线、被拦了，或者只在家里的那一台，这台设备刚连上：不算了
         if error == nil, let h = health[s.id]?.state, h == "down" || h == "blocked" { heard(s.id, up: true) }
         guard agreed, user != nil else { return }
@@ -994,8 +994,10 @@ final class ExternalCloud {
         guard now.0 != entries || now.1 != items else { return }
         let at = CloudClock.now
         if agreed {
-            for (k, e) in entries where now.0[k] == nil { state.tombs[k] = max(at, CloudClock.ms(e.updated)) }
-            for (k, i) in items where now.1[k] == nil { state.dropped[k] = max(at, CloudClock.ms(i.added)) }
+            for s in ExternalStore.shared.servers where !s.kind.joinsCloud { apart.insert(s.id) }
+            func ours(_ k: String) -> Bool { !apart.contains(ExternalPath.server(of: k) ?? "") }
+            for (k, e) in entries where now.0[k] == nil && ours(k) { state.tombs[k] = max(at, CloudClock.ms(e.updated)) }
+            for (k, i) in items where now.1[k] == nil && ours(k) { state.dropped[k] = max(at, CloudClock.ms(i.added)) }
             for k in now.0.keys where state.tombs[k] != nil { state.tombs[k] = nil }
             for k in now.1.keys where state.dropped[k] != nil { state.dropped[k] = nil }
             save()
@@ -1004,11 +1006,15 @@ final class ExternalCloud {
         if agreed { CloudSync.shared.touch(.external) }
     }
 
+    /// 不和云端往来的那几台（Plex）：上面的影片看完、拿掉了也不记
+    @ObservationIgnored private var apart = Set<String>()
+
     /// 自己拍的、音乐视频的名字哪儿都不发；还说不准是不是的（清单没读到）先不交
     private func shares(_ path: String, _ series: String?) -> Bool {
         // 朋友分享来的：那边只收得进电影和剧集，不是自己拍的
         if ExternalShare.shared.isGift(path) { return true }
         guard let (id, key) = ExternalPath.split(path), let s = ExternalStore.shared.servers.first(where: { $0.id == id }) else { return false }
+        guard s.kind.joinsCloud else { return false }
         if !s.kind.isMediaServer || series != nil || ExternalPath.tv(path) != nil { return true }
         guard let m = ExternalStore.shared.catalogs[id]?.movie(String(key.prefix { $0 != "~" })) else { return false }
         return m.clip != true

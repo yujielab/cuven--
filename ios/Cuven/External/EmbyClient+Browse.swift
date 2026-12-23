@@ -222,7 +222,7 @@ extension EmbyClient {
         guard !wanted.isEmpty else { return [] }
         let known = wanted.filter { $0.tmdb != nil }
         var out: [ExternalTitle] = []
-        if kind != .jellyfin, !known.isEmpty {
+        if kind == .emby, !known.isEmpty {
             for movies in [true, false] {
                 let ids = known.filter { $0.isMovie == movies }.compactMap(\.tmdb).prefix(100)
                 guard !ids.isEmpty else { continue }
@@ -233,15 +233,15 @@ extension EmbyClient {
                 }.flatMap { $0 }.filter { t in t.tmdb.map(ids.contains) ?? false }
             }
         }
-        // 只能按名字找的：Jellyfin，和没有编号的。每部、每个名字、每个库各一句，摊开来问：一样最多两个同时
-        let named = (kind == .jellyfin ? wanted : wanted.filter { $0.tmdb == nil }).prefix(4)
+        // 只能按名字找的：Jellyfin、Plex，和没有编号的。每部、每个名字、每个库各一句，摊开来问：一样最多两个同时
+        let named = (kind != .emby ? wanted : wanted.filter { $0.tmdb == nil }).prefix(4)
         let asks: [(ExternalWanted, String, String?)] = named.flatMap { w in Self.calls(w.names).flatMap { name in Self.places(roots, w.isMovie).map { (w, name, $0) } } }
         for l in try await two(asks, { w, name, root in
             try await self.list([("SearchTerm", name)] + Self.within(root), w.isMovie ? "Movie" : "Series", limit: 12, patient: false).titles.filter { w.isSame($0) }
         }) { out += l }
         var seen = Set<String>()
         out = out.filter { seen.insert($0.key).inserted }
-        guard full, kind == .jellyfin || !named.isEmpty else { return out }
+        guard full, kind != .emby || !named.isEmpty else { return out }
         // 上面搜来的是简要的：再按编号取一次全的
         let brief = Set(out.filter(\.isBrief).map(\.key))
         guard !brief.isEmpty else { return out }

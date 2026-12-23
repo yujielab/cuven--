@@ -90,7 +90,7 @@ final class ExternalShare {
     }
 
     func invites(_ s: Series, _ model: AppModel) -> Bool {
-        !s.isExternal || isGift(s.path) || store.server(ExternalPath.server(of: s.path))?.kind.isMediaServer == true || model.sources(of: s).contains { !$0.isExternal }
+        !s.isExternal || isGift(s.path) || store.server(ExternalPath.server(of: s.path)).map { $0.kind.isMediaServer && $0.kind.joinsCloud } == true || model.sources(of: s).contains { !$0.isExternal }
     }
 
     /// 这一部能不能分享出去：在自己的 Emby / Jellyfin 上，云端连得上那台服务器
@@ -100,7 +100,7 @@ final class ExternalShare {
 
     /// 家庭视频、音乐视频，光盘的文件夹和镜像不行；不知道是什么的也不行
     private func lends(_ path: String, series: String?) -> Bool {
-        guard let (id, key) = ExternalPath.split(path), let s = store.server(id), s.kind.isMediaServer, s.policy?.plays != false, store.hasOriginal(path) else { return false }
+        guard let (id, key) = ExternalPath.split(path), let s = store.server(id), s.kind.isMediaServer, s.kind.joinsCloud, s.policy?.plays != false, store.hasOriginal(path) else { return false }
         if let series { return ExternalPath.tv(series)?.server == id }
         let item = String(key.prefix { $0 != "~" })
         guard let m = store.catalogs[id]?.movie(item) ?? store.guests[ExternalPath.file(id, item)]?.movie else { return false }

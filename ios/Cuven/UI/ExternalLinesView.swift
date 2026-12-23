@@ -1,6 +1,6 @@
 import SwiftUI
 
-// 「登录信息」›「线路」：同一台 Emby / Jellyfin 的几个地址。点哪条用哪条，左滑删除；正在用的那条不能删。
+// 「登录信息」›「线路」：同一台 Emby / Jellyfin 的几个地址（Plex 的由账户给，不用人加）。点哪条用哪条，左滑删除；正在用的那条不能删。
 // 进来时各问一次要多久，只给人看。正在用的不通时按先后换（ExternalStore.reroute），换了网络换回那儿该用的（ExternalNet）；人在这里挑的先不动
 
 extension ExternalLine {
@@ -8,7 +8,9 @@ extension ExternalLine {
     var title: String { name ?? address }
 
     var address: String {
-        guard let u = URL(string: base), let h = u.host else { return base }
+        guard let u = URL(string: base), var h = u.host else { return base }
+        // 「192-168-1-10.<一串>.plex.direct」：写它指的 IP
+        if h.hasSuffix(".plex.direct") { h = PlexServer.host(base) }
         return u.port.map { "\(h):\($0)" } ?? h
     }
 }
@@ -67,20 +69,7 @@ struct ExternalLinesView: View {
                 }
                 .listRowBackground(Color.white.opacity(0.07))
             }
-            Section {
-                Button { typed = ""; typing = true } label: {
-                    HStack {
-                        Label(L("添加线路"), systemImage: "plus")
-                        Spacer(minLength: 8)
-                        if work != nil, wish?.name == nil { ProgressView().controlSize(.small) }
-                    }
-                    .contentShape(Rectangle())
-                }
-                .accessibilityIdentifier("server-line-add")
-            } footer: {
-                if !status.text.isEmpty { ProfileStatusLine(status: status) }
-            }
-            .listRowBackground(Color.white.opacity(0.07))
+            if s?.kind != .plex { adding }
         }
         .foregroundStyle(.white)
         .scrollContentBackground(.hidden)
@@ -110,6 +99,23 @@ struct ExternalLinesView: View {
             case .plain: Text(L("你的登录信息会以明文发送，经过的网络都可能看到它。"))
             }
         }
+    }
+
+    private var adding: some View {
+        Section {
+            Button { typed = ""; typing = true } label: {
+                HStack {
+                    Label(L("添加线路"), systemImage: "plus")
+                    Spacer(minLength: 8)
+                    if work != nil, wish?.name == nil { ProgressView().controlSize(.small) }
+                }
+                .contentShape(Rectangle())
+            }
+            .accessibilityIdentifier("server-line-add")
+        } footer: {
+            if !status.text.isEmpty { ProfileStatusLine(status: status) }
+        }
+        .listRowBackground(Color.white.opacity(0.07))
     }
 
     private var asks: String {

@@ -3,14 +3,14 @@ import Foundation
 import FoundationNetworking        // 只有 Linux 上测的时候要
 #endif
 
-/// 外接影片库：用户在「我的」里自己加的 WebDAV / Emby / Jellyfin 服务器，里面的电影和剧集并进片库。
+/// 外接影片库：用户在「我的」里自己加的 WebDAV / Emby / Jellyfin / Plex 服务器，里面的电影和剧集并进片库。
 /// 这个文件只有数据（只用 Foundation，Linux 上能单独编出来测）；连服务器的在 WebDAVClient / EmbyClient，
 /// 并进片库的在 ExternalStore，播放的在 ExternalPlayback。
 ///
 /// 口令只放钥匙串（ExternalVault），不进 UserDefaults、不进缓存、不进日志，也不同步。
 /// 外接的影片只在这台设备和用户自己的服务器之间走：地址、路径都不发给 Cuven 的服务器
 enum ExternalKind: String, Codable, CaseIterable, Sendable {
-    case webdav, emby, jellyfin
+    case webdav, emby, jellyfin, plex
 
     /// 产品名，两种语言一样
     var title: String {
@@ -18,11 +18,18 @@ enum ExternalKind: String, Codable, CaseIterable, Sendable {
         case .webdav: return "WebDAV"
         case .emby: return "Emby"
         case .jellyfin: return "Jellyfin"
+        case .plex: return "Plex"
         }
     }
 
     /// Emby 和 Jellyfin 的接口同出一源：有账户、有现成的资料、能在服务器上转码
     var isMediaServer: Bool { self != .webdav }
+
+    /// 能不能和 Cuven Max Cloud 有往来（存一份、看在不在线、快速添加、分享给朋友）。Plex 的使用条款不许替别人用它，外面看又要账户的订阅：都不碰
+    var joinsCloud: Bool { self != .plex }
+
+    /// 能不能记「收藏」：Plex 没有
+    var hasFavorites: Bool { self != .plex }
 }
 
 /// 要收进来的一个媒体库（Emby / Jellyfin）或一个文件夹（WebDAV）
@@ -465,6 +472,10 @@ enum ExternalError: Error, Equatable, Sendable {
     case moved(String)
     /// 朋友分享来的影片，对方停止分享了（expired：只是过了有效期）
     case lent(expired: Bool)
+    /// Plex：不在家里时，服务器的主人和看的人都没有相应的订阅
+    case away
+    /// 服务器的主人把这一次播放停掉了（带着给人看的那句话）
+    case ended(String)
     case cancelled
 
     /// 写进诊断记录的：只有是哪一种，没有地址、没有服务器的原话
@@ -490,6 +501,8 @@ enum ExternalError: Error, Equatable, Sendable {
         case .noDownload: return "download refused"
         case .limited: return "stream limit"
         case .noStream: return "no stream"
+        case .away: return "remote playback refused"
+        case .ended: return "ended by the owner"
         case .cancelled: return "cancelled"
         }
     }
