@@ -258,7 +258,7 @@ extension EmbyClient {
     private func file(_ s: EmbySource, item: String, key: String, first: Bool, label: String, year: Int?) -> ExternalFile? {
         guard first || s.id != nil else { return nil }
         return ExternalFile(key: first ? key : "\(key)~\(s.id ?? "")", name: EmbyNaming.file(s, label: label, year: year), size: Self.size(s),
-                            container: EmbyNaming.container(s), item: s.item ?? (first ? key : item), source: s.id)
+                            container: EmbyNaming.container(s), item: s.item ?? (first ? key : item), source: s.id, disc: s.isDisc ? true : nil)
     }
 
     /// .strm 的大小 Jellyfin 报的是那个小文本文件的

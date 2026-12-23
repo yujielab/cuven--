@@ -63,6 +63,9 @@ ${cut(link, 'enum DeepLink {')}`;
     PrecacheNotice.ready(id: "abc", title: "片子")
     url = await open(UNUserNotificationCenter.log.last)
     same(url.flatMap { DeepLink.parse($0) }, Optional(DeepLink.Target(tmdbID: nil, pathID: "abc")), "「现已可供观看」：打开预先缓存的那一部")
+    PrecacheNotice.ready(id: "abc", title: "剧", whole: true, series: "ext:nas/tv/剧/1")
+    url = await open(UNUserNotificationCenter.log.last)
+    ok(url == DeepLink.series(path: "ext:nas/tv/剧/1") && UNUserNotificationCenter.log.last?.content.body == "已下载", "下载好的一集：打开那一季")
     let film = NewTitles.Item(src: "movie", id: 550, season: 0, title: "搏击俱乐部", added: ""), show = NewTitles.Item(src: "tv", id: 1399, season: 3, title: "剧", added: "")
     NewTitles.post("一部", of: [film])
     url = await open(UNUserNotificationCenter.log.last)
@@ -103,7 +106,7 @@ final class UNUserNotificationCenter {
 @MainActor final class AppNav { static let shared = AppNav(); var notice: URL? }
 ${cut(pre, 'final class PrecacheNoticePresenter')}
 enum PrecacheNotice {
-${cut(pre, 'static func ready(id: String, title: String)')}
+${cut(pre, 'static func ready(id: String, title: String')}
 }
 enum RequestNotice {
 ${cut(req, 'static func post(id: Int, body: String')}

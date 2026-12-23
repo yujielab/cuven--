@@ -59,7 +59,7 @@ final class ExternalStore {
 
     private nonisolated static let syncFile = "external-sync.json"
     private nonisolated static func catalogFile(_ id: String) -> String { "external-\(id).json" }
-    private static func listKey(_ user: String) -> String { "cuven.external.servers.\(user)" }
+    private nonisolated static func listKey(_ user: String) -> String { "cuven.external.servers.\(user)" }
     private nonisolated static let ownerKey = "cuven.external.owner"
 
     /// 片库里那几部外接的是谁的。存在 UserDefaults 里：片库从本机读回来时（AppModel.restore）比这里早，得马上查得到
@@ -76,6 +76,12 @@ final class ExternalStore {
         d.set(install, forKey: key)
         return ExternalDevice(name: UIDevice.current.name, id: ExternalPath.hash("\(install)|\(owner)"),
                               version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1")
+    }
+
+    /// 后台下载的回调（不在主线程上）问：这台主机的这张自签证书，用户点过「信任」没有。那时名单不一定读进来了，直接看存着的
+    nonisolated static func trusts(_ host: String, _ mark: String) -> Bool {
+        guard let d = UserDefaults.standard.data(forKey: listKey(owner)), let l = try? JSONDecoder().decode([ExternalServer].self, from: d) else { return false }
+        return l.contains { $0.trusted == mark && URL(string: $0.base)?.host?.lowercased() == host.lowercased() }
     }
 
     // MARK: 开始、停
@@ -123,6 +129,7 @@ final class ExternalStore {
         guard !servers.isEmpty else {
             ready = true
             model?.setShelf(ExternalShelf())
+            review()
             return
         }
         let ids = servers.map(\.id)
@@ -361,7 +368,7 @@ final class ExternalStore {
 
     private func shelve() async {
         // 存着的还没读进来：这时候算出来的是空的，片库里会先少一截
-        guard ready else { return }
+        guard ready, model != nil else { return }
         if building { buildAgain = true; return }
         building = true
         defer { building = false }
@@ -374,6 +381,7 @@ final class ExternalStore {
             shelf.owner = uid ?? ""
             if !buildAgain { model?.setShelf(shelf) }
         } while buildAgain
+        review()
     }
 
     // MARK: 问资料
@@ -483,6 +491,7 @@ final class ExternalStore {
         do {
             let list = try await media(f.server) { try await $0.episodes(show: f.show, season: f.season) }
             seasons[seriesPath] = (Date(), list)
+            review()
             return list
         } catch {
             // 这会儿连不上：刚才取过的先用着
@@ -491,9 +500,18 @@ final class ExternalStore {
         }
     }
 
-    /// 换成分集列表认得的样子（APIClient.episodes 遇到外接的路径走这里）
+    /// 换成分集列表认得的样子（APIClient.episodes 遇到外接的路径走这里）。
+    /// 有下载好的：服务器连不上、半天没有回应，就先列它们（接着等，读到了下次用得上）
     func episodeFiles(_ seriesPath: String) async throws -> [EpisodeFile] {
-        let list = try await episodes(seriesPath)
+        let kept = Precache.shared.episodes(of: seriesPath)
+        let list: [ExternalEpisode]
+        if kept.isEmpty {
+            list = try await episodes(seriesPath)
+        } else {
+            let job = Task { try await self.episodes(seriesPath) }
+            guard let got = try? await Self.first(job, within: 8) else { return kept }
+            list = got
+        }
         guard let server = ExternalPath.server(of: seriesPath) else { return [] }
         // 一个文件里有两集的只列一次：列表按路径认
         var seen = Set<String>()
@@ -536,6 +554,7 @@ final class ExternalStore {
         return Opened(http: http(s), file: f, stream: stream, client: client(s))
     }
 
+    /// 清单里的那一份。Emby / Jellyfin 的分集不在清单里
     private func webdavFile(_ id: String, _ key: String) -> ExternalFile? {
         if files[id] == nil, let c = catalogs[id] {
             var all: [String: ExternalFile] = [:]
@@ -546,11 +565,86 @@ final class ExternalStore {
         return files[id]?[key]
     }
 
+    // MARK: 下载
+
+    /// 有没有一份能整份取走的原文件（给不给「下载」）：光盘的文件夹、镜像没有。清单里没有它的说不准，先当有
+    func hasOriginal(_ path: String) -> Bool {
+        guard let (id, key) = ExternalPath.split(path), let f = webdavFile(id, key) else { return true }
+        return f.disc != true && f.container != "iso"
+    }
+
+    /// 下载要的：这份文件现在什么样、从哪儿取（Precache 排队时叫）。was、doubt 见 ExternalSource.find
+    func locate(_ path: String, name: String, was: ExternalCopy?, doubt: Bool) async throws -> ExternalSource {
+        // 系统为后台下载叫醒 App 时界面还没起来（attach 没走到）：名单自己读
+        if model == nil, user == nil, !Self.owner.isEmpty, !DemoData.enabled { open(Self.owner) }
+        await waitReady()
+        // 没登录、WebDAV 的清单还没读到：说不准，过一会儿再问
+        guard user != nil, let id = ExternalPath.server(of: path) else { throw ExternalError.unreachable }
+        if let s = servers.first(where: { $0.id == id }), !s.kind.isMediaServer, catalogs[id] == nil { throw ExternalError.unreachable }
+        let o = try await open(path, name: name)
+        return try await ExternalSource.find(o.stream, http: o.http, was: was, doubt: doubt)
+    }
+
+    /// 下载好的那一份：从本机放，不问服务器（服务器还在名单里的，进度照样报给它）。没下完、缺了文件的是 nil
+    func kept(_ path: String) async -> Opened? {
+        guard let dir = Precache.shared.folder(of: path) else { return nil }
+        let film = await Task.detached(priority: .userInitiated) { ExternalCopy.load(in: dir).flatMap { $0.isWhole(in: dir) ? $0 : nil } }.value
+        guard let film, let (id, key) = ExternalPath.split(path) else { return nil }
+        let s = servers.first { $0.id == id }
+        return Opened(http: s.map { http($0) } ?? ExternalHTTP(base: "", login: nil, trusted: nil),
+                      file: ExternalFile(key: key, name: "", size: film.size, container: film.container, modified: film.version),
+                      stream: film.stream(in: dir), client: s.flatMap { $0.kind.isMediaServer ? client($0) : nil })
+    }
+
+    /// 下载了的，那台服务器上还有没有：没有了的记下来（Precache.orphans），照样放得了、删得掉
+    private func review() { Precache.shared.review(servers: Set(servers.map(\.id))) { self.isGone($0, of: $1) } }
+
+    /// nil = 说不准（清单还没读到、没收全，这一季还没点开过），照原来的
+    private func isGone(_ path: String, of series: String?) -> Bool? {
+        guard let (id, key) = ExternalPath.split(path), let s = servers.first(where: { $0.id == id }), let c = catalogs[id] else { return nil }
+        let there: Bool?
+        if !s.kind.isMediaServer {
+            there = webdavFile(id, key) != nil
+        } else if let series {
+            there = find(series) == nil ? false : seasons[series].map { $0.list.contains { $0.file.key == key } }
+        } else {
+            there = c.movies.contains { $0.files.contains { $0.key == key } }
+        }
+        return there == false && c.truncated ? nil : there.map { !$0 }
+    }
+
+    /// 等它，最多这么多秒；到点还没好是 nil，那件事接着做
+    private static func first<T: Sendable>(_ job: Task<T, Error>, within seconds: Double) async throws -> T? {
+        let (results, out) = AsyncStream.makeStream(of: Result<T, Error>?.self)
+        Task { out.yield(await job.result) }
+        Task {
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1e9))
+            out.yield(nil)
+        }
+        for await r in results { return try r?.get() }
+        return nil
+    }
+
     // MARK: 图
 
     /// 自签证书的服务器上的海报：图片管线用系统的规矩取不到，交给认得那张证书的出口
     private func trustImages() {
         ExternalImageTrust.set(servers.filter { $0.trusted != nil }.map { (base: $0.base, http: http($0)) })
+    }
+}
+
+extension EpisodeFile {
+    var isExternal: Bool { ExternalPath.isExternal(path) }
+}
+
+extension Precache {
+    /// 下载好了的外接影片放在哪个目录；没下、没下完的是 nil
+    func folder(of path: String) -> URL? { item(path: path).flatMap { $0.isWhole ? PrecacheFiles.dir($0.id) : nil } }
+
+    /// 这一季里下载好了的
+    func episodes(of series: String) -> [EpisodeFile] {
+        items.values.filter { $0.series == series && $0.isWhole }.sorted { ($0.episode ?? 0) < ($1.episode ?? 0) }
+            .map { EpisodeFile(ep: $0.episode, path: $0.path, name: $0.name, size: $0.size) }
     }
 }
 

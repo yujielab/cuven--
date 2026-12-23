@@ -8,7 +8,7 @@ import SwiftUI
 //   它下好了换还在下的那一部；不写还有几部（docs/ios-design.md 原则 9）；
 // · 整条什么时候在：刚开始、停下了、出了岔子、下好了、点了它，各展开几秒；停在这一部自己的详情页、头部还没滚走时一直是整条（那儿顶上是空的）。
 //   别的时候收成一小颗（海报 + 一圈进度）：下一部片要好一阵，整条一直压在顶上会挡住各页的标题、搜索框和按钮。点它再展开；
-// · 点整条打开那一部的详情页；往上一划收走，这一次下载不再出来，直到下好了、下不下去了、停了又继续；
+// · 点整条打开那一部的详情页（外接剧集的一集是那一季的）；往上一划收走，这一次下载不再出来，直到下好了、下不下去了、停了又继续；
 // · 摆在哪：iPhone Duo「侧边一列」的形态顶上没有返回键，贴着上沿、在内容那一块居中（不压状态栏那一列）；
 //   别的形态在导航栏那一行下面（不盖返回、下载；iPad 是在顶上的标签栏下面）。整屏的页面（短剧、小组件）和直播看台页不出；
 // · 在标签页上面、登录层下面（NavShell）；播放器、弹层、全屏盖上来的页面自然盖住它；
@@ -27,13 +27,15 @@ struct DownloadPillPlan {
         var title: String?
         var phase: Precache.Phase
         var used: Double
+        /// 外接剧集的一集：是哪一季的（路径）。海报、点开的是那一季
+        var series: String?
 
         var running: Bool { phase == .preparing || phase == .queued || phase == .downloading }
 
         /// 是不是这一页（详情页的路径）上的那一部
         func isAt(_ page: String?) -> Bool {
             guard let page else { return false }
-            return path == page || now == page
+            return path == page || now == page || series == page
         }
     }
 
@@ -131,7 +133,7 @@ final class DownloadPill {
     static func rows() -> [String: DownloadPillPlan.Row] {
         var out: [String: DownloadPillPlan.Row] = [:]
         for it in Precache.shared.items.values where it.isFull && it.gone != true {
-            out[it.id] = DownloadPillPlan.Row(id: it.id, path: it.path, now: it.now, name: it.name, title: it.title, phase: it.phase, used: it.used)
+            out[it.id] = DownloadPillPlan.Row(id: it.id, path: it.path, now: it.now, name: it.name, title: it.title, phase: it.phase, used: it.used, series: it.series)
         }
         return out
     }
@@ -381,7 +383,7 @@ private struct DownloadPillView: View {
         // 整条的宽减去两头：海报那边 20 + 32 + 12，圆钮那边 10 + 44 + 10
         let middle = max(80, width - 128)
         return HStack(spacing: 0) {
-            DSThumb(url: video.flatMap { model.thumbArt($0) }, width: expanded ? 32 : 20)
+            DSThumb(url: poster(video), width: expanded ? 32 : 20)
                 .padding(.leading, expanded ? 20 : 12)
             VStack(alignment: .leading, spacing: 4) {
                 LogoImage(url: video.flatMap { model.logoArt($0) }, height: status == nil ? 32 : 24, alignment: .leading,
@@ -401,6 +403,11 @@ private struct DownloadPillView: View {
             .opacity(expanded ? 1 : 0)
             .padding(.leading, expanded ? 12 : 0)
         }
+    }
+
+    private func poster(_ video: Video?) -> URL? {
+        if let video { return model.thumbArt(video) }
+        return row.series.flatMap { model.seriesMetas[$0] }.flatMap { TMDBImage.url($0.poster ?? $0.posterClean, "w185") }
     }
 
     /// 右边：整条时是一颗圆钮，收小时只剩那一圈
@@ -450,9 +457,10 @@ private struct DownloadPillView: View {
 
     /// 打开这一部的详情页（和点通知同一条路：切到主页那一栈）；已经停在它上面就不动
     private func openPage(_ video: Video?) {
-        guard let video, !DownloadPill.shared.onItsPage else { return }
+        guard let link = row.series.map({ DeepLink.series(path: $0) }) ?? video.map({ DeepLink.movie(path: $0.path, tmdbID: nil) }),
+              !DownloadPill.shared.onItsPage else { return }
         Haptics.light()
-        AppNav.shared.notice = DeepLink.movie(path: video.path, tmdbID: nil)
+        AppNav.shared.notice = link
     }
 
     private var swipe: some Gesture {

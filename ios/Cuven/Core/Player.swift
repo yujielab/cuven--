@@ -773,11 +773,12 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     /// 外接影片：从用户自己的服务器读，经本机代理放（External/ExternalPlayback.swift）。不签名、不问片库服务、不走加速线路
     private func externalSource(_ req: PlayRequest) async throws -> Source {
         // 第二次恢复起从头重开：连接坏了、地址过期了都在这里换掉
-        let r = try await ExternalPlayback.shared.open(req.path, name: req.name, convert: serverConvert, fresh: recoverAttempts > 1)
+        let r = try await ExternalPlayback.shared.open(req.path, name: req.name, convert: serverConvert, fresh: recoverAttempts > 1, local: !bypassPrecache)
         PlayerLoadingOverlay.shared.stage(.source)
-        plog("source external\(r.converted ? ", converted by the server" : r.isHLS ? ", repackaged" : "")")
+        plog("source external\(r.local ? ", downloaded" : "")\(r.converted ? ", converted by the server" : r.isHLS ? ", repackaged" : "")")
         var s = Source(url: r.url, base: APIClient.base, viaPass: false, isHLS: r.isHLS, video: r.video)
         s.external = true
+        s.precached = r.local
         s.converted = r.converted
         // 取的这会儿关掉了的（beganPath 没了）：不开那个监听
         if beganPath == req.path, wantsLAN(now: false), let u = await AirPlayServer.shared.start()?.url(r.url) {
@@ -2322,9 +2323,9 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     }
 
     /// 用户要求：看完以后，这一部有预处理数据（弱网预先缓存、下载）就问要不要移除，腾出空间。
-    /// 等播放器收起来再问；「保留」什么都不动
+    /// 等播放器收起来再问；「保留」什么都不动。片库里没有了的不问：删了就再也看不到了
     private func askRemovePrecache(path: String, title: String) {
-        guard let it = Precache.shared.item(path: path), it.bytes > 0 else { return }
+        guard let it = Precache.shared.item(path: path), it.bytes > 0, it.gone != true else { return }
         let size = ByteCountFormatter.string(fromByteCount: it.bytes, countStyle: .file)
         plog("ask to remove precache")
         Task { @MainActor [weak self] in

@@ -10,7 +10,7 @@ const hash = (alg, s) => crypto.createHash(/^sha-?256/i.test(alg) ? 'sha256' : '
 export class Dav {
   /**
    * files：{ '电影/沙丘.mkv': 本机的路径 }（样片很小，清单里报大一点，不然当成预告片跳过了）；auth：none / basic / digest；alg：MD5、SHA-256；rotate：一道题答几次就换；
-   * cdn：文件跳到别的主机，uses：一条直链能用几次；cut：每个回应传这么多字节就断；ranges = false：不认 Range；tls：{ key, cert } 就用 https
+   * cdn：文件跳到别的主机，uses：一条直链能用几次；cut：每个回应传这么多字节就断；ranges = false：不认 Range；tls：{ key, cert } 就用 https；tag：文件的 ETag（换了一份就换一个）
    */
   constructor(files, o = {}) {
     Object.assign(this, { files, prefix: '/dav', auth: 'basic', user: '用户', pass: 'p:ä "密码"', alg: 'MD5', rotate: 5, uses: 4, ranges: true }, o);
@@ -51,7 +51,7 @@ export class Dav {
   }
 
   note(q, side) {
-    const h = q.headers.authorization, e = { side, method: q.method, url: q.url, auth: h?.split(' ')[0], cookie: q.headers.cookie, range: q.headers.range };
+    const h = q.headers.authorization, e = { side, method: q.method, url: q.url, auth: h?.split(' ')[0], cookie: q.headers.cookie, token: q.headers['x-emby-token'], range: q.headers.range };
     this.log.push(e);
     return e;
   }
@@ -100,7 +100,7 @@ export class Dav {
     const a = m ? +m[1] : 0, b = m && m[2] ? Math.min(+m[2], size - 1) : size - 1;
     if (a >= size) { e.code = 416; r.writeHead(416, { 'Content-Range': `bytes */${size}` }); return r.end(); }
     e.code = m ? 206 : 200;
-    r.writeHead(e.code, { 'Content-Type': 'application/octet-stream', 'Content-Length': b - a + 1, ...(m ? { 'Content-Range': `bytes ${a}-${b}/${size}` } : {}) });
+    r.writeHead(e.code, { 'Content-Type': 'application/octet-stream', 'Content-Length': b - a + 1, ...(this.tag ? { ETag: `"${this.tag}"` } : {}), ...(m ? { 'Content-Range': `bytes ${a}-${b}/${size}` } : {}) });
     if (q.method === 'HEAD') return r.end();
     const to = this.cut ? Math.min(b, a + this.cut - 1) : b, s = fs.createReadStream(f, { start: a, end: to });
     this.open.add(e);

@@ -3,13 +3,15 @@ import Foundation
 import FoundationNetworking        // 只有 Linux 上测的时候要
 #endif
 
-/// 用户服务器上的一份影片文件：按 Range 读。
+/// 用户服务器上的一份影片文件：按 Range 读。下载在本机的那一份也从这里读（地址是它的清单），一样地用，不碰服务器。
 /// 有的服务器把文件跳到网盘直链上（Alist、带 302 的 Emby）：直链记几分钟，后面几次直接去那儿取，不用每次先问一遍；
 /// 直链过期了再从头问
 final class ExternalFileReader: RemuxSource, @unchecked Sendable {
     let http: ExternalHTTP
     let url: URL
     private let headers: [String: String]
+    /// 下载在本机的那一份
+    private let copy: ExternalCopy?
     private let lock = NSLock()
     private var total: Int64 = 0
     /// 文件开头那一截：打开时就读回来了（顺便知道文件多大），认格式、建索引都从它开始
@@ -21,13 +23,21 @@ final class ExternalFileReader: RemuxSource, @unchecked Sendable {
 
     var size: Int64 { lock.lock(); defer { lock.unlock() }; return total }
 
-    private init(http: ExternalHTTP, url: URL, headers: [String: String]) {
+    private init(http: ExternalHTTP, url: URL, headers: [String: String], copy: ExternalCopy? = nil) {
         self.http = http
         self.url = url
         self.headers = headers
+        self.copy = copy
     }
 
+    /// url 是本机的文件时，它是下载好的那一份的清单（film.json）
     static func open(http: ExternalHTTP, url: URL, headers: [String: String]) async throws -> ExternalFileReader {
+        if url.isFileURL {
+            guard let c = ExternalCopy.load(in: url.deletingLastPathComponent()) else { throw ExternalError.notFound }
+            let r = ExternalFileReader(http: http, url: url, headers: [:], copy: c)
+            r.settle(try c.read(0..<headSize, in: r.folder), c.size)
+            return r
+        }
         let r = ExternalFileReader(http: http, url: url, headers: headers)
         let (body, whole) = try await r.request(0..<headSize)
         var d = Data()
@@ -42,12 +52,15 @@ final class ExternalFileReader: RemuxSource, @unchecked Sendable {
 
     private func settle(_ d: Data, _ n: Int64) { lock.lock(); head = d; total = n; lock.unlock() }
 
+    private var folder: URL { url.deletingLastPathComponent() }
+
     // MARK: 随机读（索引、字幕）
 
     func read(_ range: Range<Int64>) async throws -> Data {
         let to = min(range.upperBound, size), from = max(0, range.lowerBound)
         guard from < to else { return Data() }
         if to <= Int64(head.count) { return head.subdata(in: Int(from)..<Int(to)) }
+        if let copy { return try copy.read(from..<to, in: folder) }
         var out = Data(), failures = 0
         out.reserveCapacity(Int(to - from))
         while true {
@@ -71,7 +84,12 @@ final class ExternalFileReader: RemuxSource, @unchecked Sendable {
 
     /// 从某个位置起一直往下读到 upperBound（不给就到文件尾）
     func open(from: Int64, to: Int64? = nil) async throws -> ExternalBody {
-        try await request(from..<(to ?? .max)).0
+        if let copy {
+            let end = min(to ?? copy.size, copy.size)
+            guard from < end else { throw ExternalError.server(416) }
+            return ExternalBody(copy, in: folder, from..<end)
+        }
+        return try await request(from..<(to ?? .max)).0
     }
 
     // MARK: 发请求

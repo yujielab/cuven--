@@ -82,9 +82,7 @@ actor Driver {
             return ["episodes": json(try await client(d).episodes(show: show, season: season))]
         case "open":
             guard let d = draft else { throw Bad(what: "sign in first") }
-            let f = try JSONDecoder().decode(ExternalFile.self, from: JSONSerialization.data(withJSONObject: c["file"] ?? [:]))
-            let stream = d.server.kind.isMediaServer ? try await client(d).stream(f) : WebDAVClient(base: d.server.base, transport: d.http).stream(f)
-            return try await play(stream, files: !d.server.kind.isMediaServer, http: d.http, convert: c["convert"] as? Bool ?? false, transcoding: c["transcoding"] as? Bool ?? false)
+            return try await play(try await original(c, d), files: !d.server.kind.isMediaServer, http: d.http, convert: c["convert"] as? Bool ?? false, transcoding: c["transcoding"] as? Bool ?? false)
         case "raw":
             // 直接给一个地址：不经过哪台服务器的清单
             let u = s("url")
@@ -98,6 +96,21 @@ actor Driver {
                 stream.subtitles.append(ExternalStreamSubtitle(url: URL(string: x["url"]!)!, ext: x["ext"]!, lang: x["lang"], name: x["name"]))
             }
             return try await play(stream, files: true, http: http, convert: false, transcoding: c["transcoding"] as? Bool ?? false)
+        case "keep":
+            guard let d = draft else { throw Bad(what: "sign in first") }
+            var stream = try await original(c, d)
+            // 像 Emby 那样，令牌另有一个头
+            for (k, v) in c["headers"] as? [String: String] ?? [:] { stream.headers[k] = v; stream.access[k] = v }
+            return try await keep(stream, http: d.http, dir: URL(fileURLWithPath: s("dir")), piece: Int64(c["piece"] as? Int ?? 0), limit: c["limit"] as? Int ?? .max)
+        case "alike":
+            guard let d = draft else { throw Bad(what: "sign in first") }
+            return ["different": try await different(try await original(c, d), d.http, URL(fileURLWithPath: s("dir")))]
+        case "kept":
+            // 和 App 里那台服务器已经移除了的时候一样：手上没有地址，也没有口令
+            let dir = URL(fileURLWithPath: s("dir"))
+            guard let film = ExternalCopy.load(in: dir), film.isWhole(in: dir) else { throw Bad(what: "not whole") }
+            let stream = film.stream(in: dir)
+            return try await play(stream, files: stream.item == nil, http: ExternalHTTP(base: "", login: nil, trusted: nil), convert: false, transcoding: false)
         case "report":
             guard let d = draft, let o = open[s("token")], let stream = o.stream else { throw Bad(what: "open first") }
             let e: EmbyClient.PlaybackEvent = s("event") == "started" ? .started : s("event") == "progress" ? .progress : .stopped
@@ -121,6 +134,68 @@ actor Driver {
         default:
             throw Bad(what: "unknown op")
         }
+    }
+
+    private func original(_ c: [String: Any], _ d: ExternalConnect.Draft) async throws -> ExternalStream {
+        let f = try JSONDecoder().decode(ExternalFile.self, from: JSONSerialization.data(withJSONObject: c["file"] ?? [:]))
+        return d.server.kind.isMediaServer ? try await client(d).stream(f) : WebDAVClient(base: d.server.base, transport: d.http).stream(f)
+    }
+
+    /// 下到本机：地址问 ExternalSource，一截一截照 ExternalCopy.check 收，不收的重新问地址 —— Precache 就是这么做的。
+    /// 取的时候用一个普通的会话：和系统的后台会话一样，碰上跳转自己跟过去
+    private func keep(_ stream: ExternalStream, http: ExternalHTTP, dir: URL, piece: Int64, limit: Int) async throws -> [String: Any] {
+        let fm = FileManager.default, plain = URLSession(configuration: .default)
+        var said: [String] = [], got = 0, finds = 0
+        while finds < 40 {
+            let from = try await ExternalSource.find(stream, http: http, was: ExternalCopy.load(in: dir), piece: piece), film = from.film
+            finds += 1
+            try fm.createDirectory(at: dir.appendingPathComponent(film.version), withIntermediateDirectories: true)
+            guard film.save(in: dir) else { throw Bad(what: "can't save") }
+            var good = true
+            for p in film.pieces where good && got < limit && !film.has(p, in: dir) {
+                let (d, r) = try await plain.data(for: from.request(p.from..<p.to)), h = r as! HTTPURLResponse
+                let v = film.check(p, status: h.statusCode, bytes: Int64(d.count)) { h.value(forHTTPHeaderField: $0) }
+                good = v == .ok
+                if good { try d.write(to: dir.appendingPathComponent(p.rel)); got += 1 } else { said.append("\(h.statusCode) \(v)") }
+            }
+            guard good else { continue }
+            for t in film.subtitles {
+                guard let d = await from.text(t.file) else { continue }
+                try fm.createDirectory(at: dir.appendingPathComponent(t.file).deletingLastPathComponent(), withIntermediateDirectories: true)
+                try d.write(to: dir.appendingPathComponent(t.file))
+            }
+            return ["version": film.version, "pieces": film.pieces.count, "got": got, "finds": finds, "said": said, "away": from.away, "whole": film.isWhole(in: dir)]
+        }
+        throw Bad(what: "gave up: \(said)")
+    }
+
+    /// 同一份文件，从服务器读和从本机读，哪几处不一样：大小、随便一段、跨几截的、过了文件尾的、顺着读到底
+    private func different(_ stream: ExternalStream, _ http: ExternalHTTP, _ dir: URL) async throws -> [String] {
+        let film = ExternalCopy.load(in: dir)!
+        let there = try await ExternalFileReader.open(http: http, url: stream.url!, headers: stream.headers)
+        let here = try await ExternalFileReader.open(http: ExternalHTTP(base: "", login: nil, trusted: nil), url: film.stream(in: dir).url!, headers: [:])
+        var out = there.size == here.size ? [] : ["size \(there.size) \(here.size)"]
+        func collect(_ f: ExternalFileReader, _ from: Int64, _ to: Int64?) async -> (Data, String) {
+            var d = Data()
+            do {
+                let b = try await f.open(from: from, to: to)
+                if ExternalFileReader.contentRange(b.response)?.start != from { return (d, "wrong start") }
+                while let c = try await b.next() { d.append(c) }
+                return (d, "")
+            } catch { return (d, "\(error)") }
+        }
+        let n = there.size, p = film.piece
+        var ranges: [Range<Int64>] = [0..<16, 0..<1, p - 3..<p + 3, p..<p * 2, p * 2 - 1..<p * 2, 10..<p * 3 + 7, n - 9..<n, n - 5..<n + 900, n..<n + 4, 600_000..<600_000, -4..<9]
+        for _ in 0..<12 { let a = Int64.random(in: 0..<n); ranges.append(a..<a + Int64.random(in: 1..<2_000_000)) }
+        for r in ranges {
+            if try await there.read(r) != here.read(r) { out.append("read \(r)") }
+            guard r.lowerBound >= 0, !r.isEmpty else { continue }
+            let a = await collect(there, r.lowerBound, r.upperBound), b = await collect(here, r.lowerBound, r.upperBound)
+            if a != b { out.append("open \(r): \(a.0.count) \(a.1) / \(b.0.count) \(b.1)") }
+        }
+        let a = await collect(there, 0, nil), b = await collect(here, 0, nil)
+        if a != b || Int64(b.0.count) != n { out.append("whole: \(a.0.count) \(a.1) / \(b.0.count) \(b.1)") }
+        return out
     }
 
     private func play(_ stream: ExternalStream, files: Bool, http: ExternalHTTP, convert: Bool, transcoding: Bool) async throws -> [String: Any] {

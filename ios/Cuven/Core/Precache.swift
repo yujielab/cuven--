@@ -24,6 +24,8 @@ import UserNotifications
 //   退到后台时先只把到 25% 的那一截排给系统：系统下完这一批就叫醒 App，通知按时发出去，再排后面的；
 // · 详情页的「下载」（用户要求「下载指的是预先缓存 100%」）是同一套：整部从头到尾都下（不受一半的上限、不按续播位置裁掉前面），
 //   不算在「最多 3 部」里、不会被挤掉，播放时也不删看过的；空间要放得下整部（文件大小 + 留着的那一截）；
+// · 外接影片（用户自己的服务器上的）只有「下载」，没有预先缓存：没有分段，下的是原文件，切成几十 MB 一截、一截一个后台任务（ExternalCopy）；
+//   排队、重试、空间、后台都是这一套。从哪儿取由 ExternalStore 说，口令不存在这里；放的时候不走 PrecacheServer 的 /c/，走 ExternalPlayback；
 // · 演示数据（UI 测试）时不下。
 
 /// 「预先缓存」开关（账户页「网络」那一组；用户要求 2026-12-16「在设置中加一个 预先缓存开关 允许用户关闭自动下载」），默认开着。
@@ -253,7 +255,12 @@ final class Precache {
         var now: String?
         /// 哪一页上都找不到它了：片库里没有这一部了，或者现在的那一份自己也下了（relink）。列在账户页（orphans）
         var gone: Bool?
+        /// 外接剧集的一集：是哪一季的（路径）、第几集。连不上服务器时分集列表靠它
+        var series: String?
+        var episode: Int?
 
+        /// 用户自己的服务器上的
+        var isExternal: Bool { ExternalPath.isExternal(path) }
         var isFull: Bool { full == true }
         /// 整部的、下齐了
         var isWhole: Bool { isFull && phase == .done }
@@ -263,8 +270,8 @@ final class Precache {
             if isFull { return phase == .done ? 1 : (target > 0 ? min(0.99, Double(bytes) / Double(target)) : 0) }
             return target > 0 ? min(1, Double(bytes) / Double(target)) : 0
         }
-        /// 到了能看的那一截（25%）
-        var ready: Bool { target > 0 && Double(bytes) >= Double(target) * Precache.readyFraction }
+        /// 到了能看的那一截（25%）。外接的下齐了才从本机放
+        var ready: Bool { isExternal ? isWhole : target > 0 && Double(bytes) >= Double(target) * Precache.readyFraction }
     }
 
     enum StartResult: Equatable {
@@ -292,6 +299,22 @@ final class Precache {
         var segmentCount: Int
     }
 
+    /// 从哪儿取
+    private struct Base {
+        /// 片库的：签过名的那层目录；外接的：跟着跳转走到底的文件地址
+        var url: URL
+        var at = Date()
+        /// 多久换一个新的（签名 12 小时有效，6 小时换一次）
+        var life: Double = 6 * 3600
+        /// 外接的才有：每一截的请求从它来（口令在里面，只在内存里）
+        var source: ExternalSource?
+        /// 外接的：从它那儿下到过东西了；不灵了
+        var worked = false
+        var dead = false
+
+        var alive: Bool { !dead && Date().timeIntervalSince(at) < life }
+    }
+
     static let sessionID = "us.cuven.tv.precache"
     /// 缓存到上限的这么多就算「能看了」：发通知（用户要求 25%）
     nonisolated static let readyFraction = 0.25
@@ -308,7 +331,11 @@ final class Precache {
     @ObservationIgnored private var cached: [String: Set<String>] = [:]
     @ObservationIgnored private var inflight: [String: Set<String>] = [:]
     @ObservationIgnored private var failures: [String: [String: Int]] = [:]
-    @ObservationIgnored private var bases: [String: (url: URL, at: Date)] = [:]
+    @ObservationIgnored private var bases: [String: Base] = [:]
+    /// 外接的：正在下的是哪一份、怎么切的（存在它目录里的 film.json）
+    @ObservationIgnored private var films: [String: ExternalCopy] = [:]
+    /// 外接的：有一截下来，记号和清单上的对不上
+    @ObservationIgnored private var doubtful = Set<String>()
     @ObservationIgnored private var preparing = Set<String>()
     @ObservationIgnored private var playingID: String?
     @ObservationIgnored private var session: URLSession?
@@ -363,11 +390,17 @@ final class Precache {
     }
 
     /// 能不能下载：只有走 HLS 的片源（MKV，Worker 重封装成一段段的那种）能下；MP4 / MOV 是直接放整个文件，没有分段可下。
-    /// 和服务器一样看路径的扩展名
-    static func canDownload(_ path: String) -> Bool { path.lowercased().hasSuffix(".mkv") }
+    /// 和服务器一样看路径的扩展名。外接的下的是原文件，哪种都行（剧集的一季不是文件，路径里还有斜杠）
+    static func canDownload(_ path: String) -> Bool {
+        if let (_, rest) = ExternalPath.split(path) { return !rest.contains("/") }
+        return path.lowercased().hasSuffix(".mkv")
+    }
+
+    /// 外接的还要有一份能整份取走的原文件（光盘没有）
+    private func downloadable(_ path: String) -> Bool { Self.canDownload(path) && (!ExternalPath.isExternal(path) || ExternalStore.shared.hasOriginal(path)) }
 
     /// 详情页给不给「下载」：能下的给；现在这一份不能下、早先下过另一份的也给，好看得到、删得掉
-    func offersDownload(_ path: String) -> Bool { Self.canDownload(path) || item(path: path)?.isFull == true }
+    func offersDownload(_ path: String) -> Bool { downloadable(path) || item(path: path)?.isFull == true }
 
     /// 详情页要不要把「播放」换成「预先画面质量处理」：网络速度低于 50%，或者测到的网速不够这部片的码率（留 25% 余量）。
     /// 只给 HLS 的片源（MKV：Worker 重封装成 HLS 的那种），离线、演示数据时不给
@@ -423,18 +456,15 @@ final class Precache {
         return .started
     }
 
-    /// 详情页的「下载」：整部都下（预先缓存 100%）。已经在预先缓存的那一部，升级成整部（前面没下的也补上）
-    func download(path: String, name: String, title: String, size: Int64?, runtime: Int?) -> StartResult {
-        guard !DemoData.enabled, Self.canDownload(path) else { return .unavailable }
+    /// 详情页的「下载」：整部都下（预先缓存 100%）。已经在预先缓存的那一部，升级成整部（前面没下的也补上）。
+    /// series、episode：外接剧集的一集
+    func download(path: String, name: String, title: String, size: Int64?, runtime: Int?, series: String? = nil, episode: Int? = nil) -> StartResult {
+        guard !DemoData.enabled, downloadable(path) else { return .unavailable }
         boot()
         PrecacheNotice.requestPermission()
         let id = key(path)
         let fileSize = max(0, size ?? items[id]?.size ?? 0)
-        let space = Self.freeSpace()
-        let reserve = max(Int64(5) << 30, space.total / 10)
-        let have = items[id]?.bytes ?? 0
-        let need = max(0, fileSize - have) + reserve + plannedRemaining(excluding: id)
-        if fileSize > 0, space.total > 0, space.free < need { return .noSpace(needed: need) }
+        if let need = lacking(fileSize, id) { return .noSpace(needed: need) }
         let now = Date().timeIntervalSince1970
         if var it = items[id] {
             it.full = true
@@ -446,7 +476,7 @@ final class Precache {
             again(id)
         } else {
             items[id] = Item(id: id, path: path, name: name, size: fileSize, target: max(1, fileSize), start: 0, cursor: 0,
-                             phase: .preparing, created: now, used: now, idh: nil, title: title, notified: nil, full: true)
+                             phase: .preparing, created: now, used: now, idh: nil, title: title, notified: nil, full: true, series: series, episode: episode)
             try? FileManager.default.createDirectory(at: PrecacheFiles.dir(id), withIntermediateDirectories: true)
         }
         save()
@@ -503,8 +533,8 @@ final class Precache {
             return moves[path].flatMap { live[$0] } ?? twin?(path).flatMap { live[$0] }
         }
         let before = items
-        // 下齐了的在前：同一部有两份旧的，留齐的那份
-        let order = items.values.sorted { $0.isWhole != $1.isWhole ? $0.isWhole : $0.used > $1.used }.map(\.id)
+        // 下齐了的在前：同一部有两份旧的，留齐的那份。外接的不在片库里，另有一套（review）
+        let order = items.values.filter { !$0.isExternal }.sorted { $0.isWhole != $1.isWhole ? $0.isWhole : $0.used > $1.used }.map(\.id)
         var seen = Set<String>()
         for id in order {
             guard var it = items[id] else { continue }
@@ -548,6 +578,26 @@ final class Precache {
                 if it.isFull, same, page.path != file.path { items[id]?.now = page.path }
             } else {
                 remove(id)
+            }
+        }
+        if items != before { save() }
+    }
+
+    /// 外接的：服务器从名单里删了、文件从服务器上没了的，记下来（gone），和片库里没有了的一样列着，照样放得了、删得掉。
+    /// gone（路径、哪一季的）说不准的是 nil，照原来的。服务器都删了、还没下完的再也下不完，停下
+    func review(servers: Set<String>, gone: (String, String?) -> Bool?) {
+        guard !DemoData.enabled else { return }
+        let before = items
+        for it in before.values where it.isExternal {
+            let listed = ExternalPath.server(of: it.path).map { servers.contains($0) } ?? false
+            guard let lost = listed ? gone(it.path, it.series) : true else { continue }
+            if (it.gone == true) != lost { items[it.id]?.gone = lost ? true : nil }
+            guard lost, !it.isWhole else { continue }
+            if it.bytes <= 0, !listed || !Self.running(it.phase) {
+                remove(it.id)
+            } else if !listed {
+                bases[it.id] = nil
+                fail(it.id)
             }
         }
         if items != before { save() }
@@ -607,7 +657,7 @@ final class Precache {
         guard var it = items[id], it.path == path else { return nil }
         boot()
         let base = upstreamMaster.deletingLastPathComponent()
-        bases[id] = (base, Date())
+        bases[id] = Base(url: base)
         PrecacheServer.shared.setUpstream(id: id, base: base)
         PrecacheServer.shared.setOffline(id: id, false)
         guard let port = await PrecacheServer.shared.start() else {
@@ -723,7 +773,7 @@ final class Precache {
         }
         guard let master = URL(string: root + hls) else { return nil }
         let base = master.deletingLastPathComponent()
-        bases[id] = (base, Date())
+        bases[id] = Base(url: base)
         PrecacheServer.shared.setUpstream(id: id, base: base)
         Perf.log("precache: re-signed for the proxy")
         return base
@@ -766,12 +816,12 @@ final class Precache {
         for id in items.keys where items[id]?.phase == .queued || items[id]?.phase == .downloading { kick(id) }
     }
 
-    /// 到了 25%：发「现已可供观看」的通知（每部一次；正在放这一部时不发，只记下发过了）
+    /// 到了 25%（外接的是下齐了）：发「现已可供观看」的通知（每部一次；正在放这一部时不发，只记下发过了）
     private func notifyIfReady(_ id: String) {
         guard let it = items[id], it.notified != true, it.ready else { return }
         items[id]?.notified = true
         if playingID != id {
-            PrecacheNotice.ready(id: id, title: it.title ?? FileName.title(it.name))
+            PrecacheNotice.ready(id: id, title: it.title ?? FileName.title(it.name), whole: it.isExternal, series: it.series)
             Perf.log("precache: ready notice")
         }
         save()
@@ -793,7 +843,22 @@ final class Precache {
                 self.releaseWaiters()
             }
         }
+        await freshen()
         topUpForBackground()
+    }
+
+    /// 系统叫醒 App 时，外接的地址多半过期了（网盘直链）、或者还没问过：先问好，下一大截才排得上。最多等 12 秒
+    private func freshen() async {
+        let now = Date()
+        let ids = Set(items.values.filter {
+            $0.isExternal && ($0.phase == .queued || $0.phase == .downloading) && plans[$0.id] != nil && bases[$0.id]?.alive != true && (resting[$0.id] ?? .distantPast) <= now
+        }.map(\.id))
+        for id in ids {
+            if resting[id] != nil { rested(id) }
+            resign(id)
+        }
+        let until = now.addingTimeInterval(12)
+        while !resigning.isDisjoint(with: ids), Date() < until { try? await Task.sleep(nanoseconds: 200_000_000) }
     }
 
     fileprivate func backgroundEventsDone() {
@@ -918,7 +983,8 @@ final class Precache {
     }
 
     private func prepare(_ id: String) async {
-        guard items[id] != nil else { return }
+        guard let it = items[id] else { return }
+        if it.isExternal { return await prepareFilm(id) }
         guard let base = await freshBase(id) else { return waitAndRetry(id) }
         // 主列表：每次都问一次（在线字幕会变）；问不到（或者回的不是主列表）就用上次存下的
         let fetched = await fetchText(base.appendingPathComponent("master.m3u8")).flatMap { PrecacheCheck.playlist($0, master: true) ? $0 : nil }
@@ -953,20 +1019,19 @@ final class Precache {
         for (i, f) in files.enumerated() { byRel[f.rel] = i }
         let duration = video.segments.last.map { $0.start + $0.dur } ?? 0
         plans[id] = Plan(files: files, byRel: byRel, duration: duration, segmentCount: video.segments.count)
-        // 本机已经有的（上次下的、播放时边看边存的）
-        if cached[id] == nil {
-            var have = Set<String>()
-            var bytes: Int64 = 0
-            for f in files {
-                let n = PrecacheFiles.size(PrecacheFiles.file(id, f.rel))
-                if n > 0 {
-                    have.insert(f.rel)
-                    bytes += n
-                }
+        // 本机已经有的（上次下的、播放时边看边存的）。每次都数一遍：系统为后台下载叫醒 App 时，刚下好的那几个先交回来（finished），
+        // 只记着它们的话，早先下好的就又下一遍了
+        var have = Set<String>()
+        var bytes: Int64 = 0
+        for f in files {
+            let n = PrecacheFiles.size(PrecacheFiles.file(id, f.rel))
+            if n > 0 {
+                have.insert(f.rel)
+                bytes += n
             }
-            cached[id] = have
-            items[id]?.bytes = bytes
         }
+        cached[id] = have
+        items[id]?.bytes = bytes
         if items[id]?.phase == .preparing { items[id]?.phase = .queued }
         save()
         Perf.log("precache: planned \(files.count) files, \(Int(duration)) s")
@@ -1024,10 +1089,20 @@ final class Precache {
         resting[id] = nil
     }
 
-    /// 片源的签名地址（12 小时有效，6 小时换一次）
+    /// 片源的签名地址（12 小时有效，6 小时换一次）；外接的是那份文件现在的地址
     private func freshBase(_ id: String) async -> URL? {
-        if let b = bases[id], Date().timeIntervalSince(b.at) < 6 * 3600 { return b.url }
-        guard let it = items[id], let sign = try? await APIClient.shared.streamSign(path: it.path) else { return nil }
+        if let b = bases[id], b.alive { return b.url }
+        guard let it = items[id] else { return nil }
+        if it.isExternal {
+            // 几处同时要的只问一次
+            if let t = renewing[id] { return await t.value }
+            let t: Task<URL?, Never> = Task { await self.locate(id) }
+            renewing[id] = t
+            let url = await t.value
+            renewing[id] = nil
+            return url
+        }
+        guard let sign = try? await APIClient.shared.streamSign(path: it.path) else { return nil }
         guard let hls = sign.hls, !hls.isEmpty else {
             // 服务器答了、就是没有分段可下：再问多少遍都一样，标没下完。以前每 20 秒问一次、没有尽头，圆环一直停在 0%，
             // 整个文件的大小还一直算在「还要下的」里，别的片下载时报空间不足
@@ -1036,10 +1111,121 @@ final class Precache {
         }
         guard let master = URL(string: APIClient.base + hls) else { return nil }
         let base = master.deletingLastPathComponent()
-        bases[id] = (base, Date())
+        bases[id] = Base(url: base)
         PrecacheServer.shared.setUpstream(id: id, base: base)
         return base
     }
+
+    // MARK: 外接影片
+
+    /// 上次的清单还在就照它接着下，不用联网（从哪儿取，排到它时再问：pump）；第一次的先问那台服务器
+    private func prepareFilm(_ id: String) async {
+        if films[id] == nil { films[id] = ExternalCopy.load(in: PrecacheFiles.dir(id)) }
+        if let film = films[id] { plan(id, film) } else if await freshBase(id) == nil { return waitAndRetry(id) }
+        reconcile(id)
+    }
+
+    /// 问那台服务器：文件还是不是原来那一份、现在从哪儿取。换过了的从头下，不把两份接在一起
+    private func locate(_ id: String) async -> URL? {
+        guard let it = items[id] else { return nil }
+        let source: ExternalSource
+        do {
+            source = try await ExternalStore.shared.locate(it.path, name: it.name, was: films[id], doubt: doubtful.contains(id))
+        } catch {
+            // 密码不对、文件没了、没有原文件可下：再问也一样，标没下完（密码不对还一遍遍试，有的服务器会把账户锁住）
+            if let e = error as? ExternalError, e.isFinal {
+                Perf.log("precache: external source refused: \(e.code)")
+                fail(id)
+            }
+            return nil
+        }
+        guard items[id] != nil else { return nil }
+        doubtful.remove(id)
+        guard use(source.film, id) else { return nil }
+        // 网盘直链多半半小时就作废：没到点也先换
+        bases[id] = Base(url: source.url, life: source.away ? 20 * 60 : 6 * 3600, source: source)
+        Task { @MainActor in await self.saveTexts(id, source) }
+        return source.url
+    }
+
+    /// 照这一份下：清单存在本机，几截排好。和下到一半的不是同一份，旧的几截作废
+    private func use(_ film: ExternalCopy, _ id: String) -> Bool {
+        let dir = PrecacheFiles.dir(id), fm = FileManager.default
+        if films[id]?.version != film.version {
+            if films[id] != nil {
+                Perf.log("precache: external file changed, starting over")
+                cancelTasks(id)
+            }
+            // 清单丢了、几截还在的（系统清过缓存目录）留着接着下
+            if !fm.fileExists(atPath: dir.appendingPathComponent(film.version).path) { PrecacheFiles.trash(id) }
+            plans[id] = nil
+            failures[id] = nil
+        }
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        if films[id] != film {
+            guard film.save(in: dir) else {
+                checkSpace()
+                return false
+            }
+            films[id] = film
+        }
+        plan(id, film)
+        guard items[id]?.size != film.size else { return true }
+        // 服务器的清单上没写大小、写得不准：现在才知道多大，再看一眼放不放得下
+        items[id]?.size = film.size
+        items[id]?.target = film.size
+        if lacking(film.size, id) != nil, let p = items[id]?.phase, Self.running(p) {
+            cancelTasks(id)
+            items[id]?.phase = .noSpace
+        }
+        save()
+        return items[id]?.phase != .noSpace
+    }
+
+    /// 要下的几截排好，本机已经有的数出来
+    private func plan(_ id: String, _ film: ExternalCopy) {
+        guard plans[id] == nil else { return }
+        let dir = PrecacheFiles.dir(id)
+        var files: [PlanFile] = [], byRel: [String: Int] = [:], have = Set<String>(), bytes: Int64 = 0
+        for (i, p) in film.pieces.enumerated() {
+            files.append(PlanFile(rel: p.rel, start: Double(i), end: Double(i + 1), isVideo: true))
+            byRel[p.rel] = i
+            if film.has(p, in: dir) {
+                have.insert(p.rel)
+                bytes += p.length
+            }
+        }
+        plans[id] = Plan(files: files, byRel: byRel, duration: Double(files.count), segmentCount: files.count)
+        cached[id] = have
+        items[id]?.bytes = bytes
+        if items[id]?.phase == .preparing { items[id]?.phase = .queued }
+        save()
+        Perf.log("precache: planned \(files.count) pieces")
+    }
+
+    /// 旁边的字幕（都很小）：在前台取，存在几截旁边。没取到的下次问地址时、下完时再取，影片照下
+    private func saveTexts(_ id: String, _ source: ExternalSource) async {
+        let dir = PrecacheFiles.dir(id)
+        for t in source.film.subtitles {
+            let url = dir.appendingPathComponent(t.file)
+            guard !FileManager.default.fileExists(atPath: url.path), let d = await source.text(t.file) else { continue }
+            guard items[id] != nil, films[id]?.version == source.film.version else { return }
+            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? d.write(to: url, options: .atomic)
+        }
+    }
+
+    /// 一截没下成，是不是地址的事（直链过期、服务器不认、文件换了）：是就标着不灵，再下之前重新问。
+    /// 回 true：不算失败——是早先那个地址排着的，或者下到过东西、用了一阵才过期
+    private func lapsed(_ id: String, _ status: Int, _ from: URL?) -> Bool {
+        guard [200, 206, 401, 403, 404, 410, 412, 416].contains(status) else { return false }
+        if status == 412 { doubtful.insert(id) }
+        guard let b = bases[id], from == nil || from == b.url else { return true }
+        bases[id]?.dead = true
+        return b.worked && Date().timeIntervalSince(b.at) > 60
+    }
+
+    // MARK: 播放列表
 
     private func fetchText(_ url: URL) async -> String? {
         var req = URLRequest(url: url)
@@ -1105,16 +1291,9 @@ final class Precache {
                 if it.phase != .queued { items[it.id]?.phase = .queued }
                 continue
             }
-            guard let base = bases[it.id]?.url, Date().timeIntervalSince(bases[it.id]?.at ?? .distantPast) < 6 * 3600 else {
-                // 签名快过期了：先换一个再排（每下完一个文件都会走到这里：同一部正在换的不再另起一次，免得一下子问好几遍签名）
-                let id = it.id
-                guard resigning.insert(id).inserted else { continue }
-                Task { @MainActor in
-                    let ok = await self.freshBase(id) != nil
-                    self.resigning.remove(id)
-                    if !ok { self.waitAndRetry(id) }
-                    self.pump()
-                }
+            // 签名快过期了：先换一个再排
+            guard let base = bases[it.id], base.alive else {
+                resign(it.id)
                 continue
             }
             if playerUp { trim(it.id, keep: limit, dropBehind: true) }
@@ -1134,9 +1313,27 @@ final class Precache {
         }
     }
 
-    private func enqueue(_ session: URLSession, id: String, base: URL, rel: String) {
-        var req = URLRequest(url: base.appendingPathComponent(rel))
-        req.timeoutInterval = 60
+    /// 每下完一个文件都会走到这里：同一部正在换的不再另起一次，免得一下子问好几遍签名
+    private func resign(_ id: String) {
+        guard resigning.insert(id).inserted else { return }
+        Task { @MainActor in
+            let ok = await self.freshBase(id) != nil
+            self.resigning.remove(id)
+            if !ok { self.waitAndRetry(id) }
+            self.pump()
+        }
+    }
+
+    private func enqueue(_ session: URLSession, id: String, base: Base, rel: String) {
+        var req: URLRequest
+        if let source = base.source {
+            // 外接的：原文件里的一截
+            guard let p = ExternalCopy.Piece(rel) else { return }
+            req = source.request(p.from..<p.to)
+        } else {
+            req = URLRequest(url: base.url.appendingPathComponent(rel))
+            req.timeoutInterval = 60
+        }
         let task = session.downloadTask(with: req)
         task.taskDescription = PrecacheFiles.describe(id, rel)
         inflight[id, default: []].insert(rel)
@@ -1208,11 +1405,16 @@ final class Precache {
             }
         let picked = networkGood ? Array(active.prefix(Self.maxItems)) : Array(active.prefix(1))
         for it in picked {
-            guard let base = bases[it.id]?.url else { continue }
+            // 外接的地址过期了：排了也是白排，先换一个
+            if it.isExternal, bases[it.id]?.alive != true {
+                if resting[it.id] == nil { resign(it.id) }
+                continue
+            }
+            guard let base = bases[it.id] else { continue }
             if let at = resting[it.id], at <= Date() { rested(it.id) }
             var room = Self.backgroundBatch - (inflight[it.id]?.count ?? 0)
             // 还没到 25%：这一批只排到 25%——系统下完一批才叫醒 App，这样「现已可供观看」的通知能按时发出去
-            if it.notified != true, it.target > 0 {
+            if !it.isExternal, it.notified != true, it.target > 0 {
                 let short = Int64(Double(it.target) * Self.readyFraction) - it.bytes
                 if short > 0 {
                     let n = Int((Double(short) / Double(max(1, averageFileSize(it.id)))).rounded(.up)) + 1
@@ -1270,9 +1472,14 @@ final class Precache {
             let have = cached[id] ?? []
             if plan.files.contains(where: { !have.contains($0.rel) }) {
                 if it.phase == .done { it.phase = .queued }
-            } else if inflight[id]?.isEmpty ?? true {
-                if it.phase != .done { Perf.log("precache: download done (\(it.bytes >> 20) MB)") }
+            } else if inflight[id]?.isEmpty ?? true, it.phase != .done {
+                Perf.log("precache: download done (\(it.bytes >> 20) MB)")
                 it.phase = .done
+                items[id] = it
+                guard it.isExternal else { return }
+                notifyIfReady(id)
+                if let source = bases[id]?.source { Task { @MainActor in await self.saveTexts(id, source) } }
+                return
             }
             items[id] = it
             return
@@ -1306,16 +1513,20 @@ final class Precache {
 
     // MARK: 下载的结果
 
-    fileprivate func finished(id: String, rel: String, status: Int, size: Int64, failed: Bool, cancelled: Bool) {
+    /// from：是从哪个地址下的（外接的地址会过期，要认得出是不是现在用的这个）
+    fileprivate func finished(id: String, rel: String, status: Int, size: Int64, failed: Bool, cancelled: Bool, from: URL? = nil) {
         inflight[id]?.remove(rel)
         cancelling[id]?.remove(rel)
-        guard items[id] != nil else {
+        guard let it = items[id] else {
             // 这一部已经删了：刚下好的也删掉
             try? FileManager.default.removeItem(at: PrecacheFiles.file(id, rel))
             return
         }
-        // 空的 200 也算失败（下次重下）
-        if !failed, status == 200, size > 0 {
+        // 外接的换过一份了，旧的那份迟到的一截：不算
+        if it.isExternal, let plan = plans[id], plan.byRel[rel] == nil { return pump() }
+        // 空的 200 也算失败（下次重下）。206 只有外接的一截会有
+        if !failed, status == 200 || status == 206, size > 0 {
+            if from == nil || from == bases[id]?.url { bases[id]?.worked = true }
             if cached[id, default: []].insert(rel).inserted {
                 items[id]?.bytes += size
                 notifyIfReady(id)
@@ -1323,9 +1534,13 @@ final class Precache {
             progressed(id, rel)
             checkSpace()
             saveSoon()
+        } else if it.isExternal, !cancelled, lapsed(id, status, from) {
+            Perf.log("precache: external address expired")
         } else if !cancelled {
-            if status == 401 || status == 403 { bases[id] = nil }          // 签名过期：换一个
-            if status == 410 { plans[id] = nil }                           // 文件换了：重读播放列表
+            if !it.isExternal {
+                if status == 401 || status == 403 { bases[id] = nil }      // 签名过期：换一个
+                if status == 410 { plans[id] = nil }                       // 文件换了：重读播放列表
+            }
             failures[id, default: [:]][rel, default: 0] += 1
             errorStreak[id, default: 0] += 1
             // 手机满了也是一直失败（下来了存不下）：停下来说空间不足，不一遍遍重下
@@ -1396,6 +1611,13 @@ final class Precache {
         return (v?.volumeAvailableCapacityForImportantUsage ?? 0, Int64(v?.volumeTotalCapacity ?? 0))
     }
 
+    /// 整部放不放得下：放不下回至少要多少可用空间（大小还不知道的先不拦）
+    private func lacking(_ fileSize: Int64, _ id: String) -> Int64? {
+        let space = Self.freeSpace()
+        let need = max(0, fileSize - (items[id]?.bytes ?? 0)) + max(Int64(5) << 30, space.total / 10) + plannedRemaining(excluding: id)
+        return fileSize > 0 && space.total > 0 && space.free < need ? need : nil
+    }
+
     private func plannedRemaining(excluding id: String) -> Int64 {
         items.values.filter { $0.id != id && $0.phase != .done && $0.phase != .failed }.reduce(0) { $0 + max(0, $1.target - $1.bytes) }
     }
@@ -1425,6 +1647,8 @@ final class Precache {
         inflight[id] = nil
         again(id)
         bases[id] = nil
+        films[id] = nil
+        doubtful.remove(id)
         relaying[id] = nil
         cancelling[id] = nil
         if playingID == id { playingID = nil }
@@ -1462,20 +1686,67 @@ final class PrecacheSessionDelegate: NSObject, URLSessionDownloadDelegate, @unch
     /// 任务编号 → （状态码、挪好的文件大小）：「下载完成」先到，「任务结束」后到，在后者里一起交回去
     private var results: [Int: (status: Int, size: Int64)] = [:]
 
+    private func note(_ task: URLSessionTask, _ status: Int, _ size: Int64 = -1) {
+        lock.lock()
+        results[task.taskIdentifier] = (status, size)
+        lock.unlock()
+    }
+
+    /// 是外接影片的哪一截；别的文件是 nil
+    private static func piece(_ task: URLSessionTask) -> ExternalCopy.Piece? { PrecacheFiles.parse(task.taskDescription).flatMap { ExternalCopy.Piece($0.rel) } }
+
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
-        let status = (downloadTask.response as? HTTPURLResponse)?.statusCode ?? 0
+        let http = downloadTask.response as? HTTPURLResponse
+        var status = http?.statusCode ?? 0
         var size: Int64 = -1
         // 只收完整、像样的（空的、不是播放列表 / fMP4 的回包当失败，下次重下；本机原来那份不动）
-        if status == 200, let p = PrecacheFiles.parse(downloadTask.taskDescription),
-           FileManager.default.fileExists(atPath: PrecacheFiles.dir(p.id).path),
-           PrecacheCheck.file(location, rel: p.rel) {
-            let dest = PrecacheFiles.file(p.id, p.rel)
-            try? FileManager.default.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
-            if PrecacheFiles.promote(location, to: dest) { size = PrecacheFiles.size(dest) }
+        if let p = PrecacheFiles.parse(downloadTask.taskDescription), FileManager.default.fileExists(atPath: PrecacheFiles.dir(p.id).path) {
+            let good: Bool
+            if let piece = ExternalCopy.Piece(p.rel) {
+                // 外接影片的一截：位置、长度、是不是同一份，照清单对。换过了的记成 412（记号对不上）
+                let film = ExternalCopy.load(in: PrecacheFiles.dir(p.id))
+                let v = film?.check(piece, status: status, bytes: PrecacheFiles.size(location)) { http?.value(forHTTPHeaderField: $0) } ?? .wrong
+                if v == .changed { status = 412 }
+                good = v == .ok
+            } else {
+                good = status == 200 && PrecacheCheck.file(location, rel: p.rel)
+            }
+            if good {
+                let dest = PrecacheFiles.file(p.id, p.rel)
+                try? FileManager.default.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
+                if PrecacheFiles.promote(location, to: dest) { size = PrecacheFiles.size(dest) }
+            }
         }
-        lock.lock()
-        results[downloadTask.taskIdentifier] = (status, size)
-        lock.unlock()
+        note(downloadTask, status, size)
+    }
+
+    /// 服务器不认 Range、要从头给整份的：收过了头就停，不然每一截都把整部下一遍
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
+                    totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
+        guard let p = Self.piece(downloadTask), totalBytesWritten > p.length else { return }
+        note(downloadTask, (downloadTask.response as? HTTPURLResponse)?.statusCode ?? 200)
+        downloadTask.cancel()
+    }
+
+    /// 证书、口令：外接服务器的规矩和 ExternalHTTP 一样
+    func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        let space = challenge.protectionSpace
+        guard Self.piece(task) != nil, !space.isProxy() else { return completionHandler(.performDefaultHandling, nil) }
+        switch space.authenticationMethod {
+        case NSURLAuthenticationMethodServerTrust:
+            // 用户点过「信任」的自签证书
+            if let trust = space.serverTrust, let mark = ExternalHTTP.mark(trust), ExternalStore.trusts(space.host, mark) {
+                return completionHandler(.useCredential, URLCredential(trust: trust))
+            }
+            completionHandler(.performDefaultHandling, nil)
+        case NSURLAuthenticationMethodClientCertificate:
+            completionHandler(.performDefaultHandling, nil)
+        default:
+            // 401：口令已经在请求头里了。别的答法系统都先把同一个请求再发一遍，密码错一次就算两次。记下来，到此为止
+            note(task, 401)
+            completionHandler(.cancelAuthenticationChallenge, nil)
+        }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
@@ -1485,10 +1756,12 @@ final class PrecacheSessionDelegate: NSObject, URLSessionDownloadDelegate, @unch
         lock.unlock()
         let status = r?.status ?? (task.response as? HTTPURLResponse)?.statusCode ?? 0
         let size = r?.size ?? -1
-        let cancelled = (error as? URLError)?.code == .cancelled
+        // 上面自己停下的（收过了头、401）是没下成，不是取消
+        let cancelled = r == nil && (error as? URLError)?.code == .cancelled
         let failed = error != nil || size < 0
+        let from = task.originalRequest?.url
         Task { @MainActor in
-            Precache.shared.finished(id: p.id, rel: p.rel, status: status, size: size, failed: failed, cancelled: cancelled)
+            Precache.shared.finished(id: p.id, rel: p.rel, status: status, size: size, failed: failed, cancelled: cancelled, from: from)
         }
     }
 
@@ -1522,10 +1795,12 @@ enum PrecacheEvents {
 
 /// 本机存的文件对不对：存之前、从本机出之前、清除缓存时都看一眼——坏的、空的不用（任何线程都能叫）
 enum PrecacheCheck {
-    /// 按文件名看：播放列表看开头和结尾，fMP4 看盒子排得对不对，字幕要是 WEBVTT、有字幕条；别的只要不是空的
+    /// 按文件名看：播放列表看开头和结尾，fMP4 看盒子排得对不对，字幕要是 WEBVTT、有字幕条，外接影片的一截看长度；别的只要不是空的
     static func file(_ url: URL, rel: String) -> Bool {
         let size = PrecacheFiles.size(url)
         guard size > 0 else { return false }
+        // 外接影片的一截：该有多长写在名字里
+        if let p = ExternalCopy.Piece(rel) { return size == p.length }
         if rel.hasSuffix(".m3u8") {
             guard size < 16 << 20, let d = try? Data(contentsOf: url) else { return false }
             return playlist(d, master: rel == "master.m3u8")
@@ -1607,8 +1882,10 @@ enum PrecacheCheck {
         return types
     }
 
-    /// 整部都在本机没有：主列表在，视频和默认音轨整条都在（只看有没有、是不是空的，不读内容）
+    /// 整部都在本机没有：主列表在，视频和默认音轨整条都在（只看有没有、是不是空的，不读内容）。外接影片的照它的清单看
     static func complete(_ id: String) -> Bool {
+        let dir = PrecacheFiles.dir(id)
+        if let film = ExternalCopy.load(in: dir) { return film.isWhole(in: dir) }
         guard let text = try? String(contentsOf: PrecacheFiles.file(id, "master.m3u8"), encoding: .utf8),
               playlist(text, master: true), let m = PrecacheHLS.master(text) else { return false }
         return whole(id, m.video) && m.audio.map { whole(id, $0) } ?? true
@@ -1693,16 +1970,17 @@ enum PrecacheNotice {
         }
     }
 
-    static func ready(id: String, title: String) {
+    /// whole：整部下齐了才发的（外接影片）；series：是哪一季的一集，点了打开那一季
+    static func ready(id: String, title: String, whole: Bool = false, series: String? = nil) {
         let c = UNMutableNotificationContent()
         // 标题说结果、正文说做完了什么（以前一句里混着两件事，「预先品质处理」也和按钮上的「预先画面质量处理」不是一个说法）
         c.title = L("《\(title)》现已可供观看")
-        c.body = L("「预先画面质量处理」已完成。")
+        c.body = whole ? L("已下载") : L("「预先画面质量处理」已完成。")
         // 响铃、弹横幅（用户要求 2026-12-16「…那条『现已可供观看』的通知会响铃、弹横幅 维持」：先改成静默的那一版退回来了）
         c.sound = .default
         c.threadIdentifier = "precache"
         // 点了打开这一部的详情页（id 就是链接里的路径编号）
-        c.userInfo = [DeepLink.noticeKey: DeepLink.movie(pathID: id).absoluteString]
+        c.userInfo = [DeepLink.noticeKey: (series.map { DeepLink.series(path: $0) } ?? DeepLink.movie(pathID: id)).absoluteString]
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "precache-\(id)", content: c, trigger: nil))
     }
 }

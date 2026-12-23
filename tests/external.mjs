@@ -562,9 +562,79 @@ async function rich() {
   app.end(); dav.close();
 }
 
+/** 下到本机再放：直链过期的、中途换了文件的、口令不跟到别的主机去；下好了服务器关着也放得一模一样 */
+async function kept() {
+  const piece = 1_500_000, dir = n => { const d = at('kept-' + n); fs.rmSync(d, { recursive: true, force: true }); return d; };
+  const enterQuietly = async (files, o) => {
+    const app = new App(), dav = await new Dav(files, o).listen();
+    await app.ask('find', { kind: 'webdav', address: dav.address });
+    await app.ask('signin', dav.auth === 'none' ? { user: '', password: '' } : { user: dav.user, password: dav.pass });
+    const c = (await app.ask('catalog')).catalog, of = t => c?.movies.find(m => m.title === t)?.files[0];
+    return { app, dav, mkv: of('沙丘'), mp4: of('Arrival') };
+  };
+  const size = f => fs.statSync(at(f)).size;
+
+  // 自己的服务器：Digest 每一截现算；记号、大小都对得上
+  const a = await enterQuietly(FILES, { auth: 'digest', user: 'cuven', tag: 'v1' }), home = { mkv: dir('mkv'), mp4: dir('mp4') };
+  for (const k of ['mkv', 'mp4']) {
+    const r = await a.app.ask('keep', { file: a[k], dir: home[k], piece });
+    ok(r.whole && r.got === Math.ceil(size('film.' + k) / piece) && !r.away, `下载 ${k}：一截不少`, r);
+    const d = await a.app.ask('alike', { file: a[k], dir: home[k] }, 90_000);
+    ok(d.different?.length === 0, `下载 ${k}：从本机读和从服务器读一模一样`, d);
+  }
+  ok(!a.dav.log.some(e => e.auth === 'Basic'), '下载：Digest 的密码不原样发出去');
+  const saved = ['mkv', 'mp4'].map(k => fs.readFileSync(path.join(home[k], 'film.json'), 'utf8')).join();
+  ok(!saved.includes(a.dav.pass) && !saved.includes('cuven') && !/https?:|127\.0/.test(saved), '下载：本机存的清单里没有口令、没有地址', saved);
+  // 在线放一遍留着比；再从本机放：服务器开着也不碰它，关了照样
+  const live = await a.app.ask('open', { file: a.mkv }), want = media_((await get(live.url)).text), lines = await Promise.all(want.map(s => cues(new URL(s.URI, live.url).href)));
+  const asked = a.dav.log.length, first = await a.app.ask('kept', { dir: home.mkv });
+  ok(first.how === 'remux' && a.dav.log.length === asked, '从本机放：服务器开着也不问它', [first, a.dav.log.slice(asked)]);
+  a.dav.close();
+  for (const k of ['mkv', 'mp4']) {
+    const o = await a.app.ask('kept', { dir: home[k] }), p = o.url ? await packets(o.url) : { tracks: [] }, src = original[k];
+    ok(o.how === (k === 'mkv' ? 'remux' : 'file') && p.tracks.length === src.tracks.length && src.tracks.every(t => p.tracks.includes(t)) && !p.err, `服务器关了，从本机放 ${k}：和原文件一包不差`, [o, p.n, src.n, p.err]);
+    if (k === 'mp4') { ok(o.subtitles?.length === 2, '从本机放 mp4：旁边的两份字幕也在', o.subtitles); continue; }
+    const got = media_((await get(o.url)).text), said = await Promise.all(got.map(s => cues(new URL(s.URI, o.url).href)));
+    ok(got.length === 2 && JSON.stringify(got) === JSON.stringify(want) && JSON.stringify(said) === JSON.stringify(lines), '从本机放 mkv：字幕的名字、默认、每一句和在线放时一样', got);
+  }
+  a.app.end();
+
+  // 网盘直链：用几次就作废，重新问、接着下；口令、令牌都不跟过去
+  const b = await enterQuietly(FILES, { cdn: true }), far = dir('far');
+  const r = await b.app.ask('keep', { file: b.mkv, dir: far, piece, headers: { 'X-Emby-Token': 'tok-9' } });
+  const cdn = b.dav.log.filter(e => e.side === 'cdn');
+  ok(r.whole && r.away && r.finds > 2 && r.said.every(s => s === '403 wrong') && r.got === r.pieces, '下载：直链作废了重新问，接着下，一截不重下', r);
+  ok(cdn.length > r.pieces && !cdn.some(e => e.auth || e.cookie || e.token), '下载：口令、Cookie、令牌不带给别的主机', cdn.filter(e => e.auth || e.cookie || e.token).slice(0, 3));
+  b.app.end(); b.dav.close();
+
+  // 令牌另有一个头的：服务器只看 Authorization 也行，交给后台会话的就只带它
+  const t = await enterQuietly(FILES, { auth: 'none' }), slim = dir('slim'), from = t.dav.log.length;
+  const h = { Authorization: 'MediaBrowser Token="tok-9"', 'X-Emby-Token': 'tok-9' }, k = await t.app.ask('keep', { file: t.mkv, dir: slim, piece, headers: h });
+  const sent = t.dav.log.slice(from).filter(e => e.url.endsWith('.mkv')).slice(-k.pieces);
+  ok(k.whole && sent.length === k.pieces && sent.every(e => e.auth === 'MediaBrowser' && !e.token), '下载：只带标准的那个口令头', [k, sent.slice(0, 2)]);
+  t.app.end(); t.dav.close();
+
+  // 下到一半服务器上换了一份：一样大的看 ETag，大小变了的看大小；从头下，两份不混
+  for (const [title, swap] of [['一样大', d => { d.tag = 'v2'; }], ['大小变了', d => { d.files = { ...d.files, [Object.keys(FILES)[0]]: at('film.mp4') }; }]]) {
+    const c = await enterQuietly({ ...FILES }, { tag: 'v1' }), d = dir('swap');
+    const half = await c.app.ask('keep', { file: c.mkv, dir: d, piece, limit: 3 });
+    swap(c.dav);
+    const rest = await c.app.ask('keep', { file: c.mkv, dir: d, piece }), now = fs.readFileSync(at(title === '一样大' ? 'film.mkv' : 'film.mp4'));
+    const joined = () => { const v = path.join(d, rest.version); return Buffer.concat(fs.readdirSync(v).sort((x, y) => parseInt(x) - parseInt(y)).map(f => fs.readFileSync(path.join(v, f)))); };
+    ok(!half.whole && half.got === 3 && rest.whole && rest.version !== half.version && rest.got === rest.pieces && joined().equals(now), `下到一半换了一份（${title}）：从头下，两份不混`, [half, rest]);
+    c.app.end(); c.dav.close();
+  }
+
+  // 不认 Range 的：切不成几截，说下不了
+  const n = await enterQuietly(FILES, { ranges: false });
+  ok((await n.app.ask('keep', { file: n.mkv, dir: dir('whole'), piece })).error === 'unsupported no ranges', '下载：不认 Range 的下不了');
+  n.app.end(); n.dav.close();
+}
+
 if (process.env.EXTERNAL_ONLY !== 'engine') {
   await Promise.all([basic(), digest(), redirect()]);
   await Promise.all([rough(), odd(), post(), relay()]);
+  await kept();
   if (LIB) await sound();
 }
 if (VX) await engine();

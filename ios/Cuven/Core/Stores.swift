@@ -649,10 +649,10 @@ final class AppModel {
     /// 记录还在，片子回来了、接到换的那一份上了就又出现；没取到之前照记着的列。整部下载好的照样列：从本机放得出来
     var continueWatching: [WatchEntry] {
         let list = playback.continueWatching.filter { e in
-            // 外接的：那台服务器删掉了、那一部没有了就不列（清单在本机，不用等取到）
+            // 外接的：那台服务器删掉了、那一部没有了就不列（清单在本机，不用等取到）。下载好的照样列
             guard ExternalPath.isExternal(e.path) else { return true }
-            if let sp = e.seriesPath { return series.contains { $0.path == sp } }
-            return video(path: e.path) != nil
+            let listed = e.seriesPath.map { sp in series.contains { $0.path == sp } } ?? (video(path: e.path) != nil)
+            return listed || Precache.shared.item(path: e.path)?.isWhole == true
         }
         guard libraryFetched, seriesFetched, !ownVideos.isEmpty, !ownSeries.isEmpty else { return Array(list.prefix(20)) }
         return Array(list.lazy.filter { e in

@@ -134,6 +134,8 @@ struct ExternalFile: Codable, Hashable, Sendable {
     var source: String?
     /// WebDAV：同目录、同名的外挂字幕
     var subs: [ExternalSidecar]?
+    /// Emby / Jellyfin：蓝光、DVD 的文件夹或者镜像，没有一个能整份取走的影片文件
+    var disc: Bool?
 }
 
 struct ExternalSidecar: Codable, Hashable, Sendable {

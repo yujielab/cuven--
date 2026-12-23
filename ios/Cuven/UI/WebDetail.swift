@@ -197,7 +197,7 @@ struct MovieDetailView: View {
     }
 
     /// 弱网预先缓存（用户要求）：已经在缓存 / 缓存过的 → 「立即播放」+ 圆形进度钮；网络不好或网络速度低于 50% → 「预先画面质量处理」；
-    /// 都不是 → nil（平常的「播放」）
+    /// 都不是 → nil（平常的「播放」）。外接影片只有「下载」，没有预先缓存：一直是平常的「播放」
     private func precacheState(_ meta: Meta?) -> DetailPrecache? {
         guard !video.isExternal else { return nil }
         let pre = Precache.shared
@@ -506,7 +506,7 @@ struct SeriesDetailView: View {
                 let long = files.filter { !(($0.ep.flatMap { info[$0]?.overview }) ?? "").isEmpty }.count * 2 >= files.count
                 DSShelf(metrics: m) {
                     ForEach(Array(files.enumerated()), id: \.element.id) { i, f in
-                        SeriesEpisodeCard(file: f, ep: f.ep.flatMap { info[$0] }, fallbackArt: fallbackArt, long: long,
+                        SeriesEpisodeCard(series: current, file: f, ep: f.ep.flatMap { info[$0] }, fallbackArt: fallbackArt, long: long,
                                           metrics: m, play: { play(index: i) })
                     }
                 }
@@ -778,12 +778,15 @@ private struct SeriesNextWatch: View {
 /// 单独一个视图（卡顿）：这一集的进度只让这一张卡重算，不再连带整页
 private struct SeriesEpisodeCard: View {
     @Environment(AppModel.self) private var model
+    let series: Series
     let file: EpisodeFile
     let ep: SeasonEpisode?
     let fallbackArt: String?
     let long: Bool
     let metrics: DSMetrics
     let play: () -> Void
+    @State private var downloadAlert: PrecacheAlert?
+    @State private var confirmDelete = false
 
     var body: some View {
         let f = file
@@ -814,21 +817,30 @@ private struct SeriesEpisodeCard: View {
                            action: play) {
             menu(done: done, partial: partial)
         }
+        .downloadBadge(f.isExternal ? f.path : nil, inset: 10)
         .contextMenu {
             menu(done: done, partial: partial)
         } preview: {
             DetailEpisodePreview(art: art, kicker: DetailText.line([SeriesDetailView.badge(f), runtime]),
                                  title: SeriesDetailView.episodeName(ep) ?? SeriesDetailView.badge(f), overview: ep?.overview)
         }
+        .modifier(EpisodeDownloadQuestions(path: f.path, alert: $downloadAlert, confirmDelete: $confirmDelete))
     }
 
-    /// 一集的菜单（「•••」和长按共用）：播放 / 继续播放 / 重看，有进度时「从头播放」（C45）
+    /// 一集的菜单（「•••」和长按共用）：播放 / 继续播放 / 重看，有进度时「从头播放」（C45）；外接剧集多「下载」那几项
     @ViewBuilder private func menu(done: Bool, partial: Bool) -> some View {
         Button(done ? L("重看这一集") : (partial ? L("继续播放") : L("播放这一集")), systemImage: "play.fill", action: play)
         if partial {
             Button(L("从头播放"), systemImage: "arrow.counterclockwise") {
                 model.playback.finish(file.path)
                 play()
+            }
+        }
+        if file.isExternal {
+            Section {
+                EpisodeDownloadItems(file: file, series: series.path,
+                                     title: series.displayTitle(model.seriesMetas[series.path]) + " · " + SeriesDetailView.badge(file),
+                                     runtime: ep?.runtime, alert: $downloadAlert, confirmDelete: $confirmDelete)
             }
         }
     }
