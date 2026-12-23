@@ -19,13 +19,18 @@ export default ({ read, code, cut, ok, swift }) => {
   const model = `
 struct WatchEntry: Equatable {
     var path: String, name = "", title = "", subtitle: String? = nil, artwork: String? = nil
-    var position: Double, duration: Double, updated: Date, seriesPath: String? = nil, episode: Int? = nil
+    var position: Double, duration: Double, updated: Date, seriesPath: String? = nil, episode: Int? = nil, queued: Bool? = nil, hidden: Bool? = nil
     var fraction: Double { duration > 0 ? min(1, max(0, position / duration)) : 0 }
     var remaining: Double { max(0, duration - position) }
 }
 enum DemoData { static let enabled = false }
 struct Video { var path: String; var name: String { path.split(separator: "/").last.map(String.init) ?? path } }
 struct Series { var path: String, season: Int? = nil }
+struct EpisodeFile { var path: String; var ep: Int?; var last: Int? = nil, label: String? = nil, state: ExternalState? = nil, runtime: Int? = nil
+    var name: String { path }
+    var text: String? { nil }
+    var isExternal: Bool { ExternalPath.isExternal(path) } }
+enum ExternalMark { ${(/static func time\(_ iso: String\?\)[^\n]*/.exec(read('Cuven/External/EmbyClient+State.swift')) || [''])[0]} }
 @MainActor final class WidgetExport { static let shared = WidgetExport(); func schedule() {} }
 @MainActor final class CloudSync { enum N { case progress }; static let shared = CloudSync(); var n = 0; func touch(_ x: N) { n += 1 } }
 ${cut(cs, 'enum CloudClock {')}
@@ -39,8 +44,8 @@ ${cut(read('Cuven/Core/FileName.swift'), 'enum AutoTag {')}
     .replace(/if let data = UserDefaults[\s\S]*?\n        \}\n        if let d = UserDefaults[\s\S]*?\n        \}/, '')
     .replace(cut(st, 'private func saveRemoved() {'), 'private func saveRemoved() {}')}
 `;
-  const nextUp = cut(web, 'fileprivate static func nextUp(').replace('fileprivate ', '');
-  swift.push(['Cuven/External/ExternalModels.swift', `
+  const nextUp = cut(web, 'fileprivate static func nextUp(').replace('fileprivate ', '') + '\n' + ['playLabel', 'resumeLabel', 'replayLabel'].map(f => cut(web, `private static func ${f}(`)).join('\n');
+  swift.push([['Cuven/External/ExternalModels.swift', 'Cuven/Core/TitleText.swift'], `
     let S = "/ram/剧.S01", t0 = Date(timeIntervalSince1970: 1_780_000_000)
     func ep(_ n: Int, _ pos: Double, _ dur: Double = 2700, at: Double) -> WatchEntry {
         WatchEntry(path: "\\(S)/E\\(n).mkv", subtitle: "第 \\(n) 集", position: pos, duration: dur, updated: t0.addingTimeInterval(at), seriesPath: S, episode: n)
@@ -122,8 +127,42 @@ ${cut(read('Cuven/Core/FileName.swift'), 'enum AutoTag {')}
     r5.update(ep(3, 900, at: 5))
     r5.relink(videos: lib, series: [Series(path: "/ram2/剧.S01.4K")], moves: ["\\(S)/E3.mkv": "/ram2/剧.S01.4K/E3.mkv"])
     same(r5.entry("/ram2/剧.S01.4K/E3.mkv")?.seriesPath, "/ram2/剧.S01.4K", "剧集：这一集接到留下的那一季上")
+
+    // 观看状态和服务器互通：拉回来的、从「继续观看」拿掉的、详情页用哪一边的
+    let X = ExternalPath.season("nas", "9", 1), touched = CloudSync.shared.n
+    func ext(_ i: String, _ n: Int?, _ pos: Double, _ dur: Double = 2700, at: Double, queued: Bool? = nil) -> WatchEntry {
+        WatchEntry(path: "ext:nas/\\(i)", position: pos, duration: dur, updated: t0.addingTimeInterval(at), seriesPath: n == nil ? nil : X, episode: n, queued: queued)
+    }
+    func iso(_ at: Double) -> String { ISO8601DateFormatter().string(from: t0.addingTimeInterval(at)) }
+    let q = PlaybackStore()
+    q.absorb([ext("12", 2, 0, 0, at: 5, queued: true)], dropping: [])
+    same(q.continueWatching.map(\\.path), ["ext:nas/12"], "服务器排好的下一集：只有这一条、位置是 0 也列")
+    q.absorb([ext("50", nil, 900, 6000, at: 9)], dropping: ["ext:nas/12"])
+    same(q.continueWatching.map(\\.path), ["ext:nas/50"], "拉回来的电影列，去掉的不列")
+    q.hide(["ext:nas/50"])
+    same(q.continueWatching.count, 0, "拿掉的不列"); same(q.resumePosition("ext:nas/50"), 900, "位置还在，详情页接着放")
+    q.update(ext("50", nil, 950, 6000, at: 20)); same(q.continueWatching.count, 1, "又放了：回来")
+    same(CloudSync.shared.n, touched, "这几步都不叫云同步")
+    let two = PlaybackStore()
+    two.absorb([ext("11", 1, 900, at: 1), ext("12", 2, 0, 0, at: 5, queued: true)], dropping: []); two.hide(["ext:nas/12"])
+    same(two.continueWatching.count, 0, "一部剧拿掉了：前面那一集不冒出来顶替")
+
+    func far(_ n: Int, _ s: ExternalState? = nil) -> EpisodeFile { EpisodeFile(path: "ext:nas/2\\(n)", ep: n, state: s, runtime: 45) }
+    func next(_ l: [EpisodeFile], _ p: PlaybackStore) -> SeriesNextUp { nextUp(files: l, playback: p, seriesPath: X)! }
+    let none = PlaybackStore(), seen = (1...4).map { far($0, $0 < 3 ? ExternalState(played: true, at: iso(Double($0))) : nil) }
+    same(next(seen, none).label, "播放第 3 集", "在别处看完前两集：接着第 3 集")
+    let half = [far(1, ExternalState(played: true, at: iso(1))), far(2, ExternalState(played: true, position: 600, at: iso(9))), far(3)]
+    same(next(half, none).label, "继续播放第 2 集", "在别处看到一半（重看，也写着已看）：接着放"); ok(next(half, none).resumable, "有「从头播放」")
+    let mine = PlaybackStore()
+    mine.update(ext("23", 3, 700, at: 50)); same(next(half, mine).label, "继续播放第 3 集", "本机后看的：听本机")
+    mine.update(ext("23", 3, 700, at: 5)); same(next(half, mine).label, "继续播放第 2 集", "别处后看的：听服务器")
+    let other = PlaybackStore()
+    other.absorb([ext("72", 2, 800, at: 50)], dropping: []); same(next([far(1), far(2), far(3)], other).label, "继续播放第 2 集", "同一集另一个版本的编号：按集号对")
+    let all = (1...3).map { far($0, ExternalState(played: true, at: iso(7))) }
+    same(next(all, none).label, "重看第 3 集", "一整季一起标成已看")
+    var dated = far(2); dated.label = "2026-12-01"
+    ok(other.mark(dated, of: X) == nil, "没写集号的：那个号是编的，不按它对")
   `, `${model}
-struct EpisodeFile { var path: String; var ep: Int? }
 struct SeriesNextUp { var path: String, label: String, resumable: Bool }
 @MainActor ${nextUp}`]);
 
@@ -162,7 +201,8 @@ struct SeriesNextUp { var path: String, label: String, resumable: Bool }
   `, `
 struct Video { var path: String; var name: String { path.split(separator: "/").last.map(String.init) ?? path } }
 struct Series { var path: String }
-struct EpisodeFile { var path: String, name: String, ep: Int? }
+struct EpisodeFile { var path: String, name: String, ep: Int?, last: Int? = nil, label: String? = nil
+${cut(read('Cuven/Core/Models.swift'), 'var text: String? { label')}}
 struct PlayRequest { var path: String, name: String, title: String, subtitle: String? = nil, artwork: String? = nil, seriesPath: String? = nil, episode: Int? = nil, queue: [PlayRequest] = [] }
 struct WatchItem { enum Kind { case movie, series }; var key: String, kind: Kind }
 @MainActor final class APIClient { static let shared = APIClient(); var files: [String: [EpisodeFile]] = [:]; func episodes(seriesPath: String) async throws -> [EpisodeFile] { files[seriesPath] ?? [] } }
@@ -201,6 +241,8 @@ ${cut(st, 'func replaced(_ req: PlayRequest)')}
     p.saveProgress(); same(s.log, ["电影 3600"], "停下那一刻记一次")
     p.saveProgress(); p.saveProgress(); same(s.log.count, 1, "没动过的不再记（旧位置不盖掉别的设备上新的）")
     p.player = AV(3605, 7200); p.saveProgress(); same(s.log.last, "电影 3605", "接着放了：照记")
+    p.current = PlayRequest(path: "花絮"); p.player = AV(30, 60); p.saveProgress(); same(s.log.last, "电影 3605", "用户服务器上的花絮：不进「继续观看」")
+    p.current = PlayRequest(path: "电影"); p.player = AV(3605, 7200)
     // 从 60 分接着放、还没动就关
     s.log = []; p.savedAt = ("电影", 3600); p.player = AV(3600.4, 7200); p.saveProgress(); same(s.log, [], "点开没看就关：不记")
     // 剧集看到片尾
@@ -215,13 +257,30 @@ ${cut(st, 'func replaced(_ req: PlayRequest)')}
     same(s.log, ["看完 E5 接 E6"], "放到头：这一集留着、排上下一集"); same(p.begun, "E6", "接着放下一集")
     p.autoplayNext = false; p.begun = nil; s.log = []; p.current = PlayRequest(path: "电影"); p.player = AV(7200, 7200); p.finished()
     same(s.log, ["清掉 电影"], "电影放到头：清掉"); same(p.begun, nil, "电影后面没有")
+    // 朋友分享来的：和自己的一样记（分享有效期内接着看），放完一样清掉；剧集一样排上下一集
+    s.log = []; p.current = PlayRequest(path: "ext:friend01/10"); p.player = AV(3000, 7200); p.saveProgress()
+    same(s.log, ["ext:friend01/10 3000"], "朋友分享来的：记进度"); s.log = []; p.finished(); same(s.log, ["清掉 ext:friend01/10"], "看完了清掉")
+    s.log = []; p.current = PlayRequest(path: "ext:friend01/701", seriesPath: "ext:friend01/tv/77/1", episode: 1, queue: [PlayRequest(path: "ext:friend01/702", seriesPath: "ext:friend01/tv/77/1", episode: 2)]); p.player = AV(2600, 2700); p.saveProgress()
+    same(s.log, ["看完 ext:friend01/701 接 ext:friend01/702"], "分享来的剧集：看到片尾接下一集")
+    // 预告片、花絮不记
+    s.log = []; p.current = PlayRequest(path: "花絮"); p.player = AV(50, 100); p.saveProgress(); same(s.log, [], "预告片、花絮：不进「继续观看」")
     // 混在一起的队列（不是同一部剧）不当下一集
     s.log = []; p.current = PlayRequest(path: "E5", seriesPath: "S", episode: 5, queue: [PlayRequest(path: "别的", seriesPath: "T")]); p.player = AV(2700, 2700); p.finished()
     same(s.log, ["看完 E5 接 -"], "队列里是别的剧：不排")
+    // 播放器那一块：分成几个文件的影片（CD1 一小时、CD2 四十分钟），进度记在整部上
+    func disc(_ n: Int) -> PlayRequest {
+        PlayRequest(path: "CD\\(n)", name: "cd\\(n).mkv", queue: n == 1 ? [disc(2)] : [], part: FilmPart(film: "片", name: "片.mkv", before: n == 1 ? 0 : 3600, length: n == 1 ? 3600 : 2400, total: 6000))
+    }
+    p.autoplayNext = false; p.begun = nil; p.savedAt = nil
+    s.log = []; p.current = disc(1); p.player = AV(3500, 3600); p.saveProgress(); same(s.log, ["片 3500"], "第一段快放完：整部还没看完")
+    s.log = []; p.player = AV(3600, 3600); p.finished(); same(s.log, ["片 3600"], "第一段放完：停在第二段开头"); same(p.begun, "CD2", "没开自动播放也接着放下一段")
+    s.log = []; p.begun = nil; p.current = disc(2); p.player = AV(600, 2400); p.saveProgress(); same(s.log, ["片 4200"], "第二段的第 10 分钟")
+    s.log = []; p.player = AV(2400, 2400); p.finished(); same(s.log, ["清掉 片"], "最后一段放完：整部看完"); same(p.begun, nil, "后面没有了")
   `, `
 struct WatchEntry { var path: String, name: String, title: String, subtitle: String?, artwork: String?, position: Double, duration: Double, updated: Date, seriesPath: String?, episode: Int?
     var fraction: Double { duration > 0 ? min(1, max(0, position / duration)) : 0 } }
-struct PlayRequest { var path: String, name = "", title = "", subtitle: String? = nil, artwork: String? = nil, seriesPath: String? = nil, episode: Int? = nil, queue: [PlayRequest] = [] }
+${cut(pl, 'struct FilmPart')}
+struct PlayRequest { var path: String, name = "", title = "", subtitle: String? = nil, artwork: String? = nil, seriesPath: String? = nil, episode: Int? = nil, queue: [PlayRequest] = [], part: FilmPart? = nil }
 struct Sec { var seconds: Double }
 struct Item { var duration: Sec, isPlaybackLikelyToKeepUp = true }
 struct AV { var t: Double, d: Double, rate: Float = 0; init(_ t: Double, _ d: Double) { self.t = t; self.d = d }
@@ -234,7 +293,8 @@ struct AV { var t: Double, d: Double, rate: Float = 0; init(_ t: Double, _ d: Do
 @MainActor final class WatchParty { static let shared = WatchParty(); var staysAtEnd = false }
 @MainActor final class VC { func dismiss(animated: Bool) {} }
 @MainActor final class Usage { func flush(_ i: Item?) {} }
-@MainActor final class ExternalPlayback { static let shared = ExternalPlayback(); func progress(_ path: String, position: Double, paused: Bool) {}; func finished(_ path: String, position: Double) {} }
+@MainActor final class ExternalMore { static let shared = ExternalMore(); func isExtra(_ p: String) -> Bool { p == "花絮" } }
+@MainActor final class ExternalPlayback { static let shared = ExternalPlayback(); func progress(_ path: String, position: Double, paused: Bool, length: Double? = nil) {}; func finished(_ path: String, position: Double) {} }
 static func plog(_ s: String) {}
 @MainActor final class Player {
     var current: PlayRequest?, player: AV?, model: Model? = Model(), savedAt: (path: String, position: Double)?, autoplayNext = false, begun: String?
@@ -263,7 +323,7 @@ ${player}
   `, `
 enum DemoData { static let enabled = false }
 @MainActor final class Sync {
-    enum Name { case watchlist, progress }
+    enum Name { case watchlist, progress, external }
     var user: String? = "u", dirty: Set<Name> = [], edits: [Name: Int] = [:], timers: [Name: Task<Void, Never>] = [:], wrote = 0
     func schedule(_ n: Name) { wrote += 1; dirty.remove(n) }
 ${timers}

@@ -4,7 +4,7 @@ import FoundationNetworking        // 只有 Linux 上测的时候要
 #endif
 
 /// Emby 和 Jellyfin 的客户端。Jellyfin 是从 Emby 3.5 分出来的，接口同出一源，一份代码都能用；不一样的地方写在各自用到的那一处。
-/// 这里管认服务器、登录、发请求；清单在 +Catalog，文件名和规格在 +Names，取流和报进度在 +Stream，回应怎么解在 +Wire。
+/// 这里管认服务器、登录、发请求；翻库和找片在 +Browse，用过的那几部在 +Kept，文件名和规格在 +Names，取流和报进度在 +Stream，回应怎么解在 +Wire。
 ///
 /// 地址、证书、跳转归 transport；令牌由这里放进请求头。出错一律抛 ExternalError（取消也是：.cancelled）
 struct EmbyClient: Sendable {
@@ -15,6 +15,12 @@ struct EmbyClient: Sendable {
     var device: ExternalDevice
     var userId: String?
     var token: String?
+    /// 这个账户能做什么（ExternalStore 建的时候带上）：不许转码的不去问转码
+    var policy: ExternalPolicy?
+    /// 上次问到的：藏起来过几个库没有（这次没问成时用）
+    var hid: Bool?
+    /// 问到了用户自己的那一份（权限、藏没藏库）：交给 ExternalStore 记着
+    var heard: (@Sendable (EmbyUser) -> Void)?
     /// 一页页取清单时服务器忙、断了一下：隔这么多秒再试，往后翻倍
     var patience: Double = 1
 
@@ -59,7 +65,9 @@ struct EmbyClient: Sendable {
                    again.1.statusCode == 200, (try? JSONDecoder().decode(EmbyInfo.self, from: again.0))?.id == info.id { id.base = other }
                 return id
             }
-            if let e = problem(res.statusCode), case .server = e { worst = e }
+            // 防火墙、只许指定的 App、人机验证：不是地址写错了
+            if Self.isChallenge(res) { worst = .challenged } else if res.statusCode == 401 || res.statusCode == 403 { worst = .blocked }
+            else if let e = problem(res.statusCode), case .server = e { worst = e }
             // 设了「基本 URL」的 Jellyfin：不认识的地址一律跳到 /jellyfin/web/，从那儿看得出真正的前缀
             if let web = moved(b, landed, "/web") { queue.insert(web, at: i) }
         }
@@ -95,12 +103,15 @@ struct EmbyClient: Sendable {
     // MARK: 登录
 
     /// 用户名密码换令牌。Jellyfin 上同一台设备、同一个用户再登录一次，前一个令牌当场作废：换来的要马上存、各处都换成新的
-    func signIn(username: String, password: String) async throws -> (userId: String, token: String) {
+    func signIn(username: String, password: String) async throws -> (userId: String, token: String, policy: ExternalPolicy?) {
         var c = self
         c.token = nil
-        let r: EmbySignIn = try Self.decode(try await c.call("POST", "/Users/AuthenticateByName", body: ["Username": username, "Pw": password]))
+        guard let u = URL(string: base + "/Users/AuthenticateByName") else { throw ExternalError.badAddress }
+        let (d, res) = try await c.send(c.request(u, "POST", timeout: 30, body: try JSONSerialization.data(withJSONObject: ["Username": username, "Pw": password])), limit: Self.small)
+        if let e = Self.refusal(res, d) { throw e }
+        let r: EmbySignIn = try Self.decode(d)
         guard let user = r.user, let token = r.token, !user.isEmpty, !token.isEmpty else { throw ExternalError.badResponse }
-        return (user, token)
+        return (user, token, r.policy)
     }
 
     func account() throws -> String {
@@ -173,15 +184,16 @@ struct EmbyClient: Sendable {
         }
     }
 
-    /// path 从 base 往后写。turns：服务器忙、断了一下时一共试几次（只有取清单的才多试）
+    /// path 从 base 往后写。turns：服务器忙、断了一下时一共试几次（只有取清单的才多试）。
+    /// brisk：人在等着放片：只在服务器说忙时再试，最多等 10 秒；500 不试（Emby 拿它表示片子没了）
     @discardableResult
     func call(_ method: String, _ path: String, _ query: [(String, String)] = [], body: [String: Any]? = nil,
-              limit: Int = small, timeout: Double = 30, turns: Int = 1) async throws -> Data {
-        try await reply(method, path, query, body: body, limit: limit, timeout: timeout, turns: turns).0
+              limit: Int = small, timeout: Double = 30, turns: Int = 1, brisk: Bool = false) async throws -> Data {
+        try await reply(method, path, query, body: body, limit: limit, timeout: timeout, turns: turns, brisk: brisk).0
     }
 
     func reply(_ method: String, _ path: String, _ query: [(String, String)] = [], body: [String: Any]? = nil,
-               limit: Int = small, timeout: Double = 30, turns: Int = 1) async throws -> (Data, HTTPURLResponse) {
+               limit: Int = small, timeout: Double = 30, turns: Int = 1, brisk: Bool = false) async throws -> (Data, HTTPURLResponse) {
         let q = query.map { "\($0.0)=\(Self.escape($0.1))" }.joined(separator: "&")
         guard let u = URL(string: base + path + (q.isEmpty ? "" : "?" + q)) else { throw ExternalError.badAddress }
         let r = request(u, method, timeout: timeout, body: try body.map { try JSONSerialization.data(withJSONObject: $0) })
@@ -190,7 +202,7 @@ struct EmbyClient: Sendable {
             var asked: Double?
             do {
                 let (d, res) = try await send(r, limit: limit)
-                guard let e = Self.problem(res.statusCode) else { return (d, res) }
+                guard let e = Self.isChallenge(res) ? .challenged : Self.problem(res.statusCode) else { return (d, res) }
                 asked = res.value(forHTTPHeaderField: "Retry-After").flatMap { Double($0.trimmingCharacters(in: .whitespaces)) }
                 throw e
             } catch let e as ExternalError {
@@ -199,7 +211,7 @@ struct EmbyClient: Sendable {
                 default: throw e
                 }
                 // 让等太久的不等：先交差，下次再来
-                guard turn < turns, (asked ?? 0) <= 30 else { throw e }
+                guard turn < turns, (asked ?? 0) <= (brisk ? 10 : 30), !brisk || (e != .unreachable && e != .server(500)) else { throw e }
             }
             do { try await Task.sleep(nanoseconds: UInt64(max(asked ?? 0, wait) * 1e9)) } catch { throw ExternalError.cancelled }
             wait *= 2

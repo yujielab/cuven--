@@ -809,11 +809,20 @@ struct CatalogDetailView: View {
             art = DetailArt(wide: mm?.backdropClean ?? mm?.backdrop ?? mm?.poster ?? title.poster,
                             tall: mm?.posterClean ?? mm?.poster ?? title.poster, logo: mm?.logo)
         }
+        await lookup(mm)
         let dd = try? await d
         detail = dd
         loadFailed = dd == nil
         loading = false
         if let dd { note(dd) }
+    }
+
+    /// 片库里没有的：问问自己的媒体服务器上有没有，有的话直接就是「播放」。最多等一秒多，晚到的到了再换
+    private func lookup(_ m: Meta?) async {
+        guard libraryMovie == nil, librarySeries == nil, !ExternalStore.shared.reachable.isEmpty else { return }
+        let names = [title.title, m?.title, m?.en, m?.originalTitle].compactMap { $0 }.filter { !$0.isEmpty }
+        let w = ExternalWanted(isMovie: title.kind == .movie, tmdb: title.id, names: names, year: Int((m?.year ?? title.year).prefix(4)))
+        _ = try? await ExternalStore.first(Task { await ExternalStore.shared.look(for: w) }, within: 1.2)
     }
 
     /// 服务器带回来的进度（这一部、每一季）都记下
@@ -933,7 +942,8 @@ enum RequestPlayback {
         }) { return s }
         let same = model.series.filter { s in
             guard model.tmdbID(s) == t.id else { return false }
-            // 外接的第 0 季是特别篇，不当第 1 季
+            // 外接的第 0 季是特别篇，不当第 1 季；还没点开、不知道有哪几季的不当某一季
+            if s.isWhole { return season == 0 }
             if s.isExternal, s.season == 0 { return false }
             return season == 0 || max(1, s.season ?? 1) == season
         }
@@ -964,14 +974,20 @@ enum RequestPlayback {
     }
 
     /// 剧集：从这一季第 1 集放起，后面几集接着排上（看过一半的，播放器自己接着上次的地方）
-    private static func playSeries(_ s: Series, title: String, model: AppModel, artwork: String?) async -> Problem? {
+    private static func playSeries(_ show: Series, title: String, model: AppModel, artwork: String?) async -> Problem? {
+        var s = show
+        // 媒体服务器上还没点开过的：先问有哪几季，从最前面的一季放起
+        if s.isWhole {
+            let all = (try? await ExternalStore.shared.seasons(opening: s.path, ExternalWanted(s, model))) ?? []
+            s = all.filter { $0.seasonSlot > 0 }.min { $0.seasonSlot < $1.seasonSlot } ?? all.first ?? s
+        }
         guard let list = try? await APIClient.shared.episodes(seriesPath: s.path), !list.isEmpty else {
             return Problem(title: L("无法播放"), message: L("无法载入剧集。请稍后再试。"))
         }
         let files = list.sorted { ($0.ep ?? Int.max, $0.name) < ($1.ep ?? Int.max, $1.name) }
         let sm = model.seriesMetas[s.path]
         func req(_ f: EpisodeFile) -> PlayRequest {
-            PlayRequest(path: f.path, name: f.name, title: sm.map { s.displayTitle($0) } ?? title, subtitle: f.ep.map { "第 \($0) 集" },
+            PlayRequest(path: f.path, name: f.name, title: sm.map { s.displayTitle($0) } ?? title, subtitle: f.text,
                         artwork: sm?.backdrop ?? artwork, seriesPath: s.path, episode: f.ep)
         }
         var first = req(files[0])
@@ -1020,84 +1036,6 @@ struct CatalogPosterLink: View {
             .padding(.vertical, 4)
             .glassEffect(.regular, in: Capsule())
             .environment(\.colorScheme, .dark)
-    }
-}
-
-/// 搜索：片库之外，影片库索引里对得上的（「可请求添加」）。showEmpty：片库里一部都没搜到时，这里也没有就说「没有找到」
-struct RequestableSearchSection: View {
-    @Environment(AppModel.self) private var model
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    let query: String
-    let metrics: DSMetrics
-    var showEmpty = false
-    /// nil = 还在查
-    @State private var items: [CatalogItem]?
-    /// 没问到服务器（没网等）：不说「没有结果」，说没能搜索、给一颗「重试」
-    @State private var failed = false
-    /// 按「重试」加一，和搜索词一起当 task 的 id
-    @State private var attempt = 0
-
-    var body: some View {
-        content
-            // 查到了：那一排（或「没有找到」）淡进来，不是啪地冒出来
-            .animation(DSMotion.adapt(DSMotion.fade, reduce: reduceMotion), value: items == nil)
-            .task(id: "\(attempt)|\(query)") {
-                items = nil
-                failed = false
-                guard !DemoData.enabled else { items = []; return }
-                try? await Task.sleep(for: .milliseconds(450))     // 打字时不每个字都去问
-                guard !Task.isCancelled else { return }
-                let r = try? await RequestAPI.catalog(src: "all", query: query)
-                guard !Task.isCancelled else { return }
-                failed = r == nil
-                items = r ?? []
-                for i in r ?? [] { if let s = i.req { RequestStore.shared.merge(s) } }
-            }
-    }
-
-    /// 只淡入、不淡出：换了字重新查时旧的那一排照旧马上收掉（外面的版面不带这个动画，慢慢淡出会和挪上来的东西叠在一起）
-    private var fadeIn: AnyTransition { .asymmetric(insertion: .opacity, removal: .identity) }
-
-    @ViewBuilder private var content: some View {
-        let movies = model.ownedMovieIDs, shows = model.ownedSeasons
-        let list = (items ?? []).filter { !model.owns($0, movies: movies, shows: shows) }
-        if !list.isEmpty {
-            DSSection(title: L("可请求添加"), metrics: metrics) {
-                DSShelf(metrics: metrics) {
-                    ForEach(list.prefix(24), id: \.uid) { it in CatalogPosterLink(item: it, metrics: metrics, slot: "search-request") }
-                }
-            }
-            .transition(fadeIn)
-        } else if showEmpty && items != nil && failed {
-            ContentUnavailableView {
-                Label(L("无法搜索"), systemImage: "wifi.exclamationmark")
-            } description: {
-                Text(L("请检查网络连接后重试。"))
-            } actions: {
-                Button(L("重试")) { attempt += 1 }
-                    .buttonStyle(.bordered)
-            }
-            .padding(.top, 60)
-            .transition(fadeIn)
-        } else if showEmpty && items != nil {
-            ContentUnavailableView {
-                Label(L("没有“\(query)”的结果"), systemImage: "magnifyingglass")
-            } description: {
-                Text(L("请检查拼写，或换个片名、年份再试。"))
-            } actions: {
-                NavigationLink(value: Route.shelf(.all)) {
-                    Text(L("浏览所有影片"))
-                }
-                .accessibilityIdentifier("search-browse-all")
-            }
-            .padding(.top, 60)
-            .transition(fadeIn)
-        } else if showEmpty {
-            ProgressView().frame(maxWidth: .infinity, minHeight: 240)
-                .transition(fadeIn)
-        } else {
-            Color.clear.frame(height: 0)
-        }
     }
 }
 

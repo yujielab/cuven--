@@ -233,7 +233,7 @@ private struct PlayableYear: View {
         let art = model.posterArt(v, width: w)
         return ZoomLink(route: .movie(v), slot: "all-\(year)") {
             DSPosterLockup(art: art.url, title: model.title(v), subtitle: model.year(v).map { String($0) },
-                           metrics: metrics, width: w, logo: art.logo)
+                           metrics: metrics, width: w, logo: art.logo, bare: art.bare)
                 .downloadBadge(v.path)
         }
         .accessibilityIdentifier("all-films-movie")
@@ -251,7 +251,7 @@ private struct PlayableYear: View {
         .accessibilityIdentifier("all-films-series")
         .seriesMenu(s)
         // 全面放开：主页只放取到资料的剧，这里没取到的也放，滑到了再取
-        .task { await model.ensureSeriesMeta(s) }
+        .task { await model.ensureCardMeta(s) }
     }
 }
 

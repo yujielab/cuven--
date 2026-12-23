@@ -11,10 +11,13 @@ struct ShelfView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let shelf: Shelf
+    /// 某一类：片库的列完以后，接着列用户几台媒体服务器上的
+    @State private var feed: ServerFeed?
 
     var body: some View {
         if shelf.blurb != nil {
-            CollectionPage(shelf: shelf, entries: entries)
+            CollectionPage(shelf: shelf, entries: ExternalMore.shared.following(entries, feed, model), feed: feed)
+                .onAppear { if feed == nil, case .genre(let g) = shelf { feed = ExternalMore.shared.feed(genre: g) } }
         } else {
             grid
         }
@@ -43,6 +46,7 @@ struct ShelfView: View {
                 } else {
                     EntryGrid(entries: entries, metrics: metrics, slot: "shelf-" + shelf.key,
                               movieID: "shelf-movie", seriesID: "shelf-series")
+                        .environment(\.listsContinue, isContinueWatching)
                         // 大标题到网格、页底留多少：各页同一套（pageTop / pageBottom），以前 8 / 40
                         .padding(.top, metrics.pageTop)
                         .padding(.bottom, metrics.pageBottom)
@@ -89,13 +93,13 @@ struct ShelfView: View {
         case .watchlist:
             return model.watchlist.items.compactMap { w -> HomeEntry? in
                 if w.kind == .movie, let v = model.video(path: w.key) { return .movie(v) }
-                if w.kind == .series, let s = model.series.first(where: { $0.path == w.key }) { return .series(s) }
+                if w.kind == .series, let s = model.season(path: w.key) { return .series(s) }
                 return nil
             }
         case .continueWatching:
             var seen = Set<String>()
             return model.continueWatching.compactMap { e -> HomeEntry? in
-                if let sp = e.seriesPath, let s = model.series.first(where: { $0.path == sp }) {
+                if let sp = e.seriesPath, let s = model.season(path: sp) {
                     return seen.insert("s:" + s.path).inserted ? .series(s) : nil
                 }
                 if let v = model.video(path: e.path) { return seen.insert("m:" + v.path).inserted ? .movie(v) : nil }
@@ -192,14 +196,15 @@ private struct ClearContinueButton: View {
             .accessibilityIdentifier("shelf-clear-continue")
             .confirmationDialog(L("要清除继续观看吗？"), isPresented: $confirm, titleVisibility: .visible) {
                 Button(L("清除"), role: .destructive) {
-                    model.playback.clearAll()
+                    model.clearContinue()
                     Haptics.success()
                     // 旁白用户看不到网格清空：念一句结果
                     UIAccessibility.post(notification: .announcement, argument: L("已清除继续观看"))
                 }
                 Button(L("取消"), role: .cancel) {}
             } message: {
-                Text(L("所有影片的观看进度都会被清除，此操作无法撤销。"))
+                Text(ExternalStore.shared.servers.contains { $0.kind.isMediaServer }
+                     ? L("所有影片的观看进度都会被清除，此操作无法撤销。你的服务器上的影片只从「继续观看」移除。") : L("所有影片的观看进度都会被清除，此操作无法撤销。"))
             }
     }
 }

@@ -5,7 +5,8 @@ import SwiftUI
 // 别的 iPhone、iPad 上在导航栏右上角；iPhone Duo 侧边一列的形态里是「+」展开的滑块上的一档（DetailArcMenu.swift）。
 // · 下载（用户要求「下载指的是预先缓存 100%」：Precache.download）：整部缓存到本机，在 App 里放（离线也行）。
 //   ↓ → 一圈进度 + 停止方块（下载中，点开是「暂停 / 取消」）→ 一圈进度 + ↓（暂停了、断了，点开是「继续 / 取消」）→ ✓（点开是「删除下载」）；
-//   不能下载的片源（不是 MKV：Precache.canDownload）没有这颗钮；片库里换了文件的，下载的那一份跟过来（Precache.relink）；
+//   不能下载的片源（片库里不是 MKV 的、外接的光盘：Precache.offersDownload）没有这颗钮；片库里换了文件的，下载的那一份跟过来（Precache.relink）；
+// · 外接影片一样。外接剧集一集一集下：在分集卡的菜单里（EpisodeDownloadItems）；
 // · 以前还有一颗「分享」（发一条 cuven://movie/<TMDB 编号> 的链接）：用户要求移除。别人发来的这种链接照样打得开（DeepLink）。
 
 struct DetailDownloadButton: View {
@@ -57,8 +58,11 @@ struct DetailDownloadButton: View {
                 .accessibilityIdentifier("detail-download")
             case .paused, .failed, .noSpace:
                 Menu {
-                    Button(L("继续下载"), systemImage: "arrow.down") { Precache.shared.resume(path: video.path) }
-                    Button(L("取消下载"), systemImage: "xmark", role: .destructive) { Precache.shared.delete(path: video.path) }
+                    if it.refused == true {
+                        Section(ExternalError.noDownload.message) { againButtons }
+                    } else {
+                        againButtons
+                    }
                 } label: {
                     DownloadRing(progress: it.progress, running: false)
                 }
@@ -78,6 +82,13 @@ struct DetailDownloadButton: View {
         }
     }
 
+    @ViewBuilder private var againButtons: some View {
+        if Precache.shared.canResume(video.path) {
+            Button(L("继续下载"), systemImage: "arrow.down") { Precache.shared.resume(path: video.path) }
+        }
+        Button(L("取消下载"), systemImage: "xmark", role: .destructive) { Precache.shared.delete(path: video.path) }
+    }
+
     private var deleteButton: some View {
         Button(L("删除下载"), systemImage: "trash", role: .destructive) { confirmDelete = true }
     }
@@ -88,10 +99,20 @@ enum DetailDownloadStarter {
     /// 提示里的设备名：iPad 上写「iPad」，别的写「iPhone」（「设置」里那一项就叫「iPhone 储存空间」「iPad 储存空间」）
     @MainActor static var deviceName: String { UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone" }
 
-
     @MainActor
     static func start(video: Video, title: String, runtime: Int?) -> PrecacheAlert? {
-        switch Precache.shared.download(path: video.path, name: video.name, title: title, size: video.size, runtime: runtime) {
+        alert(Precache.shared.download(path: video.path, name: video.name, title: title, size: video.size, runtime: runtime), episode: false)
+    }
+
+    /// 外接剧集的一集。series：是哪一季的（路径）
+    @MainActor
+    static func start(_ f: EpisodeFile, of series: String, title: String, runtime: Int?) -> PrecacheAlert? {
+        alert(Precache.shared.download(path: f.path, name: f.name, title: title, size: f.size, runtime: runtime, series: series, episode: f), episode: true)
+    }
+
+    @MainActor
+    private static func alert(_ r: Precache.StartResult, episode: Bool) -> PrecacheAlert? {
+        switch r {
         case .started:
             Haptics.light()
             return nil
@@ -99,11 +120,86 @@ enum DetailDownloadStarter {
             Haptics.error()
             let gb = max(1, Int((Double(needed) / 1_000_000_000).rounded(.up)))
             return PrecacheAlert(title: L("储存空间不足"),
-                                 message: L("下载这部影片至少需要 \(gb) GB 可用空间。可前往「设置」>「通用」>「\(deviceName) 储存空间」清理后再试。"))
+                                 message: episode ? L("下载这一集至少需要 \(gb) GB 可用空间。可前往「设置」>「通用」>「\(deviceName) 储存空间」清理后再试。")
+                                    : L("下载这部影片至少需要 \(gb) GB 可用空间。可前往「设置」>「通用」>「\(deviceName) 储存空间」清理后再试。"))
         case .unavailable:
             return PrecacheAlert(title: L("无法下载"),
-                                 message: DemoData.enabled ? L("演示模式下无法下载影片。") : L("这部影片不支持下载，可以在线播放。"))
+                                 message: episode ? L("这一集不支持下载，可以在线播放。")
+                                    : DemoData.enabled ? L("演示模式下无法下载影片。") : L("这部影片不支持下载，可以在线播放。"))
         }
+    }
+}
+
+// MARK: - 一集的下载（外接剧集）
+
+/// 分集卡的菜单里那几项（「•••」和长按共用）。单独一个视图（卡顿）：下载有了变化只有它重算，卡不动
+struct EpisodeDownloadItems: View {
+    let file: EpisodeFile
+    /// 是哪一季的（路径）
+    let series: String
+    /// 「剧名 · 第 1 集」
+    let title: String
+    let runtime: Int?
+    @Binding var alert: PrecacheAlert?
+    @Binding var confirmDelete: Bool
+
+    var body: some View {
+        if let it = Precache.shared.item(path: file.path), it.isFull {
+            switch it.phase {
+            case .done:
+                Button(L("删除下载"), systemImage: "trash", role: .destructive) { confirmDelete = true }
+            case .downloading, .queued, .preparing:
+                Button(L("暂停下载"), systemImage: "pause") { Precache.shared.pause(path: file.path) }
+                Button(L("取消下载"), systemImage: "xmark", role: .destructive) { Precache.shared.delete(path: file.path) }
+            case .paused, .failed, .noSpace:
+                if Precache.shared.canResume(file.path) {
+                    Button(L("继续下载"), systemImage: "arrow.down") { Precache.shared.resume(path: file.path) }
+                }
+                Button(L("取消下载"), systemImage: "xmark", role: .destructive) { Precache.shared.delete(path: file.path) }
+            }
+        } else if Precache.shared.offersDownload(file.path) {
+            Button(L("下载"), systemImage: "arrow.down") {
+                alert = DetailDownloadStarter.start(file, of: series, title: title, runtime: runtime)
+            }
+        }
+    }
+}
+
+/// 那几项用的两个提示：开不了时说一声；「删除下载」先问一句
+struct EpisodeDownloadQuestions: ViewModifier {
+    let path: String
+    @Binding var alert: PrecacheAlert?
+    @Binding var confirmDelete: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .background { DownloadRefusal(path: path, alert: $alert) }
+            .confirmationDialog(L("删除下载？"), isPresented: $confirmDelete, titleVisibility: .visible) {
+                Button(L("删除下载"), role: .destructive) { Precache.shared.delete(path: path) }
+                Button(L("取消"), role: .cancel) {}
+            } message: {
+                Text(L("这一集会从这台 \(DetailDownloadStarter.deviceName) 上移除。之后可以再次下载。"))
+            }
+            .alert(alert?.title ?? "", isPresented: Binding(get: { alert != nil }, set: { if !$0 { alert = nil } }), presenting: alert) { _ in
+                Button(L("好"), role: .cancel) {}
+            } message: { a in
+                Text(a.message)
+            }
+    }
+}
+
+/// 点了下载，那台服务器说不许：弹一句。单独一小块看着（卡顿）：下载进度一变只有它重算
+struct DownloadRefusal: View {
+    let path: String
+    @Binding var alert: PrecacheAlert?
+
+    var body: some View {
+        let refused = ExternalPath.isExternal(path) && Precache.shared.item(path: path)?.refused == true
+        Color.clear
+            .onChange(of: refused) { _, on in
+                if on { alert = PrecacheAlert(title: L("无法下载"), message: ExternalError.noDownload.message) }
+            }
+            .accessibilityHidden(true)
     }
 }
 
@@ -135,12 +231,13 @@ struct DownloadRing: View {
 
 // MARK: - 片库里没有了的下载
 //
-// 下载的那个文件从片库里删掉了，哪一页上都找不到它（Precache.orphans）：几十 GB 以前看不到也删不掉。账户页「缓存」下面一部一行，
-// 样子和「缓存」那一行一样（AccountUsage.swift 的 cacheRow）。没有就什么都不画
+// 下载的那个文件从片库里删掉了（外接的：服务器移除了、服务器上没有了），哪一页上都找不到它（Precache.orphans）：几十 GB 以前看不到也删不掉。
+// 账户页「缓存」下面一部一行，样子和「缓存」那一行一样（AccountUsage.swift 的 cacheRow）；下完了的在这里放。没有就什么都不画
 
 struct GoneDownloads: View {
     /// 「删除」先问一句（删了就再也下不到了）
     @State private var asking: Precache.Item?
+    @Environment(AppModel.self) private var model
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
@@ -162,7 +259,7 @@ struct GoneDownloads: View {
     private static func title(_ it: Precache.Item) -> String { it.title ?? FileName.title(it.name) }
 
     private func row(_ it: Precache.Item) -> some View {
-        // 辅助功能大字号：「删除」挪到字下面
+        // 辅助功能大字号：「播放」「删除」挪到字下面
         let layout = typeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
             : AnyLayout(HStackLayout(alignment: .center, spacing: 12))
@@ -178,19 +275,35 @@ struct GoneDownloads: View {
             }
             .accessibilityElement(children: .combine)
             Spacer(minLength: 8)
-            Button { asking = it } label: {
-                Text(L("删除"))
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 13)
-                    .frame(minHeight: 30)
-                    .glassEffect(.regular.interactive(), in: Capsule())
-                    .frame(minHeight: 44)
-                    .contentShape(Capsule())
+            HStack(spacing: 8) {
+                if it.isWhole { pill(L("播放")) { play(it) } }
+                pill(L("删除")) { asking = it }
+                    .accessibilityLabel(L("删除下载"))
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(L("删除下载"))
         }
+    }
+
+    private func pill(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 13)
+                .frame(minHeight: 30)
+                .glassEffect(.regular.interactive(), in: Capsule())
+                .frame(minHeight: 44)
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+    }
+
+    private func play(_ it: Precache.Item) {
+        // 下载时记的名字是「剧名 · 第 1 集」：是哪一集放到副标题里（没写集号的是日期、它自己的名字）
+        var title = Self.title(it)
+        let sub = it.series == nil ? nil : EpisodeFile(ep: it.episode, path: it.path, name: it.name, last: it.last, label: it.label).text
+        for s in [sub, sub.map { L10n.t($0) }].compactMap({ $0 }) where title.hasSuffix(" · " + s) { title = String(title.dropLast(s.count + 3)) }
+        PlayerCoordinator.shared.play(PlayRequest(path: it.path, name: it.name, title: title, subtitle: sub, seriesPath: it.series, episode: it.episode), model: model)
     }
 }
 

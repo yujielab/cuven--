@@ -1,4 +1,4 @@
-// Emby / Jellyfin 客户端（ios/Cuven/External/EmbyClient*.swift、ExternalAddress.swift）：把 Swift 那几份真的编出来跑。
+// Emby / Jellyfin 客户端（ios/Cuven/External/EmbyClient*.swift、ExternalAddress.swift、ExternalKept.swift，和认片名的 Core/TitleText.swift）：把 Swift 那几份真的编出来跑。
 // 不连服务器的部分用录下来的回应和假的服务器（tests/emby/main.swift）；给了 EMBY_URL / JELLYFIN_URL 就再对着真的服务器走一遍：
 //   tests/emby/start-jellyfin.sh <目录>、start-emby.sh <目录> 起好服务器、打印出要的那几个环境变量；
 //   node tests/emby/remote.mjs <目录>/library/raw 是 .strm 指的那台
@@ -33,10 +33,11 @@ const cut = (file, head) => { const s = fs.readFileSync(path.join(IOS, file), 'u
 let spec = cut('UI/DetailAbout.swift', 'struct MediaSpec');
 const [a, b] = span(spec, 'static func series(');       // 这个要用到片库的类型
 spec = spec.slice(0, a) + spec.slice(b);
-fs.writeFileSync(path.join(DIR, 'App.swift'), 'import Foundation\nfunc L(_ s: String) -> String { s }\n' + cut('Core/FileName.swift', 'enum FileName') + cut('Core/FileName.swift', 'enum AutoTag') + spec);
+fs.writeFileSync(path.join(DIR, 'App.swift'), 'import Foundation\nfunc L(_ s: String) -> String { s }\n' + cut('Core/FileName.swift', 'enum FileName') + cut('Core/FileName.swift', 'enum AutoTag') + cut('Core/Stores.swift', 'struct WatchEntry')
+  + cut('Core/Models.swift', 'extension KeyedDecodingContainer {') + cut('Core/Models.swift', 'struct EpisodeFile:') + spec);
 const X = f => path.join(IOS, 'External', f), parts = fs.readdirSync(path.join(IOS, 'External')).filter(f => /^EmbyClient.*\.swift$/.test(f));
 const built = spawnSync(swiftc, ['-swift-version', '5', '-o', path.join(DIR, 'emby'), ...['main', 'offline', 'live'].map(f => path.join(HERE, `emby/${f}.swift`)), path.join(DIR, 'App.swift'),
-  X('ExternalModels.swift'), X('ExternalAddress.swift'), ...parts.map(X)], { encoding: 'utf8', env: { ...process.env, TMPDIR: DIR } });
+  X('ExternalModels.swift'), X('ExternalAddress.swift'), X('ExternalKept.swift'), X('ExternalCopy.swift'), X('ExternalNaming.swift'), X('WebDAVClient.swift'), X('WebDAVXML.swift'), path.join(IOS, 'Core/TitleText.swift'), ...parts.map(X)], { encoding: 'utf8', env: { ...process.env, TMPDIR: DIR } });
 if (built.status !== 0) { console.log(built.stderr || built.stdout); console.log('emby: 编不过'); process.exit(1); }
 
 // ── 不连服务器的 ──────────────────────────────────────────────────
@@ -101,22 +102,32 @@ async function jumps(E, file, film) {
   return out;
 }
 
-/** 重录离线用的回应（tests/emby/jellyfin.json、emby.json）：一行一个请求。只留客户端读的字段；令牌、编号换成假的 */
+/** 重录离线用的回应（tests/emby/jellyfin.json、emby.json）：一行一个请求。只留客户端读的字段；令牌、编号换成假的。
+ *  问的要和 tests/emby/offline.swift 的 recorded 一句不差 */
 async function record(kind, E, root, env) {
-  const KEEP = new Set(('Items TotalRecordCount Id Type Name OriginalTitle CollectionType Path Overview DateCreated PremiereDate ProductionYear CommunityRating RunTimeTicks IndexNumber IndexNumberEnd '
+  const KEEP = new Set(('Items TotalRecordCount Id Type Name OriginalTitle CollectionType Path Overview DateCreated DateLastMediaAdded PremiereDate ProductionYear CommunityRating RunTimeTicks IndexNumber IndexNumberEnd '
     + 'ParentIndexNumber ChildCount SeriesId SeriesName SeasonId LocationType IsPlaceHolder Genres GenreItems People Role PrimaryImageTag ProviderIds ImageTags BackdropImageTags MediaSources ItemId '
     + 'Container Size IsRemote Protocol VideoType MediaStreams DirectStreamUrl TranscodingUrl SupportsDirectPlay SupportsDirectStream Codec Index Width Height Channels VideoRangeType VideoRange '
     + 'ExtendedVideoType ExtendedVideoSubType Profile AudioSpatialFormat Title DisplayTitle Language IsDefault IsForced IsExternal IsTextSubtitleStream PlaySessionId ErrorCode ServerName Version '
-    + 'ProductName AccessToken User MovieCount SeriesCount EpisodeCount').split(' '));
+    + 'ProductName AccessToken User Configuration MyMediaExcludes Policy EnableMediaPlayback EnableContentDownloading EnableVideoPlaybackTranscoding EnablePlaybackRemuxing '
+    + 'UserData Played PlaybackPositionTicks LastPlayedDate IsFavorite UnplayedItemCount PartCount LocalTrailerCount SpecialFeatureCount ExtraType').split(' '));
   const trim = (v, all) => Array.isArray(v) ? v.slice(0, 40).map(x => trim(x, all)) : v && typeof v === 'object'
     ? Object.fromEntries(Object.entries(v).filter(([k, x]) => (all || KEEP.has(k)) && x !== null && x !== false && !(Array.isArray(x) && !x.length && k !== 'Items')).map(([k, x]) => [k, trim(x, /^(ProviderIds|ImageTags)$/.test(k))])) : v;
-  const tape = [], go = async c => { const r = await E.go({ ...c, as: 'r', tape: true }); tape.push(...r.tape); return r.value; };
+  const tape = [], ask = async c => { const r = await E.go({ ...c, as: 'r', tape: true }); if (r.error) throw new Error(`录音 ${c.do}：${r.error}`); tape.push(...r.tape); return r; }, go = async c => (await ask(c)).value;
   const { base } = await go({ do: 'identify', base: root, kind: 'emby' });
   const me = await go({ do: 'signin', kind, base, user: env.VIEWER_USER, pass: env.VIEWER_PASS, device: 'cuven-record' });
   await go({ do: 'libraries' });
-  const cat = await go({ do: 'catalog' }), film = t => cat.movies.find(m => m.title === t).files[0], show = cat.shows.find(s => s.title === '人生切割术');
+  await go({ do: 'resolve', roots: [] });
+  await go({ do: 'newest' });
+  const list = [];
+  for (let at = 0; at != null;) { const p = await ask({ do: 'page', sort: 'added', at }); list.push(...p.value); at = p.next; }
+  await go({ do: 'search', text: 'dune' });
+  await go({ do: 'matching', wanted: [{ movie: true, tmdb: 438631, names: ['沙丘'], year: 2021 }, { movie: false, tmdb: 95396, names: ['人生切割术'], year: 2022 }, { movie: true, tmdb: 1, names: ['没有这一部'], year: 1990 }] });
+  const all = await go({ do: 'titles', ids: list.map(t => t.key) }), films = t => all.find(m => m.movie && m.title === t).files;
+  for (const s of all.filter(t => !t.movie)) s.seasons = await go({ do: 'seasons', show: s.key });
+  const show = all.find(s => s.title === '人生切割术');
   await go({ do: 'episodes', show, season: show.seasons.find(s => s.number === 1) });
-  for (const t of ['沙丘', 'Concert', 'Remote']) await go({ do: 'stream', name: 'r', file: film(t) });
+  for (const t of ['沙丘', 'Concert', 'Remote']) await go({ do: 'stream', name: 'r', file: films(t).find(f => /2160p/.test(f.name)) ?? films(t)[0] });
   const token = /Token="([^"]+)"/.exec(me.headers.Authorization)[1], server = JSON.parse(tape.find(t => t.status === 200).body).Id, seen = new Set();
   const clean = t => t.replaceAll(token, 'TOKEN').replaceAll(me.user, 'USER').replaceAll(server, 'SERVER');
   const lines = tape.map(t => {
@@ -160,9 +171,17 @@ async function server(kind, url, env) {
 
   if (process.env.RECORD) await record(kind, E, root, env);
 
-  // 清单
-  const c = await E.go({ do: 'catalog', as: 'v' }), cat = c.value ?? { movies: [], shows: [] }, film = t => cat.movies.find(m => m.title === t), show = t => cat.shows.find(s => s.title === t);
-  ok(!c.error, n('清单'), c.error);
+  // 从头翻到底，再按编号取全，剧再问有哪几季：这台服务器上有的就是这些
+  const turn = async q => {
+    const all = [], asks = [];
+    for (let at = 0; at != null;) { const r = await E.go({ do: 'page', as: 'v', sort: 'added', ...q, at }); asks.push(...r.requests); if (r.error) return { all, asks, error: r.error }; all.push(...r.value); at = r.next; }
+    return { all, asks };
+  };
+  const titles = async (ids, brief = false) => (await E.go({ do: 'titles', as: 'v', ids, brief })).value ?? [];
+  const list = await turn({}), whole = await E.go({ do: 'titles', as: 'v', ids: list.all.map(t => t.key) }), cat = { movies: (whole.value ?? []).filter(t => t.movie), shows: (whole.value ?? []).filter(t => !t.movie) };
+  for (const s of cat.shows) s.seasons = (await E.go({ do: 'seasons', as: 'v', show: s.key })).value ?? [];
+  const film = t => cat.movies.find(m => m.title === t), show = t => cat.shows.find(s => s.title === t), called = l => (l ?? []).map(t => t.title).sort().join();
+  ok(!list.error && !whole.error && list.asks.length === 2 && whole.requests.length === 1, n('翻到底，再按编号取全'), [list.error, whole.error, list.asks.length, whole.requests.length]);
   // 几个版本里哪个当头一份，各版本的服务器不一样
   const names = l => JSON.stringify([...l].sort());
   for (const [t, files] of Object.entries(FILMS)) ok(film(t) && (!files || names(film(t).files.map(f => f.name)) === names(files)), n('电影 ' + t), film(t)?.files.map(f => f.name) ?? '没有');
@@ -180,19 +199,110 @@ async function server(kind, url, env) {
     ok(JSON.stringify(sum) === JSON.stringify(seasons), n('剧 ' + t), sum);
   }
   ok(cat.shows.length === all && (halves === 1 || version < (jf ? 12 : 4.8)) && show('人生切割术')?.tmdb === 95396 && show('Dark')?.tmdb === 70523 && show('Chernobyl')?.year === 2019, n('剧的编号和年份'), cat.shows.map(s => [s.title, s.tmdb, s.year]));
-  const p = c.progress ?? [];
-  ok(p.at(-1) === 1 && p.every((v, i) => !i || v >= p[i - 1]), n('进度只往前走'), p);
-  ok(cat.movies.every(m => /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(m.added ?? '')), n('日期的写法'), cat.movies.map(m => m.added));
-  // 刚改过东西的（两分钟内）会多取一次：等它安静下来
-  const settle = async () => { for (let i = 0; ; i++) { const r = await E.go({ do: 'catalog', as: 'v', again: true }); if (r.error || i > 8 || r.same && r.requests.length < 4) return r; await sleep(20000); } };
-  const again = await settle();
-  ok(again.same && again.requests.length <= 3 && again.requests.every(q => q.bytes < 1000), n('没变过的只问三个小请求'), [again.error, again.same, again.requests?.map(q => [q.url.slice(0, 200), q.status, q.bytes])]);
-  // 只选几个库
-  for (const [names, m, s] of [[['电影'], cat.movies.length - 1, 0], [['剧集'], 0, all - 1], [['混合'], 1, 1], [['电影', '剧集'], cat.movies.length - 1, all - 1]]) {
-    const r = await E.go({ do: 'catalog', as: 'v', name: names.join(), roots: libs.value.filter(l => names.includes(l.name)) });
-    ok(r.value?.movies.length === m && r.value.shows.length === s, n('只收 ' + names), [r.error, r.value?.movies.length, r.value?.shows.length]);
+  // 沙丘的两个版本各是一个条目，[编号, 文件名]。Emby 4.7 不说哪一份是哪个条目：不带着用户问，几个版本就不并在一起
+  const stem = s => s.replace(/\.\w+$/, '');
+  let own = (dune.files ?? []).map(f => [jf ? f.source : f.item, stem(f.name)]);
+  if (new Set(own.map(o => o[0])).size < 2) own = JSON.parse((await get(`${base}/Items?Recursive=true&IncludeItemTypes=Movie&Fields=Path`, me.value.headers)).body).Items.filter(i => /Dune \(2021\)/.test(i.Path)).map(i => [i.Id, stem(i.Path.split('/').pop())]);
+  ok(new Set(own.map(o => o[0])).size === 2 && own.some(o => o[0] === dune.key), n('沙丘的两个版本各有编号'), own);
+  // Emby 4.10 换个次序，列表里当头的那个就可能换一个：沙丘的两个版本、并成一部的 Dark 在两块盘上的两个编号
+  const keys = l => l.map(t => own.some(o => o[0] === t.key) ? dune.key : t.title === 'Dark' && halves === 1 ? show('Dark').key : t.key).sort().join();
+  const date = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/;
+  ok([...cat.movies, ...cat.shows].every(m => date.test(m.added ?? '')), n('日期的写法'), [...cat.movies, ...cat.shows].map(m => m.added));
+
+  // 列表里的是简要的：不要音视频轨、演员、简介；文件就是取全了以后的头一份，名字少几样规格
+  const light = q => /EnableTotalRecordCount=false/.test(q.url) && !/MediaSources|People|Overview/.test(q.url);
+  ok(list.asks.every(light) && list.all.every(t => t.brief && !t.overview && !t.people), n('翻的时候只要画卡片用的那几样'), list.asks.map(q => q.url));
+  for (const t of list.all.filter(t => t.movie)) {
+    const f = t.files[0], full = cat.movies.find(m => m.key === t.key)?.files[0];
+    // .strm 取全了，名字是照它指的那个地址起的
+    ok(t.files.length === 1 && f.key === t.key && !f.source && full?.name.startsWith(t.title === 'Remote' ? 'Remote' : stem(f.name)) && full.container === f.container, n('简要的和取全的是同一份文件 ' + t.title), [f, full]);
   }
-  ok((await E.go({ do: 'catalog', as: 'v', name: 'gone', roots: [{ id: '424242', name: '没有这个库', type: 'movies' }] })).error === 'not found', n('选的库没了'));
+  // 最新的一小批：两个请求，新的在前
+  const top = await E.go({ do: 'newest', as: 'v' }), days = l => (l ?? []).map(t => t.added), falling = l => l.every((d, i) => date.test(d) && (!i || l[i - 1] >= d));
+  ok(top.requests.length === 2 && top.requests.every(light) && keys([...top.value.movies, ...top.value.shows]) === keys(list.all) && falling(days(top.value.movies)) && falling(days(top.value.shows)), n('最新的，两个请求'), [top.error, top.requests.length, days(top.value?.movies), days(top.value?.shows)]);
+  const few = (await E.go({ do: 'newest', as: 'v', limit: 3 })).value;
+  ok(names(days(few?.movies)) === names(days(top.value?.movies).slice(0, 3)) && few?.shows.length === 3, n('只要最新的三部'), [days(few?.movies), days(top.value?.movies)]);
+  // 一页四部：不重、不漏，次序和一次取完的一样
+  const small = await turn({ limit: 4 });
+  ok(small.all.map(t => t.key).join() === list.all.map(t => t.key).join() && small.asks.length === Math.ceil(list.all.length / 4) + 1, n('一页四部地翻'), [small.error, small.asks.length, small.all.map(t => t.title), list.all.map(t => t.title)]);
+  // 几种次序
+  const order = {};
+  for (const sort of ['added', 'released', 'rating', 'name']) { const r = await turn({ sort }); order[sort] = r.all; ok(!r.error && keys(r.all) === keys(list.all), n('换个次序还是那些 ' + sort), [r.error, r.all.map(t => t.title)]); }
+  ok(order.rating.slice(0, 2).map(t => t.title).join() === '人生切割术,沙丘', n('按评分'), order.rating.map(t => [t.title, t.rating]));
+  const abc = order.name.map(t => t.title).filter(t => /^[A-Z]/.test(t));
+  ok(abc.length > 8 && abc.join() === [...abc].sort((a, b) => a.localeCompare(b, 'en')).join(), n('按片名'), order.name.map(t => t.title));
+  // 有首映日期的在前，没有的按年份（Jellyfin 12 把样片里写着的制作日期当成了首映，那几部不看）
+  const seen = l => order.released.map(t => t.title).filter(t => l.includes(t)).join();
+  ok(seen(['人生切割术', '沙丘']) === '人生切割术,沙丘' && seen(['Small', 'Remote', 'Flat', 'Old Film', 'Heat']) === 'Small,Remote,Flat,Old Film,Heat', n('按首映'), order.released.map(t => [t.title, t.year]));
+  // 某几年的、某几种类型的
+  for (const [q, want] of [[{ years: [2021, 2022] }, 'Small,人生切割术,沙丘'], [{ years: [2021, 2022], shows: false }, 'Small,沙丘'], [{ genres: ['科幻', '剧情'] }, '人生切割术,沙丘'], [{ genres: ['科幻'], movies: false }, called(cat.shows.filter(s => s.genres?.includes('科幻')))], [{ years: [2022], genres: ['剧情'] }, '人生切割术'], [{ years: [1901] }, '']]) {
+    const r = await turn(q);
+    ok(!r.error && called(r.all) === want && r.asks.every(light), n('只要 ' + JSON.stringify(q)), [r.error, called(r.all), want]);
+  }
+
+  // 只选几个库
+  const pick = l => libs.value.filter(r => l.includes(r.name));
+  for (const [l, m, s, asks] of [[['电影'], cat.movies.length - 1, 0, 1], [['剧集'], 0, all - 1, 1], [['混合'], 1, 1, 2], [['电影', '剧集'], cat.movies.length - 1, all - 1, 2]]) {
+    const r = await E.go({ do: 'newest', as: 'v', roots: pick(l) }), p = [];
+    ok(r.value?.movies.length === m && r.value.shows.length === s && r.requests.length === asks, n('最新的，只要 ' + l), [r.error, r.value?.movies.length, r.value?.shows.length, r.requests?.length]);
+    for (const root of pick(l)) p.push(...(await turn({ root })).all);
+    ok(r.value && keys(p) === keys([...r.value.movies, ...r.value.shows]), n('只翻 ' + l), p.map(t => t.title));
+  }
+  // 选好的库：删了重建的换了编号，按名字认；没有了的说没有了。没选 = 整台；藏起来过的，剩下的那几个
+  const resolve = async roots => { const r = await E.go({ do: 'resolve', as: 'v', roots }); return r.error ?? r.value.map(l => l.name).sort().join(); };
+  ok(await resolve([{ id: '424242', name: '电影', type: 'movies' }, ...pick(['剧集'])]) === ['电影', '剧集'].sort().join(), n('库的编号变了，按名字认'));
+  ok(await resolve([{ id: '424242', name: '没有这个库', type: 'movies' }]) === 'not found', n('选的库没了'));
+  ok(await resolve([]) === '', n('没选、没藏过：整台一起问'));
+  const mine = `${base}/Users/${me.value.user}`, json = { ...me.value.headers, 'content-type': 'application/json' }, setup = JSON.parse((await get(mine, me.value.headers)).body).Configuration;
+  // Emby 自家的设置页记的是 Guid，不是编号
+  const views = JSON.parse((await get(mine + '/Views', me.value.headers)).body).Items.filter(v => libs.value.some(l => l.id === v.Id)).map(v => [v.Name, v.Guid ?? v.Id]);
+  const hide = async ids => { let r; for (const u of [`${mine}/Configuration`, `${base}/Users/Configuration?userId=${me.value.user}`]) { r = await get(u, json, { method: 'POST', body: JSON.stringify({ ...setup, MyMediaExcludes: ids }) }); if (r.status === 204) break; } return r.status; };
+  try {
+    const code = await hide(views.filter(v => v[0] === '电影').map(v => v[1])), left = await resolve([]);
+    ok(code === 204 && left === ['混合', '剧集'].sort().join(), n('藏起来的库不要'), [code, left]);
+    const r = await E.go({ do: 'resolve', as: 'v', roots: [] }), top = r.value && (await E.go({ do: 'newest', as: 'v', roots: r.value })).value;
+    ok(top?.movies.length === 1 && top.shows.length === all, n('藏起来的库里的不出现'), [top?.movies.length, top?.shows.length]);
+    ok(await hide(views.map(v => v[1])) === 204 && await resolve([]) === 'not found', n('全藏起来了：没有'));
+  } finally { ok(await hide(setup.MyMediaExcludes ?? []) === 204 && await resolve([]) === '', n('藏库的设置放回去')); }
+
+  // 搜索：人打的一句话拆开去问，回来再认一遍。Emby 只认每个词的开头；Jellyfin 中间的也认，可是标点得一样
+  for (const [text, want] of [['dune', '沙丘'], ['Dune: Part One', '沙丘'], ['DUNE part', jf ? '' : '沙丘'], ['沙丘 2021', '沙丘'], ['沙丘 1984', ''], ['severance', '人生切割术'], ['人生切割术 第二季', '人生切割术'], ['流浪地球 2019', '流浪地球'], ['blade runner 2049', 'Blade Runner 2049'], ['2049', 'Blade Runner 2049'],
+    ['地球', jf ? '流浪地球' : ''], ['dark', Array(halves).fill('Dark').join()], ['没有这一部', '']]) {
+    const r = await E.go({ do: 'search', as: 'v', text, typed: true });
+    ok(!r.error && called(r.value) === want && r.requests.length === 1 && r.requests.every(light), n('搜 ' + text), [r.error, called(r.value), r.requests?.map(q => q.url)]);
+  }
+  for (const [l, want, asks] of [[['剧集'], '', 1], [['电影', '混合'], '沙丘', 2]]) { const r = await E.go({ do: 'search', as: 'v', text: 'dune', roots: pick(l) }); ok(called(r.value) === want && r.requests.length === asks, n('只在这几个库里搜 ' + l), [r.error, called(r.value), r.requests?.length]); }
+
+  // 有没有这几部。Emby 按编号：电影一句、剧一句，没有编号的再按名字；Jellyfin 只能按名字，一个名字一句
+  const wanted = [{ movie: true, tmdb: 438631, names: ['沙丘', 'Dune: Part One'], year: 2021 }, { movie: false, tmdb: 95396, names: ['人生切割术', 'Severance'], year: 2022 }, { movie: true, tmdb: 1, names: ['没有这一部'], year: 1990 }, { movie: true, names: ['Arrival', 'ARRIVAL'], year: 2016 }];
+  for (const full of [false, true]) {
+    const r = await E.go({ do: 'matching', as: 'v', wanted, full }), l = r.value ?? [], one = l.find(t => t.title === '沙丘');
+    ok(called(l) === 'Arrival,人生切割术,沙丘' && r.requests.length === (jf ? 6 : 3) + (full ? 1 : 0), n('有没有这几部' + (full ? '，要全的' : '')), [r.error, called(l), r.requests?.map(q => q.url)]);
+    ok(full ? l.every(t => !t.brief && (!t.movie || t.files.every(f => f.source))) && one?.files.length === 2 && one.people?.length === 12 : l.every(t => t.brief), n('有没有这几部：' + (full ? '全的' : '简要的')), one);
+  }
+  for (const [what, w] of Object.entries({ 年份不对的: { movie: true, names: ['Arrival'], year: 1996 }, 剧拿电影的编号问: { movie: false, tmdb: 438631, names: ['沙丘'], year: 2021 } })) ok(called((await E.go({ do: 'matching', as: 'v', wanted: [w] })).value) === '', n('不是同一部：' + what));
+
+  // 一部片的几个版本各有各的编号，拿哪个来问都是它、问的那一份在最前；先后点开过，清单里也只有一条，用过的键都还在
+  const opened = [];
+  for (const [id, name] of own) {
+    const [f, b] = [await titles([id]), await titles([id], true)];
+    ok(f.length === 1 && b.length === 1 && [f[0], b[0]].every(m => m.key === id && m.files[0].key === id && m.title === '沙丘') && f[0].files[0].name.startsWith(name) && f[0].files[0].name.startsWith(stem(b[0].files[0].name)), n('按另一个版本的编号问 ' + name), [f.map(m => m.files), b.map(m => m.files)]);
+    ok(f[0]?.files.length === 2 || jf && version < 12 && f[0]?.brief, n('几个版本都在 ' + name), f[0]?.files.map(x => x.name));
+    opened.push(f[0]);
+  }
+  for (const [x, y] of [[0, 1], [1, 0]]) {
+    const k = (await E.go({ do: 'keep', titles: [opened[x], opened[y], opened[x]] })).value?.movies ?? [], files = k[0]?.files ?? [];
+    ok(k.length === 1 && k[0].key === opened[x].key && files.length === 2 && files[0].key === k[0].key && new Set(files.map(f => f.key)).size === 2 && opened[x].files.every(f => files.some(g => g.key === f.key && g.name === f.name)), n(`两个版本先后点开过（先 ${own[x][1]}）`), k.map(m => m.files));
+  }
+  ok((await titles([jf ? 'f'.repeat(32) : '99999', film('Heat').key], true)).map(t => t.title).join() === 'Heat', n('没有了的不在里面'));
+  // 并成一部的剧，两块盘上的也各有编号：换个次序，列表里的可能是另一个。一起问都得有，从哪个问都是那几季、那几集
+  const twins = [...new Set(Object.values(order).flat().filter(t => t.title === 'Dark').map(t => t.key))], versions = own.map(o => o[0]), many = await titles([...versions, ...twins], true);
+  ok(many.map(t => t.key).sort().join() === [...versions, ...twins].sort().join(), n('几个编号一起问，一个都不少'), [many.map(t => t.key), versions, twins]);
+  if (halves === 1) {
+    const l = [];
+    for (const key of twins) { const seasons = (await E.go({ do: 'seasons', as: 'v', show: key })).value; l.push(JSON.stringify([seasons?.map(s => [s.number, s.key, s.count, s.name]), (await E.go({ do: 'episodes', as: 'v', show: { ...show('Dark'), key }, season: seasons[0] })).value?.map(e => e.file.key)])); }
+    ok(new Set(l).size === 1, n('从哪个编号问都是那几季、那几集'), l);
+  }
 
   // 每一季的集
   let eps = [];
@@ -243,14 +353,36 @@ async function server(kind, url, env) {
 
   // 报进度
   const key = film('Arrival').key, at = async () => { const r = await get(jf ? `${base}/Items?ids=${key}&userId=${me.value.user}` : `${base}/Users/${me.value.user}/Items?Ids=${key}`, me.value.headers); return JSON.parse(r.body).Items[0].UserData.PlaybackPositionTicks / 1e7; };
+  // 字幕音轨那一块：有两条音轨的，转码时换着要。一条留着 AC-3，另一条是 TrueHD 转的，听得出换没换
+  {
+    const s = (await E.go({ do: 'stream', as: 'v', name: 'k', file: film('流浪地球').files[0] })).value, got = [];
+    for (const index of [1, 2]) {
+      const r = (await E.go({ do: 'sound', as: 'v', name: 'k', index, at: 8 })).value, h = await hls(E, r.transcode, s.headers);
+      got.push({ index, sound: r.sound, sounds: r.sounds, ok: h.ok, audio: h.audio, segments: h.count });
+      await E.go({ do: 'report', as: 'v', name: 'k', event: 'stopped', converted: true, at: 0 });
+    }
+    ok(got.every(g => g.sound === g.index && g.ok && /3 6$/.test(g.audio ?? '') && g.sounds.join() === '1,2' && g.segments > 2) && got[0].segments === got[1].segments, n('转码时换音轨'), got);
+  }
   await E.go({ do: 'stream', as: 'v', name: 'a', file: film('Arrival').files[0] });
   const say = async (event, sec, more) => { const r = await E.go({ do: 'report', as: 'v', name: 'a', event, at: sec, ...more }); await sleep(250); return r.requests.every(q => q.status === 204); };
   ok(await say('started', 0) && await say('progress', 131.5) && await at() === 131.5, n('放到哪儿了'), await at());
   ok(await say('stopped', 245) && await at() === 245, n('停在哪儿'), await at());
   ok(await say('started', 0) && await say('progress', 0, { paused: true }) && await say('stopped', 0, { converted: true }) && await at() === 245, n('没放起来就关了的，不冲掉记着的位置'), await at());
+  // 打开时只问一句；没有服务器给的会话编号（下载在本机的那一份）、带着片长的也记得上
+  const once = await E.go({ do: 'stream', as: 'v', name: 'a', file: film('Arrival').files[0], plain: true });
+  ok(once.value?.url && !once.value.transcode && once.requests.filter(q => /PlaybackInfo/.test(q.url)).length === 1, n('能直接取的，只问一句'), [once.error, once.requests]);
+  ok(await say('started', 0, { bare: true, length: 720 }) && await say('progress', 150, { length: 720 }) && await at() === 150 && await say('stopped', 260, { length: 720 }) && await at() === 260, n('自己编的会话编号'), await at());
+  // 放的是第二个版本：片库里列着的那一部算看过
+  const twin = dune.files[1], state = async id => JSON.parse((await get(jf ? `${base}/Items?ids=${id}&userId=${me.value.user}` : `${base}/Users/${me.value.user}/Items?Ids=${id}`, me.value.headers)).body).Items[0].UserData;
+  const v2 = await E.go({ do: 'stream', as: 'v', name: 'a', file: twin });
+  const unmark = () => get(`${base}/Users/${me.value.user}/PlayedItems/${dune.key}`, me.value.headers, { method: 'DELETE' });
+  await unmark();
+  ok(v2.value?.entry === dune.key && !(await state(dune.key)).Played && await say('started', 0, { length: 20 }) && await say('progress', 10, { length: 20 }) && await say('stopped', 20) && (await state(dune.key)).Played, n('放第二个版本，片库里那一部算看过'), [v2.error, v2.value?.item, v2.value?.entry, await state(dune.key)]);
+  await unmark();
 
   // 出错
   const none = { key: jf ? 'f'.repeat(32) : '99999', name: 'x.mkv', container: 'mkv' };
+  ok((await E.go({ do: 'seasons', as: 'v', show: none.key })).error === 'not found', n('剧没了'));
   ok((await E.go({ do: 'stream', as: 'v', name: 'z', file: none })).error === 'not found', n('条目没了'));
   ok((await E.go({ do: 'stream', as: 'v', name: 'z', file: { ...film('Arrival').files[0], source: jf ? 'e'.repeat(32) : 'mediasource_99999' } })).error === 'not found', n('那一份没了'));
   const two = film('沙丘').files[1], [item, source] = two.key.split('~');
@@ -260,16 +392,15 @@ async function server(kind, url, env) {
   const plain = (await E.go({ do: 'stream', as: 'd', name: 'z', file: film('沙丘').files[0] })).value;
   ok(plain?.url && !plain.transcode && (await get(plain.url, { ...plain.headers, Range: 'bytes=0-99' })).status === 206, n('不许转码的用户：只有原文件'), plain && [plain.url, plain.transcode]);
   await E.go({ do: 'forge', as: 'd', token: '0'.repeat(32) });
-  for (const q of [{ do: 'libraries' }, { do: 'catalog' }, { do: 'stream', name: 'z', file: film('Arrival').files[0] }, { do: 'episodes', show: cat.shows[0], season: cat.shows[0].seasons[0] }]) {
+  for (const q of [{ do: 'libraries' }, { do: 'resolve', roots: [] }, { do: 'newest' }, { do: 'page' }, { do: 'search', text: 'dune' }, { do: 'matching', wanted }, { do: 'titles', ids: [dune.key] }, { do: 'seasons', show: show('Flat').key }, { do: 'stream', name: 'z', file: film('Arrival').files[0] }, { do: 'episodes', show: cat.shows[0], season: cat.shows[0].seasons[0] }]) {
     const r = await E.go({ ...q, as: 'd' });
     // Emby 4.7 的媒体库名单不看令牌
     if (jf || version >= 4.8 || q.do !== 'libraries') ok(r.error === 'sign-in', n('令牌作废 ' + q.do), r.error);
   }
 
-  // 变过没有：改资料；加片、删片要动得了片库的文件夹
+  // 服务器上变了，下一次问就是新的：改资料；加片、删片要动得了片库的文件夹
   const admin = await user('a', 'ADMIN', 'cuven-test-a'), H = { ...admin.value?.headers, 'content-type': 'application/json' }, uid = admin.value?.user;
-  const heat = `${base}/Users/${uid}/Items/${film('Heat').key}`;
-  const fresh = async what => { const r = await E.go({ do: 'catalog', as: 'v', again: true }); ok(!r.error && !r.same && r.requests.length > 3, n(what), [r.error, r.same, r.requests.length]); return r.value; };
+  const heat = `${base}/Users/${uid}/Items/${film('Heat').key}`, one = async id => (await titles([id]))[0];
   const edit = async text => { const o = JSON.parse((await get(heat, H)).body); o.Overview = text; const r = await get(`${base}/Items/${film('Heat').key}`, H, { method: 'POST', body: JSON.stringify(o) }); await sleep(600); return r.status; };
   const lib = process.env.LIBRARY;
   if (lib && fs.existsSync(path.join(lib, 'movies')) && !admin.error) {
@@ -277,17 +408,17 @@ async function server(kind, url, env) {
       await get(`${base}/Library/Refresh`, H, { method: 'POST' });
       for (let i = 0; i < 120; i++) { await sleep(700); const t = JSON.parse((await get(`${base}/ScheduledTasks`, H)).body).find(t => t.Key === 'RefreshLibrary'); if (t?.State === 'Idle') return; }
     };
+    const news = async () => { const r = await E.go({ do: 'newest', as: 'v' }); ok(!r.error && r.requests.length === 2, n('再问一次最新的'), r.error); return r.value ?? { movies: [], shows: [] }; };
     const src = path.join(lib, 'mixed/Heat (1995)/Heat (1995).mp4'), add = path.join(lib, 'movies/Added (2020)'), long = path.join(lib, '../raw/jump.mkv');
-    await scan(); await settle();
     await scan();
-    const idle = await E.go({ do: 'catalog', as: 'v', again: true });
-    ok(idle.same && idle.requests.length <= 3, n('重新扫了一遍、什么都没变'), [idle.error, idle.same, idle.requests?.length]);
+    const before = await news();
+    ok(keys([...before.movies, ...before.shows]) === keys(list.all), n('重新扫了一遍，编号都没变'), [called(before.movies), called(before.shows)]);
     fs.mkdirSync(add, { recursive: true });
     try {
       if (fs.existsSync(long)) fs.copyFileSync(long, path.join(add, 'Added (2020).mkv')); else fs.copyFileSync(src, path.join(add, 'Added (2020).mp4'));
       await scan();
-      const added = (await fresh('加了一部认得出'))?.movies.find(m => m.title === 'Added');
-      ok(added, n('加的那一部'));
+      const now = await news(), added = now.movies.find(m => m.title === 'Added') && await one(now.movies.find(m => m.title === 'Added').key);
+      ok(added && now.movies[0].title === 'Added' && now.movies.length === before.movies.length + 1, n('加的那一部在最前'), now.movies.map(m => [m.title, m.added]));
       if (added && fs.existsSync(long)) {
         // 长的 HEVC：Emby 只有这种才转成 fMP4
         const s = (await E.go({ do: 'stream', as: 'v', name: 's', file: added.files[0] })).value, h = await hls(E, s.transcode, s.headers);
@@ -298,17 +429,28 @@ async function server(kind, url, env) {
       const d = path.join(lib, 'movies/Dune (2021) [tmdbid-438631]'), third = path.join(d, 'Dune (2021) [tmdbid-438631] - 720p.mp4');
       try {
         fs.copyFileSync(src, third); await scan();
-        ok((await fresh('多了一个版本认得出'))?.movies.find(m => m.title === '沙丘')?.files.length === 3, n('多的那个版本'));
+        const head = (await news()).movies.find(m => m.title === '沙丘');
+        ok(head && (await one(head.key))?.files.length === 3, n('多了一个版本'), head && (await one(head.key))?.files.map(f => f.name));
+        // 当头的那个可能换了：原来的几个编号都还问得到。Jellyfin 10.8 的编号跟着种类走，不再当头的那一份换了编号，原来的就没有了
+        const l = await titles(own.map(o => o[0]), true), still = own.map(o => o[0]).filter(id => !(jf && version < 12 && id === dune.key));
+        ok(l.map(t => t.key).sort().join() === still.sort().join(), n('多了一个版本，原来的编号都还在'), [l.map(t => t.key), own]);
+        // 看到一半的是原来当头的那一份：清单里还是一部，它的键还在，还是那个文件
+        const k = (await E.go({ do: 'keep', titles: [dune, await one(head.key)] })).value?.movies ?? [], was = dune.files[0], now = k[0]?.files.find(f => f.key === was.key);
+        ok(k.length === 1 && k[0].files.length === 3 && new Set(k[0].files.map(f => f.key)).size === 3 && now?.name === was.name && now.size === was.size, n('多了一个版本，看到一半的还是原来那一份'), [was, k.map(m => m.files)]);
+        const played = (await E.go({ do: 'stream', as: 'v', name: 'z', file: now ?? was })).value;
+        ok(played?.url && played.size === was.size, n('多了一个版本，原来那一份照样放得了'), [played?.size, was.size]);
       } finally { fs.rmSync(third, { force: true }); }
       await scan();
-      ok((await fresh('少了一个版本认得出'))?.movies.find(m => m.title === '沙丘')?.files.length === 2, n('少的那个版本'));
+      ok((await one(dune.key))?.files.length === 2, n('少了一个版本'), (await one(dune.key))?.files.map(f => f.name));
+      fs.rmSync(add, { recursive: true, force: true });
+      await scan();
+      const after = await news();
+      ok(keys([...after.movies, ...after.shows]) === keys(list.all) && added && (await titles([added.key, dune.key], true)).map(t => t.title).join() === '沙丘', n('删了的那一部'), [called(after.movies), called(after.shows)]);
     } finally { fs.rmSync(add, { recursive: true, force: true }); }
-    await scan();
-    ok(!(await fresh('删了一部认得出'))?.movies.some(m => m.title === 'Added'), n('删的那一部'));
   }
   if (!admin.error) {
-    const word = '测试改的 ' + Date.now(), code = await edit(word), now = await fresh('改了资料认得出');
-    ok(now?.movies.find(m => m.title === 'Heat')?.overview === word, n('改过的资料'), [code, now?.movies.find(m => m.title === 'Heat')?.overview]);
+    const word = '测试改的 ' + Date.now(), code = await edit(word), now = await one(film('Heat').key);
+    ok(now?.overview === word, n('改过的资料'), [code, now?.overview]);
   }
   E.end();
 }

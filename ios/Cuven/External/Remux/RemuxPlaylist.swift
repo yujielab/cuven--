@@ -9,6 +9,12 @@ enum RemuxPlaylist {
         var forced: Bool
         var hearingImpaired: Bool
         var isDefault: Bool
+        /// 图形的，字是认出来的：有同样语言的文字字幕时让着它
+        var picture = false
+        var place = Place.own
+
+        /// 片子自带的、放在旁边的、Cuven 在线找来的
+        enum Place: Sendable { case own, beside, online }
     }
 
     /// 转码开着才列要转码的音轨
@@ -58,19 +64,47 @@ enum RemuxPlaylist {
         }
     }
 
-    /// 默认放哪条音轨：复用在视频分段里的那条；一条能直通的都没有（只有 DTS / TrueHD）就是转码的
+    /// 服务器转码时列出来的一条音轨。uri 是 nil：就在画面的分段里
+    struct Sound: Sendable {
+        var uri: String?
+        var lang: String
+        var name: String
+        var channels: Int?
+        var isDefault: Bool
+    }
+
+    static func media(_ sounds: [Sound]) -> [String] {
+        var names = Set<String>()
+        return sounds.map { s in
+            var at = ["TYPE=AUDIO", "GROUP-ID=\"aud\"", "LANGUAGE=\"\(attribute(s.lang))\"", "NAME=\"\(attribute(unique(s.name, &names)))\"",
+                      "DEFAULT=\(s.isDefault ? "YES" : "NO")", "AUTOSELECT=YES"]
+            if let c = s.channels, c > 0 { at.append("CHANNELS=\"\(c)\"") }
+            if let u = s.uri { at.append("URI=\"\(attribute(u))\"") }
+            return "#EXT-X-MEDIA:" + at.joined(separator: ",")
+        }
+    }
+
+    /// 默认放哪条音轨：复用在视频分段里的那条；没有的（一条能直通的都没有，或者引擎拆的片子）从单独出的里头挑
     static func defaultAudio(_ index: RemuxIndex, transcoding: Bool) -> Int? {
         if let m = index.muxed { return m }
-        guard transcoding else { return nil }
-        let all = index.audio.indices.filter { index.audio[$0].mode == .transcode }
+        let all = index.audio.indices.filter { index.audio[$0].mode == .copy || (transcoding && index.audio[$0].mode == .transcode) }
         return all.first { index.audio[$0].isDefault && !index.audio[$0].commentary } ?? all.first { !index.audio[$0].commentary } ?? all.first
     }
 
-    /// 片库里的 MKV 默认打开哪条字幕：简体 > 没写简繁的中文 > 繁体 > 粤语；没有中文就都不打开
+    /// 片库里的 MKV 默认打开哪条字幕：简体 > 没写简繁的中文 > 繁体 > 粤语；没有中文就都不打开。
+    /// Cuven 找来了中文的，和片库的影片同一个先后（Stream_v25.js 的 hlsMaster）：自带的简体、中文 > 找来的 > 自带的繁体、粤语 > 旁边的（只当备用）。
+    /// 除了找来的一条都没有：有英文就开英文
     static func preferredSubtitle(_ list: [Subtitle]) -> Int? {
-        let rank = ["zh-Hans": 1, "yue-Hans": 1, "zh": 2, "zh-Hant": 4, "yue-Hant": 4, "yue": 5]
-        return list.indices.filter { !list[$0].forced && rank[list[$0].lang] != nil }
-            .min { (rank[list[$0].lang] ?? 9, $0) < (rank[list[$1].lang] ?? 9, $1) }
+        func chinese(_ s: Subtitle) -> Bool { s.lang.hasPrefix("zh") || s.lang.hasPrefix("yue") }
+        let found = list.contains { $0.place == .online && chinese($0) }
+        func rank(_ s: Subtitle) -> Int? {
+            if s.place == .online { return chinese(s) ? 3 : nil }
+            guard let r = ["zh-Hans": 1, "yue-Hans": 1, "zh": 2, "zh-Hant": 4, "yue-Hant": 4, "yue": 5][s.lang] else { return nil }
+            return found && s.place == .beside ? r + 5 : r
+        }
+        func order(_ i: Int) -> (Int, Int, Int) { (rank(list[i]) ?? 99, list[i].picture ? 1 : 0, i) }
+        return list.indices.filter { !list[$0].forced && rank(list[$0]) != nil }.min { order($0) < order($1) }
+            ?? (list.allSatisfy { $0.place == .online } ? list.firstIndex { $0.lang.hasPrefix("en") } : nil)
     }
 
     static func video(_ index: RemuxIndex, transcoding: Bool) -> String {

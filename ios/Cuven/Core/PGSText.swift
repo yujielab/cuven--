@@ -2,7 +2,6 @@ import CoreGraphics
 import Foundation
 import ImageIO
 import UIKit
-import Vision
 
 // MARK: - 片子自带的图形字幕（蓝光的 PGS）转成文字：所有设备的字幕菜单里都有
 //
@@ -183,7 +182,7 @@ private actor PGSRunner {
         var queue = windows(nums: nums, step: step)
         if queue.isEmpty { return (true, 0) }
         var langs: [Int: [String]] = [:]
-        for num in nums { langs[num] = Self.visionLangs(job?.tracks.first(where: { $0.num == num })?.lang ?? "") }
+        for num in nums { langs[num] = CaptionReader.languages(job?.tracks.first(where: { $0.num == num })?.lang ?? "") }
         let lg = langs
         var tries: [Int: Int] = [:]
         var gaveUp = false
@@ -336,7 +335,7 @@ private actor PGSRunner {
         return WindowOut(t0: t0, t1: t1, upto: max(t0 + 1, got.upto ?? t1), ok: true, events: events)
     }
 
-    /// 认一张字幕图：从上到下一行一行，同一行的从左到右接起来（中文、日文、韩文不加空格）
+    /// 认一张字幕图
     private static func recognize(_ b64: String, langs: [String]) -> String {
         guard let data = Data(base64Encoded: b64),
               let src = CGImageSourceCreateWithData(data as CFData, nil),
@@ -350,45 +349,7 @@ private actor PGSRunner {
         ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
         ctx.draw(raw, in: CGRect(x: 0, y: 0, width: w, height: h))
         guard let img = ctx.makeImage() else { return "" }
-        let req = VNRecognizeTextRequest()
-        req.recognitionLevel = .accurate
-        req.usesLanguageCorrection = true
-        req.recognitionLanguages = langs
-        let handler = VNImageRequestHandler(cgImage: img, orientation: .up, options: [:])
-        guard (try? handler.perform([req])) != nil, let obs = req.results, !obs.isEmpty else { return "" }
-        let sorted = obs.sorted { $0.boundingBox.midY > $1.boundingBox.midY }
-        var rows: [[VNRecognizedTextObservation]] = []
-        for o in sorted {
-            if let ref = rows.last?.first, abs(ref.boundingBox.midY - o.boundingBox.midY) < ref.boundingBox.height * 0.5 {
-                rows[rows.count - 1].append(o)
-            } else {
-                rows.append([o])
-            }
-        }
-        let cjk = langs.first.map { $0.hasPrefix("zh") || $0.hasPrefix("ja") || $0.hasPrefix("ko") || $0.hasPrefix("yue") } ?? false
-        return rows.map { row in
-            row.sorted { $0.boundingBox.minX < $1.boundingBox.minX }
-                .compactMap { $0.topCandidates(1).first?.string }
-                .joined(separator: cjk ? "" : " ")
-        }
-        .filter { !$0.isEmpty }
-        .joined(separator: "\n")
-    }
-
-    /// 轨道的语言 → Vision 认字用的语言（排在前面的优先）
-    private static func visionLangs(_ lang: String) -> [String] {
-        switch lang {
-        case "zh-Hans": return ["zh-Hans", "en-US"]
-        case "zh-Hant": return ["zh-Hant", "en-US"]
-        case "zh", "yue": return ["zh-Hant", "zh-Hans", "en-US"]
-        case "ja": return ["ja-JP", "en-US"]
-        case "ko": return ["ko-KR", "en-US"]
-        default:
-            let base = lang.split(separator: "-").first.map(String.init) ?? lang
-            let map = ["en": "en-US", "fr": "fr-FR", "de": "de-DE", "es": "es-ES", "it": "it-IT", "pt": "pt-BR",
-                       "ru": "ru-RU", "uk": "uk-UA", "th": "th-TH", "vi": "vi-VT", "ar": "ar-SA"]
-            return [map[base] ?? "en-US"]
-        }
+        return CaptionReader.text(img, langs)
     }
 }
 

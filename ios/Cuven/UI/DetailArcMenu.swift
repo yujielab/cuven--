@@ -10,7 +10,7 @@ import UIKit
 //   · 点一下：同一块玻璃往左拉长成一条胶囊（高 60），染成白色磨砂；里面一条青绿色的轨道，几个淡色的点是各档位，
 //     白色的滑块头就是刚才那颗「+」——它停在最右边「收起」那一档、没挪地方，所以看上去是「+」变成了滑块，没有跳一下；
 //     胶囊上方一行大字写着滑块现在在哪一档（参考图的「高」）
-//   · 档位（从左到右）：返回、下载（状态跟着变：下载 / 下载中 42% / 已暂停 / 已下载）、有进度时「从头播放」、收起
+//   · 档位（从左到右）：返回、下载（状态跟着变：下载 / 下载中 42% / 已暂停 / 已下载）、自己服务器上的「分享」、有进度时「从头播放」、收起
 //   · 按住滑块往左拖，经过一档轻震一下、上面的字跟着换；松手停在哪一档就做哪一件事。也可以直接点某一档：滑块滑过去再做
 //   · 后面的页面轻微模糊（用户要求，像 Vision Pro 的景深：详情页那一层做；后来要求不往后退、不压暗）；点空白处收起
 // 用户要求 2026-12-18（截图圈出这条胶囊）：「调整长度 底色改成灰色，选中项强调色为 HDR 高亮」——
@@ -49,6 +49,9 @@ struct DetailArcMenuLayer: View {
     let anchor: DetailArcAnchor
     /// 「从头播放」（有进度才有）
     var onRestart: (() -> Void)? = nil
+    /// 「分享」（自己服务器上的才有）；正在向云端要链接时「+」转圈
+    var onShare: (() -> Void)? = nil
+    var sharing = false
     /// 设置里的预览（SmartAddPreview）：选了「返回」「下载」不真的做，交给它说一声（给的是那一档的 id）；详情页里是 nil
     var demo: ((String) -> Void)? = nil
 
@@ -84,6 +87,7 @@ struct DetailArcMenuLayer: View {
     private var stops: [Stop] {
         var s = [Stop(id: "back", title: L("返回"), symbol: "chevron.backward")]
         if hasDownload { s.append(downloadStop) }
+        if onShare != nil { s.append(Stop(id: "share", title: L("分享"), symbol: "square.and.arrow.up")) }
         if onRestart != nil { s.append(Stop(id: "restart", title: L("从头播放", "stop"), symbol: "arrow.counterclockwise")) }
         s.append(Stop(id: "close", title: L("收起", "stop"), symbol: "xmark"))
         return s
@@ -167,6 +171,11 @@ struct DetailArcMenuLayer: View {
     @State private var barWidth: CGFloat = 0
     private func lastStopX(_ n: Int) -> CGFloat { max(Self.endInset, barWidth - Self.endInset) }
 
+    private var spokenName: String {
+        if open { return L("选择操作") }
+        return sharing ? L("正在准备…") : L("更多操作")
+    }
+
     /// 同一块玻璃：收着是圆钮（深色玻璃 + 白色「+」），展开拉长成胶囊（白色磨砂 + 轨道 + 档位 + 滑块头）
     @ViewBuilder
     private func control(width: CGFloat, step: CGFloat, count n: Int) -> some View {
@@ -174,6 +183,11 @@ struct DetailArcMenuLayer: View {
             if open {
                 // 靠右排、裁在胶囊里：玻璃往左长的时候里面的东西跟着露出来，右端的滑块头一直在「+」原来的地方
                 expanded(width: width, step: step, count: n)
+                    .transition(.opacity)
+            } else if sharing {
+                ProgressView()
+                    .tint(.white)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .transition(.opacity)
             } else {
                 ArcPlusGlyph()
@@ -189,7 +203,7 @@ struct DetailArcMenuLayer: View {
         .glassEffect(open ? DSGlass.whiteFrost.interactive() : Self.darkGlass, in: Capsule())
         .onTapGesture { if !open { toggle() } }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(open ? L("选择操作") : L("更多操作"))
+        .accessibilityLabel(spokenName)
         .accessibilityValue(open && stops.indices.contains(selected) ? stops[selected].title : "")
         .accessibilityAddTraits(.isButton)
         .accessibilityAction {
@@ -212,6 +226,9 @@ struct DetailArcMenuLayer: View {
         .accessibilityActions {
             if hasDownload {
                 Button(L("下载")) { runDownload() }
+            }
+            if let onShare {
+                Button(L("分享")) { close(); onShare() }
             }
             if let onRestart {
                 Button(L("从头播放")) { close(); onRestart() }
@@ -314,6 +331,10 @@ struct DetailArcMenuLayer: View {
         case "download":
             close()
             runDownload()
+        case "share":
+            Haptics.light()
+            close()
+            onShare?()
         case "restart":
             Haptics.light()
             close()
@@ -352,7 +373,9 @@ struct DetailArcMenuLayer: View {
                 Button(L("暂停下载")) { Precache.shared.pause(path: video.path) }
                 Button(L("取消下载"), role: .destructive) { Precache.shared.delete(path: video.path) }
             case .paused, .failed, .noSpace:
-                Button(L("继续下载")) { Precache.shared.resume(path: video.path) }
+                if Precache.shared.canResume(video.path) {
+                    Button(L("继续下载")) { Precache.shared.resume(path: video.path) }
+                }
                 Button(L("取消下载"), role: .destructive) { Precache.shared.delete(path: video.path) }
             }
         }

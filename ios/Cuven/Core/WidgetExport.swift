@@ -7,9 +7,9 @@ import WidgetKit
 // MARK: - 写给小组件（主屏幕小组件和「我的」里的预览）
 //
 // 用户要求的小组件（Shared/WidgetShelf.swift 写了确认下来的细节）：继续观看的前 6 部（每部剧只算最近那一集），
-// 一部没看完的都没有就是片库最新加入的 6 部。名字、名字下面那一行（和主页继续观看那排同一个说法）、打开详情页的链接，
+// 一部没看完的都没有就是最新加入的 6 部（电影、剧集，用户自己服务器上的一起算）。名字、名字下面那一行（和主页继续观看那排同一个说法）、打开详情页的链接，
 // 图缩好存成 JPEG（16:9 小图 640 宽；第一部另存一张没有字的大画面 1000 宽），写进 App Group 共享目录，再叫小组件刷新。
-// 播放进度、片库一变就排一次（连着变只写最后一次），退到后台马上写；内容没变不写、不叫刷新。
+// 播放进度、片库、用户自己服务器上的清单一变就排一次（连着变只写最后一次），退到后台马上写；内容没变不写、不叫刷新。
 
 @MainActor
 @Observable
@@ -23,6 +23,9 @@ final class WidgetExport {
 
     @ObservationIgnored private weak var model: AppModel?
     @ObservationIgnored private var pending: Task<Void, Never>?
+    /// 正在写。这会儿又变了的：写完再补一次，过多少秒
+    @ObservationIgnored private var writing = false
+    @ObservationIgnored private var again: Double?
     /// 播放器开着：播放时每 5 秒存一次进度，不用每次都写给小组件（主屏幕上看不到它；以前一部片子要叫醒小组件一百多次，费电）。
     /// 关了播放器再写一次；退到后台照样马上写
     @ObservationIgnored private var playerUp = false
@@ -62,11 +65,22 @@ final class WidgetExport {
             deferred = true
             return
         }
+        // 正写着的让它写完：用户自己服务器上的清单一批批并进来时，不能一次次从头下图、一直写不出去
+        if writing {
+            again = min(again ?? seconds, seconds)
+            return
+        }
         pending?.cancel()
         pending = Task { [weak self] in
             if seconds > 0 { try? await Task.sleep(for: .seconds(seconds)) }
-            guard !Task.isCancelled else { return }
-            await self?.export()
+            guard !Task.isCancelled, let self else { return }
+            self.writing = true
+            await self.export()
+            self.writing = false
+            if let s = self.again {
+                self.again = nil
+                self.schedule(after: s)
+            }
         }
     }
 
@@ -74,6 +88,9 @@ final class WidgetExport {
     func flush() {
         schedule(after: 0)
     }
+
+    /// 小组件上现在那几部的路径。点它打开的链接里只有路径的编号，靠这个认出是哪一部（AppModel.usedPath）
+    var paths: [String] { shelf?.items.map { String($0.id.dropFirst(2)) } ?? [] }
 
     private struct Pick {
         var item: WidgetItem
@@ -89,13 +106,16 @@ final class WidgetExport {
         guard let model, let dir = dirs.first else { return }
         for d in dirs { try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true) }
         let (kind, picks) = Self.picks(model)
+        // 图这回没取到的（断着网、用户自己的服务器没开着）：上次写过这一部就还用那一张
+        let last = Dictionary((shelf?.items ?? []).map { ($0.id, $0) }) { a, _ in a }
         var items: [WidgetItem] = []
         for (i, pick) in picks.enumerated() {
             var item = pick.item
-            item.image = await Self.store(pick.art, in: dir, width: 640)
+            let old = last[item.id]
+            item.image = await Self.store(pick.art, in: dir, width: 640) ?? old?.image
             if i == 0 {
-                item.hero = await Self.store(pick.hero ?? pick.art, in: dir, width: 1000)
-                item.logo = await Self.storeLogo(pick.logo, in: dir)
+                item.hero = await Self.store(pick.hero ?? pick.art, in: dir, width: 1000) ?? old?.hero
+                item.logo = await Self.storeLogo(pick.logo, in: dir) ?? old?.logo
             }
             items.append(item)
         }
@@ -127,7 +147,7 @@ final class WidgetExport {
             guard out.count < 6 else { break }
             let line = PlayerPanelData.remainingLabel(e)
             if let sp = e.seriesPath {
-                guard let s = model.series.first(where: { $0.path == sp }), seen.insert("s:" + sp).inserted else { continue }
+                guard let s = model.season(path: sp), seen.insert("s:" + sp).inserted else { continue }
                 let wide = model.seriesWideArt(s)
                 // 进度里存的是中文片名：按现在的界面语言现算（AppModel.displayTitle）
                 out.append(Pick(item: WidgetItem(id: "s:" + sp, title: model.displayTitle(e), line: line,
@@ -142,14 +162,42 @@ final class WidgetExport {
             }
         }
         if !out.isEmpty { return (.continueWatching, out) }
-        for v in model.movies.prefix(6) {
-            let line = model.year(v).map { L("最新加入 · \($0)") } ?? L("最新加入")
-            out.append(Pick(item: WidgetItem(id: "m:" + v.path, title: model.title(v), line: line,
-                                             link: DeepLink.movie(path: v.path, tmdbID: model.meta(v)?.id).absoluteString),
-                            art: model.wideArt(v), hero: TMDBImage.url(model.backgroundArtString(v), "w1280"),
-                            logo: model.wideLockupArt(v).logo))
+        for e in model.newestEntries(6) {
+            switch e {
+            case .movie(let v):
+                out.append(Pick(item: WidgetItem(id: "m:" + v.path, title: model.title(v), line: newLine(model.year(v)),
+                                                 link: DeepLink.movie(path: v.path, tmdbID: model.meta(v)?.id).absoluteString),
+                                art: model.wideArt(v), hero: TMDBImage.url(model.backgroundArtString(v), "w1280"),
+                                logo: model.wideLockupArt(v).logo))
+            case .series(let s):
+                let wide = model.seriesWideArt(s), m = model.seriesMetas[s.path]
+                out.append(Pick(item: WidgetItem(id: "s:" + s.path, title: s.displayTitle(m), line: newLine(Int((s.year ?? m?.year ?? "").prefix(4))),
+                                                 link: DeepLink.series(path: s.path).absoluteString),
+                                art: wide.url, hero: wide.url, logo: wide.logo))
+            }
         }
         return (.newest, out)
+    }
+
+    private static func newLine(_ year: Int?) -> String { year.map { L("最新加入 · \($0)") } ?? L("最新加入") }
+
+    /// 哪几台服务器刚才等不到图：到什么时候为止不再向它要
+    private static var asleep: [String: Date] = [:]
+
+    /// 一张图的原始字节，和 App 里别的图走同一条路：App 里看过的直接从缓存拿，用户自己服务器上的走它自己的出口（证书是用户认过的）。
+    /// 他的服务器没开着时一张要等半分钟，整份就一直写不出去：最多等 6 秒，这一分钟里不再向它要别的
+    private static func bytes(_ url: URL) async -> Data? {
+        guard ExternalImageTrust.http(for: url) != nil, let host = url.host else { return await ImagePipeline.shared.data(url) }
+        if let until = asleep[host], until > Date() { return nil }
+        let job = Task { () throws -> Data in
+            guard let data = await ImagePipeline.shared.data(url) else { throw URLError(.cannotLoadFromNetwork) }
+            return data
+        }
+        do {
+            if let data = try await ExternalStore.first(job, within: 6) { return data }
+            if !Task.isCancelled { asleep[host] = Date().addingTimeInterval(60) }
+        } catch {}
+        return nil
     }
 
     /// 下载一张图、缩到 width 像素宽、存成 JPEG；同一张图（地址 + 宽）存过就不再下
@@ -158,9 +206,7 @@ final class WidgetExport {
         let name = "art-" + digest(url.absoluteString + "@\(Int(width))") + ".jpg"
         let file = dir.appendingPathComponent(name)
         if FileManager.default.fileExists(atPath: file.path) { return name }
-        guard let result = try? await URLSession.shared.data(from: url) else { return nil }
-        let (data, response) = result
-        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) { return nil }
+        guard let data = await bytes(url) else { return nil }
         let jpeg = await Task.detached(priority: .utility) { () -> Data? in
             guard let image = UIImage(data: data) else { return nil }
             return WidgetExport.downscale(image, width: width).jpegData(compressionQuality: 0.82)
@@ -179,9 +225,7 @@ final class WidgetExport {
         let name = "art-" + digest(url.absoluteString + "@logo600v2") + ".png"
         let file = dir.appendingPathComponent(name)
         if FileManager.default.fileExists(atPath: file.path) { return name }
-        guard let result = try? await URLSession.shared.data(from: url) else { return nil }
-        let (data, response) = result
-        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) { return nil }
+        guard let data = await bytes(url) else { return nil }
         let png = await Task.detached(priority: .utility) { () -> Data? in
             guard let image = UIImage(data: data) else { return nil }
             let small = WidgetExport.downscale(image, width: 600, opaque: false)

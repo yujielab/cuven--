@@ -33,10 +33,11 @@ const cut = (src, mark) => {
 // ── 编 ─────────────────────────────────────────────────────
 const swiftc = [process.env.SWIFTC, 'swiftc'].find(c => c && spawnSync(c, ['--version']).status === 0);
 if (!swiftc) { console.log('swift 0 0（没有 swiftc，跳过）'); process.exit(0); }
-const SOURCES = ['External/ExternalModels.swift', 'External/WebDAVXML.swift', 'External/WebDAVClient.swift', 'External/ExternalNaming.swift', 'Core/FileName.swift'].map(f => path.join(ROOT, 'ios/Cuven', f));
+const SOURCES = ['External/ExternalModels.swift', 'External/WebDAVXML.swift', 'External/WebDAVClient.swift', 'External/ExternalNaming.swift', 'Core/TitleText.swift', 'Core/FileName.swift'].map(f => path.join(ROOT, 'ios/Cuven', f));
 function build(name, flags) {
   const exe = path.join(DIR, name);
-  const r = spawnSync(swiftc, ['-swift-version', '5', ...flags, ...SOURCES, path.join(DATA, 'main.swift'), '-o', exe], { encoding: 'utf8', maxBuffer: 1 << 26, cwd: DIR });
+  // 有解码的库（只看有没有，不链接）：TS、AVI… 也算影片
+  const r = spawnSync(swiftc, ['-swift-version', '5', '-I', path.join(ROOT, 'ios/Vendor/CuvenVx/include'), ...flags, ...SOURCES, path.join(DATA, 'main.swift'), '-o', exe], { encoding: 'utf8', maxBuffer: 1 << 26, cwd: DIR });
   const mine = (r.stderr || '').split('\n').filter(l => /(WebDAV\w+|ExternalNaming)\.swift.*warning:/.test(l));
   ok(r.status === 0, '编得过', (r.stderr || '').split('\n').filter(l => /error:/.test(l)).slice(0, 6));
   ok(!mine.length, '没有警告', mine);

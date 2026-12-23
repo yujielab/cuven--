@@ -559,7 +559,8 @@ struct DSParallaxArt: View {
 /// 竖版画面上压的字标：画面本身没有片名（Apple TV 的无字主视觉、TMDB 的纯净海报）时，卡靠它认出是哪一部（T20）。
 /// 底部一层渐暗保证对比度（F34、C58）；所有卡的字标一样高（卡高的 16%），太宽的按卡宽的 78% 收（统一的视觉重量：F12）
 struct DSPosterLogo: View {
-    let logo: URL
+    /// nil：没有字标，写片名
+    let logo: URL?
     let size: CGSize
     var title: String? = nil
 
@@ -570,7 +571,8 @@ struct DSPosterLogo: View {
                 .init(color: .black.opacity(0.65), location: 1),
             ], startPoint: .top, endPoint: .bottom)
             LogoImage(url: logo, height: (size.height * 0.16).rounded(), alignment: .center,
-                      fallback: title, maxWidth: (size.width * 0.78).rounded())
+                      fallback: title, maxWidth: (size.width * 0.78).rounded(),
+                      fallbackFont: .system(size: min(22, max(13, (size.width * 0.105).rounded())), weight: .heavy))
                 .padding(.horizontal, (size.width * 0.11).rounded())
                 .padding(.bottom, (size.height * 0.07).rounded())
         }
@@ -582,7 +584,7 @@ struct DSPosterLogo: View {
 
 /// 横版画面上压的字标：左下，高为卡高的 22%、宽不超过卡宽的一半；左下角一团渐暗托住它（F34）
 struct DSWideLogo: View {
-    let logo: URL
+    let logo: URL?
     let size: CGSize
     var title: String? = nil
     /// 字标底下让出多高（继续观看：百分比气泡 + 进度条那一条，见 DSPercentProgress.band）；0 = 照常离底 10%
@@ -596,7 +598,8 @@ struct DSWideLogo: View {
                 .init(color: .black.opacity(0.6), location: 1),
             ], startPoint: .top, endPoint: .bottom)
             LogoImage(url: logo, height: (size.height * 0.22).rounded(), alignment: .leading,
-                      fallback: title, maxWidth: (size.width * 0.5).rounded())
+                      fallback: title, maxWidth: (size.width * (logo == nil ? 0.75 : 0.5)).rounded(),
+                      fallbackFont: .system(size: min(22, max(15, (size.width * 0.06).rounded())), weight: .heavy))
                 .padding(.leading, (size.width * 0.06).rounded())
                 .padding(.bottom, max((size.height * 0.1).rounded(), reserve))
         }
@@ -617,6 +620,8 @@ struct DSPosterLockup: View {
     let metrics: DSMetrics
     var width: CGFloat? = nil
     var logo: URL? = nil
+    /// 画面上没有片名、也没有字标（AppModel.posterArt 的 bare）：写出来
+    var bare = false
 
     var body: some View {
         let w = width ?? metrics.posterWidth
@@ -625,7 +630,7 @@ struct DSPosterLockup: View {
         let shape = RoundedRectangle(cornerRadius: DSRadius.card(w), style: .continuous)
         DSParallaxArt(url: art, metrics: metrics, size: CGSize(width: w, height: h))
             .overlay {
-                if let logo { DSPosterLogo(logo: logo, size: CGSize(width: w, height: h), title: title) }
+                if logo != nil || bare || art == nil { DSPosterLogo(logo: logo, size: CGSize(width: w, height: h), title: title) }
             }
             .clipShape(shape)
             // 设计复查：和年份卡、精选卡同一圈细边，暗边的海报在纯黑页面上不再糊成一片
@@ -647,6 +652,8 @@ struct DSWideLockup: View {
     let metrics: DSMetrics
     var width: CGFloat? = nil
     var logo: URL? = nil
+    /// 画面上没有片名、也没有字标：写出来
+    var bare = false
 
     /// 进度条离卡底（以前 10：条和气泡挤在圆角边上）
     static let barBottom: CGFloat = 12
@@ -660,7 +667,7 @@ struct DSWideLockup: View {
         VStack(alignment: .leading, spacing: 10) {
             DSParallaxArt(url: art, metrics: metrics, size: CGSize(width: w, height: h))
                 .overlay {
-                    if let logo {
+                    if logo != nil || bare || art == nil {
                         // 有进度时字标让出底下那一条（用户要求「调整间距 充份留白」）：字标、百分比气泡、进度条各占一层，
                         // 不再叠在左下角；一排继续观看的字标一样高
                         DSWideLogo(logo: logo, size: CGSize(width: w, height: h), title: title,

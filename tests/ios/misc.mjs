@@ -63,6 +63,9 @@ ${cut(link, 'enum DeepLink {')}`;
     PrecacheNotice.ready(id: "abc", title: "片子")
     url = await open(UNUserNotificationCenter.log.last)
     same(url.flatMap { DeepLink.parse($0) }, Optional(DeepLink.Target(tmdbID: nil, pathID: "abc")), "「现已可供观看」：打开预先缓存的那一部")
+    PrecacheNotice.ready(id: "abc", title: "剧", whole: true, series: "ext:nas/tv/剧/1")
+    url = await open(UNUserNotificationCenter.log.last)
+    ok(url == DeepLink.series(path: "ext:nas/tv/剧/1") && UNUserNotificationCenter.log.last?.content.body == "已下载", "下载好的一集：打开那一季")
     let film = NewTitles.Item(src: "movie", id: 550, season: 0, title: "搏击俱乐部", added: ""), show = NewTitles.Item(src: "tv", id: 1399, season: 3, title: "剧", added: "")
     NewTitles.post("一部", of: [film])
     url = await open(UNUserNotificationCenter.log.last)
@@ -103,7 +106,7 @@ final class UNUserNotificationCenter {
 @MainActor final class AppNav { static let shared = AppNav(); var notice: URL? }
 ${cut(pre, 'final class PrecacheNoticePresenter')}
 enum PrecacheNotice {
-${cut(pre, 'static func ready(id: String, title: String)')}
+${cut(pre, 'static func ready(id: String, title: String')}
 }
 enum RequestNotice {
 ${cut(req, 'static func post(id: Int, body: String')}
@@ -167,7 +170,8 @@ ${open(cut(req, 'private func notifyIfChanged('))}
   // ── 从外面进来：先收起盖着的，再去那一页；退出登录：都停下来 ───────
   {
     const root = cut(app, 'struct RootView: View');
-    ok(/WatchParty\.shared\.openInvite\(code: code, model: model\)\s*return\s*\}\s*openLink\(url\)\s*\}/.test(root), '小组件、分享来的链接都走 openLink');
+    ok(/WatchParty\.shared\.openInvite\(.*model: model\)\s*return\s*\}\s*if let key = WatchLink\.share\(from: url\) \{\s*SharedFilm\.shared\.open\(key, model: model\)\s*return\s*\}\s*openLink\(url\)\s*\}/.test(root), '一起看的邀请、朋友分享的影片各走各的，小组件、别的链接都走 openLink');
+    ok(/SharedFilmOpener\(go: openShared\)/.test(root) && /openFromOutside \{\s*switchQuietly\(\.home\)\s*model\.openRequest = r\s*\}/.test(cut(root, 'private func openShared(')), '打开了朋友分享的影片：先收起盖着的，再推进它的详情页');
     // 全屏放着的是哪一部：用源码里那一行真的算
     swift.push([null, `
     let p = Player()
@@ -233,6 +237,7 @@ ${(/^\s*var onScreen: PlayRequest\? .*$/m.exec(code('Cuven/Core/Player.swift')) 
     ok(tap(DeepLink.movie(path: "/a.mkv", tmdbID: 550), while: one) == 0 && log.isEmpty, "点的就是正看着的那一部：播放器留着，接着看")
     ok(tap(DeepLink.series(path: "/tv/s"), while: ep) == 0 && log.isEmpty, "正看着的那部剧也一样")
     ok(tap(DeepLink.movie(path: "/b.mkv", tmdbID: 551), while: one) == 1 && log == ["收起", "主页"], "点的是另一部：收起播放器再去")
+    ok(tap(DeepLink.movie(path: "ext:s/9", tmdbID: 9), while: PlayRequest(path: "ext:s/9-cd2", seriesPath: nil, part: FilmPart(film: "ext:s/9"))) == 0 && log.isEmpty, "分成几段的，正放着第二段：也是同一部")
     ok(tap(DeepLink.series(path: "/tv/s"), while: one) == 1 && log == ["收起", "主页"], "看着电影点一部剧：也收起来")
     ok(tap(DeepLink.movie(path: "/a.mkv", tmdbID: 550), while: nil) == 1, "没在全屏放（画中画、没开播放器）：照常打开详情页")
 
@@ -288,7 +293,8 @@ enum Route: Equatable { case movie(Video), series(Series), catalog(CatalogTitle)
 @MainActor final class LivePlayback { static let shared = LivePlayback(); func hush() { log.append("直播停") } }
 @MainActor final class ShortPlayback { static let shared = ShortPlayback(); func hush() { log.append("短剧停") } }
 @MainActor final class WatchParty { static let shared = WatchParty(); var inRoom = false; func leave() { log.append("离开一起看") } }
-struct PlayRequest { var path: String, seriesPath: String? }
+struct FilmPart { var film: String }
+struct PlayRequest { var path: String, seriesPath: String?, part: FilmPart? = nil }
 @MainActor final class PlayerCoordinator { static let shared = PlayerCoordinator(); var onScreen: PlayRequest?; func pauseForMaintenance() { log.append("影片停") } }
 @MainActor enum CoverCloser { static func clear(questions: Bool = false, then go: @escaping @MainActor () -> Void) { log.append(questions ? "都收起" : "收起"); go() } }
 @MainActor final class WidgetExport { static let shared = WidgetExport(); func schedule(after s: Double) { log.append("小组件 \\(s)") } }
@@ -457,13 +463,16 @@ enum WidgetShelfKind { case continueWatching, newest }
 struct WidgetItem { var id: String, title: String, line: String, link: String }
 struct WatchEntry { var path: String, seriesPath: String? }
 struct Video { var path: String }
-struct Series { var path: String }
-struct Meta { var id: Int }
+struct Series { var path: String, year: String? = nil; func displayTitle(_ m: Meta?) -> String { path } }
+struct Meta { var id: Int, year: String? = nil }
+enum HomeEntry { case movie(Video), series(Series) }
 enum PlayerPanelData { static func remainingLabel(_ e: WatchEntry) -> String { "还剩" } }
 enum TMDBImage { static func url(_ s: String?, _ w: String) -> URL? { nil } }
 @MainActor final class AppModel {
-    var continueWatching: [WatchEntry] = [], movies = [Video(path: "/new.mkv"), Video(path: "/a.mkv")], series = [Series(path: "/tv/s")]
+    var continueWatching: [WatchEntry] = [], movies = [Video(path: "/new.mkv"), Video(path: "/a.mkv")], series = [Series(path: "/tv/s")], seriesMetas: [String: Meta] = [:]
+    func newestEntries(_ n: Int) -> [HomeEntry] { movies.prefix(n).map { .movie($0) } }
     func video(path: String) -> Video? { movies.first { $0.path == path } }
+    func season(path: String) -> Series? { series.first { $0.path == path } }
     func seriesWideArt(_ s: Series) -> (url: URL?, logo: URL?) { (nil, nil) }
     func wideLockupArt(_ v: Video) -> (url: URL?, logo: URL?) { (nil, nil) }
     func displayTitle(_ e: WatchEntry) -> String { e.path }
@@ -476,6 +485,7 @@ enum TMDBImage { static func url(_ s: String?, _ w: String) -> URL? { nil } }
 @MainActor enum WidgetExport {
 ${open(cut(widget, 'private struct Pick {'))}
 ${open(cut(widget, 'private static func picks('))}
+${open(cut(widget, 'private static func newLine('))}
 }`]);
 
   // ── 片段合集 ─────────────────────────────────────────────────────
@@ -618,8 +628,8 @@ ${open(cut(feed, 'private func realign(').replace(/try\? await Task\.sleep\(for:
 ${['func place(_ r: CGRect)', 'func place(leading x', 'func catchUp()'].map(m => cut(detail, m)).join('\n')}
 }`]);
     const movie = cut(detail, 'struct MovieDetailView: View'), hero = cut(detail, 'struct DetailHeroBackdrop: View');
-    ok(/\.task\(id: NetworkAuto\.shared\.reconnectCount\) \{\s*let m = await model\.fullMeta\(for: video\)\s*if !Task\.isCancelled \{ full = m \}/.test(movie), '没网时打开的详情页：网回来了，演员、剧照那几段重问');
-    ok(/askKey: String \{ "\\\(video\.path\)@\\\(NetworkAuto\.shared\.reconnectCount\)" \}/.test(movie) && /\.task\(id: askKey\) \{/.test(movie), '预告片也重问');
+    ok(/\.task\(id: NetworkAuto\.shared\.reconnectCount\) \{\s*let m = await model\.fullMeta\(for: given\)\s*if !Task\.isCancelled \{ full = m \}/.test(movie), '没网时打开的详情页：网回来了，演员、剧照那几段重问');
+    ok(/askKey: String \{ "\\\(given\.path\)@\\\(NetworkAuto\.shared\.reconnectCount\)" \}/.test(movie) && /\.task\(id: askKey\) \{/.test(movie), '预告片也重问');
     ok(/if !Task\.isCancelled \{ trailers = t \}/.test(movie), '被换下的那一次不拿空的盖掉预告片');
     ok(/let ask = "\\\(key\)@\\\(NetworkAuto\.shared\.reconnectCount\)"/.test(hero) && /\.task\(id: ask\)/.test(hero), '头图没取到的重取');
     ok(/reconnect: NetworkAuto\.shared\.reconnectCount/.test(cut(design, 'struct DSBlurFadeImage: View')), '主页头图没取到的重取');

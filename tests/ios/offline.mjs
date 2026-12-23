@@ -2,6 +2,7 @@
 // 一、二 缺着几段不打对勾、服务器出错过去以后自己补上、没网 / 低数据模式 / 手机满了不空转；以前打错了对勾的打开 App 时改回去
 // 三 不是 MKV 的不给下载；四 没网时音轨、字幕只列本机有的（真的开一个本机代理来问）；五 断了重新接，本机有整部的不等网
 // 六 片库里换了文件，下载好的跟过去：看得到、没网放得了、删得掉
+// 七 外接影片：原文件切成一截一截下，直链过期、文件换了、密码不对、服务器移除了各怎么办
 // Precache.swift 里整个 Precache 类原样剪出来跑（只把系统的几样换成假的：钟、后台下载、网络、可用空间）。钟是假的：下几个小时的片子一下子跑完
 export default ({ read, code, cut, ok, swift }) => {
   const pc = code('Cuven/Core/Precache.swift');
@@ -13,7 +14,8 @@ export default ({ read, code, cut, ok, swift }) => {
     // App 里 @Observable 把它变成算出来的属性：这里照样
     .replace('var items: [String: Item] = [:]', 'var kept: [String: Item] = [:]\n    var items: [String: Item] { get { kept } set { kept = newValue } }')
     .replace(/Task\.sleep\(nanoseconds:/g, 'Clock.sleep(nanoseconds:')
-    .replace(/Task\.detached\(priority: \.utility\)/g, 'Task')
+    // 都在主线程上：绕一趟别的线程，机器忙的时候 settle() 等不到它
+    .replace(/Task\.detached\(priority: \.utility\)/g, 'Task').replace(/await MainActor\.run \{ (.+?) \}/g, '$1')
     .replace(cut(pc, 'static func freeSpace()').trim(), 'static func freeSpace() -> (free: Int64, total: Int64) { World.space }');
   const files = cut(pc, 'enum PrecacheFiles {').replace(cut(pc, 'static let root: URL = {'), 'static let root = World.root').replace('World.root()', 'World.root');
 
@@ -72,6 +74,24 @@ struct Date: Comparable {
     static var hls: (String) -> String? = { "/hls/" + $0 + "/" }
     /// 服务器上没有了的文件（地址里的编号）
     static var gone = Set<String>()
+    /// 外接影片：用户自己的服务器上现在是哪一份；问它时不给（nil 照常给）；给出去的地址，过了 linkLife 秒作废
+    struct Remote { var size: Int64, etag = "a", away = false, subs: [String] = [] }
+    static var remotes: [String: Remote] = [:], refuse: ExternalError?, linkLife = 1e9, links: [(path: String, at: Double)] = [], doubts = 0
+    /// 整部下完、去存在线字幕的
+    static var kept: [String] = []
+    /// 不认 Range（从头给整份）；几台机器各给各的记号
+    static var whole = false, mixed = false, barred = false
+    /// 一截：那台服务器这时怎么答；收不收，照后台会话的回调那样对清单（ExternalCopy.check）
+    static func piece(_ j: Job, _ id: String, _ p: ExternalCopy.Piece) -> (status: Int, size: Int64) {
+        let link = links[Int(j.url.lastPathComponent)!]
+        guard let r = remotes[link.path] else { return (404, -1) }
+        let said = reply(id, p.rel), s = Clock.now - link.at > linkLife ? 403 : said != 200 ? said : whole ? 200 : j.range == "bytes=\\(p.from)-\\(p.to - 1)" ? 206 : 416
+        let head = ["ETag": mixed ? "m\\(seen)" : r.etag, "Content-Range": "bytes \\(p.from)-\\(p.to - 1)/\\(r.size)"]
+        seen += 1
+        let v = ExternalCopy.load(in: PrecacheFiles.dir(id))?.check(p, status: s, bytes: whole ? r.size : p.length) { head[$0] } ?? .wrong
+        return (v == .changed ? 412 : s, v == .ok ? p.length : -1)
+    }
+    static var seen = 0
     static func status(_ from: String, _ id: String, _ rel: String) -> Int {
         if gone.contains(from) { return 404 }
         if rel.hasSuffix("s"), let f = films[from], !rel.hasPrefix(f.idh + "/") { return 410 }
@@ -89,6 +109,7 @@ struct Date: Comparable {
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         Clock.timers = []; films = [:]; reply = { _, _ in 200 }; hls = { "/hls/" + $0 + "/" }
         asked = []; signs = 0; jobs = []; lies = 0; ticked = []; gone = []; space = (900 << 30, 1000 << 30)
+        remotes = [:]; refuse = nil; linkLife = 1e9; links = []; doubts = 0; whole = false; mixed = false; barred = false; PrecacheNotice.sent = []
         online = true
         NotificationCenter.default.handlers = []; UserDefaults.standard.d = [:]; PrecacheServer.shared.upstream = [:]; PrecacheServer.shared.offline = []
         Precache.shared = Precache()
@@ -113,11 +134,15 @@ struct Date: Comparable {
     }
     /// 整部该有的文件里，本机还没有的
     static func missing(_ id: String) -> [String] {
+        if Precache.shared.items[id]?.isExternal == true {
+            guard let f = ExternalCopy.load(in: PrecacheFiles.dir(id)) else { return ["film.json"] }
+            return f.pieces.filter { !f.has($0, in: PrecacheFiles.dir(id)) }.map(\\.rel)
+        }
         guard let f = Precache.shared.items[id].flatMap({ films[PrecacheFiles.id(for: $0.path)] }) ?? films[id] else { return [] }
         return (f.audio ? ["v", "t0"] : ["v"]).flatMap { k in ["\\(f.idh)/\\(k).mp4"] + (0..<f.segs).map { "\\(f.idh)/\\(k)/\\($0).m4s" } }
             .filter { PrecacheFiles.size(PrecacheFiles.file(id, $0)) <= 0 }
     }
-    static func put(_ id: String, _ rel: String) -> Int64 {
+    @discardableResult static func put(_ id: String, _ rel: String, _ segment: Int64 = World.segment) -> Int64 {
         let url = PrecacheFiles.file(id, rel)
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         _ = FileManager.default.createFile(atPath: url.path, contents: nil)
@@ -135,8 +160,12 @@ struct Date: Comparable {
 final class Job: @unchecked Sendable {
     var taskDescription: String?, over = false, going = false
     /// 地址里的编号：https://测试/hls/<编号>/<文件>
-    let from: String
-    init(_ url: URL) { from = url.path.split(separator: "/").dropFirst().first.map(String.init) ?? "" }
+    let from: String, url: URL, range: String?
+    init(_ r: URLRequest) {
+        url = r.url!
+        range = r.value(forHTTPHeaderField: "Range")
+        from = url.path.split(separator: "/").dropFirst().first.map(String.init) ?? ""
+    }
     @MainActor func go() {
         guard !going, !over, World.online, let p = PrecacheFiles.parse(taskDescription) else { return }
         going = true
@@ -144,9 +173,10 @@ final class Job: @unchecked Sendable {
             guard !self.over else { return }
             guard World.online else { self.going = false; return }
             self.over = true
-            let s = World.status(self.from, p.id, p.rel)
-            let n = s == 200 && World.space.free > 4 << 30 && FileManager.default.fileExists(atPath: PrecacheFiles.dir(p.id).path) ? World.put(p.id, p.rel) : -1
-            Precache.shared.finished(id: p.id, rel: p.rel, status: s, size: n, failed: n < 0, cancelled: false)
+            let one = ExternalCopy.Piece(p.rel).map { World.piece(self, p.id, $0) } ?? (World.status(self.from, p.id, p.rel), World.segment)
+            let good = one.0 == 200 || one.0 == 206, fits = World.space.free > 4 << 30 && FileManager.default.fileExists(atPath: PrecacheFiles.dir(p.id).path)
+            let n = good && one.1 > 0 && fits ? World.put(p.id, p.rel, one.1) : -1
+            Precache.shared.finished(id: p.id, rel: p.rel, status: one.0, size: n, failed: n < 0, cancelled: false, from: self.url)
         }
     }
     func resume() { MainActor.assumeIsolated {
@@ -167,11 +197,12 @@ final class URLSessionConfiguration {
     var isDiscretionary = true, sessionSendsLaunchEvents = false, httpMaximumConnectionsPerHost = 0, timeoutIntervalForResource = 0.0
 }
 final class PrecacheSessionDelegate {}
+struct EpisodeFile { var path: String, name: String, ep: Int?, size: Int64? = nil, last: Int? = nil, label: String? = nil }
 @MainActor final class URLSession {
     static let shared = URLSession()
     init() {}
     init(configuration: URLSessionConfiguration, delegate: PrecacheSessionDelegate, delegateQueue: OperationQueue?) {}
-    func downloadTask(with r: URLRequest) -> Job { Job(r.url!) }
+    func downloadTask(with r: URLRequest) -> Job { Job(r) }
     func getAllTasks(_ f: @escaping ([Job]) -> Void) { f(World.jobs.filter { !$0.over }) }
     /// 播放列表：地址是 https://测试/hls/<编号>/<文件>
     func data(for r: URLRequest) async throws -> (Data, URLResponse) {
@@ -203,7 +234,43 @@ enum DemoData { static let enabled = false }
 enum AutoDownload { static var enabled: Bool { UserDefaults.standard.object(forKey: "auto") as? Bool ?? true } }
 enum Perf { static func log(_ s: String) {} }
 enum FileName { static func title(_ s: String) -> String { s } }
-enum PrecacheNotice { static func requestPermission() {}; static func install() {}; static func ready(id: String, title: String) {} }
+enum PrecacheNotice {
+    nonisolated(unsafe) static var sent: [String] = []
+    static func requestPermission() {}; static func install() {}
+    static func ready(id: String, title: String, whole: Bool, series: String?) { sent.append((whole ? "整部 " : "") + title + (series.map { " " + $0 } ?? "")) }
+}
+/// 问用户自己的服务器要地址（真的那一套在 tests/external 里查）
+struct ExternalSource {
+    var film: ExternalCopy, url: URL, away: Bool
+    func request(_ r: Range<Int64>) -> URLRequest {
+        var q = URLRequest(url: url)
+        q.setValue("Basic secret", forHTTPHeaderField: "Authorization")
+        q.setValue("bytes=\\(r.lowerBound)-\\(r.upperBound - 1)", forHTTPHeaderField: "Range")
+        return q
+    }
+    @MainActor func text(_ file: String) async -> Data? { await Clock.wait(0.1); return World.online ? Data(file.utf8) : nil }
+}
+@MainActor final class ExternalStore {
+    static let shared = ExternalStore()
+    func hasOriginal(_ path: String) -> Bool { !path.hasSuffix("/光盘") && mayDownload(path) }
+    /// 管理员后来不让下载了
+    func mayDownload(_ path: String) -> Bool { !World.barred }
+    /// 整部下完了：在线字幕也存一份（tests/external 里查）
+    func keepOnline(_ path: String) async { World.kept.append(path) }
+    func locate(_ path: String, name: String, was: ExternalCopy?, doubt: Bool) async throws -> ExternalSource {
+        World.signs += 1
+        if doubt { World.doubts += 1 }
+        guard World.online else { throw ExternalError.unreachable }
+        await Clock.wait(0.2)
+        if let e = World.refuse { throw e }
+        guard let r = World.remotes[path] else { throw ExternalError.notFound }
+        var film = ExternalCopy(size: r.size, etag: r.etag, container: "mkv")
+        if let was, was.size == r.size, was.same(etag: r.etag, modified: nil) { film = was; if doubt { film.etag = nil } }
+        film.subtitles = r.subs.map { .init(file: "subs/" + $0, ext: "srt") }
+        World.links.append((path, Clock.now))
+        return ExternalSource(film: film, url: URL(string: "https://nas.example/f/\\(World.links.count - 1)")!, away: r.away)
+    }
+}
 @MainActor final class PrecacheServer {
     static let shared = PrecacheServer()
     var upstream: [String: URL] = [:], offline = Set<String>()
@@ -251,7 +318,7 @@ ${cut(code('Cuven/Core/FileName.swift'), 'enum AutoTag {')}
 `;
 
   // ── 一、整部下载：缺着就不打对勾，服务器好了自己补齐 ──
-  swift.push(['Cuven/External/ExternalModels.swift', `
+  swift.push([['Cuven/External/ExternalModels.swift', 'Cuven/Core/TitleText.swift'], `
     World.reset()
     var a = download("好好的")
     await Clock.run(600, until: { phase(a) == .done })
@@ -372,7 +439,7 @@ ${cut(code('Cuven/Core/FileName.swift'), 'enum AutoTag {')}
     a = download("带音轨", audio: true)
     await Clock.run(3600, until: { phase(a) == .done })
     ok(phase(a) == .done && World.missing(a).isEmpty, "默认音轨的列表先没问到：最后声音也在（缺 \\(World.missing(a).count) 段）")
-  `, world]);
+  `, world, `extension ExternalError { ${cut(code('Cuven/External/ExternalText.swift'), 'var isFinal: Bool {')} }`]);
 
   // ── 二、打开 App：标着下好、其实没齐的接着下 ──
   swift.push([null, `
@@ -396,6 +463,16 @@ ${cut(code('Cuven/Core/FileName.swift'), 'enum AutoTag {')}
     await Clock.settle()
     ok(phase(a) == .queued && phase(b) == .queued, "都接着下")
     Precache.shared.delete(path: "/缺两段.mkv"); Precache.shared.delete(path: "/齐的.mkv")
+
+    // 系统为后台下载叫醒 App：刚下好的那几段先交回来，这时还没排好要下哪些。早先下好的不再下一遍
+    World.reset()
+    a = download("叫醒", segs: 200)
+    await Clock.run(60)
+    World.relaunch()
+    let left = World.missing(a)
+    Precache.shared.finished(id: a, rel: left[0], status: 200, size: World.put(a, left[0]), failed: false, cancelled: false)
+    await Clock.run(600, until: { phase(a) == .done })
+    ok(phase(a) == .done && left.count < 180 && asked(a) <= left.count, "叫醒以后只下缺的（缺 \\(left.count) 段，下了 \\(asked(a)) 段）")
 
     // 下好的在放、服务器连不上：还是下好的（以前一放就变回「正在下载」）
     World.reset()
@@ -770,6 +847,20 @@ ${open(cut(ps, 'final class PrecacheServer: NSObject'))}
     c.recover("interrupted", failed: home, blame: true); await Clock.run(200, until: { c.gaveUp })
     ok(c.gaveUp && c.shown.count == 8, "转了码也老是断：停下来问（\(c.shown.count)）")
     ok(PassPro.shared.marked == 0 && PassPro.shared.alternates == 0, "外接影片不记片库入口的坏账，也不换加速线路")
+
+    // 服务器限流（429）的，照它说的等，没说的隔 2、5、10 秒，最多 3 次；忙的时候不请它转码
+    for (code, wait, times, gaps) in [(429, nil, 3, [2, 5, 10]), (429, 20, 3, [20, 20, 20]), (429, 300, 3, [30, 30, 30]), (503, nil, 4, [0.5, 2, 5, 10])] as [(Int, Double?, Int, [Double])] {
+        c = playing("外接"); c.external = true; c.current = PlayRequest(path: "ext:nas/1", name: "1.mkv")
+        ExternalPlayback.shared.trouble = (code, wait)
+        var waits: [Double] = []
+        while !c.gaveUp, waits.count < 9 {
+            let n = c.shown.count
+            c.recover("interrupted", failed: home, blame: true); t = await Clock.run(200, until: { c.shown.count > n || c.gaveUp })
+            if !c.gaveUp { waits.append(t) }
+        }
+        ok(waits.count == times && !c.serverConvert && zip(waits, gaps).allSatisfy { abs($0 - $1) < 1.5 }, "服务器回 \\(code)（\\(wait ?? 0)）：\\(waits)，转码 \\(c.serverConvert)")
+    }
+    ExternalPlayback.shared.trouble = nil
   `, world + `
 struct PlayRequest { var path: String, name: String }
 typealias MediaRoute = (base: String, viaPass: Bool)
@@ -778,7 +869,10 @@ final class Playing { enum S { case ready, failed }; var status = S.ready }
 final class Player { enum S { case playing, paused }; var currentItem: Playing?, timeControlStatus = S.paused }
 @MainActor final class WatchParty { static let shared = WatchParty(); func holdForSystem() {} }
 /// 用户自己的服务器上的（ext:…）：能请它转码的那几部
-@MainActor final class ExternalPlayback { static let shared = ExternalPlayback(); func canConvert(_ path: String) -> Bool { path.hasPrefix("ext:") } }
+@MainActor final class ExternalPlayback { static let shared = ExternalPlayback(); func canConvert(_ path: String) -> Bool { path.hasPrefix("ext:") }
+    /// 服务器说忙的
+    var trouble: (code: Int, wait: Double?)?; func busy(_ path: String, _ error: Error?) -> (code: Int, wait: Double?)? { trouble } }
+${cut(code('Cuven/External/ExternalHTTP.swift'), 'enum ExternalBusy {')}
 @MainActor final class PassPro {
     static let shared = PassPro()
     var marked = 0, alternates = 0
@@ -1013,5 +1107,254 @@ ${step('func offlineSource(')}
     ok(/ForEach\(Precache\.shared\.orphans\)/.test(gone) && /Precache\.shared\.delete\(path: it\.path\)/.test(gone) && /confirmationDialog/.test(gone), '一部一行，删之前问一句');
     for (const k of ['已从片库移除 · %@', '《%@》的这个版本已从片库移除，删除后不能再次下载。', '下载的是另一个版本，没有网络时播放。']) ok(!!en[k], '有英文：' + k);
     ok(/Section\(L\("下载的是另一个版本，没有网络时播放。"\)\) \{ deleteButton \}/.test(dl) && /it\.path != video\.path \{\s*Text\(L\("下载的是另一个版本/.test(code('Cuven/UI/DetailArcMenu.swift')), '下载的是另一份：点开说一声');
+  }
+
+  // ── 七、外接影片：原文件切成几十 MB 一截下 ──
+  swift.push([['Cuven/External/ExternalModels.swift', 'Cuven/Core/TitleText.swift', 'Cuven/External/ExternalCopy.swift'], `
+    func path(_ name: String) -> String { ExternalPath.file("nas", name) }
+    func add(_ name: String, _ size: Int64 = 1 << 30, listed: Int64? = nil, away: Bool = false, subs: [String] = [], series: String? = nil, episode: Int? = nil) -> String {
+        World.remotes[path(name)] = .init(size: size, away: away, subs: subs)
+        ok(Precache.shared.download(path: path(name), name: name + ".mp4", title: name, size: listed ?? size, runtime: 120, series: series, episode: episode.map { EpisodeFile(path: path(name), name: name, ep: $0) }) == .started, name + "：开始下")
+        return PrecacheFiles.id(for: path(name))
+    }
+    func pieces(_ id: String) -> Int { World.asked.filter { $0.id == id && $0.rel.hasSuffix(".bin") }.count }
+    func done(_ id: String, _ within: Double = 3600) async -> Bool { await Clock.run(within, until: { phase(id) == .done || phase(id) == .failed }); return phase(id) == .done && World.missing(id).isEmpty && World.lies == 0 }
+    /// 目录里有什么
+    func inside(_ id: String) -> [String] { ((try? FileManager.default.contentsOfDirectory(atPath: PrecacheFiles.dir(id).path)) ?? []).sorted() }
+    func film(_ id: String) -> ExternalCopy? { ExternalCopy.load(in: PrecacheFiles.dir(id)) }
+
+    // 一截收不收：206、位置对、整个文件还是那么大、一个字节不差
+    do {
+        let f = ExternalCopy(size: 100, etag: "x", modified: "Mon", container: "mkv", piece: 40), p = f.pieces
+        ok(p.map(\\.rel) == ["0-40", "40-80", "80-100"].map { "\\(f.version)/\\($0).bin" } && p.allSatisfy { ExternalCopy.Piece($0.rel) == $0 }, "怎么切的")
+        for bad in ["h1/v/3.m4s", "h1/v.mp4", "master.m3u8", "film.json", "a/0-0.bin", "a/5-4.bin", "a/-1-4.bin", "a/b/0-4.bin", "0-4.bin"] { ok(ExternalCopy.Piece(bad) == nil, "不是一截：" + bad) }
+        func v(_ k: Int, _ status: Int, _ range: String?, _ bytes: Int64, etag: String? = "x", modified: String? = "Mon") -> ExternalCopy.Verdict {
+            f.check(p[k], status: status, bytes: bytes) { ["Content-Range": range, "ETag": etag, "Last-Modified": modified][$0] ?? nil }
+        }
+        same(v(1, 206, "bytes 40-79/100", 40), .ok, "正好")
+        same(v(1, 206, "Bytes 40-79/100", 40, etag: "W/x", modified: nil), .ok, "记号少给一个、写成 W/ 的")
+        same(v(1, 206, "bytes 40-79/100", 40, etag: "别的机器"), .ok, "ETag 不一样、日期一样")
+        same(v(1, 206, "bytes 60-79/100", 40), .ok, "系统断了接着下的，报的是后一半")
+        for (n, s, r, b) in [("短了", 206, "bytes 40-79/100", 39), ("长了", 206, "bytes 40-79/100", 41), ("别的位置", 206, "bytes 0-39/100", 40), ("起点早了", 206, "bytes 39-79/100", 40),
+                             ("没到头", 206, "bytes 40-78/100", 40), ("没说总长", 206, "bytes 40-79/*", 40), ("没有 Content-Range", 206, nil, 40), ("写得不对", 206, "40-79/100", 40),
+                             ("整份", 200, nil, 100), ("200 但一样长", 200, nil, 40), ("登录页", 200, nil, 12), ("404", 404, nil, 40)] as [(String, Int, String?, Int64)] { same(v(1, s, r, b), .wrong, "不收：" + n) }
+        same(v(1, 206, "bytes 40-79/101", 40), .changed, "大小变了")
+        same(v(1, 206, "bytes 40-79/100", 40, etag: "y", modified: "Tue"), .changed, "两个记号都变了")
+        let one = ExternalCopy(size: 30, container: "mp4", piece: 40)
+        same(one.check(one.pieces[0], status: 200, bytes: 30) { _ in nil }, .ok, "整部只有一截：200 也行")
+        same(one.check(p[0], status: 206, bytes: 40) { _ in "bytes 0-39/100" }, .wrong, "旧的那份的")
+        ok(ExternalCopy(size: 9 << 30, container: "").pieces.count == 144 && ExternalCopy(size: 9 << 30, container: "").pieces.last?.to == 9 << 30, "大的一截 64 MB")
+    }
+
+    World.reset()
+    ok(Precache.canDownload(path("a")) && !Precache.canDownload(ExternalPath.season("nas", "剧", 1)), "外接的哪种格式都能下，一季不是文件")
+    ok(!Precache.shared.offersDownload(path("光盘")) && Precache.shared.download(path: path("光盘"), name: "x.iso", title: "x", size: 1, runtime: nil) == .unavailable, "光盘不给下载钮")
+    ok(Precache.shared.start(path: path("a"), name: "a.mkv", title: "a", size: 9 << 30, runtime: 90, resume: nil) == .unavailable, "外接的没有预先缓存")
+    let big: Int64 = (1 << 30) + 5
+    var a = add("片", big, subs: ["zh.srt"])
+    let whole = await done(a)
+    ok(whole && pieces(a) == 33 && World.signs == 1 && Precache.shared.items[a]!.bytes == big && Precache.shared.items[a]!.progress == 1, "下齐了：33 截、问一次地址、大小一个字节不差（\\(state(a))）")
+    await Clock.run(5)
+    ok(PrecacheNotice.sent == ["整部 片"] && inside(a).contains("subs") && film(a)!.stream(in: PrecacheFiles.dir(a)).subtitles.count == 1, "下齐了通知一次，字幕也在（\\(PrecacheNotice.sent)，\\(inside(a))）")
+    Precache.shared.save()
+    let saved = [World.root.appendingPathComponent("index.json"), PrecacheFiles.dir(a).appendingPathComponent("film.json")].map { (try? String(contentsOf: $0, encoding: .utf8)) ?? "" }
+    ok(saved.allSatisfy { !$0.isEmpty && !$0.contains("secret") && !$0.contains("nas.example") }, "本机存的里没有口令、没有地址")
+    ok(PrecacheCheck.complete(a), "照清单看齐不齐")
+    World.relaunch(); await Clock.settle()
+    ok(phase(a) == .done && World.signs == 0, "没网时打开 App 也认得出下好了，不用问")
+    try! Data([1]).write(to: PrecacheFiles.file(a, film(a)!.pieces[3].rel))
+    World.relaunch()
+    let again = await done(a)
+    ok(again && pieces(a) == 1, "缺了、短了一截：打开 App 就接着下，只下那一截")
+
+    // 网盘直链用一阵就过期：重新问、接着下，不算失败；过期得很快的也下得完
+    for life in [70.0, 25] {
+        World.reset(); World.linkLife = life
+        a = add("网盘", 12 << 30, away: true)
+        let fine = await done(a)
+        ok(fine && World.signs <= Int(200 / life) + 3 && pieces(a) < 192 + World.signs * 3 + 1, "直链 \\(Int(life)) 秒过期：下完（问了 \\(World.signs) 次，下了 \\(pieces(a)) 截，\\(state(a))）")
+    }
+
+    // ── 下载守规矩 ──
+    // 一次一部、一部两截；下完一部接着下一部
+    World.reset()
+    a = add("甲", 2 << 30)
+    var b2 = add("乙", 2 << 30), top = 0, both = false
+    for _ in 0..<400 where phase(a) != .done || phase(b2) != .done {
+        await Clock.run(1)
+        let live = World.jobs.filter { !$0.over }, films = Set(live.compactMap { PrecacheFiles.parse($0.taskDescription)?.id })
+        top = max(top, live.count); both = both || films.count > 1
+    }
+    ok(phase(a) == .done && phase(b2) == .done && top == 2 && !both, "外接的一次下一部、最多两截（最多 \(top)，两部一起 \(both)，\(state(a))，\(state(b2))）")
+    // 正在下的那部删了、暂停了：排着的接上
+    for stop in ["删了", "暂停"] {
+        World.reset()
+        a = add("在下", 8 << 30)
+        await Clock.run(10)
+        b2 = add("排着", 1 << 30)
+        await Clock.run(10)
+        let waited = pieces(b2)
+        if stop == "删了" { Precache.shared.delete(path: path("在下")) } else { Precache.shared.pause(path: path("在下")) }
+        let next = await done(b2)
+        ok(waited == 0 && next, "正在下的\(stop)：排着的那部接上（\(state(b2))）")
+    }
+    // 网盘直链只许一条连接：多的那条 403，降成一截，不算过期、不重问
+    World.reset()
+    a = add("一条", 2 << 30, away: true)
+    World.reply = { _, rel in World.jobs.filter { !$0.over }.count > 0 ? 403 : 200 }
+    let narrow = await done(a)
+    ok(narrow && World.signs == 1 && pieces(a) <= 66, "只许一条连接的直链：一截一截下完（问了 \(World.signs) 次地址，下了 \(pieces(a)) 截）")
+    // 429：至少等它说的那么久
+    World.reset()
+    a = add("限流", 2 << 30)
+    await Clock.run(10)
+    let had = pieces(a)
+    Precache.shared.finished(id: a, rel: World.missing(a).last!, status: 429, size: -1, failed: true, cancelled: false, from: nil, wait: 300)
+    await Clock.run(290)
+    ok(pieces(a) - had <= 2 && phase(a) == .queued, "429：在下的下完就停着等（又下 \(pieces(a) - had) 截）")
+    let rested = await done(a)
+    ok(rested, "等够了接着下完（\(state(a))）")
+    // 服务器说不许：问一次就停，说得出为什么；许了以后接着下
+    World.reset(); World.refuse = .noDownload
+    a = add("不许")
+    await Clock.run(7200)
+    ok(phase(a) == .failed && World.signs == 1 && Precache.shared.items[a]?.refused == true, "不许下载：问一次就停（\(World.signs) 次）")
+    World.refuse = nil
+    Precache.shared.resume(path: path("不许"))
+    let allowed = await done(a)
+    ok(allowed && Precache.shared.items[a]?.refused == nil, "后来许了：按「继续下载」下完")
+    // 下到一半管理员关掉了：停下；没点过的不给下载钮，下好的照旧在
+    World.reset()
+    a = add("关掉前", 1 << 30)
+    let kept = await done(a)
+    b2 = add("关到一半", 4 << 30)
+    await Clock.run(20)
+    World.barred = true
+    let before = pieces(b2)
+    await Clock.run(3600)
+    ok(kept && phase(a) == .done && phase(b2) == .failed && Precache.shared.items[b2]?.refused == true && pieces(b2) - before <= 2, "管理员关掉下载：正在下的停下，下好的还在（又下 \(pieces(b2) - before) 截）")
+    ok(!Precache.shared.canResume(path("关到一半")) && Precache.shared.offersDownload(path("关掉前")) && Precache.shared.offersDownload(path("关到一半")) && !Precache.shared.offersDownload(path("新的")), "没下过的不给下载钮；下过的还看得到、删得掉")
+    World.barred = false
+
+    // 下到一半服务器上换了一份：从头下，两份不混在一起
+    for (name, now) in [("一样大", World.Remote(size: 2 << 30, etag: "b")), ("大小也变了", World.Remote(size: 3 << 30, etag: "a"))] {
+        World.reset()
+        a = add("换了", 2 << 30)
+        await Clock.run(20)
+        let old = film(a)!.version
+        World.remotes[path("换了")] = now
+        let fresh = await done(a), f = film(a)!
+        Precache.shared.finished(id: a, rel: "\\(old)/0-33554432.bin", status: 206, size: 32 << 20, failed: false, cancelled: false)
+        ok(Precache.shared.items[a]!.bytes == now.size && phase(a) == .done, "旧的那份迟到的一截不算（\\(name)）")
+        ok(fresh && f.version != old && f.size == now.size && f.etag == now.etag && inside(a) == ["film.json", f.version].sorted(), "换了一份（\\(name)）：从头下，旧的几截没了（\\(inside(a))，\\(state(a))）")
+    }
+    // 记号每次都不一样（后面有好几台机器）：不一直从头下
+    World.reset(); World.mixed = true
+    a = add("记号不定")
+    let settled = await done(a)
+    ok(settled && World.doubts == 1 && pieces(a) <= 35, "记号靠不住：往后只看大小（重下 \\(pieces(a) - 32) 截）")
+
+    // 密码不对：问一次就停，不一遍遍试（有的服务器会把账户锁住）；下到一半改了密码的一样
+    World.reset(); World.refuse = .signIn
+    a = add("密码")
+    await Clock.run(7200)
+    ok(phase(a) == .failed && World.signs == 1 && pieces(a) == 0, "密码不对：问一次就标没下完（\\(World.signs) 次）")
+    World.refuse = nil
+    Precache.shared.resume(path: path("密码"))
+    let back = await done(a)
+    ok(back, "改好了按「继续下载」：下完")
+    World.reset()
+    a = add("改了密码", 8 << 30)
+    await Clock.run(100)
+    World.reply = { _, _ in 401 }; World.refuse = .signIn
+    let (n, signs) = (pieces(a), World.signs)
+    await Clock.run(7200)
+    ok(phase(a) == .failed && pieces(a) - n <= 3 && World.signs - signs == 1, "下到一半密码改了：在下的几截完了就停（又下 \\(pieces(a) - n) 截，问 \\(World.signs - signs) 次）")
+
+    // 不认 Range 了、一直给不对：不没完没了
+    World.reset()
+    a = add("不认", 1 << 30)
+    await Clock.run(5)
+    World.whole = true
+    await Clock.run(6 * 3600, until: { phase(a) == .failed })
+    ok(phase(a) == .failed && World.lies == 0 && pieces(a) < 300, "服务器不认 Range 了：试够了标没下完（\\(pieces(a)) 截，\\(state(a))）")
+
+    // 服务器连不上：等，不标没下完；放不下：开头就说，一截都不下（清单上没写多大的，问到了才知道）
+    World.reset(); World.online = false
+    a = add("没网")
+    await Clock.run(3600)
+    ok(phase(a) == .queued && pieces(a) == 0, "没网时点的：等着")
+    World.online = true
+    let came = await done(a)
+    ok(came, "网回来：下完")
+    World.reset()
+    a = add("放不下", 990 << 30, listed: 0)
+    await Clock.run(600)
+    ok(phase(a) == .noSpace && pieces(a) == 0, "问到了才知道放不下：不下（\\(state(a))）")
+
+    // 系统叫醒 App：刚下好的那一截先交回来，早先下好的不再下
+    World.reset()
+    a = add("叫醒", 4 << 30)
+    await Clock.run(40)
+    World.relaunch()
+    let left = World.missing(a)
+    World.put(a, left[0], 32 << 20)
+    Precache.shared.finished(id: a, rel: left[0], status: 206, size: 32 << 20, failed: false, cancelled: false, from: URL(string: "https://nas.example/f/0")!)
+    let woke = await done(a)
+    ok(woke && left.count < 100 && pieces(a) == left.count - 1, "叫醒以后只下缺的（缺 \\(left.count) 截，下了 \\(pieces(a)) 截）")
+
+    // 退到后台：一下子排一大批；直链都过期了，叫醒时先问好新的，再排一大批
+    World.reset()
+    a = add("后台", 20 << 30, away: true)
+    await Clock.run(100)
+    var m = pieces(a)
+    NotificationCenter.default.post(UIApplication.didEnterBackgroundNotification)
+    await Clock.settle()
+    ok(pieces(a) - m > 100, "退到后台：排一大批（\\(pieces(a) - m)）")
+    let wake = Task { @MainActor in await Precache.shared.handleBackgroundWake() }
+    await Clock.run(1.99)
+    World.links[0].at = 0
+    await Clock.run(0.06)
+    m = pieces(a)
+    Precache.shared.backgroundEventsDone()
+    await Clock.run(1)
+    await wake.value
+    ok(World.signs == 2 && pieces(a) - m > 100, "叫醒时直链都过期了：问一次，照样排一大批（问了 \\(World.signs) 次，排了 \\(pieces(a) - m)）")
+    let slept = await done(a)
+    ok(slept, "下完")
+
+    // 问着地址就删掉：不留下东西
+    World.reset()
+    a = add("删了")
+    Precache.shared.delete(path: path("删了"))
+    await Clock.run(20)
+    ok(Precache.shared.items.isEmpty && pieces(a) == 0 && inside(a).isEmpty, "问着地址就删掉：没有留下什么")
+
+    // 服务器移除了、服务器上没有了：下好的列出来、还放得了；没下完的停下
+    World.reset()
+    a = add("第 1 集", series: ExternalPath.season("nas", "剧", 1), episode: 1)
+    let whole2 = await done(a), b = add("没下完", 8 << 30)
+    await Clock.run(20)
+    let c = add("刚点")
+    Precache.shared.relink(videos: [Video(name: "x.mkv", path: "/x.mkv", size: 1)])
+    ok(whole2 && Precache.shared.orphans.isEmpty && Precache.shared.items.count == 3, "片库刷新了：外接的不跟着判没有了")
+    Precache.shared.review(servers: ["别的"]) { _, _ in nil }
+    ok(Precache.shared.orphans.map(\\.id).sorted() == [a, b].sorted() && phase(a) == .done && phase(b) == .failed && phase(c) == nil, "服务器移除了：下好的还在，没下完的停下，还没开始的没了（\\(state(b))）")
+    await Clock.run(60)
+    ok(phase(b) == .failed && inside(a).count == 2, "不再去下，下好的不动")
+    var asks: [String] = []
+    Precache.shared.review(servers: ["nas"]) { p, s in asks.append(p + (s ?? "")); return nil }
+    ok(asks.count == 2 && asks.contains(path("第 1 集") + ExternalPath.season("nas", "剧", 1)) && Precache.shared.orphans.count == 2, "说不准的照原来的")
+    Precache.shared.review(servers: ["nas"]) { _, _ in false }
+    ok(Precache.shared.orphans.isEmpty && phase(a) == .done, "加回来了：不再列")
+    Precache.shared.review(servers: ["nas"]) { p, _ in p == path("第 1 集") }
+    World.relaunch()
+    ok(Precache.shared.orphans.map(\\.id) == [a] && Precache.shared.item(path: path("第 1 集"))?.episode == 1 && Precache.shared.orphans[0].isWhole, "服务器上没有了：重开 App 也还列着，还是下好的")
+  `, world]);
+  {
+    const dl = code('Cuven/UI/DetailDownload.swift'), en = JSON.parse(read('Shared/L10n/L10n.en.json'));
+    ok(/if it\.isWhole \{ pill\(L\("播放"\)\) \{ play\(it\) \} \}/.test(cut(dl, 'struct GoneDownloads')), '片库里没有了的下载：下完了的放得了');
+    ok(/if file\.isExternal \{\s*Section \{\s*EpisodeDownloadItems\(/.test(code('Cuven/UI/WebDetail.swift')), '外接剧集：分集的菜单里有下载');
+    for (const k of ['这一集会从这台 %@ 上移除。之后可以再次下载。', '下载这一集至少需要 %@ GB 可用空间。可前往「设置」>「通用」>「%@ 储存空间」清理后再试。', '这一集不支持下载，可以在线播放。']) ok(!!en[k], '有英文：' + k);
   }
 };

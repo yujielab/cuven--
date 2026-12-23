@@ -6,8 +6,10 @@ import VideoToolbox
 ///
 /// · MKV：边读边改装成 fMP4 的 HLS（ExternalReel + Remux/），DTS、TrueHD 这类音轨在本机转成 AC-3；
 /// · MP4 / MOV：原样转，只修文件头里的几个标记；
-/// · 本机放不了的（AVI、TS、VC-1，没有 AV1 解码器的机型…）：Emby / Jellyfin 请那台服务器转码（ExternalRelay），WebDAV 只能说不支持。
+/// · 别的（Engine/）：TS、M2TS 里的 H.264、HEVC 和 MKV 一样只换封装；AVI、WMV、RMVB、VOB、VC-1、MPEG-2… 在本机解出来，用手机的硬件重新编码；
+/// · 本机放不了的（没有 AV1 解码器的机型、解不动的…）：Emby / Jellyfin 请那台服务器转码（ExternalRelay），WebDAV 只能说不支持。
 ///
+/// 下载好了的（Precache）从本机那一份放，不问服务器；读的时候走的还是这一套。
 /// 一部片子一个会话。自动恢复、换兼容档时接着用原来的：索引、刚读过的几段都还在
 @MainActor
 final class ExternalPlayback {
@@ -19,6 +21,8 @@ final class ExternalPlayback {
         var video: HLSVideoInfo?
         /// 那台服务器转码出来的
         var converted: Bool
+        /// 下载在本机的那一份
+        var local = false
     }
 
     @MainActor
@@ -32,19 +36,32 @@ final class ExternalPlayback {
         let isHLS: Bool
         let video: HLSVideoInfo?
         let converted: Bool
-        let opened: ExternalStore.Opened
+        var opened: ExternalStore.Opened
+        /// 报进度的：令牌作废、重新登录过的，换成新的那个
+        var client: EmbyClient?
 
         var used = Date()
         var position = 0.0
+        /// 播放器量出来的片长
+        var length: Double?
+        /// 这一次什么时候开始放的
+        var began = Date()
+        /// 放完报过了：从这儿往后的不再报（关播放器、换下一集时还会来一次，服务器会多记一次播放）。人拖回去重看，才算新的一次
+        var over: Double?
+        /// 停了已经告诉过服务器
+        var told = false
         var paused = false
         var reported = Date.distantPast
         /// 报进度一条接一条发：后发的不会先到
         var sending: Task<Void, Never>?
+        /// 还有几条没发完
+        var unsent = 0
 
         init(key: String, path: String, token: String, reel: ReelService, entry: String, isHLS: Bool, video: HLSVideoInfo?,
              converted: Bool, opened: ExternalStore.Opened) {
             self.key = key; self.path = path; self.token = token; self.reel = reel; self.entry = entry
             self.isHLS = isHLS; self.video = video; self.converted = converted; self.opened = opened
+            client = opened.client
         }
     }
 
@@ -57,19 +74,22 @@ final class ExternalPlayback {
     /// 请服务器转码的那一部停着时隔一会儿招呼一声，不然它一分钟就把转码停了
     private var pinging: Task<Void, Never>?
 
+    /// 服务器转码的那一部，人在菜单里选了别的音轨（路径、第几条）。播放器核对过真的选了，叫 choose，再重新接一次
+    var onSound: ((String, Int) -> Void)?
+
     private init() {}
 
     // MARK: 打开
 
-    /// convert：请那台服务器转码；fresh：从头重开（连接坏了、地址过期了）
-    func open(_ path: String, name: String, convert: Bool = false, fresh: Bool = false) async throws -> Ready {
-        let key = convert ? path + "#convert" : path
+    /// convert：请那台服务器转码；fresh：从头重开（连接坏了、地址过期了）；local：有下载好的就放它（放不了时换成 false 再来）
+    func open(_ path: String, name: String, convert: Bool = false, fresh: Bool = false, local: Bool = true) async throws -> Ready {
+        let key = convert ? path + "#convert" : local ? path : path + "#remote"
         if fresh, let old = sessions.first(where: { $0.key == key }) { end(old) }
         let s: Session
         if let have = sessions.first(where: { $0.key == key }) {
             s = have
         } else {
-            let job = opening[key] ?? Task { try await self.make(path, name: name, key: key, convert: convert) }
+            let job = opening[key] ?? Task { try await ExternalCloud.shared.noting(.play, path, failures: true) { try await self.first(path, name: name, key: key, convert: convert, local: local) } }
             opening[key] = job
             defer { if opening[key] == job { opening[key] = nil } }
             s = try await job.value
@@ -79,7 +99,7 @@ final class ExternalPlayback {
         guard let port = await PrecacheServer.shared.start(), let url = URL(string: "http://127.0.0.1:\(port)/e/\(s.token)/\(s.entry)") else {
             throw URLError(.cannotLoadFromNetwork)
         }
-        return Ready(url: url, isHLS: s.isHLS, video: s.video, converted: s.converted)
+        return Ready(url: url, isHLS: s.isHLS, video: s.video, converted: s.converted, local: s.opened.stream.url?.isFileURL == true)
     }
 
     /// 下一集先打开好：自动接下一集时不用再等
@@ -88,22 +108,68 @@ final class ExternalPlayback {
         Task { _ = try? await open(path, name: name) }
     }
 
-    /// 本机放不了时，那台服务器能不能转码
+    /// 本机放不了时，那台服务器能不能转码。没说不行的先当能：真要转时才去问
     func canConvert(_ path: String) -> Bool {
-        sessions.contains { $0.path == path && !$0.converted && $0.opened.stream.transcode != nil }
+        sessions.contains { $0.path == path && !$0.converted && $0.opened.stream.mayConvert }
     }
 
-    private func make(_ path: String, name: String, key: String, convert: Bool) async throws -> Session {
+    /// 出错是不是因为服务器忙（429、5xx）：什么码、它要人等几秒。放着放着断的，error 只说本机代理没给，看刚才记下的
+    func busy(_ path: String, _ error: Error?) -> (code: Int, wait: Double?)? {
+        // 朋友分享来的，是从房间服务取的
+        guard let id = ExternalPath.server(of: path),
+              let base = ExternalShare.shared.isBorrowed(path) ? Backend.watchBase : ExternalStore.shared.servers.first(where: { $0.id == id })?.base else { return nil }
+        let noted = ExternalBusy.recent(ExternalBusy.origin(base))
+        guard let e = error as? ExternalError else { return noted }
+        guard case .server(let c) = e else { return nil }
+        return (c, noted?.code == c ? noted?.wait : nil)
+    }
+
+    /// 下载好的先放本机那一份。它打不开（这台设备放不了这种格式、文件坏了）再找服务器要；服务器也不行，说的是本机那一份的错
+    private func first(_ path: String, name: String, key: String, convert: Bool, local: Bool) async throws -> Session {
+        guard local, !convert, let kept = await ExternalStore.shared.kept(path) else { return try await make(path, name: name, key: key, convert: convert) }
+        do {
+            let s = try await make(path, name: name, key: key, convert: false, kept: kept)
+            // 下完时没存上在线字幕的（那会儿没有网、还没找好）：开播稳了再补
+            if !kept.stream.subtitles.contains(where: \.isOnline) {
+                Task {
+                    try? await Task.sleep(for: .seconds(20))
+                    await ExternalStore.shared.keepOnline(path)
+                }
+            }
+            return s
+        } catch {
+            guard !Task.isCancelled, let s = try? await make(path, name: name, key: key, convert: false) else { throw error }
+            return s
+        }
+    }
+
+    private func make(_ path: String, name: String, key: String, convert: Bool, kept: ExternalStore.Opened? = nil) async throws -> Session {
         let mine = round, t0 = Date()
-        var opened = try await ExternalStore.shared.open(path, name: name)
+        var opened: ExternalStore.Opened
+        if let kept { opened = kept } else { opened = try await ExternalShare.shared.open(path, name: name) }
         let token = PrecacheServer.newToken()
         let s: Session
         var film: ExternalFilm?
-        if !convert, opened.stream.url != nil {
+        // 下载时连在线字幕一起存了的、没有网的，不去问；放本机那一份时本来马上就开，少等一会儿
+        let online = opened.stream.subtitles.contains { $0.isOnline } || ExternalMore.shared.isExtra(path) || NetworkAuto.shared.currentPath?.online == false ? nil : ExternalStore.shared.online(path, opened)
+        if kept != nil { online?.patience = 1.5 }
+        if !convert, opened.stream.isList, let list = opened.stream.url {
+            if await Self.isPlaylist(list, opened) {
+                async let beside = ExternalSubtitles.prepare(opened.stream, files: opened.client == nil, inside: false, http: opened.http)
+                async let found = online?.lines(nil) ?? []
+                let relay = ExternalRelay(http: opened.http, master: list, headers: opened.stream.headers, token: token, single: false,
+                                          subtitles: ExternalSubtitles.add(await found, from: online, to: await beside, inside: []), duration: opened.stream.duration,
+                                          chapters: opened.stream.chapters, list: true)
+                return try await keep(Session(key: key, path: path, token: token, reel: relay, entry: "master.m3u8", isHLS: true, video: nil, converted: false, opened: opened), mine, t0)
+            }
+            guard await opened.stream.converts() else { throw ExternalError.unreachable }
+            Perf.log("external: the playlist can't be read, asking the server to convert")
+        } else if !convert, opened.stream.url != nil {
             do {
-                film = try await Self.read(path, opened)
+                film = try await Self.read(path, opened, online)
             } catch let e as ExternalError {
-                guard case .unsupported(let why) = e, opened.stream.transcode != nil else { throw e }
+                // 真的给转才算：不给的，说的是本机放不了
+                guard case .unsupported(let why) = e, await opened.stream.converts() else { throw e }
                 Perf.log("external: \(why), asking the server to convert")
             }
         }
@@ -113,23 +179,94 @@ final class ExternalPlayback {
                         video: HLSVideoInfo(codecs: v.codecs, range: v.range, width: v.width, height: v.height, dvProfile: v.dvProfile),
                         converted: false, opened: opened)
         } else {
-            guard let master = opened.stream.transcode else { throw ExternalError.unsupported(opened.stream.container) }
+            guard var master = try await opened.stream.master() else { throw ExternalError.unsupported(opened.stream.container) }
+            // 首选的语言不是服务器挑的那条：直接要那一条，免得开了又换
+            if let want = Self.preferred(opened.stream.sounds, now: EmbyClient.sound(in: master)), let c = opened.client,
+               let other = try? await c.converted(opened.stream, sound: want, at: 0) { master = other }
             // 报进度时按「在转码」报
             opened.stream.url = nil
+            opened.stream.transcode = master
+            async let beside = ExternalSubtitles.prepare(opened.stream, files: opened.client == nil, inside: true, http: opened.http)
+            async let found = online?.lines(nil) ?? []
             let relay = ExternalRelay(http: opened.http, master: master, headers: opened.stream.access, token: token, single: AVPlayer.eligibleForHDRPlayback,
-                                      subtitles: await ExternalSubtitles.prepare(opened.stream, files: opened.client == nil, inside: true, http: opened.http), duration: opened.stream.duration)
+                                      subtitles: ExternalSubtitles.add(await found, from: online, to: await beside, inside: []), duration: opened.stream.duration,
+                                      chapters: opened.stream.chapters, sounds: opened.client == nil ? [] : opened.stream.sounds, sound: EmbyClient.sound(in: master))
+            listen(relay, path)
             s = Session(key: key, path: path, token: token, reel: relay, entry: "master.m3u8", isHLS: true, video: nil, converted: true, opened: opened)
         }
+        return try await keep(s, mine, t0, film)
+    }
+
+    private func keep(_ s: Session, _ mine: Int, _ t0: Date, _ film: ExternalFilm? = nil) async throws -> Session {
         guard mine == round, !Task.isCancelled else {
             await s.reel.close()
             throw ExternalError.cancelled
         }
-        Perf.log("external: \(s.converted ? "server conversion" : s.isHLS ? "repackaged" : "original") ready in \(Perf.ms(since: t0)) ms\(s.video.map { " (\($0.summary))" } ?? "")")
-        PrecacheServer.shared.mount(s.reel, token: token)
+        Perf.log("external: \(s.opened.stream.url?.isFileURL == true ? "downloaded, " : "")\(s.converted ? "server conversion" : s.isHLS ? "repackaged" : "original") ready in \(Perf.ms(since: t0)) ms\(s.video.map { " (\($0.summary))" } ?? "")")
+        if s.opened.stream.url?.isFileURL != true { ExternalCloud.shared.played(s.path, s.opened.stream, film, since: t0) }
+        PrecacheServer.shared.mount(s.reel, token: s.token)
         sessions.append(s)
         // 上一集、这一集、下一集
         while sessions.count > 3, let old = sessions.filter({ $0 !== reporting && $0 !== s }).min(by: { $0.used < $1.used }) { end(old) }
         return s
+    }
+
+    /// 正在放的这一份是怎么打开的（补问片头、章节时要；ExternalParts）
+    func opened(_ path: String) -> ExternalStore.Opened? { sessions.filter { $0.path == path }.max { $0.used < $1.used }?.opened }
+
+    // MARK: 换音轨（服务器转码的）
+
+    private func listen(_ relay: ExternalRelay, _ path: String) {
+        relay.onSound { i in Task { @MainActor in ExternalPlayback.shared.onSound?(path, i) } }
+    }
+
+    /// 重新要一份带第 sound 条声音的，从 position 接上：打开同一部时拿到的就是它。
+    /// 服务器给不了的，菜单里去掉那一条，还放原来的。没有在转码的这一部是 false
+    func choose(_ path: String, sound: Int, at position: Double) async -> Bool {
+        guard let old = sessions.filter({ $0.path == path && $0.converted }).max(by: { $0.used < $1.used }),
+              let relay = old.reel as? ExternalRelay, let client = old.client else { return false }
+        let mine = round
+        // 播放器跳过去时常常落在前面一个关键帧上：早几秒转起
+        guard let master = try? await client.converted(old.opened.stream, sound: sound, at: max(0, position - 5)) else {
+            relay.drop(sound: sound)
+            return true
+        }
+        guard mine == round, sessions.contains(where: { $0 === old }) else { return false }
+        var opened = old.opened
+        opened.stream.transcode = master
+        let token = PrecacheServer.newToken()
+        let next = ExternalRelay(http: opened.http, master: master, headers: opened.stream.access, token: token, single: AVPlayer.eligibleForHDRPlayback,
+                                 duration: opened.stream.duration, chapters: relay.marks, sounds: relay.voices, sound: sound, texts: relay.lend())
+        listen(next, path)
+        let s = Session(key: old.key, path: path, token: token, reel: next, entry: old.entry, isHLS: true, video: nil, converted: true, opened: opened)
+        (s.position, s.paused, s.length, s.began, s.client) = (position, old.paused, old.length, old.began, client)
+        // 先让服务器停下前一份，再要新的；进度也接在它后面报
+        end(old)
+        s.sending = old.sending
+        PrecacheServer.shared.mount(next, token: token)
+        sessions.append(s)
+        return true
+    }
+
+    /// 首选音轨（账户页）对得上、又不是服务器挑的那条。「原声」要问过才知道，不在这儿管
+    private static func preferred(_ list: [ExternalStreamSound], now: Int?) -> Int? {
+        let want = TrackPrefs.audio
+        guard list.count > 1, let now, want != .auto, want != .natural, !want.matches(list.first { $0.index == now }?.lang ?? "") else { return nil }
+        return list.first { s in
+            let n = (s.name ?? "").lowercased()
+            return want.matches(s.lang ?? "") && !n.contains("comment") && !n.contains("评论") && !n.contains("解说")
+        }?.index
+    }
+
+    // MARK: 章节
+
+    /// 开播以后才问到的章节（4.7、4.8、Jellyfin）。写进主列表：播放器下次读它时（重新连接、换音轨、再打开）就有。
+    /// path 不写就是正在放的那一部
+    func setChapters(_ list: [ExternalChapter], for path: String? = nil) {
+        guard let s = path == nil ? reporting ?? sessions.max(by: { $0.used < $1.used }) : sessions.filter({ $0.path == path }).max(by: { $0.used < $1.used }) else { return }
+        s.opened.stream.chapters = list
+        if let r = s.reel as? ExternalRelay { r.setChapters(list) }
+        if let r = s.reel as? ExternalReel { Task { await r.setChapters(list) } }
     }
 
     // MARK: 收拾
@@ -146,25 +283,34 @@ final class ExternalPlayback {
         sessions.removeAll { $0 === s }
         PrecacheServer.shared.unmount(token: s.token)
         // 转码的那一份还没放起来就关了，也要告诉服务器别转了
-        if reporting === s { stop(s) } else if s.converted { send(.stopped, s) }
+        if reporting === s { stop(s) } else if s.converted, !s.told { send(.stopped, s) }
         Task { await s.reel.close() }
     }
 
     // MARK: 进度报给那台服务器
 
     /// 放到哪儿了（播放器记进度时顺手告诉这里）：Emby / Jellyfin 的别的客户端能接着看。只报给用户自己的那台服务器。
-    /// 换到别的影片时，前一部报「停了」
-    func progress(_ path: String, position: Double, paused: Bool) {
+    /// 换到别的影片时，前一部报「停了」。length：播放器读到的片长
+    func progress(_ path: String, position: Double, paused: Bool, length: Double? = nil) {
         let s = sessions.filter { $0.path == path }.max { $0.used < $1.used }
         if let r = reporting, r !== s { stop(r) }
+        // 预告片、花絮不报：不然服务器上会多出「在看」的一条
+        if ExternalMore.shared.isExtra(path) { return }
         guard let s, position.isFinite, position >= 0 else { return }
-        s.position = position
         s.used = Date()
+        if let end = s.over {
+            if position >= end - 2 { return }
+            s.over = nil
+        }
+        s.position = position
+        if let length, length.isFinite, length > 0 { s.length = length }
         if reporting !== s {
             reporting = s
-            (s.paused, s.reported) = (paused, Date())
+            s.told = false
+            (s.paused, s.reported, s.began) = (paused, Date(), Date())
             send(.started, s)
-        } else if paused != s.paused || Date().timeIntervalSince(s.reported) >= 10 {
+        // 前面的还没发完（服务器连不上、答得慢）：隔十秒报一次的先不报，不越积越多
+        } else if paused != s.paused || (Date().timeIntervalSince(s.reported) >= 10 && s.unsent == 0) {
             (s.paused, s.reported) = (paused, Date())
             send(.progress, s)
         }
@@ -174,6 +320,8 @@ final class ExternalPlayback {
     /// 放到头了
     func finished(_ path: String, position: Double) {
         guard let s = reporting, s.path == path else { return }
+        // 放完那一刻，手上记着的可能还是几秒前的：从那儿往后都算放完了
+        s.over = s.position
         if position.isFinite, position > 0 { s.position = position }
         stop(s)
     }
@@ -182,15 +330,33 @@ final class ExternalPlayback {
         if reporting === s { reporting = nil }
         pinging?.cancel()
         pinging = nil
+        s.told = true
         send(.stopped, s)
     }
 
     private func send(_ event: EmbyClient.PlaybackEvent, _ s: Session) {
-        guard let client = s.opened.client else { return }
-        let before = s.sending, stream = s.opened.stream, at = s.position, paused = s.paused
+        guard s.client != nil else { return }
+        let before = s.sending, stream = s.opened.stream, path = s.path, at = s.position, paused = s.paused, length = s.length, began = s.began
+        s.unsent += 1
         s.sending = Task {
             await before?.value
-            await client.report(event, stream: stream, position: at, paused: paused)
+            defer { s.unsent -= 1 }
+            guard let client = s.client else { return }
+            var wrong = await client.report(event, stream: stream, position: at, paused: paused, length: length)
+            // 令牌作废了：照取清单那样用存着的密码登录一次，再报一遍
+            if wrong == .signIn, let id = ExternalPath.server(of: path), let server = ExternalStore.shared.servers.first(where: { $0.id == id }) {
+                do {
+                    s.client = try await ExternalStore.shared.media(server) { c in
+                        if let e = await c.report(event, stream: stream, position: at, paused: paused, length: length) { throw e }
+                        return c
+                    }
+                    wrong = nil
+                } catch { wrong = error as? ExternalError ?? .unreachable }
+            }
+            // 还是没报上去的先记着。刚开头的不记：补上去会冲掉服务器上原来的位置
+            if wrong != nil, at >= 1, let item = stream.entry ?? stream.item {
+                ExternalStore.shared.owe(path, item: item, position: at, length: length ?? stream.duration, began: began)
+            }
         }
     }
 
@@ -213,8 +379,19 @@ final class ExternalPlayback {
 
     // MARK: 认格式
 
-    private nonisolated static func read(_ path: String, _ o: ExternalStore.Opened) async throws -> ExternalFilm {
-        try await ExternalFilm.open(path, o.stream, files: o.client == nil, http: o.http, transcoding: RemuxAudio.isAvailable) { file in
+    /// .strm 指到的那份列表，这边连不连得上、是不是列表
+    private nonisolated static func isPlaylist(_ u: URL, _ o: ExternalStore.Opened) async -> Bool {
+        var r = URLRequest(url: u)
+        for (k, v) in o.stream.headers { r.setValue(v, forHTTPHeaderField: k) }
+        r.timeoutInterval = 15
+        guard let body = try? await o.http.open(r) else { return false }
+        defer { body.cancel() }
+        guard body.response.statusCode == 200, let d = try? await body.next() else { return false }
+        return String(decoding: d.prefix(64), as: UTF8.self).contains("#EXTM3U")
+    }
+
+    private nonisolated static func read(_ path: String, _ o: ExternalStore.Opened, _ online: ExternalOnline?) async throws -> ExternalFilm {
+        try await ExternalFilm.open(path, o.stream, files: o.stream.item == nil, http: o.http, transcoding: RemuxAudio.isAvailable, online: online) { file in
             try await ExternalIndexCache.index(path, file, modified: o.file.modified)
         } decodes: { av1, dolbyOnly in
             // AV1 只有带硬解的机型放得了；杜比视界 5 档没有别的机型能看的底子，照普通 HEVC 放颜色全是错的

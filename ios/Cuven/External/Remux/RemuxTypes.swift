@@ -22,6 +22,9 @@ enum RemuxError: Error, Equatable, Sendable {
     /// 苹果解不了的视频编码（「MPEG-2」「VC-1」…）
     case unsupportedVideo(String)
     case damaged(String)
+
+    /// 是画面的编码系统解不了，别的都好好的
+    var isPicture: Bool { if case .unsupportedVideo = self { return true } else { return false } }
 }
 
 /// 从 MKV 里取出来的一帧（压缩的，原样）：转码的音轨用

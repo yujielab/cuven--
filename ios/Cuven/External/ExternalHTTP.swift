@@ -9,6 +9,40 @@ import CryptoKit
 import Security
 #endif
 
+/// 哪台服务器刚说过忙：播放器自动重连时照它等，也不在它忙的时候再请它转码。
+/// 放着放着断了的，播放器只知道本机代理没给，是不是限流要来这里看
+enum ExternalBusy {
+    private static let lock = NSLock()
+    private nonisolated(unsafe) static var list: [String: (code: Int, at: Date, until: Date?)] = [:]
+
+    static func origin(_ base: String) -> String {
+        let u = URL(string: base), tls = u?.scheme?.lowercased() == "https"
+        return "\((u?.host ?? "").lowercased()):\(u?.port ?? (tls ? 443 : 80))"
+    }
+
+    /// after：Retry-After，几秒以后再来（写成日期的不认）
+    static func note(_ origin: String, _ code: Int, after: String? = nil) {
+        let s = after.flatMap { Double($0.trimmingCharacters(in: .whitespaces)) }.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
+        lock.lock(); defer { lock.unlock() }
+        // 同一个回应，出口和读文件的各记一次：没带时间的不盖掉带了的
+        if s == nil, let o = list[origin], o.code == code, let u = o.until, u > Date() { return }
+        list[origin] = (code, Date(), s.map { Date().addingTimeInterval($0) })
+    }
+
+    /// 取到东西了
+    static func clear(_ origin: String) { lock.lock(); list[origin] = nil; lock.unlock() }
+
+    /// 这一分钟里说过忙的：什么码、还要等几秒（它没说的是 nil）
+    static func recent(_ origin: String) -> (code: Int, wait: Double?)? {
+        lock.lock(); defer { lock.unlock() }
+        guard let o = list[origin], Date().timeIntervalSince(o.at) < 60 else { return nil }
+        return (o.code, o.until.map { max(0, $0.timeIntervalSince(Date())) })
+    }
+
+    /// 第几次再试之前等几秒：照它说的，最多 30 秒；没说的 2、5、10
+    static func pause(_ turn: Int, _ asked: Double?) -> Double { min(30, max(0.5, asked ?? [2, 5, 10][min(max(turn, 1), 3) - 1])) }
+}
+
 /// 去外接服务器的网络出口，一台服务器一个：
 /// · WebDAV 的用户名密码由它带（先按 Basic 带上，服务器要 Digest 就照它出的题算一遍）；
 /// · 只认系统信任的证书，和用户点过「信任」的那一张自签证书（按指纹）；
@@ -19,18 +53,32 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
     private let host: String
     private let port: Int
     private let https: Bool
+    /// ExternalBusy 里记的是哪一台
+    let origin: String
     /// WebDAV 的用户名密码。Emby / Jellyfin 是 nil：它们的令牌由客户端放在请求头里
     private let login: (user: String, password: String)?
     private let trusted: String?
+    /// 一起看借来的：地址和票由它换（ExternalLoan）。建好就定下，不再改
+    var loan: ExternalLoan?
     private var digest: DigestAuth?
     /// http 上已经问过服务器要哪种验证了
     private var asked = false
     private var jobs: [Int: Job] = [:]
     /// 最近一次不受信任的证书的指纹：连不上时好告诉用户「要不要信任」
     private var stranger: String?
+    /// 停掉了（shutdown）：再开请求系统会直接崩
+    private var closed = false
+    /// 换了线路，这一条不再开新的了（retire）；最近一次用它是什么时候
+    private var retired = false
+    private var last = Date()
+    /// 我们的请求其实落在哪儿：同一台主机升成了 https；跳到别的主机、那边不认（令牌、密码都没跟过去）
+    private var secured: String?
+    private var stray: String?
+    /// 地址里的那一段路径（/emby、/dav）
+    private let folder: String
 
     /// 这些头只能给用户自己的服务器
-    private static let secrets = ["Authorization", "X-Emby-Authorization", "X-Emby-Token", "X-MediaBrowser-Token", "Cookie"]
+    private static let secrets = ["Authorization", "X-Emby-Authorization", "X-Emby-Token", "X-MediaBrowser-Token", "Cookie", ExternalLoan.header]
 
     static let userAgent: String = {
         let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1"
@@ -57,8 +105,10 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
         host = (u?.host ?? "").lowercased()
         https = u?.scheme?.lowercased() == "https"
         port = u?.port ?? (https ? 443 : 80)
+        folder = u.map(Self.path) ?? ""
         self.login = login
         self.trusted = trusted
+        origin = ExternalBusy.origin(base)
         super.init()
     }
 
@@ -69,11 +119,56 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
     }
 
     /// 不用了：正在传的全停
-    func shutdown() { q.async { self.session.invalidateAndCancel() } }
+    func shutdown() {
+        q.async {
+            self.closed = true
+            self.session.invalidateAndCancel()
+        }
+    }
+
+    /// 换了线路：正在放的还从这儿取，半小时没人用了再停
+    func retire() {
+        q.asyncAfter(deadline: .now() + 1800) {
+            guard !self.closed else { return }
+            guard self.jobs.isEmpty, Date().timeIntervalSince(self.last) >= 1700 else { return self.retire() }
+            self.retired = true
+            self.closed = true
+            self.session.invalidateAndCancel()
+        }
+    }
+
+    // MARK: 跳到哪儿去了
+
+    /// 存的是 http，服务器一律跳到 https，而且那边是通的：往后该用的地址
+    var upgraded: String? { q.sync { secured } }
+
+    /// 服务器把我们指到了别的主机，那边不认：那台的地址。看过一次就清掉
+    func takeStray() -> String? { q.sync { defer { stray = nil }; return stray } }
+
+    private static func path(_ u: URL) -> String { URLComponents(url: u, resolvingAgainstBaseURL: true)?.percentEncodedPath ?? u.path }
+
+    /// 跳过去以后路径没变的才算（基本地址换了，别的照旧）；跳去登录页、网盘直链的不算
+    private func landed(_ asked: URLRequest?, _ to: URL?, _ status: Int) {
+        // 一截一截读影片的（带 Range）被指到别处，是网盘直链的事
+        guard let asked, asked.value(forHTTPHeaderField: "Range") == nil, let from = asked.url, let to, mine(from), var c = URLComponents(url: to, resolvingAgainstBaseURL: true), let there = c.host?.lowercased(), !there.isEmpty else { return }
+        let up = there == host && !https && to.scheme?.lowercased() == "https" && (200..<300).contains(status)
+        guard up || there != host && (status == 401 || (300..<400).contains(status)) else { return }
+        let whole = Self.path(from), tail = whole.dropFirst(folder.count)
+        guard whole.hasPrefix(folder), !tail.isEmpty, c.percentEncodedPath.hasSuffix(tail) else { return }
+        c.percentEncodedPath = String(c.percentEncodedPath.dropLast(tail.count))
+        (c.user, c.password, c.query, c.fragment) = (nil, nil, nil, nil)
+        if c.port == (c.scheme?.lowercased() == "https" ? 443 : 80) { c.port = nil }
+        if up { secured = c.string } else { stray = c.string }
+    }
 
     // MARK: 小请求
 
     func send(_ request: URLRequest, limit: Int = 48 << 20) async throws -> (Data, HTTPURLResponse) {
+        // 下载在本机的字幕：读出来就是
+        if let u = request.url, u.isFileURL {
+            guard let d = try? Data(contentsOf: u), d.count <= limit, let r = HTTPURLResponse(url: u, statusCode: 200, httpVersion: nil, headerFields: nil) else { throw ExternalError.notFound }
+            return (d, r)
+        }
         let body = try await open(request)
         var out = Data()
         while let d = try await body.next() {
@@ -87,6 +182,7 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
 
     /// 回应头到了就返回，身子接着收
     func open(_ request: URLRequest) async throws -> ExternalBody {
+        if let loan { return try await loan.open(request, status: { $0.response.statusCode }, drop: { $0.cancel() }) { try await self.start($0) } }
         let body = try await start(request)
         guard again(body) else { return body }
         // 401 的说明很短：收完它，这条连接还能接着用
@@ -102,9 +198,12 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (c: CheckedContinuation<ExternalBody, Error>) in
                 q.async {
+                    guard !self.closed else { return c.resume(throwing: self.retired ? ExternalError.unreachable : ExternalError.cancelled) }
+                    self.last = Date()
                     var r = request
-                    // 没另外写的（60 是系统的默认值）等 25 秒：网盘开一个文件可能要好几秒
-                    if r.timeoutInterval == 60 { r.timeoutInterval = 25 }
+                    // 没另外写的等 25 秒：网盘开一个文件可能要好几秒。60 是系统的默认值，也可能真的写了 60：
+                    // 连缓存的规矩也是默认的，才是 URLRequest(url:) 出来没动过的（要写等多久的，两样都是一起写的）
+                    if r.timeoutInterval == 60, r.cachePolicy == .useProtocolCachePolicy { r.timeoutInterval = 25 }
                     if self.mine(r.url) { job.bare = !self.authorize(&r) }
                     let task = self.session.dataTask(with: r)
                     job.task = task
@@ -127,10 +226,30 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
         var bare = false
     }
 
+    // MARK: 后台下载
+
+    /// 一截文件的请求，交给系统的后台会话去下。后台会话碰上跳转自己就跟过去，拦不住，所以 url 得是跳到底的那一个（ExternalSource.find），
+    /// 口令只在它还是用户自己的服务器时带
+    func piece(_ range: Range<Int64>, of url: URL, headers: [String: String]) -> URLRequest {
+        var r = URLRequest(url: url)
+        r.timeoutInterval = 60
+        r.httpShouldHandleCookies = false
+        let own = mine(url)
+        for (k, v) in headers where own || !Self.isSecret(k) { r.setValue(v, forHTTPHeaderField: k) }
+        r.setValue("bytes=\(range.lowerBound)-\(range.upperBound - 1)", forHTTPHeaderField: "Range")
+        r.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        // 有的网盘认这个：拿直链时报的是谁，取的时候也得是谁
+        r.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+        if own { q.sync { _ = authorize(&r) } }
+        return r
+    }
+
+    static func isSecret(_ header: String) -> Bool { secrets.contains { $0.caseInsensitiveCompare(header) == .orderedSame } }
+
     // MARK: 用户名密码
 
     /// 是不是用户自己的那台服务器：同一个主机，端口、协议都一样，或者升成了 https
-    private func mine(_ url: URL?) -> Bool {
+    func mine(_ url: URL?) -> Bool {
         guard let url, (url.host ?? "").lowercased() == host else { return false }
         let tls = url.scheme?.lowercased() == "https"
         return tls ? true : (!https && (url.port ?? 80) == port)
@@ -177,7 +296,10 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
         // 系统跟着跳的时候会把 PROPFIND / POST 换成 GET、把请求头丢掉几个：按原来的补回来（303 就是要换成 GET 的）
         if response.statusCode != 303, let m = old?.httpMethod, m != "GET", m != "HEAD" {
             // 登录的密码在 POST 的正文里：不跟着送到别的主机去，拿这个回应交差
-            guard m != "POST" || mine(r.url) else { return completionHandler(nil) }
+            guard m != "POST" || mine(r.url) else {
+                landed(old, r.url, response.statusCode)
+                return completionHandler(nil)
+            }
             r.httpMethod = m
             r.httpBody = old?.httpBody
         }
@@ -195,6 +317,8 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
         guard let job = jobs[dataTask.taskIdentifier], let http = response as? HTTPURLResponse else { return completionHandler(.cancel) }
+        landed(dataTask.originalRequest, http.url, http.statusCode)
+        if http.statusCode == 429 { ExternalBusy.note(origin, 429, after: http.value(forHTTPHeaderField: "Retry-After")) }
         let body = ExternalBody(response: http, url: dataTask.currentRequest?.url ?? http.url, task: dataTask, bare: job.bare)
         job.body = body
         let w = job.waiting
@@ -224,9 +348,7 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
         let space = challenge.protectionSpace
         switch space.authenticationMethod {
         case NSURLAuthenticationMethodServerTrust:
-            guard space.host.lowercased() == host, let trust = space.serverTrust, !SecTrustEvaluateWithError(trust, nil),
-                  let leaf = (SecTrustCopyCertificateChain(trust) as? [SecCertificate])?.first else { break }
-            let mark = SHA256.hash(data: SecCertificateCopyData(leaf) as Data).map { String(format: "%02x", $0) }.joined()
+            guard space.host.lowercased() == host, let trust = space.serverTrust, let mark = Self.mark(trust) else { break }
             if mark == trusted { return completionHandler(.useCredential, URLCredential(trust: trust)) }
             stranger = mark
         case NSURLAuthenticationMethodClientCertificate:
@@ -236,6 +358,7 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
             // 密码错一次就算了两次，有的服务器错几次就锁。回应的头这里就有，拿它交差，这个请求到此为止
             guard !space.isProxy(), let job = jobs[task.taskIdentifier], let t = job.task, let w = job.waiting,
                   let http = challenge.failureResponse as? HTTPURLResponse else { break }
+            landed(task.originalRequest, http.url, http.statusCode)
             let body = ExternalBody(response: http, url: task.currentRequest?.url ?? http.url, task: t, bare: job.bare)
             body.end(nil)
             job.body = body
@@ -244,6 +367,12 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
             return w.resume(returning: body)
         }
         completionHandler(.performDefaultHandling, nil)
+    }
+
+    /// 系统不认的证书的指纹（SHA-256，小写十六进制）；系统认的是 nil
+    static func mark(_ trust: SecTrust) -> String? {
+        guard !SecTrustEvaluateWithError(trust, nil), let leaf = (SecTrustCopyCertificateChain(trust) as? [SecCertificate])?.first else { return nil }
+        return SHA256.hash(data: SecCertificateCopyData(leaf) as Data).map { String(format: "%02x", $0) }.joined()
     }
     #endif
 
@@ -297,7 +426,10 @@ final class ExternalBody: @unchecked Sendable {
 
     private static let high = 24 << 20, low = 10 << 20
     private let lock = NSLock()
-    private let task: URLSessionDataTask
+    /// 从本机读的没有
+    private let task: URLSessionDataTask?
+    /// 下载在本机的：读到哪儿了。没有连接，要一块现读一块
+    private var local: (copy: ExternalCopy, dir: URL, at: Int64, to: Int64)?
     private var chunks: [Data] = []
     private var first = 0
     private var held = 0
@@ -313,12 +445,36 @@ final class ExternalBody: @unchecked Sendable {
         self.bare = bare
     }
 
+    /// 下载在本机的那一份里的一截：和服务器给的 206 一样用
+    init(_ copy: ExternalCopy, in dir: URL, _ range: Range<Int64>) {
+        url = dir
+        response = HTTPURLResponse(url: dir, statusCode: 206, httpVersion: "HTTP/1.1", headerFields: [
+            "Content-Range": "bytes \(range.lowerBound)-\(range.upperBound - 1)/\(copy.size)", "Content-Length": "\(range.upperBound - range.lowerBound)",
+        ])!
+        task = nil
+        bare = false
+        local = (copy, dir, range.lowerBound, range.upperBound)
+    }
+
+    private func pull() throws -> Data? {
+        lock.lock(); defer { lock.unlock() }
+        if let error { throw error }
+        guard let l = local, l.at < l.to else { return nil }
+        let d = try l.copy.read(l.at..<min(l.to, l.at + (1 << 20)), in: l.dir)
+        local?.at += Int64(d.count)
+        return d
+    }
+
     /// 已经收到、还没用的字节数
     var waitingBytes: Int { lock.lock(); defer { lock.unlock() }; return held }
 
     /// 下一块；nil = 完整地收完了；中途断了抛错
     func next() async throws -> Data? {
-        try await withTaskCancellationHandler {
+        if task == nil {
+            if Task.isCancelled { cancel() }
+            return try pull()
+        }
+        return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (c: CheckedContinuation<Data?, Error>) in
                 lock.lock()
                 if first < chunks.count {
@@ -351,7 +507,7 @@ final class ExternalBody: @unchecked Sendable {
     }
 
     func cancel() {
-        task.cancel()
+        task?.cancel()
         end(.cancelled)
     }
 
@@ -382,7 +538,7 @@ final class ExternalBody: @unchecked Sendable {
     /// 按住、放开。Linux 的 URLSession 一放开就把请求从头再发一遍：那边只有测试用，不按
     private func hold(_ on: Bool) {
         #if !canImport(FoundationNetworking)
-        if on { task.suspend() } else { task.resume() }
+        if on { task?.suspend() } else { task?.resume() }
         #endif
     }
 

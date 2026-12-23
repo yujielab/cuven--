@@ -119,11 +119,14 @@ globalThis.fetch = async (input, init = {}) => {
         : Response.json({ message: `Error, invalid username/password (${body && body.username})`, status: 401 }, { status: 401 });
     }
     if (p === '/subtitles') {
+      // os.slow(q) → 这一次多等多少毫秒（目录、中文那条一快一慢）
+      const slow = os.slow && os.slow(Object.fromEntries(u.searchParams));
+      if (slow) await new Promise(r => setTimeout(r, slow));
       // 不带 languages：所有语言（v25.17 的目录）；os.perPage：每页几条（测翻页）
       const q = Object.fromEntries(u.searchParams), langs = q.languages ? q.languages.split(',') : null;
       const all = os.subs.filter(x => (!langs || langs.includes(x.language)) && (
         (q.moviehash && x.moviehash === q.moviehash) || (q.tmdb_id && String(x.tmdb_id) === q.tmdb_id) ||
-        (q.parent_tmdb_id && String(x.parent_tmdb_id) === q.parent_tmdb_id) ||
+        (q.parent_tmdb_id && String(x.parent_tmdb_id) === q.parent_tmdb_id) || (q.imdb_id && String(x.imdb_id) === q.imdb_id) ||
         (q.query && (x.query || '').toLowerCase() === q.query)));
       const per = os.perPage || 60, page = Math.max(1, +(q.page || 1)), pages = Math.max(1, Math.ceil(all.length / per));
       const data = all.slice((page - 1) * per, page * per)

@@ -13,6 +13,18 @@ struct FolderCard: View {
     var width: CGFloat = 191
 
     var body: some View {
+        SourceCard(symbol: "folder.fill", name: folder.name, width: width)
+            .accessibilityLabel(L("文件夹 \(folder.name)"))
+    }
+}
+
+/// 片子从哪儿来的一张卡：片库里的文件夹、自己的一台媒体服务器
+struct SourceCard: View {
+    let symbol: String
+    let name: String
+    let width: CGFloat
+
+    var body: some View {
         // 图标放进一块和占位卡同一套的底（设计复查）：以前一个灰图标居中飘在列里，离左边线 30 多点，字也居中，
         // 和上面的标题、下面的海报都对不上
         let shape = RoundedRectangle(cornerRadius: DSRadius.card(width), style: .continuous)
@@ -20,12 +32,12 @@ struct FolderCard: View {
             shape.fill(DSFill.placeholder)
                 .frame(width: width, height: max(44, (width * 0.62).rounded()))
                 .overlay {
-                    Image(systemName: "folder.fill")
+                    Image(systemName: symbol)
                         .font(.system(size: max(22, (width * 0.26).rounded())))
                         .foregroundStyle(DSInk.tertiary)
                 }
                 .overlay(shape.strokeBorder(DSFill.hairline, lineWidth: 1))
-            Text(folder.name)
+            Text(name)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.primary)
                 .lineLimit(1)
@@ -37,7 +49,7 @@ struct FolderCard: View {
         .frame(width: width)
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(L("文件夹 \(folder.name)"))
+        .accessibilityLabel(name)
     }
 }
 

@@ -1,12 +1,13 @@
 import SwiftUI
 import UIKit
 
-// MARK: - 我的服务器（「我的」›「观看」›「我的服务器」）
+// MARK: - Cuven Smart Library（「我的」›「观看」›「Cuven Smart Library」；2026-12-23 以前叫「我的服务器」，用户改的名字）
 //
 // 用户要求 2026-12-22「允许用户在设置中添加 webdav/emby/jellyfin/ 以扩展影片库」。
 // · 名单页：加过的服务器一张卡，下面「添加服务器」三行（WebDAV / Emby / Jellyfin），点哪行就填哪种的地址；
 // · 单台的页：名称、收哪几个媒体库（WebDAV 是文件夹）、登录信息、更新、移除；
-// · 填地址、登录、挑媒体库在同一张弹层里换步（ExternalServerSheet），和更改电子邮件那张同一个样子。
+// · 填地址、登录、挑媒体库在同一张弹层里换步（ExternalServerSheet），和更改电子邮件那张同一个样子；
+// · 「我分享的」「朋友分享的」两张卡在 ExternalShareViews.swift。
 // 里面的影片并进片库（ExternalStore）。这几页不写有多少部、多少个库（用户要求全局去掉影片计数），卡下面不放说明文字。
 // 开着的时候「报告问题」不带截图：地址、用户名是用户自己的
 
@@ -15,7 +16,7 @@ extension ExternalKind {
 }
 
 /// 推进去的两页共用的外框：和「我的」同一种底，标题在导航栏里
-private struct ExternalPage<Content: View>: View {
+private struct ServerSettingsFrame<Content: View>: View {
     let title: String
     let tint: Color
     @ViewBuilder var content: () -> Content
@@ -41,7 +42,7 @@ private struct ExternalPage<Content: View>: View {
 }
 
 /// 这一页有用户自己的地址、用户名：开着时「报告问题」不截图
-private struct ExternalPrivate: ViewModifier {
+struct ExternalPrivate: ViewModifier {
     func body(content: Content) -> some View {
         content
             .onAppear { FeedbackCenter.coverings += 1 }
@@ -56,7 +57,8 @@ struct ExternalServersView: View {
     private var store: ExternalStore { .shared }
 
     var body: some View {
-        ExternalPage(title: L("我的服务器"), tint: tint) {
+        ServerSettingsFrame(title: "Cuven Smart Library", tint: tint) {
+            SmartLibraryIntro()
             if !store.servers.isEmpty {
                 AccountCard {
                     ForEach(store.servers) { s in
@@ -88,9 +90,44 @@ struct ExternalServersView: View {
                     .accessibilityIdentifier("servers-add-\(k.rawValue)")
                 }
             }
+            // 分享都存在 Cuven Max Cloud：挨着它的开关
+            ExternalSharesCards()
+            ExternalCloudCard(asks: sheet == nil && !store.servers.isEmpty)
         }
         .animation(.easeOut(duration: 0.25), value: store.servers)
+        .modifier(ExternalSharesRefresh())
         .sheet(item: $sheet) { ExternalServerSheet(mode: $0) }
+    }
+}
+
+/// 这一页是什么（用户 2026-12-23 要求写给人看的那段话）：最上面一张卡，符号和下面几行的对齐
+private struct SmartLibraryIntro: View {
+    @ScaledMetric(relativeTo: .title3) private var iconSize: CGFloat = 21
+    @ScaledMetric(relativeTo: .title3) private var iconColumn: CGFloat = AccountMetrics.iconColumn
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let big = typeSize.isAccessibilitySize
+        let layout = big ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: AccountMetrics.gap))
+        AccountCard {
+            layout {
+                Image(systemName: "sparkles.rectangle.stack")
+                    .font(.system(size: iconSize, weight: .regular))
+                    .foregroundStyle(.white)
+                    .frame(width: big ? nil : iconColumn)
+                    .accessibilityHidden(true)
+                Text(L("Cuven Smart Library 是集成尖端技术的媒体库管理服务，允许你通过 Emby、Plex 或其它第三方服务器中读取影片剧集并接入 Cuven Max Cloud 以面对未来的扩展功能。"))
+                    .font(.subheadline)
+                    .lineSpacing(3)
+                    .foregroundStyle(DSInk.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, AccountMetrics.inset)
+            .padding(.vertical, 16)
+        }
+        .accessibilityIdentifier("servers-intro")
     }
 }
 
@@ -106,7 +143,7 @@ private struct ExternalServerRow: View {
         switch ExternalStore.shared.status[server.id] ?? .idle {
         case .idle: return server.name == server.host ? server.kind.title : "\(server.kind.title) · \(server.host)"
         case .syncing: return L("正在更新…")
-        case .failed(let e): return e.brief
+        case .failed(let e): return ExternalCloud.shared.offline(server.id, e) ?? e.brief
         }
     }
 }
@@ -127,9 +164,17 @@ struct ExternalServerView: View {
     var body: some View {
         // 移除的那一下它已经不在名单里了，这一页还在往回收
         let s = store.servers.first { $0.id == id }
-        ExternalPage(title: s?.name ?? "", tint: tint) {
+        ServerSettingsFrame(title: s?.name ?? "", tint: tint) {
             if let s {
                 AccountCard {
+                    if s.kind.isMediaServer {
+                        NavigationLink(value: Route.server(s.id)) {
+                            AccountRow(icon: "rectangle.grid.2x2", title: L("浏览")) { AccountChevron() }
+                        }
+                        .buttonStyle(AccountRowPress())
+                        .accessibilityIdentifier("server-browse")
+                        AccountDivider()
+                    }
                     Button { name = s.name; renaming = true } label: {
                         AccountRow(icon: "pencil", title: L("名称")) { AccountValue(s.name) }
                     }
@@ -181,7 +226,8 @@ struct ExternalServerView: View {
     private func updateRow(_ s: ExternalServer) -> some View {
         let status = store.status[s.id] ?? .idle
         var subtitle: String?
-        if case .failed(let e) = status { subtitle = e.message }
+        // 登录以后别的请求回的 403 多半是防火墙拦了一下，不是账户的事
+        if case .failed(let e) = status { subtitle = e == .forbidden ? e.brief : e.message }
         return Button {
             Haptics.selection()
             // 口令的事重试也没用：直接去改
@@ -246,6 +292,8 @@ struct ExternalServerSheet: View {
     @State private var draft: ExternalConnect.Draft?
     @State private var work: Task<Void, Never>?
     @State private var done = false
+    /// 密码留空，可是换了服务器或用户：存着的那个用不上
+    @State private var missing = false
     /// App 被系统的提示挡住过几次（头一次连家里的服务器会问「本地网络」）
     @State private var interruptions = 0
     @FocusState private var focus: Field?
@@ -256,7 +304,10 @@ struct ExternalServerSheet: View {
         case .add:
             (_step, _address, _username, _roots) = (State(initialValue: .form), State(initialValue: ""), State(initialValue: ""), State(initialValue: []))
         case .signIn(let s):
-            (_step, _address, _username, _roots) = (State(initialValue: .form), State(initialValue: s.base), State(initialValue: s.username), State(initialValue: s.roots))
+            // 服务器搬了家：新地址先填好，人看过再连
+            var to = s.base
+            if case .failed(.moved(let b))? = ExternalStore.shared.status[s.id] { to = b }
+            (_step, _address, _username, _roots) = (State(initialValue: .form), State(initialValue: to), State(initialValue: s.username), State(initialValue: s.roots))
         case .roots(let s):
             (_step, _address, _username, _roots) = (State(initialValue: .roots), State(initialValue: s.base), State(initialValue: s.username), State(initialValue: s.roots))
         }
@@ -280,8 +331,15 @@ struct ExternalServerSheet: View {
     private var status: ProfileStatus {
         if done { return .success(isNew ? L("已添加") : L("已保存")) }
         if let problem { return .error(problem.message) }
+        if missing { return .error(L("请输入密码。")) }
         return .empty
     }
+
+    /// 改的是哪一台
+    private var editing: ExternalServer? { if case .signIn(let s) = mode { return ExternalStore.shared.server(s.id) ?? s } else { return nil } }
+
+    /// 密码留空就用存着的
+    private var keeps: Bool { editing.map { $0.kind.isMediaServer && ExternalStore.shared.keepsPassword($0.id) } ?? false }
 
     private var isNew: Bool { if case .add = mode { return true } else { return false } }
 
@@ -315,7 +373,8 @@ struct ExternalServerSheet: View {
         .task {
             guard step == .form else { return }
             try? await Task.sleep(nanoseconds: 350_000_000)
-            focus = isNew ? .address : .password
+            // 只是来换地址、换线路的：不弹键盘
+            if isNew { focus = .address } else if !keeps { focus = .password }
         }
         .onDisappear {
             work?.cancel()
@@ -361,17 +420,17 @@ struct ExternalServerSheet: View {
                 .submitLabel(.next)
                 .focused($focus, equals: .username)
                 .onSubmit { focus = .password }
-                .onChange(of: username) { _, _ in problem = nil }
+                .onChange(of: username) { _, _ in problem = nil; missing = false }
                 .modifier(ProfileFieldStyle(focused: focus == .username, error: problem == .signIn))
                 .accessibilityLabel(L("用户名"))
                 .accessibilityIdentifier("server-username")
-            SecureField("", text: $password, prompt: prompt(L("密码")))
+            SecureField("", text: $password, prompt: prompt(keeps ? L("密码（不改可留空）") : L("密码")))
                 .textContentType(.password)
                 .submitLabel(.go)
                 .focused($focus, equals: .password)
                 .onSubmit { connect() }
-                .onChange(of: password) { _, _ in problem = nil }
-                .modifier(ProfileFieldStyle(focused: focus == .password, error: problem == .signIn))
+                .onChange(of: password) { _, _ in problem = nil; missing = false }
+                .modifier(ProfileFieldStyle(focused: focus == .password, error: problem == .signIn || missing))
                 .accessibilityLabel(L("密码"))
                 .accessibilityIdentifier("server-password")
             ProfileStatusLine(status: status)
@@ -383,6 +442,19 @@ struct ExternalServerSheet: View {
                     if let u = URL(string: UIApplication.openSettingsURLString) { openURL(u) }
                 }
             }
+            if let s = editing, s.kind.isMediaServer {
+                AccountCard {
+                    NavigationLink { ExternalLinesView(id: s.id) } label: {
+                        AccountRow(icon: "point.3.connected.trianglepath.dotted", title: L("线路"), subtitle: s.routes.first { $0.base == s.base }?.title ?? s.host,
+                                   subtitleLines: 1, subtitleTruncation: .middle) { AccountChevron() }
+                    }
+                    .buttonStyle(AccountRowPress())
+                    .accessibilityIdentifier("server-lines")
+                }
+                .padding(.top, 12)
+                // 换过线路：上面那格跟着变
+                .onChange(of: s.base) { _, b in address = b }
+            }
         }
         // 正在连的时候不让改；关掉弹层就是取消
         .disabled(work != nil)
@@ -392,7 +464,10 @@ struct ExternalServerSheet: View {
 
     /// 整条贴进来的地址里夹着「用户名:密码@」：拆到下面两格里
     private func typed(_ a: String) {
+        // 刚替人填上的新地址：那句话先留着
+        if case .moved(let to)? = problem, to == a { return }
         problem = nil
+        missing = false
         guard a.contains("@"), let c = ExternalAddress.credentials(a) else { return }
         if username.isEmpty { username = c.username }
         if password.isEmpty { password = c.password }
@@ -433,6 +508,8 @@ struct ExternalServerSheet: View {
         guard work == nil, !done, ready else { return }
         focus = nil
         problem = nil
+        missing = false
+        let old = editing, keeps = keeps
         let device = ExternalStore.device, kind = kind, address = address, username = username, password = password
         var trusted = mark
         if trusted == nil, case .signIn(let s) = mode { trusted = s.trusted }
@@ -443,11 +520,17 @@ struct ExternalServerSheet: View {
                 if let known { found = known } else {
                     found = try await patiently { try await ExternalConnect.find(kind, address: address, trusted: trusted, device: device) }
                 }
-                if known == nil, found.exposed, !password.isEmpty {
+                if known == nil, found.exposed, !password.isEmpty || keeps {
                     question = .plain(found)
                     return
                 }
-                let d = try await patiently { try await ExternalConnect.signIn(found, username: username, password: password, device: device) }
+                let drafted = try await patiently { try await ExternalStore.shared.signIn(found, username: username, password: password, editing: old) }
+                guard let d = drafted else {
+                    missing = true
+                    focus = .password
+                    Haptics.error()
+                    return
+                }
                 guard !Task.isCancelled else { return d.discard() }
                 await connected(d)
             } catch {
@@ -455,6 +538,7 @@ struct ExternalServerSheet: View {
                 guard !Task.isCancelled, e != .cancelled else { return }
                 if case .untrusted(let print) = e, print != mark { question = .trust(print); return }
                 problem = e
+                if case .moved(let to) = e { self.address = to }
                 Haptics.error()
             }
         }

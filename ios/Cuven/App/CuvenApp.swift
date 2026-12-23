@@ -93,6 +93,9 @@ struct CuvenApp: App {
         .backgroundTask(.urlSession(Precache.sessionID)) {
             await Precache.shared.handleBackgroundWake()
         }
+        .backgroundTask(.urlSession(Precache.homeSessionID)) {
+            await Precache.shared.handleBackgroundWake()
+        }
         // 请求添加：App 不在前台时系统偶尔叫醒一次，看看进度有没有变，变了发本机通知（RequestStore）；
         // 开着「新片上架通知」的顺便看一眼片库（NewTitles）
         .backgroundTask(.appRefresh(RequestStore.refreshTask)) {
@@ -194,11 +197,20 @@ struct RootView: View {
     /// 片子的链接（小组件、分享来的、预先缓存那条通知）。点的就是全屏放着的那一部：播放器留着，接着看——
     /// 继续观看的第一格多半就是它，暂停着回桌面再点进来，不能反倒把它关了
     private func openLink(_ url: URL) {
+        // 分成几段的片子，放着的是其中一段：看是哪一部
         if let r = PlayerCoordinator.shared.onScreen, let t = DeepLink.parse(url), let id = t.pathID,
-           PrecacheFiles.id(for: (t.series ? r.seriesPath : r.path) ?? "") == id { return }
+           PrecacheFiles.id(for: (t.series ? r.seriesPath : r.part?.film ?? r.path) ?? "") == id { return }
         openFromOutside {
             switchQuietly(.home)
             model.openLink(url)
+        }
+    }
+
+    /// 朋友分享的影片收进来了（SharedFilm）
+    private func openShared(_ r: Route) {
+        openFromOutside {
+            switchQuietly(.home)
+            model.openRequest = r
         }
     }
 
@@ -309,13 +321,20 @@ struct RootView: View {
         .modifier(PadTabStyle(wide: window.width >= DSMetrics.xlWidth))
         // 分享来的链接（隔空投送的 cuven://movie/…）：切到主页、推进那一部的详情页（DeepLink）
         .onOpenURL { url in
-            // 一起看的邀请（cuven://watch/房间码）：打开等候室，不换标签
+            SharedFilm.shared.model = model
+            // 一起看的邀请（cuven://watch/房间码?key=…）：打开等候室，不换标签
             if let code = WatchLink.code(from: url) {
-                WatchParty.shared.openInvite(code: code, model: model)
+                WatchParty.shared.openInvite(code: code, key: WatchLink.key(from: url), model: model)
+                return
+            }
+            // 朋友分享的影片（cuven://share?key=…）：收进来，打开它的详情页
+            if let key = WatchLink.share(from: url) {
+                SharedFilm.shared.open(key, model: model)
                 return
             }
             openLink(url)
         }
+        .modifier(SharedFilmOpener(go: openShared))
         .onChange(of: model.movies.count) { _, _ in
             model.retryPendingLink()
             // 小组件：片库载入了，继续观看找得到片子、没有继续观看时有最新加入
@@ -395,6 +414,8 @@ struct RootView: View {
                 model.start()
                 // 没登录时点开的一起看邀请链接：现在打开
                 WatchParty.shared.loggedIn(model: model)
+                SharedFilm.shared.model = model
+                SharedFilm.shared.loggedIn()
                 // 小组件换成这个人的「继续观看」
                 WidgetExport.shared.schedule(after: 0)
             } else {
@@ -426,6 +447,8 @@ struct RootView: View {
                 NetworkAuto.shared.appBecameActive()
                 // 片库隔了一阵没取：在后台重取一遍（新片看得到，删掉、换了一份的不留在界面上）
                 model.appBecameActive()
+                // 在别处看到哪儿了：和用户自己的服务器对一下
+                ExternalStore.shared.appActive()
                 RequestStore.shared.appBecameActive()
                 CloudSync.shared.appActive()
                 // 看片流量报给账户服务（风控）：没报的先报，之后每 5 分钟一次

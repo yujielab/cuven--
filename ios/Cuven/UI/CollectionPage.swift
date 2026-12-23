@@ -13,6 +13,8 @@ struct CollectionPage: View {
     @Environment(AppModel.self) private var model
     let shelf: Shelf
     let entries: [HomeEntry]
+    /// 列完了接着去服务器上取的（只有某一类的页有）
+    var feed: ServerFeed? = nil
 
     var body: some View {
         CollectionScaffold(title: shelf.title, titleBottom: { FeaturedCollectionHeader.titleBottom($0) }) { m in
@@ -25,7 +27,7 @@ struct CollectionPage: View {
                 }
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(L("正在载入"))
-            } else if entries.isEmpty {
+            } else if entries.isEmpty, feed?.done != false {
                 // 空的时候给下一步：去「全部影片」挑（HIG：空状态给下一步）
                 ContentUnavailableView {
                     Label(L("暂无影片"), systemImage: "film")
@@ -40,6 +42,13 @@ struct CollectionPage: View {
             } else {
                 CollectionGrid(metrics: m) { w in
                     ForEach(entries) { e in CollectionEntryCard(entry: e, width: w, slot: "collection-" + shelf.key) }
+                    if let feed, !feed.done, feed.failed == nil {
+                        // 露出来就取下一页。编号跟着第几页走：取回来的全是有过的，换了编号再露一次，接着取
+                        CollectionSkeletonCard(width: w)
+                            .id("more-\(feed.turn)")
+                            .onAppear { Task { await feed.more() } }
+                            .accessibilityLabel(L("正在载入"))
+                    }
                 }
             }
         }
@@ -190,7 +199,7 @@ struct CollectionEntryCard: View {
             }
             .accessibilityIdentifier("collection-series")
             .seriesMenu(s)
-            .task { await model.ensureSeriesMeta(s) }
+            .task { await model.ensureCardMeta(s) }
         }
     }
 }

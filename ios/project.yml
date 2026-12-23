@@ -23,6 +23,10 @@ include:
   - path: Vendor/CuvenTx/link.yml
     relativePaths: false
     enable: ${CUVENTX}
+  # 放 TS、AVI、WMV、RMVB… 的库（Vendor/CuvenVx/build.sh），做法一样：编成之后设 CUVENVX=YES
+  - path: Vendor/CuvenVx/link.yml
+    relativePaths: false
+    enable: ${CUVENVX}
 # 外部的 Swift 包。Libraries.dev 的 Border beam、Distortion waves（用户要求 2026-12-20）：跟 main 分支（包作者说旧的版本号标签早于现在的清单）；
 # 里面的 .metal 着色器由 Xcode 的构建系统编进包的 default.metallib（CI 走 xcodebuild，没问题）。iOS 17 起，App 是 26
 packages:

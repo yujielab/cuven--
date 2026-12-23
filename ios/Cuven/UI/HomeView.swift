@@ -87,14 +87,21 @@ struct HomeView: View {
         VStack(alignment: .leading, spacing: 0) {
             shelfContent(m, fullHeight: fullHeight)
         }
-        .animation(DSMotion.fade, value: model.movies.isEmpty)
+        .animation(DSMotion.fade, value: waiting)
+    }
+
+    /// 片库的电影还没到。没载入成、可用户自己的服务器上有剧集的，照样出货架
+    private var waiting: Bool {
+        guard model.movies.isEmpty else { return false }
+        if case .failed = model.phase { return !model.series.contains { $0.isExternal } }
+        return true
     }
 
     /// 顺序：继续观看 → 精选电影 → 今年 → 探索片段合集 → 去年（预告片卡）→ 编辑推荐 → 精选剧集 → 四个大类 → 结尾（两排字标卡 + 查看全部影片）
     /// （docs/ios-design.md「主页」；F1：最要紧的在上）
     @ViewBuilder
     private func shelfContent(_ m: DSMetrics, fullHeight: CGFloat) -> some View {
-        if model.movies.isEmpty {
+        if waiting {
             switch model.phase {
             case .failed(let msg):
                 // 连不上：说清楚哪里不对、该怎么办（F87）；按钮是动词（F85）
@@ -129,6 +136,7 @@ struct HomeView: View {
                 ForEach(years.dropFirst(), id: \.self) { y in yearShelf(y, m) }
                 editorsPickBlock(m, fullHeight: fullHeight)
                 featuredSeriesShelf(m)
+                serverShelves(m)
                 // 主页不放「可申请」那一排（用户要求移除）：可申请的在「全部影片 › 可申请」和搜索里
                 ForEach(HomeCategory.allCases) { c in categoryShelf(c, m) }
                 finale(m)
@@ -138,6 +146,22 @@ struct HomeView: View {
             .task(id: account.session?.key) {
                 await LiveStore.shared.refreshIfNeeded()
                 await ShortsStore.shared.refreshIfNeeded()
+            }
+        }
+    }
+
+    /// 自己的媒体服务器最新加入的，一台一排（用户要求 2026-12-23）：标题是它的名字，点进去是它的页面
+    @ViewBuilder
+    private func serverShelves(_ m: DSMetrics) -> some View {
+        let store = ExternalStore.shared
+        ForEach(store.servers) { s in
+            let list = store.newcomers[s.id] ?? []
+            if !list.isEmpty {
+                DSSection(title: s.name, metrics: m, route: .server(s.id)) {
+                    DSShelf(metrics: m) {
+                        ForEach(list) { posterCard($0, m, width: m.posterWidth, slot: "server-\(s.id)") }
+                    }
+                }
             }
         }
     }
@@ -258,7 +282,7 @@ struct HomeView: View {
             let art = model.posterArt(v, width: w)
             ZoomLink(route: .movie(v), slot: slot) {
                 DSPosterLockup(art: art.url, title: model.title(v), subtitle: model.year(v).map { String($0) },
-                               metrics: m, width: w, logo: art.logo)
+                               metrics: m, width: w, logo: art.logo, bare: art.bare)
                     // 这一部在下载 / 下好了：海报右上角一颗下载角标（用户要求）
                     .downloadBadge(v.path)
             }
@@ -268,11 +292,11 @@ struct HomeView: View {
             let art = model.seriesPosterArt(s, width: w)
             ZoomLink(route: .series(s), slot: slot) {
                 DSPosterLockup(art: art.url, title: s.displayTitle(model.seriesMetas[s.path]), subtitle: s.seasonText,
-                               metrics: m, width: w, logo: art.logo)
+                               metrics: m, width: w, logo: art.logo, bare: art.bare)
             }
             .accessibilityIdentifier("series-card")
             .seriesMenu(s)
-            .task { await model.ensureSeriesMeta(s) }
+            .task { await model.ensureCardMeta(s) }
         }
     }
 }
@@ -436,12 +460,13 @@ private struct HomeContinueRow: View {
                         let art = continueArt(e)
                         Button { resume(e) } label: {
                             DSWideLockup(art: art.url, title: model.displayTitle(e), subtitle: remainingLabel(e),
-                                         progress: e.fraction, metrics: m, logo: art.logo)
+                                         progress: e.fraction, metrics: m, logo: art.logo, bare: art.bare)
                                 .downloadBadge(e.seriesPath == nil ? e.path : nil, inset: 10)
                         }
                         .buttonStyle(PressableStyle())
                         // 长按和主页别的卡一样是「播放 / 想看」菜单（以前这一排长按没有反应）
                         .modifier(HomeContinueMenu(entry: e))
+                        .environment(\.listsContinue, true)
                         .accessibilityIdentifier("continue-card")
                     }
                 }
@@ -450,7 +475,7 @@ private struct HomeContinueRow: View {
     }
 
     /// 继续观看的画面、剩余时间、接着放：和半折面板下面那块同一套（PlayerPanelData、PlayerCoordinator.resume）
-    private func continueArt(_ e: WatchEntry) -> (url: URL?, logo: URL?) {
+    private func continueArt(_ e: WatchEntry) -> (url: URL?, logo: URL?, bare: Bool) {
         PlayerPanelData.continueArt(e, model: model)
     }
 
@@ -471,12 +496,12 @@ private struct HomeContinueMenu: ViewModifier {
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        if let sp = entry.seriesPath, let s = model.series.first(where: { $0.path == sp }) {
+        if let sp = entry.seriesPath, let s = model.season(path: sp) {
             content.contextMenu { SeriesMenuItems(series: s, detail: .series(s)) }
         } else if entry.seriesPath == nil, let v = model.video(path: entry.path) {
             content.contextMenu { MovieMenuItems(video: v, detail: .movie(v)) }
         } else {
-            content
+            content.contextMenu { ContinueMenuButton(path: entry.path) }
         }
     }
 }
@@ -527,7 +552,7 @@ struct RouteView: View {
     var body: some View {
         switch route {
         case .folder(let f): FolderView(folder: f)
-        case .movie(let v): MovieDetailView(video: v)
+        case .movie(let v): if v.isExternal { FilmPage(video: v) } else { MovieDetailView(video: v) }
         case .series(let s): SeriesDetailView(series: s)
         case .year(let y): YearView(year: y)
         // 全部影片：按年份、电影 / 剧集、可立即播放 / 可申请分开的那一页（用户要求；AllFilmsView.swift）
@@ -547,6 +572,9 @@ struct RouteView: View {
         case .shortsSaved(let k): ShortsSavedView(kind: k)
         case .shortWatch(let t): ShortWatchView(target: t)
         case .shortPlatform(let id): ShortPlatformView(platformID: id)
+        // 自己的媒体服务器（用户要求 2026-12-23；ServerViews.swift）
+        case .server(let id): ServerView(id: id)
+        case .serverLibrary(let id, let root): ServerLibraryView(server: id, root: root)
         }
     }
 }

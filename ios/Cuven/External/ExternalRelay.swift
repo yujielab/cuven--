@@ -11,20 +11,36 @@ protocol ReelService: AnyObject, Sendable {
 }
 
 /// 服务器（Emby / Jellyfin）转码出来的 HLS，经本机转一手：播放器认不了自签的证书，也不会照用户点过的「信任」走。
-/// 列表里的地址换成本机的（/e/<令牌>/h/<服务器上的路径>），分段原样转；字幕取回来在本机切成段（x0.m3u8、x0/12.vtt）加进主列表
+/// 列表里的地址换成本机的（/e/<令牌>/h/<服务器上的路径>），分段原样转；字幕取回来在本机切成段（x0.m3u8、x0/12.vtt）加进主列表。
+///
+/// 转码出来的只有一条声音。文件里的几条都列在主列表里，别的那几条写着 y3.m3u8：播放器来要它，就是人选了那一条，
+/// 告诉外面（onSound）重新要一份带那条声音的，从现在的位置接上。
+///
+/// list：转的不是转码，是 .strm 指到的那份 m3u8。不带服务器的令牌；列表、分段、密钥不管在哪个主机上都经本机（o1/…），带上要的请求头
 final class ExternalRelay: ReelService, @unchecked Sendable {
     private let http: ExternalHTTP
     private let master: URL
     private let headers: [String: String]
     /// 「https://nas.example.com:8920」：同一个来源的才经本机
     private let origin: String
-    private let mount: String
+    private let root: String
     private let single: Bool
-    private let subtitles: [ExternalReel.Sidecar]
+    private let texts: SidecarTexts
+    private var subtitles: [ExternalReel.Sidecar] { texts.list }
     private let duration: Double?
+    private let isList: Bool
 
     private let lock = NSLock()
-    private var cues: [Int: Task<[RemuxCue], Never>] = [:]
+    /// 列表里写过的地址（h/…）。只转这些：隔空播放时局域网里也连得上，拿到令牌的不能借用户的登录去问他的服务器别的事
+    private var listed = Set<String>()
+    /// 别的主机：第几个 → 「https://cdn.example.com」
+    private var others: [String] = []
+    private var chapters: [ExternalChapter]
+    private var sounds: [ExternalStreamSound]
+    /// 这一份里是哪一条声音
+    private let sound: Int?
+    private var pick: (@Sendable (Int) -> Void)?
+    private var closed = false, lent = false
     /// 每个 TS 分段从影片的哪一秒起（列表里看来的）
     private var starts: [String: Double] = [:]
     /// 影片的 0 秒对着画面时间戳的哪儿（90 kHz）：fMP4 是 0；TS 要看分段里写的（Emby 从 10 秒起）。exact：从第一段看来的
@@ -38,38 +54,59 @@ final class ExternalRelay: ReelService, @unchecked Sendable {
 
     /// single：主列表里只留第一档（原样转出来的那一档）。后面几档是给放不了 HDR 的设备的，带宽写得和第一档一样；
     /// 播放器要是挑中了它们，服务器得把整部重新编码一遍
-    init(http: ExternalHTTP, master: URL, headers: [String: String], token: String, single: Bool,
-         subtitles: [ExternalReel.Sidecar] = [], duration: Double? = nil) {
+    /// texts：换音轨时接着用原来那一份取好的字幕
+    init(http: ExternalHTTP, master: URL, headers: [String: String], token: String, single: Bool, subtitles: [ExternalReel.Sidecar] = [], duration: Double? = nil,
+         chapters: [ExternalChapter] = [], sounds: [ExternalStreamSound] = [], sound: Int? = nil, list: Bool = false, texts: SidecarTexts? = nil) {
         self.http = http
         self.master = master
         self.headers = headers
         self.single = single
-        self.subtitles = subtitles
+        self.texts = texts ?? SidecarTexts(subtitles, http: http, duration: duration ?? 0)
         self.duration = duration
+        self.chapters = chapters
+        self.sounds = sounds
+        self.sound = sound
+        isList = list
         emby = headers["X-Emby-Authorization"] != nil
         origin = Self.origin(master)
-        mount = "/e/\(token)/h"
+        root = "/e/\(token)/"
     }
 
     static func origin(_ u: URL) -> String {
         "\((u.scheme ?? "").lowercased())://\((u.host ?? "").lowercased())" + (u.port.map { ":\($0)" } ?? "")
     }
 
-    func close() async { for t in sync({ Array(cues.values) }) { t.cancel() } }
+    func close() async {
+        if sync({ closed = true; return !lent }) { texts.close() }
+    }
+
+    /// 取好的字幕，换音轨时交给下一份接着用：这一份关掉时不停它
+    func lend() -> SidecarTexts { sync { lent = true }; return texts }
+
+    /// 人选了别的音轨
+    func onSound(_ f: @escaping @Sendable (Int) -> Void) { sync { pick = f } }
+
+    /// 这一条服务器给不了：不再列
+    func drop(sound i: Int) { sync { sounds.removeAll { $0.index == i } } }
+
+    var marks: [ExternalChapter] { sync { chapters } }
+    var voices: [ExternalStreamSound] { sync { sounds } }
+    func setChapters(_ list: [ExternalChapter]) { sync { chapters = list } }
 
     private func sync<T>(_ f: () -> T) -> T { lock.lock(); defer { lock.unlock() }; return f() }
 
     func respond(_ rel: String, query: String?, _ reply: ReelReply) async {
         if rel.hasPrefix("x") { return await text(rel, reply) }
-        let url: URL?
-        if rel == "master.m3u8" { url = master }
-        else if rel.hasPrefix("h/") { url = URL(string: origin + rel.dropFirst(1) + (query.map { "?" + $0 } ?? "")) }
-        else { url = nil }
+        if rel.hasPrefix("y") { return await other(rel, reply) }
+        if rel == ExternalChapters.file {
+            do { return try await ExternalReel.send(ExternalChapters.json(sync { chapters }, duration: duration), "application/json", reply) } catch { return reply.abort() }
+        }
+        let url = rel == "master.m3u8" ? master : target(rel, query)
         guard let url else { return await refuse(404, reply) }
         var began = false
         do {
             if let kept = fragments.header(url) { return try await ExternalReel.send(kept, "video/mp4", reply) }
-            let list = url.path.lowercased().hasSuffix(".m3u8")
+            var list = url.path.lowercased().hasSuffix(".m3u8")
             // 刚开始转码，第一段常常要等上好一会儿（NAS 上十几二十秒）
             var req = request(url, timeout: 75)
             if !list, let r = reply.range, !fragments.whole(url) { req.setValue(r, forHTTPHeaderField: "Range") }
@@ -87,16 +124,30 @@ final class ExternalRelay: ReelService, @unchecked Sendable {
             }
             let code = body.response.statusCode
             guard (200...299).contains(code) else { return await refuse(code == 404 ? 404 : (code >= 500 ? 503 : 502), reply) }
+            var head: Data?
+            // 别处的列表，地址不一定写着 .m3u8：看回来的是什么
+            if isList, !list, code == 200 {
+                head = try await body.next()
+                list = head?.starts(with: Data("#EXTM3U".utf8)) == true || head?.starts(with: [0xEF, 0xBB, 0xBF] + Data("#EXTM3U".utf8)) == true
+            }
             if list {
-                var data = Data()
+                var data = head ?? Data()
                 while let d = try await body.next() {
                     data.append(d)
                     guard data.count <= 8 << 20 else { throw ExternalError.badResponse }
                 }
                 var text = String(decoding: data, as: UTF8.self)
+                if isList, rel == "master.m3u8" {
+                    guard text.contains("#EXTM3U") else { throw ExternalError.badResponse }
+                    // 指到的就是分段列表：字幕、章节要写在主列表里，外面包一层
+                    if text.contains("#EXTINF"), !subtitles.isEmpty || !ExternalChapters.shown(sync { chapters }).isEmpty {
+                        text = "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-STREAM-INF:BANDWIDTH=8000000\n" + (body.url ?? url).absoluteString + "\n"
+                    }
+                }
                 if rel != "master.m3u8" { text = fragments.list(text, at: body.url ?? url) } else if single { text = Self.first(text) }
                 text = rewrite(text, at: body.url ?? url)
-                if rel == "master.m3u8" { text = add(text) } else { note(text) }
+                if rel == "master.m3u8" { text = add(text) }
+                if text.contains("#EXTINF") { note(text) }
                 let out = Data(text.utf8)
                 began = true
                 try await reply.begin(200, type: "application/vnd.apple.mpegurl", length: Int64(out.count), extra: "")
@@ -117,10 +168,14 @@ final class ExternalRelay: ReelService, @unchecked Sendable {
                     guard r.statusCode == 200 else { throw ExternalError.badResponse }
                     return d
                 } : nil
-                while var d = try await body.next() {
+                func piece() async throws -> Data? {
+                    if let d = head { head = nil; return d }
+                    return try await body.next()
+                }
+                while var d = try await piece() {
                     if probe != nil {
                         probe?.append(d)
-                        if learn(probe ?? d, url) || probe?.count ?? 0 > 512 << 10 { probe = nil }
+                        if learn(probe ?? d, rel) || probe?.count ?? 0 > 512 << 10 { probe = nil }
                     }
                     if let filter { d = await filter.feed(d) }
                     if !d.isEmpty { try await reply.write(d) }
@@ -149,7 +204,9 @@ final class ExternalRelay: ReelService, @unchecked Sendable {
 
     private func request(_ url: URL, timeout: Double) -> URLRequest {
         var r = URLRequest(url: url)
-        for (k, v) in headers { r.setValue(v, forHTTPHeaderField: k) }
+        // 列表里指到别的主机去的：口令、Cookie 不跟过去，别的（Referer、User-Agent）那边也认
+        let away = isList && Self.origin(url) != origin
+        for (k, v) in headers where !(away && ExternalHTTP.isSecret(k)) { r.setValue(v, forHTTPHeaderField: k) }
         r.timeoutInterval = timeout
         return r
     }
@@ -159,29 +216,70 @@ final class ExternalRelay: ReelService, @unchecked Sendable {
         await reply.finish()
     }
 
+    /// 本机的地址（h/…、o1/…）指到哪儿。只转列表里写过的
+    private func target(_ rel: String, _ query: String?) -> URL? {
+        let host = sync { () -> String? in
+            guard listed.contains(rel) else { return nil }
+            if rel.hasPrefix("h/") { return origin }
+            guard rel.hasPrefix("o"), let i = Int(rel.dropFirst().prefix { $0 != "/" }), others.indices.contains(i) else { return nil }
+            return others[i]
+        }
+        return host.flatMap { URL(string: $0 + rel.drop { $0 != "/" } + (query.map { "?" + $0 } ?? "")) }
+    }
+
+    // MARK: 别的音轨
+
+    /// y3.m3u8：人选了那一条。这一份里没有它，外面重新要一份换上来；等的这会儿不回话，换好了这个连接就断了
+    private func other(_ rel: String, _ reply: ReelReply) async {
+        guard rel.hasSuffix(".m3u8"), let i = Int(rel.dropFirst().dropLast(5)), let f = sync({ sounds.contains { $0.index == i } && i != sound ? pick : nil }) else { return await refuse(404, reply) }
+        f(i)
+        for _ in 0..<150 where !sync({ closed || !sounds.contains { $0.index == i } }) {
+            guard (try? await Task.sleep(nanoseconds: 200_000_000)) != nil else { break }
+        }
+        await refuse(404, reply)
+    }
+
     // MARK: 字幕
 
     /// 一段多少秒
     private static let step = 30.0
 
-    /// 主列表里的字幕换成我们的（服务器自己列的那些时间常常对不上，名字也是英文的）
+    /// 主列表里的字幕换成我们的（服务器自己列的那些时间常常对不上，名字也是英文的），几条音轨都列上，章节也写上。
+    /// 别处的列表自己带着字幕的照它的来
     private func add(_ text: String) -> String {
-        guard !subtitles.isEmpty else { return text }
+        let (sounds, chapters) = sync { (self.sounds, self.chapters) }
+        let voices = sounds.count > 1 && sounds.contains { $0.index == sound }
+        let keeps = subtitles.isEmpty || (isList && text.contains("TYPE=SUBTITLES"))
         var list = ExternalReel.listed(subtitles)
-        if let i = ExternalReel.shown(list, own: 0) {
+        if !keeps, let i = ExternalReel.shown(list, own: 0) {
             list[i].isDefault = true
             // 先去取着：等播放器来要时多半已经有了
-            _ = load(i)
+            if !subtitles[i].isPicture { texts.start(i) }
         }
+        guard !keeps || voices else { return ExternalChapters.mark(text, chapters) }
         var out: [String] = [], added = false
         for line in text.components(separatedBy: "\n") {
-            if line.hasPrefix("#EXT-X-MEDIA:"), line.contains("TYPE=SUBTITLES") { continue }
+            if line.hasPrefix("#EXT-X-MEDIA:"), !keeps && line.contains("TYPE=SUBTITLES") || voices && line.contains("TYPE=AUDIO") { continue }
             guard line.hasPrefix("#EXT-X-STREAM-INF:") else { out.append(line); continue }
-            if !added { out += RemuxPlaylist.media(list) }
+            if !added {
+                if voices {
+                    out += RemuxPlaylist.media(sounds.map { s in
+                        RemuxPlaylist.Sound(uri: s.index == sound ? nil : "y\(s.index).m3u8", lang: s.lang ?? "und", name: ExternalTrackName.sound(s),
+                                            channels: s.channels.map { min($0, 6) }, isDefault: s.index == sound)
+                    })
+                }
+                if !keeps { out += RemuxPlaylist.media(list) }
+            }
             added = true
-            out.append(line.replacingOccurrences(of: ",SUBTITLES=\"[^\"]*\"", with: "", options: .regularExpression) + ",SUBTITLES=\"sub\"")
+            func set(_ line: String, _ key: String, _ group: String) -> String {
+                line.replacingOccurrences(of: ",\(key)=\"[^\"]*\"", with: "", options: .regularExpression) + ",\(key)=\"\(group)\""
+            }
+            var l = line.hasSuffix("\r") ? String(line.dropLast()) : line
+            if voices { l = set(l, "AUDIO", "aud") }
+            if !keeps { l = set(l, "SUBTITLES", "sub") }
+            out.append(l)
         }
-        return out.joined(separator: "\n")
+        return ExternalChapters.mark(out.joined(separator: "\n"), chapters)
     }
 
     /// 分段列表：记下每一段从哪一秒起
@@ -203,8 +301,8 @@ final class ExternalRelay: ReelService, @unchecked Sendable {
     private static func path(_ s: String) -> String { String(s.prefix { $0 != "?" }) }
 
     /// 看一眼 TS 分段的时间戳。看出来了（或者用不着看）：true
-    private func learn(_ data: Data, _ url: URL) -> Bool {
-        let known = sync { (clock, starts[mount + (URLComponents(url: url, resolvingAgainstBaseURL: true)?.percentEncodedPath ?? url.path)]) }
+    private func learn(_ data: Data, _ rel: String) -> Bool {
+        let known = sync { (clock, starts[root + rel]) }
         guard known.0?.exact != true, let start = known.1 else { return true }
         guard let pts = Self.stamp(data) else { return false }
         // 服务器切的地方和它列表里写的差一两秒是常事，只有第一段说得准。别的段看着像从 10 秒起的（Emby）就按 10 秒
@@ -226,17 +324,6 @@ final class ExternalRelay: ReelService, @unchecked Sendable {
         return nil
     }
 
-    private func load(_ j: Int) -> Task<[RemuxCue], Never> {
-        if let ready = subtitles[j].cues { return Task { ready } }
-        return sync {
-            if let t = cues[j] { return t }
-            let s = subtitles[j], http = http, duration = duration ?? 0
-            let t = Task { await ExternalReel.cues(s, http: http, duration: duration) }
-            cues[j] = t
-            return t
-        }
-    }
-
     /// x0.m3u8、x0/12.vtt
     private func text(_ rel: String, _ reply: ReelReply) async {
         let parts = rel.dropFirst().split(separator: "/").map(String.init)
@@ -245,41 +332,37 @@ final class ExternalRelay: ReelService, @unchecked Sendable {
             if parts.count == 1 {
                 // 不知道片子多长时，按最后一句
                 var end = duration ?? 0
-                if end <= 0 { end = await load(j).value.map(\.end).max().map { $0 + 60 } ?? 6 * 3600 }
+                if end <= 0, case .cues(let c)? = await texts.got(j, within: 10) { end = c.map(\.end).max().map { $0 + 60 } ?? 0 }
+                if end <= 0 { end = 6 * 3600 }
                 let n = max(1, Int((end / Self.step).rounded(.up)))
                 let list = (0..<n).map { k in "#EXTINF:\(String(format: "%.3f", min(Self.step, max(0.1, end - Double(k) * Self.step)))),\nx\(j)/\(k).vtt" }
                 let out = "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:\(Int(Self.step))\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n" + list.joined(separator: "\n") + "\n#EXT-X-ENDLIST\n"
                 return try await ExternalReel.send(Data(out.utf8), "application/vnd.apple.mpegurl", reply)
             }
             guard parts.count == 2, let k = Int(parts[1].replacingOccurrences(of: ".vtt", with: "")), k >= 0 else { return await refuse(404, reply) }
-            let from = Double(k) * Self.step, (list, at) = await ready(j)
+            let from = Double(k) * Self.step, (list, at) = await ready(j, from, from + Self.step)
             try await ExternalReel.send(RemuxSubtitles.vtt(list.filter { $0.start < from + Self.step && $0.end > from }, clock: at), "text/vtt", reply)
         } catch { reply.abort() }
     }
 
-    /// 字幕取回来了、画面的时间也看出来了。最多等 10 秒：等不到这一段就先没有字幕，不把画面也拖住
-    private func ready(_ j: Int) async -> ([RemuxCue], Int) {
-        let job = load(j), box = CueBox()
-        let watch = Task { box.set(await job.value) }
-        defer { watch.cancel() }
-        let until = Date().addingTimeInterval(10)
+    /// 这一段的字幕取回来了、画面的时间也看出来了。最多等 10 秒：等不到这一段就先没有字幕，不把画面也拖住
+    private func ready(_ j: Int, _ from: Double, _ to: Double) async -> ([RemuxCue], Int) {
+        let until = Date().addingTimeInterval(subtitles[j].fetch == nil ? 10 : 5), list: [RemuxCue]
+        switch await texts.got(j, within: until.timeIntervalSinceNow) {
+        case .cues(let c)?: list = c
+        case .pictures(let p)?: list = await p.cues(from: from, to: to)
+        // 没有的、还没取回来的：这一段先空着
+        default: return ([], sync { clock }?.at ?? usual)
+        }
         while Date() < until, !Task.isCancelled {
-            if let list = box.list, let c = sync({ clock }) {
-                // 没取到的下次再试
-                if list.isEmpty { sync { cues[j] = nil } }
-                return (list, c.at)
-            }
+            if let c = sync({ clock }) { return (list, c.at) }
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
-        return (box.list ?? [], sync { clock }?.at ?? 900_000)
+        return (list, sync { clock }?.at ?? usual)
     }
 
-    private final class CueBox: @unchecked Sendable {
-        private let lock = NSLock()
-        private var got: [RemuxCue]?
-        var list: [RemuxCue]? { lock.lock(); defer { lock.unlock() }; return got }
-        func set(_ l: [RemuxCue]) { lock.lock(); got = l; lock.unlock() }
-    }
+    /// 一直看不出来时按这个：Emby 的 TS 从 10 秒起；别处的（加了密的分段看不进去）多半是 ffmpeg 切的，从 1.4 秒起
+    private var usual: Int { isList ? 126_000 : 900_000 }
 
     // MARK: 列表
 
@@ -295,20 +378,33 @@ final class ExternalRelay: ReelService, @unchecked Sendable {
         }.joined(separator: "\n")
     }
 
-    /// 列表里的每个地址：同一台服务器的换成本机的，别处的写成完整地址
+    private func number(_ host: String) -> Int {
+        sync {
+            if let i = others.firstIndex(of: host) { return i }
+            others.append(host)
+            return others.count - 1
+        }
+    }
+
+    /// 列表里的每个地址：同一台服务器的换成本机的，别处的写成完整地址（isList 的都经本机）
     func rewrite(_ text: String, at base: URL) -> String {
+        var found = Set<String>()
         func local(_ s: String) -> String {
             guard let u = URL(string: s, relativeTo: base)?.absoluteURL else { return s }
-            guard Self.origin(u) == origin else { return u.absoluteString }
-            let c = URLComponents(url: u, resolvingAgainstBaseURL: true)
+            let host = Self.origin(u), c = URLComponents(url: u, resolvingAgainstBaseURL: true)
+            guard host == origin || isList && (host.hasPrefix("http://") || host.hasPrefix("https://")) else { return u.absoluteString }
             // 令牌在请求头里带着，地址里的去掉：播放器会把地址记进它自己的访问日志
             let query = c?.percentEncodedQuery?.split(separator: "&").filter { p in
                 let name = p.prefix { $0 != "=" }.lowercased()
-                return name != "apikey" && name != "api_key"
+                return isList || name != "apikey" && name != "api_key"
             }.joined(separator: "&") ?? ""
-            return mount + (c?.percentEncodedPath ?? u.path) + (query.isEmpty ? "" : "?" + query)
+            var path = c?.percentEncodedPath ?? u.path
+            if !path.hasPrefix("/") { path = "/" + path }
+            let rel = (host == origin ? "h" : "o\(number(host))") + path
+            found.insert(rel)
+            return root + rel + (query.isEmpty ? "" : "?" + query)
         }
-        return text.components(separatedBy: "\n").map { raw -> String in
+        let out = text.components(separatedBy: "\n").map { raw -> String in
             let line = raw.hasSuffix("\r") ? String(raw.dropLast()) : raw
             if line.isEmpty { return line }
             guard line.hasPrefix("#") else { return local(line) }
@@ -316,5 +412,7 @@ final class ExternalRelay: ReelService, @unchecked Sendable {
             guard let e = line[r.upperBound...].firstIndex(of: "\"") else { return line }
             return line[..<r.upperBound] + local(String(line[r.upperBound..<e])) + line[e...]
         }.joined(separator: "\n")
+        sync { listed.formUnion(found) }
+        return out
     }
 }

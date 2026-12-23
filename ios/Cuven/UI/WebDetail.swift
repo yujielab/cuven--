@@ -6,7 +6,7 @@ import UIKit
 //
 // 头部：全幅画面（竖拿用 Apple TV 的竖版全屏图，横拿 16:9：S15），往下渐暗（F34），字压在左下（F1、F2）：
 // 字标（没有字标就是 Large Title 的片名）→ 一行信息「类型 · 年份 · 片长 · ★评分」（F18）→
-// 一颗白色「播放」+ 有进度时一颗「…」系统菜单（从头播放：S17、C11、C15、C35、C45；发行版不再有站外操作）。
+// 一颗白色「播放」+ 有进度时一颗「…」系统菜单（从头播放：S17、C11、C15、C35、C45；片库里的不再有站外操作，自己服务器上的多一项「分享」）。
 // 下面照用户给的参考图（Apple「游戏」App 的详情页，DetailInfo.swift）：整页染上画面的颜色，一组一行粗体标题 + 一张半透明大圆角卡——
 // 简介（几行 + 导演）→ 分集（剧集）→ 预告片（有才有）→ 演员（圆形照片：T21）→ 影片详细信息（上映时间、时长、流量能效、推荐等级）
 // → 更多同类型的几部；往上滚过头部，顶上钉住一条：海报、片名、「播放」。
@@ -28,6 +28,9 @@ private struct MovieDetailChrome: ViewModifier {
     /// 弧形菜单的「+」摆在哪（那一行操作里「…」原来那一格）、「从头播放」（有进度才有）
     let anchor: DetailArcAnchor
     let onRestart: (() -> Void)?
+    /// 「分享」（自己服务器上的才有）
+    let onShare: (() -> Void)?
+    let sharing: ExternalSharing
     /// 弧形菜单开着：后面的页面轻微模糊、往后退一点（用户要求「展开时轻微模糊和景深下方背景和元素，类似 Vision Pro」）
     @State private var arcOpen = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -50,13 +53,14 @@ private struct MovieDetailChrome: ViewModifier {
             .overlay {
                 if arc {
                     DetailArcMenuLayer(video: video, title: title, runtime: runtime, tmdbID: tmdbID, alert: $alert,
-                                       open: $arcOpen, anchor: anchor, onRestart: onRestart)
+                                       open: $arcOpen, anchor: anchor, onRestart: onRestart, onShare: onShare, sharing: sharing.busy)
                 }
             }
             // 菜单开着时把 Duo 转成、展开成不用「+」的形态：菜单那一层没了，以前没人把它收起来，整页一直是糊的
             .onChange(of: arc) { _, on in if !on { folded() } }
             // 两边都用「+」（折起 ↔ 展开横拿，别的机型转屏）：胶囊还照旧窗口摆着，也收起来
             .onGeometryChange(for: CGSize.self) { $0.size } action: { _ in if arcOpen { folded() } }
+            .modifier(ExternalSharingModifier(sharing: sharing))
     }
 
     /// 窗口变了：菜单直接收好，「+」马上跟到新的位置（平时收起要等 0.45 秒的动画）
@@ -96,12 +100,22 @@ struct MovieDetailView: View {
     @AppStorage(SmartAddButton.key) private var smartAdd = false
     private var arc: Bool { column || smartAdd }
     /// 换了一部、断网以后又连上了：画面和预告片重问一次（画面定下来的不换）
-    private var askKey: String { "\(video.path)@\(NetworkAuto.shared.reconnectCount)" }
-    let video: Video
+    private var askKey: String { "\(given.path)@\(NetworkAuto.shared.reconnectCount)" }
+    /// 点进来的那张卡。这一部是什么（片名、画面、简介）看它；放哪一份文件看 video：
+    /// 同一部片可能有几个版本，片库里和用户自己的几台服务器上都有（用户要求 2026-12-23「emby和其他库智能处理合并到影片库」）
+    private let given: Video
+    /// 人挑的那一份；没挑过时是上次看到一半的那一份
+    @State private var picked: Video?
+    private var video: Video { picked ?? model.video(path: given.path) ?? given }
     @State private var full: Meta?
     /// Apple TV 上对上的那一部：有就用它的无字背景、竖版全屏图、字标和预告片（对不上就是 TMDB 的）
     @State private var atv: AtvLookup?
     @State private var trailers: [Trailer] = []
+    /// 问过 Apple TV 了；用户服务器上的预告片、花絮（ExternalMore）
+    @State private var trailersAsked = false
+    @State private var bonus: [Trailer] = []
+    /// 片库里凑不满时，用户服务器上同类的几部
+    @State private var alike: [HomeEntry] = []
     /// 头部的画面和字标：定下来就不再换（DetailArt）
     @State private var art: DetailArt?
     /// 预先缓存、下载开不了（空间不够、演示数据）时说一声
@@ -112,22 +126,28 @@ struct MovieDetailView: View {
     /// 以前在 body 里直接读 playback：放片时进度每 5 秒写一次（画中画、Duo 半折、播放器盖在详情页上），整页跟着重算。
     /// nil 是第一帧还没写进来：这一帧照旧直接读一次，不先闪一下「播放」再换成「继续播放」
     @State private var hasResume: Bool?
+    /// 自己服务器上的这一部分享给朋友（ExternalShareViews.swift）
+    @State private var sharing = ExternalSharing()
+
+    init(video: Video) { given = video }
 
     var body: some View {
-        let meta = full ?? model.meta(video)
+        let meta = full ?? model.meta(given)
         // C89：「播放」自己接着上次的地方放，不问；从头看放进「…」菜单
         let resume = hasResume ?? (model.playback.resumePosition(video.path) != nil)
 
         DetailScaffold(
-            title: model.title(video),
+            title: model.title(given),
             art: art,
             metaLine: metaLine(meta),
             playTitle: resume ? L("继续播放") : L("播放"),
             playID: "detail-play",
             onPlay: { play(meta) },
             onRestart: restartAction(meta, resume: resume),
+            onShare: shareAction(meta),
+            sharing: sharing.busy,
             watchInvite: inviteAction(meta),
-            watchKey: video.path,
+            watchKey: given.path,
             genres: meta?.genres ?? [],
             overview: meta?.overview,
             director: meta?.director,
@@ -135,21 +155,26 @@ struct MovieDetailView: View {
             related: related(meta),
             thumb: TMDBImage.url(meta?.poster ?? meta?.posterClean, "w185"),
             cast: meta?.cast ?? [],
-            trailers: trailers,
+            trailers: DetailText.trailers(trailers, asked: trailersAsked, bonus),
             trailerArt: trailerArt(meta),
-            stills: DetailText.stills(meta),
+            // 认出了是哪一部的等 TMDB 的剧照，不先出服务器的又换掉
+            stills: DetailText.stills(full ?? (ExternalShelf.known(meta?.id) == nil ? meta : nil)),
             // 交一个闭包、到「播放」那一格里才算（卡顿）：这里不再读 Precache，下载进度一变不再整页重算
             precache: DetailPrecacheSource(make: { precacheState(meta) }),
             downloadPath: video.path,
-            arcAnchor: arc ? arcAnchor : nil
+            versions: versionMenu,
+            arcAnchor: arc ? arcAnchor : nil,
+            onReachRelated: { await findAlike() }
         ) { _ in
             EmptyView()
         }
         // 「下载」「分享」：别的 iPhone、iPad 在右上角。iPhone Duo「侧边一列」的形态里系统把返回、下载、分享竖着排进那一列，
         // 下载 / 分享那一组压到了底下的导航胶囊上（用户截图）：这时导航栏整个收起，换成一颗展开成弧形菜单的「+」（DetailArcMenuLayer）
-        .modifier(MovieDetailChrome(video: video, title: model.title(video), runtime: meta?.runtime, tmdbID: meta?.id, arc: arc,
-                                    alert: $precacheAlert, anchor: arcAnchor, onRestart: restartAction(meta, resume: resume)))
+        .modifier(MovieDetailChrome(video: video, title: model.title(given), runtime: meta?.runtime, tmdbID: meta?.id, arc: arc,
+                                    alert: $precacheAlert, anchor: arcAnchor, onRestart: restartAction(meta, resume: resume),
+                                    onShare: shareAction(meta), sharing: sharing))
         .background { DetailResumeWatch(path: video.path, hasResume: $hasResume) }
+        .background { DownloadRefusal(path: video.path, alert: $precacheAlert) }
         .alert(precacheAlert?.title ?? "", isPresented: Binding(get: { precacheAlert != nil }, set: { if !$0 { precacheAlert = nil } }),
                presenting: precacheAlert) { _ in
             Button(L("好"), role: .cancel) {}
@@ -160,15 +185,17 @@ struct MovieDetailView: View {
         // 没网时打开的：演员、剧照、预告片都没问到，网回来了自己再问一次（和 RemoteImage 一样看 reconnectCount）——
         // 以前这几段整个不出现，像这部片本来就没有，要退出去再进来。问到过的记在内存里，不再走网络
         .task(id: NetworkAuto.shared.reconnectCount) {
-            let m = await model.fullMeta(for: video)
+            let m = await model.fullMeta(for: given)
             if !Task.isCancelled { full = m }
         }
+        .task(id: given.path) { await gather() }
+        .onChange(of: picked?.path) { Task { await weigh() } }
         // 在线字幕：打开详情页时先让后台去找（不等），点播放时主列表里就有这一条备选
         .task(id: video.path) {
-            guard !DemoData.enabled, !video.isExternal else { return }
+            guard !DemoData.enabled else { return }
             await APIClient.shared.warmSubs(path: video.path)
-            // 片子自带的图形字幕（蓝光 PGS）：后台认成文字传上去，所有设备的字幕菜单里都有（PGSText）
-            PGSText.kick(path: video.path)
+            // 片子自带的图形字幕（蓝光 PGS）：后台认成文字传上去，所有设备的字幕菜单里都有（PGSText）。用户自己服务器上的，放的时候现认
+            if !video.isExternal { PGSText.kick(path: video.path) }
         }
         .task(id: askKey) {
             // 画面和字标只定一次（用户要求：不先出一张、过一会儿又跳成另一张）：
@@ -179,16 +206,17 @@ struct MovieDetailView: View {
                     try? await Task.sleep(nanoseconds: 800_000_000)
                     if !Task.isCancelled && art == nil { art = tmdbArt() }
                 }
-                atv = await model.atv(for: video)
+                atv = await model.atv(for: given)
                 fallback.cancel()
                 if art == nil { art = lookupArt(atv) ?? tmdbArt() }
             } else {
-                atv = await model.atv(for: video)
+                atv = await model.atv(for: given)
             }
             // 和资料库展映同一份：Apple TV 上的公开预告（订阅才看得了的不要）；atv 已经记在内存里，不再走网络
-            let t = await model.trailers(for: video)
+            let t = await model.trailers(for: given)
             // 网回来重问时，被换下的那一次拿到的是空的，别拿它盖掉
             if !Task.isCancelled { trailers = t }
+            if !Task.isCancelled { trailersAsked = true }
         }
         // TMDB 全量结果里才有字标的：原来没有字标（写的是片名）才补上；已经有字标就不换
         .onChange(of: full?.logo) { _, l in
@@ -196,8 +224,70 @@ struct MovieDetailView: View {
         }
     }
 
+    // MARK: 几个版本
+
+    /// 上次看到一半的是哪一份就接着放哪一份；再去用户的几台服务器上问问有没有这一部，有的并进来当别的版本
+    private func gather() async {
+        guard !DemoData.enabled else { return }
+        if picked == nil, model.playback.resumePosition(given.path) == nil {
+            picked = model.versions(of: given).filter { model.playback.resumePosition($0.path) != nil }
+                .max { (model.playback.entry($0.path)?.updated ?? .distantPast) < (model.playback.entry($1.path)?.updated ?? .distantPast) }
+        }
+        if given.isExternal {
+            // 列表里的那份是简要的：取全了，简介、演员、有几个版本才有
+            await ExternalStore.shared.open(film: given.path)
+            Task { await weigh() }
+            let m = await model.fullMeta(for: given)
+            if !Task.isCancelled, let m { full = m }
+        }
+        // 自己拍的、音乐视频：不是哪一部电影，不拿名字去别处找
+        guard !ExternalMore.shared.isClip(given.path) else { return }
+        let m = model.meta(given)
+        await ExternalStore.shared.look(for: ExternalWanted(isMovie: true, tmdb: ExternalShelf.known(m?.id), names: [m?.title, m?.originalTitle, m?.en].compactMap { $0 }, year: model.year(given)))
+        // 服务器的列表上有、按编号却说没有的（榜单那样拼出来的库）：换成那台服务器上真有的那一份
+        if picked == nil, let p = ExternalStore.shared.real(of: given.path), let v = model.video(path: p) { picked = v }
+        let found = await ExternalMore.shared.bonus(of: servers)
+        if !Task.isCancelled { bonus = found }
+    }
+
+    /// 这一部在用户服务器上的那几份：正在放的那份在前
+    private var servers: [String] { ([video] + [given] + model.versions(of: given)).filter(\.isExternal).map(\.path) }
+
+    /// 滚到底了：外接的片子、有类型、片库里凑不满三部的，问它那台服务器一次
+    private func findAlike() async {
+        guard alike.isEmpty, video.isExternal, (full ?? model.meta(given))?.genreNames?.isEmpty == false, model.related(to: given, limit: 3).count < 3 else { return }
+        let l = await ExternalMore.shared.similar(to: video.path)
+        if !Task.isCancelled { alike = l }
+    }
+
+    /// 「流量能效」要知道文件多大（用户要求 2026-12-23）：用户服务器上的，服务器没写的现在问
+    private func weigh() async {
+        let v = video
+        guard v.isExternal, (v.size ?? 0) <= 0 else { return }
+        await ExternalStore.shared.weigh(v.path)
+    }
+
+    /// 能挑的版本，两份以上才有。片库自己的只算卡片放的那一份（用户要求：重复的自动隐藏，只展示规格高的），用户服务器上的全列
+    private var choices: [Video] {
+        guard !ExternalStore.shared.servers.isEmpty || given.isExternal else { return [] }
+        let all = model.versions(of: given), own = all.filter { !$0.isExternal }, mine = all.filter(\.isExternal)
+        guard !mine.isEmpty else { return [] }
+        let best = own.contains { $0.path == video.path } ? video : own.dropFirst().reduce(own.first) { a, b in a.map { AppModel.higherSpec(b, than: $0) ? b : $0 } ?? b }
+        return (best.map { [$0] } ?? []) + mine
+    }
+
+    private var versionMenu: AnyView? {
+        let l = choices
+        guard l.count > 1 else { return nil }
+        return AnyView(DetailVersionMenu(groups: DetailVersionMenu.groups(l), current: video.path) { p in
+            guard let v = l.first(where: { $0.path == p }) else { return }
+            Haptics.selection()
+            withAnimation(.snappy) { picked = v }
+        })
+    }
+
     /// 弱网预先缓存（用户要求）：已经在缓存 / 缓存过的 → 「立即播放」+ 圆形进度钮；网络不好或网络速度低于 50% → 「预先画面质量处理」；
-    /// 都不是 → nil（平常的「播放」）
+    /// 都不是 → nil（平常的「播放」）。外接影片只有「下载」，没有预先缓存：一直是平常的「播放」
     private func precacheState(_ meta: Meta?) -> DetailPrecache? {
         guard !video.isExternal else { return nil }
         let pre = Precache.shared
@@ -216,7 +306,7 @@ struct MovieDetailView: View {
     }
 
     private func startPrecache(_ meta: Meta?) {
-        let r = Precache.shared.start(path: video.path, name: video.name, title: model.title(video), size: video.size,
+        let r = Precache.shared.start(path: video.path, name: video.name, title: model.title(given), size: video.size,
                                       runtime: meta?.runtime, resume: model.playback.resumePosition(video.path))
         switch r {
         case .started:
@@ -233,8 +323,8 @@ struct MovieDetailView: View {
 
     /// 本地马上就有的：这一部的 Apple TV 这次已经问过 → 全片库的 Apple TV 素材；都没有是 nil（再等一下）
     private func quickArt() -> DetailArt? {
-        if let hit = model.atvCached(path: video.path) { return lookupArt(hit) ?? tmdbArt() }
-        if let a = model.appleArt(video), a.tall != nil || a.background != nil || a.wide != nil {
+        if let hit = model.atvCached(path: given.path) { return lookupArt(hit) ?? tmdbArt() }
+        if let a = model.appleArt(given), a.tall != nil || a.background != nil || a.wide != nil {
             return tmdbArt()
         }
         return nil
@@ -243,25 +333,25 @@ struct MovieDetailView: View {
     /// 这一部的 Apple TV：竖版全屏图、无字背景、字标；缺的项按全片库的 Apple TV 素材、TMDB 补
     private func lookupArt(_ r: AtvLookup?) -> DetailArt? {
         guard let r else { return nil }
-        let m = full ?? model.meta(video)
-        return DetailArt(wide: r.background ?? model.backgroundArtString(video) ?? m?.backdrop ?? m?.poster,
-                         tall: r.imageTall ?? model.tallArtString(video),
-                         logo: r.logo ?? model.logoArtString(video) ?? m?.logo)
+        let m = full ?? model.meta(given)
+        return DetailArt(wide: r.background ?? model.backgroundArtString(given) ?? m?.backdrop ?? m?.poster,
+                         tall: r.imageTall ?? model.tallArtString(given),
+                         logo: r.logo ?? model.logoArtString(given) ?? m?.logo)
     }
 
     /// 全片库的 Apple TV 素材 → TMDB
     private func tmdbArt() -> DetailArt {
-        let m = full ?? model.meta(video)
-        return DetailArt(wide: model.backgroundArtString(video) ?? m?.backdrop ?? m?.poster,
-                         tall: model.tallArtString(video),
-                         logo: model.logoArtString(video) ?? m?.logo)
+        let m = full ?? model.meta(given)
+        return DetailArt(wide: model.backgroundArtString(given) ?? m?.backdrop ?? m?.poster,
+                         tall: model.tallArtString(given),
+                         logo: model.logoArtString(given) ?? m?.logo)
     }
 
     /// 头部那一行：「科幻 · 2026 · 1 小时 32 分钟 · ★ 7.5」（F84：短、平实）
     private func metaLine(_ m: Meta?) -> String {
         DetailText.line([
             m?.genres?.first,
-            model.year(video).map { String($0) },
+            model.year(given).map { String($0) },
             Format.runtime(m?.runtime),
             DetailText.rating(m?.rating),
         ])
@@ -272,7 +362,7 @@ struct MovieDetailView: View {
     private func stats(_ m: Meta?) -> DetailStats {
         var s = DetailStats()
         let day = DetailFacts.day(m?.releaseDate)
-        let y = model.year(video)
+        let y = model.year(given)
         if day != nil || y != nil { s.release = DetailStats.Release(date: day, year: y, verb: "上映", season: nil) }
         if let r = m?.runtime, r > 0 { s.runtime = DetailStats.Runtime(minutes: r, perEpisode: false) }
         s.efficiency = DetailFacts.efficiency(bytes: video.size, minutes: m?.runtime)
@@ -284,7 +374,14 @@ struct MovieDetailView: View {
     private func related(_ m: Meta?) -> DetailRelated? {
         // raw：服务器给的类型名（点进这一类的全部按它找）；g：给人看的（跟界面语言走）
         guard let raw = m?.genreNames?.first, let g = m?.genres?.first else { return nil }
-        let items = model.related(to: video, limit: 3).map { v -> DetailRelatedItem in
+        var films = model.related(to: given, limit: 3)
+        for case .movie(let v) in alike where films.count < 3 {
+            let id = ExternalShelf.known(model.meta(v)?.id)
+            if v.path == given.path || v.path == video.path || films.contains(where: { $0.path == v.path }) { continue }
+            if let id, id == m?.id || films.contains(where: { model.meta($0)?.id == id }) { continue }
+            films.append(v)
+        }
+        let items = films.map { v -> DetailRelatedItem in
             let mm = model.meta(v)
             return DetailRelatedItem(id: v.path, title: model.title(v),
                                      subtitle: DetailText.line([model.year(v).map { String($0) }, mm?.genres?.first, DetailText.rating(mm?.rating)]),
@@ -297,7 +394,7 @@ struct MovieDetailView: View {
     /// 预告片卡的画面（Apple 给了这段预告片自己的画面就不用这个），见 DetailMediaArt.trailerArt
     private func trailerArt(_ m: Meta?) -> [String] {
         let stills = (m?.stills ?? []).compactMap { $0.url ?? $0.thumb }.filter { !$0.isEmpty }
-        let wide = AppleImage.sized(atv?.background, width: 1280) ?? model.backgroundArtString(video)
+        let wide = AppleImage.sized(atv?.background, width: 1280) ?? model.backgroundArtString(given)
         return DetailMediaArt.trailerArt(wide: wide, stills: stills)
     }
 
@@ -316,14 +413,20 @@ struct MovieDetailView: View {
     }
 
     private func request(_ meta: Meta?) -> PlayRequest {
-        PlayRequest(path: video.path, name: video.name, title: model.title(video),
-                    subtitle: model.year(video).map { String($0) },
-                    artwork: atv?.background ?? model.backgroundArtString(video) ?? meta?.poster)
+        PlayRequest(path: video.path, name: video.name, title: model.title(given),
+                    subtitle: model.year(given).map { String($0) },
+                    artwork: atv?.background ?? model.backgroundArtString(given) ?? meta?.poster)
     }
 
-    /// 一起看：外接影片只有这台设备连得上那台服务器，别人放不了，不出这一项
+    /// 分享：放着的这一份在自己的 Emby / Jellyfin 上、云端连得上那台才有。片库里的、WebDAV 上的、朋友分享来的没有
+    private func shareAction(_ meta: Meta?) -> (() -> Void)? {
+        guard ExternalShare.shared.shares(video.path, series: nil) else { return nil }
+        return { sharing.begin(request(meta), model) }
+    }
+
+    /// 一起看：自己服务器上的，要是 Emby / Jellyfin 上的（或者片库里也有）才出这一项
     private func inviteAction(_ meta: Meta?) -> ((String) async -> String?)? {
-        guard !video.isExternal else { return nil }
+        guard ExternalShare.shared.invites(video, model) else { return nil }
         return { to in await watchInvite(meta, to: to) }
     }
 
@@ -361,6 +464,13 @@ struct SeriesDetailView: View {
     @State private var loading = true
     @State private var failed: String?
     @State private var atv: AtvLookup?
+    /// 问过 Apple TV 了；用户服务器上的预告片、花絮（ExternalMore）
+    @State private var atvAsked = false
+    /// TMDB 的资料问过一次了（换季不重来：剧照不跟着闪）
+    @State private var metaAsked = false
+    @State private var bonus: [Trailer] = []
+    /// 片库里凑不满时，用户服务器上同类的几部
+    @State private var alike: [HomeEntry] = []
     /// 头部的画面和字标：定下来就不再换（换季也不换：同一部剧）
     @State private var art: DetailArt?
     /// 下一集放哪一集、按钮怎么写、有没有进度（卡顿）：由 SeriesNextWatch 那一小块读播放进度，只在结果变了时写进来。
@@ -369,7 +479,15 @@ struct SeriesDetailView: View {
     /// 片库里还没有、能请求的季（影片库里有的）：季菜单最后多一项「请求其他季」。以前这部剧只要有一季在片库里，
     /// 搜索、全部影片里就不再列它，别的季没有地方可以请求
     @State private var wanted: [Int] = []
+    /// 影片库里的这部剧（片名、海报）：只有用户服务器上有的，请求里写它的
+    @State private var listed: CatalogDetail?
     @State private var ask: CatalogTitle?
+    /// 去各台服务器上找这部剧时问的是什么：页面开着时不变，两处来问的是同一次
+    @State private var sought: ExternalWanted?
+    /// 自己服务器上的这一季分享给朋友（ExternalShareViews.swift）
+    @State private var sharing = ExternalSharing()
+    /// 这一季在哪几处有（片库、用户的几台服务器）：两处以上，季菜单里多一段「来源」
+    private var sources: [Series] { AppModel.perPlace(model.sources(of: current), keep: current.path) }
 
     private var current: Series { picked ?? series }
 
@@ -394,17 +512,25 @@ struct SeriesDetailView: View {
         let meta = model.seriesMetas[current.path]
         let next = resolvedNext()
         let fallbackArt = atv?.background ?? meta?.backdrop
+        // 没问成（连不上、服务器忙）：按钮就是「重试」。以前写着「没有可播放的剧集」，分不清是没有还是没问到
+        let retry = next == nil && failed != nil && !loading
+        let arrival = landing()
 
         DetailScaffold(
             title: current.displayTitle(meta),
             art: art,
             metaLine: metaLine(meta),
-            playTitle: playLabel(next),
+            playTitle: retry ? L("重试") : playLabel(next),
+            playIcon: retry ? "arrow.clockwise" : "play.fill",
             playID: "series-play",
-            playDisabled: next == nil,
-            onPlay: { if let next, let i = files.firstIndex(of: next.file) { play(index: i) } },
+            playDisabled: next == nil && !retry,
+            onPlay: {
+                if let next, let i = files.firstIndex(of: next.file) { play(index: i) } else if retry { Task { await load() } }
+            },
             onRestart: restartAction(next),
-            watchInvite: next == nil || current.isExternal ? nil : { (to: String) async -> String? in
+            onShare: shareAction(next),
+            sharing: sharing.busy,
+            watchInvite: next == nil || !ExternalShare.shared.invites(current, model) ? nil : { (to: String) async -> String? in
                 guard let next, let i = files.firstIndex(of: next.file) else { return L("无法播放这一集。") }
                 return await watchInvite(index: i, to: to)
             },
@@ -416,21 +542,27 @@ struct SeriesDetailView: View {
             related: related(meta),
             thumb: TMDBImage.url(meta?.poster ?? meta?.posterClean, "w185"),
             cast: meta?.cast ?? [],
-            trailers: DetailText.playable(atv?.trailers),
+            trailers: DetailText.trailers(DetailText.playable(atv?.trailers), asked: atvAsked, bonus),
             trailerArt: trailerArt(meta),
-            stills: DetailText.stills(meta)
+            stills: DetailText.stills(metaAsked || ExternalShelf.known(meta?.id) == nil ? meta : nil),
+            onReachRelated: { await findAlike() }
         ) { m in
             episodes(m, fallbackArt: fallbackArt)
         }
         .background {
             SeriesNextWatch(files: files, seriesPath: current.path, value: $nextUp)
+                .modifier(ExternalSharingModifier(sharing: sharing))
         }
         .navigationDestination(item: $ask) { t in CatalogDetailView(title: t).duoHidesTabBar().dsSoftTopEdge().blurPopPage() }
-        .task { await findWanted() }
+        .task { await gather() }
         .task(id: current.path) { await load() }
+        // 刚知道有哪几季（可能是在别的条目、别的服务器上找到的，来得晚）：马上停到该看的那一季
+        .onChange(of: arrival?.path) { if let arrival { picked = arrival } }
         .task(id: current.path) {
             atv = nil
+            atvAsked = false
             await model.ensureSeriesMeta(current)
+            metaAsked = true
             // 画面和字标只定一次：这部剧的 Apple TV 这次问过就直接用；没问过最多等 0.8 秒，等不到用 TMDB 的，之后不换
             if art == nil, let hit = model.atvCached(path: current.path) { art = seriesArt(hit) }
             if art == nil {
@@ -444,6 +576,7 @@ struct SeriesDetailView: View {
             } else {
                 atv = await model.atv(for: current)
             }
+            if !Task.isCancelled { atvAsked = true }
         }
         .onChange(of: model.seriesMetas[current.path]?.logo) { _, l in
             if let l, !l.isEmpty, art != nil, (art?.logo ?? "").isEmpty { art?.logo = l }
@@ -468,7 +601,7 @@ struct SeriesDetailView: View {
                     .foregroundStyle(.white)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 8)
-                if seasons.count > 1 || !wanted.isEmpty { seasonMenu }
+                if seasons.count > 1 || !wanted.isEmpty || sources.count > 1 || !files.isEmpty && ExternalStore.shared.canMark(current.path) { seasonMenu }
             }
             .padding(.horizontal, m.margin)
 
@@ -506,8 +639,8 @@ struct SeriesDetailView: View {
                 let long = files.filter { !(($0.ep.flatMap { info[$0]?.overview }) ?? "").isEmpty }.count * 2 >= files.count
                 DSShelf(metrics: m) {
                     ForEach(Array(files.enumerated()), id: \.element.id) { i, f in
-                        SeriesEpisodeCard(file: f, ep: f.ep.flatMap { info[$0] }, fallbackArt: fallbackArt, long: long,
-                                          metrics: m, play: { play(index: i) })
+                        SeriesEpisodeCard(series: current, file: f, ep: f.ep.flatMap { info[$0] }, fallbackArt: fallbackArt, long: long,
+                                          metrics: m, play: { play(index: i) }, restart: { play(index: i, fresh: true) }, mark: { mark(f, $0) })
                     }
                 }
             }
@@ -518,13 +651,34 @@ struct SeriesDetailView: View {
 
     /// 季：分区标题右边一个系统菜单（C45：用来挑一个值的控件是菜单；C31：当前那一季打勾）
     private var seasonMenu: some View {
-        Menu {
+        let sources = self.sources
+        return Menu {
             Picker(L("季"), selection: Binding(get: { current.path }, set: { p in
                 guard let s = seasons.first(where: { $0.path == p }), s.path != current.path else { return }
                 Haptics.selection()
-                withAnimation(.snappy) { picked = s }
+                // 正看着哪一处的，换季还在那一处（那里有这一季的话）
+                let here = ExternalPath.server(of: current.path)
+                withAnimation(.snappy) { picked = AppModel.perPlace(model.sources(of: s)).first { ExternalPath.server(of: $0.path) == here } ?? s }
             })) {
                 ForEach(seasons, id: \.path) { s in Text(Self.seasonName(s)).tag(s.path) }
+            }
+            // 同一季在几处都有（用户要求 2026-12-23「emby和其他库智能处理合并到影片库」）：片名、画面不变，换个地方放
+            if sources.count > 1 {
+                Section(L("来源")) {
+                    ForEach(sources, id: \.path) { s in
+                        Toggle(DetailVersionMenu.source(of: s.path, among: sources.map(\.path)), isOn: Binding(get: { s.path == current.path }, set: { _ in
+                            guard s.path != current.path else { return }
+                            Haptics.selection()
+                            withAnimation(.snappy) { picked = s }
+                        }))
+                    }
+                }
+            }
+            if !files.isEmpty, ExternalStore.shared.canMark(current.path) {
+                Section {
+                    Button(L("将这一季标为已看"), systemImage: "checkmark.circle") { mark(nil, true) }
+                    Button(L("将这一季标为未看"), systemImage: "circle") { mark(nil, false) }
+                }
             }
             if !wanted.isEmpty {
                 Button(L("请求其他季"), systemImage: "plus") { askSeason() }
@@ -551,7 +705,7 @@ struct SeriesDetailView: View {
 
     /// 「第 1 集」（没有集号就用从文件名里读出来的名字：不给用户看原始文件名里的发布组、编码这些标记，2026-12-19 发行前文案整理）
     static func badge(_ f: EpisodeFile) -> String {
-        f.ep.map { L("第 \($0) 集") } ?? FileName.title(f.name)
+        f.text.map { L10n.t($0) } ?? FileName.title(f.name)
     }
 
     /// 集名（空的算没有）
@@ -587,18 +741,40 @@ struct SeriesDetailView: View {
     fileprivate static func nextUp(files: [EpisodeFile], playback: PlaybackStore, seriesPath: String) -> SeriesNextUp? {
         guard let first = files.first else { return nil }
         let pick: (EpisodeFile, String)
-        if let last = playback.lastEpisode(of: seriesPath), let i = files.firstIndex(where: { $0.path == last.path }) {
+        // 能接着放：本机记的，或者在别处看到一半的（外接的）
+        func partial(_ f: EpisodeFile) -> Bool { playback.mark(f, of: seriesPath).map { $0.position > 30 && $0.fraction < 0.95 } ?? false }
+        if let (i, last) = playback.latest(files, of: seriesPath) {
             let f = files[i]
             // 排上了还没放过的、只看了几秒的：写「播放」
             if last.fraction < 0.9 {
-                pick = (f, playback.resumePosition(f.path) != nil ? L("继续播放第 \(f.ep ?? i + 1) 集") : L("播放第 \(f.ep ?? i + 1) 集"))
+                pick = (f, partial(f) ? resumeLabel(f, i + 1) : playLabel(f, i + 1))
             }
-            else if i + 1 < files.count { let n = files[i + 1]; pick = (n, L("播放第 \(n.ep ?? i + 2) 集")) }
-            else { pick = (f, L("重看第 \(f.ep ?? i + 1) 集")) }
+            else if i + 1 < files.count { let n = files[i + 1]; pick = (n, playLabel(n, i + 2)) }
+            else { pick = (f, replayLabel(f, i + 1)) }
         } else {
-            pick = (first, L("播放第 \(first.ep ?? 1) 集"))
+            pick = (first, playLabel(first, 1))
         }
-        return SeriesNextUp(path: pick.0.path, label: pick.1, resumable: playback.resumePosition(pick.0.path) != nil)
+        return SeriesNextUp(path: pick.0.path, label: pick.1, resumable: partial(pick.0))
+    }
+
+    // 「播放第 5 集」「播放第 2–3 集」；没写集号的（按日期播的）只写「播放」。n：目录里没写第几集的，排在第几就是第几
+
+    private static func playLabel(_ f: EpisodeFile, _ n: Int) -> String {
+        if f.label != nil { return L("播放") }
+        let n = f.ep ?? n
+        return f.last.map { L("播放第 \(n)–\($0) 集") } ?? L("播放第 \(n) 集")
+    }
+
+    private static func resumeLabel(_ f: EpisodeFile, _ n: Int) -> String {
+        if f.label != nil { return L("继续播放") }
+        let n = f.ep ?? n
+        return f.last.map { L("继续播放第 \(n)–\($0) 集") } ?? L("继续播放第 \(n) 集")
+    }
+
+    private static func replayLabel(_ f: EpisodeFile, _ n: Int) -> String {
+        if f.label != nil { return L("重看", "short") }
+        let n = f.ep ?? n
+        return f.last.map { L("重看第 \(n)–\($0) 集") } ?? L("重看第 \(n) 集")
     }
 
     /// 这一帧用的下一集：那一小块写进来的结果对得上现在这一季的分集就用它；还没写进来（第一帧）、
@@ -623,11 +799,13 @@ struct SeriesDetailView: View {
     private func restartAction(_ next: (file: EpisodeFile, label: String, resumable: Bool)?) -> (() -> Void)? {
         guard let next, next.resumable,
               let i = files.firstIndex(of: next.file) else { return nil }
-        let path = next.file.path
-        return {
-            model.playback.finish(path)
-            play(index: i)
-        }
+        return { play(index: i, fresh: true) }
+    }
+
+    /// 分享：自己的 Emby / Jellyfin 上的这一季。交出去的是一整季，拿按钮上写的那一集去问
+    private func shareAction(_ next: (file: EpisodeFile, label: String, resumable: Bool)?) -> (() -> Void)? {
+        guard let f = next?.file, ExternalShare.shared.shares(f.path, series: current.path) else { return nil }
+        return { sharing.begin(request(f), model) }
     }
 
     /// 「影片详细信息」那几块（用户要求只留四样）：首播时间（和这一季）、每集时长、流量能效（按这一季的分集平均）、推荐等级；
@@ -637,12 +815,21 @@ struct SeriesDetailView: View {
         let day = DetailFacts.day(m?.releaseDate)
         let y = year(m).flatMap { Int($0) }
         if day != nil || y != nil { s.release = DetailStats.Release(date: day, year: y, verb: "首播", season: current.seasonText) }
-        if let r = m?.runtime, r > 0 { s.runtime = DetailStats.Runtime(minutes: r, perEpisode: true) }
+        let long = minutes(m)
+        if let r = long { s.runtime = DetailStats.Runtime(minutes: r, perEpisode: true) }
         let sizes = files.compactMap(\.size).filter { $0 > 0 }
         let avg: Int64? = sizes.isEmpty ? nil : sizes.reduce(0, +) / Int64(sizes.count)
-        s.efficiency = DetailFacts.efficiency(bytes: avg, minutes: m?.runtime)
+        s.efficiency = DetailFacts.efficiency(bytes: avg, minutes: long)
         if let r = m?.rating, r > 0 { s.rating = r }
         return s
+    }
+
+    /// 每集多长。用户服务器上的剧，TMDB 没写的拿这一季各集自己的平均
+    private func minutes(_ m: Meta?) -> Int? {
+        if let r = m?.runtime, r > 0 { return r }
+        guard current.isExternal else { return nil }
+        let l = info.values.compactMap(\.runtime).filter { $0 > 0 }
+        return l.isEmpty ? nil : l.reduce(0, +) / l.count
     }
 
     /// 「更多××剧集 ›」：同类型的几部剧（同一部剧的别的季不算，一部只出一次）
@@ -652,7 +839,8 @@ struct SeriesDetailView: View {
         let mine = current.tmdbId ?? m?.id
         var seen = Set<String>()
         var items: [DetailRelatedItem] = []
-        for s in model.series(inGenre: raw) {
+        let more = alike.compactMap { e -> Series? in if case .series(let s) = e { return s } else { return nil } }
+        for s in model.series(inGenre: raw) + more {
             let sm = model.seriesMetas[s.path]
             let key = (s.tmdbId ?? sm?.id).map { "t\($0)" } ?? "n" + s.name
             if let mine, (s.tmdbId ?? sm?.id) == mine { continue }
@@ -673,27 +861,70 @@ struct SeriesDetailView: View {
         return DetailMediaArt.trailerArt(wide: wide, stills: stills)
     }
 
-    // MARK: 别的季
+    // MARK: 别的季、别的来源
+
+    /// 上次在哪一处看的就停在哪一处；再去用户的几台服务器上问问有没有这部剧，有的并进来（多几季、同一季多一处）
+    private func gather() async {
+        guard !DemoData.enabled else { return }
+        if picked == nil, let s = lastSource(of: series) { picked = s }
+        if !series.isExternal { await findWanted() }
+        await ExternalStore.shared.look(for: seeking())
+        // 只有用户服务器上有的：几台都问过了，才知道还缺哪几季
+        if series.isExternal { await findWanted() }
+        // 服务器上有的那几季不用请求了
+        if !wanted.isEmpty, let id = model.tmdbID(series) {
+            let have = model.ownedSeasons[id] ?? []
+            wanted.removeAll { have.contains($0) }
+        }
+        let paths = ([current, series] + model.sources(of: current) + ExternalStore.shared.seasons(known: series.path, seeking())).filter(\.isExternal).map(\.path)
+        let found = await ExternalMore.shared.bonus(of: paths)
+        if !Task.isCancelled { bonus = found }
+    }
+
+    /// 滚到底了：外接的剧、有类型、片库里凑不满三部的，问它那台服务器一次
+    private func findAlike() async {
+        let m = model.seriesMetas[current.path]
+        guard alike.isEmpty, current.isExternal, m?.genreNames?.isEmpty == false, (related(m)?.items.count ?? 0) < 3 else { return }
+        let l = await ExternalMore.shared.similar(to: current.path)
+        if !Task.isCancelled { alike = l }
+    }
+
+    /// 这一季在几处都有时，上次是在另外哪一处看的（就在 s 看的是 nil）
+    private func lastSource(of s: Series) -> Series? {
+        let all = model.sources(of: s)
+        guard all.count > 1 else { return nil }
+        let last = all.compactMap { x in model.playback.lastEpisode(of: x.path).map { (x, $0.updated) } }.max { $0.1 < $1.1 }?.0
+        return last?.path == s.path ? nil : last
+    }
 
     /// 影片库里有、片库里没有的季。问不到就当没有：只是多一条路，不出错误
     private func findWanted() async {
-        guard !DemoData.enabled, wanted.isEmpty, !series.isExternal else { return }
+        guard wanted.isEmpty else { return }
         await model.ensureSeriesMeta(series)
-        guard let id = model.tmdbID(series),
-              let d = try? await RequestAPI.detail(CatalogTitle(kind: .tv, id: id, title: series.name, year: "", poster: nil), season: nil) else { return }
+        // 问的只有编号
+        guard let id = ExternalShelf.known(model.tmdbID(series)),
+              let d = try? await RequestAPI.detail(CatalogTitle(kind: .tv, id: id, title: "", year: "", poster: nil), season: nil) else { return }
         let have = model.ownedSeasons[id] ?? []
+        // 用户的服务器没连上，不知道有哪几季：说不上缺
+        guard !series.isExternal || !have.isEmpty else { return }
+        listed = d
         wanted = d.seasons.filter { $0 > 0 && !have.contains($0) }.sorted()
     }
 
     /// 去请求页，停在正看着的这一季后面的那一季（没有更后面的就是缺的第一季）
     private func askSeason() {
         guard let id = model.tmdbID(series) else { return }
-        // 正看着外接的那一季：片名、海报用片库自己的那份（请求要发给账户服务，不带用户服务器上的东西）
+        let now = max(1, current.season ?? 1), season = wanted.first { $0 > now } ?? wanted.first ?? 0
+        // 请求要发给账户服务，不带用户服务器上的东西：片库里没有这部剧的，片名、海报用影片库的
+        if series.isExternal {
+            ask = CatalogTitle(kind: .tv, id: id, title: listed?.title ?? "", year: listed?.year ?? "", poster: listed?.poster, season: season)
+            return
+        }
+        // 正看着外接的那一季：用片库自己的那份
         let from = current.isExternal ? series : current
-        let m = model.seriesMetas[from.path], now = max(1, current.season ?? 1)
+        let m = model.seriesMetas[from.path]
         let y = from.year.flatMap { $0.isEmpty ? nil : $0 } ?? m?.year.map { String($0.prefix(4)) }
-        ask = CatalogTitle(kind: .tv, id: id, title: from.displayTitle(m), year: y ?? "", poster: m?.poster ?? m?.posterClean,
-                           season: wanted.first { $0 > now } ?? wanted.first ?? 0)
+        ask = CatalogTitle(kind: .tv, id: id, title: from.displayTitle(m), year: y ?? "", poster: m?.poster ?? m?.posterClean, season: season)
     }
 
     // MARK: 数据与播放
@@ -709,6 +940,7 @@ struct SeriesDetailView: View {
             return
         }
         loading = true
+        if current.isWhole { await openWhole(); return }
         await model.ensureSeriesMeta(current)
         do {
             let list = try await APIClient.shared.episodes(seriesPath: current.path)
@@ -717,25 +949,90 @@ struct SeriesDetailView: View {
             failed = L("无法载入剧集。\(FriendlyError.message(error))")
         }
         loading = false
+        Task { await weigh() }
         let path = current.path, found = await model.episodeInfo(path, tmdb: current.tmdbId)
         if !Task.isCancelled, current.path == path { info = found }
+    }
+
+    /// 「流量能效」要知道文件多大：用户服务器上的，一集都没写的问中间那一集（一季里差不多大，不用每集都问）
+    private func weigh() async {
+        guard current.isExternal, !files.isEmpty, !files.contains(where: { ($0.size ?? 0) > 0 }) else { return }
+        let f = files[files.count / 2]
+        guard let n = await ExternalStore.shared.weigh(f.path), let i = files.firstIndex(where: { $0.path == f.path }) else { return }
+        withAnimation(.smooth) { files[i].size = n }
+    }
+
+    /// 媒体服务器上还没点开过的剧：先问有哪几季。停在哪一季见 landing
+    private func openWhole() async {
+        let path = current.path
+        do {
+            _ = try await ExternalStore.shared.seasons(opening: path, seeking())
+        } catch {
+            guard !Task.isCancelled, current.path == path else { return }
+            // 哪个库里都没有它的集：说清楚是服务器上没有，不说「找不到此内容」
+            failed = ExternalStore.plain(error) == .notFound ? L("你的服务器上还没有这部剧的剧集。") : L("无法载入剧集。\(FriendlyError.message(error))")
+        }
+        guard !Task.isCancelled, current.path == path else { return }
+        // 换了一季：上面的 task 接着取这一季的分集
+        if let s = landing() { picked = s } else { loading = false }
+    }
+
+    /// 还不知道有哪几季的剧，知道了停在哪一季：正在看的那一季；没看过的停在最新的一季（片库的卡片也是这一季）
+    private func landing() -> Series? {
+        guard current.isWhole else { return nil }
+        let all = ExternalStore.shared.seasons(known: current.path, sought ?? ExternalWanted(series, model))
+        let last = all.compactMap { s in model.playback.lastEpisode(of: s.path).map { (s, $0.updated) } }.max { $0.1 < $1.1 }?.0
+        let store = ExternalStore.shared
+        if let last, store.state(last.path)?.played != true { return last }
+        // 在别处看过一部分的：第一个没看完的季（特别篇不算）
+        let known = all.filter { $0.seasonSlot > 0 }.sorted { $0.seasonSlot < $1.seasonSlot }.compactMap { s in store.state(s.path).map { (season: s, state: $0) } }
+        if known.contains(where: { $0.state.played == true || ($0.state.unplayed ?? .max) < ($0.season.episodes ?? 0) }), let s = known.first(where: { $0.state.played != true }) { return s.season }
+        return last ?? all.dropFirst().reduce(all.first) { a, b in a.map { AppModel.preferredSeason(b, over: $0) ? b : $0 } ?? b }
+    }
+
+    private func seeking() -> ExternalWanted {
+        if let sought { return sought }
+        let w = ExternalWanted(series, model)
+        sought = w
+        return w
     }
 
     private func request(_ f: EpisodeFile) -> PlayRequest {
         let meta = model.seriesMetas[current.path]
         let name = f.ep.flatMap { info[$0]?.name }
         // 副标题是数据（存进观看记录、发给一起看的人）：照旧写中文，显示的地方过 L10n.t
-        let sub = [f.ep.map { "第 \($0) 集" }, name].compactMap { $0 }.joined(separator: " · ")
+        let sub = [f.text, name].compactMap { $0 }.joined(separator: " · ")
         return PlayRequest(path: f.path, name: f.name, title: current.displayTitle(meta), subtitle: sub,
                            artwork: f.ep.flatMap { info[$0]?.still } ?? meta?.backdrop,
                            seriesPath: current.path, episode: f.ep)
     }
 
-    private func play(index: Int) {
+    /// fresh：从头播放
+    private func play(index: Int, fresh: Bool = false) {
         guard files.indices.contains(index) else { return }
+        let f = files[index]
+        if fresh {
+            model.playback.finish(f.path)
+        } else if f.isExternal, let e = model.playback.mark(f, of: current.path), e != model.playback.entry(f.path), e.position > 30, e.fraction < 0.95 {
+            // 在别处看到一半的、本机记在这一集另一个版本上的：接到这一份上，播放器从那儿接着放
+            var mine = e
+            mine.path = f.path
+            mine.title = current.displayTitle(model.seriesMetas[current.path])
+            mine.queued = nil
+            model.playback.absorb([mine], dropping: e.path == f.path ? [] : [e.path])
+        }
         var req = request(files[index])
         req.queue = files[(index + 1)...].map { request($0) }
         PlayerCoordinator.shared.play(req, model: model)
+    }
+
+    /// 标为已看 / 未看：一集，或者这一整季（f 是 nil）。页上的这几张卡马上跟着变
+    private func mark(_ f: EpisodeFile?, _ on: Bool) {
+        let now = on ? ISO8601DateFormatter().string(from: Date()) : nil
+        if let f, let twin = model.playback.mark(f, of: current.path)?.path, twin != f.path { model.playback.absorb([], dropping: [twin]) }
+        ExternalStore.shared.mark(f?.path ?? current.path, series: current.path, watched: on)
+        for i in files.indices where f == nil || files[i].path == f?.path { files[i].state = ExternalState(played: on, at: now) }
+        Haptics.success()
     }
 
     /// 长按「播放」变成的 @ 输入框发出邀请：一起看这一集（后面几集带着，「下一集」大家一起换）
@@ -778,19 +1075,26 @@ private struct SeriesNextWatch: View {
 /// 单独一个视图（卡顿）：这一集的进度只让这一张卡重算，不再连带整页
 private struct SeriesEpisodeCard: View {
     @Environment(AppModel.self) private var model
+    let series: Series
     let file: EpisodeFile
     let ep: SeasonEpisode?
     let fallbackArt: String?
     let long: Bool
     let metrics: DSMetrics
     let play: () -> Void
+    let restart: () -> Void
+    /// 标为已看 / 未看（用户自己的 Emby、Jellyfin 上的）
+    let mark: (Bool) -> Void
+    @State private var downloadAlert: PrecacheAlert?
+    @State private var confirmDelete = false
 
     var body: some View {
         let f = file
-        let entry = model.playback.entry(f.path)
+        // 本机记的、服务器上记的，用新的
+        let entry = model.playback.mark(f, of: series.path)
         let fraction = entry?.fraction ?? 0
         let done = fraction >= 0.9
-        let partial = !done && model.playback.resumePosition(f.path) != nil
+        let partial = !done && (entry?.position ?? 0) > 30
         let art = TMDBImage.url(ep?.still ?? fallbackArt, "w780")
         let runtime = Format.runtime(ep?.runtime)
         let detail: String
@@ -814,21 +1118,31 @@ private struct SeriesEpisodeCard: View {
                            action: play) {
             menu(done: done, partial: partial)
         }
+        .downloadBadge(f.isExternal ? f.path : nil, inset: 10)
         .contextMenu {
             menu(done: done, partial: partial)
         } preview: {
             DetailEpisodePreview(art: art, kicker: DetailText.line([SeriesDetailView.badge(f), runtime]),
                                  title: SeriesDetailView.episodeName(ep) ?? SeriesDetailView.badge(f), overview: ep?.overview)
         }
+        .modifier(EpisodeDownloadQuestions(path: f.path, alert: $downloadAlert, confirmDelete: $confirmDelete))
     }
 
-    /// 一集的菜单（「•••」和长按共用）：播放 / 继续播放 / 重看，有进度时「从头播放」（C45）
+    /// 一集的菜单（「•••」和长按共用）：播放 / 继续播放 / 重看，有进度时「从头播放」（C45）；外接剧集多「下载」那几项
     @ViewBuilder private func menu(done: Bool, partial: Bool) -> some View {
         Button(done ? L("重看这一集") : (partial ? L("继续播放") : L("播放这一集")), systemImage: "play.fill", action: play)
         if partial {
-            Button(L("从头播放"), systemImage: "arrow.counterclockwise") {
-                model.playback.finish(file.path)
-                play()
+            Button(L("从头播放"), systemImage: "arrow.counterclockwise", action: restart)
+        }
+        if ExternalStore.shared.canMark(file.path) {
+            if !done { Button(L("标为已看"), systemImage: "checkmark.circle") { mark(true) } }
+            if done || partial { Button(L("标为未看"), systemImage: "circle") { mark(false) } }
+        }
+        if file.isExternal {
+            Section {
+                EpisodeDownloadItems(file: file, series: series.path,
+                                     title: series.displayTitle(model.seriesMetas[series.path]) + " · " + SeriesDetailView.badge(file),
+                                     runtime: ep?.runtime, alert: $downloadAlert, confirmDelete: $confirmDelete)
             }
         }
     }
@@ -866,11 +1180,15 @@ struct DetailScaffold<Episodes: View>: View {
     /// 「类型 · 年份 · 片长 · ★评分」
     let metaLine: String
     let playTitle: String
+    var playIcon = "play.fill"
     let playID: String
     var playDisabled = false
     let onPlay: () -> Void
     /// 「从头播放」：有进度才有
     var onRestart: (() -> Void)? = nil
+    /// 「分享」：自己服务器上的才有。云端要先连一次那台服务器，得等几秒：这时「…」转圈
+    var onShare: (() -> Void)? = nil
+    var sharing = false
     /// 长按「播放」：这颗胶囊原地变成「@」输入框，输对方的用户名或电子邮件邀请一起看（WatchInvite.swift）。
     /// 发出去：成了返回 nil，不成返回原因。能直接播的电影、剧集才有；「可请求」的那种没有
     var watchInvite: ((String) async -> String?)? = nil
@@ -898,10 +1216,14 @@ struct DetailScaffold<Episodes: View>: View {
     var precache: DetailPrecacheSource? = nil
     /// 下载角标看哪一部（电影才有）：在下载 / 下好了，那一行信息的右端一颗角标
     var downloadPath: String? = nil
+    /// 「放哪个版本」那一行（几份文件、几处都有的电影才有）：那一行信息的下面
+    var versions: AnyView? = nil
     /// 换掉「播放」的那一块（片库里没有的那部：「请求添加」按钮 / 五步进度卡，RequestViews.swift）
     var customAction: AnyView? = nil
     /// iPhone Duo「侧边一列」：弧形菜单的「+」顶替「…」（用户要求），这一行只留出那一格、把它的框记下来
     var arcAnchor: DetailArcAnchor? = nil
+    /// 滚到「更多××」那儿了（外接的影片这时才去问服务器）
+    var onReachRelated: (() async -> Void)? = nil
     /// 分集那一段（电影没有）：拿到当前宽度的版面尺寸再排
     @ViewBuilder var episodes: (DSMetrics) -> Episodes
 
@@ -995,6 +1317,7 @@ struct DetailScaffold<Episodes: View>: View {
                                 DetailRelatedCard(related: related, palette: palette, wide: m.wide)
                             }
                         }
+                        if let onReachRelated { DetailReach(key: genres, action: onReachRelated).padding(.top, -m.shelfGap) }
                     }
                     .padding(.top, 28)
                     .padding(.bottom, m.shelfGap)
@@ -1273,6 +1596,7 @@ struct DetailScaffold<Episodes: View>: View {
                     if let downloadPath { DownloadBadge(path: downloadPath, size: 24) }
                 }
             }
+            if let versions { versions.transition(.opacity) }
             HStack(spacing: 12) {
                 if let customAction {
                     customAction
@@ -1290,14 +1614,14 @@ struct DetailScaffold<Episodes: View>: View {
                 } else {
                     playButton(m)
                 }
-                // 「…」里只剩「从头播放」：有进度才出现（发行版不再有「分享」「复制直链」这类站外操作）。
+                // 「…」里是「从头播放」（有进度才有）和「分享」（只有自己服务器上的；片库里的不再有「分享」「复制直链」这类站外操作）。
                 // iPhone Duo「侧边一列」时这一格让给弧形菜单的「+」（一直在；「从头播放」挪到弧上）：只占位、记下框，「+」由那一层画
                 if let arcAnchor {
                     Color.clear
                         .frame(width: 48, height: 48)
                         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { r in arcAnchor.place(r) }
                         .accessibilityHidden(true)
-                } else if onRestart != nil {
+                } else if onRestart != nil || onShare != nil {
                     moreMenu
                 }
             }
@@ -1327,7 +1651,7 @@ struct DetailScaffold<Episodes: View>: View {
                 }
                 onPlay()
             } label: {
-                Label(playTitle, systemImage: "play.fill")
+                Label(playTitle, systemImage: playIcon)
                     .lineLimit(1)
                     .frame(minWidth: minW, maxWidth: maxW)
             }
@@ -1406,18 +1730,25 @@ struct DetailScaffold<Episodes: View>: View {
                 Button(L("从头播放"), systemImage: "arrow.counterclockwise", action: onRestart)
                     .accessibilityIdentifier("detail-restart")
             }
+            if let onShare {
+                Button(L("分享"), systemImage: "square.and.arrow.up", action: onShare)
+                    .disabled(sharing)
+                    .accessibilityIdentifier("detail-share")
+            }
         } label: {
             Image(systemName: "ellipsis")
                 .font(.headline)
                 .foregroundStyle(.white)
+                .opacity(sharing ? 0 : 1)
                 .frame(width: 48, height: 48)
+                .overlay { if sharing { ProgressView().tint(.white) } }
                 .glassEffect(.regular.interactive(), in: Circle())
                 .environment(\.colorScheme, .dark)
                 .contentShape(Circle())
         }
         .contentShape(.hoverEffect, Circle())
         .hoverEffect(.highlight)
-        .accessibilityLabel(L("更多"))
+        .accessibilityLabel(sharing ? L("正在准备…") : L("更多"))
         .accessibilityIdentifier("detail-more")
     }
 
@@ -1454,7 +1785,9 @@ struct DetailScaffold<Episodes: View>: View {
     private func mediaSection(_ m: DSMetrics) -> some View {
         let shown = stills.count >= 2 ? stillShown : []
         // 不叫 title：会把这一页的片名（self.title，全屏预告片的标题要用它）挡住
-        let sectionTitle = !trailers.isEmpty && !shown.isEmpty ? L("预告片与剧照") : (trailers.isEmpty ? L("剧照") : L("预告片"))
+        let sectionTitle = DetailText.mediaTitle(trailers, stills: !shown.isEmpty)
+        // 全屏预告片只放得了 Apple TV 的；用户服务器上的交给播放器
+        let apple = trailers.filter { $0.path == nil }
         let groupGap = (m.gutter * 1.5).rounded()
         let items = trailers.indices.map { DetailMediaItem.trailer($0) } + shown.indices.map { DetailMediaItem.still($0) }
         return DSSection(title: sectionTitle, metrics: m) {
@@ -1464,7 +1797,13 @@ struct DetailScaffold<Episodes: View>: View {
                     case .trailer(let i):
                         let t = trailers[i]
                         DetailTrailerCard(trailer: t, art: t.image ?? (trailerArt.isEmpty ? nil : trailerArt[i % trailerArt.count]),
-                                          metrics: m, onPlay: { TrailerPlayerView.present(movieTitle: title, trailers: trailers, start: i) })
+                                          metrics: m, onPlay: {
+                                              if let path = t.path {
+                                                  PlayerCoordinator.shared.play(PlayRequest(path: path, name: t.title ?? title, title: title, subtitle: t.title, artwork: t.image), model: model)
+                                              } else {
+                                                  TrailerPlayerView.present(movieTitle: title, trailers: apple, start: apple.firstIndex(of: t) ?? 0)
+                                              }
+                                          })
                             .padding(.trailing, i == trailers.count - 1 && !shown.isEmpty ? groupGap : 0)
                     case .still(let i):
                         DetailStillCard(art: TMDBImage.url(shown[i], "w1280"), title: L("第 \(i + 1) 幕"), detail: L("剧照", "one"),
@@ -1820,6 +2159,21 @@ enum DetailMediaArt {
     }
 }
 
+/// 看不见的一条：滚到露出来了做一次；key（类型）后来才知道的，那时再做一次
+private struct DetailReach: View {
+    let key: [String]
+    let action: () async -> Void
+    @State private var reached = false
+
+    var body: some View {
+        Color.clear
+            .frame(height: 1)
+            .onScrollVisibilityChange(threshold: 0.01) { on in if on { reached = true } }
+            .task(id: reached ? key : nil) { if reached { await action() } }
+            .accessibilityHidden(true)
+    }
+}
+
 struct DetailTrailerCard: View {
     let trailer: Trailer
     let art: String?
@@ -1829,13 +2183,14 @@ struct DetailTrailerCard: View {
 
     var body: some View {
         let title = trailer.title.flatMap { $0.isEmpty ? nil : $0 }
-        DSMediaCard(art: TMDBImage.url(art, "w780"), title: title ?? L("预告片", "one"),
-                    detail: TrailerLength.label(trailer.duration ?? seconds) ?? (title == nil ? nil : L("预告片", "one")),
+        let kind = trailer.isExtra == true ? L("花絮") : L("预告片", "one")
+        DSMediaCard(art: TMDBImage.url(art, "w780"), title: title ?? kind,
+                    detail: TrailerLength.label(trailer.duration ?? seconds) ?? (title == nil ? nil : kind),
                     metrics: metrics, identifier: "trailer-card", action: onPlay) {
             Button(L("播放"), systemImage: "play.fill", action: onPlay)
         }
         .task(id: trailer.hls) {
-            guard trailer.duration == nil, seconds == nil else { return }
+            guard trailer.duration == nil, seconds == nil, trailer.path == nil else { return }
             seconds = await TrailerLength.shared.seconds(trailer.hls)
         }
     }
@@ -1938,6 +2293,21 @@ enum DetailText {
     /// 「剧照」那一排：TMDB 的剧照（大图地址，没有就用缩略图的）
     static func stills(_ m: Meta?) -> [String] {
         (m?.stills ?? []).compactMap { $0.url ?? $0.thumb }.filter { !$0.isEmpty }
+    }
+
+    /// Apple TV 有预告片就用它的，没有才用用户服务器上的（没问完先不出，免得出来又换掉）；花絮接在后面
+    static func trailers(_ apple: [Trailer], asked: Bool, _ own: [Trailer]) -> [Trailer] {
+        let extras = own.filter { $0.isExtra == true }
+        return (apple.isEmpty && asked ? own.filter { $0.isExtra != true } : apple) + extras
+    }
+
+    /// 预告片、花絮、剧照那一排叫什么
+    static func mediaTitle(_ list: [Trailer], stills: Bool) -> String {
+        let extras = list.contains { $0.isExtra == true }
+        if list.contains(where: { $0.isExtra != true }) {
+            return extras ? (stills ? L("预告片、花絮与剧照") : L("预告片与花絮")) : (stills ? L("预告片与剧照") : L("预告片"))
+        }
+        return extras ? (stills ? L("花絮与剧照") : L("花絮")) : L("剧照")
     }
 
     /// 几段字用「 · 」连起来，空的跳过

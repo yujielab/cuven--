@@ -15,6 +15,8 @@ struct ActorPage: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let member: CastMember
     @State private var info: PersonInfo?
+    /// 用户的几台媒体服务器上他还有哪些（ExternalMore）；nil 是还没问完
+    @State private var more: ExternalMore.Artist?
     /// 资料问完了没有（没问到也算）
     @State private var asked = false
     /// 按了几次「重试」
@@ -39,7 +41,7 @@ struct ActorPage: View {
             let fullW = geo.size.width + insets.leading + insets.trailing
             let fullH = geo.size.height + insets.top + insets.bottom
             let photoH = ActorText.photoHeight(width: fullW, height: fullH)
-            let works = model.works(of: member, info: info)
+            let works = ExternalMore.shared.merged(model.works(of: member, info: info), more?.works ?? [], info?.credits, model)
             let palette = DetailPalette.from(edge)
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
@@ -87,10 +89,24 @@ struct ActorPage: View {
         }
         .task(id: askKey) {
             if info == nil { asked = false }
-            let p = await model.person(member)
+            var who = member
+            if who.id == nil, who.place != nil {
+                // 没有 TMDB 编号的：那台服务器上说不定写着，有就照平常的走，没有就用它自己的简介
+                let a = await ExternalMore.shared.artist(who)
+                guard !Task.isCancelled else { return }
+                more = a
+                info = a.info
+                who.id = a.tmdb
+            }
+            let p = await model.person(who)
             guard !Task.isCancelled else { return }
             if let p { info = p }
             asked = true
+        }
+        .task(id: member) {
+            guard member.id != nil else { return }
+            let a = await ExternalMore.shared.artist(member)
+            if !Task.isCancelled { more = a }
         }
         .task(id: ActorText.photo(member, info: info)) { edge = await ActorText.edgeColor(ActorText.photo(member, info: info)) }
         .onAppear {
@@ -102,7 +118,9 @@ struct ActorPage: View {
 
     /// 片库里没有他的作品时那一行
     private func noWorks(_ palette: DetailPalette) -> some View {
-        let state = ActorNoWorks(asked: asked, found: info != nil, hasID: member.id != nil)
+        // 服务器还没答完：不先说没有
+        let waiting = more == nil && (member.id != nil || member.place != nil) && !ExternalStore.shared.reachable.isEmpty
+        let state = waiting ? .loading : ActorNoWorks(asked: asked, found: info != nil, hasID: member.id != nil)
         return VStack(alignment: .leading, spacing: 12) {
             // 还在载入：系统的转圈加一句「正在载入…」（HIG：载入时给看得见的进度）
             HStack(spacing: 8) {
@@ -242,7 +260,7 @@ struct ActorPage: View {
                 ForEach(list) { w in
                     let item = ActorText.item(w, model: model, width: m.posterWidth)
                     ZoomLink(route: item.route, slot: "actor-\(title)") {
-                        ActorWorkCard(poster: item.poster, logo: item.logo, title: item.title, role: w.character, width: m.posterWidth)
+                        ActorWorkCard(poster: item.poster, logo: item.logo, bare: item.bare, title: item.title, role: w.character, width: m.posterWidth)
                     }
                     .hoverEffect(.lift)
                     .accessibilityIdentifier("actor-work")
@@ -369,6 +387,7 @@ struct ActorNameCapsule: View {
 struct ActorWorkCard: View {
     let poster: URL?
     var logo: URL? = nil
+    var bare = false
     let title: String
     let role: String?
     let width: CGFloat
@@ -380,7 +399,7 @@ struct ActorWorkCard: View {
             RemoteImage(url: poster, maxPixel: width * 3, placeholder: DSFill.placeholder)
                 .frame(width: width, height: h)
                 .overlay {
-                    if let logo { DSPosterLogo(logo: logo, size: CGSize(width: width, height: h), title: title) }
+                    if logo != nil || bare { DSPosterLogo(logo: logo, size: CGSize(width: width, height: h), title: title) }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: DSRadius.card(width), style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: DSRadius.card(width), style: .continuous).strokeBorder(DSFill.hairline, lineWidth: 1))
@@ -593,20 +612,20 @@ enum ActorText {
     /// 字标、小图（最新那张卡上 76 点的小海报：印着片名的那张，字标压上去太小）、片名、一行字、想看用的键和类型。
     /// 用户截图：「库中的电影」里的卡用的是无字的画，却没压字标——认不出是哪一部
     @MainActor static func item(_ w: ActorWork, model: AppModel, width: CGFloat = 0)
-        -> (route: Route, poster: URL?, logo: URL?, thumb: URL?, title: String, line: String, key: String, kind: WatchItem.Kind) {
+        -> (route: Route, poster: URL?, logo: URL?, bare: Bool, thumb: URL?, title: String, line: String, key: String, kind: WatchItem.Kind) {
         switch w.entry {
         case .movie(let v):
             let mm = model.meta(v)
             let kind = DetailText.line([L("电影", "kind"), mm?.genres?.first])
             let line = w.character.flatMap { $0.isEmpty ? nil : L("饰 \($0)") } ?? kind
             let art = model.posterArt(v, width: width)
-            return (.movie(v), art.url, art.logo, model.thumbArt(v), model.title(v), line, v.path, .movie)
+            return (.movie(v), art.url, art.logo, art.bare, model.thumbArt(v), model.title(v), line, v.path, .movie)
         case .series(let s):
             let sm = model.seriesMetas[s.path]
             let kind = DetailText.line([L("剧集", "kind"), sm?.genres?.first])
             let line = w.character.flatMap { $0.isEmpty ? nil : L("饰 \($0)") } ?? kind
             let art = model.seriesPosterArt(s, width: width)
-            return (.series(s), art.url, art.logo, TMDBImage.url(sm?.poster ?? sm?.posterClean, "w342"),
+            return (.series(s), art.url, art.logo, art.bare, TMDBImage.url(sm?.poster ?? sm?.posterClean, "w342"),
                     s.displayTitle(sm), line, s.path, .series)
         }
     }

@@ -28,8 +28,9 @@ Cuven 专有许可证（保留所有权利）
      - three.js，MIT，
        见 ios/Cuven/Resources/FolderFilm/folder-film.js 里的声明；
      - FFmpeg 6.1.1，LGPL 2.1 或更高版本，编在 audio-tx/tx.wasm 和 iOS App
-       里，编译方法见 audio-tx/build.sh 和 ios/Vendor/CuvenTx/build.sh，
-       许可证全文见
+       里，编译方法见 audio-tx/build.sh 和 ios/Vendor/CuvenTx/build.sh；
+       FFmpeg 7.1.6，同样的许可证，编在 iOS App 里，编译方法见
+       ios/Vendor/CuvenVx/build.sh。许可证全文见
        https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html 。
        LGPL 要求允许的事，包括为自己使用而修改、重新链接，以及为此做的
        反向工程，不受第一条限制；
@@ -80,7 +81,8 @@ does not grant anyone a license to use it.
        see the notice in ios/Cuven/Resources/FolderFilm/folder-film.js;
      - FFmpeg 6.1.1, LGPL 2.1 or later, compiled into audio-tx/tx.wasm and
        the iOS app; see audio-tx/build.sh and ios/Vendor/CuvenTx/build.sh
-       for how it is built, and
+       for how it is built. FFmpeg 7.1.6, under the same license, compiled
+       into the iOS app; see ios/Vendor/CuvenVx/build.sh. See
        https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html for the
        license text. Section 1 does not restrict anything that the LGPL
        requires to be permitted, including modification for one's own use,

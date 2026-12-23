@@ -394,7 +394,7 @@ struct YearTrailerRow: View {
             }
             .accessibilityIdentifier("series-card")
             .seriesMenu(s)
-            .task { await model.ensureSeriesMeta(s) }
+            .task { await model.ensureCardMeta(s) }
         }
     }
 
@@ -422,7 +422,7 @@ struct YearTrailerRow: View {
             }
             .accessibilityIdentifier("series-card")
             .seriesMenu(s)
-            .task { await model.ensureSeriesMeta(s) }
+            .task { await model.ensureCardMeta(s) }
         }
     }
 
@@ -446,7 +446,7 @@ struct YearTrailerRow: View {
             }
             .accessibilityIdentifier("series-card")
             .seriesMenu(s)
-            .task { await model.ensureSeriesMeta(s) }
+            .task { await model.ensureCardMeta(s) }
         }
     }
 }

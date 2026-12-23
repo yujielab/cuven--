@@ -158,11 +158,13 @@ struct CastMember: Codable, Hashable, Sendable {
     var name: String
     var character: String?
     var profilePath: String?
+    /// 从用户自己的服务器来的：他在那台上的编号（「ext:服务器/person/编号」）
+    var place: String?
 
-    enum CodingKeys: String, CodingKey { case id, name, character, profilePath = "profile_path" }
+    enum CodingKeys: String, CodingKey { case id, name, character, place, profilePath = "profile_path" }
 
-    init(id: Int? = nil, name: String, character: String? = nil, profilePath: String? = nil) {
-        self.id = id; self.name = name; self.character = character; self.profilePath = profilePath
+    init(id: Int? = nil, name: String, character: String? = nil, profilePath: String? = nil, place: String? = nil) {
+        self.id = id; self.name = name; self.character = character; self.profilePath = profilePath; self.place = place
     }
 
     init(from decoder: Decoder) throws {
@@ -171,6 +173,7 @@ struct CastMember: Codable, Hashable, Sendable {
         name = c.str(.name) ?? ""
         character = c.str(.character)
         profilePath = c.str(.profilePath)
+        place = c.str(.place)
     }
 
     var profileURL: URL? {
@@ -385,10 +388,23 @@ struct EpisodeFile: Codable, Hashable, Identifiable, Sendable {
     var path: String
     var name: String
     var size: Int64?
+    /// 外接的才有。一个文件里有几集的：到第几集为止
+    var last: Int?
+    /// 没写集号的：播出日期（「2024-05-06」），或者它自己的名字。这时 ep 只表示先后，不给人看
+    var label: String?
+    /// 外接的：服务器上记着的看到哪儿、看完没有；多少分钟
+    var state: ExternalState?
+    var runtime: Int?
     var id: String { path }
 
+    /// 「第 5 集」「第 2–3 集」，没写集号的是日期、名字。它是数据（存进观看记录、发给一起看的人），写中文，显示的地方过 L10n.t
+    var text: String? { label ?? ep.map { n in last.map { "第 \(n)–\($0) 集" } ?? "第 \(n) 集" } }
+
     enum CodingKeys: String, CodingKey { case ep, path, name, size }
-    init(ep: Int?, path: String, name: String, size: Int64? = nil) { self.ep = ep; self.path = path; self.name = name; self.size = size }
+    init(ep: Int?, path: String, name: String, size: Int64? = nil, last: Int? = nil, label: String? = nil, state: ExternalState? = nil, runtime: Int? = nil) {
+        self.state = state; self.runtime = runtime
+        self.ep = ep; self.path = path; self.name = name; self.size = size; self.last = last; self.label = label
+    }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         ep = c.int(.ep)
@@ -583,6 +599,9 @@ enum Route: Hashable {
     case shortWatch(ShortWatchTarget)
     /// 一家平台的整页：全部片单、分类、横幅（用户要求 2026-12-16「确保所有平台的api接口都用上」）
     case shortPlatform(String)
+    /// 自己的媒体服务器（UI/ServerViews.swift）：一台、它的一个媒体库
+    case server(String)
+    case serverLibrary(String, ExternalRoot)
 }
 
 /// 「全部影片」下面「电影 ›」「剧集 ›」打开的分类页（用户要求：可立即播放、可申请各自一页，电视剧和电影分开，UI 和布局照专区）。
@@ -723,7 +742,11 @@ struct Trailer: Decodable, Hashable, Identifiable, Sendable {
     /// 时长（秒）和这一段自己的画面：Apple 给了才有（Worker 原样带过来）
     var duration: Double? = nil
     var image: String? = nil
-    var id: String { hls }
+    /// 用户自己的服务器上的：不是网址，交给播放器放（ExternalMore）
+    var path: String? = nil
+    /// 花絮，不是预告片
+    var isExtra: Bool? = nil
+    var id: String { path ?? hls }
 }
 
 // MARK: - 全片库的 Apple TV 素材（POST /api/atv/art）

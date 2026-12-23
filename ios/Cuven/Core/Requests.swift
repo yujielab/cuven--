@@ -903,6 +903,7 @@ extension AppModel {
         var out: [Int: Set<Int>] = [:]
         for s in series {
             guard let id = s.tmdbId ?? seriesMetas[s.path]?.id else { continue }
+            if s.isWhole { out[id] = out[id] ?? []; continue }     // 有这部剧，点开才知道有哪几季
             if s.isExternal, s.season == 0 { continue }             // 外接的 0 是特别篇，不是没写
             out[id, default: []].insert(max(1, s.season ?? 1))     // 没写第几季的（0）当第 1 季
         }

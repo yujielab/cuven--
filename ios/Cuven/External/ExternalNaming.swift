@@ -8,7 +8,11 @@ import Foundation
 /// 认错比认不出更糟：拿不准的一律保守，当成一部电影，照样看得到、放得出
 enum ExternalNaming {
     /// 认名字的规矩改了就加一：存在手机上的清单会按新规矩重新收一遍
+    #if canImport(CuvenVx)
+    static let version = 2
+    #else
     static let version = 1
+    #endif
 
     struct Parsed: Equatable, Sendable {
         /// 名字里没有片名（「S01E05.mkv」「Season 1」）是空的
@@ -68,18 +72,27 @@ enum ExternalNaming {
 
     // MARK: - 后缀、文件夹
 
-    private static let videos: Set<String> = ["mkv", "mp4", "m4v", "mov", "webm"]
+    private static let videos: Set<String> = {
+        let direct: Set<String> = ["mkv", "mp4", "m4v", "mov", "webm"]
+        #if canImport(CuvenVx)
+        return direct.union(decoded)
+        #else
+        return direct
+        #endif
+    }()
+    /// 系统的播放器打不开、由引擎来拆的（Engine/）
+    private static let decoded: Set<String> = ["ts", "m2ts", "mts", "m2t", "tp", "trp", "avi", "divx", "wmv", "asf", "flv", "f4v", "mpg", "mpeg", "vob", "rm", "rmvb",
+                                               "3gp", "3g2", "ogm", "ogv", "wtv"]
     private static let subtitles: Set<String> = ["srt", "ass", "ssa", "vtt"]
     /// 只切认得的后缀：「Vol.1」「Mr. Robot」「S01.2160p」后面那截不是后缀
-    private static let suffixes: Set<String> = videos.union(subtitles).union(
-        ["ts", "m2ts", "avi", "iso", "wmv", "flv", "rmvb", "rm", "mpg", "mpeg", "vob", "3gp", "strm", "nfo", "sup", "idx", "sub"])
+    private static let suffixes: Set<String> = videos.union(decoded).union(subtitles).union(["iso", "strm", "nfo", "sup", "idx", "sub"])
 
     static func ext(_ name: String) -> String {
         guard let i = name.utf8.lastIndex(of: 0x2E), i > name.startIndex else { return "" }
         return name[name.utf8.index(after: i)...].lowercased()
     }
 
-    /// 苹果的播放器（加上本机换封装）放得了的
+    /// 放得了的：系统的播放器，加上本机换封装、解码
     static func isVideo(_ name: String) -> Bool { videos.contains(ext(name)) }
     static func isSubtitle(_ name: String) -> Bool { subtitles.contains(ext(name)) }
 
