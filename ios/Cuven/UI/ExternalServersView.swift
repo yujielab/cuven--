@@ -501,7 +501,7 @@ struct ExternalServerSheet: View {
                 guard !Task.isCancelled, e != .cancelled else { return }
                 if case .untrusted(let print) = e, print != mark { question = .trust(print); return }
                 problem = e
-                if case .moved(let to) = e { address = to }
+                if case .moved(let to) = e { self.address = to }
                 Haptics.error()
             }
         }
