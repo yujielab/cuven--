@@ -28,6 +28,14 @@ const emby = (name, serverId) => (q, r) => {
       return send(r, 200, { User: user(), AccessToken: S.token });
     }
     if (q.headers['x-emby-token'] !== S.token) return send(r, 401, 'Access token is invalid or expired.');
+    // 影片的一截：slow 说的那几条一点点地给
+    if (p === '/emby/Videos/1/stream') {
+      const [, a, b] = /bytes=(\d+)-(\d+)/.exec(q.headers.range ?? '') ?? [0, 0, 1023], n = b - a + 1, slow = (S.slow ?? '').includes(name);
+      r.writeHead(206, { 'content-length': n, 'content-range': `bytes ${a}-${b}/${1 << 30}` });
+      if (!slow) return r.end(Buffer.alloc(n));
+      let left = n; const t = setInterval(() => { const k = Math.min(left, 8 << 10); left -= k; r.write(Buffer.alloc(k)); if (!left) { clearInterval(t); r.end(); } }, 60);
+      return r.on('close', () => clearInterval(t));
+    }
     if (p === '/emby/Users/u') return send(r, 200, user());
     if (p === '/emby/System/Ext/ServerDomains') return send(r, 200, { data: [{ name: '甲', url: lines.A }, { name: '乙', url: lines.B }] });
     if (S.list) return send(r, +S.list, '<html>');

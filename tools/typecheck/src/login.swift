@@ -121,6 +121,28 @@ import FoundationNetworking
         store.trips.reset(asked: true); store.homeward()
         same(await set(""), [], "断着网不问")
         store.use(line: a, on: id); await settled(id)
+
+        // ── 放着放着老是卡 ──
+        await net(.cellular)
+        func film() -> ExternalStream { ExternalStream(url: URL(string: now().base + "/Videos/1/stream")!, headers: ["X-Emby-Token": "t0"], container: "mkv", size: 1 << 30) }
+        store.use(line: b, on: id); await settled(id); store.use(line: a, on: id); await settled(id)
+        _ = await set("slow=A")
+        var moved = await store.quicker(now(), film())
+        same([moved, now().base == a], [false, true], "慢，可是人挑的：不动")
+        await net(.wifi); store.trips.reset(asked: true)
+        same(now().base, a, "换了网络")
+        _ = await set("slow=AB")
+        moved = await store.quicker(now(), film())
+        same([moved, now().base == a], [false, true], "都慢：不动")
+        moved = await store.quicker(now(), ExternalStream(url: URL(string: "http://disk.example.com/x.mkv")!, headers: [:], container: "mkv", size: nil))
+        same(moved, false, "影片在网盘上的：换线路没有用")
+        _ = await set("slow=A")
+        moved = await store.quicker(now(), film())
+        same([moved, now().base == b], [true, true], "别的明显快：换过去")
+        store.trips.reset(asked: true); store.homeward(); try? await Task.sleep(nanoseconds: 300_000_000)
+        same(now().base, b, "回到前台也不换回慢的那条")
+        store.trips.reset(); _ = await set("slow=")
+        store.use(line: a, on: id); await settled(id)
     }
 
     static func run(_ env: [String: String]) async {

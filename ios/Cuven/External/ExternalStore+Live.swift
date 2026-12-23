@@ -109,7 +109,8 @@ final class ExternalLive {
     private func connect(_ id: String) {
         guard awake, let e = ears[id], e.holds > 0, e.socket == nil, !e.tried, !DemoData.enabled else { return }
         let store = ExternalStore.shared
-        guard let s = store.server(id), s.kind.isMediaServer, s.loose != true, !store.needsHand(id), store.status[id] != .failed(.unreachable),
+        // Emby 要问过、确实是真的才连（loose 还没问的先不连）
+        guard let s = store.server(id), s.kind == .jellyfin || s.kind == .emby && s.loose == false, !store.needsHand(id), store.status[id] != .failed(.unreachable),
               let r = store.client(s).live() else { return }
         e.tried = true
         let socket = ExternalSocket()
