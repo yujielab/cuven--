@@ -403,7 +403,7 @@ enum DemoData { static let enabled = false }
     static func present(joining: WatchJoinTicket? = nil, invite: String? = nil, entry: Bool = false) { if let invite { opened.append(invite) } }
     static func dismiss(_ done: @escaping () -> Void) { done() }
 }
-struct EpisodeFile { var path: String; var name: String; var ep: Int? }
+struct EpisodeFile { var path: String; var name: String; var ep: Int?; var text: String? { ep.map { "第 \($0) 集" } } }
 final class APIClient: Sendable {
     static let shared = APIClient()
     func episodes(seriesPath: String) async throws -> [EpisodeFile] { [] }

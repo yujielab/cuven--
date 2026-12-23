@@ -43,7 +43,8 @@ await Promise.all(Object.keys(kinds).map(async k => {
   // 有哪些场景：一行一个「(编号, "标题", {」
   kinds[k] = [...main.matchAll(/^ {4}\((\d+), "/gm)].map(x => +x[1]);
   const r = await run(swiftc, ['-swift-version', '5', '-Onone', '-o', path.join(m, 'sim'),
-    path.join(HERE, 'watch-sim/Stubs.swift'), path.join(HERE, 'watch-sim/Net.swift'), path.join(dir, 'WatchParty.swift'), path.join(dir, 'WatchSync.swift'), path.join(m, 'main.swift')]);
+    path.join(HERE, 'watch-sim/Stubs.swift'), path.join(HERE, 'watch-sim/Net.swift'),
+    ...['External/ExternalModels.swift', 'Core/TitleText.swift', 'Core/Obfuscation.swift'].map(f => path.join(ROOT, 'ios/Cuven', f)), path.join(dir, 'WatchParty.swift'), path.join(dir, 'WatchSync.swift'), path.join(m, 'main.swift')]);
   if (r.code !== 0) { console.log(`✗ ${k} 编不过\n` + r.out.split('\n').filter(l => /error:/.test(l)).slice(0, 20).join('\n')); process.exit(1); }
 }));
 
