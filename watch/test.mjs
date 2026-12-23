@@ -95,7 +95,7 @@ const media = { path: '/Movies/Predator Badlands (2025).mkv', title: '铁血战�
 console.log('■ 建房、信息、落地页');
 let r = await mf.dispatchFetch('https://watch.cuven.us/v1/rooms', { method: 'POST', headers: { Authorization: 'Bearer tok-a' }, body: JSON.stringify({ media }) });
 const created = await r.json();
-ok(r.status === 200 && /^\d{6}$/.test(created.code) && created.url.endsWith('/w/' + created.code), `建房 ${created.code}`);
+ok(r.status === 200 && /^\d{6}$/.test(created.code) && created.url.startsWith(`https://watch.cuven.us/w/${created.code}?key=`), `建房 ${created.code}`);
 const code = created.code;
 r = await mf.dispatchFetch('https://watch.cuven.us/v1/rooms', { method: 'POST', body: JSON.stringify({ media }) });
 ok(r.status === 401, '没登录不能建房');

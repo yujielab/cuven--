@@ -4,13 +4,14 @@
     CLOUDFLARE_API_TOKEN=… python3 watch/deploy.py --check    # 只看线上的状态，不改
 
 · 绑定：WATCH（Durable Object，类 WatchRoom，SQLite 存储，每个房间一个）；INBOX（类 WatchInbox，每个账户一个收件箱，@ 邀请实时送到）；
-  SECURITY（服务绑定到 cuven-security：/v1/me 认人、/v1/watch/invite 认被邀请的人并发邮件）。
+  SECURITY（服务绑定到 cuven-security：/v1/me 认人、/v1/watch/invite 认被邀请的人并发邮件）；KNOCK（数一数谁在猜房间码：一个网络、一个账户一分钟 30 次）。
 · 房间服务不碰口令和令牌签名，只把客户端的令牌、User-Agent、IP 原样转给账户服务问「这是谁」。
   机密两个，发布时原样留着（keep_bindings），不写在这里：WATCH_ADMIN_KEY（在 Cloudflare 上设，和账户服务那边同一个值）、
   VAULT_KEY（给用户的服务器信息加密；线上没有时这个脚本当场编一个放上去，不打印）。丢了、换了，云端存着的就读不出来。
 · 迁移：v1 新建 WatchRoom，v2 新建 WatchInbox，v3 新建 ServerVault（外接服务器的保管，每个账户一个）和 ServerIndex（合计）。
   线上是旧的就补上差的那几个；什么都没有就一次建齐；已经是 v3 只换代码。
   线上是别的标签说明有人动过，停下来不发。
+· 日志只留程序自己写的（出错的那几行）：每次请求的地址和头不记，也不开追踪——影片的地址、票不留在 Cloudflare 的日志里。
 · 发布后把 watch.cuven.us 指到这个 Worker（Workers 自定义域名；已经指好了就跳过）。
 要的令牌权限：Workers Scripts – Edit；绑域名还要 cuven.us 这个区的 Workers Routes – Edit 和 DNS – Edit。云端会话里代理会换成保存好的令牌。
 """
@@ -77,8 +78,12 @@ def metadata(tag, names):
             {'type': 'durable_object_namespace', 'name': 'VAULT', 'class_name': 'ServerVault'},
             {'type': 'durable_object_namespace', 'name': 'SERVERS', 'class_name': 'ServerIndex'},
             {'type': 'service', 'name': 'SECURITY', 'service': 'cuven-security'},
+            # namespace_id 是自己起的编号，整个 Cloudflare 账户里不能和别的重
+            {'type': 'ratelimit', 'name': 'KNOCK', 'namespace_id': '82170331', 'simple': {'limit': 30, 'period': 60}},
         ],
-        'observability': {'enabled': True},
+        'observability': {'enabled': True, 'logs': {'enabled': True, 'invocation_logs': False}, 'traces': {'enabled': False}},
+        # 转发一部很大的影片时一条连接开得很久：运行时间放到最长（要 Workers 付费版）
+        'limits': {'cpu_ms': 300_000},
         # 机密（WATCH_ADMIN_KEY、VAULT_KEY）照旧留着线上那一份，不会因为重新发布被冲掉
         'keep_bindings': ['secret_text'],
     }
