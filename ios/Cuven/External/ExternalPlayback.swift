@@ -108,12 +108,16 @@ final class ExternalPlayback {
         guard s !== followed else { return }
         (followed?.reel as? ExternalReel)?.follow(false)
         followed = s
+        if let net = NetworkAuto.shared.currentPath { ExternalAhead.thrifty = Self.thrifty(net) }
         (s?.reel as? ExternalReel)?.follow(true)
     }
 
+    /// 少存一些：按流量计费、低数据模式；「网络速度」自己调到了省流量那一档的
+    private static func thrifty(_ p: NetworkPath) -> Bool { p.metered || p.constrained || !NetworkSpeed.isAuto && NetworkSpeed.current < 25 }
+
     /// 换了网络、断了、又连上了（NetworkAuto）
     func networkChanged(_ p: NetworkPath) {
-        ExternalAhead.thrifty = p.metered || p.constrained
+        ExternalAhead.thrifty = Self.thrifty(p)
         guard let a = (followed?.reel as? ExternalReel)?.ahead else { return }
         Perf.log("external: \(p.online ? "online" : "offline")\(ExternalAhead.thrifty ? ", metered" : ""), \(Int(a.reserve)) s read ahead")
         if p.online { a.wake() }

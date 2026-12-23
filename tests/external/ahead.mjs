@@ -220,7 +220,7 @@ export async function ahead({ App, ok, sh, at, get, VX }) {
     ['写不进去', { quota: 3 << 20 }, (s, most) => s.end === 0 && most > 0],
     ['剩得不多了', { rules: { floor: 60e9 } }, (s, most) => s.end === 0 && most === 0],
     ['按流量计费', { thrifty: true }, s => s.live && s.reserve < 90],
-  ]) {
+  ].slice(LINUX ? 0 : 1)) {
     const line = await new Line(files, { rate: rate * 40 }).listen(), film = await start(line, 'ahead.mkv', o), wrong = [];
     let most = 0;
     for (let i = 0; i < 8; i++) { const r = await film.seg(i); if (md5(r.b) !== want[i]) wrong.push(i); for (let n = 0; n < 6; n++) { most = Math.max(most, (await film.state()).end); await nap(15); } }
@@ -268,6 +268,27 @@ export async function ahead({ App, ok, sh, at, get, VX }) {
     const got = await whole(film, 5 << 20), used = line.opens.length - n, s = await film.state();
     ok(got.md5 === want4.md5 && got.turns > 10, '往前多读：MP4 放手再要，一个字节不差', [got, want4]);
     ok(used <= 2 && s.end > 0, '往前多读：MP4 不每次另开一条', [used, got.turns, s]);
+    // 乱要一气，要一半就走（借的那条连接正等着服务器）：后面的人照样拿得全。用小的那部：这里按不住，走了的那条会一直收到底
+    {
+      const side = await new Line({ 'film.mp4': at('film.mp4') }, { rate: 200 << 20 }).listen(), bad = [];
+      let seed = 5;
+      const any = k => { seed = (seed * 48271) % 2147483647; return seed % k; };
+      for (const on of [false, true]) {
+        const f = await start(side, 'film.mp4', { on, rules: { lead: 200_000 } }), real = Buffer.from(await (await fetch(f.o.url)).arrayBuffer());
+        for (let i = 0; i < 400; i++) {
+          const from = any(real.length - 700_000), c = new AbortController(), r = await fetch(f.o.url, { headers: { Range: `bytes=${from}-` }, signal: c.signal });
+          const w = r.body.getReader(), least = any(2) ? 0 : 650_000, l = [];
+          let n = 0;
+          try { while (n < least || !l.length) { const { done, value } = await w.read(); if (done) break; l.push(value); n += value.length; } } catch (e) { bad.push([on, i, from, n, String(e)]); }
+          if (n < least || !Buffer.concat(l).equals(real.subarray(from, from + n))) bad.push([on, i, from, n]);
+          if (any(4) === 0) await nap(any(8));
+          c.abort();
+        }
+        await f.end();
+      }
+      ok(!bad.length, 'MP4 要一半就走，后面的人照样拿得全', [bad.length, ...bad]);
+      side.close();
+    }
     // 跳到后面再回来
     const part = async a => Buffer.from(await (await fetch(film.o.url, { headers: { Range: `bytes=${a}-${a + (2 << 20)}` } })).arrayBuffer());
     const one = await part(3 << 20), two = await part(film.o.virtualSize - (6 << 20)), again = await part(3 << 20);

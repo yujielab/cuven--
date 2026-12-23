@@ -320,7 +320,7 @@ async function digest() {
 
 // ── 跳到网盘直链：口令不跟过去；直链用几次就作废，要回来重新拿 ──
 async function redirect() {
-  const app = new App(), dav = await new Dav(FILES, { cdn: true }).listen(), t = '网盘直链';
+  const app = new App(), dav = await new Dav(FILES, { cdn: true, uses: 2 }).listen(), t = '网盘直链';
   const f = await enter(app, dav, t);
   const o = await plays(app, dav, f.mkv, 'mkv', t);
   await plays(app, dav, f.mp4, 'mp4', t);

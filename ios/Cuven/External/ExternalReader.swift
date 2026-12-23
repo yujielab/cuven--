@@ -375,8 +375,11 @@ actor ExternalFeed {
                 if let out = lookup(offset, limit) { return out }
             } catch {
                 // 只收拾自己那条：别人可能已经开了新的在用
-                if let mine, body === mine { mine.cancel(); body = nil }
-                guard failures < (error as? ExternalError == .server(429) ? 3 : 4), ExternalFileReader.worthRetry(error) else { throw error }
+                let own = mine != nil && body === mine
+                if own { mine?.cancel(); body = nil }
+                // 上一个借它的人走的时候把连接带断了：不是这一次不要，重开一条
+                let left = own && error as? ExternalError == .cancelled && !Task.isCancelled
+                guard failures < (error as? ExternalError == .server(429) ? 3 : 4), left || ExternalFileReader.worthRetry(error) else { throw error }
                 failures += 1
                 try await file.rest(failures, error)
             }
