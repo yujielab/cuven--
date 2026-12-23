@@ -34,8 +34,8 @@ extension ExternalStore {
     func latest(_ s: ExternalServer) async throws -> ExternalCatalog {
         let now = Date().timeIntervalSince1970, have = catalogs[s.id] ?? ExternalCatalog(), pins = pins(s.id), limit = Self.newest
         let (news, roots) = try await media(s) { c in
-            let roots = try await c.resolve(s.roots)
-            return (try await c.news(have, pins: pins, roots: roots, limit: limit, now: now), roots)
+            let r = try await c.rooms(s.roots)
+            return (try await c.news(have, pins: pins, roots: r.all, fresh: r.fresh, limit: limit, now: now), r.all)
         }
         rooms[s.id] = roots
         var c = catalogs[s.id] ?? ExternalCatalog()
@@ -176,7 +176,7 @@ extension ExternalStore {
         let roots = try await room(s)
         return try await media(s) { c in
             async let named = c.search(q.text, in: roots)
-            guard let y = q.year, q.whole == String(y) else { return try await named }
+            guard let y = q.year, q.whole == String(y), roots.isEmpty || roots.contains(where: { $0.holds(movies: true) || $0.holds(movies: false) }) else { return try await named }
             async let dated = c.page(in: roots.count == 1 ? roots[0] : nil, years: [y], genres: [], movies: true, shows: true, at: 0, limit: 30).titles
             var seen = Set<String>()
             return (try await named + (try await dated)).filter { seen.insert($0.slot).inserted }
@@ -292,6 +292,11 @@ extension ExternalStore {
     }
 }
 
+extension AppModel {
+    /// 自己拍的、音乐视频
+    func isClip(_ v: Video) -> Bool { v.isExternal && meta(v)?.isClip == true }
+}
+
 extension ExternalWanted {
     /// 片库里的这部剧
     @MainActor
@@ -309,7 +314,7 @@ extension ExternalWanted {
 @Observable
 final class ServerFeed {
     enum Scope: Hashable {
-        case library(server: String, root: ExternalRoot?, sort: ExternalSort)
+        case library(server: String, root: ExternalRoot?, sort: ExternalSort, filter: ExternalFilter = ExternalFilter())
         /// 每台服务器上这几年的、这几种类型的（空的 = 不限）
         case everywhere(movies: Bool, shows: Bool, years: [Int], genres: [String])
     }
@@ -320,6 +325,8 @@ final class ServerFeed {
     /// 一次取几部
     private let size: Int
     private(set) var entries: [HomeEntry] = []
+    /// 翻的是放合集的那个库：有哪几个合集
+    private(set) var sets: [ExternalSet] = []
     private(set) var loading = false
     private(set) var failed: ExternalError?
     private(set) var done = false
@@ -331,6 +338,7 @@ final class ServerFeed {
     init(_ s: Scope, size: Int = 60) { scope = s; self.size = size }
 
     private var store: ExternalStore { .shared }
+    var isEmpty: Bool { entries.isEmpty && sets.isEmpty }
 
     /// 接着取一页。正在取、取完了的不动
     func more() async {
@@ -341,11 +349,12 @@ final class ServerFeed {
         do {
             var list: [Source]
             if let sources { list = sources } else { list = try await start() }
-            var got: [HomeEntry] = [], wrong: ExternalError?
+            var got: [(title: ExternalTitle, entry: HomeEntry)] = [], more: [ExternalSet] = [], wrong: ExternalError?
             for (i, r) in await turnAll(list) {
                 switch r {
                 case .success(let p):
-                    got += await store.host(list[i].server, p.titles)
+                    got += await store.cards(list[i].server, p.titles)
+                    more += p.sets
                     list[i].at = p.next ?? list[i].at
                     list[i].done = p.next == nil
                 case .failure(let e):
@@ -356,31 +365,38 @@ final class ServerFeed {
             // 页面走了，这一页没取完：下次还从这儿取
             guard !Task.isCancelled else { return }
             sources = list
-            if case .everywhere = scope { got = got.sorted { Self.added($0) > Self.added($1) } }
-            entries += got.filter { seen.insert($0.id).inserted }
+            if case .everywhere = scope { got = got.sorted { Self.added($0.entry) > Self.added($1.entry) } }
+            entries += got.filter { fresh($0.title, $0.entry) }.map(\.entry)
+            sets += more.filter { seen.insert("set:" + $0.id).inserted }
             turn += 1
             done = list.allSatisfy(\.done)
-            if let wrong, list.count == 1 || entries.isEmpty && done { failed = wrong; done = list.count > 1 }
+            if let wrong, list.count == 1 || isEmpty && done { failed = wrong; done = list.count > 1 }
         } catch {
             failed = ExternalStore.plain(error)
         }
     }
 
+    /// 出过卡的不再出。同一部放在两个文件夹里的，Emby 4.7、4.8 上是两个条目：编号一样的也算出过，点开时几份会并在一起
+    private func fresh(_ t: ExternalTitle, _ e: HomeEntry) -> Bool {
+        guard seen.insert(e.id).inserted else { return false }
+        return ExternalShelf.known(t.tmdb).map { seen.insert("\(t.isMovie ? "movie" : "tv"):\($0)").inserted } ?? true
+    }
+
     func retry() async {
-        if entries.isEmpty { sources = nil; done = false }
+        if isEmpty { sources = nil; done = false }
         failed = nil
         await more()
     }
 
     private func start() async throws -> [Source] {
         switch scope {
-        case .library(let id, let root, _): return [Source(server: id, root: root)]
+        case .library(let id, let root, _, _): return [Source(server: id, root: root)]
         case .everywhere(let movies, let shows, _, _):
             var out: [Source] = []
             for s in store.reachable {
                 guard let roots = try? await store.room(s) else { continue }
                 if roots.isEmpty { out.append(Source(server: s.id, root: nil)) }
-                out += roots.filter { $0.type == "mixed" || ($0.type == "movies" ? movies : shows) }.map { Source(server: s.id, root: $0) }
+                out += roots.filter { movies && $0.holds(movies: true) || shows && $0.holds(movies: false) }.map { Source(server: s.id, root: $0) }
             }
             return out
         }
@@ -403,7 +419,7 @@ final class ServerFeed {
         do {
             return .success(try await store.media(s) { c in
                 switch scope {
-                case .library(_, let root, let sort): return try await c.page(in: root, sort: sort, at: x.at, limit: size)
+                case .library(_, let root, let sort, let filter): return try await c.page(in: root, sort: sort, filter: filter, at: x.at, limit: size)
                 case .everywhere(let movies, let shows, let years, let genres):
                     return try await c.page(in: x.root, years: years, genres: genres, movies: movies, shows: shows, at: x.at, limit: size)
                 }
@@ -417,4 +433,57 @@ final class ServerFeed {
         case .series(let s): return s.added ?? ""
         }
     }
+}
+
+// MARK: - 筛选菜单里的类型
+
+/// 每个库里有哪几种类型：第一次点开筛选菜单才问，记七天
+@MainActor
+@Observable
+final class ServerGenres {
+    static let shared = ServerGenres()
+
+    private struct Kept: Codable { var at: Double, names: [String] }
+    private static let file = "external-genres.json"
+
+    private var lists: [String: Kept]
+    /// 正在问的，和这回打开 App 没问成的
+    @ObservationIgnored private var asked = Set<String>()
+
+    private init() {
+        let now = Date().timeIntervalSince1970
+        lists = (DiskCache.load([String: Kept].self, Self.file) ?? [:]).filter { now - $0.value.at < 7 * 86_400 }
+    }
+
+    /// 同一台服务器，换个账户看得见的不一样
+    private func key(_ server: String, _ root: ExternalRoot) -> String { "\(ExternalStore.shared.user ?? "")/\(server)/\(root.id)" }
+
+    /// 菜单里的一行：显示的名字，和服务器上算在它里面的几种写法（Action、动作）。还没问到是 nil
+    func groups(_ server: String, _ root: ExternalRoot) -> [(name: String, raw: [String])]? {
+        guard let names = lists[key(server, root)]?.names else { return nil }
+        var out: [(name: String, raw: [String])] = []
+        for n in names {
+            let shown = ExternalGenre.chinese([n])?.first ?? n
+            if let i = out.firstIndex(where: { $0.name == shown }) { out[i].raw.append(n) } else { out.append((shown, [n])) }
+        }
+        return out
+    }
+
+    func load(_ server: String, _ root: ExternalRoot) {
+        let k = key(server, root)
+        guard lists[k] == nil, let s = ExternalStore.shared.server(server), asked.insert(k).inserted else { return }
+        Task {
+            guard let names = try? await ExternalStore.shared.media(s, { try await $0.genres(in: root) }) else { asked.remove(k); return }
+            lists[k] = Kept(at: Date().timeIntervalSince1970, names: names)
+            DiskCache.save(lists, Self.file)
+        }
+    }
+}
+
+/// 筛选菜单里的年份：近几年一年一行，再往前按年代（一年一行要列一百行）
+enum ServerYears {
+    static func recent(_ now: Int) -> [Int] { Array((now - 7...now).reversed()) }
+    /// 从最早还没列全的那个年代往回，到 1950 年代
+    static func decades(_ now: Int) -> [Int] { Array(stride(from: (now - 8) / 10 * 10, through: 1950, by: -10)) }
+    static let earlier = Array(1900...1949)
 }

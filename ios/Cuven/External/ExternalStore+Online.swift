@@ -33,7 +33,15 @@ extension ExternalStore {
     /// 要放的这一份。下载了的没记文件名，清单里还有的用清单里的（只在本机看是蓝光还是网络版）
     func online(_ path: String, _ o: Opened) -> ExternalOnline {
         let name = o.file.name.isEmpty ? guests[path].flatMap(\.movie)?.files.first?.name ?? listed(path)?.name ?? "" : o.file.name
+        // 自己拍的、音乐视频：没有字幕可找，什么都不发
+        if isClip(path) { return ExternalOnline(.init(), name: "", duration: nil) { _, _, _, _ in (404, Data()) } }
         return ExternalOnline(work(path), name: name, duration: o.stream.duration) { await APIClient.shared.onlineSubs($0, $1, $2, $3) }
+    }
+
+    func isClip(_ path: String) -> Bool {
+        guard let (id, key) = ExternalPath.split(path) else { return false }
+        let item = String(key.prefix { $0 != "~" })
+        return (catalogs[id]?.movie(item) ?? guests[ExternalPath.file(id, item)]?.movie).map { $0.clip == true } ?? (model?.metas[path]?.isClip == true)
     }
 
     private func listed(_ path: String) -> ExternalFile? {

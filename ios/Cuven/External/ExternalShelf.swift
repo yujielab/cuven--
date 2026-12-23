@@ -7,6 +7,12 @@ extension Video {
     var metaKey: String { isExternal ? path : name }
 }
 
+extension Meta {
+    /// 自己拍的、音乐视频（ExternalMovie.clip）：不是电影，不进影片库
+    static let clip = "clip"
+    var isClip: Bool { type == Self.clip }
+}
+
 extension Series {
     var isExternal: Bool { ExternalPath.isExternal(path) }
     /// 媒体服务器上还没点开过的剧：不知道有哪几季，先拿整部剧当一张卡。点开问到了，换成要看的那一季
@@ -40,6 +46,17 @@ struct ExternalShelf: Codable, Equatable, Sendable {
         let same = ExternalSame(list.map(\.catalog), book, films, shows)
         for (server, catalog) in list {
             for m in catalog.movies {
+                // 自己拍的、音乐视频：记着放得出来、看到哪儿了就行，不和同名的电影认成一部
+                if m.clip == true {
+                    var one = Meta(title: m.title, year: m.year.map(String.init), poster: m.images?.poster, backdrop: m.images?.backdrop ?? m.images?.poster, type: Meta.clip, runtime: m.runtime)
+                    one.overview = m.overview
+                    for f in m.files {
+                        let v = Video(name: f.name, path: ExternalPath.file(server.id, f.key), size: f.size, modified: f.modified, added: m.added ?? f.modified)
+                        out.metas[v.path] = one
+                        out.videos.append(v)
+                    }
+                    continue
+                }
                 let id = known(m.tmdb) ?? book.id(.movie, m.title, m.year) ?? same.id(.movie, m.title, m.original, m.year)
                 let meta = Self.meta(m, id: id, book: book, english: english)
                 let files = m.files.map { f in
@@ -174,7 +191,7 @@ struct ExternalSame {
     init(_ list: [ExternalCatalog], _ book: ExternalBook, _ films: [String: Meta], _ shows: [String: Meta]) {
         // 都有编号的（多半是这样）：不用算
         isNeeded = list.contains { c in
-            c.movies.contains { ExternalShelf.known($0.tmdb) == nil && book.id(.movie, $0.title, $0.year) == nil }
+            c.movies.contains { $0.clip != true && ExternalShelf.known($0.tmdb) == nil && book.id(.movie, $0.title, $0.year) == nil }
                 || c.shows.contains { ExternalShelf.known($0.tmdb) == nil && book.id(.tv, $0.title, $0.year) == nil }
         }
         guard isNeeded else { return }

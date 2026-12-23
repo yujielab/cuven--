@@ -15,21 +15,27 @@ extension EmbyClient {
         return u
     }
 
-    /// 用户在服务器上藏起来过几个库没有。不给看的当没藏；服务器忙：再问一次，还不行照上次的——别因为这一句整轮更新都不做了
-    func hides() async throws -> Bool {
+    /// 用户在服务器上藏起来过几个库没有，还有哪几个不想在「最新」里看到。不给看的当都没有；
+    /// 服务器忙：再问一次，还不行照上次的——别因为这一句整轮更新都不做了
+    func tastes() async throws -> (hides: Bool, skipped: [String]) {
         for turn in 0... {
-            do { return try await me().hides } catch let e as ExternalError {
+            do {
+                let u = try await me()
+                return (u.hides, u.skipped)
+            } catch let e as ExternalError {
                 switch e {
-                case .notFound, .forbidden, .badResponse: return false
+                case .notFound, .forbidden, .badResponse: return (false, [])
                 case .server(let code) where code != 429:
-                    if turn > 0 { if let hid { return hid } else { throw e } }
+                    if turn > 0 { if let hid { return (hid, []) } else { throw e } }
                 default: throw e
                 }
             }
             do { try await Task.sleep(nanoseconds: UInt64(patience * 1e9)) } catch { throw ExternalError.cancelled }
         }
-        return false
+        return (false, [])
     }
+
+    func hides() async throws -> Bool { try await tastes().hides }
 
     // MARK: 登录被拒是哪一种
 

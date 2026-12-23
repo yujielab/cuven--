@@ -333,7 +333,9 @@ private struct SearchContent: View {
             if hits.isEmpty && more.isEmpty {
                 nothing(metrics)
             } else {
-                let movies = hits.compactMap { h -> Video? in if case .movie(let v) = h { return v } else { return nil } }
+                let films = hits.compactMap { h -> Video? in if case .movie(let v) = h { return v } else { return nil } }
+                // 服务器上的家庭视频、音乐视频另放一排，不混在电影里
+                let movies = films.filter { !model.isClip($0) }, clips = films.filter { model.isClip($0) }
                 let shows = hits.compactMap { h -> Series? in if case .series(let s) = h { return s } else { return nil } }
                 let scopes = SearchScope.allCases.filter { $0 == .all || ($0 == .movies ? !movies.isEmpty : !shows.isEmpty) }
                 // 这次的结果里没有当前那一类：回到「全部」
@@ -344,7 +346,7 @@ private struct SearchContent: View {
                         switch shown {
                         case .all:
                             VStack(alignment: .leading, spacing: metrics.shelfGap) {
-                                if !hits.isEmpty { allResults(movies: movies, shows: shows, seriesFirst: Self.isSeries(hits[0]), metrics) }
+                                if !hits.isEmpty { allResults(movies: movies, shows: shows, clips: clips, seriesFirst: Self.isSeries(hits[0]), metrics) }
                                 // 哪儿都没有、影片库索引里对得上的（用户要求：缺的片也搜得到，详情页里请求添加）
                                 if !more.isEmpty { requestSection(more, metrics) }
                             }
@@ -491,7 +493,7 @@ private struct SearchContent: View {
     /// 「全部」：和网页版一样，剧集一排 16:9 横卡、电影一排竖海报（卡型不同，一眼分得出）；最相关的那一类在上
     /// 「「q」的搜索结果」是下面这些结果的说明，贴着它们（设计轮 2（并行·library）：到第一组的距离 排间距 44 → 标题间距 + 12 = 24，
     /// 以前它和第一组隔得比两组之间还远，像飘在分类胶囊和结果中间：F3、F12）
-    @ViewBuilder private func allResults(movies: [Video], shows: [Series], seriesFirst: Bool, _ metrics: DSMetrics) -> some View {
+    @ViewBuilder private func allResults(movies: [Video], shows: [Series], clips: [Video], seriesFirst: Bool, _ metrics: DSMetrics) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             // 不写「N 个结果」（用户要求全局去掉影片计数）。还有没回话的：后面转着
             HStack(spacing: 8) {
@@ -509,6 +511,13 @@ private struct SearchContent: View {
                 } else {
                     moviesSection(movies, metrics)
                     showsSection(shows, metrics)
+                }
+                if !clips.isEmpty {
+                    DSSection(title: L("视频"), metrics: metrics) {
+                        DSShelf(metrics: metrics) {
+                            ForEach(clips) { ClipCard(video: $0, metrics: metrics, width: metrics.wideCardWidth) }
+                        }
+                    }
                 }
             }
         }

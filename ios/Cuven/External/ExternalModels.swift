@@ -337,12 +337,23 @@ enum ExternalTitle: Hashable, Sendable {
     var year: Int? { switch self { case .movie(let m): return m.year; case .show(let s): return s.year } }
     var tmdb: Int? { switch self { case .movie(let m): return m.tmdb; case .show(let s): return s.tmdb } }
     var added: String? { switch self { case .movie(let m): return m.added; case .show(let s): return s.added } }
+    /// 自己拍的、音乐视频
+    var isClip: Bool { movie?.clip == true }
     var isBrief: Bool { switch self { case .movie(let m): return m.brief == true; case .show(let s): return s.brief == true } }
+}
+
+/// 服务器上的一个合集：点进去当一个库翻（type 是 set）
+struct ExternalSet: Hashable, Identifiable, Sendable {
+    var root: ExternalRoot
+    var poster: String?
+    var id: String { root.id }
 }
 
 /// 媒体服务器上的一页。next：下一页从第几部起；没有了是 nil
 struct ExternalPage: Sendable {
     var titles: [ExternalTitle] = []
+    /// 翻的是放合集的那个库
+    var sets: [ExternalSet] = []
     var next: Int?
 }
 
@@ -359,7 +370,7 @@ struct ExternalWanted: Hashable, Sendable {
 
     /// 是不是同一部：两边都有编号的看编号；有一边没有的，名字一样、年份一样（差一年也算：首映和上映常常跨年）
     func isSame(_ t: ExternalTitle) -> Bool {
-        guard t.isMovie == isMovie else { return false }
+        guard t.isMovie == isMovie, !t.isClip else { return false }
         if let a = tmdb, let b = t.tmdb, b > 0 { return a == b }
         guard let a = year, let b = t.year, abs(a - b) <= 1 else { return false }
         let mine = Set(names.map(TitleText.bare).filter { !$0.isEmpty })
