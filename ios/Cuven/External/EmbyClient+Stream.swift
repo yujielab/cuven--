@@ -27,6 +27,7 @@ extension EmbyClient {
         let container = EmbyNaming.container(s), own = s.item ?? item, source = s.id ?? wanted
         if var list = listed(s, own, p.session) {
             list.entry = key.first
+            (list.tracks, list.picked) = (Self.tracks(s), Self.picked(s))
             if can { list.convert = ExternalConversion { try await conversion(item, source) } }
             return list
         }
@@ -39,6 +40,8 @@ extension EmbyClient {
             url = join(s.direct) ?? original(own, source, container)
         } else {
             converted = hls(s)
+            // 画面里带着默认的那条字幕的：重新要一份不带的
+            if let u = converted, Self.isBurning(u), let clean = try? await conversion(item, source) { converted = clean }
             if converted == nil, can, first == .original || s.isDisc {
                 // 服务器忙，不是不给：照实说，过一会儿再来
                 do { converted = try await conversion(item, source) } catch ExternalError.server(let c) where c != 500 { throw ExternalError.server(c) } catch {}
@@ -57,6 +60,7 @@ extension EmbyClient {
                                  duration: s.ticks.flatMap { $0 > 0 ? Double($0) / 10_000_000 : nil },
                                  chapters: s.chapters.compactMap(\.chapter).sorted { $0.start < $1.start }, sounds: Self.sounds(s))
         out.entry = key.first
+        (out.tracks, out.picked) = (Self.tracks(s), Self.picked(s))
         if can, converted == nil { out.convert = ExternalConversion { try await conversion(item, source) } }
         // 直链写在回应里的，过期了只能再问一次
         if !mine, join(s.direct) == url { out.renew = { join(try await pick(try await playback(item, source, first), item, source).direct) } }
@@ -67,6 +71,12 @@ extension EmbyClient {
     private static func isLimited(_ s: EmbySource) -> Bool {
         let q = s.transcode.flatMap { URLComponents(string: $0)?.queryItems?.first { $0.name.lowercased() == "videobitrate" }?.value }
         return q.flatMap { Int($0) }.map { $0 < unlimited / 2 } ?? false
+    }
+
+    /// 转码的地址里点着哪条字幕：不是单独给的，就是烧进画面里
+    private static func isBurning(_ u: URL) -> Bool {
+        let q = URLComponents(url: u, resolvingAgainstBaseURL: true)?.queryItems
+        return q?.first { $0.name.lowercased() == "subtitlestreamindex" }?.value.flatMap { Int($0) }.map { $0 >= 0 } ?? false
     }
 
     /// 镜像本机自己放得了；没带解码库的版本只好请服务器转
@@ -96,9 +106,9 @@ extension EmbyClient {
             "UserId": userId ?? "", "DeviceProfile": profile, "MaxStreamingBitrate": Self.unlimited,
             "EnableDirectPlay": ask != .converted, "EnableDirectStream": ask != .converted, "EnableTranscoding": ask != .original,
             "AllowVideoStreamCopy": true, "AllowAudioStreamCopy": true, "IsPlayback": true,
-            // 不写的话，默认的图形字幕会被烧进画面里
-            "SubtitleStreamIndex": -1,
         ]
+        // 转码的不写的话，默认的图形字幕会被烧进画面里。要原文件时不写：写了，它就不说人在别的客户端里选过哪条字幕了
+        if ask == .converted { body["SubtitleStreamIndex"] = -1 }
         body["MediaSourceId"] = source
         body.merge(more) { $1 }
         // Emby 前面的反代多半只看网址认人、认客户端；网址里没有令牌的，有的会把服务器自己的钥匙写进给我们的地址
@@ -183,7 +193,7 @@ extension EmbyClient {
 
     /// 要原文件的：什么都说能放，格式由本机自己看。字幕也得都说会，不然 Jellyfin 为了一条字幕就不给原文件
     private static var anything: [String: Any] {
-        let subs = ["srt", "subrip", "ass", "ssa", "vtt", "webvtt", "pgssub", "pgs", "dvdsub", "dvbsub", "sub", "mov_text"]
+        let subs = ["srt", "subrip", "ass", "ssa", "vtt", "webvtt", "pgssub", "pgs", "hdmv_pgs_subtitle", "sup", "dvdsub", "dvd_subtitle", "dvbsub", "dvb_subtitle", "xsub", "vobsub", "idx", "sub", "mov_text", "tx3g", "text", "ttml", "eia_608", "microdvd"]
         return ["Name": "Cuven", "MaxStreamingBitrate": unlimited, "MaxStaticBitrate": unlimited, "DirectPlayProfiles": [["Type": "Video"]],
                 "TranscodingProfiles": [Any](), "CodecProfiles": [Any](),
                 "SubtitleProfiles": subs.flatMap { [["Format": $0, "Method": "Embed"], ["Format": $0, "Method": "External"]] }]
@@ -245,7 +255,7 @@ extension EmbyClient {
             let extra = !film.isEmpty && name.lowercased().hasPrefix(film.lowercased()) ? String(name.dropFirst(film.count)) : ""
             let one = ExternalStreamSubtitle(url: u, ext: ext, lang: EmbyNaming.language(t.language, hints: [t.title, extra]),
                                              name: EmbyNaming.label(t.title) ?? EmbyNaming.label(extra), forced: t.isForced, isDefault: t.isDefault,
-                                             isHearing: t.isHearing || Self.hearing(t.title) || Self.hearing(extra))
+                                             isHearing: t.isHearing || Self.hearing(t.title) || Self.hearing(extra), index: n)
             if t.isExternal { out.append(one) } else { embedded.append(one) }
         }
         return out + embedded
@@ -270,15 +280,18 @@ extension EmbyClient {
 
     /// 在放、放到哪儿、停了：别的客户端能接着看。放转码的那一份时，传进来的 stream 里 url 是 nil。
     /// length：播放器量出来的片长。报上去了是 nil，没报上去的是原因。
-    /// 条目报片库里的那个（entry）：几个版本各有编号的，报版本自己的，片库里那一部还是「没看过」
+    /// 条目报片库里的那个（entry）：几个版本各有编号的，报版本自己的，片库里那一部还是「没看过」。
+    /// audio、subtitle：正在放的是服务器上的第几条（字幕关着是 -1）；对不准的是 nil，不写
     @discardableResult
-    func report(_ event: PlaybackEvent, stream: ExternalStream, position: Double, paused: Bool, length: Double? = nil) async -> ExternalError? {
+    func report(_ event: PlaybackEvent, stream: ExternalStream, position: Double, paused: Bool, length: Double? = nil, audio: Int? = nil, subtitle: Int? = nil) async -> ExternalError? {
         guard let item = stream.entry ?? stream.item, (try? account()) != nil else { return .signIn }
         // 真的在放转码的那一份才有：停的时候叫服务器别转了
         let used = stream.url == nil ? Self.session(stream.transcode) : nil
         let at = position.isFinite ? min(max(position, 0), 10_000_000) : 0
         var body: [String: Any] = ["ItemId": item, "IsPaused": paused, "CanSeek": true, "PositionTicks": Int64(at * 10_000_000)]
         body["MediaSourceId"] = stream.source
+        body["AudioStreamIndex"] = audio
+        body["SubtitleStreamIndex"] = subtitle
         body["PlaySessionId"] = used ?? stream.playSession
         // 服务器自己不知道片长的（.strm）靠它算看没看完：没有的话，放十分钟就标成看完了。边转边放的，播放器量的可能不全，先用整部的
         if event != .stopped, let l = (stream.url == nil ? [stream.duration, length] : [length, stream.duration]).compactMap({ $0 }).first(where: { $0.isFinite && $0 > 0 }) {

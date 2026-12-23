@@ -37,7 +37,7 @@ fs.writeFileSync(path.join(DIR, 'App.swift'), 'import Foundation\nfunc L(_ s: St
   + cut('Core/Models.swift', 'extension KeyedDecodingContainer {') + cut('Core/Models.swift', 'struct EpisodeFile:') + spec);
 const X = f => path.join(IOS, 'External', f), parts = fs.readdirSync(path.join(IOS, 'External')).filter(f => /^EmbyClient.*\.swift$/.test(f));
 const built = spawnSync(swiftc, ['-swift-version', '5', '-o', path.join(DIR, 'emby'), ...['main', 'offline', 'live'].map(f => path.join(HERE, `emby/${f}.swift`)), path.join(DIR, 'App.swift'),
-  X('ExternalModels.swift'), X('ExternalAddress.swift'), X('ExternalKept.swift'), X('ExternalCopy.swift'), X('ExternalNaming.swift'), X('WebDAVClient.swift'), X('WebDAVXML.swift'), path.join(IOS, 'Core/TitleText.swift'), ...parts.map(X)], { encoding: 'utf8', env: { ...process.env, TMPDIR: DIR } });
+  X('ExternalModels.swift'), X('ExternalAddress.swift'), X('ExternalKept.swift'), X('ExternalAutoSkip.swift'), X('ExternalCopy.swift'), X('ExternalNaming.swift'), X('WebDAVClient.swift'), X('WebDAVXML.swift'), path.join(IOS, 'Core/TitleText.swift'), ...parts.map(X)], { encoding: 'utf8', env: { ...process.env, TMPDIR: DIR } });
 if (built.status !== 0) { console.log(built.stderr || built.stdout); console.log('emby: 编不过'); process.exit(1); }
 
 // ── 不连服务器的 ──────────────────────────────────────────────────
@@ -372,6 +372,20 @@ async function server(kind, url, env) {
   const once = await E.go({ do: 'stream', as: 'v', name: 'a', file: film('Arrival').files[0], plain: true });
   ok(once.value?.url && !once.value.transcode && once.requests.filter(q => /PlaybackInfo/.test(q.url)).length === 1, n('能直接取的，只问一句'), [once.error, once.requests]);
   ok(await say('started', 0, { bare: true, length: 720 }) && await say('progress', 150, { length: 720 }) && await at() === 150 && await say('stopped', 260, { length: 720 }) && await at() === 260, n('自己编的会话编号'), await at());
+  // 在放哪条音轨、字幕：一台上选的，另一台打开时看得到；和文件自己的默认一样的看不出来，当没选过
+  {
+    await user('w', 'VIEWER', 'cuven-test-w');
+    const file = dune.files.find(f => /mkv$/.test(f.name)) ?? dune.files[0], got = [];
+    const open = async as => (await E.go({ do: 'stream', as, name: 't' + as, file, plain: true })).value;
+    const list = (await open('v'))?.tracks ?? [];
+    for (const [audio, subtitle] of [[2, 4], [1, 3], [1, -1], [2, 4], [undefined, undefined]]) {
+      await open('v');
+      for (const event of ['started', 'progress', 'stopped']) await E.go({ do: 'report', as: 'v', name: 'tv', event, at: 9, audio, subtitle });
+      await sleep(400);
+      got.push((await open('w'))?.picked?.join() ?? '');
+    }
+    ok(list.join() === 'a1 en,a2 zh,s3 en,s4 zh-Hans' && got.slice(0, 4).join('|') === `2,4||${jf ? '-9,-1' : ''}|2,4`, n('选过的音轨、字幕，换一台看得到'), [list, got]);
+  }
   // 放的是第二个版本：片库里列着的那一部算看过
   const twin = dune.files[1], state = async id => JSON.parse((await get(jf ? `${base}/Items?ids=${id}&userId=${me.value.user}` : `${base}/Users/${me.value.user}/Items?Ids=${id}`, me.value.headers)).body).Items[0].UserData;
   const v2 = await E.go({ do: 'stream', as: 'v', name: 'a', file: twin });

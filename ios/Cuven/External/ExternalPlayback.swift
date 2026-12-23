@@ -51,6 +51,9 @@ final class ExternalPlayback {
         /// 停了已经告诉过服务器
         var told = false
         var paused = false
+        /// 正在放的是服务器上的第几条音轨、字幕（-1 = 关着）；对不准的是 nil
+        var sound: Int?
+        var text: Int?
         var reported = Date.distantPast
         /// 报进度一条接一条发：后发的不会先到
         var sending: Task<Void, Never>?
@@ -296,6 +299,7 @@ final class ExternalPlayback {
         listen(next, path)
         let s = Session(key: old.key, path: path, token: token, reel: next, entry: old.entry, isHLS: true, video: nil, converted: true, opened: opened)
         (s.position, s.paused, s.length, s.began, s.client) = (position, old.paused, old.length, old.began, client)
+        (s.sound, s.text) = (sound, old.text)
         // 先让服务器停下前一份，再要新的；进度也接在它后面报
         end(old)
         s.sending = old.sending
@@ -306,6 +310,9 @@ final class ExternalPlayback {
 
     /// 首选音轨（账户页）对得上、又不是服务器挑的那条。「原声」要问过才知道，不在这儿管
     private static func preferred(_ list: [ExternalStreamSound], now: Int?) -> Int? {
+        // 这部剧、这部片上次亲手选的在前
+        if list.count > 1, let now, let t = TrackMemory.shared.current?.audio,
+           let i = t.best(list.map { TrackLabel(tag: $0.lang ?? "", name: $0.name ?? "", audio: true) }) { return list[i].index == now ? nil : list[i].index }
         let want = TrackPrefs.audio
         guard list.count > 1, let now, want != .auto, want != .natural, !want.matches(list.first { $0.index == now }?.lang ?? "") else { return nil }
         return list.first { s in
@@ -323,6 +330,39 @@ final class ExternalPlayback {
         s.opened.stream.chapters = list
         if let r = s.reel as? ExternalRelay { r.setChapters(list) }
         if let r = s.reel as? ExternalReel { Task { await r.setChapters(list) } }
+    }
+
+    // MARK: 在放哪条音轨、字幕
+
+    private func tracks(_ s: Session) -> ExternalTracks? {
+        guard s.client != nil, !s.opened.stream.tracks.isEmpty else { return nil }
+        return (s.reel as? ExternalReel)?.tracks(s.opened.stream.tracks) ?? (s.reel as? ExternalRelay)?.tracks(s.opened.stream.tracks)
+    }
+
+    /// 在那台服务器的别的客户端里选过的，在这份的菜单里是哪几条
+    func remembered(_ path: String) -> TrackPrefs.Keep? {
+        guard let s = sessions.filter({ $0.path == path }).max(by: { $0.used < $1.used }), let p = s.opened.stream.picked, let t = tracks(s) else { return nil }
+        var k = TrackPrefs.Keep()
+        k.audible = p.audio.flatMap { t.entry($0, audio: true) }
+        k.legible = p.subtitle.flatMap { t.entry($0, audio: false) }
+        k.legibleOff = p.subtitle == -1
+        // 刚开头那几秒的进度也带上：不写的话，服务器记着的就没了
+        if s.sound == nil, s.text == nil { (s.sound, s.text) = (k.audible == nil ? nil : p.audio, k.legible == nil && !k.legibleOff ? nil : p.subtitle) }
+        return k
+    }
+
+    /// 播放器说在放哪两条：跟着进度报上去。人换过的，下一次进度马上报
+    func tracks(_ path: String, audio: TrackWatch.Reading, subtitle: TrackWatch.Reading) {
+        guard let s = sessions.filter({ $0.path == path }).max(by: { $0.used < $1.used }), let t = tracks(s) else { return }
+        var sound = t.onlySound, text: Int?
+        if case .one(let tag, let name) = audio { sound = t.index(audio: true, tag: tag, name: name) }
+        switch subtitle {
+        case .none: text = -1
+        case .one(let tag, let name): text = t.index(audio: false, tag: tag, name: name)
+        case .unknown: break
+        }
+        guard sound != s.sound || text != s.text else { return }
+        (s.sound, s.text, s.reported) = (sound, text, .distantPast)
     }
 
     // MARK: 收拾
@@ -394,18 +434,18 @@ final class ExternalPlayback {
 
     private func send(_ event: EmbyClient.PlaybackEvent, _ s: Session) {
         guard s.client != nil else { return }
-        let before = s.sending, stream = s.opened.stream, path = s.path, at = s.position, paused = s.paused, length = s.length, began = s.began
+        let before = s.sending, stream = s.opened.stream, path = s.path, at = s.position, paused = s.paused, length = s.length, began = s.began, sound = s.sound, text = s.text
         s.unsent += 1
         s.sending = Task {
             await before?.value
             defer { s.unsent -= 1 }
             guard let client = s.client else { return }
-            var wrong = await client.report(event, stream: stream, position: at, paused: paused, length: length)
+            var wrong = await client.report(event, stream: stream, position: at, paused: paused, length: length, audio: sound, subtitle: text)
             // 令牌作废了：照取清单那样用存着的密码登录一次，再报一遍
             if wrong == .signIn, let id = ExternalPath.server(of: path), let server = ExternalStore.shared.servers.first(where: { $0.id == id }) {
                 do {
                     s.client = try await ExternalStore.shared.media(server) { c in
-                        if let e = await c.report(event, stream: stream, position: at, paused: paused, length: length) { throw e }
+                        if let e = await c.report(event, stream: stream, position: at, paused: paused, length: length, audio: sound, subtitle: text) { throw e }
                         return c
                     }
                     wrong = nil

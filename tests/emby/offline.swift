@@ -1469,7 +1469,7 @@ enum Offline {
         ok(r.stream?.url?.absoluteString == nas + "/emby" + direct && to?.absoluteString == nas + "/emby" + hls, "服务器写的地址前面补上 /emby", [r.stream as Any, to as Any])
         ok(r.stream?.playSession == "play1" && r.stream?.duration == 60 && r.stream?.size == 123_456 && r.stream?.item == "1" && r.stream?.source == "src" && r.stream?.headers["X-Emby-Token"] == "TOKEN", "取流的几样", r.stream as Any)
         let asks = r.fake.asks, plain = asks.first { !$0.isConverted }?.body ?? [:], conv = asks.first { $0.isConverted }?.body ?? [:]
-        ok(asks.count == 2 && r.fake.peak == 1 && plain["SubtitleStreamIndex"] as? Int == -1 && conv["SubtitleStreamIndex"] as? Int == -1 && plain["MediaSourceId"] as? String == "src" && plain["UserId"] as? String == "USER", "问的两句", plain)
+        ok(asks.count == 2 && r.fake.peak == 1 && plain["SubtitleStreamIndex"] == nil && conv["SubtitleStreamIndex"] as? Int == -1 && plain["MediaSourceId"] as? String == "src" && plain["UserId"] as? String == "USER", "问的两句", plain)
         let both = plain["DeviceProfile"] as? JSON ?? [:]
         ok(((conv["DeviceProfile"] as? JSON)?["DirectPlayProfiles"] as? [Any])?.isEmpty == true && conv["EnableDirectPlay"] as? Bool == false && plain["EnableTranscoding"] as? Bool == true
             && ["DirectPlayProfiles", "TranscodingProfiles"].allSatisfy { (both[$0] as? [Any])?.count == 1 } && (both["CodecProfiles"] as? [Any])?.isEmpty == true, "头一句三种都说能，要用时那一句只要转码", both)
@@ -2041,6 +2041,29 @@ enum Offline {
         }
         a = await say(.jellyfin, .stopped, 9)
         same(a.map(\.line), ["POST /Sessions/Playing/Stopped"], "放的是原文件：不去停转码")
+        // 在放哪条音轨、字幕：对得准才写，三条都写（少写一条，服务器记着的就没了）
+        for e in [EmbyClient.PlaybackEvent.started, .progress, .stopped] {
+            let f = Fake { _ in Fake.Reply("", 204) }, s = ExternalStream(url: url, container: "mkv", item: "1", source: "s")
+            await client(.emby, f).report(e, stream: s, position: 30, paused: false, audio: 2, subtitle: -1)
+            await client(.emby, f).report(e, stream: s, position: 30, paused: false, subtitle: 4)
+            ok(f.asks.first?.body["AudioStreamIndex"] as? Int == 2 && f.asks.first?.body["SubtitleStreamIndex"] as? Int == -1, "在放哪条 \(e)", f.asks.first?.body ?? [:])
+            ok(f.asks.last?.body["AudioStreamIndex"] == nil && f.asks.last?.body["SubtitleStreamIndex"] as? Int == 4, "对不准的不写 \(e)", f.asks.last?.body ?? [:])
+        }
+        // 服务器说的默认，哪些是人选过的
+        func pick(_ audio: Int?, _ sub: Int?, subs: [(Int, Bool, Bool)] = [(3, true, false), (4, false, false), (5, false, true)]) -> ExternalServerPick? {
+            var j: JSON = ["Id": "s", "MediaStreams": [["Type": "Audio", "Index": 1, "IsDefault": true, "Language": "eng"], ["Type": "Audio", "Index": 2, "IsDefault": true, "Language": "chi"]]
+                + subs.map { ["Type": "Subtitle", "Index": $0.0, "IsDefault": $0.1, "IsForced": $0.2, "Codec": "subrip", "Language": "eng"] }]
+            j["DefaultAudioStreamIndex"] = audio
+            j["DefaultSubtitleStreamIndex"] = sub
+            return (try? JSONDecoder().decode(EmbySource.self, from: JSONSerialization.data(withJSONObject: j))).flatMap(EmbyClient.picked)
+        }
+        same(pick(1, 3), nil, "和文件自己标的默认一样：看不出是人选的")
+        same(pick(2, 4), ExternalServerPick(audio: 2, subtitle: 4), "两样都不是默认的")
+        same(pick(nil, nil), nil, "没说")
+        same(pick(9, 9), nil, "说的那条不在单子里")
+        same(pick(1, 5), nil, "强制字幕不算")
+        same(pick(1, -1), ExternalServerPick(audio: nil, subtitle: -1), "有默认的字幕、却说不开：人关的")
+        same(pick(1, -1, subs: [(4, false, false)]), nil, "本来就没有默认的字幕：不开不是人关的")
         // 下载在本机的那一份：条目记得住，每打开一次一个新的会话编号；以前下载的没有这一项
         var copy = ExternalCopy(size: 5, container: "mkv")
         (copy.item, copy.source, copy.entry) = ("28", "s", "27")
@@ -2074,6 +2097,42 @@ enum Offline {
                                                        (2500, .credits), (2697, .credits), (2698.5, nil), (.nan, nil)]
         for (t, p) in want { same(m.prompt(at: t), p, "放到 \(t) 秒") }
         same(m.edges, [30, 93, 2500, 2698], "要重新看一眼的几处")
+        // 前情提要、广告、下集预告
+        func part(_ a: C.Kind, _ b: C.Kind, _ x: Double, _ y: Double) -> [C] { [C(kind: a, start: x), C(kind: b, start: y)] }
+        func recap(_ a: Double, _ b: Double) -> [C] { part(.recapStart, .recapEnd, a, b) }
+        func ad(_ a: Double, _ b: Double) -> [C] { part(.adStart, .adEnd, a, b) }
+        func preview(_ a: Double, _ b: Double) -> [C] { part(.previewStart, .previewEnd, a, b) }
+        func prompts(_ l: [C], _ at: [Double]) -> [ExternalMarks.Prompt?] { let m = ExternalMarks(l, duration: 2700); return at.map { m.prompt(at: $0) } }
+        same(prompts(recap(0, 60) + intro(60, 95), [0, 30, 59.5, 60, 80, 93, 95]), [.recap(95), .recap(95), .recap(95), .intro(95), .intro(95), nil, nil], "前情提要挨着片头：一次跳过两截")
+        same(prompts(intro(10, 40) + recap(42.5, 80), [10, 41, 50, 78.5]), [.intro(80), .intro(80), .recap(80), nil], "片头在前，隔着两秒多也算挨着")
+        same(prompts(recap(0, 60) + intro(70, 95), [30, 58.5, 65, 80]), [.recap(60), nil, nil, .intro(95)], "隔着十秒：各跳各的")
+        same(prompts(recap(0, 100) + intro(40, 60), [10, 50, 99]), [.recap(100), .intro(100), nil], "叠在一起的")
+        same(prompts(ad(600, 690) + ad(690, 780), [599, 600, 650, 689, 690, 700, 779]), [nil, .ad(690), .ad(690), nil, .ad(780), .ad(780), nil], "挨着的两段广告")
+        same(prompts(intro(30, 95) + ad(94, 200), [100]), [nil], "和片头叠着的广告不要")
+        same(prompts(preview(2600, 2690), [2599, 2600, 2697]), [nil, .credits, .credits], "片尾的下集预告：算片尾")
+        same(ExternalMarks([C(kind: .credits, start: 2500)] + preview(2560, 2690), duration: 2700).credits, 2500, "片尾字幕在预告前面")
+        same(ExternalMarks([C(kind: .credits, start: 2592)] + preview(2500, 2590), duration: 2700).credits, 2500, "预告接着就是片尾字幕")
+        for l in [preview(10, 60), preview(1500, 1560), preview(2400, 2500)] { same(ExternalMarks(l, duration: 2700).credits, nil, "不在片尾的预告不管 \(l[0].start)") }
+
+        // 自动跳过片头
+        do {
+            typealias R = ClosedRange<Double>
+            let m = ExternalMarks(recap(20, 60) + intro(60, 95) + ad(600, 660), duration: 2700), head = ExternalMarks(intro(0, 60), duration: 2700)
+            func go(_ m: ExternalMarks, _ f: (inout ExternalAutoSkip) -> R?) -> R? { var a = ExternalAutoSkip(); return f(&a) }
+            same(go(m) { a in _ = a.skip(at: 5, m); return a.skip(at: 20.01, m) }, 20...95, "自己放到的：连着片头一起跳")
+            same(go(m) { $0.skip(at: 40, m) }, nil, "从中间接着放的不跳")
+            same(go(m) { a in a.jumped(to: 22); return a.skip(at: 22, m) }, nil, "人拖进去的不跳")
+            same(go(m) { a in a.jumped(to: 10); return a.skip(at: 20, m) }, 20...95, "拖到前面一点，自己放到的照跳")
+            same(go(m) { $0.skip(at: 600, m) }, nil, "广告不自己跳")
+            same(go(m) { a in _ = a.skip(at: 20, m); a.refuse(); a.jumped(to: 20); return a.skip(at: 20, m) }, nil, "点了返回片头：不再跳")
+            same(go(m) { a in _ = a.skip(at: 20, m); a.jumped(to: 0); return a.skip(at: 20, m) }, nil, "跳过以后自己拖回来：不再跳")
+            same(go(m) { a in _ = a.skip(at: 20, m); a.jumped(to: 95); a.jumped(to: 800); return a.isOver ? 0...1 : nil }, nil, "跳过以后往后拖：不算回来")
+            same(go(head) { a in a.jumped(to: 0); return a.skip(at: 0.1, head) }, 0...60, "一开头就是片头：开播那一下不算人拖的")
+            same(go(head) { a in _ = a.skip(at: 500, head); a.jumped(to: 0); return a.skip(at: 0.1, head) }, nil, "看到后面又拖回开头：想看")
+            same(go(head) { $0.skip(at: 6, head, fresh: true) }, 0...60, "标记晚到几秒")
+            same(go(head) { $0.skip(at: 6, head) }, nil, "不是刚到手的")
+            same(go(head) { $0.skip(at: .nan, head) }, nil, "不是数")
+        }
         // 离谱的当没有
         let bad: [(String, [C])] = [("只有起点", [C(kind: .introStart, start: 30)]), ("只有终点", [C(kind: .introEnd, start: 95)]), ("终点在起点前", intro(95, 30)), ("长得不像话", intro(10, 400)),
                                     ("短得没必要跳", intro(10, 13)), ("比片子还长", intro(2650, 2900)), ("不是数", intro(.nan, 90)), ("负的", intro(-5, 60)), ("片尾从头开始", [C(kind: .credits, start: 0)]),
@@ -2112,10 +2171,14 @@ enum Offline {
         let j = Fake { a in
             guard a.line.hasPrefix("GET /MediaSegments/") else { return Fake.Reply(["Id": "j1", "Chapters": [["StartPositionTicks": 0, "Name": "甲"]], "MediaSources": [["Id": "j1", "HasSegments": has.value]]]) }
             return Fake.Reply(["Items": [["Type": "Outro", "StartTicks": 6_500_000_000, "EndTicks": 7_000_000_000], ["Type": "Intro", "StartTicks": 300_000_000, "EndTicks": 950_000_000],
-                                         ["Type": "Recap", "StartTicks": 0, "EndTicks": 300_000_000], ["Type": "Intro", "StartTicks": 5]]], status.value)
+                                         ["Type": "Recap", "StartTicks": 0, "EndTicks": 300_000_000], ["Type": "Commercial", "StartTicks": 3_000_000_000, "EndTicks": 3_600_000_000],
+                                         ["Type": "Preview", "StartTicks": 7_000_000_000, "EndTicks": 7_200_000_000], ["Type": "Unknown", "StartTicks": 1, "EndTicks": 9], ["Type": "Intro", "StartTicks": 5]]], status.value)
         }
         let k = client(.jellyfin, j)
-        same((try? await k.chapters(of: "j1", source: "j1"))?.map(\.kind), [.chapter, .introStart, .introEnd, .credits], "Jellyfin 的片头片尾")
+        let all = (try? await k.chapters(of: "j1", source: "j1")) ?? []
+        same(all.map { "\($0.start) \($0.kind.rawValue)" }.sorted(), ["0.0 chapter", "0.0 recapStart", "30.0 introStart", "30.0 recapEnd", "300.0 adStart", "360.0 adEnd", "650.0 credits", "700.0 previewStart", "720.0 previewEnd", "95.0 introEnd"], "Jellyfin 的几种标记")
+        let m = ExternalMarks(all, duration: 725)
+        ok(m.prompt(at: 5) == .recap(95) && m.prompt(at: 40) == .intro(95) && m.prompt(at: 310) == .ad(360) && m.credits == 650, "理好以后", m)
         same(j.asks.map(\.line), ["GET /Items/j1", "GET /MediaSegments/j1"], "两条都问")
         status.value = 500
         same((try? await k.chapters(of: "j1", source: "j1"))?.map(\.kind), [.chapter], "片头片尾没问成：章节照样有")

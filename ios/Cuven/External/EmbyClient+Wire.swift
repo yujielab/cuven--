@@ -271,6 +271,8 @@ struct EmbySource: Decodable {
     var direct: String?, transcode: String?, canDirect: Bool, canStream: Bool
     /// 去 path 那个网络地址取时要带的（键是小写的）
     var required: [String: String]
+    /// 服务器说默认放哪条音轨、哪条字幕（EmbyClient.picked）
+    var audio: Int?, subtitle: Int?
 
     init(from d: Decoder) throws {
         let f = try EmbyFields(d)
@@ -286,6 +288,7 @@ struct EmbySource: Decodable {
         // 有的反代把「能转码」改成不能，地址却留着：照它说的。没写这一项的看地址
         transcode = f.has("SupportsTranscoding") && !f.flag("SupportsTranscoding") ? nil : f.text("TranscodingUrl")
         required = f.table("RequiredHttpHeaders")
+        audio = f.int("DefaultAudioStreamIndex"); subtitle = f.int("DefaultSubtitleStreamIndex")
         canStream = f.flag("SupportsDirectStream")
         canDirect = f.flag("SupportsDirectPlay") || canStream
     }

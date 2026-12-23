@@ -302,6 +302,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     private var originRefresh: Task<TrackPrefs.Origin?, Never>?
     /// 这一集按首选项挑好的字幕和音轨（「可以播了」「开播了」时拿它对一遍，被系统的自动选择改掉了就改回来）
     private var trackPicks: TrackPrefs.Picks?
+    /// 看着人有没有在菜单里换音轨、字幕：换了的记给这一部（TrackMemory），也告诉用户自己的服务器
+    private let trackWatch = TrackWatch()
     /// 这一集起播前已经因为加速入口出错改走过别的线路（只改一次；之后兼容升级走普通线路）
     private var passFallbackTried = false
     /// 改进兼容性（Compat.swift）：这一集的 HLS 经本机代理改标记再给播放器。设置里选了哪一档就从哪一档开始；
@@ -502,6 +504,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         loadToken += 1
         let token = loadToken
         // 上一集（或者出错的那个版本）的恢复、看门狗、观察都撤掉：它再报什么都不管
+        trackWatch.stop(flush: true)
         stopRecovery()
         detachItem()
         // 换集、换片（「下一集」、继续观看、推荐、一起看换集）：旧的那一集先停——以前加载新的这几秒里旧的还在出声，进度也一直往后记。
@@ -536,6 +539,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         compatLevel = max(Compat.level, compatFloor)
         audioOrigin = nil
         originRefresh = nil
+        TrackMemory.shared.begin(trackKeys(req))
         if TrackPrefs.audio == .natural, let model {
             // 外接影片的资料按路径记（文件名可能重）
             let name = external ? req.part?.film ?? req.path : req.name
@@ -552,6 +556,19 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         controller?.interpolation.prepare(name: req.name)
         configurePanel(req)
         Task { await start(req, token: token) }
+    }
+
+    /// 亲手选过的音轨、字幕记在谁名下：TMDB 编号（几季、几个版本算一部），没有的按路径。预告片、花絮不记
+    private func trackKeys(_ req: PlayRequest) -> [String] {
+        guard !ExternalMore.shared.isExtra(req.path) else { return [] }
+        if let sp = req.seriesPath {
+            let show = ExternalPath.tv(sp).map { ExternalPath.show($0.server, $0.show) } ?? sp
+            guard let m = model, let s = m.season(path: sp), let id = AppModel.showID(s, meta: m.seriesMetas[s.path]) else { return [show] }
+            return ["tv\(id)", show]
+        }
+        let path = req.part?.film ?? req.path
+        guard let m = model, let v = m.video(path: path), let id = m.meta(v)?.id, id > 0 else { return [path] }
+        return ["m\(id)", path]
     }
 
     /// 半折面板下面那块的内容和按钮（PlayerPanelData）：简介、演员、继续观看、推荐；剧集的分集标题和简介晚一点补上
@@ -984,6 +1001,11 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
             return next.part == nil ? .episode : .part
         }
         PlayerSkip.shared.onNext = { [weak self] in self?.nextFromCredits() }
+        trackWatch.isBusy = { [weak self] in self.map { $0.recovering || $0.reloadTask != nil || $0.gaveUp } ?? true || WatchParty.shared.inRoom }
+        trackWatch.onNow = { [weak self] audio, subtitle in
+            guard let self, self.external, let req = self.current else { return }
+            ExternalPlayback.shared.tracks(req.path, audio: audio, subtitle: subtitle)
+        }
         controller = vc
         plog("present")
         NotificationCenter.default.post(name: .cuvenPlayerPresented, object: nil)
@@ -1036,11 +1058,13 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         // 字幕打开服务器标成默认的那条、音轨是片源默认的那条，不交给系统按手机语言挑；TrackPrefs.swift）。
         // 「自然」带上这一集的原声语种
         let origin = audioOrigin, refresh = originRefresh
+        let chosen = TrackMemory.shared.current, server = s.external ? ExternalPlayback.shared.remembered(req.path) : nil
         let picks = TrackPrefs.Picks()
         trackPicks = picks
+        trackWatch.follow(item, picks)
         Task { @MainActor in
             let keep = await TrackPrefs.keep(selection: keepSelection, asset: keepAsset)
-            await TrackPrefs.apply(to: item, picks: picks, origin: origin, refresh: refresh, keep: keep)
+            await TrackPrefs.apply(to: item, picks: picks, origin: origin, refresh: refresh, keep: keep, chosen: chosen, server: server)
             plog("tracks: \(picks.summary)\(keep != nil ? " (kept)" : "")")
         }
 
@@ -1274,6 +1298,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
                 reassertTracks(item, at: "playing")
                 PlayerLoadingOverlay.shared.finish()
             }
+            trackWatch.playing(item)
             // 重新连接的这会儿人又按了播放：接上以后接着放
             if recovering { recoverWantsPlay = true }
             recovered(held: false)
@@ -2471,6 +2496,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         CloudSync.shared.progressSettled()
         player?.pause()
         PlayerSkip.shared.clear()
+        trackWatch.stop(flush: true)
         detachItem()
         if let t = timeObserver { player?.removeTimeObserver(t) }
         timeObserver = nil

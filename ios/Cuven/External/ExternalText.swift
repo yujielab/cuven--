@@ -134,6 +134,17 @@ enum ExternalTrackName {
 
 /// 一段文字是哪种语言。外挂字幕的文件名里常常不写；只分得出看字就知道的几种，别的回 nil
 enum ExternalTongue {
+    /// 名字里写着一条里有两种语言：「中英双语」「简体&英文」「简体中文 + English」
+    static func isDual(_ name: String) -> Bool {
+        let n = name.lowercased()
+        if ["双语", "雙語", "简英", "簡英", "繁英", "中英", "bilingual"].contains(where: { n.contains($0) }) { return true }
+        let two = n.split(whereSeparator: { "&＆+/".contains($0) })
+        guard two.count > 1 else { return false }
+        func chinese(_ s: Substring) -> Bool { ["中文", "简", "簡", "繁", "粤", "粵", "chs", "cht", "chinese", "cantonese"].contains { s.contains($0) } }
+        // 「简体 / 繁体」写的是同一种语言的两种字，不算
+        return two.contains(where: chinese) && !two.allSatisfy(chinese)
+    }
+
     static func guess(_ text: String) -> String? {
         var han = 0, kana = 0, hangul = 0, cyrillic = 0, thai = 0, arabic = 0, latin = 0, hans = 0, hant = 0
         for u in text.unicodeScalars {

@@ -27,6 +27,8 @@ final class ExternalRelay: ReelService, @unchecked Sendable {
     private let single: Bool
     private let texts: SidecarTexts
     private var subtitles: [ExternalReel.Sidecar] { texts.list }
+    /// 两种语言并成的那条
+    private let duet: ExternalDuet?
     private let duration: Double?
     private let isList: Bool
 
@@ -62,6 +64,9 @@ final class ExternalRelay: ReelService, @unchecked Sendable {
         self.headers = headers
         self.single = single
         self.texts = texts ?? SidecarTexts(subtitles, http: http, duration: duration ?? 0)
+        let beside = self.texts.list
+        duet = ExternalDuet(nil, beside: beside, shown: ExternalReel.shown(ExternalReel.listed(beside), own: 0),
+                            spoken: sounds.sorted { ($0.index == sound ? -1 : $0.index) < ($1.index == sound ? -1 : $1.index) }.compactMap(\.lang))
         self.duration = duration
         self.chapters = chapters
         self.sounds = sounds
@@ -93,10 +98,23 @@ final class ExternalRelay: ReelService, @unchecked Sendable {
     var voices: [ExternalStreamSound] { sync { sounds } }
     func setChapters(_ list: [ExternalChapter]) { sync { chapters = list } }
 
+    /// 菜单里的几条是服务器上的第几条
+    func tracks(_ server: [ExternalServerTrack]) -> ExternalTracks {
+        ExternalTracks(RemuxPlaylist.media(listing(voices)) + RemuxPlaylist.media(ExternalReel.listed(subtitles)), index: nil, beside: subtitles, sound: sound, server: server)
+    }
+
+    /// 几条音轨怎么列
+    private func listing(_ sounds: [ExternalStreamSound]) -> [RemuxPlaylist.Sound] {
+        sounds.map { s in
+            RemuxPlaylist.Sound(uri: s.index == sound ? nil : "y\(s.index).m3u8", lang: s.lang ?? "und", name: ExternalTrackName.sound(s),
+                                channels: s.channels.map { min($0, 6) }, isDefault: s.index == sound)
+        }
+    }
+
     private func sync<T>(_ f: () -> T) -> T { lock.lock(); defer { lock.unlock() }; return f() }
 
     func respond(_ rel: String, query: String?, _ reply: ReelReply) async {
-        if rel.hasPrefix("x") { return await text(rel, reply) }
+        if rel.hasPrefix("x") || duet != nil && rel.hasPrefix("d0") { return await text(rel, reply) }
         if rel.hasPrefix("y") { return await other(rel, reply) }
         if rel == ExternalChapters.file {
             do { return try await ExternalReel.send(ExternalChapters.json(sync { chapters }, duration: duration), "application/json", reply) } catch { return reply.abort() }
@@ -256,6 +274,7 @@ final class ExternalRelay: ReelService, @unchecked Sendable {
             // 先去取着：等播放器来要时多半已经有了
             if !subtitles[i].isPicture { texts.start(i) }
         }
+        if !keeps, let duet { list.append(duet.listed) }
         guard !keeps || voices else { return ExternalChapters.mark(text, chapters) }
         var out: [String] = [], added = false
         for line in text.components(separatedBy: "\n") {
@@ -263,10 +282,7 @@ final class ExternalRelay: ReelService, @unchecked Sendable {
             guard line.hasPrefix("#EXT-X-STREAM-INF:") else { out.append(line); continue }
             if !added {
                 if voices {
-                    out += RemuxPlaylist.media(sounds.map { s in
-                        RemuxPlaylist.Sound(uri: s.index == sound ? nil : "y\(s.index).m3u8", lang: s.lang ?? "und", name: ExternalTrackName.sound(s),
-                                            channels: s.channels.map { min($0, 6) }, isDefault: s.index == sound)
-                    })
+                    out += RemuxPlaylist.media(listing(sounds))
                 }
                 if !keeps { out += RemuxPlaylist.media(list) }
             }
@@ -324,23 +340,23 @@ final class ExternalRelay: ReelService, @unchecked Sendable {
         return nil
     }
 
-    /// x0.m3u8、x0/12.vtt
+    /// x0.m3u8、x0/12.vtt；d0 是两种语言并成的那条
     private func text(_ rel: String, _ reply: ReelReply) async {
-        let parts = rel.dropFirst().split(separator: "/").map(String.init)
+        let parts = rel.dropFirst().split(separator: "/").map(String.init), both = rel.hasPrefix("d")
         guard let j = parts.first.flatMap({ Int($0.replacingOccurrences(of: ".m3u8", with: "")) }), subtitles.indices.contains(j) else { return await refuse(404, reply) }
         do {
             if parts.count == 1 {
                 // 不知道片子多长时，按最后一句
                 var end = duration ?? 0
-                if end <= 0, case .cues(let c)? = await texts.got(j, within: 10) { end = c.map(\.end).max().map { $0 + 60 } ?? 0 }
+                if end <= 0, !both, case .cues(let c)? = await texts.got(j, within: 10) { end = c.map(\.end).max().map { $0 + 60 } ?? 0 }
                 if end <= 0 { end = 6 * 3600 }
                 let n = max(1, Int((end / Self.step).rounded(.up)))
-                let list = (0..<n).map { k in "#EXTINF:\(String(format: "%.3f", min(Self.step, max(0.1, end - Double(k) * Self.step)))),\nx\(j)/\(k).vtt" }
+                let list = (0..<n).map { k in "#EXTINF:\(String(format: "%.3f", min(Self.step, max(0.1, end - Double(k) * Self.step)))),\n\(both ? "d" : "x")\(j)/\(k).vtt" }
                 let out = "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:\(Int(Self.step))\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n" + list.joined(separator: "\n") + "\n#EXT-X-ENDLIST\n"
                 return try await ExternalReel.send(Data(out.utf8), "application/vnd.apple.mpegurl", reply)
             }
             guard parts.count == 2, let k = Int(parts[1].replacingOccurrences(of: ".vtt", with: "")), k >= 0 else { return await refuse(404, reply) }
-            let from = Double(k) * Self.step, (list, at) = await ready(j, from, from + Self.step)
+            let from = Double(k) * Self.step, (list, at) = both ? await ready(from, from + Self.step) : await ready(j, from, from + Self.step)
             try await ExternalReel.send(RemuxSubtitles.vtt(list.filter { $0.start < from + Self.step && $0.end > from }, clock: at), "text/vtt", reply)
         } catch { reply.abort() }
     }
@@ -354,11 +370,28 @@ final class ExternalRelay: ReelService, @unchecked Sendable {
         // 没有的、还没取回来的：这一段先空着
         default: return ([], sync { clock }?.at ?? usual)
         }
+        return (list, await tick(until))
+    }
+
+    /// 并成的那条：两份都取回来再并
+    private func ready(_ from: Double, _ to: Double) async -> ([RemuxCue], Int) {
+        let until = Date().addingTimeInterval(10)
+        @Sendable func whole(_ s: ExternalDuet.Source, _ seconds: Double) async -> [RemuxCue]? {
+            guard case .beside(let j) = s, case .cues(let c)? = await self.texts.got(j, within: seconds) else { return nil }
+            return c
+        }
+        let list = (try? await duet?.cues(from: from, to: to) { s, a, b in (await whole(s, 10) ?? []).filter { $0.start < b && $0.end > a } }
+            times: { s in await whole(s, 0)?.map { ($0.start, $0.end) } }) ?? []
+        return (list, await tick(until))
+    }
+
+    /// 画面的时间从哪儿起；到点还看不出来就按平常的
+    private func tick(_ until: Date) async -> Int {
         while Date() < until, !Task.isCancelled {
-            if let c = sync({ clock }) { return (list, c.at) }
+            if let c = sync({ clock }) { return c.at }
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
-        return (list, sync { clock }?.at ?? usual)
+        return sync { clock }?.at ?? usual
     }
 
     /// 一直看不出来时按这个：Emby 的 TS 从 10 秒起；别处的（加了密的分段看不进去）多半是 ffmpeg 切的，从 1.4 秒起
