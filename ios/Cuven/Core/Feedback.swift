@@ -66,7 +66,7 @@ final class FeedbackCenter {
     static let shared = FeedbackCenter()
     /// 「晃动 iPhone 报告问题」（默认开）
     static let shakeKey = "cuven_shake_feedback"
-    static let endpoint = URL(string: "https://feedback.cuven.us/report")!
+    static let endpoint = URL(string: Backend.feedbackReport)!
 
     /// 报告里要写的 App 状态（App 起来时挂上）
     @ObservationIgnored weak var model: AppModel?
@@ -98,13 +98,17 @@ final class FeedbackCenter {
         open()
     }
 
+    /// 正开着几页带着用户自己的地址、口令的：开着的时候「报告问题」不带截图
+    static var coverings = 0
+
     /// 打开「报告问题」：先截下当前整个窗口，再从最上面那一层弹出来（正在报告就不再弹）
     func open() {
         guard let window = Self.keyWindow(), let root = window.rootViewController else { return }
         var top = root
         while let next = top.presentedViewController { top = next }
         guard !(top is FeedbackHost) else { return }
-        let shot = Self.snapshot(window)
+        // 填服务器地址、用户名的那几页不截（ExternalServersView）
+        let shot = Self.coverings > 0 ? nil : Self.snapshot(window)
         Haptics.light()
         top.present(FeedbackHost(screenshot: shot), animated: true)
     }
@@ -198,9 +202,9 @@ final class FeedbackCenter {
                 "loggedIn": account?.isLoggedIn ?? false,
                 "username": account?.session?.username ?? "",
                 "tab": "\(tab)",
-                "movies": model?.movies.count ?? 0,
-                "series": model?.series.count ?? 0,
-                "continueWatching": model?.playback.continueWatching.count ?? 0
+                "movies": model?.movies.filter { !$0.isExternal }.count ?? 0,
+                "series": model?.ownSeries.count ?? 0,
+                "continueWatching": model?.playback.continueWatching.filter { !ExternalPath.isExternal($0.path) }.count ?? 0
             ] as [String: Any],
             "network": [
                 "online": path?.online ?? false,

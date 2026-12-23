@@ -919,7 +919,9 @@ enum RequestPlayback {
             guard let i = AutoTag.info(in: v.path), !i.tv, i.tmdb == t.id else { return false }
             return i.holds(model.meta(v)?.id)
         }) { return v }
-        return model.movies.first { model.meta($0)?.id == t.id }
+        // 用户自己服务器上的也算有；片库自己有的先放片库的
+        let same = model.movies.filter { model.meta($0)?.id == t.id }
+        return same.first { !$0.isExternal } ?? same.first
     }
 
     /// 片库里这部剧的这一季（season 0 = 哪一季都行）：先看文件夹名里的追踪码 [auto-tv1399s2-r14]，再按 TMDB 编号对
@@ -929,9 +931,13 @@ enum RequestPlayback {
             guard let i = AutoTag.info(in: s.path), i.tv, i.tmdb == t.id, i.holds(model.tmdbID(s)) else { return false }
             return season == 0 || i.season == season || (i.season == 0 && (s.season ?? 1) == season)
         }) { return s }
-        return model.series.first { s in
-            model.tmdbID(s) == t.id && (season == 0 || max(1, s.season ?? 1) == season)
+        let same = model.series.filter { s in
+            guard model.tmdbID(s) == t.id else { return false }
+            // 外接的第 0 季是特别篇，不当第 1 季
+            if s.isExternal, s.season == 0 { return false }
+            return season == 0 || max(1, s.season ?? 1) == season
         }
+        return same.first { !$0.isExternal } ?? same.first
     }
 
     /// 放片库里的这部；刚发行、片库清单还没刷新到的先刷新一次再找。放不了回给人看的说明

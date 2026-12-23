@@ -1,0 +1,8 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<!-- 小服务器 -->
+<multistatus xmlns="DAV:">
+<response><href><![CDATA[/dav/%E5%BD%B1%E8%A7%86/]]></href><propstat><prop><resourcetype><collection/></resourcetype><getlastmodified>2024-05-06T15:08:09+08:00</getlastmodified></prop><status>HTTP/1.1 200 OK</status></propstat></response><!-- x -->
+<response><href><![CDATA[/dav/%E5%BD%B1%E8%A7%86/%E7%94%B5%E5%BD%B1/]]></href><propstat><prop><resourcetype><collection/></resourcetype><getlastmodified>2024-05-06T15:08:09+08:00</getlastmodified></prop><status>HTTP/1.1 200 OK</status></propstat></response><!-- x -->
+<response><href><![CDATA[/dav/%E5%BD%B1%E8%A7%86/%E6%B2%99%E4%B8%982%20%282024%29.mkv]]></href><propstat><prop><resourcetype></resourcetype><getcontentlength>4000000000</getcontentlength><getlastmodified>2024-05-06T15:08:09+08:00</getlastmodified></prop><status>HTTP/1.1 200 OK</status></propstat></response><!-- x -->
+<response><href><![CDATA[/dav/%E5%BD%B1%E8%A7%86/100%25%20Wolf%20&%20a+b%20%231.mkv]]></href><propstat><prop><resourcetype></resourcetype><getcontentlength>123</getcontentlength><getlastmodified>2024-05-06T15:08:09+08:00</getlastmodified></prop><status>HTTP/1.1 200 OK</status></propstat></response><!-- x -->
+</multistatus>

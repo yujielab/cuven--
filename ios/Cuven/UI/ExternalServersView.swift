@@ -1,0 +1,671 @@
+import SwiftUI
+import UIKit
+
+// MARK: - 我的服务器（「我的」›「观看」›「我的服务器」）
+//
+// 用户要求 2026-12-22「允许用户在设置中添加 webdav/emby/jellyfin/ 以扩展影片库」。
+// · 名单页：加过的服务器一张卡，下面「添加服务器」三行（WebDAV / Emby / Jellyfin），点哪行就填哪种的地址；
+// · 单台的页：名称、收哪几个媒体库（WebDAV 是文件夹）、登录信息、更新、移除；
+// · 填地址、登录、挑媒体库在同一张弹层里换步（ExternalServerSheet），和更改电子邮件那张同一个样子。
+// 里面的影片并进片库（ExternalStore）。这几页不写有多少部、多少个库（用户要求全局去掉影片计数），卡下面不放说明文字。
+// 开着的时候「报告问题」不带截图：地址、用户名是用户自己的
+
+extension ExternalKind {
+    var symbol: String { isMediaServer ? "play.rectangle.on.rectangle" : "externaldrive.connected.to.line.below" }
+}
+
+/// 推进去的两页共用的外框：和「我的」同一种底，标题在导航栏里
+private struct ExternalPage<Content: View>: View {
+    let title: String
+    let tint: Color
+    @ViewBuilder var content: () -> Content
+    @Environment(\.horizontalSizeClass) private var hsc
+    @State private var navTop: CGFloat = 0
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: hsc == .compact ? 44 : 52, content: content)
+                // iPhone Duo 折起时顶上没有导航栏那一截：往下让一点（和「我的」的头部同一个算法）
+                .padding(.top, 12 + max(0, 52 - navTop))
+                .padding(.horizontal, hsc == .compact ? 16 : 24)
+                .padding(.bottom, 56)
+                .frame(maxWidth: 680)
+                .frame(maxWidth: .infinity)
+        }
+        .background { AccountBackdrop(tint: tint).ignoresSafeArea() }
+        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { navTop = $0 }
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+        .modifier(ExternalPrivate())
+    }
+}
+
+/// 这一页有用户自己的地址、用户名：开着时「报告问题」不截图
+private struct ExternalPrivate: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .onAppear { FeedbackCenter.coverings += 1 }
+            .onDisappear { FeedbackCenter.coverings -= 1 }
+    }
+}
+
+struct ExternalServersView: View {
+    let tint: Color
+    @State private var sheet: ExternalServerSheet.Mode?
+
+    private var store: ExternalStore { .shared }
+
+    var body: some View {
+        ExternalPage(title: L("我的服务器"), tint: tint) {
+            if !store.servers.isEmpty {
+                AccountCard {
+                    ForEach(store.servers) { s in
+                        if s.id != store.servers.first?.id { AccountDivider() }
+                        NavigationLink {
+                            ExternalServerView(id: s.id, tint: tint)
+                                .duoHidesTabBar()
+                                .dsSoftTopEdge()
+                                .blurPopPage()
+                        } label: {
+                            ExternalServerRow(server: s)
+                        }
+                        .buttonStyle(AccountRowPress())
+                    }
+                }
+            }
+            AccountGroup(title: L("添加服务器")) {
+                ForEach(ExternalKind.allCases, id: \.self) { k in
+                    if k != ExternalKind.allCases.first { AccountDivider() }
+                    Button { sheet = .add(k) } label: {
+                        AccountRow(icon: k.symbol, title: k.title) {
+                            Image(systemName: "plus")
+                                .font(.callout.weight(.semibold))
+                                .foregroundStyle(DSInk.tertiary)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                    .buttonStyle(AccountRowPress())
+                    .accessibilityIdentifier("servers-add-\(k.rawValue)")
+                }
+            }
+        }
+        .animation(.easeOut(duration: 0.25), value: store.servers)
+        .sheet(item: $sheet) { ExternalServerSheet(mode: $0) }
+    }
+}
+
+/// 名单里的一行：名字，下面一行是哪种、在哪儿；正在读、连不上时换成那句
+private struct ExternalServerRow: View {
+    let server: ExternalServer
+
+    var body: some View {
+        AccountRow(icon: server.kind.symbol, title: server.name, subtitle: subtitle, subtitleLines: 1, subtitleTruncation: .middle) { AccountChevron() }
+    }
+
+    private var subtitle: String {
+        switch ExternalStore.shared.status[server.id] ?? .idle {
+        case .idle: return server.name == server.host ? server.kind.title : "\(server.kind.title) · \(server.host)"
+        case .syncing: return L("正在更新…")
+        case .failed(let e): return e.brief
+        }
+    }
+}
+
+// MARK: - 一台服务器
+
+struct ExternalServerView: View {
+    let id: String
+    let tint: Color
+    @Environment(\.dismiss) private var dismiss
+    @State private var sheet: ExternalServerSheet.Mode?
+    @State private var renaming = false
+    @State private var name = ""
+    @State private var confirming = false
+
+    private var store: ExternalStore { .shared }
+
+    var body: some View {
+        // 移除的那一下它已经不在名单里了，这一页还在往回收
+        let s = store.servers.first { $0.id == id }
+        ExternalPage(title: s?.name ?? "", tint: tint) {
+            if let s {
+                AccountCard {
+                    Button { name = s.name; renaming = true } label: {
+                        AccountRow(icon: "pencil", title: L("名称")) { AccountValue(s.name) }
+                    }
+                    .buttonStyle(AccountRowPress())
+                    AccountDivider()
+                    Button { sheet = .roots(s) } label: {
+                        AccountRow(icon: s.kind.isMediaServer ? "square.stack" : "folder", title: s.kind.isMediaServer ? L("媒体库") : L("文件夹"),
+                                   subtitle: s.roots.isEmpty ? L("全部") : s.roots.map(\.name).formatted(.list(type: .and, width: .narrow).locale(L10n.locale))) {
+                            AccountChevron()
+                        }
+                    }
+                    .buttonStyle(AccountRowPress())
+                    AccountDivider()
+                    Button { sheet = .signIn(s) } label: {
+                        AccountRow(icon: "key", title: L("登录信息"), subtitle: s.username.isEmpty ? s.host : "\(s.username) · \(s.host)",
+                                   subtitleLines: 1, subtitleTruncation: .middle) { AccountChevron() }
+                    }
+                    .buttonStyle(AccountRowPress())
+                    AccountDivider()
+                    updateRow(s)
+                }
+                AccountCard {
+                    Button { confirming = true } label: {
+                        AccountRow(icon: "minus.circle", title: L("移除服务器"), titleColor: ProfileInk.bad) { EmptyView() }
+                    }
+                    .buttonStyle(AccountRowPress())
+                    .accessibilityIdentifier("server-remove")
+                    .confirmationDialog(L("移除「\(s.name)」？"), isPresented: $confirming, titleVisibility: .visible) {
+                        Button(L("移除"), role: .destructive) {
+                            Haptics.success()
+                            dismiss()
+                            store.remove(id)
+                        }
+                        Button(L("取消"), role: .cancel) {}
+                    } message: {
+                        Text(L("它的影片会从片库中移除，服务器上的文件不受影响。"))
+                    }
+                }
+            }
+        }
+        .sheet(item: $sheet) { ExternalServerSheet(mode: $0) }
+        .alert(L("名称"), isPresented: $renaming) {
+            TextField(L("名称"), text: $name)
+            Button(L("取消"), role: .cancel) {}
+            Button(L("保存")) { rename() }
+        }
+    }
+
+    private func updateRow(_ s: ExternalServer) -> some View {
+        let status = store.status[s.id] ?? .idle
+        var subtitle: String?
+        if case .failed(let e) = status { subtitle = e.message }
+        return Button {
+            Haptics.selection()
+            // 口令的事重试也没用：直接去改
+            if case .failed(let e) = status, e.needsSignIn { sheet = .signIn(s) } else { store.refresh(s.id) }
+        } label: {
+            AccountRow(icon: "arrow.clockwise", title: status == .syncing ? L("正在更新…") : L("更新"), subtitle: subtitle, subtitleLines: 3) {
+                if status == .syncing { ProgressView().controlSize(.small) }
+            }
+        }
+        .buttonStyle(AccountRowPress())
+        .disabled(status == .syncing)
+        .animation(.easeOut(duration: 0.2), value: status)
+        .accessibilityIdentifier("server-update")
+    }
+
+    private func rename() {
+        let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !n.isEmpty, var s = store.servers.first(where: { $0.id == id }) else { return }
+        s.name = String(n.prefix(60))
+        store.update(s)
+    }
+}
+
+// MARK: - 弹层：填地址、登录、挑媒体库
+
+struct ExternalServerSheet: View {
+    enum Mode: Identifiable, Hashable {
+        case add(ExternalKind)
+        /// 换地址、换口令
+        case signIn(ExternalServer)
+        case roots(ExternalServer)
+
+        var id: String {
+            switch self {
+            case .add(let k): return "add-\(k.rawValue)"
+            case .signIn(let s): return "sign-\(s.id)"
+            case .roots(let s): return "roots-\(s.id)"
+            }
+        }
+    }
+
+    /// 要人点头才能往下走的
+    private enum Question: Equatable {
+        case trust(String)
+        case plain(ExternalConnect.Found)
+    }
+
+    private enum Step { case form, roots }
+    private enum Field: Hashable { case address, username, password }
+
+    let mode: Mode
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var step: Step
+    @State private var address: String
+    @State private var username: String
+    @State private var password = ""
+    @State private var roots: [ExternalRoot]
+    @State private var problem: ExternalError?
+    @State private var question: Question?
+    @State private var draft: ExternalConnect.Draft?
+    @State private var work: Task<Void, Never>?
+    @State private var done = false
+    /// App 被系统的提示挡住过几次（头一次连家里的服务器会问「本地网络」）
+    @State private var interruptions = 0
+    @FocusState private var focus: Field?
+
+    init(mode: Mode) {
+        self.mode = mode
+        switch mode {
+        case .add:
+            (_step, _address, _username, _roots) = (State(initialValue: .form), State(initialValue: ""), State(initialValue: ""), State(initialValue: []))
+        case .signIn(let s):
+            (_step, _address, _username, _roots) = (State(initialValue: .form), State(initialValue: s.base), State(initialValue: s.username), State(initialValue: s.roots))
+        case .roots(let s):
+            (_step, _address, _username, _roots) = (State(initialValue: .roots), State(initialValue: s.base), State(initialValue: s.username), State(initialValue: s.roots))
+        }
+    }
+
+    private var kind: ExternalKind {
+        switch mode {
+        case .add(let k): return k
+        case .signIn(let s), .roots(let s): return s.kind
+        }
+    }
+
+    private var title: String {
+        switch mode {
+        case .add: return L("添加 \(kind.title)")
+        case .signIn: return L("登录信息")
+        case .roots(let s): return s.kind.isMediaServer ? L("媒体库") : L("文件夹")
+        }
+    }
+
+    private var status: ProfileStatus {
+        if done { return .success(isNew ? L("已添加") : L("已保存")) }
+        if let problem { return .error(problem.message) }
+        return .empty
+    }
+
+    private var isNew: Bool { if case .add = mode { return true } else { return false } }
+
+    private var ready: Bool {
+        !address.trimmingCharacters(in: .whitespaces).isEmpty && (!kind.isMediaServer || !username.trimmingCharacters(in: .whitespaces).isEmpty)
+    }
+
+    var body: some View {
+        ProfileSheetFrame(title: title) {
+            ZStack(alignment: .topLeading) {
+                switch step {
+                case .form: form.transition(stepTransition)
+                case .roots: picker.transition(stepTransition)
+                }
+            }
+        }
+        .modifier(ExternalPrivate())
+        .alert(question.map(asks) ?? "", isPresented: Binding(get: { question != nil }, set: { if !$0 { question = nil } }), presenting: question) { q in
+            Button(L("取消"), role: .cancel) {}
+            switch q {
+            case .trust(let mark): Button(L("信任")) { connect(trusting: mark) }
+            case .plain(let found): Button(L("仍要连接")) { connect(to: found) }
+            }
+        } message: { q in
+            switch q {
+            case .trust: Text(L("它的证书不是由受信任的机构签发的。仅当这是你自己的服务器时才信任它。"))
+            case .plain: Text(L("你的密码会以明文发送，经过的网络都可能看到它。"))
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in interruptions += 1 }
+        .task {
+            guard step == .form else { return }
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            focus = isNew ? .address : .password
+        }
+        .onDisappear {
+            work?.cancel()
+            if !done { draft?.discard() }
+        }
+    }
+
+    private func asks(_ q: Question) -> String {
+        switch q {
+        case .trust: return L("无法验证服务器的身份")
+        case .plain: return L("此连接未加密")
+        }
+    }
+
+    private var stepTransition: AnyTransition {
+        reduceMotion ? .opacity : .asymmetric(insertion: .opacity.combined(with: .offset(y: 8)), removal: .opacity)
+    }
+
+    private var stepAnimation: Animation {
+        reduceMotion ? .easeInOut(duration: 0.2) : .timingCurve(0.16, 1, 0.3, 1, duration: 0.45)
+    }
+
+    // MARK: 第一步：地址、用户名、密码
+
+    private var form: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            TextField("", text: $address, prompt: prompt(L("服务器地址")))
+                .keyboardType(.URL)
+                .textContentType(.URL)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.next)
+                .focused($focus, equals: .address)
+                .onSubmit { focus = .username }
+                .onChange(of: address) { _, a in typed(a) }
+                .modifier(ProfileFieldStyle(focused: focus == .address, error: problem == .badAddress))
+                .accessibilityLabel(L("服务器地址"))
+                .accessibilityIdentifier("server-address")
+            TextField("", text: $username, prompt: prompt(L("用户名")))
+                .textContentType(.username)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.next)
+                .focused($focus, equals: .username)
+                .onSubmit { focus = .password }
+                .onChange(of: username) { _, _ in problem = nil }
+                .modifier(ProfileFieldStyle(focused: focus == .username, error: problem == .signIn))
+                .accessibilityLabel(L("用户名"))
+                .accessibilityIdentifier("server-username")
+            SecureField("", text: $password, prompt: prompt(L("密码")))
+                .textContentType(.password)
+                .submitLabel(.go)
+                .focused($focus, equals: .password)
+                .onSubmit { connect() }
+                .onChange(of: password) { _, _ in problem = nil }
+                .modifier(ProfileFieldStyle(focused: focus == .password, error: problem == .signIn))
+                .accessibilityLabel(L("密码"))
+                .accessibilityIdentifier("server-password")
+            ProfileStatusLine(status: status)
+                .padding(.horizontal, 4)
+            ProfilePrimaryButton(title: L("连接"), enabled: ready && !done, busy: work != nil) { connect() }
+                .accessibilityIdentifier("server-connect")
+            if problem == .localNetworkDenied {
+                ProfileLinkButton(title: L("打开设置")) {
+                    if let u = URL(string: UIApplication.openSettingsURLString) { openURL(u) }
+                }
+            }
+        }
+        // 正在连的时候不让改；关掉弹层就是取消
+        .disabled(work != nil)
+    }
+
+    private func prompt(_ s: String) -> Text { Text(s).foregroundStyle(DSInk.tertiary) }
+
+    /// 整条贴进来的地址里夹着「用户名:密码@」：拆到下面两格里
+    private func typed(_ a: String) {
+        problem = nil
+        guard a.contains("@"), let c = ExternalAddress.credentials(a) else { return }
+        if username.isEmpty { username = c.username }
+        if password.isEmpty { password = c.password }
+    }
+
+    // MARK: 第二步：收哪几个
+
+    private var picker: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            ExternalRootsPicker(drills: !kind.isMediaServer, roots: $roots) { folder in
+                if let draft { return try await draft.roots(in: folder) }
+                guard case .roots(let s) = mode else { return [] }
+                return try await ExternalStore.shared.roots(s, in: folder)
+            }
+            ProfileStatusLine(status: status)
+                .padding(.horizontal, 4)
+            ProfilePrimaryButton(title: isNew ? L("添加") : L("完成"), enabled: !done) { picked() }
+                .accessibilityIdentifier("server-roots-done")
+        }
+    }
+
+    private func picked() {
+        if var d = draft {
+            d.server.roots = roots
+            finish(d)
+        } else if case .roots(var s) = mode {
+            s.roots = roots
+            ExternalStore.shared.update(s)
+            Haptics.success()
+            dismiss()
+        }
+    }
+
+    // MARK: 连接
+
+    /// trusting：用户刚点了信任的那张证书；to：问过「没加密」、找到的那台
+    private func connect(trusting mark: String? = nil, to known: ExternalConnect.Found? = nil) {
+        guard work == nil, !done, ready else { return }
+        focus = nil
+        problem = nil
+        let device = ExternalStore.device, kind = kind, address = address, username = username, password = password
+        var trusted = mark
+        if trusted == nil, case .signIn(let s) = mode { trusted = s.trusted }
+        work = Task { @MainActor in
+            defer { work = nil }
+            do {
+                let found: ExternalConnect.Found
+                if let known { found = known } else {
+                    found = try await patiently { try await ExternalConnect.find(kind, address: address, trusted: trusted, device: device) }
+                }
+                if known == nil, found.exposed, !password.isEmpty {
+                    question = .plain(found)
+                    return
+                }
+                let d = try await patiently { try await ExternalConnect.signIn(found, username: username, password: password, device: device) }
+                guard !Task.isCancelled else { return d.discard() }
+                await connected(d)
+            } catch {
+                let e = ExternalStore.plain(error)
+                guard !Task.isCancelled, e != .cancelled else { return }
+                if case .untrusted(let print) = e, print != mark { question = .trust(print); return }
+                problem = e
+                Haptics.error()
+            }
+        }
+    }
+
+    /// 头一次连家里的服务器，系统会问「要不要允许访问本地网络」：人还没点，请求已经失败了。等那个提示收起来再试一次
+    private func patiently<T>(_ body: () async throws -> T) async throws -> T {
+        var turns = 0
+        while true {
+            let before = interruptions
+            do { return try await body() } catch let e as ExternalError where (e == .localNetworkDenied || e == .unreachable) && turns < 2 {
+                turns += 1
+                // 提示要过一会儿才弹出来
+                try await Task.sleep(nanoseconds: 800_000_000)
+                guard interruptions != before || UIApplication.shared.applicationState != .active || (e == .localNetworkDenied && turns == 1) else { throw e }
+                while UIApplication.shared.applicationState != .active { try await Task.sleep(nanoseconds: 300_000_000) }
+            }
+        }
+    }
+
+    private func connected(_ d: ExternalConnect.Draft) async {
+        var d = d
+        if case .signIn(let old) = mode {
+            // 改的是同一台：名字、挑过的库都留着。WebDAV 的编号是拿地址算的，换了地址也还用原来的：看到哪儿了才对得上
+            if old.kind == .webdav, d.server.kind == .webdav { d.server.id = old.id }
+            if d.server.id == old.id {
+                d.server.name = old.name
+                d.server.roots = old.roots
+            } else {
+                ExternalStore.shared.remove(old.id)
+            }
+            return finish(d)
+        }
+        // 只有一个库的不用挑
+        if d.server.kind.isMediaServer, let all = try? await d.roots(), all.count <= 1 { return finish(d) }
+        guard !Task.isCancelled else { return d.discard() }
+        draft = d
+        withAnimation(stepAnimation) { step = .roots }
+    }
+
+    private func finish(_ d: ExternalConnect.Draft) {
+        done = true
+        draft = nil
+        d.close()
+        ExternalStore.shared.add(d.server, secret: d.secret)
+        Haptics.success()
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 900_000_000)
+            dismiss()
+        }
+    }
+}
+
+// MARK: - 挑媒体库、文件夹
+
+/// 一个都没挑 = 全部（以后新加的也算）。WebDAV 的能一层层往里翻：点名字是挑，点右边的「›」是进去
+private struct ExternalRootsPicker: View {
+    let drills: Bool
+    @Binding var roots: [ExternalRoot]
+    let load: (String?) async throws -> [ExternalRoot]
+
+    /// 从最上面一层走到这里经过的文件夹
+    @State private var trail: [ExternalRoot] = []
+    @State private var pages: [String: [ExternalRoot]] = [:]
+    @State private var problem: ExternalError?
+    @State private var attempt = 0
+
+    private struct Place: Equatable { var id: String; var attempt: Int }
+    private var here: String { trail.last?.id ?? "" }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let now = trail.last {
+                HStack(spacing: 12) {
+                    Button { withAnimation(.easeOut(duration: 0.2)) { _ = trail.popLast() } } label: {
+                        Image(systemName: "chevron.backward")
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(DSInk.secondary)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(L("返回"))
+                    Text(now.name)
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .accessibilityAddTraits(.isHeader)
+                }
+                .padding(.leading, -10)
+            }
+            AccountCard {
+                if trail.isEmpty {
+                    row(name: L("全部"), picked: roots.isEmpty) { roots = [] }
+                }
+                if let list = pages[here] {
+                    LazyVStack(spacing: 0) {
+                        ForEach(list) { r in
+                            if !trail.isEmpty || !list.isEmpty, r.id != list.first?.id || trail.isEmpty { AccountDivider() }
+                            row(name: r.name, picked: isPicked(r), open: drills ? { withAnimation(.easeOut(duration: 0.2)) { trail.append(r) } } : nil) { toggle(r) }
+                        }
+                    }
+                    if list.isEmpty, !trail.isEmpty { note(L("没有其他文件夹")) }
+                } else if let problem {
+                    if trail.isEmpty { AccountDivider() }
+                    note(problem.message)
+                } else {
+                    placeholder
+                }
+            }
+            if problem != nil, pages[here] == nil {
+                ProfileLinkButton(title: L("重试")) { attempt += 1 }
+            }
+        }
+        .task(id: Place(id: here, attempt: attempt)) { await fetch() }
+    }
+
+    private func fetch() async {
+        problem = nil
+        guard pages[here] == nil else { return }
+        let id = trail.last?.id
+        do {
+            let list = try await load(id)
+            pages[id ?? ""] = list
+        } catch {
+            let e = ExternalStore.plain(error)
+            if !Task.isCancelled, e != .cancelled { problem = e }
+        }
+    }
+
+    // MARK: 挑
+
+    /// folder 在不在挑过的某个文件夹里面
+    private func covering(_ r: ExternalRoot) -> ExternalRoot? {
+        drills ? roots.first { r.id.hasPrefix($0.id == "/" ? "/" : $0.id + "/") } : nil
+    }
+
+    private func isPicked(_ r: ExternalRoot) -> Bool { roots.contains { $0.id == r.id } || covering(r) != nil }
+
+    private func toggle(_ r: ExternalRoot) {
+        if let i = roots.firstIndex(where: { $0.id == r.id }) { roots.remove(at: i); return }
+        // 上面一层已经挑了：换成只要这一个；挑了上面一层，里面挑过的就不用再记
+        if let up = covering(r) { roots.removeAll { $0.id == up.id } }
+        if drills { roots.removeAll { $0.id.hasPrefix(r.id + "/") } }
+        roots.append(r)
+    }
+
+    // MARK: 行
+
+    private func row(name: String, picked: Bool, open: (() -> Void)? = nil, pick: @escaping () -> Void) -> some View {
+        HStack(spacing: 0) {
+            Button {
+                Haptics.selection()
+                pick()
+            } label: {
+                HStack(spacing: AccountMetrics.gap) {
+                    Image(systemName: picked ? "checkmark.circle.fill" : "circle")
+                        .font(.title3)
+                        .foregroundStyle(picked ? Color.white : DSInk.tertiary)
+                        .frame(width: AccountMetrics.iconColumn)
+                        .contentTransition(.symbolEffect(.replace))
+                        .accessibilityHidden(true)
+                    Text(name)
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 8)
+                }
+                .padding(.leading, AccountMetrics.inset)
+                .padding(.vertical, 10)
+                .frame(minHeight: 54)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(AccountRowPress())
+            .accessibilityAddTraits(picked ? .isSelected : [])
+            if let open {
+                Button(action: open) {
+                    AccountChevron()
+                        .frame(width: 56)
+                        .frame(maxHeight: .infinity)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(AccountRowPress())
+                .accessibilityLabel(L("打开「\(name)」"))
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(text)
+            .font(.subheadline)
+            .foregroundStyle(DSInk.tertiary)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, AccountMetrics.inset)
+            .padding(.vertical, 16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var placeholder: some View {
+        VStack(spacing: 0) {
+            ForEach(0..<3, id: \.self) { i in
+                if i > 0 || trail.isEmpty { AccountDivider() }
+                row(name: ["Movies", "TV Shows", "Documentary"][i], picked: false) {}
+            }
+        }
+        .redacted(reason: .placeholder)
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(L("正在载入"))
+    }
+}

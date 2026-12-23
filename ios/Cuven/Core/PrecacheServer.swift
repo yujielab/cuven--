@@ -20,6 +20,9 @@ import UIKit
 //
 // 另一条路径 /x/<编号>/…：「改进兼容性」（Compat.swift）。只经手主列表、视频的二级列表、初始化分段（改了标记再给播放器），
 // 媒体分段照旧直接去取（主列表那一层可以是 Worker，也可以是上面这条 /c/ 代理）。
+//
+// 第三条 /e/<令牌>/…：外接影片库（用户自己加的 WebDAV / Emby / Jellyfin）。原文件从用户的服务器读过来，在本机换成播放器认得的样子
+// （External/ExternalReel.swift）；这里只收请求、认令牌，回应在 ReelConnection 里边算边写。
 
 extension Notification.Name {
     /// 本机代理换了端口（监听被系统收了、原来的端口又用不了）：userInfo ["old": UInt16, "new": UInt16]，在主线程发
@@ -64,6 +67,8 @@ final class PrecacheServer: NSObject, URLSessionDataDelegate, @unchecked Sendabl
     private var compatEnhanced: Set<String> = []
     private var compatOrder: [String] = []
     private var compatInits: [String: Data] = [:]
+    /// 外接影片（ExternalPlayback）：令牌 → 谁来回
+    private var reels: [String: ReelService] = [:]
 
     private static let portKey = "cuven_proxy_port"
     private static let m3u8 = "application/vnd.apple.mpegurl"
@@ -197,6 +202,20 @@ final class PrecacheServer: NSObject, URLSessionDataDelegate, @unchecked Sendabl
             }
         }
         return URL(string: "http://127.0.0.1:\(port)/x/\(token)/master.m3u8")
+    }
+
+    /// 一次性的令牌（十六进制）：只有拿到地址的播放器猜得到
+    static func newToken() -> String {
+        String(format: "%08x%08x%08x", UInt32.random(in: .min ... .max), UInt32.random(in: .min ... .max), UInt32.random(in: .min ... .max))
+    }
+
+    /// 外接影片：/e/<token>/ 后面的都交给它
+    func mount(_ reel: ReelService, token: String) {
+        q.async { self.reels[token] = reel }
+    }
+
+    func unmount(token: String) {
+        q.async { self.reels[token] = nil }
     }
 
     /// 开起来（已经开着、接得上就直接给端口）；最多等 3 秒左右，还没好就是 nil（这次走网上）
@@ -480,6 +499,13 @@ final class PrecacheServer: NSObject, URLSessionDataDelegate, @unchecked Sendabl
             let token = comps[1], rel = comps.dropFirst(2).joined(separator: "/")
             guard !token.isEmpty, token.allSatisfy(\.isHexDigit), PrecacheFiles.safe(rel) else { return status(c, 404) }
             return compat(c, token: token, rel: rel, range: range, headOnly: headOnly)
+        }
+        if comps.count >= 3, comps[0] == "e" {
+            // 后面那一截原样交过去（转服务器转码的那种，路径和问号后面的都要照搬），「..」不认
+            let token = comps[1], lead = "/e/\(token)/"
+            guard let reel = reels[token], path.hasPrefix(lead), !comps.contains("..") else { return status(c, 404) }
+            let query = first[1].split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).dropFirst().first.map(String.init)
+            return ReelConnection.serve(c, reel, rel: String(path.dropFirst(lead.count)), query: query, range: range?.header, headOnly: headOnly)
         }
         guard comps.count >= 3, comps[0] == "c" else { return status(c, 404) }
         let id = comps[1], rel = comps.dropFirst(2).joined(separator: "/")

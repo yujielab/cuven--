@@ -18,6 +18,8 @@ struct CuvenApp: App {
     @State private var dissolvePreview = DemoData.enabled && UserDefaults.standard.bool(forKey: "CuvenDissolvePreview")
 
     init() {
+        // 运行时加固（防分析 / 防拆包，见 Core/Hardening.swift）：开机就设反调试、认出被注入 / 挂钩
+        Hardening.activate()
         // 播放走系统的「影视」音频会话：静音键不影响声音，画中画 / 锁屏后继续放
         PlaybackAudio.start()
         URLCache.shared = URLCache(memoryCapacity: 16 << 20, diskCapacity: 256 << 20)
@@ -365,6 +367,8 @@ struct RootView: View {
             WidgetExport.shared.attach(model)
             // 想看、观看进度、播放设置存到云端（security.cuven.us → R2）：接上片单和进度，登录着就先拉一遍
             CloudSync.shared.attach(model)
+            // 用户自己加的服务器（WebDAV / Emby / Jellyfin）：里面的影片并进片库。不用登录的版本都记在同一个名下
+            ExternalStore.shared.attach(model, user: account.session?.userId ?? (account.loginRequired ? nil : "local"))
             // 报告问题时写片库、继续观看的数量
             FeedbackCenter.shared.model = model
             // 编辑推荐预告片的后台下载：一启动就接上（上次没下完的接着下，App 不在时下完的这时交回来）

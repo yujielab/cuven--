@@ -13,7 +13,8 @@ export default ({ read, code, cut, ok, swift }) => {
   ok(/if tapped \|\| !inPiP \{ PlayerLoadingOverlay\.shared\.show/.test(cut(pl, 'private func begin(')) && /begin\(req, tapped: true\)/.test(cut(pl, 'func play(_ req: PlayRequest, model: AppModel)')),
     '画中画里自己接下一集不盖加载画面；人点的照盖');
   ok(/model\.appBecameActive\(\)/.test(code('Cuven/App/CuvenApp.swift')), '回到前台：隔了一阵就重取片库');
-  ok(/season: max\(1, current\.season \?\? 1\)/.test(web) && /max\(1, model\.series\.first \{ \$0\.path == sp \}\?\.season \?\? 1\)/.test(panel), '没写第几季的剧：按第 1 季取集名，不是特别篇');
+  ok(/model\.episodeInfo\(path/.test(web) && /model\.episodeInfo\(sp\)/.test(panel) && /let n = mine \? s\?\.season \?\? 1 : max\(1, s\?\.season \?\? 1\)/.test(cut(code('Cuven/External/ExternalStore.swift'), 'func episodeInfo(_ seriesPath: String, tmdb:')),
+    '没写第几季的剧：按第 1 季取集名，不是特别篇');
 
   const model = `
 struct WatchEntry: Equatable {
@@ -32,14 +33,14 @@ ${cut(st, 'enum LibMoves {')}
 ${cut(st, 'struct LibraryNow {')}
 ${cut(read('Cuven/Core/FileName.swift'), 'enum AutoTag {')}
 @MainActor ${plain(cut(st, 'final class PlaybackStore {'))
-    .replace(/func cloudDoc\(\)[^\n]*\n[^\n]*\n\s*\}/, '').replace(cut(st, 'func applyCloud('), '')
+    .replace(cut(st, 'func cloudDoc() -> ProgressDoc'), '').replace(cut(st, 'func applyCloud(_ doc: ProgressDoc)'), '')
     .replace(/extension Encodable/, '')
-    .replace(cut(st, 'private func persist('), 'private func persist(fromCloud: Bool = false) { CloudSync.shared.touch(.progress) }')
+    .replace(cut(st, 'private func persist('), 'private func persist(upload: Bool = true) { if upload { CloudSync.shared.touch(.progress) } }')
     .replace(/if let data = UserDefaults[\s\S]*?\n        \}\n        if let d = UserDefaults[\s\S]*?\n        \}/, '')
     .replace(cut(st, 'private func saveRemoved() {'), 'private func saveRemoved() {}')}
 `;
   const nextUp = cut(web, 'fileprivate static func nextUp(').replace('fileprivate ', '');
-  swift.push([null, `
+  swift.push(['Cuven/External/ExternalModels.swift', `
     let S = "/ram/剧.S01", t0 = Date(timeIntervalSince1970: 1_780_000_000)
     func ep(_ n: Int, _ pos: Double, _ dur: Double = 2700, at: Double) -> WatchEntry {
         WatchEntry(path: "\\(S)/E\\(n).mkv", subtitle: "第 \\(n) 集", position: pos, duration: dur, updated: t0.addingTimeInterval(at), seriesPath: S, episode: n)
@@ -176,6 +177,8 @@ ${cut(wl, 'func relink(videos: [Video]')}
 }
 @MainActor final class AppModel {
     var videos: [Video] = [], series: [Series] = [], libMoves: [String: String] = [:], after: (AppModel) -> Void = { _ in }
+    var ownVideos: [Video] { videos }
+    var ownSeries: [Series] { series }
     func refreshLibrary() async { after(self) }
     func refreshSeries() async {}
     func twin(_ p: String) -> String? { nil }
@@ -231,6 +234,7 @@ struct AV { var t: Double, d: Double, rate: Float = 0; init(_ t: Double, _ d: Do
 @MainActor final class WatchParty { static let shared = WatchParty(); var staysAtEnd = false }
 @MainActor final class VC { func dismiss(animated: Bool) {} }
 @MainActor final class Usage { func flush(_ i: Item?) {} }
+@MainActor final class ExternalPlayback { static let shared = ExternalPlayback(); func progress(_ path: String, position: Double, paused: Bool) {}; func finished(_ path: String, position: Double) {} }
 static func plog(_ s: String) {}
 @MainActor final class Player {
     var current: PlayRequest?, player: AV?, model: Model? = Model(), savedAt: (path: String, position: Double)?, autoplayNext = false, begun: String?

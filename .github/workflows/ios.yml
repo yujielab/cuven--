@@ -1,7 +1,7 @@
 # Cuven 原生 iOS App（ios/，SwiftUI）→ IPA
 #
 # 只有 macOS 上的 Xcode 能编 iOS：这里用 GitHub 的 macOS 构建机。
-#   · ios/ 或本文件有改动、推到 main / claude/** / cuven/** 时自动编；也可以在 Actions 页手动点 Run workflow。
+#   · ios/、audio-tx/tx.c 或本文件有改动、推到 main / claude/** / cuven/** 时自动编；也可以在 Actions 页手动点 Run workflow。
 #   · 用 Xcode 27（runs-on: xcode-27）：iPhone Duo 的系统行为要 iOS 27.1 SDK。
 #   · 产物是未签名 IPA（Cuven-unsigned.ipa）：用 AltStore / SideStore / Sideloadly（自己的 Apple ID 重签）
 #     或 TrollStore 装到手机上。每次运行都挂在该次运行的 Artifacts 里；main 上的构建另外发布到
@@ -11,7 +11,8 @@ name: iOS App
 on:
   push:
     branches: [main, 'claude/**', 'cuven/**']
-    paths: ['ios/**', '.github/workflows/ios.yml']
+    # audio-tx/tx.c：App 里的音频转码（ios/Vendor/CuvenTx）也是拿它编的
+    paths: ['ios/**', 'audio-tx/tx.c', '.github/workflows/ios.yml']
   workflow_dispatch:
 
 permissions:
@@ -69,6 +70,26 @@ jobs:
           sudo xcodebuild -downloadComponent MetalToolchain
           wait_ready
 
+      # 本机音频转码（DTS、TrueHD… → AC-3）用的库：audio-tx/tx.c + 精简的 FFmpeg，从源码编。脚本和 tx.c 没改就用存着的
+      - name: 本机音频转码的库（缓存）
+        uses: actions/cache@v4
+        with:
+          path: ios/Vendor/CuvenTx/build
+          key: cuventx-${{ hashFiles('ios/Vendor/CuvenTx/build.sh', 'ios/Vendor/CuvenTx/include/**', 'audio-tx/tx.c') }}
+
+      # 编不成也照样出 IPA，只是这一版放不了那几种声音：原因打在这一步里。编成了才设 CUVENTX，工程才会去链接它（ios/project.yml）
+      - name: 本机音频转码的库（没有就编）
+        timeout-minutes: 10
+        continue-on-error: true
+        env:
+          CUVENTX_SLICES: iphoneos
+        run: |
+          if bash ios/Vendor/CuvenTx/build.sh && [ -d ios/Vendor/CuvenTx/build/CuvenTx.xcframework ]; then
+            echo "CUVENTX=YES" >> "$GITHUB_ENV"
+          else
+            echo "::warning title=本机音频转码::库没编成，这一版不能在手机上转 DTS、TrueHD 这些声音，原因见这一步的输出"
+          fi
+
       - name: 生成工程（XcodeGen）
         run: |
           HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install xcodegen
@@ -90,6 +111,25 @@ jobs:
             }
           grep -E "warning:" "$RUNNER_TEMP/build.log" | sort -u | head -80 || true
           tail -5 "$RUNNER_TEMP/build.log"
+
+      # 加固（防分析，见 README「加固」）：归档出来的主程序再剥一遍符号（工程里 Release 已设剥离，这里是兜底、
+      # 并打印剥了多少、后端主机名有没有漏在二进制里）。一定在 ad-hoc 签名之前做——签名封的是剥过的二进制。
+      - name: 加固（剥离主程序符号）
+        run: |
+          APP="$RUNNER_TEMP/Cuven.xcarchive/Products/Applications/Cuven.app"
+          test -d "$APP"
+          EXE="$APP/Cuven"
+          before=$(nm "$EXE" 2>/dev/null | wc -l | tr -d ' ')
+          xcrun strip -rSx "$EXE" || echo "::warning title=加固::strip 没成（不拦），靠工程里的 Release 剥离设置"
+          after=$(nm "$EXE" 2>/dev/null | wc -l | tr -d ' ')
+          echo "主程序符号数 $before → $after"
+          # 后端主机名应已随字符串混淆（Obfuscation.swift）消失。只报，不拦
+          leak=$(strings -a "$EXE" | grep -oE "(security|watch|probe|feedback|pass|tj)\.cuven\.us|stream\.cuven\.online" | sort -u || true)
+          if [ -n "$leak" ]; then
+            echo "::warning title=加固::二进制里还能看到后端主机名，混淆可能漏了：$(echo "$leak" | paste -sd, -)"
+          else
+            echo "后端主机名未在二进制中明文出现 ✓"
+          fi
 
       - name: 打包 IPA
         run: |

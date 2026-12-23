@@ -531,6 +531,10 @@ struct HLSVideoInfo: Decodable, Sendable {
     private enum Keys: String, CodingKey { case codecs, range, width, height, dolbyVision }
     private enum DVKeys: String, CodingKey { case profile }
 
+    init(codecs: String?, range: String?, width: Int?, height: Int?, dvProfile: Int?) {
+        self.codecs = codecs; self.range = range; self.width = width; self.height = height; self.dvProfile = dvProfile
+    }
+
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
         codecs = c.str(.codecs)

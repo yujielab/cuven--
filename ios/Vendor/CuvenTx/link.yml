@@ -1,0 +1,6 @@
+# 只在 CUVENTX=YES 时并进 ios/project.yml（那边的 include）：App 链接 build.sh 编出来的库。静态库编进可执行文件里，不用嵌进包
+targets:
+  Cuven:
+    dependencies:
+      - framework: Vendor/CuvenTx/build/CuvenTx.xcframework
+        embed: false
