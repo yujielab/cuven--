@@ -621,7 +621,7 @@ final class ExternalStore {
                                       item: ids.first, source: ids.count > 1 ? ids[1] : nil)
         let stream = try await media(s) { try await $0.stream(f) }
         // 从翻库、搜索那里直接放的：收进清单，「继续观看」才有它
-        if known == nil, model?.playback.entries[path]?.seriesPath == nil { adopt(path) }
+        if known == nil, !isPart(path), model?.playback.entries[path]?.seriesPath == nil { adopt(path) }
         return Opened(http: http(s), file: f, stream: stream, client: client(s))
     }
 

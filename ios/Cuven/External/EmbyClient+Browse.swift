@@ -336,7 +336,7 @@ extension EmbyClient {
 
     private static let light = "ProviderIds,Genres,OriginalTitle,DateCreated,DateLastMediaAdded,Path"
         + ",ProductionYear,PremiereDate,CommunityRating,Container,Width,Height"          // 这一行 Emby 要点名才给，Jellyfin 的几个本来就给
-    private static let whole = light + ",Overview,People,MediaSources,AlternateMediaSources,UserDataLastPlayedDate"
+    private static let whole = light + ",Overview,People,MediaSources,AlternateMediaSources,UserDataLastPlayedDate,PartCount"
 
     private static func within(_ root: String?) -> [(String, String)] { root.map { [("ParentId", $0)] } ?? [] }
 
@@ -398,7 +398,9 @@ extension EmbyClient {
     // MARK: 电影
 
     private func movie(_ i: EmbyItem, _ full: Bool) -> ExternalMovie? {
-        let (title, year) = EmbyNaming.title(i.name ?? EmbyNaming.stem(i.path), year: i.year ?? Self.year(i.premiere) ?? EmbyNaming.year(in: i.path))
+        // 分成几个文件的：片名后面带着「- cd1」
+        let parts = i.parts.flatMap { $0 > 1 ? $0 : nil }, name = i.name ?? EmbyNaming.stem(i.path)
+        let (title, year) = EmbyNaming.title(parts == nil ? name : ExternalParts.title(name), year: i.year ?? Self.year(i.premiere) ?? EmbyNaming.year(in: i.path))
         guard !i.isVirtual, !title.isEmpty else { return nil }
         var out = ExternalMovie(key: i.id, title: title, original: i.original == title ? nil : i.original, year: year, tmdb: Self.tmdb(i), imdb: Self.imdb(i),
                                 rating: Self.rating(i), runtime: Self.minutes(i.ticks), genres: i.genres.isEmpty ? nil : i.genres,
@@ -423,6 +425,7 @@ extension EmbyClient {
         out.director = i.people.first { $0.type == "Director" }?.name
         out.people = people(i, 12)
         out.state = i.state
+        out.parts = parts
         // Jellyfin 10.8 上不当头的那个版本只说得出它自己：别的几份还有没有，不知道
         if i.type == "Video" { out.brief = true }
         return out

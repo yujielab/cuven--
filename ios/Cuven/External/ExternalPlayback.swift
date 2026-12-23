@@ -163,6 +163,9 @@ final class ExternalPlayback {
         return s
     }
 
+    /// 正在放的这一份是怎么打开的（补问片头、章节时要；ExternalParts）
+    func opened(_ path: String) -> ExternalStore.Opened? { sessions.filter { $0.path == path }.max { $0.used < $1.used }?.opened }
+
     // MARK: 收拾
 
     /// 播放器关了

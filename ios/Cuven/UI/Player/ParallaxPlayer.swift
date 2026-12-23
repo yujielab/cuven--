@@ -1148,6 +1148,14 @@ struct ParallaxMovieScreen: View {
                 VStack(spacing: 0) {
                     if chrome { topBar.floatingShadow(shadowShift) }
                     Spacer(minLength: 8)
+                    // 「跳过片头」「下一集」：控件收起时也在，在字幕上面
+                    if PlayerSkip.shared.kind != nil {
+                        PlayerSkipButton()
+                            .floatingShadow(shadowShift)
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                            .padding(.bottom, 10)
+                            .transition(.opacity)
+                    }
                     if let s = model.subtitle { subtitle(s, width: proxy.size.width) }
                     // 提示在最下面（字幕下面、控件上面），不盖画面（用户要求「提示应该出现在下方不遮挡内容」）
                     if comfortHint {
@@ -1167,6 +1175,7 @@ struct ParallaxMovieScreen: View {
                 .offset(frozenFront ?? front)
                 .animation(.linear(duration: 0.12), value: tracker.offset)
                 .animation(.easeInOut(duration: 0.2), value: chrome)
+                .animation(.easeInOut(duration: 0.25), value: PlayerSkip.shared.kind)
                 .animation(.easeInOut(duration: 0.2), value: tracker.status)
             }
             // iPad 接键盘：系统播放器那一层这时放开了播放器，它自带的空格、← → 不管用了，这里补上（控件收起时也能按）

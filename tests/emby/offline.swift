@@ -98,6 +98,9 @@ enum Offline {
         lists()
         await fragments()
         await reports()
+        marks()
+        await timeline()
+        await discs()
         await errors()
         print("offline: \(passed) passed, \(failed) failed")
     }
@@ -1627,6 +1630,95 @@ enum Offline {
         f.forget()
         await out.report(.started, stream: stream, position: 0, paused: false)
         ok(f.asks.isEmpty, "没登录就不报")
+    }
+
+    // MARK: 片头、片尾、章节，分成几个文件的影片（播放器那一块：EmbyClient+Chapters）
+
+    private static func marks() {
+        typealias C = ExternalChapter
+        func intro(_ a: Double, _ b: Double) -> [C] { [C(kind: .introStart, start: a), C(kind: .introEnd, start: b)] }
+        let m = ExternalMarks(intro(30, 95) + [C(kind: .credits, start: 2500)], duration: 2700)
+        let want: [(Double, ExternalMarks.Prompt?)] = [(0, nil), (29.9, nil), (29.97, .intro(95)), (30, .intro(95)), (60, .intro(95)), (92.9, .intro(95)), (93, nil), (95, nil), (2499, nil),
+                                                       (2500, .credits), (2697, .credits), (2698.5, nil), (.nan, nil)]
+        for (t, p) in want { same(m.prompt(at: t), p, "放到 \(t) 秒") }
+        same(m.edges, [30, 93, 2500, 2698], "要重新看一眼的几处")
+        // 离谱的当没有
+        let bad: [(String, [C])] = [("只有起点", [C(kind: .introStart, start: 30)]), ("只有终点", [C(kind: .introEnd, start: 95)]), ("终点在起点前", intro(95, 30)), ("长得不像话", intro(10, 400)),
+                                    ("短得没必要跳", intro(10, 13)), ("比片子还长", intro(2650, 2900)), ("不是数", intro(.nan, 90)), ("负的", intro(-5, 60)), ("片尾从头开始", [C(kind: .credits, start: 0)]),
+                                    ("片尾在前半部", [C(kind: .credits, start: 900)]), ("片尾只剩一眨眼", [C(kind: .credits, start: 2698)]), ("片尾在片子外面", [C(kind: .credits, start: 9000)]), ("什么都没有", [])]
+        for (n, l) in bad { let x = ExternalMarks(l, duration: 2700); ok(x.intros.isEmpty && x.credits == nil && x.edges.isEmpty, n, x) }
+        same(ExternalMarks(intro(0, 60), duration: 2700).prompt(at: 0), .intro(60), "一开头就是片头")
+        same(ExternalMarks([C(kind: .introStart, start: 5)] + intro(30, 95), duration: 2700).intros, [30...95], "两个起点：配近的那个")
+        same(ExternalMarks(intro(30, 95) + intro(1300, 1360), duration: 2700).intros.count, 2, "两段片头（两集拼在一起的）")
+        for d in [0, .nan, .infinity, -1] { ok(ExternalMarks(intro(30, 95), duration: d).edges.isEmpty, "不知道片长 \(d)") }
+        // 章节
+        func ch(_ l: [(Double, String?)], _ d: Double = 2700) -> ExternalMarks { ExternalMarks(l.map { C(kind: .chapter, start: $0.0, name: $0.1) }, duration: d) }
+        let c = ch([(600, "决战"), (0, "Chapter 01"), (300, " "), (900, "第 4 章"), (1200, "00:20:00.000"), (1500, "1917"), (1500.2, "重的"), (9999, "片外")])
+        same(c.chapters.map(\.start), [0, 300, 600, 900, 1200, 1500], "章节按先后，重的、片外的不要")
+        same(c.chapters.map(\.name), [nil, nil, "决战", nil, nil, nil], "编号、时刻不是名字")
+        same([-1, 0, 299, 300, 5000].map { c.chapter(at: $0) }, [nil, 0, 0, 1, 5], "正在放第几章")
+        ok(ch([(0, "全片")]).chapters.isEmpty, "只有一章：不列")
+        same(ExternalMarks(intro(30, 95) + [C(kind: .chapter, start: 0, name: "甲"), C(kind: .chapter, start: 95, name: "乙")], duration: 2700).chapters.count, 2, "片头片尾不混进章节")
+    }
+
+    private static func timeline() async {
+        func at(_ s: Double, _ marker: String? = nil, _ name: String? = nil) -> JSON { ["StartPositionTicks": Int64(s * 10_000_000), "MarkerType": marker ?? "Chapter", "Name": name ?? ""] }
+        // 4.7、4.8：写在条目上，给的先后是乱的
+        var item: JSON = ["Id": "85", "Path": "/m/a.720p.mkv", "Chapters": [at(0), at(180), at(30, "IntroStart"), at(95, "IntroEnd"), at(650, "CreditsStart")],
+                          "MediaSources": [["Id": "s4k", "Path": "/m/a.2160p.mkv"], ["Id": "s720", "Path": "/m/a.720p.mkv"]]]
+        let f = Fake { _ in Fake.Reply(item) }, c = client(.emby, f)
+        let l = (try? await c.chapters(of: "85", source: "s720")) ?? []
+        same(l.map(\.start), [0, 30, 95, 180, 650], "条目上的章节，排好先后")
+        same(l.map(\.kind), [.chapter, .introStart, .introEnd, .chapter, .credits], "哪个是片头片尾")
+        ok(f.asks.count == 1 && f.asks[0].line == "GET /emby/Users/USER/Items/85" && f.asks[0]["Fields"].contains("Chapters"), "只问一次", f.asks.map(\.line))
+        same((try? await c.chapters(of: "85", source: "s4k"))?.count, 0, "放的是别的版本：条目上的不是它的")
+        item["MediaSources"] = [["Id": "s4k", "ItemId": "84", "Chapters": [at(7)]], ["Id": "s720", "ItemId": "85"]]
+        same((try? await c.chapters(of: "85", source: "s4k"))?.map(\.start), [7], "写在那一份上的先用")
+        same((try? await c.chapters(of: "85", source: "s720"))?.count, 5, "条目自己那一份")
+        // Jellyfin：说有才去问片头片尾
+        let has = Box(true), status = Box(200)
+        let j = Fake { a in
+            guard a.line.hasPrefix("GET /MediaSegments/") else { return Fake.Reply(["Id": "j1", "Chapters": [["StartPositionTicks": 0, "Name": "甲"]], "MediaSources": [["Id": "j1", "HasSegments": has.value]]]) }
+            return Fake.Reply(["Items": [["Type": "Outro", "StartTicks": 6_500_000_000, "EndTicks": 7_000_000_000], ["Type": "Intro", "StartTicks": 300_000_000, "EndTicks": 950_000_000],
+                                         ["Type": "Recap", "StartTicks": 0, "EndTicks": 300_000_000], ["Type": "Intro", "StartTicks": 5]]], status.value)
+        }
+        let k = client(.jellyfin, j)
+        same((try? await k.chapters(of: "j1", source: "j1"))?.map(\.kind), [.chapter, .introStart, .introEnd, .credits], "Jellyfin 的片头片尾")
+        same(j.asks.map(\.line), ["GET /Items/j1", "GET /MediaSegments/j1"], "两条都问")
+        status.value = 500
+        same((try? await k.chapters(of: "j1", source: "j1"))?.map(\.kind), [.chapter], "片头片尾没问成：章节照样有")
+        has.value = false; j.forget()
+        _ = try? await k.chapters(of: "j1", source: "j1")
+        same(j.asks.count, 1, "没有片头片尾：不多问（10.10 以前没有这个接口）")
+        same(await trap { try await client(.emby, Fake { _ in nil }).chapters(of: "1", source: nil) }, "not found", "问不到")
+    }
+
+    private static func discs() async {
+        func one(_ id: String, _ n: Int, _ s: Double) -> JSON { ["Id": id, "Name": "Ben-Hur (1959)-part\(n)", "Type": id == "87" ? "Movie" : "Video", "RunTimeTicks": Int64(s * 10_000_000),
+                                                                   "MediaSources": [["Id": "m\(id)", "ItemId": id, "Container": "mkv", "Path": "/m/Ben-Hur (1959)-part\(n).mkv", "Size": 5_000_000]]] }
+        // 4.8：打头的是第二段
+        let f = Fake { a in a.line.hasSuffix("/AdditionalParts") ? page([one("99", 10, 16), one("89", 1, 12)]) : Fake.Reply(one("87", 2, 14)) }
+        let l = (try? await client(.emby, f).parts(of: "87")) ?? []
+        same(l.map(\.file.key), ["89", "87", "99"], "照文件名排：1、2、10")
+        same(l.map(\.length), [12, 14, 16], "各有多长")
+        ok(l.first?.file.name == "Ben-Hur (1959)-part1.mkv" && l.first?.file.source == "m89", "是哪个文件", l.first ?? "")
+        same(Set(f.asks.map(\.line)), ["GET /emby/Videos/87/AdditionalParts", "GET /emby/Users/USER/Items/87"], "问了哪两条")
+        same(await trap { try await client(.emby, Fake { _ in Fake.Reply(["error": "x"]) }).parts(of: "87") }, "bad response", "回的不是一页")
+
+        let x = ExternalParts(film: "ext:a/87", [("ext:a/89", "1", 3000), ("ext:a/87", "2", 2000), ("ext:a/99", "3", nil)])
+        same(x.total, 8600, "一共多长；不知道的当一小时")
+        same(x.parts.map(\.before), [0, 3000, 5000], "前面有多长")
+        let at: [(Double, Int, Double)] = [(0, 0, 0), (2999, 0, 2999), (3000, 1, 0), (3600, 1, 600), (8000, 2, 3000), (99999, 2, 94999), (.nan, 0, 0), (-3, 0, 0)]
+        for (p, i, s) in at { let g = x.place(p); ok(g.index == i && g.at == s, "整部的第 \(p) 秒", g) }
+        for (a, b) in [("Kill Bill (2003) - cd1", "Kill Bill (2003)"), ("Ben-Hur (1959)-part2", "Ben-Hur (1959)"), ("Tora (Disc 1)", "Tora"), ("cd1", "cd1"), ("沙丘 第二部", "沙丘 第二部"), ("Dune", "Dune")] {
+            same(ExternalParts.title(a), b, "片名 \(a)")
+        }
+        // 分了段的才去掉
+        for (n, title) in [(2, "Kill Bill"), (1, "Kill Bill (2003) - cd1")] {
+            let g = Fake { _ in page([["Id": "5", "Type": "Movie", "Name": "Kill Bill (2003) - cd1", "PartCount": n, "MediaSources": [["Id": "s5", "ItemId": "5", "Path": "/m/k - cd1.mkv", "Container": "mkv"]]]]) }
+            let m = (try? await client(.emby, g).titles(["5"]))?.first?.movie
+            ok(m?.title == title && m?.parts == (n > 1 ? n : nil), "\(n) 段的片名", m ?? "")
+        }
     }
 
     // MARK: 出错
