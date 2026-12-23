@@ -387,6 +387,13 @@ final class ExternalShare {
         } catch { Perf.log("share: sign-in not renewed") }
     }
 
+    /// 人刚重新登录过这台服务器（ExternalStore.add）：不用等满一小时，上面有分享等着的马上换一次
+    func signedInAgain(_ id: String) {
+        relogged[id] = nil
+        guard sent?.contains(where: { $0.server == id && $0.relogin == true && !$0.isOver }) == true else { return }
+        Task { await relogin(id) }
+    }
+
     /// 移除了这台服务器、关掉了云端：上面的分享都停了，云端会把那个令牌登出，这边也登出一次兜底
     func forget(_ id: String) {
         sent?.removeAll { $0.server == id }

@@ -250,6 +250,7 @@ final class ExternalStore {
         switched(s)
         sync(s)
         pullStates(least: 0, only: s.id)
+        ExternalShare.shared.signedInAgain(s.id)
     }
 
     /// 改名字、改要收哪几个库
