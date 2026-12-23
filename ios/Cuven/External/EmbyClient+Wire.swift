@@ -269,6 +269,8 @@ struct EmbySource: Decodable {
     var streams: [EmbyTrack]
     var chapters: [EmbyChapter]
     var direct: String?, transcode: String?, canDirect: Bool
+    /// 去 path 那个网络地址取时要带的（键是小写的）
+    var required: [String: String]
 
     init(from d: Decoder) throws {
         let f = try EmbyFields(d)
@@ -283,6 +285,7 @@ struct EmbySource: Decodable {
         direct = f.text("DirectStreamUrl")
         // 有的反代把「能转码」改成不能，地址却留着：照它说的。没写这一项的看地址
         transcode = f.has("SupportsTranscoding") && !f.flag("SupportsTranscoding") ? nil : f.text("TranscodingUrl")
+        required = f.table("RequiredHttpHeaders")
         canDirect = f.flag("SupportsDirectPlay") || f.flag("SupportsDirectStream")
     }
 }
@@ -312,7 +315,7 @@ struct EmbyTrack: Decodable {
     /// 音频规格里带着「Atmos」「DTS:X」的几处拼在一起（小写）
     var sound: String
     var language: String?, title: String?, display: String?, path: String?
-    var isDefault: Bool, isForced: Bool, isExternal: Bool, isText: Bool
+    var isDefault: Bool, isForced: Bool, isExternal: Bool, isText: Bool, isHearing: Bool
 
     init(from d: Decoder) throws {
         let f = try EmbyFields(d)
@@ -322,5 +325,6 @@ struct EmbyTrack: Decodable {
         sound = ["Profile", "AudioSpatialFormat", "Title", "DisplayTitle"].compactMap { f.text($0) }.joined(separator: " ").lowercased()
         language = f.text("Language"); title = f.text("Title"); display = f.text("DisplayTitle"); path = f.text("Path")
         isDefault = f.flag("IsDefault"); isForced = f.flag("IsForced"); isExternal = f.flag("IsExternal"); isText = f.flag("IsTextSubtitleStream")
+        isHearing = f.flag("IsHearingImpaired")
     }
 }

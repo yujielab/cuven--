@@ -349,7 +349,7 @@ enum RemuxSubtitles {
     // MARK: 输出
 
     /// 这一段管哪些时刻
-    private static func window(_ index: RemuxIndex, _ k: Int) -> (Double, Double) {
+    static func window(_ index: RemuxIndex, _ k: Int) -> (Double, Double) {
         (k == 0 ? 0 : index.seconds(index.cuts[k * 3 + 2]), k + 1 < index.segmentCount ? index.seconds(index.cuts[k * 3 + 5]) : index.duration + 1)
     }
 

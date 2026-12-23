@@ -26,6 +26,7 @@ struct ExternalFilm: Sendable {
         let head = [UInt8](try await file.read(0..<16))
         // 一条能出声的音轨都没有：服务器能转码就请它转，不能就没有声音地放
         func hears(_ ok: Bool) async throws { if !ok, await stream.converts() { throw ExternalError.unsupported("sound") } }
+        let began = Date()
         async let subtitles = ExternalSubtitles.prepare(stream, files: files, inside: false, http: http)
         async let found = online?.lines(file, now: isMP4(head)) ?? []
         func segmented(_ film: ExternalReel.Film, _ x: RemuxIndex, _ beside: [ExternalReel.Sidecar], _ lines: [ExternalOnline.Line]) async throws -> ExternalFilm {
@@ -35,7 +36,7 @@ struct ExternalFilm: Sendable {
             let sidecars = ExternalSubtitles.add(lines, from: online, to: beside, inside: x.subs.filter { !$0.forced }.map(\.lang), x)
             let reel = ExternalReel(path: path, file: file, film: film, sidecars: sidecars, transcoding: transcoding,
                                     audioName: { ExternalTrackName.audio($0) },
-                                    subtitleName: { ExternalTrackName.subtitle($0.name, lang: $0.lang, forced: $0.forced) })
+                                    subtitleName: { ExternalTrackName.subtitle($0.name, lang: $0.lang, forced: $0.forced) }, chapters: stream.chapters)
             return ExternalFilm(reel: reel, entry: "master.m3u8", isHLS: true,
                                 video: Video(codecs: v.codecs, range: v.range, width: v.width, height: v.height, dvProfile: v.isDolbyVision ? v.dvProfile : nil))
         }
@@ -57,7 +58,7 @@ struct ExternalFilm: Sendable {
                 try decodes(mp4.needsAV1, mp4.dvProfile == 5)
                 try await hears(mp4.audioPlayable)
                 let inside = mp4.tracks.filter { ["sbtl", "subt", "clcp"].contains($0.kind) }.map { $0.lang ?? "und" }
-                let texts = await ExternalSubtitles.texts(ExternalSubtitles.add(await found, from: online, to: await subtitles, inside: inside), beside: mp4, http: http)
+                let texts = await ExternalSubtitles.texts(ExternalSubtitles.add(await found, from: online, to: await subtitles, inside: inside), beside: mp4, http: http, since: began)
                 if !texts.isEmpty { mp4 = try await RemuxMP4.inspect(file, texts: texts) }
                 let reel = ExternalReel(path: path, file: file, film: .file(mp4), sidecars: [], transcoding: false,
                                         audioName: { _ in "" }, subtitleName: { _ in "" })

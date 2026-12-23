@@ -4,7 +4,7 @@
 // 查的是：TS、AVI、WMV… 由引擎拆的那条路，登录（Basic、Digest）、口令不外泄、跳到网盘直链、传一半断掉、原文件和放出来的一帧不差、外挂字幕、拖动进度、服务器转码那条路的字幕。
 // 在 Mac 上跑时，每一样再用系统的播放器（AVPlayer）放一遍，另外多查自签证书、几种音轨、大文件读得慢时按不按得住：这些 Linux 上没有。
 // 各家服务器的目录、认名字、Emby / Jellyfin 的接口、MKV 和 MP4 的细节各有自己的测试。没有 swiftc 或 ffmpeg 就跳过。
-//   EXTERNAL_DIR：样片放哪儿（默认临时目录，跑完删掉），下次接着用；EXTERNAL_BIN：用编好的小程序，不重编；EXTERNAL_ONLY=engine：只查引擎那一段
+//   EXTERNAL_DIR：样片放哪儿（默认临时目录，跑完删掉），下次接着用；EXTERNAL_BIN：用编好的小程序，不重编；EXTERNAL_ONLY=engine / tracks / online：只查引擎、字幕音轨、在线字幕那一段
 //   CUVENTX_LIB：libCuvenTx.a 在哪个目录（ios/Vendor/CuvenTx/build.sh 编的，Mac 上 CUVENTX_SLICES=macosx），有就连本机转音轨一起查
 //   CUVENVX_LIB：libCuvenVx.a 在哪个目录（ios/Vendor/CuvenVx/build.sh，同上），有就连 TS、AVI、WMV… 一起查
 import crypto from 'node:crypto';
@@ -443,6 +443,145 @@ async function relay() {
   app.end(); s.closeAllConnections(); s.close();
 }
 
+// ── 字幕、音轨、章节、m3u8（取不到的字幕只问一次、忙的隔一会儿再来、.sup、换音轨、转发 .strm 指到的列表） ──
+async function tracks() {
+  const app = new App(), hits = [], busy = new Set(), delay = { 'slow.srt': 1500 };
+  let most = 0, now = 0;
+  const vtt = fs.readFileSync(at('en.srt')), key = crypto.randomBytes(16), iv = Buffer.alloc(16);
+  const s = http.createServer(async (q, r) => {
+    const u = new URL(q.url, 'http://x'), n = path.basename(u.pathname);
+    hits.push({ n, t: Date.now(), q: q.url, h: q.headers, host: 'a' });
+    const say = (c, b = '', h = {}) => { r.writeHead(c, h); r.end(b); };
+    if (/^(gone|deny|empty|busy|wait|slow|ok|m\d+)\b/.test(n)) {
+      if (busy.has(n)) ok(false, '一条字幕同时来了两个请求', n);
+      busy.add(n); most = Math.max(most, ++now);
+      await new Promise(f => setTimeout(f, delay[n] ?? 60));
+      busy.delete(n); now--;
+      if (n === 'gone.srt') return say(404);
+      if (n === 'deny.srt') return say(403);
+      if (n === 'empty.srt') return say(200);
+      if (n === 'busy.srt') return say(503);
+      if (n === 'wait.srt' && hits.filter(h => h.n === n).length === 1) return say(429, '', { 'Retry-After': '2' });
+      return say(200, vtt);
+    }
+    if (n === 'master.m3u8') return say(200, '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=5000000,CODECS="avc1.42c01f,ac-3"\nfm.m3u8\n');
+    // .strm 指到的：主列表两档，地址是相对的、要带签名；分段在别的主机上，加了密；密钥又是一个相对地址
+    if (n === 'live') return say(200, `#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=900000\nlow/list?sign=1&api_key=theirs\n#EXT-X-STREAM-INF:BANDWIDTH=5000000\n../list?sign=1&api_key=theirs\n`);
+    if (n === 'list') return u.searchParams.get('api_key') === 'theirs' ? say(200, fs.readFileSync(at('ts.m3u8'), 'utf8').replace(/^#EXTINF/m, `#EXT-X-KEY:METHOD=AES-128,URI="key.bin?k=1",IV=0x${iv.toString('hex')}\n$&`)
+      .replace(/^(ts\d+)\.ts$/gm, `http://localhost:${far.address().port}/cdn/$1.ts?t=9`)) : say(403);
+    if (n === 'plain.m3u8') return say(200, fs.readFileSync(at('ts.m3u8')));
+    if (n === 'key.bin') return say(200, key);
+    const f = at(n);
+    return fs.existsSync(f) ? say(200, fs.readFileSync(f)) : say(404);
+  });
+  const far = http.createServer((q, r) => {
+    const n = path.basename(new URL(q.url, 'http://x').pathname);
+    hits.push({ n, h: q.headers, q: q.url, host: 'b' });
+    const c = crypto.createCipheriv('aes-128-cbc', key, iv);
+    r.end(Buffer.concat([c.update(fs.readFileSync(at(n))), c.final()]));
+  });
+  await Promise.all([s, far].map(x => new Promise(r => x.listen(0, '127.0.0.1', r))));
+  const base = `http://127.0.0.1:${s.address().port}`, many = n => hits.filter(h => h.n === n).length, sleep = ms => new Promise(r => setTimeout(r, ms));
+  const sub = (n, lang = 'en') => ({ url: `${base}/${n}`, ext: n.split('.').pop(), lang }), dav = await new Dav({ 'a.mkv': at('film.mkv'), 'a.mp4': at('film.mp4') }, { auth: 'none' }).listen();
+  const list = async u => { const l = (await get(u)).text.split('\n').filter(x => x && x[0] !== '#'); return l.map(x => new URL(x, u).href); };
+  const said = async u => (await get(u)).text.includes('This is what they said');
+
+  // 本机换封装的、转发转码的：同一套
+  for (const [title, from] of [['换封装', { url: dav.address + '/a.mkv' }], ['转码', { transcode: base + '/master.m3u8' }]]) {
+    hits.length = 0;
+    const tag = `?${title.length}`, o = await app.ask('raw', { ...from, duration: 36, pauses: [0.3, 0.4, 0.5], subtitles: ['gone.srt', 'deny.srt', 'empty.srt', 'busy.srt', 'wait.srt', 'ok.srt'].map(n => ({ ...sub(n), url: `${base}/${n}${tag}` })) });
+    const m = media_((await get(o.url)).text).filter(x => /^x/.test(x.URI)), url = m.map(x => new URL(x.URI, o.url).href);
+    if (title === '转码') await get((await list((await list(o.url))[0]))[0]);
+    ok(m.length === 6, `${title}：六条都列`, m);
+    const segs = await Promise.all(url.map(list));
+    // 播放器一段接一段地来要，默认的那条已经先取着了
+    for (const i of [0, 1, 2]) for (let k = 0; k < 6; k++) await get(segs[i][k % segs[i].length]);
+    ok(['gone.srt', 'deny.srt', 'empty.srt'].every(n => many(n) === 1), `${title}：没有的、不给的、空的，只问一次`, [many('gone.srt'), many('deny.srt'), many('empty.srt')]);
+    for (let k = 0; k < 14; k++) { await get(segs[3][0]); await sleep(150); }
+    const b = hits.filter(h => h.n === 'busy.srt').map(h => h.t), gap = b.slice(1).map((t, i) => t - b[i]);
+    ok(b.length === 4 && gap[0] >= 300 && gap[1] >= 400 && gap[2] >= 500, `${title}：服务器忙，最多再要三次，一次比一次隔得久`, gap);
+    await get(segs[4][0]); await sleep(1200);
+    ok(!(await said(segs[4][0])) && many('wait.srt') === 1, `${title}：限流时照它说的等`, many('wait.srt'));
+    await sleep(1000);
+    ok(await said(segs[4][0]) && many('wait.srt') === 2, `${title}：到时候再要就有了`, many('wait.srt'));
+    ok((await Promise.all([0, 0, 0].map(() => said(segs[5][0])))).every(Boolean) && many('ok.srt') === 1, `${title}：几段一起来要，只取一次`, many('ok.srt'));
+  }
+
+  // MP4：默认的先取，一次两条，最多等四秒；没赶上的后面接着取，再打开就有
+  hits.length = 0; most = 0;
+  for (let i = 0; i < 9; i++) delay[`m${i}.srt`] = 1300;
+  let t0 = Date.now(), o = await app.ask('raw', { url: dav.address + '/a.mp4', subtitles: [...Array(8).keys()].map(i => sub(`m${i}.srt`, ['fr', 'en', 'zh-Hant', 'de', 'zh-Hans', 'it', 'es', 'ja'][i])) });
+  const spent = Date.now() - t0, probe = async u => JSON.parse((await sh('ffprobe', ['-v', 'error', '-show_streams', '-of', 'json', u])).out).streams.filter(x => x.codec_type === 'subtitle').length;
+  ok(hits.slice(0, 4).map(h => h.n).join() === 'm4.srt,m2.srt,m1.srt,m0.srt' && most === 2, 'MP4：默认的先取，再繁体、英文，一次两条', [hits.map(h => h.n), most]);
+  const first = await probe(o.url);
+  ok(spent < 5500 && first >= 4 && first < 8, 'MP4：最多等四秒', [spent, first]);
+  await sleep(2500);
+  o = await app.ask('raw', { url: dav.address + '/a.mp4', subtitles: [...Array(8).keys()].map(i => sub(`m${i}.srt`, ['fr', 'en', 'zh-Hant', 'de', 'zh-Hans', 'it', 'es', 'ja'][i])) });
+  ok(await probe(o.url) === 8 && hits.length === 8, 'MP4：后面接着取，再打开就全了，不重复要', [await probe(o.url), hits.length]);
+  hits.length = 0;
+  o = await app.ask('raw', { url: dav.address + '/a.mp4', subtitles: ['busy.srt', 'gone.srt', 'ok.srt', 'm8.srt'].map((n, i) => ({ ...sub(n, ['zh-Hans', 'zh-Hant', 'en', 'fr'][i]), url: `${base}/${n}?mp4` })) });
+  ok(!o.error && many('busy.srt') === 1 && hits.length <= 3, 'MP4：服务器忙就不再往下要，也不重试', hits.map(h => h.n));
+
+  // 图形字幕的外挂：要哪一段认哪一段
+  if (VX) {
+    hits.length = 0;
+    for (const from of [{ url: dav.address + '/a.mkv' }, { transcode: base + '/master.m3u8' }]) {
+      o = await app.ask('raw', { ...from, duration: 36, subtitles: [{ url: `${base}/own.sup?${from.url ? 1 : 2}`, ext: 'sup', lang: 'zh-Hans' }] });
+      const m = media_((await get(o.url)).text).filter(x => /^x/.test(x.URI));
+      ok(m.length === 1 && !hits.some(h => h.n === 'own.sup' && h.q.endsWith(from.url ? '1' : '2')), '.sup：列出来，没人选就不取', m);
+      if (from.transcode) await get((await list((await list(o.url))[0]))[0]);
+      const c = await cues(new URL(m[0].URI, o.url).href), want = SCREENS.map(([a, b]) => [a, b]);
+      ok(want.every(([a, b]) => c.cues.some(x => Math.abs(x[0] - a) < 0.05 && Math.abs(x[1] - b) < 0.05 && (MAC || /zh-Hans/.test(x[2])))), '.sup：每一屏都认出来，时间对', c.cues);
+    }
+    ok(many('own.sup') === 2, '.sup：整份只取一次', many('own.sup'));
+  }
+
+  // 章节
+  const chapters = [{ start: 0, name: 'One "x"' }, { start: 3, kind: 'introStart' }, { start: 12.5 }, { start: 30, name: '尾声' }];
+  for (const from of [{ url: dav.address + '/a.mkv' }, { transcode: base + '/master.m3u8' }, { url: base + '/plain.m3u8', list: true }]) {
+    o = await app.ask('raw', { ...from, duration: 36, chapters });
+    const l = /^#EXT-X-SESSION-DATA:DATA-ID="com\.apple\.hls\.chapters",URI="([^"]+)"$/m.exec((await get(o.url)).text), j = l && await get(new URL(l[1], o.url));
+    const c = j && JSON.parse(j.text);
+    ok(j?.type === 'application/json' && c.length === 3 && c.map(x => x['start-time']).join() === '0,12.5,30' && Math.abs(c[2].duration - 6) < 0.2 && c[0].titles[0].title === 'One "x"' && c[1].titles[0].title === '第 2 章', '章节写进主列表，片头的标记不算', c);
+  }
+
+  // 转码：文件里的几条音轨都列上；选了别的，告诉外面，换一份从新的地址接上，取好的字幕不重新取
+  hits.length = 0;
+  const sounds = [{ index: 1, lang: 'en', name: 'TrueHD 7.1', channels: 8 }, { index: 2, lang: 'zh', channels: 6 }, { index: 4, lang: 'en', name: 'TrueHD 7.1', channels: 2 }];
+  o = await app.ask('raw', { transcode: base + '/master.m3u8?AudioStreamIndex=2', duration: 36, sounds, subtitles: [{ ...sub('ok.srt'), url: base + '/ok.srt?sound' }] });
+  const voices = async u => [...(await get(u)).text.matchAll(/^#EXT-X-MEDIA:TYPE=AUDIO.*$/gm)].map(([l]) => [/NAME="([^"]*)"/.exec(l)[1], /DEFAULT=(\w+)/.exec(l)[1], /URI="([^"]*)"/.exec(l)?.[1] ?? '-'].join(' '));
+  ok((await voices(o.url)).join() === 'TrueHD 7.1 NO y1.m3u8,中文 · 5.1 YES -,TrueHD 7.1 (2) NO y4.m3u8' && /,AUDIO="aud"/.test((await get(o.url)).text), '几条音轨都列，正在放的那条在画面里', await voices(o.url));
+  await get((await list((await list(o.url))[0]))[0]);
+  const wait = get(new URL('y4.m3u8', o.url));
+  await sleep(300);
+  ok((await app.ask('picked')).picked.join() === '4', '选了别的：告诉外面是哪一条', await app.ask('picked'));
+  const text = (await list(new URL('x0.m3u8', o.url).href))[0];
+  ok(await said(text), '换之前字幕有');
+  const next = await app.ask('choose', { token: o.token, transcode: base + '/master.m3u8?StartTimeTicks=100000000&AudioStreamIndex=4' });
+  ok((await wait).code === 404 && (await voices(next.url)).map(v => v.split(' ').at(-2)).join() === 'NO,NO,YES', '换好了：正在放的是新的那条，旧的不再等', await voices(next.url));
+  await get((await list((await list(next.url))[0]))[0]);
+  ok(await said((await list(new URL('x0.m3u8', next.url).href))[0]) && many('ok.srt') === 1, '换了以后字幕还在，不重新取', many('ok.srt'));
+  ok(hits.some(h => /StartTimeTicks=100000000/.test(h.q)), '从现在的位置转起');
+  o = await app.ask('raw', { transcode: base + '/master.m3u8?AudioStreamIndex=2', duration: 36, sounds });
+  await app.ask('drop', { token: o.token, sound: 4 });
+  ok((await voices(o.url)).length === 2 && (await get(new URL('y4.m3u8', o.url))).code === 404, '服务器给不了的那条不再列');
+  o = await app.ask('raw', { transcode: base + '/master.m3u8?AudioStreamIndex=1', duration: 36, sounds: sounds.slice(0, 1) });
+  ok(!/TYPE=AUDIO/.test((await get(o.url)).text), '只有一条音轨的照原来的');
+
+  // .strm 指到 m3u8 的：自适应、相对地址、别的主机、加密的都放得完；口令不跟到别的主机去
+  hits.length = 0;
+  o = await app.ask('raw', { url: base + '/p/live', list: true, duration: 36, headers: { Referer: 'https://ref.example/', Cookie: 'c=1' } });
+  const master = (await get(o.url)).text, p = await packets(o.url);
+  ok(o.how === 'list' && master.match(/STREAM-INF/g).length === 2 && !/https?:/.test(master), 'm3u8：几档都留着，都经本机', master);
+  ok(p.n.length >= 2 && p.n[0] > 800 && !/40\d|Error|Invalid/.test(p.err), 'm3u8：加密的分段在别的主机上，也放得完', p.n.concat(p.err.slice(0, 300)));
+  ok(hits.length > 8 && hits.every(h => h.h.referer === 'https://ref.example/') && hits.filter(h => h.host === 'a').every(h => h.h.cookie === 'c=1') && hits.filter(h => h.host === 'b').length > 5 && hits.filter(h => h.host === 'b').every(h => !h.h.cookie), 'm3u8：要的头都带，Cookie 不给别的主机', hits.slice(0, 3));
+  ok((await get(new URL('o0/secret', o.url))).code === 404 && (await get(new URL('h/other', o.url))).code === 404, 'm3u8：没写过的地址不转');
+  o = await app.ask('raw', { url: base + '/plain.m3u8', list: true, duration: 36, subtitles: [sub('zh.srt', 'zh-Hans')] });
+  const l = media_((await get(o.url)).text), c = await (async () => { await packets(o.url); return cues(new URL(l[0].URI, o.url).href); })();
+  ok(l.length === 1 && near(c.cues, LINES) && Math.abs(c.clock - 900_000) <= 9000, 'm3u8：只有一层列表的，外挂字幕照样有，时间跟着画面', [l, c.clock, c.cues.slice(0, 2)]);
+  app.end(); dav.close(); for (const x of [s, far]) { x.closeAllConnections(); x.close(); }
+}
+
 // ── 本机转成 AC-3 的音轨：声音和原文件对得上，段和段接得严 ───────
 async function sound() {
   const app = new App(), dav = await new Dav({ '电影/Dunkirk (2017)/Dunkirk.2017.1080p.DTS.mkv': at('sound.mkv') }).listen(), t = '本机转音轨', RATE = 48000;
@@ -818,12 +957,14 @@ async function online() {
   s.close(); d2.close(); app.end(); dav.close();
 }
 
+if (process.env.EXTERNAL_ONLY === 'tracks') { await tracks(); finish(); }
 if (process.env.EXTERNAL_ONLY === 'online') { await online(); finish(); }
 if (process.env.EXTERNAL_ONLY === 'refused') { await refused(); finish(); }
 if (process.env.EXTERNAL_ONLY !== 'engine') {
   await Promise.all([basic(), digest(), redirect()]);
   await Promise.all([rough(), odd(), post(), relay(), online(), refused()]);
   await kept();
+  await tracks();
   if (LIB) await sound();
 }
 if (VX) await engine();

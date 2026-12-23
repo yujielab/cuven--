@@ -64,6 +64,26 @@ enum RemuxPlaylist {
         }
     }
 
+    /// 服务器转码时列出来的一条音轨。uri 是 nil：就在画面的分段里
+    struct Sound: Sendable {
+        var uri: String?
+        var lang: String
+        var name: String
+        var channels: Int?
+        var isDefault: Bool
+    }
+
+    static func media(_ sounds: [Sound]) -> [String] {
+        var names = Set<String>()
+        return sounds.map { s in
+            var at = ["TYPE=AUDIO", "GROUP-ID=\"aud\"", "LANGUAGE=\"\(attribute(s.lang))\"", "NAME=\"\(attribute(unique(s.name, &names)))\"",
+                      "DEFAULT=\(s.isDefault ? "YES" : "NO")", "AUTOSELECT=YES"]
+            if let c = s.channels, c > 0 { at.append("CHANNELS=\"\(c)\"") }
+            if let u = s.uri { at.append("URI=\"\(attribute(u))\"") }
+            return "#EXT-X-MEDIA:" + at.joined(separator: ",")
+        }
+    }
+
     /// 默认放哪条音轨：复用在视频分段里的那条；没有的（一条能直通的都没有，或者引擎拆的片子）从单独出的里头挑
     static func defaultAudio(_ index: RemuxIndex, transcoding: Bool) -> Int? {
         if let m = index.muxed { return m }

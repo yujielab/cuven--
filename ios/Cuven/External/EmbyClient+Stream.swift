@@ -24,6 +24,11 @@ extension EmbyClient {
         if Task.isCancelled { throw ExternalError.cancelled }
 
         let container = EmbyNaming.container(s), own = s.item ?? item, source = s.id ?? wanted
+        if var list = listed(s, own, p.session) {
+            list.entry = key.first
+            if can { list.convert = ExternalConversion { try await conversion(item, source) } }
+            return list
+        }
         var url: URL?, converted: URL?
         // 光盘的文件夹、镜像没有一份能直接放的影片。管理员不让直接取的（限了码率）照它说的办
         if !s.isDisc, s.canDirect { url = join(s.direct) ?? original(own, source, container) } else {
@@ -44,7 +49,7 @@ extension EmbyClient {
         var out = ExternalStream(url: url, headers: mine ? headers : [:], access: headers, container: container, size: Self.size(s), transcode: converted,
                                  subtitles: subtitles(s, own), playSession: p.session ?? ExternalStream.newSession(), item: own, source: source,
                                  duration: s.ticks.flatMap { $0 > 0 ? Double($0) / 10_000_000 : nil },
-                                 chapters: s.chapters.compactMap(\.chapter).sorted { $0.start < $1.start })
+                                 chapters: s.chapters.compactMap(\.chapter).sorted { $0.start < $1.start }, sounds: Self.sounds(s))
         out.entry = key.first
         if can, converted == nil { out.convert = ExternalConversion { try await conversion(item, source) } }
         // 直链写在回应里的，过期了只能再问一次
@@ -55,14 +60,14 @@ extension EmbyClient {
     /// 要哪一种：只要原文件，只要转码的，或者让服务器照管理员的规矩定
     private enum Ask { case original, converted, either }
 
-    /// 只要转码的那一问；它不给是 nil
-    private func conversion(_ item: String, _ source: String?) async throws -> URL? {
-        hls(try await pick(try await playback(item, source, .converted), item, source))
+    /// 只要转码的那一问；它不给是 nil。more：换音轨时要哪一条、从哪儿转起
+    func conversion(_ item: String, _ source: String?, _ more: [String: Any] = [:]) async throws -> URL? {
+        hls(try await pick(try await playback(item, source, .converted, more), item, source))
     }
 
     private func hls(_ s: EmbySource) -> URL? { s.transcode.flatMap { $0.lowercased().contains(".m3u8") ? join($0) : nil } }
 
-    private func playback(_ item: String, _ source: String?, _ ask: Ask) async throws -> EmbyPlayback {
+    private func playback(_ item: String, _ source: String?, _ ask: Ask, _ more: [String: Any] = [:]) async throws -> EmbyPlayback {
         var profile = ask == .converted ? converting : Self.anything
         // 不带 CodecProfiles：原文件放不放得了由本机看，不用服务器替它判断
         if ask == .either { profile["TranscodingProfiles"] = converting["TranscodingProfiles"] }
@@ -74,6 +79,7 @@ extension EmbyClient {
             "SubtitleStreamIndex": -1,
         ]
         body["MediaSourceId"] = source
+        body.merge(more) { $1 }
         // Emby 前面的反代多半只看网址认人、认客户端；网址里没有令牌的，有的会把服务器自己的钥匙写进给我们的地址
         let who = kind == .jellyfin ? [] : [("UserId", userId ?? ""), ("X-Emby-Client", device.client), ("X-Emby-Device-Name", device.name), ("X-Emby-Device-Id", device.id),
                                             ("X-Emby-Client-Version", device.version), ("X-Emby-Token", token ?? "")]
@@ -122,7 +128,7 @@ extension EmbyClient {
     }
 
     /// 服务器写的地址从 / 开始，多半不带反代、/emby 那一段前缀（base 里有），也有带的
-    private func join(_ s: String?) -> URL? {
+    func join(_ s: String?) -> URL? {
         guard let s, !s.isEmpty else { return nil }
         if let r = s.range(of: "://"), s[..<r.lowerBound].allSatisfy({ $0.isLetter }) {
             return ["http", "https"].contains(s[..<r.lowerBound].lowercased()) ? URL(string: s) : nil
@@ -140,7 +146,7 @@ extension EmbyClient {
 
     // MARK: 报给服务器的「能放什么」
 
-    private static let unlimited = 400_000_000
+    static let unlimited = 400_000_000
 
     /// 要原文件的：什么都说能放，格式由本机自己看。字幕也得都说会，不然 Jellyfin 为了一条字幕就不给原文件
     private static var anything: [String: Any] {
@@ -191,8 +197,8 @@ extension EmbyClient {
     }
 
     /// 外挂的在前。文件里带的也给，做上记号（isEmbedded）：本机自己放时从文件里读，不去取它们（服务器要把整部片读一遍才抽得出来）；
-    /// 放转码的那一份时画面里没有它们，才用得着。图形字幕（PGS、VobSub）没有文字，不给
-    private func subtitles(_ s: EmbySource, _ item: String) -> [ExternalStreamSubtitle] {
+    /// 放转码的那一份时画面里没有它们，才用得着。图形字幕只给外挂的 .sup：本机认字；别的（文件里带的、VobSub）没有文字，不给
+    func subtitles(_ s: EmbySource, _ item: String) -> [ExternalStreamSubtitle] {
         guard let source = s.id else { return [] }
         let film = EmbyNaming.stem(s.path)
         var out: [ExternalStreamSubtitle] = [], embedded: [ExternalStreamSubtitle] = []
@@ -205,14 +211,18 @@ extension EmbyClient {
             let name = t.isExternal ? EmbyNaming.stem(t.path) : ""
             let extra = !film.isEmpty && name.lowercased().hasPrefix(film.lowercased()) ? String(name.dropFirst(film.count)) : ""
             let one = ExternalStreamSubtitle(url: u, ext: ext, lang: EmbyNaming.language(t.language, hints: [t.title, extra]),
-                                             name: EmbyNaming.label(t.title) ?? EmbyNaming.label(extra), forced: t.isForced, isDefault: t.isDefault)
+                                             name: EmbyNaming.label(t.title) ?? EmbyNaming.label(extra), forced: t.isForced, isDefault: t.isDefault,
+                                             isHearing: t.isHearing || Self.hearing(t.title) || Self.hearing(extra))
             if t.isExternal { out.append(one) } else { embedded.append(one) }
         }
         return out + embedded
     }
 
     private static func format(_ t: EmbyTrack) -> String? {
+        // 先看编码名：4.8 把外挂的 .sup 也说成是文字的，按 srt 去要是空的
         switch t.codec {
+        case "sup", "pgs", "pgssub", "hdmv_pgs_subtitle": return t.isExternal ? "sup" : nil
+        case "sub", "idx", "vobsub", "dvdsub", "dvd_subtitle", "dvbsub", "dvb_subtitle", "xsub": return nil
         case "srt", "subrip", "mov_text", "text", "tx3g": return "srt"
         case "ass": return "ass"
         case "ssa": return "ssa"

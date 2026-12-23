@@ -837,6 +837,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
 
     /// 外接影片：从用户自己的服务器读，经本机代理放（External/ExternalPlayback.swift）。不签名、不问片库服务、不走加速线路
     private func externalSource(_ req: PlayRequest) async throws -> Source {
+        ExternalPlayback.shared.onSound = { [weak self] in self?.chooseSound($0, $1) }
         // 第二次恢复起从头重开：连接坏了、地址过期了都在这里换掉
         let r = try await ExternalPlayback.shared.open(req.path, name: req.name, convert: serverConvert, fresh: recoverAttempts > 1, local: !bypassPrecache)
         PlayerLoadingOverlay.shared.stage(.source)
@@ -858,6 +859,41 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         }
         PlayerLoadingOverlay.shared.stage(.meta)
         return s
+    }
+
+    /// 外接影片，服务器转码的那一份里只有一条声音：人在菜单里选了别的，重新要一份带那条的，从现在的位置接上
+    private func chooseSound(_ path: String, _ sound: Int) {
+        Task { @MainActor [weak self] in
+            // 系统开播时会先按手机的语言挑一下，马上被改回来（TrackPrefs.reassert）：定下来了再看
+            try? await Task.sleep(for: .seconds(0.8))
+            guard let self, let req = self.current, req.path == path, self.reloadTask == nil, !self.gaveUp, let item = self.player?.currentItem,
+                  let g = try? await item.asset.loadMediaSelectionGroup(for: .audible), let o = item.currentMediaSelection.selectedMediaOption(in: g), o != g.defaultOption,
+                  self.reloadTask == nil, self.player?.currentItem === item else { return }
+            plog("another soundtrack, asking the server again")
+            WatchParty.shared.holdForSystem()
+            self.reloadGen += 1
+            let gen = self.reloadGen
+            self.reloadTask = Task { @MainActor [weak self] in
+                guard let self else { return }
+                do {
+                    guard await ExternalPlayback.shared.choose(path, sound: sound, at: self.capturePosition() ?? self.pendingSeek ?? 0), gen == self.reloadGen else {
+                        if gen == self.reloadGen { self.reloadEnded() }
+                        return
+                    }
+                    let ns = try await self.resolve(req)
+                    guard gen == self.reloadGen else { return }
+                    self.reloadTask = nil
+                    guard self.controller != nil || self.inPiP else { return }
+                    self.resumeOverride = self.capturePosition() ?? self.pendingSeek
+                    self.resumePaused = self.recovering ? !self.recoverWantsPlay : self.pausedAt != nil
+                    self.show(ns, req)
+                } catch {
+                    guard gen == self.reloadGen else { return }
+                    plog("no other soundtrack: \(Self.code(error))")
+                    self.reloadEnded()
+                }
+            }
+        }
     }
 
     /// 断网时：下载过（或预先缓存过）的从本机代理放存好的（主列表、分段都在本机；本机没有的字幕给空的）

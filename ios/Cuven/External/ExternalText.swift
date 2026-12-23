@@ -79,6 +79,14 @@ enum ExternalTrackName {
         return L10n.t(s)
     }
 
+    /// 服务器说的一条音轨（请它转码时列在菜单里的）
+    static func sound(_ s: ExternalStreamSound) -> String {
+        let own = s.name?.trimmingCharacters(in: .whitespaces) ?? ""
+        var out = own.isEmpty ? language(s.lang ?? "und") : own
+        if let n = s.channels, n > 0, own.isEmpty || !hasSpec(own) { out += " · " + channels(n) }
+        return L10n.t(out)
+    }
+
     static func subtitle(_ name: String, lang: String?, forced: Bool) -> String {
         let own = name.trimmingCharacters(in: .whitespaces)
         var s = own.isEmpty ? language(lang ?? "und") : own

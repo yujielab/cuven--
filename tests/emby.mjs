@@ -352,6 +352,16 @@ async function server(kind, url, env) {
 
   // 报进度
   const key = film('Arrival').key, at = async () => { const r = await get(jf ? `${base}/Items?ids=${key}&userId=${me.value.user}` : `${base}/Users/${me.value.user}/Items?Ids=${key}`, me.value.headers); return JSON.parse(r.body).Items[0].UserData.PlaybackPositionTicks / 1e7; };
+  // 字幕音轨那一块：有两条音轨的，转码时换着要。一条留着 AC-3，另一条是 TrueHD 转的，听得出换没换
+  {
+    const s = (await E.go({ do: 'stream', as: 'v', name: 'k', file: film('流浪地球').files[0] })).value, got = [];
+    for (const index of [1, 2]) {
+      const r = (await E.go({ do: 'sound', as: 'v', name: 'k', index, at: 8 })).value, h = await hls(E, r.transcode, s.headers);
+      got.push({ index, sound: r.sound, sounds: r.sounds, ok: h.ok, audio: h.audio, segments: h.count });
+      await E.go({ do: 'report', as: 'v', name: 'k', event: 'stopped', converted: true, at: 0 });
+    }
+    ok(got.every(g => g.sound === g.index && g.ok && /3 6$/.test(g.audio ?? '') && g.sounds.join() === '1,2' && g.segments > 2) && got[0].segments === got[1].segments, n('转码时换音轨'), got);
+  }
   await E.go({ do: 'stream', as: 'v', name: 'a', file: film('Arrival').files[0] });
   const say = async (event, sec, more) => { const r = await E.go({ do: 'report', as: 'v', name: 'a', event, at: sec, ...more }); await sleep(250); return r.requests.every(q => q.status === 204); };
   ok(await say('started', 0) && await say('progress', 131.5) && await at() === 131.5, n('放到哪儿了'), await at());

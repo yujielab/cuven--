@@ -29,6 +29,8 @@ actor Driver {
     var catalog: ExternalCatalog?
     var open: [String: (reel: ReelService, stream: ExternalStream?)] = [:]
     var count = 0
+    var picked: [Int] = []
+    private func pick(_ i: Int) { picked.append(i) }
 
     func client(_ d: ExternalConnect.Draft) -> EmbyClient {
         EmbyClient(kind: d.server.kind, base: d.server.base, transport: d.http, device: device, userId: d.server.userId, token: d.secret.token)
@@ -106,6 +108,11 @@ actor Driver {
             for x in c["subtitles"] as? [[String: String]] ?? [] {
                 stream.subtitles.append(ExternalStreamSubtitle(url: URL(string: x["url"]!)!, ext: x["ext"]!, lang: x["lang"], name: x["name"]))
             }
+            // 字幕音轨那一块：章节、几条音轨、转发 m3u8
+            stream.chapters = (c["chapters"] as? [[String: Any]] ?? []).map { ExternalChapter(kind: ExternalChapter.Kind(rawValue: $0["kind"] as? String ?? "chapter")!, start: $0["start"] as! Double, name: $0["name"] as? String) }
+            stream.sounds = (c["sounds"] as? [[String: Any]] ?? []).map { ExternalStreamSound(index: $0["index"] as! Int, lang: $0["lang"] as? String, name: $0["name"] as? String, channels: $0["channels"] as? Int) }
+            if c["list"] as? Bool == true { stream.container = "hls" }
+            if let p = c["pauses"] as? [Double] { SidecarTexts.pauses = p }
             return try await play(stream, files: true, http: http, convert: false, transcoding: c["transcoding"] as? Bool ?? false, online: online(c, duration: stream.duration))
         case "keep":
             guard let d = draft else { throw Bad(what: "sign in first") }
@@ -132,6 +139,21 @@ actor Driver {
             guard let d = draft, let o = open[s("token")], let stream = o.stream else { throw Bad(what: "open first") }
             let e: EmbyClient.PlaybackEvent = s("event") == "started" ? .started : s("event") == "progress" ? .progress : .stopped
             await client(d).report(e, stream: stream, position: c["position"] as? Double ?? 0, paused: c["paused"] as? Bool ?? false)
+            return [:]
+        case "picked":
+            return ["picked": picked]
+        case "choose":
+            // 换音轨：像 ExternalPlayback.choose 那样，换一份新的转发，字幕接着用
+            guard let old = open[s("token")], let r = old.reel as? ExternalRelay else { throw Bad(what: "open first") }
+            count += 1
+            let next = ExternalRelay(http: ExternalHTTP(base: s("transcode"), login: nil, trusted: nil), master: URL(string: s("transcode"))!, headers: [:], token: "t\(count)", single: true, duration: old.stream?.duration,
+                                     chapters: r.marks, sounds: r.voices, sound: EmbyClient.sound(in: URL(string: s("transcode"))), texts: r.lend())
+            await r.close()
+            server.mount(next, token: "t\(count)")
+            open["t\(count)"] = (next, old.stream)
+            return ["url": "http://127.0.0.1:\(server.port)/e/t\(count)/master.m3u8"]
+        case "drop":
+            (open[s("token")]?.reel as? ExternalRelay)?.drop(sound: c["sound"] as? Int ?? 0)
             return [:]
         case "close":
             let t = s("token")
@@ -240,11 +262,22 @@ actor Driver {
         out["transcode"] = await stream.converts()
         out["subtitles"] = stream.subtitles.map { ["ext": $0.ext, "lang": $0.lang ?? "", "name": $0.name ?? "", "forced": $0.forced] as [String: Any] }
         if let d = stream.duration { out["duration"] = d }
+        if stream.isList, let list = stream.url {
+            let relay = ExternalRelay(http: http, master: list, headers: stream.headers, token: token, single: false, subtitles: await ExternalSubtitles.prepare(stream, files: files, inside: false, http: http),
+                                      duration: stream.duration, chapters: stream.chapters, list: true)
+            server.mount(relay, token: token)
+            open[token] = (relay, stream)
+            out["url"] = "http://127.0.0.1:\(server.port)/e/\(token)/master.m3u8"
+            out["how"] = "list"
+            return out
+        }
         if convert || stream.url == nil {
             guard let master = try await stream.master() else { throw ExternalError.unsupported(stream.container) }
             let beside = await ExternalSubtitles.prepare(stream, files: files, inside: true, http: http)
             let relay = ExternalRelay(http: http, master: master, headers: stream.access, token: token, single: true,
-                                      subtitles: ExternalSubtitles.add(await online?.lines(nil) ?? [], from: online, to: beside, inside: []), duration: stream.duration)
+                                      subtitles: ExternalSubtitles.add(await online?.lines(nil) ?? [], from: online, to: beside, inside: []), duration: stream.duration,
+                                      chapters: stream.chapters, sounds: stream.sounds, sound: EmbyClient.sound(in: master))
+            relay.onSound { i in Task { await self.pick(i) } }
             relay.patience = 1
             server.mount(relay, token: token)
             open[token] = (relay, stream)
