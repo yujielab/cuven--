@@ -115,6 +115,7 @@ struct ServerNoticeSheet: View {
 
     @State private var turned = false
     @ScaledMetric(relativeTo: .title3) private var badge: CGFloat = 72
+    @ScaledMetric(relativeTo: .subheadline) private var tick: CGFloat = 13
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private static let red = Color(red: 0.984, green: 0.216, blue: 0.047), deep = Color(red: 0.863, green: 0.188, blue: 0.031)
@@ -230,6 +231,12 @@ struct ServerNoticeSheet: View {
         }
     }
 
+    /// 在这边用得上的（清单和说法是用户定的，2026-12-24）
+    private var features: [String] {
+        [L("Cuven Max 引擎"), L("Cuven 神经网络"), L("Cuven 字幕清洗技术"), L("Cuven Max Cloud 支持"),
+         L("Cuven 提供的 Apple 原生色准管理"), L("Cuven 提供的 Apple 原生音频校准"), L("Cuven 全部的扩展功能")]
+    }
+
     /// 红的：在这边怎么放
     private var second: some View {
         page {
@@ -253,20 +260,21 @@ struct ServerNoticeSheet: View {
                 .multilineTextAlignment(.center)
                 .padding(.top, 6), 1.53)
             VStack(spacing: 0) {
-                reveal(line(L("播放引擎"), L("Cuven Max 第 \(SecurityAPI.buildNumber) 版")), 1.76)
-                reveal(line(L("字幕"), L("由 Cuven 处理，避免乱码")), 1.82)
-                reveal(line(L("神经关键帧等扩展功能"), L("照常可用")), 1.88)
+                ForEach(Array(features.enumerated()), id: \.offset) { i, name in
+                    let at = 1.7 + Double(i) * 0.06
+                    reveal(feature(name, at + 0.12), at)
+                }
             }
             .padding(.vertical, 6)
             .background { reveal(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(.white.opacity(0.1)).strokeBorder(.white.opacity(0.12)), 1.62) }
-            .padding(.top, 24)
+            .padding(.top, 18)
         } button: {
             VStack(spacing: 22) {
                 reveal(Text(L("有些毛病，只有旧版本才有。"))
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.white)
-                    .multilineTextAlignment(.center), 2.04)
-                reveal(button(L("好"), Self.deep, .white, close).accessibilityIdentifier("server-notice-done"), 2.2)
+                    .multilineTextAlignment(.center), 2.2)
+                reveal(button(L("好"), Self.deep, .white, close).accessibilityIdentifier("server-notice-done"), 2.3)
             }
         }
     }
@@ -281,7 +289,7 @@ struct ServerNoticeSheet: View {
             VStack(spacing: 0) { ScrollView { c }.scrollIndicators(.hidden); b.padding(.top, 12) }
         }
         .padding(.horizontal, 20)
-        .padding(.top, 52)
+        .padding(.top, 46)
         .padding(.bottom, 24)
         .frame(maxWidth: 460)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -296,16 +304,23 @@ struct ServerNoticeSheet: View {
             .padding(.top, 18)
     }
 
-    private func line(_ name: String, _ value: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(name).foregroundStyle(.white.opacity(0.8))
+    /// 一行一个勾，勾是画出来的
+    private func feature(_ name: String, _ delay: Double) -> some View {
+        HStack(spacing: 12) {
+            Text(name).fontWeight(.medium).foregroundStyle(.white)
             Spacer(minLength: 0)
-            Text(value).fontWeight(.semibold).foregroundStyle(.white).multilineTextAlignment(.trailing)
+            ServerNoticeTick()
+                .trim(from: 0, to: turned ? 1 : 0)
+                .stroke(.white, style: StrokeStyle(lineWidth: tick * 0.17, lineCap: .round, lineJoin: .round))
+                .animation(reduceMotion ? .easeInOut(duration: 0.25) : .easeOut(duration: 0.24).delay(delay), value: turned)
+                .frame(width: tick, height: tick * 0.72)
+                .accessibilityHidden(true)
         }
         .font(.subheadline)
         .padding(.horizontal, 16)
-        .padding(.vertical, 12)
+        .padding(.vertical, 8)
         .accessibilityElement(children: .combine)
+        .accessibilityValue(L("支持"))
     }
 
     private func button(_ t: String, _ ink: Color, _ fill: Color, _ act: @escaping () -> Void) -> some View {
@@ -347,6 +362,16 @@ private struct ServerNoticeCheck: Shape {
             p.move(to: CGPoint(x: r.minX + r.width * 0.365, y: r.minY + r.height * 0.51))
             p.addLine(to: CGPoint(x: r.minX + r.width * 0.46, y: r.minY + r.height * 0.605))
             p.addLine(to: CGPoint(x: r.minX + r.width * 0.64, y: r.minY + r.height * 0.415))
+        }
+    }
+}
+
+private struct ServerNoticeTick: Shape {
+    func path(in r: CGRect) -> Path {
+        Path { p in
+            p.move(to: CGPoint(x: r.minX, y: r.minY + r.height * 0.54))
+            p.addLine(to: CGPoint(x: r.minX + r.width * 0.36, y: r.maxY))
+            p.addLine(to: CGPoint(x: r.maxX, y: r.minY))
         }
     }
 }
