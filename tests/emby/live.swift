@@ -105,6 +105,7 @@ enum Live {
                     }
                     func take(_ u: URL) async throws -> Data {
                         await f.turn(u)
+                        defer { f.done(u) }
                         let d = try await fetch(u)
                         guard let x = f.filter(u, fetch: fetch) else { return d }
                         var out = Data()

@@ -1005,6 +1005,18 @@ enum Offline {
         ok(odd.header(url("init.mp4")) == nil && Date().timeIntervalSince(t1) < 1, "看不懂的 init 不用再等", Date().timeIntervalSince(t1))
         _ = await pass(odd, url("init.mp4"), zero, y)
         ok(odd.header(url("init.mp4")) != nil, "后来拿到看得懂的就换上")
+        // 没有人在要 init 的只等 3 秒；有人在要就等到有结果
+        let idle = EmbyFragments(), busy = EmbyFragments(), t2 = Date()
+        _ = idle.list(text("m4s"), at: at)
+        _ = busy.list(text("m4s"), at: at)
+        ok(idle.whole(url("init.mp4")) && idle.whole(url("61.m4s")) && !idle.whole(url("5.ts")), "init 和它的分段要整份的，别的不用")
+        await busy.turn(url("init.mp4"))
+        async let nobody: Double = { await idle.turn(url("61.m4s")); return Date().timeIntervalSince(t2) }()
+        async let someone: Double = { await busy.turn(url("61.m4s")); return Date().timeIntervalSince(t2) }()
+        try? await Task.sleep(nanoseconds: 3_800_000_000)
+        busy.done(url("init.mp4"))
+        let waits = await (nobody, someone)
+        ok(waits.0 > 2.9 && waits.0 < 3.8 && waits.1 > 3.8 && waits.1 < 8, "没有人在要 init 的只等 3 秒", waits)
 
         // 乱的：不崩，长度不变，一截一截喂的和整个喂的一样
         var seed: UInt64 = 7
