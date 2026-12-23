@@ -30,8 +30,9 @@ extension EmbyClient {
             return list
         }
         var url: URL?, converted: URL?
-        // 光盘的文件夹、镜像没有一份能直接放的影片。管理员不让直接取的（限了码率）照它说的办
-        if !s.isDisc, s.canDirect { url = join(s.direct) ?? original(own, source, container) } else {
+        // 光盘的文件夹、镜像没有一份能直接放的影片。管理员限了码率的照它说的办：Emby 这时只说不能直接取（SupportsDirectStream），
+        // SupportsDirectPlay 还是 true，DirectStreamUrl 写的就是转码的地址
+        if !s.isDisc, s.canDirect, s.canStream || hls(s) == nil { url = join(s.direct) ?? original(own, source, container) } else {
             converted = hls(s)
             if converted == nil, can, first == .original || s.isDisc {
                 // 服务器忙，不是不给：照实说，过一会儿再来

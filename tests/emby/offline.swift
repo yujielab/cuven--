@@ -1438,6 +1438,8 @@ enum Offline {
         let no: JSON = ["SupportsDirectPlay": false, "SupportsDirectStream": false], can = info(source(["TranscodingUrl": hls]))
         r = await run(.jellyfin, info(source(no.merging(["TranscodingUrl": hls, "SupportsTranscoding": true]) { a, _ in a })), nil)
         ok(r.stream?.url == nil && r.stream?.transcode != nil && r.stream?.headers.isEmpty == false && r.fake.asks.count == 1, "不让直接取的（限了码率）：照它转码，不多问", r.stream as Any)
+        r = await run(.emby, info(source(["SupportsDirectStream": false, "DirectStreamUrl": hls, "TranscodingUrl": hls, "SupportsTranscoding": true])), nil)
+        ok(r.stream?.url == nil && r.stream?.transcode != nil && r.fake.asks.count == 1, "Emby 限了码率：嘴上还说能直接放，地址是转码的", r.stream as Any)
         r = await run(.emby, info(source(no)), can)
         ok(r.error == "no stream" && r.fake.asks.count == 1, "两样都不给：停下，不硬取原文件", [r.error, r.fake.asks.count])
         // 会话 1：不许转码的账户、反代说不能转却留着地址的、限流
