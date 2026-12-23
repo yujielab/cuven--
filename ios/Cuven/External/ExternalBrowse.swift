@@ -64,6 +64,8 @@ extension ExternalStore {
     }
 
     private func put(_ list: [ExternalTitle], _ id: String) async {
+        // 一季都没有的剧是空壳（同一部剧在服务器的几个库里各有一个条目，集只在其中一个里）：清单里本来没有的不收
+        let list = list.filter { t in t.show.map { !$0.seasons.isEmpty || catalogs[id]?.show($0.key) != nil } ?? true }
         guard !list.isEmpty, server(id) != nil else { return }
         let now = Date().timeIntervalSince1970, old = catalogs[id]
         for t in list { catalogs[id, default: ExternalCatalog()].put(t, now: now) }
@@ -108,21 +110,55 @@ extension ExternalStore {
         Task { if ExternalPath.tv(path) != nil { try? await open(show: path) } else { await open(film: path) } }
     }
 
-    /// 每台服务器上有没有这一部：有的并进来，电影多几个版本，剧多几季。慢的、连不上的不耽误别的
-    func look(for w: ExternalWanted) async {
+    /// 每台服务器上有没有这一部：有的并进来，电影多几个版本，剧多几季。慢的、连不上的不耽误别的。同一部正在问的等同一次。
+    /// byName：按片名找，服务器上没写编号的那几个条目也算
+    func look(for w: ExternalWanted, byName: Bool = false) async {
         guard !DemoData.enabled, w.tmdb != nil || !w.names.isEmpty else { return }
         await waitReady()
         guard ready, model != nil else { return }
-        if let at = looked[w], Date().timeIntervalSince(at) < Self.fresh { return }
-        looked[w] = Date()
-        await withTaskGroup(of: Void.self) { g in
-            for s in reachable {
-                g.addTask {
-                    guard let l = try? await self.matching([w], on: s, full: true) else { return await self.forget(w) }
-                    await self.put(l, s.id)
+        var ask = w
+        if byName { ask.tmdb = nil }
+        if let job = looking[ask] { return await job.value }
+        if let at = looked[ask], Date().timeIntervalSince(at) < Self.fresh { return }
+        looked[ask] = Date()
+        let job = Task { [ask] in
+            await withTaskGroup(of: Void.self) { g in
+                for s in self.reachable {
+                    g.addTask {
+                        guard let l = try? await self.matching([ask], on: s, full: true) else { return await self.forget(ask) }
+                        await self.put(l.filter { w.isSame($0) }, s.id)
+                    }
                 }
             }
         }
+        looking[ask] = job
+        await job.value
+        if looking[ask] == job { looking[ask] = nil }
+    }
+
+    /// 清单里这部剧有哪几季：点开的这个条目的，和同一部剧别的条目、别的服务器上的
+    func seasons(known path: String, _ w: ExternalWanted) -> [Series] {
+        guard let model else { return [] }
+        let same = catalogs.flatMap { id, c in c.shows.filter { !$0.seasons.isEmpty && w.isSame(.show($0)) }.map { ExternalPath.show(id, $0.key) } }
+        let keys = Set(([path] + same).compactMap { model.season(ofShow: $0).map { model.showKey($0) } })
+        return keys.isEmpty ? [] : model.series.filter { !$0.isWhole && keys.contains(model.showKey($0)) }
+    }
+
+    /// 点开了一部还不知道有哪几季的剧。点开的条目可能是空壳（用户真机 2026-12-23「没有可播放的剧集」：同一部剧在服务器的两个库里各有一个条目，
+    /// 集只在其中一个里）：去别的条目、别的服务器上找。哪儿都没有的是空的，没问成的抛出原因
+    func seasons(opening path: String, _ w: ExternalWanted) async throws -> [Series] {
+        var problem: Error?
+        do { try await open(show: path) } catch { problem = error }
+        for byName in [false, true] {
+            let all = seasons(known: path, w)
+            guard all.isEmpty, !Task.isCancelled else { return all }
+            // 按名字找要对得上年份，没有年份的不用找
+            if byName, w.tmdb == nil || w.year == nil { continue }
+            await look(for: w, byName: byName)
+        }
+        let all = seasons(known: path, w)
+        if all.isEmpty, let problem { throw problem }
+        return all
     }
 
     /// 没问成：下次点开再问
@@ -199,6 +235,16 @@ extension ExternalStore {
             }
         }
         _ = try? await Self.first(job, within: 1.2)
+    }
+}
+
+extension ExternalWanted {
+    /// 片库里的这部剧
+    @MainActor
+    init(_ s: Series, _ model: AppModel) {
+        let m = model.seriesMetas[s.path]
+        self.init(isMovie: false, tmdb: ExternalShelf.known(model.tmdbID(s)), names: [s.title ?? m?.title, m?.originalTitle, s.en ?? m?.en].compactMap { $0 },
+                  year: m?.year.flatMap { Int($0.prefix(4)) })
     }
 }
 

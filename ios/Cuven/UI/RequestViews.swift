@@ -978,8 +978,8 @@ enum RequestPlayback {
         var s = show
         // 媒体服务器上还没点开过的：先问有哪几季，从最前面的一季放起
         if s.isWhole {
-            try? await ExternalStore.shared.open(show: s.path)
-            s = model.season(ofShow: s.path) ?? s
+            let all = (try? await ExternalStore.shared.seasons(opening: s.path, ExternalWanted(s, model))) ?? []
+            s = all.filter { $0.seasonSlot > 0 }.min { $0.seasonSlot < $1.seasonSlot } ?? all.first ?? s
         }
         guard let list = try? await APIClient.shared.episodes(seriesPath: s.path), !list.isEmpty else {
             return Problem(title: L("无法播放"), message: L("无法载入剧集。请稍后再试。"))

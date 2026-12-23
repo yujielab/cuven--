@@ -792,6 +792,17 @@ final class AppModel {
         return all.contains { $0.path == s.path } ? all : [s] + all
     }
 
+    /// 一处只留一份：同一部剧在一台服务器的几个库里可能各有一个条目。keep 那份在就是它，不然是集最全的；先后照第一次出现的
+    nonisolated static func perPlace(_ list: [Series], keep: String? = nil) -> [Series] {
+        var at: [String: Int] = [:], out: [Series] = []
+        for s in list {
+            let place = ExternalPath.server(of: s.path) ?? ""
+            guard let i = at[place] else { at[place] = out.count; out.append(s); continue }
+            if s.path == keep || out[i].path != keep && preferredSeason(s, over: out[i]) { out[i] = s }
+        }
+        return out
+    }
+
     /// 这个文件在片库里由哪张卡代表：同一部片几份文件只出一张卡（derive）
     func lead(of v: Video) -> Video {
         derive()

@@ -42,6 +42,7 @@ final class ExternalStore {
     @ObservationIgnored var rooms: [String: [ExternalRoot]] = [:]
     @ObservationIgnored var guests: [String: ExternalTitle] = [:]
     @ObservationIgnored var looked: [ExternalWanted: Date] = [:]
+    @ObservationIgnored var looking: [ExternalWanted: Task<Void, Never>] = [:]
     /// 每台媒体服务器最新加入的（主页那一排、服务器的页面）
     private(set) var newcomers: [String: [HomeEntry]] = [:]
     @ObservationIgnored private var links: [String: ExternalHTTP] = [:]
@@ -118,12 +119,13 @@ final class ExternalStore {
     private func close() {
         for j in jobs.values { j.cancel() }
         for j in logins.values { j.cancel() }
+        for j in looking.values { j.cancel() }
         for l in links.values { l.shutdown() }
         loading?.cancel()
         asking?.cancel()
         jobs = [:]; logins = [:]; links = [:]; loading = nil; asking = nil; askAgain = false
         servers = []; status = [:]; catalogs = [:]; synced = [:]; seasons = [:]; files = [:]
-        rooms = [:]; guests = [:]; looked = [:]; newcomers = [:]
+        rooms = [:]; guests = [:]; looked = [:]; looking = [:]; newcomers = [:]
         book = ExternalBook()
         ready = false
         ExternalImageTrust.set([])

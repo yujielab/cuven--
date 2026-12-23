@@ -417,8 +417,10 @@ struct SeriesDetailView: View {
     /// 搜索、全部影片里就不再列它，别的季没有地方可以请求
     @State private var wanted: [Int] = []
     @State private var ask: CatalogTitle?
+    /// 去各台服务器上找这部剧时问的是什么：页面开着时不变，两处来问的是同一次
+    @State private var sought: ExternalWanted?
     /// 这一季在哪几处有（片库、用户的几台服务器）：两处以上，季菜单里多一段「来源」
-    private var sources: [Series] { model.sources(of: current) }
+    private var sources: [Series] { AppModel.perPlace(model.sources(of: current), keep: current.path) }
 
     private var current: Series { picked ?? series }
 
@@ -443,15 +445,21 @@ struct SeriesDetailView: View {
         let meta = model.seriesMetas[current.path]
         let next = resolvedNext()
         let fallbackArt = atv?.background ?? meta?.backdrop
+        // 没问成（连不上、服务器忙）：按钮就是「重试」。以前写着「没有可播放的剧集」，分不清是没有还是没问到
+        let retry = next == nil && failed != nil && !loading
+        let arrival = landing()
 
         DetailScaffold(
             title: current.displayTitle(meta),
             art: art,
             metaLine: metaLine(meta),
-            playTitle: playLabel(next),
+            playTitle: retry ? L("重试") : playLabel(next),
+            playIcon: retry ? "arrow.clockwise" : "play.fill",
             playID: "series-play",
-            playDisabled: next == nil,
-            onPlay: { if let next, let i = files.firstIndex(of: next.file) { play(index: i) } },
+            playDisabled: next == nil && !retry,
+            onPlay: {
+                if let next, let i = files.firstIndex(of: next.file) { play(index: i) } else if retry { Task { await load() } }
+            },
             onRestart: restartAction(next),
             watchInvite: next == nil || current.isExternal ? nil : { (to: String) async -> String? in
                 guard let next, let i = files.firstIndex(of: next.file) else { return L("无法播放这一集。") }
@@ -477,6 +485,8 @@ struct SeriesDetailView: View {
         .navigationDestination(item: $ask) { t in CatalogDetailView(title: t).duoHidesTabBar().dsSoftTopEdge().blurPopPage() }
         .task { await gather() }
         .task(id: current.path) { await load() }
+        // 刚知道有哪几季（可能是在别的条目、别的服务器上找到的，来得晚）：马上停到该看的那一季
+        .onChange(of: arrival?.path) { if let arrival { picked = arrival } }
         .task(id: current.path) {
             atv = nil
             await model.ensureSeriesMeta(current)
@@ -574,7 +584,7 @@ struct SeriesDetailView: View {
                 Haptics.selection()
                 // 正看着哪一处的，换季还在那一处（那里有这一季的话）
                 let here = ExternalPath.server(of: current.path)
-                withAnimation(.snappy) { picked = model.sources(of: s).first { ExternalPath.server(of: $0.path) == here } ?? s }
+                withAnimation(.snappy) { picked = AppModel.perPlace(model.sources(of: s)).first { ExternalPath.server(of: $0.path) == here } ?? s }
             })) {
                 ForEach(seasons, id: \.path) { s in Text(Self.seasonName(s)).tag(s.path) }
             }
@@ -744,10 +754,7 @@ struct SeriesDetailView: View {
         guard !DemoData.enabled else { return }
         if picked == nil, let s = lastSource(of: series) { picked = s }
         await findWanted()
-        let m = model.seriesMetas[series.path]
-        await ExternalStore.shared.look(for: ExternalWanted(isMovie: false, tmdb: ExternalShelf.known(model.tmdbID(series)),
-                                                            names: [series.title ?? m?.title, m?.originalTitle, series.en ?? m?.en].compactMap { $0 },
-                                                            year: m?.year.flatMap { Int($0.prefix(4)) }))
+        await ExternalStore.shared.look(for: seeking())
         // 服务器上有的那几季不用请求了
         if !wanted.isEmpty, let id = model.tmdbID(series) {
             let have = model.ownedSeasons[id] ?? []
@@ -810,25 +817,33 @@ struct SeriesDetailView: View {
         if !Task.isCancelled, current.path == path { info = found }
     }
 
-    /// 媒体服务器上还没点开过的剧：先问有哪几季，停在正在看的那一季；没看过的停在最新的一季（片库的卡片也是这一季）
+    /// 媒体服务器上还没点开过的剧：先问有哪几季。停在哪一季见 landing
     private func openWhole() async {
         let path = current.path
         do {
-            try await ExternalStore.shared.open(show: path)
-            guard !Task.isCancelled, current.path == path else { return }
-            guard let key = model.season(ofShow: path).map({ model.showKey($0) }) else { throw ExternalError.notFound }
-            let all = model.series.filter { !$0.isWhole && model.showKey($0) == key }
-            let last = all.compactMap { s in model.playback.lastEpisode(of: s.path).map { (s, $0.updated) } }.max { $0.1 < $1.1 }?.0
-            if let s = last ?? all.dropFirst().reduce(all.first, { a, b in a.map { AppModel.preferredSeason(b, over: $0) ? b : $0 } ?? b }) {
-                picked = s          // 换了一季：上面的 task 接着取这一季的分集
-            } else {
-                loading = false
-            }
+            _ = try await ExternalStore.shared.seasons(opening: path, seeking())
         } catch {
             guard !Task.isCancelled, current.path == path else { return }
             failed = L("无法载入剧集。\(FriendlyError.message(error))")
-            loading = false
         }
+        guard !Task.isCancelled, current.path == path else { return }
+        // 换了一季：上面的 task 接着取这一季的分集
+        if let s = landing() { picked = s } else { loading = false }
+    }
+
+    /// 还不知道有哪几季的剧，知道了停在哪一季：正在看的那一季；没看过的停在最新的一季（片库的卡片也是这一季）
+    private func landing() -> Series? {
+        guard current.isWhole else { return nil }
+        let all = ExternalStore.shared.seasons(known: current.path, sought ?? ExternalWanted(series, model))
+        let last = all.compactMap { s in model.playback.lastEpisode(of: s.path).map { (s, $0.updated) } }.max { $0.1 < $1.1 }?.0
+        return last ?? all.dropFirst().reduce(all.first) { a, b in a.map { AppModel.preferredSeason(b, over: $0) ? b : $0 } ?? b }
+    }
+
+    private func seeking() -> ExternalWanted {
+        if let sought { return sought }
+        let w = ExternalWanted(series, model)
+        sought = w
+        return w
     }
 
     private func request(_ f: EpisodeFile) -> PlayRequest {
@@ -988,6 +1003,7 @@ struct DetailScaffold<Episodes: View>: View {
     /// 「类型 · 年份 · 片长 · ★评分」
     let metaLine: String
     let playTitle: String
+    var playIcon = "play.fill"
     let playID: String
     var playDisabled = false
     let onPlay: () -> Void
@@ -1452,7 +1468,7 @@ struct DetailScaffold<Episodes: View>: View {
                 }
                 onPlay()
             } label: {
-                Label(playTitle, systemImage: "play.fill")
+                Label(playTitle, systemImage: playIcon)
                     .lineLimit(1)
                     .frame(minWidth: minW, maxWidth: maxW)
             }
