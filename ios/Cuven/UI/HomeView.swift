@@ -17,6 +17,8 @@ struct HomeView: View {
     @State private var pairScanning = false
     /// 这一栈推进去的页（分享来的链接打开详情页时往里推）
     @State private var path = NavigationPath()
+    /// 没有网时最上面那一排「已下载」（OfflineRow.swift）
+    @State private var offline = OfflineGate()
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -47,6 +49,7 @@ struct HomeView: View {
                     .padding(.bottom, m.shelfGap)
                 }
                 .scrollIndicators(.hidden)
+                .modifier(OfflineWatch(gate: offline, edge: fullHeight * 0.5))
                 .background(Theme.bg)
                 // 头图从屏幕最上沿、连同侧边那一列一起铺满（F6、S19）
                 .ignoresSafeArea(edges: [.top, .horizontal])
@@ -85,6 +88,7 @@ struct HomeView: View {
     /// 外面套一层 VStack 只为挂这个动画：里面始终只有一块，版面不变
     private func shelves(_ m: DSMetrics, fullHeight: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 0) {
+            OfflineRow(gate: offline, metrics: m) { e in posterCard(e, m, width: m.posterWidth, slot: "offline") }
             shelfContent(m, fullHeight: fullHeight)
         }
         .animation(DSMotion.fade, value: waiting)

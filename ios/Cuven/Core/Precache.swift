@@ -1834,6 +1834,8 @@ final class Precache {
         let list = Array(items.values)
         guard let data = try? JSONEncoder().encode(list) else { return }
         try? data.write(to: PrecacheFiles.root.appendingPathComponent(Self.indexName), options: .atomic)
+        // 没有网时看的那几样（海报、简介、分集）跟着下载来、跟着下载走
+        OfflineKit.shared.changed()
     }
 }
 

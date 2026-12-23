@@ -331,6 +331,7 @@ export default ({ read, code, cut, ok, swift }) => {
     same(leak(Perf.lines.joined(separator: "\\n")), [], "诊断里没有地址、账户、令牌"); ok(!Perf.lines.contains { $0.contains("沙丘") || $0.contains("某剧") || $0.contains("k-") || $0.contains("t-") }, "也没有片名、钥匙、票")
   `, `
 enum DemoData { static let enabled = false }
+@MainActor final class NetworkAuto { static let shared = NetworkAuto(); var offline = false }
 enum Backend { static let watchBase = "https://watch.example.com" }
 enum ContentLanguage { static let current: String? = nil }
 @MainActor enum Perf { static var lines: [String] = []; static func log(_ s: String) { lines.append(s) }; static func ms(since: Date) -> Int { 0 } }

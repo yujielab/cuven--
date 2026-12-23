@@ -32,6 +32,8 @@ ${cut(link, 'enum DeepLink {')}`;
     }
     same(back(.requests), Optional(.requests), "「请求」")
     same(back(.home), Optional(.home), "主页")
+    same([back(.resume), back(.search)], [.resume, .search], "快捷指令")
+    ok(DeepLink.parse(DeepLink.url(.resume)) == nil, "别的 App、网页来的链接不能替人开播")
     for u in [DeepLink.movie(path: "/a/片子.mkv", tmdbID: 550), DeepLink.series(path: "/tv/剧"), DeepLink.movie(pathID: "abc")] {
         same(DeepLink.destination(of: u), nil, "片子的链接不当成那三种去处：照旧走 openLink")
         ok(DeepLink.parse(u) != nil, "片子的链接照旧认得出")
@@ -265,6 +267,23 @@ ${(/^\s*var onScreen: PlayRequest\? .*$/m.exec(code('Cuven/Core/Player.swift')) 
     r.openNotice(DeepLink.url(.home))
     ok(!log.contains("收起"), "没登录：不去动登录页")
 
+    // 快捷指令
+    r = root()
+    r.openNotice(DeepLink.url(.resume))
+    same(log, ["收起", "主页", "接着放"], "「继续观看」：回主页，接着放头一部")
+    ok(notice(.resume, while: one) == nil && log.isEmpty, "正全屏放着：不动它")
+    r = root()
+    WatchParty.shared.inRoom = true
+    r.openNotice(DeepLink.url(.resume))
+    same(log, ["主页"], "正在一起看：不替大家换片")
+    r = root()
+    r.showsLogin = true
+    r.openNotice(DeepLink.url(.resume))
+    same(log, ["主页"], "没登录：不在登录页底下放起来")
+    r = root()
+    r.openNotice(DeepLink.url(.search))
+    same(log, ["收起", "别的"], "没说是哪一部的「打开影片」：到搜索去")
+
     r = root()
     r.signedOut()
     same(log, ["直播停", "短剧停", "离开一起看", "影片停", "都收起", "主页", "小组件 0.0"], "退出登录：声音都停下，先离开房间再停影片，再收起播放器和提示框")
@@ -284,6 +303,7 @@ enum Route: Equatable { case movie(Video), series(Series), catalog(CatalogTitle)
     var openRequest: Route?, links: [URL] = []
     func openLink(_ u: URL) { links.append(u) }
     func appBecameActive() { log.append("刷新片库") }
+    func resumeFirst() { log.append("接着放") }
 }
 @MainActor enum RequestPlayback {
     static var films: Set<Int> = [], shows: Set<String> = []

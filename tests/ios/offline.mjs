@@ -233,6 +233,7 @@ enum NetworkSpeed { static let current = 100 }
 enum DemoData { static let enabled = false }
 enum AutoDownload { static var enabled: Bool { UserDefaults.standard.object(forKey: "auto") as? Bool ?? true } }
 enum Perf { static func log(_ s: String) {} }
+@MainActor final class OfflineKit { static let shared = OfflineKit(); func changed() {} }
 enum FileName { static func title(_ s: String) -> String { s } }
 enum PrecacheNotice {
     nonisolated(unsafe) static var sent: [String] = []

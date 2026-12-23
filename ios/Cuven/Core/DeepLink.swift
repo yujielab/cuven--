@@ -56,7 +56,7 @@ enum DeepLink {
     /// 本机通知的 userInfo 里写去处的那一格（一条链接）。没有这一格的（旧版发的、签名到期那条）点了只打开 App
     static let noticeKey = "link"
 
-    /// 通知里除了片子的链接，还有这三种去处（RootView.openNotice）
+    /// 通知、快捷指令里除了片子的链接，还有这几种去处（RootView.openNotice）
     enum Destination: Equatable {
         /// 就绪的、新上架的那一部（那一季）。发通知时片库多半还没刷新到它，手上只有 TMDB 编号；
         /// 片名、年份、海报也带着：片库里一时找不到，就先开它的申请页
@@ -65,6 +65,8 @@ enum DeepLink {
         case requests
         /// 主页：几部新片合成一条的
         case home
+        /// 接着放「继续观看」的头一部；搜索：快捷指令来的（CuvenIntents），别处来的链接不认（RootView.openLink 只认片子的）
+        case resume, search
     }
 
     static func url(_ d: Destination) -> URL {
@@ -80,16 +82,22 @@ enum DeepLink {
             c.host = "requests"
         case .home:
             c.host = "home"
+        case .resume:
+            c.host = "resume"
+        case .search:
+            c.host = "search"
         }
         return c.url ?? URL(string: "cuven://home")!
     }
 
-    /// 不是上面三种的（片子的链接）回 nil：照平常的链接打开
+    /// 不是上面几种的（片子的链接）回 nil：照平常的链接打开
     static func destination(of url: URL) -> Destination? {
         guard url.scheme?.lowercased() == scheme else { return nil }
         switch url.host?.lowercased() {
         case "requests": return .requests
         case "home": return .home
+        case "resume": return .resume
+        case "search": return .search
         case "title":
             let parts = url.pathComponents.filter { $0 != "/" }
             guard parts.count == 2, let kind = CatalogTitle.Kind(rawValue: parts[0]), let id = Int(parts[1]), id > 0 else { return nil }

@@ -45,6 +45,7 @@ struct NetworkCheck: Codable, Equatable, Sendable { var path: NetworkPath, mbps:
     private(set) var last: NetworkCheck?
     var currentPath: NetworkPath? { nil }
     var reconnectCount = 0
+    var offline = false
 }
 @MainActor final class AppNav { static let shared = AppNav(); var notice: URL? }
 
@@ -186,7 +187,7 @@ struct MediaSpec {
 @MainActor final class PlayerCoordinator { static let shared = PlayerCoordinator(); var isOpen: Bool { false }; func play(_ r: PlayRequest, model: AppModel) {} }
 @MainActor final class WidgetExport { static let shared = WidgetExport(); var paths: [String] { [] }; func schedule() {} }
 @MainActor final class TrailerCache { static let shared = TrailerCache(); func wantHeroes(_ l: [(key: String, hls: String)]) {} }
-final class ImagePipeline: @unchecked Sendable { static let shared = ImagePipeline(); func clearDisk() {}; var diskUsage: Int64 { 0 } }
+final class ImagePipeline: @unchecked Sendable { static let shared = ImagePipeline(); func clearDisk() {}; var diskUsage: Int64 { 0 }; func saved(_ u: URL) -> Data? { nil }; func data(_ u: URL) async -> Data? { nil } }
 struct Tok { var userId: String?, token = "" }
 actor TokenBroker { static let shared = TokenBroker(); static func stored() -> Tok? { nil }; func token(force: Bool = false) async -> Result<String, Error> { .success("") } }
 final class UsageMeter: @unchecked Sendable { enum K { case data, video, image }; static let shared = UsageMeter(); func add(_ n: Int, to: K) {} }

@@ -34,7 +34,7 @@ sed 's/static let newest = 40/static var newest: Int { Int(ProcessInfo.processIn
 sleep 1        # 刚写好就编，机器忙时编译器会说「编的时候文件变了」
 "$SW" -swift-version 5 -parse-as-library -Onone -j4 -module-name Cuven -o "$OUT/app" -I "$OUT/mods" -L "$OUT/lib" -module-cache-path "$OUT/mc" -Xfrontend -import-module -Xfrontend FoundationNetworking -Xfrontend -import-module -Xfrontend Observation \
   $(ls $E/*.swift | grep -v ExternalBrowse.swift) "$OUT/src/ExternalBrowse.swift" $E/Remux/*.swift $E/Engine/*.swift \
-  $C/{Stores,LibrarySearch,TitleText,Models,FileName,Requests,CloudSync,SavedSync,DeepLink,FilmYears,NewTitles,LibraryReport,TrackPrefs,RequestBatch,Obfuscation,TrackMemory,TrackWatch}.swift ios/Shared/L10n.swift \
+  $C/{Stores,LibrarySearch,TitleText,Models,FileName,Requests,CloudSync,SavedSync,DeepLink,FilmYears,NewTitles,LibraryReport,TrackPrefs,RequestBatch,Obfuscation,TrackMemory,TrackWatch,OfflineArt,OfflineKit,SpotlightIndex,SpotlightTitles}.swift ios/Shared/L10n.swift \
   "$HERE"/src/app.swift "$HERE/src/${MAIN:-main}.swift" $([ "${MAIN:-main}" = main ] && echo "$HERE/src/login.swift" "$HERE/src/browse.swift" "$HERE/src/pool.swift" "$HERE/src/plex.swift") "$OUT"/src/{Precache,API}.swift -lSwiftUI -lUIKit -lAVFoundation -lBackgroundTasks -lCryptoKit -lNetwork -lSecurity -lUserNotifications -lVideoToolbox -los > "$OUT/out.txt" 2>&1 &
 "$SW" -frontend -parse $(find ios/Cuven ios/Shared -name '*.swift') > "$OUT/parse.txt" 2>&1; p=$?
 wait $!; e=$?
