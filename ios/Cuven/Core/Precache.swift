@@ -523,7 +523,11 @@ final class Precache {
         kick(id)
     }
 
-    func delete(path: String) { remove(key(path)) }
+    func delete(path: String) {
+        remove(key(path))
+        // 外接的一次只下一部：排在后面的接上
+        pump()
+    }
 
     // MARK: 片库里换了文件
 

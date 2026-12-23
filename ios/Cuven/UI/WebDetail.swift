@@ -449,6 +449,8 @@ struct SeriesDetailView: View {
     @State private var atv: AtvLookup?
     /// 问过 Apple TV 了；用户服务器上的预告片、花絮（ExternalMore）
     @State private var atvAsked = false
+    /// TMDB 的资料问过一次了（换季不重来：剧照不跟着闪）
+    @State private var metaAsked = false
     @State private var bonus: [Trailer] = []
     /// 片库里凑不满时，用户服务器上同类的几部
     @State private var alike: [HomeEntry] = []
@@ -519,7 +521,7 @@ struct SeriesDetailView: View {
             cast: meta?.cast ?? [],
             trailers: DetailText.trailers(DetailText.playable(atv?.trailers), asked: atvAsked, bonus),
             trailerArt: trailerArt(meta),
-            stills: DetailText.stills(atvAsked || ExternalShelf.known(meta?.id) == nil ? meta : nil),
+            stills: DetailText.stills(metaAsked || ExternalShelf.known(meta?.id) == nil ? meta : nil),
             onReachRelated: { await findAlike() }
         ) { m in
             episodes(m, fallbackArt: fallbackArt)
@@ -536,6 +538,7 @@ struct SeriesDetailView: View {
             atv = nil
             atvAsked = false
             await model.ensureSeriesMeta(current)
+            metaAsked = true
             // 画面和字标只定一次：这部剧的 Apple TV 这次问过就直接用；没问过最多等 0.8 秒，等不到用 TMDB 的，之后不换
             if art == nil, let hit = model.atvCached(path: current.path) { art = seriesArt(hit) }
             if art == nil {
