@@ -5,6 +5,7 @@ import UIKit
 
 /// 连上某几台第三方服务器时说明一次（用户要求 2026-12-23）：它不是 Cuven 的，影片和字幕由 Cuven Max 自己处理。
 /// 只能靠名字认，名字谁都能起：所以只说这台是谁的、在这边怎么放，不说对方用了什么。
+/// 最后两句也只讲 Cuven 自己（用户要求 2026-12-24）
 /// 名字不写进公开仓库，只比对指纹
 @MainActor
 enum ServerNotice {
@@ -56,7 +57,7 @@ final class ServerNoticeHost: UIHostingController<ServerNoticeSheet> {
     init() {
         super.init(rootView: ServerNoticeSheet())
         rootView = ServerNoticeSheet(turning: { [weak self] in self?.turning() }, close: { [weak self] in self?.dismiss(animated: true) })
-        let height = min(760, UIFontMetrics(forTextStyle: .body).scaledValue(for: 520))
+        let height = min(760, UIFontMetrics(forTextStyle: .body).scaledValue(for: 570))
         modalPresentationStyle = .formSheet
         overrideUserInterfaceStyle = .light
         view.backgroundColor = .clear
@@ -212,15 +213,20 @@ struct ServerNoticeSheet: View {
                 .multilineTextAlignment(.center)
                 .padding(.top, 6), 1.53)
             VStack(spacing: 0) {
-                reveal(line(L("播放引擎"), "Cuven Max"), 1.76)
+                reveal(line(L("播放引擎"), L("Cuven Max 第 \(SecurityAPI.buildNumber) 版")), 1.76)
                 reveal(line(L("字幕"), L("由 Cuven 处理，避免乱码")), 1.82)
                 reveal(line(L("神经关键帧等扩展功能"), L("照常可用")), 1.88)
             }
             .padding(.vertical, 6)
             .background { reveal(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(.white.opacity(0.1)).strokeBorder(.white.opacity(0.12)), 1.62) }
             .padding(.top, 24)
+            VStack(spacing: 4) {
+                reveal(closing(L("有些毛病，只有旧版本才有。")), 2.02)
+                reveal(closing(L("时间积累的技术，无法复制。")), 2.16)
+            }
+            .padding(.top, 20)
         } button: {
-            reveal(button(L("好"), Self.deep, .white, close).accessibilityIdentifier("server-notice-done"), 1.92)
+            reveal(button(L("好"), Self.deep, .white, close).accessibilityIdentifier("server-notice-done"), 2.3)
         }
     }
 
@@ -275,6 +281,13 @@ struct ServerNoticeSheet: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
         .accessibilityElement(children: .combine)
+    }
+
+    private func closing(_ t: String) -> some View {
+        Text(t)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(.white)
+            .multilineTextAlignment(.center)
     }
 
     private func button(_ t: String, _ ink: Color, _ fill: Color, _ act: @escaping () -> Void) -> some View {
