@@ -7,21 +7,35 @@ import Network
 import Glibc
 #endif
 
-/// 数着有几个请求还没答完：播放器走了以后应该回到 0
+/// 手上的几件事，各从什么时候起：还没答完的请求（播放器走了以后应该一件不剩），正等着的认字、编码。卡住了问得出卡在谁那儿
 final class Tally: @unchecked Sendable {
     private let lock = NSLock()
-    private var n = 0
-    var count: Int { lock.lock(); defer { lock.unlock() }; return n }
-    func add(_ d: Int) { lock.lock(); n += d; lock.unlock() }
+    private var on: [Int: (what: String, since: Date)] = [:]
+    private var last = 0
+    private func sync<T>(_ f: () -> T) -> T { lock.lock(); defer { lock.unlock() }; return f() }
+
+    var count: Int { sync { on.count } }
+    /// 「s0/3.vtt 58.2」，等得最久的在前
+    var list: [String] { sync { on.sorted { $0.key < $1.key }.map { "\($0.value.what) \((Date().timeIntervalSince($0.value.since) * 10).rounded() / 10)" } } }
+    func begin(_ what: String) -> Int { sync { last += 1; on[last] = (what, Date()); return last } }
+    func end(_ i: Int) { sync { on[i] = nil } }
+    func during<T>(_ what: String, _ f: () throws -> T) rethrows -> T {
+        let i = begin(what)
+        defer { end(i) }
+        return try f()
+    }
 }
 
+/// 正等着谁：认字的、编码器
+let doing = Tally()
+
 private final class Counted: ReelService {
-    private let reel: ReelService, tally: Tally
-    init(_ reel: ReelService, _ tally: Tally) { self.reel = reel; self.tally = tally }
+    private let reel: ReelService, tally: Tally, token: String
+    init(_ reel: ReelService, _ tally: Tally, _ token: String) { self.reel = reel; self.tally = tally; self.token = token }
     func respond(_ rel: String, query: String?, _ reply: ReelReply) async {
-        tally.add(1)
+        let i = tally.begin("\(token)/\(rel)")
         await reel.respond(rel, query: query, reply)
-        tally.add(-1)
+        tally.end(i)
     }
     func close() async { await reel.close() }
 }
@@ -31,8 +45,9 @@ final class LocalServer: @unchecked Sendable {
     private var reels: [String: ReelService] = [:]
     private(set) var port: UInt16 = 0
     var busy: Int { tally.count }
+    var asks: [String] { tally.list }
 
-    func mount(_ r: ReelService, token: String) { lock.lock(); reels[token] = Counted(r, tally); lock.unlock() }
+    func mount(_ r: ReelService, token: String) { lock.lock(); reels[token] = Counted(r, tally, token); lock.unlock() }
     func unmount(_ token: String) { lock.lock(); reels[token] = nil; lock.unlock() }
 
     private struct Request { var headOnly: Bool, range: String?, reel: ReelService?, rel: String, query: String? }

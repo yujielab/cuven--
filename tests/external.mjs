@@ -109,32 +109,66 @@ function finish() {
 
 // ── 小程序：一行一条命令 ─────────────────────────────────────────
 class App {
+  static all = new Set();
   constructor() {
     this.p = spawn(bin, [], { stdio: ['pipe', 'pipe', 'ignore'], env: clean });
     this.n = 0; this.wait = new Map();
+    App.all.add(this);
+    this.p.stdin.on('error', () => {});
     readline.createInterface({ input: this.p.stdout }).on('line', l => { let j; try { j = JSON.parse(l); } catch { return; } this.wait.get(j.id)?.(j); this.wait.delete(j.id); });
-    this.p.on('exit', (c, s) => { this.dead = `exit ${c} ${s}`; for (const f of this.wait.values()) f({ error: this.dead }); });
+    this.p.on('exit', (c, s) => { this.dead = `exit ${c} ${s}`; App.all.delete(this); for (const f of this.wait.values()) f({ error: this.dead }); });
   }
   ask(op, o = {}, wait = 45_000) {
     const id = ++this.n;
     return new Promise(r => {
       if (this.dead) return r({ error: this.dead });
-      const t = setTimeout(() => { this.wait.delete(id); r({ error: 'no answer' }); }, wait);
+      const t = setTimeout(async () => { this.wait.delete(id); r({ error: 'no answer', ...op === 'state' ? {} : { state: await this.state() } }); }, wait);
       this.wait.set(id, j => { clearTimeout(t); r(j); });
       this.p.stdin.write(JSON.stringify({ op, id, ...o }) + '\n');
     });
   }
+  /** 手上有什么：正等着谁（认字、编码器）、哪几个请求还没答完，各等了几秒 */
+  async state() { const { doing, asks, error } = await this.ask('state', {}, 5000); return error ?? { doing, asks: asks.slice(0, 12), more: Math.max(0, asks.length - 12) }; }
+  /** 走不下去了：说是哪一步、手上有什么（Mac 上连每条线程停在哪儿），关掉它——等着它的跟着断，别的接着查 */
+  async stuck(what, why) {
+    ok(false, what, [why, await this.state()]);
+    if (this.dead) return;
+    const f = at('stacks.txt');
+    if (MAC && (await sh('sample', [`${this.p.pid}`, '1', '-mayDie', '-file', f])).code === 0) console.log(fs.readFileSync(f, 'utf8').split('Call graph:')[1]?.split('Total number in stack')[0].split('\n').slice(0, 500).map(l => l.slice(0, 170)).join('\n'));
+    this.p.kill('SIGKILL');
+  }
   end() { this.p.stdin.end(); }
 }
+/** 一部片一步一步地走：step('做什么') 说一声到哪儿了，每一步都有时限（秒）。过了、断了，说得出是哪一步 */
+async function steps(app, title, f) {
+  let now, timer, late;
+  const over = new Promise((_, no) => { late = no; });
+  const step = (name, seconds = 90) => { now = name; clearTimeout(timer); if (seconds) timer = setTimeout(() => late(`${seconds} 秒还没完`), seconds * 1000); };
+  step('打开');
+  try { return await Promise.race([f(step), over]); } catch (e) { await app.stuck(`${title}：卡在「${now}」`, String(e)); } finally { clearTimeout(timer); }
+}
+/** 一部分半路断了：说是哪一部分、几个程序手上有什么，别的部分接着查 */
+async function part(f) {
+  try { await f(); } catch (e) { ok(false, `${f.name}：半路断了`, [String(e?.stack ?? e).split('\n').slice(0, 3).join(' '), ...await Promise.all([...App.all].map(a => a.state()))]); }
+}
 
+/** 读小程序给的：一分钟没读完就是卡住了，别拿半截去比 */
+const read = async (c, a) => { const r = await sh(c, a); if (r.code === 'SIGTERM') throw new Error(`${c} 一分钟没读完`); return r; };
 /** 每条轨道一包一包的内容：原文件的和放出来的该一样 */
 async function packets(url) {
-  const r = await sh('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-i', url, '-map', '0:v', '-map', '0:a', '-c', 'copy', '-f', 'framehash', '-hash', 'md5', '-']);
+  const r = await read('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-i', url, '-map', '0:v', '-map', '0:a', '-c', 'copy', '-f', 'framehash', '-hash', 'md5', '-']);
   const by = new Map();
   for (const l of r.out.split('\n')) { if (!l || l[0] === '#') continue; const c = l.split(',').map(s => s.trim()); by.set(c[0], [...(by.get(c[0]) || []), c[5]]); }
   return { tracks: [...by.values()].map(t => t.join()), n: [...by.values()].map(t => t.length), err: r.err.replace(/^.*(Can't support the subtitle|webvtt).*$/gm, '').trim() };
 }
-const get = async (u, o) => { const r = await fetch(u, o), b = Buffer.from(await r.arrayBuffer()); return { code: r.status, type: r.headers.get('content-type'), b, text: b.toString() }; };
+/** 一个请求最多等一分钟，没答完说是哪一个（fetch 自己要等五分钟，还只说一句 fetch failed） */
+const limit = () => AbortSignal.timeout(60_000);
+const get = async (u, o) => {
+  try {
+    const r = await fetch(u, { signal: limit(), ...o }), b = Buffer.from(await r.arrayBuffer());
+    return { code: r.status, type: r.headers.get('content-type'), b, text: b.toString() };
+  } catch (e) { throw new Error(`${new URL(u).pathname} ${e.name === 'TimeoutError' ? '一分钟没答完' : `断了：${e.cause?.message ?? e.message}`}`); }
+};
 const clock = s => { const [h, m, x] = s.split(':'); return h * 3600 + m * 60 + +x; };
 /** 一份 HLS 字幕列表里的全部对白：[起, 止, 文字]，跨段的合成一条 */
 async function cues(list) {
@@ -192,6 +226,7 @@ async function watch(app, url, title, { audio = [''], subs = {}, size = '960,540
   const mine = turn.then(() => app.ask('screen', { url, steps }, 150_000));
   turn = mine.catch(() => {});
   const r = await mine, t = `AVPlayer ${title}`;
+  if (r.error === 'no answer') return app.stuck(`${t}：放完`, '150 秒没答');
   if (process.env.EXTERNAL_LOUD) console.log(t, JSON.stringify(r), /m3u8/.test(url) ? (await get(url)).text.match(/^#EXT-X-MEDIA.*$/gm)?.join('\n') : '');
   ok(r.ready && !r.error, `${t}：肯放`, r);
   if (!r.ready) return;
@@ -260,7 +295,7 @@ async function seeking(url) {
     for (let i = 0; i < 14; i++) {
       const n = names[any(names.length)], u = new URL(n, url);
       if (any(3) === 0) {
-        const c = new AbortController(), r = await fetch(u, { signal: c.signal }).catch(() => null);
+        const c = new AbortController(), r = await fetch(u, { signal: AbortSignal.any([c.signal, limit()]) }).catch(() => null);
         await r?.body?.getReader().read().catch(() => {});
         c.abort();
       } else { const r = await get(u); if (r.code !== 200 || !r.b.equals(first[n])) wrong.push([n, r.code, r.b.length, first[n].length]); }
@@ -626,26 +661,28 @@ async function sound() {
 async function engine() {
   const app = new App(), dav = await new Dav(Object.fromEntries([...Object.keys(ODD), ...Object.keys(PICTURES)].map(f => [f, at(f)]))).listen();
   if (MAC) console.log('Vision 认字', JSON.stringify(await app.ask('eyes')));
-  const frames = async u => (await sh('ffmpeg', ['-v', 'error', '-i', u, '-map', '0:v', '-fps_mode', 'passthrough', '-pix_fmt', 'yuv420p', '-f', 'framehash', '-hash', 'md5', '-'])).out.split('\n').filter(l => l && l[0] !== '#').map(l => l.split(',').at(-1).trim());
-  const times = async (u, s) => (await sh('ffprobe', ['-v', 'error', '-select_streams', s, '-show_entries', 'packet=pts_time', '-of', 'csv=p=0', u])).out.trim().split('\n').map(parseFloat).sort((x, y) => x - y);
-  await Promise.all(Object.entries(ODD).map(async ([f, want]) => {
+  const frames = async u => (await read('ffmpeg', ['-v', 'error', '-i', u, '-map', '0:v', '-fps_mode', 'passthrough', '-pix_fmt', 'yuv420p', '-f', 'framehash', '-hash', 'md5', '-'])).out.split('\n').filter(l => l && l[0] !== '#').map(l => l.split(',').at(-1).trim());
+  const times = async (u, s) => (await read('ffprobe', ['-v', 'error', '-select_streams', s, '-show_entries', 'packet=pts_time', '-of', 'csv=p=0', u])).out.trim().split('\n').map(parseFloat).sort((x, y) => x - y);
+  await Promise.all(Object.entries(ODD).map(([f, want]) => steps(app, `引擎 ${f}`, async step => {
     const t = `引擎 ${f}`, o = await app.ask('raw', { url: `${dav.address}${f}`, user: dav.user, password: dav.pass, transcoding: true });
     ok(o.engine && o.index?.audio.map(a => `${a.codec} ${a.mode}`).join() === (LIB || !/transcode/.test(want.how) ? want.how : ''), `${t}：打得开`, o);
     if (o.error) return;
+    step('整部读一遍');
     const [v, a, src] = await Promise.all([times(new URL('v.m3u8', o.url).href, 'v:0'), times(o.url, 'a:0'), times(at(f), 'v:0')]);
     const jumps = (l, step) => l.slice(1).map((x, i) => [l[i], x - l[i]]).filter(([, d]) => Math.abs(d - step) > 0.003);
     ok(v.length === src.length && !jumps(v, 1001 / 24000).length, `${t}：一帧不少，不快不慢`, [v.length, src.length, jumps(v, 1001 / 24000).slice(0, 5)]);
     ok(Math.abs(a.at(-1) - v.at(-1)) < 0.2 && !jumps(a, a[2] - a[1]).length, `${t}：声音一样长，中间没断`, [a[0], a.at(-1), v[0], v.at(-1), jumps(a, a[2] - a[1]).slice(0, 5)]);
+    step('对画面');
     if (want.whole) {
       const [x, y] = await Promise.all([frames(new URL('v.m3u8', o.url).href), frames(at(f))]);
       ok(x.length > 800 && x.join() === y.join(), `${t}：画面一个像素都不差`, [x.length, y.length]);
-      if (f === 'film.ts') await seeking(o.url);
+      if (f === 'film.ts') { step('拖来拖去'); await seeking(o.url); }
     } else {
       // Linux 上没有手机的编码器，换成一个缩小的：拿一样大小的比
-      const [w, h] = (await sh('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', o.url])).out.split('\n')[0].split(',').map(Number), k = Math.max(1, Math.floor(960 / w));
+      const [w, h] = (await read('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', o.url])).out.split('\n')[0].split(',').map(Number), k = Math.max(1, Math.floor(960 / w));
       const some = async (u, x) => {
         const p = at(`${f}-${x}.gray`);
-        await sh('ffmpeg', ['-v', 'error', '-y', '-i', u, '-map', '0:v', '-vf', "select='not(mod(n,20))',format=gray", '-fps_mode', 'passthrough', '-f', 'rawvideo', p]);
+        await read('ffmpeg', ['-v', 'error', '-y', '-i', u, '-map', '0:v', '-vf', "select='not(mod(n,20))',format=gray", '-fps_mode', 'passthrough', '-f', 'rawvideo', p]);
         const b = fs.readFileSync(p);
         fs.rmSync(p);
         return b;
@@ -657,6 +694,7 @@ async function engine() {
       if (process.env.EXTERNAL_LOUD) console.log(t, `${w}x${h}`, '平均差', off.toFixed(3), JSON.stringify(o.index));
       ok(n === 44 && off < (MAC ? 5 : 0.5), `${t}：看着和原来的一样`, [n, off]);
       // 跳着取：每一段都解得开，头一幅就是关键帧
+      step('跳着取');
       const list = (await get(new URL('v.m3u8', o.url))).text.split('\n').filter(l => l && l[0] !== '#'), init = (await get(new URL('v/init.mp4', o.url))).b;
       for (const n of [list.length - 1, 2, 4]) {
         const p = at(`${f}-${n}.mp4`);
@@ -666,14 +704,18 @@ async function engine() {
         fs.rmSync(p, { force: true });
       }
     }
+    // 排着队等前面几部放完，时限在 watch 里
+    step('AVPlayer 放', 0);
     await watch(app, o.url, t, { audio: want.audio });
+    step('关掉');
     await app.ask('close', { token: o.token });
-  }));
-  await Promise.all(Object.entries(PICTURES).map(async ([f, tracks]) => {
+  })));
+  await Promise.all(Object.entries(PICTURES).map(([f, tracks]) => steps(app, `图形字幕 ${f}`, async step => {
     const t = `图形字幕 ${f}`, o = await app.ask('raw', { url: `${dav.address}${f}`, user: dav.user, password: dav.pass, transcoding: true });
     const list = o.error ? [] : media_((await get(o.url)).text);
     ok(list.map(x => x.LANGUAGE).join() === tracks.join(), `${t}：列在字幕菜单里`, o.error ? o : list);
     if (list.length !== tracks.length) return;
+    step('画面、字幕一段一段要');
     // 没人读画面的话，跟着画面拆出来的那种字幕只能等：和放的时候一样，画面、字幕一起要
     const [, ...got] = await Promise.all([get(new URL('v.m3u8', o.url).href).then(async r => { for (const s of r.text.split('\n').filter(x => x && x[0] !== '#')) await get(new URL(s, new URL('v.m3u8', o.url))); }),
       ...list.map(x => cues(new URL(x.URI, o.url).href))]);
@@ -684,8 +726,19 @@ async function engine() {
       const want = SCREENS.flatMap(([a, b, l]) => l.map(([k]) => [a, b, MAC && tracks[i] !== 'en' ? WORDS[k].text : `${WORDS[k].box.join('x')} ${tracks[i]}`]));
       ok(one.length === want.length && one.every(([a, b, x], k) => Math.abs(a - want[k][0]) < 0.05 && Math.abs(b - want[k][1]) < 0.05 && (MAC && tracks[i] === 'en' || plain(x) === plain(want[k][2]))), `${t}：第 ${i + 1} 条，到点就出，认得对`, c);
     }
+    if (f === 'pictures.mkv') {
+      // 拖来拖去时好几段一起来：认字是堵着等的，占满了公用的线程就连画面也没人答
+      step('两条字幕、画面，每一段一起要');
+      const parts = async u => (await Promise.all(['v.m3u8', ...list.map(x => x.URI)].map(async n => (await get(new URL(n, u))).text.split('\n').filter(l => l && l[0] !== '#').map(l => new URL(l, new URL(n, u)).href)))).flat();
+      const n = await app.ask('raw', { url: `${dav.address}${f}`, user: dav.user, password: dav.pass, transcoding: true }), one = [];
+      for (const u of await parts(o.url)) one.push((await get(u)).b);
+      const all = await Promise.all((await parts(n.url)).map(async u => (await get(u)).b));
+      ok(all.length > 20 && all.length === one.length && all.every((b, i) => b.equals(one[i])), `${t}：一起要和一段一段要一样`, [all.length, one.length, all.map(b => b.length)]);
+      await app.ask('close', { token: n.token });
+    }
+    step('关掉');
     await app.ask('close', { token: o.token });
-  }));
+  })));
   const b = await app.ask('busy');
   await new Promise(r => setTimeout(r, 300));
   ok(b.busy === 0 && dav.open.size === 0, '引擎：关掉以后不再从服务器读', [b.busy, dav.open.size]);
@@ -772,19 +825,24 @@ async function engineKept() {
   await app.ask('find', { kind: 'webdav', address: dav.address });
   await app.ask('signin', { user: '', password: '' });
   const c = (await app.ask('catalog')).catalog, all = [];
-  for (const [title, [, f]] of Object.entries(names)) {
+  for (const [title, [, f]] of Object.entries(names)) await steps(app, `留在本机 ${f}`, async step => {
     const file = c?.movies.find(m => m.title === title)?.files[0], dir = at('kept-' + f);
     fs.rmSync(dir, { recursive: true, force: true });
-    const live = await app.ask('open', { file, transcoding: true }), want = live.url ? await packets(live.url) : live;
+    const live = await app.ask('open', { file, transcoding: true });
+    step('在线读一遍');
+    const want = live.url ? await packets(live.url) : live;
+    step('下载');
     all.push([f, dir, want, await app.ask('keep', { file, dir, piece: 1_500_000 })]);
     if (live.token) await app.ask('close', { token: live.token });
-  }
+  });
   dav.close();
-  await Promise.all(all.map(async ([f, dir, want, k]) => {
-    const o = await app.ask('kept', { dir, transcoding: true }), p = o.url ? await packets(o.url) : { n: [] };
+  await Promise.all(all.map(([f, dir, want, k]) => steps(app, `从本机放 ${f}`, async step => {
+    const o = await app.ask('kept', { dir, transcoding: true });
+    step('读一遍');
+    const p = o.url ? await packets(o.url) : { n: [] };
     // 重新编码的每次出来的字节不一定一样：只比有几包
     ok(k.whole && o.engine && p.n.length > 1 && p.n.join() === want.n?.join() && (f !== 'film.ts' || p.tracks.join() === want.tracks.join()) && !p.err, `服务器关了，从本机放 ${f}：和在线放时一样`, [k, o, p.n, want.n, p.err]);
-  }));
+  })));
   app.end();
 }
 
@@ -980,17 +1038,17 @@ async function online() {
   s.close(); d2.close(); app.end(); dav.close();
 }
 
-if (process.env.EXTERNAL_ONLY === 'tracks') { await tracks(); finish(); }
-if (process.env.EXTERNAL_ONLY === 'online') { await online(); finish(); }
-if (process.env.EXTERNAL_ONLY === 'refused') { await refused(); finish(); }
+if (process.env.EXTERNAL_ONLY === 'tracks') { await part(tracks); finish(); }
+if (process.env.EXTERNAL_ONLY === 'online') { await part(online); finish(); }
+if (process.env.EXTERNAL_ONLY === 'refused') { await part(refused); finish(); }
 if (!['engine', 'copies'].includes(process.env.EXTERNAL_ONLY)) {
-  await Promise.all([basic(), digest(), redirect()]);
-  await Promise.all([rough(), odd(), post(), relay(), online(), refused()]);
-  await kept();
-  await tracks();
-  if (LIB) await sound();
+  await Promise.all([basic, digest, redirect].map(part));
+  await Promise.all([rough, odd, post, relay, online, refused].map(part));
+  await part(kept);
+  await part(tracks);
+  if (LIB) await part(sound);
 }
-if (VX) { if (process.env.EXTERNAL_ONLY !== 'copies') await engine(); await engineKept(); }
-if (MAC) await Promise.all([certificate(), rich()]);
-if (MAC) await slow();
+if (VX) { if (process.env.EXTERNAL_ONLY !== 'copies') await part(engine); await part(engineKept); }
+if (MAC) await Promise.all([certificate, rich].map(part));
+if (MAC) await part(slow);
 finish();

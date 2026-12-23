@@ -90,3 +90,21 @@ final class PlainEncoder: EngineEncoder {
     func finish() throws {}
 }
 #endif
+
+#if canImport(CuvenVx)
+import CuvenVx
+import Foundation
+
+/// 编码器外面套一层：正等着它的记下来
+final class WatchedEncoder: EngineEncoder {
+    private let real: EngineEncoder
+    init(_ real: EngineEncoder) { self.real = real }
+    var isHEVC: Bool { real.isHEVC }
+    var config: Data { real.config }
+    var bitrate: Int { real.bitrate }
+    func encode(_ p: VXPicture, at t: Int64, key: Bool) throws { try doing.during("编码") { try real.encode(p, at: t, key: key) } }
+    func again(at t: Int64) throws { try doing.during("编码") { try real.again(at: t) } }
+    func take() throws -> [EngineCoded] { try real.take() }
+    func finish() throws { try doing.during("等编完") { try real.finish() } }
+}
+#endif

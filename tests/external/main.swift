@@ -14,9 +14,22 @@ setvbuf(stdout, nil, _IOLBF, 0)
 EngineFilm.encoder = { try PlainEncoder($0) }
 #endif
 #if !canImport(Vision)
-// Linux 上没有认字的：说图有多大、是什么语言，测试照这个对
-EngineCaptions.reader = { "\($0.width)x\($0.height) \($1)" }
+// Linux 上没有认字的：说图有多大、是什么语言，测试照这个对。
+// 和系统的（Vision）一样堵着等，认一张要一会儿，自己的活儿又要借公用的线程：在那几条线程上几张一起认，就谁也走不下去
+EngineCaptions.reader = { p, lang in
+    let done = DispatchSemaphore(value: 0)
+    Task.detached(priority: Task.currentPriority) {
+        try? await Task.sleep(nanoseconds: 40_000_000)
+        done.signal()
+    }
+    done.wait()
+    return "\(p.width)x\(p.height) \(lang)"
+}
 #endif
+#if canImport(CuvenVx)
+if let make = EngineFilm.encoder { EngineFilm.encoder = { c in WatchedEncoder(try doing.during("开编码器") { try make(c) }) } }
+#endif
+if let read = EngineCaptions.reader { EngineCaptions.reader = { p, lang in doing.during("认字 \(p.width)x\(p.height) \(lang)") { read(p, lang) } } }
 signal(SIGPIPE, SIG_IGN)
 
 struct Bad: Error { var what: String }
@@ -313,9 +326,16 @@ DigestAuth.hasher = digestOnLinux
 let driver = Driver()
 driver.server.start()
 
-/// 命令各自独立跑：一条在等服务器时，别的照样答
+/// 命令各自独立跑：一条在等服务器时，别的照样答。问手上有什么的就在这条线程上答：公用的线程全堵死了也问得出来
 Thread.detachNewThread {
-    while let line = readLine() { Task { print(await driver.reply(line)) } }
+    while let line = readLine() {
+        if let c = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any], c["op"] as? String == "state" {
+            let out: [String: Any] = ["id": c["id"] ?? 0, "doing": doing.list, "asks": driver.server.asks]
+            print(String(decoding: try! JSONSerialization.data(withJSONObject: out), as: UTF8.self))
+        } else {
+            Task { print(await driver.reply(line)) }
+        }
+    }
     exit(0)
 }
 #if canImport(AVFoundation)
