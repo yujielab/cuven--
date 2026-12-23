@@ -199,6 +199,11 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 - **看过的**（`EmbyClient+State.swift`、`ExternalStore+State.swift`）：和用户自己的 Emby / Jellyfin 互通。在电视上看到哪儿，「继续观看」里从那儿接着放；看完了、标为已看 / 未看、收藏、从「继续观看」移除，两边一致。
   没有网时看的先记着，连上了补回去，服务器上更新的不盖掉。打开 App、下拉、回到前台时问一次，不定时去问。用掉的流量只记在这台设备上，不报；也不进服务运行情况的统计。
   自己的几台设备都开着时，这台停下、暂停、标了已看，别的设备马上去那台服务器重看一眼（`ExternalCloudNudge.swift`），不用等下次回到前台。
+- **追剧**（`Core/NewEpisodes.swift`、`ExternalStore+Follow.swift`、`UI/NextAirCard.swift`）：最近 90 天看过、已经看到头的剧来了下一集，发一条本机通知「《剧名》第 2 季第 5 集可以看了」，点了打开那一季；跟「新片上架通知」同一个开关。
+  不另外扫：自己的服务器看观看状态那一轮带回来的「下一集」，进库比看完上一集晚的才算刚到，换了更好的版本不算；片库看剧集表，集数多了的那一季才去取分集，中间缺着几集的等 6 小时再算。
+  头一次（刚加进来的 WebDAV 也是）只记下；一集在一台设备上只说一次，一次来了几集只说头一集；两周以前进库的、在别处已经看到后面去的、从「继续观看」拿掉的不说。片库新的一季由「新片上架」说。
+  后台刷新时，有剧看到头的服务器各问一个请求，至少隔 6 小时，几台一共等 10 秒，问不成就算了。刚到的下一集当天排在「继续观看」最前，只挪列出来的先后，记着的时间不动。
+  这一季还没播完、播出的都有了的，剧集页分集那一排最后一张写「第 6 集 · 12 月 26 日播出」；日期不知道的、三个月以外的不写，也不说缺哪几集。
 - **自己会说**（`ExternalStore+Live.swift`、`UI/ExternalLiveView.swift`）：那台服务器的页、上面某一部的详情页、有它的「继续观看」开着时，和它连一条 WebSocket。电视上看到哪儿、看完、收藏了，这里马上跟着变；库变了攒十秒重读一次最新的，一分钟最多一次。
   去后台就关，一次打开只试一回，连不上就和以前一样。仿 Emby 接口的、朋友分享来的、Plex 不连。Jellyfin 的令牌放在请求头里（12 起不认地址里的），Emby 只认地址里的；都不写进日志。
 - **手机挑片，电视放**（`EmbyClient+Remote.swift`、`ExternalRemote.swift`、`UI/ExternalRemoteView.swift`）：同一个账户在电视上开着 Emby / Jellyfin 的，长按影片、分集「在其他设备上播放」，从看到的那儿放起来，手机这一页就是遥控器：暂停、跳、停，「在此设备上继续」把它接回手机。
@@ -228,7 +233,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 - **解码库**（`ios/Vendor/CuvenVx/build.sh`）：另一份精简的 FFmpeg（7.1.6，拆容器、解画面、去隔行），做法一样（`CUVENVX=YES`）。它读的是用户服务器上随便什么文件，要跟着 FFmpeg 的安全更新走，
   所以和上面那份分开；两份都只露自己的几个函数，名字不会撞。没编出来时，TS、AVI 这些和以前一样请服务器转码，WebDAV 的不收进片库。
 - 测试：`tests/external.mjs`（带上 `CUVENTX_LIB`、`CUVENVX_LIB` 就连两个库一起查）、`tests/emby.mjs`、`tests/webdav.mjs`、`tests/remux.mjs`、`tests/remux-mp4.mjs`、`tests/remux-audio.mjs`；登录（密码、代码）、权限、换线路在 `tests/login.mjs`；服务器的页面（榜单、补封面和字标、几排、记着的排序）在 `tests/browse.mjs`；合并、同步、上报的规矩在 `tests/ios/external.mjs`，小组件、链接在 `tests/ios/links.mjs`，云端那一半（几台设备互相叫、好几台一起恢复、线路跟着改）在 `tests/ios/cloud.mjs`；记住音轨字幕的规矩在 `tests/ios/tracks.mjs`，双语字幕单独查加 `EXTERNAL_ONLY=duet`。
-  Plex 在 `tests/plex.mjs`（假的 plex.tv 和 Plex 服务器在 `tests/plex/server.mjs`，故意严；步骤在 `tools/typecheck/src/plex.swift`）；实时更新、处处已看、换另一份、遥控电视（一台真的登录着的假电视）在 `tests/live.mjs`（要一台 Emby 和一台 Jellyfin；Linux 上 libcurl 要带 WebSocket 支持）。
+  Plex 在 `tests/plex.mjs`（假的 plex.tv 和 Plex 服务器在 `tests/plex/server.mjs`，故意严；步骤在 `tools/typecheck/src/plex.swift`）；追剧在 `tests/follow.mjs`（步骤在 `tools/typecheck/src/follow.swift`），哪一集算刚到的、哪天播的规矩在 `tests/ios/follow.mjs`；实时更新、处处已看、换另一份、遥控电视（一台真的登录着的假电视）在 `tests/live.mjs`（要一台 Emby 和一台 Jellyfin；Linux 上 libcurl 要带 WebSocket 支持）。
 
 ### 界面语言（中文 / 英文，`Shared/L10n.swift`）
 

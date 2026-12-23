@@ -72,7 +72,7 @@ enum NewTitles {
             items.append(Item(src: "movie", id: id, season: 0, title: model.title(v), added: v.addedKey))
         }
         for s in model.ownSeries {
-            guard let id = s.tmdbId ?? model.seriesMetas[s.path]?.id else { continue }
+            guard let id = s.tmdbId ?? model.seriesMetas[s.path]?.id, !NewEpisodes.shared.opened(id, season: s.season ?? 1) else { continue }
             items.append(Item(src: "tv", id: id, season: s.season ?? 1, title: s.displayTitle(model.seriesMetas[s.path]), added: s.added ?? ""))
         }
         settle(items)
@@ -82,13 +82,17 @@ enum NewTitles {
     @MainActor
     static func checkInBackground() async {
         await ExternalCloud.shared.checkInBackground()
+        if wanted { await ExternalStore.shared.peek() }
         guard !DemoData.enabled, wanted, let last = load(), Date().timeIntervalSince1970 - last.at >= gap else { return }
         let since = Date().addingTimeInterval(-window)
         var items: [Item] = []
         if let list = try? await APIClient.shared.tvList() {
             // 和 AppModel.refreshSeries 收下的一样：认得出是哪部剧、至少有一集
-            for s in list where s.tmdbMiss != true && (s.episodes ?? 0) > 0 {
-                guard let id = s.tmdbId else { continue }
+            let known = list.filter { $0.tmdbMiss != true && ($0.episodes ?? 0) > 0 }
+            // 追着的剧多了一集（NewEpisodes）
+            await NewEpisodes.shared.library(known, ExternalStore.shared.model)
+            for s in known {
+                guard let id = s.tmdbId, !NewEpisodes.shared.opened(id, season: s.season ?? 1) else { continue }
                 items.append(Item(src: "tv", id: id, season: s.season ?? 1, title: s.displayTitle(nil), added: s.added ?? ""))
             }
         }
@@ -159,6 +163,10 @@ enum NewTitles {
     }
     /// 这一次打开 App 记到哪儿了：进度一直在变、请求没多没少的，不用每次都翻文件
     @MainActor private static var noted: Set<String>?
+
+    /// 片库里有这一季：由这里说，或者说过了（用户自己服务器上又有了，NewEpisodes 不再说一遍）
+    @MainActor
+    static func knows(_ id: Int, season: Int) -> Bool { load()?.keys.contains(RequestStatus.key(src: "tv", id: id, season: season)) == true }
 
     /// 和请求添加、预先缓存的通知一个样子
     private static func post(_ body: String, of new: [Item]) {

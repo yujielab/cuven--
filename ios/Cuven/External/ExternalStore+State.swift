@@ -142,6 +142,8 @@ extension ExternalStore {
             await settlePlays(s, k)
             let roots = try await room(s), places: [String?] = roots.isEmpty ? [nil] : roots.filter { $0.holds(movies: true) || $0.holds(movies: false) }.map(\.id)
             guard still() else { return }
+            // 头一次拉、换了要收的库：排着的都是早就有的，不算刚更新
+            let first = books[k].pulled == 0 || books[k].roots != roots.map(\.id)
             if books[k].roots != roots.map(\.id) { books[k].roots = roots.map(\.id); books[k].shown = [:] }
             let started = Date().timeIntervalSince1970
             var rows: [ExternalMark] = [], whole = true
@@ -154,11 +156,11 @@ extension ExternalStore {
             let c = catalogs[s.id] ?? ExternalCatalog()
             let lack = Set(rows.compactMap { r in r.movie ? (c.movie(r.item) == nil ? r.item : nil) : r.show.flatMap { c.show($0) == nil ? $0 : nil } })
             let found = lack.isEmpty ? [] : try await media(s) { try await $0.titles(lack.sorted(), brief: true) }
-            // 新的「下一集」：看完上一集是什么时候
-            var dates: [String: Double] = [:]
+            // 新的「下一集」：看完的上一集是哪一集、什么时候
+            var seen: [String: ExternalMark] = [:]
             let mine = Set(have().compactMap { ExternalPath.split($0.path)?.rest }.map { String($0.prefix { $0 != "~" }) }), known = Set(books[k].shown.keys), gone = books[k].gone
             if rows.contains(where: { r in r.position <= 0 && gone[r.item] == nil && !known.contains(r.item) && !mine.contains(r.item) }) {
-                dates = try await media(s) { try await $0.lately(30) }
+                seen = try await media(s) { try await $0.lately(30) }
             }
             guard still() else { return }
 
@@ -167,7 +169,7 @@ extension ExternalStore {
             let grown = grow(s.id, rows)
             let cat = catalogs[s.id] ?? ExternalCatalog(), all = have(), book = books[k], split = Set(all.map(\.path).filter(isSplit))
             var paths: [String: String] = [:]
-            var m = ExternalMerge.rows(rows, whole: whole, have: all, late: Dictionary(book.late.values.map { ($0.path, $0) }) { a, b in a.saved > b.saved ? a : b }, shown: book.shown, dates: dates,
+            var m = ExternalMerge.rows(rows, whole: whole, have: all, late: Dictionary(book.late.values.map { ($0.path, $0) }) { a, b in a.saved > b.saved ? a : b }, shown: book.shown, dates: seen.compactMapValues(\.at),
                                        gone: book.gone, split: split, since: book.pulled, now: Date().timeIntervalSince1970) { r in
                 let e = Self.entry(r, s.id, cat, all)
                 paths[r.item] = e?.path ?? ""          // 认不出的也记着：不每一轮都去问它的时间
@@ -187,6 +189,11 @@ extension ExternalStore {
                 m.drop = a.drop
             }
             for t in Set(touched.compactMap { $0.seriesPath.flatMap { ExternalPath.tv($0) }?.show }) { forgetEpisodes(of: t, on: s.id) }
+            let new = first ? ([], []) : await arrivals(rows, on: s, book, paths, seen)
+            guard still() else { return }
+            announce(new.0)
+            // 没问成是不是刚到的：先不记，下一轮再看
+            for i in new.1 { paths[i] = nil }
             books[k].shown = paths.filter { books[k].gone[$0.key] == nil }
             books[k].pulled = started
             // 又放过的：那一笔用不着了

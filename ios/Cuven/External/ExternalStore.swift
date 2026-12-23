@@ -213,6 +213,11 @@ final class ExternalStore {
         }
     }
 
+    /// 系统在后台把 App 重新启动起来时还没有谁登录进来：照存着的名单
+    nonisolated static func stored(_ user: String) -> [ExternalServer] {
+        UserDefaults.standard.data(forKey: listKey(user)).flatMap { try? JSONDecoder().decode([ExternalServer].self, from: $0) } ?? []
+    }
+
     func save() {
         guard let user else { return }
         if servers.isEmpty { UserDefaults.standard.removeObject(forKey: Self.listKey(user)) }

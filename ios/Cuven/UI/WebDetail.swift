@@ -667,6 +667,10 @@ struct SeriesDetailView: View {
                         SeriesEpisodeCard(series: current, file: f, ep: f.ep.flatMap { info[$0] }, fallbackArt: fallbackArt, long: long,
                                           metrics: m, play: { play(index: i) }, restart: { play(index: i, fresh: true) }, mark: { mark(f, $0) })
                     }
+                    // 播出的都有了、这一季还没播完：最后一张是下一集哪天播
+                    if let next = NextAir.after(files, info) {
+                        NextAirCard(next: next, art: TMDBImage.url(info[next.episode]?.still, "w780") ?? TMDBImage.url(fallbackArt, "w780"), tall: long, metrics: m)
+                    }
                 }
             }
         }
