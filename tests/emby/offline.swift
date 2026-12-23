@@ -1547,6 +1547,17 @@ enum Offline {
         ok(r.stream?.url == nil && r.stream?.transcode != nil && r.stream?.container == "m2ts", "蓝光文件夹：只有转码", r.stream as Any)
         r = await run(.jellyfin, info(source(disc)), nil)
         same(r.error, "unsupported m2ts", "蓝光文件夹，又不给转码")
+        // 镜像是一份文件：直接取来，正片本机自己找。仿 Emby 接口的那种不写 VideoType，大小写 0，只给不带参数的地址
+        let image: JSON = ["VideoType": "Iso", "Path": "/m/Dune.2021.iso"], loose: JSON = ["Container": "iso", "Path": "/m/Dune.2021.iso", "Size": 0, "SupportsTranscoding": false, "DirectStreamUrl": "/videos/1/stream.iso"]
+        for opens in [true, false] {
+            EmbyClient.opensDiscs = opens
+            r = await run(.emby, info(source(image)), can)
+            ok(opens ? r.stream?.url?.path.hasSuffix("/stream.iso") == true && r.stream?.container == "iso" && r.stream?.transcode == nil && r.stream?.convert != nil : r.stream?.url == nil && r.stream?.transcode != nil,
+               "镜像：\(opens ? "直接取，放不了再请服务器转" : "没带解码库的请服务器转")", r.stream as Any)
+            r = await run(.emby, info(source(loose)), nil)
+            if opens { ok(r.stream?.url?.absoluteString.hasSuffix("/videos/1/stream.iso") == true && r.stream?.container == "iso", "镜像，服务器不给转码", [r.stream as Any, r.error]) } else { same(r.error, "unsupported iso", "镜像，没带解码库、又不给转码") }
+        }
+        EmbyClient.opensDiscs = false
         for (code, want) in [("NotAllowed", "playback refused"), ("RateLimitExceeded", "stream limit"), ("PlanLimitExceeded", "stream limit"), ("SomethingNew", "playback refused")] {
             r = await run(.emby, ["MediaSources": [Any](), "ErrorCode": code], can)
             ok(r.error == want && r.fake.asks.count == 1, "不让放：\(code)", [r.error, r.fake.asks.count])
@@ -1680,7 +1691,8 @@ enum Offline {
         s.subtitles = [ExternalStreamSubtitle(url: URL(string: base + "/Videos/5/m5/Subtitles/3/0/Stream.srt")!, ext: "srt", lang: "en"),
                        ExternalStreamSubtitle(url: URL(string: base + "/Videos/5/m5/Subtitles/4/0/Stream.srt#embedded")!, ext: "srt")]
         same(ExternalShareItem(path: "ext:ab12cd34/5", name: "a.mkv", stream: s)?.subs, [.init(index: 3, ext: "srt", lang: "en")], "正要放的那一份：字幕的编号从地址里认，片子里带的不要")
-        s.container = "iso"; ok(ExternalShareItem(path: "p", name: "a", stream: s) == nil, "镜像不借")
+        s.container = "iso"; ok(ExternalShareItem(path: "p", name: "a", stream: s)?.file.hasPrefix("/Videos/5/stream.iso?static=true") == true, "镜像是一份文件，借得出去")
+        s.container = "bluray"; ok(ExternalShareItem(path: "p", name: "a", stream: s) == nil, "光盘的文件夹不借")
         s.container = "mkv"; s.url = nil; ok(ExternalShareItem(path: "p", name: "a", stream: s) == nil, "只肯转码的不借")
         same(ExternalShareItem(path: "p", item: "5", source: nil, name: "a", container: "strm").file, "/Videos/5/stream?static=true", "strm 不写扩展名")
         func fit(_ source: String?, _ c: String = "mkv") -> Bool { ExternalShareItem(path: "p", item: "5", source: source, name: "a", container: c).isFit }

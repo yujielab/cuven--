@@ -52,7 +52,7 @@ struct ExternalShareItem: Equatable, Sendable {
 
     /// 正要放的那一份：取流时问到的最准
     init?(path: String, name: String, stream: ExternalStream) {
-        guard stream.url != nil, let item = stream.item, !["iso", "bluray", "dvd"].contains(stream.container) else { return nil }
+        guard stream.url != nil, let item = stream.item, !["bluray", "dvd"].contains(stream.container) else { return nil }
         self.init(path: path, item: item, source: stream.source, name: name, container: stream.container, size: stream.size, duration: stream.duration,
                   subs: stream.subtitles.filter { !$0.isEmbedded }.prefix(Self.most).compactMap { s in
                       Self.index(s.url).map { Sub(index: $0, ext: s.ext, lang: s.lang, name: s.name) }

@@ -32,7 +32,7 @@ extension EmbyClient {
         var url: URL?, converted: URL?
         // 光盘的文件夹没有一份能直接放的影片；镜像是一份文件，里面的正片本机自己找（ExternalDisc）。
         // 管理员限了码率的照它说的办：Emby 这时只说不能直接取（SupportsDirectStream），SupportsDirectPlay 还是 true，DirectStreamUrl 写的就是转码的地址
-        let isWhole = !s.isDisc || container == "iso" && Engine.isAvailable
+        let isWhole = !s.isDisc || container == "iso" && Self.opensDiscs
         if isWhole, s.canDirect, s.canStream || hls(s) == nil { url = join(s.direct) ?? original(own, source, container) } else {
             converted = hls(s)
             if converted == nil, can, first == .original || s.isDisc {
@@ -58,6 +58,15 @@ extension EmbyClient {
         if !mine, join(s.direct) == url { out.renew = { join(try await pick(try await playback(item, source, first), item, source).direct) } }
         return out
     }
+
+    /// 镜像本机自己放得了；没带解码库的版本只好请服务器转
+    static var opensDiscs: Bool = {
+        #if canImport(CuvenVx)
+        return true
+        #else
+        return false
+        #endif
+    }()
 
     /// 要哪一种：只要原文件，只要转码的，或者让服务器照管理员的规矩定
     private enum Ask { case original, converted, either }
