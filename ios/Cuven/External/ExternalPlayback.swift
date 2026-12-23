@@ -89,6 +89,8 @@ final class ExternalPlayback {
     private var round = 0
     /// 正在报进度的那一部
     private var reporting: Session?
+    /// 正在放、往前多读着的那一部（ExternalAhead）
+    private var followed: Session?
     /// 请服务器转码的那一部停着时隔一会儿招呼一声，不然它一分钟就把转码停了
     private var pinging: Task<Void, Never>?
 
@@ -97,7 +99,28 @@ final class ExternalPlayback {
     /// 服务器的主人把正在放的这一部停掉了
     var onEnded: ((String, ExternalError) -> Void)?
 
-    private init() {}
+    private init() { Task.detached(priority: .utility) { ExternalAhead.sweep() } }
+
+    // MARK: 往前多读
+
+    /// 只有正在放的这一部往前多读；换了片、关了、放完了，前一部的马上丢掉
+    private func follow(_ s: Session?) {
+        guard s !== followed else { return }
+        (followed?.reel as? ExternalReel)?.follow(false)
+        followed = s
+        (s?.reel as? ExternalReel)?.follow(true)
+    }
+
+    /// 换了网络、断了、又连上了（NetworkAuto）
+    func networkChanged(_ p: NetworkPath) {
+        ExternalAhead.thrifty = p.metered || p.constrained
+        guard let a = (followed?.reel as? ExternalReel)?.ahead else { return }
+        Perf.log("external: \(p.online ? "online" : "offline")\(ExternalAhead.thrifty ? ", metered" : ""), \(Int(a.reserve)) s read ahead")
+        if p.online { a.wake() }
+    }
+
+    /// 没有网也还有的放：手上往前读着的还够一阵
+    func hasReserve(_ path: String) -> Bool { followed?.path == path && ((followed?.reel as? ExternalReel)?.ahead.reserve ?? 0) > 20 }
 
     // MARK: 打开
 
@@ -383,6 +406,7 @@ final class ExternalPlayback {
     /// 播放器关了。刚放着的那一部留两分钟：关了马上又点开的，不用再从头打开一遍
     func closed() {
         round += 1
+        follow(nil)
         for j in opening.values { j.cancel() }
         opening = [:]
         early?.job.cancel()
@@ -410,6 +434,7 @@ final class ExternalPlayback {
 
     private func end(_ s: Session) {
         sessions.removeAll { $0 === s }
+        if followed === s { follow(nil) }
         PrecacheServer.shared.unmount(token: s.token)
         // 转码的那一份还没放起来就关了，也要告诉服务器别转了
         if reporting === s { stop(s) } else if s.converted, !s.told { send(.stopped, s) }
@@ -423,6 +448,7 @@ final class ExternalPlayback {
     func progress(_ path: String, position: Double, paused: Bool, length: Double? = nil) {
         let s = sessions.filter { $0.path == path }.max { $0.used < $1.used }
         if let r = reporting, r !== s { stop(r) }
+        follow(s)
         // 预告片、花絮不报：不然服务器上会多出「在看」的一条
         if ExternalMore.shared.isExtra(path) { return }
         guard let s, position.isFinite, position >= 0 else { return }
@@ -449,6 +475,7 @@ final class ExternalPlayback {
 
     /// 放到头了
     func finished(_ path: String, position: Double) {
+        if followed?.path == path { follow(nil) }
         guard let s = reporting, s.path == path else { return }
         // 放完那一刻，手上记着的可能还是几秒前的：从那儿往后都算放完了
         s.over = s.position

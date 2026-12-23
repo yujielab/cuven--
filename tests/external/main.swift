@@ -178,6 +178,32 @@ actor Driver {
             return ["busy": server.busy]
         case "busy":
             return ["busy": server.busy]
+        case "ahead":
+            // 往前多读的那一截（ahead.mjs）：换规矩、开始放、不放了、网回来了；回手上有什么
+            if let r = c["rules"] as? [String: Double] {
+                var x = ExternalAhead.Rules()
+                if let v = r["seconds"] { x.seconds = v }
+                if let v = r["bytes"] { x.bytes = Int64(v) }
+                if let v = r["floor"] { x.floor = Int64(v) }
+                if let v = r["empty"] { x.empty = Int64(v) }
+                if let v = r["lead"] { x.lead = Int64(v) }
+                if let v = r["idle"] { x.idle = v }
+                if let v = r["part"] { x.part = Int64(v) }
+                ExternalAhead.rules = x
+            }
+            if let v = c["thrifty"] as? Bool { ExternalAhead.thrifty = v }
+            if let v = c["root"] as? String { ExternalAhead.root = URL(fileURLWithPath: v) }
+            if let v = c["free"] as? Double { ExternalAhead.free = { Int64(v) } }
+            #if canImport(Glibc)
+            // 写到这么大就写不进去了：和磁盘满了一样，pwrite 回 -1
+            if let v = c["quota"] as? Int { signal(SIGXFSZ, SIG_IGN); var l = rlimit(rlim_cur: rlim_t(v), rlim_max: rlim_t.max); setrlimit(__rlimit_resource_t(RLIMIT_FSIZE.rawValue), &l) }
+            #endif
+            guard let reel = open[s("token")]?.reel as? ExternalReel else { return [:] }
+            if let on = c["on"] as? Bool { reel.follow(on) }
+            if c["rest"] as? Bool == true { await reel.rest() }
+            if c["wake"] as? Bool == true { reel.ahead.wake() }
+            let x = reel.ahead.state
+            return ["start": x.start, "end": x.end, "reader": x.reader, "disk": x.disk, "memory": x.memory, "live": x.live, "reserve": reel.ahead.reserve]
         #if canImport(AVFoundation)
         case "screen":
             return await Screening.run(c)

@@ -533,9 +533,11 @@ final class ExternalBody: @unchecked Sendable {
                     lock.unlock()
                     c.resume(returning: nil)
                 } else {
-                    let old = waiter
+                    let old = waiter, go = paused
                     waiter = c
+                    paused = false
                     lock.unlock()
+                    if go { hold(false) }
                     old?.resume(throwing: ExternalError.cancelled)
                 }
             }
@@ -547,6 +549,15 @@ final class ExternalBody: @unchecked Sendable {
     func cancel() {
         task?.cancel()
         end(.cancelled)
+    }
+
+    /// 这会儿不要了，先按住；下次来要时自己放开
+    func halt() {
+        lock.lock()
+        let go = !paused && !ended && waiter == nil
+        if go { paused = true }
+        lock.unlock()
+        if go { hold(true) }
     }
 
     fileprivate func push(_ d: Data) {

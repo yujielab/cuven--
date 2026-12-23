@@ -162,7 +162,7 @@ final class EngineSource: @unchecked Sendable {
             do { _ = store(r, try await file.read(at..<min(size, Int64(r.limit) * block)), end: true) } catch { fail(r, error) }
             return finish(r)
         }
-        var body: ExternalBody?, part = Data(), failures = 0, end: Int64?
+        var body: ExternalBody?, part = Data(), failures = 0, end: Int64?, took: Int64 = 0
         defer { body?.cancel() }
         while !Task.isCancelled {
             let m = r.gate.mark
@@ -174,20 +174,32 @@ final class EngineSource: @unchecked Sendable {
                 continue
             }
             do {
-                let b: ExternalBody
-                if let have = body { b = have } else {
-                    b = try await file.open(from: at)
-                    body = b
-                    end = ExternalFileReader.end(b, from: at)
-                }
-                guard let d = try await b.next() else {
+                let d: Data
+                // 往前多读的那一截里有的从那儿拿（ExternalAhead）
+                if let have = try await file.ahead.next(at: at, limit: size, lead: true) {
+                    d = have
+                    body?.cancel()
                     body = nil
-                    // 说好就给到这儿（一次最多给多少的网盘、光盘里的一截）：不是断了，马上接着要
-                    if at == end { end = nil; continue }
-                    throw ExternalError.unreachable
+                } else {
+                    let b: ExternalBody
+                    if let have = body { b = have } else {
+                        b = try await file.open(from: at)
+                        body = b
+                        end = ExternalFileReader.end(b, from: at)
+                    }
+                    guard let next = try await b.next() else {
+                        body = nil
+                        // 说好就给到这儿（一次最多给多少的网盘、光盘里的一截）：不是断了，马上接着要
+                        if at == end { end = nil; continue }
+                        throw ExternalError.unreachable
+                    }
+                    d = next
+                    took += Int64(d.count)
                 }
                 failures = 0
                 at += Int64(d.count)
+                // 这条跟着播放往下读了好一截：交过去接着往前收。画面、声音各读各的，手上那份还有人要就不换
+                if let b = body, took >= ExternalAhead.rules.lead, file.ahead.wants(calm: 15), file.ahead.adopt(ExternalFeed(file, b, at: at, end: end), at..<at, size: size, calm: 15) { body = nil }
                 part.append(d)
                 part = store(r, part, end: at >= size)
                 if at >= size { break }
