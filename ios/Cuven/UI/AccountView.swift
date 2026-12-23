@@ -450,7 +450,7 @@ struct AccountView: View {
                         .dsSoftTopEdge()
                         .blurPopPage()
                 } label: {
-                    AccountRow(icon: "sparkles.rectangle.stack", title: "Cuven Smart Library", subtitle: "WebDAV · Emby · Jellyfin") { AccountChevron() }
+                    AccountRow(icon: "sparkles.rectangle.stack", title: "Cuven Smart Library", subtitle: "Emby · Jellyfin · Plex · WebDAV") { AccountChevron() }
                 }
                 .buttonStyle(AccountRowPress())
                 .accessibilityIdentifier("account-servers")
