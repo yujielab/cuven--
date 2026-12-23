@@ -256,6 +256,7 @@ struct ExternalSource {
     func hasOriginal(_ path: String) -> Bool { !path.hasSuffix("/光盘") && mayDownload(path) }
     /// 管理员后来不让下载了
     func mayDownload(_ path: String) -> Bool { !World.barred }
+    func isInFolder(_ path: String) -> Bool { path.hasPrefix("ext:disk/") }
     /// 整部下完了：在线字幕也存一份（tests/external 里查）
     func keepOnline(_ path: String) async { World.kept.append(path) }
     func locate(_ path: String, name: String, was: ExternalCopy?, doubt: Bool) async throws -> ExternalSource {
@@ -823,6 +824,9 @@ ${open(cut(ps, 'final class PrecacheServer: NSObject'))}
         t = await Clock.run(200, until: { !c.shown.isEmpty || c.gaveUp })
         ok(t > 90 && t < 95 && c.gaveUp && c.shown.isEmpty, "\\(name)\\(bypass ? "（绕开本机那份）" : "")：照旧等网（\\(t) 秒，放弃 \\(c.gaveUp)）")
     }
+    // 移动硬盘上的：不靠网，断几次都不等
+    c = playing("硬盘"); c.external = true; c.current = PlayRequest(path: "ext:disk/1", name: "1.mkv")
+    for n in 1...3 { c.recover("interrupted"); t = await Clock.run(200, until: { c.shown.count == n || c.gaveUp }); ok(t < 12 && c.shown.count == n, "没网，放的是硬盘上的：第 \\(n) 次也马上接（\\(t) 秒）") }
     // 整部的还没下完：本机有的照放，连着两次都断在没下到的地方就等网
     c = playing("没下完")
     for n in 1...3 { c.recover("interrupted", failed: web, blame: true); if n == 3 { Clock.after(30) { World.online = true } }; t = await Clock.run(200, until: { c.shown.count == n || c.gaveUp }) }
@@ -897,7 +901,7 @@ static func plog(_ s: String, error: Bool = false) {}
     func compatible(_ u: URL) async -> (url: URL, applied: Int) { (u, 0) }
     func resolve(_ req: PlayRequest, route: MediaRoute? = nil, usePrecache: Bool = true) async throws -> Source {
         ${first.trim()}
-        guard World.online else { throw Unreachable() }
+        guard World.online || ExternalStore.shared.isInFolder(req.path) else { throw Unreachable() }
         return Source(url: URL(string: "https://example.com/online")!, base: APIClient.base, viaPass: false, isHLS: true)
     }
 ${step('func recover(')}

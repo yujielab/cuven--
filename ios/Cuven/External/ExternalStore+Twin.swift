@@ -20,7 +20,7 @@ struct ExternalTwin: Equatable, Sendable {
     /// 这样的错换一处放：连不上、文件没了、没有能放的。限流、停用、不让这个账户放的不换：那是服务器定的规矩
     static func helps(_ e: Error?) -> Bool {
         switch e as? ExternalError {
-        case .unreachable, .notFound, .noStream: return true
+        case .unreachable, .unplugged, .unpicked, .removed, .fetching, .notFound, .noStream: return true
         case .server(let code): return code >= 500
         default: return false
         }
@@ -29,7 +29,7 @@ struct ExternalTwin: Equatable, Sendable {
     /// 这样的错，同一台服务器上别的版本也一样打不开
     static func isDown(_ e: Error?) -> Bool {
         switch e as? ExternalError {
-        case .notFound, .noStream: return false
+        case .notFound, .noStream, .removed, .fetching: return false
         default: return true
         }
     }
@@ -61,7 +61,7 @@ extension ExternalStore {
         return ExternalShelf.known(catalogs[id]?.movie(item)?.tmdb ?? guests[ExternalPath.file(id, item)]?.tmdb)
     }
 
-    private func answers(_ id: String) -> Bool { !needsHand(id) && status[id] != .failed(.unreachable) }
+    private func answers(_ id: String) -> Bool { !needsHand(id) && status[id] != .failed(.unreachable) && status[id] != .failed(.unplugged) }
 
     // MARK: 电影
 

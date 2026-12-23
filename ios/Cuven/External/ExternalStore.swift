@@ -17,7 +17,7 @@ enum ExternalVault {
     static func delete(_ user: String, _ id: String) { Keychain.delete(account: item(user, id)) }
 }
 
-/// 外接影片库：用户在「我的」里加的 WebDAV / Emby / Jellyfin。
+/// 外接影片库：用户在「我的」里加的 WebDAV / Emby / Jellyfin / Plex，和「文件」里的文件夹（ExternalStore+Folder）。
 /// 这里管服务器的名单、登录、后台读清单、问资料，然后并进片库（AppModel.setShelf）；放片在 ExternalPlayback。
 ///
 /// · 服务器的名单按 Cuven 账户存在这台设备上，不同步；退出登录后片库里就没有它们了，同一个人再登录又回来。
@@ -77,6 +77,8 @@ final class ExternalStore {
     @ObservationIgnored private var logins: [String: Task<EmbyClient, Error>] = [:]
     /// 上一次整份读成是什么时候
     @ObservationIgnored private var synced: [String: Double] = [:]
+    /// 「文件」里的文件夹：上一次整份读了多久
+    @ObservationIgnored private var spent: [String: Double] = [:]
     @ObservationIgnored var book = ExternalBook()
     /// 从本机把上次的清单读进来
     @ObservationIgnored private var loading: Task<Void, Never>?
@@ -338,6 +340,7 @@ final class ExternalStore {
     func http(_ s: ExternalServer) -> ExternalHTTP {
         if let l = links[s.id] { return l }
         let l = ExternalHTTP(server: s, secret: secret(s.id))
+        if s.kind == .folder { l.disk = disk(s) }
         links[s.id] = l
         return l
     }
@@ -502,7 +505,9 @@ final class ExternalStore {
         let now = Date().timeIntervalSince1970
         for s in servers {
             let age = now - (synced[s.id] ?? 0)
-            let least: Double = s.kind.isMediaServer ? (pulled ? 60 : 900) : (pulled ? 600 : 6 * 3600)
+            var least: Double = s.kind.isMediaServer || s.kind == .folder ? (pulled ? 60 : 900) : (pulled ? 600 : 6 * 3600)
+            // 移动硬盘几秒就收完；又大又慢的共享要几分钟：隔得久一点
+            if !pulled, let t = spent[s.id] { least = max(least, t * 20) }
             // 口令不对、证书没人认：等人来改。自己一遍遍试，有的服务器（Alist）会把这个网络整个锁住
             if !force, needsHand(s.id) { continue }
             // 换设备刚摆出来的，正排着登录
@@ -573,6 +578,7 @@ final class ExternalStore {
                 Perf.log("external \(s.kind.rawValue) read in \(Perf.ms(since: t0)) ms\(c.truncated && !s.kind.isMediaServer ? ", truncated" : "")")
                 self.status[s.id] = .idle
                 self.synced[s.id] = Date().timeIntervalSince1970
+                if s.kind == .folder { self.spent[s.id] = Date().timeIntervalSince(t0) }
                 DiskCache.save(self.synced, Self.syncFile)
                 if self.catalogs[s.id] != c {
                     self.catalogs[s.id] = c
@@ -841,9 +847,11 @@ final class ExternalStore {
         await waitReady()
         guard let (id, key) = ExternalPath.split(path), let s = servers.first(where: { $0.id == id }) else { throw ExternalError.notFound }
         guard s.kind.isMediaServer else {
-            guard let f = webdavFile(id, key) else { throw ExternalError.notFound }
+            guard let f = webdavFile(id, key) else { throw s.kind == .folder ? ExternalError.removed : .notFound }
             let h = http(s)
-            return Opened(http: h, file: f, stream: WebDAVClient(base: s.base, transport: h).stream(f), client: nil)
+            let o = Opened(http: h, file: f, stream: WebDAVClient(base: s.base, transport: h).stream(f), client: nil)
+            if s.kind == .folder { try await arrive(o, path, ahead: ahead) }
+            return o
         }
         // 管理员不许这个账户播放：服务器自己不拦，由客户端照办
         if s.policy?.plays == false { throw ExternalError.refused }
@@ -969,7 +977,7 @@ final class ExternalStore {
     /// 外接服务器上的海报：交给认得它、认得它证书的出口。每条线路都认：换线路以前画上的还写着原来的地址
     private func trustImages() {
         var now: [String: ExternalHTTP] = [:], list: [(base: String, http: ExternalHTTP)] = []
-        for (s, l) in servers.flatMap({ s in s.routes.map { (s, $0) } }) {
+        for (s, l) in servers.filter({ $0.kind != .folder }).flatMap({ s in s.routes.map { (s, $0) } }) {
             // Plex 的图要带令牌才给：换了令牌的重开一个
             let token = s.kind == .plex ? secret(s.id).token : nil, key = "\(l.base) \(l.trusted ?? "") \(token.map(ExternalPath.hash) ?? "")"
             let h = now[key] ?? pictures[key] ?? ExternalHTTP(base: l.base, login: nil, trusted: l.trusted)

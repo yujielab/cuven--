@@ -147,6 +147,12 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
   - **令牌**：每台服务器有自己的，账户的那一个只发给 plex.tv，都在钥匙串里。服务器的不认了再要一次，给的还是同一个就歇一刻钟；账户的也不认了才请人重新登录；最后一台移除时让账户的作废。取图也要带令牌，由出口加上，不进存着的地址和缓存。
   - **怎么放**（`PlexPlay.swift`）：先问服务器让不让，再取原文件，照样在本机换封装；它只肯转码的放它转出来的。不在家时，服务器的主人和看的人都没有 Plex 订阅的，Plex 不给影片：直说，不绕、不反复试。服务器的主人停掉播放时停下来，把他写的那句话给人看。
   - **没有的**：收藏、连载中、下载、合集。不进 Cuven Max Cloud（不存、不看在不在线、不记遥测、没有快速添加），也不能分享、一起看：Plex 的使用条款不许替别人用它。
+- **「文件」里的文件夹**（`ExternalFolder.swift`、`ExternalFolderGate.swift`、`ExternalStore+Folder.swift`、`UI/FolderPicking.swift`）：移动硬盘、「文件」里连着的 SMB 共享、我的 iPhone、iCloud 云盘，挑一个文件夹就是一处片库。开的是系统的选取器，没有地址、没有登录。
+  收清单、认名字和 WebDAV 是同一套（`WebDAVClient` 把「这里面有什么」改成问 `FolderDisk`），读影片走的还是外接影片那条路（`ExternalHTTP.disk`）。一次只列一个文件夹；隐藏的、系统的、包、链接都不收。打开 App、回到前台时隔一刻钟重收一次（又大又慢的隔得更久），下拉时隔一分钟。
+  - **在哪儿**只有书签知道，书签在钥匙串里，不出这台设备；名单里存的是一串搅过的编号和加进来时的名字。「重新选取文件夹」以后影片的编号不变，看到哪儿了都在。
+  - **硬盘拔了、共享断了**：名单写「未连接」，影片留着，放的时候直说；插回去接着用。共享卡死的，列文件夹最多等 60 秒、读一次最多等 25 秒，不耽误别的。
+  - **内容还在网上的**（iCloud 云盘、别家的网盘）：照样列着，不碰它；点了播放才请系统下到这台设备，加载画面上说一声，下完自己放。
+  - **没有的**：下载、线路、分享、一起看；不进 Cuven Max Cloud。没写编号的影片，和 WebDAV 一样只把整理过的片名和年份拿去认。
 - **几条线路**（`ExternalStore+Lines.swift`、`ExternalStore+Net.swift`、`UI/ExternalLinesView.swift`）：同一台 Emby / Jellyfin 可以存几个地址（内网、外网、反代）。平时只用一条，它不通了才按先后换到编号对得上的。
   换了网络、回到前台、下拉时，手上的不是这个网络上最该用的（在家是内网那条，在外面是记着的、量过最快的），就问那条一声，通了换回去：一次只问一条，同一个网络五分钟里不再问，正放着片不换。
   「登录信息」›「线路」里自己挑的先不动，它不通了或者换了网络才不算。放着放着老是卡（两分钟三次）的，每条线路各读 1 MB，有快两倍以上的就从这一秒换过去。哪个网络用哪条只记在这台设备上。
@@ -240,7 +246,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 - **解码库**（`ios/Vendor/CuvenVx/build.sh`）：另一份精简的 FFmpeg（7.1.6，拆容器、解画面、去隔行），做法一样（`CUVENVX=YES`）。它读的是用户服务器上随便什么文件，要跟着 FFmpeg 的安全更新走，
   所以和上面那份分开；两份都只露自己的几个函数，名字不会撞。没编出来时，TS、AVI 这些和以前一样请服务器转码，WebDAV 的不收进片库。
 - 测试：`tests/external.mjs`（带上 `CUVENTX_LIB`、`CUVENVX_LIB` 就连两个库一起查）、`tests/emby.mjs`、`tests/webdav.mjs`、`tests/remux.mjs`、`tests/remux-mp4.mjs`、`tests/remux-audio.mjs`；登录（密码、代码）、权限、换线路在 `tests/login.mjs`；服务器的页面（榜单、补封面和字标、几排、记着的排序）在 `tests/browse.mjs`；合并、同步、上报的规矩在 `tests/ios/external.mjs`，小组件、链接在 `tests/ios/links.mjs`，云端那一半（几台设备互相叫、好几台一起恢复、线路跟着改）在 `tests/ios/cloud.mjs`；记住音轨字幕的规矩在 `tests/ios/tracks.mjs`，双语字幕单独查加 `EXTERNAL_ONLY=duet`。
-  Plex 在 `tests/plex.mjs`（假的 plex.tv 和 Plex 服务器在 `tests/plex/server.mjs`，故意严；步骤在 `tools/typecheck/src/plex.swift`）；没有网时的那一套连着真的服务器走一遍在 `tests/offline.mjs`（先 `MAIN=offline bash tools/typecheck/check.sh`），规矩在 `tests/ios/kit.mjs`；追剧在 `tests/follow.mjs`（步骤在 `tools/typecheck/src/follow.swift`），哪一集算刚到的、哪天播的规矩在 `tests/ios/follow.mjs`；实时更新、处处已看、换另一份、遥控电视（一台真的登录着的假电视）在 `tests/live.mjs`（要一台 Emby 和一台 Jellyfin；Linux 上 libcurl 要带 WebSocket 支持）。
+  Plex 在 `tests/plex.mjs`（假的 plex.tv 和 Plex 服务器在 `tests/plex/server.mjs`，故意严；步骤在 `tools/typecheck/src/plex.swift`）；文件夹当片库在 `tests/folder.mjs`（和放在 WebDAV 上的一段不差、拔硬盘、书签坏了、又大又深、怪名字、共享卡死；带上 `APP=<MAIN=folder 编出来的 app>` 连片库那一层一起查）；没有网时的那一套连着真的服务器走一遍在 `tests/offline.mjs`（先 `MAIN=offline bash tools/typecheck/check.sh`），规矩在 `tests/ios/kit.mjs`；追剧在 `tests/follow.mjs`（步骤在 `tools/typecheck/src/follow.swift`），哪一集算刚到的、哪天播的规矩在 `tests/ios/follow.mjs`；实时更新、处处已看、换另一份、遥控电视（一台真的登录着的假电视）在 `tests/live.mjs`（要一台 Emby 和一台 Jellyfin；Linux 上 libcurl 要带 WebSocket 支持）。
 
 ### 界面语言（中文 / 英文，`Shared/L10n.swift`）
 

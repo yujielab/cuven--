@@ -60,7 +60,9 @@ struct DetailVersionMenu: View {
     /// list：一起列出来的几条。里面有几台服务器的，后面加上各自的名字，不然分不开；朋友分享来的写是谁分享的
     static func source(of path: String, among list: [String]) -> String {
         guard let id = ExternalPath.server(of: path) else { return "Cuven Max" }
-        let own = ExternalStore.shared.server(id)?.name
+        let server = ExternalStore.shared.server(id), own = server?.name
+        // 「文件」里的文件夹不在哪朵云上：直接写它的名字
+        if server?.kind == .folder, let own { return own }
         guard own == nil || Set(list.compactMap { ExternalPath.server(of: $0) }).count > 1, let name = own ?? ExternalGifts.shared.name(id) else { return "Cuven Max Cloud" }
         return "Cuven Max Cloud · " + name
     }

@@ -30,6 +30,10 @@ extension ExternalError {
         case .lent(let expired): return expired ? L("这个分享已过期。请对方再发一次。") : L("对方已停止分享这部影片。")
         case .away: return L("不在家时观看，需要服务器的主人或你自己有 Plex 订阅。在家里的网络中可以直接播放。")
         case .ended(let why): return why.isEmpty ? L("服务器的主人停止了播放。") : why
+        case .unplugged: return L("找不到这个文件夹。请确认硬盘或共享已连接；如果它被移动或删除了，请重新选取。")
+        case .unpicked: return L("无法再访问这个文件夹。请重新选取。")
+        case .removed: return L("此影片已不在文件夹中。")
+        case .fetching: return L("这部影片还没有下载到此设备。请检查网络连接后重试。")
         case .cancelled: return ""
         }
     }
@@ -40,6 +44,8 @@ extension ExternalError {
         case .signIn, .untrusted, .denied, .moved: return L("无法登录服务器。请在「Cuven Smart Library」中重新登录。")
         case .unreachable: return L("无法连接服务器。请检查网络连接后重试。")
         case .notFound: return L("此影片已从服务器移除。")
+        case .unplugged: return L("找不到影片所在的文件夹。请确认硬盘或共享已连接。")
+        case .unpicked: return L("无法再访问影片所在的文件夹。请在「Cuven Smart Library」中重新选取。")
         default: return message
         }
     }
@@ -47,13 +53,15 @@ extension ExternalError {
     /// 服务器名单里那一行说的（只有几个字）
     var brief: String {
         if case .moved = self { return L("服务器的地址已变更") }
+        if self == .unplugged { return L("未连接") }
+        if self == .unpicked { return L("需要重新选取") }
         return needsSignIn ? L("需要重新登录") : self == .unreachable ? L("无法连接") : L("无法更新")
     }
 
     /// 口令、证书的事：要人重新登录一次。登录以后别的请求回的 403 不算：多半是防火墙拦了一下，过一会儿就好
     var needsSignIn: Bool {
         switch self {
-        case .signIn, .denied, .untrusted, .moved: return true
+        case .signIn, .denied, .untrusted, .moved, .unpicked: return true
         default: return false
         }
     }
@@ -61,7 +69,7 @@ extension ExternalError {
     /// 再试也没用、要人动手的（放片时直接说，不自动重连）
     var isFinal: Bool {
         switch self {
-        case .badAddress, .localNetworkDenied, .untrusted, .signIn, .denied, .forbidden, .blocked, .challenged, .notServer, .notFound, .unsupported, .refused, .noDownload, .limited, .noStream, .moved, .lent, .away, .ended: return true
+        case .badAddress, .localNetworkDenied, .untrusted, .signIn, .denied, .forbidden, .blocked, .challenged, .notServer, .notFound, .unsupported, .refused, .noDownload, .limited, .noStream, .moved, .lent, .away, .ended, .unplugged, .unpicked, .removed, .fetching: return true
         case .unreachable, .server, .badResponse, .cancelled: return false
         }
     }

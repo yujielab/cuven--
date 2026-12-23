@@ -3,30 +3,32 @@ import Foundation
 import FoundationNetworking        // 只有 Linux 上测的时候要
 #endif
 
-/// 外接影片库：用户在「我的」里自己加的 WebDAV / Emby / Jellyfin / Plex 服务器，里面的电影和剧集并进片库。
+/// 外接影片库：用户在「我的」里自己加的 WebDAV / Emby / Jellyfin / Plex 服务器，和「文件」里的文件夹，里面的电影和剧集并进片库。
 /// 这个文件只有数据（只用 Foundation，Linux 上能单独编出来测）；连服务器的在 WebDAVClient / EmbyClient，
 /// 并进片库的在 ExternalStore，播放的在 ExternalPlayback。
 ///
 /// 口令只放钥匙串（ExternalVault），不进 UserDefaults、不进缓存、不进日志，也不同步。
 /// 外接的影片只在这台设备和用户自己的服务器之间走：地址、路径都不发给 Cuven 的服务器
 enum ExternalKind: String, Codable, CaseIterable, Sendable {
-    case webdav, emby, jellyfin, plex
+    case webdav, emby, jellyfin, plex, folder
 
-    /// 产品名，两种语言一样
+    /// 产品名，两种语言一样；「文件夹」跟着界面语言
     var title: String {
         switch self {
         case .webdav: return "WebDAV"
         case .emby: return "Emby"
         case .jellyfin: return "Jellyfin"
         case .plex: return "Plex"
+        case .folder: return L("文件夹", "kind")
         }
     }
 
     /// Emby 和 Jellyfin 的接口同出一源：有账户、有现成的资料、能在服务器上转码
-    var isMediaServer: Bool { self != .webdav }
+    var isMediaServer: Bool { self != .webdav && self != .folder }
 
-    /// 能不能和 Cuven Max Cloud 有往来（存一份、看在不在线、快速添加、分享给朋友）。Plex 的使用条款不许替别人用它，外面看又要账户的订阅：都不碰
-    var joinsCloud: Bool { self != .plex }
+    /// 能不能和 Cuven Max Cloud 有往来（存一份、看在不在线、快速添加、分享给朋友）。Plex 的使用条款不许替别人用它，外面看又要账户的订阅：都不碰。
+    /// 「文件」里的文件夹只有这台设备进得去
+    var joinsCloud: Bool { self != .plex && self != .folder }
 
     /// 能不能记「收藏」：Plex 没有
     var hasFavorites: Bool { self != .plex }
@@ -120,6 +122,8 @@ struct ExternalSecret: Codable, Equatable, Sendable {
     var token: String?
     /// 存着的密码服务器不认了（在别处改过）：不再拿它去登录，等人重新输。反复试，Emby 会把账户锁住
     var stale: Bool?
+    /// 「文件」里的文件夹：系统给的书签（ExternalFolder）
+    var bookmark: Data?
 }
 
 /// 外接影片的路径：「ext:<服务器编号>/<影片在服务器里的编号>」。不以 / 开头，片库自己的路径都以 / 开头，一眼分得开；
@@ -476,6 +480,14 @@ enum ExternalError: Error, Equatable, Sendable {
     case away
     /// 服务器的主人把这一次播放停掉了（带着给人看的那句话）
     case ended(String)
+    /// 「文件」里的文件夹：现在找不到（硬盘拔了、共享断了、移走了）
+    case unplugged
+    /// 书签用不了了：要人重新选取一次
+    case unpicked
+    /// 文件夹还在，里面这部影片没了
+    case removed
+    /// 影片的内容还没下到这台设备上（iCloud 云盘、别家的网盘）
+    case fetching
     case cancelled
 
     /// 写进诊断记录的：只有是哪一种，没有地址、没有服务器的原话
@@ -503,6 +515,10 @@ enum ExternalError: Error, Equatable, Sendable {
         case .noStream: return "no stream"
         case .away: return "remote playback refused"
         case .ended: return "ended by the owner"
+        case .unplugged: return "folder not connected"
+        case .unpicked: return "folder access lost"
+        case .removed: return "file removed"
+        case .fetching: return "not on this device"
         case .cancelled: return "cancelled"
         }
     }

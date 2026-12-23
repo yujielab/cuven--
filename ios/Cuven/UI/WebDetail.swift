@@ -232,8 +232,8 @@ struct MovieDetailView: View {
     /// 上次看到一半的是哪一份就接着放哪一份；再去用户的几台服务器上问问有没有这一部，有的并进来当别的版本
     private func gather() async {
         guard !DemoData.enabled else { return }
-        if NetworkAuto.shared.offline, let v = ([given] + model.versions(of: given)).first(where: { Precache.shared.item(path: $0.path)?.isWhole == true }) {
-            // 没有网：放得出来的是下载了的那一份
+        if NetworkAuto.shared.offline, let v = ([given] + model.versions(of: given)).first(where: { ExternalStore.shared.playsOffline($0.path) }) {
+            // 没有网：放得出来的是下载了的、硬盘上的那一份
             if picked == nil, v.path != given.path { picked = v }
         } else if picked == nil, model.playback.resumePosition(given.path) == nil {
             picked = model.versions(of: given).filter { model.playback.resumePosition($0.path) != nil }
