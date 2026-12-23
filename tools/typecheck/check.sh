@@ -21,20 +21,20 @@ fi
 echo "SWIFTC=$SW"
 mkdir -p "$OUT"/{mods,lib,src}
 one() { "$SW" -swift-version 5 -parse-as-library -emit-library -static -emit-module -module-name "$1" -emit-module-path "$OUT/mods/$1.swiftmodule" -o "$OUT/lib/lib$1.a" "$HERE/src/$1.swift" -I "$OUT/mods" -module-cache-path "$OUT/mc" 2>&1 | grep -E "error" | head; }
-if [ ! -f "$OUT/lib/libSwiftUI.a" ] || [ -n "$(find "$HERE/src" -newer "$OUT/lib/libSwiftUI.a" -name '*.swift' ! -name app.swift ! -name main.swift ! -name login.swift ! -name state.swift)" ]; then
+if [ ! -f "$OUT/lib/libSwiftUI.a" ] || [ -n "$(find "$HERE/src" -newer "$OUT/lib/libSwiftUI.a" -name '*.swift' ! -name app.swift ! -name main.swift ! -name login.swift ! -name browse.swift ! -name state.swift)" ]; then
   for m in Security os Network UIKit; do one $m; done
   for m in CryptoKit AVFoundation BackgroundTasks UserNotifications VideoToolbox SwiftUI; do one $m; done
 fi
 cd "$ROOT" || exit 1; E=ios/Cuven/External; C=ios/Cuven/Core
-# Linux 的 Foundation 里没有的几样去掉；测试用的程序不连正式的后端；NEWEST：只记最新的几部，要找的那部多半不在里面，和大的服务器上一样
+# Linux 的 Foundation 里没有的几样去掉；测试用的程序不连正式的后端（STREAM=<地址>：连测试里假的那一台）；NEWEST：只记最新的几部，要找的那部多半不在里面，和大的服务器上一样
 sed "s/URLSessionConfiguration.background(withIdentifier: [^)]*)/URLSessionConfiguration.default/" $C/Precache.swift > "$OUT/src/Precache.swift"
-sed -e 's#static let base = Backend.streamBase#static let base = "http://127.0.0.1:9"#' -e '/cfg.waitsForConnectivity/d' -e 's/cfg.urlCache = .*/cfg.urlCache = nil/' $C/API.swift > "$OUT/src/API.swift"
+sed -e 's#static let base = Backend.streamBase#static let base = ProcessInfo.processInfo.environment["STREAM"] ?? "http://127.0.0.1:9"#' -e '/cfg.waitsForConnectivity/d' -e 's/cfg.urlCache = .*/cfg.urlCache = nil/' $C/API.swift > "$OUT/src/API.swift"
 grep -q '127.0.0.1:9' "$OUT/src/API.swift" || { echo "API.swift 里后端地址的写法变了：改 check.sh 的 sed"; exit 1; }
 sed 's/static let newest = 40/static var newest: Int { Int(ProcessInfo.processInfo.environment["NEWEST"] ?? "") ?? 40 }/' $E/ExternalBrowse.swift > "$OUT/src/ExternalBrowse.swift"
 "$SW" -swift-version 5 -parse-as-library -Onone -j4 -module-name Cuven -o "$OUT/app" -I "$OUT/mods" -L "$OUT/lib" -module-cache-path "$OUT/mc" -Xfrontend -import-module -Xfrontend FoundationNetworking -Xfrontend -import-module -Xfrontend Observation \
   $(ls $E/*.swift | grep -v ExternalBrowse.swift) "$OUT/src/ExternalBrowse.swift" $E/Remux/*.swift $E/Engine/*.swift \
   $C/{Stores,LibrarySearch,TitleText,Models,FileName,Requests,CloudSync,SavedSync,DeepLink,FilmYears,NewTitles,LibraryReport,TrackPrefs,RequestBatch,Obfuscation}.swift ios/Shared/L10n.swift \
-  "$HERE"/src/app.swift "$HERE/src/${MAIN:-main}.swift" $([ "${MAIN:-main}" = main ] && echo "$HERE/src/login.swift") "$OUT"/src/{Precache,API}.swift -lSwiftUI -lUIKit -lAVFoundation -lBackgroundTasks -lCryptoKit -lNetwork -lSecurity -lUserNotifications -lVideoToolbox -los > "$OUT/out.txt" 2>&1 &
+  "$HERE"/src/app.swift "$HERE/src/${MAIN:-main}.swift" $([ "${MAIN:-main}" = main ] && echo "$HERE/src/login.swift" "$HERE/src/browse.swift") "$OUT"/src/{Precache,API}.swift -lSwiftUI -lUIKit -lAVFoundation -lBackgroundTasks -lCryptoKit -lNetwork -lSecurity -lUserNotifications -lVideoToolbox -los > "$OUT/out.txt" 2>&1 &
 "$SW" -frontend -parse $(find ios/Cuven ios/Shared -name '*.swift') > "$OUT/parse.txt" 2>&1; p=$?
 wait $!; e=$?
 grep -hE "^[^ ].* error:" "$OUT/out.txt" "$OUT/parse.txt" | sort -u | head -40

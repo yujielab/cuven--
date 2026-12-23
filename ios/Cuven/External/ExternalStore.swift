@@ -43,8 +43,8 @@ final class ExternalStore {
     @ObservationIgnored var guests: [String: ExternalTitle] = [:]
     @ObservationIgnored var looked: [ExternalWanted: Date] = [:]
     @ObservationIgnored var looking: [ExternalWanted: Task<Void, Never>] = [:]
-    /// 电影：服务器的列表上有、按编号问却说没有的
-    @ObservationIgnored var vacant = Set<String>()
+    /// 电影：服务器的列表上有、按编号问却说没有的 → 同一台上真有的那一份（空的 = 没找到）
+    @ObservationIgnored var vacant: [String: String] = [:]
     /// 找的时候没问成的：为什么
     @ObservationIgnored var unlooked: [ExternalWanted: ExternalError] = [:]
     /// 翻库、搜索时看到的那些，字标排队问（ExternalBrowse.dress）：还没问的；排着、问着、刚没问成的；几批在问
@@ -159,7 +159,7 @@ final class ExternalStore {
         jobs = [:]; logins = [:]; links = [:]; loading = nil; asking = nil; askAgain = false
         servers = []; status = [:]; catalogs = [:]; synced = [:]; seasons = [:]; files = [:]
         barred = [:]; refusals = [:]; rerouting = [:]; rerouted = [:]
-        rooms = [:]; guests = [:]; looked = [:]; looking = [:]; unlooked = [:]; vacant = []; newcomers = [:]; logoQueue = []; logoAsked = [:]; logoTries = [:]; logoShelf = []
+        rooms = [:]; guests = [:]; looked = [:]; looking = [:]; unlooked = [:]; vacant = [:]; newcomers = [:]; logoQueue = []; logoAsked = [:]; logoTries = [:]; logoShelf = []
         book = ExternalBook()
         ready = false
         trustImages()
@@ -277,6 +277,8 @@ final class ExternalStore {
             Task { await old.signOut(); (old.transport as? ExternalHTTP)?.shutdown() }
         }
         reset(id)
+        // 翻到过的没记是哪一台上的：都不留，别的服务器上的翻到时再问
+        book.seen = nil
         catalogs[id] = nil
         status[id] = nil
         barred[id] = nil
@@ -689,6 +691,10 @@ final class ExternalStore {
         book.sizes = book.sizes?.filter { server(ExternalPath.server(of: $0.key)) != nil }
         book.keep(ids: Set(w.ids.map { ExternalBook.key($0.kind, $0.id) }), names: Set(w.names.map { ExternalBook.key($0.kind, $0.title, $0.year) }))
         if servers.isEmpty { DiskCache.remove(Self.syncFile) }
+        saveBook()
+    }
+
+    func saveBook() {
         if hasAny { DiskCache.save(book, ExternalBook.file) } else { DiskCache.remove(ExternalBook.file) }
     }
 

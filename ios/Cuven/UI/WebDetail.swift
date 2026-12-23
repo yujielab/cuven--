@@ -245,8 +245,7 @@ struct MovieDetailView: View {
         let m = model.meta(given)
         await ExternalStore.shared.look(for: ExternalWanted(isMovie: true, tmdb: ExternalShelf.known(m?.id), names: [m?.title, m?.originalTitle, m?.en].compactMap { $0 }, year: model.year(given)))
         // 服务器的列表上有、按编号却说没有的（榜单那样拼出来的库）：换成那台服务器上真有的那一份
-        let store = ExternalStore.shared
-        if picked == nil, store.isVacant(given.path), let v = model.versions(of: given).first(where: { $0.isExternal && !store.isVacant($0.path) }) { picked = v }
+        if picked == nil, let p = ExternalStore.shared.real(of: given.path), let v = model.video(path: p) { picked = v }
         let found = await ExternalMore.shared.bonus(of: servers)
         if !Task.isCancelled { bonus = found }
     }

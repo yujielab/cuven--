@@ -262,6 +262,9 @@ struct ExternalBook: Codable, Equatable, Sendable {
     var missed: [String: Double] = [:]
     /// 服务器没写多大、问来的（ExternalStore.weigh）：路径 → 字节
     var sizes: [String: Int64]?
+    /// 翻库、搜索时看到过的（不在清单里）：哪几条、上次看到是什么时候。最近的一批留着，下次翻到封面和字标直接就有
+    var seen: [String: Double]?
+    private static let most = 2_000
 
     static let file = "external-book.json"
     /// 认不出的过这么久再问一次
@@ -319,12 +322,21 @@ struct ExternalBook: Codable, Equatable, Sendable {
         missed[key] = id == nil ? now : nil
     }
 
-    /// 只留还用得着的（删掉的服务器、换过的库不留一堆）
+    mutating func note(_ keys: [String], now: Double) {
+        guard !keys.isEmpty else { return }
+        var s = seen ?? [:]
+        for k in keys { s[k] = now }
+        seen = s
+    }
+
+    /// 只留还用得着的（删掉的服务器、换过的库不留一堆）：清单里的，和最近翻到过的
     mutating func keep(ids: Set<String>, names: Set<String>) {
-        zh = zh.filter { ids.contains($0.key) }
-        en = en.filter { ids.contains($0.key) }
-        named = named.filter { names.contains($0.key) }
-        missed = missed.filter { names.contains($0.key) || ids.contains($0.key) }
+        if let s = seen, s.count > Self.most { seen = Dictionary(uniqueKeysWithValues: s.sorted { $0.value > $1.value }.prefix(Self.most).map { ($0.key, $0.value) }) }
+        let kept = ids.union(names).union((seen ?? [:]).keys)
+        zh = zh.filter { kept.contains($0.key) }
+        en = en.filter { kept.contains($0.key) }
+        named = named.filter { kept.contains($0.key) }
+        missed = missed.filter { kept.contains($0.key) }
     }
 
     /// 拿片名去问时写成的「文件名」：片库的接口按文件名认，年份放括号里最认得准

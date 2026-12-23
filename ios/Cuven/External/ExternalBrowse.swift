@@ -82,24 +82,26 @@ extension ExternalStore {
         let item = String(key.prefix { $0 != "~" }), have = catalogs[id]?.movie(item)
         if let have, have.brief != true, Date().timeIntervalSince1970 - (have.opened ?? 0) < Self.fresh { return }
         // 翻库、搜索时看到的：先按手上的收进来，页面上马上就是片库里的一部
-        let card = guests[ExternalPath.file(id, item)]
+        let slot = ExternalPath.file(id, item), card = guests[slot]
         if have == nil, let card { await put([card], id) }
         guard let got = try? await media(s, { try await $0.titles([item]) }) else { return }
         if let t = got.first {
-            vacant.remove(ExternalPath.file(id, item))
+            vacant[slot] = nil
             return await put([t], id)
         }
-        vacant.insert(ExternalPath.file(id, item))
+        vacant[slot] = ""
         // 列表上有、按编号却没有（榜单那样拼出来的库）：真的那一份在别的库里，找到了就不留这张空的
         guard let t = card ?? have.map({ .movie($0) }), let real = try? await everywhere(ExternalWanted(t), on: s).filter({ $0.key != t.key }) else { return }
         // 没找到的，刚才先收进来的那张也拿掉：放不了的不进片库
         guard have == nil || !real.isEmpty else { return }
         catalogs[id]?.movies.removeAll { $0.key == t.key }
-        if real.isEmpty { changed(id); await shelve() } else { await put(real, id) }
+        guard let one = real.first(where: { $0.movie?.files.isEmpty == false }) else { changed(id); return await shelve() }
+        await put(real, id)
+        vacant[slot] = ExternalPath.file(id, one.key)
     }
 
-    /// 列表上有、按编号问却说没有的
-    func isVacant(_ path: String) -> Bool { vacant.contains(String(path.prefix { $0 != "~" })) }
+    /// 列表上有、按编号问却说没有的那一条：同一台上真有的那一份在哪儿
+    func real(of path: String) -> String? { vacant[String(path.prefix { $0 != "~" })].flatMap { $0.isEmpty ? nil : $0 } }
 
     /// 整台服务器上找这一部，不管用户挑了哪几个库：人点开的就是它
     private func everywhere(_ w: ExternalWanted, on s: ExternalServer) async throws -> [ExternalTitle] {
@@ -264,6 +266,11 @@ extension ExternalStore {
         }
         for m in more.movies { guests[ExternalPath.file(id, m.key)] = .movie(m) }
         for t in more.shows { guests[ExternalPath.show(id, t.key)] = .show(t) }
+        // 清单里没有它们，不记下来的话，每次收拾册子（prune）都把刚问到的封面和字标扔掉
+        book.note((more.movies.map { .movie($0) } + more.shows.map { .show($0) }).flatMap { (t: ExternalTitle) -> [String] in
+            let k: ExternalBook.Kind = t.isMovie ? .movie : .tv
+            return (ExternalShelf.known(t.tmdb) == nil && !t.isClip ? [ExternalBook.key(k, t.title, t.year)] : []) + (number(t).map { [ExternalBook.key(k, $0)] } ?? [])
+        }, now: Date().timeIntervalSince1970)
         let shelf = ExternalShelf.build([(server: s, catalog: more)], book: book, english: ContentLanguage.current != nil)
         model.host(shelf)
         dress(more)
@@ -299,6 +306,7 @@ extension ExternalStore {
                         book.name(k, t.title, t.year, is: hit?.id, now: now)
                         guard let hit, let id = hit.id else { continue }
                         book.put(hit, k, id)
+                        book.note([ExternalBook.key(k, id)], now: now)
                         fresh.insert(ExternalBook.key(k, id))
                         queue(k, id, front: false)
                     }
@@ -378,6 +386,8 @@ extension ExternalStore {
                 Task {
                     await logos(chunk)
                     logoJobs -= 1
+                    // 一阵问完了：存下来，下次打开 App 直接有
+                    if logoJobs == 0, logoQueue.isEmpty { saveBook() }
                     logos()
                 }
             }
