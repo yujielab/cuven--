@@ -249,6 +249,17 @@ final class OfflineKit {
     /// 片库自己的那几部：存着的片库没了（清过缓存）、又没有网时垫上（AppModel）。用户自己服务器上的走 ExternalStore.refill
     var films: [Video] { cards.values.compactMap(\.film).filter { !$0.isExternal }.sorted { $0.addedKey > $1.addedKey } }
 
+    /// 哪儿都没有它的资料了的（服务器上删掉了、清过缓存）：照存着的
+    func meta(_ path: String) -> Meta? { cards.values.first { $0.film?.path == path }?.meta }
+
+    /// 剧集目录 → 资料。换过账户的，上一位的不拿出来
+    var shows: [String: Meta] {
+        cards.values.reduce(into: [:]) { out, c in
+            guard let s = c.season, let m = c.meta, !s.isExternal || c.owner == ExternalStore.owner else { return }
+            out[s.path] = m
+        }
+    }
+
     func full(_ path: String) -> Meta? { cards.values.first { $0.film?.path == path }?.full }
 
     func episodes(_ series: String) -> [Int: SeasonEpisode] { cards["s" + PrecacheFiles.id(for: series)]?.episodes ?? [:] }
@@ -296,14 +307,18 @@ extension AppModel {
 /// 那一排什么时候出、什么时候收：跟着网络，可是人的手在页上、已经翻到下面去的时候先不动，不然正看着的东西忽然挪走
 struct OfflineDoor: Equatable, Sendable {
     private(set) var open = false
-    private var offline = false, known = false, busy = false, past = false
+    private let born: Double
+    private var offline = false, busy = false, past = false
     private var ripe = 0.0
 
-    /// 断了稳一秒、回来了稳三秒才算：电梯里、换网络时来回跳，不跟着闪。打开 App 时就没有网的马上出
+    /// t：主页是什么时候出来的
+    init(at t: Double) { born = t }
+
+    /// 断了稳一秒、回来了稳三秒才算：电梯里、换网络时来回跳，不跟着闪。打开 App 时就没有网的马上出（系统说一声要一小会儿）
     mutating func network(offline now: Bool, at t: Double) {
-        guard now != offline || !known else { return }
-        ripe = known ? t + (now ? 1 : 3) : t
-        (offline, known) = (now, true)
+        guard now != offline else { return }
+        ripe = now && t - born < 3 ? t : t + (now ? 1 : 3)
+        offline = now
     }
 
     /// busy：手按着、还在滑；past：那一排的位置已经滑到屏幕上面去了
@@ -332,27 +347,34 @@ enum OfflineSubs {
         return ranked ?? all.first(where: \.main)?.uri ?? all.first { $0.lang.lowercased().hasPrefix("zh") }?.uri ?? all.first?.uri
     }
 
+    /// 一次打开 App 最多补几部：以前下载好的一堆，不一口气全要
+    @MainActor private static var left = 2
+
     /// 只在不按流量计费的网络上、没有在放片时存；断在半路的下次接着来
     @MainActor static func keep(_ id: String) async {
-        guard !DemoData.enabled, let master = try? String(contentsOf: PrecacheFiles.file(id, "master.m3u8"), encoding: .utf8),
+        guard !DemoData.enabled, left > 0, let master = try? String(contentsOf: PrecacheFiles.file(id, "master.m3u8"), encoding: .utf8),
               let rel = pick(master, want: TrackPrefs.subtitle), PrecacheFiles.safe(rel), rel.hasSuffix(".m3u8") else { return }
         let mark = PrecacheFiles.file(id, String(rel.dropLast(5)) + ".done")
         guard !FileManager.default.fileExists(atPath: mark.path), ready(id), let base = await Precache.shared.renewBase(id, like: nil),
-              let text = await text(base.appendingPathComponent(rel)), PrecacheCheck.playlist(text, master: false) else { return }
-        let left = PrecacheHLS.media(text, dir: PrecacheHLS.dir(of: rel)).segments.map(\.rel)
+              let list = await text(base.appendingPathComponent(rel))?.body, PrecacheCheck.playlist(list, master: false) else { return }
+        left -= 1
+        let parts = PrecacheHLS.media(list, dir: PrecacheHLS.dir(of: rel)).segments.map(\.rel)
             .filter { PrecacheFiles.safe($0) && PrecacheFiles.size(PrecacheFiles.file(id, $0)) <= 0 }
-        for i in stride(from: 0, to: left.count, by: 3) {
+        var pace = OfflinePace()
+        for i in stride(from: 0, to: parts.count, by: 2) {
             guard ready(id) else { return }
-            let some = left[i..<min(i + 3, left.count)]
+            let t0 = Date()
             let good = await withTaskGroup(of: Bool.self) { g in
-                for r in some { g.addTask { await save(id, r, base) } }
+                for r in parts[i..<min(i + 2, parts.count)] { g.addTask { await save(id, r, base) } }
                 return await g.reduce(true) { $0 && $1 }
             }
             guard good else { return }
+            // 这部片的字幕没有索引，服务器要为每一段把影片重读一遍：不值得，不要了
+            if pace.isSlow(after: Date().timeIntervalSince(t0)) { break }
         }
         guard Precache.shared.items[id]?.isWhole == true else { return }
         try? Data("1".utf8).write(to: mark, options: .atomic)
-        Perf.log("offline: subtitles kept (\(left.count) parts)")
+        Perf.log("offline: subtitles \(pace.gaveUp ? "skipped" : "kept") (\(parts.count) parts)")
     }
 
     @MainActor private static func ready(_ id: String) -> Bool {
@@ -361,19 +383,33 @@ enum OfflineSubs {
     }
 
     private static func save(_ id: String, _ rel: String, _ base: URL) async -> Bool {
+        // 服务器自己没读成时也回一份空的，只是说了别存（no-store）：下次再要
         guard let t = await text(base.appendingPathComponent(rel)) else { return false }
-        guard t.contains("-->") else { return true }
+        guard t.body.contains("-->") else { return t.isFinal }
         let to = PrecacheFiles.file(id, rel)
         // 目录没了：这一部刚删掉
         guard FileManager.default.fileExists(atPath: PrecacheFiles.dir(id).path) else { return false }
         try? FileManager.default.createDirectory(at: to.deletingLastPathComponent(), withIntermediateDirectories: true)
-        return (try? Data(t.utf8).write(to: to, options: .atomic)) != nil
+        return (try? Data(t.body.utf8).write(to: to, options: .atomic)) != nil
     }
 
-    private static func text(_ url: URL) async -> String? {
+    private static func text(_ url: URL) async -> (body: String, isFinal: Bool)? {
         var r = URLRequest(url: url)
         r.timeoutInterval = 20
-        guard let (d, resp) = try? await URLSession.shared.data(for: r), (resp as? HTTPURLResponse)?.statusCode == 200 else { return nil }
-        return String(data: d, encoding: .utf8)
+        guard let (d, resp) = try? await URLSession.shared.data(for: r), let h = resp as? HTTPURLResponse, h.statusCode == 200 else { return nil }
+        return (String(decoding: d, as: UTF8.self), h.value(forHTTPHeaderField: "Cache-Control")?.contains("no-store") != true)
+    }
+}
+
+/// 一段字幕要等多久：头几段平均两秒以上的，是服务器在整段整段地读影片
+struct OfflinePace {
+    private var spent = 0.0, count = 0
+    private(set) var gaveUp = false
+
+    mutating func isSlow(after s: Double) -> Bool {
+        spent += s
+        count += 1
+        if count >= 4, spent / Double(count) > 2 { gaveUp = true }
+        return gaveUp
     }
 }

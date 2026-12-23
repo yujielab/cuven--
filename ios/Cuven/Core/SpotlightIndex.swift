@@ -76,7 +76,7 @@ final class SpotlightIndex {
 
     var door: SpotlightDoor? = .system
     /// 现在片库里有哪些。key：变没变过看它。还没读齐的是 nil（这时候对，会把还没读到的当成没有了）
-    typealias Source = () -> (key: String, list: () -> [SpotlightEntry])?
+    typealias Source = @MainActor () -> (key: String, list: @MainActor () -> [SpotlightEntry])?
     private var source: Source?
     /// 上一次对完的是哪一份
     private var done = ""

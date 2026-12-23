@@ -23,7 +23,7 @@ export default ({ read, code, cut, ok, swift }) => {
 
   swift.push([['Cuven/Core/TitleText.swift'], `
     // ── 一、出、收 ──
-    var d = OfflineDoor()
+    var d = OfflineDoor(at: 0)
     same(d.settle(at: 0), nil, "还不知道有没有网：不动")
     d.network(offline: false, at: 0)
     ok(d.settle(at: 0) == nil && !d.open, "有网：没有这一排")
@@ -44,9 +44,10 @@ export default ({ read, code, cut, ok, swift }) => {
     ok(d.settle(at: 44) == nil && d.open, "正要点它：不收")
     d.page(busy: false, past: false)
     ok(d.settle(at: 44) == nil && !d.open, "手松开：收")
-    var cold = OfflineDoor()
-    cold.network(offline: true, at: 5)
-    ok(cold.settle(at: 5) == nil && cold.open, "打开 App 时就没有网：马上出")
+    var cold = OfflineDoor(at: 5)
+    cold.network(offline: false, at: 5)
+    cold.network(offline: true, at: 5.3)
+    ok(cold.settle(at: 5.3) == nil && cold.open, "打开 App 时就没有网：马上出")
 
     func item(_ path: String, _ phase: Precache.Phase = .done, full: Bool? = true, now: String? = nil, series: String? = nil, ep: Int? = nil, at: Double = 1) -> Precache.Item {
         var i = Precache.Item(id: PrecacheFiles.id(for: path), path: path, name: path, size: 9, target: 9, start: 0, cursor: 0, phase: phase, created: at, used: at)
@@ -157,6 +158,10 @@ export default ({ read, code, cut, ok, swift }) => {
     same([OfflineSubs.pick(master, want: .auto), OfflineSubs.pick(master, want: .english), OfflineSubs.pick(master, want: .traditional), OfflineSubs.pick(master, want: .off), OfflineSubs.pick("#EXTM3U", want: .auto)],
          ["h/s1.m3u8", "h/s0.m3u8", "h/s1.m3u8", nil, nil], "首选字幕对得上的，不然默认的；关着字幕的不存")
 
+    var quick = OfflinePace(), slow = OfflinePace()
+    ok(!(0..<40).contains { _ in quick.isSlow(after: 0.4) }, "字幕来得快：一直存下去")
+    same((0..<4).map { _ in slow.isSlow(after: 5) }, [false, false, false, true], "一段要好几秒的：不让服务器把整部片再读一遍")
+
     // ── 五、系统搜索 ──
     Box.fresh()
     var lib = [SpotlightEntry(id: "cuven://movie/1?p=a", isMovie: true, title: "盗梦空间", names: ["Inception"], year: 2010, text: "甲", art: ["/pa.jpg"]),
@@ -166,7 +171,8 @@ export default ({ read, code, cut, ok, swift }) => {
     i.door = SpotlightDoor(put: { await sys.put($0) }, drop: { await sys.drop($0) }, wipe: { await sys.wipe() }, picture: { mark.has.contains($0.absoluteString) ? Data([1]) : nil })
     var version = 0, ready = false
     func done() async { for _ in 0..<60 { try? await Task.sleep(nanoseconds: 2_000_000) }; await i.job?.value }
-    i.attach(user: "u1") { ready ? ("\\(version)", { lib }) : nil }
+    typealias Now = (key: String, list: @MainActor () -> [SpotlightEntry])
+    i.attach(user: "u1") { () -> Now? in ready ? Now(key: "\\(version)", list: { lib }) : nil }
     await done()
     same(await sys.log, [], "片库还没读齐：不动")
     ready = true
@@ -196,20 +202,20 @@ export default ({ read, code, cut, ok, swift }) => {
     let j = SpotlightIndex.shared
     j.door = i.door
     same(j.titles(like: "heat").count, 1, "片库还没读进来也找得到")
-    j.attach(user: "u1") { ("9", { lib }) }
+    j.attach(user: "u1") { () -> Now? in Now(key: "9", list: { lib }) }
     j.changed(after: 1)
     for _ in 0..<60 { try? await Task.sleep(nanoseconds: 2_000_000) }
     await j.job?.value
     same(await sys.log.last, "put 1", "重开 App：没变的不重交")
     // 换了人
-    j.attach(user: "u2") { ("1", { [SpotlightEntry(id: "z", isMovie: true, title: "别人的")] }) }
+    j.attach(user: "u2") { () -> Now? in Now(key: "1", list: { [SpotlightEntry(id: "z", isMovie: true, title: "别人的")] }) }
     j.changed(after: 1)
     for _ in 0..<60 { try? await Task.sleep(nanoseconds: 2_000_000) }
     await j.job?.value
     same(await sys.have.keys.sorted(), ["z"], "换了人：上一位的全部去掉")
     // 正交着就退出登录：全部去掉，不会又交回来
     await sys.slow()
-    j.attach(user: "u2") { ("2", { (0..<500).map { SpotlightEntry(id: "n\\($0)", isMovie: true, title: "\\($0)") } }) }
+    j.attach(user: "u2") { () -> Now? in Now(key: "2", list: { (0..<500).map { SpotlightEntry(id: "n\\($0)", isMovie: true, title: "\\($0)") } }) }
     j.changed(after: 1)
     try? await Task.sleep(nanoseconds: 30_000_000)
     j.signedOut()
@@ -321,6 +327,7 @@ ${card}
 ${cut(kit, 'struct OfflineWant')}
 ${cut(kit, 'struct OfflinePick')}
 ${cut(kit, 'struct OfflineDoor')}
+${cut(kit, 'struct OfflinePace')}
 @MainActor ${engine.trim()}
 ${cut(code('Cuven/Core/LibrarySearch.swift'), 'struct TitleIndex: Sendable {').replace('FileName.title($0)', '$0')}
 ${cut(spot, 'struct SpotlightEntry')}

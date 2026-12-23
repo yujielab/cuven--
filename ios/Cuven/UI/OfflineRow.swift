@@ -7,7 +7,7 @@ import SwiftUI
 @Observable
 final class OfflineGate {
     private(set) var open = false
-    @ObservationIgnored private var door = OfflineDoor()
+    @ObservationIgnored private var door = OfflineDoor(at: OfflineGate.now)
     @ObservationIgnored private var wait: Task<Void, Never>?
 
     func network(offline: Bool) {

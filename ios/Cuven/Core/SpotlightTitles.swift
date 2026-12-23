@@ -7,7 +7,7 @@ import UniformTypeIdentifiers
 
 extension AppModel {
     /// 片库、用户自己服务器上的清单还没读齐时是 nil
-    var spotlight: (key: String, list: () -> [SpotlightEntry])? {
+    var spotlight: (key: String, list: @MainActor () -> [SpotlightEntry])? {
         guard metaReady, !ownVideos.isEmpty || libraryFetched, !ownSeries.isEmpty || seriesFetched, ExternalStore.shared.ready else { return nil }
         return ("\(titleKey) \(L10n.code)", { self.spotlightEntries() })
     }

@@ -802,9 +802,7 @@ final class AppModel {
         if let sm = r.seriesMetasEn { seriesPair.en = sm }
         // 清过缓存的：下载好的那几部，资料照旁边存着的那一份（没有网也看得到）
         for c in OfflineKit.shared.cards.values {
-            guard let m = c.meta else { continue }
-            if let v = c.film, !v.isExternal, metaPair.pick(v.name, english: english) == nil { metaPair.put(m, for: v.name) }
-            if let s = c.season, !s.isExternal || c.owner == ExternalStore.owner, seriesPair.pick(s.path, english: english) == nil { seriesPair.put(m, for: s.path) }
+            if let v = c.film, let m = c.meta, !v.isExternal, metaPair.pick(v.name, english: english) == nil { metaPair.put(m, for: v.name) }
         }
         englishLoaded = english
         videos = mergedVideos()
@@ -860,6 +858,8 @@ final class AppModel {
         var all = seriesPair.merged(english: english)
         if !shelf.seriesMetas.isEmpty { all.merge(shelf.seriesMetas) { ExternalShelf.merge($1, $0) } }
         if !guestSeriesMetas.isEmpty { all.merge(guestSeriesMetas) { a, _ in a } }
+        // 下载了几集、哪儿都没有资料了的（清过缓存、服务器上删掉了）
+        all.merge(OfflineKit.shared.shows) { a, _ in a }
         return all
     }
 
@@ -1606,7 +1606,7 @@ final class AppModel {
 
     // MARK: 取用
 
-    func meta(_ v: Video) -> Meta? { metas[v.metaKey] ?? (v.isExternal ? guestMetas[v.path] : nil) }
+    func meta(_ v: Video) -> Meta? { metas[v.metaKey] ?? (v.isExternal ? guestMetas[v.path] ?? OfflineKit.shared.meta(v.path) : nil) }
 
     /// 给人看的片名（跟界面语言走：英文界面优先英文片名）
     func title(_ v: Video) -> String {

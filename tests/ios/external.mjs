@@ -24,7 +24,7 @@ ${cut(md, 'struct AnyKey')}
 ${cut(md, 'extension KeyedDecodingContainer {')}
 ${['struct Video:', 'struct CastMember:', 'struct Still:', 'struct Meta:', 'struct Series:'].map(m => cut(md, m)).join('\n')}
 enum L10n { static let isEnglish = false; static func t(_ s: String) -> String { s } }
-@MainActor final class OfflineKit { static let shared = OfflineKit(); var films: [Video] = [] }
+@MainActor final class OfflineKit { static let shared = OfflineKit(); var films: [Video] = [], shows: [String: Meta] = [:]; func meta(_ p: String) -> Meta? { nil } }
 enum FileName { static func year(_ s: String) -> Int? { nil } }
 struct MediaSpec { var rank: Int; init(name: String) { rank = name.contains("2160p") ? 40 : name.contains("1080p") ? 20 : 0 } }
 enum AppModel {

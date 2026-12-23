@@ -84,9 +84,10 @@ struct CuvenShortcuts: AppShortcutsProvider {
 }
 
 extension AppModel {
-    /// 接着放「继续观看」的头一部。没有的就停在主页
+    /// 接着放「继续观看」的头一部（没有网时是下载好的头一部）。没有的就停在主页
     func resumeFirst() {
-        guard let e = continueWatching.first else { return }
+        let all = continueWatching, kept = NetworkAuto.shared.offline ? all.first { Precache.shared.item(path: $0.path)?.isWhole == true } : nil
+        guard let e = kept ?? all.first else { return }
         PlayerCoordinator.shared.resume(e, model: self)
     }
 }
