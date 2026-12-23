@@ -35,7 +35,7 @@ async function build() {
   if (process.env.EXTERNAL_BIN) return;
   const list = d => fs.readdirSync(d).filter(f => f.endsWith('.swift')).map(f => path.join(d, f));
   // 只有 App 里才有的那几个不编：界面、存储、系统的播放器。写回应的那个（ExternalRoute）要 Network 框架，Mac 上才有
-  const sources = [...list(EXT).filter(f => !(MAC ? /External(Playback|Shelf|Store|Store\+Online|Browse)\.swift$/ : /External(Playback|Route|Shelf|Store|Store\+Online|Browse)\.swift$/).test(f)), ...list(path.join(EXT, 'Remux')), ...list(path.join(EXT, 'Engine')), ...list(path.join(HERE, 'external')), path.join(EXT, '../Core/TitleText.swift')];
+  const sources = [...list(EXT).filter(f => !(MAC ? /External(Playback|Shelf|Store|Store\+\w+|Cloud|Browse)\.swift$/ : /External(Playback|Route|Shelf|Store|Store\+\w+|Cloud|Browse)\.swift$/).test(f)), ...list(path.join(EXT, 'Remux')), ...list(path.join(EXT, 'Engine')), ...list(path.join(HERE, 'external')), path.join(EXT, '../Core/TitleText.swift')];
   const r = await sh(swiftc, ['-swift-version', '5', '-Onone', '-module-name', 'external', '-module-cache-path', at('mc'), '-o', bin, ...sources,
     ...LIB ? ['-I', path.join(HERE, '../ios/Vendor/CuvenTx/include'), '-L', LIB, '-lCuvenTx', '-lm'] : [],
     ...VX ? ['-I', path.join(HERE, '../ios/Vendor/CuvenVx/include'), '-L', VX, '-lCuvenVx', '-lm', ...MAC ? [] : ['-lpthread']] : []], 300_000);
@@ -292,6 +292,61 @@ async function redirect() {
   ok(far.length > 4 && !far.some(e => e.auth || e.cookie), `${t}：口令、Cookie 不带给别的主机`, far.slice(0, 3));
   ok(far.some(e => e.code === 403), `${t}：直链真的作废过`);
   app.end(); dav.close();
+}
+
+// ── 会话 1：读文件时直链被拒、限流、一次只给一小截 ─────────────────
+async function refused() {
+  const app = new App(), film = fs.readFileSync(at('film.mkv')), log = [];
+  /** 一台服务器：how(第几次, 请求) 回 [状态, 头]，不回的照 Range 给；most：一次最多给多少 */
+  const host = async (side, how, most = Infinity) => {
+    let n = 0;
+    const s = http.createServer((q, r) => {
+      const [code, head] = how(++n, q) ?? [], e = { side, url: q.url, code: code ?? 206, at: Date.now() };
+      log.push(e);
+      if (code) { r.writeHead(code, head); return r.end('no'); }
+      const [, a, b] = /bytes=(\d+)-(\d*)/.exec(q.headers.range ?? 'bytes=0-'), from = +a, to = Math.min(b ? +b + 1 : film.length, film.length, from + most);
+      r.writeHead(206, { 'content-range': `bytes ${from}-${to - 1}/${film.length}`, 'content-length': to - from, 'content-type': 'video/x-matroska' });
+      r.end(film.subarray(from, to));
+    });
+    await new Promise(r => s.listen(0, '127.0.0.1', r));
+    s.url = `http://127.0.0.1:${s.address().port}`;
+    return s;
+  };
+  const all = [], start = async (...a) => { const s = await host(...a); all.push(s); return s; };
+  const open = async (url, more = {}) => { const from = log.length, t = Date.now(), o = await app.ask('raw', { url: `${url}/film.mkv`, ...more }); return { o, ms: Date.now() - t, asks: log.slice(from) }; };
+  const codes = a => a.map(e => e.side + e.code).join();
+
+  for (const bad of [401, 403, 404, 410]) {
+    const far = await start('远', n => n === 1 ? [bad] : null), own = await start('近', () => [302, { Location: `${far.url}/d` }]), r = await open(own.url);
+    ok(r.o.how === 'remux' && codes(r.asks).startsWith(`近302,远${bad},近302,远206`), `直链头一次回 ${bad}：再要一次就好`, [r.o, codes(r.asks)]);
+  }
+  let far = await start('远', () => [403]), own = await start('近', () => [302, { Location: `${far.url}/d` }]), r = await open(own.url);
+  ok(r.o.error === 'http 403' && r.asks.filter(e => e.side === '远').length === 3, '直链一直回 403：三次为止，不当成账户没权限', [r.o, codes(r.asks)]);
+  own = await start('近', () => [403]); r = await open(own.url);
+  ok(r.o.error === 'forbidden' && r.asks.length === 1, '自己的服务器说没权限：就是没权限', [r.o, codes(r.asks)]);
+  for (const code of [429, 500, 502, 503]) {
+    own = await start('近', n => n === 1 ? [code] : null); r = await open(own.url);
+    ok(r.o.how === 'remux' && r.asks[1].at - r.asks[0].at > 900, `取文件头一次回 ${code}：歇一下再要`, [r.o, codes(r.asks)]);
+  }
+  own = await start('近', n => n === 1 ? [429, { 'Retry-After': '3' }] : null); r = await open(own.url);
+  ok(r.o.how === 'remux' && r.asks[1].at - r.asks[0].at > 2900, '说了等 3 秒：等够', [r.o, r.ms]);
+  own = await start('近', () => [429, { 'Retry-After': '60' }]); r = await open(own.url);
+  ok(r.o.error === 'http 429' && r.asks.length === 1, '说了等一分钟：不等，先交差', [r.o, codes(r.asks)]);
+  // 写在回应里的直链：作废了换新的。原来那个只问一遍
+  const old = await start('旧', () => [403]), fresh = await start('新', () => null); r = await open(old.url, { base: own.url, renew: `${fresh.url}/film.mkv` });
+  ok(r.o.how === 'remux' && r.asks.filter(e => e.side === '旧').length <= 1 + 2 && r.asks.some(e => e.side === '新'), '直链作废了，换服务器新给的', [r.o, codes(r.asks)]);
+  // 一次最多给 256 KB：读完整部不白等。放着放着被限流的，照它说的等，不密集地试
+  own = await start('近', () => null, 256 << 10); r = await open(own.url);
+  const list = (await get(new URL((await get(r.o.url)).text.split('\n').find(l => l && l[0] !== '#'), r.o.url))).text.split('\n').filter(l => l && l[0] !== '#'), t = Date.now(), from = log.length;
+  for (const s of list) ok((await get(new URL(s, r.o.url))).code === 200, '一次只给一小截：每一段都有');
+  ok(log.length - from > 10 && Date.now() - t < (log.length - from) * 150, '一次只给一小截：接着要，不白等', [log.length - from, Date.now() - t]);
+  let shut = false;
+  own = await start('近', () => shut ? (shut = false, [429, { 'Retry-After': '2' }]) : null, 256 << 10); r = await open(own.url);
+  const two = (await get(new URL((await get(r.o.url)).text.split('\n').find(l => l && l[0] !== '#'), r.o.url))).text.split('\n').filter(l => l && l[0] !== '#');
+  shut = true;
+  const n = log.length, seg = await get(new URL(two.at(-1), r.o.url)), no = log.slice(n).findIndex(e => e.code === 429);
+  ok(seg.code === 200 && no >= 0 && log[n + no + 1].at - log[n + no].at > 1900, '放着时被限流：照它说的等', [seg.code, codes(log.slice(n))]);
+  app.end(); for (const s of all) s.close();
 }
 
 // ── 每个回应传一截就断；不认 Range 的；不用登录的 ────────────────
@@ -764,9 +819,10 @@ async function online() {
 }
 
 if (process.env.EXTERNAL_ONLY === 'online') { await online(); finish(); }
+if (process.env.EXTERNAL_ONLY === 'refused') { await refused(); finish(); }
 if (process.env.EXTERNAL_ONLY !== 'engine') {
   await Promise.all([basic(), digest(), redirect()]);
-  await Promise.all([rough(), odd(), post(), relay(), online()]);
+  await Promise.all([rough(), odd(), post(), relay(), online(), refused()]);
   await kept();
   if (LIB) await sound();
 }

@@ -95,12 +95,14 @@ actor Driver {
         case "raw":
             // 直接给一个地址：不经过哪台服务器的清单
             let u = s("url")
-            let http = ExternalHTTP(base: u.isEmpty ? s("transcode") : u, login: s("user").isEmpty ? nil : (s("user"), s("password")), trusted: nil)
+            let http = ExternalHTTP(base: c["base"] as? String ?? (u.isEmpty ? s("transcode") : u), login: s("user").isEmpty ? nil : (s("user"), s("password")), trusted: nil)
             let headers = c["headers"] as? [String: String] ?? [:]
             var stream = ExternalStream(url: URL(string: u), headers: headers, access: headers, container: (u as NSString).pathExtension)
             stream.transcode = URL(string: s("transcode"))
             stream.duration = c["duration"] as? Double
             if u.isEmpty { stream.url = nil }
+            // 直链写在回应里的：作废了换成这一个
+            if let n = c["renew"] as? String { stream.renew = { URL(string: n) } }
             for x in c["subtitles"] as? [[String: String]] ?? [] {
                 stream.subtitles.append(ExternalStreamSubtitle(url: URL(string: x["url"]!)!, ext: x["ext"]!, lang: x["lang"], name: x["name"]))
             }
@@ -235,11 +237,11 @@ actor Driver {
         count += 1
         let token = "t\(count)"
         var out: [String: Any] = ["token": token, "container": stream.container]
-        out["transcode"] = stream.transcode != nil
+        out["transcode"] = await stream.converts()
         out["subtitles"] = stream.subtitles.map { ["ext": $0.ext, "lang": $0.lang ?? "", "name": $0.name ?? "", "forced": $0.forced] as [String: Any] }
         if let d = stream.duration { out["duration"] = d }
         if convert || stream.url == nil {
-            guard let master = stream.transcode else { throw ExternalError.unsupported(stream.container) }
+            guard let master = try await stream.master() else { throw ExternalError.unsupported(stream.container) }
             let beside = await ExternalSubtitles.prepare(stream, files: files, inside: true, http: http)
             let relay = ExternalRelay(http: http, master: master, headers: stream.access, token: token, single: true,
                                       subtitles: ExternalSubtitles.add(await online?.lines(nil) ?? [], from: online, to: beside, inside: []), duration: stream.duration)

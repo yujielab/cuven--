@@ -17,13 +17,20 @@ final class ExternalFileReader: RemuxSource, @unchecked Sendable {
     /// 文件开头那一截：打开时就读回来了（顺便知道文件多大），认格式、建索引都从它开始
     private var head = Data()
     private var direct: (url: URL, at: Date)?
+    /// 给的地址本身就是直链时：作废了就问服务器再要一个
+    private let renew: (@Sendable () async throws -> URL?)?
+    private var newer: URL?
+    private var renewed = Date.distantPast
+    /// 直链连着被拒了几回；取到一次就清零。拒得多了就不再一遍遍问（反代记着旧的、网盘账户被限了）
+    private var refusals = 0
 
     private static let headSize: Int64 = 512 << 10
     private static let directLife: TimeInterval = 240
 
     var size: Int64 { lock.lock(); defer { lock.unlock() }; return total }
 
-    private init(http: ExternalHTTP, url: URL, headers: [String: String], copy: ExternalCopy? = nil) {
+    private init(http: ExternalHTTP, url: URL, headers: [String: String], copy: ExternalCopy? = nil, renew: (@Sendable () async throws -> URL?)? = nil) {
+        self.renew = renew
         self.http = http
         self.url = url
         self.headers = headers
@@ -31,18 +38,36 @@ final class ExternalFileReader: RemuxSource, @unchecked Sendable {
     }
 
     /// url 是本机的文件时，它是下载好的那一份的清单（film.json）
-    static func open(http: ExternalHTTP, url: URL, headers: [String: String]) async throws -> ExternalFileReader {
+    static func open(http: ExternalHTTP, url: URL, headers: [String: String], renew: (@Sendable () async throws -> URL?)? = nil) async throws -> ExternalFileReader {
         if url.isFileURL {
             guard let c = ExternalCopy.load(in: url.deletingLastPathComponent()) else { throw ExternalError.notFound }
             let r = ExternalFileReader(http: http, url: url, headers: [:], copy: c)
             r.settle(try c.read(0..<headSize, in: r.folder), c.size)
             return r
         }
-        let r = ExternalFileReader(http: http, url: url, headers: headers)
-        let (body, whole) = try await r.request(0..<headSize)
-        var d = Data()
-        while Int64(d.count) < headSize, let c = try await body.next() { d.append(c) }
-        body.cancel()
+        let r = ExternalFileReader(http: http, url: url, headers: headers, renew: renew), began = Date()
+        func first() async throws -> (ExternalBody, Int64?, Data) {
+            let (body, whole) = try await r.request(0..<headSize)
+            defer { body.cancel() }
+            var d = Data()
+            while Int64(d.count) < headSize, let c = try await body.next() { d.append(c) }
+            return (body, whole, d)
+        }
+        var got: (ExternalBody, Int64?, Data)?, failures = 0
+        while got == nil {
+            do { got = try await first() } catch {
+                // 等了好一会儿才知道连不上的（服务器没开）：不再等上几遍，先告诉人
+                guard failures < 2, worthRetry(error), Date().timeIntervalSince(began) < 10 else { throw error }
+                failures += 1
+                var wait = [1, 2.5][failures - 1]
+                if error as? ExternalError == .server(429), let asked = ExternalBusy.recent(http.origin)?.wait {
+                    guard asked <= 10 else { throw error }
+                    wait = max(wait, asked)
+                }
+                try await Task.sleep(nanoseconds: UInt64(wait * 1e9))
+            }
+        }
+        guard let (body, whole, d) = got else { throw ExternalError.unreachable }
         r.settle(Data(d.prefix(Int(headSize))), whole ?? Int64(d.count))
         guard r.size > 0 else { throw ExternalError.notFound }
         // 只肯从头给整份的服务器：拖不了进度，索引也读不到
@@ -77,7 +102,7 @@ final class ExternalFileReader: RemuxSource, @unchecked Sendable {
             } catch {
                 guard failures < 3, Self.worthRetry(error) else { throw error }
                 failures += 1
-                try await Task.sleep(nanoseconds: [300, 800, 1_600][failures - 1] * 1_000_000)
+                try await rest(failures, error)
             }
         }
     }
@@ -118,7 +143,47 @@ final class ExternalFileReader: RemuxSource, @unchecked Sendable {
             try Task.checkCancellation()
             forget()
         }
-        return try await attempt(url, range, headers: headers)
+        let at = target
+        do { return try await fetch(at, range) } catch let e as ExternalError where e == .unreachable && renew != nil {
+            guard let u = await again(instead: at) else { throw e }
+            return try await fetch(u, range)
+        }
+    }
+
+    /// 从头走一遍（不是记着的直链）：别人的主机不给，当成断了一下，再要一次；连着 3 回才算真的不行
+    private func fetch(_ u: URL, _ range: Range<Int64>) async throws -> (ExternalBody, Int64?) {
+        do { return try await attempt(u, range, headers: headers) } catch let e as Refused {
+            lock.lock(); refusals += 1; let many = refusals >= 3; lock.unlock()
+            throw many ? ExternalError.server(e.code) : ExternalError.unreachable
+        }
+    }
+
+    /// 停在别人的主机上（网盘直链），那头回的 401 / 403 / 404 / 410。用户自己的服务器说没有、没权限，才是真的没有
+    private struct Refused: Error { var code: Int }
+
+    private var target: URL { lock.lock(); defer { lock.unlock() }; return newer ?? url }
+
+    /// 写在回应里的直链作废了：问服务器再要一个，一分钟最多问一次。这会儿里别处要到了新的就用它；没有新的是 nil
+    private func again(instead old: URL) async -> URL? {
+        let go: Bool = {
+            lock.lock(); defer { lock.unlock() }
+            guard newer ?? url == old, Date().timeIntervalSince(renewed) > 60 else { return false }
+            renewed = Date()
+            return true
+        }()
+        guard go, let u = (try? await renew?()) ?? nil else { let t = target; return t == old ? nil : t }
+        lock.withLock { newer = u }
+        return u
+    }
+
+    /// 断了、忙了，再试之前歇一会儿。说了忙的照它说的等，别的很快就再来
+    func rest(_ turn: Int, _ error: Error) async throws {
+        var wait = [0.3, 0.8, 1.6, 3][min(turn, 4) - 1]
+        if let e = error as? ExternalError, e == .server(429) || e == .server(503) {
+            let busy = ExternalBusy.recent(http.origin)
+            if e == .server(429) || busy?.wait != nil { wait = ExternalBusy.pause(turn, busy?.wait) }
+        }
+        try await Task.sleep(nanoseconds: UInt64(wait * 1e9))
     }
 
     private func attempt(_ target: URL, _ range: Range<Int64>, headers: [String: String]) async throws -> (ExternalBody, Int64?) {
@@ -132,6 +197,8 @@ final class ExternalFileReader: RemuxSource, @unchecked Sendable {
         if code == 206 {
             guard let c = Self.contentRange(body.response), c.start == range.lowerBound else { body.cancel(); throw ExternalError.badResponse }
             if let u = body.url, u != target { remember(u) }
+            lock.withLock { refusals = 0 }
+            ExternalBusy.clear(http.origin)
             return (body, c.total)
         }
         if code == 200, range.lowerBound == 0 {
@@ -140,7 +207,10 @@ final class ExternalFileReader: RemuxSource, @unchecked Sendable {
             return (body, n > 0 ? n : nil)
         }
         body.cancel()
-        throw ExternalHTTP.problem(code) ?? ExternalError.badResponse
+        let e = ExternalHTTP.problem(code) ?? ExternalError.badResponse
+        if case .server = e { ExternalBusy.note(http.origin, code, after: body.response.value(forHTTPHeaderField: "Retry-After")) }
+        if [401, 403, 404, 410].contains(code), !http.mine(body.url ?? target) { throw Refused(code: code) }
+        throw e
     }
 
     private func fresh() -> URL? {
@@ -164,6 +234,12 @@ final class ExternalFileReader: RemuxSource, @unchecked Sendable {
         return (s, parts.count > 1 ? Int64(parts[1].trimmingCharacters(in: .whitespaces)) : nil)
     }
 
+    /// 这一回给到哪儿（不含）
+    static func contentEnd(_ r: HTTPURLResponse) -> Int64? {
+        guard let v = r.value(forHTTPHeaderField: "Content-Range"), let s = v.split(separator: "/").first?.split(separator: "-").last else { return nil }
+        return Int64(s.trimmingCharacters(in: .whitespaces)).map { $0 + 1 }
+    }
+
     static func worthRetry(_ e: Error) -> Bool {
         switch e as? ExternalError {
         case .unreachable, .badResponse: return true
@@ -179,6 +255,8 @@ final class ExternalFileReader: RemuxSource, @unchecked Sendable {
 actor ExternalFeed {
     private let file: ExternalFileReader
     private var body: ExternalBody?
+    /// 这条连接说好给到哪儿（不含）
+    private var end: Int64?
     /// 连接上下一个要到的字节在文件里的位置
     private var position: Int64 = 0
     /// 留着的：一块接一块，最后一块的末尾就是 position
@@ -210,12 +288,15 @@ actor ExternalFeed {
                     // 等连接的这一会儿里有人跳到别处读去了：这条不要了
                     guard turn == round else { b.cancel(); throw ExternalError.cancelled }
                     body = b
+                    end = ExternalFileReader.contentEnd(b.response)
                 }
                 mine = b
                 guard let d = try await b.next() else {
                     // 说到头了、其实还没到文件尾：连接被提前掐了，接着要
                     if body === b { body = nil }
                     if position >= file.size { return Data() }
+                    // 说好就给到这儿（一次最多给多少的网盘）：不是断了，马上接着要
+                    if position == end { continue }
                     throw ExternalError.unreachable
                 }
                 guard body === b else { throw ExternalError.cancelled }
@@ -225,9 +306,9 @@ actor ExternalFeed {
             } catch {
                 // 只收拾自己那条：别人可能已经开了新的在用
                 if let mine, body === mine { mine.cancel(); body = nil }
-                guard failures < 4, ExternalFileReader.worthRetry(error) else { throw error }
+                guard failures < (error as? ExternalError == .server(429) ? 3 : 4), ExternalFileReader.worthRetry(error) else { throw error }
                 failures += 1
-                try await Task.sleep(nanoseconds: [300, 800, 1_600, 3_000][failures - 1] * 1_000_000)
+                try await file.rest(failures, error)
             }
         }
     }

@@ -25,7 +25,7 @@ final class Fake: ExternalTransport, @unchecked Sendable {
         }
 
         subscript(_ k: String) -> String { query[k.lowercased()] ?? "" }
-        var isConverted: Bool { body["EnableTranscoding"] as? Bool ?? false }
+        var isConverted: Bool { body["EnableDirectPlay"] as? Bool == false }
     }
 
     struct Reply {
@@ -278,7 +278,8 @@ enum Offline {
         private var answers: [String: Fake.Reply] = [:]
         let missing = Box<[String]>([])
         lazy var fake = Fake { [answers, missing] a in
-            let q = (a.url.query ?? "").removingPercentEncoding ?? "", kind = a.line.hasSuffix("/PlaybackInfo") ? a.isConverted ? " converted" : " original" : ""
+            // 取流那一问的网址里只有是谁、什么客户端（带着令牌）：不录、不比
+            let info = a.line.hasSuffix("/PlaybackInfo"), q = info ? "" : (a.url.query ?? "").removingPercentEncoding ?? "", kind = info ? a.isConverted ? " converted" : " original" : ""
             let key = a.line + (q.isEmpty ? "" : "?" + q) + kind
             if let r = answers[key] { return r }
             missing.value.append(key)
@@ -373,16 +374,16 @@ enum Offline {
             let d = try await open("沙丘"), item = d?.item ?? "", source = d?.source ?? ""
             ok(d?.headers == c.headers && d?.size == 33_390_917 && d?.duration == 20.02 && d?.container == "mkv", n("取流"), d as Any)
             ok(d?.url?.absoluteString.hasPrefix(jf ? "\(i.base)/Videos/\(item)/stream.mkv?static=true&mediaSourceId=\(source)" : "\(i.base)/videos/\(item)/original.mkv?DeviceId=") == true, n("原文件的地址"), d?.url as Any)
-            ok(d?.transcode?.absoluteString.hasPrefix("\(i.base)/videos/") == true && d?.transcode?.path.hasSuffix("/master.m3u8") == true, n("转码的地址"), d?.transcode as Any)
+            let turned = try await d?.master()
+            ok(d?.transcode == nil && turned?.absoluteString.hasPrefix("\(i.base)/videos/") == true && turned?.path.hasSuffix("/master.m3u8") == true, n("转码的地址，要用时才问"), turned as Any)
             same(d?.subtitles.map { "\($0.ext) \($0.lang ?? "-") \($0.name ?? "-") \($0.isEmbedded)" }, ["srt en - true", "ass zh-Hans 简体中文 true"], n("文件里带的字幕"))
             let k = try await open("Concert")
             same(k?.subtitles.map { "\($0.ext) \($0.lang ?? "-") \($0.name ?? "-") \($0.isEmbedded)" }.sorted(),
                  ["ass zh-Hans 简体&英文 false", "ass zh-Hans 简体中文 true", "srt - - false", "srt en - true", "srt zh-Hant - false"], n("外挂的字幕"))
             f.forget()
             let r = try await open("Remote")
-            ok(r?.url != nil && r?.transcode != nil && r?.headers == c.headers && r?.container == "mp4", n(".strm"), r as Any)
-            // Emby 探过一次就记着多大了，不用再去连网盘；Jellyfin 每次都要去连
-            if jf { same(f.asks.prefix(2).map { "\($0.isConverted)" }, ["false", "true"], n(".strm 一个一个问")) }
+            ok(r?.url != nil && r?.mayConvert == true && r?.headers == c.headers && r?.container == "mp4", n(".strm"), r as Any)
+            same(f.asks.filter { $0.line.hasSuffix("/PlaybackInfo") }.map { "\($0.isConverted)" }, ["false"], n(".strm 打开时只问一次"))
         } catch { ok(false, n("没有走完"), error) }
         ok(tape.missing.value.isEmpty, n("问的话和录的时候不一样了，要重录（RECORD=1）"), tape.missing.value)
     }
@@ -1215,7 +1216,7 @@ enum Offline {
         }
         let hls = "/videos/1/master.m3u8?api_key=TOKEN&PlaySessionId=hls1"
         /// a：问原文件的回应；b：问转码的
-        func run(_ kind: ExternalKind, _ a: JSON?, _ b: JSON?, file: ExternalFile = ExternalFile(key: "1", name: "a.mkv", size: 123_456, container: "mkv", item: "1", source: "src"), base: String? = nil,
+        func run(_ kind: ExternalKind, _ a: JSON?, _ b: JSON?, file: ExternalFile = ExternalFile(key: "1", name: "a.mkv", size: 123_456, container: "mkv", item: "1", source: "src"), base: String? = nil, policy: ExternalPolicy? = nil,
                  more: ((Fake.Ask) -> Fake.Reply?)? = nil) async -> (stream: ExternalStream?, error: String, fake: Fake) {
             let f = Fake { q in
                 if let r = more?(q) { return r }
@@ -1223,46 +1224,107 @@ enum Offline {
                 return (q.isConverted ? b : a).map { Fake.Reply($0) } ?? Fake.Reply("error", 500)
             }
             var got: ExternalStream?
-            let e = await trap { got = try await client(kind, f, base: base).stream(file) }
+            let e = await trap {
+                var c = client(kind, f, base: base)
+                c.policy = policy
+                got = try await c.stream(file)
+            }
             return (got, e, f)
         }
         func info(_ s: JSON) -> JSON { ["MediaSources": [s], "PlaySessionId": "play1"] }
         let direct = "/videos/1/original.mkv?MediaSourceId=src&api_key=TOKEN", nas = "http://nas.local:8096"
 
         var r = await run(.emby, info(source(["DirectStreamUrl": direct, "ItemId": "1"])), info(source(["TranscodingUrl": hls])))
-        ok(r.stream?.url?.absoluteString == nas + "/emby" + direct && r.stream?.transcode?.absoluteString == nas + "/emby" + hls, "服务器写的地址前面补上 /emby", r.stream as Any)
+        ok(r.fake.asks.count == 1 && r.stream?.transcode == nil && r.stream?.mayConvert == true, "能直接取的，只问一次", r.fake.asks.map(\.line))
+        var to = try? await r.stream?.master()
+        ok(r.stream?.url?.absoluteString == nas + "/emby" + direct && to?.absoluteString == nas + "/emby" + hls, "服务器写的地址前面补上 /emby", [r.stream as Any, to as Any])
         ok(r.stream?.playSession == "play1" && r.stream?.duration == 60 && r.stream?.size == 123_456 && r.stream?.item == "1" && r.stream?.source == "src" && r.stream?.headers["X-Emby-Token"] == "TOKEN", "取流的几样", r.stream as Any)
         let asks = r.fake.asks, plain = asks.first { !$0.isConverted }?.body ?? [:], conv = asks.first { $0.isConverted }?.body ?? [:]
-        ok(asks.count == 2 && r.fake.peak <= 2 && plain["SubtitleStreamIndex"] as? Int == -1 && conv["SubtitleStreamIndex"] as? Int == -1 && plain["MediaSourceId"] as? String == "src" && plain["UserId"] as? String == "USER", "问的两句", plain)
-        ok(((conv["DeviceProfile"] as? JSON)?["DirectPlayProfiles"] as? [Any])?.isEmpty == true && conv["EnableDirectPlay"] as? Bool == false && ((plain["DeviceProfile"] as? JSON)?["TranscodingProfiles"] as? [Any])?.isEmpty == true, "一句要原文件，一句要转码")
+        ok(asks.count == 2 && r.fake.peak == 1 && plain["SubtitleStreamIndex"] as? Int == -1 && conv["SubtitleStreamIndex"] as? Int == -1 && plain["MediaSourceId"] as? String == "src" && plain["UserId"] as? String == "USER", "问的两句", plain)
+        let both = plain["DeviceProfile"] as? JSON ?? [:]
+        ok(((conv["DeviceProfile"] as? JSON)?["DirectPlayProfiles"] as? [Any])?.isEmpty == true && conv["EnableDirectPlay"] as? Bool == false && plain["EnableTranscoding"] as? Bool == true
+            && ["DirectPlayProfiles", "TranscodingProfiles"].allSatisfy { (both[$0] as? [Any])?.count == 1 } && (both["CodecProfiles"] as? [Any])?.isEmpty == true, "头一句三种都说能，要用时那一句只要转码", both)
 
         r = await run(.emby, info(source(["DirectStreamUrl": "/emby" + direct])), nil)
-        ok(r.stream?.url?.absoluteString == nas + "/emby" + direct && r.stream?.transcode == nil, "已经带着前缀的不重复；转码那句报错就当不给转", r.stream as Any)
+        var can1 = await r.stream?.converts()
+        ok(r.stream?.url?.absoluteString == nas + "/emby" + direct && can1 == false, "已经带着前缀的不重复；转码那句报错就当不给转", r.stream as Any)
         r = await run(.emby, info(source(["DirectStreamUrl": "https://pan.example.com/f?sign=1"])), info(source(["TranscodingUrl": hls])))
         ok(r.stream?.url?.host == "pan.example.com" && r.stream?.headers == [:], "指到别的主机：不带令牌", r.stream as Any)
-        ok(r.stream?.transcode?.host == "nas.local" && r.stream?.access["X-Emby-Token"] == "TOKEN", "原文件指到别的主机：转码、字幕还在服务器上，照样带令牌", r.stream as Any)
+        to = try? await r.stream?.master()
+        ok(to?.host == "nas.local" && r.stream?.access["X-Emby-Token"] == "TOKEN", "原文件指到别的主机：转码、字幕还在服务器上，照样带令牌", r.stream as Any)
         r = await run(.emby, info(source(["DirectStreamUrl": "HTTP://NAS.local:8096/emby/videos/1/original.mkv"])), nil)
         ok(r.stream?.headers.isEmpty == false, "同一台服务器的完整地址：带令牌", r.stream as Any)
         r = await run(.emby, info(source(["DirectStreamUrl": "file:///etc/passwd"])), nil)
-        same(r.stream?.url?.absoluteString, nas + "/emby/Videos/1/stream.mkv?static=true&mediaSourceId=src", "别的协议不要，自己拼")
+        same(r.stream?.url?.absoluteString, nas + "/emby/Videos/1/stream.mkv?static=true&MediaSourceId=src", "别的协议不要，自己拼")
         r = await run(.jellyfin, info(source()), info(source(["TranscodingUrl": "/jf" + hls])), base: "https://m.example.com/jf")
-        ok(r.stream?.url?.absoluteString == "https://m.example.com/jf/Videos/1/stream.mkv?static=true&mediaSourceId=src" && r.stream?.transcode?.absoluteString == "https://m.example.com/jf" + hls, "放在子目录里的", r.stream as Any)
+        to = try? await r.stream?.master()
+        ok(r.stream?.url?.absoluteString == "https://m.example.com/jf/Videos/1/stream.mkv?static=true&mediaSourceId=src" && to?.absoluteString == "https://m.example.com/jf" + hls, "放在子目录里的", r.stream as Any)
         r = await run(.jellyfin, info(source()), info(source(["TranscodingUrl": "/videos/1/stream.mkv?x=1"])))
-        ok(r.stream?.url != nil && r.stream?.transcode == nil, "转码给的不是 HLS：不要", r.stream as Any)
+        can1 = await r.stream?.converts()
+        ok(r.stream?.url != nil && can1 == false, "转码给的不是 HLS：不要", r.stream as Any)
 
         let no: JSON = ["SupportsDirectPlay": false, "SupportsDirectStream": false], can = info(source(["TranscodingUrl": hls]))
-        r = await run(.jellyfin, info(source(no)), can)
-        ok(r.stream?.url == nil && r.stream?.transcode != nil && r.stream?.headers.isEmpty == false, "不让直接取的：只有转码", r.stream as Any)
-        r = await run(.jellyfin, info(source(no)), nil)
-        ok(r.stream?.url != nil && r.stream?.transcode == nil, "两样都不给：还是试原文件")
+        r = await run(.jellyfin, info(source(no.merging(["TranscodingUrl": hls, "SupportsTranscoding": true]) { a, _ in a })), nil)
+        ok(r.stream?.url == nil && r.stream?.transcode != nil && r.stream?.headers.isEmpty == false && r.fake.asks.count == 1, "不让直接取的（限了码率）：照它转码，不多问", r.stream as Any)
+        r = await run(.emby, info(source(no)), can)
+        ok(r.error == "no stream" && r.fake.asks.count == 1, "两样都不给：停下，不硬取原文件", [r.error, r.fake.asks.count])
+        // 会话 1：不许转码的账户、反代说不能转却留着地址的、限流
+        r = await run(.emby, info(source(["DirectStreamUrl": direct])), can, policy: ExternalPolicy(converts: false))
+        can1 = await r.stream?.converts()
+        ok(r.stream?.url != nil && r.stream?.mayConvert == false && can1 == false && r.fake.asks.count == 1 && r.fake.asks[0].body["EnableTranscoding"] as? Bool == false, "不许转码的账户：一句都不提转码", r.fake.asks.map(\.body))
+        r = await run(.emby, info(source()), info(source(["TranscodingUrl": hls, "SupportsTranscoding": false])))
+        can1 = await r.stream?.converts()
+        ok(r.stream?.url != nil && can1 == false, "说了不能转、地址还留着的：当不能转")
+        for (code, after, times, want) in [(429, "0.01", 2, "-"), (429, "11", 1, "http 429"), (502, nil, 2, "-"), (500, nil, 1, "http 500")] as [(Int, String?, Int, String)] {
+            let n = Box(0)
+            r = await run(.emby, info(source()), can) { q in
+                if q["Ids"] == "1" { return page([["Id": "1"]]) }
+                guard q.line.hasSuffix("/PlaybackInfo") else { return nil }
+                n.value += 1
+                guard n.value == 1 else { return nil }
+                var one = Fake.Reply("busy", code)
+                one.headers["Retry-After"] = after
+                return one
+            }
+            ok(r.error == want && n.value == times, "头一次回 \(code)（Retry-After \(after ?? "没写")）", [r.error, n.value])
+        }
+        // 网址里写着是谁、什么客户端：只有 Emby
+        r = await run(.emby, info(source()), can)
+        ok(r.fake.asks.first.map { $0["UserId"] == "USER" && $0["X-Emby-Token"] == "TOKEN" && $0["X-Emby-Device-Id"] == "dev-1" && $0["X-Emby-Client"] == device.client && $0["X-Emby-Device-Name"] == device.name && $0["X-Emby-Client-Version"] == "1.0" } == true, "Emby 的网址里有身份")
+        r = await run(.jellyfin, info(source()), can)
+        ok(r.fake.asks.first?.url.query == nil, "Jellyfin 的没有")
+        // 直链写在回应里的，过期了再问一次；问到的转码地址看一眼、拿一次用的是同一个，再拿才重新问
+        let turn = Box(0)
+        r = await run(.emby, nil, nil) { q in
+            guard q.line.hasSuffix("/PlaybackInfo") else { return nil }
+            turn.value += 1
+            return Fake.Reply(info(source(q.isConverted ? ["TranscodingUrl": hls + "\(turn.value)"] : ["DirectStreamUrl": "https://pan.example.com/f?n=\(turn.value)"])))
+        }
+        let newer = (try? await r.stream?.renew?()) ?? nil
+        ok(r.stream?.url?.query == "n=1" && newer?.absoluteString == "https://pan.example.com/f?n=2", "直链过期了要个新的", newer as Any)
+        can1 = await r.stream?.converts()
+        let took = [(try? await r.stream?.master()) ?? nil, (try? await r.stream?.master()) ?? nil].map { $0?.absoluteString.hasSuffix("hls13") == true }
+        ok(can1 == true && took == [true, false] && turn.value == 4, "转码的地址：看和拿是同一个，再拿是新的", [took, turn.value])
+        r = await run(.emby, info(source(["DirectStreamUrl": direct])), can)
+        ok(r.stream?.renew == nil, "自己服务器上的地址不用换新的")
+        var bare = info(source())
+        bare["PlaySessionId"] = nil
+        r = await run(.emby, bare, can)
+        ok(r.stream?.playSession?.count == 32, "服务器没给会话编号的：自己编一个", r.stream?.playSession as Any)
         let disc: JSON = ["VideoType": "BluRay", "Container": "bluray", "Path": "/m/Dune"]
         r = await run(.jellyfin, info(source(disc)), can)
         ok(r.stream?.url == nil && r.stream?.transcode != nil && r.stream?.container == "m2ts", "蓝光文件夹：只有转码", r.stream as Any)
         r = await run(.jellyfin, info(source(disc)), nil)
         same(r.error, "unsupported m2ts", "蓝光文件夹，又不给转码")
-        same((await run(.jellyfin, ["MediaSources": [Any](), "ErrorCode": "NotAllowed"], can)).error, "forbidden", "不许放")
-        same((await run(.emby, ["MediaSources": [Any](), "ErrorCode": "RateLimitExceeded"], can)).error, "http 429", "同时放的太多")
-        same((await run(.emby, ["MediaSources": [Any]()], can)).error, "not found", "那一份没了")
+        for (code, want) in [("NotAllowed", "playback refused"), ("RateLimitExceeded", "stream limit"), ("PlanLimitExceeded", "stream limit"), ("SomethingNew", "playback refused")] {
+            r = await run(.emby, ["MediaSources": [Any](), "ErrorCode": code], can)
+            ok(r.error == want && r.fake.asks.count == 1, "不让放：\(code)", [r.error, r.fake.asks.count])
+        }
+        same((await run(.emby, ["MediaSources": [Any]()], can)).error, "not found", "条目没了")
+        // 来源是空的：条目还在、那一份也在，是没有能放的；那一份不在了，是没了
+        for (there, want) in [([["Id": "src"]], "no stream"), ([], "no stream"), ([["Id": "other"]], "not found")] as [([JSON], String)] {
+            same((await run(.emby, ["MediaSources": [Any](), "ErrorCode": "NoCompatibleStream"], can) { q in q["Ids"] == "1" ? page([["Id": "1", "MediaSources": there]]) : nil }).error, want, "没有能放的：条目里还有 \(there)")
+        }
 
         // 条目没了：Emby 回 500，Jellyfin 10.8 回 400，要另外问一句
         for (kind, code, last) in [(ExternalKind.emby, 500, "http 500"), (.jellyfin, 400, "bad response")] {
@@ -1273,8 +1335,9 @@ enum Offline {
         }
         // 只有路径里的编号
         r = await run(.jellyfin, info(source(["Id": "v2"])), can, file: ExternalFile(key: "1~v2", name: "a.mkv", container: "mkv"))
-        ok(r.stream?.source == "v2" && r.fake.asks.first?.line == "POST /Items/1/PlaybackInfo" && r.fake.asks.first?.body["MediaSourceId"] as? String == "v2" && r.fake.peak == 1, "只凭编号；不知道大小的一句一句问", r.fake.asks.map(\.line))
+        ok(r.stream?.source == "v2" && r.fake.asks.first?.line == "POST /Items/1/PlaybackInfo" && r.fake.asks.first?.body["MediaSourceId"] as? String == "v2" && r.fake.asks.count == 1 && r.stream?.entry == "1", "只凭编号", r.fake.asks.map(\.line))
         r = await run(.emby, info(source(["Id": "mediasource_1", "ItemId": "1"])), can, file: ExternalFile(key: "1", name: "a.mkv", container: "mkv"))
+        _ = await r.stream?.converts()
         ok(r.stream?.source == "mediasource_1" && r.fake.asks.first?.body["MediaSourceId"] == nil && r.fake.asks.last?.body["MediaSourceId"] as? String == "mediasource_1", "Emby 只凭条目编号", r.fake.asks.map(\.body))
 
         // .strm：看服务器转手时认不认 Range
@@ -1612,8 +1675,43 @@ enum Offline {
             let t = (a.first?.body["PositionTicks"] as? NSNumber)?.int64Value ?? -1
             ok((0...100_000_000_000_000).contains(t), "离谱的位置 \(v)", t)
         }
-        a = await say(.jellyfin, .stopped, 9, status: 500)
+        a = await say(.jellyfin, .stopped, 9, converted: true, status: 500)
         ok(a.count == 2, "报不上去就算了")
+
+        // 会话 1：报片库里那个条目、片长；会话编号是自己编的；没真的转过码的不去停；没报上去说原因
+        var second = ExternalStream(url: url, container: "mkv", playSession: ExternalStream.newSession(), item: "28", source: "mediasource_28", duration: 60)
+        second.entry = "27"
+        func tell(_ e: EmbyClient.PlaybackEvent, _ s: ExternalStream, _ length: Double? = nil, status: Int = 204) async -> (Fake.Ask?, String?) {
+            let f = Fake { _ in Fake.Reply("", status) }
+            let wrong = await client(.emby, f).report(e, stream: s, position: 30, paused: false, length: length)
+            return (f.asks.first, wrong?.code)
+        }
+        var (q, wrong) = await tell(.started, second, 61.5)
+        ok(q?.body["ItemId"] as? String == "27" && q?.body["MediaSourceId"] as? String == "mediasource_28" && (q?.body["PlaySessionId"] as? String)?.count == 32 && wrong == nil, "第二个版本：报片库里那个条目", q?.body ?? [:])
+        ok(q?.body["RunTimeTicks"] as? Int64 == 615_000_000 || (q?.body["RunTimeTicks"] as? NSNumber)?.int64Value == 615_000_000, "片长：播放器读到的", q?.body ?? [:])
+        for (length, want) in [(nil, 600_000_000), (Double.nan, 600_000_000), (.infinity, 600_000_000), (0, 600_000_000)] as [(Double?, Int64)] {
+            (q, _) = await tell(.progress, second, length)
+            ok((q?.body["RunTimeTicks"] as? NSNumber)?.int64Value == want, "片长：读不到的用服务器说的 \(String(describing: length))", q?.body ?? [:])
+        }
+        (q, _) = await tell(.stopped, second, 61.5)
+        ok(q != nil && q?.body["RunTimeTicks"] == nil, "停的那一条不写片长")
+        second.url = nil
+        (q, _) = await tell(.progress, second, 12)
+        ok((q?.body["RunTimeTicks"] as? NSNumber)?.int64Value == 600_000_000, "边转边放的：报整部的片长", q?.body ?? [:])
+        for (code, want) in [(401, "sign-in"), (400, "bad response"), (503, "http 503")] {
+            (_, wrong) = await tell(.progress, second, status: code)
+            same(wrong, want, "没报上去：\(code)")
+        }
+        a = await say(.jellyfin, .stopped, 9)
+        same(a.map(\.line), ["POST /Sessions/Playing/Stopped"], "放的是原文件：不去停转码")
+        // 下载在本机的那一份：条目记得住，每打开一次一个新的会话编号；以前下载的没有这一项
+        var copy = ExternalCopy(size: 5, container: "mkv")
+        (copy.item, copy.source, copy.entry) = ("28", "s", "27")
+        let again = (try? JSONEncoder().encode(copy)).flatMap { try? JSONDecoder().decode(ExternalCopy.self, from: $0) }, dir = URL(fileURLWithPath: "/nowhere")
+        let one = again?.stream(in: dir), two = again?.stream(in: dir)
+        ok(one?.entry == "27" && one?.item == "28" && one?.playSession?.count == 32 && one?.playSession != two?.playSession, "下载的那一份", one as Any)
+        copy.entry = nil
+        ok((try? JSONEncoder().encode(copy)).flatMap { try? JSONDecoder().decode(ExternalCopy.self, from: $0) }?.stream(in: dir).item == "28", "以前下载的")
 
         // 关播放器时任务已经取消了：照样要发出去
         let f = Fake { _ in Fake.Reply("", 204) }, c = client(.jellyfin, f), stream = ExternalStream(url: url, container: "mkv", item: "1", source: "s"), gate = Box(false)

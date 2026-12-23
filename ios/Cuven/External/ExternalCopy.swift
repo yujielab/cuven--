@@ -73,6 +73,8 @@ struct ExternalCopy: Codable, Equatable, Sendable {
     /// Emby / Jellyfin：条目编号、媒体源编号，报进度用
     var item: String?
     var source: String?
+    /// 片库里列着的那个条目（ExternalStream.entry）；以前下载的没有
+    var entry: String?
     var subtitles: [Subtitle] = []
 
     init(size: Int64, etag: String? = nil, modified: String? = nil, container: String, piece: Int64? = nil) {
@@ -165,7 +167,7 @@ struct ExternalCopy: Codable, Equatable, Sendable {
         if let f = Found.load(in: dir) {
             s.subtitles.append(ExternalStreamSubtitle(url: dir.appendingPathComponent(Found.file), ext: "vtt", lang: f.lang, name: f.label, isOnline: true))
         }
-        (s.item, s.source, s.duration) = (item, source, duration)
+        (s.item, s.source, s.duration, s.entry, s.playSession) = (item, source, duration, entry, ExternalStream.newSession())
         return s
     }
 

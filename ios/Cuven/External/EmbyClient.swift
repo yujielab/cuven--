@@ -175,15 +175,16 @@ struct EmbyClient: Sendable {
         }
     }
 
-    /// path 从 base 往后写。turns：服务器忙、断了一下时一共试几次（只有取清单的才多试）
+    /// path 从 base 往后写。turns：服务器忙、断了一下时一共试几次（只有取清单的才多试）。
+    /// brisk：人在等着放片：只在服务器说忙时再试，最多等 10 秒；500 不试（Emby 拿它表示片子没了）
     @discardableResult
     func call(_ method: String, _ path: String, _ query: [(String, String)] = [], body: [String: Any]? = nil,
-              limit: Int = small, timeout: Double = 30, turns: Int = 1) async throws -> Data {
-        try await reply(method, path, query, body: body, limit: limit, timeout: timeout, turns: turns).0
+              limit: Int = small, timeout: Double = 30, turns: Int = 1, brisk: Bool = false) async throws -> Data {
+        try await reply(method, path, query, body: body, limit: limit, timeout: timeout, turns: turns, brisk: brisk).0
     }
 
     func reply(_ method: String, _ path: String, _ query: [(String, String)] = [], body: [String: Any]? = nil,
-               limit: Int = small, timeout: Double = 30, turns: Int = 1) async throws -> (Data, HTTPURLResponse) {
+               limit: Int = small, timeout: Double = 30, turns: Int = 1, brisk: Bool = false) async throws -> (Data, HTTPURLResponse) {
         let q = query.map { "\($0.0)=\(Self.escape($0.1))" }.joined(separator: "&")
         guard let u = URL(string: base + path + (q.isEmpty ? "" : "?" + q)) else { throw ExternalError.badAddress }
         let r = request(u, method, timeout: timeout, body: try body.map { try JSONSerialization.data(withJSONObject: $0) })
@@ -201,7 +202,7 @@ struct EmbyClient: Sendable {
                 default: throw e
                 }
                 // 让等太久的不等：先交差，下次再来
-                guard turn < turns, (asked ?? 0) <= 30 else { throw e }
+                guard turn < turns, (asked ?? 0) <= (brisk ? 10 : 30), !brisk || (e != .unreachable && e != .server(500)) else { throw e }
             }
             do { try await Task.sleep(nanoseconds: UInt64(max(asked ?? 0, wait) * 1e9)) } catch { throw ExternalError.cancelled }
             wait *= 2

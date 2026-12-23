@@ -9,6 +9,40 @@ import CryptoKit
 import Security
 #endif
 
+/// 哪台服务器刚说过忙：播放器自动重连时照它等，也不在它忙的时候再请它转码。
+/// 放着放着断了的，播放器只知道本机代理没给，是不是限流要来这里看
+enum ExternalBusy {
+    private static let lock = NSLock()
+    private nonisolated(unsafe) static var list: [String: (code: Int, at: Date, until: Date?)] = [:]
+
+    static func origin(_ base: String) -> String {
+        let u = URL(string: base), tls = u?.scheme?.lowercased() == "https"
+        return "\((u?.host ?? "").lowercased()):\(u?.port ?? (tls ? 443 : 80))"
+    }
+
+    /// after：Retry-After，几秒以后再来（写成日期的不认）
+    static func note(_ origin: String, _ code: Int, after: String? = nil) {
+        let s = after.flatMap { Double($0.trimmingCharacters(in: .whitespaces)) }.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
+        lock.lock(); defer { lock.unlock() }
+        // 同一个回应，出口和读文件的各记一次：没带时间的不盖掉带了的
+        if s == nil, let o = list[origin], o.code == code, let u = o.until, u > Date() { return }
+        list[origin] = (code, Date(), s.map { Date().addingTimeInterval($0) })
+    }
+
+    /// 取到东西了
+    static func clear(_ origin: String) { lock.lock(); list[origin] = nil; lock.unlock() }
+
+    /// 这一分钟里说过忙的：什么码、还要等几秒（它没说的是 nil）
+    static func recent(_ origin: String) -> (code: Int, wait: Double?)? {
+        lock.lock(); defer { lock.unlock() }
+        guard let o = list[origin], Date().timeIntervalSince(o.at) < 60 else { return nil }
+        return (o.code, o.until.map { max(0, $0.timeIntervalSince(Date())) })
+    }
+
+    /// 第几次再试之前等几秒：照它说的，最多 30 秒；没说的 2、5、10
+    static func pause(_ turn: Int, _ asked: Double?) -> Double { min(30, max(0.5, asked ?? [2, 5, 10][min(max(turn, 1), 3) - 1])) }
+}
+
 /// 去外接服务器的网络出口，一台服务器一个：
 /// · WebDAV 的用户名密码由它带（先按 Basic 带上，服务器要 Digest 就照它出的题算一遍）；
 /// · 只认系统信任的证书，和用户点过「信任」的那一张自签证书（按指纹）；
@@ -19,6 +53,8 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
     private let host: String
     private let port: Int
     private let https: Bool
+    /// ExternalBusy 里记的是哪一台
+    let origin: String
     /// WebDAV 的用户名密码。Emby / Jellyfin 是 nil：它们的令牌由客户端放在请求头里
     private let login: (user: String, password: String)?
     private let trusted: String?
@@ -61,6 +97,7 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
         port = u?.port ?? (https ? 443 : 80)
         self.login = login
         self.trusted = trusted
+        origin = ExternalBusy.origin(base)
         super.init()
     }
 
@@ -116,8 +153,9 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
                 q.async {
                     guard !self.closed else { return c.resume(throwing: ExternalError.cancelled) }
                     var r = request
-                    // 没另外写的（60 是系统的默认值）等 25 秒：网盘开一个文件可能要好几秒
-                    if r.timeoutInterval == 60 { r.timeoutInterval = 25 }
+                    // 没另外写的等 25 秒：网盘开一个文件可能要好几秒。60 是系统的默认值，也可能真的写了 60：
+                    // 连缓存的规矩也是默认的，才是 URLRequest(url:) 出来没动过的（要写等多久的，两样都是一起写的）
+                    if r.timeoutInterval == 60, r.cachePolicy == .useProtocolCachePolicy { r.timeoutInterval = 25 }
                     if self.mine(r.url) { job.bare = !self.authorize(&r) }
                     let task = self.session.dataTask(with: r)
                     job.task = task
@@ -228,6 +266,7 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
         guard let job = jobs[dataTask.taskIdentifier], let http = response as? HTTPURLResponse else { return completionHandler(.cancel) }
+        if http.statusCode == 429 { ExternalBusy.note(origin, 429, after: http.value(forHTTPHeaderField: "Retry-After")) }
         let body = ExternalBody(response: http, url: dataTask.currentRequest?.url ?? http.url, task: dataTask, bare: job.bare)
         job.body = body
         let w = job.waiting

@@ -1158,7 +1158,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
                 } else {
                     pausedAt = Date()
                     CloudSync.shared.progressSettled()
-                    if let r = current { ExternalPlayback.shared.progress(r.path, position: p.currentTime().seconds, paused: true) }
+                    if let r = current { ExternalPlayback.shared.progress(r.path, position: p.currentTime().seconds, paused: true, length: item.duration.seconds) }
                 }
             }
         @unknown default:
@@ -1338,6 +1338,11 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     /// 外接影片本机放不出来：那台服务器能转码的，请它转一份再放（一集只试一次）
     private func fallBackToServer(_ err: Error?) -> Bool {
         guard external, !serverConvert, let req = current, ExternalPlayback.shared.canConvert(req.path) else { return false }
+        // 不是放不了，是服务器这会儿忙：等一等再接，不请它转码
+        if ExternalPlayback.shared.busy(req.path, err) != nil {
+            recover("server busy", error: err, failed: source, position: capturePosition())
+            return true
+        }
         serverConvert = true
         plog("start failed, asking the server to convert")
         recover("server conversion", error: err, position: capturePosition())
@@ -1502,10 +1507,12 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
             recoverAttempts = 0
             recoverWindowStart = nil
         }
-        guard recoverAttempts < 4 else {
+        // 用户自己的服务器说忙（限流、出错）：照它说的等，少试几次，更不在这时候请它转码
+        let busy = external ? ExternalPlayback.shared.busy(req.path, error) : nil, limited = busy?.code == 429
+        guard recoverAttempts < (limited ? 3 : 4) else {
             plog("recovery budget used up (\(why))", error: true)
             // 外接影片：服务器连得上、本机换封装却老是出错（文件里有坏的地方），请服务器转码
-            if external, !serverConvert, ExternalPlayback.shared.canConvert(req.path) {
+            if external, busy == nil, !serverConvert, ExternalPlayback.shared.canConvert(req.path) {
                 serverConvert = true
                 recoverAttempts = 0
                 recoverWindowStart = nil
@@ -1541,7 +1548,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         let gen = reloadGen
         reloadTask = Task { @MainActor [weak self] in
             let backoff: [Double] = [0.5, 2, 5, 10]
-            try? await Task.sleep(nanoseconds: UInt64(backoff[min(attempt, backoff.count) - 1] * 1_000_000_000))
+            let pause = limited ? ExternalBusy.pause(attempt, busy?.wait) : backoff[min(attempt, backoff.count) - 1]
+            try? await Task.sleep(nanoseconds: UInt64(pause * 1_000_000_000))
             guard let self, gen == self.reloadGen else { return }
             // 断网：等网回来再取（最多 90 秒），不急着报错。整部下载的不等：下面 resolve 没网时直接放本机那一份（以前本机有整部，
             // 也干等一分半钟再说「播放中断」，点「重试」还是一样）；接了两次都不行（正好缺在这里）的照旧等网。只缓存了一半的照旧等
@@ -2179,7 +2187,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         plog(String(format: "time %.0f / %.0f, rate %.2f, buffer %@", pos.isFinite ? pos : -1, dur.isFinite ? dur : -1, p.rate,
                     item.isPlaybackLikelyToKeepUp ? "ok" : "low"))
         guard pos.isFinite, dur.isFinite, dur > 0, pos > 1 else { return }
-        ExternalPlayback.shared.progress(req.path, position: pos, paused: p.rate == 0)
+        ExternalPlayback.shared.progress(req.path, position: pos, paused: p.rate == 0, length: dur)
         // 停着没动过的不再记一遍：换了设备接着看以后，回来把这台停着的播放器关掉，旧位置会带着新的时间盖掉那边的
         if let s = savedAt, s.path == req.path, abs(s.position - pos) < 1 { return }
         savedAt = (req.path, pos)
