@@ -264,7 +264,7 @@ struct EmbySource: Decodable {
     var isPlaceholder: Bool
     var streams: [EmbyTrack]
     var chapters: [EmbyChapter]
-    var direct: String?, transcode: String?, canDirect: Bool
+    var direct: String?, transcode: String?, canDirect: Bool, canStream: Bool
 
     init(from d: Decoder) throws {
         let f = try EmbyFields(d)
@@ -278,7 +278,8 @@ struct EmbySource: Decodable {
         direct = f.text("DirectStreamUrl")
         // 有的反代把「能转码」改成不能，地址却留着：照它说的。没写这一项的看地址
         transcode = f.has("SupportsTranscoding") && !f.flag("SupportsTranscoding") ? nil : f.text("TranscodingUrl")
-        canDirect = f.flag("SupportsDirectPlay") || f.flag("SupportsDirectStream")
+        canStream = f.flag("SupportsDirectStream")
+        canDirect = f.flag("SupportsDirectPlay") || canStream
     }
 }
 
