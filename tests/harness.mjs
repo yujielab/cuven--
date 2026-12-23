@@ -123,7 +123,7 @@ globalThis.fetch = async (input, init = {}) => {
       const q = Object.fromEntries(u.searchParams), langs = q.languages ? q.languages.split(',') : null;
       const all = os.subs.filter(x => (!langs || langs.includes(x.language)) && (
         (q.moviehash && x.moviehash === q.moviehash) || (q.tmdb_id && String(x.tmdb_id) === q.tmdb_id) ||
-        (q.parent_tmdb_id && String(x.parent_tmdb_id) === q.parent_tmdb_id) ||
+        (q.parent_tmdb_id && String(x.parent_tmdb_id) === q.parent_tmdb_id) || (q.imdb_id && String(x.imdb_id) === q.imdb_id) ||
         (q.query && (x.query || '').toLowerCase() === q.query)));
       const per = os.perPage || 60, page = Math.max(1, +(q.page || 1)), pages = Math.max(1, Math.ceil(all.length / per));
       const data = all.slice((page - 1) * per, page * per)
