@@ -309,6 +309,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     private var compatLevel: Compat.Level = .off
     /// 这一次点播放以来已经试过的版本（换版本时不来回换）
     private var versionsTried: Set<String> = []
+    /// 这一次点播放以来打不开、换到别处去的（playTwin）
+    private var twinsTried: Set<String> = []
     /// 换了版本以后从哪一档兼容开始（不再从原样、标准重新试一遍），和接着放的位置（原来那个版本看到哪儿了）
     private var compatFloor: Compat.Level = .off
     private var resumeOverride: Double?
@@ -438,6 +440,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         if DemoData.enabled { alert(L("无法播放"), L("演示模式下无法播放影片。")); return }
         installAppObservers()
         versionsTried = []
+        twinsTried = []
         dropSwitchUsed = false
         compatFloor = .off
         resumeOverride = nil
@@ -695,6 +698,9 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     private func resolveFailed(_ error: Error, req: PlayRequest) {
         if alertIfPermanent(error, req) { return }
         plog("resolve failed: \(Self.code(error))", error: true)
+        // 刚换过网络的先等一等，多半自己就好了
+        if error as? ExternalError == .unreachable, !NetworkAuto.shared.justChanged,
+           playTwin(req, error, otherwise: { [weak self] in self?.resolveFailed(error, req: req) }) { return }
         // 家里的服务器没开、不在同一个网络：等了十几秒才知道连不上，再自动试四次就是好几分钟。直接问要不要重试
         if external, error as? ExternalError == .unreachable, Date().timeIntervalSince(tapAt) > 12,
            NetworkAuto.shared.currentPath?.online != false {
@@ -721,10 +727,37 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         }
         if let e = error as? ExternalError, e.isFinal {
             plog("resolve failed: \(e.code)", error: true)
+            if playTwin(req, error, otherwise: { [weak self] in _ = self?.alertIfPermanent(error, req) }) { return true }
             closeThenAlert(L("无法播放"), e.playbackMessage)
             return true
         }
         return false
+    }
+
+    /// 自己服务器上的这一份还没开播就打不开（连不上、文件没了、没有能放的），别处还有同一部的（片库、别的服务器，都是早就知道的）：
+    /// 从同一个位置接着放那一份，加载画面上说一句。服务器不让放的不换。一次最多换两处；otherwise：没换成，照原来的办
+    private func playTwin(_ req: PlayRequest, _ error: Error?, otherwise: @escaping @MainActor () -> Void) -> Bool {
+        guard external, !startedPlaying, req.part == nil, WatchParty.shared.phase != .watching, ExternalTwin.helps(error), twinsTried.count < 2, !twinsTried.contains(req.path),
+              NetworkAuto.shared.currentPath?.online != false, ExternalStore.shared.hasTwin(req.path, series: req.seriesPath, error) else { return false }
+        twinsTried.insert(req.path)
+        let token = loadToken, position = resumeOverride ?? startPosition(req), tried = twinsTried
+        plog("looking for the same title elsewhere")
+        Task { @MainActor [weak self] in
+            let got = await ExternalStore.shared.twin(of: req.path, name: req.name, series: req.seriesPath, episode: req.episode, error, tried: tried)
+            guard let self, token == self.loadToken, self.controller != nil || self.inPiP else { return }
+            guard let found = got else { return otherwise() }
+            plog("playing the same title from another place")
+            func turned(_ path: String, _ name: String, _ episode: Int?, _ text: String?) -> PlayRequest {
+                PlayRequest(path: path, name: name, title: req.title, subtitle: text, artwork: req.artwork, seriesPath: found.twin.series, episode: episode)
+            }
+            var next = turned(found.twin.path, found.twin.name, found.twin.episode, req.subtitle)
+            next.queue = found.rest.map { turned($0.path, $0.name, $0.ep, $0.text) }
+            let place = DetailVersionMenu.source(of: next.path, among: [req.path, next.path])
+            self.resumeOverride = position
+            self.begin(next)
+            PlayerLoadingOverlay.shared.setNotice(L("已改从「\(place)」播放"))
+        }
+        return true
     }
 
     /// 要放的文件不在片库里了：重取片库，换成了哪一份就接着放哪一份，位置照旧；真没有了说一声
@@ -1829,6 +1862,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
 
     /// 恢复的次数用完了（或者断网等了 90 秒）：停下，问「重试 / 关闭」。在后台 / 画中画盖在别的 App 上时，回到前台再问
     private func giveUp(_ req: PlayRequest, error: Error?) {
+        if playTwin(req, error, otherwise: { [weak self] in self?.giveUp(req, error: error) }) { return }
         // 还没开播的：现在挂着的可能还是上一集，它的位置不能拿来用
         let pos = resumeOverride ?? (startedPlaying ? capturePosition() : nil)
         stopRecovery()
@@ -2341,6 +2375,8 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         if let s = savedAt, s.path == req.path, abs(s.position - pos) < 1 { return }
         savedAt = (req.path, pos)
         let e = entry(req, position: pos, duration: dur)
+        // 看到头了：自己别的服务器上的同一部也标成已看
+        if e.fraction >= 0.95 { ExternalStore.shared.seen(e.path, series: e.seriesPath, episode: e.episode) }
         if req.seriesPath != nil, e.fraction >= 0.95 {
             model?.playback.watched(e, next: nextEntry(after: req))
         } else {
@@ -2374,6 +2410,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         plog("ended")
         usage.flush(player?.currentItem)
         ExternalPlayback.shared.finished(req.path, position: player?.currentItem?.duration.seconds ?? 0)
+        if req.queue.first?.part == nil { ExternalStore.shared.seen(req.part?.film ?? req.path, series: req.seriesPath, episode: req.episode) }
         if req.seriesPath != nil {
             let d = player?.currentItem?.duration.seconds ?? 0, length = d.isFinite && d > 0 ? d : 1
             model?.playback.watched(entry(req, position: length, duration: length), next: nextEntry(after: req))
@@ -2407,6 +2444,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         usage.flush(player?.currentItem)
         let d = player?.currentItem?.duration.seconds ?? 0, length = d.isFinite && d > 0 ? d : 1
         ExternalPlayback.shared.finished(req.path, position: length)
+        ExternalStore.shared.seen(req.path, series: req.seriesPath, episode: req.episode)
         model?.playback.watched(entry(req, position: length, duration: length), next: nextEntry(after: req))
         // 这一集撤下来：换上下一集之前还会记一次进度，停在片尾的位置会把刚报的「看完」盖掉
         WatchParty.shared.holdForSystem()

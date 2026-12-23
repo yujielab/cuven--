@@ -461,6 +461,8 @@ struct RootView: View {
                 RequestStore.shared.scheduleBackgroundRefresh()
                 // 没写上云端的片单、进度、设置马上写
                 CloudSync.shared.appBackground()
+                // 自己服务器上的变化：回来再听
+                ExternalLive.shared.sleep()
                 // 没报的看片流量马上报
                 UsageReporter.shared.appBackground()
                 // 没报的遥测马上报

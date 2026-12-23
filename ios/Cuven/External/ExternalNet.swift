@@ -107,7 +107,7 @@ extension ExternalStore {
         return trips.routes[id] ?? ExternalRoutes()
     }
 
-    private func note(_ id: String, _ change: (inout ExternalRoutes) -> Void) {
+    private func remember(_ id: String, _ change: (inout ExternalRoutes) -> Void) {
         guard let user else { return }
         let old = routes(id)
         var r = old
@@ -126,23 +126,23 @@ extension ExternalStore {
         guard s.lines != nil, let net = trips.net else { return }
         let old = routes(s.id).best[net]
         guard old == nil || !s.routes.contains(where: { $0.base == old }) else { return }
-        note(s.id) { $0.best[net] = s.base }
+        remember(s.id) { $0.best[net] = s.base }
     }
 
     /// 人挑的
     func picked(_ base: String, on id: String) {
-        note(id) { r in
+        remember(id) { r in
             r.hand = ExternalRoutes.Hand(base: base, net: trips.net ?? "")
             if let net = trips.net { r.best[net] = base }
         }
     }
 
     /// 这条不通了：是人挑的也不留着
-    func failed(_ base: String, on id: String) { if routes(id).hand?.base == base { note(id) { $0.hand = nil } } }
+    func failed(_ base: String, on id: String) { if routes(id).hand?.base == base { remember(id) { $0.hand = nil } } }
 
     /// 「线路」那页量到的
     func timed(_ base: String, _ ms: Int, on id: String) {
-        note(id) { $0.took[base] = ms }
+        remember(id) { $0.took[base] = ms }
         if let net = trips.net { trips.misses["\(net) \(base)"] = nil }
     }
 
@@ -183,7 +183,7 @@ extension ExternalStore {
         }
         for s in servers where s.lines != nil && !needsHand(s.id) && rerouting[s.id] == nil {
             let r = routes(s.id)
-            if let h = r.hand, h.net != net { note(s.id) { $0.hand = nil } }
+            if let h = r.hand, h.net != net { remember(s.id) { $0.hand = nil } }
             if let a = trips.asked[s.id], a.net == net, Date().timeIntervalSince(a.at) < 300 { continue }
             let missed = Set(s.routes.map(\.base).filter { trips.misses["\(net) \($0)", default: 0] >= 3 })
             guard let to = routes(s.id).wish(s.routes, now: s.base, net: net, missed: missed) else { continue }

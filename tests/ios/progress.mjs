@@ -231,6 +231,11 @@ ${cut(st, 'func replaced(_ req: PlayRequest)')}
   ok(/case \.removed = e \{ replace\(req\); return true \}/.test(cut(pl, 'private func alertIfPermanent(')) && /self\.play\(now, model: model\)\s*self\.resumeOverride = position/.test(cut(pl, 'private func replace(')),
     '换成了哪一份就接着放哪一份，位置照旧');
 
+  // 自己服务器上的那一份打不开，换到别处去放：没开播的才换，原来那几套恢复照旧（怎么挑在 tests/live.mjs）
+  const twin = cut(pl, 'private func playTwin(');
+  ok(/guard external, !startedPlaying, req\.part == nil, WatchParty\.shared\.phase != \.watching, ExternalTwin\.helps\(error\)/.test(twin) && /self\.resumeOverride = position\s*self\.begin\(next\)/.test(twin), '开播以后、一起看、服务器不让放的不换；换了从原来的位置接着放');
+  ok(/if playTwin\(/.test(cut(pl, 'private func giveUp(')) && !/playTwin/.test(cut(pl, 'private func recover(')), '能恢复的先恢复，不行了才换');
+
   // 播放器：记进度的那几步
   const player = ['private func saveProgress()', 'private func entry(_ req', 'private func nextEntry(', 'private func finished()'].map(m => cut(pl, m).replace('private func', 'func')).join('\n');
   swift.push([null, `
@@ -274,8 +279,10 @@ ${cut(st, 'func replaced(_ req: PlayRequest)')}
     p.autoplayNext = false; p.begun = nil; p.savedAt = nil
     s.log = []; p.current = disc(1); p.player = AV(3500, 3600); p.saveProgress(); same(s.log, ["片 3500"], "第一段快放完：整部还没看完")
     s.log = []; p.player = AV(3600, 3600); p.finished(); same(s.log, ["片 3600"], "第一段放完：停在第二段开头"); same(p.begun, "CD2", "没开自动播放也接着放下一段")
+    ok(!ExternalStore.shared.seen.contains { $0 == "片" || $0.hasPrefix("CD") }, "放完一段不叫看完：别的服务器上不标")
     s.log = []; p.begun = nil; p.current = disc(2); p.player = AV(600, 2400); p.saveProgress(); same(s.log, ["片 4200"], "第二段的第 10 分钟")
     s.log = []; p.player = AV(2400, 2400); p.finished(); same(s.log, ["清掉 片"], "最后一段放完：整部看完"); same(p.begun, nil, "后面没有了")
+    same(ExternalStore.shared.seen.last, "片", "整部看完：别的服务器上也标"); ok(["E5", "E6", "电影", "ext:friend01/701"].allSatisfy(ExternalStore.shared.seen.contains) && !ExternalStore.shared.seen.contains { ["E3", "花絮"].contains($0) }, "看到头的才标")
   `, `
 struct WatchEntry { var path: String, name: String, title: String, subtitle: String?, artwork: String?, position: Double, duration: Double, updated: Date, seriesPath: String?, episode: Int?
     var fraction: Double { duration > 0 ? min(1, max(0, position / duration)) : 0 } }
@@ -294,6 +301,8 @@ struct AV { var t: Double, d: Double, rate: Float = 0; init(_ t: Double, _ d: Do
 @MainActor final class VC { func dismiss(animated: Bool) {} }
 @MainActor final class Usage { func flush(_ i: Item?) {} }
 @MainActor final class ExternalMore { static let shared = ExternalMore(); func isExtra(_ p: String) -> Bool { p == "花絮" } }
+/// 看完了，自己别的服务器上的也标上（tests/live.mjs 里连着真的查）
+@MainActor final class ExternalStore { static let shared = ExternalStore(); var seen: [String] = []; func seen(_ path: String, series: String? = nil, episode n: Int? = nil) { seen.append(path) } }
 @MainActor final class ExternalPlayback { static let shared = ExternalPlayback(); func progress(_ path: String, position: Double, paused: Bool, length: Double? = nil) {}; func finished(_ path: String, position: Double) {} }
 static func plog(_ s: String) {}
 @MainActor final class Player {

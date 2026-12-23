@@ -700,6 +700,7 @@
   "已收藏 %@": "Added %@ to Favorites",
   "已收藏 %@ 部": "%@ {favorite|favorites}",
   "已收起": "Collapsed",
+  "已改从「%@」播放": "Now playing from “%@”",
   "已改用电子邮件验证码验证身份。": "Using an email code to verify your identity.",
   "已断开与一起看的连接。你可以继续观看。": "Disconnected from Watch Together. You can keep watching.",
   "已断开连接": "Disconnected",

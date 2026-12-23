@@ -190,6 +190,7 @@ struct MovieDetailView: View {
         }
         .task(id: given.path) { await gather() }
         .modifier(ReadyToPlay(path: video.path, name: video.name))
+        .listens(to: [given.path, video.path])
         .onChange(of: picked?.path) { Task { await weigh() } }
         // 在线字幕：打开详情页时先让后台去找（不等），点播放时主列表里就有这一条备选
         .task(id: video.path) {
@@ -572,6 +573,8 @@ struct SeriesDetailView: View {
         }
         .navigationDestination(item: $ask) { t in CatalogDetailView(title: t).duoHidesTabBar().dsSoftTopEdge().blurPopPage() }
         .modifier(ReadyToPlay(path: nextUp?.path, name: files.first(where: { $0.path == nextUp?.path })?.name))
+        .listens(to: [current.path])
+        .modifier(ExternalMarksFollower(files: $files))
         .task { await gather() }
         .task(id: current.path) { await load() }
         // 刚知道有哪几季（可能是在别的条目、别的服务器上找到的，来得晚）：马上停到该看的那一季

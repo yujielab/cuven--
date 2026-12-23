@@ -159,6 +159,7 @@ final class ExternalStore {
         loading?.cancel()
         asking?.cancel()
         ExternalPages.shared.close()
+        ExternalLive.shared.close()
         jobs = [:]; logins = [:]; links = [:]; loading = nil; asking = nil; askAgain = false
         servers = []; status = [:]; catalogs = [:]; synced = [:]; seasons = [:]; files = [:]
         barred = [:]; refusals = [:]; rerouting = [:]; rerouted = [:]
@@ -311,6 +312,7 @@ final class ExternalStore {
         synced[id] = nil
         files[id] = nil
         rooms[id] = nil
+        ExternalLive.shared.drop(id)
         forgetSeasons(id)
     }
 
@@ -323,7 +325,7 @@ final class ExternalStore {
 
     // MARK: 连过去
 
-    private func http(_ s: ExternalServer) -> ExternalHTTP {
+    func http(_ s: ExternalServer) -> ExternalHTTP {
         if let l = links[s.id] { return l }
         let l = ExternalHTTP(server: s, secret: secret(s.id))
         links[s.id] = l

@@ -471,6 +471,7 @@ private struct HomeContinueRow: View {
                     }
                 }
             }
+            .listens(to: entries.map(\.path))
         }
     }
 

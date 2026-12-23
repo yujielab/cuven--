@@ -127,6 +127,7 @@ struct ServerView: View {
             }
         }
         .onAppear { ServerNotice.check(id) }
+        .listens(toServer: id)
         // 上面两种换来换去时可能停下重来一遍：问成了的不再问
         .task(id: attempt) {
             await load()
@@ -306,6 +307,7 @@ struct ServerLibraryView: View {
         .onChange(of: choice) { _, now in feed = ServerFeed(.library(server: server, root: root, sort: now.sort, filter: now.filter)) }
         // 第一页（退回来时已经有的不再取）；后面几页由网格翻到底时取
         .task(id: choice) { if feed.isWaiting { await feed.more() } }
+        .listens(toServer: server)
     }
 
     // MARK: 排序、筛选

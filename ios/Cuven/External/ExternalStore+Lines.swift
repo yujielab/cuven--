@@ -86,6 +86,7 @@ extension ExternalStore {
         // 不停掉：正在放的还从那条取
         links[id]?.retire()
         links[id] = nil
+        ExternalLive.shared.drop(id, again: true)
         forgetSeasons(id)
         Precache.shared.moved(server: id)
         if s.kind.isMediaServer, let c = catalogs[id] {
