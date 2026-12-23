@@ -33,7 +33,7 @@ PikPak 云下载、清洗、批量传进 Dropbox。传到以后，App 里就能�
 | `watch/` | 「一起看」房间服务（watch.cuven.us，Worker `cuven-watch`）：每个房间一个 Durable Object，同步播放、等缓冲、聊天、邀请落地页；「Cuven Max Cloud」：保管、监控用户授权的外接服务器，影片可以分享（一起看或单独发链接），由它转给没有那台服务器的人 | [watch/README.md](watch/README.md) |
 | `tools/tv-deploy/` | 把 `web/` 的三个文件打进一个小 Worker，发布到 tv.cuven.us | 本文「部署」 |
 | `tools/typecheck/` | 在 Linux 上把 App 的片库、外接服务器、下载、云端同步那部分真的编一遍（苹果的框架用替身），半分钟；推送之前先过这个 | 本文「测试」 |
-| `tests/` | Stream Worker 回归测试（`run.mjs`）、网页版测试（`web.mjs`、`web-play.mjs`、`web-pages.mjs`）、App 逻辑测试（`ios.mjs`、`watch-sim.mjs`）、App 外接影片库的测试（`external.mjs`、`emby.mjs`、`login.mjs`、`webdav.mjs`、`remux*.mjs`）、性能基准（`bench.mjs`）、样片脚本 | 本文「测试」 |
+| `tests/` | Stream Worker 回归测试（`run.mjs`）、网页版测试（`web.mjs`、`web-play.mjs`、`web-pages.mjs`）、App 逻辑测试（`ios.mjs`、`watch-sim.mjs`）、App 外接影片库的测试（`external.mjs`、`emby.mjs`、`login.mjs`、`browse.mjs`、`webdav.mjs`、`remux*.mjs`）、性能基准（`bench.mjs`）、样片脚本 | 本文「测试」 |
 | `docs/` | iOS 设计规则（每条带 HIG 出处编号）、光影框架设计、HIG 摘录（`docs/hig/`） | [docs/ios-design.md](docs/ios-design.md) |
 | `.github/workflows/` | CI：`ios.yml`（IPA）、`windows.yml`（安装包），三个只在手动运行时截图的 iOS 工作流 | 本文「打包与 CI」 |
 
@@ -145,10 +145,13 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
   每台只取最新的一小批和用过的那几部（`ExternalKept.swift`），翻到哪一页取哪一页，点开哪一部才取全它（`ExternalBrowse.swift`、`UI/ServerViews.swift`）。文件多大服务器没写的（没放过的 `.strm`），打开详情页时向它要头一个字节问出来（`ExternalStore+Size.swift`），「流量能效」用。登录失效了就停下，等人重新登录。
 - **翻库**（`UI/ServerViews.swift`、`EmbyClient+Library.swift`）：电影、剧集、家庭视频、音乐视频、合集都能翻，最前面是收藏；能按没看过、收藏、4K、连载中、类型、年份筛。家庭视频、音乐视频不进影片库，也不拿名字去认。
 - **并进片库**（`ExternalShelf.swift`、`ExternalStore.swift`、`AppModel`）：路径写成 `ext:<服务器>/<编号>`。片库里有的（同一个 TMDB 编号；没编号的看同名同年）卡片不变，外接的那份进详情页的版本列表；没有的多一张卡。
-  剧集一季一季并，同一季外接的那份集数更多才用它，几处来源在季菜单里能换。第 0 季是特别篇，排最后。点开一部时顺便问别的服务器有没有同一部；点开的条目一集都没有（同一部剧在服务器上有两个条目、其中一个是空的），就换到有集的那个。
+  剧集一季一季并，同一季外接的那份集数更多才用它，几处来源在季菜单里能换。第 0 季是特别篇，排最后。点开一部时顺便问别的服务器有没有同一部；点开的条目一集都没有（同一部剧在服务器上有两个条目、其中一个是空的），就换到有集的那个；
+  榜单那样拼出来的库，列表上有、按编号问却没有：在整台服务器上按编号、片名找真的那一部，电影、剧都换过去。都没有的说服务器上还没有。
 - **搜索**（`Core/LibrarySearch.swift`、`TitleIndex`）：片库、几台服务器、能请求添加的一次问遍，同一部只列一条，服务器上的先到先列。
-- **认片**：Emby / Jellyfin 用服务器自己写的 TMDB 编号，没编号的就用服务器自己的资料和海报；WebDAV 从文件夹和文件名里认（`ExternalNaming.swift`），
+- **认片**：Emby / Jellyfin 用服务器自己写的 TMDB 编号，没编号的就用服务器自己的资料；WebDAV 从文件夹和文件名里认（`ExternalNaming.swift`），
   只把整理过的片名和年份拿去问片库服务，不带服务器地址、文件夹和原文件名，认不出的两周后再问。
+  Emby / Jellyfin 上没编号的，同意了「Cuven Max Cloud」也这样问，但**只补封面和字标**（用户要求 2026-12-23「如果emby不提供改用Cuven Max Cloud提供」「Cuven Max Cloud仅补封面和海报logo」；`ExternalShelf.art`）：
+  片名、简介还是服务器自己的，也不当成认出来了。字标先问露出来的那几张卡，没问成的过一会儿再问；翻到过的留着，下次直接有。
 - **怎么放**（`ExternalPlayback.swift`）：本机代理多一条 `/e/<令牌>/…`，边从用户的服务器读边换成系统播放器认得的样子：
   | 文件 | 做法 |
   | --- | --- |
@@ -183,7 +186,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
   没编出来时 App 照样能编（`CUVENTX=YES` 才链接进去，见 `link.yml`），只是这几种音轨改请服务器转码。
 - **解码库**（`ios/Vendor/CuvenVx/build.sh`）：另一份精简的 FFmpeg（7.1.6，拆容器、解画面、去隔行），做法一样（`CUVENVX=YES`）。它读的是用户服务器上随便什么文件，要跟着 FFmpeg 的安全更新走，
   所以和上面那份分开；两份都只露自己的几个函数，名字不会撞。没编出来时，TS、AVI 这些和以前一样请服务器转码，WebDAV 的不收进片库。
-- 测试：`tests/external.mjs`（带上 `CUVENTX_LIB`、`CUVENVX_LIB` 就连两个库一起查）、`tests/emby.mjs`、`tests/webdav.mjs`、`tests/remux.mjs`、`tests/remux-mp4.mjs`、`tests/remux-audio.mjs`；登录、权限、换线路在 `tests/login.mjs`；合并、同步、上报的规矩在 `tests/ios/external.mjs`，小组件、链接在 `tests/ios/links.mjs`，云端那一半在 `tests/ios/cloud.mjs`。
+- 测试：`tests/external.mjs`（带上 `CUVENTX_LIB`、`CUVENVX_LIB` 就连两个库一起查）、`tests/emby.mjs`、`tests/webdav.mjs`、`tests/remux.mjs`、`tests/remux-mp4.mjs`、`tests/remux-audio.mjs`；登录、权限、换线路在 `tests/login.mjs`；服务器的页面（榜单、补封面和字标）在 `tests/browse.mjs`；合并、同步、上报的规矩在 `tests/ios/external.mjs`，小组件、链接在 `tests/ios/links.mjs`，云端那一半在 `tests/ios/cloud.mjs`。
 
 ### 界面语言（中文 / 英文，`Shared/L10n.swift`）
 
@@ -1250,6 +1253,7 @@ node tests/webdav.mjs         # App 外接影片库：WebDAV 客户端、从文�
 node tests/emby.mjs           # App 外接影片库：Emby / Jellyfin 客户端，用录下来的回应；tests/emby/start-*.sh 能起真的服务器
 bash tools/typecheck/check.sh # App 的片库、外接服务器、下载、云端同步：在 Linux 上真编一遍，半分钟；编出来的 $OUT/app 给下面这份用
 node tests/login.mjs          # App 外接影片库：登录、权限、换线路，前面加 APP=<上面编出来的 app>
+node tests/browse.mjs         # App 外接影片库：服务器的页面，点开榜单里的、补封面和字标，同上
 node tests/remux.mjs          # App 外接影片库：MKV 换封装，和 Stream_v25.js 逐字节对照（要 ffmpeg、mkvmerge）
 node tests/remux-mp4.mjs      # App 外接影片库：MP4 原样放、旁边的字幕接进去，同样逐字节对照
 node tests/remux-audio.mjs    # App 外接影片库：本机转 AC-3 的库，和 audio-tx 对照，五到八分钟
