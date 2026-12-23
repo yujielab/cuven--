@@ -281,7 +281,7 @@ async function odd() {
 
 // ── 服务器转码那条路：字幕的时间跟着画面 ─────────────────────────
 async function relay() {
-  const secret = 'tok-123', seen = [];
+  const secret = 'tok-123', seen = [], lost = [];
   const s = http.createServer((q, r) => {
     const u = new URL(q.url, 'http://x'), n = path.basename(u.pathname);
     seen.push({ url: q.url, token: q.headers['x-emby-token'] });
@@ -291,12 +291,14 @@ async function relay() {
     }
     const f = at(n);
     if (!fs.existsSync(f)) { r.writeHead(404); return r.end(); }
+    // Emby 有时就是不回：这一段头一次要，晾着
+    if (n === 'fm3.mp4' && !lost.length) return lost.push(n);
     r.end(fs.readFileSync(f));
   });
   await new Promise(r => s.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${s.address().port}`, app = new App();
   await Promise.all([['ts', 900_000], ['fm', 0]].map(async ([k, want]) => {
-    const o = await app.ask('raw', { transcode: `${base}/videos/7/master.m3u8?k=${k}&ApiKey=${secret}`, headers: { 'X-Emby-Token': secret }, duration: 36, subtitles: [{ url: `${base}/en.srt`, ext: 'srt', lang: 'en' }, { url: `${base}/gbk.srt`, ext: 'srt' }] });
+    const o = await app.ask('raw', { transcode: `${base}/videos/7/master.m3u8?k=${k}&ApiKey=${secret}`, headers: { 'X-Emby-Token': secret, 'X-Emby-Authorization': 'x' }, duration: 36, subtitles: [{ url: `${base}/en.srt`, ext: 'srt', lang: 'en' }, { url: `${base}/gbk.srt`, ext: 'srt' }] });
     ok(!o.error && o.how === 'server', `转码 ${k}：打得开`, o);
     if (o.error) return;
     const m = (await get(o.url)).text, subs = media_(m);
@@ -307,7 +309,8 @@ async function relay() {
     ok(near(c.cues, LINES) && Math.abs(c.clock - want) <= 9000, `转码 ${k}：字幕一句不差，时间跟着画面`, [c.clock, c.cues.slice(0, 2)]);
     await watch(app, o.url, `转码 ${k}`, { subs: { zh: LINES, en: THERE } });
   }));
-  ok(seen.filter(e => !/srt/.test(e.url)).every(e => e.token === secret), '转码：令牌放在请求头里', seen.filter(e => e.token !== secret).slice(0, 3));
+  ok(seen.every(e => e.token === secret), '转码：令牌放在请求头里', seen.filter(e => e.token !== secret).slice(0, 3));
+  ok(lost.length === 1, '转码：有一段头一次没有回应，再要一次', lost);
   app.end(); s.closeAllConnections(); s.close();
 }
 

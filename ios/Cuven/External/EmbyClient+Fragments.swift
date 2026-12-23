@@ -12,6 +12,9 @@ final class EmbyFragments: @unchecked Sendable {
     /// 一次 ffmpeg：base 是它的 0 秒大约在影片的哪儿，shift 是每条轨要加多少（按那条轨自己的刻度）
     private struct Job { var map: Int; var base: Double; var shift: [UInt32: Int64] }
 
+    /// 拿到的 init.mp4 还是前一次的，隔几秒再看（测试里调小）
+    var patience = 0.2
+
     private let lock = NSLock()
     private var maps: [Map] = []
     private var parts: [Int: Part] = [:]
@@ -123,9 +126,10 @@ final class EmbyFragments: @unchecked Sendable {
         }
 
         func finish() -> Data {
-            if start == nil, !open {
-                EmbyFragments.plain(&held)
-                if !EmbyFragments.tracks(held).isEmpty { owner.keep(map, Data(held)) }
+            if start == nil {
+                if !open { EmbyFragments.plain(&held) }
+                // 看不懂的也记一笔（空的）：后面的段不用再等它
+                owner.keep(map, open || EmbyFragments.tracks(held).isEmpty ? Data() : Data(held))
             }
             defer { held = [] }
             return Data(held)
@@ -178,7 +182,7 @@ final class EmbyFragments: @unchecked Sendable {
         var out: [UInt32: Int64] = [:], by = 0.0
         for round in 0..<3 {
             // 写着别的起点的：刚重起的那一下，拿到的可能还是前一次的，过一会儿再看
-            if round > 0 { try? await Task.sleep(nanoseconds: 200_000_000) }
+            if round > 0 { try? await Task.sleep(nanoseconds: UInt64(patience * 1e9)) }
             let now = Self.tracks([UInt8]((try? await fetch(url)) ?? Data()))
             out = [:]
             for (id, a) in was {

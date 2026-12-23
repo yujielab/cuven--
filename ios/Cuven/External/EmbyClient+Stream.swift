@@ -39,12 +39,12 @@ extension EmbyClient {
         if !s.isDisc, s.canDirect || converted == nil { url = join(s.direct) ?? original(own, s.id ?? wanted, container) }
         guard url != nil || converted != nil else { throw ExternalError.unsupported(container) }
         // .strm：Jellyfin 12 以前转手时不认 Range，拖不了进度。它指的地址这边也连得上的（网盘多半是），直接去那儿取，它自家的客户端也这么做。
-        // 本机放不了的格式不必：反正要转码，而请求头是跟着原文件的地址走的，指到别处去转码那一份就没有令牌了
+        // 本机放不了的格式不必：反正要转码
         if kind == .jellyfin, s.isRemote, Self.reads(s, container), let u = url, let there = s.path.flatMap({ URL(string: $0) }),
            ["http", "https"].contains(there.scheme?.lowercased() ?? ""), await !ranged(u, headers), await ranged(there, [:]) { url = there }
         // 直接给了别处的地址（网盘直链）：令牌不能带过去
         let mine = url.map { Self.origin($0) == URL(string: base).map(Self.origin) } ?? true
-        return ExternalStream(url: url, headers: mine ? headers : [:], container: container, size: Self.size(s), transcode: converted,
+        return ExternalStream(url: url, headers: mine ? headers : [:], access: headers, container: container, size: Self.size(s), transcode: converted,
                               subtitles: subtitles(s, own), playSession: plain.session, item: own, source: s.id ?? wanted,
                               duration: s.ticks.flatMap { $0 > 0 ? Double($0) / 10_000_000 : nil })
     }

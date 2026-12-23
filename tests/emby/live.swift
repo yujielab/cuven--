@@ -94,9 +94,11 @@ enum Live {
                     let t = streams[s("name")], f = EmbyFragments()
                     guard let list = URL(string: s("list")), let map = URL(string: s("map")), let order = c["order"] as? [Int] else { throw ExternalError.notFound }
                     let parts = f.list(s("text"), at: list).split(whereSeparator: \.isNewline).filter { !$0.hasPrefix("#") }.compactMap { URL(string: String($0), relativeTo: list)?.absoluteURL }
+                    // 跳的那一下，Emby 的 ffmpeg 要是刚好写完退出，这一次请求就永远没有回应；再要一次就有
                     let fetch: EmbyFragments.Fetch = { u in
-                        var r = URLRequest(url: u, timeoutInterval: 60)
+                        var r = URLRequest(url: u, timeoutInterval: 20)
                         for (k, v) in t?.headers ?? [:] { r.setValue(v, forHTTPHeaderField: k) }
+                        for _ in 0..<2 { if let (d, h) = try? await wire.send(r, limit: 64 << 20), h.statusCode == 200 { return d } }
                         let (d, h) = try await wire.send(r, limit: 64 << 20)
                         guard h.statusCode == 200 else { throw ExternalError.server(h.statusCode) }
                         return d

@@ -31,6 +31,10 @@ final class ExternalRelay: ReelService, @unchecked Sendable {
     private var clock: (at: Int, exact: Bool)?
     /// fMP4 的分段：跳着看以后服务器写的时间不对，改回影片里的
     private let fragments = EmbyFragments()
+    /// 那头是 Emby
+    private let emby: Bool
+    /// 要一段，这么多秒还没有回应就再要一次（测试里调小）
+    var patience = 20.0
 
     /// single：主列表里只留第一档（原样转出来的那一档）。后面几档是给放不了 HDR 的设备的，带宽写得和第一档一样；
     /// 播放器要是挑中了它们，服务器得把整部重新编码一遍
@@ -42,6 +46,7 @@ final class ExternalRelay: ReelService, @unchecked Sendable {
         self.single = single
         self.subtitles = subtitles
         self.duration = duration
+        emby = headers["X-Emby-Authorization"] != nil
         origin = Self.origin(master)
         mount = "/e/\(token)/h"
     }
@@ -69,7 +74,7 @@ final class ExternalRelay: ReelService, @unchecked Sendable {
             var req = request(url, timeout: 75)
             if !list, let r = reply.range { req.setValue(r, forHTTPHeaderField: "Range") }
             await fragments.turn(url)
-            let body = try await http.open(req)
+            let body = try await emby && !list ? open(req, again: patience) : http.open(req)
             defer { body.cancel() }
             let code = body.response.statusCode
             guard (200...299).contains(code) else { return await refuse(code == 404 ? 404 : (code >= 500 ? 503 : 502), reply) }
@@ -116,6 +121,20 @@ final class ExternalRelay: ReelService, @unchecked Sendable {
             await reply.finish()
         } catch {
             if began { reply.abort() } else { await refuse((error as? ExternalError) == .notFound ? 404 : 503, reply) }
+        }
+    }
+
+    /// 跳的那一下，Emby 的 ffmpeg 要是刚好写完退出，那一次请求它就永远不回：等一会儿还没有回应，收掉再要一次就有了。
+    /// Jellyfin 没有这个毛病，而且头一段还没写出来就再要的话，它会把 ffmpeg 重起一遍，慢的机器上越催越慢
+    private func open(_ req: URLRequest, again seconds: Double) async throws -> ExternalBody {
+        let ask = Task { [http] in try await http.open(req) }
+        let clock = Task { if (try? await Task.sleep(nanoseconds: UInt64(seconds * 1e9))) != nil { ask.cancel() } }
+        defer { clock.cancel() }
+        do {
+            return try await withTaskCancellationHandler { try await ask.value } onCancel: { ask.cancel() }
+        } catch {
+            guard ask.isCancelled, !Task.isCancelled else { throw error }
+            return try await http.open(req)
         }
     }
 

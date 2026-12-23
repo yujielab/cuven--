@@ -116,7 +116,7 @@ final class ExternalPlayback {
             guard let master = opened.stream.transcode else { throw ExternalError.unsupported(opened.stream.container) }
             // 报进度时按「在转码」报
             opened.stream.url = nil
-            let relay = ExternalRelay(http: opened.http, master: master, headers: opened.stream.headers, token: token, single: AVPlayer.eligibleForHDRPlayback,
+            let relay = ExternalRelay(http: opened.http, master: master, headers: opened.stream.access, token: token, single: AVPlayer.eligibleForHDRPlayback,
                                       subtitles: await ExternalSubtitles.prepare(opened.stream, files: opened.client == nil, inside: true, http: opened.http), duration: opened.stream.duration)
             s = Session(key: key, path: path, token: token, reel: relay, entry: "master.m3u8", isHLS: true, video: nil, converted: true, opened: opened)
         }

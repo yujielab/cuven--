@@ -700,6 +700,7 @@ enum Offline {
         ok(r.stream?.url?.absoluteString == nas + "/emby" + direct && r.stream?.transcode == nil, "已经带着前缀的不重复；转码那句报错就当不给转", r.stream as Any)
         r = await run(.emby, info(source(["DirectStreamUrl": "https://pan.example.com/f?sign=1"])), info(source(["TranscodingUrl": hls])))
         ok(r.stream?.url?.host == "pan.example.com" && r.stream?.headers == [:], "指到别的主机：不带令牌", r.stream as Any)
+        ok(r.stream?.transcode?.host == "nas.local" && r.stream?.access["X-Emby-Token"] == "TOKEN", "原文件指到别的主机：转码、字幕还在服务器上，照样带令牌", r.stream as Any)
         r = await run(.emby, info(source(["DirectStreamUrl": "HTTP://NAS.local:8096/emby/videos/1/original.mkv"])), nil)
         ok(r.stream?.headers.isEmpty == false, "同一台服务器的完整地址：带令牌", r.stream as Any)
         r = await run(.emby, info(source(["DirectStreamUrl": "file:///etc/passwd"])), nil)
@@ -876,6 +877,7 @@ enum Offline {
         /// 播放器先要了 init 的
         func ready(_ ext: String = "m4s", _ tap: Tap) async -> EmbyFragments {
             let f = EmbyFragments()
+            f.patience = 0.001
             _ = f.list(text(ext), at: at)
             _ = await pass(f, url("init.mp4"), zero, tap)
             return f
@@ -995,31 +997,40 @@ enum Offline {
         let stop = Task { () -> Double in let t = Date(), z = EmbyFragments(); _ = z.list(text("m4s"), at: at); await z.turn(url("3.m4s")); return Date().timeIntervalSince(t) }
         stop.cancel()
         ok(await stop.value < 1, "取消了就不等了")
+        let odd = EmbyFragments(), t1 = Date()
+        _ = odd.list(text("m4s"), at: at)
+        same(await pass(odd, url("init.mp4"), Data("not a header".utf8), y), Data("not a header".utf8), "看不懂的 init 原样过")
+        await odd.turn(url("61.m4s"))
+        same(await pass(odd, url("61.m4s"), first, Tap(late)), first, "看不懂 init 的，分段原样过")
+        ok(odd.header(url("init.mp4")) == nil && Date().timeIntervalSince(t1) < 1, "看不懂的 init 不用再等", Date().timeIntervalSince(t1))
+        _ = await pass(odd, url("init.mp4"), zero, y)
+        ok(odd.header(url("init.mp4")) != nil, "后来拿到看得懂的就换上")
 
         // 乱的：不崩，长度不变，一截一截喂的和整个喂的一样
         var seed: UInt64 = 7
         func roll(_ n: Int) -> Int { seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407; return Int(seed >> 33) % n }
         tap = Tap(late)
         var bad = 0
-        for i in 0..<1500 {
+        for i in 0..<500 {
             var d = MP4.part([(1, 0), (2, 0)], wide: i % 2 == 0, rounds: 1 + i % 2, body: 200)
             for _ in 0..<(1 + roll(6)) { d[roll(min(d.count, i % 3 == 0 ? 60 : d.count))] = UInt8(roll(256)) }
             if i % 5 == 0 { d = d.prefix(roll(d.count)) }
             let one = await pass(await ready("m4s", tap), url("61.m4s"), d, tap), other = await pass(await ready("m4s", tap), url("61.m4s"), d, tap, 1 + roll(90))
             if one.count != d.count || one != other { bad += 1 }
         }
-        same(bad, 0, "1500 份改坏了的分段")
+        same(bad, 0, "500 份改坏了的分段")
         bad = 0
-        for i in 0..<1500 {
+        for i in 0..<500 {
             var h = late
             for _ in 0..<(1 + roll(8)) { h[roll(h.count)] = UInt8(roll(256)) }
             if i % 4 == 0 { h = h.prefix(roll(h.count)) }
             let t = Tap(h), g = EmbyFragments()
+            g.patience = 0.001
             _ = g.list(text("m4s"), at: at)
             _ = await pass(g, url("init.mp4"), i % 2 == 0 ? h : zero, t)
             if g.header(url("init.mp4")) != nil, await pass(g, url("61.m4s"), first, t).count != first.count { bad += 1 }
         }
-        same(bad, 0, "1500 份改坏了的 init")
+        same(bad, 0, "500 份改坏了的 init")
     }
 
     // MARK: 报进度

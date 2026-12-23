@@ -8,7 +8,7 @@ enum ExternalSubtitles {
     static func prepare(_ stream: ExternalStream, files: Bool, inside: Bool, http: ExternalHTTP) async -> [ExternalReel.Sidecar] {
         let list = stream.subtitles.filter { inside || !$0.isEmbedded }
         var out = list.map { s in
-            ExternalReel.Sidecar(url: s.url, headers: stream.headers, ext: s.ext, lang: s.lang ?? "und",
+            ExternalReel.Sidecar(url: s.url, headers: stream.access, ext: s.ext, lang: s.lang ?? "und",
                                  name: files ? "" : s.name ?? "", forced: s.forced, isDefault: s.isDefault)
         }
         let unknown = out.indices.filter { out[$0].lang == "und" && !list[$0].isEmbedded }.prefix(8)

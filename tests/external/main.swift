@@ -82,7 +82,8 @@ actor Driver {
             // 直接给一个地址：不经过哪台服务器的清单
             let u = s("url")
             let http = ExternalHTTP(base: u.isEmpty ? s("transcode") : u, login: s("user").isEmpty ? nil : (s("user"), s("password")), trusted: nil)
-            var stream = ExternalStream(url: URL(string: u), headers: c["headers"] as? [String: String] ?? [:], container: (u as NSString).pathExtension)
+            let headers = c["headers"] as? [String: String] ?? [:]
+            var stream = ExternalStream(url: URL(string: u), headers: headers, access: headers, container: (u as NSString).pathExtension)
             stream.transcode = URL(string: s("transcode"))
             stream.duration = c["duration"] as? Double
             if u.isEmpty { stream.url = nil }
@@ -124,8 +125,9 @@ actor Driver {
         if let d = stream.duration { out["duration"] = d }
         if convert || stream.url == nil {
             guard let master = stream.transcode else { throw ExternalError.unsupported(stream.container) }
-            let relay = ExternalRelay(http: http, master: master, headers: stream.headers, token: token, single: true,
+            let relay = ExternalRelay(http: http, master: master, headers: stream.access, token: token, single: true,
                                       subtitles: await ExternalSubtitles.prepare(stream, files: files, inside: true, http: http), duration: stream.duration)
+            relay.patience = 1
             server.mount(relay, token: token)
             open[token] = (relay, stream)
             out["url"] = "http://127.0.0.1:\(server.port)/e/\(token)/master.m3u8"

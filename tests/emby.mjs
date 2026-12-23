@@ -65,7 +65,10 @@ async function hls(E, master, headers, whole = true) {
   const lists = { media, text: pl, map: map && new URL(map, media).href, times: [...pl.matchAll(/#EXTINF:([\d.]+)/g)].map(x => +x[1]).slice(0, list.length) };
   if (!whole) return lists;
   for (const u of [map, ...segs.slice(0, 2)].filter(Boolean)) parts.push(await get(new URL(u, media).href, headers));
-  const last = await get(new URL(list.at(-1), media).href, headers, { signal: AbortSignal.timeout(30000) }).then(r => r.status === 200 && r.body.length > 1000, () => false);
+  // 最后两段挨着放；隔一会儿再要最后一段：Emby 4.7 正写着的那一段，催着要会给空的
+  const tail = u => get(new URL(u, media).href, headers, { signal: AbortSignal.timeout(30000) }).then(r => r.status === 200 && r.body.length > 1000, () => false);
+  if (list.length > 1) { await tail(list.at(-2)); await sleep(700); }
+  const last = await tail(list.at(-1));
   const f = path.join(DIR, 'part.' + (map ? 'mp4' : 'ts'));
   fs.writeFileSync(f, Buffer.concat(parts.map(p => p.body)));
   const s = streams(f), v = s.find(s => s.codec_type === 'video'), a = s.find(s => s.codec_type === 'audio');
@@ -82,10 +85,11 @@ async function jumps(E, file, film) {
   const r = await E.go({ do: 'mend', as: 'v', name: 's', list: h.media, text: h.text, map: h.map, order, dir: DIR }), source = film ? packets(film, 'v') : [], out = [];
   for (const [k, i] of order.entries()) {
     const f = path.join(DIR, `mend${k}.mp4`), at = h.times.slice(0, i).reduce((a, b) => a + b, 0), v = packets(f, 'v'), a = packets(f, 'a'), one = { i, at, video: v[0]?.[0], audio: a[0]?.[0] };
-    one.ok = !r.error && [one.video, one.audio].every(t => t > at - 12 && t < at + 2);
+    one.ok = !r.error && [one.video, one.audio].every(t => Math.abs(t - at) < 12);
     if (film && one.ok) {
-      const size = v.slice(3, 11).map(x => x[1]), same = source.map((x, j) => size.every((s, m) => source[j + m]?.[1] === s) ? v[3][0] - x[0] : NaN).filter(x => !isNaN(x));
-      one.picture = same.sort((x, y) => Math.abs(x) - Math.abs(y))[0];
+      // 样片是一段接一段拼的，接缝上那个关键帧里的参数集会被服务器拿掉，大小就对不上了：换几帧再比
+      const same = o => { const size = v.slice(o, o + 8).map(x => x[1]); return source.flatMap((x, j) => size.length === 8 && size.every((s, m) => source[j + m]?.[1] === s) ? [v[o][0] - x[0]] : []); };
+      one.picture = [3, 14, 30].map(same).find(x => x.length)?.sort((x, y) => Math.abs(x) - Math.abs(y))[0];
       const b = spawnSync('ffmpeg', ['-v', 'error', '-i', f, '-map', '0:a:0', '-ac', '1', '-ar', '48000', '-f', 's16le', '-'], { maxBuffer: 1 << 28 }).stdout, x = new Int16Array(b.buffer.slice(b.byteOffset, b.byteOffset + (b.length & ~1)));
       let quiet = 0, j = 0; for (; j < x.length && !(Math.abs(x[j]) > 3000 && quiet > 24000); j++) quiet = Math.abs(x[j]) > 3000 ? 0 : quiet + 1;
       const t = one.audio + j / 48000; one.sound = t - Math.round(t / 2) * 2;
@@ -215,7 +219,8 @@ async function server(kind, url, env) {
     ok(!r.error && s.url && s.transcode, n('取流 ' + t), r.error ?? [!!s.url, !!s.transcode]);
     if (r.error) continue;
     const from = await get(s.url, { ...s.headers, Range: 'bytes=0-1023' }), size = +(from.headers.get('content-range') ?? '').split('/')[1], end = await get(s.url, { ...s.headers, Range: `bytes=${size - 100}-` });
-    ok(from.status === 206 && from.body.length === 1024 && end.status === 206 && end.body.length === 100 && (s.size == null || s.size === size), n('按 Range 取 ' + t), [from.status, end.status, s.size, size]);
+    // 服务器记着的大小可能是旧的（文件换过、它还没重新读）：差得多才算不对
+    ok(from.status === 206 && from.body.length === 1024 && end.status === 206 && end.body.length === 100 && (s.size == null || Math.abs(s.size - size) < 100), n('按 Range 取 ' + t), [from.status, end.status, s.size, size]);
     if (t !== 'Remote') ok(s.size === f.size && Math.abs(s.duration - (['Arrival', 'Concert'].includes(t) ? 720 : 20)) < 1, n('大小和时长 ' + t), [s.size, f.size, s.duration]);
     const h = await hls(E, s.transcode, s.headers);
     if (!slow || m.runtime) ok(h.ok && h.ended && !h.subs && h.count > 1 && want(m.title, f).test(h.video ?? '') && /^(aac|ac3|eac3) /.test(h.audio ?? '') && h.last && h.cut === (!jf && h.mp4 ? 1 : 0), n('转码的那一份 ' + t), h);

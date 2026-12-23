@@ -308,6 +308,8 @@ struct ExternalStream: Sendable {
     var url: URL?
     /// 取它要带的请求头（只发给这台服务器：跳到别的主机时去掉）
     var headers: [String: String] = [:]
+    /// 服务器自己的那几个地址（转码出来的、字幕）要带的。原文件指到别处（网盘直链）时，上面那份是空的，这一份照样有
+    var access: [String: String] = [:]
     var container: String
     var size: Int64?
     /// 服务器转码 / 换封装出来的 HLS 主列表（地址里带令牌）；没有是 nil
