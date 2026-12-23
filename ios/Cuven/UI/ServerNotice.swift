@@ -5,7 +5,7 @@ import UIKit
 
 /// 连上某几台第三方服务器时说明一次（用户要求 2026-12-23）：它不是 Cuven 的，影片和字幕由 Cuven Max 自己处理。
 /// 只能靠名字认，名字谁都能起：所以只说这台是谁的、在这边怎么放，不说对方用了什么。
-/// 最后两句也只讲 Cuven 自己（用户要求 2026-12-24）
+/// 别的几句也只讲 Cuven 自己（用户要求 2026-12-24）
 /// 名字不写进公开仓库，只比对指纹
 @MainActor
 enum ServerNotice {
@@ -54,11 +54,15 @@ enum ServerNotice {
 
 /// iPhone 上从下面升起，高度正好装得下；iPad、展开的 iPhone Duo 上是居中的卡片
 final class ServerNoticeHost: UIHostingController<ServerNoticeSheet> {
+    /// 状态栏用黑字；已经是红的那一屏
+    private var inked = false, red = false
+
     init() {
         super.init(rootView: ServerNoticeSheet())
         rootView = ServerNoticeSheet(turning: { [weak self] in self?.turning() }, close: { [weak self] in self?.dismiss(animated: true) })
-        let height = min(760, UIFontMetrics(forTextStyle: .body).scaledValue(for: 570))
+        let height = min(760, UIFontMetrics(forTextStyle: .body).scaledValue(for: 600))
         modalPresentationStyle = .formSheet
+        modalPresentationCapturesStatusBarAppearance = true
         overrideUserInterfaceStyle = .light
         view.backgroundColor = .clear
         preferredContentSize = CGSize(width: 440, height: height)
@@ -70,8 +74,34 @@ final class ServerNoticeHost: UIHostingController<ServerNoticeSheet> {
 
     required init?(coder aDecoder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    /// 红的盖上来时，顶上那根小横条跟着没有
+    /// 折起的 iPhone Duo 右边那一列状态栏压在卡片上：白的那一屏用黑字（白字看不见），红的用白字。
+    /// 别的机型状态栏在卡片外面，照 App 的白字
+    override var preferredStatusBarStyle: UIStatusBarStyle { inked ? .darkContent : .lightContent }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        let side = view.safeAreaInsets
+        ink(!red && side.right > 40 && side.left < 10 && view.convert(view.bounds, to: nil).minY < 80)
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        ink(false)
+    }
+
+    private func ink(_ now: Bool) {
+        guard inked != now else { return }
+        inked = now
+        UIView.animate(withDuration: 0.2) { self.setNeedsStatusBarAppearanceUpdate() }
+    }
+
+    /// 红的盖上来时，顶上那根小横条跟着没有；盖到顶上时状态栏换成白字
     private func turning() {
+        red = true
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(0.55))
+            self?.ink(false)
+        }
         guard let sheet = sheetPresentationController else { return }
         sheet.animateChanges { sheet.prefersGrabberVisible = false }
     }
@@ -85,7 +115,6 @@ struct ServerNoticeSheet: View {
 
     @State private var turned = false
     @ScaledMetric(relativeTo: .title3) private var badge: CGFloat = 72
-    @ScaledMetric(relativeTo: .subheadline) private var column: CGFloat = 26
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private static let red = Color(red: 0.984, green: 0.216, blue: 0.047), deep = Color(red: 0.863, green: 0.188, blue: 0.031)
@@ -116,6 +145,9 @@ struct ServerNoticeSheet: View {
                 .allowsHitTesting(turned)
                 .accessibilityHidden(!turned)
         }
+        // 折起的 iPhone Duo 右边那一列（状态栏）占着安全区，卡片却铺满：照卡片的宽居中（用户反馈 2026-12-24，build 1042）。
+        // 那一列只到 166 点高，下面的字和钮碰不到它
+        .ignoresSafeArea(.container, edges: .horizontal)
         .environment(\.colorScheme, .light)
         // 勾画出来的那一下震一下；半路关掉的不震
         .task(id: turned) {
@@ -170,15 +202,23 @@ struct ServerNoticeSheet: View {
                 .frame(width: badge, height: badge)
                 .background(Self.red, in: Circle())
                 .accessibilityHidden(true)
-            title(L("第三方服务器"), .black)
-            VStack(alignment: .leading, spacing: 0) {
-                point("person.2.fill", L("这台服务器由第三方运营"))
-                point("link", L("与 Cuven 无关"))
-                point("checkmark.seal.fill", L("Cuven 没有授权它使用 Cuven 的技术"))
+            title(L("检测到第三方服务器"), .black)
+            VStack(alignment: .leading, spacing: 12) {
+                Text(L("这台服务器与 Cuven 无关，Cuven 没有授权它使用 Cuven 的技术。"))
+                Text(L("Cuven 早已告别早期构建，历经上千次迭代，建立了完整的自有传输与播放体系，并支持原生色彩管理、精准音频处理及 Cuven Neural Engine。"))
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(L("真正的技术积累，没有捷径。"))
+                    Text(L("版本可以被复现，迭代的历史无法被复制。"))
+                }
+                .fontWeight(.semibold)
             }
-            .padding(.vertical, 6)
+            .font(.subheadline)
+            .foregroundStyle(.black)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(16)
             .background(Color.black.opacity(0.05), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .padding(.top, 26)
+            .padding(.top, 24)
         } button: {
             button(L("继续"), .white, Self.red) {
                 guard !turned else { return }
@@ -220,13 +260,14 @@ struct ServerNoticeSheet: View {
             .padding(.vertical, 6)
             .background { reveal(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(.white.opacity(0.1)).strokeBorder(.white.opacity(0.12)), 1.62) }
             .padding(.top, 24)
-            VStack(spacing: 4) {
-                reveal(closing(L("有些毛病，只有旧版本才有。")), 2.02)
-                reveal(closing(L("时间积累的技术，无法复制。")), 2.16)
-            }
-            .padding(.top, 20)
         } button: {
-            reveal(button(L("好"), Self.deep, .white, close).accessibilityIdentifier("server-notice-done"), 2.3)
+            VStack(spacing: 22) {
+                reveal(Text(L("有些毛病，只有旧版本才有。"))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center), 2.04)
+                reveal(button(L("好"), Self.deep, .white, close).accessibilityIdentifier("server-notice-done"), 2.2)
+            }
         }
     }
 
@@ -255,22 +296,6 @@ struct ServerNoticeSheet: View {
             .padding(.top, 18)
     }
 
-    private func point(_ icon: String, _ t: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Image(systemName: icon)
-                .foregroundStyle(Self.red)
-                .fontWeight(.semibold)
-                .frame(width: column)
-                .accessibilityHidden(true)
-            Text(t).foregroundStyle(.black)
-            Spacer(minLength: 0)
-        }
-        .font(.subheadline)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .accessibilityElement(children: .combine)
-    }
-
     private func line(_ name: String, _ value: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             Text(name).foregroundStyle(.white.opacity(0.8))
@@ -281,13 +306,6 @@ struct ServerNoticeSheet: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
         .accessibilityElement(children: .combine)
-    }
-
-    private func closing(_ t: String) -> some View {
-        Text(t)
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(.white)
-            .multilineTextAlignment(.center)
     }
 
     private func button(_ t: String, _ ink: Color, _ fill: Color, _ act: @escaping () -> Void) -> some View {
