@@ -80,7 +80,7 @@ struct EnginePlan {
         let heard = all.indices.filter { i in
             let a = all[i]
             return a.kind == .audio && a.rate > 0 && a.channels > 0 && a.program == s.program
-                && !(a.codec == "truehd" && a.id >= 0 && all.contains { $0.codec == "ac3" && $0.id == a.id })
+                && !(a.codec == "truehd" && a.id >= 0 && all.contains { $0.codec == "ac3" && $0.id == a.id && $0.rate > 0 })
         }
         media.select([picture] + heard)
 

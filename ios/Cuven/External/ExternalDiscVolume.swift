@@ -37,7 +37,8 @@ struct DiscData: Sendable {
 
 /// 从镜像里零零碎碎地读：一次多取一些留着，挨着的不再问第二趟（网盘上问一趟就是半秒）
 actor DiscBytes {
-    private static let window: Int64 = 1 << 20, most = 48
+    /// 大到装得下一张 4K 原盘的整个目录（两兆多）；手上最多留多少
+    private static let window: Int64 = 5 << 19, most = 64 << 20
     private let file: ExternalFileReader
     private var held: [(at: Int64, data: Data)] = []
 
@@ -79,7 +80,7 @@ actor DiscBytes {
         let d = try await file.read(r)
         guard Int64(d.count) == r.upperBound - r.lowerBound else { throw ExternalError.badResponse }
         held.append((r.lowerBound, d))
-        if held.count > Self.most { held.remove(at: 1) }
+        while held.count > 2, held.reduce(0, { $0 + $1.data.count }) > Self.most { held.remove(at: 1) }
     }
 
     private func look(_ at: Int64, _ count: Int) -> DiscData? {
