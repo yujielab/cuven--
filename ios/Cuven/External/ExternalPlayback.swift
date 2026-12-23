@@ -89,7 +89,7 @@ final class ExternalPlayback {
         if let have = sessions.first(where: { $0.key == key }) {
             s = have
         } else {
-            let job = opening[key] ?? Task { try await self.first(path, name: name, key: key, convert: convert, local: local) }
+            let job = opening[key] ?? Task { try await ExternalCloud.shared.noting(.play, path, failures: true) { try await self.first(path, name: name, key: key, convert: convert, local: local) } }
             opening[key] = job
             defer { if opening[key] == job { opening[key] = nil } }
             s = try await job.value
@@ -192,15 +192,16 @@ final class ExternalPlayback {
             listen(relay, path)
             s = Session(key: key, path: path, token: token, reel: relay, entry: "master.m3u8", isHLS: true, video: nil, converted: true, opened: opened)
         }
-        return try await keep(s, mine, t0)
+        return try await keep(s, mine, t0, film)
     }
 
-    private func keep(_ s: Session, _ mine: Int, _ t0: Date) async throws -> Session {
+    private func keep(_ s: Session, _ mine: Int, _ t0: Date, _ film: ExternalFilm? = nil) async throws -> Session {
         guard mine == round, !Task.isCancelled else {
             await s.reel.close()
             throw ExternalError.cancelled
         }
         Perf.log("external: \(s.opened.stream.url?.isFileURL == true ? "downloaded, " : "")\(s.converted ? "server conversion" : s.isHLS ? "repackaged" : "original") ready in \(Perf.ms(since: t0)) ms\(s.video.map { " (\($0.summary))" } ?? "")")
+        if s.opened.stream.url?.isFileURL != true { ExternalCloud.shared.played(s.path, s.opened.stream, film, since: t0) }
         PrecacheServer.shared.mount(s.reel, token: s.token)
         sessions.append(s)
         // 上一集、这一集、下一集

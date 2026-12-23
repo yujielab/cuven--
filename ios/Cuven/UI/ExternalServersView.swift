@@ -88,6 +88,7 @@ struct ExternalServersView: View {
                     .accessibilityIdentifier("servers-add-\(k.rawValue)")
                 }
             }
+            ExternalCloudCard(asks: sheet == nil && !store.servers.isEmpty)
         }
         .animation(.easeOut(duration: 0.25), value: store.servers)
         .sheet(item: $sheet) { ExternalServerSheet(mode: $0) }
@@ -106,7 +107,7 @@ private struct ExternalServerRow: View {
         switch ExternalStore.shared.status[server.id] ?? .idle {
         case .idle: return server.name == server.host ? server.kind.title : "\(server.kind.title) · \(server.host)"
         case .syncing: return L("正在更新…")
-        case .failed(let e): return e.brief
+        case .failed(let e): return ExternalCloud.shared.offline(server.id, e) ?? e.brief
         }
     }
 }

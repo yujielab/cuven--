@@ -163,6 +163,8 @@ ${['func toggle(', 'func cloudDoc() -> WatchlistDoc', 'func applyCloud(_ doc: Wa
     func relocate(_ s: ExternalServer, _ to: String) async throws -> ExternalServer? { nil }
 ${['func media<T: Sendable>(', 'private func attempt<T: Sendable>(', 'private func rejected(', 'private func login('].map(m => plain(cut(xs, m))).join('\n')}
 }
+/// 云端那边（cloud.mjs 里测）：这里只要照做那件事
+@MainActor final class ExternalCloud { enum W { case login }; static let shared = ExternalCloud(); func serversChanged() {}; func noting<T>(_ w: W, _ p: String, _ body: () async throws -> T) async throws -> T { try await body() } }
 @MainActor enum ExternalVault { static var kept = ExternalSecret(password: "p", token: "t0"); static func save(_ s: ExternalSecret, _ user: String, _ id: String) { kept = s } }
 /// 和 Jellyfin 一样：再登录一次，前一个令牌当场作废
 actor Server {

@@ -316,7 +316,7 @@ ${player}
   `, `
 enum DemoData { static let enabled = false }
 @MainActor final class Sync {
-    enum Name { case watchlist, progress }
+    enum Name { case watchlist, progress, external }
     var user: String? = "u", dirty: Set<Name> = [], edits: [Name: Int] = [:], timers: [Name: Task<Void, Never>] = [:], wrote = 0
     func schedule(_ n: Name) { wrote += 1; dirty.remove(n) }
 ${timers}

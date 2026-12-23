@@ -1,0 +1,384 @@
+// Cuven 云端（会话 9）：同意、关掉、换设备恢复、几台设备之间、监控、遥测。
+// App 自己的 ExternalCloud、CloudSync 原样编进来跑，两头的后端（保管处 /v1/servers、账户数据 /v1/data）和设备是假的
+export default ({ code, cut, ok, swift }) => {
+  const cloud = code('Cuven/External/ExternalCloud.swift'), cs = code('Cuven/Core/CloudSync.swift'), st = code('Cuven/Core/Stores.swift'), nt = code('Cuven/Core/NewTitles.swift');
+  const xs = code('Cuven/External/ExternalStore.swift'), xp = code('Cuven/External/ExternalPlayback.swift'), views = code('Cuven/UI/ExternalCloudViews.swift');
+  const plain = s => s.replace(/@ObservationIgnored |@Observable\n?/g, '').replace(/^import .*$/gm, '').replace(/private(\(set\))? /g, '').replace(/static let shared/g, 'static var shared');
+
+  ok(/trustImages\(\)\s*ExternalCloud\.shared\.serversChanged\(\)/.test(cut(xs, 'private func save()')), '名单一存就告诉云端那边');
+  ok((cut(xs, 'private func login(').match(/ExternalCloud\.shared\.serversChanged\(\)/g) || []).length === 1, '换了令牌也交');
+  ok(/if kept == nil \{ ExternalCloud\.shared\.played/.test(xp), '放下载好的那一份不算服务器的');
+  ok((views.match(/Toggle\(/g) || []).length === 1, '只有一个开关');
+  ok(!/Perf\.log|print\(/.test(cloud), '云端这一份什么都不写进诊断');
+
+  // 等的时间都缩成百分之一
+  const fast = s => s.replace('UInt64(seconds * 1e9)', 'UInt64(seconds * 1e7)').replace('nanoseconds: 200_000_000', 'nanoseconds: 2_000_000').replace(/for: \.seconds\(seconds\)/g, 'for: .seconds(seconds / 100)');
+  const sync = plain(cut(cs, 'final class CloudSync {'))
+    .replace(/observer = NotificationCenter[\s\S]*?\n        \}\n/, '').replace('var observer: NSObjectProtocol?', '')
+    .replace(cut(plain(cs), 'static func read(_ k: String)'), 'static func read(_ k: String) -> PrefEntry? { nil }')
+    .replace(cut(plain(cs), 'func appBackground()'), 'func appBackground() async { for n in Array(dirty) { await runNow(n) }; await ExternalCloud.shared.flush() }');
+  const stores = (name, list) => list.map(m => plain(cut(cut(st, name), m))).join('\n');
+
+  swift.push([['Cuven/External/ExternalModels.swift', 'Cuven/External/ExternalAddress.swift', 'Cuven/External/ExternalKept.swift', 'Cuven/Core/TitleText.swift'], `
+    let secretWords = ["nas.example.com", "hunter2", "alice", "沙丘", "/movies/"]
+    func leak(_ s: String) -> [String] { secretWords.filter { s.contains($0) } }
+    func film(_ p: String, _ pos: Double = 900, at: Double = 0, title: String = "沙丘") -> WatchEntry {
+        WatchEntry(path: p, name: "a.mkv", title: title, artwork: "https://nas.example.com/x.jpg", position: pos, duration: 7200, updated: Date().addingTimeInterval(at))
+    }
+    let emby = ExternalServer(id: "aaaaaaaa", kind: .emby, name: "家", base: "https://nas.example.com/emby", username: "alice", userId: "u", serverId: "S1", version: "4.10", roots: [ExternalRoot(id: "3", name: "电影", type: "movies")], added: Date(timeIntervalSinceNow: -86400))
+    let dav = ExternalServer(id: "bbbbbbbb", kind: .webdav, name: "盘", base: "http://192.168.1.2/dav", username: "alice", added: Date(timeIntervalSinceNow: -86400))
+    let pass = ExternalSecret(password: "hunter2", token: "tok-a")
+
+    // ── 没同意以前一个字都不传 ──
+    let a = Phone("a"); a.use()
+    let store = ExternalStore.shared
+    store.servers = [emby, dav]; ExternalVault.save(pass, "u1", emby.id); ExternalVault.save(ExternalSecret(password: "hunter2"), "u1", dav.id)
+    store.catalogs[emby.id] = ExternalCatalog(movies: [ExternalMovie(key: "1", title: "沙丘", files: []), ExternalMovie(key: "9", title: "家庭录像", files: [], clip: true)])
+    a.sign("u1"); await settle()
+    a.model.playback.set(film("ext:bbbbbbbb/x1")); ExternalCloud.shared.filmsChanged()
+    ExternalCloud.shared.note(.open, emby.id, since: Date())
+    store.save(); CloudSync.shared.touch(.external); await settle()
+    ok(!Net.log.contains { $0.path.hasPrefix("/v1/servers") }, "没同意：保管处一次都没去过")
+    ok(!Net.log.contains { $0.method == "PUT" && $0.path.hasSuffix("external") }, "也不写账户数据的 external")
+    same(ExternalCloud.shared.state.events.count, 0, "没同意不攒遥测")
+
+    // ── 问一次 ──
+    Prompt.answer = false
+    await ExternalCloud.shared.offer(); await ExternalCloud.shared.offer()
+    same(Prompt.asked, 1, "「暂不」以后不再自己弹出来")
+    same(await ExternalCloud.shared.consent(), false, "一起看用到时可以再问"); same(Prompt.asked, 2, "问了")
+    ok(!Net.log.contains { $0.path.hasPrefix("/v1/servers") }, "说了「暂不」：还是什么都没传")
+    Prompt.answer = true
+    same(await ExternalCloud.shared.consent(), true, "同意"); await settle()
+    same(await ExternalCloud.shared.consent(), true, "同意过了"); same(Prompt.asked, 3, "不再问")
+    same(Net.vault["u1"]?.servers.keys.sorted(), [emby.id, dav.id], "现有的服务器都交了")
+    let kept = Net.vault["u1"]!.servers[emby.id]!
+    ok(kept["password"] as? String == "hunter2" && kept["token"] as? String == "tok-a" && kept["lan"] as? Bool == false, "地址、凭证、挑过的库")
+    ok(Net.vault["u1"]!.servers[dav.id]!["lan"] as? Bool == true, "家里的那台：云端不去查")
+    var doc = Net.doc("external")
+    same(doc?.entries.map(\\.path), ["ext:bbbbbbbb/x1"], "外接影片看到哪儿也交了"); ok(doc?.agreed == true, "同意的那一刻在账户数据里")
+    ok(!Net.text("external").contains("nas.example.com"), "账户数据里没有服务器的地址（封面的地址去掉了）")
+    ok(!Net.text("progress").contains("ext:"), "progress 里没有外接的"); ok(!Net.text("watchlist").contains("ext:"), "watchlist 里也没有")
+    let puts = Net.log.filter { $0.method == "PUT" }.count
+    store.save(); await settle(); same(Net.log.filter { $0.method == "PUT" }.count, puts, "没有变的不重交")
+
+    // 片库自己的不进 external，自己拍的不出门
+    a.model.playback.set(film("/ram/片库里的.mkv")); a.model.playback.set(film("ext:aaaaaaaa/9", title: "家庭录像")); a.model.playback.set(film("ext:aaaaaaaa/1")); a.model.watchlist.add("ext:aaaaaaaa/1")
+    ExternalCloud.shared.filmsChanged(); CloudSync.shared.progressSettled(); await settle()
+    doc = Net.doc("external")
+    same(doc?.entries.map(\\.path), ["ext:aaaaaaaa/1", "ext:bbbbbbbb/x1"], "没有片库里的，也没有自己拍的"); same(doc?.items.map(\\.key), ["ext:aaaaaaaa/1"], "想看")
+    ok(!Net.text("external").contains("家庭录像"), "家庭视频的名字没出去")
+
+    // ── 遥测 ──
+    ExternalCloud.shared.note(.play, "ext:aaaaaaaa/1", since: Date(), how: "remux", container: "mkv", video: CloudEvent.video("hvc1.2.4.L153"), audio: "truehd")
+    ExternalCloud.shared.note(.open, emby.id, since: Date(), .unsupported("沙丘 /movies/ nas.example.com"))
+    ExternalCloud.shared.note(.browse, emby.id, since: Date(), .untrusted("hunter2")); ExternalCloud.shared.note(.browse, emby.id, since: Date(), .cancelled)
+    await CloudSync.shared.appBackground(); await settle()
+    let told = Net.log.filter { $0.path == "/v1/servers/events" }.map(\\.body).joined()
+    same(leak(told), [], "遥测里搜不到片名、地址、用户名、口令"); ok(told.contains("\\"hevc\\"") && told.contains("\\"certificate\\"") && !told.contains("cancelled"), "格式、错误码在；取消了的不算")
+    same(ExternalCloud.shared.state.events.count, 0, "发掉的不留")
+    Net.down = true
+    for _ in 0..<230 { ExternalCloud.shared.note(.browse, emby.id, since: Date()) }
+    await settle(); same(ExternalCloud.shared.state.events.count, 200, "发不出去的最多留两百条"); Net.down = false
+
+    // ── 换设备恢复 ──
+    let b = Phone("b"); b.use()
+    b.sign("u1"); await settle()
+    same(Prompt.asked, 3, "账户里同意过了：新设备不再问"); ok(ExternalCloud.shared.agreed, "跟着是同意的")
+    same(ExternalStore.shared.servers.map(\\.id).sorted(), [emby.id, dav.id], "两台都回来了")
+    let back = ExternalStore.shared.servers.first { $0.id == emby.id }!
+    ok(back.roots == emby.roots && back.name == "家" && back.base == emby.base, "名字、挑过的库照旧")
+    same(ExternalVault.load("u1", emby.id)?.token, "tok-b", "自己登录的，不用别的设备的令牌"); same(EmbyClient.logins, 1, "只登录一次")
+    same(b.model.playback.entries.keys.filter { $0.hasPrefix("ext:") }.sorted(), ["ext:aaaaaaaa/1", "ext:bbbbbbbb/x1"], "看到哪儿也回来了"); same(b.model.watchlist.items.map(\\.key), ["ext:aaaaaaaa/1"], "想看也是")
+    ok(Net.vault["u1"]!.servers[emby.id]!["token"] as? String == "tok-a", "刚恢复的不又交一遍")
+    let calls = Net.log.filter { $0.path.contains("secrets") }.count
+    ExternalCloud.shared.state.pulled = 0; ExternalCloud.shared.appActive(); await settle()
+    same(Net.log.filter { $0.path.contains("secrets") }.count, calls, "没有变的不再拿带口令的那一份")
+
+    // ── 两台各加一台、各改一处 ──
+    let cc = ExternalServer(id: "cccccccc", kind: .jellyfin, name: "丙", base: "https://c.example.com", username: "alice"), dd = ExternalServer(id: "dddddddd", kind: .webdav, name: "丁", base: "https://d.example.com", username: "alice")
+    ExternalStore.shared.add(cc, secret: pass); await settle()
+    a.use(); ExternalStore.shared.add(dd, secret: pass)
+    await settle(); await a.pull(); await b.pull(); await a.pull()
+    for p in [a, b] { p.use(); same(ExternalStore.shared.servers.map(\\.id).sorted(), ["aaaaaaaa", "bbbbbbbb", "cccccccc", "dddddddd"], "两台设备都有四台 " + p.name) }
+    a.use(); var one = ExternalStore.shared.servers.first { $0.id == emby.id }!; one.name = "新名字"; ExternalStore.shared.update(one); await settle()
+    await b.pull()
+    same(ExternalStore.shared.servers.first { $0.id == emby.id }?.name, "新名字", "改了名字：跟着改"); same(ExternalVault.load("u1", emby.id)?.token, "tok-b", "登录的那一份不动")
+
+    // ── 移除 ──
+    ExternalStore.shared.remove(emby.id); await settle()
+    ok(Net.vault["u1"]!.servers[emby.id] == nil && Net.vault["u1"]!.removed[emby.id] != nil, "移除：云端当场删")
+    await a.pull(); ok(!ExternalStore.shared.servers.contains { $0.id == emby.id }, "别的设备也移除")
+    same(Net.log.filter { $0.method == "DELETE" && $0.path.contains(emby.id) }.count, 1, "跟着移除的不再说一遍")
+    var anew = emby; anew.added = Date(); ExternalStore.shared.add(anew, secret: pass); await settle(); await a.pull()
+    ok(ExternalStore.shared.servers.contains { $0.id == emby.id } && Net.vault["u1"]!.servers[emby.id] != nil, "移除以后又加回来：留得住")
+    await b.pull(); ok(ExternalStore.shared.servers.contains { $0.id == emby.id }, "那一台也回来了")
+
+    // ── 进度：409 合并、墓碑、服务器赢 ──
+    a.use(); a.model.playback.set(film("ext:dddddddd/y", 100, at: 1)); ExternalCloud.shared.filmsChanged()
+    Net.before = { Net.edit("external") { d in d.entries.append(CloudExternalEntry(film("ext:dddddddd/z", 200, at: 2))) } }
+    CloudSync.shared.push(.external); await settle()
+    ok(Set(Net.doc("external")!.entries.map(\\.path)).isSuperset(of: ["ext:dddddddd/y", "ext:dddddddd/z"]), "写的时候别处刚改过：两边的都在")
+    same(a.model.playback.entries["ext:dddddddd/z"]?.position, 200, "也合进了本机")
+    a.model.playback.finish("ext:dddddddd/y"); ExternalCloud.shared.filmsChanged(); CloudSync.shared.push(.external); await settle()
+    ok(Net.doc("external")!.removed["ext:dddddddd/y"] != nil, "看完的记一笔")
+    Net.edit("external") { d in
+        d.entries.removeAll { $0.path == "ext:aaaaaaaa/1" || $0.path == "ext:dddddddd/z" }
+        d.entries += [CloudExternalEntry(film("ext:aaaaaaaa/1", 5000, at: 50)), CloudExternalEntry(film("ext:dddddddd/z", 5000, at: 50))]
+    }
+    a.model.playback.set(film("ext:aaaaaaaa/1", 300, at: 5)); await a.pull()
+    same(a.model.playback.entries["ext:aaaaaaaa/1"]?.position, 300, "媒体服务器的：本机已经有的不动"); same(a.model.playback.entries["ext:dddddddd/z"]?.position, 5000, "WebDAV 的：谁新用谁")
+    same(Net.doc("external")!.entries.first { $0.path == "ext:aaaaaaaa/1" }?.position, 5000, "云端更新的那一份没被盖掉")
+    ok(!Net.text("progress").contains("ext:"), "到最后 progress 里也没有外接的")
+
+    // ── 看不懂的不冲掉 ──
+    let saved = Net.data["u1"]!["external"]!
+    for bad in [#"{"version":9,"consent":\\#(CloudClock.now + 5),"entries":{"new":1}}"#, #"{"version":1,"entries":[{"path":5}]}"#] {
+        Net.data["u1"]!["external"] = (bad, "vx"); a.model.playback.set(film("ext:dddddddd/w", 60)); ExternalCloud.shared.filmsChanged(); await a.pull()
+        CloudSync.shared.push(.external); await settle()
+        same(Net.data["u1"]!["external"]!.0, bad, "云端那份看不懂：不写"); ok(ExternalCloud.shared.agreed, "也不当成关掉了")
+    }
+    Net.data["u1"]!["external"] = (saved.0, "vy"); await a.pull()
+
+    // ── 监控、新加入的 ──
+    func news(_ keys: [String]) -> [[String: Any]] { keys.map { ["key": $0, "kind": "movie", "tmdb": 100 + Int($0)!, "title": "片" + $0, "year": 2026, "added": CloudClock.now] } }
+    NewTitles.on = true
+    Net.vault["u1"]!.extra[emby.id] = ["news": news(["1", "2"]), "status": ["state": "down", "since": 1000]]; await a.pull()
+    same(NewTitles.log, [], "头一次只记下"); same(ExternalCloud.shared.health[emby.id], CloudHealth(state: "down", since: 1000), "离线、从什么时候起")
+    Net.vault["u1"]!.extra[emby.id] = ["news": news(["5", "2", "1"])]; await a.pull(); await a.pull()
+    same(NewTitles.log, ["《片5》已上架，现在可以观看。"], "新来的说一次")
+    Net.vault["u1"]!.extra[emby.id] = ["news": news(["11", "12", "13", "14"])]; await a.pull()
+    same(NewTitles.log.last, "新名字有新的影片".replacingOccurrences(of: "新名字", with: "家"), "多的合成一条"); same(NewTitles.log.count, 2, "只有一条")
+    NewTitles.on = false; Net.vault["u1"]!.extra[emby.id] = ["news": news(["21"])]; await a.pull(); same(NewTitles.log.count, 2, "开关关着的不发")
+
+    // ── 没网时关掉 ──
+    Net.down = true
+    await ExternalCloud.shared.withdraw(); await settle()
+    ok(!ExternalCloud.shared.agreed && Net.vault["u1"]!.servers.count > 0, "没网：本机先停")
+    let from = Net.log.count
+    Net.down = false
+    a.reopen("u1"); ExternalStore.shared.save(); await settle(); CloudSync.shared.touch(.external); await settle()
+    ok(Net.vault["u1"]!.servers.isEmpty && Net.vault["u1"]!.consent == nil && Net.vault["u1"]!.withdrawn != nil, "重开 App、有网了：接着删")
+    doc = Net.doc("external"); ok(doc!.entries.isEmpty && doc!.items.isEmpty && doc!.withdrawn != nil && doc!.consent == nil, "账户数据里也是空的")
+    same(leak(Net.log[from...].filter { $0.method != "GET" }.map { $0.path + $0.body }.joined()), [], "关掉以后什么都没再传")
+    let n = Prompt.asked; await ExternalCloud.shared.offer(); same(Prompt.asked, n, "关掉的不再自己弹")
+    ok(ExternalStore.shared.servers.count == 4 && a.model.playback.entries.count > 3, "这台设备上的都还在")
+    await b.pull(); ok(!ExternalCloud.shared.agreed, "别的设备跟着停"); ExternalStore.shared.save(); await settle(); ok(Net.vault["u1"]!.servers.isEmpty, "也不往上传")
+
+    // ── 没网时关掉，别的设备后来又打开了：后来的算数 ──
+    await b.pull(); await ExternalCloud.shared.turnOn(); await settle(); same(Net.vault["u1"]!.servers.count, 4, "又打开：重新交")
+    await a.pull(); ok(ExternalCloud.shared.agreed, "这台也跟着开")
+    Net.down = true; await ExternalCloud.shared.withdraw(); await settle(); Net.down = false
+    b.use(); try? await Task.sleep(nanoseconds: 5_000_000)
+    await ExternalCloud.shared.withdraw(); await settle(); await ExternalCloud.shared.turnOn(); await settle(); same(Net.vault["u1"]!.servers.count, 4, "那台关了又开")
+    a.reopen("u1"); await settle(); await a.pull()
+    same(Net.vault["u1"]!.servers.count, 4, "晚到的「删掉」不删后来又同意的"); ok(ExternalCloud.shared.agreed, "跟着那边的")
+
+    // ── 正在交的时候关掉：晚到的那一份不会留在云端 ──
+    Net.slow = true
+    ExternalStore.shared.servers[0].name = "改"; ExternalStore.shared.save(); try? await Task.sleep(nanoseconds: 40_000_000)
+    await ExternalCloud.shared.withdraw(); Net.slow = false; await settle()
+    ok(Net.vault["u1"]!.servers.isEmpty, "先等手上那个做完再删")
+
+    // ── 换账户 ──
+    await ExternalCloud.shared.turnOn(); await settle()
+    ExternalCloud.shared.note(.open, emby.id, since: Date()); same(ExternalCloud.shared.state.events.count, 1, "攒着一条")
+    a.sign("u2"); await settle()
+    ok(!ExternalCloud.shared.agreed && ExternalCloud.shared.state.events.isEmpty && ExternalCloud.shared.health.isEmpty, "上一个人的同意、没发完的不带过来")
+    ExternalStore.shared.add(dd, secret: pass); await settle()
+    ok(Net.vault["u2"] == nil && Net.data["u2"]?["external"] == nil, "另一个人没同意：什么都没交"); ok(!Net.log.contains { $0.user == "u2" && !leak($0.body).isEmpty }, "上一个人的东西没有用这个人的名义传")
+    a.sign("u1"); await settle(); ok(ExternalCloud.shared.agreed && ExternalCloud.shared.state.events.count <= 1, "回来还是同意的")
+
+    // ── 后台没上线 ──
+    let e = Phone("e"); e.use(); Net.missing = true; Net.log = []
+    e.sign("u3"); await settle(); ExternalStore.shared.add(dd, secret: pass); await ExternalCloud.shared.turnOn(); await settle()
+    ok(ExternalCloud.shared.agreed, "404：照常当成同意了"); let m = Net.log.count
+    for _ in 0..<5 { ExternalStore.shared.save(); ExternalCloud.shared.appActive(); await settle() }
+    ok(Net.log.count - m <= 1, "过一阵再试，不一直敲"); Net.missing = false
+    ExternalCloud.shared.quiet = .distantPast; ExternalCloud.shared.appActive(); await settle(); same(Net.vault["u3"]?.servers.count, 1, "上线了：补上")
+
+    // ── 口令不对的：加进来，只试一次 ──
+    Net.vault["u3"]!.servers["ffffffff"] = ["id": "ffffffff", "kind": "emby", "name": "己", "base": "https://f.example.com", "username": "alice", "password": "wrong", "updated": CloudClock.now, "lan": false]
+    EmbyClient.logins = 0; ExternalCloud.shared.state.opened = 0; await e.pull(); await e.pull()
+    ok(ExternalStore.shared.servers.contains { $0.id == "ffffffff" } && ExternalVault.load("u3", "ffffffff")?.stale == true, "收进名单，等人重新输"); same(EmbyClient.logins, 1, "不反复试")
+    same(Net.vault["u3"]!.servers["ffffffff"]!["password"] as? String, "wrong", "坏口令的这一台不往上交")
+  `, `
+struct WatchEntry: Equatable { var path: String, name: String, title: String, subtitle: String? = nil, artwork: String? = nil, position: Double, duration: Double, updated: Date, seriesPath: String? = nil, episode: Int? = nil, queued: Bool? = nil, hidden: Bool? = nil
+    var fraction: Double { duration > 0 ? position / duration : 0 } }
+struct WatchItem: Codable, Hashable { enum Kind: String, Codable { case movie, series }; var key: String, kind: Kind, added: Date }
+enum DemoData { static let enabled = false }
+enum Hardening { static let blocksNetwork = false }
+enum Backend { static let watchBase = "" }
+struct RequestStatus { ${cut(code('Cuven/Core/Requests.swift'), 'static func key(src: String')} }
+/// 一台设备：自己的钥匙串、UserDefaults、名单、进度
+@MainActor final class Phone {
+    let name: String, model = AppModel(), defaults = UserDefaults(), store = ExternalStore()
+    var keys: [String: Data] = [:], secrets: [String: ExternalSecret] = [:], cloud = ExternalCloud(), sync = CloudSync()
+    nonisolated(unsafe) static var now: Phone!
+    init(_ n: String) { name = n }
+    func use() { Phone.now = self; UserDefaults.standard = defaults; ExternalStore.shared = store; ExternalCloud.shared = cloud; CloudSync.shared = sync }
+    func sign(_ u: String) {
+        use(); CloudSync.shared.signedOut(); store.switchTo(u)
+        if sync.model == nil { sync.model = model; cloud.send = Net.servers }
+        sync.signedIn(u)
+    }
+    /// 杀掉重开：内存里的都没了
+    func reopen(_ u: String) { sync.signedOut(); cloud = ExternalCloud(); sync = CloudSync(); sign(u) }
+    func pull() async { use(); cloud.state.pulled = 0; cloud.state.opened = 0; cloud.quiet = .distantPast; sync.lastPull = .distantPast; sync.appActive(); await settle() }
+}
+/// 等到什么都不在做了
+@MainActor static func settle() async {
+    var calm = 0
+    for _ in 0..<2000 where calm < 12 {
+        try? await Task.sleep(nanoseconds: 4_000_000)
+        let c = ExternalCloud.shared, s = CloudSync.shared
+        calm = c.running == nil && s.busy.isEmpty && Net.flying == 0 ? calm + 1 : 0
+    }
+}
+final class UserDefaults { nonisolated(unsafe) static var standard = UserDefaults(); var all: [String: Any] = [:]
+    func data(forKey k: String) -> Data? { all[k] as? Data }; func string(forKey k: String) -> String? { all[k] as? String }; func object(forKey k: String) -> Any? { all[k] }
+    func set(_ v: Any?, forKey k: String) { all[k] = v }; func removeObject(forKey k: String) { all[k] = nil } }
+@MainActor enum Keychain { static func get(account: String) -> Data? { Phone.now.keys[account] }; static func set(_ d: Data, account: String) -> Bool { Phone.now.keys[account] = d; return true }; static func delete(account: String) { Phone.now.keys[account] = nil } }
+@MainActor enum ExternalVault { static func load(_ u: String, _ id: String) -> ExternalSecret? { Phone.now.secrets[u + id] }; static func save(_ s: ExternalSecret, _ u: String, _ id: String) { Phone.now.secrets[u + id] = s } }
+enum DiskCache { static func load<T>(_ t: T.Type, _ n: String) -> T? { nil } }
+@MainActor enum Prompt { static var answer = true, asked = 0 }
+@MainActor enum ExternalCloudPrompt { static func ask() async -> Bool? { Prompt.asked += 1; return Prompt.answer } }
+struct Path { enum K { case wifi, cellular }; var kind = K.wifi }
+@MainActor final class NetworkAuto { static let shared = NetworkAuto(); var currentPath: Path? = Path() }
+final class ExternalHTTP { init(server: ExternalServer, secret: ExternalSecret) {}; func shutdown() {}; func send(_ r: URLRequest, limit: Int) async throws -> Int { 0 } }
+struct RemuxAudioTrack { var codec: String }
+struct FilmIndex { var audio: [RemuxAudioTrack] }
+struct ExternalFilm { enum Film { case remux, engine; var index: FilmIndex? { nil } }; struct Reel { var film: Film }; struct V { var codecs: String? }; var reel: Reel, isHLS: Bool, video: V }
+struct EmbyClient {
+    nonisolated(unsafe) static var logins = 0
+    init(kind: ExternalKind, base: String, transport: ExternalHTTP, device: Int) {}
+    func signIn(username: String, password: String) async throws -> (userId: String, token: String, policy: ExternalPolicy?) {
+        Self.logins += 1; try await Task.sleep(nanoseconds: 1_000_000)
+        guard password == "hunter2" else { throw ExternalError.signIn }
+        return ("u", "tok-" + (await Phone.now.name), nil)
+    }
+}
+@MainActor final class ExternalStore {
+    static var shared = ExternalStore(); static let device = 0
+    enum Status: Equatable { case idle, syncing, failed(ExternalError) }
+    var servers: [ExternalServer] = [], status: [String: Status] = [:], catalogs: [String: ExternalCatalog] = [:], user: String?, lists: [String: [ExternalServer]] = [:]
+    var reachable: [ExternalServer] { servers.filter { $0.kind.isMediaServer } }
+    func switchTo(_ u: String) { if let user, user != u { lists[user] = servers; servers = lists[u] ?? [] }; user = u }
+    func save() { ExternalCloud.shared.serversChanged() }
+    func waitReady() async {}
+    func refresh(_ id: String) {}
+    func add(_ s: ExternalServer, secret: ExternalSecret) { ExternalVault.save(secret, user!, s.id); if let i = servers.firstIndex(where: { $0.id == s.id }) { servers[i] = s } else { servers.append(s) }; save() }
+    func update(_ s: ExternalServer) { if let i = servers.firstIndex(where: { $0.id == s.id }), servers[i] != s { servers[i] = s; save() } }
+    func remove(_ id: String) { servers.removeAll { $0.id == id }; save() }
+    static func plain(_ e: Error) -> ExternalError { e as? ExternalError ?? .unreachable }
+}
+@MainActor final class PlaybackStore {
+    var entries: [String: WatchEntry] = [:], removed: [String: Int64] = [:]
+    func set(_ e: WatchEntry) { entries[e.path] = e; persist(upload: !ExternalPath.isExternal(e.path)) }
+    func saveRemoved() {}
+    func persist(upload: Bool = true) { if upload { CloudSync.shared.touch(.progress) } }
+${stores('final class PlaybackStore {', ['func finish(_ path', 'private func tomb(', 'func cloudDoc() -> ProgressDoc', 'func applyCloud(_ doc: ProgressDoc)', 'func applyExternal(', 'func resetLocal()'])}
+}
+@MainActor final class WatchlistStore {
+    var items: [WatchItem] = [], removed: [String: Int64] = [:]
+    func add(_ k: String) { items.insert(WatchItem(key: k, kind: .movie, added: Date()), at: 0) }
+    func saveRemoved() {}
+    func save(upload: Bool = true) { if upload { CloudSync.shared.touch(.watchlist) } }
+${stores('final class WatchlistStore {', ['func cloudDoc() -> WatchlistDoc', 'func applyCloud(_ doc: WatchlistDoc)', 'func applyExternal(', 'func resetLocal()'])}
+}
+@MainActor final class AppModel { let playback = PlaybackStore(), watchlist = WatchlistStore() }
+enum NewTitles {
+    nonisolated(unsafe) static var on = false, log: [String] = [], kept: Seen? = Seen(keys: [])
+    static let window: TimeInterval = 14 * 86_400
+    static var wanted: Bool { on }
+    struct Seen { var keys: Set<String> }
+    static func load() -> Seen? { kept }
+    static func save(_ s: Seen) -> Bool { kept = s; return true }
+    static func post(_ b: String, of: [Item]) { log.append(b) }
+${cut(nt, 'struct Item:')}
+${cut(nt, 'static func text(')}
+${cut(nt, 'static func arrived(')}
+}
+/// 两头的后端
+@MainActor enum Net {
+    struct Call { var user: String, method: String, path: String, body: String }
+    struct Vault { var consent: Int64?, withdrawn: Int64?, servers: [String: [String: Any]] = [:], removed: [String: Int64] = [:], extra: [String: [String: Any]] = [:] }
+    static var log: [Call] = [], vault: [String: Vault] = [:], data: [String: [String: (String, String)]] = [:], down = false, missing = false, slow = false, flying = 0, serial = 0
+    static var before: (() -> Void)?
+    static func json(_ o: Any) -> Data { try! JSONSerialization.data(withJSONObject: o) }
+    static func servers(_ u: String, _ method: String, _ path: String, _ body: Data?) async -> (Int, Data) {
+        flying += 1; defer { flying -= 1 }
+        try? await Task.sleep(nanoseconds: slow ? 60_000_000 : 500_000)
+        if down { return (0, Data()) }
+        log.append(Call(user: u, method: method, path: path, body: body.map { String(decoding: $0, as: UTF8.self) } ?? ""))
+        if missing { return (404, Data()) }
+        let o = body.flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] } ?? [:], bare = String(path.split(separator: "?")[0])
+        var v = vault[u] ?? Vault()
+        defer { if v.consent != nil || v.withdrawn != nil { vault[u] = v } }
+        func no(_ c: Int, _ e: String) -> (Int, Data) { (c, json(["error": e, "message": "", "withdrawn": v.withdrawn.map { $0 as Any } ?? NSNull()])) }
+        if bare == "/v1/servers" {
+            switch method {
+            case "PUT":
+                let at = ((o["consent"] as! [String: Any])["at"] as! NSNumber).int64Value
+                if let w = v.withdrawn, w > at { return no(409, "withdrawn") }
+                v.consent = at; v.withdrawn = nil
+                return (200, json(["ok": true]))
+            case "DELETE":
+                v = Vault(withdrawn: CloudClock.now)
+                return (200, json(["ok": true, "withdrawn": v.withdrawn!]))
+            default:
+                let all = path.contains("secrets=1")
+                let l = v.servers.map { id, s -> [String: Any] in
+                    var r = all ? s : s.filter { ["kind", "name", "updated"].contains($0.key) }
+                    r["token"] = nil; r["id"] = id
+                    return r.merging(v.extra[id] ?? [:]) { _, b in b }
+                }
+                return (200, json(["consent": v.consent.map { ["version": 1, "at": $0] as Any } ?? NSNull(), "withdrawn": v.withdrawn.map { $0 as Any } ?? NSNull(), "servers": l, "removed": v.removed]))
+            }
+        }
+        guard v.consent != nil else { return no(403, "consent_required") }
+        if bare == "/v1/servers/events" { return (204, Data()) }
+        let id = String(bare.split(separator: "/").last!)
+        if method == "DELETE" { v.servers[id] = nil; v.removed[id] = Int64(path.split(separator: "=").last!)!; return (200, json(["ok": true])) }
+        let at = (o["updated"] as! NSNumber).int64Value
+        if let r = v.removed[id], r >= at { return no(409, "removed") }
+        if let old = v.servers[id]?["updated"] as? NSNumber, old.int64Value > at { return no(409, "older") }
+        v.servers[id] = o; v.removed[id] = nil
+        return (200, json(["ok": true]))
+    }
+    static func text(_ n: String, _ u: String = "u1") -> String { data[u]?[n]?.0 ?? "" }
+    static func doc(_ n: String) -> ExternalDoc? { try? JSONDecoder().decode(ExternalDoc.self, from: Data(text(n).utf8)) }
+    static func edit(_ n: String, _ f: (inout ExternalDoc) -> Void) { var d = doc(n)!; f(&d); serial += 1; data["u1"]![n] = (String(decoding: try! JSONEncoder().encode(d), as: UTF8.self), "v\\(serial)") }
+}
+@MainActor enum SecurityAPI {
+    struct Failure: Error { var status: Int, code: String, body: Data? = nil; static let badReply = Failure(status: 0, code: "") }
+    static func authed(_ method: String, _ path: String, body: Data? = nil) async -> Result<Data, Failure> {
+        let u = CloudSync.shared.user ?? ""
+        Net.flying += 1; defer { Net.flying -= 1 }
+        try? await Task.sleep(nanoseconds: 500_000)
+        if Net.down { return .failure(Failure(status: 0, code: "network")) }
+        Net.log.append(.init(user: u, method: method, path: path, body: body.map { String(decoding: $0, as: UTF8.self) } ?? ""))
+        func one(_ n: String) -> [String: Any] {
+            guard let d = Net.data[u]?[n] else { return ["version": NSNull(), "value": NSNull()] }
+            return ["version": d.1, "value": try! JSONSerialization.jsonObject(with: Data(d.0.utf8))]
+        }
+        if let q = path.range(of: "include=") { return .success(Net.json(["data": Dictionary(uniqueKeysWithValues: path[q.upperBound...].split(separator: ",").map { (String($0), one(String($0))) })])) }
+        let n = String(path.split(separator: "/").last!)
+        guard method == "PUT", let body else { return .success(Net.json(one(n))) }
+        if n == "external", let f = Net.before { Net.before = nil; f() }
+        let o = try! JSONSerialization.jsonObject(with: body) as! [String: Any]
+        if o["baseVersion"] as? String != Net.data[u]?[n]?.1 { return .failure(Failure(status: 409, code: "conflict", body: Net.json(["current": one(n)]))) }
+        Net.serial += 1
+        Net.data[u, default: [:]][n] = (String(decoding: Net.json(o["value"]!), as: UTF8.self), "v\\(Net.serial)")
+        return .success(Net.json(["version": "v\\(Net.serial)"]))
+    }
+}
+struct Token { var userId: String }
+actor TokenBroker { static let shared = TokenBroker(); static func stored() -> Token? { nil }; func token(force: Bool = false) async -> Result<String, SecurityAPI.Failure> { .failure(.badReply) } }
+${['enum CloudClock {', 'struct CloudWatchItem:', 'struct WatchlistDoc:', 'struct CloudProgress:', 'struct ProgressDoc:', 'struct PrefEntry:', 'struct PrefsDoc:', 'enum CloudMerge {'].map(m => cut(cs, m)).join('\n')}
+@MainActor ${cut(cs, 'enum CloudData {')}
+${plain(code('Cuven/External/ExternalCloudDoc.swift'))}
+@MainActor ${fast(sync)}
+${fast(plain(cloud)).replace(/withObservationTracking \{[\s\S]*?\} onChange: \{[\s\S]*?\n        \}\n/, '').replace('let turn = watching', '').replace(/\be\.needsSignIn/g, 'e == .signIn')}
+`]);
+};

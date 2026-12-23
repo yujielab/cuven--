@@ -224,6 +224,14 @@ final class PlaybackStore {
         persist(upload: false)
     }
 
+    /// 外接影片的那几条换成合好的（ExternalCloud）。不是刚看的：不触发上传，也不用报给那台服务器
+    func applyExternal(_ mine: [String: WatchEntry]) {
+        let next = entries.filter { !ExternalPath.isExternal($0.key) }.merging(mine) { a, _ in a }
+        guard next != entries else { return }
+        entries = next
+        persist(upload: false)
+    }
+
     /// 换了账户：上一位的进度不留（不合进这个账户）
     func resetLocal() {
         entries = [:]
@@ -374,6 +382,14 @@ final class WatchlistStore {
             saveRemoved()
         }
         guard next != items else { return }
+        items = next
+        save(upload: false)
+    }
+
+    /// 外接影片的那几部换成合好的（ExternalCloud）
+    func applyExternal(_ mine: [WatchItem]) {
+        let next = (items.filter { !ExternalPath.isExternal($0.key) } + mine).sorted { $0.added > $1.added }
+        guard Set(next) != Set(items) else { return }
         items = next
         save(upload: false)
     }
