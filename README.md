@@ -174,7 +174,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 - **一起看**（`ExternalShare.swift`、`ExternalLoan.swift`；用户要求 2026-12-23「允许 emby 库也有一起看」）：片库里有同一部的放片库的；没有的，发起人同意「Cuven Max Cloud」以后，App 在那台服务器上另外登录一次（设备名「Cuven 一起看」），
   把这个令牌和这一季的清单交给房间服务，由它转给没有这台服务器的朋友。别人看不到地址、账户和令牌；借来看的不进自己的「继续观看」，也不往哪台服务器报进度。一起看结束，令牌当场登出。
   WebDAV、只在家里连得上的、家庭视频和音乐视频、光盘镜像不能借。
-- **Cuven Max Cloud**（以前叫「Cuven 云端」；`ExternalCloud.swift`、`ExternalCloudDoc.swift`、`UI/ExternalCloudViews.swift`；用户要求 2026-12-23「一键同意不要分很多」）：只问一次，「Cuven Smart Library」里只有一个开关，关掉就把云端存的全部删掉。同意以后：
+- **Cuven Max Cloud**（以前叫「Cuven 云端」；`ExternalCloud.swift`、`ExternalCloudDoc.swift`、`UI/ExternalCloudViews.swift`、`UI/CloudDataSheet.swift`；用户要求 2026-12-23「一键同意不要分很多」）：交出去的有哪些列在一张白色的单子上（照 App Store「App 隐私」）；只问一次，「Cuven Smart Library」里只有一个开关，关掉就把云端存的全部删掉。同意以后：
   服务器（地址、登录凭证、挑过的库）加密存到房间服务，换设备登录时自动恢复；外接影片看到哪儿、想看存进账户数据的 `external`；云端每 6 小时看一次在不在线、有没有新加入的，新加入的发本机通知；
   遥测只有服务器的种类和版本、快慢、放没放成和错误码，没有片名、文件名、地址。云端存什么、多久、怎么删见 [watch/README.md](watch/README.md)「Cuven 云端」。
 - **转码库**（`ios/Vendor/CuvenTx/build.sh`）：把 FFmpeg 6.1.1 精简到只剩这几种解码器和 AC-3 编码器，编成 xcframework。CI 里编一次、按脚本和 `audio-tx/tx.c` 的内容缓存；

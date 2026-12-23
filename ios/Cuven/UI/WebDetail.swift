@@ -642,7 +642,7 @@ struct SeriesDetailView: View {
             if sources.count > 1 {
                 Section(L("来源")) {
                     ForEach(sources, id: \.path) { s in
-                        Toggle(DetailVersionMenu.source(of: s.path), isOn: Binding(get: { s.path == current.path }, set: { _ in
+                        Toggle(DetailVersionMenu.source(of: s.path, among: sources.map(\.path)), isOn: Binding(get: { s.path == current.path }, set: { _ in
                             guard s.path != current.path else { return }
                             Haptics.selection()
                             withAnimation(.snappy) { picked = s }

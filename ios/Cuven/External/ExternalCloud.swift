@@ -167,10 +167,8 @@ final class ExternalCloud {
         for _ in 0..<20 where !agreed && !checked && !Task.isCancelled { try? await Task.sleep(nanoseconds: 200_000_000) }
     }
 
-    /// 开关打开了。还没看过那段说明的先看
-    func turnOn() async {
-        if state.asked { await agree() } else { _ = await ask() }
-    }
+    /// 开关打开了：先给看交出去的是哪些，点了「同意」才算
+    func turnOn() async { _ = await ask() }
 
     private func ask() async -> Bool {
         if let asking { return await asking.value }
