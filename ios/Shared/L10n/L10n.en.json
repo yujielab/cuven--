@@ -332,7 +332,6 @@
   "你的密码会以明文发送，经过的网络都可能看到它。": "Your password will be sent without encryption and could be seen by others on the network.",
   "你的服务器上还没有这部剧的剧集。": "Your server doesn’t have any episodes of this show yet.",
   "你的登录信息会以明文发送，经过的网络都可能看到它。": "Your sign-in information will be sent unencrypted. Networks along the way may be able to see it.",
-  "你的登录凭证会以明文发送，经过的网络都可能看到它。": "Your sign-in credentials will be sent unencrypted, so any network along the way could see them.",
   "你的网络较慢，大家先继续播放了，正在追上…": "Your connection is slow, so everyone went ahead. Catching up…",
   "你的选择": "Your Choices",
   "你还没准备好，大家先开始了，正在追上…": "You weren’t ready, so everyone started. Catching up…",

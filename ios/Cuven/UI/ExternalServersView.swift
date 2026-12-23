@@ -337,10 +337,13 @@ struct ExternalServerSheet: View {
         }
     }
 
+    private var saved: String { isNew ? L("已添加") : L("已保存") }
+
     private var status: ProfileStatus {
-        if done { return .success(isNew ? L("已添加") : L("已保存")) }
+        if done { return .success(saved) }
         if noCode { return .error(L("无法使用代码登录。请使用密码登录。")) }
-        if let problem { return .error(problem.message) }
+        // 密码留空、用着原来那个登录的：不说「密码不正确」
+        if let problem { return .error(password.isEmpty ? ExternalStore.shared.message(problem, editing?.id ?? "") : problem.message) }
         if missing { return .error(L("请输入密码。")) }
         return .empty
     }
@@ -377,7 +380,7 @@ struct ExternalServerSheet: View {
         } message: { q in
             switch q {
             case .trust: Text(L("它的证书不是由受信任的机构签发的。仅当这是你自己的服务器时才信任它。"))
-            case .plain: Text(pairs ? L("你的登录凭证会以明文发送，经过的网络都可能看到它。") : L("你的密码会以明文发送，经过的网络都可能看到它。"))
+            case .plain: Text(pairs ? L("你的登录信息会以明文发送，经过的网络都可能看到它。") : L("你的密码会以明文发送，经过的网络都可能看到它。"))
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in interruptions += 1 }
@@ -503,10 +506,13 @@ struct ExternalServerSheet: View {
         if case .signIn(let s) = mode { trusted = s.trusted }
         var offers = false
         do {
-            let found = try await ExternalConnect.find(kind, address: a, trusted: trusted, device: ExternalStore.device)
+            // 家里的服务器，头一次会在这儿弹「本地网络」的提示：人点完再问一次
+            let found = try await patiently { try await ExternalConnect.find(kind, address: a, trusted: trusted, device: ExternalStore.device) }
             offers = await ExternalPairing.isOffered(found, device: ExternalStore.device)
         } catch {
-            if case .untrusted = ExternalStore.plain(error) { offers = true }
+            // 这会儿连不上的不记：下次光标离开地址再问
+            guard case .untrusted = ExternalStore.plain(error) else { return }
+            offers = true
         }
         guard !Task.isCancelled, codePlace == a else { return }
         coded = (a, offers)
@@ -514,7 +520,7 @@ struct ExternalServerSheet: View {
 
     @ViewBuilder private var codeStep: some View {
         if let pairing {
-            ServerCodeStep(pairing: pairing, signedIn: { await connected($0) }) {
+            ServerCodeStep(pairing: pairing, saved: done ? saved : nil, signedIn: { await connected($0) }) {
                 self.pairing = nil
                 withAnimation(stepAnimation) { step = .form }
             }

@@ -7,6 +7,8 @@ struct ServerCodeStep: View {
     let found: ExternalConnect.Found
     /// 登录好了
     let signedIn: (ExternalConnect.Draft) async -> Void
+    /// 收进来了：说一声，弹层马上自己收起来
+    let saved: String?
     let usePassword: () -> Void
     @State private var pairing: ExternalPairing?
     @State private var problem: ExternalError?
@@ -15,8 +17,9 @@ struct ServerCodeStep: View {
     @State private var turn = 0
     @ScaledMetric(relativeTo: .largeTitle) private var size: CGFloat = 46
 
-    init(pairing: ExternalPairing, signedIn: @escaping (ExternalConnect.Draft) async -> Void, usePassword: @escaping () -> Void) {
+    init(pairing: ExternalPairing, saved: String?, signedIn: @escaping (ExternalConnect.Draft) async -> Void, usePassword: @escaping () -> Void) {
         found = pairing.found
+        self.saved = saved
         self.signedIn = signedIn
         self.usePassword = usePassword
         _pairing = State(initialValue: pairing)
@@ -43,10 +46,11 @@ struct ServerCodeStep: View {
                 ProfilePrimaryButton(title: L("获取新代码")) { turn += 1 }
                     .accessibilityIdentifier("server-code-again")
             } else {
-                ProfilePrimaryButton(title: L("拷贝代码"), symbol: "doc.on.doc", enabled: pairing != nil) { copy() }
+                ProfilePrimaryButton(title: L("拷贝代码"), symbol: "doc.on.doc", enabled: pairing != nil && saved == nil) { copy() }
                     .accessibilityIdentifier("server-code-copy")
             }
             ProfileLinkButton(title: L("使用密码登录"), back: true, action: usePassword)
+                .disabled(saved != nil)
                 .accessibilityIdentifier("server-code-password")
         }
         .task(id: turn) { await wait() }
@@ -54,7 +58,7 @@ struct ServerCodeStep: View {
 
     private var digits: some View {
         // 等新的那一会儿照样占着位置
-        Text(pairing.map { Self.split($0.code) } ?? "000 000")
+        Text(shown)
             .font(.system(size: size, weight: .semibold, design: .rounded).monospacedDigit())
             .foregroundStyle(.white)
             .lineLimit(1)
@@ -62,11 +66,23 @@ struct ServerCodeStep: View {
             .opacity(pairing == nil ? 0 : 1)
             .overlay { if pairing == nil, !stopped { ProgressView() } }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(pairing.map { p in p.code.map { String($0) }.joined(separator: " ") } ?? L("正在载入"))
+            .accessibilityLabel(spoken)
             .accessibilityIdentifier("server-code")
     }
 
+    private var shown: String {
+        guard let pairing else { return "000 000" }
+        return Self.split(pairing.code)
+    }
+
+    /// 旁白一位一位地念
+    private var spoken: String {
+        guard let pairing else { return L("正在载入") }
+        return pairing.code.map { String($0) }.joined(separator: " ")
+    }
+
     private var status: ProfileStatus {
+        if let saved { return .success(saved) }
         if let problem { return .error(problem.message) }
         if copied { return .success(L("已拷贝代码")) }
         return .empty
@@ -103,8 +119,10 @@ struct ServerCodeStep: View {
         } catch {
             pairing = nil
             let e = ExternalStore.plain(error)
-            guard !Task.isCancelled, e != .cancelled else { return }
-            (problem, stopped) = (e, true)
+            guard !Task.isCancelled else { return }
+            stopped = true
+            guard e != .cancelled else { return }
+            problem = e
             Haptics.error()
         }
     }

@@ -37,16 +37,21 @@ extension EmbyClient {
     /// 批准过的换成令牌
     func enter(_ c: Code) async throws -> Entry {
         let r: EmbySignIn
-        do { r = try Self.decode(try await bare.call("POST", "/Users/AuthenticateWithQuickConnect", body: ["Secret": c.secret])) } catch ExternalError.forbidden { throw ExternalError.denied }
+        // 批准过了还不让进：是账户、设备的事，没有密码对不对这一说
+        do { r = try Self.decode(try await bare.call("POST", "/Users/AuthenticateWithQuickConnect", body: ["Secret": c.secret])) }
+        catch let e as ExternalError where e == .forbidden || e == .signIn { throw ExternalError.denied }
         guard let user = r.user, let token = r.token, !user.isEmpty, !token.isEmpty else { throw ExternalError.badResponse }
         return Entry(userId: user, name: r.name ?? "", token: token, policy: r.policy)
     }
 
     /// 同一个人的另一台设备也用代码登录，由手上这个登录批准：分享影片时给云端的那一次（ExternalShare），没有密码可用
     func enter(approvedBy me: EmbyClient) async throws -> Entry {
-        let c = try await newCode()
-        try await me.call("POST", "/QuickConnect/Authorize", [("code", c.code)], timeout: 15)
-        do { return try await enter(c) } catch ExternalError.notFound { throw ExternalError.signIn }
+        // 后来把「快速连接」关掉了的也是 notFound：说要重新登录，不说影片没了
+        do {
+            let c = try await newCode()
+            try await me.call("POST", "/QuickConnect/Authorize", [("code", c.code)], timeout: 15)
+            return try await enter(c)
+        } catch ExternalError.notFound { throw ExternalError.signIn }
     }
 
     /// 还没登录的样子

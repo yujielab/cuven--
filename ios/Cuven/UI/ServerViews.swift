@@ -209,7 +209,10 @@ private struct ServerShelf: View {
         if root.isPlaylists, feed.isEmpty {
             // 多半没有：取到了才出现，没取到也不说
             Color.clear.frame(height: 1)
-                .task { if feed.isWaiting, !feed.done { await feed.more() } }
+                .task {
+                    // 头一页可能全是歌单：往后再看两页
+                    for _ in 0..<3 where feed.isEmpty && !feed.done && feed.failed == nil { await feed.more() }
+                }
         } else if feed.isEmpty && feed.done && feed.failed == nil {
             Color.clear.frame(height: 0)
         } else {
@@ -354,7 +357,7 @@ struct ServerLibraryView: View {
     /// 「随机」：正在问、问到的那一部、没问成
     @State private var rolling = false
     @State private var rolled: Route?
-    @State private var unlucky: String?
+    @State private var unlucky: (title: String, message: String)?
 
     init(server: String, root: ExternalRoot, title: String? = nil) {
         self.server = server; self.root = root; self.title = title
@@ -390,8 +393,10 @@ struct ServerLibraryView: View {
             }
         }
         .navigationDestination(item: $rolled) { r in RouteView(route: r).duoHidesTabBar().dsSoftTopEdge().blurPopPage() }
-        .alert(unlucky ?? "", isPresented: Binding(get: { unlucky != nil }, set: { if !$0 { unlucky = nil } })) {
+        .alert(unlucky?.title ?? "", isPresented: Binding(get: { unlucky != nil }, set: { if !$0 { unlucky = nil } }), presenting: unlucky) { _ in
             Button(L("好"), role: .cancel) {}
+        } message: { u in
+            Text(u.message)
         }
         .onChange(of: choice) { _, now in
             ServerMemory.shared.keep(now, server, root)
@@ -464,11 +469,11 @@ struct ServerLibraryView: View {
                 switch try await ExternalStore.shared.surprise(server, root, choice.filter) {
                 case .movie(let v)?: rolled = .movie(v)
                 case .series(let s)?: rolled = .series(s)
-                case nil: unlucky = L("没有影片")
+                case nil: unlucky = (L("没有影片"), "")
                 }
             } catch {
                 let e = ExternalStore.plain(error)
-                if e != .cancelled { unlucky = ExternalStore.shared.message(e, server) }
+                if e != .cancelled { unlucky = (L("无法载入"), ExternalStore.shared.message(e, server)) }
             }
         }
     }

@@ -432,6 +432,8 @@ final class ExternalStore {
         guard let user else { throw ExternalError.signIn }
         // 用代码登录的没有密码：问一句令牌到底还认不认，真不认了就记下来等人重新登录，不一遍遍去碰
         guard let password = secret(s.id).password else {
+            // 连令牌也没有：钥匙串这会儿读不出来（重启后还没解锁）、换了手机没带过来。什么都不写，免得把存着的密码盖掉
+            guard c.token != nil else { throw ExternalError.signIn }
             do { try await c.me(); return c } catch let e as ExternalError {
                 if e == .signIn, self.user == user, server(s.id) != nil, secret(s.id).token == c.token { rejected(s.id, e) }
                 throw e

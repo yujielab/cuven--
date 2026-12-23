@@ -205,6 +205,14 @@ import FoundationNetworking
         T.ok(no == nil && nor == nil, "换了服务器、换了用户：要重新输")
         same(await set(""), [], "没拿去试")
 
+        // ── 钥匙串这会儿读不出来：什么都不写，读得出来以后照旧 ──
+        let whole = store.secret(id)
+        ExternalVault.delete("u1", id)
+        same(await code { try await store.libraries(id) }, "sign-in", "钥匙串读不出来")
+        T.ok(ExternalVault.load("u1", id) == nil && !store.needsHand(id), "没把存着的盖掉")
+        ExternalVault.save(whole, "u1", id)
+        same(await code { try await store.libraries(id) }, "-", "读得出来了")
+
         // ── 令牌作废、密码没变：自动登录一次 ──
         _ = await set("token=new1")
         same(await code { try await store.libraries(id) }, "-", "令牌作废")
