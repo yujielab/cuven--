@@ -570,6 +570,8 @@ final class ExternalCloud {
     private func take(_ c: CloudServer, _ uid: String, _ live: () -> Bool) async {
         guard var s = c.server, let at = c.updated else { return }
         let store = ExternalStore.shared, given = c.password ?? ""
+        // 在别的设备上用代码登录的：没有密码，这台等人自己登录，不拿空的去试
+        let bare = c.password == nil && s.kind.isMediaServer
         if var mine = store.servers.first(where: { $0.id == s.id }) {
             // 本来就有的：名字、线路、挑过的库照新的。登录的那一份不动，除非它已经登录不上了
             mine.name = s.name
@@ -580,7 +582,7 @@ final class ExternalCloud {
             }
             var secret = ExternalVault.load(uid, s.id) ?? ExternalSecret(), broken = secret.stale == true
             if case .failed(let e)? = store.status[s.id], e.needsSignIn { broken = true }
-            if broken, given != secret.password ?? "" || c.username != mine.username {
+            if broken, !bare, given != secret.password ?? "" || c.username != mine.username {
                 var next = mine
                 next.username = s.username
                 let r = await signIn(next, given)
@@ -597,7 +599,7 @@ final class ExternalCloud {
             saveMarks()
             return store.update(mine)
         }
-        let r = await signIn(s, given)
+        let r = bare ? (server: s, secret: ExternalSecret(stale: true)) : await signIn(s, given)
         // 登录的这会儿人自己加上了同一台：听人的
         guard live(), ready, !store.servers.contains(where: { $0.id == s.id }) else { return }
         s = r.server

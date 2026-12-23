@@ -227,7 +227,7 @@ struct ExternalServerView: View {
         let status = store.status[s.id] ?? .idle
         var subtitle: String?
         // 登录以后别的请求回的 403 多半是防火墙拦了一下，不是账户的事
-        if case .failed(let e) = status { subtitle = e == .forbidden ? e.brief : e.message }
+        if case .failed(let e) = status { subtitle = e == .forbidden ? e.brief : store.message(e, s.id) }
         return Button {
             Haptics.selection()
             // 口令的事重试也没用：直接去改
@@ -275,7 +275,7 @@ struct ExternalServerSheet: View {
         case plain(ExternalConnect.Found)
     }
 
-    private enum Step { case form, roots }
+    private enum Step { case form, code, roots }
     private enum Field: Hashable { case address, username, password }
 
     let mode: Mode
@@ -300,6 +300,11 @@ struct ExternalServerSheet: View {
     @State private var known: (address: String, has: Bool)?
     /// App 被系统的提示挡住过几次（头一次连家里的服务器会问「本地网络」）
     @State private var interruptions = 0
+    /// 「使用代码登录」（ServerCodeStep）：照这个地址问过，那边开没开；正在等批准的那个代码；这回连是为了要代码；要了没给
+    @State private var coded: (address: String, offers: Bool)?
+    @State private var pairing: ExternalPairing?
+    @State private var pairs = false
+    @State private var noCode = false
     @FocusState private var focus: Field?
 
     init(mode: Mode) {
@@ -334,6 +339,7 @@ struct ExternalServerSheet: View {
 
     private var status: ProfileStatus {
         if done { return .success(isNew ? L("已添加") : L("已保存")) }
+        if noCode { return .error(L("无法使用代码登录。请使用密码登录。")) }
         if let problem { return .error(problem.message) }
         if missing { return .error(L("请输入密码。")) }
         return .empty
@@ -356,6 +362,7 @@ struct ExternalServerSheet: View {
             ZStack(alignment: .topLeading) {
                 switch step {
                 case .form: form.transition(stepTransition)
+                case .code: codeStep.transition(stepTransition)
                 case .roots: picker.transition(stepTransition)
                 }
             }
@@ -364,13 +371,13 @@ struct ExternalServerSheet: View {
         .alert(question.map(asks) ?? "", isPresented: Binding(get: { question != nil }, set: { if !$0 { question = nil } }), presenting: question) { q in
             Button(L("取消"), role: .cancel) {}
             switch q {
-            case .trust(let mark): Button(L("信任")) { connect(trusting: mark) }
-            case .plain(let found): Button(L("仍要连接")) { connect(to: found) }
+            case .trust(let mark): Button(L("信任")) { if pairs { pair(trusting: mark) } else { connect(trusting: mark) } }
+            case .plain(let found): Button(L("仍要连接")) { if pairs { pair(to: found) } else { connect(to: found) } }
             }
         } message: { q in
             switch q {
             case .trust: Text(L("它的证书不是由受信任的机构签发的。仅当这是你自己的服务器时才信任它。"))
-            case .plain: Text(L("你的密码会以明文发送，经过的网络都可能看到它。"))
+            case .plain: Text(pairs ? L("你的登录凭证会以明文发送，经过的网络都可能看到它。") : L("你的密码会以明文发送，经过的网络都可能看到它。"))
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in interruptions += 1 }
@@ -442,6 +449,11 @@ struct ExternalServerSheet: View {
                 .padding(.horizontal, 4)
             ProfilePrimaryButton(title: L("连接"), enabled: ready && !done, busy: work != nil) { connect() }
                 .accessibilityIdentifier("server-connect")
+            if offersCode {
+                ProfileLinkButton(title: L("使用代码登录")) { pair() }
+                    .accessibilityIdentifier("server-code-start")
+                    .transition(.opacity)
+            }
             if problem == .localNetworkDenied {
                 ProfileLinkButton(title: L("打开设置")) {
                     if let u = URL(string: UIApplication.openSettingsURLString) { openURL(u) }
@@ -464,11 +476,88 @@ struct ExternalServerSheet: View {
         // 正在连的时候不让改；关掉弹层就是取消
         .disabled(work != nil)
         .animation(DSMotion.fade, value: offersQuick)
+        .animation(DSMotion.fade, value: offersCode)
         // 地址填完（光标挪走了）才问，不拿填到一半的域名到处试。没接入云端的不问：地址不发出去
         .task(id: focus == .address ? nil : place) {
             guard let place, ExternalCloud.shared.pools, known?.address != place else { return }
             await look(place)
             if known?.has == true { quick = true }
+        }
+        .task(id: focus == .address ? nil : codePlace) { await askCode() }
+    }
+
+    // MARK: 使用代码登录
+
+    /// 填着的地址。只有 Jellyfin 有这一样
+    private var codePlace: String? {
+        let a = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        return kind == .jellyfin && !a.isEmpty ? a : nil
+    }
+
+    private var offersCode: Bool { !done && coded.map { $0.address == codePlace && $0.offers } == true }
+
+    /// 地址填完了（光标挪走了）问一句开没开。证书还没人认的问不到：先给着，点了再说
+    private func askCode() async {
+        guard let a = codePlace, coded?.address != a else { return }
+        var trusted: String?
+        if case .signIn(let s) = mode { trusted = s.trusted }
+        var offers = false
+        do {
+            let found = try await ExternalConnect.find(kind, address: a, trusted: trusted, device: ExternalStore.device)
+            offers = await ExternalPairing.isOffered(found, device: ExternalStore.device)
+        } catch {
+            if case .untrusted = ExternalStore.plain(error) { offers = true }
+        }
+        guard !Task.isCancelled, codePlace == a else { return }
+        coded = (a, offers)
+    }
+
+    @ViewBuilder private var codeStep: some View {
+        if let pairing {
+            ServerCodeStep(pairing: pairing, signedIn: { await connected($0) }) {
+                self.pairing = nil
+                withAnimation(stepAnimation) { step = .form }
+            }
+        }
+    }
+
+    /// 要一个代码。证书、没加密的那两问和 connect 一样
+    private func pair(trusting mark: String? = nil, to known: ExternalConnect.Found? = nil) {
+        guard work == nil, !done, let address = codePlace else { return }
+        focus = nil
+        problem = nil
+        (missing, noCode, pairs) = (false, false, true)
+        let device = ExternalStore.device, kind = kind
+        var trusted = mark
+        if trusted == nil, case .signIn(let s) = mode { trusted = s.trusted }
+        work = Task { @MainActor in
+            defer { work = nil }
+            do {
+                let found: ExternalConnect.Found
+                if let known { found = known } else {
+                    found = try await patiently { try await ExternalConnect.find(kind, address: address, trusted: trusted, device: device) }
+                }
+                if known == nil, found.exposed {
+                    question = .plain(found)
+                    return
+                }
+                guard await ExternalPairing.isOffered(found, device: device) else {
+                    noCode = true
+                    coded = (address, false)
+                    Haptics.error()
+                    return
+                }
+                let p = try await ExternalPairing.begin(found, device: device)
+                guard !Task.isCancelled else { return p.close() }
+                pairing = p
+                withAnimation(stepAnimation) { step = .code }
+            } catch {
+                let e = ExternalStore.plain(error)
+                guard !Task.isCancelled, e != .cancelled else { return }
+                if case .untrusted(let print) = e, print != mark { question = .trust(print); return }
+                problem = e
+                Haptics.error()
+            }
         }
     }
 
@@ -536,6 +625,7 @@ struct ExternalServerSheet: View {
         if case .moved(let to)? = problem, to == a { return }
         problem = nil
         missing = false
+        noCode = false
         guard a.contains("@"), let c = ExternalAddress.credentials(a) else { return }
         if username.isEmpty { username = c.username }
         if password.isEmpty { password = c.password }
@@ -576,7 +666,7 @@ struct ExternalServerSheet: View {
         guard work == nil, !done, ready else { return }
         focus = nil
         problem = nil
-        missing = false
+        (missing, noCode, pairs) = (false, false, false)
         let old = editing, keeps = keeps
         let device = ExternalStore.device, kind = kind, address = address, username = username, password = password
         var trusted = mark

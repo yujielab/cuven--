@@ -83,13 +83,14 @@ struct EmbyInfo: Decodable {
 }
 
 struct EmbySignIn: Decodable {
-    var token: String?, user: String?, policy: ExternalPolicy?
+    var token: String?, user: String?, name: String?, policy: ExternalPolicy?
 
     private struct User: Decodable {
-        var id: String?, policy: EmbyPolicy?
+        var id: String?, name: String?, policy: EmbyPolicy?
         init(from d: Decoder) throws {
             let f = try EmbyFields(d)
             id = f.text("Id")
+            name = f.text("Name")
             policy = f.one("Policy")
         }
     }
@@ -98,6 +99,7 @@ struct EmbySignIn: Decodable {
         let f = try EmbyFields(d), u: User? = f.one("User")
         token = f.text("AccessToken")
         user = u?.id
+        name = u?.name
         policy = u?.policy?.value
     }
 }

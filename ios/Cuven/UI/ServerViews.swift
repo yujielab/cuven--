@@ -53,7 +53,7 @@ private struct ServerProblem: View {
         ContentUnavailableView {
             Label(L("无法载入"), systemImage: "wifi.exclamationmark")
         } description: {
-            Text(error.message)
+            Text(ExternalStore.shared.message(error, server))
         } actions: {
             // 口令、地址的事重试也没用：直接去改
             if error.needsSignIn, let s = ExternalStore.shared.server(server) {

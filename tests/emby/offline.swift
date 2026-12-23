@@ -77,6 +77,7 @@ enum Offline {
         addresses()
         await identify()
         await signIn()
+        await codes()
         await account()
         lenient()
         for kind in [ExternalKind.jellyfin, .emby] { await recorded(kind, dir) }
@@ -324,6 +325,44 @@ enum Offline {
         func lines(_ r: Fake.Reply) async -> String { await client(.emby, Fake { $0.line == "GET /emby/System/Ext/ServerDomains" ? r : nil }).domains().map { "\($0.name)=\($0.url)" }.joined(separator: " ") }
         same([await lines(Fake.Reply(["data": [["name": "甲", "url": "https://a.example.com"], ["name": "没有地址"], ["url": "b.example.com:8096"]], "ok": true])), await lines(Fake.Reply(["https://c.example.com"])), await lines(Fake.Reply("<html>")), await lines(Fake.Reply("", 404))],
              ["甲=https://a.example.com =b.example.com:8096", "=https://c.example.com", "", ""], "服务器自己列的线路")
+    }
+
+    // MARK: 使用代码登录
+
+    private static func codes() async {
+        let on = Box(true), yes = Box(false), old = Box(false)
+        let f = Fake { a in
+            switch a.line {
+            case "GET /QuickConnect/Enabled": return Fake.Reply(on.value ? "true" : "false")
+            case "POST /QuickConnect/Initiate" where !old.value, "GET /QuickConnect/Initiate" where old.value:
+                return on.value ? Fake.Reply(["Code": "123456", "Secret": "s 1", "Authenticated": false] as JSON) : Fake.Reply("", 401)
+            case "POST /QuickConnect/Initiate": return Fake.Reply("", 405)
+            case "GET /QuickConnect/Connect": return a["secret"] == "s 1" ? Fake.Reply(["Authenticated": yes.value]) : Fake.Reply("Unknown secret", 404)
+            case "POST /QuickConnect/Authorize": yes.value = a["code"] == "123456"; return Fake.Reply("true")
+            case "POST /Users/AuthenticateWithQuickConnect" where yes.value: return Fake.Reply(["User": ["Id": "u1", "Name": "小明", "Policy": ["EnableContentDownloading": false]] as JSON, "AccessToken": "t9"] as JSON)
+            default: return nil
+            }
+        }
+        let c = client(.jellyfin, f)
+        ok((try? await c.offersCode()) == true, "开着「快速连接」")
+        guard let k = try? await c.newCode() else { return ok(false, "要到代码") }
+        same([k.code, k.secret], ["123456", "s 1"], "代码")
+        same(try? await c.isApproved(k), false, "还没批准")
+        same(await trap { try await c.enter(k) }, "not found", "没批准的换不了")
+        ok(!f.asks.contains { $0.headers["Authorization"]?.contains("Token=") == true }, "这几句都不带令牌")
+        let twin = try? await c.enter(approvedBy: c)
+        ok(twin?.userId == "u1" && twin?.name == "小明" && twin?.token == "t9" && twin?.policy?.downloads == false, "自己批准的另一次登录", twin as Any)
+        ok(f.asks.last { $0.line == "POST /QuickConnect/Authorize" }?.headers["Authorization"]?.contains("Token=") == true, "批准要带着自己的令牌")
+        same(try? await c.isApproved(k), true, "批准了")
+        old.value = true
+        same((try? await c.newCode())?.code, "123456", "老版本只认 GET")
+        on.value = false
+        same(try? await c.offersCode(), false, "没开")
+        same(await trap { try await c.newCode() }, "sign-in", "没开还要")
+        let none = Fake { _ in nil }
+        same(try? await client(.jellyfin, none).offersCode(), false, "老得没有这一样")
+        same(try? await client(.emby, none).offersCode(), false, "Emby 没有")
+        same(none.asks.count, 1, "Emby 不去问")
     }
 
     // MARK: 登录

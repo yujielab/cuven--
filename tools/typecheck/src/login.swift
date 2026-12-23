@@ -61,8 +61,53 @@ import FoundationNetworking
             same(await set("").filter { $0.contains("Authenticate") }.count, 1, "旧密码只试一次")
         }
         same([await connect("bad"), await connect("p2")], ["sign-in", "-"], "输错、输对")
+        if kind == .jellyfin { await codes(env, id, set, code, same) }
         print("login: \(T.pass) passed, \(T.fail) failed")
         exit(T.fail == 0 ? 0 : 1)
+    }
+
+    /// 使用代码登录（ExternalCode.swift）：没有存着的密码，凡是要用密码的地方都得有个说法
+    private static func codes(_ env: [String: String], _ id: String, _ set: (String) async -> [String], _ code: (() async throws -> Any) async -> String, _ same: (String, String, String) -> Void) async {
+        let store = ExternalStore.shared, kind = ExternalKind.jellyfin, who = env["WHO"]!, device = ExternalStore.device, tag = env["TAG"]!
+        func ok(_ c: Bool, _ n: String, _ x: Any? = nil) { T.ok(c, "\(tag)：\(n)", x) }
+        guard let a = try? await ExternalConnect.find(kind, address: env["LINE_A"]!, device: device), let b = try? await ExternalConnect.find(kind, address: env["LINE_B"]!, device: device),
+              await ExternalPairing.isOffered(a, device: device), let p = try? await ExternalPairing.begin(a, device: device) else { return ok(false, "要到一个代码") }
+        ok(p.code.count == 6 && p.code.allSatisfy(\.isNumber), "六位数字")
+        let job = Task { try await p.wait(every: 0.3) }
+        try? await Task.sleep(nanoseconds: 900_000_000)
+        _ = await set("approve=\(p.code)")
+        guard let d = try? await job.value else { return ok(false, "批准了就登录上") }
+        ok(d.server.id == id && d.server.username == who && d.secret.password == nil && d.secret.token != nil, "还是那台、有名字、没有密码", d.server)
+        store.add(d.server, secret: d.secret)
+        _ = await T.wait(20) { store.status[id] != .syncing }
+        same(await code { try await store.libraries(id) }, "-", "\(tag)：代码登录的能用")
+        // 没人批准的到时间就算了；取消了的停下
+        if let q = try? await ExternalPairing.begin(a, device: device) { let r = try? await q.wait(every: 0.2, life: 0.7); ok(r == nil, "没人批准") }
+        if let q = try? await ExternalPairing.begin(a, device: device) {
+            let j = Task { try await q.wait(every: 0.2) }
+            j.cancel()
+            same(await code { try await j.value as Any }, "cancelled", "\(tag)：关掉就不等了")
+        }
+        // 只换地址：不用再批准一次；没收进来的也不能把正在用的令牌登出
+        ok(store.keepsPassword(id), "换地址不用重新登录")
+        let moved = try? await store.signIn(b, username: who, password: "", editing: store.server(id)!)
+        ok(moved?.server.base == b.base && moved?.secret == store.secret(id), "令牌带到新地址上")
+        moved?.discard()
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        same(await code { try await store.libraries(id) }, "-", "\(tag)：没收进来，原来的照样能用")
+        // 分享给云端的那一次：由手上这个登录批准，两边都还能用
+        var cloud = EmbyClient(kind: kind, base: a.base, transport: ExternalHTTP(base: a.base, login: nil, trusted: nil), device: ExternalDevice(name: "Cuven Max Cloud", id: device.id + "-watch", version: "1"))
+        same(await code { let e = try await cloud.enter(approvedBy: store.client(store.server(id)!)); (cloud.userId, cloud.token) = (e.userId, e.token); return try await cloud.libraries() }, "-", "\(tag)：云端的那一次")
+        same(await code { try await store.libraries(id) }, "-", "\(tag)：手上的还在")
+        await cloud.signOut()
+        // 令牌作废了：问一句确定了就记下来，往后不再去碰
+        _ = await set("pass=p3"); _ = await set("")
+        same(await code { try await store.libraries(id) }, "sign-in", "\(tag)：令牌作废了")
+        let asks = await set("")
+        ok(asks.count <= 3 && !asks.contains { $0.contains("Authenticate") }, "不拿空密码去试", asks)
+        same(await code { try await store.libraries(id) }, "sign-in", "\(tag)：再来")
+        ok(await set("").isEmpty && !store.keepsPassword(id) && store.needsHand(id), "一个请求都不发，等人重新登录")
+        ok(store.message(.signIn, id) != ExternalError.signIn.message, "不说密码不正确")
     }
 
     static func run(_ env: [String: String]) async {
