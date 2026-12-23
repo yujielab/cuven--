@@ -295,26 +295,9 @@ extension ExternalStore {
             ExternalShelf.known(t.tmdb) == nil && !t.isClip && t.year != nil && book.wantsName(t.isMovie ? .movie : .tv, t.title, t.year, now: now)
         }
         guard !want.isEmpty || !bare.isEmpty else { return }
+        // 两样一起问：按片名认的慢，不让有编号的等它。等不及先出了卡的，认出来以后自己换
+        let named = Task { await recognize(bare, lang, now) }
         let job = Task {
-            if !bare.isEmpty {
-                let asked = Dictionary(bare.map { (ExternalBook.query($0.isMovie ? .movie : .tv, $0.title, $0.year), $0) }) { a, _ in a }
-                if let got = try? await APIClient.shared.metaBatch(Array(asked.keys), lang: lang), uid == user {
-                    var fresh = Set<String>()
-                    for (q, t) in asked {
-                        guard let answer = got[q] else { continue }
-                        let k = t.isMovie ? ExternalBook.Kind.movie : .tv, hit = answer.flatMap { m in (m.type == "tv") == (k == .tv) && (m.id ?? 0) > 0 ? m : nil }
-                        book.name(k, t.title, t.year, is: hit?.id, now: now)
-                        guard let hit, let id = hit.id else { continue }
-                        book.put(hit, k, id)
-                        book.note([ExternalBook.key(k, id)], now: now)
-                        fresh.insert(ExternalBook.key(k, id))
-                        queue(k, id, front: false)
-                    }
-                    // 等不及先出了卡的那几张，跟着换；字标接着问
-                    renew(fresh)
-                    logos()
-                }
-            }
             for chunk in Self.chunks(want, 80) {
                 let got = try await APIClient.shared.metaByID(chunk.map { (type: $0.kind.rawValue, id: $0.id) }, logo: false, lang: lang)
                 guard got.byId, uid == user else { return }
@@ -323,8 +306,27 @@ extension ExternalStore {
                     if let m = answer { book.put(m, k.kind, k.id) } else { book.miss(k.kind, k.id, now: now) }
                 }
             }
+            await named.value
         }
         _ = try? await Self.first(job, within: 1.2)
+    }
+
+    private func recognize(_ titles: [ExternalTitle], _ lang: String?, _ now: Double) async {
+        let uid = user, asked = Dictionary(titles.map { (ExternalBook.query($0.isMovie ? .movie : .tv, $0.title, $0.year), $0) }) { a, _ in a }
+        guard !asked.isEmpty, let got = try? await APIClient.shared.metaBatch(Array(asked.keys), lang: lang), uid == user else { return }
+        var fresh = Set<String>()
+        for (q, t) in asked {
+            guard let answer = got[q] else { continue }              // 这次没问成
+            let k = t.isMovie ? ExternalBook.Kind.movie : .tv, hit = answer.flatMap { m in (m.type == "tv") == (k == .tv) && (m.id ?? 0) > 0 ? m : nil }
+            book.name(k, t.title, t.year, is: hit?.id, now: now)
+            guard let hit, let id = hit.id else { continue }
+            book.put(hit, k, id)
+            book.note([ExternalBook.key(k, id)], now: now)
+            fresh.insert(ExternalBook.key(k, id))
+            queue(k, id, front: false)
+        }
+        renew(fresh)
+        logos()
     }
 
     // MARK: 卡上的字标
