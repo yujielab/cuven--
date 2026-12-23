@@ -45,12 +45,14 @@ struct ExternalDoc: Codable, Equatable, Sendable {
     /// 同意、关掉各是什么时候：后来的那一次算数
     var consent: Int64?
     var withdrawn: Int64?
+    /// 同意的是哪一版说明。老版本的 App 不写这一项，重写时也会弄丢它：没有就当第 1 版
+    var terms: Int?
     var entries: [CloudExternalEntry] = []
     var removed: [String: Int64] = [:]
     var items: [CloudWatchItem] = []
     var dropped: [String: Int64] = [:]
 
-    init(consent: Int64? = nil, withdrawn: Int64? = nil) { self.consent = consent; self.withdrawn = withdrawn }
+    init(consent: Int64? = nil, withdrawn: Int64? = nil, terms: Int? = nil) { self.consent = consent; self.withdrawn = withdrawn; self.terms = terms }
 
     /// 少了哪一项当空的；有却看不懂的抛出去（不能当空的，不然会把云端那份冲掉）
     init(from decoder: Decoder) throws {
@@ -58,6 +60,7 @@ struct ExternalDoc: Codable, Equatable, Sendable {
         version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
         consent = try c.decodeIfPresent(Int64.self, forKey: .consent)
         withdrawn = try c.decodeIfPresent(Int64.self, forKey: .withdrawn)
+        terms = try c.decodeIfPresent(Int.self, forKey: .terms)
         // 新版本写的：别的都可能变了样，只认同意和关掉
         guard version <= Self.current else { return }
         entries = try c.decodeIfPresent([CloudExternalEntry].self, forKey: .entries) ?? []
@@ -76,6 +79,8 @@ struct ExternalDoc: Codable, Equatable, Sendable {
             out.consent = nil
             return out
         }
+        // 还作数的那几次里同意过的最新一版：老版本的 App 写回来的没有这一项，不能把它弄丢
+        out.terms = [a, b].filter { agreed($0.consent, out.withdrawn) }.compactMap(\.terms).max()
         var tombs = a.removed.merging(b.removed) { max($0, $1) }, byPath: [String: CloudExternalEntry] = [:]
         for e in a.entries + b.entries where byPath[e.path].map({ e.isNewer(than: $0) }) ?? true { byPath[e.path] = e }
         var live = byPath.values.filter { $0.updated > tombs[$0.path] ?? Int64.min }

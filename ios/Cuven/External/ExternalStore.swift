@@ -156,6 +156,7 @@ final class ExternalStore {
         for l in links.values { l.shutdown() }
         loading?.cancel()
         asking?.cancel()
+        ExternalPages.shared.close()
         jobs = [:]; logins = [:]; links = [:]; loading = nil; asking = nil; askAgain = false
         servers = []; status = [:]; catalogs = [:]; synced = [:]; seasons = [:]; files = [:]
         barred = [:]; refusals = [:]; rerouting = [:]; rerouted = [:]
@@ -170,6 +171,8 @@ final class ExternalStore {
         user = uid
         Self.owner = uid
         if let d = UserDefaults.standard.data(forKey: Self.listKey(uid)), let l = try? JSONDecoder().decode([ExternalServer].self, from: d) { servers = l }
+        let mine = servers.map(\.id)
+        Task.detached(priority: .utility) { ExternalPages.sweep(keeping: mine) }
         // 上次就知道密码不对了：等人来改
         for s in servers where s.kind.isMediaServer && secret(s.id).stale == true { status[s.id] = .failed(.signIn) }
         trustImages()
@@ -284,6 +287,8 @@ final class ExternalStore {
         status[id] = nil
         barred[id] = nil
         refusals[id] = nil
+        ExternalPages.shared.drop(id)
+        ExternalPool.shared.forget(id)
         ExternalVault.delete(user, id)
         DiskCache.remove(Self.catalogFile(id))
         save()
@@ -483,6 +488,7 @@ final class ExternalStore {
     /// 清掉缓存以后（设置 › 移除缓存）：存着的清单没了，手上的先用着，重取一遍存回去
     func cachesCleared() {
         ExternalGifts.shared.cachesCleared()
+        ExternalPages.shared.close(kept: false)
         guard ready, !servers.isEmpty else { return }
         synced = [:]
         looked = [:]
@@ -651,8 +657,9 @@ final class ExternalStore {
             dirty = false
             await shelve()
         }
-        // 先认片名：认出来的顺带就有资料
+        // 先认片名：认出来的顺带就有资料。云端说过是哪一部的不用认（ExternalPool）
         let now = Date().timeIntervalSince1970
+        for s in servers where s.kind.isMediaServer { if let c = catalogs[s.id] { join(s.id, c.movies.map { .movie($0) } + c.shows.map { .show($0) }) } }
         let names = wanted().names.filter { book.wantsName($0.kind, $0.title, $0.year, now: now) }
         for chunk in Self.chunks(names, 80) {
             let asked = Dictionary(chunk.map { (ExternalBook.query($0.kind, $0.title, $0.year), $0) }) { a, _ in a }

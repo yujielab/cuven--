@@ -42,6 +42,11 @@ extension ExternalStore {
         }
         rooms[s.id] = roots
         if s.loose == nil, s.kind == .emby, let one = news.movies.first?.key ?? news.shows.first?.key { await sound(s, one) }
+        // 藏起来的、没挑的：存着的那几排不要了（空的 = 整台，这一轮没问有哪几个库）
+        if !roots.isEmpty {
+            await ExternalPages.shared.open(s.id)
+            ExternalPages.shared.keep(libraries: roots, s.id)
+        }
         var c = catalogs[s.id] ?? ExternalCatalog()
         c.take(news, pins: self.pins(s.id), now: now)
         return c
@@ -68,8 +73,19 @@ extension ExternalStore {
         guard let s = server(id) else { throw ExternalError.notFound }
         pullStates(least: 10, only: id)
         do {
-            return try await media(s) { s.roots.isEmpty ? try await $0.libraries() : try await $0.resolve(s.roots) }
+            let l = try await media(s) { s.roots.isEmpty ? try await $0.libraries() : try await $0.resolve(s.roots) }
+            await ExternalPages.shared.open(id)
+            ExternalPages.shared.keep(libraries: l, id)
+            return l
         } catch { throw Self.plain(error) }
+    }
+
+    /// 上次列着哪几个：一点进来先画它，再去问。要人重新登录的没有
+    func shelved(_ id: String) async -> [ExternalRoot]? {
+        await waitReady()
+        guard let s = server(id), !needsHand(id) else { return nil }
+        await ExternalPages.shared.open(id)
+        return ExternalPages.shared.libraries(s)
     }
 
     private func put(_ list: [ExternalTitle], _ id: String) async {
@@ -258,9 +274,13 @@ extension ExternalStore {
 
     func host(_ id: String, _ titles: [ExternalTitle]) async -> [HomeEntry] { await cards(id, titles).map(\.entry) }
 
-    /// 拿到的一页换成卡片，先后不变。清单里已经有的用清单里的那一份（几个版本、进度都对得上）
-    func cards(_ id: String, _ titles: [ExternalTitle]) async -> [(title: ExternalTitle, entry: HomeEntry)] {
-        await facts(titles)
+    /// 拿到的一页换成卡片，先后不变。清单里已经有的用清单里的那一份（几个版本、进度都对得上）。
+    /// kept：存在本机的（ExternalPages），马上就画：资料不等，字标等露出来再问（showing）
+    func cards(_ id: String, _ titles: [ExternalTitle], kept: Bool = false) async -> [(title: ExternalTitle, entry: HomeEntry)] {
+        if !kept {
+            join(id, titles)
+            await facts(titles)
+        }
         guard let s = server(id), let model else { return [] }
         let mine = catalogs[id] ?? ExternalCatalog()
         var more = ExternalCatalog(), slots: [(title: ExternalTitle, slot: String)] = []
@@ -284,7 +304,7 @@ extension ExternalStore {
         }, now: Date().timeIntervalSince1970)
         let shelf = ExternalShelf.build([(server: s, catalog: more)], book: book, english: ContentLanguage.current != nil)
         model.host(shelf)
-        dress(more)
+        if !kept { dress(more) }
         let films = Dictionary(shelf.videos.map { ($0.path, $0) }) { a, _ in a }, shows = Dictionary(shelf.series.map { ($0.path, $0) }) { a, _ in a }
         var seen = Set<String>()
         return slots.compactMap { p -> (title: ExternalTitle, entry: HomeEntry)? in
@@ -299,7 +319,7 @@ extension ExternalStore {
     /// 服务器没写编号的（用户 2026-12-23「如果emby不提供改用Cuven Max Cloud提供」「仅补封面和海报logo」）：同意过 Cuven Max Cloud 的，
     /// 拿片名和年份去认是哪一部，只用它的画面和字标（ExternalShelf.art），片名、简介还是服务器自己的
     private func facts(_ titles: [ExternalTitle]) async {
-        let lang = ContentLanguage.current, now = Date().timeIntervalSince1970, uid = user
+        let lang = ContentLanguage.current, now = Date().timeIntervalSince1970
         let want = titles.compactMap { t in ExternalShelf.known(t.tmdb).map { (kind: t.isMovie ? ExternalBook.Kind.movie : .tv, id: $0) } }
             .filter { book.wants($0.kind, $0.id, english: lang != nil, now: now) }
         let bare = !ExternalCloud.shared.agreed ? [] : titles.filter { t in
@@ -308,18 +328,27 @@ extension ExternalStore {
         guard !want.isEmpty || !bare.isEmpty else { return }
         // 两样一起问：按片名认的慢，不让有编号的等它。等不及先出了卡的，认出来以后自己换
         let named = Task { await recognize(bare, lang, now) }
-        let job = Task {
-            for chunk in Self.chunks(want, 80) {
-                let got = try await APIClient.shared.metaByID(chunk.map { (type: $0.kind.rawValue, id: $0.id) }, logo: false, lang: lang)
-                guard got.byId, uid == user else { return }
-                for k in chunk {
-                    guard let answer = got.items[ExternalBook.key(k.kind, k.id)] else { continue }
-                    if let m = answer { book.put(m, k.kind, k.id) } else { book.miss(k.kind, k.id, now: now) }
-                }
-            }
+        let job = Task<Void, Error> {
+            await learn(want)
             await named.value
         }
         _ = try? await Self.first(job, within: 1.2)
+    }
+
+    /// 这几个编号的片名、海报（一次 80 部）：册子里已经有的不问。回问成了没有
+    @discardableResult
+    func learn(_ ids: [(kind: ExternalBook.Kind, id: Int)]) async -> Bool {
+        let lang = ContentLanguage.current, now = Date().timeIntervalSince1970, uid = user
+        for chunk in Self.chunks(ids.filter { book.wants($0.kind, $0.id, english: lang != nil, now: now) }, 80) {
+            guard let got = try? await APIClient.shared.metaByID(chunk.map { (type: $0.kind.rawValue, id: $0.id) }, logo: false, lang: lang), got.byId, uid == user else { return false }
+            for k in chunk {
+                guard let answer = got.items[ExternalBook.key(k.kind, k.id)] else { continue }
+                if let m = answer { book.put(m, k.kind, k.id) } else { book.miss(k.kind, k.id, now: now) }
+            }
+            // 还不在清单里：不记下来的话，收拾册子时又扔了
+            book.note(chunk.map { ExternalBook.key($0.kind, $0.id) }, now: now)
+        }
+        return true
     }
 
     private func recognize(_ titles: [ExternalTitle], _ lang: String?, _ now: Double) async {
@@ -478,7 +507,8 @@ extension ExternalWanted {
 
 // MARK: - 一页页往下翻
 
-/// 媒体服务器上的一串：翻到哪儿取到哪儿。一个库一个（服务器的页面），或者每台一起（片库的年份页、类型页接着往下翻）
+/// 媒体服务器上的一串：翻到哪儿取到哪儿。一个库一个（服务器的页面），或者每台一起（片库的年份页、类型页接着往下翻）。
+/// 没筛过的「最新加入」先画上次看到的（ExternalPages），同时去问头一页：一样的不动，不一样的换掉，问不到的就用着
 @MainActor
 @Observable
 final class ServerFeed {
@@ -501,20 +531,39 @@ final class ServerFeed {
     private(set) var done = false
     /// 取过几页（占位卡的编号跟着它：取回来的全被滤掉时，占位卡换了编号再出现一次，接着取）
     private(set) var turn = 0
+    /// 画着的是上次看到的，服务器那边还没对过：下次露出来再问
+    private(set) var isOld = false
     @ObservationIgnored private var sources: [Source]?
     @ObservationIgnored private var seen = Set<String>()
+    /// 存着的那一串后面，自己接着翻来的
+    @ObservationIgnored private var later: [(title: ExternalTitle, entry: HomeEntry)] = []
+    /// 服务器自己的头一页来过了
+    @ObservationIgnored private var checked = false
 
     init(_ s: Scope, size: Int = 60) { scope = s; self.size = size }
 
     private var store: ExternalStore { .shared }
+    private var pages: ExternalPages { .shared }
     var isEmpty: Bool { entries.isEmpty && sets.isEmpty }
+
+    /// 存着上次样子的那种：一个库、最新加入、什么都没筛
+    private var place: (server: String, root: ExternalRoot)? {
+        guard case .library(let id, let root?, .added, let filter) = scope, filter.isEmpty, ExternalPages.keeps(root) else { return nil }
+        return (id, root)
+    }
+    /// 只要一排的不往下翻：存着的再多也只画这么几部
+    private var most: Int { size < EmbyClient.pageSize ? size : .max }
+
+    /// 还要不要取第一页：一部都没有，或者画着的是上次的
+    var isWaiting: Bool { isEmpty || isOld }
 
     /// 接着取一页。正在取、取完了的不动
     func more() async {
-        guard !loading, !done else { return }
+        guard !loading, !done || isOld else { return }
         loading = true
         failed = nil
         defer { loading = false }
+        if let place, !checked, isEmpty { await recall(place) }
         do {
             var list: [Source]
             if let sources { list = sources } else { list = try await start() }
@@ -524,6 +573,7 @@ final class ServerFeed {
                 case .success(let p):
                     got += await store.cards(list[i].server, p.titles)
                     more += p.sets
+                    if let place { pages.take(p, at: list[i].at, place.server, place.root) }
                     list[i].at = p.next ?? list[i].at
                     list[i].done = p.next == nil
                 case .failure(let e):
@@ -533,16 +583,66 @@ final class ServerFeed {
             }
             // 页面走了，这一页没取完：下次还从这儿取
             guard !Task.isCancelled else { return }
+            if let place, !checked {
+                // 问不到：画着的留着，不说。再露出来时再问
+                if wrong != nil, !isEmpty { return rest() }
+                if wrong == nil, let row = pages.row(place.server, place.root) {
+                    (checked, isOld) = (true, false)
+                    await draw(place)
+                    if most == .max {
+                        // 后面存着的都画上了：接着从那儿往下取。存着的这几天里服务器上拿掉过几部的，往回多取几部，出过的不再出
+                        if row.count > got.count { list[0].at = max(list[0].at, (row.next ?? 0) - 20) }
+                        list[0].done = row.next == nil
+                    }
+                    got = []
+                }
+            } else if place != nil { later += got }
             sources = list
             if case .everywhere = scope { got = got.sorted { Self.added($0.entry) > Self.added($1.entry) } }
-            entries += got.filter { fresh($0.title, $0.entry) }.map(\.entry)
-            sets += more.filter { seen.insert("set:" + $0.id).inserted }
+            let new = got.filter { fresh($0.title, $0.entry) }.map(\.entry), groups = more.filter { seen.insert("set:" + $0.id).inserted }
+            // 没有多出来的不写：写了界面就重算一遍
+            if !new.isEmpty { entries += new }
+            if !groups.isEmpty { sets += groups }
             turn += 1
             done = list.allSatisfy(\.done)
             if let wrong, list.count == 1 || isEmpty && done { failed = wrong; done = list.count > 1 }
         } catch {
             failed = ExternalStore.plain(error)
         }
+    }
+
+    /// 上次看到的先画上。从云端拉来的只有编号，片名问到一批画一批
+    private func recall(_ p: (server: String, root: ExternalRoot)) async {
+        await pages.open(p.server)
+        guard let row = pages.row(p.server, p.root) else { return }
+        await draw(p)
+        isOld = !isEmpty
+        let lack = store.kept(row, on: p.server, most: most).lack
+        guard !lack.isEmpty else { return }
+        Task {
+            for some in ExternalStore.chunks(lack, 80) {
+                guard await store.learn(some) else { return }
+                await draw(p)
+                guard !checked, !isEmpty else { continue }
+                isOld = true
+                // 服务器那边已经说了连不上
+                if failed != nil { rest() }
+            }
+        }
+    }
+
+    /// 画着上次的，这会儿问不到服务器：不再往下取
+    private func rest() {
+        (failed, done) = (nil, true)
+    }
+
+    /// 存着的那一串画成卡片，和手上的一样就不动
+    private func draw(_ p: (server: String, root: ExternalRoot)) async {
+        guard let row = pages.row(p.server, p.root) else { return }
+        let now = await store.cards(p.server, store.kept(row, on: p.server, most: most).titles, kept: true)
+        seen = []
+        let all = (now + later).filter { fresh($0.title, $0.entry) }.map(\.entry)
+        if all != entries { entries = all }
     }
 
     /// 出过卡的不再出。同一部放在两个文件夹里的，Emby 4.7、4.8 上是两个条目：编号一样的也算出过，点开时几份会并在一起

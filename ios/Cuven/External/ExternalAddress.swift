@@ -49,6 +49,9 @@ enum ExternalAddress {
     /// 地址里夹着的「用户名:密码@」。只写了用户名的，密码是空的
     static func credentials(_ raw: String) -> (username: String, password: String)? { split(raw)?.login }
 
+    /// 写明了的协议（没写是 nil）和主机名
+    static func parts(_ raw: String) -> (scheme: String?, host: String)? { split(raw).map { ($0.scheme, $0.host) } }
+
     /// 走 http 去外网的主机：密码会明文经过沿途的网络。家里的、Tailscale 这类虚拟内网的不算
     static func isPlainPublic(_ base: String) -> Bool {
         guard let p = split(base) else { return true }          // 拆不开的当外网的
