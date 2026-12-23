@@ -51,7 +51,7 @@ export default ({ code, cut, ok, swift }) => {
     Prompt.answer = true; same(store.asks, 0, "没同意：不拿片名去补封面")
     same(await ExternalCloud.shared.consent(), true, "同意"); await settle(); same(store.asks, 1, "同意了：服务器没写编号的那些，封面和字标这就去补")
     same(await ExternalCloud.shared.consent(), true, "同意过了"); same(Prompt.asked, 3, "不再问")
-    same(Net.vault["u1"]?.servers.keys.sorted(), [emby.id, dav.id], "现有的服务器都交了")
+    same(Net.vault["u1"]?.servers.keys.sorted(), [emby.id, dav.id], "现有的服务器都交了"); same(Net.vault["u1"]?.terms, 2, "同意的是第 2 版说明"); same(Net.doc("external")?.terms, 2, "账户数据里也写着")
     let kept = Net.vault["u1"]!.servers[emby.id]!
     ok(kept["password"] as? String == "hunter2" && kept["token"] as? String == "tok-a" && kept["lan"] as? Bool == false, "地址、凭证、挑过的库")
     ok(Net.vault["u1"]!.servers[dav.id]!["lan"] as? Bool == true, "家里的那台：云端不去查")
@@ -245,7 +245,7 @@ export default ({ code, cut, ok, swift }) => {
     let k = "k\\(hour)"
     f.use(); await ExternalCloud.shared.withdraw(); await settle(); await g.pull()
     Net.vault[k]!.withdrawn! -= 7
-    Net.data[k]!["external"] = (String(decoding: try! JSONEncoder().encode(ExternalDoc(consent: Net.vault[k]!.withdrawn! + 60_000, withdrawn: 5)), as: UTF8.self), "vz")
+    Net.data[k]!["external"] = (String(decoding: try! JSONEncoder().encode(ExternalDoc(consent: Net.vault[k]!.withdrawn! + 60_000, withdrawn: 5, terms: 2)), as: UTF8.self), "vz")
     await g.pull(); ok(ExternalCloud.shared.agreed && Net.vault[k]!.consent == nil && Net.doc("external", k)!.agreed, "点的那台还没说：先等着")
     Net.vault[k]!.consent = CloudClock.now; await g.pull(); ok(ExternalCloud.shared.state.told && Net.vault[k]!.servers.count == 2, "它说了：接着交")
     e.use()
@@ -278,6 +278,47 @@ export default ({ code, cut, ok, swift }) => {
     // 关掉：上面的分享都停了
     x.sign("u7"); await settle(); ok(ExternalCloud.shared.agreed, "另一台跟着是同意的"); share.withdrawals = 0
     w.use(); await ExternalCloud.shared.withdraw(); await settle(); same(share.withdrawals, 1, "关掉云端：分享跟着停"); await x.pull(); same(share.withdrawals, 2, "别的设备知道了：也停"); same(await ExternalCloud.shared.confirmed(), false, "关掉以后：不能交")
+
+    // ── 同意的是以前那一版说明：不算数，再问一次 ──
+    /// 装着老版本时同意过的：这台记着，账户里、保管处也记着
+    func before(_ p: Phone, _ u: String, at: Int64, _ servers: [ExternalServer]) {
+        p.use(); var st = ExternalCloud.State(); (st.consent, st.asked, st.told) = (at, true, true)
+        p.defaults.set(try! JSONEncoder().encode(st), forKey: "cuven.external.cloud." + u); p.store.servers = servers
+        var d = ExternalDoc(consent: at); d.entries = [CloudExternalEntry(film("ext:aaaaaaaa/e1", series: "ext:aaaaaaaa/tv/7/1"))]
+        Net.data[u] = ["external": (String(decoding: try! JSONEncoder().encode(d), as: UTF8.self), "v-old")]
+        Net.vault[u] = Net.Vault(consent: at, terms: 1)
+        for s in servers { ExternalVault.save(pass, u, s.id); Net.vault[u]!.servers[s.id] = ["kind": s.kind.rawValue, "name": s.name, "base": s.base, "username": "alice", "password": "hunter2", "updated": CloudClock.ms(s.added)] }
+        p.keys["external-cloud-" + u] = try! JSONEncoder().encode(Dictionary(uniqueKeysWithValues: servers.map { ($0.id, ExternalCloud.Mark(content: CloudServer($0, pass).mark, at: CloudClock.ms($0.added), sent: true)) }))
+    }
+    let past = CloudClock.now - 1_000_000, y = Phone("y"); before(y, "u8", at: past, [emby, dav]); let kept8 = Net.text("external", "u8")
+    Net.log = []; Prompt.asked = 0; Prompt.answer = false; y.sign("u8"); await settle()
+    ok(!ExternalCloud.shared.agreed && !ExternalCloud.shared.state.asked && !ExternalCloud.shared.state.declined, "以前那一版：当没同意过、没问过")
+    y.model.playback.set(film("ext:aaaaaaaa/e1", 4000, at: 9, series: "ext:aaaaaaaa/tv/7/1")); ExternalCloud.shared.filmsChanged(); ExternalCloud.shared.note(.open, emby.id, since: Date()); ExternalStore.shared.save(); await y.pull()
+    ok(!Net.log.contains { $0.path.hasPrefix("/v1/servers") } && !Net.log.contains { $0.method == "PUT" && $0.path.hasSuffix("external") }, "点头以前什么都不交")
+    ok(Net.text("external", "u8") == kept8 && Net.vault["u8"]!.servers.count == 2, "账户里、保管处原来的不动：老版本的 App 还在用")
+    await ExternalCloud.shared.offer(); same(Prompt.asked, 1, "打开那一页：再问一次"); await y.pull(); await ExternalCloud.shared.offer(); y.reopen("u8"); await settle(); await ExternalCloud.shared.offer()
+    same(Prompt.asked, 1, "说了「暂不」：不再自己弹"); ok(!ExternalCloud.shared.agreed && Net.vault["u8"]!.servers.count == 2, "没有交，也没有替 TA 删")
+    // 等着点头的这会儿移除了一台，后来点了同意：也告诉云端
+    ExternalStore.shared.remove(dav.id); await settle(); Prompt.answer = true; await ExternalCloud.shared.turnOn(); await settle()
+    ok(ExternalCloud.shared.agreed && Net.vault["u8"]!.terms == 2 && Net.doc("external", "u8")?.terms == 2, "点了同意：是第 2 版")
+    same(Net.vault["u8"]!.servers.keys.sorted(), [emby.id], "这中间移除的那台，云端也删了"); same(ExternalStore.shared.servers.map(\\.id), [emby.id], "没有又加回来")
+    same(Net.doc("external", "u8")?.entries.first?.position, 4000, "看到哪儿接着同步")
+    // 新设备：账户里写着第 2 版的不再问；老版本的 App 重写过那一份、丢了是哪一版：同意过的这台不受影响，补回去
+    let z = Phone("z"); z.sign("u8"); await settle(); ok(ExternalCloud.shared.agreed, "别的设备跟着是同意的"); same(Prompt.asked, 2, "不再问"); same(ExternalPool.shared.filled.last, emby.id, "恢复的那台：影片列表也拿一份")
+    var olds = Net.doc("external", "u8")!; olds.terms = nil; Net.data["u8"]!["external"] = (String(decoding: try! JSONEncoder().encode(olds), as: UTF8.self), "v-o1")
+    await z.pull(); ok(ExternalCloud.shared.agreed, "老版本写过：还是同意的"); same(Net.doc("external", "u8")?.terms, 2, "补回去了"); z.reopen("u8"); await settle(); ok(ExternalCloud.shared.agreed, "重开也是")
+    // 老版本上关掉、又打开：那次同意的是以前那一版，这台再问
+    let stops = ExternalPool.shared.stops, off = CloudClock.now + 5
+    Net.vault["u8"] = Net.Vault(consent: off + 10, terms: 1); Net.data["u8"]!["external"] = (String(decoding: try! JSONEncoder().encode(ExternalDoc(consent: off + 10, withdrawn: off)), as: UTF8.self), "v-o2")
+    await z.pull(); ok(!ExternalCloud.shared.agreed && !ExternalCloud.shared.state.declined && ExternalPool.shared.stops > stops, "关掉过又在老版本上打开的：不算，停下来")
+    Prompt.asked = 0; await ExternalCloud.shared.offer(); await settle(); same(Prompt.asked, 1, "再问一次"); ok(ExternalCloud.shared.agreed && Net.doc("external", "u8")!.consent! > off && Net.vault["u8"]!.terms == 2, "点了就是")
+    // 只有以前那一版的，也关得掉
+    let q = Phone("q"); before(q, "u9", at: past, [emby]); q.sign("u9"); await settle(); await ExternalCloud.shared.withdraw(); await settle()
+    ok(Net.vault["u9"]!.servers.isEmpty && Net.vault["u9"]!.consent == nil && Net.doc("external", "u9")!.withdrawn != nil, "没点头也删得掉以前交的")
+    // 房间服务还没换新的：照它认得的说，别的照常能用
+    let r8 = Phone("r"); Net.old = true; r8.sign("u10"); await settle(); ExternalStore.shared.add(emby, secret: pass); await ExternalCloud.shared.turnOn(); await settle()
+    ok(Net.vault["u10"]?.terms == 1 && Net.vault["u10"]?.servers.count == 1 && ExternalCloud.shared.holds(emby.id), "后台是老的：服务器照样交得上去"); Net.old = false
+    same(await ExternalCloud.shared.confirmed(again: true), true, "换了新的，再说一次"); same(Net.vault["u10"]?.terms, 2, "这回是第 2 版")
   `, `
 struct WatchEntry: Equatable { var path: String, name: String, title: String, subtitle: String? = nil, artwork: String? = nil, position: Double, duration: Double, updated: Date, seriesPath: String? = nil, episode: Int? = nil, queued: Bool? = nil, hidden: Bool? = nil
     var fraction: Double { duration > 0 ? position / duration : 0 } }
@@ -350,6 +391,16 @@ struct EmbyClient {
     func remove(_ id: String) { servers.removeAll { $0.id == id }; save() }
     static func plain(_ e: Error) -> ExternalError { e as? ExternalError ?? .unreachable }
 }
+/// 影片列表那一份（tests/browse.mjs 里走）：这里只看叫没叫它
+@MainActor final class ExternalPool {
+    static let shared = ExternalPool()
+    var stops = 0, starts = 0, filled: [String] = []
+    func stop() { stops += 1 }
+    func agreed() { starts += 1 }
+    func fill(_ id: String) { filled.append(id) }
+    func handed(_ id: String) {}
+    func flush() async {}
+}
 /// 分享出去的、朋友分享来的：这里只看叫没叫它们
 @MainActor final class ExternalGifts { static let shared = ExternalGifts(); var asked = 0; func refresh(force: Bool = false) { asked += 1 } }
 @MainActor final class ExternalShare {
@@ -389,8 +440,10 @@ ${cut(nt, 'static func arrived(')}
 /// 两头的后端
 @MainActor enum Net {
     struct Call { var user: String, method: String, path: String, body: String }
-    struct Vault { var consent: Int64?, withdrawn: Int64?, servers: [String: [String: Any]] = [:], removed: [String: Int64] = [:], extra: [String: [String: Any]] = [:] }
+    struct Vault { var consent: Int64?, withdrawn: Int64?, terms: Int?, servers: [String: [String: Any]] = [:], removed: [String: Int64] = [:], extra: [String: [String: Any]] = [:] }
     static var log: [Call] = [], vault: [String: Vault] = [:], data: [String: [String: (String, String)]] = [:], down = false, missing = false, slow = false, flying = 0, serial = 0
+    /// 房间服务还没换成新的那一版：只认第 1 版的同意
+    static var old = false
     static var before: (() -> Void)?
     /// 云端的钟比设备快多少（设备的钟快一小时 = -3600_000）
     static var skew: Int64 = 0
@@ -409,10 +462,11 @@ ${cut(nt, 'static func arrived(')}
         if bare == "/v1/servers" {
             switch method {
             case "PUT":
-                let c = o["consent"] as! [String: Any], at = (c["at"] as! NSNumber).int64Value
+                let c = o["consent"] as! [String: Any], at = (c["at"] as! NSNumber).int64Value, terms = c["version"] as? Int ?? 0
+                if terms != 1, terms != 2 || old { return no(400, "bad_consent") }
                 // 关掉过的：要说得出最后一次是什么时候关的
                 if v.consent == nil, let w = v.withdrawn, (c["withdrawn"] as? NSNumber)?.int64Value != w { return no(409, "withdrawn") }
-                v.consent = max(min(at, now), (v.withdrawn ?? 0) + 1, v.consent ?? 0); v.withdrawn = nil
+                v.consent = max(min(at, now), (v.withdrawn ?? 0) + 1, v.consent ?? 0); v.withdrawn = nil; v.terms = terms
                 return (200, json(["ok": true]))
             case "DELETE":
                 if v.consent != nil || v.withdrawn == nil { v = Vault(withdrawn: max(now, (v.consent ?? 0) + 1)) }
@@ -424,7 +478,7 @@ ${cut(nt, 'static func arrived(')}
                     r["token"] = nil; r["id"] = id
                     return r.merging(v.extra[id] ?? [:]) { _, b in b }
                 }
-                return (200, json(["consent": v.consent.map { ["version": 1, "at": $0] as Any } ?? NSNull(), "withdrawn": v.withdrawn.map { $0 as Any } ?? NSNull(), "servers": l, "removed": v.removed]))
+                return (200, json(["consent": v.consent.map { ["version": v.terms ?? 1, "at": $0] as Any } ?? NSNull(), "withdrawn": v.withdrawn.map { $0 as Any } ?? NSNull(), "servers": l, "removed": v.removed]))
             }
         }
         guard v.consent != nil else { return no(403, "consent_required") }
