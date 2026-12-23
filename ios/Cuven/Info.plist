@@ -30,7 +30,7 @@
 	<key>NSFaceIDUsageDescription</key>
 	<string>使用面容 ID 快速、安全地登录你的账户。</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>用于连接你在家里或本地网络中的 WebDAV、Emby 和 Jellyfin 服务器。</string>
+	<string>用于连接你在家里或本地网络中的 WebDAV、Emby、Jellyfin 和 Plex 服务器。</string>
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
 	<key>CFBundleDevelopmentRegion</key>

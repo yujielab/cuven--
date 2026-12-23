@@ -40,6 +40,9 @@ extension ExternalStore {
         return r
     }
 
+    /// 人在「线路」里挑的那条：换网络以前不自己换回去
+    func hold(plex id: String) { Self.chosen[id] = (.distantFuture, net) }
+
     /// 现在这条不通：先问存着的那几条，都不通再问账户现在是哪几个地址。同时来的等同一次；一分钟最多一轮
     func replex(_ s: ExternalServer) async -> ExternalServer? {
         guard let machine = s.serverId, Date().timeIntervalSince(rerouted[s.id] ?? .distantPast) > 60 else { return nil }

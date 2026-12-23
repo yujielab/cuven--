@@ -1,4 +1,4 @@
 /* 系统弹出的权限说明（英文）。界面上别的英文不在这里，在 Shared/L10n/L10n.en.json（见 Shared/L10n.swift） */
 "NSCameraUsageDescription" = "Used to scan the sign-in pattern shown on another device so it can sign in to your account, and to track your head position in Cuven Optical Immersion. Images are never saved or uploaded.";
 "NSFaceIDUsageDescription" = "Use Face ID to sign in to your account quickly and securely.";
-"NSLocalNetworkUsageDescription" = "Used to connect to the WebDAV, Emby, and Jellyfin servers on your local network.";
+"NSLocalNetworkUsageDescription" = "Used to connect to the WebDAV, Emby, Jellyfin, and Plex servers on your local network.";

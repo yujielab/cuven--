@@ -431,7 +431,11 @@ final class ExternalStore {
         guard let user, let password = secret(s.id).password else { throw ExternalError.signIn }
         let job = Task {
             let r: (userId: String, token: String, policy: ExternalPolicy?)
-            do { r = try await ExternalCloud.shared.noting(.login, s.id) { try await c.signIn(username: s.username, password: password) } } catch let e as ExternalError {
+            do {
+                r = try await ExternalCloud.shared.noting(.login, s.id) { try await c.signIn(username: s.username, password: password) }
+                // 账户给的还是服务器刚说不认的那一个：再要也一样，歇一会儿
+                if s.kind == .plex, r.token == old { throw ExternalError.denied }
+            } catch let e as ExternalError {
                 if !Task.isCancelled, self.user == user, secret(s.id).password == password { rejected(s.id, e) }
                 throw e
             }

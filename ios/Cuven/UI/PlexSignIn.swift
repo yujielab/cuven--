@@ -9,6 +9,7 @@ import UIKit
 @MainActor
 private final class PlexWeb: NSObject, ASWebAuthenticationPresentationContextProviding {
     private var session: ASWebAuthenticationSession?
+    var isOpen: Bool { session != nil }
 
     func open(_ url: URL, closed: @escaping @MainActor () -> Void) -> Bool {
         // Plex 的那一页不跳回 App（轮着问登录好了没有）：这个名字只是系统要填
@@ -47,6 +48,8 @@ struct PlexSignInSheet: View {
     @State private var reached: [String: Reach] = [:]
     @State private var picked = Set<String>()
     @State private var done = false
+    /// 系统的提示盖上来过几次（ExternalServerSheet.patiently 也这么看）
+    @State private var interruptions = 0
 
     var body: some View {
         ProfileSheetFrame(title: editing == nil ? L("添加 \(ExternalKind.plex.title)") : L("登录信息")) {
@@ -58,7 +61,10 @@ struct PlexSignInSheet: View {
             }
         }
         .modifier(ExternalPrivate())
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in interruptions += 1 }
         .onDisappear {
+            // 横着拿的 iPhone 上那张网页铺满全屏，这一页也会收到「不见了」：不是关掉了
+            guard !web.isOpen else { return }
             work?.cancel()
             web.close()
             // 登录了又不加：没有别的 Plex 服务器在用的，让它作废
@@ -152,7 +158,7 @@ struct PlexSignInSheet: View {
             status = .error(L("此账户无法访问这台服务器。"))
             return Haptics.error()
         }
-        guard let line = await PlexServer.reach(s.lines, machine: s.id) else { throw ExternalError.unreachable }
+        guard let line = await reach(s) else { throw ExternalError.unreachable }
         guard !Task.isCancelled else { return }
         finish([s.draft(line, account: token, user: user, device: ExternalStore.device)])
     }
@@ -178,12 +184,14 @@ struct PlexSignInSheet: View {
         let on = picked.contains(s.id)
         return Button {
             Haptics.selection()
+            // 连不上的：点一下再看一次
+            guard line(s) != nil else { Task { await one(s) }; return }
             if on { picked.remove(s.id) } else { picked.insert(s.id) }
         } label: {
             AccountRow(icon: ExternalKind.plex.symbol, title: s.name, subtitle: subtitle(s), subtitleLines: 1) { mark(s, on) }
         }
         .buttonStyle(AccountRowPress())
-        .disabled(line(s) == nil)
+        .disabled(isTesting(s))
         .accessibilityAddTraits(on ? .isSelected : [])
     }
 
@@ -195,7 +203,11 @@ struct PlexSignInSheet: View {
                 .foregroundStyle(on ? Color.white : DSInk.tertiary)
                 .contentTransition(.symbolEffect(.replace))
                 .accessibilityHidden(true)
-        case .down: EmptyView()
+        case .down:
+            Image(systemName: "arrow.clockwise")
+                .font(.body)
+                .foregroundStyle(DSInk.tertiary)
+                .accessibilityLabel(L("重试"))
         default: ProgressView().controlSize(.small)
         }
     }
@@ -207,6 +219,7 @@ struct PlexSignInSheet: View {
     }
 
     private func line(_ s: PlexServer) -> ExternalLine? { if case .up(let l) = reached[s.id] { return l } else { return nil } }
+    private func isTesting(_ s: PlexServer) -> Bool { if case .testing? = reached[s.id] { return true } else { return reached[s.id] == nil } }
 
     /// 各台各看一眼通不通，通了的里面自己的先挑上
     private func test(_ all: [PlexServer]) async {
@@ -217,10 +230,23 @@ struct PlexSignInSheet: View {
     }
 
     private func one(_ s: PlexServer) async {
-        let l = await PlexServer.reach(s.lines, machine: s.id)
+        reached[s.id] = .testing
+        let l = await reach(s)
         guard !Task.isCancelled else { return }
         reached[s.id] = l.map { .up($0) } ?? .down
         if l != nil, s.isOwned { picked.insert(s.id) }
+    }
+
+    /// 头一次连家里的服务器，系统会问「要不要允许访问本地网络」：人还没点，家里那几条已经当成不通了。等那个提示收起来再看一次
+    private func reach(_ s: PlexServer) async -> ExternalLine? {
+        let before = interruptions, l = await PlexServer.reach(s.lines, machine: s.id)
+        if let l, PlexServer.isHome(l.base) { return l }
+        guard s.lines.contains(where: { PlexServer.isHome($0.base) }) else { return l }
+        // 提示要过一会儿才弹出来
+        try? await Task.sleep(nanoseconds: 800_000_000)
+        guard !Task.isCancelled, interruptions != before || UIApplication.shared.applicationState != .active else { return l }
+        while UIApplication.shared.applicationState != .active, !Task.isCancelled { try? await Task.sleep(nanoseconds: 300_000_000) }
+        return await PlexServer.reach(s.lines, machine: s.id) ?? l
     }
 
     private func add() {

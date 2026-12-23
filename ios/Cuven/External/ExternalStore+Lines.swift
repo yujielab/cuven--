@@ -171,6 +171,7 @@ extension ExternalStore {
     func use(line base: String, on id: String) {
         guard let s = server(id), s.base != base, let l = s.routes.first(where: { $0.base == base }) else { return }
         rerouted[id] = nil
+        if s.kind == .plex { hold(plex: id) }
         adopt(id, l)
         if !needsHand(id) { refresh(id) }
     }

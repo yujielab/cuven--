@@ -288,6 +288,16 @@ import FoundationNetworking
         T.ok(await picture(c.movies.first?.images?.poster).0.hasPrefix("/library/"), "取图的也换了")
         same(await code { try await store.open(path, name: "x.mkv") }, "-", "照样放")
 
+        // 服务器不认，账户给的又还是那一个：歇着，不每次都去问
+        await set("sour=1&x=")
+        same(await code { try await store.libraries(id) }, "sign-in denied", "账户给的还是那个令牌")
+        same(await code { try await store.libraries(id) }, "sign-in denied", "歇着")
+        same(await set("").filter { $0.hasPrefix("tv ") }.count, 1, "也只问一次")
+        await set("sour=")
+        store.add(store.server(id)!, secret: store.secret(id))
+        await settled()
+        same(await code { try await store.libraries(id) }, "-", "重新登录以后照常")
+
         // ── 正在启动 ──
         await set("starting=1&x=")
         let began = Date()

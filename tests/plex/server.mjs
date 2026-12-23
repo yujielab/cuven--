@@ -66,7 +66,7 @@ export function plexServer(L, S, account) {
     if (S.starting) return end(503, { Response: { code: 503, title: 'Maintenance', state: 'genericStartup' } }, { 'Retry-After': '1' });
     if (p === '/identity') return end(200, { MediaContainer: { size: 0, claimed: true, machineIdentifier: S.machine, version: '1.43.6.1' } });
     if (!h[CLIENT] || h['x-plex-product'] !== 'Cuven Max' || h['x-plex-platform'] !== 'iOS') return end(400);
-    if (h[TOKEN] !== S.token) return end(401);
+    if (h[TOKEN] !== S.token || S.sour) return end(401);
     for (const k of a.keys()) if (!known.has(k)) odd.push(`${p} ${k}`);
 
     // 文件
