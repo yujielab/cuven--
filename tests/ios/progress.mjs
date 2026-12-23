@@ -322,6 +322,7 @@ ${player}
     same(c.wrote, n + 2, "片单照旧：连着改只写一次")
   `, `
 enum DemoData { static let enabled = false }
+@MainActor final class CloudNudge { static let shared = CloudNudge(); func tell(_ what: String) {}; func settled() {} }
 @MainActor final class Sync {
     enum Name { case watchlist, progress, external }
     var user: String? = "u", dirty: Set<Name> = [], edits: [Name: Int] = [:], timers: [Name: Task<Void, Never>] = [:], wrote = 0

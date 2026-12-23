@@ -112,6 +112,12 @@ function inbox(env, uid) {
   return env.INBOX.get(env.INBOX.idFromName('inbox:' + uid));
 }
 
+/** 哪台设备（App 自己编的号）。写得不对的当没说 */
+const deviceID = v => (is(/^[A-Za-z0-9-]{8,64}$/, v) ? v : '');
+
+/** 这个账户的别的设备去看一眼：什么变了（NUDGE_RE 那几样）。说不成就算了，它们回到前台时自己会看 */
+const nudge = (env, uid, what, dev = '') => within(inbox(env, uid).fetch('https://inbox/nudge', { method: 'POST', body: JSON.stringify({ what, dev }) }), SAY_TIMEOUT).catch(() => {});
+
 const inviteURL = (code, link) => `https://watch.cuven.us/w/${code}${link ? '?key=' + link : ''}`;
 const shareURL = (key, code) => `https://watch.cuven.us/s?key=${key}${code ? '&w=' + code : ''}`;
 
@@ -546,7 +552,8 @@ export default {
       if (url.pathname === '/v1/inbox/ws') {
         if ((request.headers.get('Upgrade') || '').toLowerCase() !== 'websocket') throw new HttpError(426, 'upgrade_required', '需要 WebSocket');
         const user = await whoami(env, request);
-        return await inbox(env, user.id).fetch(new Request('https://inbox/ws' + (url.searchParams.get('x') === '2' ? '?x=2' : ''), { headers: request.headers }));
+        const q = new URLSearchParams(['x', 'n', 'd'].filter(k => url.searchParams.has(k)).map(k => [k, url.searchParams.get(k).slice(0, 64)]));
+        return await inbox(env, user.id).fetch(new Request('https://inbox/ws?' + q, { headers: request.headers }));
       }
       return json({ error: 'not_found', message: '没有这个接口' }, 404);
     } catch (e) {
@@ -1484,10 +1491,18 @@ function cleanID(v) {
 // 进了房间或点「×」：dismiss → 这个账户所有设备上的那一条都收起来（removed）；「×」带 declined，房间里会看到「这次来不了」。
 // 一起看结束了 / 到期了：房间叫 /remove，也收起来；带着分享的钥匙（key）的留着，写上 over：那一份还看得了，点开就是那部影片。
 // gifts：打开过的别人的分享（谁的、编号）。换一台设备、重装了，「朋友分享的」还在。
+// 自己的几台设备互相叫一声（带 n=1、d=设备 的那几条连接，老版本的 App 收不到这两样）：
+// · peers{n}：还有几台别的设备连着，有人来、有人走时说；是 0 的不用发 changed；
+// · changed{what}：刚写过哪几份（进度、想看、服务器……），转给别的设备，它们马上去拉。只有这几个固定的词和服务器的 8 位编号，
+//   没有片名、路径、地址，也不存。服务器、分享变了的由保管那边来说（/nudge）。
 // 心跳 {"t":"ping"} 由运行时直接回 {"t":"pong"}，不叫醒这个对象：一直连着也几乎不花钱。
 
 const INBOX_KEEP = 20;
 const GIFTS_MAX = 50;
+const INBOX_ALIVE = 90_000;             // App 15 秒一次心跳：这么久没有的那条早断了，不算「还有别的设备」
+const NUDGES_MIN = 30;                  // 一条连接一分钟最多叫几次
+/** 说得出口的只有这几样；state：这台媒体服务器上看到哪儿变了 */
+const NUDGE_RE = /^(?:watchlist|progress|playback|preferences|external|servers|shares|gifts|state:[0-9a-f]{8})$/;
 
 export class WatchInbox {
   constructor(ctx, env) {
@@ -1495,6 +1510,7 @@ export class WatchInbox {
     this.env = env;
     this.invites = [];
     this.gifts = [];
+    this.said = new WeakMap();   // 连接 → 这一分钟叫过几次。睡着了就忘掉也不要紧：睡得着说明没在一直叫
     try { ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('{"t":"ping"}', '{"t":"pong"}')); } catch {}
     ctx.blockConcurrencyWhile(async () => {
       const v = await ctx.storage.get(['invites', 'gifts']);
@@ -1538,28 +1554,38 @@ export class WatchInbox {
       return json({ ok: true });
     }
     if (path === '/gift') {
-      const { owner, sid } = await request.json();
+      const { owner, sid, dev } = await request.json();
       if (!this.gifts.some(g => g.sid === sid)) {
         this.gifts = [{ owner, sid, at: Date.now() }, ...this.gifts].slice(0, GIFTS_MAX);
         await this.ctx.storage.put('gifts', this.gifts);
+        this.relay(['gifts'], dev);
       }
       return json({ ok: true });
     }
     if (path === '/gifts') {
       // drop：不要了的、对方停止分享了的
-      const { drop = [] } = await request.json(), gone = this.gifts.filter(g => drop.includes(g.sid));
+      const { drop = [], left, dev } = await request.json(), gone = this.gifts.filter(g => drop.includes(g.sid));
       if (gone.length) {
         this.gifts = this.gifts.filter(g => !gone.includes(g));
         await this.ctx.storage.put('gifts', this.gifts);
+        // left：人自己说不要了的
+        if (left) this.relay(['gifts'], dev);
       }
       return json({ gifts: this.gifts, gone });
+    }
+    if (path === '/nudge') {
+      const { what, dev } = await request.json();
+      this.relay(what, dev);
+      return json({ ok: true });
     }
     if (path === '/ws') {
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair);
       this.ctx.acceptWebSocket(server);
-      server.serializeAttachment({ full: searchParams.get('x') === '2' });
+      const dev = searchParams.get('n') === '1' ? deviceID(searchParams.get('d')) : '';
+      server.serializeAttachment({ full: searchParams.get('x') === '2', ...(dev ? { dev, at: Date.now() } : {}) });
       server.send(JSON.stringify({ t: 'invites', list: this.live().map(i => this.shown(server, i)).filter(Boolean) }));
+      if (dev) this.peers();
       return new Response(null, { status: 101, webSocket: client });
     }
     return json({ error: 'not_found' }, 404);
@@ -1567,7 +1593,10 @@ export class WatchInbox {
 
   async webSocketMessage(ws, raw) {
     let msg;
+    if ((raw.byteLength ?? raw.length) > 1000) return;
     try { msg = JSON.parse(typeof raw === 'string' ? raw : new TextDecoder().decode(raw)); } catch { return; }
+    if (!msg || typeof msg !== 'object') return;
+    if (msg.t === 'changed') return this.changed(ws, msg.what);
     if (msg.t === 'dismiss' && typeof msg.code === 'string') {
       const card = this.invites.find(i => i.code === msg.code);
       const before = this.invites.length;
@@ -1583,10 +1612,49 @@ export class WatchInbox {
 
   async webSocketClose(ws, code) {
     try { ws.close(code === 1005 ? 1000 : code, 'closed'); } catch {}
+    if ((ws.deserializeAttachment() || {}).dev) this.peers(ws);
   }
 
   async webSocketError(ws) {
     try { ws.close(1011, 'error'); } catch {}
+    if ((ws.deserializeAttachment() || {}).dev) this.peers(ws);
+  }
+
+  /** 认得 changed 的那几条连接，各是哪台设备。早断了、只是还没关的不算 */
+  near(gone) {
+    const now = Date.now(), out = [];
+    for (const ws of this.ctx.getWebSockets()) {
+      const { dev, at } = ws.deserializeAttachment() || {};
+      if (!dev || ws === gone || ws.readyState > 1) continue;
+      const heard = this.ctx.getWebSocketAutoResponseTimestamp(ws);
+      if (now - Math.max(at, heard ? heard.getTime() : 0) < INBOX_ALIVE) out.push({ ws, dev });
+    }
+    return out;
+  }
+
+  /** 告诉每台设备还有几台别的连着 */
+  peers(gone) {
+    const all = this.near(gone);
+    for (const { ws, dev } of all) try { ws.send(JSON.stringify({ t: 'peers', n: new Set(all.map(x => x.dev).filter(d => d !== dev)).size })); } catch {}
+  }
+
+  /** 叫一声别的设备。dev：是哪台改的，不叫它自己 */
+  relay(what, dev) {
+    const to = this.near().filter(x => x.dev !== dev);
+    for (const { ws } of to) try { ws.send(JSON.stringify({ t: 'changed', what })); } catch {}
+    return to.length;
+  }
+
+  changed(ws, what) {
+    const { dev } = ws.deserializeAttachment() || {}, now = Date.now();
+    if (!dev || !Array.isArray(what) || what.length > 20) return;
+    const list = [...new Set(what.filter(x => is(NUDGE_RE, x)))].slice(0, 12), n = this.said.get(ws);
+    if (!list.length) return;
+    const said = n && now - n.at < 60_000 ? n : { at: now, times: 0 };
+    this.said.set(ws, said);
+    if (++said.times > NUDGES_MIN) return;
+    // 别的都走了：告诉它，别再发了
+    if (!this.relay(list, dev)) try { ws.send('{"t":"peers","n":0}'); } catch {}
   }
 
   async schedule() {
@@ -1622,6 +1690,7 @@ export class WatchInbox {
 //   DELETE /v1/servers                 关掉：全部删掉，只留关掉的时刻
 //   PUT    /v1/servers/:id             一台（整条盖掉）
 //   DELETE /v1/servers/:id?at=         移除一台，留墓碑（编号 → 时刻）
+//                                      （改名单、分享的几个请求带 X-Watch-Device：叫别的设备来拿时不叫它自己）
 //   POST   /v1/servers/events          遥测（最多 50 条）
 //   GET    /v1/admin/servers[/:账户]    后台界面用（X-Watch-Admin-Key）：只有种类、版本、状态、错误码
 //   DELETE /v1/admin/servers/:账户      这个账户注销了：和 TA 自己关掉一样，全部删掉
@@ -1662,6 +1731,7 @@ const CHECK_SPREAD = 20 * 60_000;       // 错开
 const CHECK_SOON = 5_000;               // 刚加的、换了地址或令牌的
 const CHECK_GAP = 10 * 60_000;          // 刚查过的，改了也不马上再查
 const CHECK_RETRY = [3600_000, 3 * 3600_000, 6 * 3600_000];   // 连不上以后
+const SPARE_LINES = 3;                  // 主要的那条连不上时，最多再问几条别的
 const CHECK_BLOCKED = 24 * 3600_000;    // 被拦的
 const CHECKS_DAY = 160;                 // 一个账户一天最多查几回
 const IDLE_MAX = 30 * 86400_000;        // 这么久没有 App 来过：停下
@@ -1675,6 +1745,7 @@ const TERM_DAY = 86400_000;
 const SHARES_MAX = 100;                 // 一个账户最多几份
 const SHARES_DAY = 60;                  // 一天分享几回（验不过的也算：不能拿来到处试地址）
 const GUESTS_MAX = 50;                  // 一份最多几个账户打开
+const GUESTS_TELL = 200;                // 停止、改有效期时，最多去跟几个打开过的账户说
 const LENT_KEEP = 20;                   // 一次一起看里换过的，最多记几份
 const ROOMS_ACCOUNT = 4;                // 一份正在哪几个房间里放：每个账户只记最近几个，谁也挤不掉别人的
 const ROOMS_KEEP = 100;                 // …一共记几个
@@ -1959,6 +2030,25 @@ function cleanEvent(e, now) {
     how: ['direct', 'remux', 'engine', 'server'].includes(e.how) ? e.how : undefined, container: tag(e.container), video: tag(e.video), audio: tag(e.audio) };
 }
 
+const alike = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+/** App 的 ExternalPath.hash，一字不差：名单里不写地址，拿它说是哪一条线路 */
+function mark(text) {
+  const cap = (1n << 64n) - 1n;
+  let h = 0xcbf29ce484222325n;
+  for (const b of utf8(text.normalize('NFC'))) h = ((h ^ BigInt(b)) * 0x100000001b3n) & cap;
+  h ^= h >> 33n; h = (h * 0xff51afd7ed558ccdn) & cap;
+  h ^= h >> 33n; h = (h * 0xc4ceb9fe1a85ec53n) & cap;
+  h ^= h >> 33n;
+  return h.toString(16).padStart(16, '0');
+}
+
+/** 给 App 看的状态：存的是第几条线路，给出去的是那条地址的散列 */
+function shownStatus({ line, ...status }, rec) {
+  const l = line == null ? null : (rec.lines || [])[line];
+  return l ? { ...status, line: mark(l.base) } : status;
+}
+
 /** 问一声保管那边（内部） */
 async function toVault(env, uid, op, data = {}) {
   const r = await vault(env, uid).fetch('https://vault/' + op, { method: 'POST', body: JSON.stringify({ ...data, uid }) });
@@ -1968,7 +2058,7 @@ async function toVault(env, uid, op, data = {}) {
 async function servers(env, request, url, tail) {
   const method = request.method;
   const missing = () => json({ error: 'not_found', message: '没有这个接口' }, 404);
-  const { id: uid } = await whoami(env, request);
+  const { id: uid } = await whoami(env, request), dev = deviceID(request.headers.get('X-Watch-Device'));
   // 关掉（全部删掉）不用钥匙：机密没了也删得掉
   if (!tail && method === 'DELETE') return await toVault(env, uid, 'withdraw');
   needCloud(env);
@@ -1989,10 +2079,14 @@ async function servers(env, request, url, tail) {
     return await toVault(env, uid, 'events', { events: b.events.map(e => cleanEvent(e, now)).filter(Boolean).map(e => ({ ...e, app })) });
   }
   if (!ID_RE.test(tail)) return missing();
-  if (method === 'PUT') return await toVault(env, uid, 'put', { id: tail, server: cleanServer(await readJSON(request)) });
+  if (method === 'PUT') {
+    // proved：App 刚拿这个令牌问过，服务器认
+    const b = await readJSON(request);
+    return await toVault(env, uid, 'put', { id: tail, server: cleanServer(b), proved: b.proved === true, dev });
+  }
   if (method === 'DELETE') {
     const at = Number(url.searchParams.get('at'));
-    return await toVault(env, uid, 'remove', { id: tail, at: whole(at, 1e14) || Date.now() });
+    return await toVault(env, uid, 'remove', { id: tail, at: whole(at, 1e14) || Date.now(), dev });
   }
   return missing();
 }
@@ -2119,9 +2213,11 @@ export class ServerVault {
         // 只在家里连得上的（App 说的，或者地址一看就是）：云端不去查
         const lan = rec.lan || !publicURL(rec.base, this.env);
         const was = old ? await unseal(this.env, uid, `server|${uid}|${id}`, await s.get('s:' + id)) : null;
-        const moved = !was || was.base !== rec.base || was.token !== rec.token || old.lan !== lan;
+        const moved = !was || was.base !== rec.base || was.token !== rec.token || old.lan !== lan || (old.bad && b.proved);
+        // 换过线路的名单：上次通的是第几条不作数了
+        const status = old && { ...old.status, ...(was && alike(was.lines, rec.lines) ? {} : { line: undefined }) };
         const m = { kind: rec.kind, version: rec.version || (old && old.version) || null, updated: rec.updated, lan, rev: crypto.randomUUID(),
-          status: lan ? { state: 'lan', since: old && old.lan ? old.status.since : now, checked: 0 } : old && !old.lan ? old.status : { state: 'unknown', since: now, checked: 0 },
+          status: lan ? { state: 'lan', since: old && old.lan ? old.status.since : now, checked: 0 } : old && !old.lan ? status : { state: 'unknown', since: now, checked: 0 },
           tries: moved ? 0 : old.tries || 0, bad: moved ? false : !!old.bad, turn: (old && old.turn) || 0,
           next: lan ? 0 : !moved ? old.next : Math.max(now + CHECK_SOON, old && old.status.checked ? old.status.checked + CHECK_GAP : 0) };
         const blob = await seal(this.env, uid, `server|${uid}|${id}`, rec);
@@ -2136,6 +2232,9 @@ export class ServerVault {
         if (owes) await this.settle();
         await this.schedule();
         await this.report(uid);
+        // 令牌、版本是各台设备自己的：只换了它们，别的设备不用来拿
+        const shared = r => ({ ...r, token: 0, userId: 0, version: 0, added: 0, updated: 0 });
+        if (!was || !alike(shared(was), shared(rec))) this.say(uid, ['servers'], b.dev);
         return json({ ok: true });
       }
       case 'remove': {
@@ -2158,6 +2257,7 @@ export class ServerVault {
         if (owes) await this.settle();
         await this.schedule();
         await this.report(uid);
+        this.say(uid, ['servers'], b.dev);
         return json({ ok: true });
       }
       case 'list': {
@@ -2171,7 +2271,7 @@ export class ServerVault {
           const news = (await unseal(this.env, uid, `news|${uid}|${id}`, await s.get('n:' + id))) || [];
           const { token, ...full } = rec;
           // relogin：分享用的那个登录，服务器不认了，要 App 重新登录一次
-          out.push({ ...(b.secrets ? full : {}), id, kind: m.kind, name: rec.name, updated: m.updated, status: m.status, news, ...(broken.includes(id) ? { relogin: true } : {}) });
+          out.push({ ...(b.secrets ? full : {}), id, kind: m.kind, name: rec.name, updated: m.updated, status: shownStatus(m.status, rec), news, ...(broken.includes(id) ? { relogin: true } : {}) });
         }
         return json({ consent, withdrawn: consent ? null : withdrawn, servers: out, removed: consent ? (await s.get('removed')) || {} : {} });
       }
@@ -2276,6 +2376,7 @@ export class ServerVault {
         if (old && old.token !== token) this.farewell([old], []);
         // 让出位置的是别的服务器的：那台可能一份分享都没有了
         if (drop.some(x => x.server !== id)) await this.stop(uid, []);
+        if (h) this.say(uid, ['shares'], b.dev);
         return json({ ok: true, ...(h ? { share: await this.mine(uid, h) } : {}) });
       }
       case 'shares': {
@@ -2289,11 +2390,13 @@ export class ServerVault {
         if (!(await this.spend('writes', WRITES_DAY))) throw slow();
         const next = { ...h, days: b.days, expires: b.days ? now + b.days * TERM_DAY : null };
         await this.keep(uid, { ['h:' + h.sid]: next });
+        this.say(uid, ['shares'], b.dev);
+        this.sayGuests([h]);
         return json({ ok: true, share: await this.mine(uid, next) });
       }
       case 'share-drop': {
         const h = await this.peek(uid, 'h:' + b.sid);
-        if (h) await this.stop(uid, [h]);
+        if (h) { await this.stop(uid, [h]); this.say(uid, ['shares'], b.dev); }
         else await Promise.all(this.wipe(['h:' + b.sid, 'u:' + b.sid]));       // 解不开了的也删得掉
         return json({ ok: true });
       }
@@ -2471,8 +2574,15 @@ export class ServerVault {
 
   /** 删掉以后：把用不着的令牌登出，告诉正放着的房间。令牌已经不存了，说不成也只试这一回（App 自己还会登出一次） */
   farewell(logins, list) {
+    this.sayGuests(list.filter(h => !over(h, Date.now())));
     const now = Date.now(), rooms = list.flatMap(h => h.rooms.filter(r => now - r.at < MAX_AGE).map(r => ({ ...r, sid: h.sid }))).sort((x, y) => y.at - x.at).slice(0, ROOMS_TELL);
     this.ctx.waitUntil(Promise.allSettled([...logins.map(k => signOut(this.env, k)), ...rooms.map(r => within(askRoom(this.env, r.code, 'share-end', { sid: r.sid }), SAY_TIMEOUT))]));
+  }
+
+  /** 这个账户的别的设备（dev 是刚改的那台）；打开过这几份的人，各自「朋友分享的」跟着变 */
+  say(uid, what, dev) { this.ctx.waitUntil(nudge(this.env, uid, what, dev)); }
+  sayGuests(list) {
+    for (const id of [...new Set(list.flatMap(h => Object.keys(h.guests)))].slice(0, GUESTS_TELL)) this.say(id, ['gifts']);
   }
 
   /** 一份今天用了多少 */
@@ -2575,7 +2685,18 @@ export class ServerVault {
     });
   }
 
-  /** 查一台，最多两个小请求。结果写回去之前再看一眼：这当中移除了、换了、关掉了的不写 */
+  /** 主要的那条连不上：存着的别的外网地址按先后问，头一条通的、还是这台的是第几条；都不通是 null。不带令牌 */
+  async spare(rec) {
+    if (rec.kind === 'webdav' || !rec.serverId) return null;
+    const list = (rec.lines || []).map((l, i) => ({ ...l, i })).filter(l => l.base !== rec.base && !l.trusted && publicURL(l.base, this.env));
+    for (const l of list.slice(0, SPARE_LINES)) {
+      const r = await ask(this.env, l.base + '/System/Info/Public', { headers: { Accept: 'application/json' } });
+      if (r && r.code === 200 && r.data && typeof r.data.Id === 'string' && r.data.Id.toLowerCase() === rec.serverId.toLowerCase()) return l.i;
+    }
+    return null;
+  }
+
+  /** 查一台，最多两个小请求（主要的那条连不上时另外再问几条线路）。结果写回去之前再看一眼：这当中移除了、换了、关掉了的不写 */
   async check({ uid, id, m, rec }) {
     const env = this.env, began = Date.now();
     let state, version = m.version, news = null, bad = m.bad, turn = m.turn;
@@ -2606,6 +2727,7 @@ export class ServerVault {
       }
       if (bad && state === 'up') state = 'signin';
     }
+    const line = state === 'down' ? await this.spare(rec) : null;
     await this.lock(async () => {
       const s = this.ctx.storage, now = Date.now();
       const v = await s.get(['consent', 'm:' + id]), cur = v.get('m:' + id);
@@ -2613,13 +2735,17 @@ export class ServerVault {
       const tries = state === 'down' ? cur.tries + 1 : 0;
       const wait = state === 'down' ? CHECK_RETRY[Math.min(tries, CHECK_RETRY.length) - 1] : state === 'blocked' ? CHECK_BLOCKED : CHECK_EVERY;
       const next = { ...cur, version, bad, turn, tries, next: now + wait + Math.floor(Math.random() * Math.min(CHECK_SPREAD, wait / 6)),
-        status: { state, since: cur.status.state === state ? cur.status.since : now, checked: now, ...(r && state !== 'down' ? { ms } : {}), ...(version ? { version } : {}) } };
+        status: { state, since: cur.status.state === state ? cur.status.since : now, checked: now, ...(r && state !== 'down' ? { ms } : {}), ...(version ? { version } : {}), ...(line == null ? {} : { line }) } };
+      // 在线没有变了、有新加入的：开着的那几台设备马上知道。头一次查的不说
+      let fresh = cur.status.checked > 0 && (cur.status.state !== state || cur.status.line !== next.status.line);
       if (news && news.length) {
         const old = (await unseal(this.env, uid, `news|${uid}|${id}`, await s.get('n:' + id))) || [];
         const seen = new Set(), list = [...news, ...old].filter(x => !seen.has(x.key) && seen.add(x.key)).sort((a, b) => b.added - a.added).slice(0, 20);
+        fresh ||= old.length > 0 && list.some(x => !old.some(o => o.key === x.key));
         await s.put('n:' + id, await seal(this.env, uid, `news|${uid}|${id}`, list));
       }
       await s.put('m:' + id, next);
+      if (fresh) this.say(uid, ['servers']);
     });
   }
 
@@ -2815,18 +2941,19 @@ async function signOut(env, v) {
 async function shares(env, ctx, request, sid) {
   const method = request.method, user = await whoami(env, request);
   // 停止分享不用钥匙：机密没了也停得掉
-  if (sid && method === 'DELETE') return await toVault(env, user.id, 'share-drop', { sid });
+  const dev = deviceID(request.headers.get('X-Watch-Device'));
+  if (sid && method === 'DELETE') return await toVault(env, user.id, 'share-drop', { sid, dev });
   needCloud(env);
   if (!sid && method === 'GET') return await toVault(env, user.id, 'shares');
-  if (!sid && method === 'POST') return await stay(ctx, offer(env, user, await readJSON(request)));
+  if (!sid && method === 'POST') return await stay(ctx, offer(env, user, await readJSON(request), dev));
   if (!sid || method !== 'PUT') return json({ error: 'not_found', message: '没有这个接口' }, 404);
   const { days } = await readJSON(request);
   if (!TERMS.includes(days)) throw new HttpError(400, 'bad_days', '有效期不对');
-  return await toVault(env, user.id, 'share-days', { sid, days });
+  return await toVault(env, user.id, 'share-days', { sid, days, dev });
 }
 
 /** 分享一部（一季）。App 先不带令牌来问：有现成的登录就用它，没有的请它登录一次再来。真的连一下，连得上才算 */
-async function offer(env, user, b) {
+async function offer(env, user, b, dev) {
   const v = cleanShare(b.share, env), fresh = !!v.server.token;
   const r = await toVault(env, user.id, 'share-ready', { server: v.server.id, userId: v.server.userId, base: v.server.base, serverId: v.server.serverId, fresh });
   if (!r.ok) return r;
@@ -2840,7 +2967,7 @@ async function offer(env, user, b) {
       throw e;
     }
   }
-  const put = await toVault(env, user.id, 'share-put', { mark, fresh, server, checked, film: v.film, items: v.items, by: { name: user.name }, days: TERMS.includes(b.days) ? b.days : TERMS[0] });
+  const put = await toVault(env, user.id, 'share-put', { mark, fresh, server, checked, film: v.film, items: v.items, by: { name: user.name }, days: TERMS.includes(b.days) ? b.days : TERMS[0], dev });
   // 就在这当中关掉了 Cuven 云端、移除了这台：新登录的没人用了，登出
   if (fresh && [403, 410].includes(put.status)) await signOut(env, server);
   return put;
@@ -2851,7 +2978,7 @@ async function gifts(env, request, url, sid) {
   const user = await whoami(env, request);
   const box = async (op, data = {}) => (await inbox(env, user.id).fetch('https://inbox/' + op, { method: 'POST', body: JSON.stringify(data) })).json();
   if (sid && request.method === 'DELETE') {
-    const { gone } = await box('gifts', { drop: [sid] });
+    const { gone } = await box('gifts', { drop: [sid], left: true, dev: deviceID(request.headers.get('X-Watch-Device')) });
     for (const g of gone) await toVault(env, g.owner, 'share-leave', { sid: g.sid, who: user.id }).catch(() => {});
     return json({ ok: true });
   }
@@ -2870,7 +2997,7 @@ async function gifts(env, request, url, sid) {
     if (!at) throw gone();
     const { r, own, share } = await open(at);
     if (r) return r;
-    if (!own) await box('gift', at);
+    if (!own) await box('gift', { ...at, dev });
     return json({ share });
   }
   const list = await Promise.all((await box('gifts')).gifts.map(async g => {
@@ -3207,8 +3334,10 @@ async function pools(env, request, tail) {
   if (!env.POOL) throw new HttpError(503, 'cloud_unavailable', 'Cuven 云端暂时不可用');
   if (tail === 'find' && method === 'POST') {
     await slowly(env, 'pool:' + uid);
-    const v = cleanPoolServer((await readJSON(request)).server, env), r = await toVault(env, uid, 'pool-login');
-    return r.ok ? await askPool(env, await poolName(env, v), 'find') : r;
+    // 两边一起问，省一趟；没同意过的，池那边说的不要
+    const v = cleanPoolServer((await readJSON(request)).server, env);
+    const [r, found] = await Promise.all([toVault(env, uid, 'pool-login'), poolName(env, v).then(n => askPool(env, n, 'find'))]);
+    return r.ok ? found : r;
   }
   if (tail === 'open' && method === 'POST') {
     const { server } = await readJSON(request), id = server?.id ?? null;

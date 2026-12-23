@@ -54,7 +54,7 @@ final class ExternalPool {
     @ObservationIgnored private var timer: Task<Void, Never>?
     @ObservationIgnored private var running: Task<Void, Never>?
     @ObservationIgnored private var sweeping: Task<Void, Never>?
-    @ObservationIgnored private var filling: Task<Void, Never>?
+    @ObservationIgnored private var filling: [String: Task<Void, Never>] = [:]
     /// 云端有什么（问来的记一小时）；交过的、云端已经有了的是什么样子
     @ObservationIgnored private var held: [String: (at: Double, libraries: [String: Held.One])] = [:]
     @ObservationIgnored private var sent: [String: [String: String]] = [:]
@@ -154,11 +154,11 @@ final class ExternalPool {
             job.cancel()
             return nil
         }
-        // 头几排的片名先问好：加完点进去马上就有。别的露出来时再问
+        // 头几排的片名这就去问，不等它：「已添加」停的那一下里就回来了，点进去马上有。别的露出来时再问
         var seen = Set<String>()
         let want = roots.compactMap { pages.row(s.id, $0) }.filter { !$0.rest.items.isEmpty }.prefix(8).flatMap { $0.rest.items.prefix(20) }
             .compactMap { i in i.tmdb.map { (kind: i.show ? ExternalBook.Kind.tv : .movie, id: $0) } }.filter { seen.insert(ExternalBook.key($0.kind, $0.id)).inserted }
-        _ = try? await ExternalStore.first(Task<Bool, Error> { await store.learn(want) }, within: patience / 5)
+        Task { _ = await store.learn(want) }
         return roots
     }
 
@@ -180,13 +180,13 @@ final class ExternalPool {
         return l.map(\.root)
     }
 
-    /// 换了设备，这台是从保管处恢复的（ExternalCloud.take）：存着的是空的，拉一次。几台一台一台来
+    /// 换了设备，这台是从保管处恢复的（ExternalCloud.enter）：存着的是空的，拉一次。登录好一台拉一台，慢的不耽误别的
     func fill(_ id: String) {
-        let before = filling, mine = epoch
-        filling = Task {
-            await before?.value
-            guard mine == epoch, cloud.pools, let s = store.server(id), fits(s), let user = s.userId else { return }
-            _ = await open(["id": id], into: id, as: user)
+        guard filling[id] == nil else { return }
+        let mine = epoch
+        filling[id] = Task {
+            if cloud.pools, let s = store.server(id), fits(s), let user = s.userId { _ = await open(["id": id], into: id, as: user) }
+            if mine == epoch { filling[id] = nil }
         }
     }
 
@@ -371,8 +371,9 @@ final class ExternalPool {
     /// 关掉了、换了人：攒着的不要了
     func stop() {
         epoch += 1
-        for t in [timer, running, sweeping, filling] { t?.cancel() }
-        (timer, running, sweeping, filling) = (nil, nil, nil, nil)
+        for t in [timer, running, sweeping] { t?.cancel() }
+        for t in filling.values { t.cancel() }
+        (timer, running, sweeping, filling) = (nil, nil, nil, [:])
         (waiting, held, sent, owner, rest) = ([], [:], [:], nil, Rest())
     }
 

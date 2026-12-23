@@ -37,7 +37,8 @@ extension ExternalStore {
         guard let now = server(s.id) else { return nil }
         if now.base != s.base { return now }                    // 别处刚换过
         if let job = rerouting[s.id] { return await job.value }
-        let others = now.routes.filter { $0.base != s.base }
+        // 云端刚试过还通的那条先试
+        let others = ExternalCloud.shared.leading(now.routes.filter { $0.base != s.base }, on: s.id)
         guard !others.isEmpty, Date().timeIntervalSince(rerouted[s.id] ?? .distantPast) > 60 else { return nil }
         rerouted[s.id] = Date()
         let uid = user, job = Task { () -> ExternalServer? in
