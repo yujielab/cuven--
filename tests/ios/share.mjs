@@ -27,7 +27,7 @@ export default ({ read, code, cut, ok, swift }) => {
   const store = ['private var hasAny: Bool {', 'private var given: ', 'func catalog(_ id: String)', 'func shelve() async', 'private func find(_ seriesPath', 'private func episodes(_ seriesPath',
     'func episodeFiles(_ seriesPath', 'private func webdavFile(', 'func hasOriginal(', 'static func plain(_ e: Error)', 'static func first<T: Sendable>(', 'struct Opened {'].map(m => plain(cut(xs, m)))
     .concat(['func mayDownload(', 'func isSplit('].map(m => cut(code('Cuven/External/ExternalMore.swift'), m)), cut(code('Cuven/External/ExternalParts.swift'), 'func season(after path'),
-      cut(code('Cuven/External/ExternalBrowse.swift'), 'func open(show path')).join('\n');
+      cut(code('Cuven/External/ExternalBrowse.swift'), 'func open(show path'), cut(code('Cuven/External/ExternalStore+Lines.swift'), 'static func isLineDown(')).join('\n');
 
   swift.push([['Cuven/External/ExternalModels.swift', 'Cuven/External/ExternalShelf.swift', 'Cuven/External/ExternalLoan.swift', 'Cuven/External/ExternalKept.swift', 'Cuven/External/ExternalNaming.swift',
     'Cuven/Core/TitleText.swift'], `
@@ -107,6 +107,10 @@ export default ({ read, code, cut, ok, swift }) => {
     let far = try? await ExternalShare.shared.share(s1)
     same(posts().map { "\\($0.server["base"] ?? "") \\($0.server["token"] == nil ? "不带" : "带着")" }, ["https://nas.example.com 不带", "https://nas.example.com 带着", "https://backup.example.com 不带", "https://backup.example.com 带着"], "这条线路云端连不上：换下一条")
     ok(far != nil && Home.alive(as: "Cuven Max Cloud").count == 1, "没收下的那个登录登出了，只留下用着的"); try? await ExternalShare.shared.stop(far!.id)
+    anew(); Cloud.unreachable = []; Home.unreachable = ["https://nas.example.com"]
+    let other = try? await ExternalShare.shared.share(s1); ok(other != nil && posts().last?.server["base"] as? String == "https://backup.example.com", "头一条手机也连不上、登录不了：换下一条"); try? await ExternalShare.shared.stop(other?.id ?? "")
+    anew(); Home.unreachable = ["https://nas.example.com", "https://backup.example.com"]
+    same(await said { _ = try await ExternalShare.shared.share(s1) }, "无法连接服务器。请检查网络连接后重试。", "几条都连不上：照自己的服务器连不上说"); Home.unreachable = []
     anew(); Cloud.unreachable = ["https://nas.example.com", "https://backup.example.com"]
     same(await said { _ = try await ExternalShare.shared.share(s1) }, "Cuven Max Cloud 无法连接此服务器，无法分享。", "都连不上：说清楚"); same(Home.alive(as: "Cuven Max Cloud").count, 0, "新登录的都登出")
     anew(); Cloud.unreachable = []; Cloud.refused = ["https://nas.example.com", "https://backup.example.com"]
@@ -115,6 +119,10 @@ export default ({ read, code, cut, ok, swift }) => {
     same(await said { _ = try await ExternalShare.shared.share(s1) }, "分享的影片太多了。请先停止分享其中一部。", "太多了"); same(posts().count, 1, "换线路也没用的：不换"); Cloud.fails = nil
     ExternalVault.save(ExternalSecret(password: "hunter2", token: "app-token", stale: true), "u1", nasID); anew()
     ok(await said { _ = try await ExternalShare.shared.share(s1) } != "-" && Home.logins == 0, "存着的口令已经不对了：不再拿它去登录"); ExternalVault.save(ExternalSecret(password: "hunter2", token: "app-token"), "u1", nasID)
+    ExternalVault.save(ExternalSecret(password: "旧的", token: "app-token"), "u1", nasID); anew()
+    for _ in 0..<3 { same(await said { _ = try await ExternalShare.shared.share(s1) }, "无法登录服务器。请在「Cuven Smart Library」中重新登录。", "口令在服务器上改过了：说要重新登录") }
+    await ExternalShare.shared.relogin(nasID); same(Home.logins, 1, "服务器不认的口令只试一次：反复错会把账户锁住"); ExternalShare.shared.relogged = [:]
+    ExternalVault.save(ExternalSecret(password: "hunter2", token: "app-token"), "u1", nasID); let fixed = try? await ExternalShare.shared.share(s1); ok(fixed != nil && Home.logins == 2, "改对了：马上能用"); try? await ExternalShare.shared.stop(fixed?.id ?? "")
     same(ExternalHTTP.open, 0, "另外登录用的连接都关了")
 
     // 剧集：这一季一起交，编的集号不交
@@ -209,6 +217,16 @@ export default ({ read, code, cut, ok, swift }) => {
     ok(shelfPaths().contains(sp), "别的还在"); same(await said { _ = try await ExternalGifts.shared.open(a.key!) }, "对方已停止分享这部影片。", "链接点开：说停止分享了")
     ming.use(); try? await ExternalShare.shared.stop(c.id); await settle(); hong.use(); await ExternalGifts.shared.ask(); same(ExternalStore.shared.season(after: sp), nil, "平时问到停了：拿掉")
 
+    // 没在放、直接点开链接才知道过期了、停了：片库里也跟着拿掉（链接上的钥匙和手上记着的不是同一把）
+    ming.use(); let e = try! await ExternalShare.shared.share(film("11", "降临.mkv", "降临")); await settle(); hong.use(); _ = try? await ExternalGifts.shared.open(e.key!); ok(shelfPaths().contains("ext:aaaaaaaa/11"), "又收到一部")
+    Cloud.expire(e.id); _ = await said { _ = try await ExternalGifts.shared.open(e.key!) }; await settle(); ok(!shelfPaths().contains("ext:aaaaaaaa/11") && ExternalGifts.shared.knows("ext:aaaaaaaa/11"), "说了过期：片库里也藏起来")
+    Cloud.extend(e.id); _ = try? await ExternalGifts.shared.open(e.key!); ok(shelfPaths().contains("ext:aaaaaaaa/11"), "延长了：点开就又有了")
+    ming.use(); try? await ExternalShare.shared.stop(e.id); await settle(); hong.use(); _ = await said { _ = try await ExternalGifts.shared.open(e.key!) }; await settle(); ok(!ExternalGifts.shared.knows("ext:aaaaaaaa/11") && !shelfPaths().contains("ext:aaaaaaaa/11"), "说了停止分享：片库里也没有了")
+    // 对方又交了几集：这边跟着多
+    ming.use(); Home.short = true; ExternalStore.shared.seasons = [:]; let f1 = try! await ExternalShare.shared.share(episode("801", season: 2, 1)); await settle(); hong.use(); _ = try? await ExternalGifts.shared.open(f1.key!); let sp2 = "ext:aaaaaaaa/tv/77/2"
+    same((try? await ExternalStore.shared.episodeFiles(sp2))?.count, 1, "先只有一集"); ming.use(); Home.short = false; ExternalStore.shared.seasons = [:]; let f2 = try! await ExternalShare.shared.share(episode("802", season: 2, 2)); same(f2.id, f1.id, "同一季：还是那一份"); await settle()
+    hong.use(); await ExternalGifts.shared.ask(); same((try? await ExternalStore.shared.episodeFiles(sp2))?.map(\\.path), ["ext:aaaaaaaa/801", "ext:aaaaaaaa/802"], "对方又交了一集：跟着多"); same(await play("ext:aaaaaaaa/802"), "206", "放得了"); ming.use(); try? await ExternalShare.shared.stop(f1.id); await settle(); hong.use(); await ExternalGifts.shared.ask()
+
     // ── 两个人分享过同一部 ──
     ming.use(); let a2 = try! await ExternalShare.shared.share(s1); await settle()
     let gang = Phone("小刚"); gang.use(); gang.sign("u3"); Cloud.consent.insert("u3"); ExternalStore.shared.servers = [nas()]; ExternalStore.shared.catalogs[nasID] = films(); ExternalVault.save(ExternalSecret(password: "hunter2", token: "app-token"), "u3", nasID)
@@ -225,6 +243,9 @@ export default ({ read, code, cut, ok, swift }) => {
     ExternalStore.shared.opens = []; same(await play("ext:aaaaaaaa/10"), "自己的", "用自己的账户放"); ok(!ExternalShare.shared.isBorrowed("ext:aaaaaaaa/10"), "不算借的")
     ExternalStore.shared.opener = { throw ExternalError.unreachable }; same(await play("ext:aaaaaaaa/10"), "206", "自己这边连不上：从朋友分享的放")
     ExternalStore.shared.opens = []; same(await play("ext:aaaaaaaa/10"), "206", "再放"); same(ExternalStore.shared.opens, [], "十分钟里不一遍遍试")
+    ExternalStore.shared.opener = {}; ExternalGifts.shared.desk.clear(); Cloud.down = true; same(await play("ext:aaaaaaaa/10"), "自己的", "这时云端也连不上、自己的又好了：用自己的"); Cloud.down = false
+    ExternalShare.shared.lean[nasID] = Date(); Cloud.expire(a2.id); ExternalGifts.shared.desk.clear(); same(await play("ext:aaaaaaaa/10"), "自己的", "朋友那份刚过期、自己的又好了：用自己的"); Cloud.extend(a2.id); await ExternalGifts.shared.ask(); ExternalShare.shared.lean = [:]
+    ExternalStore.shared.opens = []; ExternalStore.shared.opener = { throw ExternalError.unreachable }; Cloud.down = true; ExternalGifts.shared.desk.clear(); same(await play("ext:aaaaaaaa/10"), "unreachable", "两边都连不上"); Cloud.down = false; same(ExternalStore.shared.opens.count, 1, "自己的一次只试一遍")
     ExternalShare.shared.lean = [:]; ExternalStore.shared.opener = { try await Task.sleep(nanoseconds: 2_000_000_000) }; let t0 = Date(); same(await play("ext:aaaaaaaa/10"), "206", "自己的服务器半天不出声：不等了"); ok(Date().timeIntervalSince(t0) < 1.5, "只等说好的那么久")
     ExternalShare.shared.lean = [:]; ExternalStore.shared.opener = { throw ExternalError.refused }; same(await play("ext:aaaaaaaa/10"), ExternalError.refused.code, "管理员不许这个账户放的：不从别人那儿绕")
     ExternalStore.shared.opener = { throw ExternalError.unreachable }; same(await play("ext:aaaaaaaa/11"), "unreachable", "朋友没分享过的：照自己的说"); ExternalStore.shared.opener = {}
@@ -257,7 +278,7 @@ export default ({ read, code, cut, ok, swift }) => {
     ok(!ExternalShare.shared.isBorrowed("ext:aaaaaaaa/10") && ExternalShare.shared.sent == nil, "放过的、分享出去的也忘掉")
     ExternalStore.shared.signedOut(); same(DiskCache.all["external-gifts.json"], nil, "退出登录：删掉"); hong.sign("u2"); await settle(); ok(shelfPaths().contains("ext:aaaaaaaa/10"), "回来：云端记着，又有了")
     // 正在打开的时候换了人：回来的不算
-    Cloud.slow = true; let late = Task { await said { _ = try await ExternalGifts.shared.open(b.key!) } }; try? await Task.sleep(nanoseconds: 10_000_000); hong.sign("u4"); _ = await late.value; Cloud.slow = false; await settle(); same(ExternalGifts.shared.list.count, 0, "正打开着换了人：不塞给下一个人")
+    Cloud.slow = true; let late = Task { await said { _ = try await ExternalGifts.shared.open(b.key!) } }; try? await Task.sleep(nanoseconds: 10_000_000); hong.sign("u4"); same(await late.value, "无法打开这个分享。请检查网络连接后重试。", "正打开着换了人：作罢"); same(ExternalGifts.shared.list.count, 0, "不塞给下一个人"); ok(ExternalGifts.shared.desk.item("ext:aaaaaaaa/701") == nil, "票也不留"); Cloud.slow = false; await settle()
 
     // ── 后台还没上线、歇着 ──
     for code in [404, 503] {
@@ -349,13 +370,13 @@ struct EmbyClient: Sendable {
     init(kind: ExternalKind, base: String, transport: ExternalHTTP, device: ExternalDevice, userId: String? = nil, token: String? = nil) { self.kind = kind; self.base = base; self.transport = transport; self.device = device; self.userId = userId; self.token = token }
 ${cut(code('Cuven/External/EmbyClient.swift'), 'static func escape(')}
 ${cut(code('Cuven/External/EmbyClient.swift'), 'static func percent(').replace('private ', '')}
-    func signIn(username: String, password: String) async throws -> (userId: String, token: String, policy: ExternalPolicy?) { try await Task.sleep(nanoseconds: 1_000_000); return try await Home.signIn(username, password, device) }
+    func signIn(username: String, password: String) async throws -> (userId: String, token: String, policy: ExternalPolicy?) { try await Task.sleep(nanoseconds: 1_000_000); return try await Home.signIn(base, username, password, device) }
     func signOut() async { await Home.signOut(token) }
     func stream(_ f: ExternalFile) async throws -> ExternalStream {
         ExternalStream(url: URL(string: base + "/Videos/" + (f.item ?? "") + "/stream.mkv?static=true&api_key=app-token"), container: "mkv", size: 9_000, item: f.item, source: f.source ?? "s" + (f.item ?? ""), duration: 7200)
     }
     func show(_ id: String) async throws -> ExternalShow? { nil }
-    func episodes(show: ExternalShow, season: ExternalSeason) async throws -> [ExternalEpisode] { Home.season(season.number) }
+    func episodes(show: ExternalShow, season: ExternalSeason) async throws -> [ExternalEpisode] { let l = Home.season(season.number); return await Home.short ? Array(l.prefix(1)) : l }
     func lendable(show: String, season: ExternalSeason, on server: String, wanted: [EpisodeFile]) async throws -> [ExternalShareItem] {
         wanted.map { w in
             let k = ExternalPath.split(w.path)!.rest
@@ -367,8 +388,10 @@ ${cut(code('Cuven/External/EmbyClient.swift'), 'static func percent(').replace('
 }
 /// 用户自己的服务器：登录着哪几个
 @MainActor enum Home {
+    static var short = false, unreachable: Set<String> = []
     static var tokens: [String: String] = [:], logins = 0, outs: [String] = [], devices: [ExternalDevice] = [], serial = 0
-    static func signIn(_ u: String, _ p: String, _ d: ExternalDevice) throws -> (userId: String, token: String, policy: ExternalPolicy?) {
+    static func signIn(_ base: String, _ u: String, _ p: String, _ d: ExternalDevice) throws -> (userId: String, token: String, policy: ExternalPolicy?) {
+        if unreachable.contains(base) { throw ExternalError.unreachable }
         logins += 1; serial += 1; devices.append(d)
         guard u == "alice", p == "hunter2" else { throw ExternalError.signIn }
         tokens["tok-\\(serial)"] = d.name
