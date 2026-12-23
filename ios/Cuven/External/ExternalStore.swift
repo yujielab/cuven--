@@ -217,6 +217,8 @@ final class ExternalStore {
 
     /// 存着的清单读好了没有（刚打开就点继续观看时等一下）
     func waitReady() async { await loading?.value }
+    /// 正在读的那几台读完没有
+    func waitRead() async { for j in Array(jobs.values) { await j.value } }
 
     // MARK: 加、改、删
 

@@ -236,6 +236,7 @@ ${(/^\s*var onScreen: PlayRequest\? .*$/m.exec(code('Cuven/Core/Player.swift')) 
     ok(tap(DeepLink.movie(path: "/a.mkv", tmdbID: 550), while: one) == 0 && log.isEmpty, "点的就是正看着的那一部：播放器留着，接着看")
     ok(tap(DeepLink.series(path: "/tv/s"), while: ep) == 0 && log.isEmpty, "正看着的那部剧也一样")
     ok(tap(DeepLink.movie(path: "/b.mkv", tmdbID: 551), while: one) == 1 && log == ["收起", "主页"], "点的是另一部：收起播放器再去")
+    ok(tap(DeepLink.movie(path: "ext:s/9", tmdbID: 9), while: PlayRequest(path: "ext:s/9-cd2", seriesPath: nil, part: FilmPart(film: "ext:s/9"))) == 0 && log.isEmpty, "分成几段的，正放着第二段：也是同一部")
     ok(tap(DeepLink.series(path: "/tv/s"), while: one) == 1 && log == ["收起", "主页"], "看着电影点一部剧：也收起来")
     ok(tap(DeepLink.movie(path: "/a.mkv", tmdbID: 550), while: nil) == 1, "没在全屏放（画中画、没开播放器）：照常打开详情页")
 
@@ -291,7 +292,8 @@ enum Route: Equatable { case movie(Video), series(Series), catalog(CatalogTitle)
 @MainActor final class LivePlayback { static let shared = LivePlayback(); func hush() { log.append("直播停") } }
 @MainActor final class ShortPlayback { static let shared = ShortPlayback(); func hush() { log.append("短剧停") } }
 @MainActor final class WatchParty { static let shared = WatchParty(); var inRoom = false; func leave() { log.append("离开一起看") } }
-struct PlayRequest { var path: String, seriesPath: String? }
+struct FilmPart { var film: String }
+struct PlayRequest { var path: String, seriesPath: String?, part: FilmPart? = nil }
 @MainActor final class PlayerCoordinator { static let shared = PlayerCoordinator(); var onScreen: PlayRequest?; func pauseForMaintenance() { log.append("影片停") } }
 @MainActor enum CoverCloser { static func clear(questions: Bool = false, then go: @escaping @MainActor () -> Void) { log.append(questions ? "都收起" : "收起"); go() } }
 @MainActor final class WidgetExport { static let shared = WidgetExport(); func schedule(after s: Double) { log.append("小组件 \\(s)") } }
@@ -460,12 +462,14 @@ enum WidgetShelfKind { case continueWatching, newest }
 struct WidgetItem { var id: String, title: String, line: String, link: String }
 struct WatchEntry { var path: String, seriesPath: String? }
 struct Video { var path: String }
-struct Series { var path: String }
-struct Meta { var id: Int }
+struct Series { var path: String, year: String? = nil; func displayTitle(_ m: Meta?) -> String { path } }
+struct Meta { var id: Int, year: String? = nil }
+enum HomeEntry { case movie(Video), series(Series) }
 enum PlayerPanelData { static func remainingLabel(_ e: WatchEntry) -> String { "还剩" } }
 enum TMDBImage { static func url(_ s: String?, _ w: String) -> URL? { nil } }
 @MainActor final class AppModel {
-    var continueWatching: [WatchEntry] = [], movies = [Video(path: "/new.mkv"), Video(path: "/a.mkv")], series = [Series(path: "/tv/s")]
+    var continueWatching: [WatchEntry] = [], movies = [Video(path: "/new.mkv"), Video(path: "/a.mkv")], series = [Series(path: "/tv/s")], seriesMetas: [String: Meta] = [:]
+    func newestEntries(_ n: Int) -> [HomeEntry] { movies.prefix(n).map { .movie($0) } }
     func video(path: String) -> Video? { movies.first { $0.path == path } }
     func season(path: String) -> Series? { series.first { $0.path == path } }
     func seriesWideArt(_ s: Series) -> (url: URL?, logo: URL?) { (nil, nil) }
@@ -480,6 +484,7 @@ enum TMDBImage { static func url(_ s: String?, _ w: String) -> URL? { nil } }
 @MainActor enum WidgetExport {
 ${open(cut(widget, 'private struct Pick {'))}
 ${open(cut(widget, 'private static func picks('))}
+${open(cut(widget, 'private static func newLine('))}
 }`]);
 
   // ── 片段合集 ─────────────────────────────────────────────────────

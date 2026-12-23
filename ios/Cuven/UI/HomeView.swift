@@ -87,14 +87,21 @@ struct HomeView: View {
         VStack(alignment: .leading, spacing: 0) {
             shelfContent(m, fullHeight: fullHeight)
         }
-        .animation(DSMotion.fade, value: model.movies.isEmpty)
+        .animation(DSMotion.fade, value: waiting)
+    }
+
+    /// 片库的电影还没到。没载入成、可用户自己的服务器上有剧集的，照样出货架
+    private var waiting: Bool {
+        guard model.movies.isEmpty else { return false }
+        if case .failed = model.phase { return !model.series.contains { $0.isExternal } }
+        return true
     }
 
     /// 顺序：继续观看 → 精选电影 → 今年 → 探索片段合集 → 去年（预告片卡）→ 编辑推荐 → 精选剧集 → 四个大类 → 结尾（两排字标卡 + 查看全部影片）
     /// （docs/ios-design.md「主页」；F1：最要紧的在上）
     @ViewBuilder
     private func shelfContent(_ m: DSMetrics, fullHeight: CGFloat) -> some View {
-        if model.movies.isEmpty {
+        if waiting {
             switch model.phase {
             case .failed(let msg):
                 // 连不上：说清楚哪里不对、该怎么办（F87）；按钮是动词（F85）

@@ -113,6 +113,18 @@ extension ExternalStore {
         Task { if ExternalPath.tv(path) != nil { try? await open(show: path) } else { await open(film: path) } }
     }
 
+    /// 点了一条链接（小组件、通知、分享来的），片库里没有这一部（AppModel.retryPendingLink）：存着的清单先读进来。
+    /// 知道是哪一部的只问那一台；只有编号的每台问一句，没有的再等正在读的那几台读完
+    func seek(_ path: String?, film tmdb: Int?) async {
+        await waitReady()
+        if let path, server(ExternalPath.server(of: path))?.kind.isMediaServer == true {
+            if ExternalPath.tv(path) != nil { try? await open(show: path) } else { await open(film: path) }
+            return
+        }
+        if let tmdb { await look(for: ExternalWanted(isMovie: true, tmdb: tmdb, names: [])) }
+        await waitRead()
+    }
+
     /// 每台服务器上有没有这一部：有的并进来，电影多几个版本，剧多几季。慢的、连不上的不耽误别的。同一部正在问的等同一次。
     /// byName：按片名找，服务器上没写编号的那几个条目也算
     func look(for w: ExternalWanted, byName: Bool = false) async {

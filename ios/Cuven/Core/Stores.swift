@@ -596,8 +596,11 @@ final class AppModel {
     var openRequest: Route?
     /// 分享来的链接在片库里找不到：说一声
     var linkMissing = false
-    /// 片库还没载入时来的链接：载入了再找
+    /// 片库、用户自己服务器上的清单还没载入时来的链接：载入了再找
     @ObservationIgnored private var pendingLink: DeepLink.Target?
+    /// 正在去用户的服务器上问它是哪一部；已经替哪个账户问过了
+    @ObservationIgnored private var linkSeek: Task<Void, Never>?
+    @ObservationIgnored private var linkSought: String?
     /// 片库根下一级的文件夹（首页最后那排「文件夹」）；libraryRoot 是 /api/all 回包里的根目录，进文件夹时换成相对路径
     var folders: [LibraryFolder] = []
     @ObservationIgnored var libraryRoot = ""
@@ -913,6 +916,8 @@ final class AppModel {
 
     /// 外接的那份换了：加了、删了服务器，读到新的清单，资料问到了
     func setShelf(_ s: ExternalShelf) {
+        // 等着打开的链接再找一次。和上次存的一样也算读好了
+        defer { retryPendingLink() }
         guard s != shelf, !DemoData.enabled else { return }
         let gone = Set(shelf.series.map(\.path)).subtracting(s.series.map(\.path))
         shelf = s
@@ -928,6 +933,8 @@ final class AppModel {
         seriesMetas = mergedSeriesMetas(english: english)
         dataVersion &+= 1
         if !videos.isEmpty { metaReady = metaReady || !metas.isEmpty }
+        // 部数没变也可能换了：片名、海报后到，继续观看的那一部这时才找得到
+        WidgetExport.shared.schedule()
     }
 
     func refreshLibrary() async {
@@ -1643,51 +1650,92 @@ final class AppModel {
     @ObservationIgnored private var indexedVideos: [Video] = []
     @ObservationIgnored private var pathIndex: [String: Int] = [:]
 
-    /// 分享来的链接（cuven://movie/…）：找到这一部就推进它的详情页；片库还没载入就先记着
+    /// 小组件、通知、分享来的链接（cuven://movie/…、cuven://series/…）：找到这一部就推进它的详情页；还说不准有没有的先记着
     func openLink(_ url: URL) {
         guard let t = DeepLink.parse(url) else { return }
-        // 剧集（小组件里点继续观看的剧）：推进这部剧的详情页；剧集清单还没载入就先记着
-        if t.series {
-            if let s = resolveSeriesLink(t) {
-                openRequest = .series(s)
-            } else if series.isEmpty {
-                pendingLink = t
-            } else {
-                linkMissing = true
+        dropLink()
+        linkSought = nil
+        pendingLink = t
+        retryPendingLink()
+    }
+
+    private func dropLink() {
+        pendingLink = nil
+        linkSeek?.cancel()
+        linkSeek = nil
+    }
+
+    /// 片库载入了、用户自己服务器上的并进来了：记着的链接再找一次。都看过了还没有，才说找不到
+    func retryPendingLink() {
+        guard let t = pendingLink else { return }
+        let path = usedPath(t), store = ExternalStore.shared
+        if let r: Route = t.series ? resolveSeriesLink(t, path).map({ .series($0) }) : resolveLink(t, path).map({ .movie($0) }) {
+            dropLink()
+            openRequest = r
+            return
+        }
+        // 还没登录的等登录；片库自己的还没到的接着等（知道是用户服务器上的不用等它）
+        guard DemoData.enabled || store.user != nil, ExternalPath.isExternal(path) || !isLoading(t) else { return }
+        // 用户自己服务器上的：存着的清单过一会儿才读得进来，大的服务器上多半的影片也不在清单里。去问一遍，最多等 12 秒：
+        // 再久人已经在看别的了，不能忽然把他带走
+        if !store.servers.isEmpty, linkSought != store.user {
+            guard linkSeek == nil else { return }
+            linkSeek = Task { [weak self] in
+                _ = try? await ExternalStore.first(Task { await store.seek(path, film: t.series ? nil : t.tmdbID) }, within: 12)
+                guard let self, !Task.isCancelled else { return }
+                self.linkSeek = nil
+                self.linkSought = store.user
+                self.retryPendingLink()
             }
             return
         }
-        if let v = resolveLink(t) {
-            openRequest = .movie(v)
-        } else if movies.isEmpty {
-            pendingLink = t
-        } else {
-            linkMissing = true
+        dropLink()
+        linkMissing = true
+    }
+
+    /// 片库自己的那份还没到（只有用户服务器上的也算没到）：这时候说不准有没有
+    private func isLoading(_ t: DeepLink.Target) -> Bool {
+        if DemoData.enabled { return t.series ? series.isEmpty : movies.isEmpty }
+        return t.series ? ownSeries.isEmpty && !seriesFetched : movies.isEmpty || ownVideos.isEmpty && !libraryFetched
+    }
+
+    /// 链接里只有路径的编号，倒推不回去：小组件上的、在看的、想看的、下载了的里面有没有它。
+    /// 片库里一时没有这一部时（清单还没读好、剧还没点开过）才用得着
+    private func usedPath(_ t: DeepLink.Target) -> String? {
+        guard let id = t.pathID else { return nil }
+        // 下载了的：编号是下载那时的，文件后来挪过也认
+        if let p = Precache.shared.items[id]?.path { return p }
+        var all = WidgetExport.shared.paths + watchlist.items.map(\.key)
+        for e in playback.entries.values { all.append(e.seriesPath ?? e.path) }
+        for i in Precache.shared.items.values { if let s = i.series { all.append(s) } }
+        all += all.compactMap { ExternalPath.tv($0) }.map { ExternalPath.show($0.server, $0.show) }
+        return all.first { PrecacheFiles.id(for: $0) == id }
+    }
+
+    private func resolveSeriesLink(_ t: DeepLink.Target, _ path: String?) -> Series? {
+        guard let id = t.pathID else { return nil }
+        func isIt(_ p: String) -> Bool { PrecacheFiles.id(for: p) == id }
+        // 片库里有同一季的，用户服务器上的那一季不另出一张卡，照样打开它
+        if let s = series.first(where: { isIt($0.path) }) ?? shelf.series.first(where: { isIt($0.path) }) { return s }
+        if let path, let s = season(path: path) ?? ExternalPath.tv(path).flatMap({ season(ofShow: ExternalPath.show($0.server, $0.show)) }) { return s }
+        // 整部剧的那张卡，点开过以后换成了一季一季的；链接说的是某一季、这里还没点开过的反过来
+        for s in shelf.series {
+            guard let x = ExternalPath.tv(s.path) else { continue }
+            let show = ExternalPath.show(x.server, x.show)
+            if isIt(show) || s.isWhole && (0...60).contains(where: { isIt(ExternalPath.season(x.server, x.show, $0)) }) { return season(ofShow: show) }
         }
+        return nil
     }
 
-    /// 片库载入了：之前记着的链接再找一次
-    func retryPendingLink() {
-        if let t = pendingLink, t.series {
-            guard !series.isEmpty else { return }
-            pendingLink = nil
-            if let s = resolveSeriesLink(t) { openRequest = .series(s) } else { linkMissing = true }
-            return
-        }
-        guard let t = pendingLink, !movies.isEmpty else { return }
-        pendingLink = nil
-        if let v = resolveLink(t) { openRequest = .movie(v) } else { linkMissing = true }
-    }
-
-    private func resolveSeriesLink(_ t: DeepLink.Target) -> Series? {
-        guard let p = t.pathID else { return nil }
-        return series.first { PrecacheFiles.id(for: $0.path) == p }
-    }
-
-    private func resolveLink(_ t: DeepLink.Target) -> Video? {
+    private func resolveLink(_ t: DeepLink.Target, _ path: String?) -> Video? {
         if let id = t.tmdbID, let v = movies.first(where: { meta($0)?.id == id }) { return v }
         if let p = t.pathID, let v = videos.first(where: { PrecacheFiles.id(for: $0.path) == p }) { return v }
-        return nil
+        guard let path else { return nil }
+        if let v = video(path: path) { return v }
+        // 用户服务器上的一部片，链接说的那个版本没有了：还是这一部
+        guard ExternalPath.isExternal(path) else { return nil }
+        let film = String(path.prefix { $0 != "~" })
+        return video(path: film) ?? videos.first { $0.path.hasPrefix(film + "~") }
     }
 
     /// 派生清单按 dataVersion 缓存。先读一下 videos / metas：调用它的视图照样会跟着这两样刷新
@@ -2053,10 +2101,15 @@ final class AppModel {
 
         // 先问首页上看得见的（今日推荐、最新加入），再按入库新旧问其余的；没问过的在前，要刷新的在后
         var fresh: [AtvArtQuery] = [], stale: [AtvArtQuery] = []
-        var seen = Set<String>()
-        for v in todayPicks + movies where !v.isExternal {
+        var seen = Set<String>(), outside = 0
+        for v in todayPicks + movies {
             let k = atvArtKey(v)
             guard seen.insert(k).inserted else { continue }
+            if v.isExternal {
+                // 用户自己服务器上的：认出了是 TMDB 上哪一部的才问，只问最新的这些（一台 WebDAV 可能有几千部）
+                guard outside < 120, (meta(v)?.id ?? 0) > 0 else { continue }
+                outside += 1
+            }
             if let t = atvArtMisses[k], now - t < missTTL { continue }
             let known = atvArtIndex[k] != nil
             if known, let t = atvArtStamps[k], now - t < refreshAfter { continue }
@@ -2120,7 +2173,8 @@ final class AppModel {
     private func atvArtQuery(_ v: Video, key: String) -> AtvArtQuery? {
         let m = meta(v)
         var names: [String] = []
-        for raw in [m?.en, m?.originalTitle, FileName.title(v.name)] {
+        // 用户自己服务器上的文件名不发出去
+        for raw in [m?.en, m?.originalTitle, v.isExternal ? nil : FileName.title(v.name)] {
             guard let s = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty,
                   s.range(of: "\\p{Han}", options: .regularExpression) == nil,
                   s.range(of: "[A-Za-z]", options: .regularExpression) != nil,
@@ -2566,6 +2620,14 @@ final class AppModel {
         var out: [(key: String, entry: HomeEntry)] = movies(inYear: y).map { ($0.addedKey, .movie($0)) }
         let shows = uniqueShows(series.filter { Int($0.year ?? "") == y && seriesCardReady($0) })
         for s in shows { out.append((s.added ?? "", .series(s))) }
+        out.sort { $0.key > $1.key }
+        return out.prefix(limit).map(\.entry)
+    }
+
+    /// 最新入库的几部，电影和剧集一起（小组件的「最新加入」）。电影已经是新的在前，只拿最前面几部去和剧集排
+    func newestEntries(_ limit: Int) -> [HomeEntry] {
+        var out: [(key: String, entry: HomeEntry)] = movies.prefix(limit).map { ($0.addedKey, .movie($0)) }
+        for s in uniqueShows(series.filter { seriesCardReady($0) }) { out.append((s.added ?? "", .series(s))) }
         out.sort { $0.key > $1.key }
         return out.prefix(limit).map(\.entry)
     }

@@ -197,8 +197,9 @@ struct RootView: View {
     /// 片子的链接（小组件、分享来的、预先缓存那条通知）。点的就是全屏放着的那一部：播放器留着，接着看——
     /// 继续观看的第一格多半就是它，暂停着回桌面再点进来，不能反倒把它关了
     private func openLink(_ url: URL) {
+        // 分成几段的片子，放着的是其中一段：看是哪一部
         if let r = PlayerCoordinator.shared.onScreen, let t = DeepLink.parse(url), let id = t.pathID,
-           PrecacheFiles.id(for: (t.series ? r.seriesPath : r.path) ?? "") == id { return }
+           PrecacheFiles.id(for: (t.series ? r.seriesPath : r.part?.film ?? r.path) ?? "") == id { return }
         openFromOutside {
             switchQuietly(.home)
             model.openLink(url)

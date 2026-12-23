@@ -462,6 +462,8 @@ struct SeriesDetailView: View {
     /// 片库里还没有、能请求的季（影片库里有的）：季菜单最后多一项「请求其他季」。以前这部剧只要有一季在片库里，
     /// 搜索、全部影片里就不再列它，别的季没有地方可以请求
     @State private var wanted: [Int] = []
+    /// 影片库里的这部剧（片名、海报）：只有用户服务器上有的，请求里写它的
+    @State private var listed: CatalogDetail?
     @State private var ask: CatalogTitle?
     /// 去各台服务器上找这部剧时问的是什么：页面开着时不变，两处来问的是同一次
     @State private var sought: ExternalWanted?
@@ -837,8 +839,10 @@ struct SeriesDetailView: View {
     private func gather() async {
         guard !DemoData.enabled else { return }
         if picked == nil, let s = lastSource(of: series) { picked = s }
-        await findWanted()
+        if !series.isExternal { await findWanted() }
         await ExternalStore.shared.look(for: seeking())
+        // 只有用户服务器上有的：几台都问过了，才知道还缺哪几季
+        if series.isExternal { await findWanted() }
         // 服务器上有的那几季不用请求了
         if !wanted.isEmpty, let id = model.tmdbID(series) {
             let have = model.ownedSeasons[id] ?? []
@@ -867,23 +871,32 @@ struct SeriesDetailView: View {
 
     /// 影片库里有、片库里没有的季。问不到就当没有：只是多一条路，不出错误
     private func findWanted() async {
-        guard wanted.isEmpty, !series.isExternal else { return }
+        guard wanted.isEmpty else { return }
         await model.ensureSeriesMeta(series)
-        guard let id = model.tmdbID(series),
-              let d = try? await RequestAPI.detail(CatalogTitle(kind: .tv, id: id, title: series.name, year: "", poster: nil), season: nil) else { return }
+        // 问的只有编号
+        guard let id = ExternalShelf.known(model.tmdbID(series)),
+              let d = try? await RequestAPI.detail(CatalogTitle(kind: .tv, id: id, title: "", year: "", poster: nil), season: nil) else { return }
         let have = model.ownedSeasons[id] ?? []
+        // 用户的服务器没连上，不知道有哪几季：说不上缺
+        guard !series.isExternal || !have.isEmpty else { return }
+        listed = d
         wanted = d.seasons.filter { $0 > 0 && !have.contains($0) }.sorted()
     }
 
     /// 去请求页，停在正看着的这一季后面的那一季（没有更后面的就是缺的第一季）
     private func askSeason() {
         guard let id = model.tmdbID(series) else { return }
-        // 正看着外接的那一季：片名、海报用片库自己的那份（请求要发给账户服务，不带用户服务器上的东西）
+        let now = max(1, current.season ?? 1), season = wanted.first { $0 > now } ?? wanted.first ?? 0
+        // 请求要发给账户服务，不带用户服务器上的东西：片库里没有这部剧的，片名、海报用影片库的
+        if series.isExternal {
+            ask = CatalogTitle(kind: .tv, id: id, title: listed?.title ?? "", year: listed?.year ?? "", poster: listed?.poster, season: season)
+            return
+        }
+        // 正看着外接的那一季：用片库自己的那份
         let from = current.isExternal ? series : current
-        let m = model.seriesMetas[from.path], now = max(1, current.season ?? 1)
+        let m = model.seriesMetas[from.path]
         let y = from.year.flatMap { $0.isEmpty ? nil : $0 } ?? m?.year.map { String($0.prefix(4)) }
-        ask = CatalogTitle(kind: .tv, id: id, title: from.displayTitle(m), year: y ?? "", poster: m?.poster ?? m?.posterClean,
-                           season: wanted.first { $0 > now } ?? wanted.first ?? 0)
+        ask = CatalogTitle(kind: .tv, id: id, title: from.displayTitle(m), year: y ?? "", poster: m?.poster ?? m?.posterClean, season: season)
     }
 
     // MARK: 数据与播放

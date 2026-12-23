@@ -184,7 +184,7 @@ struct MediaSpec {
     static func person(_ m: CastMember) -> PersonInfo { fatalError() }
 }
 @MainActor final class PlayerCoordinator { static let shared = PlayerCoordinator(); var isOpen: Bool { false }; func play(_ r: PlayRequest, model: AppModel) {} }
-@MainActor final class WidgetExport { static let shared = WidgetExport(); func schedule() {} }
+@MainActor final class WidgetExport { static let shared = WidgetExport(); var paths: [String] { [] }; func schedule() {} }
 @MainActor final class TrailerCache { static let shared = TrailerCache(); func wantHeroes(_ l: [(key: String, hls: String)]) {} }
 final class ImagePipeline: @unchecked Sendable { static let shared = ImagePipeline(); func clearDisk() {}; var diskUsage: Int64 { 0 } }
 struct Tok { var userId: String?, token = "" }
