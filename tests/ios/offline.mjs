@@ -866,6 +866,21 @@ ${open(cut(ps, 'final class PrecacheServer: NSObject'))}
         ok(waits.count == times && !c.serverConvert && zip(waits, gaps).allSatisfy { abs($0 - $1) < 1.5 }, "服务器回 \\(code)（\\(wait ?? 0)）：\\(waits)，转码 \\(c.serverConvert)")
     }
     ExternalPlayback.shared.trouble = nil
+
+    // 外接影片没有网了：手上还有往前多读着的，不等网，头两次马上接；没有的照旧等网，等不到才说
+    for reserved in [true, false] {
+        c = playing("外接"); c.external = true; c.current = PlayRequest(path: "ext:nas/1", name: "1.mkv")
+        World.online = false
+        ExternalPlayback.shared.reserved = reserved
+        c.recover("interrupted", failed: home, blame: true)
+        t = await Clock.run(60, until: { ExternalPlayback.shared.opened > 0 || c.gaveUp })
+        ok(reserved ? ExternalPlayback.shared.opened == 1 && t < 2 : ExternalPlayback.shared.opened == 0 && !c.gaveUp, "没有网、手上\\(reserved ? "有" : "没有")往前多读着的：\\(t) 秒，开了 \\(ExternalPlayback.shared.opened) 次")
+        c.current = nil; c.reloadGen += 1
+        ExternalPlayback.shared.opened = 0
+        World.online = true
+        await Clock.run(5)
+    }
+    ExternalPlayback.shared.reserved = false
   `, world + `
 struct PlayRequest { var path: String, name: String }
 typealias MediaRoute = (base: String, viaPass: Bool)
@@ -875,6 +890,8 @@ final class Player { enum S { case playing, paused }; var currentItem: Playing?,
 @MainActor final class WatchParty { static let shared = WatchParty(); func holdForSystem() {} }
 /// 用户自己的服务器上的（ext:…）：能请它转码的那几部
 @MainActor final class ExternalPlayback { static let shared = ExternalPlayback(); func canConvert(_ path: String) -> Bool { path.hasPrefix("ext:") }
+    /// 往前多读着的还够放一阵；没有网时从那一截里开了几回
+    var reserved = false, opened = 0; func hasReserve(_ path: String) -> Bool { reserved }
     /// 服务器说忙的
     var trouble: (code: Int, wait: Double?)?; func busy(_ path: String, _ error: Error?) -> (code: Int, wait: Double?)? { trouble } }
 ${cut(code('Cuven/External/ExternalHTTP.swift'), 'enum ExternalBusy {')}
@@ -901,6 +918,7 @@ static func plog(_ s: String, error: Bool = false) {}
     func compatible(_ u: URL) async -> (url: URL, applied: Int) { (u, 0) }
     func resolve(_ req: PlayRequest, route: MediaRoute? = nil, usePrecache: Bool = true) async throws -> Source {
         ${first.trim()}
+        if external, !World.online, ExternalPlayback.shared.reserved { ExternalPlayback.shared.opened += 1; return Source(url: URL(string: "http://127.0.0.1/")!, base: "", viaPass: false, external: true) }
         guard World.online || ExternalStore.shared.isInFolder(req.path) else { throw Unreachable() }
         return Source(url: URL(string: "https://example.com/online")!, base: APIClient.base, viaPass: false, isHLS: true)
     }

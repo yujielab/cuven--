@@ -538,6 +538,7 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
         bypassPrecache = false
         formatRetryUsed = false
         external = ExternalPath.isExternal(req.path)
+        ExternalPlayback.shared.turn(to: req.path)
         serverConvert = false
         airPlay.converting = false
         stallTimes = []
@@ -930,8 +931,9 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
             guard let self, self.current?.path == path, PlayerLoadingOverlay.shared.isShowing else { return }
             PlayerLoadingOverlay.shared.setNotice(on ? L("正在下载到此设备…") : nil)
         }
-        // 第二次恢复起从头重开：连接坏了、地址过期了都在这里换掉
-        let r = try await ExternalPlayback.shared.open(req.path, name: req.name, convert: serverConvert, fresh: recoverAttempts > 1 || lineMoved, local: !bypassPrecache)
+        // 第二次恢复起从头重开：连接坏了、地址过期了都在这里换掉。没有网、手上还有往前多读着的：重开就全没了，用原来的
+        let kept = NetworkAuto.shared.currentPath?.online == false && ExternalPlayback.shared.hasReserve(req.path)
+        let r = try await ExternalPlayback.shared.open(req.path, name: req.name, convert: serverConvert, fresh: recoverAttempts > 1 && !kept || lineMoved, local: !bypassPrecache)
         PlayerLoadingOverlay.shared.stage(.source)
         plog("source external\(r.local ? ", downloaded" : "")\(r.converted ? ", converted by the server" : r.isHLS ? ", repackaged" : "")")
         var s = Source(url: r.url, base: APIClient.base, viaPass: false, isHLS: r.isHLS, video: r.video)
@@ -1803,9 +1805,9 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
             guard let self, gen == self.reloadGen else { return }
             // 断网：等网回来再取（最多 90 秒），不急着报错。整部下载的不等：下面 resolve 没网时直接放本机那一份（以前本机有整部，
             // 也干等一分半钟再说「播放中断」，点「重试」还是一样）；接了两次都不行（正好缺在这里）的照旧等网。只缓存了一半的照旧等。
-            // 「文件」里的文件夹（移动硬盘）不靠网，等也没用
+            // 「文件」里的文件夹（移动硬盘）不靠网，等也没用；外接影片往前多读着的还够放一阵（ExternalAhead）：也不等，接着放那一截
             let local = NetworkAuto.shared.currentPath?.online == false && (ExternalStore.shared.isInFolder(req.path)
-                || attempt <= 2 && !self.bypassPrecache && Precache.shared.item(path: req.path)?.isFull == true)
+                || attempt <= 2 && (!self.bypassPrecache && Precache.shared.item(path: req.path)?.isFull == true || self.external && ExternalPlayback.shared.hasReserve(req.path)))
             var back = local
             if !local { back = await self.waitForNetwork(gen: gen) }
             guard gen == self.reloadGen else { return }

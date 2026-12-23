@@ -4,7 +4,7 @@
 // 查的是：TS、AVI、WMV… 由引擎拆的那条路，登录（Basic、Digest）、口令不外泄、跳到网盘直链、传一半断掉、原文件和放出来的一帧不差、外挂字幕、拖动进度、服务器转码那条路的字幕。
 // 在 Mac 上跑时，每一样再用系统的播放器（AVPlayer）放一遍，另外多查自签证书、几种音轨、大文件读得慢时按不按得住：这些 Linux 上没有。
 // 各家服务器的目录、认名字、Emby / Jellyfin 的接口、MKV 和 MP4 的细节各有自己的测试。没有 swiftc 或 ffmpeg 就跳过。
-//   EXTERNAL_DIR：样片放哪儿（默认临时目录，跑完删掉），下次接着用；EXTERNAL_BIN：用编好的小程序，不重编；EXTERNAL_ONLY=engine / discs / copies / tracks / online / refused / heads：只查引擎、光盘镜像、下载好的 TS 和 AVI、字幕音轨、在线字幕、被拒的那一段
+//   EXTERNAL_DIR：样片放哪儿（默认临时目录，跑完删掉），下次接着用；EXTERNAL_BIN：用编好的小程序，不重编；EXTERNAL_ONLY=engine / discs / copies / tracks / online / refused / heads / ahead：只查引擎、光盘镜像、下载好的 TS 和 AVI、字幕音轨、在线字幕、被拒的那一段
 //   CUVENTX_LIB：libCuvenTx.a 在哪个目录（ios/Vendor/CuvenTx/build.sh 编的，Mac 上 CUVENTX_SLICES=macosx），有就连本机转音轨一起查
 //   CUVENVX_LIB：libCuvenVx.a 在哪个目录（ios/Vendor/CuvenVx/build.sh，同上），有就连 TS、AVI、WMV… 一起查
 import crypto from 'node:crypto';
@@ -18,6 +18,7 @@ import { fileURLToPath } from 'node:url';
 import { Dav } from './external/dav.mjs';
 import { WORDS, sup } from './external/caption.mjs';
 import * as Disc from './external/disc.mjs';
+import { ahead } from './external/ahead.mjs';
 
 const MAC = process.platform === 'darwin', LIB = process.env.CUVENTX_LIB && path.resolve(process.env.CUVENTX_LIB), VX = process.env.CUVENVX_LIB && path.resolve(process.env.CUVENVX_LIB);
 const HERE = path.dirname(fileURLToPath(import.meta.url)), EXT = path.join(HERE, '../ios/Cuven/External');
@@ -319,8 +320,8 @@ async function digest() {
 
 // ── 跳到网盘直链：口令不跟过去；直链用几次就作废，要回来重新拿 ──
 async function redirect() {
-  // 文件头留着不再去要以后，总共要的次数少了：直链用三次就作废，才真的碰得上
-  const app = new App(), dav = await new Dav(FILES, { cdn: true, uses: 3 }).listen(), t = '网盘直链';
+  // 文件头留着不再去要以后，总共要的次数少了：直链用两次就作废，才真的碰得上
+  const app = new App(), dav = await new Dav(FILES, { cdn: true, uses: 2 }).listen(), t = '网盘直链';
   const f = await enter(app, dav, t);
   const o = await plays(app, dav, f.mkv, 'mkv', t);
   await plays(app, dav, f.mp4, 'mp4', t);
@@ -1263,6 +1264,8 @@ async function duet() {
   app.end(); dav.close();
 }
 
+const reading = () => ahead({ App, ok, sh, at, get, VX });
+if (process.env.EXTERNAL_ONLY === 'ahead') { await part(reading); finish(); }
 if (process.env.EXTERNAL_ONLY === 'duet') { await part(duet); finish(); }
 if (process.env.EXTERNAL_ONLY === 'heads') { await part(heads); finish(); }
 if (process.env.EXTERNAL_ONLY === 'tracks') { await part(tracks); finish(); }
@@ -1276,6 +1279,7 @@ if (!['engine', 'copies'].includes(process.env.EXTERNAL_ONLY)) {
   await part(tracks);
   await part(duet);
   await part(heads);
+  await part(reading);
   if (LIB) await part(sound);
 }
 if (VX) { if (process.env.EXTERNAL_ONLY !== 'copies') { await part(engine); await part(discs); } await part(engineKept); }

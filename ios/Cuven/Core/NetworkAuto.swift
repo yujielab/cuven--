@@ -201,6 +201,7 @@ final class NetworkAuto {
         PassPro.shared.networkChanged(online: info.online)
         // 用户自己的服务器有几条线路的：回了家用家里那条，出了门用外面那条
         ExternalStore.shared.networkChanged(info)
+        ExternalPlayback.shared.networkChanged(info)
         guard enabled else { return }
         guard info.online else {
             if phase != .measuring { phase = .offline }
