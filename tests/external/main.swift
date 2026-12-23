@@ -10,6 +10,9 @@ import Glibc
 #endif
 
 setvbuf(stdout, nil, _IOLBF, 0)
+#if canImport(CuvenVx) && !canImport(VideoToolbox)
+EngineFilm.encoder = { try PlainEncoder($0) }
+#endif
 signal(SIGPIPE, SIG_IGN)
 
 struct Bad: Error { var what: String }
@@ -138,8 +141,10 @@ actor Driver {
             try await RemuxIndex.build(from: $0)
         } decodes: { _, _ in }
         let reel = film.reel
+        if case .engine = reel.film { out["engine"] = true }
         switch reel.film {
-        case .remux(let index):
+        case .remux, .engine:
+            guard let index = reel.film.index else { break }
             out["index"] = ["duration": index.duration, "segments": index.segmentCount, "video": index.video.codecs, "range": index.video.range,
                             "audio": index.audio.map { ["codec": $0.codec, "mode": $0.mode.rawValue, "lang": $0.lang] },
                             "subs": index.subs.map { ["lang": $0.lang, "name": $0.name, "cues": $0.hasCues] as [String: Any] }] as [String: Any]

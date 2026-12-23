@@ -58,11 +58,10 @@ enum RemuxPlaylist {
         }
     }
 
-    /// 默认放哪条音轨：复用在视频分段里的那条；一条能直通的都没有（只有 DTS / TrueHD）就是转码的
+    /// 默认放哪条音轨：复用在视频分段里的那条；没有的（一条能直通的都没有，或者引擎拆的片子）从单独出的里头挑
     static func defaultAudio(_ index: RemuxIndex, transcoding: Bool) -> Int? {
         if let m = index.muxed { return m }
-        guard transcoding else { return nil }
-        let all = index.audio.indices.filter { index.audio[$0].mode == .transcode }
+        let all = index.audio.indices.filter { index.audio[$0].mode == .copy || (transcoding && index.audio[$0].mode == .transcode) }
         return all.first { index.audio[$0].isDefault && !index.audio[$0].commentary } ?? all.first { !index.audio[$0].commentary } ?? all.first
     }
 

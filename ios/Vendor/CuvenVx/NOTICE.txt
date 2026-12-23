@@ -1,0 +1,27 @@
+CuvenVx 里有 FFmpeg
+
+App 放用户自己服务器上的影片时，系统播放器打不开的那些（TS、AVI、WMV、RMVB、FLV、VOB…）用到 FFmpeg 7.1.6 的一部分来拆和解：
+libavformat、libavcodec、libavfilter、libswscale、libswresample、libavutil，按 LGPL 2.1 或更高版本使用，没有打开 GPL、nonfree 的部分，
+也没有改过它的源码。仓库里只有编译脚本，不放编好的库。
+
+  源码      https://ffmpeg.org/releases/ffmpeg-7.1.6.tar.xz
+  SHA-256   d1406dea139dba8b99409d78222272fe25fe30cc5dad7e11c70874f45e4ed17f
+  许可证    源码包里的 COPYING.LGPLv2.1（编的时候会拷到 build/ 里），
+            https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html
+  配置      build.sh 里的 FF_FLAGS
+
+想换成自己改过的 FFmpeg：改 build.sh 里的 FF_URLS 和 FF_SHA（或者用 FFMPEG_TARBALL 指一份本地的源码包、同时改 FF_SHA），
+重新跑 build.sh，再带着 CUVENVX=YES 生成工程、编 App。LGPL 要求允许的修改、重新链接和为此做的反向工程，不受仓库根目录 LICENSE 第一条的限制。
+
+vx.c 是 Cuven 自己写的，不属于 FFmpeg。
+
+------------------------------------------------------------------------
+
+CuvenVx contains FFmpeg
+
+To play files from the user's own servers that the system player cannot open (TS, AVI, WMV, RMVB, FLV, VOB and others), the app
+uses parts of FFmpeg 7.1.6 (libavformat, libavcodec, libavfilter, libswscale, libswresample, libavutil), licensed under the
+GNU Lesser General Public License, version 2.1 or later. No GPL or nonfree parts are enabled and the source is not modified.
+The source, its SHA-256 and the exact configuration are listed above; build.sh rebuilds the library, also from a modified
+FFmpeg, and the app can be relinked against it. Section 1 of the LICENSE file in the repository root does not restrict anything
+that the LGPL requires to be permitted. vx.c is Cuven's own code and is not part of FFmpeg.

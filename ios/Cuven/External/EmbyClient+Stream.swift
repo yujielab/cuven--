@@ -153,8 +153,12 @@ extension EmbyClient {
 
     /// 这个封装、这种画面，本机多半自己放得了
     private static func reads(_ s: EmbySource, _ container: String) -> Bool {
+        #if canImport(CuvenVx)
+        return true
+        #else
         let v = s.streams.first { $0.type == "Video" }?.codec
         return ["mkv", "webm", "mp4", "m4v", "mov"].contains(container) && (v == nil || ["h264", "hevc", "av1", "avc", "h265"].contains(v ?? ""))
+        #endif
     }
 
     /// 外挂的在前。文件里带的也给，做上记号（isEmbedded）：本机自己放时从文件里读，不去取它们（服务器要把整部片读一遍才抽得出来）；

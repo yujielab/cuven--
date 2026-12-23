@@ -197,6 +197,8 @@ struct RemuxProbe {
     var first: [Int: Frame] = [:]
     var video: [Frame] = []
 
+    init() {}
+
     init(_ u: RemuxBytes, _ tracks: [MkvTrack], scale: Int) throws {
         let wanted = Dictionary(tracks.map { ($0.number, $0) }, uniquingKeysWith: { $1 })
         var clusterTime = 0

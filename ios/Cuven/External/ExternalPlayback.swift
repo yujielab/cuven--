@@ -6,7 +6,8 @@ import VideoToolbox
 ///
 /// · MKV：边读边改装成 fMP4 的 HLS（ExternalReel + Remux/），DTS、TrueHD 这类音轨在本机转成 AC-3；
 /// · MP4 / MOV：原样转，只修文件头里的几个标记；
-/// · 本机放不了的（AVI、TS、VC-1，没有 AV1 解码器的机型…）：Emby / Jellyfin 请那台服务器转码（ExternalRelay），WebDAV 只能说不支持。
+/// · 别的（Engine/）：TS、M2TS 里的 H.264、HEVC 和 MKV 一样只换封装；AVI、WMV、RMVB、VOB、VC-1、MPEG-2… 在本机解出来，用手机的硬件重新编码；
+/// · 本机放不了的（没有 AV1 解码器的机型、解不动的…）：Emby / Jellyfin 请那台服务器转码（ExternalRelay），WebDAV 只能说不支持。
 ///
 /// 一部片子一个会话。自动恢复、换兼容档时接着用原来的：索引、刚读过的几段都还在
 @MainActor

@@ -85,6 +85,8 @@ final class SegmentPass: @unchecked Sendable {
     private var queued = 0
     private var dropped = false
     private var output: Output?
+    /// 视频都出完了（音轨可能还没有）
+    private var ended = false
     private var failure: Error?
     /// 有几个在等音轨 / 字幕：这时视频先堆着，不等播放器来拿（不然互相等）
     private var pressing = 0
@@ -111,15 +113,20 @@ final class SegmentPass: @unchecked Sendable {
 
     // MARK: 拆的那边
 
-    func push(_ parts: [Data]) async throws {
-        if !parts.isEmpty {
-            sync {
-                video.append(contentsOf: parts)
-                for p in parts { total += p.count; queued += p.count }
-                trim()
-            }
-            gate.open()
+    func add(_ parts: [Data]) {
+        guard !parts.isEmpty else { return }
+        sync {
+            video.append(contentsOf: parts)
+            for p in parts { total += p.count; queued += p.count }
+            trim()
         }
+        gate.open()
+    }
+
+    var isFull: Bool { sync { queued > Self.limit } }
+
+    func push(_ parts: [Data]) async throws {
+        add(parts)
         while true {
             try Task.checkCancellation()
             let m = gate.mark
@@ -128,6 +135,8 @@ final class SegmentPass: @unchecked Sendable {
         }
     }
 
+    /// 视频给完了，音轨还在拆的先别让播放器等
+    func endVideo() { sync { ended = true }; gate.open() }
     func finish(_ o: Output) { sync { output = o }; gate.open() }
     func fail(_ e: Error) { sync { if output == nil, failure == nil { failure = e } }; gate.open() }
 
@@ -166,8 +175,8 @@ final class SegmentPass: @unchecked Sendable {
                     trim()
                     return .success(d)
                 }
-                if let e = failure { return .failure(e) }
-                return output == nil ? nil : .success(nil)
+                if ended || output != nil { return .success(nil) }
+                return failure.map { .failure($0) }
             }
             if let r {
                 gate.open()
@@ -192,10 +201,32 @@ final class SegmentPass: @unchecked Sendable {
     }
 }
 
+/// 除了 MKV、MP4 的片子怎么拆（Engine/）：分好了段，一段一段地要
+protocol ReelEngine: AnyObject, Sendable {
+    var index: RemuxIndex { get }
+    /// 这台设备解得比放快几倍；不用解的是无穷大
+    var speed: Double { get }
+    /// 视频边出边推给 pass，音轨、字幕最后一起回
+    func run(_ pass: SegmentPass) async throws -> SegmentPass.Output
+    func close()
+}
+
 /// 一部外接影片在本机的「放映」：播放器要主列表、分段、字幕，都从这里出。
-/// MKV 边读边改装成 fMP4（Remux/，和 Worker 对片库里的 MKV 做的是同一件事）；MP4 原样转给播放器，只改几个标记
+/// MKV 边读边改装成 fMP4（Remux/，和 Worker 对片库里的 MKV 做的是同一件事）；MP4 原样转给播放器，只改几个标记；
+/// 别的（TS、AVI、WMV…）由引擎拆成一样的 fMP4
 actor ExternalReel: ReelService {
-    enum Film: Sendable { case remux(RemuxIndex), file(RemuxMP4) }
+    enum Film: Sendable {
+        case remux(RemuxIndex), file(RemuxMP4), engine(ReelEngine)
+
+        /// 分段放的；整份原样转的没有
+        var index: RemuxIndex? {
+            switch self {
+            case .remux(let i): return i
+            case .engine(let e): return e.index
+            case .file: return nil
+            }
+        }
+    }
 
     /// 文件旁边的（或者服务器另给的）字幕
     struct Sidecar: Sendable {
@@ -261,7 +292,7 @@ actor ExternalReel: ReelService {
         self.film = film
         self.sidecars = sidecars
         self.transcoding = transcoding
-        if case .remux(let index) = film {
+        if let index = film.index {
             var subs = index.subs.enumerated().map { i, s in
                 RemuxPlaylist.Subtitle(uri: "s\(i).m3u8", lang: s.lang, name: subtitleName(s), forced: s.forced,
                                        hearingImpaired: s.hearingImpaired, isDefault: false)
@@ -287,6 +318,7 @@ actor ExternalReel: ReelService {
         let open = feeds
         feeds = []
         for f in open { Task { await f.feed.close() } }
+        if case .engine(let e) = film { e.close() }
     }
 
     // MARK: 播放器要什么
@@ -323,7 +355,7 @@ actor ExternalReel: ReelService {
     private static let m3u8 = "application/vnd.apple.mpegurl"
 
     private func serve(_ rel: String, _ reply: ReelReply) async throws {
-        guard case .remux(let index) = film else {
+        guard let index = film.index else {
             guard case .file(let mp4) = film, rel.hasPrefix("file.") else { throw ExternalError.notFound }
             return try await direct(mp4, reply)
         }
@@ -459,6 +491,10 @@ actor ExternalReel: ReelService {
     }
 
     private nonisolated func run(_ pass: SegmentPass, _ index: RemuxIndex) async {
+        if case .engine(let e) = film {
+            do { await done(pass, try await e.run(pass)) } catch { pass.fail(error) }
+            return
+        }
         let k = pass.segment, range = index.range(of: k)
         let feed = await borrow(at: range.lowerBound)
         var at = range.lowerBound
@@ -593,7 +629,7 @@ actor ExternalReel: ReelService {
         if let ready = sidecars[j].cues { return ready }
         if let t = cues[j] { return await t.value }
         let s = sidecars[j], http = file.http, duration: Double
-        if case .remux(let index) = film { duration = index.duration } else { duration = 0 }
+        duration = film.index?.duration ?? 0
         let t = Task { await Self.cues(s, http: http, duration: duration) }
         cues[j] = t
         let list = await t.value

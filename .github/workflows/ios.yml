@@ -90,6 +90,25 @@ jobs:
             echo "::warning title=本机音频转码::库没编成，这一版不能在手机上转 DTS、TrueHD 这些声音，原因见这一步的输出"
           fi
 
+      # 放 TS、AVI、WMV、RMVB… 用的库：vx.c + 精简的 FFmpeg，做法和上面那个一样，编成了才设 CUVENVX
+      - name: 本机解码的库（缓存）
+        uses: actions/cache@v4
+        with:
+          path: ios/Vendor/CuvenVx/build
+          key: cuvenvx-${{ hashFiles('ios/Vendor/CuvenVx/build.sh', 'ios/Vendor/CuvenVx/include/**', 'ios/Vendor/CuvenVx/vx.c') }}
+
+      - name: 本机解码的库（没有就编）
+        timeout-minutes: 15
+        continue-on-error: true
+        env:
+          CUVENVX_SLICES: iphoneos
+        run: |
+          if bash ios/Vendor/CuvenVx/build.sh && [ -d ios/Vendor/CuvenVx/build/CuvenVx.xcframework ]; then
+            echo "CUVENVX=YES" >> "$GITHUB_ENV"
+          else
+            echo "::warning title=本机解码::库没编成，这一版不能在手机上放 TS、AVI、WMV 这些，原因见这一步的输出"
+          fi
+
       - name: 生成工程（XcodeGen）
         run: |
           HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install xcodegen
