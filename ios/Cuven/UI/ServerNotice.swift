@@ -160,8 +160,10 @@ struct ServerNoticeSheet: View {
                 .accessibilityHidden(!turned)
         }
         // 折起的 iPhone Duo 右边那一列（状态栏）占着安全区，卡片却铺满：照卡片的宽居中（用户反馈 2026-12-24，build 1042）。
-        // 那一列只到 166 点高，下面的字和钮碰不到它
-        .ignoresSafeArea(.container, edges: .horizontal)
+        // 那一列只到 166 点高，下面的字和钮碰不到它。
+        // 里面有东西比安全区还宽时，这一层不许跟着变宽：一变宽就铺不到边上，整屏往左歪（用户反馈，build 1054）
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+        .ignoresSafeArea(edges: .horizontal)
         .environment(\.colorScheme, .light)
         // 白的进场：镜头拉开，红底露到右上角了告诉外面一声；句点落定的那一下轻轻一震
         .task {
@@ -476,7 +478,8 @@ private struct ServerNoticeWave: Shape {
 /// 一段话排成左右都齐的一块（用户挑的样子，2026-12-24）：行数不变，先收到最窄，再把每行的字距匀开、撑到一样宽
 private struct ServerNoticeBlock: View {
     let text: String
-    /// 最多能排多宽
+    /// 最多排多宽。再宽的屏也不超过 320：行短一些好读，折起的 iPhone Duo 和 iPhone 上断的行也一样
+    private static let widest: CGFloat = 320
     @State private var room: CGFloat = 320
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -505,8 +508,9 @@ private struct ServerNoticeBlock: View {
                 }
             }
         }
-        .frame(maxWidth: .infinity)
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { room = $0 }
+        // 最窄写 0：量到的是外面给的宽，不是里面撑出来的
+        .frame(minWidth: 0, maxWidth: .infinity)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { room = min($0, Self.widest) }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(text)
     }
