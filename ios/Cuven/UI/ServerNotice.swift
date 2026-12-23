@@ -114,15 +114,18 @@ struct ServerNoticeSheet: View {
     var turning: () -> Void = {}
     var close: () -> Void = {}
 
+    /// 白的那一屏进场了；点了「继续」
+    @State private var shown = false
     @State private var turned = false
     @ScaledMetric(relativeTo: .title3) private var badge: CGFloat = 72
     @ScaledMetric(relativeTo: .caption) private var dot: CGFloat = 16
+    @ScaledMetric(relativeTo: .largeTitle) private var letter: CGFloat = 90
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private static let red = Color(red: 0.984, green: 0.216, blue: 0.047), deep = Color(red: 0.863, green: 0.188, blue: 0.031)
     private static let flood = LinearGradient(stops: [.init(color: red, location: 0), .init(color: red, location: 0.6), .init(color: deep, location: 1)], startPoint: .top, endPoint: .bottom)
-    private static let paper = LinearGradient(stops: [.init(color: .white, location: 0), .init(color: .white, location: 0.5), .init(color: Color(white: 0.9), location: 1)], startPoint: .top, endPoint: .bottom)
+    private static let ink = Color(red: 0.114, green: 0.114, blue: 0.122), gray = Color(red: 0.431, green: 0.431, blue: 0.451), faint = Color(red: 0.824, green: 0.824, blue: 0.843)
 
     /// 透的那几层、实的那一层各怎么走
     private static let veil = Animation.timingCurve(0.7, 0.1, 0.5, 0.8, duration: 0.78)
@@ -131,7 +134,7 @@ struct ServerNoticeSheet: View {
     var body: some View {
         ZStack {
             first
-                .background { Self.paper.ignoresSafeArea() }
+                .background { Color.white.ignoresSafeArea() }
                 .disabled(turned)
                 .allowsHitTesting(!turned)
                 .accessibilityHidden(turned)
@@ -152,6 +155,12 @@ struct ServerNoticeSheet: View {
         // 那一列只到 166 点高，下面的字和钮碰不到它
         .ignoresSafeArea(.container, edges: .horizontal)
         .environment(\.colorScheme, .light)
+        // 白的进场；字母滚成 n 的那一下轻轻一响
+        .task {
+            shown = true
+            try? await Task.sleep(for: .seconds(1.08))
+            if !Task.isCancelled, !turned, !reduceMotion { Haptics.selection() }
+        }
         // 勾画出来的那一下震一下；半路关掉的不震
         .task(id: turned) {
             guard turned else { return }
@@ -167,7 +176,7 @@ struct ServerNoticeSheet: View {
     private var sweep: some View {
         ZStack {
             first
-                .background { Self.paper.ignoresSafeArea() }
+                .background { Color.white.ignoresSafeArea() }
                 .blur(radius: 9)
                 .mask { layer(Color.black, 0) }
             layer(Self.red.opacity(0.24), 0)
@@ -196,56 +205,102 @@ struct ServerNoticeSheet: View {
 
     // MARK: 两屏
 
-    /// 白的：认出来的是什么、和 Cuven 是两家
+    /// 白的：认出来的是什么、和 Cuven 是两家（用户要求 2026-12-24「Apple极简风 高级感」）。一行小标题、两行大字、一句话，别的都不要
     private var first: some View {
-        page {
-            Image(systemName: "server.rack")
-                .font(.system(size: badge * 0.42, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: badge, height: badge)
-                .background(Self.red, in: Circle())
-                .accessibilityHidden(true)
-            title(L("检测到 Cuvee 协议"), .black)
-            VStack(alignment: .leading, spacing: 12) {
-                Text(L("这台服务器支持 Cuvee 协议。Cuvee 和 Cuven 名字相近，但不是同一家。"))
-                    .font(.headline)
-                Text(L("Cuven 早已告别早期构建，历经上千次迭代，建立了完整的自有传输与播放体系，并支持原生色彩管理、精准音频处理及 Cuven Neural Engine。"))
-                    .foregroundStyle(.black.opacity(0.7))
-                Text(L("真正的技术积累，没有捷径。"))
-                    .fontWeight(.semibold)
+        page(top: 26) {
+            Text(L("检测到 Cuvee 协议"))
+                .font(.headline)
+                .foregroundStyle(Self.ink)
+                .multilineTextAlignment(.center)
+            wordmark
+                .padding(.top, 36)
+            VStack(spacing: 10) {
+                Text(L("只差一个字母，不是同一家。"))
+                    .font(.title2.bold())
+                    .foregroundStyle(Self.ink)
+                    .accessibilityAddTraits(.isHeader)
+                Text(L("Cuven 历经上千次迭代，\n拥有自己的传输与播放体系。"))
+                    .font(.subheadline)
+                    .foregroundStyle(Self.gray)
             }
-            .font(.subheadline)
-            .foregroundStyle(.black)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(16)
-            .background(Color.black.opacity(0.05), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .multilineTextAlignment(.center)
+            .opacity(shown ? 1 : 0)
+            .offset(y: shown || reduceMotion ? 0 : 10)
+            .animation(.easeOut(duration: 0.5).delay(reduceMotion ? 0 : 1.1), value: shown)
             .padding(.top, 24)
         } button: {
-            button(L("继续"), .white, Self.red) {
-                guard !turned else { return }
-                Haptics.light()
-                turning()
-                turned = true
+            VStack(spacing: 18) {
+                Text(L("真正的技术积累，没有捷径。"))
+                    .font(.footnote)
+                    .foregroundStyle(Self.gray)
+                    .multilineTextAlignment(.center)
+                button(L("继续"), .white, Self.red) {
+                    guard !turned else { return }
+                    Haptics.light()
+                    turning()
+                    turned = true
+                }
+                .accessibilityIdentifier("server-notice-next")
             }
-            .accessibilityIdentifier("server-notice-next")
         }
+    }
+
+    /// 两个名字上下对齐，只差最后那个字母：先是两行一样的，上面那行淡下去，下面那行的 e 滚成 n
+    private var wordmark: some View {
+        let size = min(letter, 108)
+        return VStack(alignment: .leading, spacing: -size * 0.2) {
+            Text(verbatim: "Cuvee")
+                .foregroundStyle(shown ? Self.faint : Self.ink)
+                .animation(.easeOut(duration: 0.5).delay(0.6), value: shown)
+            HStack(alignment: .firstTextBaseline, spacing: 0) {
+                Text(verbatim: "Cuve").foregroundStyle(Self.ink)
+                ZStack(alignment: .leading) {
+                    rolling("e", Self.ink, size, coming: false)
+                    rolling("n", Self.red, size, coming: true)
+                }
+            }
+            .offset(y: shown || reduceMotion ? 0 : -size)
+            .animation(.spring(response: 0.55, dampingFraction: 0.86).delay(0.5), value: shown)
+        }
+        .font(.system(size: size, weight: .bold))
+        .tracking(-size * 0.035)
+        .lineLimit(1)
+        .fixedSize()
+        .blur(radius: shown || reduceMotion ? 0 : 12)
+        .opacity(shown ? 1 : 0)
+        .animation(.easeOut(duration: 0.45).delay(0.15), value: shown)
+        .accessibilityHidden(true)
+    }
+
+    private func rolling(_ c: String, _ color: Color, _ size: CGFloat, coming: Bool) -> some View {
+        let here = shown == coming
+        return Text(verbatim: c)
+            .foregroundStyle(color)
+            .offset(y: here || reduceMotion ? 0 : coming ? size * 0.45 : -size * 0.45)
+            .blur(radius: here || reduceMotion ? 0 : 8)
+            .opacity(here ? 1 : 0)
+            .animation(.spring(response: 0.42, dampingFraction: 0.78).delay(reduceMotion ? 0 : 1), value: shown)
+    }
+
+    /// 左右一对；字调得特别大时上下摞着
+    private func pair<V: View>(@ViewBuilder _ content: () -> V) -> some View {
+        let row = dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+        return row { content() }
     }
 
     /// 在这边用得上的（清单和说法是用户定的，2026-12-24）：引擎单独一条，别的两两一对，前面那截写小
     private var features: some View {
-        let row = dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
-        return VStack(spacing: 8) {
+        VStack(spacing: 8) {
             reveal(engine(1.62), 1.62)
-            row {
+            pair {
                 reveal(tile("Cuven", L("深度训练的神经网络"), 1.7), 1.7)
                 reveal(tile("Cuven", L("字幕清洗技术"), 1.76), 1.76)
             }
-            row {
+            pair {
                 reveal(tile(L("Cuven 提供的"), L("Apple 原生色准管理"), 1.82), 1.82)
                 reveal(tile(L("Cuven 提供的"), L("Apple 原生音频校准"), 1.88), 1.88)
             }
-            row {
+            pair {
                 reveal(tile("Cuven Max", L("Cloud 云端扩展"), 1.94), 1.94)
                 reveal(tile("Cuven", L("全部的扩展功能"), 2), 2)
             }
@@ -254,7 +309,7 @@ struct ServerNoticeSheet: View {
 
     /// 红的：在这边怎么放
     private var second: some View {
-        page {
+        page(top: 46) {
             Circle().fill(.white)
                 .overlay {
                     ServerNoticeCheck()
@@ -277,10 +332,10 @@ struct ServerNoticeSheet: View {
             features
             .padding(.top, 18)
         } button: {
-            VStack(spacing: 22) {
+            VStack(spacing: 18) {
                 reveal(Text(L("版本可以被复现，迭代的历史无法被复制。"))
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white)
+                    .font(.footnote)
+                    .foregroundStyle(.white.opacity(0.88))
                     .multilineTextAlignment(.center), 2.2)
                 reveal(button(L("好"), Self.deep, .white, close).accessibilityIdentifier("server-notice-done"), 2.3)
             }
@@ -290,14 +345,14 @@ struct ServerNoticeSheet: View {
     // MARK: 一块一块
 
     /// 按钮在最下面，别的从上往下排；字调得很大、装不下时上面那些能滚
-    private func page<C: View, B: View>(@ViewBuilder _ content: () -> C, @ViewBuilder button: () -> B) -> some View {
+    private func page<C: View, B: View>(top: CGFloat, @ViewBuilder _ content: () -> C, @ViewBuilder button: () -> B) -> some View {
         let c = VStack(spacing: 0, content: content).frame(maxWidth: .infinity), b = button()
         return ViewThatFits(in: .vertical) {
             VStack(spacing: 0) { c; Spacer(minLength: 16); b }
             VStack(spacing: 0) { ScrollView { c }.scrollIndicators(.hidden); b.padding(.top, 12) }
         }
-        .padding(.horizontal, 20)
-        .padding(.top, 46)
+        .padding(.horizontal, 24)
+        .padding(.top, top)
         .padding(.bottom, 24)
         .frame(maxWidth: 460)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -305,7 +360,7 @@ struct ServerNoticeSheet: View {
 
     private func title(_ t: String, _ c: Color) -> some View {
         Text(t)
-            .font(.title3.weight(.semibold))
+            .font(.title2.bold())
             .foregroundStyle(c)
             .multilineTextAlignment(.center)
             .accessibilityAddTraits(.isHeader)
@@ -319,8 +374,7 @@ struct ServerNoticeSheet: View {
             mark(dot * 1.25, at + 0.1)
         }
         .padding(14)
-        .background(.white.opacity(0.2), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay { RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(.white.opacity(0.14)) }
+        .background(.white.opacity(0.2), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .accessibilityElement(children: .combine)
         .accessibilityValue(L("支持"))
     }
@@ -333,8 +387,7 @@ struct ServerNoticeSheet: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
         .overlay(alignment: .topTrailing) { mark(dot, at + 0.1).padding(10) }
-        .background(.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay { RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(.white.opacity(0.13)) }
+        .background(.white.opacity(0.13), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .accessibilityElement(children: .combine)
         .accessibilityValue(L("支持"))
     }
