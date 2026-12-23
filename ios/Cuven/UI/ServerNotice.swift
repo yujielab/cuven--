@@ -55,12 +55,12 @@ enum ServerNotice {
 
 /// iPhone 上从下面升起，高度正好装得下；iPad、展开的 iPhone Duo 上是居中的卡片
 final class ServerNoticeHost: UIHostingController<ServerNoticeSheet> {
-    /// 状态栏用黑字；已经是红的那一屏
+    /// 状态栏用黑字；顶上已经是红的
     private var inked = false, red = false
 
     init() {
         super.init(rootView: ServerNoticeSheet())
-        rootView = ServerNoticeSheet(turning: { [weak self] in self?.turning() }, close: { [weak self] in self?.dismiss(animated: true) })
+        rootView = ServerNoticeSheet(opened: { [weak self] in self?.opened() }, turning: { [weak self] in self?.turning() }, close: { [weak self] in self?.dismiss(animated: true) })
         let height = min(760, UIFontMetrics(forTextStyle: .body).scaledValue(for: 610))
         modalPresentationStyle = .formSheet
         modalPresentationCapturesStatusBarAppearance = true
@@ -75,7 +75,7 @@ final class ServerNoticeHost: UIHostingController<ServerNoticeSheet> {
 
     required init?(coder aDecoder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    /// 折起的 iPhone Duo 右边那一列状态栏压在卡片上：白的那一屏用黑字（白字看不见），红的用白字。
+    /// 折起的 iPhone Duo 右边那一列状态栏压在卡片上：底下是浅的用黑字（白字看不见），是红的用白字。
     /// 别的机型状态栏在卡片外面，照 App 的白字
     override var preferredStatusBarStyle: UIStatusBarStyle { inked ? .darkContent : .lightContent }
 
@@ -96,6 +96,12 @@ final class ServerNoticeHost: UIHostingController<ServerNoticeSheet> {
         UIView.animate(withDuration: 0.2) { self.setNeedsStatusBarAppearanceUpdate() }
     }
 
+    /// 白的那一屏的画面变红了
+    private func opened() {
+        red = true
+        ink(false)
+    }
+
     /// 红的盖上来时，顶上那根小横条跟着没有；盖到顶上时状态栏换成白字
     private func turning() {
         red = true
@@ -111,6 +117,7 @@ final class ServerNoticeHost: UIHostingController<ServerNoticeSheet> {
 /// 照用户 2026-12-24 发的录屏做的（另一个 App 的「加速」单子，颜色、快慢都从录屏上一帧帧量的）：
 /// 白卡片点「继续」→ 三层透的、一层实的箭头从下往上扫，扫过的先变糊再盖成红色 → 白点弹成圆、勾画出来 → 标题、说明、明细、按钮一样一样浮上来
 struct ServerNoticeSheet: View {
+    var opened: () -> Void = {}
     var turning: () -> Void = {}
     var close: () -> Void = {}
 
@@ -119,13 +126,12 @@ struct ServerNoticeSheet: View {
     @State private var turned = false
     @ScaledMetric(relativeTo: .title3) private var badge: CGFloat = 72
     @ScaledMetric(relativeTo: .caption) private var dot: CGFloat = 16
-    @ScaledMetric(relativeTo: .largeTitle) private var letter: CGFloat = 90
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private static let red = Color(red: 0.984, green: 0.216, blue: 0.047), deep = Color(red: 0.863, green: 0.188, blue: 0.031)
+    fileprivate static let red = Color(red: 0.984, green: 0.216, blue: 0.047), deep = Color(red: 0.863, green: 0.188, blue: 0.031)
     private static let flood = LinearGradient(stops: [.init(color: red, location: 0), .init(color: red, location: 0.6), .init(color: deep, location: 1)], startPoint: .top, endPoint: .bottom)
-    private static let ink = Color(red: 0.114, green: 0.114, blue: 0.122), gray = Color(red: 0.431, green: 0.431, blue: 0.451), faint = Color(red: 0.824, green: 0.824, blue: 0.843)
+    fileprivate static let ink = Color(red: 0.114, green: 0.114, blue: 0.122), mist = Color(red: 0.961, green: 0.961, blue: 0.969), gray = Color(red: 0.431, green: 0.431, blue: 0.451)
 
     /// 透的那几层、实的那一层各怎么走
     private static let veil = Animation.timingCurve(0.7, 0.1, 0.5, 0.8, duration: 0.78)
@@ -155,11 +161,14 @@ struct ServerNoticeSheet: View {
         // 那一列只到 166 点高，下面的字和钮碰不到它
         .ignoresSafeArea(.container, edges: .horizontal)
         .environment(\.colorScheme, .light)
-        // 白的进场；字母滚成 n 的那一下轻轻一响
+        // 白的进场：镜头拉开，红底露到右上角了告诉外面一声；句点落定的那一下轻轻一震
         .task {
             shown = true
-            try? await Task.sleep(for: .seconds(1.08))
-            if !Task.isCancelled, !turned, !reduceMotion { Haptics.selection() }
+            try? await Task.sleep(for: .seconds(reduceMotion ? 0 : 1.3))
+            guard !Task.isCancelled else { return }
+            opened()
+            try? await Task.sleep(for: .seconds(0.75))
+            if !Task.isCancelled, !turned, !reduceMotion { Haptics.light() }
         }
         // 勾画出来的那一下震一下；半路关掉的不震
         .task(id: turned) {
@@ -205,81 +214,67 @@ struct ServerNoticeSheet: View {
 
     // MARK: 两屏
 
-    /// 白的：认出来的是什么、和 Cuven 是两家（用户要求 2026-12-24「Apple极简风 高级感」）。一行小标题、两行大字、一句话，别的都不要
+    /// 白的：认出来的是什么、和 Cuven 是两家。照用户 2026-12-24 的第二段录屏（另一个 App 的「已核实」单子）摆：
+    /// 一整块画面铺到卡片最顶上、一段左对齐的话、一颗黑按钮、一行小字按钮
     private var first: some View {
-        page(top: 26) {
-            Text(L("检测到 Cuvee 协议"))
-                .font(.headline)
+        let picture = ServerNoticeZoom(out: shown || reduceMotion ? 1 : 0, title: L("检测到 Cuvee 协议"))
+            .animation(.timingCurve(0.62, 0, 0.2, 1, duration: 1.35).delay(0.9), value: shown)
+            .accessibilityElement()
+            .accessibilityLabel(L("检测到 Cuvee 协议"))
+            .accessibilityAddTraits(.isHeader)
+        let words = VStack(alignment: .leading, spacing: 7) {
+            Text(L("一字之差，天壤之别。"))
+                .font(.title2.bold())
                 .foregroundStyle(Self.ink)
-                .multilineTextAlignment(.center)
-            wordmark
-                .padding(.top, 36)
-            VStack(spacing: 10) {
-                Text(L("只差一个字母，不是同一家。"))
-                    .font(.title2.bold())
-                    .foregroundStyle(Self.ink)
-                    .accessibilityAddTraits(.isHeader)
-                Text(L("Cuven 历经上千次迭代，\n拥有自己的传输与播放体系。"))
-                    .font(.subheadline)
-                    .foregroundStyle(Self.gray)
-            }
-            .multilineTextAlignment(.center)
-            .opacity(shown ? 1 : 0)
-            .offset(y: shown || reduceMotion ? 0 : 10)
-            .animation(.easeOut(duration: 0.5).delay(reduceMotion ? 0 : 1.1), value: shown)
-            .padding(.top, 24)
-        } button: {
-            VStack(spacing: 18) {
-                Text(L("真正的技术积累，没有捷径。"))
-                    .font(.footnote)
-                    .foregroundStyle(Self.gray)
-                    .multilineTextAlignment(.center)
-                button(L("继续"), .white, Self.red) {
-                    guard !turned else { return }
-                    Haptics.light()
-                    turning()
-                    turned = true
-                }
-                .accessibilityIdentifier("server-notice-next")
-            }
+            Text(L("Cuvee 和 Cuven 不是同一家。Cuven 历经上千次迭代，拥有自己的传输与播放体系。"))
+                .font(.subheadline)
+                .lineSpacing(3)
+                .foregroundStyle(Self.gray)
         }
-    }
-
-    /// 两个名字上下对齐，只差最后那个字母：先是两行一样的，上面那行淡下去，下面那行的 e 滚成 n
-    private var wordmark: some View {
-        let size = min(letter, 108)
-        return VStack(alignment: .leading, spacing: -size * 0.2) {
-            Text(verbatim: "Cuvee")
-                .foregroundStyle(shown ? Self.faint : Self.ink)
-                .animation(.easeOut(duration: 0.5).delay(0.6), value: shown)
-            HStack(alignment: .firstTextBaseline, spacing: 0) {
-                Text(verbatim: "Cuve").foregroundStyle(Self.ink)
-                ZStack(alignment: .leading) {
-                    rolling("e", Self.ink, size, coming: false)
-                    rolling("n", Self.red, size, coming: true)
-                }
-            }
-            .offset(y: shown || reduceMotion ? 0 : -size)
-            .animation(.spring(response: 0.55, dampingFraction: 0.86).delay(0.5), value: shown)
-        }
-        .font(.system(size: size, weight: .bold))
-        .tracking(-size * 0.035)
-        .lineLimit(1)
-        .fixedSize()
-        .blur(radius: shown || reduceMotion ? 0 : 12)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: 460, alignment: .leading)
+        .padding(EdgeInsets(top: 20, leading: 24, bottom: 0, trailing: 24))
         .opacity(shown ? 1 : 0)
-        .animation(.easeOut(duration: 0.45).delay(0.15), value: shown)
-        .accessibilityHidden(true)
-    }
-
-    private func rolling(_ c: String, _ color: Color, _ size: CGFloat, coming: Bool) -> some View {
-        let here = shown == coming
-        return Text(verbatim: c)
-            .foregroundStyle(color)
-            .offset(y: here || reduceMotion ? 0 : coming ? size * 0.45 : -size * 0.45)
-            .blur(radius: here || reduceMotion ? 0 : 8)
-            .opacity(here ? 1 : 0)
-            .animation(.spring(response: 0.42, dampingFraction: 0.78).delay(reduceMotion ? 0 : 1), value: shown)
+        .offset(y: shown || reduceMotion ? 0 : 8)
+        .animation(.easeOut(duration: 0.45).delay(reduceMotion ? 0 : 2.05), value: shown)
+        let foot = VStack(spacing: 0) {
+            button(L("继续"), .white, Self.ink) {
+                guard !turned else { return }
+                Haptics.light()
+                turning()
+                turned = true
+            }
+            .accessibilityIdentifier("server-notice-next")
+            Button(action: close) {
+                Text(L("关闭"))
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Self.ink)
+                    .frame(maxWidth: .infinity, minHeight: 48)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(PressableStyle(scale: 0.97))
+        }
+        .frame(maxWidth: 460)
+        .padding(EdgeInsets(top: 22, leading: 24, bottom: 4, trailing: 24))
+        // 画面占掉剩下的高；字调得很大、装不下时上面能滚
+        return ViewThatFits(in: .vertical) {
+            VStack(spacing: 0) {
+                picture.frame(minHeight: 230, idealHeight: 230, maxHeight: .infinity)
+                words
+                foot
+            }
+            VStack(spacing: 0) {
+                ScrollView {
+                    VStack(spacing: 0) {
+                        picture.frame(height: 230)
+                        words
+                    }
+                }
+                .scrollIndicators(.hidden)
+                foot
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     /// 左右一对；字调得特别大时上下摞着
@@ -309,7 +304,7 @@ struct ServerNoticeSheet: View {
 
     /// 红的：在这边怎么放
     private var second: some View {
-        page(top: 46) {
+        page {
             Circle().fill(.white)
                 .overlay {
                     ServerNoticeCheck()
@@ -345,14 +340,14 @@ struct ServerNoticeSheet: View {
     // MARK: 一块一块
 
     /// 按钮在最下面，别的从上往下排；字调得很大、装不下时上面那些能滚
-    private func page<C: View, B: View>(top: CGFloat, @ViewBuilder _ content: () -> C, @ViewBuilder button: () -> B) -> some View {
+    private func page<C: View, B: View>(@ViewBuilder _ content: () -> C, @ViewBuilder button: () -> B) -> some View {
         let c = VStack(spacing: 0, content: content).frame(maxWidth: .infinity), b = button()
         return ViewThatFits(in: .vertical) {
             VStack(spacing: 0) { c; Spacer(minLength: 16); b }
             VStack(spacing: 0) { ScrollView { c }.scrollIndicators(.hidden); b.padding(.top, 12) }
         }
         .padding(.horizontal, 24)
-        .padding(.top, top)
+        .padding(.top, 46)
         .padding(.bottom, 24)
         .frame(maxWidth: 460)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -436,6 +431,78 @@ private struct ServerNoticeWave: Shape {
             p.addLine(to: CGPoint(x: r.minX, y: max(r.maxY, tip + drop)))
             p.addLine(to: CGPoint(x: r.minX, y: tip + drop))
             p.closeSubpath()
+        }
+    }
+}
+
+/// 镜头往后拉（用户要求 2026-12-24）：满屏的「Cuvee」越来越小，拉到头才看出来，它在「Cuven.」末尾那个句点里。
+/// out：0 只看见「Cuvee」，1 拉到头。字是按轮廓画的：放大几十倍也是清楚的，不糊
+private struct ServerNoticeZoom: View, Animatable {
+    var out: CGFloat
+    let title: String
+    var animatableData: CGFloat { get { out } set { out = newValue } }
+
+    private static let ours = Outline("Cuven"), theirs = Outline("Cuvee")
+
+    var body: some View {
+        Canvas { g, box in
+            guard box.width > 40, box.height > 80 else { return }
+            // 拉到头时的样子：「Cuven」加句点，横着居中；标题在上面，字往下让一点
+            let size = min(120, box.width * 0.25), width = Self.ours.width * size, r = size * 0.088, gap = size * 0.05
+            let middle = (box.height + 44) / 2, left = (box.width - width - gap - r * 2) / 2, base = middle + size * 0.36
+            let end = CGPoint(x: left + width + gap + r, y: base - r), start = CGPoint(x: box.width / 2, y: middle)
+            // 开头句点要大到盖满整块画面：放大这么多倍，绕着 pivot 缩回来
+            let most = hypot(box.width / 2, max(middle, box.height - middle)) * 1.06 / r, k = pow(most, 1 - out)
+            let pivot = CGPoint(x: (most * end.x - start.x) / (most - 1), y: (most * end.y - start.y) / (most - 1))
+            func at(_ p: CGPoint) -> CGPoint { CGPoint(x: pivot.x + k * (p.x - pivot.x), y: pivot.y + k * (p.y - pivot.y)) }
+            func word(_ o: Outline, _ size: CGFloat, _ p: CGPoint) -> Path { o.path.applying(CGAffineTransform(a: size, b: 0, c: 0, d: size, tx: p.x, ty: p.y)) }
+            // 标题落在什么上面就用什么颜色：红底上白的，白字、句点上黑的
+            func name(_ g: GraphicsContext, _ c: Color) {
+                let t = g.resolve(Text(title).font(.headline).foregroundStyle(c)), s = t.measure(in: CGSize(width: box.width - 48, height: 60))
+                g.draw(t, in: CGRect(x: (box.width - s.width) / 2, y: 26, width: s.width, height: s.height))
+            }
+
+            g.fill(Path(CGRect(origin: .zero, size: box)), with: .color(ServerNoticeSheet.red))
+            name(g, .white)
+            let big = word(Self.ours, size * k, at(CGPoint(x: left, y: base)))
+            g.fill(big, with: .color(.white))
+            g.drawLayer { l in
+                l.clip(to: big)
+                name(l, ServerNoticeSheet.ink)
+            }
+            let c = at(end), dot = Path(ellipseIn: CGRect(x: c.x - r * k, y: c.y - r * k, width: r * k * 2, height: r * k * 2))
+            g.drawLayer { l in
+                l.clip(to: dot)
+                l.fill(Path(CGRect(origin: .zero, size: box)), with: .color(ServerNoticeSheet.mist))
+                l.fill(Path(CGRect(origin: .zero, size: box)), with: .color(.white.opacity(max(0, out - 0.7) / 0.3)))
+                name(l, ServerNoticeSheet.ink)
+                let small = box.width * 0.2 * k / most
+                l.fill(word(Self.theirs, small, CGPoint(x: c.x - Self.theirs.width * small / 2, y: c.y + small * 0.27)), with: .color(ServerNoticeSheet.ink))
+            }
+        }
+    }
+
+    /// 一个词的轮廓，按字号 1 算，左下角在原点
+    private struct Outline {
+        let path: Path
+        let width: CGFloat
+
+        init(_ word: String) {
+            let size: CGFloat = 100, font = UIFont.systemFont(ofSize: size, weight: .bold)
+            let line = CTLineCreateWithAttributedString(NSAttributedString(string: word, attributes: [.font: font, .kern: -size * 0.035]) as CFAttributedString)
+            let all = CGMutablePath()
+            for run in CTLineGetGlyphRuns(line) as! [CTRun] {
+                let n = CTRunGetGlyphCount(run)
+                var glyphs = [CGGlyph](repeating: 0, count: n), spots = [CGPoint](repeating: .zero, count: n)
+                CTRunGetGlyphs(run, CFRange(), &glyphs)
+                CTRunGetPositions(run, CFRange(), &spots)
+                for i in 0..<n {
+                    guard let g = CTFontCreatePathForGlyph(font as CTFont, glyphs[i], nil) else { continue }
+                    all.addPath(g, transform: CGAffineTransform(translationX: spots[i].x, y: spots[i].y))
+                }
+            }
+            path = Path(all).applying(CGAffineTransform(scaleX: 1 / size, y: -1 / size))
+            width = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil)) / size + 0.035
         }
     }
 }
