@@ -53,30 +53,58 @@ extension EmbyClient {
     /// 选好的那几个库现在的编号：管理员把库删了重建，编号就变了，按名字认。一个都没有了是 notFound。
     /// 空的 = 全部，还是空的；用户在服务器上藏起来过几个库的，换成没藏的那几个——整台一起问会把藏起来的也带出来
     func resolve(_ roots: [ExternalRoot]) async throws -> [ExternalRoot] {
+        try await rooms(roots).all
+    }
+
+    /// 最新加入的去哪儿取
+    enum Fresh: Sendable {
+        case roots([ExternalRoot])
+        /// 照用户在 Emby 主页上的设置：服务器自己挑（/Items/Latest）
+        case home
+    }
+
+    /// 同上，再加上最新加入的去哪儿取：有几个库用户不想在「最新」里看到的，不从那儿取。翻库、搜索不受影响
+    func rooms(_ roots: [ExternalRoot]) async throws -> (all: [ExternalRoot], fresh: Fresh) {
         if roots.isEmpty {
-            do {
-                guard (try Self.decode(try await call("GET", "/Users/\(try account())")) as EmbyUser).hides else { return [] }
-            } catch ExternalError.notFound { return [] } catch ExternalError.forbidden { return [] } catch ExternalError.badResponse { return [] }
-        }
-        let now = try await libraries()
-        if roots.isEmpty {
+            let me: EmbyUser
+            do { me = try Self.decode(try await call("GET", "/Users/\(try account())")) }
+            catch ExternalError.notFound { return ([], .roots([])) } catch ExternalError.forbidden { return ([], .roots([])) } catch ExternalError.badResponse { return ([], .roots([])) }
+            guard me.hides || me.skipsLatest else { return ([], .roots([])) }
+            // Emby 的那一句藏起来的、不想看到的都认，两个请求就够，不用一个个库去问
+            if kind != .jellyfin, !me.hides { return ([], .home) }
+            let now = try await libraries()
             // 全藏起来了：给空的就又成了「整台」
             if now.isEmpty { throw ExternalError.notFound }
-            return now
+            if kind != .jellyfin { return (now, .home) }
+            // Jellyfin 的那一句不认藏起来的，剧还夹着单独的一集：挑出要的那几个库
+            let out = Set(me.skipped.map(Self.plain)), left = now.filter { !out.contains(Self.plain($0.id)) }
+            return (me.hides ? now : [], .roots(left.isEmpty ? now : left))
         }
+        let now = try await libraries()
         var out: [ExternalRoot] = []
         for r in roots { if let m = now.first(where: { $0.id == r.id }) ?? now.first(where: { $0.name == r.name && $0.type == r.type }), !out.contains(m) { out.append(m) } }
         if out.isEmpty { throw ExternalError.notFound }
-        return out
+        return (out, .roots(out))
     }
+
+    private static func plain(_ id: String) -> String { id.replacingOccurrences(of: "-", with: "").lowercased() }
 
     // MARK: 一小批、一页页
 
     /// 最新加入的电影、最近更新的剧，各最多 limit 部。roots 是空的 = 整台一起问，两个请求就够
     func newest(in roots: [ExternalRoot], limit: Int) async throws -> (movies: [ExternalMovie], shows: [ExternalShow]) {
-        let asks: [(root: String?, shows: Bool)] = Self.places(roots, true).map { ($0, false) } + Self.places(roots, false).map { ($0, true) }
-        let got = try await two(asks) { a in
-            try await self.list([("SortBy", a.shows ? "DateLastContentAdded,DateCreated,SortName" : "DateCreated,SortName"), ("SortOrder", "Descending")]
+        try await newest(.roots(roots), limit: limit)
+    }
+
+    func newest(_ from: Fresh, limit: Int) async throws -> (movies: [ExternalMovie], shows: [ExternalShow]) {
+        var asks: [(root: String?, shows: Bool)] = [(nil, false), (nil, true)], home = true
+        if case .roots(let roots) = from {
+            asks = Self.places(roots, true).map { ($0, false) } + Self.places(roots, false).map { ($0, true) }
+            home = false
+        }
+        let got = try await two(asks) { [home] a in
+            if home { return try await self.latest(shows: a.shows, limit: limit) }
+            return try await self.list([("SortBy", a.shows ? "DateLastContentAdded,DateCreated,SortName" : "DateCreated,SortName"), ("SortOrder", "Descending")]
                 + Self.within(a.root), a.shows ? "Series" : "Movie", limit: limit).titles
         }
         var seen = Set<String>(), movies: [ExternalMovie] = [], shows: [ExternalShow] = []
@@ -95,6 +123,14 @@ extension EmbyClient {
         movies.sort { ($0.added ?? "", $1.key) > ($1.added ?? "", $0.key) }
         shows = Self.stable(shows) { ($0.added ?? "") > ($1.added ?? "") }
         return (Array(movies.prefix(limit)), Array(shows.prefix(limit)))
+    }
+
+    /// Emby 主页上的「最新」。剧要按集问，它自己按剧并好；问 Series 的 4.7 是空的
+    private func latest(shows: Bool, limit: Int) async throws -> [ExternalTitle] {
+        let l: [EmbyItem] = try Self.decode(try await call("GET", "/Users/\(try account())/Items/Latest",
+            [("IncludeItemTypes", shows ? "Episode" : "Movie"), ("GroupItems", "true"), ("Limit", String(limit)), ("Fields", Self.light),
+             ("EnableUserData", "false"), ("EnableImageTypes", "Primary,Backdrop,Logo"), ("ImageTypeLimit", "1")], limit: Self.large, timeout: 40, turns: 2))
+        return l.compactMap { title($0, [shows ? "Series" : "Movie"], false) }
     }
 
     /// 一个库（nil = 整台）里从第 at 部起的一页

@@ -65,7 +65,9 @@ enum EmbyNaming {
             stem = compose(own, label, year)
         }
         stem = String(stem.prefix(240))
-        let words = missing(stem, tracks, width, height)
+        var words = missing(stem, tracks, width, height)
+        // 立体片名字里没写的补上：左右拼的 SBS，上下拼的 HOU（MediaSpec 认这两个）
+        if let d = s.depth, stereo.firstMatch(in: stem + ".", range: NSRange((stem + ".").startIndex..., in: stem + ".")) == nil { words.append(d.contains("TopAndBottom") ? "3D HOU" : "3D SBS") }
         return stem + (words.isEmpty ? "" : " " + words.joined(separator: " ")) + "." + container
     }
 
@@ -94,6 +96,7 @@ enum EmbyNaming {
     private static let codec = rule("x26[45]|hevc|avc|h[. ]?26[45]|[. _-]av1[. _-]|vc-?1|mpeg-?[24]|xvid|divx|vp9")
     private static let audio = rule("truehd|atmos|dts|ddp|dd\\+|ac-?3|[. _-]dd[. _-]?[257][. ][01]|flac|aac|opus|pcm|mp3")
     private static let atmos = rule("atmos")
+    private static let stereo = rule("[. _-](?:(?:h|f|half|full)[-_. ]?)?(?:sbs|hou|tab|ou)[. _\\-\\])]")
 
     /// 名字里没写、探出来却有的那几个词。没有音视频轨的只补分辨率
     static func missing(_ stem: String, _ tracks: [EmbyTrack], _ width: Int? = nil, _ height: Int? = nil) -> [String] {

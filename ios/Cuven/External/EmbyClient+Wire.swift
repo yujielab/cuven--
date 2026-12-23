@@ -140,6 +140,8 @@ struct EmbyUser: Decodable {
     var hides: Bool
     /// 有几个库不想在「最新加入」里看到
     var skipsLatest: Bool
+    /// 是哪几个：Emby 记的是 Guid，Jellyfin 是编号
+    var skipped: [String]
     var policy: ExternalPolicy?
 
     private struct Settings: Decodable {
@@ -155,6 +157,7 @@ struct EmbyUser: Decodable {
         let f = try EmbyFields(d), s: Settings? = f.one("Configuration"), p: EmbyPolicy? = f.one("Policy")
         hides = s?.hidden.isEmpty == false
         skipsLatest = s?.skipped.isEmpty == false
+        skipped = s?.skipped ?? []
         policy = p?.value
     }
 }
@@ -262,6 +265,8 @@ struct EmbySource: Decodable {
     /// 蓝光、DVD 的文件夹或者镜像：没有一个能整份取走的影片文件
     var isDisc: Bool
     var isPlaceholder: Bool
+    /// 左右、上下拼在一起的立体片（HalfSideBySide…）
+    var depth: String?
     var streams: [EmbyTrack]
     var chapters: [EmbyChapter]
     var direct: String?, transcode: String?, canDirect: Bool
@@ -273,6 +278,7 @@ struct EmbySource: Decodable {
         isRemote = f.flag("IsRemote") || (f.text("Protocol").map { $0 != "File" } ?? false) || container == "strm"
         isDisc = ["bluray", "dvd", "iso", "hddvd"].contains((f.text("VideoType") ?? "").lowercased()) || ["bluray", "dvd", "iso"].contains(container ?? "")
         isPlaceholder = f.text("Type") == "Placeholder"
+        depth = f.text("Video3DFormat")
         streams = f.list("MediaStreams", most: 200)
         chapters = f.list("Chapters", most: 500)
         direct = f.text("DirectStreamUrl"); transcode = f.text("TranscodingUrl")

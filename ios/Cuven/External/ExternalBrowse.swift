@@ -37,8 +37,8 @@ extension ExternalStore {
     func latest(_ s: ExternalServer) async throws -> ExternalCatalog {
         let now = Date().timeIntervalSince1970, have = catalogs[s.id] ?? ExternalCatalog(), pins = pins(s.id), limit = Self.newest
         let (news, roots) = try await media(s) { c in
-            let roots = try await c.resolve(s.roots)
-            return (try await c.news(have, pins: pins, roots: roots, limit: limit, now: now), roots)
+            let r = try await c.rooms(s.roots)
+            return (try await c.news(have, pins: pins, roots: r.all, fresh: r.fresh, limit: limit, now: now), r.all)
         }
         rooms[s.id] = roots
         var c = catalogs[s.id] ?? ExternalCatalog()

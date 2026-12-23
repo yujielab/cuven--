@@ -90,6 +90,8 @@ enum Offline {
         await trouble()
         kept()
         await library()
+        await home()
+        stereo()
         await news()
         texts()
         await episodes()
@@ -611,6 +613,43 @@ enum Offline {
             }
             let r = (try? await client(kind, t).titles(["v", "s"])) ?? []
             ok(r.count == 2 && r.allSatisfy { $0.isClip && !$0.isBrief } && r.first?.tmdb == nil && t.asks.count == (kind == .jellyfin ? 2 : 1), "\(kind) 按编号取自己拍的", (r, t.asks.map(\.line)))
+        }
+    }
+
+    /// 立体片（会话 5）
+    private static func stereo() {
+        for (name, want) in [("Avatar (2009).3D.HSBS.mkv", true), ("Gravity.2013.1080p.3D.Half-SBS.x264.mkv", true), ("Gravity (2013) 3D.mkv", true), ("Gravity.2013.H-OU.mkv", true), ("Dredd [2012] [3D].mkv", true),
+                             ("Saw 3D (2010) 1080p.mkv", false), ("Step Up 3D.mkv", false), ("沙丘.2021.2160p.DTS-HD.mkv", false), ("Couples.Retreat.2009.mkv", false)] {
+            same(MediaSpec(name: name).stereo, want, "立体片 \(name)")
+        }
+        ok(MediaSpec(name: "a.2013.2160p.3D.HSBS.mkv").rank < MediaSpec(name: "a.2013.720p.mkv").rank, "立体片排在平面版后面")
+        func name(_ path: String, _ depth: String) -> String { (decoded(["Id": "1", "Path": path, "Container": "mkv", "Video3DFormat": depth]) as EmbySource?).map { EmbyNaming.file($0, label: "x", year: nil) } ?? "-" }
+        same([name("/m/Gravity.mkv", "HalfSideBySide"), name("/m/Gravity.mkv", "FullTopAndBottom"), name("/m/Gravity.3D.HSBS.mkv", "HalfSideBySide")], ["Gravity 3D SBS.mkv", "Gravity 3D HOU.mkv", "Gravity.3D.HSBS.mkv"], "服务器说是立体片的补进名字")
+    }
+
+    /// 有几个库用户不想在「最新」里看到（会话 5）
+    private static func home() async {
+        for kind in [ExternalKind.jellyfin, .emby] {
+            func ask(hidden: [String], skipped: [String], _ roots: [ExternalRoot] = []) async -> (all: [String], asks: [String], movies: [String], shows: [String]) {
+                let f = Fake { a in
+                    if a.line.hasSuffix("/Users/USER") { return Fake.Reply(["Id": "USER", "Configuration": ["MyMediaExcludes": hidden, "LatestItemsExcludes": skipped]]) }
+                    if a.line.hasSuffix("Views") { return page([film, tv, mix].filter { !hidden.contains($0.id) }.map { ["Id": $0.id, "Name": $0.name, "CollectionType": $0.type == "mixed" ? "" : $0.type!, "Type": "CollectionFolder"] }) }
+                    let shows = ["Series", "Episode"].contains(a["IncludeItemTypes"]), l = shows ? [item("Series", "a", "剧", 3)] : [item("Movie", "1", "甲", 9)]
+                    return a.line.hasSuffix("/Items/Latest") ? Fake.Reply(l) : page(l)
+                }
+                let c = client(kind, f)
+                guard let r = try? await c.rooms(roots), let n = try? await c.newest(r.fresh, limit: 40) else { return ([], ["没问成"], [], []) }
+                return (r.all.map(\.id), f.asks.dropFirst().filter { !$0.line.hasSuffix("Views") }.map { ($0.line.hasSuffix("/Latest") ? "最新" : "") + $0["ParentId"] + $0["IncludeItemTypes"] }.sorted(), n.movies.map(\.key), n.shows.map(\.key))
+            }
+            let em = kind == .emby
+            var r = await ask(hidden: [], skipped: [])
+            same([r.all, r.asks, r.movies, r.shows], [[], ["Movie", "Series"], ["1"], ["a"]], "\(kind) 没设过的：照旧整台一起问")
+            r = await ask(hidden: [], skipped: ["X"])
+            same([r.all, r.asks, r.movies, r.shows], [[], em ? ["最新Episode", "最新Movie"] : ["mMovie", "tSeries"], ["1"], ["a"]], "\(kind) 不想在最新里看到混合库：只有最新的不从那儿取")
+            r = await ask(hidden: ["x"], skipped: ["t"])
+            same([r.all, r.asks, r.movies], [["m", "t"], em ? ["最新Episode", "最新Movie"] : ["mMovie"], ["1"]], "\(kind) 藏起来的、不想看到的都有")
+            r = await ask(hidden: [], skipped: ["m"], [film])
+            same([r.all, r.asks], [["m"], ["Movie"].map { "m" + $0 }], "\(kind) 自己挑了库的照挑的")
         }
     }
 

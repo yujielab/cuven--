@@ -29,10 +29,10 @@ extension EmbyClient {
     }
 
     /// pins：在看、想看、下载了的（ExternalCatalog.pins）
-    func news(_ have: ExternalCatalog, pins: Set<String>, roots: [ExternalRoot], limit: Int, now: Double) async throws -> ExternalNews {
+    func news(_ have: ExternalCatalog, pins: Set<String>, roots: [ExternalRoot], fresh: Fresh? = nil, limit: Int, now: Double) async throws -> ExternalNews {
         func id(_ slot: String) -> String { slot.hasPrefix("tv/") ? String(slot.dropFirst(3)) : slot }
         var n = ExternalNews()
-        (n.movies, n.shows) = try await newest(in: roots, limit: limit)
+        (n.movies, n.shows) = try await newest(fresh ?? .roots(roots), limit: limit)
         // 用过的一天核对一遍；说过没有了的那几部也再问问，说不定又放回来了
         n.whole = now - (have.checked ?? 0) > 86_400
         let gone = Set(have.gone ?? []), lack = have.missing(pins).filter { n.whole || !gone.contains($0) }, kept = n.whole ? have.used(pins) : []
@@ -46,7 +46,16 @@ extension EmbyClient {
         let lost = n.asked.subtracting(n.there)
         if !lost.isEmpty, lost.count < 200 {
             let again = lost.isSubset(of: lack) ? n.found : try await titles(lost.map(id))
-            for s in lost where again.contains(where: { t in t.movie.map { m in m.files.contains { $0.item == s || $0.source == s } } ?? false }) { n.there.insert(s) }
+            func holds(_ l: [ExternalTitle], _ s: String) -> Bool { l.contains { t in t.movie.map { m in m.files.contains { $0.item == s || $0.source == s } } ?? false } }
+            for s in lost where holds(again, s) { n.there.insert(s) }
+            // Jellyfin 10.8：看着的片子多了一个版本，打头的换了编号，拿旧的问不到。按片名找到同一部、里面有它的换过去；只找几部
+            if kind == .jellyfin {
+                for s in lost.subtracting(n.there).sorted().prefix(3) {
+                    guard let m = have.movie(s), m.clip != true else { continue }
+                    let l = try await matching([ExternalWanted(isMovie: true, tmdb: m.tmdb, names: [m.title, m.original].compactMap { $0 }, year: m.year)], in: roots, full: true)
+                    if holds(l, s) { n.there.insert(s); n.found += l.filter { holds([$0], s) } }
+                }
+            }
         }
         return n
     }

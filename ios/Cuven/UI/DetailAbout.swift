@@ -241,11 +241,19 @@ struct MediaSpec {
     var video: String?
     var audio: String?
     var size: String?
+    /// 立体片：没有眼镜看是左右两个画面
+    var stereo = false
+
+    /// 只写了「3D」的，要在年份后面才算：片名里也有带 3D 的
+    static func isStereo(_ name: String) -> Bool {
+        (name + ".").range(of: "[. _-](?:(?:H|F|Half|Full)[-_. ]?)?(?:SBS|HOU|TAB|OU)[. _\\-\\])]|[. (\\[](?:19|20)[0-9]{2}[. )\\]].*[. _\\-\\[(]3D[. _\\-\\])]", options: [.regularExpression, .caseInsensitive]) != nil
+    }
 
     init(name: String, size: Int64? = nil) {
         func has(_ p: String) -> Bool { name.range(of: p, options: [.regularExpression, .caseInsensitive]) != nil }
         let ext = (name as NSString).pathExtension.uppercased()
         container = ext.isEmpty ? nil : ext
+        stereo = Self.isStereo(name)
 
         if has("4320p|[. _-]8K[. _-]") { resolution = "8K" }
         else if has("2160p|[. _-]4K[. _-]|UHD") { resolution = "4K" }
@@ -307,7 +315,8 @@ struct MediaSpec {
         }
         let a = (audio ?? "").lowercased()
         let sound = a.contains("全景声") || a.contains("dts:x") ? 3 : (a.contains("truehd") || a.contains("dts-hd") ? 2 : (a.isEmpty ? 0 : 1))
-        return res * 1000 + hdr * 100 + sound * 10
+        // 立体片排在同一部的平面版后面，再清楚也是
+        return res * 1000 + hdr * 100 + sound * 10 - (stereo ? 10_000 : 0)
     }
 
     /// 卡上的大字：「4K · 杜比视界」；什么都认不出就是 nil
