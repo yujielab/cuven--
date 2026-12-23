@@ -133,7 +133,9 @@ struct CloudServer: Codable, Equatable, Sendable {
 
     init(_ s: ExternalServer, _ secret: ExternalSecret, updated: Int64 = 0) {
         kind = s.kind.rawValue; name = s.name; username = s.username; password = secret.password; token = secret.token
-        userId = s.userId; serverId = s.serverId; version = s.version; roots = s.roots; added = CloudClock.ms(s.added); lines = s.lines
+        userId = s.userId; serverId = s.serverId; version = s.version; added = CloudClock.ms(s.added)
+        // 后台收多少就交多少：超了的整台都不收
+        roots = Array(s.roots.prefix(200)); lines = s.lines.map { Array($0.prefix(10)) }
         // 有几条线路的：写头一条外面连得上的。手机换到哪条快就用哪条，不能换一次就交一次；云端也查得到
         let all = (s.lines ?? []).isEmpty ? [ExternalLine(base: s.base, name: nil, trusted: s.trusted)] : s.lines ?? []
         let one = all.first { !Self.isHome($0) } ?? all[0]
