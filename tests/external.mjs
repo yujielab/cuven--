@@ -734,7 +734,7 @@ async function online() {
   const two = media_((await get(o.url)).text);
   await cues(new URL(two[1].URI, o.url).href);
   const b = s.gets[0];
-  ok(b.method === 'POST' && b.q.own === '1' && Object.keys(b.body).join() === 's,e' && b.body.s.length === 60 && many.every(([x, y], i) => Math.abs(b.body.s[i] - x * 1000) < 15 && Math.abs(b.body.e[i] - y * 1000) < 15) && !b.raw.includes('Secret'),
+  ok(b.method === 'POST' && b.q.own === '1' && Object.keys(b.body).sort().join() === 'e,s' && b.body.s.length === 60 && many.every(([x, y], i) => Math.abs(b.body.s[i] - x * 1000) < 15 && Math.abs(b.body.e[i] - y * 1000) < 15) && !b.raw.includes('Secret'),
     '自己的字幕每句什么时候：报过去对齐，没有字', b && { q: b.q, s: b.body?.s?.slice(0, 4), e: b.body?.e?.slice(0, 4), n: b.body?.s?.length });
 
   // 找过、没有能用的：空着，不一遍遍问
