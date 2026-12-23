@@ -56,6 +56,9 @@ import UserNotifications
         await set("add=丁,1,4,20")
         await pull()
         same([told(), [cards().contains("丁 1-4") ? "列" : "不列"]], [[], ["列"]], "三个星期前就进了库的：不说，照样列")
+        await set("swap=丁,1,4")
+        await pull()
+        same([told(), [cards().contains("丁 1-4") ? "列" : "不列"]], [[], ["列"]], "排着的那一集换了更好的版本（编号、进库时间都新了）：不说")
         await set("add=戊,1,3")
         await pull()
         same(told(), [], "三个多月没看的剧：不说")
@@ -94,9 +97,11 @@ import UserNotifications
         same(told(), ["《己》第 1 季第 3 集可以看了"], "很久没看的那部")
 
         // ── 后台：六小时一次，一个请求 ──
-        await set("watch=甲,2,1&watch=甲,2,2")
+        await set("watch=甲,2,1&watch=甲,2,2&watch=己,1,3")
         await pull()
-        await set("add=甲,2,3")
+        // 己以前看到过更后面的：在后台、打开以后都不说
+        play.absorb([WatchEntry(path: ExternalPath.file(s.id, "x"), name: "", title: "己", subtitle: nil, artwork: nil, position: 2700, duration: 2700, updated: Date(timeIntervalSinceNow: -80 * 86_400), seriesPath: ExternalPath.season(s.id, "己", 1), episode: 9)], dropping: [])
+        await set("add=甲,2,3&add=己,1,4")
         await store.peek()
         same([told(), await set()], [[], []], "刚拉过：后台不问")
         ExternalLedgers.shared[k].pulled = Date().timeIntervalSince1970 - 7 * 3600
@@ -106,14 +111,7 @@ import UserNotifications
         await store.peek()
         same([told(), await set()], [[], []], "六小时里不再问")
         await pull()
-        same([told(), [cards().first ?? ""]], [[], ["甲 2-3"]], "打开 App：排进继续观看，不再说一遍")
-
-        // 在别的地方早就看到后面去了：不说
-        let gone = ExternalPath.season(s.id, "己", 1)
-        play.absorb([WatchEntry(path: ExternalPath.file(s.id, "x"), name: "", title: "己", subtitle: nil, artwork: nil, position: 2700, duration: 2700, updated: Date(timeIntervalSinceNow: -80 * 86_400), seriesPath: gone, episode: 9)], dropping: [])
-        await set("watch=己,1,3&add=己,1,4")
-        await pull()
-        same(told(), [], "以前看到过更后面的：不说")
+        same([told(), [cards().first ?? ""]], [[], ["甲 2-3"]], "打开 App：排进继续观看，不再说一遍；以前看到过更后面的也不说")
 
         await library(model, set: set, told: told, same: same)
 

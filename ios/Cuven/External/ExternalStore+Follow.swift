@@ -6,14 +6,19 @@ extension ExternalStore {
     /// 这一轮里刚到的，和没问成的那几条。paths：条目 → 本机的那一条；seen：每部剧最近看完的一集（问过的话）
     func arrivals(_ rows: [ExternalMark], on s: ExternalServer, _ book: ExternalLedger, _ paths: [String: String], _ seen: [String: ExternalMark]) async -> ([NewEpisodes.News], [String]) {
         let now = Date().timeIntervalSince1970
-        var out: [NewEpisodes.News] = [], unsure: [String] = [], asked = 0
+        var out: [NewEpisodes.News] = [], unsure: [String] = [], asked = 0, down = false
+        // 上一轮就排着的那一集换了文件（更好的版本）：服务器给了新的编号、新的进库时间，本机还是那一条
+        let known = Set(book.shown.values)
         for r in rows where Self.isFresh(r, book, now: now) {
-            guard let show = r.show, let path = paths[r.item], let e = model?.playback.entry(path), e.queued == true, let sp = e.seriesPath else { continue }
+            guard let show = r.show, let path = paths[r.item], !known.contains(path), let e = model?.playback.entry(path), e.queued == true, let sp = e.seriesPath else { continue }
             var last = seen[show]
             // 很久没看的那部不在最近看的里面：单独问一句。Plex 没有这么问的，照本机记的
             if last == nil, s.kind != .plex, asked < 5 {
+                // 刚才那一句就没问成：剩下的也下次再问，不一句句等它超时
+                guard !down else { unsure.append(r.item); continue }
                 asked += 1
                 do { last = try await media(s) { try await $0.lately(30, show: show) }[show] } catch {
+                    down = true
                     unsure.append(r.item)
                     continue
                 }
@@ -84,20 +89,25 @@ extension ExternalStore {
         let uid = user ?? Self.owner, now = Date().timeIntervalSince1970
         guard !DemoData.enabled, !uid.isEmpty, !PlayerCoordinator.shared.isOpen else { return }
         let play = model?.playback ?? PlaybackStore(), all = Array(play.entries.values), away = NetworkAuto.shared.currentPath?.kind == .cellular
-        var asks: [(s: ExternalServer, key: String, client: EmbyClient, http: ExternalHTTP, ended: [String: ExternalMark])] = []
-        for s in user == nil ? Self.stored(uid) : servers where s.kind.isMediaServer && s.userId != nil {
+        var asks: [(s: ExternalServer, key: String, room: String?, client: EmbyClient, http: ExternalHTTP, ended: [String: ExternalMark])] = []
+        for s in user == nil ? Self.stored(uid) : reachable where s.kind.isMediaServer && s.userId != nil {
+            // 挑过库的：没挑剧集库的不问；只挑了一个的只问那个库
+            let rooms = s.roots.filter { $0.holds(movies: false) }
+            guard s.roots.isEmpty || !rooms.isEmpty else { continue }
             let k = ExternalLedgers.key(uid, s), ended = Self.ended(all, on: s.id), pulled = ExternalLedgers.shared[k].pulled
             guard !ended.isEmpty, pulled > 0, now - max(pulled, NewEpisodes.shared.asked(k)) >= 6 * 3600,
                   let secret = ExternalVault.load(uid, s.id), secret.stale != true, secret.token != nil, !(away && CloudServer(s, ExternalSecret()).lan == true) else { continue }
             guard NewEpisodes.shared.ask(k) else { continue }
             let http = ExternalHTTP(server: s, secret: secret)
-            asks.append((s, k, EmbyClient(kind: s.kind, base: s.base, transport: http, device: Self.device, userId: s.userId, token: secret.token), http, ended))
+            asks.append((s, k, rooms.count == 1 ? rooms[0].id : nil, EmbyClient(kind: s.kind, base: s.base, transport: http, device: Self.device, userId: s.userId, token: secret.token), http, ended))
         }
         guard !asks.isEmpty else { return }
-        let jobs = asks.map { a in Task { try await a.client.upNext(30) } }
+        let jobs = asks.map { a in Task { try await a.client.upNext(30, in: a.room) } }
+        // 几台一共等 10 秒：系统只给半分钟，后面还要看片库
+        let end = Date().addingTimeInterval(10)
         var out: [NewEpisodes.News] = []
         for (a, job) in zip(asks, jobs) {
-            let rows = (try? await Self.first(job, within: 10)) ?? []
+            let rows = (try? await Self.first(job, within: max(0.2, end.timeIntervalSinceNow))) ?? []
             job.cancel()
             a.http.shutdown()
             // 等的这会儿里登录了别人、删掉了这一台、打开了 App 已经拉过一轮
@@ -109,6 +119,7 @@ extension ExternalStore {
                 out.append(one)
             }
         }
+        if let model { out.removeAll { isPast($0, model) } }
         NewEpisodes.shared.tell(out)
     }
 }

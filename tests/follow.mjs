@@ -81,6 +81,7 @@ async function run(kind) {
       const [name, a, b, ago] = v.split(',');
       if (k === 'add') put(name, +a, +b, tick() - (ago ?? 0) * DAY);
       if (k === 'watch') all.find(e => e.id === `${name}-${a}-${b}`).at = tick();
+      if (k === 'swap') Object.assign(all.find(e => e.id === `${name}-${a}-${b}`), { id: `${name}-${a}-${b}x`, added: tick() });
       if (k === 'fail') fail = v;
       if (k === 'slow') slow = true;
       if (k === 'own') own[name] = +a;

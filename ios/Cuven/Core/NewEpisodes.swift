@@ -50,9 +50,10 @@ struct EpisodeBook: Codable, Equatable {
         steps = steps.mapValues { $0.filter { now - $0.at < Self.window } }.filter { !$0.value.isEmpty }
     }
 
-    /// 这一季里排在第 index 的那一集，是不是看完 e 以后才到的
-    func isNew(_ season: String, index: Int, after e: WatchEntry) -> Bool {
-        steps[season]?.last { $0.from <= index }.map { $0.at > e.updated.timeIntervalSince1970 - Self.slack } ?? false
+    /// 这一季里排在第 index 的那一集，是不是看完 e 以后才到的。
+    /// skips：和看完的那一集之间缺着几集。一起传的几集后面的常常先到，说早了、排早了就把前面那集跳过去：等一阵再算
+    func isNew(_ season: String, index: Int, after e: WatchEntry, skips: Bool = false, now: Double) -> Bool {
+        steps[season]?.last { $0.from <= index }.map { $0.at > e.updated.timeIntervalSince1970 - Self.slack && (!skips || now - $0.at > Self.slack) } ?? false
     }
 
     /// 第 n 集后面的那一集，和它在这一季里排第几。没写集号的（按日期播的）认不出先后，不算
@@ -143,13 +144,20 @@ final class NewEpisodes {
     /// 片库的剧集表刚取到（AppModel.refreshSeries、后台刷新）。WebDAV 上的分集就在清单里，一起看
     func library(_ own: [Series], _ model: AppModel?) async {
         let store = ExternalStore.shared
-        let list = own + (model?.series.filter { s in s.isExternal && !s.isWhole && ExternalPath.server(of: s.path).flatMap { store.server($0) }?.kind == .webdav } ?? [])
+        let files = model?.series.filter { s in s.isExternal && !s.isWhole && ExternalPath.server(of: s.path).flatMap { store.server($0) }?.kind.isMediaServer == false } ?? []
+        let list = own + files
         // 取空了的多半是没取成，不当成记过一遍
         guard !DemoData.enabled, !busy, !own.isEmpty else { return }
         busy = true
         defer { busy = false }
         let now = Date().timeIntervalSince1970
-        _ = change { $0.note(list.map { ($0.path, $0.episodes ?? 0, Relative.date($0.added)?.timeIntervalSince1970) }, now: now) }
+        // 刚加进来的那一台：上面的都算早就有的，和头一次一样只记下
+        let met = Set((book.counts ?? [:]).keys.compactMap { ExternalPath.server(of: $0) })
+        let seen = list.map { s in
+            let isFirst = ExternalPath.server(of: s.path).map { !met.contains($0) } ?? false
+            return (path: s.path, count: s.episodes ?? 0, added: isFirst ? 0 : Relative.date(s.added)?.timeIntervalSince1970)
+        }
+        _ = change { $0.note(seen, now: now) }
         guard !book.steps.isEmpty else { return }
 
         // 每部剧最近看的那一集：几处都有的放在一起比
@@ -182,11 +190,19 @@ final class NewEpisodes {
 
     /// 接着看的那一集，刚到的才算：先看这一季（同一季有两份的都看），再看下一季的头一集。集数没多的不去问
     private func next(after e: WatchEntry, _ n: Int, _ here: Series, _ all: [Series]) async -> (Series, EpisodeFile)? {
-        let slot = max(1, here.seasonSlot), same = [here] + all.filter { $0.path != here.path && max(1, $0.seasonSlot) == slot }
+        let slot = max(1, here.seasonSlot), same = [here] + all.filter { $0.path != here.path && max(1, $0.seasonSlot) == slot }, now = Date().timeIntervalSince1970
+        // 特别篇没有先后
+        guard slot != .max else { return nil }
         func files(_ s: Series) async -> [EpisodeFile] { book.steps[s.path] == nil ? [] : (try? await APIClient.shared.episodes(seriesPath: s.path)) ?? [] }
-        for s in same { if let r = EpisodeBook.next(after: n, in: await files(s)), book.isNew(s.path, index: r.index, after: e) { return (s, r.file) } }
+        for s in same {
+            // 看完的那个文件里有两集的，接着的是后面那一集的后面
+            let l = await files(s), end = l.first { $0.path == e.path }?.last ?? n
+            if let r = EpisodeBook.next(after: end, in: l), book.isNew(s.path, index: r.index, after: e, skips: (r.file.ep ?? 0) > end + 1, now: now) { return (s, r.file) }
+        }
         guard slot < 1_000, let after = all.map({ max(1, $0.seasonSlot) }).filter({ $0 > slot && $0 < 1_000 }).min() else { return nil }
-        for s in all where max(1, s.seasonSlot) == after { if let r = EpisodeBook.next(after: 0, in: await files(s)), book.isNew(s.path, index: r.index, after: e) { return (s, r.file) } }
+        for s in all where max(1, s.seasonSlot) == after {
+            if let r = EpisodeBook.next(after: 0, in: await files(s)), book.isNew(s.path, index: r.index, after: e, skips: (r.file.ep ?? 0) > 1, now: now) { return (s, r.file) }
+        }
         return nil
     }
 
@@ -204,6 +220,8 @@ final class NewEpisodes {
     func arrived(_ paths: [String]) {
         let now = Date().timeIntervalSince1970
         _ = change { b in for p in paths { b.arrive(p, now: now) } }
+        // 进度早就并进去了，小组件可能已经照原来的先后写过一遍
+        if !paths.isEmpty { WidgetExport.shared.schedule() }
     }
 
     /// 先记后发。开关关着也照记：打开以后只说打开以后来的

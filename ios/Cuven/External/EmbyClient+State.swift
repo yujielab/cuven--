@@ -114,8 +114,8 @@ extension EmbyClient {
     }
 
     /// 只要「下一集」：在后台看一眼用，哪一种都是一个请求
-    func upNext(_ limit: Int) async throws -> [ExternalMark] {
-        try await (kind == .jellyfin ? upNext([], limit) : resuming(in: nil, limit: limit)).list.filter { !$0.movie && $0.position <= 0 }
+    func upNext(_ limit: Int, in root: String? = nil) async throws -> [ExternalMark] {
+        try await (kind == .jellyfin ? upNext(root.map { [("ParentId", $0)] } ?? [], limit) : resuming(in: root, limit: limit)).list.filter { !$0.movie && $0.position <= 0 }
     }
 
     /// 每部剧最近看完的是哪一集：「下一集」自己没有时间。show：只问这一部
