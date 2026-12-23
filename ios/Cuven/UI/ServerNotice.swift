@@ -126,11 +126,12 @@ struct ServerNoticeSheet: View {
     /// 画面底下说到第几句了
     @State private var beat = 0
     @State private var turned = false
-    @ScaledMetric(relativeTo: .title3) private var badge: CGFloat = 64
-    @ScaledMetric(relativeTo: .headline) private var tick: CGFloat = 14
-    @ScaledMetric(relativeTo: .headline) private var row: CGFloat = 36
+    @ScaledMetric(relativeTo: .title3) private var badge: CGFloat = 52
+    @ScaledMetric(relativeTo: .callout) private var tick: CGFloat = 13
+    /// 清单一行至少多高；有地方就松到 1.26 倍（折起的 iPhone Duo 上约 45，手机上 48）
+    @ScaledMetric(relativeTo: .callout) private var row: CGFloat = 38
     /// 卡片宽（iPhone Duo、iPad）的时候清单多宽
-    @ScaledMetric(relativeTo: .headline) private var list: CGFloat = 320
+    @ScaledMetric(relativeTo: .callout) private var list: CGFloat = 320
     @State private var wide = false
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -326,12 +327,12 @@ struct ServerNoticeSheet: View {
     private var features: some View {
         let all = [L("Cuven Max 原生解码播放引擎"), L("经过反复深度训练的神经网络"), L("字幕自动清洗与乱码修复技术"), L("Apple 原生广色域与色准管理"),
                    L("Apple 原生多声道与音频校准"), L("Cloud 云端多设备同步与扩展"), L("以及全部已经推出的扩展功能")]
-        let font = UIFont.preferredFont(forTextStyle: .headline)
-        let wide = all.map { NSAttributedString(string: $0, attributes: [.font: font]).size().width }
-        let widest = wide.max() ?? 0
+        let font = UIFontMetrics(forTextStyle: .callout).scaledFont(for: .systemFont(ofSize: 16, weight: .semibold))
+        let widths = all.map { NSAttributedString(string: $0, attributes: [.font: font]).size().width }
+        let widest = widths.max() ?? 0
         return VStack(spacing: 0) {
             ForEach(Array(all.enumerated()), id: \.offset) { i, name in
-                let at = 1.62 + Double(i) * 0.06, short = widest - wide[i]
+                let at = 1.62 + Double(i) * 0.06, short = widest - widths[i]
                 feature(name, Font(font), short < widest * 0.1 ? short / CGFloat(max(1, name.count - 1)) : 0, at)
                     .overlay(alignment: .top) {
                         if i > 0 { rule(at) }
@@ -358,8 +359,7 @@ struct ServerNoticeSheet: View {
                 .padding(.trailing, tick * 0.075)
                 .accessibilityHidden(true)
         }
-        // 屏高就松一些
-        .frame(minHeight: row, idealHeight: row, maxHeight: row * 1.22)
+        .frame(minHeight: row, idealHeight: row, maxHeight: row * 1.26)
         .accessibilityElement(children: .combine)
         .accessibilityValue(L("支持")), at)
     }
@@ -395,18 +395,21 @@ struct ServerNoticeSheet: View {
                 .font(.callout)
                 .foregroundStyle(.white.opacity(0.85))
                 .multilineTextAlignment(.center)
-                .padding(.top, 6), 1.53)
+                .padding(.top, 7), 1.53)
             features
                 // 卡片宽的时候两边收进来，和白的那一屏的说明一样宽（用户要求「duo上设置左右边距」）；手机上和按钮对齐
                 .frame(maxWidth: wide ? list : .infinity)
                 .padding(.top, 24)
         } button: {
-            VStack(spacing: 18) {
+            // 和白的那一屏最下面一样的两格：「好」在「继续」的位置，这一句在「关闭」的位置。
+            // 翻过去按钮不跳，上面的地方全留给清单（用户要求「调开行距和其他间距…保持充足留白」）
+            VStack(spacing: 0) {
+                reveal(button(L("好"), Self.deep, .white, close).accessibilityIdentifier("server-notice-done"), 2.2)
                 reveal(Text(L("版本可以被复现，迭代的历史无法被复制。"))
                     .font(.footnote)
                     .foregroundStyle(.white.opacity(0.88))
-                    .multilineTextAlignment(.center), 2.2)
-                reveal(button(L("好"), Self.deep, .white, close).accessibilityIdentifier("server-notice-done"), 2.3)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity, minHeight: 48), 2.3)
             }
         }
     }
@@ -418,13 +421,12 @@ struct ServerNoticeSheet: View {
         let c = VStack(spacing: 0, content: content).frame(maxWidth: .infinity), b = button()
         return ViewThatFits(in: .vertical) {
             // 清单先往松里排，剩下的留白
-            VStack(spacing: 0) { c.layoutPriority(1); Spacer(minLength: 24); b }
+            VStack(spacing: 0) { c.layoutPriority(1); Spacer(minLength: 22); b }
             VStack(spacing: 0) { ScrollView { c }.scrollIndicators(.hidden); b.padding(.top, 12) }
         }
         .padding(.horizontal, 24)
-        .padding(.top, 42)
-        // 和白的那一屏的「继续」落在同一个位置：翻过去按钮不跳
-        .padding(.bottom, 54)
+        .padding(.top, 40)
+        .padding(.bottom, 6)
         .frame(maxWidth: 460)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onGeometryChange(for: Bool.self) { $0.size.width > 430 } action: { wide = $0 }
