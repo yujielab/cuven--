@@ -150,17 +150,17 @@ struct HomeView: View {
         }
     }
 
-    /// 自己的媒体服务器最新加入的，一台一排（用户要求 2026-12-23）：标题是它的名字，点进去是它的页面
+    /// 自己的媒体服务器最新加入的，一台一排（用户要求 2026-12-23），点进去是它的页面。
+    /// 标题不写服务器的名字（用户要求 2026-12-23，真机截图：改成「第三方 Library」），有几台的从第二台起编号
     @ViewBuilder
     private func serverShelves(_ m: DSMetrics) -> some View {
         let store = ExternalStore.shared
-        ForEach(store.servers) { s in
-            let list = store.newcomers[s.id] ?? []
-            if !list.isEmpty {
-                DSSection(title: s.name, metrics: m, route: .server(s.id)) {
-                    DSShelf(metrics: m) {
-                        ForEach(list) { posterCard($0, m, width: m.posterWidth, slot: "server-\(s.id)") }
-                    }
+        let shown = store.servers.filter { store.newcomers[$0.id]?.isEmpty == false }
+        ForEach(shown) { s in
+            let n = (shown.firstIndex { $0.id == s.id } ?? 0) + 1
+            DSSection(title: L("第三方 Library") + (n > 1 ? " \(n)" : ""), metrics: m, route: .server(s.id)) {
+                DSShelf(metrics: m) {
+                    ForEach(store.newcomers[s.id] ?? []) { posterCard($0, m, width: m.posterWidth, slot: "server-\(s.id)") }
                 }
             }
         }

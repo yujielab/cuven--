@@ -102,7 +102,8 @@ struct ServerView: View {
     @State private var likedAt = Date.distantPast
 
     var body: some View {
-        let name = ExternalStore.shared.server(id)?.name ?? ""
+        // 不写服务器的名字（用户要求 2026-12-23，真机截图：改成「Cuven Max Cloud」）
+        let name = "Cuven Max Cloud"
         Group {
             if let l = libraries, l.count == 1 {
                 ServerLibraryView(server: id, root: l[0], title: name).id(l[0].id)
@@ -265,7 +266,7 @@ private struct ServerSetCard: View {
 struct ServerLibraryView: View {
     let server: String
     let root: ExternalRoot
-    /// 整台只有这一个库：标题用服务器的名字
+    /// 整台只有这一个库：和服务器的页面用同一个标题
     var title: String?
     /// 怎么排、只看哪些
     private struct Choice: Hashable { var sort = ExternalSort.added, filter = ExternalFilter() }
