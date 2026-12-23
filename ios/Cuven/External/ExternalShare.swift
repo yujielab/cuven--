@@ -494,7 +494,8 @@ final class ExternalShare {
         // 刚进房间、清单还在路上
         if !mine, !gifts.knows(path) { _ = await entered() }
         let given = gifts.list.contains { g in !g.own && !g.isOver && g.items.contains { $0.path == path } }
-        if mine, !given || Date().timeIntervalSince(lean[id] ?? .distantPast) > 600 {
+        let skipped = mine && given && Date().timeIntervalSince(lean[id] ?? .distantPast) <= 600
+        if mine, !skipped {
             guard given else { return try await own(path, name) }
             let job = Task { try await self.own(path, name) }
             do {
@@ -513,9 +514,16 @@ final class ExternalShare {
         // 从来没收到过它：照没有这台服务器说
         guard gifts.knows(path) || room != nil else { return try await own(path, name) }
         if !gifts.knows(path), let key = room?.key { _ = try? await gifts.open(key) }
-        let it = try await gifts.ready(path)
-        borrowed.insert(path)
-        return opened(it)
+        do {
+            let it = try await gifts.ready(path)
+            borrowed.insert(path)
+            return opened(it)
+        } catch {
+            // 刚才跳过了自己的：分享来的放不了，回去试自己的
+            guard skipped, !Task.isCancelled else { throw error }
+            lean[id] = nil
+            return try await own(path, name)
+        }
     }
 
     private func own(_ path: String, _ name: String) async throws -> ExternalStore.Opened {
