@@ -17,8 +17,9 @@ extension EmbyClient {
         // Jellyfin 上第一份的编号就是条目自己的。Emby 的不写就给全部，回来再挑
         let wanted = file.source ?? (key.count > 1 ? key[1] : kind == .jellyfin ? item : nil)
 
-        // 不许转码的不提转码。.strm（清单里没有大小的）、光盘先只问原文件：它们的码率、格式服务器常常说不准
-        let can = policy?.converts != false, apart = file.disc == true || file.container == "strm" || (file.size == nil && file.source != nil)
+        // 不许转码的不提转码。.strm（清单里没有大小的）、光盘的文件夹先只问原文件：它们的码率、格式服务器常常说不准
+        let image = file.container == "iso" && Self.opensDiscs
+        let can = policy?.converts != false, apart = !image && (file.disc == true || file.container == "strm" || (file.size == nil && file.source != nil))
         let first: Ask = can && !apart ? .either : .original
         let p = try await playback(item, wanted, first), s = try await pick(p, item, wanted)
         if Task.isCancelled { throw ExternalError.cancelled }
@@ -32,8 +33,11 @@ extension EmbyClient {
         var url: URL?, converted: URL?
         // 光盘的文件夹没有一份能直接放的影片；镜像是一份文件，里面的正片本机自己找（ExternalDisc）。
         // 管理员限了码率的照它说的办：Emby 这时只说不能直接取（SupportsDirectStream），SupportsDirectPlay 还是 true，DirectStreamUrl 写的就是转码的地址
-        let isWhole = !s.isDisc || container == "iso" && Self.opensDiscs
-        if isWhole, s.canDirect, s.canStream || hls(s) == nil { url = join(s.direct) ?? original(own, source, container) } else {
+        // Jellyfin 见了镜像一律说不能直接取，原文件照样给；限没限码率看转码的地址里写着多少
+        let direct = s.canDirect && (s.canStream || hls(s) == nil)
+        if s.isDisc ? container == "iso" && Self.opensDiscs && (direct || kind == .jellyfin && !Self.isLimited(s)) : direct {
+            url = join(s.direct) ?? original(own, source, container)
+        } else {
             converted = hls(s)
             if converted == nil, can, first == .original || s.isDisc {
                 // 服务器忙，不是不给：照实说，过一会儿再来
@@ -57,6 +61,12 @@ extension EmbyClient {
         // 直链写在回应里的，过期了只能再问一次
         if !mine, join(s.direct) == url { out.renew = { join(try await pick(try await playback(item, source, first), item, source).direct) } }
         return out
+    }
+
+    /// 转码的地址里写着最多多少码率：比报给它的低一大截，是管理员限的
+    private static func isLimited(_ s: EmbySource) -> Bool {
+        let q = s.transcode.flatMap { URLComponents(string: $0)?.queryItems?.first { $0.name.lowercased() == "videobitrate" }?.value }
+        return q.flatMap { Int($0) }.map { $0 < unlimited / 2 } ?? false
     }
 
     /// 镜像本机自己放得了；没带解码库的版本只好请服务器转

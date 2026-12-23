@@ -1556,6 +1556,12 @@ enum Offline {
                "镜像：\(opens ? "直接取，放不了再请服务器转" : "没带解码库的请服务器转")", r.stream as Any)
             r = await run(.emby, info(source(loose)), nil)
             if opens { ok(r.stream?.url?.absoluteString.hasSuffix("/videos/1/stream.iso") == true && r.stream?.container == "iso", "镜像，服务器不给转码", [r.stream as Any, r.error]) } else { same(r.error, "unsupported iso", "镜像，没带解码库、又不给转码") }
+            // Jellyfin 说镜像不能直接取：原文件其实给；管理员限了码率的照它的
+            let never: JSON = image.merging(["SupportsDirectPlay": false, "SupportsDirectStream": false]) { $1 }
+            for (rate, takes) in [(399_808_000, opens), (8_000_000, false)] {
+                r = await run(.jellyfin, info(source(never.merging(["TranscodingUrl": "/videos/1/master.m3u8?VideoBitrate=\(rate)&TranscodeReasons=VideoCodecNotSupported"]) { $1 })), can)
+                ok(takes ? r.stream?.url?.path.hasSuffix("/stream.iso") == true && r.stream?.transcode == nil : r.stream?.url == nil && r.stream?.transcode != nil, "Jellyfin 的镜像：码率上限 \(rate)，\(takes ? "直接取" : "请它转")", r.stream as Any)
+            }
         }
         EmbyClient.opensDiscs = false
         for (code, want) in [("NotAllowed", "playback refused"), ("RateLimitExceeded", "stream limit"), ("PlanLimitExceeded", "stream limit"), ("SomethingNew", "playback refused")] {
