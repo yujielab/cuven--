@@ -1169,6 +1169,18 @@ ${step('func offlineSource(')}
         top = max(top, live.count); both = both || films.count > 1
     }
     ok(phase(a) == .done && phase(b2) == .done && top == 2 && !both, "外接的一次下一部、最多两截（最多 \(top)，两部一起 \(both)，\(state(a))，\(state(b2))）")
+    // 正在下的那部删了、暂停了：排着的接上
+    for stop in ["删了", "暂停"] {
+        World.reset()
+        a = add("在下", 8 << 30)
+        await Clock.run(10)
+        b2 = add("排着", 1 << 30)
+        await Clock.run(10)
+        let waited = pieces(b2)
+        if stop == "删了" { Precache.shared.delete(path: path("在下")) } else { Precache.shared.pause(path: path("在下")) }
+        let next = await done(b2)
+        ok(waited == 0 && next, "正在下的\(stop)：排着的那部接上（\(state(b2))）")
+    }
     // 网盘直链只许一条连接：多的那条 403，降成一截，不算过期、不重问
     World.reset()
     a = add("一条", 2 << 30, away: true)
