@@ -32,7 +32,7 @@ ${cut(link, 'enum DeepLink {')}`;
     }
     same(back(.requests), Optional(.requests), "「请求」")
     same(back(.home), Optional(.home), "主页")
-    same([back(.resume), back(.search)], [.resume, .search], "快捷指令")
+    same(back(.resume), Optional(.resume), "快捷指令")
     ok(DeepLink.parse(DeepLink.url(.resume)) == nil, "别的 App、网页来的链接不能替人开播")
     for u in [DeepLink.movie(path: "/a/片子.mkv", tmdbID: 550), DeepLink.series(path: "/tv/剧"), DeepLink.movie(pathID: "abc")] {
         same(DeepLink.destination(of: u), nil, "片子的链接不当成那三种去处：照旧走 openLink")
@@ -280,9 +280,6 @@ ${(/^\s*var onScreen: PlayRequest\? .*$/m.exec(code('Cuven/Core/Player.swift')) 
     r.showsLogin = true
     r.openNotice(DeepLink.url(.resume))
     same(log, ["主页"], "没登录：不在登录页底下放起来")
-    r = root()
-    r.openNotice(DeepLink.url(.search))
-    same(log, ["收起", "别的"], "没说是哪一部的「打开影片」：到搜索去")
 
     r = root()
     r.signedOut()

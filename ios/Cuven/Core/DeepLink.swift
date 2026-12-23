@@ -65,8 +65,8 @@ enum DeepLink {
         case requests
         /// 主页：几部新片合成一条的
         case home
-        /// 接着放「继续观看」的头一部；搜索：快捷指令来的（CuvenIntents），别处来的链接不认（RootView.openLink 只认片子的）
-        case resume, search
+        /// 接着放「继续观看」的头一部：快捷指令来的（CuvenIntents），别处来的链接不认（RootView.openLink 只认片子的）
+        case resume
     }
 
     static func url(_ d: Destination) -> URL {
@@ -84,8 +84,6 @@ enum DeepLink {
             c.host = "home"
         case .resume:
             c.host = "resume"
-        case .search:
-            c.host = "search"
         }
         return c.url ?? URL(string: "cuven://home")!
     }
@@ -97,7 +95,6 @@ enum DeepLink {
         case "requests": return .requests
         case "home": return .home
         case "resume": return .resume
-        case "search": return .search
         case "title":
             let parts = url.pathComponents.filter { $0 != "/" }
             guard parts.count == 2, let kind = CatalogTitle.Kind(rawValue: parts[0]), let id = Int(parts[1]), id > 0 else { return nil }

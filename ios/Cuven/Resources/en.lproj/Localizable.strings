@@ -1,6 +1,3 @@
 /* 快捷指令的名字和说明（App/CuvenIntents.swift）：编译时抄进系统，只认这个文件。界面上别的英文不在这里，在 Shared/L10n/L10n.en.json */
 "继续观看" = "Continue Watching";
 "从上次停下的地方接着放。" = "Pick up right where you left off.";
-"打开影片" = "Open Title";
-"打开一部电影或剧集的详情页。" = "Open the page for a movie or show.";
-"影片" = "Title";

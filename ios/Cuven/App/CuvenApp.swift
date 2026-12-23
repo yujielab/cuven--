@@ -237,8 +237,6 @@ struct RootView: View {
                 switchQuietly(.home)
                 // 登录页盖着、正在一起看的不动
                 if !showsLogin, !WatchParty.shared.inRoom { model.resumeFirst() }
-            case .search:
-                switchQuietly(.search)
             }
         }
     }

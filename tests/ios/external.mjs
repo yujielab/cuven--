@@ -11,7 +11,7 @@ export const shelfKit = ({ code, cut }) => {
 @MainActor final class Model {
     var ownVideos: [Video] = [], ownSeries: [Series] = [], shelf = ExternalShelf(), metaPair = MetaPair(), seriesPair = MetaPair()
     var videos: [Video] = [], series: [Series] = [], metas: [String: Meta] = [:], seriesMetas: [String: Meta] = [:]
-    var libraryFetched = false, dataVersion = 0, derivedVersion = -1, cachedMovies: [Video] = [], cachedYearGroups: [(Int, [Video])] = [], cachedSlots: [Int: Int] = [:]
+    var isPadded = false, dataVersion = 0, derivedVersion = -1, cachedMovies: [Video] = [], cachedYearGroups: [(Int, [Video])] = [], cachedSlots: [Int: Int] = [:]
     var guestMetas: [String: Meta] = [:], guestSeriesMetas: [String: Meta] = [:], indexedVideos: [Video] = [], pathIndex: [String: Int] = [:]
     func memoized(_ key: String, _ f: () -> [Series]) -> [Series] { f() }
     static func preferredSeason(_ a: Series, over b: Series) -> Bool { AppModel.preferredSeason(a, over: b) }
@@ -312,11 +312,11 @@ struct EmbyClient: Sendable {
         let c = Model()
         OfflineKit.shared.films = [Video(name: "x.mkv", path: "/x.mkv")]
         c.refresh()
-        same(c.videos.map(\\.path), ["/x.mkv"], "片库没了：有下载好的")
-        c.libraryFetched = true
+        same(c.videos.count, 0, "还在取：不垫，照旧先出占位")
+        c.isPadded = true
         c.refresh()
-        same(c.videos.count, 0, "取到了、真是空的：不垫")
-        c.libraryFetched = false; c.ownVideos = [Video(name: "y.mkv", path: "/y.mkv")]
+        same(c.videos.map(\\.path), ["/x.mkv"], "没取到：有下载好的")
+        c.ownVideos = [Video(name: "y.mkv", path: "/y.mkv")]
         c.refresh()
         same(c.videos.map(\\.path), ["/y.mkv"], "存着的片库还在：照它的")
         OfflineKit.shared.films = []

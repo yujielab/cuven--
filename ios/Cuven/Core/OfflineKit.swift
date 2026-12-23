@@ -71,7 +71,8 @@ final class OfflineKit {
     private weak var model: AppModel?
     private var seen: [String: OfflineWant] = [:]
     private var job: Task<Void, Never>?
-    private var again = false
+    /// 名单又变了，做完手上这一件重来
+    private(set) var again = false
     /// 这次打开 App 问过的（问不到的不反复问）、没取到的图
     private var asked = Set<String>(), missed = Set<String>()
     /// 按流量计费时下了多少
@@ -103,7 +104,12 @@ final class OfflineKit {
         guard !DemoData.enabled else { return }
         model = m
         seen = OfflineWant.all(Array(Precache.shared.items.values))
-        if !seen.isEmpty || !cards.isEmpty { start(after: 8) }
+        if !seen.isEmpty || !cards.isEmpty { return start(after: 8) }
+        // 一部下载都没有了：上次删完马上被关掉的，剩下的在这里收拾
+        Self.queue.async {
+            for f in (try? FileManager.default.contentsOfDirectory(at: Self.dir, includingPropertiesForKeys: nil)) ?? [] { try? FileManager.default.removeItem(at: f) }
+            OfflineArt.sweep(keeping: [])
+        }
     }
 
     /// 下载的名单变了（Precache.save）。边下边叫的，没有增减、没有新下完的就不管
@@ -143,6 +149,13 @@ final class OfflineKit {
             if w.isSeason { await season(k, w) } else { await film(k, w) }
             guard Self.online else { return }
         }
+        // 片头、字幕放最后：一部的字幕可能要好几分钟，刚按下载的那一部不能等它
+        for (k, w) in seen.sorted(by: { $0.key < $1.key }) {
+            for p in w.whole.sorted() {
+                if ExternalPath.isExternal(p) { await ExternalStore.shared.keepMarks(p) } else { await OfflineSubs.keep(k) }
+                guard Self.online, !again else { return }
+            }
+        }
     }
 
     private static var online: Bool { NetworkAuto.shared.currentPath?.online != false }
@@ -178,7 +191,6 @@ final class OfflineKit {
                            TMDBImage.url(m.poster ?? m.posterClean, "w500"), TMDBImage.url(model.tallArtString(v), "w1280")])
         put(c)
         await draw(c)
-        for p in w.whole { if ExternalPath.isExternal(p) { await ExternalStore.shared.keepMarks(p) } else { await OfflineSubs.keep(k) } }
     }
 
     private func season(_ k: String, _ w: OfflineWant) async {
@@ -203,7 +215,6 @@ final class OfflineKit {
                           + c.episodes.sorted { $0.key < $1.key }.map { TMDBImage.url($0.value.still, "w780") })
         put(c)
         await draw(c)
-        for p in w.whole.sorted() { await ExternalStore.shared.keepMarks(p) }
     }
 
     private func note(_ c: inout OfflineCard, _ path: String) {
@@ -348,16 +359,16 @@ enum OfflineSubs {
     }
 
     /// 一次打开 App 最多补几部：以前下载好的一堆，不一口气全要
-    @MainActor private static var left = 2
+    @MainActor private static var begun = Set<String>()
 
     /// 只在不按流量计费的网络上、没有在放片时存；断在半路的下次接着来
     @MainActor static func keep(_ id: String) async {
-        guard !DemoData.enabled, left > 0, let master = try? String(contentsOf: PrecacheFiles.file(id, "master.m3u8"), encoding: .utf8),
+        guard !DemoData.enabled, begun.contains(id) || begun.count < 2, let master = try? String(contentsOf: PrecacheFiles.file(id, "master.m3u8"), encoding: .utf8),
               let rel = pick(master, want: TrackPrefs.subtitle), PrecacheFiles.safe(rel), rel.hasSuffix(".m3u8") else { return }
         let mark = PrecacheFiles.file(id, String(rel.dropLast(5)) + ".done")
         guard !FileManager.default.fileExists(atPath: mark.path), ready(id), let base = await Precache.shared.renewBase(id, like: nil),
               let list = await text(base.appendingPathComponent(rel))?.body, PrecacheCheck.playlist(list, master: false) else { return }
-        left -= 1
+        begun.insert(id)
         let parts = PrecacheHLS.media(list, dir: PrecacheHLS.dir(of: rel)).segments.map(\.rel)
             .filter { PrecacheFiles.safe($0) && PrecacheFiles.size(PrecacheFiles.file(id, $0)) <= 0 }
         var pace = OfflinePace()
@@ -379,7 +390,8 @@ enum OfflineSubs {
 
     @MainActor private static func ready(_ id: String) -> Bool {
         guard let p = NetworkAuto.shared.currentPath, p.online, !p.metered, !p.constrained else { return false }
-        return Precache.shared.items[id]?.isWhole == true && !PlayerCoordinator.shared.isOpen
+        // 又按了下载、删了哪一部：先去做那个，回来接着存
+        return Precache.shared.items[id]?.isWhole == true && !PlayerCoordinator.shared.isOpen && !OfflineKit.shared.again
     }
 
     private static func save(_ id: String, _ rel: String, _ base: URL) async -> Bool {

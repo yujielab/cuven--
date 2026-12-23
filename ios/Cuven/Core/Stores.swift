@@ -830,9 +830,12 @@ final class AppModel {
 
     // MARK: 外接影片库（External/ExternalStore.swift）
 
+    /// 片库这一次没取到。取到以前不算：有网时照旧先出占位，不闪一下只有两三部片的主页
+    @ObservationIgnored private var isPadded = false
+
     private func mergedVideos() -> [Video] {
-        // 存着的片库没了（清过缓存）、又没有网：先垫上下载好的那几部。取到了就不用它；上报、「新」角标、接新路径也不看它
-        let own = ownVideos.isEmpty && !libraryFetched ? OfflineKit.shared.films : ownVideos
+        // 存着的片库没了（清过缓存）、又没取到：先垫上下载好的那几部。取到了就不用它；上报、「新」角标、接新路径也不看它
+        let own = ownVideos.isEmpty && isPadded ? OfflineKit.shared.films : ownVideos
         return shelf.videos.isEmpty ? own : (own + shelf.videos).sorted { $0.addedKey > $1.addedKey }
     }
 
@@ -964,6 +967,7 @@ final class AppModel {
             let vids = lib.videos.filter { FileName.isVideo($0.name) }.sorted { $0.addedKey > $1.addedKey }
             if let m = try? await movesTask { libMoves = m }
             // 和手上的一样（回到前台时多半是这样）：不写，界面不用白重算一遍
+            isPadded = false
             if !libraryFetched || vids != ownVideos || lib.folders != folders {
                 ownVideos = vids
                 videos = mergedVideos()
@@ -992,6 +996,11 @@ final class AppModel {
             // 再去 Apple TV 对全片库的画面：放到后台，不让下拉刷新等它（一轮可能要一两分钟）
             Task { await self.loadAtvArt() }
         } catch {
+            if ownVideos.isEmpty, !isPadded, !libraryFetched {
+                isPadded = true
+                videos = mergedVideos()
+                dataVersion &+= 1
+            }
             if videos.isEmpty { phase = .failed(FriendlyError.message(error)) } else if phase == .loading { phase = .ready }
             freezeFresh()   // 没连上：就按上次存下的片库算
             // 只有外接的那几部时页上不报错，片库自己的照样等网络回来再取

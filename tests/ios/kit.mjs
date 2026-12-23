@@ -1,7 +1,7 @@
 // 没有网时的主页和下载好的影片：
 // 一 那一排什么时候出、什么时候收，有哪几张卡；二 图另存一份，同一张图的几个尺寸互相顶
 // 三 简介、分集、图跟着下载来、跟着下载走，不重复问、按流量计费时少下；四 片库影片的字幕存哪一条
-// 五 系统搜索：只补多了的、改了的，退出登录全部去掉；快捷指令照片名找
+// 五 系统搜索：只补多了的、改了的，退出登录全部去掉
 // OfflineKit、SpotlightIndex 原样剪出来跑，AppModel、网络、系统搜索换成假的
 export default ({ read, code, cut, ok, swift }) => {
   const kit = code('Cuven/Core/OfflineKit.swift'), pc = code('Cuven/Core/Precache.swift'), art = code('Cuven/Core/OfflineArt.swift'), spot = code('Cuven/Core/SpotlightIndex.swift');
@@ -21,7 +21,7 @@ export default ({ read, code, cut, ok, swift }) => {
   const index = cut(spot, 'final class SpotlightIndex {').replace('static let shared = SpotlightIndex()', 'static var shared = SpotlightIndex()').replace(cut(spot, 'nonisolated private static let file: URL = {'), 'nonisolated static var file: URL { Box.root.appendingPathComponent("spotlight.json") }').replace('"spotlight.json") }()', '"spotlight.json") }')
     .replace(/\bprivate(\(set\))? /g, '').replace('Task.sleep(for: .seconds(s))', 'Task.sleep(nanoseconds: UInt64(s * 1e6))').replace('Task.sleep(for: .milliseconds(200))', 'Task.sleep(nanoseconds: 100_000)').replace('SpotlightDoor? = .system', 'SpotlightDoor?');
 
-  swift.push([['Cuven/Core/TitleText.swift'], `
+  swift.push([null, `
     // ── 一、出、收 ──
     var d = OfflineDoor(at: 0)
     same(d.settle(at: 0), nil, "还不知道有没有网：不动")
@@ -133,15 +133,19 @@ export default ({ read, code, cut, ok, swift }) => {
     await settle()
     ok(OfflineKit.shared.cards[a.id] == nil && !OfflineArt.has(u("https://image.tmdb.org/t/p/w500/pa.jpg")) && OfflineArt.has(u("https://image.tmdb.org/t/p/w780/e1.jpg")), "删了那一部：它的图跟着删，别人的不动")
     same((try? FileManager.default.contentsOfDirectory(atPath: OfflineKit.dir.path))?.count, 1, "文件也删了")
+    // 一部下载都没有了、上次没来得及收拾的：打开时清掉
+    start([])
+    ok((try? FileManager.default.contentsOfDirectory(atPath: OfflineKit.dir.path))?.isEmpty == true && !OfflineArt.has(u("https://image.tmdb.org/t/p/w780/e1.jpg")), "下载全没了：剩下的打开时收拾干净")
     // 按流量计费：几百 KB 为止；低数据模式不下；看过的（缓存里有的）照抄
     for (path, expect) in [(NetworkPath(online: true, kind: .cellular, expensive: true, constrained: false), 3), (NetworkPath(online: true, kind: .wifi, expensive: false, constrained: true), 0)] {
-        Box.fresh(); Net.asked = []; Net.bytes = 150 << 10; Net.path = path
+        Box.fresh(); Net.asked = []; Net.subs = []; Net.bytes = 150 << 10; Net.path = path
         ImagePipeline.shared.local = [u("https://image.tmdb.org/t/p/w500/p7.jpg"): Data([1])]
         store.films = Dictionary(uniqueKeysWithValues: (1...9).map { (i: Int) in ("/m\\(i).mkv", Meta(id: i, title: "\\(i)", poster: "/p\\(i).jpg")) })
         start((1...9).map { item("/m\\($0).mkv") })
         await settle()
         same(Net.asked.count, expect, path.constrained ? "低数据模式：一张不下" : "按流量计费：下到几百 KB 为止")
         ok(OfflineArt.has(u("https://image.tmdb.org/t/p/w500/p7.jpg")) && OfflineKit.shared.cards.count == 9, "看过的那张照样抄过来，片名简介都有")
+        same(Net.subs, Array(repeating: 9, count: 9), "字幕最后才存：不让别的几部等着")
     }
     // 没有网：不去问，已经有的不动
     Net.path = NetworkPath(online: false, kind: .other, expensive: false, constrained: false)
@@ -194,14 +198,10 @@ export default ({ read, code, cut, ok, swift }) => {
     i.changed(after: 1)
     await done()
     same([await sys.log.last, "\\(await sys.have["cuven://movie/1?p=a"] == true)"], ["put 1", "true"], "海报后来有了：补上那一部")
-    same(i.titles(like: "incep").map(\\.row.title), ["盗梦空间"], "照原名也找得到")
-    same(i.titles(like: "").map(\\.row.title), ["盗梦空间", "Heat"], "没说片名：给最近的几部")
-    same(i.titles(ids: ["cuven://movie/3?p=c", "没有的"]).map(\\.row.title), ["Heat"], "按编号认")
     // 重开 App：记着的还在，不重交
     SpotlightIndex.shared = SpotlightIndex()
     let j = SpotlightIndex.shared
     j.door = i.door
-    same(j.titles(like: "heat").count, 1, "片库还没读进来也找得到")
     j.attach(user: "u1") { () -> Now? in Now(key: "9", list: { lib }) }
     j.changed(after: 1)
     for _ in 0..<60 { try? await Task.sleep(nanoseconds: 2_000_000) }
@@ -209,6 +209,8 @@ export default ({ read, code, cut, ok, swift }) => {
     same(await sys.log.last, "put 1", "重开 App：没变的不重交")
     // 换了人
     j.attach(user: "u2") { () -> Now? in Now(key: "1", list: { [SpotlightEntry(id: "z", isMovie: true, title: "别人的")] }) }
+    await j.job?.value
+    same(await sys.have.count, 0, "换了人：上一位的马上去掉，不等新的那位片库读齐")
     j.changed(after: 1)
     for _ in 0..<60 { try? await Task.sleep(nanoseconds: 2_000_000) }
     await j.job?.value
@@ -222,7 +224,7 @@ export default ({ read, code, cut, ok, swift }) => {
     await j.job?.value
     try? await Task.sleep(nanoseconds: 20_000_000)
     same(await sys.have.count, 0, "退出登录：一部不留")
-    ok(j.titles(like: "").isEmpty && !FileManager.default.fileExists(atPath: SpotlightIndex.file.path), "记着的也删了")
+    ok(!FileManager.default.fileExists(atPath: SpotlightIndex.file.path), "记着的也删了")
     let count = await sys.log.count
     SpotlightIndex.shared = SpotlightIndex()
     SpotlightIndex.shared.door = i.door
@@ -231,13 +233,14 @@ export default ({ read, code, cut, ok, swift }) => {
     same(await sys.log.count, count, "没登录时打开 App：没交过的不用去")
     let many = (0..<3).map { SpotlightEntry(id: "\\($0)", isMovie: true, title: "\\($0)", art: ["/x.jpg"]) }
     var note = SpotlightNote(owner: "u"), looked = 0
-    for e in many { note.rows[e.id] = .init(isMovie: true, title: e.title, names: [], year: nil, mark: e.mark, pictured: false) }
-    _ = note.plan(many, look: 2) { _ in looked += 1; return nil }
-    same(looked, 6, "找海报一次只看几部")
+    for e in many { note.rows[e.id] = .init(mark: e.mark, pictured: false) }
+    var can = 2
+    _ = note.fresh(many, left: &can) { _ in looked += 1; return nil }
+    same([looked, can], [6, 0], "找海报一次只看几部")
   `, `
 @MainActor enum Net {
     nonisolated(unsafe) static var path = NetworkPath(online: true, kind: .wifi, expensive: false, constrained: false)
-    nonisolated(unsafe) static var asked: [String] = [], bytes = 10
+    nonisolated(unsafe) static var asked: [String] = [], bytes = 10, subs: [Int] = []
 }
 enum Box {
     nonisolated(unsafe) static var root = FileManager.default.temporaryDirectory.appendingPathComponent("cuven-kit-\\(getpid())", isDirectory: true)
@@ -317,7 +320,7 @@ ${cut(code('Cuven/Core/TrackPrefs.swift'), 'enum Subtitle: String')}
 }
 enum OfflineSubs {
 ${cut(kit, 'static func pick(_ master')}
-    @MainActor static func keep(_ id: String) async {}
+    @MainActor static func keep(_ id: String) async { Net.subs.append(OfflineKit.shared.cards.count) }
 }
 ${files}
 ${cut(pc, 'enum PrecacheHLS {')}
@@ -329,7 +332,6 @@ ${cut(kit, 'struct OfflinePick')}
 ${cut(kit, 'struct OfflineDoor')}
 ${cut(kit, 'struct OfflinePace')}
 @MainActor ${engine.trim()}
-${cut(code('Cuven/Core/LibrarySearch.swift'), 'struct TitleIndex: Sendable {').replace('FileName.title($0)', '$0')}
 ${cut(spot, 'struct SpotlightEntry')}
 ${cut(spot, 'struct SpotlightDoor')}
 ${cut(spot, 'struct SpotlightNote')}

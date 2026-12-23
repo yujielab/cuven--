@@ -6,7 +6,7 @@ import Foundation
 // · 有哪些：片库的电影、剧，用户自己服务器上并进片库的那几部，新的在前，最多两千部。直播、短剧、自己拍的不进
 // · 交给系统的只有片名、原名、年份、简介，和本机已经有的小海报。没有服务器的地址、账户、路径（编号是路径的散列，倒推不出来）
 // · 什么时候：片库变了以后过一会儿在后台慢慢对一遍，只补多了的、改了的，去掉没有了的；退出登录、换了人马上全部去掉
-// 交出去了哪些记在本机，「打开影片」这个快捷指令也从这里找（App/CuvenIntents.swift）
+// 交出去了哪些记在本机：只有编号和内容的散列
 
 struct SpotlightEntry: Codable, Equatable, Sendable {
     /// 就是链接（cuven://movie/…），点了照它打开
@@ -39,10 +39,6 @@ struct SpotlightDoor: Sendable {
 /// 交出去了哪些（存在本机）
 struct SpotlightNote: Codable, Equatable, Sendable {
     struct Row: Codable, Equatable, Sendable {
-        var isMovie: Bool
-        var title: String
-        var names: [String]
-        var year: Int?
         var mark: String
         /// 有没有带海报：那时本机还没有的，以后有了补上
         var pictured: Bool
@@ -52,9 +48,9 @@ struct SpotlightNote: Codable, Equatable, Sendable {
     var owner: String
     var rows: [String: Row] = [:]
 
-    /// 要补的、要去掉的。海报后来有了的也补，一次最多看这么多部：每部都要去翻一下图片缓存
-    func plan(_ now: [SpotlightEntry], look: Int = 200, picture: (URL) -> Data?) -> (put: [(entry: SpotlightEntry, poster: Data?)], drop: [String]) {
-        var put: [(entry: SpotlightEntry, poster: Data?)] = [], left = look
+    /// 要补的。海报后来有了的也补，left：还能再看几部（每部都要去翻一下图片缓存）
+    func fresh(_ now: [SpotlightEntry], left: inout Int, picture: (URL) -> Data?) -> [(entry: SpotlightEntry, poster: Data?)] {
+        var put: [(entry: SpotlightEntry, poster: Data?)] = []
         for e in now {
             let old = rows[e.id], same = old?.mark == e.mark
             if same, old?.pictured == true || left <= 0 { continue }
@@ -62,8 +58,13 @@ struct SpotlightNote: Codable, Equatable, Sendable {
             let pic = e.posters.lazy.compactMap(picture).first
             if !same || pic != nil { put.append((e, pic)) }
         }
+        return put
+    }
+
+    /// 没有了的
+    func gone(_ now: [SpotlightEntry]) -> [String] {
         let ids = Set(now.map(\.id))
-        return (put, rows.keys.filter { !ids.contains($0) }.sorted())
+        return rows.keys.filter { !ids.contains($0) }.sorted()
     }
 }
 
@@ -98,7 +99,10 @@ final class SpotlightIndex {
         guard !DemoData.enabled else { return }
         source = s
         guard let u else { return signedOut() }
-        user = PrecacheFiles.id(for: u)
+        let who = PrecacheFiles.id(for: u)
+        // 没经过退出登录就换成了别人：上一位的马上去掉，不等片库读齐
+        if let user, user != who { signedOut() }
+        user = who
         done = ""
         changed(after: 15)
     }
@@ -151,51 +155,39 @@ final class SpotlightIndex {
         if note?.owner != who {
             guard await door.wipe(), mine == serial else { return false }
             note = SpotlightNote(owner: who)
+            // 先记下是谁的：头一次交到一半被关掉、接着就退出登录的，也知道有东西要去掉
+            Self.save(SpotlightNote(owner: who))
         }
         guard let old = note else { return false }
-        let plan = await Task.detached(priority: .background) { old.plan(list, picture: door.picture) }.value
-        var whole = true
-        for i in stride(from: 0, to: plan.drop.count, by: Self.batch) {
-            let some = Array(plan.drop[i..<min(i + Self.batch, plan.drop.count)])
+        let gone = await Task.detached(priority: .background) { old.gone(list) }.value
+        var whole = true, left = 200, added = 0
+        for i in stride(from: 0, to: gone.count, by: Self.batch) {
+            let some = Array(gone[i..<min(i + Self.batch, gone.count)])
             guard mine == serial, await door.drop(some) else { whole = false; break }
             for id in some { note?.rows[id] = nil }
         }
-        for i in stride(from: 0, to: plan.put.count, by: Self.batch) {
-            let some = Array(plan.put[i..<min(i + Self.batch, plan.put.count)])
+        // 一批一批地对：海报的原图也跟着一批读一批放，不把两千张一起读进内存
+        for i in stride(from: 0, to: list.count, by: Self.batch) where whole {
+            let part = Array(list[i..<min(i + Self.batch, list.count)]), can = left
+            let (some, rest) = await Task.detached(priority: .background) {
+                var n = can
+                return (old.fresh(part, left: &n, picture: door.picture), n)
+            }.value
+            left = rest
+            if some.isEmpty { continue }
             guard mine == serial, await door.put(some) else { whole = false; break }
             for (e, pic) in some {
-                note?.rows[e.id] = .init(isMovie: e.isMovie, title: e.title, names: e.names, year: e.year, mark: e.mark, pictured: pic != nil)
+                note?.rows[e.id] = .init(mark: e.mark, pictured: pic != nil)
             }
+            added += some.count
             try? await Task.sleep(for: .milliseconds(200))
         }
         // 半路停下的也记着交过哪些
         guard user == who, let now = note else { return false }
         guard now != old else { return whole }
         Self.save(now)
-        Perf.log("spotlight: +\(plan.put.count) -\(plan.drop.count) → \(now.rows.count)")
+        Perf.log("spotlight: +\(added) -\(gone.count) → \(now.rows.count)")
         return whole
-    }
-
-    // MARK: 照片名找（快捷指令、Siri）
-
-    /// 记着的那些：片库还没读进来、App 是被系统在后台叫起来的，也找得到
-    private func rows() -> [String: SpotlightNote.Row] {
-        guard let n = note ?? Self.load(), !n.owner.isEmpty else { return [:] }
-        return n.rows
-    }
-
-    func titles(ids: [String]) -> [(id: String, row: SpotlightNote.Row)] {
-        let all = rows()
-        return ids.compactMap { id in all[id].map { (id, $0) } }
-    }
-
-    /// 像的在前，最多几部。空的话是片名靠前的几部
-    func titles(like text: String, most n: Int = 12) -> [(id: String, row: SpotlightNote.Row)] {
-        let all = rows().map { (id: $0.key, row: $0.value) }.sorted { ($0.row.year ?? 0, $0.id) > ($1.row.year ?? 0, $1.id) }
-        let q = TitleText.Query(text)
-        guard !q.isEmpty else { return Array(all.prefix(n)) }
-        let index = TitleIndex(all.map { TitleIndex.Raw(isMovie: $0.row.isMovie, path: $0.id, names: [$0.row.title] + $0.row.names, file: nil, year: $0.row.year, season: nil) })
-        return index.find(q).sorted { ($0.score, -$0.row) > ($1.score, -$1.row) }.prefix(n).map { all[$0.row] }
     }
 
     // MARK: 存

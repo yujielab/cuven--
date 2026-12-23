@@ -14,8 +14,10 @@ extension ExternalStore {
     /// 存着的清单没了（清过缓存）：下载好的先照抄下来的那一条放回去，没有网也列得出来、标得了看过没有。
     /// 连上以后照旧重读一遍，服务器上没有了的那时再去掉。WebDAV 的清单是全的，清单在就以它为准
     func refill() {
+        // 先看好哪几台有清单：WebDAV 的放回第一部以后就算有了，第二部也得放
+        let listed = Set(catalogs.keys)
         for c in OfflineKit.shared.cards.values where c.owner == user {
-            guard let t = c.title, let id = c.path.flatMap({ ExternalPath.server(of: $0) }), let s = server(id), s.kind.isMediaServer || catalogs[id] == nil else { continue }
+            guard let t = c.title, let id = c.path.flatMap({ ExternalPath.server(of: $0) }), let s = server(id), s.kind.isMediaServer || !listed.contains(id) else { continue }
             var all = catalogs[id] ?? ExternalCatalog()
             guard t.isMovie ? all.movie(t.key) == nil : all.show(t.key) == nil, all.gone?.contains(t.slot) != true else { continue }
             all.put(t, now: 0)
