@@ -257,6 +257,8 @@ struct EmbySource: Decodable {
     /// 只有 Emby 给：几个版本各是一个条目，有各自的编号
     var item: String?
     var name: String?, path: String?, container: String?, size: Int64?, ticks: Int64?
+    /// 整份的码率（比特每秒）
+    var rate: Int64?
     /// 网络地址（.strm 指的、频道的），不是服务器磁盘上的文件
     var isRemote: Bool
     /// 蓝光、DVD 的文件夹或者镜像：没有一个能整份取走的影片文件
@@ -269,7 +271,7 @@ struct EmbySource: Decodable {
     init(from d: Decoder) throws {
         let f = try EmbyFields(d)
         id = f.text("Id"); item = f.text("ItemId"); name = f.text("Name"); path = f.text("Path"); container = f.text("Container")?.lowercased()
-        size = f.long("Size"); ticks = f.long("RunTimeTicks")
+        size = f.long("Size"); ticks = f.long("RunTimeTicks"); rate = f.long("Bitrate")
         isRemote = f.flag("IsRemote") || (f.text("Protocol").map { $0 != "File" } ?? false) || container == "strm"
         isDisc = ["bluray", "dvd", "iso", "hddvd"].contains((f.text("VideoType") ?? "").lowercased()) || ["bluray", "dvd", "iso"].contains(container ?? "")
         isPlaceholder = f.text("Type") == "Placeholder"

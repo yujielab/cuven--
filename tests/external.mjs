@@ -35,7 +35,7 @@ async function build() {
   if (process.env.EXTERNAL_BIN) return;
   const list = d => fs.readdirSync(d).filter(f => f.endsWith('.swift')).map(f => path.join(d, f));
   // 只有 App 里才有的那几个不编：界面、存储、系统的播放器。写回应的那个（ExternalRoute）要 Network 框架，Mac 上才有
-  const sources = [...list(EXT).filter(f => !(MAC ? /External(Playback|Shelf|Store|Store\+Online|Browse)\.swift$/ : /External(Playback|Route|Shelf|Store|Store\+Online|Browse)\.swift$/).test(f)), ...list(path.join(EXT, 'Remux')), ...list(path.join(EXT, 'Engine')), ...list(path.join(HERE, 'external')), path.join(EXT, '../Core/TitleText.swift')];
+  const sources = [...list(EXT).filter(f => !(MAC ? /External(Playback|Share|Shelf|Store(\+\w+)?|Browse|Cloud(\+\w+)?)\.swift$/ : /External(Playback|Route|Share|Shelf|Store(\+\w+)?|Browse|Cloud(\+\w+)?)\.swift$/).test(f)), ...list(path.join(EXT, 'Remux')), ...list(path.join(EXT, 'Engine')), ...list(path.join(HERE, 'external')), path.join(EXT, '../Core/TitleText.swift')];
   const r = await sh(swiftc, ['-swift-version', '5', '-Onone', '-module-name', 'external', '-module-cache-path', at('mc'), '-o', bin, ...sources,
     ...LIB ? ['-I', path.join(HERE, '../ios/Vendor/CuvenTx/include'), '-L', LIB, '-lCuvenTx', '-lm'] : [],
     ...VX ? ['-I', path.join(HERE, '../ios/Vendor/CuvenVx/include'), '-L', VX, '-lCuvenVx', '-lm', ...MAC ? [] : ['-lpthread']] : []], 300_000);
@@ -734,7 +734,7 @@ async function online() {
   const two = media_((await get(o.url)).text);
   await cues(new URL(two[1].URI, o.url).href);
   const b = s.gets[0];
-  ok(b.method === 'POST' && b.q.own === '1' && Object.keys(b.body).join() === 's,e' && b.body.s.length === 60 && many.every(([x, y], i) => Math.abs(b.body.s[i] - x * 1000) < 15 && Math.abs(b.body.e[i] - y * 1000) < 15) && !b.raw.includes('Secret'),
+  ok(b.method === 'POST' && b.q.own === '1' && Object.keys(b.body).sort().join() === 'e,s' && b.body.s.length === 60 && many.every(([x, y], i) => Math.abs(b.body.s[i] - x * 1000) < 15 && Math.abs(b.body.e[i] - y * 1000) < 15) && !b.raw.includes('Secret'),
     '自己的字幕每句什么时候：报过去对齐，没有字', b && { q: b.q, s: b.body?.s?.slice(0, 4), e: b.body?.e?.slice(0, 4), n: b.body?.s?.length });
 
   // 找过、没有能用的：空着，不一遍遍问

@@ -172,6 +172,8 @@ struct ExternalFile: Codable, Hashable, Sendable {
     /// 文件名：详情页的规格（4K、杜比视界、音轨）从这里读，所以服务器没给文件名时要自己拼一个带规格的
     var name: String
     var size: Int64?
+    /// 服务器没写 size，拿码率和片长算出来的大小：给「流量能效」、版本菜单用，不能照着它去读文件
+    var about: Int64?
     /// 小写的扩展名：mkv、mp4…
     var container: String
     /// ISO 8601（「2026-12-17T10:00:00Z」）

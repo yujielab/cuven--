@@ -220,6 +220,12 @@ struct EmbyClient: Sendable {
     ok(m.movies.contains { $0.path == "ext:jelly001/e1" } && m.movies.contains { $0.path == "ext:jelly001/f1" }, "服务器写着编号 0 的：当没有，不会混成一部")
     same(m.ownVideos.count, 1, "片库自己的那份没被动过")
 
+    // 多大（流量能效）：服务器写的、拿码率算出来的、打开详情页时问来的，按这个先后
+    var asked = ExternalBook(), some = [file("w1", "w1.mkv", 3), file("w2", "w2.mkv"), file("w3", "w3.strm"), file("w4", "w4.strm")]
+    some[1].size = nil; some[1].about = 7_000; some[2].size = nil; some[3].size = nil
+    asked.sizes = ["ext:nas00001/w1": 1, "ext:nas00001/w2": 2, "ext:nas00001/w3": 9_000, "ext:jelly001/w4": 5]
+    same(shelf([(nas, ExternalCatalog(movies: some.map { film($0.key, $0.name, 2020, $0) }))], asked).videos.sorted { $0.path < $1.path }.map(\\.size), [3_000_000_000, 7_000, 9_000, nil], "文件多大：写着的 → 算出来的 → 问来的（只认同一台、同一份的）")
+
     // 剧集
     m.shelf = shelf([(nas, ExternalCatalog(shows: [show("s", "剧", tmdb: 700, (0, 2), (1, 8), (2, 10)), show("u", "没认出的剧", (1, 3))])), (jelly, ExternalCatalog(shows: [show("t", "剧", tmdb: 700, (1, 12), (2, 10))]))])
     m.refresh()

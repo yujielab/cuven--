@@ -407,7 +407,7 @@ extension EmbyClient {
             // 列表里不问有几个版本、是什么音视频轨：文件名和条目自己写着的分辨率先用着，点开再取全的
             out.brief = true
             out.files = [ExternalFile(key: i.id, name: EmbyNaming.file(i, label: title, year: year), size: i.own.flatMap(Self.size),
-                                      container: i.own.map(EmbyNaming.container) ?? "mkv", item: i.id, disc: i.own?.isDisc == true ? true : nil)]
+                                      about: i.own.flatMap { Self.about($0, i.ticks) }, container: i.own.map(EmbyNaming.container) ?? "mkv", item: i.id, disc: i.own?.isDisc == true ? true : nil)]
             return out
         }
         var sources = Self.files(i)
@@ -434,11 +434,17 @@ extension EmbyClient {
     private func file(_ s: EmbySource, item: String, key: String, first: Bool, label: String, year: Int?) -> ExternalFile? {
         guard first || s.id != nil else { return nil }
         return ExternalFile(key: first ? key : "\(key)~\(s.id ?? "")", name: EmbyNaming.file(s, label: label, year: year), size: Self.size(s),
-                            container: EmbyNaming.container(s), item: s.item ?? (first ? key : item), source: s.id, disc: s.isDisc ? true : nil)
+                            about: Self.about(s), container: EmbyNaming.container(s), item: s.item ?? (first ? key : item), source: s.id, disc: s.isDisc ? true : nil)
     }
 
     /// .strm 的大小 Jellyfin 报的是那个小文本文件的
     static func size(_ s: EmbySource) -> Int64? { s.size.flatMap { $0 > 4096 ? $0 : nil } }
+
+    /// 没写大小、但服务器探过的（放过一次的 .strm）：码率 × 片长
+    static func about(_ s: EmbySource, _ ticks: Int64? = nil) -> Int64? {
+        guard size(s) == nil, let r = s.rate, (1..<1_000_000_000).contains(r), let t = s.ticks ?? ticks, (1..<Int64(1e13)).contains(t) else { return nil }
+        return Int64(Double(r) / 8 * Double(t) / 10_000_000)
+    }
 
     private static func pixels(_ s: EmbySource) -> Int {
         guard let v = s.streams.first(where: { $0.type == "Video" }) else { return 0 }
