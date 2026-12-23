@@ -97,6 +97,7 @@ struct ServerView: View {
     @State private var libraries: [ExternalRoot]?
     /// 用户在 Emby 主页上排过的：照它的先后和名字（ServerMemory.arrange）
     @State private var home: [ExternalRoot]?
+    @State private var isArranged = false
     /// 画着的是服务器刚说的；上次存着的要再问一遍
     @State private var isFresh = false
     @State private var failed: ExternalError?
@@ -142,20 +143,28 @@ struct ServerView: View {
             await load()
             if (libraries?.count ?? 0) > 1 { await like() }
         }
+        // 用户在 Emby 主页上排过没有：另外问，不让别的等它
+        .task(id: isFresh) {
+            guard isFresh, !isArranged, let l = libraries, l.count > 1 else { return }
+            let mine = await ServerMemory.shared.arrange(id, l)
+            guard !Task.isCancelled else { return }
+            isArranged = true
+            if mine != home { home = mine }
+        }
     }
 
     /// 上次列着的那几个库马上画出来，再去问一遍
     private func load() async {
         guard !isFresh else { return }
         let store = ExternalStore.shared
-        if libraries == nil { (home, libraries) = (ServerMemory.shared.home(id), await store.shelved(id)) }
+        if libraries == nil {
+            let old = await store.shelved(id)
+            (home, libraries) = (ServerMemory.shared.home(id), old)
+        }
         do {
             let l = try await store.libraries(id)
             isFresh = true
             if l != libraries { libraries = l }
-            guard l.count > 1 else { return }
-            let mine = await ServerMemory.shared.arrange(id, l)
-            if !Task.isCancelled, mine != home { home = mine }
         } catch {
             let e = ExternalStore.plain(error)
             guard e != .cancelled else { return }

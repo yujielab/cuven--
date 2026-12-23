@@ -74,13 +74,16 @@ final class ServerMemory {
 
     // MARK: 用户在 Emby 主页上排过的
 
-    func home(_ id: String) -> [ExternalRoot]? { pages[key(id)]?.home }
+    /// 在 App 里挑过库的，听这边的；仿 Emby 的没有
+    private func arranges(_ s: ExternalServer) -> Bool { s.kind == .emby && s.loose != true && s.roots.isEmpty }
+
+    /// 上次问到的
+    func home(_ id: String) -> [ExternalRoot]? { store.server(id).map(arranges) == true ? pages[key(id)]?.home : nil }
 
     /// 问一次。没有这一样的、没排过的是 nil；没问成的照上次的
     func arrange(_ id: String, _ libraries: [ExternalRoot]) async -> [ExternalRoot]? {
         let k = key(id)
-        // 在 App 里挑过库的，听这边的
-        guard let s = store.server(id), s.kind == .emby, s.loose != true, s.roots.isEmpty else { return nil }
+        guard let s = store.server(id), arranges(s) else { return nil }
         let now: [ExternalRoot]?
         do { now = EmbySection.arranged(try await store.media(s) { try await $0.sections() }, libraries) } catch {
             guard ExternalStore.plain(error) == .notFound else { return home(id) }

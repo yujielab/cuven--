@@ -16,9 +16,10 @@ extension EmbyClient {
 
     /// 有哪几个放影片的
     func playlists(at: Int, limit: Int) async throws -> ExternalPage {
-        let p = try await ask([("SortBy", "SortName"), ("SortOrder", "Ascending"), ("Recursive", "true"), ("IncludeItemTypes", "Playlist")], at: at, limit: limit)
+        // Emby 上每个都要多问一句（见下），一页少要几个
+        let p = try await ask([("SortBy", "SortName"), ("SortOrder", "Ascending"), ("Recursive", "true"), ("IncludeItemTypes", "Playlist")], at: at, limit: kind == .jellyfin ? limit : min(limit, 20))
         var l = p.items.filter { $0.type == "Playlist" && $0.name != nil && $0.media != "Audio" }
-        // Emby 不说里面是影片还是歌：各看一眼里面有没有影片。没问成的当有
+        // Emby 不说里面是影片还是歌：各看一眼有没有影片。没问成的当有
         if kind != .jellyfin {
             l = try await two(l) { i -> EmbyItem? in
                 do { return try await self.ask([("ParentId", i.id), ("IncludeItemTypes", "Movie,Episode,Video,MusicVideo")], at: 0, limit: 1).count > 0 ? i : nil }
@@ -76,11 +77,12 @@ extension EmbyClient {
 
     func sections() async throws -> [EmbySection] { try Self.decode(try await call("GET", "/Users/\(try account())/HomeSections", timeout: 10)) }
 
-    /// 其中一排。不认从第几部起（4.10 每次都从头给）：只要一页
-    func section(_ id: String, limit: Int) async throws -> ExternalPage {
-        let d = try await call("GET", "/Users/\(try account())/Sections/\(Self.escape(id))/Items", [("Limit", String(limit)), ("Fields", Self.light), ("EnableUserData", "false"),
-                                                                                                    ("EnableImageTypes", "Primary,Backdrop,Logo"), ("ImageTypeLimit", "1")], limit: Self.large, timeout: 40)
-        return ExternalPage(titles: try await whole((try Self.decode(d) as EmbyPage).items))
+    /// 其中一排：里面有什么、怎么排都由服务器
+    func section(_ id: String, at: Int, limit: Int) async throws -> ExternalPage {
+        var q = [("Limit", String(limit)), ("Fields", Self.light), ("EnableUserData", "false"), ("EnableImageTypes", "Primary,Backdrop,Logo"), ("ImageTypeLimit", "1")]
+        if at > 0 { q.append(("StartIndex", String(at))) }
+        let p: EmbyPage = try Self.decode(try await call("GET", "/Users/\(try account())/Sections/\(Self.escape(id))/Items", q, limit: Self.large, timeout: 40))
+        return ExternalPage(titles: try await whole(p.items), next: p.count > 0 ? at + p.count : nil)
     }
 }
 

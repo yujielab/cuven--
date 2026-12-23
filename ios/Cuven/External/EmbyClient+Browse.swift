@@ -137,7 +137,7 @@ extension EmbyClient {
     func page(in root: ExternalRoot?, sort: ExternalSort, filter: ExternalFilter = ExternalFilter(), reversed: Bool = false, at: Int, limit: Int = EmbyClient.pageSize) async throws -> ExternalPage {
         if let root, root.isPlaylists { return try await playlists(at: at, limit: limit) }
         if let root, root.isPlaylist { return try await playlist(root.id, at: at, limit: limit) }
-        if let root, root.isSection { return try await section(root.id, limit: limit) }
+        if let root, root.isSection { return try await section(root.id, at: at, limit: limit) }
         let types = root?.kinds ?? "Movie,Series", within = root.map(Self.place) ?? []
         if let root, root.isSets { return try await sets(within, at: at, limit: limit) }
         // 一个合集：什么都不加才是里面原来的那几部、原来的先后。加了 Recursive、种类、次序的，4.8 会少，4.10 会把剧拆成一集集

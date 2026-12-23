@@ -41,7 +41,7 @@ const emby = http.createServer(async (q, r) => {
   if (p.endsWith('/Items/Latest')) return send(r, 200, []);
   if (p === '/emby/Movies/Recommendations') { asked.push('推荐'); return send(r, 200, [{ RecommendationType: 'SimilarToRecentlyPlayed', BaselineItemName: '片甲', Items: [1, 2, 3].map(n => item(`y${n}`, 'Movie', `像${n}`, 2020)) }]); }
   if (p === '/emby/Users/u/HomeSections') return send(r, 200, [{ Id: 'ab'.repeat(16), SectionType: 'items', CustomName: '周末看' }, { Id: 'latestmedia_m', SectionType: 'latestmedia', ParentId: 'm', Name: '最新电影' }]);
-  if (p.startsWith('/emby/Users/u/Sections/')) return send(r, 200, page([lists.w[2], lists.m[0]]));
+  if (p.startsWith('/emby/Users/u/Sections/')) return send(r, 200, page(+a('StartIndex') ? [] : [lists.w[2], lists.m[0]]));
   if (p.endsWith('/Items')) {
     if (a('IncludeItemTypes') === 'Playlist') return send(r, 200, page([{ Id: 'pl', Type: 'Playlist', Name: '片单' }]));
     if (a('ParentId') === 'pl') return send(r, 200, page([lists.m[0]]));

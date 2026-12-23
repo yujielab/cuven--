@@ -148,6 +148,7 @@ import FoundationNetworking
         T.ok(memory.home(id) == home, "记着，下次先画它")
         let week = ServerFeed(.library(server: id, root: home?.first, sort: .added), size: 20)
         await week.more()
+        await week.more()
         same("\(week.entries.count) \(week.done)", "2 true", "自己加的那一排")
         // 播放列表
         let sets = ServerFeed(.library(server: id, root: .playlists, sort: .added), size: 20)
