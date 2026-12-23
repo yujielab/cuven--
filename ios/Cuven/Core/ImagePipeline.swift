@@ -105,10 +105,7 @@ actor ImagePipeline {
         if let t = inflight[key as String] { return await t.value }
         let session = self.session, cache = self.diskCache
         let task = Task.detached(priority: .userInitiated) { () -> UIImage? in
-            // 账户页「流量概览」：磁盘缓存里已经有的不算，只记真的走了网络的那次
-            let cached = cache.cachedResponse(for: URLRequest(url: url)) != nil
-            guard let data = await Self.fetch(url, session, cache) else { return nil }
-            if !cached { UsageMeter.shared.add(data.count, to: .data) }
+            guard let data = await Self.bytes(url, session, cache) else { return nil }
             return Self.decode(data, maxPixel: maxPixel)
         }
         inflight[key as String] = task
@@ -199,8 +196,18 @@ actor ImagePipeline {
     /// 只要原始字节（字标的明暗分析用，见 LogoTone）
     func data(_ url: URL) async -> Data? {
         if url.scheme == "demo" { return DemoData.render(url, maxPixel: 400)?.pngData() }
-        let cached = diskCache.cachedResponse(for: URLRequest(url: url)) != nil
-        guard let data = await Self.fetch(url, session, diskCache) else { return nil }
+        return await Self.bytes(url, session, diskCache)
+    }
+
+    /// 本机现成有的原始字节（磁盘缓存里）：不走网络
+    nonisolated func saved(_ url: URL) -> Data? { diskCache.cachedResponse(for: URLRequest(url: url))?.data }
+
+    /// 先看下载好的影片旁边存着的那一份，没有再照常取；取不到（没有网、缓存清过了）、存着同一张图另一个尺寸的拿它顶上
+    private nonisolated static func bytes(_ url: URL, _ session: URLSession, _ cache: URLCache) async -> Data? {
+        if let own = OfflineArt.data(url) { return own }
+        // 账户页「流量概览」：磁盘缓存里已经有的不算，只记真的走了网络的那次
+        let cached = cache.cachedResponse(for: URLRequest(url: url)) != nil
+        guard let data = await fetch(url, session, cache) else { return OfflineArt.near(url) }
         if !cached { UsageMeter.shared.add(data.count, to: .data) }
         return data
     }

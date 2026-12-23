@@ -23,7 +23,11 @@ enum Perf {
 }
 enum Keychain {
     private static let lock = NSLock()
-    nonisolated(unsafe) private static var all: [String: Data] = [:]
+    /// KEYS=<文件>：存在这里，几个进程接着用（tests/offline.mjs）
+    private static let file = ProcessInfo.processInfo.environment["KEYS"].map { URL(fileURLWithPath: $0) }
+    nonisolated(unsafe) private static var all: [String: Data] = file.flatMap { try? Data(contentsOf: $0) }.flatMap { try? JSONDecoder().decode([String: Data].self, from: $0) } ?? [:] {
+        didSet { if let file { try? JSONEncoder().encode(all).write(to: file) } }
+    }
     @discardableResult static func set(_ d: Data, account: String, biometric: Bool = false) -> Bool { lock.lock(); all[account] = d; lock.unlock(); return true }
     static func get(account: String, context: Int? = nil) -> Data? { lock.lock(); defer { lock.unlock() }; return all[account] }
     static func delete(account: String) { lock.lock(); all[account] = nil; lock.unlock() }
@@ -43,8 +47,9 @@ struct NetworkCheck: Codable, Equatable, Sendable { var path: NetworkPath, mbps:
 @MainActor @Observable final class NetworkAuto {
     static let shared = NetworkAuto()
     private(set) var last: NetworkCheck?
-    var currentPath: NetworkPath? { nil }
+    var currentPath: NetworkPath?
     var reconnectCount = 0
+    var offline = false
 }
 @MainActor final class AppNav { static let shared = AppNav(); var notice: URL? }
 
@@ -190,7 +195,7 @@ struct MediaSpec {
     func obey(_ o: EmbyClient.RemoteOrder, from server: String) { orders.append("\(o)") } }
 @MainActor final class WidgetExport { static let shared = WidgetExport(); var paths: [String] { [] }; func schedule() {} }
 @MainActor final class TrailerCache { static let shared = TrailerCache(); func wantHeroes(_ l: [(key: String, hls: String)]) {} }
-final class ImagePipeline: @unchecked Sendable { static let shared = ImagePipeline(); func clearDisk() {}; var diskUsage: Int64 { 0 } }
+final class ImagePipeline: @unchecked Sendable { static let shared = ImagePipeline(); func clearDisk() {}; var diskUsage: Int64 { 0 }; func saved(_ u: URL) -> Data? { nil }; var fetch: (@Sendable (URL) async -> Data?)?; func data(_ u: URL) async -> Data? { await fetch?(u) } }
 struct Tok { var userId: String?, token = "" }
 actor TokenBroker { static let shared = TokenBroker(); static func stored() -> Tok? { nil }; func token(force: Bool = false) async -> Result<String, Error> { .success("") } }
 final class UsageMeter: @unchecked Sendable { enum K { case data, video, image }; static let shared = UsageMeter(); func add(_ n: Int, to: K) {} }

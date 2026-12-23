@@ -1,5 +1,6 @@
 import SwiftUI
 import AVFoundation
+import CoreSpotlight
 
 @main
 struct CuvenApp: App {
@@ -218,6 +219,8 @@ struct RootView: View {
     private func openNotice(_ url: URL) {
         guard let d = DeepLink.destination(of: url) else { openLink(url); return }
         if case .title(let t) = d, isOnScreen(t) { return }
+        // 正全屏放着的就是在接着看
+        if d == .resume, PlayerCoordinator.shared.onScreen != nil { return }
         openFromOutside {
             switch d {
             case .title(let t):
@@ -230,6 +233,10 @@ struct RootView: View {
             case .home:
                 roots[.home, default: 0] += 1
                 switchQuietly(.home)
+            case .resume:
+                switchQuietly(.home)
+                // 登录页盖着、正在一起看的不动
+                if !showsLogin, !WatchParty.shared.inRoom { model.resumeFirst() }
             }
         }
     }
@@ -394,6 +401,8 @@ struct RootView: View {
             TrailerCache.shared.start()
             // 弱网预先缓存（详情页「预先画面质量处理」「下载」）的后台下载：一样接上
             Precache.shared.boot()
+            // 下载好的影片没有网时要的海报、简介、分集、字幕：缺的补上
+            OfflineKit.shared.attach(model)
             // 重签的签名快到期时提前一天说：按现在这份签名重排那一条通知
             SignatureExpiry.remind()
             #if DEBUG
@@ -423,7 +432,11 @@ struct RootView: View {
             }
         }
         // 头像预先存在本机（用户要求）：一启动、一登录就在后台拉好存上，回到前台再看一眼有没有换（同一张 10 分钟内不重拉）
-        .task(id: account.session?.key) { await account.refreshAvatar() }
+        .task(id: account.session?.key) {
+            // 系统搜索里找得到片库的影片；退出登录、换了人，上一位的去掉
+            SpotlightIndex.shared.attach(user: account.session?.userId ?? (account.loginRequired ? nil : "local")) { [weak model] in model?.spotlight }
+            await account.refreshAvatar()
+        }
         // 与好友一起看的收件箱：前台时连着，别人 @ 你就从顶上弹出邀请（WatchInvite.swift）
         .task(id: account.session?.key) {
             if account.session != nil { WatchInboxStore.shared.start(model: model) } else { WatchInboxStore.shared.stop() }
@@ -599,6 +612,10 @@ private struct BasketOpensRequests: ViewModifier {
             }
             .onChange(of: AppNav.shared.serial) { _, _ in
                 if let t = AppNav.shared.wanted { tab = t }
+            }
+            // 系统搜索里点了一部：编号就是它的链接（SpotlightIndex）
+            .onContinueUserActivity(CSSearchableItemActionType) { a in
+                if let s = a.userInfo?[CSSearchableItemActivityIdentifier] as? String, let u = URL(string: s) { AppNav.shared.notice = u }
             }
             // 冷启动时点的是哪一条比界面先到：一出来就看一眼。下一轮再去：片库要等 RootView.onAppear 才读进来
             .onChange(of: AppNav.shared.notice, initial: true) { _, url in

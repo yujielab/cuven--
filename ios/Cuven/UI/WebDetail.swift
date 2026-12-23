@@ -232,7 +232,10 @@ struct MovieDetailView: View {
     /// 上次看到一半的是哪一份就接着放哪一份；再去用户的几台服务器上问问有没有这一部，有的并进来当别的版本
     private func gather() async {
         guard !DemoData.enabled else { return }
-        if picked == nil, model.playback.resumePosition(given.path) == nil {
+        if NetworkAuto.shared.offline, let v = ([given] + model.versions(of: given)).first(where: { Precache.shared.item(path: $0.path)?.isWhole == true }) {
+            // 没有网：放得出来的是下载了的那一份
+            if picked == nil, v.path != given.path { picked = v }
+        } else if picked == nil, model.playback.resumePosition(given.path) == nil {
             picked = model.versions(of: given).filter { model.playback.resumePosition($0.path) != nil }
                 .max { (model.playback.entry($0.path)?.updated ?? .distantPast) < (model.playback.entry($1.path)?.updated ?? .distantPast) }
         }
@@ -897,7 +900,8 @@ struct SeriesDetailView: View {
     /// 上次在哪一处看的就停在哪一处；再去用户的几台服务器上问问有没有这部剧，有的并进来（多几季、同一季多一处）
     private func gather() async {
         guard !DemoData.enabled else { return }
-        if picked == nil, let s = lastSource(of: series) { picked = s }
+        // 没有网、这一处下载了几集的：就停在这儿，别处的放不出来
+        if picked == nil, !NetworkAuto.shared.offline || Precache.shared.episodes(of: series.path).isEmpty, let s = lastSource(of: series) { picked = s }
         if !series.isExternal { await findWanted() }
         await ExternalStore.shared.look(for: seeking())
         // 只有用户服务器上有的：几台都问过了，才知道还缺哪几季

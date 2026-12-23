@@ -193,6 +193,12 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
   Emby / Jellyfin 的，报进度时带上正在放的是第几条音轨、字幕（对得准才带）；首选项是「自动」、本机也没记着的，用服务器上记着的那条（`EmbyClient+Tracks.swift`）。和文件自己的默认一样的、没标默认时服务器自己会开的头一条（Jellyfin 开头一条外挂的），看不出是不是人选的，当没说。
   要原文件时先不写 `SubtitleStreamIndex: -1`：写了它就不说人选过哪条；它因为字幕不给原文件的，再写上问一次。
 - **下载**（`ExternalCopy.swift`、`ExternalSource.swift`、`Core/Precache.swift`）：原文件切成 32 MB 一截在后台下，旁边的字幕一起存，没有网也放得了。季菜单里能「下载这一季」：看过的不算，一集接一集地下，轮到哪一集才去问那台服务器；先说大约要占多少，放不下全部的，前面放得下的照下。服务器删掉了的，下载好的照样能放。管理员不让下载的不给下。
+- **没有网时**（`Core/OfflineKit.swift`、`Core/OfflineArt.swift`、`External/ExternalStore+Offline.swift`、`UI/OfflineRow.swift`）：主页货架最上面多一排「已下载」，电影一部一张、下载了几集的一季一张；手在页上、翻到下面去时先不动。
+  下载开始、下完时把片名、简介、全量资料、分集、海报、剧照、字标另存一份在系统不会清的地方，删下载时跟着删。取用时先看平常那几处，没有的才来这里拿；一张图只存一个尺寸，没有网时别的尺寸拿它顶上。
+  用户自己服务器上的连清单那一条一起存，片头片尾、章节存在影片旁边（`marks.json`）。片库的影片下好以后，把会用的那条字幕也分段存下，放在最后做，不挡刚按下载的；一段要等好几秒的（文件里没有字幕索引，服务器要把影片重读一遍）不要了。
+  按流量计费时一次打开 App 最多下约 400 KB 的图，低数据模式不下。
+- **系统搜索和快捷指令**（`Core/SpotlightIndex.swift`、`Core/SpotlightTitles.swift`、`App/CuvenIntents.swift`）：片库的影片在系统搜索里找得到，点了打开详情页。交给系统的只有片名、原名、年份、简介和本机已有的小海报，编号是路径的散列；最多两千部，只补变了的，退出登录、换了人马上全部去掉。
+  快捷指令只有「继续观看」，走点通知那条路。名字编译时抄进系统，不包 `L()`，英文在 `Resources/en.lproj/Localizable.strings`。不做带影片参数的：发布版去掉了反射里的字段名，参数多半认不出。
 - **详情页**（`ExternalMore.swift`）：服务器上的预告片、花絮、剧照，演员在这台服务器上的别的作品，同类的几部。「导演」「出品」能点进去：导演是他的别的作品，出品方是这台服务器上它的影片。滚到、点开才问，十分钟内不重问。
 - **隔空播放**（`Core/AirPlayServer.swift`）：片子是电视自己来取的，它连不到 127.0.0.1。声音去了隔空播放的设备时，才在手机的局域网地址上另开一个监听，只给 `/e/<令牌>/…` 这一条路，
   从当前位置换过去；断开、关了播放器就收掉。HomePod 只有声音，画面留在手机上。
@@ -234,7 +240,7 @@ App「请求添加」→ 请求篮（≤ 50，只存在手机上）→ 确认
 - **解码库**（`ios/Vendor/CuvenVx/build.sh`）：另一份精简的 FFmpeg（7.1.6，拆容器、解画面、去隔行），做法一样（`CUVENVX=YES`）。它读的是用户服务器上随便什么文件，要跟着 FFmpeg 的安全更新走，
   所以和上面那份分开；两份都只露自己的几个函数，名字不会撞。没编出来时，TS、AVI 这些和以前一样请服务器转码，WebDAV 的不收进片库。
 - 测试：`tests/external.mjs`（带上 `CUVENTX_LIB`、`CUVENVX_LIB` 就连两个库一起查）、`tests/emby.mjs`、`tests/webdav.mjs`、`tests/remux.mjs`、`tests/remux-mp4.mjs`、`tests/remux-audio.mjs`；登录（密码、代码）、权限、换线路在 `tests/login.mjs`；服务器的页面（榜单、补封面和字标、几排、记着的排序）在 `tests/browse.mjs`；合并、同步、上报的规矩在 `tests/ios/external.mjs`，小组件、链接在 `tests/ios/links.mjs`，云端那一半（几台设备互相叫、好几台一起恢复、线路跟着改）在 `tests/ios/cloud.mjs`；记住音轨字幕的规矩在 `tests/ios/tracks.mjs`，双语字幕单独查加 `EXTERNAL_ONLY=duet`。
-  Plex 在 `tests/plex.mjs`（假的 plex.tv 和 Plex 服务器在 `tests/plex/server.mjs`，故意严；步骤在 `tools/typecheck/src/plex.swift`）；追剧在 `tests/follow.mjs`（步骤在 `tools/typecheck/src/follow.swift`），哪一集算刚到的、哪天播的规矩在 `tests/ios/follow.mjs`；实时更新、处处已看、换另一份、遥控电视（一台真的登录着的假电视）在 `tests/live.mjs`（要一台 Emby 和一台 Jellyfin；Linux 上 libcurl 要带 WebSocket 支持）。
+  Plex 在 `tests/plex.mjs`（假的 plex.tv 和 Plex 服务器在 `tests/plex/server.mjs`，故意严；步骤在 `tools/typecheck/src/plex.swift`）；没有网时的那一套连着真的服务器走一遍在 `tests/offline.mjs`（先 `MAIN=offline bash tools/typecheck/check.sh`），规矩在 `tests/ios/kit.mjs`；追剧在 `tests/follow.mjs`（步骤在 `tools/typecheck/src/follow.swift`），哪一集算刚到的、哪天播的规矩在 `tests/ios/follow.mjs`；实时更新、处处已看、换另一份、遥控电视（一台真的登录着的假电视）在 `tests/live.mjs`（要一台 Emby 和一台 Jellyfin；Linux 上 libcurl 要带 WebSocket 支持）。
 
 ### 界面语言（中文 / 英文，`Shared/L10n.swift`）
 

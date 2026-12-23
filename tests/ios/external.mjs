@@ -11,7 +11,7 @@ export const shelfKit = ({ code, cut }) => {
 @MainActor final class Model {
     var ownVideos: [Video] = [], ownSeries: [Series] = [], shelf = ExternalShelf(), metaPair = MetaPair(), seriesPair = MetaPair()
     var videos: [Video] = [], series: [Series] = [], metas: [String: Meta] = [:], seriesMetas: [String: Meta] = [:]
-    var dataVersion = 0, derivedVersion = -1, cachedMovies: [Video] = [], cachedYearGroups: [(Int, [Video])] = [], cachedSlots: [Int: Int] = [:]
+    var isPadded = false, dataVersion = 0, derivedVersion = -1, cachedMovies: [Video] = [], cachedYearGroups: [(Int, [Video])] = [], cachedSlots: [Int: Int] = [:]
     var guestMetas: [String: Meta] = [:], guestSeriesMetas: [String: Meta] = [:], indexedVideos: [Video] = [], pathIndex: [String: Int] = [:]
     func memoized(_ key: String, _ f: () -> [Series]) -> [Series] { f() }
     static func preferredSeason(_ a: Series, over b: Series) -> Bool { AppModel.preferredSeason(a, over: b) }
@@ -24,6 +24,7 @@ ${cut(md, 'struct AnyKey')}
 ${cut(md, 'extension KeyedDecodingContainer {')}
 ${['struct Video:', 'struct CastMember:', 'struct Still:', 'struct Meta:', 'struct Series:'].map(m => cut(md, m)).join('\n')}
 enum L10n { static let isEnglish = false; static func t(_ s: String) -> String { s } }
+@MainActor final class OfflineKit { static let shared = OfflineKit(); var films: [Video] = [], shows: [String: Meta] = [:]; func meta(_ p: String) -> Meta? { nil } }
 enum FileName { static func year(_ s: String) -> Int? { nil } }
 struct MediaSpec { var rank: Int; init(name: String) { rank = name.contains("2160p") ? 40 : name.contains("1080p") ? 20 : 0 } }
 enum AppModel {
@@ -305,6 +306,21 @@ struct EmbyClient: Sendable {
     m.refresh()
     same(m.series.filter(\\.isExternal).map(\\.path), ["ext:jelly001/tv/w"], "整部剧一张卡；片库里有的、WebDAV 上没有集的不出")
     ok(m.series.first { $0.isExternal }?.isWhole == true, "是整部剧的那种卡")
+
+    // 清过缓存、又没有网：先垫上下载好的那几部；片库取到了、存着的还在，就不用它
+    do {
+        let c = Model()
+        OfflineKit.shared.films = [Video(name: "x.mkv", path: "/x.mkv")]
+        c.refresh()
+        same(c.videos.count, 0, "还在取：不垫，照旧先出占位")
+        c.isPadded = true
+        c.refresh()
+        same(c.videos.map(\\.path), ["/x.mkv"], "没取到：有下载好的")
+        c.ownVideos = [Video(name: "y.mkv", path: "/y.mkv")]
+        c.refresh()
+        same(c.videos.map(\\.path), ["/y.mkv"], "存着的片库还在：照它的")
+        OfflineKit.shared.films = []
+    }
 
     // 没有编号的：和片库里同名同年的是同一部（中文名、原名、差一年都算）；分不清的不认
     let films = ["a.mkv": Meta(id: 11, title: "英雄", en: "Hero", year: "2002", poster: "p", type: "movie"), "b.mkv": Meta(id: 21, title: "同名", year: "2010", type: "movie"), "c.mkv": Meta(id: 22, title: "同名", year: "2010", type: "movie")]

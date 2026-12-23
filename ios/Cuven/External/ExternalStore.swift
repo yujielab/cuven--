@@ -207,6 +207,7 @@ final class ExternalStore {
             self.catalogs = old.merging(self.catalogs) { _, new in new }
             if let b = r.1 { self.book = b }
             self.synced = at.filter { self.catalogs[$0.key] != nil }.merging(self.synced) { _, new in new }
+            self.refill()
             self.ready = true
             await self.shelve()
             self.refresh()
@@ -799,6 +800,9 @@ final class ExternalStore {
         let list: [ExternalEpisode]
         if kept.isEmpty {
             list = try await episodes(seriesPath)
+        } else if NetworkAuto.shared.offline {
+            // 没有网：放得出来的就是它们，不用等
+            return kept
         } else {
             let job = Task { try await self.episodes(seriesPath) }
             guard let got = try? await Self.first(job, within: 8) else { return kept }
@@ -998,12 +1002,14 @@ extension AppModel {
     /// 一季里每一集的标题、简介、剧照、时长：按编号问 TMDB；外接的那几季，TMDB 没有的拿那台服务器自己给的补。
     /// 问不到就是空的
     func episodeInfo(_ seriesPath: String, tmdb: Int? = nil) async -> [Int: SeasonEpisode] {
-        let s = season(path: seriesPath), mine = ExternalPath.isExternal(seriesPath)
+        let s = season(path: seriesPath), mine = ExternalPath.isExternal(seriesPath), kept = OfflineKit.shared.episodes(seriesPath)
+        // 没有网：照下载时存着的那一份
+        if NetworkAuto.shared.offline, !kept.isEmpty { return kept }
         var out = mine ? await ExternalStore.shared.episodeInfo(seriesPath) : [:]
         // 片库的目录没写第几季时记的是 0：当第 1 季问（TMDB 的第 0 季是特别篇，集名、剧照会配成特别篇的）。外接的 0 就是特别篇
         let n = mine ? s?.season ?? 1 : max(1, s?.season ?? 1)
         guard let id = tmdb ?? s?.tmdbId ?? seriesMetas[seriesPath]?.id, id > 0,
-              let list = try? await APIClient.shared.season(tmdbId: id, season: n, lang: ContentLanguage.current) else { return out }
+              let list = try? await APIClient.shared.season(tmdbId: id, season: n, lang: ContentLanguage.current) else { return out.merging(kept) { a, b in (a.name ?? "").isEmpty ? b : a } }
         // 没写集号、按日期播的那几集：拿日期去对是哪一集
         let dated = Dictionary(out.values.compactMap { e in e.airDate.flatMap { d in e.ep.map { (d, $0) } } }) { a, _ in a }
         for e in list {
