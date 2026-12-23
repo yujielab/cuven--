@@ -129,7 +129,8 @@ actor Driver {
             stream.sounds = (c["sounds"] as? [[String: Any]] ?? []).map { ExternalStreamSound(index: $0["index"] as! Int, lang: $0["lang"] as? String, name: $0["name"] as? String, channels: $0["channels"] as? Int) }
             if c["list"] as? Bool == true { stream.container = "hls" }
             if let p = c["pauses"] as? [Double] { SidecarTexts.pauses = p }
-            return try await play(stream, files: true, http: http, convert: false, transcoding: c["transcoding"] as? Bool ?? false, online: online(c, duration: stream.duration))
+            stream.size = (c["size"] as? Int).map(Int64.init)
+            return try await play(stream, files: true, http: http, convert: false, transcoding: c["transcoding"] as? Bool ?? false, online: online(c, duration: stream.duration), notes: c["notes"] as? Bool ?? false)
         case "keep":
             guard let d = draft else { throw Bad(what: "sign in first") }
             var stream = try await original(c, d)
@@ -271,7 +272,17 @@ actor Driver {
         return out
     }
 
-    private func play(_ stream: ExternalStream, files: Bool, http: ExternalHTTP, convert: Bool, transcoding: Bool, online: ExternalOnline? = nil) async throws -> [String: Any] {
+    /// MP4 的文件头，像 App 那样存着（只在内存里）
+    private final class Kept: @unchecked Sendable {
+        private let lock = NSLock()
+        private var all: [String: RemuxHead] = [:]
+        func get(_ k: String, _ n: Int64) -> RemuxHead? { lock.lock(); defer { lock.unlock() }; return all["\(k) \(n)"] }
+        func put(_ k: String, _ x: RemuxHead) { lock.lock(); defer { lock.unlock() }; all["\(k) \(x.size)"] = x }
+        func drop(_ k: String, _ n: Int64) { lock.lock(); defer { lock.unlock() }; all["\(k) \(n)"] = nil }
+    }
+    private let kept = Kept()
+
+    private func play(_ stream: ExternalStream, files: Bool, http: ExternalHTTP, convert: Bool, transcoding: Bool, online: ExternalOnline? = nil, notes: Bool = false) async throws -> [String: Any] {
         count += 1
         let token = "t\(count)"
         var out: [String: Any] = ["token": token, "container": stream.container]
@@ -301,7 +312,9 @@ actor Driver {
             out["how"] = "server"
             return out
         }
-        let film = try await ExternalFilm.open("x", stream, files: files, http: http, transcoding: transcoding && RemuxAudio.isAvailable, online: online) {
+        let kept = kept, name = stream.url?.path ?? ""
+        let film = try await ExternalFilm.open("x", stream, files: files, http: http, transcoding: transcoding && RemuxAudio.isAvailable, online: online,
+                                               heads: notes ? RemuxHeads(find: { kept.get(name, $0) }, save: { kept.put(name, $0) }) : nil, changed: { kept.drop(name, $0) }) {
             try await RemuxIndex.build(from: $0)
         } decodes: { _, _ in }
         let reel = film.reel

@@ -529,6 +529,7 @@ final class ExternalPlayback {
         // 放过的 MKV：索引在本机，服务器说的大小也没变，不再为了知道多大、是什么去读一遍文件头
         let known = o.stream.size.flatMap { ExternalIndexCache.known(path, size: $0, modified: o.file.modified) }
         return try await ExternalFilm.open(path, o.stream, files: o.stream.item == nil, http: o.http, transcoding: RemuxAudio.isAvailable, online: online, known: known,
+                                           heads: ExternalIndexCache.heads(path, modified: o.file.modified),
                                            changed: { ExternalIndexCache.forget(path, size: $0, modified: o.file.modified) }) { file in
             try await ExternalIndexCache.disc(path, file, modified: o.file.modified, lasting: o.stream.duration)
         } index: { file in
@@ -614,15 +615,41 @@ private enum ExternalIndexCache {
     }
 
     /// 真去读时发现文件换过了，服务器还没扫到
-    static func forget(_ path: String, size: Int64, modified: String?) { try? FileManager.default.removeItem(at: place(path, size, modified)) }
+    static func forget(_ path: String, size: Int64, modified: String?) {
+        let at = place(path, size, modified)
+        for u in [at, header(at)] { try? FileManager.default.removeItem(at: u) }
+    }
+
+    private static func header(_ at: URL) -> URL { at.deletingPathExtension().appendingPathExtension("head") }
+
+    /// MP4 的文件头（RemuxHead）：一份几 MB，只留最近的十二部，太大的不存
+    static func heads(_ path: String, modified: String?) -> RemuxHeads {
+        RemuxHeads { size in
+            let at = header(place(path, size, modified))
+            guard let d = try? Data(contentsOf: at), let x = try? PropertyListDecoder().decode(RemuxHead.self, from: d), x.size == size else { return nil }
+            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: at.path)
+            return x
+        } save: { x in
+            guard x.bytes <= 8 << 20 else { return }
+            Task.detached(priority: .utility) {
+                let e = PropertyListEncoder()
+                e.outputFormat = .binary
+                if let d = try? e.encode(x) { write(d, header(place(path, x.size, modified)), most: 12) }
+            }
+        }
+    }
 
     private static func save<T: Encodable>(_ x: T, _ at: URL) {
-        guard let d = try? JSONEncoder().encode(x) else { return }
+        if let d = try? JSONEncoder().encode(x) { write(d, at, most: limit) }
+    }
+
+    /// 同一种的只留最近用过的 most 份
+    private static func write(_ d: Data, _ at: URL, most: Int) {
         let fm = FileManager.default
         try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
         try? d.write(to: at, options: .atomic)
-        guard let all = try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey]), all.count > limit else { return }
+        guard let all = try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey]).filter({ $0.pathExtension == at.pathExtension }), all.count > most else { return }
         func date(_ u: URL) -> Date { (try? u.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast }
-        for u in all.sorted(by: { date($0) > date($1) }).dropFirst(limit) { try? fm.removeItem(at: u) }
+        for u in all.sorted(by: { date($0) > date($1) }).dropFirst(most) { try? fm.removeItem(at: u) }
     }
 }

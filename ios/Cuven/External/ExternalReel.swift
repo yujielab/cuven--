@@ -269,6 +269,8 @@ actor ExternalReel: ReelService {
     private nonisolated let file: ExternalFileReader
     private nonisolated let sidecars: [Sidecar]
     private nonisolated let master: String
+    /// MP4 的文件头，看过的那几截（RemuxHead）
+    private nonisolated let head: RemuxHead?
     /// 章节（setChapters 以后可能才有）
     private var chapters: [ExternalChapter]
     private nonisolated let texts: SidecarTexts
@@ -307,8 +309,9 @@ actor ExternalReel: ReelService {
     }
 
     init(path: String, file: ExternalFileReader, film: Film, sidecars: [Sidecar], transcoding: Bool,
-         audioName: (RemuxIndex.Audio) -> String, subtitleName: (RemuxIndex.Subtitle) -> String, chapters: [ExternalChapter] = []) {
+         audioName: (RemuxIndex.Audio) -> String, subtitleName: (RemuxIndex.Subtitle) -> String, chapters: [ExternalChapter] = [], head: RemuxHead? = nil) {
         self.chapters = chapters
+        self.head = head
         texts = SidecarTexts(sidecars, http: file.http, duration: film.index?.duration ?? 0)
         self.path = path
         self.file = file
@@ -794,7 +797,12 @@ actor ExternalReel: ReelService {
             for piece in mp4.pieces(r.range) {
                 switch piece {
                 case .memory(let d): try await reply.write(d)
-                case .file(let part): try await copy(part, reply)
+                case .file(let part):
+                    // 文件头看过了，在手上：不再去要一遍
+                    let have = head?.prefix(part)
+                    if let have { try await reply.write(have) }
+                    let from = part.lowerBound + Int64(have?.count ?? 0)
+                    if from < part.upperBound { try await copy(from..<part.upperBound, reply) }
                 }
             }
         }

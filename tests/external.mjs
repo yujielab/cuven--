@@ -4,7 +4,7 @@
 // 查的是：TS、AVI、WMV… 由引擎拆的那条路，登录（Basic、Digest）、口令不外泄、跳到网盘直链、传一半断掉、原文件和放出来的一帧不差、外挂字幕、拖动进度、服务器转码那条路的字幕。
 // 在 Mac 上跑时，每一样再用系统的播放器（AVPlayer）放一遍，另外多查自签证书、几种音轨、大文件读得慢时按不按得住：这些 Linux 上没有。
 // 各家服务器的目录、认名字、Emby / Jellyfin 的接口、MKV 和 MP4 的细节各有自己的测试。没有 swiftc 或 ffmpeg 就跳过。
-//   EXTERNAL_DIR：样片放哪儿（默认临时目录，跑完删掉），下次接着用；EXTERNAL_BIN：用编好的小程序，不重编；EXTERNAL_ONLY=engine / discs / copies / tracks / online / refused：只查引擎、光盘镜像、下载好的 TS 和 AVI、字幕音轨、在线字幕、被拒的那一段
+//   EXTERNAL_DIR：样片放哪儿（默认临时目录，跑完删掉），下次接着用；EXTERNAL_BIN：用编好的小程序，不重编；EXTERNAL_ONLY=engine / discs / copies / tracks / online / refused / heads：只查引擎、光盘镜像、下载好的 TS 和 AVI、字幕音轨、在线字幕、被拒的那一段
 //   CUVENTX_LIB：libCuvenTx.a 在哪个目录（ios/Vendor/CuvenTx/build.sh 编的，Mac 上 CUVENTX_SLICES=macosx），有就连本机转音轨一起查
 //   CUVENVX_LIB：libCuvenVx.a 在哪个目录（ios/Vendor/CuvenVx/build.sh，同上），有就连 TS、AVI、WMV… 一起查
 import crypto from 'node:crypto';
@@ -319,7 +319,8 @@ async function digest() {
 
 // ── 跳到网盘直链：口令不跟过去；直链用几次就作废，要回来重新拿 ──
 async function redirect() {
-  const app = new App(), dav = await new Dav(FILES, { cdn: true }).listen(), t = '网盘直链';
+  // 文件头留着不再去要以后，总共要的次数少了：直链用三次就作废，才真的碰得上
+  const app = new App(), dav = await new Dav(FILES, { cdn: true, uses: 3 }).listen(), t = '网盘直链';
   const f = await enter(app, dav, t);
   const o = await plays(app, dav, f.mkv, 'mkv', t);
   await plays(app, dav, f.mp4, 'mp4', t);
@@ -479,6 +480,57 @@ async function relay() {
   ok(blank.length > 1, '转码：最后一段头一次是空的，等一下再要', blank);
   if (process.env.EXTERNAL_LOUD) console.log('转码：服务器收到', seen.length, '次请求，只要一截的', JSON.stringify(seen.filter(e => e.range).map(e => [path.basename(e.url.split('?')[0]), e.range])));
   app.end(); s.closeAllConnections(); s.close();
+}
+
+// ── MP4 的文件头：看过一遍就留着，播放器来要、再打开时都不再去要 ──
+async function heads() {
+  const app = new App(), log = [], files = {}, md5 = b => crypto.createHash('md5').update(b).digest('hex'), whole = async u => md5((await get(u)).b);
+  const span = async (u, range) => { const r = await fetch(u, { signal: limit(), headers: { range } }); return { b: Buffer.from(await r.arrayBuffer()), size: +r.headers.get('content-range').split('/')[1] }; };
+  const s = http.createServer((q, r) => {
+    const f = files[path.basename(q.url)], n = f.length, m = /bytes=(\d+)-(\d*)/.exec(q.headers.range || ''), a = m ? +m[1] : 0, b = m && m[2] ? Math.min(+m[2], n - 1) : n - 1;
+    const e = { a, sent: 0 }; log.push(e);
+    r.writeHead(m ? 206 : 200, { 'accept-ranges': 'bytes', 'content-length': b - a + 1, ...(m && { 'content-range': `bytes ${a}-${b}/${n}` }) });
+    r.end(f.subarray(a, b + 1)); e.sent = b - a + 1;
+  });
+  await new Promise(r => s.listen(0, '127.0.0.1', r));
+  // moov 在前、在后；要修（hev1）、不用修；moov 比开头那一截（64 KB、512 KB）大的
+  const film = fs.readFileSync(at('film.mp4')), box = (t, n) => { const b = Buffer.alloc(n); b.writeUInt32BE(n); b.write(t, 4); return b; };
+  const top = []; for (let o = 0; o < film.length;) { const n = film.readUInt32BE(o); top.push({ t: film.toString('latin1', o + 4, o + 8), at: o, n }); o += n; }
+  const moov = top.find(x => x.t === 'moov'), own = film.subarray(moov.at, moov.at + moov.n), fine = Buffer.from(own); fine.write('hvc1', fine.indexOf('hev1'), 'latin1');
+  // 把 moov 撑大：末尾垫一个 free 盒子
+  const fat = Buffer.concat([own, box('free', 700_000)]); fat.writeUInt32BE(fat.length);
+  const swap = m => Buffer.concat([film.subarray(0, moov.at), m, film.subarray(moov.at + moov.n)]);
+  Object.assign(files, { 'tail.mp4': film, 'fine.mp4': swap(fine), 'fat.mp4': swap(fat) });
+  await sh('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-i', at('film.mp4'), '-c', 'copy', '-movflags', '+faststart', at('front.mp4')]);
+  files['front.mp4'] = fs.readFileSync(at('front.mp4'));
+  for (const n of Object.keys(files)) {
+    const url = `http://127.0.0.1:${s.address().port}/${n}`, size = files[n].length;
+    const plain = await app.ask('raw', { url }), want = await whole(plain.url);
+    let o = await app.ask('raw', { url, size, notes: true });
+    const seen = (await get(plain.url)).b, m = seen.indexOf('moov') - 4, e = m + seen.readUInt32BE(m);
+    // 播放器开头这么问：前两个字节（看多大），再要 moov
+    log.length = 0;
+    const two = await span(o.url, 'bytes=0-1'), back = await span(o.url, `bytes=${m}-${e - 1}`);
+    ok(two.size === seen.length && back.b.equals(seen.subarray(m, e)) && log.length === 0, `${n}：播放器来要文件头，从手上给`, log);
+    ok(await whole(o.url) === want, `${n}：整份一个字节不差`);
+    log.length = 0;
+    o = await app.ask('raw', { url, size, notes: true });
+    ok(o.how && log.length === 0, `${n}：再打开，一个请求都不发`, [o, log]);
+    ok(await whole(o.url) === want, `${n}：再打开也一个字节不差`);
+    // 服务器没说多大的：读一次开头，知道多大以后还是用存着的
+    log.length = 0;
+    await app.ask('raw', { url, notes: true });
+    ok(log.length === 1, `${n}：不知道多大的只问开头一次`, log);
+  }
+  // 服务器还没扫到、文件其实换过了：真去读时认得出来，丢掉记着的，再打开照新的放
+  const url = `http://127.0.0.1:${s.address().port}/fine.mp4`, size = files['fine.mp4'].length;
+  files['fine.mp4'] = Buffer.concat([files['front.mp4'], box('free', 4096)]);
+  let o = await app.ask('raw', { url, size, notes: true });
+  await get(o.url).catch(() => {});
+  o = await app.ask('raw', { url, size, notes: true });
+  const now = await app.ask('raw', { url });
+  ok(o.how && await whole(o.url) === await whole(now.url), '文件换过了：再打开照新的放', o);
+  s.close(); s.closeAllConnections?.();
 }
 
 // ── 字幕、音轨、章节、m3u8（取不到的字幕只问一次、忙的隔一会儿再来、.sup、换音轨、转发 .strm 指到的列表） ──
@@ -1212,6 +1264,7 @@ async function duet() {
 }
 
 if (process.env.EXTERNAL_ONLY === 'duet') { await part(duet); finish(); }
+if (process.env.EXTERNAL_ONLY === 'heads') { await part(heads); finish(); }
 if (process.env.EXTERNAL_ONLY === 'tracks') { await part(tracks); finish(); }
 if (process.env.EXTERNAL_ONLY === 'online') { await part(online); finish(); }
 if (process.env.EXTERNAL_ONLY === 'refused') { await part(refused); finish(); }
@@ -1222,6 +1275,7 @@ if (!['engine', 'copies'].includes(process.env.EXTERNAL_ONLY)) {
   await part(kept);
   await part(tracks);
   await part(duet);
+  await part(heads);
   if (LIB) await part(sound);
 }
 if (VX) { if (process.env.EXTERNAL_ONLY !== 'copies') { await part(engine); await part(discs); } await part(engineKept); }
