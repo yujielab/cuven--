@@ -37,7 +37,7 @@ fs.writeFileSync(path.join(DIR, 'App.swift'), 'import Foundation\nfunc L(_ s: St
   + cut('Core/Models.swift', 'extension KeyedDecodingContainer {') + cut('Core/Models.swift', 'struct EpisodeFile:') + spec);
 const X = f => path.join(IOS, 'External', f), parts = fs.readdirSync(path.join(IOS, 'External')).filter(f => /^EmbyClient.*\.swift$/.test(f));
 const built = spawnSync(swiftc, ['-swift-version', '5', '-o', path.join(DIR, 'emby'), ...['main', 'offline', 'live'].map(f => path.join(HERE, `emby/${f}.swift`)), path.join(DIR, 'App.swift'),
-  X('ExternalModels.swift'), X('ExternalAddress.swift'), X('ExternalKept.swift'), X('ExternalCopy.swift'), X('ExternalNaming.swift'), X('WebDAVClient.swift'), X('WebDAVXML.swift'), path.join(IOS, 'Core/TitleText.swift'), ...parts.map(X)], { encoding: 'utf8', env: { ...process.env, TMPDIR: DIR } });
+  X('ExternalModels.swift'), X('ExternalAddress.swift'), X('PlexIdentity.swift'), X('ExternalKept.swift'), X('ExternalCopy.swift'), X('ExternalNaming.swift'), X('WebDAVClient.swift'), X('WebDAVXML.swift'), path.join(IOS, 'Core/TitleText.swift'), ...parts.map(X)], { encoding: 'utf8', env: { ...process.env, TMPDIR: DIR } });
 if (built.status !== 0) { console.log(built.stderr || built.stdout); console.log('emby: 编不过'); process.exit(1); }
 
 // ── 不连服务器的 ──────────────────────────────────────────────────

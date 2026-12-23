@@ -15,6 +15,11 @@ extension ExternalKind {
     var symbol: String { isMediaServer ? "play.rectangle.on.rectangle" : "externaldrive.connected.to.line.below" }
 }
 
+private extension ExternalServer {
+    /// 在哪儿：Plex 的主机名是一长串，写它指的 IP
+    var place: String { kind == .plex ? PlexServer.host(base) : host }
+}
+
 /// 推进去的两页共用的外框：和「我的」同一种底，标题在导航栏里
 private struct ServerSettingsFrame<Content: View>: View {
     let title: String
@@ -141,7 +146,7 @@ private struct ExternalServerRow: View {
 
     private var subtitle: String {
         switch ExternalStore.shared.status[server.id] ?? .idle {
-        case .idle: return server.name == server.host ? server.kind.title : "\(server.kind.title) · \(server.host)"
+        case .idle: return server.name == server.host ? server.kind.title : "\(server.kind.title) · \(server.place)"
         case .syncing: return L("正在更新…")
         case .failed(let e): return ExternalCloud.shared.offline(server.id, e) ?? e.brief
         }
@@ -189,7 +194,7 @@ struct ExternalServerView: View {
                     .buttonStyle(AccountRowPress())
                     AccountDivider()
                     Button { sheet = .signIn(s) } label: {
-                        AccountRow(icon: "key", title: L("登录信息"), subtitle: s.username.isEmpty ? s.host : "\(s.username) · \(s.host)",
+                        AccountRow(icon: "key", title: L("登录信息"), subtitle: s.username.isEmpty ? s.place : "\(s.username) · \(s.place)",
                                    subtitleLines: 1, subtitleTruncation: .middle) { AccountChevron() }
                     }
                     .buttonStyle(AccountRowPress())

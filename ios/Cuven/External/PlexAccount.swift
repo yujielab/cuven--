@@ -25,7 +25,7 @@ struct PlexAccount: Sendable {
         http = ExternalHTTP(base: Self.home, login: nil, trusted: nil)
     }
 
-    init(device: ExternalDevice) { self.init(headers: PlexBridge.headers(device, token: nil)) }
+    init(device: ExternalDevice) { self.init(headers: PlexIdentity.headers(device, token: nil)) }
 
     /// 用完要关
     func close() { http.shutdown() }
@@ -35,7 +35,7 @@ struct PlexAccount: Sendable {
     func pin() async throws -> Pin {
         let p: PlexPin = try EmbyClient.decode(try await call("POST", "/api/v2/pins?strong=true", nil))
         guard let code = p.code else { throw ExternalError.badResponse }
-        return Pin(id: p.id, code: code, until: Date().addingTimeInterval(min(max(p.lasts ?? 900, 60), 1800)))
+        return Pin(id: p.id, code: code, until: Date().addingTimeInterval(min(max(p.lasts ?? 900, 60), 900)))
     }
 
     /// 请人去登录的那一页
@@ -221,21 +221,17 @@ struct PlexServer: Decodable, Identifiable, Sendable, Equatable {
         }
     }
 
+    /// 这个地址上有服务器在，只是现在顾不上（正在启动、升级）
+    static func isBusy(_ base: String) async -> Bool {
+        let http = ExternalHTTP(base: base, login: nil, trusted: nil)
+        defer { http.shutdown() }
+        do { _ = try await PlexIdentity.ask(base, http, 6); return false } catch { if case .server? = error as? ExternalError { return true } else { return false } }
+    }
+
     private static func answers(_ l: ExternalLine, _ machine: String, _ patience: Double) async -> Bool {
         let http = ExternalHTTP(base: l.base, login: nil, trusted: nil)
         defer { http.shutdown() }
-        return (try? await identity(l.base, http, patience).id) == machine
-    }
-
-    /// 不用登录就能问的那一条：是哪台、什么版本。不带令牌
-    static func identity(_ base: String, _ http: ExternalTransport, _ patience: Double = 10) async throws -> (id: String, version: String) {
-        guard let u = URL(string: base + "/identity") else { throw ExternalError.badAddress }
-        var r = URLRequest(url: u, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: patience)
-        r.setValue("application/json", forHTTPHeaderField: "Accept")
-        let (d, res) = try await http.send(r, limit: 1 << 16)
-        if let e = EmbyClient.problem(res.statusCode) { throw e == .forbidden || e == .signIn ? ExternalError.blocked : e == .notFound ? .notServer : e }
-        guard let box: PlexIdentity = try? EmbyClient.decode(d) else { throw ExternalError.notServer }
-        return (box.id, box.version)
+        return (try? await PlexIdentity.ask(l.base, http, patience).id) == machine
     }
 
     // MARK: 收进来
@@ -248,17 +244,5 @@ struct PlexServer: Decodable, Identifiable, Sendable, Equatable {
         s.policy = ExternalPolicy(plays: true, downloads: false, converts: true)
         let secret = ExternalSecret(password: account, token: token)
         return ExternalConnect.Draft(server: s, secret: secret, http: ExternalHTTP(server: s, secret: secret), device: device)
-    }
-}
-
-private struct PlexIdentity: Decodable {
-    var id: String, version: String
-    private struct Box: Decodable {
-        var id: String?, version: String?
-        init(from d: Decoder) throws { let f = try EmbyFields(d); id = f.text("machineIdentifier"); version = f.text("version") }
-    }
-    init(from d: Decoder) throws {
-        guard let b: Box = try EmbyFields(d).one("MediaContainer"), let i = b.id else { throw ExternalError.notServer }
-        (id, version) = (i, b.version ?? "")
     }
 }

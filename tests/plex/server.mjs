@@ -157,19 +157,21 @@ export function plexServer(L, S, account) {
     }
     if (p === '/video/:/transcode/universal/start.m3u8') return sessions.get(a.get('X-Plex-Session-Identifier'))?.hls ? (r.writeHead(200, base), r.end('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nsession/1/base/index.m3u8\n')) : end(400);
     // 改的
-    if (q.method === 'POST' && p === '/:/timeline') {
+    const writes = m => S.old ? q.method === 'GET' : q.method === m;
+    if (writes('POST') && p === '/:/timeline') {
       const i = find(a.get('ratingKey')); if (!i || a.get('key') !== `/library/metadata/${i.ratingKey}`) return end(400);
       if (a.has('time')) { const t = +a.get('time'), d = +a.get('duration'); if (d && t / d >= 0.9) { i.viewCount = (i.viewCount ?? 0) + 1; delete i.viewOffset; } else i.viewOffset = t; i.lastViewedAt = +(a.get('updated') ?? Math.floor(Date.now() / 1000)); delete i.hiddenFrom; }
       if (a.get('state') === 'stopped') sessions.delete(a.get('X-Plex-Session-Identifier'));
       return end(200, { MediaContainer: { size: 0, ...S.ended ? { terminationCode: 2006, terminationText: S.ended } : {} } });
     }
-    if (q.method === 'PUT' && (p === '/:/scrobble' || p === '/:/unscrobble')) {
+    if (writes('PUT') && (p === '/:/scrobble' || p === '/:/unscrobble')) {
       const i = find(a.get('key')); if (!i || a.get('identifier') !== 'com.plexapp.plugins.library') return end(400);
       for (const x of [i, ...L.episodes.filter(e => [e.parentRatingKey, e.grandparentRatingKey].includes(i.ratingKey))]) { x.viewCount = p === '/:/scrobble' ? (x.viewCount ?? 0) + 1 : 0; delete x.viewOffset; if (x.viewCount) x.lastViewedAt = Math.floor(Date.now() / 1000); }
       return end(200);
     }
     if (q.method === 'PUT' && p === '/actions/removeFromContinueWatching') { const i = find(a.get('ratingKey')); if (i) i.hiddenFrom = true; return end(i ? 200 : 404); }
-    odd.push(`${q.method} ${p}`); end(404);
+    if (!S.old) odd.push(`${q.method} ${p}`);
+    end(404);
   });
   return { server, log, odd, sessions, find };
 }

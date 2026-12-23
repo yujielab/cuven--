@@ -129,7 +129,7 @@ extension PlexBridge {
         if let t = Self.long(a.body["PositionTicks"]).map({ $0 / 10_000 }), t >= 1000 { q.append(("time", String(before + t))) }
         if let length { q.append(("duration", String(length))) }
         if let sid { q.append(("X-Plex-Session-Identifier", sid)) }
-        let d = try await tell("POST", "/:/timeline", q, a)
+        let d = try await say("POST", "/:/timeline", q, a)
         if event == "Stopped", let sid { sync { plays[sid] = nil } }
         if event != "Stopped", let b: PlexBox = try? EmbyClient.decode(d), b.isEnded { throw ExternalError.ended(b.ended ?? "") }
     }
@@ -147,7 +147,7 @@ extension PlexBridge {
         var q = [("ratingKey", item), ("key", "/library/metadata/\(item)"), ("state", "stopped"), ("time", String(t)), ("offline", "1")]
         if let length { q.append(("duration", String(length))) }
         if let at = date.flatMap({ ISO8601DateFormatter().date(from: $0) }) { q.append(("updated", String(Int(at.timeIntervalSince1970)))) }
-        try await tell("POST", "/:/timeline", q, a)
+        try await say("POST", "/:/timeline", q, a)
     }
 
     /// 一批。正文是个数组，answer 只认字典：这里自己读

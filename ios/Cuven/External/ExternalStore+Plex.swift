@@ -27,6 +27,8 @@ extension ExternalStore {
         let uid = user, lines = same ? Array(s.routes[..<now]) : s.routes
         let job = Task { () -> ExternalServer in
             let l = await PlexServer.reach(lines, machine: machine, patience: 4, grace: 0.6)
+            // 一条都不通：不等手上那条超时，马上去要新的地址
+            if l == nil, !same, uid == self.user, self.server(s.id)?.base == s.base { return await self.replex(s) ?? self.server(s.id) ?? s }
             guard let l, l.base != s.base, !Task.isCancelled, uid == self.user, self.server(s.id)?.base == s.base else { return self.server(s.id) ?? s }
             self.adopt(s.id, l)
             Perf.log("external plex switched address")
@@ -45,12 +47,14 @@ extension ExternalStore {
         let uid = user, account = secret(s.id).password, device = Self.device, renews = Date().timeIntervalSince(Self.renewed[s.id] ?? .distantPast) > 300
         let job = Task { () -> ExternalServer? in
             @MainActor func still() -> Bool { !Task.isCancelled && uid == self.user && self.server(s.id)?.base == s.base }
+            async let busy = PlexServer.isBusy(s.base)
             if let l = await PlexServer.reach(s.routes.filter { $0.base != s.base }, machine: machine) {
                 guard still() else { return nil }
                 self.adopt(s.id, l)
                 return self.server(s.id)
             }
-            guard renews, let account, !account.isEmpty, still() else { return nil }
+            // 有回应，只是正在启动、太忙：地址没变
+            guard renews, await !busy, let account, !account.isEmpty, still() else { return nil }
             Self.renewed[s.id] = Date()
             let plex = PlexAccount(device: device)
             defer { plex.close() }

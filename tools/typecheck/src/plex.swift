@@ -68,6 +68,7 @@ import FoundationNetworking
         let poster = await picture(c.movies.first?.images?.poster), back = await picture(c.movies.first?.images?.backdrop)
         T.ok(poster.0.hasPrefix("/library/metadata/1130/thumb/") && poster.0.hasSuffix(" 780x1170 jpg 1"), "海报：请服务器缩好", poster.0)
         T.ok(back.0.hasSuffix(" 1280x720 jpg 1"), "背景", back.0)
+        T.ok(await picture(a + "/Items/1001/Images/Primary?maxWidth=780&quality=90").0.hasPrefix("/library/metadata/1001/thumb/"), "只记着有海报的那几条")
         T.ok(!poster.1.contains("token") && poster.1 == c.movies.first?.images?.poster, "回来的地址里没有令牌", poster.1)
         await set("nophoto=1")
         T.ok(await picture(c.movies.last?.images?.poster).0.hasPrefix("raw /library/metadata/"), "它缩不了：取原图")
@@ -252,9 +253,10 @@ import FoundationNetworking
         store.mark(path, watched: true)
         try? await Task.sleep(nanoseconds: 900_000_000)
         T.ok(await set("").contains { $0.hasPrefix("PUT /:/scrobble?identifier=com.plexapp.plugins.library&key=1001") }, "标为已看")
+        await set("old=1")
         store.mark(path, watched: false)
         try? await Task.sleep(nanoseconds: 900_000_000)
-        T.ok(await set("").contains { $0.hasPrefix("PUT /:/unscrobble?") }, "标为未看")
+        T.ok(await set("old=").contains { $0.hasPrefix("GET /:/unscrobble?") }, "标为未看；老的服务器只认 GET")
         // 没网时看的：补上；写明是补的、什么时候看的
         store.owe(path, item: "1001", position: 33, length: 60, began: Date(timeIntervalSinceNow: -40))
         await store.pullState(s)
@@ -286,6 +288,14 @@ import FoundationNetworking
         T.ok(await picture(c.movies.first?.images?.poster).0.hasPrefix("/library/"), "取图的也换了")
         same(await code { try await store.open(path, name: "x.mkv") }, "-", "照样放")
 
+        // ── 正在启动 ──
+        await set("starting=1&x=")
+        let began = Date()
+        same(await code { try await store.libraries(id) }, "http 503", "正在启动：不当成要重新登录")
+        T.ok(Date().timeIntervalSince(began) < 15 && !store.needsHand(id), "没有等太久", Date().timeIntervalSince(began))
+        await set("starting=")
+        store.rerouted[id] = nil
+
         // ── 换了地址 ──
         await set("moved=1&closeA=1&x=")
         same(await code { try await store.libraries(id) }, "-", "原来的地址不通：问账户要现在的")
@@ -297,8 +307,12 @@ import FoundationNetworking
         same(await code { try await store.libraries(id) }, "sign-in denied", "再来")
         same(await set("").filter { $0.hasPrefix("tv ") }.count, 1, "不反复去问")
 
-        // ── 移除 ──
+        // ── 移除：正问着的停下 ──
+        await set("unshared=&token=server-token-9")
+        let old = store.client(store.server(id)!), asking = Task { for _ in 0..<200 { _ = try await old.titles((1001...1100).map(String.init)) } }
+        try? await Task.sleep(nanoseconds: 60_000_000)
         store.remove(id)
+        T.ok(await code { try await asking.value } != "-", "正问着就移除了")
         try? await Task.sleep(nanoseconds: 500_000_000)
         T.ok(await set("").contains("tv DELETE /api/v2/users/signout"), "最后一台移除了：账户的令牌作废")
         T.ok(store.servers.isEmpty && ExternalVault.load("u1", id) == nil, "本机也不留")

@@ -66,6 +66,10 @@ struct PlexSignInSheet: View {
         }
     }
 
+    private var stepAnimation: Animation {
+        reduceMotion ? .easeInOut(duration: 0.2) : .timingCurve(0.16, 1, 0.3, 1, duration: 0.45)
+    }
+
     // MARK: 第一步：去 Plex 登录
 
     private var start: some View {
@@ -115,7 +119,7 @@ struct PlexSignInSheet: View {
                     return Haptics.error()
                 }
                 servers = all
-                withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : .timingCurve(0.16, 1, 0.3, 1, duration: 0.45)) { step = .pick }
+                withAnimation(stepAnimation) { step = .pick }
                 await test(all)
             } catch {
                 let e = ExternalStore.plain(error)
@@ -135,7 +139,8 @@ struct PlexSignInSheet: View {
         defer { web.close() }
         do {
             return try await withTaskCancellationHandler { try await waiting.value } onCancel: { waiting.cancel() }
-        } catch ExternalError.cancelled {
+        } catch {
+            guard ExternalStore.plain(error) == .cancelled else { throw error }
             guard !Task.isCancelled else { return nil }
             return try await plex.claimed(pin)
         }

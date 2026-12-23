@@ -36,19 +36,6 @@ final class PlexBridge: @unchecked Sendable {
 
     func sync<T>(_ f: () -> T) -> T { lock.lock(); defer { lock.unlock() }; return f() }
 
-    // MARK: 请求头
-
-    /// 照实说自己是谁：产品名、版本、系统都是真的
-    static func headers(_ d: ExternalDevice, token: String?) -> [String: String] {
-        let v = ProcessInfo.processInfo.operatingSystemVersion
-        // 头里只放得下 ASCII。没有权限看设备名的 App 拿到的本来就是「iPhone」「iPad」
-        let name = !d.name.isEmpty && d.name.unicodeScalars.allSatisfy { $0.isASCII && $0.value > 31 } ? d.name : "iPhone"
-        var h = ["X-Plex-Client-Identifier": d.id, "X-Plex-Product": "Cuven Max", "X-Plex-Version": d.version, "X-Plex-Platform": "iOS",
-                 "X-Plex-Platform-Version": "\(v.majorVersion).\(v.minorVersion)", "X-Plex-Device": name, "X-Plex-Device-Name": name, "X-Plex-Device-Vendor": "Apple"]
-        if let token, !token.isEmpty { h["X-Plex-Token"] = token }
-        return h
-    }
-
     // MARK: 一次问答
 
     /// 服务器没给要的：状态码原样交回去，EmbyClient 照它认是哪种错
@@ -113,7 +100,7 @@ final class PlexBridge: @unchecked Sendable {
             return NSNull()
         case (_, 2, "PlayedItems", _):
             sync { watching = nil }
-            try await tell("PUT", method == "DELETE" ? "/:/unscrobble" : "/:/scrobble", [("identifier", "com.plexapp.plugins.library"), ("key", PlexShape.split(t[1]).item)], a)
+            try await say("PUT", method == "DELETE" ? "/:/unscrobble" : "/:/scrobble", [("identifier", "com.plexapp.plugins.library"), ("key", PlexShape.split(t[1]).item)], a)
             return NSNull()
         case (_, 3, "Shows", "Seasons"): return try await seasons(t[1], a)
         case (_, 3, "Shows", "Episodes"): return try await episodes(t[1], a)
@@ -151,7 +138,7 @@ final class PlexBridge: @unchecked Sendable {
         guard var c = a.r.url.flatMap({ URLComponents(url: $0, resolvingAgainstBaseURL: true) }) else { return nil }
         (c.query, c.fragment, c.percentEncodedPath) = (nil, nil, "")
         guard let u = URL(string: (c.string ?? "") + folder + path + (query.isEmpty ? "" : "?" + query)) else { return nil }
-        var r = URLRequest(url: u, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: a.r.timeoutInterval)
+        var r = URLRequest(url: u, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: a.r.timeoutInterval == 60 ? 25 : a.r.timeoutInterval)          // 60 是没写过的（取图）
         r.httpMethod = method
         for (k, v) in own { r.setValue(v, forHTTPHeaderField: k) }
         for (k, v) in a.r.allHTTPHeaderFields ?? [:] where k.lowercased().hasPrefix("x-plex-") { r.setValue(v, forHTTPHeaderField: k) }
@@ -170,6 +157,12 @@ final class PlexBridge: @unchecked Sendable {
         let (d, res) = try await ask(method, path, q, a)
         guard (200..<300).contains(res.statusCode) else { throw Odd(reply: (d, res)) }
         return d
+    }
+
+    /// 改东西的那几句。说明里写的是 PUT、POST，老的服务器只认 GET
+    @discardableResult
+    func say(_ method: String, _ path: String, _ q: [(String, String)], _ a: Ask) async throws -> Data {
+        do { return try await tell(method, path, q, a) } catch let o as Odd where [404, 405, 501].contains(o.reply.1.statusCode) { return try await tell("GET", path, q, a) }
     }
 
     /// 没有就是空的：404 不算错
@@ -280,7 +273,8 @@ final class PlexBridge: @unchecked Sendable {
         for (n, t) in types.enumerated() {
             guard let q = try await query(t, room, a) else { continue }
             let last = n == types.count - 1, b = try await list(t, room, q, a, at: from, size: size - out.count, counted: !last)
-            out += shape(b.items, but: room == nil && q.contains { $0.0 == "sort" && $0.1.contains("addedAt") } ? Set(rooms.filter(\.isHidden).map(\.key)) : [])
+            let l = a.q["filters"] == "IsPlayed" ? b.items.filter { ($0.views ?? 0) > 0 } : b.items
+            out += shape(l, but: room == nil && q.contains { $0.0 == "sort" && $0.1.contains("addedAt") } ? Set(rooms.filter(\.isHidden).map(\.key)) : [])
             from = max(0, from - (b.total ?? from + b.count))
             if out.count >= size { break }
         }
@@ -346,12 +340,12 @@ final class PlexBridge: @unchecked Sendable {
         if let room { q.append(("sectionId", room)) }
         var seen = Set<String>()
         var l = (try await some("/hubs/search", q, a)?.hubs ?? []).flatMap(\.items)
-            .filter { ["movie", "show"].contains($0.type) && !$0.id.isEmpty && (room == nil || $0.section == room) && seen.insert($0.id).inserted }.prefix(size).map { $0 }
+            .filter { ["movie", "show"].contains($0.type) && !$0.id.isEmpty && (room == nil || $0.section == nil || $0.section == room) && seen.insert($0.id).inserted }.prefix(size).map { $0 }
         // 搜来的多半不带外部编号，认不出和片库里的是同一部：一次补齐
-        let bare = l.filter { $0.number(["tmdb", "themoviedb"]) == nil }.map(\.id)
+        let bare = l.filter { $0.number(["tmdb", "themoviedb"]) == nil || $0.section == nil }.map(\.id)
         if !bare.isEmpty {
             let more = Dictionary(try await metadata(bare, full: false, a).map { ($0.id, $0) }) { x, _ in x }
-            l = l.map { more[$0.id] ?? $0 }
+            l = l.map { more[$0.id] ?? $0 }.filter { room == nil || $0.section == room }
         }
         return Self.page(shape(l).filter { wanted.contains($0?["Type"] as? String ?? "") })
     }
@@ -365,7 +359,7 @@ final class PlexBridge: @unchecked Sendable {
 
     /// 给了季的编号的取那一季；给第几季的、什么都没给的，从整部剧的每一集里挑
     private func episodes(_ show: String, _ a: Ask) async throws -> Any? {
-        let season = a.q["seasonid"], l = try await whole("/library/metadata/\(EmbyClient.escape(season ?? show))/\(season == nil ? "allLeaves" : "children")", [("includeGuids", "0")], a)
+        let season = a.q["seasonid"], l = try await whole("/library/metadata/\(EmbyClient.escape(season ?? show))/\(season == nil ? "allLeaves" : "children")", [], a)
         let n = a.q["season"].flatMap { Int($0) }
         return Self.page(l.filter { $0.type == "episode" && (n == nil || $0.parentIndex == n) }.map { PlexShape.item($0, full: true) })
     }
@@ -395,7 +389,11 @@ final class PlexBridge: @unchecked Sendable {
             sync { watching = (Date(), got) }
         }
         var seen = Set<String>()
-        return Self.page(l.filter { ["movie", "episode"].contains($0.type) && (room == nil || $0.section == room) && seen.insert($0.id).inserted }.map { PlexShape.item($0, full: false, clips: clips()) })
+        let clips = clips()
+        // 自己拍的不进「继续观看」
+        return Self.page(l.filter { i in
+            ["Movie", "Episode"].contains(PlexShape.type(i, clips: clips) ?? "") && (room == nil || i.section == nil || i.section == room) && seen.insert(i.id).inserted
+        }.map { PlexShape.item($0, full: false, clips: clips) })
     }
 
     // MARK: 详情页上另外问的
@@ -434,7 +432,9 @@ final class PlexBridge: @unchecked Sendable {
 
     /// 「/Items/编号/Images/Primary?tag=…」：tag 里就是 Plex 的那个地址。照要的宽度请它缩好；它缩不了的取原图
     private func picture(_ t: [String], _ a: Ask) async throws -> Reply? {
-        guard t.count >= 4, t[0] == "Items", t[2] == "Images", var from = a.q["tag"], let u = a.r.url else { return nil }
+        guard t.count >= 4, t[0] == "Items", t[2] == "Images", let u = a.r.url else { return nil }
+        // 存在本机的老几页（ExternalPoolList）只记着有没有海报
+        var from = a.q["tag"] ?? "/library/metadata/\(t[1])/thumb/1"
         // 横的画面（一集的剧照）带着记号
         let wide = from.hasSuffix(PlexShape.wide)
         if wide { from.removeLast(PlexShape.wide.count) }

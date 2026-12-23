@@ -923,7 +923,7 @@ final class ExternalStore {
             // Plex 的图要带令牌才给：换了令牌的重开一个
             let token = s.kind == .plex ? secret(s.id).token : nil, key = "\(l.base) \(l.trusted ?? "") \(token.map(ExternalPath.hash) ?? "")"
             let h = now[key] ?? pictures[key] ?? ExternalHTTP(base: l.base, login: nil, trusted: l.trusted)
-            if s.kind == .plex, h.plex == nil { h.plex = PlexBridge(base: l.base, machine: s.serverId, user: s.userId, own: PlexBridge.headers(Self.device, token: token)) }
+            if s.kind == .plex, h.plex == nil { h.plex = PlexBridge(base: l.base, machine: s.serverId, user: s.userId, own: PlexIdentity.headers(Self.device, token: token)) }
             now[key] = h
             list.append((l.base, h))
         }

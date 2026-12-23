@@ -69,20 +69,7 @@ struct ExternalLinesView: View {
                 }
                 .listRowBackground(Color.white.opacity(0.07))
             }
-            if s?.kind != .plex { Section {
-                Button { typed = ""; typing = true } label: {
-                    HStack {
-                        Label(L("添加线路"), systemImage: "plus")
-                        Spacer(minLength: 8)
-                        if work != nil, wish?.name == nil { ProgressView().controlSize(.small) }
-                    }
-                    .contentShape(Rectangle())
-                }
-                .accessibilityIdentifier("server-line-add")
-            } footer: {
-                if !status.text.isEmpty { ProfileStatusLine(status: status) }
-            }
-            .listRowBackground(Color.white.opacity(0.07)) }
+            if s?.kind != .plex { adding }
         }
         .foregroundStyle(.white)
         .scrollContentBackground(.hidden)
@@ -112,6 +99,23 @@ struct ExternalLinesView: View {
             case .plain: Text(L("你的登录信息会以明文发送，经过的网络都可能看到它。"))
             }
         }
+    }
+
+    private var adding: some View {
+        Section {
+            Button { typed = ""; typing = true } label: {
+                HStack {
+                    Label(L("添加线路"), systemImage: "plus")
+                    Spacer(minLength: 8)
+                    if work != nil, wish?.name == nil { ProgressView().controlSize(.small) }
+                }
+                .contentShape(Rectangle())
+            }
+            .accessibilityIdentifier("server-line-add")
+        } footer: {
+            if !status.text.isEmpty { ProfileStatusLine(status: status) }
+        }
+        .listRowBackground(Color.white.opacity(0.07))
     }
 
     private var asks: String {
