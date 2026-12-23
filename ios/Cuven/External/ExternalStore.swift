@@ -817,9 +817,11 @@ final class ExternalStore {
         return Opened(http: http(now), file: f, stream: stream, client: client(now))
     }
 
-    /// 服务器知道这份文件是什么、多大。.strm 没放过的不知道
+    /// 服务器知道这份文件是什么、多大。.strm 没放过的不知道；这里看到一半的，服务器放的时候探过了
     func isProbed(_ path: String) -> Bool {
-        guard let (id, key) = ExternalPath.split(path), let f = listed(id, key) else { return false }
+        guard let (id, key) = ExternalPath.split(path) else { return false }
+        if model?.playback.entries[path] != nil { return true }
+        guard let f = listed(id, key) else { return false }
         return f.container != "strm" && (f.size ?? 0) > 0
     }
 

@@ -438,8 +438,8 @@ struct MovieDetailView: View {
 }
 
 /// 在详情页上停了一秒：「播放」要放的那一份先备好，点下去直接开播（PlayerCoordinator.ready）。
-/// 换了版本、换了季就换一份；一翻而过的不做
-private struct ReadyToPlay: ViewModifier {
+/// 换了版本、换了季就换一份；一翻而过的不做。主页「继续观看」的头一张卡也用
+struct ReadyToPlay: ViewModifier {
     let path: String?
     let name: String?
 
