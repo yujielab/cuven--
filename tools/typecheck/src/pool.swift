@@ -93,6 +93,8 @@ import Observation
             var r = URLRequest(url: URL(string: env["CLOUD"]! + path)!, timeoutInterval: 20)
             (r.httpMethod, r.httpBody) = (method, body)
             r.setValue(user, forHTTPHeaderField: "x-user")
+            // Linux 的 URLSession：已经取消了的再去发会崩
+            guard !Task.isCancelled else { return (0, Data()) }
             guard let (d, res) = try? await URLSession.shared.data(for: r) else { return (0, Data()) }
             return ((res as? HTTPURLResponse)?.statusCode ?? 0, d)
         }
@@ -134,6 +136,14 @@ import Observation
         await rest(1)
         same(await set().cloud, [], "没同意过：一个请求都没发给云端")
         same(pages.row(id, root(roots, "电影"))?.count, 20, "这台设备上照样存着")
+
+        // ── 只在以前那一版说明上同意过：别的照旧，影片列表的事一句都不说 ──
+        _ = ExternalCloud.shared.merge(try! CloudData.encoder.encode(ExternalDoc(consent: CloudClock.now)))
+        T.ok(await until(10) { ExternalCloud.shared.holds(id) }, "服务器照样交给保管处")
+        f = feed(id, root(roots, "剧集")); await f.more()
+        await ExternalCloud.shared.flush(); await rest(1)
+        same([ExternalCloud.shared.agreed, ExternalCloud.shared.pools, await pool.has(await found("EMBY2")), await pool.pull(await login("EMBY2")) != nil], [true, false, false, false], "同意着，没有快速添加")
+        same(await set().cloud.filter { $0.contains("/v1/pool") }, [], "影片列表：一个请求都没有")
 
         // ── 同意了：翻到过的交上去，没翻到过的各取一页；自己拍的、收藏、合集、看过没有都不交 ──
         await ExternalCloud.shared.agree()

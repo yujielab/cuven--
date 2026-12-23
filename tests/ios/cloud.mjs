@@ -279,45 +279,49 @@ export default ({ code, cut, ok, swift }) => {
     x.sign("u7"); await settle(); ok(ExternalCloud.shared.agreed, "另一台跟着是同意的"); share.withdrawals = 0
     w.use(); await ExternalCloud.shared.withdraw(); await settle(); same(share.withdrawals, 1, "关掉云端：分享跟着停"); await x.pull(); same(share.withdrawals, 2, "别的设备知道了：也停"); same(await ExternalCloud.shared.confirmed(), false, "关掉以后：不能交")
 
-    // ── 同意的是以前那一版说明：不算数，再问一次 ──
+    // ── 同意的是以前那一版说明：那时说好的照旧，只有影片列表那一样要在新的一版上点过头 ──
     /// 装着老版本时同意过的：这台记着，账户里、保管处也记着
     func before(_ p: Phone, _ u: String, at: Int64, _ servers: [ExternalServer]) {
         p.use(); var st = ExternalCloud.State(); (st.consent, st.asked, st.told) = (at, true, true)
         p.defaults.set(try! JSONEncoder().encode(st), forKey: "cuven.external.cloud." + u); p.store.servers = servers
-        var d = ExternalDoc(consent: at); d.entries = [CloudExternalEntry(film("ext:aaaaaaaa/e1", series: "ext:aaaaaaaa/tv/7/1"))]
-        Net.data[u] = ["external": (String(decoding: try! JSONEncoder().encode(d), as: UTF8.self), "v-old")]
+        Net.data[u] = ["external": (String(decoding: try! JSONEncoder().encode(ExternalDoc(consent: at)), as: UTF8.self), "v-old")]
         Net.vault[u] = Net.Vault(consent: at, terms: 1)
         for s in servers { ExternalVault.save(pass, u, s.id); Net.vault[u]!.servers[s.id] = ["kind": s.kind.rawValue, "name": s.name, "base": s.base, "username": "alice", "password": "hunter2", "updated": CloudClock.ms(s.added)] }
         p.keys["external-cloud-" + u] = try! JSONEncoder().encode(Dictionary(uniqueKeysWithValues: servers.map { ($0.id, ExternalCloud.Mark(content: CloudServer($0, pass).mark, at: CloudClock.ms($0.added), sent: true)) }))
     }
-    let past = CloudClock.now - 1_000_000, y = Phone("y"); before(y, "u8", at: past, [emby, dav]); let kept8 = Net.text("external", "u8")
+    /// 保管处那几台各是什么时候交的
+    func handedAt(_ u: String) -> [String: Int64] { (Net.vault[u]?.servers ?? [:]).mapValues { ($0["updated"] as! NSNumber).int64Value } }
+    let past = CloudClock.now - 1_000_000, y = Phone("y"), z = Phone("z"), pool = ExternalPool.shared; before(y, "u8", at: past, [emby, dav]); before(z, "u8", at: past, [emby, dav]); let first = handedAt("u8")
     Net.log = []; Prompt.asked = 0; Prompt.answer = false; y.sign("u8"); await settle()
-    ok(!ExternalCloud.shared.agreed && !ExternalCloud.shared.state.asked && !ExternalCloud.shared.state.declined, "以前那一版：当没同意过、没问过")
-    y.model.playback.set(film("ext:aaaaaaaa/e1", 4000, at: 9, series: "ext:aaaaaaaa/tv/7/1")); ExternalCloud.shared.filmsChanged(); ExternalCloud.shared.note(.open, emby.id, since: Date()); ExternalStore.shared.save(); await y.pull()
-    ok(!Net.log.contains { $0.path.hasPrefix("/v1/servers") } && !Net.log.contains { $0.method == "PUT" && $0.path.hasSuffix("external") }, "点头以前什么都不交")
-    ok(Net.text("external", "u8") == kept8 && Net.vault["u8"]!.servers.count == 2, "账户里、保管处原来的不动：老版本的 App 还在用")
-    await ExternalCloud.shared.offer(); same(Prompt.asked, 1, "打开那一页：再问一次"); await y.pull(); await ExternalCloud.shared.offer(); y.reopen("u8"); await settle(); await ExternalCloud.shared.offer()
-    same(Prompt.asked, 1, "说了「暂不」：不再自己弹"); ok(!ExternalCloud.shared.agreed && Net.vault["u8"]!.servers.count == 2, "没有交，也没有替 TA 删")
-    // 等着点头的这会儿移除了一台，后来点了同意：也告诉云端
-    ExternalStore.shared.remove(dav.id); await settle(); Prompt.answer = true; await ExternalCloud.shared.turnOn(); await settle()
-    ok(ExternalCloud.shared.agreed && Net.vault["u8"]!.terms == 2 && Net.doc("external", "u8")?.terms == 2, "点了同意：是第 2 版")
-    same(Net.vault["u8"]!.servers.keys.sorted(), [emby.id], "这中间移除的那台，云端也删了"); same(ExternalStore.shared.servers.map(\\.id), [emby.id], "没有又加回来")
-    same(Net.doc("external", "u8")?.entries.first?.position, 4000, "看到哪儿接着同步")
-    // 新设备：账户里写着第 2 版的不再问；老版本的 App 重写过那一份、丢了是哪一版：同意过的这台不受影响，补回去
-    let z = Phone("z"); z.sign("u8"); await settle(); ok(ExternalCloud.shared.agreed, "别的设备跟着是同意的"); same(Prompt.asked, 2, "不再问"); same(ExternalPool.shared.filled.last, emby.id, "恢复的那台：影片列表也拿一份")
-    var olds = Net.doc("external", "u8")!; olds.terms = nil; Net.data["u8"]!["external"] = (String(decoding: try! JSONEncoder().encode(olds), as: UTF8.self), "v-o1")
-    await z.pull(); ok(ExternalCloud.shared.agreed, "老版本写过：还是同意的"); same(Net.doc("external", "u8")?.terms, 2, "补回去了"); z.reopen("u8"); await settle(); ok(ExternalCloud.shared.agreed, "重开也是")
-    // 老版本上关掉、又打开：那次同意的是以前那一版，这台再问
-    let stops = ExternalPool.shared.stops, off = CloudClock.now + 5
+    ok(ExternalCloud.shared.agreed && !ExternalCloud.shared.pools, "以前那一版：还是同意着的，影片列表那一样没有"); same(Prompt.asked, 0, "更新了 App 不马上弹")
+    y.model.playback.set(film("ext:bbbbbbbb/x1", 4000)); ExternalCloud.shared.filmsChanged(); ExternalCloud.shared.note(.open, emby.id, since: Date()); CloudSync.shared.push(.external); await CloudSync.shared.appBackground(); await settle()
+    ok(Net.doc("external", "u8")?.entries.map(\\.path) == ["ext:bbbbbbbb/x1"] && Net.log.contains { $0.path == "/v1/servers/events" }, "看到哪儿、遥测照旧交，没有断"); ok(Net.doc("external", "u8")?.terms == nil && Net.vault["u8"]?.terms == 1, "没有替 TA 写成新的一版")
+    same(await ExternalCloud.shared.consent(), true, "一起看、分享用到时不用再问"); same(await ExternalCloud.shared.confirmed(again: true), true, "再说一次也还是第 1 版"); same([Prompt.asked, Net.vault["u8"]!.terms ?? 0], [0, 1], "没弹")
+    // 「暂不」、往下滑收掉：什么都不停、不删，也不再自己弹
+    await ExternalCloud.shared.offer(); same(Prompt.asked, 1, "打开那一页：问一次新的一版")
+    await ExternalCloud.shared.offer(); await y.pull(); await ExternalCloud.shared.offer(); y.reopen("u8"); await settle(); await ExternalCloud.shared.offer(); same(Prompt.asked, 1, "说了「暂不」：不再自己弹")
+    ok(ExternalCloud.shared.agreed && !ExternalCloud.shared.pools && Net.vault["u8"]!.consent != nil && handedAt("u8") == first && share.withdrawals == 2, "开关还开着，云端的、分享都没动")
+    // 要用快速添加：再给看一次，点了就升到新的一版
+    await ExternalCloud.shared.turnOn(); same(Prompt.asked, 2, "自己点开的：再给看"); ok(!ExternalCloud.shared.pools && ExternalCloud.shared.agreed, "还是「暂不」"); let starts = pool.starts
+    Prompt.answer = true; await ExternalCloud.shared.turnOn(); ok(ExternalCloud.shared.pools, "点了「同意」：马上就有"); await settle()
+    same([Net.vault["u8"]!.terms ?? 0, Net.doc("external", "u8")?.terms ?? 0, pool.starts - starts], [2, 2, 1], "告诉了保管处，写进了账户，影片列表那一份跟着开")
+    ok(Net.doc("external", "u8")?.consent == past && handedAt("u8") == first, "还是那一次同意：服务器不用重交"); await ExternalCloud.shared.turnOn(); same(Prompt.asked, 3, "同意过了不再问")
+    // 别的设备：跟着账户里的
+    z.sign("u8"); await settle(); ok(ExternalCloud.shared.pools && Prompt.asked == 3, "别的设备跟着，不再问"); let x8 = Phone("x8"); x8.sign("u8"); await settle(); ok(ExternalCloud.shared.pools, "新设备也是"); same(pool.filled.last, emby.id, "恢复的那台：影片列表也拿一份")
+    // 老版本的 App 重写账户里那一份，丢了是哪一版：同意过的这台不受影响，补回去
+    z.use(); var olds = Net.doc("external", "u8")!; olds.terms = nil; Net.data["u8"]!["external"] = (String(decoding: try! JSONEncoder().encode(olds), as: UTF8.self), "v-o1")
+    await z.pull(); ok(ExternalCloud.shared.pools, "老版本写过：还是新的一版"); same(Net.doc("external", "u8")?.terms, 2, "补回去了"); z.reopen("u8"); await settle(); ok(ExternalCloud.shared.pools, "重开也是")
+    // 老版本上关掉、又打开：那次同意的是以前那一版
+    let stops = pool.stops, off = CloudClock.now + 5
     Net.vault["u8"] = Net.Vault(consent: off + 10, terms: 1); Net.data["u8"]!["external"] = (String(decoding: try! JSONEncoder().encode(ExternalDoc(consent: off + 10, withdrawn: off)), as: UTF8.self), "v-o2")
-    await z.pull(); ok(!ExternalCloud.shared.agreed && !ExternalCloud.shared.state.declined && ExternalPool.shared.stops > stops, "关掉过又在老版本上打开的：不算，停下来")
-    Prompt.asked = 0; await ExternalCloud.shared.offer(); await settle(); same(Prompt.asked, 1, "再问一次"); ok(ExternalCloud.shared.agreed && Net.doc("external", "u8")!.consent! > off && Net.vault["u8"]!.terms == 2, "点了就是")
-    // 只有以前那一版的，也关得掉
+    await z.pull(); ok(ExternalCloud.shared.agreed && !ExternalCloud.shared.pools && pool.stops > stops, "关掉过又在老版本上打开的：影片列表停下来，别的照旧")
+    await ExternalCloud.shared.offer(); await settle(); ok(Prompt.asked == 4 && ExternalCloud.shared.pools && Net.vault["u8"]!.terms == 2, "再问一次，点了就是")
+    // 关掉：以前那一版的也全部删掉
     let q = Phone("q"); before(q, "u9", at: past, [emby]); q.sign("u9"); await settle(); await ExternalCloud.shared.withdraw(); await settle()
-    ok(Net.vault["u9"]!.servers.isEmpty && Net.vault["u9"]!.consent == nil && Net.doc("external", "u9")!.withdrawn != nil, "没点头也删得掉以前交的")
-    // 房间服务还没换新的：照它认得的说，别的照常能用
-    let r8 = Phone("r"); Net.old = true; r8.sign("u10"); await settle(); ExternalStore.shared.add(emby, secret: pass); await ExternalCloud.shared.turnOn(); await settle()
-    ok(Net.vault["u10"]?.terms == 1 && Net.vault["u10"]?.servers.count == 1 && ExternalCloud.shared.holds(emby.id), "后台是老的：服务器照样交得上去"); Net.old = false
+    ok(!ExternalCloud.shared.agreed && Net.vault["u9"]!.servers.isEmpty && Net.vault["u9"]!.consent == nil && Net.doc("external", "u9")!.withdrawn != nil, "以前那一版上同意的，关得掉、删得干净")
+    // 没同意过的只问一次，点了就是新的一版；房间服务还没换新的：照它认得的说，别的照常能用
+    let r8 = Phone("r"); Net.old = true; r8.sign("u10"); await settle(); ExternalStore.shared.add(emby, secret: pass); Prompt.asked = 0; await ExternalCloud.shared.offer(); await settle(); await ExternalCloud.shared.offer(); same(Prompt.asked, 1, "只问一次")
+    ok(ExternalCloud.shared.pools && Net.vault["u10"]?.terms == 1 && Net.vault["u10"]?.servers.count == 1 && ExternalCloud.shared.holds(emby.id), "后台是老的：服务器照样交得上去"); Net.old = false
     same(await ExternalCloud.shared.confirmed(again: true), true, "换了新的，再说一次"); same(Net.vault["u10"]?.terms, 2, "这回是第 2 版")
   `, `
 struct WatchEntry: Equatable { var path: String, name: String, title: String, subtitle: String? = nil, artwork: String? = nil, position: Double, duration: Double, updated: Date, seriesPath: String? = nil, episode: Int? = nil, queued: Bool? = nil, hidden: Bool? = nil

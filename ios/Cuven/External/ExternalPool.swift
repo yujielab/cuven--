@@ -8,7 +8,7 @@ import Observation
 ///   （用户 2026-12-23「不要扫库」）；只有云端没有、这个人也没翻到过的那些库，各取头一页，一台一星期最多一回；
 /// · 拉：添加服务器时、换了设备恢复服务器时。拉来的放进 ExternalPages，页面一点进去就有。
 /// 地址、账户、文件、看过没有都不交；家庭视频、音乐视频、合集、收藏不交；WebDAV 和朋友分享来的不沾边。
-/// 没同意过的什么都不做；后台没上线、连不上、验不过：一声不响，照旧从服务器读
+/// 没在第 2 版说明上同意过的（ExternalCloud.pools）什么都不做；后台没上线、连不上、验不过：一声不响，照旧从服务器读
 @MainActor
 @Observable
 final class ExternalPool {
@@ -105,10 +105,10 @@ final class ExternalPool {
     /// 没同意、换了人的当没连上。云端说没记着同意（刚清空过，记着的是以前那一版）：再告诉它一次
     private func ask(_ method: String, _ path: String, _ body: [String: Any]? = nil) async -> (code: Int, data: Data, why: String?) {
         let mine = epoch
-        guard cloud.agreed, let uid = cloud.user, await cloud.confirmed() else { return (0, Data(), nil) }
+        guard cloud.pools, let uid = cloud.user, await cloud.confirmed() else { return (0, Data(), nil) }
         let raw = body.flatMap { try? JSONSerialization.data(withJSONObject: $0) }
         for again in [false, true] {
-            guard mine == epoch, cloud.agreed, cloud.user == uid else { break }
+            guard mine == epoch, cloud.pools, cloud.user == uid else { break }
             let (code, d) = await cloud.send(uid, method, path, raw), why = (try? JSONDecoder().decode(Trouble.self, from: d))?.error
             if code == 403, why == "consent_required", !again, mine == epoch, await cloud.confirmed(again: true) { continue }
             return mine == epoch ? (code, d, why) : (0, Data(), nil)
@@ -118,7 +118,7 @@ final class ExternalPool {
 
     /// 云端有没有这台服务器的影片列表。说不准的都是没有
     func has(_ found: ExternalConnect.Found) async -> Bool {
-        guard cloud.agreed, found.kind.isMediaServer, accepts(found.base, found.trusted), let id = found.serverId, !id.isEmpty else { return false }
+        guard cloud.pools, found.kind.isMediaServer, accepts(found.base, found.trusted), let id = found.serverId, !id.isEmpty else { return false }
         struct Answer: Decodable { var found: Bool }
         let job = Task<Bool, Error> {
             let r = await ask("POST", "/v1/pool/find", ["server": ["kind": found.kind.rawValue, "base": found.base, "serverId": id]])
@@ -146,7 +146,7 @@ final class ExternalPool {
     /// 没有、不给、太慢都是 nil，照老办法从服务器读
     func pull(_ d: ExternalConnect.Draft) async -> [ExternalRoot]? {
         let s = d.server
-        guard cloud.agreed, s.kind.isMediaServer, accepts(s.base, s.trusted), let id = s.serverId, !id.isEmpty, let user = s.userId, let token = d.secret.token else { return nil }
+        guard cloud.pools, s.kind.isMediaServer, accepts(s.base, s.trusted), let id = s.serverId, !id.isEmpty, let user = s.userId, let token = d.secret.token else { return nil }
         let job = Task<[ExternalRoot]?, Error> {
             await open(["kind": s.kind.rawValue, "base": s.base, "serverId": id, "userId": user, "token": token], into: s.id, as: user)
         }
@@ -185,7 +185,7 @@ final class ExternalPool {
         let before = filling, mine = epoch
         filling = Task {
             await before?.value
-            guard mine == epoch, let s = store.server(id), fits(s), let user = s.userId else { return }
+            guard mine == epoch, cloud.pools, let s = store.server(id), fits(s), let user = s.userId else { return }
             _ = await open(["id": id], into: id, as: user)
         }
     }
@@ -194,7 +194,7 @@ final class ExternalPool {
 
     /// 从服务器自己取到了一页（ExternalPages.take）：等静下来再交
     func note(_ id: String) {
-        guard cloud.agreed else { return }
+        guard cloud.pools else { return }
         waiting.insert(id)
         wind()
     }
@@ -220,7 +220,7 @@ final class ExternalPool {
     /// 退到后台（ExternalCloud.flush）：攒着的马上交，这时候不再去问服务器
     func flush() async {
         pages.flush()
-        guard cloud.agreed, running != nil || !waiting.isEmpty else { return }
+        guard cloud.pools, running != nil || !waiting.isEmpty else { return }
         timer?.cancel()
         timer = nil
         await run(quick: true)
@@ -241,7 +241,7 @@ final class ExternalPool {
     }
 
     private func hand(_ id: String, _ quick: Bool) async {
-        guard let s = store.server(id), s.kind.isMediaServer, cloud.agreed else { return }
+        guard let s = store.server(id), s.kind.isMediaServer, cloud.pools else { return }
         // 刚加的，保管处还没记下：等它（handed）
         guard cloud.holds(id) else { waiting.insert(id); return }
         guard fits(s) else { return }
