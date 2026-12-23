@@ -711,7 +711,7 @@ export class WatchRoom {
         const now = this.share && this.share.sid === sid;
         if (now) this.share = null;
         await this.saveShare();
-        if (now) this.broadcast({ t: 'share', share: null });
+        if (now) this.broadcast({ t: 'share', share: null, link: await this.link() });
       }
       return json({ ok: true });
     }
@@ -1383,7 +1383,7 @@ export class WatchRoom {
       try { ws.close(4003, why.code); } catch {}
       if (a.hello || a.back) await this.left(a);
     }
-    this.broadcast({ t: 'share', ...(await this.given()) });
+    this.broadcast({ t: 'share', ...(await this.given()), link: await this.link() });
     return json({ ok: true });
   }
 

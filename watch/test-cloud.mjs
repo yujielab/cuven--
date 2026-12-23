@@ -572,7 +572,9 @@ const parts = {
     ok((await M.call('PUT', `/v1/rooms/${code}/share`, 'gus', { key: next.key })).err === 'not_host' && (await M.call('PUT', '/v1/rooms/000002/share', 'hana', { key: next.key })).status === 404 && (await M.call('PUT', `/v1/rooms/${code}/share`, 'hana', { key: 'x' })).err === 'share_invalid', '不是发起人、没有的房间、钥匙不对：换不了');
     see(await M.call('GET', '/v1/rooms/' + code, 'gus')); see(await M.call('GET', '/w/' + code)); see(await M.call('GET', `/s?key=${lent.key}&w=${code}`)); see(await M.call('GET', '/s?key=' + lent.key)); see(await M.call('GET', '/v1/servers', 'hana')); see(await M.call('GET', '/v1/shares', 'hana')); see(await M.call('GET', '/v1/share', 'gus'));
     // 停止分享：正放着的
-    ok((await M.call('DELETE', '/v1/shares/' + next.id, 'hana')).data.ok && (await B.next('share'))?.share === null && (await get(N.ticket)).status === 410 && !s.dead.size, '停止分享：房间里的人知道，票当场不行；还有别的分享，令牌留着');
+    const over = (await M.call('DELETE', '/v1/shares/' + next.id, 'hana')).data.ok && await B.next('share');
+    ok(over?.link?.includes(`/w/${code}?key=`) && again.link?.includes('/s?key=') && again.link.endsWith('&w=' + code) && !again.link.includes(again.share.key), '邀请链接跟着换：换一份是新的、带着这个房间自己的钥匙；停了以后只是房间的');
+    ok(over?.share === null && (await get(N.ticket)).status === 410 && !s.dead.size, '停止分享：房间里的人知道，票当场不行；还有别的分享，令牌留着');
     // 散场：分享照旧
     A.send({ t: 'end' });
     ok((await B.next('ended')) && (await get(B.ticket, 0, { Range: 'bytes=0-1' })).status === 206 && (await M.take('late1', lent.key)).status === 200, '一起看结束：分享照旧，链接照样能打开');
