@@ -70,6 +70,8 @@ final class ExternalStore {
     /// 正在问别的线路的；上次问是什么时候（ExternalStore+Lines）
     @ObservationIgnored var rerouting: [String: Task<ExternalServer?, Never>] = [:]
     @ObservationIgnored var rerouted: [String: Date] = [:]
+    /// 在哪个网络上哪条线路好用（ExternalNet）
+    @ObservationIgnored let trips = ExternalTrips()
     @ObservationIgnored private var jobs: [String: Task<Void, Never>] = [:]
     /// 正在重新登录的
     @ObservationIgnored private var logins: [String: Task<EmbyClient, Error>] = [:]
@@ -362,7 +364,11 @@ final class ExternalStore {
     func media<T: Sendable>(_ s: ExternalServer, _ body: @Sendable (EmbyClient) async throws -> T) async throws -> T {
         // 传进来的那份可能旧了：这会儿里换过线路
         let s = server(s.id) ?? s
-        do { return try await attempt(s, body) } catch let e as ExternalError where Self.isLineDown(e) {
+        do {
+            let r = try await attempt(s, body)
+            worked(s)
+            return r
+        } catch let e as ExternalError where Self.isLineDown(e) {
             guard let now = await reroute(s) else { throw e }
             return try await attempt(now, body)
         }
@@ -478,6 +484,7 @@ final class ExternalStore {
             if force || age > least { sync(s) }
         }
         pullStates(least: pulled ? 10 : 60)
+        homeward()
         ask()
     }
 

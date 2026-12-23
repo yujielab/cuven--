@@ -101,7 +101,10 @@ extension ExternalStore {
     }
 
     /// 回到前台（CuvenApp）
-    func appActive() { pullStates() }
+    func appActive() {
+        pullStates()
+        homeward()
+    }
 
     /// 同一台服务器换了用户：前一个人的进度、没补的、拿掉的都不留。old 是 nil：删掉过又加回来的，看上次是谁
     func switched(_ s: ExternalServer) {
