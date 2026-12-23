@@ -31,8 +31,11 @@ extension ExternalStore {
     }
 
     /// 读一轮。这会儿里点开过别的：并的时候用手上最新的那份清单
-    func latest(_ s: ExternalServer) async throws -> ExternalCatalog {
-        let now = Date().timeIntervalSince1970, have = catalogs[s.id] ?? ExternalCatalog(), pins = pins(s.id), limit = Self.newest
+    func latest(_ given: ExternalServer) async throws -> ExternalCatalog {
+        let now = Date().timeIntervalSince1970, have = catalogs[given.id] ?? ExternalCatalog(), pins = pins(given.id), limit = Self.newest
+        var s = given
+        // 用过一阵的：先弄清楚它认不认按编号问，再去核对用过的那几部
+        if s.loose == nil, s.kind == .emby, let one = have.movies.first?.key ?? have.shows.first?.key { await sound(s, one); s.loose = server(s.id)?.loose }
         let (news, roots) = try await media(s) { c in
             let r = try await c.rooms(s.roots)
             return (try await c.news(have, pins: pins, roots: r.all, fresh: r.fresh, limit: limit, now: now), r.all)
