@@ -21,6 +21,9 @@ struct EmbyClient: Sendable {
     var hid: Bool?
     /// 问到了用户自己的那一份（权限、藏没藏库）：交给 ExternalStore 记着
     var heard: (@Sendable (EmbyUser) -> Void)?
+    /// 只是仿着 Emby 的接口写的（ExternalServer.loose）：不认的条件当没看见，回一批不相干的。
+    /// 按编号问的改成一部部单独取；收藏、年份自己核对；类型拿编号筛（用户的公益服就是这样，2026-12-23 实测）
+    var loose = false
     /// 一页页取清单时服务器忙、断了一下：隔这么多秒再试，往后翻倍
     var patience: Double = 1
 

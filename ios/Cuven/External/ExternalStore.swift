@@ -329,6 +329,7 @@ final class ExternalStore {
         var c = EmbyClient(kind: s.kind, base: s.base, transport: http(s), device: Self.device, userId: s.userId, token: secret(s.id).token)
         c.policy = s.policy
         c.hid = s.hides
+        c.loose = s.loose == true
         let id = s.id, uid = user
         c.heard = { [weak self] u in Task { @MainActor in self?.heard(u, id, uid) } }
         return c

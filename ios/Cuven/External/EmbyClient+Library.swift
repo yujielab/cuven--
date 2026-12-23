@@ -62,11 +62,15 @@ extension ExternalRoot {
 extension EmbyClient {
     /// 这个库里有哪几种类型（筛选的菜单）：服务器自己的写法
     func genres(in root: ExternalRoot) async throws -> [String] {
-        let q = [("UserId", try account())] + (root.id.isEmpty ? [] : [("ParentId", root.id)])
-            + [("IncludeItemTypes", root.kinds), ("Recursive", "true"), ("SortBy", "SortName"), ("EnableTotalRecordCount", "false"), ("EnableImages", "false"), ("EnableUserData", "false")]
+        var seen = Set<String>()
+        return try await genreList(in: root, kinds: root.kinds).map(\.name).filter { seen.insert($0).inserted }
+    }
+
+    func genreList(in root: ExternalRoot?, kinds: String) async throws -> [(id: String, name: String)] {
+        let q = [("UserId", try account())] + (root.map(\.id).flatMap { $0.isEmpty ? nil : [("ParentId", $0)] } ?? [])
+            + [("IncludeItemTypes", kinds), ("Recursive", "true"), ("SortBy", "SortName"), ("EnableTotalRecordCount", "false"), ("EnableImages", "false"), ("EnableUserData", "false")]
         // 很大的库要翻一遍才知道：等不到就算了
         let p: EmbyPage = try Self.decode(try await call("GET", "/Genres", q, limit: Self.large, timeout: 8))
-        var seen = Set<String>()
-        return p.items.compactMap(\.name).filter { seen.insert($0).inserted }
+        return p.items.compactMap { i in i.name.map { (i.id, $0) } }
     }
 }

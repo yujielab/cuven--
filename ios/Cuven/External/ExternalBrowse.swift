@@ -38,9 +38,17 @@ extension ExternalStore {
             return (try await c.news(have, pins: pins, roots: r.all, fresh: r.fresh, limit: limit, now: now), r.all)
         }
         rooms[s.id] = roots
+        if s.loose == nil, s.kind == .emby, let one = news.movies.first?.key ?? news.shows.first?.key { await sound(s, one) }
         var c = catalogs[s.id] ?? ExternalCatalog()
         c.take(news, pins: self.pins(s.id), now: now)
         return c
+    }
+
+    /// 是不是真的认按编号、按条件问：加进来以后拿刚列出来的一部试一次，记着
+    private func sound(_ s: ExternalServer, _ item: String) async {
+        guard let honest = try? await media(s, { try await $0.honors(item) }), let i = servers.firstIndex(where: { $0.id == s.id && $0.base == s.base }) else { return }
+        servers[i].loose = !honest
+        save()
     }
 
     /// 要去哪几个库里找（空的 = 整台）

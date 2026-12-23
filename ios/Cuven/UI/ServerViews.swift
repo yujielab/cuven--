@@ -300,17 +300,20 @@ struct ServerLibraryView: View {
             .onAppear(perform: ask)
             Section {
                 Toggle(L("没看过"), isOn: $choice.filter.unplayed)
-                if !root.isFavorites { Toggle(L("收藏"), isOn: $choice.filter.favorite) }
-                if root.type == "tvshows" {
-                    Toggle(L("连载中"), isOn: $choice.filter.airing)
-                } else if !root.isClips, !root.isFavorites {
-                    Toggle("4K", isOn: $choice.filter.uhd)
+                // 仿 Emby 的服务（EmbyClient.loose）不理这几样：不列
+                if !loose {
+                    if !root.isFavorites { Toggle(L("收藏"), isOn: $choice.filter.favorite) }
+                    if root.type == "tvshows" {
+                        Toggle(L("连载中"), isOn: $choice.filter.airing)
+                    } else if !root.isClips, !root.isFavorites {
+                        Toggle("4K", isOn: $choice.filter.uhd)
+                    }
                 }
             }
             if !root.isClips, !root.isFavorites {
                 Section {
                     genres
-                    years
+                    if !loose { years }
                 }
             }
             if !choice.filter.isEmpty {
@@ -325,6 +328,8 @@ struct ServerLibraryView: View {
         .accessibilityValue(choice.filter.isEmpty ? choice.sort.title : L("已筛选"))
         .accessibilityIdentifier("server-sort")
     }
+
+    private var loose: Bool { ExternalStore.shared.server(server)?.loose == true }
 
     private func ask() {
         if !root.isClips, !root.isFavorites { ServerGenres.shared.load(server, root) }

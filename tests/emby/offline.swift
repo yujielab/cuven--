@@ -876,7 +876,7 @@ enum Offline {
         ok(both.map(\.slot).sorted() == ["23", "78", "79", "9", "tv/32", "tv/80"] && g.asks.map { $0["Ids"] } == ["78,23,80,没了,32,9,79", "78,80,没了,79", "没了,79", "没了"], "几个编号是同一部的，一个都不能少", g.asks.map { $0["Ids"] })
         g = Fake { _ in page([item("Movie", "1", "不相干", 1)]) }
         _ = try? await client(.emby, g).titles(["2", "3"])
-        same(g.asks.count, 1, "不认编号、总给那几部的：不能一直问下去")
+        same(g.asks.map(\.line), ["GET /emby/Users/USER/Items", "GET /emby/Users/USER/Items/2", "GET /emby/Users/USER/Items/3"], "不认编号、总给那几部的：换成一部部单独取，不一直问下去")
 
         // Jellyfin 上看到一半的那一份，后来添了更清楚的，它就不当头了：列表里不给，单独问才有。10.8 列表里给，种类写的是 Video，没有单独问的那一句
         let (low, high): (JSON, JSON) = (["Id": "b2", "Path": "/m/HD.mkv"], ["Id": "a1", "Path": "/m/4K.mkv"])
@@ -909,7 +909,7 @@ enum Offline {
         same(await files(.emby, "19", "/m/HD.mkv", jf), ["19 HD.mkv 19 b2", "19~a1 4K.mkv 19 a1"], "老的 Emby 问的是另一份")
         same(await files(.emby, "19", "", jf), ["19 4K.mkv 19 a1", "19~b2 HD.mkv 19 b2"], "说不准是哪一份的照服务器的次序")
         same(await files(.emby, "23", "/m/4K.mkv", em + [source("mediasource_78", "HD", "78"), ["Path": "/m/没有编号.mkv"], source("mediasource_9", "壳", "9").merging(["Type": "Placeholder"]) { $1 }]).count, 2, "重的、没有编号的、空壳不要")
-        let none = Fake { _ in page([item("Movie", "1", "没有文件"), item("Movie", "2", "空壳", 1, ["MediaSources": [["Id": "2", "Type": "Placeholder"]]]), item("Series", "3", "剧")]) }
+        let none = Fake { a in page([item("Movie", "1", "没有文件"), item("Movie", "2", "空壳", 1, ["MediaSources": [["Id": "2", "Type": "Placeholder"]]]), item("Series", "3", "剧")].filter { a["Ids"].split(separator: ",").map(String.init).contains($0["Id"] as? String ?? "") }) }
         same((try? await client(.emby, none).titles(["1", "2", "3"]))?.map(\.key), ["3"], "没有能放的文件的不要")
     }
 
@@ -2282,6 +2282,67 @@ enum Offline {
         f = Fake { _ in page([own["1"]!]) }
         same((try? await client(.emby, f).marks(of: ["1", "没了"]))?.list.map(\.item), ["1"], "认 Ids 的：少一条就是没有")
         same(f.asks.count, 1, "认 Ids 的只问一句")
+
+        // 详情、清单：单独取。没试过的先照按编号问，回来的不是它就改；已经知道的（loose）直接单独取
+        let film = item("Movie", "1", "甲", 1, ["ProviderIds": ["Tmdb": "11"], "Overview": "简介", "MediaSources": [["Id": "src", "Container": "mkv"]]])
+        let show = item("Series", "5", "丙", 1, ["ProviderIds": ["Tmdb": "55"]])
+        func single(_ q: Fake.Ask) -> Fake.Reply? { ["1": film, "5": show][q.url.lastPathComponent].map { Fake.Reply($0) } }
+        for known in [false, true] {
+            f = fake(single)
+            var c = client(.emby, f)
+            c.loose = known
+            let l = try? await c.titles(["1", "没了", "5"])
+            same(l?.map(\.key), ["1", "5"], "不认 Ids（\(known ? "知道" : "头一次")）：一部部取，不相干的不要，没了的不算")
+            same([l?.first?.tmdb, l?.last?.tmdb], [11, 55], "取来的有 TMDB 编号")
+            same(f.asks.filter { $0.line.hasSuffix("/Items") }.count, known ? 0 : 1, "知道了的不再白问一句")
+        }
+        ok((try? await client(.emby, fake()).honors("1")) == false, "认得出它不认")
+        ok((try? await client(.emby, Fake { q in page([item("Movie", q["Ids"], "甲", 1)]) }).honors("1")) == true, "真的 Emby：回的就是它")
+        // 剧：资料单独取，季和集照常
+        let whole = try? await client(.emby, fake { q in
+            q.line == "GET /emby/Shows/5/Seasons" ? page([["Id": "s1", "Type": "Season", "IndexNumber": 1, "ChildCount": 0]])
+                : q.line == "GET /emby/Shows/5/Episodes" ? page((1...40).map { ["Id": "e\($0)", "Type": "Episode", "Name": "第 \($0) 集", "IndexNumber": $0, "ParentIndexNumber": 1, "SeasonId": "s1"] }) : single(q)
+        }).show("5")
+        ok(whole?.tmdb == 55 && whole?.seasons.first?.count == 40, "点开剧：资料有，说 0 集的那一季按集数出来", whole as Any)
+        // 收藏、看没看过、年份：它不理，自己核对。一部都对不上就停，不翻整个库
+        var some: [JSON] = (1...60).map { n in item("Movie", "\(100 + n)", "片\(n)", 1, ["ProductionYear": n == 7 ? 2026 : 2001, "UserData": ["IsFavorite": n == 3, "Played": n <= 20]]) }
+        some = some.map { var i = $0; i["DateCreated"] = nil; return i }
+        let films = ExternalRoot(id: "f00d", name: "电影", type: "movies")
+        f = Fake { q in
+            if q.line == "GET /emby/Genres" { return page([["Id": "2148", "Name": "动作"], ["Id": "9", "Name": "爱情"]]) }
+            return page(q["GenreIds"] == "2148" ? Array(some.prefix(5)) : some)
+        }
+        var c = client(.emby, f)
+        c.loose = true
+        func sieve(_ change: (inout ExternalFilter) -> Void) async -> ExternalPage? { var x = ExternalFilter(); change(&x); return try? await c.page(in: films, sort: .added, filter: x, at: 0) }
+        var p = await sieve { $0.favorite = true }
+        same(p?.titles.map(\.key), ["103"], "收藏：只留真的收藏了的")
+        p = await sieve { $0.unplayed = true }
+        same([p?.titles.count, p?.next], [40, 60], "没看过：接着能翻")
+        p = await sieve { $0.years = [1999] }
+        ok(p?.titles.isEmpty == true && p?.next == nil, "年份对不上的一页：停下，不翻整个库", p as Any)
+        p = await sieve { $0.genres = ["Action", "动作"] }
+        same(p?.titles.count, 5, "类型：换成它自己的编号")
+        f.forget()
+        p = await sieve { $0.genres = ["没有的类型"] }
+        ok(p?.titles.isEmpty == true && f.asks.count == 1, "没有这种类型：不拿默认的那一批来充数")
+        p = try? await c.page(in: nil, years: [2026], genres: [], movies: true, shows: true, at: 0)
+        same(p?.titles.map(\.key), ["107"], "片库的年份页：不混进别的年份")
+        // 最新：没写日期的照服务器的先后，不倒过来；不走「最新」那个接口（里面夹着人物、单独的一集）
+        f = Fake { q in q.line.hasSuffix("/Latest") ? Fake.Reply([item("Person", "9", "人", 1)]) : page(q["IncludeItemTypes"] == "Movie" ? Array(some.prefix(5)) : []) }
+        c = client(.emby, f)
+        c.loose = true
+        same((try? await c.newest(.home, limit: 5))?.movies.map(\.key), ["101", "102", "103", "104", "105"], "最新：先后照服务器的")
+        // 一天核对一遍用过的：一轮只问几部，没轮到的不算没有了
+        f = Fake { q in q.line.contains("/Items/") ? Fake.Reply("x", 404) : page([]) }
+        c = client(.emby, f)
+        c.loose = true
+        var kept = ExternalCatalog()
+        for n in 1...50 { kept.put(.movie(ExternalMovie(key: "k\(n)", title: "片", files: [ExternalFile(key: "k\(n)", name: "a.mkv", container: "mkv")])), now: Double(n)) }
+        let news = try? await c.news(kept, pins: [], roots: [], limit: 5, now: 200_000)
+        same([news?.asked.count, f.asks.filter { $0.line.contains("/Items/") }.count], [10, 10], "核对：一轮十部")
+        if let news { kept.take(news, pins: [], now: 200_000) }
+        same(kept.movies.count, 40, "问过、没有了的拿掉，没问的留着")
 
         same((try? await client(.emby, fake()).artist("p1"))??.tmdb, 77, "不认 Ids：演员单独取")
         ok((try? await client(.emby, fake()).artist("p2")) == .some(nil), "不认 Ids：没有这个人")
