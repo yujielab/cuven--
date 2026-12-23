@@ -245,7 +245,7 @@ struct AV { var t: Double, d: Double, rate: Float = 0; init(_ t: Double, _ d: Do
 @MainActor final class WatchParty { static let shared = WatchParty(); var staysAtEnd = false }
 @MainActor final class VC { func dismiss(animated: Bool) {} }
 @MainActor final class Usage { func flush(_ i: Item?) {} }
-@MainActor final class ExternalPlayback { static let shared = ExternalPlayback(); func progress(_ path: String, position: Double, paused: Bool) {}; func finished(_ path: String, position: Double) {} }
+@MainActor final class ExternalPlayback { static let shared = ExternalPlayback(); func progress(_ path: String, position: Double, paused: Bool, length: Double? = nil) {}; func finished(_ path: String, position: Double) {} }
 static func plog(_ s: String) {}
 @MainActor final class Player {
     var current: PlayRequest?, player: AV?, model: Model? = Model(), savedAt: (path: String, position: Double)?, autoplayNext = false, begun: String?

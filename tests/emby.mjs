@@ -36,7 +36,7 @@ spec = spec.slice(0, a) + spec.slice(b);
 fs.writeFileSync(path.join(DIR, 'App.swift'), 'import Foundation\nfunc L(_ s: String) -> String { s }\n' + cut('Core/FileName.swift', 'enum FileName') + cut('Core/FileName.swift', 'enum AutoTag') + spec);
 const X = f => path.join(IOS, 'External', f), parts = fs.readdirSync(path.join(IOS, 'External')).filter(f => /^EmbyClient.*\.swift$/.test(f));
 const built = spawnSync(swiftc, ['-swift-version', '5', '-o', path.join(DIR, 'emby'), ...['main', 'offline', 'live'].map(f => path.join(HERE, `emby/${f}.swift`)), path.join(DIR, 'App.swift'),
-  X('ExternalModels.swift'), X('ExternalAddress.swift'), X('ExternalKept.swift'), X('ExternalNaming.swift'), X('WebDAVClient.swift'), X('WebDAVXML.swift'), path.join(IOS, 'Core/TitleText.swift'), ...parts.map(X)], { encoding: 'utf8', env: { ...process.env, TMPDIR: DIR } });
+  X('ExternalModels.swift'), X('ExternalAddress.swift'), X('ExternalKept.swift'), X('ExternalCopy.swift'), X('ExternalNaming.swift'), X('WebDAVClient.swift'), X('WebDAVXML.swift'), path.join(IOS, 'Core/TitleText.swift'), ...parts.map(X)], { encoding: 'utf8', env: { ...process.env, TMPDIR: DIR } });
 if (built.status !== 0) { console.log(built.stderr || built.stdout); console.log('emby: 编不过'); process.exit(1); }
 
 // ── 不连服务器的 ──────────────────────────────────────────────────
@@ -357,6 +357,17 @@ async function server(kind, url, env) {
   ok(await say('started', 0) && await say('progress', 131.5) && await at() === 131.5, n('放到哪儿了'), await at());
   ok(await say('stopped', 245) && await at() === 245, n('停在哪儿'), await at());
   ok(await say('started', 0) && await say('progress', 0, { paused: true }) && await say('stopped', 0, { converted: true }) && await at() === 245, n('没放起来就关了的，不冲掉记着的位置'), await at());
+  // 会话 1：打开时只问一句；没有服务器给的会话编号（下载在本机的那一份）、带着片长的也记得上
+  const once = await E.go({ do: 'stream', as: 'v', name: 'a', file: film('Arrival').files[0], plain: true });
+  ok(once.value?.url && !once.value.transcode && once.requests.filter(q => /PlaybackInfo/.test(q.url)).length === 1, n('能直接取的，只问一句'), [once.error, once.requests]);
+  ok(await say('started', 0, { bare: true, length: 720 }) && await say('progress', 150, { length: 720 }) && await at() === 150 && await say('stopped', 260, { length: 720 }) && await at() === 260, n('自己编的会话编号'), await at());
+  // 放的是第二个版本：片库里列着的那一部算看过
+  const twin = dune.files[1], state = async id => JSON.parse((await get(jf ? `${base}/Items?ids=${id}&userId=${me.value.user}` : `${base}/Users/${me.value.user}/Items?Ids=${id}`, me.value.headers)).body).Items[0].UserData;
+  const v2 = await E.go({ do: 'stream', as: 'v', name: 'a', file: twin });
+  const unmark = () => get(`${base}/Users/${me.value.user}/PlayedItems/${dune.key}`, me.value.headers, { method: 'DELETE' });
+  await unmark();
+  ok(v2.value?.entry === dune.key && !(await state(dune.key)).Played && await say('started', 0, { length: 20 }) && await say('progress', 10, { length: 20 }) && await say('stopped', 20) && (await state(dune.key)).Played, n('放第二个版本，片库里那一部算看过'), [v2.error, v2.value?.item, v2.value?.entry, await state(dune.key)]);
+  await unmark();
 
   // 出错
   const none = { key: jf ? 'f'.repeat(32) : '99999', name: 'x.mkv', container: 'mkv' };

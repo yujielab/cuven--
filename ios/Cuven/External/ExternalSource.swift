@@ -43,6 +43,7 @@ struct ExternalSource: Sendable {
         film.duration = stream.duration
         film.item = stream.item
         film.source = stream.source
+        film.entry = stream.entry
         var texts: [String: URL] = [:]
         // 文件里带的不用取：原文件里就有
         let list = stream.subtitles.filter { !$0.isEmbedded }.prefix(60).map { s in

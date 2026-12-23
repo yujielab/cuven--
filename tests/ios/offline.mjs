@@ -845,6 +845,20 @@ ${open(cut(ps, 'final class PrecacheServer: NSObject'))}
     c.recover("interrupted", failed: home, blame: true); await Clock.run(200, until: { c.gaveUp })
     ok(c.gaveUp && c.shown.count == 8, "转了码也老是断：停下来问（\(c.shown.count)）")
     ok(PassPro.shared.marked == 0 && PassPro.shared.alternates == 0, "外接影片不记片库入口的坏账，也不换加速线路")
+
+    // 会话 1：服务器限流（429）的，照它说的等，没说的隔 2、5、10 秒，最多 3 次；忙的时候不请它转码
+    for (code, wait, times, gaps) in [(429, nil, 3, [2, 5, 10]), (429, 20, 3, [20, 20, 20]), (429, 300, 3, [30, 30, 30]), (503, nil, 4, [0.5, 2, 5, 10])] as [(Int, Double?, Int, [Double])] {
+        c = playing("外接"); c.external = true; c.current = PlayRequest(path: "ext:nas/1", name: "1.mkv")
+        ExternalPlayback.shared.trouble = (code, wait)
+        var waits: [Double] = []
+        while !c.gaveUp, waits.count < 9 {
+            let n = c.shown.count
+            c.recover("interrupted", failed: home, blame: true); t = await Clock.run(200, until: { c.shown.count > n || c.gaveUp })
+            if !c.gaveUp { waits.append(t) }
+        }
+        ok(waits.count == times && !c.serverConvert && zip(waits, gaps).allSatisfy { abs($0 - $1) < 1.5 }, "服务器回 \\(code)（\\(wait ?? 0)）：\\(waits)，转码 \\(c.serverConvert)")
+    }
+    ExternalPlayback.shared.trouble = nil
   `, world + `
 struct PlayRequest { var path: String, name: String }
 typealias MediaRoute = (base: String, viaPass: Bool)
@@ -853,7 +867,10 @@ final class Playing { enum S { case ready, failed }; var status = S.ready }
 final class Player { enum S { case playing, paused }; var currentItem: Playing?, timeControlStatus = S.paused }
 @MainActor final class WatchParty { static let shared = WatchParty(); func holdForSystem() {} }
 /// 用户自己的服务器上的（ext:…）：能请它转码的那几部
-@MainActor final class ExternalPlayback { static let shared = ExternalPlayback(); func canConvert(_ path: String) -> Bool { path.hasPrefix("ext:") } }
+@MainActor final class ExternalPlayback { static let shared = ExternalPlayback(); func canConvert(_ path: String) -> Bool { path.hasPrefix("ext:") }
+    /// 服务器说忙的
+    var trouble: (code: Int, wait: Double?)?; func busy(_ path: String, _ error: Error?) -> (code: Int, wait: Double?)? { trouble } }
+${cut(code('Cuven/External/ExternalHTTP.swift'), 'enum ExternalBusy {')}
 @MainActor final class PassPro {
     static let shared = PassPro()
     var marked = 0, alternates = 0

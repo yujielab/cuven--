@@ -23,10 +23,12 @@ final class Wire: ExternalTransport, @unchecked Sendable {
             let t0 = Date()
             let (d, r) = try await session.data(for: request)
             guard let h = r as? HTTPURLResponse, d.count <= limit else { throw ExternalError.badResponse }
-            let u = request.url!, q = u.path + (u.query.map { "?" + $0 } ?? "")
+            let u = request.url!
+            // 取流那一问的网址里带着令牌：不记
+            let q = u.path + (u.path.hasSuffix("/PlaybackInfo") ? "" : u.query.map { "?" + $0 } ?? "")
             let asked = request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
             keep(["method": request.httpMethod ?? "", "url": q, "status": h.statusCode, "bytes": d.count, "ms": Int(Date().timeIntervalSince(t0) * 1000)],
-                 ["method": request.httpMethod ?? "", "url": q, "status": h.statusCode, "converted": asked?["EnableTranscoding"] as? Bool ?? false, "body": String(decoding: d, as: UTF8.self)])
+                 ["method": request.httpMethod ?? "", "url": q, "status": h.statusCode, "converted": asked?["EnableDirectPlay"] as? Bool == false, "body": String(decoding: d, as: UTF8.self)])
             return (d, h)
         } catch let e as ExternalError { throw e } catch { throw ExternalError.unreachable }
     }
@@ -55,6 +57,8 @@ enum Live {
                     let r = try await e.signIn(username: s("user"), password: s("pass"))
                     clients[who] = EmbyClient(kind: kind, base: s("base"), transport: wire, device: device, userId: r.userId, token: r.token)
                     out["value"] = ["user": r.userId, "headers": clients[who]!.headers]
+                case "policy":
+                    clients[who]?.policy = ExternalPolicy(converts: c["converts"] as? Bool)
                 case "forge":
                     // 拿着作废的令牌
                     clients[who]?.token = s("token")
@@ -98,10 +102,12 @@ enum Live {
                     out["value"] = try json(try await need(clients[who]).episodes(show: show, season: season))
                 case "stream":
                     guard let f: ExternalFile = try value(c["file"]) else { throw ExternalError.notFound }
-                    let t = try await need(clients[who]).stream(f)
+                    var t = try await need(clients[who]).stream(f)
+                    // 转码的地址要用时才问：这里都问出来；plain 是只看打开时问了什么
+                    if c["plain"] as? Bool != true, t.transcode == nil { t.transcode = try await t.master() }
                     streams[s("name")] = t
                     out["value"] = ["url": t.url?.absoluteString ?? NSNull(), "headers": t.headers, "container": t.container, "size": t.size ?? NSNull(),
-                                    "transcode": t.transcode?.absoluteString ?? NSNull(), "session": t.playSession ?? NSNull(), "item": t.item ?? NSNull(),
+                                    "transcode": t.transcode?.absoluteString ?? NSNull(), "session": t.playSession ?? NSNull(), "item": t.item ?? NSNull(), "entry": t.entry ?? NSNull(),
                                     "source": t.source ?? NSNull(), "duration": t.duration ?? NSNull(),
                                     "subtitles": t.subtitles.map { ["url": $0.url.absoluteString, "ext": $0.ext, "lang": $0.lang ?? NSNull(), "name": $0.name ?? NSNull(),
                                                                     "forced": $0.forced, "default": $0.isDefault, "embedded": $0.isEmbedded] as [String: Any] }] as [String: Any]
@@ -109,7 +115,10 @@ enum Live {
                     guard var t = streams[s("name")] else { throw ExternalError.notFound }
                     if c["converted"] as? Bool == true { t.url = nil }
                     let e: EmbyClient.PlaybackEvent = s("event") == "started" ? .started : s("event") == "progress" ? .progress : .stopped
-                    await (try need(clients[who])).report(e, stream: t, position: (c["at"] as? NSNumber)?.doubleValue ?? 0, paused: c["paused"] as? Bool ?? false)
+                    // bare：像下载在本机的那一份，没有服务器给的会话编号
+                    if c["bare"] as? Bool == true { t.playSession = ExternalStream.newSession(); streams[s("name")] = t }
+                    let wrong = await (try need(clients[who])).report(e, stream: t, position: (c["at"] as? NSNumber)?.doubleValue ?? 0, paused: c["paused"] as? Bool ?? false, length: (c["length"] as? NSNumber)?.doubleValue)
+                    if let wrong { throw wrong }
                 case "trim":
                     out["value"] = EmbyClient.trimmed(s("list"))
                 case "mend":

@@ -280,7 +280,9 @@ struct EmbySource: Decodable {
         depth = f.text("Video3DFormat")
         streams = f.list("MediaStreams", most: 200)
         chapters = f.list("Chapters", most: 500)
-        direct = f.text("DirectStreamUrl"); transcode = f.text("TranscodingUrl")
+        direct = f.text("DirectStreamUrl")
+        // 有的反代把「能转码」改成不能，地址却留着：照它说的。没写这一项的看地址
+        transcode = f.has("SupportsTranscoding") && !f.flag("SupportsTranscoding") ? nil : f.text("TranscodingUrl")
         canDirect = f.flag("SupportsDirectPlay") || f.flag("SupportsDirectStream")
     }
 }

@@ -37,9 +37,19 @@ final class ExternalPlayback {
         let video: HLSVideoInfo?
         let converted: Bool
         let opened: ExternalStore.Opened
+        /// 报进度的：令牌作废、重新登录过的，换成新的那个
+        var client: EmbyClient?
 
         var used = Date()
         var position = 0.0
+        /// 播放器量出来的片长
+        var length: Double?
+        /// 这一次什么时候开始放的
+        var began = Date()
+        /// 放完报过了：从这儿往后的不再报（关播放器、换下一集时还会来一次，服务器会多记一次播放）。人拖回去重看，才算新的一次
+        var over: Double?
+        /// 停了已经告诉过服务器
+        var told = false
         var paused = false
         var reported = Date.distantPast
         /// 报进度一条接一条发：后发的不会先到
@@ -51,6 +61,7 @@ final class ExternalPlayback {
              converted: Bool, opened: ExternalStore.Opened) {
             self.key = key; self.path = path; self.token = token; self.reel = reel; self.entry = entry
             self.isHLS = isHLS; self.video = video; self.converted = converted; self.opened = opened
+            client = opened.client
         }
     }
 
@@ -94,9 +105,18 @@ final class ExternalPlayback {
         Task { _ = try? await open(path, name: name) }
     }
 
-    /// 本机放不了时，那台服务器能不能转码
+    /// 本机放不了时，那台服务器能不能转码。没说不行的先当能：真要转时才去问
     func canConvert(_ path: String) -> Bool {
-        sessions.contains { $0.path == path && !$0.converted && $0.opened.stream.transcode != nil }
+        sessions.contains { $0.path == path && !$0.converted && $0.opened.stream.mayConvert }
+    }
+
+    /// 出错是不是因为服务器忙（429、5xx）：什么码、它要人等几秒。放着放着断的，error 只说本机代理没给，看刚才记下的
+    func busy(_ path: String, _ error: Error?) -> (code: Int, wait: Double?)? {
+        guard let id = ExternalPath.server(of: path), let s = ExternalStore.shared.servers.first(where: { $0.id == id }) else { return nil }
+        let noted = ExternalBusy.recent(ExternalBusy.origin(s.base))
+        guard let e = error as? ExternalError else { return noted }
+        guard case .server(let c) = e else { return nil }
+        return (c, noted?.code == c ? noted?.wait : nil)
     }
 
     /// 下载好的先放本机那一份。它打不开（这台设备放不了这种格式、文件坏了）再找服务器要；服务器也不行，说的是本机那一份的错
@@ -132,7 +152,8 @@ final class ExternalPlayback {
             do {
                 film = try await Self.read(path, opened, online)
             } catch let e as ExternalError {
-                guard case .unsupported(let why) = e, opened.stream.transcode != nil else { throw e }
+                // 真的给转才算：不给的，说的是本机放不了
+                guard case .unsupported(let why) = e, await opened.stream.converts() else { throw e }
                 Perf.log("external: \(why), asking the server to convert")
             }
         }
@@ -142,9 +163,10 @@ final class ExternalPlayback {
                         video: HLSVideoInfo(codecs: v.codecs, range: v.range, width: v.width, height: v.height, dvProfile: v.dvProfile),
                         converted: false, opened: opened)
         } else {
-            guard let master = opened.stream.transcode else { throw ExternalError.unsupported(opened.stream.container) }
+            guard let master = try await opened.stream.master() else { throw ExternalError.unsupported(opened.stream.container) }
             // 报进度时按「在转码」报
             opened.stream.url = nil
+            opened.stream.transcode = master
             async let beside = ExternalSubtitles.prepare(opened.stream, files: opened.client == nil, inside: true, http: opened.http)
             async let found = online?.lines(nil) ?? []
             let relay = ExternalRelay(http: opened.http, master: master, headers: opened.stream.access, token: token, single: AVPlayer.eligibleForHDRPlayback,
@@ -180,23 +202,29 @@ final class ExternalPlayback {
         sessions.removeAll { $0 === s }
         PrecacheServer.shared.unmount(token: s.token)
         // 转码的那一份还没放起来就关了，也要告诉服务器别转了
-        if reporting === s { stop(s) } else if s.converted { send(.stopped, s) }
+        if reporting === s { stop(s) } else if s.converted, !s.told { send(.stopped, s) }
         Task { await s.reel.close() }
     }
 
     // MARK: 进度报给那台服务器
 
     /// 放到哪儿了（播放器记进度时顺手告诉这里）：Emby / Jellyfin 的别的客户端能接着看。只报给用户自己的那台服务器。
-    /// 换到别的影片时，前一部报「停了」
-    func progress(_ path: String, position: Double, paused: Bool) {
+    /// 换到别的影片时，前一部报「停了」。length：播放器读到的片长
+    func progress(_ path: String, position: Double, paused: Bool, length: Double? = nil) {
         let s = sessions.filter { $0.path == path }.max { $0.used < $1.used }
         if let r = reporting, r !== s { stop(r) }
         guard let s, position.isFinite, position >= 0 else { return }
-        s.position = position
         s.used = Date()
+        if let end = s.over {
+            if position >= end - 2 { return }
+            s.over = nil
+        }
+        s.position = position
+        if let length, length.isFinite, length > 0 { s.length = length }
         if reporting !== s {
             reporting = s
-            (s.paused, s.reported) = (paused, Date())
+            s.told = false
+            (s.paused, s.reported, s.began) = (paused, Date(), Date())
             send(.started, s)
         // 前面的还没发完（服务器连不上、答得慢）：隔十秒报一次的先不报，不越积越多
         } else if paused != s.paused || (Date().timeIntervalSince(s.reported) >= 10 && s.unsent == 0) {
@@ -209,6 +237,8 @@ final class ExternalPlayback {
     /// 放到头了
     func finished(_ path: String, position: Double) {
         guard let s = reporting, s.path == path else { return }
+        // 放完那一刻，手上记着的可能还是几秒前的：从那儿往后都算放完了
+        s.over = s.position
         if position.isFinite, position > 0 { s.position = position }
         stop(s)
     }
@@ -217,17 +247,33 @@ final class ExternalPlayback {
         if reporting === s { reporting = nil }
         pinging?.cancel()
         pinging = nil
+        s.told = true
         send(.stopped, s)
     }
 
     private func send(_ event: EmbyClient.PlaybackEvent, _ s: Session) {
-        guard let client = s.opened.client else { return }
-        let before = s.sending, stream = s.opened.stream, at = s.position, paused = s.paused
+        guard s.client != nil else { return }
+        let before = s.sending, stream = s.opened.stream, path = s.path, at = s.position, paused = s.paused, length = s.length, began = s.began
         s.unsent += 1
         s.sending = Task {
             await before?.value
-            await client.report(event, stream: stream, position: at, paused: paused)
-            s.unsent -= 1
+            defer { s.unsent -= 1 }
+            guard let client = s.client else { return }
+            var wrong = await client.report(event, stream: stream, position: at, paused: paused, length: length)
+            // 令牌作废了：照取清单那样用存着的密码登录一次，再报一遍
+            if wrong == .signIn, let id = ExternalPath.server(of: path), let server = ExternalStore.shared.servers.first(where: { $0.id == id }) {
+                do {
+                    s.client = try await ExternalStore.shared.media(server) { c in
+                        if let e = await c.report(event, stream: stream, position: at, paused: paused, length: length) { throw e }
+                        return c
+                    }
+                    wrong = nil
+                } catch { wrong = error as? ExternalError ?? .unreachable }
+            }
+            // 还是没报上去的先记着。刚开头的不记：补上去会冲掉服务器上原来的位置
+            if wrong != nil, at >= 1, let item = stream.entry ?? stream.item {
+                ExternalStore.shared.owe(path, item: item, position: at, length: length ?? stream.duration, began: began)
+            }
         }
     }
 

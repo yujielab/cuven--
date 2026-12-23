@@ -504,22 +504,70 @@ struct ExternalStream: Sendable {
     var url: URL?
     /// 取它要带的请求头（只发给这台服务器：跳到别的主机时去掉）
     var headers: [String: String] = [:]
+    /// url 本身就是别处的直链时：过期了问服务器再要一个
+    var renew: (@Sendable () async throws -> URL?)?
     /// 服务器自己的那几个地址（转码出来的、字幕）要带的。原文件指到别处（网盘直链）时，上面那份是空的，这一份照样有
     var access: [String: String] = [:]
     var container: String
     var size: Int64?
-    /// 服务器转码 / 换封装出来的 HLS 主列表（地址里带令牌）；没有是 nil
+    /// 服务器转码 / 换封装出来的 HLS 主列表（地址里带令牌）；没有是 nil。能直接取原文件的先不问，要用时走 convert
     var transcode: URL?
+    /// 请服务器转码：真要用时才去问。明说了不许转码的没有
+    var convert: ExternalConversion?
     /// 外挂的、或服务器能给出文字的字幕
     var subtitles: [ExternalStreamSubtitle] = []
     /// 报进度用的会话编号
     var playSession: String?
+    /// 这一份文件自己的条目编号、媒体源编号：取流、取字幕的地址里用
     var item: String?
     var source: String?
+    /// 片库里列着的那个条目：报进度报它（几个版本各是一个条目的服务器上，和 item 不一样）。没有的照 item
+    var entry: String?
     /// 整部的时长（秒）
     var duration: Double?
     /// 片头、片尾、章节，按先后。有的服务器打开时不给，放起来以后再问
     var chapters: [ExternalChapter] = []
+
+    /// 说不定能转码（问了才知道）
+    var mayConvert: Bool { transcode != nil || convert != nil }
+
+    /// 真的能转码：没问过的去问一声
+    func converts() async -> Bool {
+        if transcode != nil { return true }
+        return ((try? await convert?.url()) ?? nil) != nil
+    }
+
+    /// 转码的那一份，拿去放。不给转是 nil
+    func master() async throws -> URL? {
+        if let transcode { return transcode }
+        return try await convert?.take()
+    }
+
+    /// 服务器没给会话编号的（下载在本机的、它没写的）自己编一个：Emby 4.8 起没有它就不收
+    static func newSession() -> String { UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased() }
+}
+
+/// 转码的地址，要用时才问。「能不能转」和真拿去放是前后脚的两下，问到的先留着；拿走了的不给第二次：停掉的那一份服务器不认了
+actor ExternalConversion {
+    private let ask: @Sendable () async throws -> URL?
+    private var job: Task<URL?, Error>?
+
+    init(_ ask: @escaping @Sendable () async throws -> URL?) { self.ask = ask }
+
+    func url() async throws -> URL? {
+        let j = job ?? Task { [ask] in try await ask() }
+        job = j
+        do { return try await j.value } catch {
+            if job == j { job = nil }
+            throw error
+        }
+    }
+
+    func take() async throws -> URL? {
+        let u = try await url()
+        job = nil
+        return u
+    }
 }
 
 struct ExternalStreamSubtitle: Hashable, Sendable {
