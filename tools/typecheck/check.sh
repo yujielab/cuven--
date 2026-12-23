@@ -20,7 +20,7 @@ fi
 echo "SWIFTC=$SW"
 mkdir -p "$OUT"/{mods,lib,src}
 one() { "$SW" -swift-version 5 -parse-as-library -emit-library -static -emit-module -module-name "$1" -emit-module-path "$OUT/mods/$1.swiftmodule" -o "$OUT/lib/lib$1.a" "$HERE/src/$1.swift" -I "$OUT/mods" -module-cache-path "$OUT/mc" 2>&1 | grep -E "error" | head; }
-if [ ! -f "$OUT/lib/libSwiftUI.a" ] || [ -n "$(find "$HERE/src" -newer "$OUT/lib/libSwiftUI.a" -name '*.swift' ! -name app.swift ! -name main.swift)" ]; then
+if [ ! -f "$OUT/lib/libSwiftUI.a" ] || [ -n "$(find "$HERE/src" -newer "$OUT/lib/libSwiftUI.a" -name '*.swift' ! -name app.swift ! -name main.swift ! -name login.swift)" ]; then
   for m in Security os Network UIKit; do one $m; done
   for m in CryptoKit AVFoundation BackgroundTasks UserNotifications VideoToolbox SwiftUI; do one $m; done
 fi
@@ -33,7 +33,7 @@ sed 's/static let newest = 40/static var newest: Int { Int(ProcessInfo.processIn
 "$SW" -swift-version 5 -parse-as-library -Onone -j4 -module-name Cuven -o "$OUT/app" -I "$OUT/mods" -L "$OUT/lib" -module-cache-path "$OUT/mc" -Xfrontend -import-module -Xfrontend FoundationNetworking -Xfrontend -import-module -Xfrontend Observation \
   $(ls $E/*.swift | grep -v ExternalBrowse.swift) "$OUT/src/ExternalBrowse.swift" $E/Remux/*.swift $E/Engine/*.swift \
   $C/{Stores,LibrarySearch,TitleText,Models,FileName,Requests,CloudSync,SavedSync,DeepLink,FilmYears,NewTitles,LibraryReport,TrackPrefs,RequestBatch,Obfuscation}.swift ios/Shared/L10n.swift \
-  "$HERE"/src/{app,main}.swift "$OUT"/src/{Precache,API}.swift -lSwiftUI -lUIKit -lAVFoundation -lBackgroundTasks -lCryptoKit -lNetwork -lSecurity -lUserNotifications -lVideoToolbox -los > "$OUT/out.txt" 2>&1 &
+  "$HERE"/src/{app,main,login}.swift "$OUT"/src/{Precache,API}.swift -lSwiftUI -lUIKit -lAVFoundation -lBackgroundTasks -lCryptoKit -lNetwork -lSecurity -lUserNotifications -lVideoToolbox -los > "$OUT/out.txt" 2>&1 &
 "$SW" -frontend -parse $(find ios/Cuven ios/Shared -name '*.swift') > "$OUT/parse.txt" 2>&1; p=$?
 wait $!; e=$?
 grep -hE "^[^ ].* error:" "$OUT/out.txt" "$OUT/parse.txt" | sort -u | head -40

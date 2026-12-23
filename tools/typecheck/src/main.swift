@@ -20,6 +20,7 @@ import Observation
 @main struct Main {
     @MainActor static func main() async {
         let env = ProcessInfo.processInfo.environment
+        if env["LOGIN"] != nil { await LoginCheck.run(env) }       // tests/login.mjs
         for d in UserDefaults.standard.dictionaryRepresentation().keys where d.hasPrefix("cuven") { UserDefaults.standard.removeObject(forKey: d) }
         for u in (env["WEIGH"] ?? "").split(separator: " ").compactMap({ URL(string: String($0)) }) {
             let h = ExternalHTTP(base: u.absoluteString, login: nil, trusted: nil)

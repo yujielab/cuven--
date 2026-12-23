@@ -55,9 +55,7 @@ extension EmbyClient {
     /// 空的 = 全部，还是空的；用户在服务器上藏起来过几个库的，换成没藏的那几个——整台一起问会把藏起来的也带出来
     func resolve(_ roots: [ExternalRoot]) async throws -> [ExternalRoot] {
         if roots.isEmpty {
-            do {
-                guard (try Self.decode(try await call("GET", "/Users/\(try account())")) as EmbyUser).hides else { return [] }
-            } catch ExternalError.notFound { return [] } catch ExternalError.forbidden { return [] } catch ExternalError.badResponse { return [] }
+            guard try await hides() else { return [] }
         }
         let now = try await libraries()
         if roots.isEmpty {

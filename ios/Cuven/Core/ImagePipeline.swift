@@ -205,12 +205,14 @@ actor ImagePipeline {
         return data
     }
 
-    /// 取原始字节。用户信任过自签证书的那台服务器（外接影片库）上的海报走认得那张证书的出口，磁盘缓存照样用
+    /// 取原始字节。外接服务器上的海报走它自己的出口（认得用户信任过的证书，报的是自己的名字），磁盘缓存照样用
     private nonisolated static func fetch(_ url: URL, _ session: URLSession, _ cache: URLCache) async -> Data? {
         if let own = ExternalImageTrust.http(for: url) {
             let r = URLRequest(url: url)
             if let hit = cache.cachedResponse(for: r) { return hit.data }
-            guard let (data, resp) = try? await own.send(r, limit: 32 << 20), (200..<300).contains(resp.statusCode) else { return nil }
+            guard !ExternalImageTrust.isResting(url), let (data, resp) = try? await own.send(r, limit: 32 << 20) else { return nil }
+            ExternalImageTrust.note(url, resp)
+            guard (200..<300).contains(resp.statusCode) else { return nil }
             cache.storeCachedResponse(CachedURLResponse(response: resp, data: data), for: r)
             return data
         }

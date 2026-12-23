@@ -32,8 +32,8 @@ final class ExternalStore {
 
     enum Status: Equatable { case idle, syncing, failed(ExternalError) }
 
-    private(set) var servers: [ExternalServer] = []
-    private(set) var status: [String: Status] = [:]
+    var servers: [ExternalServer] = []
+    var status: [String: Status] = [:]
 
     @ObservationIgnored private(set) weak var model: AppModel?
     @ObservationIgnored private(set) var user: String?
@@ -52,7 +52,16 @@ final class ExternalStore {
     @ObservationIgnored var weighed: [String: Date] = [:]
     /// 每台媒体服务器最新加入的（主页那一排、服务器的页面）
     private(set) var newcomers: [String: [HomeEntry]] = [:]
-    @ObservationIgnored private var links: [String: ExternalHTTP] = [:]
+    @ObservationIgnored var links: [String: ExternalHTTP] = [:]
+    /// 取图的出口：每条线路一个（认各自的证书），不和清单、影片挤
+    @ObservationIgnored private var pictures: [String: ExternalHTTP] = [:]
+    /// 登录被挡了（锁定、停用、防火墙）：到这个时候为止不再试
+    @ObservationIgnored private var barred: [String: (until: Date, why: ExternalError)] = [:]
+    /// 连着几次清单回 403、最近一次是什么时候：隔得越来越久再试
+    @ObservationIgnored private var refusals: [String: (count: Int, at: Double)] = [:]
+    /// 正在问别的线路的；上次问是什么时候（ExternalStore+Lines）
+    @ObservationIgnored var rerouting: [String: Task<ExternalServer?, Never>] = [:]
+    @ObservationIgnored var rerouted: [String: Date] = [:]
     @ObservationIgnored private var jobs: [String: Task<Void, Never>] = [:]
     /// 正在重新登录的
     @ObservationIgnored private var logins: [String: Task<EmbyClient, Error>] = [:]
@@ -87,17 +96,23 @@ final class ExternalStore {
     /// 登录时报给服务器的这台设备。编号是随机的，看不出是哪个 Cuven 账户；每个账户一个：
     /// 同一个编号、同一个用户再登录一次，Jellyfin 会让上一次登录的失效
     static var device: ExternalDevice {
-        let key = "cuven.external.device", d = UserDefaults.standard
-        let install = d.string(forKey: key) ?? UUID().uuidString
-        d.set(install, forKey: key)
         return ExternalDevice(name: UIDevice.current.name, id: ExternalPath.hash("\(install)|\(owner)"),
                               version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1")
     }
 
+    /// 这台设备的编号放在钥匙串：重装以后还是同一台，管理员按设备放行的不用重来。以前放在 UserDefaults 的搬过去
+    private static let install: String = {
+        let key = "cuven.external.device", d = UserDefaults.standard, old = d.string(forKey: key)
+        if let mine = Keychain.get(account: key).flatMap({ String(data: $0, encoding: .utf8) }), !mine.isEmpty { return mine }
+        let id = old ?? UUID().uuidString
+        if Keychain.set(Data(id.utf8), account: key) { d.removeObject(forKey: key) } else { d.set(id, forKey: key) }
+        return id
+    }()
+
     /// 后台下载的回调（不在主线程上）问：这台主机的这张自签证书，用户点过「信任」没有。那时名单不一定读进来了，直接看存着的
     nonisolated static func trusts(_ host: String, _ mark: String) -> Bool {
         guard let d = UserDefaults.standard.data(forKey: listKey(owner)), let l = try? JSONDecoder().decode([ExternalServer].self, from: d) else { return false }
-        return l.contains { $0.trusted == mark && URL(string: $0.base)?.host?.lowercased() == host.lowercased() }
+        return l.contains { $0.routes.contains { $0.trusted == mark && URL(string: $0.base)?.host?.lowercased() == host.lowercased() } }
     }
 
     // MARK: 开始、停
@@ -127,15 +142,17 @@ final class ExternalStore {
         for j in jobs.values { j.cancel() }
         for j in logins.values { j.cancel() }
         for j in looking.values { j.cancel() }
+        for j in rerouting.values { j.cancel() }
         for l in links.values { l.shutdown() }
         loading?.cancel()
         asking?.cancel()
         jobs = [:]; logins = [:]; links = [:]; loading = nil; asking = nil; askAgain = false
         servers = []; status = [:]; catalogs = [:]; synced = [:]; seasons = [:]; files = [:]
+        barred = [:]; refusals = [:]; rerouting = [:]; rerouted = [:]
         rooms = [:]; guests = [:]; looked = [:]; looking = [:]; newcomers = [:]; logoQueue = []; logoAsked = [:]
         book = ExternalBook()
         ready = false
-        ExternalImageTrust.set([])
+        trustImages()
     }
 
     private func open(_ uid: String) {
@@ -143,6 +160,8 @@ final class ExternalStore {
         user = uid
         Self.owner = uid
         if let d = UserDefaults.standard.data(forKey: Self.listKey(uid)), let l = try? JSONDecoder().decode([ExternalServer].self, from: d) { servers = l }
+        // 上次就知道密码不对了：等人来改
+        for s in servers where s.kind.isMediaServer && secret(s.id).stale == true { status[s.id] = .failed(.signIn) }
         trustImages()
         guard !servers.isEmpty else {
             ready = true
@@ -176,7 +195,7 @@ final class ExternalStore {
         }
     }
 
-    private func save() {
+    func save() {
         guard let user else { return }
         if servers.isEmpty { UserDefaults.standard.removeObject(forKey: Self.listKey(user)) }
         else if let d = try? JSONEncoder().encode(servers) { UserDefaults.standard.set(d, forKey: Self.listKey(user)) }
@@ -195,24 +214,31 @@ final class ExternalStore {
         var s = server
         if let i = servers.firstIndex(where: { $0.id == s.id }) {
             s.added = servers[i].added
+            s.lines = servers[i].lines(changing: ExternalLine(base: s.base, trusted: s.trusted))
             servers[i] = s
         } else {
             servers.append(s)
         }
         reset(s.id)
+        barred[s.id] = nil
+        refusals[s.id] = nil
+        rerouted[s.id] = nil
         save()
         sync(s)
     }
 
     /// 改名字、改要收哪几个库
     func update(_ server: ExternalServer) {
-        guard let i = servers.firstIndex(where: { $0.id == server.id }), servers[i] != server else { return }
+        guard let i = servers.firstIndex(where: { $0.id == server.id }) else { return }
         let old = servers[i]
-        servers[i] = server
+        // 只收这两样：界面手上那份可能旧了，这会儿里换过线路、权限的不能盖回去
+        servers[i].name = server.name
+        servers[i].roots = server.roots
+        guard servers[i] != old else { return }
         save()
         guard old.roots != server.roots else { return }
         reset(server.id)
-        sync(server)
+        sync(servers[i])
     }
 
     func remove(_ id: String) {
@@ -227,6 +253,8 @@ final class ExternalStore {
         reset(id)
         catalogs[id] = nil
         status[id] = nil
+        barred[id] = nil
+        refusals[id] = nil
         ExternalVault.delete(user, id)
         DiskCache.remove(Self.catalogFile(id))
         save()
@@ -240,13 +268,21 @@ final class ExternalStore {
         jobs[id] = nil
         logins[id]?.cancel()
         logins[id] = nil
+        rerouting[id]?.cancel()
+        rerouting[id] = nil
         links[id]?.shutdown()
         links[id] = nil
         synced[id] = nil
         files[id] = nil
         rooms[id] = nil
+        forgetSeasons(id)
+    }
+
+    /// 点开时记着的不算了（图片、地址里写着原来那条线路）
+    func forgetSeasons(_ id: String) {
         looked = [:]
         seasons = seasons.filter { ExternalPath.server(of: $0.key) != id }
+        guests = guests.filter { ExternalPath.server(of: $0.key) != id }
     }
 
     // MARK: 连过去
@@ -258,22 +294,96 @@ final class ExternalStore {
         return l
     }
 
-    private func secret(_ id: String) -> ExternalSecret { user.flatMap { ExternalVault.load($0, id) } ?? ExternalSecret() }
+    func secret(_ id: String) -> ExternalSecret { user.flatMap { ExternalVault.load($0, id) } ?? ExternalSecret() }
 
-    private func client(_ s: ExternalServer) -> EmbyClient {
+    func client(_ s: ExternalServer) -> EmbyClient {
         var c = EmbyClient(kind: s.kind, base: s.base, transport: http(s), device: Self.device, userId: s.userId, token: secret(s.id).token)
         c.policy = s.policy
+        c.hid = s.hides
+        let id = s.id, uid = user
+        c.heard = { [weak self] u in Task { @MainActor in self?.heard(u, id, uid) } }
         return c
     }
 
-    /// 媒体服务器：令牌被作废了（服务器那边登出、改过设置）拿存着的密码重新登录一次再来
+    /// 刷新时顺手问到的：管理员改过权限、用户藏过库
+    private func heard(_ u: EmbyUser, _ id: String, _ uid: String?) {
+        guard uid == user, let i = servers.firstIndex(where: { $0.id == id }) else { return }
+        var s = servers[i]
+        s.policy = u.policy ?? s.policy
+        s.hides = u.hides
+        if !s.roots.isEmpty { s.asked = Date().timeIntervalSince1970 }
+        guard s != servers[i] else { return }
+        servers[i] = s
+        save()
+    }
+
+    /// 要人来改的（口令、证书、地址），自己再试也没用。登录被挡的只算一阵子：可能是临时锁定
+    func needsHand(_ id: String) -> Bool {
+        guard case .failed(let e)? = status[id], e.needsSignIn else { return false }
+        return e != .denied || (barred[id]?.until ?? .distantPast) > Date()
+    }
+
+    /// 媒体服务器：令牌被作废了（服务器那边登出、改过设置）拿存着的密码重新登录一次再来；这条线路不通就换一条再来
     func media<T: Sendable>(_ s: ExternalServer, _ body: @Sendable (EmbyClient) async throws -> T) async throws -> T {
-        let c = client(s)
+        // 传进来的那份可能旧了：这会儿里换过线路
+        let s = server(s.id) ?? s
+        do { return try await attempt(s, body) } catch let e as ExternalError where Self.isLineDown(e) {
+            guard let now = await reroute(s) else { throw e }
+            return try await attempt(now, body)
+        }
+    }
+
+    private func attempt<T: Sendable>(_ s: ExternalServer, _ body: @Sendable (EmbyClient) async throws -> T) async throws -> T {
+        // 存着的密码已经被拒过：不再去试，反复错会把账户锁住
+        if secret(s.id).stale == true { throw ExternalError.signIn }
+        if let b = barred[s.id], b.until > Date() { throw b.why }
+        let h = http(s), c = client(s)
         do {
             guard c.token != nil else { throw ExternalError.signIn }
             return try await body(c)
-        } catch let e as ExternalError where e == .signIn {
+        } catch let e as ExternalError where e == .signIn || e == .badResponse {
+            // 搬到别的域名去了：令牌没跟过去，那边才不认
+            if let to = h.takeStray(), let now = try await relocate(s, to) { return try await attempt(now, body) }
+            guard e == .signIn else { throw e }
             return try await body(try await login(s, instead: c.token))
+        }
+    }
+
+    /// 登录被拒了：密码不对的记进钥匙串（重开 App 也不再试），别的歇一刻钟
+    private func rejected(_ id: String, _ e: ExternalError) {
+        guard let user else { return }
+        switch e {
+        case .signIn:
+            var k = secret(id)
+            k.stale = true
+            ExternalVault.save(k, user, id)
+        case .denied, .blocked, .challenged:
+            barred[id] = (Date().addingTimeInterval(900), e)
+        default: return
+        }
+        status[id] = .failed(e)
+    }
+
+    // MARK: 改登录信息
+
+    /// 存着能用的密码：改地址时可以留空
+    func keepsPassword(_ id: String) -> Bool {
+        let k = secret(id)
+        return k.stale != true && !(k.password ?? "").isEmpty
+    }
+
+    /// 登录填好的那台。old：改的是哪一台。密码留空、用户名没改、还是同一台服务器的，用钥匙串里存着的那个，不交给界面；
+    /// 换了服务器、换了用户的回 nil：要重新输
+    func signIn(_ f: ExternalConnect.Found, username: String, password: String, editing old: ExternalServer?) async throws -> ExternalConnect.Draft? {
+        guard password.isEmpty, let old, old.kind.isMediaServer, keepsPassword(old.id) else {
+            return try await ExternalConnect.signIn(f, username: username, password: password, device: Self.device)
+        }
+        guard username.trimmingCharacters(in: .whitespacesAndNewlines) == old.username, let id = f.serverId, !id.isEmpty, id == old.serverId, f.kind == old.kind,
+              let mine = secret(old.id).password else { return nil }
+        do { return try await ExternalConnect.signIn(f, username: username, password: mine, device: Self.device) } catch let e as ExternalError {
+            // 存着的也不对了：再点一次不能又拿它去试
+            if e == .signIn, server(old.id) != nil { rejected(old.id, e) }
+            throw e
         }
     }
 
@@ -285,13 +395,17 @@ final class ExternalStore {
         if let t = c.token, t != old { return c }
         guard let user, let password = secret(s.id).password else { throw ExternalError.signIn }
         let job = Task {
-            let r = try await c.signIn(username: s.username, password: password)
+            let r: (userId: String, token: String, policy: ExternalPolicy?)
+            do { r = try await c.signIn(username: s.username, password: password) } catch let e as ExternalError {
+                if !Task.isCancelled, self.user == user, secret(s.id).password == password { rejected(s.id, e) }
+                throw e
+            }
             // 这会儿里改过、删掉了，或者换了人
             guard !Task.isCancelled, self.user == user, let i = servers.firstIndex(where: { $0.id == s.id }) else { throw ExternalError.cancelled }
             ExternalVault.save(ExternalSecret(password: password, token: r.token), user, s.id)
             if servers[i].userId != r.userId || servers[i].policy != r.policy {
                 servers[i].userId = r.userId
-                servers[i].policy = r.policy
+                servers[i].policy = r.policy ?? servers[i].policy
                 save()
             }
             var fresh = c
@@ -321,7 +435,9 @@ final class ExternalStore {
             let age = now - (synced[s.id] ?? 0)
             let least: Double = s.kind.isMediaServer ? (pulled ? 60 : 900) : (pulled ? 600 : 6 * 3600)
             // 口令不对、证书没人认：等人来改。自己一遍遍试，有的服务器（Alist）会把这个网络整个锁住
-            if !force, case .failed(let e)? = status[s.id], e.needsSignIn { continue }
+            if !force, needsHand(s.id) { continue }
+            // 连着回 403：多半是防火墙、限流，一次比一次隔得久（一刻钟起，最长两小时）
+            if !force, let r = refusals[s.id], now - r.at < (pulled ? 60 : min(900 * pow(2, Double(r.count - 1)), 7200)) { continue }
             if force || age > least { sync(s) }
         }
         ask()
@@ -369,7 +485,13 @@ final class ExternalStore {
             self.jobs[s.id] = nil
             // 诊断里只有服务器的种类和用时：地址、名字、片名都不写
             switch r {
-            case .success(let c):
+            case .success(var c):
+                self.refusals[s.id] = nil
+                // 服务器强制 https，刚才已经从那边读成了：往后直接去，令牌不再先走一遍明文
+                if let up = self.links[s.id]?.upgraded, let now = self.server(s.id), up != now.base {
+                    self.adopt(s.id, ExternalLine(base: up, trusted: now.trusted), replacing: true)
+                    c = Self.rebased(c, now.base, up)
+                }
                 Perf.log("external \(s.kind.rawValue) read in \(Perf.ms(since: t0)) ms\(c.truncated && !s.kind.isMediaServer ? ", truncated" : "")")
                 self.status[s.id] = .idle
                 self.synced[s.id] = Date().timeIntervalSince1970
@@ -382,9 +504,17 @@ final class ExternalStore {
                     DiskCache.save(c, Self.catalogFile(s.id))
                 }
                 self.ask()
+                // 挑过库的，刷新时不问用户自己的那一份：一天另问一次权限
+                if s.kind.isMediaServer, let now = self.server(s.id), !now.roots.isEmpty, Date().timeIntervalSince1970 - (now.asked ?? 0) > 86400 {
+                    Task { _ = try? await self.media(now) { try await $0.me() } }
+                }
             case .failure(let e):
                 Perf.log("external \(s.kind.rawValue) failed in \(Perf.ms(since: t0)) ms: \(e.code)")
                 self.status[s.id] = e == .cancelled ? .idle : .failed(e)
+                switch e {
+                case .forbidden, .blocked, .challenged: self.refusals[s.id] = ((self.refusals[s.id]?.count ?? 0) + 1, Date().timeIntervalSince1970)
+                default: self.refusals[s.id] = nil
+                }
             }
         }
     }
@@ -617,6 +747,8 @@ final class ExternalStore {
             let h = http(s)
             return Opened(http: h, file: f, stream: WebDAVClient(base: s.base, transport: h).stream(f), client: nil)
         }
+        // 管理员不许这个账户播放：服务器自己不拦，由客户端照办
+        if s.policy?.plays == false { throw ExternalError.refused }
         // 路径里的编号就够了（条目编号，或者「条目~媒体源」）：剧集的每一集不在清单里
         let ids = key.split(separator: "~", maxSplits: 1).map(String.init)
         let known = catalogs[id]?.movies.lazy.flatMap(\.files).first { $0.key == key }
@@ -626,7 +758,9 @@ final class ExternalStore {
         let stream = try await media(s) { try await $0.stream(f) }
         // 从翻库、搜索那里直接放的：收进清单，「继续观看」才有它
         if known == nil, model?.playback.entries[path]?.seriesPath == nil { adopt(path) }
-        return Opened(http: http(s), file: f, stream: stream, client: client(s))
+        // 问的时候可能换过线路
+        let now = server(id) ?? s
+        return Opened(http: http(now), file: f, stream: stream, client: client(now))
     }
 
     /// 清单里的那一份。Emby / Jellyfin 的分集不在清单里
@@ -702,9 +836,18 @@ final class ExternalStore {
 
     // MARK: 图
 
-    /// 自签证书的服务器上的海报：图片管线用系统的规矩取不到，交给认得那张证书的出口
+    /// 外接服务器上的海报：交给认得它、认得它证书的出口。每条线路都认：换线路以前画上的还写着原来的地址
     private func trustImages() {
-        ExternalImageTrust.set(servers.filter { $0.trusted != nil }.map { (base: $0.base, http: http($0)) })
+        var now: [String: ExternalHTTP] = [:], list: [(base: String, http: ExternalHTTP)] = []
+        for l in servers.flatMap(\.routes) {
+            let key = "\(l.base) \(l.trusted ?? "")"
+            let h = now[key] ?? pictures[key] ?? ExternalHTTP(base: l.base, login: nil, trusted: l.trusted)
+            now[key] = h
+            list.append((l.base, h))
+        }
+        for (k, h) in pictures where now[k] == nil { h.shutdown() }
+        pictures = now
+        ExternalImageTrust.set(list)
     }
 }
 
@@ -749,27 +892,5 @@ extension AppModel {
             }
         }
         return out
-    }
-}
-
-/// 图片管线（不在主线程上）问：这个地址是不是用户信任过证书的那台服务器
-enum ExternalImageTrust {
-    private static let lock = NSLock()
-    private nonisolated(unsafe) static var list: [(origin: String, http: ExternalHTTP)] = []
-
-    static func set(_ l: [(base: String, http: ExternalHTTP)]) {
-        let now = l.compactMap { b in URL(string: b.base).flatMap(origin).map { (origin: $0, http: b.http) } }
-        lock.lock(); list = now; lock.unlock()
-    }
-
-    static func http(for url: URL) -> ExternalHTTP? {
-        guard url.scheme?.lowercased() == "https", let o = origin(url) else { return nil }
-        lock.lock(); defer { lock.unlock() }
-        return list.first { $0.origin == o }?.http
-    }
-
-    private static func origin(_ u: URL) -> String? {
-        guard let h = u.host?.lowercased() else { return nil }
-        return "\(h):\(u.port ?? (u.scheme?.lowercased() == "https" ? 443 : 80))"
     }
 }
