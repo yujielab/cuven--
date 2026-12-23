@@ -71,9 +71,17 @@ actor Driver {
         case "catalog":
             guard var d = draft else { throw Bad(what: "sign in first") }
             if let r = c["roots"] { d.server.roots = try JSONDecoder().decode([ExternalRoot].self, from: JSONSerialization.data(withJSONObject: r)) }
-            let got = d.server.kind.isMediaServer
-                ? try await client(d).catalog(roots: d.server.roots, previous: nil, progress: nil)
-                : try await WebDAVClient(base: d.server.base, transport: d.http).catalog(roots: d.server.roots, previous: nil, progress: nil)
+            var got = ExternalCatalog()
+            if d.server.kind.isMediaServer {
+                // 媒体服务器不整库读：最新加入的那一批，每部再取全的，剧问有哪几季
+                let c = client(d), new = try await c.newest(in: try await c.resolve(d.server.roots), limit: 100)
+                for t in try await c.titles((new.movies.map(\.key)) + new.shows.map(\.key)) {
+                    if case .movie(let m) = t { got.movies.append(m) }
+                    if case .show(var s) = t { s.seasons = try await c.seasons(of: s.key); got.shows.append(s) }
+                }
+            } else {
+                got = try await WebDAVClient(base: d.server.base, transport: d.http).catalog(roots: d.server.roots, previous: nil, progress: nil)
+            }
             catalog = got
             return ["catalog": json(got)]
         case "episodes":

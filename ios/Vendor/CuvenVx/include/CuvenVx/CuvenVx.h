@@ -43,6 +43,8 @@ typedef struct {
   int tb_num, tb_den;
   /* 开始的时刻（tb 为单位），不知道是 VX_NONE */
   int64_t start;
+  /* 文件里的索引记到什么时候（tb 为单位），没有是 VX_NONE */
+  int64_t indexed;
   const uint8_t *extra;
   int extra_len;
   const char *lang, *title;
@@ -84,8 +86,9 @@ void vx_close(VX *v);
 
 /* FFmpeg 的格式名：mpegts、avi、asf… */
 const char *vx_format(VX *v);
-/* 片长（微秒），不知道是 VX_NONE */
+/* 片长（微秒），不知道是 VX_NONE。sure 是 0 的靠不住：没下完的 RMVB 写的是整部的，没下完的 WMV 只能照码率估 */
 int64_t vx_duration(VX *v);
+int vx_duration_sure(VX *v);
 int vx_count(VX *v);
 void vx_stream(VX *v, int i, VXStream *out);
 

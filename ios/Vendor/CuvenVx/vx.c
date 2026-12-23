@@ -11,6 +11,7 @@
 #include "libavfilter/buffersrc.h"
 #include "libavformat/avformat.h"
 #include "libavutil/dovi_meta.h"
+#include "libavutil/intreadwrite.h"
 #include "libavutil/opt.h"
 #include "libavutil/pixdesc.h"
 
@@ -24,6 +25,8 @@ struct VX {
     AVPacket *packet;
     /* 杜比配置：每条流一份，25 个字节够了 */
     uint8_t (*dolby)[24];
+    /* FLV 写的是毫秒：换成 90 kHz，和 TS、VOB 一样，没有索引时好按位置推时刻（EngineClock） */
+    int scale;
 };
 
 static int stopped(VX *v) { return v->source.stop && v->source.stop(v->source.opaque); }
@@ -71,6 +74,7 @@ VX *vx_open(const VXSource *source, const char *name, int probe, int *error) {
         vx_close(v);
         return NULL;
     }
+    v->scale = 1;
     AVFormatContext *fc = v->fc;
     fc->pb = v->io;
     fc->flags |= AVFMT_FLAG_CUSTOM_IO;
@@ -89,6 +93,7 @@ VX *vx_open(const VXSource *source, const char *name, int probe, int *error) {
         vx_close(v);
         return NULL;
     }
+    if (strstr(v->fc->iformat->name, "flv")) v->scale = 90;
     if (probe && avformat_find_stream_info(v->fc, NULL) < 0 && stopped(v)) {
         *error = 2;
         vx_close(v);
@@ -110,6 +115,20 @@ void vx_close(VX *v) {
 
 const char *vx_format(VX *v) { return v->fc->iformat->name; }
 int64_t vx_duration(VX *v) { return v->fc->duration == AV_NOPTS_VALUE || v->fc->duration <= 0 ? VX_NONE : v->fc->duration; }
+
+int vx_duration_sure(VX *v) {
+    if (v->fc->duration_estimation_method == AVFMT_DURATION_FROM_BITRATE) return 0;
+    if (strcmp(v->fc->iformat->name, "rm")) return 1;
+    /* RMVB 的索引在末尾：没下完的只有刚才读过的那几条 */
+    for (unsigned i = 0; i < v->fc->nb_streams; i++) {
+        AVStream *st = v->fc->streams[i];
+        int n = avformat_index_get_entries_count(st);
+        const AVIndexEntry *e = n > 0 ? avformat_index_get_entry(st, n - 1) : NULL;
+        if (e && av_rescale_q(e->timestamp, st->time_base, AV_TIME_BASE_Q) > v->fc->duration / 2) return 1;
+    }
+    return 0;
+}
+
 int vx_count(VX *v) { return (int)v->fc->nb_streams; }
 
 static const char *tag(AVDictionary *d, const char *key) {
@@ -117,7 +136,7 @@ static const char *tag(AVDictionary *d, const char *key) {
     return e && e->value ? e->value : "";
 }
 
-static int64_t whole(int64_t t) { return t == AV_NOPTS_VALUE ? VX_NONE : t; }
+static int64_t whole(VX *v, int64_t t) { return t == AV_NOPTS_VALUE ? VX_NONE : t * v->scale; }
 
 /* 杜比视界的配置盒（dvcC），照 MP4 里的样子排好 */
 static const uint8_t *dolby(VX *v, int i, const AVCodecParameters *p) {
@@ -146,8 +165,11 @@ void vx_stream(VX *v, int i, VXStream *o) {
     AVProgram *program = av_find_program_from_stream(v->fc, NULL, i);
     o->program = program ? program->id : -1;
     o->tb_num = st->time_base.num;
-    o->tb_den = st->time_base.den;
-    o->start = whole(st->start_time);
+    o->tb_den = st->time_base.den * v->scale;
+    o->start = whole(v, st->start_time);
+    int entries = avformat_index_get_entries_count(st);
+    const AVIndexEntry *last = entries > 0 ? avformat_index_get_entry(st, entries - 1) : NULL;
+    o->indexed = last ? whole(v, last->timestamp) : VX_NONE;
     o->extra = p->extradata;
     o->extra_len = p->extradata_size;
     o->lang = tag(st->metadata, "language");
@@ -205,14 +227,15 @@ int vx_read(VX *v, VXPacket *o) {
         if (stopped(v)) return -1;
         if (r < 0) {
             if (r == AVERROR_EOF) return 0;
-            if (r == AVERROR_EXIT || r == AVERROR(EIO) || r == AVERROR(ENOMEM)) return -1;
+            /* 真读不到字节的，上面 stopped 已经知道了；RM 碰到残缺的一块回的也是 EIO */
+            if (r == AVERROR_EXIT || r == AVERROR(ENOMEM)) return -1;
             if (avio_feof(v->io)) return 0;
             bad++;
             continue;
         }
         if (p->size <= 0) { bad++; continue; }
-        *o = (VXPacket){.stream = p->stream_index, .key = !!(p->flags & AV_PKT_FLAG_KEY), .pts = whole(p->pts), .dts = whole(p->dts),
-                        .duration = p->duration, .pos = p->pos, .data = p->data, .size = p->size, .raw = p};
+        *o = (VXPacket){.stream = p->stream_index, .key = !!(p->flags & AV_PKT_FLAG_KEY), .pts = whole(v, p->pts), .dts = whole(v, p->dts),
+                        .duration = p->duration * v->scale, .pos = p->pos, .data = p->data, .size = p->size, .raw = p};
         return 1;
     }
     return 0;
@@ -227,13 +250,33 @@ static void refresh(VX *v) {
 
 int vx_seek_time(VX *v, int stream, int64_t t) {
     refresh(v);
+    t /= v->scale;
     if (avformat_seek_file(v->fc, stream, INT64_MIN, t, t, 0) >= 0) return 0;
     if (stopped(v)) return -1;
     refresh(v);
     return av_seek_frame(v->fc, stream, t, AVSEEK_FLAG_BACKWARD) >= 0 ? 0 : -1;
 }
 
+/* FLV 没有同步字：从 pos 起找一个头尾对得上的标签（类型、流号是 0、末尾又写了一遍长度）。
+ * 不找的话 FFmpeg 拿半截的字节当长度，一跳十几 MB */
+static int64_t align(VX *v, int64_t pos) {
+    for (int size = 256 << 10; size <= 4 << 20; size *= 16) {
+        refresh(v);
+        uint8_t *b = av_malloc(size);
+        int n = b && avio_seek(v->io, pos, SEEK_SET) >= 0 ? avio_read(v->io, b, size) : 0;
+        for (int i = 0; i + 15 <= n; i++) {
+            if ((b[i] != 8 && b[i] != 9 && b[i] != 18) || b[i + 8] || b[i + 9] || b[i + 10]) continue;
+            int len = b[i + 1] << 16 | b[i + 2] << 8 | b[i + 3], end = i + 11 + len;
+            if (len > 0 && end + 4 <= n && AV_RB32(b + end) == (uint32_t)len + 11) { av_free(b); return pos + i; }
+        }
+        av_free(b);
+        if (n < size) break;
+    }
+    return pos;
+}
+
 int vx_seek_byte(VX *v, int64_t pos) {
+    if (v->scale > 1 && pos > 0) pos = align(v, pos);
     refresh(v);
     return av_seek_frame(v->fc, -1, pos, AVSEEK_FLAG_BYTE) >= 0 ? 0 : -1;
 }

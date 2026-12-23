@@ -13,6 +13,8 @@ final class EngineMedia {
         var id = -1
         var program = -1
         var tick = (num: Int64(1), den: Int64(1))
+        /// 文件里的索引记到什么时候（微秒）
+        var indexed: Int64?
         var extra = Data()
         var lang = "", title = ""
         var isDefault = false, forced = false, commentary = false, hearing = false, still = false
@@ -39,8 +41,9 @@ final class EngineMedia {
 
     let handle: OpaquePointer
     let format: String
-    /// 微秒；nil = 文件里没写
+    /// 微秒；nil = 文件里没写。sure：靠得住（没下完的靠不住）
     let duration: Int64?
+    let sure: Bool
     let streams: [Stream]
     private let tap: Tap
 
@@ -64,6 +67,7 @@ final class EngineMedia {
         format = String(cString: vx_format(v))
         let d = vx_duration(v)
         duration = d == Self.none ? nil : d
+        sure = vx_duration_sure(v) != 0
         streams = (0..<vx_count(v)).map { i in
             var x = VXStream()
             vx_stream(v, i, &x)
@@ -116,6 +120,7 @@ extension EngineMedia.Stream {
         id = Int(x.id)
         program = Int(x.program)
         tick = (Int64(max(1, x.tb_num)), Int64(max(1, x.tb_den)))
+        if x.indexed != EngineMedia.none { indexed = us(x.indexed) }
         extra = data(x.extra, x.extra_len)
         lang = text(x.lang)
         title = text(x.title)

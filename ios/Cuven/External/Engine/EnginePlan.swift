@@ -59,7 +59,7 @@ struct EnginePlan {
 
     /// source 只用来告诉它码率多高
     init(_ media: EngineMedia, source: EngineSource, encoder make: ((EngineCanvas) throws -> EngineEncoder)?) throws {
-        let all = media.streams, bytes = ["mpegts", "mpeg"].contains(media.format)
+        let all = media.streams
         func area(_ i: Int) -> Int { all[i].width * all[i].height }
         guard let picture = all.indices.filter({ all[$0].kind == .video && !all[$0].still && area($0) > 0 }).max(by: { area($0) < area($1) }) else {
             throw ExternalError.unsupported("no picture")
@@ -67,6 +67,8 @@ struct EnginePlan {
         self.picture = picture
         streams = Self.names(media)
         let s = all[picture]
+        // 没有索引的按位置推时刻：TS、VOB，还有直播录下来的 FLV
+        let bytes = ["mpegts", "mpeg"].contains(media.format) || media.format.hasSuffix("flv") && (s.indexed ?? 0) < (media.duration ?? 0) / 2
         // 一份录像里好几套节目的，只要画面那一套；TrueHD 里夹着一条 AC-3 的（蓝光都是），用那条 AC-3
         let heard = all.indices.filter { i in
             let a = all[i]
@@ -125,6 +127,7 @@ struct EnginePlan {
             length = try Self.survey(reader, clock, first: zero, size: source.size, rate: rate)
         } else {
             length = media.duration.map { $0 - max(0, origin) } ?? Int64(Double(source.size) / rate * 1e6)
+            if !media.sure || media.duration == nil, let end = Self.end(reader) { length = end }
         }
         length = max(length, span, Self.seconds)
 
@@ -280,6 +283,17 @@ struct EnginePlan {
     }
 
     // MARK: 片长
+
+    /// 文件头里写的靠不住（没下完）：跳到最后面读到头，看到几分几秒就是几分几秒
+    private static func end(_ reader: EngineReader) -> Int64? {
+        guard (try? reader.seek(47 * 3600 * seconds)) != nil else { return nil }
+        var last: Int64?, total = 0
+        while total < 48 << 20, let p = try? reader.next() {
+            total += Int(p.raw.size)
+            if let t = p.t ?? p.d, t < 47 * 3600 * seconds { last = max(last ?? t, t) }
+        }
+        return total < 48 << 20 ? last.map { $0 + 40_000 } : nil
+    }
 
     private typealias Place = (raw: Int64, pos: Int64)
 
