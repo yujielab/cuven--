@@ -11,6 +11,16 @@ extension ExternalStore {
         save()
     }
 
+    /// 别的设备改过的收进来：名字、挑过的库、有哪几条线路。正用着的是哪条、登录的那一份是这台自己的。
+    /// 线路要真的存下来：只记成「对齐了」，下一轮又拿这台旧的去盖别人刚改的，两台都开着就来回盖
+    func take(_ s: ExternalServer) {
+        guard let i = servers.firstIndex(where: { $0.id == s.id }) else { return }
+        let old = servers[i].lines
+        servers[i].lines = s.lines
+        update(s)
+        if old != s.lines { save() }
+    }
+
     /// 摆出来的这台登录：别处也正要用它的话，等的是同一次。登录好了是 nil；密码不对的已经记下来等人重新输，不反复试
     func enter(_ id: String) async -> ExternalError? {
         guard let s = server(id) else { return .cancelled }

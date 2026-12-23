@@ -417,6 +417,7 @@ final class ExternalCloud {
         let pull = wantsPull, now = flushing
         wantsPull = false
         flushing = false
+        held = nil
         guard agreed, pull || now || Date() >= quiet else { return }
         if !state.told, pull, state.tapped == nil {
             guard await glance(uid, live), live() else { return }
@@ -424,6 +425,8 @@ final class ExternalCloud {
         if !state.told {
             guard await tell(uid, live), live() else { return held = nil }
         }
+        // 正要移除的：刚拿来的名单里还有它，不能照着又加回来
+        held?.all.servers.removeAll { s in s.id.map { state.removals[$0] != nil } ?? false }
         for (id, at) in state.removals {
             let (code, _) = await send(uid, "DELETE", "/v1/servers/\(id)?at=\(at)", nil)
             guard live() else { return }
@@ -725,9 +728,10 @@ final class ExternalCloud {
             // 本来就有的：名字、线路、挑过的库照新的。登录的那一份不动，除非它已经登录不上了
             mine.name = s.name
             mine.roots = s.roots
-            if var l = s.lines, !l.isEmpty {
+            if s.kind.isMediaServer {
+                var l = s.lines ?? [ExternalLine(base: s.base, name: nil, trusted: s.trusted)]
                 if !l.contains(where: { $0.base == mine.base }) { l.append(ExternalLine(base: mine.base, name: nil, trusted: mine.trusted)) }
-                mine.lines = l
+                mine.lines = l.count > 1 ? l : nil
             }
             var secret = ExternalVault.load(uid, s.id) ?? ExternalSecret(), broken = secret.stale == true
             if case .failed(let e)? = store.status[s.id], e.needsSignIn { broken = true }
@@ -746,7 +750,7 @@ final class ExternalCloud {
             guard store.servers.contains(where: { $0.id == s.id }) else { return }
             marks[s.id] = Mark(content: CloudServer(mine, secret).mark, at: at, sent: true)
             saveMarks()
-            return store.update(mine)
+            return store.take(mine)
         }
     }
 

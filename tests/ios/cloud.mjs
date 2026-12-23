@@ -134,7 +134,19 @@ export default ({ code, cut, ok, swift }) => {
     await b.pull()
     same(ExternalStore.shared.servers.first { $0.id == emby.id }?.name, "新名字", "改了名字：跟着改"); same(ExternalVault.load("u1", emby.id)?.token, "tok-b", "登录的那一份不动")
 
+    // 一台加了线路：别的设备跟着有，不拿自己手上旧的又盖回去
+    a.use(); let twoLines = [ExternalLine(base: emby.base), ExternalLine(base: "https://spare.example.com", name: "备用")]
+    a.store.servers[a.store.servers.firstIndex { $0.id == emby.id }!].lines = twoLines; a.store.save(); await settle(); var linePuts = Net.log.count
+    await b.pull(); same(ExternalStore.shared.servers.first { $0.id == emby.id }?.lines, twoLines, "加了线路：跟着有")
+    await a.pull(); await b.pull(); same(Net.log[linePuts...].filter { $0.method == "PUT" && $0.path.hasSuffix(emby.id) }.count, 0, "不来回盖")
+    a.use(); a.store.servers[a.store.servers.firstIndex { $0.id == emby.id }!].lines = nil; a.store.save(); await settle(); linePuts = Net.log.count
+    await b.pull(); await a.pull(); await b.pull(); ok(b.store.servers.first { $0.id == emby.id }?.lines == nil && !Net.log[linePuts...].contains { $0.method == "PUT" && $0.path.hasSuffix(emby.id) }, "删到只剩一条：跟着删")
+
     // ── 移除 ──
+    // 还没说成移除、又要重新说一遍同意的：先拿来的名单里还有它，不能又加回来
+    let c6 = Phone("c6"); c6.sign("u1"); await settle(); let back6 = Net.vault["u1"]!
+    Net.down = true; c6.store.servers = []; c6.store.save(); await settle(); Net.down = false; ExternalCloud.shared.state.told = false; ExternalCloud.shared.state.opened = 0; c6.store.entered = []
+    await c6.pull(); ok(c6.store.servers.isEmpty && c6.store.entered.isEmpty, "没网时移除的：连上了不又冒出来"); Net.vault["u1"] = back6; Net.log.removeAll { $0.method == "DELETE" }; b.use()
     ExternalStore.shared.remove(emby.id); await settle()
     ok(Net.vault["u1"]!.servers[emby.id] == nil && Net.vault["u1"]!.removed[emby.id] != nil, "移除：云端当场删")
     await a.pull(); ok(!ExternalStore.shared.servers.contains { $0.id == emby.id }, "别的设备也移除")
@@ -496,7 +508,9 @@ struct EmbyClient {
     }
     func ask() { asks += 1 }
     func add(_ s: ExternalServer, secret: ExternalSecret) { ExternalVault.save(secret, user!, s.id); if let i = servers.firstIndex(where: { $0.id == s.id }) { servers[i] = s } else { servers.append(s) }; save() }
-    func update(_ s: ExternalServer) { if let i = servers.firstIndex(where: { $0.id == s.id }), servers[i] != s { servers[i] = s; save() } }
+    /// 和真的一样：只收名字、挑过的库
+    func update(_ s: ExternalServer) { if let i = servers.firstIndex(where: { $0.id == s.id }), servers[i].name != s.name || servers[i].roots != s.roots { (servers[i].name, servers[i].roots) = (s.name, s.roots); save() } }
+    func take(_ s: ExternalServer) { guard let i = servers.firstIndex(where: { $0.id == s.id }) else { return }; let old = servers[i].lines; servers[i].lines = s.lines; update(s); if old != s.lines { save() } }
     func remove(_ id: String) { servers.removeAll { $0.id == id }; save() }
     static func plain(_ e: Error) -> ExternalError { e as? ExternalError ?? .unreachable }
 }
