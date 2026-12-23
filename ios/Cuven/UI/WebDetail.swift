@@ -503,6 +503,8 @@ struct SeriesDetailView: View {
     @State private var sought: ExternalWanted?
     /// 自己服务器上的这一季分享给朋友（ExternalShareViews.swift）
     @State private var sharing = ExternalSharing()
+    /// 点了「下载这一季」，正问要不要下
+    @State private var download: SeasonDownload?
     /// 这一季在哪几处有（片库、用户的几台服务器）：两处以上，季菜单里多一段「来源」
     private var sources: [Series] { AppModel.perPlace(model.sources(of: current), keep: current.path) }
 
@@ -619,9 +621,11 @@ struct SeriesDetailView: View {
                     .foregroundStyle(.white)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 8)
-                if seasons.count > 1 || !wanted.isEmpty || sources.count > 1 || !files.isEmpty && ExternalStore.shared.canMark(current.path) { seasonMenu }
+                if seasons.count > 1 || !wanted.isEmpty || sources.count > 1 || !files.isEmpty && current.isExternal { seasonMenu }
             }
             .padding(.horizontal, m.margin)
+            .modifier(SeasonDownloadQuestion(series: current.path, title: { current.displayTitle(model.seriesMetas[current.path]) + " · " + Self.badge($0) },
+                                             runtime: { f in f.ep.flatMap { info[$0]?.runtime } }, asking: $download))
 
             if files.isEmpty {
                 if loading {
@@ -698,6 +702,7 @@ struct SeriesDetailView: View {
                     Button(L("将这一季标为未看"), systemImage: "circle") { mark(nil, false) }
                 }
             }
+            if current.isExternal { SeasonDownloadItems(files: files, series: current.path, asking: $download) }
             if !wanted.isEmpty {
                 Button(L("请求其他季"), systemImage: "plus") { askSeason() }
             }

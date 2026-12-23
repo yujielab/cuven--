@@ -1330,6 +1330,48 @@ ${step('func offlineSource(')}
     await Clock.run(20)
     ok(Precache.shared.items.isEmpty && pieces(a) == 0 && inside(a).isEmpty, "问着地址就删掉：没有留下什么")
 
+    // 一整季一起排：照集号先后一集接一集地下，轮到了才去问那台服务器
+    do {
+        World.reset()
+        let season = ExternalPath.season("nas", "剧", 1)
+        func eps(_ n: ClosedRange<Int>, _ size: Int64) -> [EpisodeFile] {
+            n.map { i in World.remotes[path("E\\(i)")] = .init(size: size, away: false, subs: []); return EpisodeFile(path: path("E\\(i)"), name: "E\\(i).mkv", ep: i, size: size) }
+        }
+        func all(_ k: Precache.Phase) -> Int { Precache.shared.items.values.filter { $0.phase == k }.count }
+        func asks() -> [String] { World.links.map { String($0.path.split(separator: "/").last!) } }
+        let r = Precache.shared.download(season: eps(1...5, 1 << 30), of: season, title: { "剧 · " + $0.name }, runtime: { _ in 40 })
+        await Clock.run(5)
+        ok(r.started == 5 && r.lacking == nil && asks() == ["E1"] && all(.downloading) == 1 && all(.queued) == 4, "一上来只问第一集，别的排着（\\(asks())，\\(all(.queued))）")
+        await Clock.run(3600, until: { all(.done) == 5 })
+        ok(all(.done) == 5 && asks() == ["E1", "E2", "E3", "E4", "E5"], "照先后一集接一集（\\(asks())）")
+        ok(Precache.shared.items.values.allSatisfy { $0.series == season && $0.episode != nil }, "都记着是哪一季第几集")
+
+        // 中间重开 App：还是一次只问一集
+        World.reset()
+        _ = Precache.shared.download(season: eps(1...4, 1 << 30), of: season, title: { $0.name }, runtime: { _ in 40 })
+        await Clock.run(3)
+        World.relaunch(); await Clock.run(4)
+        ok(World.signs <= 1 && all(.queued) + all(.preparing) >= 3, "重开 App：没有一下子把排着的都问一遍（\\(World.signs) 次）")
+        await Clock.run(3600, until: { all(.done) == 4 })
+        ok(all(.done) == 4, "重开以后接着下完（\\(all(.done))）")
+
+        // 排着的时候又点了别的一部：手上这集下完就轮到它
+        World.reset()
+        _ = Precache.shared.download(season: eps(1...3, 2 << 30), of: season, title: { $0.name }, runtime: { _ in 40 })
+        await Clock.run(5)
+        _ = add("插队")
+        await Clock.run(3600, until: { all(.done) == 4 })
+        ok(asks() == ["E1", "插队", "E2", "E3"], "后点的那部排在下一个（\\(asks())）")
+
+        // 第二集在服务器上没有了：标没下完，后面的照下
+        World.reset()
+        let l = eps(1...3, 1 << 30)
+        World.remotes[path("E2")] = nil
+        _ = Precache.shared.download(season: l, of: season, title: { $0.name }, runtime: { _ in 40 })
+        await Clock.run(6 * 3600, until: { all(.done) == 2 && all(.failed) == 1 })
+        ok(all(.done) == 2 && asks() == ["E1", "E3"], "有一集没有了：别的照下（\\(asks())，没下完 \\(all(.failed))）")
+    }
+
     // 服务器移除了、服务器上没有了：下好的列出来、还放得了；没下完的停下
     World.reset()
     a = add("第 1 集", series: ExternalPath.season("nas", "剧", 1), episode: 1)

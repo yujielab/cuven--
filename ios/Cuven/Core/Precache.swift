@@ -965,9 +965,8 @@ final class Precache {
             if items[id] == nil { continue }
             inflight[id, default: []].insert(rel)
         }
-        for id in items.keys where items[id]?.phase == .queued || items[id]?.phase == .downloading {
-            kick(id)
-        }
+        // 下到一半的先接上，再按最近按的来：外接的排着队，轮不到的先不去问服务器
+        for it in items.values.filter({ $0.phase == .queued || $0.phase == .downloading }).sorted(by: { ($0.bytes > 0 ? 1 : 0, $0.used) > ($1.bytes > 0 ? 1 : 0, $1.used) }) { kick(it.id) }
         // 暂停着的（自己按的暂停、「预先缓存」关着时停下的）：上次排给系统、还在下的取消
         for id in items.keys where items[id]?.phase == .paused && !(inflight[id]?.isEmpty ?? true) { cancelTasks(id) }
     }
@@ -998,6 +997,11 @@ final class Precache {
         resting[id] = nil
         if plans[id] == nil {
             guard !preparing.contains(id) else { return }
+            // 外接的一次只下一部：前面还有别的，先排着，轮到了再去问服务器（整季一起排上时，不一下子问几十遍）
+            if waits(id) {
+                if items[id]?.phase == .preparing { items[id]?.phase = .queued }
+                return
+            }
             preparing.insert(id)
             Task { @MainActor in
                 await self.prepare(id)
@@ -1008,6 +1012,37 @@ final class Precache {
             reconcile(id)
             pump()
         }
+    }
+
+    /// 外接的、还没问过服务器的，前面有没有别的外接的正下着、正问着
+    private func waits(_ id: String) -> Bool {
+        guard items[id]?.isExternal == true, films[id] == nil, ExternalCopy.load(in: PrecacheFiles.dir(id)) == nil else { return false }
+        return items.values.contains { it in
+            it.id != id && it.isExternal && (preparing.contains(it.id) || (it.phase == .queued || it.phase == .downloading) && plans[it.id] != nil && resting[it.id] == nil)
+        }
+    }
+
+    /// 前面的下完了（歇着了、停了）：排着的里最先该下的那一部去问
+    private func nextInLine() {
+        guard !playerUp else { return }
+        let line = items.values.filter { $0.isExternal && $0.phase == .queued && plans[$0.id] == nil && resting[$0.id] == nil && !preparing.contains($0.id) }
+        guard let it = line.max(by: { $0.used < $1.used }), !waits(it.id) else { return }
+        kick(it.id)
+    }
+
+    /// 一季里的几集一次都排上，照先后一集接一集地下。空间不够全下的，前面放得下的照下，回第一集放不下的那一集和它要多少
+    func download(season files: [EpisodeFile], of series: String, title: (EpisodeFile) -> String, runtime: (EpisodeFile) -> Int?) -> (started: Int, lacking: (file: EpisodeFile, needed: Int64)?) {
+        var ids: [String] = [], lacking: (file: EpisodeFile, needed: Int64)?
+        for f in files {
+            let r = download(path: f.path, name: f.name, title: title(f), size: f.size, runtime: runtime(f), series: series, episode: f)
+            if case .noSpace(let n) = r { lacking = (f, n); break }
+            if case .started = r { ids.append(key(f.path)) }
+        }
+        // 排着的谁最近按的谁先下（pump）：第一集记成最近的
+        let now = Date().timeIntervalSince1970
+        for (i, id) in ids.enumerated() { items[id]?.used = now + Double(ids.count - i) / 1000 }
+        save()
+        return (ids.count, lacking)
     }
 
     private func prepare(_ id: String) async {
@@ -1349,6 +1384,7 @@ final class Precache {
 
     private func pump() {
         guard started else { return }
+        nextInLine()
         var active = items.values.filter { ($0.phase == .queued || $0.phase == .downloading) && plans[$0.id] != nil }
             .sorted { a, b in
                 let pa = a.id == playingID ? 1 : 0, pb = b.id == playingID ? 1 : 0
