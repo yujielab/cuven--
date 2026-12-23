@@ -81,6 +81,7 @@ enum NewTitles {
     /// 后台刷新叫醒时：自己取一遍片库，只问最近进来的那几部的资料。没打开过 App（还没记过片库里有什么）、离上次看不到 3 小时就不看
     @MainActor
     static func checkInBackground() async {
+        await ExternalCloud.shared.checkInBackground()
         guard !DemoData.enabled, wanted, let last = load(), Date().timeIntervalSince1970 - last.at >= gap else { return }
         let since = Date().addingTimeInterval(-window)
         var items: [Item] = []
@@ -116,6 +117,28 @@ enum NewTitles {
         let all = keys.union(items.map(\.key))
         guard save(Seen(keys: all, at: Date().timeIntervalSince1970, mine: mine)), wanted, !new.isEmpty else { return }
         post(text(new.map(\.name)), of: new)
+    }
+
+    /// 用户自己的服务器上新加入的（云端看到的，ExternalCloud）：开关、写法和片库的一样。
+    /// 三部以内一部一条，多的只说哪台服务器有新的
+    @MainActor
+    static func arrived(on server: String, _ list: [CloudNews]) {
+        let since = Date().addingTimeInterval(-window)
+        var last = load(), have = last?.keys ?? [], items: [Item] = [], told = Set<String>()
+        for n in list {
+            guard let at = n.added, CloudClock.date(at) > since else { continue }
+            let id = n.tmdb ?? 0, movie = n.kind == "movie"
+            // 剧只知道是哪一部，不知道是哪一季：和片库的分开记
+            let key = RequestStatus.key(src: movie ? "movie" : "tv", id: id, season: movie ? 0 : -1)
+            // 片库里有的、另一台服务器上刚说过的
+            if id > 0 { guard have.insert(key).inserted else { continue }; told.insert(key) }
+            items.append(Item(src: movie ? "movie" : "tv", id: id, season: 0, title: n.title, added: ""))
+        }
+        // 片库还没记过有什么时不新开一份：不然它下一次会把整个片库当成新的
+        if last != nil, !told.isEmpty { last?.keys.formUnion(told); _ = last.map(save) }
+        guard wanted, !items.isEmpty else { return }
+        guard items.count <= 3 else { return post(L("\(server)有新的影片"), of: []) }
+        for i in items { post(text([L("《\(i.title)》")]), of: i.id > 0 ? [i] : []) }
     }
 
     /// 自己的请求里，到了会由「已就绪」的通知说的那几部：在跑的、已经好了的、等片源的。

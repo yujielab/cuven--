@@ -9,6 +9,7 @@ import UIKit
 //   别的设备上还留着的那一份合进来时不复活；同一条两边都有，取更新的那一边。时间一律整毫秒（来回转不走样，不会一直以为有改动）。
 // · playback（播放设置）、preferences（其余偏好）：本机 UserDefaults 里的几项，每一项各自记改的时间，谁新用谁。
 // · profile（头像选择、网络速度、两张卡的展开）：ProfileStore 自己管（整份以这台为准）。
+// · external（外接影片的进度和想看）：用户同意了「Cuven 云端」才写，关掉就写成空的；内容和合并在 ExternalCloud。
 // · 加新的数据：在 Name 里加一个名字、写好本机那一份和合并的办法就行，后端不用改（集合名合规矩就收）。
 // 什么时候同步：登录（或一打开 App 就是登录着的）先拉一遍、合并、需要的话写回；本机一改，等一会儿（进度 15 秒、别的 2 秒）
 // 带着版本写上去，被别的设备抢先改过（409）就拿那一份再合并再写；回到前台（离上次拉超过一分钟）再拉；退到后台把没写的写完。
@@ -259,6 +260,8 @@ final class CloudSync {
     /// 同步的集合（加新的：在这里加名字，再在 localDoc / merge 里写它的样子）
     enum Name: String, CaseIterable, Sendable {
         case watchlist, progress, playback, preferences
+        /// 外接影片看到哪儿、想看，和「Cuven 云端」同意没有。只在同意以后写（ExternalCloud）
+        case external
     }
 
     /// 播放设置：音轨字幕偏好、自动播放下一集、插帧、网络速度自动调整（网络速度本身在 profile 里）。
@@ -320,6 +323,7 @@ final class CloudSync {
         dirty = []
         for t in timers.values { t.cancel() }
         timers = [:]
+        ExternalCloud.shared.signedOut()
     }
 
     private func begin(_ uid: String) {
@@ -335,18 +339,21 @@ final class CloudSync {
         UserDefaults.standard.set(uid, forKey: Self.ownerKey)
         user = uid
         known = [:]
+        dirty.remove(.external)
+        ExternalCloud.shared.begin(uid, m)
         pullAll()
     }
 
     /// 回到前台：离上次拉超过一分钟就再拉
     func appActive() {
+        ExternalCloud.shared.appActive()
         guard user != nil, Date().timeIntervalSince(lastPull) > 60 else { return }
         pullAll()
     }
 
     /// 退到后台：没写上去的马上写（向系统多要一点时间）
     func appBackground() {
-        guard user != nil, !dirty.isEmpty else { return }
+        guard user != nil else { return }
         let bg = BackgroundTask()
         bg.id = UIApplication.shared.beginBackgroundTask(withName: "cuven-sync") {
             MainActor.assumeIsolated { bg.end() }
@@ -358,6 +365,7 @@ final class CloudSync {
                 timers[n] = nil
                 await runNow(n)
             }
+            await ExternalCloud.shared.flush()
             bg.end()
         }
     }
@@ -371,14 +379,26 @@ final class CloudSync {
         guard user != nil, !DemoData.enabled else { return }
         dirty.insert(n)
         edits[n, default: 0] += 1
-        if n == .progress, timers[n] != nil { return }
-        write(n, after: n == .progress ? 60 : 2)
+        let slow = n == .progress || n == .external
+        if slow, timers[n] != nil { return }
+        write(n, after: slow ? 60 : 2)
     }
 
     /// 影片停下来、关掉了：换设备接着看多半就在这时候，进度马上写上去
     func progressSettled() {
         guard user != nil, !DemoData.enabled else { return }
         write(.progress, after: 1.5)
+        write(.external, after: 1.5)
+    }
+
+    /// 马上写（同意、关掉「Cuven 云端」）
+    func push(_ n: Name) {
+        guard user != nil, !DemoData.enabled else { return }
+        timers[n]?.cancel()
+        timers[n] = nil
+        dirty.insert(n)
+        edits[n, default: 0] += 1
+        schedule(n)
     }
 
     private func write(_ n: Name, after seconds: Double) {
@@ -501,6 +521,7 @@ final class CloudSync {
         case .progress: return try? CloudData.encoder.encode(m.playback.cloudDoc())
         case .playback: return try? CloudData.encoder.encode(localPrefs(Self.playbackKeys))
         case .preferences: return try? CloudData.encoder.encode(localPrefs(Self.preferenceKeys))
+        case .external: return ExternalCloud.shared.upload()
         }
     }
 
@@ -520,6 +541,8 @@ final class CloudSync {
             m.playback.applyCloud(merged)
             guard let raw = try? CloudData.encoder.encode(merged) else { return nil }
             return (raw, merged != r)
+        case .external:
+            return ExternalCloud.shared.merge(remote)
         case .playback, .preferences:
             let keys = n == .playback ? Self.playbackKeys : Self.preferenceKeys
             let r = remote.flatMap { try? CloudData.decoder.decode(PrefsDoc.self, from: $0) }

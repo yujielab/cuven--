@@ -178,6 +178,7 @@ final class ExternalStore {
         if servers.isEmpty { UserDefaults.standard.removeObject(forKey: Self.listKey(user)) }
         else if let d = try? JSONEncoder().encode(servers) { UserDefaults.standard.set(d, forKey: Self.listKey(user)) }
         trustImages()
+        ExternalCloud.shared.serversChanged()
     }
 
     /// 存着的清单读好了没有（刚打开就点继续观看时等一下）
@@ -282,10 +283,11 @@ final class ExternalStore {
         if let t = c.token, t != old { return c }
         guard let user, let password = secret(s.id).password else { throw ExternalError.signIn }
         let job = Task {
-            let r = try await c.signIn(username: s.username, password: password)
+            let r = try await ExternalCloud.shared.noting(.login, s.id) { try await c.signIn(username: s.username, password: password) }
             // 这会儿里改过、删掉了，或者换了人
             guard !Task.isCancelled, self.user == user, let i = servers.firstIndex(where: { $0.id == s.id }) else { throw ExternalError.cancelled }
             ExternalVault.save(ExternalSecret(password: password, token: r.token), user, s.id)
+            ExternalCloud.shared.serversChanged()
             if servers[i].userId != r.userId || servers[i].policy != r.policy {
                 servers[i].userId = r.userId
                 servers[i].policy = r.policy
@@ -364,6 +366,7 @@ final class ExternalStore {
             // 这会儿里改过、删掉了：这一份不要了
             guard !Task.isCancelled else { return }
             self.jobs[s.id] = nil
+            if case .failure(let e) = r { ExternalCloud.shared.note(.browse, s.id, since: t0, e) } else { ExternalCloud.shared.note(.browse, s.id, since: t0) }
             // 诊断里只有服务器的种类和用时：地址、名字、片名都不写
             switch r {
             case .success(let c):
@@ -619,7 +622,7 @@ final class ExternalStore {
             ?? seasons.values.lazy.flatMap(\.list).first { $0.file.key == key }?.file
         let f = known ?? ExternalFile(key: key, name: name, size: nil, container: (name as NSString).pathExtension.lowercased(), modified: nil,
                                       item: ids.first, source: ids.count > 1 ? ids[1] : nil)
-        let stream = try await media(s) { try await $0.stream(f) }
+        let stream = try await ExternalCloud.shared.noting(.open, id) { try await media(s) { try await $0.stream(f) } }
         // 从翻库、搜索那里直接放的：收进清单，「继续观看」才有它
         if known == nil, model?.playback.entries[path]?.seriesPath == nil { adopt(path) }
         return Opened(http: http(s), file: f, stream: stream, client: client(s))

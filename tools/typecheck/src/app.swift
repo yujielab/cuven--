@@ -188,7 +188,7 @@ struct MediaSpec {
 @MainActor final class TrailerCache { static let shared = TrailerCache(); func wantHeroes(_ l: [(key: String, hls: String)]) {} }
 final class ImagePipeline: @unchecked Sendable { static let shared = ImagePipeline(); func clearDisk() {}; var diskUsage: Int64 { 0 } }
 struct Tok { var userId: String?, token = "" }
-actor TokenBroker { static let shared = TokenBroker(); static func stored() -> Tok? { nil }; func token() async -> Result<String, Error> { .success("") } }
+actor TokenBroker { static let shared = TokenBroker(); static func stored() -> Tok? { nil }; func token(force: Bool = false) async -> Result<String, Error> { .success("") } }
 final class UsageMeter: @unchecked Sendable { enum K { case data, video, image }; static let shared = UsageMeter(); func add(_ n: Int, to: K) {} }
 enum SecurityAPI { static let buildHeader = "X-Cuven-Build"; static var buildNumber: String { "" }; static let base = "http://127.0.0.1:9"
     struct Failure: Error, Equatable, Sendable { var status: Int, code: String, message: String, attemptsLeft: Int? = nil, body: Data? = nil
@@ -210,3 +210,4 @@ enum ClipCollection: String, CaseIterable, Identifiable, Hashable, Sendable {
     @MainActor static func ordered(_ l: [HomeEntry], model: AppModel) -> [HomeEntry] { [] }
 }
 struct FlowPalette { static let all = FlowPalette(), movie = FlowPalette(), tv = FlowPalette() }
+@MainActor enum ExternalCloudPrompt { static func ask() async -> Bool? { nil } }

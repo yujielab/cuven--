@@ -75,7 +75,7 @@ final class ExternalPlayback {
         if let have = sessions.first(where: { $0.key == key }) {
             s = have
         } else {
-            let job = opening[key] ?? Task { try await self.first(path, name: name, key: key, convert: convert, local: local) }
+            let job = opening[key] ?? Task { try await ExternalCloud.shared.noting(.play, path, failures: true) { try await self.first(path, name: name, key: key, convert: convert, local: local) } }
             opening[key] = job
             defer { if opening[key] == job { opening[key] = nil } }
             s = try await job.value
@@ -156,6 +156,7 @@ final class ExternalPlayback {
             throw ExternalError.cancelled
         }
         Perf.log("external: \(kept == nil ? "" : "downloaded, ")\(s.converted ? "server conversion" : s.isHLS ? "repackaged" : "original") ready in \(Perf.ms(since: t0)) ms\(s.video.map { " (\($0.summary))" } ?? "")")
+        if kept == nil { ExternalCloud.shared.played(path, opened.stream, film, since: t0) }
         PrecacheServer.shared.mount(s.reel, token: token)
         sessions.append(s)
         // 上一集、这一集、下一集
