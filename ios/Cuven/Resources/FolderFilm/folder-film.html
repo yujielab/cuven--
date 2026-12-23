@@ -26,7 +26,7 @@ html.folder-stage{transition:none}
 .film-reset{position:fixed;inset-block-end:max(20px,env(safe-area-inset-bottom,0px));inset-inline-start:50%;translate:-50% 0;z-index:6;padding:8px 14px;font-size:15px;color:#77777a;text-decoration:underline;text-underline-offset:3px;animation:canvas-arrive .6s ease backwards}
 @keyframes canvas-arrive{from{opacity:0}to{opacity:1}}
 
-/* Cuven 加的：停在台面上以后，「Back」上面那句「去邮箱确认」（原生交过来的 note）。比「Back」深一档，要看得清；
+/* Cuven 加的：停在台面上以后，「Back」上面那句「看一眼邮箱、用刚填的密码登录」（原生交过来的 note）。比「Back」深一档，要看得清；
    两边都让出侧边那一列（iPhone Duo 折起时状态栏在侧边），整块还是在正中。
    字号跟着屏高走：折起的 Duo 矮，字大了会顶到信封上 */
 .film-note{position:fixed;inset-block-end:calc(max(20px,env(safe-area-inset-bottom,0px)) + 38px);inset-inline-start:50%;translate:-50% 0;z-index:6;margin:0;width:max-content;max-width:min(calc(100vw - 2*max(24px,env(safe-area-inset-left,0px) + 8px,env(safe-area-inset-right,0px) + 8px)),44em);
