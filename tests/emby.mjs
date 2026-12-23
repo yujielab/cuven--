@@ -33,7 +33,7 @@ const cut = (file, head) => { const s = fs.readFileSync(path.join(IOS, file), 'u
 let spec = cut('UI/DetailAbout.swift', 'struct MediaSpec');
 const [a, b] = span(spec, 'static func series(');       // 这个要用到片库的类型
 spec = spec.slice(0, a) + spec.slice(b);
-fs.writeFileSync(path.join(DIR, 'App.swift'), 'import Foundation\nfunc L(_ s: String) -> String { s }\n' + cut('Core/FileName.swift', 'enum FileName') + cut('Core/FileName.swift', 'enum AutoTag') + cut('Core/Stores.swift', 'struct WatchEntry') + spec);
+fs.writeFileSync(path.join(DIR, 'App.swift'), 'import Foundation\nfunc L(_ s: String) -> String { s }\n' + cut('Core/FileName.swift', 'enum FileName') + cut('Core/FileName.swift', 'enum AutoTag') + cut('Core/Stores.swift', 'struct WatchEntry') + cut('Core/Models.swift', 'extension KeyedDecodingContainer') + cut('Core/Models.swift', 'struct EpisodeFile') + spec);
 const X = f => path.join(IOS, 'External', f), parts = fs.readdirSync(path.join(IOS, 'External')).filter(f => /^EmbyClient.*\.swift$/.test(f));
 const built = spawnSync(swiftc, ['-swift-version', '5', '-o', path.join(DIR, 'emby'), ...['main', 'offline', 'live'].map(f => path.join(HERE, `emby/${f}.swift`)), path.join(DIR, 'App.swift'),
   X('ExternalModels.swift'), X('ExternalAddress.swift'), X('ExternalKept.swift'), X('ExternalCopy.swift'), X('ExternalNaming.swift'), X('WebDAVClient.swift'), X('WebDAVXML.swift'), path.join(IOS, 'Core/TitleText.swift'), ...parts.map(X)], { encoding: 'utf8', env: { ...process.env, TMPDIR: DIR } });
