@@ -959,15 +959,18 @@ struct SeriesDetailView: View {
         }
         loading = true
         if current.isWhole { await openWhole(); return }
-        await model.ensureSeriesMeta(current)
+        // 剧的资料和分集一起问，不一个等一个：分集先到先列
+        let now = current
+        async let facts: Void = model.ensureSeriesMeta(now)
         do {
-            let list = try await APIClient.shared.episodes(seriesPath: current.path)
+            let list = try await APIClient.shared.episodes(seriesPath: now.path)
             files = list.sorted { ($0.ep ?? Int.max, $0.name) < ($1.ep ?? Int.max, $1.name) }
         } catch {
             failed = L("无法载入剧集。\(FriendlyError.message(error))")
         }
         loading = false
         Task { await weigh() }
+        await facts
         let path = current.path, found = await model.episodeInfo(path, tmdb: current.tmdbId)
         if !Task.isCancelled, current.path == path { info = found }
     }
