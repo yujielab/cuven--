@@ -48,6 +48,10 @@ struct EmbyClient: Sendable {
 
     /// 不用登录就能问的那一条。两种都不是抛 notServer；网络层的错（连不上、证书）原样抛
     static func identify(_ base: String, kind: ExternalKind, transport: ExternalTransport, device: ExternalDevice) async throws -> Identity {
+        if kind == .plex {
+            let i = try await PlexServer.identity(base, transport)
+            return Identity(kind: .plex, base: base, name: "", serverId: i.id, version: i.version)
+        }
         let probe = EmbyClient(kind: kind, base: base, transport: transport, device: device)
         let bare = probe.base.lowercased().hasSuffix("/emby") ? String(probe.base.dropLast(5)) : probe.base
         // Emby 自家的客户端都走 /emby，前面的反代规则也照这个写；Jellyfin 没有这一段
@@ -127,6 +131,7 @@ struct EmbyClient: Sendable {
     /// 每个请求都带。Jellyfin 12 起只认标准的 Authorization，别的写法一律 401；
     /// Emby 的老版本和它前面的反代脚本认的是 X-Emby-Token，两种都给
     var headers: [String: String] {
+        if kind == .plex { return PlexBridge.headers(device, token: token) }
         var v = "MediaBrowser Client=\"\(Self.quoted(device.client))\", Device=\"\(Self.quoted(device.name))\", "
             + "DeviceId=\"\(Self.quoted(device.id))\", Version=\"\(Self.quoted(device.version))\""
         if let t = token, !t.isEmpty { v += ", Token=\"\(Self.quoted(t))\"" }

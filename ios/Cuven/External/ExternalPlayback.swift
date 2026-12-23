@@ -89,6 +89,8 @@ final class ExternalPlayback {
 
     /// 服务器转码的那一部，人在菜单里选了别的音轨（路径、第几条）。播放器核对过真的选了，叫 choose，再重新接一次
     var onSound: ((String, Int) -> Void)?
+    /// 服务器的主人把正在放的这一部停掉了
+    var onEnded: ((String, ExternalError) -> Void)?
 
     private init() {}
 
@@ -129,11 +131,11 @@ final class ExternalPlayback {
     /// 在详情页上停了一下：把「播放」要放的那一份先打开好（问地址、读文件头、建索引、找字幕），点下去直接开播。
     /// 只读几百 KB，也不跟服务器说在放。一次只留一份，换一部就收掉上一部；页面离开时还没开好的停下。
     /// 这几种不做：按流量计费、开了低数据模式；正在放着、正在打开别的；朋友分享来的（流量算在云端）；下载好了的（本来就快）；
-    /// 服务器自己还没探过的（.strm：一问播放信息，它就要去把整个文件探一遍）、刚说过太忙的；要它转码的、要引擎先试解一段的（见 make）
+    /// Plex 的（先问让不让放，就占着它的带宽了）；服务器自己还没探过的（.strm：一问播放信息，它就要去把整个文件探一遍）、刚说过太忙的；要它转码的、要引擎先试解一段的（见 make）
     func ready(_ path: String, name: String) async {
         guard reporting == nil, opening.isEmpty, early?.path != path, !sessions.contains(where: { $0.path == path }),
               let net = NetworkAuto.shared.currentPath, net.online, !net.metered, !net.constrained,
-              let s = ExternalStore.shared.server(ExternalPath.server(of: path)), !ExternalShare.shared.isBorrowed(path), ExternalStore.shared.isProbed(path),
+              let s = ExternalStore.shared.server(ExternalPath.server(of: path)), s.kind != .plex, !ExternalShare.shared.isBorrowed(path), ExternalStore.shared.isProbed(path),
               ExternalBusy.recent(ExternalBusy.origin(s.base)) == nil, await ExternalStore.shared.kept(path) == nil, !Task.isCancelled else { return }
         early?.job.cancel()
         for s in sessions where s.unseen != nil { end(s) }
@@ -411,6 +413,7 @@ final class ExternalPlayback {
                     wrong = nil
                 } catch { wrong = error as? ExternalError ?? .unreachable }
             }
+            if case .ended? = wrong, let why = wrong { onEnded?(path, why); return }
             // 还是没报上去的先记着。刚开头的不记：补上去会冲掉服务器上原来的位置
             if wrong != nil, at >= 1, let item = stream.entry ?? stream.item {
                 ExternalStore.shared.owe(path, item: item, position: at, length: length ?? stream.duration, began: began)

@@ -22,6 +22,7 @@ import Observation
         let env = ProcessInfo.processInfo.environment
         if env["LOGIN"] != nil { await LoginCheck.run(env) }       // tests/login.mjs
         if env["BROWSE"] != nil { await BrowseCheck.run(env) }     // tests/browse.mjs
+        if env["PLEX"] != nil { await PlexCheck.run(env) }         // tests/plex.mjs
         for d in UserDefaults.standard.dictionaryRepresentation().keys where d.hasPrefix("cuven") { UserDefaults.standard.removeObject(forKey: d) }
         for u in (env["WEIGH"] ?? "").split(separator: " ").compactMap({ URL(string: String($0)) }) {
             let h = ExternalHTTP(base: u.absoluteString, login: nil, trusted: nil)

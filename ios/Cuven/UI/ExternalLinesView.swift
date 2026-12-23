@@ -1,6 +1,6 @@
 import SwiftUI
 
-// 「登录信息」›「线路」：同一台 Emby / Jellyfin 的几个地址。点哪条用哪条，左滑删除；正在用的那条不能删。
+// 「登录信息」›「线路」：同一台 Emby / Jellyfin 的几个地址（Plex 的由账户给，不用人加）。点哪条用哪条，左滑删除；正在用的那条不能删。
 // 进来时各问一次要多久，只给人看，不自己换；正在用的不通时才按先后换（ExternalStore.reroute）
 
 extension ExternalLine {
@@ -8,7 +8,9 @@ extension ExternalLine {
     var title: String { name ?? address }
 
     var address: String {
-        guard let u = URL(string: base), let h = u.host else { return base }
+        guard let u = URL(string: base), var h = u.host else { return base }
+        // 「192-168-1-10.<一串>.plex.direct」：写它指的 IP
+        if h.hasSuffix(".plex.direct") { h = PlexServer.host(base) }
         return u.port.map { "\(h):\($0)" } ?? h
     }
 }
@@ -67,7 +69,7 @@ struct ExternalLinesView: View {
                 }
                 .listRowBackground(Color.white.opacity(0.07))
             }
-            Section {
+            if s?.kind != .plex { Section {
                 Button { typed = ""; typing = true } label: {
                     HStack {
                         Label(L("添加线路"), systemImage: "plus")
@@ -80,7 +82,7 @@ struct ExternalLinesView: View {
             } footer: {
                 if !status.text.isEmpty { ProfileStatusLine(status: status) }
             }
-            .listRowBackground(Color.white.opacity(0.07))
+            .listRowBackground(Color.white.opacity(0.07)) }
         }
         .foregroundStyle(.white)
         .scrollContentBackground(.hidden)

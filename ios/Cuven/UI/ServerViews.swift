@@ -320,8 +320,8 @@ struct ServerLibraryView: View {
                 Toggle(L("没看过"), isOn: $choice.filter.unplayed)
                 // 仿 Emby 的服务（EmbyClient.loose）不理这几样：不列
                 if !loose {
-                    if !root.isFavorites { Toggle(L("收藏"), isOn: $choice.filter.favorite) }
-                    if root.type == "tvshows" {
+                    if !root.isFavorites, !plex { Toggle(L("收藏"), isOn: $choice.filter.favorite) }
+                    if root.type == "tvshows", !plex {
                         Toggle(L("连载中"), isOn: $choice.filter.airing)
                     } else if !root.isClips, !root.isFavorites {
                         Toggle("4K", isOn: $choice.filter.uhd)
@@ -348,6 +348,8 @@ struct ServerLibraryView: View {
     }
 
     private var loose: Bool { ExternalStore.shared.server(server)?.loose == true }
+    /// Plex 没有收藏、连载中；4K 剧也能筛
+    private var plex: Bool { ExternalStore.shared.server(server)?.kind == .plex }
 
     private func ask() {
         if !root.isClips, !root.isFavorites { ServerGenres.shared.load(server, root) }

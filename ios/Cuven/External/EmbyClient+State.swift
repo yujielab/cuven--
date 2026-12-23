@@ -16,6 +16,8 @@ struct ExternalMark: Equatable, Sendable {
     var played = false
     /// 上一次开始放是什么时候（本机的钟）。「下一集」没有
     var at: Double?
+    /// at 说的是最近一次停在哪儿的时间，不是开始放的（Plex 一边放一边改它）
+    var isLast = false
     var show: String?, season: Int?, seasonKey: String?, episode: Int?, name: String?
 }
 
@@ -57,7 +59,7 @@ struct ExternalLate: Codable, Equatable, Sendable {
     /// 现在还要不要补、补到哪儿。m：服务器上现在记着的；e：本机现在记着的
     func settled(_ m: ExternalMark, _ e: WatchEntry?) -> ExternalLate? {
         let at = m.at ?? 0
-        if at > began + Self.same { return nil }                    // 服务器上更新
+        if at > (m.isLast ? saved : began) + Self.same { return nil }          // 服务器上更新
         var l = self
         if let e, e.queued != true, e.updated.timeIntervalSince1970 >= saved - 1 {
             // 中间断了一下、后来又报得上去的：记下的那个位置已经旧了
@@ -83,7 +85,9 @@ extension EmbyClient {
         // 这个头只到秒：差几秒的不当真
         let off = r.value(forHTTPHeaderField: "Date").flatMap { f.date(from: $0) }?.timeIntervalSinceNow ?? 0, ahead = abs(off) > 5 ? off : 0
         let p: EmbyPage = try Self.decode(d)
-        return ExternalMarkList(list: p.items.compactMap { ExternalMark($0, ahead: ahead) }, whole: limit.map { p.count < $0 } ?? true, ahead: ahead)
+        var list = p.items.compactMap { ExternalMark($0, ahead: ahead) }
+        if kind == .plex { for i in list.indices { list[i].isLast = true } }
+        return ExternalMarkList(list: list, whole: limit.map { p.count < $0 } ?? true, ahead: ahead)
     }
 
     /// 「继续观看」：放到一半的，和看完一集以后的下一集。Emby 一个请求就全；Jellyfin 的下一集要另问一句
@@ -125,7 +129,7 @@ extension EmbyClient {
     /// 没报上去的补上。先看过服务器上的再来（settled）：这几个接口都不比时间，早的会盖掉晚的。
     /// known：服务器知道片长的那几条
     func late(_ list: [ExternalLate], known: Set<String>, server: String, ahead: Double) async throws {
-        func date(_ l: ExternalLate) -> String { ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: l.began + ahead)) }
+        func date(_ l: ExternalLate) -> String { ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: (kind == .plex ? l.saved : l.began) + ahead)) }
         // 有片长的，Emby 一个请求补 20 条，算不算看完由服务器自己定；没有片长的这么补会变成已看
         let whole = kind == .jellyfin ? [] : list.filter { known.contains($0.item) }
         for i in stride(from: 0, to: whole.count, by: 20) {
@@ -216,7 +220,7 @@ struct ExternalMerge: Equatable {
                 if l != nil || old.map({ $0.position <= 0 || was > at + 5 }) == true { continue }
             } else {
                 if let l {
-                    guard at > l.began + ExternalLate.same else { continue }          // 本机更新、或者就是这一次：等着补
+                    guard at > (r.isLast ? l.saved : l.began) + ExternalLate.same else { continue }          // 本机更新、或者就是这一次：等着补
                     out.stale.append(l.item)
                 }
                 if let old {

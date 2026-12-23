@@ -15,11 +15,12 @@ final class PlayerSkip {
     static let shared = PlayerSkip()
 
     enum Kind: Equatable {
-        case intro(Double), credits, next
+        case intro(Double), ad(Double), credits, next
 
         var title: String {
             switch self {
             case .intro: return L("跳过片头")
+            case .ad: return L("跳过广告")
             case .credits: return L("跳过片尾")
             case .next: return L("下一集")
             }
@@ -140,6 +141,7 @@ final class PlayerSkip {
         guard !p.isExternalPlaybackActive, !PlayerCoordinator.shared.isInPictureInPicture else { return set(nil) }
         switch m.prompt(at: t) {
         case .intro(let end)?: set(.intro(end))
+        case .ad(let end)?: set(.ad(end))
         case .credits?:
             switch after() {
             case .nothing: set(.credits)
@@ -178,7 +180,7 @@ final class PlayerSkip {
         Haptics.light()
         set(nil)
         switch k {
-        case .intro(let end): jump(p, to: end)
+        case .intro(let end), .ad(let end): jump(p, to: end)
         case .next: onNext()
         case .credits:
             // 到最后一秒，让它自己放完：看完的那几步（记进度、收起播放器）照平常走

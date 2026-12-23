@@ -4,7 +4,7 @@ import UIKit
 // MARK: - Cuven Smart Library（「我的」›「观看」›「Cuven Smart Library」；2026-12-23 以前叫「我的服务器」，用户改的名字）
 //
 // 用户要求 2026-12-22「允许用户在设置中添加 webdav/emby/jellyfin/ 以扩展影片库」。
-// · 名单页：加过的服务器一张卡，下面「添加服务器」三行（WebDAV / Emby / Jellyfin），点哪行就填哪种的地址；
+// · 名单页：加过的服务器一张卡，下面「添加服务器」四行（WebDAV / Emby / Jellyfin / Plex），点哪行就填哪种的地址（Plex 是登录账户，见 PlexSignIn）；
 // · 单台的页：名称、收哪几个媒体库（WebDAV 是文件夹）、登录信息、更新、移除；
 // · 填地址、登录、挑媒体库在同一张弹层里换步（ExternalServerSheet），和更改电子邮件那张同一个样子；
 // · 「我分享的」「朋友分享的」两张卡在 ExternalShareViews.swift。
@@ -92,11 +92,11 @@ struct ExternalServersView: View {
             }
             // 分享都存在 Cuven Max Cloud：挨着它的开关
             ExternalSharesCards()
-            ExternalCloudCard(asks: sheet == nil && !store.servers.isEmpty)
+            ExternalCloudCard(asks: sheet == nil && store.servers.contains { $0.kind.joinsCloud })
         }
         .animation(.easeOut(duration: 0.25), value: store.servers)
         .modifier(ExternalSharesRefresh())
-        .sheet(item: $sheet) { ExternalServerSheet(mode: $0) }
+        .sheet(item: $sheet) { ServerSheet(mode: $0) }
     }
 }
 
@@ -215,7 +215,7 @@ struct ExternalServerView: View {
                 }
             }
         }
-        .sheet(item: $sheet) { ExternalServerSheet(mode: $0) }
+        .sheet(item: $sheet) { ServerSheet(mode: $0) }
         .alert(L("名称"), isPresented: $renaming) {
             TextField(L("名称"), text: $name)
             Button(L("取消"), role: .cancel) {}
@@ -227,7 +227,7 @@ struct ExternalServerView: View {
         let status = store.status[s.id] ?? .idle
         var subtitle: String?
         // 登录以后别的请求回的 403 多半是防火墙拦了一下，不是账户的事
-        if case .failed(let e) = status { subtitle = e == .forbidden ? e.brief : e.message }
+        if case .failed(let e) = status { subtitle = e == .forbidden || s.kind == .plex && e.needsSignIn ? e.brief : e.message }
         return Button {
             Haptics.selection()
             // 口令的事重试也没用：直接去改
@@ -252,6 +252,19 @@ struct ExternalServerView: View {
 }
 
 // MARK: - 弹层：填地址、登录、挑媒体库
+
+/// Plex 不填地址，去它自己的网页登录；别的都在 ExternalServerSheet
+private struct ServerSheet: View {
+    let mode: ExternalServerSheet.Mode
+
+    var body: some View {
+        switch mode {
+        case .add(.plex): PlexSignInSheet(editing: nil)
+        case .signIn(let s) where s.kind == .plex: PlexSignInSheet(editing: s)
+        default: ExternalServerSheet(mode: mode)
+        }
+    }
+}
 
 struct ExternalServerSheet: View {
     enum Mode: Identifiable, Hashable {

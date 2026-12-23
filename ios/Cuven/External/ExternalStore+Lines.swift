@@ -37,6 +37,7 @@ extension ExternalStore {
         guard let now = server(s.id) else { return nil }
         if now.base != s.base { return now }                    // 别处刚换过
         if let job = rerouting[s.id] { return await job.value }
+        if s.kind == .plex { return await replex(now) }
         let others = now.routes.filter { $0.base != s.base }
         guard !others.isEmpty, Date().timeIntervalSince(rerouted[s.id] ?? .distantPast) > 60 else { return nil }
         rerouted[s.id] = Date()

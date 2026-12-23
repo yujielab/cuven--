@@ -103,6 +103,8 @@ struct ExternalMarks: Equatable, Sendable {
         /// 点了跳到第几秒
         case intro(Double)
         case credits
+        /// 录下来的节目里的广告
+        case ad(Double)
     }
 
     struct Chapter: Equatable, Sendable {
@@ -117,6 +119,7 @@ struct ExternalMarks: Equatable, Sendable {
     static let longest = 300.0
 
     private(set) var intros: [ClosedRange<Double>] = []
+    private(set) var ads: [ClosedRange<Double>] = []
     private(set) var credits: Double?
     private(set) var chapters: [Chapter] = []
     private(set) var duration: Double
@@ -127,13 +130,18 @@ struct ExternalMarks: Equatable, Sendable {
         guard self.duration > 0 else { return }
         let all = list.filter { $0.start.isFinite && $0.start >= 0 && $0.start < self.duration + 1 }.sorted { $0.start < $1.start }
         // 一个起点配它后面最近的终点；中间又来一个起点的，前面那个作废
-        var from: Double?
+        var from: Double?, cut: Double?
         for c in all {
             switch c.kind {
             case .introStart: from = c.start
             case .introEnd:
                 if let a = from, c.start - a > Self.lead * 2, c.start - a <= Self.longest, c.start < self.duration - Self.lead { intros.append(a...c.start) }
                 from = nil
+            case .breakStart: cut = c.start
+            case .breakEnd:
+                // 一段广告最长一刻钟
+                if let a = cut, c.start - a > Self.lead * 2, c.start - a <= 900, c.start < self.duration - Self.lead { ads.append(a...c.start) }
+                cut = nil
             case .credits, .chapter: break
             }
         }
@@ -154,6 +162,7 @@ struct ExternalMarks: Equatable, Sendable {
         // 按时刻叫醒的，早到一点点也算到了
         let t = t + 0.05
         if let i = intros.first(where: { t >= $0.lowerBound && t < $0.upperBound - Self.lead }) { return .intro(i.upperBound) }
+        if let a = ads.first(where: { t >= $0.lowerBound && t < $0.upperBound - Self.lead }) { return .ad(a.upperBound) }
         if let c = credits, t >= c, t < duration - Self.lead { return .credits }
         return nil
     }
@@ -166,7 +175,7 @@ struct ExternalMarks: Equatable, Sendable {
 
     /// 放到这几处时要重新看一眼
     var edges: [Double] {
-        var out = intros.flatMap { [$0.lowerBound, $0.upperBound - Self.lead] } + chapters.map(\.start)
+        var out = (intros + ads).flatMap { [$0.lowerBound, $0.upperBound - Self.lead] } + chapters.map(\.start)
         if let c = credits { out += [c, duration - Self.lead] }
         return Set(out.filter { $0 > 0 }).sorted()
     }

@@ -839,6 +839,11 @@ final class PlayerCoordinator: NSObject, AVPlayerViewControllerDelegate {
     /// 外接影片：从用户自己的服务器读，经本机代理放（External/ExternalPlayback.swift）。不签名、不问片库服务、不走加速线路
     private func externalSource(_ req: PlayRequest) async throws -> Source {
         ExternalPlayback.shared.onSound = { [weak self] in self?.chooseSound($0, $1) }
+        ExternalPlayback.shared.onEnded = { [weak self] path, why in
+            guard let self, self.current?.path == path else { return }
+            plog("ended by the server's owner")
+            self.closeThenAlert(L("无法继续播放"), why.playbackMessage)
+        }
         // 第二次恢复起从头重开：连接坏了、地址过期了都在这里换掉
         let r = try await ExternalPlayback.shared.open(req.path, name: req.name, convert: serverConvert, fresh: recoverAttempts > 1, local: !bypassPrecache)
         PlayerLoadingOverlay.shared.stage(.source)
