@@ -473,6 +473,7 @@ private struct HomeContinueRow: View {
             }
             // 头一张多半就是接下来要点的：停在主页上时先备好
             .modifier(ReadyToPlay(path: entries.first?.path, name: entries.first?.name))
+            .listens(to: entries.map(\.path))
         }
     }
 

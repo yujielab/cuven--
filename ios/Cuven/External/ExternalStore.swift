@@ -70,6 +70,8 @@ final class ExternalStore {
     /// 正在问别的线路的；上次问是什么时候（ExternalStore+Lines）
     @ObservationIgnored var rerouting: [String: Task<ExternalServer?, Never>] = [:]
     @ObservationIgnored var rerouted: [String: Date] = [:]
+    /// 在哪个网络上哪条线路好用（ExternalNet）
+    @ObservationIgnored let trips = ExternalTrips()
     @ObservationIgnored private var jobs: [String: Task<Void, Never>] = [:]
     /// 正在重新登录的
     @ObservationIgnored private var logins: [String: Task<EmbyClient, Error>] = [:]
@@ -158,6 +160,7 @@ final class ExternalStore {
         loading?.cancel()
         asking?.cancel()
         ExternalPages.shared.close()
+        ExternalLive.shared.close()
         jobs = [:]; logins = [:]; links = [:]; loading = nil; asking = nil; askAgain = false
         servers = []; status = [:]; catalogs = [:]; synced = [:]; seasons = [:]; files = [:]
         barred = [:]; refusals = [:]; rerouting = [:]; rerouted = [:]
@@ -311,6 +314,7 @@ final class ExternalStore {
         synced[id] = nil
         files[id] = nil
         rooms[id] = nil
+        ExternalLive.shared.drop(id)
         forgetSeasons(id)
     }
 
@@ -323,7 +327,7 @@ final class ExternalStore {
 
     // MARK: 连过去
 
-    private func http(_ s: ExternalServer) -> ExternalHTTP {
+    func http(_ s: ExternalServer) -> ExternalHTTP {
         if let l = links[s.id] { return l }
         let l = ExternalHTTP(server: s, secret: secret(s.id))
         links[s.id] = l
@@ -364,7 +368,11 @@ final class ExternalStore {
     func media<T: Sendable>(_ s: ExternalServer, _ body: @Sendable (EmbyClient) async throws -> T) async throws -> T {
         // 传进来的那份可能旧了：这会儿里换过线路
         let s = server(s.id) ?? s
-        do { return try await attempt(s, body) } catch let e as ExternalError where Self.isLineDown(e) {
+        do {
+            let r = try await attempt(s, body)
+            worked(s)
+            return r
+        } catch let e as ExternalError where Self.isLineDown(e) {
             guard let now = await reroute(s) else { throw e }
             return try await attempt(now, body)
         }
@@ -482,6 +490,7 @@ final class ExternalStore {
             if force || age > least { sync(s) }
         }
         pullStates(least: pulled ? 10 : 60)
+        homeward()
         ask()
     }
 

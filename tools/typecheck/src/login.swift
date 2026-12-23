@@ -65,6 +65,64 @@ import FoundationNetworking
         exit(T.fail == 0 ? 0 : 1)
     }
 
+    /// 换了网络换回最该用的那条：平常一个请求都不多发
+    private static func nets(_ store: ExternalStore, _ id: String, _ two: ExternalLine, _ set: (String) async -> [String], _ now: () -> ExternalServer,
+                             _ code: (() async throws -> [ExternalRoot]) async -> String, _ settled: (String) async -> Void) async {
+        func same<X: Equatable>(_ x: X, _ y: X, _ n: String) { T.ok(x == y, "换网络：" + n, "得到 \(x)，应是 \(y)") }
+        // 只看怎么挑的
+        let home = ExternalLine(base: "http://192.168.1.5:8096/emby"), one = ExternalLine(base: "https://a.example.com/emby"), fast = ExternalLine(base: "https://b.example.com/emby"), all = [one, home, fast]
+        var r = ExternalRoutes()
+        func wish(_ now: ExternalLine, _ net: String, _ missed: Set<String> = []) -> ExternalLine? { r.wish(all, now: now.base, net: net, missed: missed) }
+        same([wish(one, "wifi-1"), wish(home, "wifi-1"), wish(one, "cellular"), wish(home, "cellular")], [home, nil, nil, one], "在家用家里的，出门用外面的")
+        same(wish(one, "wifi-1", [home.base]), nil, "家里那条问过几次都不通：不再问")
+        r.took = [one.base: 90, fast.base: 20, home.base: 3]
+        same([wish(home, "cellular"), wish(one, "cellular"), wish(one, "wifi-1", [home.base])], [fast, fast, fast], "量过的用最快的")
+        r.best = ["cellular": one.base, "wifi-1": fast.base]
+        same([wish(fast, "cellular"), wish(one, "cellular"), wish(home, "wifi-1"), wish(one, "wifi-2", [home.base])], [one, nil, nil, fast], "记着的在前")
+        r.best["cellular"] = home.base
+        same(wish(one, "cellular"), home, "蜂窝上用通过家里的地址（回家的 VPN）")
+        r.hand = ExternalRoutes.Hand(base: one.base, net: "wifi-1")
+        same([wish(one, "wifi-1"), wish(one, "wifi-2")], [nil, home], "人挑的，换了网络才不算")
+        same(r.order([home, fast, one], net: "cellular").map(\.base), [home, fast, one].map(\.base), "挨个问：记着的在前")
+        r.best = [:]
+        same(r.order([home, fast, one], net: "cellular").map(\.base), [fast, one, home].map(\.base), "用蜂窝时家里的在最后")
+        same(["http://10.0.0.2", "http://nas.local:8096", "http://[fd00::1]:8096", "http://100.70.1.2:8096", "https://nas.tail1.ts.net", "https://example.com"].map(ExternalNet.isHome), [true, true, true, false, false, false], "哪些是家里的")
+
+        // 对着假的走一遍：a 是人挑的，正在用
+        let a = now().base, b = two.base
+        func net(_ k: NetworkPath.Kind) async { store.networkChanged(NetworkPath(online: true, kind: k, expensive: false, constrained: false)); try? await Task.sleep(nanoseconds: 1_900_000_000) }
+        func ask() async -> String { await code { try await store.libraries(id) } }
+        store.trips.reset()
+        _ = await set("A=&B=")
+        await net(.cellular)
+        same(await set(""), [], "头一次知道网络：手上这条就行")
+        store.use(line: b, on: id); await settled(id); store.use(line: a, on: id); await settled(id)
+        _ = await set("A=502")
+        same([await ask(), now().base], ["-", b], "挑的那条不通：换")
+        _ = await set("A=")
+        store.appActive(); try? await Task.sleep(nanoseconds: 400_000_000)
+        same([now().base, now().id], [a, id], "好了，回到前台就换回去")
+        same(await set("").filter { $0.hasSuffix("Public") }.map { String($0.prefix(1)) }, ["A"], "只问了一条、一次")
+        T.ok(ExternalImageTrust.http(for: URL(string: a + "/x.jpg")!) != nil && store.catalogs[id]?.movies.first?.images?.poster?.hasPrefix(a) == true, "海报也换回去")
+        _ = await set("A=502"); same([await ask(), now().base], ["-", b], "又不通了"); _ = await set("A=")
+        store.homeward(); try? await Task.sleep(nanoseconds: 300_000_000)
+        same([await set("").filter { $0.hasPrefix("A") }.count, now().base == b ? 1 : 0], [0, 1], "五分钟里不再问")
+        for l in [a, b] { store.use(line: l, on: id); await settled(id) }
+        _ = await set("")
+        store.trips.reset(asked: true); store.homeward(); try? await Task.sleep(nanoseconds: 300_000_000)
+        same([await set("").filter { $0.hasSuffix("Public") }.count, now().base == b ? 1 : 0], [0, 1], "人挑的：不换掉它")
+        await net(.wifi)
+        same(now().base, a, "换了网络，人挑的不算了：家里的地址")
+        _ = await set("A=502"); _ = await ask(); same(now().base, b, "出错换走")
+        store.trips.reset(asked: true); store.homeward(); try? await Task.sleep(nanoseconds: 300_000_000)
+        same(now().base, b, "那条还不通：留在能用的这条")
+        _ = await set("A=")
+        store.networkChanged(NetworkPath(online: false, kind: .wifi, expensive: false, constrained: false)); _ = await set("")
+        store.trips.reset(asked: true); store.homeward()
+        same(await set(""), [], "断着网不问")
+        store.use(line: a, on: id); await settled(id)
+    }
+
     static func run(_ env: [String: String]) async {
         if env["REAL"] != nil { return await real(env) }
         let ctl = env["LOGIN"]!, a = env["LINE_A"]!, b = env["LINE_B"]!, c = env["LINE_C"]!, store = ExternalStore.shared
@@ -147,6 +205,7 @@ import FoundationNetworking
         T.ok(!(await set("A=&B=")).contains { $0.hasPrefix("A") }, "一分钟最多问一轮")
         store.use(line: a + "/emby", on: id); await settled(id)
         same(now().base, a + "/emby", "人挑的")
+        await nets(store, id, two, set, now, code, settled)
         store.remove(line: a + "/emby", from: id); same(now().routes.count, 3, "正在用的不能删")
         store.remove(line: c + "/emby", from: id); store.remove(line: b + "/emby", from: id); same(now().lines, nil, "只剩一条就不记了")
         same(await store.offered(id).map { "\($0.name ?? "-") \($0.base)" }, ["乙 \(b)"], "服务器列着的，已经有的不算")

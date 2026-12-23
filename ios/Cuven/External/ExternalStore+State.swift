@@ -19,9 +19,12 @@ struct ExternalLedger: Codable, Equatable {
     var roots: [String] = []
     var pulled: Double = 0
 
+    /// 在别处看完了、这台上还不知道是哪个条目的一集（「季的路径#第几集」）、一季（季的路径）→ 什么时候看完的
+    var twins: [String: Double]?
+
     struct Mark: Codable, Equatable { var on: Bool; var at: Double }
 
-    var owes: Bool { !late.isEmpty || !hides.isEmpty || !plays.isEmpty || !favors.isEmpty }
+    var owes: Bool { !late.isEmpty || !hides.isEmpty || !plays.isEmpty || !favors.isEmpty || twins?.isEmpty == false }
 }
 
 /// 几台服务器的账，和正在拉的
@@ -32,6 +35,8 @@ final class ExternalLedgers {
     fileprivate var jobs: [String: Task<Void, Never>] = [:]
     /// 上一次去拉是什么时候（成没成都算）
     fileprivate var tried: [String: Date] = [:]
+    /// 一会儿就去说的（copy）
+    fileprivate var waiting = Set<String>()
 
     private static let dir: URL = {
         let d = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("external-state", isDirectory: true)
@@ -101,7 +106,11 @@ extension ExternalStore {
     }
 
     /// 回到前台（CuvenApp）
-    func appActive() { pullStates() }
+    func appActive() {
+        pullStates()
+        homeward()
+        ExternalLive.shared.wake()
+    }
 
     /// 同一台服务器换了用户：前一个人的进度、没补的、拿掉的都不留。old 是 nil：删掉过又加回来的，看上次是谁
     func switched(_ s: ExternalServer) {
@@ -190,6 +199,71 @@ extension ExternalStore {
         }
     }
 
+    /// 服务器说这几条变了（ExternalLive）：只问这几条，并的规矩和拉一轮一样（新的盖旧的，本机没报上去的不动）。
+    /// 它说的里头有收藏、整部剧看没看完，这几样不用问
+    func freshen(_ s: ExternalServer, _ said: [String: ExternalState]) async {
+        let k = key(s)
+        await books.jobs[k]?.value
+        guard let model, let uid = user, ready, !said.isEmpty else { return }
+        // 一下子变了很多：和平常一样拉一轮
+        guard said.count <= 100 else { return pullStates(least: 0, only: s.id) }
+        let owed = books[k]
+        var mine: [String: ExternalState] = [:]
+        for (i, x) in said {
+            let film = ExternalPath.file(s.id, i), show = ExternalPath.show(s.id, i), path = catalogs[s.id]?.movie(i) != nil || guests[film] != nil ? film : show
+            guard owed.plays[i] == nil, owed.late[i] == nil else { continue }
+            note(path) { have in
+                var next = x
+                if owed.favors.contains(i) { next.favorite = have?.favorite }
+                next.unplayed = x.unplayed ?? have?.unplayed
+                have = next
+            }
+            mine[film] = x
+        }
+        NotificationCenter.default.post(name: ExternalLive.marked, object: mine)
+        func still() -> Bool { !Task.isCancelled && user == uid && server(s.id).map { key($0) == k } == true }
+        do {
+            let l = try await media(s) { try await $0.marks(of: said.keys.sorted()) }.list
+            guard still() else { return }
+            // 位置是 0、没看过，却有时间的：那边刚开始放，还没报位置。标成没看过的没有时间
+            let half = l.filter { $0.position > 0 }, over = l.filter { $0.position <= 0 && ($0.played || $0.at == nil) }
+            let c = catalogs[s.id] ?? ExternalCatalog()
+            let lack = Set(half.compactMap { r in r.movie ? (c.movie(r.item) == nil ? r.item : nil) : r.show.flatMap { c.show($0) == nil ? $0 : nil } })
+            let found = lack.isEmpty ? [] : try await media(s) { try await $0.titles(lack.sorted(), brief: true) }
+            guard still() else { return }
+            for t in found { catalogs[s.id, default: ExternalCatalog()].put(t, now: 0) }
+            let grown = grow(s.id, half)
+            let cat = catalogs[s.id] ?? ExternalCatalog(), book = books[k], all = model.playback.entries.values.filter { ExternalPath.server(of: $0.path) == s.id }
+            var paths: [String: String] = [:]
+            let late = Dictionary(book.late.values.map { ($0.path, $0) }) { a, b in a.saved > b.saved ? a : b }
+            let m = ExternalMerge.rows(half, whole: false, have: all, late: late, gone: book.gone, split: Set(all.map(\.path).filter(isSplit)), now: Date().timeIntervalSince1970) { r in
+                let e = Self.entry(r, s.id, cat, all)
+                if let e { paths[r.item] = e.path }
+                return e
+            }
+            model.playback.absorb(m.put, dropping: [])
+            for i in m.stale { books[k].late[i] = nil }
+            // 看完了的、标成没看过的：本机这一条跟着
+            let known = Dictionary(book.shown.map { ($0.value, $0.key) }) { a, _ in a }, ended = Set(over.map(\.item))
+            var doubt: [String: String] = [:]
+            for e in all where late[e.path] == nil && !isSplit(e.path) {
+                let i = known[e.path] ?? ExternalPath.split(e.path).map { String($0.rest.prefix { $0 != "~" }) } ?? ""
+                if ended.contains(i) { doubt[i] = e.path }
+            }
+            // 单独说的就是它：不管上一轮列没列着
+            let a = ExternalMerge.answers(over, doubt: doubt, have: model.playback.entries, shown: doubt, whole: false)
+            model.playback.absorb(a.put, dropping: a.drop)
+            books[k].shown.merge(paths.filter { book.gone[$0.key] == nil }) { _, new in new }
+            for t in Set(l.compactMap(\.show)) { forgetEpisodes(of: t, on: s.id) }
+            if !found.isEmpty || grown { changed(s.id); await shelve(); ask() }
+            Perf.log("external \(s.kind.rawValue) heard \(said.count) changes")
+            // 看完了一集：接下来是哪一集，服务器知道
+            if over.contains(where: { !$0.movie && $0.played }) { pullStates(least: 3, only: s.id) }
+        } catch {
+            Perf.log("external \(s.kind.rawValue) changes failed: \(Self.plain(error).code)")
+        }
+    }
+
     /// 下一集在清单里还没有的那一季（刚更新的新一季）：补上，点开时再取全
     private func grow(_ id: String, _ rows: [ExternalMark]) -> Bool {
         var any = false
@@ -259,7 +333,65 @@ extension ExternalStore {
         }
     }
 
+    /// 别处的同一部（paths）标成已看：电影、一集（episode：季的路径里的第几集）、一整季。只标还没看过的
+    func copy(_ paths: [String], _ episode: Int?) {
+        let now = Date().timeIntervalSince1970
+        for (id, list) in Dictionary(grouping: paths, by: { ExternalPath.server(of: $0) ?? "" }) {
+            guard let s = server(id), s.kind.isMediaServer, s.userId != nil else { continue }
+            let k = key(s)
+            for p in list {
+                if ExternalPath.tv(p) != nil {
+                    // 一集是哪个条目，要打开那一季才知道
+                    if episode == nil, state(p)?.played == true { continue }
+                    books[k].twins = (books[k].twins ?? [:]).merging([episode.map { "\(p)#\($0)" } ?? p: now]) { _, new in new }
+                } else if state(p)?.played != true, let (_, item) = media(at: p) { tick(s, k, item, p, now) }
+            }
+            // 整部剧一起标的会一季季进来：攒一下，一次说完
+            guard books.waiting.insert(k).inserted else { continue }
+            Task {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                books.waiting.remove(k)
+                await settlePlays(s, k)
+            }
+        }
+    }
+
+    private func tick(_ s: ExternalServer, _ k: String, _ item: String, _ path: String, _ at: Double, series: String? = nil) {
+        books[k].late[item] = nil
+        books[k].plays[item] = ExternalLedger.Mark(on: true, at: at)
+        note(path) { x in x = ExternalState(played: true, position: nil, at: ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: at)), favorite: x?.favorite, unplayed: 0) }
+        guard let model else { return }
+        // 那边看到一半的不再接着；后来又从头看的不动
+        let old = model.playback.entries.values.filter { e in e.updated.timeIntervalSince1970 <= at && (e.path == path || series == nil && e.seriesPath == nil && media(at: e.path)?.item == item) }
+        model.playback.absorb([], dropping: old.map(\.path))
+        if let show = series.flatMap({ ExternalPath.tv($0)?.show }) { forgetEpisodes(of: show, on: s.id) }
+    }
+
+    /// 先弄清是哪个条目：只打开早就知道的那一季，不去搜。没问成的留着下次，没有这一集的、一个月还没弄清的算了
+    private func settleTwins(_ s: ExternalServer, _ k: String) async {
+        for (slot, at) in (books[k].twins ?? [:]).sorted(by: { $0.value < $1.value }).prefix(20) {
+            let p = slot.split(separator: "#", maxSplits: 1).map(String.init), season = p[0], n = p.count > 1 ? Int(p[1]) : nil
+            do {
+                let files = Date().timeIntervalSince1970 - at < 30 * 86400 ? try await episodeFiles(season) : []
+                guard server(s.id).map({ key($0) == k }) == true else { return }
+                if let n {
+                    if let f = files.first(where: { $0.ep == n && $0.label == nil }), f.state?.played != true, let (_, item) = media(at: f.path) { tick(s, k, item, f.path, at, series: season) }
+                } else if !files.isEmpty, state(season)?.played != true, let (_, item) = media(at: season) { tick(s, k, item, season, at, series: season) }
+            } catch {
+                guard [.notFound, .forbidden, .badResponse].contains(Self.plain(error)) else { return }
+            }
+            if books[k].twins?[slot] == at { books[k].twins?[slot] = nil }
+        }
+        if books[k].twins?.isEmpty == true { books[k].twins = nil }
+    }
+
     private func settlePlays(_ s: ExternalServer, _ k: String) async {
+        if books[k].twins != nil { await settleTwins(s, k) }
+        // 记了很久才说得上的：这会儿里在那边又从头看起来了，就不说了
+        let long = books[k].plays.filter { $0.value.on && Date().timeIntervalSince1970 - $0.value.at > 3600 }
+        if !long.isEmpty, let now = try? await media(s, { try await $0.marks(of: Array(long.keys)) }) {
+            for m in now.list { if let p = long[m.item], let at = m.at, at > p.at + ExternalLate.same, books[k].plays[m.item] == p { books[k].plays[m.item] = nil } }
+        }
         for (i, p) in books[k].plays { if await told(s, { try await $0.play(i, p.on, at: p.at) }), books[k].plays[i] == p { books[k].plays[i] = nil } }
         for i in books[k].favors { if let on = books[k].liked[i], await told(s, { try await $0.favorite(i, on) }), books[k].liked[i] == on { books[k].favors.remove(i) } }
     }
@@ -324,6 +456,7 @@ extension ExternalStore {
     /// 标为已看 / 未看：一集（series：它是哪一季的）、一季、整部剧、一部电影。发不出去的下次补
     func mark(_ path: String, series: String? = nil, watched on: Bool) {
         guard let (s, item) = media(at: path) else { return }
+        if on { spread(path, series) }          // 要趁这一季的分集还记着：下面会忘掉
         let k = key(s), now = Date().timeIntervalSince1970
         books[k].late[item] = nil
         books[k].plays[item] = ExternalLedger.Mark(on: on, at: now)
@@ -342,6 +475,14 @@ extension ExternalStore {
             if let show = t?.show ?? series.flatMap({ ExternalPath.tv($0)?.show }) { forgetEpisodes(of: show, on: s.id) }
         }
         push(s)
+    }
+
+    /// 自己别的服务器上的也标上
+    private func spread(_ path: String, _ series: String?) {
+        guard let t = ExternalPath.tv(path) else { return seen(path, series: series, episode: series.flatMap { _ in ExternalPath.split(path).flatMap { opened(episode: $0.rest, on: $0.server)?.number } }) }
+        if t.season != nil { return seen(season: path) }
+        // 整部剧：这里有哪几季就标哪几季，别处多出来的不动
+        for n in catalogs[t.server]?.show(t.show)?.seasons ?? [] { seen(season: ExternalPath.season(t.server, t.show, n.number)) }
     }
 
     /// 收藏了没有；nil = 不知道（当没有）

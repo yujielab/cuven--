@@ -100,6 +100,10 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
         return URLSession(configuration: c, delegate: self, delegateQueue: oq)
     }()
 
+    /// 听服务器说话的那一条（ExternalLive）：半天没有动静是常事，不能照平常的等法。用到了才开
+    private var ears: URLSession?
+    static let quiet: TimeInterval = 12 * 3600
+
     init(base: String, login: (user: String, password: String)?, trusted: String?) {
         let u = URL(string: base)
         host = (u?.host ?? "").lowercased()
@@ -123,6 +127,7 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
         q.async {
             self.closed = true
             self.session.invalidateAndCancel()
+            self.ears?.invalidateAndCancel()
         }
     }
 
@@ -134,6 +139,7 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
             self.retired = true
             self.closed = true
             self.session.invalidateAndCancel()
+            self.ears?.invalidateAndCancel()
         }
     }
 
@@ -226,6 +232,26 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
         var bare = false
     }
 
+    /// 开一条 WebSocket：证书照这里的规矩认；不跟着跳转走（地址里可能带着令牌）。出口关了的是 nil
+    func socket(_ request: URLRequest, _ got: @escaping @Sendable (URLSessionWebSocketTask?) -> Void) {
+        q.async {
+            guard !self.closed else { return got(nil) }
+            let s = self.ears ?? {
+                let c = URLSessionConfiguration.ephemeral
+                c.urlCache = nil
+                c.timeoutIntervalForRequest = Self.quiet
+                c.httpAdditionalHeaders = ["User-Agent": Self.userAgent]
+                let oq = OperationQueue()
+                oq.maxConcurrentOperationCount = 1
+                oq.underlyingQueue = self.q
+                return URLSession(configuration: c, delegate: self, delegateQueue: oq)
+            }()
+            self.ears = s
+            self.last = Date()
+            got(s.webSocketTask(with: request))
+        }
+    }
+
     // MARK: 后台下载
 
     /// 一截文件的请求，交给系统的后台会话去下。后台会话碰上跳转自己就跟过去，拦不住，所以 url 得是跳到底的那一个（ExternalSource.find），
@@ -291,6 +317,7 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
 
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        if session === ears { return completionHandler(nil) }
         var r = request
         let old = task.originalRequest
         // 系统跟着跳的时候会把 PROPFIND / POST 换成 GET、把请求头丢掉几个：按原来的补回来（303 就是要换成 GET 的）
@@ -332,7 +359,8 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        guard let job = jobs.removeValue(forKey: task.taskIdentifier) else { return }
+        // 两个出口的编号各数各的
+        guard session !== ears, let job = jobs.removeValue(forKey: task.taskIdentifier) else { return }
         let e = error.map { Self.map($0, stranger: stranger) }
         if let w = job.waiting {
             job.waiting = nil
@@ -356,7 +384,7 @@ final class ExternalHTTP: NSObject, ExternalTransport, URLSessionDataDelegate, @
         default:
             // 401：口令我们自己带，对不对由 again 看。别的答法系统都先把同一个请求原样再发一遍，才把回应交过来：
             // 密码错一次就算了两次，有的服务器错几次就锁。回应的头这里就有，拿它交差，这个请求到此为止
-            guard !space.isProxy(), let job = jobs[task.taskIdentifier], let t = job.task, let w = job.waiting,
+            guard session !== ears, !space.isProxy(), let job = jobs[task.taskIdentifier], let t = job.task, let w = job.waiting,
                   let http = challenge.failureResponse as? HTTPURLResponse else { break }
             landed(task.originalRequest, http.url, http.statusCode)
             let body = ExternalBody(response: http, url: task.currentRequest?.url ?? http.url, task: t, bare: job.bare)

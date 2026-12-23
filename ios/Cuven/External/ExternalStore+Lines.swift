@@ -2,7 +2,7 @@ import Foundation
 
 /// 一台服务器的几条线路（用户 2026-12-23 要求完整兼容 Emby）：人多的服务器常给好几个地址，哪条通用哪条。只给 Emby / Jellyfin。
 /// · 平时只用 base 那一条，不去碰别的；它不通了（连不上、反代后面没人应）才按先后问别的，编号对得上的换上；
-/// · 哪条快由人在「线路」那页看着挑，不自己换来换去；
+/// · 换了网络、回到前台时，看手上的是不是这个网络上最该用的，不是就换回去（ExternalNet）；人在「线路」那页挑的，换了网络才不算；
 /// · 正在放的不动：断了，播放器自己恢复时在新线路上接着放
 extension ExternalServer {
     /// 每条线路；只有一个地址的就是它
@@ -37,10 +37,11 @@ extension ExternalStore {
         guard let now = server(s.id) else { return nil }
         if now.base != s.base { return now }                    // 别处刚换过
         if let job = rerouting[s.id] { return await job.value }
-        // 云端刚试过还通的那条先试
-        let others = ExternalCloud.shared.leading(now.routes.filter { $0.base != s.base }, on: s.id)
+        // 云端刚试过还通的那条先试，再是这个网络里通过的
+        let others = ExternalCloud.shared.leading(ordered(now.routes.filter { $0.base != s.base }, on: s.id), on: s.id)
         guard !others.isEmpty, Date().timeIntervalSince(rerouted[s.id] ?? .distantPast) > 60 else { return nil }
         rerouted[s.id] = Date()
+        failed(s.base, on: s.id)
         let uid = user, job = Task { () -> ExternalServer? in
             for l in others {
                 guard let to = await self.check(l, s) else { continue }
@@ -60,7 +61,7 @@ extension ExternalStore {
     }
 
     /// 这条通不通、是不是这台服务器：往后该用的地址（跳到 https 的是 https 的那个）
-    private func check(_ l: ExternalLine, _ s: ExternalServer) async -> String? {
+    func check(_ l: ExternalLine, _ s: ExternalServer) async -> String? {
         let h = ExternalHTTP(base: l.base, login: nil, trusted: l.trusted)
         defer { h.shutdown() }
         guard let i = try? await EmbyClient.identify(l.base, kind: s.kind, transport: h, device: Self.device), let id = s.serverId, i.serverId == id else { return nil }
@@ -86,6 +87,7 @@ extension ExternalStore {
         // 不停掉：正在放的还从那条取
         links[id]?.retire()
         links[id] = nil
+        ExternalLive.shared.drop(id, again: true)
         forgetSeasons(id)
         Precache.shared.moved(server: id)
         if s.kind.isMediaServer, let c = catalogs[id] {
@@ -129,7 +131,9 @@ extension ExternalStore {
         guard let s = server(id) else { return nil }
         let t = Date()
         guard await check(l, s) != nil else { return nil }
-        return max(1, Int(Date().timeIntervalSince(t) * 1000))
+        let ms = max(1, Int(Date().timeIntervalSince(t) * 1000))
+        timed(l.base, ms, on: id)
+        return ms
     }
 
     /// 服务器自己列着、名单里还没有的。这个接口只有 Emby 的插件给
@@ -171,6 +175,7 @@ extension ExternalStore {
     func use(line base: String, on id: String) {
         guard let s = server(id), s.base != base, let l = s.routes.first(where: { $0.base == base }) else { return }
         rerouted[id] = nil
+        picked(base, on: id)
         adopt(id, l)
         if !needsHand(id) { refresh(id) }
     }
