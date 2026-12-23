@@ -93,7 +93,6 @@ extension ExternalStore {
             Task { await shelve() }
         }
         save()
-        ExternalCloud.shared.serversChanged()
     }
 
     /// 清单里图片的地址写的是全的：换掉前面那一截
@@ -158,7 +157,6 @@ extension ExternalStore {
         } else { all.append(line) }
         servers[i].lines = all.count > 1 ? all : nil
         save()
-        ExternalCloud.shared.serversChanged()
     }
 
     /// 删一条。正在用的不能删
@@ -166,7 +164,6 @@ extension ExternalStore {
         guard let i = servers.firstIndex(where: { $0.id == id }), servers[i].base != base, let all = servers[i].lines?.filter({ $0.base != base }) else { return }
         servers[i].lines = all.count > 1 ? all : nil
         save()
-        ExternalCloud.shared.serversChanged()
     }
 
     /// 人挑的那条：换上，读一遍

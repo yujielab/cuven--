@@ -25,8 +25,8 @@ struct ExternalSource: Sendable {
     /// was：下到一半的那一份。还是同一份的，接着用它（编号、切法都不变）；换过了的给新的，从头下。
     /// doubt：有一截下来时记号对不上，现在问又对得上。piece：一截多大（测试用）
     static func find(_ stream: ExternalStream, http: ExternalHTTP, door: URL? = nil, was: ExternalCopy? = nil, doubt: Bool = false, piece: Int64? = nil) async throws -> ExternalSource {
-        // 光盘、只肯转码的没有原文件可下
-        guard let from = stream.url else { throw ExternalError.unsupported(stream.container) }
+        // 光盘没有原文件可下；媒体服务器只肯转码的（管理员限了码率）也不给
+        guard let from = stream.url else { throw door == nil ? ExternalError.unsupported(stream.container) : ExternalError.noDownload }
         // 列表不是影片：下下来也放不了
         guard !stream.isList else { throw ExternalError.noDownload }
         if let door { try await knock(door, stream.access, http) }
